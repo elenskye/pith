@@ -266,6 +266,9 @@ pub fn cites(c: &Connection, ids: &[Handle]) -> Result<Vec<Cite>, String> {
                 if !b.heading.is_empty() {
                     loc.push(b.heading.clone());
                 }
+                if let Some(pg) = b.page {
+                    loc.push(format!("第 {pg} 页"));
+                }
                 loc.push(format!("取于 {}", page.fetched_at.get(..10).unwrap_or("")));
                 out.push(Cite {
                     n,

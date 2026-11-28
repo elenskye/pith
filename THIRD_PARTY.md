@@ -155,14 +155,11 @@ App 图标（`src-tauri/icons/`）由一次性脚本绘制（三本书脊 + 书�
 | scraper | 0.27.0 | ISC | 下载到的网页取正文（HTML 解析；和 Tauri 共用 html5ever，不多带一套） | https://github.com/rust-scraper/scraper |
 | encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | 网页、CSV 的编码识别（GBK / GB18030 等）；已是 Tauri 的间接依赖，现在直接用 | https://github.com/hsivonen/encoding_rs |
 | calamine | 0.38.0 | MIT | 读 XLSX / XLS 统计表 | https://github.com/tafia/calamine |
-| pdf-extract | 0.12.1 | MIT | PDF 取文字（取不出的标「取文字失败」） | https://github.com/jrmuizel/pdf-extract |
 
 许可证评估：都是 MIT / ISC / Apache-2.0 一类的宽松许可证，没有 GPL / AGPL。
 
 新增的间接依赖：
 - calamine 带入 atoi_simd、debug_unsafe、fast-float2、codepage（MIT OR Apache-2.0）。
-- pdf-extract 带入 lopdf、pom、adobe-cmap-parser、type1-encoding-parser（MIT），cff-parser、ttf-parser、postscript、euclid、unicode-bidi（MIT OR Apache-2.0）；
-  lopdf 又带入 nom 8（MIT）、ecb（MIT）、aes / cbc / cipher / block-padding / inout / md-5 0.10 / rand 0.10 / rand_core / chacha20（RustCrypto 与 rust-random，MIT OR Apache-2.0，读加密 PDF 用）、rangemap（MIT/Apache-2.0）、stringprep（MIT/Apache-2.0）、unicode-properties（(MIT OR Apache-2.0) AND Unicode-3.0）。
 - scraper 带入 ego-tree（ISC）；html5ever、selectors、cssparser 与 Tauri 共用同一个版本（MPL-2.0 的 selectors、cssparser 原来就在，见上）。
 
 测试与假服务器只用标准库（`std::net::TcpListener`），没有新的开发依赖。
@@ -175,10 +172,22 @@ App 图标（`src-tauri/icons/`）由一次性脚本绘制（三本书脊 + 书�
 | --- | --- | --- | --- | --- |
 | concept-engine（本仓库 `crates/concept-engine`） | 0.4.0 | 本项目 | 概念研究的纯逻辑：EPUB / Mathpix 文本层、段落号与页码、中英对齐、技能与工作流、核对与审计、关系图、渲染 | — |
 | zip（features: deflate） | 9.4.1 | MIT | concept-engine 读 EPUB（压缩包）、测试里现拼夹具 EPUB；和 docx-engine 同一个版本 | https://github.com/zip-rs/zip2 |
-| pdf-extract | 0.12.1 | MIT | 短 PDF 数页数、没有 Mathpix 密钥时按页取文字（和事实调查同一个库） | https://github.com/jrmuizel/pdf-extract |
 
 - XHTML / OPF / NCX 用 concept-engine 自己的容错读取（`markup.rs`，只用标准库），没有用 roxmltree（遇到 HTML 实体报错）或 scraper（按 HTML 解析会把自闭合的锚点当成没关上的元素）。
 - 夹具的英文文字来自 Project Gutenberg #3300（公有领域，去掉了 PG 的商标和许可说明），见 `crates/concept-engine/fixtures/wealth/README.md`。
+
+## Rust · 1.2.0 PDF 交给 engine-pdf（`decisions/0042`）
+
+pdf-extract 删掉了（1.2.0 第 1 期）：事实调查、联网、概念研究的 PDF 取字和 Mathpix 都改用 engine-pdf。
+
+| 名称 | 版本 | 许可证 | 用途 | 链接 |
+| --- | --- | --- | --- | --- |
+| engine-pdf（features: pdfium、fake；测试另开 samples） | 0.8.0（git tag `v0.8.0`） | 站主自己的（UNLICENSED） | PDF 取字（PDFKit）、扫描页本机识别（Vision）、页标签、Mathpix（报价、上传、记账在引擎的共用账本）；`fake` 是模拟模式的 Mathpix | https://github.com/elenskye/engine-pdf |
+| engine-core | 0.4.1（git tag `v0.4.1`，engine-pdf 带入） | 站主自己的（UNLICENSED） | 取消、花钱的规矩和共用账本 | https://github.com/elenskye/engine-core |
+| PDFium | chromium/8085（libviprs 的预编译静态库，`scripts/pdfium.sh` 从 engine-pdf 克隆） | BSD-3-Clause | engine-pdf 的 `pdfium`：补回 PDFKit 取丢的连字、收紧中文行框（静态链接，约 +7 MiB） | https://github.com/libviprs/libviprs-dep/releases/tag/pdfium-8085 |
+
+- engine-pdf 带入的第三方依赖（lopdf、pdfium-render、objc2-pdf-kit、objc2-vision 等，都是 MIT / Apache-2.0 / Zlib 一类）见它自己的 `THIRD_PARTY.md`。
+- PDFium 静态库里还有 FreeType（采用 FTL）、Abseil、ICU、HarfBuzz、AGG、Little CMS、OpenJPEG、zlib、libjpeg-turbo 的代码；Pith 不分发二进制，分发前照 engine-pdf 的 `THIRD_PARTY.md` 附上这些通知。
 
 ## 参考但未引入
 

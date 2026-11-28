@@ -31,6 +31,8 @@ pub struct Block {
     pub role: String,
     pub heading: String,
     pub text: String,
+    /// 取回的是 PDF：这一块在第几页（物理页码，从 1 起）
+    pub page: Option<i64>,
 }
 
 /// 网址里的网站：`https://www.stats.gov.cn/x` → `stats.gov.cn`
@@ -55,6 +57,14 @@ pub struct NewPage<'a> {
     pub fetched_at: &'a str,
 }
 
+/// 切块：PDF 的正文里有换页符（`pdf::PAGE_BREAK`），先按页分开、每页各自切，块记页码；别的整份切
+pub fn paged_chunks(text: &str) -> Vec<(Option<i64>, crate::kb::passages::Block)> {
+    if !text.contains(crate::pdf::PAGE_BREAK) {
+        return crate::kb::passages::chunk(text).into_iter().map(|b| (None, b)).collect();
+    }
+    text.split(crate::pdf::PAGE_BREAK).enumerate().flat_map(|(i, page)| crate::kb::passages::chunk(page).into_iter().map(move |b| (Some(i as i64 + 1), b))).collect()
+}
+
 /// 存一页、切块；同一个网址同样的内容已经有了就返回那一页
 pub fn save(c: &Connection, p: &NewPage, conversation: Option<&str>) -> Result<i64, String> {
     if let Some(id) = c.query_row("SELECT id FROM web_pages WHERE final_url = ?1 AND sha256 = ?2 ORDER BY id LIMIT 1", params![p.final_url, p.sha256], |r| r.get::<_, i64>(0)).optional().map_err(err)? {
@@ -72,9 +82,9 @@ pub fn save(c: &Connection, p: &NewPage, conversation: Option<&str>) -> Result<i
     .map_err(err)?;
     let id = tx.last_insert_rowid();
     {
-        let mut ins = tx.prepare("INSERT INTO web_blocks (page_id, seq, role, heading, text) VALUES (?1, ?2, ?3, ?4, ?5)").map_err(err)?;
-        for (seq, b) in crate::kb::passages::chunk(p.text).iter().enumerate() {
-            ins.execute(params![id, seq as i64, b.role, b.unit_label, b.text]).map_err(err)?;
+        let mut ins = tx.prepare("INSERT INTO web_blocks (page_id, seq, role, heading, text, page) VALUES (?1, ?2, ?3, ?4, ?5, ?6)").map_err(err)?;
+        for (seq, (page, b)) in paged_chunks(p.text).iter().enumerate() {
+            ins.execute(params![id, seq as i64, b.role, b.unit_label, b.text, page]).map_err(err)?;
         }
     }
     tx.commit()?;
@@ -93,17 +103,17 @@ pub fn page(c: &Connection, id: i64) -> Result<Option<Page>, String> {
 }
 
 fn block_row(r: &rusqlite::Row) -> rusqlite::Result<Block> {
-    Ok(Block { id: r.get(0)?, page_id: r.get(1)?, seq: r.get(2)?, role: r.get(3)?, heading: r.get(4)?, text: r.get(5)? })
+    Ok(Block { id: r.get(0)?, page_id: r.get(1)?, seq: r.get(2)?, role: r.get(3)?, heading: r.get(4)?, text: r.get(5)?, page: r.get(6)? })
 }
 
 pub fn blocks(c: &Connection, page: i64) -> Result<Vec<Block>, String> {
-    let mut st = c.prepare("SELECT id, page_id, seq, role, heading, text FROM web_blocks WHERE page_id = ?1 ORDER BY seq").map_err(err)?;
+    let mut st = c.prepare("SELECT id, page_id, seq, role, heading, text, page FROM web_blocks WHERE page_id = ?1 ORDER BY seq").map_err(err)?;
     st.query_map([page], block_row).map_err(err)?.collect::<Result<_, _>>().map_err(err)
 }
 
 /// 一块和它那一页
 pub fn block(c: &Connection, id: i64) -> Result<Option<(Block, Page)>, String> {
-    let Some(b) = c.query_row("SELECT id, page_id, seq, role, heading, text FROM web_blocks WHERE id = ?1", [id], block_row).optional().map_err(err)? else { return Ok(None) };
+    let Some(b) = c.query_row("SELECT id, page_id, seq, role, heading, text, page FROM web_blocks WHERE id = ?1", [id], block_row).optional().map_err(err)? else { return Ok(None) };
     Ok(page(c, b.page_id)?.map(|p| (b, p)))
 }
 

@@ -6,6 +6,9 @@
 //!
 //! v0.3 起排版 Agent 和事实调查共用这本账和同一个月度上限：每行记着是哪个接口（`provider`）、
 //! 是模型调用还是搜索（`kind`），月度合计不分接口。
+//!
+//! 1.2.0 起 Mathpix 交给 engine-pdf：钱记在引擎所有 App 共用的账本（总仓库 `decisions/0011`），Pith 不另记；
+//! `Ledger::all` 把那里 Pith 自己名字的行（`pdf::app_name`）一起读进来，月上限、用量圈照样算到。
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -163,11 +166,42 @@ pub const KIND_SEARCH: &str = "search";
 
 pub struct Ledger {
     path: PathBuf,
+    /// engine-pdf 的 Mathpix 账（共用账本里 Pith 的那几行）
+    engine: engine_pdf::mathpix::spend::Book,
+    app: &'static str,
 }
+
+/// engine 账本里 Mathpix 的那一行记成 Pith 账本的样子
+pub const PURPOSE_PDF_MATHPIX: &str = "pdf_mathpix";
 
 impl Ledger {
     pub fn new(data_dir: &Path) -> Self {
-        Ledger { path: data_dir.join("agent").join("usage.jsonl") }
+        // 引擎和服务的名字照 engine-pdf 的 `mathpix::Options::book`（pdf/tests.rs 核对两边一样）
+        Ledger { path: data_dir.join("agent").join("usage.jsonl"), engine: crate::pdf::ledger(data_dir).book("pdf", "Mathpix"), app: crate::pdf::app_name() }
+    }
+
+    /// engine 账本里这个 App 的行
+    fn engine_calls(&self) -> Vec<Call> {
+        self.engine
+            .entries(std::time::UNIX_EPOCH)
+            .into_iter()
+            .filter(|e| e.app == self.app)
+            .map(|e| Call {
+                at: crate::text::iso_from_unix(e.at as i64, 0),
+                purpose: PURPOSE_PDF_MATHPIX.into(),
+                provider: "mathpix".into(),
+                kind: "convert".into(),
+                searches: e.units.max(0.0).round() as u64,
+                model: "v3/pdf".into(),
+                tokens: Tokens::default(),
+                cost_usd: e.usd,
+                estimated: e.estimated,
+                mock: false,
+                note: Some("engine-pdf".into()),
+                request_id: None,
+                conversation: None,
+            })
+            .collect()
     }
 
     /// 一行一次写完；1.1.0 起子代理会并行记账，进程里再加一把锁，行不会交错
@@ -186,14 +220,21 @@ impl Ledger {
     pub fn all(&self) -> Result<Vec<Call>, String> {
         let text = match std::fs::read_to_string(&self.path) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(format!("无法读用量账本 {}：{e}", self.path.display())),
         };
-        text.lines()
+        let mut calls: Vec<Call> = text
+            .lines()
             .enumerate()
             .filter(|(_, l)| !l.trim().is_empty())
             .map(|(i, l)| serde_json::from_str(l).map_err(|e| format!("用量账本第 {} 行读不懂（{}）：{e}", i + 1, self.path.display())))
-            .collect()
+            .collect::<Result<_, _>>()?;
+        let engine = self.engine_calls();
+        if !engine.is_empty() {
+            calls.extend(engine);
+            calls.sort_by(|a, b| a.at.cmp(&b.at));
+        }
+        Ok(calls)
     }
 
     /// 某个月（"2026-11"）真实调用的花费合计

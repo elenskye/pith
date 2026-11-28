@@ -131,9 +131,13 @@ pub fn text_pdf(lines: &[&str]) -> Vec<u8> {
         }
     };
     let mut content = String::from("BT\n/F1 12 Tf\n72 770 Td\n18 TL\n");
+    // 每个字 12pt 宽：一行最多 36 个字，长的折行（PDFKit 只取页面里的字，伸出页面的会丢）
     for line in lines {
-        let hex: String = line.chars().map(|c| format!("{:04X}", code(c))).collect();
-        content.push_str(&format!("<{hex}> Tj\nT*\n"));
+        let chars: Vec<char> = line.chars().collect();
+        for part in chars.chunks(36) {
+            let hex: String = part.iter().map(|c| format!("{:04X}", code(*c))).collect();
+            content.push_str(&format!("<{hex}> Tj\nT*\n"));
+        }
     }
     content.push_str("ET");
     let mut cmap = String::from("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n");

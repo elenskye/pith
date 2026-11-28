@@ -28,7 +28,6 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::library::{self as shelf, Copying, DbShelf, MockWeb};
-use super::mathpix::{self, Mathpix};
 use super::responses::{self, OpenAiSearch, Responses};
 use super::{keys, reparse, search, store};
 use crate::agent::secret::{ApiKey, Place};
@@ -383,7 +382,7 @@ fn status(state: &AppState, agent: &AgentState, research: &ResearchState, concep
         price_output: p.output,
         long_context_tokens: responses::LONG_CONTEXT,
         web_search_usd: responses::WEB_SEARCH_USD,
-        mathpix_page_usd: mathpix::PAGE_USD,
+        mathpix_page_usd: crate::pdf::mathpix::PAGE_USD,
         budget_usd: format_agent::budget(state),
         month_spent_usd: ledger.month_total(&month).unwrap_or(0.0),
         calls,
@@ -678,14 +677,14 @@ pub fn concept_text_prepare(state: State<AppState>, agent: State<AgentState>, re
     let bytes = std::fs::read(&file.path).map_err(|e| format!("读不了附件文件：{e}"))?;
     if file.ext == "pdf" {
         let s = settings(&state);
-        let pages = mathpix::local_pages(&bytes).map(|p| p.len() as u32).unwrap_or(0);
+        let pages = crate::pdf::page_count(&bytes)?;
         if pages == 0 {
-            return Err("这份 PDF 读不了页数（可能损坏或加密）。".into());
+            return Err("这份 PDF 一页都没有。".into());
         }
         let spent = Ledger::new(&state.paths.root).month_total(apptext::now_iso().get(..7).unwrap_or("")).unwrap_or(0.0);
         let existing = state.with_db(|c| reparse::existing(c, attachment_id))?;
         let ticket = concept.ticket(Ticket::Pdf { attachment_id, pages });
-        return Ok(Prepared::Pdf { ticket, pages, limit: s.pdf_page_limit, over_limit: pages > s.pdf_page_limit, has_mathpix: mock_mode() || has_key(&state, &agent, &research, ApiKey::Mathpix), cost_usd: pages as f64 * mathpix::PAGE_USD, budget_usd: format_agent::budget(&state), month_spent_usd: spent, mock: mock_mode(), existing });
+        return Ok(Prepared::Pdf { ticket, pages, limit: s.pdf_page_limit, over_limit: pages > s.pdf_page_limit, has_mathpix: mock_mode() || has_key(&state, &agent, &research, ApiKey::Mathpix), cost_usd: pages as f64 * crate::pdf::mathpix::PAGE_USD, budget_usd: format_agent::budget(&state), month_spent_usd: spent, mock: mock_mode(), existing });
     }
     let (mut t, meta) = parse_epub(&bytes)?;
     // 重新解析：默认沿用原来的段落号写法（预览里还可以换）
@@ -698,7 +697,7 @@ pub fn concept_text_prepare(state: State<AppState>, agent: State<AgentState>, re
     state.with_db(|c| Ok(Prepared::Epub(Box::new(text_preview(c, &concept, ticket)?))))
 }
 
-/// PDF：用户确认后转文字。有 Mathpix 密钥（或模拟模式）走 Mathpix；`local` 或没有密钥时用本机取文字（中文可能乱码）
+/// PDF：用户确认后转文字。有 Mathpix 密钥（或模拟模式）走 Mathpix；`local` 或没有密钥时用本机取文字（扫描页本机识别）
 #[tauri::command(async)]
 pub fn concept_pdf_convert(state: State<AppState>, agent: State<AgentState>, research: State<ResearchState>, concept: State<ConceptState>, ticket: u64, local: bool) -> Result<TextPreview, String> {
     let Ticket::Pdf { attachment_id, pages } = concept.take(ticket)? else { return Err("这次确认已经过期，请重新确认。".into()) };
@@ -706,27 +705,38 @@ pub fn concept_pdf_convert(state: State<AppState>, agent: State<AgentState>, res
     let bytes = std::fs::read(&file.path).map_err(|e| format!("读不了附件文件：{e}"))?;
     let title = file.name.trim_end_matches(".pdf").to_string();
     let use_mathpix = !local && (mock_mode() || has_key(&state, &agent, &research, ApiKey::Mathpix));
-    let (t, converter, mut warnings) = if use_mathpix && mock_mode() {
-        // 模拟：用本机取的文字拼成 Mathpix 的行（不联网、不花钱）
-        let local_pages = mathpix::local_pages(&bytes)?;
-        let lines = super::fixtures::lines_from_pages(&local_pages);
-        (text_mathpix::from_lines(&lines, None, &title, None)?, "mathpix（模拟）".to_string(), vec!["模拟模式：没有真的调用 Mathpix，用本机取的文字拼成行。".to_string()])
-    } else if use_mathpix {
-        concept.claim("pdf")?;
-        let _busy = Busy(&concept);
+    concept.claim("pdf")?;
+    let _busy = Busy(&concept);
+    let (t, converter, mut warnings) = if use_mathpix {
+        // 交给 engine-pdf（decisions/0042）：月上限照 Pith 的，账记在引擎的共用账本；模拟模式用引擎的假服务
+        let mock = mock_mode();
         let s = settings(&state);
-        let meter = Arc::new(Meter::new(&state.paths.root, format_agent::budget(&state), s.prices.clone()));
-        let client = Mathpix::new(s.mathpix_base.as_deref(), &load_key(&agent, &research, ApiKey::Mathpix)?, meter)?;
-        let done = client.convert(&bytes, &file.name, pages, &concept.cancel, &|_| {}).map_err(|e| e.message)?;
-        let mut w = vec![format!("Mathpix 转了 {} 页，费用 ${:.3} 已记进用量（{}）。", done.pages, done.cost_usd, done.pdf_id)];
-        if !done.deleted {
+        let opts = crate::pdf::mathpix::options(&state.paths.root, s.mathpix_base.as_deref(), mock);
+        let keys = if mock { engine_pdf::mathpix::Keys::new("mock", "mock") } else { crate::pdf::mathpix::keys(&load_key(&agent, &research, ApiKey::Mathpix)?)? };
+        let meter = (!mock).then(|| Meter::new(&state.paths.root, format_agent::budget(&state), s.prices.clone()));
+        let done = crate::pdf::mathpix::convert(&bytes, &keys, &opts, meter.as_ref(), &concept.cancel, &|_| {})?;
+        let mut w = if mock {
+            vec!["模拟模式：没有真的调用 Mathpix，用 PDF 的文字层拼成识别结果。".to_string()]
+        } else {
+            vec![format!("Mathpix 转了 {} 页，费用 ${:.3}{} 已记进用量。", done.pages, done.usd, if done.estimated { "（按估计记的）" } else { "" })]
+        };
+        if done.deleted == Some(false) {
             w.push("Mathpix 上的副本没删掉，可以到 console.mathpix.com 手动删除。".to_string());
         }
-        (text_mathpix::from_lines(&done.lines, done.mmd.as_deref(), &title, None)?, "mathpix".to_string(), w)
+        (text_mathpix::from_lines(&done.lines, Some(&done.mmd), &title, None)?, if mock { "mathpix（模拟）" } else { "mathpix" }.to_string(), w)
     } else {
-        let local_pages = mathpix::local_pages(&bytes)?;
-        let t = text_mathpix::from_pages(&local_pages, &title, None);
-        (t, "local".to_string(), vec!["用的是本机取文字（没有 Mathpix 密钥或选了本机）：段落可能断得不对，中文 PDF 可能是乱码。".to_string()])
+        // 本机：每页的文字层，扫描页在本机识别（不花钱）
+        let p = crate::pdf::pages(&bytes, usize::MAX, &concept.cancel)?;
+        if p.stopped {
+            return Err("停了。".into());
+        }
+        let texts: Vec<String> = p.pages.iter().map(|x| crate::pdf::tidy(&x.text)).collect();
+        let ocr = p.pages.iter().filter(|x| x.source == crate::pdf::Source::Ocr).count();
+        let mut w = vec!["用的是本机取文字（没有 Mathpix 密钥或选了本机）：段落可能断得不对，公式、表格不会整理。".to_string()];
+        if ocr > 0 {
+            w.push(format!("{ocr} 页是扫描页，在本机识别的，可能有错字。"));
+        }
+        (text_mathpix::from_pages(&texts, &title, None), "local".to_string(), w)
     };
     if t.paragraphs.iter().all(|p| p.role != Role::Body) {
         return Err("这份 PDF 里没取出正文。".into());
@@ -1670,19 +1680,20 @@ mod real_acceptance {
             "pdf" => {
                 let path = PathBuf::from(env("PITH_PDF").expect("要设 PITH_PDF"));
                 let bytes = std::fs::read(&path).unwrap();
-                let pages = mathpix::local_pages(&bytes).unwrap().len() as u32;
+                let pages = crate::pdf::page_count(&bytes).unwrap();
                 let s = settings(&state);
-                println!("{pages} 页，预计 ${:.3}", pages as f64 * mathpix::PAGE_USD);
-                let meter = Arc::new(Meter::new(&root, format_agent::budget(&state), s.prices.clone()));
-                let client = Mathpix::new(s.mathpix_base.as_deref(), &load_key(&agent, &research, ApiKey::Mathpix).unwrap(), meter).unwrap();
-                let done = client.convert(&bytes, &path.file_name().unwrap().to_string_lossy(), pages, &concept.cancel, &|p| println!("  … {p}")).map_err(|e| e.message).unwrap();
-                println!("Mathpix {}：{} 页，${:.4}，删掉副本 {}", done.pdf_id, done.pages, done.cost_usd, done.deleted);
+                println!("{pages} 页，预计 ${:.3}", pages as f64 * crate::pdf::mathpix::PAGE_USD);
+                let meter = Meter::new(&root, format_agent::budget(&state), s.prices.clone());
+                let opts = crate::pdf::mathpix::options(&root, s.mathpix_base.as_deref(), false);
+                let keys = crate::pdf::mathpix::keys(&load_key(&agent, &research, ApiKey::Mathpix).unwrap()).unwrap();
+                let done = crate::pdf::mathpix::convert(&bytes, &keys, &opts, Some(&meter), &concept.cancel, &|p| println!("  … {p}")).unwrap();
+                println!("Mathpix {:?}：{} 页，${:.4}，删掉副本 {:?}", done.pdf_id, done.pages, done.usd, done.deleted);
                 if let Some(dir) = env("PITH_EXPORT_DIR") {
                     std::fs::write(Path::new(&dir).join("mathpix-lines.json"), serde_json::to_string_pretty(&done.lines).unwrap()).unwrap();
-                    std::fs::write(Path::new(&dir).join("mathpix.mmd"), done.mmd.clone().unwrap_or_default()).unwrap();
+                    std::fs::write(Path::new(&dir).join("mathpix.mmd"), &done.mmd).unwrap();
                 }
                 let title = env("PITH_PDF_TITLE").unwrap_or_else(|| path.file_stem().unwrap().to_string_lossy().into_owned());
-                let t = text_mathpix::from_lines(&done.lines, done.mmd.as_deref(), &title, None).unwrap();
+                let t = text_mathpix::from_lines(&done.lines, Some(&done.mmd), &title, None).unwrap();
                 for p in &t.paragraphs {
                     println!("  {:?} {} 页{:?}：{}", p.role, p.key, t.paragraph_pages(p.seq), p.text.chars().take(30).collect::<String>());
                 }

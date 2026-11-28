@@ -15,6 +15,7 @@ if ! security find-identity -p codesigning | grep -q "Pith Self-Signed"; then
 fi
 
 bash scripts/clean-build.sh --auto
+bash scripts/pdfium.sh
 pnpm tauri build --bundles app
 
 SRC="target/release/bundle/macos/Pith.app"

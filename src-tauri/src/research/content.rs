@@ -2,7 +2,8 @@
 //!
 //! - 类型按内容判断，不信服务器说的 Content-Type 和网址的扩展名（它们只在内容看不出来时参考）。
 //! - 表格一行一行出，单元格用制表符隔开：模型摘录时整行照抄，核对时空白不计。
-//! - 取不出字的（扫描版 PDF、提取出来是乱码）返回错误，界面和报告标「取文字失败」，不静默。
+//! - 取不出字的（本机也识别不出字的 PDF、空白的）返回错误，界面和报告标「取文字失败」，不静默。
+//! - PDF 交给 engine-pdf（1.2.0）：扫描页在本机识别；页和页之间一个换页符（`crate::pdf::PAGE_BREAK`）。
 //!
 //! 原件只是数据：这里只取文字，不执行其中的任何东西（脚本、宏、外链都不碰）。
 
@@ -133,7 +134,7 @@ fn cap(mut text: String) -> String {
 }
 
 /// 整理空白：每行去掉首尾空白，连续的空行并成一个
-fn tidy(text: &str) -> String {
+pub(crate) fn tidy(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut blank = 0;
     for line in text.lines() {
@@ -319,36 +320,7 @@ fn sheet_text(bytes: &[u8]) -> Result<String, String> {
 }
 
 // ---------- PDF ----------
-
-/// 提取出来的是不是乱码（字体没带文字对照表时会这样）：替换字符、私用区、控制字符占比太高
-fn garbled(text: &str) -> bool {
-    let (mut total, mut bad) = (0usize, 0usize);
-    for c in text.chars().filter(|c| !c.is_whitespace()) {
-        total += 1;
-        if c == '\u{FFFD}' || c.is_control() || ('\u{E000}'..='\u{F8FF}').contains(&c) {
-            bad += 1;
-        }
-    }
-    total > 0 && bad * 5 > total
-}
-
-fn pdf_text(bytes: &[u8]) -> Result<String, String> {
-    // 提取库遇到不规范的 PDF 可能 panic：拦下来当成取不出
-    let result = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(bytes));
-    let text = match result {
-        Ok(Ok(t)) => t,
-        Ok(Err(e)) => return Err(format!("PDF 读不了：{e}")),
-        Err(_) => return Err("PDF 读不了：文件的结构不规范".into()),
-    };
-    let text = tidy(&text);
-    if text.chars().filter(|c| !c.is_whitespace()).count() < 20 {
-        return Err("PDF 里没有可以提取的文字（可能是扫描件）".into());
-    }
-    if garbled(&text) {
-        return Err("PDF 的文字提取出来是乱码（字体没有带文字对照表）".into());
-    }
-    Ok(text)
-}
+// 1.2.0 起交给 engine-pdf（`crate::pdf`）：每页的文字层，扫描页在本机识别；页和页之间一个换页符。
 
 fn docx_text(bytes: &[u8]) -> Result<String, String> {
     let pkg = docx_engine::package::Package::read(bytes).map_err(|e| format!("Word 文档读不了：{e}"))?;
@@ -360,7 +332,7 @@ fn docx_text(bytes: &[u8]) -> Result<String, String> {
 pub fn extract(bytes: &[u8], content_type: Option<&str>, url: &str) -> Result<Extracted, String> {
     let kind = sniff(bytes, content_type, url)?;
     let (ext, title, text) = match kind {
-        Kind::Pdf => ("pdf", None, pdf_text(bytes)),
+        Kind::Pdf => ("pdf", None, crate::pdf::fetched_text(bytes)),
         Kind::Sheet => (if bytes.starts_with(b"PK") { "xlsx" } else { "xls" }, None, sheet_text(bytes)),
         Kind::Docx => ("docx", None, docx_text(bytes)),
         Kind::Html => {
@@ -485,6 +457,5 @@ mod tests {
         let long = "字".repeat(MAX_TEXT_CHARS + 10);
         let text = extract(long.as_bytes(), Some("text/plain"), "").unwrap().text.unwrap();
         assert!(text.ends_with("（正文太长，后面的没有保存）\n") && text.chars().count() < MAX_TEXT_CHARS + 30);
-        assert!(garbled("\u{FFFD}\u{FFFD}\u{FFFD}abc") && !garbled("正常的文字 abc"));
     }
 }

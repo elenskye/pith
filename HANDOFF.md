@@ -4,70 +4,28 @@
 
 > 规则更新（2026-11-27）：`CLAUDE.md` 加了规则 10：Pith 用到的引擎（含间接用到的）可以直接改、照那边的规矩提交和打 tag（总仓库 `personal-engine-studio/docs/decisions/0009`）。规则 9：Pith 的会话对 visual-atelier 有全部权限，用到 Atelier 前先读它的 `CLAUDE.md`。
 
-## 现在：1.2.0 计划定了（2026-11-29），等你说「进入下一期」开第 1 期
+## 现在：1.2.0 第 1 期（换底层）做完（2026-11-29），接着做第 2 期
 
-正式版还是 1.1.0。这一轮只定计划、修了两处界面，没改版本号（第 1 期开头改成 1.2.0）。
+你说先做第 1、2 期（2026-11-29）。计划在 `docs/decisions/0042`，表在 `ROADMAP.md`。正式版还是 1.1.0。
 
-### 1.2.0 的计划（`docs/decisions/0042`，`ROADMAP.md` 有表）
+### 第 1 期做了什么
 
-PDF 交给 engine-pdf，七期：
-
-1. 换底层
-2. PDF 的字能搜
-3. PDF 进知识库
-4. 阅读器换成引擎的
-5. 整理页面、表单、签名、密码
-6. 界面排查和旧页面重画
-7. 真实验收和正式版
-
-真实验收上限 $5。engine-pdf 跟着补到 v0.9.0（第 4、5 期，第 5 期收尾打 tag）。
-
-你在提问里定的：
-
-- **标注**：留在库里（Zotero 格式），文献库加「导出带标注的 PDF」另存一份；PDF 原文件不动。
-- **阅读器**：一定有看、查找、目录、缩略图、引用跳页亮段；另加全套标注、整理页面、表单签名密码。不做可搜索副本。
-- **界面那一期**：放倒数第二期（第 6 期），连没重画的旧页面（技能、导入、设置旧块）一起照 R1 重画。
-- **两处修复**：并进 1.2.0，第 7 期一起装。
-
-我定的（理由在 `0042`）：
-
-- 开 `pdfium`。
-- 文献库**所有** PDF 后台取字、能搜（扫描页本机识别、不花钱），进知识库要你「种进」。
-- 识别出的字按文件存在 `pdf-text.db`（不进备份、重建索引不用重识别）。
-- 整理、填表、签名都存成同一条文献下的新附件。
-- 给模型新开「PDF」一组工具（引擎的只读工具 + Mathpix）。
-- Mathpix 由引擎记账，用量圈把引擎账本算进来。
-
-### 两处界面修复（并进 1.2.0）
-
-1. **选模型时列表来回抽搐**：
-   - 原因：弹出层翻到按钮上面时，高矮跟着悬停的那一家变（Anthropic 6 个模型、DeepSeek 2 个），左边一列跟着上下挪，鼠标底下换了一家，又变高矮，来回循环。实测换一家时上沿挪 167px。
-   - 修法：每家的清单叠在同一格、只显示一份，弹出层一直是最长那份的高度。另外，悬停换一家要「停一下」，鼠标斜着往右边去时扫过别家不换（菜单常见的做法）。键盘打开后焦点也落进弹出层了，以前没落进去。
-2. **用量框被窗口截掉**：
-   - 原因：首页的明细框固定往下开，窗口矮时底边出了窗口（880 高的窗口里底边到 915）。
-   - 修法：改成放在 body 上、贴着小圈。首页先往下，放不下就翻上去；对话里先往上；还放不下就在框里滚。
-3. 两处共用新的 `useAnchoredPop`（打开时量一次本来多高再定方向；第 6 期下拉、菜单都并到它）。
-
-改的文件：
-
-- 前端：`src/shared/controls.tsx`（`useAnchoredPop`、`offStage`）、`src/chat/ModelPicker.tsx`、`src/chat/Usage.tsx`、`src/styles/app.css`
-- 文档：`docs/decisions/0042-v1.2.0-plan.md`（新）、`ROADMAP.md`、`docs/requirements.md`、`docs/decisions/README.md`、`docs/decisions/0034`（状态指到 0042）、本文件
-- engine-pdf：`ROADMAP.md` 加「v0.9.0 接 Pith（Pith 1.2.0，计划）」一节，`HANDOFF.md`「下一步」
+- **钉 engine-pdf `v0.8.0`，开 `pdfium`**：`scripts/pdfium.sh` 把 engine-pdf 的 PDFium 静态库 APFS 克隆到 `src-tauri/vendor/pdfium/`（不进 Git），`.cargo/config.toml` 指过去；`pnpm check`、`app:dev`、`app:build`、`app:install` 先跑它。版本号改成 1.2.0（三处）。
+- **新模块 `src-tauri/src/pdf/`**：`pages`（先取每页文字层，再把没字的页在本机识别，有上限、能停）、`fetched_text`（下载、取回的 PDF，最多现场识别 40 页扫描页，页和页之间换页符）、`mathpix`（报价、上传、等、下载、删副本、记账都在引擎）。
+- **事实调查、对话联网、概念研究「查文献库」的 PDF 取字**换成引擎：扫描件以前报「取文字失败」，现在有字了。
+- **联网取回的 PDF 按页切块**：migration 0013 给 `web_blocks` 加 `page`；给模型看时换页说「（第 3 页）」，页边注写「第 3 页」，存进知识库时段落块带页码。
+- **概念研究解析 PDF**：Mathpix 换成引擎的（模拟模式用引擎的假服务）；本机解析扫描页也在本机识别。删了 `concept/mathpix.rs` 和合成的 Mathpix 回复。
+- **Mathpix 的钱**：引擎记进共用账本（App 名「Pith」，开发版、测试「Pith（测试）」）；`agent::usage::Ledger` 把 Pith 自己名字的那几行读进来（用途「PDF 识别」），用量圈、月上限照算，Pith 不另记。
+- **删了 `pdf-extract`**，`THIRD_PARTY.md` 改了。
 
 ### 测试
 
-- `pnpm check` 全过：Rust 568 个、前端 29 个、Word 加载项 23 个（这一轮只改了前端和文档，没加 Rust 测试）。
-- `?mock` 里验过（1260×880、1260×1300、900×520、对话页 1260×820）：
-  - 选模型：五家依次切换，弹出层上沿、高度都不变（133 / 403px）；真鼠标悬停换家正常。
-  - 用量框：
-    - 首页矮窗口翻到上面；高窗口往下开；900×520 时翻上去、在框里滚；
-    - 对话页往上开；
-    - 点框里面不收、点外面收。
+- `pnpm check` 全过：Rust 573 个、前端 29 个、Word 加载项 23 个。
+- 新的 `src-tauri/src/pdf/tests.rs`（engine-pdf 生成的样本）：每页的字不缺不乱（英、中）、页标签、扫描页按上限识别、读不了的说原因、Mathpix 模拟不记账、过月上限一个请求都不发、共用账本里只算 Pith 的、取回的 PDF 按页切块。
+- 真实文件（手动，`cargo test -p pith -- --ignored real_copy_pdfs --nocapture`）：`~/ResearchLab-test` 里 28 份论文 PDF 每份都读得出（每份 0.3 秒以内，期刊的页标签都在，知网论文中文干净）；这份副本里没有扫描件。
+- 事实调查的合成 PDF 夹具一行太长伸出了页面，PDFKit 只取页面里的字，改成折行（真实 PDF 不会这样）。
 
-提交：
-
-- Pith：`v1.2.0: plan, fix model picker jitter and usage popover clipping`
-- engine-pdf：`v0.9.0: plan for pith`（只改文档，没打 tag）
+提交：`v1.2.0: phase 1, pdf text and mathpix through engine-pdf`
 
 ## 等你
 

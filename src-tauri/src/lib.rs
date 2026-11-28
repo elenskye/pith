@@ -20,6 +20,7 @@ mod library;
 mod local;
 mod metadata;
 mod paths;
+mod pdf;
 mod protocol;
 mod reader;
 mod research;

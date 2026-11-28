@@ -238,7 +238,11 @@ pub fn iso_to_zotero_time(s: &str) -> String {
 /// 现在的 UTC 时间，库里的格式「YYYY-MM-DDTHH:MM:SS.mmmZ」（毫秒，与 schema 约定的 strftime('%Y-%m-%dT%H:%M:%fZ') 一致）。
 pub fn now_iso() -> String {
     let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let (secs, ms) = (d.as_secs() as i64, d.subsec_millis());
+    iso_from_unix(d.as_secs() as i64, d.subsec_millis())
+}
+
+/// Unix 秒（加毫秒）写成库里的 UTC 格式（engine 的共用账本记的是 Unix 秒）
+pub fn iso_from_unix(secs: i64, ms: u32) -> String {
     let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
     // Howard Hinnant 的 civil_from_days
     let z = days + 719468;

@@ -92,7 +92,7 @@ pith/
 │                               secret（密钥：正式版钥匙串，其余内存或文件）、extract（提炼要求、出处核对、数值换算、合成规范）、
 │       │                       planner（论文 → 给模型看的文字、文档计划的核对与预览）、apply（排版、校验、只检查项、报告）、store（成果存档）
 │       ├── concept/            概念研究（v0.4，`decisions/0024`、`0025`）：commands（`concept_*` 命令、设置、组装接口、后台执行）、store（concept_* 表）、
-│       │                       search（段落进 search.db）、responses（OpenAI Responses + 网页搜索）、mathpix、library（文献库作反方来源、加入文献库）、keys
+│       │                       search（段落进 search.db）、responses（OpenAI Responses + 网页搜索）、library（文献库作反方来源、加入文献库）、keys
 │       └── research/           事实调查（v0.3，`decisions/0020`、`0022`）：commands（`research_*` 命令、设置、组装接口、后台执行）、store（存进 research_* 表）、
 │                               anthropic（流式、网页搜索、pause_turn；ClaudeSearch；ClaudeFetch：下载失败时的网页抓取）、openai（OpenAI 兼容，DeepSeek）、tavily、meter（发送前按最坏情况查月上限、记账）、
 │                               download（本机下载：限速、拒内网、自己跟跳转；WithFallback：失败了改用 Claude 网页抓取）、content（HTML / PDF / XLSX / CSV / DOCX 取正文）、snapshot（快照文件）、
@@ -274,7 +274,7 @@ format_apply ─▶ 排版器改副本 ─▶ 校验器（另一套解析器）�
 ```
 文献库里一本书的 EPUB 附件 ─concept_text_prepare─▶ 解析（目录分单元 → 逐块认角色 → 段落号 → 页码）─▶ 结构预览 ─concept_text_save─▶ 存（导入前备份）
    译本：连上原著，按章对齐（段数相同的一段对一段；不同的用章内单调对齐，允许一对多、多对一和落空，v0.5）；段落进 search.db
-   PDF：concept_text_prepare 算页数和费用 ─concept_pdf_convert─▶ Mathpix v3/pdf（lines.json → 段落，页码 = 页序；用完 DELETE）或本机取文字
+   PDF：concept_text_prepare 算页数和费用 ─concept_pdf_convert─▶ engine-pdf 的 Mathpix（lines.json → 段落，页码 = 物理页码；用完 DELETE，账在引擎的共用账本）或本机取文字（扫描页本机识别）
 入口（一章 / 划选的段落 / 问题 → 本地检索勾选 / 概念 → 中英检索词勾选 / 已有卡片）+ 技能 ─concept_run_prepare（不联网）─▶ 确认框（每步发什么、最坏费用）
    ─concept_run_execute（后台，事件 concept-progress / concept-done）─▶ 按技能的步骤：模型 / 查文献库 / 网页检索（v0.3 的下载器）
    ─▶ 每步的输出核对后才进研究（核不上的拦下）─▶ 卡片 + 关系 ─▶ 关系图、导出 Markdown / HTML / Word、Word 搜索窗里的「卡片里的原文」
@@ -311,3 +311,11 @@ format_apply ─▶ 排版器改副本 ─▶ 校验器（另一套解析器）�
 ## 资源约束
 
 M3 Pro / 18 GB：不常驻解析服务或大模型；PDF 文本提取按需、可取消。本机的向量和重排服务各占约 1.6 GB，用到时才启动、闲置 15 分钟停。
+
+## PDF（1.2.0 起交给 engine-pdf，`decisions/0042`）
+
+- **一处接线**：`src-tauri/src/pdf/`。`pdf::pages` 读整份（先取每页文字层，再把没字的页按顺序在本机 Vision 识别，有上限、能停）；`pdf::fetched_text` 给下载、取回的 PDF（最多现场识别 40 页扫描页，页和页之间放换页符 `\f`）；`pdf::mathpix` 是 Mathpix（报价、上传、等、下载、删副本、记账都在引擎）。页码一律是物理页码（从 1 起），页标签另给。引擎的 `Document` 不跨线程。
+- **谁用**：`research/content.rs`（事实调查、对话的 `web_fetch`、概念研究的「查文献库」都经它）；联网取回的 PDF 按换页符分页切块，`web_blocks.page` 记页码，给模型看时换页说「（第 3 页）」，页边注写「第 3 页」；概念研究解析 PDF（Mathpix 或本机）。
+- **PDFium**：engine-pdf 开 `pdfium`（补连字、中文框），静态库由 `scripts/pdfium.sh` 从 engine-pdf 的 `local/pdfium/` APFS 克隆到 `src-tauri/vendor/pdfium/`（不进 Git），`.cargo/config.toml` 的 `PDFIUM_STATIC_LIB_PATH` 指过去；`pnpm check`、`app:dev`、`app:build`、`app:install` 先跑它。
+- **Mathpix 的钱**：月上限照 Pith（`Meter::check`），要不要问照引擎（概念研究的确认框每次都问，更严）。引擎记进共用账本 `~/Library/Application Support/engine-pdf/mathpix-ledger.jsonl`（App 名：正式版「Pith」，开发版、测试、指定了数据目录的「Pith（测试）」；`cargo test` 记在数据目录的 `engine-ledger/`）；`agent::usage::Ledger::all` 把 Pith 自己名字的行读进来（用途「PDF 识别」），用量圈、月上限照算，Pith 不另记。模拟模式用引擎的 `FakeTransport::echo()`。
+

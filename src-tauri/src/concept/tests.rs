@@ -13,8 +13,8 @@ use concept_engine::mock::MockModel;
 use concept_engine::model::{CardKind, Category, Run, RunStatus, Scope, SourceOrigin, Status};
 use concept_engine::prompts::Books;
 use concept_engine::skill::{self, Entry};
-use concept_engine::text::{self, Role};
-use concept_engine::{audit, mathpix as text_mathpix};
+use concept_engine::text;
+use concept_engine::audit;
 use research_engine::model::ModelRef;
 use research_engine::ports::{ErrorKind, Model, ModelRequest, Purpose, Search};
 use rusqlite::Connection;
@@ -22,9 +22,8 @@ use serde_json::{Value, json};
 
 use super::commands::{self, Format};
 use super::library::{self as shelf, Copying, DbShelf};
-use super::mathpix::Mathpix;
 use super::responses::{self, OpenAiSearch, Responses};
-use super::{fixtures, search, store};
+use super::{search, store};
 use crate::agent::usage::{Ledger, Prices};
 use crate::db::tests::temp_dir;
 use crate::edit::{self, ItemPatch};
@@ -415,87 +414,7 @@ fn openai_web_search_tool() {
 }
 
 // ---------- Mathpix ----------
-
-fn mathpix_server(fail: bool) -> FakeServer {
-    let polls = std::sync::atomic::AtomicU32::new(0);
-    FakeServer::start(move |r| match (r.method.as_str(), r.path.as_str()) {
-        ("POST", "/v3/pdf") => Resp::json(200, r#"{"pdf_id":"pdf-123"}"#),
-        ("GET", "/v3/pdf/pdf-123") => {
-            let n = polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if fail {
-                Resp::json(200, r#"{"status":"error","error":"bad pdf"}"#)
-            } else if n == 0 {
-                Resp::json(200, r#"{"status":"split","num_pages":2,"percent_done":10}"#)
-            } else {
-                Resp::json(200, r#"{"status":"completed","num_pages":2,"num_pages_completed":2,"percent_done":100}"#)
-            }
-        }
-        ("GET", "/v3/pdf/pdf-123.lines.json") => Resp::json(200, fixtures::SAMPLE_LINES),
-        ("GET", "/v3/pdf/pdf-123.mmd") => Resp::new(200, "text/plain", fixtures::SAMPLE_MMD),
-        ("DELETE", "/v3/pdf/pdf-123") => Resp::json(200, "{}"),
-        _ => Resp::json(404, "{}"),
-    })
-}
-
-#[test]
-fn mathpix_upload_poll_download_delete() {
-    let dir = temp_dir("concept-mathpix");
-    let s = mathpix_server(false);
-    let mut m = Mathpix::new(Some(&s.base), "pith_app:0123456789abcdef0123", meter(&dir, 30.0)).unwrap();
-    m.poll = Duration::from_millis(10);
-    let done = m.convert(b"%PDF-1.4 fake", "short.pdf", 2, &AtomicBool::new(false), &|_| {}).unwrap();
-    assert_eq!((done.pdf_id.as_str(), done.pages, done.deleted), ("pdf-123", 2, true));
-    assert!((done.cost_usd - 0.01).abs() < 1e-12);
-    let reqs = s.requests();
-    let up = &reqs[0];
-    assert_eq!((up.header("app_id"), up.header("app_key")), (Some("pith_app"), Some("0123456789abcdef0123")));
-    assert!(up.header("content-type").unwrap().starts_with("multipart/form-data; boundary="));
-    assert!(up.body.contains("name=\"file\"; filename=\"short.pdf\"") && up.body.contains("name=\"options_json\"") && up.body.contains("%PDF-1.4 fake"));
-    assert_eq!(reqs.iter().filter(|r| r.method == "GET" && r.path == "/v3/pdf/pdf-123").count(), 2);
-    assert_eq!(reqs.last().unwrap().method, "DELETE");
-    let calls = Ledger::new(&dir).all().unwrap();
-    assert_eq!((calls[0].provider.as_str(), calls[0].kind.as_str(), calls[0].searches), ("mathpix", "convert", 2));
-    // 行拼段落：标题、跨页的一段（页码 1–2）、第二段、脚注；页眉页码去掉
-    let t = text_mathpix::from_lines(&done.lines, done.mmd.as_deref(), "short", None).unwrap();
-    assert_eq!(t.paragraphs.iter().map(|p| p.role).collect::<Vec<_>>(), [Role::Heading, Role::Body, Role::Body, Role::Note]);
-    let p1 = &t.paragraphs[1];
-    assert_eq!(p1.text, "分工越细，每个人能做的活就越专，但前提是市场足够大，否则多做出来的东西卖不出去。");
-    assert_eq!(t.paragraph_pages(p1.seq).as_deref(), Some("1–2"));
-    assert_eq!((p1.key.as_str(), t.paragraphs[2].page.as_deref()), ("1", Some("2")));
-}
-
-#[test]
-fn mathpix_failures_still_delete_and_charge() {
-    let dir = temp_dir("concept-mathpix-fail");
-    let s = mathpix_server(true);
-    let mut m = Mathpix::new(Some(&s.base), "pith_app:0123456789abcdef0123", meter(&dir, 30.0)).unwrap();
-    m.poll = Duration::from_millis(10);
-    let e = m.convert(b"%PDF", "x.pdf", 3, &AtomicBool::new(false), &|_| {}).unwrap_err();
-    assert!(e.message.contains("bad pdf"));
-    assert!(s.requests().iter().any(|r| r.method == "DELETE"));
-    let calls = Ledger::new(&dir).all().unwrap();
-    assert!(calls[0].estimated && (calls[0].cost_usd - 0.015).abs() < 1e-12);
-    // 密钥不对：上传就被拒，不记钱
-    let bad = FakeServer::start(|_| Resp::json(401, r#"{"error":"Invalid credentials"}"#));
-    let m = Mathpix::new(Some(&bad.base), "pith_app:0123456789abcdef0123", meter(&dir, 30.0)).unwrap();
-    assert_eq!(m.convert(b"%PDF", "x.pdf", 3, &AtomicBool::new(false), &|_| {}).unwrap_err().kind, ErrorKind::Fatal);
-    assert_eq!(Ledger::new(&dir).all().unwrap().len(), 1);
-    // 超预算：不上传
-    let m = Mathpix::new(Some(&bad.base), "pith_app:0123456789abcdef0123", meter(&dir, 0.001)).unwrap();
-    assert_eq!(m.convert(b"%PDF", "x.pdf", 3, &AtomicBool::new(false), &|_| {}).unwrap_err().kind, ErrorKind::Budget);
-    assert_eq!(bad.requests().len(), 1);
-    assert!(Mathpix::new(None, "no-pair", meter(&dir, 1.0)).is_err());
-}
-
-#[test]
-fn mock_lines_from_local_pages() {
-    let v = fixtures::lines_from_pages(&["Title line\n\nFirst para\nwraps here".into(), "Second page para.".into()]);
-    let t = text_mathpix::from_lines(&v, None, "x", Some("en")).unwrap();
-    // 第一页第二段没有句末标点：接到第二页
-    assert_eq!(t.paragraphs.len(), 2);
-    assert_eq!(t.paragraphs[1].text, "First para wraps here Second page para.");
-    assert_eq!(t.paragraphs[1].breaks.len(), 1);
-}
+// 1.2.0 起交给 engine-pdf：上传、轮询、下载、删副本、记账是引擎的事（它自己的测试），Pith 这边的接线在 `pdf/tests.rs`。
 
 // ---------- 端到端：真实的接口实现 ----------
 

@@ -1,6 +1,6 @@
 [package]
 name = "pith"
-version = "1.1.0"
+version = "1.2.0"
 description = "Pith：本地优先的研究工作台"
 edition.workspace = true
 publish.workspace = true
@@ -32,7 +32,9 @@ ureq = { version = "3.5.1", default-features = false, features = ["native-tls", 
 scraper = { version = "0.27", default-features = false }
 encoding_rs = "0.8.44"
 calamine = "0.38.0"
-pdf-extract = "0.12.1"
+# PDF（1.2.0，decisions/0042）：共用的 engine-pdf。`pdfium` 补回取丢的连字（PDFium 静态链接，scripts/pdfium.sh），
+# `fake` 是开发版、模拟模式里的 Mathpix
+engine-pdf = { git = "https://github.com/elenskye/engine-pdf", tag = "v0.8.0", features = ["pdfium", "fake"] }
 
 # 只有 Mac 用得上的依赖（钥匙串）。Linux 上不编译，云端开发环境才编得过（CLAUDE.md 规则 7）
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -47,4 +49,5 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData"] }
 
 [dev-dependencies]
+engine-pdf = { git = "https://github.com/elenskye/engine-pdf", tag = "v0.8.0", features = ["pdfium", "fake", "samples"] }
 roxmltree = "0.21"

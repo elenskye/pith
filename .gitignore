@@ -16,3 +16,6 @@ dist/
 
 # Agent 的临时 worktree
 .claude/worktrees/
+
+# PDFium 的静态库（scripts/pdfium.sh 从 engine-pdf 克隆）
+/src-tauri/vendor/

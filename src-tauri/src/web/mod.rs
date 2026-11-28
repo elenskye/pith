@@ -224,8 +224,13 @@ pub fn render(c: &Connection, page: i64, from: Option<i64>) -> Result<String, St
     let start = from.and_then(|id| all.iter().position(|b| b.id == id)).unwrap_or(0);
     let mut out = format!("「{}」 {}（{}，取于 {}{}）：\n", if p.title.is_empty() { &p.site } else { &p.title }, p.final_url, p.site, p.fetched_at.get(..10).unwrap_or(""), if p.via.is_some() { "，本机下载失败后用 Claude 网页抓取取回" } else { "" });
     let mut used = 0;
+    let mut at_page = None;
     for (i, b) in all.iter().enumerate().skip(start) {
-        let line = if b.role == "heading" { format!("\n## {}", b.text) } else { format!("\n[W{}] {}", b.id, b.text) };
+        let mut line = if b.role == "heading" { format!("\n## {}", b.text) } else { format!("\n[W{}] {}", b.id, b.text) };
+        // PDF：换页时说一声（物理页码）
+        if b.page.is_some() && b.page != at_page {
+            line = format!("\n（第 {} 页）{line}", b.page.unwrap_or(0));
+        }
         let w = crate::kb::read::weight(&line);
         if used + w > PAGE_BUDGET && used > 0 {
             let left = all.len() - i;
@@ -233,6 +238,7 @@ pub fn render(c: &Connection, page: i64, from: Option<i64>) -> Result<String, St
             return Ok(out);
         }
         used += w;
+        at_page = b.page;
         out.push_str(&line);
         out.push('\n');
     }

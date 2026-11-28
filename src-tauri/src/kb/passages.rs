@@ -175,7 +175,7 @@ fn blocks_of(c: &Connection, id: i64) -> Result<Option<Vec<Block>>, String> {
         if blocks.is_empty() {
             return Ok(None);
         }
-        return Ok(Some(blocks.into_iter().map(|b| Block { role: b.role, key: String::new(), unit_key: String::new(), unit_label: b.heading, page: None, text: b.text }).collect()));
+        return Ok(Some(blocks.into_iter().map(|b| Block { role: b.role, key: String::new(), unit_key: String::new(), unit_label: b.heading, page: b.page.map(|p| p.to_string()), text: b.text }).collect()));
     }
     if !body.trim().is_empty() {
         return Ok(Some(chunk(&body)));
