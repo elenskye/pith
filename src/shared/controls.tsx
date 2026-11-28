@@ -28,6 +28,72 @@ export function usePresence(open: boolean, ms = 160) {
   return { mounted, leaving };
 }
 
+export type PopPos = { left: number; top?: number; bottom?: number; width: number; maxHeight: number; up: boolean };
+
+/**
+ * 贴着按钮的弹出层（放在 body 上、position: fixed；选模型、用量都用它）。
+ * 打开时先量出本来多高（第一次还没有位置，调用方照 offStage 在窗口外画），再定方向：
+ * prefer 那边放得下就放那边，放不下而另一边更宽就翻过去；宽、高都收在窗口里，高出来的让内容自己滚。
+ * 只在打开时量一次：开着的时候内容变了（换一家模型）也不跳。align：start 左边对齐按钮，end 右边对齐。
+ */
+export function useAnchoredPop({
+  open,
+  anchor,
+  pop,
+  width,
+  maxHeight,
+  prefer = "down",
+  align = "start",
+  gap = 6,
+}: {
+  /** 打开、而且弹出层已经挂上了（open && presence.mounted） */
+  open: boolean;
+  anchor: React.RefObject<HTMLElement | null>;
+  pop: React.RefObject<HTMLElement | null>;
+  width: number;
+  maxHeight: number;
+  prefer?: "down" | "up";
+  align?: "start" | "end";
+  gap?: number;
+}) {
+  const [pos, setPos] = useState<PopPos | null>(null);
+  const natural = useRef(0);
+  useLayoutEffect(() => {
+    if (!open || !anchor.current) return;
+    // 关上时留着上次的位置（退场在原处演）；再打开时先撤掉高度上限量一次本来多高
+    const el = pop.current;
+    if (el) {
+      const prev = el.style.maxHeight;
+      el.style.maxHeight = "none";
+      natural.current = el.scrollHeight;
+      el.style.maxHeight = prev;
+    } else natural.current = maxHeight;
+    const place = () => {
+      const r = anchor.current?.getBoundingClientRect();
+      if (!r) return;
+      const w = Math.min(width, innerWidth - 16);
+      const below = innerHeight - r.bottom - gap - 8;
+      const above = r.top - gap - 8;
+      const need = Math.min(maxHeight, natural.current);
+      const first = prefer === "down" ? below : above;
+      const other = prefer === "down" ? above : below;
+      const flip = first < need && other > first;
+      const up = prefer === "down" ? flip : !flip;
+      const mh = Math.max(120, Math.min(maxHeight, up ? above : below));
+      const x = align === "end" ? r.right - w : r.left;
+      const left = Math.max(8, Math.min(x, innerWidth - w - 8));
+      setPos(up ? { left, bottom: innerHeight - r.top + gap, width: w, maxHeight: mh, up } : { left, top: r.bottom + gap, width: w, maxHeight: mh, up });
+    };
+    place();
+    addEventListener("resize", place);
+    return () => removeEventListener("resize", place);
+  }, [open, width, maxHeight, prefer, align, gap]); // eslint-disable-line react-hooks/exhaustive-deps
+  return pos;
+}
+
+/** 还没定位置时：在窗口外照同样的宽度画一遍，好量出本来多高 */
+export const offStage = (width: number): React.CSSProperties => ({ left: -9999, top: 0, width, visibility: "hidden" });
+
 /** 一栏横着放不下的（集合、知识库、范围）：鼠标滚轮竖着滚也能左右走（触控板两指横滑本来就行） */
 export function useWheelX(ref: React.RefObject<HTMLElement | null>) {
   useEffect(() => {

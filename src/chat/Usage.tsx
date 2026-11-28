@@ -1,10 +1,12 @@
 // 输入框下面一行（1.1.0，decisions/0036）：左边是用哪个模型（点开两层：先选一家、再选模型，decisions/0041），右边是本月花了多少的小圈（点开看明细）。
 // 花钱只看月上限（decisions/0030）：不逐次确认，这里一直看得见。
+// 明细弹出层放在 body 上、贴着小圈：首页先往下放，放不下就翻到上面；对话里先往上；还是放不下就在框里滚（以前会被窗口截掉）。
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type UsageSummary } from "@/shared/ipc";
 import { ModelPicker } from "@/chat/ModelPicker";
-import { usePresence } from "@/shared/controls";
+import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { useNav } from "@/app/nav";
 import { money } from "@/research/labels";
 
@@ -34,10 +36,10 @@ export function DayBars({ days, height = 34 }: { days: number[]; height?: number
   );
 }
 
-function useClickAway(open: boolean, ref: React.RefObject<HTMLElement | null>, close: () => void) {
+function useClickAway(open: boolean, refs: React.RefObject<HTMLElement | null>[], close: () => void) {
   useEffect(() => {
     if (!open) return;
-    const off = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && close();
+    const off = (e: MouseEvent) => !refs.some((r) => r.current?.contains(e.target as Node)) && close();
     const esc = (e: KeyboardEvent) => e.key === "Escape" && close();
     window.addEventListener("mousedown", off);
     window.addEventListener("keydown", esc);
@@ -45,8 +47,10 @@ function useClickAway(open: boolean, ref: React.RefObject<HTMLElement | null>, c
       window.removeEventListener("mousedown", off);
       window.removeEventListener("keydown", esc);
     };
-  }, [open, ref, close]);
+  }, [open, close]); // eslint-disable-line react-hooks/exhaustive-deps
 }
+
+const POP_W = 310;
 
 export function UsageLine({ conversation, below }: { conversation?: string | null; below?: boolean }) {
   const nav = useNav();
@@ -55,8 +59,11 @@ export function UsageLine({ conversation, below }: { conversation?: string | nul
   const usage = useQuery({ queryKey: ["usage", conversation ?? null], queryFn: () => api.usageSummary(conversation), staleTime: 5_000 });
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
-  useClickAway(open, wrap, () => setOpen(false));
+  const spend = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  useClickAway(open, [wrap, popRef], () => setOpen(false));
   const pop = usePresence(open);
+  const pos = useAnchoredPop({ open: open && pop.mounted, anchor: spend, pop: popRef, width: POP_W, maxHeight: 560, prefer: below ? "down" : "up", align: "end", gap: 8 });
   const s = status.data;
   const u = usage.data;
   if (!s || !u) return <div className="use-line" />;
@@ -82,19 +89,44 @@ export function UsageLine({ conversation, below }: { conversation?: string | nul
           </button>
         }
       />
-      <button className={`use-spend ${open ? "is-open" : ""}`} onClick={() => setOpen(!open)} aria-label="本月用量">
+      <button ref={spend} className={`use-spend ${open ? "is-open" : ""}`} onClick={() => setOpen(!open)} aria-label="本月用量" aria-expanded={open}>
         <UsageRing spent={u.spentUsd} budget={u.budgetUsd} />
         <span className="num">{money(u.spentUsd)}</span>
       </button>
-      {pop.mounted && <UsagePop u={u} leaving={pop.leaving} onMore={() => (setOpen(false), nav.openSettings("keys"))} />}
+      {pop.mounted &&
+        createPortal(
+          <UsagePop
+            ref={popRef}
+            u={u}
+            leaving={pop.leaving}
+            style={pos ? { left: pos.left, top: pos.top, bottom: pos.bottom, width: pos.width, maxHeight: pos.maxHeight } : offStage(POP_W)}
+            up={!!pos?.up}
+            onMore={() => (setOpen(false), nav.openSettings("keys"))}
+          />,
+          document.body,
+        )}
     </div>
   );
 }
 
-function UsagePop({ u, leaving, onMore }: { u: UsageSummary; leaving: boolean; onMore: () => void }) {
+function UsagePop({
+  ref,
+  u,
+  leaving,
+  style,
+  up,
+  onMore,
+}: {
+  ref: React.Ref<HTMLDivElement>;
+  u: UsageSummary;
+  leaving: boolean;
+  style: React.CSSProperties;
+  up: boolean;
+  onMore: () => void;
+}) {
   const left = Math.max(0, u.budgetUsd - u.spentUsd);
   return (
-    <div className={`use-pop is-usage ${leaving ? "is-leaving" : ""}`}>
+    <div ref={ref} className={`use-pop is-usage ${up ? "is-up" : ""} ${leaving ? "is-leaving" : ""}`} style={style} role="dialog" aria-label="本月用量">
       <div className="use-head">
         <UsageRing spent={u.spentUsd} budget={u.budgetUsd} size={54} stroke={4} />
         <div>
