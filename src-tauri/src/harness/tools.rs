@@ -4,7 +4,8 @@
 //! - 知识库：`kb_search`（按意思和词找段落）、`kb_read`（上下文、整章、目录、对照译文），只读；回答里写段落的编号 `[P123]`，
 //!   程序换成 [1] 和页边注（`crate::kb::cite`）；
 //! - 文献库：`library_search`、`library_item`（只读）；
-//! - 联网：`web_search`（搜）、`web_fetch`（取回一页、存快照，每段一个编号 `[W12]`），1.1.0 第 4 期。
+//! - 联网：`web_search`（搜）、`web_fetch`（取回一页、存快照，每段一个编号 `[W12]`），1.1.0 第 4 期；
+//! - PDF：engine-pdf 的 `pdf_*`（1.2.0 第 2 期，`crate::pdf::tools`）：说明和参数照引擎的清单，文件写文献库里的 `PDF-12`。
 //!
 //! 只读的（计算、查知识库、查文献库、联网、子代理）一批里并行跑，最多 `Limits::parallel` 个一起；问题卡、交付卡按顺序。
 //! 工具名用英文（各家接口都认），说明用中文。工具是 Rust 写的，只做程序该做的：给数、给条目，不规定回答怎么写（`0030`）。
@@ -27,6 +28,10 @@ pub trait Env: Send + Sync {
     fn web_search(&self, query: &str, limit: usize) -> Result<(String, usize), String>;
     /// 取回一页（`from`：从这一块接着读）：（给模型看的文字, 网站）
     fn web_fetch(&self, url: &str, from: Option<i64>) -> Result<(String, String), String>;
+    /// 文献库里的 PDF（engine-pdf 的工具，1.2.0）：交回给模型看的文字
+    fn pdf(&self, name: &str, _input: &Value) -> Result<String, String> {
+        Err(format!("这里用不了 {name}。"))
+    }
 }
 
 /// 知识库检索的结果（已经写成给模型看的文字）
@@ -41,7 +46,7 @@ pub struct KbFound {
 /// `kb_read` 的参数（和知识库那边是同一个）
 pub use crate::kb::read::Req as KbRead;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LibHit {
     pub id: i64,
     pub title: String,
@@ -49,6 +54,10 @@ pub struct LibHit {
     pub year: Option<i64>,
     pub container: String,
     pub item_type: String,
+    /// 这条文献的 PDF（1.2.0）：「PDF-12（23 页）」，pdf_* 工具用这个编号
+    pub pdfs: Vec<String>,
+    /// PDF 里的字命中的页：「PDF-12 第 5 页（印刷页 112）：……」
+    pub pages: Vec<String>,
 }
 
 pub struct ToolOut {
@@ -155,7 +164,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "文献库",
         name: "library_search",
-        description: "在站主的文献库里搜条目（标题、作者、标签、摘要、笔记）。返回条目号、第一作者、年份、标题、期刊或书名。",
+        description: "在站主的文献库里搜条目（标题、作者、标签、摘要、笔记、PDF 里的字）。返回条目号、第一作者、年份、标题、期刊或书名、PDF 的编号（如 PDF-12），PDF 里的字命中时列出是哪一页和那一页里的一句。",
         schema: || json!({ "type": "object", "properties": { "query": { "type": "string", "description": "搜索词；英文文献用英文词" }, "limit": { "type": "integer", "minimum": 1, "maximum": 20 } }, "required": ["query"] }),
         read_only: true,
     },
@@ -180,6 +189,15 @@ pub static TOOLS: &[Tool] = &[
         schema: || json!({ "type": "object", "properties": { "url": { "type": "string" }, "from": { "type": "string", "description": "接着读：从这一段起，如 W123" } }, "required": ["url"] }),
         read_only: true,
     },
+    // PDF：说明和参数从 engine-pdf 的清单来（`specs` 里换上），这里的 description 空着
+    Tool { plugin: "PDF", name: "pdf_info", description: "", schema: || crate::pdf::tools::params("pdf_info"), read_only: true },
+    Tool { plugin: "PDF", name: "pdf_read", description: "", schema: || crate::pdf::tools::params("pdf_read"), read_only: true },
+    Tool { plugin: "PDF", name: "pdf_find", description: "", schema: || crate::pdf::tools::params("pdf_find"), read_only: true },
+    Tool { plugin: "PDF", name: "pdf_outline", description: "", schema: || crate::pdf::tools::params("pdf_outline"), read_only: true },
+    Tool { plugin: "PDF", name: "pdf_annotations", description: "", schema: || crate::pdf::tools::params("pdf_annotations"), read_only: true },
+    Tool { plugin: "PDF", name: "pdf_mathpix_quote", description: "", schema: || crate::pdf::tools::params("pdf_mathpix_quote"), read_only: true },
+    // 花钱：按顺序跑，子代理不给
+    Tool { plugin: "PDF", name: "pdf_mathpix", description: "", schema: || crate::pdf::tools::params("pdf_mathpix"), read_only: false },
 ];
 
 /// 一次对话能用的工具（子代理用的是去掉问题卡、交付卡、再派的一份）
@@ -201,7 +219,7 @@ impl Toolbox {
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {
-        self.tools().map(|t| ToolSpec { name: t.name.into(), description: t.description.into(), input_schema: (t.schema)() }).collect()
+        self.tools().map(|t| ToolSpec { name: t.name.into(), description: if t.description.is_empty() { crate::pdf::tools::description(t.name) } else { t.description.into() }, input_schema: (t.schema)() }).collect()
     }
 
     /// 查、读、算这类（只读的）工具：跟着它写的文字是过程话
@@ -337,6 +355,23 @@ impl Toolbox {
                     Err(e) => ToolOut::error(format!("搜不了：{e}")),
                 }
             }
+            n if n.starts_with("pdf_") => {
+                let file = s("file");
+                let pages = pdf_pages(input);
+                let (kind, what) = match n {
+                    "pdf_read" => ("read", format!("读了 {file}{pages}")),
+                    "pdf_find" => ("search", format!("在 {file} 里找「{}」", short(&s("query"), 20))),
+                    "pdf_mathpix" => ("read", format!("用 Mathpix 识别了 {file}{pages}")),
+                    "pdf_mathpix_quote" => ("lib", format!("问了 {file}{pages} 用 Mathpix 要多少钱")),
+                    "pdf_outline" => ("lib", format!("看了 {file} 的目录")),
+                    "pdf_annotations" => ("lib", format!("看了 {file}{pages} 上的标注")),
+                    _ => ("lib", format!("看了 {file} 的页数和信息")),
+                };
+                match ctx.env.pdf(n, input) {
+                    Ok(text) => ToolOut::ok(text, Step::new(kind, what)),
+                    Err(e) => ToolOut::error(e),
+                }
+            }
             "web_fetch" => {
                 let url = s("url");
                 let from = input.get("from").and_then(Value::as_str).and_then(|h| h.trim().trim_start_matches(['W', 'w']).parse().ok());
@@ -382,8 +417,31 @@ fn format_hits(q: &str, hits: &[LibHit]) -> String {
         let by = if h.creator.is_empty() { String::new() } else { format!("{} ", h.creator) };
         let container = if h.container.is_empty() { String::new() } else { format!(" · {}", h.container) };
         out.push_str(&format!("[条目 {}] {by}{year}《{}》{container} · {}\n", h.id, h.title, h.item_type));
+        if !h.pdfs.is_empty() {
+            out.push_str(&format!("   {}\n", h.pdfs.join("；")));
+        }
+        for p in &h.pages {
+            out.push_str(&format!("   {p}\n"));
+        }
+    }
+    if hits.iter().any(|h| !h.pages.is_empty()) {
+        out.push_str("（PDF 里的字是后台读出来的，扫描页是本机识别的。要读那几页用 pdf_read。）\n");
     }
     out
+}
+
+/// 步骤里写的页：「第 3–5 页」
+fn pdf_pages(input: &Value) -> String {
+    let pages: Vec<i64> = match input.get("pages").or_else(|| input.get("page")) {
+        Some(Value::Array(a)) => a.iter().filter_map(Value::as_i64).collect(),
+        Some(v) => v.as_i64().into_iter().collect(),
+        None => Vec::new(),
+    };
+    match (pages.iter().min(), pages.iter().max()) {
+        (Some(a), Some(b)) if a == b => format!(" 第 {a} 页"),
+        (Some(a), Some(b)) => format!(" 第 {a}–{b} 页"),
+        _ => String::new(),
+    }
 }
 
 /// 子代理交回的报告最多这么长（太长的截断，主对话的上下文不被撑爆）

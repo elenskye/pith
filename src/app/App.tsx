@@ -41,6 +41,12 @@ function Shell() {
   const [tags, setTags] = useState(false);
   const [palette, setPalette] = useState(false);
   const [reading, setReading] = useState<number | null>(null);
+  // 打开到哪一页（搜索命中 PDF 里的字时）；null 回到上次读到的地方
+  const [readPage, setReadPage] = useState<number | null>(null);
+  const read = useCallback((id: number, page?: number) => {
+    setReadPage(page ?? null);
+    setReading(id);
+  }, []);
   const [lakeAt, setLakeAt] = useState<{ x: number; y: number; n: number; run: boolean } | null>(null);
   const [seedPath, setSeedPath] = useState<{ d: string; n: number } | null>(null);
   const [fed, setFed] = useState(false);
@@ -210,13 +216,14 @@ function Shell() {
   return (
     <NavContext.Provider value={nav}>
       <MetadataProvider onReview={toReview}>
-        <ReadContext.Provider value={setReading}>
+        <ReadContext.Provider value={read}>
           {reading !== null && (
             <div className="flex h-full flex-col">
               <ReaderBoundary key={reading} onClose={() => setReading(null)}>
                 <Suspense fallback={<p className="m-auto p-10 text-muted-foreground">正在加载阅读器…</p>}>
                   <Reader
                     attachmentId={reading}
+                    page={readPage ?? undefined}
                     onClose={() => setReading(null)}
                     onShowItem={(id) => {
                       setReading(null);

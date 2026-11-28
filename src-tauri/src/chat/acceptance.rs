@@ -160,6 +160,17 @@ fn real_chat_acceptance() {
                 crate::web::kit(&crate::web::Setup { root: &root, real: true, provider, key: &key, vertex: vertex.clone(), budget_usd: BUDGET, prices: prices.clone(), conversation: Some(&uid) })
             }),
             web: std::sync::OnceLock::new(),
+            make_pdf: Box::new(|| {
+                let att = state.paths.attachments.clone();
+                let st = &state;
+                crate::pdf::tools::PdfTools::new(
+                    crate::pdf::tools::options(&root, false),
+                    Box::new(move |id| st.with_db(|c| crate::pdf::tools::library_pdf(c, &att, id))),
+                    Box::new(|| key(crate::agent::secret::ApiKey::Mathpix)),
+                    Some(crate::research::meter::Meter::new(&root, BUDGET, prices.clone())),
+                )
+            }),
+            pdf: std::sync::OnceLock::new(),
         };
         let seen = Mutex::new(0usize);
         let sink = |e: Event| {

@@ -19,8 +19,8 @@ struct FakeEnv;
 impl Env for FakeEnv {
     fn library_search(&self, query: &str, limit: usize) -> Result<Vec<LibHit>, String> {
         let all = vec![
-            LibHit { id: 1, title: "An Inquiry into the Nature and Causes of the Wealth of Nations".into(), creator: "Smith".into(), year: Some(1776), container: String::new(), item_type: "book".into() },
-            LibHit { id: 2, title: "The Division of Labor Is Limited by the Extent of the Market".into(), creator: "Stigler".into(), year: Some(1951), container: "Journal of Political Economy".into(), item_type: "journalArticle".into() },
+            LibHit { id: 1, title: "An Inquiry into the Nature and Causes of the Wealth of Nations".into(), creator: "Smith".into(), year: Some(1776), container: String::new(), item_type: "book".into(), ..Default::default() },
+            LibHit { id: 2, title: "The Division of Labor Is Limited by the Extent of the Market".into(), creator: "Stigler".into(), year: Some(1951), container: "Journal of Political Economy".into(), item_type: "journalArticle".into(), ..Default::default() },
         ];
         Ok(all.into_iter().filter(|h| query.is_empty() || h.title.to_lowercase().contains(&query.to_lowercase())).take(limit).collect())
     }
@@ -254,7 +254,8 @@ fn a_subagent_reads_with_the_stronger_model_and_reports_back() {
     assert_eq!(sub_reqs.len(), 4);
     assert!(sub_reqs[0].system[0].text.contains("规矩") || sub_reqs[0].system[0].text.contains("子代理"));
     let names: Vec<&str> = sub_reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(names, ["calculate", "kb_search", "kb_read", "library_search", "library_item", "web_search", "web_fetch"]);
+    // 1.2.0 起有只读的 PDF 工具；Mathpix 花钱，子代理不给
+    assert_eq!(names, ["calculate", "kb_search", "kb_read", "library_search", "library_item", "web_search", "web_fetch", "pdf_info", "pdf_read", "pdf_find", "pdf_outline", "pdf_annotations", "pdf_mathpix_quote"]);
     assert_eq!(sub_reqs[0].effort.as_deref(), Some("high"));
     assert!(sub_reqs[0].messages[0].text().starts_with("任务："));
     // 状态行：派的那一格，下面是它的步骤（带它的 id）

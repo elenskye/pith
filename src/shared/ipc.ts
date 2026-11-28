@@ -62,7 +62,12 @@ export type ListRow = {
   /** 「可能重复」视图里的组号与原因 */
   group?: number;
   groupReason?: string;
+  /** 搜索时 PDF 里的字命中了（1.2.0）：最相关的那一页 */
+  pdfHit?: PdfHit;
 };
+
+/** PDF 里命中的一页：page 是物理页码（从 1 起），label 是印刷的页码；pages 是这篇一共几页命中 */
+export type PdfHit = { attachmentId: number; page: number; label: string | null; snippet: string; pages: number };
 
 export type Creator = { role: string; name: string; family: string | null; given: string | null; literal: string | null };
 export type NamedRef = { id: number; name: string };
@@ -1561,6 +1566,20 @@ export type KbUnit = { key: string; label: string; count: number; chars: number;
 /** 面板里读一份材料：目录、这一章的块、要看的那一段、对照（块 id → 对面的文字） */
 export type KbView = { units: KbUnit[]; unit: number; passages: KbPassage[]; focus: number | null; pairs: Record<string, string>; pairTitle: string | null };
 /** 知识库的检索索引：能读的块一共多少、已经有向量的多少 */
+/** 文献库的 PDF 读到哪了（1.2.0）：files 按内容算（同一个文件只算一次）；current 是正在读的那份 */
+export type PdfIndexStatus = {
+  files: number;
+  done: number;
+  locked: number;
+  failed: number;
+  pages: number;
+  ocrPages: number;
+  paused: boolean;
+  warming: boolean;
+  error: string | null;
+  current: { title: string; page: number; pages: number; ocr: boolean } | null;
+};
+
 export type KbIndexStatus = { total: number; done: number; running: boolean; error: string | null; model: string | null; issue: string | null; materials: number };
 
 export const api = {
@@ -1596,6 +1615,8 @@ export const api = {
   /** 读一份材料的原文：给了段落读它那一章，给了章（目录下标）读那一章 */
   kbRead: (material: string, unit: number | null, passage: number | null) => invoke<KbView>("kb_read", { material, unit, passage }),
   kbIndexStatus: () => invoke<KbIndexStatus>("kb_index_status"),
+  pdfIndexStatus: () => invoke<PdfIndexStatus>("pdf_index_status"),
+  pdfIndexPause: (paused: boolean) => invoke<PdfIndexStatus>("pdf_index_pause", { paused }),
   /** 对话里取回的一页存进知识库（网页快照）；kb 空着：第一个知识库 */
   kbSaveWeb: (page: number, kb: string | null, conversation: string | null) => invoke<Material>("kb_save_web", { page, kb, conversation }),
   /** 在后台补齐向量 */

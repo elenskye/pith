@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 use engine_pdf::mathpix::spend::{Entry, Ledger as EngineLedger};
 use engine_pdf::mathpix::{FakeTransport, Keys};
 use engine_pdf::samples::Sample;
+use serde_json::json;
 
 use super::*;
 use crate::agent::usage::{Ledger, Prices};
@@ -161,3 +162,193 @@ fn real_copy_pdfs() {
     }
 }
 
+
+// ---------- 第 2 期：文献库的 PDF 都能搜、对话里能读 ----------
+
+use crate::AppState;
+use crate::edit::{self, ItemPatch};
+use crate::paths::DataPaths;
+
+/// 新库里一条文献、带一个 PDF 附件
+fn library_with(name: &str, title: &str, sample: Sample) -> (crate::db::tests::TempDir, AppState, i64, i64) {
+    let dir = temp_dir(name);
+    let state = AppState::init(DataPaths::new(dir.join("data")));
+    let (item, att) = state
+        .with_db(|c| {
+            let id = edit::item_create(c, "journalArticle", None)?;
+            let mut fields = std::collections::BTreeMap::new();
+            fields.insert("title".to_string(), title.to_string());
+            edit::item_update(c, id, &ItemPatch { fields, ..Default::default() })?;
+            let path = dir.join(sample.filename());
+            std::fs::write(&path, sample.generate().unwrap()).unwrap();
+            let (aid, _) = edit::attachment_add(c, &state.paths.attachments, Some(id), &path)?;
+            Ok((id, aid))
+        })
+        .unwrap();
+    (dir, state, item, att)
+}
+
+fn read_all(state: &AppState, ix: &index::Indexer) {
+    while let Some(todo) = state.with_db(|c| store::next(c)).unwrap() {
+        assert!(index::read_one(state, &state.paths.attachments, ix, &todo).unwrap());
+    }
+}
+
+#[test]
+fn library_pdfs_are_read_page_by_page_and_searchable() {
+    let (_d, state, item, att) = library_with("pdf-index-text", "A Paper About Valleys", Sample::TextEn);
+    let ix = index::Indexer::default();
+    assert_eq!(state.with_db(|c| store::counts(c)).unwrap().files, 1);
+    read_all(&state, &ix);
+    let n = state.with_db(|c| store::counts(c)).unwrap();
+    assert_eq!((n.files, n.done, n.pages, n.ocr_pages), (1, 1, 3, 0));
+    // 第 2 页里的一句：文献库搜得到，结果行带那一页
+    let words: String = Sample::TextEn.source_text(2).unwrap().split_whitespace().skip(3).take(3).collect::<Vec<_>>().join(" ");
+    let mut q = crate::library::ListQuery::of(crate::library::Scope::All);
+    q.q = words.clone();
+    let rows = state.with_db(|c| crate::library::items_list(c, &q)).unwrap();
+    let row = rows.iter().find(|r| r.kind == "item" && r.id == item).expect("PDF 里的字搜得到这条文献");
+    let hit = row.pdf_hit.as_ref().unwrap();
+    assert_eq!((hit.attachment_id, hit.page), (att, 2));
+    assert!(hit.snippet.to_lowercase().contains(&words.to_lowercase()), "{}", hit.snippet);
+    // 标题命中的排在只在 PDF 里命中的前面；读完的不再排进队列
+    assert!(state.with_db(|c| store::next(c)).unwrap().is_none());
+    // 搜索索引删了重建，从 pdf-text.db 重建，不用重读
+    state.with_db(|c| c.execute_batch("DROP TABLE search.pdf_fts").map_err(crate::common::err)).unwrap();
+    assert!(state.with_db(|c| index::ensure(c)).unwrap());
+    assert_eq!(state.with_db(|c| index::search(c, &words, 5)).unwrap()[0].page, 2);
+    // 给模型的：条目带 PDF 编号和命中的页
+    let hits = state.with_db(|c| crate::chat::run::with_pdfs(c, &words, crate::chat::run::search_library(c, &words, 5)?)).unwrap();
+    assert_eq!(hits[0].pdfs, [format!("PDF-{att}（3 页）")]);
+    assert!(hits[0].pages[0].starts_with(&format!("PDF-{att} 第 2 页")), "{:?}", hits[0].pages);
+}
+
+#[test]
+fn reading_resumes_and_scans_are_recognized() {
+    let (_d, state, _item, att) = library_with("pdf-index-mixed", "混排", Sample::Mixed);
+    let ix = index::Indexer::default();
+    // 上次读到第 1 页就关了：从第 2 页接着读
+    let sha: String = state.with_db(|c| c.query_row("SELECT sha256 FROM attachments WHERE id = ?1", [att], |r| r.get(0)).map_err(crate::common::err)).unwrap();
+    state
+        .with_db(|c| {
+            store::begin(c, &sha, 10, "t")?;
+            index::put(c, &sha, &PageText { index: 1, label: None, source: Source::Text, text: "第一页".into() }, "t")
+        })
+        .unwrap();
+    let todo = state.with_db(|c| store::next(c)).unwrap().unwrap();
+    assert_eq!(todo.from, 2);
+    // 暂停了：一页都不读
+    ix.set_paused(true);
+    assert!(!index::read_one(&state, &state.paths.attachments, &ix, &todo).unwrap());
+    ix.set_paused(false);
+    assert!(index::read_one(&state, &state.paths.attachments, &ix, &todo).unwrap());
+    let pages = state.with_db(|c| store::pages(c, &sha, true)).unwrap().unwrap();
+    assert_eq!(pages.len(), 10);
+    assert_eq!(pages[0].text, "第一页", "读过的页不重读");
+    assert_eq!((pages[1].source, pages[2].source), (Source::Ocr, Source::Blank));
+    assert!(state.with_db(|c| store::counts(c)).unwrap().ocr_pages >= 2, "英文、中文扫描页都识别了");
+    // 扫描页上的字也搜得到
+    let scanned: String = Sample::Mixed.source_text(2).unwrap().split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+    assert!(state.with_db(|c| index::search(c, &scanned, 5)).unwrap().iter().any(|h| h.page == 2), "搜「{scanned}」");
+}
+
+#[test]
+fn locked_pdfs_are_skipped_and_counted() {
+    let (_d, state, _item, _att) = library_with("pdf-index-locked", "加密的", Sample::Locked);
+    read_all(&state, &index::Indexer::default());
+    let n = state.with_db(|c| store::counts(c)).unwrap();
+    assert_eq!((n.files, n.done, n.locked), (1, 0, 1));
+}
+
+#[test]
+fn snippets_center_on_the_first_hit() {
+    let text = format!("{}政治效\n能感是一个重要的变量。{}", "前".repeat(60), "后".repeat(60));
+    let s = index::snippet(&text, "政治效能感");
+    assert!(s.starts_with('…') && s.ends_with('…') && s.contains("政治效能感是一个重要的变量"), "{s}");
+    assert!(index::snippet("Political efficacy matters.", "EFFICACY").contains("efficacy"));
+}
+
+fn kit_for(state: &AppState, mock: bool) -> tools::PdfTools<'_> {
+    let att = state.paths.attachments.clone();
+    tools::PdfTools::new(tools::options(&state.paths.root, mock), Box::new(move |id| state.with_db(|c| tools::library_pdf(c, &att, id))), Box::new(|| Some("mock:mock".into())), None)
+}
+
+#[test]
+fn chat_tools_read_library_pdfs_as_text_only() {
+    let (_d, state, _item, att) = library_with("pdf-tools", "工具", Sample::Mixed);
+    let kit = kit_for(&state, true);
+    let file = tools::file_id(att);
+    let info = kit.call("pdf_info", &json!({ "file": file })).unwrap();
+    assert!(info.contains("10"), "{info}");
+    // 读：只给字，扫描页在本机识别
+    let read = kit.call("pdf_read", &json!({ "file": file, "pages": [1, 2] })).unwrap();
+    let want: String = Sample::Mixed.source_text(2).unwrap().split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+    assert!(read.contains(&want), "{read}");
+    assert!(kit.call("pdf_read", &json!({ "file": file, "pages": [1], "max_images": 3 })).is_err(), "页图这一版不给");
+    // 找
+    let words: String = Sample::Mixed.source_text(1).unwrap().split_whitespace().take(3).collect::<Vec<_>>().join(" ");
+    assert!(kit.call("pdf_find", &json!({ "file": file, "query": words })).unwrap().contains('1'));
+    // 文献库外的文件、不存在的编号都不给
+    assert!(kit.call("pdf_read", &json!({ "file": "/etc/hosts" })).unwrap_err().contains("PDF-12"));
+    assert!(kit.call("pdf_read", &json!({ "file": "PDF-999" })).is_err());
+    // 改文件、画图的工具不给
+    assert!(kit.call("pdf_render", &json!({ "file": file, "page": 1 })).is_err());
+    // Mathpix（模拟）：识别第 8 页
+    assert!(kit.call("pdf_mathpix", &json!({ "file": file, "pages": [8] })).is_ok());
+}
+
+#[test]
+fn chat_tool_mathpix_checks_the_monthly_cap_first() {
+    let (_d, state, _item, att) = library_with("pdf-tools-cap", "钱", Sample::Mixed);
+    let fake = std::sync::Arc::new(FakeTransport::scripted([]));
+    let mut opts = tools::options(&state.paths.root, false);
+    opts.transport = fake.clone();
+    let mut m = Meter::new(&state.paths.root, 0.001, Prices::default());
+    m.now = || "2026-11-29T10:00:00.000Z".into();
+    let a = state.paths.attachments.clone();
+    let kit = tools::PdfTools::new(opts, Box::new(move |id| state.with_db(|c| tools::library_pdf(c, &a, id))), Box::new(|| Some("id:key".into())), Some(m));
+    let e = kit.call("pdf_mathpix", &json!({ "file": tools::file_id(att), "pages": [8] })).unwrap_err();
+    assert!(e.contains("月度上限"), "{e}");
+    assert!(fake.requests().is_empty());
+}
+
+#[test]
+fn pdf_tools_are_listed_with_the_engines_descriptions() {
+    let main = crate::harness::tools::Toolbox::main().specs();
+    for name in tools::NAMES {
+        let t = main.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("缺 {name}"));
+        assert!(!t.description.is_empty() && t.description.contains("PDF-12"), "{name}：{}", t.description);
+        assert_eq!(t.input_schema["type"], "object");
+    }
+    let read = main.iter().find(|t| t.name == "pdf_read").unwrap();
+    assert_eq!(read.input_schema["properties"]["max_images"]["maximum"], 0);
+    let sub: Vec<String> = crate::harness::tools::Toolbox::subagent().specs().into_iter().map(|t| t.name).collect();
+    assert!(sub.contains(&"pdf_read".to_string()) && !sub.contains(&"pdf_mathpix".to_string()), "子代理不花钱");
+}
+
+/// 真实 Zotero 副本导入临时库，后台读完全部 PDF，再搜几句（只打印数字和命中的页，不打印正文）。手动跑：
+/// `ZOTERO_COPY_DIR=~/ResearchLab-test/zotero-copy cargo test -p pith -- --ignored real_copy_background_reading --nocapture`
+#[test]
+#[ignore]
+fn real_copy_background_reading() {
+    let src = std::path::PathBuf::from(std::env::var("ZOTERO_COPY_DIR").expect("请设置 ZOTERO_COPY_DIR"));
+    let home = std::env::var("HOME").unwrap_or_default();
+    assert!(!src.starts_with(std::path::Path::new(&home).join("Zotero")), "不能直接读 ~/Zotero，请用副本");
+    let dir = temp_dir("pdf-real-copy");
+    let state = AppState::init(DataPaths::new(dir.join("data")));
+    state.with_db(|c| crate::import::zotero::run(c, &state.paths, &src, &crate::import::zotero::Options::default()).map(|_| ())).unwrap();
+    let ix = index::Indexer::default();
+    let t = std::time::Instant::now();
+    read_all(&state, &ix);
+    let n = state.with_db(|c| store::counts(c)).unwrap();
+    println!("读完：{} 份（{} 份完成、{} 要密码、{} 打不开），{} 页，本机识别 {} 页，用了 {:.1} 秒", n.files, n.done, n.locked, n.failed, n.pages, n.ocr_pages, t.elapsed().as_secs_f32());
+    for q in ["political efficacy", "政治效能感", "random forests", "社会信任"] {
+        let t = std::time::Instant::now();
+        let hits = state.with_db(|c| index::search(c, q, 50)).unwrap();
+        let mut q2 = crate::library::ListQuery::of(crate::library::Scope::All);
+        q2.q = q.into();
+        let rows = state.with_db(|c| crate::library::items_list(c, &q2)).unwrap();
+        let only_pdf = rows.iter().filter(|r| r.pdf_hit.is_some()).count();
+        println!("「{q}」：{} 页命中，文献库列出 {} 条（{} 条带 PDF 命中），{:.0} 毫秒", hits.len(), rows.len(), only_pdf, t.elapsed().as_secs_f64() * 1000.0);
+    }
+}

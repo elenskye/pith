@@ -257,6 +257,8 @@ function KnowledgeBases() {
       </button>
       <p className="set-h3">检索</p>
       <SearchIndex />
+      <p className="set-h3">文献库的 PDF</p>
+      <PdfIndex />
     </>
   );
 }
@@ -331,6 +333,70 @@ function Appearance() {
       </div>
       <p className="mt-6 text-[13.5px] text-muted-foreground">也可以 ⌘K 里打「配色」「暗」。记在这台电脑上。</p>
     </>
+  );
+}
+
+/** 文献库的 PDF（1.2.0）：后台一页页读出字（扫描页本机识别），文献库搜索、对话都能找到 PDF 里的字。能暂停 */
+function PdfIndex() {
+  const ui = useUi();
+  const q = useQuery({
+    queryKey: ["pdfIndex"],
+    queryFn: api.pdfIndexStatus,
+    refetchInterval: (x) => {
+      const d = x.state.data;
+      return d && !d.paused && d.done + d.locked + d.failed < d.files ? 1500 : 15000;
+    },
+  });
+  const st = q.data;
+  if (!st) return null;
+  const finished = st.done + st.locked + st.failed;
+  const pct = st.files ? Math.round((finished / st.files) * 100) : 100;
+  const running = !st.paused && finished < st.files;
+  const toggle = async () => {
+    try {
+      q.refetch();
+      await api.pdfIndexPause(!st.paused);
+      void q.refetch();
+    } catch (e) {
+      ui.notify(String(e), "error");
+    }
+  };
+  const cur = st.current;
+  return (
+    <div className="kb-index">
+      <p className="text-sm text-muted-foreground">
+        文献库里的 PDF 在后台一页页读出字：扫描页在这台电脑上识别，不联网、不花钱。读过的 PDF，文献库搜索能找到里面的字、点开到那一页，对话里也能找、能读。
+      </p>
+      <div className="kb-index-row">
+        <span className="num">
+          {st.done.toLocaleString()} / {st.files.toLocaleString()} 份 · {st.pages.toLocaleString()} 页
+        </span>
+        {st.ocrPages > 0 && <span className="num">本机识别了 {st.ocrPages.toLocaleString()} 页扫描页</span>}
+        {st.locked + st.failed > 0 && (
+          <span className="num">
+            {[st.locked > 0 && `${st.locked} 份要密码`, st.failed > 0 && `${st.failed} 份打不开`].filter(Boolean).join("、")}，跳过了
+          </span>
+        )}
+      </div>
+      {st.files > 0 && (
+        <span className="kb-index-bar" aria-hidden="true">
+          <i style={{ width: `${pct}%` }} className={running && cur ? "is-run" : ""} />
+        </span>
+      )}
+      {running && cur && (
+        <p className="pdf-index-now">
+          {st.warming ? "准备识别（第一次要十几秒）：" : cur.ocr ? "识别中：" : "在读："}
+          <b>{cur.title || "（无标题）"}</b> 第 {cur.page} / {cur.pages} 页
+        </p>
+      )}
+      {st.paused && finished < st.files && <p className="pdf-index-now">暂停了。还有 {(st.files - finished).toLocaleString()} 份没读。</p>}
+      {st.error && <p className="mt-2 text-xs text-destructive">{st.error}</p>}
+      {finished < st.files && (
+        <button className="pith-button pith-sweep mt-4" onClick={toggle}>
+          {st.paused ? "接着读" : "暂停"}
+        </button>
+      )}
+    </div>
   );
 }
 

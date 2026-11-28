@@ -171,6 +171,7 @@ fn library_info(c: &Connection, uid: &str) -> Result<Option<PickInfo>, String> {
                     missing_files: 0,
                     group: None,
                     group_reason: None,
+                    pdf_hit: None,
                 })
             },
         )

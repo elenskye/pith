@@ -115,7 +115,7 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => e.key === "Escape" && setInput("")}
-              placeholder="搜索标题、作者、标签、摘要、笔记"
+              placeholder="搜索标题、作者、标签、摘要、笔记、PDF 里的字"
               className="selectable"
             />
             {input && (

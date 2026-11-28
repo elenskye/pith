@@ -1,0 +1,187 @@
+//! 每份 PDF 每页的字（1.2.0 第 2 期，`decisions/0042`）：按文件的 SHA-256 存在数据目录的 `pdf-text.db`，
+//! 以 `pdftext` 名 ATTACH 到主连接上（和 `search` 一样）。
+//!
+//! - 派生数据，但扫描页的识别很贵：不进备份（备份只写 main）、和 `search.db` 分开（重建搜索索引不删它），
+//!   删了能从文件重做。不写 migration：表变了把 `VERSION` 加 1，打开时整个清空重读。
+//! - 一页一行（物理页码、页标签、字从哪来、字），读一页存一页：关了 App 再开从下一页接着读。
+//! - 同样内容的文件（同一个 SHA-256）只读一次，文献库里几个附件共用。
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+use super::{PageText, Source};
+use crate::common::err;
+
+/// 表结构变了就加 1：打开时版本不对，清空重读
+const VERSION: i64 = 1;
+
+const TABLES: &str = "
+CREATE TABLE IF NOT EXISTS pdftext.files (
+  sha256     TEXT PRIMARY KEY,
+  pages      INTEGER NOT NULL,             -- 一共几页
+  done       INTEGER NOT NULL DEFAULT 0,   -- 读到第几页（物理页码）
+  status     TEXT NOT NULL,                -- reading / done / locked（要密码）/ failed（打不开）
+  error      TEXT,
+  ocr        INTEGER NOT NULL DEFAULT 0,   -- 本机识别了几页
+  engine     TEXT NOT NULL,                -- engine-pdf 的版本
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pdftext.pages (
+  id      INTEGER PRIMARY KEY,
+  sha256  TEXT NOT NULL,
+  page    INTEGER NOT NULL,                -- 物理页码，从 1 起
+  label   TEXT,                            -- 页标签（印刷的页码）
+  source  TEXT NOT NULL,                   -- text / ocr / blank / no_text / failed
+  text    TEXT NOT NULL,
+  UNIQUE (sha256, page)
+);";
+
+/// 文献库里能读的 PDF 附件（不在回收站、文件在）
+pub const LIBRARY_PDFS: &str = "SELECT a.id AS attachment_id, a.sha256 AS sha256, a.item_id AS item_id, COALESCE(a.title, a.original_name, '') AS name, COALESCE(i.title, '') AS item_title
+   FROM attachments a JOIN files f ON f.sha256 = a.sha256 LEFT JOIN items i ON i.id = a.item_id
+  WHERE a.deleted_at IS NULL AND a.status = 'ok' AND (i.id IS NULL OR i.deleted_at IS NULL)
+    AND (f.ext = 'pdf' OR IFNULL(a.content_type, '') = 'application/pdf')";
+
+pub fn attach(c: &Connection, path: &std::path::Path) -> Result<(), String> {
+    let p = path.to_str().ok_or("PDF 文字库的路径含有无法识别的字符")?;
+    let attached = c.query_row("SELECT 1 FROM pragma_database_list WHERE name = 'pdftext'", [], |_| Ok(())).optional().map_err(err)?.is_some();
+    if attached {
+        c.execute_batch("DETACH DATABASE pdftext").map_err(err)?;
+    }
+    c.execute("ATTACH DATABASE ?1 AS pdftext", [p]).map_err(err)?;
+    c.execute_batch("PRAGMA pdftext.journal_mode = WAL; PRAGMA pdftext.synchronous = NORMAL;").map_err(err)?;
+    let version: i64 = c.query_row("PRAGMA pdftext.user_version", [], |r| r.get(0)).map_err(err)?;
+    if version != VERSION {
+        c.execute_batch(&format!("DROP TABLE IF EXISTS pdftext.pages; DROP TABLE IF EXISTS pdftext.files; {TABLES} PRAGMA pdftext.user_version = {VERSION};")).map_err(err)?;
+    }
+    c.execute_batch(TABLES).map_err(err)
+}
+
+/// 测试用：ATTACH 一个内存库
+#[cfg(test)]
+pub fn attach_memory(c: &Connection) -> Result<(), String> {
+    c.execute("ATTACH DATABASE ':memory:' AS pdftext", []).map_err(err)?;
+    c.execute_batch(&format!("{TABLES} PRAGMA pdftext.user_version = {VERSION};")).map_err(err)
+}
+
+pub fn ready(c: &Connection) -> bool {
+    c.query_row("SELECT 1 FROM pdftext.sqlite_master WHERE name = 'pages'", [], |_| Ok(())).optional().ok().flatten().is_some()
+}
+
+/// 要读的一份
+#[derive(Clone, Debug, PartialEq)]
+pub struct Todo {
+    pub sha256: String,
+    pub attachment_id: i64,
+    pub title: String,
+    /// 读过一部分：从这一页接着读（物理页码）
+    pub from: u32,
+}
+
+/// 下一份要读的：没读过的、读了一半的（新加的先读）
+pub fn next(c: &Connection) -> Result<Option<Todo>, String> {
+    c.query_row(
+        &format!(
+            "SELECT x.sha256, x.attachment_id, CASE WHEN x.item_title = '' THEN x.name ELSE x.item_title END, IFNULL(t.done, 0) + 1
+               FROM ({LIBRARY_PDFS}) x LEFT JOIN pdftext.files t ON t.sha256 = x.sha256
+              WHERE t.sha256 IS NULL OR t.status = 'reading'
+              ORDER BY t.sha256 IS NULL, x.attachment_id DESC LIMIT 1"
+        ),
+        [],
+        |r| Ok(Todo { sha256: r.get(0)?, attachment_id: r.get(1)?, title: r.get(2)?, from: r.get::<_, i64>(3)?.max(1) as u32 }),
+    )
+    .optional()
+    .map_err(err)
+}
+
+/// 开始读一份（读过一部分的留着）
+pub fn begin(c: &Connection, sha256: &str, pages: u32, now: &str) -> Result<(), String> {
+    c.execute(
+        "INSERT INTO pdftext.files (sha256, pages, done, status, engine, updated_at) VALUES (?1, ?2, 0, 'reading', ?3, ?4)
+         ON CONFLICT (sha256) DO UPDATE SET pages = excluded.pages, status = 'reading', error = NULL, engine = excluded.engine, updated_at = excluded.updated_at",
+        params![sha256, pages, engine_pdf::VERSION, now],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+/// 存一页（同一页再存就换掉），返回这一行的 id（搜索索引的 rowid）
+pub fn put_page(c: &Connection, sha256: &str, p: &PageText, now: &str) -> Result<i64, String> {
+    let id: i64 = c
+        .query_row(
+            "INSERT INTO pdftext.pages (sha256, page, label, source, text) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (sha256, page) DO UPDATE SET label = excluded.label, source = excluded.source, text = excluded.text
+             RETURNING id",
+            params![sha256, p.index, p.label, p.source.key(), p.text],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    c.execute(
+        "UPDATE pdftext.files SET done = MAX(done, ?2), ocr = ocr + ?3, updated_at = ?4 WHERE sha256 = ?1",
+        params![sha256, p.index, (p.source == Source::Ocr) as i64, now],
+    )
+    .map_err(err)?;
+    Ok(id)
+}
+
+/// 读完（或读不了：`locked` / `failed`）
+pub fn finish(c: &Connection, sha256: &str, status: &str, error: Option<&str>, now: &str) -> Result<(), String> {
+    c.execute(
+        "INSERT INTO pdftext.files (sha256, pages, done, status, error, engine, updated_at) VALUES (?1, 0, 0, ?2, ?3, ?4, ?5)
+         ON CONFLICT (sha256) DO UPDATE SET status = excluded.status, error = excluded.error, updated_at = excluded.updated_at",
+        params![sha256, status, error, engine_pdf::VERSION, now],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+/// 一份 PDF 已经存下的页（按页码）。`only_done`：没读完的不给
+pub fn pages(c: &Connection, sha256: &str, only_done: bool) -> Result<Option<Vec<PageText>>, String> {
+    if !ready(c) {
+        return Ok(None);
+    }
+    let status: Option<String> = c.query_row("SELECT status FROM pdftext.files WHERE sha256 = ?1", [sha256], |r| r.get(0)).optional().map_err(err)?;
+    match status.as_deref() {
+        None => return Ok(None),
+        Some(s) if only_done && s != "done" => return Ok(None),
+        _ => {}
+    }
+    let mut st = c.prepare("SELECT page, label, source, text FROM pdftext.pages WHERE sha256 = ?1 ORDER BY page").map_err(err)?;
+    let rows = st
+        .query_map([sha256], |r| Ok(PageText { index: r.get::<_, i64>(0)? as u32, label: r.get(1)?, source: Source::from_key(&r.get::<_, String>(2)?), text: r.get(3)? }))
+        .map_err(err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(err)?;
+    Ok(Some(rows))
+}
+
+/// 读到哪了（给设置页）
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Counts {
+    /// 文献库里的 PDF（按内容算，同一个文件只算一次）
+    pub files: i64,
+    pub done: i64,
+    pub locked: i64,
+    pub failed: i64,
+    /// 读完的里面一共几页、本机识别了几页
+    pub pages: i64,
+    pub ocr_pages: i64,
+}
+
+pub fn counts(c: &Connection) -> Result<Counts, String> {
+    if !ready(c) {
+        return Ok(Counts::default());
+    }
+    c.query_row(
+        &format!(
+            "SELECT COUNT(*),
+                    SUM(t.status = 'done'), SUM(t.status = 'locked'), SUM(t.status = 'failed'),
+                    SUM(CASE WHEN t.status = 'done' THEN t.pages ELSE 0 END), SUM(CASE WHEN t.status = 'done' THEN t.ocr ELSE 0 END)
+               FROM (SELECT DISTINCT sha256 FROM ({LIBRARY_PDFS})) x LEFT JOIN pdftext.files t ON t.sha256 = x.sha256"
+        ),
+        [],
+        |r| Ok(Counts { files: r.get(0)?, done: r.get::<_, Option<i64>>(1)?.unwrap_or(0), locked: r.get::<_, Option<i64>>(2)?.unwrap_or(0), failed: r.get::<_, Option<i64>>(3)?.unwrap_or(0), pages: r.get::<_, Option<i64>>(4)?.unwrap_or(0), ocr_pages: r.get::<_, Option<i64>>(5)?.unwrap_or(0) }),
+    )
+    .map_err(err)
+}

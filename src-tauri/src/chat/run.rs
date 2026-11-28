@@ -183,7 +183,7 @@ pub fn search_library(c: &rusqlite::Connection, query: &str, limit: usize) -> Re
         .into_iter()
         .filter(|r| r.kind == "item")
         .take(limit)
-        .map(|r| LibHit { id: r.id, title: r.title.unwrap_or_default(), creator: r.first_creator.map(|c| if r.creator_count > 1 { format!("{c} 等") } else { c }).unwrap_or_default(), year: r.year, container: r.container_title.unwrap_or_default(), item_type: r.item_type.unwrap_or_default() })
+        .map(|r| LibHit { id: r.id, title: r.title.unwrap_or_default(), creator: r.first_creator.map(|c| if r.creator_count > 1 { format!("{c} 等") } else { c }).unwrap_or_default(), year: r.year, container: r.container_title.unwrap_or_default(), item_type: r.item_type.unwrap_or_default(), ..Default::default() })
         .collect())
 }
 
@@ -224,6 +224,9 @@ pub struct ChatEnv<'a> {
     /// 联网工具第一次用到时才造（才去读密钥）
     pub make_web: Box<dyn Fn() -> crate::web::Web + Send + Sync + 'a>,
     pub web: std::sync::OnceLock<crate::web::Web>,
+    /// PDF 工具（1.2.0）第一次用到时才造
+    pub make_pdf: Box<dyn Fn() -> crate::pdf::tools::PdfTools<'a> + Send + Sync + 'a>,
+    pub pdf: std::sync::OnceLock<crate::pdf::tools::PdfTools<'a>>,
 }
 
 impl ChatEnv<'_> {
@@ -232,13 +235,85 @@ impl ChatEnv<'_> {
     }
 }
 
+/// App 里造 PDF 工具：文件只放行文献库里的 PDF；Mathpix 的密钥真要识别时才读；开发版、测试用模拟的 Mathpix
+pub fn pdf_kit(app: &AppHandle) -> crate::pdf::tools::PdfTools<'static> {
+    let state: tauri::State<AppState> = app.state();
+    let real = crate::agent::use_real_model();
+    let attachments = state.paths.attachments.clone();
+    let (a, b) = (app.clone(), app.clone());
+    let resolve = Box::new(move |id: i64| {
+        let st: tauri::State<AppState> = a.state();
+        st.with_db(|c| crate::pdf::tools::library_pdf(c, &attachments, id))
+    });
+    let mathpix = Box::new(move || -> Option<String> {
+        if !real {
+            return Some("mock:mock".into());
+        }
+        keys::present(&b, crate::agent::secret::ApiKey::Mathpix).then(|| keys::load(&b, crate::agent::secret::ApiKey::Mathpix).ok()).flatten()
+    });
+    let meter = real.then(|| crate::research::meter::Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::commands::settings(&state).prices));
+    crate::pdf::tools::PdfTools::new(crate::pdf::tools::options(&state.paths.root, !real), resolve, mathpix, meter)
+}
+
+/// 文献库搜索的结果加上每条的 PDF 编号、PDF 里命中的页（给模型看）
+pub(crate) fn with_pdfs(c: &rusqlite::Connection, query: &str, mut hits: Vec<LibHit>) -> Result<Vec<LibHit>, String> {
+    let pages = if query.trim().is_empty() { Vec::new() } else { crate::pdf::index::search(c, query, 30).unwrap_or_default() };
+    for h in &mut hits {
+        h.pdfs = item_pdfs(c, h.id)?;
+        for p in pages.iter().filter(|p| p.item_id == Some(h.id)).take(3) {
+            let label = p.label.as_deref().filter(|l| *l != p.page.to_string()).map(|l| format!("（印刷页 {l}）")).unwrap_or_default();
+            h.pages.push(format!("{} 第 {} 页{label}：{}", crate::pdf::tools::file_id(p.attachment_id), p.page, p.snippet));
+        }
+    }
+    Ok(hits)
+}
+
+/// 一条文献的 PDF：「PDF-12（23 页）」；还没读完的说一声
+fn item_pdfs(c: &rusqlite::Connection, item: i64) -> Result<Vec<String>, String> {
+    let ready = crate::pdf::store::ready(c);
+    let sql = if ready {
+        format!("SELECT x.attachment_id, t.pages, t.status FROM ({}) x LEFT JOIN pdftext.files t ON t.sha256 = x.sha256 WHERE x.item_id = ?1 ORDER BY x.attachment_id", crate::pdf::store::LIBRARY_PDFS)
+    } else {
+        format!("SELECT x.attachment_id, NULL, NULL FROM ({}) x WHERE x.item_id = ?1 ORDER BY x.attachment_id", crate::pdf::store::LIBRARY_PDFS)
+    };
+    let mut st = c.prepare(&sql).map_err(crate::common::err)?;
+    let rows = st
+        .query_map([item], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<String>>(2)?)))
+        .map_err(crate::common::err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(crate::common::err)?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, pages, status)| {
+            let what = match (status.as_deref(), pages) {
+                (Some("done"), Some(n)) => format!("{n} 页"),
+                (Some("locked"), _) => "要密码，读不了".into(),
+                (Some("failed"), _) => "打不开".into(),
+                _ => "后台还没读完，字可能搜不全".into(),
+            };
+            format!("{}（{what}）", crate::pdf::tools::file_id(id))
+        })
+        .collect())
+}
+
 impl Env for ChatEnv<'_> {
     fn library_search(&self, query: &str, limit: usize) -> Result<Vec<LibHit>, String> {
-        self.state.with_db(|c| search_library(c, query, limit))
+        self.state.with_db(|c| with_pdfs(c, query, search_library(c, query, limit)?))
     }
 
     fn library_item(&self, id: i64) -> Result<String, String> {
-        self.state.with_db(|c| describe_item(c, id))
+        self.state.with_db(|c| {
+            let mut text = describe_item(c, id)?;
+            let pdfs = item_pdfs(c, id)?;
+            if !pdfs.is_empty() {
+                text.push_str(&format!("\nPDF：{}（用 pdf_read、pdf_find 读）", pdfs.join("；")));
+            }
+            Ok(text)
+        })
+    }
+
+    fn pdf(&self, name: &str, input: &Value) -> Result<String, String> {
+        self.pdf.get_or_init(|| (self.make_pdf)()).call(name, input)
     }
 
     fn kb_search(&self, query: &str, limit: usize) -> Result<KbFound, String> {
@@ -379,6 +454,8 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, cancel: 
         backfill: Box::new(|| crate::kb::index::start(app)),
         make_web: Box::new(move || web_kit(app, provider, conv_uid)),
         web: std::sync::OnceLock::new(),
+        make_pdf: Box::new(move || pdf_kit(app)),
+        pdf: std::sync::OnceLock::new(),
     };
     let sink = |e: Event| {
         if let Ok(mut v) = view.lock() {

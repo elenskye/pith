@@ -10,7 +10,8 @@ import { fetchPdf, loadPdfjs } from "./pdfjs";
 import { AnnotationList } from "./AnnotationList";
 import { Select } from "@/shared/controls";
 
-type Props = { attachmentId: number; onClose: () => void; onShowItem: (itemId: number) => void };
+/** page：打开到这一页（物理页码，从 1 起；搜索命中 PDF 里的字时给）；不给就回到上次读到的地方 */
+type Props = { attachmentId: number; page?: number; onClose: () => void; onShowItem: (itemId: number) => void };
 
 const ZOOMS: { value: string; label: string }[] = [
   { value: "auto", label: "自动" },
@@ -24,7 +25,7 @@ const NONE: Annotation[] = [];
 /** 焦点在输入框里时，快捷键不抢 */
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
 
-export default function Reader({ attachmentId, onClose, onShowItem }: Props) {
+export default function Reader({ attachmentId, page: openAt, onClose, onShowItem }: Props) {
   // 每次打开都重新取（阅读位置可能变了），不用缓存
   const doc = useQuery({ queryKey: ["reader", attachmentId], queryFn: () => api.readerGet(attachmentId), staleTime: 0, gcTime: 0 });
   const anns = useQuery({ queryKey: ["annotations", attachmentId], queryFn: () => api.annotationsList(attachmentId) });
@@ -51,7 +52,8 @@ export default function Reader({ attachmentId, onClose, onShowItem }: Props) {
   const list = anns.data ?? NONE;
 
   // ---- 打开 PDF ----
-  const state = doc.data?.state ?? null;
+  const saved = doc.data?.state ?? null;
+  const state: ReadingState | null = openAt ? { ...(saved ?? {}), pageIndex: openAt - 1, top: undefined, left: undefined } : saved;
   const ready = doc.isSuccess;
   useEffect(() => {
     if (!ready || !containerRef.current) return;

@@ -58,12 +58,19 @@ pub fn item_text(c: &Connection, attachments_dir: &Path, item_id: i64) -> Result
             parts.push(format!("标注：{line}"));
         }
     }
-    // 第一个 PDF 附件的正文（沿用 v0.3 的取文字）
-    let pdf: Option<i64> = c
-        .query_row("SELECT a.id FROM attachments a JOIN files f ON f.sha256 = a.sha256 WHERE a.item_id = ?1 AND a.deleted_at IS NULL AND f.ext = 'pdf' ORDER BY a.id LIMIT 1", [item_id], |r| r.get(0))
+    // 第一个 PDF 附件的正文：后台已经读完的直接用（1.2.0，含本机识别的扫描页），没读完的现取
+    let pdf: Option<(i64, String)> = c
+        .query_row("SELECT a.id, a.sha256 FROM attachments a JOIN files f ON f.sha256 = a.sha256 WHERE a.item_id = ?1 AND a.deleted_at IS NULL AND f.ext = 'pdf' ORDER BY a.id LIMIT 1", [item_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()
         .map_err(err)?;
-    if let Some(aid) = pdf
+    let stored = match &pdf {
+        Some((_, sha)) => crate::pdf::store::pages(c, sha, true)?.map(|pages| crate::pdf::Pages { total: pages.len() as u32, pages, ..Default::default() }.joined()),
+        None => None,
+    };
+    let pdf = pdf.map(|(id, _)| id);
+    if let Some(t) = stored.filter(|t| !t.trim().is_empty()) {
+        parts.push(format!("正文：{}", t.chars().take(ITEM_TEXT_CHARS).collect::<String>()));
+    } else if let Some(aid) = pdf
         && let Ok(library::Openable::File(path)) = library::attachment_target(c, attachments_dir, aid)
         && let Ok(bytes) = std::fs::read(&path)
         && let Ok(ex) = crate::research::content::extract(&bytes, Some("application/pdf"), &path.to_string_lossy())

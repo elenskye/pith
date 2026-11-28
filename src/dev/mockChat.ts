@@ -218,6 +218,25 @@ const say = (c: Chat, text: string, role: string) => {
   c.updatedAt = now();
 };
 
+/** 模拟的后台读 PDF：28 份，第 9 份是扫描件（识别中） */
+const pdfIx = { done: 6, page: 4, paused: false };
+function pdfIndex() {
+  const files = 28;
+  if (!pdfIx.paused && pdfIx.done < files) {
+    pdfIx.page += 3;
+    if (pdfIx.page > 24) {
+      pdfIx.done += 1;
+      pdfIx.page = 1;
+    }
+  }
+  const reading = !pdfIx.paused && pdfIx.done < files;
+  const scan = pdfIx.done === 8;
+  return {
+    files, done: pdfIx.done, locked: 1, failed: 0, pages: pdfIx.done * 21, ocrPages: 37, paused: pdfIx.paused, warming: false, error: null,
+    current: reading ? { title: scan ? "国富论（扫描本）" : "Political Efficacy and Participation", page: pdfIx.page, pages: 24, ocr: scan } : null,
+  };
+}
+
 export const chatHandlers: Record<string, (a: Args) => unknown> = {
   chat_list: () => [...chats].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(summary),
   chat_get: ({ uid: u }) => (tick(u), structuredClone(find(u))),
@@ -348,6 +367,12 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     return made;
   },
   kb_index_status: () => ({ total: 11_420, done: 11_420, running: false, error: null, model: "模拟向量模型", issue: null, materials: materials.length }),
+  // 1.2.0：文献库的 PDF 在后台读（模拟：每看一次多读几页）
+  pdf_index_status: () => pdfIndex(),
+  pdf_index_pause: ({ paused }) => {
+    pdfIx.paused = !!paused;
+    return pdfIndex();
+  },
   kb_index_start: () => ({ total: 11_420, done: 11_420, running: false, error: null, model: "模拟向量模型", issue: null, materials: materials.length }),
   kb_candidates: () => [
     { ...m("", "full", "The Wealth of Nations (fixture)", "Smith · 英文 · 带段落号", "", 2, 0), sourceKind: "concept_text", sourceRef: "T-en" },

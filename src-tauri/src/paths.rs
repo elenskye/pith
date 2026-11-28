@@ -24,6 +24,8 @@ pub struct DataPaths {
     pub library_db: PathBuf,
     /// 搜索索引：派生数据，可删了重建，不进备份
     pub search_db: PathBuf,
+    /// 每份 PDF 每页的字（1.2.0）：派生数据，不进备份，和搜索索引分开（识别很贵，重建索引不删它）
+    pub pdf_text_db: PathBuf,
     /// 附件按 SHA-256 存放：attachments/<前 2 位>/<sha256>.<ext>
     pub attachments: PathBuf,
     pub backups: PathBuf,
@@ -35,6 +37,7 @@ impl DataPaths {
         Self {
             library_db: root.join("library.db"),
             search_db: root.join("search.db"),
+            pdf_text_db: root.join("pdf-text.db"),
             attachments: root.join("attachments"),
             backups: root.join("backups"),
             exports: root.join("exports"),

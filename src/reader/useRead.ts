@@ -1,10 +1,11 @@
-// 从文献库里打开阅读器：外框（App.tsx）提供 read(附件 id)，列表与详情里调用。
+// 从文献库里打开阅读器：外框（App.tsx）提供 read(附件 id, 第几页)，列表与详情里调用。
 import { createContext, useCallback, useContext } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 
-export const ReadContext = createContext<(attachmentId: number) => void>(() => {});
+/** read(附件 id, 第几页)：page 是物理页码（从 1 起），不给就回到上次读到的地方 */
+export const ReadContext = createContext<(attachmentId: number, page?: number) => void>(() => {});
 
 /** read：在阅读器里打开某个 PDF 附件。
  *  openAttachment：能读就读，否则交给系统程序。openItem：打开文献的第一个能读的 PDF。 */

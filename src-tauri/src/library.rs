@@ -132,6 +132,21 @@ pub struct ListRow {
     pub group: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_reason: Option<String>,
+    /// 搜索时 PDF 里的字命中了（1.2.0）：最相关的那一页
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pdf_hit: Option<PdfHit>,
+}
+
+/// 搜索命中 PDF 里的字：哪个附件、第几页、那一页里的一句、一共几页命中
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfHit {
+    pub attachment_id: i64,
+    /// 物理页码，从 1 起
+    pub page: u32,
+    pub label: Option<String>,
+    pub snippet: String,
+    pub pages: usize,
 }
 
 const CREATOR_NAME: &str = "COALESCE(cr.literal, TRIM(COALESCE(cr.family, '') || ' ' || COALESCE(cr.given, '')))";
@@ -176,6 +191,7 @@ fn row_base(kind: &str, r: &Row, title: Option<String>) -> rusqlite::Result<List
         missing_files: 0,
         group: None,
         group_reason: None,
+        pdf_hit: None,
     })
 }
 
@@ -341,6 +357,19 @@ pub fn items_list(c: &Connection, query: &ListQuery) -> Result<Vec<ListRow>, Str
         rows.retain(|r| set.iter().any(|(k, id)| *k == r.kind && *id == r.id));
     }
     let hits = search::query(c, &query.q)?;
+    // 1.2.0：PDF 里的字也搜（文献库所有 PDF 后台读出的字）。只在 PDF 里命中的排在标题、作者命中的后面
+    let pdf = if hits.is_some() { crate::pdf::index::doc_hits(c, &query.q).unwrap_or_default() } else { Default::default() };
+    let hits = hits.map(|mut h| {
+        for (d, (p, _)) in &pdf {
+            h.entry(*d).or_insert(1000.0 + p.rank);
+        }
+        h
+    });
+    for r in rows.iter_mut() {
+        if let Some((p, n)) = doc_ref(&r.kind, r.id).and_then(|d| pdf.get(&d)) {
+            r.pdf_hit = Some(PdfHit { attachment_id: p.attachment_id, page: p.page, label: p.label.clone(), snippet: p.snippet.clone(), pages: *n });
+        }
+    }
     if let Some(h) = &hits {
         let needle = query.q.trim().to_lowercase();
         rows.retain(|r| match doc_ref(&r.kind, r.id) {

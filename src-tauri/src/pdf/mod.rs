@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use engine_pdf::{Cancel, Content, Document, Flow, Ocr, OcrOptions, ReadOptions};
 use serde::Serialize;
 
+pub mod index;
 pub mod mathpix;
+pub mod store;
+pub mod tools;
 
 /// 换页符：整份正文里页和页之间
 pub const PAGE_BREAK: char = '\u{000C}';
@@ -201,6 +204,50 @@ pub fn app_name() -> &'static str {
 /// engine 的共用账本：正式版、开发版都是共用的那份（真花的钱各 App 合计）；`cargo test` 放在数据目录里，不碰共用的
 pub fn ledger(data_dir: &std::path::Path) -> engine_pdf::mathpix::spend::Ledger {
     if cfg!(test) { engine_pdf::mathpix::spend::Ledger::At(data_dir.join("engine-ledger")) } else { engine_pdf::mathpix::spend::Ledger::Shared }
+}
+
+/// 进程里用过本机识别没有（第一次加载识别模型要十几秒，界面说「准备识别」）
+static OCR_WARM: AtomicBool = AtomicBool::new(false);
+
+pub fn ocr_warm() -> bool {
+    OCR_WARM.load(Ordering::SeqCst)
+}
+
+pub fn set_ocr_warm() {
+    OCR_WARM.store(true, Ordering::SeqCst);
+}
+
+// ---------- App 里 ----------
+
+/// 打开 `pdf-text.db`（挂到主连接上）、对上它的搜索索引。都是派生数据：失败不挡启动
+pub fn attach(c: &rusqlite::Connection, paths: &crate::paths::DataPaths) {
+    match store::attach(c, &paths.pdf_text_db).and_then(|_| index::ensure(c)) {
+        Ok(true) => eprintln!("PDF 的搜索索引已重建"),
+        Ok(false) => {}
+        Err(e) => eprintln!("PDF 文字库不可用：{e}"),
+    }
+}
+
+/// 起后台读 PDF 的线程
+pub fn manage(app: &tauri::App) {
+    use tauri::Manager;
+    let ix = std::sync::Arc::new(index::Indexer::default());
+    app.manage(ix.clone());
+    index::start(app.handle(), ix);
+}
+
+/// 设置 › 知识库与检索：文献库的 PDF 读到哪了
+#[tauri::command(async)]
+pub fn pdf_index_status(state: tauri::State<crate::AppState>, ix: tauri::State<std::sync::Arc<index::Indexer>>) -> Result<index::Status, String> {
+    state.with_db(|c| Ok(ix.status(c)))
+}
+
+/// 暂停 / 接着读（记在设置里，重开 App 照旧）
+#[tauri::command(async)]
+pub fn pdf_index_pause(state: tauri::State<crate::AppState>, ix: tauri::State<std::sync::Arc<index::Indexer>>, paused: bool) -> Result<index::Status, String> {
+    state.with_db(|c| crate::metadata::put_setting(c, index::PAUSED_KEY, Some(if paused { "1" } else { "0" })))?;
+    ix.set_paused(paused);
+    state.with_db(|c| Ok(ix.status(c)))
 }
 
 #[cfg(test)]

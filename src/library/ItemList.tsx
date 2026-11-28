@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, FileText, Folder, Paperclip, StickyNote } from "lucide-react";
-import { api, type ListQuery, type ListRow, type RowKind, type Target } from "@/shared/ipc";
+import { api, type ListQuery, type ListRow, type PdfHit, type RowKind, type Target } from "@/shared/ipc";
 import { childrenMap, useMutate, useUi } from "@/shared/ui";
 import { useRead } from "@/reader/useRead";
 import { useMetadata } from "@/metadata/MetadataProvider";
@@ -37,7 +37,7 @@ function toQueryScope(s: Scope, includeChildren: boolean): ListQuery["scope"] {
 export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubcollections, selection, onSelection, onImport, bars, status }: Props) {
   const ui = useUi();
   const mutate = useMutate();
-  const { openItem, openAttachment } = useRead();
+  const { read, openItem, openAttachment } = useRead();
   const metadata = useMetadata();
   const [sort, setSort] = useState<{ key: string; desc: boolean } | null>(null);
   const anchor = useRef<number | null>(null);
@@ -308,7 +308,7 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
                         else if (it.kind === "attachment") void openAttachment(it.id);
                       }}
                       onContextMenu={(e) => rowMenu(e, i)}
-                      className={active ? "is-on" : ""}
+                      className={`${active ? "is-on" : ""} ${it.pdfHit ? "has-hit" : ""}`}
                     >
                       <td className="ti">
                         <div className="flex min-w-0 items-center gap-3">
@@ -317,6 +317,7 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
                           <b className="truncate">{it.title || <span className="text-muted-foreground">（无标题）</span>}</b>
                           <Badges row={it} />
                         </div>
+                        {it.pdfHit && <PdfHitLine hit={it.pdfHit} onOpen={() => read(it.pdfHit!.attachmentId, it.pdfHit!.page)} />}
                       </td>
                       <td className="c col-a truncate">{creatorsSummary(it.firstCreator, it.creatorCount)}</td>
                       <td className="c truncate tabular-nums">{trash ? formatTime(it.deletedAt) : (it.year ?? "")}</td>
@@ -330,6 +331,26 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
         )}
       </div>
     </section>
+  );
+}
+
+/** 搜索命中 PDF 里的字：第几页（有印刷页码写印刷的）、那一页里的一句；点开阅读器到那一页 */
+function PdfHitLine({ hit, onOpen }: { hit: PdfHit; onOpen: () => void }) {
+  const page = hit.label && hit.label !== String(hit.page) ? hit.label : String(hit.page);
+  return (
+    <button
+      className="lib-hit"
+      title={`在阅读器里打开到 PDF 第 ${hit.page} 页`}
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen();
+      }}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      <span className="num">第 {page} 页</span>
+      <span className="lib-hit-s">{hit.snippet}</span>
+      {hit.pages > 1 && <em className="num">另 {hit.pages - 1} 页</em>}
+    </button>
   );
 }
 

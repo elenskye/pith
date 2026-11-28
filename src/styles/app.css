@@ -396,6 +396,14 @@
 .lib-table thead th button { display: inline-flex; align-items: center; gap: 2px; }
 .lib-table tbody tr { height: 48px; border-bottom: 1px solid var(--color-line); transition: background .2s; --dot-x: 7px; }
 .lib-table tbody tr:hover { background: color-mix(in srgb, var(--color-surface) 70%, transparent); }
+/* 搜索命中 PDF 里的字（1.2.0）：标题下面一行，第几页 + 那一页里的一句，点开到那一页 */
+.lib-table tbody tr.has-hit { height: auto; }
+.lib-table tbody tr.has-hit > td { padding-top: 9px; padding-bottom: 7px; vertical-align: top; }
+.lib-hit { display: flex; align-items: baseline; gap: 10px; width: calc(100% - 26px); min-width: 0; margin: 5px 0 0 26px; padding: 3px 8px; border-radius: 6px; text-align: left; font-size: 12.5px; line-height: 1.5; color: var(--color-text-3); transition: background .2s, color .2s; }
+.lib-hit:hover { background: var(--color-tint); color: var(--color-text-2); }
+.lib-hit .num:first-child { flex: none; color: var(--color-accent-text); }
+.lib-hit-s { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-serif); font-size: 13.5px; }
+.lib-hit em { flex: none; font-style: normal; color: var(--color-text-4); }
 .lib-table tbody tr:hover .ti b { color: var(--color-accent-text); }
 .lib-table tbody tr.is-on { background: var(--color-surface); box-shadow: inset 3px 0 0 var(--color-accent); }
 .lib-table td { padding: 6px 10px; }
@@ -765,4 +773,6 @@ ol.pith-list { list-style: decimal; }
 .kb-index-bar i { display: block; height: 100%; background: var(--color-accent); transition: width .8s var(--out); }
 .kb-index-bar i.is-run { background: linear-gradient(90deg, var(--color-accent), var(--color-second), var(--color-accent)); background-size: 200% 100%; animation: kb-index-run 1.6s linear infinite; }
 @keyframes kb-index-run { to { background-position: -200% 0; } }
+.pdf-index-now { margin-top: 10px; font-size: 13px; color: var(--color-text-3); }
+.pdf-index-now b { font: 400 14px/1.4 var(--font-serif); color: var(--color-text-2); }
 @media (prefers-reduced-motion: reduce) { .kb-index-bar i.is-run { animation: none; } }

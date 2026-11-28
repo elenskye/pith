@@ -70,6 +70,8 @@ impl AppState {
             db::migrate(&mut conn, db::MIGRATIONS, &paths.backups)?;
             research::commands::on_startup(&conn);
             attach_search(&conn, &paths);
+            // 1.2.0：每份 PDF 每页的字（pdf-text.db）和它的搜索索引
+            pdf::attach(&conn, &paths);
             // v0.4 概念研究：进行中的标成已停止；段落检索对上主库（要在搜索索引挂上之后）
             concept::commands::on_startup(&conn);
             // 1.1.0 知识库：家进 kb_members、解析好的书迁成全文材料、段落块和检索索引对上主库
@@ -141,6 +143,7 @@ impl AppState {
                         if let Err(e) = search::attach(&live, &p.search_db) {
                             eprintln!("搜索索引不可用：{e}");
                         }
+                        pdf::attach(&live, p);
                         *guard = Ok(live);
                         r
                     }
@@ -162,6 +165,9 @@ impl AppState {
             eprintln!("重建搜索索引失败：{e}");
         }
         kb::on_startup(live);
+        if let Err(e) = pdf::index::ensure(live) {
+            eprintln!("重建 PDF 的搜索索引失败：{e}");
+        }
         Ok(report)
     }
 }
@@ -701,11 +707,15 @@ pub fn run() {
             // 对话：后台正在回答的几回（1.1.0 的 Agent 循环）
             chat::run::manage(app);
             kb::index::manage(app);
+            // 1.2.0：后台把文献库里的 PDF 一页页读出字（扫描页本机识别）
+            pdf::manage(app);
             word::start_service(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
+            pdf::pdf_index_status,
+            pdf::pdf_index_pause,
             snapshot::app_snapshot,
             app_reveal_data_dir,
             library_overview,

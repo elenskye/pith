@@ -3284,6 +3284,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "ureq",
+ "zeroize",
  "zotero-import",
 ]
 

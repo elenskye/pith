@@ -35,6 +35,8 @@ calamine = "0.38.0"
 # PDF（1.2.0，decisions/0042）：共用的 engine-pdf。`pdfium` 补回取丢的连字（PDFium 静态链接，scripts/pdfium.sh），
 # `fake` 是开发版、模拟模式里的 Mathpix
 engine-pdf = { git = "https://github.com/elenskye/engine-pdf", tag = "v0.8.0", features = ["pdfium", "fake"] }
+# 交给 engine-pdf 工具的 Mathpix 密钥用完清零（和引擎同一个版本）
+zeroize = "1.9"
 
 # 只有 Mac 用得上的依赖（钥匙串）。Linux 上不编译，云端开发环境才编得过（CLAUDE.md 规则 7）
 [target.'cfg(target_os = "macos")'.dependencies]

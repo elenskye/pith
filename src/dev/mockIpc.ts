@@ -24,6 +24,7 @@ import type {
   ItemPatch,
   ListQuery,
   ListRow,
+  PdfHit,
   LookupChange,
   LookupProgress,
   LookupView,
@@ -292,10 +293,26 @@ function list(q: ListQuery): ListRow[] {
   if (q.itemType) rows = rows.filter((r) => (q.itemType === "attachment" || q.itemType === "note" ? r.kind === q.itemType : r.kind === "item" && r.itemType === q.itemType));
   if (q.tags?.length) rows = rows.filter((r) => { const tg = r.kind === "item" ? findItem(r.id).tags : r.kind === "attachment" ? atts.find((a) => a.id === r.id)!.tags : r.kind === "note" ? notes.find((n) => n.id === r.id)!.tags : []; return q.tags!.every((x) => tg.includes(x)); });
   const needle = (q.q ?? "").trim().toLowerCase();
+  // 1.2.0：模拟的「PDF 里的字」——能读的 PDF 第 3 页（印刷页 47）是这条文献的摘要
+  const pdfHits = new Map<number, PdfHit>();
+  const pdfHit = (r: ListRow): PdfHit | null => {
+    if (r.kind !== "item") return null;
+    const i = findItem(r.id);
+    const a = atts.find((x) => x.itemId === i.id && !x.deletedAt && readable(x));
+    const text = i.fields.abstractNote ?? "";
+    const words = needle.split(/\s+/);
+    if (!a || !text || !words.every((w) => text.toLowerCase().includes(w))) return null;
+    const at = text.toLowerCase().indexOf(words[0]);
+    const snippet = `${at > 40 ? "…" : ""}${text.slice(Math.max(0, at - 40), at + words[0].length + 40)}${at + words[0].length + 40 < text.length ? "…" : ""}`;
+    return { attachmentId: a.id, page: 3, label: "47", snippet, pages: 2 };
+  };
   if (needle) rows = rows.filter((r) => {
     const hay = r.kind === "item" ? (() => { const i = findItem(r.id); return [Object.values(i.fields).join(" "), i.creators.map((c) => c.name).join(" "), i.tags.join(" "), notes.filter((n) => n.itemId === i.id).map((n) => n.text).join(" ")].join(" "); })() : r.kind === "note" ? notes.find((n) => n.id === r.id)!.text : (r.title ?? "");
-    return needle.split(/\s+/).every((w) => hay.toLowerCase().includes(w));
+    const hit = pdfHit(r);
+    if (hit) pdfHits.set(r.id, hit);
+    return !!hit || needle.split(/\s+/).every((w) => hay.toLowerCase().includes(w));
   });
+  rows = rows.map((r) => (pdfHits.has(r.id) && r.kind === "item" ? { ...r, pdfHit: pdfHits.get(r.id) } : r));
   const key = q.sort ?? (needle ? "relevance" : "added");
   const desc = q.sort ? !!q.desc : key === "added";
   const val = (r: ListRow): string | number | null => ({ title: r.title?.toLowerCase() ?? null, creator: r.firstCreator?.toLowerCase() ?? null, year: r.year, type: r.itemType, relevance: 0, added: trash ? r.deletedAt : r.createdAt } as Record<string, string | number | null>)[key] ?? null;
