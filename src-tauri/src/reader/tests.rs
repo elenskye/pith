@@ -309,7 +309,7 @@ fn annotations_export_into_a_copy() {
         a.page_index = a.page_index.min(2);
     }
     let src = Sample::TextEn.generate().unwrap();
-    let (out, n) = export::annotated(&src, &list).unwrap();
+    let (out, n) = export::annotated(&src, &list, None).unwrap();
     assert_eq!(n, 5);
     assert_ne!(out, src);
     let doc = engine_pdf::Document::from_bytes(&out).unwrap();
@@ -321,4 +321,163 @@ fn annotations_export_into_a_copy() {
     // 颜色
     let c0 = export::color(Some("#ff8000"));
     assert!((c0.red - 1.0).abs() < 1e-9 && (c0.green - 128.0 / 255.0).abs() < 1e-9 && c0.blue == 0.0);
+}
+
+// ---------------- 1.2.0 第 5 期：整理页面、填表、签名、密码 ----------------
+
+fn temp_store(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("pith-reader-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn req(made: copy::Made, plan: serde_json::Value) -> copy::CopyRequest {
+    serde_json::from_value(json!({ "made": made, "plan": plan })).unwrap()
+}
+
+#[test]
+fn copy_titles_and_page_maps() {
+    use copy::{Made, copy_title, page_map};
+    assert_eq!(copy_title("Full Text PDF", Made::Organized), "Full Text PDF（整理过）");
+    assert_eq!(copy_title("Zhang - 2021 - 示例.pdf", Made::Signed), "Zhang - 2021 - 示例（签好的）");
+    assert_eq!(copy_title("论文（整理过）（填好的）.PDF", Made::Signed), "论文（签好的）", "以前加的去掉");
+    assert_eq!(copy_title("  ", Made::Unlocked), "PDF（去掉密码）");
+    assert_eq!(page_map(None, 3), vec![(1, 1), (2, 2), (3, 3)]);
+    let picks: Vec<engine_pdf::edit::Pick> = serde_json::from_value(json!([
+        { "source": 0, "page": 3, "rotate": 90 }, { "source": 1, "page": 1 }, { "source": 0, "page": 1 }, { "source": 0, "page": 3 }
+    ]))
+    .unwrap();
+    assert_eq!(page_map(Some(&picks), 3), vec![(3, 1), (1, 3), (3, 4)], "第 2 页删了；第 3 页复制了两份；插进来的页没有");
+}
+
+#[test]
+fn organized_copy_is_a_new_attachment_with_marks_following_pages() {
+    use engine_pdf::samples::Sample;
+    let c = setup();
+    let dir = temp_store("organize");
+    // 第 1 页一张便签（带标签），第 3 页一条高亮，第 2 页一条手绘
+    let mut note = other(10, "note", vec![[500.0, 700.0, 522.0, 722.0]]);
+    note.comment = Some("看这里".into());
+    let note = annotation_create(&c, &note).unwrap().0;
+    c.execute("INSERT INTO tags (id, name) VALUES (77, '要紧')", []).unwrap();
+    c.execute("INSERT INTO annotation_tags (annotation_id, tag_id, kind) VALUES (?1, 77, 'manual')", [note.id]).unwrap();
+    annotation_create(&c, &hl(10, vec![[72.0, 700.0, 300.0, 712.0]], "third page")).unwrap();
+    let mut ink = other(10, "ink", vec![]);
+    ink.page_index = 1;
+    ink.paths = Some(vec![vec![100.0, 100.0, 120.0, 140.0]]);
+    annotation_create(&c, &ink).unwrap();
+    let src = Sample::TextEn.generate().unwrap();
+    // 第 3 页转 90° 放最前，删掉第 2 页，第 1 页放后面
+    let r = req(copy::Made::Organized, json!({ "pages": [{ "source": 0, "page": 3, "rotate": 90 }, { "source": 0, "page": 1, "rotate": 0 }] }));
+    let (out, flattened, total) = copy::make(&src, None, &r).unwrap();
+    assert!(!flattened);
+    let doc = engine_pdf::Document::from_bytes(&out).unwrap();
+    assert_eq!(doc.page_count(), 2);
+    let map = copy::page_map(r.plan.pages.as_deref(), total);
+    let (made, refs) = copy::save_as_attachment(&c, &dir, 10, &out, r.made, &map, flattened).unwrap();
+    assert_eq!((made.title.as_str(), made.annotations), ("Full Text PDF（整理过）", 2), "手绘在删掉的第 2 页上，不带");
+    assert!(refs.contains(&DocRef::attachment(made.id)) && refs.contains(&DocRef::item(1)));
+    let parent: Option<i64> = c.query_row("SELECT item_id FROM attachments WHERE id = ?1", [made.id], |r| r.get(0)).unwrap();
+    assert_eq!(parent, Some(1), "挂在同一条文献下");
+    let copied = annotations_list(&c, made.id).unwrap();
+    let hl3 = copied.iter().find(|a| a.kind == "highlight").unwrap();
+    assert_eq!((hl3.page_index, hl3.position["pageIndex"].as_i64(), &hl3.sort_key[..6]), (0, Some(0), "00000|"), "第 3 页挪成第 1 页");
+    let n1 = copied.iter().find(|a| a.kind == "note").unwrap();
+    assert_eq!((n1.page_index, n1.comment.as_deref(), n1.tags.clone()), (1, Some("看这里"), vec!["要紧".to_string()]));
+    assert_eq!(annotations_list(&c, 10).unwrap().len(), 3, "原附件的标注不动");
+    // 这份是真的 PDF，能读回
+    let file: String = c.query_row("SELECT f.sha256 || '.' || f.ext FROM attachments a JOIN files f ON f.sha256 = a.sha256 WHERE a.id = ?1", [made.id], |r| r.get(0)).unwrap();
+    assert!(dir.join(&file[..2]).join(&file).is_file());
+    // 回收站里的不能另存；没有改动的不存
+    assert!(copy::save_as_attachment(&c, &dir, 20, &out, r.made, &map, false).unwrap_err().contains("回收站"));
+    assert!(copy::make(&src, None, &req(copy::Made::Organized, json!({}))).unwrap_err().contains("没有改动"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn filled_and_signed_copies() {
+    use engine_pdf::samples::Sample;
+    let form = Sample::Form.generate().unwrap();
+    let info = copy::info(&form, None).unwrap();
+    assert!(info.fields.iter().any(|f| f.name == "name"), "表单的字段交给套件");
+    let (out, flattened, _) = copy::make(&form, None, &req(copy::Made::Filled, json!({ "fill": [{ "name": "name", "value": "张三" }, { "name": "agree", "value": true }] }))).unwrap();
+    assert!(!flattened);
+    let doc = engine_pdf::Document::from_bytes(&out).unwrap();
+    let fields = doc.fields(&engine_pdf::Cancel::new()).unwrap();
+    let name = fields.iter().find(|f| f.name == "name").unwrap();
+    assert_eq!(name.value, Some(engine_pdf::edit::FieldValue::Text("张三".into())));
+    // 有表单的调了页序：自动烧平
+    let (_, flattened, _) = copy::make(&form, None, &req(copy::Made::Organized, json!({ "pages": [{ "source": 0, "page": 1, "rotate": 90 }] }))).unwrap();
+    assert!(flattened, "转了页的表单烧平");
+    // 签名：一张图放在第 1 页
+    const PNG: [u8; 67] = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+        0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let src = Sample::TextEn.generate().unwrap();
+    let sign = json!({ "add": [{ "source": 0, "page": 1, "rect": { "x": 300, "y": 100, "width": 120, "height": 40 }, "kind": "image", "format": "png", "bytes": PNG.to_vec() }] });
+    let (out, _, _) = copy::make(&src, None, &req(copy::Made::Signed, sign)).unwrap();
+    let doc = engine_pdf::Document::from_bytes(&out).unwrap();
+    assert!(doc.annotations(1).unwrap().iter().any(|a| matches!(a.kind, engine_pdf::edit::AnnotationKind::Image)), "签名是第 1 页上的一张图");
+}
+
+#[test]
+fn passwords_lock_a_copy_and_unlock_into_the_library() {
+    use engine_pdf::samples::{LOCKED_PASSWORD, Sample};
+    use zeroize::Zeroizing;
+    let locked = Sample::Locked.generate().unwrap();
+    assert!(copy::info(&locked, None).unwrap_err().contains("有密码"));
+    assert!(copy::info(&locked, Some(&Zeroizing::new("wrong".into()))).unwrap_err().contains("密码不对"));
+    let user = Zeroizing::new(LOCKED_PASSWORD.to_string());
+    assert!(copy::info(&locked, Some(&user)).unwrap().encrypted);
+    // 有密码的只能去掉密码；只有打开密码不够，要权限密码
+    assert!(copy::make(&locked, Some(&user), &req(copy::Made::Organized, json!({ "pages": [{ "source": 0, "page": 1 }] }))).unwrap_err().contains("去掉密码"));
+    assert!(copy::make(&locked, Some(&user), &req(copy::Made::Unlocked, json!({}))).unwrap_err().contains("权限密码"));
+    let owner = Zeroizing::new("engine-pdf-fixture-owner".to_string());
+    let (open, _, _) = copy::make(&locked, Some(&owner), &req(copy::Made::Unlocked, json!({}))).unwrap();
+    assert!(!engine_pdf::Document::from_bytes(&open).unwrap().info().encrypted, "去掉了密码");
+    assert!(copy::make(&open, None, &req(copy::Made::Unlocked, json!({}))).unwrap_err().contains("没有密码"));
+    // 设密码：打开要密码
+    let plain = Sample::TextEn.generate().unwrap();
+    let lr = |restrict: bool| copy::LockRequest { path: String::new(), password: " 1234 ".into(), restrict, with_marks: false };
+    let out = copy::locked(&plain, None, &lr(false), &[]).unwrap();
+    assert!(matches!(engine_pdf::Document::from_bytes(&out), Err(engine_pdf::Error::Locked)));
+    let d = engine_pdf::Document::from_bytes_with_password(&out, &Zeroizing::new("1234".into())).unwrap();
+    assert_eq!(d.page_count(), engine_pdf::Document::from_bytes(&plain).unwrap().page_count());
+    // 能打开，打印、复制、改要密码
+    let out = copy::locked(&plain, None, &lr(true), &[]).unwrap();
+    let d = engine_pdf::Document::from_bytes(&out).unwrap();
+    let info = d.info();
+    assert!(info.encrypted && !info.permissions.print && !info.permissions.copy);
+    assert!(copy::locked(&plain, None, &copy::LockRequest { password: "  ".into(), ..lr(false) }, &[]).unwrap_err().contains("空"));
+    // 带上库里的标注
+    let c = setup();
+    let a = annotation_create(&c, &hl(10, vec![[72.0, 700.0, 300.0, 712.0]], "third page")).unwrap().0;
+    let out = copy::locked(&plain, None, &copy::LockRequest { with_marks: true, ..lr(false) }, &[a]).unwrap();
+    let d = engine_pdf::Document::from_bytes_with_password(&out, &Zeroizing::new("1234".into())).unwrap();
+    assert_eq!(d.annotations(3).unwrap().len(), 1);
+}
+
+#[test]
+fn signatures_are_kept_for_next_time() {
+    let c = setup();
+    let t = signatures::add(&c, "text", &json!({ "text": "  张三 ", "fontFamily": "Newsreader", "junk": 1 })).unwrap();
+    assert_eq!(t.data, json!({ "text": "张三", "fontFamily": "Newsreader" }));
+    let d = signatures::add(&c, "draw", &json!({ "strokes": [[{ "x": 1.234, "y": 2 }, { "x": 3, "y": 4 }], []], "width": 300, "height": 120, "thickness": 2 })).unwrap();
+    assert_eq!(d.data["strokes"].as_array().unwrap().len(), 1, "空的一笔丢掉");
+    assert_eq!(signatures::add(&c, "text", &json!({ "text": "张三", "fontFamily": "Newsreader" })).unwrap().id, t.id, "一样的不重复存");
+    assert!(signatures::add(&c, "image", &json!({ "dataUrl": "data:text/html;base64,AAAA" })).unwrap_err().contains("PNG"));
+    assert!(signatures::add(&c, "text", &json!({ "text": " " })).unwrap_err().contains("空"));
+    assert!(signatures::add(&c, "draw", &json!({ "strokes": [], "width": 1, "height": 1 })).is_err());
+    assert!(signatures::add(&c, "seal", &json!({})).is_err());
+    let img = signatures::add(&c, "image", &json!({ "dataUrl": "data:image/png;base64,iVBORw0KGgo=" })).unwrap();
+    assert_eq!(signatures::list(&c).unwrap().len(), 3);
+    signatures::used(&c, d.id).unwrap();
+    assert!(signatures::used(&c, 999).is_err());
+    signatures::delete(&c, img.id).unwrap();
+    let ids: Vec<i64> = signatures::list(&c).unwrap().iter().map(|s| s.id).collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&d.id) && ids.contains(&t.id));
 }

@@ -126,3 +126,118 @@
 .rd-thumbs button:hover { background: var(--color-tint); }
 .rd-thumbs button.is-on canvas { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 .rd-thumbs button.is-on span { color: var(--color-accent-text); }
+
+/* ---- 第 5 期：整理页面（盖住整个阅读器的一层） ---- */
+.rd-org { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; background: var(--color-surface); animation: rd-org-in .32s var(--out) both; }
+@keyframes rd-org-in { from { opacity: 0; transform: translateY(10px) scale(.995); } }
+.rd-org-bar { display: flex; flex: none; align-items: center; gap: 10px; height: 52px; padding: 0 16px 0 84px; border-bottom: 1px solid var(--color-line-2); background: var(--color-page); }
+.rd-org-bar h2 { flex: none; margin-right: 6px; font: 500 16px/1 var(--font-serif); color: var(--color-text); }
+.rd-org-tabs { display: inline-flex; flex: none; gap: 2px; padding: 2px; border-radius: var(--radius-pill); background: var(--color-tint); }
+.rd-org-tabs button { display: inline-flex; align-items: center; gap: 5px; padding: 5px 13px; border-radius: var(--radius-pill); font: 400 12.5px/1 var(--font-sans); color: var(--color-text-3); transition: background-color .2s var(--out), color .2s var(--out); }
+.rd-org-tabs button.is-on { background: var(--color-raised); color: var(--color-text); box-shadow: var(--shadow-sm); }
+.rd-org-tabs .num { color: var(--color-text-4); }
+.rd-org-tools { display: flex; align-items: center; gap: 2px; padding-left: 8px; border-left: 1px solid var(--color-line-2); }
+.rd-org-bar > .pith-button { flex: none; }
+.rd-org-note { flex: none; padding: 10px 24px; font: 400 12.5px/1.6 var(--font-sans); color: var(--color-text-3); }
+.rd-org-grid {
+  flex: 1; min-height: 0; overflow-y: auto; display: grid; align-content: start; gap: 22px 18px;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); padding: 8px 24px 40px;
+}
+.rd-org-tile { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 8px 10px; border-radius: var(--radius-m); cursor: grab; transition: background-color .2s var(--out), transform .25s var(--spring); }
+.rd-org-tile:hover { background: var(--color-tint); }
+.rd-org-tile:active { cursor: grabbing; }
+.rd-org-tile.is-on { background: color-mix(in srgb, var(--color-accent) 9%, transparent); }
+.rd-org-tile.is-on .rd-org-paper { outline: 2px solid var(--color-accent); outline-offset: 3px; }
+.rd-org-tile.is-before::before, .rd-org-tile.is-after::after {
+  content: ""; position: absolute; top: 8px; bottom: 34px; width: 3px; border-radius: 2px; background: var(--color-accent);
+}
+.rd-org-tile.is-before::before { left: -11px; }
+.rd-org-tile.is-after::after { right: -11px; }
+.rd-org-paper { display: grid; place-items: center; width: 132px; height: 172px; }
+.rd-org-paper canvas { max-width: 132px; max-height: 172px; background: white; box-shadow: var(--shadow-sm); animation: rd-org-turn .3s var(--out) both; }
+@keyframes rd-org-turn { from { opacity: 0; transform: rotate(-12deg) scale(.96); } }
+.rd-org-num { font: 500 12px/1 var(--font-sans); color: var(--color-text); }
+.rd-org-cap { max-width: 140px; overflow: hidden; font: 400 11px/1.2 var(--font-sans); color: var(--color-text-4); text-overflow: ellipsis; white-space: nowrap; }
+.rd-org-acts { position: absolute; top: 12px; right: 12px; display: flex; gap: 3px; opacity: 0; transition: opacity .18s var(--out); }
+.rd-org-tile:hover .rd-org-acts, .rd-org-tile.is-on .rd-org-acts { opacity: 1; }
+.rd-org-acts button { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--color-raised); box-shadow: var(--shadow-sm); color: var(--color-text-2); }
+.rd-org-acts button:hover:not(:disabled) { color: var(--color-accent-text); }
+.rd-org-acts button:disabled { opacity: .4; }
+.rd-org-outline { flex: 1; min-height: 0; overflow-y: auto; width: 100%; max-width: 720px; margin: 0 auto; padding: 4px 24px 40px; }
+.rd-org-outline li { display: flex; align-items: center; gap: 10px; padding-top: 2px; padding-bottom: 2px; padding-right: 8px; border-radius: var(--radius-s); }
+.rd-org-outline li:hover { background: var(--color-tint); }
+.rd-org-outline input { flex: 1; min-width: 0; padding: 6px 4px; border-radius: var(--radius-s); background: transparent; font: 400 14px/1.4 var(--font-serif); color: var(--color-text); outline: 0; }
+.rd-org-outline input:focus { background: var(--color-raised); box-shadow: inset 0 0 0 1.5px var(--color-accent); }
+.rd-org-outline i { flex: none; font: 400 11.5px/1 var(--font-sans); font-style: normal; color: var(--color-text-4); }
+.rd-org-oacts { display: flex; flex: none; gap: 1px; opacity: 0; transition: opacity .18s var(--out); }
+.rd-org-outline li:hover .rd-org-oacts, .rd-org-outline li:focus-within .rd-org-oacts { opacity: 1; }
+.rd-org-oacts button { display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--radius-s); color: var(--color-text-3); }
+.rd-org-oacts button:hover:not(:disabled) { background: var(--color-raised); color: var(--color-text); }
+.rd-org-oacts button:disabled { opacity: .3; }
+.rd-org-add { margin-top: 10px; padding: 0 10px; }
+@media (prefers-reduced-motion: reduce) { .rd-org, .rd-org-paper canvas { animation: none; } }
+
+/* ---- 签名 ---- */
+.rd-sig-saved h3, .rd-form h3 { margin-bottom: 8px; font: 400 12px/1 var(--font-sans); color: var(--color-text-3); }
+.rd-sig-saved > div { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 18px; }
+.rd-sig-card { position: relative; }
+.rd-sig-card > button:first-child { display: grid; place-items: center; width: 100%; height: 64px; padding: 6px 10px; border-radius: var(--radius-s); background: var(--color-surface); box-shadow: inset 0 0 0 1px var(--color-line-2); font: italic 400 22px/1 var(--font-serif); color: var(--color-text); transition: box-shadow .2s var(--out); }
+.rd-sig-card > button:first-child:hover { box-shadow: inset 0 0 0 1.5px var(--color-accent); }
+.rd-sig-card svg, .rd-sig-card img { max-width: 100%; max-height: 50px; }
+.rd-sig-card polyline, .rd-sig-pad polyline { fill: none; stroke: var(--color-text); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.rd-sig-card span { overflow: hidden; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; }
+.rd-sig-x { position: absolute; top: 4px; right: 4px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: var(--color-text-4); opacity: 0; transition: opacity .18s var(--out); }
+.rd-sig-card:hover .rd-sig-x { opacity: 1; }
+.rd-sig-x:hover { background: var(--color-tint); color: var(--color-second); }
+.rd-sig-new { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+.rd-sig-pad { position: relative; width: 100%; }
+.rd-sig-pad svg { display: block; width: 100%; aspect-ratio: 420 / 150; border-radius: var(--radius-m); background: var(--color-surface); box-shadow: inset 0 0 0 1px var(--color-line-2); cursor: crosshair; touch-action: none; }
+.rd-sig-line { stroke: var(--color-line-2); stroke-dasharray: 3 4; }
+.rd-sig-hint { position: absolute; left: 50%; top: 40%; translate: -50% -50%; pointer-events: none; font: 400 13px/1 var(--font-sans); color: var(--color-text-4); }
+.rd-sig-clear { position: absolute; right: 10px; bottom: 8px; font-size: 12px; }
+.rd-sig-type { display: flex; width: 100%; flex-direction: column; gap: 10px; }
+.rd-sig-type p { min-height: 64px; padding: 10px 14px; border-radius: var(--radius-m); background: var(--color-surface); box-shadow: inset 0 0 0 1px var(--color-line-2); font-style: italic; font-size: 34px; line-height: 44px; color: var(--color-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rd-sig-image { display: flex; width: 100%; flex-direction: column; align-items: center; gap: 10px; padding: 16px; border-radius: var(--radius-m); background: var(--color-surface); box-shadow: inset 0 0 0 1px var(--color-line-2); font: 400 13px/1.5 var(--font-sans); color: var(--color-text-3); }
+.rd-sig-image img { max-height: 110px; max-width: 100%; }
+.rd-sig-foot { align-items: center; }
+.rd-check { display: flex; align-items: flex-start; gap: 9px; font: 400 13px/1.45 var(--font-sans); color: var(--color-text-2); }
+.rd-check .pith-check, .rd-check .pith-radio { margin-top: 1px; }
+.rd-check b { display: block; font-weight: 500; color: var(--color-text); }
+.rd-check small { display: block; font-size: 12px; color: var(--color-text-3); }
+
+/* ---- 密码 ---- */
+.rd-form { display: flex; flex-direction: column; gap: 12px; font: 400 14px/1.6 var(--font-serif); color: var(--color-text-2); }
+.rd-form-note { font: 400 12px/1.6 var(--font-sans); color: var(--color-text-3); }
+.pith-field.is-wrong { box-shadow: inset 0 0 0 1.5px var(--color-coral); animation: rd-shake .32s var(--out); }
+@keyframes rd-shake { 25% { translate: -4px 0; } 50% { translate: 3px 0; } 75% { translate: -2px 0; } }
+.rd-lock { display: flex; width: 100%; max-width: 360px; flex-direction: column; align-items: center; gap: 10px; padding: 28px 28px 22px; border-radius: var(--radius-l); background: var(--color-raised); box-shadow: var(--shadow-lg); text-align: center; color: var(--color-text-3); animation: rd-float .3s var(--out) both; }
+.rd-lock svg { color: var(--color-accent-text); }
+.rd-lock h3 { font: 500 18px/1.3 var(--font-serif); color: var(--color-text); }
+.rd-lock p { font: 400 13px/1.6 var(--font-sans); }
+.rd-lock > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 6px; }
+@media (prefers-reduced-motion: reduce) { .pith-field.is-wrong, .rd-lock { animation: none; } }
+
+/* ---- 页上没存的签名、表单 ---- */
+.rd-pending {
+  position: absolute; z-index: 11; bottom: 16px; left: 50%; translate: -50% 0;
+  display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 16px;
+  border: 1px solid var(--color-line); border-radius: var(--radius-pill); background: var(--color-raised); box-shadow: var(--shadow-lg);
+  font: 400 13px/1 var(--font-sans); color: var(--color-text-2); white-space: nowrap;
+  animation: rd-rise .3s var(--out) both;
+}
+@keyframes rd-rise { from { opacity: 0; translate: -50% 8px; } }
+.rd-pending ~ .rd-hint, .rd-hint:has(~ .rd-pending) { bottom: 64px; }
+@media (prefers-reduced-motion: reduce) { .rd-pending { animation: none; } }
+/* PDF.js 的签名编辑器在纸上：框用强调色 */
+.rl-viewer .annotationEditorLayer .signatureEditor.selectedEditor { outline-color: var(--color-accent); }
+/* PDF.js 编辑器的小工具条（签名旁边的「删掉」）：换成方案的颜色，明暗都看得见 */
+.rl-viewer .editToolbar {
+  --editor-toolbar-bg-color: var(--color-raised);
+  --editor-toolbar-fg-color: var(--color-text-2);
+  --editor-toolbar-border-color: var(--color-line);
+  --editor-toolbar-hover-bg-color: var(--color-tint);
+  --editor-toolbar-hover-fg-color: var(--color-second);
+  --editor-toolbar-focus-outline-color: var(--color-accent);
+  --editor-toolbar-shadow: var(--shadow-lg);
+  border-radius: var(--radius-s);
+}

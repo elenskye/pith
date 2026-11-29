@@ -1,6 +1,7 @@
 // Rust 命令（src-tauri/src/lib.rs）的类型化封装。界面只经这里调用后端，不碰 SQL；业务规则只写在 Rust。
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import type { Field, OutlineItem, Plan, ReadAnnotation } from "@elenskye/engine-pdf-web";
 
 export type AppInfo = {
   appVersion: string;
@@ -335,6 +336,16 @@ export type NewAnnotation = {
 export type AnnotationPatch = { color?: string; comment?: string; text?: string; moved?: [number, number] };
 
 /** 阅读器里查找的结果（engine-pdf 的 find，Web 套件的 FindResult 一样的样子） */
+/** 1.2.0 第 5 期：整理、填表要的（页数、有没有密码、表单字段、PDF 自己的目录） */
+export type PdfInfo = { pages: number; encrypted: boolean; fields: Field[]; outline: OutlineItem[] };
+/** 改出来的是哪种（新附件标题后面写「整理过」「填好的」「签好的」「去掉密码」） */
+export type CopyMade = "organized" | "filled" | "signed" | "unlocked";
+export type CopyRequest = { made: CopyMade; plan: Plan; sources: string[] };
+export type Copied = { id: number; title: string; annotations: number; flattened: boolean };
+export type LockRequest = { path: string; password: string; restrict: boolean; withMarks: boolean };
+/** 存下来的签名：text {text, fontFamily}；draw {strokes, width, height, thickness}；image {dataUrl} */
+export type SignatureKind = "text" | "draw" | "image";
+export type SavedSignature = { id: number; kind: SignatureKind; data: Record<string, unknown>; createdAt: string; usedAt: string | null };
 export type ReaderFound = {
   hits: { location: { page: number; label?: string; rects: PdfRect[] }; before: string; matched: string; after: string; how: "phrase" | "words"; source: "text" | "ocr" }[];
   total: number;
@@ -1727,9 +1738,23 @@ export const api = {
   annotationsCreate: (input: NewAnnotation) => invoke<Annotation>("annotations_create", { input }),
   annotationsUpdate: (id: number, patch: AnnotationPatch) => invoke<Annotation>("annotations_update", { id, patch }),
   /** 阅读器里查找（engine-pdf 的 find；新的一次停掉上一次） */
-  readerFind: (id: number, query: string) => invoke<ReaderFound>("reader_find", { id, query }),
+  readerFind: (id: number, query: string, password?: string | null) => invoke<ReaderFound>("reader_find", { id, query, password: password ?? null }),
   /** 导出带标注的 PDF 到 path（原文件不动）；open：存好用系统程序打开。交回加进去几条 */
-  annotationsExport: (id: number, path: string, open: boolean) => invoke<number>("annotations_export", { id, path, open }),
+  annotationsExport: (id: number, path: string, open: boolean, password?: string | null) => invoke<number>("annotations_export", { id, path, open, password: password ?? null }),
+  /** 1.2.0 第 5 期：整理页面、填表、签名、密码（password：打开时输入的，只在这次打开时记在内存里） */
+  readerPdfInfo: (id: number, password?: string | null) => invoke<PdfInfo>("reader_pdf_info", { id, password: password ?? null }),
+  readerPdfAnnotations: (id: number, page: number, password?: string | null) => invoke<ReadAnnotation[]>("reader_pdf_annotations", { id, page, password: password ?? null }),
+  /** 另存成同一条文献下的新附件（原附件和标注不动，库里的标注跟着页复制过去） */
+  readerSaveCopy: (id: number, request: CopyRequest, password?: string | null) => invoke<Copied>("reader_save_copy", { id, request, password: password ?? null }),
+  /** 设密码：加锁的副本存到 request.path（不进文献库），存好在访达里显示 */
+  readerLockExport: (id: number, request: LockRequest, password?: string | null) => invoke<void>("reader_lock_export", { id, request, password: password ?? null }),
+  /** 整理页面时插入的本机 PDF：文件的字节 */
+  readerSourceRead: (path: string) => invoke<ArrayBuffer>("reader_source_read", { path }),
+  pickPdf: async (title: string) => (await open({ directory: false, multiple: false, title, filters: [{ name: "PDF", extensions: ["pdf"] }] })) as string | null,
+  signaturesList: () => invoke<SavedSignature[]>("signatures_list"),
+  signaturesAdd: (kind: SignatureKind, data: Record<string, unknown>) => invoke<SavedSignature>("signatures_add", { kind, data }),
+  signaturesUsed: (id: number) => invoke<void>("signatures_used", { id }),
+  signaturesDelete: (id: number) => invoke<void>("signatures_delete", { id }),
   /** 存文件对话框；取消是 null */
   pickSavePath: (title: string, defaultPath: string) => save({ title, defaultPath, filters: [{ name: "PDF", extensions: ["pdf"] }] }),
   annotationsDelete: (ids: number[]) => invoke<void>("annotations_delete", { ids }),

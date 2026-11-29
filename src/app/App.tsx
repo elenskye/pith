@@ -232,6 +232,7 @@ function Shell() {
                       setReading(null);
                       nav.openItem(id);
                     }}
+                    onOpenAttachment={(id) => read(id)}
                   />
                 </Suspense>
               </ReaderBoundary>

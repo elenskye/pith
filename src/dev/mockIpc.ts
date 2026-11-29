@@ -33,6 +33,9 @@ import type {
   NewAnnotation,
   NoteDetail,
   ReadingState,
+  CopyRequest,
+  SavedSignature,
+  SignatureKind,
   RunDetail,
   Target,
   ZoteroPreview,
@@ -95,9 +98,10 @@ const anns: MAnn[] = [
   ann(302, 103, "note", 2, [[480, 700, 502, 722]], null, "#ffd400", { comment: "这一页的测量量表可以借用" }),
 ];
 const readerStates = new Map<number, ReadingState>();
+const signatures: SavedSignature[] = [];
 const samplePdfUrls = new Map<number, string>();
 
-/** 浏览器预览用的合成 PDF：三页英文段落（Helvetica，可选字），页码标签 i、1、2，第一页有一个外部链接。 */
+/** 浏览器预览用的合成 PDF：三页英文段落（Helvetica，可选字），页码标签 i、1、2，第一页有一个外部链接，第三页一个能填的文本框（1.2.0 第 5 期）。 */
 function samplePdf(title: string): Uint8Array<ArrayBuffer> {
   const para = [
     "Political efficacy is the feeling that individual political action does have an impact.",
@@ -110,7 +114,8 @@ function samplePdf(title: string): Uint8Array<ArrayBuffer> {
   const objs: string[] = [];
   const pageIds: number[] = [];
   const pageCount = 3;
-  let next = 4;
+  const fieldId = 4;
+  let next = 5;
   const pageObjs: [number, string][] = [];
   for (let p = 0; p < pageCount; p++) {
     const pid = next++;
@@ -118,12 +123,15 @@ function samplePdf(title: string): Uint8Array<ArrayBuffer> {
     pageIds.push(pid);
     const lines = [p === 0 ? title : `Section ${p}`, "", ...para, "", ...para.slice().reverse()];
     const body = `BT /F1 ${p === 0 ? 16 : 14} Tf 72 720 Td (${esc(lines[0])}) Tj /F1 11 Tf 0 -26 Td 15 TL ${lines.slice(1).map((l) => `(${esc(l)}) '`).join(" ")} ET` +
-      (p === 0 ? " BT /F1 11 Tf 72 104 Td (https://example.org/) Tj ET" : "");
-    const annots = p === 0 ? " /Annots [<< /Type /Annot /Subtype /Link /Rect [70 100 190 116] /Border [0 0 0] /A << /S /URI /URI (https://example.org/) >> >>]" : "";
+      (p === 0 ? " BT /F1 11 Tf 72 104 Td (https://example.org/) Tj ET" : "") +
+      (p === 2 ? " BT /F1 11 Tf 72 152 Td (Name for the form test:) Tj ET" : "");
+    const annots =
+      p === 0 ? " /Annots [<< /Type /Annot /Subtype /Link /Rect [70 100 190 116] /Border [0 0 0] /A << /S /URI /URI (https://example.org/) >> >>]" : p === 2 ? ` /Annots [${fieldId} 0 R]` : "";
     pageObjs.push([pid, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${cid} 0 R${annots} >>`]);
     pageObjs.push([cid, `<< /Length ${body.length} >>\nstream\n${body}\nendstream`]);
   }
-  objs[1] = "<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /S /r >> 1 << /S /D >>] >> >>";
+  objs[1] = `<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /S /r >> 1 << /S /D >>] >> /AcroForm << /Fields [${fieldId} 0 R] /NeedAppearances true /DA (/F1 12 Tf 0 g) /DR << /Font << /F1 3 0 R >> >> >> >>`;
+  objs[fieldId] = `<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [72 116 300 142] /F 4 /DA (/F1 12 Tf 0 g) /MK << /BC [0.6 0.6 0.6] >> /P ${pageIds[2]} 0 R >>`;
   objs[2] = `<< /Type /Pages /Kids [${pageIds.map((i) => `${i} 0 R`).join(" ")}] /Count ${pageCount} >>`;
   objs[3] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
   for (const [id, o] of pageObjs) objs[id] = o;
@@ -708,6 +716,48 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return { hits, total: hits.length, truncated: false };
   },
   annotations_export: ({ id }) => anns.filter((x) => x.attachmentId === id && !x.deletedAt && !x.isExternal).length,
+  // 1.2.0 第 5 期：整理页面、填表、签名、密码（模拟：另存只在内存里多一个附件，标注照页复制过去；真正的规则在 Rust 的 reader::copy）
+  reader_pdf_info: () => ({
+    pages: 3,
+    encrypted: false,
+    fields: [{ name: "name", kind: "text", value: null, options: [], widgets: [{ page: 3, rect: { x: 72, y: 116, width: 228, height: 26 } }], readOnly: false }],
+    outline: [
+      { title: "Introduction", target: { kind: "page", page: 1, y: 792 }, children: [{ title: "Political efficacy", target: { kind: "page", page: 2, y: 720 } }] },
+      { title: "The form", target: { kind: "page", page: 3, y: 792 } },
+    ],
+  }),
+  reader_pdf_annotations: () => [],
+  reader_save_copy: ({ id, request }) => {
+    const src = atts.find((a) => a.id === id) ?? fail("找不到这个附件");
+    const r = request as CopyRequest;
+    const suffix = { organized: "整理过", filled: "填好的", signed: "签好的", unlocked: "去掉密码" }[r.made];
+    if (r.made !== "unlocked" && !Object.keys(r.plan).length) fail("没有改动");
+    const base = (src.title || "PDF").replace(/\.pdf$/i, "").replace(/（(整理过|填好的|签好的|去掉密码)）$/, "");
+    const title = `${base}（${suffix}）`;
+    const nid = nextId++;
+    atts.push({ ...src, id: nid, title, originalName: `${title}.pdf`, createdAt: now(), deletedAt: null });
+    const map = r.plan.pages ? r.plan.pages.flatMap((p, i) => (p.source === 0 ? [[p.page, i + 1]] : [])) : [1, 2, 3].map((p) => [p, p]);
+    let n = 0;
+    for (const a of anns.filter((x) => x.attachmentId === id && !x.deletedAt && !x.isExternal)) {
+      for (const [, to] of map.filter(([from]) => from === a.pageIndex + 1)) {
+        anns.push({ ...a, id: nextId++, attachmentId: nid, pageIndex: to - 1, pageLabel: ["i", "1", "2", "3", "4", "5"][to - 1] ?? String(to - 1), position: a.position ? { ...a.position, pageIndex: to - 1 } : a.position, sortKey: `${String(to - 1).padStart(5, "0")}${a.sortKey.slice(5)}` });
+        n++;
+      }
+    }
+    return { id: nid, title, annotations: n, flattened: !!r.plan.pages };
+  },
+  reader_lock_export: () => null,
+  reader_source_read: () => samplePdf("Inserted sample PDF").buffer,
+  signatures_list: () => [...signatures].sort((a, b) => (b.usedAt ?? b.createdAt).localeCompare(a.usedAt ?? a.createdAt)),
+  signatures_add: ({ kind, data }) => {
+    const same = signatures.find((x) => x.kind === kind && JSON.stringify(x.data) === JSON.stringify(data));
+    if (same) return ((same.usedAt = now()), same);
+    const sig: SavedSignature = { id: nextId++, kind: kind as SignatureKind, data: data as Record<string, unknown>, createdAt: now(), usedAt: now() };
+    signatures.push(sig);
+    return sig;
+  },
+  signatures_used: ({ id }) => void ((signatures.find((x) => x.id === id) ?? fail("找不到这个签名")).usedAt = now()),
+  signatures_delete: ({ id }) => void signatures.splice(signatures.findIndex((x) => x.id === id), 1),
   "plugin:dialog|save": () => "/tmp/模拟导出（带标注）.pdf",
   annotations_delete: ({ ids }) => (ids as number[]).forEach((id) => ((anns.find((x) => x.id === id) ?? fail("找不到这条标注")).deletedAt = now())),
   annotations_restore: ({ ids }) => (ids as number[]).forEach((id) => ((anns.find((x) => x.id === id) ?? fail("找不到这条标注")).deletedAt = null)),
@@ -837,6 +887,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
       if (o.title?.includes("导出到")) return "/Users/mock/Pith Dev/exports";
       return o.title?.includes("根目录") ? "/Users/mock/Documents/papers" : "/Users/mock/ResearchLab-test/zotero-copy";
     }
+    if ((o.filters as { extensions: string[] }[] | undefined)?.some((f) => f.extensions.includes("pdf"))) return "/Users/mock/Downloads/插入的样本.pdf";
     return o.filters ? "/Users/mock/Downloads/refs.bib" : "/Users/mock/Downloads/新下载的论文.pdf";
   },
 };

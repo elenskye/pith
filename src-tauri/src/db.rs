@@ -27,6 +27,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 12, name: "web", sql: include_str!("../migrations/0012_web.sql") },
     Migration { version: 13, name: "pdf_pages", sql: include_str!("../migrations/0013_pdf_pages.sql") },
     Migration { version: 14, name: "passage_pdf", sql: include_str!("../migrations/0014_passage_pdf.sql") },
+    Migration { version: 15, name: "signatures", sql: include_str!("../migrations/0015_signatures.sql") },
 ];
 
 pub fn latest() -> i64 {
@@ -162,10 +163,12 @@ pub mod tests {
             "kb_members", "passages",
             // 1.1.0 联网（0012）
             "web_pages", "web_blocks",
+            // 1.2.0 签名（0015）
+            "signatures",
         ] {
             assert!(names.contains(&t), "缺表 {t}");
         }
-        assert_eq!(names.len(), 54);
+        assert_eq!(names.len(), 55);
         assert!(tables.iter().all(|(_, sql)| sql.trim_end().ends_with("STRICT")), "全部是 STRICT 表");
         // 外键生效：不存在的条目不能挂作者
         let bad = c.execute("INSERT INTO creators (item_id, role, position) VALUES (999, 'author', 0)", []);

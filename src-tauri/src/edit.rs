@@ -284,16 +284,21 @@ fn content_type_of(ext: &str) -> Option<&'static str> {
 
 /// 把本机的一个文件作为附件加进来（复制进文件库，原文件不动）。`item` 为空 = 独立附件。返回附件 id。
 pub fn attachment_add(c: &Connection, attachments_dir: &Path, item: Option<i64>, path: &Path) -> Result<(i64, Vec<DocRef>), String> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    attachment_add_as(c, attachments_dir, item, path, &name, &name)
+}
+
+/// 同上，另给原文件名和标题（阅读器另存的新附件：标题后面写「整理过」之类）
+pub fn attachment_add_as(c: &Connection, attachments_dir: &Path, item: Option<i64>, path: &Path, name: &str, title: &str) -> Result<(i64, Vec<DocRef>), String> {
     if !path.is_file() {
         return Err(format!("找不到这个文件：{}", path.display()));
     }
     if let Some(i) = item {
         must_exist(c, Target::item(i))?;
     }
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (sha, _) = zotero_import::util::hash_file(path).map_err(|e| format!("读不了这个文件：{e}"))?;
     let known: Option<String> = c.query_row("SELECT ext FROM files WHERE sha256 = ?1", [&sha], |r| r.get(0)).optional().map_err(err)?;
-    let ext = known.unwrap_or_else(|| store::ext_for(Some(&name), None));
+    let ext = known.unwrap_or_else(|| store::ext_for(Some(name), None));
     let put = store::put(attachments_dir, path, &sha, &ext)?;
     let result = (|| {
         let tx = Tx::begin(c)?;
@@ -305,8 +310,8 @@ pub fn attachment_add(c: &Connection, attachments_dir: &Path, item: Option<i64>,
         .map_err(err)?;
         tx.execute(
             "INSERT INTO attachments (uid, item_id, kind, sha256, status, title, original_name, content_type, created_at, updated_at)
-             VALUES (?1, ?2, 'stored', ?3, 'ok', ?4, ?4, ?5, ?6, ?6)",
-            params![new_uid()?, item, put.sha256, name, content_type_of(&ext), now],
+             VALUES (?1, ?2, 'stored', ?3, 'ok', ?4, ?5, ?6, ?7, ?7)",
+            params![new_uid()?, item, put.sha256, title, name, content_type_of(&ext), now],
         )
         .map_err(err)?;
         let id = tx.last_insert_rowid();

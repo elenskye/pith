@@ -4,6 +4,8 @@
 // - 查找走 engine-pdf 的 find（Rust 里：简繁、连字、断词、扫描页都能找）；目录、缩略图只看（点了跳页）。
 // - 引用点开（passage）：跳到那一页、亮出那一段（引擎的 spotlight，框是 kb_passage_marks 在那一页上找出来的）。
 // - 「导出带标注的 PDF」：库里的标注加进一份副本，存到你选的地方，再用「预览」打开。
+// - 1.2.0 第 5 期：整理页面（Organize）、填表（直接在页上填）、签名（SignatureDialog）、去掉密码，都另存成同一条文献下的
+//   新附件，存好就打开那一份；设密码另存到你选的地方。有密码的 PDF 打开时问密码，只在这次打开时记在内存里（pw）。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -29,17 +31,20 @@ import {
   Underline,
   X,
 } from "lucide-react";
-import { AppMarks, EditorViewer, readOutline, renderThumbnail, type AppMark, type AppMarkDraft, type AppMarkTool, type OutlineEntry } from "@elenskye/engine-pdf-web";
-import { api, type Annotation, type ReadingState } from "@/shared/ipc";
+import { AppMarks, EditorViewer, compactPlan, readOutline, renderThumbnail, type AppMark, type AppMarkDraft, type AppMarkTool, type OutlineEntry, type Plan, type SignatureInput } from "@elenskye/engine-pdf-web";
+import { api, type Annotation, type Copied, type CopyRequest, type PdfInfo, type ReadingState } from "@/shared/ipc";
 import { useMutate, useUi } from "@/shared/ui";
 import { Menu, Select, type MenuEntry } from "@/shared/controls";
 import { COLORS, DEFAULT_COLOR, excerptForCopy } from "./colors";
 import { AnnotationList } from "./AnnotationList";
 import { assets, fetchPdf } from "./engine";
 import { fromDraft, toMark } from "./marks";
+import { Organize } from "./Organize";
+import { SignatureDialog } from "./Signature";
+import { LockDialog, PasswordPrompt, UnlockDialog } from "./Passwords";
 
 /** page：打开到这一页（物理页码，从 1 起）；不给就回到上次读到的地方。passage：知识库的一块（引用点开时），亮出它 */
-type Props = { attachmentId: number; page?: number; passage?: number; onClose: () => void; onShowItem: (itemId: number) => void };
+type Props = { attachmentId: number; page?: number; passage?: number; onClose: () => void; onShowItem: (itemId: number) => void; onOpenAttachment: (id: number) => void };
 
 const ZOOMS: { value: string; label: string }[] = [
   { value: "page-width", label: "适合宽度" },
@@ -70,7 +75,7 @@ const NONE: Annotation[] = [];
 /** 焦点在输入框里时，快捷键不抢 */
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
 
-export default function Reader({ attachmentId, page: openAt, passage, onClose, onShowItem }: Props) {
+export default function Reader({ attachmentId, page: openAt, passage, onClose: close, onShowItem: showItem, onOpenAttachment }: Props) {
   // 每次打开都重新取（阅读位置可能变了），不用缓存
   const doc = useQuery({ queryKey: ["reader", attachmentId], queryFn: () => api.readerGet(attachmentId), staleTime: 0, gcTime: 0 });
   const anns = useQuery({ queryKey: ["annotations", attachmentId], queryFn: () => api.annotationsList(attachmentId) });
@@ -98,6 +103,17 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose, o
   const shapesBtn = useRef<HTMLButtonElement>(null);
   const moreBtn = useRef<HTMLButtonElement>(null);
   const findInput = useRef<HTMLInputElement>(null);
+  // 第 5 期：密码（只在内存里）、文件的字节（放弃改动时重新打开）、页上没存的表单和签名、弹出来的几样
+  const pw = useRef<string | null>(null);
+  const reopen = useRef<((password?: string, at?: number) => Promise<void>) | null>(null);
+  const [locked, setLocked] = useState<{ wrong: boolean; n: number } | null>(null);
+  const [encrypted, setEncrypted] = useState(false);
+  const [pending, setPending] = useState({ form: false, signed: 0 });
+  const [placing, setPlacing] = useState(false);
+  const [dialog, setDialog] = useState<null | { kind: "organize"; info: PdfInfo } | { kind: "sign" | "lock" | "unlock" }>(null);
+  const dialogRef = useRef(dialog);
+  dialogRef.current = dialog;
+  const dirty = pending.form || pending.signed > 0;
 
   const readonly = doc.data?.readonly ?? null;
   const list = anns.data ?? NONE;
@@ -162,8 +178,10 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose, o
       search: (q, signal) =>
         new Promise((resolve, reject) => {
           signal.addEventListener("abort", () => reject(new DOMException("已停止", "AbortError")));
-          api.readerFind(attachmentId, q).then(resolve, reject);
+          api.readerFind(attachmentId, q, pw.current).then(resolve, reject);
         }),
+      // 存签名、表单时认出改的是 PDF 自带的哪一条
+      annotations: (n) => api.readerPdfAnnotations(attachmentId, n, pw.current),
       onPage: (n, label) => {
         setPage({ n, label });
         remember({ pageIndex: n - 1 });
@@ -192,14 +210,26 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose, o
     });
     marks.current = m;
     m.setMarks(listRef.current.map(toMark).filter((x): x is AppMark => x !== null));
-    (async () => {
+    let bytes: Uint8Array | null = null;
+    // 打开（有密码就带上）；at：重新打开时回到这一页（放弃没存的表单、签名）
+    const openDoc = async (password?: string, at?: number) => {
       try {
-        const bytes = new Uint8Array(await fetchPdf(api.fileUrl(attachmentId)));
+        bytes ??= new Uint8Array(await fetchPdf(api.fileUrl(attachmentId)));
         if (cancelled) return;
-        const pdf = await v.open(bytes);
+        const pdf = await v.open(bytes, password);
         if (cancelled) return;
+        pw.current = password ?? null;
+        setLocked(null);
+        setPending({ form: false, signed: 0 });
+        setPlacing(false);
+        // 打开要密码的、设了权限密码的：都算有密码（只能「去掉密码」另存一份再改）
+        setEncrypted(password !== undefined || (await pdf.getPermissions().catch(() => null)) !== null);
         setPages(pdf.numPages);
         setStatus("ready");
+        if (at !== undefined) {
+          if (at > 1 && at <= pdf.numPages) v.goToPage(at);
+          return;
+        }
         const saved = doc.data?.state ?? null;
         if (saved?.scale && typeof saved.scale === "number" && !openAt) v.zoom(saved.scale);
         const to = openAt ?? (saved ? saved.pageIndex + 1 : 1);
@@ -212,9 +242,14 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose, o
           setCited(spot.rects.length > 0);
         }
       } catch (e) {
-        if (!cancelled) setStatus({ error: String((e as Error)?.message ?? e) });
+        if (cancelled) return;
+        // 有密码：问密码（输错了再问）
+        if ((e as Error)?.name === "PasswordException") setLocked((l) => ({ wrong: password !== undefined, n: (l?.n ?? 0) + 1 }));
+        else setStatus({ error: String((e as Error)?.message ?? e) });
       }
-    })();
+    };
+    reopen.current = openDoc;
+    void openDoc();
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -223,6 +258,8 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose, o
       void v.destroy();
       viewer.current = null;
       marks.current = null;
+      reopen.current = null;
+      pw.current = null;
     };
     // 阅读位置、打开到哪只在打开时用一次
   }, [ready, attachmentId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -235,7 +272,42 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose, o
   useEffect(() => {
     marks.current?.setTool(readonly ? "select" : tool);
     setPopup(null);
+    // 换了工具：签名放好了（PDF.js 的签名编辑器退出来）
+    setPlacing((p) => {
+      if (p) void viewer.current?.select("select").catch(() => {});
+      return false;
+    });
   }, [tool, readonly, status]);
+
+  // PDF.js 编辑器的按钮没有中文（没接它的 l10n）：签名旁边的「删掉」换成中文提示
+  useEffect(() => {
+    const box = containerRef.current;
+    if (!box) return;
+    const mo = new MutationObserver(() => {
+      for (const b of box.querySelectorAll<HTMLElement>(".editToolbar .deleteButton:not([data-zh])")) {
+        b.dataset.zh = "";
+        b.title = "删掉";
+        b.setAttribute("aria-label", "删掉");
+      }
+    });
+    mo.observe(box, { childList: true, subtree: true });
+    return () => mo.disconnect();
+  }, [status]);
+
+  // 页上的表单填了、改了：存的时候另存成「填好的」
+  useEffect(() => {
+    const box = containerRef.current;
+    if (!box || status !== "ready") return;
+    const on = (e: Event) => {
+      if ((e.target as Element | null)?.closest?.(".annotationLayer")) setPending((p) => (p.form ? p : { ...p, form: true }));
+    };
+    box.addEventListener("input", on);
+    box.addEventListener("change", on);
+    return () => {
+      box.removeEventListener("input", on);
+      box.removeEventListener("change", on);
+    };
+  }, [status]);
   useEffect(() => marks.current?.setStyle({ color }), [color]);
 
   // 「适合宽度」「整页」：两边的栏开合、窗口变大变小时重新适配
@@ -285,6 +357,7 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose, o
   // ---- 键盘 ----
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (dialogRef.current) return;
       const v = viewer.current;
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key === "f") {
@@ -311,7 +384,10 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose, o
       }
       if (typing(e.target)) return;
       if (e.key === "Escape") {
-        if (popup) {
+        if (placing) {
+          void v?.select("select").catch(() => {});
+          setPlacing(false);
+        } else if (popup) {
           document.getSelection()?.removeAllRanges();
           setPopup(null);
         } else if (tool !== "select") setTool("select");
@@ -333,7 +409,7 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose, o
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [popup, tool, selected, remove, page.n, pages]);
+  }, [popup, tool, selected, remove, page.n, pages, placing]);
 
   // ---- 查找 ----
   const findTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -351,7 +427,68 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose, o
     const title = (doc.data?.title || "PDF").replace(/\.pdf$/i, "").replace(/[/:]/g, " ");
     const path = await api.pickSavePath("导出带标注的 PDF（原文件不动）", `${title}（带标注）.pdf`);
     if (!path) return;
-    await mutate(() => api.annotationsExport(attachmentId, path, true), (n) => (n > 0 ? `导出了 ${n} 条标注，用「预览」打开了` : "导出了一份副本（这份 PDF 在库里没有标注）"));
+    await mutate(() => api.annotationsExport(attachmentId, path, true, pw.current), (n) => (n > 0 ? `导出了 ${n} 条标注，用「预览」打开了` : "导出了一份副本（这份 PDF 在库里没有标注）"));
+  };
+
+  // ---- 第 5 期：另存成新附件、签名、密码 ----
+  const onClose = async () => {
+    if (dirty && !(await ui.confirm({ title: pending.signed ? "签名还没存" : "表单改过了，还没存", message: "关上就丢了。要留着就先「存成新附件」。", confirm: "丢掉", danger: true }))) return;
+    close();
+  };
+  const onShowItem = async (id: number) => {
+    if (dirty && !(await ui.confirm({ title: "签名、表单还没存", message: "去文献库就丢了。", confirm: "丢掉", danger: true }))) return;
+    showItem(id);
+  };
+  // 存好了：打开新的那一份（原来那份不动，提示条上能回去）
+  const opened = (r: Copied) => {
+    const extra = [r.annotations > 0 && `带上了 ${r.annotations} 条标注`, r.flattened && "表单变成了页面上的字"].filter(Boolean).join("，");
+    ui.notify(`存成了新附件「${r.title}」${extra ? `：${extra}` : ""}；原来那份不动`, "info", { label: "回原来那份", onClick: () => onOpenAttachment(attachmentId) });
+    onOpenAttachment(r.id);
+  };
+  const saveCopy = async (request: CopyRequest, password = pw.current) => {
+    const r = await mutate(() => api.readerSaveCopy(attachmentId, request, password));
+    if (r) opened(r);
+    return !!r;
+  };
+  const startOrganize = async () => {
+    try {
+      setDialog({ kind: "organize", info: await api.readerPdfInfo(attachmentId, pw.current) });
+    } catch (e) {
+      ui.notify(String(e), "error");
+    }
+  };
+  // 页上的签名、填的表单另存成新附件
+  const saveEdits = async () => {
+    const v = viewer.current;
+    if (!v) return;
+    let plan: Plan;
+    try {
+      const { fields } = await api.readerPdfInfo(attachmentId, pw.current);
+      plan = compactPlan(await v.capture(fields));
+    } catch (e) {
+      return ui.notify(String((e as Error)?.message ?? e), "error");
+    }
+    const signed = (plan.add ?? []).some((m) => m.kind === "image");
+    await saveCopy({ made: signed ? "signed" : "filled", plan, sources: [] });
+  };
+  const discard = () => void reopen.current?.(pw.current ?? undefined, page.n);
+  const placeSignature = async (input: SignatureInput) => {
+    setDialog(null);
+    setTool("select");
+    try {
+      await viewer.current?.insertSignature(input);
+      setPending((p) => ({ ...p, signed: p.signed + 1 }));
+      setPlacing(true);
+    } catch (e) {
+      ui.notify(String((e as Error)?.message ?? e), "error");
+    }
+  };
+  const lockCopy = async (o: { password: string; restrict: boolean; withMarks: boolean }) => {
+    const title = (doc.data?.title || "PDF").replace(/\.pdf$/i, "").replace(/[/:]/g, " ");
+    const path = await api.pickSavePath("设密码另存一份（原文件不动）", `${title}（加了密码）.pdf`);
+    if (!path) return;
+    setDialog(null);
+    await mutate(() => api.readerLockExport(attachmentId, { path, ...o }, pw.current), "存好了，在访达里显示了");
   };
 
   const go = (n: number | null) => {
@@ -371,8 +508,15 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose, o
   const error = doc.error ? String(doc.error) : typeof status === "object" ? status.error : null;
   const shapeTool = SHAPES.find((s) => s.tool === tool);
   const shapeMenu: MenuEntry[] = SHAPES.map((s) => ({ key: s.tool, label: s.label, on: tool === s.tool, onPick: () => setTool(s.tool) }));
+  const locks = encrypted ? "有密码：先「去掉密码」" : undefined;
   const moreMenu: MenuEntry[] = [
-    { key: "export", label: "导出带标注的 PDF…", hint: "原文件不动", onPick: () => void exportPdf() },
+    { key: "organize", label: "整理页面…", hint: locks ?? "删页、转页、插入、改目录", disabled: !!readonly || encrypted || status !== "ready", onPick: () => void startOrganize() },
+    { key: "sign", label: "签名…", hint: locks, disabled: !!readonly || encrypted || status !== "ready", onPick: () => setDialog({ kind: "sign" }) },
+    { key: "s1", sep: true },
+    { key: "export", label: "导出带标注的 PDF…", hint: locks ?? "原文件不动", disabled: encrypted, onPick: () => void exportPdf() },
+    { key: "lock", label: "设密码另存一份…", hint: "不进文献库", disabled: status !== "ready", onPick: () => setDialog({ kind: "lock" }) },
+    ...(encrypted ? [{ key: "unlock", label: "去掉密码…", hint: "存成新附件", disabled: !!readonly, onPick: () => setDialog({ kind: "unlock" }) }] : []),
+    { key: "s2", sep: true },
     { key: "open", label: "用系统程序打开", onPick: () => void api.attachmentsOpen(attachmentId).catch((e) => ui.notify(String(e), "error")) },
   ];
 
@@ -380,7 +524,7 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose, o
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* 工具栏；标题栏藏在这条下面（titleBarStyle: Overlay）：左边让出红绿灯，整条能拖动窗口 */}
       <div className="rd-bar" data-tauri-drag-region>
-        <ToolButton onClick={onClose} title="返回">
+        <ToolButton onClick={() => void onClose()} title="返回">
           <ArrowLeft size={15} />
         </ToolButton>
         <ToolButton onClick={() => setLeft((l) => (l ? null : "outline"))} title="目录、缩略图" active={left !== null}>
@@ -388,7 +532,7 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose, o
         </ToolButton>
         <div className="rd-title">
           <b>{doc.data?.title ?? "…"}</b>
-          {doc.data?.parent && <button onClick={() => onShowItem(doc.data!.parent!.id)}>{doc.data.parent.title || "（无标题文献）"}</button>}
+          {doc.data?.parent && <button onClick={() => void onShowItem(doc.data!.parent!.id)}>{doc.data.parent.title || "（无标题文献）"}</button>}
         </div>
         {status === "ready" && (
           <>
@@ -470,16 +614,18 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose, o
           <div ref={containerRef} tabIndex={0} className={`rl-viewer absolute inset-0 overflow-auto outline-none rd-tool-${tool}`} onPointerUp={onPointerUp} onScroll={() => popup && setPopup(null)}>
             <div ref={innerRef} className="pdfViewer" />
           </div>
-          {(status === "loading" || error) && (
+          {(status === "loading" || error || locked) && (
             <div className="rd-cover">
-              {error ? (
+              {locked && !error ? (
+                <PasswordPrompt key={locked.n} wrong={locked.wrong} onOpen={(p) => void reopen.current?.(p)} onSystem={() => void api.attachmentsOpen(attachmentId).catch((e) => ui.notify(String(e), "error"))} onClose={close} />
+              ) : error ? (
                 <div className="rd-error">
                   <p className="selectable">{error}</p>
                   <div>
                     <button className="pith-button pith-button--quiet" onClick={() => void api.attachmentsOpen(attachmentId).catch((e) => ui.notify(String(e), "error"))}>
                       用系统程序打开
                     </button>
-                    <button className="pith-button pith-button--quiet" onClick={onClose}>
+                    <button className="pith-button pith-button--quiet" onClick={close}>
                       返回
                     </button>
                   </div>
@@ -531,6 +677,18 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose, o
             </div>
           )}
           {tool !== "select" && !readonly && <div className="rd-hint">{hint(tool)}（Esc 回到选择）</div>}
+          {placing && <div className="rd-hint">拖着挪、拉角改大小（Esc 放好）</div>}
+          {dirty && !readonly && status === "ready" && (
+            <div className="rd-pending" role="status">
+              <span>{pending.signed ? `签了 ${pending.signed} 处${pending.form ? "、填了表" : ""}，还没存` : "表单改过了，还没存"}</span>
+              <button className="pith-button pith-button--quiet pith-button--s" onClick={discard}>
+                放弃
+              </button>
+              <button className="pith-button pith-button--s" onClick={() => void saveEdits()}>
+                存成新附件「{pending.signed ? "签好的" : "填好的"}」
+              </button>
+            </div>
+          )}
         </div>
         {right && (
           <AnnotationList
@@ -545,6 +703,21 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose, o
         )}
       </div>
 
+      {dialog?.kind === "organize" && viewer.current?.document && (
+        <Organize viewer={viewer.current} info={dialog.info} onCancel={() => setDialog(null)} onSave={(plan, sources) => saveCopy({ made: "organized", plan, sources }).then((ok) => (ok && setDialog(null), ok))} />
+      )}
+      {dialog?.kind === "sign" && <SignatureDialog onPick={(input) => void placeSignature(input)} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "lock" && <LockDialog hasMarks={list.some((a) => !a.isExternal)} onSave={(o) => void lockCopy(o)} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "unlock" && (
+        <UnlockDialog
+          initial={pw.current ?? ""}
+          onSave={(p) => {
+            setDialog(null);
+            void saveCopy({ made: "unlocked", plan: {}, sources: [] }, p);
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {popup && (
         <SelectionPopup
           at={popup}

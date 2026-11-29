@@ -114,11 +114,11 @@ pub fn mark(a: &Annotation) -> Option<Mark> {
 }
 
 /// 把这些标注加进 PDF，交回新文件的字节。几条加不进去（位置坏了）不挡别的；交回（字节, 加进去的条数）
-pub fn annotated(bytes: &[u8], list: &[Annotation]) -> Result<(Vec<u8>, usize), String> {
-    let doc = engine_pdf::Document::from_bytes(bytes).map_err(|e| match e {
-        engine_pdf::Error::Locked | engine_pdf::Error::WrongPassword => "这份 PDF 有密码，这一版还导出不了带标注的副本。".to_string(),
-        e => format!("PDF 打不开：{e}"),
-    })?;
+pub fn annotated(bytes: &[u8], list: &[Annotation], password: Option<&zeroize::Zeroizing<String>>) -> Result<(Vec<u8>, usize), String> {
+    let doc = super::copy::open(bytes, password)?;
+    if doc.info().encrypted {
+        return Err("这份 PDF 有密码：先在「⋯」里「去掉密码」存一份，再从那一份导出带标注的副本。".into());
+    }
     let total = doc.page_count();
     let add: Vec<Mark> = list.iter().filter_map(mark).filter(|m| m.page <= total).collect();
     let n = add.len();

@@ -286,6 +286,7 @@ CREATE INDEX metadata_lookups_item ON metadata_lookups(item_id, id);
 | `0012_web.sql` | 1.1.0 | `web_pages`（对话里取回的一页：网址、跳转后的网址、标题、快照 SHA-256 和扩展名、类型、`via`、哪段对话、取回的时间；按 `(final_url, sha256)` 有索引）、`web_blocks`（一页的块：`(page_id, seq)` 唯一，`role` 是 body / heading、在哪个小标题下、正文） | 联网（`decisions/0039`）。同一个网址同样的内容只存一份；块 id 就是回答里的 `[W12]`。快照文件在 `数据目录/web/`。存进知识库是一份 `web` 材料（`source_kind = web_page`、`source_ref` = 这一页的 id），它的段落块从这里的块抄 |
 | `0013_pdf_pages.sql` | 1.2.0 | `web_blocks.page`（联网取回的 PDF：这一块在第几页，物理页码；别的是 NULL） | PDF 交给 engine-pdf（`decisions/0042`）。取回的 PDF 正文里页和页之间有换页符，切块时按页分开 |
 | `0014_passage_pdf.sql` | 1.2.0 | `passages.attachment_id`、`passages.pdf_page`（段落块出自文献库的哪个 PDF 附件、第几页，物理页码；别的是 NULL） | PDF 进知识库（1.2.0 第 3 期，`decisions/0042`）。文献库的 PDF 种进来是一份材料（`source_kind = attachment`、`source_ref` = 附件 id），块从 `pdf-text.db` 每页的字切、不跨页，`page` 写页标签（显示用）；概念研究从 PDF 解析的书，块也补上附件和物理页码。不加外键：附件永久删掉后块还在，只是点不回阅读器 |
+| `0015_signatures.sql` | 1.2.0 | `signatures`（`kind` = text / draw / image，`data` 是 JSON：打的字、手写的几笔、图片的 data URL；`used_at` 最近用过的排前面） | 签名存在 Pith 里能再用（1.2.0 第 5 期，`decisions/0042`）。整库导出、备份照常带上 |
 
 ## 不在主库里的
 
