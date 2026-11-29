@@ -10,6 +10,8 @@
 .DS_Store
 node_modules/
 dist/
+# engine-pdf 的 Web 套件：钉 tag 编译好的放这里，进 Git（scripts/engine-web.sh --sync）
+!/src/vendor/engine-pdf-web/dist/
 
 # Tauri 生成的权限 schema
 /src-tauri/gen/
