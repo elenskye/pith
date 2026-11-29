@@ -1216,8 +1216,8 @@ dependencies = [
 
 [[package]]
 name = "engine-pdf"
-version = "0.8.0"
-source = "git+https://github.com/elenskye/engine-pdf?tag=v0.8.0#4505188147748ad6a4ebccb71e84c2f5ee717a60"
+version = "0.10.0"
+source = "git+https://github.com/elenskye/engine-pdf?tag=v0.10.0#96d43790c093139d70177aa63db738c70de3645a"
 dependencies = [
  "engine-core",
  "log",
@@ -4678,7 +4678,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
