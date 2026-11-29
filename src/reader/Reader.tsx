@@ -383,8 +383,11 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
   const selSnap = useRef<{ sc: Node; so: number; ec: Node; eo: number } | null>(null);
   const onPointerUp = () => {
     if (tool !== "select") return;
-    const show = (b: ReturnType<AppMarks["selectionBox"]> | undefined) =>
-      setPopup(b ? { x: b.client.left + b.client.width / 2, y: b.client.bottom, text: b.text, page: b.page, last: b.last } : null);
+    const show = (b: ReturnType<AppMarks["selectionBox"]> | undefined) => {
+      if (!b) return setPopup(null);
+      const at = lastLine() ?? { x: b.client.left + b.client.width / 2, y: b.client.bottom };
+      setPopup({ ...at, text: b.text, page: b.page, last: b.last });
+    };
     const now = marks.current?.selectionBox() ?? null;
     const r = now ? document.getSelection()?.getRangeAt(0) : null;
     selSnap.current = r ? { sc: r.startContainer, so: r.startOffset, ec: r.endContainer, eo: r.endOffset } : null;
@@ -399,6 +402,14 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
         show(null);
       }
     }, 0);
+  };
+  // 工具条放在选区最后一行下面：跨页的选区在 WebKit 里外框一直到下一页底（PDF.js 的 endOfContent 撑满整页），按外框会放到窗口外
+  const lastLine = (): { x: number; y: number } | null => {
+    const sel = document.getSelection();
+    const r = sel?.rangeCount ? sel.getRangeAt(0) : null;
+    const lines = r ? Array.from(r.getClientRects()).filter((x) => x.width > 0.5 && x.height > 2 && x.height < 120) : [];
+    const last = lines[lines.length - 1];
+    return last ? { x: last.left + last.width / 2, y: last.bottom } : null;
   };
   const restoreSelection = () => {
     const s = selSnap.current;
@@ -942,7 +953,8 @@ function SelectionPopup({ at, readonly, color, onMark, onCopy }: { at: { x: numb
     if (!el) return;
     const w = el.offsetWidth;
     const h = el.offsetHeight;
-    setPos({ left: Math.max(8, Math.min(at.x - w / 2, window.innerWidth - w - 8)), top: at.y + h + 12 > window.innerHeight ? at.y - h - 28 : at.y + 8 });
+    const top = at.y + h + 12 > window.innerHeight ? at.y - h - 28 : at.y + 8;
+    setPos({ left: Math.max(8, Math.min(at.x - w / 2, window.innerWidth - w - 8)), top: Math.max(8, Math.min(top, window.innerHeight - h - 8)) });
   }, [at]);
   return (
     // 不抢选区：按下时不让浏览器把焦点和选区移走
