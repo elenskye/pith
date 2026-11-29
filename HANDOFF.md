@@ -41,14 +41,14 @@
 
 ### 测试
 
-- `pnpm check` 全过（第一笔提交时）：Rust `pith` 385 个 + 别的 crate，前端 29 个，Word 加载项 29 个。之后改的（第 6、7 条修的、扫描件、`planted`）跑了相关的测试都过，最后一笔提交前又跑了一遍 `pnpm check`（见下「提交」）。
-- 新测试：跨页高亮存一条、导出两页各一项、整理页面时跟着走 / 拆开；拉大小（文本框、箭头、手绘，文字标注和便签不能拉）；删对话清页图；先读后种的扫描件；`planted`；前端跨页拆条、拉大小的位置换算。engine-pdf：`resize`、`pagesOf`、`rectsOn`，`./scripts/check.sh` 通过。
+- `pnpm check` 全过（最后一笔提交前）：Rust `pith` 387 个 + 别的 crate，前端全过，Word 加载项全过。
+- 新测试：跨页高亮存一条、导出两页各一项、整理页面时跟着走 / 拆开；拉大小（文本框、箭头、手绘，文字标注和便签不能拉）；删对话清页图；先读后种的扫描件；`planted`；另存的几份认得出后缀；前端跨页拆条、拉大小的位置换算。engine-pdf：`resize`、`pagesOf`、`rectsOn`，`./scripts/check.sh` 通过。
 - 真实验收：`docs/testing.md`「1.2.0 真实验收」的命令。
 
 ### 提交
 
-- Pith：`v1.2.0: phase 7, resize and cross-page marks, text on page, reading position, pdf status`、`v1.2.0: phase 7, vendor the engine-pdf web kit`、（收尾一笔，见 git log）
-- engine-pdf：`v0.10.0: resize marks, cross-page marks, text on page, go to point`，tag `v0.10.0`
+- Pith（5 笔）：`8d87647` 引擎新功能接进阅读器和上一轮留下的几样；`7e2dbc8` Web 套件钉 tag 放进 `src/vendor/`；`b8ea99a` 真窗口里查出来的修正和验收记录；`cfab9cf` 跨页选字的工具条；最后一笔这份 HANDOFF。
+- engine-pdf（1 笔）：`96d4379 v0.10.0: resize marks, cross-page marks, text on page, go to point`，tag `v0.10.0`
 
 ## 等你
 
