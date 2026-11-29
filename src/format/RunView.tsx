@@ -85,7 +85,7 @@ export function RunView({ rulesetId, runId, onRoot, onBack }: { rulesetId: strin
     <Page
       crumbs={crumbs}
       actions={
-        <button onClick={remove} title="删除这份计划" className="rounded-md border p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground">
+        <button onClick={remove} title="删除这份计划" className="sk-icon is-danger">
           <Trash2 size={13} />
         </button>
       }
@@ -149,7 +149,7 @@ export function RunView({ rulesetId, runId, onRoot, onBack }: { rulesetId: strin
           <p className="min-w-0 flex-1 text-xs text-muted-foreground">
             排版是确定性的：不联网、不花钱，改的是一份副本，原文件不动；写出前由另一套程序核对文字、公式、域都没有变。
           </p>
-          <button onClick={() => apply.mutate()} disabled={busy} className="flex shrink-0 items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-50">
+          <button onClick={() => apply.mutate()} disabled={busy} className="pith-button pith-button--s pith-sweep shrink-0">
             {apply.isPending ? <LoaderCircle size={13} className="animate-spin" /> : <Play size={13} />}
             {apply.isPending ? "正在排版…" : v.result ? "重新排版" : "开始排版"}
           </button>
@@ -209,7 +209,7 @@ function Row({ enabled, onToggle, onRemove, children }: { enabled: boolean; onTo
       <input type="checkbox" checked={enabled} onChange={(e) => onToggle(e.target.checked)} className="pith-check mt-1 shrink-0" />
       <div className="min-w-0 flex-1 space-y-1">{children}</div>
       {onRemove && (
-        <button onClick={onRemove} title="删掉这一项" className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
+        <button onClick={onRemove} title="删掉这一项" className="sk-icon">
           <X size={13} />
         </button>
       )}
@@ -217,7 +217,7 @@ function Row({ enabled, onToggle, onRemove, children }: { enabled: boolean; onTo
   );
 }
 
-const addButton = "flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs hover:bg-muted disabled:opacity-50";
+const addButton = "pith-button pith-button--quiet pith-button--s shrink-0";
 
 // ---------------- 样式映射 ----------------
 
@@ -336,14 +336,14 @@ function Rules({ v, rev, onSave }: { v: FormatRunView; rev: number; onSave: (d: 
             value={pattern}
             onChange={(e) => setPattern(e.target.value)}
             placeholder="正则，如 ^图\s*\d+"
-            className="selectable min-w-32 flex-1 rounded border bg-background px-1.5 py-0.5 font-mono outline-none focus:border-ring"
+            className="sk-input selectable min-w-32 flex-1 font-mono"
           />
           <input
             value={max}
             onChange={(e) => setMax(e.target.value)}
             placeholder="字数上限"
             inputMode="numeric"
-            className="selectable w-20 rounded border bg-background px-1.5 py-0.5 outline-none focus:border-ring"
+            className="sk-input selectable w-20"
           />
           <span className="text-muted-foreground">→</span>
           <RoleSelect value={style} onChange={setStyle} />
@@ -533,7 +533,7 @@ function Result({ r, onReveal }: { r: FormatRunResult; onReveal: (path: string) 
               <span className="selectable ml-1.5 break-all">{r.outputPath ? baseName(r.outputPath) : ""}</span>
             </p>
             {r.outputPath && (
-              <button onClick={() => onReveal(r.outputPath!)} className="flex shrink-0 items-center gap-1 rounded-md border bg-background px-2 py-1 hover:bg-muted">
+              <button onClick={() => onReveal(r.outputPath!)} className="pith-button pith-button--quiet pith-button--s shrink-0">
                 <FolderOpen size={13} />
                 在访达中显示
               </button>

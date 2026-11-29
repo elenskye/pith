@@ -101,7 +101,7 @@ function Shelf({ onOpen, onSettings }: { onOpen: (uid: string) => void; onSettin
       {s?.mock && <Notice tone="info" title="现在是模拟接口：不联网、不花钱，卡片来自录制的回复（公有领域的英文夹具 + 合成的中文）。" />}
       {s && !s.mock && s.keys.some((k) => k.needed && !k.has) && (
         <Notice title={`还没有填 ${s.keys.filter((k) => k.needed && !k.has).map((k) => k.label).join("、")} 的密钥。`}>
-          <button onClick={onSettings} className="text-primary hover:underline">
+          <button onClick={onSettings} className="pith-link">
             去「设置 › 密钥与费用」填写
           </button>
         </Notice>
@@ -178,11 +178,11 @@ function BookHome({ uid, onUnit }: { uid: string; onUnit: (unit: number) => void
       actions={
         <span className="flex gap-2">
           {attachment !== null && (
-            <button onClick={() => setReparsing(true)} title="从文献库里的附件再解析一次：替换文本，旧卡片按引文重新找锚点" className="rounded-md border px-2 py-1 text-xs hover:bg-muted">
+            <button onClick={() => setReparsing(true)} title="从文献库里的附件再解析一次：替换文本，旧卡片按引文重新找锚点" className="pith-button pith-button--quiet pith-button--s">
               重新解析…
             </button>
           )}
-          <button onClick={() => void remove()} className="rounded-md border px-2 py-1 text-xs text-destructive hover:bg-muted">
+          <button onClick={() => void remove()} className="pith-link is-danger">
             删除这份文本…
           </button>
         </span>
@@ -207,7 +207,7 @@ function BookHome({ uid, onUnit }: { uid: string; onUnit: (unit: number) => void
             <p className="flex items-center gap-2">
               还没有关联中译。
               {orphans.map((o) => (
-                <button key={o.uid} onClick={() => void link(o.uid)} className="rounded-md border px-2 py-0.5 text-foreground hover:bg-muted">
+                <button key={o.uid} onClick={() => void link(o.uid)} className="pith-button pith-button--quiet pith-button--s">
                   把「{o.title || o.itemTitle}」作为它的译本
                 </button>
               ))}

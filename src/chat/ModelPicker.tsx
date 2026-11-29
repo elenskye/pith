@@ -165,7 +165,7 @@ export function ModelPicker({ status, value, onPick, auto, only, variant = "fiel
         title={title ?? (cur ? `${cur.p.label} · ${cur.m.label}` : undefined)}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className={`mp-btn ${variant === "line" ? "mp-btn--line" : "mp-btn--field"} ${open ? "is-open" : ""} ${className}`}
+        className={`pith-pick ${variant === "line" ? "pith-pick--line" : "pith-pick--field"} ${open ? "is-open" : ""} ${className}`}
         onClick={() => setOpen((o) => !o)}
         onKeyDown={(e) => {
           if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -174,8 +174,8 @@ export function ModelPicker({ status, value, onPick, auto, only, variant = "fiel
           }
         }}
       >
-        {variant === "field" && cur && !(value === null && auto) && <span className="mp-btn-p">{cur.p.label}</span>}
-        <span className="mp-btn-m">{label}</span>
+        {variant === "field" && cur && !(value === null && auto) && <span className="pith-pick-p">{cur.p.label}</span>}
+        <span className="pith-pick-m">{label}</span>
         {variant === "line" && cur && <em>{thinkLabel(cur.m)}</em>}
         {variant === "line" && status.mock && <em className="is-mock">模拟</em>}
       </button>
@@ -183,17 +183,17 @@ export function ModelPicker({ status, value, onPick, auto, only, variant = "fiel
         createPortal(
           <div
             ref={pop}
-            className={`mp-pop ${only ? "is-one" : ""} ${pos?.up ? "is-up" : ""} ${presence.leaving ? "is-out" : ""}`}
+            className={`pith-pick-pop ${only ? "is-one" : ""} ${pos?.up ? "is-up" : ""} ${presence.leaving ? "is-out" : ""}`}
             style={pos ? { left: pos.left, top: pos.top, bottom: pos.bottom, width: pos.width, maxHeight: pos.maxHeight } : offStage(width)}
             role="dialog"
             aria-label="选模型"
             tabIndex={-1}
             onKeyDown={onKey}
           >
-            <div className="mp-cols">
+            <div className="pith-pick-cols">
               {!only && (
                 <ul
-                  className="mp-providers"
+                  className="pith-pick-side"
                   role="listbox"
                   aria-label="供应商"
                   onMouseMove={(e) => {
@@ -207,7 +207,7 @@ export function ModelPicker({ status, value, onPick, auto, only, variant = "fiel
                     <li key={p.id}>
                       <button
                         type="button"
-                        className={`mp-provider ${p.id === side ? "is-side" : ""} ${p.id === cur?.p.id ? "is-on" : ""}`}
+                        className={`pith-pick-group ${p.id === side ? "is-side" : ""} ${p.id === cur?.p.id ? "is-on" : ""}`}
                         onMouseEnter={() => hoverSide(p.id)}
                         onMouseLeave={() => clearTimeout(wait.current)}
                         onFocus={() => setSide(p.id)}
@@ -220,12 +220,12 @@ export function ModelPicker({ status, value, onPick, auto, only, variant = "fiel
                   ))}
                 </ul>
               )}
-              <div className="mp-stack" ref={stack}>
+              <div className="pith-pick-stack" ref={stack}>
                 {providers.map((p) => {
                   const shown = p.id === sideP?.id;
                   return (
-                    <ul key={p.id} className={`mp-models ${shown ? "is-side" : ""}`} role="listbox" aria-label={p.label} aria-hidden={!shown} inert={!shown}>
-                      {!usable(p) && <li className="mp-need">{p.id === "vertex" ? "先在设置里填项目 ID，并用 gcloud 登录" : `先在设置里填 ${p.label} 的密钥`}</li>}
+                    <ul key={p.id} className={`pith-pick-list ${shown ? "is-side" : ""}`} role="listbox" aria-label={p.label} aria-hidden={!shown} inert={!shown}>
+                      {!usable(p) && <li className="pith-pick-need">{p.id === "vertex" ? "先在设置里填项目 ID，并用 gcloud 登录" : `先在设置里填 ${p.label} 的密钥`}</li>}
                       {rowsOf(p).map((r, i) => {
                         const on = r.id === value;
                         const disabled = !!r.m && !usable(p);
@@ -237,7 +237,7 @@ export function ModelPicker({ status, value, onPick, auto, only, variant = "fiel
                               role="option"
                               aria-selected={on}
                               disabled={disabled}
-                              className={`mp-item ${on ? "is-on" : ""} ${shown && i === hi ? "is-active" : ""}`}
+                              className={`pith-pick-item ${on ? "is-on" : ""} ${shown && i === hi ? "is-active" : ""}`}
                               onMouseEnter={() => setHi(i)}
                               onClick={() => pick(r.id)}
                             >
@@ -265,7 +265,7 @@ export function ModelPicker({ status, value, onPick, auto, only, variant = "fiel
                 })}
               </div>
             </div>
-            {footer && <div className="mp-foot">{footer}</div>}
+            {footer && <div className="pith-pick-foot">{footer}</div>}
           </div>,
           document.body,
         )}

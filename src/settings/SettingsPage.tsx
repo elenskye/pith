@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FolderOpen, LoaderCircle, RefreshCw, Save } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import { api, type BackupInfo, type RestoreReport } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { backupLabel, formatSize } from "@/library/labels";
@@ -62,109 +62,88 @@ export function SettingsPage({ section, onKeys, onRestored }: { section: Setting
   };
 
   return (
-    <div className="space-y-6">
+    <div className="st">
       {section === "general" && (
         <>
-        <div>
-          <h2 className="mb-3 text-xs font-medium text-muted-foreground">数据</h2>
-          <dl className="grid grid-cols-[110px_minmax(0,1fr)] items-center gap-x-3 gap-y-2">
-            <dt className="text-muted-foreground">数据目录</dt>
-            <dd className="flex items-center gap-2">
-              <code className="selectable min-w-0 truncate font-mono text-xs">{i?.dataDir}</code>
-              <button onClick={() => reveal.mutate()} className="flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-muted">
-                <FolderOpen size={13} />
-                在访达中显示
-              </button>
-            </dd>
-            <dt className="text-muted-foreground">数据库版本</dt>
-            <dd>{i ? (i.schemaVersion === null ? "未打开" : `第 ${i.schemaVersion} 版（App 支持到第 ${i.latestSchema} 版）`) : ""}</dd>
-            <dt className="text-muted-foreground">App 版本</dt>
-            <dd>
-              {i?.appVersion}
-              {i?.isDev && <span className="ml-2 rounded bg-accent px-1.5 py-0.5 text-xs text-accent-foreground">开发版：数据与正式版分开存放</span>}
-            </dd>
-          </dl>
-          {reveal.error && <p className="mt-2 text-xs text-destructive">{String(reveal.error)}</p>}
-        </div>
-
-        <div>
-          <div className="mb-2 flex items-center justify-between">
-            <h2 className="text-xs font-medium text-muted-foreground">搜索索引</h2>
-            <button
-              onClick={() => rebuild.mutate()}
-              disabled={rebuild.isPending}
-              className="flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs hover:bg-muted disabled:opacity-50"
-            >
-              <RefreshCw size={13} className={rebuild.isPending ? "animate-spin" : ""} />
-              重建索引
-            </button>
+          <div className="st-rows">
+            <div className="st-row">
+              <span className="st-k">数据目录</span>
+              <span className="st-v">
+                <span className="st-path selectable">{i?.dataDir}</span>
+              </span>
+              <span className="st-act">
+                <button className="pith-link" onClick={() => reveal.mutate()}>
+                  在访达里显示
+                </button>
+              </span>
+            </div>
+            <div className="st-row">
+              <span className="st-k">数据库</span>
+              <span className="st-v">{i ? (i.schemaVersion === null ? "没打开" : `第 ${i.schemaVersion} 版`) : ""}</span>
+              <span className="st-act">{i && `这个 App 认到第 ${i.latestSchema} 版`}</span>
+            </div>
+            <div className="st-row">
+              <span className="st-k">App</span>
+              <span className="st-v">
+                {i?.appVersion}
+                {i?.isDev && <span className="st-tag">开发版：数据和正式版分开放</span>}
+              </span>
+              <span />
+            </div>
+            <div className="st-row">
+              <span className="st-k">搜索索引</span>
+              <span className="st-v">
+                文献库的搜索靠它
+                <small>由文献库自动生成，打开时会看要不要重建。搜索结果不对时可以手动重建，不动文献数据。{rebuild.data !== undefined && `已重建：${rebuild.data} 条。`}</small>
+              </span>
+              <span className="st-act">
+                <button className="pith-link" onClick={() => rebuild.mutate()} disabled={rebuild.isPending}>
+                  {rebuild.isPending ? "在重建…" : "重建"}
+                </button>
+              </span>
+            </div>
           </div>
-          <p className="text-xs text-muted-foreground">
-            搜索索引（search.db）由文献库自动生成，启动时会检查是否需要重建。搜索结果不对时可以手动重建，不影响文献数据。
-            {rebuild.data !== undefined && <span className="ml-1 text-foreground">已重建：{rebuild.data} 条。</span>}
-          </p>
-          {rebuild.error && <p className="mt-1 text-xs text-destructive">{String(rebuild.error)}</p>}
-        </div>
-
+          {reveal.error && <p className="st-err">{String(reveal.error)}</p>}
+          {rebuild.error && <p className="st-err">{String(rebuild.error)}</p>}
         </>
       )}
 
       {section === "backup" && (
         <>
-        <div>
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-xs font-medium text-muted-foreground">备份</h2>
-            <button
-              onClick={() => backupNow.mutate()}
-              disabled={backupNow.isPending}
-              className="flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs text-primary-foreground disabled:opacity-50"
-            >
-              <Save size={13} />
-              立即备份
+          <p className="set-h3">备份</p>
+          <p className="st-note">每天第一次打开时自动备份（留最近 30 份，另外每月留一份）；升级数据库、导入、永久删除、恢复之前也会先备份。备份只有数据库，附件文件共用：还有备份用到的文件不会删，恢复哪一份附件都在。</p>
+          <div className="st-bar">
+            <button className="pith-button pith-button--s pith-sweep" onClick={() => backupNow.mutate()} disabled={backupNow.isPending}>
+              {backupNow.isPending ? "在备份…" : "现在备份一份"}
             </button>
           </div>
-          <p className="mb-3 text-xs text-muted-foreground">
-            每天第一次打开时自动备份（保留最近 30 份，另外每月留一份）；数据库升级、导入、永久删除、恢复之前也会自动备份。备份只含数据库，附件文件共用：还有备份用到的文件不会删，恢复任何一份附件都在。
-          </p>
-          {backupNow.error && <p className="mb-2 text-xs text-destructive">{String(backupNow.error)}</p>}
-          {restored && <RestoreResult r={restored.r} title={`已恢复到 ${restored.b.createdAt} 的备份（${backupLabel(restored.b.label)}）`} onClose={() => setRestored(null)} />}
+          {backupNow.error && <p className="st-err">{String(backupNow.error)}</p>}
+          {restored && <RestoreResult r={restored.r} title={`恢复到了 ${restored.b.createdAt} 的备份（${backupLabel(restored.b.label)}）`} onClose={() => setRestored(null)} />}
           {backups.data && backups.data.length === 0 ? (
-            <p className="text-muted-foreground">还没有备份</p>
+            <p className="st-empty">还没有备份。</p>
           ) : (
-            <table className="w-full text-left">
-              <thead className="text-xs text-muted-foreground">
-                <tr className="border-b">
-                  <th className="py-1.5 font-normal">时间</th>
-                  <th className="py-1.5 font-normal">类型</th>
-                  <th className="py-1.5 text-right font-normal">大小</th>
-                  <th className="w-16 py-1.5" />
-                </tr>
-              </thead>
-              <tbody>
-                {backups.data?.map((b) => (
-                  <tr key={b.fileName} className="group border-b border-border/60" title={b.fileName}>
-                    <td className="py-1.5 tabular-nums">{b.createdAt}</td>
-                    <td className="py-1.5">{backupLabel(b.label)}</td>
-                    <td className="py-1.5 text-right tabular-nums text-muted-foreground">{formatSize(b.size)}</td>
-                    <td className="py-1 text-right">
-                      {restoring === b.fileName ? (
-                        <LoaderCircle size={13} className="ml-auto animate-spin text-muted-foreground" />
-                      ) : (
-                        <button
-                          onClick={() => restore(b)}
-                          disabled={restoring !== null}
-                          className="rounded px-1.5 py-0.5 text-xs text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-muted hover:text-foreground focus:opacity-100 disabled:opacity-0"
-                        >
-                          恢复
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="st-list">
+              {backups.data?.map((b) => (
+                <div key={b.fileName} className="st-item" title={b.fileName}>
+                  <span>
+                    <b className="num">{b.createdAt}</b>
+                    <span className="st-sub">
+                      {backupLabel(b.label)} · {formatSize(b.size)}
+                    </span>
+                  </span>
+                  <span className="st-act">
+                    {restoring === b.fileName ? (
+                      <LoaderCircle size={14} className="st-spin" />
+                    ) : (
+                      <button className="pith-link" onClick={() => restore(b)} disabled={restoring !== null}>
+                        恢复到这一份
+                      </button>
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
           )}
-        </div>
 
           <ExportSection exportsDir={i ? `${i.dataDir}/exports` : undefined} onRestored={afterRestore} />
         </>

@@ -1,7 +1,10 @@
 // 输入框：/ 点名技能，@ 请一个角色，# 选知识库（选了留成小标签）。等回答时字段里是「Pith 在想……」。
 // Enter 发送，Shift+Enter 换行。打 / @ # 作为第一个字也会弹出对应的单子。
+// 单子放在 body 上，和别的弹出层同一套定位（useAnchoredPop）：首页往下开、对话里往上开，放不下就翻过去，高出来的自己滚。
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
+import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { api, type SkillId } from "@/shared/ipc";
 import { Agent, Mark } from "@/shared/marks";
 import { SKILLS, roleTone } from "@/app/nav";
@@ -36,6 +39,15 @@ export function Composer({
   const [active, setActive] = useState(0);
   const ref = useRef<HTMLTextAreaElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const presence = usePresence(!!menu, 140);
+  // 收起时照旧画着上一张单子（退场在原处演）
+  const [shown, setShown] = useState<Menu>(null);
+  useEffect(() => {
+    if (menu) setShown(menu);
+  }, [menu]);
+  const prefer = wrap.current?.closest(".home") ? "down" : "up";
+  const pos = useAnchoredPop({ open: !!menu && presence.mounted, anchor: wrap, pop: menuRef, minWidth: 280, maxHeight: 340, prefer, align: "end", gap: 8, measure: menu });
   const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList });
   const kbList = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
 
@@ -53,7 +65,7 @@ export function Composer({
   // 点外面收起单子
   useEffect(() => {
     if (!menu) return;
-    const off = (e: MouseEvent) => !wrap.current?.contains(e.target as Node) && setMenu(null);
+    const off = (e: MouseEvent) => !wrap.current?.contains(e.target as Node) && !menuRef.current?.contains(e.target as Node) && setMenu(null);
     window.addEventListener("mousedown", off);
     return () => window.removeEventListener("mousedown", off);
   }, [menu]);
@@ -122,6 +134,7 @@ export function Composer({
     setActive(0);
   };
   const roleObj = roles.data?.find((r) => r.uid === role);
+  const show = menu ?? shown;
   const ready = !busy && (text.trim().length > 0 || !!skill);
 
   return (
@@ -188,44 +201,55 @@ export function Composer({
           <Mark path="icons/send" />
         </button>
       )}
-      {menu === "/" && (
-        <div className="comp-menu">
-          <p>/ 技能：点名用一个，不点 Pith 自己挑</p>
-          {SKILLS.map((s, i) => (
-            <button key={s.id} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
-              <span className="k">{s.cmd}</span>
-              {s.name}
-            </button>
-          ))}
-        </div>
-      )}
-      {menu === "@" && (
-        <div className="comp-menu">
-          <p>@ 角色：请一位答这一回</p>
-          {roles.data?.map((r, i) => (
-            <button key={r.uid} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
-              <i className="av" style={{ background: `color-mix(in srgb, ${roleTone(i)} 26%, var(--color-page))` }}>
-                {r.mark}
-              </i>
-              {r.name}
-              <span className="r">{r.line}</span>
-            </button>
-          ))}
-        </div>
-      )}
-      {menu === "#" && (
-        <div className="comp-menu">
-          <p># 知识库：这一次在哪几个里找</p>
-          {kbList.data?.length === 0 && <p style={{ border: 0 }}>还没有知识库。到顶栏的知识库里建一个。</p>}
-          {kbList.data?.map((k, i) => (
-            <button key={k.uid} className={`${kbs.includes(k.uid) ? "is-on" : ""} ${i === active ? "is-active" : ""}`} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
-              <span className="ck" />
-              {k.name}
-              <span className="r num">{k.count}</span>
-            </button>
-          ))}
-        </div>
-      )}
+      {presence.mounted &&
+        createPortal(
+          <div
+            ref={menuRef}
+            className={`comp-menu ${pos?.up ? "is-up" : ""} ${presence.leaving ? "is-out" : ""}`}
+            style={pos ? { left: pos.left, top: pos.top, bottom: pos.bottom, width: pos.width, maxHeight: pos.maxHeight } : offStage(280)}
+            onMouseDown={(e) => e.preventDefault()}
+          >
+            {show === "/" && (
+              <>
+                <p>/ 技能：点名用一个，不点 Pith 自己挑</p>
+                {SKILLS.map((s, i) => (
+                  <button key={s.id} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
+                    <span className="k">{s.cmd}</span>
+                    {s.name}
+                  </button>
+                ))}
+              </>
+            )}
+            {show === "@" && (
+              <>
+                <p>@ 角色：请一位答这一回</p>
+                {roles.data?.map((r, i) => (
+                  <button key={r.uid} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
+                    <i className="av" style={{ background: `color-mix(in srgb, ${roleTone(i)} 26%, var(--color-page))` }}>
+                      {r.mark}
+                    </i>
+                    {r.name}
+                    <span className="r">{r.line}</span>
+                  </button>
+                ))}
+              </>
+            )}
+            {show === "#" && (
+              <>
+                <p># 知识库：这一次在哪几个里找</p>
+                {kbList.data?.length === 0 && <p style={{ border: 0 }}>还没有知识库。到顶栏的知识库里建一个。</p>}
+                {kbList.data?.map((k, i) => (
+                  <button key={k.uid} className={`${kbs.includes(k.uid) ? "is-on" : ""} ${i === active ? "is-active" : ""}`} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
+                    <span className="ck" />
+                    {k.name}
+                    <span className="r num">{k.count}</span>
+                  </button>
+                ))}
+              </>
+            )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

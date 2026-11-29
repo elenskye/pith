@@ -13,7 +13,7 @@
 
 /* ---------- 外框 ---------- */
 .app { position: relative; display: flex; flex-direction: column; height: 100%; background: var(--color-page); color: var(--color-text); font-family: var(--font-sans); }
-.screen { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.screen { position: relative; flex: 1; min-height: 0; overflow: clip; }
 .serif { font-family: var(--font-serif); }
 .num { font-variant-numeric: tabular-nums; }
 .mark { display: inline-flex; flex: none; }
@@ -108,8 +108,12 @@
 .chip-x:hover { color: var(--color-text); }
 .pith-chip.is-role { color: var(--color-second); }
 .pith-chip.is-skill { background: var(--color-accent); color: var(--color-on-accent); }
-.comp-menu { position: absolute; right: 10px; bottom: calc(100% + 8px); z-index: 25; min-width: 270px; max-height: 340px; overflow-y: auto; padding: 6px; border: 1px solid var(--color-line); border-radius: var(--radius-m); background: var(--color-raised); box-shadow: var(--shadow-lg); animation: rise .18s var(--out) both; }
-.home .comp-menu { bottom: auto; top: calc(100% + 8px); }
+/* `/@#` 的单子：放在 body 上，位置由 useAnchoredPop 定（1.2.0 第 6 期）；往下开从上面落一点，往上开从下面浮起 */
+.comp-menu { position: fixed; z-index: 70; max-width: min(420px, calc(100vw - 16px)); overflow-y: auto; padding: 6px; border: 1px solid var(--color-line); border-radius: var(--radius-m); background: var(--color-raised); box-shadow: var(--shadow-lg); scrollbar-width: thin; animation: comp-down .2s var(--out) both; }
+.comp-menu.is-up { animation-name: rise; }
+.comp-menu.is-out { animation: pith-fade .14s reverse both; pointer-events: none; }
+@keyframes comp-down { from { opacity: 0; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) { .comp-menu, .comp-menu.is-up { animation: none; } }
 @keyframes rise { from { opacity: 0; transform: translateY(4px); } }
 .comp-menu > p { padding: 6px 10px 8px; margin-bottom: 4px; border-bottom: 1px solid var(--color-line); font-size: 12px; color: var(--color-text-4); }
 .comp-menu button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border-radius: 6px; font-size: 14px; color: var(--color-text-2); text-align: left; }
@@ -344,7 +348,7 @@
 .seg button.is-on { background: var(--color-surface); color: var(--color-text); box-shadow: var(--shadow-sm); font-weight: 700; }
 
 /* ---------- 文献库：页头；第一栏范围 | 类型、搜索；第二栏集合；标签树从左边长出来 ---------- */
-.lib { position: absolute; inset: 0; --tags-w: 280px; }
+.lib { position: absolute; inset: 0; overflow: clip; --tags-w: 280px; }
 .lib-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; min-width: 0; }
 .lib-acts { flex: none; display: flex; align-items: center; gap: 20px; padding-bottom: 9px; }
 .lib-bar { flex: none; display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-top: 18px; border-bottom: 1px solid var(--color-line); }
@@ -495,7 +499,7 @@
 
 /* ---------- 设置：常驻的枝桠 + 一页 ---------- */
 .set { position: absolute; inset: 0; display: grid; grid-template-columns: 280px minmax(0, 1fr); }
-.set-nav { position: relative; height: 100%; overflow: hidden; }
+.set-nav { position: relative; height: 100%; overflow: clip; }
 .set-nav .br-svg path { animation: br-draw .6s var(--out) forwards; animation-delay: var(--d); }
 .set-nav .br-svg .main { animation-duration: .8s; }
 @keyframes br-draw { to { stroke-dashoffset: 0; } }
@@ -660,50 +664,9 @@
 /* 弹出明细时盖过首页叶子上的材料标签 */
 .mdl-key-form.is-pair input { width: 160px; }
 
-/* ---------- 选模型（1.1.0 验收，decisions/0041）：两层的弹出层，贴着按钮、收在窗口里，名字换行不截断 ---------- */
-.mp-btn { position: relative; display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; max-width: 100%; text-align: left; white-space: nowrap; transition: background .2s, color .2s, box-shadow .2s; }
-.mp-btn::after { content: ""; flex: none; align-self: center; width: 5px; height: 5px; margin: -3px 0 0 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; opacity: .5; transform: rotate(45deg); transition: transform .32s cubic-bezier(.34,1.36,.64,1), margin .32s cubic-bezier(.34,1.36,.64,1); }
-.mp-btn.is-open::after { margin-top: 3px; transform: rotate(225deg); }
-.mp-btn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.mp-btn em { flex: none; font-style: normal; color: var(--color-text-4); }
-.mp-btn em.is-mock { padding: 1px 7px; border-radius: var(--radius-pill); background: var(--color-tint); font-size: 11.5px; }
-.mp-btn--line { height: 26px; align-items: center; padding: 0 12px 0 10px; border-radius: var(--radius-pill); font-size: 12.5px; color: var(--color-text-4); max-width: min(60%, 420px); }
-.mp-btn--line:hover, .mp-btn--line.is-open { background: var(--color-tint); color: var(--color-text-2); }
-.mp-btn--field { height: 40px; align-items: center; padding: 0 16px 0 14px; border-radius: var(--radius-m); background: var(--color-surface); box-shadow: inset 0 0 0 1px var(--color-line-2); font-size: 14px; color: var(--color-text); }
-.mp-btn--field:hover, .mp-btn--field.is-open { box-shadow: inset 0 0 0 1px var(--color-accent); }
-.mp-btn--field .mp-btn-p { flex: none; color: var(--color-text-4); }
-.mp-btn--field .mp-btn-m { font: 400 17px/1.2 var(--font-serif); }
-.mp-btn:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent); outline-offset: 1px; }
+/* ---------- 选模型（1.1.0 验收，decisions/0041）：样式是方案 pith 1.4.0 的两层选框 Pick（vendor/pith/bundle.css 的 pith-pick-*），这里不再写 ---------- */
 
-.mp-pop { position: fixed; z-index: 70; display: flex; flex-direction: column; border: 1px solid var(--color-line); border-radius: var(--radius-m); background: var(--color-raised); box-shadow: var(--shadow-lg); outline: 0; overflow: hidden; transform-origin: 30% 0; --menu-dy: -4px; --menu-clip: inset(0 0 70% 0 round var(--radius-m)); animation: pith-menu-in .26s cubic-bezier(.23,1,.32,1) both; }
-.mp-pop.is-up { transform-origin: 30% 100%; --menu-dy: 4px; --menu-clip: inset(70% 0 0 0 round var(--radius-m)); }
-.mp-pop.is-out { animation: pith-menu-out .14s cubic-bezier(.4,0,1,1) both; pointer-events: none; }
-.mp-cols { flex: 1; min-height: 0; display: grid; grid-template-columns: 168px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-.mp-pop.is-one .mp-cols { grid-template-columns: minmax(0, 1fr); }
-.mp-providers, .mp-models { min-height: 0; overflow-y: auto; padding: 6px; scrollbar-width: thin; }
-/* 每家的清单叠在同一格：一直是最长那份的高度，换一家不变高矮 */
-.mp-stack { min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); }
-.mp-stack > .mp-models { grid-area: 1 / 1; }
-.mp-stack > .mp-models:not(.is-side) { visibility: hidden; }
-.mp-providers { border-right: 1px solid var(--color-line); background: color-mix(in srgb, var(--color-tint) 45%, transparent); }
-.mp-provider { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; border-radius: 6px; text-align: left; font: 400 15px/1.3 var(--font-serif); color: var(--color-text-3); transition: background .2s, color .2s; }
-.mp-provider i { flex: none; width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1.3px var(--color-line-2); }
-.mp-provider i.is-ready { background: var(--color-accent); box-shadow: none; }
-.mp-provider span { min-width: 0; overflow-wrap: anywhere; }
-.mp-provider.is-side { background: var(--color-surface); color: var(--color-text); box-shadow: var(--shadow-sm); }
-.mp-provider.is-on span { font-weight: 600; }
-.mp-item { position: relative; display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 8px 12px 8px 26px; border-radius: 6px; text-align: left; color: var(--color-text-2); transition: background .2s, color .2s; }
-.mp-item b { font: 400 16px/1.3 var(--font-serif); color: var(--color-text); overflow-wrap: anywhere; transition: transform .25s var(--out); }
-.mp-item > span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 12px; color: var(--color-text-4); }
-.mp-item > span em { font-style: normal; }
-.mp-item.is-active { background: var(--color-tint); }
-.mp-item.is-active b { transform: translateX(3px); }
-.mp-item.is-on::after { content: ""; position: absolute; left: 12px; top: 15px; width: 6px; height: 6px; border-radius: 50%; background: var(--color-accent); }
-.mp-item.is-on b { font-weight: 600; }
-.mp-item:disabled { opacity: .4; }
-.mp-need { padding: 10px 12px 6px; font-size: 12.5px; line-height: 1.5; color: var(--color-coral); }
-.mp-foot { flex: none; display: flex; justify-content: flex-end; padding: 8px 14px; border-top: 1px solid var(--color-line); font-size: 12.5px; }
-@media (prefers-reduced-motion: reduce) { .mp-pop, .mp-pop.is-out, .use-pop, .use-pop.is-leaving { animation: none; } .mp-btn::after { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .use-pop, .use-pop.is-leaving { animation: none; } }
 
 /* 设置 › 模型与费用：默认模型、各家的模型清单（decisions/0041） */
 .mdl-defaults { display: grid; gap: 14px; padding-bottom: 8px; }
@@ -749,6 +712,9 @@ ol.pith-list { list-style: decimal; }
 .pith-list li::marker { color: var(--color-text-4); }
 .pith-p strong, .pith-list strong { font-weight: 600; }
 .pith-p.pith-h { margin-top: 24px; font-weight: 600; }
+/* # 和 ## 的小标题大一号（### 和整行加粗的照旧）；--- 是一道短的细线，居中（1.2.0 第 6 期） */
+.pith-p.pith-h:not(.is-sub) { margin-top: 30px; font-size: 1.14em; letter-spacing: -.005em; }
+.pith-rule { width: 96px; height: 1px; margin: 26px auto; border: 0; background: var(--color-line-2); }
 /* 回答里的「>」引文、[文字](网址) */
 .pith-quote { margin-top: 14px; padding: 2px 0 2px 18px; border-left: 2px solid var(--color-line-2); font-style: italic; color: var(--color-text-2); }
 .pith-inline-link { color: var(--color-accent-text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; cursor: pointer; }
@@ -783,3 +749,52 @@ ol.pith-list { list-style: decimal; }
 .pdf-index-now { margin-top: 10px; font-size: 13px; color: var(--color-text-3); }
 .pdf-index-now b { font: 400 14px/1.4 var(--font-serif); color: var(--color-text-2); }
 @media (prefers-reduced-motion: reduce) { .kb-index-bar i.is-run { animation: none; } }
+
+/* ---------- 设置里的块（1.2.0 第 6 期：数据、Word 与引文、技能、导入这些旧块照 R1 重画，和「模型与费用」一个说话方式） ----------
+   一块：.set-h3 的小标题 → .st-note 一段衬线的说明 → .st-rows 一行一项（左边小字的名、中间衬线的值、右边几个 pith-link）。
+   按钮只在要拍板的地方（pith-button；次要的 pith-button--quiet），别的动作是行尾的 pith-link。不写 Tailwind 的杂色。 */
+.st { max-width: 860px; }
+.st-note { max-width: 620px; margin: 0 0 14px; font: 400 15px/1.75 var(--font-serif); color: var(--color-text-3); }
+.st-note b { font-weight: 500; color: var(--color-text-2); }
+.st-rows { display: grid; margin-bottom: 6px; border-top: 1px solid var(--color-line); }
+.st-row { display: grid; grid-template-columns: 148px minmax(0, 1fr) auto; align-items: baseline; gap: 6px 18px; padding: 13px 0; border-bottom: 1px solid var(--color-line); }
+.st-row.is-top { align-items: start; }
+.st-k { font-size: 13px; line-height: 1.5; color: var(--color-text-3); }
+.st-v { min-width: 0; font: 400 16px/1.5 var(--font-serif); color: var(--color-text); overflow-wrap: anywhere; }
+.st-v small, .st-sub { display: block; margin-top: 3px; font: 400 12.5px/1.55 var(--font-sans); color: var(--color-text-4); }
+.st-v .pith-field, .st-v .pith-select--field { max-width: 420px; }
+.st-v .st-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.st-act { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 6px 16px; font-size: 13px; white-space: nowrap; color: var(--color-text-4); }
+.st-act .pith-link { font-size: 13px; }
+.st-path { font: 400 13px/1.55 var(--font-mono, ui-monospace, monospace); color: var(--color-text-2); }
+.st-tag { display: inline-block; margin-left: 8px; padding: 2px 9px; border-radius: var(--radius-pill); background: var(--color-tint); font: 400 11.5px/1.5 var(--font-sans); color: var(--color-text-3); vertical-align: 2px; }
+.st-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; margin: 16px 0 6px; }
+.st-err { margin: 6px 0; font-size: 13px; line-height: 1.6; color: var(--color-second); }
+.st-ok { color: var(--color-accent-text); }
+.st-empty { padding: 14px 0; font: 400 15px/1.6 var(--font-serif); color: var(--color-text-4); }
+.st-spin { animation: st-spin 1s linear infinite; }
+@keyframes st-spin { to { transform: rotate(360deg); } }
+/* 做完的一张小卡（导出好了、恢复好了、导入完了） */
+.st-done { position: relative; margin: 14px 0; padding: 16px 44px 16px 18px; border-radius: var(--radius-m); background: color-mix(in srgb, var(--color-accent) 7%, var(--color-page)); animation: rise .25s var(--out) both; }
+.st-done h4 { font: 500 17px/1.4 var(--font-serif); color: var(--color-text); }
+.st-done p { margin-top: 4px; font-size: 13px; line-height: 1.6; color: var(--color-text-3); }
+.st-done .st-x { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; color: var(--color-text-4); }
+.st-done .st-x:hover { background: var(--color-tint); color: var(--color-text); }
+.st-done.is-warn { background: color-mix(in srgb, var(--color-second) 7%, var(--color-page)); }
+/* 一列可选的东西（引文样式、备份）：一行一个，悬停淡底、行尾的动作悬停才出来 */
+.st-list { display: grid; border-top: 1px solid var(--color-line); }
+.st-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 4px 18px; padding: 11px 10px; margin: 0 -10px; border-bottom: 1px solid var(--color-line); border-radius: 0; transition: background-color .18s var(--out); }
+.st-item:hover { background: var(--color-tint); }
+.st-item b { font: 400 16px/1.4 var(--font-serif); color: var(--color-text); }
+.st-item .st-sub { margin-top: 2px; }
+.st-item .st-act { opacity: 0; transition: opacity .18s var(--out); }
+.st-item:hover .st-act, .st-item:focus-within .st-act, .st-item.is-on .st-act { opacity: 1; }
+.st-item.is-on b { color: var(--color-accent-text); }
+/* 两三张并排的入口卡（导入：Zotero 库、文献文件） */
+.st-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin: 6px 0 14px; }
+.st-card { display: flex; flex-direction: column; gap: 8px; padding: 20px 22px; border-radius: var(--radius-l); background: var(--color-raised); box-shadow: inset 0 0 0 1px var(--color-line); }
+.st-card h4 { font: 500 20px/1.3 var(--font-serif); color: var(--color-text); }
+.st-card p { flex: 1; font: 400 14px/1.7 var(--font-serif); color: var(--color-text-3); }
+.st-card .pith-button { align-self: flex-start; margin-top: 6px; }
+@media (max-width: 1000px) { .st-row { grid-template-columns: 112px minmax(0, 1fr); } .st-row > .st-act { grid-column: 2; justify-content: flex-start; } }
+@media (prefers-reduced-motion: reduce) { .st-done { animation: none; } .st-spin { animation: none; } }

@@ -230,30 +230,30 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
     >
       <div className="flex flex-wrap gap-2 text-xs">
         {has("chapter") && (
-          <button onClick={() => onRequest(chapterRequest)} className="flex items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-primary-foreground">
+          <button onClick={() => onRequest(chapterRequest)} className="pith-button pith-button--s pith-sweep">
             <BookText size={13} />
             整章分析…
           </button>
         )}
         {has("ask") && (
-          <button onClick={() => setDialog("ask")} className="flex items-center gap-1 rounded-md border px-3 py-1.5 hover:bg-muted">
+          <button onClick={() => setDialog("ask")} className="pith-button pith-button--quiet pith-button--s">
             <MessageCircleQuestion size={13} />
             问这本书…
           </button>
         )}
         {has("trace") && (
-          <button onClick={() => setDialog("trace")} className="flex items-center gap-1 rounded-md border px-3 py-1.5 hover:bg-muted">
+          <button onClick={() => setDialog("trace")} className="pith-button pith-button--quiet pith-button--s">
             <Route size={13} />
             追踪概念…
           </button>
         )}
         {has("free") && (
-          <button onClick={() => setDialog("free")} className="flex items-center gap-1 rounded-md border px-3 py-1.5 hover:bg-muted">
+          <button onClick={() => setDialog("free")} className="pith-button pith-button--quiet pith-button--s">
             <Sparkles size={13} />
             自由…
           </button>
         )}
-        <button onClick={onSettings} className="ml-auto text-muted-foreground hover:text-foreground hover:underline">
+        <button onClick={onSettings} className="pith-link ml-auto">
           模型与费用设置
         </button>
       </div>
@@ -336,28 +336,28 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
             {chosenKeys.length > 1 ? ` – ${chosenKeys[chosenKeys.length - 1]}` : ""}）
           </span>
           {has("passage") && (
-            <button onClick={() => onRequest(selectionRequest("passage"))} className="rounded-md bg-primary px-2.5 py-1 text-primary-foreground">
+            <button onClick={() => onRequest(selectionRequest("passage"))} className="pith-button pith-button--s pith-sweep">
               读一段…
             </button>
           )}
           {has("counterfactual") && (
-            <button onClick={() => onRequest(selectionRequest("counterfactual"))} className="rounded-md border px-2.5 py-1 hover:bg-muted">
+            <button onClick={() => onRequest(selectionRequest("counterfactual"))} className="pith-button pith-button--quiet pith-button--s">
               假设推演…
             </button>
           )}
           {skills
             .filter((s) => s.origin === "user" && !s.overridesBuiltin && s.entries.includes("selection"))
             .map((s) => (
-              <button key={s.name} onClick={() => onRequest(selectionRequest(s.name))} className="rounded-md border px-2.5 py-1 hover:bg-muted" title={s.description}>
+              <button key={s.name} onClick={() => onRequest(selectionRequest(s.name))} className="pith-button pith-button--quiet pith-button--s" title={s.description}>
                 {s.title}…
               </button>
             ))}
           {has("free") && (
-            <button onClick={() => setDialog("free")} className="rounded-md border px-2.5 py-1 hover:bg-muted">
+            <button onClick={() => setDialog("free")} className="pith-button pith-button--quiet pith-button--s">
               自由…
             </button>
           )}
-          <button onClick={() => setChosen([])} className="ml-auto rounded p-1 text-muted-foreground hover:bg-muted" title="不选了">
+          <button onClick={() => setChosen([])} className="sk-icon ml-auto" title="不选了">
             <X size={13} />
           </button>
         </div>

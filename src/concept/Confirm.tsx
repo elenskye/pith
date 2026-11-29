@@ -128,17 +128,17 @@ export function RunConfirm({ pending, skill, onSent, onClose, onSettings }: { pe
         {!pv.withinBudget && <Notice tone="danger" title="最坏情况会超过月度上限，发不了。可以少选几段、去掉几步，或在「设置 › 密钥与费用」调高上限。" />}
         {pv.missingKeys.length > 0 && (
           <Notice tone="danger" title={`还没有填 ${pv.missingKeys.join("、")} 的密钥，发不了。`}>
-            <button onClick={onSettings} className="text-primary hover:underline">
+            <button onClick={onSettings} className="pith-link">
               去「设置 › 密钥与费用」
             </button>
           </Notice>
         )}
         {error && <p className="selectable whitespace-pre-wrap text-destructive">{error}</p>}
         <div className="flex justify-end gap-2 pt-1">
-          <button onClick={onClose} className="rounded-md border px-3 py-1.5 hover:bg-muted">
+          <button onClick={onClose} className="pith-button pith-button--quiet pith-button--s">
             取消
           </button>
-          <button onClick={() => void send()} disabled={busy || blocked} className="flex items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50">
+          <button onClick={() => void send()} disabled={busy || blocked} className="pith-button pith-button--s pith-sweep">
             {busy ? <LoaderCircle size={13} className="animate-spin" /> : <Send size={13} />}
             {pv.mock ? "开始（模拟）" : "发送"}
           </button>

@@ -237,12 +237,12 @@ export function ParseDialog({ attachmentId, title, onClose, onSaved }: { attachm
                 onSaved(done.summary.uid);
                 onClose();
               }}
-              className="rounded-md border px-3 py-1.5 hover:bg-muted"
+              className="pith-button pith-button--quiet pith-button--s"
             >
               在概念页里看
             </button>
           )}
-          <button onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-primary-foreground">
+          <button onClick={onClose} className="pith-button pith-button--s pith-sweep">
             完成
           </button>
         </div>
@@ -274,14 +274,14 @@ export function ParseDialog({ attachmentId, title, onClose, onSaved }: { attachm
           {pdf.overLimit && <Notice title={`超过 ${pdf.limit} 页：长书建议改用 EPUB（页数上限在「设置 › 概念研究」里改）。`} />}
           {pdf.mock && <Notice tone="info" title="模拟模式：不真的调用 Mathpix，用本机取的文字拼成行，不花钱。" />}
           <div className="flex justify-end gap-2">
-            <button onClick={onClose} className="rounded-md border px-3 py-1.5 hover:bg-muted">
+            <button onClick={onClose} className="pith-button pith-button--quiet pith-button--s">
               取消
             </button>
-            <button onClick={() => void convert(true)} disabled={busy} className="rounded-md border px-3 py-1.5 hover:bg-muted disabled:opacity-50">
+            <button onClick={() => void convert(true)} disabled={busy} className="pith-button pith-button--quiet pith-button--s">
               用本机取文字
             </button>
             {pdf.hasMathpix && (
-              <button onClick={() => void convert(false)} disabled={busy || (!pdf.mock && pdf.monthSpentUsd + pdf.costUsd > pdf.budgetUsd)} className="flex items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50">
+              <button onClick={() => void convert(false)} disabled={busy || (!pdf.mock && pdf.monthSpentUsd + pdf.costUsd > pdf.budgetUsd)} className="pith-button pith-button--s pith-sweep">
                 {busy && <LoaderCircle size={13} className="animate-spin" />}
                 用 Mathpix 转（{money(pdf.costUsd)}）
               </button>
@@ -293,10 +293,10 @@ export function ParseDialog({ attachmentId, title, onClose, onSaved }: { attachm
         <>
           <Preview p={preview} onNumbering={(n) => void renumber(n)} original={original} onOriginal={setOriginal} />
           <div className="mt-3 flex justify-end gap-2 text-xs">
-            <button onClick={onClose} className="rounded-md border px-3 py-1.5 hover:bg-muted">
+            <button onClick={onClose} className="pith-button pith-button--quiet pith-button--s">
               {preview.existing ? "取消" : "不存"}
             </button>
-            <button onClick={() => void (preview.existing ? reparse() : save())} disabled={busy} className="flex items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50">
+            <button onClick={() => void (preview.existing ? reparse() : save())} disabled={busy} className="pith-button pith-button--s pith-sweep">
               {busy && <LoaderCircle size={13} className="animate-spin" />}
               {preview.existing ? "重新解析" : "确认，存成文本"}
             </button>

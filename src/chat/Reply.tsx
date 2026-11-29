@@ -52,9 +52,10 @@ function Block({ text, open, onRef, className, style }: { text: string; open: nu
   const cls = (key: number) => (key === 0 ? className : className.replace(/\bcap\b/, ""));
   const one = (seg: Seg, key: number) => {
     const className = cls(key);
+    if (seg.kind === "rule") return <hr key={key} className="pith-rule" style={style} />;
     if (seg.kind === "head")
       return (
-        <p key={key} className={`${className} pith-h`} style={style}>
+        <p key={key} className={`${className} pith-h ${seg.level >= 3 ? "is-sub" : ""}`} style={style}>
           <Inline text={seg.text} open={open} onRef={onRef} />
         </p>
       );

@@ -84,7 +84,7 @@ function SendDialog<T>({ purpose, estimate, mock, hasKey, children, run, onDone,
         <>
           <p className="selectable text-xs leading-relaxed whitespace-pre-wrap text-destructive">{error}</p>
           <div className="mt-4 flex justify-end">
-            <button onClick={onClose} className="rounded-md border px-3 py-1 text-xs hover:bg-muted">
+            <button onClick={onClose} className="pith-button pith-button--quiet pith-button--s">
               关闭
             </button>
           </div>
@@ -125,7 +125,7 @@ function SendDialog<T>({ purpose, estimate, mock, hasKey, children, run, onDone,
           {noKey && (
             <Notice tone="danger" title="还没有填 Anthropic API 密钥，发不了。">
               到「设置 › 密钥与费用」填写后再回来。
-              <button onClick={onSettings} className="ml-1 text-primary hover:underline">
+              <button onClick={onSettings} className="pith-link ml-1">
                 去设置
               </button>
             </Notice>
@@ -133,7 +133,7 @@ function SendDialog<T>({ purpose, estimate, mock, hasKey, children, run, onDone,
           {overBudget && (
             <Notice tone="danger" title="会超过月度上限，发不了。">
               这次最多可能花 {usd(estimate.maxUsd)}，加上本月已花的 {usd(estimate.monthSpentUsd)} 会超过上限 {usd(estimate.budgetUsd)}。可以在「设置 › 密钥与费用」调高上限，或下个月再用。
-              <button onClick={onSettings} className="ml-1 text-primary hover:underline">
+              <button onClick={onSettings} className="pith-link ml-1">
                 去设置
               </button>
             </Notice>
@@ -146,17 +146,17 @@ function SendDialog<T>({ purpose, estimate, mock, hasKey, children, run, onDone,
                 {stopping ? "正在停止…" : progressText(progress, mock)}
                 <span className="ml-2 text-muted-foreground">{seconds} 秒</span>
               </span>
-              <button onClick={stop} disabled={stopping} className="flex shrink-0 items-center gap-1 rounded-md border bg-background px-2.5 py-1 hover:bg-muted disabled:opacity-50">
+              <button onClick={stop} disabled={stopping} className="pith-button pith-button--quiet pith-button--s shrink-0">
                 <Square size={11} />
                 停止
               </button>
             </div>
           ) : (
             <div className="flex justify-end gap-2 pt-1">
-              <button onClick={onClose} className="rounded-md border px-3 py-1 hover:bg-muted">
+              <button onClick={onClose} className="pith-button pith-button--quiet pith-button--s">
                 取消
               </button>
-              <button onClick={send} disabled={noKey || overBudget} className="flex items-center gap-1 rounded-md bg-primary px-3 py-1 text-primary-foreground disabled:opacity-40">
+              <button onClick={send} disabled={noKey || overBudget} className="pith-button pith-button--s pith-sweep">
                 <Send size={12} />
                 发送
               </button>

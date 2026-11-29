@@ -1,7 +1,7 @@
 // 界面通用部件（不引入组件库）：弹窗（确认 / 输入 / 选集合）、右键菜单、提示条、就地编辑的文本、执行修改并刷新。
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, CircleCheck, TriangleAlert, X } from "lucide-react";
+import { ChevronRight, X } from "lucide-react";
 import { api, type Check, type CollectionNode } from "@/shared/ipc";
 import { Menu } from "@/shared/controls";
 
@@ -250,27 +250,26 @@ export function Checks({ title, checks, columns = ["来源", "库里"] }: { titl
   if (checks.length === 0) return null;
   const ok = checks.every((c) => c.ok);
   return (
-    <details className="mt-4 rounded-md border px-3 py-2">
-      <summary className="flex cursor-default items-center gap-1.5 text-xs">
-        {ok ? <CircleCheck size={14} className="text-ok" /> : <TriangleAlert size={14} className="text-destructive" />}
+    <details className={`st-fold ${ok ? "" : "is-bad"}`}>
+      <summary>
         {title}：{checks.length} 类{ok ? "全部一致" : "有不一致"}
       </summary>
-      <table className="mt-2 w-full text-left text-xs">
-        <thead className="text-muted-foreground">
+      <table>
+        <thead>
           <tr>
-            <th className="py-0.5 font-normal">类别</th>
-            <th className="py-0.5 text-right font-normal">{columns[0]}</th>
-            <th className="py-0.5 text-right font-normal">{columns[1]}</th>
-            <th className="py-0.5 text-right font-normal" />
+            <th>类别</th>
+            <th>{columns[0]}</th>
+            <th>{columns[1]}</th>
+            <th />
           </tr>
         </thead>
         <tbody>
           {checks.map((c) => (
-            <tr key={c.category}>
-              <td className="py-0.5">{c.label}</td>
-              <td className="py-0.5 text-right tabular-nums">{c.source}</td>
-              <td className="py-0.5 text-right tabular-nums">{c.stored}</td>
-              <td className="py-0.5 text-right">{c.ok ? "一致" : <span className="text-destructive">不一致</span>}</td>
+            <tr key={c.category} className={c.ok ? "" : "is-bad"}>
+              <td>{c.label}</td>
+              <td className="num">{c.source}</td>
+              <td className="num">{c.stored}</td>
+              <td>{c.ok ? "一致" : "不一致"}</td>
             </tr>
           ))}
         </tbody>

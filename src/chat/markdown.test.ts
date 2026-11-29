@@ -7,10 +7,10 @@ import { segments } from "./markdown.ts";
 test("a block with a bold heading, a list and a plain line comes apart in order", () => {
   const t = "**1. 核心论证（第一篇第三章开头）**\n- 原话：“As it is…” [1]\n- 中译：“交换能力……” [2]\n白话：市场小就卖不掉。\n## 例子\n1. 搬运工\n2. 钉匠";
   assert.deepEqual(segments(t), [
-    { kind: "head", text: "1. 核心论证（第一篇第三章开头）" },
+    { kind: "head", text: "1. 核心论证（第一篇第三章开头）", level: 3 },
     { kind: "list", ordered: false, items: ["原话：“As it is…” [1]", "中译：“交换能力……” [2]"] },
     { kind: "p", lines: ["白话：市场小就卖不掉。"] },
-    { kind: "head", text: "例子" },
+    { kind: "head", text: "例子", level: 2 },
     { kind: "list", ordered: true, items: ["搬运工", "钉匠"] },
   ]);
 });
@@ -18,7 +18,7 @@ test("a block with a bold heading, a list and a plain line comes apart in order"
 test("plain lines stay one paragraph; bold inside a line is not a heading", () => {
   assert.deepEqual(segments("第一行 **要点** 在中间。\n第二行"), [{ kind: "p", lines: ["第一行 **要点** 在中间。", "第二行"] }]);
   assert.deepEqual(segments("**结论：** 斯密的理由是交换。"), [{ kind: "p", lines: ["**结论：** 斯密的理由是交换。"] }]);
-  assert.deepEqual(segments("**结论：**"), [{ kind: "head", text: "结论：" }]);
+  assert.deepEqual(segments("**结论：**"), [{ kind: "head", text: "结论：", level: 3 }]);
 });
 
 test("quoted lines become one quote; blank > lines only separate", () => {
@@ -26,4 +26,19 @@ test("quoted lines become one quote; blank > lines only separate", () => {
     { kind: "quote", lines: ["“Those ten persons…” [1]", "“But if they had all wrought separately…” [1]"] },
     { kind: "p", lines: ["斯密接着说。"] },
   ]);
+});
+
+test("### headings with or without a space, and --- rules (1.2.0 第 6 期)", () => {
+  assert.deepEqual(segments("### 第一部分\n正文\n  ####第二部分 ##\n---\n* * *\n___"), [
+    { kind: "head", text: "第一部分", level: 3 },
+    { kind: "p", lines: ["正文"] },
+    { kind: "head", text: "第二部分", level: 4 },
+    { kind: "rule" },
+    { kind: "rule" },
+    { kind: "rule" },
+  ]);
+  // 单个 # 不带空格是知识库的名字，不是标题；「- - 」开头的是列表不是分隔线
+  assert.deepEqual(segments("#暂存箱 里有两本"), [{ kind: "p", lines: ["#暂存箱 里有两本"] }]);
+  assert.deepEqual(segments("- 一\n-- 不是线"), [{ kind: "list", ordered: false, items: ["一"] }, { kind: "p", lines: ["-- 不是线"] }]);
+  assert.deepEqual(segments("###"), [{ kind: "p", lines: ["###"] }]);
 });

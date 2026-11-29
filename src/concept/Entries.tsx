@@ -141,8 +141,8 @@ export function AskDialog({ textUid, onRequest, onClose }: { textUid: string; on
             if (question.trim()) void s.run(question, 6);
           }}
         >
-          <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="例如：分工为什么受市场范围的限制？" className="selectable min-w-0 flex-1 rounded-md border bg-background px-2 py-1.5 outline-none focus:border-ring" />
-          <button type="submit" disabled={!question.trim() || s.busy} className="flex items-center gap-1 rounded-md border px-3 py-1.5 hover:bg-muted disabled:opacity-50">
+          <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="例如：分工为什么受市场范围的限制？" className="sk-input selectable min-w-0 flex-1" />
+          <button type="submit" disabled={!question.trim() || s.busy} className="pith-button pith-button--quiet pith-button--s">
             {s.busy ? <LoaderCircle size={13} className="animate-spin" /> : <Search size={13} />}
             找段落
           </button>
@@ -154,13 +154,13 @@ export function AskDialog({ textUid, onRequest, onClose }: { textUid: string; on
         {s.result && s.result.mode === "semantic" && s.result.hits.length > 0 && <p className="text-muted-foreground">按相关度排，数字是相关度（0–100）；前 6 段已经勾上。</p>}
         {s.result && <Hits hits={s.result.hits} chosen={s.chosen} onChosen={s.setChosen} />}
         <div className="flex justify-end gap-2">
-          <button onClick={onClose} className="rounded-md border px-3 py-1.5 hover:bg-muted">
+          <button onClick={onClose} className="pith-button pith-button--quiet pith-button--s">
             取消
           </button>
           <button
             disabled={!question.trim() || s.chosen.size === 0}
             onClick={() => onRequest({ textUid, skill: "ask", entry: "question", question, paragraphs: [...s.chosen] })}
-            className="rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50"
+            className="pith-button pith-button--s pith-sweep"
           >
             用勾选的 {s.chosen.size} 段提问…
           </button>
@@ -186,9 +186,9 @@ export function TraceDialog({ textUid, onRequest, onClose }: { textUid: string; 
             if (terms.length) void s.run(terms.join("；"), 40);
           }}
         >
-          <input value={en} onChange={(e) => setEn(e.target.value)} placeholder="英文，如 division of labour" className="selectable min-w-0 flex-1 rounded-md border bg-background px-2 py-1.5 outline-none focus:border-ring" />
-          <input value={zh} onChange={(e) => setZh(e.target.value)} placeholder="中文，如 分工" className="selectable w-40 rounded-md border bg-background px-2 py-1.5 outline-none focus:border-ring" />
-          <button type="submit" disabled={!terms.length || s.busy} className="flex items-center gap-1 rounded-md border px-3 py-1.5 hover:bg-muted disabled:opacity-50">
+          <input value={en} onChange={(e) => setEn(e.target.value)} placeholder="英文，如 division of labour" className="sk-input selectable min-w-0 flex-1" />
+          <input value={zh} onChange={(e) => setZh(e.target.value)} placeholder="中文，如 分工" className="sk-input selectable w-40" />
+          <button type="submit" disabled={!terms.length || s.busy} className="pith-button pith-button--quiet pith-button--s">
             {s.busy ? <LoaderCircle size={13} className="animate-spin" /> : <Search size={13} />}
             检索
           </button>
@@ -196,10 +196,10 @@ export function TraceDialog({ textUid, onRequest, onClose }: { textUid: string; 
         {s.error && <p className="selectable text-destructive">{s.error}</p>}
         {s.hits && <Hits hits={s.hits} chosen={s.chosen} onChosen={s.setChosen} grouped />}
         <div className="flex justify-end gap-2">
-          <button onClick={onClose} className="rounded-md border px-3 py-1.5 hover:bg-muted">
+          <button onClick={onClose} className="pith-button pith-button--quiet pith-button--s">
             取消
           </button>
-          <button disabled={!terms.length || s.chosen.size === 0} onClick={() => onRequest({ textUid, skill: "trace", entry: "concept", terms, paragraphs: [...s.chosen] })} className="rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50">
+          <button disabled={!terms.length || s.chosen.size === 0} onClick={() => onRequest({ textUid, skill: "trace", entry: "concept", terms, paragraphs: [...s.chosen] })} className="pith-button pith-button--s pith-sweep">
             追踪勾选的 {s.chosen.size} 段…
           </button>
         </div>
@@ -216,7 +216,7 @@ export function FreeDialog({ base, label, onRequest, onClose }: { base: ConceptR
     <Modal title="自由" onClose={onClose} width="w-[520px]">
       <div className="space-y-3 text-xs">
         <p className="text-muted-foreground">范围：{label}。写一句要求，结果做成笔记；好用的可以固化成技能（放进技能文件夹）。</p>
-        <textarea value={instruction} onChange={(e) => setInstruction(e.target.value)} rows={3} placeholder="例如：做一份术语表" className="selectable w-full resize-y rounded-md border bg-background px-2 py-1.5 outline-none focus:border-ring" />
+        <textarea value={instruction} onChange={(e) => setInstruction(e.target.value)} rows={3} placeholder="例如：做一份术语表" className="pith-field selectable" />
         <div className="flex flex-wrap gap-1">
           {examples.map((x) => (
             <button key={x} onClick={() => setInstruction(x)} className="rounded-full border px-2 py-0.5 text-muted-foreground hover:bg-muted">
@@ -225,10 +225,10 @@ export function FreeDialog({ base, label, onRequest, onClose }: { base: ConceptR
           ))}
         </div>
         <div className="flex justify-end gap-2">
-          <button onClick={onClose} className="rounded-md border px-3 py-1.5 hover:bg-muted">
+          <button onClick={onClose} className="pith-button pith-button--quiet pith-button--s">
             取消
           </button>
-          <button disabled={!instruction.trim()} onClick={() => onRequest({ ...base, skill: "free", instruction })} className="rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50">
+          <button disabled={!instruction.trim()} onClick={() => onRequest({ ...base, skill: "free", instruction })} className="pith-button pith-button--s pith-sweep">
             下一步…
           </button>
         </div>

@@ -3,7 +3,7 @@
 //   1. 让 App 拍一张网页当前的样子（Rust 的 app_snapshot，WKWebView 的 takeSnapshot，原始像素）；
 //   2. 盖一张 WebGL 画布在最上面，先原样画出旧样子；底下换配色（样式只重算一次，被画布挡着）；
 //   3. 着色器在 GPU 上逐像素扭：五圈波纹按方案的节奏折射（和上面那层 SVG 波纹同一套半径）、整页一层慢慢晃的水波，
-//      洇开的圈里画布变透明、露出底下真的新样子；1.6 秒后拿掉画布。
+//      洇开的圈里画布变透明、露出底下真的新样子（它跟着整页的晃轻轻漾，不是静的）；1.6 秒后拿掉画布。
 // 拍不到（浏览器里预览、不是 macOS）、没有 WebGL 时返回 false，换回 View Transitions 的洇开（shared/theme.ts）。
 import { api } from "@/shared/ipc";
 
@@ -245,6 +245,16 @@ export async function playWater(at: At, swap: () => void, ready: () => void): Pr
     await frame(); // 新样子的样式在这一帧里算完
     ready();
     const tGo = performance.now();
+    // 洇开的圈里露出的是底下真的新样子（拍不到：画布盖在上面），以前是静的。让它跟着整页的晃一起轻轻漾（1.2.0 第 6 期）：
+    // 整个 App 只做合成层的位移和缩放（GPU，不重排），节奏和 SWELL 一样；圈外被画布挡着，看到的只有圈里在动
+    const app = document.querySelector<HTMLElement>(".app");
+    app?.animate(
+      SWELL.keys.map((k, i) => {
+        const v = SWELL.vals[i];
+        return { offset: k, transform: v ? `translate(${(v * 0.18).toFixed(2)}px, ${(v * 0.42).toFixed(2)}px) scale(${(1 + v * 0.0006).toFixed(4)})` : "none" };
+      }),
+      { duration: SWELL.dur * 1000, easing: "ease-in-out" },
+    );
     // 开发构建里记下各步花了多久（src/dev/perfProbe.ts 读）
     if (import.meta.env.DEV) (window as unknown as { __water?: unknown }).__water = { shot: Math.round(tShot - t0), upload: Math.round(tUp - tShot), start: Math.round(tGo - t0), w, h, order };
     await new Promise<void>((done) => {

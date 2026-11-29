@@ -54,7 +54,7 @@ function SubQuestionEditor({ q, onChange, onRemove }: { q: ResearchSubQuestion; 
             />
           </label>
         </div>
-        <button onClick={onRemove} title="删掉这个子问题" className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-destructive">
+        <button onClick={onRemove} title="删掉这个子问题" className="sk-icon is-danger">
           <Trash2 size={13} />
         </button>
       </div>
@@ -128,8 +128,8 @@ function PlanEditor({ view, onView, onStart }: { view: ResearchRunView; onView: 
             addSub();
           }}
         >
-          <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="再加一个子问题（会直接拿它当搜索词，可以再改）" className="selectable min-w-0 flex-1 rounded-md border bg-background px-2 py-1 text-xs outline-none focus:border-ring" />
-          <button type="submit" disabled={!draft.trim() || saving} className="flex shrink-0 items-center gap-1 rounded-md border px-2.5 py-1 text-xs hover:bg-muted disabled:opacity-50">
+          <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="再加一个子问题（会直接拿它当搜索词，可以再改）" className="sk-input selectable min-w-0 flex-1 text-xs" />
+          <button type="submit" disabled={!draft.trim() || saving} className="pith-button pith-button--quiet pith-button--s shrink-0">
             <Plus size={12} />
             加子问题
           </button>
@@ -147,7 +147,7 @@ function PlanEditor({ view, onView, onStart }: { view: ResearchRunView; onView: 
                 <span className="selectable min-w-0 flex-1 truncate" title={s.url}>
                   {s.url}
                 </span>
-                <button onClick={() => void removeSource(s.id)} className="rounded p-0.5 text-muted-foreground hover:bg-muted" title="去掉">
+                <button onClick={() => void removeSource(s.id)} className="sk-icon is-s" title="去掉">
                   <X size={12} />
                 </button>
               </li>
@@ -161,11 +161,11 @@ function PlanEditor({ view, onView, onStart }: { view: ResearchRunView; onView: 
             void addSource(url);
           }}
         >
-          <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" className="selectable min-w-0 flex-1 rounded-md border bg-background px-2 py-1 font-mono text-xs outline-none focus:border-ring" />
-          <button type="submit" disabled={!url.trim()} className="shrink-0 rounded-md border px-2.5 py-1 text-xs hover:bg-muted disabled:opacity-50">
+          <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" className="sk-input selectable min-w-0 flex-1 font-mono text-xs" />
+          <button type="submit" disabled={!url.trim()} className="pith-button pith-button--quiet pith-button--s shrink-0">
             加网址
           </button>
-          <button type="button" onClick={async () => addSource(await api.pickResearchFile())} className="flex shrink-0 items-center gap-1 rounded-md border px-2.5 py-1 text-xs hover:bg-muted">
+          <button type="button" onClick={async () => addSource(await api.pickResearchFile())} className="pith-button pith-button--quiet pith-button--s shrink-0">
             <FileUp size={12} />
             加文件…
           </button>
@@ -173,7 +173,7 @@ function PlanEditor({ view, onView, onStart }: { view: ResearchRunView; onView: 
       </div>
 
       <div className="flex justify-end">
-        <button onClick={onStart} disabled={enabled === 0 || saving} className="flex items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-50">
+        <button onClick={onStart} disabled={enabled === 0 || saving} className="pith-button pith-button--s pith-sweep">
           <Play size={13} />
           确认计划，开始调查…
         </button>
@@ -214,7 +214,7 @@ function ProgressPanel({ uid }: { uid: string }) {
             void api.researchCancel();
           }}
           disabled={stopping}
-          className="flex shrink-0 items-center gap-1 rounded-md border px-2.5 py-1 hover:bg-muted disabled:opacity-50"
+          className="pith-button pith-button--quiet pith-button--s shrink-0"
         >
           <Square size={11} />
           停止
@@ -287,17 +287,17 @@ function Actions({ view, selected, onView, onOpen }: { view: ResearchRunView; se
           ["docx", "Word"],
         ] as [ResearchExportFormat, string][]
       ).map(([f, label]) => (
-        <button key={f} onClick={() => void exportAs(f)} disabled={busy !== null} className="flex items-center gap-1 rounded-md border px-2.5 py-1 hover:bg-muted disabled:opacity-50">
+        <button key={f} onClick={() => void exportAs(f)} disabled={busy !== null} className="pith-button pith-button--quiet pith-button--s">
           {spin(f) || <FileDown size={12} />}
           {label}
         </button>
       ))}
       <span className="mx-1 h-4 w-px bg-border" />
-      <button onClick={() => void addToLibrary()} disabled={busy !== null || selected.length === 0} title={selected.length === 0 ? "先在下面「来源」里勾上要加的" : undefined} className="flex items-center gap-1 rounded-md border px-2.5 py-1 hover:bg-muted disabled:opacity-50">
+      <button onClick={() => void addToLibrary()} disabled={busy !== null || selected.length === 0} title={selected.length === 0 ? "先在下面「来源」里勾上要加的" : undefined} className="pith-button pith-button--quiet pith-button--s">
         {spin("library") || <BookPlus size={12} />}
         把勾上的 {selected.length} 个来源加入文献库
       </button>
-      <button onClick={() => void rerun()} disabled={busy !== null} className="flex items-center gap-1 rounded-md border px-2.5 py-1 hover:bg-muted disabled:opacity-50" title="同一个问题再查一次，标出哪些数字、来源和结论变了">
+      <button onClick={() => void rerun()} disabled={busy !== null} className="pith-button pith-button--quiet pith-button--s" title="同一个问题再查一次，标出哪些数字、来源和结论变了">
         {spin("rerun") || <RefreshCw size={12} />}
         重查
       </button>
@@ -359,7 +359,7 @@ export function RunScreen({ uid, onRoot, onOpen, onSettings }: { uid: string; on
       crumbs={[{ label: "调查", onClick: onRoot }, { label: run ? `${title}（第 ${run.seq} 次）` : title }]}
       actions={
         run && !running ? (
-          <button onClick={() => void remove()} className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-destructive" title="删除这次调查">
+          <button onClick={() => void remove()} className="sk-icon is-danger" title="删除这次调查">
             <Trash2 size={14} />
           </button>
         ) : undefined
@@ -399,11 +399,11 @@ export function RunScreen({ uid, onRoot, onOpen, onSettings }: { uid: string; on
             <Notice tone={run.status === "failed" ? "danger" : "warn"} title={run.status === "failed" ? `停在了「${STAGE[run.stage]}」：${run.error ?? "出错了"}` : `停在了「${STAGE[run.stage]}」。`}>
               做过的都存着。处理好以后可以接着做（不重做已经做过的）。
               <span className="mt-2 flex gap-2">
-                <button onClick={() => void prepare()} className="flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-primary-foreground">
+                <button onClick={() => void prepare()} className="pith-button pith-button--s pith-sweep">
                   <Play size={12} />
                   接着做…
                 </button>
-                <button onClick={onSettings} className="rounded-md border px-2.5 py-1 hover:bg-muted">
+                <button onClick={onSettings} className="pith-button pith-button--quiet pith-button--s">
                   去设置
                 </button>
               </span>

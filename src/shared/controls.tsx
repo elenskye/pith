@@ -31,63 +31,76 @@ export function usePresence(open: boolean, ms = 160) {
 export type PopPos = { left: number; top?: number; bottom?: number; width: number; maxHeight: number; up: boolean };
 
 /**
- * 贴着按钮的弹出层（放在 body 上、position: fixed；选模型、用量都用它）。
- * 打开时先量出本来多高（第一次还没有位置，调用方照 offStage 在窗口外画），再定方向：
- * prefer 那边放得下就放那边，放不下而另一边更宽就翻过去；宽、高都收在窗口里，高出来的让内容自己滚。
- * 只在打开时量一次：开着的时候内容变了（换一家模型）也不跳。align：start 左边对齐按钮，end 右边对齐。
+ * 弹出层的一套定位（1.2.0 第 6 期统一：下拉、菜单、右键菜单、`/@#` 菜单、选模型、用量都用它）。放在 body 上、position: fixed。
+ * 贴着 anchor（按钮、输入框）或 at（右键的那一点）。打开时先量出本来多高、多宽（第一次还没有位置，调用方照 offStage
+ * 在窗口外画），再定方向：prefer 那边放得下就放那边，放不下而另一边更宽就翻过去；宽、高都收在窗口里，高出来的让内容自己滚。
+ * 只在打开时量一次：开着的时候内容变了（换一家模型）也不跳；窗口变了重新放。
+ * width：给了就用它；不给就照内容本来的宽（至少 minWidth，菜单是按钮那么宽）。align：start 左边对齐，end 右边对齐。
  */
 export function useAnchoredPop({
   open,
   anchor,
+  at,
   pop,
   width,
+  minWidth = 0,
   maxHeight,
   prefer = "down",
   align = "start",
   gap = 6,
+  measure,
 }: {
   /** 打开、而且弹出层已经挂上了（open && presence.mounted） */
   open: boolean;
-  anchor: React.RefObject<HTMLElement | null>;
+  anchor?: React.RefObject<HTMLElement | null>;
+  /** 没有 anchor 时贴着这一点（右键菜单） */
+  at?: { x: number; y: number };
   pop: React.RefObject<HTMLElement | null>;
-  width: number;
+  width?: number;
+  minWidth?: number;
   maxHeight: number;
   prefer?: "down" | "up";
   align?: "start" | "end";
   gap?: number;
+  /** 开着的时候换了内容（`/` 的单子换成 `@` 的）：变了就重新量 */
+  measure?: unknown;
 }) {
   const [pos, setPos] = useState<PopPos | null>(null);
-  const natural = useRef(0);
+  const natural = useRef({ w: 0, h: 0 });
   useLayoutEffect(() => {
-    if (!open || !anchor.current) return;
-    // 关上时留着上次的位置（退场在原处演）；再打开时先撤掉高度上限量一次本来多高
+    if (!open || (!anchor?.current && !at)) return;
+    // 关上时留着上次的位置（退场在原处演）；再打开时先撤掉上限量一次本来多高、多宽
     const el = pop.current;
     if (el) {
-      const prev = el.style.maxHeight;
+      const prev = { mh: el.style.maxHeight, w: el.style.width };
       el.style.maxHeight = "none";
-      natural.current = el.scrollHeight;
-      el.style.maxHeight = prev;
-    } else natural.current = maxHeight;
+      if (width === undefined) el.style.width = "max-content";
+      // 量排版的宽（getComputedStyle），不用 getBoundingClientRect：出场动画缩着一点，量出来会短几个像素
+      natural.current = { w: Math.ceil(parseFloat(getComputedStyle(el).width) || el.offsetWidth), h: el.scrollHeight };
+      el.style.maxHeight = prev.mh;
+      el.style.width = prev.w;
+    } else natural.current = { w: width ?? minWidth, h: maxHeight };
     const place = () => {
-      const r = anchor.current?.getBoundingClientRect();
+      const r = anchor?.current?.getBoundingClientRect() ?? (at ? new DOMRect(at.x, at.y, 0, 0) : null);
       if (!r) return;
-      const w = Math.min(width, innerWidth - 16);
-      const below = innerHeight - r.bottom - gap - 8;
-      const above = r.top - gap - 8;
-      const need = Math.min(maxHeight, natural.current);
+      const w = Math.min(width ?? Math.max(minWidth, natural.current.w), innerWidth - 16);
+      const g = anchor ? gap : 2;
+      const below = innerHeight - r.bottom - g - 8;
+      const above = r.top - g - 8;
+      const need = Math.min(maxHeight, natural.current.h);
       const first = prefer === "down" ? below : above;
       const other = prefer === "down" ? above : below;
       const flip = first < need && other > first;
       const up = prefer === "down" ? flip : !flip;
-      const mh = Math.max(120, Math.min(maxHeight, up ? above : below));
+      const mh = Math.max(Math.min(120, need), Math.min(maxHeight, up ? above : below));
       const x = align === "end" ? r.right - w : r.left;
       const left = Math.max(8, Math.min(x, innerWidth - w - 8));
-      setPos(up ? { left, bottom: innerHeight - r.top + gap, width: w, maxHeight: mh, up } : { left, top: r.bottom + gap, width: w, maxHeight: mh, up });
+      setPos(up ? { left, bottom: innerHeight - r.top + g, width: w, maxHeight: mh, up } : { left, top: r.bottom + g, width: w, maxHeight: mh, up });
     };
     place();
     addEventListener("resize", place);
     return () => removeEventListener("resize", place);
-  }, [open, width, maxHeight, prefer, align, gap]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, width, minWidth, maxHeight, prefer, align, gap, at?.x, at?.y, measure]); // eslint-disable-line react-hooks/exhaustive-deps
   return pos;
 }
 
@@ -221,24 +234,19 @@ export function Menu({
 }) {
   const { mounted, leaving } = usePresence(open, 140);
   const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; top: number; minWidth?: number; up: boolean } | null>(null);
+  const [anchorW, setAnchorW] = useState(0);
+  const tall = className.includes("pith-menu--tall");
+  useLayoutEffect(() => {
+    if (open) setAnchorW(anchor?.current?.getBoundingClientRect().width ?? 0);
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 位置：一套定位（useAnchoredPop），每次打开量一次；至少和按钮一样宽
+  const pos = useAnchoredPop({ open: open && mounted, anchor, at, pop: ref, minWidth: Math.max(180, anchorW), maxHeight: tall ? 460 : 340, gap: 6 });
   const picks = items.map((it, i) => ("onPick" in it && !it.disabled ? i : -1)).filter((i) => i >= 0);
   const [hi, setHi] = useState(-1);
   const typed = useRef({ s: "", t: 0 });
 
-  // 位置：每次打开量一次（窗口、面板会变）
   useLayoutEffect(() => {
     if (!open) return;
-    const m = ref.current?.getBoundingClientRect();
-    const h = m?.height ?? 0;
-    const w = m?.width ?? 0;
-    if (anchor?.current) {
-      const r = anchor.current.getBoundingClientRect();
-      const up = r.bottom + 6 + h > innerHeight - 8 && r.top - 6 - h > 8;
-      setPos({ left: Math.max(8, Math.min(r.left, innerWidth - Math.max(w, r.width) - 8)), top: up ? r.top - 6 - h : r.bottom + 6, minWidth: r.width, up });
-    } else if (at) {
-      setPos({ left: Math.max(8, Math.min(at.x, innerWidth - w - 8)), top: Math.max(8, Math.min(at.y, innerHeight - h - 8)), up: false });
-    }
     const on = items.findIndex((it) => "onPick" in it && it.on);
     setHi(on >= 0 ? on : -1);
   }, [open, mounted]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -320,7 +328,7 @@ export function Menu({
       onKeyDown={onKey}
       onMouseDown={(e) => e.stopPropagation()}
       className={`pith-menu ${pos?.up ? "is-up" : ""} ${leaving ? "is-out" : ""} ${className}`}
-      style={pos ? { left: pos.left, top: pos.top, minWidth: pos.minWidth } : { left: -9999, top: 0 }}
+      style={pos ? { left: pos.left, top: pos.top, bottom: pos.bottom, width: pos.width, maxHeight: pos.maxHeight } : { left: -9999, top: 0, visibility: "hidden" }}
     >
       {items.map((it, i) => {
         if ("sep" in it) return <hr key={it.key} className="pith-menu-sep" />;

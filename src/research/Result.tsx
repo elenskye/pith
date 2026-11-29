@@ -114,7 +114,7 @@ function FactDialog({ f, report, onClose }: { f: ResearchFactRow; report: Resear
                 {source.title || url}
               </span>
               {isWeb(url) && (
-                <button onClick={() => openUrl(url)} className="flex shrink-0 items-center gap-1 text-primary hover:underline">
+                <button onClick={() => openUrl(url)} className="pith-link inline-flex shrink-0 items-center gap-1">
                   <ExternalLink size={12} />
                   打开网页
                 </button>

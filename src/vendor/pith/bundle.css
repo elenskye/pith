@@ -263,6 +263,7 @@ textarea.pith-field { height: auto; min-height: 140px; padding: 10px 12px; resiz
 .pith-button--s { height: 30px; padding: 0 13px; font-size: 13px; }
 .pith-button--danger { background: var(--color-second); color: var(--color-page); }
 .pith-link.is-danger { color: var(--color-second); }
+.pith-link:disabled { opacity: .4; cursor: default; pointer-events: none; }
 
 /* ---------- 弹窗：纸上浮起来的一张卡，衬线标题 ---------- */
 .pith-scrim { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; background: color-mix(in srgb, var(--color-app-ink) 24%, transparent); backdrop-filter: blur(1.5px); animation: pith-fade .2s both; }
@@ -295,6 +296,53 @@ textarea.pith-field { height: auto; min-height: 140px; padding: 10px 12px; resiz
   .pith-strip-sub.is-closing { display: none; }
   .pith-check::after, .pith-select::after { transition: none; }
 }
+
+/* ---------- 两层选框（Pick，1.4.0，待批）：先选一家、再选这一家的模型。按钮两种：一行字（输入框下面，`--line`）、
+   表单里有框的（`--field`）；弹出层左边一栏是几家（有密钥的前面一颗海蓝的点），右边是这一家的清单，每家的清单叠在同一格，
+   一直是最长那份的高，换一家不变高矮。定位、键盘、退场和 Select 同一套（Pith 的 src/shared/controls.tsx useAnchoredPop）。 ---------- */
+.pith-pick { position: relative; display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; max-width: 100%; text-align: left; white-space: nowrap; transition: background .2s, color .2s, box-shadow .2s; }
+.pith-pick::after { content: ""; flex: none; align-self: center; width: 5px; height: 5px; margin: -3px 0 0 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; opacity: .5; transform: rotate(45deg); transition: transform .32s cubic-bezier(.34,1.36,.64,1), margin .32s cubic-bezier(.34,1.36,.64,1); }
+.pith-pick.is-open::after { margin-top: 3px; transform: rotate(225deg); }
+.pith-pick > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pith-pick em { flex: none; font-style: normal; color: var(--color-text-4); }
+.pith-pick em.is-mock { padding: 1px 7px; border-radius: var(--radius-pill); background: var(--color-tint); font-size: 11.5px; }
+.pith-pick--line { height: 26px; align-items: center; padding: 0 12px 0 10px; border-radius: var(--radius-pill); font-size: 12.5px; color: var(--color-text-4); max-width: min(60%, 420px); }
+.pith-pick--line:hover, .pith-pick--line.is-open { background: var(--color-tint); color: var(--color-text-2); }
+.pith-pick--field { height: 40px; align-items: center; padding: 0 16px 0 14px; border-radius: var(--radius-m); background: var(--color-surface); box-shadow: inset 0 0 0 1px var(--color-line-2); font-size: 14px; color: var(--color-text); }
+.pith-pick--field:hover, .pith-pick--field.is-open { box-shadow: inset 0 0 0 1px var(--color-accent); }
+.pith-pick--field .pith-pick-p { flex: none; color: var(--color-text-4); }
+.pith-pick--field .pith-pick-m { font: 400 17px/1.2 var(--font-serif); }
+.pith-pick:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent); outline-offset: 1px; }
+
+.pith-pick-pop { position: fixed; z-index: 70; display: flex; flex-direction: column; border: 1px solid var(--color-line); border-radius: var(--radius-m); background: var(--color-raised); box-shadow: var(--shadow-lg); outline: 0; overflow: hidden; transform-origin: 30% 0; --menu-dy: -4px; --menu-clip: inset(0 0 70% 0 round var(--radius-m)); animation: pith-menu-in .26s cubic-bezier(.23,1,.32,1) both; }
+.pith-pick-pop.is-up { transform-origin: 30% 100%; --menu-dy: 4px; --menu-clip: inset(70% 0 0 0 round var(--radius-m)); }
+.pith-pick-pop.is-out { animation: pith-menu-out .14s cubic-bezier(.4,0,1,1) both; pointer-events: none; }
+.pith-pick-cols { flex: 1; min-height: 0; display: grid; grid-template-columns: 168px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.pith-pick-pop.is-one .pith-pick-cols { grid-template-columns: minmax(0, 1fr); }
+.pith-pick-side, .pith-pick-list { min-height: 0; overflow-y: auto; padding: 6px; scrollbar-width: thin; }
+/* 每家的清单叠在同一格：一直是最长那份的高度，换一家不变高矮 */
+.pith-pick-stack { min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); }
+.pith-pick-stack > .pith-pick-list { grid-area: 1 / 1; }
+.pith-pick-stack > .pith-pick-list:not(.is-side) { visibility: hidden; }
+.pith-pick-side { border-right: 1px solid var(--color-line); background: color-mix(in srgb, var(--color-tint) 45%, transparent); }
+.pith-pick-group { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; border-radius: 6px; text-align: left; font: 400 15px/1.3 var(--font-serif); color: var(--color-text-3); transition: background .2s, color .2s; }
+.pith-pick-group i { flex: none; width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1.3px var(--color-line-2); }
+.pith-pick-group i.is-ready { background: var(--color-accent); box-shadow: none; }
+.pith-pick-group span { min-width: 0; overflow-wrap: anywhere; }
+.pith-pick-group.is-side { background: var(--color-surface); color: var(--color-text); box-shadow: var(--shadow-sm); }
+.pith-pick-group.is-on span { font-weight: 600; }
+.pith-pick-item { position: relative; display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 8px 12px 8px 26px; border-radius: 6px; text-align: left; color: var(--color-text-2); transition: background .2s, color .2s; }
+.pith-pick-item b { font: 400 16px/1.3 var(--font-serif); color: var(--color-text); overflow-wrap: anywhere; transition: transform .25s var(--out); }
+.pith-pick-item > span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 12px; color: var(--color-text-4); }
+.pith-pick-item > span em { font-style: normal; }
+.pith-pick-item.is-active { background: var(--color-tint); }
+.pith-pick-item.is-active b { transform: translateX(3px); }
+.pith-pick-item.is-on::after { content: ""; position: absolute; left: 12px; top: 15px; width: 6px; height: 6px; border-radius: 50%; background: var(--color-accent); }
+.pith-pick-item.is-on b { font-weight: 600; }
+.pith-pick-item:disabled { opacity: .4; }
+.pith-pick-need { padding: 10px 12px 6px; font-size: 12.5px; line-height: 1.5; color: var(--color-second); }
+.pith-pick-foot { flex: none; display: flex; justify-content: flex-end; padding: 8px 14px; border-top: 1px solid var(--color-line); font-size: 12.5px; }
+@media (prefers-reduced-motion: reduce) { .pith-pick-pop, .pith-pick-pop.is-out { animation: none; } .pith-pick::after { transition: none; } }
 
 /* ---------- 两套配色（非默认的那套，构建插进来） ---------- */
 [data-palette="mist-ochre"][data-theme="dark"],

@@ -74,11 +74,11 @@ function CardBox({ card, active, onAnchor, onFollow }: { card: ConceptCard; acti
       </ul>
       {onFollow && (card.kind === "concept" || card.kind === "argument") && (
         <div className="mt-2 flex gap-2 text-xs">
-          <button onClick={() => onFollow("critics", card)} className="rounded-md border px-2 py-0.5 hover:bg-muted">
+          <button onClick={() => onFollow("critics", card)} className="pith-button pith-button--quiet pith-button--s">
             反方与后世评论…
           </button>
           {card.kind === "argument" && (
-            <button onClick={() => onFollow("counterfactual", card)} className="rounded-md border px-2 py-0.5 hover:bg-muted">
+            <button onClick={() => onFollow("counterfactual", card)} className="pith-button pith-button--quiet pith-button--s">
               假设推演…
             </button>
           )}
@@ -206,25 +206,25 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
           {r.mock && <Badge tone="warn">模拟</Badge>}
           <Badge tone={RUN_TONE[r.status]}>{RUN_STATUS[r.status]}</Badge>
           {running ? (
-            <button onClick={() => void api.conceptCancel()} className="flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-muted">
+            <button onClick={() => void api.conceptCancel()} className="pith-button pith-button--quiet pith-button--s">
               <Square size={12} />
               停止
             </button>
           ) : (
             <>
               {r.status !== "done" && (
-                <button onClick={() => onPrepare(api.conceptRunResumePrepare(uid).then((preview) => ({ request: null, preview })))} className="flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground">
+                <button onClick={() => onPrepare(api.conceptRunResumePrepare(uid).then((preview) => ({ request: null, preview })))} className="pith-button pith-button--s pith-sweep">
                   <Play size={12} />
                   继续…
                 </button>
               )}
               {r.status === "done" && (
-                <button onClick={() => onPrepare(api.conceptRerunPrepare(uid).then((preview) => ({ request: null, preview })))} title="同一技能对同一范围再跑一次（旧结果保留）" className="flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-muted">
+                <button onClick={() => onPrepare(api.conceptRerunPrepare(uid).then((preview) => ({ request: null, preview })))} title="同一技能对同一范围再跑一次（旧结果保留）" className="pith-button pith-button--quiet pith-button--s">
                   <RotateCcw size={12} />
                   重跑…
                 </button>
               )}
-              <button onClick={() => void remove()} disabled={!!busy} title="删除这次研究" className="rounded-md border p-1 text-muted-foreground hover:bg-muted">
+              <button onClick={() => void remove()} disabled={!!busy} title="删除这次研究" className="sk-icon is-danger">
                 <Trash2 size={13} />
               </button>
             </>
@@ -250,7 +250,7 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
         <span>{r.model.model}</span>
         <span className="flex gap-1">
           {(["markdown", "html", "docx"] as ConceptExportFormat[]).map((f) => (
-            <button key={f} onClick={() => void exportAs(f)} disabled={r.cards.length === 0} className="flex items-center gap-1 rounded-md border px-2 py-0.5 text-foreground hover:bg-muted disabled:opacity-50">
+            <button key={f} onClick={() => void exportAs(f)} disabled={r.cards.length === 0} className="pith-button pith-button--quiet pith-button--s">
               {f === "docx" ? <FileText size={12} /> : <Download size={12} />}
               {f === "markdown" ? "Markdown" : f === "html" ? "HTML" : "Word"}
             </button>
@@ -308,11 +308,11 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
               {r.relations.map((x) => (
                 <tr key={x.id} className="border-b border-border/60 align-top">
                   <td className="py-1 pr-2 whitespace-nowrap">
-                    <button onClick={() => onCard(x.from)} className="text-primary hover:underline">
+                    <button onClick={() => onCard(x.from)} className="pith-link">
                       {x.from}
                     </button>{" "}
                     → {RELATION[x.kind]} →{" "}
-                    <button onClick={() => onCard(x.to)} className="text-primary hover:underline">
+                    <button onClick={() => onCard(x.to)} className="pith-link">
                       {x.to}
                     </button>
                   </td>
@@ -350,7 +350,7 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
             ))}
           </ul>
           {picked.size > 0 && (
-            <button onClick={() => void addToLibrary()} disabled={busy === "library"} className="mt-2 rounded-md bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-50">
+            <button onClick={() => void addToLibrary()} disabled={busy === "library"} className="pith-button pith-button--s mt-2">
               把选的 {picked.size} 个网页加入文献库
             </button>
           )}
@@ -424,12 +424,12 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
                     setAnchor(null);
                     onOpenText(para.unit, { key: para.key, start: anchor.check.span?.start, end: anchor.check.span?.end });
                   }}
-                  className="rounded-md bg-primary px-3 py-1 text-primary-foreground"
+                  className="pith-button pith-button--s"
                 >
                   去原文
                 </button>
               )}
-              <button onClick={() => setAnchor(null)} className="rounded-md border px-3 py-1 hover:bg-muted">
+              <button onClick={() => setAnchor(null)} className="pith-button pith-button--quiet pith-button--s">
                 关闭
               </button>
             </div>

@@ -49,7 +49,7 @@ function RulesetList({ onOpen, onSettings }: { onOpen: (id: string) => void; onS
     <Page
       crumbs={[{ label: "排版" }, { label: "新建规范" }]}
       actions={
-        <button onClick={create} disabled={preparing} className="flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs text-primary-foreground disabled:opacity-50">
+        <button onClick={create} disabled={preparing} className="pith-button pith-button--s pith-sweep">
           {preparing ? <LoaderCircle size={13} className="animate-spin" /> : <Plus size={13} />}
           新建规范…
         </button>
@@ -74,7 +74,7 @@ function RulesetList({ onOpen, onSettings }: { onOpen: (id: string) => void; onS
       {s && !s.mock && !s.hasKey && (
         <Notice title="还没有填 Anthropic API 密钥。">
           提炼要求、生成计划要用它。
-          <button onClick={onSettings} className="ml-1 text-primary hover:underline">
+          <button onClick={onSettings} className="pith-link ml-1">
             去「设置 › 密钥与费用」填写
           </button>
         </Notice>

@@ -1,6 +1,8 @@
 // 排版页几处共用的小部件：页面外框、标签、提示框、改完再提交的输入框、很小的 Markdown 渲染。
+// 样子在 styles/skill-parts.css（1.2.0 第 6 期照 R1 重画：淡底、衬线、不描边），排版、事实调查、概念研究几页一起用。
 import { useEffect, useState } from "react";
 import { ChevronRight, TriangleAlert } from "lucide-react";
+import "@/styles/skill-parts.css";
 
 /** 技能的一页（放在对话里）：一行小字的路径（最后一项是当前页）和右侧按钮，下面是内容。不自己滚动，跟着对话滚 */
 export function Page({ crumbs, actions, children }: { crumbs: { label: string; onClick?: () => void }[]; actions?: React.ReactNode; children: React.ReactNode }) {
@@ -11,14 +13,14 @@ export function Page({ crumbs, actions, children }: { crumbs: { label: string; o
           {crumbs.map((c, i) => {
             const last = i === crumbs.length - 1;
             return (
-              <span key={i} className={`flex items-center gap-1 ${last ? "min-w-0" : "shrink-0"}`}>
-                {i > 0 && <ChevronRight size={12} className="shrink-0" />}
+              <span key={i} className={`sk-crumb ${last ? "is-tail" : ""}`}>
+                {i > 0 && <ChevronRight size={12} />}
                 {c.onClick && !last ? (
-                  <button onClick={c.onClick} className="max-w-48 truncate hover:text-foreground">
+                  <button onClick={c.onClick} className="sk-crumb-btn">
                     {c.label}
                   </button>
                 ) : (
-                  <span className={`truncate ${last ? "is-last" : ""}`} title={c.label}>
+                  <span className={`sk-crumb-t ${last ? "is-last" : ""}`} title={c.label}>
                     {c.label}
                   </span>
                 )}
@@ -26,7 +28,7 @@ export function Page({ crumbs, actions, children }: { crumbs: { label: string; o
             );
           })}
         </h2>
-        {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+        {actions && <div className="sk-page-acts">{actions}</div>}
       </header>
       <div className="space-y-6">{children}</div>
     </section>
@@ -36,51 +38,48 @@ export function Page({ crumbs, actions, children }: { crumbs: { label: string; o
 type Tone = "plain" | "accent" | "warn" | "danger" | "ok";
 
 const TONES: Record<Tone, string> = {
-  plain: "bg-muted text-muted-foreground",
-  accent: "bg-accent text-accent-foreground",
-  warn: "bg-warn text-warn",
-  danger: "bg-destructive/10 text-destructive",
-  ok: "bg-ok text-ok",
+  plain: "",
+  accent: "is-accent",
+  warn: "is-warn",
+  danger: "is-danger",
+  ok: "is-ok",
 };
 
+/** 一个软的小胶囊：plain 淡底灰字；accent、ok 海蓝（ok 前面多一个点）；warn 金底；danger 梅红 */
 export function Badge({ tone = "plain", title, children }: { tone?: Tone; title?: string; children: React.ReactNode }) {
   return (
-    <span title={title} className={`inline-block shrink-0 rounded px-1.5 py-px text-[11px] leading-relaxed whitespace-nowrap ${TONES[tone]}`}>
+    <span title={title} className={`sk-badge ${TONES[tone]}`}>
       {children}
     </span>
   );
 }
 
-/** 醒目的提示框：一句标题，下面可以列几条 */
+/** 醒目的提示：淡底的一块，一句衬线的标题，下面可以列几条；提醒、出错的标题前有个三角 */
 export function Notice({ tone = "warn", title, items, children }: { tone?: "warn" | "danger" | "info"; title?: React.ReactNode; items?: string[]; children?: React.ReactNode }) {
-  const box =
-    tone === "danger" ? "border-destructive/40 bg-destructive/10" : tone === "warn" ? "border-warn bg-warn" : "bg-muted/60";
   return (
-    <div className={`selectable rounded-md border px-3 py-2 text-xs ${box}`}>
+    <div className={`sk-notice is-${tone} selectable`}>
       {title && (
-        <p className={`flex items-start gap-1.5 font-medium ${tone === "danger" ? "text-destructive" : ""}`}>
-          {tone !== "info" && <TriangleAlert size={13} className="mt-0.5 shrink-0" />}
-          <span className="min-w-0">{title}</span>
+        <p className="sk-notice-t">
+          {tone !== "info" && <TriangleAlert size={14} />}
+          <span>{title}</span>
         </p>
       )}
       {items && items.length > 0 && (
-        <ul className={`list-disc space-y-0.5 pl-5 text-muted-foreground ${title ? "mt-1" : ""}`}>
+        <ul className="sk-notice-list">
           {items.map((x, i) => (
-            <li key={i} className="break-words">
-              {x}
-            </li>
+            <li key={i}>{x}</li>
           ))}
         </ul>
       )}
-      {children && <div className={`text-muted-foreground ${title ? "mt-1" : ""}`}>{children}</div>}
+      {children && <div className="sk-notice-body">{children}</div>}
     </div>
   );
 }
 
 export function SectionTitle({ children, right }: { children: React.ReactNode; right?: React.ReactNode }) {
   return (
-    <div className="mb-2 flex items-center justify-between gap-3">
-      <h2 className="text-xs font-medium text-muted-foreground">{children}</h2>
+    <div className="sk-sec">
+      <h2 className="sk-sec-t">{children}</h2>
       {right}
     </div>
   );
@@ -124,7 +123,7 @@ export function CommitInput({
           setV(value);
         }
       }}
-      className={`selectable rounded border bg-background px-1.5 py-0.5 outline-none focus:border-ring disabled:opacity-60 ${className}`}
+      className={`sk-input selectable ${className}`}
     />
   );
 }
@@ -137,9 +136,9 @@ export function Switch({ on, onChange, disabled, title }: { on: boolean; onChang
       title={title}
       disabled={disabled}
       onClick={() => onChange(!on)}
-      className={`relative h-4 w-7 shrink-0 rounded-full transition-colors disabled:opacity-50 ${on ? "bg-primary" : "bg-border"}`}
+      className={`sk-switch ${on ? "is-on" : ""}`}
     >
-      <span className={`absolute top-0.5 left-0.5 h-3 w-3 rounded-full bg-background shadow transition-transform ${on ? "translate-x-3" : ""}`} />
+      <span />
     </button>
   );
 }
@@ -152,7 +151,7 @@ function inline(text: string): React.ReactNode[] {
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) return <strong key={i}>{part.slice(2, -2)}</strong>;
     if (part.startsWith("`") && part.endsWith("`") && part.length > 2)
       return (
-        <code key={i} className="rounded bg-muted px-1 font-mono text-[0.92em]">
+        <code key={i} className="sk-md-code">
           {part.slice(1, -1)}
         </code>
       );
@@ -198,7 +197,7 @@ export function Markdown({ text }: { text: string }) {
     const h = /^(#{1,4})\s+(.*)$/.exec(line);
     if (h) {
       const level = h[1].length;
-      const cls = level === 1 ? "text-sm font-semibold" : level === 2 ? "mt-4 border-b pb-1 text-[13px] font-semibold" : "mt-3 font-medium";
+      const cls = level === 1 ? "sk-md-h1" : level === 2 ? "sk-md-h2" : "sk-md-h3";
       out.push(
         <p key={key} role="heading" aria-level={level} className={cls}>
           {inline(h[2])}
@@ -208,7 +207,7 @@ export function Markdown({ text }: { text: string }) {
       continue;
     }
     if (/^\s*-{3,}\s*$/.test(line)) {
-      out.push(<hr key={key} className="my-3" />);
+      out.push(<hr key={key} className="sk-md-hr" />);
       i++;
       continue;
     }
@@ -218,22 +217,20 @@ export function Markdown({ text }: { text: string }) {
       i += 2;
       while (i < lines.length && isRow(lines[i])) body.push(cells(lines[i++]));
       out.push(
-        <div key={key} className="overflow-x-auto">
-          <table className="w-full text-left">
-            <thead className="text-muted-foreground">
-              <tr className="border-b">
+        <div key={key} className="sk-md-tw">
+          <table className="sk-md-table">
+            <thead>
+              <tr>
                 {head.map((c, j) => (
-                  <th key={j} className="py-1 pr-3 font-normal whitespace-nowrap">
-                    {inline(c)}
-                  </th>
+                  <th key={j}>{inline(c)}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
               {body.map((row, r) => (
-                <tr key={r} className="border-b border-border/60 align-top">
+                <tr key={r}>
                   {head.map((_, j) => (
-                    <td key={j} className="py-1 pr-3 break-words">
+                    <td key={j}>
                       {inline(row[j] ?? "")}
                     </td>
                   ))}
@@ -249,11 +246,9 @@ export function Markdown({ text }: { text: string }) {
       const items: string[] = [];
       while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*[-*]\s+/, ""));
       out.push(
-        <ul key={key} className="list-disc space-y-0.5 pl-5">
+        <ul key={key} className="sk-md-ul">
           {items.map((x, j) => (
-            <li key={j} className="break-words">
-              {inline(x)}
-            </li>
+            <li key={j}>{inline(x)}</li>
           ))}
         </ul>,
       );
@@ -263,7 +258,7 @@ export function Markdown({ text }: { text: string }) {
       const quote: string[] = [];
       while (i < lines.length && lines[i].startsWith(">")) quote.push(lines[i++].replace(/^>\s?/, ""));
       out.push(
-        <blockquote key={key} className="border-l-2 border-warn bg-warn px-3 py-1.5">
+        <blockquote key={key} className="sk-md-quote">
           {inline(quote.join(" "))}
         </blockquote>,
       );
@@ -274,10 +269,8 @@ export function Markdown({ text }: { text: string }) {
     // 以 | 开头却不成表格的一行：照普通文字显示，别卡住
     if (para.length === 0) para.push(lines[i++]);
     out.push(
-      <p key={key} className="break-words">
-        {inline(para.join(" "))}
-      </p>,
+      <p key={key}>{inline(para.join(" "))}</p>,
     );
   }
-  return <div className="selectable space-y-2 text-xs leading-relaxed">{out}</div>;
+  return <div className="selectable sk-md">{out}</div>;
 }

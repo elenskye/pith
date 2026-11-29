@@ -1,0 +1,43 @@
+/* 设置 › 技能（事实调查、概念研究、排版）照 R1 重画时补的几条（1.2.0 第 6 期）。词汇在 app.css 的 .st-*，这里只补表单里的小件。
+   这份由组件 import，排在 app.css 前面，所以选择器都多套一层 .st，压过 .st-v .pith-field 这类。颜色、字只从变量取。 */
+
+/* 配在小框旁边的小字（「输入 $」「次」「页」） */
+.st .st-sm { font: 400 13px/1.5 var(--font-sans); color: var(--color-text-3); }
+.st .st-warn { color: var(--color-second); }
+.st .st-dim { color: var(--color-text-4); }
+.st .st-pre { white-space: pre-wrap; }
+.st .st-id { overflow-wrap: anywhere; }
+
+/* 一行里的字段：主字段伸缩、窄了换行；数字框窄而右对齐；接口地址单占一行、等宽 */
+.st .pith-field.st-grow { flex: 1 1 160px; width: auto; }
+.st .pith-field.st-num { flex: none; width: 76px; text-align: right; font-variant-numeric: tabular-nums; }
+.st .pith-field.st-url { display: block; margin-top: 8px; font: 400 13px/1.4 var(--font-mono, ui-monospace, monospace); }
+.st .pith-field:disabled { opacity: .5; }
+.st .st-pair { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.st .st-v .st-inline.st-under { margin-top: 8px; }
+.st .st-v :is(.st-inline, .seg, .st-choices, .pith-field, .pith-select) + small { margin-top: 8px; }
+
+/* 勾选框、单选：框跟着字的基线走 */
+.st .st-check > .pith-check { margin-right: 8px; }
+.st .st-choices { display: grid; gap: 10px; }
+.st .st-choice { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: start; }
+.st .st-choice > .pith-radio { margin-top: 4px; }
+.st .seg.is-dim { opacity: .5; }
+
+/* 说明、提示里夹的一个动作 */
+.st :is(.st-note, .st-err) .pith-link { margin-left: 8px; }
+.st .st-err small { display: block; margin-top: 2px; font-size: 12.5px; color: var(--color-text-3); }
+.st .st-err ul { margin-top: 4px; color: var(--color-text-3); }
+
+/* 小标签的两种语气 */
+.st .st-tag.is-accent { background: color-mix(in srgb, var(--color-accent) 10%, transparent); color: var(--color-accent-text); }
+.st .st-tag.is-warn { background: color-mix(in srgb, var(--color-second) 10%, transparent); color: var(--color-second); }
+
+/* 最近的调用：一条两行（做什么、哪一刻用了什么），右边是钱 */
+.st .st-calls { display: grid; border-top: 1px solid var(--color-line); }
+.st .st-calls.is-scroll { max-height: 360px; overflow-y: auto; scrollbar-width: thin; }
+.st .st-call { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 18px; padding: 10px 0; border-bottom: 1px solid var(--color-line); }
+.st .st-call b { font: 400 15px/1.45 var(--font-serif); color: var(--color-text); }
+.st .st-call .st-sub { overflow-wrap: anywhere; }
+.st .st-call-cost { font-size: 13.5px; white-space: nowrap; color: var(--color-text-2); }
+.st .st-call.is-mock .st-call-cost { color: var(--color-text-4); }

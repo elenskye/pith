@@ -1,0 +1,57 @@
+/*
+ * 设置 › 导入（1.2.0 第 6 期照 R1 重画）：入口卡、预览、报告、导入记录用 app.css 里设置的 .st-* 那一套；
+ * 这里只放导入自己的几样：返回、几个大数字、提示块、问题清单（两张核对表是共用的 Checks，样子在 st-word.css 的 .st-fold）。只用 vendor/pith 的变量。
+ * 这个文件跟着 ImportPage.tsx 进来，排在 app.css 前面；要压过那边的类就多写一层选择器。
+ */
+.imp-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.imp-head .set-h3 { margin: 0; }
+.imp-back { display: inline-flex; align-items: center; gap: 5px; }
+.imp-back > svg { transition: transform .22s var(--spring); }
+.imp-back:hover > svg { transform: translateX(-2px); }
+
+/* 几个大数字：一行四个（文件三个），不画框 */
+.imp-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 18px 24px; margin: 22px 0 8px; }
+.imp-stat { min-width: 0; animation: rise .3s var(--out) both; }
+.imp-stat:nth-child(2) { animation-delay: .04s; }
+.imp-stat:nth-child(3) { animation-delay: .08s; }
+.imp-stat:nth-child(4) { animation-delay: .12s; }
+.imp-stat > span { display: block; font-size: 13px; line-height: 1.5; color: var(--color-text-3); }
+.imp-stat > b { display: block; margin-top: 4px; font: 300 34px/1.1 var(--font-serif); letter-spacing: -.01em; color: var(--color-text); }
+.imp-stat > small { display: block; margin-top: 5px; font-size: 12.5px; line-height: 1.5; color: var(--color-text-4); overflow-wrap: anywhere; }
+
+.st-bar.imp-acts { margin-top: 28px; }
+.imp .st-item .st-sub { overflow-wrap: anywhere; }
+
+.imp-busy { display: flex; align-items: center; gap: 8px; margin: 18px 0; font: 400 15px/1.5 var(--font-serif); color: var(--color-text-3); }
+.st-bar .imp-busy { margin: 0 0 0 6px; font-size: 14px; }
+
+/* 提示块：淡底一块（同 .st-done.is-warn），提醒带三角；出错的用 .st-err */
+.imp-note { display: flex; align-items: flex-start; gap: 10px; margin: 14px 0; padding: 14px 18px; border-radius: var(--radius-m); background: var(--color-tint); font: 400 15px/1.65 var(--font-serif); color: var(--color-text-2); animation: rise .25s var(--out) both; }
+.imp-note.is-warn { background: color-mix(in srgb, var(--color-second) 7%, var(--color-page)); }
+.imp-note > svg { flex: none; margin-top: .3em; color: var(--color-second); }
+.imp-note > div { min-width: 0; }
+.imp-note .st-bar { margin: 10px 0 0; }
+.st-err.imp-err { margin: 14px 0; }
+
+/* 一组消息、问题：小标题 + 一行一条，长了在里面滚 */
+.imp-group { margin-top: 26px; }
+.imp-group .set-h3 { margin: 0 0 10px; }
+.imp-msgs { max-height: 12rem; overflow-y: auto; border-top: 1px solid var(--color-line); scrollbar-width: thin; }
+.imp-msgs li { padding: 7px 0; border-bottom: 1px solid var(--color-line); font-size: 13.5px; line-height: 1.6; color: var(--color-text-2); overflow-wrap: anywhere; }
+.imp-msgs.is-muted li { color: var(--color-text-4); }
+.imp-issues { max-height: 15rem; }
+.imp-issues li b { font: 400 15px/1.45 var(--font-serif); color: var(--color-text); }
+.imp-issues li .st-tag { margin-left: 6px; }
+.imp-hint { margin-top: 8px; font-size: 12.5px; line-height: 1.6; color: var(--color-text-4); }
+
+/* 勾选项 */
+.imp-opts { display: grid; gap: 10px; margin-top: 20px; }
+.imp-opt { display: flex; align-items: center; gap: 10px; font: 400 15px/1.5 var(--font-serif); color: var(--color-text-2); }
+
+.imp-foot { margin-top: 22px; font-size: 13px; line-height: 1.6; color: var(--color-text-4); }
+.imp-foot .st-path { font-size: 12.5px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .imp-stat, .imp-note { animation: none; }
+  .imp-back > svg { transition: none; }
+}

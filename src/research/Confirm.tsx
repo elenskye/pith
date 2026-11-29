@@ -45,7 +45,7 @@ function MissingKeys({ keys, onSettings }: { keys: string[]; onSettings: () => v
   return (
     <Notice tone="danger" title={`还没有填 ${keys.join("、")} 的 API 密钥，发不了。`}>
       到「设置 › 密钥与费用」填写后再回来。
-      <button onClick={onSettings} className="ml-1 text-primary hover:underline">
+      <button onClick={onSettings} className="pith-link ml-1">
         去设置
       </button>
     </Notice>
@@ -96,7 +96,7 @@ export function PlanSend({ preview, onDone, onClose, onSettings }: { preview: Re
         <>
           <p className="selectable text-xs leading-relaxed whitespace-pre-wrap text-destructive">{error}</p>
           <div className="mt-4 flex justify-end">
-            <button onClick={onClose} className="rounded-md border px-3 py-1 text-xs hover:bg-muted">
+            <button onClick={onClose} className="pith-button pith-button--quiet pith-button--s">
               关闭
             </button>
           </div>
@@ -131,7 +131,7 @@ export function PlanSend({ preview, onDone, onClose, onSettings }: { preview: Re
                   void api.researchCancel();
                 }}
                 disabled={stopping}
-                className="flex shrink-0 items-center gap-1 rounded-md border bg-background px-2.5 py-1 hover:bg-muted disabled:opacity-50"
+                className="pith-button pith-button--quiet pith-button--s shrink-0"
               >
                 <Square size={11} />
                 停止
@@ -139,10 +139,10 @@ export function PlanSend({ preview, onDone, onClose, onSettings }: { preview: Re
             </div>
           ) : (
             <div className="flex justify-end gap-2 pt-1">
-              <button onClick={onClose} className="rounded-md border px-3 py-1 hover:bg-muted">
+              <button onClick={onClose} className="pith-button pith-button--quiet pith-button--s">
                 取消
               </button>
-              <button onClick={send} disabled={blocked} className="flex items-center gap-1 rounded-md bg-primary px-3 py-1 text-primary-foreground disabled:opacity-40">
+              <button onClick={send} disabled={blocked} className="pith-button pith-button--s pith-sweep">
                 <Send size={12} />
                 发送
               </button>
@@ -198,10 +198,10 @@ export function ExecuteSend({ preview, onStarted, onClose, onSettings }: { previ
         <MissingKeys keys={preview.missingKeys} onSettings={onSettings} />
         {error && <p className="selectable whitespace-pre-wrap text-destructive">{error}</p>}
         <div className="flex justify-end gap-2 pt-1">
-          <button onClick={onClose} className="rounded-md border px-3 py-1 hover:bg-muted">
+          <button onClick={onClose} className="pith-button pith-button--quiet pith-button--s">
             取消
           </button>
-          <button onClick={start} disabled={starting || preview.missingKeys.length > 0} className="flex items-center gap-1 rounded-md bg-primary px-3 py-1 text-primary-foreground disabled:opacity-40">
+          <button onClick={start} disabled={starting || preview.missingKeys.length > 0} className="pith-button pith-button--s pith-sweep">
             {starting ? <LoaderCircle size={12} className="animate-spin" /> : <Send size={12} />}
             {resume ? "接着做" : "开始"}
           </button>

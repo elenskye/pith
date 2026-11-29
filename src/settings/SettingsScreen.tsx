@@ -1,6 +1,6 @@
 // 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），八页：角色、技能、知识库与检索、模型与费用、Word 与引文、导入、数据、外观。
 // 原来八页的内容（SettingsPage 的各块）分进这几页；角色、外观、知识库的管理是 1.0.2 新的，导入 1.0.3 从文献库挪过来。
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Role } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
@@ -31,6 +31,11 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
   const page = PAGES.find((p) => p.id === nav.setSection) ?? PAGES[0];
   const on = PAGES.indexOf(page);
   const { paths, dots } = branch(10, 470, NODES.map((n, k) => ({ ...n, on: k - 1 === on })), { lead: 0.1, step: 0.06 });
+  // 换一页从头看（以前留着上一页滚到的地方）
+  const main = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (main.current) main.current.scrollTop = 0;
+  }, [page.id]);
 
   return (
     <div className="set page-enter">
@@ -57,7 +62,7 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
           </button>
         ))}
       </nav>
-      <div className="set-main">
+      <div className="set-main" ref={main}>
         <div className="inner" key={page.id}>
           <p className="set-k">设置</p>
           <h2 className="set-h2">{page.name}</h2>

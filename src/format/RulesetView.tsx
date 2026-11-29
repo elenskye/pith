@@ -110,10 +110,10 @@ export function RulesetView({ id, onBack, onRun, onSettings }: { id: string; onB
       crumbs={crumbs}
       actions={
         <>
-          <button onClick={remove} title="删除这套规范" className="rounded-md border p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground">
+          <button onClick={remove} title="删除这套规范" className="sk-icon is-danger">
             <Trash2 size={13} />
           </button>
-          <button onClick={pickThesis} className="flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs text-primary-foreground">
+          <button onClick={pickThesis} className="pith-button pith-button--s pith-sweep">
             <FileText size={13} />
             排一份论文…
           </button>
@@ -330,7 +330,7 @@ function RequirementRow({ rulesetId, r, onChange }: { rulesetId: string; r: Form
                   </span>
                   {auto ? <SettingValue s={s} disabled={busy} onCommit={(value) => setValue(i, value)} /> : <span className="selectable">{s.value}</span>}
                   {s.error && auto && r.settings.length > 1 && (
-                    <button onClick={() => dropSetting(i)} disabled={busy} title="去掉这个设置" className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground">
+                    <button onClick={() => dropSetting(i)} disabled={busy} title="去掉这个设置" className="sk-icon is-s">
                       <X size={12} />
                     </button>
                   )}
@@ -356,7 +356,7 @@ function range(min: number | null, max: number | null): string {
 /** 一个设置的值：固定几种取值的用下拉，其余是输入框（回车或离开时保存） */
 function SettingValue({ s, disabled, onCommit }: { s: FormatSetting; disabled: boolean; onCommit: (v: string) => void }) {
   const choices = valueChoices(s.target, s.prop);
-  const bad = s.error ? "border-destructive text-destructive" : "";
+  const bad = s.error ? "is-bad" : "";
   if (choices?.some((c) => c[0] === s.value.toLowerCase())) {
     return (
       <Select variant="field" className={`pith-select--s ${s.error ? "is-bad" : ""}`} value={s.value.toLowerCase()} disabled={disabled} onChange={onCommit}>
@@ -432,7 +432,7 @@ function Runs({ runs, onOpen, onRemove, onNew }: { runs: FormatRunSummary[]; onO
     return (
       <div className="rounded-md border border-dashed px-4 py-6 text-center text-xs text-muted-foreground">
         <p>还没有用这套规范排过论文。</p>
-        <button onClick={onNew} className="mt-2 inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-foreground hover:bg-muted">
+        <button onClick={onNew} className="pith-button pith-button--quiet pith-button--s mt-2">
           <Plus size={13} />
           排一份论文…
         </button>
@@ -452,7 +452,7 @@ function Runs({ runs, onOpen, onRemove, onNew }: { runs: FormatRunSummary[]; onO
             </p>
           </button>
           <Badge tone={r.state === "delivered" ? "ok" : r.state === "blocked" ? "danger" : "plain"}>{RUN_STATE[r.state] ?? r.state}</Badge>
-          <button onClick={() => onRemove(r)} title="删除这份计划" className="shrink-0 rounded p-1 text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-muted focus:opacity-100">
+          <button onClick={() => onRemove(r)} title="删除这份计划" className="sk-icon is-danger opacity-0 group-hover:opacity-100 focus:opacity-100">
             <Trash2 size={13} />
           </button>
         </li>
