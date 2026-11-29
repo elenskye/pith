@@ -1,0 +1,188 @@
+//! 工具结果里的图（1.2.0 第 3 期，`decisions/0042`）：PDF 的页图给能看图的模型（Claude、GPT、Gemini；DeepSeek 不给）。
+//!
+//! - 图存成文件（`数据目录/chat-images/<sha256>.<扩展名>`，同一张只存一份），对话里存的只是 SHA-256 和类型，
+//!   数据库不放图。下一回拼对话时按 SHA-256 读回来（`hydrate`）；文件没了就换成一句说明。
+//! - 一次请求最多带 `MAX_PER_REQUEST` 张（最近的那几张），更早的换成一句说明：长对话的钱有个顶。
+//! - 各家的编码在各自的模块里；`data` 不进 JSON。
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::{Message, Part};
+
+/// 一次请求最多带几张图
+pub const MAX_PER_REQUEST: usize = 16;
+/// 估计用：一张约 1568 像素长边的页图大约多少 token（各家算法不同，取偏高的）
+pub const TOKENS_PER_IMAGE: u64 = 1_600;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Image {
+    /// image/jpeg、image/png
+    pub media_type: String,
+    pub sha256: String,
+    /// 给模型看的一句：「PDF-12 第 5 页」
+    #[serde(default)]
+    pub label: String,
+    #[serde(skip)]
+    pub data: Option<Arc<Vec<u8>>>,
+}
+
+impl Image {
+    pub fn base64(&self) -> Option<String> {
+        self.data.as_deref().map(|d| encode(d))
+    }
+}
+
+/// 存一张（同样的内容只存一份），交回带数据的 Image
+pub fn save(dir: &Path, bytes: Vec<u8>, media_type: &str, label: &str) -> Result<Image, String> {
+    let sha = hex(&Sha256::digest(&bytes));
+    let path = file(dir, &sha, media_type);
+    if !path.exists() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("存不了页图：{e}"))?;
+        let tmp = path.with_extension("part");
+        std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("存不了页图：{e}"))?;
+    }
+    Ok(Image { media_type: media_type.into(), sha256: sha, label: label.into(), data: Some(Arc::new(bytes)) })
+}
+
+fn file(dir: &Path, sha: &str, media_type: &str) -> PathBuf {
+    let ext = if media_type == "image/png" { "png" } else { "jpg" };
+    dir.join(format!("{sha}.{ext}"))
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// 拼对话时：把存下的图读回来；读不到的去掉，在结果后面说一声
+pub fn hydrate(messages: &mut [Message], dir: &Path) {
+    for m in messages {
+        for p in &mut m.parts {
+            let Part::ToolResult { output, images, .. } = p else { continue };
+            let mut lost = Vec::new();
+            images.retain_mut(|img| {
+                if img.data.is_some() {
+                    return true;
+                }
+                match std::fs::read(file(dir, &img.sha256, &img.media_type)) {
+                    Ok(b) => {
+                        img.data = Some(Arc::new(b));
+                        true
+                    }
+                    Err(_) => {
+                        lost.push(img.label.clone());
+                        false
+                    }
+                }
+            });
+            if !lost.is_empty() {
+                output.push_str(&format!("\n（这里原来附了 {} 的页图，文件不在了；要看再调 pdf_render。）", lost.join("、")));
+            }
+        }
+    }
+}
+
+/// 一次请求只带最近的 `max` 张，更早的换成一句说明（只改要发的这一份，不改存下的）
+pub fn cap(messages: &mut [Message], max: usize) {
+    let mut seen = 0;
+    for m in messages.iter_mut().rev() {
+        for p in m.parts.iter_mut().rev() {
+            let Part::ToolResult { output, images, .. } = p else { continue };
+            if images.is_empty() {
+                continue;
+            }
+            let keep = max.saturating_sub(seen).min(images.len());
+            seen += images.len();
+            if keep < images.len() {
+                let dropped: Vec<String> = images.drain(..images.len() - keep).map(|i| i.label).collect();
+                output.push_str(&format!("\n（这里原来附了 {} 的页图，对话长了没再发；要看再调 pdf_render。）", dropped.join("、")));
+            }
+        }
+    }
+}
+
+/// 看不了图的模型：图都去掉，说一声
+pub fn strip(messages: &mut [Message]) {
+    for m in messages {
+        for p in &mut m.parts {
+            let Part::ToolResult { output, images, .. } = p else { continue };
+            if images.is_empty() {
+                continue;
+            }
+            let labels: Vec<String> = images.drain(..).map(|i| i.label).collect();
+            output.push_str(&format!("\n（这里附了 {} 的页图，这个模型看不了图。）", labels.join("、")));
+        }
+    }
+}
+
+/// 标准 base64（带补齐）
+pub fn encode(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(n: usize) -> Message {
+        let images = (0..n).map(|i| Image { media_type: "image/jpeg".into(), sha256: format!("s{i}"), label: format!("第 {i} 页"), data: Some(Arc::new(vec![1, 2, 3])) }).collect();
+        Message { role: super::super::Role::User, parts: vec![Part::ToolResult { call_id: "c".into(), output: "字".into(), is_error: false, images }] }
+    }
+
+    #[test]
+    fn base64_matches_the_standard() {
+        assert_eq!(encode(b""), "");
+        assert_eq!(encode(b"f"), "Zg==");
+        assert_eq!(encode(b"fo"), "Zm8=");
+        assert_eq!(encode(b"foo"), "Zm9v");
+        assert_eq!(encode(b"foobar"), "Zm9vYmFy");
+        assert_eq!(encode(&[0xff, 0xfe, 0x00]), "//4A");
+    }
+
+    #[test]
+    fn requests_keep_only_the_latest_images() {
+        let mut ms = vec![result(3), result(2)];
+        cap(&mut ms, 4);
+        let counts: Vec<usize> = ms.iter().map(|m| match &m.parts[0] { Part::ToolResult { images, .. } => images.len(), _ => 0 }).collect();
+        assert_eq!(counts, [2, 2]);
+        let Part::ToolResult { output, images, .. } = &ms[0].parts[0] else { panic!() };
+        assert!(output.contains("第 0 页") && output.contains("没再发"));
+        assert_eq!(images[0].label, "第 1 页", "留下的是最近的");
+        strip(&mut ms);
+        assert!(ms.iter().all(|m| matches!(&m.parts[0], Part::ToolResult { images, .. } if images.is_empty())));
+    }
+
+    #[test]
+    fn saved_images_come_back_and_lost_ones_are_said() {
+        let dir = std::env::temp_dir().join(format!("pith-images-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let img = save(&dir, vec![9, 8, 7], "image/jpeg", "PDF-1 第 2 页").unwrap();
+        let again = save(&dir, vec![9, 8, 7], "image/jpeg", "PDF-1 第 2 页").unwrap();
+        assert_eq!(img.sha256, again.sha256);
+        let json = serde_json::to_string(&img).unwrap();
+        assert!(!json.contains("data"), "图的数据不进 JSON");
+        let back: Image = serde_json::from_str(&json).unwrap();
+        let gone = Image { sha256: "0".repeat(64), ..back.clone() };
+        let mut ms = vec![Message { role: super::super::Role::User, parts: vec![Part::ToolResult { call_id: "c".into(), output: "字".into(), is_error: false, images: vec![back, gone] }] }];
+        hydrate(&mut ms, &dir);
+        let Part::ToolResult { output, images, .. } = &ms[0].parts[0] else { panic!() };
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].data.as_deref(), Some(&vec![9, 8, 7]));
+        assert!(output.contains("文件不在了"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

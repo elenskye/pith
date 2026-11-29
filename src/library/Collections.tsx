@@ -8,6 +8,7 @@ import { api, type CollectionNode } from "@/shared/ipc";
 import { childrenMap, useMutate, useUi } from "@/shared/ui";
 import { useWheelX } from "@/shared/controls";
 import type { Scope } from "./scope";
+import { askPlant } from "./PlantPdfs";
 
 export function Collections({ scope, onScope, extra }: { scope: Scope; onScope: (s: Scope) => void; extra?: React.ReactNode }) {
   const ui = useUi();
@@ -66,6 +67,9 @@ export function Collections({ scope, onScope, extra }: { scope: Scope; onScope: 
   const menu = (e: React.MouseEvent, n: CollectionNode) =>
     ui.menu(e, [
       { label: "新建子集合…", onClick: () => create(n) },
+      // 种的时候集合（含子集合）里有的 PDF，一次性的
+      { label: "种进知识库…", onClick: () => askPlant({ title: `「${n.name}」`, collection: n.id, includeChildren: true }) },
+      "-",
       {
         label: "改名…",
         onClick: async () => {

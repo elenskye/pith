@@ -7,6 +7,7 @@
 //! - `read`：读原文（`kb_read` 工具、面板、子代理读整章）。
 //! - `cite`：回答里的 `[P123]` → `[1]` 和页边注。
 //! - `align`：原著和译本都有向量时，用相似度重新对齐。
+//! - `pdf`：文献库的 PDF 种进来（1.2.0 第 3 期）：每页的字切块，块记附件、物理页码、页标签。
 //! - `commands`：`kb_*` 命令。
 
 pub mod align;
@@ -14,6 +15,7 @@ pub mod cite;
 pub mod commands;
 pub mod index;
 pub mod passages;
+pub mod pdf;
 pub mod read;
 pub mod retrieve;
 pub mod store;

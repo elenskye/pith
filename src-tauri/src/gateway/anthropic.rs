@@ -107,7 +107,7 @@ fn assistant_blocks(m: &Message, target: &Origin) -> Vec<Value> {
             Part::Text { text } if !text.is_empty() => out.push(json!({ "type": "text", "text": text })),
             Part::Text { .. } => {}
             Part::ToolCall { call_id, name, input, .. } => out.push(json!({ "type": "tool_use", "id": call_id, "name": name, "input": input })),
-            Part::ToolResult { call_id, output, is_error } => out.push(tool_result(call_id, output, *is_error)),
+            Part::ToolResult { call_id, output, is_error, images } => out.push(tool_result(call_id, output, *is_error, images)),
             Part::Native { opaque } => {
                 if let Some(d) = ours(opaque, target) {
                     out.push(d.clone());
@@ -118,8 +118,15 @@ fn assistant_blocks(m: &Message, target: &Origin) -> Vec<Value> {
     out
 }
 
-fn tool_result(call_id: &str, output: &str, is_error: bool) -> Value {
-    let mut b = json!({ "type": "tool_result", "tool_use_id": call_id, "content": output });
+/// 工具结果；带页图时 content 是几块：先文字，再每张图前一行说明
+fn tool_result(call_id: &str, output: &str, is_error: bool, images: &[super::images::Image]) -> Value {
+    let pics: Vec<Value> = images
+        .iter()
+        .filter_map(|i| i.base64().map(|d| (i, d)))
+        .flat_map(|(i, d)| [json!({ "type": "text", "text": format!("（{}的页图）", i.label) }), json!({ "type": "image", "source": { "type": "base64", "media_type": i.media_type, "data": d } })])
+        .collect();
+    let content = if pics.is_empty() { json!(output) } else { Value::Array(std::iter::once(json!({ "type": "text", "text": output })).chain(pics).collect()) };
+    let mut b = json!({ "type": "tool_result", "tool_use_id": call_id, "content": content });
     if is_error {
         b["is_error"] = json!(true);
     }
@@ -132,7 +139,7 @@ fn user_blocks(m: &Message) -> Vec<Value> {
     let mut texts = Vec::new();
     for part in &m.parts {
         match part {
-            Part::ToolResult { call_id, output, is_error } => results.push(tool_result(call_id, output, *is_error)),
+            Part::ToolResult { call_id, output, is_error, images } => results.push(tool_result(call_id, output, *is_error, images)),
             Part::Text { text } if !text.is_empty() => texts.push(json!({ "type": "text", "text": text })),
             _ => {}
         }

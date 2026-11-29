@@ -317,6 +317,13 @@
 @keyframes kb-focus { from { background: color-mix(in srgb, var(--color-accent) 34%, transparent); } }
 .kb-read-loc { display: block; font: 700 11px/1 var(--font-sans); letter-spacing: .05em; color: var(--color-second); }
 .kb-read-p .kb-read-loc + p { margin-top: 6px; }
+/* 1.2.0 第 3 期：PDF 的段落，页码点开在阅读器里亮出这一段 */
+.kb-read-open { cursor: pointer; text-align: left; transition: color .2s var(--out); }
+.kb-read-open .ar { font-weight: 400; opacity: 0; transition: opacity .2s var(--out); }
+.kb-read-open:hover { color: var(--color-accent-text); }
+.kb-read-open:hover .ar, .kb-read-open:focus-visible .ar { opacity: 1; }
+.kb-waiting { color: var(--color-text-3); }
+.kb-plant-find { display: inline-block; width: 180px; margin-left: 12px; padding: 3px 10px; font-size: 12px; vertical-align: middle; }
 .kb-read-zh { margin-top: 6px; padding-left: 12px; border-left: 1.5px solid var(--color-line); font-size: 14.5px !important; color: var(--color-text-3) !important; }
 .kb-in { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .kb-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: var(--radius-pill); background: var(--color-tint); font-size: 13px; }

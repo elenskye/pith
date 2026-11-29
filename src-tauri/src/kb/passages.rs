@@ -3,6 +3,7 @@
 //! - **书**（来源是解析好的文本）：一段一块，段落号、页码、所在的章照文本（`concept_paragraphs` 原样抄一份，seq 一样，对齐靠它）。
 //!   书的文本删了，知识库里这份还在；重新解析了就重抄（`sync_source`）。
 //! - **网页快照**（来源是对话里取回的一页）：块就是那一页的块。
+//! - **文献库的 PDF**（1.2.0 第 3 期，`kb::pdf`）：每页的字切块，不跨页，块记附件、物理页码、页标签。
 //! - **别的材料**：正文按空行切，太短的并在一起、太长的在句末拆开；单独一行的 `#` 小标题是标题块，后面的块记在它名下。
 //!   调查报告、概念卡没有正文时用原来的东西（报告的 Markdown、卡片的句子）。
 //! - 重切时同一个位置（seq）的块留着原来的 id（编号 `[P123]` 不变），只改变了的字；多出来的删、少的补。
@@ -27,6 +28,9 @@ pub struct Passage {
     pub unit_label: String,
     pub page: Option<String>,
     pub text: String,
+    /// 出自文献库的哪个 PDF 附件、第几页（物理页码）：引用点开时在阅读器里跳过去（1.2.0）
+    pub attachment: Option<i64>,
+    pub pdf_page: Option<i64>,
 }
 
 /// 要写进去的一块
@@ -38,11 +42,13 @@ pub struct Block {
     pub unit_label: String,
     pub page: Option<String>,
     pub text: String,
+    pub attachment: Option<i64>,
+    pub pdf_page: Option<i64>,
 }
 
 impl Block {
     fn body(text: String, unit: &str) -> Block {
-        Block { role: "body".into(), key: String::new(), unit_key: String::new(), unit_label: unit.into(), page: None, text }
+        Block { role: "body".into(), key: String::new(), unit_key: String::new(), unit_label: unit.into(), page: None, text, attachment: None, pdf_page: None }
     }
 }
 
@@ -79,7 +85,7 @@ pub fn chunk(body: &str) -> Vec<Block> {
             let head = para.trim_start_matches('#').trim().to_string();
             if !head.is_empty() {
                 unit = head.clone();
-                out.push(Block { role: "heading".into(), key: String::new(), unit_key: String::new(), unit_label: head.clone(), page: None, text: head });
+                out.push(Block { role: "heading".into(), key: String::new(), unit_key: String::new(), unit_label: head.clone(), page: None, text: head, attachment: None, pdf_page: None });
             }
             continue;
         }
@@ -120,18 +126,36 @@ fn split_long(t: &str) -> Vec<String> {
     out
 }
 
-/// 一本解析好的书：一段一块
+/// 一本解析好的书：一段一块。从 PDF 解析的书（页码是物理页码）：块记上附件和物理页码，页码显示成页标签（`0042`）
 fn from_text(c: &Connection, text_uid: &str) -> Result<Option<Vec<Block>>, String> {
     if crate::concept::store::text_id(c, text_uid).is_err() {
         return Ok(None);
     }
     let t = crate::concept::store::text_load(c, text_uid)?;
+    let (format, attachment, sha): (String, Option<i64>, String) =
+        c.query_row("SELECT format, attachment_id, source_sha256 FROM concept_texts WHERE uid = ?1", [text_uid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?;
+    let pdf = format == "pdf";
+    let labels: std::collections::HashMap<i64, String> = if pdf && crate::pdf::store::ready(c) {
+        crate::pdf::store::pages(c, &sha, false)?.unwrap_or_default().into_iter().filter_map(|p| p.label.filter(|l| !l.trim().is_empty()).map(|l| (p.index as i64, l))).collect()
+    } else {
+        Default::default()
+    };
     Ok(Some(
         t.paragraphs
             .iter()
             .map(|p| {
                 let u = &t.units[p.unit];
-                Block { role: p.role.key().into(), key: p.key.clone(), unit_key: u.key.clone(), unit_label: u.label.clone(), page: t.paragraph_pages(p.seq), text: p.text.clone() }
+                let mut page = t.paragraph_pages(p.seq);
+                let mut pdf_page = None;
+                if pdf && let Some(pg) = &page {
+                    let nums: Vec<i64> = pg.split(['–', '-']).filter_map(|s| s.trim().parse().ok()).collect();
+                    pdf_page = nums.first().copied();
+                    let shown: Vec<String> = nums.iter().map(|n| labels.get(n).cloned().unwrap_or_else(|| n.to_string())).collect();
+                    if !shown.is_empty() {
+                        page = Some(shown.join("–"));
+                    }
+                }
+                Block { role: p.role.key().into(), key: p.key.clone(), unit_key: u.key.clone(), unit_label: u.label.clone(), page, text: p.text.clone(), attachment: if pdf { attachment } else { None }, pdf_page }
             })
             .collect(),
     ))
@@ -175,7 +199,12 @@ fn blocks_of(c: &Connection, id: i64) -> Result<Option<Vec<Block>>, String> {
         if blocks.is_empty() {
             return Ok(None);
         }
-        return Ok(Some(blocks.into_iter().map(|b| Block { role: b.role, key: String::new(), unit_key: String::new(), unit_label: b.heading, page: b.page.map(|p| p.to_string()), text: b.text }).collect()));
+        return Ok(Some(blocks.into_iter().map(|b| Block { role: b.role, key: String::new(), unit_key: String::new(), unit_label: b.heading, page: b.page.map(|p| p.to_string()), text: b.text, attachment: None, pdf_page: None }).collect()));
+    }
+    // 文献库的 PDF（1.2.0 第 3 期）：每页的字切块；后台还没读完先不切
+    if let (Some(super::pdf::SOURCE), Some(r)) = (source_kind.as_deref(), source_ref.as_deref()) {
+        let Ok(a) = r.parse::<i64>() else { return Ok(None) };
+        return super::pdf::blocks(c, a);
     }
     if !body.trim().is_empty() {
         return Ok(Some(chunk(&body)));
@@ -194,18 +223,18 @@ pub fn sync(c: &Connection, material: i64) -> Result<usize, String> {
     };
     let mut changed: Vec<(i64, String, String)> = Vec::new(); // (id, role, text)：索引要重写的
     {
-        let mut upd = c.prepare("UPDATE passages SET role = ?2, key = ?3, unit_key = ?4, unit_label = ?5, page = ?6, text = ?7 WHERE id = ?1").map_err(err)?;
-        let mut ins = c.prepare("INSERT INTO passages (material_id, seq, role, key, unit_key, unit_label, page, text) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)").map_err(err)?;
+        let mut upd = c.prepare("UPDATE passages SET role = ?2, key = ?3, unit_key = ?4, unit_label = ?5, page = ?6, text = ?7, attachment_id = ?8, pdf_page = ?9 WHERE id = ?1").map_err(err)?;
+        let mut ins = c.prepare("INSERT INTO passages (material_id, seq, role, key, unit_key, unit_label, page, text, attachment_id, pdf_page) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)").map_err(err)?;
         for (seq, b) in blocks.iter().enumerate() {
             match old.get(&(seq as i64)) {
                 Some((id, role, text)) => {
-                    upd.execute(params![id, b.role, b.key, b.unit_key, b.unit_label, b.page, b.text]).map_err(err)?;
+                    upd.execute(params![id, b.role, b.key, b.unit_key, b.unit_label, b.page, b.text, b.attachment, b.pdf_page]).map_err(err)?;
                     if role != &b.role || text != &b.text {
                         changed.push((*id, b.role.clone(), b.text.clone()));
                     }
                 }
                 None => {
-                    ins.execute(params![material, seq as i64, b.role, b.key, b.unit_key, b.unit_label, b.page, b.text]).map_err(err)?;
+                    ins.execute(params![material, seq as i64, b.role, b.key, b.unit_key, b.unit_label, b.page, b.text, b.attachment, b.pdf_page]).map_err(err)?;
                     changed.push((c.last_insert_rowid(), b.role.clone(), b.text.clone()));
                 }
             }
@@ -227,10 +256,10 @@ pub fn sync_source(c: &Connection, kind: &str, reference: &str) -> Result<(), St
 
 // ---------- 读 ----------
 
-const COLUMNS: &str = "id, material_id, seq, role, key, unit_key, unit_label, page, text";
+const COLUMNS: &str = "id, material_id, seq, role, key, unit_key, unit_label, page, text, attachment_id, pdf_page";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Passage> {
-    Ok(Passage { id: r.get(0)?, material_id: r.get(1)?, seq: r.get(2)?, role: r.get(3)?, key: r.get(4)?, unit_key: r.get(5)?, unit_label: r.get(6)?, page: r.get(7)?, text: r.get(8)? })
+    Ok(Passage { id: r.get(0)?, material_id: r.get(1)?, seq: r.get(2)?, role: r.get(3)?, key: r.get(4)?, unit_key: r.get(5)?, unit_label: r.get(6)?, page: r.get(7)?, text: r.get(8)?, attachment: r.get(9)?, pdf_page: r.get(10)? })
 }
 
 pub fn get(c: &Connection, id: i64) -> Result<Option<Passage>, String> {

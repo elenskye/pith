@@ -1494,6 +1494,9 @@ export type ChatCite = {
   /** 网页（1.1.0 第 4 期，回答里的 [W12]）：网址、取回的那一页（存进知识库用） */
   url?: string | null;
   webPage?: number | null;
+  /** 出自文献库的 PDF（1.2.0 第 3 期）：附件、物理页码；「在阅读器里打开」跳到那一页、亮出这一段 */
+  attachment?: number | null;
+  pdfPage?: number | null;
 };
 export type ChatDelivery = { kind: string; title: string; desc: string; meta: string; kb: { uid: string; name: string } | null; body?: string };
 /** 问题卡（1.1.0）：一句问话、几个选项；1.0.x 的演示回答是一句话 */
@@ -1550,7 +1553,7 @@ export type Material = {
   sub: string;
   body: string;
   stage: number;
-  /** concept_text / research_run / concept_card（研究 uid#卡片 key）/ item */
+  /** concept_text / research_run / concept_card（研究 uid#卡片 key）/ web_page / attachment（文献库的 PDF，1.2.0）/ conversation */
   sourceKind: string | null;
   sourceRef: string | null;
   conversation: string | null;
@@ -1561,7 +1564,24 @@ export type Material = {
 };
 
 /** 知识库的一块（书是一段：段落号、页码、所在的章） */
-export type KbPassage = { id: number; seq: number; role: "body" | "heading" | "sidenote" | "note" | "guide" | "matter"; key: string; unitKey: string; unitLabel: string; page: string | null; text: string };
+export type KbPassage = {
+  id: number;
+  seq: number;
+  role: "body" | "heading" | "sidenote" | "note" | "guide" | "matter";
+  key: string;
+  unitKey: string;
+  unitLabel: string;
+  page: string | null;
+  text: string;
+  /** 出自文献库的 PDF（1.2.0 第 3 期）：附件、物理页码 */
+  attachment: number | null;
+  pdfPage: number | null;
+};
+/** 种文献库的 PDF 进知识库的结果：新种的、已经在的（放进了这个库）、后台还没读完的、种不了的 */
+export type KbPlanted = { added: number; joined: number; waiting: number; skipped: number; material: Material | null };
+/** 阅读器里亮出一段：那一页上的框（PDF 坐标：pt、左下原点） */
+export type PdfRect = { x: number; y: number; width: number; height: number };
+export type KbMarks = { attachment: number; page: number; rects: PdfRect[] };
 export type KbUnit = { key: string; label: string; count: number; chars: number; first: number };
 /** 面板里读一份材料：目录、这一章的块、要看的那一段、对照（块 id → 对面的文字） */
 export type KbView = { units: KbUnit[]; unit: number; passages: KbPassage[]; focus: number | null; pairs: Record<string, string>; pairTitle: string | null };
@@ -1621,8 +1641,13 @@ export const api = {
   kbSaveWeb: (page: number, kb: string | null, conversation: string | null) => invoke<Material>("kb_save_web", { page, kb, conversation }),
   /** 在后台补齐向量 */
   kbIndexStart: () => invoke<KbIndexStatus>("kb_index_start"),
-  /** 能种进知识库的：解析好的书、做完的调查、概念研究的卡片 */
+  /** 能种进知识库的：解析好的书、做完的调查、概念研究的卡片、文献库的 PDF */
   kbCandidates: () => invoke<Material[]>("kb_candidates"),
+  /** 种文献库的 PDF 进知识库：几份附件、一条文献的 PDF、或一个集合里现在有的 PDF（1.2.0 第 3 期）；kb 空着：第一个知识库 */
+  kbPlantPdfs: (kb: string | null, what: { attachments?: number[]; item?: number; collection?: number; includeChildren?: boolean }) =>
+    invoke<KbPlanted>("kb_plant_pdfs", { kb, attachments: what.attachments ?? null, item: what.item ?? null, collection: what.collection ?? null, includeChildren: what.includeChildren ?? null }),
+  /** 一段在它那一页上的框（引用的「在阅读器里打开」亮出这一段） */
+  kbPassageMarks: (passage: number) => invoke<KbMarks>("kb_passage_marks", { passage }),
   appInfo: () => invoke<AppInfo>("app_info"),
   /** 网页当前样子的截图（换配色的水面扭曲用）：前 12 字节是宽、高、像素排法（u32 小端），后面是像素；只在 macOS 的 App 里有 */
   appSnapshot: () => invoke<ArrayBuffer>("app_snapshot"),

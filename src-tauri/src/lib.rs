@@ -846,6 +846,8 @@ pub fn run() {
             kb::commands::kb_material_delete,
             kb::commands::kb_material_link,
             kb::commands::kb_candidates,
+            kb::commands::kb_plant_pdfs,
+            kb::commands::kb_passage_marks,
             kb::commands::kb_save_web,
             kb::commands::kb_read,
             kb::commands::kb_index_status,

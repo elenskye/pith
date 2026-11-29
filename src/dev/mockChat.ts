@@ -61,8 +61,8 @@ stigler.kbs.push("kb-thesis");
 // 《国富论》的段落块：三章、带段落号和页码；中译对照（合成的，大意）
 let pid = 5000;
 type Para = KbPassage & { zh: string };
-const para = (unitKey: string, unitLabel: string, n: number, page: string, text: string, zh: string): Para => ({ id: ++pid, seq: pid - 5001, role: "body", key: `${unitKey}.${n}`, unitKey, unitLabel, page, text, zh });
-const head = (unitKey: string, unitLabel: string): Para => ({ id: ++pid, seq: pid - 5001, role: "heading", key: "", unitKey, unitLabel, page: null, text: unitLabel, zh: "" });
+const para = (unitKey: string, unitLabel: string, n: number, page: string, text: string, zh: string): Para => ({ id: ++pid, seq: pid - 5001, role: "body", key: `${unitKey}.${n}`, unitKey, unitLabel, page, text, zh, attachment: null, pdfPage: null });
+const head = (unitKey: string, unitLabel: string): Para => ({ id: ++pid, seq: pid - 5001, role: "heading", key: "", unitKey, unitLabel, page: null, text: unitLabel, zh: "", attachment: null, pdfPage: null });
 const book: Para[] = [
   head("I.i", "Of the Division of Labour"),
   para("I.i", "Of the Division of Labour", 1, "109", "The greatest improvement in the productive powers of labour, and the greater part of the skill, dexterity, and judgment with which it is any where directed, or applied, seem to have been the effects of the division of labour.", "劳动生产力最大的改进，以及劳动在任何地方运用时的技能、熟练和判断力的大部分，似乎都是分工的结果。"),
@@ -79,6 +79,21 @@ const book: Para[] = [
 wnFull.passages = book.length;
 wnFull.kbs.push("kb-thesis");
 const byKey = (k: string) => book.find((p) => p.key === k)!;
+// 1.2.0 第 3 期：种进来的文献库 PDF（附件 101，mockIpc 的合成三页 PDF）：每页切块，带物理页码和页标签
+const PDF_LINES = [
+  "Political efficacy is the feeling that individual political action does have an impact. Scholars distinguish internal efficacy, the belief that one can understand politics, from external efficacy, the belief that the government responds to citizens.",
+  "This synthetic page exists only so the reader can be tried in the browser preview. Select a sentence, pick a colour, and the highlight appears in the sidebar list.",
+];
+const pdfMaterial = m("kb-thesis", "full", "示例：公民政治效能感的测量与比较", "张三 2021 · PDF · 3 页", "", 0, 1, { sourceKind: "attachment", sourceRef: "101" });
+materials.push(pdfMaterial);
+const pdfPassages: KbPassage[] = [1, 2, 3].flatMap((page, i) =>
+  PDF_LINES.map((text, j) => ({ id: 7000 + i * 10 + j, seq: i * 2 + j, role: "body" as const, key: "", unitKey: "", unitLabel: "", page: ["i", "1", "2"][i], text, attachment: 101, pdfPage: page })),
+);
+pdfMaterial.passages = pdfPassages.length;
+const pdfCite = (n: number): ChatCite => {
+  const p = pdfPassages[2];
+  return { n, kind: "原文", src: "《示例：公民政治效能感的测量与比较》 张三 2021", loc: `第 ${p.page} 页`, text: p.text, material: pdfMaterial.uid, kb: "kb-thesis", passage: p.id, item: 1, attachment: 101, pdfPage: p.pdfPage };
+};
 // 对话里取回的一页（合成的）
 const webPage = { id: 701, site: "stats.example.gov", title: "示例市 2024 年国民经济和社会发展统计公报", url: "https://stats.example.gov/2024/bulletin.html", text: "全年城镇调查失业率平均为 5.1%，其中 16–24 岁青年为 15.7%（不含在校生），比上年下降 1.3 个百分点。" };
 const webCite = (n: number): ChatCite => ({ n, kind: "网页", src: webPage.title, loc: `${webPage.site} · 取于 ${now().slice(0, 10)}`, text: webPage.text, url: webPage.url, webPage: webPage.id, material: materials.find((x) => x.sourceKind === "web_page" && x.sourceRef === String(webPage.id))?.uid ?? null });
@@ -130,6 +145,7 @@ function reply(q: string, picked: string[]): { beats: Beat[]; body: ChatBody } {
   // 知识库里找：《国富论》在范围里就挑两段讲分工和市场的
   const found = picked.length === 0 || wnFull.kbs.some((k) => picked.includes(k)) ? [byKey("I.iii.1"), byKey("I.i.3")] : [];
   const online = /网上|最新|联网|查一下|新闻/.test(q);
+  const efficacy = /效能|PDF|pdf/.test(q);
   const steps: ChatStep[] = [
     { agent: "think", text: "想了想" },
     ...(online
@@ -152,13 +168,14 @@ function reply(q: string, picked: string[]): { beats: Beat[]; body: ChatBody } {
         "这是 ?mock 里的模拟回答：照 Agent 循环的样子走一遍——想、查、做交付卡、写——问题本身没有被回答。",
         ...(online ? [`网上取回了 ${webPage.site} 的一页：${webPage.text.slice(0, 26)}……[${found.length + 1}]。页边注能打开网页、存进知识库。`] : []),
         found.length ? "知识库里最相关的是斯密讲市场范围的那一段[1]，和别针厂的例子[2]，点编号看原文和中译。" : "知识库里没有找到相关的段落。",
+        ...(efficacy ? [`种进来的 PDF 里也有一段：内在效能和外在效能是分开的[${found.length + (online ? 2 : 1)}]。页边注点「在阅读器里打开」，跳到那一页、那一段亮着。`] : []),
         hits.length ? `文献库里沾边的有：${hits.map((h) => `**${h.title}**`).join("、")}。` : "文献库里没有找到沾边的条目。",
         "- 真的回答在正式版里（或开发版设 PITH_REAL_MODEL=1）\n- 下面的交付卡点「存进」，种子会飞进知识库",
       ];
   const body: ChatBody = {
     steps,
     paragraphs,
-    cites: ask ? [] : [...found.map((p, i) => bookCite(i + 1, p)), ...(online ? [webCite(found.length + 1)] : [])],
+    cites: ask ? [] : [...found.map((p, i) => bookCite(i + 1, p)), ...(online ? [webCite(found.length + 1)] : []), ...(efficacy ? [pdfCite(found.length + (online ? 2 : 1))] : [])],
     ask,
     delivery: ask ? null : { kind: "answer", title: q.slice(0, 40), desc: "模拟回答：查了什么、找到了什么。", meta: "存下的回答 • Claude Sonnet 5.5", kb: name ? { uid: picked[0], name } : null, body: "" },
     model: "Claude Sonnet 5.5",
@@ -341,8 +358,13 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   kb_read: ({ material, unit, passage }) => {
     const x = materials.find((y) => y.uid === material);
     if (!x) throw "这份材料不存在了。";
+    if (x.sourceKind === "attachment") {
+      const ps = x === pdfMaterial ? pdfPassages : [];
+      const focus = ps.find((p) => p.id === passage)?.id ?? null;
+      return { units: [{ key: "", label: "", count: ps.length, chars: ps.reduce((a, p) => a + p.text.length, 0), first: ps[0]?.id ?? 0 }], unit: 0, passages: ps, focus, pairs: {}, pairTitle: null };
+    }
     if (x !== wnFull) {
-      const ps: KbPassage[] = x.body.split(/\n{2,}/).filter((t) => t.trim()).map((text, i) => ({ id: 9000 + i, seq: i, role: "body", key: "", unitKey: "", unitLabel: "", page: null, text }));
+      const ps: KbPassage[] = x.body.split(/\n{2,}/).filter((t) => t.trim()).map((text, i) => ({ id: 9000 + i, seq: i, role: "body", key: "", unitKey: "", unitLabel: "", page: null, text, attachment: null, pdfPage: null }));
       return { units: [{ key: "", label: "", count: ps.length, chars: x.body.length, first: 9000 }], unit: 0, passages: ps, focus: null, pairs: {}, pairTitle: null };
     }
     const keys = [...new Set(book.map((p) => p.unitKey))];
@@ -374,7 +396,42 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     return pdfIndex();
   },
   kb_index_start: () => ({ total: 11_420, done: 11_420, running: false, error: null, model: "模拟向量模型", issue: null, materials: materials.length }),
+  // 1.2.0 第 3 期：种文献库的 PDF（模拟：一种就有块；附件 103 种进来先「后台还在读」）
+  kb_plant_pdfs: ({ kb, attachments, item, collection }) => {
+    const k = String(kb ?? "") || kbs[0]?.uid;
+    const ids = [...((attachments as number[] | null) ?? []), ...(item === 1 ? [101] : []), ...(collection === 3 ? [103] : [])];
+    const out = { added: 0, joined: 0, waiting: 0, skipped: 0, material: null as Material | null };
+    for (const a of ids) {
+      const had = materials.find((x) => x.sourceKind === "attachment" && x.sourceRef === String(a));
+      if (had) {
+        if (!had.kbs.includes(k)) had.kbs.push(k);
+        out.joined++;
+        out.material = had;
+        continue;
+      }
+      if (a !== 101 && a !== 103) {
+        out.skipped++;
+        continue;
+      }
+      const made = m(k, "full", a === 103 ? "独立的报告" : "示例：公民政治效能感的测量与比较", "PDF · 后台还在读", "", 0, 0, { sourceKind: "attachment", sourceRef: String(a), passages: 0 });
+      materials.push(made);
+      out.added++;
+      out.waiting++;
+      out.material = made;
+    }
+    if (out.added + out.joined !== 1) out.material = null;
+    return out;
+  },
+  // 这一段在第几页的框（合成 PDF 的行：x 72，从 y 679 起每行 15pt）
+  kb_passage_marks: ({ passage }) => {
+    const p = pdfPassages.find((x) => x.id === passage);
+    if (!p) throw "这一段不是从 PDF 来的。";
+    const first = PDF_LINES.indexOf(p.text) === 0 ? 0 : 3;
+    const n = first === 0 ? 3 : 2;
+    return { attachment: 101, page: p.pdfPage, rects: Array.from({ length: n }, (_, i) => ({ x: 70, y: 676 - (first + i) * 15, width: 440, height: 14 })) };
+  },
   kb_candidates: () => [
+    { ...m("", "full", "独立的报告", "PDF · 3 页", "", 0, 0), sourceKind: "attachment", sourceRef: "103" },
     { ...m("", "full", "The Wealth of Nations (fixture)", "Smith · 英文 · 带段落号", "", 2, 0), sourceKind: "concept_text", sourceRef: "T-en" },
     { ...m("", "full", "国富论（合成）", "亚当·斯密 · 中文 · 带段落号", "", 2, 0), sourceKind: "concept_text", sourceRef: "T-zh" },
     { ...m("", "report", "2022–2024 年示例市 16–24 岁青年的就业情况怎么样？", "事实调查 · 第 2 次", "", 1, 0), sourceKind: "research_run", sourceRef: "RUN2" },

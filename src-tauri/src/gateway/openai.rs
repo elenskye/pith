@@ -55,7 +55,16 @@ fn user_items(m: &Message, input: &mut Vec<Value>) {
     let mut texts = Vec::new();
     for part in &m.parts {
         match part {
-            Part::ToolResult { call_id, output, .. } => input.push(json!({ "type": "function_call_output", "call_id": call_id, "output": output })),
+            Part::ToolResult { call_id, output, images, .. } => {
+                // 带页图：output 是几项（先文字，再每张图前一行说明）
+                let pics: Vec<Value> = images
+                    .iter()
+                    .filter_map(|i| i.base64().map(|d| (i, d)))
+                    .flat_map(|(i, d)| [json!({ "type": "input_text", "text": format!("（{}的页图）", i.label) }), json!({ "type": "input_image", "image_url": format!("data:{};base64,{d}", i.media_type), "detail": "high" })])
+                    .collect();
+                let out = if pics.is_empty() { json!(output) } else { Value::Array(std::iter::once(json!({ "type": "input_text", "text": output })).chain(pics).collect()) };
+                input.push(json!({ "type": "function_call_output", "call_id": call_id, "output": out }))
+            }
             Part::Text { text } if !text.is_empty() => texts.push(json!({ "type": "input_text", "text": text })),
             _ => {}
         }

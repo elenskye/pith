@@ -30,6 +30,8 @@ pub struct DataPaths {
     pub attachments: PathBuf,
     pub backups: PathBuf,
     pub exports: PathBuf,
+    /// 对话里给模型看的页图（1.2.0 第 3 期，`gateway::images`）：按 SHA-256 存一份，不进备份（能从 PDF 重画）
+    pub chat_images: PathBuf,
 }
 
 impl DataPaths {
@@ -41,6 +43,7 @@ impl DataPaths {
             attachments: root.join("attachments"),
             backups: root.join("backups"),
             exports: root.join("exports"),
+            chat_images: root.join("chat-images"),
             root,
         }
     }

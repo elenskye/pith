@@ -10,8 +10,9 @@ import { fetchPdf, loadPdfjs } from "./pdfjs";
 import { AnnotationList } from "./AnnotationList";
 import { Select } from "@/shared/controls";
 
-/** page：打开到这一页（物理页码，从 1 起；搜索命中 PDF 里的字时给）；不给就回到上次读到的地方 */
-type Props = { attachmentId: number; page?: number; onClose: () => void; onShowItem: (itemId: number) => void };
+/** page：打开到这一页（物理页码，从 1 起；搜索命中 PDF 里的字时给）；不给就回到上次读到的地方。
+ *  passage：知识库的一块（引用点开时），第 4 期的新阅读器亮出它 */
+type Props = { attachmentId: number; page?: number; passage?: number; onClose: () => void; onShowItem: (itemId: number) => void };
 
 const ZOOMS: { value: string; label: string }[] = [
   { value: "auto", label: "自动" },

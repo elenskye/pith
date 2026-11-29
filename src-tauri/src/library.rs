@@ -149,7 +149,7 @@ pub struct PdfHit {
     pub pages: usize,
 }
 
-const CREATOR_NAME: &str = "COALESCE(cr.literal, TRIM(COALESCE(cr.family, '') || ' ' || COALESCE(cr.given, '')))";
+pub(crate) const CREATOR_NAME: &str = "COALESCE(cr.literal, TRIM(COALESCE(cr.family, '') || ' ' || COALESCE(cr.given, '')))";
 
 fn note_title(title: Option<String>, html: &str) -> Option<String> {
     title.filter(|t| !t.trim().is_empty()).or_else(|| html_to_text(html).lines().next().map(|l| l.chars().take(80).collect()))
@@ -160,7 +160,7 @@ fn ids_sql(ids: &[i64]) -> String {
 }
 
 /// 集合本身，加上（需要时）它所有不在回收站的下级集合
-fn collection_ids(c: &Connection, id: i64, include_children: bool) -> Result<Vec<i64>, String> {
+pub(crate) fn collection_ids(c: &Connection, id: i64, include_children: bool) -> Result<Vec<i64>, String> {
     if !include_children {
         return Ok(vec![id]);
     }

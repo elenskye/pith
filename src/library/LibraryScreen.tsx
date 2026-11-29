@@ -10,6 +10,7 @@ import { ItemList, type Selection } from "@/library/ItemList";
 import { DetailPane } from "@/library/ItemDetail";
 import { Collections } from "@/library/Collections";
 import { TagTree } from "@/library/TagTree";
+import { PlantDialog, type PlantWhat } from "@/library/PlantPdfs";
 import { ITEM_TYPE_OPTIONS, itemTypeLabel } from "@/library/labels";
 import type { Scope } from "@/library/scope";
 import { LookupStatus } from "@/metadata/LookupStatus";
@@ -27,6 +28,13 @@ const SPECIAL: { kind: Scope["kind"]; name: string; n: "missingFiles" | "duplica
 export function LibraryScreen({ request, onDone }: { request: LibRequest | null; onDone: () => void }) {
   const nav = useNav();
   const [scope, setScope] = useState<Scope>({ kind: "all" });
+  // 右键「种进知识库…」（集合、选中的文献，1.2.0 第 3 期）
+  const [plant, setPlant] = useState<PlantWhat | null>(null);
+  useEffect(() => {
+    const on = (e: Event) => setPlant((e as CustomEvent<PlantWhat>).detail);
+    window.addEventListener("pith:plant-pdfs", on);
+    return () => window.removeEventListener("pith:plant-pdfs", on);
+  }, []);
   const [tags, setTags] = useState<string[]>([]);
   const [selection, setSelection] = useState<Selection[]>([]);
   const [input, setInput] = useState("");
@@ -179,6 +187,7 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
         </button>
         {panel && <DetailPane selection={selection} onSelection={setSelection} scope={scope} />}
       </aside>
+      {plant && <PlantDialog what={plant} onClose={() => setPlant(null)} />}
     </div>
   );
 }

@@ -15,6 +15,7 @@ pub mod deepseek;
 pub mod discover;
 pub mod gemini;
 pub mod http;
+pub mod images;
 pub mod keys;
 pub mod meter;
 pub mod mock;
@@ -158,6 +159,9 @@ pub enum Part {
         output: String,
         #[serde(default)]
         is_error: bool,
+        /// 页图（1.2.0 第 3 期）：只给能看图的模型；存的是 SHA-256，数据另存成文件（`images`）
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<images::Image>,
     },
     /// 某一家自己的块（Anthropic 的 fallback 块这类）：只回放给同一来源
     Native {
@@ -216,7 +220,7 @@ impl Request {
             .map(|p| match p {
                 Part::Text { text } | Part::Reasoning { text, .. } => est(text),
                 Part::ToolCall { input, .. } => est(&input.to_string()) + 8,
-                Part::ToolResult { output, .. } => est(output) + 8,
+                Part::ToolResult { output, images, .. } => est(output) + 8 + images.len() as u64 * images::TOKENS_PER_IMAGE,
                 Part::Native { opaque } => est(&opaque.data.to_string()) / 2,
             })
             .sum();

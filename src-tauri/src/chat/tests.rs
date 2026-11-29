@@ -62,7 +62,7 @@ fn history_replays_what_was_sent_and_the_transcripts() {
     // Pith 的一回：问了一张问题卡（停在工具结果上）
     let turns = vec![
         Message { role: Who::Assistant, parts: vec![Part::ToolCall { call_id: "c1".into(), name: "ask_user".into(), input: json!({ "question": "哪一个？" }), signature: None }] },
-        Message { role: Who::User, parts: vec![Part::ToolResult { call_id: "c1".into(), output: "问题卡已经给站主了。".into(), is_error: false }] },
+        Message { role: Who::User, parts: vec![Part::ToolResult { call_id: "c1".into(), output: "问题卡已经给站主了。".into(), is_error: false, images: vec![] }] },
     ];
     store::add_message(&c, &uid, "reviewer", &json!({ "paragraphs": [], "transcript": turns }), NOW).unwrap();
     // 1.0.x 的演示回答不进
@@ -92,7 +92,7 @@ impl crate::harness::tools::Env for DbEnv {
     fn library_item(&self, id: i64) -> Result<String, String> {
         run::describe_item(&self.0.lock().unwrap(), id)
     }
-    fn kb_search(&self, query: &str, limit: usize) -> Result<crate::harness::tools::KbFound, String> {
+    fn kb_search(&self, query: &str, limit: usize, _vision: bool) -> Result<crate::harness::tools::KbFound, String> {
         let local = crate::local::LocalModels::new(crate::local::Mode::Off, std::path::PathBuf::from("/nonexistent"));
         run::kb_search_in(&self.0, &local, &[], query, limit, || {})
     }

@@ -4,97 +4,47 @@
 
 > 规则更新（2026-11-27）：`CLAUDE.md` 加了规则 10：Pith 用到的引擎（含间接用到的）可以直接改、照那边的规矩提交和打 tag（总仓库 `personal-engine-studio/docs/decisions/0009`）。规则 9：Pith 的会话对 visual-atelier 有全部权限，用到 Atelier 前先读它的 `CLAUDE.md`。
 
-## 现在：1.2.0 第 1、2 期做完（2026-11-29），等你说「进入下一期」开第 3 期
+## 现在：1.2.0 第 3 期做完（2026-11-29），接着做第 4 期
 
-你让这一轮做第 1、2 期。计划在 `docs/decisions/0042`，表在 `ROADMAP.md`。正式版还是 1.1.0（第 7 期才装）。
+你这一轮让做第 3、4 期（中间不停）。计划在 `docs/decisions/0042`，表在 `ROADMAP.md`。正式版还是 1.1.0（第 7 期才装）。第 1、2 期的细节看 git（`v1.2.0: phase 1…`、`phase 2…`）。
 
-### 第 1 期 换底层（提交 `v1.2.0: phase 1, pdf text and mathpix through engine-pdf`）
+开工时问了两件（记进了 `0042`）：
+- 页图什么时候给：**模型要时给，加上知识库检索命中 PDF 的段落自动附那几页**（一次最多 4 张）。
+- 种一个集合：**一次性**，种的时候集合里有的 PDF。
 
-- **钉 engine-pdf `v0.8.0`，开 `pdfium`**：
-  - `scripts/pdfium.sh` 把引擎的 PDFium 静态库 APFS 克隆到 `src-tauri/vendor/pdfium/`（不进 Git），`.cargo/config.toml` 指过去；
-  - `pnpm check`、`app:dev`、`app:build`、`app:install` 都先跑这个脚本；
-  - 版本号改成 1.2.0（三处）。
-- **新模块 `src-tauri/src/pdf/`**：每页的字（扫描页本机识别，有上限、能停）、下载和取回的 PDF 正文（页和页之间放换页符）、Mathpix。
-- **扫描件有字了**：事实调查、对话联网、概念研究「查文献库」的 PDF 取字都换成了引擎，以前扫描件报「取文字失败」。
-- **联网取回的 PDF 按页切块**：
-  - migration 0013 给 `web_blocks` 加了 `page`；
-  - 给模型看时换页会写「（第 3 页）」，页边注写「第 3 页」。
-- **概念研究解析 PDF**：
-  - Mathpix 换成引擎的，模拟模式用引擎的假服务；
-  - 本机解析时，扫描页也在本机识别。
-- **Mathpix 的钱**：
-  - 引擎记进它的共用账本，App 名正式版是「Pith」，开发版和测试是「Pith（测试）」；
-  - Pith 的用量把账本里自己名字的行读进来（用途「PDF 识别」），用量圈和月上限照算，Pith 不另记。
-- **删了 `pdf-extract`**。
+### 第 3 期 PDF 进知识库（提交 `v1.2.0: phase 3, library pdfs in the knowledge base, page images`）
 
-### 第 2 期 PDF 的字能搜
-
-- **后台读文献库的 PDF**（`pdf/store.rs`、`pdf/index.rs`）：
-  - 一份一份、一页一页读：文字页直接取，扫描页本机识别，不联网、不花钱；
-  - 读一页存一页，存在数据目录的 `pdf-text.db`，按文件内容存，不进备份；
-  - 关了 App 再开从下一页接着读；
-  - 设置 › 知识库与检索「文献库的 PDF」能看读到哪（正在读哪篇第几页、识别中）、能暂停。
-- **文献库搜索搜得到 PDF 里的字**：
-  - 结果行下面一行「第 47 页 · …那一页里的一句…（另 2 页）」，点开阅读器停在那一页；
-  - 只在 PDF 里命中的排在标题、作者命中的后面；
-  - 搜索框提示改成「……笔记、PDF 里的字」。
-- **对话里能找、能读库里的 PDF**：
-  - 新的「PDF」一组工具，用的是引擎的 `pdf_info`、`pdf_read`、`pdf_find`、`pdf_outline`、`pdf_annotations`、`pdf_mathpix_quote`、`pdf_mathpix`；
-  - 文件写 `PDF-12`，只放行文献库里的 PDF；
-  - `library_search` 每条列出 PDF 编号和 PDF 里命中的页，`library_item` 列出 PDF；
-  - 页图照你定的这期不给，第 3 期给；
-  - Mathpix：先查月上限；引擎说要问你的（一次超过 $0.5，或 24 小时合计超过 $5）这一版不在对话里问，直接不调并说明原因；
-  - 密钥只在真要识别时才读，读 PDF 不会弹钥匙串；
-  - 子代理只有只读的几个工具，没有 `pdf_mathpix`。
-- **概念研究「查文献库」**：直接用后台已经读出的字（含扫描页），不再每次重取。
+- **种进知识库**（`kb/pdf.rs`）：
+  - 文献库详情里 PDF 那一行「种进知识库」（选一个库）；右键集合或选中的文献「种进知识库…」（`library/PlantPdfs.tsx`，能新建一个库）；知识库「＋ 种进来」多一组「文献库的 PDF」，多了能按标题找。
+  - 一份 PDF 是一份材料（`source_kind = attachment`），全库一份；一大半页是本机识别的算「扫描件」。
+  - 后台还没读完的先种着（卡片写「后台在读」），种进来的后台先读，读完了切块、补向量。
+- **按页切块**：PDF 的字一行一行，先按短行认段、接行（西文行尾连字符去掉），再并短拆长；块不跨页，记附件、物理页码、页标签（migration 0014）。章用 PDF 的目录（第一层），没有目录 40 页以内一整份、再长每 20 页一章。概念研究从 PDF 解析的书，块也补上附件和物理页码，页码显示成页标签。
+- **引用回到那一页**：页边注写「第 N 页」（印刷页码），多一个「在阅读器里打开」；知识库面板里 PDF 的段落点页码也是。`kb_passage_marks` 在那一页上用引擎的 `find` 找这一段的框（整段，找不到就开头、结尾各一句）。**旧阅读器只跳到那一页，亮出那一段在第 4 期的新阅读器里**。
+- **页图给能看图的模型**（`gateway/images.rs`）：
+  - `pdf_render` 打开；`pdf_read` 加 `images` 附页图，一次最多 4 张；`kb_search` 命中文献库 PDF 的段落自动附那几页（最多 4 张），状态行写「看了 2 页的页图」。
+  - 图存成文件 `数据目录/chat-images/`，对话里只记 SHA-256；一次请求最多带最近 16 张。
+  - DeepSeek 看不了图：没有 `pdf_render`，`pdf_read` 只给字，对话里有图也去掉、说一声。
+  - 三家的编码：Anthropic `tool_result` 里几块、OpenAI `function_call_output` 里几项、Gemini 在函数结果后面跟 `inlineData`。
+- 顺手：`pdf_read` 一页太长时引擎放在附件里的全文，现在接在结果后面给模型（以前丢了）。
 
 ### 改的文件
 
-- 新：
-  - `src-tauri/src/pdf/{mod,mathpix,store,index,tools,tests}.rs`
-  - `src-tauri/migrations/0013_pdf_pages.sql`
-  - `scripts/pdfium.sh`、`.cargo/config.toml`
-- 删：`src-tauri/src/concept/{mathpix,fixtures}.rs`
-- Rust：
-  - `research/{content,fixtures}.rs`、`concept/{commands,library,tests}.rs`
-  - `web/{mod,store}.rs`、`kb/{cite,passages}.rs`
-  - `agent/usage.rs`、`gateway/commands.rs`
-  - `harness/{tools,prompt,tests}.rs`、`chat/{run,acceptance}.rs`
-  - `library.rs`、`word/picker.rs`、`db.rs`、`paths.rs`、`text.rs`、`lib.rs`
-- 前端：
-  - `library/{ItemList,LibraryScreen}.tsx`、`reader/{Reader,useRead}.ts(x)`、`app/App.tsx`
-  - `settings/SettingsScreen.tsx`、`shared/ipc.ts`、`dev/{mockIpc,mockChat}.ts`、`styles/app.css`
-- 文档：
-  - `docs/{architecture,schema,testing}.md`、`ROADMAP.md`、`THIRD_PARTY.md`、`decisions/0042`（状态里记了页图放第 3 期）、本文件
-- 依赖：
-  - 加 engine-pdf（带进 engine-core、PDFium）、zeroize；
-  - 删 pdf-extract。
+- 新：`src-tauri/src/kb/pdf.rs`、`src-tauri/src/gateway/images.rs`、`src-tauri/migrations/0014_passage_pdf.sql`、`src-tauri/fixtures/library-v13.json`（v13 的样本库，升级测试用）、`src/library/PlantPdfs.tsx`
+- Rust：`kb/{passages,store,retrieve,cite,commands,mod}.rs`、`pdf/{store,index,tools,tests}.rs`、`gateway/{mod,catalog,anthropic,openai,gemini,deepseek,tests}.rs`、`harness/{mod,tools,tests}.rs`、`chat/{run,acceptance,tests}.rs`、`library.rs`、`paths.rs`、`db.rs`、`lib.rs`
+- 前端：`shared/ipc.ts`、`chat/Reply.tsx`、`kb/KnowledgePage.tsx`、`library/{ItemDetail,ItemList,Collections,LibraryScreen}.tsx`、`reader/{Reader,useRead}.ts(x)`、`app/App.tsx`、`styles/app.css`、`dev/mockChat.ts`
+- 文档：`docs/{architecture,schema,testing}.md`、`decisions/0042`、`ROADMAP.md`、本文件
 
 ### 测试
 
-- `pnpm check` 全过：Rust 580 个、前端 29 个、Word 加载项 23 个。
-- `src-tauri/src/pdf/tests.rs` 用 engine-pdf 生成的样本测了：
-  - 每页的字不缺不乱、页标签、扫描页按上限识别；
-  - Mathpix 模拟不记账、过月上限一个请求都不发、共用账本只算 Pith 的；
-  - 后台读：一页页存、接着读、暂停时不读、扫描页识别后搜得到、要密码的跳过；
-  - 文献库列表带命中的页，搜索索引删了能重建；
-  - 工具只读文献库里的 PDF、不给页图、不给改文件的。
-- 真实文件（手动跑）：
-  - `~/ResearchLab-test` 里 28 份论文 PDF（24 个不同的文件）全部读出，后台读完一共 2.3 秒，期刊的页标签都在，知网论文中文干净；
-  - 搜「political efficacy」15 条、「random forests」8 条都带命中的页，每次查询 61 毫秒以内；
-  - 这份副本里没有扫描件，4 篇中文论文在 Zotero 的回收站里，所以不搜。
-- 模拟界面（`?mock`）里看过：
-  - 文献库搜一句摘要里的话，行下面出「第 47 页 · …」，点开阅读器到第 3 页；
-  - 设置里「文献库的 PDF」的进度和暂停 / 接着读。
-
-提交：
-- `v1.2.0: phase 1, pdf text and mathpix through engine-pdf`
-- `v1.2.0: phase 2, library pdfs searchable, pdf tools for chat`
+- `pnpm check` 全过：Rust 约 580 个（`pith` 372 个 + 别的 crate）、前端 29 个、Word 加载项 23 个。
+- 新测试：一页的字认段接行；种进知识库（没读完先种、先读、读完切块、块记附件和页码、扫描页的字也切、再种同一份）；章照目录、页标签；集合里的 PDF；一段在那一页上有框、别的页没有；页图（最多 4 张、存成文件、看不了图的不给）；三家的页图编码；一次请求只带最近 16 张；页图只到能看图的模型。
+- **真接口**（`live_page_images`，合计约 $0.011）：Claude Haiku 5.5、GPT-6 Luna、Gemini 3.5 Flash Lite、Gemini 3.8 Flash 各自调 `pdf_render`、只从页图里抄出那一页的头几个词，都对。Gemini 4 Argon 的免费额度今天用完了（没花钱）。
+- 模拟界面（`?mock`）里看过：问「政治效能感…」→ 页边注「第 1 页 · 在阅读器里打开」→ 阅读器停在第 2 页（页标签 1）；知识库「毕业论文」里那份 PDF 的卡片和面板（每段带页码）；「种进来」里「文献库的 PDF」一组。
 
 ## 等你
 
-1. 说「进入下一期」开第 3 期：PDF 进知识库、引用回到那一页、页图给能看图的模型。
-2. **推送**：Pith `main`（计划、第 1 期、第 2 期三个提交）、engine-pdf `main`（计划一个提交，没有新 tag）。
+1. 第 4 期接着做，做完再写这里。
+2. **推送**：Pith `main`（计划、第 1–3 期）、engine-pdf `main`（计划一个提交，没有新 tag）。
 3. 1.1.0 验收时留下的，还没回音：
    - 钥匙串的询问点「始终允许」；
    - Anthropic 密钥在 设置 › 模型与费用 里「换」成现在用的那把（刷新报 401）；
@@ -108,22 +58,19 @@
   - 回答里的 `###`、`---` 没认；
   - 两层选框还没进 Atelier 的 Design System（待批）；
   - 下拉、菜单、`/@#` 菜单还各用各的定位；
-  - 文献库那一屏比窗口宽（右边藏着的面板），焦点落进去时整屏会往左挪（`overflow: hidden` 也会被程序滚动），模拟界面里碰到过。
-- 第 2 期留下的：
-  - 后台读 PDF 的线程没调低优先级，扫描书读的时候可能会让风扇转；
+  - 文献库那一屏比窗口宽（右边藏着的面板），焦点落进去时整屏会往左挪。
+- 第 2、3 期留下的：
+  - 后台读 PDF 的线程没调低优先级；
   - 文献库详情里还看不到每个 PDF 读没读完；
-  - 打开阅读器到那一页时，那一句还没亮出来（第 4 期新阅读器做「跳页亮框」）；
-  - 对话里读文献库 PDF 的引用还是写在正文里（哪篇、第几页），没有 [n] 页边注（第 3 期 PDF 进知识库后有）。
+  - PDF 认段靠「短行收尾」：两栏、表格多的页，一块里可能并了两段（块不跨页，引用照样回到那一页）；
+  - 页图文件 `chat-images/` 不进备份、删对话时不清（能从 PDF 重画，以后清理）。
 - 不在 1.2.0：
   - 文献库表格没虚拟滚动；
   - 输入框下面换的是默认模型，不能每段对话各选各的；
   - 子代理只有「读」一种。
 
-## 下一轮（第 3 期 PDF 进知识库）
+## 下一轮（第 4 期 阅读器换成引擎的）
 
-1. 新的材料来源 `attachment`：文献库面板「种进知识库」（一份或一个集合），知识库「种进来」的候选里也有。
-2. 段落块按页切，从 `pdf-text.db` 来；块记附件、物理页码、页标签（migration）。种进的建向量。
-3. 引用 [n] 带 PDF 位置，页边注写页标签，「在阅读器里打开」跳到那一页。
-4. 页图给能看图的模型：Claude、GPT、Gemini 的工具结果加图片，DeepSeek 不给；`pdf_read` 放开 `max_images`，`pdf_render` 打开。
-
-动之前读 `kb/{store,passages,cite,retrieve}.rs`、`gateway` 三家的工具结果编码。
+1. engine-pdf `web/` 补「标注交给 App 存」「跳页亮框」「目录、缩略图只看」（照它的规矩提交，不打 tag，第 5 期收尾打 `v0.9.0`）。
+2. Pith 的阅读器换成引擎的 `EditorViewer`：页标签、目录、缩略图、查找走 `pdf_find`；七种标注存库里；「导出带标注的 PDF」；引用点开亮出那一段（`kb_passage_marks`）。
+3. 删旧阅读器（`reader/controller.ts`、`pdfjs.ts` 的大部分）。

@@ -17,6 +17,16 @@ use crate::gateway::{GateError, Message, Part, SystemBlock};
 struct FakeEnv;
 
 impl Env for FakeEnv {
+    fn pdf(&self, name: &str, input: &serde_json::Value, vision: bool) -> Result<crate::harness::tools::Said, String> {
+        let page = input.get("page").and_then(serde_json::Value::as_i64).unwrap_or(1);
+        let images = if vision && name == "pdf_render" {
+            vec![crate::gateway::images::Image { media_type: "image/jpeg".into(), sha256: format!("p{page}"), label: format!("PDF-3 第 {page} 页"), data: Some(std::sync::Arc::new(vec![1, 2, 3])) }]
+        } else {
+            Vec::new()
+        };
+        Ok(crate::harness::tools::Said { text: format!("PDF-3 第 {page} 页"), images })
+    }
+
     fn library_search(&self, query: &str, limit: usize) -> Result<Vec<LibHit>, String> {
         let all = vec![
             LibHit { id: 1, title: "An Inquiry into the Nature and Causes of the Wealth of Nations".into(), creator: "Smith".into(), year: Some(1776), container: String::new(), item_type: "book".into(), ..Default::default() },
@@ -29,8 +39,8 @@ impl Env for FakeEnv {
         if id == 2 { Ok("Stigler (1951)，JPE 59(3)。摘要：……".into()) } else { Err("没有这个条目。".into()) }
     }
 
-    fn kb_search(&self, query: &str, _limit: usize) -> Result<KbFound, String> {
-        Ok(KbFound { text: format!("知识库里和「{query}」最相关的 1 段：\n\n[P7] 《国富论》 · I.iii.1 · 第 121 页\nAs it is the power of exchanging…"), hits: 1, semantic: true })
+    fn kb_search(&self, query: &str, _limit: usize, _vision: bool) -> Result<KbFound, String> {
+        Ok(KbFound { text: format!("知识库里和「{query}」最相关的 1 段：\n\n[P7] 《国富论》 · I.iii.1 · 第 121 页\nAs it is the power of exchanging…"), hits: 1, semantic: true, ..Default::default() })
     }
 
     fn kb_read(&self, req: &KbRead) -> Result<String, String> {
@@ -254,8 +264,8 @@ fn a_subagent_reads_with_the_stronger_model_and_reports_back() {
     assert_eq!(sub_reqs.len(), 4);
     assert!(sub_reqs[0].system[0].text.contains("规矩") || sub_reqs[0].system[0].text.contains("子代理"));
     let names: Vec<&str> = sub_reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-    // 1.2.0 起有只读的 PDF 工具；Mathpix 花钱，子代理不给
-    assert_eq!(names, ["calculate", "kb_search", "kb_read", "library_search", "library_item", "web_search", "web_fetch", "pdf_info", "pdf_read", "pdf_find", "pdf_outline", "pdf_annotations", "pdf_mathpix_quote"]);
+    // 1.2.0 起有只读的 PDF 工具（第 3 期起有页图）；Mathpix 花钱，子代理不给
+    assert_eq!(names, ["calculate", "kb_search", "kb_read", "library_search", "library_item", "web_search", "web_fetch", "pdf_info", "pdf_read", "pdf_render", "pdf_find", "pdf_outline", "pdf_annotations", "pdf_mathpix_quote"]);
     assert_eq!(sub_reqs[0].effort.as_deref(), Some("high"));
     assert!(sub_reqs[0].messages[0].text().starts_with("任务："));
     // 状态行：派的那一格，下面是它的步骤（带它的 id）
@@ -348,4 +358,93 @@ fn an_answer_written_alongside_the_delivery_card_is_kept() {
     // 过程话（跟着查的）清掉了，跟着交付卡写的没清
     let resets = r.events.iter().filter(|e| matches!(e, Event::Reset)).count();
     assert_eq!(resets, 1);
+}
+
+#[test]
+fn page_images_reach_vision_models_only() {
+    let script = || vec![Turn { calls: vec![("pdf_render".into(), json!({ "file": "PDF-3", "page": 5 }))], ..Default::default() }, Turn::text("图 3 是一条向下的曲线。")];
+    let meter = meter("harness-images");
+    let m = MockModel::scripted(spec(), script());
+    let r = go(&m, None, &meter, Limits::default(), false, "图 3 画的是什么？");
+    let Part::ToolResult { images, .. } = &r.out.turns[1].parts[0] else { panic!() };
+    assert_eq!(images.len(), 1, "存下的结果带着页图");
+    let sent = m.requests();
+    assert!(sent[0].tools.iter().any(|t| t.name == "pdf_render"));
+    assert!(matches!(&sent[1].messages.last().unwrap().parts[0], Part::ToolResult { images, .. } if images.len() == 1), "下一轮发给模型的带着图");
+    assert!(r.out.steps.iter().any(|s| s.text.contains("页图")));
+    // DeepSeek：没有 pdf_render；就算对话里有图也去掉，结果里说一声
+    let ds = MockModel::scripted(catalog::model("deepseek/deepseek-flash").unwrap(), vec![Turn::text("好的。")]);
+    let ctx_hist = vec![Message::user("图 3？"), r.out.turns[0].clone(), r.out.turns[1].clone(), Message::user("再说说")];
+    let events = Mutex::new(Vec::new());
+    let sink = |e: Event| events.lock().unwrap().push(e);
+    let cancel = AtomicBool::new(false);
+    let ctx = Ctx { model: &ds, effort: None, strong: None, meter: &meter, conversation: None, env: &FakeEnv, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    run(&ctx, &system(), &Toolbox::main(), ctx_hist, "chat");
+    let req = &ds.requests()[0];
+    assert!(!req.tools.iter().any(|t| t.name == "pdf_render"));
+    let Part::ToolResult { images, output, .. } = &req.messages[2].parts[0] else { panic!() };
+    assert!(images.is_empty() && output.contains("看不了图"));
+}
+
+/// 真接口：三家能看图的模型各自调 pdf_render，看引擎画的一页样本，说出只在图里的一句（页图的编码对不对）。手动跑，约 $0.02：
+/// `PITH_API_KEY_FILE=<名字=密钥 的文件> cargo test --lib -- --ignored live_page_images --nocapture`
+#[test]
+#[ignore]
+fn live_page_images() {
+    use crate::agent::secret::ApiKey;
+    use crate::gateway::http::{Credential, HttpModel};
+    use engine_pdf::samples::Sample;
+    struct PageEnv(Vec<u8>);
+    impl Env for PageEnv {
+        fn library_search(&self, _q: &str, _l: usize) -> Result<Vec<LibHit>, String> {
+            Ok(Vec::new())
+        }
+        fn library_item(&self, _id: i64) -> Result<String, String> {
+            Err("没有".into())
+        }
+        fn kb_search(&self, _q: &str, _l: usize, _v: bool) -> Result<KbFound, String> {
+            Ok(KbFound::default())
+        }
+        fn kb_read(&self, _r: &KbRead) -> Result<String, String> {
+            Err("没有".into())
+        }
+        fn kb_chapter(&self, _p: i64) -> Result<(String, String), String> {
+            Err("没有".into())
+        }
+        fn web_search(&self, _q: &str, _l: usize) -> Result<(String, usize), String> {
+            Err("没有".into())
+        }
+        fn web_fetch(&self, _u: &str, _f: Option<i64>) -> Result<(String, String), String> {
+            Err("没有".into())
+        }
+        fn pdf(&self, name: &str, _input: &serde_json::Value, vision: bool) -> Result<crate::harness::tools::Said, String> {
+            if name != "pdf_render" || !vision {
+                return Err("这里只有 pdf_render。".into());
+            }
+            let doc = engine_pdf::Document::from_bytes(&self.0).map_err(|e| e.to_string())?;
+            let img = doc.render(1, engine_pdf::ImageFormat::Jpeg, 1568).map_err(|e| e.to_string())?;
+            let dir = std::env::temp_dir().join("pith-live-images");
+            let image = crate::gateway::images::save(&dir, img.bytes, "image/jpeg", "PDF-1 第 1 页")?;
+            Ok(crate::harness::tools::Said { text: "## 第 1 页\n（页图见附件。）".into(), images: vec![image] })
+        }
+    }
+    let keys = std::fs::read_to_string(std::env::var("PITH_API_KEY_FILE").expect("要设 PITH_API_KEY_FILE")).unwrap();
+    let page = Sample::TextEn.source_text(1).unwrap();
+    let words: Vec<String> = page.split_whitespace().take(6).map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).filter(|w| w.len() > 3).collect();
+    let env = PageEnv(Sample::TextEn.generate().unwrap());
+    let meter = meter("harness-live-images");
+    let only = std::env::var("PITH_ONLY").unwrap_or_default();
+    for (id, which) in [("anthropic/claude-haiku-5-5", ApiKey::Anthropic), ("openai/gpt-6-luna", ApiKey::Openai), (std::env::var("PITH_GEMINI").ok().and_then(|g| catalog::model(&g).map(|m| m.id)).unwrap_or("google/gemini-4-argon"), ApiKey::Google)].into_iter().filter(|(i, _)| i.contains(only.as_str())) {
+        let spec = catalog::model(id).unwrap();
+        let model = HttpModel::new(spec, Credential::Key(which.find_in(&keys).expect("密钥文件里缺这一家")), None).unwrap();
+        let sink = |_e: Event| {};
+        let cancel = AtomicBool::new(false);
+        let ctx = Ctx { model: &model, effort: spec.default_effort, strong: None, meter: &meter, conversation: None, env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+        let q = "调 pdf_render 看 PDF-1 的第 1 页，把那一页正文的前六个英文词原样抄给我。只能从页图里看。";
+        let out = run(&ctx, &system(), &Toolbox::main(), vec![Message::user(q)], "chat");
+        let said = out.text.to_lowercase();
+        let seen = words.iter().filter(|w| said.contains(w.as_str())).count();
+        println!("{id}：{:?}{}，${:.4}，对上 {seen}/{} 个词：{}", out.ending, out.note.as_deref().map(|n| format!("（{n}）")).unwrap_or_default(), out.cost_usd, words.len(), out.text.chars().take(160).collect::<String>());
+        assert!(seen * 2 >= words.len(), "{id} 没看到图：{}", out.text);
+    }
 }

@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS pdftext.pages (
   source  TEXT NOT NULL,                   -- text / ocr / blank / no_text / failed
   text    TEXT NOT NULL,
   UNIQUE (sha256, page)
+);
+CREATE TABLE IF NOT EXISTS pdftext.outlines (
+  sha256  TEXT PRIMARY KEY,
+  items   TEXT NOT NULL                    -- JSON：[[物理页码, 标题], …] 目录里当章用的那一层（1.2.0 第 3 期加，只加表不改版本）
 );";
 
 /// 文献库里能读的 PDF 附件（不在回收站、文件在）
@@ -78,14 +82,15 @@ pub struct Todo {
     pub from: u32,
 }
 
-/// 下一份要读的：没读过的、读了一半的（新加的先读）
+/// 下一份要读的：没读过的、读了一半的。种进了知识库的先读（1.2.0 第 3 期），再是读了一半的、新加的
 pub fn next(c: &Connection) -> Result<Option<Todo>, String> {
     c.query_row(
         &format!(
             "SELECT x.sha256, x.attachment_id, CASE WHEN x.item_title = '' THEN x.name ELSE x.item_title END, IFNULL(t.done, 0) + 1
                FROM ({LIBRARY_PDFS}) x LEFT JOIN pdftext.files t ON t.sha256 = x.sha256
               WHERE t.sha256 IS NULL OR t.status = 'reading'
-              ORDER BY t.sha256 IS NULL, x.attachment_id DESC LIMIT 1"
+              ORDER BY EXISTS (SELECT 1 FROM kb_materials m WHERE m.source_kind = 'attachment' AND m.source_ref = CAST(x.attachment_id AS TEXT)) DESC,
+                       t.sha256 IS NULL, x.attachment_id DESC LIMIT 1"
         ),
         [],
         |r| Ok(Todo { sha256: r.get(0)?, attachment_id: r.get(1)?, title: r.get(2)?, from: r.get::<_, i64>(3)?.max(1) as u32 }),
@@ -153,6 +158,30 @@ pub fn pages(c: &Connection, sha256: &str, only_done: bool) -> Result<Option<Vec
         .collect::<Result<Vec<_>, _>>()
         .map_err(err)?;
     Ok(Some(rows))
+}
+
+/// 存下目录里当章用的那一层（`kb::pdf::chapters` 挑过的）
+pub fn put_outline(c: &Connection, sha256: &str, chapters: &[(u32, String)]) -> Result<(), String> {
+    let json = serde_json::to_string(chapters).map_err(|e| e.to_string())?;
+    c.execute("INSERT OR REPLACE INTO pdftext.outlines (sha256, items) VALUES (?1, ?2)", params![sha256, json]).map_err(err)?;
+    Ok(())
+}
+
+/// 存下的目录；还没存过是 None（1.2.0 第 3 期以前读完的，种进知识库时补）
+pub fn outline(c: &Connection, sha256: &str) -> Result<Option<Vec<(u32, String)>>, String> {
+    if !ready(c) {
+        return Ok(None);
+    }
+    let json: Option<String> = c.query_row("SELECT items FROM pdftext.outlines WHERE sha256 = ?1", [sha256], |r| r.get(0)).optional().map_err(err)?;
+    Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
+}
+
+/// 一份 PDF 的状态（reading / done / locked / failed），还没开始读是 None
+pub fn status(c: &Connection, sha256: &str) -> Result<Option<(String, u32, u32)>, String> {
+    if !ready(c) {
+        return Ok(None);
+    }
+    c.query_row("SELECT status, done, pages FROM pdftext.files WHERE sha256 = ?1", [sha256], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u32, r.get::<_, i64>(2)? as u32))).optional().map_err(err)
 }
 
 /// 读到哪了（给设置页）

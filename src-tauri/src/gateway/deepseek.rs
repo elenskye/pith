@@ -24,6 +24,7 @@ pub fn encode(req: &Request, spec: &ModelSpec, origin: &Origin) -> Value {
                 let mut texts = Vec::new();
                 for part in &m.parts {
                     match part {
+                        // 页图在这之前就去掉了（DeepSeek 看不了图，`images::strip`）
                         Part::ToolResult { call_id, output, .. } => messages.push(json!({ "role": "tool", "tool_call_id": call_id, "content": output })),
                         Part::Text { text } if !text.is_empty() => texts.push(text.as_str()),
                         _ => {}

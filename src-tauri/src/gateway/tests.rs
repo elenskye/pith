@@ -35,7 +35,7 @@ fn history(o: &Origin) -> Vec<Message> {
                 Part::ToolCall { call_id: "c1".into(), name: "library_search".into(), input: json!({ "query": "division of labour" }), signature: Some(Opaque { origin: o.clone(), data: json!({ "thoughtSignature": "TS-CALL" }) }) },
             ],
         },
-        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "c1".into(), output: "找到 2 条".into(), is_error: false }] },
+        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "c1".into(), output: "找到 2 条".into(), is_error: false, images: vec![] }] },
         Message::user("再说具体一点"),
     ]
 }
@@ -146,6 +146,38 @@ fn gemini_body_carries_thought_signatures_for_key_and_vertex() {
 }
 
 // ---------- 流 ----------
+
+/// 带页图的工具结果：三家各照自己的写法放进去，DeepSeek 不给（循环里先去掉）
+#[test]
+fn page_images_ride_on_tool_results_for_vision_models() {
+    let img = images::Image { media_type: "image/jpeg".into(), sha256: "s".into(), label: "PDF-12 第 5 页".into(), data: Some(Arc::new(b"foo".to_vec())) };
+    let with = |o: &Origin| {
+        let mut r = request(o);
+        if let Part::ToolResult { images, .. } = &mut r.messages[2].parts[0] {
+            images.push(img.clone());
+        }
+        r
+    };
+    // Anthropic：tool_result 的 content 是几块，先文字，再说明 + 图
+    let a = body("anthropic/claude-sonnet-5-5", &with(&origin("anthropic/claude-sonnet-5-5")));
+    let tr = a["messages"].as_array().unwrap().iter().flat_map(|m| m["content"].as_array().cloned().unwrap_or_default()).find(|b| b["type"] == "tool_result").unwrap();
+    assert_eq!(tr["content"][0]["text"], "找到 2 条");
+    assert!(tr["content"][1]["text"].as_str().unwrap().contains("PDF-12 第 5 页"));
+    assert_eq!(tr["content"][2]["source"], json!({ "type": "base64", "media_type": "image/jpeg", "data": "Zm9v" }));
+    // OpenAI：function_call_output 的 output 是几项
+    let o = body("openai/gpt-6.2-sol", &with(&origin("openai/gpt-6.2-sol")));
+    let out = o["input"].as_array().unwrap().iter().find(|i| i["type"] == "function_call_output").unwrap();
+    assert_eq!(out["output"][0], json!({ "type": "input_text", "text": "找到 2 条" }));
+    assert_eq!(out["output"][2]["image_url"], "data:image/jpeg;base64,Zm9v");
+    // Gemini：函数结果后面跟一行说明和图
+    let g = body("google/gemini-4-carbon", &with(&origin("google/gemini-4-carbon")));
+    let parts = g["contents"].as_array().unwrap().iter().find(|c| c["parts"][0].get("functionResponse").is_some()).unwrap()["parts"].as_array().unwrap().clone();
+    assert_eq!(parts[0]["functionResponse"]["response"]["output"], "找到 2 条");
+    assert_eq!(parts[2]["inlineData"], json!({ "mimeType": "image/jpeg", "data": "Zm9v" }));
+    // 估计的输入算上图
+    assert!(with(&origin("anthropic/claude-sonnet-5-5")).input_estimate() >= request(&origin("anthropic/claude-sonnet-5-5")).input_estimate() + images::TOKENS_PER_IMAGE);
+    assert!(spec("anthropic/claude-sonnet-5-5").vision() && spec("google/gemini-4-carbon").vision() && !spec("deepseek/deepseek-v4-pro").vision());
+}
 
 fn sse(events: &[Value]) -> String {
     events.iter().map(|e| format!("data: {e}\n\n")).collect()

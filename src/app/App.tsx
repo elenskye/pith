@@ -41,10 +41,12 @@ function Shell() {
   const [tags, setTags] = useState(false);
   const [palette, setPalette] = useState(false);
   const [reading, setReading] = useState<number | null>(null);
-  // 打开到哪一页（搜索命中 PDF 里的字时）；null 回到上次读到的地方
+  // 打开到哪一页（搜索命中 PDF 里的字、引用点开时）；null 回到上次读到的地方。passage：亮出知识库的这一段（1.2.0 第 3 期）
   const [readPage, setReadPage] = useState<number | null>(null);
-  const read = useCallback((id: number, page?: number) => {
+  const [readMark, setReadMark] = useState<number | null>(null);
+  const read = useCallback((id: number, page?: number, passage?: number) => {
     setReadPage(page ?? null);
+    setReadMark(passage ?? null);
     setReading(id);
   }, []);
   const [lakeAt, setLakeAt] = useState<{ x: number; y: number; n: number; run: boolean } | null>(null);
@@ -224,6 +226,7 @@ function Shell() {
                   <Reader
                     attachmentId={reading}
                     page={readPage ?? undefined}
+                    passage={readMark ?? undefined}
                     onClose={() => setReading(null)}
                     onShowItem={(id) => {
                       setReading(null);

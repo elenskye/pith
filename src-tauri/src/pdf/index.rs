@@ -301,7 +301,11 @@ pub fn read_one(db: &impl crate::kb::Db, attachments: &std::path::Path, ix: &Ind
         }
     };
     let total = doc.page_count();
-    db.with(|c| store::begin(c, &todo.sha256, total, &now()))?;
+    let chapters = crate::kb::pdf::chapters(&doc.outline());
+    db.with(|c| {
+        store::begin(c, &todo.sha256, total, &now())?;
+        store::put_outline(c, &todo.sha256, &chapters)
+    })?;
     let opts = ReadOptions { ocr: Ocr::Off, render: None, ..Default::default() };
     let ocr = OcrOptions::default();
     let cancel = Cancel::new();
@@ -338,7 +342,11 @@ pub fn read_one(db: &impl crate::kb::Db, attachments: &std::path::Path, ix: &Ind
         let pt = PageText { index, label: p.label, source, text: super::tidy(&text) };
         db.with(|c| put(c, &todo.sha256, &pt, &now()))?;
     }
-    db.with(|c| store::finish(c, &todo.sha256, "done", None, &now()))?;
+    db.with(|c| {
+        store::finish(c, &todo.sha256, "done", None, &now())?;
+        // 种进了知识库的：现在切块（1.2.0 第 3 期）
+        crate::kb::pdf::on_pdf_ready(c, &todo.sha256).map(|_| ())
+    })?;
     ix.set_current(None);
     Ok(true)
 }
@@ -376,9 +384,14 @@ pub fn start(app: &tauri::AppHandle, ix: Arc<Indexer>) {
                     ix.sleep(Duration::from_secs(60));
                     continue;
                 };
-                if let Err(e) = read_one(&*state, &state.paths.attachments, &ix, &todo) {
-                    eprintln!("读 PDF 的字失败（{}）：{e}", todo.title);
-                    let _ = state.with_db(|c| store::finish(c, &todo.sha256, "failed", Some(&e), &crate::text::now_iso()));
+                match read_one(&*state, &state.paths.attachments, &ix, &todo) {
+                    // 读完了：种进知识库的那几份切好了块，后台补向量
+                    Ok(true) => crate::kb::index::start(&app),
+                    Ok(false) => {}
+                    Err(e) => {
+                        eprintln!("读 PDF 的字失败（{}）：{e}", todo.title);
+                        let _ = state.with_db(|c| store::finish(c, &todo.sha256, "failed", Some(&e), &crate::text::now_iso()));
+                    }
                 }
             }
         })

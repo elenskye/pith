@@ -168,6 +168,7 @@ fn real_chat_acceptance() {
                     Box::new(move |id| st.with_db(|c| crate::pdf::tools::library_pdf(c, &att, id))),
                     Box::new(|| key(crate::agent::secret::ApiKey::Mathpix)),
                     Some(crate::research::meter::Meter::new(&root, BUDGET, prices.clone())),
+                    state.paths.chat_images.clone(),
                 )
             }),
             pdf: std::sync::OnceLock::new(),
@@ -183,7 +184,9 @@ fn real_chat_acceptance() {
         println!("\n== {}（{}）：{}", r.name, main.model.label, r.question);
         let started = std::time::Instant::now();
         let ctx = Ctx { model: &model, effort: main.effort, strong: Some((&strong_model as &dyn Model, strong.effort)), meter: &meter, conversation: Some(&uid), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
-        let o = harness::run(&ctx, &prompt::system(&role), &Toolbox::main(), run::history(&conv), "chat");
+        let mut past = run::history(&conv);
+        crate::gateway::images::hydrate(&mut past, &state.paths.chat_images);
+        let o = harness::run(&ctx, &prompt::system(&role), &Toolbox::main(), past, "chat");
         let cites = state.with_db(|c| cite::cites(c, &cite::handles(&o.text))).unwrap();
         let unresolved = cite::handles(&o.text).len() - cites.len();
         let body = run::reply_body(&o, main.model.label, None, &cites);

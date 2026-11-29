@@ -252,7 +252,7 @@ pub fn pdf_kit(app: &AppHandle) -> crate::pdf::tools::PdfTools<'static> {
         keys::present(&b, crate::agent::secret::ApiKey::Mathpix).then(|| keys::load(&b, crate::agent::secret::ApiKey::Mathpix).ok()).flatten()
     });
     let meter = real.then(|| crate::research::meter::Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::commands::settings(&state).prices));
-    crate::pdf::tools::PdfTools::new(crate::pdf::tools::options(&state.paths.root, !real), resolve, mathpix, meter)
+    crate::pdf::tools::PdfTools::new(crate::pdf::tools::options(&state.paths.root, !real), resolve, mathpix, meter, state.paths.chat_images.clone())
 }
 
 /// 文献库搜索的结果加上每条的 PDF 编号、PDF 里命中的页（给模型看）
@@ -312,12 +312,27 @@ impl Env for ChatEnv<'_> {
         })
     }
 
-    fn pdf(&self, name: &str, input: &Value) -> Result<String, String> {
-        self.pdf.get_or_init(|| (self.make_pdf)()).call(name, input)
+    fn pdf(&self, name: &str, input: &Value, vision: bool) -> Result<crate::pdf::tools::Said, String> {
+        self.pdf.get_or_init(|| (self.make_pdf)()).call(name, input, vision)
     }
 
-    fn kb_search(&self, query: &str, limit: usize) -> Result<KbFound, String> {
-        kb_search_in(self.state, &self.state.local, &self.kbs, query, limit, || (self.backfill)())
+    fn kb_search(&self, query: &str, limit: usize, vision: bool) -> Result<KbFound, String> {
+        let mut f = kb_search_in(self.state, &self.state.local, &self.kbs, query, limit, || (self.backfill)())?;
+        // 能看图的模型：命中文献库 PDF 的段落，附那几页的页图（站主 2026-11-29 定，一次最多 4 张）
+        if vision && !f.pages.is_empty() {
+            let kit = self.pdf.get_or_init(|| (self.make_pdf)());
+            for (a, page) in f.pages.iter().take(PAGE_IMAGES) {
+                let input = serde_json::json!({ "file": crate::pdf::tools::file_id(*a), "page": page });
+                if let Ok(said) = kit.call("pdf_render", &input, true) {
+                    f.images.extend(said.images);
+                }
+            }
+            if !f.images.is_empty() {
+                let shown = f.images.iter().map(|i| i.label.as_str()).collect::<Vec<_>>().join("、");
+                f.text.push_str(&format!("\n\n（附了 {shown} 的页图：段落在那一页上的样子，图表、公式看图。）"));
+            }
+        }
+        Ok(f)
     }
 
     fn kb_read(&self, req: &KbRead) -> Result<String, String> {
@@ -363,14 +378,26 @@ fn web_kit(app: &AppHandle, provider: Provider, conversation: &str) -> crate::we
 pub fn kb_search_in(db: &impl crate::kb::Db, local: &crate::local::LocalModels, kbs: &[String], query: &str, limit: usize, backfill: impl FnOnce()) -> Result<KbFound, String> {
     if query.trim().is_empty() {
         let text = db.with(|c| crate::kb::retrieve::list_materials(c, kbs))?;
-        return Ok(KbFound { text, hits: 0, semantic: false });
+        return Ok(KbFound { text, hits: 0, semantic: false, ..Default::default() });
     }
     let f = crate::kb::retrieve::search(db, local, query, kbs, limit)?;
     if f.note.is_some() {
         backfill();
     }
-    Ok(KbFound { text: crate::kb::retrieve::format(query, &f), hits: f.hits.len(), semantic: f.mode == "semantic" })
+    // 命中的段落里出自文献库 PDF 的那几页（按相关度，不重复）：给能看图的模型附页图
+    let mut pages: Vec<(i64, i64)> = Vec::new();
+    for h in &f.hits {
+        if let (Some(a), Some(p)) = (h.passage.attachment, h.passage.pdf_page)
+            && !pages.contains(&(a, p))
+        {
+            pages.push((a, p));
+        }
+    }
+    Ok(KbFound { text: crate::kb::retrieve::format(query, &f), hits: f.hits.len(), semantic: f.mode == "semantic", images: Vec::new(), pages })
 }
+
+/// 一次知识库检索最多附几页的页图
+pub const PAGE_IMAGES: usize = 4;
 
 // ---------- 模型 ----------
 
@@ -477,7 +504,10 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, cancel: 
         sink: &sink,
         limits: Limits::default(),
     };
-    let outcome = harness::run(&ctx, &prompt::system(&main_role), &Toolbox::main(), history(&conv), "chat");
+    // 以前几回的页图从文件读回来（对话里只记了 SHA-256）
+    let mut past = history(&conv);
+    crate::gateway::images::hydrate(&mut past, &state.paths.chat_images);
+    let outcome = harness::run(&ctx, &prompt::system(&main_role), &Toolbox::main(), past, "chat");
     let kb = conv.kbs.first().and_then(|u| kbs.iter().find(|k| &k.uid == u)).map(|k| (k.uid.as_str(), k.name.as_str()));
     let cites = state.with_db(|c| cite::cites(c, &cite::handles(&outcome.text)))?;
     drop(env);

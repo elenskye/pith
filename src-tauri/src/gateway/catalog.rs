@@ -346,6 +346,11 @@ pub struct Choice {
 }
 
 impl ModelSpec {
+    /// 能看图（工具结果里的页图，1.2.0 第 3 期）：Claude、GPT、Gemini 都能；DeepSeek 的对话模型不能
+    pub fn vision(&self) -> bool {
+        !matches!(self.provider, Provider::Deepseek)
+    }
+
     /// 没自定义时的设置
     pub fn default_choice(&self) -> Choice {
         Choice { on: self.thinking != Thinking::Never, effort: self.default_effort.map(str::to_string) }

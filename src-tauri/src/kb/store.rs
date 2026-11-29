@@ -307,7 +307,7 @@ pub fn material_remove(c: &Connection, uid: &str, kb: Option<&str>) -> Result<()
     Ok(())
 }
 
-/// 能种进知识库的东西：解析好的书（全文）、做完的调查（调查报告）、概念研究的卡片（概念卡）
+/// 能种进知识库的东西：解析好的书（全文）、做完的调查（调查报告）、概念研究的卡片（概念卡）、文献库的 PDF
 pub fn candidates(c: &Connection) -> Result<Vec<Material>, String> {
     let mut out = Vec::new();
     let mut st = c.prepare("SELECT uid, title, language, meta FROM concept_texts ORDER BY created_at, id").map_err(err)?;
@@ -345,6 +345,8 @@ pub fn candidates(c: &Connection) -> Result<Vec<Material>, String> {
         };
         out.push(Material { kind: "concept".into(), title, sub: [what, text.as_deref().unwrap_or("")].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · "), stage: 1, source_kind: Some("concept_card".into()), source_ref: Some(format!("{run}#{key}")), ..Default::default() });
     }
+    // 文献库的 PDF（1.2.0 第 3 期）：还没种进来的
+    out.extend(super::pdf::candidates(c)?);
     Ok(out)
 }
 

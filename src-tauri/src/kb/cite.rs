@@ -1,6 +1,7 @@
 //! 引用编号：模型在回答里写工具给的编号，程序换成 `[1]`、`[2]`，页边注是那一段原文。
 //!
 //! - `[P123]`：知识库里的一块（检索、读原文给的）：段落号、页码、对照译文、一步到知识库和文献库；
+//!   出自文献库的 PDF 的块带附件和物理页码，「在阅读器里打开」跳到那一页、亮出这一段（1.2.0 第 3 期）；
 //! - `[W45]`：对话里取回的网页的一块（`web_fetch` 给的，1.1.0 第 4 期）：网站、取回的日子、打开网页、存进知识库。
 //! - 编号按第一次出现的顺序；一处写几个（`[P12, W34]`、`[P12][P34]`）就是几个编号；一段范围（`[P12–P15]`）换成 `[a]–[b]`。
 //! - 库里没有的编号原样留着（程序不改模型的话，`0030`）。
@@ -212,6 +213,9 @@ pub struct Cite {
     /// 网页：网址、取回的那一页（存进知识库用）
     pub url: Option<String>,
     pub web_page: Option<i64>,
+    /// 出自文献库的 PDF：附件、物理页码（「在阅读器里打开」跳到那一页、亮出这一段，1.2.0 第 3 期）
+    pub attachment: Option<i64>,
+    pub pdf_page: Option<i64>,
     #[serde(skip)]
     pub key: Option<Handle>,
 }
@@ -253,6 +257,8 @@ pub fn cites(c: &Connection, ids: &[Handle]) -> Result<Vec<Cite>, String> {
                     item: src.item,
                     url: src.url.clone(),
                     web_page: None,
+                    attachment: p.attachment,
+                    pdf_page: p.pdf_page,
                     key: Some(*id),
                 });
             }
@@ -284,6 +290,8 @@ pub fn cites(c: &Connection, ids: &[Handle]) -> Result<Vec<Cite>, String> {
                     item: None,
                     url: Some(page.final_url.clone()),
                     web_page: Some(page.id),
+                    attachment: None,
+                    pdf_page: None,
                     key: Some(*id),
                 });
             }

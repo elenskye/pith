@@ -2,7 +2,8 @@
 // 下面是卡片墙（瀑布流，shared/masonry），十种记录各一种样子；标题的字重跟着生长阶段（字会长）。
 // 点一张卡，右边滑出面板：正文（书是原文：一章一章读，能对照译文）、从哪来、在哪几个库（一份材料能进几个库），
 // 能改、能照料（换阶段）、能打开原处。从对话的页边注点「知识库里这一段」过来时，读到那一段、它亮着。
-// 「种进来」：解析好的书（全文）、做完的调查（调查报告）、概念研究的卡片（概念卡），或者自己写一条笔记、记一条摘抄。
+// 「种进来」：解析好的书（全文）、文献库的 PDF（1.2.0，能搜标题）、做完的调查（调查报告）、概念研究的卡片（概念卡），
+// 或者自己写一条笔记、记一条摘抄。PDF 的段落带页码，点页码在阅读器里打开那一页、亮出这一段。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
@@ -12,6 +13,7 @@ import { Select, useWheelX } from "@/shared/controls";
 import { useMasonry } from "@/shared/masonry";
 import { KindIcon, KIND_NAMES, Mark, Stage, STAGE_NAMES } from "@/shared/marks";
 import { useNav, dateOf } from "@/app/nav";
+import { useRead } from "@/reader/useRead";
 
 /** 书封的颜色：从方案的几种颜色里轮着取（不写死色值） */
 const COVERS = ["var(--color-accent-text)", "var(--color-second)", "var(--color-app-ink)", "color-mix(in srgb, var(--color-accent-text) 60%, var(--color-second))", "color-mix(in srgb, var(--color-app-ink) 70%, var(--color-accent))"];
@@ -191,7 +193,7 @@ function Card({ m, i, on, onClick }: { m: Material; i: number; on: boolean; onCl
           <span className="bx">
             {lbl}
             <span className="tx">{m.sub}</span>
-            <span className="chip">带段落号 · 能引用</span>
+            <span className="chip">{m.sourceKind === "attachment" ? (m.passages > 0 ? "带页码 · 能引用" : "后台在读") : "带段落号 · 能引用"}</span>
           </span>
         </>
       );
@@ -383,8 +385,10 @@ function MaterialPanel({ m, kb, kbs, focus, onClose }: { m: Material | null; kb:
     await refresh();
   };
   const others = kbs.filter((k) => !m?.kbs.includes(k.uid));
-  const reads = !!m && m.passages > 0 && (m.kind === "full" || !m.body.trim());
+  const pdf = m?.sourceKind === "attachment" ? Number(m.sourceRef) : null;
+  const reads = !!m && m.passages > 0 && (m.kind === "full" || m.kind === "scan" || !m.body.trim());
   const origin = m ? originOf(m) : null;
+  const { read } = useRead();
 
   return (
     <aside className={`panel ${m ? "is-open" : ""}`} aria-hidden={!m}>
@@ -404,6 +408,7 @@ function MaterialPanel({ m, kb, kbs, focus, onClose }: { m: Material | null; kb:
           )}
           {m.sub && <p className="s">{m.sub}</p>}
           {edit ? <textarea className="pith-field" value={body} onChange={(e) => setBody(e.target.value)} /> : reads ? <Original m={m} focus={focus} /> : m.body && <p className="t selectable">{m.body}</p>}
+          {!edit && pdf !== null && m.passages === 0 && <p className="t kb-waiting">后台还在读这份 PDF（设置 › 知识库与检索 能看读到哪）。读完了就能在这里读原文，对话里也找得到、能引用。</p>}
           <p className="acts">
             {edit ? (
               <>
@@ -416,6 +421,11 @@ function MaterialPanel({ m, kb, kbs, focus, onClose }: { m: Material | null; kb:
               </>
             ) : (
               <>
+                {pdf !== null && (
+                  <button className="pith-button pith-sweep" onClick={() => read(pdf)}>
+                    在阅读器里打开 <i className="ar not-italic">→</i>
+                  </button>
+                )}
                 {origin && (
                   <button
                     className="pith-button pith-sweep"
@@ -498,6 +508,7 @@ function Original({ m, focus }: { m: Material; focus: number | null }) {
   useEffect(() => setUnit(null), [m.uid, focus]);
   const q = useQuery({ queryKey: ["kbRead", m.uid, unit, unit === null ? focus : null, m.passages], queryFn: () => api.kbRead(m.uid, unit, unit === null ? focus : null) });
   const v = q.data;
+  const { read } = useRead();
   const focusRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     focusRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -535,7 +546,14 @@ function Original({ m, focus }: { m: Material; focus: number | null }) {
           </p>
         ) : (
           <div key={p.id} ref={p.id === v.focus ? focusRef : undefined} className={`kb-read-p ${p.id === v.focus ? "is-focus" : ""} ${p.role !== "body" ? "is-aside" : ""}`}>
-            {(p.key || p.page) && <span className="kb-read-loc num">{[p.key, p.page && `第 ${p.page} 页`].filter(Boolean).join(" · ")}</span>}
+            {(p.key || p.page) &&
+              (p.attachment !== null && p.pdfPage !== null ? (
+                <button className="kb-read-loc kb-read-open num" title="在阅读器里打开这一页，亮出这一段" onClick={() => read(p.attachment!, p.pdfPage!, p.id)}>
+                  {[p.key, p.page && `第 ${p.page} 页`].filter(Boolean).join(" · ")} <i className="ar not-italic">↗</i>
+                </button>
+              ) : (
+                <span className="kb-read-loc num">{[p.key, p.page && `第 ${p.page} 页`].filter(Boolean).join(" · ")}</span>
+              ))}
             <p className="selectable">{p.text}</p>
             {pairs && v.pairs[String(p.id)] && <p className="kb-read-zh selectable">{v.pairs[String(p.id)]}</p>}
           </div>
@@ -545,7 +563,7 @@ function Original({ m, focus }: { m: Material; focus: number | null }) {
   );
 }
 
-/** 一份材料从哪来、怎么打开 */
+/** 一份材料从哪来、怎么打开（文献库的 PDF 在面板里另有「在阅读器里打开」） */
 function originOf(m: Material): { label: string; target: Parameters<ReturnType<typeof useNav>["openChat"]>[0] } | null {
   const r = m.sourceRef;
   if (m.sourceKind === "concept_text" && r) return { label: "打开这本书", target: { kind: "book", text: r, title: `读《${m.title}》` } };
@@ -565,6 +583,7 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
   const [write, setWrite] = useState<MaterialKind | null>(null);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  const [pdfQuery, setPdfQuery] = useState("");
   const planted = useMemo(() => new Set((have.data ?? []).map((m) => `${m.sourceKind}|${m.sourceRef}`)), [have.data]);
 
   const add = async (m: Partial<Material> & { kind: MaterialKind; title: string }, from?: Element | null) => {
@@ -578,11 +597,14 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
     }
   };
 
-  const groups: [MaterialKind, string][] = [
-    ["full", "解析好的书"],
-    ["report", "做完的调查"],
-    ["concept", "概念研究的卡片"],
+  // 按来源分组：文献库的 PDF 可能有几百份，能按标题、作者筛
+  const groups: [string, string, string][] = [
+    ["concept_text", "解析好的书", "还没有。文献库里给书的附件点「解析成文本」。"],
+    ["attachment", "文献库的 PDF", "文献库里的 PDF 都种进来了（或者还没有 PDF）。"],
+    ["research_run", "做完的调查", "还没有做完的调查。对话里用 /调查。"],
+    ["concept_card", "概念研究的卡片", "还没有。对话里用 /概念。"],
   ];
+  const needle = pdfQuery.trim().toLowerCase();
   return (
     <Modal title={`种进「${kb.name}」`} onClose={onClose} width="w-[560px]">
       {write ? (
@@ -615,13 +637,19 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
               记一条摘抄
             </button>
           </div>
-          {groups.map(([kind, name]) => {
-            const rows = (cand.data ?? []).filter((c) => c.kind === kind);
+          {groups.map(([source, name, empty]) => {
+            const all = (cand.data ?? []).filter((c) => c.sourceKind === source);
+            const rows = source === "attachment" && needle ? all.filter((c) => `${c.title} ${c.sub}`.toLowerCase().includes(needle)) : all;
             return (
-              <section key={kind}>
-                <p className="set-h3 !mt-2">{name}</p>
+              <section key={source}>
+                <p className="set-h3 !mt-2">
+                  {name}
+                  {source === "attachment" && all.length > 8 && (
+                    <input className="pith-field kb-plant-find" placeholder={`在 ${all.length} 份里找`} value={pdfQuery} onChange={(e) => setPdfQuery(e.target.value)} />
+                  )}
+                </p>
                 {rows.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">{kind === "full" ? "还没有。文献库里给书的附件点「解析成文本」。" : kind === "report" ? "还没有做完的调查。对话里用 /调查。" : "还没有。对话里用 /概念。"}</p>
+                  <p className="text-xs text-muted-foreground">{all.length > 0 ? "没有对得上的。" : empty}</p>
                 ) : (
                   <div className="qcard-list !mt-0 max-h-56 overflow-y-auto">
                     {rows.map((c) => {

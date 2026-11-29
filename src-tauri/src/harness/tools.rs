@@ -6,6 +6,7 @@
 //! - 文献库：`library_search`、`library_item`（只读）；
 //! - 联网：`web_search`（搜）、`web_fetch`（取回一页、存快照，每段一个编号 `[W12]`），1.1.0 第 4 期；
 //! - PDF：engine-pdf 的 `pdf_*`（1.2.0 第 2 期，`crate::pdf::tools`）：说明和参数照引擎的清单，文件写文献库里的 `PDF-12`。
+//!   页图（1.2.0 第 3 期）只给能看图的模型：`pdf_render`、`pdf_read` 的 images，`kb_search` 命中 PDF 的段落自动附那几页（最多 4 张）。
 //!
 //! 只读的（计算、查知识库、查文献库、联网、子代理）一批里并行跑，最多 `Limits::parallel` 个一起；问题卡、交付卡按顺序。
 //! 工具名用英文（各家接口都认），说明用中文。工具是 Rust 写的，只做程序该做的：给数、给条目，不规定回答怎么写（`0030`）。
@@ -13,14 +14,16 @@
 use serde_json::{Value, json};
 
 use super::{AskCard, Ctx, Delivery, Limits, Outcome, Step, calc, prompt};
+use crate::gateway::images::Image;
 use crate::gateway::{BAD_INPUT_KEY, Message, SystemBlock, Tokens, ToolSpec};
+pub use crate::pdf::tools::Said;
 
 /// 工具要碰的外面的东西（App 里是数据库和本机模型；测试里是假的）
 pub trait Env: Send + Sync {
     fn library_search(&self, query: &str, limit: usize) -> Result<Vec<LibHit>, String>;
     fn library_item(&self, id: i64) -> Result<String, String>;
-    /// 在这段对话勾的知识库里找（空的搜索词：列出有哪些材料）
-    fn kb_search(&self, query: &str, limit: usize) -> Result<KbFound, String>;
+    /// 在这段对话勾的知识库里找（空的搜索词：列出有哪些材料）。`vision`：能看图的模型，命中 PDF 的段落附那几页的页图
+    fn kb_search(&self, query: &str, limit: usize, vision: bool) -> Result<KbFound, String>;
     fn kb_read(&self, req: &KbRead) -> Result<String, String>;
     /// 子代理读整章：（章名, 带编号的全文）
     fn kb_chapter(&self, passage: i64) -> Result<(String, String), String>;
@@ -28,8 +31,8 @@ pub trait Env: Send + Sync {
     fn web_search(&self, query: &str, limit: usize) -> Result<(String, usize), String>;
     /// 取回一页（`from`：从这一块接着读）：（给模型看的文字, 网站）
     fn web_fetch(&self, url: &str, from: Option<i64>) -> Result<(String, String), String>;
-    /// 文献库里的 PDF（engine-pdf 的工具，1.2.0）：交回给模型看的文字
-    fn pdf(&self, name: &str, _input: &Value) -> Result<String, String> {
+    /// 文献库里的 PDF（engine-pdf 的工具，1.2.0）：交回给模型看的文字和页图（`vision` 才给图）
+    fn pdf(&self, name: &str, _input: &Value, _vision: bool) -> Result<Said, String> {
         Err(format!("这里用不了 {name}。"))
     }
 }
@@ -41,6 +44,10 @@ pub struct KbFound {
     pub hits: usize,
     /// 按意思找的（不是只按词）
     pub semantic: bool,
+    /// 命中 PDF 的段落那几页的页图（能看图的模型才有，最多 4 张）
+    pub images: Vec<Image>,
+    /// 命中的段落出自文献库 PDF 的哪几页（附件, 物理页码），按相关度
+    pub pages: Vec<(i64, i64)>,
 }
 
 /// `kb_read` 的参数（和知识库那边是同一个）
@@ -73,15 +80,22 @@ pub struct ToolOut {
     pub sub_steps: Vec<Step>,
     /// 这一格开始时已经发给界面了（子代理：先露出来，它的步骤才接得上），循环只记、不再发
     pub announced: bool,
+    /// 页图（能看图的模型才有）
+    pub images: Vec<Image>,
 }
 
 impl ToolOut {
     fn ok(output: impl Into<String>, step: Step) -> ToolOut {
-        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false }
+        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new() }
     }
 
     pub fn error(output: impl Into<String>) -> ToolOut {
-        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false }
+        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new() }
+    }
+
+    fn with_images(mut self, images: Vec<Image>) -> ToolOut {
+        self.images = images;
+        self
     }
 }
 
@@ -190,14 +204,16 @@ pub static TOOLS: &[Tool] = &[
         read_only: true,
     },
     // PDF：说明和参数从 engine-pdf 的清单来（`specs` 里换上），这里的 description 空着
-    Tool { plugin: "PDF", name: "pdf_info", description: "", schema: || crate::pdf::tools::params("pdf_info"), read_only: true },
-    Tool { plugin: "PDF", name: "pdf_read", description: "", schema: || crate::pdf::tools::params("pdf_read"), read_only: true },
-    Tool { plugin: "PDF", name: "pdf_find", description: "", schema: || crate::pdf::tools::params("pdf_find"), read_only: true },
-    Tool { plugin: "PDF", name: "pdf_outline", description: "", schema: || crate::pdf::tools::params("pdf_outline"), read_only: true },
-    Tool { plugin: "PDF", name: "pdf_annotations", description: "", schema: || crate::pdf::tools::params("pdf_annotations"), read_only: true },
-    Tool { plugin: "PDF", name: "pdf_mathpix_quote", description: "", schema: || crate::pdf::tools::params("pdf_mathpix_quote"), read_only: true },
+    Tool { plugin: "PDF", name: "pdf_info", description: "", schema: || crate::pdf::tools::params("pdf_info", true), read_only: true },
+    Tool { plugin: "PDF", name: "pdf_read", description: "", schema: || crate::pdf::tools::params("pdf_read", true), read_only: true },
+    // 页图：只给能看图的模型（`Toolbox::specs_for`）
+    Tool { plugin: "PDF", name: "pdf_render", description: "", schema: || crate::pdf::tools::params("pdf_render", true), read_only: true },
+    Tool { plugin: "PDF", name: "pdf_find", description: "", schema: || crate::pdf::tools::params("pdf_find", true), read_only: true },
+    Tool { plugin: "PDF", name: "pdf_outline", description: "", schema: || crate::pdf::tools::params("pdf_outline", true), read_only: true },
+    Tool { plugin: "PDF", name: "pdf_annotations", description: "", schema: || crate::pdf::tools::params("pdf_annotations", true), read_only: true },
+    Tool { plugin: "PDF", name: "pdf_mathpix_quote", description: "", schema: || crate::pdf::tools::params("pdf_mathpix_quote", true), read_only: true },
     // 花钱：按顺序跑，子代理不给
-    Tool { plugin: "PDF", name: "pdf_mathpix", description: "", schema: || crate::pdf::tools::params("pdf_mathpix"), read_only: false },
+    Tool { plugin: "PDF", name: "pdf_mathpix", description: "", schema: || crate::pdf::tools::params("pdf_mathpix", true), read_only: false },
 ];
 
 /// 一次对话能用的工具（子代理用的是去掉问题卡、交付卡、再派的一份）
@@ -219,7 +235,22 @@ impl Toolbox {
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {
-        self.tools().map(|t| ToolSpec { name: t.name.into(), description: if t.description.is_empty() { crate::pdf::tools::description(t.name) } else { t.description.into() }, input_schema: (t.schema)() }).collect()
+        self.specs_for(true)
+    }
+
+    /// 给这个模型的工具：看不了图的没有 `pdf_render`，`pdf_read` 只给字
+    pub fn specs_for(&self, vision: bool) -> Vec<ToolSpec> {
+        self.tools()
+            .filter(|t| vision || t.name != "pdf_render")
+            .map(|t| {
+                let pdf = t.description.is_empty();
+                ToolSpec {
+                    name: t.name.into(),
+                    description: if pdf { crate::pdf::tools::description(t.name, vision) } else { t.description.into() },
+                    input_schema: if pdf { crate::pdf::tools::params(t.name, vision) } else { (t.schema)() },
+                }
+            })
+            .collect()
     }
 
     /// 查、读、算这类（只读的）工具：跟着它写的文字是过程话
@@ -318,10 +349,13 @@ impl Toolbox {
             "kb_search" => {
                 let q = s("query");
                 let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(8).clamp(1, 20) as usize;
-                match ctx.env.kb_search(&q, limit) {
+                match ctx.env.kb_search(&q, limit, ctx.model.spec().vision()) {
                     Ok(f) => {
-                        let text = if q.is_empty() { "看了看知识库里有什么".to_string() } else { format!("在知识库里找「{}」：{} 段", short(&q, 20), f.hits) };
-                        ToolOut::ok(f.text, Step::new("search", text))
+                        let mut text = if q.is_empty() { "看了看知识库里有什么".to_string() } else { format!("在知识库里找「{}」：{} 段", short(&q, 20), f.hits) };
+                        if !f.images.is_empty() {
+                            text.push_str(&format!("，看了 {} 页的页图", f.images.len()));
+                        }
+                        ToolOut::ok(f.text, Step::new("search", text)).with_images(f.images)
                     }
                     Err(e) => ToolOut::error(format!("知识库查不了：{e}")),
                 }
@@ -360,6 +394,7 @@ impl Toolbox {
                 let pages = pdf_pages(input);
                 let (kind, what) = match n {
                     "pdf_read" => ("read", format!("读了 {file}{pages}")),
+                    "pdf_render" => ("read", format!("看了 {file}{pages}的页图")),
                     "pdf_find" => ("search", format!("在 {file} 里找「{}」", short(&s("query"), 20))),
                     "pdf_mathpix" => ("read", format!("用 Mathpix 识别了 {file}{pages}")),
                     "pdf_mathpix_quote" => ("lib", format!("问了 {file}{pages} 用 Mathpix 要多少钱")),
@@ -367,8 +402,8 @@ impl Toolbox {
                     "pdf_annotations" => ("lib", format!("看了 {file}{pages} 上的标注")),
                     _ => ("lib", format!("看了 {file} 的页数和信息")),
                 };
-                match ctx.env.pdf(n, input) {
-                    Ok(text) => ToolOut::ok(text, Step::new(kind, what)),
+                match ctx.env.pdf(n, input, ctx.model.spec().vision()) {
+                    Ok(said) => ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images),
                     Err(e) => ToolOut::error(e),
                 }
             }

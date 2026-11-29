@@ -55,13 +55,20 @@ fn user_parts(m: &Message, names: &HashMap<String, String>) -> Vec<Value> {
     let (mut results, mut texts) = (Vec::new(), Vec::new());
     for part in &m.parts {
         match part {
-            Part::ToolResult { call_id, output, is_error } => {
+            Part::ToolResult { call_id, output, is_error, images } => {
                 let response = if *is_error { json!({ "error": output }) } else { json!({ "output": output }) };
                 let mut r = json!({ "name": names.get(call_id).cloned().unwrap_or_default(), "response": response });
                 if !call_id.starts_with(MADE_UP_ID) {
                     r["id"] = json!(call_id);
                 }
                 results.push(json!({ "functionResponse": r }));
+                // 页图：跟在函数结果后面，每张前一行说明（和站主的文字一样放在后面）
+                for i in images {
+                    if let Some(d) = i.base64() {
+                        texts.push(json!({ "text": format!("（{} 的结果里{}的页图）", names.get(call_id).cloned().unwrap_or_default(), i.label) }));
+                        texts.push(json!({ "inlineData": { "mimeType": i.media_type, "data": d } }));
+                    }
+                }
             }
             Part::Text { text } if !text.is_empty() => texts.push(json!({ "text": text })),
             _ => {}

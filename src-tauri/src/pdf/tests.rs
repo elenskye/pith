@@ -270,31 +270,42 @@ fn snippets_center_on_the_first_hit() {
 
 fn kit_for(state: &AppState, mock: bool) -> tools::PdfTools<'_> {
     let att = state.paths.attachments.clone();
-    tools::PdfTools::new(tools::options(&state.paths.root, mock), Box::new(move |id| state.with_db(|c| tools::library_pdf(c, &att, id))), Box::new(|| Some("mock:mock".into())), None)
+    tools::PdfTools::new(tools::options(&state.paths.root, mock), Box::new(move |id| state.with_db(|c| tools::library_pdf(c, &att, id))), Box::new(|| Some("mock:mock".into())), None, state.paths.chat_images.clone())
 }
 
 #[test]
-fn chat_tools_read_library_pdfs_as_text_only() {
+fn chat_tools_read_library_pdfs() {
     let (_d, state, _item, att) = library_with("pdf-tools", "工具", Sample::Mixed);
     let kit = kit_for(&state, true);
     let file = tools::file_id(att);
-    let info = kit.call("pdf_info", &json!({ "file": file })).unwrap();
-    assert!(info.contains("10"), "{info}");
-    // 读：只给字，扫描页在本机识别
-    let read = kit.call("pdf_read", &json!({ "file": file, "pages": [1, 2] })).unwrap();
+    let info = kit.call("pdf_info", &json!({ "file": file }), true).unwrap();
+    assert!(info.text.contains("10"), "{}", info.text);
+    // 读：默认只给字，扫描页在本机识别
+    let read = kit.call("pdf_read", &json!({ "file": file, "pages": [1, 2] }), true).unwrap();
     let want: String = Sample::Mixed.source_text(2).unwrap().split_whitespace().take(2).collect::<Vec<_>>().join(" ");
-    assert!(read.contains(&want), "{read}");
-    assert!(kit.call("pdf_read", &json!({ "file": file, "pages": [1], "max_images": 3 })).is_err(), "页图这一版不给");
+    assert!(read.text.contains(&want) && read.images.is_empty(), "{}", read.text);
+    // 页图：能看图的模型 images=true 附上（最多 4 张），存成文件、标上第几页
+    let seen = kit.call("pdf_read", &json!({ "file": file, "pages": [1, 2, 3, 4, 5, 6], "images": true }), true).unwrap();
+    assert_eq!(seen.images.len(), tools::MAX_IMAGES as usize);
+    assert_eq!(seen.images[0].label, format!("{file} 第 1 页"));
+    assert!(seen.images.iter().all(|i| i.media_type == "image/jpeg" && state.paths.chat_images.join(format!("{}.jpg", i.sha256)).exists()));
+    assert!(kit.call("pdf_read", &json!({ "file": file, "pages": [1], "max_images": 9 }), true).is_err(), "超过上限");
+    let page = kit.call("pdf_render", &json!({ "file": file, "page": 3 }), true).unwrap();
+    assert_eq!(page.images.len(), 1);
+    assert_eq!(page.images[0].label, format!("{file} 第 3 页"));
+    // 看不了图的模型：pdf_render 没有，pdf_read 只给字
+    assert!(kit.call("pdf_render", &json!({ "file": file, "page": 1 }), false).is_err());
+    assert!(kit.call("pdf_read", &json!({ "file": file, "pages": [1], "images": true }), false).unwrap().images.is_empty());
     // 找
     let words: String = Sample::Mixed.source_text(1).unwrap().split_whitespace().take(3).collect::<Vec<_>>().join(" ");
-    assert!(kit.call("pdf_find", &json!({ "file": file, "query": words })).unwrap().contains('1'));
+    assert!(kit.call("pdf_find", &json!({ "file": file, "query": words }), true).unwrap().text.contains('1'));
     // 文献库外的文件、不存在的编号都不给
-    assert!(kit.call("pdf_read", &json!({ "file": "/etc/hosts" })).unwrap_err().contains("PDF-12"));
-    assert!(kit.call("pdf_read", &json!({ "file": "PDF-999" })).is_err());
-    // 改文件、画图的工具不给
-    assert!(kit.call("pdf_render", &json!({ "file": file, "page": 1 })).is_err());
+    assert!(kit.call("pdf_read", &json!({ "file": "/etc/hosts" }), true).unwrap_err().contains("PDF-12"));
+    assert!(kit.call("pdf_read", &json!({ "file": "PDF-999" }), true).is_err());
+    // 改文件的工具不给
+    assert!(kit.call("pdf_edit", &json!({ "file": file }), true).is_err());
     // Mathpix（模拟）：识别第 8 页
-    assert!(kit.call("pdf_mathpix", &json!({ "file": file, "pages": [8] })).is_ok());
+    assert!(kit.call("pdf_mathpix", &json!({ "file": file, "pages": [8] }), true).is_ok());
 }
 
 #[test]
@@ -306,8 +317,9 @@ fn chat_tool_mathpix_checks_the_monthly_cap_first() {
     let mut m = Meter::new(&state.paths.root, 0.001, Prices::default());
     m.now = || "2026-11-29T10:00:00.000Z".into();
     let a = state.paths.attachments.clone();
-    let kit = tools::PdfTools::new(opts, Box::new(move |id| state.with_db(|c| tools::library_pdf(c, &a, id))), Box::new(|| Some("id:key".into())), Some(m));
-    let e = kit.call("pdf_mathpix", &json!({ "file": tools::file_id(att), "pages": [8] })).unwrap_err();
+    let images = state.paths.chat_images.clone();
+    let kit = tools::PdfTools::new(opts, Box::new(move |id| state.with_db(|c| tools::library_pdf(c, &a, id))), Box::new(|| Some("id:key".into())), Some(m), images);
+    let e = kit.call("pdf_mathpix", &json!({ "file": tools::file_id(att), "pages": [8] }), true).unwrap_err();
     assert!(e.contains("月度上限"), "{e}");
     assert!(fake.requests().is_empty());
 }
@@ -321,7 +333,13 @@ fn pdf_tools_are_listed_with_the_engines_descriptions() {
         assert_eq!(t.input_schema["type"], "object");
     }
     let read = main.iter().find(|t| t.name == "pdf_read").unwrap();
-    assert_eq!(read.input_schema["properties"]["max_images"]["maximum"], 0);
+    assert_eq!(read.input_schema["properties"]["max_images"]["maximum"], tools::MAX_IMAGES);
+    assert_eq!(read.input_schema["properties"]["images"]["default"], false, "页图要时才给");
+    // 看不了图的模型（DeepSeek）：没有 pdf_render，pdf_read 没有图的参数
+    let text_only = crate::harness::tools::Toolbox::main().specs_for(false);
+    assert!(!text_only.iter().any(|t| t.name == "pdf_render"));
+    let read = text_only.iter().find(|t| t.name == "pdf_read").unwrap();
+    assert!(read.input_schema["properties"].get("images").is_none() && read.description.contains("看不了图"));
     let sub: Vec<String> = crate::harness::tools::Toolbox::subagent().specs().into_iter().map(|t| t.name).collect();
     assert!(sub.contains(&"pdf_read".to_string()) && !sub.contains(&"pdf_mathpix".to_string()), "子代理不花钱");
 }
@@ -351,4 +369,124 @@ fn real_copy_background_reading() {
         let only_pdf = rows.iter().filter(|r| r.pdf_hit.is_some()).count();
         println!("「{q}」：{} 页命中，文献库列出 {} 条（{} 条带 PDF 命中），{:.0} 毫秒", hits.len(), rows.len(), only_pdf, t.elapsed().as_secs_f64() * 1000.0);
     }
+}
+
+// ---------- 第 3 期：PDF 进知识库 ----------
+
+use crate::kb::pdf as kbpdf;
+
+#[test]
+fn page_text_is_cut_into_paragraphs_by_short_lines() {
+    let page = "The division of labour is limited by the extent of the market. When the market is very\nsmall, no person can have any encourage-\nment to dedicate himself entirely to one employment.\n2. Of the Origin of Money\nAs it is the power of exchanging that gives occasion to the division of labour, so the extent of\nthis division must always be limited.";
+    let ps = kbpdf::paragraphs(page);
+    assert_eq!(ps.len(), 3, "{ps:?}");
+    assert!(ps[0].contains("encouragement to dedicate"), "行尾的连字符接着小写去掉：{}", ps[0]);
+    assert_eq!(ps[1], "2. Of the Origin of Money");
+    // 中文：行和行之间不加空格
+    assert_eq!(kbpdf::join_lines(&["政治效能感是一个", "重要的变量。"]), "政治效能感是一个重要的变量。");
+    assert_eq!(kbpdf::join_lines(&["well", "known"]), "well known");
+    // 并短拆长：一页切成几块，每块不超过上限
+    let long = (0..40).map(|i| format!("Sentence number {i} is long enough to fill a typical printed line here.")).collect::<Vec<_>>().join("\n");
+    let blocks = kbpdf::page_blocks(&long);
+    assert!(blocks.len() >= 2 && blocks.iter().all(|b| b.text.chars().count() <= 1600));
+}
+
+#[test]
+fn library_pdfs_planted_into_a_kb_are_cut_by_page() {
+    let (_d, state, item, att) = library_with("pdf-kb-plant", "A Paper About Valleys", Sample::Mixed);
+    let ix = index::Indexer::default();
+    let kb = state.with_db(|c| crate::kb::store::kb_create(c, "毕业论文", "", "2026-11-29T00:00:00Z")).unwrap();
+    // 后台还没读：先种着，0 块；种进来的排在前面读
+    let p = state.with_db(|c| kbpdf::plant(c, &[att, att, 99_999], &kb, "2026-11-29T00:00:01Z")).unwrap();
+    assert_eq!((p.added, p.joined, p.waiting, p.skipped), (1, 0, 1, 1));
+    let m = p.material.clone().unwrap();
+    assert_eq!((m.source_kind.as_deref(), m.source_ref.as_deref(), m.passages), (Some("attachment"), Some(att.to_string().as_str()), 0));
+    assert_eq!(state.with_db(|c| store::next(c)).unwrap().unwrap().attachment_id, att);
+    read_all(&state, &ix);
+    let m = state.with_db(|c| crate::kb::store::material_get(c, &m.uid)).unwrap();
+    assert!(m.passages > 0, "读完了切块");
+    let ps = state.with_db(|c| crate::kb::passages::all(c, m.id)).unwrap();
+    assert!(ps.iter().all(|x| x.attachment == Some(att) && x.pdf_page.is_some() && x.page.is_some()));
+    // 扫描页（第 2 页）是本机识别出来的字，一样切了块
+    let scan_words: String = Sample::Mixed.source_text(2).unwrap().split_whitespace().take(3).collect::<Vec<_>>().join(" ");
+    let on2: Vec<_> = ps.iter().filter(|x| x.pdf_page == Some(2)).collect();
+    assert!(!on2.is_empty() && on2.iter().any(|x| x.text.contains(&scan_words)), "{on2:?}");
+    // 块不跨页、按页排
+    let pages: Vec<i64> = ps.iter().filter_map(|x| x.pdf_page).collect();
+    assert!(pages.windows(2).all(|w| w[0] <= w[1]));
+    // 再种一次：同一份，放进另一个库
+    let kb2 = state.with_db(|c| crate::kb::store::kb_create(c, "另一个", "", "2026-11-29T00:00:02Z")).unwrap();
+    let again = state.with_db(|c| kbpdf::plant(c, &kbpdf::item_pdfs(c, item)?, &kb2, "2026-11-29T00:00:03Z")).unwrap();
+    assert_eq!((again.added, again.joined, again.waiting), (0, 1, 0));
+    assert_eq!(state.with_db(|c| crate::kb::store::material_get(c, &m.uid)).unwrap().kbs.len(), 2);
+    // 引用：页边注带附件和物理页码；找得到这条文献
+    let pid = on2[0].id;
+    let cites = state.with_db(|c| crate::kb::cite::cites(c, &[crate::kb::cite::Handle::P(pid)])).unwrap();
+    assert_eq!((cites[0].attachment, cites[0].pdf_page, cites[0].item), (Some(att), Some(2), Some(item)));
+    assert!(cites[0].loc.contains("第 2 页"), "{}", cites[0].loc);
+    // 给模型看的检索结果写着 PDF 编号和物理页码
+    assert!(crate::kb::retrieve::pdf_at(on2[0]).contains(&format!("PDF-{att} 物理第 2 页")));
+    // 候选里没有已经种过的
+    assert!(!state.with_db(|c| kbpdf::candidates(c)).unwrap().iter().any(|x| x.source_ref.as_deref() == Some(att.to_string().as_str())));
+}
+
+#[test]
+fn pdf_chapters_follow_the_outline_and_labels_show() {
+    let (_d, state, _item, att) = library_with("pdf-kb-outline", "目录", Sample::Outline);
+    let ix = index::Indexer::default();
+    read_all(&state, &ix);
+    let kb = state.with_db(|c| crate::kb::store::kb_create(c, "库", "", "2026-11-29T00:00:00Z")).unwrap();
+    let m = state.with_db(|c| kbpdf::plant(c, &[att], &kb, "2026-11-29T00:00:01Z")).unwrap().material.unwrap();
+    let units = state.with_db(|c| crate::kb::passages::outline(c, m.id)).unwrap();
+    let outline = engine_pdf::Document::from_bytes(&Sample::Outline.generate().unwrap()).unwrap().outline();
+    let want = kbpdf::chapters(&outline);
+    if want.is_empty() {
+        assert!(units.len() <= 1, "没有能用的目录：一整份");
+    } else {
+        let labels: Vec<&str> = units.iter().map(|u| u.label.as_str()).collect();
+        for (_, title) in &want {
+            assert!(labels.contains(&title.as_str()), "章照目录：{labels:?}");
+        }
+    }
+    // 页标签：显示印刷的页码，存物理页码
+    let (_d2, state2, _i2, att2) = library_with("pdf-kb-labels", "页标签", Sample::Labels);
+    read_all(&state2, &ix);
+    let kb = state2.with_db(|c| crate::kb::store::kb_create(c, "库", "", "2026-11-29T00:00:00Z")).unwrap();
+    let m = state2.with_db(|c| kbpdf::plant(c, &[att2], &kb, "2026-11-29T00:00:01Z")).unwrap().material.unwrap();
+    let ps = state2.with_db(|c| crate::kb::passages::all(c, m.id)).unwrap();
+    let first = ps.iter().find(|x| x.pdf_page == Some(1)).expect("第 1 页有字");
+    assert_eq!(first.page.as_deref(), Some("i"));
+    let fourth = ps.iter().find(|x| x.pdf_page == Some(4)).expect("第 4 页有字");
+    assert_eq!(fourth.page.as_deref(), Some("1"));
+}
+
+#[test]
+fn a_collection_plants_its_pdfs_once() {
+    let (_d, state, item, att) = library_with("pdf-kb-collection", "集合里的", Sample::TextEn);
+    let col = state
+        .with_db(|c| {
+            let col = edit::collection_create(c, "政治效能感", None)?;
+            edit::collection_add(c, col, &[edit::Target::item(item)])?;
+            Ok(col)
+        })
+        .unwrap();
+    assert_eq!(state.with_db(|c| kbpdf::collection_pdfs(c, col, true)).unwrap(), [att]);
+}
+
+#[test]
+fn a_passage_lights_up_on_its_page() {
+    let (_d, state, _item, att) = library_with("pdf-kb-marks", "框", Sample::TextEn);
+    let ix = index::Indexer::default();
+    read_all(&state, &ix);
+    let kb = state.with_db(|c| crate::kb::store::kb_create(c, "库", "", "2026-11-29T00:00:00Z")).unwrap();
+    let m = state.with_db(|c| kbpdf::plant(c, &[att], &kb, "2026-11-29T00:00:01Z")).unwrap().material.unwrap();
+    let ps = state.with_db(|c| crate::kb::passages::all(c, m.id)).unwrap();
+    let p = ps.iter().find(|x| x.pdf_page == Some(2)).unwrap();
+    let doc = engine_pdf::Document::from_bytes(&Sample::TextEn.generate().unwrap()).unwrap();
+    let marks = kbpdf::passage_marks(&doc, att, 2, &p.text);
+    assert_eq!((marks.attachment, marks.page), (att, 2));
+    assert!(!marks.rects.is_empty(), "这一段在第 2 页上有框");
+    assert!(marks.rects.iter().all(|r| r.width > 0.0 && r.height > 0.0));
+    // 别的页上没有这一段：不乱亮
+    assert!(kbpdf::passage_marks(&doc, att, 1, &p.text).rects.is_empty());
 }

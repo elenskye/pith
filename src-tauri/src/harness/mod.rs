@@ -166,7 +166,7 @@ pub const LOOP_STOP: u32 = 5;
 
 /// 跑一回。`history` 是给模型看的整段对话（最后一条是站主这一问）。
 pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Message>, purpose: &str) -> Outcome {
-    let specs = toolbox.specs();
+    let specs = toolbox.specs_for(ctx.model.spec().vision());
     let mut msgs = history;
     let mut out = Outcome { model: ctx.model.spec().api_model.into(), ..Default::default() };
     let step = |out: &mut Outcome, s: Step| {
@@ -187,10 +187,17 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             break;
         }
         let last = round >= ctx.limits.rounds || wrap_up;
+        // 页图：能看图的模型只带最近的几张，看不了图的都去掉（只改要发的这一份）
+        let mut messages = msgs.clone();
+        if ctx.model.spec().vision() {
+            crate::gateway::images::cap(&mut messages, crate::gateway::images::MAX_PER_REQUEST);
+        } else {
+            crate::gateway::images::strip(&mut messages);
+        }
         let req = Request {
             system: system.to_vec(),
             tools: specs.clone(),
-            messages: msgs.clone(),
+            messages,
             max_output_tokens: ctx.limits.max_output,
             effort: ctx.effort.map(str::to_string),
             no_tools: last,
@@ -310,7 +317,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             } else if entry.1 >= LOOP_WARN {
                 r.output.push_str(&format!("\n\n（提醒：这个调用和结果已经重复 {} 次了。换个办法，或者直接回答。）", entry.1));
             }
-            parts.push(Part::ToolResult { call_id, output: r.output, is_error: r.is_error });
+            parts.push(Part::ToolResult { call_id, output: r.output, is_error: r.is_error, images: std::mem::take(&mut r.images) });
         }
         let results = Message { role: Role::User, parts };
         msgs.push(results.clone());

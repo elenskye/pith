@@ -10,6 +10,7 @@ import { Agent, Stage } from "@/shared/marks";
 import { useNav, roleTone } from "@/app/nav";
 import { money } from "@/research/labels";
 import { segments, type Seg } from "@/chat/markdown";
+import { useRead } from "@/reader/useRead";
 
 /** 一行里的 **加粗**、*斜体*、[n] 编号、[文字](网址)（网址在系统浏览器里打开） */
 function Inline({ text, open, onRef }: { text: string; open: number | null; onRef: (n: number) => void }) {
@@ -207,6 +208,7 @@ function AskCard({ ask, onAnswer, answered }: { ask: ChatAsk; onAnswer?: (text: 
 
 export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg: ChatMessage; conv: string; roles: Role[]; fresh: boolean; first: boolean; last: boolean; onAnswer?: (text: string) => void }) {
   const nav = useNav();
+  const { read } = useRead();
   const qc = useQueryClient();
   const b = msg.body;
   const [open, setOpen] = useState<number | null>(null);
@@ -260,6 +262,11 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
         {c.url && (
           <button className="pith-link" onClick={() => void api.openUrl(c.url!).catch((e) => nav.say(String(e)))}>
             打开网页
+          </button>
+        )}
+        {typeof c.attachment === "number" && (
+          <button className="pith-link" onClick={() => read(c.attachment!, c.pdfPage ?? undefined, c.passage ?? undefined)}>
+            在阅读器里打开
           </button>
         )}
         {typeof c.item === "number" && (

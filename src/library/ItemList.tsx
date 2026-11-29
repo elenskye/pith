@@ -6,6 +6,7 @@ import { childrenMap, useMutate, useUi } from "@/shared/ui";
 import { useRead } from "@/reader/useRead";
 import { useMetadata } from "@/metadata/MetadataProvider";
 import { scopeKey, type Scope } from "./scope";
+import { askPlant } from "./PlantPdfs";
 import { DELETE_FOREVER_NOTE, NEW_ITEM_TYPES, contentTypeLabel, creatorsSummary, formatTime, itemTypeLabel } from "./labels";
 
 export type Selection = { kind: RowKind; id: number };
@@ -163,6 +164,19 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
           ]
         : []),
       ...(n === 1 && row.kind === "item" && row.attachments > 0 ? [{ label: "阅读 PDF", onClick: () => void openItem(row.id) }, "-" as const] : []),
+      // 选中的文献的 PDF、选中的独立 PDF 种进知识库（1.2.0 第 3 期）
+      ...(sel.some((s) => s.kind === "item" || s.kind === "attachment")
+        ? [
+            {
+              label: "种进知识库…",
+              onClick: () => {
+                const its = sel.filter((s) => s.kind === "item").map((s) => s.id);
+                const atts = sel.filter((s) => s.kind === "attachment").map((s) => s.id);
+                askPlant({ title: n > 1 ? `这 ${n} 项` : "这一条", items: its, attachments: atts });
+              },
+            },
+          ]
+        : []),
       {
         label: "添加到集合…",
         onClick: async () => {

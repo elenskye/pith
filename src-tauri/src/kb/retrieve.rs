@@ -52,6 +52,7 @@ pub fn source(c: &Connection, material: i64) -> Result<Source, String> {
     let item = match (sk.as_deref(), sr.as_deref()) {
         (Some("concept_text"), Some(r)) => c.query_row("SELECT item_id FROM concept_texts WHERE uid = ?1", [r], |r| r.get::<_, Option<i64>>(0)).optional().map_err(err)?.flatten(),
         (Some("item"), Some(r)) => r.parse().ok(),
+        (Some(super::pdf::SOURCE), Some(r)) => c.query_row("SELECT item_id FROM attachments WHERE id = ?1", [r], |r| r.get::<_, Option<i64>>(0)).optional().map_err(err)?.flatten(),
         _ => None,
     };
     let url = match (sk.as_deref(), sr.as_deref()) {
@@ -377,7 +378,7 @@ pub fn format(q: &str, f: &Found) -> String {
     }
     for h in &f.hits {
         let unit = if h.passage.unit_label.is_empty() || h.passage.key.is_empty() { String::new() } else { format!(" · {}", h.passage.unit_label) };
-        out.push_str(&format!("\n[P{}] {} [材料 {}] · {}{unit}\n{}\n", h.passage.id, title_line(&h.source), h.source.id, locator(&h.passage), clip(&h.passage.text, CLIP)));
+        out.push_str(&format!("\n[P{}] {} [材料 {}] · {}{unit}{}\n{}\n", h.passage.id, title_line(&h.source), h.source.id, locator(&h.passage), pdf_at(&h.passage), clip(&h.passage.text, CLIP)));
         if let (Some(first), Some(ps)) = (h.pair.first(), &h.pair_source) {
             let handles = h.pair.iter().map(|p| format!("P{}", p.id)).collect::<Vec<_>>().join(", ");
             let text = h.pair.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
@@ -386,6 +387,14 @@ pub fn format(q: &str, f: &Found) -> String {
     }
     out.push_str("\n（写到这些段落时在句子后面写上编号，如 [P123]，程序会换成 [1] 并在页边给出原文。要看上下文、整章、对照译文用 kb_read。）");
     out
+}
+
+/// 出自文献库的 PDF 的块：「· PDF-12 物理第 5 页」（pdf_read、pdf_render 用这个编号和页码）
+pub fn pdf_at(p: &Passage) -> String {
+    match (p.attachment, p.pdf_page) {
+        (Some(a), Some(n)) => format!(" · {} 物理第 {n} 页", crate::pdf::tools::file_id(a)),
+        _ => String::new(),
+    }
 }
 
 /// 范围里有哪些材料（搜索词空着时给模型看）
