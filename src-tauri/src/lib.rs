@@ -573,7 +573,8 @@ fn reader_find(state: State<AppState>, id: i64, query: String, password: Option<
     reader::find::find(&doc, &list, &query, 300)
 }
 
-/// 导出带标注的 PDF（1.2.0 第 4 期）：库里的标注加进一份副本，存到站主选的地方（原文件不动）；open：存好用系统程序打开。交回加进去几条
+/// 导出带标注的 PDF（1.2.0 第 4 期）：库里的标注加进一份副本，存到站主选的地方（原文件不动）；open：存好用「预览」打开
+/// （第 7 期：以前用系统默认的程序，默认是别的浏览器时提示说的「预览」对不上）。交回加进去几条
 #[tauri::command(async)]
 fn annotations_export(app: tauri::AppHandle, state: State<AppState>, id: i64, path: String, open: bool, password: Option<String>) -> Result<usize, String> {
     let (src, _) = reader_file(&state, id)?;
@@ -586,7 +587,7 @@ fn annotations_export(app: tauri::AppHandle, state: State<AppState>, id: i64, pa
     }
     std::fs::write(&dest, out).map_err(|e| format!("存不了：{e}"))?;
     if open {
-        let _ = app.opener().open_path(dest.to_string_lossy(), None::<&str>);
+        let _ = app.opener().open_path(dest.to_string_lossy(), Some("Preview"));
     }
     Ok(n)
 }

@@ -557,3 +557,10 @@ fn marks_are_reshaped() {
     let n = annotation_create(&c, &other(10, "note", vec![[500.0, 700.0, 522.0, 722.0]])).unwrap().0;
     assert!(reshape(n.id, Reshaped { rects: vec![[1.0, 1.0, 50.0, 50.0]], ..Default::default() }).is_err());
 }
+
+#[test]
+fn made_suffixes_are_recognized() {
+    assert_eq!(copy::made_suffix("Full Text PDF（整理过）"), Some("整理过"));
+    assert_eq!(copy::made_suffix("申请表（签好的）.pdf"), Some("签好的"));
+    assert_eq!(copy::made_suffix("Full Text PDF"), None);
+}

@@ -395,8 +395,12 @@ pub fn start(app: &tauri::AppHandle, ix: Arc<Indexer>) {
                     continue;
                 };
                 match read_one(&*state, &state.paths.attachments, &ix, &todo) {
-                    // 读完了：种进知识库的那几份切好了块，后台补向量
-                    Ok(true) => crate::kb::index::start(&app),
+                    // 读完了一份种进知识库的：切好了块，后台补向量。没种过的不起向量模型（`0038`：用到时才起，1.2.0 第 7 期修）
+                    Ok(true) => {
+                        if state.with_db(|c| crate::kb::pdf::planted(c, &todo.sha256)).unwrap_or(false) {
+                            crate::kb::index::start(&app);
+                        }
+                    }
                     Ok(false) => {}
                     Err(e) => {
                         eprintln!("读 PDF 的字失败（{}）：{e}", todo.title);

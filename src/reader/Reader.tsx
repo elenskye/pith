@@ -373,14 +373,50 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
   };
 
   // ---- 选字：浮动工具条（选择工具时） ----
+  // 滚开了才收起工具条：跨页选字时 WebKit 会把页面挪一两个像素（PDF.js 挪它的 endOfContent），不算（第 7 期在真窗口里看到）
+  const popupScroll = useRef(0);
+  const onViewerScroll = () => {
+    if (popup && Math.abs((containerRef.current?.scrollTop ?? 0) - popupScroll.current) > 24) setPopup(null);
+  };
+  // 抬起鼠标的那一刻就取选区：PDF.js 在 document 的 pointerup 上把它的 endOfContent 挪回各页末尾，
+  // WebKit 跟着把跨页的选区改掉（第 7 期在真窗口里看到工具条出不来）。点颜色时照这一刻的样子放回去
+  const selSnap = useRef<{ sc: Node; so: number; ec: Node; eo: number } | null>(null);
   const onPointerUp = () => {
     if (tool !== "select") return;
-    setTimeout(() => {
-      const b = marks.current?.selectionBox();
+    const show = (b: ReturnType<AppMarks["selectionBox"]> | undefined) =>
       setPopup(b ? { x: b.client.left + b.client.width / 2, y: b.client.bottom, text: b.text, page: b.page, last: b.last } : null);
+    const now = marks.current?.selectionBox() ?? null;
+    const r = now ? document.getSelection()?.getRangeAt(0) : null;
+    selSnap.current = r ? { sc: r.startContainer, so: r.startOffset, ec: r.endContainer, eo: r.endOffset } : null;
+    popupScroll.current = containerRef.current?.scrollTop ?? 0;
+    show(now);
+    // 再看一眼：点在选区里会在这之后才收起选区；跨页的被 PDF.js 改掉了就留着刚才那一刻的
+    setTimeout(() => {
+      const later = marks.current?.selectionBox() ?? null;
+      if (later) show(later);
+      else if (!now || now.page === now.last) {
+        selSnap.current = null;
+        show(null);
+      }
     }, 0);
   };
+  const restoreSelection = () => {
+    const s = selSnap.current;
+    if (!s || !s.sc.isConnected || !s.ec.isConnected) return;
+    try {
+      const r = document.createRange();
+      r.setStart(s.sc, s.so);
+      r.setEnd(s.ec, s.eo);
+      const sel = document.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(r);
+    } catch {
+      // 节点变了：照现在的选区
+    }
+  };
   const fromPopup = (kind: "highlight" | "underline" | "strikeout", c: string) => {
+    restoreSelection();
+    selSnap.current = null;
     marks.current?.setStyle({ color: c });
     const d = marks.current?.fromSelection(kind);
     marks.current?.setStyle({ color });
@@ -645,7 +681,7 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
       <div className="flex min-h-0 flex-1">
         {left && status === "ready" && viewer.current?.document && <Side mode={left} onMode={setLeft} viewer={viewer.current} pages={pages} current={page.n} onGo={go} />}
         <div className="relative min-w-0 flex-1">
-          <div ref={containerRef} tabIndex={0} className={`rl-viewer absolute inset-0 overflow-auto outline-none rd-tool-${tool}`} onPointerUp={onPointerUp} onScroll={() => popup && setPopup(null)}>
+          <div ref={containerRef} tabIndex={0} className={`rl-viewer absolute inset-0 overflow-auto outline-none rd-tool-${tool}`} onPointerUp={onPointerUp} onScroll={onViewerScroll}>
             <div ref={innerRef} className="pdfViewer" />
           </div>
           {(status === "loading" || error || locked) && (

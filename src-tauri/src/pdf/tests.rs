@@ -396,8 +396,11 @@ fn library_pdfs_planted_into_a_kb_are_cut_by_page() {
     let (_d, state, item, att) = library_with("pdf-kb-plant", "A Paper About Valleys", Sample::Mixed);
     let ix = index::Indexer::default();
     let kb = state.with_db(|c| crate::kb::store::kb_create(c, "毕业论文", "", "2026-11-29T00:00:00Z")).unwrap();
+    let sha: String = state.with_db(|c| c.query_row("SELECT sha256 FROM attachments WHERE id = ?1", [att], |r| r.get(0)).map_err(crate::common::err)).unwrap();
+    assert!(!state.with_db(|c| kbpdf::planted(c, &sha)).unwrap(), "没种过：后台读完它不起向量模型");
     // 后台还没读：先种着，0 块；种进来的排在前面读
     let p = state.with_db(|c| kbpdf::plant(c, &[att, att, 99_999], &kb, "2026-11-29T00:00:01Z")).unwrap();
+    assert!(state.with_db(|c| kbpdf::planted(c, &sha)).unwrap());
     assert_eq!((p.added, p.joined, p.waiting, p.skipped), (1, 0, 1, 1));
     let m = p.material.clone().unwrap();
     assert_eq!((m.source_kind.as_deref(), m.source_ref.as_deref(), m.passages), (Some("attachment"), Some(att.to_string().as_str()), 0));
@@ -489,4 +492,17 @@ fn a_passage_lights_up_on_its_page() {
     assert!(marks.rects.iter().all(|r| r.width > 0.0 && r.height > 0.0));
     // 别的页上没有这一段：不乱亮
     assert!(kbpdf::passage_marks(&doc, att, 1, &p.text).rects.is_empty());
+}
+
+#[test]
+fn a_scan_read_before_planting_is_planted_as_a_scan() {
+    // 文献库的 PDF 多半是后台先读完、站主后来才种：种的时候就认出扫描件
+    let (_d, state, _item, att) = library_with("pdf-kb-scan-late", "A Scanned Two-Column Paper", Sample::ScannedTwoColumn);
+    let ix = index::Indexer::default();
+    read_all(&state, &ix);
+    let kb = state.with_db(|c| crate::kb::store::kb_create(c, "扫描件", "", "2026-11-29T00:00:00Z")).unwrap();
+    let p = state.with_db(|c| kbpdf::plant(c, &[att], &kb, "2026-11-29T00:00:01Z")).unwrap();
+    let m = p.material.unwrap();
+    assert!(m.passages > 0, "读完了的种进来就切块");
+    assert_eq!(m.kind, "scan");
 }

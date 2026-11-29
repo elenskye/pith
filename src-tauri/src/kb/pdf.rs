@@ -53,7 +53,15 @@ pub fn lib_pdf(c: &Connection, attachment: i64) -> Result<LibPdf, String> {
     let Some((attachment, sha256, item, name, item_title, creator, creators, year)) = row else {
         return Err("文献库里没有这份 PDF（不是 PDF、在回收站里，或者文件丢了）。".into());
     };
-    let title = if item_title.trim().is_empty() { name.trim_end_matches(".pdf").to_string() } else { item_title };
+    let title = if item_title.trim().is_empty() {
+        name.trim_end_matches(".pdf").to_string()
+    } else {
+        // 同一条文献另存出来的几份（整理过、签好的……）：标题后面带上，知识库里分得开
+        match crate::reader::copy::made_suffix(&name) {
+            Some(s) if !item_title.ends_with(&format!("（{s}）")) => format!("{item_title}（{s}）"),
+            _ => item_title,
+        }
+    };
     let by = creator.filter(|s| !s.trim().is_empty()).map(|c| if creators > 1 { format!("{c} 等") } else { c });
     let sub = [by, year.map(|y| y.to_string())].into_iter().flatten().collect::<Vec<_>>().join(" ");
     Ok(LibPdf { attachment, sha256, item, title: if title.trim().is_empty() { "（没有标题的 PDF）".into() } else { title }, sub })
@@ -94,6 +102,11 @@ pub fn plant(c: &Connection, attachments: &[i64], kb: &str, now: &str) -> Result
         };
         let existed = store::by_source(c, SOURCE, &a.to_string())?.is_some();
         let m = store::material_add(c, &material(&p, kb), now)?;
+        // 后台已经读完的（文献库的 PDF 多半是这样）：现在就认出扫描件（第 7 期修：以前只在读完那一刻认，先读后种的一直是「全文」）
+        if m.passages > 0 {
+            settle_kind(c, m.id, &p.sha256)?;
+        }
+        let m = if m.passages > 0 { store::material_get(c, &m.uid)? } else { m };
         if existed {
             out.joined += 1;
         } else {
@@ -287,6 +300,16 @@ pub fn chapters(outline: &[engine_pdf::edit::OutlineItem]) -> Vec<(u32, String)>
 }
 
 /// 后台读完一份 PDF：种进来的那几份材料切块，种类按识别的页数定。返回切了几份（有的话后台补向量）
+/// 这份文件有没有种进哪个知识库（后台读完它时，种过的才要补向量）
+pub fn planted(c: &Connection, sha256: &str) -> Result<bool, String> {
+    c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM kb_materials m JOIN attachments a ON CAST(a.id AS TEXT) = m.source_ref WHERE m.source_kind = ?1 AND a.sha256 = ?2)",
+        params![SOURCE, sha256],
+        |r| r.get(0),
+    )
+    .map_err(err)
+}
+
 pub fn on_pdf_ready(c: &Connection, sha256: &str) -> Result<usize, String> {
     let ids: Vec<i64> = {
         let mut st = c

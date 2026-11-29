@@ -243,6 +243,7 @@ const PDF_ROUNDS: &[Round] = &[
     Round { name: "en_unemployed", model: "openai/gpt-6.2-sol", question: "In my knowledge base, the paper on whether the unemployed are less politically involved: what does it find about internal political efficacy? Quote the paper and cite pages.", after: None },
     Round { name: "zh_review", model: "deepseek/deepseek-flash", question: "李蓉蓉的《海外政治效能感研究述评》把政治效能感分成哪几种？各自怎么定义？引原文、标页码。", after: None },
     Round { name: "en_measure", model: "google/gemini-3.8-flash", question: "What survey items were originally used to measure the sense of political efficacy (Balch's paper on multiple indicators)? Quote and cite pages.", after: None },
+    Round { name: "en_measure_lite", model: "google/gemini-3.5-flash-lite", question: "What survey items were originally used to measure the sense of political efficacy (Balch's paper on multiple indicators)? Quote and cite pages.", after: None },
     Round { name: "library_find", model: "deepseek/deepseek-flash", question: "我文献库里哪几篇 PDF 讲到了随机森林（random forests）？分别在第几页？", after: None },
     Round { name: "scan", model: "anthropic/claude-sonnet-5-5", question: "知识库里那几份扫描版的 PDF（标题带「扫描」的）讲了什么？各挑一句原话、标页码。", after: None },
     Round { name: "page_image", model: "anthropic/claude-sonnet-5-5", question: "XGBoost 那篇论文里画树提升（tree ensemble）示意的那张图在第几页？看一下那一页的页图，说说图里画了什么。", after: None },

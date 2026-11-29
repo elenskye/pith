@@ -127,7 +127,8 @@ pith/
 - 附件按 SHA-256 存放，界面通过自定义协议 `rl-file://localhost/<附件 id>` 取文件，不暴露绝对路径；只给 PDF 与图片（`decisions/0011`）。
 - pdf.js 资源（字体编码表、替代字体、wasm、PDF 自带标注的图标）由 `vite.config.ts` 的 `pdfjsAssets` 在开发时直接给、打包时复制到 `dist/pdfjs/`。
 - pdf.js 视图里一律 `box-sizing: content-box`（`reader.css`；Tailwind 基础样式是 border-box，会让画布比文字层小一圈，高亮错位）；App 自己的 `.page`（几屏的版面）会套到 PDF.js 的 `.page` 上，`reader.css` 里还原（1.2.0 第 4 期查出来的：叠加层对不上字）。
-- engine-pdf 的 Web 套件（`@elenskye/engine-pdf-web`）`link:` 本机的 engine-pdf/web，`scripts/engine-web.sh` 在它的源文件比 `dist/` 新时编译（`pnpm dev`、`check`、`app:*` 先跑）；`vite.config.ts` 的 `dedupe` 让 pdfjs-dist 只用 Pith 这一份。第 7 期改钉 tag。
+- engine-pdf 的 Web 套件（`@elenskye/engine-pdf-web`）钉 tag：`scripts/engine-web.sh --sync <tag>` 从本机 engine-pdf 仓库取那个 tag 的 `web/`、照锁文件装好编译，`dist/` 和 `package.json` 放进 `src/vendor/engine-pdf-web/`（带 `VERSION`、`SHA256SUMS`，进 Git，不手改）；`package.json` 用 `link:` 指这里，`pnpm dev`、`check`、`app:*` 先核对一遍没被改过。换 tag 和 `Cargo.toml` 的 engine-pdf 一起换。`vite.config.ts` 的 `dedupe` 让 pdfjs-dist 只用 Pith 这一份。
+- 主窗口关掉 Tauri 的 `dragDropEnabled`（1.2.0 第 7 期）：开着时 Tauri 把网页里所有拖动都接走，HTML5 拖放（整理页面拖着换位置）收不到。Pith 不用「把文件拖进窗口」；以后要用就在网页里接 HTML5 的 `drop`。
 - 开发用 `~/Pith Dev/`（调试构建自动选），测试用临时目录，正式 `~/Pith/` 开发期间不碰。
 - 三种版本（照 Pomelo，`decisions/0018` 第 13 条）：开发版 `pnpm app:dev`；打包版 `pnpm app:build`（配 `PITH_DATA_DIR` 测试）；正式版 `pnpm app:install`，用固定的自签名证书「Pith Self-Signed」签名后搬进「应用程序」。证书建一次：钥匙串访问 › 证书助理 › 创建证书（自签名根证书、代码签名）；不必设成受信任。固定证书让系统把每次更新认成同一个 App，钥匙串里的密钥更新后还能读（新版第一次读时系统会问一次登录密码，点「始终允许」）。
 - 编译输出 `target/` 只增不减：超过 20 GB 时 `pnpm check` / `app:dev` / `app:build` / `app:install` 自动清（`scripts/clean-build.sh`），下次从头编。

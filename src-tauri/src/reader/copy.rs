@@ -42,6 +42,12 @@ impl Made {
 
 const SUFFIXES: [&str; 4] = ["整理过", "填好的", "签好的", "去掉密码"];
 
+/// 附件名后面是不是 Pith 另存时加的「（整理过）」之类：交回那一个（知识库里同一条文献的几份 PDF 靠它分开）
+pub fn made_suffix(name: &str) -> Option<&'static str> {
+    let base = name.trim().trim_end_matches(".pdf").trim_end();
+    SUFFIXES.into_iter().find(|s| base.ends_with(&format!("（{s}）")))
+}
+
 /// 界面交来的：改成什么（套件的改动单，和 Rust 的 `Plan` 一一对应）、插入的别的 PDF
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

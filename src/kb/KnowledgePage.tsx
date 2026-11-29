@@ -16,7 +16,18 @@ import { useNav, dateOf } from "@/app/nav";
 import { useRead } from "@/reader/useRead";
 
 /** 书封的颜色：从方案的几种颜色里轮着取（不写死色值） */
-const COVERS = ["var(--color-accent-text)", "var(--color-second)", "var(--color-app-ink)", "color-mix(in srgb, var(--color-accent-text) 60%, var(--color-second))", "color-mix(in srgb, var(--color-app-ink) 70%, var(--color-accent))"];
+// 卡面的底色和字色：墨色的底明暗都深，字用纸色（暗色下 on-accent 是深的，第 7 期在真窗口里看到深底深字）
+const COVERS: { bg: string; fg?: string }[] = [
+  { bg: "var(--color-accent-text)" },
+  { bg: "var(--color-second)" },
+  { bg: "var(--color-app-ink)", fg: "var(--color-app-paper)" },
+  { bg: "color-mix(in srgb, var(--color-accent-text) 60%, var(--color-second))" },
+  { bg: "color-mix(in srgb, var(--color-app-ink) 70%, var(--color-accent))", fg: "var(--color-app-paper)" },
+];
+const cover = (i: number) => {
+  const c = COVERS[i % COVERS.length];
+  return { "--cover": c.bg, ...(c.fg && { "--cover-text": c.fg }) } as React.CSSProperties;
+};
 
 export function KnowledgePage() {
   const nav = useNav();
@@ -186,7 +197,7 @@ function Card({ m, i, on, onClick }: { m: Material; i: number; on: boolean; onCl
     case "full":
       inner = (
         <>
-          <span className="cv" style={{ "--cover": COVERS[i % COVERS.length] } as React.CSSProperties}>
+          <span className="cv" style={cover(i)}>
             <b>{m.title}</b>
             <span>{m.sub.split(" · ")[0]}</span>
           </span>
