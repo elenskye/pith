@@ -243,6 +243,20 @@ PITH_LOCAL_MODELS=real PITH_API_KEY_FILE=<密钥文件> PITH_ACCEPT_DIR=local/ac
 - 前端的轻量 Markdown（`src/chat/markdown.test.ts`）：单个换行隔开的小标题、列表、段落按顺序拆开；整行加粗算小标题、行内的不算；`>` 引文连成一段。
 - 页码不能一直往下带（`concept-engine/tests/text.rs` 的 `pages_are_not_carried_into_long_unpaged_chapters`）。
 
+## 1.2.0 真实验收（第 7 期，`decisions/0043`）
+
+默认忽略；联网、花钱（上限 $5）。`chat/acceptance.rs` 的 `real_pdf_acceptance`：`PITH_ACCEPT_DIR` 空着时导入 `ZOTERO_COPY_DIR`（Zotero 副本），`PITH_EXTRA_PDFS`（逗号隔开）另加几份 PDF（一份一条文献，标题是文件名，带「扫描」的前面加「扫描：」；加过的跳过）；然后和 App 的后台线程同一个 `read_one` 把所有 PDF 读完（扫描页本机识别）、文献库搜几个词、全部种进知识库「论文 PDF」、补向量。`PITH_ROUNDS` 空着到这里为止（不花钱）；给了就照 `PDF_ROUNDS` 问（`zh_trust`、`zh_follow`、`en_unemployed`、`zh_review`、`en_measure`、`library_find`、`scan`、`page_image`、`page_image_gpt`、`mathpix`），每一轮除了 1.1.0 那些，还核对每个 PDF 的引用点开在那一页找得到那一段的框（和 App 的「在阅读器里打开」同一个 `passage_marks`）。目录的账本到 $5 就不再问。
+
+```bash
+PITH_LOCAL_MODELS=real PITH_API_KEY_FILE=<密钥文件> PITH_ACCEPT_DIR=local/acceptance-1.2.0/data ZOTERO_COPY_DIR=$HOME/ResearchLab-test/zotero-copy PITH_EXTRA_PDFS=<PDF,PDF> PITH_ROUNDS=zh_trust,en_unemployed cargo test -p pith --lib real_pdf_acceptance -- --ignored --nocapture
+```
+
+在正式版的真窗口里接着看（不碰正式数据和钥匙串；先退出正在开的 Pith）：
+
+```bash
+PITH_DATA_DIR="$PWD/local/acceptance-1.2.0/data" PITH_REAL_MODEL=1 PITH_API_KEY_FILE=<密钥文件> /Applications/Pith.app/Contents/MacOS/pith
+```
+
 ## 换配色的帧（1.0.3，`decisions/0032`）
 
 动效卡不卡要在 WebKit 里量（Tauri 用的就是它）；无头 Chrome 用 GPU 画 SVG 滤镜，量不出来。看不见的窗口 WebKit 会停掉动画帧，所以这个小窗口会浮在最前面一两分钟。

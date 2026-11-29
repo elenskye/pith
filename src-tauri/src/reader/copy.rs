@@ -200,9 +200,34 @@ pub fn copy_annotations(c: &Connection, from: i64, to: i64, map: &[(u32, u32)], 
     let mut n = 0;
     for (id, kind, page_index, position, sort_key, txt, comment, color, author) in rows {
         let old = u32::try_from(page_index + 1).unwrap_or(0);
+        let pos: Value = serde_json::from_str(&position).unwrap_or(Value::Null);
+        // 跨到下一页的文字标注（Zotero 的 nextPageRects）：新文件里下一页还紧跟着就整条复制；
+        // 跟不上了（删了、挪开了）就拆开：这一页的一条，下一页那一截在它新的位置上另成一条
+        let next = pos.get("nextPageRects").cloned().filter(|_| matches!(kind.as_str(), "highlight" | "underline" | "strikeout"));
+        let mapped = |o: u32, to: u32| map.iter().any(|&(a, b)| a == o && b == to);
+        let mut copies: Vec<(u32, Value)> = Vec::new();
         for &(_, new) in map.iter().filter(|(o, _)| *o == old) {
+            let mut p = pos.clone();
+            if let (Some(o), true) = (p.as_object_mut(), next.is_some() && !mapped(old + 1, new + 1)) {
+                o.remove("nextPageRects");
+            }
+            copies.push((new, p));
+        }
+        if let Some(next) = &next {
+            for &(_, new) in map.iter().filter(|(o, _)| *o == old + 1) {
+                if new > 1 && mapped(old, new - 1) {
+                    continue;
+                }
+                let mut p = pos.clone();
+                if let Some(o) = p.as_object_mut() {
+                    o.remove("nextPageRects");
+                    o.insert("rects".into(), next.clone());
+                }
+                copies.push((new, p));
+            }
+        }
+        for (new, mut pos) in copies {
             let index = i64::from(new) - 1;
-            let mut pos: Value = serde_json::from_str(&position).unwrap_or(Value::Null);
             if let Some(o) = pos.as_object_mut() {
                 o.insert("pageIndex".into(), index.into());
             }
@@ -281,7 +306,7 @@ pub fn locked(bytes: &[u8], password: Option<&Zeroizing<String>>, req: &LockRequ
     let mut plan = Plan::default();
     if req.with_marks {
         let total = doc.page_count();
-        plan.add = marks.iter().filter_map(super::export::mark).filter(|m| m.page <= total).collect();
+        plan.add = marks.iter().flat_map(super::export::marks).filter(|m| m.page <= total).collect();
     }
     let pw = Zeroizing::new(pw.to_string());
     // 引擎要权限密码和打开密码不一样：打开要密码时权限密码随机生成（打开的人什么都能做，只是改不了密码）

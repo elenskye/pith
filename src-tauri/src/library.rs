@@ -479,6 +479,29 @@ pub struct ChildAttachment {
     /// 能在 App 的阅读器里打开（PDF 且文件在）
     pub readable: bool,
     pub annotation_count: i64,
+    /// 后台读字读到哪（1.2.0 第 7 期）：只有能读的 PDF 有
+    pub pdf_text: Option<PdfText>,
+}
+
+/// 一份 PDF 后台读字读到哪：queued（排着）/ reading / done / locked（要密码）/ failed（打不开）
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfText {
+    pub status: String,
+    pub done: u32,
+    pub pages: u32,
+}
+
+/// 能读的 PDF 读到哪；PDF 文字库没打开（测试、刚启动）时 None
+fn pdf_text(c: &Connection, readable: bool, sha256: Option<&str>) -> Option<PdfText> {
+    let sha = sha256.filter(|_| readable)?;
+    if !crate::pdf::store::ready(c) {
+        return None;
+    }
+    Some(match crate::pdf::store::status(c, sha).ok().flatten() {
+        Some((status, done, pages)) => PdfText { status, done, pages },
+        None => PdfText { status: "queued".into(), done: 0, pages: 0 },
+    })
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -566,7 +589,7 @@ pub fn item_get(c: &Connection, id: i64) -> Result<ItemDetail, String> {
     let mut st = c
         .prepare(&format!(
             "SELECT a.id, COALESCE(a.title, a.original_name), a.kind, a.content_type, a.status, f.size, a.url, {},
-                    (SELECT COUNT(*) FROM annotations x WHERE x.attachment_id = a.id AND x.deleted_at IS NULL)
+                    (SELECT COUNT(*) FROM annotations x WHERE x.attachment_id = a.id AND x.deleted_at IS NULL), a.sha256
                FROM attachments a LEFT JOIN files f ON f.sha256 = a.sha256
               WHERE a.item_id = ?1 AND a.deleted_at IS NULL ORDER BY a.created_at, a.id",
             crate::reader::READABLE
@@ -584,6 +607,7 @@ pub fn item_get(c: &Connection, id: i64) -> Result<ItemDetail, String> {
                 url: r.get(6)?,
                 readable: r.get(7)?,
                 annotation_count: r.get(8)?,
+                pdf_text: pdf_text(c, r.get(7)?, r.get::<_, Option<String>>(9)?.as_deref()),
             })
         })
         .map_err(err)?
@@ -691,6 +715,8 @@ pub struct AttachmentDetail {
     pub annotation_count: i64,
     /// 能在 App 的阅读器里打开（PDF 且文件在）
     pub readable: bool,
+    /// 后台读字读到哪（1.2.0 第 7 期）
+    pub pdf_text: Option<PdfText>,
     pub created_at: String,
     pub deleted_at: Option<String>,
 }
@@ -744,6 +770,7 @@ pub fn attachment_get(c: &Connection, id: i64) -> Result<AttachmentDetail, Strin
                 note: r.get::<_, Option<String>>(16)?.map(|h| html_to_text(&h)).filter(|t| !t.is_empty()),
                 annotation_count: r.get(17)?,
                 readable: r.get(20)?,
+                pdf_text: pdf_text(c, r.get(20)?, r.get::<_, Option<String>>(10)?.as_deref()),
                 created_at: r.get(18)?,
                 deleted_at: r.get(19)?,
             })

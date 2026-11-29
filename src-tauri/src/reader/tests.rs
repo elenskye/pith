@@ -481,3 +481,79 @@ fn signatures_are_kept_for_next_time() {
     assert_eq!(ids.len(), 2);
     assert!(ids.contains(&d.id) && ids.contains(&t.id));
 }
+
+#[test]
+fn highlight_across_pages_is_one_annotation() {
+    let c = setup();
+    // 第 3 页最后一行接到第 4 页第一行（Zotero 的 nextPageRects），下一页小一点
+    let mut a = hl(10, vec![[72.0, 60.0, 540.0, 72.0]], "ends here and goes on");
+    a.next_page_rects = Some(vec![[72.0, 700.0, 300.0, 712.0], [301.0, 700.0, 380.0, 712.0], [9.0, 9.0, 9.2, 9.2]]);
+    a.next_page_box = Some([0.0, 0.0, 595.0, 720.0]);
+    let (h, _) = annotation_create(&c, &a).unwrap();
+    assert_eq!(h.position["nextPageRects"], json!([[72.0, 700.0, 380.0, 712.0]]), "下一页的也合并、丢掉太小的");
+    // 导出：两页各一项
+    let marks = export::marks(&h);
+    assert_eq!(marks.iter().map(|m| m.page).collect::<Vec<_>>(), vec![3, 4]);
+    // 不是文字标注的不认 nextPageRects
+    let mut note = other(10, "note", vec![[500.0, 700.0, 522.0, 722.0]]);
+    note.next_page_rects = Some(vec![[1.0, 1.0, 50.0, 50.0]]);
+    assert!(annotation_create(&c, &note).unwrap().0.position.get("nextPageRects").is_none());
+}
+
+#[test]
+fn highlight_across_pages_follows_organized_pages() {
+    let c = setup();
+    let mut a = hl(10, vec![[72.0, 60.0, 540.0, 72.0]], "across");
+    a.page_index = 0;
+    a.next_page_rects = Some(vec![[72.0, 700.0, 300.0, 712.0]]);
+    annotation_create(&c, &a).unwrap();
+    let copy_with = |map: &[(u32, u32)], to: i64| {
+        c.execute(&format!("INSERT INTO attachments (id, uid, item_id, kind, sha256, status, title, content_type, created_at, updated_at) VALUES ({to}, 'A{to}', 1, 'stored', '{}', 'ok', 'x', 'application/pdf', 't', 't')", "aa".repeat(32)), []).unwrap();
+        copy::copy_annotations(&c, 10, to, map, &[]).unwrap();
+        let mut list: Vec<(i64, bool, f64)> = annotations_list(&c, to).unwrap().iter().map(|a| (a.page_index, a.position.get("nextPageRects").is_some(), a.position["rects"][0][1].as_f64().unwrap())).collect();
+        list.sort_by(|x, y| x.0.cmp(&y.0));
+        list
+    };
+    // 两页照旧挨着（前面插了一页）：整条跟过去
+    assert_eq!(copy_with(&[(1, 2), (2, 3)], 30), vec![(1, true, 60.0)]);
+    // 下一页删了：只剩这一页的
+    assert_eq!(copy_with(&[(1, 1)], 31), vec![(0, false, 60.0)]);
+    // 这一页删了：下一页那一截自己成一条
+    assert_eq!(copy_with(&[(2, 1)], 32), vec![(0, false, 700.0)]);
+    // 两页换了位置：拆成两条
+    assert_eq!(copy_with(&[(2, 1), (1, 2)], 33), vec![(0, false, 700.0), (1, false, 60.0)]);
+}
+
+#[test]
+fn marks_are_reshaped() {
+    let c = setup();
+    let reshape = |id: i64, r: Reshaped| annotation_update(&c, id, &AnnotationPatch { reshaped: Some(r), ..Default::default() });
+    // 文本框：新框（规整、取三位）
+    let mut tb = other(10, "text", vec![[100.0, 500.0, 280.0, 540.0]]);
+    tb.text = Some("字".into());
+    let t = annotation_create(&c, &tb).unwrap().0;
+    let out = reshape(t.id, Reshaped { rects: vec![[300.0, 560.123_456, 100.0, 500.0]], ..Default::default() }).unwrap().0;
+    assert_eq!(out.position["rects"], json!([[100.0, 500.0, 300.0, 560.123]]));
+    assert_eq!(out.position["fontSize"], 12.0, "别的键不动");
+    assert!(reshape(t.id, Reshaped { rects: vec![[1.0, 1.0, 1.5, 9.0]], ..Default::default() }).unwrap_err().contains("太小"));
+    // 箭头：框和起点终点
+    let mut arrow = other(10, "shape", vec![[50.0, 50.0, 150.0, 90.0]]);
+    arrow.shape = Some("arrow".into());
+    arrow.points = Some([50.0, 50.0, 150.0, 90.0]);
+    let s = annotation_create(&c, &arrow).unwrap().0;
+    assert!(reshape(s.id, Reshaped { rects: vec![[40.0, 40.0, 210.0, 100.0]], ..Default::default() }).unwrap_err().contains("起点"));
+    let out = reshape(s.id, Reshaped { rects: vec![[40.0, 40.0, 210.0, 100.0]], points: Some([50.0, 50.0, 200.0, 95.0]), ..Default::default() }).unwrap().0;
+    assert_eq!(out.position["points"], json!([50.0, 50.0, 200.0, 95.0]));
+    // 手绘：笔数、点数对上才收
+    let mut ink = other(10, "ink", vec![]);
+    ink.paths = Some(vec![vec![10.0, 10.0, 20.0, 30.0]]);
+    let i = annotation_create(&c, &ink).unwrap().0;
+    let out = reshape(i.id, Reshaped { paths: Some(vec![vec![10.0, 10.0, 30.0, 50.0]]), ..Default::default() }).unwrap().0;
+    assert_eq!(out.position["paths"], json!([[10.0, 10.0, 30.0, 50.0]]));
+    assert!(reshape(i.id, Reshaped { paths: Some(vec![vec![10.0, 10.0]]), ..Default::default() }).unwrap_err().contains("对不上"));
+    // 文字标注、便签不能拉
+    let h = annotation_create(&c, &hl(10, vec![[72.0, 700.0, 300.0, 712.0]], "words")).unwrap().0;
+    assert!(reshape(h.id, Reshaped { rects: vec![[1.0, 1.0, 50.0, 50.0]], ..Default::default() }).unwrap_err().contains("跟着字"));
+    let n = annotation_create(&c, &other(10, "note", vec![[500.0, 700.0, 522.0, 722.0]])).unwrap().0;
+    assert!(reshape(n.id, Reshaped { rects: vec![[1.0, 1.0, 50.0, 50.0]], ..Default::default() }).is_err());
+}

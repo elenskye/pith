@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fromDraft, toMark } from "./marks.ts";
+import { fromDraft, splitDraft, toMark, toReshaped } from "./marks.ts";
 import type { Annotation } from "@/shared/ipc";
 
 const base: Annotation = {
@@ -45,4 +45,24 @@ test("引擎交回的草稿换成存进库的一条", () => {
   assert.deepEqual([line.kind, line.shape, line.points], ["shape", "line", [0, 0, 10, 10]]);
   const tb = fromDraft({ page: 1, kind: "textBox", color: "#000000", rects: [{ x: 0, y: 0, width: 100, height: 30 }], text: "", fontSize: 12 }, 12, box, null);
   assert.deepEqual([tb.kind, tb.fontSize], ["text", 12]);
+});
+
+test("跨页的文字标注：下一页那一截同一个 id；只跨一页存一条，跨更多页每页一条", () => {
+  const m = toMark({ ...base, position: { pageIndex: 2, rects: [[72, 60, 540, 72]], nextPageRects: [[72, 700, 300, 712]] } })!;
+  assert.deepEqual(m.continues, [{ page: 4, rects: [{ x: 72, y: 700, width: 228, height: 12 }] }]);
+  const r = { x: 1, y: 1, width: 1, height: 1 };
+  const two = { page: 3, kind: "highlight" as const, color: "#ffd400", rects: [r], selected: "ends here goes on", continues: [{ page: 4, rects: [r], selected: "goes on" }] };
+  assert.equal(splitDraft(two).length, 1);
+  const n = fromDraft(two, 12, [0, 0, 612, 792], "47", [0, 0, 595, 720]);
+  assert.deepEqual([n.text, n.nextPageRects, n.nextPageBox], ["ends here goes on", [[1, 1, 2, 2]], [0, 0, 595, 720]]);
+  const three = { ...two, selected: "a b c", continues: [{ page: 4, rects: [r], selected: "b" }, { page: 5, rects: [r], selected: "c" }] };
+  const parts = splitDraft(three);
+  assert.deepEqual(parts.map((p) => [p.page, p.selected, p.continues]), [[3, "a", undefined], [4, "b", undefined], [5, "c", undefined]]);
+});
+
+test("拉过大小的位置换成库里的样子", () => {
+  const r = { x: 10, y: 20, width: 30, height: 40 };
+  assert.deepEqual(toReshaped("textBox", { rects: [r] }), { rects: [[10, 20, 40, 60]] });
+  assert.deepEqual(toReshaped("arrow", { rects: [r], points: [[{ x: 0, y: 0 }, { x: 5, y: 6 }]] }).points, [0, 0, 5, 6]);
+  assert.deepEqual(toReshaped("ink", { rects: [r], points: [[{ x: 1, y: 2 }, { x: 3, y: 4 }]] }), { paths: [[1, 2, 3, 4]] });
 });

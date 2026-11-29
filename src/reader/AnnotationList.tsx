@@ -4,7 +4,7 @@ import { Copy, Trash2 } from "lucide-react";
 import { api, type Annotation } from "@/shared/ipc";
 import { EditableText, useMutate } from "@/shared/ui";
 import { formatTime } from "@/library/labels";
-import { COLORS, kindLabel } from "./colors";
+import { COLORS, kindLabel, pageSpan } from "./colors";
 
 type Props = {
   list: Annotation[];
@@ -45,7 +45,7 @@ export function AnnotationList({ list, readonly, selected, fresh, onJump, onDele
 function Card({ a, selected, fresh, onJump, onDelete, onCopy }: { a: Annotation; selected: boolean; fresh: boolean } & Pick<Props, "onJump" | "onDelete" | "onCopy">) {
   const mutate = useMutate();
   const color = a.color ?? "#ffd400";
-  const page = a.pageLabel || String(a.pageIndex + 1);
+  const page = pageSpan(a.pageLabel, a.pageIndex, !!a.position?.nextPageRects?.length);
   const update = (patch: Parameters<typeof api.annotationsUpdate>[1]) => mutate(() => api.annotationsUpdate(a.id, patch));
   return (
     <li

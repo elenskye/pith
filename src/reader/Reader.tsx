@@ -35,10 +35,10 @@ import { AppMarks, EditorViewer, compactPlan, readOutline, renderThumbnail, type
 import { api, type Annotation, type Copied, type CopyRequest, type PdfInfo, type ReadingState } from "@/shared/ipc";
 import { useMutate, useUi } from "@/shared/ui";
 import { Menu, Select, type MenuEntry } from "@/shared/controls";
-import { COLORS, DEFAULT_COLOR, excerptForCopy } from "./colors";
+import { COLORS, DEFAULT_COLOR, excerptForCopy, pageSpan } from "./colors";
 import { AnnotationList } from "./AnnotationList";
 import { assets, fetchPdf } from "./engine";
-import { fromDraft, toMark } from "./marks";
+import { fromDraft, splitDraft, toMark, toReshaped } from "./marks";
 import { Organize } from "./Organize";
 import { SignatureDialog } from "./Signature";
 import { LockDialog, PasswordPrompt, UnlockDialog } from "./Passwords";
@@ -97,7 +97,7 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
   const [left, setLeft] = useState<null | "outline" | "thumbs">(null);
   const [right, setRight] = useState(true);
   const [find, setFind] = useState<{ open: boolean; query: string; current: number; total: number; pending: boolean }>({ open: false, query: "", current: 0, total: 0, pending: false });
-  const [popup, setPopup] = useState<{ x: number; y: number; text: string; page: number } | null>(null);
+  const [popup, setPopup] = useState<{ x: number; y: number; text: string; page: number; last: number } | null>(null);
   const [menu, setMenu] = useState<null | "shapes" | "more">(null);
   const [cited, setCited] = useState(false);
   const shapesBtn = useRef<HTMLButtonElement>(null);
@@ -120,19 +120,31 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
   const listRef = useRef(list);
   listRef.current = list;
 
-  // ---- 新建、挪、删 ----
+  // ---- 新建、挪、拉大小、删 ----
+  // 刚建好的文本框：库里的标注交给引擎以后在页上写字
+  const [writeOn, setWriteOn] = useState<number | null>(null);
   const create = useCallback(
-    async (d: AppMarkDraft) => {
+    async (draft: AppMarkDraft) => {
       const v = viewer.current;
       if (!v || readonly) return;
-      const vb = v.pageView(d.page)?.viewport.viewBox as number[] | undefined;
-      const box: [number, number, number, number] = vb && vb.length === 4 ? [vb[0], vb[1], vb[2], vb[3]] : [0, 0, 612, 792];
-      const a = await mutate(() => api.annotationsCreate(fromDraft(d, attachmentId, box, v.label(d.page))));
+      const pageBox = (n: number): [number, number, number, number] | undefined => {
+        const vb = v.pageView(n)?.viewport.viewBox as number[] | undefined;
+        return vb && vb.length === 4 ? [vb[0], vb[1], vb[2], vb[3]] : undefined;
+      };
+      // 跨页选的字：只跨到下一页是一条，跨得更多每页一条
+      let a: Annotation | undefined;
+      for (const d of splitDraft(draft)) {
+        a = await mutate(() => api.annotationsCreate(fromDraft(d, attachmentId, pageBox(d.page) ?? [0, 0, 612, 792], v.label(d.page), pageBox(d.page + 1))));
+        if (!a) return;
+      }
       if (!a) return;
       setSelected(a.id);
-      if (a.kind === "note" || a.kind === "text") {
+      if (a.kind === "note") {
         setRight(true);
         setFresh(a.id);
+        setTool("select");
+      } else if (a.kind === "text") {
+        setWriteOn(a.id);
         setTool("select");
       }
     },
@@ -182,17 +194,22 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
         }),
       // 存签名、表单时认出改的是 PDF 自带的哪一条
       annotations: (n) => api.readerPdfAnnotations(attachmentId, n, pw.current),
-      onPage: (n, label) => {
-        setPage({ n, label });
-        remember({ pageIndex: n - 1 });
-      },
+      onPage: (n, label) => setPage({ n, label }),
       onScale: (s) => {
         setScale((cur) => (ZOOMS.some((z) => z.value === cur && cur.startsWith("page")) ? cur : String(Math.round(s * 100) / 100)));
       },
       onFind: (current, total, { pending: busy }) => setFind((f) => ({ ...f, current, total, pending: busy })),
     });
     viewer.current = v;
+    // 读到哪（第 7 期）：页、这一页滚到哪（左上角的 PDF 坐标）、缩放，照 Zotero 的样子存。打开、跳转完了才开始记
+    let restored = false;
+    v.events.on("updateviewarea", ({ location }: { location?: { pageNumber: number; top: number; left: number; scale: number | string } }) => {
+      if (!location || !restored) return;
+      const scale = typeof location.scale === "number" ? Math.round(location.scale) / 100 : location.scale;
+      remember({ pageIndex: location.pageNumber - 1, top: location.top, left: location.left, scale });
+    });
     const m = new AppMarks(v, {
+      acrossPages: true,
       onCreate: (d) => void createRef.current(d),
       onSelect: (id) => {
         setSelected(id === null ? null : Number(id));
@@ -207,6 +224,13 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
         if (!from || !to) return;
         void mutate(() => api.annotationsUpdate(Number(id), { moved: [to.x - from.x, to.y - from.y] }));
       },
+      onResize: (id, resized) => {
+        const a = listRef.current.find((x) => String(x.id) === id);
+        const old = a && toMark(a);
+        if (old) void mutate(() => api.annotationsUpdate(Number(id), { reshaped: toReshaped(old.kind, resized) }));
+      },
+      // 文本框在页上写完了
+      onText: (id, text) => void mutate(() => api.annotationsUpdate(Number(id), { text })),
     });
     marks.current = m;
     m.setMarks(listRef.current.map(toMark).filter((x): x is AppMark => x !== null));
@@ -231,9 +255,15 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
           return;
         }
         const saved = doc.data?.state ?? null;
-        if (saved?.scale && typeof saved.scale === "number" && !openAt) v.zoom(saved.scale);
+        if (saved?.scale !== undefined && !openAt && (typeof saved.scale === "number" || saved.scale === "page-fit" || saved.scale === "page-width")) {
+          v.zoom(saved.scale);
+          setScale(String(saved.scale));
+        }
         const to = openAt ?? (saved ? saved.pageIndex + 1 : 1);
-        if (to > 1 && to <= pdf.numPages) v.goToPage(to);
+        // 接着上次读到的地方：那一页里滚到的位置也回去
+        if (!openAt && saved && typeof saved.top === "number" && to <= pdf.numPages) v.goToPoint(to, { x: saved.left, y: saved.top });
+        else if (to > 1 && to <= pdf.numPages) v.goToPage(to);
+        setTimeout(() => (restored = true), 300);
         // 引用点开：在那一页亮出这一段
         if (passage !== undefined) {
           const spot = await api.kbPassageMarks(passage).catch(() => null);
@@ -267,7 +297,11 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
   // ---- 库里的标注交给引擎画；选中、工具、颜色跟着 ----
   useEffect(() => {
     marks.current?.setMarks(list.map(toMark).filter((x): x is AppMark => x !== null));
-  }, [list, status]);
+    if (writeOn !== null && list.some((a) => a.id === writeOn)) {
+      marks.current?.editText(String(writeOn));
+      setWriteOn(null);
+    }
+  }, [list, status, writeOn]);
   useEffect(() => marks.current?.select(selected === null ? null : String(selected)), [selected]);
   useEffect(() => {
     marks.current?.setTool(readonly ? "select" : tool);
@@ -343,7 +377,7 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
     if (tool !== "select") return;
     setTimeout(() => {
       const b = marks.current?.selectionBox();
-      setPopup(b ? { x: b.client.left + b.client.width / 2, y: b.client.bottom, text: b.text, page: b.page } : null);
+      setPopup(b ? { x: b.client.left + b.client.width / 2, y: b.client.bottom, text: b.text, page: b.page, last: b.last } : null);
     }, 0);
   };
   const fromPopup = (kind: "highlight" | "underline" | "strikeout", c: string) => {
@@ -698,7 +732,7 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
             fresh={fresh}
             onJump={jump}
             onDelete={(id) => void remove([id])}
-            onCopy={(a) => void copy(excerptForCopy(a.text ?? "", a.pageLabel, a.pageIndex))}
+            onCopy={(a) => void copy(excerptForCopy(a.text ?? "", pageSpan(a.pageLabel, a.pageIndex, !!a.position?.nextPageRects?.length), a.pageIndex))}
           />
         )}
       </div>
@@ -725,7 +759,8 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
           color={color}
           onMark={fromPopup}
           onCopy={() => {
-            void copy(excerptForCopy(popup.text, viewer.current?.label(popup.page) ?? null, popup.page - 1));
+            const label = (n: number) => viewer.current?.label(n) ?? String(n);
+            void copy(excerptForCopy(popup.text, popup.last > popup.page ? `${label(popup.page)}–${label(popup.last)}` : label(popup.page), popup.page - 1));
             setPopup(null);
           }}
         />

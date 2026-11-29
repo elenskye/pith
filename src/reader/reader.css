@@ -57,6 +57,21 @@
 .engine-pdf-mark-outline { stroke: var(--color-accent); stroke-width: 1.5; }
 .engine-pdf-mark[data-selected="true"][data-kind="highlight"] .engine-pdf-mark-fill { opacity: .5; }
 .engine-pdf-mark-draft { opacity: .6; }
+/* 选中后拉大小的手柄（第 7 期）：纸色的小方块、强调色的边；停在上面换光标 */
+.engine-pdf-mark-handle { fill: var(--color-surface); stroke: var(--color-accent); stroke-width: 1.5; }
+.rl-viewer[data-engine-mark-handle="nwse"] { cursor: nwse-resize; }
+.rl-viewer[data-engine-mark-handle="nesw"] { cursor: nesw-resize; }
+.rl-viewer[data-engine-mark-handle="point"] { cursor: crosshair; }
+/* 文本框在页上写字：和画出来的字一个样子（页是白纸，明暗都一样），只多一道强调色的框 */
+.engine-pdf-mark-editor {
+  font-family: var(--font-sans);
+  color: color-mix(in srgb, var(--engine-pdf-mark-color, currentColor) 45%, black);
+  background: rgb(255 255 255 / .88);
+  border: 1.5px solid var(--color-accent);
+  border-radius: 2px;
+  outline: none;
+  caret-color: var(--color-accent);
+}
 
 /* 引用点开：亮出的那一段（慢慢浮出来，像一滴墨晕开） */
 .engine-pdf-spot {

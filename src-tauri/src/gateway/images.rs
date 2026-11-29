@@ -49,6 +49,38 @@ pub fn save(dir: &Path, bytes: Vec<u8>, media_type: &str, label: &str) -> Result
     Ok(Image { media_type: media_type.into(), sha256: sha, label: label.into(), data: Some(Arc::new(bytes)) })
 }
 
+/// 删了对话以后（1.2.0 第 7 期）：哪条消息都不再用到的页图删掉。同一张图几段对话共用，按消息里记的 SHA-256 找；
+/// 放了不到一小时的不删（正在回答的那一回还没存进消息）。交回删了几张
+pub fn sweep(c: &rusqlite::Connection, dir: &Path) -> Result<usize, String> {
+    sweep_older(c, dir, std::time::Duration::from_secs(3600))
+}
+
+pub(crate) fn sweep_older(c: &rusqlite::Connection, dir: &Path, age: std::time::Duration) -> Result<usize, String> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Ok(0) };
+    let re = regex::Regex::new(r#""sha256"\s*:\s*"([0-9a-f]{64})""#).map_err(|e| e.to_string())?;
+    let mut used = std::collections::HashSet::new();
+    let mut st = c.prepare("SELECT body FROM messages WHERE body LIKE '%\"sha256\"%'").map_err(crate::common::err)?;
+    let mut rows = st.query([]).map_err(crate::common::err)?;
+    while let Some(r) = rows.next().map_err(crate::common::err)? {
+        let body: String = r.get(0).map_err(crate::common::err)?;
+        used.extend(re.captures_iter(&body).map(|m| m[1].to_string()));
+    }
+    let now = std::time::SystemTime::now();
+    let mut n = 0;
+    for e in entries.flatten() {
+        let path = e.path();
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        if stem.len() != 64 || !stem.bytes().all(|b| b.is_ascii_hexdigit()) || used.contains(stem) {
+            continue;
+        }
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| now.duration_since(t).ok()).is_some_and(|d| d >= age);
+        if old && std::fs::remove_file(&path).is_ok() {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 fn file(dir: &Path, sha: &str, media_type: &str) -> PathBuf {
     let ext = if media_type == "image/png" { "png" } else { "jpg" };
     dir.join(format!("{sha}.{ext}"))
@@ -141,6 +173,26 @@ mod tests {
     fn result(n: usize) -> Message {
         let images = (0..n).map(|i| Image { media_type: "image/jpeg".into(), sha256: format!("s{i}"), label: format!("第 {i} 页"), data: Some(Arc::new(vec![1, 2, 3])) }).collect();
         Message { role: super::super::Role::User, parts: vec![Part::ToolResult { call_id: "c".into(), output: "字".into(), is_error: false, images }] }
+    }
+
+    #[test]
+    fn deleting_chats_sweeps_page_images_nobody_uses() {
+        let c = crate::db::tests::memory_db();
+        let dir = std::env::temp_dir().join(format!("pith-chat-images-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let kept = save(&dir, vec![1, 2, 3], "image/jpeg", "第 1 页").unwrap();
+        let gone = save(&dir, vec![4, 5, 6], "image/png", "第 2 页").unwrap();
+        std::fs::write(dir.join("notes.txt"), "别的文件不动").unwrap();
+        c.execute_batch("INSERT INTO conversations (id, uid, title, created_at, updated_at) VALUES (1, 'C1', 'x', 't', 't');").unwrap();
+        let body = serde_json::json!({ "parts": [{ "images": [{ "mediaType": "image/jpeg", "sha256": kept.sha256, "label": "第 1 页" }] }] });
+        c.execute("INSERT INTO messages (conversation_id, position, author, body, created_at) VALUES (1, 0, 'pith', ?1, 't')", [body.to_string()]).unwrap();
+        // 刚存的（正在回答的那一回）不删
+        assert_eq!(sweep(&c, &dir).unwrap(), 0);
+        assert_eq!(sweep_older(&c, &dir, std::time::Duration::ZERO).unwrap(), 1);
+        assert!(file(&dir, &kept.sha256, "image/jpeg").exists(), "消息里用到的留着");
+        assert!(!file(&dir, &gone.sha256, "image/png").exists());
+        assert!(dir.join("notes.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

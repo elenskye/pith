@@ -4,6 +4,7 @@ import {
   api,
   type AttachmentDetail,
   type ChildAttachment,
+  type PdfText,
   type CollectionDetail,
   type CreatorInput,
   type ItemDetail,
@@ -570,6 +571,23 @@ function Item({ d, onSelect, onGone }: { d: ItemDetail; onSelect: (s: Selection)
   );
 }
 
+/** 后台读字读到哪（1.2.0 第 7 期）：读完的全文能搜、能问 */
+function pdfTextLabel(t: PdfText | null): { text: string; title: string; warn?: boolean } | null {
+  if (!t) return null;
+  switch (t.status) {
+    case "done":
+      return { text: "全文能搜", title: `后台读完了 ${t.pages} 页：文献库搜得到里面的字，对话里能找、能读` };
+    case "reading":
+      return { text: t.pages ? `在读 ${t.done}/${t.pages} 页` : "在读", title: "后台在读这份 PDF 的字（扫描页在本机识别）；读完全文就能搜" };
+    case "queued":
+      return { text: "排着读", title: "后台还没读到这一份；读完全文就能搜（设置 › 知识库与检索 看进度）" };
+    case "locked":
+      return { text: "要密码，没读", title: "这份 PDF 打开要密码，后台读不了；在阅读器里输了密码能看，「去掉密码」存一份就能读", warn: true };
+    default:
+      return { text: "读不了", title: "这份 PDF 打不开或坏了，后台读不出字", warn: true };
+  }
+}
+
 function ChildRow({ a, onSelect }: { a: ChildAttachment; onSelect: (s: Selection) => void }) {
   const missing = a.status === "missing";
   return (
@@ -579,6 +597,7 @@ function ChildRow({ a, onSelect }: { a: ChildAttachment; onSelect: (s: Selection
         <b>{a.title || contentTypeLabel(a.contentType)}</b>
         {a.annotationCount > 0 && <small title="标注数">{a.annotationCount} 处标注</small>}
         {missing ? <small className="is-warn">文件缺失</small> : a.size !== null && <small className="num">{formatSize(a.size)}</small>}
+        <PdfTextNote t={a.pdfText} />
       </button>
       <span className="pd-file-acts">
       <ParseButton id={a.id} title={a.title || contentTypeLabel(a.contentType)} contentType={a.contentType} status={a.status} />
@@ -587,6 +606,11 @@ function ChildRow({ a, onSelect }: { a: ChildAttachment; onSelect: (s: Selection
       </span>
     </li>
   );
+}
+
+function PdfTextNote({ t }: { t: PdfText | null }) {
+  const l = pdfTextLabel(t);
+  return l ? <small className={l.warn ? "is-warn" : undefined} title={l.title}>{l.text}</small> : null;
 }
 
 function Attachment({ d, onSelect, onGone }: { d: AttachmentDetail; onSelect: (s: Selection) => void; onGone: () => void }) {
@@ -616,6 +640,11 @@ function Attachment({ d, onSelect, onGone }: { d: AttachmentDetail; onSelect: (s
         {d.originalPath && <F label="原位置">{d.originalPath}</F>}
         {d.url && <F label="网址">{d.url}</F>}
         {d.annotationCount > 0 && <F label="标注">{d.annotationCount} 处</F>}
+        {d.pdfText && (
+          <F label="全文">
+            <span title={pdfTextLabel(d.pdfText)?.title}>{pdfTextLabel(d.pdfText)?.text}</span>
+          </F>
+        )}
         {!d.parent && d.kind !== "embedded_image" && (
           <F label="集合">
             <CollectionsEditor collections={d.collections} target={target} disabled={locked} />

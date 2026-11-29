@@ -87,7 +87,11 @@ export type ChildAttachment = {
   url: string | null;
   readable: boolean;
   annotationCount: number;
+  /** 后台读字读到哪（只有能读的 PDF 有） */
+  pdfText: PdfText | null;
 };
+/** 一份 PDF 后台读字读到哪：排着、在读、读完、要密码、读不了 */
+export type PdfText = { status: "queued" | "reading" | "done" | "locked" | "failed"; done: number; pages: number };
 export type ChildNote = { id: number; title: string | null; preview: string };
 
 export type ItemDetail = {
@@ -139,6 +143,7 @@ export type AttachmentDetail = {
   note: string | null;
   annotationCount: number;
   readable: boolean;
+  pdfText: PdfText | null;
   createdAt: string;
   deletedAt: string | null;
 };
@@ -287,6 +292,8 @@ export type AnnotationPosition = {
   fontSize?: number;
   shape?: "rectangle" | "ellipse" | "line" | "arrow";
   points?: number[];
+  /** 文字标注跨到下一页（Zotero 的格式）：下一页上的框 */
+  nextPageRects?: number[][];
 };
 
 export type Annotation = {
@@ -330,10 +337,15 @@ export type NewAnnotation = {
   shape?: "rectangle" | "ellipse" | "line" | "arrow";
   /** 直线、箭头 [x1, y1, x2, y2] */
   points?: [number, number, number, number];
+  /** 文字标注跨到下一页：下一页上的框（未合并）和下一页的页面框 */
+  nextPageRects?: [number, number, number, number][];
+  nextPageBox?: [number, number, number, number];
 };
 
-/** moved：挪了 [dx, dy]（PDF 坐标；便签、文本框、手绘、形状） */
-export type AnnotationPatch = { color?: string; comment?: string; text?: string; moved?: [number, number] };
+/** 拉了大小的新位置：文本框、矩形、椭圆一个框；直线、箭头再给起点终点；手绘给笔画（笔数、点数不变） */
+export type Reshaped = { rects?: [number, number, number, number][]; points?: [number, number, number, number]; paths?: number[][] };
+/** moved：挪了 [dx, dy]（PDF 坐标；便签、文本框、手绘、形状）；reshaped：拉了大小 */
+export type AnnotationPatch = { color?: string; comment?: string; text?: string; moved?: [number, number]; reshaped?: Reshaped };
 
 /** 阅读器里查找的结果（engine-pdf 的 find，Web 套件的 FindResult 一样的样子） */
 /** 1.2.0 第 5 期：整理、填表要的（页数、有没有密码、表单字段、PDF 自己的目录） */

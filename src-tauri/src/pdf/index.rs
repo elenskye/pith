@@ -351,6 +351,15 @@ pub fn read_one(db: &impl crate::kb::Db, attachments: &std::path::Path, ix: &Ind
     Ok(true)
 }
 
+/// 后台读字让着前台：这条线程照 macOS 的 utility 档跑（省电、不抢打开 App、翻页、回答的 CPU；本机识别也跟着降）
+fn lower_priority() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: 只改调用它的这条线程自己的 QoS，参数是系统定义的常量；失败（返回非 0）就照原来的档跑
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
 /// 起后台线程（App 启动时一次）
 pub fn start(app: &tauri::AppHandle, ix: Arc<Indexer>) {
     use tauri::Manager;
@@ -361,6 +370,7 @@ pub fn start(app: &tauri::AppHandle, ix: Arc<Indexer>) {
     std::thread::Builder::new()
         .name("pith-pdf-index".into())
         .spawn(move || {
+            lower_priority();
             let state = app.state::<crate::AppState>();
             ix.paused.store(state.with_db(|c| crate::metadata::setting(c, PAUSED_KEY)).ok().flatten().as_deref() == Some("1"), Ordering::SeqCst);
             // 启动时别和打开 App 抢

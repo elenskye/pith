@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@elenskye/engine-pdf-web':
-        specifier: link:../personal-engine-studio/engine-pdf/web
-        version: link:../personal-engine-studio/engine-pdf/web
+        specifier: link:src/vendor/engine-pdf-web
+        version: link:src/vendor/engine-pdf-web
       '@fontsource-variable/newsreader':
         specifier: ^5.3.0
         version: 5.3.0

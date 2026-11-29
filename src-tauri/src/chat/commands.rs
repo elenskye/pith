@@ -97,7 +97,14 @@ pub fn chat_rename(state: State<AppState>, uid: String, title: String) -> Result
 
 #[tauri::command]
 pub fn chat_delete(state: State<AppState>, uid: String) -> Result<(), String> {
-    state.with_db(|c| store::delete(c, &uid))
+    state.with_db(|c| {
+        store::delete(c, &uid)?;
+        // 这段对话里的页图别处没用到就删掉（删不掉不挡删对话）
+        if let Err(e) = crate::gateway::images::sweep(c, &state.paths.chat_images) {
+            eprintln!("清页图失败：{e}");
+        }
+        Ok(())
+    })
 }
 
 #[tauri::command]

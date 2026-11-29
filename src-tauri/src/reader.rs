@@ -43,7 +43,7 @@ pub struct ReaderDoc {
     pub state: Option<Value>,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Annotation {
     pub id: i64,
@@ -100,6 +100,12 @@ pub struct NewAnnotation {
     /// 直线、箭头：[起点 x, 起点 y, 终点 x, 终点 y]
     #[serde(default)]
     pub points: Option<[f64; 4]>,
+    /// 文字标注跨到下一页（1.2.0 第 7 期，Zotero 的 `nextPageRects`）：下一页上选区的矩形（未合并）
+    #[serde(default)]
+    pub next_page_rects: Option<Vec<[f64; 4]>>,
+    /// 下一页的页面框（裁矩形用；不给照这一页的）
+    #[serde(default)]
+    pub next_page_box: Option<[f64; 4]>,
 }
 
 impl NewAnnotation {
@@ -121,6 +127,8 @@ impl NewAnnotation {
             font_size: None,
             shape: None,
             points: None,
+            next_page_rects: None,
+            next_page_box: None,
         }
     }
 }
@@ -138,6 +146,20 @@ pub struct AnnotationPatch {
     /// 挪了一段：[dx, dy]（PDF 坐标）。便签、文本框、手绘、形状能挪；文字标注跟着字，不挪
     #[serde(default)]
     pub moved: Option<[f64; 2]>,
+    /// 拉了大小（1.2.0 第 7 期）：新的位置。文本框、矩形、椭圆给 rects（一个框）；直线、箭头再给 points；手绘给 paths（笔数、点数不变）
+    #[serde(default)]
+    pub reshaped: Option<Reshaped>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reshaped {
+    #[serde(default)]
+    pub rects: Vec<[f64; 4]>,
+    #[serde(default)]
+    pub points: Option<[f64; 4]>,
+    #[serde(default)]
+    pub paths: Option<Vec<Vec<f64>>>,
 }
 
 // ---------------- 附件 ----------------
@@ -409,7 +431,13 @@ pub fn annotation_create(c: &Connection, n: &NewAnnotation) -> Result<(Annotatio
                 return Err("没有选中文字（这一页可能是扫描图片，没有文字层）".into());
             }
             check_text_len(&text)?;
-            (merge_rects(&n.rects, b), Some(text), json!({}))
+            let next = n.next_page_rects.as_deref().unwrap_or_default();
+            if next.len() > MAX_RECTS {
+                return Err("选中的内容太多".into());
+            }
+            let nb = n.next_page_box.filter(|nb| nb.iter().all(|v| v.is_finite()) && nb[2] - nb[0] >= 1.0 && nb[3] - nb[1] >= 1.0).unwrap_or(b);
+            let next = merge_rects(next, nb);
+            (merge_rects(&n.rects, b), Some(text), if next.is_empty() { json!({}) } else { json!({ "nextPageRects": next }) })
         }
         "note" | "text" => {
             if n.rects.len() != 1 {
@@ -515,6 +543,43 @@ fn shift_position(position: &Value, dx: f64, dy: f64) -> Value {
     p
 }
 
+/// 拉了大小：换掉位置里的框、线、笔画（别的键不动）。文字标注跟着字、便签是图标，不能拉
+fn reshape_position(kind: &str, position: &Value, r: &Reshaped) -> Result<Value, String> {
+    let ok = |v: &[f64]| v.iter().all(|x| x.is_finite() && x.abs() < 100_000.0);
+    let norm = |q: [f64; 4]| [q[0].min(q[2]), q[1].min(q[3]), q[0].max(q[2]), q[1].max(q[3])].map(round3);
+    let mut p = position.clone();
+    let obj = p.as_object_mut().ok_or("这条标注的位置坏了")?;
+    let shape = obj.get("shape").and_then(Value::as_str).unwrap_or("rectangle").to_string();
+    match kind {
+        "text" | "shape" => {
+            let [q] = r.rects.as_slice() else { return Err("拉大小要给一个框".into()) };
+            if !ok(q) {
+                return Err("位置不对".into());
+            }
+            let q = norm(*q);
+            if q[2] - q[0] < 1.0 || q[3] - q[1] < 1.0 {
+                return Err("框太小了".into());
+            }
+            obj.insert("rects".into(), json!([q]));
+            if kind == "shape" && matches!(shape.as_str(), "line" | "arrow") {
+                let pt = r.points.filter(|pt| ok(pt)).ok_or("直线要有起点和终点")?;
+                obj.insert("points".into(), json!(pt.map(round3)));
+            }
+        }
+        "ink" => {
+            let old: Vec<usize> = obj.get("paths").and_then(Value::as_array).into_iter().flatten().map(|a| a.as_array().map_or(0, Vec::len)).collect();
+            let paths = r.paths.as_ref().ok_or("手绘要给笔画")?;
+            if paths.len() != old.len() || paths.iter().zip(&old).any(|(a, n)| a.len() != *n || !ok(a)) {
+                return Err("手绘的笔画对不上，请刷新".into());
+            }
+            obj.insert("paths".into(), json!(paths.iter().map(|a| a.iter().copied().map(round3).collect::<Vec<_>>()).collect::<Vec<_>>()));
+        }
+        "highlight" | "underline" | "strikeout" => return Err("文字标注跟着字，不能拉大小".into()),
+        _ => return Err("这种标注不能拉大小".into()),
+    }
+    Ok(p)
+}
+
 /// 这些标注都在、没删、能改；返回它们所在的附件（去重）
 fn editable_targets(c: &Connection, ids: &[i64], deleted: bool) -> Result<Vec<i64>, String> {
     if ids.is_empty() {
@@ -566,6 +631,11 @@ pub fn annotation_update(c: &Connection, id: i64, p: &AnnotationPatch) -> Result
         }
         let moved = shift_position(&serde_json::from_str(&position).unwrap_or(Value::Null), dx, dy);
         tx.execute("UPDATE annotations SET position = ?1 WHERE id = ?2", params![moved.to_string(), id]).map_err(err)?;
+    }
+    if let Some(r) = &p.reshaped {
+        let (kind, position): (String, String) = tx.query_row("SELECT kind, position FROM annotations WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+        let next = reshape_position(&kind, &serde_json::from_str(&position).unwrap_or(Value::Null), r)?;
+        tx.execute("UPDATE annotations SET position = ?1 WHERE id = ?2", params![next.to_string(), id]).map_err(err)?;
     }
     tx.execute("UPDATE annotations SET updated_at = ?1 WHERE id = ?2", params![now, id]).map_err(err)?;
     tx.commit()?;

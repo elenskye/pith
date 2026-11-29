@@ -39,6 +39,7 @@ import type {
   RunDetail,
   Target,
   ZoteroPreview,
+  PdfText,
 } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
@@ -85,6 +86,12 @@ const colls: MColl[] = [
 const dismissed = new Set<string>();
 
 // ---- 阅读：合成 PDF 与标注 ----
+/** 1.2.0 第 7 期：后台读字读到哪（模拟：第一份读完、别的在读） */
+function mockPdfText(a: MAtt): PdfText | null {
+  if (!readable(a)) return null;
+  return a.id % 2 ? { status: "done", done: 12, pages: 12 } : { status: "reading", done: 3, pages: 9 };
+}
+
 const readable = (a: MAtt) => a.status === "ok" && a.contentType === "application/pdf";
 const annCount = (id: number) => anns.filter((x) => x.attachmentId === id && !x.deletedAt).length;
 type MAnn = Annotation & { attachmentId: number; deletedAt: string | null };
@@ -341,7 +348,7 @@ function itemDetail(i: MItem): ItemDetail {
     abstract: i.fields.abstractNote ?? null, extra: i.fields.extra ?? null,
     otherFields: Object.entries(i.fields).filter(([k]) => !shown.includes(k)).map(([name, value]) => ({ name, value })).sort((a, b) => a.name.localeCompare(b.name)),
     tags: [...i.tags].sort(), collections: named(i.collectionIds),
-    attachments: atts.filter((a) => a.itemId === i.id && !a.deletedAt).map((a) => ({ id: a.id, title: a.title, kind: a.kind, contentType: a.contentType, status: a.status, size: a.size, url: null, readable: readable(a), annotationCount: annCount(a.id) })),
+    attachments: atts.filter((a) => a.itemId === i.id && !a.deletedAt).map((a) => ({ id: a.id, title: a.title, kind: a.kind, contentType: a.contentType, status: a.status, size: a.size, url: null, readable: readable(a), annotationCount: annCount(a.id), pdfText: mockPdfText(a) })),
     notes: notes.filter((n) => n.itemId === i.id && !n.deletedAt).map((n) => ({ id: n.id, title: n.title, preview: n.text.split("\n").slice(1).join(" ") })),
     source: i.source, createdAt: i.createdAt, updatedAt: i.updatedAt, deletedAt: i.deletedAt,
   };
@@ -646,7 +653,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   attachments_get: ({ id }): AttachmentDetail => {
     const a = atts.find((x) => x.id === id) ?? fail("找不到这个附件，可能已被删除");
     const parent = a.itemId ? findItem(a.itemId) : null;
-    return { id: a.id, uid: `A${a.id}`, kind: a.kind, title: a.title, originalName: a.originalName, originalPath: null, url: null, contentType: a.contentType, status: a.status, size: a.size, sha256: null, parent: parent ? { kind: "item", id: parent.id, title: parent.fields.title ?? null } : null, tags: a.tags, collections: named(a.collectionIds), note: null, annotationCount: annCount(a.id), readable: readable(a), createdAt: a.createdAt, deletedAt: a.deletedAt };
+    return { id: a.id, uid: `A${a.id}`, kind: a.kind, title: a.title, originalName: a.originalName, originalPath: null, url: null, contentType: a.contentType, status: a.status, size: a.size, sha256: null, parent: parent ? { kind: "item", id: parent.id, title: parent.fields.title ?? null } : null, tags: a.tags, collections: named(a.collectionIds), note: null, annotationCount: annCount(a.id), readable: readable(a), pdfText: mockPdfText(a), createdAt: a.createdAt, deletedAt: a.deletedAt };
   },
   app_open_url: ({ url }) => void console.info(`（预览）打开网址：${url}`),
   reader_get: ({ id }) => {
@@ -681,6 +688,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
       ...(n.kind === "ink" ? { paths: n.paths, width: n.width ?? 2 } : { rects }),
       ...(n.kind === "text" ? { fontSize: n.fontSize ?? 12 } : {}),
       ...(n.kind === "shape" ? { shape: n.shape, width: n.width ?? 2, ...(n.points ? { points: n.points } : {}) } : {}),
+      ...(markup && n.nextPageRects?.length ? { nextPageRects: n.nextPageRects } : {}),
     };
     anns.push(a);
     const { attachmentId: _, deletedAt: __, ...out } = a;
@@ -697,6 +705,12 @@ const handlers: Record<string, (a: Args) => unknown> = {
       const [dx, dy] = p.moved;
       const mv = (v: number[]) => v.map((x, i) => x + (i % 2 ? dy : dx));
       a.position = { ...a.position, rects: a.position.rects?.map(mv), paths: a.position.paths?.map(mv), points: a.position.points ? mv(a.position.points) : undefined };
+    }
+    // 第 7 期：拉了大小（真正的检查在 Rust）
+    if (p.reshaped && a.position) {
+      if (["highlight", "underline", "strikeout", "note"].includes(a.kind)) fail("这种标注不能拉大小");
+      const r = p.reshaped;
+      a.position = { ...a.position, ...(r.rects?.length ? { rects: r.rects } : {}), ...(r.points ? { points: r.points } : {}), ...(r.paths ? { paths: r.paths } : {}) };
     }
     a.updatedAt = now();
     const { attachmentId: _, deletedAt: __, ...out } = a;

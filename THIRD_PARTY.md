@@ -17,6 +17,7 @@
 | sha2 / md-5 | 0.11.1 / 0.11.0 | MIT OR Apache-2.0 | 附件复制进文件库时边写边算 SHA-256 / MD5（Phase 2） | https://github.com/RustCrypto/hashes |
 | ureq（features: native-tls、gzip） | 3.5.1 | MIT OR Apache-2.0 | 联网补全的 HTTP 请求（Phase 5，`decisions/0012`）；v0.2 W3 起也用来调用 Anthropic 的 Messages API（流式，`decisions/0018`） | https://github.com/algesten/ureq |
 | security-framework | 3.7.0 | MIT OR Apache-2.0 | 正式版把 Anthropic API 密钥存进 macOS 钥匙串（v0.2 W3，`decisions/0018`；此前已是 native-tls 的间接依赖） | https://github.com/kornelski/rust-security-framework |
+| libc | 0.2.191 | MIT OR Apache-2.0 | 后台读 PDF 的线程降到 macOS 的 utility 档（1.2.0 第 7 期，`pdf/index.rs`；此前已是间接依赖） | https://github.com/rust-lang/libc |
 | objc2 / block2 / objc2-foundation | 0.6.5 / 0.6.2 / 0.3.2 | MIT | 换配色的水面：调 WKWebView 的 `takeSnapshot`（1.0.4，`decisions/0033`；本来就是 Tauri（wry）的间接依赖，只在 macOS 上编译） | https://github.com/madsmtm/objc2 |
 | objc2-app-kit / objc2-web-kit / objc2-core-graphics / objc2-core-foundation | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 同上：NSImage → CGImage → 原始像素（只开用到的几项特性） | https://github.com/madsmtm/objc2 |
 | regex | 1.13.1 | MIT OR Apache-2.0 | 排版 Agent：核对模型给的文字规则、模拟模型认题注（v0.2 W3；文档引擎已在用） | https://github.com/rust-lang/regex |
@@ -182,9 +183,9 @@ pdf-extract 删掉了（1.2.0 第 1 期）：事实调查、联网、概念研�
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| engine-pdf（features: pdfium、fake；测试另开 samples） | 0.8.0（git tag `v0.8.0`） | 站主自己的（UNLICENSED） | PDF 取字（PDFKit）、扫描页本机识别（Vision）、页标签、Mathpix（报价、上传、记账在引擎的共用账本）；`fake` 是模拟模式的 Mathpix | https://github.com/elenskye/engine-pdf |
+| engine-pdf（features: pdfium、fake；测试另开 samples） | 0.10.0（git tag `v0.10.0`） | 站主自己的（UNLICENSED） | PDF 取字（PDFKit）、扫描页本机识别（Vision）、页标签、Mathpix（报价、上传、记账在引擎的共用账本）；`fake` 是模拟模式的 Mathpix | https://github.com/elenskye/engine-pdf |
 | engine-core | 0.4.1（git tag `v0.4.1`，engine-pdf 带入） | 站主自己的（UNLICENSED） | 取消、花钱的规矩和共用账本 | https://github.com/elenskye/engine-core |
-| @elenskye/engine-pdf-web（engine-pdf 的 `web/`，前端） | 0.9.0 开发中（`link:` 本机的 engine-pdf/web，第 7 期改钉 tag） | 站主自己的（UNLICENSED） | 阅读器（1.2.0 第 4 期）：PDF.js 的视图、查找结果高亮、库里的标注画在页上（`AppMarks`）、跳页亮框、目录、缩略图；用 Pith 的 pdfjs-dist（同一份） | https://github.com/elenskye/engine-pdf |
+| @elenskye/engine-pdf-web（engine-pdf 的 `web/`，前端） | 0.10.0（tag `v0.10.0` 编译好放在 `src/vendor/engine-pdf-web/`，`scripts/engine-web.sh --sync`） | 站主自己的（UNLICENSED） | 阅读器（1.2.0 第 4 期）：PDF.js 的视图、查找结果高亮、库里的标注画在页上（`AppMarks`，第 7 期加拉大小、跨页、页上写字）、跳页亮框、目录、缩略图；用 Pith 的 pdfjs-dist（同一份） | https://github.com/elenskye/engine-pdf |
 | PDFium | chromium/8085（libviprs 的预编译静态库，`scripts/pdfium.sh` 从 engine-pdf 克隆） | BSD-3-Clause | engine-pdf 的 `pdfium`：补回 PDFKit 取丢的连字、收紧中文行框（静态链接，约 +7 MiB） | https://github.com/libviprs/libviprs-dep/releases/tag/pdfium-8085 |
 
 - engine-pdf 带入的第三方依赖（lopdf、pdfium-render、objc2-pdf-kit、objc2-vision 等，都是 MIT / Apache-2.0 / Zlib 一类）见它自己的 `THIRD_PARTY.md`。

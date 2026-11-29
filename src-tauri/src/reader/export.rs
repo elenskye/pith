@@ -113,6 +113,19 @@ pub fn mark(a: &Annotation) -> Option<Mark> {
     Some(Mark { source: 0, page, rect: rect(r), author: a.author_name.clone(), contents, kind })
 }
 
+/// 一条标注 → 引擎的几项：跨到下一页的文字标注（Zotero 的 `nextPageRects`）在下一页上再一项
+pub fn marks(a: &Annotation) -> Vec<Mark> {
+    let Some(first) = mark(a) else { return Vec::new() };
+    let mut out = vec![first];
+    if let Some(next) = a.position.get("nextPageRects").filter(|_| matches!(a.kind.as_str(), "highlight" | "underline" | "strikeout")) {
+        let mut b = a.clone();
+        b.page_index += 1;
+        b.position = serde_json::json!({ "pageIndex": b.page_index, "rects": next });
+        out.extend(mark(&b));
+    }
+    out
+}
+
 /// 把这些标注加进 PDF，交回新文件的字节。几条加不进去（位置坏了）不挡别的；交回（字节, 加进去的条数）
 pub fn annotated(bytes: &[u8], list: &[Annotation], password: Option<&zeroize::Zeroizing<String>>) -> Result<(Vec<u8>, usize), String> {
     let doc = super::copy::open(bytes, password)?;
@@ -120,7 +133,7 @@ pub fn annotated(bytes: &[u8], list: &[Annotation], password: Option<&zeroize::Z
         return Err("这份 PDF 有密码：先在「⋯」里「去掉密码」存一份，再从那一份导出带标注的副本。".into());
     }
     let total = doc.page_count();
-    let add: Vec<Mark> = list.iter().filter_map(mark).filter(|m| m.page <= total).collect();
+    let add: Vec<Mark> = list.iter().flat_map(marks).filter(|m| m.page <= total).collect();
     let n = add.len();
     let plan = Plan { add, ..Default::default() };
     let out = engine_pdf::edit::apply(&doc, &[], &plan, &Save::default(), &engine_pdf::Cancel::new()).map_err(|e| format!("导出失败：{e}"))?;

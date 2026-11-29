@@ -41,6 +41,8 @@ zeroize = "1.9"
 # 只有 Mac 用得上的依赖（钥匙串）。Linux 上不编译，云端开发环境才编得过（CLAUDE.md 规则 7）
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
+# 后台读 PDF 的线程降到 utility 档（pdf/index.rs；已经是间接依赖）
+libc = "0.2"
 # 换配色的水面扭曲：让 WKWebView 拍一张当前的样子（src/snapshot.rs）。都是 Tauri（wry）已经在用的版本，只开要的几项
 objc2 = "0.6"
 block2 = "0.6"
