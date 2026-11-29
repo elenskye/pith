@@ -1,4 +1,5 @@
 // 阅读器右侧的标注列表：按页内顺序；点一条跳回 PDF 原处；选中后可改颜色、评论、摘录文字，复制、删除。
+// 文本框（text）的字就在这里写：刚放下的直接进入编辑。
 import { Copy, Trash2 } from "lucide-react";
 import { api, type Annotation } from "@/shared/ipc";
 import { EditableText, useMutate } from "@/shared/ui";
@@ -27,7 +28,7 @@ export function AnnotationList({ list, readonly, selected, fresh, onJump, onDele
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {list.length === 0 ? (
           <p className="px-2 py-6 text-center text-xs leading-relaxed text-muted-foreground">
-            {readonly ? "没有标注" : "在页面上选中文字，点一个颜色就能高亮；点工具栏的便签按钮，再点页面，可以放一条便签。"}
+            {readonly ? "没有标注" : "选中文字，点一个颜色就能高亮。工具栏里还有下划线、删除线、便签、文本框、手绘和形状。标注只存在库里，PDF 原文件不动。"}
           </p>
         ) : (
           <ul className="space-y-2">
@@ -61,7 +62,9 @@ function Card({ a, selected, fresh, onJump, onDelete, onCopy }: { a: Annotation;
         {a.authorName && <span className="truncate">· {a.authorName}</span>}
         {a.isExternal && <span title="来自 PDF 文件本身，只读">· PDF 自带</span>}
       </div>
-      {a.text !== null &&
+      {a.kind === "text" && a.editable ? (
+        <EditableText value={a.text} onSave={(v) => update({ text: v })} multiline placeholder="写在框里的字…" startEditing={fresh} className="mt-1 text-[12.5px] leading-relaxed" />
+      ) : a.text !== null &&
         (selected && a.editable ? (
           <EditableText value={a.text} onSave={(v) => update({ text: v })} multiline className="mt-1 text-[12.5px] leading-relaxed" />
         ) : (
@@ -69,7 +72,7 @@ function Card({ a, selected, fresh, onJump, onDelete, onCopy }: { a: Annotation;
         ))}
       <div className="mt-1 text-xs" onClick={(e) => selected && e.stopPropagation()}>
         {a.editable ? (
-          <EditableText value={a.comment} onSave={(v) => update({ comment: v })} multiline placeholder="添加评论…" startEditing={fresh} className="leading-relaxed" />
+          <EditableText value={a.comment} onSave={(v) => update({ comment: v })} multiline placeholder="添加评论…" startEditing={fresh && a.kind !== "text"} className="leading-relaxed" />
         ) : (
           a.comment && <p className="selectable leading-relaxed whitespace-pre-wrap">{a.comment}</p>
         )}

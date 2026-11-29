@@ -12,16 +12,18 @@ import { join } from "node:path";
  */
 function pdfjsAssets(): Plugin {
   const root = fileURLToPath(new URL("./node_modules/pdfjs-dist/", import.meta.url));
-  const dirs = ["cmaps", "standard_fonts", "wasm", "iccs"];
+  // images：PDF 自带标注（便签等）的图标，在 web/ 下面（engine-pdf 的阅读器传 imageResourcesPath）
+  const dirs = ["cmaps", "standard_fonts", "wasm", "iccs", "images"];
+  const at = (dir: string) => join(root, dir === "images" ? "web/images" : dir);
   const wanted = (dir: string, name: string) => dir !== "wasm" || ["jbig2.wasm", "openjpeg.wasm", "qcms_bg.wasm"].includes(name) || name.startsWith("LICENSE");
-  const types: Record<string, string> = { wasm: "application/wasm", ttf: "font/ttf" };
+  const types: Record<string, string> = { wasm: "application/wasm", ttf: "font/ttf", svg: "image/svg+xml" };
   return {
     name: "pdfjs-assets",
     configureServer(server) {
       server.middlewares.use("/pdfjs/", (req, res, next) => {
         const [dir, name, ...rest] = decodeURIComponent((req.url ?? "").split("?")[0]).replace(/^\/+/, "").split("/");
         if (!dirs.includes(dir) || !name || rest.length > 0 || name.includes("..") || !wanted(dir, name)) return next();
-        const file = join(root, dir, name);
+        const file = join(at(dir), name);
         try {
           if (!statSync(file).isFile()) return next();
         } catch {
@@ -33,8 +35,8 @@ function pdfjsAssets(): Plugin {
     },
     generateBundle() {
       for (const dir of dirs) {
-        for (const name of readdirSync(join(root, dir)).filter((n) => wanted(dir, n))) {
-          this.emitFile({ type: "asset", fileName: `pdfjs/${dir}/${name}`, source: readFileSync(join(root, dir, name)) });
+        for (const name of readdirSync(at(dir)).filter((n) => wanted(dir, n))) {
+          this.emitFile({ type: "asset", fileName: `pdfjs/${dir}/${name}`, source: readFileSync(join(at(dir), name)) });
         }
       }
     },
@@ -44,7 +46,8 @@ function pdfjsAssets(): Plugin {
 // 固定端口：tauri.conf.json 的 devUrl 指向这里（避开 Pomelo 的 1420 与 Word PoC 的 3127）。
 export default defineConfig({
   plugins: [react(), tailwindcss(), pdfjsAssets()],
-  resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
+  // engine-pdf 的 Web 套件是 link: 进来的（engine-pdf/web 自己也装了一份 pdfjs-dist）：pdfjs-dist 只用 Pith 这一份
+  resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) }, dedupe: ["pdfjs-dist"] },
   clearScreen: false,
   server: {
     port: 1430,

@@ -1,74 +1,128 @@
-/* 阅读器：标注层（叠在 PDF 页面上，不挡选字和链接；点到哪条由 controller.hitTest 判断） */
-.rl-annots {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
+/* 阅读器（1.2.0 第 4 期）：engine-pdf 的 Web 套件 + 方案 pith。颜色、字、圆角只从变量取；
+   页面本身是 PDF 的白纸（明暗都不变），所以画在纸上的东西用标注自己的颜色。 */
+
+/* ---- 工具栏 ---- */
+.rd-bar {
+  display: flex; flex: none; align-items: center; gap: 6px;
+  height: 52px; padding: 0 12px 0 84px;
+  border-bottom: 1px solid var(--color-line-2); background: var(--color-page);
 }
-.rl-annots > * {
-  position: absolute;
+.rd-btn {
+  display: inline-flex; flex: none; align-items: center; gap: 4px;
+  height: 30px; min-width: 30px; justify-content: center; padding: 0 6px;
+  border-radius: var(--radius-s); color: var(--color-text-2);
+  font: 400 12px/1 var(--font-sans);
+  transition: background-color .18s var(--out), color .18s var(--out);
 }
-.rl-hl {
-  background: var(--rl-color);
-  opacity: 0.38;
+.rd-btn:hover:not(:disabled) { background: var(--color-tint); color: var(--color-text); }
+.rd-btn.is-on { background: var(--color-tint); color: var(--color-accent-text); }
+.rd-btn:disabled { opacity: .35; }
+.rd-title { display: flex; flex: 1; min-width: 0; flex-direction: column; padding: 0 6px; line-height: 1.2; }
+.rd-title b { overflow: hidden; font: 500 14px/1.25 var(--font-serif); color: var(--color-text); text-overflow: ellipsis; white-space: nowrap; }
+.rd-title button { overflow: hidden; max-width: 100%; text-align: left; font: 400 11px/1.3 var(--font-sans); color: var(--color-text-3); text-overflow: ellipsis; white-space: nowrap; }
+.rd-title button:hover { color: var(--color-accent-text); }
+.rd-group { display: flex; flex: none; align-items: center; gap: 2px; padding-left: 8px; margin-left: 2px; border-left: 1px solid var(--color-line-2); }
+.rd-of { padding: 0 4px; font: 400 12px/1 var(--font-sans); color: var(--color-text-3); white-space: nowrap; }
+.rd-page {
+  width: 46px; padding: 4px 2px; border: 1px solid var(--color-line); border-radius: var(--radius-s);
+  background: var(--color-surface); text-align: center; font: 400 12px/1 var(--font-sans); color: var(--color-text);
+}
+.rd-sep { width: 1px; height: 16px; margin: 0 4px; background: var(--color-line); }
+.rd-swatch {
+  flex: none; width: 15px; height: 15px; margin: 0 1px; border-radius: 50%;
+  background: var(--sw); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-text) 14%, transparent);
+  transition: transform .2s var(--spring);
+}
+.rd-swatch:hover { transform: scale(1.15); }
+.rd-swatch.is-on { box-shadow: 0 0 0 2px var(--color-page), 0 0 0 3.5px var(--sw); }
+/* 窄窗口：颜色只留选中的那个，缩放只留 − +，页码不写「/ 总页数」 */
+@media (max-width: 1080px) { .rd-tools .rd-swatch:not(.is-on) { display: none; } }
+@media (max-width: 1000px) { .rd-zoom .pith-select, .rd-of { display: none; } .rd-group { padding-left: 4px; } }
+.rd-bar { min-width: 0; overflow: hidden; }
+
+/* ---- 页面区 ---- */
+.rl-viewer { background: var(--color-surface); }
+/* pdf.js 按 content-box 排版（每页有 9px 边框）；Tailwind 的基础样式是 border-box，不改回来画布会比文字层小一圈 */
+.rl-viewer .pdfViewer, .rl-viewer .pdfViewer * { box-sizing: content-box; }
+/* App 自己的 .page（几屏的版面：absolute、flex、内边距）会套到 PDF.js 的 .page 上：在这里还原，不然页面被撑大、叠加层对不上字 */
+.rl-viewer .pdfViewer .page { inset: auto; display: block; padding: 0; transition: none; animation: none; border-image: none; border-color: transparent; box-shadow: var(--shadow-sm); margin: 14px auto; }
+.rl-viewer .textLayer { -webkit-user-select: text; user-select: text; }
+.rd-tool-note .page, .rd-tool-textBox .page, .rd-tool-ink .page, .rd-tool-rectangle .page, .rd-tool-ellipse .page, .rd-tool-line .page, .rd-tool-arrow .page { cursor: crosshair; }
+.rd-tool-highlight .textLayer, .rd-tool-underline .textLayer, .rd-tool-strikeout .textLayer { cursor: text; }
+
+/* 库里的标注（engine-pdf 的 AppMarks 画的 SVG） */
+.engine-pdf-mark[data-kind="highlight"] .engine-pdf-mark-fill { opacity: .36; mix-blend-mode: multiply; }
+.engine-pdf-mark .engine-pdf-mark-note { opacity: .92; filter: drop-shadow(0 1px 1px color-mix(in srgb, var(--color-text) 30%, transparent)); }
+.engine-pdf-mark-text { color: color-mix(in srgb, currentColor 45%, black); font-family: var(--font-sans); }
+.engine-pdf-mark-outline { stroke: var(--color-accent); stroke-width: 1.5; }
+.engine-pdf-mark[data-selected="true"][data-kind="highlight"] .engine-pdf-mark-fill { opacity: .5; }
+.engine-pdf-mark-draft { opacity: .6; }
+
+/* 引用点开：亮出的那一段（慢慢浮出来，像一滴墨晕开） */
+.engine-pdf-spot {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-accent) 26%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 20%, transparent);
   mix-blend-mode: multiply;
-  border-radius: 1px;
+  animation: rd-spot .9s var(--out) both;
 }
-.rl-ul {
-  border-bottom: 2px solid var(--rl-color);
-}
-.rl-box {
-  border: 2px solid var(--rl-color);
-}
-.rl-note {
-  background: var(--rl-color);
-  border-radius: 2px 2px 2px 8px;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
-  opacity: 0.9;
-}
-.rl-ink {
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  fill: none;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.rl-annots .rl-selected {
-  outline: 2px solid color-mix(in srgb, var(--rl-color) 70%, black);
-  outline-offset: 1px;
-  opacity: 0.55;
-}
-.rl-annots .rl-ul.rl-selected,
-.rl-annots .rl-note.rl-selected,
-.rl-annots .rl-box.rl-selected {
-  opacity: 1;
-}
-.rl-annots svg.rl-selected {
-  outline: none;
-  filter: drop-shadow(0 0 2px rgb(0 0 0 / 0.6));
-}
+@keyframes rd-spot { from { opacity: 0; transform: scaleX(.96); } }
+@media (prefers-reduced-motion: reduce) { .engine-pdf-spot { animation: none; } }
 
-/* pdf.js 按 content-box 排版（每页有 9px 边框）；Tailwind 的基础样式把所有元素改成了 border-box。
-   不改回来，画布被边框挤小约 1%，文字层（选字、高亮坐标的来源）却按原尺寸放，越往页面右下错得越多。
-   我们自己的标注层仍用 border-box：下划线、框线画在矩形里面。 */
-.rl-viewer .pdfViewer,
-.rl-viewer .pdfViewer * {
-  box-sizing: content-box;
-}
-.rl-viewer .rl-annots,
-.rl-viewer .rl-annots * {
-  box-sizing: border-box;
-}
+/* 查找的命中 */
+.engine-pdf-find-match { border-radius: 2px; background: color-mix(in srgb, var(--color-gold) 40%, transparent); mix-blend-mode: multiply; }
+.engine-pdf-find-match[data-current="true"] { background: color-mix(in srgb, var(--color-coral) 55%, transparent); }
 
-/* 页面区：背景跟随主题，页面本身保持白底 */
-.rl-viewer {
-  background: var(--muted);
+/* 打开中、出错 */
+.rd-cover { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 32px; background: var(--color-surface); font: 400 14px/1.5 var(--font-sans); color: var(--color-text-3); }
+.rd-error { max-width: 420px; padding: 20px; border: 1px solid var(--color-line); border-radius: var(--radius-m); background: var(--color-raised); text-align: center; color: var(--color-coral); }
+.rd-error div { display: flex; justify-content: center; gap: 8px; margin-top: 14px; }
+
+/* 浮在页面上的：查找条、工具提示、引用提示 */
+.rd-find, .rd-cited, .rd-hint {
+  position: absolute; z-index: 10; display: flex; align-items: center; gap: 4px;
+  border: 1px solid var(--color-line); border-radius: var(--radius-pill); background: var(--color-raised);
+  box-shadow: var(--shadow-lg); font: 400 12px/1 var(--font-sans); color: var(--color-text-2);
+  animation: rd-float .25s var(--out) both;
 }
-.rl-viewer.rl-placing .page {
-  cursor: crosshair;
+@keyframes rd-float { from { opacity: 0; transform: translateY(-4px); } }
+.rd-find { top: 10px; right: 16px; padding: 3px 4px 3px 12px; }
+.rd-find input { width: 190px; background: transparent; outline: none; color: var(--color-text); }
+.rd-find span { width: 64px; text-align: right; color: var(--color-text-3); }
+.rd-find .rd-btn { height: 24px; min-width: 24px; }
+.rd-cited { top: 10px; left: 16px; padding: 6px 6px 6px 14px; color: var(--color-accent-text); }
+.rd-cited button { display: inline-flex; padding: 3px; border-radius: 50%; color: var(--color-text-3); }
+.rd-cited button:hover { background: var(--color-tint); }
+.rd-hint { bottom: 14px; left: 50%; translate: -50% 0; padding: 7px 14px; pointer-events: none; }
+
+/* 选中字以后的浮动工具条 */
+.rd-pop {
+  position: fixed; z-index: 30; display: flex; align-items: center; gap: 3px; padding: 5px 6px;
+  border: 1px solid var(--color-line); border-radius: var(--radius-pill); background: var(--color-raised); box-shadow: var(--shadow-lg);
+  animation: rd-float .18s var(--out) both;
 }
-.rl-viewer .textLayer {
-  -webkit-user-select: text;
-  user-select: text;
-}
+.rd-pop .rd-btn { height: 26px; min-width: 26px; }
+.rd-copy { padding: 0 10px; }
+.rd-ro { margin-left: 4px; font: 400 11px/1 var(--font-sans); color: var(--color-text-3); }
+
+/* ---- 左边一栏：目录、缩略图（只看） ---- */
+.rd-side { display: flex; flex: none; flex-direction: column; width: 232px; border-right: 1px solid var(--color-line-2); background: var(--color-page); animation: rd-side .28s var(--out) both; }
+@keyframes rd-side { from { opacity: 0; translate: -8px 0; } }
+.rd-side-tabs { display: flex; gap: 2px; padding: 8px 10px; border-bottom: 1px solid var(--color-line-2); }
+.rd-side-tabs button { flex: 1; padding: 6px 0; border-radius: var(--radius-s); font: 400 12px/1 var(--font-sans); color: var(--color-text-3); }
+.rd-side-tabs button.is-on { background: var(--color-tint); color: var(--color-text); }
+.rd-side-body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 16px; }
+.rd-empty { padding: 24px 16px; font: 400 12px/1.6 var(--font-sans); color: var(--color-text-3); }
+.rd-tree button { display: flex; width: 100%; align-items: baseline; gap: 8px; padding: 6px 10px; text-align: left; font: 400 13px/1.4 var(--font-serif); color: var(--color-text-2); }
+.rd-tree button span { flex: 1; min-width: 0; }
+.rd-tree button i { font: 400 11px/1 var(--font-sans); font-style: normal; color: var(--color-text-4); }
+.rd-tree button:hover:not(:disabled) { background: var(--color-tint); color: var(--color-text); }
+.rd-tree button.is-on { color: var(--color-accent-text); }
+.rd-tree button:disabled { color: var(--color-text-4); }
+.rd-thumbs { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 8px 0; }
+.rd-thumbs button { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 6px; border-radius: var(--radius-s); }
+.rd-thumbs canvas { width: 120px; min-height: 60px; background: white; box-shadow: var(--shadow-sm); }
+.rd-thumbs span { font: 400 11px/1 var(--font-sans); color: var(--color-text-3); }
+.rd-thumbs button:hover { background: var(--color-tint); }
+.rd-thumbs button.is-on canvas { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.rd-thumbs button.is-on span { color: var(--color-accent-text); }

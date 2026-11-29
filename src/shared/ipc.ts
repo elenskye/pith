@@ -1,6 +1,6 @@
 // Rust 命令（src-tauri/src/lib.rs）的类型化封装。界面只经这里调用后端，不碰 SQL；业务规则只写在 Rust。
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 
 export type AppInfo = {
   appVersion: string;
@@ -276,13 +276,22 @@ export type ReadingState = { pageIndex: number; scale?: number | string; top?: n
 /** readonly：不为空 = 只能看不能加标注，值是原因 */
 export type ReaderDoc = { id: number; title: string; parent: Parent | null; size: number | null; readonly: string | null; state: ReadingState | null };
 
-/** 位置与 Zotero 同格式：PDF 坐标（pt，原点左下），rects 每个 [x1, y1, x2, y2]；ink 为 paths */
-export type AnnotationPosition = { pageIndex: number; rects?: number[][]; paths?: number[][]; width?: number };
+/** 位置与 Zotero 同格式：PDF 坐标（pt，原点左下），rects 每个 [x1, y1, x2, y2]；ink 为 paths（每笔 [x, y, x, y, …]）、width；
+ *  文本框（text）多 fontSize；形状（shape，Pith 自己的）多 shape、width，直线和箭头多 points [x1, y1, x2, y2] */
+export type AnnotationPosition = {
+  pageIndex: number;
+  rects?: number[][];
+  paths?: number[][];
+  width?: number;
+  fontSize?: number;
+  shape?: "rectangle" | "ellipse" | "line" | "arrow";
+  points?: number[];
+};
 
 export type Annotation = {
   id: number;
   uid: string;
-  /** highlight | underline | note | image | ink | text */
+  /** highlight | underline | strikeout | note | text（文本框）| ink | shape | image（Zotero 的框选） */
   kind: string;
   pageIndex: number;
   pageLabel: string | null;
@@ -302,7 +311,7 @@ export type Annotation = {
 /** 新建标注：rects 是选区的原始矩形（PDF 坐标，未合并），合并、取整、排序键都由 Rust 做 */
 export type NewAnnotation = {
   attachmentId: number;
-  kind: "highlight" | "underline" | "note";
+  kind: "highlight" | "underline" | "strikeout" | "note" | "text" | "ink" | "shape";
   pageIndex: number;
   pageLabel: string | null;
   pageBox: [number, number, number, number];
@@ -311,9 +320,26 @@ export type NewAnnotation = {
   comment?: string | null;
   color?: string | null;
   charOffset?: number | null;
+  /** 手绘：几笔 [x, y, x, y, …] */
+  paths?: number[][];
+  /** 手绘、形状的线宽（pt） */
+  width?: number;
+  /** 文本框的字号（pt） */
+  fontSize?: number;
+  shape?: "rectangle" | "ellipse" | "line" | "arrow";
+  /** 直线、箭头 [x1, y1, x2, y2] */
+  points?: [number, number, number, number];
 };
 
-export type AnnotationPatch = { color?: string; comment?: string; text?: string };
+/** moved：挪了 [dx, dy]（PDF 坐标；便签、文本框、手绘、形状） */
+export type AnnotationPatch = { color?: string; comment?: string; text?: string; moved?: [number, number] };
+
+/** 阅读器里查找的结果（engine-pdf 的 find，Web 套件的 FindResult 一样的样子） */
+export type ReaderFound = {
+  hits: { location: { page: number; label?: string; rects: PdfRect[] }; before: string; matched: string; after: string; how: "phrase" | "words"; source: "text" | "ocr" }[];
+  total: number;
+  truncated: boolean;
+};
 
 // ---- 联网补全 ----
 
@@ -1700,6 +1726,12 @@ export const api = {
   annotationsList: (attachmentId: number) => invoke<Annotation[]>("annotations_list", { attachmentId }),
   annotationsCreate: (input: NewAnnotation) => invoke<Annotation>("annotations_create", { input }),
   annotationsUpdate: (id: number, patch: AnnotationPatch) => invoke<Annotation>("annotations_update", { id, patch }),
+  /** 阅读器里查找（engine-pdf 的 find；新的一次停掉上一次） */
+  readerFind: (id: number, query: string) => invoke<ReaderFound>("reader_find", { id, query }),
+  /** 导出带标注的 PDF 到 path（原文件不动）；open：存好用系统程序打开。交回加进去几条 */
+  annotationsExport: (id: number, path: string, open: boolean) => invoke<number>("annotations_export", { id, path, open }),
+  /** 存文件对话框；取消是 null */
+  pickSavePath: (title: string, defaultPath: string) => save({ title, defaultPath, filters: [{ name: "PDF", extensions: ["pdf"] }] }),
   annotationsDelete: (ids: number[]) => invoke<void>("annotations_delete", { ids }),
   annotationsRestore: (ids: number[]) => invoke<void>("annotations_restore", { ids }),
   collectionsList: () => invoke<CollectionNode[]>("collections_list"),

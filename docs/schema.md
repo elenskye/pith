@@ -269,7 +269,7 @@ CREATE INDEX metadata_lookups_item ON metadata_lookups(item_id, id);
 
 `changes` 里每处改动：`kind` = fill（原来空着，自动填）/ conflict（与现有不同）；`state` = applied / pending（待确认）/ accepted / ignored / undone / kept（要撤销时已被改过）。「待确认的补全」= 最近一次查询里还有 pending 的文献。设置存在 `settings` 表：`metadata.enabled`（1 / 0，没有 = 还没问过）、`metadata.auto`、`metadata.email`。按 DOI / ISBN 新建的文献 `items.source = 'lookup'`。
 
-`annotations` 表 0001 就按 Zotero 格式建好了，Phase 4 不改结构：App 里新建的标注 `source_key`、`import_run_id`、`author_name` 为空，`is_external = 0`；删除写 `deleted_at`（可撤销）。
+`annotations` 表 0001 就按 Zotero 格式建好了，Phase 4 不改结构：App 里新建的标注 `source_key`、`import_run_id`、`author_name` 为空，`is_external = 0`；删除写 `deleted_at`（可撤销）。1.2.0 第 4 期（`decisions/0042`）新建的种类多了：删除线 `strikeout`、文本框 `text`（Zotero 的名字，位置多 `fontSize`）、手绘 `ink`（Zotero 的 `paths`、`width`，没有 `rects`）、形状 `shape`（Pith 自己的：`rects` 一个外框，加 `shape` = rectangle / ellipse / line / arrow、`width`，直线和箭头另有 `points` [x1, y1, x2, y2]）；表不改。
 
 时间戳从 Phase 3 起精确到毫秒（`YYYY-MM-DDTHH:MM:SS.mmmZ`，即本文开头约定的格式）；Zotero 导入的时间保留 Zotero 原值（`.000Z`）。
 

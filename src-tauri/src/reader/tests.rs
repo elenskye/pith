@@ -38,7 +38,13 @@ fn hl(att: i64, rects: Vec<[f64; 4]>, text: &str) -> NewAnnotation {
         comment: None,
         color: None,
         char_offset: Some(123),
+        ..NewAnnotation::blank()
     }
+}
+
+/// 不是文字标注的一条（第 1 页）
+fn other(att: i64, kind: &str, rects: Vec<[f64; 4]>) -> NewAnnotation {
+    NewAnnotation { attachment_id: att, kind: kind.into(), page_index: 0, page_box: LETTER, rects, ..NewAnnotation::blank() }
 }
 
 fn hits(c: &Connection, q: &str) -> Vec<search::DocRef> {
@@ -166,7 +172,7 @@ fn bad_annotations_are_refused() {
     assert!(e(hl(10, vec![], "x")).contains("没有选中内容"));
     assert!(e(hl(10, vec![[900.0, 900.0, 950.0, 950.0]], "x")).contains("不在页面上"));
     assert!(e(NewAnnotation { color: Some("yellow".into()), ..ok() }).contains("颜色"));
-    assert!(e(NewAnnotation { kind: "ink".into(), ..ok() }).contains("不支持"));
+    assert!(e(NewAnnotation { kind: "image".into(), ..ok() }).contains("不支持"));
     assert!(e(NewAnnotation { page_index: -1, ..ok() }).contains("页码"));
     assert!(e(NewAnnotation { page_box: [0.0, 0.0, 0.0, 0.0], ..ok() }).contains("页面大小"));
     assert!(e(NewAnnotation { text: Some("字".repeat(20_001)), ..ok() }).contains("太长"));
@@ -181,7 +187,7 @@ fn edit_delete_restore_and_search() {
     search::update(&c, &refs).unwrap();
     assert_eq!(hits(&c, "deliberative"), vec![search::DocRef::item(1)], "标注原文并进所属文献");
 
-    let (b, refs) = annotation_update(&c, a.id, &AnnotationPatch { color: Some("#ff6666".into()), comment: Some("核心概念".into()), text: None }).unwrap();
+    let (b, refs) = annotation_update(&c, a.id, &AnnotationPatch { color: Some("#ff6666".into()), comment: Some("核心概念".into()), text: None, ..Default::default() }).unwrap();
     search::update(&c, &refs).unwrap();
     assert_eq!((b.color.as_deref(), b.comment.as_deref(), b.text.as_deref()), (Some("#ff6666"), Some("核心概念"), Some("deliberative democracy")));
     assert!(b.updated_at >= a.updated_at);
@@ -234,4 +240,85 @@ fn imported_and_trashed_annotations_are_read_only() {
     let trashed = annotations_list(&c, 20).unwrap();
     assert!(!trashed[0].editable);
     assert!(annotations_delete(&c, &[4]).unwrap_err().contains("回收站"));
+}
+
+#[test]
+fn seven_kinds_are_stored_and_moved() {
+    let c = setup();
+    // 删除线：和高亮一样要选中的字
+    let mut st = hl(10, vec![[72.0, 600.0, 200.0, 612.0]], "struck words");
+    st.kind = "strikeout".into();
+    let (a, _) = annotation_create(&c, &st).unwrap();
+    assert_eq!((a.kind.as_str(), a.text.as_deref()), ("strikeout", Some("struck words")));
+    // 文本框：一个框、字、字号
+    let mut tb = other(10, "text", vec![[100.0, 500.0, 280.0, 540.0]]);
+    tb.text = Some("写在页上的字".into());
+    tb.font_size = Some(14.0);
+    let (t, _) = annotation_create(&c, &tb).unwrap();
+    assert_eq!((t.text.as_deref(), t.position["fontSize"].as_f64()), (Some("写在页上的字"), Some(14.0)));
+    // 手绘：几笔（Zotero 的 paths），外框只用来排序
+    let mut ink = other(10, "ink", vec![]);
+    ink.paths = Some(vec![vec![10.0, 10.0, 20.0, 30.0, 40.0, 35.0]]);
+    ink.width = Some(3.0);
+    let (i, _) = annotation_create(&c, &ink).unwrap();
+    assert_eq!(i.position["paths"][0].as_array().unwrap().len(), 6);
+    assert_eq!(i.position["width"], 3.0);
+    assert!(i.position.get("rects").is_none(), "手绘照 Zotero 只存 paths");
+    // 形状：矩形一个框；箭头另记起点终点
+    let mut arrow = other(10, "shape", vec![[50.0, 50.0, 150.0, 90.0]]);
+    arrow.shape = Some("arrow".into());
+    arrow.points = Some([50.0, 50.0, 150.0, 90.0]);
+    let (s, _) = annotation_create(&c, &arrow).unwrap();
+    assert_eq!((s.position["shape"].as_str(), s.position["points"][2].as_f64()), (Some("arrow"), Some(150.0)));
+    let mut bad = other(10, "shape", vec![[1.0, 1.0, 9.0, 9.0]]);
+    bad.shape = Some("star".into());
+    assert!(annotation_create(&c, &bad).is_err());
+    bad.shape = Some("line".into());
+    assert!(annotation_create(&c, &bad).unwrap_err().contains("起点"));
+    // 挪：框、笔画、起点终点一起挪；文字标注不能挪
+    let moved = annotation_update(&c, s.id, &AnnotationPatch { moved: Some([10.0, -5.0]), ..Default::default() }).unwrap().0;
+    assert_eq!(moved.position["rects"][0][0].as_f64(), Some(60.0));
+    assert_eq!(moved.position["points"][1].as_f64(), Some(45.0));
+    let moved = annotation_update(&c, i.id, &AnnotationPatch { moved: Some([1.0, 1.0]), ..Default::default() }).unwrap().0;
+    assert_eq!(moved.position["paths"][0][1].as_f64(), Some(11.0));
+    assert!(annotation_update(&c, a.id, &AnnotationPatch { moved: Some([1.0, 1.0]), ..Default::default() }).unwrap_err().contains("不能挪"));
+    // 文本框改字
+    let changed = annotation_update(&c, t.id, &AnnotationPatch { text: Some("改过的字".into()), ..Default::default() }).unwrap().0;
+    assert_eq!(changed.text.as_deref(), Some("改过的字"));
+}
+
+#[test]
+fn annotations_export_into_a_copy() {
+    use engine_pdf::samples::Sample;
+    let c = setup();
+    let mut list = Vec::new();
+    list.push(annotation_create(&c, &hl(10, vec![[72.0, 700.0, 300.0, 712.0], [72.0, 686.0, 250.0, 698.0]], "two lines")).unwrap().0);
+    let mut note = other(10, "note", vec![[500.0, 700.0, 522.0, 722.0]]);
+    note.comment = Some("看这里".into());
+    list.push(annotation_create(&c, &note).unwrap().0);
+    let mut ink = other(10, "ink", vec![]);
+    ink.paths = Some(vec![vec![100.0, 100.0, 120.0, 140.0, 160.0, 150.0]]);
+    list.push(annotation_create(&c, &ink).unwrap().0);
+    let mut sh = other(10, "shape", vec![[200.0, 200.0, 300.0, 260.0]]);
+    sh.shape = Some("ellipse".into());
+    list.push(annotation_create(&c, &sh).unwrap().0);
+    let mut tb = other(10, "text", vec![[100.0, 400.0, 300.0, 440.0]]);
+    tb.text = Some("文本框".into());
+    list.push(annotation_create(&c, &tb).unwrap().0);
+    for a in &mut list {
+        a.page_index = a.page_index.min(2);
+    }
+    let src = Sample::TextEn.generate().unwrap();
+    let (out, n) = export::annotated(&src, &list).unwrap();
+    assert_eq!(n, 5);
+    assert_ne!(out, src);
+    let doc = engine_pdf::Document::from_bytes(&out).unwrap();
+    let on1 = doc.annotations(1).unwrap();
+    let on3 = doc.annotations(3).unwrap();
+    assert_eq!(on3.len(), 1, "高亮在第 3 页（page_index 2）");
+    assert_eq!(on1.len(), 4, "便签、手绘、椭圆、文本框在第 1 页");
+    assert!(on1.iter().any(|a| a.contents.as_deref() == Some("看这里")));
+    // 颜色
+    let c0 = export::color(Some("#ff8000"));
+    assert!((c0.red - 1.0).abs() < 1e-9 && (c0.green - 128.0 / 255.0).abs() < 1e-9 && c0.blue == 0.0);
 }

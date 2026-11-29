@@ -655,7 +655,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
   annotations_create: ({ input }) => {
     const n = input as NewAnnotation;
     const text = n.text?.replace(/-\n(?=[a-z])/g, "").replace(/\s+/g, " ").trim() ?? null;
-    if (n.kind !== "note" && !text) fail("没有选中文字（这一页可能是扫描图片，没有文字层）");
+    const markup = n.kind === "highlight" || n.kind === "underline" || n.kind === "strikeout";
+    if (markup && !text) fail("没有选中文字（这一页可能是扫描图片，没有文字层）");
     // 很粗的合并：同一行（上沿相差不到 3pt）的并成一个；真正的规则在 Rust
     const lines: number[][] = [];
     for (const r of [...n.rects].sort((a, b) => b[3] - a[3] || a[0] - b[0])) {
@@ -663,7 +664,16 @@ const handlers: Record<string, (a: Args) => unknown> = {
       if (l) [l[0], l[1], l[2], l[3]] = [Math.min(l[0], r[0]), Math.min(l[1], r[1]), Math.max(l[2], r[2]), Math.max(l[3], r[3])];
       else lines.push([...r]);
     }
-    const a = ann(nextId++, n.attachmentId, n.kind, n.pageIndex, lines.map((r) => r.map((v) => Math.round(v * 1000) / 1000)), n.kind === "note" ? null : text, n.color ?? "#ffd400", { pageLabel: n.pageLabel, createdAt: now(), updatedAt: now() });
+    // 1.2.0 第 4 期：文本框、手绘、形状的位置多几样（真正的规则在 Rust）
+    const rects = n.kind === "ink" ? [] : lines.map((r) => r.map((v) => Math.round(v * 1000) / 1000));
+    const box = n.kind === "ink" ? [[Math.min(...(n.paths ?? []).flat()), 0, 0, 792]] : rects;
+    const a = ann(nextId++, n.attachmentId, n.kind, n.pageIndex, box, markup || n.kind === "text" ? text : null, n.color ?? "#ffd400", { pageLabel: n.pageLabel, createdAt: now(), updatedAt: now() });
+    a.position = {
+      pageIndex: n.pageIndex,
+      ...(n.kind === "ink" ? { paths: n.paths, width: n.width ?? 2 } : { rects }),
+      ...(n.kind === "text" ? { fontSize: n.fontSize ?? 12 } : {}),
+      ...(n.kind === "shape" ? { shape: n.shape, width: n.width ?? 2, ...(n.points ? { points: n.points } : {}) } : {}),
+    };
     anns.push(a);
     const { attachmentId: _, deletedAt: __, ...out } = a;
     return out;
@@ -675,10 +685,30 @@ const handlers: Record<string, (a: Args) => unknown> = {
     if (p.color !== undefined) a.color = p.color;
     if (p.comment !== undefined) a.comment = p.comment.trim() || null;
     if (p.text !== undefined) a.text = p.text.trim() || null;
+    if (p.moved && a.position) {
+      const [dx, dy] = p.moved;
+      const mv = (v: number[]) => v.map((x, i) => x + (i % 2 ? dy : dx));
+      a.position = { ...a.position, rects: a.position.rects?.map(mv), paths: a.position.paths?.map(mv), points: a.position.points ? mv(a.position.points) : undefined };
+    }
     a.updatedAt = now();
     const { attachmentId: _, deletedAt: __, ...out } = a;
     return out;
   },
+  // 1.2.0 第 4 期：查找（模拟：合成 PDF 每页的几行里找，框按行算）、导出带标注的 PDF（模拟：只数条数）
+  reader_find: ({ query }) => {
+    const q = String(query).trim().toLowerCase();
+    const lines = ["Political efficacy is the feeling that individual political action does have an impact.", "Scholars distinguish internal efficacy, the belief that one can understand politics,", "from external efficacy, the belief that the government responds to citizens.", "This synthetic page exists only so the reader can be tried in the browser preview.", "Select a sentence, pick a colour, and the highlight appears in the sidebar list."];
+    const hits = [1, 2, 3].flatMap((page) =>
+      lines.flatMap((l, i) => {
+        const at = l.toLowerCase().indexOf(q);
+        if (!q || at < 0) return [];
+        return [{ location: { page, label: ["i", "1", "2"][page - 1], rects: [{ x: 72 + at * 5.3, y: 666 - i * 15 - 2, width: q.length * 5.3, height: 12 }] }, before: l.slice(Math.max(0, at - 30), at), matched: l.slice(at, at + q.length), after: l.slice(at + q.length, at + q.length + 30), how: "phrase", source: "text" }];
+      }),
+    );
+    return { hits, total: hits.length, truncated: false };
+  },
+  annotations_export: ({ id }) => anns.filter((x) => x.attachmentId === id && !x.deletedAt && !x.isExternal).length,
+  "plugin:dialog|save": () => "/tmp/模拟导出（带标注）.pdf",
   annotations_delete: ({ ids }) => (ids as number[]).forEach((id) => ((anns.find((x) => x.id === id) ?? fail("找不到这条标注")).deletedAt = now())),
   annotations_restore: ({ ids }) => (ids as number[]).forEach((id) => ((anns.find((x) => x.id === id) ?? fail("找不到这条标注")).deletedAt = null)),
   attachments_open: ({ id }) => (atts.find((a) => a.id === id)?.status === "missing" ? fail("这个附件的文件缺失，导入时就没有找到") : null),

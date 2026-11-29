@@ -41,8 +41,9 @@ pith/
 │   │                           csl/ 与 locales/（官方 CSL 文件，来源见 SOURCES.md）、*.test.ts（node --test）
 │   ├── import/ImportPage.tsx   导入：选来源 → 预览 → 导入 → 报告；导入记录
 │   ├── metadata/               联网补全的界面：首次说明与同意、后台进度与结果提示、按 DOI / ISBN 添加、详情里的待确认、设置
-│   └── reader/                 阅读器（单独打包，第一次阅读时加载）：Reader（工具栏、浮动工具条、查找）、
-│                               controller（pdf.js 的 PDFViewer、标注层、选区 → PDF 坐标）、AnnotationList、useRead
+│   └── reader/                 阅读器（单独打包，第一次阅读时加载；1.2.0 第 4 期换成 engine-pdf 的 Web 套件）：Reader（工具栏、七种标注工具、
+│                               浮动工具条、查找、目录和缩略图、导出带标注的 PDF、引用亮框）、marks（库里的标注 ↔ 引擎的 AppMark）、engine（资源、取文件）、
+│                               AnnotationList、useRead
 ├── src-tauri/                  Rust 后端（唯一读写 SQLite 的地方）
 │   ├── migrations/             0001_library … 0012_web；顺序编号，用过永不改
 │   ├── word/                   Word 一侧的源文件：Pith.bas（宏，ASCII）、customUI.xml（选项卡）、images/（选项卡图标 PNG）、Pith.applescript、pith-bridge.sh
@@ -124,8 +125,9 @@ pith/
 - 一次改多表用 `Tx::begin`；会改数据的导入类命令先做 `before-import` 备份。
 - `search.db` 只存派生数据，以 `search` 名 ATTACH 到主连接；版本不对就清空重建，启动时比对文档集合，不一致就重建；不写 migration。
 - 附件按 SHA-256 存放，界面通过自定义协议 `rl-file://localhost/<附件 id>` 取文件，不暴露绝对路径；只给 PDF 与图片（`decisions/0011`）。
-- pdf.js 资源（字体编码表、替代字体、wasm）由 `vite.config.ts` 的 `pdfjsAssets` 在开发时直接给、打包时复制到 `dist/pdfjs/`。
-- pdf.js 视图里一律 `box-sizing: content-box`（`reader.css`；Tailwind 基础样式是 border-box，会让画布比文字层小一圈，高亮错位）。开发版每页渲染后自检文字层与画布是否一样大，不一样就在控制台警告。
+- pdf.js 资源（字体编码表、替代字体、wasm、PDF 自带标注的图标）由 `vite.config.ts` 的 `pdfjsAssets` 在开发时直接给、打包时复制到 `dist/pdfjs/`。
+- pdf.js 视图里一律 `box-sizing: content-box`（`reader.css`；Tailwind 基础样式是 border-box，会让画布比文字层小一圈，高亮错位）；App 自己的 `.page`（几屏的版面）会套到 PDF.js 的 `.page` 上，`reader.css` 里还原（1.2.0 第 4 期查出来的：叠加层对不上字）。
+- engine-pdf 的 Web 套件（`@elenskye/engine-pdf-web`）`link:` 本机的 engine-pdf/web，`scripts/engine-web.sh` 在它的源文件比 `dist/` 新时编译（`pnpm dev`、`check`、`app:*` 先跑）；`vite.config.ts` 的 `dedupe` 让 pdfjs-dist 只用 Pith 这一份。第 7 期改钉 tag。
 - 开发用 `~/Pith Dev/`（调试构建自动选），测试用临时目录，正式 `~/Pith/` 开发期间不碰。
 - 三种版本（照 Pomelo，`decisions/0018` 第 13 条）：开发版 `pnpm app:dev`；打包版 `pnpm app:build`（配 `PITH_DATA_DIR` 测试）；正式版 `pnpm app:install`，用固定的自签名证书「Pith Self-Signed」签名后搬进「应用程序」。证书建一次：钥匙串访问 › 证书助理 › 创建证书（自签名根证书、代码签名）；不必设成受信任。固定证书让系统把每次更新认成同一个 App，钥匙串里的密钥更新后还能读（新版第一次读时系统会问一次登录密码，点「始终允许」）。
 - 编译输出 `target/` 只增不减：超过 20 GB 时 `pnpm check` / `app:dev` / `app:build` / `app:install` 自动清（`scripts/clean-build.sh`），下次从头编。
@@ -322,5 +324,6 @@ M3 Pro / 18 GB：不常驻解析服务或大模型；PDF 文本提取按需、�
 - **对话里的 PDF 工具（第 2 期）**：`pdf::tools` 用 engine-pdf 的工具包，给模型 `pdf_info`、`pdf_read`、`pdf_render`（第 3 期）、`pdf_find`、`pdf_outline`、`pdf_annotations`、`pdf_mathpix_quote`、`pdf_mathpix`（插件组「PDF」；说明和参数从引擎的清单来，按工具名覆盖：`pdf_read` 默认不附页图、要时一次最多 4 张、默认本机识别；别的都关掉）。文件写 `PDF-12`（附件号），只放行文献库里的 PDF；`library_search` 列出每条的 PDF 编号和 PDF 里命中的页，`library_item` 列出 PDF。Mathpix 先查月上限，引擎说要问的这一版不在对话里问、直接不调；密钥真要识别时才读。子代理有只读的几个，没有 `pdf_mathpix`。概念研究「查文献库」读后台已经存下的字（含扫描页）。
 - **PDF 进知识库（第 3 期）**：`kb::pdf`。文献库的 PDF「种进知识库」是一份材料（`source_kind = attachment`、`source_ref` = 附件 id；一大半页是本机识别的算「扫描件」，别的是「全文」）：文献库详情里附件旁边「种进知识库」、右键集合或选中的文献「种进知识库…」（集合是种的时候有的 PDF，一次性的，站主 2026-11-29 定）、知识库「种进来」的「文献库的 PDF」一组（`kb_plant_pdfs`、`kb_candidates`）。块从 `pdf-text.db` 切：PDF 的字一行一行，先按短行认段、行接起来（西文行尾连字符去掉），再照别的材料并短拆长，**块不跨页**，记附件、物理页码（`passages.pdf_page`）、页标签（`page`）。章是 PDF 目录（`pdftext.outlines`，后台读时存）的第一层，没有目录 40 页以内一整份、再长每 20 页一章。后台还没读完的先种着（0 块），种进来的后台先读，读完了切块、补向量（`kb::pdf::on_pdf_ready`）。引用 `[P123]` 的页边注带附件和物理页码，「在阅读器里打开」跳到那一页；`kb_passage_marks` 在那一页上用引擎的 `find` 找这一段的字（整段，找不到就开头、结尾各一句）交回框，阅读器亮出来。`kb_search` 给模型的每段写「PDF-12 物理第 5 页」。
 - **页图给能看图的模型（第 3 期）**：`gateway::images`。工具结果（`Part::ToolResult.images`）带页图，图存成文件（`数据目录/chat-images/<sha256>.jpg`，对话里只记 SHA-256，下一回 `hydrate` 读回来、没了就换成一句说明）；一次请求最多带最近的 16 张；看不了图的模型（DeepSeek，`ModelSpec::vision`）没有 `pdf_render`、`pdf_read` 没有图的参数，对话里有图也去掉。三家的编码：Anthropic 的 `tool_result.content` 是几块（文字、说明、图），OpenAI 的 `function_call_output.output` 是几项（`input_text`、`input_image`），Gemini 在 `functionResponse` 后面跟说明和 `inlineData`（真接口各跑过一次，`live_page_images`）。什么时候给图（站主 2026-11-29 定）：模型要时（`pdf_render` 一页，`pdf_read` 加 `images` 一次最多 4 张），加上 `kb_search` 命中文献库 PDF 的段落自动附那几页（一次最多 4 张）。
+- **阅读器（第 4 期）**：`src/reader/` 用 engine-pdf 的 Web 套件：`EditorViewer` 看 PDF（页标签、缩放、查找结果的框），`AppMarks` 把库里的标注画在页上、画标注的工具画完交回草稿（不写文件），Pith 存进库再交回去画（`marks.ts` 两边换）。七种标注：高亮、下划线、删除线（选字；选择工具时选字出浮动工具条）、便签（点一下）、文本框（拖一个框，字在右边的列表里写）、手绘、形状（矩形、椭圆、直线、箭头）；便签、文本框、手绘、形状能拖着挪（`AnnotationPatch.moved`）。PDF 文件自带的标注（Zotero 导入时的 `is_external`）由 PDF.js 自己画，列表里只读。查找走 `reader_find`（Rust：engine-pdf 的 `find`；后台读完的 PDF 只查文字页和识别的字里对得上的扫描页，新的一次停掉上一次）。左边一栏目录（`readOutline`）、缩略图（`renderThumbnail`，看得见才画），只看。引用点开（`read(附件, 页, 段落)`）用 `kb_passage_marks` 的框 `spotlight`。「导出带标注的 PDF」（`annotations_export`，`reader::export`）：库里的标注换成引擎的 `Plan.add`、`edit::apply` 另存到站主选的地方，再用系统程序打开；原文件不动，有密码的这一版导出不了。阅读位置记页码和缩放。
 - **Mathpix 的钱**：月上限照 Pith（`Meter::check`），要不要问照引擎（概念研究的确认框每次都问，更严）。引擎记进共用账本 `~/Library/Application Support/engine-pdf/mathpix-ledger.jsonl`（App 名：正式版「Pith」，开发版、测试、指定了数据目录的「Pith（测试）」；`cargo test` 记在数据目录的 `engine-ledger/`）；`agent::usage::Ledger::all` 把 Pith 自己名字的行读进来（用途「PDF 识别」），用量圈、月上限照算，Pith 不另记。模拟模式用引擎的 `FakeTransport::echo()`。
 

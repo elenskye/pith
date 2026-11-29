@@ -12,7 +12,7 @@ export const COLORS: { value: string; label: string }[] = [
 
 export const DEFAULT_COLOR = COLORS[0].value;
 
-const KINDS: Record<string, string> = { highlight: "高亮", underline: "下划线", note: "便签", image: "区域", ink: "手绘", text: "文本框" };
+const KINDS: Record<string, string> = { highlight: "高亮", underline: "下划线", strikeout: "删除线", note: "便签", image: "区域", ink: "手绘", text: "文本框", shape: "形状" };
 export const kindLabel = (k: string) => KINDS[k] ?? k;
 
 /** 复制摘录：原文 + 页码。有中文用中文引号与「第 N 页」，否则 "…" (p. N)。 */

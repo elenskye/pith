@@ -16,6 +16,7 @@ fi
 
 bash scripts/clean-build.sh --auto
 bash scripts/pdfium.sh
+bash scripts/engine-web.sh
 pnpm tauri build --bundles app
 
 SRC="target/release/bundle/macos/Pith.app"

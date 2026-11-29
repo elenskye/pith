@@ -541,6 +541,46 @@ fn annotations_restore(state: State<AppState>, ids: Vec<i64>) -> Result<(), Stri
     mutate(&state, |c| Ok(((), reader::annotations_restore(c, &ids)?)))
 }
 
+/// 阅读器里的 PDF 文件、后台存下的每页（查找挑页用；没读完是 None）
+fn reader_file(state: &AppState, id: i64) -> Result<(std::path::PathBuf, Option<Vec<pdf::PageText>>), String> {
+    state.with_db(|c| {
+        let path = match library::attachment_target(c, &state.paths.attachments, id)? {
+            library::Openable::File(p) => p,
+            _ => return Err("这个附件不是文件。".into()),
+        };
+        let sha: Option<String> = c.query_row("SELECT sha256 FROM attachments WHERE id = ?1", [id], |r| r.get(0)).ok().flatten();
+        let pages = sha.and_then(|s| pdf::store::pages(c, &s, true).ok().flatten());
+        Ok((path, pages))
+    })
+}
+
+/// 阅读器里查找（1.2.0 第 4 期）：engine-pdf 的 find（简繁、连字、断词、扫描页都能找），交回 Web 套件要的样子。新的一次停掉上一次
+#[tauri::command(async)]
+fn reader_find(state: State<AppState>, id: i64, query: String) -> Result<engine_pdf::find::Found<engine_pdf::find::Location>, String> {
+    let (path, pages) = reader_file(&state, id)?;
+    let doc = engine_pdf::Document::open(&path).map_err(|e| format!("PDF 打不开：{e}"))?;
+    let list = reader::find::candidates(doc.page_count(), pages.as_deref(), &query);
+    reader::find::find(&doc, &list, &query, 300)
+}
+
+/// 导出带标注的 PDF（1.2.0 第 4 期）：库里的标注加进一份副本，存到站主选的地方（原文件不动）；open：存好用系统程序打开。交回加进去几条
+#[tauri::command(async)]
+fn annotations_export(app: tauri::AppHandle, state: State<AppState>, id: i64, path: String, open: bool) -> Result<usize, String> {
+    let (src, _) = reader_file(&state, id)?;
+    let list = state.with_db(|c| reader::annotations_list(c, id))?;
+    let bytes = std::fs::read(&src).map_err(|e| format!("读不了 PDF 文件：{e}"))?;
+    let (out, n) = reader::export::annotated(&bytes, &list)?;
+    let dest = std::path::PathBuf::from(&path);
+    if dest == src {
+        return Err("不能存回原文件。".into());
+    }
+    std::fs::write(&dest, out).map_err(|e| format!("存不了：{e}"))?;
+    if open {
+        let _ = app.opener().open_path(dest.to_string_lossy(), None::<&str>);
+    }
+    Ok(n)
+}
+
 /// `rl-file://localhost/<附件 id>`：查库时拿锁，读文件时不拿。
 fn serve_file(app: &tauri::AppHandle, req: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
     use tauri::http::Method;
@@ -764,6 +804,8 @@ pub fn run() {
             annotations_update,
             annotations_delete,
             annotations_restore,
+            reader_find,
+            annotations_export,
             notes_get,
             collections_list,
             collections_get,
