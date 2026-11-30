@@ -2,75 +2,77 @@
 
 > 规则：每轮开发结束必须更新本文件（`CLAUDE.md` 规则 1）。只写当前状态，历史看 git。
 
-## 现在：1.3.0 第 1–4 期做完（2026-11-30），等你说「进入下一期」开第 5 期；正式版是 1.2.1
+## 现在：1.3.0 第 1–5 期做完（2026-11-30），等你说「进入下一期」开第 6 期；正式版是 1.2.1
 
-你这一轮让做第 3、4 期。计划在 `docs/decisions/0044`，两期做的时候定的也记在那里（「第 3 期 / 第 4 期做的时候定的」）。没有要你拍板的事，没出提问。
+你这一轮让做第 5 期，另加三件：engine-pdf 改钉 v1.0.1、清掉 worktree 和分支、修「扫描件只跳页不亮段」（引擎不动）。第 5 期问了你两件（提问）：认不出 DOI 的 PDF **让模型读第一页**；文献页取回的 PDF **也种进那个知识库**。做的时候定的都记在 `docs/decisions/0044`「第 5 期做的时候定的」。
 
-**这一轮在另一个工作区做**：你说另一个会话在分支 `1.2.1` 上改钉 engine-pdf，我开工时它占着 `~/Documents/GitHub/pith`（检出在 `1.2.1`、有没提交的改动），所以我在 `~/Documents/GitHub/pith-1.3.0`（git worktree，不建分支，跟着 main）做。中间那个会话把 1.2.1 合回了 main，我把第 3 期变基到合并之后、再提交；每一笔都快进到 main（`~/Documents/GitHub/pith` 现在就在 main 的最新一笔上，干净）。那个工作区用完可以删（见「等你」）。
+### 清理 worktree 和分支
 
-### 插进来的 1.2.1：engine-pdf 改钉 v1.0.0（另一个会话，`0045`）
+- `~/Documents/GitHub/pith-1.3.0`（第 3、4 期用的 worktree，detached、没改动，`target/` 18 GB）删了，`git worktree prune` 过；现在只有主目录一个。
+- 本地分支 `1.2.1`（早已合回 main）删了。现在只剩 `main`；远端本来就只有 `main`，没动。
 
-- 分支 `1.2.1` 改钉、装正式版（`7519bad`），合回 main（`33914b3`）；Pith 不用改代码，全量检查、真实副本回归都过。
-- 引擎清单 v0.9.0（扫描论文的引用点回阅读器同一页）在正式版 1.2.1 真窗口里代验**过了**：引用旁注「第 12 页」，阅读器开在 12 / 15，引的原话就在这页。扫描件没有文字层，只跳页、不亮那一段（照设计）。花了约 $0.009。截图在 `local/acceptance-1.2.1/screenshots/`。
+### engine-pdf 改钉 v1.0.1
 
-### 第 3 期 网址和文本文件进知识库
+- `src-tauri/Cargo.toml` 两处 `v1.0.0` → `v1.0.1`（只动了 `Cargo.lock` 里 engine-pdf 一项）；Web 套件 `scripts/engine-web.sh --sync v1.0.1`（引擎内部清理，接口不变）；`THIRD_PARTY.md`。
+- 引擎这一版在工具结果里提示：文字层不全的页「用 pdf_ocr 识别」、识别不准的页「用 pdf_mathpix」。Pith 原来**没给模型 `pdf_ocr`**，提示会指到不存在的工具，所以补上了（本机识别、免费，子代理也有）。
 
-- 知识库「种进来」多了「本机文件…」（一次多选）和「网址…」。认得 txt、Markdown、RTF、字幕（engine-txt）、存下的网页（engine-web 取正文，认出原网址）、Word（docx-engine；.doc 先用系统 `textutil` 转）。文件存一份在 `数据目录/kb/files/`（只读），原文件不动；`kb_files` 记原路径。同样的内容是同一份、同一条路径改过了更新同一份，块按引擎的编号对回（没改的块编号不变）。
-- engine-txt 补了切块 `Document::chunks`；块记引擎的编号和位置，页边注写「〈小标题〉第 3 段」「第 120–135 行」「00:12:03–00:12:30」，点「知识库里这一段」到面板那一段，「打开原文件」用系统默认程序（原文件不在了开存的那一份）。1.3.0 起新种的、改了正文的笔记和回答也用引擎切；以前的照旧。
-- 网址：取回（脚本页渲染，本机没取到让 Tavily、Claude 取），存成网页快照；同一个网址再种一次重抓、更新同一份。
-- 给模型「文件」一组：engine-txt 的 `txt_info`、`txt_outline`、`txt_read`、`txt_find`（`FILE-3`，`kb_search`、`kb_read` 列材料时写着），子代理也有。
-- 第 2 期留下的「这是列表页」补上了（`web_pages.listing`）。migration 0017；engine-web 补了 `Article::page_url`。
+### 扫描件亮段（1.2.1 验收看到的）
 
-### 第 4 期 书和图
+- 原因：扫描页的块是后台识别出的整块字，两栏的行交错、页眉页码夹着，按整句查找对不上。
+- 改成：扫描页按行对——这一页识别出的每一行（去掉空白）在这一块里就亮它的框；短行要挨着算上的行；块从一行中间开始、结束也认（`kb::pdf::ocr_hits`）。识别出的行后台读字时存进 `pdf-text.db` 的新表 `ocr_lines`，以前读完的点开时现识别一次再存。
+- 1.2.1 验收那份真扫描件（只读打开）：第 1、11、12 页 **15 / 15 块都亮**（以前 0 块）。当次第一次识别约 34 秒（系统 Vision 冷启动；阅读器先跳页，框后到），之后不到 1 秒、存下的直接用。
 
-- EPUB 种进来先解析成书（概念研究也能打开），材料是全文，块带段落号、页码；同一条路径换了书重新解析同一份。
-- 概念研究读 EPUB 换成 engine-txt：换之前三份夹具、两本《国富论》、engine-txt `local/epub/` 的九本书逐段对过，解析出的文本一样（只有《卡夫卡》末尾一个只有封底图的目录项，旧读法多一个空单元），对完删了 concept-engine 自己的读法和 `markup`。
-- 图片是第十一种材料「图片」：本机识别图里的字（免费，系统 Vision），能搜、能引用；卡片上就是那张图；HEIC 先转 JPEG。
-- 材料里的图：EPUB 的插图、Markdown 里插的本机图跟在它那一段后面，种网址时整页的图一起下好（最多 24 张）；面板、页边注里原位显示；检索命中带图的块时，能看图的模型一起看（和 PDF 页图合起来最多 4 张）。migration 0018（`kb_images`）。
-- engine-txt 补了全部标识、页码跨度、注释配对、EPUB 的图，打了 tag `v0.4.0`。
+### 第 5 期 文件夹和导入文献库
+
+- **种进来 › 文件夹…**：先扫一遍列清单（每种几份、要读的「新的 / 改过的」、种过没改的、原文件不在了的、跳过的和为什么：隐藏文件夹、`.git`、`node_modules`、软件包、替身、不认得的、太大的、空文件），点「种进 N 份」一份份种、有进度、能停（种完手上这一份）。再导同一个文件夹：只读改过的（没改的块 id 不变）、新的加、原文件没了的**材料留着、卡片和面板上标「原文件不在了」**（文件回来了清掉）。导过的文件夹列在「种进来」里，一键再导。种之前做一份「导入前」备份。
+- **本机 PDF 进知识库**（文件夹里的、「本机文件…」选的都行）：存一份、后台读字（先读它们，扫描页本机识别），读完按页切块；面板、页边注「在阅读器里打开」只看（不能标注，右边写明「导入文献库以后能标注」），引用跳页亮段；模型用 `FILE-3` 读（`pdf_read` 这一组认）。和文献库里某份 PDF 内容一样的，种的就是文献库那一份。
+- **卡片多选**：「选择」或 ⌘ / ⇧ 点卡片，底下浮出一排：导入文献库（只算本机 PDF、网页文献页）、拿掉、全选；Esc 出去。面板里能导的也有「导入文献库」，导过的有「文献库」一步过去。
+- **导入文献库**：本机 PDF → 同内容的附件就是它；认出 DOI、文献库有这个 DOI 的条目 → 加到那一条；DOI + 打开了自动补全 → 排进补全队列；别的 → 对话的默认模型读第一页抽题名、作者、年份、期刊（花的钱导完告诉你、记进用量；用不了时用 PDF 属性、文件名）。建好条目、存附件，**材料换成那个附件：块和编号不变**，能标注。网页文献页 → 用引擎读出的题名、作者、刊名、卷期页、DOI 建条目，有 PDF 网址就取回存成附件、种进同一个知识库。新条目能放进一个集合；条目来源记「知识库」。
+- migration **0019**（`kb_folders`；`kb_files.missing_at`、`attachment_id`；`kb_materials.item_id`），加之前冻了 `fixtures/library-v18.json`。
+- **engine-web 打了 tag `v0.6.0`**（`c229960`，这一期引擎不用改代码；`CHANGELOG.md` 写了 Pith 怎么接的）。Pith 照旧用 `[patch]` 指本机，第 7 期改钉。
 
 ### 改的文件
 
-- Pith 新：`src-tauri/src/kb/{files,images}.rs`、`src-tauri/migrations/0017_kb_files.sql`、`0018_kb_images.sql`、`crates/concept-engine/src/epub_engine.rs`、`src-tauri/fixtures/library-v16.json`、`library-v17.json`（加 migration 之前冻的）
-- Pith 删：`crates/concept-engine/src/markup.rs`（`epub.rs` 只留书的样子和几个小工具）
-- Rust：`kb/{passages,store,commands,cite,retrieve,read,pdf,mod,tests}.rs`、`web/{mod,store,tests}.rs`、`chat/run.rs`、`harness/{tools,tests}.rs`、`protocol.rs`、`lib.rs`、`db.rs`、`transfer.rs`、`transfer/tests.rs`、concept-engine 的 `lib.rs`、`Cargo.toml`；根目录 `Cargo.toml`（engine-txt 的 `[patch]`）、`src-tauri/Cargo.toml`（测试用的 `zip`）、`Cargo.lock`
-- 前端：`src/kb/KnowledgePage.tsx`、`src/chat/Reply.tsx`、`src/shared/{ipc.ts,marks.tsx}`、`src/styles/app.css`、`src/dev/{mockIpc,mockChat}.ts`
+- Pith 新：`src-tauri/src/kb/{folders,to_library,folder_tests}.rs`、`src-tauri/migrations/0019_kb_folders.sql`、`src-tauri/fixtures/library-v18.json`
+- Rust：`kb/{files,pdf,commands,store,retrieve,cite,index,mod,tests}.rs`、`pdf/{store,index,tools,tests}.rs`、`harness/{tools,tests}.rs`、`chat/{run,acceptance}.rs`、`web/mod.rs`、`protocol.rs`、`lib.rs`、`db.rs`、`transfer.rs`、`transfer/tests.rs`；`src-tauri/Cargo.toml`、`Cargo.lock`
+- 前端：`src/kb/KnowledgePage.tsx`、`src/reader/{Reader.tsx,useRead.ts}`、`src/app/App.tsx`、`src/chat/Reply.tsx`、`src/shared/ipc.ts`、`src/library/labels.ts`、`src/styles/app.css`、`src/dev/{mockIpc,mockChat}.ts`、`src/vendor/engine-pdf-web/`（同步）
 - 文档：`decisions/0044`、`docs/{architecture,schema,testing}.md`、`THIRD_PARTY.md`、`ROADMAP.md`、本文件
-- engine-txt：`src/{chunks,types,epub,text,lib}.rs`、`tests/{chunks,epub,compare}.rs`、`Cargo.toml`、`docs/design.md`、`CHANGELOG.md`、`ROADMAP.md`、`README.md`、`HANDOFF.md`
-- engine-web：`src/{article,lib,html/mod,html/meta,tools/extract}.rs`、`tests/toolkit.rs`、`docs/toolkit.md`、`CHANGELOG.md`、`HANDOFF.md`、`ROADMAP.md`
+- engine-web：`Cargo.toml`、`Cargo.lock`、`src/lib.rs`（版本）、`CHANGELOG.md`、`HANDOFF.md`、`ROADMAP.md`
 
 ### 测试
 
-- `pnpm check` 全过（两期各跑一遍，第 3 期变基到合并之后又跑一遍）。
-- engine-txt `./scripts/check.sh` 全过；和 Pith 的逐块对照照旧一致（全部标识也一样）。engine-web `./scripts/check.sh` 全过（SOCKS 那条测试第一次撞上端口被占，单独重跑过了，和这次改动无关）。
-- 新测试：本机文件种进来（各格式的位置、再种更新、同内容去重、打开原文件、`txt_*`、旧材料照旧切）、网址再种同一份、列表页；EPUB 种成书（插图跟在图注后面、再种重新解析）、图片认出字、Markdown 的本机图、检索命中交回图；concept-engine 的适配。真书的逐段对照在换之前跑过（结果见 `0044`）。
-- 浏览器预览（`?mock`，无头 Chrome，因为内置浏览器的窗格收起来了）：「种进来」的「本机文件…」「网址…」、本机文件和字幕的面板（位置、打开原文件、原文件路径）、图片卡片和面板，明暗看过。
-- 没跑：开发版 App 里点（第 6 期）；真网页种进来、真模型看图（第 7 期）。
+- `pnpm check` 全过（`pith` 414 个 + 别的 crate、前端、Word 加载项）。
+- 新测试（`kb/folder_tests.rs` 11 条 + `pdf/tests.rs` 的 `chat_tools_include_local_ocr`）：文件夹列清单和跳过的原因；种进、再扫都没改；改一份删一份加一份再导（只读改过的、块 id 不变、标出不在了的、回来了清掉）；停下再接着种；同内容两份是一份；本机 PDF 后台读完按页切块、`FILE-n`、页边注带文件号、找得到框；文献库里有的 PDF 种成那个附件；扫描件存下识别的行、按行亮段、两段不重叠；识别行对回一块；认 DOI、PDF 题名能不能用；本机 PDF 导入文献库（脚本模型读第一页）后材料换成附件、块和编号不变；模型回的 JSON、网页文献信息变成条目字段；网页文献页导入文献库。改了的老测试：本机文件记真实路径（`/private/var`）、子代理的工具多了 `pdf_ocr`。
+- `real_scan_marks`（默认忽略）：1.2.1 验收目录只读打开，15 / 15 块亮。
+- engine-web `./scripts/check.sh` 全过（三种配置）。
+- 浏览器预览（`?mock`，内置浏览器的窗格收着，用无头 Chrome 截的图）：多选和底下一排、导入文献库的确认框和结果、文件夹清单、进度、再导（新的、改过的、不在了的、跳过的）、本机 PDF 的面板和只看的阅读器（亮段）、原文件不在了的卡片和面板；亮、暗，1280 × 800 和 900 × 560。
+- 没跑：开发版 App 里点（第 6 期）；真模型读第一页、真文献页取 PDF（第 7 期）。
 
 ### 提交
 
-- Pith（2 笔 + 本文件 1 笔）：`185ca9e` 第 3 期；`90f391e` 第 4 期；交接一笔（见本轮汇报）。
-- engine-txt（3 笔，tag `v0.4.0`）：`d3c6cb1` 切块；`32702e2` 全部标识、页码跨度、注释配对、EPUB 的图；`5463122` 发版。
-- engine-web（1 笔，没打 tag）：`80b7ead` 存下的网页的原网址。
+- Pith（1 笔 + 本文件 1 笔）：`154a385` 第 5 期（文件夹、本机 PDF、导入文献库、engine-pdf v1.0.1、扫描件亮段）；交接一笔（见本轮汇报）。
+- engine-web（1 笔，tag `v0.6.0`）：`c229960` 发版。
 
 ## 等你
 
-1. **推送**（Pith 现在用 `[patch]` 指本机的 engine-txt、engine-web，先后不要紧；第 7 期改钉 tag 之前要推）：
-   - engine-txt：`main` 和 tag `v0.4.0`（`v0.3.2`、`v0.3.3` 没推的话一起）；
-   - engine-web：`main`；
-   - Pith：`main`。
-2. **说「进入下一期」**开第 5 期（文件夹和导入文献库）。
-3. **删掉这一轮的工作区**（不急，Pith 的提交都在 main 上了；里面的 `target/` 有十几 GB）：
-
-   ```bash
-   cd ~/Documents/GitHub/pith && git worktree remove ../pith-1.3.0
-   ```
-
-4. **资料**（第 5 期用得上，第 7 期一定要）：在 Finder 里把一个真文件夹**复制**到 `local/import-1.3.0/`（别直接指原文件夹）：最好混着 PDF、Word、txt、Markdown、EPUB、截图；有字幕、浏览器「存储为…」（格式选「网页源码」）存下的知网页也放进去。
-5. **钥匙串**：重装正式版以后第一次用密钥会问，输登录密码点「始终允许」。Google 的密钥介意的话去 AI Studio 换一把（1.2.0 第 7 期的一次调试输出露在了本机会话记录里），再在 设置 › 模型与费用 里「换」。
-6. `ROADMAP.md`「用户验收清单」里 1.2.0-7 那几条；1.1.0 留下的 Anthropic 密钥「换」、Vertex 开 API。
+1. **推送**（被用的先推）：
+   - engine-txt：`main` 和 tag `v0.4.0`；
+   - engine-web：`main` 和 tag `v0.6.0`；
+   - Pith：`main`。（engine-pdf `v1.0.1` 已经在 GitHub 上。）
+2. **说「进入下一期」**开第 6 期（界面排查：这一版新的几处在宽窄窗口、明暗、减少动效下过一遍，末尾在开发版 App 里点一遍）。
+3. **资料**（第 7 期一定要）：在 Finder 里把一个真文件夹**复制**到 `local/import-1.3.0/`（别直接指原文件夹）：最好混着 PDF（有 DOI 的、没 DOI 的、扫描的）、Word、txt、Markdown、EPUB、截图；有字幕、浏览器「存储为…」（格式选「网页源码」）存下的知网页也放进去。
+4. **钥匙串**：重装正式版以后第一次用密钥会问，输登录密码点「始终允许」。Google 的密钥介意的话去 AI Studio 换一把，再在 设置 › 模型与费用 里「换」。
+5. `ROADMAP.md`「用户验收清单」里 1.2.0-7 那几条；1.1.0 留下的 Anthropic 密钥「换」、Vertex 开 API。
 
 ## 已知的、没做的（1.3.0）
+
+- 第 5 期：扫描页亮的是整行（识别出的行框），块从一行中间开始、结束时那一行整行都亮；当次第一次识别要等系统 Vision 冷启动（约半分钟，阅读器先跳页）。
+- 本机 PDF 在阅读器里不存读到哪；已经导入文献库的本机 PDF 原文件又改了，文献库里那份不换（「种进来」说「文献库里那份没换」，要换在文献库里加附件）。
+- 文件夹里每本 EPUB 照旧各做一份「导入前」备份（概念研究的规矩），整个文件夹开始前另有一份；只留最近 3 份。
+- 「改过没有」按大小和修改时间看：只改了修改时间、内容没变的会列成「改过」，种的时候认出是同一份、记下新的修改时间，下次就不列了。
+- 文件夹扫的时候一次最多列 5000 份、往下 16 层；导过的文件夹挪了地方算新的文件夹（内容一样的认得出是同一份）。
+- 网页文献页导入文献库以后，网页那份材料还是网页快照（记着条目）；取回的 PDF 是另一份材料（站主选的「也种进去」）。
+- 导入文献库时模型读第一页还没用真模型试过（第 7 期）：中文作者、机构作者、学位论文的样子要看真结果。
 
 - 存进知识库的本机文件和图（`数据目录/kb/files/`）不进整库导出（和网页快照一样）：换电脑恢复以后材料和块都在，「打开原文件」开原来的路径，`txt_*` 读不了、图不显示。
 - 网上的图（Markdown 里写网址的、存下的网页里的）种的时候不下载；种网址时整页最多下 24 张。EPUB 只认 `<img>`（SVG 里的 `<image>`、CSS 背景图不收）。
@@ -96,4 +98,4 @@
 
 ## 下一轮
 
-1. 你说「进入下一期」后做第 5 期「文件夹和导入文献库」（`0044`）：「种进来」加「文件夹…」（先列清单再种、能停、再导一次只更新改过的）；本机 PDF 进知识库；卡片多选「导入文献库」（PDF、网页文献页）；engine-web 打 tag `v0.6.0`。第 3、4 期的 `kb::files::read`、`plant` 一份一份种，文件夹照它们套一层清单和进度。
+1. 你说「进入下一期」后做第 6 期「界面排查」（`0044`）：这一版新的几处（种进来的入口、文件夹清单和进度、图片卡、面板里的图、页边注的新位置、多选和底下一排、导入文献库、本机 PDF 只看的阅读器、原文件不在了的标记）在宽窄窗口（到 900 × 560）、明暗、减少动效下过一遍，照 R1 修；方案 `pith` 还缺「图片」的类型图标（先借扫描件的），在 Atelier 画、标待批；末尾在开发版 App 里用整屏控制点一遍。
