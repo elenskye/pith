@@ -2,69 +2,80 @@
 
 > 规则：每轮开发结束必须更新本文件（`CLAUDE.md` 规则 1）。只写当前状态，历史看 git。
 
-## 现在：1.3.0 第 1、2 期做完（2026-11-30），等你说「进入下一期」开第 3 期；正式版是 1.2.1
+## 现在：1.3.0 第 1–4 期做完（2026-11-30），等你说「进入下一期」开第 5 期；正式版是 1.2.1
 
-你这一轮让做第 1、2 期（engine-pdf 先不改钉，等 Peck 那边）。计划在 `docs/decisions/0044`，两期做的时候定的也记在那里（「第 1 期 / 第 2 期做的时候定的」）。这一轮没有要你拍板的事，没出提问。
+你这一轮让做第 3、4 期。计划在 `docs/decisions/0044`，两期做的时候定的也记在那里（「第 3 期 / 第 4 期做的时候定的」）。没有要你拍板的事，没出提问。
 
-### 插进来的 1.2.1：engine-pdf 改钉 v1.0.0（2026-11-30，`0045`）
+**这一轮在另一个工作区做**：你说另一个会话在分支 `1.2.1` 上改钉 engine-pdf，我开工时它占着 `~/Documents/GitHub/pith`（检出在 `1.2.1`、有没提交的改动），所以我在 `~/Documents/GitHub/pith-1.3.0`（git worktree，不建分支，跟着 main）做。中间那个会话把 1.2.1 合回了 main，我把第 3 期变基到合并之后、再提交；每一笔都快进到 main（`~/Documents/GitHub/pith` 现在就在 main 的最新一笔上，干净）。那个工作区用完可以删（见「等你」）。
 
-engine-pdf 跟着 Peck 1.4.0 发了 `v1.0.0`（完全体）。你定做成 1.2.1 补丁：从 1.2.0 最后一笔开分支 `1.2.1`，改钉、`pnpm check`、真实副本回归、装了正式版 1.2.1，再合回 main（合并那一笔）。Pith 的代码一行没改（引擎只多了转格式重试，Pith 不转格式）；Web 套件编出来和 v0.10.0 一字不差。main 上 engine-core 并成一份 `v0.5.0`（以前 engine-pdf 带 0.4.1）。引擎清单 v0.9.0 那条的代验见「等你」。
+### 第 3 期 网址和文本文件进知识库
 
-### 第 1 期 换底层
+- 知识库「种进来」多了「本机文件…」（一次多选）和「网址…」。认得 txt、Markdown、RTF、字幕（engine-txt）、存下的网页（engine-web 取正文，认出原网址）、Word（docx-engine；.doc 先用系统 `textutil` 转）。文件存一份在 `数据目录/kb/files/`（只读），原文件不动；`kb_files` 记原路径。同样的内容是同一份、同一条路径改过了更新同一份，块按引擎的编号对回（没改的块编号不变）。
+- engine-txt 补了切块 `Document::chunks`；块记引擎的编号和位置，页边注写「〈小标题〉第 3 段」「第 120–135 行」「00:12:03–00:12:30」，点「知识库里这一段」到面板那一段，「打开原文件」用系统默认程序（原文件不在了开存的那一份）。1.3.0 起新种的、改了正文的笔记和回答也用引擎切；以前的照旧。
+- 网址：取回（脚本页渲染，本机没取到让 Tavily、Claude 取），存成网页快照；同一个网址再种一次重抓、更新同一份。
+- 给模型「文件」一组：engine-txt 的 `txt_info`、`txt_outline`、`txt_read`、`txt_find`（`FILE-3`，`kb_search`、`kb_read` 列材料时写着），子代理也有。
+- 第 2 期留下的「这是列表页」补上了（`web_pages.listing`）。migration 0017；engine-web 补了 `Article::page_url`。
 
-- 版本号 1.3.0（三处）。钉 engine-web `v0.5.0`（开 `render`）、engine-txt `v0.3.3`；`Cargo.lock` 跟着升了 regex、ureq、url 的补丁号（引擎要的最低版本）。
-- 新 `net.rs`：engine-web 的设置（UA、整个 App 一份每站 1.5 s 的间隔、对话用的缓存）、模拟模式的合成网页、Pith 的停止标记和引擎的 `Cancel` 两头接、引擎的错误换成中文的一句、engine-web 的账本。
-- 事实调查、概念研究的下载（`research/download.rs`）：抓取交给引擎，Pith 自己的 HTTP、跳转、内网、限速删了；快照、本机文件、Claude 抓取后备照旧在 Pith。网页取正文（`research/content.rs`）交给引擎的 `full` 模式，纯文本和 CSV 的编码交给 engine-txt；`scraper` 删了，`encoding_rs` 只留在测试里。
-- Tavily（`research/tavily.rs`）走引擎的 `web_search` 工具：报价、花钱的规矩、记账都在引擎；Pith 的用量圈和月上限把引擎账本里 Pith 的几行算进来，明细里叫「Tavily 搜索」。
-- 排版的规范文件（txt、Markdown）的编码交给 engine-txt。
-- **逐字比**：243 份网页（引擎 `local/pages/` 的真实页、合成页）新旧取正文：232 份一字不差，11 份不同都是修好了的（3 份没声明编码的乱码、4 份网站给的 Markdown 以前挤成一行、4 篇公众号以前只取到「不喜欢」）。标题去掉了站名。
+### 第 4 期 书和图
 
-### 第 2 期 对话里的联网
-
-- **engine-web 补了 `Web::app_article`**（在引擎仓库，v0.6.0 的第一样，没打 tag）：打开后 `web_fetch` 另交整篇的分段和原件，给模型的字不变、默认关（Pomelo、Peck 不受影响）。Pith 用 `[patch]` 指本机的引擎（根目录 `Cargo.toml`），第 7 期装正式版前改钉推上去的 tag。
-- 对话的 `web_fetch` 调引擎的工具：只取这段对话里出现过的网址（站主的话、搜到的、读过的网页里的；一段对话一份，重开从站主的话和取回过的网页补）、守 robots.txt、App 一份 15 分钟的缓存、脚本页用 WebKit 渲染、文章分页接着抓、本机没取到依次让 Tavily、Claude 取（Claude 写成引擎的后备）。新参数 `fresh`、`render`。
-- Pith 存引擎分好的段：migration 0016（`web_blocks.key`、`label`，`web_pages.rendered`、`paper`，新表 `web_images`）。给模型看的照旧是 `[W12]`；`fresh` 重抓以后 `from` 写旧一版的编号，在新的一版里按段落编号接着读。文献页开头多一行「文献：作者 · 刊 · DOI · PDF」。
-- 新工具 `web_find`：引擎的找（简繁、全角、按词），命中处写 `[W12]` 和「〈小标题〉第 N 段」。子代理也有。
-- 文中的图：存网址、说明、在哪一段后面；模型读到那几段才下载（一次最多 4 张），能看图的模型一起看（太大的用系统 `sips` 缩），页边注里显示图和说明（`rl-file://localhost/web-image/<id>`）。页边注的位置写「网站 · 〈小标题〉第 N 段 · 取于…」。
+- EPUB 种进来先解析成书（概念研究也能打开），材料是全文，块带段落号、页码；同一条路径换了书重新解析同一份。
+- 概念研究读 EPUB 换成 engine-txt：换之前三份夹具、两本《国富论》、engine-txt `local/epub/` 的九本书逐段对过，解析出的文本一样（只有《卡夫卡》末尾一个只有封底图的目录项，旧读法多一个空单元），对完删了 concept-engine 自己的读法和 `markup`。
+- 图片是第十一种材料「图片」：本机识别图里的字（免费，系统 Vision），能搜、能引用；卡片上就是那张图；HEIC 先转 JPEG。
+- 材料里的图：EPUB 的插图、Markdown 里插的本机图跟在它那一段后面，种网址时整页的图一起下好（最多 24 张）；面板、页边注里原位显示；检索命中带图的块时，能看图的模型一起看（和 PDF 页图合起来最多 4 张）。migration 0018（`kb_images`）。
+- engine-txt 补了全部标识、页码跨度、注释配对、EPUB 的图，打了 tag `v0.4.0`。
 
 ### 改的文件
 
-- 新：`src-tauri/src/net.rs`、`src-tauri/migrations/0016_web_engine.sql`
-- Rust：`research/{download,content,tavily,anthropic,tests}.rs`、`concept/tests.rs`、`agent/{usage,extract}.rs`、`gateway/commands.rs`、`web/{mod,store,tests}.rs`、`harness/{tools,prompt,tests}.rs`、`chat/{run,acceptance,tests}.rs`、`kb/cite.rs`、`pdf/tests.rs`、`protocol.rs`、`db.rs`、`lib.rs`、`Cargo.toml`（两处）、`Cargo.lock`
-- 前端：`src/shared/ipc.ts`（`ChatCite.images`、`webImageUrl`）、`src/chat/Reply.tsx`（页边注里的图）、`src/styles/app.css`、`src/dev/{mockIpc,mockChat}.ts`
+- Pith 新：`src-tauri/src/kb/{files,images}.rs`、`src-tauri/migrations/0017_kb_files.sql`、`0018_kb_images.sql`、`crates/concept-engine/src/epub_engine.rs`、`src-tauri/fixtures/library-v16.json`、`library-v17.json`（加 migration 之前冻的）
+- Pith 删：`crates/concept-engine/src/markup.rs`（`epub.rs` 只留书的样子和几个小工具）
+- Rust：`kb/{passages,store,commands,cite,retrieve,read,pdf,mod,tests}.rs`、`web/{mod,store,tests}.rs`、`chat/run.rs`、`harness/{tools,tests}.rs`、`protocol.rs`、`lib.rs`、`db.rs`、`transfer.rs`、`transfer/tests.rs`、concept-engine 的 `lib.rs`、`Cargo.toml`；根目录 `Cargo.toml`（engine-txt 的 `[patch]`）、`src-tauri/Cargo.toml`（测试用的 `zip`）、`Cargo.lock`
+- 前端：`src/kb/KnowledgePage.tsx`、`src/chat/Reply.tsx`、`src/shared/{ipc.ts,marks.tsx}`、`src/styles/app.css`、`src/dev/{mockIpc,mockChat}.ts`
 - 文档：`decisions/0044`、`docs/{architecture,schema,testing}.md`、`THIRD_PARTY.md`、`ROADMAP.md`、本文件
-- package.json、tauri.conf.json（版本号）
-- engine-web：`src/tools/{mod,fetch,extract}.rs`、`tests/tools_net.rs`、`CHANGELOG.md`、`docs/toolkit.md`
+- engine-txt：`src/{chunks,types,epub,text,lib}.rs`、`tests/{chunks,epub,compare}.rs`、`Cargo.toml`、`docs/design.md`、`CHANGELOG.md`、`ROADMAP.md`、`README.md`、`HANDOFF.md`
+- engine-web：`src/{article,lib,html/mod,html/meta,tools/extract}.rs`、`tests/toolkit.rs`、`docs/toolkit.md`、`CHANGELOG.md`、`HANDOFF.md`、`ROADMAP.md`
 
 ### 测试
 
-- `pnpm check` 全过（最后一笔提交前）：Rust `pith` 611 个 + 别的 crate，前端、Word 加载项全过。
-- engine-web `./scripts/check.sh` 全过（三种配置，加了 `app_article` 的测试）。
-- 新测试：抓取走引擎（跳转、内网、大小、间隔、停）、GBK / Big5 / UTF-16 的文本和 CSV、Tavily 的账在引擎账本里 Pith 读得到、存块带编号和位置、只取出现过的网址、重抓对回同一段、`web_find` 带编号、文中的图（下载、页边注、给模型、协议）、取回的 PDF、表的个数。
-- 真的联网（不花钱）：`cargo test -p pith --lib real_pages -- --ignored --nocapture` 过了：维基百科 449 段、读到的那段旁边下了 4 张图、`web_find` 带 `[W]` 和〈History › Founding〉；crates.io 渲染后有正文；没出现过的网址给的是「先用 web_search 搜到它，或请用户把网址贴给你」。
-- 浏览器预览（`?mock`）：页边注里的位置、图和说明，暗色下看过。
-- 没跑：真模型、真 Tavily（第 7 期验收）；开发版 App 里点（第 6 期）。
+- `pnpm check` 全过（两期各跑一遍，第 3 期变基到合并之后又跑一遍）。
+- engine-txt `./scripts/check.sh` 全过；和 Pith 的逐块对照照旧一致（全部标识也一样）。engine-web `./scripts/check.sh` 全过（SOCKS 那条测试第一次撞上端口被占，单独重跑过了，和这次改动无关）。
+- 新测试：本机文件种进来（各格式的位置、再种更新、同内容去重、打开原文件、`txt_*`、旧材料照旧切）、网址再种同一份、列表页；EPUB 种成书（插图跟在图注后面、再种重新解析）、图片认出字、Markdown 的本机图、检索命中交回图；concept-engine 的适配。真书的逐段对照在换之前跑过（结果见 `0044`）。
+- 浏览器预览（`?mock`，无头 Chrome，因为内置浏览器的窗格收起来了）：「种进来」的「本机文件…」「网址…」、本机文件和字幕的面板（位置、打开原文件、原文件路径）、图片卡片和面板，明暗看过。
+- 没跑：开发版 App 里点（第 6 期）；真网页种进来、真模型看图（第 7 期）。
 
 ### 提交
 
-- Pith（3 笔）：`f7e48b8` 第 1 期；第 2 期一笔；HANDOFF 一笔（见本轮汇报）。
-- engine-web（1 笔）：`a70d2fe v0.6.0: whole article and original for apps that keep pages`（没打 tag）。
+- Pith（2 笔 + 本文件 1 笔）：`185ca9e` 第 3 期；`90f391e` 第 4 期；交接一笔（见本轮汇报）。
+- engine-txt（3 笔，tag `v0.4.0`）：`d3c6cb1` 切块；`32702e2` 全部标识、页码跨度、注释配对、EPUB 的图；`5463122` 发版。
+- engine-web（1 笔，没打 tag）：`80b7ead` 存下的网页的原网址。
 
 ## 等你
 
-1. **推送**：Pith、engine-web 的 `main`（先后不要紧：Pith 现在指本机的 engine-web，不靠 GitHub 上的）。
-2. **说「进入下一期」**开第 3 期（网址和文本文件进知识库）。
-3. **资料**（第 3 期起用得上，第 7 期一定要）：在 Finder 里把一个真文件夹**复制**到 `local/import-1.3.0/`（别直接指原文件夹）：最好混着 PDF、Word、txt、Markdown、EPUB、截图；有字幕、浏览器「存储为…」（格式选「网页源码」）存下的知网页也放进去。
-4. **整屏控制**：engine-pdf 清单 v0.9.0 那条（扫描论文的引用点回阅读器同一页）要在正式版 1.2.1 的真窗口里点；Pith 的窗口后台截不到图、弹出层后台点不中，要你点一次「允许整屏控制」。
-5. **钥匙串**：重装正式版以后第一次用密钥会问，输登录密码点「始终允许」。Google 的密钥介意的话去 AI Studio 换一把（1.2.0 第 7 期的一次调试输出露在了本机会话记录里），再在 设置 › 模型与费用 里「换」。
-6. `ROADMAP.md`「用户验收清单」里 1.2.0-7 那几条；1.1.0 留下的 Anthropic 密钥「换」、Vertex 开 API。
+1. **推送**（Pith 现在用 `[patch]` 指本机的 engine-txt、engine-web，先后不要紧；第 7 期改钉 tag 之前要推）：
+   - engine-txt：`main` 和 tag `v0.4.0`（`v0.3.2`、`v0.3.3` 没推的话一起）；
+   - engine-web：`main`；
+   - Pith：`main`。
+2. **说「进入下一期」**开第 5 期（文件夹和导入文献库）。
+3. **删掉这一轮的工作区**（不急，Pith 的提交都在 main 上了；里面的 `target/` 有十几 GB）：
 
-## 已知的、没做的（1.3.0 第 1、2 期）
+   ```bash
+   cd ~/Documents/GitHub/pith && git worktree remove ../pith-1.3.0
+   ```
 
+4. **资料**（第 5 期用得上，第 7 期一定要）：在 Finder 里把一个真文件夹**复制**到 `local/import-1.3.0/`（别直接指原文件夹）：最好混着 PDF、Word、txt、Markdown、EPUB、截图；有字幕、浏览器「存储为…」（格式选「网页源码」）存下的知网页也放进去。
+5. **整屏控制**：engine-pdf 清单 v0.9.0 那条（扫描论文的引用点回阅读器同一页）要在正式版 1.2.1 的真窗口里点；Pith 的窗口后台截不到图、弹出层后台点不中，要你点一次「允许整屏控制」。
+6. **钥匙串**：重装正式版以后第一次用密钥会问，输登录密码点「始终允许」。Google 的密钥介意的话去 AI Studio 换一把（1.2.0 第 7 期的一次调试输出露在了本机会话记录里），再在 设置 › 模型与费用 里「换」。
+7. `ROADMAP.md`「用户验收清单」里 1.2.0-7 那几条；1.1.0 留下的 Anthropic 密钥「换」、Vertex 开 API。
+
+## 已知的、没做的（1.3.0）
+
+- 存进知识库的本机文件和图（`数据目录/kb/files/`）不进整库导出（和网页快照一样）：换电脑恢复以后材料和块都在，「打开原文件」开原来的路径，`txt_*` 读不了、图不显示。
+- 网上的图（Markdown 里写网址的、存下的网页里的）种的时候不下载；种网址时整页最多下 24 张。EPUB 只认 `<img>`（SVG 里的 `<image>`、CSS 背景图不收）。
+- 方案 `pith` 还没有「图片」的类型图标，先借扫描件的；第 6 期进 Atelier 画、标待批。
+- `text.rs` 的注释配对、页码照旧是 Pith 自己的（和引擎的 `note_target`、`page_span` 结果一样），以后改它时再换，不为少几行冒改对齐的险。
+- 块的第一段改了、在块开头插了一段：那一块换新编号，以前引用它的编号点不开（不会指到别的字上）。
 - Tavily 的钱记在引擎账本里，不分事实调查还是对话、不记是哪段对话：「这段对话花了多少」里没有 Tavily（每次约 $0.008），月合计里有。
 - 「出现过的网址」进程里记着：App 重开以后，以前搜到、没取回过的网址要再搜一次才能取。
-- 列表页（新闻列表、搜索结果页）引擎不合并下一页；Pith 给模型的字里没写「这是列表页」（引擎的提示行被 Pith 自己的写法换掉了），下一期顺手补。
-- 图只认 PNG、JPEG、GIF、WebP（SVG、AVIF 不下）；图前面的二十几个字和别的段一样时，引擎会把它记到前面那一段后面（引擎按字找位置）。
+- 对话里取回的网页的图只认 PNG、JPEG、GIF、WebP；图前面的二十几个字和别的段一样时，引擎会把它记到前面那一段后面。
 - 事实调查、概念研究照旧不渲染脚本页（取正文要和旧结果逐字一样），脚本页还是「取文字失败」。
 
 ## 已知的、没做的（1.2.0 留下的，1.3.0 不管）
@@ -81,4 +92,4 @@ engine-pdf 跟着 Peck 1.4.0 发了 `v1.0.0`（完全体）。你定做成 1.2.1
 
 ## 下一轮
 
-1. 你说「进入下一期」后做第 3 期「网址和文本文件进知识库」（`0044`）：知识库「种进来」加「网址…」「文件…」；engine-txt 补切块（在引擎仓库，照它的 `CLAUDE.md`）；engine-web 补认出存下的网页原来的网址；「文件」一组工具给模型。顺手补「这是列表页」那一句。
+1. 你说「进入下一期」后做第 5 期「文件夹和导入文献库」（`0044`）：「种进来」加「文件夹…」（先列清单再种、能停、再导一次只更新改过的）；本机 PDF 进知识库；卡片多选「导入文献库」（PDF、网页文献页）；engine-web 打 tag `v0.6.0`。第 3、4 期的 `kb::files::read`、`plant` 一份一份种，文件夹照它们套一层清单和进度。
