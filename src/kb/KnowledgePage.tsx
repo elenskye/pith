@@ -259,6 +259,20 @@ function Card({ m, i, on, onClick }: { m: Material; i: number; on: boolean; onCl
       );
       break;
     }
+    case "image":
+      // 图片（1.3.0 第 4 期）：卡片上就是那张图，下面是识别出的字的开头
+      inner = (
+        <>
+          {m.picture ? <img className="kb-pic" src={api.kbImageUrl(m.picture)} alt={m.title} loading="lazy" /> : null}
+          <span className="bx">
+            {lbl}
+            {tt}
+            <span className="chip">{m.passages > 0 ? "认出了字 · 能检索" : "没认出字"}</span>
+            {mt}
+          </span>
+        </>
+      );
+      break;
     case "scan":
       inner = (
         <>
@@ -404,10 +418,11 @@ function MaterialPanel({ m, kb, kbs, focus, onClose }: { m: Material | null; kb:
   const others = kbs.filter((k) => !m?.kbs.includes(k.uid));
   const pdf = m?.sourceKind === "attachment" ? Number(m.sourceRef) : null;
   // 有原文的（书、扫描件、网页、本机文件，或者没写正文的）读原文；网页的正文只是开头一段摘录
-  const reads = !!m && m.passages > 0 && (m.kind === "full" || m.kind === "scan" || m.kind === "web" || m.kind === "file" || !m.body.trim());
+  const reads = !!m && (m.passages > 0 || m.kind === "image") && (m.kind === "full" || m.kind === "scan" || m.kind === "web" || m.kind === "file" || m.kind === "image" || !m.body.trim());
   const origin = m ? originOf(m) : null;
-  const local = m?.sourceKind === "file";
-  const file = useQuery({ queryKey: ["kbFile", m?.uid], queryFn: () => api.kbFileInfo(m!.uid), enabled: local });
+  // 种进来的本机文件（EPUB 的是它解析成的书）：原文件、打开原文件
+  const file = useQuery({ queryKey: ["kbFile", m?.uid], queryFn: () => api.kbFileInfo(m!.uid), enabled: m?.sourceKind === "file" || m?.sourceKind === "concept_text" });
+  const local = !!file.data;
 
   const { read } = useRead();
 
@@ -552,7 +567,7 @@ function Original({ m, focus }: { m: Material; focus: number | null }) {
   useEffect(() => {
     focusRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [v?.focus, v?.unit]);
-  if (!v || v.passages.length === 0) return null;
+  if (!v || (v.passages.length === 0 && !v.picture)) return null;
   const hasPairs = Object.keys(v.pairs).length > 0;
   const name = (i: number) => {
     const u = v.units[i];
@@ -560,6 +575,12 @@ function Original({ m, focus }: { m: Material; focus: number | null }) {
   };
   return (
     <section className="kb-read">
+      {v.picture && (
+        <figure className="kb-read-fig is-main">
+          <img src={api.pictureUrl(v.picture)} alt={m.title} />
+        </figure>
+      )}
+      {v.passages.length > 0 && (
       <div className="kb-read-bar">
         {v.units.length > 1 ? (
           <Select value={String(v.unit)} onChange={(x) => setUnit(Number(x))} title="换一章" className="min-w-0">
@@ -578,6 +599,7 @@ function Original({ m, focus }: { m: Material; focus: number | null }) {
           </button>
         )}
       </div>
+      )}
       {v.passages.map((p) =>
         p.role === "matter" ? null : p.role === "heading" ? (
           <p key={p.id} className="kb-read-h">
@@ -595,6 +617,12 @@ function Original({ m, focus }: { m: Material; focus: number | null }) {
               ))}
             <p className="selectable">{p.text}</p>
             {pairs && v.pairs[String(p.id)] && <p className="kb-read-zh selectable">{v.pairs[String(p.id)]}</p>}
+            {v.images?.[String(p.id)]?.map((im) => (
+              <figure key={`${im.kind}-${im.id}`} className="kb-read-fig">
+                <img src={api.pictureUrl(im)} alt={im.caption} loading="lazy" />
+                {im.caption && <figcaption>{im.caption}</figcaption>}
+              </figure>
+            ))}
           </div>
         ),
       )}

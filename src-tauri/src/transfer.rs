@@ -85,6 +85,7 @@ const LABELS: &[(&str, &str)] = &[
     ("web_blocks", "网页的块"),
     ("web_images", "网页里的图"),
     ("kb_files", "种进知识库的本机文件"),
+    ("kb_images", "知识库里的图"),
 ];
 
 fn label(table: &str) -> String {

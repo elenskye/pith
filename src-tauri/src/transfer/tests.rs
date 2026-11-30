@@ -69,7 +69,7 @@ pub(crate) fn rich_library(name: &str) -> Lib {
     let md = dir.join("分工.md");
     std::fs::write(&md, "# 分工\n\n第一段，讲熟练。\n\n## 市场\n\n第二段，讲市场的范围。\n").unwrap();
     let kb: String = c.query_row("SELECT uid FROM knowledge_bases ORDER BY id LIMIT 1", [], |r| r.get(0)).unwrap();
-    crate::kb::files::plant(&c, &crate::kb::files::read(&md).unwrap(), &kb, "2026-11-30T10:00:00.000Z").unwrap();
+    crate::kb::files::plant(&c, &paths.root, &crate::kb::files::read(&md).unwrap(), &kb, "2026-11-30T10:00:00.000Z").unwrap();
     crate::search::rebuild(&c).unwrap();
     Lib { _dir: dir, paths, c }
 }

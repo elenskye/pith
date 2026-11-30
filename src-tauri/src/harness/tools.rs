@@ -59,6 +59,8 @@ pub struct KbFound {
     pub images: Vec<Image>,
     /// 命中的段落出自文献库 PDF 的哪几页（附件, 物理页码），按相关度
     pub pages: Vec<(i64, i64)>,
+    /// 命中的段落后面的图、命中的图片材料那张（1.3.0 第 4 期），按相关度
+    pub pictures: Vec<crate::kb::images::Picture>,
 }
 
 /// `web_fetch` 的参数
@@ -408,7 +410,7 @@ impl Toolbox {
                     Ok(f) => {
                         let mut text = if q.is_empty() { "看了看知识库里有什么".to_string() } else { format!("在知识库里找「{}」：{} 段", short(&q, 20), f.hits) };
                         if !f.images.is_empty() {
-                            text.push_str(&format!("，看了 {} 页的页图", f.images.len()));
+                            text.push_str(&format!("，看了 {} 张图", f.images.len()));
                         }
                         ToolOut::ok(f.text, Step::new("search", text)).with_images(f.images)
                     }

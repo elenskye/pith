@@ -8,6 +8,9 @@
 //!   和 Pith 写法的位置（`label`：「〈小标题〉第 3 段」「第 120–135 行」「00:12:03–00:12:30」）。
 //! - 读文件、切块在锁外面做（`read`），存在锁里做（`plant`）。材料的块只由种进来、再种一次写；别处重切时留着原来的块。
 //! - 给模型的「文件」一组工具（engine-txt 的 `txt_*`）读的也是存进来的那一份：`FILE-3`（3 是 `kb_files.id`），只放行 engine-txt 认的格式。
+//! - 1.3.0 第 4 期：EPUB 先解析成书（`concept_texts`，概念研究也能打开），材料是「全文」（`source_kind = concept_text`），
+//!   `kb_files.meta.text` 记那份书；再种一次同一条路径就重新解析那一份（`concept::reparse`）。图片是第十一种材料「图片」
+//!   （`kb::images`：本机识别图里的字）；EPUB 的插图、Markdown 里插的本机图记在它所在的那一块后面。
 
 use std::path::{Path, PathBuf};
 
@@ -16,6 +19,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::images::NewImage;
 use super::passages::Block;
 use super::store::{self, Material};
 use crate::common::err;
@@ -41,10 +45,12 @@ pub enum Format {
     Html,
     Docx,
     Doc,
+    Epub,
+    Image,
 }
 
 impl Format {
-    pub const ALL: [Format; 7] = [Format::Text, Format::Markdown, Format::Rtf, Format::Subtitles, Format::Html, Format::Docx, Format::Doc];
+    pub const ALL: [Format; 9] = [Format::Text, Format::Markdown, Format::Rtf, Format::Subtitles, Format::Html, Format::Docx, Format::Doc, Format::Epub, Format::Image];
 
     /// 按扩展名认（界面「种进来 › 本机文件…」的面板照这一份列，`ipc.ts` 的 `KB_FILE_EXTENSIONS`）
     pub fn of(name: &str) -> Option<Format> {
@@ -57,6 +63,8 @@ impl Format {
             "html" | "htm" | "xhtml" => Format::Html,
             "docx" => Format::Docx,
             "doc" => Format::Doc,
+            "epub" => Format::Epub,
+            e if super::images::EXTENSIONS.contains(&e) => Format::Image,
             _ => return None,
         })
     }
@@ -70,6 +78,8 @@ impl Format {
             Format::Html => "html",
             Format::Docx => "docx",
             Format::Doc => "doc",
+            Format::Epub => "epub",
+            Format::Image => "image",
         }
     }
 
@@ -85,17 +95,24 @@ impl Format {
             Format::Subtitles => "字幕",
             Format::Html => "存下的网页",
             Format::Docx | Format::Doc => "Word",
+            Format::Epub => "EPUB",
+            Format::Image => "图片",
         }
     }
 
-    /// 材料的种类：存下的网页是网页快照，别的是本机文件
+    /// 材料的种类：存下的网页是网页快照，EPUB 是全文（解析好的书），图片是图片，别的是本机文件
     pub fn kind(self) -> &'static str {
-        if self == Format::Html { "web" } else { "file" }
+        match self {
+            Format::Html => "web",
+            Format::Epub => "full",
+            Format::Image => "image",
+            _ => "file",
+        }
     }
 
     /// engine-txt 读得了（「文件」一组工具只放行这些）
     pub fn txt(self) -> bool {
-        matches!(self, Format::Text | Format::Markdown | Format::Rtf | Format::Subtitles)
+        matches!(self, Format::Text | Format::Markdown | Format::Rtf | Format::Subtitles | Format::Epub)
     }
 }
 
@@ -112,6 +129,19 @@ pub struct Read {
     pub title: String,
     pub meta: Value,
     pub blocks: Vec<Block>,
+    /// 图（EPUB 的插图、Markdown 里插的本机图、图片文件自己）
+    pub images: Vec<NewImage>,
+    /// EPUB 解析好的书（存进 `concept_texts`）
+    pub book: Option<Box<(concept_engine::text::Text, crate::concept::store::Meta)>>,
+}
+
+/// 读好的一份的内容（`parse` 交回）
+pub struct Parsed {
+    pub title: String,
+    pub meta: Value,
+    pub blocks: Vec<Block>,
+    pub images: Vec<NewImage>,
+    pub book: Option<Box<(concept_engine::text::Text, crate::concept::store::Meta)>>,
 }
 
 /// 读一个本机文件：认格式、读、切块
@@ -127,12 +157,13 @@ pub fn read(path: &Path) -> Result<Read, String> {
     }
     let bytes = std::fs::read(path).map_err(|e| format!("「{name}」读不了：{e}"))?;
     let modified = meta.modified().ok().map(iso);
-    let (title, info, blocks) = parse(format, &bytes, &name)?;
-    if blocks.iter().all(|b| b.text.trim().is_empty()) {
+    let p = parse(format, &bytes, &name, path.parent())?;
+    // 书、图片可以没有块（书的块从解析好的书来；图里可能没认出字）
+    if !matches!(format, Format::Epub | Format::Image) && p.blocks.iter().all(|b| b.text.trim().is_empty()) {
         return Err(format!("「{name}」里没有读出文字。"));
     }
     let ext = Path::new(&name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    Ok(Read { path: path.to_path_buf(), name, format, sha256: zotero_import::util::sha256_hex(&bytes), bytes, ext, modified, title, meta: info, blocks })
+    Ok(Read { path: path.to_path_buf(), name, format, sha256: zotero_import::util::sha256_hex(&bytes), bytes, ext, modified, title: p.title, meta: p.meta, blocks: p.blocks, images: p.images, book: p.book })
 }
 
 fn iso(t: std::time::SystemTime) -> String {
@@ -146,8 +177,9 @@ fn stem(name: &str) -> String {
     Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or(name).trim().to_string()
 }
 
-/// 按格式读字节：（标题, 元数据, 块）
-pub fn parse(format: Format, bytes: &[u8], name: &str) -> Result<(String, Value, Vec<Block>), String> {
+/// 按格式读字节。`dir` 是原文件所在的文件夹（Markdown 里插的本机图按它找）
+pub fn parse(format: Format, bytes: &[u8], name: &str, dir: Option<&Path>) -> Result<Parsed, String> {
+    let plain = |(title, meta, blocks): (String, Value, Vec<Block>)| Parsed { title, meta, blocks, images: Vec::new(), book: None };
     match format {
         Format::Text | Format::Markdown | Format::Rtf | Format::Subtitles => {
             let doc = engine_txt::from_bytes(bytes, Some(name), &engine_txt::Options::default()).map_err(|e| format!("「{name}」读不了：{e}"))?;
@@ -160,22 +192,109 @@ pub fn parse(format: Format, bytes: &[u8], name: &str) -> Result<(String, Value,
                 "chars": doc.chars(),
                 "outlineGuessed": doc.meta.outline_guessed,
             });
-            Ok((title, meta, doc_blocks(&doc)))
+            let (blocks, anchors) = doc_blocks_mapped(&doc);
+            let images = if format == Format::Markdown { markdown_images(&doc, &anchors, dir) } else { Vec::new() };
+            Ok(Parsed { title, meta, blocks, images, book: None })
         }
-        Format::Html => html(bytes, name),
-        Format::Docx => docx(bytes, name),
-        Format::Doc => docx(&doc_to_docx(bytes, name)?, name),
+        Format::Html => html(bytes, name).map(plain),
+        Format::Docx => docx(bytes, name).map(plain),
+        Format::Doc => docx(&doc_to_docx(bytes, name)?, name).map(plain),
+        Format::Epub => epub(bytes, name),
+        Format::Image => image(bytes, name),
     }
+}
+
+/// Markdown 里插的本机图（`![说明](相对路径)`）：照原文件的文件夹找，记在它所在的那一块后面。网上的图不下载
+fn markdown_images(doc: &engine_txt::Document, anchors: &[Option<String>], dir: Option<&Path>) -> Vec<NewImage> {
+    let Some(dir) = dir else { return Vec::new() };
+    let mut out = Vec::new();
+    for (i, u) in doc.units.iter().enumerate() {
+        for l in u.links.iter().filter(|l| l.kind == engine_txt::LinkKind::Image) {
+            let target = l.target.trim();
+            if target.is_empty() || target.contains("://") || target.starts_with("data:") || !super::images::EXTENSIONS.iter().any(|e| target.to_ascii_lowercase().ends_with(&format!(".{e}"))) {
+                continue;
+            }
+            let rel = target.replace("%20", " ");
+            let path = if Path::new(&rel).is_absolute() { PathBuf::from(&rel) } else { dir.join(&rel) };
+            let got = std::fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() <= 20 * 1024 * 1024).and_then(|_| std::fs::read(&path).ok());
+            out.push(NewImage { anchor: anchors.get(i).cloned().flatten(), seq: None, src: target.to_string(), caption: l.text.clone(), error: got.is_none().then(|| "图的文件没找到".to_string()), bytes: got });
+        }
+    }
+    out
+}
+
+/// EPUB：先解析成书（概念研究的读法，读 EPUB 交给 engine-txt），书的块从解析好的书来；插图记在它所在的那一段后面
+fn epub(bytes: &[u8], name: &str) -> Result<Parsed, String> {
+    let (text, meta) = crate::concept::commands::parse_epub(bytes).map_err(|e| format!("「{name}」读不了：{e}"))?;
+    let title = if text.title.trim().is_empty() { stem(name) } else { text.title.clone() };
+    let info = json!({ "format": "EPUB", "creators": meta.creators, "identifiers": meta.identifiers, "language": text.language, "paragraphs": text.paragraphs.len() });
+    // 插图：引擎的单元带着它的图；单元的字对上书里的哪一段（段落和块一个对一个，注释标记去掉了），图就跟在那一段后面
+    let mut images = Vec::new();
+    if let Ok(doc) = engine_txt::from_bytes(bytes, Some("book.epub"), &engine_txt::Options::default()) {
+        let norm = |s: &str| s.chars().filter(|c| !c.is_whitespace()).take(24).collect::<String>();
+        let mut at = 0usize;
+        let mut last: Option<i64> = None;
+        for u in &doc.units {
+            if u.images.is_empty() && u.text.trim().is_empty() {
+                continue;
+            }
+            let key = norm(&u.text);
+            if !key.is_empty()
+                && let Some(i) = text.paragraphs[at..].iter().position(|p| norm(&p.text) == key || (key.chars().count() >= 6 && norm(&p.text).starts_with(&key)))
+            {
+                at += i;
+                last = Some(text.paragraphs[at].seq as i64);
+            }
+            for im in &u.images {
+                let got = engine_txt::epub_entry(bytes, &im.src);
+                let caption = if im.alt.trim().is_empty() || im.alt.chars().count() <= 4 { u.text.chars().take(120).collect::<String>() } else { im.alt.clone() };
+                out_push(&mut images, last, &im.src, caption, got.map_err(|e| e.to_string()));
+            }
+        }
+    }
+    Ok(Parsed { title, meta: info, blocks: Vec::new(), images, book: Some(Box::new((text, meta))) })
+}
+
+fn out_push(images: &mut Vec<NewImage>, seq: Option<i64>, src: &str, caption: String, got: Result<Vec<u8>, String>) {
+    let (bytes, error) = match got {
+        Ok(b) => (Some(b), None),
+        Err(e) => (None, Some(e)),
+    };
+    images.push(NewImage { anchor: None, seq, src: src.to_string(), caption: caption.trim().to_string(), bytes, error });
+}
+
+/// 图片：本机识别图里的字，切成块（位置是识别出的第几行）；图自己记在材料上
+fn image(bytes: &[u8], name: &str) -> Result<Parsed, String> {
+    let (usable, _) = super::images::usable(bytes).map_err(|e| format!("「{name}」{e}"))?;
+    let text = super::images::ocr(&usable).unwrap_or_default();
+    let blocks = if text.is_empty() {
+        Vec::new()
+    } else {
+        engine_txt::from_bytes(text.as_bytes(), Some("识别出的字.txt"), &engine_txt::Options::default()).map(|d| doc_blocks(&d)).unwrap_or_default()
+    };
+    let meta = json!({ "format": "图片", "ocrChars": text.chars().filter(|c| !c.is_whitespace()).count() });
+    let images = vec![NewImage { src: name.to_string(), caption: String::new(), bytes: Some(bytes.to_vec()), ..Default::default() }];
+    Ok(Parsed { title: stem(name), meta, blocks, images, book: None })
 }
 
 /// engine-txt 读好的文档切成块：标题单独一块（不进检索），正文每块不超过 `CHUNK_CHARS` 字，块记引擎的编号和位置
 pub fn doc_blocks(doc: &engine_txt::Document) -> Vec<Block> {
+    doc_blocks_mapped(doc).0
+}
+
+/// 同上，另交回每个单元落在哪一块（块的编号），记图用
+pub fn doc_blocks_mapped(doc: &engine_txt::Document) -> (Vec<Block>, Vec<Option<String>>) {
     let mut out = Vec::new();
+    let mut of_unit: Vec<Option<String>> = vec![None; doc.units.len()];
     for ch in doc.chunks(CHUNK_CHARS) {
+        let start = out.len();
         let texted: Vec<usize> = (ch.units.clone()).filter(|i| doc.units[*i].chars() > 0).collect();
         let head = texted.first().copied().filter(|i| ch.part.is_none() && matches!(doc.units[*i].kind, UnitKind::Heading { .. }));
         let Some(h) = head else {
             out.push(body(&ch.text, &ch.key, &ch.start, &ch.end));
+            for i in ch.units.clone() {
+                of_unit[i].get_or_insert_with(|| ch.key.clone());
+            }
             continue;
         };
         let hu = &doc.units[h];
@@ -187,8 +306,15 @@ pub fn doc_blocks(doc: &engine_txt::Document) -> Vec<Block> {
             let (a, b) = (&doc.units[first], &doc.units[last]);
             out.push(body(&text, &a.key, &a.locate(0..0), &b.locate(b.text.len()..b.text.len())));
         }
+        // 这一块里的单元记到最后放进去的那一块（标题自己那块之后是正文那块）
+        let last = out.last().and_then(|b: &Block| b.anchor.clone());
+        for i in ch.units.clone() {
+            if of_unit[i].is_none() {
+                of_unit[i] = if out.len() > start { last.clone() } else { None };
+            }
+        }
     }
-    out
+    (out, of_unit)
 }
 
 fn body(text: &str, key: &str, start: &Loc, end: &Loc) -> Block {
@@ -375,12 +501,33 @@ pub fn file(c: &Connection, id: i64) -> Result<Option<FileRow>, String> {
     c.query_row(&format!("SELECT {FILE_COLUMNS} FROM kb_files WHERE id = ?1"), [id], file_row).optional().map_err(err)
 }
 
-/// 一份材料的本机文件（不是本机文件的材料是 None）
+/// 一份材料的来源对应的本机文件：本机文件、种进来的 EPUB 解析成的书（`kb_files.meta.text`）；别的是 None
+pub fn of_source(c: &Connection, source_kind: Option<&str>, source_ref: Option<&str>) -> Result<Option<FileRow>, String> {
+    match (source_kind, source_ref) {
+        (Some(SOURCE), Some(r)) => match r.parse::<i64>() {
+            Ok(id) => file(c, id),
+            Err(_) => Ok(None),
+        },
+        (Some("concept_text"), Some(uid)) => c
+            .query_row(&format!("SELECT {FILE_COLUMNS} FROM kb_files WHERE format = 'epub' AND json_extract(meta, '$.text') = ?1 ORDER BY id LIMIT 1"), [uid], file_row)
+            .optional()
+            .map_err(err),
+        _ => Ok(None),
+    }
+}
+
+/// 一份材料的本机文件（不是种进来的本机文件是 None）
 pub fn of_material(c: &Connection, material_uid: &str) -> Result<Option<FileRow>, String> {
     let m = store::material_get(c, material_uid)?;
-    match (m.source_kind.as_deref(), m.source_ref.as_deref().and_then(|r| r.parse::<i64>().ok())) {
-        (Some(SOURCE), Some(id)) => file(c, id),
-        _ => Ok(None),
+    of_source(c, m.source_kind.as_deref(), m.source_ref.as_deref())
+}
+
+/// 一份本机文件是哪一份材料（EPUB 的是它解析成的书那一份）
+fn material_of(c: &Connection, f: &FileRow) -> Result<Option<String>, String> {
+    match (f.format.as_str(), f.meta["text"].as_str()) {
+        ("epub", Some(text)) => store::by_source(c, "concept_text", text),
+        ("epub", None) => Ok(None),
+        _ => store::by_source(c, SOURCE, &f.id.to_string()),
     }
 }
 
@@ -389,44 +536,82 @@ fn sub_of(r: &Read) -> String {
     format!("{} · {}", r.format.label(), r.name)
 }
 
-/// 存进知识库（在锁里、一个事务里调）。文件的那一份要先存进 `store_at`（`Snapshots::put`）
-pub fn plant(c: &Connection, r: &Read, kb: &str, now: &str) -> Result<Planted, String> {
+/// 书的副标题（照「解析好的书」）：「作者 · 中文 · EPUB」
+fn book_sub(t: &concept_engine::text::Text) -> String {
+    let lang = match t.language.as_str() {
+        "zh" => "中文",
+        "en" => "英文",
+        other => other,
+    };
+    [t.creators.first().map(String::as_str).unwrap_or(""), lang, "EPUB"].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ")
+}
+
+/// 存进知识库（在锁里、一个事务里调）。`root` 是数据目录：文件、图存在 `store_at(root)`（文件的那一份要先 `put` 进去），
+/// EPUB 解析成的书存进 `concept_texts`（先做「导入前」备份，照概念研究）
+pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Result<Planted, String> {
     store::kb_id(c, kb)?;
     let path = r.path.to_string_lossy().to_string();
-    let same: Option<i64> = c.query_row("SELECT id FROM kb_files WHERE sha256 = ?1 ORDER BY id LIMIT 1", [&r.sha256], |x| x.get(0)).optional().map_err(err)?;
-    let by_path: Option<i64> = c.query_row("SELECT id FROM kb_files WHERE path = ?1 ORDER BY id LIMIT 1", [&path], |x| x.get(0)).optional().map_err(err)?;
-    let meta = r.meta.to_string();
+    let row = |sql: &str, v: &str| -> Result<Option<FileRow>, String> { c.query_row(&format!("SELECT {FILE_COLUMNS} FROM kb_files WHERE {sql} ORDER BY id LIMIT 1"), [v], file_row).optional().map_err(err) };
+    let same = row("sha256 = ?1", &r.sha256)?;
+    let by_path = row("path = ?1", &path)?;
+    let paths = crate::paths::DataPaths::new(root.to_path_buf());
+    let done = |status: &str, uid: &str| -> Result<Planted, String> { Ok(Planted { name: r.name.clone(), status: status.into(), material: Some(store::material_link(c, uid, kb, now)?), error: None }) };
     // 同样的内容已经有了：就是那一份，放进这个库
-    if let Some(id) = same
-        && let Some(uid) = store::by_source(c, SOURCE, &id.to_string())?
+    if let Some(f) = &same
+        && let Some(uid) = material_of(c, f)?
     {
-        let m = store::material_link(c, &uid, kb, now)?;
-        return Ok(Planted { name: r.name.clone(), status: "same".into(), material: Some(m), error: None });
+        return done("same", &uid);
     }
-    // 同一条路径、内容改了：更新同一份材料，块按编号对回
-    if let Some(id) = by_path
-        && let Some(uid) = store::by_source(c, SOURCE, &id.to_string())?
+    // 同一条路径、内容改了：更新同一份材料，块按编号对回（书：重新解析那一份）
+    if let Some(f) = &by_path
+        && let Some(uid) = material_of(c, f)?
     {
+        let mut meta = r.meta.clone();
+        if let Some(t) = f.meta.get("text") {
+            meta["text"] = t.clone();
+        }
         c.execute(
             "UPDATE kb_files SET name = ?2, format = ?3, sha256 = ?4, ext = ?5, bytes = ?6, modified = ?7, meta = ?8, updated_at = ?9 WHERE id = ?1",
-            params![id, r.name, r.format.key(), r.sha256, r.ext, r.bytes.len() as i64, r.modified, meta, now],
+            params![f.id, r.name, r.format.key(), r.sha256, r.ext, r.bytes.len() as i64, r.modified, meta.to_string(), now],
         )
         .map_err(err)?;
         let mid = store::material_id(c, &uid)?;
-        c.execute("UPDATE kb_materials SET sub = ?2, kind = ?3 WHERE id = ?1", params![mid, sub_of(r), r.format.kind()]).map_err(err)?;
-        super::passages::write(c, mid, &r.blocks)?;
-        let m = store::material_link(c, &uid, kb, now)?;
-        return Ok(Planted { name: r.name.clone(), status: "updated".into(), material: Some(m), error: None });
+        match (&r.book, f.meta["text"].as_str()) {
+            (Some(book), Some(text_uid)) => {
+                let (t, m) = &**book;
+                crate::concept::reparse::apply(c, &paths.backups, &crate::concept::library::snapshots(root), text_uid, t, m, &r.sha256)?;
+            }
+            _ => {
+                c.execute("UPDATE kb_materials SET sub = ?2, kind = ?3 WHERE id = ?1", params![mid, sub_of(r), r.format.kind()]).map_err(err)?;
+                super::passages::write(c, mid, &r.blocks)?;
+            }
+        }
+        super::images::replace(c, root, mid, &r.images)?;
+        return done("updated", &uid);
     }
+    let mut meta = r.meta.clone();
+    let m = match &r.book {
+        // 书：先存成解析好的书（概念研究也能打开），材料是全文，块从书来
+        Some(book) => {
+            let (t, bm) = &**book;
+            let text_uid = crate::concept::commands::save_text(c, &paths.backups, t, bm, None, None, &r.sha256, None)?;
+            meta["text"] = json!(text_uid);
+            Material { kb: kb.into(), kind: "full".into(), title: r.title.clone(), sub: book_sub(t), stage: 2, source_kind: Some("concept_text".into()), source_ref: Some(text_uid), ..Default::default() }
+        }
+        None => Material { kb: kb.into(), kind: r.format.kind().into(), title: r.title.clone(), sub: sub_of(r), stage: 0, ..Default::default() },
+    };
     c.execute(
         "INSERT INTO kb_files (path, name, format, sha256, ext, bytes, modified, meta, added_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-        params![path, r.name, r.format.key(), r.sha256, r.ext, r.bytes.len() as i64, r.modified, meta, now],
+        params![path, r.name, r.format.key(), r.sha256, r.ext, r.bytes.len() as i64, r.modified, meta.to_string(), now],
     )
     .map_err(err)?;
     let id = c.last_insert_rowid();
-    let m = Material { kb: kb.into(), kind: r.format.kind().into(), title: r.title.clone(), sub: sub_of(r), body: String::new(), stage: 0, source_kind: Some(SOURCE.into()), source_ref: Some(id.to_string()), ..Default::default() };
+    let m = if r.book.is_some() { m } else { Material { source_kind: Some(SOURCE.into()), source_ref: Some(id.to_string()), ..m } };
     let saved = store::material_add(c, &m, now)?;
-    super::passages::write(c, saved.id, &r.blocks)?;
+    if r.book.is_none() {
+        super::passages::write(c, saved.id, &r.blocks)?;
+    }
+    super::images::replace(c, root, saved.id, &r.images)?;
     let saved = store::material_get(c, &saved.uid)?;
     Ok(Planted { name: r.name.clone(), status: "new".into(), material: Some(saved), error: None })
 }
@@ -454,16 +639,15 @@ pub fn parse_file_id(s: &str) -> Option<i64> {
     s.trim().parse().ok().filter(|n| *n > 0)
 }
 
-/// 一份材料给模型看的文件编号（engine-txt 读得了的本机文件才有）：「FILE-3」
+/// 一份材料给模型看的文件编号（engine-txt 读得了的本机文件、种进来的 EPUB 才有）：「FILE-3」
 pub fn tool_id(c: &Connection, source_kind: Option<&str>, source_ref: Option<&str>) -> Result<Option<String>, String> {
-    let (Some(SOURCE), Some(id)) = (source_kind, source_ref.and_then(|r| r.parse::<i64>().ok())) else { return Ok(None) };
-    Ok(file(c, id)?.filter(|f| Format::from_key(&f.format).is_some_and(Format::txt)).map(|f| file_id(f.id)))
+    Ok(of_source(c, source_kind, source_ref)?.filter(|f| Format::from_key(&f.format).is_some_and(Format::txt)).map(|f| file_id(f.id)))
 }
 
 /// 给模型的（顺序固定：缓存的前缀里不能变）
 pub const TOOL_NAMES: [&str; 4] = ["txt_info", "txt_outline", "txt_read", "txt_find"];
 
-const FILE_NOTE: &str = "file 写知识库里本机文件的编号，如 FILE-3（kb_search、kb_read 给的）；只有 txt、Markdown、RTF、字幕有编号，Word 和存下的网页用 kb_read 读。";
+const FILE_NOTE: &str = "file 写知识库里本机文件的编号，如 FILE-3（kb_search、kb_read 给的）；只有 txt、Markdown、RTF、字幕、EPUB 有编号，Word、存下的网页、图片用 kb_read 读。";
 
 fn kit() -> &'static engine_web::engine_core::call::Toolkit<()> {
     static KIT: std::sync::OnceLock<engine_web::engine_core::call::Toolkit<()>> = std::sync::OnceLock::new();
@@ -517,7 +701,7 @@ pub fn tool_file(c: &Connection, root: &Path, id: i64) -> Result<PathBuf, String
     if !format.txt() {
         return Err(format!("{} 是{}，txt_* 读不了；用 kb_read 读它的段落。", file_id(id), format.label()));
     }
-    if store::by_source(c, SOURCE, &id.to_string())?.is_none() {
+    if material_of(c, &f)?.is_none() {
         return Err(format!("{} 已经不在知识库里了。", file_id(id)));
     }
     store_at(root).original(&f.sha256, &f.ext)

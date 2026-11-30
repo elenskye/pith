@@ -183,6 +183,9 @@ pub struct View {
     /// 对照：这一章每段对面的文字（块 id → 对面的几段连起来）
     pub pairs: HashMap<i64, String>,
     pub pair_title: Option<String>,
+    /// 这一章每段后面的图（块 id → 图，1.3.0 第 4 期）；`picture` 是图片材料自己那张
+    pub images: HashMap<i64, Vec<super::images::Picture>>,
+    pub picture: Option<super::images::Picture>,
 }
 
 /// 面板里读一份材料：给了段落就读它那一章，给了章（目录下标）就读那一章，都没给读第一章
@@ -213,5 +216,14 @@ pub fn view(c: &Connection, material: i64, unit: Option<usize>, focus: Option<i6
             pairs.insert(p.id, other.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("\n"));
         }
     }
-    Ok(View { units, unit: at, passages: ps, focus: focus_p.map(|p| p.id), pairs, pair_title })
+    let mut images: HashMap<i64, Vec<super::images::Picture>> = HashMap::new();
+    let mut picture = None;
+    for (at, pic) in super::images::of_material(c, material)? {
+        match at {
+            Some(p) if ps.iter().any(|x| x.id == p) => images.entry(p).or_default().push(pic),
+            Some(_) => {}
+            None => picture = picture.or(Some(pic)),
+        }
+    }
+    Ok(View { units, unit: at, passages: ps, focus: focus_p.map(|p| p.id), pairs, pair_title, images, picture })
 }

@@ -250,7 +250,7 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
         <span className="side-note-figs">
           {c.images.map((im) => (
             <figure key={im.id}>
-              <img src={api.webImageUrl(im.id)} alt={im.caption} loading="lazy" />
+              <img src={api.pictureUrl(im)} alt={im.caption} loading="lazy" />
               {im.caption && <figcaption>{im.caption}</figcaption>}
             </figure>
           ))}

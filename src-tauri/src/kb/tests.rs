@@ -447,7 +447,7 @@ fn tmp(name: &str) -> PathBuf {
 fn plant(c: &Connection, root: &std::path::Path, path: &std::path::Path, kb: &str) -> super::files::Planted {
     let r = super::files::read(path).unwrap();
     super::files::store_at(root).put(&r.bytes, &r.ext).unwrap();
-    super::files::plant(c, &r, kb, NOW).unwrap()
+    super::files::plant(c, root, &r, kb, NOW).unwrap()
 }
 
 #[test]
@@ -543,7 +543,7 @@ fn subtitles_lines_word_and_saved_pages_say_where_a_passage_is() {
     assert!(html.blocks.iter().any(|b| b.loc == "〈水运〉第 1 段" || b.loc.ends_with("〈水运〉第 4 段") || b.loc.contains("〈水运〉")), "{:?}", html.blocks.iter().map(|b| (&b.role, &b.loc)).collect::<Vec<_>>());
     let c = memory_db();
     let kb = store::kb_create(&c, "k", "", NOW).unwrap();
-    let m = super::files::plant(&c, &html, &kb, NOW).unwrap().material.unwrap();
+    let m = super::files::plant(&c, &tmp("html-root"), &html, &kb, NOW).unwrap().material.unwrap();
     assert_eq!((m.kind.as_str(), m.url.as_deref()), ("web", Some("https://example.org/paper/42")));
     assert_eq!(retrieve::source(&c, m.id).unwrap().file, None, "存下的网页不给 txt_* 工具");
 }
@@ -595,4 +595,137 @@ fn old_materials_keep_their_blank_line_chunks_until_the_body_changes() {
     let new = passages::all(&c, m.id).unwrap();
     assert!(new.iter().all(|p| p.anchor.is_some()));
     assert_eq!(count(&c, &format!("SELECT chunking FROM kb_materials WHERE id = {}", m.id)), 1);
+}
+
+// ---------- 1.3.0 第 4 期：书和图 ----------
+
+/// 一张有字的图：engine-pdf 的英文样本第一页画成 PNG
+fn picture_with_words() -> Vec<u8> {
+    let pdf = engine_pdf::samples::Sample::TextEn.generate().unwrap();
+    engine_pdf::Document::from_bytes(&pdf).unwrap().render(1, engine_pdf::ImageFormat::Png, 1600).unwrap().bytes
+}
+
+/// 一本小书：两段正文、一张只有图的块（图注在后面）
+fn pictured_epub(png: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opt = zip::write::SimpleFileOptions::default();
+    let mut file = |name: &str, body: &[u8]| {
+        w.start_file(name, opt).unwrap();
+        w.write_all(body).unwrap();
+    };
+    file("mimetype", b"application/epub+zip");
+    file("META-INF/container.xml", br#"<container><rootfiles><rootfile full-path="OEBPS/c.opf"/></rootfiles></container>"#);
+    file(
+        "OEBPS/c.opf",
+        r#"<package unique-identifier="uid"><metadata><dc:title>别针工厂</dc:title><dc:language>zh</dc:language><dc:creator>测试</dc:creator><dc:identifier id="uid">urn:uuid:42</dc:identifier></metadata>
+           <manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="p" href="img/pin.png" media-type="image/png"/></manifest><spine><itemref idref="a"/></spine></package>"#
+            .as_bytes(),
+    );
+    file(
+        "OEBPS/a.xhtml",
+        r#"<html><body><h1>第一章 分工</h1>
+           <p>别针工厂分十八道工序，十个人一天能做四万八千枚针，一个人做不了二十枚。</p>
+           <div><img src="img/pin.png" alt="别针工厂的示意图"/></div>
+           <p>图 1 别针工厂里的十八道工序。</p>
+           <p>分工的程度受市场范围的限制，这是第三章要讲的。</p></body></html>"#
+            .as_bytes(),
+    );
+    file("OEBPS/img/pin.png", png);
+    w.finish().unwrap().into_inner()
+}
+
+#[test]
+fn an_epub_is_planted_as_a_parsed_book_with_its_pictures() {
+    let c = memory_db();
+    let kb = store::kb_create(&c, "读书", "", NOW).unwrap();
+    let (dir, root) = (tmp("epub"), tmp("epub-root"));
+    let png = picture_with_words();
+    let path = dir.join("别针工厂.epub");
+    std::fs::write(&path, pictured_epub(&png)).unwrap();
+    let got = plant(&c, &root, &path, &kb);
+    assert_eq!(got.status, "new");
+    let m = got.material.unwrap();
+    // 先解析成书（概念研究也能打开），材料是全文，块从书来
+    assert_eq!((m.kind.as_str(), m.source_kind.as_deref(), m.title.as_str()), ("full", Some("concept_text"), "别针工厂"));
+    assert!(m.sub.contains("EPUB"));
+    let text_uid = m.source_ref.clone().unwrap();
+    assert!(crate::concept::store::text_id(&c, &text_uid).is_ok());
+    let ps = passages::all(&c, m.id).unwrap();
+    assert!(ps.iter().any(|p| p.text.contains("四万八千枚")));
+    // 原文件、给模型的编号（EPUB 也能用 txt_*）、页边注的「打开原文件」
+    let f = super::files::of_material(&c, &m.uid).unwrap().unwrap();
+    assert_eq!((f.format.as_str(), f.meta["text"].as_str()), ("epub", Some(text_uid.as_str())));
+    assert_eq!(retrieve::source(&c, m.id).unwrap().file, Some(super::files::file_id(f.id)));
+    let body = ps.iter().find(|p| p.text.contains("四万八千枚")).unwrap();
+    assert!(cite::cites(&c, &[cite::Handle::P(body.id)]).unwrap()[0].open_file);
+    // 插图跟在图注那一段后面，存了一份，界面和模型拿得到
+    let pics = super::images::of_material(&c, m.id).unwrap();
+    assert_eq!(pics.len(), 1, "{pics:?}");
+    let (at, pic) = &pics[0];
+    let caption = ps.iter().find(|p| Some(p.id) == *at).expect("图跟在一段后面");
+    assert!(caption.text.starts_with("图 1"), "{}", caption.text);
+    assert_eq!(pic.caption, "别针工厂的示意图");
+    let (file, ext, _) = super::images::file(&c, &root, pic.id).unwrap().unwrap();
+    assert_eq!((ext.as_str(), std::fs::read(&file).unwrap() == png), ("png", true));
+    assert_eq!(super::images::for_passages(&c, &[caption.id]).unwrap(), [pic.clone()]);
+    assert_eq!(cite::cites(&c, &[cite::Handle::P(caption.id)]).unwrap()[0].images.iter().map(|i| (i.kind, i.id)).collect::<Vec<_>>(), [("kb", pic.id)]);
+    let view = read::view(&c, m.id, None, None).unwrap();
+    assert_eq!(view.images.get(&caption.id).map(Vec::len), Some(1));
+    // 同样的书再种一次：就是那一份；同一条路径换了内容：重新解析同一份书，材料还是那一份
+    assert_eq!(plant(&c, &root, &path, &kb).status, "same");
+    std::fs::write(&path, concept_engine::fixture::chinese_epub()).unwrap();
+    let again = plant(&c, &root, &path, &kb);
+    assert_eq!((again.status.as_str(), again.material.as_ref().unwrap().uid.as_str()), ("updated", m.uid.as_str()));
+    assert_eq!(super::files::of_material(&c, &m.uid).unwrap().unwrap().meta["text"].as_str(), Some(text_uid.as_str()));
+    assert!(super::images::of_material(&c, m.id).unwrap().is_empty(), "新的书里没有图");
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM concept_texts"), 1, "还是那一份书");
+}
+
+#[test]
+fn a_picture_is_planted_with_the_words_recognized_in_it() {
+    let c = memory_db();
+    let kb = store::kb_create(&c, "截图", "", NOW).unwrap();
+    let (dir, root) = (tmp("pic"), tmp("pic-root"));
+    let path = dir.join("截图.png");
+    std::fs::write(&path, picture_with_words()).unwrap();
+    let m = plant(&c, &root, &path, &kb).material.unwrap();
+    assert_eq!((m.kind.as_str(), m.sub.as_str()), ("image", "图片 · 截图.png"));
+    assert!(m.picture.is_some(), "卡片上是那张图");
+    let ps = passages::all(&c, m.id).unwrap();
+    assert!(!ps.is_empty(), "认出了字");
+    assert!(ps.iter().all(|p| p.loc.contains('行')), "{:?}", ps.iter().map(|p| &p.loc).collect::<Vec<_>>());
+    // 命中图片材料的哪一块，都给能看图的模型那张图；页边注里有它
+    let pics = super::images::for_passages(&c, &[ps[0].id]).unwrap();
+    assert_eq!(pics.iter().map(|p| (p.kind, Some(p.id))).collect::<Vec<_>>(), [("kb", m.picture)]);
+    assert_eq!(cite::cites(&c, &[cite::Handle::P(ps[0].id)]).unwrap()[0].images.len(), 1);
+    let view = read::view(&c, m.id, None, None).unwrap();
+    assert_eq!(view.picture.map(|p| p.id), m.picture);
+    // Markdown 里插的本机图：记在它所在的那一块后面
+    let md = dir.join("笔记.md");
+    std::fs::create_dir_all(dir.join("img")).unwrap();
+    std::fs::copy(&path, dir.join("img").join("白板.png")).unwrap();
+    std::fs::write(&md, "# 白板\n\n今天在白板上画了分工。\n\n![白板上的图](img/白板.png)\n\n后面还有一段。\n").unwrap();
+    let n = plant(&c, &root, &md, &kb).material.unwrap();
+    let pics = super::images::of_material(&c, n.id).unwrap();
+    assert_eq!(pics.len(), 1);
+    let at = pics[0].0.expect("跟在一块后面");
+    assert!(passages::get(&c, at).unwrap().unwrap().text.contains("白板上的图") || passages::get(&c, at).unwrap().unwrap().text.contains("今天在白板上"));
+    assert_eq!(pics[0].1.caption, "白板上的图");
+}
+
+#[test]
+fn searching_hands_back_the_pictures_of_the_hits() {
+    let c = memory_db();
+    let kb = store::kb_create(&c, "截图", "", NOW).unwrap();
+    let (dir, root) = (tmp("pic-hit"), tmp("pic-hit-root"));
+    let md = dir.join("白板.md");
+    std::fs::write(dir.join("a.png"), picture_with_words()).unwrap();
+    std::fs::write(&md, "# 白板\n\n关于搬运工的一段话，搬运工只在大城市有活干。\n\n![搬运工](a.png)\n").unwrap();
+    plant(&c, &root, &md, &kb);
+    let db = Mutex::new(c);
+    let f = crate::chat::run::kb_search_in(&db, &off(), &[], "搬运工", 5, || {}).unwrap();
+    assert!(f.hits > 0);
+    assert_eq!(f.pictures.len(), 1, "命中的那一块后面有一张图");
+    assert_eq!(f.pictures[0].caption, "搬运工");
 }

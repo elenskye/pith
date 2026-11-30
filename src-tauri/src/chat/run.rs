@@ -338,6 +338,19 @@ impl Env for ChatEnv<'_> {
                 f.text.push_str(&format!("\n\n（附了 {shown} 的页图：段落在那一页上的样子，图表、公式看图。）"));
             }
         }
+        // 命中的段落后面的图、命中的图片材料（1.3.0 第 4 期）：和页图合起来最多 4 张
+        if vision && !f.pictures.is_empty() && f.images.len() < PAGE_IMAGES {
+            let room = PAGE_IMAGES - f.images.len();
+            let (root, dir) = (self.state.paths.root.clone(), self.state.paths.chat_images.clone());
+            let got: Vec<crate::gateway::images::Image> = self.state.with_db(|c| {
+                Ok(f.pictures.iter().take(room).filter_map(|p| crate::kb::images::for_model(c, &root, &dir, p, &if p.caption.is_empty() { "知识库里的图".to_string() } else { format!("知识库里的图：{}", p.caption) })).collect())
+            })?;
+            if !got.is_empty() {
+                let shown = got.iter().map(|i| i.label.as_str()).collect::<Vec<_>>().join("、");
+                f.text.push_str(&format!("\n\n（附了命中的段落旁边的图：{shown}。）"));
+                f.images.extend(got);
+            }
+        }
         Ok(f)
     }
 
@@ -432,7 +445,10 @@ pub fn kb_search_in(db: &impl crate::kb::Db, local: &crate::local::LocalModels, 
             pages.push((a, p));
         }
     }
-    Ok(KbFound { text: crate::kb::retrieve::format(query, &f), hits: f.hits.len(), semantic: f.mode == "semantic", images: Vec::new(), pages })
+    // 命中的段落后面的图、命中的图片材料（1.3.0 第 4 期）
+    let hit_ids: Vec<i64> = f.hits.iter().map(|h| h.passage.id).collect();
+    let pictures = db.with(|c| crate::kb::images::for_passages(c, &hit_ids))?;
+    Ok(KbFound { text: crate::kb::retrieve::format(query, &f), hits: f.hits.len(), semantic: f.mode == "semantic", images: Vec::new(), pages, pictures })
 }
 
 /// 一次知识库检索最多附几页的页图

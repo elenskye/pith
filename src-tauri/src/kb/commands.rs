@@ -150,7 +150,7 @@ pub fn kb_plant_files(app: AppHandle, state: State<AppState>, kb: Option<String>
             store_dir.put(&r.bytes, &r.ext)?;
             state.with_db(|c| {
                 let tx = Tx::begin(c)?;
-                let planted = files::plant(c, &r, &kb, &now_iso())?;
+                let planted = files::plant(c, &state.paths.root, &r, &kb, &now_iso())?;
                 tx.commit()?;
                 Ok(planted)
             })
@@ -169,6 +169,9 @@ pub fn kb_plant_url(app: AppHandle, state: State<AppState>, kb: Option<String>, 
     let web = crate::chat::run::plant_web_kit(&app, &url);
     let stop = std::sync::atomic::AtomicBool::new(false);
     let page = crate::web::fetch(&web, &*state, &url, None, crate::web::FetchArgs { fresh: true, render: false }, &stop)?;
+    // 文中的图一起下好（面板里原位显示，命中时给能看图的模型）；下不了的照样种
+    let blocks: Vec<i64> = state.with_db(|c| crate::web::store::blocks(c, page))?.into_iter().map(|b| b.id).collect();
+    let _ = crate::web::fetch_images_up_to(&web, &*state, &blocks, crate::web::IMAGES_PER_PLANT, &stop);
     let saved = state.with_db(|c| {
         let tx = Tx::begin(c)?;
         let now = now_iso();

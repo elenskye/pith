@@ -565,9 +565,17 @@ fn paper_line(p: &Value) -> String {
 
 /// 这次给出的块旁边的图：下载（还没下的，最多 `IMAGES_PER_READ` 张），交回下好的。不拿数据库的锁去联网
 pub fn fetch_images(web: &Web, db: &impl crate::kb::Db, blocks: &[i64], cancel: &AtomicBool) -> Result<Vec<store::Image>, String> {
+    fetch_images_up_to(web, db, blocks, IMAGES_PER_READ, cancel)
+}
+
+/// 种进知识库的网页（1.3.0 第 4 期）：整页的图一起下好（最多这么多张），面板里原位显示
+pub const IMAGES_PER_PLANT: usize = 24;
+
+/// 同 `fetch_images`，最多 `limit` 张
+pub fn fetch_images_up_to(web: &Web, db: &impl crate::kb::Db, blocks: &[i64], limit: usize, cancel: &AtomicBool) -> Result<Vec<store::Image>, String> {
     let all = db.with(|c| store::images_after(c, blocks))?;
     let mut out = Vec::new();
-    for im in all.into_iter().filter(|im| im.error.is_none()).take(IMAGES_PER_READ) {
+    for im in all.into_iter().filter(|im| im.error.is_none()).take(limit) {
         if im.sha256.is_some() {
             out.push(im);
             continue;
@@ -627,7 +635,7 @@ pub fn for_model(web: &Web, im: &store::Image, label: &str) -> Option<Image> {
 }
 
 #[cfg(target_os = "macos")]
-fn shrink(path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn shrink(path: &Path) -> Option<Vec<u8>> {
     let dims = std::process::Command::new("/usr/bin/sips").args(["-g", "pixelWidth", "-g", "pixelHeight"]).arg(path).output().ok()?;
     let text = String::from_utf8_lossy(&dims.stdout);
     let side = text.lines().filter_map(|l| l.split(':').nth(1)?.trim().parse::<u32>().ok()).max()?;
@@ -643,7 +651,7 @@ fn shrink(path: &Path) -> Option<Vec<u8>> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn shrink(_: &Path) -> Option<Vec<u8>> {
+pub(crate) fn shrink(_: &Path) -> Option<Vec<u8>> {
     None
 }
 

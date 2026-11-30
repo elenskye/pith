@@ -54,6 +54,20 @@ pub fn locate_web_image(c: &Connection, data_dir: &Path, uri_path: &str) -> Opti
     })
 }
 
+/// 知识库里的图（1.3.0 第 4 期）：`/kb-image/<id>` → 存进来的那张（`kb::images`，PNG、JPEG、GIF、WebP）
+pub fn locate_kb_image(c: &Connection, data_dir: &Path, uri_path: &str) -> Option<Result<Located, Reply>> {
+    let rest = uri_path.trim_start_matches('/').strip_prefix("kb-image/")?;
+    let Some(id) = rest.split(['/', '?', '#']).next().and_then(|s| s.parse::<i64>().ok()) else { return Some(Err(Reply::error(400, "地址不对：应为 rl-file://localhost/kb-image/<id>"))) };
+    Some(match crate::kb::images::file(c, data_dir, id) {
+        Err(e) => Err(Reply::error(500, &e)),
+        Ok(None) => Err(Reply::error(404, "找不到这张图")),
+        Ok(Some((path, ext, _))) => match mime_of(&ext) {
+            Some(mime) => Ok(Located { path, mime }),
+            None => Err(Reply::error(404, "这张图不能显示")),
+        },
+    })
+}
+
 /// URI 路径 `/123`（Windows 上是 `http://rl-file.localhost/123`，路径相同）→ 附件 id → 文件。
 pub fn locate(c: &Connection, attachments_dir: &Path, uri_path: &str) -> Result<Located, Reply> {
     let id: i64 = uri_path

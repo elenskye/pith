@@ -59,11 +59,14 @@ pub struct Material {
     /// 网页快照的网址：取回的那一页、存下的网页里写的原网址（1.3.0，界面的「打开网页」）
     #[serde(default)]
     pub url: Option<String>,
+    /// 图片材料自己那张图（`kb_images` 的 id，1.3.0 第 4 期，卡片上就是这张）
+    #[serde(default)]
+    pub picture: Option<i64>,
     #[serde(skip)]
     pub id: i64,
 }
 
-pub const KINDS: [&str; 10] = ["full", "excerpt", "note", "web", "file", "scan", "concept", "report", "wonder", "answer"];
+pub const KINDS: [&str; 11] = ["full", "excerpt", "note", "web", "file", "scan", "concept", "report", "wonder", "answer", "image"];
 
 pub(crate) fn kb_id(c: &Connection, uid: &str) -> Result<i64, String> {
     c.query_row("SELECT id FROM knowledge_bases WHERE uid = ?1", [uid], |r| r.get(0)).optional().map_err(err)?.ok_or_else(|| "这个知识库不存在了。".to_string())
@@ -139,7 +142,8 @@ const MATERIAL_COLUMNS: &str = "m.uid, k.uid, m.kind, m.title, m.sub, m.body, m.
      CASE m.source_kind
        WHEN 'web_page' THEN (SELECT w.final_url FROM web_pages w WHERE w.id = CAST(m.source_ref AS INTEGER))
        WHEN 'file' THEN (SELECT json_extract(f.meta, '$.pageUrl') FROM kb_files f WHERE f.id = CAST(m.source_ref AS INTEGER))
-     END";
+     END,
+     (SELECT i.id FROM kb_images i WHERE i.material_id = m.id AND i.passage_id IS NULL AND i.sha256 IS NOT NULL ORDER BY i.seq LIMIT 1)";
 
 fn material_row(r: &rusqlite::Row) -> rusqlite::Result<Material> {
     Ok(Material {
@@ -159,6 +163,7 @@ fn material_row(r: &rusqlite::Row) -> rusqlite::Result<Material> {
         passages: r.get(12)?,
         id: r.get(13)?,
         url: r.get(14)?,
+        picture: r.get(15)?,
     })
 }
 

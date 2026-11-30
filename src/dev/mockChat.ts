@@ -42,6 +42,8 @@ const materials: Material[] = [
   // 1.3.0 第 3 期：种进来的本机文件（kb_files 1、2，块带引擎给的位置）
   m("kb-wn", "file", "读书报告：分工与市场", "Word · 读书报告：分工与市场.docx", "", 0, 7, { sourceKind: "file", sourceRef: "1" }),
   m("kb-wn", "file", "斯密与市场：一节公开课", "字幕 · smith-lecture.srt", "", 1, 5, { sourceKind: "file", sourceRef: "2" }),
+  // 1.3.0 第 4 期：图片（卡片上是那张图，识别出的字成块）
+  m("kb-wn", "image", "白板：分工的三个原因", "图片 · 白板.heic", "", 0, 3, { sourceKind: "file", sourceRef: "3", picture: 1 }),
   m("kb-wn", "scan", "第一卷扉页", "1776 年初版影印本 · 已识别文字", "AN INQUIRY INTO THE NATURE AND CAUSES OF THE WEALTH OF NATIONS. IN TWO VOLUMES. VOL. I.", 1, 16),
   m("kb-wn", "report", "斯密怎么评价东印度公司", "事实调查 · 3 条证据", "批评它的垄断：IV.vii 讲殖民地，V.i.e 讲股份公司。", 1, 14),
   m("kb-wn", "wonder", "别针工厂：分工让产量翻几倍", "能拖动的图解 · 三幕", "十个人分十八道工序，一天四万八千枚（I.i.3）。拖动人数，看产量怎么变。", 0, 9),
@@ -90,6 +92,7 @@ const FILE_PASSAGES: Record<string, KbPassage[]> = {
     filePara(8003, 2, "heading", "二、市场的范围", "〈二、市场的范围〉", "二、市场的范围"),
     filePara(8004, 3, "body", "二、市场的范围", "〈二、市场的范围〉第 1 段", "第三章说分工受市场范围限制：苏格兰高地的农夫只能什么都自己做；水运打开了更大的市场，所以分工先在沿海和河边出现。"),
   ],
+  "3": [filePara(8201, 0, "body", "", "第 1–3 行", "分工的三个原因\n1. 熟练\n2. 省下换工的时间")],
   "2": [
     filePara(8101, 0, "body", "", "00:00:04–00:00:41", "今天我们讲斯密《国富论》的头三章。先说分工……为什么一个人一天做不了二十枚针，十个人分工却能做四万八千枚。"),
     filePara(8102, 1, "body", "", "00:00:42–00:01:30", "第三章是关键：分工受市场范围的限制。市场小，就养不起只干一件事的人。"),
@@ -98,11 +101,14 @@ const FILE_PASSAGES: Record<string, KbPassage[]> = {
 const FILE_ROWS: Record<string, { name: string; format: string; path: string }> = {
   "1": { name: "读书报告：分工与市场.docx", format: "docx", path: "~/Documents/读书报告/读书报告：分工与市场.docx" },
   "2": { name: "smith-lecture.srt", format: "subtitles", path: "~/Movies/课程/smith-lecture.srt" },
+  "3": { name: "白板.heic", format: "image", path: "~/Pictures/白板.heic" },
 };
+/** 种进来的文件里段落后面的图（模拟：读书报告第二节后面一张） */
+const FILE_IMAGES: Record<string, Record<string, { kind: "kb" | "web"; id: number; caption: string }[]>> = { "1": { "8004": [{ kind: "kb", id: 2, caption: "图 1 水运和市场的范围（合成）" }] } };
 for (const x of materials) if (x.sourceKind === "file" && x.sourceRef) x.passages = FILE_PASSAGES[x.sourceRef]?.filter((p) => p.role === "body").length ?? 0;
 let fileSeq = 10;
-const FILE_EXT = new Set(["txt", "text", "md", "markdown", "rtf", "srt", "vtt", "html", "htm", "xhtml", "docx", "doc"]);
-const FORMAT_OF: Record<string, [string, string]> = { txt: ["txt", "纯文本"], text: ["txt", "纯文本"], md: ["markdown", "Markdown"], markdown: ["markdown", "Markdown"], rtf: ["rtf", "RTF"], srt: ["subtitles", "字幕"], vtt: ["subtitles", "字幕"], html: ["html", "存下的网页"], htm: ["html", "存下的网页"], xhtml: ["html", "存下的网页"], docx: ["docx", "Word"], doc: ["doc", "Word"] };
+const FILE_EXT = new Set(["txt", "text", "md", "markdown", "rtf", "srt", "vtt", "html", "htm", "xhtml", "docx", "doc", "epub", "png", "jpg", "jpeg", "heic", "gif", "webp"]);
+const FORMAT_OF: Record<string, [string, string]> = { txt: ["txt", "纯文本"], text: ["txt", "纯文本"], md: ["markdown", "Markdown"], markdown: ["markdown", "Markdown"], rtf: ["rtf", "RTF"], srt: ["subtitles", "字幕"], vtt: ["subtitles", "字幕"], html: ["html", "存下的网页"], htm: ["html", "存下的网页"], xhtml: ["html", "存下的网页"], docx: ["docx", "Word"], doc: ["doc", "Word"], epub: ["epub", "EPUB"], png: ["image", "图片"], jpg: ["image", "图片"], jpeg: ["image", "图片"], heic: ["image", "图片"], gif: ["image", "图片"], webp: ["image", "图片"] };
 // 1.2.0 第 3 期：种进来的文献库 PDF（附件 101，mockIpc 的合成三页 PDF）：每页切块，带物理页码和页标签
 const PDF_LINES = [
   "Political efficacy is the feeling that individual political action does have an impact. Scholars distinguish internal efficacy, the belief that one can understand politics, from external efficacy, the belief that the government responds to citizens.",
@@ -120,7 +126,7 @@ const pdfCite = (n: number): ChatCite => {
 };
 // 对话里取回的一页（合成的）
 const webPage = { id: 701, site: "stats.example.gov", title: "示例市 2024 年国民经济和社会发展统计公报", url: "https://stats.example.gov/2024/bulletin.html", text: "全年城镇调查失业率平均为 5.1%，其中 16–24 岁青年为 15.7%（不含在校生），比上年下降 1.3 个百分点。" };
-const webCite = (n: number): ChatCite => ({ n, kind: "网页", src: webPage.title, loc: `${webPage.site} · 〈客流〉第 3 段 · 取于 ${now().slice(0, 10)}`, text: webPage.text, url: webPage.url, webPage: webPage.id, images: [{ id: 1, caption: "图 1 示例市地铁日均客流（万人次）" }], material: materials.find((x) => x.sourceKind === "web_page" && x.sourceRef === String(webPage.id))?.uid ?? null });
+const webCite = (n: number): ChatCite => ({ n, kind: "网页", src: webPage.title, loc: `${webPage.site} · 〈客流〉第 3 段 · 取于 ${now().slice(0, 10)}`, text: webPage.text, url: webPage.url, webPage: webPage.id, images: [{ kind: "web", id: 1, caption: "图 1 示例市地铁日均客流（万人次）" }], material: materials.find((x) => x.sourceKind === "web_page" && x.sourceRef === String(webPage.id))?.uid ?? null });
 const bookCite = (n: number, p: Para): ChatCite => ({ n, kind: "原文", src: "《The Wealth of Nations》 Smith 1776", loc: `${p.key} · 第 ${p.page} 页`, text: p.text, translation: p.zh, translationLoc: `${p.key} · 杨敬年译本`, material: wnFull.uid, kb: "kb-wn", passage: p.id, item: 1 });
 const firstReply: ChatBody = {
   steps: [
@@ -392,7 +398,8 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
       const labels = [...new Set(ps.map((p) => p.unitLabel))];
       const units = labels.map((l) => ({ key: "", label: l, count: ps.filter((p) => p.unitLabel === l && p.role === "body").length, chars: 0, first: ps.find((p) => p.unitLabel === l)!.id }));
       const at = passage != null ? Math.max(0, labels.indexOf(ps.find((p) => p.id === passage)?.unitLabel ?? "")) : Math.min(Number(unit ?? 0), labels.length - 1);
-      return { units, unit: at, passages: ps.filter((p) => p.unitLabel === labels[at]), focus: ps.find((p) => p.id === passage)?.id ?? null, pairs: {}, pairTitle: null };
+      const picture = x.kind === "image" ? { kind: "kb" as const, id: x.picture ?? 1, caption: "" } : null;
+      return { units, unit: at, passages: ps.filter((p) => p.unitLabel === labels[at]), focus: ps.find((p) => p.id === passage)?.id ?? null, pairs: {}, pairTitle: null, images: FILE_IMAGES[x.sourceRef ?? ""] ?? {}, picture };
     }
     if (x !== wnFull) {
       const ps: KbPassage[] = x.body.split(/\n{2,}/).filter((t) => t.trim()).map((text, i) => ({ id: 9000 + i, seq: i, role: "body", key: "", unitKey: "", unitLabel: "", page: null, text, attachment: null, pdfPage: null, anchor: null, loc: "" }));
@@ -435,7 +442,8 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
       const ref = String(++fileSeq);
       const [format, label] = FORMAT_OF[ext];
       FILE_ROWS[ref] = { name, format, path };
-      const made = m(k, format === "html" ? "web" : "file", name.replace(/\.[^.]+$/, ""), `${label} · ${name}`, "", 0, 0, { sourceKind: "file", sourceRef: ref, passages: 3, url: format === "html" ? "https://example.com/saved" : null });
+      const kind = format === "html" ? "web" : format === "epub" ? "full" : format === "image" ? "image" : "file";
+      const made = m(k, kind, name.replace(/\.[^.]+$/, ""), format === "epub" ? "合成 · EPUB" : `${label} · ${name}`, "", format === "epub" ? 2 : 0, 0, { sourceKind: "file", sourceRef: ref, passages: 3, url: format === "html" ? "https://example.com/saved" : null, picture: format === "image" ? 1 : null });
       materials.push(made);
       return { name, status: "new", material: made, error: null };
     });

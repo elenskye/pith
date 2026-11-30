@@ -41,11 +41,12 @@ export const KIND_NAMES: Record<MaterialKind, string> = {
   report: "调查报告",
   wonder: "WonderLab 作品",
   answer: "存下的回答",
+  image: "图片",
 };
 
-/** 十种记录的类型图标 */
+/** 十一种记录的类型图标（图片 1.3.0 第 4 期加的，方案 `pith` 里还没画它的，先借扫描件的；第 6 期进 Atelier 画） */
 export function KindIcon({ kind, className }: { kind: MaterialKind; className?: string }) {
-  return <Mark path={`types/${kind}`} className={`tyi ${className ?? ""}`} />;
+  return <Mark path={`types/${kind === "image" ? "scan" : kind}`} className={`tyi ${className ?? ""}`} />;
 }
 
 /** 首页的叶子（marks/garden/leaf.svg） */

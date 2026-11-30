@@ -1546,8 +1546,8 @@ export type ChatCite = {
   /** 出自文献库的 PDF（1.2.0 第 3 期）：附件、物理页码；「在阅读器里打开」跳到那一页、亮出这一段 */
   attachment?: number | null;
   pdfPage?: number | null;
-  /** 网页这一段后面的图（1.3.0 第 2 期，下载了的）：`api.webImageUrl(id)` 显示 */
-  images?: { id: number; caption: string }[];
+  /** 这一段后面的图（1.3.0）：web 是网页里的图（`api.webImageUrl`），kb 是知识库里的图（`api.kbImageUrl`） */
+  images?: KbPicture[];
   /** 出自种进知识库的本机文件（1.3.0 第 3 期）：「打开原文件」 */
   openFile?: boolean;
 };
@@ -1592,8 +1592,8 @@ export type Role = {
 
 export type KnowledgeBase = { uid: string; name: string; note: string; count: number; createdAt: string };
 
-/** 十种记录 */
-export type MaterialKind = "full" | "excerpt" | "note" | "web" | "file" | "scan" | "concept" | "report" | "wonder" | "answer";
+/** 十一种记录（1.3.0 第 4 期加了图片） */
+export type MaterialKind = "full" | "excerpt" | "note" | "web" | "file" | "scan" | "concept" | "report" | "wonder" | "answer" | "image";
 
 export type Material = {
   uid: string;
@@ -1616,6 +1616,8 @@ export type Material = {
   passages: number;
   /** 网页快照的网址（对话里存的、种进来的网址，存下的网页里写着的原网址；1.3.0） */
   url?: string | null;
+  /** 图片材料自己那张图（`api.kbImageUrl`，1.3.0 第 4 期） */
+  picture?: number | null;
 };
 
 /** 知识库的一块（书是一段：段落号、页码、所在的章） */
@@ -1636,12 +1638,14 @@ export type KbPassage = {
   /** 位置的写法（1.3.0：「〈小标题〉第 3 段」「第 120–135 行」「00:12:03–00:12:30」）；空的照段落号、页码写 */
   loc: string;
 };
+/** 知识库里的一张图（1.3.0 第 4 期）：web 是种进来的网页的图，kb 是 EPUB、Markdown 里插的图、图片材料自己那张 */
+export type KbPicture = { kind: "web" | "kb"; id: number; caption: string };
 /** 种进知识库的本机文件（1.3.0 第 3 期）：原文件在哪、格式、引擎读出的元数据 */
 export type KbFile = { id: number; path: string; name: string; format: string; sha256: string; ext: string; bytes: number; modified: string | null; meta: Record<string, unknown> };
 /** 种一个本机文件的结果：new 新种的 / updated 文件改过了、更新了同一份 / same 已经有同样的一份 / failed 读不了（error 是为什么） */
 export type KbFilePlanted = { name: string; status: "new" | "updated" | "same" | "failed"; material: Material | null; error: string | null };
 /** 「种进来 › 文件…」认的扩展名 */
-export const KB_FILE_EXTENSIONS = ["txt", "text", "md", "markdown", "rtf", "srt", "vtt", "html", "htm", "xhtml", "docx", "doc"];
+export const KB_FILE_EXTENSIONS = ["txt", "text", "md", "markdown", "rtf", "srt", "vtt", "html", "htm", "xhtml", "docx", "doc", "epub", "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff"];
 /** 种文献库的 PDF 进知识库的结果：新种的、已经在的（放进了这个库）、后台还没读完的、种不了的 */
 export type KbPlanted = { added: number; joined: number; waiting: number; skipped: number; material: Material | null };
 /** 阅读器里亮出一段：那一页上的框（PDF 坐标：pt、左下原点） */
@@ -1649,7 +1653,17 @@ export type PdfRect = { x: number; y: number; width: number; height: number };
 export type KbMarks = { attachment: number; page: number; rects: PdfRect[] };
 export type KbUnit = { key: string; label: string; count: number; chars: number; first: number };
 /** 面板里读一份材料：目录、这一章的块、要看的那一段、对照（块 id → 对面的文字） */
-export type KbView = { units: KbUnit[]; unit: number; passages: KbPassage[]; focus: number | null; pairs: Record<string, string>; pairTitle: string | null };
+export type KbView = {
+  units: KbUnit[];
+  unit: number;
+  passages: KbPassage[];
+  focus: number | null;
+  pairs: Record<string, string>;
+  pairTitle: string | null;
+  /** 这一章每段后面的图（块 id → 图，1.3.0 第 4 期）；picture 是图片材料自己那张 */
+  images?: Record<string, KbPicture[]>;
+  picture?: KbPicture | null;
+};
 /** 知识库的检索索引：能读的块一共多少、已经有向量的多少 */
 /** 文献库的 PDF 读到哪了（1.2.0）：files 按内容算（同一个文件只算一次）；current 是正在读的那份 */
 export type PdfIndexStatus = {
@@ -1712,7 +1726,7 @@ export const api = {
   /** 用系统默认的程序打开原文件（不在了开存进来的那一份） */
   kbOpenFile: (material: string) => invoke<void>("kb_open_file", { material }),
   pickKbFiles: async () => {
-    const got = await open({ directory: false, multiple: true, title: "选择要种进来的文件", filters: [{ name: "txt、Markdown、RTF、字幕、存下的网页、Word", extensions: KB_FILE_EXTENSIONS }] });
+    const got = await open({ directory: false, multiple: true, title: "选择要种进来的文件", filters: [{ name: "txt、Markdown、RTF、字幕、存下的网页、Word、EPUB、图片", extensions: KB_FILE_EXTENSIONS }] });
     return got === null ? [] : Array.isArray(got) ? got : [got];
   },
   /** 在后台补齐向量 */
@@ -1771,6 +1785,9 @@ export const api = {
   fileUrl: (id: number) => convertFileSrc(String(id), "rl-file"),
   /** 对话里取回的网页的图（1.3.0；rl-file 协议的 web-image/，只给下载好的） */
   webImageUrl: (id: number) => convertFileSrc(`web-image/${id}`, "rl-file"),
+  /** 知识库里的图（1.3.0 第 4 期） */
+  kbImageUrl: (id: number) => convertFileSrc(`kb-image/${id}`, "rl-file"),
+  pictureUrl: (p: { kind: string; id: number }) => (p.kind === "kb" ? convertFileSrc(`kb-image/${p.id}`, "rl-file") : convertFileSrc(`web-image/${p.id}`, "rl-file")),
   /** PDF 里的超链接交给系统浏览器（只认 http(s) / mailto） */
   openUrl: (url: string) => invoke<void>("app_open_url", { url }),
   readerGet: (id: number) => invoke<ReaderDoc>("reader_get", { id }),

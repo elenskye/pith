@@ -196,6 +196,8 @@ pith/
 - **引用和面板**：`retrieve::locator` 先写 `loc`；页边注「知识库里这一段」到面板那一段、「打开原文件」（`kb_open_file`：原来的路径还在开原来的，不在了开存进来的那一份）、存下的网页有原网址时「打开网页」（`Material.url`）。
 - **给模型的「文件」一组**：engine-txt 的 `txt_info`、`txt_outline`、`txt_read`、`txt_find`（`kb::files::call_tool`，说明照引擎的清单、补一句怎么写 file）。文件写 `FILE-3`（`kb_files.id`），`kb_search`、`kb_read` 列材料时写着；只放行知识库里 engine-txt 认的格式（Word、存下的网页用 `kb_read`）。子代理也有。
 - 存下的网页认出原来的网址靠 engine-web 的 `Article::page_url`（`saved from url`、`canonical`、`og:url`）；网页记 `listing`，对话里取回列表页时告诉模型没合并下一页。
+- **书和图（第 4 期）**：EPUB 先解析成书（`concept::commands::parse_epub` → `save_text`；再种一次 `concept::reparse::apply`），材料是全文、来源是那份书，块从书来。图片是第十一种材料「图片」（`kb::images`：`usable` 认格式、HEIC 用 sips 转 JPEG，`ocr` 拼成一页 PDF 交 engine-pdf 识别），识别出的字按行切块。材料里的图记在 `kb_images`（EPUB 的插图按字对上那一段，Markdown 里插的本机图按块的编号），种网址时整页的图下好（`web::fetch_images_up_to`，最多 24 张）。界面按编号取（`rl-file://localhost/kb-image/<id>`），面板读原文（`kb_read` 的 `images`、`picture`）和页边注（`Cite.images` 的 `kind`）都显示；`kb_search` 交回命中的块后面的图（`KbFound.pictures`），能看图的模型和 PDF 页图合起来最多 4 张。
+- **概念研究读 EPUB**（第 4 期）：concept-engine 的 `epub_engine` 把 engine-txt 读出的单元拼回 `epub::Book`，`text.rs` 照旧；concept-engine 自己的读法和 `markup` 删了。
 
 ## 知识库检索（1.1.0 第 3 期，`decisions/0038`）
 

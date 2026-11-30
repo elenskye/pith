@@ -228,6 +228,8 @@ pub struct Cite {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CiteImage {
+    /// web：网页里的图（`web_images`）；kb：知识库里的图（`kb_images`，1.3.0 第 4 期）
+    pub kind: &'static str,
     pub id: i64,
     pub caption: String,
 }
@@ -271,7 +273,8 @@ pub fn cites(c: &Connection, ids: &[Handle]) -> Result<Vec<Cite>, String> {
                     web_page: None,
                     attachment: p.attachment,
                     pdf_page: p.pdf_page,
-                    images: Vec::new(),
+                    // 这一段后面的图、图片材料那张（1.3.0 第 4 期）
+                    images: super::images::for_passages(c, &[p.id])?.into_iter().map(|x| CiteImage { kind: x.kind, id: x.id, caption: x.caption }).collect(),
                     open_file: src.local_file,
                     key: Some(*id),
                 });
@@ -294,7 +297,7 @@ pub fn cites(c: &Connection, ids: &[Handle]) -> Result<Vec<Cite>, String> {
                         loc.push(format!("第 {pg} 页"));
                     }
                 }
-                let images = crate::web::store::images_after(c, &[b.id])?.into_iter().filter(|im| im.sha256.is_some()).map(|im| CiteImage { caption: im.words(), id: im.id }).collect();
+                let images = crate::web::store::images_after(c, &[b.id])?.into_iter().filter(|im| im.sha256.is_some()).map(|im| CiteImage { kind: "web", caption: im.words(), id: im.id }).collect();
                 loc.push(format!("取于 {}", page.fetched_at.get(..10).unwrap_or("")));
                 out.push(Cite {
                     n,

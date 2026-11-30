@@ -77,7 +77,7 @@ pub fn source(c: &Connection, material: i64) -> Result<Source, String> {
         },
         None => None,
     };
-    let local_file = sk.as_deref() == Some(super::files::SOURCE);
+    let local_file = super::files::of_source(c, sk.as_deref(), sr.as_deref())?.is_some();
     Ok(Source { id: material, uid, kind, title, sub, kb, item, url, translation, file, local_file })
 }
 
@@ -456,6 +456,7 @@ pub fn kind_name(kind: &str) -> &'static str {
         "concept" => "概念卡",
         "report" => "调查报告",
         "wonder" => "WonderLab",
+        "image" => "图片",
         _ => "存下的回答",
     }
 }
