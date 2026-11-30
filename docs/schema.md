@@ -287,6 +287,7 @@ CREATE INDEX metadata_lookups_item ON metadata_lookups(item_id, id);
 | `0013_pdf_pages.sql` | 1.2.0 | `web_blocks.page`（联网取回的 PDF：这一块在第几页，物理页码；别的是 NULL） | PDF 交给 engine-pdf（`decisions/0042`）。取回的 PDF 正文里页和页之间有换页符，切块时按页分开 |
 | `0014_passage_pdf.sql` | 1.2.0 | `passages.attachment_id`、`passages.pdf_page`（段落块出自文献库的哪个 PDF 附件、第几页，物理页码；别的是 NULL） | PDF 进知识库（1.2.0 第 3 期，`decisions/0042`）。文献库的 PDF 种进来是一份材料（`source_kind = attachment`、`source_ref` = 附件 id），块从 `pdf-text.db` 每页的字切、不跨页，`page` 写页标签（显示用）；概念研究从 PDF 解析的书，块也补上附件和物理页码。不加外键：附件永久删掉后块还在，只是点不回阅读器 |
 | `0015_signatures.sql` | 1.2.0 | `signatures`（`kind` = text / draw / image，`data` 是 JSON：打的字、手写的几笔、图片的 data URL；`used_at` 最近用过的排前面） | 签名存在 Pith 里能再用（1.2.0 第 5 期，`decisions/0042`）。整库导出、备份照常带上 |
+| `0016_web_engine.sql` | 1.3.0 | `web_blocks.key`（engine-web 的段落编号，有索引）、`web_blocks.label`（「〈小标题〉第 3 段」）、`web_pages.rendered`、`web_pages.paper`（文献信息 JSON）、`web_images`（文中的图：`(page_id, seq)` 唯一，网址、说明、`block_id` 在哪一块后面，下载了才有 `sha256`、`ext`，没成记 `error`） | 对话里的联网交给 engine-web（1.3.0 第 2 期，`decisions/0044`）。以前的块 `key` 是 NULL。重抓的网页内容变了还是新的一页，同一段的 `key` 一样：接着读（`from`）、`web_find` 的命中按它对回块。图只下载模型读到的那几段旁边的（一次最多 4 张），文件和快照放一起 |
 
 ## 不在主库里的
 

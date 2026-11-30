@@ -981,11 +981,14 @@ export async function installMockIpc() {
     },
     { shouldMockEvents: true },
   );
+  const mockWebImage = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270" viewBox="0 0 480 270"><rect width="480" height="270" fill="#efe9dd"/><path d="M40 220 L140 120 L220 180 L320 70 L440 200" fill="none" stroke="#8a6f4e" stroke-width="6"/><text x="40" y="50" font-family="sans-serif" font-size="20" fill="#5a4a36">示例市地铁客流（合成）</text></svg>')}`;
   // rl-file 协议在浏览器里没有：按附件 id 给一份合成 PDF（blob 地址）。
   // 调阅读器时可以 ?mock&pdf=/local/某个.pdf：所有附件都打开这个文件（放在不进 Git 的 local/ 里）
   const internals = (window as unknown as { __TAURI_INTERNALS__: { convertFileSrc: (path: string, protocol?: string) => string } }).__TAURI_INTERNALS__;
   const realPdf = new URLSearchParams(location.search).get("pdf");
   internals.convertFileSrc = (path) => {
+    // 网页里的图（1.3.0）：一张合成的示意图
+    if (path.startsWith("web-image/")) return mockWebImage;
     if (realPdf?.startsWith("/local/")) return realPdf;
     const id = Number(path);
     if (!samplePdfUrls.has(id)) {

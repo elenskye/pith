@@ -105,7 +105,7 @@ impl crate::harness::tools::Env for DbEnv {
     fn web_search(&self, _query: &str, _limit: usize) -> Result<(String, usize), String> {
         Err("测试里不联网".into())
     }
-    fn web_fetch(&self, _url: &str, _from: Option<i64>) -> Result<(String, String), String> {
+    fn web_fetch(&self, _ask: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
         Err("测试里不联网".into())
     }
 }

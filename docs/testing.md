@@ -232,6 +232,18 @@ PITH_LOCAL_MODELS=real PITH_BOOK_EN=local/wealth-of-nations/en-penguin-skinner.e
 - **`harness/tests.rs`**：`web_search`、`web_fetch`、接着读、取不到回出错；子代理也有联网工具。
 - 真的联网在第 5 期的真实验收里（`0040`）。
 
+## 联网交给 engine-web（1.3.0 第 1、2 期，`decisions/0044`）
+
+- `research::download`、`research::content`：抓取走引擎（本地假网站上跳转、内网、大小、同一站点的间隔、停）；网页取正文用引擎的 `full` 模式（旧的逐字结果原样当测试）；纯文本、CSV 的编码（GBK、Big5、UTF-16）。`research::tavily`：引擎的 `web_search`，账记在引擎的账本里，Pith 的账本读得到。
+- `web::tests`（不联网）：存快照和分段（每块有段落编号和位置）、只取出现过的网址（一段对话一份，重开从站主的话补）、重抓以后按编号对回同一段、`web_find` 的命中带 `[W12]`、文中的图（读到才下载、页边注、能看图的模型、`web-image/` 协议）、取回的 PDF。
+- 真的联网（不花钱，只本机抓和渲染）：
+
+  ```bash
+  cargo test -p pith --lib real_pages -- --ignored --nocapture
+  ```
+
+  维基百科一页（几百段、读到的那几段旁边下几张图、`web_find` 带编号）、crates.io（只有脚本外壳，WebKit 渲染后有正文）、没出现过的网址不取。
+
 ## 1.1.0 真实验收（第 5 期，`decisions/0040`）
 
 默认忽略；联网、花钱（上限 $20，这一次 $0.63）。和 App 走同一条路（网关的真模型、`ChatEnv`、本机检索、真联网），回答存进 `PITH_ACCEPT_DIR` 的对话，打包版设 `PITH_DATA_DIR` 指过去能看。第一次跑会解析两本书、迁进暂存箱、补向量（约 6 分钟）；书的解析器版本变了会先「重新解析」。密钥文件每行 `名字=密钥`（`anthropic=…`、`openai=…`、`deepseek=…`、`google=…`）。轮次：`anthropic`、`followup`（接着 anthropic 那段对话问）、`openai`、`deepseek`、`google`、`google_lite`、`chapter`、`longchapter`（长章交给子代理）、`web`、`web_openai`、`web_deepseek`、`web_google`、`web_google_lite`；Vertex 的 `vertex`、`vertex_lite`、`web_vertex` 要 `PITH_VERTEX_PROJECT=<项目 ID>`（区域 `PITH_VERTEX_LOCATION`，空着是 global），认证用 gcloud 的 ADC。每一轮的对话模型是清单 id（`chat/acceptance.rs` 的 `ROUNDS`），子代理用那一家最强的，思考照清单的默认。每一轮打印状态行、怎么结束的、花费和缓存、引用编号对上几个、回答。

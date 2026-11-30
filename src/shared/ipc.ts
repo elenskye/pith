@@ -1546,6 +1546,8 @@ export type ChatCite = {
   /** 出自文献库的 PDF（1.2.0 第 3 期）：附件、物理页码；「在阅读器里打开」跳到那一页、亮出这一段 */
   attachment?: number | null;
   pdfPage?: number | null;
+  /** 网页这一段后面的图（1.3.0 第 2 期，下载了的）：`api.webImageUrl(id)` 显示 */
+  images?: { id: number; caption: string }[];
 };
 export type ChatDelivery = { kind: string; title: string; desc: string; meta: string; kb: { uid: string; name: string } | null; body?: string };
 /** 问题卡（1.1.0）：一句问话、几个选项；1.0.x 的演示回答是一句话 */
@@ -1742,6 +1744,8 @@ export const api = {
   notesGet: (id: number) => invoke<NoteDetail>("notes_get", { id }),
   /** 文件库里的文件（rl-file 协议，按附件 id，不暴露本机路径） */
   fileUrl: (id: number) => convertFileSrc(String(id), "rl-file"),
+  /** 对话里取回的网页的图（1.3.0；rl-file 协议的 web-image/，只给下载好的） */
+  webImageUrl: (id: number) => convertFileSrc(`web-image/${id}`, "rl-file"),
   /** PDF 里的超链接交给系统浏览器（只认 http(s) / mailto） */
   openUrl: (url: string) => invoke<void>("app_open_url", { url }),
   readerGet: (id: number) => invoke<ReaderDoc>("reader_get", { id }),

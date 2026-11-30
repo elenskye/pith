@@ -216,8 +216,18 @@ pub struct Cite {
     /// 出自文献库的 PDF：附件、物理页码（「在阅读器里打开」跳到那一页、亮出这一段，1.2.0 第 3 期）
     pub attachment: Option<i64>,
     pub pdf_page: Option<i64>,
+    /// 网页这一段后面的图（下载了的，1.3.0）：界面用 `rl-file://localhost/web-image/<id>` 显示
+    pub images: Vec<CiteImage>,
     #[serde(skip)]
     pub key: Option<Handle>,
+}
+
+/// 页边注里的一张图
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CiteImage {
+    pub id: i64,
+    pub caption: String,
 }
 
 fn kind_of(src: &retrieve::Source, role: &str) -> String {
@@ -259,6 +269,7 @@ pub fn cites(c: &Connection, ids: &[Handle]) -> Result<Vec<Cite>, String> {
                     web_page: None,
                     attachment: p.attachment,
                     pdf_page: p.pdf_page,
+                    images: Vec::new(),
                     key: Some(*id),
                 });
             }
@@ -269,12 +280,18 @@ pub fn cites(c: &Connection, ids: &[Handle]) -> Result<Vec<Cite>, String> {
                     None => None,
                 };
                 let mut loc = vec![page.site.clone()];
-                if !b.heading.is_empty() {
-                    loc.push(b.heading.clone());
+                // 1.3.0 起是引擎的位置写法（「第 2 页〈小标题〉第 3 段」）；以前存的写小标题、页码
+                if !b.label.is_empty() {
+                    loc.push(b.label.clone());
+                } else {
+                    if !b.heading.is_empty() {
+                        loc.push(b.heading.clone());
+                    }
+                    if let Some(pg) = b.page {
+                        loc.push(format!("第 {pg} 页"));
+                    }
                 }
-                if let Some(pg) = b.page {
-                    loc.push(format!("第 {pg} 页"));
-                }
+                let images = crate::web::store::images_after(c, &[b.id])?.into_iter().filter(|im| im.sha256.is_some()).map(|im| CiteImage { caption: im.words(), id: im.id }).collect();
                 loc.push(format!("取于 {}", page.fetched_at.get(..10).unwrap_or("")));
                 out.push(Cite {
                     n,
@@ -292,6 +309,7 @@ pub fn cites(c: &Connection, ids: &[Handle]) -> Result<Vec<Cite>, String> {
                     web_page: Some(page.id),
                     attachment: None,
                     pdf_page: None,
+                    images,
                     key: Some(*id),
                 });
             }

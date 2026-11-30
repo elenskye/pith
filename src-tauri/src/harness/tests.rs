@@ -58,10 +58,11 @@ impl Env for FakeEnv {
         Ok((format!("网上搜「{query}」的 1 条（模拟搜索）：\n\n1. 示例市统计局 — stats.example.gov\n   https://stats.example.gov/2024\n"), 1))
     }
 
-    fn web_fetch(&self, url: &str, from: Option<i64>) -> Result<(String, String), String> {
-        match (url, from) {
-            (_, Some(9)) => Ok(("[W9] 后半页".into(), "stats.example.gov".into())),
-            ("https://stats.example.gov/2024", None) => Ok(("「2024 年公报」：\n[W8] 16-24 岁失业率 15.7%。\n（后面还有 1 段没给出：from 写 W9 接着读。）".into(), "stats.example.gov".into())),
+    fn web_fetch(&self, ask: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
+        let read = |text: &str| Ok(crate::harness::tools::WebRead { text: text.into(), site: "stats.example.gov".into(), images: Vec::new() });
+        match (ask.url.as_str(), ask.from) {
+            (_, Some(9)) => read("[W9] 后半页"),
+            ("https://stats.example.gov/2024", None) => read("「2024 年公报」：\n[W8] 16-24 岁失业率 15.7%。\n（后面还有 1 段没给出：from 写 W9 接着读。）"),
             _ => Err("连不上".into()),
         }
     }
@@ -265,7 +266,7 @@ fn a_subagent_reads_with_the_stronger_model_and_reports_back() {
     assert!(sub_reqs[0].system[0].text.contains("规矩") || sub_reqs[0].system[0].text.contains("子代理"));
     let names: Vec<&str> = sub_reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
     // 1.2.0 起有只读的 PDF 工具（第 3 期起有页图）；Mathpix 花钱，子代理不给
-    assert_eq!(names, ["calculate", "kb_search", "kb_read", "library_search", "library_item", "web_search", "web_fetch", "pdf_info", "pdf_read", "pdf_render", "pdf_find", "pdf_outline", "pdf_annotations", "pdf_mathpix_quote"]);
+    assert_eq!(names, ["calculate", "kb_search", "kb_read", "library_search", "library_item", "web_search", "web_fetch", "web_find", "pdf_info", "pdf_read", "pdf_render", "pdf_find", "pdf_outline", "pdf_annotations", "pdf_mathpix_quote"]);
     assert_eq!(sub_reqs[0].effort.as_deref(), Some("high"));
     assert!(sub_reqs[0].messages[0].text().starts_with("任务："));
     // 状态行：派的那一格，下面是它的步骤（带它的 id）
@@ -414,7 +415,7 @@ fn live_page_images() {
         fn web_search(&self, _q: &str, _l: usize) -> Result<(String, usize), String> {
             Err("没有".into())
         }
-        fn web_fetch(&self, _u: &str, _f: Option<i64>) -> Result<(String, String), String> {
+        fn web_fetch(&self, _a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
             Err("没有".into())
         }
         fn pdf(&self, name: &str, _input: &serde_json::Value, vision: bool) -> Result<crate::harness::tools::Said, String> {

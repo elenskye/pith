@@ -66,8 +66,10 @@ pith/
 │       │                       passages（段落块：书一段一块、别的按空行切；读一章、上下文、目录）、index（search.db 的按词索引和本机向量，后台补）、
 │       │                       retrieve（按意思 + 按词 → 重排，带对照译文）、read（kb_read、面板、子代理读整章）、cite（[P123] → [n]、页边注）、
 │       │                       align（向量齐了用相似度重新对齐）、commands（`kb_*`）
-│       ├── web/                联网（1.1.0 第 4 期，`0039`）：mod（选哪家的搜索、取回、写成给模型看的文字）、store（web_pages、web_blocks）、
-│       │                       gemini（Gemini 的 Google 搜索）；搜索和下载复用 research 的 ClaudeSearch、Tavily、Downloader、ClaudeFetch 和 concept 的 OpenAiSearch
+│       ├── web/                联网（1.1.0 第 4 期，`0039`；1.3.0 第 2 期取回和找交给 engine-web，`0044`）：mod（选哪家的搜索；`web_fetch`、`web_find` 调引擎的工具，
+│       │                       一段对话一份「出现过的网址」、App 一份缓存、渲染、Claude 网页抓取当引擎的后备；存快照和分段，写成给模型看的 [W12]；
+│       │                       读到的那几段旁边的图才下载）、store（web_pages、web_blocks（引擎的段落编号和位置）、web_images）、
+│       │                       gemini（Gemini 的 Google 搜索）；搜索复用 research 的 ClaudeSearch、Tavily 和 concept 的 OpenAiSearch
 │       ├── harness/            Agent 循环（1.1.0，`decisions/0037`）：mod（一轮一轮、停的条件、防打转、事件）、prompt（提示分层）、
 │       │                       tools（按插件分组的工具：基础、知识库、文献库、联网；子代理）、calc（精确计算）、brain（开发版的模拟模型）
 │       ├── library.rs          文献库只读查询（概览、列表的范围 / 搜索 / 筛选 / 排序、四种详情、集合树、标签、附件打开位置）
@@ -126,7 +128,7 @@ pith/
 - 命令返回 `Result<T, String>`，错误是给用户看的中文；数据库打不开时 App 照常启动，界面显示原因。
 - 一次改多表用 `Tx::begin`；会改数据的导入类命令先做 `before-import` 备份。
 - `search.db` 只存派生数据，以 `search` 名 ATTACH 到主连接；版本不对就清空重建，启动时比对文档集合，不一致就重建；不写 migration。
-- 附件按 SHA-256 存放，界面通过自定义协议 `rl-file://localhost/<附件 id>` 取文件，不暴露绝对路径；只给 PDF 与图片（`decisions/0011`）。
+- 附件按 SHA-256 存放，界面通过自定义协议 `rl-file://localhost/<附件 id>` 取文件，不暴露绝对路径；只给 PDF 与图片（`decisions/0011`）。对话里取回的网页的图（1.3.0）走 `rl-file://localhost/web-image/<图的 id>`，只给下载好了的。
 - pdf.js 资源（字体编码表、替代字体、wasm、PDF 自带标注的图标）由 `vite.config.ts` 的 `pdfjsAssets` 在开发时直接给、打包时复制到 `dist/pdfjs/`。
 - pdf.js 视图里一律 `box-sizing: content-box`（`reader.css`；Tailwind 基础样式是 border-box，会让画布比文字层小一圈，高亮错位）；App 自己的 `.page`（几屏的版面）会套到 PDF.js 的 `.page` 上，`reader.css` 里还原（1.2.0 第 4 期查出来的：叠加层对不上字）。
 - engine-pdf 的 Web 套件（`@elenskye/engine-pdf-web`）钉 tag：`scripts/engine-web.sh --sync <tag>` 从本机 engine-pdf 仓库取那个 tag 的 `web/`、照锁文件装好编译，`dist/` 和 `package.json` 放进 `src/vendor/engine-pdf-web/`（带 `VERSION`、`SHA256SUMS`，进 Git，不手改）；`package.json` 用 `link:` 指这里，`pnpm dev`、`check`、`app:*` 先核对一遍没被改过。换 tag 和 `Cargo.toml` 的 engine-pdf 一起换。`vite.config.ts` 的 `dedupe` 让 pdfjs-dist 只用 Pith 这一份。

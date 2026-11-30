@@ -96,7 +96,7 @@ const pdfCite = (n: number): ChatCite => {
 };
 // 对话里取回的一页（合成的）
 const webPage = { id: 701, site: "stats.example.gov", title: "示例市 2024 年国民经济和社会发展统计公报", url: "https://stats.example.gov/2024/bulletin.html", text: "全年城镇调查失业率平均为 5.1%，其中 16–24 岁青年为 15.7%（不含在校生），比上年下降 1.3 个百分点。" };
-const webCite = (n: number): ChatCite => ({ n, kind: "网页", src: webPage.title, loc: `${webPage.site} · 取于 ${now().slice(0, 10)}`, text: webPage.text, url: webPage.url, webPage: webPage.id, material: materials.find((x) => x.sourceKind === "web_page" && x.sourceRef === String(webPage.id))?.uid ?? null });
+const webCite = (n: number): ChatCite => ({ n, kind: "网页", src: webPage.title, loc: `${webPage.site} · 〈客流〉第 3 段 · 取于 ${now().slice(0, 10)}`, text: webPage.text, url: webPage.url, webPage: webPage.id, images: [{ id: 1, caption: "图 1 示例市地铁日均客流（万人次）" }], material: materials.find((x) => x.sourceKind === "web_page" && x.sourceRef === String(webPage.id))?.uid ?? null });
 const bookCite = (n: number, p: Para): ChatCite => ({ n, kind: "原文", src: "《The Wealth of Nations》 Smith 1776", loc: `${p.key} · 第 ${p.page} 页`, text: p.text, translation: p.zh, translationLoc: `${p.key} · 杨敬年译本`, material: wnFull.uid, kb: "kb-wn", passage: p.id, item: 1 });
 const firstReply: ChatBody = {
   steps: [

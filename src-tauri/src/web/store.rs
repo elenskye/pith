@@ -1,5 +1,7 @@
-//! 取回的网页（migration 0012）：一页一行，正文切成块，每块一个编号 `[W12]`。
+//! 取回的网页（migration 0012；1.3.0 起 0016）：一页一行，正文分成块，每块一个编号 `[W12]`。
 //! 同一个网址、同样的内容只存一份（再取一次还是那些编号）；内容变了就是新的一页。
+//! 1.3.0 起块就是 engine-web 分好的段：带引擎的段落编号 `key`（重抓以后同一段的编号一样）和位置的写法 `label`；
+//! 文中的图记在 `web_images`，模型读到那几段时才下载。
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -20,6 +22,8 @@ pub struct Page {
     pub kind: String,
     pub via: Option<String>,
     pub fetched_at: String,
+    /// 用 WebKit 渲染过（脚本页）
+    pub rendered: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -31,8 +35,36 @@ pub struct Block {
     pub role: String,
     pub heading: String,
     pub text: String,
-    /// 取回的是 PDF：这一块在第几页（物理页码，从 1 起）
+    /// 取回的是 PDF：这一块在第几页（物理页码，从 1 起）；合了几页的文章：第几页
     pub page: Option<i64>,
+    /// engine-web 的段落编号（1.3.0 以前存的没有）
+    pub key: Option<String>,
+    /// 「〈小标题〉第 3 段」（1.3.0 以前存的是空的）
+    pub label: String,
+}
+
+/// 文中的一张图
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Image {
+    pub id: i64,
+    pub page_id: i64,
+    pub url: String,
+    pub alt: String,
+    pub caption: String,
+    /// 图前面最近的一块
+    pub block_id: Option<i64>,
+    pub sha256: Option<String>,
+    pub ext: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Image {
+    /// 给人、给模型看的一句说明
+    pub fn words(&self) -> String {
+        let s = if !self.caption.trim().is_empty() { &self.caption } else { &self.alt };
+        s.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
 }
 
 /// 网址里的网站：`https://www.stats.gov.cn/x` → `stats.gov.cn`
@@ -44,7 +76,28 @@ pub fn site(url: &str) -> String {
     host.strip_prefix("www.").unwrap_or(host).to_lowercase()
 }
 
+/// 要存的一块
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NewBlock {
+    pub role: String,
+    pub heading: String,
+    pub text: String,
+    pub page: Option<i64>,
+    pub key: Option<String>,
+    pub label: String,
+}
+
+/// 要存的一张图：`after` 是它前面那一块在 `NewPage::blocks` 里的位置
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NewImage {
+    pub url: String,
+    pub alt: String,
+    pub caption: String,
+    pub after: Option<usize>,
+}
+
 /// 要存的一页（下载好了的）
+#[derive(Default)]
 pub struct NewPage<'a> {
     pub url: &'a str,
     pub final_url: &'a str,
@@ -53,16 +106,21 @@ pub struct NewPage<'a> {
     pub ext: &'a str,
     pub kind: &'a str,
     pub via: Option<&'a str>,
-    pub text: &'a str,
     pub fetched_at: &'a str,
+    pub rendered: bool,
+    /// 文献信息（engine-web 的 JSON）
+    pub paper: Option<String>,
+    pub blocks: Vec<NewBlock>,
+    pub images: Vec<NewImage>,
 }
 
-/// 切块：PDF 的正文里有换页符（`pdf::PAGE_BREAK`），先按页分开、每页各自切，块记页码；别的整份切
-pub fn paged_chunks(text: &str) -> Vec<(Option<i64>, crate::kb::passages::Block)> {
+/// 不是网页的（PDF、表格、Word、纯文本）切块：PDF 的正文里有换页符（`pdf::PAGE_BREAK`），先按页分开、每页各自切，块记页码；别的整份切
+pub fn paged_chunks(text: &str) -> Vec<NewBlock> {
+    let block = |page: Option<i64>, b: crate::kb::passages::Block| NewBlock { role: b.role, heading: b.unit_label, text: b.text, page, ..Default::default() };
     if !text.contains(crate::pdf::PAGE_BREAK) {
-        return crate::kb::passages::chunk(text).into_iter().map(|b| (None, b)).collect();
+        return crate::kb::passages::chunk(text).into_iter().map(|b| block(None, b)).collect();
     }
-    text.split(crate::pdf::PAGE_BREAK).enumerate().flat_map(|(i, page)| crate::kb::passages::chunk(page).into_iter().map(move |b| (Some(i as i64 + 1), b))).collect()
+    text.split(crate::pdf::PAGE_BREAK).enumerate().flat_map(|(i, page)| crate::kb::passages::chunk(page).into_iter().map(move |b| block(Some(i as i64 + 1), b))).collect()
 }
 
 /// 存一页、切块；同一个网址同样的内容已经有了就返回那一页
@@ -76,15 +134,21 @@ pub fn save(c: &Connection, p: &NewPage, conversation: Option<&str>) -> Result<i
     };
     let tx = crate::common::Tx::begin(c)?;
     tx.execute(
-        "INSERT INTO web_pages (url, final_url, title, sha256, ext, kind, via, conversation_id, fetched_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![p.url, p.final_url, p.title.trim(), p.sha256, p.ext, p.kind, p.via, conv, p.fetched_at],
+        "INSERT INTO web_pages (url, final_url, title, sha256, ext, kind, via, conversation_id, fetched_at, rendered, paper) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![p.url, p.final_url, p.title.trim(), p.sha256, p.ext, p.kind, p.via, conv, p.fetched_at, p.rendered as i64, p.paper],
     )
     .map_err(err)?;
     let id = tx.last_insert_rowid();
     {
-        let mut ins = tx.prepare("INSERT INTO web_blocks (page_id, seq, role, heading, text, page) VALUES (?1, ?2, ?3, ?4, ?5, ?6)").map_err(err)?;
-        for (seq, (page, b)) in paged_chunks(p.text).iter().enumerate() {
-            ins.execute(params![id, seq as i64, b.role, b.unit_label, b.text, page]).map_err(err)?;
+        let mut ins = tx.prepare("INSERT INTO web_blocks (page_id, seq, role, heading, text, page, key, label) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)").map_err(err)?;
+        let mut ids = Vec::with_capacity(p.blocks.len());
+        for (seq, b) in p.blocks.iter().enumerate() {
+            ins.execute(params![id, seq as i64, b.role, b.heading, b.text, b.page, b.key, b.label]).map_err(err)?;
+            ids.push(tx.last_insert_rowid());
+        }
+        let mut img = tx.prepare("INSERT INTO web_images (page_id, seq, url, alt, caption, block_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)").map_err(err)?;
+        for (seq, im) in p.images.iter().enumerate() {
+            img.execute(params![id, seq as i64, im.url, im.alt, im.caption, im.after.and_then(|i| ids.get(i).copied())]).map_err(err)?;
         }
     }
     tx.commit()?;
@@ -93,28 +157,82 @@ pub fn save(c: &Connection, p: &NewPage, conversation: Option<&str>) -> Result<i
 
 fn page_row(r: &rusqlite::Row) -> rusqlite::Result<Page> {
     let final_url: String = r.get(2)?;
-    Ok(Page { id: r.get(0)?, url: r.get(1)?, site: site(&final_url), final_url, title: r.get(3)?, sha256: r.get(4)?, ext: r.get(5)?, kind: r.get(6)?, via: r.get(7)?, fetched_at: r.get(8)? })
+    Ok(Page { id: r.get(0)?, url: r.get(1)?, site: site(&final_url), final_url, title: r.get(3)?, sha256: r.get(4)?, ext: r.get(5)?, kind: r.get(6)?, via: r.get(7)?, fetched_at: r.get(8)?, rendered: r.get::<_, i64>(9)? != 0 })
 }
 
-const PAGE: &str = "SELECT id, url, final_url, title, sha256, ext, kind, via, fetched_at FROM web_pages";
+const PAGE: &str = "SELECT id, url, final_url, title, sha256, ext, kind, via, fetched_at, rendered FROM web_pages";
+
+/// 这一页的文献信息（engine-web 的 JSON；没有是 None）
+pub fn paper(c: &Connection, page: i64) -> Result<Option<serde_json::Value>, String> {
+    let s: Option<String> = c.query_row("SELECT paper FROM web_pages WHERE id = ?1", [page], |r| r.get(0)).optional().map_err(err)?.flatten();
+    Ok(s.and_then(|s| serde_json::from_str(&s).ok()))
+}
+
+/// 同一个网址最近取回的那一页（`web_find` 的命中对回块用）
+pub fn latest(c: &Connection, final_url: &str) -> Result<Option<Page>, String> {
+    c.query_row(&format!("{PAGE} WHERE final_url = ?1 OR url = ?1 ORDER BY id DESC LIMIT 1"), [final_url], page_row).optional().map_err(err)
+}
 
 pub fn page(c: &Connection, id: i64) -> Result<Option<Page>, String> {
     c.query_row(&format!("{PAGE} WHERE id = ?1"), [id], page_row).optional().map_err(err)
 }
 
 fn block_row(r: &rusqlite::Row) -> rusqlite::Result<Block> {
-    Ok(Block { id: r.get(0)?, page_id: r.get(1)?, seq: r.get(2)?, role: r.get(3)?, heading: r.get(4)?, text: r.get(5)?, page: r.get(6)? })
+    Ok(Block { id: r.get(0)?, page_id: r.get(1)?, seq: r.get(2)?, role: r.get(3)?, heading: r.get(4)?, text: r.get(5)?, page: r.get(6)?, key: r.get(7)?, label: r.get(8)? })
 }
 
+const BLOCK: &str = "SELECT id, page_id, seq, role, heading, text, page, key, label FROM web_blocks";
+
 pub fn blocks(c: &Connection, page: i64) -> Result<Vec<Block>, String> {
-    let mut st = c.prepare("SELECT id, page_id, seq, role, heading, text, page FROM web_blocks WHERE page_id = ?1 ORDER BY seq").map_err(err)?;
+    let mut st = c.prepare(&format!("{BLOCK} WHERE page_id = ?1 ORDER BY seq")).map_err(err)?;
     st.query_map([page], block_row).map_err(err)?.collect::<Result<_, _>>().map_err(err)
 }
 
 /// 一块和它那一页
 pub fn block(c: &Connection, id: i64) -> Result<Option<(Block, Page)>, String> {
-    let Some(b) = c.query_row("SELECT id, page_id, seq, role, heading, text, page FROM web_blocks WHERE id = ?1", [id], block_row).optional().map_err(err)? else { return Ok(None) };
+    let Some(b) = c.query_row(&format!("{BLOCK} WHERE id = ?1"), [id], block_row).optional().map_err(err)? else { return Ok(None) };
     Ok(page(c, b.page_id)?.map(|p| (b, p)))
+}
+
+/// 这一页里段落编号是 `key` 的那一块（重抓以后对回同一段）
+pub fn block_by_key(c: &Connection, page: i64, key: &str) -> Result<Option<Block>, String> {
+    c.query_row(&format!("{BLOCK} WHERE page_id = ?1 AND key = ?2 ORDER BY seq LIMIT 1"), params![page, key], block_row).optional().map_err(err)
+}
+
+fn image_row(r: &rusqlite::Row) -> rusqlite::Result<Image> {
+    Ok(Image { id: r.get(0)?, page_id: r.get(1)?, url: r.get(2)?, alt: r.get(3)?, caption: r.get(4)?, block_id: r.get(5)?, sha256: r.get(6)?, ext: r.get(7)?, error: r.get(8)? })
+}
+
+const IMAGE: &str = "SELECT id, page_id, url, alt, caption, block_id, sha256, ext, error FROM web_images";
+
+/// 一页的图（照文中的顺序）
+pub fn images(c: &Connection, page: i64) -> Result<Vec<Image>, String> {
+    let mut st = c.prepare(&format!("{IMAGE} WHERE page_id = ?1 ORDER BY seq")).map_err(err)?;
+    st.query_map([page], image_row).map_err(err)?.collect::<Result<_, _>>().map_err(err)
+}
+
+/// 跟在这几块后面的图
+pub fn images_after(c: &Connection, blocks: &[i64]) -> Result<Vec<Image>, String> {
+    let mut out = Vec::new();
+    let mut st = c.prepare(&format!("{IMAGE} WHERE block_id = ?1 ORDER BY seq")).map_err(err)?;
+    for b in blocks {
+        out.extend(st.query_map([b], image_row).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?);
+    }
+    Ok(out)
+}
+
+pub fn image(c: &Connection, id: i64) -> Result<Option<Image>, String> {
+    c.query_row(&format!("{IMAGE} WHERE id = ?1"), [id], image_row).optional().map_err(err)
+}
+
+/// 下载完一张（或没成）记下来
+pub fn image_done(c: &Connection, id: i64, got: Result<(&str, &str), &str>) -> Result<(), String> {
+    match got {
+        Ok((sha, ext)) => c.execute("UPDATE web_images SET sha256 = ?2, ext = ?3, error = NULL WHERE id = ?1", params![id, sha, ext]),
+        Err(why) => c.execute("UPDATE web_images SET error = ?2 WHERE id = ?1", params![id, why]),
+    }
+    .map_err(err)?;
+    Ok(())
 }
 
 #[cfg(test)]

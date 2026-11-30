@@ -161,6 +161,11 @@
 /* 原文长的在页边注里自己滚；对照译文跟在下面，小一号 */
 .side-note > q { max-height: 15.5em; overflow-y: auto; scrollbar-width: thin; }
 .side-note-zh { display: block; margin-top: 10px; }
+/* 网页这一段后面的图（1.3.0）：页边注的宽度里，最高 220，说明照页边注的小字 */
+.side-note-figs { display: grid; gap: 10px; margin-top: 10px; }
+.side-note-figs figure { margin: 0; }
+.side-note-figs img { display: block; max-width: 100%; max-height: 220px; object-fit: contain; border-radius: var(--radius-s); background: var(--color-surface); }
+.side-note-figs figcaption { margin-top: 4px; font: 400 12px/1.5 var(--font-sans); color: var(--color-text-3); }
 .side-note-zh q { max-height: 9em; overflow-y: auto; font-size: 13.5px; font-style: normal; color: var(--color-text-3); scrollbar-width: thin; }
 /* 页边注底下的几个链接：放不下时整个换行，不在一个链接中间断开（1.2.0 第 7 期在真窗口里看到「在阅读器里打 / 开」） */
 .side-note .pith-sidenote-go { flex-wrap: wrap; row-gap: 4px; }

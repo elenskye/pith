@@ -683,7 +683,7 @@ fn serve_file(app: &tauri::AppHandle, req: &tauri::http::Request<Vec<u8>>) -> ta
             headers: vec![("Access-Control-Allow-Methods", "GET, HEAD".into()), ("Access-Control-Allow-Headers", "Range".into())],
             body: Vec::new(),
         },
-        Method::GET | Method::HEAD => match state.with_db(|c| Ok(protocol::locate(c, &state.paths.attachments, req.uri().path()))) {
+        Method::GET | Method::HEAD => match state.with_db(|c| Ok(protocol::locate_web_image(c, &state.paths.root, req.uri().path()).unwrap_or_else(|| protocol::locate(c, &state.paths.attachments, req.uri().path())))) {
             Err(e) => protocol::Reply::error(503, &e),
             Ok(Err(r)) => r,
             Ok(Ok(found)) => protocol::read(&found, header("Range"), req.method() == Method::HEAD),

@@ -8,3 +8,7 @@ publish = false
 
 [profile.dev.package."*"]
 debug = false
+
+# 1.3.0 开发期间（decisions/0044）：engine-web 的 v0.6.0 还没发版、没推，先指本机的仓库；第 7 期装正式版前改回钉推上去的 tag
+[patch."https://github.com/elenskye/engine-web"]
+engine-web = { path = "../personal-engine-studio/engine-web" }

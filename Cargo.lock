@@ -1319,7 +1319,6 @@ dependencies = [
 [[package]]
 name = "engine-web"
 version = "0.5.0"
-source = "git+https://github.com/elenskye/engine-web?tag=v0.5.0#e18d180824bd37b32806a1b84a2226ffef2fa55d"
 dependencies = [
  "chardetng",
  "dom_query",

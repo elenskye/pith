@@ -144,7 +144,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
         cancel: &cancel,
         backfill: Box::new(|| {}),
         make_web: Box::new(|| {
-            crate::web::kit(&crate::web::Setup { root, real: true, provider, key: &key, vertex: vertex.clone(), budget_usd: BUDGET, prices: prices.clone(), conversation: Some(&uid) })
+            crate::web::kit(&crate::web::Setup { root, real: true, provider, key: &key, vertex: vertex.clone(), budget_usd: BUDGET, prices: prices.clone(), conversation: Some(&uid), seen: state.with_db(|c| crate::web::seen_texts(c, &uid)).unwrap_or_default() })
         }),
         web: std::sync::OnceLock::new(),
         make_pdf: Box::new(|| {

@@ -11,7 +11,7 @@ use std::time::Duration;
 use engine_web::engine_core::Cancel;
 use engine_web::engine_core::spend::Ledger;
 use engine_web::transport::{Request, Response};
-use engine_web::{Error, FetchOptions, HostPacer, Transport};
+use engine_web::{Error, FetchOptions, HostPacer, PageCache, Transport};
 
 /// 同一个站点两次请求之间至少隔多久（`decisions/0020`）
 pub const HOST_GAP: Duration = Duration::from_millis(1500);
@@ -20,6 +20,13 @@ pub const HOST_GAP: Duration = Duration::from_millis(1500);
 pub fn pacer() -> Arc<HostPacer> {
     static PACER: OnceLock<Arc<HostPacer>> = OnceLock::new();
     PACER.get_or_init(|| Arc::new(HostPacer::new(HOST_GAP))).clone()
+}
+
+/// 整个 App 一份网页缓存（对话用；15 分钟、200 页、64 MB）：接着读、`web_find` 跟在 `web_fetch` 后面都不重抓。
+/// 事实调查、概念研究不用（重查要看到变化）
+pub fn page_cache() -> Arc<PageCache> {
+    static CACHE: OnceLock<Arc<PageCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Arc::new(PageCache::new())).clone()
 }
 
 /// 真的联网时的抓取设置（App 直接调引擎时用：事实调查、概念研究；对话的工具另加缓存和渲染）
@@ -79,6 +86,26 @@ pub fn linked<R>(stop: &AtomicBool, f: impl FnOnce(&Cancel) -> R) -> R {
             }
         });
         let out = f(&cancel);
+        done.store(true, Ordering::SeqCst);
+        out
+    })
+}
+
+/// 反过来：引擎交给 App 的取消（后备 `Fallback` 里）→ Pith 的停止标记（Claude 网页抓取认它）
+pub fn unlinked<R>(cancel: &Cancel, f: impl FnOnce(&AtomicBool) -> R) -> R {
+    let stop = AtomicBool::new(cancel.is_cancelled());
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(Ordering::SeqCst) {
+                if cancel.is_cancelled() {
+                    stop.store(true, Ordering::SeqCst);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        });
+        let out = f(&stop);
         done.store(true, Ordering::SeqCst);
         out
     })

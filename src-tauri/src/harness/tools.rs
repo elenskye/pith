@@ -4,7 +4,8 @@
 //! - 知识库：`kb_search`（按意思和词找段落）、`kb_read`（上下文、整章、目录、对照译文），只读；回答里写段落的编号 `[P123]`，
 //!   程序换成 [1] 和页边注（`crate::kb::cite`）；
 //! - 文献库：`library_search`、`library_item`（只读）；
-//! - 联网：`web_search`（搜）、`web_fetch`（取回一页、存快照，每段一个编号 `[W12]`），1.1.0 第 4 期；
+//! - 联网：`web_search`（搜）、`web_fetch`（取回一页、存快照，每段一个编号 `[W12]`），1.1.0 第 4 期；1.3.0 第 2 期起取回和
+//!   `web_find`（在一页里找字）交给 engine-web，文中的图给能看图的模型；
 //! - PDF：engine-pdf 的 `pdf_*`（1.2.0 第 2 期，`crate::pdf::tools`）：说明和参数照引擎的清单，文件写文献库里的 `PDF-12`。
 //!   页图（1.2.0 第 3 期）只给能看图的模型：`pdf_render`、`pdf_read` 的 images，`kb_search` 命中 PDF 的段落自动附那几页（最多 4 张）。
 //!
@@ -29,8 +30,12 @@ pub trait Env: Send + Sync {
     fn kb_chapter(&self, passage: i64) -> Result<(String, String), String>;
     /// 联网搜（写成给模型看的文字、几条）
     fn web_search(&self, query: &str, limit: usize) -> Result<(String, usize), String>;
-    /// 取回一页（`from`：从这一块接着读）：（给模型看的文字, 网站）
-    fn web_fetch(&self, url: &str, from: Option<i64>) -> Result<(String, String), String>;
+    /// 取回一页（`from`：从这一块接着读）：给模型看的文字、网站、文中的图（`vision` 才给）
+    fn web_fetch(&self, ask: &WebAsk) -> Result<WebRead, String>;
+    /// 在一页里找字（1.3.0）：（给模型看的文字, 网站）
+    fn web_find(&self, _url: &str, _query: &str, _under: Option<&str>, _max_hits: usize) -> Result<(String, String), String> {
+        Err("这里用不了 web_find。".into())
+    }
     /// 文献库里的 PDF（engine-pdf 的工具，1.2.0）：交回给模型看的文字和页图（`vision` 才给图）
     fn pdf(&self, name: &str, _input: &Value, _vision: bool) -> Result<Said, String> {
         Err(format!("这里用不了 {name}。"))
@@ -48,6 +53,28 @@ pub struct KbFound {
     pub images: Vec<Image>,
     /// 命中的段落出自文献库 PDF 的哪几页（附件, 物理页码），按相关度
     pub pages: Vec<(i64, i64)>,
+}
+
+/// `web_fetch` 的参数
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WebAsk {
+    pub url: String,
+    /// 接着读：从这一块起（`W123`）
+    pub from: Option<i64>,
+    /// 不用缓存、重抓
+    pub fresh: bool,
+    /// 先用 WebKit 渲染（脚本页）
+    pub render: bool,
+    /// 能看图的模型：附上读到的那几段旁边的图
+    pub vision: bool,
+}
+
+/// `web_fetch` 交回的
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WebRead {
+    pub text: String,
+    pub site: String,
+    pub images: Vec<Image>,
 }
 
 /// `kb_read` 的参数（和知识库那边是同一个）
@@ -199,8 +226,25 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "联网",
         name: "web_fetch",
-        description: "取回一个网页（或 PDF）的原文，存一份快照，每段前面是编号（如 [W12]），引用时写编号。太长的分几次读：from 写上次结尾给的编号。",
-        schema: || json!({ "type": "object", "properties": { "url": { "type": "string" }, "from": { "type": "string", "description": "接着读：从这一段起，如 W123" } }, "required": ["url"] }),
+        description: "取回一个网页（或 PDF）的原文，存一份快照，每段前面是编号（如 [W12]），引用时写编号。只读这段对话里出现过的网址（站主给的、web_search 搜到的、读过的网页里的），不要自己拼网址；网站的 robots.txt 不让读的不读。要开 JavaScript 才有正文的页会在本机渲染；文章分了几页会接着抓、合成一篇（写着第几页）；本机没取到会改用别的办法取。太长的分几次读：from 写上次结尾给的编号。15 分钟内读过的网页不重抓，要最新的加 fresh。图片写成〔图：说明〕，能看图时附在结果里。",
+        schema: || json!({ "type": "object", "properties": {
+            "url": { "type": "string" },
+            "from": { "type": "string", "description": "接着读：从这一段起，如 W123" },
+            "fresh": { "type": "boolean", "description": "不用 15 分钟内读过的那一份，重抓" },
+            "render": { "type": "boolean", "description": "先用 WebKit 渲染再读（内容要开 JavaScript 才出来、读到的只有菜单时用）" }
+        }, "required": ["url"] }),
+        read_only: true,
+    },
+    Tool {
+        plugin: "联网",
+        name: "web_find",
+        description: "在一个网页里找一个词或一句话，交回每处的位置（〈小标题〉第几段）、编号 [W12] 和前后文。比的是归一化后的文字：简繁、全角半角、大小写、弯直引号都不影响；整句找不到时按词找，并标「按词」。网址的规矩和 web_fetch 一样（没取回过会先取回）。要读命中处前后的原文：web_fetch 同一个网址、from 写那一段的编号。",
+        schema: || json!({ "type": "object", "properties": {
+            "url": { "type": "string" },
+            "query": { "type": "string", "description": "要找的词或一句话" },
+            "under": { "type": "string", "description": "只在这个小标题下面找（可以只写最后一级）" },
+            "max_hits": { "type": "integer", "minimum": 1, "maximum": 50, "description": "最多列几处，默认 20" }
+        }, "required": ["url", "query"] }),
         read_only: true,
     },
     // PDF：说明和参数从 engine-pdf 的清单来（`specs` 里换上），这里的 description 空着
@@ -408,11 +452,21 @@ impl Toolbox {
                 }
             }
             "web_fetch" => {
-                let url = s("url");
                 let from = input.get("from").and_then(Value::as_str).and_then(|h| h.trim().trim_start_matches(['W', 'w']).parse().ok());
-                match ctx.env.web_fetch(&url, from) {
-                    Ok((text, site)) => ToolOut::ok(text, Step::new("web", if from.is_some() { format!("接着读 {site} 的网页") } else { format!("取回了 {site} 的网页") })),
+                let flag = |k: &str| input.get(k).and_then(Value::as_bool).unwrap_or(false);
+                let ask = WebAsk { url: s("url"), from, fresh: flag("fresh"), render: flag("render"), vision: ctx.model.spec().vision() };
+                match ctx.env.web_fetch(&ask) {
+                    Ok(r) => ToolOut::ok(r.text, Step::new("web", if from.is_some() { format!("接着读 {} 的网页", r.site) } else { format!("取回了 {} 的网页", r.site) })).with_images(r.images),
                     Err(e) => ToolOut::error(format!("这个网页没取到：{e}")),
+                }
+            }
+            "web_find" => {
+                let q = s("query");
+                let under = input.get("under").and_then(Value::as_str);
+                let max = input.get("max_hits").and_then(Value::as_u64).unwrap_or(20).clamp(1, 50) as usize;
+                match ctx.env.web_find(&s("url"), &q, under, max) {
+                    Ok((text, site)) => ToolOut::ok(text, Step::new("search", format!("在 {site} 的网页里找「{}」", short(&q, 20)))),
+                    Err(e) => ToolOut::error(format!("没找成：{e}")),
                 }
             }
             "delegate" => {

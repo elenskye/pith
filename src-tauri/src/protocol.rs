@@ -40,6 +40,20 @@ fn mime_of(ext: &str) -> Option<&'static str> {
     })
 }
 
+/// 对话里取回的网页的图（1.3.0）：`/web-image/<id>` → 下载好了的那张（在网页快照的目录里）。没下载的 404
+pub fn locate_web_image(c: &Connection, data_dir: &Path, uri_path: &str) -> Option<Result<Located, Reply>> {
+    let rest = uri_path.trim_start_matches('/').strip_prefix("web-image/")?;
+    let Some(id) = rest.split(['/', '?', '#']).next().and_then(|s| s.parse::<i64>().ok()) else { return Some(Err(Reply::error(400, "地址不对：应为 rl-file://localhost/web-image/<id>"))) };
+    Some(match crate::web::store::image(c, id) {
+        Err(e) => Err(Reply::error(500, &e)),
+        Ok(None) => Err(Reply::error(404, "找不到这张图")),
+        Ok(Some(im)) => match (im.sha256, im.ext.as_deref().and_then(mime_of)) {
+            (Some(sha), Some(mime)) => crate::web::snapshots(data_dir).original(&sha, im.ext.as_deref().unwrap_or("")).map(|path| Located { path, mime }).map_err(|e| Reply::error(404, &e)),
+            _ => Err(Reply::error(404, "这张图还没下载")),
+        },
+    })
+}
+
 /// URI 路径 `/123`（Windows 上是 `http://rl-file.localhost/123`，路径相同）→ 附件 id → 文件。
 pub fn locate(c: &Connection, attachments_dir: &Path, uri_path: &str) -> Result<Located, Reply> {
     let id: i64 = uri_path

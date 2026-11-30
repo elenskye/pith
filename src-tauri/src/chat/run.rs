@@ -21,7 +21,7 @@ use crate::gateway::http::{Credential, HttpModel};
 use crate::gateway::meter::Meter;
 use crate::gateway::mock::MockModel;
 use crate::gateway::{Message, Model, Part, Provider, Role as Who, keys};
-use crate::harness::tools::{Env, KbFound, KbRead, LibHit, Toolbox};
+use crate::harness::tools::{Env, KbFound, KbRead, LibHit, Toolbox, WebAsk, WebRead};
 use crate::kb::cite::{self, Cite};
 use crate::harness::{self, Ctx, Ending, Event, Limits, Outcome, Step, prompt};
 
@@ -348,12 +348,26 @@ impl Env for ChatEnv<'_> {
         Ok((f.text, f.hits))
     }
 
-    fn web_fetch(&self, url: &str, from: Option<i64>) -> Result<(String, String), String> {
-        let page = match from {
-            Some(b) => self.state.with_db(|c| crate::web::store::block(c, b))?.map(|(_, p)| p.id).ok_or_else(|| format!("没有编号 W{b} 的段落。"))?,
-            None => crate::web::fetch(self.web(), self.state, url, self.conversation.as_deref(), self.cancel)?,
+    fn web_fetch(&self, ask: &WebAsk) -> Result<WebRead, String> {
+        let web = self.web();
+        // 接着读：就是那一页；要重抓（fresh）就重抓，再在新的一版里找同一段（段落编号一样）
+        let (page, from) = match ask.from {
+            Some(b) if !ask.fresh => (self.state.with_db(|c| crate::web::store::block(c, b))?.map(|(_, p)| p.id).ok_or_else(|| format!("没有编号 W{b} 的段落。"))?, Some(b)),
+            _ => {
+                let how = crate::web::FetchArgs { fresh: ask.fresh, render: ask.render };
+                let id = crate::web::fetch(web, self.state, &ask.url, self.conversation.as_deref(), how, self.cancel)?;
+                (id, self.state.with_db(|c| crate::web::resume(c, id, ask.from))?)
+            }
         };
-        self.state.with_db(|c| Ok((crate::web::render(c, page, from)?, crate::web::store::page(c, page)?.map(|p| p.site).unwrap_or_default())))
+        let (shown, site) = self.state.with_db(|c| Ok((crate::web::shown(c, page, from)?, crate::web::store::page(c, page)?.map(|p| p.site).unwrap_or_default())))?;
+        // 读到的那几段旁边的图：下载（页边注里显示），能看图的模型一起看
+        let images = crate::web::fetch_images(web, self.state, &shown.blocks, self.cancel)?;
+        let images = if ask.vision { images.iter().filter_map(|im| crate::web::for_model(web, im, &format!("{site} 的图：{}", im.words()))).collect() } else { Vec::new() };
+        Ok(WebRead { text: shown.text, site, images })
+    }
+
+    fn web_find(&self, url: &str, query: &str, under: Option<&str>, max_hits: usize) -> Result<(String, String), String> {
+        crate::web::find(self.web(), self.state, url, query, under, max_hits, self.conversation.as_deref(), self.cancel)
     }
 }
 
@@ -371,6 +385,7 @@ fn web_kit(app: &AppHandle, provider: Provider, conversation: &str) -> crate::we
         budget_usd: crate::agent::budget(&state),
         prices: crate::research::commands::settings(&state).prices,
         conversation: Some(conversation),
+        seen: state.with_db(|c| crate::web::seen_texts(c, conversation)).unwrap_or_default(),
     })
 }
 

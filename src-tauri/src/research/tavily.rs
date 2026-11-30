@@ -52,12 +52,12 @@ pub struct Tavily {
     meter: Arc<Meter>,
 }
 
-/// 交给引擎的密钥：只有 Tavily 这一把
-struct OneKey<'a>(&'a Zeroizing<String>);
+/// 交给 engine-web 的密钥：只有 Tavily 这一把（没填是 None）
+pub(crate) struct TavilyKey<'a>(pub Option<&'a Zeroizing<String>>);
 
-impl Keys for OneKey<'_> {
+impl Keys for TavilyKey<'_> {
     fn get(&self, name: &str) -> Option<Zeroizing<String>> {
-        (name == "tavily").then(|| self.0.clone())
+        if name == "tavily" { self.0.cloned() } else { None }
     }
 }
 
@@ -113,7 +113,7 @@ impl Search for Tavily {
 
     fn search(&self, query: &str, max_results: usize, cancel: &AtomicBool) -> Result<SearchReply, PortError> {
         let args = json!({ "query": query.trim(), "max_results": max_results.clamp(1, 20), "depth": self.depth.key() });
-        let keys = OneKey(&self.key);
+        let keys = TavilyKey(Some(&self.key));
         let mut prices = Prices::new();
         prices.set("tavily", "credit", self.meter.prices.tavily_credit());
         let out = net::linked(cancel, |c| {

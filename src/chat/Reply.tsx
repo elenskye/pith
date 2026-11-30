@@ -246,6 +246,16 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
       <b>{c.src}</b>
       {c.loc && <span className="loc num">{c.loc}</span>}
       <q className="selectable">{c.text}</q>
+      {!!c.images?.length && (
+        <span className="side-note-figs">
+          {c.images.map((im) => (
+            <figure key={im.id}>
+              <img src={api.webImageUrl(im.id)} alt={im.caption} loading="lazy" />
+              {im.caption && <figcaption>{im.caption}</figcaption>}
+            </figure>
+          ))}
+        </span>
+      )}
       {c.translation && (
         <span className="side-note-zh">
           {c.translationLoc && <span className="loc num">对照 · {c.translationLoc}</span>}

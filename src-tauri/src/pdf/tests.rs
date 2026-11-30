@@ -128,8 +128,8 @@ fn fetched_pdf_blocks_remember_their_page() {
     let text = format!("第一页第一段。\n\n第一页第二段。\n{PAGE_BREAK}\n第二页。");
     let blocks = crate::web::store::paged_chunks(&text);
     // 短段落在同一页里并成一块（切块的规矩），跨页不并
-    assert_eq!(blocks.iter().map(|(p, b)| (*p, b.text.as_str())).collect::<Vec<_>>(), [(Some(1), "第一页第一段。\n\n第一页第二段。"), (Some(2), "第二页。")]);
-    assert!(crate::web::store::paged_chunks("没有换页符").iter().all(|(p, _)| p.is_none()));
+    assert_eq!(blocks.iter().map(|b| (b.page, b.text.as_str())).collect::<Vec<_>>(), [(Some(1), "第一页第一段。\n\n第一页第二段。"), (Some(2), "第二页。")]);
+    assert!(crate::web::store::paged_chunks("没有换页符").iter().all(|b| b.page.is_none()));
 }
 
 /// 真实副本里的 PDF 一份份读一遍（`~/ResearchLab-test`，只读）：每份几页、文字页 / 扫描页 / 空白页、耗时。手动跑：
