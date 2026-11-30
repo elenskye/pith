@@ -1202,8 +1202,8 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine-core"
-version = "0.4.1"
-source = "git+https://github.com/elenskye/engine-core?tag=v0.4.1#93c66aa0654e5125e77472942f641acfd2b65631"
+version = "0.5.0"
+source = "git+https://github.com/elenskye/engine-core?tag=v0.5.0#ce9d88eab4ebad6cfad2f4401a00076f38223279"
 dependencies = [
  "serde",
  "serde_json",
@@ -1216,8 +1216,8 @@ dependencies = [
 
 [[package]]
 name = "engine-pdf"
-version = "0.10.0"
-source = "git+https://github.com/elenskye/engine-pdf?tag=v0.10.0#96d43790c093139d70177aa63db738c70de3645a"
+version = "1.0.0"
+source = "git+https://github.com/elenskye/engine-pdf?tag=v1.0.0#9f5b74882bb348cff1bdbfdb75dd4ff9eaa7af29"
 dependencies = [
  "engine-core",
  "log",
@@ -3253,7 +3253,7 @@ checksum = "ad78bf43dcf80e8f950c92b84f938a0fc7590b7f6866fbcbeca781609c115590"
 
 [[package]]
 name = "pith"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "biblatex",
  "block2",
@@ -4678,7 +4678,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

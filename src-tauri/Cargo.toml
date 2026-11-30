@@ -1,6 +1,6 @@
 [package]
 name = "pith"
-version = "1.2.0"
+version = "1.2.1"
 description = "Pith：本地优先的研究工作台"
 edition.workspace = true
 publish.workspace = true
@@ -34,7 +34,7 @@ encoding_rs = "0.8.44"
 calamine = "0.38.0"
 # PDF（1.2.0，decisions/0042）：共用的 engine-pdf。`pdfium` 补回取丢的连字（PDFium 静态链接，scripts/pdfium.sh），
 # `fake` 是开发版、模拟模式里的 Mathpix
-engine-pdf = { git = "https://github.com/elenskye/engine-pdf", tag = "v0.10.0", features = ["pdfium", "fake"] }
+engine-pdf = { git = "https://github.com/elenskye/engine-pdf", tag = "v1.0.0", features = ["pdfium", "fake"] }
 # 交给 engine-pdf 工具的 Mathpix 密钥用完清零（和引擎同一个版本）
 zeroize = "1.9"
 
@@ -53,5 +53,5 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData"] }
 
 [dev-dependencies]
-engine-pdf = { git = "https://github.com/elenskye/engine-pdf", tag = "v0.10.0", features = ["pdfium", "fake", "samples"] }
+engine-pdf = { git = "https://github.com/elenskye/engine-pdf", tag = "v1.0.0", features = ["pdfium", "fake", "samples"] }
 roxmltree = "0.21"

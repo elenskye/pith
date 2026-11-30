@@ -2,60 +2,42 @@
 
 > 规则：每轮开发结束必须更新本文件（`CLAUDE.md` 规则 1）。只写当前状态，历史看 git。
 
-## 现在：1.2.0 第 7 期做完（2026-11-29），1.2.0 七期都做完；正式版装了 1.2.0（钉 engine-pdf `v0.10.0`）
+## 现在：1.2.1 做完（2026-11-30）；正式版装了 1.2.1（钉 engine-pdf `v1.0.0`）
 
-你这一轮让做第 7 期、收掉上一轮 HANDOFF 的问题、在正式版的真窗口里把要人工看的都点一遍。计划在 `docs/decisions/0042`（第 7 期定的两件也记进去了），验收记录在 `0043`。
+这一轮只做一件事：engine-pdf 跟着 Peck 1.4.0 发了 `v1.0.0`（完全体，总仓库 `decisions/0015`），Pith 改钉、回归、装正式版。记录在 `docs/decisions/0045`。
 
-开工时问了两件（记进 `0042`）：
-- 真窗口验收用哪份数据：**测试目录 + 正式数据只看**。
-- 标注拉大小、跨页（要改 engine-pdf）：**引擎的也这一期做**，engine-pdf 发 `v0.10.0`。
+开工时问了一件：main 已经在 1.3.0 中间（第 1、2 期，没装正式版，engine-web 还指本机）。定的是 **1.2.1 补丁**：从 1.2.0 最后一笔（`04ccc32`）开分支 `1.2.1` 做完、装正式版，再合回 main（main 照旧 1.3.0，带上新钉）。
 
 ### 做了什么
 
-**engine-pdf v0.10.0**（Web 套件，Rust 没动；tag 打了、没推）：`AppMarks` 选中后拉大小（`onResize`：框四个角，直线箭头两头，手绘照比例）、文字标注跨页（`acrossPages` + `continues`）、文本框在页上写字（`editText` / `onText`，双击也行）；`EditorViewer.goToPoint`（回到页里读到的地方）。都是加的、要 App 选用，Pomelo、Peck 不受影响。
-
-**Pith**：
-- 阅读器接上：拉大小（`annotations_update` 收 `reshaped`）、跨页高亮照 Zotero 存（只跨到下一页是一条，`nextPageRects`；跨更多页每页一条；导出、整理页面都跟着走，下一页挪开了就拆成两条）、建好文本框直接在页上写、记住页里滚到哪和缩放（照 Zotero 的 `top`、`left`、`scale`）。
-- 上一轮留下的：后台读 PDF 的线程降到 utility 档；文献库详情里每份 PDF 写「全文能搜 / 在读 N/M 页 / 排着读 / 要密码，没读 / 读不了」；删对话时没人用的页图删掉（放了一小时以上的）。
-- 钉引擎：Web 套件不再 `link:` 本机，`scripts/engine-web.sh --sync v0.10.0` 从引擎仓库取 tag 编译好放 `src/vendor/engine-pdf-web/`（`VERSION`、`SHA256SUMS`，进 Git），平时 `pnpm dev / check / app:*` 先核对。你推了 `v0.10.0` 以后 Rust 也改钉了 `v0.10.0`（`v0.8.0`–`v0.10.0` 的 Rust 一样），重装了正式版。
-- 真实验收（`0043`，**$0.55**，上限 $5）：Zotero 副本 + 三篇知网两栏 + 扫描件（一份 15 页的扫描版、两页真扫描）进测试目录，30 份 542 页读完、3419 块；四家真模型 11 轮：写了的 PDF 引用 15 个，库里都有、点开都亮得出那一段；页图（XGBoost 的图、交叉验证的图）说得对；Mathpix 识别一页扫描件、和本机识别比出错字。Gemini 3.8 Flash 两次挂着不回（换 3.5 Flash Lite 跑了，水平一般）。
-- 正式版真窗口（整屏控制）：正式数据只看（升库有备份、25 份 PDF 读完、搜索带页码、阅读器、换配色水波、设置几页）；测试目录全套（引用跳页亮段、选字高亮、页上写文本框、拉大小、跨页高亮、便签手绘箭头删撤销、导出带标注给「预览」、整理页面、填表签名、密码三样、`###` `---`、卡片墙、窄窗口的弹出层）。
-
-**真窗口里查出来、修了的**（详见 `0043`）：
-1. 整理页面拖不动页：Tauri 默认的拖放处理把网页里的拖动都接走了 → 主窗口关掉 `dragDropEnabled`（Pith 不用「把文件拖进窗口」）。
-2. 跨页选字（选择工具）的浮动工具条看不见：WebKit 里跨页选区的外框到下一页底，工具条照外框放到了窗口外（调试包里把选区显示出来查到的）→ 放在选区最后一行下面、收在窗口里；抬起鼠标那一刻记下选区，点颜色时放回去。调试包里点过：存成一条「第 1–2 页」的高亮。
-3. 页边注底下的链接从中间断行 → 整个换行（Pith 这边覆盖；方案 `pith` 的 Sidenote 也该改，见「已知的」）。
-4. 导出带标注的 PDF 说用「预览」打开、实际是默认程序（这台是别的浏览器）→ 用「预览」。
-5. 暗色下知识库墨色的两种卡面深底深字 → 字用纸色。
-6. 第一次打开 1.2.0 就起向量模型把整个知识库的向量建一遍（后台读完任何一份 PDF 都触发）→ 只有种进知识库的那份读完才补。**你的正式数据这一次已经建了一部分**，不影响什么。
-7. 先读后种的扫描件一直标「全文」→ 种的时候就认。
-8. 详情里附件那一行窄时名字被挤成两个字 → 按钮换到下一行。
+- 版本号 1.2.1（三处）。`src-tauri/Cargo.toml` 两处 engine-pdf `v0.10.0` → `v1.0.0`，features 照旧；`Cargo.lock` 只动了 engine-pdf 和 engine-core（`v0.4.1` → `v0.5.0`）。
+- Web 套件 `bash scripts/engine-web.sh --sync v1.0.0`：编出来的 `dist/` 和 v0.10.0 一字不差，只变了版本号、`VERSION`、`SHA256SUMS`。
+- 引擎这一版只多了 `mathpix::convert` 转格式失败隔 15 秒再交一次。Pith 只用 `mathpix::run` 要 `lines.json`、建 `Options` 用 `..Default::default()`，没有自己重试转格式的代码，**Pith 的代码一行没改**。
+- `THIRD_PARTY.md` 的 engine-pdf、engine-core、Web 套件版本。
+- 装了正式版 1.2.1（`pnpm app:install`，签名验过）。
 
 ### 改的文件
 
-- 新：`docs/decisions/0043-v1.2.0-acceptance.md`、`src/vendor/engine-pdf-web/`（tag 编译好的）
-- Rust：`reader.rs`（`nextPageRects`、`Reshaped`）、`reader/{copy,export,tests}.rs`、`library.rs`（`PdfText`）、`pdf/index.rs`（utility 档、只给种过的补向量）、`pdf/tests.rs`、`kb/pdf.rs`（`planted`、种的时候认扫描件）、`gateway/images.rs`（`sweep`）、`chat/commands.rs`、`chat/acceptance.rs`（`real_pdf_acceptance`）、`lib.rs`（导出用「预览」）、`Cargo.toml`（`libc`）、`tauri.conf.json`（`dragDropEnabled: false`）
-- 前端：`src/reader/{Reader.tsx,marks.ts,marks.test.ts,colors.ts,AnnotationList.tsx,reader.css}`、`src/library/ItemDetail.tsx`、`src/kb/KnowledgePage.tsx`、`src/shared/ipc.ts`、`src/dev/mockIpc.ts`、`src/styles/app.css`、`package.json`、`pnpm-lock.yaml`、`vite.config.ts`、`.gitignore`、`scripts/engine-web.sh`
-- 文档：`decisions/0042`、`docs/{architecture,testing}.md`、`THIRD_PARTY.md`、`ROADMAP.md`、本文件
-- engine-pdf：`web/src/{marks,viewer}.ts`、`web/tests/marks.test.mjs`、`Cargo.toml`、`Cargo.lock`、`src/lib.rs`、`web/package.json`、`CHANGELOG.md`、`ROADMAP.md`、`HANDOFF.md`、`docs/toolkit.md`
+- `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`Cargo.lock`
+- `src/vendor/engine-pdf-web/{package.json,VERSION,SHA256SUMS}`
+- 文档：`docs/decisions/0045`（新）、`docs/decisions/README.md`、`THIRD_PARTY.md`、`ROADMAP.md`、本文件
 
 ### 测试
 
-- `pnpm check` 全过（最后一笔提交前）：Rust `pith` 387 个 + 别的 crate，前端全过，Word 加载项全过。
-- 新测试：跨页高亮存一条、导出两页各一项、整理页面时跟着走 / 拆开；拉大小（文本框、箭头、手绘，文字标注和便签不能拉）；删对话清页图；先读后种的扫描件；`planted`；另存的几份认得出后缀；前端跨页拆条、拉大小的位置换算。engine-pdf：`resize`、`pagesOf`、`rectsOn`，`./scripts/check.sh` 通过。
-- 真实验收：`docs/testing.md`「1.2.0 真实验收」的命令。
+- `pnpm check` 全过：Rust `pith` 387 个 + 别的 crate，前端 29 个，Word 加载项全过。
+- 真实副本回归（不花钱）：`cargo test -p pith --lib -- --ignored real_copy_pdfs --nocapture`（`~/ResearchLab-test` 的 PDF 逐份读：每页有字、没有读不了的）；`ZOTERO_COPY_DIR=~/ResearchLab-test/zotero-copy cargo test -p pith --lib -- --ignored real_copy_background_reading --nocapture`（24 份 490 页 4.5 秒读完，「political efficacy」「政治效能感」「random forests」都带 PDF 命中的页）。
+- 升级：1.2.1 没有 migration（数据库还是 v15）。正式版指到 1.2.0 建的测试目录副本 `local/acceptance-1.2.1/data` 打开正常（首页、用量 $0.54）。
 
 ### 提交
 
-- Pith（6 笔）：`8d87647` 引擎新功能接进阅读器和上一轮留下的几样；`7e2dbc8` Web 套件钉 tag 放进 `src/vendor/`；`b8ea99a` 真窗口里查出来的修正和验收记录；`cfab9cf` 跨页选字的工具条；`a71de9b` HANDOFF；最后一笔 Rust 改钉 engine-pdf `v0.10.0`。
-- engine-pdf（1 笔）：`96d4379 v0.10.0: resize marks, cross-page marks, text on page, go to point`，tag `v0.10.0`
+- 见本轮汇报。
 
 ## 等你
 
-1. **推送**：Pith `main`（engine-pdf 的 `main` 和 `v0.10.0` 你已经推了）。
-2. **钥匙串**：重装正式版以后第一次用密钥会问，输登录密码点「始终允许」。Google 的密钥在这一轮的一次调试输出里露在了本机会话记录里（只在这台电脑的记录里，没发到别处）；介意的话去 AI Studio 换一把，再在 设置 › 模型与费用 里「换」。
-3. `ROADMAP.md`「用户验收清单」里 1.2.0-7 那几条：在你自己的数据里种 PDF、问一句；一份真表单；「插入 PDF…」；减少动效。
-4. 1.1.0 留下的：Anthropic 密钥「换」成现在用的那把；Vertex 要用的话先开 API。
+1. **推送**：Pith `main`（`1.2.1` 已经合进 main；分支 `1.2.1` 留着是正式版 1.2.1 的出处，要不要推随你）。
+2. **整屏控制**：引擎清单 v0.9.0 那条要在正式版的真窗口里点（勾知识库、点引用、看阅读器），Pith 的窗口后台截不到图、弹出层后台点不中，要你点一次「允许整屏控制」。
+3. **钥匙串**：重装正式版以后第一次用密钥会问，输登录密码点「始终允许」。
+4. `ROADMAP.md`「用户验收清单」里 1.2.0-7 那几条；1.1.0 留下的 Anthropic 密钥「换」、Vertex 开 API。
 
 ## 已知的、没做的
 
@@ -71,4 +53,4 @@
 
 ## 下一轮
 
-1. 下一版 1.3.0「进知识库的路」（`0034`），等你说开工。
+1. main 上接着 1.3.0：你说「进入下一期」开第 3 期（`0044`）。
