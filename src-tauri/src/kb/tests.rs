@@ -600,13 +600,13 @@ fn old_materials_keep_their_blank_line_chunks_until_the_body_changes() {
 // ---------- 1.3.0 第 4 期：书和图 ----------
 
 /// 一张有字的图：engine-pdf 的英文样本第一页画成 PNG
-fn picture_with_words() -> Vec<u8> {
+pub(crate) fn picture_with_words() -> Vec<u8> {
     let pdf = engine_pdf::samples::Sample::TextEn.generate().unwrap();
     engine_pdf::Document::from_bytes(&pdf).unwrap().render(1, engine_pdf::ImageFormat::Png, 1600).unwrap().bytes
 }
 
 /// 一本小书：两段正文、一张只有图的块（图注在后面）
-fn pictured_epub(png: &[u8]) -> Vec<u8> {
+pub(crate) fn pictured_epub(png: &[u8]) -> Vec<u8> {
     use std::io::Write;
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opt = zip::write::SimpleFileOptions::default();

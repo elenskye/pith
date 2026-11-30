@@ -172,6 +172,18 @@ const pdfCite = (n: number): ChatCite => {
 // 对话里取回的一页（合成的）
 const webPage = { id: 701, site: "stats.example.gov", title: "示例市 2024 年国民经济和社会发展统计公报", url: "https://stats.example.gov/2024/bulletin.html", text: "全年城镇调查失业率平均为 5.1%，其中 16–24 岁青年为 15.7%（不含在校生），比上年下降 1.3 个百分点。" };
 const webCite = (n: number): ChatCite => ({ n, kind: "网页", src: webPage.title, loc: `${webPage.site} · 〈客流〉第 3 段 · 取于 ${now().slice(0, 10)}`, text: webPage.text, url: webPage.url, webPage: webPage.id, images: [{ kind: "web", id: 1, caption: "图 1 示例市地铁日均客流（万人次）" }], material: materials.find((x) => x.sourceKind === "web_page" && x.sourceRef === String(webPage.id))?.uid ?? null });
+// 种进来的本机文件（1.3.0）：Word 带小标题位置和图、字幕带时间点、截图带识别的行；都能「打开原文件」
+const fileCites = (n: number): ChatCite[] => {
+  const doc = materials.find((x) => x.sourceKind === "file" && x.sourceRef === "1")!;
+  const srt = materials.find((x) => x.sourceKind === "file" && x.sourceRef === "2")!;
+  const pic = materials.find((x) => x.sourceKind === "file" && x.sourceRef === "3")!;
+  const [d, s, i] = [FILE_PASSAGES["1"][3], FILE_PASSAGES["2"][1], FILE_PASSAGES["3"][0]];
+  return [
+    { n, kind: "原文", src: `《${doc.title}》 Word`, loc: d.loc, text: d.text, material: doc.uid, kb: "kb-wn", passage: d.id, openFile: true, images: FILE_IMAGES["1"]["8004"] },
+    { n: n + 1, kind: "原文", src: `《${srt.title}》 字幕`, loc: s.loc, text: s.text, material: srt.uid, kb: "kb-wn", passage: s.id, openFile: true },
+    { n: n + 2, kind: "图片", src: `《${pic.title}》 图片`, loc: i.loc, text: i.text, material: pic.uid, kb: "kb-wn", passage: i.id, openFile: true, images: [{ kind: "kb", id: 1, caption: "" }] },
+  ];
+};
 const bookCite = (n: number, p: Para): ChatCite => ({ n, kind: "原文", src: "《The Wealth of Nations》 Smith 1776", loc: `${p.key} · 第 ${p.page} 页`, text: p.text, translation: p.zh, translationLoc: `${p.key} · 杨敬年译本`, material: wnFull.uid, kb: "kb-wn", passage: p.id, item: 1 });
 const firstReply: ChatBody = {
   steps: [
@@ -221,6 +233,8 @@ function reply(q: string, picked: string[]): { beats: Beat[]; body: ChatBody } {
   const found = picked.length === 0 || wnFull.kbs.some((k) => picked.includes(k)) ? [byKey("I.iii.1"), byKey("I.i.3")] : [];
   const online = /网上|最新|联网|查一下|新闻/.test(q);
   const efficacy = /效能|PDF|pdf/.test(q);
+  const files = /文件|字幕|白板|截图|读书报告/.test(q);
+  const fileN = found.length + (online ? 1 : 0) + (efficacy ? 1 : 0) + 1;
   const steps: ChatStep[] = [
     { agent: "think", text: "想了想" },
     ...(online
@@ -244,13 +258,14 @@ function reply(q: string, picked: string[]): { beats: Beat[]; body: ChatBody } {
         ...(online ? [`网上取回了 ${webPage.site} 的一页：${webPage.text.slice(0, 26)}……[${found.length + 1}]。页边注能打开网页、存进知识库。`] : []),
         found.length ? "知识库里最相关的是斯密讲市场范围的那一段[1]，和别针厂的例子[2]，点编号看原文和中译。" : "知识库里没有找到相关的段落。",
         ...(efficacy ? [`种进来的 PDF 里也有一段：内在效能和外在效能是分开的[${found.length + (online ? 2 : 1)}]。页边注点「在阅读器里打开」，跳到那一页、那一段亮着。`] : []),
+        ...(files ? [`种进来的文件里：读书报告第二节讲水运和市场[${fileN}]，公开课在 42 秒处讲到同一句[${fileN + 1}]，白板上记了三个原因[${fileN + 2}]。`] : []),
         hits.length ? `文献库里沾边的有：${hits.map((h) => `**${h.title}**`).join("、")}。` : "文献库里没有找到沾边的条目。",
         "- 真的回答在正式版里（或开发版设 PITH_REAL_MODEL=1）\n- 下面的交付卡点「存进」，种子会飞进知识库",
       ];
   const body: ChatBody = {
     steps,
     paragraphs,
-    cites: ask ? [] : [...found.map((p, i) => bookCite(i + 1, p)), ...(online ? [webCite(found.length + 1)] : []), ...(efficacy ? [pdfCite(found.length + (online ? 2 : 1))] : [])],
+    cites: ask ? [] : [...found.map((p, i) => bookCite(i + 1, p)), ...(online ? [webCite(found.length + 1)] : []), ...(efficacy ? [pdfCite(found.length + (online ? 2 : 1))] : []), ...(files ? fileCites(fileN) : [])],
     ask,
     delivery: ask ? null : { kind: "answer", title: q.slice(0, 40), desc: "模拟回答：查了什么、找到了什么。", meta: "存下的回答 • Claude Sonnet 5.5", kb: name ? { uid: picked[0], name } : null, body: "" },
     model: "Claude Sonnet 5.5",
@@ -557,6 +572,8 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
       const pdf = x.toLibrary === "pdf";
       x.toLibrary = null;
       x.item = 1;
+      // 和 Rust 一样：本机 PDF 换成文献库的附件（块和编号不变）
+      if (pdf) Object.assign(x, { sourceKind: "attachment", sourceRef: "101" });
       return { material: u, title: x.title, status: "new", item: 1, via: pdf ? "model" : "paper", pdf: !pdf && i === 0, note: null, costUsd: pdf ? 0.0012 : 0 };
     });
   },

@@ -29,6 +29,34 @@ pub struct Located {
     pub mime: &'static str,
 }
 
+/// 界面用 `convertFileSrc` 拼地址，它把整段 `encodeURIComponent` 过：`kb-image/11` 到这里是 `/kb-image%2F11`。
+/// 先解回来再认（1.3.0 第 6 期在真窗口里看到图、本机 PDF 都 404；`?mock` 里换掉了 `convertFileSrc`，没看出来）
+pub fn decoded(path: &str) -> String {
+    let b = path.as_bytes();
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push(h * 16 + l);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// 一个地址是什么：网页的图、知识库的图、知识库的本机文件，都不是就当附件 id
+pub fn locate_any(c: &Connection, root: &Path, attachments: &Path, uri_path: &str) -> Result<Located, Reply> {
+    let p = decoded(uri_path);
+    locate_web_image(c, root, &p).or_else(|| locate_kb_image(c, root, &p)).or_else(|| locate_kb_file(c, root, &p)).unwrap_or_else(|| locate(c, attachments, &p))
+}
+
 fn mime_of(ext: &str) -> Option<&'static str> {
     Some(match ext {
         "pdf" => "application/pdf",
@@ -257,6 +285,20 @@ mod tests {
         assert_eq!(status("/abc"), 400);
         assert_eq!(status("/../../etc/passwd"), 400, "路径只认附件 id");
         assert_eq!(status("/"), 400);
+    }
+
+    /// `convertFileSrc` 编过码的地址（`kb-image%2F11`）认得出来，附件 id 照旧
+    #[test]
+    fn encoded_paths_are_decoded_first() {
+        assert_eq!(decoded("/kb-image%2F11"), "/kb-image/11");
+        assert_eq!(decoded("/web-image%2f3?x=%E5%9B%BE"), "/web-image/3?x=图");
+        assert_eq!(decoded("/1"), "/1");
+        assert_eq!(decoded("/50%"), "/50%", "不完整的不动");
+        let (c, dir) = setup("protocol-decode");
+        assert_eq!(locate_any(&c, &dir, &dir, "/1").unwrap().mime, "application/pdf");
+        // 编过码的知识库图走到知识库那一支（这张库里没有知识库的表：不是把它当附件 id 报 400）
+        assert_ne!(locate_any(&c, &dir, &dir, "/kb-image%2F11").unwrap_err().status, 400);
+        assert_ne!(locate_any(&c, &dir, &dir, "/kb-file%2F2").unwrap_err().status, 400);
     }
 
     #[test]

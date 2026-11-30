@@ -95,6 +95,9 @@
 .home .composer-wrap { top: calc(var(--rib) - 28px); animation: comp-in .9s .3s var(--out) backwards; }
 @keyframes comp-in { from { opacity: 0; translate: 0 10px; scale: .985; } }
 .thread-screen .composer-wrap { bottom: 22px; width: min(var(--width-content), calc(100% - 2 * var(--gutter))); left: var(--art-left); transform: none; }
+/* 1.3.0 第 6 期：窄窗口里正文让出页边注那一栏，输入框跟正文一样宽；背后一层纸色渐隐 */
+.thread:not(.is-wide) + .composer-wrap { width: max(420px, min(var(--width-content), calc(100% - var(--art-left) - var(--width-sidenote) - 32px - var(--gutter)))); }
+.thread-screen .composer-wrap::before { content: ""; position: absolute; z-index: -1; inset: -28px -16px -22px; background: linear-gradient(transparent, var(--color-page) 34px); pointer-events: none; }
 .pith-composer { position: relative; height: auto; min-height: 56px; padding: 8px 10px 8px 18px; transition: box-shadow .2s; }
 .pith-composer:focus-within { box-shadow: var(--shadow-lg); }
 .pith-composer-field { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
@@ -159,7 +162,7 @@
 .side-note b { display: block; margin-top: 8px; font: 400 16px/1.3 var(--font-serif); }
 .side-note .loc { display: block; margin-top: 2px; font-size: 12.5px; color: var(--color-text-4); }
 /* 原文长的在页边注里自己滚；对照译文跟在下面，小一号 */
-.side-note > q { max-height: 15.5em; overflow-y: auto; scrollbar-width: thin; }
+.side-note > q { max-height: 15.5em; overflow-y: auto; scrollbar-width: thin; white-space: pre-line; }
 .side-note-zh { display: block; margin-top: 10px; }
 /* 网页这一段后面的图（1.3.0）：页边注的宽度里，最高 220，说明照页边注的小字 */
 .side-note-figs { display: grid; gap: 10px; margin-top: 10px; }
@@ -185,7 +188,8 @@
 .qcard .rec { margin-left: 6px; font-size: 12px; opacity: .85; }
 .qcard-list { display: flex; flex-direction: column; margin-top: 10px; border-top: 1px solid var(--color-line-2); }
 .qcard-list button { display: flex; align-items: baseline; gap: 12px; padding: 9px 2px; border-bottom: 1px solid var(--color-line-2); text-align: left; font: 400 16px/1.35 var(--font-serif); color: var(--color-text); }
-.qcard-list button span { margin-left: auto; font: 400 12px/1 var(--font-sans); color: var(--color-text-4); }
+.qcard-list button > span:not(.mark) { flex: none; margin-left: auto; font: 400 12px/1 var(--font-sans); color: var(--color-text-4); white-space: nowrap; }
+.qcard-list button > .tyi { flex: none; align-self: center; }
 /* 技能在对话里跑：原来那一页放进来，铺满正文和页边 */
 .skill-surface { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--color-line-2); }
 .skill-surface.has-nav { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 28px; }
@@ -380,7 +384,13 @@
 .kb-progress i { display: block; height: 100%; background: var(--color-accent); transition: width .3s var(--out); }
 .kb-folder-now { margin-top: 8px; font-size: 12.5px; color: var(--color-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kb-to-col { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--color-text-3); }
-@media (prefers-reduced-motion: reduce) { .kb-pickbar { animation: none; } .kc .kc-pick, .kb-progress i { transition: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .kb-pickbar, .kc, .page-enter, .side-note, .unfold, .kb-read-p.is-focus { animation: none; }
+  .kc .kc-pick, .kb-progress i, .panel, .panel.is-open, .page, .kb-read-p { transition: none; }
+  .kc { transition: box-shadow .3s; }
+  .kc:hover { transform: none; }
+  .tabs > button::after, .kb-page .pith-search { transition: none; }
+}
 /* 知识库的一份材料：和文献库的面板同一套字段（小字的名、衬线的值） */
 .panel > dl { display: grid; grid-template-columns: 88px minmax(0, 1fr); align-items: baseline; row-gap: 8px; column-gap: 14px; margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--color-line); }
 .panel > dl dt { font: 400 12.5px/1.4 var(--font-sans); color: var(--color-text-4); }
@@ -407,6 +417,13 @@
 .tabs > .tabs-add::after { display: none; }
 .tabs > .tabs-add:hover { background: var(--color-tint); color: var(--color-accent-text); }
 .lib-find-row { flex: none; display: flex; align-items: center; gap: 6px; padding-bottom: 7px; }
+/* 知识库（1.3.0 第 6 期）：宽度由 KnowledgePage 量了写在 data-w 上；m 搜索框短一点，s 种类和搜索换到标签下面一行 */
+.kb-page:is([data-w="m"], [data-w="s"]) .pith-search { width: 170px; }
+.kb-page:is([data-w="m"], [data-w="s"]) .pith-search:focus-within { width: 230px; }
+.kb-page[data-w="s"] .lib-bar { flex-wrap: wrap; row-gap: 0; border-bottom: 0; }
+.kb-page[data-w="s"] .lib-bar .tabs { flex-basis: 100%; border-bottom: 1px solid var(--color-line); }
+.kb-page[data-w="s"] .lib-find-row { flex: 1; justify-content: space-between; padding: 10px 0 0; }
+.kb-page[data-w="s"] .lib-find-row .pith-search, .kb-page[data-w="s"] .lib-find-row .pith-search:focus-within { width: auto; flex: 1; max-width: 260px; }
 .lib-cols { flex: none; display: flex; align-items: center; gap: 14px; min-width: 0; margin-top: 10px; }
 .lib-sub { flex: none; display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--color-text-3); }
 .lib-tagline { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; font-size: 12px; color: var(--color-text-4); }

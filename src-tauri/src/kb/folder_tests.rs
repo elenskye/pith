@@ -240,6 +240,11 @@ fn ocr_lines_match_a_passage_even_when_columns_are_interleaved() {
     assert_eq!(hits, [0, 1, 2, 3, 4], "短行挨着算上的才算；别的段、页码不算");
     // 块从一行中间开始：认开头那一行
     assert_eq!(kbpdf::ocr_hits(&["前一段的结尾。这一块的开头八个字", "接着的第二行文字"], "这一块的开头八个字接着的第二行文字"), [0, 1]);
+    // 块把页脚并了进来（「…的实际美國去工業化的迷思」）：页首同样字的标题不单独亮，挨着正文的页脚亮
+    let scan = ["美國去工業化的迷思", "Favorite", "Status Final", "主流觀點普遍認為，美國製造業日漸萎縮", "但如果因此斷定美國的工業領導地位衰落，則忽略了", "一個關鍵事實：這裡使用的工業附加價值數據", "美國去工業化的迷思", "1"];
+    let block = "但如果因此斷定美國的工業領導地位衰落，則忽略了一個關鍵事實：這裡使用的工業附加價值數據美國去工業化的迷思";
+    assert_eq!(kbpdf::ocr_hits(&scan, block), [4, 5, 6]);
+    assert_eq!(kbpdf::ocr_hits(&["美國去工業化的迷思", "Favorite"], "美國去工業化的迷思"), [0], "整块很短的照旧");
     assert_eq!(kbpdf::squash_line("inter-"), "inter");
     assert_eq!(kbpdf::squash_line("2-"), "2-");
 }
@@ -251,7 +256,8 @@ fn dois_and_pdf_titles_are_recognized() {
     assert_eq!(to_library::find_doi("编号 10.12345/abc（2021）").as_deref(), Some("10.12345/abc"));
     assert!(to_library::find_doi("版本 10.2 发布").is_none());
     assert!(files::pdf_title_usable("Social Capital and Political Efficacy"));
-    for bad in ["Microsoft Word - 论文终稿.docx", "untitled", "paper.pdf", "abc"] {
+    assert!(files::pdf_title_usable("World Development Report 2020: Trading for Development"));
+    for bad in ["Microsoft Word - 论文终稿.docx", "untitled", "paper.pdf", "abc", "S0008423915001080jra 791..813", "doi:10.1017/S0008423915001080"] {
         assert!(!files::pdf_title_usable(bad), "{bad}");
     }
 }
@@ -359,4 +365,28 @@ fn a_paper_page_in_the_kb_becomes_an_item() {
     assert_eq!((m2.item, m2.to_library), (Some(item), None));
     let src = state.with_db(|c| super::retrieve::source(c, m2.id)).unwrap();
     assert_eq!(src.item, Some(item), "页边注能一步到文献库");
+}
+
+/// 1.3.0 第 6 期在开发版里看到的：文件夹里的 EPUB 种不进来（「备份失败：cannot VACUUM from within a transaction」）。
+/// 书要先做「导入前」备份，种的时候整个在一个事务里；单元测试用内存库、不走事务，没看出来。这里走 App 的路（文件库、`plant_all`）
+#[test]
+fn an_epub_in_a_folder_is_planted_and_replanted_after_a_change() {
+    let (dir, state, kb) = app("kb-folder-epub");
+    let f = dir.join("书");
+    std::fs::create_dir_all(&f).unwrap();
+    std::fs::write(f.join("国富论.epub"), concept_engine::fixture::chinese_epub()).unwrap();
+    write(&f.join("读后感.md"), "# 读后感\n\n分工受市场范围限制。\n");
+    let f = f.canonicalize().unwrap();
+    let backups = || std::fs::read_dir(&state.paths.backups).map(|d| d.count()).unwrap_or(0);
+    let got = plant(&state, &f, &kb);
+    assert!(got.planted.iter().all(|p| p.status == "new"), "{:?}", got.planted);
+    let book = got.planted.iter().find(|p| p.name == "国富论.epub").and_then(|p| p.material.clone()).unwrap();
+    assert_eq!((book.kind.as_str(), book.source_kind.as_deref()), ("full", Some("concept_text")));
+    assert!(state.with_db(|c| passages::all(c, book.id)).unwrap().len() > 3);
+    assert!(backups() >= 1, "种之前有一份「导入前」备份");
+    // 换了内容再导一次：同一本书重新解析，材料还是那一份
+    std::fs::write(f.join("国富论.epub"), super::tests::pictured_epub(&super::tests::picture_with_words())).unwrap();
+    let again = plant(&state, &f, &kb);
+    let p = again.planted.iter().find(|p| p.name == "国富论.epub").unwrap();
+    assert_eq!((p.status.as_str(), p.material.as_ref().map(|m| m.uid.as_str())), ("updated", Some(book.uid.as_str())), "{:?}", again.planted);
 }

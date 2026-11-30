@@ -122,9 +122,15 @@ fn sources_of(snapshots: &Snapshots, run: &Run) -> Vec<(String, String)> {
 
 /// 重新解析 `uid` 这份文本：`text` 是新解析出来的。返回每次研究重找锚点的结果
 pub fn apply(c: &Connection, backups: &Path, snapshots: &Snapshots, uid: &str, text: &Text, meta: &Meta, source_sha256: &str) -> Result<Reparsed, String> {
+    store::text_id(c, uid)?;
+    let backup = crate::import::backup_before(c, backups)?;
+    apply_in(c, snapshots, uid, text, meta, source_sha256, backup)
+}
+
+/// 同 `apply`，不备份：调用的人在事务外面先备份过了（`backup` 是那一份的名字；知识库再种改过的 EPUB，1.3.0 第 6 期）
+pub fn apply_in(c: &Connection, snapshots: &Snapshots, uid: &str, text: &Text, meta: &Meta, source_sha256: &str, backup: String) -> Result<Reparsed, String> {
     let now = crate::text::now_iso();
     let id = store::text_id(c, uid)?;
-    let backup = crate::import::backup_before(c, backups)?;
     let tx = Tx::begin(c)?;
 
     // 1. 旧的书

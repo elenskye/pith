@@ -79,6 +79,18 @@ export function KnowledgePage() {
   const wallRef = useRef<HTMLDivElement>(null);
   const rulerRef = useRef<HTMLElement>(null);
   useMasonry(wallRef, shown.map((m) => m.uid).join(","), rulerRef);
+  // 内容最后有多宽（面板开着、窗口窄会挤；量那把尺，面板滑出来时一下就到最后的宽）：m 搜索框短一点，s 种类和搜索换到标签下面
+  const [w, setW] = useState<"l" | "m" | "s">("l");
+  useEffect(() => {
+    const el = rulerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => {
+      const x = e.contentRect.width;
+      setW(x <= 560 ? "s" : x <= 760 ? "m" : "l");
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const pick = (uid: string) => {
     setOpen(null);
     setChoosing(true);
@@ -121,7 +133,7 @@ export function KnowledgePage() {
 
   return (
     <div className={current ? "has-panel" : ""}>
-      <main className="page page-enter">
+      <main className="page kb-page page-enter" data-w={w}>
         <i className="page-ruler" ref={rulerRef} aria-hidden="true" />
         <p className="page-count num">{sel ? (shown.length === all.length ? `${sel.count} 份` : `${shown.length} / ${all.length} 份`) : " "}</p>
         <div className="lib-head">
@@ -203,7 +215,7 @@ export function KnowledgePage() {
             </div>
           ) : mats.data && mats.data.length === 0 ? (
             <div className="empty">
-              <p>「{sel?.name}」还是空的。把解析好的书、做完的调查种进来，或者在对话里把回答「存进」它。</p>
+              <p>「{sel?.name}」还是空的。本机的文件、一个文件夹、一个网址，解析好的书、做完的调查，都能种进来；对话里的回答也能「存进」它。</p>
               <button className="pith-button pith-sweep" onClick={() => setPlanting(true)}>
                 种进来 <i className="ar not-italic">→</i>
               </button>
@@ -319,7 +331,10 @@ function Card({ m, i, on, picked, onClick }: { m: Material; i: number; on: boole
             {lbl}
             {tt}
             {tx}
-            {mt}
+            <span className="mt">
+              <Stage stage={m.stage} />
+              {dateOf(m.tendedAt)}
+            </span>
           </span>
         </>
       );
@@ -549,6 +564,7 @@ function MaterialPanel({ m, kb, kbs, focus, onClose, onImport }: { m: Material |
               </>
             ) : (
               <>
+                {/* 只有第一个是主按钮：在阅读器里打开 › 打开这本书（对话）› 打开原文件 */}
                 {pdf !== null && (
                   <button className="pith-button pith-sweep" onClick={() => read(pdf)}>
                     在阅读器里打开 <i className="ar not-italic">→</i>
@@ -559,25 +575,25 @@ function MaterialPanel({ m, kb, kbs, focus, onClose, onImport }: { m: Material |
                     在阅读器里打开 <i className="ar not-italic">→</i>
                   </button>
                 )}
-                {local && (
-                  <button className="pith-button pith-sweep" onClick={() => void api.kbOpenFile(m.uid).catch((e) => ui.notify(String(e), "error"))}>
-                    打开原文件 <i className="ar not-italic">↗</i>
-                  </button>
-                )}
-                {m.url && (
-                  <button className="pith-button pith-button--quiet" onClick={() => void api.openUrl(m.url!).catch((e) => ui.notify(String(e), "error"))}>
-                    打开网页
-                  </button>
-                )}
                 {origin && (
                   <button
-                    className="pith-button pith-sweep"
+                    className={`pith-button ${pdf !== null || localPdf !== null ? "pith-button--quiet" : "pith-sweep"}`}
                     onClick={() => {
                       const { target } = origin;
                       nav.openChat(target);
                     }}
                   >
                     {origin.label} <i className="ar not-italic">→</i>
+                  </button>
+                )}
+                {local && (
+                  <button className={`pith-button ${localPdf !== null || origin ? "pith-button--quiet" : "pith-sweep"}`} onClick={() => void api.kbOpenFile(m.uid).catch((e) => ui.notify(String(e), "error"))}>
+                    打开原文件 <i className="ar not-italic">↗</i>
+                  </button>
+                )}
+                {m.url && (
+                  <button className="pith-button pith-button--quiet" onClick={() => void api.openUrl(m.url!).catch((e) => ui.notify(String(e), "error"))}>
+                    打开网页
                   </button>
                 )}
                 {m.toLibrary && (
@@ -688,7 +704,7 @@ function Original({ m, focus, file }: { m: Material; focus: number | null; file:
           <img src={api.pictureUrl(v.picture)} alt={m.title} />
         </figure>
       )}
-      {v.passages.length > 0 && (
+      {v.passages.length > 0 && (v.units.length > 1 || hasPairs || name(v.unit) !== "正文") && (
       <div className="kb-read-bar">
         {v.units.length > 1 ? (
           <Select value={String(v.unit)} onChange={(x) => setUnit(Number(x))} title="换一章" className="min-w-0">
@@ -984,6 +1000,11 @@ function FolderPlant({ kb, scan, onBack, onDone }: { kb: KnowledgeBase; scan: Kb
   const ui = useUi();
   const [progress, setProgress] = useState<KbFolderProgress | null>(null);
   const [stopping, setStopping] = useState(false);
+  // 种到哪一份，清单就滚到哪一份（清单最高 200，多了看不见亮着的那一行）
+  const listRef = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    listRef.current?.querySelector(".is-now")?.scrollIntoView({ block: "nearest" });
+  }, [progress?.name]);
   useEffect(() => {
     const off = listen<KbFolderProgress>("kb-folder-progress", (e) => {
       if (e.payload.folder === scan.folder) setProgress(e.payload);
@@ -1013,7 +1034,8 @@ function FolderPlant({ kb, scan, onBack, onDone }: { kb: KnowledgeBase; scan: Kb
         {scan.same > 0 && `；${scan.same} 份种过、没改`}
         {scan.missing.length > 0 && `；${scan.missing.length} 份原文件不在了（材料留着，卡片上标出来）`}
       </p>
-      {scan.kinds.length > 0 && (
+      {/* 每种几份只在第一次导这个文件夹时列（再导时只关心要读的那几份） */}
+      {scan.kinds.length > 0 && !scan.known && (
         <p className="kb-folder-kinds">
           {scan.kinds.map((k) => (
             <span key={k.label} className="kb-chip num">
@@ -1023,7 +1045,7 @@ function FolderPlant({ kb, scan, onBack, onDone }: { kb: KnowledgeBase; scan: Kb
         </p>
       )}
       {scan.todo.length > 0 && (
-        <ul className="kb-folder-list">
+        <ul className="kb-folder-list" ref={listRef}>
           {scan.todo.map((t) => (
             <li key={t.path} className={progress && progress.name === t.rel.split("/").pop() ? "is-now" : ""}>
               <span className="truncate">{t.rel}</span>
@@ -1114,14 +1136,14 @@ function ToLibrary({ kb, mats, onClose }: { kb: KnowledgeBase; mats: Material[];
       const cost = got.reduce((a, g) => a + g.costUsd, 0);
       const fetched = got.filter((g) => g.pdf).length;
       const failed = got.filter((g) => g.status === "failed");
-      const notes = got.filter((g) => g.status !== "failed" && g.note).map((g) => `「${g.title}」${g.note}`);
+      const notes = got.filter((g) => g.status !== "failed" && g.note).map((g) => `「${g.title}」${g.note!.replace(/。$/, "")}`);
       const parts = [
         n("new") && `建了 ${n("new")} 条文献`,
         n("joined") && `${n("joined")} 份加到了文献库里同一个 DOI 的条目`,
         n("same") && `${n("same")} 份文献库里本来就有`,
         fetched && `取回了 ${fetched} 份 PDF，种进了「${kb.name}」`,
         cost > 0 && `模型读第一页花了 $${cost.toFixed(4)}`,
-        failed.length && `${failed.length} 份没导成：${failed.map((f) => f.note).join("；")}`,
+        failed.length && `${failed.length} 份没导成：${failed.map((f) => (f.note ?? "").replace(/。$/, "")).join("；")}`,
         ...notes,
       ].filter(Boolean) as string[];
       const first = got.find((g) => g.item !== null)?.item ?? null;
@@ -1142,10 +1164,10 @@ function ToLibrary({ kb, mats, onClose }: { kb: KnowledgeBase; mats: Material[];
       <div className="space-y-3">
         {pdfs.length > 0 && (
           <p className="kb-folder-sum !mt-0">
-            本机 PDF {pdfs.length} 份：文献库里有同一份的就用那一份；认出 DOI 的照「联网补全」的规矩补字段；认不出的让对话的默认模型读第一页，抽出题名、作者、期刊（每份几分钱以内，记进用量）。导入以后能标注，知识库里的块和编号不变。
+            本机 PDF {pdfs.length} 份：认出 DOI 的照「联网补全」补字段，认不出的让对话的默认模型读第一页（每份几分钱以内）。导入以后能标注，知识库里的编号不变。
           </p>
         )}
-        {papers.length > 0 && <p className="kb-folder-sum !mt-0">网页文献页 {papers.length} 个：用网页里的题名、作者、DOI 建条目；有 PDF 网址的取回当附件，种进「{kb.name}」。</p>}
+        {papers.length > 0 && <p className="kb-folder-sum !mt-0">网页文献页 {papers.length} 个：用网页里的题名、作者、DOI 建条目；有 PDF 的取回当附件，也种进「{kb.name}」。</p>}
         <ul className="kb-folder-list">
           {[...pdfs, ...papers].map((m) => (
             <li key={m.uid}>

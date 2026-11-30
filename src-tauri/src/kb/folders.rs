@@ -370,6 +370,10 @@ pub fn plant_one(state: &crate::AppState, kb: &str, p: &str) -> files::Planted {
     let done = files::read(&path).and_then(|r| {
         files::store_at(&state.paths.root).put(&r.bytes, &r.ext)?;
         state.with_db(|c| {
+            // 书（EPUB）照概念研究的规矩先做一份「导入前」备份：要在事务外面（`VACUUM INTO` 不能在事务里跑）
+            if r.book.is_some() {
+                crate::import::backup_before(c, &state.paths.backups)?;
+            }
             let tx = crate::common::Tx::begin(c)?;
             let planted = files::plant(c, &state.paths.root, &r, kb, &crate::text::now_iso())?;
             tx.commit()?;

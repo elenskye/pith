@@ -658,9 +658,14 @@ pub fn parse_epub(bytes: &[u8]) -> Result<(Text, store::Meta), String> {
 /// 存一份解析好的文本：先做「导入前」备份；译本连上原著并对齐；段落进检索。返回 uid
 #[allow(clippy::too_many_arguments)]
 pub fn save_text(c: &rusqlite::Connection, backups: &Path, text: &Text, meta: &store::Meta, attachment_id: Option<i64>, item_id: Option<i64>, sha256: &str, original_uid: Option<&str>) -> Result<String, String> {
+    crate::import::backup_before(c, backups)?;
+    save_text_in(c, text, meta, attachment_id, item_id, sha256, original_uid)
+}
+
+/// 同 `save_text`，不备份：调用的人在事务外面先备份过了（知识库种 EPUB 整个在一个事务里，`VACUUM INTO` 不能在事务里跑，1.3.0 第 6 期）
+pub fn save_text_in(c: &rusqlite::Connection, text: &Text, meta: &store::Meta, attachment_id: Option<i64>, item_id: Option<i64>, sha256: &str, original_uid: Option<&str>) -> Result<String, String> {
     let uid = new_uid()?;
     let now = apptext::now_iso();
-    crate::import::backup_before(c, backups)?;
     let id = store::text_save(c, &store::NewText { uid: &uid, item_id, attachment_id, source_sha256: sha256, text, meta: meta.clone(), original_uid, now: &now })?;
     if let Some(o) = original_uid {
         let original = store::text_load(c, o)?;

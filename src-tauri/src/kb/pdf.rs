@@ -503,6 +503,9 @@ fn text_layer(doc: &engine_pdf::Document, page: u32) -> Layer {
 const OCR_LINE_MIN: usize = 4;
 /// 块的开头、结尾各取这么多字：块从一行的中间开始、到一行的中间结束时认那一行
 const OCR_EDGE: usize = 8;
+/// 比这短的行（标题、页眉页脚、表格里的词）要前后两行里有算上的行才算：识别出的一块常把页脚并进来，
+/// 页上别处和页脚同样字的标题就会单独亮（1.3.0 第 6 期在真扫描件上看到）。整块很短的不管
+const OCR_LONE: usize = 16;
 
 /// 本机识别一页（和后台读字同一个识别），交回识别出的行和框；识别不了是空的
 pub fn ocr_lines(doc: &engine_pdf::Document, page: u32) -> Vec<LineBox> {
@@ -529,10 +532,12 @@ pub fn ocr_hits(lines: &[&str], text: &str) -> Vec<usize> {
         .iter()
         .map(|t| long(t) && (want.contains(*t) || edges.as_ref().is_some_and(|(h, e)| t.contains(h.as_str()) || t.contains(e.as_str()))))
         .collect();
+    let near = |i: usize, reach: usize| (i.saturating_sub(reach)..=i + reach).any(|j| j != i && hit.get(j).copied().unwrap_or(false));
+    let alone_ok = |t: &str| t.chars().count() >= OCR_LONE || chars.len() < OCR_LONE * 2;
     (0..lines.len())
         .filter(|&i| {
             let t = lines[i];
-            hit[i] || (!t.is_empty() && !long(t) && want.contains(t) && ((i > 0 && hit[i - 1]) || hit.get(i + 1).copied().unwrap_or(false)))
+            (hit[i] && (alone_ok(t) || near(i, 2))) || (!t.is_empty() && !long(t) && want.contains(t) && near(i, 1))
         })
         .collect()
 }

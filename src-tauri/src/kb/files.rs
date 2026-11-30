@@ -239,7 +239,10 @@ fn pdf(bytes: &[u8], name: &str) -> Result<Parsed, String> {
 /// PDF 属性里的题名能不能当标题：排版软件常写成文件名、「Microsoft Word - 某某.docx」「untitled」
 pub fn pdf_title_usable(t: &str) -> bool {
     let low = t.to_lowercase();
+    // 出版社排版系统写的编号（「S0008423915001080jra 791..813」，1.3.0 第 6 期在真文件里看到）：一串 6 位以上的数字、DOI
+    let id_like = t.split(|c: char| !c.is_ascii_digit()).any(|run| run.len() >= 6) || low.starts_with("doi") || low.starts_with("10.");
     t.chars().count() >= 4
+        && !id_like
         && !low.starts_with("microsoft word")
         && !low.starts_with("untitled")
         && !low.starts_with("无标题")
@@ -628,7 +631,6 @@ pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Resu
     c.execute("UPDATE kb_files SET missing_at = NULL WHERE path = ?1", [&path]).map_err(err)?;
     let same = row("sha256 = ?1 AND json_extract(meta, '$.alias') IS NULL", &r.sha256)?;
     let by_path = row("path = ?1", &path)?;
-    let paths = crate::paths::DataPaths::new(root.to_path_buf());
     let done = |status: &str, uid: &str| -> Result<Planted, String> { Ok(Planted { name: r.name.clone(), status: status.into(), material: Some(store::material_link(c, uid, kb, now)?), error: None }) };
     // 同样的内容已经有了：就是那一份，放进这个库；这条路径还没记过就记一行指回它（再导文件夹时认得出）
     if let Some(f) = &same
@@ -703,7 +705,7 @@ pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Resu
         match (&r.book, f.meta["text"].as_str()) {
             (Some(book), Some(text_uid)) => {
                 let (t, m) = &**book;
-                crate::concept::reparse::apply(c, &paths.backups, &crate::concept::library::snapshots(root), text_uid, t, m, &r.sha256)?;
+                crate::concept::reparse::apply_in(c, &crate::concept::library::snapshots(root), text_uid, t, m, &r.sha256, String::new())?;
             }
             _ if r.format == Format::Pdf => {
                 // 新的内容后台读完了才切（`on_pdf_ready`），旧的块先留着；已经读过的（别处种过同样的）现在就切
@@ -723,7 +725,7 @@ pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Resu
         // 书：先存成解析好的书（概念研究也能打开），材料是全文，块从书来
         Some(book) => {
             let (t, bm) = &**book;
-            let text_uid = crate::concept::commands::save_text(c, &paths.backups, t, bm, None, None, &r.sha256, None)?;
+            let text_uid = crate::concept::commands::save_text_in(c, t, bm, None, None, &r.sha256, None)?;
             meta["text"] = json!(text_uid);
             Material { kb: kb.into(), kind: "full".into(), title: r.title.clone(), sub: book_sub(t), stage: 2, source_kind: Some("concept_text".into()), source_ref: Some(text_uid), ..Default::default() }
         }
