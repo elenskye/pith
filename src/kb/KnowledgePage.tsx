@@ -587,7 +587,7 @@ function MaterialPanel({ m, kb, kbs, focus, onClose, onImport }: { m: Material |
                   </button>
                 )}
                 {local && (
-                  <button className={`pith-button ${localPdf !== null || origin ? "pith-button--quiet" : "pith-sweep"}`} onClick={() => void api.kbOpenFile(m.uid).catch((e) => ui.notify(String(e), "error"))}>
+                  <button className={`pith-button ${pdf !== null || localPdf !== null || origin ? "pith-button--quiet" : "pith-sweep"}`} onClick={() => void api.kbOpenFile(m.uid).catch((e) => ui.notify(String(e), "error"))}>
                     打开原文件 <i className="ar not-italic">↗</i>
                   </button>
                 )}

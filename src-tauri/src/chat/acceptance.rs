@@ -391,3 +391,188 @@ fn real_pdf_acceptance() {
         println!("对话 {n}：{u}");
     }
 }
+
+// ---------- 1.3.0 第 7 期：进知识库的路 ----------
+
+/// 1.3.0 的真实验收上限（`decisions/0044`）：这个目录的账本按月算
+const KB_BUDGET: f64 = 5.0;
+const KB_NAME: &str = "资料";
+
+/// 1.3.0 的几轮：问种进来的文件夹（Word、GBK / Big5 小说、字幕、截图、两本 EPUB、《经济学人》、扫描件）和种进来的网页，四家模型；联网搜几次
+const KB_ROUNDS: &[Round] = &[
+    Round { name: "thesis", model: "anthropic/claude-sonnet-5-5", question: "知识库里我的毕业论文终稿（Word）研究的是什么问题？用了什么数据、什么方法？主要结论是什么？引论文原文，每个说法标出处。", after: None },
+    Round { name: "thesis_follow", model: "anthropic/claude-sonnet-5-5", question: "论文里政治效能感是怎么测量的？用了哪几道题？", after: Some("thesis") },
+    Round { name: "novel", model: "deepseek/deepseek-flash", question: "知识库里有两份《红楼梦》的文本（一份简体、一份繁体），第一回开头作者自己说为什么写这本书？两份各引一段原文，标出处。", after: None },
+    Round { name: "subtitle", model: "openai/gpt-6.2-sol", question: "知识库里 Sintel 和 Tears of Steel 的中文字幕：两部片子各讲了一个什么故事？引几句字幕原文，带时间点。", after: None },
+    Round { name: "screenshot", model: "google/gemini-3.8-flash", question: "知识库里那几张截图（《经济学人》的 The World This Week、The sorcerer of silicon，还有繁体的《美國去工業化的迷思》）各讲了什么？各引一句图里的原话，标出处。", after: None },
+    Round { name: "screenshot_claude", model: "anthropic/claude-sonnet-5-5", question: "《經濟學人》The sorcerer of silicon 那张截图讲的是谁、什么事？看图回答，引原话。", after: None },
+    Round { name: "epub", model: "anthropic/claude-sonnet-5-5", question: "知识库里两本《国富论》（英文和杨敬年译本）：斯密怎么说分工受市场范围限制？中英文各引一段原文，标出处。", after: None },
+    Round { name: "economist", model: "openai/gpt-6.2-sol", question: "知识库里那一期《经济学人》（The Economist_0509.pdf）讲了哪几件和中国有关的事？引原文，标页码。", after: None },
+    Round { name: "scan", model: "deepseek/deepseek-flash", question: "知识库里扫描版的 PDF（李蓉蓉《海外政治效能感研究述评》那一页、real-zh-1、real-en-1）各讲了什么？各引一句原话、标页码。", after: None },
+    Round { name: "web_pages", model: "google/gemini-3.8-flash", question: "知识库里种进来的网页：AlphaFold 那篇 Nature 论文的主要结论是什么？世界银行那一页是什么指标？各引原文、标出处。", after: None },
+    // Gemini 3.8 Flash 这一天回 503（谷歌那边），换两个 Gemini 问同样的
+    Round { name: "screenshot_argon", model: "google/gemini-4-argon", question: "知识库里那几张截图（《经济学人》的 The World This Week、The sorcerer of silicon，还有繁体的《美國去工業化的迷思》）各讲了什么？各引一句图里的原话，标出处。", after: None },
+    Round { name: "web_pages_lite", model: "google/gemini-3.5-flash-lite", question: "知识库里种进来的网页：AlphaFold 那篇 Nature 论文的主要结论是什么？世界银行那一页是什么指标？各引原文、标出处。", after: None },
+    Round { name: "notes", model: "deepseek/deepseek-flash", question: "知识库里 Rust 中文书那份 Markdown 讲了哪几种标量类型？RTF 那份 LibreOffice 的样例里有什么中文？引原文、标出处。", after: None },
+    Round { name: "tavily", model: "deepseek/deepseek-flash", question: "AlphaFold 的论文作者后来得了什么奖？上网查一下，给出处。", after: None },
+    Round { name: "web_claude", model: "anthropic/claude-sonnet-5-5", question: "Attention Is All You Need 这篇论文发表在哪个会议、哪一年？上网查一下，给出处；再看知识库里种进来的那份 PDF，引它摘要里的一句。", after: None },
+];
+
+/// 文件夹副本种进「资料」（和 App 一样：先列清单、再一份一份种）、本机 PDF 后台读完、种几个网址、补向量。做过的跳过（再导只读改过的）
+fn kb_setup(state: &AppState, root: &std::path::Path, keys: &str) -> String {
+    use crate::pdf::{index, store as pdfstore};
+    let now = crate::text::now_iso;
+    let kbs = state.with_db(|c| crate::kb::store::kbs_list(c)).unwrap();
+    let kb = match kbs.iter().find(|k| k.name == KB_NAME) {
+        Some(k) => k.uid.clone(),
+        None => state.with_db(|c| crate::kb::store::kb_create(c, KB_NAME, "1.3.0 第 7 期的验收材料", &now())).unwrap(),
+    };
+    // 文件夹
+    let folder = path_of("PITH_FOLDER").canonicalize().unwrap();
+    let scan = state.with_db(|c| crate::kb::folders::scan(c, &folder)).unwrap();
+    println!("文件夹 {}：要读 {}、种过没改 {}、不在了 {}、跳过 {}（{}）", scan.folder, scan.todo.len(), scan.same, scan.missing.len(), scan.skipped.len(), scan.skipped.iter().map(|s| format!("{}：{}", s.rel, s.why)).collect::<Vec<_>>().join("；"));
+    if !scan.todo.is_empty() {
+        let t = std::time::Instant::now();
+        let paths: Vec<String> = scan.todo.iter().map(|e| e.path.clone()).collect();
+        let done = crate::kb::folders::plant_all(state, &scan.folder, &kb, &paths, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
+        println!("种了 {} 份，{:.0} 秒", done.planted.len(), t.elapsed().as_secs_f32());
+        for p in &done.planted {
+            println!("  {} {}{}", p.status, p.name, p.error.as_ref().map(|e| format!("：{e}")).unwrap_or_default());
+        }
+    }
+    // 本机 PDF 后台读字（和 App 的后台线程同一个 read_one），读完按页切块
+    let ix = index::Indexer::default();
+    let t = std::time::Instant::now();
+    while let Some(todo) = state.with_db(|c| pdfstore::next(c)).unwrap() {
+        match index::read_one(state, &state.paths, &ix, &todo) {
+            Ok(_) => {
+                state.with_db(|c| crate::kb::pdf::on_pdf_ready(c, &todo.sha256)).unwrap();
+            }
+            Err(e) => {
+                println!("  读不了 {}：{e}", todo.title);
+                state.with_db(|c| pdfstore::finish(c, &todo.sha256, "failed", Some(&e), &now())).unwrap();
+            }
+        }
+    }
+    let n = state.with_db(|c| pdfstore::counts(c)).unwrap();
+    println!("PDF：{} 份，{} 页，本机识别 {} 页；这一次读了 {:.0} 秒", n.files, n.pages, n.ocr_pages, t.elapsed().as_secs_f32());
+    // 网址：没种过的种进来（取不到的写明为什么）
+    let key = |k: ApiKey| k.find_in(keys);
+    let prices = crate::research::commands::settings(state).prices;
+    let have: Vec<String> = state.with_db(|c| crate::kb::store::materials(c, Some(&kb))).unwrap().into_iter().filter_map(|m| m.url).collect();
+    for url in std::env::var("PITH_URLS").unwrap_or_default().split(',').map(str::trim).filter(|u| !u.is_empty()) {
+        if have.iter().any(|h| h == url) {
+            continue;
+        }
+        let web = crate::web::kit(&crate::web::Setup { root, real: true, provider: crate::gateway::Provider::Deepseek, key: &key, vertex: None, budget_usd: KB_BUDGET, prices: prices.clone(), conversation: None, seen: vec![url.to_string()] });
+        let t = std::time::Instant::now();
+        match crate::kb::commands::plant_url_with(state, &web, Some(&kb), url) {
+            Ok((m, _)) => {
+                let pics = state.with_db(|c| crate::kb::images::of_material(c, m.id)).map(|v| v.len()).unwrap_or(0);
+                println!("网址 {url}：「{}」{}，{} 块，{pics} 张图，能导入文献库：{:?}，{:.0} 秒", m.title, m.sub, m.passages, m.to_library, t.elapsed().as_secs_f32());
+            }
+            Err(e) => println!("网址 {url}：没种成：{e}"),
+        }
+    }
+    let started = std::time::Instant::now();
+    let made = crate::kb::index::index_all(state, &state.local, &AtomicBool::new(false), &|_, _| {}).unwrap();
+    if made > 0 {
+        println!("补向量 {made} 块，{:.0} 秒", started.elapsed().as_secs_f32());
+    }
+    let ms = state.with_db(|c| crate::kb::store::materials(c, Some(&kb))).unwrap();
+    let mut kinds: std::collections::BTreeMap<String, (usize, i64)> = Default::default();
+    for m in &ms {
+        let e = kinds.entry(m.kind.clone()).or_default();
+        e.0 += 1;
+        e.1 += m.passages;
+    }
+    println!("「{KB_NAME}」：{} 份材料，{} 块；{}", ms.len(), ms.iter().map(|m| m.passages).sum::<i64>(), kinds.iter().map(|(k, (n, p))| format!("{k} {n} 份 {p} 块")).collect::<Vec<_>>().join("、"));
+    kb
+}
+
+/// 导入文献库：本机 PDF（认不出 DOI 的真模型读第一页）、网页文献页（取回 PDF）；打印建出来的条目
+fn kb_to_library(state: &AppState, root: &std::path::Path, keys: &str, kb: &str) {
+    let wanted: Vec<String> = std::env::var("PITH_TO_LIBRARY").unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let ms = state.with_db(|c| crate::kb::store::materials(c, Some(kb))).unwrap();
+    let picked: Vec<String> = ms.iter().filter(|m| m.to_library.is_some() && wanted.iter().any(|w| m.title.contains(w.as_str()) || m.sub.contains(w.as_str()))).map(|m| m.uid.clone()).collect();
+    println!("\n== 导入文献库：{} 份", picked.len());
+    let key = |k: ApiKey| k.find_in(keys);
+    let prices = crate::research::commands::settings(state).prices;
+    let model_id = std::env::var("PITH_LIB_MODEL").unwrap_or_else(|_| "anthropic/claude-sonnet-5-5".into());
+    let make_model = || -> Result<(Box<dyn Model>, Meter), String> {
+        let pick = catalog::default_pick(&model_id);
+        let which = crate::gateway::keys::key_of(pick.model.provider).ok_or("这一家没有密钥")?;
+        let m = HttpModel::new(pick.model, Credential::Key(key(which).ok_or("密钥文件里没有")?), None).map_err(|e| format!("{e:?}"))?;
+        Ok((Box::new(m) as Box<dyn Model>, Meter::new(root, KB_BUDGET, prices.clone())))
+    };
+    let web_for = |u: &str| crate::web::kit(&crate::web::Setup { root, real: true, provider: crate::gateway::Provider::Deepseek, key: &key, vertex: None, budget_usd: KB_BUDGET, prices: prices.clone(), conversation: None, seen: vec![u.to_string()] });
+    let (got, lookups, _) = crate::kb::commands::to_library_with(state, &make_model, &web_for, Some(kb), &picked, None).unwrap();
+    for g in &got {
+        println!("  {} 「{}」via {:?}{}{}；${:.4}", g.status, g.title, g.via, if g.pdf { "，取回了 PDF" } else { "" }, g.note.as_ref().map(|n| format!("（{n}）")).unwrap_or_default(), g.cost_usd);
+        if let Some(item) = g.item {
+            let row = state
+                .with_db(|c| {
+                    c.query_row(
+                        "SELECT item_type, COALESCE(title,''), COALESCE(year,0), COALESCE(container_title,''), COALESCE(doi,''),
+                                (SELECT group_concat(COALESCE(literal, family || COALESCE(' ' || given, '')), '；') FROM creators WHERE item_id = items.id ORDER BY position)
+                         FROM items WHERE id = ?1",
+                        [item],
+                        |r| Ok(format!("{} ｜ {} ｜ {} ｜ {} ｜ {} ｜ 作者：{}", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?.unwrap_or_default())),
+                    )
+                    .map_err(crate::common::err)
+                })
+                .unwrap();
+            println!("    条目 {item}：{row}");
+        }
+    }
+    if !lookups.is_empty() {
+        println!("  排进联网补全：{lookups:?}（验收里不跑补全）");
+    }
+}
+
+/// ```bash
+/// PITH_LOCAL_MODELS=real PITH_API_KEY_FILE=<名字=密钥 的文件> PITH_ACCEPT_DIR=$PWD/local/acceptance-1.3.0/data \
+/// PITH_FOLDER=$PWD/local/import-1.3.0/资料 PITH_URLS=<网址,网址> [PITH_TO_LIBRARY=<题名里的字,…>] \
+/// PITH_ROUNDS=thesis,novel,… cargo test -p pith real_kb_acceptance -- --ignored --nocapture
+/// ```
+/// `PITH_ROUNDS`、`PITH_TO_LIBRARY` 都空着只建库（种文件夹、读 PDF、种网址、补向量），除了取网页不花钱
+#[test]
+#[ignore]
+fn real_kb_acceptance() {
+    let root = path_of("PITH_ACCEPT_DIR");
+    std::fs::create_dir_all(&root).unwrap();
+    let state = AppState::init(crate::paths::DataPaths::new(root.clone()));
+    assert!(state.startup_error().is_none(), "{:?}", state.startup_error());
+    assert_eq!(state.local.mode(), crate::local::Mode::Real, "先设 PITH_LOCAL_MODELS=real");
+    let keys = std::fs::read_to_string(path_of("PITH_API_KEY_FILE")).expect("要设 PITH_API_KEY_FILE");
+    let spent = || crate::agent::usage::Ledger::new(&root).all().unwrap().iter().filter(|c| !c.mock).map(|c| c.cost_usd).sum::<f64>();
+    let kb = kb_setup(&state, &root, &keys);
+    kb_to_library(&state, &root, &keys, &kb);
+    let wanted: Vec<String> = std::env::var("PITH_ROUNDS").unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let mut convs: Vec<(&str, String)> = Vec::new();
+    let mut total = 0.0;
+    for r in KB_ROUNDS.iter().filter(|r| wanted.iter().any(|w| w == r.name)) {
+        assert!(spent() < KB_BUDGET, "这个目录已经花了 ${:.2}，到 1.3.0 的上限了", spent());
+        let earlier = r.after.and_then(|a| {
+            convs.iter().find(|(n, _)| *n == a).map(|(_, u)| u.clone()).or_else(|| {
+                let q = KB_ROUNDS.iter().find(|x| x.name == a)?.question;
+                state.with_db(|c| store::list(c)).ok()?.into_iter().find(|s| s.title == store::title_of(q)).and_then(|s| s.uid)
+            })
+        });
+        let a = ask(&state, &root, &keys, std::slice::from_ref(&kb), r.model, r.name, r.question, earlier);
+        let (pdf, lit) = check_marks(&state, &a.cites);
+        if pdf > 0 {
+            println!("  文献库 PDF 的引用 {pdf} 个，点开亮得出那一段的 {lit} 个");
+        }
+        total += a.cost;
+        convs.push((r.name, a.uid));
+    }
+    state.local.stop_ours_on_exit();
+    println!("这一次 ${total:.4}；这个目录的账本一共 ${:.4}", spent());
+    for (n, u) in &convs {
+        println!("对话 {n}：{u}");
+    }
+}

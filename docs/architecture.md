@@ -19,7 +19,7 @@ pith/
 │   ├── chat/                   对话：Home（问候、叶子、最近照料的五份材料）、Composer（/ @ #）、ChatScreen（一段对话；技能放进对话：调查、概念、排版原来那一页）、
 │   │                           Reply（状态行、轻量 Markdown、编号和页边注、问题卡、交付卡和「存进」；LiveReply 是正在回答的那一回）、
 │   │                           Usage（输入框下面一行：模型名、本月用量的小圈和明细，1.1.0）
-│   ├── kb/KnowledgePage.tsx    知识库：两栏（知识库 | 种类、搜索；生长阶段）、卡片墙（十种记录各一种样子）、右边的面板（书读原文：一章一章、
+│   ├── kb/KnowledgePage.tsx    知识库：两栏（知识库 | 种类、搜索；生长阶段）、卡片墙（十一种记录各一种样子）、右边的面板（书读原文：一章一章、
 │   │                           读到的那一段亮着、对照译文；在哪几个库、再放进一个库）、「种进来」
 │   ├── library/                LibraryScreen（页头、两栏：范围 | 类型、搜索；集合；标签筛选；右边的面板）、Collections（集合一栏，子集合点开接在后面）、
 │   │                           TagTree（标签树，两指往右滑）、ItemList（表格、排序、多选、右键菜单、「新建」）、ItemDetail（可编辑详情、批量面板、合并）、scope、labels
@@ -198,7 +198,7 @@ pith/
 - **引用和面板**：`retrieve::locator` 先写 `loc`；页边注「知识库里这一段」到面板那一段、「打开原文件」（`kb_open_file`：原来的路径还在开原来的，不在了开存进来的那一份）、存下的网页有原网址时「打开网页」（`Material.url`）。
 - **给模型的「文件」一组**：engine-txt 的 `txt_info`、`txt_outline`、`txt_read`、`txt_find`（`kb::files::call_tool`，说明照引擎的清单、补一句怎么写 file）。文件写 `FILE-3`（`kb_files.id`），`kb_search`、`kb_read` 列材料时写着；只放行知识库里 engine-txt 认的格式（Word、存下的网页用 `kb_read`）。子代理也有。
 - 存下的网页认出原来的网址靠 engine-web 的 `Article::page_url`（`saved from url`、`canonical`、`og:url`）；网页记 `listing`，对话里取回列表页时告诉模型没合并下一页。
-- **书和图（第 4 期）**：EPUB 先解析成书（`concept::commands::parse_epub` → `save_text`；再种一次 `concept::reparse::apply`），材料是全文、来源是那份书，块从书来。图片是第十一种材料「图片」（`kb::images`：`usable` 认格式、HEIC 用 sips 转 JPEG，`ocr` 拼成一页 PDF 交 engine-pdf 识别），识别出的字按行切块。材料里的图记在 `kb_images`（EPUB 的插图按字对上那一段，Markdown 里插的本机图按块的编号），种网址时整页的图下好（`web::fetch_images_up_to`，最多 24 张）。界面按编号取（`rl-file://localhost/kb-image/<id>`），面板读原文（`kb_read` 的 `images`、`picture`）和页边注（`Cite.images` 的 `kind`）都显示；`kb_search` 交回命中的块后面的图（`KbFound.pictures`），能看图的模型和 PDF 页图合起来最多 4 张。
+- **书和图（第 4 期）**：EPUB 先解析成书（`concept::commands::parse_epub` → `save_text_in`；再种一次 `concept::reparse::apply_in`；「导入前」备份在 `folders::plant_one` 里、事务外面做，`VACUUM INTO` 不能在事务里跑，第 6 期修），材料是全文、来源是那份书，块从书来。图片是第十一种材料「图片」（`kb::images`：`usable` 认格式、HEIC 用 sips 转 JPEG，`ocr` 拼成一页 PDF 交 engine-pdf 识别），识别出的字按行切块。材料里的图记在 `kb_images`（EPUB 的插图按字对上那一段，Markdown 里插的本机图按块的编号），种网址时整页的图下好（`web::fetch_images_up_to`，最多 24 张）。界面按编号取（`rl-file://localhost/kb-image/<id>`；`convertFileSrc` 会把斜杠编成 `%2F`，协议先解码再认，`protocol::locate_any`），面板读原文（`kb_read` 的 `images`、`picture`）和页边注（`Cite.images` 的 `kind`）都显示；`kb_search` 交回命中的块后面的图（`KbFound.pictures`），能看图的模型和 PDF 页图合起来最多 4 张。
 - **概念研究读 EPUB**（第 4 期）：concept-engine 的 `epub_engine` 把 engine-txt 读出的单元拼回 `epub::Book`，`text.rs` 照旧；concept-engine 自己的读法和 `markup` 删了。
 
 ## 文件夹、本机 PDF、导入文献库（1.3.0 第 5 期，`decisions/0044`）
@@ -216,7 +216,8 @@ pith/
 
 - **同一份怎么认**：路径记的是真实路径（`canonicalize`，`/var` 和 `/private/var` 这类）。同样的内容在另一条路径记一行指回那一份（`meta.alias`），再导文件夹时认得出是「没改」。和文献库里某份 PDF 内容一样：种的就是那个附件的材料（`kb_files.attachment_id` 记着）。
 - **本机 PDF 只看**：阅读器用 `kb_file_reader`（只读的 `ReaderDoc`）、`rl-file://localhost/kb-file/<id>`、`kb_file_find`、`kb_file_pdf_annotations`，不存阅读位置、不能标注和整理；引用点开 `readFile(文件, 页, 段落)`（`useRead`）。模型用 `FILE-3` 读（`pdf_read` 这一组认，`retrieve::pdf_at_of` 在检索结果里写「FILE-3 物理第 5 页」）。
-- **扫描页亮段**（1.3.0 第 5 期修，引擎不动）：块是整块识别出的字（两栏交错、页眉夹着），按整句查找对不上；扫描页（文字层读不出字）改成拿这一页识别出的行（存下的，没有就现识别一次存下），去掉空白以后在这一块里的行亮框；四个字以下的行要挨着算上的行，块的开头、结尾各取八个字认从一行中间开始、结束的行（`kb::pdf::ocr_hits`）。
+- **扫描页亮段**（1.3.0 第 5 期修，引擎不动）：块是整块识别出的字（两栏交错、页眉夹着），按整句查找对不上；扫描页（文字层读不出字）改成拿这一页识别出的行（存下的，没有就现识别一次存下），去掉空白以后在这一块里的行亮框；四个字以下的行要挨着算上的行，16 字以下的要前后两行里有算上的行（块常把页脚并进来，页首同样字的标题别单独亮，第 6 期），块的开头、结尾各取八个字认从一行中间开始、结束的行（`kb::pdf::ocr_hits`）。
+- **不碰 Tauri 的入口**（第 7 期，验收直接调）：`kb::commands::plant_url_with`（种网址）、`to_library_with`（导入文献库，模型和取 PDF 的工具包由调用的人交进来）；命令只包一层（发事件、排补全、叫醒后台）。
 - **导入文献库**：条目 `source = kb`；信息「从哪来」交回界面（模型读第一页花的钱也交回、记进用量）。有 DOI、打开了自动补全的排进联网补全队列（`enqueue_lookups`）。
 - engine-pdf v1.0.1 的工具结果在文字层不全的页后面提示用 `pdf_ocr`：Pith 也给模型这个工具（本机识别、免费，子代理也有）。
 

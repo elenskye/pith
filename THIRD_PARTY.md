@@ -204,8 +204,8 @@ scraper 删了（1.3.0 第 1 期）：事实调查、概念研究、对话取回
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| engine-web（features: render） | 0.5.0（git tag `v0.5.0`） | 站主自己的（UNLICENSED） | 抓取（跳转、内网、大小、超时、同一站点的间隔）、取正文、Tavily（报价、记账在引擎的共用账本）；`render` 是脚本页的离屏 WebKit 渲染（只在 Mac 上） | https://github.com/elenskye/engine-web |
-| engine-txt | 0.4.0（开发期间 `[patch]` 指本机，第 7 期钉 git tag `v0.4.0`） | 站主自己的（UNLICENSED） | 纯文本、Markdown 的编码（BOM、UTF-16、UTF-8、GBK、Big5……）；知识库的本机文件（txt、Markdown、RTF、字幕、EPUB）的读法和切块、给模型的 `txt_*`（第 3 期）；概念研究读 EPUB、书里的插图（第 4 期，concept-engine 也依赖它） | https://github.com/elenskye/engine-txt |
+| engine-web（features: render） | 0.6.0（git tag `v0.6.0`） | 站主自己的（UNLICENSED） | 抓取（跳转、内网、大小、超时、同一站点的间隔）、取正文、Tavily（报价、记账在引擎的共用账本）；`render` 是脚本页的离屏 WebKit 渲染（只在 Mac 上） | https://github.com/elenskye/engine-web |
+| engine-txt | 0.4.0（git tag `v0.4.0`） | 站主自己的（UNLICENSED） | 纯文本、Markdown 的编码（BOM、UTF-16、UTF-8、GBK、Big5……）；知识库的本机文件（txt、Markdown、RTF、字幕、EPUB）的读法和切块、给模型的 `txt_*`（第 3 期）；概念研究读 EPUB、书里的插图（第 4 期，concept-engine 也依赖它） | https://github.com/elenskye/engine-txt |
 | engine-core | 0.5.0（git tag `v0.5.0`，engine-web、engine-txt 带进来的；engine-pdf `v1.0.0` 起也是这一份） | 站主自己的（UNLICENSED） | 工具包、花钱的规矩和账本、编码识别、段落的稳定编号 | https://github.com/elenskye/engine-core |
 
 - 引擎带进来的：dom_smoothie 0.18.2（MIT，Readability 的移植）、dom_query 0.28.0（MIT）、pulldown-cmark 0.13.6（MIT）、psl 2.1.267 / psl-types 2.0.11（MIT/Apache-2.0，公共后缀表）、chardetng 1.0.0（Apache-2.0 OR MIT，猜编码）、gjson 0.8.1、html-escape 0.2.15（MIT）、unicase 2.10.0（MIT OR Apache-2.0）、flagset 0.4.7（Apache-2.0）、brotli-decompressor 5.0.3（BSD-3-Clause/MIT）、alloc-no-stdlib 2.0.4 / alloc-stdlib 0.2.4（BSD-3-Clause）。

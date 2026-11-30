@@ -42,3 +42,15 @@ test("### headings with or without a space, and --- rules (1.2.0 第 6 期)", ()
   assert.deepEqual(segments("- 一\n-- 不是线"), [{ kind: "list", ordered: false, items: ["一"] }, { kind: "p", lines: ["-- 不是线"] }]);
   assert.deepEqual(segments("###"), [{ kind: "p", lines: ["###"] }]);
 });
+
+test("a markdown table becomes rows of cells, the divider row marks the header", () => {
+  const t = "中国栏有四篇：\n| 页 | 讲什么 | 原话 |\n| --- | :---: | --- |\n| 62 | 华为找新客户 | “The operation…” [24] |\n| 70 | 香港 IPO | “The primary…” [31][32] |\n下面是别处。";
+  assert.deepEqual(segments(t), [
+    { kind: "p", lines: ["中国栏有四篇："] },
+    { kind: "table", head: ["页", "讲什么", "原话"], rows: [["62", "华为找新客户", "“The operation…” [24]"], ["70", "香港 IPO", "“The primary…” [31][32]"]] },
+    { kind: "p", lines: ["下面是别处。"] },
+  ]);
+  // 没有分隔行：都是行；一格的不算表
+  assert.deepEqual(segments("| a | b |\n| c | d |"), [{ kind: "table", head: null, rows: [["a", "b"], ["c", "d"]] }]);
+  assert.deepEqual(segments("|只有一格|"), [{ kind: "p", lines: ["|只有一格|"] }]);
+});

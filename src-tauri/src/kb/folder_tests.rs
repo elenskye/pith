@@ -302,6 +302,7 @@ fn a_local_pdf_goes_into_the_library_with_what_the_model_read_and_keeps_its_pass
     let d = state.with_db(|c| crate::library::item_get(c, item)).unwrap();
     assert_eq!(d.title.as_deref(), Some("A Quiet Valley"));
     assert_eq!(d.creators.len(), 2);
+    assert_eq!(d.container_title.as_deref(), Some("Journal of Valleys"), "刊名存进了条目");
     // 材料换成了附件：块和编号不变、块带附件号、不再能导入
     let m2 = state.with_db(|c| store::material_get(c, &m.uid)).unwrap();
     assert_eq!(m2.source_kind.as_deref(), Some("attachment"));
@@ -361,6 +362,7 @@ fn a_paper_page_in_the_kb_becomes_an_item() {
         })
         .unwrap();
     assert_eq!(state.with_db(|c| to_library::item_by_doi(c, "10.1016/J.ELECTSTUD.2020.102233")).unwrap(), Some(item));
+    assert!(state.with_db(|c| crate::library::item_get(c, item)).unwrap().container_title.is_some(), "刊名存进了条目");
     let m2 = state.with_db(|c| store::material_get(c, &m.uid)).unwrap();
     assert_eq!((m2.item, m2.to_library), (Some(item), None));
     let src = state.with_db(|c| super::retrieve::source(c, m2.id)).unwrap();

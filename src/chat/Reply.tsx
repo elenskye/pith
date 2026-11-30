@@ -13,7 +13,7 @@ import { segments, type Seg } from "@/chat/markdown";
 import { useRead } from "@/reader/useRead";
 
 /** 一行里的 **加粗**、*斜体*、[n] 编号、[文字](网址)（网址在系统浏览器里打开） */
-function Inline({ text, open, onRef }: { text: string; open: number | null; onRef: (n: number) => void }) {
+function Inline({ text, open, onRef }: { text: string; open: number | null; onRef: (n: number, at?: HTMLElement) => void }) {
   const nav = useNav();
   const parts = text.split(/(\[\d+\]|\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|(?<![*\w])\*[^*\s][^*]*\*(?![*\w]))/g);
   return (
@@ -32,7 +32,7 @@ function Inline({ text, open, onRef }: { text: string; open: number | null; onRe
         if (ref) {
           const n = Number(ref[1]);
           return (
-            <b key={i} className={`pith-ref ${open === n ? "is-on" : ""}`} onClick={() => onRef(n)} role="button" aria-label={`引用 ${n}`}>
+            <b key={i} className={`pith-ref ${open === n ? "is-on" : ""}`} onClick={(e) => onRef(n, e.currentTarget)} role="button" aria-label={`引用 ${n}`}>
               {n}
             </b>
           );
@@ -46,13 +46,43 @@ function Inline({ text, open, onRef }: { text: string; open: number | null; onRe
 }
 
 /** 一段：小标题、列表、段落按原来的顺序排 */
-function Block({ text, open, onRef, className, style }: { text: string; open: number | null; onRef: (n: number) => void; className: string; style?: React.CSSProperties }) {
+function Block({ text, open, onRef, className, style }: { text: string; open: number | null; onRef: (n: number, at?: HTMLElement) => void; className: string; style?: React.CSSProperties }) {
   const segs = segments(text);
   // 首字下沉只给第一截
   const cls = (key: number) => (key === 0 ? className : className.replace(/\bcap\b/, ""));
   const one = (seg: Seg, key: number) => {
     const className = cls(key);
     if (seg.kind === "rule") return <hr key={key} className="pith-rule" style={style} />;
+    // 表格（1.3.0 第 7 期）：格子里的编号照样能点；宽了横着滚
+    if (seg.kind === "table")
+      return (
+        <div key={key} className={`${className} reply-table`} style={style}>
+          <table>
+            {seg.head && (
+              <thead>
+                <tr>
+                  {seg.head.map((c, i) => (
+                    <th key={i}>
+                      <Inline text={c} open={open} onRef={onRef} />
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+            )}
+            <tbody>
+              {seg.rows.map((r, i) => (
+                <tr key={i}>
+                  {r.map((c, j) => (
+                    <td key={j}>
+                      <Inline text={c} open={open} onRef={onRef} />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
     if (seg.kind === "head")
       return (
         <p key={key} className={`${className} pith-h ${seg.level >= 3 ? "is-sub" : ""}`} style={style}>
@@ -218,7 +248,14 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
   const sourceRef = `${conv}#${msg.position}`;
   const saved = useQuery({ queryKey: ["materials", null], queryFn: () => api.kbMaterials(null), select: (ms) => ms.find((m) => m.sourceKind === "conversation" && m.sourceRef === sourceRef) ?? null });
   const [saving, setSaving] = useState(false);
-  const onRef = (n: number) => setOpen((o) => (o === n ? null : n));
+  // 页边注对齐点的那个编号所在的行（以前总在这一截的顶上：长的一截、表格里点下面的编号，页边注在屏幕外面）
+  // 同一个编号在几段里都有时，只在点的那一段旁边出（以前每一段都出一份）
+  const [noteAt, setNoteAt] = useState<{ block: number; top: number } | null>(null);
+  const onRefIn = (i: number) => (n: number, at?: HTMLElement) => {
+    setOpen((o) => (o === n ? null : n));
+    const block = at?.closest(".pith-block");
+    setNoteAt(at && block ? { block: i, top: Math.max(0, Math.round(at.getBoundingClientRect().top - block.getBoundingClientRect().top - 6)) } : null);
+  };
 
   const save = async () => {
     const d = b.delivery;
@@ -238,7 +275,7 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
 
   const kbName = saved.data ? undefined : b.delivery?.kb?.name;
   const cite = (c: ChatCite) => (
-    <span key={c.n} className="side-note pith-sidenote">
+    <span key={c.n} className="side-note pith-sidenote" style={noteAt ? { top: noteAt.top } : undefined}>
       <span className="pith-sidenote-head">
         <i>{c.n}</i>
         {c.kind}
@@ -305,8 +342,8 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
       <Status steps={b.steps ?? []} />
       {(b.paragraphs ?? []).map((p, i) => (
         <div key={i} className="pith-block">
-          <Block text={p} open={open} onRef={onRef} className={`pith-p selectable ${fresh ? "unfold" : ""} ${first && i === 0 ? "cap" : ""}`} style={fresh ? { animationDelay: `${i * 0.18}s` } : undefined} />
-          {b.cites?.filter((c) => open === c.n && p.includes(`[${c.n}]`)).map(cite)}
+          <Block text={p} open={open} onRef={onRefIn(i)} className={`pith-p selectable ${fresh ? "unfold" : ""} ${first && i === 0 ? "cap" : ""}`} style={fresh ? { animationDelay: `${i * 0.18}s` } : undefined} />
+          {b.cites?.filter((c) => open === c.n && p.includes(`[${c.n}]`) && (noteAt ? noteAt.block === i : (b.paragraphs ?? []).findIndex((x) => x.includes(`[${c.n}]`)) === i)).map(cite)}
         </div>
       ))}
       {b.ask && <AskCard ask={b.ask} onAnswer={onAnswer} answered={!last} />}

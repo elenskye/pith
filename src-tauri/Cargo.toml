@@ -34,9 +34,9 @@ calamine = "0.38.0"
 # `fake` 是开发版、模拟模式里的 Mathpix
 engine-pdf = { git = "https://github.com/elenskye/engine-pdf", tag = "v1.0.1", features = ["pdfium", "fake"] }
 # 联网（1.3.0，decisions/0044）：共用的 engine-web（抓取、取正文、Tavily、渲染）；`render` 是脚本页的离屏 WebKit 渲染（只在 Mac 上）
-engine-web = { git = "https://github.com/elenskye/engine-web", tag = "v0.5.0", features = ["render"] }
-# 文本（1.3.0）：共用的 engine-txt（txt、Markdown 的编码和分段）
-engine-txt = { git = "https://github.com/elenskye/engine-txt", tag = "v0.3.3" }
+engine-web = { git = "https://github.com/elenskye/engine-web", tag = "v0.6.0", features = ["render"] }
+# 文本（1.3.0）：共用的 engine-txt（txt、Markdown、RTF、字幕、EPUB 的编码、分段、切块）
+engine-txt = { git = "https://github.com/elenskye/engine-txt", tag = "v0.4.0" }
 # 交给 engine-pdf 工具的 Mathpix 密钥用完清零（和引擎同一个版本）
 zeroize = "1.9"
 

@@ -207,6 +207,22 @@ pub fn kb_folder_forget(state: State<AppState>, folder: String) -> Result<(), St
 /// kb：文献页取回的 PDF 种进哪个库（空着：那份网页材料的家）；collection：新条目放进哪个集合
 #[tauri::command(async)]
 pub fn kb_to_library(app: AppHandle, state: State<AppState>, pdf: State<Arc<crate::pdf::index::Indexer>>, kb: Option<String>, materials: Vec<String>, collection: Option<i64>) -> Result<Vec<to_library::Imported>, String> {
+    let (out, lookups, read_pdfs) = to_library_with(&state, &|| crate::chat::run::default_model(&app), &|u| crate::chat::run::plant_web_kit(&app, u), kb.as_deref(), &materials, collection)?;
+    if !lookups.is_empty() {
+        crate::enqueue_lookups(&app, &lookups, "import");
+    }
+    if read_pdfs {
+        pdf.nudge();
+    }
+    index::start(&app);
+    Ok(out)
+}
+
+/// 造模型（认不出 DOI 的本机 PDF 让它读第一页）
+pub type ModelMaker<'a> = &'a dyn Fn() -> Result<(Box<dyn crate::gateway::Model>, crate::gateway::meter::Meter), String>;
+
+/// 导入文献库（不碰 Tauri，验收直接调）：`web_for` 给取文献页 PDF 的工具包。返回（每一份的结果, 要排进补全的条目, 有没有要后台读的 PDF）
+pub fn to_library_with(state: &AppState, make_model: ModelMaker, web_for: &dyn Fn(&str) -> crate::web::Web, kb: Option<&str>, materials: &[String], collection: Option<i64>) -> Result<(Vec<to_library::Imported>, Vec<i64>, bool), String> {
     let plans: Vec<(String, Result<to_library::Plan, String>)> = state.with_db(|c| Ok(materials.iter().map(|u| (u.clone(), to_library::plan(c, &state.paths.root, u))).collect()))?;
     if plans.iter().any(|(_, p)| p.is_ok()) {
         state.with_db(|c| crate::import::backup_before(c, &state.paths.backups).map(|_| ()))?;
@@ -220,26 +236,19 @@ pub fn kb_to_library(app: AppHandle, state: State<AppState>, pdf: State<Arc<crat
     for (uid, p) in plans {
         let r = match p {
             Err(e) => Err(e),
-            Ok(to_library::Plan::Pdf { material, uid, title, file, path }) => import_pdf(&app, &state, &mut model, &cancel, auto, collection, material, &uid, &title, &file, &path, &mut lookups),
-            Ok(to_library::Plan::Paper { material, uid, title, paper, url }) => import_paper(&app, &state, kb.as_deref(), collection, material, &uid, &title, &paper, url.as_deref(), auto, &cancel, &mut lookups),
+            Ok(to_library::Plan::Pdf { material, uid, title, file, path }) => import_pdf(make_model, state, &mut model, &cancel, auto, collection, material, &uid, &title, &file, &path, &mut lookups),
+            Ok(to_library::Plan::Paper { material, uid, title, paper, url }) => import_paper(web_for, state, kb, collection, material, &uid, &title, &paper, url.as_deref(), auto, &cancel, &mut lookups),
         };
         out.push(r.unwrap_or_else(|e| to_library::Imported { material: uid, status: "failed".into(), note: Some(e), ..Default::default() }));
         read_pdfs |= out.last().is_some_and(|x| x.pdf);
     }
-    if !lookups.is_empty() {
-        crate::enqueue_lookups(&app, &lookups, "import");
-    }
-    if read_pdfs {
-        pdf.nudge();
-    }
-    index::start(&app);
-    Ok(out)
+    Ok((out, lookups, read_pdfs))
 }
 
 /// 导一份本机 PDF（见 `kb::to_library`）
 #[allow(clippy::too_many_arguments)]
 fn import_pdf(
-    app: &AppHandle,
+    make_model: ModelMaker,
     state: &AppState,
     model: &mut Option<Result<(Box<dyn crate::gateway::Model>, crate::gateway::meter::Meter), String>>,
     cancel: &std::sync::atomic::AtomicBool,
@@ -289,7 +298,7 @@ fn import_pdf(
         (to_library::meta_of_file(file), "doi")
     } else {
         if model.is_none() {
-            *model = Some(crate::chat::run::default_model(app));
+            *model = Some(make_model());
         }
         match model.as_ref().map(|m| m.as_ref()) {
             Some(Ok((m, meter))) => match to_library::ask_model(m.as_ref(), meter, &file.name, &text, cancel) {
@@ -336,7 +345,7 @@ fn import_pdf(
 /// 导一个网页文献页（见 `kb::to_library`）：建条目；有 PDF 网址就取回、存成附件、种进知识库
 #[allow(clippy::too_many_arguments)]
 fn import_paper(
-    app: &AppHandle,
+    web_for: &dyn Fn(&str) -> crate::web::Web,
     state: &AppState,
     kb: Option<&str>,
     collection: Option<i64>,
@@ -372,7 +381,7 @@ fn import_paper(
     let mut out = to_library::Imported { status: "new".into(), item: Some(item), ..base };
     // 有 PDF 网址：取回存成附件，种进同一个知识库（站主 2026-11-30 定）
     let Some(pdf_url) = paper["pdf_url"].as_str().map(str::trim).filter(|u| u.starts_with("http")) else { return Ok(out) };
-    let web = crate::chat::run::plant_web_kit(app, pdf_url);
+    let web = web_for(pdf_url);
     let got = crate::web::download_pdf(&web, pdf_url, to_library::PAPER_PDF_MB, cancel).and_then(|bytes| {
         let dir = std::env::temp_dir().join(format!("pith-paper-{}", crate::common::new_uid()?));
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -418,21 +427,26 @@ fn pdf_name(url: &str, title: &str) -> String {
 pub fn kb_plant_url(app: AppHandle, state: State<AppState>, kb: Option<String>, url: String) -> Result<(Material, bool), String> {
     let url = url.trim().to_string();
     let web = crate::chat::run::plant_web_kit(&app, &url);
+    let saved = plant_url_with(&state, &web, kb.as_deref(), &url)?;
+    index::start(&app);
+    Ok(saved)
+}
+
+/// 种一个网址（不碰 Tauri，验收直接调）：`web` 是取网页的工具包
+pub fn plant_url_with(state: &AppState, web: &crate::web::Web, kb: Option<&str>, url: &str) -> Result<(Material, bool), String> {
     let stop = std::sync::atomic::AtomicBool::new(false);
-    let page = crate::web::fetch(&web, &*state, &url, None, crate::web::FetchArgs { fresh: true, render: false }, &stop)?;
+    let page = crate::web::fetch(web, state, url, None, crate::web::FetchArgs { fresh: true, render: false }, &stop)?;
     // 文中的图一起下好（面板里原位显示，命中时给能看图的模型）；下不了的照样种
     let blocks: Vec<i64> = state.with_db(|c| crate::web::store::blocks(c, page))?.into_iter().map(|b| b.id).collect();
-    let _ = crate::web::fetch_images_up_to(&web, &*state, &blocks, crate::web::IMAGES_PER_PLANT, &stop);
-    let saved = state.with_db(|c| {
+    let _ = crate::web::fetch_images_up_to(web, state, &blocks, crate::web::IMAGES_PER_PLANT, &stop);
+    state.with_db(|c| {
         let tx = Tx::begin(c)?;
         let now = now_iso();
-        let kb = kb_or_default(c, kb.as_deref(), &now)?;
+        let kb = kb_or_default(c, kb, &now)?;
         let r = store::plant_web(c, page, &kb, &now)?;
         tx.commit()?;
         Ok(r)
-    })?;
-    index::start(&app);
-    Ok(saved)
+    })
 }
 
 /// 本机文件这份材料的原文件（路径、格式、元数据）；不是本机文件是 None

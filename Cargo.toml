@@ -9,10 +9,4 @@ publish = false
 [profile.dev.package."*"]
 debug = false
 
-# 1.3.0 开发期间（decisions/0044）：engine-web 的 v0.6.0 还没发版、没推，先指本机的仓库；第 7 期装正式版前改回钉推上去的 tag
-[patch."https://github.com/elenskye/engine-web"]
-engine-web = { path = "../personal-engine-studio/engine-web" }
-
-# 1.3.0 第 3 期起：engine-txt 的 v0.4.0（切块……）还没发版、没推，同样先指本机的仓库；第 7 期改回钉推上去的 tag
-[patch."https://github.com/elenskye/engine-txt"]
-engine-txt = { path = "../personal-engine-studio/engine-txt" }
+# 开发期间要改用到的引擎、还没推 tag 时，在这里加 `[patch."<引擎的 git 地址>"]` 指本机的仓库；装正式版前拿掉、钉推上去的 tag（CLAUDE.md 规则 10）

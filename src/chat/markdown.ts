@@ -16,7 +16,14 @@ export type Seg =
   | { kind: "rule" }
   | { kind: "list"; ordered: boolean; items: string[] }
   | { kind: "quote"; lines: string[] }
+  | { kind: "table"; head: string[] | null; rows: string[][] }
   | { kind: "p"; lines: string[] };
+
+/** 表格的一行：「| a | b |」（模型常用来列清单，1.3.0 第 7 期在真窗口里看到画成了一串竖线）；至少两格 */
+const ROW = /^\s*\|.*\|\s*$/;
+/** 表头下面的分隔行：| --- | :---: | */
+const DIVIDER = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+const cells = (l: string) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
 
 /** 一段文字拆成几截：小标题、列表（- 或 1.）、「>」引文、普通的几行。模型常常只用单个换行把它们隔开 */
 export function segments(text: string): Seg[] {
@@ -25,7 +32,15 @@ export function segments(text: string): Seg[] {
     const last = out[out.length - 1];
     const head = headOf(l);
     const quote = /^\s*>\s?(.*)$/.exec(l);
-    if (RULE.test(l)) out.push({ kind: "rule" });
+    if (ROW.test(l) && cells(l).length >= 2) {
+      // 连着的几行是一张表；第二行是分隔行，第一行就是表头
+      if (DIVIDER.test(l)) {
+        if (last?.kind === "table" && !last.head && last.rows.length === 1) last.head = last.rows.pop()!;
+        continue;
+      }
+      if (last?.kind === "table") last.rows.push(cells(l));
+      else out.push({ kind: "table", head: null, rows: [cells(l)] });
+    } else if (RULE.test(l)) out.push({ kind: "rule" });
     else if (quote) {
       // 「>」引文：连着的几行是一段；空的「>」行只是分隔
       if (!quote[1].trim()) continue;

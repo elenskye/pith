@@ -729,3 +729,12 @@ fn searching_hands_back_the_pictures_of_the_hits() {
     assert_eq!(f.pictures.len(), 1, "命中的那一块后面有一张图");
     assert_eq!(f.pictures[0].caption, "搬运工");
 }
+
+/// 没有目录的长 PDF 按 20 页分的「章」有页码时不进位置（1.3.0 第 7 期真验收里看到「第 1–20 页 · 第 1 页」）；真的章名照写
+#[test]
+fn page_range_units_are_not_repeated_in_locations() {
+    let p = super::passages::Passage { unit_label: "第 1–20 页".into(), page: Some("1".into()), ..Default::default() };
+    assert_eq!(retrieve::locator(&p), "第 1 页");
+    let q = super::passages::Passage { unit_label: "Leaders".into(), page: Some("7".into()), ..Default::default() };
+    assert_eq!(retrieve::locator(&q), "Leaders · 第 7 页");
+}

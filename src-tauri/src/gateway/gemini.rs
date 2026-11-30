@@ -290,10 +290,15 @@ fn free_tier(body: &Value) -> Option<String> {
         return None;
     }
     let model = v.pointer("/quotaDimensions/model").and_then(Value::as_str).unwrap_or("这个模型");
-    let n = v["quotaValue"].as_str().unwrap_or("?");
+    // 次数有时是字符串、有时是数、有时不给（1.3.0 第 7 期看到不给的，以前写成「只能调 ? 次」）
+    let n = v["quotaValue"].as_str().map(str::to_string).or_else(|| v["quotaValue"].as_i64().map(|x| x.to_string()));
     let per = if id.contains("PerDay") { "每天" } else if id.contains("PerMinute") { "每分钟" } else { "每段时间" };
     let wait = super::http::retry_delay(body).map(|s| if s >= 3600 { format!("约 {} 小时 {} 分钟后恢复", s / 3600, s % 3600 / 60) } else if s >= 60 { format!("约 {} 分钟后恢复", s.div_ceil(60)) } else { format!("{s} 秒后恢复") }).unwrap_or_else(|| "过一阵恢复".into());
-    Some(format!("Google 的免费额度用完了：{model} 在免费层{per}只能调 {n} 次（问一句要调好几次），{wait}。可以先换别的模型；项目开了计费就没有这个限制。"))
+    let limit = match n {
+        Some(n) => format!("在免费层{per}只能调 {n} 次（问一句要调好几次）"),
+        None => format!("在免费层{per}的次数用完了"),
+    };
+    Some(format!("Google 的免费额度用完了：{model} {limit}，{wait}。可以先换别的模型；项目开了计费就没有这个限制。"))
 }
 
 pub fn error_message(status: u16, body: &Value, vertex: bool) -> String {

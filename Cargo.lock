@@ -1293,6 +1293,7 @@ dependencies = [
 [[package]]
 name = "engine-txt"
 version = "0.4.0"
+source = "git+https://github.com/elenskye/engine-txt?tag=v0.4.0#5463122e14ab8800fed1e663bdc2e1596358291a"
 dependencies = [
  "encoding_rs",
  "engine-core",
@@ -1305,6 +1306,7 @@ dependencies = [
 [[package]]
 name = "engine-web"
 version = "0.6.0"
+source = "git+https://github.com/elenskye/engine-web?tag=v0.6.0#c2299607c3b908f600940377d26a642b6b462e17"
 dependencies = [
  "chardetng",
  "dom_query",

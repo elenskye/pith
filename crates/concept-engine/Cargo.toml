@@ -10,5 +10,5 @@ research-engine = { path = "../research-engine" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
-# 读 EPUB（1.3.0 第 4 期，Pith decisions/0044）：共用的 engine-txt；开发期间根目录的 [patch] 指本机
-engine-txt = { git = "https://github.com/elenskye/engine-txt", tag = "v0.3.3" }
+# 读 EPUB（1.3.0 第 4 期，Pith decisions/0044）：共用的 engine-txt（和 src-tauri 同一个 tag）
+engine-txt = { git = "https://github.com/elenskye/engine-txt", tag = "v0.4.0" }

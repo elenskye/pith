@@ -453,3 +453,14 @@ fn free_tier_daily_quota_is_not_retried_and_says_when_it_comes_back() {
     assert_eq!(hits.load(Ordering::SeqCst), 1, "一天的额度用完了不重试");
     assert!(e.message.contains("免费层每天只能调 20 次") && e.message.contains("约 1 小时 31 分钟后恢复"), "{}", e.message);
 }
+
+/// 免费层的次数谷歌有时不给（1.3.0 第 7 期，Gemini 4 Argon）：不写「只能调 ? 次」
+#[test]
+fn free_tier_message_without_a_count() {
+    let body = json!({ "error": { "code": 429, "details": [
+        { "@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{ "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier", "quotaDimensions": { "model": "gemini-4-argon" } }] },
+        { "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "60300s" }
+    ] } });
+    let m = super::gemini::error_message(429, &body, false);
+    assert!(m.contains("gemini-4-argon 在免费层每天的次数用完了") && !m.contains('?'), "{m}");
+}

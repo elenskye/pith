@@ -275,7 +275,8 @@ pub fn item_by_doi(c: &Connection, doi: &str) -> Result<Option<i64>, String> {
 /// 建一条文献（在事务里）。字段照类型筛（`metadata::allowed`），来源记「知识库」
 pub fn create_item(c: &Connection, meta: &Meta, collection: Option<i64>, material: &str, via: &str) -> Result<(i64, Vec<DocRef>), String> {
     let id = edit::item_create(c, &meta.item_type, collection)?;
-    let extra_ok = |k: &str| ["url", "extra", "reportNumber", "ISSN", "university", "publisher", "language"].contains(&k);
+    // `container`（期刊 / 书名 / 会议名）由 `item_update` 照类型落到对的字段；`allowed` 只认落好的名字，以前把它筛掉了（1.3.0 第 7 期真验收里看到条目都没有刊名）
+    let extra_ok = |k: &str| ["container", "url", "extra", "reportNumber", "ISSN", "university", "publisher", "language"].contains(&k);
     let fields: BTreeMap<String, String> = meta.fields.iter().filter(|(k, v)| !v.trim().is_empty() && (crate::metadata::allowed(&meta.item_type, k) || extra_ok(k))).map(|(k, v)| (k.clone(), v.trim().to_string())).collect();
     let patch = ItemPatch { item_type: None, fields, creators: (!meta.creators.is_empty()).then(|| meta.creators.clone()) };
     let mut refs = edit::item_update(c, id, &patch)?;

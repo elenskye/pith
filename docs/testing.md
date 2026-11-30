@@ -264,7 +264,7 @@ PITH_LOCAL_MODELS=real PITH_BOOK_EN=local/wealth-of-nations/en-penguin-skinner.e
 PITH_LOCAL_MODELS=real PITH_API_KEY_FILE=<密钥文件> PITH_ACCEPT_DIR=local/acceptance-1.1.0/data PITH_BOOK_EN=local/wealth-of-nations/en-penguin-skinner.epub PITH_BOOK_ZH=local/wealth-of-nations/zh-yang-jingnian-2011.epub PITH_ROUNDS=anthropic,openai,deepseek cargo test -p pith real_chat_acceptance -- --ignored --nocapture
 ```
 
-- 前端的轻量 Markdown（`src/chat/markdown.test.ts`）：单个换行隔开的小标题、列表、段落按顺序拆开；整行加粗算小标题、行内的不算；`>` 引文连成一段。
+- 前端的轻量 Markdown（`src/chat/markdown.test.ts`）：单个换行隔开的小标题、列表、段落按顺序拆开；整行加粗算小标题、行内的不算；`>` 引文连成一段；表格（第二行是分隔行就认表头，一格的不算表，1.3.0 第 7 期）。
 - 页码不能一直往下带（`concept-engine/tests/text.rs` 的 `pages_are_not_carried_into_long_unpaged_chapters`）。
 
 ## 1.2.0 真实验收（第 7 期，`decisions/0043`）
@@ -279,6 +279,15 @@ PITH_LOCAL_MODELS=real PITH_API_KEY_FILE=<密钥文件> PITH_ACCEPT_DIR=local/ac
 
 ```bash
 PITH_DATA_DIR="$PWD/local/acceptance-1.2.0/data" PITH_REAL_MODEL=1 PITH_API_KEY_FILE=<密钥文件> /Applications/Pith.app/Contents/MacOS/pith
+```
+
+## 1.3.0 界面排查和真实验收（第 6、7 期，`decisions/0044`、`0046`）
+
+- **界面**：`?mock` 里用无头 Chrome（visual-atelier 的 `playwright-core`，`channel: "chrome"`）把知识库新的几处在 1280 × 800、900 × 560，亮、暗各截一遍；`reducedMotion: "reduce"` 下用 `document.getAnimations()` 列出还在跑的动画。`?mock` 换掉了 `convertFileSrc`、种的时候不走事务，看不出协议和备份的毛病：每版末尾在真窗口里点一遍（开发版是裸的可执行文件，整屏控制截不到，打 `pnpm tauri build --debug --bundles app`，`PITH_DATA_DIR` 指测试目录启动 `target/debug/bundle/macos/Pith.app/Contents/MacOS/pith`，用完删掉这个 `.app`，免得系统多认一个 Pith）。
+- **真实验收**（默认忽略；联网、花钱，上限 $5）：`chat/acceptance.rs` 的 `real_kb_acceptance`。`PITH_FOLDER` 的文件夹先列清单再一份一份种进知识库「资料」（和 App 同一个 `plant_all`）、本机 PDF 后台读完、`PITH_URLS`（逗号隔开）的网址种进来（`plant_url_with`）、补向量；`PITH_TO_LIBRARY`（题名里的字，逗号隔开）挑几份本机 PDF、网页文献页导入文献库（真模型读第一页，`PITH_LIB_MODEL`，默认 Sonnet 5.5），打印建出来的条目；`PITH_ROUNDS` 照 `KB_ROUNDS` 问（`thesis`、`thesis_follow`、`novel`、`subtitle`、`screenshot`、`screenshot_claude`、`epub`、`economist`、`scan`、`web_pages`、`notes`、`tavily`、`web_claude`）。都空着只建库（除了取网页不花钱）。材料在 `local/import-1.3.0/`（`SOURCES.md` 写了从哪来）。
+
+```bash
+PITH_LOCAL_MODELS=real PITH_API_KEY_FILE=<密钥文件> PITH_ACCEPT_DIR=$PWD/local/acceptance-1.3.0/data PITH_FOLDER=$PWD/local/import-1.3.0/资料 PITH_URLS=<网址,网址> PITH_ROUNDS=thesis,novel cargo test -p pith real_kb_acceptance -- --ignored --nocapture
 ```
 
 ## 换配色的帧（1.0.3，`decisions/0032`）

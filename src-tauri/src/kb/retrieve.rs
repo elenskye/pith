@@ -352,7 +352,8 @@ pub fn locator(p: &Passage) -> String {
         parts.push(p.loc.clone());
     } else if !p.key.is_empty() {
         parts.push(p.key.clone());
-    } else if !p.unit_label.is_empty() {
+    } else if !p.unit_label.is_empty() && !(p.page.is_some() && p.unit_label.starts_with("第 ") && p.unit_label.ends_with(" 页")) {
+        // 没有目录的长 PDF 按 20 页分的「章」（「第 1–20 页」）有页码时不写，免得「第 1–20 页 · 第 1 页」（1.3.0 第 7 期）
         parts.push(p.unit_label.clone());
     }
     if let Some(pg) = p.page.as_ref().filter(|s| !s.is_empty()) {
