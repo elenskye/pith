@@ -313,3 +313,44 @@ fn real_pages_fetch_render_and_find() {
     let e = fetch(&web, &state, "https://en.wikipedia.org/wiki/Pith_made_up_page", None, FetchArgs::default(), &never).unwrap_err();
     println!("没出现过的网址：{e}");
 }
+
+#[test]
+fn a_planted_url_is_refetched_into_the_same_material_and_keeps_unchanged_passages() {
+    let (_dir, state, ..) = library_with_books("web-plant");
+    let never = AtomicBool::new(false);
+    let seen = || {
+        let s = Arc::new(engine_web::SeenUrls::new());
+        s.add(BULLETIN);
+        s
+    };
+    let kb = state.with_db(|c| crate::kb::store::kb_create(c, "收网页", "", "2026-11-30T10:00:00Z")).unwrap();
+    let first = mock(&state.paths.root, seen(), Arc::new(net::Fixtures { round: 1 }));
+    let a = fetch(&first, &state, BULLETIN, None, FetchArgs { fresh: true, ..Default::default() }, &never).unwrap();
+    let (m, updated) = state.with_db(|c| crate::kb::store::plant_web(c, a, &kb, "2026-11-30T10:00:00Z")).unwrap();
+    assert!(!updated);
+    assert_eq!((m.kind.as_str(), m.url.as_deref()), ("web", Some(BULLETIN)));
+    let before = state.with_db(|c| crate::kb::passages::all(c, m.id)).unwrap();
+    assert!(before.iter().all(|p| p.anchor.is_some()) && before.iter().any(|p| !p.loc.is_empty()));
+    // 网页改了一个数、再种一次：同一份材料指向新的一版，没改的段 id 不变
+    let second = mock(&state.paths.root, seen(), Arc::new(net::Fixtures { round: 2 }));
+    let b = fetch(&second, &state, BULLETIN, None, FetchArgs { fresh: true, ..Default::default() }, &never).unwrap();
+    assert_ne!(a, b);
+    let (again, updated) = state.with_db(|c| crate::kb::store::plant_web(c, b, &kb, "2026-11-30T11:00:00Z")).unwrap();
+    assert!(updated);
+    assert_eq!((again.uid.as_str(), again.source_ref.as_deref()), (m.uid.as_str(), Some(b.to_string().as_str())));
+    let after = state.with_db(|c| crate::kb::passages::all(c, m.id)).unwrap();
+    let kept = before.iter().filter(|p| after.iter().any(|q| q.id == p.id && q.text == p.text)).count();
+    assert!(kept > 0 && kept < before.len(), "没改的段留着 id，改了数的那段换了：{kept}/{}", before.len());
+}
+
+#[test]
+fn listing_pages_are_told_to_the_model() {
+    let (_dir, state, ..) = library_with_books("web-listing");
+    let page = state
+        .with_db(|c| {
+            store::save(c, &store::NewPage { url: "https://news.example.invalid/list", final_url: "https://news.example.invalid/list", title: "新闻", sha256: "ab", ext: "html", kind: "html", fetched_at: "2026-11-30T10:00:00Z", listing: true, blocks: vec![store::NewBlock { role: "body".into(), text: "一条".into(), ..Default::default() }], ..Default::default() }, None)
+        })
+        .unwrap();
+    let text = state.with_db(|c| render(c, page, None)).unwrap();
+    assert!(text.contains("看着是列表页"), "{text}");
+}

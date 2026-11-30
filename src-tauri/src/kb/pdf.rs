@@ -162,7 +162,7 @@ pub fn blocks(c: &Connection, attachment: i64) -> Result<Option<Vec<Block>>, Str
         let (key, label) = units.of(p.index);
         let page = Some(page_label(p));
         for b in page_blocks(&p.text) {
-            out.push(Block { role: b.role, key: String::new(), unit_key: key.clone(), unit_label: label.clone(), page: page.clone(), text: b.text, attachment: Some(attachment), pdf_page: Some(p.index as i64) });
+            out.push(Block { role: b.role, unit_key: key.clone(), unit_label: label.clone(), page: page.clone(), text: b.text, attachment: Some(attachment), pdf_page: Some(p.index as i64), ..Block::default() });
         }
     }
     Ok(Some(out))

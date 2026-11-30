@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, Manager, State};
 
+use super::files;
 use super::index::{self, IndexStatus, Indexer};
 use super::pdf as pdfkb;
 use super::read::{self, View};
@@ -41,6 +42,17 @@ pub fn kb_materials(state: State<AppState>, kb: Option<String>) -> Result<Vec<Ma
     state.with_db(|c| store::materials(c, kb.as_deref()))
 }
 
+/// 没给库：第一个知识库，没有就建一个「随手存」
+fn kb_or_default(c: &rusqlite::Connection, kb: Option<&str>, now: &str) -> Result<String, String> {
+    if let Some(k) = kb.filter(|k| !k.is_empty()) {
+        return Ok(k.to_string());
+    }
+    Ok(match store::kbs_list(c)?.first() {
+        Some(k) => k.uid.clone(),
+        None => store::kb_create(c, "随手存", "对话里存下的回答和随手种进来的东西", now)?,
+    })
+}
+
 /// 种进知识库。kb 是空的：种进第一个知识库，没有就建一个「随手存」。种好在后台补向量
 #[tauri::command(async)]
 pub fn kb_material_add(app: AppHandle, state: State<AppState>, material: Material) -> Result<Material, String> {
@@ -48,12 +60,7 @@ pub fn kb_material_add(app: AppHandle, state: State<AppState>, material: Materia
         let tx = Tx::begin(c)?;
         let now = now_iso();
         let mut m = material;
-        if m.kb.is_empty() {
-            m.kb = match store::kbs_list(c)?.first() {
-                Some(k) => k.uid.clone(),
-                None => store::kb_create(c, "随手存", "对话里存下的回答和随手种进来的东西", &now)?,
-            };
-        }
+        m.kb = kb_or_default(c, Some(&m.kb), &now)?;
         if m.source_kind.as_deref() == Some(pdfkb::SOURCE)
             && let Some(a) = m.source_ref.as_deref().and_then(|r| r.parse::<i64>().ok())
         {
@@ -127,6 +134,65 @@ pub fn kb_save_web(app: AppHandle, state: State<AppState>, page: i64, kb: Option
     })?;
     index::start(&app);
     Ok(saved)
+}
+
+/// 种本机文件进知识库（1.3.0 第 3 期，`kb::files`）：一份一份读（锁外面）、存一份进 Pith、切块；读不了的写明为什么，别的照种。
+/// 同一条路径改过了：更新同一份材料；同样的内容：就是那一份。kb 空着：第一个知识库，没有就建「随手存」
+#[tauri::command(async)]
+pub fn kb_plant_files(app: AppHandle, state: State<AppState>, kb: Option<String>, paths: Vec<String>) -> Result<Vec<files::Planted>, String> {
+    let store_dir = files::store_at(&state.paths.root);
+    let kb = state.with_db(|c| kb_or_default(c, kb.as_deref(), &now_iso()))?;
+    let mut out = Vec::new();
+    for p in paths {
+        let path = std::path::PathBuf::from(&p);
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(&p).to_string();
+        let done = files::read(&path).and_then(|r| {
+            store_dir.put(&r.bytes, &r.ext)?;
+            state.with_db(|c| {
+                let tx = Tx::begin(c)?;
+                let planted = files::plant(c, &r, &kb, &now_iso())?;
+                tx.commit()?;
+                Ok(planted)
+            })
+        });
+        out.push(done.unwrap_or_else(|e| files::Planted { name, status: "failed".into(), material: None, error: Some(e) }));
+    }
+    index::start(&app);
+    Ok(out)
+}
+
+/// 种一个网址进知识库（1.3.0 第 3 期）：取回（engine-web，脚本页渲染、本机没取到让 Tavily、Claude 取），存成网页快照材料。
+/// 以前种过、存过同一个网址：重抓、同一份材料换成新的一版，块按段落编号对回。返回（材料, 是不是更新了以前的）
+#[tauri::command(async)]
+pub fn kb_plant_url(app: AppHandle, state: State<AppState>, kb: Option<String>, url: String) -> Result<(Material, bool), String> {
+    let url = url.trim().to_string();
+    let web = crate::chat::run::plant_web_kit(&app, &url);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let page = crate::web::fetch(&web, &*state, &url, None, crate::web::FetchArgs { fresh: true, render: false }, &stop)?;
+    let saved = state.with_db(|c| {
+        let tx = Tx::begin(c)?;
+        let now = now_iso();
+        let kb = kb_or_default(c, kb.as_deref(), &now)?;
+        let r = store::plant_web(c, page, &kb, &now)?;
+        tx.commit()?;
+        Ok(r)
+    })?;
+    index::start(&app);
+    Ok(saved)
+}
+
+/// 本机文件这份材料的原文件（路径、格式、元数据）；不是本机文件是 None
+#[tauri::command]
+pub fn kb_file_info(state: State<AppState>, material: String) -> Result<Option<files::FileRow>, String> {
+    state.with_db(|c| files::of_material(c, &material))
+}
+
+/// 「打开原文件」：用系统默认的程序开（Word 的在 Word 里开）；原文件不在了开存进来的那一份
+#[tauri::command(async)]
+pub fn kb_open_file(app: AppHandle, state: State<AppState>, material: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let path = state.with_db(|c| files::open_target(c, &state.paths.root, &material))?;
+    app.opener().open_path(path.display().to_string(), None::<&str>).map_err(|e| format!("打不开：{e}"))
 }
 
 #[tauri::command(async)]

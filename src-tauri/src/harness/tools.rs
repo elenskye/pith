@@ -8,6 +8,8 @@
 //!   `web_find`（在一页里找字）交给 engine-web，文中的图给能看图的模型；
 //! - PDF：engine-pdf 的 `pdf_*`（1.2.0 第 2 期，`crate::pdf::tools`）：说明和参数照引擎的清单，文件写文献库里的 `PDF-12`。
 //!   页图（1.2.0 第 3 期）只给能看图的模型：`pdf_render`、`pdf_read` 的 images，`kb_search` 命中 PDF 的段落自动附那几页（最多 4 张）。
+//! - 文件：engine-txt 的 `txt_info`、`txt_outline`、`txt_read`、`txt_find`（1.3.0 第 3 期，`crate::kb::files`）：读知识库里的本机文件
+//!   （txt、Markdown、RTF、字幕），文件写 `FILE-3`（`kb_search`、`kb_read` 给的），说明和参数照引擎的清单。
 //!
 //! 只读的（计算、查知识库、查文献库、联网、子代理）一批里并行跑，最多 `Limits::parallel` 个一起；问题卡、交付卡按顺序。
 //! 工具名用英文（各家接口都认），说明用中文。工具是 Rust 写的，只做程序该做的：给数、给条目，不规定回答怎么写（`0030`）。
@@ -38,6 +40,10 @@ pub trait Env: Send + Sync {
     }
     /// 文献库里的 PDF（engine-pdf 的工具，1.2.0）：交回给模型看的文字和页图（`vision` 才给图）
     fn pdf(&self, name: &str, _input: &Value, _vision: bool) -> Result<Said, String> {
+        Err(format!("这里用不了 {name}。"))
+    }
+    /// 知识库里的本机文件（engine-txt 的 `txt_*`，1.3.0）：交回给模型看的文字
+    fn txt(&self, name: &str, _input: &Value) -> Result<String, String> {
         Err(format!("这里用不了 {name}。"))
     }
 }
@@ -258,6 +264,11 @@ pub static TOOLS: &[Tool] = &[
     Tool { plugin: "PDF", name: "pdf_mathpix_quote", description: "", schema: || crate::pdf::tools::params("pdf_mathpix_quote", true), read_only: true },
     // 花钱：按顺序跑，子代理不给
     Tool { plugin: "PDF", name: "pdf_mathpix", description: "", schema: || crate::pdf::tools::params("pdf_mathpix", true), read_only: false },
+    // 文件（1.3.0）：engine-txt 的 txt_*，读知识库里的本机文件（FILE-3）；说明和参数从引擎的清单来
+    Tool { plugin: "文件", name: "txt_info", description: "", schema: || crate::kb::files::tool_params("txt_info"), read_only: true },
+    Tool { plugin: "文件", name: "txt_outline", description: "", schema: || crate::kb::files::tool_params("txt_outline"), read_only: true },
+    Tool { plugin: "文件", name: "txt_read", description: "", schema: || crate::kb::files::tool_params("txt_read"), read_only: true },
+    Tool { plugin: "文件", name: "txt_find", description: "", schema: || crate::kb::files::tool_params("txt_find"), read_only: true },
 ];
 
 /// 一次对话能用的工具（子代理用的是去掉问题卡、交付卡、再派的一份）
@@ -287,12 +298,12 @@ impl Toolbox {
         self.tools()
             .filter(|t| vision || t.name != "pdf_render")
             .map(|t| {
-                let pdf = t.description.is_empty();
-                ToolSpec {
-                    name: t.name.into(),
-                    description: if pdf { crate::pdf::tools::description(t.name, vision) } else { t.description.into() },
-                    input_schema: if pdf { crate::pdf::tools::params(t.name, vision) } else { (t.schema)() },
-                }
+                let (description, input_schema) = match t.plugin {
+                    "PDF" => (crate::pdf::tools::description(t.name, vision), crate::pdf::tools::params(t.name, vision)),
+                    "文件" => (crate::kb::files::tool_spec(t.name).map(|s| s.description).unwrap_or_default(), (t.schema)()),
+                    _ => (t.description.into(), (t.schema)()),
+                };
+                ToolSpec { name: t.name.into(), description, input_schema }
             })
             .collect()
     }
@@ -451,6 +462,19 @@ impl Toolbox {
                     Err(e) => ToolOut::error(e),
                 }
             }
+            n if n.starts_with("txt_") => {
+                let file = s("file");
+                let (kind, what) = match n {
+                    "txt_read" => ("read", format!("读了 {file}{}", txt_range(input))),
+                    "txt_find" => ("search", format!("在 {file} 里找「{}」", short(&s("query"), 20))),
+                    "txt_outline" => ("lib", format!("看了 {file} 的目录")),
+                    _ => ("lib", format!("看了 {file} 的格式和信息")),
+                };
+                match ctx.env.txt(n, input) {
+                    Ok(text) => ToolOut::ok(text, Step::new(kind, what)),
+                    Err(e) => ToolOut::error(e),
+                }
+            }
             "web_fetch" => {
                 let from = input.get("from").and_then(Value::as_str).and_then(|h| h.trim().trim_start_matches(['W', 'w']).parse().ok());
                 let flag = |k: &str| input.get(k).and_then(Value::as_bool).unwrap_or(false);
@@ -517,6 +541,24 @@ fn format_hits(q: &str, hits: &[LibHit]) -> String {
         out.push_str("（PDF 里的字是后台读出来的，扫描页是本机识别的。要读那几页用 pdf_read。）\n");
     }
     out
+}
+
+/// 步骤里写的范围（txt_read）：「第 120–135 行」「「第3回」」「00:12:00 起」
+fn txt_range(input: &Value) -> String {
+    let g = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+    if let Some(l) = g("lines") {
+        format!(" 第 {l} 行")
+    } else if let Some(x) = g("section") {
+        format!("「{}」", short(x, 16))
+    } else if let Some(t) = g("time") {
+        format!(" {t}")
+    } else if let Some(c) = g("cues") {
+        format!(" 第 {c} 条字幕")
+    } else if let Some(p) = g("pages") {
+        format!(" 第 {p} 页")
+    } else {
+        String::new()
+    }
 }
 
 /// 步骤里写的页：「第 3–5 页」

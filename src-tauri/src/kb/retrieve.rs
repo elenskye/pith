@@ -39,6 +39,10 @@ pub struct Source {
     pub url: Option<String>,
     /// 书是译本（连着原著）
     pub translation: bool,
+    /// 本机文件给模型的编号（engine-txt 读得了的才有，「FILE-3」，`txt_*` 工具用）
+    pub file: Option<String>,
+    /// 种进来的本机文件（页边注里「打开原文件」）
+    pub local_file: bool,
 }
 
 pub fn source(c: &Connection, material: i64) -> Result<Source, String> {
@@ -63,7 +67,18 @@ pub fn source(c: &Connection, material: i64) -> Result<Source, String> {
         (Some("concept_text"), Some(r)) => c.query_row("SELECT original_id IS NOT NULL FROM concept_texts WHERE uid = ?1", [r], |r| r.get::<_, bool>(0)).optional().map_err(err)?.unwrap_or(false),
         _ => false,
     };
-    Ok(Source { id: material, uid, kind, title, sub, kb, item, url, translation })
+    let file = super::files::tool_id(c, sk.as_deref(), sr.as_deref())?;
+    let url = match url {
+        Some(u) => Some(u),
+        // 存下的网页：网页里写的原来的网址
+        None if sk.as_deref() == Some(super::files::SOURCE) => match sr.as_deref().and_then(|r| r.parse::<i64>().ok()) {
+            Some(id) => super::files::file(c, id)?.and_then(|f| f.meta["pageUrl"].as_str().map(str::to_string)),
+            None => None,
+        },
+        None => None,
+    };
+    let local_file = sk.as_deref() == Some(super::files::SOURCE);
+    Ok(Source { id: material, uid, kind, title, sub, kb, item, url, translation, file, local_file })
 }
 
 /// 书的对面（原著 ↔ 译本）：对面的材料、对齐、这一边是不是原著
@@ -327,7 +342,10 @@ pub fn search(db: &impl Db, local: &LocalModels, query: &str, kbs: &[String], li
 /// 一段的出处：段落号 · 第几页（没有段落号的写章名）
 pub fn locator(p: &Passage) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if !p.key.is_empty() {
+    // 1.3.0：本机文件、网页、引擎切的正文写引擎给的位置（「〈小标题〉第 3 段」「第 120–135 行」「00:12:03–00:12:30」）
+    if !p.loc.is_empty() {
+        parts.push(p.loc.clone());
+    } else if !p.key.is_empty() {
         parts.push(p.key.clone());
     } else if !p.unit_label.is_empty() {
         parts.push(p.unit_label.clone());
@@ -378,7 +396,8 @@ pub fn format(q: &str, f: &Found) -> String {
     }
     for h in &f.hits {
         let unit = if h.passage.unit_label.is_empty() || h.passage.key.is_empty() { String::new() } else { format!(" · {}", h.passage.unit_label) };
-        out.push_str(&format!("\n[P{}] {} [材料 {}] · {}{unit}{}\n{}\n", h.passage.id, title_line(&h.source), h.source.id, locator(&h.passage), pdf_at(&h.passage), clip(&h.passage.text, CLIP)));
+        let file = h.source.file.as_ref().map(|f| format!(" · {f}")).unwrap_or_default();
+        out.push_str(&format!("\n[P{}] {} [材料 {}{file}] · {}{unit}{}\n{}\n", h.passage.id, title_line(&h.source), h.source.id, locator(&h.passage), pdf_at(&h.passage), clip(&h.passage.text, CLIP)));
         if let (Some(first), Some(ps)) = (h.pair.first(), &h.pair_source) {
             let handles = h.pair.iter().map(|p| format!("P{}", p.id)).collect::<Vec<_>>().join(", ");
             let text = h.pair.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
@@ -403,21 +422,26 @@ pub fn list_materials(c: &Connection, kbs: &[String]) -> Result<String, String> 
     if !kbs.is_empty() && scope.is_empty() {
         return Ok("勾的知识库里还没有材料。".into());
     }
-    let mut st = c.prepare("SELECT m.id, m.kind, m.title, m.sub, (SELECT COUNT(*) FROM passages p WHERE p.material_id = m.id AND p.role IN ('body','sidenote','note','guide')) FROM kb_materials m ORDER BY m.tended_at DESC, m.id DESC").map_err(err)?;
-    let rows: Vec<(i64, String, String, String, i64)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    let mut st = c
+        .prepare("SELECT m.id, m.kind, m.title, m.sub, (SELECT COUNT(*) FROM passages p WHERE p.material_id = m.id AND p.role IN ('body','sidenote','note','guide')), m.source_kind, m.source_ref FROM kb_materials m ORDER BY m.tended_at DESC, m.id DESC")
+        .map_err(err)?;
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(i64, String, String, String, i64, Option<String>, Option<String>)> =
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
     let rows: Vec<_> = rows.into_iter().filter(|r| scope.is_empty() || scope.contains(&r.0)).collect();
     if rows.is_empty() {
         return Ok("知识库里还没有材料。".into());
     }
     let mut out = format!("{}里有 {} 份材料：\n", if kbs.is_empty() { "知识库" } else { "勾的知识库" }, rows.len());
-    for (id, kind, title, sub, n) in rows.iter().take(60) {
+    for (id, kind, title, sub, n, sk, sr) in rows.iter().take(60) {
         let sub = if sub.is_empty() { String::new() } else { format!(" {sub}") };
-        out.push_str(&format!("[材料 {id}] {} 《{title}》{sub} · {n} 段\n", kind_name(kind)));
+        let file = super::files::tool_id(c, sk.as_deref(), sr.as_deref())?.map(|f| format!(" · {f}")).unwrap_or_default();
+        out.push_str(&format!("[材料 {id}{file}] {} 《{title}》{sub} · {n} 段\n", kind_name(kind)));
     }
     if rows.len() > 60 {
         out.push_str(&format!("……还有 {} 份没列出来。\n", rows.len() - 60));
     }
-    out.push_str("（kb_read 加 material 看一份材料的目录；kb_search 给搜索词找段落。）");
+    out.push_str("（kb_read 加 material 看一份材料的目录；kb_search 给搜索词找段落。写着 FILE 编号的本机文件，也能用 txt_outline、txt_read、txt_find 按行、按章、按时间读原文件。）");
     Ok(out)
 }
 

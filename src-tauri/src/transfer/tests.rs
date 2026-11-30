@@ -65,6 +65,11 @@ pub(crate) fn rich_library(name: &str) -> Lib {
     crate::concept::tests::sample(&c, &paths.backups, id);
     // 1.0.2：对话、角色、知识库
     crate::chat::tests::sample(&c);
+    // 1.3.0：种进知识库的本机文件（kb_files；块带引擎的编号和位置）
+    let md = dir.join("分工.md");
+    std::fs::write(&md, "# 分工\n\n第一段，讲熟练。\n\n## 市场\n\n第二段，讲市场的范围。\n").unwrap();
+    let kb: String = c.query_row("SELECT uid FROM knowledge_bases ORDER BY id LIMIT 1", [], |r| r.get(0)).unwrap();
+    crate::kb::files::plant(&c, &crate::kb::files::read(&md).unwrap(), &kb, "2026-11-30T10:00:00.000Z").unwrap();
     crate::search::rebuild(&c).unwrap();
     Lib { _dir: dir, paths, c }
 }

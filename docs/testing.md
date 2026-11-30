@@ -244,6 +244,13 @@ PITH_LOCAL_MODELS=real PITH_BOOK_EN=local/wealth-of-nations/en-penguin-skinner.e
 
   维基百科一页（几百段、读到的那几段旁边下几张图、`web_find` 带编号）、crates.io（只有脚本外壳，WebKit 渲染后有正文）、没出现过的网址不取。
 
+## 网址和本机文件进知识库（1.3.0 第 3 期，`decisions/0044`）
+
+- **`kb/tests.rs`**（临时目录里自己写的文件）：Markdown 种进来（标题单独一块、位置「〈小标题〉第 1–2 段」、存的那一份只读、`FILE-3` 出现在列表和检索结果里、页边注带「打开原文件」）；改一段再种（同一份材料、没改的块 id 不变）；同样内容别的路径（就是那一份、多一个库）；打开原文件（原来的不在了开存的那一份）；字幕（时间点）、GBK 纯文本（行号、认出编码）、Word（docx-engine 的样本，小标题和段）、存下的网页（`saved from url` 认回原网址、网页快照）；`txt_outline`、`txt_read`（按回目）、`txt_find`，编号不对、路径的拒绝；以前的材料照旧按空行切、正文改了才换。
+- **`web/tests.rs`**：网址种进来、网页改了再种（同一份材料、没改的段 id 不变）；列表页告诉模型。
+- engine-txt 的切块在引擎仓库测（`tests/chunks.rs`：每份生成样本、几种块大小下字不丢不重、不超上限、编号不重）；engine-web 的 `page_url` 在 `tests/toolkit.rs`。
+- 浏览器预览（`?mock`）：知识库「种进来」的「本机文件…」（模拟四份，一份 .doc 读不了）、「网址…」；本机文件面板里的位置、「打开原文件」、原文件路径。
+
 ## 1.1.0 真实验收（第 5 期，`decisions/0040`）
 
 默认忽略；联网、花钱（上限 $20，这一次 $0.63）。和 App 走同一条路（网关的真模型、`ChatEnv`、本机检索、真联网），回答存进 `PITH_ACCEPT_DIR` 的对话，打包版设 `PITH_DATA_DIR` 指过去能看。第一次跑会解析两本书、迁进暂存箱、补向量（约 6 分钟）；书的解析器版本变了会先「重新解析」。密钥文件每行 `名字=密钥`（`anthropic=…`、`openai=…`、`deepseek=…`、`google=…`）。轮次：`anthropic`、`followup`（接着 anthropic 那段对话问）、`openai`、`deepseek`、`google`、`google_lite`、`chapter`、`longchapter`（长章交给子代理）、`web`、`web_openai`、`web_deepseek`、`web_google`、`web_google_lite`；Vertex 的 `vertex`、`vertex_lite`、`web_vertex` 要 `PITH_VERTEX_PROJECT=<项目 ID>`（区域 `PITH_VERTEX_LOCATION`，空着是 global），认证用 gcloud 的 ADC。每一轮的对话模型是清单 id（`chat/acceptance.rs` 的 `ROUNDS`），子代理用那一家最强的，思考照清单的默认。每一轮打印状态行、怎么结束的、花费和缓存、引用编号对上几个、回答。

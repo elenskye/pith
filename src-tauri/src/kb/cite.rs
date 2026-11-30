@@ -218,6 +218,8 @@ pub struct Cite {
     pub pdf_page: Option<i64>,
     /// 网页这一段后面的图（下载了的，1.3.0）：界面用 `rl-file://localhost/web-image/<id>` 显示
     pub images: Vec<CiteImage>,
+    /// 出自种进知识库的本机文件（1.3.0）：页边注里「打开原文件」
+    pub open_file: bool,
     #[serde(skip)]
     pub key: Option<Handle>,
 }
@@ -270,6 +272,7 @@ pub fn cites(c: &Connection, ids: &[Handle]) -> Result<Vec<Cite>, String> {
                     attachment: p.attachment,
                     pdf_page: p.pdf_page,
                     images: Vec::new(),
+                    open_file: src.local_file,
                     key: Some(*id),
                 });
             }
@@ -310,6 +313,7 @@ pub fn cites(c: &Connection, ids: &[Handle]) -> Result<Vec<Cite>, String> {
                     attachment: None,
                     pdf_page: None,
                     images,
+                    open_file: false,
                     key: Some(*id),
                 });
             }

@@ -62,7 +62,8 @@ pith/
 │       ├── chat/               对话、角色（1.0.2，`0031`）：store（对话、消息、角色；内置四个角色；对话历史并上以前的调查和研究）、
 │       │                       run（一回回答：后台跑 Agent 循环、`chat_live` 给进度、跑完存成一条消息，回答里的段落编号换成 [n] 和页边注；
 │       │                       给模型看的对话由存下的拼出来；工具环境 AppEnv：文献库、知识库）、commands（`chat_*`、`role_*`）
-│       ├── kb/                 知识库（1.0.2 建表，1.1.0 第 3 期能检索，`0038`）：store（知识库、材料进几个库、能种进来的、1.1.0 的升级：并重复、书迁进来）、pdf（文献库的 PDF 种进来、按页切块、亮出一段的框，1.2.0 第 3 期）、
+│       ├── kb/                 知识库（1.0.2 建表，1.1.0 第 3 期能检索，`0038`）：store（知识库、材料进几个库、能种进来的、1.1.0 的升级：并重复、书迁进来；网址种进来）、pdf（文献库的 PDF 种进来、按页切块、亮出一段的框，1.2.0 第 3 期）、
+│       │                       files（本机文件种进来：存一份、引擎读、切块、给模型的 txt_*，1.3.0 第 3 期）、
 │       │                       passages（段落块：书一段一块、别的按空行切；读一章、上下文、目录）、index（search.db 的按词索引和本机向量，后台补）、
 │       │                       retrieve（按意思 + 按词 → 重排，带对照译文）、read（kb_read、面板、子代理读整章）、cite（[P123] → [n]、页边注）、
 │       │                       align（向量齐了用相似度重新对齐）、commands（`kb_*`）
@@ -180,6 +181,21 @@ pith/
 - 工具接口 `harness::tools::Env`：App 里是 `chat::run::ChatEnv`（不碰 Tauri，真实验收也用它）：文献库 `library::items_list`、`item_get`；知识库 `kb::retrieve`、`kb::read`（范围是这段对话勾的库）；联网 `web`（第一次用到才造、才读密钥）。测试里是假的。
 - 跑完：回答里的 `[P123]`、`[W12]` 查库换成 `[1]`（范围 `[P12–P15]` 换成 `[a]–[b]`）、页边注存进 body 的 `cites`（`kb::cite`）；交付卡的正文换好编号、附出处。
 - 回答是哪些字（`harness::answer_text`）：最后一次查、读、算以后模型写的，跟着交付卡、问题卡写的也算（1.1.0 验收里 DeepSeek 把回答和交付卡写在同一轮）；跟着只读工具写的「我查一下」清掉。
+
+## 网址和本机文件进知识库（1.3.0 第 3 期，`decisions/0044`）
+
+```
+种进来 › 本机文件…（kb_plant_files）─▶ kb::files::read（锁外面）：按扩展名认格式 ─▶ engine-txt（txt、Markdown、RTF、字幕）/ engine-web 取正文（存下的 .html）/ docx-engine（Word；.doc 先 textutil 转 .docx）
+   ─▶ 单元 → engine-txt 切块（标题单独一块，正文每块 ≤ 600 字）、网页一段一块；每块记引擎的编号（anchor）和 Pith 写法的位置（loc）
+   ─▶ 存一份（数据目录/kb/files/，按 SHA-256、只读）─▶ kb::files::plant（锁里、一个事务）：kb_files + 材料（source_kind = file）+ passages::write
+种进来 › 网址…（kb_plant_url）─▶ web::fetch（engine-web，脚本页渲染，本机没取到让 Tavily、Claude 取）─▶ web_pages ─▶ kb::store::plant_web（网页快照材料）
+```
+
+- **再种一次**：同一条路径（文件改过了）更新同一份材料；同样的内容（哪条路径都一样）就是那一份，放进这个库；同一个网址（种过的、对话里存过的）重抓、同一份材料指向新的一版。块按编号对回（`passages::write`：块都有 `anchor` 时按它对，不然按位置），没改的块 id 不变、引用照旧对得上。
+- **以前的材料照旧**：`kb_materials.chunking` 是 0 的（1.3.0 以前种的笔记、回答、报告）照旧按空行切；新种的、改了正文的（`chunking = 1`）用 engine-txt 当 Markdown 切。本机文件的块只由种进来写，启动时的补切、改标题都不碰。
+- **引用和面板**：`retrieve::locator` 先写 `loc`；页边注「知识库里这一段」到面板那一段、「打开原文件」（`kb_open_file`：原来的路径还在开原来的，不在了开存进来的那一份）、存下的网页有原网址时「打开网页」（`Material.url`）。
+- **给模型的「文件」一组**：engine-txt 的 `txt_info`、`txt_outline`、`txt_read`、`txt_find`（`kb::files::call_tool`，说明照引擎的清单、补一句怎么写 file）。文件写 `FILE-3`（`kb_files.id`），`kb_search`、`kb_read` 列材料时写着；只放行知识库里 engine-txt 认的格式（Word、存下的网页用 `kb_read`）。子代理也有。
+- 存下的网页认出原来的网址靠 engine-web 的 `Article::page_url`（`saved from url`、`canonical`、`og:url`）；网页记 `listing`，对话里取回列表页时告诉模型没合并下一页。
 
 ## 知识库检索（1.1.0 第 3 期，`decisions/0038`）
 

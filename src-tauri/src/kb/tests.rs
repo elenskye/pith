@@ -93,18 +93,27 @@ fn bodies_are_cut_into_passages_that_keep_their_ids() {
     assert_eq!(ps[1].text, "短的一句。\n\n又一句短的。", "太短的并在一起");
     assert!(ps.iter().filter(|p| p.text.starts_with("分工受市场")).count() >= 2, "太长的在句末拆开");
     assert!(ps.iter().all(|p| p.text.chars().count() <= 1600));
-    assert_eq!(ps.last().unwrap().unit_label, "后来的人", "小标题下面的块记在它名下");
-    // 按词找得到；改了正文：没变的块 id 不变，变了的重新进索引
+    // 1.3.0 起新种的材料用 engine-txt 切：小标题下面的块记在整条标题路径名下，块带编号和位置
+    assert_eq!(ps.last().unwrap().unit_label, "斯密 › 后来的人", "小标题下面的块记在它名下");
+    assert_eq!(ps.last().unwrap().loc, "〈斯密 › 后来的人〉第 1 段");
+    assert!(ps.iter().all(|p| p.anchor.is_some()));
+    assert!(ps.iter().filter(|p| p.role == "body").all(|p| p.text.chars().filter(|c| !c.is_whitespace()).count() <= super::files::CHUNK_CHARS));
+    // 按词找得到；改了正文：没变的块 id 不变（按引擎的编号对回），变了的重新进索引
     let hit = index::keyword(&c, "Stigler", &[], 5).unwrap();
     assert_eq!(hit.len(), 1);
     let stigler = hit[0].0;
-    let changed = body.replace("短的一句。", "改过的一句。");
+    let changed = body.replace("又一句短的。", "又一句改过的。");
     store::material_update(&c, &m.uid, "读书笔记", &changed, 0, NOW).unwrap();
     let after = passages::all(&c, m.id).unwrap();
-    assert_eq!(after.iter().map(|p| p.id).collect::<Vec<_>>(), ps.iter().map(|p| p.id).collect::<Vec<_>>());
+    assert_eq!(after.iter().map(|p| p.id).collect::<Vec<_>>(), ps.iter().map(|p| p.id).collect::<Vec<_>>(), "块的第一段没改，块的 id 都不变");
     assert!(index::keyword(&c, "改过", &[], 5).unwrap().iter().any(|(id, _)| *id == ps[1].id));
-    assert!(index::keyword(&c, "短的一句", &[], 5).unwrap().is_empty());
+    assert!(index::keyword(&c, "又一句短的", &[], 5).unwrap().is_empty());
     assert_eq!(index::keyword(&c, "Stigler", &[], 5).unwrap()[0].0, stigler);
+    // 在一块的开头插一段：那一块的第一段换了、编号跟着换，前面的块 id 照旧
+    let inserted = changed.replace("## 后来的人\n\n", "## 后来的人\n\n新加在小标题下面的一段。\n\n");
+    store::material_update(&c, &m.uid, "读书笔记", &inserted, 0, NOW).unwrap();
+    let again = passages::all(&c, m.id).unwrap();
+    assert!(ps[..ps.len() - 1].iter().all(|p| again.iter().any(|q| q.id == p.id)), "前面的块都还在");
     // 变短：多出来的块和索引一起拿掉
     store::material_update(&c, &m.uid, "读书笔记", "只剩一句。", 0, NOW).unwrap();
     assert_eq!(passages::all(&c, m.id).unwrap().len(), 1);
@@ -424,4 +433,166 @@ fn real_alignment() {
     // App 存下的就是加相似度的这一份
     assert_eq!(state.with_db(|c| align::refine_all(c, &model, NOW)).unwrap(), 1);
     assert_eq!(state.with_db(|c| crate::concept::store::alignment_load(c, &en, &zh)).unwrap().unwrap(), semantic);
+}
+
+// ---------- 1.3.0 第 3 期：本机文件、网址种进来 ----------
+
+/// 测试里的一个文件夹（原文件放这里）
+fn tmp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("pith-kbfiles-{name}-{}", crate::common::new_uid().unwrap()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn plant(c: &Connection, root: &std::path::Path, path: &std::path::Path, kb: &str) -> super::files::Planted {
+    let r = super::files::read(path).unwrap();
+    super::files::store_at(root).put(&r.bytes, &r.ext).unwrap();
+    super::files::plant(c, &r, kb, NOW).unwrap()
+}
+
+#[test]
+fn local_files_are_planted_with_engine_chunks_and_replanting_updates_the_same_material() {
+    let c = memory_db();
+    let kb = store::kb_create(&c, "读《国富论》", "", NOW).unwrap();
+    let other = store::kb_create(&c, "毕业论文", "", NOW).unwrap();
+    let (dir, root) = (tmp("md"), tmp("root"));
+    let md = dir.join("分工的三个原因.md");
+    let text = "# 分工的三个原因\n\n第一是熟练。\n\n第二是省下换工的时间。\n\n## 机器\n\n第三是发明了机器，一个人能做许多人的活。\n";
+    std::fs::write(&md, text).unwrap();
+    let first = plant(&c, &root, &md, &kb);
+    assert_eq!(first.status, "new");
+    let m = first.material.unwrap();
+    assert_eq!((m.kind.as_str(), m.title.as_str(), m.sub.as_str(), m.passages), ("file", "分工的三个原因", "Markdown · 分工的三个原因.md", 4));
+    let ps = passages::all(&c, m.id).unwrap();
+    let shown: Vec<(&str, &str, &str)> = ps.iter().map(|p| (p.role.as_str(), p.loc.as_str(), p.text.as_str())).collect();
+    assert_eq!(
+        shown,
+        [
+            ("heading", "〈分工的三个原因〉", "分工的三个原因"),
+            ("body", "〈分工的三个原因〉第 1–2 段", "第一是熟练。\n\n第二是省下换工的时间。"),
+            ("heading", "〈分工的三个原因 › 机器〉", "机器"),
+            ("body", "〈分工的三个原因 › 机器〉第 1 段", "第三是发明了机器，一个人能做许多人的活。"),
+        ]
+    );
+    // 存了一份进 Pith（只读）；给模型的编号、检索结果里的位置
+    let f = super::files::of_material(&c, &m.uid).unwrap().unwrap();
+    let kept = super::files::store_at(&root).original(&f.sha256, &f.ext).unwrap();
+    assert!(std::fs::metadata(&kept).unwrap().permissions().readonly());
+    assert_eq!(f.path, md.to_string_lossy());
+    let src = retrieve::source(&c, m.id).unwrap();
+    assert_eq!((src.file.clone(), src.local_file), (Some(super::files::file_id(f.id)), true));
+    assert_eq!(retrieve::locator(&ps[3]), "〈分工的三个原因 › 机器〉第 1 段");
+    assert!(retrieve::list_materials(&c, &[]).unwrap().contains(&format!("[材料 {} · FILE-{}]", m.id, f.id)));
+    let cites = cite::cites(&c, &[cite::Handle::P(ps[3].id)]).unwrap();
+    assert_eq!((cites[0].loc.as_str(), cites[0].open_file), ("〈分工的三个原因 › 机器〉第 1 段", true));
+    // 原文件改了一段、再种一次：同一份材料，没改的块 id 不变，改了的那块换了
+    std::fs::write(&md, text.replace("第三是发明了机器", "第三是有了机器")).unwrap();
+    let again = plant(&c, &root, &md, &kb);
+    assert_eq!((again.status.as_str(), again.material.as_ref().unwrap().uid.as_str()), ("updated", m.uid.as_str()));
+    let after = passages::all(&c, m.id).unwrap();
+    assert_eq!(after[..3].iter().map(|p| p.id).collect::<Vec<_>>(), ps[..3].iter().map(|p| p.id).collect::<Vec<_>>());
+    assert_ne!(after[3].id, ps[3].id);
+    assert!(after[3].text.contains("有了机器"));
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM kb_files"), 1);
+    // 同样的内容换个地方、种进别的库：就是那一份，多一个库
+    let copy = dir.join("副本.md");
+    std::fs::copy(&md, &copy).unwrap();
+    let same = plant(&c, &root, &copy, &other);
+    assert_eq!(same.status, "same");
+    assert_eq!(same.material.unwrap().kbs, [kb.clone(), other.clone()]);
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM kb_materials"), 1);
+    // 打开原文件：原来的在就开原来的，没了开存进来的那一份
+    assert_eq!(super::files::open_target(&c, &root, &m.uid).unwrap(), md);
+    std::fs::remove_file(&md).unwrap();
+    assert_eq!(super::files::open_target(&c, &root, &m.uid).unwrap(), super::files::store_at(&root).original(&super::files::of_material(&c, &m.uid).unwrap().unwrap().sha256, "md").unwrap());
+    // 不认得的、空的
+    std::fs::write(dir.join("a.xyz"), "x").unwrap();
+    assert!(super::files::read(&dir.join("a.xyz")).unwrap_err().contains("不是认得的格式"));
+    std::fs::write(dir.join("空.txt"), "  \n").unwrap();
+    assert!(super::files::read(&dir.join("空.txt")).unwrap_err().contains("没有读出文字"));
+}
+
+#[test]
+fn subtitles_lines_word_and_saved_pages_say_where_a_passage_is() {
+    let dir = tmp("kinds");
+    let read = |name: &str, bytes: &[u8]| {
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        super::files::read(&p).unwrap()
+    };
+    let srt = read("课.srt", "1\n00:00:01,000 --> 00:00:04,000\n今天讲分工。\n\n2\n00:00:05,500 --> 00:00:09,000\n分工受市场范围限制。\n".as_bytes());
+    assert_eq!(srt.blocks.iter().map(|b| b.loc.as_str()).collect::<Vec<_>>(), ["00:00:01–00:00:09"]);
+    // GBK 的纯文本：编码认出来，位置是行号
+    let (gbk, _, _) = encoding_rs::GBK.encode("市场小，\n就养不起只干一件事的人。\n");
+    let txt = read("小说.txt", &gbk);
+    assert_eq!(txt.blocks[0].text, "市场小，\n就养不起只干一件事的人。");
+    assert_eq!(txt.blocks[0].loc, "第 1–2 行");
+    assert_eq!(txt.meta["encoding"], "GBK（猜的）");
+    // Word：大纲级别有的段落是小标题，位置是「〈小标题〉第几段」
+    let docx = read("报告.docx", &docx_engine::fixture::build().write().unwrap());
+    assert!(docx.blocks.iter().any(|b| b.role == "heading"));
+    assert!(docx.blocks.iter().filter(|b| b.role == "body").all(|b| b.loc.contains("段")), "{:?}", docx.blocks.iter().map(|b| &b.loc).collect::<Vec<_>>());
+    assert_eq!((docx.format.kind(), docx.format.txt()), ("file", false));
+    // 存下的网页：网页里写着原来的网址，种进来是网页快照，一段一块
+    let html = read(
+        "知网 · 分工.html",
+        "<!DOCTYPE html>\n<!-- saved from url=(0032)https://example.org/paper/42 -->\n<html><head><title>市场范围与分工</title></head><body><article><h1>市场范围与分工</h1><p>分工的程度受市场范围的限制，这是斯密的第三章。</p><h2>水运</h2><p>水运打开的市场比陆运大。</p></article></body></html>".as_bytes(),
+    );
+    assert_eq!(html.meta["pageUrl"], "https://example.org/paper/42");
+    assert_eq!((html.format.kind(), html.title.as_str()), ("web", "市场范围与分工"));
+    assert!(html.blocks.iter().any(|b| b.loc == "〈水运〉第 1 段" || b.loc.ends_with("〈水运〉第 4 段") || b.loc.contains("〈水运〉")), "{:?}", html.blocks.iter().map(|b| (&b.role, &b.loc)).collect::<Vec<_>>());
+    let c = memory_db();
+    let kb = store::kb_create(&c, "k", "", NOW).unwrap();
+    let m = super::files::plant(&c, &html, &kb, NOW).unwrap().material.unwrap();
+    assert_eq!((m.kind.as_str(), m.url.as_deref()), ("web", Some("https://example.org/paper/42")));
+    assert_eq!(retrieve::source(&c, m.id).unwrap().file, None, "存下的网页不给 txt_* 工具");
+}
+
+#[test]
+fn the_model_reads_planted_text_files_through_txt_tools() {
+    let c = memory_db();
+    let kb = store::kb_create(&c, "k", "", NOW).unwrap();
+    let (dir, root) = (tmp("tools"), tmp("tools-root"));
+    let novel = dir.join("回目.txt");
+    let body: String = (1..=4).map(|n| format!("第{n}回 第{n}回的题目\n\n　　这是第{n}回的正文，讲分工和市场。\n\n")).collect();
+    std::fs::write(&novel, &body).unwrap();
+    let m = plant(&c, &root, &novel, &kb).material.unwrap();
+    let id = super::files::of_material(&c, &m.uid).unwrap().unwrap().id;
+    let db = Mutex::new(c);
+    let resolve = |n: i64| super::Db::with(&db, |c| super::files::tool_file(c, &root, n));
+    let file = super::files::file_id(id);
+    let outline = super::files::call_tool("txt_outline", &serde_json::json!({ "file": file }), &resolve).unwrap();
+    assert!(outline.contains("第3回"), "{outline}");
+    let read = super::files::call_tool("txt_read", &serde_json::json!({ "file": file, "section": "第2回" }), &resolve).unwrap();
+    assert!(read.contains("这是第2回的正文") && !read.contains("这是第3回的正文"), "{read}");
+    let found = super::files::call_tool("txt_find", &serde_json::json!({ "file": file, "query": "第4回的正文" }), &resolve).unwrap();
+    assert!(found.contains("第4回"), "{found}");
+    // 只放行知识库里 engine-txt 认的格式
+    let err = super::files::call_tool("txt_read", &serde_json::json!({ "file": "FILE-999" }), &resolve).unwrap_err();
+    assert!(err.contains("没有 FILE-999"), "{err}");
+    assert!(super::files::call_tool("txt_read", &serde_json::json!({ "file": "/etc/hosts" }), &resolve).is_err());
+    // 说明里写着怎么写 file；工具在「文件」一组
+    assert!(super::files::tool_spec("txt_read").unwrap().description.contains("FILE-3"));
+    assert!(crate::harness::tools::TOOLS.iter().filter(|t| t.plugin == "文件").count() == 4);
+}
+
+#[test]
+fn old_materials_keep_their_blank_line_chunks_until_the_body_changes() {
+    let c = memory_db();
+    let kb = store::kb_create(&c, "k", "", NOW).unwrap();
+    let body = "# 旧笔记\n\n一句。\n\n两句。";
+    let m = store::material_add(&c, &note(&kb, "旧笔记", body), NOW).unwrap();
+    // 当成 1.1.0 种的：按空行切过
+    c.execute("UPDATE kb_materials SET chunking = 0 WHERE id = ?1", [m.id]).unwrap();
+    passages::sync(&c, m.id).unwrap();
+    let old = passages::all(&c, m.id).unwrap();
+    assert!(old.iter().all(|p| p.anchor.is_none() && p.loc.is_empty()));
+    // 启动时的升级（只切还没有块的）不碰它
+    store::upgrade(&c, NOW).unwrap();
+    assert_eq!(passages::all(&c, m.id).unwrap(), old);
+    // 正文改了：换成引擎的切法
+    store::material_update(&c, &m.uid, "旧笔记", "# 旧笔记\n\n一句。\n\n三句。", 0, NOW).unwrap();
+    let new = passages::all(&c, m.id).unwrap();
+    assert!(new.iter().all(|p| p.anchor.is_some()));
+    assert_eq!(count(&c, &format!("SELECT chunking FROM kb_materials WHERE id = {}", m.id)), 1);
 }

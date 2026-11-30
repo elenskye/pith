@@ -4,6 +4,7 @@
 //!   从家里拿掉而别的库还有它时，家换到别的库，所以删掉一个库只删只在这个库里的材料。
 //! - 同一个来源（书、调查、卡片、对话里的一回）全库只有一份材料：再种进别的库只是多一个库、照料一下。
 //! - 种进来、改了正文：重新切段落块（`passages::sync`）。检索的索引和向量是派生的，在 `search.db`（`index`）。
+//! - 本机文件（1.3.0）的块由 `files::plant` 写；网址种进来是网页快照（`plant_web`），再种一次更新同一份。
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,9 @@ pub struct Material {
     /// 切成了几块（书是段落数）
     #[serde(default)]
     pub passages: i64,
+    /// 网页快照的网址：取回的那一页、存下的网页里写的原网址（1.3.0，界面的「打开网页」）
+    #[serde(default)]
+    pub url: Option<String>,
     #[serde(skip)]
     pub id: i64,
 }
@@ -131,7 +135,11 @@ fn rehome_from(c: &Connection, kb: i64, only: Option<i64>) -> Result<(), String>
 }
 
 const MATERIAL_COLUMNS: &str = "m.uid, k.uid, m.kind, m.title, m.sub, m.body, m.stage, m.source_kind, m.source_ref, c.uid, m.created_at, m.tended_at,
-     (SELECT COUNT(*) FROM passages p WHERE p.material_id = m.id), m.id";
+     (SELECT COUNT(*) FROM passages p WHERE p.material_id = m.id), m.id,
+     CASE m.source_kind
+       WHEN 'web_page' THEN (SELECT w.final_url FROM web_pages w WHERE w.id = CAST(m.source_ref AS INTEGER))
+       WHEN 'file' THEN (SELECT json_extract(f.meta, '$.pageUrl') FROM kb_files f WHERE f.id = CAST(m.source_ref AS INTEGER))
+     END";
 
 fn material_row(r: &rusqlite::Row) -> rusqlite::Result<Material> {
     Ok(Material {
@@ -150,6 +158,7 @@ fn material_row(r: &rusqlite::Row) -> rusqlite::Result<Material> {
         tended_at: r.get(11)?,
         passages: r.get(12)?,
         id: r.get(13)?,
+        url: r.get(14)?,
     })
 }
 
@@ -231,8 +240,8 @@ pub fn material_add(c: &Connection, m: &Material, now: &str) -> Result<Material,
     };
     let uid = new_uid()?;
     c.execute(
-        "INSERT INTO kb_materials (uid, kb_id, kind, title, sub, body, stage, source_kind, source_ref, conversation_id, created_at, tended_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+        "INSERT INTO kb_materials (uid, kb_id, kind, title, sub, body, stage, source_kind, source_ref, conversation_id, created_at, tended_at, chunking)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, 1)",
         params![uid, kb, m.kind, m.title.trim(), m.sub.trim(), m.body, m.stage.clamp(0, 2), m.source_kind, m.source_ref, conv, now],
     )
     .map_err(err)?;
@@ -266,6 +275,27 @@ pub fn save_web(c: &Connection, page: i64, kb: &str, conversation: Option<&str>,
     material_add(c, &m, now)
 }
 
+/// 知识库里「种进来 › 网址…」（1.3.0 第 3 期）：取回的一页存成网页快照。同一个网址以前种过（不管是这里种的还是对话里存的）：
+/// 同一份材料换成新取回的这一版，块按段落编号对回（没改的段 id 不变、引用照旧对得上）。返回（材料, 是不是更新了以前的）
+pub fn plant_web(c: &Connection, page: i64, kb: &str, now: &str) -> Result<(Material, bool), String> {
+    let p = crate::web::store::page(c, page)?.ok_or("这一页不在了。")?;
+    let old: Option<String> = c
+        .query_row(
+            "SELECT m.uid FROM kb_materials m JOIN web_pages w ON w.id = CAST(m.source_ref AS INTEGER)
+             WHERE m.source_kind = 'web_page' AND (w.final_url = ?1 OR w.url = ?2) ORDER BY m.id LIMIT 1",
+            params![p.final_url, p.url],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    let Some(uid) = old else { return Ok((save_web(c, page, kb, None, now)?, false)) };
+    let id = material_id(c, &uid)?;
+    let sub = format!("{} · 取于 {}", p.site, p.fetched_at.get(..10).unwrap_or(""));
+    c.execute("UPDATE kb_materials SET source_ref = ?2, sub = ?3 WHERE id = ?1", params![id, page.to_string(), sub]).map_err(err)?;
+    passages::sync(c, id)?;
+    Ok((material_link(c, &uid, kb, now)?, true))
+}
+
 /// 再放进一个库（已经在就只是照料一下）
 pub fn material_link(c: &Connection, uid: &str, kb: &str, now: &str) -> Result<Material, String> {
     let (id, kb) = (material_id(c, uid)?, kb_id(c, kb)?);
@@ -282,7 +312,9 @@ pub fn material_update(c: &Connection, uid: &str, title: &str, body: &str, stage
     let id = material_id(c, uid)?;
     let old: String = c.query_row("SELECT body FROM kb_materials WHERE id = ?1", [id], |r| r.get(0)).map_err(err)?;
     c.execute("UPDATE kb_materials SET title = ?2, body = ?3, stage = ?4, tended_at = ?5 WHERE id = ?1", params![id, title.trim(), body, stage.clamp(0, 2), now]).map_err(err)?;
+    // 正文改了：换成引擎的切法（1.3.0；以前种的材料正文不改就照旧，旧对话里的编号不会指错）
     if old != body {
+        c.execute("UPDATE kb_materials SET chunking = 1 WHERE id = ?1", [id]).map_err(err)?;
         passages::sync(c, id)?;
     }
     material_get(c, uid)

@@ -39,7 +39,9 @@ const materials: Material[] = [
   m("kb-wn", "note", "分工、市场和城市", "我的笔记", "为什么搬运工只在大城市里有活干（I.iii.2）。小镇养不起只干一件事的人。", 0, 13),
   m("kb-wn", "web", "Adam Smith’s Moral and Political Philosophy", "plato.stanford.edu", "斯坦福哲学百科里讲斯密的那一条。", 1, 17),
   m("kb-wn", "concept", "看不见的手", "概念卡 · 2 处原文", "只在 IV.ii.9 出现过一次，后人讲得比斯密多。", 1, 10),
-  m("kb-wn", "file", "读书报告：分工与市场.docx", "~/Documents/读书报告", "1,800 字的草稿，还没写结论。", 0, 7),
+  // 1.3.0 第 3 期：种进来的本机文件（kb_files 1、2，块带引擎给的位置）
+  m("kb-wn", "file", "读书报告：分工与市场", "Word · 读书报告：分工与市场.docx", "", 0, 7, { sourceKind: "file", sourceRef: "1" }),
+  m("kb-wn", "file", "斯密与市场：一节公开课", "字幕 · smith-lecture.srt", "", 1, 5, { sourceKind: "file", sourceRef: "2" }),
   m("kb-wn", "scan", "第一卷扉页", "1776 年初版影印本 · 已识别文字", "AN INQUIRY INTO THE NATURE AND CAUSES OF THE WEALTH OF NATIONS. IN TWO VOLUMES. VOL. I.", 1, 16),
   m("kb-wn", "report", "斯密怎么评价东印度公司", "事实调查 · 3 条证据", "批评它的垄断：IV.vii 讲殖民地，V.i.e 讲股份公司。", 1, 14),
   m("kb-wn", "wonder", "别针工厂：分工让产量翻几倍", "能拖动的图解 · 三幕", "十个人分十八道工序，一天四万八千枚（I.i.3）。拖动人数，看产量怎么变。", 0, 9),
@@ -61,8 +63,8 @@ stigler.kbs.push("kb-thesis");
 // 《国富论》的段落块：三章、带段落号和页码；中译对照（合成的，大意）
 let pid = 5000;
 type Para = KbPassage & { zh: string };
-const para = (unitKey: string, unitLabel: string, n: number, page: string, text: string, zh: string): Para => ({ id: ++pid, seq: pid - 5001, role: "body", key: `${unitKey}.${n}`, unitKey, unitLabel, page, text, zh, attachment: null, pdfPage: null });
-const head = (unitKey: string, unitLabel: string): Para => ({ id: ++pid, seq: pid - 5001, role: "heading", key: "", unitKey, unitLabel, page: null, text: unitLabel, zh: "", attachment: null, pdfPage: null });
+const para = (unitKey: string, unitLabel: string, n: number, page: string, text: string, zh: string): Para => ({ id: ++pid, seq: pid - 5001, role: "body", key: `${unitKey}.${n}`, unitKey, unitLabel, page, text, zh, attachment: null, pdfPage: null, anchor: null, loc: "" });
+const head = (unitKey: string, unitLabel: string): Para => ({ id: ++pid, seq: pid - 5001, role: "heading", key: "", unitKey, unitLabel, page: null, text: unitLabel, zh: "", attachment: null, pdfPage: null, anchor: null, loc: "" });
 const book: Para[] = [
   head("I.i", "Of the Division of Labour"),
   para("I.i", "Of the Division of Labour", 1, "109", "The greatest improvement in the productive powers of labour, and the greater part of the skill, dexterity, and judgment with which it is any where directed, or applied, seem to have been the effects of the division of labour.", "劳动生产力最大的改进，以及劳动在任何地方运用时的技能、熟练和判断力的大部分，似乎都是分工的结果。"),
@@ -79,6 +81,28 @@ const book: Para[] = [
 wnFull.passages = book.length;
 wnFull.kbs.push("kb-thesis");
 const byKey = (k: string) => book.find((p) => p.key === k)!;
+// 1.3.0 第 3 期：本机文件的块（合成的）：Word 按小标题和段，字幕按时间点
+const filePara = (id: number, seq: number, role: "body" | "heading", unitLabel: string, loc: string, text: string): KbPassage => ({ id, seq, role, key: "", unitKey: "", unitLabel, page: null, text, attachment: null, pdfPage: null, anchor: `a${id}`, loc });
+const FILE_PASSAGES: Record<string, KbPassage[]> = {
+  "1": [
+    filePara(8001, 0, "heading", "一、分工从哪来", "〈一、分工从哪来〉", "一、分工从哪来"),
+    filePara(8002, 1, "body", "一、分工从哪来", "〈一、分工从哪来〉第 1–2 段", "斯密把分工的起因放在人性里互通有无的倾向上，而不是谁的远见。这一点和后来讲分工的人很不一样。\n\n别针工厂的例子在第一章，十个人一天四万八千枚。"),
+    filePara(8003, 2, "heading", "二、市场的范围", "〈二、市场的范围〉", "二、市场的范围"),
+    filePara(8004, 3, "body", "二、市场的范围", "〈二、市场的范围〉第 1 段", "第三章说分工受市场范围限制：苏格兰高地的农夫只能什么都自己做；水运打开了更大的市场，所以分工先在沿海和河边出现。"),
+  ],
+  "2": [
+    filePara(8101, 0, "body", "", "00:00:04–00:00:41", "今天我们讲斯密《国富论》的头三章。先说分工……为什么一个人一天做不了二十枚针，十个人分工却能做四万八千枚。"),
+    filePara(8102, 1, "body", "", "00:00:42–00:01:30", "第三章是关键：分工受市场范围的限制。市场小，就养不起只干一件事的人。"),
+  ],
+};
+const FILE_ROWS: Record<string, { name: string; format: string; path: string }> = {
+  "1": { name: "读书报告：分工与市场.docx", format: "docx", path: "~/Documents/读书报告/读书报告：分工与市场.docx" },
+  "2": { name: "smith-lecture.srt", format: "subtitles", path: "~/Movies/课程/smith-lecture.srt" },
+};
+for (const x of materials) if (x.sourceKind === "file" && x.sourceRef) x.passages = FILE_PASSAGES[x.sourceRef]?.filter((p) => p.role === "body").length ?? 0;
+let fileSeq = 10;
+const FILE_EXT = new Set(["txt", "text", "md", "markdown", "rtf", "srt", "vtt", "html", "htm", "xhtml", "docx", "doc"]);
+const FORMAT_OF: Record<string, [string, string]> = { txt: ["txt", "纯文本"], text: ["txt", "纯文本"], md: ["markdown", "Markdown"], markdown: ["markdown", "Markdown"], rtf: ["rtf", "RTF"], srt: ["subtitles", "字幕"], vtt: ["subtitles", "字幕"], html: ["html", "存下的网页"], htm: ["html", "存下的网页"], xhtml: ["html", "存下的网页"], docx: ["docx", "Word"], doc: ["doc", "Word"] };
 // 1.2.0 第 3 期：种进来的文献库 PDF（附件 101，mockIpc 的合成三页 PDF）：每页切块，带物理页码和页标签
 const PDF_LINES = [
   "Political efficacy is the feeling that individual political action does have an impact. Scholars distinguish internal efficacy, the belief that one can understand politics, from external efficacy, the belief that the government responds to citizens.",
@@ -87,7 +111,7 @@ const PDF_LINES = [
 const pdfMaterial = m("kb-thesis", "full", "示例：公民政治效能感的测量与比较", "张三 2021 · PDF · 3 页", "", 0, 1, { sourceKind: "attachment", sourceRef: "101" });
 materials.push(pdfMaterial);
 const pdfPassages: KbPassage[] = [1, 2, 3].flatMap((page, i) =>
-  PDF_LINES.map((text, j) => ({ id: 7000 + i * 10 + j, seq: i * 2 + j, role: "body" as const, key: "", unitKey: "", unitLabel: "", page: ["i", "1", "2"][i], text, attachment: 101, pdfPage: page })),
+  PDF_LINES.map((text, j) => ({ id: 7000 + i * 10 + j, seq: i * 2 + j, role: "body" as const, key: "", unitKey: "", unitLabel: "", page: ["i", "1", "2"][i], text, attachment: 101, pdfPage: page, anchor: null, loc: "" })),
 );
 pdfMaterial.passages = pdfPassages.length;
 const pdfCite = (n: number): ChatCite => {
@@ -363,8 +387,15 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
       const focus = ps.find((p) => p.id === passage)?.id ?? null;
       return { units: [{ key: "", label: "", count: ps.length, chars: ps.reduce((a, p) => a + p.text.length, 0), first: ps[0]?.id ?? 0 }], unit: 0, passages: ps, focus, pairs: {}, pairTitle: null };
     }
+    if (x.sourceKind === "file") {
+      const ps = FILE_PASSAGES[x.sourceRef ?? ""] ?? [{ id: 9900, seq: 0, role: "body" as const, key: "", unitKey: "", unitLabel: "", page: null, text: "（模拟：种进来的文件，块是 Rust 用引擎切的。）", attachment: null, pdfPage: null, anchor: "a9900", loc: "第 1–3 行" }];
+      const labels = [...new Set(ps.map((p) => p.unitLabel))];
+      const units = labels.map((l) => ({ key: "", label: l, count: ps.filter((p) => p.unitLabel === l && p.role === "body").length, chars: 0, first: ps.find((p) => p.unitLabel === l)!.id }));
+      const at = passage != null ? Math.max(0, labels.indexOf(ps.find((p) => p.id === passage)?.unitLabel ?? "")) : Math.min(Number(unit ?? 0), labels.length - 1);
+      return { units, unit: at, passages: ps.filter((p) => p.unitLabel === labels[at]), focus: ps.find((p) => p.id === passage)?.id ?? null, pairs: {}, pairTitle: null };
+    }
     if (x !== wnFull) {
-      const ps: KbPassage[] = x.body.split(/\n{2,}/).filter((t) => t.trim()).map((text, i) => ({ id: 9000 + i, seq: i, role: "body", key: "", unitKey: "", unitLabel: "", page: null, text, attachment: null, pdfPage: null }));
+      const ps: KbPassage[] = x.body.split(/\n{2,}/).filter((t) => t.trim()).map((text, i) => ({ id: 9000 + i, seq: i, role: "body", key: "", unitKey: "", unitLabel: "", page: null, text, attachment: null, pdfPage: null, anchor: null, loc: "" }));
       return { units: [{ key: "", label: "", count: ps.length, chars: x.body.length, first: 9000 }], unit: 0, passages: ps, focus: null, pairs: {}, pairTitle: null };
     }
     const keys = [...new Set(book.map((p) => p.unitKey))];
@@ -388,6 +419,48 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     materials.push(made);
     return made;
   },
+  // 1.3.0 第 3 期：种本机文件（模拟：认扩展名，.doc 演示「读不了」）、种一个网址、原文件、打开原文件
+  kb_plant_files: ({ kb, paths }) => {
+    const k = String(kb ?? "") || kbs[0]?.uid;
+    return (paths as string[]).map((path) => {
+      const name = path.split("/").pop() ?? path;
+      const ext = (name.split(".").pop() ?? "").toLowerCase();
+      if (!FILE_EXT.has(ext) || ext === "doc") return { name, status: "failed", material: null, error: `「${name}」${ext === "doc" ? "这份老的 Word（.doc）转不了（模拟）" : "不是认得的格式"}。` };
+      const had = materials.find((x) => x.sourceKind === "file" && FILE_ROWS[x.sourceRef ?? ""]?.path === path);
+      if (had) {
+        if (!had.kbs.includes(k)) had.kbs.push(k);
+        had.tendedAt = now();
+        return { name, status: "updated", material: had, error: null };
+      }
+      const ref = String(++fileSeq);
+      const [format, label] = FORMAT_OF[ext];
+      FILE_ROWS[ref] = { name, format, path };
+      const made = m(k, format === "html" ? "web" : "file", name.replace(/\.[^.]+$/, ""), `${label} · ${name}`, "", 0, 0, { sourceKind: "file", sourceRef: ref, passages: 3, url: format === "html" ? "https://example.com/saved" : null });
+      materials.push(made);
+      return { name, status: "new", material: made, error: null };
+    });
+  },
+  kb_plant_url: ({ kb, url }) => {
+    const k = String(kb ?? "") || kbs[0]?.uid;
+    const u = String(url);
+    if (!/^https?:\/\//.test(u)) throw "只能取 http(s) 的网址。";
+    const had = materials.find((x) => x.kind === "web" && x.url === u);
+    if (had) {
+      if (!had.kbs.includes(k)) had.kbs.push(k);
+      had.tendedAt = now();
+      return [had, true];
+    }
+    const site = u.replace(/^https?:\/\/(www\.)?/, "").split("/")[0];
+    const made = m(k, "web", `${site} 的一页（模拟）`, `${site} · 取于 ${now().slice(0, 10)}`, "模拟取回的网页：开发版不联网。", 0, 0, { sourceKind: "web_page", sourceRef: String(900 + materials.length), url: u, passages: 4 });
+    materials.push(made);
+    return [made, false];
+  },
+  kb_file_info: ({ material }) => {
+    const x = materials.find((y) => y.uid === material);
+    const row = x?.sourceKind === "file" ? FILE_ROWS[x.sourceRef ?? ""] : undefined;
+    return row ? { id: Number(x!.sourceRef), path: row.path, name: row.name, format: row.format, sha256: "0".repeat(64), ext: row.name.split(".").pop() ?? "", bytes: 24_576, modified: ago(9), meta: {} } : null;
+  },
+  kb_open_file: () => undefined,
   kb_index_status: () => ({ total: 11_420, done: 11_420, running: false, error: null, model: "模拟向量模型", issue: null, materials: materials.length }),
   // 1.2.0：文献库的 PDF 在后台读（模拟：每看一次多读几页）
   pdf_index_status: () => pdfIndex(),

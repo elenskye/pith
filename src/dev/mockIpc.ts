@@ -890,6 +890,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
   // 系统对话框（@tauri-apps/plugin-dialog）：返回合成路径
   "plugin:dialog|open": (a) => {
     const o = (a.options ?? {}) as { directory?: boolean; multiple?: boolean; title?: string; filters?: unknown[] };
+    // 知识库「种进来 › 本机文件…」（多选，1.3.0）：Markdown、字幕、存下的网页、一份老 .doc（模拟读不了）
+    if (o.multiple && o.title?.includes("种进来")) return ["/Users/mock/Documents/笔记/分工的三个原因.md", "/Users/mock/Movies/课程/lecture-02.srt", "/Users/mock/Downloads/知网 · 市场范围与分工.html", "/Users/mock/Documents/旧稿/开题报告.doc"];
     // 排版：规范文档（多选）、要排的论文
     if (o.multiple) return ["/Users/mock/Documents/学校规范/某某大学本科毕业论文撰写规范（示例）.docx", "/Users/mock/Documents/学校规范/论文模板.docx"];
     if (o.title?.includes("要排版的论文")) return "/Users/mock/Documents/毕业论文/论文二稿.docx";

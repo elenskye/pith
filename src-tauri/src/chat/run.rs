@@ -316,6 +316,12 @@ impl Env for ChatEnv<'_> {
         self.pdf.get_or_init(|| (self.make_pdf)()).call(name, input, vision)
     }
 
+    fn txt(&self, name: &str, input: &Value) -> Result<String, String> {
+        let root = self.state.paths.root.clone();
+        let resolve = move |id: i64| self.state.with_db(|c| crate::kb::files::tool_file(c, &root, id));
+        crate::kb::files::call_tool(name, input, &resolve)
+    }
+
     fn kb_search(&self, query: &str, limit: usize, vision: bool) -> Result<KbFound, String> {
         let mut f = kb_search_in(self.state, &self.state.local, &self.kbs, query, limit, || (self.backfill)())?;
         // 能看图的模型：命中文献库 PDF 的段落，附那几页的页图（站主 2026-11-29 定，一次最多 4 张）
@@ -386,6 +392,24 @@ fn web_kit(app: &AppHandle, provider: Provider, conversation: &str) -> crate::we
         prices: crate::research::commands::settings(&state).prices,
         conversation: Some(conversation),
         seen: state.with_db(|c| crate::web::seen_texts(c, conversation)).unwrap_or_default(),
+    })
+}
+
+/// 知识库里「种进来 › 网址…」用的联网工具（1.3.0 第 3 期）：不在对话里，站主给的网址算出现过；本机没取到照样让 Tavily、Claude 取
+pub fn plant_web_kit(app: &AppHandle, url: &str) -> crate::web::Web {
+    let state: tauri::State<AppState> = app.state();
+    let key = |k: crate::agent::secret::ApiKey| -> Option<String> { if keys::present(app, k) { keys::load(app, k).ok() } else { None } };
+    crate::web::kit(&crate::web::Setup {
+        root: &state.paths.root,
+        real: crate::agent::use_real_model(),
+        // 只取网页、不搜：哪一家都一样，用没有自带搜索的那一家（不会去造别家的搜索）
+        provider: Provider::Deepseek,
+        key: &key,
+        vertex: None,
+        budget_usd: crate::agent::budget(&state),
+        prices: crate::research::commands::settings(&state).prices,
+        conversation: None,
+        seen: vec![url.to_string()],
     })
 }
 

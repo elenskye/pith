@@ -8,11 +8,13 @@
 //! - `cite`：回答里的 `[P123]` → `[1]` 和页边注。
 //! - `align`：原著和译本都有向量时，用相似度重新对齐。
 //! - `pdf`：文献库的 PDF 种进来（1.2.0 第 3 期）：每页的字切块，块记附件、物理页码、页标签。
+//! - `files`：本机文件种进来（1.3.0 第 3 期）：存一份、引擎读、切块，块记引擎的编号和位置；给模型的 `txt_*`。
 //! - `commands`：`kb_*` 命令。
 
 pub mod align;
 pub mod cite;
 pub mod commands;
+pub mod files;
 pub mod index;
 pub mod passages;
 pub mod pdf;

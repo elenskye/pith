@@ -3,11 +3,12 @@
 // 点一张卡，右边滑出面板：正文（书是原文：一章一章读，能对照译文）、从哪来、在哪几个库（一份材料能进几个库），
 // 能改、能照料（换阶段）、能打开原处。从对话的页边注点「知识库里这一段」过来时，读到那一段、它亮着。
 // 「种进来」：解析好的书（全文）、文献库的 PDF（1.2.0，能搜标题）、做完的调查（调查报告）、概念研究的卡片（概念卡），
-// 或者自己写一条笔记、记一条摘抄。PDF 的段落带页码，点页码在阅读器里打开那一页、亮出这一段。
+// 或者自己写一条笔记、记一条摘抄；1.3.0 起还有本机文件（txt、Markdown、RTF、字幕、存下的网页、Word）和一个网址。
+// PDF 的段落带页码，点页码在阅读器里打开那一页、亮出这一段；本机文件、网页的段落带位置（「〈小标题〉第 3 段」「第 120 行」「00:12:30」）。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
-import { api, type KnowledgeBase, type Material, type MaterialKind } from "@/shared/ipc";
+import { api, type KbFilePlanted, type KnowledgeBase, type Material, type MaterialKind } from "@/shared/ipc";
 import { Modal, useUi } from "@/shared/ui";
 import { Select, useWheelX } from "@/shared/controls";
 import { useMasonry } from "@/shared/masonry";
@@ -237,7 +238,9 @@ function Card({ m, i, on, onClick }: { m: Material; i: number; on: boolean; onCl
       );
       break;
     case "file": {
-      const ext = (m.title.split(".").pop() || "FILE").toUpperCase().slice(0, 4);
+      // 种进来的本机文件：副标题是「格式 · 文件名」
+      const name = m.sub.split(" · ").pop() || m.title;
+      const ext = (name.includes(".") ? name.split(".").pop()! : "FILE").toUpperCase().slice(0, 4);
       inner = (
         <span className="bx">
           <span className="doc">
@@ -247,7 +250,10 @@ function Card({ m, i, on, onClick }: { m: Material; i: number; on: boolean; onCl
             {lbl}
             {tt}
             <span className="path">{m.sub}</span>
-            {mt}
+            <span className="mt">
+              <Stage stage={m.stage} />
+              {dateOf(m.tendedAt)}
+            </span>
           </span>
         </span>
       );
@@ -397,8 +403,12 @@ function MaterialPanel({ m, kb, kbs, focus, onClose }: { m: Material | null; kb:
   };
   const others = kbs.filter((k) => !m?.kbs.includes(k.uid));
   const pdf = m?.sourceKind === "attachment" ? Number(m.sourceRef) : null;
-  const reads = !!m && m.passages > 0 && (m.kind === "full" || m.kind === "scan" || !m.body.trim());
+  // 有原文的（书、扫描件、网页、本机文件，或者没写正文的）读原文；网页的正文只是开头一段摘录
+  const reads = !!m && m.passages > 0 && (m.kind === "full" || m.kind === "scan" || m.kind === "web" || m.kind === "file" || !m.body.trim());
   const origin = m ? originOf(m) : null;
+  const local = m?.sourceKind === "file";
+  const file = useQuery({ queryKey: ["kbFile", m?.uid], queryFn: () => api.kbFileInfo(m!.uid), enabled: local });
+
   const { read } = useRead();
 
   return (
@@ -437,6 +447,16 @@ function MaterialPanel({ m, kb, kbs, focus, onClose }: { m: Material | null; kb:
                     在阅读器里打开 <i className="ar not-italic">→</i>
                   </button>
                 )}
+                {local && (
+                  <button className="pith-button pith-sweep" onClick={() => void api.kbOpenFile(m.uid).catch((e) => ui.notify(String(e), "error"))}>
+                    打开原文件 <i className="ar not-italic">↗</i>
+                  </button>
+                )}
+                {m.url && (
+                  <button className="pith-button pith-button--quiet" onClick={() => void api.openUrl(m.url!).catch((e) => ui.notify(String(e), "error"))}>
+                    打开网页
+                  </button>
+                )}
                 {origin && (
                   <button
                     className="pith-button pith-sweep"
@@ -468,6 +488,14 @@ function MaterialPanel({ m, kb, kbs, focus, onClose }: { m: Material | null; kb:
                 ))}
               </span>
             </dd>
+            {local && file.data && (
+              <>
+                <dt>原文件</dt>
+                <dd className="kb-file-path selectable" title={file.data.path}>
+                  {file.data.path}
+                </dd>
+              </>
+            )}
             <dt>种下于</dt>
             <dd>{dateOf(m.createdAt)}</dd>
             <dt>最近照料</dt>
@@ -557,13 +585,13 @@ function Original({ m, focus }: { m: Material; focus: number | null }) {
           </p>
         ) : (
           <div key={p.id} ref={p.id === v.focus ? focusRef : undefined} className={`kb-read-p ${p.id === v.focus ? "is-focus" : ""} ${p.role !== "body" ? "is-aside" : ""}`}>
-            {(p.key || p.page) &&
+            {(p.loc || p.key || p.page) &&
               (p.attachment !== null && p.pdfPage !== null ? (
                 <button className="kb-read-loc kb-read-open num" title="在阅读器里打开这一页，亮出这一段" onClick={() => read(p.attachment!, p.pdfPage!, p.id)}>
-                  {[p.key, p.page && `第 ${p.page} 页`].filter(Boolean).join(" · ")} <i className="ar not-italic">↗</i>
+                  {p.loc || [p.key, p.page && `第 ${p.page} 页`].filter(Boolean).join(" · ")} <i className="ar not-italic">↗</i>
                 </button>
               ) : (
-                <span className="kb-read-loc num">{[p.key, p.page && `第 ${p.page} 页`].filter(Boolean).join(" · ")}</span>
+                <span className="kb-read-loc num">{p.loc || [p.key, p.page && `第 ${p.page} 页`].filter(Boolean).join(" · ")}</span>
               ))}
             <p className="selectable">{p.text}</p>
             {pairs && v.pairs[String(p.id)] && <p className="kb-read-zh selectable">{v.pairs[String(p.id)]}</p>}
@@ -584,6 +612,15 @@ function originOf(m: Material): { label: string; target: Parameters<ReturnType<t
   return null;
 }
 
+/** 种本机文件的结果写成一句：种下几份、更新了几份、已经有的几份、读不了的是哪几份、为什么 */
+function plantedSummary(got: KbFilePlanted[]): string {
+  const n = (s: KbFilePlanted["status"]) => got.filter((g) => g.status === s).length;
+  const parts = [n("new") && `种下 ${n("new")} 份`, n("updated") && `${n("updated")} 份改过了，换成了现在的样子`, n("same") && `${n("same")} 份已经有了`].filter(Boolean) as string[];
+  const failed = got.filter((g) => g.status === "failed");
+  if (failed.length) parts.push(`${failed.length} 份没种成：${failed.map((f) => f.error ?? f.name).join("；")}`);
+  return parts.join("；") || "没有种进来。";
+}
+
 /** 种进来：能种的东西，或者自己写一条 */
 function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
   const nav = useNav();
@@ -595,6 +632,9 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [pdfQuery, setPdfQuery] = useState("");
+  /** 种一个网址：null 是没在填 */
+  const [url, setUrl] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"" | "files" | "url">("");
   const planted = useMemo(() => new Set((have.data ?? []).map((m) => `${m.sourceKind}|${m.sourceRef}`)), [have.data]);
 
   const add = async (m: Partial<Material> & { kind: MaterialKind; title: string }, from?: Element | null) => {
@@ -608,6 +648,45 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
     }
   };
 
+  const refreshAll = async () => {
+    await qc.invalidateQueries({ queryKey: ["materials"] });
+    void qc.invalidateQueries({ queryKey: ["kbs"] });
+  };
+  // 本机文件：一份一份读，读不了的写明为什么，别的照种
+  const pickFiles = async (from: Element | null) => {
+    const paths = await api.pickKbFiles();
+    if (!paths.length) return;
+    setBusy("files");
+    try {
+      const got = await api.kbPlantFiles(kb.uid, paths);
+      nav.seed(from);
+      await refreshAll();
+      const failed = got.filter((g) => g.status === "failed");
+      ui.notify(plantedSummary(got), failed.length ? "error" : "info");
+      if (!failed.length) onClose();
+    } catch (e) {
+      ui.notify(String(e), "error");
+    } finally {
+      setBusy("");
+    }
+  };
+  const plantUrl = async (from: Element | null) => {
+    const u = (url ?? "").trim();
+    if (!u) return;
+    setBusy("url");
+    try {
+      const [m, updated] = await api.kbPlantUrl(kb.uid, u);
+      nav.seed(from);
+      await refreshAll();
+      ui.notify(updated ? `「${m.title}」以前种过，换成了现在的样子` : `种下了「${m.title}」`);
+      onClose();
+    } catch (e) {
+      ui.notify(String(e), "error");
+    } finally {
+      setBusy("");
+    }
+  };
+
   // 按来源分组：文献库的 PDF 可能有几百份，能按标题、作者筛
   const groups: [string, string, string][] = [
     ["concept_text", "解析好的书", "还没有。文献库里给书的附件点「解析成文本」。"],
@@ -618,7 +697,28 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
   const needle = pdfQuery.trim().toLowerCase();
   return (
     <Modal title={`种进「${kb.name}」`} onClose={onClose} width="w-[560px]">
-      {write ? (
+      {url !== null ? (
+        <div className="space-y-3">
+          <input
+            className="pith-field"
+            autoFocus
+            placeholder="网址，例如 https://…"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !busy) void plantUrl(e.currentTarget);
+            }}
+          />
+          <div className="flex justify-end gap-2">
+            <button className="pith-button pith-button--quiet" disabled={busy === "url"} onClick={() => setUrl(null)}>
+              返回
+            </button>
+            <button className="pith-button pith-sweep" disabled={!url.trim() || busy === "url"} onClick={(e) => void plantUrl(e.currentTarget)}>
+              {busy === "url" ? "在取…" : "种下"}
+            </button>
+          </div>
+        </div>
+      ) : write ? (
         <div className="space-y-3">
           <input className="pith-field" autoFocus placeholder={write === "excerpt" ? "出处，例如：Stigler 1951 的摘抄" : "标题"} value={title} onChange={(e) => setTitle(e.target.value)} />
           <textarea className="pith-field" placeholder={write === "excerpt" ? "摘下来的原话" : "写点什么"} value={body} onChange={(e) => setBody(e.target.value)} />
@@ -646,6 +746,12 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
             </button>
             <button className="pith-button pith-button--quiet" onClick={() => setWrite("excerpt")}>
               记一条摘抄
+            </button>
+            <button className="pith-button pith-button--quiet" disabled={busy === "files"} onClick={(e) => void pickFiles(e.currentTarget)}>
+              {busy === "files" ? "在读…" : "本机文件…"}
+            </button>
+            <button className="pith-button pith-button--quiet" onClick={() => setUrl("")}>
+              网址…
             </button>
           </div>
           {groups.map(([source, name, empty]) => {

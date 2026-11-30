@@ -1548,6 +1548,8 @@ export type ChatCite = {
   pdfPage?: number | null;
   /** 网页这一段后面的图（1.3.0 第 2 期，下载了的）：`api.webImageUrl(id)` 显示 */
   images?: { id: number; caption: string }[];
+  /** 出自种进知识库的本机文件（1.3.0 第 3 期）：「打开原文件」 */
+  openFile?: boolean;
 };
 export type ChatDelivery = { kind: string; title: string; desc: string; meta: string; kb: { uid: string; name: string } | null; body?: string };
 /** 问题卡（1.1.0）：一句问话、几个选项；1.0.x 的演示回答是一句话 */
@@ -1612,6 +1614,8 @@ export type Material = {
   tendedAt: string;
   /** 切成了几块（书是段落数） */
   passages: number;
+  /** 网页快照的网址（对话里存的、种进来的网址，存下的网页里写着的原网址；1.3.0） */
+  url?: string | null;
 };
 
 /** 知识库的一块（书是一段：段落号、页码、所在的章） */
@@ -1627,7 +1631,17 @@ export type KbPassage = {
   /** 出自文献库的 PDF（1.2.0 第 3 期）：附件、物理页码 */
   attachment: number | null;
   pdfPage: number | null;
+  /** 引擎给的稳定编号（1.3.0：本机文件、网页） */
+  anchor: string | null;
+  /** 位置的写法（1.3.0：「〈小标题〉第 3 段」「第 120–135 行」「00:12:03–00:12:30」）；空的照段落号、页码写 */
+  loc: string;
 };
+/** 种进知识库的本机文件（1.3.0 第 3 期）：原文件在哪、格式、引擎读出的元数据 */
+export type KbFile = { id: number; path: string; name: string; format: string; sha256: string; ext: string; bytes: number; modified: string | null; meta: Record<string, unknown> };
+/** 种一个本机文件的结果：new 新种的 / updated 文件改过了、更新了同一份 / same 已经有同样的一份 / failed 读不了（error 是为什么） */
+export type KbFilePlanted = { name: string; status: "new" | "updated" | "same" | "failed"; material: Material | null; error: string | null };
+/** 「种进来 › 文件…」认的扩展名 */
+export const KB_FILE_EXTENSIONS = ["txt", "text", "md", "markdown", "rtf", "srt", "vtt", "html", "htm", "xhtml", "docx", "doc"];
 /** 种文献库的 PDF 进知识库的结果：新种的、已经在的（放进了这个库）、后台还没读完的、种不了的 */
 export type KbPlanted = { added: number; joined: number; waiting: number; skipped: number; material: Material | null };
 /** 阅读器里亮出一段：那一页上的框（PDF 坐标：pt、左下原点） */
@@ -1690,6 +1704,17 @@ export const api = {
   pdfIndexPause: (paused: boolean) => invoke<PdfIndexStatus>("pdf_index_pause", { paused }),
   /** 对话里取回的一页存进知识库（网页快照）；kb 空着：第一个知识库 */
   kbSaveWeb: (page: number, kb: string | null, conversation: string | null) => invoke<Material>("kb_save_web", { page, kb, conversation }),
+  /** 种本机文件进知识库（1.3.0 第 3 期）：一份一份读，读不了的写明为什么；kb 空着：第一个知识库 */
+  kbPlantFiles: (kb: string | null, paths: string[]) => invoke<KbFilePlanted[]>("kb_plant_files", { kb, paths }),
+  /** 种一个网址进知识库（网页快照）：以前种过、存过同一个网址就重抓、更新同一份。返回（材料, 是不是更新了以前的） */
+  kbPlantUrl: (kb: string | null, url: string) => invoke<[Material, boolean]>("kb_plant_url", { kb, url }),
+  kbFileInfo: (material: string) => invoke<KbFile | null>("kb_file_info", { material }),
+  /** 用系统默认的程序打开原文件（不在了开存进来的那一份） */
+  kbOpenFile: (material: string) => invoke<void>("kb_open_file", { material }),
+  pickKbFiles: async () => {
+    const got = await open({ directory: false, multiple: true, title: "选择要种进来的文件", filters: [{ name: "txt、Markdown、RTF、字幕、存下的网页、Word", extensions: KB_FILE_EXTENSIONS }] });
+    return got === null ? [] : Array.isArray(got) ? got : [got];
+  },
   /** 在后台补齐向量 */
   kbIndexStart: () => invoke<KbIndexStatus>("kb_index_start"),
   /** 能种进知识库的：解析好的书、做完的调查、概念研究的卡片、文献库的 PDF */

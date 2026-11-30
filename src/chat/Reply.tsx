@@ -280,6 +280,11 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
             在阅读器里打开
           </button>
         )}
+        {c.openFile && c.material && (
+          <button className="pith-link" onClick={() => void api.kbOpenFile(c.material!).catch((e) => nav.say(String(e)))}>
+            打开原文件
+          </button>
+        )}
         {typeof c.item === "number" && (
           <button className="pith-link" onClick={() => nav.openItem(c.item!)}>
             文献库
