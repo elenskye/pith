@@ -839,7 +839,7 @@ mod tests {
 
     #[test]
     fn a_blocked_page_is_fetched_by_claude_and_marked() {
-        use crate::research::download::{Downloader, Http, Limits, WithFallback};
+        use crate::research::download::{Downloader, WithFallback};
         use research_engine::ports::Fetch;
         let dir = temp_dir("research-claude-fetch");
         let site = FakeServer::start(|req| match req.path.as_str() {
@@ -862,10 +862,10 @@ mod tests {
             };
             Resp::sse(&fetch_sse(&url, result))
         });
-        let limits = Limits { timeout: Duration::from_secs(5), max_bytes: 200_000, max_redirects: 3, host_gap: Duration::ZERO, allow_private: true };
+        let opts = engine_web::FetchOptions { timeout: Duration::from_secs(5), max_bytes: 200_000, max_redirects: 3, ..Default::default() };
         let m = meter(&dir, 30.0);
         let fetcher = |claude_on: bool, allow_private: bool| WithFallback {
-            inner: Downloader::new(Box::new(Http::new(limits.timeout)), &dir, Limits { allow_private, ..limits.clone() }),
+            inner: Downloader::new(std::sync::Arc::new(engine_web::Ureq), &dir, engine_web::FetchOptions { allow_private, ..opts.clone() }),
             claude: claude_on.then(|| ClaudeFetch { model: Anthropic::new(Some(&claude.base), "sk-ant-fake".into(), FETCH_MODEL, m.clone()) }),
         };
         let quiet = AtomicBool::new(false);

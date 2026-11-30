@@ -1,5 +1,9 @@
 //! 取正文：把下载到的原件变成纯文字（`decisions/0020`「下载」）。HTML、PDF、XLSX / XLS、CSV、DOCX、纯文本。
 //!
+//! - 网页交给 engine-web 的 `full` 模式（1.3.0，`decisions/0044`）：全部文字、跳过脚本样式表单和隐藏元素、表格一行一行，
+//!   和 Pith 以前自己走树的结果逐字一样（引擎的 `decisions/0003`）；编码（声明的、没声明的 GBK）也是引擎认的。
+//! - 纯文本、CSV 的编码交给 engine-txt（BOM、UTF-16、UTF-8、GBK、Big5……，认不出的照实说）。
+//!
 //! - 类型按内容判断，不信服务器说的 Content-Type 和网址的扩展名（它们只在内容看不出来时参考）。
 //! - 表格一行一行出，单元格用制表符隔开：模型摘录时整行照抄，核对时空白不计。
 //! - 取不出字的（本机也识别不出字的 PDF、空白的）返回错误，界面和报告标「取文字失败」，不静默。
@@ -10,7 +14,6 @@
 use std::io::Cursor;
 
 use calamine::Reader;
-use scraper::{ElementRef, Html, Node};
 
 /// 正文最多留这么多字（再长的文件后面截掉，并在正文末尾注明）
 pub const MAX_TEXT_CHARS: usize = 600_000;
@@ -89,12 +92,13 @@ pub fn sniff(bytes: &[u8], content_type: Option<&str>, url: &str) -> Result<Kind
             return Err(format!("这是{what}，没有可以读的文字"));
         }
     }
-    // 剩下的应当是文字：控制字符太多的不要
+    // 剩下的应当是文字：控制字符太多的不要（带 BOM 的 UTF-16 里本来就有很多 0）
+    let utf16 = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
     let binary = head.iter().filter(|b| **b < 0x09 || (**b > 0x0D && **b < 0x20 && **b != 0x1B)).count();
-    if binary * 20 > head.len() {
+    if !utf16 && binary * 20 > head.len() {
         return Err("不认识的文件类型（不是网页、PDF、表格或文本）".into());
     }
-    let start = String::from_utf8_lossy(head).to_ascii_lowercase();
+    let start = if utf16 { engine_txt::decode(&head[..head.len() & !1], None).map(|d| d.text).unwrap_or_default() } else { String::from_utf8_lossy(head).into_owned() }.to_ascii_lowercase();
     let looks_html = ["<!doctype html", "<html", "<head", "<body", "<meta ", "<div", "<title"].iter().any(|t| start.contains(t));
     if looks_html || ct.contains("html") {
         return Ok(Kind::Html);
@@ -105,24 +109,25 @@ pub fn sniff(bytes: &[u8], content_type: Option<&str>, url: &str) -> Result<Kind
     Ok(Kind::Text)
 }
 
-/// 把字节解码成文字：BOM → 服务器 / 网页自己声明的编码 → UTF-8 → GB18030（中文网站最常见的非 UTF-8 编码）
-pub fn decode(bytes: &[u8], content_type: Option<&str>) -> String {
-    if let Some((enc, bom)) = encoding_rs::Encoding::for_bom(bytes) {
-        return enc.decode_without_bom_handling(&bytes[bom..]).0.into_owned();
-    }
-    let label_in = |s: &str| -> Option<&'static encoding_rs::Encoding> {
-        let lower = s.to_ascii_lowercase();
-        let at = lower.find("charset")?;
-        let rest = lower[at + 7..].trim_start().strip_prefix('=')?.trim_start().trim_start_matches(['"', '\'']);
-        let label: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();
-        encoding_rs::Encoding::for_label(label.as_bytes())
+/// 服务器在 Content-Type 里写的编码（`text/plain; charset=gbk` → `gbk`）
+fn declared_charset(content_type: Option<&str>) -> Option<String> {
+    let lower = content_type?.to_ascii_lowercase();
+    let at = lower.find("charset")?;
+    let rest = lower[at + 7..].trim_start().strip_prefix('=')?.trim_start().trim_start_matches(['"', '\'']);
+    let label: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();
+    (!label.is_empty()).then_some(label)
+}
+
+/// 纯文本、CSV 解码（engine-txt）：服务器说了编码就照它，没说就自己认。认不出的返回原因
+pub fn decode(bytes: &[u8], content_type: Option<&str>) -> Result<String, String> {
+    let declared = declared_charset(content_type);
+    let decoded = match engine_txt::decode(bytes, declared.as_deref()) {
+        Ok(d) => d,
+        // 服务器写的编码名不认识：自己认
+        Err(_) if declared.is_some() => engine_txt::decode(bytes, None).map_err(|e| e.to_string())?,
+        Err(e) => return Err(e.to_string()),
     };
-    let declared = content_type.and_then(label_in).or_else(|| label_in(&String::from_utf8_lossy(&bytes[..bytes.len().min(4096)])));
-    if let Ok(s) = std::str::from_utf8(bytes) {
-        return s.to_string();
-    }
-    let enc = declared.filter(|e| *e != encoding_rs::UTF_8).unwrap_or(encoding_rs::GB18030);
-    enc.decode_without_bom_handling(bytes).0.into_owned()
+    Ok(decoded.text)
 }
 
 fn cap(mut text: String) -> String {
@@ -157,91 +162,14 @@ pub(crate) fn tidy(text: &str) -> String {
 
 // ---------- HTML ----------
 
-const SKIP: &[&str] = &["script", "style", "noscript", "template", "svg", "math", "head", "iframe", "object", "embed", "canvas", "select", "button", "form", "input", "textarea", "audio", "video", "map"];
-const BLOCK: &[&str] = &[
-    "p", "div", "section", "article", "main", "header", "footer", "nav", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "dl", "dt", "dd", "table", "thead", "tbody", "tfoot", "tr", "caption", "blockquote", "pre", "figure",
-    "figcaption", "address", "hr", "details", "summary", "center",
-];
-
-fn hidden(e: &ElementRef) -> bool {
-    let v = e.value();
-    if v.attr("hidden").is_some() || v.attr("aria-hidden") == Some("true") {
-        return true;
+/// 网页：engine-web 的 `full` 模式（标题照引擎认的：`<title>`、文献页的题名，去掉末尾的站名）
+fn html_text(bytes: &[u8], content_type: Option<&str>, url: &str) -> (Option<String>, Result<String, String>) {
+    let opts = engine_web::ExtractOptions { mode: engine_web::Mode::Full, ..Default::default() };
+    match engine_web::extract(bytes, content_type, url, &opts) {
+        Ok(a) if a.markdown.trim().is_empty() => (a.title, Err("网页里没有读到文字（内容可能要靠脚本加载）".to_string())),
+        Ok(a) => (a.title, Ok(a.markdown)),
+        Err(e) => (None, Err(crate::net::message(&e))),
     }
-    let style: String = v.attr("style").unwrap_or("").to_ascii_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
-    style.contains("display:none") || style.contains("visibility:hidden")
-}
-
-fn walk(e: ElementRef, out: &mut String, in_pre: bool) {
-    for child in e.children() {
-        match child.value() {
-            Node::Text(t) => {
-                if in_pre {
-                    out.push_str(t);
-                } else {
-                    // HTML 的空白折叠：连续的空白当一个空格
-                    let mut last_space = out.ends_with([' ', '\n', '\t']) || out.is_empty();
-                    for c in t.chars() {
-                        if c.is_whitespace() {
-                            if !last_space {
-                                out.push(' ');
-                            }
-                            last_space = true;
-                        } else {
-                            out.push(c);
-                            last_space = false;
-                        }
-                    }
-                }
-            }
-            Node::Element(el) => {
-                let name = el.name();
-                let Some(child) = ElementRef::wrap(child) else { continue };
-                if SKIP.contains(&name) || hidden(&child) {
-                    continue;
-                }
-                match name {
-                    "br" => out.push('\n'),
-                    "td" | "th" => {
-                        // 一行里第二格起，前面加制表符
-                        if !out.ends_with('\n') && !out.is_empty() {
-                            let line_start = out.rfind('\n').map(|i| i + 1).unwrap_or(0);
-                            if !out[line_start..].trim().is_empty() || out.ends_with('\t') {
-                                out.push('\t');
-                            }
-                        }
-                        let mut cell = String::new();
-                        walk(child, &mut cell, false);
-                        // 单元格里的换行会把一行表格拆散：换成空格
-                        out.push_str(cell.split_whitespace().collect::<Vec<_>>().join(" ").as_str());
-                    }
-                    _ => {
-                        let block = BLOCK.contains(&name);
-                        if block && !out.ends_with('\n') && !out.is_empty() {
-                            out.push('\n');
-                        }
-                        if matches!(name, "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "table" | "blockquote" | "pre" | "ul" | "ol") && !out.ends_with("\n\n") && !out.is_empty() {
-                            out.push('\n');
-                        }
-                        walk(child, out, in_pre || name == "pre");
-                        if block && !out.ends_with('\n') {
-                            out.push('\n');
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn html_text(source: &str) -> (Option<String>, String) {
-    let doc = Html::parse_document(source);
-    let pick = |css: &str| scraper::Selector::parse(css).ok().and_then(|s| doc.select(&s).next()).map(|e| e.text().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty());
-    let title = pick("title").or_else(|| pick("h1"));
-    let mut out = String::new();
-    walk(doc.root_element(), &mut out, false);
-    (title, tidy(&out))
 }
 
 // ---------- CSV ----------
@@ -336,16 +264,16 @@ pub fn extract(bytes: &[u8], content_type: Option<&str>, url: &str) -> Result<Ex
         Kind::Sheet => (if bytes.starts_with(b"PK") { "xlsx" } else { "xls" }, None, sheet_text(bytes)),
         Kind::Docx => ("docx", None, docx_text(bytes)),
         Kind::Html => {
-            let (title, text) = html_text(&decode(bytes, content_type));
-            ("html", title, if text.trim().is_empty() { Err("网页里没有读到文字（内容可能要靠脚本加载）".to_string()) } else { Ok(text) })
+            let (title, text) = html_text(bytes, content_type, url);
+            ("html", title, text)
         }
         Kind::Csv => {
-            let text = table_text(&csv_rows(&decode(bytes, content_type)));
-            ("csv", None, if text.is_empty() { Err("表格里没有内容".to_string()) } else { Ok(text) })
+            let text = decode(bytes, content_type).map(|t| table_text(&csv_rows(&t)));
+            ("csv", None, text.and_then(|t| if t.is_empty() { Err("表格里没有内容".to_string()) } else { Ok(t) }))
         }
         Kind::Text => {
-            let text = tidy(&decode(bytes, content_type));
-            ("txt", None, if text.is_empty() { Err("文件里没有文字".to_string()) } else { Ok(text) })
+            let text = decode(bytes, content_type).map(|t| tidy(&t));
+            ("txt", None, text.and_then(|t| if t.is_empty() { Err("文件里没有文字".to_string()) } else { Ok(t) }))
         }
     };
     Ok(Extracted { kind, ext, title, text: text.map(cap) })
@@ -373,17 +301,24 @@ mod tests {
 
     #[test]
     fn encodings() {
-        assert_eq!(decode("示例市".as_bytes(), None), "示例市");
-        let (gbk, _, _) = encoding_rs::GBK.encode("示例市统计局");
-        // 服务器说了编码；网页自己的 meta 说了编码；都没说但不是 UTF-8
-        assert_eq!(decode(&gbk, Some("text/html; charset=GBK")), "示例市统计局");
-        let mut page = b"<html><head><meta charset=\"gb2312\"></head><body>".to_vec();
+        assert_eq!(decode("示例市".as_bytes(), None).unwrap(), "示例市");
+        let (gbk, _, _) = encoding_rs::GBK.encode("示例市统计局发布的青年失业率数据");
+        // 服务器说了编码；没说但不是 UTF-8（自己认出 GBK）；服务器写了不认识的编码名
+        assert_eq!(decode(&gbk, Some("text/plain; charset=GBK")).unwrap(), "示例市统计局发布的青年失业率数据");
+        assert_eq!(decode(&gbk, None).unwrap(), "示例市统计局发布的青年失业率数据");
+        assert_eq!(decode(&gbk, Some("text/plain; charset=klingon")).unwrap(), "示例市统计局发布的青年失业率数据");
+        // Big5、UTF-16（以前当 GB18030，乱码）
+        let (big5, _, _) = encoding_rs::BIG5.encode("示例市統計局發布的青年失業率數據，繁體中文的網頁");
+        assert_eq!(decode(&big5, None).unwrap(), "示例市統計局發布的青年失業率數據，繁體中文的網頁");
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend("年份,人数\n2024,12".encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(extract(&utf16, Some("text/csv"), "").unwrap().text.unwrap(), "年份\t人数\n2024\t12\n");
+        assert_eq!(decode(b"\xEF\xBB\xBFabc", None).unwrap(), "abc");
+        // 网页：网页自己的 meta 说了编码
+        let mut page = b"<html><head><meta charset=\"gb2312\"></head><body><p>".to_vec();
         page.extend_from_slice(&gbk);
-        assert!(decode(&page, Some("text/html")).ends_with("示例市统计局"));
-        assert_eq!(decode(&gbk, None), "示例市统计局");
-        let (utf16, _, _) = encoding_rs::UTF_16LE.encode("x");
-        let _ = utf16;
-        assert_eq!(decode(b"\xEF\xBB\xBFabc", None), "abc");
+        page.extend_from_slice(b"</p></body></html>");
+        assert!(extract(&page, Some("text/html"), "").unwrap().text.unwrap().contains("示例市统计局"));
     }
 
     #[test]

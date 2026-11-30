@@ -51,7 +51,8 @@ fn read_text(path: &Path) -> Result<String, String> {
             let pkg = Package::read(&bytes()?).map_err(|e| format!("{name} 不是有效的 .docx：{e}"))?;
             outline::doc_text(&pkg).map_err(|e| format!("读不了 {name}：{e}"))
         }
-        "txt" | "md" => Ok(String::from_utf8_lossy(&bytes()?).into_owned()),
+        // 编码交给 engine-txt（1.3.0）：GBK、Big5、UTF-16 的规范文件不再乱码；认不出的照实说
+        "txt" | "md" => engine_txt::decode(&bytes()?, None).map(|d| d.text).map_err(|e| format!("读不了 {name}：{e}")),
         // 旧版 .doc / .rtf：用系统自带的 textutil 转成文字（只读，不改原文件）
         "doc" | "rtf" => {
             let o = Command::new("/usr/bin/textutil").args(["-convert", "txt", "-stdout"]).arg(path).output().map_err(|e| format!("无法运行 textutil：{e}"))?;
@@ -1066,6 +1067,21 @@ pub(crate) mod tests {
 
     pub fn sample() -> Extracted {
         parse(&mock_reply(), &sample_docs()).unwrap()
+    }
+
+    #[test]
+    fn plain_text_specs_in_other_encodings() {
+        let dir = crate::db::tests::temp_dir("agent-spec-encodings");
+        let text = "第一章 正文用小四号宋体，行距 1.5 倍；页边距上下 2.5 厘米。";
+        let gbk = dir.join("规范-gbk.txt");
+        std::fs::write(&gbk, encoding_rs::GBK.encode(text).0).unwrap();
+        let big5 = dir.join("規範-big5.md");
+        std::fs::write(&big5, encoding_rs::BIG5.encode("第一章 正文用小四號宋體，行距 1.5 倍；頁邊距上下 2.5 釐米。").0).unwrap();
+        assert_eq!(read_text(&gbk).unwrap(), text);
+        assert!(read_text(&big5).unwrap().contains("正文用小四號宋體"));
+        let bin = dir.join("坏的.txt");
+        std::fs::write(&bin, [0u8, 1, 2, 3, 0, 0, 0, 9, 0xFF, 0, 0]).unwrap();
+        assert!(read_text(&bin).unwrap_err().starts_with("读不了 坏的.txt"));
     }
 
     #[test]

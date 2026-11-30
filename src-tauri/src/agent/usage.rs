@@ -166,18 +166,34 @@ pub const KIND_SEARCH: &str = "search";
 
 pub struct Ledger {
     path: PathBuf,
+    root: PathBuf,
     /// engine-pdf 的 Mathpix 账（共用账本里 Pith 的那几行）
     engine: engine_pdf::mathpix::spend::Book,
+    /// engine-web 的 Tavily 账（1.3.0）
+    web: engine_web::engine_core::spend::Book,
     app: &'static str,
 }
 
 /// engine 账本里 Mathpix 的那一行记成 Pith 账本的样子
 pub const PURPOSE_PDF_MATHPIX: &str = "pdf_mathpix";
+/// engine-web 账本里 Tavily 的那一行（事实调查、对话的搜索都在里面，引擎的账不分是谁搜的）
+pub const PURPOSE_WEB_TAVILY: &str = "web_tavily";
 
 impl Ledger {
     pub fn new(data_dir: &Path) -> Self {
         // 引擎和服务的名字照 engine-pdf 的 `mathpix::Options::book`（pdf/tests.rs 核对两边一样）
-        Ledger { path: data_dir.join("agent").join("usage.jsonl"), engine: crate::pdf::ledger(data_dir).book("pdf", "Mathpix"), app: crate::pdf::app_name() }
+        Ledger {
+            path: data_dir.join("agent").join("usage.jsonl"),
+            root: data_dir.to_path_buf(),
+            engine: crate::pdf::ledger(data_dir).book("pdf", "Mathpix"),
+            web: crate::net::ledger(data_dir).book("web", "tavily"),
+            app: crate::pdf::app_name(),
+        }
+    }
+
+    /// 数据目录（engine 的账本在测试里放这下面）
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// engine 账本里这个 App 的行
@@ -201,6 +217,21 @@ impl Ledger {
                 request_id: None,
                 conversation: None,
             })
+            .chain(self.web.entries(std::time::UNIX_EPOCH).into_iter().filter(|e| e.app == self.app).map(|e| Call {
+                at: crate::text::iso_from_unix(e.at as i64, 0),
+                purpose: PURPOSE_WEB_TAVILY.into(),
+                provider: "tavily".into(),
+                kind: KIND_SEARCH.into(),
+                searches: e.units.max(0.0).round() as u64,
+                model: "tavily".into(),
+                tokens: Tokens::default(),
+                cost_usd: e.usd,
+                estimated: e.estimated,
+                mock: false,
+                note: Some("engine-web".into()),
+                request_id: None,
+                conversation: None,
+            }))
             .collect()
     }
 

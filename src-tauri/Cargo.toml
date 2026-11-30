@@ -1,6 +1,6 @@
 [package]
 name = "pith"
-version = "1.2.0"
+version = "1.3.0"
 description = "Pith：本地优先的研究工作台"
 edition.workspace = true
 publish.workspace = true
@@ -29,12 +29,14 @@ md-5 = "0.11"
 biblatex = "0.12"
 regex = "1"
 ureq = { version = "3.5.1", default-features = false, features = ["native-tls", "gzip"] }
-scraper = { version = "0.27", default-features = false }
-encoding_rs = "0.8.44"
 calamine = "0.38.0"
 # PDF（1.2.0，decisions/0042）：共用的 engine-pdf。`pdfium` 补回取丢的连字（PDFium 静态链接，scripts/pdfium.sh），
 # `fake` 是开发版、模拟模式里的 Mathpix
 engine-pdf = { git = "https://github.com/elenskye/engine-pdf", tag = "v0.10.0", features = ["pdfium", "fake"] }
+# 联网（1.3.0，decisions/0044）：共用的 engine-web（抓取、取正文、Tavily、渲染）；`render` 是脚本页的离屏 WebKit 渲染（只在 Mac 上）
+engine-web = { git = "https://github.com/elenskye/engine-web", tag = "v0.5.0", features = ["render"] }
+# 文本（1.3.0）：共用的 engine-txt（txt、Markdown 的编码和分段）
+engine-txt = { git = "https://github.com/elenskye/engine-txt", tag = "v0.3.3" }
 # 交给 engine-pdf 工具的 Mathpix 密钥用完清零（和引擎同一个版本）
 zeroize = "1.9"
 
@@ -53,5 +55,7 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData"] }
 
 [dev-dependencies]
+# 测试里造 GBK、Big5 的样本（1.3.0 起解码交给引擎，正式代码不再直接用）
+encoding_rs = "0.8.44"
 engine-pdf = { git = "https://github.com/elenskye/engine-pdf", tag = "v0.10.0", features = ["pdfium", "fake", "samples"] }
 roxmltree = "0.21"

@@ -1,239 +1,46 @@
-//! 本机下载（`decisions/0020`「下载」）：Pith 自己逐个下载来源，存原件和取出来的正文。
+//! 本机下载（`decisions/0020`「下载」；1.3.0 起抓取交给 engine-web，`decisions/0044`）：Pith 逐个下载来源，存原件和取出来的正文。
 //!
-//! - 只取这一个网址，不解析页面里的链接、不爬站；同一个站点两次请求之间至少隔一会儿。
-//! - 超时、大小上限；跳转自己跟（每一跳都重新检查），记下最终网址。
-//! - 只下 http / https；指向本机或内网的网址不下（搜索结果和模型给的网址是外来数据）。
-//! - User-Agent 只有「Pith/版本号」，不带任何个人信息；不带 Cookie、不带来源页。
-//! - 类型按内容判断（`content::sniff`）。下载失败、类型不认识的都返回原因，由调用方记下来。
+//! - 抓取的规矩在引擎里：只认 http / https、不认带用户名密码的；不抓本机和内网；跳转自己跟、每一跳都查；超时、大小上限；
+//!   同一个站点两次请求之间隔 1.5 s（整个 App 一份，`net::pacer`）。User-Agent 只有「Pith/版本号」，不带 Cookie、不带来源页。
+//! - 事实调查、概念研究的网址来自搜索结果，跳到别的网站也跟（DOI 会跳到出版社）；不用缓存（重查要看到变化）。
+//! - 只取这一个网址，不解析页面里的链接、不爬站。类型按内容判断（`content::sniff`）。下载失败、类型不认识的都返回原因，由调用方记下来。
 //!
-//! `Transport` 是「发一次 GET」的接口：正式用 `Http`，模拟模式用 `FixtureTransport`（不联网，给合成来源的原件）。
+//! 发请求的那一层是引擎的 `Transport`：正式用 `engine_web::Ureq`，模拟模式用 `net::Fixtures`（不联网，给合成来源的原件）。
 
-use std::collections::HashMap;
-use std::net::{IpAddr, ToSocketAddrs};
 use std::path::Path;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
+use engine_web::{FetchOptions, Transport, Ureq};
 use research_engine::model::Source;
 use research_engine::ports::{Fetch, Fetched};
 
 use super::content;
 use super::snapshot::Snapshots;
-
-#[derive(Clone, Debug)]
-pub struct Limits {
-    pub timeout: Duration,
-    pub max_bytes: u64,
-    pub max_redirects: u32,
-    /// 同一个站点两次请求之间至少隔多久
-    pub host_gap: Duration,
-    /// 允许本机和内网地址（只有测试连本地假服务器时打开）
-    pub allow_private: bool,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Limits { timeout: Duration::from_secs(40), max_bytes: 25 * 1024 * 1024, max_redirects: 5, host_gap: Duration::from_millis(1500), allow_private: false }
-    }
-}
-
-/// 一次 GET 的结果（不跟跳转）
-#[derive(Clone, Debug, PartialEq)]
-pub struct Raw {
-    pub status: u16,
-    pub location: Option<String>,
-    pub content_type: Option<String>,
-    pub body: Vec<u8>,
-}
-
-pub trait Transport: Send + Sync {
-    fn get(&self, url: &str, max_bytes: u64) -> Result<Raw, String>;
-}
-
-// ---------- 网址 ----------
-
-/// （协议, 主机, 端口, 路径和查询）。只认 http / https，不认带用户名密码的
-pub fn split_url(url: &str) -> Result<(String, String, u16, String), String> {
-    let url = url.trim();
-    let (scheme, rest) = url.split_once("://").ok_or_else(|| "不是网址".to_string())?;
-    let scheme = scheme.to_ascii_lowercase();
-    let default_port = match scheme.as_str() {
-        "http" => 80,
-        "https" => 443,
-        _ => return Err(format!("只下载 http / https 的网址，不是「{scheme}」")),
-    };
-    let (authority, path) = match rest.find(['/', '?', '#']) {
-        Some(i) => rest.split_at(i),
-        None => (rest, ""),
-    };
-    if authority.contains('@') {
-        return Err("网址里带着用户名或密码，不下载".into());
-    }
-    let (host, port) = if let Some(end) = authority.strip_prefix('[').and_then(|a| a.find(']')) {
-        // IPv6：[::1]:8080
-        let host = &authority[1..=end];
-        let port = authority[end + 2..].strip_prefix(':').map(|p| p.parse::<u16>()).transpose().map_err(|_| "网址的端口不对".to_string())?;
-        (host.to_string(), port.unwrap_or(default_port))
-    } else {
-        match authority.rsplit_once(':') {
-            Some((h, p)) => (h.to_string(), p.parse::<u16>().map_err(|_| "网址的端口不对".to_string())?),
-            None => (authority.to_string(), default_port),
-        }
-    };
-    if host.is_empty() {
-        return Err("网址里没有主机名".into());
-    }
-    let path = path.split('#').next().unwrap_or("");
-    Ok((scheme, host.to_ascii_lowercase(), port, if path.is_empty() { "/".to_string() } else if path.starts_with('?') { format!("/{path}") } else { path.to_string() }))
-}
-
-/// 跳转的目标：可以是完整网址、`//主机/路径`、`/路径` 或相对路径
-pub fn join_url(base: &str, location: &str) -> Result<String, String> {
-    let location = location.trim();
-    if location.contains("://") {
-        return Ok(location.to_string());
-    }
-    let (scheme, host, port, path) = split_url(base)?;
-    let host = if host.contains(':') { format!("[{host}]") } else { host };
-    let origin = if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) { format!("{scheme}://{host}") } else { format!("{scheme}://{host}:{port}") };
-    if let Some(rest) = location.strip_prefix("//") {
-        return Ok(format!("{scheme}://{rest}"));
-    }
-    if location.starts_with('/') {
-        return Ok(format!("{origin}{location}"));
-    }
-    let dir = path.split('?').next().unwrap_or("/").rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-    Ok(format!("{origin}{dir}/{location}"))
-}
-
-fn private_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v) => v.is_loopback() || v.is_private() || v.is_link_local() || v.is_unspecified() || v.is_broadcast() || v.is_multicast() || v.octets()[0] == 0 || (v.octets()[0] == 100 && (64..128).contains(&v.octets()[1])),
-        IpAddr::V6(v) => {
-            if let Some(v4) = v.to_ipv4_mapped() {
-                return private_ip(IpAddr::V4(v4));
-            }
-            v.is_loopback() || v.is_unspecified() || v.is_multicast() || (v.segments()[0] & 0xfe00) == 0xfc00 || (v.segments()[0] & 0xffc0) == 0xfe80
-        }
-    }
-}
-
-/// 这个主机是不是公网上的（解析出来的地址里只要有一个是本机或内网的就不算）
-fn check_public(host: &str, port: u16) -> Result<(), String> {
-    let lower = host.to_ascii_lowercase();
-    if lower == "localhost" || [".localhost", ".local", ".internal", ".lan", ".home.arpa"].iter().any(|s| lower.ends_with(s)) {
-        return Err("这个网址指向本机或内网，不下载".into());
-    }
-    let addrs: Vec<_> = (host, port).to_socket_addrs().map_err(|_| "找不到这个网站（域名解析不了）".to_string())?.collect();
-    if addrs.is_empty() {
-        return Err("找不到这个网站（域名解析不了）".into());
-    }
-    if addrs.iter().any(|a| private_ip(a.ip())) {
-        return Err("这个网址指向本机或内网，不下载".into());
-    }
-    Ok(())
-}
-
-fn status_message(status: u16) -> String {
-    match status {
-        401 | 403 => format!("网站拒绝访问（{status}），可能要登录或挡住了程序"),
-        404 | 410 => format!("网站说没有这个网页（{status}）"),
-        429 => "网站说请求太频繁（429）".into(),
-        s if s >= 500 => format!("网站出错了（{s}）"),
-        s => format!("网站返回了 {s}"),
-    }
-}
-
-// ---------- 正式实现 ----------
-
-pub struct Http {
-    agent: ureq::Agent,
-}
-
-impl Http {
-    pub fn new(timeout: Duration) -> Self {
-        let agent = ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(10).min(timeout)))
-            .timeout_global(Some(timeout))
-            .http_status_as_error(false)
-            // 跳转由 Downloader 自己跟：每一跳都要检查目标
-            .max_redirects(0)
-            .user_agent(crate::metadata::net::APP_UA)
-            .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
-            .build()
-            .into();
-        Http { agent }
-    }
-}
-
-impl Transport for Http {
-    fn get(&self, url: &str, max_bytes: u64) -> Result<Raw, String> {
-        let mut resp = self
-            .agent
-            .get(url)
-            .header("Accept", "text/html,application/xhtml+xml,application/pdf,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/plain;q=0.9,*/*;q=0.5")
-            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.7")
-            .call()
-            .map_err(|e| match e {
-                ureq::Error::Timeout(_) => "超时了，网站没有在规定时间内回应".to_string(),
-                ureq::Error::HostNotFound => "找不到这个网站（域名解析不了）".to_string(),
-                ureq::Error::ConnectionFailed | ureq::Error::Io(_) => format!("连不上这个网站（{e}）"),
-                other => format!("请求失败：{other}"),
-            })?;
-        let status = resp.status().as_u16();
-        let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
-        let (location, content_type) = (header("location"), header("content-type"));
-        if header("content-length").and_then(|v| v.parse::<u64>().ok()).is_some_and(|n| n > max_bytes) {
-            return Err(too_big(max_bytes));
-        }
-        let body = resp.body_mut().with_config().limit(max_bytes).read_to_vec().map_err(|e| match e {
-            ureq::Error::BodyExceedsLimit(_) => too_big(max_bytes),
-            ureq::Error::Timeout(_) => "超时了，文件没有在规定时间内下载完".to_string(),
-            other => format!("下载中断了：{other}"),
-        })?;
-        Ok(Raw { status, location, content_type, body })
-    }
-}
+use crate::net;
 
 fn too_big(max_bytes: u64) -> String {
     let mb = max_bytes as f64 / 1024.0 / 1024.0;
     if mb >= 1.0 { format!("文件超过 {mb:.0} MB，没有下载") } else { format!("文件超过 {} KB，没有下载", max_bytes / 1024) }
 }
 
-/// 模拟模式：不联网，按路径给合成来源的原件（`fixtures`）。`round` = 同一问题的第几次调查。
-pub struct FixtureTransport {
-    pub round: u32,
-}
-
-impl Transport for FixtureTransport {
-    fn get(&self, url: &str, _max_bytes: u64) -> Result<Raw, String> {
-        let (_, _, _, path) = split_url(url)?;
-        let page = super::fixtures::page(&path, self.round);
-        Ok(Raw { status: page.status, location: None, content_type: Some(page.content_type.to_string()), body: page.body })
-    }
-}
-
 // ---------- 下载器 ----------
 
 pub struct Downloader {
-    transport: Box<dyn Transport>,
+    transport: Arc<dyn Transport>,
+    opts: FetchOptions,
     snapshots: Snapshots,
-    limits: Limits,
-    /// 每个站点上一次请求的时间
-    last: Mutex<HashMap<String, Instant>>,
     now: fn() -> String,
 }
 
 impl Downloader {
-    pub fn new(transport: Box<dyn Transport>, data_dir: &Path, limits: Limits) -> Self {
-        Downloader { transport, snapshots: Snapshots::new(data_dir), limits, last: Mutex::new(HashMap::new()), now: crate::text::now_iso }
+    pub fn new(transport: Arc<dyn Transport>, data_dir: &Path, opts: FetchOptions) -> Self {
+        Downloader { transport, opts, snapshots: Snapshots::new(data_dir), now: crate::text::now_iso }
     }
 
     /// 真的联网下载
     pub fn real(data_dir: &Path) -> Self {
-        let limits = Limits::default();
-        Downloader::new(Box::new(Http::new(limits.timeout)), data_dir, limits)
+        Downloader::new(Arc::new(Ureq), data_dir, FetchOptions { follow_other_sites: true, ..net::options() })
     }
 
     /// 快照放到别的目录（对话里取回的网页在 `数据目录/web`，不被事实调查的清理删掉）
@@ -244,56 +51,21 @@ impl Downloader {
 
     /// 模拟模式：合成来源，不联网、不等待
     pub fn mock(data_dir: &Path, round: u32) -> Self {
-        Downloader::new(Box::new(FixtureTransport { round }), data_dir, Limits { host_gap: Duration::ZERO, allow_private: true, ..Default::default() })
+        Downloader::new(Arc::new(net::Fixtures { round }), data_dir, net::mock_options())
     }
 
-    /// 同一个站点限速：离上一次请求不够久就等一等（可以被取消）
-    fn pace(&self, host: &str, cancel: &AtomicBool) -> Result<(), String> {
-        let wait = {
-            let mut last = self.last.lock().map_err(|_| "内部错误".to_string())?;
-            let now = Instant::now();
-            let wait = last.get(host).map(|t| (*t + self.limits.host_gap).saturating_duration_since(now)).unwrap_or(Duration::ZERO);
-            last.insert(host.to_string(), now + wait);
-            wait
-        };
-        let until = Instant::now() + wait;
-        while Instant::now() < until {
-            if cancel.load(Ordering::SeqCst) {
-                return Err("已停止".into());
-            }
-            std::thread::sleep(Duration::from_millis(50).min(until.saturating_duration_since(Instant::now())));
+    /// 下载一个网址（引擎自己跟跳转）。返回（最终网址, 类型, 字节）
+    fn get(&self, url: &str, cancel: &AtomicBool) -> Result<(String, Option<String>, Vec<u8>), String> {
+        let f = net::linked(cancel, |c| engine_web::fetch(url, &self.opts, &*self.transport, c)).map_err(|e| net::message(&e))?;
+        if f.truncated {
+            return Err(too_big(self.opts.max_bytes));
         }
-        Ok(())
-    }
-
-    /// 下载一个网址，自己跟跳转。返回（最终网址, 回复）
-    fn get(&self, url: &str, cancel: &AtomicBool) -> Result<(String, Raw), String> {
-        let mut current = url.trim().to_string();
-        for _ in 0..=self.limits.max_redirects {
-            if cancel.load(Ordering::SeqCst) {
-                return Err("已停止".into());
-            }
-            let (_, host, port, _) = split_url(&current)?;
-            if !self.limits.allow_private {
-                check_public(&host, port)?;
-            }
-            self.pace(&host, cancel)?;
-            let raw = self.transport.get(&current, self.limits.max_bytes)?;
-            match raw.status {
-                200..=299 => return Ok((current, raw)),
-                301 | 302 | 303 | 307 | 308 => {
-                    let to = raw.location.as_deref().ok_or_else(|| "网站要跳转，但没说跳到哪".to_string())?;
-                    current = join_url(&current, to)?;
-                }
-                s => return Err(status_message(s)),
-            }
-        }
-        Err(format!("跳转超过 {} 次，放弃了", self.limits.max_redirects))
+        Ok((f.url, f.content_type, f.bytes))
     }
 
     pub(crate) fn keep(&self, final_url: String, content_type: Option<String>, body: &[u8]) -> Result<Fetched, String> {
-        if body.len() as u64 > self.limits.max_bytes {
-            return Err(too_big(self.limits.max_bytes));
+        if body.len() as u64 > self.opts.max_bytes {
+            return Err(too_big(self.opts.max_bytes));
         }
         let ex = content::extract(body, content_type.as_deref(), &final_url)?;
         let sha256 = self.snapshots.put(body, ex.ext)?;
@@ -314,8 +86,8 @@ impl Fetch for Downloader {
     fn fetch(&self, url: &str, cancel: &AtomicBool) -> Result<Fetched, String> {
         let url = url.trim();
         if url.contains("://") {
-            let (final_url, raw) = self.get(url, cancel)?;
-            return self.keep(final_url, raw.content_type, &raw.body);
+            let (final_url, content_type, body) = self.get(url, cancel)?;
+            return self.keep(final_url, content_type, &body);
         }
         // 用户手动加的本机文件
         let path = Path::new(url);
@@ -323,8 +95,8 @@ impl Fetch for Downloader {
         if !meta.is_file() {
             return Err("这不是一个文件".into());
         }
-        if meta.len() > self.limits.max_bytes {
-            return Err(too_big(self.limits.max_bytes));
+        if meta.len() > self.opts.max_bytes {
+            return Err(too_big(self.opts.max_bytes));
         }
         let body = std::fs::read(path).map_err(|e| format!("读不了这个文件：{e}"))?;
         let mut fetched = self.keep(url.to_string(), None, &body)?;
@@ -382,11 +154,14 @@ mod tests {
     use crate::db::tests::temp_dir;
     use crate::research::fixtures;
     use crate::research::testing::{FakeServer, Resp};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
     use zotero_import::util::sha256_hex;
 
+    /// 连本地假网站：放开内网、不等
     fn local(dir: &Path) -> Downloader {
-        let limits = Limits { timeout: Duration::from_secs(5), max_bytes: 200_000, max_redirects: 3, host_gap: Duration::ZERO, allow_private: true };
-        Downloader::new(Box::new(Http::new(limits.timeout)), dir, limits)
+        let opts = FetchOptions { timeout: Duration::from_secs(5), max_bytes: 200_000, max_redirects: 3, allow_private: true, user_agent: crate::metadata::net::APP_UA.into(), ..Default::default() };
+        Downloader::new(Arc::new(Ureq), dir, opts)
     }
 
     fn quiet() -> AtomicBool {
@@ -465,10 +240,10 @@ mod tests {
         assert_eq!(f.final_url, format!("{}/moved/final.html?id=1", server.base));
         assert_eq!(f.title.as_deref(), Some("搬家后的页面"));
         assert_eq!(server.requests().iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["/old", "/moved/", "/moved/final.html?id=1"]);
-        assert!(d.fetch(&format!("{}/loop", server.base), &quiet()).unwrap_err().contains("跳转超过 3 次"));
-        assert!(d.fetch(&format!("{}/nowhere", server.base), &quiet()).unwrap_err().contains("没说跳到哪"));
+        assert!(d.fetch(&format!("{}/loop", server.base), &quiet()).unwrap_err().contains("跳转太多次"));
+        assert!(d.fetch(&format!("{}/nowhere", server.base), &quiet()).is_err());
         // 跳到别的协议：不跟
-        assert!(d.fetch(&format!("{}/to-file", server.base), &quiet()).unwrap_err().contains("只下载 http / https"));
+        assert!(d.fetch(&format!("{}/to-file", server.base), &quiet()).unwrap_err().contains("没跟过去"));
     }
 
     #[test]
@@ -479,7 +254,7 @@ mod tests {
         assert!(err(research_engine::fixture::MISSING).contains("没有这个网页（404）"));
         assert!(err("/forbidden").contains("拒绝访问（403）"));
         assert!(err("/error").contains("网站出错了（503）"));
-        assert!(err("/big").contains("文件超过 195 KB"));
+        assert!(err("/big").contains("文件超过 195 KB"), "{}", err("/big"));
         assert!(err("/image").contains("图片"));
         // 连不上（端口上没有人听）
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -493,7 +268,7 @@ mod tests {
     #[test]
     fn only_public_web_addresses_are_fetched() {
         let dir = temp_dir("research-download-private");
-        let d = Downloader::new(Box::new(FixtureTransport { round: 1 }), &dir, Limits { host_gap: Duration::ZERO, ..Default::default() });
+        let d = Downloader::new(Arc::new(Ureq), &dir, FetchOptions { follow_other_sites: true, ..Default::default() });
         for url in ["http://127.0.0.1/admin", "http://localhost:8080/", "http://10.0.0.8/", "http://192.168.1.1/", "http://169.254.169.254/latest/meta-data", "http://[::1]/", "http://[fd00::1]/x", "http://0.0.0.0/", "http://printer.local/", "http://100.64.1.1/"] {
             assert!(d.fetch(url, &quiet()).unwrap_err().contains("本机或内网"), "{url}");
         }
@@ -506,7 +281,8 @@ mod tests {
     #[test]
     fn same_site_requests_are_spaced_out() {
         let dir = temp_dir("research-download-pace");
-        let d = Downloader::new(Box::new(FixtureTransport { round: 1 }), &dir, Limits { host_gap: Duration::from_millis(120), allow_private: true, ..Default::default() });
+        let spaced = |gap| Downloader::new(Arc::new(net::Fixtures { round: 1 }), &dir, FetchOptions { pacer: Some(Arc::new(engine_web::HostPacer::new(gap))), ..net::mock_options() });
+        let d = spaced(Duration::from_millis(120));
         let start = Instant::now();
         for path in ["/stats/bulletin-2024.html", "/news/daily-relay.html", "/blog/blog-rumor.html"] {
             d.fetch(&format!("https://fixture.example.invalid{path}"), &quiet()).unwrap();
@@ -517,8 +293,8 @@ mod tests {
         d.fetch("https://other.example.invalid/stats/sample-city-2024.html", &quiet()).unwrap();
         assert!(start.elapsed() < Duration::from_millis(100));
         // 等的时候可以取消
-        let cancel = std::sync::Arc::new(AtomicBool::new(false));
-        let d = Downloader::new(Box::new(FixtureTransport { round: 1 }), &dir, Limits { host_gap: Duration::from_secs(30), allow_private: true, ..Default::default() });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let d = spaced(Duration::from_secs(30));
         d.fetch("https://fixture.example.invalid/stats/bulletin-2024.html", &cancel).unwrap();
         let flag = cancel.clone();
         let stopper = std::thread::spawn(move || {
@@ -546,19 +322,5 @@ mod tests {
         assert_eq!(f.final_url, file.display().to_string());
         assert!(d.fetch(&dir.join("没有这个.pdf").display().to_string(), &quiet()).unwrap_err().contains("读不了这个文件"));
         assert!(d.fetch(&dir.display().to_string(), &quiet()).unwrap_err().contains("不是一个文件"));
-    }
-
-    #[test]
-    fn url_helpers() {
-        assert_eq!(split_url("HTTPS://Example.INVALID/a/b?x=1#top").unwrap(), ("https".into(), "example.invalid".into(), 443, "/a/b?x=1".into()));
-        assert_eq!(split_url("http://[::1]:8080").unwrap(), ("http".into(), "::1".into(), 8080, "/".into()));
-        assert_eq!(split_url("http://a.example.invalid?q=1").unwrap().3, "/?q=1");
-        assert!(split_url("http://:80/").is_err() && split_url("http://a:b/").is_err() && split_url("no scheme").is_err());
-        let base = "https://a.example.invalid/dir/page.html?x=1";
-        assert_eq!(join_url(base, "https://b.example.invalid/z").unwrap(), "https://b.example.invalid/z");
-        assert_eq!(join_url(base, "//c.example.invalid/z").unwrap(), "https://c.example.invalid/z");
-        assert_eq!(join_url(base, "/root").unwrap(), "https://a.example.invalid/root");
-        assert_eq!(join_url(base, "next.html").unwrap(), "https://a.example.invalid/dir/next.html");
-        assert_eq!(join_url("http://127.0.0.1:8080/a", "b").unwrap(), "http://127.0.0.1:8080/b");
     }
 }

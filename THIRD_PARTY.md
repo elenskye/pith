@@ -15,12 +15,12 @@
 | tauri-plugin-dialog | 2.8.4 | Apache-2.0 OR MIT | 导入时选择文件夹 / 文件的系统对话框（Phase 2） | https://github.com/tauri-apps/plugins-workspace |
 | biblatex | 0.12.0 | MIT OR Apache-2.0 | 解析 BibTeX / BibLaTeX（Phase 2） | https://github.com/typst/biblatex |
 | sha2 / md-5 | 0.11.1 / 0.11.0 | MIT OR Apache-2.0 | 附件复制进文件库时边写边算 SHA-256 / MD5（Phase 2） | https://github.com/RustCrypto/hashes |
-| ureq（features: native-tls、gzip） | 3.5.1 | MIT OR Apache-2.0 | 联网补全的 HTTP 请求（Phase 5，`decisions/0012`）；v0.2 W3 起也用来调用 Anthropic 的 Messages API（流式，`decisions/0018`） | https://github.com/algesten/ureq |
+| ureq（features: native-tls、gzip） | 3.5.2 | MIT OR Apache-2.0 | 联网补全的 HTTP 请求（Phase 5，`decisions/0012`）；v0.2 W3 起也用来调用 Anthropic 的 Messages API（流式，`decisions/0018`） | https://github.com/algesten/ureq |
 | security-framework | 3.7.0 | MIT OR Apache-2.0 | 正式版把 Anthropic API 密钥存进 macOS 钥匙串（v0.2 W3，`decisions/0018`；此前已是 native-tls 的间接依赖） | https://github.com/kornelski/rust-security-framework |
 | libc | 0.2.191 | MIT OR Apache-2.0 | 后台读 PDF 的线程降到 macOS 的 utility 档（1.2.0 第 7 期，`pdf/index.rs`；此前已是间接依赖） | https://github.com/rust-lang/libc |
 | objc2 / block2 / objc2-foundation | 0.6.5 / 0.6.2 / 0.3.2 | MIT | 换配色的水面：调 WKWebView 的 `takeSnapshot`（1.0.4，`decisions/0033`；本来就是 Tauri（wry）的间接依赖，只在 macOS 上编译） | https://github.com/madsmtm/objc2 |
 | objc2-app-kit / objc2-web-kit / objc2-core-graphics / objc2-core-foundation | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 同上：NSImage → CGImage → 原始像素（只开用到的几项特性） | https://github.com/madsmtm/objc2 |
-| regex | 1.13.1 | MIT OR Apache-2.0 | 排版 Agent：核对模型给的文字规则、模拟模型认题注（v0.2 W3；文档引擎已在用） | https://github.com/rust-lang/regex |
+| regex | 1.13.2 | MIT OR Apache-2.0 | 排版 Agent：核对模型给的文字规则、模拟模型认题注（v0.2 W3；文档引擎已在用） | https://github.com/rust-lang/regex |
 | zotero-import（本仓库 `crates/zotero-import`） | 0.0.1 | 本项目 | Zotero 只读读取与审计（Phase 2 起由 App 引用） | — |
 | docx-engine（本仓库 `crates/docx-engine`） | 0.2.0 | 本项目 | Word 文档引擎：引文写入与核对、VBA 工程与 Word 模板生成（v0.2 起由 App 引用，`decisions/0016`） | — |
 | roxmltree（开发） | 0.21.2 | MIT OR Apache-2.0 | 测试里读回 Word 模板的选项卡 XML | https://github.com/RazrFalcon/roxmltree |
@@ -105,7 +105,7 @@ App 图标（`src-tauri/icons/`）由一次性脚本绘制（三本书脊 + 书�
 | roxmltree | 0.21.2 | MIT OR Apache-2.0 | 独立校验器的 XML 解析 | https://github.com/RazrFalcon/roxmltree |
 | serde / serde_json | 1.0.229 / 1.0.154 | MIT OR Apache-2.0 | 排版规范 JSON | https://github.com/serde-rs |
 | sha2 | 0.11.1 | MIT OR Apache-2.0 | 部件指纹 | https://github.com/RustCrypto/hashes |
-| regex | 1.13.1 | MIT OR Apache-2.0 | 文档计划里按文字识别段落（如题注） | https://github.com/rust-lang/regex |
+| regex | 1.13.2 | MIT OR Apache-2.0 | 文档计划里按文字识别段落（如题注） | https://github.com/rust-lang/regex |
 | cfb | 0.16.0 | MIT | 写 / 读复合文件（vbaProject.bin，v0.2 W1） | https://github.com/mdsteele/rust-cfb |
 | docx-rs（开发，仅评估） | 0.4.22 | MIT | 往返评估 | https://github.com/bokuweb/docx-rs |
 | docx-rust（开发，仅评估） | 0.1.11 | MIT | 往返评估 | https://github.com/cstkingkey/docx-rs |
@@ -153,8 +153,8 @@ App 图标（`src-tauri/icons/`）由一次性脚本绘制（三本书脊 + 书�
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
 | research-engine（本仓库 `crates/research-engine`） | 0.3.0 | 本项目 | 事实调查的纯逻辑：流程、核对、可信度、计算、新旧对比、渲染（只依赖 serde / serde_json） | — |
-| scraper | 0.27.0 | ISC | 下载到的网页取正文（HTML 解析；和 Tauri 共用 html5ever，不多带一套） | https://github.com/rust-scraper/scraper |
-| encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | 网页、CSV 的编码识别（GBK / GB18030 等）；已是 Tauri 的间接依赖，现在直接用 | https://github.com/hsivonen/encoding_rs |
+| ~~scraper~~ | — | — | 1.3.0 删了：网页取正文交给 engine-web | — |
+| encoding_rs（1.3.0 起只在测试里） | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | 测试里造 GBK、Big5 的样本；编码识别 1.3.0 起交给 engine-web、engine-txt（引擎里还在用它） | https://github.com/hsivonen/encoding_rs |
 | calamine | 0.38.0 | MIT | 读 XLSX / XLS 统计表 | https://github.com/tafia/calamine |
 
 许可证评估：都是 MIT / ISC / Apache-2.0 一类的宽松许可证，没有 GPL / AGPL。
@@ -197,3 +197,18 @@ pdf-extract 删掉了（1.2.0 第 1 期）：事实调查、联网、概念研�
 | --- | --- | --- |
 | Zotero | AGPL-3.0 | 只读取其数据库文件，不复制代码 |
 | zotero-word-for-mac-integration | AGPL-3.0 | 只研究其机制（全局模板 + AppleScriptTask），不复制代码 |
+
+## Rust · 1.3.0 进知识库的路：接 engine-web、engine-txt（`decisions/0044`）
+
+scraper 删了（1.3.0 第 1 期）：事实调查、概念研究、对话取回的网页交给 engine-web 取正文（`full` 模式和以前逐字一样），纯文本、CSV 的编码交给 engine-txt。
+
+| 名称 | 版本 | 许可证 | 用途 | 链接 |
+| --- | --- | --- | --- | --- |
+| engine-web（features: render） | 0.5.0（git tag `v0.5.0`） | 站主自己的（UNLICENSED） | 抓取（跳转、内网、大小、超时、同一站点的间隔）、取正文、Tavily（报价、记账在引擎的共用账本）；`render` 是脚本页的离屏 WebKit 渲染（只在 Mac 上） | https://github.com/elenskye/engine-web |
+| engine-txt | 0.3.3（git tag `v0.3.3`） | 站主自己的（UNLICENSED） | 纯文本、Markdown 的编码（BOM、UTF-16、UTF-8、GBK、Big5……） | https://github.com/elenskye/engine-txt |
+| engine-core | 0.5.0（git tag `v0.5.0`，两个引擎带进来的；engine-pdf 带的是 0.4.1） | 站主自己的（UNLICENSED） | 工具包、花钱的规矩和账本、编码识别、段落的稳定编号 | https://github.com/elenskye/engine-core |
+
+- 引擎带进来的：dom_smoothie 0.18.2（MIT，Readability 的移植）、dom_query 0.28.0（MIT）、pulldown-cmark 0.13.6（MIT）、psl 2.1.267 / psl-types 2.0.11（MIT/Apache-2.0，公共后缀表）、chardetng 1.0.0（Apache-2.0 OR MIT，猜编码）、gjson 0.8.1、html-escape 0.2.15（MIT）、unicase 2.10.0（MIT OR Apache-2.0）、flagset 0.4.7（Apache-2.0）、brotli-decompressor 5.0.3（BSD-3-Clause/MIT）、alloc-no-stdlib 2.0.4 / alloc-stdlib 0.2.4（BSD-3-Clause）。
+- 只在别的平台编译（macOS 用系统 TLS，不用它们）：rustls 0.23.46（Apache-2.0 OR ISC OR MIT）、rustls-webpki 0.103.17（ISC）、ring 0.17.14（Apache-2.0 AND ISC）、untrusted 0.9.0（ISC）、subtle 2.6.1（BSD-3-Clause）、webpki-roots 1.0.12（CDLA-Permissive-2.0）。
+- 跟着升了补丁号（引擎要的最低版本）：regex 1.13.2、ureq 3.5.2、url 2.5.9。无 GPL / AGPL。
+

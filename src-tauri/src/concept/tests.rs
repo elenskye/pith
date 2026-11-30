@@ -28,7 +28,7 @@ use crate::agent::usage::{Ledger, Prices};
 use crate::db::tests::temp_dir;
 use crate::edit::{self, ItemPatch};
 use crate::paths::DataPaths;
-use crate::research::download::{Downloader, Http, Limits};
+use crate::research::download::Downloader;
 use crate::research::meter::Meter;
 use crate::research::snapshot::Snapshots;
 use crate::research::testing::{FakeServer, Resp};
@@ -448,7 +448,7 @@ fn end_to_end_with_real_ports() {
     let m = meter(&root, 30.0);
     let model = Responses::new(Some(&openai.base), KEY.into(), "gpt-6.1-sol", "medium", m.clone());
     let search = OpenAiSearch { model: Responses::new(Some(&openai.base), KEY.into(), "gpt-6.1-sol", "low", m.clone()) };
-    let fetch = Copying { inner: Downloader::new(Box::new(Http::new(Duration::from_secs(5))), &root, Limits { timeout: Duration::from_secs(5), host_gap: Duration::ZERO, allow_private: true, ..Default::default() }), from: Snapshots::new(&root), to: shelf::snapshots(&root) };
+    let fetch = Copying { inner: Downloader::new(std::sync::Arc::new(engine_web::Ureq), &root, engine_web::FetchOptions { timeout: Duration::from_secs(5), allow_private: true, follow_other_sites: true, ..Default::default() }), from: Snapshots::new(&root), to: shelf::snapshots(&root) };
     // 文献库里有一条书评（标题、摘要里有检索词）
     state
         .with_db(|c| {

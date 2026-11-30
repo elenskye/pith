@@ -19,6 +19,7 @@ mod kb;
 mod library;
 mod local;
 mod metadata;
+mod net;
 mod paths;
 mod pdf;
 mod protocol;

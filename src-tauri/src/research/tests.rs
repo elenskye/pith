@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::anthropic::Anthropic;
 use super::commands::{Format, export_bytes};
-use super::download::{Downloader, Http, Limits};
+use super::download::Downloader;
 use super::meter::Meter;
 use super::openai::OpenAiCompatible;
 use super::snapshot::Snapshots;
@@ -118,7 +118,7 @@ fn investigate(w: &World, c: &Connection, dir: &std::path::Path, question_id: i6
     let planner = Anthropic::new(Some(&w.anthropic.base), "sk-ant-e2e".into(), "claude-opus-5-5", meter.clone());
     let worker = OpenAiCompatible::new(Some(&w.deepseek.base), "sk-e2e".into(), Some("deepseek-flash"), meter.clone());
     let search = Tavily::new(Some(&w.tavily.base), "tvly-e2e".into(), Depth::Basic, meter);
-    let fetch = Downloader::new(Box::new(Http::new(Duration::from_secs(5))), dir, Limits { timeout: Duration::from_secs(5), host_gap: Duration::ZERO, allow_private: true, ..Default::default() });
+    let fetch = Downloader::new(Arc::new(engine_web::Ureq), dir, engine_web::FetchOptions { timeout: Duration::from_secs(5), allow_private: true, follow_other_sites: true, user_agent: crate::metadata::net::APP_UA.into(), ..Default::default() });
     let cancel = AtomicBool::new(false);
     let mut recorder = DbRecorder { c, question_id, saves: 0 };
     let now = || "2026-11-12T09:00:00.000Z".to_string();
@@ -182,7 +182,8 @@ fn whole_investigation_through_the_real_interfaces_and_fake_servers() {
     // 费用：报告里的每一步 = 账本里的每一行
     let ledger = Ledger::new(&dir).all().unwrap();
     let count = |purpose: &str| ledger.iter().filter(|c| c.purpose == purpose).count();
-    assert_eq!((count("research_plan"), count("research_search"), count("research_extract"), count("research_conclude")), (1, 7, 7, 1));
+    // Tavily 的 7 次记在 engine-web 的账本里（1.3.0），Pith 的账本读得到
+    assert_eq!((count("research_plan"), count(crate::agent::usage::PURPOSE_WEB_TAVILY), count("research_extract"), count("research_conclude")), (1, 7, 7, 1));
     assert!(ledger.iter().all(|c| !c.mock && !c.estimated));
     let total: f64 = ledger.iter().map(|c| c.cost_usd).sum();
     assert!((run.cost_usd() - total).abs() < 1e-9, "{} vs {total}", run.cost_usd());

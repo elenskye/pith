@@ -77,6 +77,8 @@ pith/
 │       ├── search.rs           搜索索引（search.db，FTS5 + 中文二元组）
 │       ├── local/              本机的向量和重排模型（v0.5）：清单、llmctl.sh 启停、embed、rerank
 │       ├── reader.rs           阅读：标注（合并矩形、排序键、摘录文字）、阅读位置
+│       ├── net.rs              联网的底子（1.3.0，`0044`）：engine-web 的设置（User-Agent、整个 App 一份每站 1.5 s 的间隔）、模拟模式的合成网页（`Fixtures`）、
+│       │                       停止标记交给引擎的 `Cancel`、引擎的错误换成给站主看的话、engine-web 的共用账本（Tavily）
 │       ├── metadata/           联网补全：mod（设置、比较与合并、记录、撤销、待确认、后台队列、按标识新建）、
 │       │                       net（doi.org / Open Library、节流与重试、换成 Zotero 字段）
 │       ├── protocol.rs         rl-file:// 协议：按附件 id 给文件库里的 PDF / 图片
@@ -95,8 +97,8 @@ pith/
 │       ├── concept/            概念研究（v0.4，`decisions/0024`、`0025`）：commands（`concept_*` 命令、设置、组装接口、后台执行）、store（concept_* 表）、
 │       │                       search（段落进 search.db）、responses（OpenAI Responses + 网页搜索）、library（文献库作反方来源、加入文献库）、keys
 │       └── research/           事实调查（v0.3，`decisions/0020`、`0022`）：commands（`research_*` 命令、设置、组装接口、后台执行）、store（存进 research_* 表）、
-│                               anthropic（流式、网页搜索、pause_turn；ClaudeSearch；ClaudeFetch：下载失败时的网页抓取）、openai（OpenAI 兼容，DeepSeek）、tavily、meter（发送前按最坏情况查月上限、记账）、
-│                               download（本机下载：限速、拒内网、自己跟跳转；WithFallback：失败了改用 Claude 网页抓取）、content（HTML / PDF / XLSX / CSV / DOCX 取正文）、snapshot（快照文件）、
+│                               anthropic（流式、网页搜索、pause_turn；ClaudeSearch；ClaudeFetch：下载失败时的网页抓取）、openai（OpenAI 兼容，DeepSeek）、tavily（1.3.0 起走 engine-web 的 `web_search`，账记在引擎的共用账本）、meter（发送前按最坏情况查月上限、记账）、
+│                               download（本机下载：抓取交给 engine-web，Pith 存快照；WithFallback：失败了改用 Claude 网页抓取）、content（认类型；网页交 engine-web 的 full 模式、文本和 CSV 的编码交 engine-txt、PDF 交 engine-pdf，XLSX / DOCX 自己读）、snapshot（快照文件）、
 │                               docx（Word 导出）、library（加入文献库）、fixtures / testing（合成原件、本地假服务器）
 ├── crates/zotero-import/       Zotero 只读读取 + 审计 + 合成夹具（src-tauri 以 path 依赖引用）
 ├── crates/research-engine/     事实调查的纯逻辑（只依赖 serde）：流程、提示词与解析、核对、认数与精确十进制、计算、可信度、结论核对、
