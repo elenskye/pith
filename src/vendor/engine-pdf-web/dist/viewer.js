@@ -2,6 +2,7 @@ import { AnnotationEditorParamsType as Params, AnnotationEditorType as Mode, Ann
 import { EventBus, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
 import { captureEditors } from "./capture.js";
 import { captureFields } from "./forms.js";
+import { viewBox } from "./geometry.js";
 /** 读 PDF 自己的目录（只看的用法：左边一栏点了跳页）。目标是命名目的地、页引用都解析成物理页码 */
 export async function readOutline(pdf) {
     const items = (await pdf.getOutline() ?? []);
@@ -141,7 +142,7 @@ export class EditorViewer {
         this.#viewer.currentPageNumber = page;
     }
     zoom(scale) { this.#viewer.currentScaleValue = String(scale); }
-    /** 跳到物理页 page 上的一点（PDF 坐标）放在左上角（v0.10.0：接着上次读到的地方；PDF.js 的 `updateviewarea` 交的 location.top、left 就是这一点） */
+    /** 跳到物理页 page 上的一点（PDF 坐标）放在左上角（接着上次读到的地方；PDF.js 的 `updateviewarea` 交的 location.top、left 就是这一点） */
     goToPoint(page, at) {
         if (!Number.isInteger(page) || page < 1 || page > (this.#pdf?.numPages ?? 0))
             throw new RangeError("页码越界。");
@@ -194,26 +195,9 @@ export class EditorViewer {
         const view = this.#viewer.getPageView(spot.page - 1);
         if (!view?.pdfPage || !view.div.querySelector(".canvasWrapper"))
             return;
-        const doc = view.div.ownerDocument;
-        const layer = doc.createElement("div");
-        layer.className = "engine-pdf-spot-layer";
-        layer.setAttribute("aria-hidden", "true");
-        Object.assign(layer.style, { position: "absolute", inset: "0", pointerEvents: "none", overflow: "hidden", zIndex: "2" });
-        const { viewport } = view;
-        for (const { x, y, width, height } of spot.rects) {
-            const [left, top] = viewport.convertToViewportPoint(x, y);
-            const [right, bottom] = viewport.convertToViewportPoint(x + width, y + height);
-            const rect = doc.createElement("span");
-            rect.className = "engine-pdf-spot";
-            Object.assign(rect.style, {
-                position: "absolute",
-                left: `${100 * Math.min(left, right) / viewport.width}%`,
-                top: `${100 * Math.min(top, bottom) / viewport.height}%`,
-                width: `${100 * Math.abs(right - left) / viewport.width}%`,
-                height: `${100 * Math.abs(bottom - top) / viewport.height}%`,
-            });
-            layer.append(rect);
-        }
+        const layer = overlay(view, "engine-pdf-spot-layer", "2");
+        for (const rect of spot.rects)
+            place(layer, view, rect, "engine-pdf-spot");
         view.div.append(layer);
         this.#spotLayer = layer;
     }
@@ -325,29 +309,12 @@ export class EditorViewer {
         const hits = this.#findResult?.hits ?? [];
         if (!hits.some(hit => hit.location.page === page && hit.location.rects.length))
             return;
-        const doc = view.div.ownerDocument;
-        const layer = doc.createElement("div");
-        layer.className = "engine-pdf-find-layer";
-        layer.setAttribute("aria-hidden", "true");
-        Object.assign(layer.style, { position: "absolute", inset: "0", pointerEvents: "none", overflow: "hidden", zIndex: "4" });
-        const { viewport } = view;
+        const layer = overlay(view, "engine-pdf-find-layer", "4");
         hits.forEach(({ location }, index) => {
             if (location.page !== page)
                 return;
-            for (const { x, y, width, height } of location.rects) {
-                const [left, top] = viewport.convertToViewportPoint(x, y);
-                const [right, bottom] = viewport.convertToViewportPoint(x + width, y + height);
-                const rect = doc.createElement("span");
-                rect.className = "engine-pdf-find-match";
-                rect.dataset.current = String(index === this.#findIndex);
-                Object.assign(rect.style, {
-                    position: "absolute",
-                    left: `${100 * Math.min(left, right) / viewport.width}%`,
-                    top: `${100 * Math.min(top, bottom) / viewport.height}%`,
-                    width: `${100 * Math.abs(right - left) / viewport.width}%`,
-                    height: `${100 * Math.abs(bottom - top) / viewport.height}%`,
-                });
-                layer.append(rect);
+            for (const rect of location.rects) {
+                place(layer, view, rect, "engine-pdf-find-match").dataset.current = String(index === this.#findIndex);
             }
         });
         if (layer.childElementCount) {
@@ -608,4 +575,28 @@ export class EditorViewer {
         });
         return map;
     }
+}
+/** 盖在页上的一层：不挡鼠标、不进无障碍树。 */
+function overlay(view, className, zIndex) {
+    const layer = view.div.ownerDocument.createElement("div");
+    layer.className = className;
+    layer.setAttribute("aria-hidden", "true");
+    Object.assign(layer.style, { position: "absolute", inset: "0", pointerEvents: "none", overflow: "hidden", zIndex });
+    return layer;
+}
+/** PDF 坐标的框按页面的百分比摆进层里，缩放时跟着页走。 */
+function place(layer, view, rect, className) {
+    const box = viewBox(view, rect);
+    const { width, height } = view.viewport;
+    const span = layer.ownerDocument.createElement("span");
+    span.className = className;
+    Object.assign(span.style, {
+        position: "absolute",
+        left: `${100 * box.x / width}%`,
+        top: `${100 * box.y / height}%`,
+        width: `${100 * box.width / width}%`,
+        height: `${100 * box.height / height}%`,
+    });
+    layer.append(span);
+    return span;
 }

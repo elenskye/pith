@@ -600,6 +600,22 @@ pub fn fetch_images_up_to(web: &Web, db: &impl crate::kb::Db, blocks: &[i64], li
     Ok(out)
 }
 
+/// 文献页给的 PDF 网址取回原件（1.3.0 第 5 期「导入文献库」）：经引擎抓（同一套每站限速、跟跳转），最多 `max_mb` MB，
+/// 开头不是 `%PDF` 的不要（多半是登录页、验证页）
+pub fn download_pdf(web: &Web, url: &str, max_mb: u64, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    let mut opts = web.image_opts.clone();
+    opts.max_bytes = max_mb * 1024 * 1024;
+    opts.timeout = std::time::Duration::from_secs(120);
+    let f = net::linked(cancel, |c| engine_web::fetch(url, &opts, web.transport.as_ref(), c)).map_err(|e| net::message(&e))?;
+    if f.truncated {
+        return Err(format!("PDF 太大了（超过 {max_mb} MB），没取。"));
+    }
+    if !f.bytes.starts_with(b"%PDF") {
+        return Err("那个网址给的不是 PDF（多半要登录，或者是验证页）。".into());
+    }
+    Ok(f.bytes)
+}
+
 /// 图的类型按开头的字节认
 pub fn image_ext(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(b"\x89PNG") {

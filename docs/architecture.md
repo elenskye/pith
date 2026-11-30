@@ -63,7 +63,9 @@ pith/
 │       │                       run（一回回答：后台跑 Agent 循环、`chat_live` 给进度、跑完存成一条消息，回答里的段落编号换成 [n] 和页边注；
 │       │                       给模型看的对话由存下的拼出来；工具环境 AppEnv：文献库、知识库）、commands（`chat_*`、`role_*`）
 │       ├── kb/                 知识库（1.0.2 建表，1.1.0 第 3 期能检索，`0038`）：store（知识库、材料进几个库、能种进来的、1.1.0 的升级：并重复、书迁进来；网址种进来）、pdf（文献库的 PDF 种进来、按页切块、亮出一段的框，1.2.0 第 3 期）、
-│       │                       files（本机文件种进来：存一份、引擎读、切块、给模型的 txt_*，1.3.0 第 3 期）、
+│       │                       files（本机文件种进来：存一份、引擎读、切块、给模型的 txt_*，1.3.0 第 3 期；本机 PDF，第 5 期）、
+│       │                       folders（文件夹：先列清单再一份一份种、能停、再导只读改过的、标出不在了的，1.3.0 第 5 期）、
+│       │                       to_library（本机 PDF、网页文献页导入文献库，1.3.0 第 5 期）、
 │       │                       passages（段落块：书一段一块、别的按空行切；读一章、上下文、目录）、index（search.db 的按词索引和本机向量，后台补）、
 │       │                       retrieve（按意思 + 按词 → 重排，带对照译文）、read（kb_read、面板、子代理读整章）、cite（[P123] → [n]、页边注）、
 │       │                       align（向量齐了用相似度重新对齐）、commands（`kb_*`）
@@ -198,6 +200,25 @@ pith/
 - 存下的网页认出原来的网址靠 engine-web 的 `Article::page_url`（`saved from url`、`canonical`、`og:url`）；网页记 `listing`，对话里取回列表页时告诉模型没合并下一页。
 - **书和图（第 4 期）**：EPUB 先解析成书（`concept::commands::parse_epub` → `save_text`；再种一次 `concept::reparse::apply`），材料是全文、来源是那份书，块从书来。图片是第十一种材料「图片」（`kb::images`：`usable` 认格式、HEIC 用 sips 转 JPEG，`ocr` 拼成一页 PDF 交 engine-pdf 识别），识别出的字按行切块。材料里的图记在 `kb_images`（EPUB 的插图按字对上那一段，Markdown 里插的本机图按块的编号），种网址时整页的图下好（`web::fetch_images_up_to`，最多 24 张）。界面按编号取（`rl-file://localhost/kb-image/<id>`），面板读原文（`kb_read` 的 `images`、`picture`）和页边注（`Cite.images` 的 `kind`）都显示；`kb_search` 交回命中的块后面的图（`KbFound.pictures`），能看图的模型和 PDF 页图合起来最多 4 张。
 - **概念研究读 EPUB**（第 4 期）：concept-engine 的 `epub_engine` 把 engine-txt 读出的单元拼回 `epub::Book`，`text.rs` 照旧；concept-engine 自己的读法和 `markup` 删了。
+
+## 文件夹、本机 PDF、导入文献库（1.3.0 第 5 期，`decisions/0044`）
+
+```
+种进来 › 文件夹…（kb_folder_scan）─▶ kb::folders::scan：走一遍（跳过隐藏、.git、node_modules、软件包、替身、不认得、太大、空的，写明为什么），
+   按路径和种进来时记的大小、修改时间分「新的 / 改过的 / 没改的」，记过的路径原文件不在了的列出来（不读内容、不改库）
+清单里「种进」（kb_folder_plant）─▶ kb::folders::plant_all：「导入前」备份、记下文件夹（kb_folders）─▶ 一份一份 plant_one（= 种本机文件）
+   每份报一次进度（kb-folder-progress 事件），kb_folder_stop 种完手上这一份就停 ─▶ mark_missing（kb_files.missing_at）
+本机 PDF ─▶ kb::files（存一份，材料「全文」，0 块）─▶ pdf::index 后台读（kb_files 里的 PDF 先读；扫描页本机识别，识别的行存 pdftext.ocr_lines）
+   ─▶ kb::pdf::on_pdf_ready：按页切块（没有附件号），一大半页是识别的改「扫描件」
+卡片多选 / 面板「导入文献库」（kb_to_library）─▶ kb::to_library：本机 PDF（同内容的附件 / 同 DOI 的条目 / DOI + 自动补全 / 模型读第一页 / PDF 属性）
+   → 条目 + 附件 → 材料换成那个附件；网页文献页（引擎的 paper）→ 条目，有 PDF 网址取回、种进知识库
+```
+
+- **同一份怎么认**：路径记的是真实路径（`canonicalize`，`/var` 和 `/private/var` 这类）。同样的内容在另一条路径记一行指回那一份（`meta.alias`），再导文件夹时认得出是「没改」。和文献库里某份 PDF 内容一样：种的就是那个附件的材料（`kb_files.attachment_id` 记着）。
+- **本机 PDF 只看**：阅读器用 `kb_file_reader`（只读的 `ReaderDoc`）、`rl-file://localhost/kb-file/<id>`、`kb_file_find`、`kb_file_pdf_annotations`，不存阅读位置、不能标注和整理；引用点开 `readFile(文件, 页, 段落)`（`useRead`）。模型用 `FILE-3` 读（`pdf_read` 这一组认，`retrieve::pdf_at_of` 在检索结果里写「FILE-3 物理第 5 页」）。
+- **扫描页亮段**（1.3.0 第 5 期修，引擎不动）：块是整块识别出的字（两栏交错、页眉夹着），按整句查找对不上；扫描页（文字层读不出字）改成拿这一页识别出的行（存下的，没有就现识别一次存下），去掉空白以后在这一块里的行亮框；四个字以下的行要挨着算上的行，块的开头、结尾各取八个字认从一行中间开始、结束的行（`kb::pdf::ocr_hits`）。
+- **导入文献库**：条目 `source = kb`；信息「从哪来」交回界面（模型读第一页花的钱也交回、记进用量）。有 DOI、打开了自动补全的排进联网补全队列（`enqueue_lookups`）。
+- engine-pdf v1.0.1 的工具结果在文字层不全的页后面提示用 `pdf_ocr`：Pith 也给模型这个工具（本机识别、免费，子代理也有）。
 
 ## 知识库检索（1.1.0 第 3 期，`decisions/0038`）
 

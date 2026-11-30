@@ -68,6 +68,21 @@ pub fn locate_kb_image(c: &Connection, data_dir: &Path, uri_path: &str) -> Optio
     })
 }
 
+/// `rl-file://localhost/kb-file/<kb_files.id>`：种进知识库的本机 PDF 存进来的那一份（1.3.0 第 5 期，阅读器只看）
+pub fn locate_kb_file(c: &Connection, data_dir: &Path, uri_path: &str) -> Option<Result<Located, Reply>> {
+    let rest = uri_path.trim_start_matches('/').strip_prefix("kb-file/")?;
+    let Some(id) = rest.split(['/', '?', '#']).next().and_then(|s| s.parse::<i64>().ok()) else { return Some(Err(Reply::error(400, "地址不对：应为 rl-file://localhost/kb-file/<id>"))) };
+    Some(match crate::kb::files::file(c, id) {
+        Err(e) => Err(Reply::error(500, &e)),
+        Ok(None) => Err(Reply::error(404, "知识库里没有这份文件")),
+        Ok(Some(f)) if f.format != "pdf" => Err(Reply::error(415, "这份不是 PDF")),
+        Ok(Some(f)) => match crate::kb::files::store_at(data_dir).original(&f.sha256, &f.ext) {
+            Ok(path) if path.is_file() => Ok(Located { path, mime: "application/pdf" }),
+            _ => Err(Reply::error(404, "存进来的那一份不在了")),
+        },
+    })
+}
+
 /// URI 路径 `/123`（Windows 上是 `http://rl-file.localhost/123`，路径相同）→ 附件 id → 文件。
 pub fn locate(c: &Connection, attachments_dir: &Path, uri_path: &str) -> Result<Located, Reply> {
     let id: i64 = uri_path

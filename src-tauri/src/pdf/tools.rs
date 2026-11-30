@@ -1,12 +1,15 @@
 //! 对话里模型读文献库 PDF 的工具（1.2.0 第 2 期，`decisions/0042`）：直接用 engine-pdf 的（总仓库 `decisions/0010`），
 //! 工具名、参数、结果的写法都是引擎的；Pith 只按工具名覆盖说明和默认值、关掉不给的，管权限、密钥、钱。
 //!
-//! - 给的：`pdf_info`、`pdf_read`、`pdf_render`、`pdf_find`、`pdf_outline`、`pdf_annotations`、`pdf_mathpix_quote`、`pdf_mathpix`；
+//! - 给的：`pdf_info`、`pdf_read`、`pdf_render`、`pdf_find`、`pdf_outline`、`pdf_annotations`、`pdf_mathpix_quote`、`pdf_mathpix`、
+//!   `pdf_ocr`（1.3.0 第 5 期：engine-pdf v1.0.1 的结果在「文字层只有几行、页图上还有大段字」的页后面提示用它，本机识别、免费）；
 //!   改文件的都不给。扫描页在本机识别成字。
 //! - **页图**（1.2.0 第 3 期，站主 2026-11-29 定）：只给能看图的模型（Claude、GPT、Gemini）。`pdf_render` 看一页，
 //!   `pdf_read` 加 `images` 才附图、一次最多 `MAX_IMAGES` 张；看不了图的模型（DeepSeek）没有 `pdf_render`，`pdf_read` 只给字。
 //!   图存成文件（`gateway::images`），对话里只记 SHA-256。
 //! - **文件**：模型写 `PDF-12`（12 是附件号，`library_search`、`library_item` 给的）；只放行文献库里不在回收站、文件在的 PDF。
+//!   1.3.0 第 5 期：种进知识库的本机 PDF 写 `FILE-3`（`kb_files.id`，`kb_search` 给的），放行它存进来的那一份；
+//!   内部按负数传（`parse_file_id("FILE-3")` 是 -3，`library_pdf` 认）。
 //! - **钱**：Mathpix 先查 Pith 的月上限；引擎说要问站主（一次超过 $0.5、或 24 小时合计超过 $5）时这一期不在对话里问，
 //!   直接不调，告诉模型为什么。账记在引擎的共用账本，Pith 的用量从那里读（`agent::usage::Ledger`）。
 
@@ -22,21 +25,25 @@ use zeroize::Zeroizing;
 use crate::research::meter::Meter;
 
 /// 给模型的（顺序固定：缓存的前缀里不能变）
-pub const NAMES: [&str; 8] = ["pdf_info", "pdf_read", "pdf_render", "pdf_find", "pdf_outline", "pdf_annotations", "pdf_mathpix_quote", "pdf_mathpix"];
+pub const NAMES: [&str; 9] = ["pdf_info", "pdf_read", "pdf_render", "pdf_find", "pdf_outline", "pdf_annotations", "pdf_mathpix_quote", "pdf_mathpix", "pdf_ocr"];
 /// `pdf_read` 一次最多附几张页图
 pub const MAX_IMAGES: u64 = 4;
 /// 页图最长边（Claude 建议的上限）
 const MAX_SIDE: u64 = 1568;
 
-const FILE_NOTE: &str = "file 写文献库里 PDF 的编号，如 PDF-12（library_search、library_item 给的）。";
+const FILE_NOTE: &str = "file 写文献库里 PDF 的编号，如 PDF-12（library_search、library_item 给的）；知识库里的本机 PDF 写 FILE-3（kb_search 给的）。";
 
 /// 文件标识：`PDF-12`
 pub fn file_id(attachment_id: i64) -> String {
     format!("PDF-{attachment_id}")
 }
 
+/// `PDF-12` → 12；`FILE-3`（知识库里的本机 PDF）→ -3
 pub fn parse_file_id(s: &str) -> Option<i64> {
     let s = s.trim();
+    if let Some(f) = s.strip_prefix("FILE-").or_else(|| s.strip_prefix("file-")) {
+        return f.trim().parse::<i64>().ok().filter(|n| *n > 0).map(|n| -n);
+    }
     let s = s.strip_prefix("PDF-").or_else(|| s.strip_prefix("pdf-")).unwrap_or(s);
     s.trim().parse().ok().filter(|n| *n > 0)
 }
@@ -209,7 +216,7 @@ struct LibFiles<'a> {
 
 impl LibFiles<'_> {
     fn path(&self, id: &str) -> Result<PathBuf, ToolError> {
-        let n = parse_file_id(id).ok_or_else(|| ToolError::new("file_not_allowed", "file 要写文献库里 PDF 的编号，如 PDF-12。", "先用 library_search 找到文献，它会列出 PDF 的编号。", false))?;
+        let n = parse_file_id(id).ok_or_else(|| ToolError::new("file_not_allowed", "file 要写文献库里 PDF 的编号，如 PDF-12，或者知识库里本机 PDF 的编号，如 FILE-3。", "先用 library_search 找到文献，它会列出 PDF 的编号；知识库里的用 kb_search。", false))?;
         (self.resolve)(n).map_err(|e| ToolError::new("file_not_allowed", e, "用 library_search、library_item 给的 PDF 编号。", false))
     }
 }
@@ -256,8 +263,18 @@ pub fn options(data_dir: &std::path::Path, mock: bool) -> Options {
     o
 }
 
-/// 文献库里这个附件能不能给模型读：不在回收站、是 PDF、文件在
-pub fn library_pdf(c: &rusqlite::Connection, attachments: &std::path::Path, id: i64) -> Result<PathBuf, String> {
+/// 文献库里这个附件能不能给模型读：不在回收站、是 PDF、文件在。负数是知识库里的本机 PDF（`FILE-3` 是 -3）：
+/// 还在知识库里、存进来的那一份在
+pub fn library_pdf(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, id: i64) -> Result<PathBuf, String> {
+    if id < 0 {
+        let f = crate::kb::files::file(c, -id)?.filter(|f| f.format == "pdf").ok_or_else(|| format!("知识库里没有 PDF 的 FILE-{}。", -id))?;
+        if crate::kb::files::material_of(c, &f)?.is_none() {
+            return Err(format!("FILE-{} 已经不在知识库里了。", -id));
+        }
+        let p = crate::kb::files::store_at(&paths.root).original(&f.sha256, &f.ext)?;
+        return if p.is_file() { Ok(p) } else { Err(format!("FILE-{} 存进来的那一份不在了。", -id)) };
+    }
+    let attachments = &paths.attachments;
     let ok: bool = c
         .query_row(&format!("SELECT EXISTS (SELECT 1 FROM ({}) x WHERE x.attachment_id = ?1)", super::store::LIBRARY_PDFS), [id], |r| r.get(0))
         .map_err(crate::common::err)?;

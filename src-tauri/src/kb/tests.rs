@@ -478,7 +478,7 @@ fn local_files_are_planted_with_engine_chunks_and_replanting_updates_the_same_ma
     let f = super::files::of_material(&c, &m.uid).unwrap().unwrap();
     let kept = super::files::store_at(&root).original(&f.sha256, &f.ext).unwrap();
     assert!(std::fs::metadata(&kept).unwrap().permissions().readonly());
-    assert_eq!(f.path, md.to_string_lossy());
+    assert_eq!(f.path, md.canonicalize().unwrap().to_string_lossy());
     let src = retrieve::source(&c, m.id).unwrap();
     assert_eq!((src.file.clone(), src.local_file), (Some(super::files::file_id(f.id)), true));
     assert_eq!(retrieve::locator(&ps[3]), "〈分工的三个原因 › 机器〉第 1 段");
@@ -502,7 +502,7 @@ fn local_files_are_planted_with_engine_chunks_and_replanting_updates_the_same_ma
     assert_eq!(same.material.unwrap().kbs, [kb.clone(), other.clone()]);
     assert_eq!(count(&c, "SELECT COUNT(*) FROM kb_materials"), 1);
     // 打开原文件：原来的在就开原来的，没了开存进来的那一份
-    assert_eq!(super::files::open_target(&c, &root, &m.uid).unwrap(), md);
+    assert_eq!(super::files::open_target(&c, &root, &m.uid).unwrap(), md.canonicalize().unwrap());
     std::fs::remove_file(&md).unwrap();
     assert_eq!(super::files::open_target(&c, &root, &m.uid).unwrap(), super::files::store_at(&root).original(&super::files::of_material(&c, &m.uid).unwrap().unwrap().sha256, "md").unwrap());
     // 不认得的、空的

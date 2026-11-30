@@ -239,11 +239,11 @@ impl ChatEnv<'_> {
 pub fn pdf_kit(app: &AppHandle) -> crate::pdf::tools::PdfTools<'static> {
     let state: tauri::State<AppState> = app.state();
     let real = crate::agent::use_real_model();
-    let attachments = state.paths.attachments.clone();
+    let data = state.paths.clone();
     let (a, b) = (app.clone(), app.clone());
     let resolve = Box::new(move |id: i64| {
         let st: tauri::State<AppState> = a.state();
-        st.with_db(|c| crate::pdf::tools::library_pdf(c, &attachments, id))
+        st.with_db(|c| crate::pdf::tools::library_pdf(c, &data, id))
     });
     let mathpix = Box::new(move || -> Option<String> {
         if !real {
@@ -474,6 +474,19 @@ fn build(app: &AppHandle, state: &AppState, pick: Pick) -> Result<Box<dyn Model>
 fn picks(state: &AppState, role: &Role) -> (Pick, Pick) {
     let m = role.model.trim();
     crate::gateway::commands::picks(state, (!m.is_empty()).then_some(m))
+}
+
+/// 别处要用对话的默认模型做一件小事（1.3.0 第 5 期：导入文献库时读 PDF 的第一页）：模型、账本和月上限（和对话同一本账）
+pub fn default_model(app: &AppHandle) -> Result<(Box<dyn Model>, Meter), String> {
+    let state: tauri::State<AppState> = app.state();
+    let (main, _) = crate::gateway::commands::picks(&state, None);
+    if !ready(app, &state, main.model.provider) {
+        return Err(format!("还没有填 {} 的密钥（设置 › 模型与费用）。", main.model.provider.label()));
+    }
+    let model = build(app, &state, main)?;
+    let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::commands::settings(&state).prices);
+    meter.free = crate::gateway::commands::free(&state);
+    Ok((model, meter))
 }
 
 pub fn ready(app: &AppHandle, state: &AppState, p: Provider) -> bool {

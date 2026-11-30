@@ -10,12 +10,15 @@
 //! - `pdf`：文献库的 PDF 种进来（1.2.0 第 3 期）：每页的字切块，块记附件、物理页码、页标签。
 //! - `files`：本机文件种进来（1.3.0 第 3 期）：存一份、引擎读、切块，块记引擎的编号和位置；给模型的 `txt_*`；EPUB 解析成书（第 4 期）。
 //! - `images`：知识库里的图（1.3.0 第 4 期）：图片材料（本机识别字）、材料里带的图、命中时给能看图的模型。
+//! - `folders`：文件夹进知识库（1.3.0 第 5 期）：先列清单再一份一份种、能停，再导一次只读改过的、标出原文件不在了的。
+//! - `to_library`：知识库里的本机 PDF、网页文献页「导入文献库」（1.3.0 第 5 期）。
 //! - `commands`：`kb_*` 命令。
 
 pub mod align;
 pub mod cite;
 pub mod commands;
 pub mod files;
+pub mod folders;
 pub mod images;
 pub mod index;
 pub mod passages;
@@ -23,7 +26,10 @@ pub mod pdf;
 pub mod read;
 pub mod retrieve;
 pub mod store;
+pub mod to_library;
 
+#[cfg(test)]
+mod folder_tests;
 #[cfg(test)]
 mod tests;
 

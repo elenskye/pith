@@ -7,7 +7,7 @@ import { TriangleAlert } from "lucide-react";
 import { api } from "@/shared/ipc";
 import { INK_READY } from "@/shared/theme";
 import { UiProvider, useUi } from "@/shared/ui";
-import { ReadContext } from "@/reader/useRead";
+import { ReadContext, ReadFileContext } from "@/reader/useRead";
 import { MetadataProvider } from "@/metadata/MetadataProvider";
 import { NavContext, type ChatTarget, type LibRequest, type Nav, type Screen, type SetSection } from "@/app/nav";
 import { TopBar } from "@/app/TopBar";
@@ -44,10 +44,19 @@ function Shell() {
   // 打开到哪一页（搜索命中 PDF 里的字、引用点开时）；null 回到上次读到的地方。passage：亮出知识库的这一段（1.2.0 第 3 期）
   const [readPage, setReadPage] = useState<number | null>(null);
   const [readMark, setReadMark] = useState<number | null>(null);
+  // 知识库里的本机 PDF（1.3.0 第 5 期）：reading 记 0，readFile 记本机文件 id
+  const [readFileId, setReadFileId] = useState<number | null>(null);
   const read = useCallback((id: number, page?: number, passage?: number) => {
     setReadPage(page ?? null);
     setReadMark(passage ?? null);
+    setReadFileId(null);
     setReading(id);
+  }, []);
+  const readFile = useCallback((file: number, page?: number, passage?: number) => {
+    setReadPage(page ?? null);
+    setReadMark(passage ?? null);
+    setReadFileId(file);
+    setReading(0);
   }, []);
   const [lakeAt, setLakeAt] = useState<{ x: number; y: number; n: number; run: boolean } | null>(null);
   const [seedPath, setSeedPath] = useState<{ d: string; n: number } | null>(null);
@@ -219,63 +228,66 @@ function Shell() {
     <NavContext.Provider value={nav}>
       <MetadataProvider onReview={toReview}>
         <ReadContext.Provider value={read}>
-          {reading !== null && (
-            <div className="flex h-full flex-col">
-              <ReaderBoundary key={reading} onClose={() => setReading(null)}>
-                <Suspense fallback={<p className="m-auto p-10 text-muted-foreground">正在加载阅读器…</p>}>
-                  <Reader
-                    attachmentId={reading}
-                    page={readPage ?? undefined}
-                    passage={readMark ?? undefined}
-                    onClose={() => setReading(null)}
-                    onShowItem={(id) => {
-                      setReading(null);
-                      nav.openItem(id);
-                    }}
-                    onOpenAttachment={(id) => read(id)}
-                  />
-                </Suspense>
-              </ReaderBoundary>
-            </div>
-          )}
-          <div className={`app ${side && screen === "chat" ? "is-side" : ""}`} style={reading !== null ? { display: "none" } : undefined}>
-            <TopBar kbRef={kbIcon} fed={fed} />
-            {info.data?.startupError && (
-              <div className="startup-error">
-                <TriangleAlert size={16} className="mt-0.5 shrink-0" />
-                <span className="selectable">数据库没有打开：{info.data.startupError}</span>
+          <ReadFileContext.Provider value={readFile}>
+            {reading !== null && (
+              <div className="flex h-full flex-col">
+                <ReaderBoundary key={readFileId !== null ? `kb-${readFileId}` : reading} onClose={() => setReading(null)}>
+                  <Suspense fallback={<p className="m-auto p-10 text-muted-foreground">正在加载阅读器…</p>}>
+                    <Reader
+                      attachmentId={reading}
+                      file={readFileId ?? undefined}
+                      page={readPage ?? undefined}
+                      passage={readMark ?? undefined}
+                      onClose={() => setReading(null)}
+                      onShowItem={(id) => {
+                        setReading(null);
+                        nav.openItem(id);
+                      }}
+                      onOpenAttachment={(id) => read(id)}
+                    />
+                  </Suspense>
+                </ReaderBoundary>
               </div>
             )}
-            <main className="screen">
-              {screen === "chat" && (
-                <>
-                  <ChatScreen />
-                  <History />
-                </>
+            <div className={`app ${side && screen === "chat" ? "is-side" : ""}`} style={reading !== null ? { display: "none" } : undefined}>
+              <TopBar kbRef={kbIcon} fed={fed} />
+              {info.data?.startupError && (
+                <div className="startup-error">
+                  <TriangleAlert size={16} className="mt-0.5 shrink-0" />
+                  <span className="selectable">数据库没有打开：{info.data.startupError}</span>
+                </div>
               )}
-              {screen === "kb" && <KnowledgePage />}
-              {screen === "lib" && <LibraryScreen request={libRequest} onDone={() => setLibRequest(null)} />}
-              {screen === "set" && <SettingsScreen onRestored={afterRestore} />}
-            </main>
-          </div>
-          {lakeAt && (
-            <div key={lakeAt.n} className="lake-layer">
-              <svg className={`pith-lake ${lakeAt.run ? "is-in" : ""}`} style={{ left: lakeAt.x, top: lakeAt.y }} viewBox="-20 -20 40 40" aria-hidden="true">
-                {[1, 2, 3, 4, 5].map((k) => (
-                  <g key={k}>
-                    <circle className={`rg rg${k}`} r="10" />
-                    <circle className={`rh rh${k}`} r="10.6" />
-                  </g>
-                ))}
-              </svg>
+              <main className="screen">
+                {screen === "chat" && (
+                  <>
+                    <ChatScreen />
+                    <History />
+                  </>
+                )}
+                {screen === "kb" && <KnowledgePage />}
+                {screen === "lib" && <LibraryScreen request={libRequest} onDone={() => setLibRequest(null)} />}
+                {screen === "set" && <SettingsScreen onRestored={afterRestore} />}
+              </main>
             </div>
-          )}
-          {seedPath && (
-            <div className="seed-layer">
-              <i key={seedPath.n} className="pith-seed is-in" style={{ offsetPath: `path('${seedPath.d}')` }} />
-            </div>
-          )}
-          <Palette open={palette} onClose={() => setPalette(false)} />
+            {lakeAt && (
+              <div key={lakeAt.n} className="lake-layer">
+                <svg className={`pith-lake ${lakeAt.run ? "is-in" : ""}`} style={{ left: lakeAt.x, top: lakeAt.y }} viewBox="-20 -20 40 40" aria-hidden="true">
+                  {[1, 2, 3, 4, 5].map((k) => (
+                    <g key={k}>
+                      <circle className={`rg rg${k}`} r="10" />
+                      <circle className={`rh rh${k}`} r="10.6" />
+                    </g>
+                  ))}
+                </svg>
+              </div>
+            )}
+            {seedPath && (
+              <div className="seed-layer">
+                <i key={seedPath.n} className="pith-seed is-in" style={{ offsetPath: `path('${seedPath.d}')` }} />
+              </div>
+            )}
+            <Palette open={palette} onClose={() => setPalette(false)} />
+          </ReadFileContext.Provider>
         </ReadContext.Provider>
       </MetadataProvider>
     </NavContext.Provider>

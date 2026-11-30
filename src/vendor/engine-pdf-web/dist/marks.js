@@ -1,10 +1,9 @@
-// 标注交给 App 存（v0.9.0，Pith 1.2.0 第 4 期）：标注不进 Plan、不写文件。
-// App 交已有的标注（物理页 + PDF 坐标），这里画在页上、能点选、能拖着挪；
-// 画标注的工具画完交回草稿（带选中的字），App 存好后再用 setMarks 交回来。删除、改颜色、改文字由 App 做完再 setMarks。
-// 坐标一律是 PDF 点（左下原点，含 CropBox 偏移），页码是物理页码（从 1 起）。
-// v0.10.0（Pith 1.2.0 第 7 期）：选中后拉大小（onResize）、文字标注跨页（acrossPages）、文本框在页上写字（editText / onText）。
+// 标注交给 App 存：标注不进 Plan、不写文件。
+// App 交已有的标注（物理页 + PDF 坐标），这里画在页上、能点选、拖着挪、拉大小（onResize）、跨页（acrossPages）、
+// 在页上写文本框的字（editText / onText）；画标注的工具画完交回草稿（带选中的字），App 存好后再用 setMarks 交回来。
+// 删除、改颜色、改文字由 App 做完再 setMarks。坐标一律是 PDF 点（左下原点，含 CropBox 偏移），页码是物理页码（从 1 起）。
+import { SVG, toPdf, viewBox } from "./geometry.js";
 import { bounds } from "./plan.js";
-const SVG = "http://www.w3.org/2000/svg";
 const NOTE_SIZE = 22;
 const TEXT_BOX = { width: 180, height: 44 };
 /** 点到一条线上算选中：离线多少点以内 */
@@ -565,20 +564,6 @@ export function resize(m, grip, to) {
     }
     const r = bounds([anchor, { x: nx, y: ny }]);
     return { rects: [{ x: round(r.x), y: round(r.y), width: round(r.width), height: round(r.height) }], ...(m.points && { points: m.points }) };
-}
-function toPdf(view, clientX, clientY) {
-    const element = view.div.querySelector(".canvasWrapper") ?? view.div;
-    const box = element.getBoundingClientRect();
-    const left = (clientX - box.left) * view.viewport.width / box.width;
-    const top = (clientY - box.top) * view.viewport.height / box.height;
-    const [x, y] = view.viewport.convertToPdfPoint(left, top);
-    return { x, y };
-}
-/** PDF 坐标的框 → 页面 SVG 里的框（左上原点） */
-function viewBox(view, r) {
-    const [x1, y1] = view.viewport.convertToViewportPoint(r.x, r.y);
-    const [x2, y2] = view.viewport.convertToViewportPoint(r.x + r.width, r.y + r.height);
-    return { x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) };
 }
 function extent(m) {
     const pts = m.rects.flatMap(r => [{ x: r.x, y: r.y }, { x: r.x + r.width, y: r.y + r.height }]);

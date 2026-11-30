@@ -38,6 +38,12 @@ CREATE TABLE IF NOT EXISTS pdftext.pages (
 CREATE TABLE IF NOT EXISTS pdftext.outlines (
   sha256  TEXT PRIMARY KEY,
   items   TEXT NOT NULL                    -- JSON：[[物理页码, 标题], …] 目录里当章用的那一层（1.2.0 第 3 期加，只加表不改版本）
+);
+CREATE TABLE IF NOT EXISTS pdftext.ocr_lines (
+  sha256  TEXT NOT NULL,
+  page    INTEGER NOT NULL,
+  lines   TEXT NOT NULL,                   -- JSON：[[字, x, y, 宽, 高], …] 本机识别出的行和框（PDF 坐标）；引用点开时亮扫描页上的段（1.3.0 第 5 期加，只加表不改版本）
+  PRIMARY KEY (sha256, page)
 );";
 
 /// 文献库里能读的 PDF 附件（不在回收站、文件在）
@@ -72,18 +78,35 @@ pub fn ready(c: &Connection) -> bool {
     c.query_row("SELECT 1 FROM pdftext.sqlite_master WHERE name = 'pages'", [], |_| Ok(())).optional().ok().flatten().is_some()
 }
 
-/// 要读的一份
+/// 要读的一份：文献库的附件，或者种进知识库的本机 PDF（1.3.0 第 5 期，`kb_files.id`）
 #[derive(Clone, Debug, PartialEq)]
 pub struct Todo {
     pub sha256: String,
-    pub attachment_id: i64,
+    pub attachment_id: Option<i64>,
+    pub file: Option<i64>,
     pub title: String,
     /// 读过一部分：从这一页接着读（物理页码）
     pub from: u32,
 }
 
-/// 下一份要读的：没读过的、读了一半的。种进了知识库的先读（1.2.0 第 3 期），再是读了一半的、新加的
+/// 下一份要读的：没读过的、读了一半的。种进知识库的本机 PDF 先读（1.3.0 第 5 期，它们都在知识库里），
+/// 再是种进了知识库的文献库 PDF（1.2.0 第 3 期），再是读了一半的、新加的
 pub fn next(c: &Connection) -> Result<Option<Todo>, String> {
+    let local = c
+        .query_row(
+            "SELECT k.sha256, k.id, k.name, IFNULL(t.done, 0) + 1
+               FROM kb_files k LEFT JOIN pdftext.files t ON t.sha256 = k.sha256
+              WHERE k.format = 'pdf' AND k.attachment_id IS NULL AND (t.sha256 IS NULL OR t.status = 'reading')
+                AND EXISTS (SELECT 1 FROM kb_materials m WHERE m.source_kind = 'file' AND m.source_ref = CAST(k.id AS TEXT))
+              ORDER BY t.sha256 IS NULL, k.id DESC LIMIT 1",
+            [],
+            |r| Ok(Todo { sha256: r.get(0)?, attachment_id: None, file: Some(r.get(1)?), title: r.get(2)?, from: r.get::<_, i64>(3)?.max(1) as u32 }),
+        )
+        .optional()
+        .map_err(err)?;
+    if local.is_some() {
+        return Ok(local);
+    }
     c.query_row(
         &format!(
             "SELECT x.sha256, x.attachment_id, CASE WHEN x.item_title = '' THEN x.name ELSE x.item_title END, IFNULL(t.done, 0) + 1
@@ -93,7 +116,7 @@ pub fn next(c: &Connection) -> Result<Option<Todo>, String> {
                        t.sha256 IS NULL, x.attachment_id DESC LIMIT 1"
         ),
         [],
-        |r| Ok(Todo { sha256: r.get(0)?, attachment_id: r.get(1)?, title: r.get(2)?, from: r.get::<_, i64>(3)?.max(1) as u32 }),
+        |r| Ok(Todo { sha256: r.get(0)?, attachment_id: Some(r.get(1)?), file: None, title: r.get(2)?, from: r.get::<_, i64>(3)?.max(1) as u32 }),
     )
     .optional()
     .map_err(err)
@@ -188,7 +211,7 @@ pub fn status(c: &Connection, sha256: &str) -> Result<Option<(String, u32, u32)>
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Counts {
-    /// 文献库里的 PDF（按内容算，同一个文件只算一次）
+    /// 文献库里的 PDF、种进知识库的本机 PDF（按内容算，同一个文件只算一次）
     pub files: i64,
     pub done: i64,
     pub locked: i64,
@@ -207,10 +230,45 @@ pub fn counts(c: &Connection) -> Result<Counts, String> {
             "SELECT COUNT(*),
                     SUM(t.status = 'done'), SUM(t.status = 'locked'), SUM(t.status = 'failed'),
                     SUM(CASE WHEN t.status = 'done' THEN t.pages ELSE 0 END), SUM(CASE WHEN t.status = 'done' THEN t.ocr ELSE 0 END)
-               FROM (SELECT DISTINCT sha256 FROM ({LIBRARY_PDFS})) x LEFT JOIN pdftext.files t ON t.sha256 = x.sha256"
+               FROM (SELECT sha256 FROM ({LIBRARY_PDFS}) UNION SELECT sha256 FROM kb_files WHERE format = 'pdf') x LEFT JOIN pdftext.files t ON t.sha256 = x.sha256"
         ),
         [],
         |r| Ok(Counts { files: r.get(0)?, done: r.get::<_, Option<i64>>(1)?.unwrap_or(0), locked: r.get::<_, Option<i64>>(2)?.unwrap_or(0), failed: r.get::<_, Option<i64>>(3)?.unwrap_or(0), pages: r.get::<_, Option<i64>>(4)?.unwrap_or(0), ocr_pages: r.get::<_, Option<i64>>(5)?.unwrap_or(0) }),
     )
     .map_err(err)
+}
+
+/// 本机识别出的一行：字和框（原 PDF 坐标，pt、左下原点）
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineBox {
+    pub text: String,
+    pub rect: engine_pdf::edit::Rect,
+}
+
+impl LineBox {
+    pub fn of(l: &engine_pdf::OcrLine) -> LineBox {
+        LineBox { text: l.text.clone(), rect: engine_pdf::edit::Rect { x: l.bounds.x, y: l.bounds.y, width: l.bounds.width, height: l.bounds.height } }
+    }
+}
+
+/// 存下一页本机识别出的行（后台读字时、引用点开时现识别的）
+pub fn put_lines(c: &Connection, sha256: &str, page: u32, lines: &[LineBox]) -> Result<(), String> {
+    if !ready(c) {
+        return Ok(());
+    }
+    let round = |v: f64| (v * 100.0).round() / 100.0;
+    let json = serde_json::Value::Array(lines.iter().map(|l| serde_json::json!([l.text, round(l.rect.x), round(l.rect.y), round(l.rect.width), round(l.rect.height)])).collect()).to_string();
+    c.execute("INSERT OR REPLACE INTO pdftext.ocr_lines (sha256, page, lines) VALUES (?1, ?2, ?3)", params![sha256, page, json]).map_err(err)?;
+    Ok(())
+}
+
+/// 存下的一页识别出的行；没存过是 None
+pub fn lines(c: &Connection, sha256: &str, page: u32) -> Result<Option<Vec<LineBox>>, String> {
+    if !ready(c) {
+        return Ok(None);
+    }
+    let json: Option<String> = c.query_row("SELECT lines FROM pdftext.ocr_lines WHERE sha256 = ?1 AND page = ?2", params![sha256, page], |r| r.get(0)).optional().map_err(err)?;
+    let Some(json) = json else { return Ok(None) };
+    let rows: Vec<(String, f64, f64, f64, f64)> = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    Ok(Some(rows.into_iter().map(|(text, x, y, width, height)| LineBox { text, rect: engine_pdf::edit::Rect { x, y, width, height } }).collect()))
 }

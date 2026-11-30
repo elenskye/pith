@@ -1546,6 +1546,8 @@ export type ChatCite = {
   /** 出自文献库的 PDF（1.2.0 第 3 期）：附件、物理页码；「在阅读器里打开」跳到那一页、亮出这一段 */
   attachment?: number | null;
   pdfPage?: number | null;
+  /** 出自种进知识库的本机 PDF（1.3.0 第 5 期，`kb_files.id`）：「在阅读器里打开」只看 */
+  file?: number | null;
   /** 这一段后面的图（1.3.0）：web 是网页里的图（`api.webImageUrl`），kb 是知识库里的图（`api.kbImageUrl`） */
   images?: KbPicture[];
   /** 出自种进知识库的本机文件（1.3.0 第 3 期）：「打开原文件」 */
@@ -1618,6 +1620,12 @@ export type Material = {
   url?: string | null;
   /** 图片材料自己那张图（`api.kbImageUrl`，1.3.0 第 4 期） */
   picture?: number | null;
+  /** 种进来的本机文件：再导文件夹时发现原文件不在了（什么时候，1.3.0 第 5 期） */
+  missing?: string | null;
+  /** 文献库里的条目（文献库的 PDF、解析好的书、导入文献库建的） */
+  item?: number | null;
+  /** 能「导入文献库」的：pdf 种进来的本机 PDF / paper 网页文献页；导过了、不能导是 null */
+  toLibrary?: "pdf" | "paper" | null;
 };
 
 /** 知识库的一块（书是一段：段落号、页码、所在的章） */
@@ -1641,11 +1649,32 @@ export type KbPassage = {
 /** 知识库里的一张图（1.3.0 第 4 期）：web 是种进来的网页的图，kb 是 EPUB、Markdown 里插的图、图片材料自己那张 */
 export type KbPicture = { kind: "web" | "kb"; id: number; caption: string };
 /** 种进知识库的本机文件（1.3.0 第 3 期）：原文件在哪、格式、引擎读出的元数据 */
-export type KbFile = { id: number; path: string; name: string; format: string; sha256: string; ext: string; bytes: number; modified: string | null; meta: Record<string, unknown> };
-/** 种一个本机文件的结果：new 新种的 / updated 文件改过了、更新了同一份 / same 已经有同样的一份 / failed 读不了（error 是为什么） */
-export type KbFilePlanted = { name: string; status: "new" | "updated" | "same" | "failed"; material: Material | null; error: string | null };
-/** 「种进来 › 文件…」认的扩展名 */
-export const KB_FILE_EXTENSIONS = ["txt", "text", "md", "markdown", "rtf", "srt", "vtt", "html", "htm", "xhtml", "docx", "doc", "epub", "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff"];
+export type KbFile = { id: number; path: string; name: string; format: string; sha256: string; ext: string; bytes: number; modified: string | null; meta: Record<string, unknown>; missingAt?: string | null; attachmentId?: number | null };
+/** 种一个本机文件的结果：new 新种的 / updated 文件改过了、更新了同一份 / same 已经有同样的一份 / library 是文献库里的那份 PDF（1.3.0 第 5 期）/
+ *  kept 已经导入文献库的 PDF 改过了，文献库里那份没换 / failed 读不了（error 是为什么） */
+export type KbFilePlanted = { name: string; status: "new" | "updated" | "same" | "library" | "kept" | "failed"; material: Material | null; error: string | null };
+/** 「种进来 › 文件…」认的扩展名（1.3.0 第 5 期起有 PDF） */
+export const KB_FILE_EXTENSIONS = ["txt", "text", "md", "markdown", "rtf", "srt", "vtt", "html", "htm", "xhtml", "docx", "doc", "epub", "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff"];
+/** 文件夹扫一遍的清单（1.3.0 第 5 期）：要读的（新的、改过的）、没改的几份、每种几份、原文件不在了的、跳过的和为什么 */
+export type KbFolderScan = {
+  folder: string;
+  name: string;
+  todo: { path: string; rel: string; format: string; bytes: number; status: "new" | "changed" }[];
+  same: number;
+  kinds: { label: string; count: number }[];
+  missing: { rel: string; title: string }[];
+  skipped: { rel: string; why: string }[];
+  known: boolean;
+  truncated: boolean;
+};
+/** 种完一个文件夹：每份的结果、停了没有、还剩几份、原文件不在了的几份 */
+export type KbFolderDone = { planted: KbFilePlanted[]; stopped: boolean; left: number; missing: number };
+/** 种文件夹的进度（`kb-folder-progress` 事件） */
+export type KbFolderProgress = { folder: string; done: number; total: number; name: string };
+/** 导过的文件夹 */
+export type KbFolder = { path: string; name: string; kb: string; addedAt: string; plantedAt: string | null; files: number; missing: number; exists: boolean };
+/** 导入文献库的一份：new 建了条目 / joined 加到同一个 DOI 的条目 / same 文献库里已有这份 PDF / failed；via 条目信息从哪来 */
+export type KbImported = { material: string; title: string; status: "new" | "joined" | "same" | "failed"; item: number | null; via: "model" | "doi" | "file" | "paper" | null; pdf: boolean; note: string | null; costUsd: number };
 /** 种文献库的 PDF 进知识库的结果：新种的、已经在的（放进了这个库）、后台还没读完的、种不了的 */
 export type KbPlanted = { added: number; joined: number; waiting: number; skipped: number; material: Material | null };
 /** 阅读器里亮出一段：那一页上的框（PDF 坐标：pt、左下原点） */
@@ -1725,8 +1754,27 @@ export const api = {
   kbFileInfo: (material: string) => invoke<KbFile | null>("kb_file_info", { material }),
   /** 用系统默认的程序打开原文件（不在了开存进来的那一份） */
   kbOpenFile: (material: string) => invoke<void>("kb_open_file", { material }),
+  /** 文件夹进知识库（1.3.0 第 5 期）：先扫一遍列清单（不读内容） */
+  kbFolderScan: (folder: string) => invoke<KbFolderScan>("kb_folder_scan", { folder }),
+  /** 种进清单里的（一份一份，`kb-folder-progress` 报进度，`kbFolderStop` 停） */
+  kbFolderPlant: (kb: string | null, folder: string, paths: string[]) => invoke<KbFolderDone>("kb_folder_plant", { kb, folder, paths }),
+  kbFolderStop: () => invoke<void>("kb_folder_stop"),
+  kbFolders: () => invoke<KbFolder[]>("kb_folders"),
+  kbFolderForget: (folder: string) => invoke<void>("kb_folder_forget", { folder }),
+  pickKbFolder: async () => {
+    const got = await open({ directory: true, multiple: false, title: "选择要种进来的文件夹" });
+    return typeof got === "string" ? got : null;
+  },
+  /** 知识库里的本机 PDF、网页文献页导入文献库；kb：文献页取回的 PDF 种进哪个库；collection：新条目放进哪个集合 */
+  kbToLibrary: (kb: string | null, materials: string[], collection: number | null) => invoke<KbImported[]>("kb_to_library", { kb, materials, collection }),
+  /** 阅读器只看种进知识库的本机 PDF（1.3.0 第 5 期） */
+  kbFileReader: (file: number) => invoke<ReaderDoc>("kb_file_reader", { file }),
+  kbFileFind: (file: number, query: string) => invoke<ReaderFound>("kb_file_find", { file, query }),
+  kbFilePdfAnnotations: (file: number, page: number) => invoke<ReadAnnotation[]>("kb_file_pdf_annotations", { file, page }),
+  kbFileOpen: (file: number) => invoke<void>("kb_file_open", { file }),
+  kbFileUrl: (file: number) => convertFileSrc(`kb-file/${file}`, "rl-file"),
   pickKbFiles: async () => {
-    const got = await open({ directory: false, multiple: true, title: "选择要种进来的文件", filters: [{ name: "txt、Markdown、RTF、字幕、存下的网页、Word、EPUB、图片", extensions: KB_FILE_EXTENSIONS }] });
+    const got = await open({ directory: false, multiple: true, title: "选择要种进来的文件", filters: [{ name: "txt、Markdown、RTF、字幕、存下的网页、Word、EPUB、PDF、图片", extensions: KB_FILE_EXTENSIONS }] });
     return got === null ? [] : Array.isArray(got) ? got : [got];
   },
   /** 在后台补齐向量 */

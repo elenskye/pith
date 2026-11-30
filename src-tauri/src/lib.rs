@@ -186,7 +186,7 @@ impl metadata::Db for WorkerDb<'_> {
 }
 
 /// 放进联网补全队列；队列空闲时起一个后台线程查（一次一条，查的时候不占数据库锁）。
-fn enqueue_lookups(app: &tauri::AppHandle, items: &[i64], trigger: &str) {
+pub(crate) fn enqueue_lookups(app: &tauri::AppHandle, items: &[i64], trigger: &str) {
     let state = app.state::<AppState>();
     if state.lookups.push(items, trigger) {
         let app = app.clone();
@@ -683,7 +683,7 @@ fn serve_file(app: &tauri::AppHandle, req: &tauri::http::Request<Vec<u8>>) -> ta
             headers: vec![("Access-Control-Allow-Methods", "GET, HEAD".into()), ("Access-Control-Allow-Headers", "Range".into())],
             body: Vec::new(),
         },
-        Method::GET | Method::HEAD => match state.with_db(|c| Ok(protocol::locate_web_image(c, &state.paths.root, req.uri().path()).or_else(|| protocol::locate_kb_image(c, &state.paths.root, req.uri().path())).unwrap_or_else(|| protocol::locate(c, &state.paths.attachments, req.uri().path())))) {
+        Method::GET | Method::HEAD => match state.with_db(|c| Ok(protocol::locate_web_image(c, &state.paths.root, req.uri().path()).or_else(|| protocol::locate_kb_image(c, &state.paths.root, req.uri().path())).or_else(|| protocol::locate_kb_file(c, &state.paths.root, req.uri().path())).unwrap_or_else(|| protocol::locate(c, &state.paths.attachments, req.uri().path())))) {
             Err(e) => protocol::Reply::error(503, &e),
             Ok(Err(r)) => r,
             Ok(Ok(found)) => protocol::read(&found, header("Range"), req.method() == Method::HEAD),
@@ -992,6 +992,16 @@ pub fn run() {
             kb::commands::kb_passage_marks,
             kb::commands::kb_save_web,
             kb::commands::kb_plant_files,
+            kb::commands::kb_folder_scan,
+            kb::commands::kb_folder_plant,
+            kb::commands::kb_folder_stop,
+            kb::commands::kb_folders,
+            kb::commands::kb_folder_forget,
+            kb::commands::kb_to_library,
+            kb::commands::kb_file_reader,
+            kb::commands::kb_file_find,
+            kb::commands::kb_file_pdf_annotations,
+            kb::commands::kb_file_open,
             kb::commands::kb_plant_url,
             kb::commands::kb_file_info,
             kb::commands::kb_open_file,

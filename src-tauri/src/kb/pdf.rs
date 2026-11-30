@@ -15,6 +15,7 @@ use serde::Serialize;
 use super::passages::{Block, chunk};
 use super::store::{self, Material};
 use crate::common::err;
+use crate::pdf::store::LineBox;
 use crate::pdf::{PageText, Source};
 
 pub const SOURCE: &str = "attachment";
@@ -123,6 +124,30 @@ pub fn plant(c: &Connection, attachments: &[i64], kb: &str, now: &str) -> Result
     Ok(out)
 }
 
+/// 文献库里内容是这一份的 PDF 附件（能读的、附件号最小的那个）
+pub fn library_by_sha(c: &Connection, sha256: &str) -> Result<Option<i64>, String> {
+    c.query_row(&format!("SELECT x.attachment_id FROM ({}) x WHERE x.sha256 = ?1 ORDER BY x.attachment_id LIMIT 1", crate::pdf::store::LIBRARY_PDFS), [sha256], |r| r.get(0)).optional().map_err(err)
+}
+
+/// 一块出自哪份 PDF 文件（文献库的附件、种进知识库的本机 PDF）：文件在哪、内容的 SHA-256
+pub fn passage_pdf(c: &Connection, paths: &crate::paths::DataPaths, p: &super::passages::Passage) -> Result<(std::path::PathBuf, String), String> {
+    if let Some(a) = p.attachment {
+        let path = match crate::library::attachment_target(c, &paths.attachments, a)? {
+            crate::library::Openable::File(f) => f,
+            _ => return Err("这份 PDF 的文件不在了。".into()),
+        };
+        let sha: Option<String> = c.query_row("SELECT sha256 FROM attachments WHERE id = ?1", [a], |r| r.get(0)).optional().map_err(err)?.flatten();
+        return Ok((path, sha.unwrap_or_default()));
+    }
+    let (kind, r): (Option<String>, Option<String>) = c.query_row("SELECT source_kind, source_ref FROM kb_materials WHERE id = ?1", [p.material_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+    let f = super::files::of_source(c, kind.as_deref(), r.as_deref())?.filter(|f| f.format == "pdf").ok_or("这一段不是从 PDF 来的。")?;
+    let path = super::files::store_at(&paths.root).original(&f.sha256, &f.ext)?;
+    if !path.is_file() {
+        return Err("这份 PDF 存进来的那一份不在了。".into());
+    }
+    Ok((path, f.sha256))
+}
+
 /// 一个集合里的 PDF（集合里的文献的 PDF、集合里的独立 PDF），按附件号
 pub fn collection_pdfs(c: &Connection, collection: i64, include_children: bool) -> Result<Vec<i64>, String> {
     let ids = crate::library::collection_ids(c, collection, include_children)?;
@@ -150,6 +175,12 @@ pub fn item_pdfs(c: &Connection, item: i64) -> Result<Vec<i64>, String> {
 pub fn blocks(c: &Connection, attachment: i64) -> Result<Option<Vec<Block>>, String> {
     let sha: Option<String> = c.query_row("SELECT sha256 FROM attachments WHERE id = ?1", [attachment], |r| r.get(0)).optional().map_err(err)?.flatten();
     let Some(sha) = sha else { return Ok(None) };
+    blocks_of(c, &sha, Some(attachment))
+}
+
+/// 按文件内容切块（文献库的附件、种进知识库的本机 PDF 共用）：块记附件（本机 PDF 没有，是 None）、物理页码、页标签
+pub fn blocks_of(c: &Connection, sha: &str, attachment: Option<i64>) -> Result<Option<Vec<Block>>, String> {
+    let sha = sha.to_string();
     let Some(pages) = crate::pdf::store::pages(c, &sha, true)? else { return Ok(None) };
     let total = pages.iter().map(|p| p.index).max().unwrap_or(0);
     let chapters = crate::pdf::store::outline(c, &sha)?.unwrap_or_default();
@@ -162,7 +193,7 @@ pub fn blocks(c: &Connection, attachment: i64) -> Result<Option<Vec<Block>>, Str
         let (key, label) = units.of(p.index);
         let page = Some(page_label(p));
         for b in page_blocks(&p.text) {
-            out.push(Block { role: b.role, unit_key: key.clone(), unit_label: label.clone(), page: page.clone(), text: b.text, attachment: Some(attachment), pdf_page: Some(p.index as i64), ..Block::default() });
+            out.push(Block { role: b.role, unit_key: key.clone(), unit_label: label.clone(), page: page.clone(), text: b.text, attachment, pdf_page: Some(p.index as i64), ..Block::default() });
         }
     }
     Ok(Some(out))
@@ -302,12 +333,21 @@ pub fn chapters(outline: &[engine_pdf::edit::OutlineItem]) -> Vec<(u32, String)>
 /// 后台读完一份 PDF：种进来的那几份材料切块，种类按识别的页数定。返回切了几份（有的话后台补向量）
 /// 这份文件有没有种进哪个知识库（后台读完它时，种过的才要补向量）
 pub fn planted(c: &Connection, sha256: &str) -> Result<bool, String> {
-    c.query_row(
-        "SELECT EXISTS (SELECT 1 FROM kb_materials m JOIN attachments a ON CAST(a.id AS TEXT) = m.source_ref WHERE m.source_kind = ?1 AND a.sha256 = ?2)",
-        params![SOURCE, sha256],
-        |r| r.get(0),
-    )
-    .map_err(err)
+    Ok(!local_materials(c, sha256)?.is_empty()
+        || c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM kb_materials m JOIN attachments a ON CAST(a.id AS TEXT) = m.source_ref WHERE m.source_kind = ?1 AND a.sha256 = ?2)",
+            params![SOURCE, sha256],
+            |r| r.get(0),
+        )
+        .map_err(err)?)
+}
+
+/// 种进知识库的本机 PDF（1.3.0 第 5 期）里内容是这一份的材料
+fn local_materials(c: &Connection, sha256: &str) -> Result<Vec<i64>, String> {
+    let mut st = c
+        .prepare("SELECT m.id FROM kb_materials m JOIN kb_files k ON CAST(k.id AS TEXT) = m.source_ref WHERE m.source_kind = 'file' AND k.format = 'pdf' AND k.sha256 = ?1")
+        .map_err(err)?;
+    st.query_map([sha256], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
 }
 
 pub fn on_pdf_ready(c: &Connection, sha256: &str) -> Result<usize, String> {
@@ -321,7 +361,15 @@ pub fn on_pdf_ready(c: &Connection, sha256: &str) -> Result<usize, String> {
         super::passages::sync(c, id)?;
         settle_kind(c, id, sha256)?;
     }
-    Ok(ids.len())
+    // 本机 PDF：块只由这里写（`passages::sync` 不碰本机文件的块）
+    let local = local_materials(c, sha256)?;
+    for &id in &local {
+        if let Some(blocks) = blocks_of(c, sha256, None)? {
+            super::passages::write(c, id, &blocks)?;
+        }
+        settle_kind(c, id, sha256)?;
+    }
+    Ok(ids.len() + local.len())
 }
 
 /// 一大半有字的页是本机识别的：扫描件
@@ -379,7 +427,9 @@ pub fn fill_outlines(c: &Connection, attachments_dir: &std::path::Path, ids: &[i
 }
 
 /// 阅读器里亮出一块：在它那一页上找这一段的字，交回原 PDF 坐标的框（pt、左下原点）。
-/// 整段找不到（识别的字和这一次不一样）就找开头、结尾各一句；都找不到交回空的（只跳到那一页）
+/// 有文字层的页：整段找不到（识别的字和这一次不一样）就找开头、结尾各一句；都找不到交回空的（只跳到那一页）。
+/// 扫描页（1.3.0 第 5 期修）：块是后台本机识别出的整块字（两栏交错、页眉夹在中间），按整句查找对不上；
+/// 改成这一页再本机识别一次（和后台读时同一个识别），识别出的每一行在这一块里的就亮（`ocr_rects`）。
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Marks {
@@ -388,10 +438,21 @@ pub struct Marks {
     pub rects: Vec<engine_pdf::edit::Rect>,
 }
 
+#[cfg(test)]
 pub fn passage_marks(doc: &engine_pdf::Document, attachment: i64, page: i64, text: &str) -> Marks {
+    passage_marks_with(doc, attachment, page, text, &mut || ocr_lines(doc, page as u32))
+}
+
+/// 同上；`lines` 给这一页本机识别出的行（存下的，或者现识别一次），只在扫描页上要
+pub fn passage_marks_with(doc: &engine_pdf::Document, attachment: i64, page: i64, text: &str, lines: &mut dyn FnMut() -> Vec<LineBox>) -> Marks {
     use engine_pdf::find::{Match, Options, Query, find};
     let mut out = Marks { attachment, page, rects: Vec::new() };
     if page < 1 || page as u32 > doc.page_count() {
+        return out;
+    }
+    let layer = text_layer(doc, page as u32);
+    if layer == Layer::None {
+        out.rects = line_rects(&lines(), text);
         return out;
     }
     let cancel = engine_pdf::Cancel::new();
@@ -413,5 +474,75 @@ pub fn passage_marks(doc: &engine_pdf::Document, attachment: i64, page: i64, tex
         let tail: String = chars[chars.len() - 60..].iter().collect();
         out.rects = [look(head.trim()), look(tail.trim())].concat();
     }
+    // 引擎写进去的识别层（可搜索副本）也对不上时：照扫描页按行对
+    if out.rects.is_empty() && layer == Layer::Recognized {
+        out.rects = line_rects(&lines(), text);
+    }
     out
+}
+
+/// 这一页的字从哪来：文字层、引擎写进去的识别层、没有字（扫描页）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layer {
+    Text,
+    Recognized,
+    None,
+}
+
+fn text_layer(doc: &engine_pdf::Document, page: u32) -> Layer {
+    use engine_pdf::{Content, Ocr, ReadOptions};
+    let opts = ReadOptions { ocr: Ocr::Off, render: None, ..Default::default() };
+    match engine_pdf::read(doc, &[page], &opts, &engine_pdf::Cancel::new()).ok().and_then(|mut v| v.pop()).map(|p| p.content) {
+        Some(Content::NoText { .. }) => Layer::None,
+        Some(Content::SearchableText(_)) => Layer::Recognized,
+        _ => Layer::Text,
+    }
+}
+
+/// 一行至少这么多字（去掉空白）才单独算；更短的（页码、行尾的两三个字）要挨着算上的行
+const OCR_LINE_MIN: usize = 4;
+/// 块的开头、结尾各取这么多字：块从一行的中间开始、到一行的中间结束时认那一行
+const OCR_EDGE: usize = 8;
+
+/// 本机识别一页（和后台读字同一个识别），交回识别出的行和框；识别不了是空的
+pub fn ocr_lines(doc: &engine_pdf::Document, page: u32) -> Vec<LineBox> {
+    doc.ocr(page, &engine_pdf::OcrOptions::default()).map(|o| o.lines.iter().map(LineBox::of).collect()).unwrap_or_default()
+}
+
+/// 扫描页：识别出的每一行（去掉空白）在这一块里的就亮它的框
+fn line_rects(lines: &[LineBox], text: &str) -> Vec<engine_pdf::edit::Rect> {
+    let squashed: Vec<String> = lines.iter().map(|l| squash_line(&l.text)).collect();
+    let texts: Vec<&str> = squashed.iter().map(String::as_str).collect();
+    ocr_hits(&texts, text).into_iter().map(|i| lines[i].rect).collect()
+}
+
+/// 识别出的行里哪几行属于这一块（行的下标，按识别的顺序）。行已经去掉了空白（`squash_line`）
+pub fn ocr_hits(lines: &[&str], text: &str) -> Vec<usize> {
+    let want: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if want.is_empty() {
+        return Vec::new();
+    }
+    let chars: Vec<char> = want.chars().collect();
+    let edges = (chars.len() >= OCR_EDGE * 2).then(|| (chars[..OCR_EDGE].iter().collect::<String>(), chars[chars.len() - OCR_EDGE..].iter().collect::<String>()));
+    let long = |t: &str| t.chars().count() >= OCR_LINE_MIN;
+    let hit: Vec<bool> = lines
+        .iter()
+        .map(|t| long(t) && (want.contains(*t) || edges.as_ref().is_some_and(|(h, e)| t.contains(h.as_str()) || t.contains(e.as_str()))))
+        .collect();
+    (0..lines.len())
+        .filter(|&i| {
+            let t = lines[i];
+            hit[i] || (!t.is_empty() && !long(t) && want.contains(t) && ((i > 0 && hit[i - 1]) || hit.get(i + 1).copied().unwrap_or(false)))
+        })
+        .collect()
+}
+
+/// 识别出的一行：去掉空白；西文行尾的连字符去掉（切块时接行去掉了它）
+pub fn squash_line(line: &str) -> String {
+    let mut s: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut tail = s.chars().rev();
+    if tail.next() == Some('-') && tail.next().is_some_and(char::is_alphabetic) {
+        s.pop();
+    }
+    s
 }

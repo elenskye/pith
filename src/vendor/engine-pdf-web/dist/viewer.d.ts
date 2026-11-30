@@ -85,7 +85,7 @@ export declare class EditorViewer {
     pageView(page: number): PageView | undefined;
     goToPage(page: number): void;
     zoom(scale: number | "page-fit" | "page-width"): void;
-    /** 跳到物理页 page 上的一点（PDF 坐标）放在左上角（v0.10.0：接着上次读到的地方；PDF.js 的 `updateviewarea` 交的 location.top、left 就是这一点） */
+    /** 跳到物理页 page 上的一点（PDF 坐标）放在左上角（接着上次读到的地方；PDF.js 的 `updateviewarea` 交的 location.top、left 就是这一点） */
     goToPoint(page: number, at: {
         x?: number | null;
         y: number;

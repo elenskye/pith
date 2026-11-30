@@ -1,6 +1,6 @@
 import { bounds } from "./plan.js";
+import { SVG, toPdf, viewBox } from "./geometry.js";
 const NATIVE = new Set(["select", "highlight", "textBox", "ink", "image", "signature"]);
-const SVG = "http://www.w3.org/2000/svg";
 export class EditorTools {
     #viewer;
     #onChange;
@@ -368,14 +368,10 @@ export class EditorTools {
             if (!surface)
                 return;
             const { layer, view } = surface;
-            const [x1, y1] = view.viewport.convertToViewportPoint(b.x, b.y);
-            const [x2, y2] = view.viewport.convertToViewportPoint(b.x + b.width, b.y + b.height);
             const rect = container.ownerDocument.createElementNS(SVG, "rect");
-            for (const [key, value] of Object.entries({
-                x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.abs(x1 - x2), height: Math.abs(y1 - y2),
-                fill, stroke: "currentColor", "stroke-dasharray": "4 3",
-            }))
+            for (const [key, value] of Object.entries({ ...viewBox(view, b), fill, stroke: "currentColor", "stroke-dasharray": "4 3" })) {
                 rect.setAttribute(key, String(value));
+            }
             layer.append(rect);
         };
         for (const region of this.#regions) {
@@ -398,18 +394,6 @@ export class EditorTools {
         }
     }
 }
-function toPdf(view, clientX, clientY, clamp = false) {
-    const element = view.div.querySelector(".canvasWrapper") ?? view.div;
-    const box = element.getBoundingClientRect();
-    let left = (clientX - box.left) * view.viewport.width / box.width;
-    let top = (clientY - box.top) * view.viewport.height / box.height;
-    if (clamp) {
-        left = Math.max(0, Math.min(view.viewport.width, left));
-        top = Math.max(0, Math.min(view.viewport.height, top));
-    }
-    const [x, y] = view.viewport.convertToPdfPoint(left, top);
-    return { x, y };
-}
 function drawMark(layer, view, mark) {
     const element = (tag, attrs) => {
         const node = layer.ownerDocument.createElementNS(SVG, tag);
@@ -419,11 +403,7 @@ function drawMark(layer, view, mark) {
     };
     const project = (point) => view.viewport.convertToViewportPoint(point.x, point.y);
     const css = (color) => "rgba(" + [color.red * 255, color.green * 255, color.blue * 255, color.alpha].join(",") + ")";
-    const { x, y, width, height } = mark.rect;
-    const corner = project({ x, y });
-    const opposite = project({ x: x + width, y: y + height });
-    const box = { x: Math.min(corner[0], opposite[0]), y: Math.min(corner[1], opposite[1]),
-        width: Math.abs(corner[0] - opposite[0]), height: Math.abs(corner[1] - opposite[1]) };
+    const box = viewBox(view, mark.rect);
     if (mark.kind === "highlight" || mark.kind === "underline" || mark.kind === "strikeout") {
         for (const quad of mark.quads) {
             const [tl, tr, bl, br] = [quad.topLeft, quad.topRight, quad.bottomLeft, quad.bottomRight].map(project);

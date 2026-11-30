@@ -261,6 +261,8 @@ pub static TOOLS: &[Tool] = &[
     // 页图：只给能看图的模型（`Toolbox::specs_for`）
     Tool { plugin: "PDF", name: "pdf_render", description: "", schema: || crate::pdf::tools::params("pdf_render", true), read_only: true },
     Tool { plugin: "PDF", name: "pdf_find", description: "", schema: || crate::pdf::tools::params("pdf_find", true), read_only: true },
+    // 本机识别几页（1.3.0 第 5 期）：engine-pdf v1.0.1 的结果提示「文字层不全」时用它，免费
+    Tool { plugin: "PDF", name: "pdf_ocr", description: "", schema: || crate::pdf::tools::params("pdf_ocr", true), read_only: true },
     Tool { plugin: "PDF", name: "pdf_outline", description: "", schema: || crate::pdf::tools::params("pdf_outline", true), read_only: true },
     Tool { plugin: "PDF", name: "pdf_annotations", description: "", schema: || crate::pdf::tools::params("pdf_annotations", true), read_only: true },
     Tool { plugin: "PDF", name: "pdf_mathpix_quote", description: "", schema: || crate::pdf::tools::params("pdf_mathpix_quote", true), read_only: true },
@@ -454,6 +456,7 @@ impl Toolbox {
                     "pdf_render" => ("read", format!("看了 {file}{pages}的页图")),
                     "pdf_find" => ("search", format!("在 {file} 里找「{}」", short(&s("query"), 20))),
                     "pdf_mathpix" => ("read", format!("用 Mathpix 识别了 {file}{pages}")),
+                    "pdf_ocr" => ("read", format!("在本机识别了 {file}{pages}")),
                     "pdf_mathpix_quote" => ("lib", format!("问了 {file}{pages} 用 Mathpix 要多少钱")),
                     "pdf_outline" => ("lib", format!("看了 {file} 的目录")),
                     "pdf_annotations" => ("lib", format!("看了 {file}{pages} 上的标注")),

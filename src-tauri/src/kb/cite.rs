@@ -216,6 +216,8 @@ pub struct Cite {
     /// 出自文献库的 PDF：附件、物理页码（「在阅读器里打开」跳到那一页、亮出这一段，1.2.0 第 3 期）
     pub attachment: Option<i64>,
     pub pdf_page: Option<i64>,
+    /// 出自种进知识库的本机 PDF（`kb_files.id`，1.3.0 第 5 期）：「在阅读器里打开」只看
+    pub file: Option<i64>,
     /// 网页这一段后面的图（下载了的，1.3.0）：界面用 `rl-file://localhost/web-image/<id>` 显示
     pub images: Vec<CiteImage>,
     /// 出自种进知识库的本机文件（1.3.0）：页边注里「打开原文件」
@@ -273,6 +275,7 @@ pub fn cites(c: &Connection, ids: &[Handle]) -> Result<Vec<Cite>, String> {
                     web_page: None,
                     attachment: p.attachment,
                     pdf_page: p.pdf_page,
+                    file: if p.attachment.is_none() && p.pdf_page.is_some() { src.pdf_file } else { None },
                     // 这一段后面的图、图片材料那张（1.3.0 第 4 期）
                     images: super::images::for_passages(c, &[p.id])?.into_iter().map(|x| CiteImage { kind: x.kind, id: x.id, caption: x.caption }).collect(),
                     open_file: src.local_file,
@@ -315,6 +318,7 @@ pub fn cites(c: &Connection, ids: &[Handle]) -> Result<Vec<Cite>, String> {
                     web_page: Some(page.id),
                     attachment: None,
                     pdf_page: None,
+                    file: None,
                     images,
                     open_file: false,
                     key: Some(*id),

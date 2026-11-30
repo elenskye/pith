@@ -22,7 +22,7 @@ export interface AppMark {
     comment?: boolean;
     /** 只能看（来自 PDF 文件本身之类）：能点选，不能拖 */
     readOnly?: boolean;
-    /** 文字标注跨页（v0.10.0）：后面几页上的框，同一个 id；画、点选都算这一个 */
+    /** 文字标注跨页：后面几页上的框，同一个 id；画、点选都算这一个 */
     continues?: readonly AppMarkPart[];
 }
 /** 文字标注在后面一页上的那一截 */
@@ -53,11 +53,11 @@ export interface AppMarkOptions {
     onSelect?: (id: string | null, mark: AppMark | null) => void;
     /** 拖着挪了一个：新的框和线 */
     onMove?: (id: string, moved: Pick<AppMark, "rects" | "points">) => void;
-    /** 拉了大小（v0.10.0）：选中的文本框、矩形、椭圆、手绘拖角上的手柄，直线、箭头拖两头。给了才出手柄 */
+    /** 拉了大小：选中的文本框、矩形、椭圆、手绘拖角上的手柄，直线、箭头拖两头。给了才出手柄 */
     onResize?: (id: string, resized: Pick<AppMark, "rects" | "points">) => void;
-    /** 文本框在页上写完了（v0.10.0，`editText` 或双击文本框；失焦、Esc、⌘↩ 算写完）：写的字。给了才能在页上写 */
+    /** 文本框在页上写完了（`editText` 或双击文本框；失焦、Esc、⌘↩ 算写完）：写的字。给了才能在页上写 */
     onText?: (id: string, text: string) => void;
-    /** 选字跨页（v0.10.0）：`selectionBox`、`fromSelection` 也认跨页的选区，草稿后面几页的框放在 `continues`。默认不认（和 v0.9.0 一样） */
+    /** 选字跨页（v0.10.0）：`selectionBox`、`fromSelection` 也认跨页的选区，草稿后面几页的框放在 `continues`。默认不认 */
     acrossPages?: boolean;
 }
 export declare class AppMarks {

@@ -279,12 +279,17 @@ impl Indexer {
 }
 
 /// 读一份：从 `todo.from` 页接着读到最后一页（暂停了就停在这一页之后）。返回读完了没有
-pub fn read_one(db: &impl crate::kb::Db, attachments: &std::path::Path, ix: &Indexer, todo: &store::Todo) -> Result<bool, String> {
+pub fn read_one(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &Indexer, todo: &store::Todo) -> Result<bool, String> {
     let now = crate::text::now_iso;
-    let path = db.with(|c| match crate::library::attachment_target(c, attachments, todo.attachment_id)? {
-        crate::library::Openable::File(p) => Ok(p),
-        _ => Err("不是文件".into()),
-    });
+    let path = match (todo.attachment_id, todo.file) {
+        (Some(a), _) => db.with(|c| match crate::library::attachment_target(c, &paths.attachments, a)? {
+            crate::library::Openable::File(p) => Ok(p),
+            _ => Err("不是文件".into()),
+        }),
+        // 种进知识库的本机 PDF：存进来的那一份
+        (None, Some(_)) => crate::kb::files::store_at(&paths.root).original(&todo.sha256, "pdf"),
+        (None, None) => Err("不知道读哪一份".into()),
+    };
     let path = match path {
         Ok(p) => p,
         Err(e) => {
@@ -332,11 +337,17 @@ pub fn read_one(db: &impl crate::kb::Db, attachments: &std::path::Path, ix: &Ind
             let r = doc.ocr(index, &ocr);
             super::set_ocr_warm();
             ix.warming.store(false, Ordering::SeqCst);
+            let mut lines = Vec::new();
             if let Ok(r) = r
                 && !r.text.trim().is_empty()
             {
                 source = Source::Ocr;
                 text = r.text;
+                lines = r.lines.iter().map(store::LineBox::of).collect();
+            }
+            // 识别出的行和框也存下（引用点开时亮扫描页上的那一段，不用再识别一次）
+            if !lines.is_empty() {
+                db.with(|c| store::put_lines(c, &todo.sha256, index, &lines))?;
             }
         }
         let pt = PageText { index, label: p.label, source, text: super::tidy(&text) };
@@ -394,7 +405,7 @@ pub fn start(app: &tauri::AppHandle, ix: Arc<Indexer>) {
                     ix.sleep(Duration::from_secs(60));
                     continue;
                 };
-                match read_one(&*state, &state.paths.attachments, &ix, &todo) {
+                match read_one(&*state, &state.paths, &ix, &todo) {
                     // 读完了一份种进知识库的：切好了块，后台补向量。没种过的不起向量模型（`0038`：用到时才起，1.2.0 第 7 期修）
                     Ok(true) => {
                         if state.with_db(|c| crate::kb::pdf::planted(c, &todo.sha256)).unwrap_or(false) {

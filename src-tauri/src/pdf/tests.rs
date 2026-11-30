@@ -190,7 +190,7 @@ fn library_with(name: &str, title: &str, sample: Sample) -> (crate::db::tests::T
 
 fn read_all(state: &AppState, ix: &index::Indexer) {
     while let Some(todo) = state.with_db(|c| store::next(c)).unwrap() {
-        assert!(index::read_one(state, &state.paths.attachments, ix, &todo).unwrap());
+        assert!(index::read_one(state, &state.paths, ix, &todo).unwrap());
     }
 }
 
@@ -239,9 +239,9 @@ fn reading_resumes_and_scans_are_recognized() {
     assert_eq!(todo.from, 2);
     // 暂停了：一页都不读
     ix.set_paused(true);
-    assert!(!index::read_one(&state, &state.paths.attachments, &ix, &todo).unwrap());
+    assert!(!index::read_one(&state, &state.paths, &ix, &todo).unwrap());
     ix.set_paused(false);
-    assert!(index::read_one(&state, &state.paths.attachments, &ix, &todo).unwrap());
+    assert!(index::read_one(&state, &state.paths, &ix, &todo).unwrap());
     let pages = state.with_db(|c| store::pages(c, &sha, true)).unwrap().unwrap();
     assert_eq!(pages.len(), 10);
     assert_eq!(pages[0].text, "第一页", "读过的页不重读");
@@ -269,7 +269,7 @@ fn snippets_center_on_the_first_hit() {
 }
 
 fn kit_for(state: &AppState, mock: bool) -> tools::PdfTools<'_> {
-    let att = state.paths.attachments.clone();
+    let att = state.paths.clone();
     tools::PdfTools::new(tools::options(&state.paths.root, mock), Box::new(move |id| state.with_db(|c| tools::library_pdf(c, &att, id))), Box::new(|| Some("mock:mock".into())), None, state.paths.chat_images.clone())
 }
 
@@ -316,7 +316,7 @@ fn chat_tool_mathpix_checks_the_monthly_cap_first() {
     opts.transport = fake.clone();
     let mut m = Meter::new(&state.paths.root, 0.001, Prices::default());
     m.now = || "2026-11-29T10:00:00.000Z".into();
-    let a = state.paths.attachments.clone();
+    let a = state.paths.clone();
     let images = state.paths.chat_images.clone();
     let kit = tools::PdfTools::new(opts, Box::new(move |id| state.with_db(|c| tools::library_pdf(c, &a, id))), Box::new(|| Some("id:key".into())), Some(m), images);
     let e = kit.call("pdf_mathpix", &json!({ "file": tools::file_id(att), "pages": [8] }), true).unwrap_err();
@@ -404,7 +404,7 @@ fn library_pdfs_planted_into_a_kb_are_cut_by_page() {
     assert_eq!((p.added, p.joined, p.waiting, p.skipped), (1, 0, 1, 1));
     let m = p.material.clone().unwrap();
     assert_eq!((m.source_kind.as_deref(), m.source_ref.as_deref(), m.passages), (Some("attachment"), Some(att.to_string().as_str()), 0));
-    assert_eq!(state.with_db(|c| store::next(c)).unwrap().unwrap().attachment_id, att);
+    assert_eq!(state.with_db(|c| store::next(c)).unwrap().unwrap().attachment_id, Some(att));
     read_all(&state, &ix);
     let m = state.with_db(|c| crate::kb::store::material_get(c, &m.uid)).unwrap();
     assert!(m.passages > 0, "读完了切块");
@@ -505,4 +505,45 @@ fn a_scan_read_before_planting_is_planted_as_a_scan() {
     let m = p.material.unwrap();
     assert!(m.passages > 0, "读完了的种进来就切块");
     assert_eq!(m.kind, "scan");
+}
+
+/// 真扫描件（1.2.1 验收那份，只读打开）：扫描页上每一块亮几个框
+/// ```bash
+/// PITH_SCAN_DIR=local/acceptance-1.2.1/data PITH_SCAN_ATTACHMENT=39 PITH_SCAN_PAGES=11,12 cargo test -p pith real_scan_marks -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore]
+fn real_scan_marks() {
+    let dir = std::path::PathBuf::from(std::env::var("PITH_SCAN_DIR").expect("要设 PITH_SCAN_DIR"));
+    let att: i64 = std::env::var("PITH_SCAN_ATTACHMENT").ok().and_then(|s| s.parse().ok()).unwrap_or(39);
+    let pages: Vec<i64> = std::env::var("PITH_SCAN_PAGES").unwrap_or_else(|_| "12".into()).split(',').filter_map(|s| s.trim().parse().ok()).collect();
+    let c = rusqlite::Connection::open_with_flags(dir.join("library.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let sha: String = c.query_row("SELECT sha256 FROM attachments WHERE id = ?1", [att], |r| r.get(0)).unwrap();
+    let doc = engine_pdf::Document::open(dir.join("attachments").join(&sha[..2]).join(format!("{sha}.pdf"))).unwrap();
+    let mut lit = 0;
+    let mut all = 0;
+    for page in pages {
+        let mut st = c.prepare("SELECT id, text FROM passages WHERE attachment_id = ?1 AND pdf_page = ?2 ORDER BY seq").unwrap();
+        let rows: Vec<(i64, String)> = st.query_map(rusqlite::params![att, page], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+        for (id, text) in rows {
+            let t = std::time::Instant::now();
+            let m = kbpdf::passage_marks(&doc, att, page, &text);
+            all += 1;
+            lit += usize::from(!m.rects.is_empty());
+            let head: String = text.chars().filter(|c| !c.is_whitespace()).take(24).collect();
+            println!("第 {page} 页 段 {id}（{} 字）：{} 个框，{:.1} 秒　{head}", text.chars().count(), m.rects.len(), t.elapsed().as_secs_f32());
+        }
+    }
+    println!("亮了 {lit} / {all} 块");
+    assert!(lit * 10 >= all * 8, "扫描页大多数块要亮得出来");
+}
+
+/// engine-pdf v1.0.1 的结果提示用 pdf_ocr：Pith 也给（本机识别，免费）
+#[test]
+fn chat_tools_include_local_ocr() {
+    let (_d, state, _item, att) = library_with("pdf-tools-ocr", "扫描", Sample::ScannedTwoColumn);
+    let kit = kit_for(&state, true);
+    let said = kit.call("pdf_ocr", &json!({ "file": tools::file_id(att), "pages": [1] }), false).unwrap();
+    assert!(said.text.chars().filter(|c| !c.is_whitespace()).count() > 40, "{}", said.text);
+    assert!(said.images.is_empty());
 }

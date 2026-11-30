@@ -43,21 +43,24 @@ pub struct Source {
     pub file: Option<String>,
     /// 种进来的本机文件（页边注里「打开原文件」）
     pub local_file: bool,
+    /// 种进知识库、还不在文献库的本机 PDF（`kb_files.id`，1.3.0 第 5 期）：模型用 `FILE-3` 读，阅读器只看
+    pub pdf_file: Option<i64>,
 }
 
 pub fn source(c: &Connection, material: i64) -> Result<Source, String> {
-    let (uid, kind, title, sub, kb, sk, sr): (String, String, String, String, String, Option<String>, Option<String>) = c
+    let (uid, kind, title, sub, kb, sk, sr, item_id): (String, String, String, String, String, Option<String>, Option<String>, Option<i64>) = c
         .query_row(
-            "SELECT m.uid, m.kind, m.title, m.sub, k.uid, m.source_kind, m.source_ref FROM kb_materials m JOIN knowledge_bases k ON k.id = m.kb_id WHERE m.id = ?1",
+            "SELECT m.uid, m.kind, m.title, m.sub, k.uid, m.source_kind, m.source_ref, m.item_id FROM kb_materials m JOIN knowledge_bases k ON k.id = m.kb_id WHERE m.id = ?1",
             [material],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
         )
         .map_err(err)?;
     let item = match (sk.as_deref(), sr.as_deref()) {
         (Some("concept_text"), Some(r)) => c.query_row("SELECT item_id FROM concept_texts WHERE uid = ?1", [r], |r| r.get::<_, Option<i64>>(0)).optional().map_err(err)?.flatten(),
         (Some("item"), Some(r)) => r.parse().ok(),
         (Some(super::pdf::SOURCE), Some(r)) => c.query_row("SELECT item_id FROM attachments WHERE id = ?1", [r], |r| r.get::<_, Option<i64>>(0)).optional().map_err(err)?.flatten(),
-        _ => None,
+        // 导入文献库建的条目（网页文献页，1.3.0 第 5 期）
+        _ => item_id,
     };
     let url = match (sk.as_deref(), sr.as_deref()) {
         (Some("web_page"), Some(r)) => c.query_row("SELECT final_url FROM web_pages WHERE id = ?1", [r], |r| r.get::<_, String>(0)).optional().map_err(err)?,
@@ -77,8 +80,10 @@ pub fn source(c: &Connection, material: i64) -> Result<Source, String> {
         },
         None => None,
     };
-    let local_file = super::files::of_source(c, sk.as_deref(), sr.as_deref())?.is_some();
-    Ok(Source { id: material, uid, kind, title, sub, kb, item, url, translation, file, local_file })
+    let row = super::files::of_source(c, sk.as_deref(), sr.as_deref())?;
+    let local_file = row.is_some();
+    let pdf_file = row.filter(|f| f.format == "pdf" && sk.as_deref() == Some(super::files::SOURCE)).map(|f| f.id);
+    Ok(Source { id: material, uid, kind, title, sub, kb, item, url, translation, file, local_file, pdf_file })
 }
 
 /// 书的对面（原著 ↔ 译本）：对面的材料、对齐、这一边是不是原著
@@ -397,7 +402,7 @@ pub fn format(q: &str, f: &Found) -> String {
     for h in &f.hits {
         let unit = if h.passage.unit_label.is_empty() || h.passage.key.is_empty() { String::new() } else { format!(" · {}", h.passage.unit_label) };
         let file = h.source.file.as_ref().map(|f| format!(" · {f}")).unwrap_or_default();
-        out.push_str(&format!("\n[P{}] {} [材料 {}{file}] · {}{unit}{}\n{}\n", h.passage.id, title_line(&h.source), h.source.id, locator(&h.passage), pdf_at(&h.passage), clip(&h.passage.text, CLIP)));
+        out.push_str(&format!("\n[P{}] {} [材料 {}{file}] · {}{unit}{}\n{}\n", h.passage.id, title_line(&h.source), h.source.id, locator(&h.passage), pdf_at_of(&h.passage, &h.source), clip(&h.passage.text, CLIP)));
         if let (Some(first), Some(ps)) = (h.pair.first(), &h.pair_source) {
             let handles = h.pair.iter().map(|p| format!("P{}", p.id)).collect::<Vec<_>>().join(", ");
             let text = h.pair.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
@@ -413,6 +418,14 @@ pub fn pdf_at(p: &Passage) -> String {
     match (p.attachment, p.pdf_page) {
         (Some(a), Some(n)) => format!(" · {} 物理第 {n} 页", crate::pdf::tools::file_id(a)),
         _ => String::new(),
+    }
+}
+
+/// 同上；种进知识库的本机 PDF 的块：「· FILE-3 物理第 5 页」（pdf_read 也认 FILE 编号）
+pub fn pdf_at_of(p: &Passage, s: &Source) -> String {
+    match (p.attachment, s.pdf_file, p.pdf_page) {
+        (None, Some(f), Some(n)) => format!(" · {} 物理第 {n} 页", super::files::file_id(f)),
+        _ => pdf_at(p),
     }
 }
 

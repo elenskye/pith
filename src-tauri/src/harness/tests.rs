@@ -265,10 +265,10 @@ fn a_subagent_reads_with_the_stronger_model_and_reports_back() {
     assert_eq!(sub_reqs.len(), 4);
     assert!(sub_reqs[0].system[0].text.contains("规矩") || sub_reqs[0].system[0].text.contains("子代理"));
     let names: Vec<&str> = sub_reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-    // 1.2.0 起有只读的 PDF 工具（第 3 期起有页图）；Mathpix 花钱，子代理不给；1.3.0 起有读本机文件的 txt_*
+    // 1.2.0 起有只读的 PDF 工具（第 3 期起有页图）；Mathpix 花钱，子代理不给；1.3.0 起有读本机文件的 txt_*、本机识别的 pdf_ocr
     assert_eq!(
         names,
-        ["calculate", "kb_search", "kb_read", "library_search", "library_item", "web_search", "web_fetch", "web_find", "pdf_info", "pdf_read", "pdf_render", "pdf_find", "pdf_outline", "pdf_annotations", "pdf_mathpix_quote", "txt_info", "txt_outline", "txt_read", "txt_find"]
+        ["calculate", "kb_search", "kb_read", "library_search", "library_item", "web_search", "web_fetch", "web_find", "pdf_info", "pdf_read", "pdf_render", "pdf_find", "pdf_ocr", "pdf_outline", "pdf_annotations", "pdf_mathpix_quote", "txt_info", "txt_outline", "txt_read", "txt_find"]
     );
     assert_eq!(sub_reqs[0].effort.as_deref(), Some("high"));
     assert!(sub_reqs[0].messages[0].text().starts_with("任务："));

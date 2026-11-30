@@ -6,6 +6,7 @@
 // - 「导出带标注的 PDF」：库里的标注加进一份副本，存到你选的地方，再用「预览」打开。
 // - 1.2.0 第 5 期：整理页面（Organize）、填表（直接在页上填）、签名（SignatureDialog）、去掉密码，都另存成同一条文献下的
 //   新附件，存好就打开那一份；设密码另存到你选的地方。有密码的 PDF 打开时问密码，只在这次打开时记在内存里（pw）。
+// - 1.3.0 第 5 期：也能打开种进知识库、还不在文献库的本机 PDF（file）：只看（不标注、不整理、不存阅读位置），引用点开照样跳页亮段。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -44,7 +45,7 @@ import { SignatureDialog } from "./Signature";
 import { LockDialog, PasswordPrompt, UnlockDialog } from "./Passwords";
 
 /** page：打开到这一页（物理页码，从 1 起）；不给就回到上次读到的地方。passage：知识库的一块（引用点开时），亮出它 */
-type Props = { attachmentId: number; page?: number; passage?: number; onClose: () => void; onShowItem: (itemId: number) => void; onOpenAttachment: (id: number) => void };
+type Props = { attachmentId: number; file?: number; page?: number; passage?: number; onClose: () => void; onShowItem: (itemId: number) => void; onOpenAttachment: (id: number) => void };
 
 const ZOOMS: { value: string; label: string }[] = [
   { value: "page-width", label: "适合宽度" },
@@ -75,10 +76,13 @@ const NONE: Annotation[] = [];
 /** 焦点在输入框里时，快捷键不抢 */
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
 
-export default function Reader({ attachmentId, page: openAt, passage, onClose: close, onShowItem: showItem, onOpenAttachment }: Props) {
+export default function Reader({ attachmentId, file, page: openAt, passage, onClose: close, onShowItem: showItem, onOpenAttachment }: Props) {
+  // 知识库里的本机 PDF（只看）和文献库的附件各走各的命令
+  const kb = file !== undefined;
   // 每次打开都重新取（阅读位置可能变了），不用缓存
-  const doc = useQuery({ queryKey: ["reader", attachmentId], queryFn: () => api.readerGet(attachmentId), staleTime: 0, gcTime: 0 });
-  const anns = useQuery({ queryKey: ["annotations", attachmentId], queryFn: () => api.annotationsList(attachmentId) });
+  const doc = useQuery({ queryKey: ["reader", kb ? `kb-${file}` : attachmentId], queryFn: () => (file !== undefined ? api.kbFileReader(file) : api.readerGet(attachmentId)), staleTime: 0, gcTime: 0 });
+  const anns = useQuery({ queryKey: ["annotations", attachmentId], queryFn: () => api.annotationsList(attachmentId), enabled: !kb });
+  const openSystem = () => void (file !== undefined ? api.kbFileOpen(file) : api.attachmentsOpen(attachmentId)).catch((e) => ui.notify(String(e), "error"));
   const ui = useUi();
   const mutate = useMutate();
 
@@ -175,7 +179,7 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
     let timer: ReturnType<typeof setTimeout> | undefined;
     let pending: ReadingState | null = null;
     const save = () => {
-      if (pending) void api.readerSaveState(attachmentId, pending).catch(() => {});
+      if (pending && !kb) void api.readerSaveState(attachmentId, pending).catch(() => {});
       pending = null;
     };
     const remember = (s: ReadingState) => {
@@ -190,10 +194,10 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
       search: (q, signal) =>
         new Promise((resolve, reject) => {
           signal.addEventListener("abort", () => reject(new DOMException("已停止", "AbortError")));
-          api.readerFind(attachmentId, q, pw.current).then(resolve, reject);
+          (file !== undefined ? api.kbFileFind(file, q) : api.readerFind(attachmentId, q, pw.current)).then(resolve, reject);
         }),
       // 存签名、表单时认出改的是 PDF 自带的哪一条
-      annotations: (n) => api.readerPdfAnnotations(attachmentId, n, pw.current),
+      annotations: (n) => (file !== undefined ? api.kbFilePdfAnnotations(file, n) : api.readerPdfAnnotations(attachmentId, n, pw.current)),
       onPage: (n, label) => setPage({ n, label }),
       onScale: (s) => {
         setScale((cur) => (ZOOMS.some((z) => z.value === cur && cur.startsWith("page")) ? cur : String(Math.round(s * 100) / 100)));
@@ -238,7 +242,7 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
     // 打开（有密码就带上）；at：重新打开时回到这一页（放弃没存的表单、签名）
     const openDoc = async (password?: string, at?: number) => {
       try {
-        bytes ??= new Uint8Array(await fetchPdf(api.fileUrl(attachmentId)));
+        bytes ??= new Uint8Array(await fetchPdf(file !== undefined ? api.kbFileUrl(file) : api.fileUrl(attachmentId)));
         if (cancelled) return;
         const pdf = await v.open(bytes, password);
         if (cancelled) return;
@@ -594,11 +598,11 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
     { key: "organize", label: "整理页面…", hint: locks ?? "删页、转页、插入、改目录", disabled: !!readonly || encrypted || status !== "ready", onPick: () => void startOrganize() },
     { key: "sign", label: "签名…", hint: locks, disabled: !!readonly || encrypted || status !== "ready", onPick: () => setDialog({ kind: "sign" }) },
     { key: "s1", sep: true },
-    { key: "export", label: "导出带标注的 PDF…", hint: locks ?? "原文件不动", disabled: encrypted, onPick: () => void exportPdf() },
-    { key: "lock", label: "设密码另存一份…", hint: "不进文献库", disabled: status !== "ready", onPick: () => setDialog({ kind: "lock" }) },
+    { key: "export", label: "导出带标注的 PDF…", hint: locks ?? "原文件不动", disabled: encrypted || kb, onPick: () => void exportPdf() },
+    { key: "lock", label: "设密码另存一份…", hint: "不进文献库", disabled: status !== "ready" || kb, onPick: () => setDialog({ kind: "lock" }) },
     ...(encrypted ? [{ key: "unlock", label: "去掉密码…", hint: "存成新附件", disabled: !!readonly, onPick: () => setDialog({ kind: "unlock" }) }] : []),
     { key: "s2", sep: true },
-    { key: "open", label: "用系统程序打开", onPick: () => void api.attachmentsOpen(attachmentId).catch((e) => ui.notify(String(e), "error")) },
+    { key: "open", label: "用系统程序打开", onPick: openSystem },
   ];
 
   return (
@@ -698,12 +702,12 @@ export default function Reader({ attachmentId, page: openAt, passage, onClose: c
           {(status === "loading" || error || locked) && (
             <div className="rd-cover">
               {locked && !error ? (
-                <PasswordPrompt key={locked.n} wrong={locked.wrong} onOpen={(p) => void reopen.current?.(p)} onSystem={() => void api.attachmentsOpen(attachmentId).catch((e) => ui.notify(String(e), "error"))} onClose={close} />
+                <PasswordPrompt key={locked.n} wrong={locked.wrong} onOpen={(p) => void reopen.current?.(p)} onSystem={openSystem} onClose={close} />
               ) : error ? (
                 <div className="rd-error">
                   <p className="selectable">{error}</p>
                   <div>
-                    <button className="pith-button pith-button--quiet" onClick={() => void api.attachmentsOpen(attachmentId).catch((e) => ui.notify(String(e), "error"))}>
+                    <button className="pith-button pith-button--quiet" onClick={openSystem}>
                       用系统程序打开
                     </button>
                     <button className="pith-button pith-button--quiet" onClick={close}>

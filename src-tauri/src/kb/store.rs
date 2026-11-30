@@ -62,6 +62,15 @@ pub struct Material {
     /// 图片材料自己那张图（`kb_images` 的 id，1.3.0 第 4 期，卡片上就是这张）
     #[serde(default)]
     pub picture: Option<i64>,
+    /// 种进来的本机文件：再导文件夹时发现原文件不在了（什么时候发现的，1.3.0 第 5 期）
+    #[serde(default)]
+    pub missing: Option<String>,
+    /// 文献库里的条目：文献库的 PDF、解析好的书的条目，导入文献库建的条目（1.3.0 第 5 期）
+    #[serde(default)]
+    pub item: Option<i64>,
+    /// 能「导入文献库」的是什么：pdf（种进来的本机 PDF）/ paper（网页文献页：题名、作者、DOI……）；导过了、不能导是 None
+    #[serde(default)]
+    pub to_library: Option<String>,
     #[serde(skip)]
     pub id: i64,
 }
@@ -143,7 +152,17 @@ const MATERIAL_COLUMNS: &str = "m.uid, k.uid, m.kind, m.title, m.sub, m.body, m.
        WHEN 'web_page' THEN (SELECT w.final_url FROM web_pages w WHERE w.id = CAST(m.source_ref AS INTEGER))
        WHEN 'file' THEN (SELECT json_extract(f.meta, '$.pageUrl') FROM kb_files f WHERE f.id = CAST(m.source_ref AS INTEGER))
      END,
-     (SELECT i.id FROM kb_images i WHERE i.material_id = m.id AND i.passage_id IS NULL AND i.sha256 IS NOT NULL ORDER BY i.seq LIMIT 1)";
+     (SELECT i.id FROM kb_images i WHERE i.material_id = m.id AND i.passage_id IS NULL AND i.sha256 IS NOT NULL ORDER BY i.seq LIMIT 1),
+     CASE WHEN m.source_kind = 'file' THEN (SELECT f.missing_at FROM kb_files f WHERE f.id = CAST(m.source_ref AS INTEGER)) END,
+     COALESCE(m.item_id, CASE m.source_kind
+       WHEN 'attachment' THEN (SELECT a.item_id FROM attachments a WHERE a.id = CAST(m.source_ref AS INTEGER))
+       WHEN 'concept_text' THEN (SELECT t.item_id FROM concept_texts t WHERE t.uid = m.source_ref)
+     END),
+     CASE
+       WHEN m.source_kind = 'file' AND (SELECT f.format FROM kb_files f WHERE f.id = CAST(m.source_ref AS INTEGER)) = 'pdf' THEN 'pdf'
+       WHEN m.item_id IS NULL AND m.source_kind = 'web_page' AND (SELECT w.paper FROM web_pages w WHERE w.id = CAST(m.source_ref AS INTEGER)) IS NOT NULL THEN 'paper'
+       WHEN m.item_id IS NULL AND m.source_kind = 'file' AND (SELECT json_extract(f.meta, '$.paper.title') FROM kb_files f WHERE f.id = CAST(m.source_ref AS INTEGER)) IS NOT NULL THEN 'paper'
+     END";
 
 fn material_row(r: &rusqlite::Row) -> rusqlite::Result<Material> {
     Ok(Material {
@@ -164,6 +183,9 @@ fn material_row(r: &rusqlite::Row) -> rusqlite::Result<Material> {
         id: r.get(13)?,
         url: r.get(14)?,
         picture: r.get(15)?,
+        missing: r.get(16)?,
+        item: r.get(17)?,
+        to_library: r.get(18)?,
     })
 }
 

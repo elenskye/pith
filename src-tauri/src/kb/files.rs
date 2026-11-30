@@ -11,6 +11,10 @@
 //! - 1.3.0 第 4 期：EPUB 先解析成书（`concept_texts`，概念研究也能打开），材料是「全文」（`source_kind = concept_text`），
 //!   `kb_files.meta.text` 记那份书；再种一次同一条路径就重新解析那一份（`concept::reparse`）。图片是第十一种材料「图片」
 //!   （`kb::images`：本机识别图里的字）；EPUB 的插图、Markdown 里插的本机图记在它所在的那一块后面。
+//! - 1.3.0 第 5 期：本机 PDF（只进知识库、只看不标注）：存一份、后台读字（扫描页本机识别，`pdf::index` 也读 `kb_files` 里的 PDF），
+//!   读完了按页切块（`kb::pdf::on_pdf_ready`，块没有附件、有物理页码）。和文献库里的哪份 PDF 内容一样：就种那一份（能标注），
+//!   本机文件记着是哪个附件（`attachment_id`）；「导入文献库」以后也这样记（`kb::to_library`）。同样的内容在另一条路径：
+//!   记一行指回那一份（`meta.alias`），再导文件夹时认得出。文件夹（`kb::folders`）一份一份调这里。
 
 use std::path::{Path, PathBuf};
 
@@ -47,10 +51,14 @@ pub enum Format {
     Doc,
     Epub,
     Image,
+    Pdf,
 }
 
+/// 本机 PDF 最大多大（别的格式照 engine-txt 的上限）
+pub const MAX_PDF_BYTES: u64 = 512 * 1024 * 1024;
+
 impl Format {
-    pub const ALL: [Format; 9] = [Format::Text, Format::Markdown, Format::Rtf, Format::Subtitles, Format::Html, Format::Docx, Format::Doc, Format::Epub, Format::Image];
+    pub const ALL: [Format; 10] = [Format::Text, Format::Markdown, Format::Rtf, Format::Subtitles, Format::Html, Format::Docx, Format::Doc, Format::Epub, Format::Image, Format::Pdf];
 
     /// 按扩展名认（界面「种进来 › 本机文件…」的面板照这一份列，`ipc.ts` 的 `KB_FILE_EXTENSIONS`）
     pub fn of(name: &str) -> Option<Format> {
@@ -64,6 +72,7 @@ impl Format {
             "docx" => Format::Docx,
             "doc" => Format::Doc,
             "epub" => Format::Epub,
+            "pdf" => Format::Pdf,
             e if super::images::EXTENSIONS.contains(&e) => Format::Image,
             _ => return None,
         })
@@ -80,6 +89,7 @@ impl Format {
             Format::Doc => "doc",
             Format::Epub => "epub",
             Format::Image => "image",
+            Format::Pdf => "pdf",
         }
     }
 
@@ -97,14 +107,20 @@ impl Format {
             Format::Docx | Format::Doc => "Word",
             Format::Epub => "EPUB",
             Format::Image => "图片",
+            Format::Pdf => "PDF",
         }
     }
 
-    /// 材料的种类：存下的网页是网页快照，EPUB 是全文（解析好的书），图片是图片，别的是本机文件
+    /// 最大多大
+    pub fn max_bytes(self) -> u64 {
+        if self == Format::Pdf { MAX_PDF_BYTES } else { engine_txt::DEFAULT_MAX_BYTES }
+    }
+
+    /// 材料的种类：存下的网页是网页快照，EPUB 是全文（解析好的书），PDF 是全文（读完了一大半页是识别的改成扫描件），图片是图片，别的是本机文件
     pub fn kind(self) -> &'static str {
         match self {
             Format::Html => "web",
-            Format::Epub => "full",
+            Format::Epub | Format::Pdf => "full",
             Format::Image => "image",
             _ => "file",
         }
@@ -146,27 +162,30 @@ pub struct Parsed {
 
 /// 读一个本机文件：认格式、读、切块
 pub fn read(path: &Path) -> Result<Read, String> {
+    // 记的是真实路径（/var 和 /private/var 这类）：再导文件夹时按路径认得出
+    let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let path = real.as_path();
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-    let format = Format::of(&name).ok_or_else(|| format!("「{name}」不是认得的格式（txt、Markdown、RTF、字幕、存下的网页、Word）。"))?;
+    let format = Format::of(&name).ok_or_else(|| format!("「{name}」不是认得的格式（txt、Markdown、RTF、字幕、存下的网页、Word、EPUB、PDF、图片）。"))?;
     let meta = std::fs::metadata(path).map_err(|e| format!("「{name}」读不了：{e}"))?;
     if meta.is_dir() {
         return Err(format!("「{name}」是文件夹。"));
     }
-    if meta.len() > engine_txt::DEFAULT_MAX_BYTES {
-        return Err(format!("「{name}」太大了（超过 {} MB）。", engine_txt::DEFAULT_MAX_BYTES / 1024 / 1024));
+    if meta.len() > format.max_bytes() {
+        return Err(format!("「{name}」太大了（超过 {} MB）。", format.max_bytes() / 1024 / 1024));
     }
     let bytes = std::fs::read(path).map_err(|e| format!("「{name}」读不了：{e}"))?;
     let modified = meta.modified().ok().map(iso);
     let p = parse(format, &bytes, &name, path.parent())?;
-    // 书、图片可以没有块（书的块从解析好的书来；图里可能没认出字）
-    if !matches!(format, Format::Epub | Format::Image) && p.blocks.iter().all(|b| b.text.trim().is_empty()) {
+    // 书、图片、PDF 可以没有块（书的块从解析好的书来；图里可能没认出字；PDF 后台读完了才切）
+    if !matches!(format, Format::Epub | Format::Image | Format::Pdf) && p.blocks.iter().all(|b| b.text.trim().is_empty()) {
         return Err(format!("「{name}」里没有读出文字。"));
     }
     let ext = Path::new(&name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     Ok(Read { path: path.to_path_buf(), name, format, sha256: zotero_import::util::sha256_hex(&bytes), bytes, ext, modified, title: p.title, meta: p.meta, blocks: p.blocks, images: p.images, book: p.book })
 }
 
-fn iso(t: std::time::SystemTime) -> String {
+pub fn iso(t: std::time::SystemTime) -> String {
     let secs = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     rusqlite::Connection::open_in_memory()
         .and_then(|c| c.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1, 'unixepoch')", [secs], |r| r.get(0)))
@@ -201,7 +220,30 @@ pub fn parse(format: Format, bytes: &[u8], name: &str, dir: Option<&Path>) -> Re
         Format::Doc => docx(&doc_to_docx(bytes, name)?, name).map(plain),
         Format::Epub => epub(bytes, name),
         Format::Image => image(bytes, name),
+        Format::Pdf => pdf(bytes, name),
     }
+}
+
+/// PDF：这里只认出几页、标题（PDF 属性里像样的题名，不然用文件名）；字由后台读（扫描页本机识别），读完了切块
+fn pdf(bytes: &[u8], name: &str) -> Result<Parsed, String> {
+    let doc = engine_pdf::Document::from_bytes(bytes).map_err(|e| match e {
+        engine_pdf::Error::Locked | engine_pdf::Error::WrongPassword => format!("「{name}」加了打开密码，读不了。在「预览」里去掉密码另存一份再种。"),
+        e => format!("「{name}」打不开：{e}"),
+    })?;
+    let info = doc.info();
+    let title = info.title.as_deref().map(str::trim).filter(|t| pdf_title_usable(t)).map(str::to_string).unwrap_or_else(|| stem(name));
+    let meta = json!({ "format": "PDF", "pages": doc.page_count(), "title": info.title, "author": info.author });
+    Ok(Parsed { title, meta, blocks: Vec::new(), images: Vec::new(), book: None })
+}
+
+/// PDF 属性里的题名能不能当标题：排版软件常写成文件名、「Microsoft Word - 某某.docx」「untitled」
+pub fn pdf_title_usable(t: &str) -> bool {
+    let low = t.to_lowercase();
+    t.chars().count() >= 4
+        && !low.starts_with("microsoft word")
+        && !low.starts_with("untitled")
+        && !low.starts_with("无标题")
+        && ![".doc", ".docx", ".pdf", ".tex", ".dvi", ".indd", ".qxd", ".wpd"].iter().any(|e| low.ends_with(e))
 }
 
 /// Markdown 里插的本机图（`![说明](相对路径)`）：照原文件的文件夹找，记在它所在的那一块后面。网上的图不下载
@@ -488,22 +530,43 @@ pub struct FileRow {
     pub bytes: i64,
     pub modified: Option<String>,
     pub meta: Value,
+    /// 再导文件夹时发现原文件不在了（1.3.0 第 5 期）
+    pub missing_at: Option<String>,
+    /// 它是文献库里的哪个附件（本机 PDF 导入文献库以后、或者和文献库里的某份内容一样）
+    pub attachment_id: Option<i64>,
 }
 
 fn file_row(r: &rusqlite::Row) -> rusqlite::Result<FileRow> {
     let meta: String = r.get(8)?;
-    Ok(FileRow { id: r.get(0)?, path: r.get(1)?, name: r.get(2)?, format: r.get(3)?, sha256: r.get(4)?, ext: r.get(5)?, bytes: r.get(6)?, modified: r.get(7)?, meta: serde_json::from_str(&meta).unwrap_or(Value::Null) })
+    Ok(FileRow {
+        id: r.get(0)?,
+        path: r.get(1)?,
+        name: r.get(2)?,
+        format: r.get(3)?,
+        sha256: r.get(4)?,
+        ext: r.get(5)?,
+        bytes: r.get(6)?,
+        modified: r.get(7)?,
+        meta: serde_json::from_str(&meta).unwrap_or(Value::Null),
+        missing_at: r.get(9)?,
+        attachment_id: r.get(10)?,
+    })
 }
 
-const FILE_COLUMNS: &str = "id, path, name, format, sha256, ext, bytes, modified, meta";
+const FILE_COLUMNS: &str = "id, path, name, format, sha256, ext, bytes, modified, meta, missing_at, attachment_id";
 
 pub fn file(c: &Connection, id: i64) -> Result<Option<FileRow>, String> {
     c.query_row(&format!("SELECT {FILE_COLUMNS} FROM kb_files WHERE id = ?1"), [id], file_row).optional().map_err(err)
 }
 
-/// 一份材料的来源对应的本机文件：本机文件、种进来的 EPUB 解析成的书（`kb_files.meta.text`）；别的是 None
+/// 一份材料的来源对应的本机文件：本机文件、种进来的 EPUB 解析成的书（`kb_files.meta.text`）、本机 PDF 导入文献库以后的附件
+/// （`kb_files.attachment_id`）；别的是 None
 pub fn of_source(c: &Connection, source_kind: Option<&str>, source_ref: Option<&str>) -> Result<Option<FileRow>, String> {
     match (source_kind, source_ref) {
+        (Some(super::pdf::SOURCE), Some(a)) => c
+            .query_row(&format!("SELECT {FILE_COLUMNS} FROM kb_files WHERE attachment_id = ?1 AND json_extract(meta, '$.alias') IS NULL ORDER BY id LIMIT 1"), [a], file_row)
+            .optional()
+            .map_err(err),
         (Some(SOURCE), Some(r)) => match r.parse::<i64>() {
             Ok(id) => file(c, id),
             Err(_) => Ok(None),
@@ -522,8 +585,17 @@ pub fn of_material(c: &Connection, material_uid: &str) -> Result<Option<FileRow>
     of_source(c, m.source_kind.as_deref(), m.source_ref.as_deref())
 }
 
-/// 一份本机文件是哪一份材料（EPUB 的是它解析成的书那一份）
-fn material_of(c: &Connection, f: &FileRow) -> Result<Option<String>, String> {
+/// 一份本机文件是哪一份材料（EPUB 的是它解析成的书那一份；是文献库附件的，是那个附件的；指回另一份的，是那一份的）
+pub fn material_of(c: &Connection, f: &FileRow) -> Result<Option<String>, String> {
+    if let Some(a) = f.attachment_id {
+        return store::by_source(c, super::pdf::SOURCE, &a.to_string());
+    }
+    if let Some(other) = f.meta["alias"].as_i64().filter(|o| *o != f.id) {
+        return match file(c, other)? {
+            Some(o) if o.meta["alias"].is_null() => material_of(c, &o),
+            _ => Ok(None),
+        };
+    }
     match (f.format.as_str(), f.meta["text"].as_str()) {
         ("epub", Some(text)) => store::by_source(c, "concept_text", text),
         ("epub", None) => Ok(None),
@@ -552,20 +624,72 @@ pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Resu
     store::kb_id(c, kb)?;
     let path = r.path.to_string_lossy().to_string();
     let row = |sql: &str, v: &str| -> Result<Option<FileRow>, String> { c.query_row(&format!("SELECT {FILE_COLUMNS} FROM kb_files WHERE {sql} ORDER BY id LIMIT 1"), [v], file_row).optional().map_err(err) };
-    let same = row("sha256 = ?1", &r.sha256)?;
+    // 原文件又在了：不再标「不在了」
+    c.execute("UPDATE kb_files SET missing_at = NULL WHERE path = ?1", [&path]).map_err(err)?;
+    let same = row("sha256 = ?1 AND json_extract(meta, '$.alias') IS NULL", &r.sha256)?;
     let by_path = row("path = ?1", &path)?;
     let paths = crate::paths::DataPaths::new(root.to_path_buf());
     let done = |status: &str, uid: &str| -> Result<Planted, String> { Ok(Planted { name: r.name.clone(), status: status.into(), material: Some(store::material_link(c, uid, kb, now)?), error: None }) };
-    // 同样的内容已经有了：就是那一份，放进这个库
+    // 同样的内容已经有了：就是那一份，放进这个库；这条路径还没记过就记一行指回它（再导文件夹时认得出）
     if let Some(f) = &same
         && let Some(uid) = material_of(c, f)?
     {
+        match by_path.as_ref() {
+            None => add_alias(c, &path, r, f, now)?,
+            // 内容没变、只是动过（修改时间变了）：记下现在的，再导文件夹时不再算「改过」
+            Some(b) if b.sha256 == r.sha256 => {
+                c.execute("UPDATE kb_files SET bytes = ?2, modified = ?3 WHERE id = ?1", params![b.id, r.bytes.len() as i64, r.modified]).map_err(err)?;
+            }
+            // 这条路径以前是别的内容，现在和另一份一样了：这一行改成指回那一份
+            Some(b) => {
+                c.execute(
+                    "UPDATE kb_files SET sha256 = ?2, bytes = ?3, modified = ?4, meta = json_set(meta, '$.alias', ?5), attachment_id = ?6, updated_at = ?7 WHERE id = ?1",
+                    params![b.id, r.sha256, r.bytes.len() as i64, r.modified, f.id, f.attachment_id, now],
+                )
+                .map_err(err)?;
+            }
+        }
         return done("same", &uid);
     }
-    // 同一条路径、内容改了：更新同一份材料，块按编号对回（书：重新解析那一份）
+    // PDF：和文献库里的哪份内容一样，就种那一份（能标注），本机文件记着是哪个附件
+    if r.format == Format::Pdf
+        && let Some(att) = super::pdf::library_by_sha(c, &r.sha256)?
+    {
+        match &by_path {
+            Some(f) => {
+                c.execute(
+                    "UPDATE kb_files SET name = ?2, format = 'pdf', sha256 = ?3, ext = ?4, bytes = ?5, modified = ?6, meta = ?7, attachment_id = ?8, updated_at = ?9 WHERE id = ?1",
+                    params![f.id, r.name, r.sha256, r.ext, r.bytes.len() as i64, r.modified, r.meta.to_string(), att, now],
+                )
+                .map_err(err)?;
+            }
+            None => {
+                c.execute(
+                    "INSERT INTO kb_files (path, name, format, sha256, ext, bytes, modified, meta, added_at, updated_at, attachment_id) VALUES (?1, ?2, 'pdf', ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9)",
+                    params![path, r.name, r.sha256, r.ext, r.bytes.len() as i64, r.modified, r.meta.to_string(), now, att],
+                )
+                .map_err(err)?;
+            }
+        }
+        let existed = store::by_source(c, super::pdf::SOURCE, &att.to_string())?.is_some();
+        let p = super::pdf::plant(c, &[att], kb, now)?;
+        if let Some(m) = &p.material
+            && m.passages > 0
+            && let Ok(id) = store::material_id(c, &m.uid)
+        {
+            super::pdf::settle_kind(c, id, &r.sha256)?;
+        }
+        let m = p.material.map(|m| store::material_get(c, &m.uid)).transpose()?;
+        return Ok(Planted { name: r.name.clone(), status: if existed { "same".into() } else { "library".into() }, material: m, error: None });
+    }
+    // 同一条路径、内容改了：更新同一份材料，块按编号对回（书：重新解析那一份；PDF：后台读完了按页换块）
     if let Some(f) = &by_path
         && let Some(uid) = material_of(c, f)?
     {
+        // 已经导入文献库的本机 PDF：文献库里那份不换（要换在文献库里加附件）
+        if f.attachment_id.is_some() {
+            return Ok(Planted { name: r.name.clone(), status: "kept".into(), material: Some(store::material_link(c, &uid, kb, now)?), error: None });
+        }
         let mut meta = r.meta.clone();
         if let Some(t) = f.meta.get("text") {
             meta["text"] = t.clone();
@@ -580,6 +704,11 @@ pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Resu
             (Some(book), Some(text_uid)) => {
                 let (t, m) = &**book;
                 crate::concept::reparse::apply(c, &paths.backups, &crate::concept::library::snapshots(root), text_uid, t, m, &r.sha256)?;
+            }
+            _ if r.format == Format::Pdf => {
+                // 新的内容后台读完了才切（`on_pdf_ready`），旧的块先留着；已经读过的（别处种过同样的）现在就切
+                c.execute("UPDATE kb_materials SET sub = ?2 WHERE id = ?1", params![mid, sub_of(r)]).map_err(err)?;
+                pdf_blocks_now(c, mid, &r.sha256)?;
             }
             _ => {
                 c.execute("UPDATE kb_materials SET sub = ?2, kind = ?3 WHERE id = ?1", params![mid, sub_of(r), r.format.kind()]).map_err(err)?;
@@ -608,12 +737,38 @@ pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Resu
     let id = c.last_insert_rowid();
     let m = if r.book.is_some() { m } else { Material { source_kind: Some(SOURCE.into()), source_ref: Some(id.to_string()), ..m } };
     let saved = store::material_add(c, &m, now)?;
-    if r.book.is_none() {
+    if r.format == Format::Pdf {
+        pdf_blocks_now(c, saved.id, &r.sha256)?;
+    } else if r.book.is_none() {
         super::passages::write(c, saved.id, &r.blocks)?;
     }
     super::images::replace(c, root, saved.id, &r.images)?;
     let saved = store::material_get(c, &saved.uid)?;
     Ok(Planted { name: r.name.clone(), status: "new".into(), material: Some(saved), error: None })
+}
+
+/// 同样内容的另一条路径：记一行指回那一份（不另起材料）
+fn add_alias(c: &Connection, path: &str, r: &Read, to: &FileRow, now: &str) -> Result<(), String> {
+    let mut meta = r.meta.clone();
+    if !meta.is_object() {
+        meta = json!({});
+    }
+    meta["alias"] = json!(to.id);
+    c.execute(
+        "INSERT INTO kb_files (path, name, format, sha256, ext, bytes, modified, meta, added_at, updated_at, attachment_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
+        params![path, r.name, r.format.key(), r.sha256, r.ext, r.bytes.len() as i64, r.modified, meta.to_string(), now, to.attachment_id],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+/// 本机 PDF：后台已经读完这份内容（别处种过、文献库里有同样的）就现在切块，不然等后台读完（`kb::pdf::on_pdf_ready`）
+fn pdf_blocks_now(c: &Connection, material: i64, sha: &str) -> Result<(), String> {
+    if let Some(blocks) = super::pdf::blocks_of(c, sha, None)? {
+        super::passages::write(c, material, &blocks)?;
+        super::pdf::settle_kind(c, material, sha)?;
+    }
+    Ok(())
 }
 
 /// 「打开原文件」：原来的路径还在就开它，不在了开存进来的那一份（只读）

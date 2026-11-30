@@ -148,7 +148,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
         }),
         web: std::sync::OnceLock::new(),
         make_pdf: Box::new(|| {
-            let att = state.paths.attachments.clone();
+            let att = state.paths.clone();
             crate::pdf::tools::PdfTools::new(
                 crate::pdf::tools::options(root, false),
                 Box::new(move |id| state.with_db(|c| crate::pdf::tools::library_pdf(c, &att, id))),
@@ -290,7 +290,7 @@ fn library(state: &AppState) -> String {
     let ix = index::Indexer::default();
     let t = std::time::Instant::now();
     while let Some(todo) = state.with_db(|c| pdfstore::next(c)).unwrap() {
-        match index::read_one(state, &state.paths.attachments, &ix, &todo) {
+        match index::read_one(state, &state.paths, &ix, &todo) {
             Ok(_) => {}
             Err(e) => {
                 println!("  读不了 {}：{e}", todo.title);

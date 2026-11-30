@@ -321,4 +321,6 @@ pub fn start(app: &AppHandle) {
 
 pub fn manage(app: &tauri::App) {
     app.manage(Arc::new(Indexer::default()));
+    // 种文件夹（1.3.0 第 5 期）：一次一个、能停
+    app.manage(super::folders::Run::default());
 }

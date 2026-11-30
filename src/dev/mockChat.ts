@@ -1,7 +1,8 @@
 // 仅开发用：对话、角色、知识库的假后端（?mock）。内容照 Explore R1（visual-atelier canvases/pith-explore/src/content.mjs）：
 // 四个知识库、十种记录、读《国富论》那段对话。规则在 Rust（src-tauri/src/chat/、src-tauri/src/kb/），这里只大致模仿：
 // 一份材料能进几个库；《国富论》切成段落块（三章、带段落号和页码、中译对照）；回答在知识库里找、引用编号点开是那一段。
-import type { Chat, ChatBody, ChatCite, ChatLive, ChatStep, ChatSummary, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
+import { emit } from "@tauri-apps/api/event";
+import type { Chat, ChatBody, ChatCite, ChatLive, ChatStep, ChatSummary, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -44,6 +45,9 @@ const materials: Material[] = [
   m("kb-wn", "file", "斯密与市场：一节公开课", "字幕 · smith-lecture.srt", "", 1, 5, { sourceKind: "file", sourceRef: "2" }),
   // 1.3.0 第 4 期：图片（卡片上是那张图，识别出的字成块）
   m("kb-wn", "image", "白板：分工的三个原因", "图片 · 白板.heic", "", 0, 3, { sourceKind: "file", sourceRef: "3", picture: 1 }),
+  // 1.3.0 第 5 期：种进来的本机 PDF（只看，能导入文献库）、网页文献页（能导入文献库）
+  m("kb-wn", "full", "Market Extent and the Division of Labor", "PDF · market-extent.pdf", "", 1, 2, { sourceKind: "file", sourceRef: "4", toLibrary: "pdf" }),
+  m("kb-wn", "web", "Trust and Turnout", "example.org · 取于 2026-11-28", "We show that trust in local government raises turnout among young voters.", 0, 2, { sourceKind: "web_page", sourceRef: "77", url: "https://example.org/trust", passages: 3, toLibrary: "paper" }),
   m("kb-wn", "scan", "第一卷扉页", "1776 年初版影印本 · 已识别文字", "AN INQUIRY INTO THE NATURE AND CAUSES OF THE WEALTH OF NATIONS. IN TWO VOLUMES. VOL. I.", 1, 16),
   m("kb-wn", "report", "斯密怎么评价东印度公司", "事实调查 · 3 条证据", "批评它的垄断：IV.vii 讲殖民地，V.i.e 讲股份公司。", 1, 14),
   m("kb-wn", "wonder", "别针工厂：分工让产量翻几倍", "能拖动的图解 · 三幕", "十个人分十八道工序，一天四万八千枚（I.i.3）。拖动人数，看产量怎么变。", 0, 9),
@@ -93,6 +97,11 @@ const FILE_PASSAGES: Record<string, KbPassage[]> = {
     filePara(8004, 3, "body", "二、市场的范围", "〈二、市场的范围〉第 1 段", "第三章说分工受市场范围限制：苏格兰高地的农夫只能什么都自己做；水运打开了更大的市场，所以分工先在沿海和河边出现。"),
   ],
   "3": [filePara(8201, 0, "body", "", "第 1–3 行", "分工的三个原因\n1. 熟练\n2. 省下换工的时间")],
+  // 本机 PDF：块带物理页码（没有附件号），点页码在阅读器里只看
+  "4": [
+    { ...filePara(8301, 0, "body", "", "", "Political efficacy is the feeling that individual political action does have an impact."), page: "1", pdfPage: 2, anchor: null },
+    { ...filePara(8302, 1, "body", "", "", "Scholars distinguish internal efficacy, the belief that one can understand politics, from external efficacy."), page: "2", pdfPage: 3, anchor: null },
+  ],
   "2": [
     filePara(8101, 0, "body", "", "00:00:04–00:00:41", "今天我们讲斯密《国富论》的头三章。先说分工……为什么一个人一天做不了二十枚针，十个人分工却能做四万八千枚。"),
     filePara(8102, 1, "body", "", "00:00:42–00:01:30", "第三章是关键：分工受市场范围的限制。市场小，就养不起只干一件事的人。"),
@@ -102,10 +111,46 @@ const FILE_ROWS: Record<string, { name: string; format: string; path: string }> 
   "1": { name: "读书报告：分工与市场.docx", format: "docx", path: "~/Documents/读书报告/读书报告：分工与市场.docx" },
   "2": { name: "smith-lecture.srt", format: "subtitles", path: "~/Movies/课程/smith-lecture.srt" },
   "3": { name: "白板.heic", format: "image", path: "~/Pictures/白板.heic" },
+  "4": { name: "market-extent.pdf", format: "pdf", path: "/Users/mock/Documents/读书/market-extent.pdf" },
 };
 /** 种进来的文件里段落后面的图（模拟：读书报告第二节后面一张） */
 const FILE_IMAGES: Record<string, Record<string, { kind: "kb" | "web"; id: number; caption: string }[]>> = { "1": { "8004": [{ kind: "kb", id: 2, caption: "图 1 水运和市场的范围（合成）" }] } };
 for (const x of materials) if (x.sourceKind === "file" && x.sourceRef) x.passages = FILE_PASSAGES[x.sourceRef]?.filter((p) => p.role === "body").length ?? 0;
+// 读书报告的原文件再导文件夹时不在了（卡片、面板上标出来）
+materials.find((x) => x.sourceRef === "1" && x.sourceKind === "file")!.missing = "2026-11-29T09:00:00Z";
+/** 导过的文件夹（模拟） */
+const kbFolders: KbFolder[] = [{ path: "/Users/mock/Documents/读书报告", name: "读书报告", kb: "kb-wn", addedAt: "2026-11-20T10:00:00Z", plantedAt: "2026-11-29T09:00:00Z", files: 1, missing: 1, exists: true }];
+let folderStop = false;
+/** 合成的文件夹清单：几份要读、几份没改、跳过的 */
+const folderScan = (folder: string): KbFolderScan => {
+  const known = kbFolders.some((f) => f.path === folder);
+  const todo = known
+    ? [{ path: `${folder}/新写的读后感.md`, rel: "新写的读后感.md", format: "Markdown", bytes: 3_210, status: "new" as const }, { path: `${folder}/读书报告：分工与市场.docx`, rel: "读书报告：分工与市场.docx", format: "Word", bytes: 48_102, status: "changed" as const }]
+    : [
+        { path: `${folder}/分工的三个原因.md`, rel: "分工的三个原因.md", format: "Markdown", bytes: 4_120, status: "new" as const },
+        { path: `${folder}/market-extent.pdf`, rel: "market-extent.pdf", format: "PDF", bytes: 812_400, status: "new" as const },
+        { path: `${folder}/课程/lecture-02.srt`, rel: "课程/lecture-02.srt", format: "字幕", bytes: 22_018, status: "new" as const },
+        { path: `${folder}/截图/白板 2.png`, rel: "截图/白板 2.png", format: "图片", bytes: 1_204_000, status: "new" as const },
+        { path: `${folder}/国富论（节选）.epub`, rel: "国富论（节选）.epub", format: "EPUB", bytes: 2_400_000, status: "new" as const },
+      ];
+  const kinds = [...new Set(todo.map((t) => t.format))].map((label) => ({ label, count: todo.filter((t) => t.format === label).length + (known && label === "Word" ? 3 : 0) }));
+  return {
+    folder,
+    name: folder.split("/").pop() ?? folder,
+    todo,
+    same: known ? 3 : 0,
+    kinds,
+    missing: known ? [{ rel: "旧稿/开题报告.docx", title: "开题报告" }] : [],
+    skipped: [
+      { rel: ".obsidian", why: "隐藏文件夹" },
+      { rel: "node_modules", why: "程序的依赖（node_modules）" },
+      { rel: "数据/问卷.xlsx", why: "不认得的格式（.xlsx）" },
+      { rel: "录屏.mov", why: "不认得的格式（.mov）" },
+    ],
+    known,
+    truncated: false,
+  };
+};
 let fileSeq = 10;
 const FILE_EXT = new Set(["txt", "text", "md", "markdown", "rtf", "srt", "vtt", "html", "htm", "xhtml", "docx", "doc", "epub", "png", "jpg", "jpeg", "heic", "gif", "webp"]);
 const FORMAT_OF: Record<string, [string, string]> = { txt: ["txt", "纯文本"], text: ["txt", "纯文本"], md: ["markdown", "Markdown"], markdown: ["markdown", "Markdown"], rtf: ["rtf", "RTF"], srt: ["subtitles", "字幕"], vtt: ["subtitles", "字幕"], html: ["html", "存下的网页"], htm: ["html", "存下的网页"], xhtml: ["html", "存下的网页"], docx: ["docx", "Word"], doc: ["doc", "Word"], epub: ["epub", "EPUB"], png: ["image", "图片"], jpg: ["image", "图片"], jpeg: ["image", "图片"], heic: ["image", "图片"], gif: ["image", "图片"], webp: ["image", "图片"] };
@@ -466,9 +511,60 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   kb_file_info: ({ material }) => {
     const x = materials.find((y) => y.uid === material);
     const row = x?.sourceKind === "file" ? FILE_ROWS[x.sourceRef ?? ""] : undefined;
-    return row ? { id: Number(x!.sourceRef), path: row.path, name: row.name, format: row.format, sha256: "0".repeat(64), ext: row.name.split(".").pop() ?? "", bytes: 24_576, modified: ago(9), meta: {} } : null;
+    return row ? { id: Number(x!.sourceRef), path: row.path, name: row.name, format: row.format, sha256: "0".repeat(64), ext: row.name.split(".").pop() ?? "", bytes: 24_576, modified: ago(9), meta: {}, missingAt: x!.missing ?? null, attachmentId: null } : null;
   },
   kb_open_file: () => undefined,
+  // 1.3.0 第 5 期：文件夹（模拟：清单是合成的，种进来的是几份新材料，每份停 400 毫秒报一次进度）
+  kb_folders: () => kbFolders,
+  kb_folder_forget: ({ folder }) => void kbFolders.splice(kbFolders.findIndex((f) => f.path === folder), 1),
+  kb_folder_scan: ({ folder }) => folderScan(String(folder)),
+  kb_folder_stop: () => void (folderStop = true),
+  kb_folder_plant: async ({ kb, folder, paths }) => {
+    const k = String(kb ?? "") || kbs[0]?.uid;
+    const f = String(folder);
+    const list = paths as string[];
+    folderStop = false;
+    const planted = [];
+    for (const [i, path] of list.entries()) {
+      if (folderStop) break;
+      const name = path.split("/").pop() ?? path;
+      void emit("kb-folder-progress", { folder: f, done: i, total: list.length, name });
+      await new Promise((r) => setTimeout(r, 400));
+      const ext = (name.split(".").pop() ?? "").toLowerCase();
+      const had = materials.find((x) => x.sourceKind === "file" && FILE_ROWS[x.sourceRef ?? ""]?.name === name);
+      if (had) {
+        planted.push({ name, status: "updated", material: had, error: null });
+        continue;
+      }
+      const ref = String(++fileSeq);
+      FILE_ROWS[ref] = { name, format: ext === "pdf" ? "pdf" : (FORMAT_OF[ext]?.[0] ?? "txt"), path };
+      const kind: MaterialKind = ext === "pdf" || ext === "epub" ? "full" : ["png", "jpg", "heic"].includes(ext) ? "image" : "file";
+      const made = m(k, kind, name.replace(/\.[^.]+$/, ""), `${ext === "pdf" ? "PDF" : (FORMAT_OF[ext]?.[1] ?? "文件")} · ${name}`, "", 0, 0, { sourceKind: "file", sourceRef: ref, passages: ext === "pdf" ? 0 : 2, toLibrary: ext === "pdf" ? "pdf" : null, picture: kind === "image" ? 1 : null });
+      materials.push(made);
+      planted.push({ name, status: "new", material: made, error: null });
+    }
+    void emit("kb-folder-progress", { folder: f, done: planted.length, total: list.length, name: "" });
+    const at = kbFolders.find((x) => x.path === f);
+    if (at) Object.assign(at, { plantedAt: now(), kb: k });
+    else kbFolders.unshift({ path: f, name: f.split("/").pop() ?? f, kb: k, addedAt: now(), plantedAt: now(), files: planted.length, missing: 0, exists: true });
+    return { planted, stopped: planted.length < list.length, left: list.length - planted.length, missing: at ? 1 : 0 };
+  },
+  // 导入文献库（模拟：本机 PDF 让模型读第一页，文献页带 PDF）
+  kb_to_library: async ({ materials: uids }) => {
+    await new Promise((r) => setTimeout(r, 900));
+    return (uids as string[]).map((u, i): KbImported => {
+      const x = materials.find((y) => y.uid === u)!;
+      const pdf = x.toLibrary === "pdf";
+      x.toLibrary = null;
+      x.item = 1;
+      return { material: u, title: x.title, status: "new", item: 1, via: pdf ? "model" : "paper", pdf: !pdf && i === 0, note: null, costUsd: pdf ? 0.0012 : 0 };
+    });
+  },
+  // 阅读器只看本机 PDF
+  kb_file_reader: ({ file }) => ({ id: file, title: FILE_ROWS[String(file)]?.name ?? "PDF", parent: null, size: 812_400, readonly: "知识库里的本机 PDF 只能看；导入文献库以后能标注。", state: null }),
+  kb_file_find: () => ({ hits: [], total: 0, truncated: false }),
+  kb_file_pdf_annotations: () => [],
+  kb_file_open: () => undefined,
   kb_index_status: () => ({ total: 11_420, done: 11_420, running: false, error: null, model: "模拟向量模型", issue: null, materials: materials.length }),
   // 1.2.0：文献库的 PDF 在后台读（模拟：每看一次多读几页）
   pdf_index_status: () => pdfIndex(),
@@ -505,6 +601,8 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   },
   // 这一段在第几页的框（合成 PDF 的行：x 72，从 y 679 起每行 15pt）
   kb_passage_marks: ({ passage }) => {
+    const local = FILE_PASSAGES["4"].find((x) => x.id === passage);
+    if (local) return { attachment: 0, page: local.pdfPage, rects: [{ x: 70, y: 661, width: 440, height: 14 }, { x: 70, y: 646, width: 300, height: 14 }] };
     const p = pdfPassages.find((x) => x.id === passage);
     if (!p) throw "这一段不是从 PDF 来的。";
     const first = PDF_LINES.indexOf(p.text) === 0 ? 0 : 3;

@@ -209,7 +209,7 @@ function AskCard({ ask, onAnswer, answered }: { ask: ChatAsk; onAnswer?: (text: 
 
 export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg: ChatMessage; conv: string; roles: Role[]; fresh: boolean; first: boolean; last: boolean; onAnswer?: (text: string) => void }) {
   const nav = useNav();
-  const { read } = useRead();
+  const { read, readFile } = useRead();
   const qc = useQueryClient();
   const b = msg.body;
   const [open, setOpen] = useState<number | null>(null);
@@ -277,6 +277,11 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
         )}
         {typeof c.attachment === "number" && (
           <button className="pith-link" onClick={() => read(c.attachment!, c.pdfPage ?? undefined, c.passage ?? undefined)}>
+            在阅读器里打开
+          </button>
+        )}
+        {typeof c.file === "number" && typeof c.attachment !== "number" && (
+          <button className="pith-link" onClick={() => readFile(c.file!, c.pdfPage ?? undefined, c.passage ?? undefined)}>
             在阅读器里打开
           </button>
         )}

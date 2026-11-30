@@ -348,6 +348,39 @@
 .kb-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: var(--radius-pill); background: var(--color-tint); font-size: 13px; }
 .kb-chip button { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; color: var(--color-text-4); }
 .kb-chip button:hover { background: var(--color-line); color: var(--color-text); }
+/* 1.3.0 第 5 期：卡片多选（右上角的勾）、选中以后底下浮出来的一排；原文件不在了 */
+.kc .kc-pick { position: absolute; z-index: 2; top: 10px; right: 10px; display: grid; place-items: center; width: 22px; height: 22px; border: 1.5px solid var(--color-line); border-radius: 50%; background: var(--color-surface); color: transparent; opacity: 0; transform: scale(.8); transition: opacity .2s var(--out), transform .2s var(--out), background .2s, color .2s; pointer-events: none; }
+.choosing .kc .kc-pick { opacity: 1; transform: none; }
+.choosing .kc .lbl { padding-right: 26px; }
+.kc.is-picked { box-shadow: 0 0 0 2px var(--color-accent), var(--shadow-lg); }
+.kc.is-picked .kc-pick { opacity: 1; transform: none; border-color: var(--color-accent); background: var(--color-accent); color: var(--color-on-accent); }
+.kc .kc-gone { margin-left: auto; font: 400 11px/1 var(--font-sans); font-style: normal; letter-spacing: 0; color: var(--color-coral); }
+.kb-pickbar { position: fixed; z-index: 30; left: 50%; bottom: 28px; display: flex; align-items: center; gap: 18px; max-width: calc(100vw - 32px); padding: 9px 10px 9px 20px; border: 1px solid var(--color-line); border-radius: var(--radius-pill); background: var(--color-raised); box-shadow: var(--shadow-lg); font-size: 13.5px; white-space: nowrap; transform: translateX(-50%); animation: kb-bar-in .35s var(--out); }
+.kb-pickbar > span { color: var(--color-text-3); }
+.kb-pickbar .pith-link:disabled { opacity: .4; cursor: default; }
+.kb-pickbar-x { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: var(--color-text-3); }
+.kb-pickbar-x:hover { background: var(--color-tint); color: var(--color-text); }
+@keyframes kb-bar-in { from { opacity: 0; transform: translate(-50%, 12px); } }
+.kb-file-gone { display: block; margin-top: 2px; font: 400 12px/1.4 var(--font-sans); color: var(--color-coral); }
+/* 文件夹的清单、导入文献库 */
+.kb-folder-head { font: 500 20px/1.3 var(--font-serif); color: var(--color-text); }
+.kb-folder-path { margin-top: 4px; font-size: 12px; color: var(--color-text-4); overflow-wrap: anywhere; }
+.kb-folder-sum { margin-top: 14px; font: 400 15px/1.6 var(--font-serif); color: var(--color-text-2); }
+.kb-folder-kinds { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.kb-folder-list { max-height: 200px; margin-top: 12px; overflow-y: auto; border-top: 1px solid var(--color-line-2); }
+.kb-folder-list li { display: flex; align-items: baseline; gap: 12px; padding: 7px 2px; border-bottom: 1px solid var(--color-line-2); font: 400 14.5px/1.35 var(--font-serif); color: var(--color-text); transition: background .2s; }
+.kb-folder-list li.is-now { background: var(--color-tint); }
+.kb-folder-list li em { flex: none; margin-left: auto; font: 400 12px/1 var(--font-sans); font-style: normal; color: var(--color-text-4); }
+.kb-folder-more { margin-top: 12px; }
+.kb-folder-more summary { cursor: pointer; font-size: 13px; color: var(--color-text-3); }
+.kb-folder-more ul { max-height: 160px; margin-top: 6px; overflow-y: auto; }
+.kb-folder-more li { display: flex; gap: 12px; padding: 3px 0; font-size: 12.5px; color: var(--color-text-3); }
+.kb-folder-more li span:last-child { flex: none; max-width: 55%; margin-left: auto; color: var(--color-text-4); text-align: right; }
+.kb-progress { height: 3px; margin-top: 16px; overflow: hidden; border-radius: 2px; background: var(--color-tint); }
+.kb-progress i { display: block; height: 100%; background: var(--color-accent); transition: width .3s var(--out); }
+.kb-folder-now { margin-top: 8px; font-size: 12.5px; color: var(--color-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kb-to-col { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--color-text-3); }
+@media (prefers-reduced-motion: reduce) { .kb-pickbar { animation: none; } .kc .kc-pick, .kb-progress i { transition: none; } }
 /* 知识库的一份材料：和文献库的面板同一套字段（小字的名、衬线的值） */
 .panel > dl { display: grid; grid-template-columns: 88px minmax(0, 1fr); align-items: baseline; row-gap: 8px; column-gap: 14px; margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--color-line); }
 .panel > dl dt { font: 400 12.5px/1.4 var(--font-sans); color: var(--color-text-4); }

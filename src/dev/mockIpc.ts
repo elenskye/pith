@@ -899,6 +899,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
     if (o.title?.includes("要加进来的文件")) return "/Users/mock/Downloads/示例市统计年鉴2024.xlsx";
     if (o.title?.includes("导出到哪个文件夹")) return "/Users/mock/Documents/调查报告";
     if (o.directory) {
+      // 知识库「种进来 › 文件夹…」（1.3.0 第 5 期）
+      if (o.title?.includes("种进来的文件夹")) return "/Users/mock/Documents/读书";
       if (o.title?.includes("整库导出的文件夹")) return "/Users/mock/Pith Dev/exports/Pith 导出 20261109-130000";
       if (o.title?.includes("导出到")) return "/Users/mock/Pith Dev/exports";
       return o.title?.includes("根目录") ? "/Users/mock/Documents/papers" : "/Users/mock/ResearchLab-test/zotero-copy";
@@ -992,7 +994,8 @@ export async function installMockIpc() {
     // 网页里的图（1.3.0）：一张合成的示意图
     if (path.startsWith("web-image/") || path.startsWith("kb-image/")) return mockWebImage;
     if (realPdf?.startsWith("/local/")) return realPdf;
-    const id = Number(path);
+    // 知识库里的本机 PDF（1.3.0 第 5 期）：也给合成的那份
+    const id = path.startsWith("kb-file/") ? 9000 + Number(path.slice(8)) : Number(path);
     if (!samplePdfUrls.has(id)) {
       // 合成 PDF 只用标准字体（不含中文），标题用英文
       samplePdfUrls.set(id, URL.createObjectURL(new Blob([samplePdf(`Synthetic sample PDF #${id}`)], { type: "application/pdf" })));

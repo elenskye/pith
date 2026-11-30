@@ -6,11 +6,14 @@ import { useUi } from "@/shared/ui";
 
 /** read(附件 id, 第几页, 段落)：page 是物理页码（从 1 起），不给就回到上次读到的地方；passage 是知识库的一块，打开后亮出它 */
 export const ReadContext = createContext<(attachmentId: number, page?: number, passage?: number) => void>(() => {});
+/** readFile(本机文件 id, 第几页, 段落)：种进知识库、还不在文献库的本机 PDF（1.3.0 第 5 期），阅读器只看 */
+export const ReadFileContext = createContext<(file: number, page?: number, passage?: number) => void>(() => {});
 
 /** read：在阅读器里打开某个 PDF 附件。
  *  openAttachment：能读就读，否则交给系统程序。openItem：打开文献的第一个能读的 PDF。 */
 export function useRead() {
   const read = useContext(ReadContext);
+  const readFile = useContext(ReadFileContext);
   const qc = useQueryClient();
   const { notify } = useUi();
   const openAttachment = useCallback(
@@ -38,5 +41,5 @@ export function useRead() {
     },
     [qc, read, notify],
   );
-  return { read, openAttachment, openItem };
+  return { read, readFile, openAttachment, openItem };
 }
