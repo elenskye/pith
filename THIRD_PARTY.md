@@ -183,9 +183,9 @@ pdf-extract 删掉了（1.2.0 第 1 期）：事实调查、联网、概念研�
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| engine-pdf（features: pdfium、fake；测试另开 samples） | 0.10.0（git tag `v0.10.0`） | 站主自己的（UNLICENSED） | PDF 取字（PDFKit）、扫描页本机识别（Vision）、页标签、Mathpix（报价、上传、记账在引擎的共用账本）；`fake` 是模拟模式的 Mathpix | https://github.com/elenskye/engine-pdf |
-| engine-core | 0.4.1（git tag `v0.4.1`，engine-pdf 带入） | 站主自己的（UNLICENSED） | 取消、花钱的规矩和共用账本 | https://github.com/elenskye/engine-core |
-| @elenskye/engine-pdf-web（engine-pdf 的 `web/`，前端） | 0.10.0（tag `v0.10.0` 编译好放在 `src/vendor/engine-pdf-web/`，`scripts/engine-web.sh --sync`） | 站主自己的（UNLICENSED） | 阅读器（1.2.0 第 4 期）：PDF.js 的视图、查找结果高亮、库里的标注画在页上（`AppMarks`，第 7 期加拉大小、跨页、页上写字）、跳页亮框、目录、缩略图；用 Pith 的 pdfjs-dist（同一份） | https://github.com/elenskye/engine-pdf |
+| engine-pdf（features: pdfium、fake；测试另开 samples） | 1.0.0（git tag `v1.0.0`，1.2.1 起） | 站主自己的（UNLICENSED） | PDF 取字（PDFKit）、扫描页本机识别（Vision）、页标签、Mathpix（报价、上传、记账在引擎的共用账本）；`fake` 是模拟模式的 Mathpix | https://github.com/elenskye/engine-pdf |
+| engine-core | 0.5.0（git tag `v0.5.0`，engine-pdf 带入） | 站主自己的（UNLICENSED） | 取消、花钱的规矩和共用账本 | https://github.com/elenskye/engine-core |
+| @elenskye/engine-pdf-web（engine-pdf 的 `web/`，前端） | 1.0.0（tag `v1.0.0` 编译好放在 `src/vendor/engine-pdf-web/`，`scripts/engine-web.sh --sync`） | 站主自己的（UNLICENSED） | 阅读器（1.2.0 第 4 期）：PDF.js 的视图、查找结果高亮、库里的标注画在页上（`AppMarks`，第 7 期加拉大小、跨页、页上写字）、跳页亮框、目录、缩略图；用 Pith 的 pdfjs-dist（同一份） | https://github.com/elenskye/engine-pdf |
 | PDFium | chromium/8085（libviprs 的预编译静态库，`scripts/pdfium.sh` 从 engine-pdf 克隆） | BSD-3-Clause | engine-pdf 的 `pdfium`：补回 PDFKit 取丢的连字、收紧中文行框（静态链接，约 +7 MiB） | https://github.com/libviprs/libviprs-dep/releases/tag/pdfium-8085 |
 
 - engine-pdf 带入的第三方依赖（lopdf、pdfium-render、objc2-pdf-kit、objc2-vision 等，都是 MIT / Apache-2.0 / Zlib 一类）见它自己的 `THIRD_PARTY.md`。
@@ -206,7 +206,7 @@ scraper 删了（1.3.0 第 1 期）：事实调查、概念研究、对话取回
 | --- | --- | --- | --- | --- |
 | engine-web（features: render） | 0.5.0（git tag `v0.5.0`） | 站主自己的（UNLICENSED） | 抓取（跳转、内网、大小、超时、同一站点的间隔）、取正文、Tavily（报价、记账在引擎的共用账本）；`render` 是脚本页的离屏 WebKit 渲染（只在 Mac 上） | https://github.com/elenskye/engine-web |
 | engine-txt | 0.3.3（git tag `v0.3.3`） | 站主自己的（UNLICENSED） | 纯文本、Markdown 的编码（BOM、UTF-16、UTF-8、GBK、Big5……） | https://github.com/elenskye/engine-txt |
-| engine-core | 0.5.0（git tag `v0.5.0`，两个引擎带进来的；engine-pdf 带的是 0.4.1） | 站主自己的（UNLICENSED） | 工具包、花钱的规矩和账本、编码识别、段落的稳定编号 | https://github.com/elenskye/engine-core |
+| engine-core | 0.5.0（git tag `v0.5.0`，engine-web、engine-txt 带进来的；engine-pdf `v1.0.0` 起也是这一份） | 站主自己的（UNLICENSED） | 工具包、花钱的规矩和账本、编码识别、段落的稳定编号 | https://github.com/elenskye/engine-core |
 
 - 引擎带进来的：dom_smoothie 0.18.2（MIT，Readability 的移植）、dom_query 0.28.0（MIT）、pulldown-cmark 0.13.6（MIT）、psl 2.1.267 / psl-types 2.0.11（MIT/Apache-2.0，公共后缀表）、chardetng 1.0.0（Apache-2.0 OR MIT，猜编码）、gjson 0.8.1、html-escape 0.2.15（MIT）、unicase 2.10.0（MIT OR Apache-2.0）、flagset 0.4.7（Apache-2.0）、brotli-decompressor 5.0.3（BSD-3-Clause/MIT）、alloc-no-stdlib 2.0.4 / alloc-stdlib 0.2.4（BSD-3-Clause）。
 - 只在别的平台编译（macOS 用系统 TLS，不用它们）：rustls 0.23.46（Apache-2.0 OR ISC OR MIT）、rustls-webpki 0.103.17（ISC）、ring 0.17.14（Apache-2.0 AND ISC）、untrusted 0.9.0（ISC）、subtle 2.6.1（BSD-3-Clause）、webpki-roots 1.0.12（CDLA-Permissive-2.0）。

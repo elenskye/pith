@@ -1251,20 +1251,6 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine-core"
-version = "0.4.1"
-source = "git+https://github.com/elenskye/engine-core?tag=v0.4.1#93c66aa0654e5125e77472942f641acfd2b65631"
-dependencies = [
- "serde",
- "serde_json",
- "tempfile",
- "unicode-general-category",
- "unicode-normalization",
- "unicode-script",
- "zeroize",
-]
-
-[[package]]
-name = "engine-core"
 version = "0.5.0"
 source = "git+https://github.com/elenskye/engine-core?tag=v0.5.0#ce9d88eab4ebad6cfad2f4401a00076f38223279"
 dependencies = [
@@ -1281,10 +1267,10 @@ dependencies = [
 
 [[package]]
 name = "engine-pdf"
-version = "0.10.0"
-source = "git+https://github.com/elenskye/engine-pdf?tag=v0.10.0#96d43790c093139d70177aa63db738c70de3645a"
+version = "1.0.0"
+source = "git+https://github.com/elenskye/engine-pdf?tag=v1.0.0#9f5b74882bb348cff1bdbfdb75dd4ff9eaa7af29"
 dependencies = [
- "engine-core 0.4.1",
+ "engine-core",
  "log",
  "lopdf",
  "objc2",
@@ -1309,7 +1295,7 @@ version = "0.3.3"
 source = "git+https://github.com/elenskye/engine-txt?tag=v0.3.3#d0d7778cda1232e68ea56a4c476971b4a3391e61"
 dependencies = [
  "encoding_rs",
- "engine-core 0.5.0",
+ "engine-core",
  "pulldown-cmark",
  "serde",
  "serde_json",
@@ -1324,7 +1310,7 @@ dependencies = [
  "dom_query",
  "dom_smoothie",
  "encoding_rs",
- "engine-core 0.5.0",
+ "engine-core",
  "log",
  "psl",
  "regex",
@@ -4862,7 +4848,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
