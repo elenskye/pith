@@ -1,4 +1,4 @@
-// 设置 › 技能 › 概念研究（v0.4，decisions/0024；1.2.0 第 6 期照 R1 重画）：模型（默认 GPT-6.1 Sol，可选 Opus 5.5）、推理深浅、专用搜索、PDF 页数上限、单价，
+// 设置 › 技能 › 概念研究（v0.4，decisions/0024；1.2.0 第 6 期照 R1 重画）：用的预设（1.3.4 起，decisions/0051）、专用搜索、PDF 页数上限，
 // 技能列表（内置的、用户的、覆盖内置的；在访达里打开技能文件夹），本机模型，最近的调用。点了就存。
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -6,7 +6,8 @@ import { LoaderCircle } from "lucide-react";
 import { api, type ConceptSettings, type LocalStatus } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { money } from "@/research/labels";
-import { EFFORT, EFFORTS, MODEL_NAME, SEARCH_ENGINE } from "@/concept/labels";
+import { SEARCH_ENGINE } from "@/concept/labels";
+import { SlotLine } from "@/settings/SlotLine";
 import "@/styles/st-skills.css";
 
 const ENTRY: Record<string, string> = { chapter: "整章", selection: "划选", question: "问题", concept: "追踪", card: "卡片" };
@@ -35,60 +36,31 @@ export function ConceptSettingsSection({ onKeys }: { onKeys: () => void }) {
       setSaving(false);
     }
   };
-  const missing = s.keys.filter((k) => k.needed && !k.has && k.which === "openai");
+  const missing = s.keys.filter((k) => k.needed && !k.has && k.which !== "mathpix" && k.which !== "tavily");
   return (
     <>
-      <p className="st-note">读书、做卡片用的模型和联网。每次发送前都先列出要发的段落、步骤和按最坏情况算的费用，你确认了才发；费用和别的技能共用一个月上限。</p>
+      <p className="st-note">读书、做卡片用的预设和联网。每次发送前都先列出要发的段落、步骤和按最坏情况算的费用，你确认了才发；费用和别的技能共用一个月上限。</p>
       {s.mock && <p className="mdl-mock">开发版、测试用模拟接口：不联网、不花钱。下面的设置在换成真接口时用到。</p>}
-      {!s.mock && missing.length > 0 && s.provider === "openai" && (
+      {!s.mock && missing.length > 0 && (
         <p className="st-err">
-          还没有填 OpenAI 的密钥。
+          还没有填 {missing.map((k) => k.label).join("、")} 的密钥。
           <button className="pith-link" onClick={onKeys}>
-            去「模型与费用」
+            去「API 接口」
           </button>
         </p>
       )}
 
       <div className="st-rows">
-        <div className="st-row">
-          <span className="st-k">模型</span>
-          <div className="st-v">
-            <div className="seg">
-              {["gpt-6.1-sol", "claude-opus-5-5"].map((m) => (
-                <button key={m} disabled={saving} onClick={() => void set({ model: m })} className={s.settings.model === m ? "is-on" : ""}>
-                  {MODEL_NAME[m]}
-                  {m === "gpt-6.1-sol" && "（默认）"}
-                </button>
-              ))}
-            </div>
-            <small className="num">
-              每百万 token：输入 ${s.priceInput}，缓存输入 ${s.priceCached}，输出 ${s.priceOutput}
-              {s.settings.model === "gpt-6.1-sol" && `；单次输入超过 ${(s.longContextTokens / 1000).toFixed(0)}K 时，整次按输入 2 倍、输出 1.5 倍算`}
-            </small>
-          </div>
-        </div>
-        <div className="st-row">
-          <span className="st-k">推理深浅</span>
-          <div className="st-v">
-            <div className={`seg ${s.provider !== "openai" ? "is-dim" : ""}`}>
-              {EFFORTS.map((e) => (
-                <button key={e} disabled={saving || s.provider !== "openai"} onClick={() => void set({ effort: e })} className={s.settings.effort === e ? "is-on" : ""}>
-                  {EFFORT[e]}
-                </button>
-              ))}
-            </div>
-            <small>OpenAI 的 reasoning.effort。推理的 token 也算输出、占每步的输出上限：越深越贵，太深可能写到上限被截断。Opus 5.5 固定用 medium。</small>
-          </div>
-        </div>
+        <SlotLine slot="concept" k="模型" note="思考的 token 也算输出、占每步的输出上限：越深越贵" />
         <div className="st-row">
           <span className="st-k">专用搜索</span>
           <div className="st-v">
             <label className="st-check">
               <input type="checkbox" className="pith-check" checked={s.settings.dedicatedSearch} disabled={saving} onChange={(e) => void set({ dedicatedSearch: e.target.checked })} />
-              反方「也上网找」时用模型自带的网页搜索
+              反方「也上网找」时用这个预设的接口自带的网页搜索
             </label>
             <small className="num">
-              现在用 {SEARCH_ENGINE[s.searchEngine] ?? s.searchEngine}。OpenAI 网页搜索每次 ${s.webSearchUsd}，搜到的内容按输入 token 计；关掉就用 Tavily（要填 Tavily 的密钥）。网页照旧在这台电脑上下载、存快照。
+              现在用 {SEARCH_ENGINE[s.searchEngine] ?? s.searchEngine}，搜到的内容按输入 token 计；接口没有自带搜索的用「联网搜索」那一格的预设的；关掉就用 Tavily（要填 Tavily 的密钥）。网页照旧在这台电脑上下载、存快照。
             </small>
           </div>
         </div>

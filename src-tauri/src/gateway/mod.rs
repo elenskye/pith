@@ -4,15 +4,17 @@
 //!   思考、Gemini 的签名、各家私有的块挂在 `Opaque` 上，只回放给同一来源（换了模型整块丢掉）。
 //! - 四条线协议：Anthropic Messages（`anthropic`）、OpenAI Responses（`openai`）、DeepSeek Chat Completions（`deepseek`）、
 //!   Gemini（`gemini`，API Key 和 Vertex AI 共用）。地址、认证、重试在 `http`；Vertex 的项目和 ADC 令牌在 `vertex`。
-//! - 模型清单、每个模型的思考设置、价格表在 `catalog`，刷新清单在 `discover`（`decisions/0041`）；记账、月上限在 `meter`（接现有的账本 `agent/usage.jsonl`）。
+//! - 1.3.4 起是预设制（`decisions/0051`）：模型（站主手填，Pith 预先填好推荐的）在 `catalog`，预设和「用在哪」在 `presets`；
+//!   别处只认预设。记账、月上限在 `meter`（接现有的账本 `agent/usage.jsonl`）。
+//! - 十个接口：Anthropic、OpenAI、Gemini、Vertex AI、Meta、阿里云百炼、阶跃星辰、Kimi、DeepSeek、OpenRouter。
+//!   Meta 走 Responses（和 OpenAI 同一套，几处方言），阿里云、阶跃、Kimi、OpenRouter 和 DeepSeek 走 Chat Completions（`chat`，各家方言）。
 //! - 模拟模型（`mock`）：脚本化，测试和开发版用，不联网、不花钱。
 //! - 密钥（`keys`）：沿用 `agent::secret` 的钥匙串 / 内存 / 密钥文件，加 Google 一把。
 
 pub mod anthropic;
 pub mod catalog;
+pub mod chat;
 pub mod commands;
-pub mod deepseek;
-pub mod discover;
 pub mod gemini;
 pub mod http;
 pub mod images;
@@ -20,6 +22,8 @@ pub mod keys;
 pub mod meter;
 pub mod mock;
 pub mod openai;
+pub mod port;
+pub mod presets;
 pub mod vertex;
 
 use std::sync::atomic::AtomicBool;
@@ -31,28 +35,44 @@ pub use crate::agent::usage::Tokens;
 
 // ---------- 供应商 ----------
 
+/// 接口（1.3.4 起十家，`decisions/0051`）。中国的几家（阿里云、阶跃星辰、Kimi、DeepSeek）走中国站、按人民币计价
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
     Anthropic,
     Openai,
-    Deepseek,
     /// Gemini（API Key）
     Google,
     /// Vertex AI 上的 Gemini（gcloud 的 ADC）
     Vertex,
+    /// Meta 的 Muse（api.meta.ai，Responses）
+    Meta,
+    /// 阿里云百炼（北京，dashscope.aliyuncs.com，Chat Completions）
+    Aliyun,
+    /// 阶跃星辰（api.stepfun.com，Chat Completions）
+    Stepfun,
+    /// Kimi（月之暗面，api.moonshot.cn，Chat Completions）
+    Kimi,
+    Deepseek,
+    /// OpenRouter（Chat Completions，转给各家）
+    Openrouter,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 5] = [Provider::Anthropic, Provider::Openai, Provider::Deepseek, Provider::Google, Provider::Vertex];
+    pub const ALL: [Provider; 10] = [Provider::Anthropic, Provider::Openai, Provider::Google, Provider::Vertex, Provider::Meta, Provider::Aliyun, Provider::Stepfun, Provider::Kimi, Provider::Deepseek, Provider::Openrouter];
 
     pub fn id(self) -> &'static str {
         match self {
             Provider::Anthropic => "anthropic",
             Provider::Openai => "openai",
-            Provider::Deepseek => "deepseek",
             Provider::Google => "google",
             Provider::Vertex => "vertex",
+            Provider::Meta => "meta",
+            Provider::Aliyun => "aliyun",
+            Provider::Stepfun => "stepfun",
+            Provider::Kimi => "kimi",
+            Provider::Deepseek => "deepseek",
+            Provider::Openrouter => "openrouter",
         }
     }
 
@@ -60,19 +80,29 @@ impl Provider {
         match self {
             Provider::Anthropic => "Anthropic",
             Provider::Openai => "OpenAI",
-            Provider::Deepseek => "DeepSeek",
-            Provider::Google => "Google Gemini",
+            Provider::Google => "Gemini",
             Provider::Vertex => "Vertex AI",
+            Provider::Meta => "Meta",
+            Provider::Aliyun => "阿里云百炼",
+            Provider::Stepfun => "阶跃星辰",
+            Provider::Kimi => "Kimi",
+            Provider::Deepseek => "DeepSeek",
+            Provider::Openrouter => "OpenRouter",
         }
     }
 
     pub fn wire(self) -> Wire {
         match self {
             Provider::Anthropic => Wire::Messages,
-            Provider::Openai => Wire::Responses,
-            Provider::Deepseek => Wire::Chat,
+            Provider::Openai | Provider::Meta => Wire::Responses,
+            Provider::Deepseek | Provider::Aliyun | Provider::Stepfun | Provider::Kimi | Provider::Openrouter => Wire::Chat,
             Provider::Google | Provider::Vertex => Wire::Gemini,
         }
+    }
+
+    /// 中国的几家：走中国站，价格按人民币填
+    pub fn chinese(self) -> bool {
+        matches!(self, Provider::Deepseek | Provider::Aliyun | Provider::Stepfun | Provider::Kimi)
     }
 }
 
@@ -205,6 +235,9 @@ pub struct Request {
     pub no_tools: bool,
     /// OpenAI 的 `prompt_cache_key`：同一段对话的请求落在同一台机器上，缓存命中高
     pub cache_key: Option<String>,
+    /// 要模型只输出一个合这个 JSON Schema 的对象（旧流程：事实调查、概念研究、排版）。各家能约束的就约束，
+    /// 不能的靠提示词（调用方把要求写进系统提示），读回来照旧由 Rust 解析、核对
+    pub json_schema: Option<Value>,
 }
 
 impl Request {
@@ -261,6 +294,8 @@ pub struct Reply {
     pub request_id: Option<String>,
     /// 拒答的原因（Anthropic 的 stop_details.category 这类）
     pub refusal: Option<String>,
+    /// 接口自己报的这一次的钱（美元，OpenRouter 的 `usage.cost`）：有就照它记账
+    pub cost_usd: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

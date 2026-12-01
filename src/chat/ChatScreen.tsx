@@ -292,7 +292,7 @@ function ResearchStart({ question, onLinked }: { question: string; onLinked: (re
         <p className="mt-2 text-xs">
           还没有填 {missing.join("、")} 的密钥。
           <button className="pith-link" onClick={() => nav.openSettings("keys")}>
-            去设置 › 模型与费用
+            去设置 › API 接口
           </button>
         </p>
       )}

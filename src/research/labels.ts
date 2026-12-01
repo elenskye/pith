@@ -66,11 +66,27 @@ export const KIND: Record<ResearchProducerKind, string> = {
 export const ENGINE: Record<string, string> = {
   tavily: "Tavily",
   claude_web_search: "Claude 网页搜索",
+  openai_web_search: "OpenAI 网页搜索",
+  google_search: "Google 搜索",
+  meta_web_search: "Meta 网页搜索",
+  aliyun_web_search: "阿里云联网搜索",
+  stepfun_search: "阶跃搜索",
+  kimi_search: "Kimi 搜索",
+  openrouter_web_search: "OpenRouter 网页搜索",
   mock: "模拟搜索",
 };
 
 export const PROVIDER: Record<string, string> = {
   anthropic: "Anthropic",
+  openai: "OpenAI",
+  google: "Gemini",
+  vertex: "Vertex AI",
+  meta: "Meta",
+  aliyun: "阿里云百炼",
+  stepfun: "阶跃星辰",
+  kimi: "Kimi",
+  deepseek: "DeepSeek",
+  openrouter: "OpenRouter",
   openai_compatible: "OpenAI 兼容（DeepSeek 等）",
   tavily: "Tavily",
   mock: "模拟",

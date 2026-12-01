@@ -687,7 +687,7 @@
 .use-note, .use-warn { margin-top: 10px; font-size: 12px; line-height: 1.5; color: var(--color-text-4); }
 .use-warn { color: var(--color-coral); }
 
-/* ---------- 设置 › 模型与费用（1.1.0 照 R1 重画） ---------- */
+/* ---------- 设置 › API 接口、用量与费用（1.1.0 照 R1 重画的「模型与费用」，1.3.4 分成三页） ---------- */
 .mdl { max-width: 860px; }
 .mdl-mock { margin-bottom: 24px; padding: 10px 14px; border-radius: var(--radius-m); background: var(--color-tint); font-size: 13px; line-height: 1.6; color: var(--color-text-3); }
 .mdl-spend { display: grid; grid-template-columns: auto 1fr 260px; align-items: center; gap: 34px; padding: 8px 0 26px; border-bottom: 1px solid var(--color-line); }
@@ -736,11 +736,10 @@
 /* 弹出明细时盖过首页叶子上的材料标签 */
 .mdl-key-form.is-pair input { width: 160px; }
 
-/* ---------- 选模型（1.1.0 验收，decisions/0041）：样式是方案 pith 1.4.0 的两层选框 Pick（vendor/pith/bundle.css 的 pith-pick-*），这里不再写 ---------- */
 
 @media (prefers-reduced-motion: reduce) { .use-pop, .use-pop.is-leaving { animation: none; } }
 
-/* 设置 › 模型与费用：默认模型、各家的模型清单（decisions/0041） */
+/* 设置 › 用量与费用：两个上限（1.3.4 从「模型与费用」分出来） */
 .mdl-defaults { display: grid; gap: 14px; padding-bottom: 8px; }
 .mdl-def { display: grid; grid-template-columns: 148px minmax(0, auto) minmax(0, 1fr); align-items: center; gap: 12px 18px; }
 .mdl-def-k { font-size: 13px; color: var(--color-text-3); }
@@ -748,33 +747,93 @@
 .mdl-rounds .pith-link { font: 400 13px/1 var(--font-sans); }
 .mdl-brief { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--color-text-4); }
 .mdl-brief > span:first-child { color: var(--color-text-2); }
+/* 设置 › API 接口：一个接口一块 */
 .mdl-prov { padding-bottom: 6px; border-bottom: 1px solid var(--color-line); }
 .mdl-prov .mdl-key { border-bottom: 0; }
 .mdl-prov.is-off .mdl-key-name b { color: var(--color-text-3); }
 .mdl-prov-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin: -6px 0 6px 20px; font-size: 12.5px; color: var(--color-text-4); }
-.mdl-free { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; font-size: 13px; color: var(--color-text-2); }
+.mdl-free { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--color-text-2); }
 .mdl-free em { font-style: normal; font-size: 12px; color: var(--color-text-4); }
-.mdl-note { margin: 0 0 8px 20px; max-width: 680px; font-size: 12.5px; line-height: 1.6; color: var(--color-coral); }
-.mdl-models { margin: 0 0 8px 20px; }
-.mdl-model { border-top: 1px solid color-mix(in srgb, var(--color-line) 60%, transparent); }
-.mdl-model-row { display: grid; grid-template-columns: minmax(150px, 1.3fr) minmax(0, 1fr) 88px 100px 52px; align-items: baseline; gap: 14px; padding: 11px 0; font-size: 13px; color: var(--color-text-4); }
-.mdl-model-row b { font: 400 16px/1.3 var(--font-serif); color: var(--color-text); overflow-wrap: anywhere; }
-.mdl-cap em { margin-left: 8px; padding: 1px 7px; border-radius: var(--radius-pill); background: var(--color-tint); font-style: normal; font-size: 11.5px; }
-.mdl-now { color: var(--color-text-2); }
-.mdl-now.is-custom { color: var(--color-accent-text); }
-.mdl-price { text-align: right; }
-.mdl-model-row .pith-link { justify-self: end; font-size: 13px; }
-.mdl-custom { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 4px 0 16px; animation: rise .22s var(--out) both; }
-.mdl-custom .seg.is-dim { opacity: .5; }
-.mdl-custom-def { display: inline-flex; align-items: center; gap: 12px; font-size: 12.5px; color: var(--color-text-4); }
-.mdl-more { display: flex; align-items: baseline; gap: 10px; padding: 11px 0; border-top: 1px solid color-mix(in srgb, var(--color-line) 60%, transparent); width: 100%; text-align: left; font-size: 13px; color: var(--color-accent-text); }
-.mdl-more em { font-style: normal; font-size: 12px; color: var(--color-text-4); }
 @media (max-width: 1100px) {
   .mdl-def { grid-template-columns: 120px minmax(0, 1fr); }
   .mdl-def .mdl-brief { grid-column: 2; }
-  .mdl-model-row { grid-template-columns: minmax(130px, 1fr) minmax(0, 1fr) 80px 52px; }
-  .mdl-model-row .mdl-price { display: none; }
 }
+
+/* ---------- 设置 › 模型预设（1.3.4，decisions/0051）：模型、预设一行一个，「改」在原地展开；用在哪一格一个选框 ---------- */
+.mdl.prs { max-width: 980px; }
+.prs .mdl-hint { margin: -2px 0 14px; }
+.prs-list { display: grid; }
+.prs-rate { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; padding: 0 0 12px; font-size: 13px; color: var(--color-text-3); }
+.prs-rate b { font: 400 16px/1 var(--font-serif); color: var(--color-text); }
+.prs-row { border-top: 1px solid var(--color-line); transition: background .25s; }
+.prs-row:last-of-type { border-bottom: 1px solid var(--color-line); }
+.prs-row.is-open { background: color-mix(in srgb, var(--color-tint) 55%, transparent); }
+.prs-row.is-off .prs-line b { color: var(--color-text-3); }
+.prs-line { display: grid; grid-template-columns: minmax(150px, 1.15fr) minmax(0, 1.25fr) minmax(0, 1fr) 128px 44px; align-items: baseline; gap: 6px 16px; padding: 14px 4px; font-size: 13px; color: var(--color-text-4); }
+.prs-line.is-model { grid-template-columns: minmax(140px, 1fr) minmax(0, 1.25fr) minmax(0, 1.45fr) 120px 40px; }
+.prs-line b { font: 400 17px/1.35 var(--font-serif); color: var(--color-text); overflow-wrap: anywhere; }
+.prs-where { color: var(--color-text-2); overflow-wrap: anywhere; }
+.prs-where code { font: 12px/1.4 var(--font-mono, ui-monospace, monospace); color: var(--color-text-3); }
+.prs-price { text-align: right; color: var(--color-text-2); }
+.prs-price em { display: block; margin-top: 2px; font-style: normal; font-size: 11.5px; color: var(--color-text-4); }
+.prs-line .pith-link { justify-self: end; font-size: 13px; }
+.prs-used { display: flex; flex-wrap: wrap; gap: 4px; }
+.prs-used i { padding: 1px 8px; border-radius: var(--radius-pill); background: var(--color-tint); font-style: normal; font-size: 11.5px; color: var(--color-accent-text); }
+.prs-note { margin: -6px 0 14px 4px; max-width: 660px; font-size: 13px; line-height: 1.65; color: var(--color-text-3); }
+.prs-need { margin: -8px 0 12px 4px; font-size: 12.5px; color: var(--color-coral); }
+.prs-add { justify-self: start; margin-top: 14px; padding: 6px 0; font-size: 13.5px; color: var(--color-accent-text); transition: transform .3s var(--spring); }
+.prs-add:hover:not(:disabled) { transform: translateX(2px); }
+.prs-add:disabled { color: var(--color-text-4); }
+/* 原地改：两栏的表单，宽的占一行 */
+.prs-edit { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 22px; padding: 6px 4px 20px; animation: rise .24s var(--out) both; }
+.prs-list > .prs-edit { margin-top: 10px; padding-top: 18px; border-top: 1px solid var(--color-line); }
+.prs-f { display: grid; gap: 7px; align-content: start; min-width: 0; font-size: 12.5px; color: var(--color-text-3); }
+.prs-f.is-wide { grid-column: 1 / -1; }
+.prs-f > span:first-child { color: var(--color-text-3); }
+.prs-f input.pith-field, .prs-f textarea.pith-field { width: 100%; }
+.prs-f textarea.pith-field { min-height: 60px; resize: vertical; line-height: 1.6; }
+.prs-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--color-text-2); }
+.prs-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.prs-chip { display: inline-flex; align-items: baseline; gap: 6px; height: 30px; padding: 0 12px; border-radius: var(--radius-pill); box-shadow: inset 0 0 0 1px var(--color-line-2); font-size: 13px; color: var(--color-text-3); transition: box-shadow .2s, color .2s, background .2s, transform .25s var(--spring); }
+.prs-chip em { font: normal 11px/1 var(--font-mono, ui-monospace, monospace); color: var(--color-text-4); }
+.prs-chip:hover { transform: translateY(-1px); }
+.prs-chip.is-on { background: var(--color-tint); box-shadow: inset 0 0 0 1.5px var(--color-accent); color: var(--color-text); }
+.prs-chip.is-def { box-shadow: inset 0 0 0 1.5px var(--color-accent), 0 0 0 3px color-mix(in srgb, var(--color-accent) 18%, transparent); }
+.prs-prices { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; font-size: 13px; color: var(--color-text-3); }
+.prs-prices label { display: inline-flex; align-items: center; gap: 6px; }
+.prs-prices input.pith-field { width: 92px; height: 32px; }
+.prs-think { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.prs-think .seg.is-dim { opacity: .5; }
+.prs-always { font-size: 13px; color: var(--color-text-2); }
+.prs-act { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.prs-act em { font-style: normal; font-size: 12.5px; color: var(--color-text-4); }
+.prs-del { margin-left: auto; color: var(--color-coral); }
+.prs-del:disabled { color: var(--color-text-4); }
+/* 用在哪 */
+.prs-slots { display: grid; }
+.prs-slot { display: grid; grid-template-columns: 168px minmax(220px, 300px) minmax(0, 1fr); align-items: center; gap: 8px 20px; padding: 11px 0; border-top: 1px solid color-mix(in srgb, var(--color-line) 70%, transparent); }
+.prs-hint { font-size: 12.5px; line-height: 1.55; color: var(--color-text-4); }
+/* 选预设的下拉框：每一项下面一行模型、想多深、价，再一行说明 */
+.prs-menu { min-width: 390px; max-width: 470px; }
+.prs-menu .pith-menu-item { flex-direction: column; align-items: stretch; gap: 3px; padding-top: 9px; padding-bottom: 9px; --dot-y: 17px; }
+.prs-menu .pith-menu-item > span { overflow: visible; white-space: normal; font: 400 15px/1.35 var(--font-serif); color: var(--color-text); }
+.prs-menu .pith-menu-item > em { flex: auto; }
+.prs-menu .pith-menu-item.is-on::after { top: 17px; }
+.prs-opt { display: grid; gap: 3px; margin-top: 2px; font-size: 12px; line-height: 1.5; color: var(--color-text-4); white-space: normal; }
+.prs-opt em { margin-left: 8px; font-style: normal; color: var(--color-coral); }
+.prs-opt-note { color: var(--color-text-3); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.prs-cur { display: inline-flex; align-items: baseline; gap: 8px; }
+.prs-cur em.is-mock { font-style: normal; font-size: 11px; color: var(--color-text-4); }
+.prs-pick.is-line { font-size: 13px; }
+@media (max-width: 1100px) {
+  .prs-line, .prs-line.is-model { grid-template-columns: minmax(130px, 1fr) minmax(0, 1fr) 44px; }
+  .prs-line > :is(.prs-caps, .prs-used, .prs-price) { grid-column: 1 / 3; }
+  .prs-line .pith-link { grid-row: 1; grid-column: 3; }
+  .prs-slot { grid-template-columns: 130px minmax(0, 1fr); }
+  .prs-slot .prs-hint { grid-column: 2; }
+  .prs-edit { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) { .prs-edit { animation: none; } .prs-chip:hover, .prs-add:hover { transform: none; } }
 
 /* ---------- 真回答（1.1.0 第 2 期）：轻量 Markdown、子代理的步骤、问题卡、结束的说明、正在写 ---------- */
 .pith-block { position: relative; }
@@ -824,7 +883,7 @@ ol.pith-list { list-style: decimal; }
 .pdf-index-now b { font: 400 14px/1.4 var(--font-serif); color: var(--color-text-2); }
 @media (prefers-reduced-motion: reduce) { .kb-index-bar i.is-run { animation: none; } }
 
-/* ---------- 设置里的块（1.2.0 第 6 期：数据、Word 与引文、技能、导入这些旧块照 R1 重画，和「模型与费用」一个说话方式） ----------
+/* ---------- 设置里的块（1.2.0 第 6 期：数据、Word 与引文、技能、导入这些旧块照 R1 重画，和「API 接口」「用量与费用」一个说话方式） ----------
    一块：.set-h3 的小标题 → .st-note 一段衬线的说明 → .st-rows 一行一项（左边小字的名、中间衬线的值、右边几个 pith-link）。
    按钮只在要拍板的地方（pith-button；次要的 pith-button--quiet），别的动作是行尾的 pith-link。不写 Tailwind 的杂色。 */
 .st { max-width: 860px; }

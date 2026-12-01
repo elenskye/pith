@@ -17,7 +17,6 @@ use super::anthropic::Anthropic;
 use super::commands::{Format, export_bytes};
 use super::download::Downloader;
 use super::meter::Meter;
-use super::openai::OpenAiCompatible;
 use super::snapshot::Snapshots;
 use super::store::{self, tests::DbRecorder};
 use super::tavily::{Depth, Tavily};
@@ -92,8 +91,12 @@ fn world() -> World {
             Some(doc) => doc.extract_in(r.load(Ordering::SeqCst)).to_string(),
             None => d(&json!({ "publisher": "", "published": "", "facts": [] })),
         };
-        let reply = json!({ "id": "chatcmpl-e2e", "model": "deepseek-flash", "choices": [{ "index": 0, "message": { "role": "assistant", "content": content }, "finish_reason": "stop" }], "usage": { "prompt_tokens": 3_000, "completion_tokens": 600, "prompt_cache_hit_tokens": 1_000, "prompt_cache_miss_tokens": 2_000 } });
-        Resp::json(200, &d(&reply))
+        // 1.3.4 起经模型网关发（流式）
+        let chunks = [
+            json!({ "id": "chatcmpl-e2e", "model": "deepseek-flash", "choices": [{ "index": 0, "delta": { "content": content } }] }),
+            json!({ "id": "chatcmpl-e2e", "model": "deepseek-flash", "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }], "usage": { "prompt_tokens": 3_000, "completion_tokens": 600, "prompt_cache_hit_tokens": 1_000, "prompt_cache_miss_tokens": 2_000 } }),
+        ];
+        Resp::sse(&format!("{}data: [DONE]\n\n", chunks.iter().map(|c| format!("data: {c}\n\n")).collect::<String>()))
     });
 
     // Tavily：搜到的网址指向上面那个网站
@@ -116,7 +119,12 @@ fn investigate(w: &World, c: &Connection, dir: &std::path::Path, question_id: i6
     m.now = || "2026-11-12T09:00:00.000Z".into();
     let meter = Arc::new(m);
     let planner = Anthropic::new(Some(&w.anthropic.base), "sk-ant-e2e".into(), "claude-opus-5-5", meter.clone());
-    let worker = OpenAiCompatible::new(Some(&w.deepseek.base), "sk-e2e".into(), Some("deepseek-flash"), meter.clone());
+    // 读网页摘证据：预设「日常 · Flash」（思考关着），经网关发给假的 DeepSeek
+    let spec = crate::gateway::catalog::model("deepseek/deepseek-flash").unwrap();
+    let http = crate::gateway::http::HttpModel::new(spec, crate::gateway::http::Credential::Key("sk-e2e".into()), None).unwrap().at(&format!("{}/chat/completions", w.deepseek.base));
+    let mut gm = crate::gateway::meter::Meter::new(dir, 30.0, Default::default());
+    gm.now = || "2026-11-12T09:00:00.000Z".into();
+    let worker = crate::gateway::port::ResearchPort { model: Box::new(http), pick: spec.settle(false, None), meter: gm };
     let search = Tavily::new(Some(&w.tavily.base), "tvly-e2e".into(), Depth::Basic, meter);
     let fetch = Downloader::new(Arc::new(engine_web::Ureq), dir, engine_web::FetchOptions { timeout: Duration::from_secs(5), allow_private: true, follow_other_sites: true, user_agent: crate::metadata::net::APP_UA.into(), ..Default::default() });
     let cancel = AtomicBool::new(false);
@@ -126,7 +134,7 @@ fn investigate(w: &World, c: &Connection, dir: &std::path::Path, question_id: i6
     let mut ports = Ports { planner: &planner, worker: &worker, search: &search, fetch: &fetch, recorder: &mut recorder, now: &now, progress: &quiet, cancel: &cancel };
     let mut config = store::tests::config();
     config.planner = ModelRef { provider: "anthropic".into(), model: "claude-opus-5-5".into() };
-    config.worker = ModelRef { provider: "openai_compatible".into(), model: "deepseek-flash".into() };
+    config.worker = ModelRef { provider: "deepseek".into(), model: "deepseek-flash".into() };
     config.search_engine = "tavily".into();
     let mut run = match previous {
         Some(p) => flow::rerun_from(p, uid, config, now()),
@@ -188,7 +196,8 @@ fn whole_investigation_through_the_real_interfaces_and_fake_servers() {
     let total: f64 = ledger.iter().map(|c| c.cost_usd).sum();
     assert!((run.cost_usd() - total).abs() < 1e-9, "{} vs {total}", run.cost_usd());
     let opus = (2_100.0 * 4.0 + 1_600.0 * 20.0 + 6_400.0 * 4.0 + 2_300.0 * 20.0) / 1e6;
-    let deepseek = 7.0 * (3_000.0 * 0.30 + 600.0 * 1.20) / 1e6;
+    // DeepSeek 按人民币（高峰 ¥2 / ¥8、缓存 ¥0.04），照汇率折美元；没命中的 2000、命中的 1000
+    let deepseek = 7.0 * (2_000.0 * 2.0 + 1_000.0 * 0.04 + 600.0 * 8.0) / crate::gateway::catalog::cny_per_usd() / 1e6;
     let tavily = 7.0 * 0.008;
     assert!((total - (opus + deepseek + tavily)).abs() < 1e-9);
     // 按月合计加起来也是这些：调查的几步用测试的时钟（11 月），Tavily 记在 engine-web 的账本里、用的是真时间
@@ -196,7 +205,7 @@ fn whole_investigation_through_the_real_interfaces_and_fake_servers() {
     let months: std::collections::BTreeSet<String> = ledger.iter().map(|c| c.at[..7].to_string()).collect();
     let by_month: f64 = months.iter().map(|m| Ledger::new(&dir).month_total(m).unwrap()).sum();
     assert!((by_month - total).abs() < 1e-9);
-    assert_eq!(run.steps.iter().filter(|s| s.kind == StepKind::Extract && s.provider == "openai_compatible").count(), 7);
+    assert_eq!(run.steps.iter().filter(|s| s.kind == StepKind::Extract && s.provider == "deepseek").count(), 7);
 
     // 导出：三种都打得开，内容一致
     let md = String::from_utf8(export_bytes(&run, None, Format::Markdown).unwrap()).unwrap();

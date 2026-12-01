@@ -31,6 +31,12 @@ pub enum ApiKey {
     Mathpix,
     /// 1.1.0：Gemini 的 API Key（Vertex AI 不用密钥，用 gcloud 的 ADC）
     Google,
+    /// 1.3.4：Meta（api.meta.ai）、阿里云百炼（北京）、阶跃星辰（中国站）、Kimi（中国站）、OpenRouter
+    Meta,
+    Aliyun,
+    Stepfun,
+    Kimi,
+    Openrouter,
 }
 
 impl ApiKey {
@@ -43,6 +49,11 @@ impl ApiKey {
             ApiKey::Openai => "openai-api-key",
             ApiKey::Mathpix => "mathpix-api-key",
             ApiKey::Google => "google-api-key",
+            ApiKey::Meta => "meta-api-key",
+            ApiKey::Aliyun => "aliyun-api-key",
+            ApiKey::Stepfun => "stepfun-api-key",
+            ApiKey::Kimi => "kimi-api-key",
+            ApiKey::Openrouter => "openrouter-api-key",
         }
     }
 
@@ -54,6 +65,11 @@ impl ApiKey {
             ApiKey::Openai => "OpenAI",
             ApiKey::Mathpix => "Mathpix",
             ApiKey::Google => "Google",
+            ApiKey::Meta => "Meta",
+            ApiKey::Aliyun => "阿里云百炼",
+            ApiKey::Stepfun => "阶跃星辰",
+            ApiKey::Kimi => "Kimi",
+            ApiKey::Openrouter => "OpenRouter",
         }
     }
 
@@ -66,10 +82,20 @@ impl ApiKey {
             ApiKey::Openai => &["openai"],
             ApiKey::Mathpix => &["mathpix"],
             ApiKey::Google => &["google", "gemini"],
+            ApiKey::Meta => &["meta", "muse"],
+            ApiKey::Aliyun => &["aliyun", "dashscope", "bailian", "qwen"],
+            ApiKey::Stepfun => &["stepfun"],
+            ApiKey::Kimi => &["kimi", "moonshot"],
+            ApiKey::Openrouter => &["openrouter"],
         }
     }
 
-    pub const ALL: [ApiKey; 6] = [ApiKey::Anthropic, ApiKey::Deepseek, ApiKey::Tavily, ApiKey::Openai, ApiKey::Mathpix, ApiKey::Google];
+    pub const ALL: [ApiKey; 11] = [ApiKey::Anthropic, ApiKey::Deepseek, ApiKey::Tavily, ApiKey::Openai, ApiKey::Mathpix, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Stepfun, ApiKey::Kimi, ApiKey::Openrouter];
+
+    /// 1.3.4 新加的四把：形状不固定（或和 DeepSeek 一样是 sk- 开头），密钥文件里必须写名字
+    fn named_only(self) -> bool {
+        matches!(self, ApiKey::Openai | ApiKey::Mathpix | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter)
+    }
 
     /// 形状对不对（不联网）。DeepSeek 的也以 sk- 开头，所以要排除 Anthropic 的 sk-ant-；
     /// OpenAI 的也是 sk- 开头（sk-proj-…），和 DeepSeek 按形状分不开，密钥文件里要写名字
@@ -87,13 +113,19 @@ impl ApiKey {
             let ok = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
             return (k.starts_with("AIza") && (35..=60).contains(&len) && ok(k)) || (k.starts_with("AQ.") && (40..=200).contains(&len) && ok(&k[3..]));
         }
-        let chars_ok = k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        // 1.3.4 的几家新密钥里有点号（阿里云百炼的新格式）
+        let dots = matches!(self, ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter);
+        let chars_ok = k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || (dots && c == '.'));
         chars_ok
             && match self {
                 ApiKey::Anthropic => k.starts_with("sk-ant-") && (40..=300).contains(&len),
                 ApiKey::Deepseek => k.starts_with("sk-") && !k.starts_with("sk-ant-") && (20..=200).contains(&len),
                 ApiKey::Tavily => k.starts_with("tvly-") && (20..=200).contains(&len),
                 ApiKey::Openai => k.starts_with("sk-") && !k.starts_with("sk-ant-") && (20..=400).contains(&len),
+                ApiKey::Openrouter => k.starts_with("sk-or-") && (20..=400).contains(&len),
+                // 阿里云百炼是 sk- 开头；Meta、阶跃没有固定的开头
+                ApiKey::Aliyun | ApiKey::Kimi => k.starts_with("sk-") && !k.starts_with("sk-ant-") && !k.starts_with("sk-or-") && (20..=400).contains(&len),
+                ApiKey::Meta | ApiKey::Stepfun => (16..=400).contains(&len),
                 ApiKey::Google => false,
                 ApiKey::Mathpix => false,
             }
@@ -112,6 +144,11 @@ impl ApiKey {
             ApiKey::Openai => "这看起来不是 OpenAI 的 API 密钥（应以 sk- 开头）。到 platform.openai.com 的 API keys 里复制完整的一串。",
             ApiKey::Mathpix => "这看起来不是 Mathpix 的 app_id 和 app_key。到 console.mathpix.com 复制两项，分别填进两个框。",
             ApiKey::Google => "这看起来不是 Google 的 API Key（应以 AIza 或 AQ. 开头）。到 aistudio.google.com 的 API keys 里复制完整的一串。",
+            ApiKey::Meta => "这看起来不是 Meta 的 API 密钥。到 dev.meta.ai 的 API keys 里复制完整的一串。",
+            ApiKey::Aliyun => "这看起来不是阿里云百炼的 API Key（应以 sk- 开头）。到 bailian.console.aliyun.com（北京地域）的 API-KEY 里复制完整的一串。",
+            ApiKey::Stepfun => "这看起来不是阶跃星辰的 API 密钥。到 platform.stepfun.com 的接口密钥里复制完整的一串。",
+            ApiKey::Kimi => "这看起来不是 Kimi 的 API Key（应以 sk- 开头）。到 platform.moonshot.cn 的 API Key 管理里复制完整的一串。",
+            ApiKey::Openrouter => "这看起来不是 OpenRouter 的 API Key（应以 sk-or- 开头）。到 openrouter.ai/keys 复制完整的一串。",
         }
         .into())
     }
@@ -135,7 +172,7 @@ impl ApiKey {
                         return Some(value.to_string());
                     }
                 }
-                None if !matches!(self, ApiKey::Openai | ApiKey::Mathpix) => {
+                None if !self.named_only() => {
                     let k = value.rsplit([' ', '"', '\'']).find(|p| !p.is_empty()).unwrap_or("").trim();
                     if self.shape_ok(k) {
                         return Some(k.to_string());

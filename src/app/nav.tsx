@@ -13,7 +13,7 @@ export type ChatTarget =
   | { kind: "book"; text: string; title: string };
 
 /** 设置的八页（R1 的七页 + 1.0.3 从文献库挪来的导入） */
-export type SetSection = "roles" | "skills" | "kb" | "keys" | "word" | "import" | "data" | "look";
+export type SetSection = "roles" | "skills" | "kb" | "keys" | "presets" | "usage" | "word" | "import" | "data" | "look";
 
 /** 从别处跳进文献库：看某一条、待确认的补全 */
 export type LibRequest = { kind: "item"; id: number } | { kind: "review" };

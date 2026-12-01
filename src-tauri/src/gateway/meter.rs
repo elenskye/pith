@@ -4,7 +4,7 @@
 
 use std::sync::atomic::AtomicBool;
 
-use super::catalog::{self, PriceRow, Rate};
+use super::catalog::{self, PriceRow};
 use super::{Delta, ErrorKind, GateError, Model, Reply, Request, Tokens};
 use crate::agent::usage::{self, Call, Ledger, Prices};
 
@@ -24,16 +24,18 @@ pub struct Use<'a> {
     pub conversation: Option<&'a str>,
 }
 
-pub const UNKNOWN: PriceRow = PriceRow { base: Rate { input: usage::UNKNOWN_PRICE.input, output: usage::UNKNOWN_PRICE.output, cache_read: usage::UNKNOWN_PRICE.input, cache_write: usage::UNKNOWN_PRICE.input * 1.25 }, above: None };
-
 impl Meter {
     pub fn new(data_dir: &std::path::Path, budget_usd: f64, prices: Prices) -> Meter {
         Meter { ledger: Ledger::new(data_dir), budget_usd, prices, now: crate::text::now_iso, free: Vec::new() }
     }
 
-    /// 一个模型（供应商回报的名字）今天的价：清单里的（哪天起换价的照今天算），设置里改过输入、输出价的按比例换；都没有的按最贵的
-    pub fn row(&self, api_model: &str) -> PriceRow {
-        let base = catalog::price_at(api_model, &(self.now)()).unwrap_or(UNKNOWN);
+    /// 这个模型这一次的价：接口回报的名字就是它（或者清单里查不到）用它自己的价；Anthropic 回退给了别的模型时用那个模型的
+    pub fn row_for(&self, spec: &catalog::ModelSpec, reported: &str) -> PriceRow {
+        let other = (reported != spec.api_model).then(|| catalog::by_api_name(Some(spec.provider), reported)).flatten().filter(|m| m.id != spec.id);
+        self.scaled(reported, other.map_or(spec.price, |m| m.price))
+    }
+
+    fn scaled(&self, api_model: &str, base: PriceRow) -> PriceRow {
         match self.prices.models.get(api_model) {
             Some(p) => base.scaled(p.input, p.output),
             None => base,
@@ -53,7 +55,7 @@ impl Meter {
         if spent + worst_usd > self.budget_usd {
             return Err(GateError::new(
                 ErrorKind::Budget,
-                format!("这一步最多可能花 ${worst_usd:.2}，加上本月已花的 ${spent:.2} 会超过月上限 ${:.2}，所以没有发送。可以在「设置 › 模型与费用」调高上限。", self.budget_usd),
+                format!("这一步最多可能花 ${worst_usd:.2}，加上本月已花的 ${spent:.2} 会超过月上限 ${:.2}，所以没有发送。可以在「设置 › 用量与费用」调高上限。", self.budget_usd),
             ));
         }
         Ok(())
@@ -85,7 +87,7 @@ pub fn send(model: &dyn Model, meter: &Meter, u: &Use, req: &Request, on: &mut d
     let spec = model.spec();
     let free = meter.free.contains(&spec.provider);
     if !model.is_mock() && !free {
-        meter.check(catalog::worst_usd(&meter.row(spec.api_model), req.input_estimate(), req.max_output_tokens))?;
+        meter.check(catalog::worst_usd(&meter.row_for(spec, spec.api_model), req.input_estimate(), req.max_output_tokens))?;
     }
     // 免费额度：记 0，备注里留按价目的数
     let charge = |cost: f64, note: Option<String>| -> (f64, Option<String>) {
@@ -103,14 +105,15 @@ pub fn send(model: &dyn Model, meter: &Meter, u: &Use, req: &Request, on: &mut d
                 super::Stop::MaxTokens => Some("写到上限被截断".to_string()),
                 _ => (reply.model != spec.api_model).then(|| format!("由 {} 回答", reply.model)),
             };
-            let (cost, note) = charge(meter.row(&reply.model).usd(&reply.tokens), note);
+            // OpenRouter 报了这一次的实际花费就照它记
+            let (cost, note) = charge(reply.cost_usd.unwrap_or_else(|| meter.row_for(spec, &reply.model).usd(&reply.tokens)), note);
             meter.record(model, u, &reply.model, reply.tokens, cost, false, note, reply.request_id.clone())?;
             Ok((reply, if model.is_mock() { 0.0 } else { cost }))
         }
         Err(e) => {
             if let Some(t) = e.spent {
                 let note = if e.kind == ErrorKind::Cancelled { "中途停止，按估计记" } else { "中途出错，按估计记" };
-                let (cost, note) = charge(meter.row(spec.api_model).usd(&t), Some(note.into()));
+                let (cost, note) = charge(meter.row_for(spec, spec.api_model).usd(&t), Some(note.into()));
                 meter.record(model, u, spec.api_model, t, cost, true, note, None)?;
             }
             Err(e)

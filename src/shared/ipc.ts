@@ -986,7 +986,8 @@ export type ResearchExecutePreview = {
 
 export type ResearchProgress = { uid: string | null; stage: ResearchStage; done: number; total: number; message: string };
 
-export type ResearchKeyWhich = "anthropic" | "deepseek" | "tavily";
+/** 1.3.4 起事实调查的两个模型是预设：哪个接口的密钥都可能要 */
+export type ResearchKeyWhich = ApiKeyWhich;
 export type ResearchEndpoint = { provider: "anthropic" | "openai_compatible"; model: string; baseUrl: string | null };
 export type ResearchPrice = { input: number; output: number };
 export type ResearchSettings = {
@@ -1040,7 +1041,8 @@ export type ConceptAlignMethod = "exact" | "fitted" | "none";
 export type ConceptRelationKind = "cause" | "contains" | "opposes" | "example" | "premise" | "revises";
 export type ConceptRunStatus = "ready" | "running" | "cancelled" | "failed" | "done";
 export type ConceptStepKind = "model" | "library" | "web";
-export type ConceptKeyWhich = "openai" | "mathpix";
+/** 1.3.4 起概念研究的模型是预设：哪个接口的密钥都可能要 */
+export type ConceptKeyWhich = ApiKeyWhich;
 
 export type ConceptRoleCounts = { body: number; heading: number; sidenote: number; note: number; guide: number; matter: number };
 export type ConceptUnitPreview = { index: number; key: string; label: string; kind: ConceptUnitKind; depth: number; counts: ConceptRoleCounts; pages: [string, string] | null; first: string };
@@ -1436,62 +1438,84 @@ export type ConceptQuote = {
 };
 
 
-// ---------- 模型和用量（1.1.0，decisions/0036；src-tauri/src/gateway/） ----------
+// ---------- 接口、模型预设和用量（1.3.4 起预设制，decisions/0051；src-tauri/src/gateway/） ----------
 
-export type ModelProvider = "anthropic" | "openai" | "deepseek" | "google" | "vertex";
-export type ApiKeyWhich = "anthropic" | "deepseek" | "tavily" | "openai" | "mathpix" | "google";
-/** 对话用的模型、子代理用的模型（null：对话那一家最强的）。都是清单 id，例如 anthropic/claude-sonnet-5-5 */
-export type ModelPrefs = { model: string; subagent: string | null };
-/** always 一直想（只能调深浅）；switch 能关；never 不想 */
+/** 十个接口。中国的几家（aliyun、stepfun、kimi、deepseek）走中国站、按人民币计价 */
+export type ModelProvider = "anthropic" | "openai" | "google" | "vertex" | "meta" | "aliyun" | "stepfun" | "kimi" | "deepseek" | "openrouter";
+export type ApiKeyWhich = "anthropic" | "deepseek" | "tavily" | "openai" | "mathpix" | "google" | "meta" | "aliyun" | "stepfun" | "kimi" | "openrouter";
+/** always 一直想（只能调强度）；switch 能关；never 不想 */
 export type ModelThinking = "always" | "switch" | "never";
-/** builtin Pith 自带、核过的；api 接口报的；inferred 照同系列推断 */
-export type ModelSource = "builtin" | "api" | "inferred";
-/** 一个模型的思考设置：开不开（能关的才看）、多深 */
-export type ModelChoice = { on: boolean; effort: string | null };
-export type ModelView = {
-  id: string;
-  label: string;
+export type ModelCurrency = "usd" | "cny";
+/** 认得的思考强度，从浅到深 */
+export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+/** 站主填的一个模型（价格按 currency：每百万 token） */
+export type ModelDef = {
+  provider: ModelProvider;
+  /** 接口里的名字（deepseek-flash、qwen4-max；OpenRouter 写 厂家/模型） */
   apiModel: string;
+  /** 显示名；空着用接口里的名字 */
+  label: string;
+  /** 最大输入（上下文） */
+  context: number;
+  /** 最大输出（思考算在里面） */
+  maxOutput: number;
   thinking: ModelThinking;
-  /** 认的深浅，从浅到深 */
   efforts: string[];
-  source: ModelSource;
-  /** 刷新从接口拿到的（不在自带清单里） */
-  found: boolean;
-  /** false：价格表里没有，按最贵的估 */
-  priced: boolean;
+  defaultEffort: string | null;
+  vision: boolean;
+  currency: ModelCurrency;
   input: number;
   output: number;
   cacheRead: number;
-  context: number;
-  /** 一次最多输出多少 token（思考算在里面），官方文档写的最大值（1.3.2） */
-  maxOutput: number;
-  /** 上下文、输出上限是哪来的 */
-  limits: ModelSource;
-  choice: ModelChoice;
-  defaultChoice: ModelChoice;
-  custom: boolean;
+  /** 超过 tokens 个 token 的请求整条换这一档价 */
+  above: { tokens: number; input: number; output: number; cacheRead: number } | null;
+  /** Anthropic 能关思考的模型关的写法（disabled / between_tools） */
+  off?: string | null;
 };
+export type ModelItemView = { id: string; label: string; def: ModelDef; ready: boolean; presets: string[] };
+export type PresetSlot = "chat" | "subagent" | "web" | "import" | "research_plan" | "research_work" | "concept" | "format";
+export type Preset = { id: string; name: string; model: string; think: boolean; effort: string | null; note: string };
+export type PresetView = Preset & {
+  modelLabel: string;
+  provider: ModelProvider | null;
+  /** 实际发的强度（预设没写的是模型的默认；能关的关了是 null） */
+  effort: string | null;
+  ready: boolean;
+  slots: PresetSlot[];
+  /** 美元单价（人民币的已经折好），比贵不贵 */
+  inputUsd: number;
+  outputUsd: number;
+  /** 照模型填的币种写的单价（中国的几家是人民币） */
+  currency: ModelCurrency;
+  input: number;
+  output: number;
+};
+export type SlotView = { id: PresetSlot; label: string; hint: string; preset: string };
 export type ModelProviderView = {
   id: ModelProvider;
   label: string;
   ready: boolean;
   key: ApiKeyWhich | null;
   keyPlace: AgentKeyPlace | null;
-  models: ModelView[];
-  refreshedAt: string | null;
-  refreshNote: string | null;
-  /** Google、Vertex：标了用免费额度（账本记 0）；别家是 null */
+  /** 走哪个站、怎么计价 */
+  note: string;
+  /** Gemini、Vertex：标了用免费额度（账本记 0）；别家是 null */
   free: boolean | null;
+  /** 清单里有几个模型在这个接口上 */
+  models: number;
 };
 export type ModelKeyView = { which: ApiKeyWhich; label: string; has: boolean; place: AgentKeyPlace; note: string };
 export type ModelStatus = {
   /** 开发版、测试：模拟模型，不联网、不花钱 */
   mock: boolean;
-  prefs: ModelPrefs & { subagentUsed: string };
   providers: ModelProviderView[];
   otherKeys: ModelKeyView[];
   vertex: { project: string; location: string; adc: boolean; gcloud: boolean };
+  models: ModelItemView[];
+  presets: PresetView[];
+  slots: SlotView[];
+  /** 1 美元 = 多少元 */
+  cnyPerUsd: number;
   budgetUsd: number;
   /** 对话一回最多几轮（5–200，默认 40） */
   rounds: number;
@@ -1905,12 +1929,13 @@ export const api = {
   agentBudgetSet: (usd: number) => invoke<AgentStatus>("agent_budget_set", { usd }),
   // 模型和用量（1.1.0）
   modelStatus: () => invoke<ModelStatus>("model_status"),
-  modelPrefsSet: (prefs: ModelPrefs) => invoke<ModelStatus>("model_prefs_set", { prefs }),
-  /** choice 空着：回到这个模型的默认 */
-  modelThinkingSet: (model: string, choice: ModelChoice | null) => invoke<ModelStatus>("model_thinking_set", { model, choice }),
+  modelDefSave: (def: ModelDef, old: string | null) => invoke<ModelStatus>("model_def_save", { def, old }),
+  modelDefDelete: (id: string) => invoke<ModelStatus>("model_def_delete", { id }),
+  modelPresetSave: (preset: Preset) => invoke<ModelStatus>("model_preset_save", { preset }),
+  modelPresetDelete: (id: string) => invoke<ModelStatus>("model_preset_delete", { id }),
+  modelSlotSet: (slot: PresetSlot, preset: string) => invoke<ModelStatus>("model_slot_set", { slot, preset }),
+  modelRateSet: (cnyPerUsd: number) => invoke<ModelStatus>("model_rate_set", { cnyPerUsd }),
   modelRoundsSet: (rounds: number) => invoke<ModelStatus>("model_rounds_set", { rounds }),
-  /** 问这一家的接口现在有哪些模型、能不能想（不花钱） */
-  modelRefresh: (provider: ModelProvider) => invoke<ModelStatus>("model_refresh", { provider }),
   modelFreeSet: (provider: ModelProvider, free: boolean) => invoke<ModelStatus>("model_free_set", { provider, free }),
   /** Mathpix 要两项：key 是 app_id，appKey 是 app_key */
   modelKeySet: (which: ApiKeyWhich, key: string, appKey?: string) => invoke<ModelStatus>("model_key_set", { which, key, appKey: appKey ?? null }),

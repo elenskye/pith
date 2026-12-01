@@ -3,22 +3,27 @@
 //! 不让 OpenAI 存对话（`store: false`），思考要带着密文回来：请求里 `include: ["reasoning.encrypted_content"]`，
 //! 回放时把 `reasoning` 项（摘要 + 密文）和 `function_call` 项原样放回 `input`，不带 `id`。
 //! 缓存是自动的；同一段对话带同一个 `prompt_cache_key`，命中更稳。
+//!
+//! Meta（1.3.4，api.meta.ai/v1/responses，`decisions/0051`）走同一套，几处方言：思考关不掉（没有 `none`）；`tool_choice` 只认 `auto`，
+//! 所以收尾那一轮（不许调工具）不带工具定义；同一回里调工具之前的文字要标 `"phase": "commentary"`，不然 400。
 
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
 use super::catalog::{ModelSpec, Thinking};
-use super::{Delta, Message, Opaque, Origin, Part, Reply, Request, Role, Stop, Tokens, WireStream, parse_tool_input, system_text};
+use super::{Delta, Message, Opaque, Origin, Part, Provider, Reply, Request, Role, Stop, Tokens, WireStream, parse_tool_input, system_text};
 
 pub const URL: &str = "https://api.openai.com/v1/responses";
+pub const META_URL: &str = "https://api.meta.ai/v1/responses";
 
 pub fn encode(req: &Request, spec: &ModelSpec, origin: &Origin) -> Value {
+    let meta = spec.provider == Provider::Meta;
     let mut input = Vec::new();
     for m in &req.messages {
         match m.role {
             Role::User => user_items(m, &mut input),
-            Role::Assistant => assistant_items(m, origin, &mut input),
+            Role::Assistant => assistant_items(m, origin, meta, &mut input),
         }
     }
     let mut body = json!({
@@ -36,11 +41,14 @@ pub fn encode(req: &Request, spec: &ModelSpec, origin: &Origin) -> Value {
     if let Some(k) = &req.cache_key {
         body["prompt_cache_key"] = json!(k);
     }
-    if !req.tools.is_empty() {
+    if !req.tools.is_empty() && !(meta && req.no_tools) {
         body["tools"] = Value::Array(req.tools.iter().map(|t| json!({ "type": "function", "name": t.name, "description": t.description, "parameters": t.input_schema, "strict": false })).collect());
         if req.no_tools {
             body["tool_choice"] = json!("none");
         }
+    }
+    if let Some(schema) = &req.json_schema {
+        body["text"] = json!({ "format": { "type": "json_schema", "name": "output", "schema": schema, "strict": false } });
     }
     match (spec.thinking, &req.effort) {
         (_, Some(e)) => body["reasoning"] = json!({ "summary": "auto", "effort": e }),
@@ -74,7 +82,8 @@ fn user_items(m: &Message, input: &mut Vec<Value>) {
     }
 }
 
-fn assistant_items(m: &Message, origin: &Origin, input: &mut Vec<Value>) {
+fn assistant_items(m: &Message, origin: &Origin, meta: bool, input: &mut Vec<Value>) {
+    let calls = m.parts.iter().any(|p| matches!(p, Part::ToolCall { .. }));
     for part in &m.parts {
         match part {
             Part::Reasoning { opaque, .. } => {
@@ -85,7 +94,13 @@ fn assistant_items(m: &Message, origin: &Origin, input: &mut Vec<Value>) {
                 }
                 input.push(item);
             }
-            Part::Text { text } if !text.is_empty() => input.push(json!({ "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": text }] })),
+            Part::Text { text } if !text.is_empty() => {
+                let mut item = json!({ "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": text }] });
+                if meta && calls {
+                    item["phase"] = json!("commentary");
+                }
+                input.push(item)
+            }
             Part::ToolCall { call_id, name, input: args, .. } => input.push(json!({ "type": "function_call", "call_id": call_id, "name": name, "arguments": args.to_string() })),
             Part::Native { opaque } => {
                 if let Some(d) = opaque.for_origin(origin) {
@@ -136,11 +151,11 @@ impl ResponsesStream {
     }
 }
 
-fn error_text(e: &Value) -> String {
+fn error_text(who: &str, e: &Value) -> String {
     let m = e["message"].as_str().or_else(|| e["error"]["message"].as_str());
     match m {
-        Some(m) => format!("OpenAI 在回答中途报错：{}", super::short(m, 160)),
-        None => "OpenAI 在回答中途报错。".into(),
+        Some(m) => format!("{who} 在回答中途报错：{}", super::short(m, 160)),
+        None => format!("{who} 在回答中途报错。"),
     }
 }
 
@@ -182,12 +197,12 @@ impl WireStream for ResponsesStream {
                 self.status = r["status"].as_str().map(str::to_string).or_else(|| data["type"].as_str().map(|t| t.trim_start_matches("response.").to_string()));
                 self.incomplete = r["incomplete_details"]["reason"].as_str().map(str::to_string);
                 if data["type"] == "response.failed" {
-                    self.error = Some(error_text(&r["error"]));
+                    self.error = Some(error_text(self.origin.provider.label(), &r["error"]));
                 }
                 vec![]
             }
             "error" => {
-                self.error = Some(error_text(data));
+                self.error = Some(error_text(self.origin.provider.label(), data));
                 vec![]
             }
             _ => vec![],
@@ -258,14 +273,25 @@ impl WireStream for ResponsesStream {
             Stop::EndTurn
         };
         let model = this.model.unwrap_or_else(|| this.origin.model.clone());
-        Ok(Reply { message: Message { role: Role::Assistant, parts }, stop, tokens: this.tokens, model, request_id: this.request_id, refusal: refused.then(|| "OpenAI 拒绝回答".to_string()) })
+        Ok(Reply { message: Message { role: Role::Assistant, parts }, stop, tokens: this.tokens, model, request_id: this.request_id, refusal: refused.then(|| format!("{} 拒绝回答", this.origin.provider.label())), cost_usd: None })
     }
 }
 
-pub fn error_message(status: u16, body: &Value) -> String {
+pub fn error_message(p: Provider, status: u16, body: &Value) -> String {
     let detail = body.pointer("/error/message").and_then(Value::as_str).map(|m| format!("（{}）", super::short(m, 200))).unwrap_or_default();
+    if p == Provider::Meta {
+        return match status {
+            401 => "Meta 的 API 密钥不对或已失效。到「设置 › API 接口」重新填写。".into(),
+            402 => "Meta 账户要付费（402）。到 dev.meta.ai 处理后再试。".into(),
+            403 => format!("这个密钥没有权限调用这个模型{detail}（Meta 的接口现在只对美国开发者开放预览）。"),
+            404 => format!("Meta 上找不到这个模型{detail}。到「设置 › 模型预设」核对接口里的名字。"),
+            429 => "调用太频繁，被限流了。等一两分钟再试。".into(),
+            s if s >= 500 => format!("Meta 的服务出错（{s}）。等一会儿再试。"),
+            _ => format!("请求没有被接受{detail}。"),
+        };
+    }
     match status {
-        401 => "OpenAI 的 API 密钥不对或已失效。到「设置 › 模型与费用」重新填写。".into(),
+        401 => "OpenAI 的 API 密钥不对或已失效。到「设置 › API 接口」重新填写。".into(),
         402 => "OpenAI 账户余额不足。到 platform.openai.com 的 Billing 里处理后再试。".into(),
         403 => format!("这个密钥没有权限调用这个模型{detail}。"),
         404 => format!("找不到这个模型{detail}。"),

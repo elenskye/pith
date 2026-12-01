@@ -528,11 +528,17 @@ fn settings_defaults_and_checks() {
     assert_eq!((s.model.as_str(), s.effort.as_str(), s.pdf_page_limit, s.dedicated_search), ("gpt-6.1-sol", "medium", 60, true));
     assert_eq!((s.provider(), s.search_engine()), ("openai", commands::OPENAI_SEARCH));
     assert_eq!(s.keys_needed(true), [crate::agent::secret::ApiKey::Openai]);
-    let opus = commands::Settings { model: commands::OPUS.into(), dedicated_search: false, ..Default::default() };
+    let opus = commands::Settings { model: "claude-opus-5-5".into(), dedicated_search: false, ..Default::default() };
     assert_eq!((opus.provider(), opus.search_engine()), ("anthropic", commands::TAVILY));
     assert_eq!(opus.keys_needed(true), [crate::agent::secret::ApiKey::Anthropic, crate::agent::secret::ApiKey::Tavily]);
-    assert!(commands::Settings { model: "gpt-4".into(), ..Default::default() }.check().is_err());
-    assert!(commands::Settings { effort: "extreme".into(), ..Default::default() }.check().is_err());
+    // 1.3.4：照预设——模型所在的接口、它自带的搜索、它的密钥
+    let qwen = crate::gateway::catalog::model("aliyun/qwen4-max").unwrap().settle(true, None);
+    let p = commands::Settings { pick: Some(qwen), ..Default::default() };
+    assert_eq!((p.provider(), p.search_engine()), ("aliyun", "aliyun_web_search"));
+    assert_eq!(p.keys_needed(true), [crate::agent::secret::ApiKey::Aliyun]);
+    let flash = crate::gateway::catalog::model("deepseek/deepseek-flash").unwrap().settle(true, None);
+    let d = commands::Settings { pick: Some(flash), ..Default::default() };
+    assert_eq!((d.search_engine(), d.keys_needed(true)), ("tavily", vec![crate::agent::secret::ApiKey::Deepseek, crate::agent::secret::ApiKey::Tavily]));
     assert!(commands::Settings { pdf_page_limit: 0, ..Default::default() }.check().is_err());
     assert!(commands::Settings { openai_base: Some("http://x".into()), ..Default::default() }.check().is_err());
     assert!(s.check().is_ok());

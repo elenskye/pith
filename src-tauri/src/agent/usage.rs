@@ -81,6 +81,7 @@ impl Prices {
     }
 
     /// 一次模型调用的费用。缓存命中的 token 已经算在输入里的接口（OpenAI 兼容）不另算，等于按原价记，宁可多记。
+    #[cfg(test)]
     pub fn tokens_usd(&self, model: &str, input: u64, output: u64) -> f64 {
         let p = self.model(model);
         (input as f64 * p.input + output as f64 * p.output) / 1e6
@@ -385,8 +386,10 @@ mod tests {
     fn prices_follow_the_plan_and_settings_can_override() {
         let p = Prices::default();
         assert_eq!(p.model("claude-opus-5-5"), Price { input: 4.0, output: 20.0 });
-        assert_eq!(p.model("deepseek-flash"), Price { input: 0.30, output: 1.20 });
-        assert!((p.tokens_usd("deepseek-flash", 1_000_000, 500_000) - 0.90).abs() < 1e-9);
+        // 1.3.4：DeepSeek 按人民币填（高峰 ¥2 / ¥8），照汇率折美元
+        let r = crate::gateway::catalog::cny_per_usd();
+        assert_eq!(p.model("deepseek-flash"), Price { input: 2.0 / r, output: 8.0 / r });
+        assert!((p.tokens_usd("deepseek-flash", 1_000_000, 500_000) - 6.0 / r).abs() < 1e-9);
         assert_eq!((p.tavily_credit(), p.claude_search()), (0.008, 0.01));
         assert!(p.knows("deepseek-flash") && !p.knows("some-new-model"));
         assert_eq!(p.model("some-new-model"), UNKNOWN_PRICE);

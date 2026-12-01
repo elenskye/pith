@@ -17,7 +17,6 @@ use tauri::{AppHandle, Manager};
 use super::store::{self, Conversation, Role};
 use crate::AppState;
 use crate::gateway::catalog::Pick;
-use crate::gateway::http::{Credential, HttpModel};
 use crate::gateway::meter::Meter;
 use crate::gateway::mock::MockModel;
 use crate::gateway::{Message, Model, Part, Provider, Role as Who, keys};
@@ -390,7 +389,7 @@ impl Env for ChatEnv<'_> {
     }
 }
 
-/// App 里造联网工具：密钥从钥匙串（正式版）或内存、文件来；Vertex 要项目填了、gcloud 登录过
+/// App 里造联网工具：密钥从钥匙串（正式版）或内存、文件来；Vertex 要项目填了、gcloud 登录过；搜索照预设挑
 fn web_kit(app: &AppHandle, provider: Provider, conversation: &str) -> crate::web::Web {
     let state: tauri::State<AppState> = app.state();
     let vertex = crate::gateway::commands::vertex_config(&state);
@@ -398,7 +397,7 @@ fn web_kit(app: &AppHandle, provider: Provider, conversation: &str) -> crate::we
     crate::web::kit(&crate::web::Setup {
         root: &state.paths.root,
         real: crate::agent::use_real_model(),
-        provider,
+        searchers: crate::gateway::commands::searchers(app, &state, provider),
         key: &key,
         vertex: (vertex.is_set() && crate::gateway::vertex::adc_present()).then_some(vertex),
         budget_usd: crate::agent::budget(&state),
@@ -415,8 +414,8 @@ pub fn plant_web_kit(app: &AppHandle, url: &str) -> crate::web::Web {
     crate::web::kit(&crate::web::Setup {
         root: &state.paths.root,
         real: crate::agent::use_real_model(),
-        // 只取网页、不搜：哪一家都一样，用没有自带搜索的那一家（不会去造别家的搜索）
-        provider: Provider::Deepseek,
+        // 只取网页、不搜
+        searchers: crate::web::Searchers::default(),
         key: &key,
         vertex: None,
         budget_usd: crate::agent::budget(&state),
@@ -462,26 +461,21 @@ fn build(app: &AppHandle, state: &AppState, pick: Pick) -> Result<Box<dyn Model>
         m.delay = if cfg!(test) { Duration::ZERO } else { Duration::from_millis(35) };
         return Ok(Box::new(m));
     }
-    let credential = match keys::key_of(pick.model.provider) {
-        Some(k) => Credential::Key(keys::load(app, k)?),
-        None => Credential::Adc,
-    };
-    let vertex = crate::gateway::commands::vertex_config(state);
-    Ok(Box::new(HttpModel::new(pick.model, credential, Some(&vertex)).map_err(|e| e.message)?))
+    crate::gateway::commands::http_model(app, state, pick)
 }
 
-/// 这一回用哪个模型：角色写了清单里的模型（`anthropic/claude-opus-5-5`）就用它，不然用设置里选的；思考照设置
-fn picks(state: &AppState, role: &Role) -> (Pick, Pick) {
+/// 这一回用哪个预设：角色指定了预设就用它，不然用「对话」那一格的；子代理用「子代理」那一格的
+fn picks(app: &AppHandle, state: &AppState, role: &Role) -> (Pick, Pick) {
     let m = role.model.trim();
-    crate::gateway::commands::picks(state, (!m.is_empty()).then_some(m))
+    crate::gateway::commands::picks(app, state, (!m.is_empty()).then_some(m))
 }
 
-/// 别处要用对话的默认模型做一件小事（1.3.0 第 5 期：导入文献库时读 PDF 的第一页）：模型、账本和月上限（和对话同一本账）
+/// 别处要用模型做一件小事（1.3.0 第 5 期：导入文献库时读 PDF 的第一页）：「导入文献库」那一格的预设、账本和月上限（和对话同一本账）
 pub fn default_model(app: &AppHandle) -> Result<(Box<dyn Model>, Meter), String> {
     let state: tauri::State<AppState> = app.state();
-    let (main, _) = crate::gateway::commands::picks(&state, None);
+    let main = crate::gateway::commands::pick(app, &state, crate::gateway::presets::Slot::Import);
     if !ready(app, &state, main.model.provider) {
-        return Err(format!("还没有填 {} 的密钥（设置 › 模型与费用）。", main.model.provider.label()));
+        return Err(crate::gateway::commands::not_ready(main.model.provider));
     }
     let model = build(app, &state, main)?;
     let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::commands::settings(&state).prices);
@@ -529,12 +523,9 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, cancel: 
         let role = store::role_get(c, &conv.role).or_else(|_| store::role_get(c, "pith"))?;
         Ok((conv, role, crate::kb::store::kbs_list(c)?))
     })?;
-    let (main, strong) = picks(&state, &main_role);
+    let (main, strong) = picks(app, &state, &main_role);
     if !ready(app, &state, main.model.provider) {
-        return Err(match main.model.provider {
-            Provider::Vertex => "Vertex AI 还不能用：到「设置 › 模型与费用」填项目 ID，并在终端里跑一次 gcloud auth application-default login。".into(),
-            p => format!("还没有填 {} 的密钥。到「设置 › 模型与费用」填好，或者换一家。", p.label()),
-        });
+        return Err(crate::gateway::commands::not_ready(main.model.provider));
     }
     let model = build(app, &state, main)?;
     let strong_model = build(app, &state, strong)?;

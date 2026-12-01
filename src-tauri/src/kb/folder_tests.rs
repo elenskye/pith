@@ -276,7 +276,7 @@ fn a_local_pdf_goes_into_the_library_with_what_the_model_read_and_keeps_its_pass
     let text = state.with_db(|c| to_library::first_pages(c, &file.sha256)).unwrap().expect("后台读过了");
     assert!(to_library::find_doi(&text).is_none());
     // 模型读第一页（脚本）
-    let spec = crate::gateway::catalog::main_of(crate::gateway::Provider::Deepseek);
+    let spec = crate::gateway::catalog::model("deepseek/deepseek-flash").unwrap();
     let model = MockModel::scripted(
         spec,
         vec![Turn::text(r#"好的：{"itemType": "journalArticle", "title": "A Quiet Valley", "creators": [{"lastName": "Doe", "firstName": "Jane"}, {"lastName": "张", "firstName": "三"}], "date": "2021", "publicationTitle": "Journal of Valleys", "volume": "3", "pages": "1-9", "university": "", "language": "en"}"#)],

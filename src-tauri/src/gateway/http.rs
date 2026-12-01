@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::catalog::ModelSpec;
 use super::vertex::{self, VertexConfig};
-use super::{Delta, ErrorKind, GateError, Model, Origin, Provider, Reply, Request, Tokens, Wire, WireStream, anthropic, deepseek, gemini, openai};
+use super::{Delta, ErrorKind, GateError, Model, Origin, Provider, Reply, Request, Tokens, Wire, WireStream, anthropic, chat, gemini, openai};
 
 pub const WAITS: [u64; 5] = [2, 5, 15, 30, 60];
 
@@ -40,11 +40,12 @@ impl HttpModel {
         let url = match spec.provider {
             Provider::Anthropic => anthropic::URL.to_string(),
             Provider::Openai => openai::URL.to_string(),
-            Provider::Deepseek => deepseek::URL.to_string(),
+            Provider::Meta => openai::META_URL.to_string(),
+            Provider::Deepseek | Provider::Aliyun | Provider::Stepfun | Provider::Kimi | Provider::Openrouter => chat::url(spec.provider).to_string(),
             Provider::Google => gemini::url(spec.api_model),
             Provider::Vertex => match vertex.filter(|v| v.is_set()) {
                 Some(v) => v.gemini_url(spec.api_model),
-                None => return Err(GateError::new(ErrorKind::Auth, "还没填 Vertex AI 的项目 ID：在「设置 › 模型与费用」里填。")),
+                None => return Err(GateError::new(ErrorKind::Auth, "还没填 Vertex AI 的项目 ID：在「设置 › API 接口」里填。")),
             },
         };
         let quota_project = (spec.provider == Provider::Vertex).then(|| vertex.map(|v| v.project.trim().to_string()).unwrap_or_default());
@@ -69,7 +70,7 @@ impl HttpModel {
         match self.spec.provider.wire() {
             Wire::Messages => anthropic::encode(req, self.spec, &o),
             Wire::Responses => openai::encode(req, self.spec, &o),
-            Wire::Chat => deepseek::encode(req, self.spec, &o),
+            Wire::Chat => chat::encode(req, self.spec, &o),
             Wire::Gemini => gemini::encode(req, self.spec, &o),
         }
     }
@@ -79,7 +80,7 @@ impl HttpModel {
         match self.spec.provider.wire() {
             Wire::Messages => Box::new(anthropic::AnthropicStream::new(o, request_id)),
             Wire::Responses => Box::new(openai::ResponsesStream::new(o, request_id)),
-            Wire::Chat => Box::new(deepseek::ChatStream::new(o, request_id)),
+            Wire::Chat => Box::new(chat::ChatStream::new(o, request_id)),
             Wire::Gemini => Box::new(gemini::GeminiStream::new(o, request_id)),
         }
     }
@@ -109,8 +110,8 @@ impl HttpModel {
     fn error_message(&self, status: u16, body: &Value) -> String {
         match self.spec.provider {
             Provider::Anthropic => anthropic::error_message(status, body),
-            Provider::Openai => openai::error_message(status, body),
-            Provider::Deepseek => deepseek::error_message(status, body),
+            Provider::Openai | Provider::Meta => openai::error_message(self.spec.provider, status, body),
+            Provider::Deepseek | Provider::Aliyun | Provider::Stepfun | Provider::Kimi | Provider::Openrouter => chat::error_message(self.spec.provider, status, body),
             Provider::Google => gemini::error_message(status, body, false),
             Provider::Vertex => gemini::error_message(status, body, true),
         }

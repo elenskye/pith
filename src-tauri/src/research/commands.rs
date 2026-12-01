@@ -28,14 +28,16 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use super::anthropic::{self, Anthropic, ClaudeFetch, ClaudeSearch};
 use super::download::{Downloader, WithFallback};
 use super::meter::{self, Logged, Meter};
-use super::openai::{self, OpenAiCompatible};
+use super::openai;
 use super::snapshot::Snapshots;
-use super::tavily::{Depth, Tavily};
+use super::tavily::Depth;
 use super::{docx, library, store};
 use crate::agent::secret::{ApiKey, Place, Secret};
 use crate::agent::usage::{self, Call, Ledger, Prices};
 use crate::agent::{self as format_agent, AgentState};
 use crate::common::new_uid;
+use crate::gateway::catalog::Pick;
+use crate::gateway::presets::Slot;
 use crate::{AppState, text};
 
 const SETTINGS_KEY: &str = "research.settings";
@@ -80,6 +82,10 @@ pub struct Settings {
     pub web_fetch_fallback: bool,
     /// 网页抓取用的模型：只是调一次工具，便宜的就行
     pub fetch_model: String,
+    /// 1.3.4 起：计划和结论、读网页摘证据各用一个预设（`decisions/0051`）。读设置时填上，`planner`、`worker` 跟着它们改写，
+    /// 上面的「专用搜索」「计划时搜几次」「抓取的模型」不再用
+    #[serde(skip)]
+    pub picks: Option<(Pick, Pick)>,
 }
 
 impl Default for Settings {
@@ -94,6 +100,7 @@ impl Default for Settings {
             prices: Prices::default(),
             web_fetch_fallback: true,
             fetch_model: anthropic::FETCH_MODEL.into(),
+            picks: None,
         }
     }
 }
@@ -102,7 +109,8 @@ const PROVIDERS: &[&str] = &[anthropic::PROVIDER, openai::PROVIDER];
 
 impl Settings {
     pub fn check(&self) -> Result<(), String> {
-        for (who, e) in [("计划和结论的模型", &self.planner), ("执行模型", &self.worker)] {
+        // 1.3.4：模型来自预设，不在这里查
+        for (who, e) in [("计划和结论的模型", &self.planner), ("执行模型", &self.worker)].into_iter().filter(|_| self.picks.is_none()) {
             if !PROVIDERS.contains(&e.provider.as_str()) {
                 return Err(format!("{who}的接口不认识：{}", e.provider));
             }
@@ -116,19 +124,6 @@ impl Settings {
                 return Err(format!("{who}的接口地址要以 https:// 开头。"));
             }
         }
-        for (provider, search) in &self.dedicated_search {
-            let ok = search == NO_SEARCH || (search == CLAUDE_WEB_SEARCH && provider == anthropic::PROVIDER);
-            if !ok {
-                return Err(format!("「{provider}」不能用「{search}」当专用搜索。"));
-            }
-        }
-        if self.plan_web_searches > 10 {
-            return Err("计划时的网页搜索最多 10 次。".into());
-        }
-        let fm = self.fetch_model.trim();
-        if self.web_fetch_fallback && (fm.is_empty() || fm.len() > 80 || !fm.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))) {
-            return Err("网页抓取的模型名不对：只能有英文字母、数字和 . - _，不超过 80 个字符。".into());
-        }
         self.prices.check()
     }
 
@@ -136,23 +131,33 @@ impl Settings {
         self.dedicated_search.get(provider).map(String::as_str).unwrap_or(NO_SEARCH)
     }
 
-    /// 检索用执行模型绑定的专用搜索；没有就用 Tavily
+    /// 检索用读网页那个预设的接口自带的搜索（1.3.4，和对话一样）；没有就用 Tavily
     pub fn search_engine(&self) -> String {
-        match self.dedicated(&self.worker.provider) {
-            NO_SEARCH => "tavily".into(),
-            s => s.to_string(),
+        match self.picks {
+            Some((_, w)) => crate::web::engine_id(w.model.provider).into(),
+            None => match self.dedicated(&self.worker.provider) {
+                NO_SEARCH => "tavily".into(),
+                s => s.to_string(),
+            },
         }
     }
 
+    /// 计划时让模型自己上网摸底：1.3.4 起不做了（只有 Claude 的旧客户端会），搜索交给检索那一步
     pub fn plan_searches(&self) -> u32 {
+        if self.picks.is_some() {
+            return 0;
+        }
         if self.planner.provider == anthropic::PROVIDER && self.dedicated(anthropic::PROVIDER) == CLAUDE_WEB_SEARCH { self.plan_web_searches } else { 0 }
     }
 
-    /// 要用到哪几把密钥
+    /// 要用到哪几把密钥：两个预设的接口的（Vertex 没有），检索要 Tavily 时加上它
     pub fn keys_needed(&self) -> Vec<ApiKey> {
         let mut out = Vec::new();
-        for p in [&self.planner.provider, &self.worker.provider] {
-            let k = if p == anthropic::PROVIDER { ApiKey::Anthropic } else { ApiKey::Deepseek };
+        let keys: Vec<ApiKey> = match self.picks {
+            Some((p, w)) => [p, w].iter().filter_map(|x| crate::gateway::keys::key_of(x.model.provider)).collect(),
+            None => [&self.planner.provider, &self.worker.provider].iter().map(|p| if *p == anthropic::PROVIDER { ApiKey::Anthropic } else { ApiKey::Deepseek }).collect(),
+        };
+        for k in keys {
             if !out.contains(&k) {
                 out.push(k);
             }
@@ -178,7 +183,17 @@ impl Settings {
 }
 
 pub(crate) fn settings(state: &AppState) -> Settings {
-    format_agent::setting(state, SETTINGS_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+    let mut s: Settings = format_agent::setting(state, SETTINGS_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    // 1.3.4：两个模型照「事实调查」那两格的预设
+    let p = crate::gateway::presets::load(state);
+    let (planner, worker) = (p.pick(Slot::ResearchPlan), p.pick(Slot::ResearchWork));
+    let endpoint = |x: &Pick| Endpoint { provider: x.model.provider.id().into(), model: x.model.api_model.into(), base_url: None };
+    s.planner = endpoint(&planner);
+    s.worker = endpoint(&worker);
+    s.picks = Some((planner, worker));
+    // 模型的价只在「模型预设」里填（以前这里能覆盖单价，不再用）；搜索的单价照旧
+    s.prices.models.clear();
+    s
 }
 
 fn mock_mode() -> bool {
@@ -263,8 +278,8 @@ pub(crate) fn key_saved_setting(which: ApiKey) -> &'static str {
         ApiKey::Tavily => "research.key_saved.tavily",
         // v0.4 概念研究的两把（`concept::keys`）
         ApiKey::Openai | ApiKey::Mathpix => crate::concept::keys::saved_setting(which),
-        // 1.1.0 模型网关的（`gateway::keys`）
-        ApiKey::Google => crate::gateway::keys::GOOGLE_SAVED,
+        // 1.1.0 起模型网关的（`gateway::keys`）
+        ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter => crate::gateway::keys::saved_setting(which),
     }
 }
 
@@ -274,7 +289,7 @@ pub(crate) fn secret_of<'a>(which: ApiKey, agent: &'a AgentState, research: &'a 
         ApiKey::Deepseek => &research.deepseek,
         ApiKey::Tavily => &research.tavily,
         ApiKey::Openai | ApiKey::Mathpix => crate::concept::keys::secret(which),
-        ApiKey::Google => crate::gateway::keys::google(),
+        ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter => crate::gateway::keys::gateway_secret(which),
     }
 }
 
@@ -311,16 +326,37 @@ struct Kit {
     fetch: WithFallback,
 }
 
-fn model_for(e: &Endpoint, key: String, meter: &Arc<Meter>) -> Box<dyn Model> {
-    if e.provider == anthropic::PROVIDER {
-        Box::new(Anthropic::new(e.base_url.as_deref(), key, e.model.trim(), meter.clone()))
-    } else {
-        Box::new(OpenAiCompatible::new(e.base_url.as_deref(), key, Some(e.model.trim()), meter.clone()))
-    }
+/// 一个预设经网关发（1.3.4，`gateway::port`）：密钥从这里的几把里取，Vertex 用 gcloud 的 ADC
+pub(crate) fn port_for(state: &AppState, agent: &AgentState, research: &ResearchState, pick: Pick) -> Result<Box<dyn Model>, String> {
+    use crate::gateway::http::{Credential, HttpModel};
+    let credential = match crate::gateway::keys::key_of(pick.model.provider) {
+        Some(k) => Credential::Key(load_key(k, agent, research)?),
+        None => Credential::Adc,
+    };
+    let vertex = crate::gateway::commands::vertex_config(state);
+    let model = HttpModel::new(pick.model, credential, Some(&vertex)).map_err(|e| e.message)?;
+    let mut meter = crate::gateway::meter::Meter::new(&state.paths.root, format_agent::budget(state), settings(state).prices);
+    meter.free = crate::gateway::commands::free(state);
+    Ok(Box::new(crate::gateway::port::ResearchPort { model: Box::new(model), pick, meter }))
 }
 
-fn key_for(e: &Endpoint) -> ApiKey {
-    if e.provider == anthropic::PROVIDER { ApiKey::Anthropic } else { ApiKey::Deepseek }
+/// 检索（1.3.4）：和对话一样，`chat` 这个接口自带的 → 「联网搜索」预设的 → Tavily → 借别的接口的。账本照事实调查、概念研究记
+pub(crate) fn search_for(state: &AppState, agent: &AgentState, research: &ResearchState, chat: crate::gateway::Provider, meter: &Arc<Meter>) -> Option<Box<dyn Search>> {
+    let key = |k: ApiKey| if has_key(state, agent, research, k) { load_key(k, agent, research).ok() } else { None };
+    let vertex = crate::gateway::commands::vertex_config(state);
+    let vertex = (vertex.is_set() && crate::gateway::vertex::adc_present()).then_some(vertex);
+    let ready = |p: crate::gateway::Provider| match crate::gateway::keys::key_of(p) {
+        Some(k) => has_key(state, agent, research, k),
+        None => vertex.is_some(),
+    };
+    let searchers = crate::gateway::presets::load(state).searchers(chat, ready);
+    let setup = crate::web::Setup { root: &state.paths.root, real: true, searchers, key: &key, vertex: vertex.clone(), budget_usd: meter.budget_usd, prices: meter.prices.clone(), conversation: None, seen: Vec::new() };
+    crate::web::search_for(&setup, meter)
+}
+
+/// 网页抓取的后备用的 Claude 模型：「模型预设」里 Anthropic 上最便宜的预设（没有就不用）
+pub(crate) fn claude_fetch_model(state: &AppState) -> Option<&'static str> {
+    crate::gateway::presets::load(state).cheapest_on(crate::gateway::Provider::Anthropic).map(|p| p.model.api_model)
 }
 
 /// `round`：模拟接口给第几轮的合成数据（重查时有变化）
@@ -343,18 +379,13 @@ fn kit(state: &AppState, agent: &AgentState, research: &ResearchState, s: &Setti
         });
     }
     let meter = Arc::new(Meter::new(root, format_agent::budget(state), s.prices.clone()));
-    let planner = model_for(&s.planner, load_key(key_for(&s.planner), agent, research)?, &meter);
-    let worker_key = load_key(key_for(&s.worker), agent, research)?;
-    let worker = model_for(&s.worker, worker_key.clone(), &meter);
-    let search: Box<dyn Search> = if s.search_engine() == CLAUDE_WEB_SEARCH {
-        Box::new(ClaudeSearch { model: Anthropic::new(s.worker.base_url.as_deref(), worker_key, s.worker.model.trim(), meter.clone()) })
-    } else {
-        Box::new(Tavily::new(None, load_key(ApiKey::Tavily, agent, research)?, s.tavily_depth, meter.clone()))
-    };
-    // 下载失败的后备：开着、并且填了 Anthropic 的密钥才用（没填不报错，下载失败照旧记原因）
+    let (planner_pick, worker_pick) = s.picks.ok_or("没读到事实调查的预设。")?;
+    let planner = port_for(state, agent, research, planner_pick)?;
+    let worker = port_for(state, agent, research, worker_pick)?;
+    let search = search_for(state, agent, research, worker_pick.model.provider, &meter).ok_or("检索用不了：读网页那个预设的接口没有自带的搜索，「联网搜索」的预设也用不了，也没有填 Tavily 的密钥。到「设置 › API 接口」填一把。")?;
+    // 下载失败的后备：开着、「模型预设」里有 Anthropic 上的预设、填了它的密钥才用（没有不报错，下载失败照旧记原因）
     let claude = if s.web_fetch_fallback {
-        let base = (s.planner.provider == anthropic::PROVIDER).then_some(s.planner.base_url.as_deref()).flatten();
-        load_key(ApiKey::Anthropic, agent, research).ok().map(|key| ClaudeFetch { model: Anthropic::new(base, key, s.fetch_model.trim(), meter.clone()) })
+        claude_fetch_model(state).and_then(|m| load_key(ApiKey::Anthropic, agent, research).ok().map(|key| ClaudeFetch { model: Anthropic::new(None, key, m, meter.clone()) }))
     } else {
         None
     };
@@ -445,7 +476,12 @@ fn status(state: &AppState, agent: &AgentState, research: &ResearchState) -> Res
         Err(e) => (Vec::new(), Some(e)),
     };
     let needed = s.keys_needed();
-    let keys = [ApiKey::Anthropic, ApiKey::Deepseek, ApiKey::Tavily]
+    // 两个预设的接口的密钥，再加 Tavily（1.3.4）
+    let mut which = needed.clone();
+    if !which.contains(&ApiKey::Tavily) {
+        which.push(ApiKey::Tavily);
+    }
+    let keys = which
         .into_iter()
         .map(|k| KeyStatus { which: k, label: k.label(), has: has_key(state, agent, research, k), place: secret_of(k, agent, research).place(), needed: needed.contains(&k) })
         .collect();
@@ -1083,11 +1119,7 @@ mod tests {
         assert!(bad(|s| s.planner.provider = "openai".into()).contains("不认识"));
         assert!(bad(|s| s.worker.model = "有 空格".into()).contains("模型名"));
         assert!(bad(|s| s.worker.base_url = Some("http://api.example.invalid".into())).contains("https://"));
-        assert!(bad(|s| {
-            s.dedicated_search.insert("openai_compatible".into(), CLAUDE_WEB_SEARCH.into());
-        })
-        .contains("不能用"));
-        assert!(bad(|s| s.plan_web_searches = 50).contains("最多 10 次"));
+        // 1.3.4：专用搜索、计划时搜几次、抓取的模型不再从这里设（照预设），不查
     }
 
     #[test]

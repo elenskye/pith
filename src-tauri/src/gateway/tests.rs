@@ -49,6 +49,7 @@ fn request(o: &Origin) -> Request {
         effort: Some("medium".into()),
         no_tools: false,
         cache_key: Some("conv-1".into()),
+        json_schema: None,
     }
 }
 
@@ -176,7 +177,7 @@ fn page_images_ride_on_tool_results_for_vision_models() {
     assert_eq!(parts[2]["inlineData"], json!({ "mimeType": "image/jpeg", "data": "Zm9v" }));
     // 估计的输入算上图
     assert!(with(&origin("anthropic/claude-sonnet-5-5")).input_estimate() >= request(&origin("anthropic/claude-sonnet-5-5")).input_estimate() + images::TOKENS_PER_IMAGE);
-    assert!(spec("anthropic/claude-sonnet-5-5").vision() && spec("google/gemini-4-carbon").vision() && !spec("deepseek/deepseek-v4-pro").vision());
+    assert!(spec("anthropic/claude-sonnet-5-5").vision() && spec("google/gemini-4-carbon").vision() && !spec("deepseek/deepseek-flash").vision());
 }
 
 fn sse(events: &[Value]) -> String {
@@ -365,9 +366,12 @@ fn meter_prices_by_the_reporting_model_with_cache_and_overrides() {
     let meter = Meter::new(&dir, 30.0, serde_json::from_str(r#"{"models":{"claude-sonnet-5-5":{"input":4,"output":20}}}"#).unwrap());
     let t = Tokens { input: 1_000_000, output: 0, cache_read: 1_000_000, cache_write: 0 };
     // 设置把 Sonnet 改成 4 / 20：缓存读跟着翻倍
-    assert!((meter.row("claude-sonnet-5-5").usd(&t) - 4.2).abs() < 1e-9);
-    assert!((meter.row("claude-opus-5-5").usd(&t) - 4.2).abs() < 1e-9);
-    assert_eq!(meter.row("never-heard-of").base.input, crate::agent::usage::UNKNOWN_PRICE.input);
+    let (sonnet, opus) = (spec("anthropic/claude-sonnet-5-5"), spec("anthropic/claude-opus-5-5"));
+    assert!((meter.row_for(sonnet, "claude-sonnet-5-5").usd(&t) - 4.2).abs() < 1e-9);
+    assert!((meter.row_for(opus, "claude-opus-5-5").usd(&t) - 4.2).abs() < 1e-9);
+    // 回退给了别的模型：按那个模型的价；接口报了个没见过的名字：照这个模型自己的价
+    assert!((meter.row_for(opus, "claude-sonnet-5-5").usd(&t) - 4.2).abs() < 1e-9);
+    assert_eq!(meter.row_for(opus, "never-heard-of").base.input, 4.0);
 }
 
 #[test]
@@ -397,7 +401,7 @@ fn usage_summary_splits_by_provider_purpose_and_cache() {
 
 #[test]
 fn vertex_has_its_own_models() {
-    assert_eq!(catalog::strongest(Provider::Vertex).api_model, "gemini-4-carbon");
+    assert_eq!(catalog::model("vertex/gemini-4-carbon").unwrap().provider, Provider::Vertex);
     assert!(HttpModel::new(spec("vertex/gemini-4-carbon"), Credential::Adc, None).is_err());
 }
 
@@ -476,13 +480,8 @@ fn live_max_output() {
     let mut m = Meter::new(&temp_dir("gateway-live-max-output"), 50.0, Prices::default());
     m.now = crate::text::now_iso;
     let mut failed = Vec::new();
-    for spec in catalog::MODELS.iter().filter(|s| s.provider != Provider::Vertex && s.id.contains(only.as_str())) {
-        let which = match spec.provider {
-            Provider::Anthropic => ApiKey::Anthropic,
-            Provider::Openai => ApiKey::Openai,
-            Provider::Deepseek => ApiKey::Deepseek,
-            _ => ApiKey::Google,
-        };
+    for spec in catalog::models().into_iter().filter(|s| s.provider != Provider::Vertex && s.id.contains(only.as_str())) {
+        let which: ApiKey = super::keys::key_of(spec.provider).unwrap();
         let Some(key) = which.find_in(&keys) else {
             println!("{}：密钥文件里没有，跳过", spec.id);
             continue;
@@ -496,6 +495,7 @@ fn live_max_output() {
             effort: spec.efforts.first().map(|e| e.to_string()),
             no_tools: false,
             cache_key: None,
+            json_schema: None,
         };
         req.max_output_tokens = catalog::stream_max_output(spec, req.input_estimate());
         let cancel = AtomicBool::new(false);
@@ -510,4 +510,217 @@ fn live_max_output() {
         }
     }
     assert!(failed.is_empty(), "这些不收：{failed:?}");
+}
+
+// ---------- 1.3.4 新接口的写法（decisions/0051） ----------
+
+#[test]
+fn chinese_chat_dialects_switch_thinking_their_own_way() {
+    // 阿里云：enable_thinking + reasoning_effort、max_completion_tokens、reasoning_content 放回
+    let id = "aliyun/qwen4-max";
+    let b = body(id, &request(&origin(id)));
+    assert_eq!((b["enable_thinking"].clone(), b["reasoning_effort"].clone()), (json!(true), json!("medium")));
+    assert!(b.get("thinking").is_none() && b.get("max_tokens").is_none());
+    assert_eq!(b["max_completion_tokens"], 16_000);
+    assert_eq!(b["messages"][2]["reasoning_content"], "先查文献库");
+    let mut off = request(&origin(id));
+    off.effort = None;
+    assert_eq!((body(id, &off)["enable_thinking"].clone(), body(id, &off).get("reasoning_effort").is_none()), (json!(false), true));
+    // 阶跃：deepseek 那样回思考；收尾那一轮不带工具（只认 auto）
+    let id = "stepfun/step-5";
+    let mut last = request(&origin(id));
+    last.no_tools = true;
+    let b = body(id, &last);
+    assert_eq!((b["reasoning_format"].as_str(), b["max_tokens"].as_u64()), (Some("deepseek-style"), Some(16_000)));
+    assert!(b.get("tools").is_none() && b.get("tool_choice").is_none());
+    // Kimi：不带 thinking、函数 strict: false、max_completion_tokens
+    let id = "kimi/kimi-k3.1-pro";
+    let b = body(id, &request(&origin(id)));
+    assert!(b.get("thinking").is_none() && b.get("enable_thinking").is_none());
+    assert_eq!((b["reasoning_effort"].as_str(), b["tools"][0]["function"]["strict"].as_bool(), b["max_completion_tokens"].as_u64()), (Some("medium"), Some(false), Some(16_000)));
+    assert_eq!(super::chat::url(Provider::Kimi), "https://api.moonshot.cn/v1/chat/completions");
+    assert!(super::chat::url(Provider::Aliyun).starts_with("https://dashscope.aliyuncs.com/"), "阿里云走北京");
+}
+
+#[test]
+fn openrouter_reasoning_details_go_back_and_its_cost_is_booked() {
+    let def = catalog::ModelDef { provider: Provider::Openrouter, api_model: "moonshotai/kimi-k3.1-pro".into(), label: "Kimi（OpenRouter）".into(), ..catalog::recommended().remove(1) };
+    let spec: &'static catalog::ModelSpec = Box::leak(Box::new(catalog::make(&def, catalog::CNY_PER_USD)));
+    let o = Origin { provider: Provider::Openrouter, model: spec.api_model.into() };
+    let stream = sse(&[
+        json!({ "id": "gen-1", "model": "moonshotai/kimi-k3.1-pro", "choices": [{ "delta": { "reasoning": "想", "reasoning_details": [{ "type": "reasoning.text", "index": 0, "text": "想", "format": "x" }] } }] }),
+        json!({ "choices": [{ "delta": { "reasoning_details": [{ "type": "reasoning.text", "index": 0, "text": "一想", "signature": "SIG" }] } }] }),
+        json!({ "choices": [{ "delta": { "content": "好" }, "finish_reason": "stop" }] }),
+        json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": { "prompt_tokens": 1000, "completion_tokens": 20, "prompt_tokens_details": { "cached_tokens": 400 }, "cost": 0.0123 } }),
+    ]) + "data: [DONE]\n\n";
+    let server = FakeServer::start(move |_| Resp::sse(&stream));
+    let m = HttpModel::new(spec, Credential::Key("k".into()), None).unwrap().at(&format!("{}/x", server.base));
+    let dir = temp_dir("gateway-openrouter");
+    let meter = Meter::new(&dir, 30.0, Prices::default());
+    let (reply, cost) = meter::send(&m, &meter, &Use { purpose: "chat", conversation: None }, &Request { messages: vec![Message::user("hi")], max_output_tokens: 100, effort: Some("high".into()), ..Default::default() }, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    assert_eq!((reply.message.text(), cost), ("好".to_string(), 0.0123), "照 OpenRouter 报的钱记");
+    assert_eq!((reply.tokens.input, reply.tokens.cache_read), (600, 400));
+    let sent = server.requests()[0].json();
+    assert_eq!((sent["reasoning"]["effort"].as_str(), sent.get("stream_options").is_none()), (Some("high"), true));
+    // 下一回：reasoning_details 原样放回（拼好的）
+    let next = Request { messages: vec![Message::user("hi"), reply.message.clone(), Message::user("再说")], max_output_tokens: 100, ..Default::default() };
+    let b = super::chat::encode(&next, spec, &o);
+    assert_eq!(b["messages"][1]["reasoning_details"], json!([{ "type": "reasoning.text", "index": 0, "text": "想一想", "format": "x", "signature": "SIG" }]));
+    assert!(b["messages"][1].get("reasoning_content").is_none());
+    // 能关思考的：effort none
+    assert_eq!(b["reasoning"], json!({ "effort": "none" }));
+}
+
+#[test]
+fn meta_responses_marks_commentary_and_never_forces_tools() {
+    let id = "meta/muse-ember-1.0";
+    let mut r = request(&origin(id));
+    r.no_tools = true;
+    let b = body(id, &r);
+    assert!(b.get("tools").is_none() && b.get("tool_choice").is_none(), "Meta 只认 auto：收尾那一轮不带工具");
+    let input = b["input"].as_array().unwrap();
+    let said = input.iter().find(|i| i["type"] == "message" && i["role"] == "assistant").unwrap();
+    assert_eq!(said["phase"], "commentary", "调工具之前的话要标 commentary");
+    assert_eq!(b["reasoning"]["effort"], "medium");
+    // OpenAI 不加 phase
+    let o = body("openai/gpt-6.1-terra", &request(&origin("openai/gpt-6.1-terra")));
+    assert!(o["input"].as_array().unwrap().iter().all(|i| i.get("phase").is_none()));
+}
+
+#[test]
+fn json_schema_is_enforced_where_the_wire_can() {
+    let schema = json!({ "type": "object", "properties": { "a": { "type": "string" } } });
+    let mut r = Request { messages: vec![Message::user("hi")], max_output_tokens: 100, effort: Some("high".into()), json_schema: Some(schema.clone()), ..Default::default() };
+    assert_eq!(body("openai/gpt-6.1-terra", &r)["text"]["format"]["schema"], schema);
+    assert_eq!(body("meta/muse-ember-1.0", &r)["text"]["format"]["type"], "json_schema");
+    let a = body("anthropic/claude-fable-5-2", &r);
+    let closed = json!({ "type": "object", "properties": { "a": { "type": "string" } }, "additionalProperties": false });
+    assert_eq!((a["output_config"]["format"]["schema"].clone(), a["output_config"]["effort"].clone()), (closed, json!("high")), "Anthropic 要每个对象写明 additionalProperties: false");
+    let nested = super::anthropic::closed(json!({ "type": "object", "properties": { "xs": { "type": "array", "items": { "type": "object", "properties": {} } } }, "additionalProperties": true }));
+    assert_eq!((nested["additionalProperties"].clone(), nested["properties"]["xs"]["items"]["additionalProperties"].clone()), (json!(true), json!(false)), "写了的不动，里面的补上");
+    let g = body("google/gemini-4-hydrogen", &r);
+    assert_eq!((g["generationConfig"]["responseMimeType"].as_str(), g["generationConfig"]["responseJsonSchema"].clone()), (Some("application/json"), schema.clone()));
+    // Chat Completions 几家只靠提示词
+    for id in ["deepseek/deepseek-flash", "aliyun/qwen4-max", "kimi/kimi-k3.1-pro"] {
+        assert!(body(id, &r).get("response_format").is_none(), "{id}");
+    }
+    r.json_schema = None;
+    assert!(body("openai/gpt-6.1-terra", &r).get("text").is_none());
+}
+
+#[test]
+fn chat_streams_read_cached_tokens_wherever_they_are() {
+    // 阶跃：cached_tokens 在 usage 下面；Kimi：prompt_tokens_details 里，还有缓存写
+    for (id, usage, want) in [
+        ("stepfun/step-5", json!({ "prompt_tokens": 1000, "completion_tokens": 10, "cached_tokens": 300 }), (700, 300, 0)),
+        ("kimi/kimi-k3.1-pro", json!({ "prompt_tokens": 1000, "completion_tokens": 10, "prompt_tokens_details": { "cached_tokens": 300, "cache_write_tokens": 200 } }), (500, 300, 200)),
+    ] {
+        let s = sse(&[json!({ "choices": [{ "delta": { "reasoning_content": "嗯", "content": "好" } }] }), json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }] }), json!({ "choices": [], "usage": usage })]) + "data: [DONE]\n\n";
+        let (_s, m) = served(id, s);
+        let reply = run(&m, &request(&origin(id))).0.unwrap();
+        assert_eq!((reply.tokens.input, reply.tokens.cache_read, reply.tokens.cache_write), want, "{id}");
+        assert!(matches!(&reply.message.parts[0], Part::Reasoning { text, .. } if text == "嗯"));
+    }
+}
+
+/// 1.3.4 真实验收（`decisions/0051`）：推荐的每个模型（密钥文件里有那个接口的）走一回工具调用来回——调 add、交回结果、再答，
+/// 核对工具调用和思考放回；再经旧流程的适配器要一个 JSON。另加 OpenRouter 上的一个模型核它的方言。花不到几美分。
+/// `PITH_API_KEY_FILE=<名字=密钥 的文件> [PITH_ONLY=aliyun] cargo test --lib -- --ignored live_presets --nocapture`
+#[test]
+#[ignore]
+fn live_presets() {
+    use crate::agent::secret::ApiKey;
+    let keys = std::fs::read_to_string(std::env::var("PITH_API_KEY_FILE").expect("要设 PITH_API_KEY_FILE")).unwrap();
+    let only = std::env::var("PITH_ONLY").unwrap_or_default();
+    let dir = temp_dir("gateway-live-presets");
+    let mut m = Meter::new(&dir, 50.0, Prices::default());
+    m.now = crate::text::now_iso;
+    let or_def = catalog::ModelDef { provider: Provider::Openrouter, api_model: "meta/muse-ember".into(), label: "Muse Ember（OpenRouter）".into(), ..catalog::recommended().remove(0) };
+    let or_spec: &'static catalog::ModelSpec = Box::leak(Box::new(catalog::make(&or_def, catalog::CNY_PER_USD)));
+    let mut specs: Vec<&'static catalog::ModelSpec> = catalog::recommended().iter().filter_map(|d| catalog::model(&d.id())).collect();
+    specs.push(or_spec);
+    let add = ToolSpec { name: "add".into(), description: "Add two integers and return the sum.".into(), input_schema: json!({ "type": "object", "properties": { "a": { "type": "integer" }, "b": { "type": "integer" } }, "required": ["a", "b"] }) };
+    let mut failed = Vec::new();
+    let mut total = 0.0;
+    for spec in specs.into_iter().filter(|s| s.id.contains(only.as_str())) {
+        let which: ApiKey = super::keys::key_of(spec.provider).unwrap();
+        let Some(key) = which.find_in(&keys) else {
+            println!("{}：密钥文件里没有 {} 的，跳过", spec.id, which.label());
+            continue;
+        };
+        let model = HttpModel::new(spec, Credential::Key(key), None).unwrap();
+        let pick = spec.settle(true, spec.efforts.iter().find(|e| **e != "none").copied());
+        let u = Use { purpose: "acceptance_presets", conversation: None };
+        let cancel = AtomicBool::new(false);
+        let mut req = Request {
+            system: vec![SystemBlock { text: "You are a test assistant. Always use the add tool for arithmetic, then answer with the number only.".into(), cache: false }],
+            tools: vec![add.clone()],
+            messages: vec![Message::user("What is 17 + 25? Use the add tool.")],
+            effort: pick.effort.map(str::to_string),
+            ..Default::default()
+        };
+        req.max_output_tokens = 8_000;
+        let first = meter::send(&model, &m, &u, &req, &mut |_| {}, &cancel);
+        let (reply, c1) = match first {
+            Ok(x) => x,
+            Err(e) => {
+                println!("{}：第一轮没成：{}", spec.id, e.message);
+                failed.push(spec.id);
+                continue;
+            }
+        };
+        total += c1;
+        let calls: Vec<(String, Value)> = reply.message.tool_calls().into_iter().map(|(id, _, input)| (id.to_string(), input.clone())).collect();
+        let thought = reply.message.parts.iter().any(|p| matches!(p, Part::Reasoning { .. }));
+        if calls.is_empty() {
+            println!("{}：没调工具，直接答「{}」（思考 {thought}，${c1:.5}）", spec.id, reply.message.text().chars().take(40).collect::<String>());
+            failed.push(spec.id);
+            continue;
+        }
+        req.messages.push(reply.message.clone());
+        req.messages.push(Message { role: Role::User, parts: calls.iter().map(|(id, input)| Part::ToolResult { call_id: id.clone(), output: format!("{}", input["a"].as_i64().unwrap_or(0) + input["b"].as_i64().unwrap_or(0)), is_error: false, images: vec![] }).collect() });
+        match meter::send(&model, &m, &u, &req, &mut |_| {}, &cancel) {
+            Ok((r2, c2)) => {
+                total += c2;
+                let text = r2.message.text();
+                let ok = text.contains("42");
+                println!("{}：调了 add {:?}，思考 {thought}，答「{}」，${:.5}（{} / {}，缓存读 {}）{}", spec.id, calls[0].1, text.trim().chars().take(30).collect::<String>(), c1 + c2, r2.tokens.input, r2.tokens.output, r2.tokens.cache_read, if ok { "" } else { " ✗" });
+                if !ok {
+                    failed.push(spec.id);
+                }
+            }
+            Err(e) => {
+                println!("{}：第二轮（带着思考和工具结果）没成：{}", spec.id, e.message);
+                failed.push(spec.id);
+            }
+        }
+        // 旧流程的适配器：要一个 JSON
+        let port = super::port::ResearchPort { model: Box::new(HttpModel::new(spec, Credential::Key(which.find_in(&keys).unwrap()), None).unwrap()), pick, meter: Meter { ledger: crate::agent::usage::Ledger::new(&dir), budget_usd: 50.0, prices: Prices::default(), now: crate::text::now_iso, free: vec![] } };
+        let jr = research_engine::ports::ModelRequest {
+            purpose: research_engine::ports::Purpose::Extract,
+            system: "Extract facts.".into(),
+            user: vec!["The unemployment rate in Example City was 12.3% in 2024.".into()],
+            schema: json!({ "type": "object", "properties": { "rate": { "type": "number" }, "year": { "type": "integer" } }, "required": ["rate", "year"] }),
+            max_tokens: 2000,
+            typical_output_tokens: 100,
+            web_searches: 0,
+            tag: "live".into(),
+        };
+        match research_engine::ports::Model::complete(&port, &jr, &cancel) {
+            Ok(r) => {
+                total += r.usage.cost_usd;
+                let v: Result<Value, _> = serde_json::from_str(&r.text);
+                println!("    JSON：{} ${:.5}", r.text.chars().take(60).collect::<String>(), r.usage.cost_usd);
+                if !v.as_ref().is_ok_and(|v| v["year"] == 2024) {
+                    failed.push(spec.id);
+                }
+            }
+            Err(e) => {
+                println!("    JSON 没成：{}", e.message);
+                failed.push(spec.id);
+            }
+        }
+    }
+    println!("合计 ${total:.4}");
+    assert!(failed.is_empty(), "这些没过：{failed:?}");
 }

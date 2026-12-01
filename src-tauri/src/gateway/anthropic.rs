@@ -79,10 +79,34 @@ pub fn encode(req: &Request, spec: &ModelSpec, origin: &Origin) -> Value {
             }
         }
     }
+    if let Some(schema) = &req.json_schema {
+        body["output_config"]["format"] = json!({ "type": "json_schema", "schema": closed(schema.clone()) });
+    }
     if spec.fallback {
         body["fallbacks"] = json!("default");
     }
     body
+}
+
+/// 结构化输出要每个对象都写明 `additionalProperties: false`（1.3.4 真实验收时 Haiku 5.5 报的 400）：没写的补上
+pub fn closed(mut v: Value) -> Value {
+    match &mut v {
+        Value::Object(o) => {
+            if (o.get("type").and_then(Value::as_str) == Some("object") || o.contains_key("properties")) && !o.contains_key("additionalProperties") {
+                o.insert("additionalProperties".into(), Value::Bool(false));
+            }
+            for (_, x) in o.iter_mut() {
+                *x = closed(std::mem::take(x));
+            }
+        }
+        Value::Array(a) => {
+            for x in a.iter_mut() {
+                *x = closed(std::mem::take(x));
+            }
+        }
+        _ => {}
+    }
+    v
 }
 
 /// Anthropic 自己的私有块（思考、回退的块）：换了 Claude 模型也原样放回，读不了的由 API 自己丢掉、不计费（现行文档的要求）；
@@ -309,7 +333,7 @@ impl WireStream for AnthropicStream {
             }
         }
         let model = this.model.unwrap_or_else(|| this.origin.model.clone());
-        Ok(Reply { message: Message { role: Role::Assistant, parts }, stop, tokens: this.tokens, model, request_id: this.request_id, refusal: this.refusal })
+        Ok(Reply { message: Message { role: Role::Assistant, parts }, stop, tokens: this.tokens, model, request_id: this.request_id, refusal: this.refusal, cost_usd: None })
     }
 }
 
@@ -329,7 +353,7 @@ pub fn error_message(status: u16, body: &Value) -> String {
     let kind = body.pointer("/error/type").and_then(Value::as_str).unwrap_or("");
     let detail = body.pointer("/error/message").and_then(Value::as_str).map(|m| format!("（{}）", super::short(m, 200))).unwrap_or_default();
     match (status, kind) {
-        (401, _) | (_, "authentication_error") => "Anthropic 的 API 密钥不对或已失效。到「设置 › 模型与费用」重新填写。".into(),
+        (401, _) | (_, "authentication_error") => "Anthropic 的 API 密钥不对或已失效。到「设置 › API 接口」重新填写。".into(),
         (402, _) | (_, "billing_error") => "Anthropic 账户余额不足或没有绑定付款方式。到 console.anthropic.com 的 Billing 里处理后再试。".into(),
         (403, _) | (_, "permission_error") => format!("这个密钥没有权限调用这个模型{detail}。"),
         (404, _) | (_, "not_found_error") => format!("找不到这个模型{detail}。"),

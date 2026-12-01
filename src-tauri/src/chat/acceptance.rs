@@ -116,7 +116,8 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
     let vertex = std::env::var("PITH_VERTEX_PROJECT").ok().filter(|p| !p.is_empty()).map(|project| crate::gateway::vertex::VertexConfig { project, location: std::env::var("PITH_VERTEX_LOCATION").unwrap_or_default() });
     let main = catalog::default_pick(model_id);
     let provider = main.model.provider;
-    let strong = catalog::strongest(provider).settle(None);
+    // 子代理用同一个模型（1.3.4 起没有「这一家最强的」了；子代理的预设在设置里另选）
+    let strong = main;
     let credential = || match crate::gateway::keys::key_of(provider) {
         Some(which) => Credential::Key(key(which).unwrap_or_else(|| panic!("密钥文件里没有 {} 的", provider.label()))),
         None => Credential::Adc,
@@ -144,7 +145,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
         cancel: &cancel,
         backfill: Box::new(|| {}),
         make_web: Box::new(|| {
-            crate::web::kit(&crate::web::Setup { root, real: true, provider, key: &key, vertex: vertex.clone(), budget_usd: BUDGET, prices: prices.clone(), conversation: Some(&uid), seen: state.with_db(|c| crate::web::seen_texts(c, &uid)).unwrap_or_default() })
+            crate::web::kit(&crate::web::Setup { root, real: true, searchers: crate::web::Searchers { chat: Some(provider), own: Some(main), ..Default::default() }, key: &key, vertex: vertex.clone(), budget_usd: BUDGET, prices: prices.clone(), conversation: Some(&uid), seen: state.with_db(|c| crate::web::seen_texts(c, &uid)).unwrap_or_default() })
         }),
         web: std::sync::OnceLock::new(),
         make_pdf: Box::new(|| {
@@ -464,7 +465,7 @@ fn kb_setup(state: &AppState, root: &std::path::Path, keys: &str) -> String {
         if have.iter().any(|h| h == url) {
             continue;
         }
-        let web = crate::web::kit(&crate::web::Setup { root, real: true, provider: crate::gateway::Provider::Deepseek, key: &key, vertex: None, budget_usd: KB_BUDGET, prices: prices.clone(), conversation: None, seen: vec![url.to_string()] });
+        let web = crate::web::kit(&crate::web::Setup { root, real: true, searchers: crate::web::Searchers::default(), key: &key, vertex: None, budget_usd: KB_BUDGET, prices: prices.clone(), conversation: None, seen: vec![url.to_string()] });
         let t = std::time::Instant::now();
         match crate::kb::commands::plant_url_with(state, &web, Some(&kb), url) {
             Ok((m, _)) => {
@@ -508,7 +509,7 @@ fn kb_to_library(state: &AppState, root: &std::path::Path, keys: &str, kb: &str)
         let m = HttpModel::new(pick.model, Credential::Key(key(which).ok_or("密钥文件里没有")?), None).map_err(|e| format!("{e:?}"))?;
         Ok((Box::new(m) as Box<dyn Model>, Meter::new(root, KB_BUDGET, prices.clone())))
     };
-    let web_for = |u: &str| crate::web::kit(&crate::web::Setup { root, real: true, provider: crate::gateway::Provider::Deepseek, key: &key, vertex: None, budget_usd: KB_BUDGET, prices: prices.clone(), conversation: None, seen: vec![u.to_string()] });
+    let web_for = |u: &str| crate::web::kit(&crate::web::Setup { root, real: true, searchers: crate::web::Searchers::default(), key: &key, vertex: None, budget_usd: KB_BUDGET, prices: prices.clone(), conversation: None, seen: vec![u.to_string()] });
     let (got, lookups, _) = crate::kb::commands::to_library_with(state, &make_model, &web_for, Some(kb), &picked, None).unwrap();
     for g in &got {
         println!("  {} 「{}」via {:?}{}{}；${:.4}", g.status, g.title, g.via, if g.pdf { "，取回了 PDF" } else { "" }, g.note.as_ref().map(|n| format!("（{n}）")).unwrap_or_default(), g.cost_usd);

@@ -28,13 +28,14 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::library::{self as shelf, Copying, DbShelf, MockWeb};
-use super::responses::{self, OpenAiSearch, Responses};
+use super::responses;
+use crate::gateway::catalog::Pick;
 use super::{keys, reparse, search, store};
 use crate::agent::secret::{ApiKey, Place};
 use crate::agent::usage::{self, Ledger, Prices};
 use crate::agent::{self as format_agent, AgentState};
 use crate::common::new_uid;
-use crate::research::anthropic::{self, Anthropic};
+use crate::research::anthropic;
 use crate::research::commands::ResearchState;
 use crate::research::download::{Downloader, WithFallback};
 use crate::research::meter::{self, Logged, Meter};
@@ -45,7 +46,6 @@ use crate::{AppState, text as apptext};
 const SETTINGS_KEY: &str = "concept.settings";
 const PROGRESS_EVENT: &str = "concept-progress";
 const DONE_EVENT: &str = "concept-done";
-pub const OPUS: &str = "claude-opus-5-5";
 pub const OPENAI_SEARCH: &str = "openai_web_search";
 pub const CLAUDE_SEARCH: &str = "claude_web_search";
 pub const TAVILY: &str = "tavily";
@@ -67,22 +67,20 @@ pub struct Settings {
     pub mathpix_base: Option<String>,
     /// 单价覆盖（和事实调查一样）
     pub prices: Prices,
+    /// 1.3.4 起：模型和想多深照「概念研究」那一格的预设（`decisions/0051`）；读设置时填上，`model`、`effort` 跟着改写
+    #[serde(skip)]
+    pub pick: Option<Pick>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { model: responses::DEFAULT_MODEL.into(), effort: "medium".into(), dedicated_search: true, pdf_page_limit: 60, openai_base: None, mathpix_base: None, prices: Prices::default() }
+        Settings { model: responses::DEFAULT_MODEL.into(), effort: "medium".into(), dedicated_search: true, pdf_page_limit: 60, openai_base: None, mathpix_base: None, prices: Prices::default(), pick: None }
     }
 }
 
 impl Settings {
     pub fn check(&self) -> Result<(), String> {
-        if self.model != responses::DEFAULT_MODEL && self.model != OPUS {
-            return Err(format!("模型只能是 {} 或 {OPUS}。", responses::DEFAULT_MODEL));
-        }
-        if !responses::EFFORTS.contains(&self.effort.as_str()) {
-            return Err("推理深浅只能是 low / medium / high / xhigh / max。".into());
-        }
+        // 1.3.4：模型来自预设，不在这里查
         if !(1..=2000).contains(&self.pdf_page_limit) {
             return Err("PDF 页数上限要在 1 到 2000 之间。".into());
         }
@@ -96,20 +94,29 @@ impl Settings {
     }
 
     pub fn provider(&self) -> &'static str {
-        if self.model.starts_with("claude") { anthropic::PROVIDER } else { responses::PROVIDER }
+        match self.pick {
+            Some(p) => p.model.provider.id(),
+            None if self.model.starts_with("claude") => anthropic::PROVIDER,
+            None => responses::PROVIDER,
+        }
     }
 
+    /// 上网找用这个预设的接口自带的搜索（1.3.4，和对话一样）；关了「专用搜索」或接口没有自带的用 Tavily
     pub fn search_engine(&self) -> &'static str {
-        match (self.dedicated_search, self.provider()) {
-            (true, p) if p == responses::PROVIDER => OPENAI_SEARCH,
-            (true, _) => CLAUDE_SEARCH,
+        match (self.dedicated_search, self.pick) {
+            (true, Some(p)) => crate::web::engine_id(p.model.provider),
+            (true, None) if self.provider() == responses::PROVIDER => OPENAI_SEARCH,
+            (true, None) => CLAUDE_SEARCH,
             _ => TAVILY,
         }
     }
 
     /// 要用到哪几把密钥（`with_web`：要不要上网找）
     pub fn keys_needed(&self, with_web: bool) -> Vec<ApiKey> {
-        let mut out = vec![if self.provider() == anthropic::PROVIDER { ApiKey::Anthropic } else { ApiKey::Openai }];
+        let mut out: Vec<ApiKey> = match self.pick {
+            Some(p) => crate::gateway::keys::key_of(p.model.provider).into_iter().collect(),
+            None => vec![if self.provider() == anthropic::PROVIDER { ApiKey::Anthropic } else { ApiKey::Openai }],
+        };
         if with_web && self.search_engine() == TAVILY {
             out.push(ApiKey::Tavily);
         }
@@ -118,7 +125,13 @@ impl Settings {
 }
 
 fn settings(state: &AppState) -> Settings {
-    format_agent::setting(state, SETTINGS_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+    let mut s: Settings = format_agent::setting(state, SETTINGS_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let pick = crate::gateway::presets::load(state).pick(crate::gateway::presets::Slot::Concept);
+    s.model = pick.model.api_model.into();
+    s.effort = pick.effort.unwrap_or("").into();
+    s.pick = Some(pick);
+    s.prices.models.clear();
+    s
 }
 
 fn mock_mode() -> bool {
@@ -254,25 +267,19 @@ fn kit(state: &AppState, agent: &AgentState, research: &ResearchState, s: &Setti
         let now = apptext::now_iso;
         return Ok(Kit { model: Box::new(Logged { inner: m, ledger: Ledger::new(root), now }), search: Box::new(Logged { inner: mock::MockSearch, ledger: Ledger::new(root), now }), fetch: Box::new(MockWeb { to: concept_snaps }) });
     }
-    let mut prices = s.prices.clone();
-    // 设置里没写 GPT-6.1 Sol 的单价：用内置的
-    if prices.models.is_empty() {
-        prices = Prices::default();
-    }
+    let prices = s.prices.clone();
     let meter = Arc::new(Meter::new(root, format_agent::budget(state), prices));
-    let model: Box<dyn Model> = if s.provider() == anthropic::PROVIDER {
-        Box::new(Anthropic::new(None, load_key(agent, research, ApiKey::Anthropic)?, &s.model, meter.clone()))
+    let pick = s.pick.ok_or("没读到概念研究的预设。")?;
+    let model: Box<dyn Model> = crate::research::commands::port_for(state, agent, research, pick)?;
+    // 上网找：开着「专用搜索」照对话的规矩挑（这个接口自带的 → 「联网搜索」预设的 → Tavily → 借别的接口的），关了只用 Tavily；
+    // 都没有时真要上网才报错（没开「也上网找」不要求）
+    let search: Box<dyn Search> = if s.dedicated_search {
+        crate::research::commands::search_for(state, agent, research, pick.model.provider, &meter).unwrap_or_else(|| Box::new(NoSearch))
     } else {
-        Box::new(Responses::new(s.openai_base.as_deref(), load_key(agent, research, ApiKey::Openai)?, &s.model, &s.effort, meter.clone()))
-    };
-    // 搜索的密钥在真的要上网时才取（没开「也上网找」不要求 Tavily）
-    let search: Box<dyn Search> = match s.search_engine() {
-        OPENAI_SEARCH => Box::new(OpenAiSearch { model: Responses::new(s.openai_base.as_deref(), load_key(agent, research, ApiKey::Openai)?, &s.model, "low", meter.clone()) }),
-        CLAUDE_SEARCH => Box::new(anthropic::ClaudeSearch { model: Anthropic::new(None, load_key(agent, research, ApiKey::Anthropic)?, &s.model, meter.clone()) }),
-        _ => match load_key(agent, research, ApiKey::Tavily) {
+        match load_key(agent, research, ApiKey::Tavily) {
             Ok(k) => Box::new(Tavily::new(None, k, Depth::Basic, meter.clone())),
             Err(_) => Box::new(NoSearch),
-        },
+        }
     };
     let fetch = Copying { inner: WithFallback { inner: Downloader::real(root), claude: None }, from: Snapshots::new(root), to: concept_snaps };
     Ok(Kit { model, search, fetch: Box::new(fetch) })
@@ -367,7 +374,10 @@ fn status(state: &AppState, agent: &AgentState, research: &ResearchState, concep
     let month = apptext::now_iso().get(..7).unwrap_or("").to_string();
     let calls = ledger.all().map(|all| all.into_iter().rev().filter(|c| c.purpose.starts_with("concept")).take(40).collect()).unwrap_or_default();
     let needed = s.keys_needed(true);
-    let keys = [ApiKey::Openai, ApiKey::Mathpix].into_iter().map(|k| KeyStatus { which: k, label: k.label(), has: has_key(state, agent, research, k), place: keys::secret(k).place(), needed: needed.contains(&k) || k == ApiKey::Mathpix }).collect();
+    // 这个预设的接口那一把、Mathpix
+    let mut which: Vec<ApiKey> = s.pick.and_then(|p| crate::gateway::keys::key_of(p.model.provider)).into_iter().collect();
+    which.push(ApiKey::Mathpix);
+    let keys = which.into_iter().map(|k| KeyStatus { which: k, label: k.label(), has: has_key(state, agent, research, k), place: crate::research::commands::secret_of(k, agent, research).place(), needed: needed.contains(&k) || k == ApiKey::Mathpix }).collect();
     let p = s.prices.model(&s.model);
     ConceptStatus {
         mock: mock_mode(),
@@ -378,7 +388,7 @@ fn status(state: &AppState, agent: &AgentState, research: &ResearchState, concep
         broken_skills,
         skills_dir: skills_dir(state).display().to_string(),
         price_input: p.input,
-        price_cached: if s.model == responses::DEFAULT_MODEL { responses::SOL_CACHED_INPUT } else { p.input },
+        price_cached: s.pick.map(|x| x.model.price.base.cache_read).unwrap_or(p.input),
         price_output: p.output,
         long_context_tokens: responses::LONG_CONTEXT,
         web_search_usd: responses::WEB_SEARCH_USD,

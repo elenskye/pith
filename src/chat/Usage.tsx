@@ -1,11 +1,11 @@
-// 输入框下面一行（1.1.0，decisions/0036）：左边是用哪个模型（点开两层：先选一家、再选模型，decisions/0041），右边是本月花了多少的小圈（点开看明细）。
+// 输入框下面一行（1.1.0，decisions/0036）：左边是用哪个预设（1.3.4 起预设制，换的是「对话」那一格，decisions/0051），右边是本月花了多少的小圈（点开看明细）。
 // 花钱只看月上限（decisions/0030）：不逐次确认，这里一直看得见。
 // 明细弹出层放在 body 上、贴着小圈：首页先往下放，放不下就翻到上面；对话里先往上；还是放不下就在框里滚（以前会被窗口截掉）。
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type UsageSummary } from "@/shared/ipc";
-import { ModelPicker } from "@/chat/ModelPicker";
+import { PresetPicker } from "@/chat/PresetPicker";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { useNav } from "@/app/nav";
 import { money } from "@/research/labels";
@@ -67,28 +67,18 @@ export function UsageLine({ conversation, below }: { conversation?: string | nul
   const s = status.data;
   const u = usage.data;
   if (!s || !u) return <div className="use-line" />;
-  const pick = async (model: string | null) => {
-    if (!model) return;
+  const pick = async (preset: string) => {
     try {
-      qc.setQueryData(["modelStatus"], await api.modelPrefsSet({ model, subagent: s.prefs.subagent }));
+      qc.setQueryData(["modelStatus"], await api.modelSlotSet("chat", preset));
     } catch (e) {
       nav.say(String(e));
     }
   };
+  const chat = s.slots.find((x) => x.id === "chat")?.preset ?? "";
 
   return (
     <div className={`use-line ${below ? "is-below" : ""}`} ref={wrap}>
-      <ModelPicker
-        status={s}
-        value={s.prefs.model}
-        onPick={(id) => void pick(id)}
-        variant="line"
-        footer={
-          <button className="pith-link" onClick={() => nav.openSettings("keys")}>
-            每个模型想多深：设置 › 模型与费用 →
-          </button>
-        }
-      />
+      <PresetPicker status={s} value={chat} onPick={(id) => void pick(id)} variant="line" />
       <button ref={spend} className={`use-spend ${open ? "is-open" : ""}`} onClick={() => setOpen(!open)} aria-label="本月用量" aria-expanded={open}>
         <UsageRing spent={u.spentUsd} budget={u.budgetUsd} />
         <span className="num">{money(u.spentUsd)}</span>
@@ -101,7 +91,7 @@ export function UsageLine({ conversation, below }: { conversation?: string | nul
             leaving={pop.leaving}
             style={pos ? { left: pos.left, top: pos.top, bottom: pos.bottom, width: pos.width, maxHeight: pos.maxHeight } : offStage(POP_W)}
             up={!!pos?.up}
-            onMore={() => (setOpen(false), nav.openSettings("keys"))}
+            onMore={() => (setOpen(false), nav.openSettings("usage"))}
           />,
           document.body,
         )}

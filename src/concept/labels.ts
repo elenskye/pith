@@ -29,7 +29,7 @@ export const RUN_TONE: Record<ConceptRunStatus, "plain" | "accent" | "warn" | "d
 export const MODEL_NAME: Record<string, string> = { "gpt-6.1-sol": "GPT-6.1 Sol", "claude-opus-5-5": "Opus 5.5" };
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export const EFFORT: Record<string, string> = { low: "浅", medium: "中（默认）", high: "深", xhigh: "很深", max: "最深" };
-export const SEARCH_ENGINE: Record<string, string> = { openai_web_search: "OpenAI 网页搜索", claude_web_search: "Claude 网页搜索", tavily: "Tavily", mock: "模拟" };
+export { ENGINE as SEARCH_ENGINE } from "@/research/labels";
 
 /** 锚点的写法：「I.i.3，第 110 页」 */
 export function anchorLabel(s: ConceptSentence): string | null {

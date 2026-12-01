@@ -422,7 +422,7 @@ fn schema() -> Value {
 pub fn request(docs: &[SourceDoc]) -> Request {
     let mut user: Vec<String> = docs.iter().map(|d| format!("<文档 代号=\"{}\" 文件名=\"{}\">\n{}\n</文档>", d.label, d.name, d.text)).collect();
     user.push(format!("以上是 {} 份要求文档（{}）。请提炼排版要求清单。", docs.len(), docs.iter().map(|d| d.label.as_str()).collect::<Vec<_>>().join("、")));
-    Request { purpose: "extract", system: SYSTEM.to_string(), user, schema: schema(), max_tokens: MAX_TOKENS, effort: "high", mock_reply: None }
+    Request { purpose: "extract", system: SYSTEM.to_string(), user, schema: schema(), max_tokens: MAX_TOKENS, mock_reply: None }
 }
 
 // ---------- 读回模型的输出 ----------

@@ -242,8 +242,14 @@ fn real_ctx<'a>(dir: &'a Path, model: &'a dyn Model, key: &'a str, cancel: &'a A
     Ctx { data_dir: dir, model, key, budget_usd: accept_budget(), now: text::now_iso(), progress: &show, cancel }
 }
 
-fn real_key() -> String {
-    secret::Secret::new(false).load().expect("读密钥文件").expect("设 PITH_API_KEY_FILE")
+/// 真接口：1.3.4 起经网关发一个预设的模型（`PITH_FORMAT_MODEL`，默认 DeepSeek V4.1 Flash），密钥从 `PITH_API_KEY_FILE` 找
+fn real_model() -> crate::gateway::port::FormatPort {
+    let id = std::env::var("PITH_FORMAT_MODEL").unwrap_or_else(|_| "deepseek/deepseek-flash".into());
+    let spec = crate::gateway::catalog::model(&id).unwrap_or_else(|| panic!("清单里没有 {id}"));
+    let keys = std::fs::read_to_string(std::env::var(secret::KEY_FILE_ENV).expect("设 PITH_API_KEY_FILE")).expect("读密钥文件");
+    let key = crate::gateway::keys::key_of(spec.provider).and_then(|k| k.find_in(&keys)).expect("密钥文件里没有这个接口的密钥");
+    let http = crate::gateway::http::HttpModel::new(spec, crate::gateway::http::Credential::Key(key), None).unwrap();
+    crate::gateway::port::FormatPort { model: Box::new(http), pick: spec.settle(true, None) }
 }
 
 fn print_call(c: &Call, estimated_input: u64) {
@@ -258,7 +264,7 @@ fn real_agent_extract() {
     let docs = extract::load_docs(&paths).unwrap();
     let estimated = extract::request(&docs).text_len_estimate();
     println!("文档：{}", docs.iter().map(|d| format!("{} {}（{} 字）", d.label, d.name, d.chars)).collect::<Vec<_>>().join("，"));
-    let (model, key, cancel) = (claude::Anthropic::default(), real_key(), AtomicBool::new(false));
+    let (model, key, cancel) = (real_model(), String::new(), AtomicBool::new(false));
     let rs = extract_run(&real_ctx(&dir, &model, &key, &cancel), docs).unwrap();
     print_call(rs.call.as_ref().unwrap(), estimated);
     println!("规范 id：{}\n名称：{}\n要求 {} 条；读回时的问题：{:?}", rs.id, rs.name, rs.requirements.len(), rs.problems);
@@ -362,7 +368,7 @@ fn real_agent_plan() {
     let total: usize = t.outline.paragraphs.iter().map(|p| p.chars()).sum();
     println!("论文 {}：段落 {}，正文 {total} 字；方式「{}」发出 {sent} 字", t.name, t.outline.paragraphs.len(), mode.label());
     let estimated = req.text_len_estimate();
-    let (model, key, cancel) = (claude::Anthropic::default(), real_key(), AtomicBool::new(false));
+    let (model, key, cancel) = (real_model(), String::new(), AtomicBool::new(false));
     let mut run = plan_run(&real_ctx(&dir, &model, &key, &cancel), &ruleset, &thesis, mode, None).unwrap();
     print_call(run.call.as_ref().unwrap(), estimated);
     println!("计划 id：{}\n{}", run.id, serde_json::to_string_pretty(&run.draft).unwrap());

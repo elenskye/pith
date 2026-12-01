@@ -41,6 +41,10 @@ pub fn encode(req: &Request, _spec: &ModelSpec, origin: &Origin) -> Value {
     if !system.is_empty() {
         body["systemInstruction"] = json!({ "parts": [{ "text": system }] });
     }
+    if let Some(schema) = &req.json_schema {
+        body["generationConfig"]["responseMimeType"] = json!("application/json");
+        body["generationConfig"]["responseJsonSchema"] = schema.clone();
+    }
     if !req.tools.is_empty() {
         let decls: Vec<Value> = req.tools.iter().map(|t| json!({ "name": t.name, "description": t.description, "parametersJsonSchema": t.input_schema })).collect();
         body["tools"] = json!([{ "functionDeclarations": decls }]);
@@ -276,7 +280,7 @@ impl WireStream for GeminiStream {
         };
         let refusal = (stop == Stop::Refusal).then(|| this.blocked.clone().or(this.finish.clone()).unwrap_or_default());
         let model = this.model.unwrap_or_else(|| this.origin.model.clone());
-        Ok(Reply { message: Message { role: Role::Assistant, parts }, stop, tokens: this.tokens, model, request_id: this.request_id, refusal })
+        Ok(Reply { message: Message { role: Role::Assistant, parts }, stop, tokens: this.tokens, model, request_id: this.request_id, refusal, cost_usd: None })
     }
 }
 
@@ -307,8 +311,8 @@ pub fn error_message(status: u16, body: &Value, vertex: bool) -> String {
     match status {
         401 if vertex => "Vertex AI 拒绝了认证：在终端跑一次 gcloud auth application-default login，再看项目有没有开 Vertex AI 和计费。".into(),
         403 if vertex => format!("这个项目调不了 Vertex AI{detail}。多半是还没打开 Vertex AI API（Google 现在叫 Agent Platform API）：在终端跑 gcloud services enable aiplatform.googleapis.com --project 你的项目 ID，或在 Google Cloud 控制台打开；一般还要项目开了计费。"),
-        400 if detail.contains("API key") => "Google 的 API Key 不对或已失效。到「设置 › 模型与费用」重新填写。".into(),
-        401 | 403 => format!("{who} 的认证不对{detail}。到「设置 › 模型与费用」检查。"),
+        400 if detail.contains("API key") => "Google 的 API Key 不对或已失效。到「设置 › API 接口」重新填写。".into(),
+        401 | 403 => format!("{who} 的认证不对{detail}。到「设置 › API 接口」检查。"),
         404 => format!("找不到这个模型{detail}。"),
         429 => free_tier(body).unwrap_or_else(|| format!("{who} 调用太频繁或额度用完了{detail}。等一会儿再试。")),
         s if s >= 500 => format!("{who} 的服务出错（{s}）。等一会儿再试。"),

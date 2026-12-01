@@ -1,10 +1,11 @@
-// 设置 › 技能 › 排版（decisions/0018；1.2.0 第 6 期照 R1 重画）：模型与单价、论文发送方式、最近的调用。
-// 密钥和月上限在「设置 › 模型与费用」，所有接口合计（decisions/0023、0036）。发送方式点了就存。
+// 设置 › 技能 › 排版（decisions/0018；1.2.0 第 6 期照 R1 重画）：用的预设（1.3.4 起，decisions/0051）、论文发送方式、最近的调用。
+// 密钥在「设置 › API 接口」，月上限在「用量与费用」，所有接口合计（decisions/0023、0036）。发送方式点了就存。
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { api, type FormatMode } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { count, MODE, MODE_HINT, modelName, PURPOSE, usd, when } from "@/format/labels";
+import { SlotLine } from "@/settings/SlotLine";
 import "@/styles/st-skills.css";
 
 export function AgentSettingsSection({ onKeys }: { onKeys: () => void }) {
@@ -21,7 +22,7 @@ export function AgentSettingsSection({ onKeys }: { onKeys: () => void }) {
 
   return (
     <>
-      <p className="st-note">「排版」里提炼要求清单、生成文档计划这两步要用模型。只在你点「发送」时，把确认框里列出的内容发到 api.anthropic.com；排版和核对都在这台电脑上做。</p>
+      <p className="st-note">「排版」里提炼要求清单、生成文档计划这两步要用模型（「Word 排版」那一格的预设）。只在你点「发送」时，把确认框里列出的内容发给那个预设的接口；排版和核对都在这台电脑上做。</p>
       {status.isLoading && (
         <p className="st-empty">
           <LoaderCircle size={14} className="st-spin" />
@@ -38,26 +39,18 @@ export function AgentSettingsSection({ onKeys }: { onKeys: () => void }) {
           )}
 
           <div className="st-rows">
-            <div className="st-row">
-              <span className="st-k">模型</span>
-              <span className="st-v">
-                {modelName(s.model)}
-                <small className="num">
-                  每百万 token：输入 ${s.priceInput}，输出 ${s.priceOutput}
-                </small>
-              </span>
-            </div>
+            <SlotLine slot="format" k="模型" />
             <div className="st-row">
               <span className="st-k">密钥与上限</span>
               <span className="st-v">
-                <span className={s.hasKey ? "" : "st-warn"}>{s.hasKey ? "Anthropic 的密钥填了" : "还没有填 Anthropic 的密钥"}</span>
+                <span className={s.hasKey ? "" : "st-warn"}>{s.hasKey ? "这个预设的接口填了密钥" : "这个预设的接口还没有填密钥"}</span>
                 <small className="num">
                   本月花了 {usd(s.monthSpentUsd)}，上限 {usd(s.budgetUsd)}（所有接口合计）
                 </small>
               </span>
               <span className="st-act">
                 <button className="pith-link" onClick={onKeys}>
-                  去「模型与费用」
+                  去「API 接口」
                 </button>
               </span>
             </div>

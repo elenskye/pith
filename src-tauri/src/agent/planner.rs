@@ -288,7 +288,7 @@ pub fn request(assembled: &Assembled, o: &Outline, mode: Mode) -> (Request, usiz
         format!("<论文 方式=\"{}\">\n{}</论文>", mode.label(), thesis),
         "请给出这份论文的文档计划。".to_string(),
     ];
-    (Request { purpose: "plan", system: SYSTEM.to_string(), user, schema: schema(), max_tokens: MAX_TOKENS, effort: "high", mock_reply: None }, sent)
+    (Request { purpose: "plan", system: SYSTEM.to_string(), user, schema: schema(), max_tokens: MAX_TOKENS, mock_reply: None }, sent)
 }
 
 // ---------- 计划草稿（带理由，给用户看和改） ----------

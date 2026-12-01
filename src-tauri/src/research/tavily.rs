@@ -82,7 +82,7 @@ impl Approve for Never {
 /// 引擎的出错 → 事实调查的出错（密钥、额度是「停下来去改」，别的是「这一次没成」）
 fn port_error(e: &ToolError) -> PortError {
     let message = match e.kind.as_str() {
-        "auth" => "Tavily 的 API 密钥不对或已失效。到「设置 › 模型与费用」重新填写。".to_string(),
+        "auth" => "Tavily 的 API 密钥不对或已失效。到「设置 › API 接口」重新填写。".to_string(),
         "quota" => "Tavily 的额度用完了或超出了套餐的限制。到 app.tavily.com 查看后点「继续」。".to_string(),
         "rate_limited" => "Tavily 说搜索太频繁，被限流了。等一会儿再点「继续」。".to_string(),
         "cancelled" => "已停止，没有产生费用。".to_string(),

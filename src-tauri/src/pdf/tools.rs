@@ -162,7 +162,7 @@ impl<'a> PdfTools<'a> {
         let prepared = self.kit.prepare(name, input, &ctx).map_err(|e| said(&e))?;
         if let Some(q) = prepared.quote() {
             if name == "pdf_mathpix" && pair.is_none() {
-                return Err("没填 Mathpix 的密钥（设置 › 模型与费用）。扫描页已经在本机识别过了，先用 pdf_read 读字。".into());
+                return Err("没填 Mathpix 的密钥（设置 › API 接口）。扫描页已经在本机识别过了，先用 pdf_read 读字。".into());
             }
             if let Some(m) = &self.meter
                 && q.usd > 0.0

@@ -254,7 +254,7 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
           </button>
         )}
         <button onClick={onSettings} className="pith-link ml-auto">
-          模型与费用设置
+          模型和密钥
         </button>
       </div>
       <p className="text-xs text-muted-foreground">

@@ -13,10 +13,28 @@ use crate::agent::secret::ApiKey;
 use crate::agent::usage::Prices;
 use crate::concept::tests::library_with_books;
 use crate::gateway::Provider;
+use crate::gateway::catalog;
 use crate::kb::cite::{self, Handle};
 
+/// 测试里各接口上「最便宜的预设」（旧的几家用以前的小模型）
+fn cheap(p: Provider) -> Option<catalog::Pick> {
+    let id = match p {
+        Provider::Anthropic => "anthropic/claude-haiku-5-5",
+        Provider::Openai => "openai/gpt-6-luna",
+        Provider::Google => "google/gemini-3.5-flash-lite",
+        Provider::Vertex => "vertex/gemini-3.8-flash",
+        Provider::Meta => "meta/muse-ember-1.0",
+        _ => return None,
+    };
+    catalog::model(id).map(|m| m.settle(true, None))
+}
+
+fn searchers(p: Provider) -> Searchers {
+    Searchers { chat: Some(p), own: cheap(p), slot: None, others: [Provider::Anthropic, Provider::Openai, Provider::Google, Provider::Vertex].into_iter().filter(|x| *x != p).filter_map(cheap).collect() }
+}
+
 fn setup<'a>(root: &'a Path, real: bool, provider: Provider, key: &'a dyn Fn(ApiKey) -> Option<String>) -> Setup<'a> {
-    Setup { root, real, provider, key, vertex: None, budget_usd: 30.0, prices: Prices::default(), conversation: None, seen: Vec::new() }
+    Setup { root, real, searchers: searchers(provider), key, vertex: None, budget_usd: 30.0, prices: Prices::default(), conversation: None, seen: Vec::new() }
 }
 
 const BULLETIN: &str = "https://fixture.example.invalid/stats/bulletin-2024.html";
@@ -246,7 +264,26 @@ fn each_provider_uses_its_own_search_then_tavily_then_borrows_one() {
     let w = kit(&setup(&dir, true, Provider::Vertex, &none));
     assert!(w.search.is_none());
     let e = search(&w, "x", 3, &AtomicBool::new(false)).unwrap_err();
-    assert!(e.contains("设置 › 模型与费用"), "{e}");
+    assert!(e.contains("设置 › API 接口"), "{e}");
+    // 1.3.4：新接口用自己的；DeepSeek 先用「联网搜索」预设的（Ember → Meta），说不用说
+    let w = kit(&setup(&dir, true, Provider::Meta, &all));
+    assert_eq!((w.engine.as_str(), w.note.is_none()), ("Meta 网页搜索", true));
+    let mut s = setup(&dir, true, Provider::Deepseek, &all);
+    s.searchers.slot = cheap(Provider::Meta);
+    let w = kit(&s);
+    assert_eq!((w.engine.as_str(), w.note.is_none()), ("Meta 网页搜索", true));
+    assert_eq!(w.backup.as_ref().map(|b| b.1.as_str()), Some("Tavily"));
+    // 阿里云、阶跃
+    for (id, engine) in [("aliyun/qwen4-max", "阿里云联网搜索"), ("stepfun/step-5", "阶跃搜索")] {
+        let m = catalog::model(id).unwrap();
+        let mut s = setup(&dir, true, m.provider, &all);
+        s.searchers.own = Some(m.settle(true, None));
+        assert_eq!(kit(&s).engine, engine, "{id}");
+    }
+    // 种网址：不搜
+    let mut s = setup(&dir, true, Provider::Anthropic, &all);
+    s.searchers = Searchers::default();
+    assert!(kit(&s).search.is_none());
 }
 
 #[test]

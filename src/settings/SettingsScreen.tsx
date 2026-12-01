@@ -1,4 +1,5 @@
-// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），八页：角色、技能、知识库与检索、模型与费用、Word 与引文、导入、数据、外观。
+// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），十页：角色、技能、知识库与检索、API 接口、模型预设、用量与费用、Word 与引文、导入、数据、外观
+// （1.3.4 把「模型与费用」分成三页，decisions/0051）。
 // 原来八页的内容（SettingsPage 的各块）分进这几页；角色、外观、知识库的管理是 1.0.2 新的，导入 1.0.3 从文献库挪过来。
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -9,14 +10,20 @@ import { useNav, roleTone, type SetSection } from "@/app/nav";
 import { branch, labelDelay } from "@/app/branch";
 import { SettingsPage, type SettingsSection } from "@/settings/SettingsPage";
 import { ImportPage } from "@/import/ImportPage";
-import { ModelSettings } from "@/settings/ModelSettings";
+import { ApiSettings } from "@/settings/ApiSettings";
+import { PresetSettings } from "@/settings/PresetSettings";
+import { UsageSettings } from "@/settings/UsageSettings";
+import { presetOptions } from "@/chat/PresetPicker";
+import { Select } from "@/shared/controls";
 import { warmWater } from "@/app/water";
 
 const PAGES: { id: SetSection; name: string; line: string; blocks?: [SettingsSection, string][] }[] = [
   { id: "roles", name: "角色", line: "请谁来答：每个角色有自己的说话方式、默认的知识库和常用的技能。" },
-  { id: "skills", name: "技能", line: "对话里用 / 点名的技能：用哪个模型、想得多深、怎么检索。", blocks: [["research", "事实调查"], ["concept", "概念研究"], ["format", "排版"]] },
+  { id: "skills", name: "技能", line: "对话里用 / 点名的技能：怎么检索、怎么核对。用哪个模型在「模型预设」里选。", blocks: [["research", "事实调查"], ["concept", "概念研究"], ["format", "排版"]] },
   { id: "kb", name: "知识库与检索", line: "知识库是文献库和对话之间的一层；回答时在你勾的库里找。" },
-  { id: "keys", name: "模型与费用", line: "用哪家的模型、每个月最多花多少；花了多少一直看得见。" },
+  { id: "keys", name: "API 接口", line: "十个模型接口和两把别的密钥：存进钥匙串，随时换、随时清掉。" },
+  { id: "presets", name: "模型预设", line: "模型和它的参数只在这里定；别处都只选预设，一眼看得出哪个适合干什么。" },
+  { id: "usage", name: "用量与费用", line: "每个月最多花多少；花了多少、花在哪，一直看得见。" },
   { id: "word", name: "Word 与引文", line: "Word 里的 Pith 选项卡、引文样式、把 Zotero 的引文换过来。", blocks: [["word", ""]] },
   { id: "import", name: "导入", line: "把 Zotero 库、BibTeX、RIS 里的文献搬进文献库；原来的文件一个字也不动。" },
   { id: "data", name: "数据", line: "数据放在哪、备份和恢复、整库导出、联网补全。", blocks: [["general", "数据目录"], ["backup", "备份与导出"], ["library", "联网补全"]] },
@@ -70,7 +77,9 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
           {page.id === "roles" && <Roles />}
           {page.id === "kb" && <KnowledgeBases />}
           {page.id === "look" && <Appearance />}
-          {page.id === "keys" && <ModelSettings />}
+          {page.id === "keys" && <ApiSettings />}
+          {page.id === "presets" && <PresetSettings />}
+          {page.id === "usage" && <UsageSettings />}
           {page.id === "import" && <ImportPage onDone={() => nav.go("lib")} />}
           {page.blocks?.map(([s, title]) => (
             <section key={s} className="set-block">
@@ -93,6 +102,9 @@ function Roles() {
   const ui = useUi();
   const qc = useQueryClient();
   const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList });
+  // 1.3.4：角色指定的是预设（`model` 存预设的 id；空着跟「对话」那一格），decisions/0051
+  const models = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 30_000 });
+  const presetName = (id: string) => models.data?.presets.find((p) => p.id === id)?.name;
   const list = roles.data ?? [];
   const [sel, setSel] = useState<string>("pith");
   const [draft, setDraft] = useState<Role | null>(null);
@@ -147,7 +159,17 @@ function Roles() {
           <textarea className="pith-field" placeholder="它是谁、怎么说话、先做什么后做什么（工具和边界由 Pith 管，这里只写做事方式）" value={draft.prompt} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} />
           <div className="grid grid-cols-2 gap-3">
             <input className="pith-field" placeholder="默认知识库，例如：在读的那本书" value={draft.kb} onChange={(e) => setDraft({ ...draft, kb: e.target.value })} />
-            <input className="pith-field" placeholder="偏好的模型，例如 anthropic/claude-opus-5-5（空着跟设置）" value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} />
+            {models.data ? (
+              <Select
+                variant="field"
+                value={presetName(draft.model) ? draft.model : ""}
+                onChange={(v) => setDraft({ ...draft, model: v })}
+                menuClassName="prs-menu"
+                options={[{ value: "", label: "跟着「对话」那一格", hint: "设置 › 模型预设 › 用在哪" }, ...presetOptions(models.data, false)]}
+              />
+            ) : (
+              <span />
+            )}
           </div>
           <input className="pith-field" placeholder="常用技能，用顿号隔开" value={draft.skills.join("、")} onChange={(e) => setDraft({ ...draft, skills: e.target.value.split(/[、,，]/).map((s) => s.trim()).filter(Boolean) })} />
           <div className="flex gap-2 pt-2">
@@ -180,8 +202,8 @@ function Roles() {
             <dl className="kv">
               <dt>默认知识库</dt>
               <dd>{r.kb || "跟着对话"}</dd>
-              <dt>偏好的模型</dt>
-              <dd>{r.model || "跟随全局"}</dd>
+              <dt>用哪个预设</dt>
+              <dd>{presetName(r.model) ?? "跟着「对话」那一格"}</dd>
               <dt>常用技能</dt>
               <dd>{r.skills.length ? r.skills.join(" · ") : "全部"}</dd>
             </dl>

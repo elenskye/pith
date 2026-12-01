@@ -1,9 +1,11 @@
 //! 联网（1.1.0 第 4 期，`decisions/0039`；1.3.0 第 2 期交给 engine-web，`decisions/0044`）：对话里的 `web_search`（搜）、
 //! `web_fetch`（取回一页、存快照、分段给编号 `[W12]`）、`web_find`（在一页里找字，命中处带编号）。
 //!
-//! - **搜**：有自带搜索的用自带的（Anthropic 的 Claude 网页搜索、OpenAI 的 Responses 网页搜索、Gemini 的 Google 搜索——
-//!   API Key 和 Vertex AI 都行），DeepSeek 没有自带的，用 Tavily（engine-web）；Tavily 的密钥也没有，就借别家有密钥的自带搜索，并说一声。
-//!   搜索是另一次便宜的调用（不是让主模型自己搜），所以四家用的是同一套工具、同一种结果。搜到的网址记进这段对话「出现过的网址」。
+//! - **搜**（1.3.4 起照预设，`decisions/0051`）：对话的模型所在的接口有自带搜索就用它（Claude 网页搜索、OpenAI 网页搜索、
+//!   Google 搜索——API Key 和 Vertex AI 都行、Meta 和阿里云的 Responses 网页搜索、阶跃的搜索接口、OpenRouter 的 web 插件），
+//!   Kimi 的搜索接口），发搜索的是这个接口上最便宜的预设；没有自带的（DeepSeek）用「联网搜索」那一格的预设的搜索；再不行用 Tavily（engine-web）；
+//!   都没有就借别的接口的自带搜索，并说一声。搜索是另一次便宜的调用（不是让主模型自己搜），所以各家用的是同一套工具、同一种结果。
+//!   搜到的网址记进这段对话「出现过的网址」。
 //! - **取回、找**：engine-web 的 `web_fetch`、`web_find` 工具。只取这段对话里出现过的网址（站主说过的、搜到的、读过的网页里的），
 //!   守 robots.txt；App 一份 15 分钟的缓存；脚本页在本机用 WebKit 渲染；文章分了几页接着抓、合成一篇；挡程序的验证页照实说。
 //!   本机没取到：填了 Tavily 的密钥先让 Tavily 取，再让 Claude 抓（填了 Anthropic 的密钥，`decisions/0023`）。
@@ -14,6 +16,7 @@
 //! - 开发版、测试、`?mock`：模拟的搜索和合成的网页（事实调查的「示例市」），不联网、不花钱。
 
 pub mod gemini;
+pub mod native;
 pub mod store;
 
 #[cfg(test)]
@@ -34,7 +37,7 @@ use serde_json::{Value, json};
 use crate::agent::secret::ApiKey;
 use crate::agent::usage::Prices as PithPrices;
 use crate::gateway::Provider;
-use crate::gateway::catalog;
+use crate::gateway::catalog::Pick;
 use crate::gateway::images::Image;
 use crate::net;
 use crate::research::anthropic::{Anthropic, ClaudeFetch, ClaudeSearch};
@@ -83,7 +86,8 @@ pub struct Setup<'a> {
     pub root: &'a Path,
     /// 正式版或 `PITH_REAL_MODEL=1`：真的联网
     pub real: bool,
-    pub provider: Provider,
+    /// 用谁来搜（种网址时不搜，全空）
+    pub searchers: Searchers,
     /// 拿一把密钥（没有是 None）
     pub key: &'a dyn Fn(ApiKey) -> Option<String>,
     /// Vertex AI 能用（项目填了、gcloud 登录过）时的设置
@@ -93,6 +97,44 @@ pub struct Setup<'a> {
     pub conversation: Option<&'a str>,
     /// 这段对话里已经出现过的字（站主的话、取回过的网址）：里面的网址算出现过
     pub seen: Vec<String>,
+}
+
+/// 用谁来搜：照预设挑好的（`gateway::commands::searchers`）
+#[derive(Clone, Debug, Default)]
+pub struct Searchers {
+    /// 对话的模型所在的接口
+    pub chat: Option<Provider>,
+    /// 这个接口上最便宜的预设（接口有自带搜索时用它搜）
+    pub own: Option<Pick>,
+    /// 「联网搜索」那一格的预设（对话的接口没有自带搜索时用它的）
+    pub slot: Option<Pick>,
+    /// 别的填了密钥的接口上最便宜的预设（借用）
+    pub others: Vec<Pick>,
+}
+
+/// 有没有自带的搜索
+pub fn has_native(p: Provider) -> bool {
+    p != Provider::Deepseek
+}
+
+/// 这个接口自带搜索的名字（记进调查的设置、给站主看）；没有自带的是 Tavily
+pub fn engine_id(p: Provider) -> &'static str {
+    match p {
+        Provider::Anthropic => "claude_web_search",
+        Provider::Openai => "openai_web_search",
+        Provider::Google | Provider::Vertex => "google_search",
+        Provider::Meta => "meta_web_search",
+        Provider::Aliyun => "aliyun_web_search",
+        Provider::Stepfun => "stepfun_search",
+        Provider::Openrouter => "openrouter_web_search",
+        Provider::Kimi => "kimi_search",
+        Provider::Deepseek => "tavily",
+    }
+}
+
+/// 只挑搜索（事实调查、概念研究用；账本照 `meter` 的用途记）
+pub fn search_for(s: &Setup, meter: &Arc<Meter>) -> Option<Box<dyn Search>> {
+    choose(s, meter).0
 }
 
 /// 一段对话一份「出现过的网址」（进程里记着；App 重开以后从站主的话和取回过的网页重新记）
@@ -137,31 +179,30 @@ fn label(engine: &str) -> &'static str {
         "claude_web_search" => "Claude 网页搜索",
         "openai_web_search" => "OpenAI 网页搜索",
         "google_search" => "Google 搜索",
+        "meta_web_search" => "Meta 网页搜索",
+        "aliyun_web_search" => "阿里云联网搜索",
+        "stepfun_search" => "阶跃搜索",
+        "kimi_search" => "Kimi 搜索",
+        "openrouter_web_search" => "OpenRouter 网页搜索",
         "tavily" => "Tavily",
         _ => "模拟搜索",
     }
 }
 
-fn provider_name(p: Provider) -> &'static str {
-    p.label()
-}
-
-/// 一家自带的搜索（DeepSeek 没有）
-fn native(p: Provider, s: &Setup, meter: &Arc<Meter>) -> Option<Box<dyn Search>> {
-    match p {
-        Provider::Anthropic => {
-            let key = (s.key)(ApiKey::Anthropic)?;
-            Some(Box::new(ClaudeSearch { model: Anthropic::new(None, key, catalog::helper(p).api_model, meter.clone()) }))
-        }
-        Provider::Openai => {
-            let key = (s.key)(ApiKey::Openai)?;
-            Some(Box::new(crate::concept::responses::OpenAiSearch { model: crate::concept::responses::Responses::new(None, key, catalog::helper(p).api_model, "low", meter.clone()) }))
-        }
-        Provider::Google => {
-            let key = (s.key)(ApiKey::Google)?;
-            Some(Box::new(gemini::GeminiSearch::with_key(key, catalog::helper(p).api_model, meter.clone())))
-        }
-        Provider::Vertex => s.vertex.as_ref().map(|v| Box::new(gemini::GeminiSearch::vertex(v, catalog::helper(p).api_model, meter.clone())) as Box<dyn Search>),
+/// 一个接口自带的搜索，由这个预设的模型来搜（DeepSeek、Kimi 没有；没填密钥的没有）
+fn native(pick: &Pick, s: &Setup, meter: &Arc<Meter>) -> Option<Box<dyn Search>> {
+    let api = pick.model.api_model;
+    let key = |k: ApiKey| (s.key)(k);
+    match pick.model.provider {
+        Provider::Anthropic => Some(Box::new(ClaudeSearch { model: Anthropic::new(None, key(ApiKey::Anthropic)?, api, meter.clone()) })),
+        Provider::Openai => Some(Box::new(crate::concept::responses::OpenAiSearch { model: crate::concept::responses::Responses::new(None, key(ApiKey::Openai)?, api, "low", meter.clone()) })),
+        Provider::Google => Some(Box::new(gemini::GeminiSearch::with_key(key(ApiKey::Google)?, api, meter.clone()))),
+        Provider::Vertex => s.vertex.as_ref().map(|v| Box::new(gemini::GeminiSearch::vertex(v, api, meter.clone())) as Box<dyn Search>),
+        Provider::Meta => Some(Box::new(native::ResponsesSearch { pick: *pick, key: key(ApiKey::Meta)?, meter: meter.clone() })),
+        Provider::Aliyun => Some(Box::new(native::ResponsesSearch { pick: *pick, key: key(ApiKey::Aliyun)?, meter: meter.clone() })),
+        Provider::Stepfun => Some(Box::new(native::StepSearch { key: key(ApiKey::Stepfun)?, meter: meter.clone() })),
+        Provider::Openrouter => Some(Box::new(native::OpenRouterSearch { pick: *pick, key: key(ApiKey::Openrouter)?, meter: meter.clone() })),
+        Provider::Kimi => Some(Box::new(native::KimiSearch { key: key(ApiKey::Kimi)?, meter: meter.clone() })),
         Provider::Deepseek => None,
     }
 }
@@ -178,41 +219,8 @@ pub fn kit(s: &Setup) -> Web {
         return mock(s.root, seen, Arc::new(net::Fixtures { round: 1 }));
     }
     let meter = Arc::new(Meter::new(s.root, s.budget_usd, s.prices.clone()).for_chat(s.conversation));
-    let mut search = native(s.provider, s, &meter);
-    let mut note = None;
-    if search.is_none()
-        && let Some(k) = (s.key)(ApiKey::Tavily)
-    {
-        search = Some(Box::new(Tavily::new(None, k, Depth::Basic, meter.clone())));
-        if s.provider != Provider::Deepseek {
-            note = Some(format!("{} 的自带搜索用不了，这次用 Tavily。", provider_name(s.provider)));
-        }
-    }
-    if search.is_none() {
-        for p in [Provider::Anthropic, Provider::Openai, Provider::Google, Provider::Vertex] {
-            if p == s.provider {
-                continue;
-            }
-            if let Some(x) = native(p, s, &meter) {
-                note = Some(format!("{} 没有自带的搜索，也没有填 Tavily 的密钥，这次借用 {} 的。", provider_name(s.provider), label(&x.engine())));
-                search = Some(x);
-                break;
-            }
-        }
-    }
+    let (search, note, backup) = choose(s, &meter);
     let engine = search.as_ref().map(|x| label(&x.engine()).to_string()).unwrap_or_default();
-    // 自带的搜索这次搜不了时借谁的：Tavily，再不行别家自带的（1.1.0 验收：Google 免费层不给 Google 搜索）
-    let backup = if note.is_none() && search.is_some() {
-        (s.key)(ApiKey::Tavily)
-            .map(|k| Box::new(Tavily::new(None, k, Depth::Basic, meter.clone())) as Box<dyn Search>)
-            .or_else(|| [Provider::Anthropic, Provider::Openai, Provider::Google, Provider::Vertex].into_iter().filter(|p| *p != s.provider && !(matches!(s.provider, Provider::Google | Provider::Vertex) && matches!(p, Provider::Google | Provider::Vertex))).find_map(|p| native(p, s, &meter)))
-            .map(|x| {
-                let name = label(&x.engine()).to_string();
-                (x, name)
-            })
-    } else {
-        None
-    };
     let claude = (s.key)(ApiKey::Anthropic).map(|k| ClaudeFetch { model: Anthropic::new(None, k, crate::research::anthropic::FETCH_MODEL, meter.clone()) });
     // engine-web：Ureq、WebKit 渲染（Mac 上）、App 一份缓存、每站 1.5 s；工具包里的调用都算模型发起的（守 robots.txt）
     let mut w = engine_web::tools::Web::default();
@@ -240,6 +248,51 @@ pub fn kit(s: &Setup) -> Web {
         image_opts: FetchOptions { max_bytes: IMAGE_MAX_BYTES, follow_other_sites: true, ..net::options() },
         images_dir,
     }
+}
+
+/// 挑这一回的搜索：自己接口的 → 「联网搜索」预设的 → Tavily → 借别的接口的；
+/// 还有一个后备（自带的这次搜不了时借谁的：Tavily，再不行别的接口自带的；1.1.0 验收：Google 免费层不给 Google 搜索）
+#[allow(clippy::type_complexity)]
+fn choose(s: &Setup, meter: &Arc<Meter>) -> (Option<Box<dyn Search>>, Option<String>, Option<(Box<dyn Search>, String)>) {
+    let w = &s.searchers;
+    let Some(chat) = w.chat else { return (None, None, None) };
+    let tavily = || (s.key)(ApiKey::Tavily).map(|k| Box::new(Tavily::new(None, k, Depth::Basic, meter.clone())) as Box<dyn Search>);
+    let mut search = w.own.as_ref().filter(|_| has_native(chat)).and_then(|p| native(p, s, meter));
+    let mut note = None;
+    if search.is_none()
+        && let Some(x) = w.slot.as_ref().filter(|p| p.model.provider != chat).and_then(|p| native(p, s, meter))
+    {
+        if has_native(chat) {
+            note = Some(format!("{} 的自带搜索用不了，这次用「联网搜索」预设的 {}。", chat.label(), label(&x.engine())));
+        }
+        search = Some(x);
+    }
+    if search.is_none()
+        && let Some(x) = tavily()
+    {
+        // 对话的接口本来就没有自带搜索（DeepSeek、Kimi）、又没有能用的「联网搜索」预设：用 Tavily 是常态，不用说
+        note = has_native(chat).then(|| format!("{} 的自带搜索用不了，这次用 Tavily。", chat.label()));
+        search = Some(x);
+    }
+    if search.is_none() {
+        for p in &w.others {
+            if let Some(x) = native(p, s, meter) {
+                note = Some(format!("{} 没有能用的搜索，也没有填 Tavily 的密钥，这次借用 {} 的。", chat.label(), label(&x.engine())));
+                search = Some(x);
+                break;
+            }
+        }
+    }
+    let used = search.as_ref().map(|x| x.engine()).unwrap_or_default();
+    let backup = search
+        .is_some()
+        .then(|| tavily().filter(|_| used != "tavily").or_else(|| w.slot.iter().chain(&w.others).filter_map(|p| native(p, s, meter)).find(|x| x.engine() != used && !(used == "google_search" && x.engine() == "google_search"))))
+        .flatten()
+        .map(|x| {
+            let name = label(&x.engine()).to_string();
+            (x, name)
+        });
+    (search, note, backup)
 }
 
 /// 模拟的联网：模拟的搜索，网页由 `transport` 给（开发版是事实调查的合成网页），不查内网、不记账
@@ -280,7 +333,7 @@ pub fn search(web: &Web, query: &str, limit: usize, cancel: &AtomicBool) -> Resu
         return Err("要给搜索词。".into());
     }
     let Some(engine) = &web.search else {
-        return Err("联网搜索用不了：这一家没有自带的搜索，也没有填 Tavily 或别家的密钥。到「设置 › 模型与费用」填一把。".into());
+        return Err("联网搜索用不了：这个接口没有自带的搜索，「联网搜索」的预设也用不了，也没有填 Tavily 或别家的密钥。到「设置 › API 接口」填一把。".into());
     };
     // 一次最多 20 条（1.3.2 从 10 条放开，`decisions/0048`）
     let n = limit.clamp(1, 20);

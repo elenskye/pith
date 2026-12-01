@@ -86,7 +86,7 @@ pub fn call(ctx: &Ctx, req: &Request, typical_output: u64) -> Result<(String, Ca
         }
     }
     let record = |model: &str, tokens: usage::Tokens, estimated: bool, note: Option<String>, request_id: Option<String>| -> Result<Call, String> {
-        let c = Call { at: ctx.now.clone(), purpose: req.purpose.to_string(), provider: usage::PROVIDER_ANTHROPIC.into(), kind: usage::KIND_MODEL.into(), searches: 0, model: model.to_string(), tokens, cost_usd: if mock { 0.0 } else { usage::cost_usd(model, &tokens) }, estimated, mock, note, request_id, conversation: None };
+        let c = Call { at: ctx.now.clone(), purpose: req.purpose.to_string(), provider: ctx.model.provider().into(), kind: usage::KIND_MODEL.into(), searches: 0, model: model.to_string(), tokens, cost_usd: if mock { 0.0 } else { usage::cost_usd(model, &tokens) }, estimated, mock, note, request_id, conversation: None };
         ledger.append(&c)?;
         Ok(c)
     };
@@ -277,12 +277,20 @@ fn status(state: &AppState, agent: &AgentState) -> AgentStatus {
         }
         Err(e) => (Vec::new(), Some(e)),
     };
-    let p = usage::price(usage::MODEL);
+    // 1.3.4：模型是「Word 排版」那一格的预设
+    let preset = crate::gateway::presets::load(state);
+    let pick = preset.pick(crate::gateway::presets::Slot::Format);
+    let p = usage::price(pick.model.api_model);
     AgentStatus {
         mock: !use_real_model(),
-        has_key: agent.secret.known_present(setting(state, KEY_SAVED).as_deref() == Some("1")),
+        // 这个预设的接口填了密钥没有（Anthropic 的在这里；别的看「填过」的记号，开发版有密钥文件也算）
+        has_key: match crate::gateway::keys::key_of(pick.model.provider) {
+            None => true,
+            Some(secret::ApiKey::Anthropic) => agent.secret.known_present(setting(state, KEY_SAVED).as_deref() == Some("1")),
+            Some(k) => setting(state, crate::research::commands::key_saved_setting(k)).as_deref() == Some("1") || std::env::var_os(secret::KEY_FILE_ENV).is_some_and(|v| !v.is_empty()),
+        },
         key_place: agent.secret.place(),
-        model: usage::MODEL.into(),
+        model: preset.of(crate::gateway::presets::Slot::Format).map(|x| x.name.clone()).unwrap_or_else(|| pick.model.label.into()),
         price_input: p.input,
         price_output: p.output,
         budget_usd: budget(state),
@@ -588,8 +596,17 @@ fn with_model<T>(app: &AppHandle, state: &AppState, agent: &AgentState, f: impl 
     let _busy = Busy(&agent.busy);
     agent.cancel.store(false, Ordering::SeqCst);
     let real = use_real_model();
-    let key = if real { agent.secret.load()?.ok_or_else(|| "还没有填 Anthropic API 密钥。到「设置 › 密钥与费用」填写后再试。".to_string())? } else { String::new() };
-    let model: Box<dyn Model> = if real { Box::new(claude::Anthropic::default()) } else { Box::new(claude::Mock { fail: None, delay: std::time::Duration::from_millis(1200) }) };
+    // 1.3.4：用「Word 排版」那一格的预设（`decisions/0051`），经网关发；开发版照旧是模拟的
+    let key = String::new();
+    let model: Box<dyn Model> = if real {
+        let pick = crate::gateway::presets::load(state).pick(crate::gateway::presets::Slot::Format);
+        if !crate::gateway::commands::ready(app, state, pick.model.provider) {
+            return Err(crate::gateway::commands::not_ready(pick.model.provider));
+        }
+        Box::new(crate::gateway::port::FormatPort { model: crate::gateway::commands::http_model(app, state, pick)?, pick })
+    } else {
+        Box::new(claude::Mock { fail: None, delay: std::time::Duration::from_millis(1200) })
+    };
     let progress = |p: Progress| {
         let _ = app.emit(PROGRESS_EVENT, serde_json::json!({ "thinkingChars": p.thinking_chars, "outputChars": p.output_chars }));
     };

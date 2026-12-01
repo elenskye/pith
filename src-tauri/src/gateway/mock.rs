@@ -123,6 +123,6 @@ impl Model for MockModel {
         let stop = turn.stop.unwrap_or(if turn.calls.is_empty() { Stop::EndTurn } else { Stop::ToolUse });
         let out = crate::agent::usage::estimate_tokens(&format!("{}{}{:?}", turn.text, turn.reasoning, turn.calls));
         let tokens = Tokens { input: req.input_estimate(), output: out, ..Default::default() };
-        Ok(Reply { message: Message { role: Role::Assistant, parts }, stop, tokens, model: self.spec.api_model.into(), request_id: None, refusal: None })
+        Ok(Reply { message: Message { role: Role::Assistant, parts }, stop, tokens, model: self.spec.api_model.into(), request_id: None, refusal: None, cost_usd: None })
     }
 }

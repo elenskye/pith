@@ -94,7 +94,7 @@ pub enum Ending {
 /// 循环的上限（1.3.2 放开，`decisions/0048`）。每次请求的输出上限不在这里：照模型的最大输出（`catalog::stream_max_output`）
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// 最多几轮（到了再给一轮不许调工具的，让模型收尾）；设置 › 模型与费用里能改（`ROUNDS_MIN..=ROUNDS_MAX`）
+    /// 最多几轮（到了再给一轮不许调工具的，让模型收尾）；设置 › 用量与费用里能改（`ROUNDS_MIN..=ROUNDS_MAX`）
     pub rounds: usize,
     /// 一次回答最多派几个子代理
     pub subagents: usize,
@@ -207,6 +207,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             effort: ctx.effort.map(str::to_string),
             no_tools: last,
             cache_key: ctx.conversation.map(str::to_string),
+            json_schema: None,
         };
         // 输出上限照这个模型官方的最大（思考算在里面）；输入长时让出位置，不超过上下文。上下文不截断（`decisions/0048`）
         req.max_output_tokens = crate::gateway::catalog::stream_max_output(ctx.model.spec(), req.input_estimate());
@@ -233,7 +234,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             Err(e) => {
                 if let Some(t) = &e.spent {
                     out.add_tokens(t);
-                    out.cost_usd += ctx.meter.row(ctx.model.spec().api_model).usd(t);
+                    out.cost_usd += ctx.meter.row_for(ctx.model.spec(), ctx.model.spec().api_model).usd(t);
                 }
                 out.ending = ending_of(e.kind);
                 out.note = Some(match (e.kind, &e.spent) {

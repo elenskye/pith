@@ -56,8 +56,10 @@ pith/
 │       ├── backup.rs           VACUUM INTO 快照、daily / manual / before-*、清理规则；恢复用的检查、整库复制（backup API）；
 │       │                       还有备份用到的附件文件不删（sweep_files）
 │       ├── common.rs           Tx（SAVEPOINT 嵌套事务）、ULID uid
-│       ├── gateway/            模型网关（1.1.0，`decisions/0036`）：mod（中立的消息和片段、Model 接口）、catalog（每家三档、价格表）、
-│       │                       anthropic / openai / deepseek / gemini（四条线协议的编码和流）、http（地址、认证、重试、能停）、vertex（项目、gcloud ADC）、
+│       ├── gateway/            模型网关（1.1.0，`decisions/0036`；1.3.4 预设制、十个接口，`0051`）：mod（中立的消息和片段、Model 接口、十个接口）、
+│       │                       catalog（站主填的模型、推荐的模型、价格、人民币折算）、presets（预设、用在哪）、
+│       │                       anthropic / openai（含 Meta）/ chat（DeepSeek、阿里云、阶跃、Kimi、OpenRouter）/ gemini（线协议的编码和流）、
+│       │                       http（地址、认证、重试、能停）、vertex（项目、gcloud ADC）、port（旧流程经网关发预设、要 JSON）、
 │       │                       keys（几把密钥放哪）、meter（月上限、记账）、mock（模拟模型）、commands（`model_*`、`usage_summary`）
 │       ├── chat/               对话、角色（1.0.2，`0031`）：store（对话、消息、角色；内置四个角色；对话历史并上以前的调查和研究）、
 │       │                       run（一回回答：后台跑 Agent 循环、`chat_live` 给进度、跑完存成一条消息，回答里的段落编号换成 [n] 和页边注；
@@ -167,15 +169,16 @@ pith/
    ─▶ 记一行账（回报的模型 × 价格表，含缓存读写；对话 uid）─▶ Reply（中立的消息、停的原因、用量）
 ```
 
-- 选模型：设置里一家 + 一档（`model.prefs`）；`catalog::tier(家, 档)` 给模型和 effort。Vertex 的项目、区域在 `model.vertex.*`，令牌由 gcloud 换。
-- 输出上限（1.3.2，`decisions/0048`）：流式请求（对话、子代理）照模型清单里官方的最大输出发（`catalog::stream_max_output`，输入长时让出位置、不超过上下文），不流式的小调用各写各的；刷新拿到的模型接口没报上限就照同一系列推断（`catalog::series_of`）；按日子换价的在 `catalog::CHANGES`，账本照调用那天的价。一回最多几轮在设置 `chat.rounds`（默认 40，5–200）。
+- 预设制（1.3.4，`decisions/0051`）：模型是站主在设置里填的（`model.defs`，第一次读时填好推荐的），预设 = 模型 + 想不想、想多深 + 说明（`model.presets`），「用在哪」八格各选一个预设（`model.slots`）。别处只认预设：`gateway::commands::pick(app, state, Slot)`、`picks`（对话、子代理；角色可指定预设）；旧流程（事实调查、概念研究、排版）经 `gateway::port` 发。模型登记成 `&'static ModelSpec`（同样的内容不再造一份），推荐的总能按 id 找到。人民币价按 `model.cny_per_usd` 折美元记账。Vertex 的项目、区域在 `model.vertex.*`，令牌由 gcloud 换。
+- 十个接口：Anthropic（Messages）、OpenAI 和 Meta（Responses，`openai.rs`）、Gemini 和 Vertex（`gemini.rs`）、DeepSeek / 阿里云（北京）/ 阶跃（中国站）/ Kimi（中国站）/ OpenRouter（Chat Completions 的方言，`chat.rs`）。每家思考的写法、放回、缓存命中的字段见 `0051` 的表。
+- 输出上限（1.3.2，`decisions/0048`）：流式请求（对话、子代理、旧流程）照模型填的最大输出发（`catalog::stream_max_output`，输入长时让出位置、不超过上下文），不流式的小调用各写各的。OpenRouter 报了 `usage.cost` 就照它记账。一回最多几轮在设置 `chat.rounds`（默认 40，5–200）。
 - 私有数据（思考签名、密文、Gemini 的 thought signature、Anthropic 回退的块）只回放给同一来源；换了模型就丢掉。
 - 开发版、测试、`?mock` 用模拟模型（不联网、不花钱，账本记「模拟」）；正式版或 `PITH_REAL_MODEL=1` 用真接口。
 
 ## Agent 循环（1.1.0，`decisions/0037`）
 
 ```
-站主一句 ─▶ chat::run：拼出给模型看的对话（sent + transcript，只往后追加）、提示分层（App 规矩 + 插件 | 角色）、选模型（设置里的对话模型、子代理模型，思考照设置里每个模型定的，`0041`）
+站主一句 ─▶ chat::run：拼出给模型看的对话（sent + transcript，只往后追加）、提示分层（App 规矩 + 插件 | 角色）、选预设（「对话」那一格或角色指定的、「子代理」那一格的，`0051`）
    ─▶ harness::run：调模型（gateway::meter::send，流式）─▶ 有工具调用？─ 只读的并行跑（计算、查文献库、子代理）、问题卡 / 交付卡按顺序 ─▶ 结果接回去 ─▶ 下一轮
    ─▶ 停（写完 / 问了 / 轮数 / 打转 / 月上限 / 拒答 / 截断 / 停 / 出错）─▶ Outcome（正文、状态行、问题卡、交付卡、transcript、花费）─▶ 存成一条消息
 ```
