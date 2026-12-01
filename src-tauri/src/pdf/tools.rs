@@ -27,7 +27,8 @@ use crate::research::meter::Meter;
 /// 给模型的（顺序固定：缓存的前缀里不能变）
 pub const NAMES: [&str; 9] = ["pdf_info", "pdf_read", "pdf_render", "pdf_find", "pdf_outline", "pdf_annotations", "pdf_mathpix_quote", "pdf_mathpix", "pdf_ocr"];
 /// `pdf_read` 一次最多附几张页图
-pub const MAX_IMAGES: u64 = 4;
+/// 一次最多附几张页图（1.3.2 从 4 张放开到 8 张，`decisions/0048`）
+pub const MAX_IMAGES: u64 = 8;
 /// 页图最长边（Claude 建议的上限）
 const MAX_SIDE: u64 = 1568;
 

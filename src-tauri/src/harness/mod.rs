@@ -91,11 +91,11 @@ pub enum Ending {
     Error,
 }
 
+/// 循环的上限（1.3.2 放开，`decisions/0048`）。每次请求的输出上限不在这里：照模型的最大输出（`catalog::stream_max_output`）
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// 最多几轮（到了再给一轮不许调工具的，让模型收尾）
+    /// 最多几轮（到了再给一轮不许调工具的，让模型收尾）；设置 › 模型与费用里能改（`ROUNDS_MIN..=ROUNDS_MAX`）
     pub rounds: usize,
-    pub max_output: u32,
     /// 一次回答最多派几个子代理
     pub subagents: usize,
     /// 同时跑几个
@@ -106,9 +106,14 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { rounds: 16, max_output: 16_000, subagents: 12, parallel: 3, sub_rounds: 8 }
+        Limits { rounds: ROUNDS_DEFAULT, subagents: 12, parallel: 8, sub_rounds: 16 }
     }
 }
+
+/// 一回最多几轮：默认 40（照 Peck），设置里能改 5–200
+pub const ROUNDS_DEFAULT: usize = 40;
+pub const ROUNDS_MIN: usize = 5;
+pub const ROUNDS_MAX: usize = 200;
 
 /// 循环要用的东西（不碰 Tauri，测试直接调）
 pub struct Ctx<'a> {
@@ -194,15 +199,17 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
         } else {
             crate::gateway::images::strip(&mut messages);
         }
-        let req = Request {
+        let mut req = Request {
             system: system.to_vec(),
             tools: specs.clone(),
             messages,
-            max_output_tokens: ctx.limits.max_output,
+            max_output_tokens: 0,
             effort: ctx.effort.map(str::to_string),
             no_tools: last,
             cache_key: ctx.conversation.map(str::to_string),
         };
+        // 输出上限照这个模型官方的最大（思考算在里面）；输入长时让出位置，不超过上下文。上下文不截断（`decisions/0048`）
+        req.max_output_tokens = crate::gateway::catalog::stream_max_output(ctx.model.spec(), req.input_estimate());
         let mut streamed = false;
         let sent = meter::send(
             ctx.model,

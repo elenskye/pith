@@ -8,7 +8,11 @@
 //!   （`../personal-cli-studio/peck/src-tauri/defaults/prices.json`）。DeepSeek 是人民币价，按 1 美元 = 6.7 元、一律按高峰（×2）折成美元、
 //!   凑整到分（和 v0.3 账本里的 0.30 / 1.20 一样），宁可多记。刷新拿到的、清单里没有价的按最贵的估（`priced: false`）。
 //! - 缓存：读、写各有单价；超过 `above` 个 token 的请求整条换一档（Haiku 5.5 的 10 万、OpenAI 的 27.2 万）。
+//!   哪天起换价的（Gemini 4 的 2026-12-01、Gemini 3.8 Flash 的 2027-01-01）记在 `CHANGES`，账本照调用那天的价记（`price_at`）。
 //! - 设置里覆盖的单价（`usage::Prices`）只改输入、输出价，缓存的照这里的比例跟着变。
+//! - 输出上限（1.3.2，`decisions/0048`）：`max_output` 是官方文档写的最大输出（思考算在里面），对话、子代理这些流式请求照它发
+//!   （`stream_max_output`，输入太长时让出位置、不超过上下文）；不流式的小调用各自写小上限。上下文都不用另开：Claude、GPT、
+//!   Gemini、DeepSeek 默认就是整个窗口。每个模型的数和出处在 `decisions/0048`。
 
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
@@ -91,7 +95,10 @@ pub struct ModelSpec {
     pub api_model: &'static str,
     pub label: &'static str,
     pub context: u64,
+    /// 一次最多输出多少（思考算在里面），官方文档写的最大值
     pub max_output: u32,
+    /// 上下文和输出上限是哪来的：自带清单（对着官方文档核过）、接口报的、照同一系列推断的
+    pub limits: Source,
     pub thinking: Thinking,
     /// Anthropic：关掉思考时 `thinking.type` 写什么（`disabled`，或 Sonnet 5.5 的 `between_tools`）
     #[serde(skip)]
@@ -133,6 +140,7 @@ const fn builtin(id: &'static str, provider: Provider, api_model: &'static str, 
         label,
         context: 1_000_000,
         max_output,
+        limits: Source::Builtin,
         thinking,
         off: None,
         efforts,
@@ -161,15 +169,34 @@ const SOL: PriceRow = PriceRow { base: rate(2.0, 10.0, 0.10, 2.5), above: Some((
 const TERRA: PriceRow = PriceRow { base: rate(1.0, 5.0, 0.05, 1.25), above: Some((272_000, rate(2.0, 7.5, 0.10, 2.5))) };
 const LUNA: PriceRow = PriceRow { base: rate(0.10, 0.50, 0.01, 0.125), above: Some((272_000, rate(0.20, 0.75, 0.02, 0.25))) };
 const DS_FLASH: PriceRow = flat(rate(0.30, 1.20, 0.006, 0.30));
-const DS_PRO: PriceRow = flat(rate(1.35, 4.05, 0.045, 1.35));
-const G_CARBON: PriceRow = flat(rate(2.0, 10.0, 0.10, 2.0));
+const DS_PRO: PriceRow = flat(rate(1.32, 3.96, 0.044, 1.32));
+/// Gemini 4 Carbon、Argon：2026-12-01 起的价（之前 $2 / $10，见 `CHANGES`）；只有隐式缓存
+const G_CARBON: PriceRow = flat(rate(4.0, 20.0, 0.20, 4.0));
+const G_CARBON_NOV: PriceRow = flat(rate(2.0, 10.0, 0.10, 2.0));
+/// Gemini 3.8 Flash：到 2026-12-31 的价（2027-01-01 起翻倍，见 `CHANGES`）
 const G_FLASH: PriceRow = flat(rate(0.75, 3.75, 0.075, 0.75));
+const G_FLASH_2027: PriceRow = flat(rate(1.50, 7.50, 0.15, 1.50));
 const G_LITE: PriceRow = flat(rate(0.30, 2.50, 0.03, 0.30));
+
+/// 哪天起换价：`(发给供应商的名字, 这一天起（含）, 换成的价)`；那天以前用 `before` 那一行（清单里写的是现在的价）
+struct Change {
+    api_model: &'static str,
+    from: &'static str,
+    before: Option<PriceRow>,
+    after: Option<PriceRow>,
+}
+
+/// Google 价目页（2026-12-01 查的）：Gemini 4 Carbon、Argon 2026-12-01 起 $4 / $20；Gemini 3.8 Flash 2027-01-01 起 $1.50 / $7.50
+static CHANGES: &[Change] = &[
+    Change { api_model: "gemini-4-carbon", from: "2026-12-01", before: Some(G_CARBON_NOV), after: None },
+    Change { api_model: "gemini-4-argon", from: "2026-12-01", before: Some(G_CARBON_NOV), after: None },
+    Change { api_model: "gemini-3.8-flash", from: "2027-01-01", before: None, after: Some(G_FLASH_2027) },
+];
 
 use Provider::{Anthropic as A, Deepseek as D, Google as G, Openai as O, Vertex as V};
 use Thinking::{Always, Switch};
 
-/// 自带的清单：每家从强到弱。2026-11-27 核过：Anthropic 的思考和深浅照 Models API 的 capabilities；
+/// 自带的清单：每家从强到弱。上下文、输出上限、价 2026-12-01 对着官方文档核过（`decisions/0048`）。2026-11-27 核过：Anthropic 的思考和深浅照 Models API 的 capabilities；
 /// OpenAI 的照接口拒收 `minimal` 时列出的档位（`none` 在里面就是能关）；Gemini 3.5 Flash Lite 认 `minimal`。
 pub static MODELS: &[ModelSpec] = &[
     // Anthropic（官方价目；缓存写按 5 分钟的 1.25 倍）。Opus、Fable 关不掉思考；Sonnet 5.5 关是 between_tools，Haiku 5.5 是 disabled（都只在 high 以下）
@@ -182,16 +209,17 @@ pub static MODELS: &[ModelSpec] = &[
     ModelSpec { main: true, context: 1_050_000, ..builtin("openai/gpt-6.2-sol", O, "gpt-6.2-sol", "GPT-6.2 Sol", 128_000, Always, GPT_EFFORTS, "medium", SOL) },
     ModelSpec { context: 1_050_000, ..builtin("openai/gpt-6.1-terra", O, "gpt-6.1-terra", "GPT-6.1 Terra", 128_000, Switch, GPT_EFFORTS, "medium", TERRA) },
     ModelSpec { context: 1_050_000, ..builtin("openai/gpt-6-luna", O, "gpt-6-luna", "GPT-6 Luna", 128_000, Switch, GPT_EFFORTS, "low", LUNA) },
-    // DeepSeek（人民币价折美元，按高峰算）
+    // DeepSeek（官方价目页的美元价，按高峰算：01:00–04:00、06:00–10:00 UTC 的工作日是高峰，别的时间半价）
     ModelSpec { strong: true, context: 1_048_576, ..builtin("deepseek/deepseek-v4-pro", D, "deepseek-v4-pro", "DeepSeek V4 Pro", 393_216, Switch, DEEPSEEK_EFFORTS, "high", DS_PRO) },
     ModelSpec { main: true, context: 1_048_576, ..builtin("deepseek/deepseek-flash", D, "deepseek-flash", "DeepSeek V4.1 Flash", 393_216, Switch, DEEPSEEK_EFFORTS, "high", DS_FLASH) },
-    // Google Gemini（API Key）。3.x、4 的思考关不掉，最浅是 minimal / low
-    ModelSpec { strong: true, context: 1_048_576, ..builtin("google/gemini-4-carbon", G, "gemini-4-carbon", "Gemini 4 Carbon", 32_768, Always, GEMINI_EFFORTS, "high", G_CARBON) },
-    ModelSpec { context: 1_048_576, ..builtin("google/gemini-4-argon", G, "gemini-4-argon", "Gemini 4 Argon", 32_768, Always, GEMINI_EFFORTS, "high", G_CARBON) },
+    // Google Gemini（API Key）。3.x、4 的思考关不掉，最浅是 minimal / low。输出照 generateContent 的上限 65,536
+    // （Gemini 4 的 long decode 能到 1,048,576，但只在 Interactions API 上，Pith 没接，`decisions/0048`）
+    ModelSpec { strong: true, context: 1_048_576, ..builtin("google/gemini-4-carbon", G, "gemini-4-carbon", "Gemini 4 Carbon", 65_536, Always, GEMINI_EFFORTS, "high", G_CARBON) },
+    ModelSpec { context: 1_048_576, ..builtin("google/gemini-4-argon", G, "gemini-4-argon", "Gemini 4 Argon", 65_536, Always, GEMINI_EFFORTS, "high", G_CARBON) },
     ModelSpec { main: true, context: 1_048_576, ..builtin("google/gemini-3.8-flash", G, "gemini-3.8-flash", "Gemini 3.8 Flash", 65_536, Always, GEMINI_EFFORTS, "medium", G_FLASH) },
     ModelSpec { context: 1_048_576, ..builtin("google/gemini-3.5-flash-lite", G, "gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", 65_536, Always, GEMINI_LITE_EFFORTS, "low", G_LITE) },
     // Vertex AI 上的 Gemini（同价）
-    ModelSpec { strong: true, context: 1_048_576, ..builtin("vertex/gemini-4-carbon", V, "gemini-4-carbon", "Gemini 4 Carbon", 32_768, Always, GEMINI_EFFORTS, "high", G_CARBON) },
+    ModelSpec { strong: true, context: 1_048_576, ..builtin("vertex/gemini-4-carbon", V, "gemini-4-carbon", "Gemini 4 Carbon", 65_536, Always, GEMINI_EFFORTS, "high", G_CARBON) },
     ModelSpec { main: true, context: 1_048_576, ..builtin("vertex/gemini-3.8-flash", V, "gemini-3.8-flash", "Gemini 3.8 Flash", 65_536, Always, GEMINI_EFFORTS, "medium", G_FLASH) },
     ModelSpec { context: 1_048_576, ..builtin("vertex/gemini-3.5-flash-lite", V, "gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", 65_536, Always, GEMINI_LITE_EFFORTS, "low", G_LITE) },
 ];
@@ -211,6 +239,9 @@ pub struct Found {
     pub off: Option<String>,
     pub efforts: Vec<String>,
     pub source: Source,
+    /// 上下文、输出上限是哪来的（1.3.2 加的；以前存的没有，照 `source` 算）
+    #[serde(default)]
+    pub limits: Option<Source>,
 }
 
 #[derive(Default)]
@@ -242,6 +273,7 @@ fn make(p: Provider, f: &Found) -> ModelSpec {
         label: leak(f.label.clone()),
         context: f.context,
         max_output: f.max_output.max(1024),
+        limits: f.limits.unwrap_or(f.source),
         thinking: f.thinking,
         off: f.off.clone().map(|o| known_effort(&o).unwrap_or_else(|| leak(o))),
         efforts,
@@ -395,7 +427,48 @@ pub fn default_pick(id: &str) -> Pick {
 
 /// 账本按供应商回报的模型名计价：清单里有的用这里的价；没有的 None（由 `usage::price` 的旧表或最贵的价接手）
 pub fn price_of(api_name: &str) -> Option<PriceRow> {
-    by_api_name(api_name).map(|m| m.price)
+    price_at(api_name, &crate::text::now_iso())
+}
+
+/// 某一天（`YYYY-MM-DD…`，只看前 10 个字）的价：清单里的价，加上那天以前、以后换价的
+pub fn price_at(api_name: &str, day: &str) -> Option<PriceRow> {
+    let m = by_api_name(api_name)?;
+    Some(dated(m, day))
+}
+
+/// 一个模型某一天的价（刷新拿到的照它自己的）
+pub fn dated(m: &ModelSpec, day: &str) -> PriceRow {
+    let day = day.get(..10).unwrap_or(day);
+    let mut row = m.price;
+    for c in CHANGES.iter().filter(|c| c.api_model == m.api_model) {
+        let pick = if day < c.from { c.before } else { c.after };
+        if let Some(r) = pick {
+            row = r;
+        }
+    }
+    row
+}
+
+/// 流式请求（对话、子代理）的输出上限：这个模型的最大输出；输入太长时让出位置，加起来不超过上下文。最少 1024
+pub fn stream_max_output(m: &ModelSpec, input_estimate: u64) -> u32 {
+    let room = m.context.saturating_sub(input_estimate);
+    (m.max_output as u64).min(room).max(1024) as u32
+}
+
+/// 刷新拿到、接口又没报上限的模型：照同一家自带清单里名字最像的那个（前缀最长，至少要连着第一个 `-` 后面两个字：
+/// `gpt-6.3-sol` 像 `gpt-6.2-sol`，`claude-opus-6` 像 `claude-opus-5-5`；`gemini-5-pro` 不像 `gemini-4-carbon`，没有）
+pub fn series_of(p: Provider, api_model: &str) -> Option<&'static ModelSpec> {
+    let common = |a: &str, b: &str| a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+    let least = api_model.find('-').map(|i| api_model[..i].chars().count() + 2).unwrap_or(usize::MAX);
+    // 一样像的取清单里靠前的（从强到弱排的；max_by_key 取最后一个，所以倒着走）
+    MODELS
+        .iter()
+        .rev()
+        .filter(|m| m.provider == p)
+        .map(|m| (common(m.api_model, api_model), m))
+        .filter(|(n, _)| *n >= least)
+        .max_by_key(|(n, _)| *n)
+        .map(|(_, m)| m)
 }
 
 /// 发送前的最坏情况：输入留一成余量（按没命中缓存算）+ 输出写满上限
@@ -459,6 +532,7 @@ mod tests {
             off: Some("disabled".into()),
             efforts: vec!["low".into(), "high".into()],
             source: Source::Api,
+            limits: None,
         };
         let known = Found { api_model: "claude-opus-5-5".into(), label: "Claude Opus 5.5".into(), ..f.clone() };
         register(Provider::Anthropic, &[known.clone(), f.clone()]);
@@ -490,6 +564,55 @@ mod tests {
         // 设置改了单价：缓存价按比例跟着
         let s = sonnet.scaled(4.0, 20.0);
         assert!((s.base.cache_read - 0.2).abs() < 1e-9 && (s.base.cache_write - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn every_model_sends_its_official_max_output() {
+        // 2026-12-01 对着官方文档核的（`decisions/0048`）
+        for m in MODELS {
+            let want = match m.provider {
+                Provider::Anthropic | Provider::Openai => 128_000,
+                Provider::Deepseek => 393_216,
+                Provider::Google | Provider::Vertex => 65_536,
+            };
+            assert_eq!(m.max_output, want, "{}", m.id);
+            assert!(m.context > m.max_output as u64 && m.limits == Source::Builtin, "{}", m.id);
+        }
+        let opus = model("anthropic/claude-opus-5-5").unwrap();
+        assert_eq!(stream_max_output(opus, 20_000), 128_000);
+        // 输入很长：让出位置，加起来不超过上下文
+        assert_eq!(stream_max_output(opus, 950_000), 50_000);
+        assert_eq!(stream_max_output(opus, 2_000_000), 1024, "最少给 1024");
+        let gpt = model("openai/gpt-6.2-sol").unwrap();
+        assert_eq!((gpt.context, stream_max_output(gpt, 900_000)), (1_050_000, 128_000));
+    }
+
+    #[test]
+    fn prices_change_on_the_day_google_said() {
+        let at = |m: &str, d: &str| price_at(m, d).unwrap().base;
+        assert_eq!((at("gemini-4-carbon", "2026-11-30T23:00:00").input, at("gemini-4-carbon", "2026-11-30").output), (2.0, 10.0));
+        assert_eq!((at("gemini-4-carbon", "2026-12-01T00:10:00").input, at("gemini-4-argon", "2026-12-01").output), (4.0, 20.0));
+        assert_eq!(at("gemini-4-carbon", "2026-12-01").cache_read, 0.20);
+        assert_eq!((at("gemini-3.8-flash", "2026-12-31").input, at("gemini-3.8-flash", "2026-12-31").output), (0.75, 3.75));
+        assert_eq!((at("gemini-3.8-flash", "2027-01-01").input, at("gemini-3.8-flash", "2027-01-01").output), (1.50, 7.50));
+        // 没换价的照清单
+        assert_eq!(at("claude-opus-5-5", "2027-06-01"), model("anthropic/claude-opus-5-5").unwrap().price.base);
+        // DeepSeek V4 Pro 照官方价目页的美元价（高峰）
+        assert_eq!((at("deepseek-v4-pro", "2026-12-01").input, at("deepseek-v4-pro", "2026-12-01").output), (1.32, 3.96));
+    }
+
+    #[test]
+    fn new_models_borrow_limits_from_their_series() {
+        let s = |p, id| series_of(p, id).map(|m| m.api_model);
+        assert!(s(Provider::Openai, "gpt-6.3-sol").is_some_and(|m| m.starts_with("gpt-6")));
+        assert_eq!(s(Provider::Anthropic, "claude-opus-6"), Some("claude-opus-5-5"));
+        assert_eq!(s(Provider::Anthropic, "claude-haiku-6"), Some("claude-haiku-5-5"));
+        assert_eq!(s(Provider::Google, "gemini-4-neon"), Some("gemini-4-carbon"));
+        assert_eq!(s(Provider::Google, "gemini-5-pro"), None, "不同代的不算一个系列");
+        assert_eq!(s(Provider::Deepseek, "deepseek-v5"), Some("deepseek-v4-pro"));
+        // 以前存的（没有 limits）照 source 算
+        let old: Found = serde_json::from_value(serde_json::json!({ "apiModel": "gpt-6.3-sol", "label": "GPT-6.3 Sol", "context": 400000, "maxOutput": 128000, "thinking": "switch", "efforts": ["low"], "source": "api" })).unwrap();
+        assert_eq!((old.limits, make(Provider::Openai, &old).limits), (None, Source::Api));
     }
 
     #[test]

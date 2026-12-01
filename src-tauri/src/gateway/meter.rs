@@ -31,9 +31,9 @@ impl Meter {
         Meter { ledger: Ledger::new(data_dir), budget_usd, prices, now: crate::text::now_iso, free: Vec::new() }
     }
 
-    /// 一个模型（供应商回报的名字）的价：清单里的，设置里改过输入、输出价的按比例换；都没有的按最贵的
+    /// 一个模型（供应商回报的名字）今天的价：清单里的（哪天起换价的照今天算），设置里改过输入、输出价的按比例换；都没有的按最贵的
     pub fn row(&self, api_model: &str) -> PriceRow {
-        let base = catalog::price_of(api_model).unwrap_or(UNKNOWN);
+        let base = catalog::price_at(api_model, &(self.now)()).unwrap_or(UNKNOWN);
         match self.prices.models.get(api_model) {
             Some(p) => base.scaled(p.input, p.output),
             None => base,

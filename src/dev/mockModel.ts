@@ -18,6 +18,8 @@ const M = (id: string, label: string, thinking: ModelView["thinking"], efforts: 
   output,
   cacheRead,
   context: 1_000_000,
+  maxOutput: id.startsWith("deepseek/") ? 393_216 : id.includes("/gemini-") ? 65_536 : 128_000,
+  limits: "builtin",
   choice: { on: true, effort },
   defaultChoice: { on: true, effort },
   custom: false,
@@ -30,8 +32,8 @@ const MODELS: Record<ModelProvider, ModelView[]> = {
     M("anthropic/claude-opus-5-5", "Claude Opus 5.5", "always", CLAUDE, "high", 4, 20, 0.2),
     M("anthropic/claude-sonnet-5-5", "Claude Sonnet 5.5", "switch", CLAUDE, "medium", 2, 10, 0.1),
     M("anthropic/claude-haiku-5-5", "Claude Haiku 5.5", "switch", CLAUDE, "low", 0.1, 0.5, 0.01),
-    M("anthropic/claude-opus-5", "Claude Opus 5", "switch", CLAUDE, "medium", 10, 50, 10, { source: "api", found: true, priced: false }),
-    M("anthropic/claude-sonnet-4-6", "Claude Sonnet 4.6", "switch", ["low", "medium", "high", "max"], "medium", 10, 50, 10, { source: "api", found: true, priced: false }),
+    M("anthropic/claude-opus-5", "Claude Opus 5", "switch", CLAUDE, "medium", 10, 50, 10, { source: "api", limits: "api", found: true, priced: false }),
+    M("anthropic/claude-sonnet-4-6", "Claude Sonnet 4.6", "switch", ["low", "medium", "high", "max"], "medium", 10, 50, 10, { source: "api", limits: "inferred", found: true, priced: false }),
   ],
   openai: [
     M("openai/gpt-6.2-astra", "GPT-6.2 Astra", "always", CLAUDE, "high", 8, 40, 0.4),
@@ -39,15 +41,15 @@ const MODELS: Record<ModelProvider, ModelView[]> = {
     M("openai/gpt-6.1-terra", "GPT-6.1 Terra", "switch", CLAUDE, "medium", 1, 5, 0.05),
     M("openai/gpt-6-luna", "GPT-6 Luna", "switch", CLAUDE, "low", 0.1, 0.5, 0.01),
   ],
-  deepseek: [M("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro", "switch", ["low", "high", "max"], "high", 1.35, 4.05, 0.045), M("deepseek/deepseek-flash", "DeepSeek V4.1 Flash", "switch", ["low", "high", "max"], "high", 0.3, 1.2, 0.006)],
+  deepseek: [M("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro", "switch", ["low", "high", "max"], "high", 1.32, 3.96, 0.044), M("deepseek/deepseek-flash", "DeepSeek V4.1 Flash", "switch", ["low", "high", "max"], "high", 0.3, 1.2, 0.006)],
   google: [
-    M("google/gemini-4-carbon", "Gemini 4 Carbon", "always", GEMINI, "high", 2, 10, 0.1),
-    M("google/gemini-4-argon", "Gemini 4 Argon", "always", GEMINI, "high", 2, 10, 0.1),
+    M("google/gemini-4-carbon", "Gemini 4 Carbon", "always", GEMINI, "high", 4, 20, 0.2),
+    M("google/gemini-4-argon", "Gemini 4 Argon", "always", GEMINI, "high", 4, 20, 0.2),
     M("google/gemini-3.8-flash", "Gemini 3.8 Flash", "always", GEMINI, "medium", 0.75, 3.75, 0.075),
     M("google/gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", "always", ["minimal", ...GEMINI], "low", 0.3, 2.5, 0.03),
   ],
   vertex: [
-    M("vertex/gemini-4-carbon", "Gemini 4 Carbon", "always", GEMINI, "high", 2, 10, 0.1),
+    M("vertex/gemini-4-carbon", "Gemini 4 Carbon", "always", GEMINI, "high", 4, 20, 0.2),
     M("vertex/gemini-3.8-flash", "Gemini 3.8 Flash", "always", GEMINI, "medium", 0.75, 3.75, 0.075),
     M("vertex/gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", "always", ["minimal", ...GEMINI], "low", 0.3, 2.5, 0.03),
   ],
@@ -62,6 +64,7 @@ let prefs: ModelPrefs = { model: "anthropic/claude-sonnet-5-5", subagent: null }
 const choices = new Map<string, ModelChoice>();
 const free = new Set<ModelProvider>();
 let budget = 30;
+let rounds = 40;
 
 const view = (m: ModelView): ModelView => {
   const c = choices.get(m.id);
@@ -91,6 +94,7 @@ const status = (): ModelStatus => ({
   ],
   vertex,
   budgetUsd: budget,
+  rounds,
 });
 
 const day = (d: number, h: number) => `2026-11-${String(d).padStart(2, "0")}T${String(h).padStart(2, "0")}:12:00.000Z`;
@@ -155,6 +159,12 @@ export const modelHandlers: Record<string, (a: Args) => unknown> = {
   model_status: () => status(),
   model_prefs_set: ({ prefs: p }) => {
     prefs = p as ModelPrefs;
+    return status();
+  },
+  model_rounds_set: ({ rounds: n }) => {
+    const v = Number(n);
+    if (!Number.isInteger(v) || v < 5 || v > 200) throw new Error("一回最多几轮要在 5 到 200 之间。");
+    rounds = v;
     return status();
   },
   model_thinking_set: ({ model, choice }) => {

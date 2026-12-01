@@ -24,6 +24,14 @@ use crate::agent::secret::{ApiKey, Place};
 use crate::agent::usage::{Call, Ledger};
 
 pub const PREFS_KEY: &str = "model.prefs";
+/// 一回最多几轮（1.3.2，`decisions/0048`）
+const ROUNDS_KEY: &str = "chat.rounds";
+
+/// 对话一回最多几轮：设置里存的（5–200），没存过是 40
+pub fn rounds(state: &AppState) -> usize {
+    use crate::harness::{ROUNDS_DEFAULT, ROUNDS_MAX, ROUNDS_MIN};
+    crate::agent::setting(state, ROUNDS_KEY).and_then(|v| v.parse::<usize>().ok()).filter(|n| (ROUNDS_MIN..=ROUNDS_MAX).contains(n)).unwrap_or(ROUNDS_DEFAULT)
+}
 pub const THINKING_KEY: &str = "model.thinking";
 pub const FREE_KEY: &str = "model.free";
 
@@ -119,6 +127,10 @@ pub struct ModelView {
     output: f64,
     cache_read: f64,
     context: u64,
+    /// 一次最多输出多少（思考算在里面）
+    max_output: u32,
+    /// 上下文、输出上限是哪来的
+    limits: Source,
     /// 现在用的设置、清单的默认、是不是自定义过
     choice: Choice,
     default_choice: Choice,
@@ -126,7 +138,7 @@ pub struct ModelView {
 }
 
 fn model_view(m: &'static ModelSpec, c: &Choices) -> ModelView {
-    let r = m.price.base;
+    let r = catalog::dated(m, &crate::text::now_iso()).base;
     let p = m.settle(c.get(m.id));
     ModelView {
         id: m.id,
@@ -141,6 +153,8 @@ fn model_view(m: &'static ModelSpec, c: &Choices) -> ModelView {
         output: r.output,
         cache_read: r.cache_read,
         context: m.context,
+        max_output: m.max_output,
+        limits: m.limits,
         choice: Choice { on: p.effort.is_some() || m.thinking == Thinking::Always, effort: p.effort.map(str::to_string) },
         default_choice: m.default_choice(),
         custom: c.contains_key(m.id),
@@ -204,6 +218,8 @@ pub struct ModelStatus {
     other_keys: Vec<KeyView>,
     vertex: VertexView,
     budget_usd: f64,
+    /// 对话一回最多几轮
+    rounds: usize,
 }
 
 pub fn status(app: &AppHandle, state: &AppState) -> ModelStatus {
@@ -239,6 +255,7 @@ pub fn status(app: &AppHandle, state: &AppState) -> ModelStatus {
         other_keys: vec![other(ApiKey::Tavily, "联网搜索：模型没有自带搜索时用它"), other(ApiKey::Mathpix, "概念研究：短的 PDF 转成文字")],
         vertex: VertexView { project: v.project, location: v.location, adc: vertex::adc_present(), gcloud: vertex::find_gcloud().is_some() },
         budget_usd: crate::agent::budget(state),
+        rounds: rounds(state),
     }
 }
 
@@ -267,6 +284,17 @@ pub fn model_prefs_set(app: AppHandle, state: State<AppState>, prefs: Prefs) -> 
         });
     }
     put(&state, PREFS_KEY, &prefs)?;
+    Ok(status(&app, &state))
+}
+
+/// 对话一回最多几轮（5–200）
+#[tauri::command(async)]
+pub fn model_rounds_set(app: AppHandle, state: State<AppState>, rounds: usize) -> Result<ModelStatus, String> {
+    use crate::harness::{ROUNDS_MAX, ROUNDS_MIN};
+    if !(ROUNDS_MIN..=ROUNDS_MAX).contains(&rounds) {
+        return Err(format!("一回最多几轮要在 {ROUNDS_MIN} 到 {ROUNDS_MAX} 之间。"));
+    }
+    state.with_db(|c| crate::metadata::put_setting(c, ROUNDS_KEY, Some(&rounds.to_string())))?;
     Ok(status(&app, &state))
 }
 

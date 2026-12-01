@@ -464,3 +464,50 @@ fn free_tier_message_without_a_count() {
     let m = super::gemini::error_message(429, &body, false);
     assert!(m.contains("gemini-4-argon 在免费层每天的次数用完了") && !m.contains('?'), "{m}");
 }
+
+/// 1.3.2：每个自带模型用官方的最大输出发一次（流式），接口收不收（`decisions/0048`）。花不到一分钱。
+/// `PITH_API_KEY_FILE=<名字=密钥 的文件> [PITH_ONLY=openai] cargo test --lib -- --ignored live_max_output --nocapture`
+#[test]
+#[ignore]
+fn live_max_output() {
+    use crate::agent::secret::ApiKey;
+    let keys = std::fs::read_to_string(std::env::var("PITH_API_KEY_FILE").expect("要设 PITH_API_KEY_FILE")).unwrap();
+    let only = std::env::var("PITH_ONLY").unwrap_or_default();
+    let mut m = Meter::new(&temp_dir("gateway-live-max-output"), 50.0, Prices::default());
+    m.now = crate::text::now_iso;
+    let mut failed = Vec::new();
+    for spec in catalog::MODELS.iter().filter(|s| s.provider != Provider::Vertex && s.id.contains(only.as_str())) {
+        let which = match spec.provider {
+            Provider::Anthropic => ApiKey::Anthropic,
+            Provider::Openai => ApiKey::Openai,
+            Provider::Deepseek => ApiKey::Deepseek,
+            _ => ApiKey::Google,
+        };
+        let Some(key) = which.find_in(&keys) else {
+            println!("{}：密钥文件里没有，跳过", spec.id);
+            continue;
+        };
+        let model = HttpModel::new(spec, Credential::Key(key), None).unwrap();
+        let mut req = Request {
+            system: vec![SystemBlock { text: "只回一个字。".into(), cache: false }],
+            tools: Vec::new(),
+            messages: vec![Message::user("回一个字：好")],
+            max_output_tokens: 0,
+            effort: spec.efforts.first().map(|e| e.to_string()),
+            no_tools: false,
+            cache_key: None,
+        };
+        req.max_output_tokens = catalog::stream_max_output(spec, req.input_estimate());
+        let cancel = AtomicBool::new(false);
+        match meter::send(&model, &m, &Use { purpose: "max_output_probe", conversation: None }, &req, &mut |_| {}, &cancel) {
+            Ok((reply, cost)) => println!("{}：max {} 收了，回「{}」，输出 {} token，${cost:.5}", spec.id, req.max_output_tokens, reply.message.text().chars().take(20).collect::<String>(), reply.tokens.output),
+            // 限流、免费额度用完：没问到，不算不收（只有 400 这类才是上限不对）
+            Err(e) if e.kind == ErrorKind::Busy => println!("{}：这次没问到（{}），跳过", spec.id, e.message),
+            Err(e) => {
+                println!("{}：max {} 没收：{}", spec.id, req.max_output_tokens, e.message);
+                failed.push(spec.id);
+            }
+        }
+    }
+    assert!(failed.is_empty(), "这些不收：{failed:?}");
+}

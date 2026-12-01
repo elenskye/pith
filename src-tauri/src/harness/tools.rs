@@ -7,7 +7,7 @@
 //! - 联网：`web_search`（搜）、`web_fetch`（取回一页、存快照，每段一个编号 `[W12]`），1.1.0 第 4 期；1.3.0 第 2 期起取回和
 //!   `web_find`（在一页里找字）交给 engine-web，文中的图给能看图的模型；
 //! - PDF：engine-pdf 的 `pdf_*`（1.2.0 第 2 期，`crate::pdf::tools`）：说明和参数照引擎的清单，文件写文献库里的 `PDF-12`。
-//!   页图（1.2.0 第 3 期）只给能看图的模型：`pdf_render`、`pdf_read` 的 images，`kb_search` 命中 PDF 的段落自动附那几页（最多 4 张）。
+//!   页图（1.2.0 第 3 期）只给能看图的模型：`pdf_render`、`pdf_read` 的 images，`kb_search` 命中 PDF 的段落自动附那几页（最多 8 张，1.3.2 从 4 张放开）。
 //! - 文件：engine-txt 的 `txt_info`、`txt_outline`、`txt_read`、`txt_find`（1.3.0 第 3 期，`crate::kb::files`）：读知识库里的本机文件
 //!   （txt、Markdown、RTF、字幕），文件写 `FILE-3`（`kb_search`、`kb_read` 给的），说明和参数照引擎的清单。
 //!
@@ -55,7 +55,7 @@ pub struct KbFound {
     pub hits: usize,
     /// 按意思找的（不是只按词）
     pub semantic: bool,
-    /// 命中 PDF 的段落那几页的页图（能看图的模型才有，最多 4 张）
+    /// 命中 PDF 的段落那几页的页图（能看图的模型才有，最多 8 张）
     pub images: Vec<Image>,
     /// 命中的段落出自文献库 PDF 的哪几页（附件, 物理页码），按相关度
     pub pages: Vec<(i64, i64)>,
@@ -228,7 +228,7 @@ pub static TOOLS: &[Tool] = &[
         plugin: "联网",
         name: "web_search",
         description: "在网上搜（需要最新的、知识库和文献库里没有的事实时用）。返回几条结果的标题、网址和摘要；摘要不能当原文引用，要用哪一条就用 web_fetch 取回。",
-        schema: || json!({ "type": "object", "properties": { "query": { "type": "string", "description": "搜索词；查外文资料用外文" }, "limit": { "type": "integer", "minimum": 1, "maximum": 10 } }, "required": ["query"] }),
+        schema: || json!({ "type": "object", "properties": { "query": { "type": "string", "description": "搜索词；查外文资料用外文" }, "limit": { "type": "integer", "minimum": 1, "maximum": 20 } }, "required": ["query"] }),
         read_only: true,
     },
     Tool {
@@ -442,7 +442,7 @@ impl Toolbox {
             }
             "web_search" => {
                 let q = s("query");
-                let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(6).clamp(1, 10) as usize;
+                let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(6).clamp(1, 20) as usize;
                 match ctx.env.web_search(&q, limit) {
                     Ok((text, n)) => ToolOut::ok(text, Step::new("web", format!("在网上搜「{}」：{n} 条", short(&q, 20)))),
                     Err(e) => ToolOut::error(format!("搜不了：{e}")),

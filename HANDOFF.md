@@ -2,52 +2,69 @@
 
 > 规则：每轮开发结束必须更新本文件（`CLAUDE.md` 规则 1）。只写当前状态，历史看 git。
 
-## 现在：1.3.1 做完，正式版是 1.3.1（2026-12-01）；1.4.0 计划拟好，等你说开工第 1 期
+## 现在：1.3.2 做完（2026-12-01），正式版是 1.3.2；路线加了 1.9.0 工作区、1.10.0 CLI；1.4.0 计划拟好，等你说开工第 1 期
 
-### 1.4.0 计划（2026-12-01，只拟计划、没写代码）
+### 这一轮：两份 brief 进路线 + 1.3.2 输出上限
 
-- 你让拟 1.4.0，加了两条：学 Peck、Pomelo 的 Agent（尤其 ASK 卡，完全照 Claude Code）；插件库要清晰美观、做成两家的标杆。先派两个只读子代理把 Peck、Pomelo 的 ASK、各种卡片、插件库、流程图看了一遍，再分四轮用提问问你。
-- **你定的**（全在 `docs/decisions/0047`）：只做 Pith、另在 Atelier 写插件库的样式说明；ASK 卡完全照 Claude Code、占住输入框；还借任务清单、上下文压缩、重答留旧版本、等你时通知、花钱用 ASK 卡问、`@` 引用以前的对话；`/调查` 每次先用 ASK 卡问你至少三个问题、留可信度和官方统计降权、留三种导出；技能能在对话里让 Pith 拟、在库里自己写；三件全放 1.4.0；插件库分插件 / 技能两类、设置里一页、卡片墙 + 点开小窗、图标都手画（你的技能从一套里挑）、流程图只在小窗里照真实做法画、开关是「启用」「Pith 自己决定用」。
-- **我定的**：改文献库的确认卡（你选了要）放进 1.8.0，和「知识体系改动给你看」、记忆卡是同一种卡；八期（你看到的是「约 7 期」，借的四件单独成了一期）。
-- 改了：新 `docs/decisions/0047-v1.4.0-plan.md`；`ROADMAP.md`（现在、1.4.0 和 1.8.0 两行）；`docs/requirements.md`（设置、插件库、ASK 卡、事实调查）；`docs/decisions/README.md`；`0034`、`0035` 的状态行指到 `0047`。
-- 测试：只改文档，没跑 `pnpm check`。
+你上传了两份 brief（知识库变成工作区、CLI 当工人），加一条「输出上限改成官方最大」。分三轮用提问问了你，计划写进决策文件，1.3.2 当场做完。
 
-### 1.3.1（engine-pdf 的会话做的）
+**路线（只拟计划，没写代码）**
 
-engine-pdf 的会话来改的（`CLAUDE.md` 规则 10，站主 12-01 让引擎修好后直接改钉三家）。1.3.0 的经过看 `docs/decisions/0044`、`0046` 和 git。
+- **1.9.0 知识库工作区**（`docs/decisions/0049`）：你定的：放 1.9.0；文件夹在数据目录外、英文命名 `~/Pith Workspace/<库的英文短名>/`（开发版 `~/Pith Dev Workspace/`），短名 Pith 起、你能改；App 管一份 Python（uv）；改文件、跑脚本不问，只有装包、联网问；一个库开一次联网就一直开（库的设置里能关）；工作区不进备份和整库导出（快照照样有、能撤销）。
+- **1.10.0 CLI 当工人**（`0050`，补充 `0035`）：你定的：四家都接（第 1 期 Claude Code、Codex，第 2 期 Muse、Grok）；照 Peck 抄进 Pith（不抽引擎）；交出去前给卡、常用的能设成不问；额度用完停下等；「读」用 CLI 先不做。1.6.0 子代理长全时把后端设计成能换。
+- WonderLab、学术研究往后挪两位（1.11.0、1.12.0）。改了 `ROADMAP.md`、`docs/requirements.md`、`docs/decisions/README.md`，`0034`、`0035`、`0047` 的状态行。
 
-### 1.3.1 engine-pdf 改钉 v1.0.2
+**1.3.2 输出上限放到官方最大**（`0048`）
 
-- **问题**（`0046`「看到的、没改的」）：Notion 导出的 PDF（验收里两篇纽约时报）在 PDFKit 里碎成一两个字一行（「t / he Trump administrat / ion」），块跟着碎、按词检索差。查下来只有 PDFKit 碎，PDFium 同一页的字是整行的。
-- **引擎 v1.0.2**：认出碎行（有字的行至少 20 行、一两个字的碎片行占 30% 以上、平均每行不到 10 个字），开着 `pdfium` 就换成 PDFium 的整行（Pith 开着，所以是 `Text`、不用识别）；换不了的当扫描页（`NoText(Fragmented)`，Pith 照扫描页识别）。详见引擎的 `CHANGELOG.md`「v1.0.2」。
-- **Pith 这边**：
-  - `src-tauri/Cargo.toml` 钉 engine-pdf `v1.0.2`（你推了以后从本机的 `[patch]` 换回来的，根目录 `Cargo.toml` 不再有 `[patch]`）；阅读器的 Web 套件同步到 `v1.0.2`（编出来的 `dist/` 和 v1.0.1 逐字节相同，只换了 `VERSION`、`SHA256SUMS`）。
-  - **以前读碎的重读一次**：`pdf::store::reread_fragmented`、`pdf::index::reread_once`：后台读字启动时，把 v1.0.2 以前读完、存下的文字页碎了的 PDF（用引擎新公开的 `engine_pdf::fragmented` 认）标回「读了一半」从第 1 页重读，读完照常重切知识库的块、补向量；别的文件不动；做过一次记在设置 `pdf.index.reread_fragmented`，以后不再翻。
-  - 测试：`pdf::tests` 加了引擎的碎行样本读出原样 24 行、旧版存碎的标回重读后是整行且搜得到整句（不碎的不重读、只做一次）、默认忽略的 `real_notion_pdfs`（两份真文件每页整行、碎片 0%）。
-  - 版本 1.3.1（三处）；`ROADMAP.md`「做完的」、`docs/architecture.md`（种本机 PDF 那节）各一行。
-- **正式版 1.3.1**（12-01 装，`pnpm app:install`，签名校验过）：你第一次打开时，后台读字会把以前读碎的 PDF 重读一遍（只碰碎的那几份，读完那几份知识库的块会换新编号）。
+- 对话、子代理这些流式请求不再写死 16,000：照模型清单里官方的最大输出发（思考算在里面），输入很长时让出位置、不超过上下文；上下文不截断。四家现在的模型默认就是整个窗口，不用另开请求头。不流式的小调用照旧。
+- 价格：分档（Haiku 5.5 过 10 万、GPT-6.x 过 27.2 万整条换档）核过没变；新加按日子换价：**Gemini 4 Carbon、Argon 今天（12-01）起 $4 / $20**（之前 $2 / $10），Gemini 3.8 Flash 2027-01-01 起 $1.50 / $7.50，账本照调用那天的价记；DeepSeek V4 Pro 照官方页改成 $1.32 / $3.96（高峰）。
+- 刷新拿到的模型：接口报了上限用接口的，没报的（OpenAI、DeepSeek）照同一系列推断，设置里标「上限推断的」。
+- 一起放开（你选的）：一回最多 **40 轮**（以前 16，设置 › 模型与费用里能改 5–200）；同时跑 **8** 个（子代理和只读工具，以前 3）；子代理各自 **16 轮**（以前 8）；联网搜一次 **20 条**（以前 10）；一次附 **8 张图**（PDF 页图、检索命中的图、网页文中的图，以前 4）。一次回答最多派 12 个子代理、一次请求最多带 16 张图没动。
+- 设置 › 模型与费用：每个模型一行写「最多输出 128K」；「默认模型」下面一行「一回最多查几轮 · 40 轮 · 改」。
+- 月上限的最坏情况检查照旧，所以**这一笔的最坏情况变大了**：Fable 5.2 约 $5.1、Opus 5.5 约 $2.6、GPT-6.2 Astra 约 $5.1、DeepSeek V4 Pro 约 $1.6、Gemini 4 Carbon 约 $1.3（再加输入）。月底剩得少时会早一点挡下来、提示去调高上限。
+
+**每个模型的上限和出处**（2026-12-01 查；详细在 `0048`）
+
+| 模型 | 上下文 | 最大输出 | 出处 |
+| --- | --- | --- | --- |
+| Claude Fable 5.2 / Opus 5.5 / Sonnet 5.5 / Haiku 5.5 | 1,000,000 | 128,000 | Claude API 文档（模型概览；Models API 的 `max_input_tokens`、`max_tokens`） |
+| GPT-6.2 Astra / 6.2 Sol / 6.1 Terra / 6 Luna | 1,050,000（输入最多 922,000） | 128,000 | developers.openai.com/api/docs/models/（各模型页） |
+| DeepSeek V4 Pro / V4.1 Flash | 1M | 384K = 393,216 | api-docs.deepseek.com/quick_start/pricing |
+| Gemini 4 Carbon / 4 Argon | 1,048,576（输入输出共用） | 65,536 | aistudio.google.com/docs/models/gemini-4-carbon（long decode 能到 1,048,576，只在 Interactions API，没接） |
+| Gemini 3.8 Flash / 3.5 Flash Lite | 1,048,576 | 65,536 | aistudio.google.com/docs/models/（各模型页） |
+| Vertex AI 上的三个 Gemini | 同 Google | 同 Google | 同上 |
+
+**真接口核对**（`gateway::tests::live_max_output`，默认忽略；共约 $0.004）：Claude 四个、GPT 四个、DeepSeek 两个、Gemini 3.5 Flash Lite 都收了最大输出、回了「好」。Gemini 4 Carbon、4 Argon、3.8 Flash 这次没问到：免费层今天的次数用完了（429，不是上限被拒），约 3 小时后恢复；Vertex 没测。
 
 ### 测试
 
-- `pnpm check` 全过（各 crate 的 Rust 测试共 631 个过、40 个默认忽略，加前端、Word 加载项）。
-- 顺手修的测试：`research::tests::whole_investigation…` 把月份写死成「2026-11」，Tavily 那几行记在 engine-web 的账本里、用真时间，过了 11 月就对不上；改成按账本里出现的每个月合计。
-- 默认忽略的 `real_notion_pdfs` 跑过：两份 Notion 新闻 7 页都是整行的文字页、碎片 0%，第一份切成 9 块。
-- 换回钉推上去的 tag 以后又跑了一遍：`pnpm check` 全过（631 个、40 个默认忽略），`real_notion_pdfs` 一样。
+- `pnpm check` 全过（Rust 634 个过、41 个默认忽略，前端类型检查）。
+- 新加：每个模型发的是官方最大、长输入时让位；Google 换价的日子；刷新的模型照系列推断（以前存的照旧认）；PDF 一次附 8 张图（示例 PDF 第 1–6 页有一页空白、引擎不附图，以前上限 4 张看不出来）。
+- `?mock` 里看了设置 › 模型与费用：每个模型的「最多输出」、刷新拿到的标「上限推断的」、「一回最多查几轮」改成 60 能存、出界的存不进。
 
 ### 提交
 
-- Pith：`68913bc v1.3.1: pin engine-pdf v1.0.2, reread fragmented pdfs`；`v1.3.1: pin pushed engine-pdf v1.0.2 tag`（换回钉 tag、同步 Web 套件、装正式版，连本文件）。
-- engine-pdf：`f31674d v1.0.2: detect fragmented text layers`，tag `v1.0.2`。同一轮 Pomelo 1.2.3、Peck 1.4.2 也改钉了（各自的 `HANDOFF.md`）。
+- `0dc22d8 v1.3.2: plan kb workspace and cli workers`（`0049`、`0050` 和路线）；`v1.3.2: max output per model, looser loop limits`（代码、`0048`、本文件）。
+
+### 1.4.0 计划（12-01 上一轮，`0047`）
+
+ASK 卡完全照 Claude Code、占住输入框；借 Peck、Pomelo 的任务清单、上下文压缩、重答留旧版本、等你时通知、花钱用 ASK 卡问、`@` 引用以前的对话；插件库（插件 / 技能两类、设置里一页、卡片墙 + 小窗、手画图标、流程图照真实做法）；`/调查` 每次先问三个问题、可信度、三种导出；八期。改文献库的确认卡放进 1.8.0。
+
+### 1.3.1（engine-pdf 的会话做的）
+
+engine-pdf 改钉 v1.0.2：Notion 导出的 PDF 碎成一两个字一行的文字层，换成 PDFium 的整行；以前读碎的后台重读一次（只碰碎的那几份）。细节看 git `68913bc`、`eb5ae2d`。
 
 ## 等你
 
-1. **推送**：Pith `main`（还有上一轮的 Atelier `main` 和 tag `pith-v1.5.0`，推过就不用管）。
+1. **推送**：Pith `main`（还有以前的 Atelier `main` 和 tag `pith-v1.5.0`，推过就不用管）。
 2. **钥匙串**：正式版重装后第一次用密钥会问，输登录密码点「始终允许」。
-3. `ROADMAP.md`「用户验收清单」：1.3.0-7 那四条（种一个文件夹、截图和 EPUB 字幕 Word、本机 PDF 导入文献库、存下的知网页——这条要你在浏览器里过了验证再存）；还有以前留下的几条。
+3. `ROADMAP.md`「用户验收清单」：1.3.2 那一条（设置里看上限、Gemini 4 问一句）；1.3.0-7 那四条；还有以前留下的几条。
 4. **1.4.0**：计划在 `0047`，你说「开工第 1 期」就开（第 1 期是 ASK 卡）。第 4 期要你看 Atelier 画的插件图标、点头了才同步。
 
 ## 已知的、没做的
 
+- **Gemini 4 的 long decode 没接**（输出到 1,048,576 要换成 Interactions API，`0048`）；Gemini 4 Carbon、Argon、3.8 Flash 的最大输出这次没在真接口上核到（免费额度用完）；Vertex 上的价没另核，照 Google 的。
+- DeepSeek 的文档没写思考算不算在 `max_tokens` 里，照以前的认法算在里面。
 - **引擎下一版**：知网 ⑩ 以上的圈码脚注（「瑏瑤」）；`selectionBox().client` 交回最后一行的位置。
 - 存进知识库的本机文件和图（`数据目录/kb/files/`）不进整库导出：换电脑恢复以后「打开原文件」开原来的路径，`txt_*` 读不了、图不显示。
 - 本机 PDF 在阅读器里不存读到哪；导入文献库以后原文件又改了，文献库里那份不换。
@@ -64,4 +81,4 @@ engine-pdf 的会话来改的（`CLAUDE.md` 规则 10，站主 12-01 让引擎�
 
 ## 下一轮
 
-1. 你说开工：1.4.0 第 1 期 ASK 卡（`0047`「ASK 卡」「八期」）。开头版本号改 1.4.0。Peck、Pomelo 的 ASK 怎么做的看 `0047`「从两家看到的」（Pomelo `src-tauri/src/youzi/ask.rs`、Peck `src-tauri/src/harness/loop.rs` 的 `ask_user`）。
+1. 你说开工：1.4.0 第 1 期 ASK 卡（`0047`「ASK 卡」「八期」）。开头版本号改 1.4.0（现在是 1.3.2）。Peck、Pomelo 的 ASK 怎么做的看 `0047`「从两家看到的」（Pomelo `src-tauri/src/youzi/ask.rs`、Peck `src-tauri/src/harness/loop.rs` 的 `ask_user`）。

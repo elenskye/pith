@@ -364,9 +364,14 @@ fn chat_tools_read_library_pdfs() {
     let read = kit.call("pdf_read", &json!({ "file": file, "pages": [1, 2] }), true).unwrap();
     let want: String = Sample::Mixed.source_text(2).unwrap().split_whitespace().take(2).collect::<Vec<_>>().join(" ");
     assert!(read.text.contains(&want) && read.images.is_empty(), "{}", read.text);
-    // 页图：能看图的模型 images=true 附上（最多 4 张），存成文件、标上第几页
+    // 页图：能看图的模型 images=true 附上（最多 `MAX_IMAGES` 张），存成文件、标上第几页
     let seen = kit.call("pdf_read", &json!({ "file": file, "pages": [1, 2, 3, 4, 5, 6], "images": true }), true).unwrap();
-    assert_eq!(seen.images.len(), tools::MAX_IMAGES as usize);
+    // 第 1–6 页里有一页是空白页，引擎不附图
+    assert_eq!(seen.images.len(), 5);
+    let all = kit.call("pdf_read", &json!({ "file": file, "pages": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "images": true }), true).unwrap();
+    assert!(all.images.len() > 5 && all.images.len() <= tools::MAX_IMAGES as usize, "{}", all.images.len());
+    let two = kit.call("pdf_read", &json!({ "file": file, "pages": [1, 2, 3, 4, 5, 6], "images": true, "max_images": 2 }), true).unwrap();
+    assert_eq!(two.images.len(), 2, "要几张给几张");
     assert_eq!(seen.images[0].label, format!("{file} 第 1 页"));
     assert!(seen.images.iter().all(|i| i.media_type == "image/jpeg" && state.paths.chat_images.join(format!("{}.jpg", i.sha256)).exists()));
     assert!(kit.call("pdf_read", &json!({ "file": file, "pages": [1], "max_images": 9 }), true).is_err(), "超过上限");

@@ -154,7 +154,9 @@ pub fn list(p: Provider, auth: &Auth, ledger: Option<&crate::agent::usage::Ledge
                     record_probe(ledger, &id, &v);
                 }
                 if let Some((thinking, efforts, source)) = openai_probe(s, &v) {
-                    out.push(Found { label: pretty(&id), api_model: id, context: 400_000, max_output: 128_000, thinking, off: None, efforts, source });
+                    // OpenAI 的模型接口不报上下文和输出上限：照同一系列推断（`decisions/0048`）
+                    let (context, max_output) = inferred(p, &id, (1_050_000, 128_000));
+                    out.push(Found { label: pretty(&id), api_model: id, context, max_output, thinking, off: None, efforts, source, limits: Some(Source::Inferred) });
                 }
             }
             Ok(out)
@@ -198,6 +200,7 @@ fn found_of_spec(m: &catalog::ModelSpec) -> Found {
         thinking: m.thinking,
         off: m.off.map(str::to_string),
         efforts: m.efforts.iter().map(|e| e.to_string()).collect(),
+        limits: Some(m.limits),
         source: m.source,
     }
 }
@@ -249,15 +252,22 @@ pub fn parse_anthropic(v: &Value) -> Vec<Found> {
                 (Thinking::Always, None)
             };
             let efforts = if sup(&caps["effort"]) { ALL_EFFORTS.iter().filter(|e| sup(&caps["effort"][**e])).map(|e| e.to_string()).collect() } else { Vec::new() };
+            // Models API 报了上下文（max_input_tokens）和输出上限（max_tokens）就用；没报的照同一系列推断
+            let reported = m["max_input_tokens"].as_u64().zip(m["max_tokens"].as_u64());
+            let ((context, max_output), limits) = match reported {
+                Some((c, o)) => ((c, o.min(u32::MAX as u64) as u32), Source::Api),
+                None => (inferred(Provider::Anthropic, id, (1_000_000, 128_000)), Source::Inferred),
+            };
             Some(Found {
                 api_model: id.into(),
                 label: m["display_name"].as_str().unwrap_or(id).into(),
-                context: m["max_input_tokens"].as_u64().unwrap_or(200_000),
-                max_output: m["max_tokens"].as_u64().unwrap_or(64_000).min(u32::MAX as u64) as u32,
+                context,
+                max_output,
                 thinking,
                 off,
                 efforts,
                 source: Source::Api,
+                limits: Some(limits),
             })
         })
         .collect()
@@ -324,16 +334,21 @@ pub fn parse_deepseek(v: &Value) -> Vec<Found> {
         .filter(|id| id.starts_with("deepseek-"))
         .map(|id| match catalog::MODELS.iter().find(|m| m.provider == Provider::Deepseek && m.api_model == id) {
             Some(m) => found_of_spec(m),
-            None => Found {
-                api_model: id.into(),
-                label: pretty(id),
-                context: 1_048_576,
-                max_output: 393_216,
-                thinking: Thinking::Switch,
-                off: None,
-                efforts: ["low", "high", "max"].map(String::from).to_vec(),
-                source: Source::Inferred,
-            },
+            None => {
+                // DeepSeek 的模型接口只给名字：照同一系列推断（V4 的官方价目页：1M 上下文、最多输出 384K）
+                let (context, max_output) = inferred(Provider::Deepseek, id, (1_048_576, 393_216));
+                Found {
+                    api_model: id.into(),
+                    label: pretty(id),
+                    context,
+                    max_output,
+                    thinking: Thinking::Switch,
+                    off: None,
+                    efforts: ["low", "high", "max"].map(String::from).to_vec(),
+                    source: Source::Inferred,
+                    limits: Some(Source::Inferred),
+                }
+            }
         })
         .collect()
 }
@@ -344,6 +359,14 @@ fn gemini_wanted(id: &str) -> bool {
     let Some(rest) = id.strip_prefix("gemini-") else { return false };
     let major = rest.split(['.', '-']).next().and_then(|m| m.parse::<u32>().ok()).unwrap_or(0);
     major >= 3 && !SKIP.iter().any(|s| id.contains(s))
+}
+
+/// Gemini 的 generateContent 一次最多输出 65,536（Gemini 4 的 long decode 能到 1,048,576，但只在 Interactions API 上，Pith 没接）
+const GENERATE_CONTENT_MAX: u32 = 65_536;
+
+/// 接口没报上下文、输出上限的：照同一家自带清单里同一系列的；一个都不像就用这一家的默认（都标「推断的」）
+fn inferred(p: Provider, id: &str, fallback: (u64, u32)) -> (u64, u32) {
+    catalog::series_of(p, id).map(|m| (m.context, m.max_output)).unwrap_or(fallback)
 }
 
 fn gemini_efforts(id: &str) -> Vec<String> {
@@ -362,15 +385,21 @@ pub fn parse_gemini(v: &Value) -> Vec<Found> {
                 return None;
             }
             let thinks = m["thinking"].as_bool().unwrap_or(false);
+            let reported = m["inputTokenLimit"].as_u64().zip(m["outputTokenLimit"].as_u64());
+            let ((context, max_output), limits) = match reported {
+                Some((c, o)) => ((c, o.min(GENERATE_CONTENT_MAX as u64) as u32), Source::Api),
+                None => (inferred(Provider::Google, id, (1_048_576, GENERATE_CONTENT_MAX)), Source::Inferred),
+            };
             Some(Found {
                 api_model: id.into(),
                 label: m["displayName"].as_str().unwrap_or(id).into(),
-                context: m["inputTokenLimit"].as_u64().unwrap_or(1_048_576),
-                max_output: m["outputTokenLimit"].as_u64().unwrap_or(65_536).min(u32::MAX as u64) as u32,
+                context,
+                max_output,
                 thinking: if thinks { Thinking::Always } else { Thinking::Never },
                 off: None,
                 efforts: if thinks { gemini_efforts(id) } else { Vec::new() },
                 source: if thinks { Source::Inferred } else { Source::Api },
+                limits: Some(limits),
             })
         })
         .collect()
@@ -385,7 +414,10 @@ pub fn parse_vertex(v: &Value) -> Vec<Found> {
         .filter(|id| gemini_wanted(id))
         .map(|id| match catalog::MODELS.iter().find(|m| m.provider == Provider::Vertex && m.api_model == id) {
             Some(m) => found_of_spec(m),
-            None => Found { api_model: id.into(), label: pretty(id), context: 1_048_576, max_output: 65_536, thinking: Thinking::Always, off: None, efforts: gemini_efforts(id), source: Source::Inferred },
+            None => {
+                let (context, max_output) = inferred(Provider::Vertex, id, (1_048_576, GENERATE_CONTENT_MAX));
+                Found { api_model: id.into(), label: pretty(id), context, max_output, thinking: Thinking::Always, off: None, efforts: gemini_efforts(id), source: Source::Inferred, limits: Some(Source::Inferred) }
+            }
         })
         .collect()
 }
@@ -493,7 +525,7 @@ mod tests {
     #[test]
     fn stored_listings_register_and_keep_the_old_list_on_failure() {
         let db = crate::db::tests::memory_db();
-        let f = Found { api_model: "gemini-4-neon".into(), label: "Gemini 4 Neon".into(), context: 1, max_output: 65_536, thinking: Thinking::Always, off: None, efforts: vec!["low".into()], source: Source::Inferred };
+        let f = Found { api_model: "gemini-4-neon".into(), label: "Gemini 4 Neon".into(), context: 1, max_output: 65_536, thinking: Thinking::Always, off: None, efforts: vec!["low".into()], source: Source::Inferred, limits: None };
         store(&db, Provider::Google, Ok(vec![f]), "2026-11-27T10:00:00").unwrap();
         store(&db, Provider::Google, Err("连不上".into()), "2026-11-27T11:00:00").unwrap();
         let s = saved(&db);

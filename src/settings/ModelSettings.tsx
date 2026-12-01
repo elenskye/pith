@@ -136,12 +136,14 @@ function Spend({ s, onBudget }: { s: ModelStatus; onBudget: () => void }) {
 
 function useSet(onStatus: (s: ModelStatus) => void) {
   const { notify } = useUi();
-  return async (f: () => Promise<ModelStatus>, ok?: string) => {
+  return async (f: () => Promise<ModelStatus>, ok?: string): Promise<boolean> => {
     try {
       onStatus(await f());
       if (ok) notify(ok);
+      return true;
     } catch (e) {
       notify(String(e), "error");
+      return false;
     }
   };
 }
@@ -170,10 +172,55 @@ function Defaults({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) 
         <ModelPicker status={s} value={subSet} onPick={setSub} only={main?.p.id} auto={{ label: `自动：${sub?.m.label ?? "这一家最强的"}`, hint: "跟着对话那一家，用它最强的" }} />
         {sub && <Brief m={sub.m} />}
       </div>
-      <p className="mdl-hint">对话从头到尾用一个模型（中途换，缓存会白付）；读整章、写长东西交给子代理。每个模型想不想、想多深，在下面各家的清单里定，对话、子代理和别处都照它。</p>
+      <Rounds s={s} onStatus={onStatus} />
+      <p className="mdl-hint">对话从头到尾用一个模型（中途换，缓存会白付）；读整章、写长东西交给子代理。每个模型想不想、想多深，在下面各家的清单里定，对话、子代理和别处都照它。每次回答都让模型写到它的最大输出（思考算在里面），钱照旧只看月上限。</p>
     </div>
   );
 }
+
+/** 一回最多查几轮（1.3.2）：到了再给一轮收尾 */
+function Rounds({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) => void }) {
+  const run = useSet(onStatus);
+  const [editing, setEditing] = useState(false);
+  const [n, setN] = useState(String(s.rounds));
+  useEffect(() => setN(String(s.rounds)), [s.rounds]);
+  return (
+    <div className="mdl-def">
+      <span className="mdl-def-k">一回最多查几轮</span>
+      {editing ? (
+        <form
+          className="mdl-budget"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void run(() => api.modelRoundsSet(Number(n))).then((done) => done && setEditing(false));
+          }}
+        >
+          <input className="pith-field num" type="number" min={5} max={200} step={1} value={n} onChange={(e) => setN(e.target.value)} autoFocus />
+          轮
+          <button className="pith-link" type="submit">
+            存好
+          </button>
+          <button className="pith-link" type="button" onClick={() => setEditing(false)}>
+            算了
+          </button>
+        </form>
+      ) : (
+        <span className="mdl-rounds">
+          <span className="num">{s.rounds} 轮</span>
+          <button className="pith-link" onClick={() => setEditing(true)}>
+            改
+          </button>
+        </span>
+      )}
+      <span className="mdl-brief">
+        <span>到了再给一轮不查、只写</span>
+      </span>
+    </div>
+  );
+}
+
+/** 128000 → 128K，393216 → 384K，65536 → 64K */
+const tokensK = (n: number) => `${n % 1000 === 0 ? n / 1000 : n % 1024 === 0 ? n / 1024 : Math.round(n / 1000)}K`;
 
 function Brief({ m }: { m: ModelView }) {
   return (
@@ -260,7 +307,9 @@ function ModelRow({ m, onStatus }: { m: ModelView; onStatus: (s: ModelStatus) =>
         <span className="mdl-cap">
           {CAP[m.thinking]}
           {levels > 0 && ` · ${levels} 档`}
+          {` · 最多输出 ${tokensK(m.maxOutput)}`}
           {m.source !== "builtin" && <em>{m.source === "api" ? "接口报的" : "推断的"}</em>}
+          {m.limits === "inferred" && m.source !== "inferred" && <em title="接口没报上下文和输出上限，照同一系列推断的">上限推断的</em>}
         </span>
         <span className={`mdl-now ${m.custom ? "is-custom" : ""}`}>{thinkLabel(m)}</span>
         <span className="mdl-price num">{price(m)}</span>

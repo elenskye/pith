@@ -324,7 +324,7 @@ impl Env for ChatEnv<'_> {
 
     fn kb_search(&self, query: &str, limit: usize, vision: bool) -> Result<KbFound, String> {
         let mut f = kb_search_in(self.state, &self.state.local, &self.kbs, query, limit, || (self.backfill)())?;
-        // 能看图的模型：命中文献库 PDF 的段落，附那几页的页图（站主 2026-11-29 定，一次最多 4 张）
+        // 能看图的模型：命中文献库 PDF 的段落，附那几页的页图（站主 2026-11-29 定，一次最多 4 张；1.3.2 放开到 8 张）
         if vision && !f.pages.is_empty() {
             let kit = self.pdf.get_or_init(|| (self.make_pdf)());
             for (a, page) in f.pages.iter().take(PAGE_IMAGES) {
@@ -338,7 +338,7 @@ impl Env for ChatEnv<'_> {
                 f.text.push_str(&format!("\n\n（附了 {shown} 的页图：段落在那一页上的样子，图表、公式看图。）"));
             }
         }
-        // 命中的段落后面的图、命中的图片材料（1.3.0 第 4 期）：和页图合起来最多 4 张
+        // 命中的段落后面的图、命中的图片材料（1.3.0 第 4 期）：和页图合起来最多 `PAGE_IMAGES` 张
         if vision && !f.pictures.is_empty() && f.images.len() < PAGE_IMAGES {
             let room = PAGE_IMAGES - f.images.len();
             let (root, dir) = (self.state.paths.root.clone(), self.state.paths.chat_images.clone());
@@ -452,7 +452,7 @@ pub fn kb_search_in(db: &impl crate::kb::Db, local: &crate::local::LocalModels, 
 }
 
 /// 一次知识库检索最多附几页的页图
-pub const PAGE_IMAGES: usize = 4;
+pub const PAGE_IMAGES: usize = 8;
 
 // ---------- 模型 ----------
 
@@ -570,7 +570,7 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, cancel: 
         env: &env,
         cancel,
         sink: &sink,
-        limits: Limits::default(),
+        limits: Limits { rounds: crate::gateway::commands::rounds(&state), ..Limits::default() },
     };
     // 以前几回的页图从文件读回来（对话里只记了 SHA-256）
     let mut past = history(&conv);

@@ -943,6 +943,7 @@ pub fn run() {
             agent::agent_budget_set,
             gateway::commands::model_status,
             gateway::commands::model_prefs_set,
+            gateway::commands::model_rounds_set,
             gateway::commands::model_thinking_set,
             gateway::commands::model_refresh,
             gateway::commands::model_free_set,

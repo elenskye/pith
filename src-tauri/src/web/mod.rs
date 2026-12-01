@@ -48,7 +48,7 @@ pub fn snapshots(root: &Path) -> Snapshots {
 }
 
 /// 模型读一次网页最多附几张图（下载、页边注、能看图的模型）
-pub const IMAGES_PER_READ: usize = 4;
+pub const IMAGES_PER_READ: usize = 8;
 /// 一张图最大多少
 const IMAGE_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -282,7 +282,8 @@ pub fn search(web: &Web, query: &str, limit: usize, cancel: &AtomicBool) -> Resu
     let Some(engine) = &web.search else {
         return Err("联网搜索用不了：这一家没有自带的搜索，也没有填 Tavily 或别家的密钥。到「设置 › 模型与费用」填一把。".into());
     };
-    let n = limit.clamp(1, 10);
+    // 一次最多 20 条（1.3.2 从 10 条放开，`decisions/0048`）
+    let n = limit.clamp(1, 20);
     let (reply, used, note) = match engine.search(q, n, cancel) {
         Ok(r) => (r, web.engine.clone(), web.note.clone()),
         Err(e) => match &web.backup {

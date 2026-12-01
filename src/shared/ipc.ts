@@ -1464,6 +1464,10 @@ export type ModelView = {
   output: number;
   cacheRead: number;
   context: number;
+  /** 一次最多输出多少 token（思考算在里面），官方文档写的最大值（1.3.2） */
+  maxOutput: number;
+  /** 上下文、输出上限是哪来的 */
+  limits: ModelSource;
   choice: ModelChoice;
   defaultChoice: ModelChoice;
   custom: boolean;
@@ -1489,6 +1493,8 @@ export type ModelStatus = {
   otherKeys: ModelKeyView[];
   vertex: { project: string; location: string; adc: boolean; gcloud: boolean };
   budgetUsd: number;
+  /** 对话一回最多几轮（5–200，默认 40） */
+  rounds: number;
 };
 export type UsageSlice = { key: string; label: string; usd: number; calls: number };
 export type UsageCall = AgentCall & { provider: string; kind: string; searches: number; conversation?: string | null };
@@ -1902,6 +1908,7 @@ export const api = {
   modelPrefsSet: (prefs: ModelPrefs) => invoke<ModelStatus>("model_prefs_set", { prefs }),
   /** choice 空着：回到这个模型的默认 */
   modelThinkingSet: (model: string, choice: ModelChoice | null) => invoke<ModelStatus>("model_thinking_set", { model, choice }),
+  modelRoundsSet: (rounds: number) => invoke<ModelStatus>("model_rounds_set", { rounds }),
   /** 问这一家的接口现在有哪些模型、能不能想（不花钱） */
   modelRefresh: (provider: ModelProvider) => invoke<ModelStatus>("model_refresh", { provider }),
   modelFreeSet: (provider: ModelProvider, free: boolean) => invoke<ModelStatus>("model_free_set", { provider, free }),
