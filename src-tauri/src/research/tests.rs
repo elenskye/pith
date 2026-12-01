@@ -191,7 +191,11 @@ fn whole_investigation_through_the_real_interfaces_and_fake_servers() {
     let deepseek = 7.0 * (3_000.0 * 0.30 + 600.0 * 1.20) / 1e6;
     let tavily = 7.0 * 0.008;
     assert!((total - (opus + deepseek + tavily)).abs() < 1e-9);
-    assert!((Ledger::new(&dir).month_total("2026-11").unwrap() - total).abs() < 1e-9);
+    // 按月合计加起来也是这些：调查的几步用测试的时钟（11 月），Tavily 记在 engine-web 的账本里、用的是真时间
+    // （以前写死「2026-11」，过了 11 月就对不上）
+    let months: std::collections::BTreeSet<String> = ledger.iter().map(|c| c.at[..7].to_string()).collect();
+    let by_month: f64 = months.iter().map(|m| Ledger::new(&dir).month_total(m).unwrap()).sum();
+    assert!((by_month - total).abs() < 1e-9);
     assert_eq!(run.steps.iter().filter(|s| s.kind == StepKind::Extract && s.provider == "openai_compatible").count(), 7);
 
     // 导出：三种都打得开，内容一致

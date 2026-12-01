@@ -24,6 +24,8 @@ use crate::search::DocRef;
 const FTS: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS search.pdf_fts USING fts5(body, tokenize = 'unicode61 remove_diacritics 2')";
 /// 暂停记在设置里
 pub const PAUSED_KEY: &str = "pdf.index.paused";
+/// 旧版引擎读碎的 PDF 标回重读（`store::reread_fragmented`）做过一次就记下，不每次启动都翻一遍
+const REREAD_KEY: &str = "pdf.index.reread_fragmented";
 
 fn ids(c: &Connection, sql: &str) -> Result<Vec<i64>, String> {
     let mut st = c.prepare(sql).map_err(err)?;
@@ -371,6 +373,16 @@ fn lower_priority() {
     }
 }
 
+/// 旧版引擎读碎的 PDF 标回重读，只做一次（1.3.1，engine-pdf v1.0.2）
+pub fn reread_once(c: &Connection) -> Result<usize, String> {
+    if !store::ready(c) || crate::metadata::setting(c, REREAD_KEY)?.as_deref() == Some("1.0.2") {
+        return Ok(0);
+    }
+    let n = store::reread_fragmented(c)?;
+    crate::metadata::put_setting(c, REREAD_KEY, Some("1.0.2"))?;
+    Ok(n)
+}
+
 /// 起后台线程（App 启动时一次）
 pub fn start(app: &tauri::AppHandle, ix: Arc<Indexer>) {
     use tauri::Manager;
@@ -386,6 +398,7 @@ pub fn start(app: &tauri::AppHandle, ix: Arc<Indexer>) {
             ix.paused.store(state.with_db(|c| crate::metadata::setting(c, PAUSED_KEY)).ok().flatten().as_deref() == Some("1"), Ordering::SeqCst);
             // 启动时别和打开 App 抢
             ix.sleep(Duration::from_secs(5));
+            let _ = state.with_db(|c| reread_once(c));
             loop {
                 if ix.paused() {
                     ix.sleep(Duration::from_secs(60));

@@ -39,6 +39,24 @@ fn text_pages_keep_order_and_page_breaks() {
     assert_eq!(folded(&zh.pages[0].text), folded(&Sample::TextZh.source_text(1).unwrap()));
 }
 
+/// 一页里一两个字母、汉字成一行的占几成（Notion 导出的 PDF 在 PDFKit 里是 36%–44%）
+fn piece_share(text: &str) -> f64 {
+    let lines: Vec<String> = text.lines().map(folded).filter(|l| !l.is_empty()).collect();
+    let pieces = lines.iter().filter(|l| l.chars().count() <= 2 && l.chars().all(char::is_alphabetic)).count();
+    pieces as f64 / lines.len().max(1) as f64
+}
+
+#[test]
+fn fragmented_text_layers_read_as_whole_lines() {
+    // Notion 导出的那种：PDFKit 切成一两个字一行，engine-pdf v1.0.2 换成 PDFium 同一页的整行（1.3.1）
+    let bytes = engine_pdf::samples::fragmented();
+    let p = pages(&bytes, 0, &never()).unwrap();
+    assert_eq!(p.pages[0].source, Source::Text);
+    let lines: Vec<String> = p.pages[0].text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines, engine_pdf::samples::FRAGMENTED_TEXT);
+    assert!(p.not_recognized.is_empty(), "不用识别");
+}
+
 #[test]
 fn page_labels_come_from_the_engine() {
     let p = pages(&Sample::Labels.generate().unwrap(), 0, &never()).unwrap();
@@ -163,6 +181,32 @@ fn real_copy_pdfs() {
 }
 
 
+/// 1.3.0 验收里两份 Notion 导出的新闻（`local/import-1.3.0`，只读）：每页是整行的文字页、不用识别。手动跑：
+/// `cargo test -p pith -- --ignored real_notion_pdfs --nocapture`
+#[test]
+#[ignore]
+fn real_notion_pdfs() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../local/import-1.3.0/资料/新闻");
+    let mut seen = 0;
+    for e in std::fs::read_dir(&dir).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.contains("Trump") {
+            continue;
+        }
+        let p = pages(&std::fs::read(e.path()).unwrap(), 0, &never()).unwrap();
+        for x in &p.pages {
+            let share = piece_share(&x.text);
+            println!("第 {} 页 {:?} {} 行 碎片 {:.0}% {name}", x.index, x.source, x.text.lines().count(), share * 100.0);
+            assert_eq!(x.source, Source::Text);
+            assert!(share < 0.05, "第 {} 页还是碎的", x.index);
+        }
+        let blocks = crate::web::store::paged_chunks(&fetched_text(&std::fs::read(e.path()).unwrap()).unwrap());
+        println!("  切成 {} 块，第一块：{}", blocks.len(), blocks[0].text.chars().take(120).collect::<String>());
+        seen += 1;
+    }
+    assert_eq!(seen, 2);
+}
+
 // ---------- 第 2 期：文献库的 PDF 都能搜、对话里能读 ----------
 
 use crate::AppState;
@@ -171,6 +215,10 @@ use crate::paths::DataPaths;
 
 /// 新库里一条文献、带一个 PDF 附件
 fn library_with(name: &str, title: &str, sample: Sample) -> (crate::db::tests::TempDir, AppState, i64, i64) {
+    library_with_bytes(name, title, sample.filename(), &sample.generate().unwrap())
+}
+
+fn library_with_bytes(name: &str, title: &str, file: &str, bytes: &[u8]) -> (crate::db::tests::TempDir, AppState, i64, i64) {
     let dir = temp_dir(name);
     let state = AppState::init(DataPaths::new(dir.join("data")));
     let (item, att) = state
@@ -179,8 +227,8 @@ fn library_with(name: &str, title: &str, sample: Sample) -> (crate::db::tests::T
             let mut fields = std::collections::BTreeMap::new();
             fields.insert("title".to_string(), title.to_string());
             edit::item_update(c, id, &ItemPatch { fields, ..Default::default() })?;
-            let path = dir.join(sample.filename());
-            std::fs::write(&path, sample.generate().unwrap()).unwrap();
+            let path = dir.join(file);
+            std::fs::write(&path, bytes).unwrap();
             let (aid, _) = edit::attachment_add(c, &state.paths.attachments, Some(id), &path)?;
             Ok((id, aid))
         })
@@ -250,6 +298,38 @@ fn reading_resumes_and_scans_are_recognized() {
     // 扫描页上的字也搜得到
     let scanned: String = Sample::Mixed.source_text(2).unwrap().split_whitespace().take(2).collect::<Vec<_>>().join(" ");
     assert!(state.with_db(|c| index::search(c, &scanned, 5)).unwrap().iter().any(|h| h.page == 2), "搜「{scanned}」");
+}
+
+#[test]
+fn pdfs_read_into_fragments_by_an_older_engine_are_read_again() {
+    // 1.3.0（engine-pdf v1.0.1）把 Notion 导出的 PDF 存成了一两个字一行：1.3.1 启动时标回重读一次，换成整行
+    let bytes = engine_pdf::samples::fragmented();
+    let (_d, state, _item, att) = library_with_bytes("pdf-index-fragments", "Harbor", "notion.pdf", &bytes);
+    let ix = index::Indexer::default();
+    let sha: String = state.with_db(|c| c.query_row("SELECT sha256 FROM attachments WHERE id = ?1", [att], |r| r.get(0)).map_err(crate::common::err)).unwrap();
+    let pieces = tidy(&Document::from_bytes(&bytes).unwrap().text(1).unwrap());
+    assert!(engine_pdf::fragmented(&pieces));
+    let whole = Sample::TextEn.source_text(1).unwrap().repeat(6);
+    state
+        .with_db(|c| {
+            for (sha, text) in [(sha.as_str(), &pieces), ("whole", &whole)] {
+                store::begin(c, sha, 1, "t")?;
+                index::put(c, sha, &PageText { index: 1, label: None, source: Source::Text, text: text.clone() }, "t")?;
+                store::finish(c, sha, "done", None, "t")?;
+            }
+            c.execute("UPDATE pdftext.files SET engine = '1.0.1'", []).map_err(crate::common::err)
+        })
+        .unwrap();
+    assert!(state.with_db(|c| store::next(c)).unwrap().is_none());
+    assert_eq!(state.with_db(|c| index::reread_once(c)).unwrap(), 1, "只标碎的那份");
+    assert_eq!(state.with_db(|c| index::reread_once(c)).unwrap(), 0, "只做一次");
+    read_all(&state, &ix);
+    let pages = state.with_db(|c| store::pages(c, &sha, true)).unwrap().unwrap();
+    let lines: Vec<String> = pages[0].text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines, engine_pdf::samples::FRAGMENTED_TEXT);
+    assert_eq!(state.with_db(|c| store::status(c, "whole")).unwrap().unwrap().0, "done", "不碎的不重读");
+    // 搜得到跨碎行的整句
+    assert!(state.with_db(|c| index::search(c, "first lamps are lit along the quay", 5)).unwrap().iter().any(|h| h.page == 1));
 }
 
 #[test]

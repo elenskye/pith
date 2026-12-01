@@ -220,6 +220,7 @@ pith/
 - **不碰 Tauri 的入口**（第 7 期，验收直接调）：`kb::commands::plant_url_with`（种网址）、`to_library_with`（导入文献库，模型和取 PDF 的工具包由调用的人交进来）；命令只包一层（发事件、排补全、叫醒后台）。
 - **导入文献库**：条目 `source = kb`；信息「从哪来」交回界面（模型读第一页花的钱也交回、记进用量）。有 DOI、打开了自动补全的排进联网补全队列（`enqueue_lookups`）。
 - engine-pdf v1.0.1 的工具结果在文字层不全的页后面提示用 `pdf_ocr`：Pith 也给模型这个工具（本机识别、免费，子代理也有）。
+- engine-pdf v1.0.2 认出碎成一两个字一行的文字层（Notion 导出的 PDF）：开着 `pdfium` 时取字换成 PDFium 的整行，后台读、种进知识库、`pdf_*` 工具拿到的都是整行（`Text`）；PDFium 也碎时当扫描页（`NoText(Fragmented)`），照扫描页识别。
 
 ## 知识库检索（1.1.0 第 3 期，`decisions/0038`）
 

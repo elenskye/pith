@@ -10,3 +10,7 @@ publish = false
 debug = false
 
 # 开发期间要改用到的引擎、还没推 tag 时，在这里加 `[patch."<引擎的 git 地址>"]` 指本机的仓库；装正式版前拿掉、钉推上去的 tag（CLAUDE.md 规则 10）
+
+# 1.3.1：engine-pdf 的 v1.0.2（碎行的文字层）还没推，先指本机的仓库；推了以后 src-tauri/Cargo.toml 改钉 v1.0.2、拿掉这两行，再装正式版
+[patch."https://github.com/elenskye/engine-pdf"]
+engine-pdf = { path = "../personal-engine-studio/engine-pdf" }

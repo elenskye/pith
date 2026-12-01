@@ -152,6 +152,33 @@ pub fn put_page(c: &Connection, sha256: &str, p: &PageText, now: &str) -> Result
     Ok(id)
 }
 
+/// engine-pdf v1.0.2 以前读完的、文字页碎成一两个字一行的（Notion 导出的 PDF）：标回「读了一半」、从第 1 页重读（1.3.1）。
+/// 新的引擎开着 `pdfium` 会换成整行；别的文件不动。返回标了几份
+pub fn reread_fragmented(c: &Connection) -> Result<usize, String> {
+    if !ready(c) {
+        return Ok(0);
+    }
+    let older = |v: &str| {
+        let mut p = v.split('.').map(|x| x.parse::<u32>().unwrap_or(0));
+        (p.next().unwrap_or(0), p.next().unwrap_or(0), p.next().unwrap_or(0)) < (1, 0, 2)
+    };
+    let files: Vec<String> = {
+        let mut st = c.prepare("SELECT sha256, engine FROM pdftext.files WHERE status = 'done'").map_err(err)?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(err)?;
+        rows.filter_map(Result::ok).filter(|(_, v)| older(v)).map(|(s, _)| s).collect()
+    };
+    let mut n = 0;
+    for sha256 in files {
+        let mut st = c.prepare_cached("SELECT text FROM pdftext.pages WHERE sha256 = ?1 AND source = 'text'").map_err(err)?;
+        let broken = st.query_map([&sha256], |r| r.get::<_, String>(0)).map_err(err)?.filter_map(Result::ok).any(|t| engine_pdf::fragmented(&t));
+        if broken {
+            c.execute("UPDATE pdftext.files SET status = 'reading', done = 0, ocr = 0 WHERE sha256 = ?1", [&sha256]).map_err(err)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 /// 读完（或读不了：`locked` / `failed`）
 pub fn finish(c: &Connection, sha256: &str, status: &str, error: Option<&str>, now: &str) -> Result<(), String> {
     c.execute(
