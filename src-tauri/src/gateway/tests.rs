@@ -649,7 +649,9 @@ fn live_presets() {
             continue;
         };
         let model = HttpModel::new(spec, Credential::Key(key), None).unwrap();
-        let pick = spec.settle(true, spec.efforts.iter().find(|e| **e != "none").copied());
+        // 默认最浅的一档（便宜）；`PITH_EFFORT=high` 这类照它（核对思考的放回）
+        let wanted = std::env::var("PITH_EFFORT").ok();
+        let pick = spec.settle(true, wanted.as_deref().or_else(|| spec.efforts.iter().find(|e| **e != "none").copied()));
         let u = Use { purpose: "acceptance_presets", conversation: None };
         let cancel = AtomicBool::new(false);
         let mut req = Request {

@@ -23,9 +23,15 @@
 - 新加的测试：推荐的模型和预设都过自己的检查、人民币折算、改模型名时预设跟着走、有人用的模型和预设删不掉、子代理的接口没密钥时退回对话的；阿里云 / 阶跃 / Kimi / OpenRouter 的 body 和流（思考开关、放回、缓存字段、OpenRouter 的 `reasoning_details` 和 `usage.cost`）；Meta 的 `phase` 和不带工具；四种线协议的 JSON Schema；各接口的搜索怎么挑、正文里列的网址也读；事实调查端到端改走网关（流式、人民币价）。
 - `?mock` 里看了：三页设置、新增模型（存得进）、预设编辑、用在哪、输入框下面的预设下拉（切到「研究主力」生效）。
 - **真接口**（默认忽略的 `gateway::tests::live_presets`、`web::native::tests::live_native_search`，共约 $0.06）：
-  - 工具调用来回（调 add、交回结果、答 42）+ 旧流程要 JSON，都过：GPT-6.1 Terra、DeepSeek V4.1 Flash、Qwen4-Max（阿里云北京）、Claude Fable 5.2、Claude Haiku 5.5、OpenRouter 上的 Muse Ember。
+  - 工具调用来回（调 add、交回结果、答 42）+ 旧流程要 JSON，都过：GPT-6.1 Terra、DeepSeek V4.1 Flash、Qwen4-Max（阿里云北京）、Claude Fable 5.2、Claude Haiku 5.5、OpenRouter 上的 Muse Ember。Qwen4-Max、Flash 又用 `high` 各跑一次：思考开着、调工具时放回 `reasoning_content`，第二轮都接受。
+  - 真接口上修的两处：阿里云的新密钥里有点号（形状检查放开）；Anthropic 的结构化输出要每个对象写 `additionalProperties: false`（网关补上）。
   - 搜索：阿里云网页搜索 5 条、OpenRouter web 插件 5 条（模型照「列出来源」写在正文里没挂引用，读正文里的网址）。
   - **没过 / 没测**：Gemini 4 Hydrogen 一次 503、一次挂着不回；Neon 没有免费层（你的 Google 项目没开计费）。Meta、阶跃、Kimi 没有密钥，只有本机假服务的测试。
+
+### 提交
+
+- `70cdd96 v1.3.4: model presets and ten api interfaces`（代码、`0051`、文档）。
+- `v1.3.4: accept preset providers in research settings`：装完第一版后自查发现的——技能页里存事实调查的设置会被拒（旧的检查还在查计划、执行模型的接口名，现在那两项是预设的接口名，如 `deepseek`），去掉这项检查；真接口测试能指定思考强度。正式版装的是这一版。
 
 ### 1.3.3 和之前（简）
 

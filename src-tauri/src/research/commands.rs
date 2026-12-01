@@ -105,25 +105,9 @@ impl Default for Settings {
     }
 }
 
-const PROVIDERS: &[&str] = &[anthropic::PROVIDER, openai::PROVIDER];
-
 impl Settings {
     pub fn check(&self) -> Result<(), String> {
-        // 1.3.4：模型来自预设，不在这里查
-        for (who, e) in [("计划和结论的模型", &self.planner), ("执行模型", &self.worker)].into_iter().filter(|_| self.picks.is_none()) {
-            if !PROVIDERS.contains(&e.provider.as_str()) {
-                return Err(format!("{who}的接口不认识：{}", e.provider));
-            }
-            let m = e.model.trim();
-            if m.is_empty() || m.len() > 80 || !m.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '/' | '@')) {
-                return Err(format!("{who}的模型名不对：只能有英文字母、数字和 . - _ : / @，不超过 80 个字符。"));
-            }
-            if let Some(b) = e.base_url.as_deref().map(str::trim).filter(|b| !b.is_empty())
-                && (!b.starts_with("https://") || b.len() > 200 || b.chars().any(char::is_whitespace))
-            {
-                return Err(format!("{who}的接口地址要以 https:// 开头。"));
-            }
-        }
+        // 1.3.4：两个模型来自预设（`planner`、`worker` 读设置时照预设改写，界面存回来的是预设的接口名），不在这里查
         self.prices.check()
     }
 
@@ -1111,15 +1095,13 @@ mod tests {
 
     #[test]
     fn bad_settings_are_refused() {
-        let bad = |f: fn(&mut Settings)| {
-            let mut s = Settings::default();
-            f(&mut s);
-            s.check().unwrap_err()
-        };
-        assert!(bad(|s| s.planner.provider = "openai".into()).contains("不认识"));
-        assert!(bad(|s| s.worker.model = "有 空格".into()).contains("模型名"));
-        assert!(bad(|s| s.worker.base_url = Some("http://api.example.invalid".into())).contains("https://"));
-        // 1.3.4：专用搜索、计划时搜几次、抓取的模型不再从这里设（照预设），不查
+        // 1.3.4：模型照预设，界面存回来的 planner、worker 是预设的接口名（deepseek、aliyun……），照收；单价照旧查
+        let mut s = Settings::default();
+        s.planner.provider = "deepseek".into();
+        s.worker.provider = "aliyun".into();
+        assert!(s.check().is_ok(), "预设的接口名存得进");
+        s.prices.tavily_credit_usd = Some(-1.0);
+        assert!(s.check().is_err());
     }
 
     #[test]
