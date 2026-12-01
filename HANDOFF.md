@@ -2,7 +2,7 @@
 
 > 规则：每轮开发结束必须更新本文件（`CLAUDE.md` 规则 1）。只写当前状态，历史看 git。
 
-## 现在：1.3.1 做完（2026-12-01），正式版还是 1.3.0（等 engine-pdf 推了再装）；1.4.0 计划拟好，等你说开工第 1 期
+## 现在：1.3.1 做完，正式版是 1.3.1（2026-12-01）；1.4.0 计划拟好，等你说开工第 1 期
 
 ### 1.4.0 计划（2026-12-01，只拟计划、没写代码）
 
@@ -21,30 +21,30 @@ engine-pdf 的会话来改的（`CLAUDE.md` 规则 10，站主 12-01 让引擎�
 - **问题**（`0046`「看到的、没改的」）：Notion 导出的 PDF（验收里两篇纽约时报）在 PDFKit 里碎成一两个字一行（「t / he Trump administrat / ion」），块跟着碎、按词检索差。查下来只有 PDFKit 碎，PDFium 同一页的字是整行的。
 - **引擎 v1.0.2**：认出碎行（有字的行至少 20 行、一两个字的碎片行占 30% 以上、平均每行不到 10 个字），开着 `pdfium` 就换成 PDFium 的整行（Pith 开着，所以是 `Text`、不用识别）；换不了的当扫描页（`NoText(Fragmented)`，Pith 照扫描页识别）。详见引擎的 `CHANGELOG.md`「v1.0.2」。
 - **Pith 这边**：
-  - `src-tauri/Cargo.toml` 的 engine-pdf 还写 `v1.0.1`，根目录 `Cargo.toml` 加了 `[patch]` 指本机的 engine-pdf（v1.0.2 没推）；`Cargo.lock` 跟着换。
+  - `src-tauri/Cargo.toml` 钉 engine-pdf `v1.0.2`（你推了以后从本机的 `[patch]` 换回来的，根目录 `Cargo.toml` 不再有 `[patch]`）；阅读器的 Web 套件同步到 `v1.0.2`（编出来的 `dist/` 和 v1.0.1 逐字节相同，只换了 `VERSION`、`SHA256SUMS`）。
   - **以前读碎的重读一次**：`pdf::store::reread_fragmented`、`pdf::index::reread_once`：后台读字启动时，把 v1.0.2 以前读完、存下的文字页碎了的 PDF（用引擎新公开的 `engine_pdf::fragmented` 认）标回「读了一半」从第 1 页重读，读完照常重切知识库的块、补向量；别的文件不动；做过一次记在设置 `pdf.index.reread_fragmented`，以后不再翻。
   - 测试：`pdf::tests` 加了引擎的碎行样本读出原样 24 行、旧版存碎的标回重读后是整行且搜得到整句（不碎的不重读、只做一次）、默认忽略的 `real_notion_pdfs`（两份真文件每页整行、碎片 0%）。
   - 版本 1.3.1（三处）；`ROADMAP.md`「做完的」、`docs/architecture.md`（种本机 PDF 那节）各一行。
-- **没做的**：正式版没装（规则 10：钉的 tag 要先推上 GitHub）；阅读器的 Web 套件还是 `v1.0.1` 那份（引擎 `web/` 在两个 tag 之间一个字没变），推了以后和 `Cargo.toml` 一起换。
+- **正式版 1.3.1**（12-01 装，`pnpm app:install`，签名校验过）：你第一次打开时，后台读字会把以前读碎的 PDF 重读一遍（只碰碎的那几份，读完那几份知识库的块会换新编号）。
 
 ### 测试
 
 - `pnpm check` 全过（各 crate 的 Rust 测试共 631 个过、40 个默认忽略，加前端、Word 加载项）。
 - 顺手修的测试：`research::tests::whole_investigation…` 把月份写死成「2026-11」，Tavily 那几行记在 engine-web 的账本里、用真时间，过了 11 月就对不上；改成按账本里出现的每个月合计。
 - 默认忽略的 `real_notion_pdfs` 跑过：两份 Notion 新闻 7 页都是整行的文字页、碎片 0%，第一份切成 9 块。
+- 换回钉推上去的 tag 以后又跑了一遍：`pnpm check` 全过（631 个、40 个默认忽略），`real_notion_pdfs` 一样。
 
 ### 提交
 
-- Pith：`v1.3.1: pin engine-pdf v1.0.2, reread fragmented pdfs`（这一笔连本文件）。
+- Pith：`68913bc v1.3.1: pin engine-pdf v1.0.2, reread fragmented pdfs`；`v1.3.1: pin pushed engine-pdf v1.0.2 tag`（换回钉 tag、同步 Web 套件、装正式版，连本文件）。
 - engine-pdf：`f31674d v1.0.2: detect fragmented text layers`，tag `v1.0.2`。同一轮 Pomelo 1.2.3、Peck 1.4.2 也改钉了（各自的 `HANDOFF.md`）。
 
 ## 等你
 
-1. **推送**：先推 engine-pdf `main` 和 tag `v1.0.2`，再推 Pith `main`（还有上一轮的 Atelier `main` 和 tag `pith-v1.5.0`，推过就不用管）。
-2. **推了 engine-pdf 以后**说一声，我来：`src-tauri/Cargo.toml` 改钉 `v1.0.2`、拿掉根目录的 `[patch]`、`bash scripts/engine-web.sh --sync v1.0.2`、`pnpm check`，再 `pnpm app:install` 装 1.3.1。装好第一次启动，后台读字会把以前读碎的 PDF 重读一遍（只碰碎的那几份）。
-3. **钥匙串**：正式版重装后第一次用密钥会问，输登录密码点「始终允许」。
-4. `ROADMAP.md`「用户验收清单」：1.3.0-7 那四条（种一个文件夹、截图和 EPUB 字幕 Word、本机 PDF 导入文献库、存下的知网页——这条要你在浏览器里过了验证再存）；还有以前留下的几条。
-5. **1.4.0**：计划在 `0047`，你说「开工第 1 期」就开（第 1 期是 ASK 卡）。第 4 期要你看 Atelier 画的插件图标、点头了才同步。
+1. **推送**：Pith `main`（还有上一轮的 Atelier `main` 和 tag `pith-v1.5.0`，推过就不用管）。
+2. **钥匙串**：正式版重装后第一次用密钥会问，输登录密码点「始终允许」。
+3. `ROADMAP.md`「用户验收清单」：1.3.0-7 那四条（种一个文件夹、截图和 EPUB 字幕 Word、本机 PDF 导入文献库、存下的知网页——这条要你在浏览器里过了验证再存）；还有以前留下的几条。
+4. **1.4.0**：计划在 `0047`，你说「开工第 1 期」就开（第 1 期是 ASK 卡）。第 4 期要你看 Atelier 画的插件图标、点头了才同步。
 
 ## 已知的、没做的
 
@@ -64,5 +64,4 @@ engine-pdf 的会话来改的（`CLAUDE.md` 规则 10，站主 12-01 让引擎�
 
 ## 下一轮
 
-1. 你说开工：1.4.0 第 1 期 ASK 卡（`0047`「ASK 卡」「八期」）。开头版本号改 1.4.0；engine-pdf v1.0.2 推了就顺手改钉、拿掉 `[patch]`。Peck、Pomelo 的 ASK 怎么做的看 `0047`「从两家看到的」（Pomelo `src-tauri/src/youzi/ask.rs`、Peck `src-tauri/src/harness/loop.rs` 的 `ask_user`）。
-2. 推了 engine-pdf 以后：照「等你」第 2 条换回钉 tag、装 1.3.1。
+1. 你说开工：1.4.0 第 1 期 ASK 卡（`0047`「ASK 卡」「八期」）。开头版本号改 1.4.0。Peck、Pomelo 的 ASK 怎么做的看 `0047`「从两家看到的」（Pomelo `src-tauri/src/youzi/ask.rs`、Peck `src-tauri/src/harness/loop.rs` 的 `ask_user`）。
