@@ -2,7 +2,16 @@
 
 > 规则：每轮开发结束必须更新本文件（`CLAUDE.md` 规则 1）。只写当前状态，历史看 git。
 
-## 现在：2.0.0 计划定了（2026-12-02，`docs/decisions/0053-v2.0.0-plan.md`），等你说开工 agent-engine 第 1 期；正式版还是 1.3.5
+## 现在：2.0.0 计划定了（2026-12-02，`docs/decisions/0053-v2.0.0-plan.md`），agent-engine 第 1 期做完，等你说「进入下一期」；正式版还是 1.3.5
+
+### agent-engine 第 1 期：合并（12-02）
+
+细节在 `~/Documents/GitHub/agent-engine/HANDOFF.md`，这里只写和 Pith 有关的。
+
+- 新仓库 `~/Documents/GitHub/agent-engine`（本机，一笔提交，没推）：`core/` + `engines/{pdf,web,word,txt,excel}/` 一个 Cargo 工作区、一个版本号 1.0.0，包名照旧。`./scripts/check.sh` 一条命令跑完全部检查，通过；真实样本搬进它的 `local/`，新旧命令行在真实文件上对照过（PDF 60 次调用全一样，网页 191 份 188 份一样），Word、txt、Excel 的真实文件核对都过。
+- **Pith 现在还钉旧的引擎**（`personal-engine-studio` 那几个 tag），这一期没动 Pith 的代码。第 3 期（= Pith 2.0.0 第 1 期）改钉成 `agent-engine` `v1.0.0`：`Cargo.toml` 换 git 地址，包名、feature、代码不变；PDFium 的克隆改指 agent-engine 的 `local/pdf/pdfium/`；PDF 阅读器网页套件不再从引擎同步，在 Pith 里存一份。`CHANGELOG.md`「App 升级要改什么」写了。
+- **合并时找到一个 Pith 也有的 Bug**：engine-web v0.6.1 读存下的网页，前 4 KB 的末尾落在汉字中间就崩（导入这样的网页会崩）。agent-engine 里修了，Pith 改钉时一起带上。
+- **提交**：agent-engine `7f463f0 v1.0.0: merge engines into one workspace`、`92dc7eb v1.0.0: handoff`；Pith `v2.0.0: agent-engine phase 1 done`（只改 HANDOFF、ROADMAP）。
 
 ### 2.0.0 计划这两轮（12-02，只做了提问、问卷和文档，没改代码）
 
