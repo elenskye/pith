@@ -806,8 +806,10 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
       nav.seed(from ?? null);
       await qc.invalidateQueries({ queryKey: ["materials"] });
       void qc.invalidateQueries({ queryKey: ["kbs"] });
+      return true;
     } catch (e) {
       ui.notify(String(e), "error");
+      return false;
     }
   };
 
@@ -921,8 +923,8 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
               className="pith-button pith-sweep"
               disabled={!title.trim()}
               onClick={async (e) => {
-                await add({ kind: write, title, body, sub: write === "excerpt" ? "我的摘抄" : "我的笔记" }, e.currentTarget);
-                onClose();
+                // 存不进就留着写的字（1.3.5 审查：以前失败也关上，字没了）
+                if (await add({ kind: write, title, body, sub: write === "excerpt" ? "我的摘抄" : "我的笔记" }, e.currentTarget)) onClose();
               }}
             >
               种下
