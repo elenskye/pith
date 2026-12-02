@@ -44,11 +44,12 @@ fn plugins() -> String {
 }
 
 fn plugins_of(toolbox: &Toolbox) -> String {
+    let tools = toolbox.tools();
     let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
-    for t in toolbox.tools() {
+    for t in &tools {
         match groups.iter_mut().find(|(p, _)| *p == t.plugin) {
-            Some((_, names)) => names.push(t.name),
-            None => groups.push((t.plugin, vec![t.name])),
+            Some((_, names)) => names.push(&t.name),
+            None => groups.push((&t.plugin, vec![&t.name])),
         }
     }
     let lines: Vec<String> = groups.iter().map(|(p, names)| format!("- {p}：{}", names.join("、"))).collect();

@@ -1,0 +1,23 @@
+{
+  "name": "@elenskye/engine-pdf-web",
+  "version": "1.0.1",
+  "description": "PDF.js 编辑状态、Engine PDF 查找结果与改动单",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": { "node": ">=22.13.0" },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc",
+    "check": "tsc --noEmit",
+    "test": "pnpm run build && node --test tests/*.test.mjs"
+  },
+  "peerDependencies": { "pdfjs-dist": "~6.5.438" },
+  "devDependencies": { "pdfjs-dist": "6.5.438", "typescript": "^5.9.3" }
+}

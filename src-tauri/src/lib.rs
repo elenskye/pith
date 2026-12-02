@@ -11,6 +11,7 @@ mod concept;
 mod db;
 mod dedup;
 mod edit;
+mod engines;
 mod fields;
 mod gateway;
 mod harness;

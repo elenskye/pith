@@ -1,40 +1,39 @@
 #!/usr/bin/env bash
-# engine-pdf 的 Web 套件（阅读器用的 EditorViewer、AppMarks……）：钉 engine-pdf 的 tag（1.2.0 第 7 期起）。
-# 那个 tag 编译好的 dist/ 和 package.json 放在 src/vendor/engine-pdf-web/，带 VERSION、SHA256SUMS，进 Git、不手改
-# （照 src/vendor/pith/ 的样子）；package.json 用 link: 指这里，pdfjs-dist 用 Pith 自己那份。
+# PDF 阅读器的 Web 套件（EditorViewer、AppMarks……）。2.0.0 起是 Pith 自己的一份（decisions/0053「阅读器套件 Pith、
+# Pomelo 各存各的，不留在引擎里」）：源码在 src/vendor/engine-pdf-web/source/（原 engine-pdf v1.0.3 的 web/），编译好的
+# dist/ 和 package.json 在旁边，都进 Git，带 VERSION、SHA256SUMS。package.json 用 link: 指这里，pdfjs-dist 用 Pith 自己那份。
 #
-#   bash scripts/engine-web.sh                 核对 vendor 没被改过（pnpm dev、build、check、app:* 先跑）
-#   bash scripts/engine-web.sh --sync v0.10.0  从本机 engine-pdf 仓库取这个 tag 的 web/（git archive），照它的锁文件装、编译，换掉 vendor
-#
-# 换 tag 要和 src-tauri/Cargo.toml 的 engine-pdf 一起改，tag 先推上 GitHub（总仓库 decisions/0009）。
+#   bash scripts/engine-web.sh           核对 dist 和源码没被单独改过（pnpm dev、build、check、app:* 先跑）
+#   bash scripts/engine-web.sh --build   改了 source/ 以后：照它的锁文件装、编译，换掉 dist/，重写 SHA256SUMS
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DST=src/vendor/engine-pdf-web
 
-if [ "${1:-}" = "--sync" ]; then
-  TAG=${2:?要给 tag，如 v0.10.0}
-  ENGINE=${ENGINE_PDF_DIR:-$HOME/Documents/GitHub/personal-engine-studio/engine-pdf}
-  COMMIT=$(git -C "$ENGINE" rev-parse "refs/tags/$TAG^{commit}")
+sums() {
+  (cd "$DST" && find . -type f ! -name SHA256SUMS ! -path './source/node_modules/*' ! -path './source/dist/*' | sed 's|^\./||' | LC_ALL=C sort | while read -r f; do shasum -a 256 "$f"; done >SHA256SUMS)
+}
+
+if [ "${1:-}" = "--build" ]; then
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/pith-engine-web.XXXXXX")
   trap 'rm -rf "$TMP"' EXIT
-  git -C "$ENGINE" archive "$TAG" web | tar -x -C "$TMP"
+  cp -R "$DST/source" "$TMP/web"
+  rm -rf "$TMP/web/node_modules" "$TMP/web/dist"
   pnpm --dir "$TMP/web" install --frozen-lockfile >/dev/null
   pnpm --dir "$TMP/web" run build >/dev/null
-  rm -rf "$DST"
-  mkdir -p "$DST"
+  rm -rf "$DST/dist"
   cp -R "$TMP/web/dist" "$DST/dist"
   cp "$TMP/web/package.json" "$DST/package.json"
-  printf 'engine: engine-pdf/web\ntag: %s\ncommit: %s\n' "$TAG" "$COMMIT" >"$DST/VERSION"
-  (cd "$DST" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort | while read -r f; do shasum -a 256 "$f"; done >SHA256SUMS)
-  echo "engine-pdf 的 Web 套件换成 $TAG（$COMMIT）"
+  printf 'kit: Pith 自己的 PDF 阅读器套件（源码 source/，源自 engine-pdf v1.0.3 的 web/）\n' >"$DST/VERSION"
+  sums
+  echo "阅读器套件编译好了：$DST/dist"
   exit 0
 fi
 
 if [ ! -f "$DST/SHA256SUMS" ]; then
-  echo "没有 $DST：先跑 bash scripts/engine-web.sh --sync <tag>" >&2
+  echo "没有 $DST/SHA256SUMS：先跑 bash scripts/engine-web.sh --build" >&2
   exit 1
 fi
 if ! (cd "$DST" && shasum -a 256 -c --quiet SHA256SUMS); then
-  echo "$DST 被改过：这里不手改，要改回 engine-pdf 发版再 --sync" >&2
+  echo "$DST 和 SHA256SUMS 对不上：改源码在 source/，改完跑 bash scripts/engine-web.sh --build" >&2
   exit 1
 fi

@@ -126,9 +126,14 @@ impl Format {
         }
     }
 
-    /// engine-txt 读得了（「文件」一组工具只放行这些）
+    /// engine-txt 读得了
     pub fn txt(self) -> bool {
         matches!(self, Format::Text | Format::Markdown | Format::Rtf | Format::Subtitles | Format::Epub)
+    }
+
+    /// 对话里的引擎工具读得了（2.0.0：txt_*、word_*，PDF 的 pdf_*）：只有这些给模型 `FILE-3` 编号、放行
+    pub fn engine(self) -> bool {
+        self.txt() || matches!(self, Format::Docx | Format::Pdf)
     }
 }
 
@@ -790,92 +795,20 @@ pub fn file_id(id: i64) -> String {
     format!("FILE-{id}")
 }
 
-pub fn parse_file_id(s: &str) -> Option<i64> {
-    let s = s.trim();
-    let s = s.strip_prefix("FILE-").or_else(|| s.strip_prefix("file-")).unwrap_or(s);
-    s.trim().parse().ok().filter(|n| *n > 0)
-}
-
-/// 一份材料给模型看的文件编号（engine-txt 读得了的本机文件、种进来的 EPUB 才有）：「FILE-3」
+/// 一份材料给模型看的文件编号（引擎工具读得了的本机文件：文字、EPUB、Word；PDF 的编号另外给）：「FILE-3」
 pub fn tool_id(c: &Connection, source_kind: Option<&str>, source_ref: Option<&str>) -> Result<Option<String>, String> {
-    Ok(of_source(c, source_kind, source_ref)?.filter(|f| Format::from_key(&f.format).is_some_and(Format::txt)).map(|f| file_id(f.id)))
+    Ok(of_source(c, source_kind, source_ref)?.filter(|f| Format::from_key(&f.format).is_some_and(|f| f.engine() && f != Format::Pdf)).map(|f| file_id(f.id)))
 }
 
-/// 给模型的（顺序固定：缓存的前缀里不能变）
-pub const TOOL_NAMES: [&str; 4] = ["txt_info", "txt_outline", "txt_read", "txt_find"];
-
-const FILE_NOTE: &str = "file 写知识库里本机文件的编号，如 FILE-3（kb_search、kb_read 给的）；只有 txt、Markdown、RTF、字幕、EPUB 有编号，Word、存下的网页、图片用 kb_read 读。";
-
-fn kit() -> &'static engine_web::engine_core::call::Toolkit<()> {
-    static KIT: std::sync::OnceLock<engine_web::engine_core::call::Toolkit<()>> = std::sync::OnceLock::new();
-    KIT.get_or_init(|| {
-        use engine_web::engine_core::overrides::{Override, Overrides};
-        let mut o = Overrides::new();
-        for spec in engine_txt::tools::manifest() {
-            o.insert(spec.name.clone(), Override { description: Some(format!("{} {FILE_NOTE}", spec.description)), ..Default::default() });
-        }
-        engine_txt::tools::toolkit().with_overrides(&o).expect("txt 工具的覆盖和清单对不上")
-    })
-}
-
-pub fn tool_spec(name: &str) -> Option<engine_web::engine_core::tool::ToolSpec> {
-    kit().manifest().iter().find(|s| s.name == name).cloned()
-}
-
-/// 参数（JSON Schema，照引擎的清单）
-pub fn tool_params(name: &str) -> Value {
-    tool_spec(name).map(|s| s.params).unwrap_or_else(|| json!({ "type": "object" }))
-}
-
-/// 「文件」一组工具能读哪些：`FILE-3` → 存进来的那一份（只放行知识库里 engine-txt 认的格式）
-pub struct KbFiles<'a> {
-    pub resolve: &'a (dyn Fn(i64) -> Result<PathBuf, String> + Send + Sync),
-}
-
-impl KbFiles<'_> {
-    fn path(&self, id: &str) -> Result<PathBuf, engine_web::engine_core::call::ToolError> {
-        use engine_web::engine_core::call::ToolError;
-        let n = parse_file_id(id).ok_or_else(|| ToolError::new("file_not_allowed", "file 要写知识库里本机文件的编号，如 FILE-3。", "先用 kb_search 找到材料，或 kb_search 不给搜索词列出材料，它会写编号。", false))?;
-        (self.resolve)(n).map_err(|e| ToolError::new("file_not_allowed", e, "用 kb_search、kb_read 给的 FILE 编号。", false))
-    }
-}
-
-impl engine_web::engine_core::call::Files for KbFiles<'_> {
-    fn read(&self, path: &str) -> Result<Vec<u8>, engine_web::engine_core::call::ToolError> {
-        let p = self.path(path)?;
-        std::fs::read(&p).map_err(|_| engine_web::engine_core::call::ToolError::new("file_unreadable", "这份文件存进来的那一份读不了。", "告诉站主这份材料的文件可能丢了，再种一次。", false))
-    }
-
-    fn local_path(&self, path: &str) -> Option<PathBuf> {
-        self.path(path).ok()
-    }
-}
-
-/// 存进来的那一份的路径（只放行 engine-txt 认的格式）。文件名用原来的（引擎按扩展名认格式）
+/// 存进来的那一份的路径（只放行引擎工具读得了的格式，`Format::engine`）。文件名用原来的（引擎按扩展名认格式）
 pub fn tool_file(c: &Connection, root: &Path, id: i64) -> Result<PathBuf, String> {
     let f = file(c, id)?.ok_or_else(|| format!("知识库里没有 {}。", file_id(id)))?;
     let format = Format::from_key(&f.format).ok_or_else(|| format!("{} 的格式不认得。", file_id(id)))?;
-    if !format.txt() {
-        return Err(format!("{} 是{}，txt_* 读不了；用 kb_read 读它的段落。", file_id(id), format.label()));
+    if !format.engine() {
+        return Err(format!("{} 是{}，引擎工具读不了；用 kb_read 读它的段落。", file_id(id), format.label()));
     }
     if material_of(c, &f)?.is_none() {
         return Err(format!("{} 已经不在知识库里了。", file_id(id)));
     }
     store_at(root).original(&f.sha256, &f.ext)
-}
-
-/// 调一个 txt_* 工具：交回给模型看的文字
-pub fn call_tool(name: &str, input: &Value, resolve: &(dyn Fn(i64) -> Result<PathBuf, String> + Send + Sync)) -> Result<String, String> {
-    use engine_web::engine_core::call::{Ctx, Prices};
-    if !TOOL_NAMES.contains(&name) {
-        return Err(format!("没有叫 {name} 的工具。"));
-    }
-    let files = KbFiles { resolve };
-    let cancel = engine_web::engine_core::Cancel::new();
-    let keys = crate::research::tavily::TavilyKey(None);
-    let prices = Prices::new();
-    let progress = |_| {};
-    let ctx = Ctx { cancel: &cancel, keys: &keys, files: &files, approve: &crate::research::tavily::Never, prices: &prices, progress: &progress };
-    let out = kit().call(name, input, &ctx).map_err(|e| if e.hint.trim().is_empty() { e.message.clone() } else { format!("{}（{}）", e.message, e.hint) })?;
-    Ok(out.text)
 }

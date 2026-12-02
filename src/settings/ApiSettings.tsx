@@ -54,6 +54,7 @@ export function ApiSettings() {
       {s.otherKeys.map((k) => (
         <KeyRow key={k.which} which={k.which} label={k.label} has={k.has} place={k.place} onStatus={put} />
       ))}
+      <EngineRow engine={s.engine} />
     </div>
   );
 }
@@ -149,6 +150,27 @@ function KeyRow({ which, label, has, place, cny, onStatus }: { which: ApiKeyWhic
             </button>
           )}
         </form>
+      )}
+    </div>
+  );
+}
+
+/** 装好的 engine（2.0.0）：对话里读 PDF、Word、文字文件的工具从它来。没装时给安装命令 */
+function EngineRow({ engine }: { engine: ModelStatus["engine"] }) {
+  return (
+    <div className="mdl-key">
+      <div className="mdl-key-name">
+        <i className={engine.version ? "is-on" : ""} />
+        <b>engine</b>
+      </div>
+      {engine.version ? (
+        <div className="mdl-key-act">
+          <span className="selectable">
+            {engine.version} · {engine.tools}
+          </span>
+        </div>
+      ) : (
+        <code className="mdl-cmd selectable">agent-engine/scripts/install.sh</code>
       )}
     </div>
   );

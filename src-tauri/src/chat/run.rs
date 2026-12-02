@@ -223,9 +223,9 @@ pub struct ChatEnv<'a> {
     /// 联网工具第一次用到时才造（才去读密钥）
     pub make_web: Box<dyn Fn() -> crate::web::Web + Send + Sync + 'a>,
     pub web: std::sync::OnceLock<crate::web::Web>,
-    /// PDF 工具（1.2.0）第一次用到时才造
-    pub make_pdf: Box<dyn Fn() -> crate::pdf::tools::PdfTools<'a> + Send + Sync + 'a>,
-    pub pdf: std::sync::OnceLock<crate::pdf::tools::PdfTools<'a>>,
+    /// 引擎工具（2.0.0 起走装好的 `engine`，`crate::engines`）第一次用到时才造
+    pub make_engine: Box<dyn Fn() -> crate::engines::Caller<'a> + Send + Sync + 'a>,
+    pub engine: std::sync::OnceLock<crate::engines::Caller<'a>>,
 }
 
 impl ChatEnv<'_> {
@@ -234,24 +234,22 @@ impl ChatEnv<'_> {
     }
 }
 
-/// App 里造 PDF 工具：文件只放行文献库里的 PDF；Mathpix 的密钥真要识别时才读；开发版、测试用模拟的 Mathpix
-pub fn pdf_kit(app: &AppHandle) -> crate::pdf::tools::PdfTools<'static> {
+/// App 里造引擎工具：文件只放行文献库里的 PDF 和知识库里存进来的本机文件；Mathpix 的密钥真要识别时才读；
+/// 开发版、测试不给花钱的工具、不记账
+pub fn engine_kit(app: &AppHandle) -> crate::engines::Caller<'static> {
     let state: tauri::State<AppState> = app.state();
     let real = crate::agent::use_real_model();
     let data = state.paths.clone();
     let (a, b) = (app.clone(), app.clone());
-    let resolve = Box::new(move |id: i64| {
+    let resolve = Box::new(move |id: &str| {
         let st: tauri::State<AppState> = a.state();
-        st.with_db(|c| crate::pdf::tools::library_pdf(c, &data, id))
+        st.with_db(|c| crate::engines::resolve(c, &data, id))
     });
     let mathpix = Box::new(move || -> Option<String> {
-        if !real {
-            return Some("mock:mock".into());
-        }
         keys::present(&b, crate::agent::secret::ApiKey::Mathpix).then(|| keys::load(&b, crate::agent::secret::ApiKey::Mathpix).ok()).flatten()
     });
     let meter = real.then(|| crate::research::meter::Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::commands::settings(&state).prices));
-    crate::pdf::tools::PdfTools::new(crate::pdf::tools::options(&state.paths.root, !real), resolve, mathpix, meter, state.paths.chat_images.clone())
+    crate::engines::Caller { catalog: crate::engines::catalog(), resolve, mathpix, meter, images: state.paths.chat_images.clone(), ledger: crate::engines::ledger_of(&state.paths.root, real) }
 }
 
 /// 文献库搜索的结果加上每条的 PDF 编号、PDF 里命中的页（给模型看）
@@ -311,25 +309,21 @@ impl Env for ChatEnv<'_> {
         })
     }
 
-    fn pdf(&self, name: &str, input: &Value, vision: bool) -> Result<crate::pdf::tools::Said, String> {
-        self.pdf.get_or_init(|| (self.make_pdf)()).call(name, input, vision)
-    }
-
-    fn txt(&self, name: &str, input: &Value) -> Result<String, String> {
-        let root = self.state.paths.root.clone();
-        let resolve = move |id: i64| self.state.with_db(|c| crate::kb::files::tool_file(c, &root, id));
-        crate::kb::files::call_tool(name, input, &resolve)
+    fn engine(&self, name: &str, input: &Value, vision: bool) -> Result<crate::engines::Said, String> {
+        let stop = || self.cancel.load(std::sync::atomic::Ordering::SeqCst);
+        self.engine.get_or_init(|| (self.make_engine)()).call(name, input, vision, &stop)
     }
 
     fn kb_search(&self, query: &str, limit: usize, vision: bool) -> Result<KbFound, String> {
         let mut f = kb_search_in(self.state, &self.state.local, &self.kbs, query, limit, || (self.backfill)())?;
         // 能看图的模型：命中文献库 PDF 的段落，附那几页的页图（站主 2026-11-29 定，一次最多 4 张；1.3.2 放开到 8 张）
         if vision && !f.pages.is_empty() {
-            let kit = self.pdf.get_or_init(|| (self.make_pdf)());
+            // 程序自己画（不走 engine 命令）
+            let paths = self.state.paths.clone();
             for (a, page) in f.pages.iter().take(PAGE_IMAGES) {
-                let input = serde_json::json!({ "file": crate::pdf::tools::file_id(*a), "page": page });
-                if let Ok(said) = kit.call("pdf_render", &input, true) {
-                    f.images.extend(said.images);
+                let Ok(path) = self.state.with_db(|c| crate::pdf::tools::library_pdf(c, &paths, *a)) else { continue };
+                if let Ok(image) = crate::pdf::tools::page_image(&path, *page, &crate::pdf::tools::file_id(*a), &paths.chat_images) {
+                    f.images.push(image);
                 }
             }
             if !f.images.is_empty() {
@@ -540,8 +534,8 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, cancel: 
         backfill: Box::new(|| crate::kb::index::start(app)),
         make_web: Box::new(move || web_kit(app, provider, conv_uid)),
         web: std::sync::OnceLock::new(),
-        make_pdf: Box::new(move || pdf_kit(app)),
-        pdf: std::sync::OnceLock::new(),
+        make_engine: Box::new(move || engine_kit(app)),
+        engine: std::sync::OnceLock::new(),
     };
     let sink = |e: Event| {
         if let Ok(mut v) = view.lock() {

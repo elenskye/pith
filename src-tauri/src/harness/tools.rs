@@ -6,10 +6,9 @@
 //! - 文献库：`library_search`、`library_item`（只读）；
 //! - 联网：`web_search`（搜）、`web_fetch`（取回一页、存快照，每段一个编号 `[W12]`），1.1.0 第 4 期；1.3.0 第 2 期起取回和
 //!   `web_find`（在一页里找字）交给 engine-web，文中的图给能看图的模型；
-//! - PDF：engine-pdf 的 `pdf_*`（1.2.0 第 2 期，`crate::pdf::tools`）：说明和参数照引擎的清单，文件写文献库里的 `PDF-12`。
-//!   页图（1.2.0 第 3 期）只给能看图的模型：`pdf_render`、`pdf_read` 的 images，`kb_search` 命中 PDF 的段落自动附那几页（最多 8 张，1.3.2 从 4 张放开）。
-//! - 文件：engine-txt 的 `txt_info`、`txt_outline`、`txt_read`、`txt_find`（1.3.0 第 3 期，`crate::kb::files`）：读知识库里的本机文件
-//!   （txt、Markdown、RTF、字幕），文件写 `FILE-3`（`kb_search`、`kb_read` 给的），说明和参数照引擎的清单。
+//! - 引擎工具（2.0.0 起，`crate::engines`）：装好的 `engine` 命令的清单里不改文件的那些，按引擎分组（PDF、文件、Word、表格），
+//!   排在上面这些后面；说明和参数照引擎的清单，文件写文献库里的 `PDF-12`、知识库里的 `FILE-3`。页图只给能看图的模型：
+//!   `pdf_render`、`pdf_read` 的 images；`kb_search` 命中 PDF 的段落自动附那几页（最多 8 张，程序自己画）。
 //!
 //! 只读的（计算、查知识库、查文献库、联网、子代理）一批里并行跑，最多 `Limits::parallel` 个一起；问题卡、交付卡按顺序。
 //! 工具名用英文（各家接口都认），说明用中文。工具是 Rust 写的，只做程序该做的：给数、给条目，不规定回答怎么写（`0030`）。
@@ -19,7 +18,7 @@ use serde_json::{Value, json};
 use super::{AskCard, Ctx, Delivery, Limits, Outcome, Step, calc, prompt};
 use crate::gateway::images::Image;
 use crate::gateway::{BAD_INPUT_KEY, Message, SystemBlock, Tokens, ToolSpec};
-pub use crate::pdf::tools::Said;
+pub use crate::engines::Said;
 
 /// 工具要碰的外面的东西（App 里是数据库和本机模型；测试里是假的）
 pub trait Env: Send + Sync {
@@ -38,12 +37,8 @@ pub trait Env: Send + Sync {
     fn web_find(&self, _url: &str, _query: &str, _under: Option<&str>, _max_hits: usize) -> Result<(String, String), String> {
         Err("这里用不了 web_find。".into())
     }
-    /// 文献库里的 PDF（engine-pdf 的工具，1.2.0）：交回给模型看的文字和页图（`vision` 才给图）
-    fn pdf(&self, name: &str, _input: &Value, _vision: bool) -> Result<Said, String> {
-        Err(format!("这里用不了 {name}。"))
-    }
-    /// 知识库里的本机文件（engine-txt 的 `txt_*`，1.3.0）：交回给模型看的文字
-    fn txt(&self, name: &str, _input: &Value) -> Result<String, String> {
+    /// 引擎工具（2.0.0 起走 `engine` 命令）：交回给模型看的文字和页图（`vision` 才给图）
+    fn engine(&self, name: &str, _input: &Value, _vision: bool) -> Result<Said, String> {
         Err(format!("这里用不了 {name}。"))
     }
 }
@@ -255,70 +250,79 @@ pub static TOOLS: &[Tool] = &[
         }, "required": ["url", "query"] }),
         read_only: true,
     },
-    // PDF：说明和参数从 engine-pdf 的清单来（`specs` 里换上），这里的 description 空着
-    Tool { plugin: "PDF", name: "pdf_info", description: "", schema: || crate::pdf::tools::params("pdf_info", true), read_only: true },
-    Tool { plugin: "PDF", name: "pdf_read", description: "", schema: || crate::pdf::tools::params("pdf_read", true), read_only: true },
-    // 页图：只给能看图的模型（`Toolbox::specs_for`）
-    Tool { plugin: "PDF", name: "pdf_render", description: "", schema: || crate::pdf::tools::params("pdf_render", true), read_only: true },
-    Tool { plugin: "PDF", name: "pdf_find", description: "", schema: || crate::pdf::tools::params("pdf_find", true), read_only: true },
-    // 本机识别几页（1.3.0 第 5 期）：engine-pdf v1.0.1 的结果提示「文字层不全」时用它，免费
-    Tool { plugin: "PDF", name: "pdf_ocr", description: "", schema: || crate::pdf::tools::params("pdf_ocr", true), read_only: true },
-    Tool { plugin: "PDF", name: "pdf_outline", description: "", schema: || crate::pdf::tools::params("pdf_outline", true), read_only: true },
-    Tool { plugin: "PDF", name: "pdf_annotations", description: "", schema: || crate::pdf::tools::params("pdf_annotations", true), read_only: true },
-    Tool { plugin: "PDF", name: "pdf_mathpix_quote", description: "", schema: || crate::pdf::tools::params("pdf_mathpix_quote", true), read_only: true },
-    // 花钱：按顺序跑，子代理不给
-    Tool { plugin: "PDF", name: "pdf_mathpix", description: "", schema: || crate::pdf::tools::params("pdf_mathpix", true), read_only: false },
-    // 文件（1.3.0）：engine-txt 的 txt_*，读知识库里的本机文件（FILE-3）；说明和参数从引擎的清单来
-    Tool { plugin: "文件", name: "txt_info", description: "", schema: || crate::kb::files::tool_params("txt_info"), read_only: true },
-    Tool { plugin: "文件", name: "txt_outline", description: "", schema: || crate::kb::files::tool_params("txt_outline"), read_only: true },
-    Tool { plugin: "文件", name: "txt_read", description: "", schema: || crate::kb::files::tool_params("txt_read"), read_only: true },
-    Tool { plugin: "文件", name: "txt_find", description: "", schema: || crate::kb::files::tool_params("txt_find"), read_only: true },
 ];
 
-/// 一次对话能用的工具（子代理用的是去掉问题卡、交付卡、再派的一份）
+/// 工具箱里的一个：插件、名字
+pub struct Listed {
+    pub plugin: String,
+    pub name: String,
+}
+
+/// 一次对话能用的工具：上面这些固定的，加这次启动读到的引擎工具（子代理用的是去掉问题卡、交付卡、再派、花钱的一份）
 pub struct Toolbox {
     names: Vec<&'static str>,
+    engine: std::sync::Arc<crate::engines::Catalog>,
+    sub: bool,
 }
 
 impl Toolbox {
     pub fn main() -> Toolbox {
-        Toolbox { names: TOOLS.iter().map(|t| t.name).collect() }
+        Toolbox::main_with(crate::engines::catalog())
     }
 
     pub fn subagent() -> Toolbox {
-        Toolbox { names: TOOLS.iter().filter(|t| t.read_only && t.name != "delegate").map(|t| t.name).collect() }
+        Toolbox::subagent_with(crate::engines::catalog())
     }
 
-    pub fn tools(&self) -> impl Iterator<Item = &'static Tool> + '_ {
+    pub fn main_with(engine: std::sync::Arc<crate::engines::Catalog>) -> Toolbox {
+        Toolbox { names: TOOLS.iter().map(|t| t.name).collect(), engine, sub: false }
+    }
+
+    pub fn subagent_with(engine: std::sync::Arc<crate::engines::Catalog>) -> Toolbox {
+        Toolbox { names: TOOLS.iter().filter(|t| t.read_only && t.name != "delegate").map(|t| t.name).collect(), engine, sub: true }
+    }
+
+    fn fixed(&self) -> impl Iterator<Item = &'static Tool> + '_ {
         TOOLS.iter().filter(|t| self.names.contains(&t.name))
     }
 
+    fn engine_tools(&self) -> impl Iterator<Item = &crate::engines::Tool> + '_ {
+        self.engine.tools.iter().filter(|t| !self.sub || t.read_only)
+    }
+
+    /// 全部（顺序固定）
+    pub fn tools(&self) -> Vec<Listed> {
+        let fixed = self.fixed().map(|t| Listed { plugin: t.plugin.into(), name: t.name.into() });
+        let engine = self.engine_tools().map(|t| Listed { plugin: t.plugin.clone(), name: t.name().into() });
+        fixed.chain(engine).collect()
+    }
+
+    #[cfg(test)]
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.specs_for(true)
     }
 
     /// 给这个模型的工具：看不了图的没有 `pdf_render`，`pdf_read` 只给字
     pub fn specs_for(&self, vision: bool) -> Vec<ToolSpec> {
-        self.tools()
-            .filter(|t| vision || t.name != "pdf_render")
-            .map(|t| {
-                let (description, input_schema) = match t.plugin {
-                    "PDF" => (crate::pdf::tools::description(t.name, vision), crate::pdf::tools::params(t.name, vision)),
-                    "文件" => (crate::kb::files::tool_spec(t.name).map(|s| s.description).unwrap_or_default(), (t.schema)()),
-                    _ => (t.description.into(), (t.schema)()),
-                };
-                ToolSpec { name: t.name.into(), description, input_schema }
-            })
-            .collect()
+        let fixed = self.fixed().map(|t| ToolSpec { name: t.name.into(), description: t.description.into(), input_schema: (t.schema)() });
+        let engine = self.engine_tools().filter(|t| crate::engines::Catalog::offered(t, vision)).map(|t| {
+            let (description, input_schema) = self.engine.for_model(t, vision);
+            ToolSpec { name: t.name().into(), description, input_schema }
+        });
+        fixed.chain(engine).collect()
     }
 
     /// 查、读、算这类（只读的）工具：跟着它写的文字是过程话
     pub fn gathers(&self, name: &str) -> bool {
-        TOOLS.iter().any(|t| t.name == name && t.read_only)
+        self.read_only(name).unwrap_or(false)
     }
 
-    fn get(&self, name: &str) -> Option<&'static Tool> {
-        self.tools().find(|t| t.name == name)
+    /// 有这个工具时：它是不是只读的
+    fn read_only(&self, name: &str) -> Option<bool> {
+        if let Some(t) = self.fixed().find(|t| t.name == name) {
+            return Some(t.read_only);
+        }
+        self.engine_tools().find(|t| t.name() == name).map(|t| t.read_only)
     }
 
     /// 一批调用：只读的并行（每次最多 `parallel` 个），别的按顺序；结果按原来的顺序
@@ -327,8 +331,8 @@ impl Toolbox {
         // （第几个调用, 子代理的序号：这一回里第几个子代理）
         let mut parallel: Vec<(usize, usize)> = Vec::new();
         for (i, (_, name, input)) in calls.iter().enumerate() {
-            match self.get(name) {
-                Some(t) if t.read_only => {
+            match self.read_only(name) {
+                Some(true) => {
                     if name == "delegate" {
                         if out.subagents >= ctx.limits.subagents {
                             results[i] = Some(ToolOut::error(format!("这一回已经派了 {} 个子代理，到上限了。用已经有的结果回答。", ctx.limits.subagents)));
@@ -448,35 +452,26 @@ impl Toolbox {
                     Err(e) => ToolOut::error(format!("搜不了：{e}")),
                 }
             }
-            n if n.starts_with("pdf_") => {
+            n if self.engine_tools().any(|t| t.name() == n) => {
                 let file = s("file");
                 let pages = pdf_pages(input);
                 let (kind, what) = match n {
                     "pdf_read" => ("read", format!("读了 {file}{pages}")),
                     "pdf_render" => ("read", format!("看了 {file}{pages}的页图")),
-                    "pdf_find" => ("search", format!("在 {file} 里找「{}」", short(&s("query"), 20))),
+                    "pdf_find" | "txt_find" | "word_find" | "excel_find" => ("search", format!("在 {file} 里找「{}」", short(&s("query"), 20))),
                     "pdf_mathpix" => ("read", format!("用 Mathpix 识别了 {file}{pages}")),
                     "pdf_ocr" => ("read", format!("在本机识别了 {file}{pages}")),
                     "pdf_mathpix_quote" => ("lib", format!("问了 {file}{pages} 用 Mathpix 要多少钱")),
-                    "pdf_outline" => ("lib", format!("看了 {file} 的目录")),
+                    "pdf_outline" | "txt_outline" | "word_outline" | "excel_outline" => ("lib", format!("看了 {file} 的目录")),
                     "pdf_annotations" => ("lib", format!("看了 {file}{pages} 上的标注")),
-                    _ => ("lib", format!("看了 {file} 的页数和信息")),
-                };
-                match ctx.env.pdf(n, input, ctx.model.spec().vision()) {
-                    Ok(said) => ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images),
-                    Err(e) => ToolOut::error(e),
-                }
-            }
-            n if n.starts_with("txt_") => {
-                let file = s("file");
-                let (kind, what) = match n {
+                    "pdf_info" => ("lib", format!("看了 {file} 的页数和信息")),
+                    "txt_info" => ("lib", format!("看了 {file} 的格式和信息")),
                     "txt_read" => ("read", format!("读了 {file}{}", txt_range(input))),
-                    "txt_find" => ("search", format!("在 {file} 里找「{}」", short(&s("query"), 20))),
-                    "txt_outline" => ("lib", format!("看了 {file} 的目录")),
-                    _ => ("lib", format!("看了 {file} 的格式和信息")),
+                    n if n.ends_with("_read") => ("read", format!("读了 {file}")),
+                    _ => ("lib", format!("看了 {file}")),
                 };
-                match ctx.env.txt(n, input) {
-                    Ok(text) => ToolOut::ok(text, Step::new(kind, what)),
+                match ctx.env.engine(n, input, ctx.model.spec().vision()) {
+                    Ok(said) => ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images),
                     Err(e) => ToolOut::error(e),
                 }
             }

@@ -2,27 +2,26 @@
 
 > 规则：每轮开发结束必须更新本文件（`CLAUDE.md` 规则 1）。只写当前状态，历史看 git。
 
-## 现在：2.0.0 计划定了（2026-12-02，`docs/decisions/0053-v2.0.0-plan.md`），agent-engine 第 2 期做完，等你说「进入下一期」；正式版还是 1.3.5
+## 现在：2.0.0 第 1 期（= agent-engine 第 3 期）做完（2026-12-02），等你推 agent-engine、说「进入下一期」；正式版还是 1.3.5
 
-### agent-engine 第 2 期：`engine` 命令（12-02）
+### 2.0.0 第 1 期：清场、接 agent-engine（12-02）
 
-细节在 `~/Documents/GitHub/agent-engine/HANDOFF.md`，这里只写和 Pith 有关的。
+- **清场**（你看过清单、点了头）：Peck.app、Peck 和 Peck Dev 的数据、四家 CLI（claude、codex、muse、grok 和 `bin`）、`~/.config/muse`、`~/.grok`、Peck 的测试项目、Peck 源码的 target / node_modules / dist，都挪进废纸篓 `peck-cleanup-2026-12-02/`（14 GB），没清空。`personal-cli-studio` 只剩 `cli/README.md` 和 `peck/` 源码（第 9 期整个删）。
+- **gcloud** 挪到本仓库根 `gcloud/`（不进 Git，`.gitignore` 加了）；`~/.zshrc` 第 66 行的 PATH 改指这里（你让我改的），`which gcloud`、`gcloud --version`、ADC 都对。Vertex 找 gcloud 多了这个位置（`gateway/vertex.rs`）。
+- **版本 2.0.0**：`package.json`、`src-tauri/Cargo.toml`、`tauri.conf.json`。
+- **改钉 agent-engine**：`src-tauri/Cargo.toml` 里 engine-core、engine-pdf（pdfium、fake）、engine-web（render）、engine-txt **暂时是本机路径** `../../agent-engine/…`（GitHub 上还没有这个仓库，`[patch]` 也会去连、报错）。你推了 `v1.0.0` 以后换成 `git = "https://github.com/elenskye/agent-engine", tag = "v1.0.0"`、`cargo update`、再跑 `pnpm check`。PDFium 克隆改指 agent-engine 的 `local/pdf/pdfium/`。
+- **对话里的引擎工具改成运行时读**（`src-tauri/src/engines.rs`）：第一次要用时读一次 `engine tools`，调用时起 `engine call --json --context -`（engine-core 的 `runtime`），重装 `engine` 下一段对话就有新工具，Pith 不用动。
+  - **我自己定的**：只给不改文件的（`effects.writes = none`）；整个 `web` 引擎不给（Pith 的联网插件自己管快照和 W 编号）；各引擎的工具挂到插件（pdf → PDF，txt → 文件，word → Word，excel → 表格）；模型写 `PDF-12`、`FILE-3`，Pith 换成真实路径、只让引擎读这几份，结果里的路径换回编号；Mathpix 先免费报价、按 Pith 的月上限拦，引擎要问时走确认；`engine` 没装或比 1.0.0 旧就不给这些工具。知识库检索带的页图照旧在 Pith 里画（编进来的 engine-pdf）。
+  - 子代理拿到的工具清单因此多了 `pdf_fields`、`pdf_objects`（引擎新给的只读工具）。
+  - **设置 › API 接口 › 其他**最后一行「engine」：圆点、版本 · 工具数；没装时写安装命令。
+- **阅读器套件存在 Pith**：源码在 `src/vendor/engine-pdf-web/source/`（engine-pdf v1.0.3 的 `web/`），`scripts/engine-web.sh` 默认只核对 `SHA256SUMS`，`--build` 从源码编（编出来和原来的 dist 一样）。
+- **文档**：`CLAUDE.md` 规则 4（Peck、gcloud）、规则 10（agent-engine、`engine` 命令、装之前核对版本）；`docs/architecture.md`「引擎」一节；`THIRD_PARTY.md` 加「2.0.0 引擎合并成 agent-engine」。
+- **验证**：`pnpm check` 全过（Pith 主包 Rust 426 个过、38 个默认忽略，前端 30 个过）；对话工具的测试真经装好的 `engine` 调（读页、找字、Mathpix 按月上限拦、只能读这次的文件）。`tsconfig.json` 排除了阅读器套件的源码（它有自己的 tsconfig）。设置里 engine 那行在 `?mock` 预览里看过（1.0.0 · 31）。没用真模型跑一遍对话。
+- **Pomelo 1.3.0** 同一轮做了（交接在 Pomelo `HANDOFF.md`），agent-engine 的 `HANDOFF.md` 写了这一期。
 
-- **装好了**：`~/.local/bin/engine`（带 PDFium、WebKit 渲染），`engine list` 列出 39 个工具。在 agent-engine 里打开 Claude Code 就有五份 Skill（`skills/engine-*`）；别的文件夹用 `engine skills <文件夹>` 抄进 `.claude/skills/`（你定的：仓库里 + 抄进项目，不动全局）。
-- **Pith 第 1 期要用的接口**：启动时 `engine tools --context -` 读清单（Pith 的覆盖照样交）；调用时 `engine call <工具> '<JSON>' --json --context -`，context 从标准输入交 `app`、`keys`（钥匙串里的 Tavily、Mathpix、PDF 密码）、`read`（允许读的文件）、`out`、`ledger`、`overrides`、`web.seen_urls`；退出码 3 是要先问。密钥只从 context 来，外面的 Agent 只能用不花钱的工具。`engine version --json` 看版本，没装或太旧时对话里不给引擎工具。
-- **网页工具经命令行的两处不同**：页面缓存只在一次调用里有效；Claude `web_fetch` 那个后备接不上，Pith 在 `via: auto` 没取到时自己接着调。Pith 第 1 期接的时候照这个改（agent-engine `docs/plans/web.md`）。
-- **Claude Work（Cowork）跑不了本机命令行**（命令在 Mac 上的 Linux 虚拟机里跑），照 0053 先不管。
-- 第 2 期本身没动 Pith 的代码，Pith 还钉着旧的引擎。
-- **提交**：agent-engine `a420736 v1.0.0: engine command and skills`；Pith `v2.0.0: agent-engine phase 2 done`（只改 HANDOFF、ROADMAP）。
+### agent-engine 第 1、2 期（12-02）
 
-### agent-engine 第 1 期：合并（12-02）
-
-细节在 `~/Documents/GitHub/agent-engine/HANDOFF.md`，这里只写和 Pith 有关的。
-
-- 新仓库 `~/Documents/GitHub/agent-engine`（本机，一笔提交，没推）：`core/` + `engines/{pdf,web,word,txt,excel}/` 一个 Cargo 工作区、一个版本号 1.0.0，包名照旧。`./scripts/check.sh` 一条命令跑完全部检查，通过；真实样本搬进它的 `local/`，新旧命令行在真实文件上对照过（PDF 60 次调用全一样，网页 191 份 188 份一样），Word、txt、Excel 的真实文件核对都过。
-- **Pith 现在还钉旧的引擎**（`personal-engine-studio` 那几个 tag），这一期没动 Pith 的代码。第 3 期（= Pith 2.0.0 第 1 期）改钉成 `agent-engine` `v1.0.0`：`Cargo.toml` 换 git 地址，包名、feature、代码不变；PDFium 的克隆改指 agent-engine 的 `local/pdf/pdfium/`；PDF 阅读器网页套件不再从引擎同步，在 Pith 里存一份。`CHANGELOG.md`「App 升级要改什么」写了。
-- **合并时找到一个 Pith 也有的 Bug**：engine-web v0.6.1 读存下的网页，前 4 KB 的末尾落在汉字中间就崩（导入这样的网页会崩）。agent-engine 里修了，Pith 改钉时一起带上。
-- **提交**：agent-engine `7f463f0 v1.0.0: merge engines into one workspace`、`92dc7eb v1.0.0: handoff`；Pith `v2.0.0: agent-engine phase 1 done`（只改 HANDOFF、ROADMAP）。
+合并成一个仓库、一个 `engine` 命令，细节在 `~/Documents/GitHub/agent-engine/HANDOFF.md` 和它的 `CHANGELOG.md`。和 Pith 有关的两条：经命令行时网页工具的缓存只在一次调用里有效（Pith 不给模型 `web_*`，不受影响）；engine-web 读存下网页时前 4 KB 末尾落在汉字中间会崩的 Bug，这次改钉一起带上了修好的。
 
 ### 2.0.0 计划这两轮（12-02，只做了提问、问卷和文档，没改代码）
 
@@ -159,13 +158,14 @@ engine-pdf 改钉 v1.0.2：Notion 导出的 PDF 碎成一两个字一行的文�
 
 ## 等你
 
-0. **说「开工」**：第一步是 agent-engine 第 1 期（合并）。开工时我先核实 Claude Work 能不能跑本机命令行。agent-engine 第 3 期之前要你在 GitHub 建一个公开的空仓库 `agent-engine` 并推 `v1.0.0`（到时我给命令）。
-1. **推送**：Pith `main`。
-2. **看一遍没有说明文字的界面**：哪里删多了（看不懂、少了关键的提示）直接说，我照 `0052` 改。拿不准、留着没删的：选预设下拉里不再显示备注；`@` 菜单和回答头上不再显示角色的一句话介绍；角色的「默认知识库」「常用技能」先不摆出来（没接上）。
-3. 钥匙串：想清理就在「钥匙串访问」搜 Pith，删 `api-keys` 以外的（`anthropic-api-key`）；不删也不碍事。
-4. `ROADMAP.md`「用户验收清单」：1.3.5 两条；以前的照旧。
-5. **`~/.zshrc`**：Pith 第 1 期把 gcloud 挪到 Pith 仓库根以后，里面指着 `personal-cli-studio/cli/gcloud` 的那一行 PATH 要你自己改（到时我给新的那一行）。
-6. **删东西之前**我都会把清单再给你看一次：Pith 第 1 期（Peck.app、Peck 的数据、四家 CLI、测试项目）、agent-engine 第 3 期（`personal-engine-studio/`）、Pith 第 9 期（整个 `personal-cli-studio/`）。GitHub 上的旧仓库验收完你来删。
+0. **在 GitHub 建 agent-engine 仓库、推 `v1.0.0`**（命令和注意事项见这一轮的汇报）。推完说一声：我把 Pith、Pomelo 换成钉 tag，Pomelo 装 1.3.0 正式版。
+1. **推送**：先 agent-engine（`main` 和 `v1.0.0`），再 Pith `main`、Pomelo `main`。
+2. **删 `personal-engine-studio/`**：清单这一轮给了，等你点头。
+3. **看一遍没有说明文字的界面**：哪里删多了直接说，我照 `0052` 改。拿不准、留着没删的：选预设下拉里不再显示备注；`@` 菜单和回答头上不再显示角色的一句话介绍；角色的「默认知识库」「常用技能」先不摆出来（没接上）。
+4. 废纸篓里的 `peck-cleanup-2026-12-02`（14 GB）看一眼没误删再清空。
+5. 钥匙串：想清理就在「钥匙串访问」搜 Pith，删 `api-keys` 以外的（`anthropic-api-key`）；不删也不碍事。
+6. `ROADMAP.md`「用户验收清单」：2.0.0-1 两条、1.3.5 两条；以前的照旧。
+7. Pith 第 9 期删整个 `personal-cli-studio/` 之前再给你看清单。GitHub 上的旧仓库验收完你来删。
 
 ## 已知的、没做的
 
@@ -192,5 +192,5 @@ engine-pdf 改钉 v1.0.2：Notion 导出的 PDF 碎成一两个字一行的文�
 
 ## 下一轮
 
-0. **你说开工 → agent-engine 第 1 期「合并」**（`0053`「分期」）：新建 `~/Documents/GitHub/agent-engine`（干净的第一笔、MIT、Cargo 工作区、一个版本号 1.0.0），先读 `../personal-engine-studio` 的 `CLAUDE.md`、`GUIDE.md`、`ROADMAP.md` 和各引擎的 `HANDOFF.md`；engine-word 有 2 笔没推、3 个没提交的文件夹（`.agents/`、`.claude/plugins/`、`.claude/skills/`），看过再带；engine-pdf 的阅读器网页套件不进新仓库（第 3 期存进两个 App）；公开前过一遍私人内容。把 `0053` 里 agent-engine 的三期抄进它自己的 `ROADMAP.md`。下面第 1 条（原 1.4.0 第 1 期）不做了：ASK 卡在 2.0.0 第 5 期。
-1. 你说开工：1.4.0 第 1 期 ASK 卡（`0047`「ASK 卡」「八期」）。开头版本号改 1.4.0（现在是 1.3.5）。新界面照规则 0（`0052`）：不写说明文字、存好即收。ASK 卡里问花钱、选模型的地方只列预设。Peck、Pomelo 的 ASK 怎么做的看 `0047`「从两家看到的」。
+0. 你推了 agent-engine：两个 App 的 `Cargo.toml` 换成 `git = "https://github.com/elenskye/agent-engine", tag = "v1.0.0"`、`cargo update`、`pnpm check`，各提交一笔；Pomelo 照它的规矩做升级测试、装 1.3.0。
+1. 你说「进入下一期」：2.0.0 第 2 期（`0053`「分期」、`ROADMAP.md`）。决策点照旧都用 ASK 问。

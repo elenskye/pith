@@ -212,3 +212,15 @@ scraper 删了（1.3.0 第 1 期）：事实调查、概念研究、对话取回
 - 只在别的平台编译（macOS 用系统 TLS，不用它们）：rustls 0.23.46（Apache-2.0 OR ISC OR MIT）、rustls-webpki 0.103.17（ISC）、ring 0.17.14（Apache-2.0 AND ISC）、untrusted 0.9.0（ISC）、subtle 2.6.1（BSD-3-Clause）、webpki-roots 1.0.12（CDLA-Permissive-2.0）。
 - 跟着升了补丁号（引擎要的最低版本）：regex 1.13.2、ureq 3.5.2、url 2.5.9。无 GPL / AGPL。
 
+## Rust · 2.0.0 引擎合并成 agent-engine（`decisions/0053`）
+
+上面 1.2.0、1.3.0 两节里的 engine-pdf、engine-web、engine-txt、engine-core、`@elenskye/engine-pdf-web` 以这一节为准：
+
+| 名称 | 版本 | 许可证 | 用途 | 链接 |
+| --- | --- | --- | --- | --- |
+| agent-engine 的 engine-core、engine-pdf（features: pdfium、fake；测试另开 samples）、engine-web（features: render）、engine-txt | 1.0.0（git tag `v1.0.0`，一个仓库一个 tag） | MIT（站主自己的，公开） | 程序自己调的：取字、识别、阅读器查找和导出、抓取、取正文、文字文件的读法和切块、Mathpix、共用账本；`engine-core` 的 `runtime` 起装好的 `engine` 命令给模型用工具 | https://github.com/elenskye/agent-engine |
+| `@elenskye/engine-pdf-web`（阅读器套件，前端） | 1.0.1（源码在 `src/vendor/engine-pdf-web/source/`，源自 engine-pdf v1.0.3，`scripts/engine-web.sh --build`） | 站主自己的 | 阅读器的 PDF.js 视图、查找高亮、标注画在页上、目录、缩略图（2.0.0 起是 Pith 自己的一份，不再跟引擎同步） | 本仓库 |
+| PDFium | chromium/8085（`scripts/pdfium.sh` 从 agent-engine 的 `local/pdf/pdfium/` 克隆） | BSD-3-Clause | 同上 | https://github.com/libviprs/libviprs-dep/releases/tag/pdfium-8085 |
+
+- agent-engine 带入的第三方依赖见它的 `THIRD_PARTY.md`。
+

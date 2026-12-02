@@ -148,17 +148,18 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
             crate::web::kit(&crate::web::Setup { root, real: true, searchers: crate::web::Searchers { chat: Some(provider), own: Some(main), ..Default::default() }, key: &key, vertex: vertex.clone(), budget_usd: BUDGET, prices: prices.clone(), conversation: Some(&uid), seen: state.with_db(|c| crate::web::seen_texts(c, &uid)).unwrap_or_default() })
         }),
         web: std::sync::OnceLock::new(),
-        make_pdf: Box::new(|| {
+        make_engine: Box::new(|| {
             let att = state.paths.clone();
-            crate::pdf::tools::PdfTools::new(
-                crate::pdf::tools::options(root, false),
-                Box::new(move |id| state.with_db(|c| crate::pdf::tools::library_pdf(c, &att, id))),
-                Box::new(|| key(crate::agent::secret::ApiKey::Mathpix)),
-                Some(crate::research::meter::Meter::new(root, BUDGET, prices.clone())),
-                state.paths.chat_images.clone(),
-            )
+            crate::engines::Caller {
+                catalog: crate::engines::catalog(),
+                resolve: Box::new(move |id: &str| state.with_db(|c| crate::engines::resolve(c, &att, id))),
+                mathpix: Box::new(|| key(crate::agent::secret::ApiKey::Mathpix)),
+                meter: Some(crate::research::meter::Meter::new(root, BUDGET, prices.clone())),
+                images: state.paths.chat_images.clone(),
+                ledger: crate::engines::ledger_of(root, true),
+            }
         }),
-        pdf: std::sync::OnceLock::new(),
+        engine: std::sync::OnceLock::new(),
     };
     let sink = |e: Event| {
         if let Event::Step(s) = e {

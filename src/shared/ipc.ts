@@ -1513,6 +1513,8 @@ export type ModelStatus = {
   providers: ModelProviderView[];
   otherKeys: ModelKeyView[];
   vertex: { project: string; location: string; adc: boolean; gcloud: boolean };
+  /** 装好的 engine（agent-engine）：版本、给模型几个工具；没装 version 是 null */
+  engine: { version: string | null; tools: number };
   models: ModelItemView[];
   presets: PresetView[];
   slots: SlotView[];

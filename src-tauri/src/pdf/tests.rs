@@ -351,77 +351,90 @@ fn snippets_center_on_the_first_hit() {
     assert!(index::snippet(&turkish, "efficacy").contains("efficacy"));
 }
 
-fn kit_for(state: &AppState, mock: bool) -> tools::PdfTools<'_> {
-    let att = state.paths.clone();
-    tools::PdfTools::new(tools::options(&state.paths.root, mock), Box::new(move |id| state.with_db(|c| tools::library_pdf(c, &att, id))), Box::new(|| Some("mock:mock".into())), None, state.paths.chat_images.clone())
+/// 对话里的引擎工具（2.0.0 起走装好的 `engine`；没装就跳过）。`meter`：月上限
+fn kit_for(state: &AppState, real: bool, meter: Option<Meter>) -> Option<crate::engines::Caller<'_>> {
+    let catalog = crate::engines::installed_for_tests(real)?;
+    let paths = state.paths.clone();
+    Some(crate::engines::Caller {
+        catalog: std::sync::Arc::new(catalog),
+        resolve: Box::new(move |id: &str| state.with_db(|c| crate::engines::resolve(c, &paths, id))),
+        mathpix: Box::new(|| Some("id:key".into())),
+        meter,
+        images: state.paths.chat_images.clone(),
+        ledger: crate::engines::ledger_of(&state.paths.root, real),
+    })
+}
+
+fn go() -> bool {
+    false
 }
 
 #[test]
 fn chat_tools_read_library_pdfs() {
     let (_d, state, _item, att) = library_with("pdf-tools", "工具", Sample::Mixed);
-    let kit = kit_for(&state, true);
+    let Some(kit) = kit_for(&state, false, None) else { return };
+    let call = |name: &str, input: serde_json::Value, vision: bool| kit.call(name, &input, vision, &go);
     let file = tools::file_id(att);
-    let info = kit.call("pdf_info", &json!({ "file": file }), true).unwrap();
+    let info = call("pdf_info", json!({ "file": file }), true).unwrap();
     assert!(info.text.contains("10"), "{}", info.text);
+    assert!(!info.text.contains(&*state.paths.root.to_string_lossy()), "结果里不露真路径：{}", info.text);
     // 读：默认只给字，扫描页在本机识别
-    let read = kit.call("pdf_read", &json!({ "file": file, "pages": [1, 2] }), true).unwrap();
+    let read = call("pdf_read", json!({ "file": file, "pages": [1, 2] }), true).unwrap();
     let want: String = Sample::Mixed.source_text(2).unwrap().split_whitespace().take(2).collect::<Vec<_>>().join(" ");
     assert!(read.text.contains(&want) && read.images.is_empty(), "{}", read.text);
     // 页图：能看图的模型 images=true 附上（最多 `MAX_IMAGES` 张），存成文件、标上第几页
-    let seen = kit.call("pdf_read", &json!({ "file": file, "pages": [1, 2, 3, 4, 5, 6], "images": true }), true).unwrap();
+    let seen = call("pdf_read", json!({ "file": file, "pages": [1, 2, 3, 4, 5, 6], "images": true }), true).unwrap();
     // 第 1–6 页里有一页是空白页，引擎不附图
     assert_eq!(seen.images.len(), 5);
-    let all = kit.call("pdf_read", &json!({ "file": file, "pages": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "images": true }), true).unwrap();
-    assert!(all.images.len() > 5 && all.images.len() <= tools::MAX_IMAGES as usize, "{}", all.images.len());
-    let two = kit.call("pdf_read", &json!({ "file": file, "pages": [1, 2, 3, 4, 5, 6], "images": true, "max_images": 2 }), true).unwrap();
+    let all = call("pdf_read", json!({ "file": file, "pages": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "images": true }), true).unwrap();
+    assert!(all.images.len() > 5 && all.images.len() <= crate::engines::MAX_IMAGES as usize, "{}", all.images.len());
+    let two = call("pdf_read", json!({ "file": file, "pages": [1, 2, 3, 4, 5, 6], "images": true, "max_images": 2 }), true).unwrap();
     assert_eq!(two.images.len(), 2, "要几张给几张");
     assert_eq!(seen.images[0].label, format!("{file} 第 1 页"));
     assert!(seen.images.iter().all(|i| i.media_type == "image/jpeg" && state.paths.chat_images.join(format!("{}.jpg", i.sha256)).exists()));
-    assert!(kit.call("pdf_read", &json!({ "file": file, "pages": [1], "max_images": 9 }), true).is_err(), "超过上限");
-    let page = kit.call("pdf_render", &json!({ "file": file, "page": 3 }), true).unwrap();
+    assert!(call("pdf_read", json!({ "file": file, "pages": [1], "max_images": 9 }), true).is_err(), "超过上限");
+    let page = call("pdf_render", json!({ "file": file, "page": 3 }), true).unwrap();
     assert_eq!(page.images.len(), 1);
     assert_eq!(page.images[0].label, format!("{file} 第 3 页"));
     // 看不了图的模型：pdf_render 没有，pdf_read 只给字
-    assert!(kit.call("pdf_render", &json!({ "file": file, "page": 1 }), false).is_err());
-    assert!(kit.call("pdf_read", &json!({ "file": file, "pages": [1], "images": true }), false).unwrap().images.is_empty());
+    assert!(call("pdf_render", json!({ "file": file, "page": 1 }), false).is_err());
+    assert!(call("pdf_read", json!({ "file": file, "pages": [1], "images": true }), false).unwrap().images.is_empty());
     // 找
     let words: String = Sample::Mixed.source_text(1).unwrap().split_whitespace().take(3).collect::<Vec<_>>().join(" ");
-    assert!(kit.call("pdf_find", &json!({ "file": file, "query": words }), true).unwrap().text.contains('1'));
+    assert!(call("pdf_find", json!({ "file": file, "query": words }), true).unwrap().text.contains('1'));
     // 文献库外的文件、不存在的编号都不给
-    assert!(kit.call("pdf_read", &json!({ "file": "/etc/hosts" }), true).unwrap_err().contains("PDF-12"));
-    assert!(kit.call("pdf_read", &json!({ "file": "PDF-999" }), true).is_err());
-    // 改文件的工具不给
-    assert!(kit.call("pdf_edit", &json!({ "file": file }), true).is_err());
-    // Mathpix（模拟）：识别第 8 页
-    assert!(kit.call("pdf_mathpix", &json!({ "file": file, "pages": [8] }), true).is_ok());
+    assert!(call("pdf_read", json!({ "file": "/etc/hosts" }), true).unwrap_err().contains("PDF-12"));
+    assert!(call("pdf_read", json!({ "file": "PDF-999" }), true).is_err());
+    // 改文件的工具、开发版里花钱的都不给
+    assert!(call("pdf_edit", json!({ "file": file }), true).is_err());
+    assert!(call("pdf_mathpix", json!({ "file": file, "pages": [8] }), true).is_err());
 }
 
 #[test]
 fn chat_tool_mathpix_checks_the_monthly_cap_first() {
     let (_d, state, _item, att) = library_with("pdf-tools-cap", "钱", Sample::Mixed);
-    let fake = std::sync::Arc::new(FakeTransport::scripted([]));
-    let mut opts = tools::options(&state.paths.root, false);
-    opts.transport = fake.clone();
     let mut m = Meter::new(&state.paths.root, 0.001, Prices::default());
     m.now = || "2026-11-29T10:00:00.000Z".into();
-    let a = state.paths.clone();
-    let images = state.paths.chat_images.clone();
-    let kit = tools::PdfTools::new(opts, Box::new(move |id| state.with_db(|c| tools::library_pdf(c, &a, id))), Box::new(|| Some("id:key".into())), Some(m), images);
-    let e = kit.call("pdf_mathpix", &json!({ "file": tools::file_id(att), "pages": [8] }), true).unwrap_err();
+    let Some(kit) = kit_for(&state, true, Some(m)) else { return };
+    // 先免费报价，超了月上限就不调（假的密钥，真调会报错而不是「月度上限」）
+    let e = kit.call("pdf_mathpix", &json!({ "file": tools::file_id(att), "pages": [8] }), true, &go).unwrap_err();
     assert!(e.contains("月度上限"), "{e}");
-    assert!(fake.requests().is_empty());
 }
 
 #[test]
 fn pdf_tools_are_listed_with_the_engines_descriptions() {
     let main = crate::harness::tools::Toolbox::main().specs();
-    for name in tools::NAMES {
+    for name in ["pdf_info", "pdf_read", "pdf_render", "pdf_find", "pdf_ocr", "pdf_outline", "pdf_annotations", "pdf_mathpix_quote", "pdf_mathpix"] {
         let t = main.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("缺 {name}"));
         assert!(!t.description.is_empty() && t.description.contains("PDF-12"), "{name}：{}", t.description);
         assert_eq!(t.input_schema["type"], "object");
     }
+    // 改文件、出新文件的不给
+    for name in ["pdf_edit", "pdf_split", "pdf_redact", "pdf_searchable"] {
+        assert!(!main.iter().any(|t| t.name == name), "{name}");
+    }
     let read = main.iter().find(|t| t.name == "pdf_read").unwrap();
-    assert_eq!(read.input_schema["properties"]["max_images"]["maximum"], tools::MAX_IMAGES);
+    assert_eq!(read.input_schema["properties"]["max_images"]["maximum"], crate::engines::MAX_IMAGES);
     assert_eq!(read.input_schema["properties"]["images"]["default"], false, "页图要时才给");
     // 看不了图的模型（DeepSeek）：没有 pdf_render，pdf_read 没有图的参数
     let text_only = crate::harness::tools::Toolbox::main().specs_for(false);
@@ -430,6 +443,8 @@ fn pdf_tools_are_listed_with_the_engines_descriptions() {
     assert!(read.input_schema["properties"].get("images").is_none() && read.description.contains("看不了图"));
     let sub: Vec<String> = crate::harness::tools::Toolbox::subagent().specs().into_iter().map(|t| t.name).collect();
     assert!(sub.contains(&"pdf_read".to_string()) && !sub.contains(&"pdf_mathpix".to_string()), "子代理不花钱");
+    // txt_* 的说明写 FILE-3
+    assert!(main.iter().find(|t| t.name == "txt_read").unwrap().description.contains("FILE-3"));
 }
 
 /// 真实 Zotero 副本导入临时库，后台读完全部 PDF，再搜几句（只打印数字和命中的页，不打印正文）。手动跑：
@@ -630,8 +645,8 @@ fn real_scan_marks() {
 #[test]
 fn chat_tools_include_local_ocr() {
     let (_d, state, _item, att) = library_with("pdf-tools-ocr", "扫描", Sample::ScannedTwoColumn);
-    let kit = kit_for(&state, true);
-    let said = kit.call("pdf_ocr", &json!({ "file": tools::file_id(att), "pages": [1] }), false).unwrap();
+    let Some(kit) = kit_for(&state, false, None) else { return };
+    let said = kit.call("pdf_ocr", &json!({ "file": tools::file_id(att), "pages": [1] }), false, &go).unwrap();
     assert!(said.text.chars().filter(|c| !c.is_whitespace()).count() > 40, "{}", said.text);
     assert!(said.images.is_empty());
 }

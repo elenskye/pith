@@ -118,6 +118,14 @@ pub struct VertexView {
     gcloud: bool,
 }
 
+/// 装好的 `engine`（2.0.0，`crate::engines`）：版本、给模型几个工具；没装是 None
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineView {
+    version: Option<String>,
+    tools: usize,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelView {
@@ -169,6 +177,7 @@ pub struct ModelStatus {
     /// 不是模型接口、但在「API 接口」填的密钥（Tavily、Mathpix）
     other_keys: Vec<KeyView>,
     vertex: VertexView,
+    engine: EngineView,
     models: Vec<ModelView>,
     presets: Vec<PresetView>,
     slots: Vec<SlotView>,
@@ -203,6 +212,10 @@ pub fn status(app: &AppHandle, state: &AppState) -> ModelStatus {
         providers,
         other_keys: vec![other(ApiKey::Tavily), other(ApiKey::Mathpix)],
         vertex: VertexView { project: v.project, location: v.location, adc: vertex::adc_present(), gcloud: vertex::find_gcloud().is_some() },
+        engine: {
+            let c = crate::engines::catalog();
+            EngineView { version: c.version.clone(), tools: c.tools.len() }
+        },
         models: s.defs.iter().map(|d| ModelView { id: d.id(), label: d.label().to_string(), def: d.clone(), ready: mock || ready_of(d.provider), presets: s.presets.iter().filter(|p| p.model == d.id()).map(|p| p.name.clone()).collect() }).collect(),
         presets: s.presets.iter().map(|p| preset_view(&s, p, mock || p.spec().is_some_and(|m| ready_of(m.provider)))).collect(),
         slots: Slot::ALL.into_iter().map(|x| SlotView { id: x, label: x.label(), hint: x.hint(), preset: s.slots.get(&x).cloned().unwrap_or_default() }).collect(),

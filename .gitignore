@@ -21,3 +21,6 @@ dist/
 
 # PDFium 的静态库（scripts/pdfium.sh 从 engine-pdf 克隆）
 /src-tauri/vendor/
+
+# Google Cloud CLI（Vertex 用；2.0.0 从 personal-cli-studio 挪来，decisions/0053），不进 Git
+/gcloud/

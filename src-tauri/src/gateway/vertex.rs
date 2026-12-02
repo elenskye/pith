@@ -103,13 +103,14 @@ pub fn shell_path() -> Option<&'static str> {
     .as_deref()
 }
 
-/// gcloud 在哪：App 自己的 PATH、终端里的 PATH、常装的几处
+/// gcloud 在哪：App 自己的 PATH、终端里的 PATH、Pith 仓库根的 `gcloud/`（2.0.0 从 personal-cli-studio 挪来，正式版也认）、常装的几处
 pub fn find_gcloud() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let mut candidates: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).map(|d| d.join("gcloud")).collect()).unwrap_or_default();
     if let Some(p) = shell_path() {
         candidates.extend(std::env::split_paths(p).map(|d| d.join("gcloud")));
     }
+    candidates.push(home.join("Documents/GitHub/pith/gcloud/google-cloud-sdk/bin/gcloud"));
     candidates.extend(
         [
             "/opt/homebrew/bin/gcloud",

@@ -95,6 +95,7 @@ const status = (): ModelStatus => ({
     { which: "mathpix", label: "Mathpix", has: keys.has("mathpix"), place: "memory" },
   ],
   vertex,
+  engine: { version: "1.0.0", tools: 31 },
   models: defs.map((d): ModelItemView => ({ id: idOf(d), label: d.label || d.apiModel, def: d, ready: true, presets: presets.filter((p) => p.model === idOf(d)).map((p) => p.name) })),
   presets: presets.map((p): PresetView => {
     const d = defs.find((x) => idOf(x) === p.model);

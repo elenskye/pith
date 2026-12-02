@@ -1,3 +1,1 @@
-engine: engine-pdf/web
-tag: v1.0.3
-commit: d492058909a6afc954063ff241f9417ce5117cff
+kit: Pith 自己的 PDF 阅读器套件（源码 source/，源自 engine-pdf v1.0.3 的 web/）

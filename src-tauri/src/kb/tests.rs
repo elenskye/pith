@@ -558,22 +558,37 @@ fn the_model_reads_planted_text_files_through_txt_tools() {
     std::fs::write(&novel, &body).unwrap();
     let m = plant(&c, &root, &novel, &kb).material.unwrap();
     let id = super::files::of_material(&c, &m.uid).unwrap().unwrap().id;
+    // 2.0.0 起走装好的 engine（没装就跳过）
+    let Some(catalog) = crate::engines::installed_for_tests(false) else { return };
     let db = Mutex::new(c);
-    let resolve = |n: i64| super::Db::with(&db, |c| super::files::tool_file(c, &root, n));
+    let kit = crate::engines::Caller {
+        catalog: std::sync::Arc::new(catalog),
+        resolve: Box::new(|id: &str| {
+            let n: i64 = id.trim().strip_prefix("FILE-").and_then(|n| n.parse().ok()).ok_or("要写 FILE-3")?;
+            super::Db::with(&db, |c| super::files::tool_file(c, &root, n))
+        }),
+        mathpix: Box::new(|| None),
+        meter: None,
+        images: root.join("chat-images"),
+        ledger: Some("off".into()),
+    };
+    let go = || false;
+    let call = |name: &str, input: serde_json::Value| kit.call(name, &input, false, &go).map(|s| s.text);
     let file = super::files::file_id(id);
-    let outline = super::files::call_tool("txt_outline", &serde_json::json!({ "file": file }), &resolve).unwrap();
+    let outline = call("txt_outline", serde_json::json!({ "file": file })).unwrap();
     assert!(outline.contains("第3回"), "{outline}");
-    let read = super::files::call_tool("txt_read", &serde_json::json!({ "file": file, "section": "第2回" }), &resolve).unwrap();
+    let read = call("txt_read", serde_json::json!({ "file": file, "section": "第2回" })).unwrap();
     assert!(read.contains("这是第2回的正文") && !read.contains("这是第3回的正文"), "{read}");
-    let found = super::files::call_tool("txt_find", &serde_json::json!({ "file": file, "query": "第4回的正文" }), &resolve).unwrap();
+    let found = call("txt_find", serde_json::json!({ "file": file, "query": "第4回的正文" })).unwrap();
     assert!(found.contains("第4回"), "{found}");
-    // 只放行知识库里 engine-txt 认的格式
-    let err = super::files::call_tool("txt_read", &serde_json::json!({ "file": "FILE-999" }), &resolve).unwrap_err();
+    // 只放行知识库里引擎读得了的
+    let err = call("txt_read", serde_json::json!({ "file": "FILE-999" })).unwrap_err();
     assert!(err.contains("没有 FILE-999"), "{err}");
-    assert!(super::files::call_tool("txt_read", &serde_json::json!({ "file": "/etc/hosts" }), &resolve).is_err());
+    assert!(call("txt_read", serde_json::json!({ "file": "/etc/hosts" })).is_err());
     // 说明里写着怎么写 file；工具在「文件」一组
-    assert!(super::files::tool_spec("txt_read").unwrap().description.contains("FILE-3"));
-    assert!(crate::harness::tools::TOOLS.iter().filter(|t| t.plugin == "文件").count() == 4);
+    let toolbox = crate::harness::tools::Toolbox::main();
+    assert!(toolbox.specs().iter().find(|t| t.name == "txt_read").unwrap().description.contains("FILE-3"));
+    assert_eq!(toolbox.tools().iter().filter(|t| t.plugin == "文件").count(), 4);
 }
 
 #[test]
