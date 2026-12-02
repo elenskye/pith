@@ -2,7 +2,18 @@
 
 > 规则：每轮开发结束必须更新本文件（`CLAUDE.md` 规则 1）。只写当前状态，历史看 git。
 
-## 现在：2.0.0 计划定了（2026-12-02，`docs/decisions/0053-v2.0.0-plan.md`），agent-engine 第 1 期做完，等你说「进入下一期」；正式版还是 1.3.5
+## 现在：2.0.0 计划定了（2026-12-02，`docs/decisions/0053-v2.0.0-plan.md`），agent-engine 第 2 期做完，等你说「进入下一期」；正式版还是 1.3.5
+
+### agent-engine 第 2 期：`engine` 命令（12-02）
+
+细节在 `~/Documents/GitHub/agent-engine/HANDOFF.md`，这里只写和 Pith 有关的。
+
+- **装好了**：`~/.local/bin/engine`（带 PDFium、WebKit 渲染），`engine list` 列出 39 个工具。在 agent-engine 里打开 Claude Code 就有五份 Skill（`skills/engine-*`）；别的文件夹用 `engine skills <文件夹>` 抄进 `.claude/skills/`（你定的：仓库里 + 抄进项目，不动全局）。
+- **Pith 第 1 期要用的接口**：启动时 `engine tools --context -` 读清单（Pith 的覆盖照样交）；调用时 `engine call <工具> '<JSON>' --json --context -`，context 从标准输入交 `app`、`keys`（钥匙串里的 Tavily、Mathpix、PDF 密码）、`read`（允许读的文件）、`out`、`ledger`、`overrides`、`web.seen_urls`；退出码 3 是要先问。密钥只从 context 来，外面的 Agent 只能用不花钱的工具。`engine version --json` 看版本，没装或太旧时对话里不给引擎工具。
+- **网页工具经命令行的两处不同**：页面缓存只在一次调用里有效；Claude `web_fetch` 那个后备接不上，Pith 在 `via: auto` 没取到时自己接着调。Pith 第 1 期接的时候照这个改（agent-engine `docs/plans/web.md`）。
+- **Claude Work（Cowork）跑不了本机命令行**（命令在 Mac 上的 Linux 虚拟机里跑），照 0053 先不管。
+- 第 2 期本身没动 Pith 的代码，Pith 还钉着旧的引擎。
+- **提交**：agent-engine `a420736 v1.0.0: engine command and skills`；Pith `v2.0.0: agent-engine phase 2 done`（只改 HANDOFF、ROADMAP）。
 
 ### agent-engine 第 1 期：合并（12-02）
 
