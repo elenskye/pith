@@ -691,7 +691,6 @@ pub fn format_plan_prepare(state: State<AppState>, agent: State<AgentState>, rul
         return Err("这套规范里没有能自动应用的设置，排不了。".into());
     }
     let (req, sent_chars) = planner::request(&assembled, &thesis.outline, mode);
-    let now = text::now_iso();
     let estimate = estimate_preset(&state, &req, planner::TYPICAL_OUTPUT_TOKENS)?;
     let st = status(&state, &agent);
     Ok(PlanPreview {

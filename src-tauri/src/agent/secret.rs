@@ -277,6 +277,9 @@ pub(crate) mod vault {
 
     /// 放所有密钥的那个条目
     pub const ITEM: &str = "api-keys";
+    /// 条目里记「哪些旧条目已经搬过了」的那一项（逗号隔开）。旧条目不删：删别的版本写的条目钥匙串可能再问一次，
+    /// 「每次打开只问一次」要紧；留着的旧条目不再读（用户可以在「钥匙串访问」里删）
+    pub const MOVED: &str = "_moved";
 
     /// 钥匙串本身（同一个服务名下）：macOS 上是真的，测试里是内存里的假的
     pub trait Raw: Send + Sync {
@@ -285,8 +288,6 @@ pub(crate) mod vault {
         /// 这个服务名下有哪些条目（只读属性，不弹框）
         fn accounts(&self) -> Vec<String>;
         fn write(&self, account: &str, data: &[u8]) -> Result<(), String>;
-        /// 尽量删（别的版本写的条目可能删不掉，用户在「钥匙串访问」里删）
-        fn remove(&self, account: &str);
     }
 
     enum Loaded {
@@ -333,27 +334,31 @@ pub(crate) mod vault {
         }
 
         fn read_all(&self) -> Result<HashMap<String, String>, String> {
-            if let Some(raw) = self.raw.read(ITEM)? {
-                return serde_json::from_slice(&raw).map_err(|_| "钥匙串里的密钥读不出来，到「设置 › API 接口」重新填".to_string());
-            }
-            let old: Vec<String> = self.raw.accounts().into_iter().filter(|a| a != ITEM).collect();
+            let mut keys: HashMap<String, String> = match self.raw.read(ITEM)? {
+                Some(raw) => serde_json::from_slice(&raw).map_err(|_| "钥匙串里的密钥读不出来，到「设置 › API 接口」重新填".to_string())?,
+                None => HashMap::new(),
+            };
+            // 还没搬进来的旧条目（第一次搬时被拒了的，下次打开再试；搬过的、清掉过的不再读、不再问）
+            let mut moved: std::collections::BTreeSet<String> = keys.get(MOVED).map(|m| m.split(',').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default();
+            let old: Vec<String> = self.raw.accounts().into_iter().filter(|a| a != ITEM && !keys.contains_key(a) && !moved.contains(a)).collect();
             if old.is_empty() {
-                return Ok(HashMap::new());
+                return Ok(keys);
             }
-            let mut keys = HashMap::new();
+            let before = moved.len();
             for account in &old {
                 if let Ok(Some(raw)) = self.raw.read(account) {
                     if let Ok(k) = String::from_utf8(raw) {
                         let k = k.trim();
                         if !k.is_empty() {
                             keys.insert(account.clone(), k.to_string());
+                            moved.insert(account.clone());
                         }
                     }
                 }
             }
-            self.write_all(&keys)?;
-            for account in old.iter().filter(|a| keys.contains_key(*a)) {
-                self.raw.remove(account);
+            if moved.len() > before {
+                keys.insert(MOVED.to_string(), moved.into_iter().collect::<Vec<_>>().join(","));
+                self.write_all(&keys)?;
             }
             Ok(keys)
         }
@@ -381,6 +386,9 @@ pub(crate) mod vault {
         }
 
         pub fn load(&self, account: &str) -> Result<Option<String>, String> {
+            if account == MOVED {
+                return Ok(None);
+            }
             Ok(self.all().map_err(|_| DENIED.to_string())?.get(account).cloned())
         }
 
@@ -401,7 +409,7 @@ pub(crate) mod vault {
 #[cfg(all(not(test), target_os = "macos"))]
 mod keychain {
     use security_framework::item::{ItemClass, ItemSearchOptions, Limit, SearchResult};
-    use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
+    use security_framework::passwords::{get_generic_password, set_generic_password};
 
     use super::vault::{Raw, Vault};
 
@@ -437,9 +445,6 @@ mod keychain {
             // 旧版本写的条目先要让这个版本读得到（系统弹一次授权），再写
             let _ = get_generic_password(SERVICE, account);
             put().map_err(|e| e.to_string())
-        }
-        fn remove(&self, account: &str) {
-            let _ = delete_generic_password(SERVICE, account);
         }
     }
 
@@ -632,9 +637,6 @@ mod tests {
             items.push((account.to_string(), data.to_vec()));
             Ok(())
         }
-        fn remove(&self, account: &str) {
-            self.items.lock().unwrap().retain(|(a, _)| a != account);
-        }
     }
 
     #[test]
@@ -654,6 +656,24 @@ mod tests {
         let reads = *v_reads(&v);
         assert_eq!(v.load("anthropic-api-key").unwrap().as_deref(), Some(FAKE));
         assert_eq!(*v_reads(&v), reads);
+        // 下次打开（新的 Vault，同一个钥匙串）：上次拒了的那条这次允许了，补搬进来；搬过的旧条目不再读（每读一次可能问一次）
+        let fake = std::mem::take(&mut *v.raw_for_test().items.lock().unwrap());
+        let again = vault::Vault::new(Fake { items: Mutex::new(fake), ..Fake::default() });
+        assert_eq!(again.load("tavily-api-key").unwrap().as_deref(), Some(TAVILY));
+        assert_eq!(again.load("anthropic-api-key").unwrap().as_deref(), Some(FAKE));
+        assert_eq!(*again.raw_for_test().reads.lock().unwrap(), 2, "只读了新条目和上次没搬成的那一条");
+        // 再下次：只读新条目一次
+        let fake = std::mem::take(&mut *again.raw_for_test().items.lock().unwrap());
+        let third = vault::Vault::new(Fake { items: Mutex::new(fake), ..Fake::default() });
+        third.warm();
+        assert_eq!(third.load("deepseek-api-key").unwrap().as_deref(), Some(DEEPSEEK));
+        assert_eq!(*third.raw_for_test().reads.lock().unwrap(), 1, "每次打开只读一次");
+        // 清掉的密钥不会从旧条目里又搬回来
+        third.delete("deepseek-api-key").unwrap();
+        let fake = std::mem::take(&mut *third.raw_for_test().items.lock().unwrap());
+        let fourth = vault::Vault::new(Fake { items: Mutex::new(fake), ..Fake::default() });
+        assert_eq!(fourth.load("deepseek-api-key").unwrap(), None);
+        assert_eq!(fourth.load(vault::MOVED).unwrap(), None);
     }
 
     fn v_reads(v: &vault::Vault<Fake>) -> std::sync::MutexGuard<'_, usize> {
