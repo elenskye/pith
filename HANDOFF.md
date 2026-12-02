@@ -160,12 +160,11 @@ engine-pdf 改钉 v1.0.2：Notion 导出的 PDF 碎成一两个字一行的文�
 
 0. **在 GitHub 建 agent-engine 仓库、推 `v1.0.0`**（命令和注意事项见这一轮的汇报）。推完说一声：我把 Pith、Pomelo 换成钉 tag，Pomelo 装 1.3.0 正式版。
 1. **推送**：先 agent-engine（`main` 和 `v1.0.0`），再 Pith `main`、Pomelo `main`。
-2. **删 `personal-engine-studio/`**：清单这一轮给了，等你点头。
+2. **废纸篓**：`personal-engine-studio-2026-12-02`（11 GB，你点了头；它的决策记录 0001–0018、问卷、`GUIDE.md` 和 engine-word 里没提交的 git-plan 插件先抄进了 agent-engine 的 `local/history/`，不进 Git）和 `peck-cleanup-2026-12-02`（14 GB），看一眼再清空。
 3. **看一遍没有说明文字的界面**：哪里删多了直接说，我照 `0052` 改。拿不准、留着没删的：选预设下拉里不再显示备注；`@` 菜单和回答头上不再显示角色的一句话介绍；角色的「默认知识库」「常用技能」先不摆出来（没接上）。
-4. 废纸篓里的 `peck-cleanup-2026-12-02`（14 GB）看一眼没误删再清空。
-5. 钥匙串：想清理就在「钥匙串访问」搜 Pith，删 `api-keys` 以外的（`anthropic-api-key`）；不删也不碍事。
-6. `ROADMAP.md`「用户验收清单」：2.0.0-1 两条、1.3.5 两条；以前的照旧。
-7. Pith 第 9 期删整个 `personal-cli-studio/` 之前再给你看清单。GitHub 上的旧仓库验收完你来删。
+4. 钥匙串：想清理就在「钥匙串访问」搜 Pith，删 `api-keys` 以外的（`anthropic-api-key`）；不删也不碍事。
+5. `ROADMAP.md`「用户验收清单」：2.0.0-1 两条、1.3.5 两条；以前的照旧。
+6. Pith 第 9 期删整个 `personal-cli-studio/` 之前再给你看清单。GitHub 上的旧仓库验收完你来删。
 
 ## 已知的、没做的
 
