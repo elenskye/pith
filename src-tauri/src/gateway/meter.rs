@@ -46,19 +46,19 @@ impl Meter {
         (self.now)().get(..7).unwrap_or("").to_string()
     }
 
-    pub fn month_spent(&self) -> Result<f64, String> {
-        self.ledger.month_total(&self.month())
-    }
-
-    pub fn check(&self, worst_usd: f64) -> Result<(), GateError> {
-        let spent = self.month_spent().map_err(|e| GateError::new(ErrorKind::Budget, format!("{e}。为了不超支，现在不发请求。")))?;
-        if spent + worst_usd > self.budget_usd {
-            return Err(GateError::new(
-                ErrorKind::Budget,
-                format!("这一步最多可能花 ${worst_usd:.2}，加上本月已花的 ${spent:.2} 会超过月上限 ${:.2}，所以没有发送。可以在「设置 › 用量与费用」调高上限。", self.budget_usd),
-            ));
+    /// 查上限并占住这一笔最坏情况，直到请求结束（`Hold` 丢掉）。别的请求正在路上占着的也算进去
+    pub fn check(&self, worst_usd: f64) -> Result<usage::Hold, GateError> {
+        match self.ledger.reserve(&self.month(), worst_usd, self.budget_usd) {
+            Err(e) => Err(GateError::new(ErrorKind::Budget, format!("{e}。为了不超支，现在不发请求。"))),
+            Ok(Ok(hold)) => Ok(hold),
+            Ok(Err((spent, held))) => {
+                let busy = if held > 0.0 { format!("、正在进行的请求最多 ${held:.2}") } else { String::new() };
+                Err(GateError::new(
+                    ErrorKind::Budget,
+                    format!("这一步最多可能花 ${worst_usd:.2}，加上本月已花的 ${spent:.2}{busy}，会超过月上限 ${:.2}，所以没有发送。可以在「设置 › 用量与费用」调高上限。", self.budget_usd),
+                ))
+            }
         }
-        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -86,9 +86,8 @@ impl Meter {
 pub fn send(model: &dyn Model, meter: &Meter, u: &Use, req: &Request, on: &mut dyn FnMut(Delta), cancel: &AtomicBool) -> Result<(Reply, f64), GateError> {
     let spec = model.spec();
     let free = meter.free.contains(&spec.provider);
-    if !model.is_mock() && !free {
-        meter.check(catalog::worst_usd(&meter.row_for(spec, spec.api_model), req.input_estimate(), req.max_output_tokens))?;
-    }
+    // 占着到这个函数结束（记完账）
+    let _hold = if !model.is_mock() && !free { Some(meter.check(catalog::worst_usd(&meter.row_for(spec, spec.api_model), req.input_estimate(), req.max_output_tokens))?) } else { None };
     // 免费额度：记 0，备注里留按价目的数
     let charge = |cost: f64, note: Option<String>| -> (f64, Option<String>) {
         if free {
@@ -105,9 +104,26 @@ pub fn send(model: &dyn Model, meter: &Meter, u: &Use, req: &Request, on: &mut d
                 super::Stop::MaxTokens => Some("写到上限被截断".to_string()),
                 _ => (reply.model != spec.api_model).then(|| format!("由 {} 回答", reply.model)),
             };
+            // 接口一点用量都没报（1.3.5 审查）：不能记成 0、不占上限，按估计记（输入按估计，输出按写了多少字往高里算）
+            let silent = !model.is_mock() && reply.cost_usd.is_none() && reply.tokens == Tokens::default();
+            let (tokens, note) = if silent {
+                let chars: u64 = reply
+                    .message
+                    .parts
+                    .iter()
+                    .map(|p| match p {
+                        super::Part::Text { text } | super::Part::Reasoning { text, .. } => text.chars().count() as u64,
+                        super::Part::ToolCall { input, .. } => input.to_string().chars().count() as u64,
+                        _ => 0,
+                    })
+                    .sum();
+                (Tokens { input: req.input_estimate(), output: chars * 3 / 2 + 200, ..Default::default() }, Some(note.map_or("接口没报用量，按估计记".to_string(), |n| format!("{n}；接口没报用量，按估计记"))))
+            } else {
+                (reply.tokens, note)
+            };
             // OpenRouter 报了这一次的实际花费就照它记
-            let (cost, note) = charge(reply.cost_usd.unwrap_or_else(|| meter.row_for(spec, &reply.model).usd(&reply.tokens)), note);
-            meter.record(model, u, &reply.model, reply.tokens, cost, false, note, reply.request_id.clone())?;
+            let (cost, note) = charge(reply.cost_usd.unwrap_or_else(|| meter.row_for(spec, &reply.model).usd(&tokens)), note);
+            meter.record(model, u, &reply.model, tokens, cost, silent, note, reply.request_id.clone())?;
             Ok((reply, if model.is_mock() { 0.0 } else { cost }))
         }
         Err(e) => {

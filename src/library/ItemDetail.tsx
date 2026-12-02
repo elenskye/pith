@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { X } from "lucide-react";
 import {
   api,
   type AttachmentDetail,
@@ -26,7 +27,6 @@ import { targetsOf, type Selection } from "./ItemList";
 import type { Scope } from "./scope";
 import {
   ADDABLE_FIELDS,
-  DELETE_FOREVER_NOTE,
   ITEM_TYPE_OPTIONS,
   ROLE_OPTIONS,
   attachmentKindLabel,
@@ -49,7 +49,7 @@ export function DetailPane({ selection, onSelection, scope }: Props) {
   return (
     <div className="pd-wrap">
       {selection.length === 0 ? (
-        <p className="pd-none">选择一条文献查看详情</p>
+        null
       ) : !one ? (
         <BatchPanel selection={selection} onSelection={onSelection} scope={scope} />
       ) : one.kind === "item" ? (
@@ -114,13 +114,13 @@ function useTrashActions(target: Target, deletedAt: string | null, onGone: () =>
   const mutate = useMutate();
   const banner = deletedAt ? (
     <div className="pd-banner">
-      <span>在回收站（{formatTime(deletedAt)} 删除）</span>
-      <SmallButton onClick={() => mutate(() => api.trashRestore([target]), "已恢复")}>恢复</SmallButton>
+      <span>回收站 · {formatTime(deletedAt)}</span>
+      <SmallButton onClick={() => mutate(() => api.trashRestore([target]))}>恢复</SmallButton>
       <SmallButton
         danger
         onClick={async () => {
-          const ok = await ui.confirm({ title: "永久删除", message: DELETE_FOREVER_NOTE, confirm: "永久删除", danger: true });
-          if (ok && (await mutate(() => api.trashDelete([target]), "已永久删除"))) onGone();
+          const ok = await ui.confirm({ title: "永久删除？", confirm: "永久删除", danger: true });
+          if (ok && (await mutate(() => api.trashDelete([target])))) onGone();
         }}
       >
         永久删除
@@ -129,7 +129,7 @@ function useTrashActions(target: Target, deletedAt: string | null, onGone: () =>
   ) : null;
   const footer = deletedAt ? null : (
     <div className="pd-foot">
-      <button className="pith-link is-danger" onClick={() => mutate(() => api.trashMove([target]), "已移到回收站").then((r) => r !== undefined && onGone())}>
+      <button className="pith-link is-danger" onClick={() => mutate(() => api.trashMove([target])).then((r) => r !== undefined && onGone())}>
         移到回收站
       </button>
     </div>
@@ -157,15 +157,15 @@ function ParseButton({ id, title, contentType, status }: { id: number; title: st
     <>
       {parsed.data ? (
         <>
-          <button onClick={() => go(parsed.data!)} title="这个附件解析过了：在「概念」里读" className="pd-btn">
+          <button onClick={() => go(parsed.data!)} className="pd-btn">
             概念页
           </button>
-          <button onClick={() => setOpen(true)} title="再解析一次：替换文本，旧卡片按引文重新找锚点" className="pd-btn">
+          <button onClick={() => setOpen(true)} className="pd-btn">
             重新解析
           </button>
         </>
       ) : (
-        <button onClick={() => setOpen(true)} title="解析成带段落号的文本，在「概念」里读和分析" className="pd-btn">
+        <button onClick={() => setOpen(true)} className="pd-btn">
           解析成文本
         </button>
       )}
@@ -183,7 +183,7 @@ export function PlantButton({ id, locked }: { id: number; locked?: boolean }) {
   const planted = useQuery({ queryKey: ["materials", null], queryFn: () => api.kbMaterials(null), select: (ms) => ms.find((m) => m.sourceKind === "attachment" && m.sourceRef === String(id)) ?? null });
   if (planted.data)
     return (
-      <button className="pd-btn" title="这份 PDF 在知识库里：对话里找得到、能引用" onClick={() => nav.openKb(planted.data!.kb, planted.data!.uid, null)}>
+      <button className="pd-btn" onClick={() => nav.openKb(planted.data!.kb, planted.data!.uid, null)}>
         知识库里
       </button>
     );
@@ -194,19 +194,21 @@ export function PlantButton({ id, locked }: { id: number; locked?: boolean }) {
       await qc.invalidateQueries({ queryKey: ["materials"] });
       void qc.invalidateQueries({ queryKey: ["kbs"] });
       void qc.invalidateQueries({ queryKey: ["kbCandidates"] });
-      ui.notify(plantedSay(r, kbs.data?.find((k) => k.uid === kb)?.name));
+      // 种成了按钮就变成「知识库里」，不弹通知；种不了才说
+      const bad = plantedSay(r);
+      if (bad) ui.notify(bad, "error");
     } catch (e) {
       ui.notify(String(e), "error");
     }
   };
   return (
-    <Select value="" onChange={(v) => void plant(v)} title="种进知识库：切成段落，对话里找得到、引用点开回到这一页" className="pd-btn pd-plant" render={() => "种进知识库"}>
+    <Select value="" onChange={(v) => void plant(v)} title="种进知识库" className="pd-btn pd-plant" render={() => "种进知识库"}>
       {(kbs.data ?? []).map((k) => (
         <option key={k.uid} value={k.uid}>
           {k.name}
         </option>
       ))}
-      {(kbs.data ?? []).length === 0 && <option value="">随手存（新建）</option>}
+      {(kbs.data ?? []).length === 0 && <option value="">新建</option>}
     </Select>
   );
 }
@@ -219,7 +221,6 @@ function ReadButton({ id, primary }: { id: number; primary?: boolean }) {
         e.stopPropagation();
         read(id);
       }}
-      title="在阅读器里打开，可以高亮、摘录"
       className={`pd-btn ${primary ? "is-primary" : ""}`}
     >
       阅读
@@ -260,7 +261,7 @@ function TagEditor({ tags, target, disabled }: { tags: string[]; target: Target;
         <span key={t} className="pith-tag">
           {t}
           {!disabled && (
-            <button onClick={() => mutate(() => api.tagsRemove([target], t))} className="pith-tag-x" title="去掉这个标签" aria-label={`去掉标签 ${t}`}>
+            <button onClick={() => mutate(() => api.tagsRemove([target], t))} className="pith-tag-x" aria-label={`去掉 ${t}`}>
               ×
             </button>
           )}
@@ -293,7 +294,7 @@ function CollectionsEditor({ collections, target, disabled }: { collections: Nam
         <span key={c.id} className="pith-tag is-col">
           {c.name}
           {!disabled && (
-            <button onClick={() => mutate(() => api.collectionsRemove(c.id, [target]))} className="pith-tag-x" title="移出这个集合" aria-label={`移出集合 ${c.name}`}>
+            <button onClick={() => mutate(() => api.collectionsRemove(c.id, [target]))} className="pith-tag-x" aria-label={`移出 ${c.name}`}>
               ×
             </button>
           )}
@@ -344,7 +345,7 @@ function CreatorsEditor({ d, disabled }: { d: ItemDetail; disabled: boolean }) {
           ))}
           {d.creators.length > AUTHORS_SHOWN && (
             <button onClick={() => setShowAll(!showAll)} className="pith-link pd-more-link">
-              {showAll ? "收起" : `… 等 ${d.creators.length} 人，展开`}
+              {showAll ? "收起" : `… 等 ${d.creators.length} 人`}
             </button>
           )}
         </p>
@@ -370,8 +371,10 @@ function CreatorsEditor({ d, disabled }: { d: ItemDetail; disabled: boolean }) {
   };
   const roles = Array.from(new Set([...ROLE_OPTIONS, ...rows.map((r) => r.role)]));
   const input = "selectable pith-field pith-field--s";
+  // Esc 不改了（下拉框开着时 Esc 只收下拉框）
+  const onKey = (e: React.KeyboardEvent) => e.key === "Escape" && !(e.target as HTMLElement).closest(".pith-menu") && setRows(null);
   return (
-    <div className="pd-box pd-crows">
+    <div className="pd-box pd-crows" onKeyDown={onKey}>
       {rows.map((r, i) => (
         <div key={i} className="pd-crow">
           <Select variant="field" className="pd-role" value={r.role} onChange={(v) => set(i, { role: v })}>
@@ -382,7 +385,7 @@ function CreatorsEditor({ d, disabled }: { d: ItemDetail; disabled: boolean }) {
             ))}
           </Select>
           {r.single ? (
-            <input value={r.literal} onChange={(e) => set(i, { literal: e.target.value })} placeholder="全名（机构、中文姓名）" className={input} />
+            <input value={r.literal} onChange={(e) => set(i, { literal: e.target.value })} placeholder="全名" className={input} />
           ) : (
             <>
               <input value={r.family} onChange={(e) => set(i, { family: e.target.value })} placeholder="姓" className={input} />
@@ -391,7 +394,6 @@ function CreatorsEditor({ d, disabled }: { d: ItemDetail; disabled: boolean }) {
           )}
           <button
             onClick={() => set(i, r.single ? { single: false, family: r.literal, literal: "" } : { single: true, literal: [r.family, r.given].filter(Boolean).join(" "), family: "", given: "" })}
-            title={r.single ? "改成姓、名两栏" : "改成单栏（不拆姓名）"}
             className="pd-btn pd-btn--s"
           >
             {r.single ? "两栏" : "单栏"}
@@ -402,7 +404,7 @@ function CreatorsEditor({ d, disabled }: { d: ItemDetail; disabled: boolean }) {
           <button onClick={() => move(i, 1)} className="pd-icon" title="下移" aria-label="下移">
             ↓
           </button>
-          <button onClick={() => setRows(rows.filter((_, j) => j !== i))} className="pd-icon is-danger" title="删掉这位" aria-label="删掉这位">
+          <button onClick={() => setRows(rows.filter((_, j) => j !== i))} className="pd-icon is-danger" title="删掉" aria-label="删掉">
             ×
           </button>
         </div>
@@ -412,11 +414,11 @@ function CreatorsEditor({ d, disabled }: { d: ItemDetail; disabled: boolean }) {
           ＋ 添加作者
         </button>
         <span className="flex-1" />
-        <button onClick={() => setRows(null)} className="pith-button pith-button--quiet pith-button--s">
-          算了
-        </button>
         <button onClick={save} className="pith-button pith-button--s">
           存好
+        </button>
+        <button onClick={() => setRows(null)} className="pd-icon" aria-label="不改了">
+          <X size={16} />
         </button>
       </div>
     </div>
@@ -457,7 +459,7 @@ function Item({ d, onSelect, onGone }: { d: ItemDetail; onSelect: (s: Selection)
         {itemTypeLabel(d.itemType)}
         {d.year ? ` · ${d.year}` : ""}
       </p>
-      <EditableText value={d.title} onSave={save("title")} placeholder="（无标题，点击填写）" disabled={locked} className="panel-title" />
+      <EditableText value={d.title} onSave={save("title")} placeholder="（无标题）" disabled={locked} className="panel-title" />
       <CreatorsEditor d={d} disabled={locked} />
       <ReadItem d={d} />
       <Grid>
@@ -471,7 +473,7 @@ function Item({ d, onSelect, onGone }: { d: ItemDetail; onSelect: (s: Selection)
           </Select>
         </F>
         <F label="日期">
-          <EditableText value={d.date} onSave={save("date")} placeholder="如 2019-03、March 2019、2025年6月" disabled={locked} />
+          <EditableText value={d.date} onSave={save("date")} disabled={locked} />
         </F>
         {(d.containerField || d.containerTitle) && (
           <F label={containerLabel(d.containerField)}>
@@ -485,7 +487,7 @@ function Item({ d, onSelect, onGone }: { d: ItemDetail; onSelect: (s: Selection)
           <EditableText value={d.isbn} onSave={save("ISBN")} disabled={locked} />
         </F>
         <F label="语言">
-          <EditableText value={d.language} onSave={save("language")} placeholder="（空：按标题自动判断）" disabled={locked} />
+          <EditableText value={d.language} onSave={save("language")} placeholder="（自动）" disabled={locked} />
         </F>
         <F label="集合">
           <CollectionsEditor collections={d.collections} target={target} disabled={locked} />
@@ -501,8 +503,8 @@ function Item({ d, onSelect, onGone }: { d: ItemDetail; onSelect: (s: Selection)
           !locked && (
             <button
               onClick={async () => {
-                const path = await api.pickAnyFile("选择要添加的文件（会复制进文献库，原文件不动）");
-                if (path) await mutate(() => api.attachmentsAdd(d.id, path), "已添加附件");
+                const path = await api.pickAnyFile("添加附件");
+                if (path) await mutate(() => api.attachmentsAdd(d.id, path));
               }}
               className="pith-link"
             >
@@ -511,9 +513,7 @@ function Item({ d, onSelect, onGone }: { d: ItemDetail; onSelect: (s: Selection)
           )
         }
       >
-        {d.attachments.length === 0 ? (
-          <p className="pd-dim">没有附件</p>
-        ) : (
+        {d.attachments.length > 0 && (
           <ul className="pd-files">
             {d.attachments.map((a) => (
               <ChildRow key={a.id} a={a} onSelect={onSelect} />
@@ -539,7 +539,7 @@ function Item({ d, onSelect, onGone }: { d: ItemDetail; onSelect: (s: Selection)
         </Section>
       )}
       <Section title="摘要">
-        <EditableText value={d.abstract} onSave={save("abstractNote")} multiline placeholder="没有摘要，点一下写" disabled={locked} className="pd-abstract" />
+        <EditableText value={d.abstract} onSave={save("abstractNote")} multiline disabled={locked} className="pd-abstract" />
       </Section>
       <details className="pd-more">
         <summary>其他字段 <span className="num">{d.otherFields.length + (d.extra ? 1 : 0)}</span></summary>
@@ -571,20 +571,20 @@ function Item({ d, onSelect, onGone }: { d: ItemDetail; onSelect: (s: Selection)
   );
 }
 
-/** 后台读字读到哪（1.2.0 第 7 期）：读完的全文能搜、能问 */
-function pdfTextLabel(t: PdfText | null): { text: string; title: string; warn?: boolean } | null {
+/** 后台读字读到哪（1.2.0 第 7 期）：读完的全文能搜、能问（各状态什么意思写在文档里，不上界面） */
+function pdfTextLabel(t: PdfText | null): { text: string; title?: string; warn?: boolean } | null {
   if (!t) return null;
   switch (t.status) {
     case "done":
-      return { text: "全文能搜", title: `后台读完了 ${t.pages} 页：文献库搜得到里面的字，对话里能找、能读` };
+      return { text: "全文能搜", title: `${t.pages} 页` };
     case "reading":
-      return { text: t.pages ? `在读 ${t.done}/${t.pages} 页` : "在读", title: "后台在读这份 PDF 的字（扫描页在本机识别）；读完全文就能搜" };
+      return { text: t.pages ? `在读 ${t.done}/${t.pages} 页` : "在读" };
     case "queued":
-      return { text: "排着读", title: "后台还没读到这一份；读完全文就能搜（设置 › 知识库与检索 看进度）" };
+      return { text: "排着读" };
     case "locked":
-      return { text: "要密码，没读", title: "这份 PDF 打开要密码，后台读不了；在阅读器里输了密码能看，「去掉密码」存一份就能读", warn: true };
+      return { text: "要密码", warn: true };
     default:
-      return { text: "读不了", title: "这份 PDF 打不开或坏了，后台读不出字", warn: true };
+      return { text: "读不了", warn: true };
   }
 }
 
@@ -631,7 +631,7 @@ function Attachment({ d, onSelect, onGone }: { d: AttachmentDetail; onSelect: (s
         {!missing && <OpenButton id={d.id} label={d.kind === "linked_url" ? "网页" : d.readable ? "系统程序" : "打开"} />}
       </div>
       <ParentLink parent={d.parent} onSelect={onSelect} />
-      {missing && <p className="pd-banner">文件缺失：导入时没有找到这个文件。条目照常保留；需要的话在 Zotero 里下载后重新导入。</p>}
+      {missing && <p className="pd-banner">文件缺失</p>}
       <Grid>
         <F label="类型">{contentTypeLabel(d.contentType)}</F>
         <F label="存放">{attachmentKindLabel(d.kind)}</F>
@@ -679,11 +679,11 @@ function Note({ d, onSelect, onGone }: { d: NoteDetail; onSelect: (s: Selection)
             <CollectionsEditor collections={d.collections} target={target} disabled={locked} />
           </F>
         )}
-        {d.imageCount > 0 && <F label="图片">{d.imageCount} 张（笔记编辑器在以后的版本）</F>}
+        {d.imageCount > 0 && <F label="图片">{d.imageCount} 张</F>}
         <F label="修改时间">{formatTime(d.updatedAt)}</F>
       </Grid>
       <TagEditor tags={d.tags} target={target} disabled={locked} />
-      <Section title="内容（只读）">
+      <Section title="内容">
         <p className="pd-text">{d.text || <span className="pd-dim">（空）</span>}</p>
       </Section>
       {footer}
@@ -700,10 +700,9 @@ function Collection({ d, onGone }: { d: CollectionDetail; onGone: () => void }) 
       <h2 className="panel-title">{d.name}</h2>
       <Grid>
         {d.parentName && <F label="上级集合">{d.parentName}</F>}
-        {d.children > 0 && <F label="下级集合">{d.children} 个（随它一起在回收站）</F>}
+        {d.children > 0 && <F label="下级集合">{d.children} 个</F>}
         <F label="直接成员">{d.members} 条</F>
       </Grid>
-      <p className="pd-note-s">集合在回收站时，里面的文献仍在「全部文献」里。恢复集合时，在回收站里的上级集合一起恢复。</p>
     </>
   );
 }
@@ -743,12 +742,12 @@ function BatchPanel({ selection, onSelection, scope }: Props) {
         <h2 className="panel-title">已选 {selection.length} 项</h2>
         <p className="pd-sub">{parts}</p>
         <div className="pd-row-acts">
-          <SmallButton onClick={() => mutate(() => api.trashRestore(targetsOf(selection)), "已恢复").then((r) => r !== undefined && onSelection([]))}>恢复</SmallButton>
+          <SmallButton onClick={() => mutate(() => api.trashRestore(targetsOf(selection))).then((r) => r !== undefined && onSelection([]))}>恢复</SmallButton>
           <SmallButton
             danger
             onClick={async () => {
-              const ok = await ui.confirm({ title: `永久删除 ${selection.length} 项`, message: DELETE_FOREVER_NOTE, confirm: "永久删除", danger: true });
-              if (ok && (await mutate(() => api.trashDelete(targetsOf(selection)), "已永久删除"))) onSelection([]);
+              const ok = await ui.confirm({ title: `永久删除 ${selection.length} 项？`, confirm: "永久删除", danger: true });
+              if (ok && (await mutate(() => api.trashDelete(targetsOf(selection))))) onSelection([]);
             }}
           >
             永久删除
@@ -769,8 +768,9 @@ function BatchPanel({ selection, onSelection, scope }: Props) {
       <Section title="标签">
         <div className="pd-line">
           <TagInput value={tag} onChange={setTag} onEnter={() => {}} boxClassName="flex-1" placeholder="标签名" className="selectable pith-field pith-field--s w-full" />
-          <SmallButton onClick={() => tag.trim() && mutate(() => api.tagsAdd(targetsOf(taggable), tag), `已给 ${taggable.length} 项加上「${tag.trim()}」`)}>添加</SmallButton>
-          <SmallButton onClick={() => tag.trim() && mutate(() => api.tagsRemove(targetsOf(taggable), tag.trim()), `已去掉「${tag.trim()}」`)}>去掉</SmallButton>
+          {/* 成了就清空输入框，不弹通知 */}
+          <SmallButton onClick={() => tag.trim() && mutate(() => api.tagsAdd(targetsOf(taggable), tag)).then((r) => r !== undefined && setTag(""))}>添加</SmallButton>
+          <SmallButton onClick={() => tag.trim() && mutate(() => api.tagsRemove(targetsOf(taggable), tag.trim())).then((r) => r !== undefined && setTag(""))}>去掉</SmallButton>
         </div>
       </Section>
 
@@ -779,13 +779,13 @@ function BatchPanel({ selection, onSelection, scope }: Props) {
           <SmallButton
             onClick={async () => {
               const cid = await ui.pickCollection({ title: `把 ${selection.length} 项添加到集合`, confirm: "添加" });
-              if (cid) await mutate(() => api.collectionsAdd(cid, targetsOf(selection)), (n) => `已添加 ${n} 项`);
+              if (cid) await mutate(() => api.collectionsAdd(cid, targetsOf(selection)));
             }}
           >
             添加到集合…
           </SmallButton>
           {scope.kind === "collection" && (
-            <SmallButton onClick={() => mutate(() => api.collectionsRemove(scope.id, targetsOf(selection)), (n) => `已从「${scope.name}」移出 ${n} 项`)}>
+            <SmallButton onClick={() => mutate(() => api.collectionsRemove(scope.id, targetsOf(selection)))}>
               从「{scope.name}」移出
             </SmallButton>
           )}
@@ -794,13 +794,12 @@ function BatchPanel({ selection, onSelection, scope }: Props) {
 
       {items.length > 0 && (
         <Section title="联网补全">
-          <p className="pd-note-s">按 DOI / ISBN 查，只补空着的字段；和现有不同的放进「待确认」。没有 DOI / ISBN 的跳过。</p>
           <SmallButton onClick={() => void metadata.lookup(items.map((s) => s.id))}>联网补全 {items.length} 条</SmallButton>
         </Section>
       )}
 
       {items.length > 0 && (
-        <Section title={`修改字段（${items.length} 条文献）`}>
+        <Section title={`修改字段（${items.length}）`}>
           <div className="pd-line">
             <Select
               variant="field"
@@ -825,13 +824,13 @@ function BatchPanel({ selection, onSelection, scope }: Props) {
                 ))}
               </Select>
             ) : (
-              <input value={value} onChange={(e) => setValue(e.target.value)} placeholder="新值（空 = 清空）" className="selectable pith-field pith-field--s flex-1" />
+              <input value={value} onChange={(e) => setValue(e.target.value)} placeholder="新值" className="selectable pith-field pith-field--s flex-1" />
             )}
             <SmallButton
               onClick={async () => {
                 if (def.options && !value) return;
                 const ok = await ui.confirm({ title: `把 ${items.length} 条文献的「${def.label}」改成「${def.options ? itemTypeLabel(value) : value || "（空）"}」？` });
-                if (ok) await mutate(() => api.itemsSetField(items.map((s) => s.id), field, value), "已修改");
+                if (ok) await mutate(() => api.itemsSetField(items.map((s) => s.id), field, value)).then((r) => r !== undefined && setValue(""));
               }}
             >
               应用
@@ -841,7 +840,7 @@ function BatchPanel({ selection, onSelection, scope }: Props) {
       )}
 
       <div className="pd-foot">
-        <button className="pith-link is-danger" onClick={() => mutate(() => api.trashMove(targetsOf(selection)), `${selection.length} 项已移到回收站`).then((r) => r !== undefined && onSelection([]))}>
+        <button className="pith-link is-danger" onClick={() => mutate(() => api.trashMove(targetsOf(selection))).then((r) => r !== undefined && onSelection([]))}>
           移到回收站
         </button>
       </div>
@@ -873,17 +872,16 @@ function MergeBox({ ids, duplicates, onDone }: { ids: number[]; duplicates: bool
           </li>
         ))}
       </ul>
-      <p className="pd-note-s">保留选中的这条；其余的附件、笔记、标签、集合并过来，缺的字段补上（不覆盖已有的），然后移进回收站。</p>
       <div className="pd-line">
         <SmallButton
           onClick={async () => {
-            const ok = await ui.confirm({ title: `把 ${ids.length} 条合并成一条？`, message: "被合并的条目会进回收站，需要时可以恢复。" });
-            if (ok && (await mutate(() => api.itemsMerge(master, ids.filter((i) => i !== master)), "已合并")) !== undefined) onDone(master);
+            const ok = await ui.confirm({ title: `把 ${ids.length} 条合并成一条？` });
+            if (ok && (await mutate(() => api.itemsMerge(master, ids.filter((i) => i !== master)))) !== undefined) onDone(master);
           }}
         >
           合并
         </SmallButton>
-        {duplicates && <SmallButton onClick={() => mutate(() => api.duplicatesDismiss(ids), "已标记，不再提示")}>不是重复</SmallButton>}
+        {duplicates && <SmallButton onClick={() => mutate(() => api.duplicatesDismiss(ids))}>不是重复</SmallButton>}
       </div>
     </Section>
   );

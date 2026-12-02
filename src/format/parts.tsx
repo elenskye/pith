@@ -116,7 +116,7 @@ export function CommitInput({
       onChange={(e) => setV(e.target.value)}
       onBlur={commit}
       onKeyDown={(e) => {
-        if (e.nativeEvent.isComposing) return;
+        if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
         if (e.key === "Enter") e.currentTarget.blur();
         else if (e.key === "Escape") {
           e.stopPropagation();

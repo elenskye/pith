@@ -38,6 +38,8 @@ pub struct Reply {
     pub tokens: Tokens,
     pub stop_reason: String,
     pub request_id: Option<String>,
+    /// 模型自己经网关查过上限、记过账（`metered`）时，这一次花了多少；None 由 `agent::call` 照价算、记账
+    pub cost_usd: Option<f64>,
 }
 
 /// 调用失败。`spent`：已经产生费用但拿不到确切用量时的估计（中断、流中断开），记进账本
@@ -68,6 +70,10 @@ pub trait Model: Send + Sync {
         usage::PROVIDER_ANTHROPIC
     }
     fn complete(&self, key: &str, req: &Request, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> Result<Reply, Failure>;
+    /// 查上限、记账在模型里做了（经网关的预设，1.3.5）：`agent::call` 不再查、不再记
+    fn metered(&self) -> bool {
+        false
+    }
 }
 
 // ---------- 模拟模型 ----------
@@ -99,7 +105,7 @@ impl Model for Mock {
             progress(Progress { thinking_chars: 300 * step, output_chars: total * step / 4 });
         }
         let tokens = Tokens { input: req.text_len_estimate(), output: usage::estimate_tokens(&text) + 400, cache_read: 0, cache_write: 0 };
-        Ok(Reply { text, model: "模拟模型".into(), tokens, stop_reason: "end_turn".into(), request_id: None })
+        Ok(Reply { text, model: "模拟模型".into(), tokens, stop_reason: "end_turn".into(), request_id: None, cost_usd: None })
     }
 }
 

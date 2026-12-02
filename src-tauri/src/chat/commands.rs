@@ -50,11 +50,15 @@ pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, tex
 
 /// 接着问。role 是这一句点名的角色（@），空的就用对话的角色
 #[tauri::command]
-pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, text: String, role: Option<String>) -> Result<Conversation, String> {
+pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, text: String, role: Option<String>, kbs: Option<Vec<String>>) -> Result<Conversation, String> {
     if runs.running(&uid) {
         return Err("上一句还在回答。等它答完，或者先点停。".into());
     }
     let role = state.with_db(|c| {
+        // 接着问时在输入框里勾的知识库（1.3.5 审查：以前勾了不生效）：换成这几个，这一回和以后都在它们里面找
+        if let Some(kbs) = &kbs {
+            store::set_kbs(c, &uid, kbs)?;
+        }
         let role = match role {
             Some(r) => r,
             None => store::get(c, &uid)?.role,
@@ -96,7 +100,9 @@ pub fn chat_rename(state: State<AppState>, uid: String, title: String) -> Result
 }
 
 #[tauri::command]
-pub fn chat_delete(state: State<AppState>, uid: String) -> Result<(), String> {
+pub fn chat_delete(state: State<AppState>, runs: State<Runs>, uid: String) -> Result<(), String> {
+    // 还在回答的先停下（1.3.5 审查：以前删了对话，后台照样跑完四十轮、照样花钱，最后存不进、白花）
+    runs.stop(&uid);
     state.with_db(|c| {
         store::delete(c, &uid)?;
         // 这段对话里的页图别处没用到就删掉（删不掉不挡删对话）

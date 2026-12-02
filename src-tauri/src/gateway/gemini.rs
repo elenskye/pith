@@ -16,6 +16,14 @@ use super::{Delta, Message, Opaque, Origin, Part, Reply, Request, Role, Stop, To
 pub const BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 const MADE_UP_ID: &str = "pith-call-";
 
+/// 每次回答不一样（进程里的计数 + 时刻；重开 App 也不会和存着的旧对话撞上）
+fn nonce() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as u64).unwrap_or(0);
+    format!("{:x}{n:x}", t)
+}
+
 pub fn url(model: &str) -> String {
     format!("{BASE}/models/{model}:streamGenerateContent?alt=sse")
 }
@@ -139,12 +147,15 @@ pub struct GeminiStream {
     request_id: Option<String>,
     error: Option<String>,
     calls: usize,
+    /// 编 id 用的这一次回答独有的一段（1.3.5 审查：以前每次回答都从 pith-call-1 编起，几轮下来 id 重复，
+    /// 工具名对错、换成 Claude 接着聊时 tool_use 的 id 重复会被拒）
+    nonce: String,
     chars: usize,
 }
 
 impl GeminiStream {
     pub fn new(origin: Origin, request_id: Option<String>) -> Self {
-        GeminiStream { origin, pieces: Vec::new(), tokens: Tokens::default(), finish: None, blocked: None, model: None, request_id, error: None, calls: 0, chars: 0 }
+        GeminiStream { origin, pieces: Vec::new(), tokens: Tokens::default(), finish: None, blocked: None, model: None, request_id, error: None, calls: 0, chars: 0, nonce: nonce() }
     }
 }
 
@@ -187,7 +198,7 @@ impl WireStream for GeminiStream {
             let signature = p["thoughtSignature"].as_str().map(str::to_string);
             if let Some(call) = p.get("functionCall") {
                 self.calls += 1;
-                let id = call["id"].as_str().filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| format!("{MADE_UP_ID}{}", self.calls));
+                let id = call["id"].as_str().filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| format!("{MADE_UP_ID}{}-{}", self.nonce, self.calls));
                 let name = call["name"].as_str().unwrap_or("").to_string();
                 let args = call.get("args").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
                 self.chars += args.to_string().chars().count();

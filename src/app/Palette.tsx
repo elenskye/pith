@@ -52,7 +52,7 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
     };
     const all: Row[] = [
       { g: "对话", k: "对话", n: "新对话", r: "⌘N", run: close(() => nav.openChat(null)) },
-      { g: "对话", k: "对话", n: "以前的对话", r: "⌘\\ 或两指往右滑", run: close(() => (nav.go("chat"), nav.setSide(true))) },
+      { g: "对话", k: "对话", n: "以前的对话", r: "⌘\\", run: close(() => (nav.go("chat"), nav.setSide(true))) },
       ...(chats.data ?? []).slice(0, 8).map((c) => ({
         g: "对话",
         k: c.skill ? skillName(c.skill) : "对话",
@@ -62,14 +62,13 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
       })),
       { g: "去", k: "知识库", n: "知识库", run: close(() => nav.go("kb")) },
       { g: "去", k: "文献库", n: "文献库", run: close(() => nav.go("lib")) },
-      { g: "去", k: "设置", n: "从 Zotero、BibTeX 导入文献", run: close(() => nav.openSettings("import")) },
+      { g: "去", k: "设置", n: "导入文献", r: "Zotero · BibTeX", run: close(() => nav.openSettings("import")) },
       ...SECTIONS.map(([s, n]) => ({ g: "去", k: "设置", n, run: close(() => nav.openSettings(s)) })),
       ...(kbs.data ?? []).map((k) => ({ g: "知识库", k: "知识库", n: k.name, r: `${k.count} 份`, run: close(() => nav.openKb(k.uid)) })),
       ...PALETTES.filter((p) => p.id !== look.palette).map((p) => ({
         g: "外观",
         k: "配色",
         n: `换成${p.name}`,
-        r: p.line,
         run: (e?: { x: number; y: number }) => {
           onClose();
           // 等 ⌘K 退场完再换：水面要拍一张旧样子，别把半透明的 ⌘K 拍进去
@@ -130,11 +129,11 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
       <div className={`pal-scrim ${leaving ? "is-out" : ""}`} onClick={onClose} />
       <div className={`palette ${leaving ? "is-out" : ""}`} role="dialog" aria-label="去任何地方">
         <div className="palette-in">
-          <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} readOnly={leaving} placeholder="去哪？对话、知识库、设置，或者搜文献……" />
+          <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} readOnly={leaving} placeholder="去哪" />
           <kbd>esc</kbd>
         </div>
         <div className="palette-list" ref={listRef}>
-          {rows.length === 0 && <p className="palette-g">没有找到</p>}
+          {rows.length === 0 && <p className="palette-g">没有</p>}
           {rows.map((r, i) => {
             const head = r.g !== lastG ? <p className="palette-g">{r.g}</p> : null;
             lastG = r.g;

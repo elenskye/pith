@@ -4,7 +4,7 @@ import { api, type PresetSlot } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
 import { pricePair, thinkOf } from "@/chat/PresetPicker";
 
-export function SlotLine({ slot, k, note }: { slot: PresetSlot; k: string; note?: string }) {
+export function SlotLine({ slot, k }: { slot: PresetSlot; k: string }) {
   const nav = useNav();
   const status = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 30_000 });
   const s = status.data;
@@ -17,14 +17,13 @@ export function SlotLine({ slot, k, note }: { slot: PresetSlot; k: string; note?
         {p ? p.name : "…"}
         {p && (
           <small className="num">
-            {p.modelLabel} · {thinkOf(p)} · 每百万 token {pricePair(p)}
-            {note ? `。${note}` : ""}
+            {p.modelLabel} · {thinkOf(p)} · {pricePair(p)}
           </small>
         )}
       </span>
       <span className="st-act">
         <button className="pith-link" onClick={() => nav.openSettings("presets")}>
-          去「模型预设」换
+          换
         </button>
       </span>
     </div>

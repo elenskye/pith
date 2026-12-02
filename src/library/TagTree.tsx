@@ -55,7 +55,7 @@ export function TagTree({ open, tags, onTags }: { open: boolean; tags: string[];
       {
         label: "改名…",
         onClick: async () => {
-          const name = await ui.prompt({ title: "给标签改名", label: "改成已有的名字会合并两个标签；名字里的「/」用来分组", initial: t.name, confirm: "改名" });
+          const name = await ui.prompt({ title: "改名", initial: t.name, confirm: "改名" });
           if (name && name !== t.name) {
             const r = await mutate(() => api.tagsRename(t.id, name));
             if (r !== undefined && tags.includes(t.name)) onTags(tags.map((x) => (x === t.name ? name : x)));
@@ -67,7 +67,7 @@ export function TagTree({ open, tags, onTags }: { open: boolean; tags: string[];
         label: "删掉…",
         danger: true,
         onClick: async () => {
-          const ok = await ui.confirm({ title: `删掉标签「${t.name}」？`, message: `会从 ${t.count} 条记录上去掉这个标签，文献本身不受影响。`, confirm: "删掉", danger: true });
+          const ok = await ui.confirm({ title: `删掉标签「${t.name}」？`, message: "不能撤销", confirm: "删掉", danger: true });
           if (ok) {
             await mutate(() => api.tagsDelete(t.id));
             onTags(tags.filter((x) => x !== t.name));
@@ -98,11 +98,6 @@ export function TagTree({ open, tags, onTags }: { open: boolean; tags: string[];
             </button>
           )}
         </div>
-        {list.data && all.length === 0 && (
-          <p className="br-lbl br-empty" style={{ "--d": ".3s", top: TOP - 8 } as React.CSSProperties}>
-            还没有标签。在右边的面板里给文献加一个，它就长在这里。
-          </p>
-        )}
         {rows.map((r, k) => {
           const style = { "--d": `${labelDelay(k, 0.05, Math.min(0.05, 1.2 / Math.max(1, rows.length)))}s` } as React.CSSProperties;
           if (r.kind === "g")
@@ -118,7 +113,7 @@ export function TagTree({ open, tags, onTags }: { open: boolean; tags: string[];
               style={{ ...style, top: r.y - 11 }}
               onClick={() => toggle(r.tag!.name)}
               onContextMenu={(e) => menu(e, r.tag!)}
-              title={`${r.tag!.name}（${r.tag!.count} 条）`}
+              title={r.tag!.name}
               tabIndex={open ? 0 : -1}
             >
               <b>{r.t}</b>

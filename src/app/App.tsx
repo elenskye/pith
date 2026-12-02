@@ -175,8 +175,9 @@ function Shell() {
       if (reading !== null || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, [contenteditable], .tabs, .no-swipe")) return;
+      // 只有 auto、scroll 能横滚；clip、hidden 的（.lib 藏着面板，宽过窗口）不算，不然整个文献库都叫不出标签树
       for (let el = t; el && el !== document.body; el = el.parentElement) {
-        if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== "hidden" && getComputedStyle(el).overflowX !== "visible") return;
+        if (el.scrollWidth > el.clientWidth + 1 && /^(auto|scroll)$/.test(getComputedStyle(el).overflowX)) return;
       }
       const now = Date.now();
       if (now < locked) return;

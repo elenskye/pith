@@ -107,7 +107,7 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
           ))}
         </div>
         <div className="lib-find-row">
-          <Select value={itemType} onChange={setItemType} title="按类型筛选" menuClassName="pith-menu--tall">
+          <Select value={itemType} onChange={setItemType} title="类型" menuClassName="pith-menu--tall">
             <option value="">全部类型</option>
             {ITEM_TYPE_OPTIONS.map((t) => (
               <option key={t} value={t}>
@@ -123,7 +123,7 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => e.key === "Escape" && setInput("")}
-              placeholder="搜索标题、作者、标签、摘要、笔记、PDF 里的字"
+              placeholder="搜索"
               className="selectable"
             />
             {input && (
@@ -139,7 +139,7 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
         onScope={choose}
         extra={
           scope.kind === "collection" && (
-            <label className="lib-sub" title="同时显示下级集合里的">
+            <label className="lib-sub">
               <input type="checkbox" className="pith-check" checked={includeChildren} onChange={(e) => setIncludeChildren(e.target.checked)} />
               含子集合
             </label>
@@ -150,7 +150,7 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
         <p className="lib-tagline">
           <span>标签</span>
           {tags.map((t) => (
-            <button key={t} className="pith-tag is-on" onClick={() => setTags(tags.filter((x) => x !== t))} title="去掉这个标签">
+            <button key={t} className="pith-tag is-on" onClick={() => setTags(tags.filter((x) => x !== t))} title={t}>
               {t}
               <i aria-hidden="true">×</i>
             </button>

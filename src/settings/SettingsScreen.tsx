@@ -2,6 +2,7 @@
 // （1.3.4 把「模型与费用」分成三页，decisions/0051）。
 // 原来八页的内容（SettingsPage 的各块）分进这几页；角色、外观、知识库的管理是 1.0.2 新的，导入 1.0.3 从文献库挪过来。
 import { useEffect, useRef, useState } from "react";
+import { FileX, Lock, X } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Role } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
@@ -17,27 +18,30 @@ import { presetOptions } from "@/chat/PresetPicker";
 import { Select } from "@/shared/controls";
 import { warmWater } from "@/app/water";
 
-const PAGES: { id: SetSection; name: string; line: string; blocks?: [SettingsSection, string][] }[] = [
-  { id: "roles", name: "角色", line: "请谁来答：每个角色有自己的说话方式、默认的知识库和常用的技能。" },
-  { id: "skills", name: "技能", line: "对话里用 / 点名的技能：怎么检索、怎么核对。用哪个模型在「模型预设」里选。", blocks: [["research", "事实调查"], ["concept", "概念研究"], ["format", "排版"]] },
-  { id: "kb", name: "知识库与检索", line: "知识库是文献库和对话之间的一层；回答时在你勾的库里找。" },
-  { id: "keys", name: "API 接口", line: "十个模型接口和两把别的密钥：存进钥匙串，随时换、随时清掉。" },
-  { id: "presets", name: "模型预设", line: "模型和它的参数只在这里定；别处都只选预设，一眼看得出哪个适合干什么。" },
-  { id: "usage", name: "用量与费用", line: "每个月最多花多少；花了多少、花在哪，一直看得见。" },
-  { id: "word", name: "Word 与引文", line: "Word 里的 Pith 选项卡、引文样式、把 Zotero 的引文换过来。", blocks: [["word", ""]] },
-  { id: "import", name: "导入", line: "把 Zotero 库、BibTeX、RIS 里的文献搬进文献库；原来的文件一个字也不动。" },
-  { id: "data", name: "数据", line: "数据放在哪、备份和恢复、整库导出、联网补全。", blocks: [["general", "数据目录"], ["backup", "备份与导出"], ["library", "联网补全"]] },
-  { id: "look", name: "外观", line: "两套配色，随时换；换的时候颜色像墨一样慢慢洇过去。" },
+const PAGES: { id: SetSection; name: string; blocks?: [SettingsSection, string][] }[] = [
+  { id: "roles", name: "角色" },
+  { id: "skills", name: "技能", blocks: [["research", "事实调查"], ["concept", "概念研究"], ["format", "排版"]] },
+  { id: "kb", name: "知识库与检索" },
+  { id: "keys", name: "API 接口" },
+  { id: "presets", name: "模型预设" },
+  { id: "usage", name: "用量与费用" },
+  { id: "word", name: "Word 与引文", blocks: [["word", ""]] },
+  { id: "import", name: "导入" },
+  { id: "data", name: "数据", blocks: [["general", ""], ["backup", "备份与导出"], ["library", "联网补全"]] },
+  { id: "look", name: "外观" },
 ];
 
 const STEP = 46;
 const NODES = [{ kind: "g" as const, y: 36 }, ...PAGES.map((_, i) => ({ kind: "i" as const, y: 92 + i * STEP }))];
+// 主枝跟着页数长：长到最后一根小枝的根（节点下 20）再往下 20（和对话历史一样），页多了枝就长（以前写死 470，第十页挂在枝外面）
+const TRUNK = NODES[NODES.length - 1].y + 40;
+const NAV_H = TRUNK + 30;
 
 export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
   const nav = useNav();
   const page = PAGES.find((p) => p.id === nav.setSection) ?? PAGES[0];
   const on = PAGES.indexOf(page);
-  const { paths, dots } = branch(10, 470, NODES.map((n, k) => ({ ...n, on: k - 1 === on })), { lead: 0.1, step: 0.06 });
+  const { paths, dots } = branch(10, TRUNK, NODES.map((n, k) => ({ ...n, on: k - 1 === on })), { lead: 0.1, step: 0.06 });
   // 换一页从头看（以前留着上一页滚到的地方）
   const main = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -47,7 +51,7 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
   return (
     <div className="set page-enter">
       <nav className="set-nav no-swipe" aria-label="设置">
-        <svg className="br-svg" width={280} height={560} viewBox="0 0 280 560" style={{ top: 20 }} aria-hidden="true">
+        <svg className="br-svg" width={280} height={NAV_H} viewBox={`0 0 280 ${NAV_H}`} style={{ top: 20 }} aria-hidden="true">
           {paths.map((p, i) => (
             <path key={i} className={p.cls} pathLength={1} d={p.d} style={{ "--d": `${p.delay}s` } as React.CSSProperties} />
           ))}
@@ -72,8 +76,7 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
       <div className="set-main" ref={main}>
         <div className="inner" key={page.id}>
           <p className="set-k">设置</p>
-          <h2 className="set-h2">{page.name}</h2>
-          <p className="set-line">{page.line}</p>
+          <h2 className="set-h2 set-h2-page">{page.name}</h2>
           {page.id === "roles" && <Roles />}
           {page.id === "kb" && <KnowledgeBases />}
           {page.id === "look" && <Appearance />}
@@ -125,8 +128,8 @@ function Roles() {
     if (!r) return;
     const ok = await ui.confirm(
       r.builtin
-        ? { title: `把「${r.name}」改回默认？`, message: "你对它的修改会去掉。", confirm: "改回默认" }
-        : { title: `删掉「${r.name}」？`, message: "用过它的对话还在。", confirm: "删掉", danger: true },
+        ? { title: `把「${r.name}」改回默认？`, confirm: "改回默认" }
+        : { title: `删掉「${r.name}」？`, confirm: "删掉", danger: true },
     );
     if (!ok) return;
     await api.roleDelete(r.uid);
@@ -149,35 +152,34 @@ function Roles() {
         </button>
       </div>
       {draft ? (
-        <section className="mt-8 max-w-[720px] space-y-3">
+        <section className="mt-8 max-w-[720px] space-y-3" onKeyDown={(e) => e.key === "Escape" && setDraft(null)}>
           <p className="set-k">{draft.uid ? "改这个角色" : "新角色"}</p>
           <div className="grid grid-cols-[1fr_90px] gap-3">
-            <input className="pith-field" placeholder="名字，例如：导师" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
-            <input className="pith-field" placeholder="头像字" value={draft.mark} maxLength={2} onChange={(e) => setDraft({ ...draft, mark: e.target.value })} />
+            <input className="pith-field" placeholder="名字" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+            <input className="pith-field" placeholder="字" value={draft.mark} maxLength={2} onChange={(e) => setDraft({ ...draft, mark: e.target.value })} />
           </div>
-          <input className="pith-field" placeholder="一句话：什么时候请它" value={draft.line} onChange={(e) => setDraft({ ...draft, line: e.target.value })} />
-          <textarea className="pith-field" placeholder="它是谁、怎么说话、先做什么后做什么（工具和边界由 Pith 管，这里只写做事方式）" value={draft.prompt} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} />
+          <input className="pith-field" placeholder="一句话" value={draft.line} onChange={(e) => setDraft({ ...draft, line: e.target.value })} />
+          <textarea className="pith-field" placeholder="怎么做事" value={draft.prompt} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} />
+          {/* 1.3.5 审查：「默认知识库」「常用技能」只存不用（Rust 里没人读），先不摆出来，数据照旧存着 */}
           <div className="grid grid-cols-2 gap-3">
-            <input className="pith-field" placeholder="默认知识库，例如：在读的那本书" value={draft.kb} onChange={(e) => setDraft({ ...draft, kb: e.target.value })} />
             {models.data ? (
               <Select
                 variant="field"
                 value={presetName(draft.model) ? draft.model : ""}
                 onChange={(v) => setDraft({ ...draft, model: v })}
                 menuClassName="prs-menu"
-                options={[{ value: "", label: "跟着「对话」那一格", hint: "设置 › 模型预设 › 用在哪" }, ...presetOptions(models.data, false)]}
+                options={[{ value: "", label: "跟随对话" }, ...presetOptions(models.data)]}
               />
             ) : (
               <span />
             )}
           </div>
-          <input className="pith-field" placeholder="常用技能，用顿号隔开" value={draft.skills.join("、")} onChange={(e) => setDraft({ ...draft, skills: e.target.value.split(/[、,，]/).map((s) => s.trim()).filter(Boolean) })} />
           <div className="flex gap-2 pt-2">
             <button className="pith-button pith-sweep" onClick={save} disabled={!draft.name.trim()}>
               存好
             </button>
-            <button className="pith-button pith-button--quiet" onClick={() => setDraft(null)}>
-              算了
+            <button className="mdl-x" onClick={() => setDraft(null)} aria-label="不改">
+              <X size={16} />
             </button>
           </div>
         </section>
@@ -193,19 +195,15 @@ function Roles() {
                   setTimeout(() => window.dispatchEvent(new CustomEvent("pith:compose", { detail: { role: r.uid } })), 50);
                 }}
               >
-                和它开始对话 →
+                对话 →
               </button>
             </p>
             <h3 className="set-h2">{r.name}</h3>
             <p className="set-line !mb-0">{r.line}</p>
             <p className="role-desc selectable">{r.prompt}</p>
             <dl className="kv">
-              <dt>默认知识库</dt>
-              <dd>{r.kb || "跟着对话"}</dd>
-              <dt>用哪个预设</dt>
-              <dd>{presetName(r.model) ?? "跟着「对话」那一格"}</dd>
-              <dt>常用技能</dt>
-              <dd>{r.skills.length ? r.skills.join(" · ") : "全部"}</dd>
+              <dt>预设</dt>
+              <dd>{presetName(r.model) ?? "跟随对话"}</dd>
             </dl>
             <div className="mt-5 flex gap-2">
               <button className="pith-button pith-button--quiet" onClick={() => setDraft({ ...r })}>
@@ -244,9 +242,7 @@ function KnowledgeBases() {
         <div key={k.uid} className="kb-row">
           <div>
             <b>{k.name}</b>
-            <p>
-              {k.count} 份{k.note ? ` · ${k.note}` : ""}
-            </p>
+            <p className="num">{k.count}</p>
           </div>
           <div className="flex gap-3">
             <button className="pith-link" onClick={() => nav.openKb(k.uid)}>
@@ -257,8 +253,7 @@ function KnowledgeBases() {
               onClick={async () => {
                 const name = await ui.prompt({ title: "改名", initial: k.name, confirm: "改名" });
                 if (name === null) return;
-                const note = await ui.prompt({ title: "一句说明（可以空着）", initial: k.note, confirm: "存好" });
-                await api.kbUpdate(k.uid, name, note ?? k.note).catch((e) => ui.notify(String(e), "error"));
+                await api.kbUpdate(k.uid, name, k.note).catch((e) => ui.notify(String(e), "error"));
                 void refresh();
               }}
             >
@@ -267,7 +262,7 @@ function KnowledgeBases() {
             <button
               className="pith-link"
               onClick={async () => {
-                const ok = await ui.confirm({ title: `删掉「${k.name}」？`, message: `只在这个库里的材料一起拿掉，别的库也有的留着；原来的书、调查、对话都还在。`, confirm: "删掉", danger: true });
+                const ok = await ui.confirm({ title: `删掉「${k.name}」？`, confirm: "删掉", danger: true });
                 if (!ok) return;
                 await api.kbDelete(k.uid);
                 void refresh();
@@ -278,13 +273,12 @@ function KnowledgeBases() {
           </div>
         </div>
       ))}
-      {kbs.data?.length === 0 && <p className="set-line">还没有知识库。</p>}
       <button className="pith-button pith-sweep mt-5" onClick={create}>
         ＋ 新知识库
       </button>
       <p className="set-h3">检索</p>
       <SearchIndex />
-      <p className="set-h3">文献库的 PDF</p>
+      <p className="set-h3">文献库 PDF</p>
       <PdfIndex />
     </>
   );
@@ -330,7 +324,6 @@ function Appearance() {
             </span>
             <span className="nm">
               <b>{p.name}</b>
-              <span>{p.line}</span>
               <i className="ck" />
             </span>
           </button>
@@ -358,7 +351,6 @@ function Appearance() {
           </button>
         ))}
       </div>
-      <p className="mt-6 text-[13.5px] text-muted-foreground">也可以 ⌘K 里打「配色」「暗」。记在这台电脑上。</p>
     </>
   );
 }
@@ -391,17 +383,19 @@ function PdfIndex() {
   const cur = st.current;
   return (
     <div className="kb-index">
-      <p className="text-sm text-muted-foreground">
-        文献库里的 PDF 在后台一页页读出字：扫描页在这台电脑上识别，不联网、不花钱。读过的 PDF，文献库搜索能找到里面的字、点开到那一页，对话里也能找、能读。
-      </p>
       <div className="kb-index-row">
         <span className="num">
           {st.done.toLocaleString()} / {st.files.toLocaleString()} 份 · {st.pages.toLocaleString()} 页
         </span>
-        {st.ocrPages > 0 && <span className="num">本机识别了 {st.ocrPages.toLocaleString()} 页扫描页</span>}
-        {st.locked + st.failed > 0 && (
-          <span className="num">
-            {[st.locked > 0 && `${st.locked} 份要密码`, st.failed > 0 && `${st.failed} 份打不开`].filter(Boolean).join("、")}，跳过了
+        {st.ocrPages > 0 && <span className="num">识别 {st.ocrPages.toLocaleString()} 页</span>}
+        {st.locked > 0 && (
+          <span className="num kb-index-ic" title="要密码">
+            <Lock size={13} /> {st.locked}
+          </span>
+        )}
+        {st.failed > 0 && (
+          <span className="num kb-index-ic" title="打不开">
+            <FileX size={13} /> {st.failed}
           </span>
         )}
       </div>
@@ -412,11 +406,10 @@ function PdfIndex() {
       )}
       {running && cur && (
         <p className="pdf-index-now">
-          {st.warming ? "准备识别（第一次要十几秒）：" : cur.ocr ? "识别中：" : "在读："}
-          <b>{cur.title || "（无标题）"}</b> 第 {cur.page} / {cur.pages} 页
+          {st.warming ? "准备识别 " : cur.ocr ? "识别 " : "在读 "}
+          <b>{cur.title || "无标题"}</b> <span className="num">{cur.page} / {cur.pages}</span>
         </p>
       )}
-      {st.paused && finished < st.files && <p className="pdf-index-now">暂停了。还有 {(st.files - finished).toLocaleString()} 份没读。</p>}
       {st.error && <p className="mt-2 text-xs text-destructive">{st.error}</p>}
       {finished < st.files && (
         <button className="pith-button pith-sweep mt-4" onClick={toggle}>
@@ -444,19 +437,16 @@ function SearchIndex() {
   };
   return (
     <div className="kb-index">
-      <p className="text-sm text-muted-foreground">
-        回答时 Pith 在你勾的知识库里找原文（没勾就是全部）：按意思找、按词找，再用本机的重排模型挑最相关的几段；引用的地方标上编号，点开是那一段。都在这台电脑上算，不联网、不花钱。
-      </p>
       <div className="kb-index-row">
         <span className="num">
-          {st.materials} 份材料 · {st.total.toLocaleString()} 块
+          {st.materials} 份 · {st.total.toLocaleString()} 块
         </span>
         {st.model ? (
-          <span className="num">
-            按意思：{st.done.toLocaleString()} / {st.total.toLocaleString()}（{st.model}）
+          <span className="num" title={st.model}>
+            语义 {st.done.toLocaleString()} / {st.total.toLocaleString()}
           </span>
         ) : (
-          <span>只按词</span>
+          <span>仅按词</span>
         )}
       </div>
       {st.model && st.total > 0 && (
@@ -465,10 +455,10 @@ function SearchIndex() {
         </span>
       )}
       {st.issue && <p className="mt-2 text-xs text-muted-foreground">{st.issue}</p>}
-      {st.error && !st.running && <p className="mt-2 text-xs text-destructive">上次没建完：{st.error}</p>}
+      {st.error && !st.running && <p className="mt-2 text-xs text-destructive">{st.error}</p>}
       {st.model && st.done < st.total && (
         <button className="pith-button pith-sweep mt-4" onClick={start} disabled={st.running}>
-          {st.running ? "在建……" : st.done === 0 ? "建索引（第一次要几分钟）" : "补齐"}
+          {st.running ? "在建" : st.done === 0 ? "建索引" : "补齐"}
         </button>
       )}
     </div>

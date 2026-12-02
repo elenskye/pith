@@ -200,7 +200,8 @@ fn blocks_of(c: &Connection, id: i64) -> Result<Option<Vec<Block>>, String> {
     let (body, source_kind, source_ref, chunking): (String, Option<String>, Option<String>, i64) =
         c.query_row("SELECT body, source_kind, source_ref, chunking FROM kb_materials WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(err)?;
     let chunk = |s: &str| if chunking == 1 { chunk_markdown(s) } else { chunk(s) };
-    if source_kind.as_deref() == Some(super::files::SOURCE) {
+    // 本机文件、附件已经永久删掉的 PDF：块只由别处写（或再也不写），这里留着原来的
+    if source_kind.as_deref() == Some(super::files::SOURCE) || source_kind.as_deref() == Some(super::pdf::GONE) {
         return Ok(None);
     }
     let source = || -> Option<String> {

@@ -6,7 +6,7 @@ import { api, type ResearchCalc, type ResearchConclusion, type ResearchFactRow, 
 import { Modal } from "@/shared/ui";
 import { Badge, Notice } from "@/format/parts";
 import { count, when } from "@/format/labels";
-import { ENGINE, KIND, SOURCE_STATE, TIER, TIER_TONE, UNCERTAINTY, UNCERTAINTY_HINT, hostOf, isWeb, money } from "@/research/labels";
+import { ENGINE, KIND, SOURCE_STATE, TIER, TIER_TONE, UNCERTAINTY, hostOf, isWeb, money } from "@/research/labels";
 
 type Pick = { kind: "fact"; id: string } | { kind: "calc"; id: string } | null;
 
@@ -27,7 +27,7 @@ function Segments({ segments, onPick }: { segments: ResearchSegment[]; onPick: (
           <button
             key={i}
             onClick={() => onPick({ kind: s.kind, id: s.id })}
-            title={s.kind === "fact" ? `点开看原文（${s.id}）` : `点开看算式（${s.id}）`}
+            title={s.id}
             className="rounded px-0.5 font-semibold text-primary underline decoration-primary/40 decoration-dotted underline-offset-2 hover:bg-primary/10"
           >
             {s.text}
@@ -46,7 +46,7 @@ function ConclusionItem({ k, report, onPick }: { k: ResearchConclusion; report: 
       </p>
       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
         {k.uncertainty.map((u) => (
-          <Badge key={u} tone="warn" title={UNCERTAINTY_HINT[u]}>
+          <Badge key={u} tone="warn">
             {UNCERTAINTY[u]}
           </Badge>
         ))}
@@ -62,7 +62,7 @@ function ConclusionItem({ k, report, onPick }: { k: ResearchConclusion; report: 
           );
         })}
       </div>
-      {k.issues.length > 0 && <Notice tone="danger" title="这条结论里有对不上的地方" items={k.issues} />}
+      {k.issues.length > 0 && <Notice tone="danger" title="对不上" items={k.issues} />}
     </li>
   );
 }
@@ -90,8 +90,8 @@ function FactDialog({ f, report, onClose }: { f: ResearchFactRow; report: Resear
             ))}
           <dt className="text-muted-foreground">数据生产者</dt>
           <dd>
-            {f.producer || "（没写）"} <span className="text-muted-foreground">· {f.producerKindLabel}</span>
-            {f.relayed && <span className="text-muted-foreground"> · 这份来源是转述</span>}
+            {f.producer || "—"} <span className="text-muted-foreground">· {f.producerKindLabel}</span>
+            {f.relayed && <span className="text-muted-foreground"> · 转述</span>}
           </dd>
           <dt className="text-muted-foreground">可信度</dt>
           <dd>
@@ -99,12 +99,12 @@ function FactDialog({ f, report, onClose }: { f: ResearchFactRow; report: Resear
             <span className="ml-1 text-muted-foreground">按「{report.tableName}」</span>
           </dd>
           <dt className="text-muted-foreground">核对</dt>
-          <dd>{f.check.status === "verified" ? <Badge tone="ok">已核实：摘录在保存的原文里逐字找到，数值和单位对得上</Badge> : <Badge tone="danger">未核实：{f.check.reason}</Badge>}</dd>
+          <dd>{f.check.status === "verified" ? <Badge tone="ok">已核实</Badge> : <Badge tone="danger">未核实：{f.check.reason}</Badge>}</dd>
         </dl>
         <div>
           <p className="mb-1 font-medium">原文摘录</p>
           <blockquote className="selectable border-l-2 border-primary/50 bg-muted/50 px-3 py-2 whitespace-pre-wrap">{f.quote}</blockquote>
-          {f.unitQuote && <p className="selectable mt-1 text-muted-foreground">单位见原文：「{f.unitQuote}」</p>}
+          {f.unitQuote && <p className="selectable mt-1 text-muted-foreground">单位：「{f.unitQuote}」</p>}
         </div>
         {source && (
           <div className="rounded-md border px-3 py-2">
@@ -139,7 +139,7 @@ function CalcDialog({ c, onClose }: { c: ResearchCalc; onClose: () => void }) {
       <div className="space-y-2 text-xs">
         <p className="text-base font-semibold tabular-nums">{c.shown || "算不了"}</p>
         <p className="selectable rounded-md bg-muted px-3 py-2 font-mono">{c.error ? `算不了：${c.error}` : c.steps}</p>
-        <p className="text-muted-foreground">计算由 Pith 执行（精确的十进制，不用浮点），不由模型口算。用到的事实：{c.inputs.join("、")}。</p>
+        <p className="text-muted-foreground">用到：{c.inputs.join("、")}</p>
       </div>
     </Modal>
   );
@@ -204,7 +204,7 @@ export function ShortAnswer({ report }: { report: ResearchReport }) {
   return (
     <div className="space-y-3">
       {report.conclusions.length === 0 ? (
-        <p className="text-sm text-muted-foreground">这次调查没有得出结论。</p>
+        <p className="text-sm text-muted-foreground">无结论</p>
       ) : (
         <ol className="list-decimal space-y-3 pl-5 text-sm">
           {report.conclusions.map((k) => (
@@ -212,8 +212,8 @@ export function ShortAnswer({ report }: { report: ResearchReport }) {
           ))}
         </ol>
       )}
-      {report.gaps.length > 0 && <Notice tone="info" title="没有查到的" items={report.gaps} />}
-      {report.notes.length > 0 && <Notice title="读之前要知道" items={report.notes} />}
+      {report.gaps.length > 0 && <Notice tone="info" title="没查到" items={report.gaps} />}
+      {report.notes.length > 0 && <Notice title="注意" items={report.notes} />}
       {fact && <FactDialog f={fact} report={report} onClose={() => setPick(null)} />}
       {calc && <CalcDialog c={calc} onClose={() => setPick(null)} />}
     </div>
@@ -224,14 +224,14 @@ export function DiffView({ report }: { report: ResearchReport }) {
   const d = report.diff;
   if (!d) return null;
   if (d.changed.length + d.added.length + d.removed.length + d.sourcesAdded.length + d.sourcesRemoved.length + d.conclusionsAdded.length + d.conclusionsRemoved.length === 0)
-    return <Notice tone="info" title={`和上一次（${when(d.previousAt)}）相比，数字、来源和结论都没有变（${d.unchanged} 条事实对得上）。`} />;
+    return <Notice tone="info" title={`和上次（${when(d.previousAt)}）相同 · ${d.unchanged} 条事实`} />;
   const brief = (f: { metric: string; region: string; population: string; period: string }) => [f.metric, f.region, f.population, f.period].filter(Boolean).join(" · ");
   return (
     <div className="space-y-2 rounded-md border border-primary/30 bg-accent/30 px-3 py-2 text-xs">
-      <p className="font-medium">和上一次调查（{when(d.previousAt)}）相比</p>
+      <p className="font-medium">对比上次（{when(d.previousAt)}）</p>
       {d.changed.length > 0 && (
         <div>
-          <p className="text-muted-foreground">变了的数字</p>
+          <p className="text-muted-foreground">变了</p>
           <ul className="space-y-0.5">
             {d.changed.map((c) => (
               <li key={c.new.id}>
@@ -244,7 +244,7 @@ export function DiffView({ report }: { report: ResearchReport }) {
       )}
       {d.added.length > 0 && (
         <div>
-          <p className="text-muted-foreground">这次新查到的</p>
+          <p className="text-muted-foreground">新增</p>
           <ul className="space-y-0.5">
             {d.added.map((f) => (
               <li key={f.id}>
@@ -257,7 +257,7 @@ export function DiffView({ report }: { report: ResearchReport }) {
       )}
       {d.removed.length > 0 && (
         <div>
-          <p className="text-muted-foreground">上次有、这次没查到的</p>
+          <p className="text-muted-foreground">消失</p>
           <ul className="space-y-0.5">
             {d.removed.map((f) => (
               <li key={f.id} className="text-muted-foreground">
@@ -269,13 +269,13 @@ export function DiffView({ report }: { report: ResearchReport }) {
       )}
       {(d.sourcesAdded.length > 0 || d.sourcesRemoved.length > 0) && (
         <p>
-          来源：新增 {d.sourcesAdded.length} 个{d.sourcesAdded.length > 0 && `（${d.sourcesAdded.map((s) => s.title || hostOf(s.url)).join("、")}）`}，消失 {d.sourcesRemoved.length} 个
+          来源：新增 {d.sourcesAdded.length}{d.sourcesAdded.length > 0 && `（${d.sourcesAdded.map((s) => s.title || hostOf(s.url)).join("、")}）`} · 消失 {d.sourcesRemoved.length}
           {d.sourcesRemoved.length > 0 && `（${d.sourcesRemoved.map((s) => s.title || hostOf(s.url)).join("、")}）`}
         </p>
       )}
       {(d.conclusionsAdded.length > 0 || d.conclusionsRemoved.length > 0) && (
         <p>
-          结论：{d.conclusionsAdded.length} 条变了，{d.conclusionsSame} 条没变。上次的说法：
+          结论：变了 {d.conclusionsAdded.length} · 没变 {d.conclusionsSame}
           {d.conclusionsRemoved.map((t, i) => (
             <span key={i} className="mt-0.5 block text-muted-foreground">
               · {t}
@@ -307,8 +307,8 @@ export function Process({ report, selected, onSelect }: { report: ResearchReport
               </tr>
             ))}
         </Table>
-        {report.dimensions.length > 0 && <Notice tone="info" title="官方统计之外的衡量维度" items={report.dimensions.map((d) => `${d.name}：${d.why}${d.sources ? `（${d.sources}）` : ""}`)} />}
-        {report.caveats.length > 0 && <Notice title="比较时要小心的地方" items={report.caveats} />}
+        {report.dimensions.length > 0 && <Notice tone="info" title="其他维度" items={report.dimensions.map((d) => `${d.name}：${d.why}${d.sources ? `（${d.sources}）` : ""}`)} />}
+        {report.caveats.length > 0 && <Notice title="注意" items={report.caveats} />}
       </Section>
 
       <Section title={`搜索（${report.searches.length} 次）`}>
@@ -324,10 +324,7 @@ export function Process({ report, selected, onSelect }: { report: ResearchReport
         </Table>
       </Section>
 
-      <Section title={`来源（${t.sources} 个，${t.readable} 个可读）`} open>
-        <p className="text-muted-foreground">
-          按可信度从高到低，用的是「{report.tableName}」：看的是数据生产者（谁统计的），不是谁转述的。勾上的可以加入文献库。
-        </p>
+      <Section title={`来源（${t.sources} · 可读 ${t.readable}）`} open>
         <Table head={["", "编号", "可信度", "来源", "数据生产者", "读到的"]}>
           {report.sources.map((s) => (
             <tr key={s.id} className="border-b border-border/60 align-top">
@@ -339,19 +336,17 @@ export function Process({ report, selected, onSelect }: { report: ResearchReport
               <td className="max-w-64 py-1 pr-3">
                 <SourceTitle s={s} />
                 {s.itemId !== null && <Badge tone="ok">已在文献库</Badge>}
-                {s.origin === "manual" && <Badge>手动加的</Badge>}
+                {s.origin === "manual" && <Badge>手动</Badge>}
                 {s.fetchedVia === "claude_web_fetch" && (
-                  <Badge tone="accent" title={`本机下载失败，改用 Claude 网页抓取拿到的正文`}>
-                    经 Claude 网页抓取
-                  </Badge>
+                  <Badge tone="accent">Claude 抓取</Badge>
                 )}
               </td>
               <td className="py-1 pr-3">{s.producers.join("、")}</td>
               <td className="py-1 pr-3">
                 {s.state === "ok" ? (
                   <span>
-                    {s.facts} 条事实，{s.verified} 条核实
-                    {s.truncated && <span className="text-warn">；正文没读完</span>}
+                    {s.facts} 事实 · {s.verified} 核实
+                    {s.truncated && <span className="text-warn"> · 没读完</span>}
                     {s.extractError && <span className="block text-destructive">{s.extractError}</span>}
                   </span>
                 ) : (
@@ -368,11 +363,10 @@ export function Process({ report, selected, onSelect }: { report: ResearchReport
             </span>
           ))}
         </div>
-        {report.tableChanges.length > 0 && <p className="text-muted-foreground">和默认表不同：{report.tableChanges.join("；")}</p>}
+        {report.tableChanges.length > 0 && <p className="text-muted-foreground">改动：{report.tableChanges.join("；")}</p>}
       </Section>
 
-      <Section title={`事实表（${t.facts} 条，${t.verified} 条核实）`}>
-        <p className="text-muted-foreground">每条的摘录都由 Pith 在保存下来的原文里逐字找过（只容忍空白和全半角），数值和单位也在摘录里对过。没核上的不进结论。</p>
+      <Section title={`事实表（${t.facts} · 核实 ${t.verified}）`}>
         <Table head={["编号", "指标", "数值", "地区 · 人群 · 时间", "数据生产者", "可信度", "核对"]}>
           {report.facts.map((f) => (
             <tr key={f.id} className="border-b border-border/60 align-top">
@@ -387,7 +381,7 @@ export function Process({ report, selected, onSelect }: { report: ResearchReport
               <td className="py-1 pr-3">
                 <Badge tone={TIER_TONE[f.tier]}>{f.tierLabel}</Badge>
               </td>
-              <td className="py-1 pr-3">{f.check.status === "verified" ? <Badge tone="ok">已核实</Badge> : <span className="text-destructive">{f.check.reason ?? "还没核对"}</span>}</td>
+              <td className="py-1 pr-3">{f.check.status === "verified" ? <Badge tone="ok">已核实</Badge> : <span className="text-destructive">{f.check.reason ?? "未核对"}</span>}</td>
             </tr>
           ))}
         </Table>
@@ -395,7 +389,6 @@ export function Process({ report, selected, onSelect }: { report: ResearchReport
 
       {report.calcs.length > 0 && (
         <Section title={`计算过程（${report.calcs.length} 个）`}>
-          <p className="text-muted-foreground">计算由 Pith 执行，不由模型口算。</p>
           <ul className="space-y-1">
             {report.calcs.map((c) => (
               <li key={c.id}>
@@ -406,7 +399,7 @@ export function Process({ report, selected, onSelect }: { report: ResearchReport
         </Section>
       )}
 
-      <Section title={`过程与费用（${t.calls} 次调用，${report.mock ? "模拟，没有花钱" : money(t.costUsd)}）`}>
+      <Section title={`过程与费用（${t.calls} 次 · ${report.mock ? "模拟" : money(t.costUsd)}）`}>
         <Table head={["步骤", "接口", "用量", "费用", "备注"]}>
           {report.steps.map((s, i) => (
             <tr key={i} className="border-b border-border/60 align-top">

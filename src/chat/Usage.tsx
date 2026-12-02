@@ -122,13 +122,13 @@ function UsagePop({
         <div>
           <b className="num">{money(u.spentUsd)}</b>
           <span>
-            本月 · 上限 {money(u.budgetUsd)}，还剩 {money(left)}
+            本月 · 上限 {money(u.budgetUsd)} · 剩 {money(left)}
           </span>
         </div>
       </div>
       {u.days.length > 0 && <DayBars days={u.days} />}
       {u.ledgerError && <p className="use-warn selectable">{u.ledgerError}</p>}
-      {u.mock && <p className="use-note">开发版用模拟模型：不联网、不花钱，账本里记作「模拟」。</p>}
+      {u.mock && <p className="use-note">模拟</p>}
       <dl className="use-kv">
         {u.conversationUsd !== null && (
           <>

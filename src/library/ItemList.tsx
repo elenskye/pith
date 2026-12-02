@@ -7,7 +7,7 @@ import { useRead } from "@/reader/useRead";
 import { useMetadata } from "@/metadata/MetadataProvider";
 import { scopeKey, type Scope } from "./scope";
 import { askPlant } from "./PlantPdfs";
-import { DELETE_FOREVER_NOTE, NEW_ITEM_TYPES, contentTypeLabel, creatorsSummary, formatTime, itemTypeLabel } from "./labels";
+import { NEW_ITEM_TYPES, contentTypeLabel, creatorsSummary, formatTime, itemTypeLabel } from "./labels";
 
 export type Selection = { kind: RowKind; id: number };
 
@@ -100,19 +100,18 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
   const trashSelected = async (sel: Selection[]) => {
     const targets = targetsOf(sel);
     if (targets.length === 0) return;
-    const r = await mutate(() => api.trashMove(targets), `${targets.length} 项已移到回收站`);
+    const r = await mutate(() => api.trashMove(targets));
     if (r !== undefined) onSelection([]);
   };
 
   const deleteForever = async (sel: Selection[]) => {
     const ok = await ui.confirm({
-      title: `永久删除 ${sel.length} 项`,
-      message: DELETE_FOREVER_NOTE,
+      title: `永久删除 ${sel.length} 项？`,
       confirm: "永久删除",
       danger: true,
     });
     if (!ok) return;
-    const r = await mutate(() => api.trashDelete(targetsOf(sel)), (d) => `已永久删除 ${d.records} 项${d.filesRemoved ? `，清理 ${d.filesRemoved} 个文件` : ""}`);
+    const r = await mutate(() => api.trashDelete(targetsOf(sel)));
     if (r) onSelection([]);
   };
 
@@ -148,7 +147,7 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
     const items = sel.filter((s) => s.kind === "item");
     if (trash) {
       ui.menu(e, [
-        { label: `恢复${n > 1 ? ` ${n} 项` : ""}`, onClick: () => mutate(() => api.trashRestore(targetsOf(sel)), "已恢复").then((r) => r !== undefined && onSelection([])) },
+        { label: `恢复${n > 1 ? ` ${n} 项` : ""}`, onClick: () => mutate(() => api.trashRestore(targetsOf(sel))).then((r) => r !== undefined && onSelection([])) },
         "-",
         { label: "永久删除…", danger: true, onClick: () => deleteForever(sel) },
       ]);
@@ -181,22 +180,22 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
         label: "添加到集合…",
         onClick: async () => {
           const cid = await ui.pickCollection({ title: `把 ${n} 项添加到集合`, confirm: "添加" });
-          if (cid) await mutate(() => api.collectionsAdd(cid, targetsOf(sel)), (k) => (k > 0 ? `已添加 ${k} 项` : "都已经在这个集合里了（子附件、子笔记跟着所属文献，不单独加入）"));
+          if (cid) await mutate(() => api.collectionsAdd(cid, targetsOf(sel)));
         },
       },
       ...(scope.kind === "collection"
-        ? [{ label: `从「${scope.name}」移除`, onClick: () => mutate(() => api.collectionsRemove(scope.id, targetsOf(sel)), (k) => `已移出 ${k} 项`) }]
+        ? [{ label: `从「${scope.name}」移除`, onClick: () => mutate(() => api.collectionsRemove(scope.id, targetsOf(sel))) }]
         : []),
       {
         label: "添加标签…",
         disabled: taggable.length === 0,
         onClick: async () => {
           const name = await ui.prompt({ title: `给 ${taggable.length} 项添加标签`, label: "标签名", confirm: "添加" });
-          if (name) await mutate(() => api.tagsAdd(targetsOf(taggable), name), `已添加标签「${name}」`);
+          if (name) await mutate(() => api.tagsAdd(targetsOf(taggable), name));
         },
       },
       ...(scope.kind === "duplicates" && items.length >= 2
-        ? ["-" as const, { label: "不是重复", onClick: () => mutate(() => api.duplicatesDismiss(items.map((s) => s.id)), "已标记，不再提示") }]
+        ? ["-" as const, { label: "不是重复", onClick: () => mutate(() => api.duplicatesDismiss(items.map((s) => s.id))) }]
         : []),
       "-",
       { label: `移到回收站${n > 1 ? `（${n} 项）` : ""}`, danger: true, onClick: () => trashSelected(sel) },
@@ -224,9 +223,9 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
       {
         label: "添加独立附件…",
         onClick: async () => {
-          const path = await api.pickAnyFile("选择要添加的文件（会复制进文献库，原文件不动）");
+          const path = await api.pickAnyFile("添加附件");
           if (!path) return;
-          const id = await mutate(() => api.attachmentsAdd(null, path), "已添加附件");
+          const id = await mutate(() => api.attachmentsAdd(null, path));
           if (id !== undefined) {
             if (cid) await mutate(() => api.collectionsAdd(cid, [{ kind: "attachment", id }]));
             onSelection([{ kind: "attachment", id }]);
@@ -238,13 +237,12 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
 
   const emptyTrash = async () => {
     const ok = await ui.confirm({
-      title: "清空回收站",
-      message: `永久删除回收站里的 ${rows.length} 项。${DELETE_FOREVER_NOTE}`,
+      title: `清空回收站（${rows.length} 项）？`,
       confirm: "清空",
       danger: true,
     });
     if (ok) {
-      const r = await mutate(api.trashEmpty, (d) => `已清空：${d.records} 项${d.filesRemoved ? `，清理 ${d.filesRemoved} 个文件` : ""}`);
+      const r = await mutate(api.trashEmpty);
       if (r) onSelection([]);
     }
   };
@@ -354,7 +352,6 @@ function PdfHitLine({ hit, onOpen }: { hit: PdfHit; onOpen: () => void }) {
   return (
     <button
       className="lib-hit"
-      title={`在阅读器里打开到 PDF 第 ${hit.page} 页`}
       onClick={(e) => {
         e.stopPropagation();
         onOpen();
@@ -410,7 +407,7 @@ function Badges({ row }: { row: ListRow }) {
         </span>
       )}
       {row.missingFiles > 0 && (
-        <span className="shrink-0 rounded bg-destructive/10 px-1 text-[11px] text-destructive" title="附件文件缺失">
+        <span className="shrink-0 rounded bg-destructive/10 px-1 text-[11px] text-destructive">
           文件缺失
         </span>
       )}
@@ -431,36 +428,26 @@ function Empty({
   inSubcollections: number;
   onShowSubcollections: () => void;
 }) {
-  if (filtered) return <Centered main="没有符合条件的" sub="换个搜索词，或者去掉标签、类型的筛选。" />;
-  if (scope.kind === "trash") return <Centered main="回收站是空的" />;
+  // 空的时候不写话（页头的「0 条」就够）；只留能做的事：看子集合里的、去导入
+  if (filtered) return null;
   if (scope.kind === "collection" && inSubcollections > 0)
     return (
-      <Centered main="这个集合本身没有文献，都在子集合里">
+      <Centered>
         <button onClick={onShowSubcollections} className="pith-button pith-button--quiet">
-          显示子集合里的文献
+          显示子集合 <span className="num">{inSubcollections}</span>
         </button>
       </Centered>
     );
-  if (scope.kind === "collection") return <Centered main="这个集合里还没有文献" sub="在列表里右键「添加到集合…」" />;
-  if (scope.kind === "unfiled") return <Centered main="所有文献都在集合里了" />;
-  if (scope.kind === "duplicates") return <Centered main="没有可能重复的文献" />;
-  if (scope.kind === "missing") return <Centered main="没有缺失的附件文件" />;
-  if (scope.kind === "review") return <Centered main="联网补全没有要你确认的了" />;
+  if (scope.kind !== "all") return null;
   return (
-    <Centered main="还没有文献" sub="从 Zotero 库、BibTeX、RIS 文件搬进来。">
+    <Centered>
       <button onClick={onImport} className="pith-button pith-sweep">
-        去 设置 › 导入 <i className="ar not-italic">→</i>
+        导入 <i className="ar not-italic">→</i>
       </button>
     </Centered>
   );
 }
 
-function Centered({ main, sub, children }: { main: string; sub?: string; children?: React.ReactNode }) {
-  return (
-    <div className="empty">
-      <p>{main}</p>
-      {sub && <p className="empty-sub">{sub}</p>}
-      {children}
-    </div>
-  );
+function Centered({ children }: { children?: React.ReactNode }) {
+  return <div className="empty">{children}</div>;
 }

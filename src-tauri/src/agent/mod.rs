@@ -75,24 +75,46 @@ pub fn estimate_for(req: &Request, typical_output: u64, budget_usd: f64, ledger:
     Ok(usage::estimate(req.text_len_estimate(), typical_output, req.max_tokens as u64, budget_usd, ledger.month_total(month)?))
 }
 
+/// 确认框里的估计（1.3.5 审查）：照「Word 排版」那一格的预设——它的价、它真发的输出上限（模型的最大输出）、它的接口。
+/// 以前写死按 Claude 的价和 48K 输出算，实际发的是预设模型的最大输出，确认框和真花的对不上
+fn estimate_preset(state: &AppState, req: &Request, typical_output: u64) -> Result<Estimate, String> {
+    if !use_real_model() {
+        return estimate_for(req, typical_output, budget(state), &Ledger::new(&state.paths.root), text::now_iso().get(..7).unwrap_or(""));
+    }
+    let ledger = Ledger::new(&state.paths.root);
+    let now = text::now_iso();
+    let spent = ledger.month_total(now.get(..7).unwrap_or(""))? + ledger.in_flight();
+    let budget_usd = budget(state);
+    let pick = crate::gateway::presets::load(state).pick(crate::gateway::presets::Slot::Format);
+    let input = req.text_len_estimate();
+    let max_output = crate::gateway::catalog::stream_max_output(pick.model, input);
+    let typical_usd = pick.model.price.usd(&usage::Tokens { input, output: typical_output, ..Default::default() });
+    let max_usd = crate::gateway::catalog::worst_usd(&pick.model.price, input, max_output);
+    Ok(Estimate { model: pick.model.label.to_string(), provider: pick.model.provider.label().to_string(), input_tokens: input, typical_usd, max_usd, budget_usd, month_spent_usd: spent, within_budget: spent + max_usd <= budget_usd })
+}
+
 /// 一次模型调用：预算检查 → 调用 → 记账 → 看停止原因。返回回答的文字和这次的账目。
 pub fn call(ctx: &Ctx, req: &Request, typical_output: u64) -> Result<(String, Call), String> {
     let ledger = Ledger::new(ctx.data_dir);
     let mock = ctx.model.is_mock();
-    if !mock {
+    // 经网关的预设（1.3.5）：上限照它真发的输出上限、照它的价查，账也是网关记的
+    let metered = ctx.model.metered();
+    if !mock && !metered {
         let est = estimate_for(req, typical_output, ctx.budget_usd, &ledger, ctx.month())?;
         if !est.within_budget {
             return Err(usage::over_budget_message(&est));
         }
     }
-    let record = |model: &str, tokens: usage::Tokens, estimated: bool, note: Option<String>, request_id: Option<String>| -> Result<Call, String> {
-        let c = Call { at: ctx.now.clone(), purpose: req.purpose.to_string(), provider: ctx.model.provider().into(), kind: usage::KIND_MODEL.into(), searches: 0, model: model.to_string(), tokens, cost_usd: if mock { 0.0 } else { usage::cost_usd(model, &tokens) }, estimated, mock, note, request_id, conversation: None };
-        ledger.append(&c)?;
+    let record = |model: &str, tokens: usage::Tokens, estimated: bool, note: Option<String>, request_id: Option<String>, cost: Option<f64>| -> Result<Call, String> {
+        let c = Call { at: ctx.now.clone(), purpose: req.purpose.to_string(), provider: ctx.model.provider().into(), kind: usage::KIND_MODEL.into(), searches: 0, model: model.to_string(), tokens, cost_usd: if mock { 0.0 } else { cost.unwrap_or_else(|| usage::cost_usd(model, &tokens)) }, estimated, mock, note, request_id, conversation: None };
+        if !metered {
+            ledger.append(&c)?;
+        }
         Ok(c)
     };
     match ctx.model.complete(ctx.key, req, ctx.progress, ctx.cancel) {
         Ok(reply) => {
-            let c = record(&reply.model, reply.tokens, false, None, reply.request_id.clone())?;
+            let c = record(&reply.model, reply.tokens, false, None, reply.request_id.clone(), reply.cost_usd)?;
             match reply.stop_reason.as_str() {
                 "refusal" => Err(format!("模型拒绝了这次请求（被它的安全分类器拦下，多半是误判），没有结果。这次产生的 ${:.2} 已记进用量。请重试一次。", c.cost_usd)),
                 "max_tokens" => Err(format!("回答太长，写到上限被截断了，这次的结果不能用。已经产生的 ${:.2} 记进了用量。可以减少文档后重试。", c.cost_usd)),
@@ -101,7 +123,7 @@ pub fn call(ctx: &Ctx, req: &Request, typical_output: u64) -> Result<(String, Ca
         }
         Err(f) => {
             if let Some(spent) = f.spent.filter(|_| !mock) {
-                record(usage::MODEL, spent, true, Some(if f.cancelled { "中途停止，按估计记".into() } else { "中途出错，按估计记".into() }), None)?;
+                record(usage::MODEL, spent, true, Some(if f.cancelled { "中途停止，按估计记".into() } else { "中途出错，按估计记".into() }), None, None)?;
             }
             Err(f.message)
         }
@@ -574,8 +596,7 @@ pub fn format_ruleset_rename(state: State<AppState>, id: String, name: String) -
 pub fn format_extract_prepare(state: State<AppState>, agent: State<AgentState>, paths: Vec<String>) -> Result<ExtractPreview, String> {
     let docs = extract::load_docs(&paths)?;
     let req = extract::request(&docs);
-    let now = text::now_iso();
-    let estimate = estimate_for(&req, extract::TYPICAL_OUTPUT_TOKENS, budget(&state), &Ledger::new(&state.paths.root), now.get(..7).unwrap_or(""))?;
+    let estimate = estimate_preset(&state, &req, extract::TYPICAL_OUTPUT_TOKENS)?;
     let st = status(&state, &agent);
     Ok(ExtractPreview { docs: docs.iter().map(|d| DocInfo { label: d.label.clone(), name: d.name.clone(), chars: d.chars }).collect(), ticket: agent.ticket(Ticket::Extract(docs)), estimate, mock: st.mock, has_key: st.has_key })
 }
@@ -603,7 +624,9 @@ fn with_model<T>(app: &AppHandle, state: &AppState, agent: &AgentState, f: impl 
         if !crate::gateway::commands::ready(app, state, pick.model.provider) {
             return Err(crate::gateway::commands::not_ready(pick.model.provider));
         }
-        Box::new(crate::gateway::port::FormatPort { model: crate::gateway::commands::http_model(app, state, pick)?, pick })
+        let mut meter = crate::gateway::meter::Meter::new(&state.paths.root, budget(state), Default::default());
+        meter.free = crate::gateway::commands::free(state);
+        Box::new(crate::gateway::port::FormatPort { model: crate::gateway::commands::http_model(app, state, pick)?, pick, meter })
     } else {
         Box::new(claude::Mock { fail: None, delay: std::time::Duration::from_millis(1200) })
     };
@@ -669,7 +692,7 @@ pub fn format_plan_prepare(state: State<AppState>, agent: State<AgentState>, rul
     }
     let (req, sent_chars) = planner::request(&assembled, &thesis.outline, mode);
     let now = text::now_iso();
-    let estimate = estimate_for(&req, planner::TYPICAL_OUTPUT_TOKENS, budget(&state), &Ledger::new(&state.paths.root), now.get(..7).unwrap_or(""))?;
+    let estimate = estimate_preset(&state, &req, planner::TYPICAL_OUTPUT_TOKENS)?;
     let st = status(&state, &agent);
     Ok(PlanPreview {
         ticket: agent.ticket(Ticket::Plan { ruleset_id, path, mode, sha256: thesis.sha256 }),

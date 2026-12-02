@@ -652,12 +652,31 @@ pub fn delete_forever(c: &Connection, backups: &Path, attachments_dir: &Path, ta
     crate::backup::prune_safety(backups, crate::backup::KEEP_SAFETY)?;
     let tx = Tx::begin(c)?;
     let mut refs = docs(targets);
+    // 1.3.5：要删的附件（直接删的、随文献一起删的）先从知识库摘开。附件的 id 会被下一个新附件重用，
+    // 不摘开的话，种过这份 PDF 的材料会被当成新附件的、块被新 PDF 的字盖掉，引用点开是另一份 PDF
+    let mut gone: Vec<i64> = Vec::new();
     for &t in targets {
-        // 子附件 / 子笔记被删：所属文献的索引内容要重写
-        let parent: Option<i64> = match t.kind {
-            Kind::Attachment | Kind::Note => tx.query_row(&format!("SELECT item_id FROM {} WHERE id = ?1", t.table()), [t.id], |r| r.get(0)).map_err(err)?,
-            _ => None,
+        let sql = match t.kind {
+            Kind::Attachment => "SELECT id FROM attachments WHERE id = ?1",
+            Kind::Item => "SELECT id FROM attachments WHERE item_id = ?1",
+            _ => continue,
         };
+        let mut st = tx.prepare(sql).map_err(err)?;
+        for r in st.query_map([t.id], |r| r.get::<_, i64>(0)).map_err(err)? {
+            gone.push(r.map_err(err)?);
+        }
+    }
+    for a in &gone {
+        crate::kb::pdf::detach_attachment(&tx, *a)?;
+    }
+    for &t in targets {
+        // 子附件 / 子笔记被删：所属文献的索引内容要重写。它也在回收站、所属的文献一起删时，
+        // 前面删文献已经连带删了它（以前这里查不到就整批回滚，「清空回收站」删不掉）
+        let parent: Option<Option<i64>> = match t.kind {
+            Kind::Attachment | Kind::Note => tx.query_row(&format!("SELECT item_id FROM {} WHERE id = ?1", t.table()), [t.id], |r| r.get(0)).optional().map_err(err)?,
+            _ => Some(None),
+        };
+        let Some(parent) = parent else { continue };
         tx.execute(&format!("DELETE FROM {} WHERE id = ?1", t.table()), [t.id]).map_err(err)?;
         refs.extend(parent.map(DocRef::item));
     }

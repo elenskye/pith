@@ -189,7 +189,7 @@ function PromptDialog({ o, onDone }: { o: PromptOpts; onDone: (v: string | null)
         value={v}
         placeholder={o.placeholder}
         onChange={(e) => setV(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && ok()}
+        onKeyDown={(e) => e.key === "Enter" && !(e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) && ok()}
         className="selectable pith-field mt-2"
       />
       <Buttons onCancel={() => onDone(null)} onOk={ok} ok={o.confirm ?? "确定"} disabled={!v.trim()} />
@@ -280,7 +280,8 @@ export function Checks({ title, checks, columns = ["来源", "库里"] }: { titl
 
 // ---------------- 修改并刷新 ----------------
 
-const AFTER_CHANGE = ["items", "overview", "collections", "tags", "item", "attachment", "note", "collection", "backups", "annotations", "metadata", "lookupStatus"];
+/** 改了文献库以后要刷新的查询（导入也用，1.3.5 审查：导入以后标签树一直是空的） */
+export const AFTER_CHANGE = ["items", "overview", "collections", "tags", "item", "attachment", "note", "collection", "backups", "annotations", "metadata", "lookupStatus"];
 
 /** 执行一个会改库的调用：成功后刷新列表 / 详情 / 侧栏，失败弹出原因。
  *  返回：成功时是调用的结果（没有结果的调用给 null），失败时是 undefined——所以用 `!== undefined` 判断成功。 */
@@ -389,7 +390,7 @@ export function TagInput({
           onBlur?.();
         }}
         onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return;
+          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
           if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             e.preventDefault();
             setOpen(true);
@@ -493,7 +494,7 @@ export function EditableText({
     onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => setDraft(multiline ? e.target.value : e.target.value.replace(/\s*[\r\n]+\s*/g, " ")),
     onBlur: commit,
     onKeyDown: (e: React.KeyboardEvent) => {
-      if (e.nativeEvent.isComposing) return;
+      if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
       if (e.key === "Escape") {
         setDraft(value ?? "");
         setEditing(false);

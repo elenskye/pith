@@ -10,13 +10,13 @@ import { api, type ConceptAnchoredParagraph, type ConceptCard, type ConceptCardK
 import { Modal, useUi } from "@/shared/ui";
 import { Badge, Notice, Page } from "@/format/parts";
 import { money } from "@/research/labels";
-import { CARD_KIND, CARD_KINDS, CATEGORY, CATEGORY_HINT, CATEGORY_TONE, RELATION, RUN_STATUS, RUN_TONE, anchorLabel, shown } from "@/concept/labels";
+import { CARD_KIND, CARD_KINDS, CATEGORY, CATEGORY_TONE, RELATION, RUN_STATUS, RUN_TONE, anchorLabel, shown } from "@/concept/labels";
 import type { Pending } from "@/concept/Confirm";
 import type { Focus } from "@/concept/Reader";
 
 function Tag({ s }: { s: ConceptSentence }) {
   return (
-    <span title={CATEGORY_HINT[s.category]} className={`mr-1.5 inline-block rounded px-1 align-[1px] text-[10px] leading-relaxed ${CATEGORY_TONE[s.category]}`}>
+    <span className={`mr-1.5 inline-block rounded px-1 align-[1px] text-[10px] leading-relaxed ${CATEGORY_TONE[s.category]}`}>
       {CATEGORY[s.category]}
     </span>
   );
@@ -52,8 +52,8 @@ function Sentence({ s, onAnchor }: { s: ConceptSentence; onAnchor: (s: ConceptSe
         </span>
       )}
       {s.category === "original" && s.check.zhStatus === "verified" && <span className="block text-[13px] text-muted-foreground">中译：“{s.zh}”（{s.check.zhParagraph}）</span>}
-      {s.category === "original" && s.check.zhStatus === "paragraph_only" && <span className="block text-[11px] text-muted-foreground">中译句核不上，点锚点看整段译文（{s.check.zhParagraph}）</span>}
-      {s.category === "original" && s.check.zhStatus === "unaligned" && <span className="block text-[11px] text-muted-foreground">这一段没有对齐的中译</span>}
+      {s.category === "original" && s.check.zhStatus === "paragraph_only" && <span className="block text-[11px] text-muted-foreground">中译句核不上（{s.check.zhParagraph}）</span>}
+      {s.category === "original" && s.check.zhStatus === "unaligned" && <span className="block text-[11px] text-muted-foreground">中译未对齐</span>}
     </li>
   );
 }
@@ -102,7 +102,13 @@ function scopeLabel(r: ConceptRunView["run"]): string {
 export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted }: { uid: string; card: string | null; onCard: (c: string | null) => void; onOpenText: (unit: number, focus: Focus) => void; onPrepare: (p: Promise<Pending>) => void; onDeleted: () => void }) {
   const qc = useQueryClient();
   const ui = useUi();
-  const q = useQuery({ queryKey: ["conceptRun", uid], queryFn: () => api.conceptRunGet(uid) });
+  // 在跑的时候也轮询（1.3.5 审查：跑完那一刻这一屏没开着，就收不到 concept-done，回来一直是「在跑」）
+  const q = useQuery({
+    queryKey: ["conceptRun", uid],
+    queryFn: () => api.conceptRunGet(uid),
+    staleTime: 0,
+    refetchInterval: (x) => (x.state.data?.running || x.state.data?.run.status === "running" ? 3000 : false),
+  });
   const [progress, setProgress] = useState<ConceptProgress | null>(null);
   const [filter, setFilter] = useState<ConceptCardKind | "all">("all");
   const [anchor, setAnchor] = useState<ConceptSentence | null>(null);
@@ -154,7 +160,6 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
     if (!dir) return;
     try {
       const path = await api.conceptExport(uid, format, dir);
-      ui.notify(`已导出：${path}`);
       void api.researchReveal(path).catch(() => {});
     } catch (e) {
       ui.notify(String(e), "error");
@@ -171,7 +176,7 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
     }
   };
   const remove = async () => {
-    if (!(await ui.confirm({ title: "删除这次研究？", message: `${r.cards.length} 张卡片会一起删掉。`, confirm: "删除", danger: true }))) return;
+    if (!(await ui.confirm({ title: "删除这次研究？", message: "不能撤销", confirm: "删除", danger: true }))) return;
     await act("delete", async () => {
       await api.conceptRunDelete(uid);
       qc.invalidateQueries({ queryKey: ["conceptRuns"] });
@@ -189,7 +194,7 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
       qc.setQueryData(["conceptRun", uid], res.view);
       setPicked(new Set());
       const bad = res.added.filter((a) => a.attachmentError);
-      ui.notify(`已加入文献库 ${res.added.length} 条${bad.length ? `（${bad.length} 条没带上原件）` : ""}`);
+      if (bad.length) ui.notify(`${bad.length} 条缺原件`, "error");
     });
   const para = anchor?.paragraph ? v.paragraphs.find((p) => p.key === anchor.paragraph) : undefined;
   // 对齐的中译：一段原文可能对着几段，都列出；中译句核对上的那一段高亮
@@ -219,12 +224,12 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
                 </button>
               )}
               {r.status === "done" && (
-                <button onClick={() => onPrepare(api.conceptRerunPrepare(uid).then((preview) => ({ request: null, preview })))} title="同一技能对同一范围再跑一次（旧结果保留）" className="pith-button pith-button--quiet pith-button--s">
+                <button onClick={() => onPrepare(api.conceptRerunPrepare(uid).then((preview) => ({ request: null, preview })))} className="pith-button pith-button--quiet pith-button--s">
                   <RotateCcw size={12} />
                   重跑…
                 </button>
               )}
-              <button onClick={() => void remove()} disabled={!!busy} title="删除这次研究" className="sk-icon is-danger">
+              <button onClick={() => void remove()} disabled={!!busy} title="删除" className="sk-icon is-danger">
                 <Trash2 size={13} />
               </button>
             </>
@@ -232,21 +237,21 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
         </>
       }
     >
-      {v.findings.length > 0 && <Notice tone="danger" title="审计发现问题：存下的结果和存下的原文对不上。" items={v.findings.map((f) => `${f.at}${f.sentence ? ` 第 ${f.sentence} 句` : ""}：${f.message}`)} />}
+      {v.findings.length > 0 && <Notice tone="danger" title="审计不符" items={v.findings.map((f) => `${f.at}${f.sentence ? ` 第 ${f.sentence} 句` : ""}：${f.message}`)} />}
       {r.error && <Notice tone="danger" title={r.error} />}
       {running && (
         <div className="flex items-center gap-2 rounded-md border px-3 py-2 text-xs">
           <LoaderCircle size={14} className="animate-spin text-muted-foreground" />
-          <span>{progress?.message ?? "正在做…"}</span>
-          {progress && <span className="text-muted-foreground tabular-nums">（第 {Math.min(progress.done + 1, progress.total)} / {progress.total} 步）</span>}
+          <span>{progress?.message ?? "进行中"}</span>
+          {progress && <span className="text-muted-foreground tabular-nums">{Math.min(progress.done + 1, progress.total)} / {progress.total}</span>}
         </div>
       )}
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
         <span>
-          {r.cards.length} 张卡片、{r.relations.length} 条关系{r.rejected.length > 0 && <span className="text-destructive">；核对拦下 {r.rejected.length} 句</span>}
+          {r.cards.length} 张卡片 · {r.relations.length} 条关系{r.rejected.length > 0 && <span className="text-destructive"> · 拦下 {r.rejected.length} 句</span>}
         </span>
-        <span className="tabular-nums">费用 {r.mock ? "（模拟，不花钱）" : money(v.costUsd)}</span>
+        <span className="tabular-nums">费用 {r.mock ? "—" : money(v.costUsd)}</span>
         <span>{r.model.model}</span>
         <span className="flex gap-1">
           {(["markdown", "html", "docx"] as ConceptExportFormat[]).map((f) => (
@@ -260,7 +265,7 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
 
       {v.svg && (
         <section>
-          <h2 className="mb-1 text-xs font-medium text-muted-foreground">关系图（点节点跳到卡片）</h2>
+          <h2 className="mb-1 text-xs font-medium text-muted-foreground">关系图</h2>
           <div ref={graph} className="overflow-x-auto rounded-lg border bg-card p-2 [&_svg]:h-auto [&_svg]:max-w-full [&_.node.active_rect]:stroke-[3]" dangerouslySetInnerHTML={{ __html: v.svg }} />
         </section>
       )}
@@ -278,7 +283,7 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
           })}
           <span className="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground">
             {(["original", "others", "explanation", "speculation"] as const).map((c) => (
-              <span key={c} className={`rounded px-1 ${CATEGORY_TONE[c]}`} title={CATEGORY_HINT[c]}>
+              <span key={c} className={`rounded px-1 ${CATEGORY_TONE[c]}`}>
                 {CATEGORY[c]}
               </span>
             ))}
@@ -286,7 +291,7 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
         </div>
         {r.targets.length > 0 && (
           <details className="rounded-md border px-3 py-2 text-xs">
-            <summary className="cursor-pointer text-muted-foreground">入口选的卡片（{r.targets.length}）</summary>
+            <summary className="cursor-pointer text-muted-foreground">入口卡片（{r.targets.length}）</summary>
             <div className="mt-2 space-y-2">
               {r.targets.map((c) => (
                 <CardBox key={c.id} card={c} active={false} onAnchor={setAnchor} />
@@ -294,7 +299,6 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
             </div>
           </details>
         )}
-        {cards.length === 0 && !running && <p className="text-xs text-muted-foreground">{r.status === "done" ? "这次没有做出卡片。" : "还没有卡片。"}</p>}
         {cards.map((c) => (
           <CardBox key={c.id} card={c} active={card === c.id} onAnchor={setAnchor} onFollow={r.status === "done" ? follow : undefined} />
         ))}
@@ -330,7 +334,7 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
 
       {sources.length > 0 && (
         <section>
-          <h2 className="mb-1 text-xs font-medium text-muted-foreground">评论的来源</h2>
+          <h2 className="mb-1 text-xs font-medium text-muted-foreground">来源</h2>
           <ul className="space-y-1 text-xs">
             {sources.map((s) => (
               <li key={s.id} className="flex items-start gap-2">
@@ -351,7 +355,7 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
           </ul>
           {picked.size > 0 && (
             <button onClick={() => void addToLibrary()} disabled={busy === "library"} className="pith-button pith-button--s mt-2">
-              把选的 {picked.size} 个网页加入文献库
+              加入文献库（{picked.size}）
             </button>
           )}
         </section>
@@ -359,7 +363,7 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
 
       {r.rejected.length > 0 && (
         <details className="rounded-md border px-3 py-2 text-xs">
-          <summary className="cursor-pointer">核对报告：拦下 {r.rejected.length} 句（不在卡片里）</summary>
+          <summary className="cursor-pointer">拦下 {r.rejected.length} 句</summary>
           <table className="mt-2 w-full text-left">
             <tbody>
               {r.rejected.map((x, i) => (
@@ -378,7 +382,7 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
       )}
 
       <details className="rounded-md border px-3 py-2 text-xs">
-        <summary className="cursor-pointer text-muted-foreground">步骤与费用（{r.steps.length} 步）</summary>
+        <summary className="cursor-pointer text-muted-foreground">步骤与费用（{r.steps.length}）</summary>
         <table className="mt-2 w-full text-left">
           <tbody>
             {r.steps.map((s, i) => (
@@ -402,9 +406,9 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
                 <Highlighted p={para} start={anchor.check.span?.start} end={anchor.check.span?.end} />
               </p>
             ) : anchor.source ? (
-              <p className="text-xs text-muted-foreground">来源 {anchor.source} 的正文在快照里；导出 HTML 可以看。</p>
+              <p className="text-xs text-muted-foreground">在快照里</p>
             ) : (
-              <p className="text-xs text-muted-foreground">找不到这一段。</p>
+              <p className="text-xs text-muted-foreground">找不到</p>
             )}
             {zhParas.length > 0 && (
               <div className="space-y-1.5 border-t pt-2 text-muted-foreground">
@@ -414,11 +418,11 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
                     <Highlighted p={z} start={z.key === zhFound ? anchor.check.zhSpan?.start : undefined} end={z.key === zhFound ? anchor.check.zhSpan?.end : undefined} />
                   </p>
                 ))}
-                {zhParas.length > 1 && <p className="text-[11px]">这一段原文对着 {zhParas.length} 段中译（中英分段不同，自动对齐的）。</p>}
+                {zhParas.length > 1 && <p className="text-[11px] tabular-nums">1 ↔ {zhParas.length}</p>}
               </div>
             )}
-            <div className="flex justify-end gap-2 text-xs">
-              {para && !para.translation && (
+            {para && !para.translation && (
+              <div className="flex justify-end gap-2 text-xs">
                 <button
                   onClick={() => {
                     setAnchor(null);
@@ -428,11 +432,8 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
                 >
                   去原文
                 </button>
-              )}
-              <button onClick={() => setAnchor(null)} className="pith-button pith-button--quiet pith-button--s">
-                关闭
-              </button>
-            </div>
+              </div>
+            )}
           </div>
         </Modal>
       )}

@@ -84,7 +84,6 @@ export function History() {
               </button>
             );
           })}
-          {list.data && list.data.length === 0 && <p className="br-empty br-lbl" style={{ "--d": ".4s" } as React.CSSProperties}>还没有以前的对话。问一个问题，它就从这里长出来。</p>}
         </div>
       </nav>
     </>

@@ -5,6 +5,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type KbPlanted } from "@/shared/ipc";
 import { Modal, useUi } from "@/shared/ui";
+import { useNav } from "@/app/nav";
 
 export type PlantWhat = { title: string; collection?: number; includeChildren?: boolean; items?: number[]; attachments?: number[] };
 
@@ -15,12 +16,13 @@ export function askPlant(what: PlantWhat) {
 
 export function PlantDialog({ what, onClose }: { what: PlantWhat; onClose: () => void }) {
   const ui = useUi();
+  const nav = useNav();
   const qc = useQueryClient();
   const kbs = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState("");
 
-  const plant = async (kb: string | null) => {
+  const plant = async (kb: string | null, from: Element | null) => {
     setBusy(true);
     try {
       let uid = kb;
@@ -33,8 +35,10 @@ export function PlantDialog({ what, onClose }: { what: PlantWhat; onClose: () =>
       await qc.invalidateQueries({ queryKey: ["materials"] });
       void qc.invalidateQueries({ queryKey: ["kbs"] });
       void qc.invalidateQueries({ queryKey: ["kbCandidates"] });
-      const kbName = (await qc.fetchQuery({ queryKey: ["kbs"], queryFn: api.kbList })).find((k) => k.uid === uid)?.name;
-      ui.notify(plantedSay(sum, kbName));
+      // 种成了：种子飞到顶栏的知识库图标，不弹通知；种不了的才说
+      const bad = plantedSay(sum);
+      if (bad) ui.notify(bad, "error");
+      else nav.seed(from);
       onClose();
     } catch (e) {
       ui.notify(String(e), "error");
@@ -45,22 +49,18 @@ export function PlantDialog({ what, onClose }: { what: PlantWhat; onClose: () =>
 
   const list = kbs.data ?? [];
   return (
-    <Modal title={`把${what.title}的 PDF 种进知识库`} onClose={onClose} width="w-[440px]">
-      <p className="text-sm text-muted-foreground">
-        {what.collection !== undefined ? "种的是集合里现在有的 PDF；以后再加进来的，要再种一次。" : "每条文献的 PDF 都种进去。"}
-        切成段落，对话里找得到、能引用，引用点开回到那一页。
-      </p>
+    <Modal title="种进知识库" onClose={onClose} width="w-[440px]">
       <div className="qcard-list">
         {list.map((k) => (
-          <button key={k.uid} disabled={busy} onClick={() => void plant(k.uid)}>
+          <button key={k.uid} disabled={busy} onClick={(e) => void plant(k.uid, e.currentTarget)}>
             {k.name}
             <span>{k.count} 份</span>
           </button>
         ))}
       </div>
       <div className="mt-4 flex gap-2">
-        <input className="pith-field" placeholder={list.length ? "或者新建一个知识库" : "知识库的名字"} value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && name.trim() && void plant(null)} />
-        <button className="pith-button pith-sweep shrink-0" disabled={busy || !name.trim()} onClick={() => void plant(null)}>
+        <input className="pith-field" placeholder="新知识库" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && name.trim() && void plant(null, e.currentTarget)} />
+        <button className="pith-button pith-sweep shrink-0" disabled={busy || !name.trim()} onClick={(e) => void plant(null, e.currentTarget)}>
           新建并种进
         </button>
       </div>
@@ -68,13 +68,8 @@ export function PlantDialog({ what, onClose }: { what: PlantWhat; onClose: () =>
   );
 }
 
-/** 种完了说一句 */
-export function plantedSay(r: KbPlanted, kb?: string): string {
-  const where = kb ? `「${kb}」` : "知识库";
-  const parts: string[] = [];
-  if (r.added) parts.push(`${r.added} 份种进了${where}`);
-  if (r.joined) parts.push(`${r.joined} 份已经在知识库里，也放进了${where}`);
-  if (r.waiting) parts.push(`${r.waiting} 份后台还在读，读完就切好`);
-  if (r.skipped) parts.push(`${r.skipped} 份种不了（不是 PDF 或文件丢了）`);
-  return parts.length ? parts.join("；") : "没有能种的 PDF";
+/** 种完了：只说种不了的（不是 PDF 或文件丢了）；都种成了是空串 */
+export function plantedSay(r: KbPlanted): string {
+  if (r.skipped) return `种不了 ${r.skipped} 份`;
+  return r.added + r.joined + r.waiting ? "" : "没有 PDF";
 }

@@ -92,8 +92,8 @@ pub struct ProviderView {
     /// 用哪把密钥（Vertex 没有）
     key: Option<ApiKey>,
     key_place: Option<Place>,
-    /// 一句话：走哪个站、怎么计价
-    note: &'static str,
+    /// 按人民币计价（中国的几家）；界面上只标一个 ¥（1.3.5 规则 0，不写说明）
+    cny: bool,
     /// 标成用免费额度（只有 Google、Vertex 能标）
     free: Option<bool>,
     /// 清单里有几个模型在这个接口上
@@ -107,8 +107,6 @@ pub struct KeyView {
     label: &'static str,
     has: bool,
     place: Place,
-    /// 拿它做什么（设置页的一句话）
-    note: &'static str,
 }
 
 #[derive(Serialize)]
@@ -180,21 +178,6 @@ pub struct ModelStatus {
     rounds: usize,
 }
 
-fn provider_note(p: Provider) -> &'static str {
-    match p {
-        Provider::Anthropic => "Claude。按美元计价",
-        Provider::Openai => "GPT。按美元计价",
-        Provider::Google => "Gemini 的 API Key（aistudio.google.com）。按美元计价",
-        Provider::Vertex => "Gemini，用 Google Cloud 的项目计费；不用密钥，用 gcloud 登录",
-        Provider::Meta => "Muse（dev.meta.ai，现在只对美国开发者开放预览）。按美元计价",
-        Provider::Aliyun => "通义千问等。走北京（中国站），要北京地域的密钥；按人民币计价",
-        Provider::Stepfun => "Step。走中国站 api.stepfun.com；按人民币计价",
-        Provider::Kimi => "Kimi（月之暗面）。走中国站 api.moonshot.cn；按人民币计价",
-        Provider::Deepseek => "DeepSeek 官方。按人民币计价",
-        Provider::Openrouter => "转给各家的模型（模型名写成 厂家/模型）。按美元计价，按它报的实际花费记账",
-    }
-}
-
 pub fn status(app: &AppHandle, state: &AppState) -> ModelStatus {
     let s = presets::load(state);
     let free = free(state);
@@ -208,17 +191,17 @@ pub fn status(app: &AppHandle, state: &AppState) -> ModelStatus {
             ready: ready_of(p),
             key: keys::key_of(p),
             key_place: keys::key_of(p).map(|k| keys::secret(app, k).place()),
-            note: provider_note(p),
+            cny: p.chinese(),
             free: matches!(p, Provider::Google | Provider::Vertex).then(|| free.contains(&p)),
             models: s.defs.iter().filter(|d| d.provider == p).count(),
         })
         .collect();
-    let other = |which: ApiKey, note: &'static str| KeyView { which, label: which.label(), has: keys::present(app, which), place: keys::secret(app, which).place(), note };
+    let other = |which: ApiKey| KeyView { which, label: which.label(), has: keys::present(app, which), place: keys::secret(app, which).place() };
     let v = vertex_config(state);
     ModelStatus {
         mock,
         providers,
-        other_keys: vec![other(ApiKey::Tavily, "联网搜索：接口没有自带搜索时用它"), other(ApiKey::Mathpix, "概念研究：短的 PDF 转成文字")],
+        other_keys: vec![other(ApiKey::Tavily), other(ApiKey::Mathpix)],
         vertex: VertexView { project: v.project, location: v.location, adc: vertex::adc_present(), gcloud: vertex::find_gcloud().is_some() },
         models: s.defs.iter().map(|d| ModelView { id: d.id(), label: d.label().to_string(), def: d.clone(), ready: mock || ready_of(d.provider), presets: s.presets.iter().filter(|p| p.model == d.id()).map(|p| p.name.clone()).collect() }).collect(),
         presets: s.presets.iter().map(|p| preset_view(&s, p, mock || p.spec().is_some_and(|m| ready_of(m.provider)))).collect(),

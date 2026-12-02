@@ -73,7 +73,7 @@ export function Collections({ scope, onScope, extra }: { scope: Scope; onScope: 
       {
         label: "改名…",
         onClick: async () => {
-          const name = await ui.prompt({ title: "给集合改名", initial: n.name, confirm: "改名" });
+          const name = await ui.prompt({ title: "改名", initial: n.name, confirm: "改名" });
           if (name) await mutate(() => api.collectionsRename(n.id, name));
         },
       },
@@ -89,7 +89,7 @@ export function Collections({ scope, onScope, extra }: { scope: Scope; onScope: 
         label: "移到回收站",
         danger: true,
         onClick: async () => {
-          const ok = await mutate(() => api.trashMove([{ kind: "collection", id: n.id }]), `「${n.name}」已移到回收站（里面的文献还在）`);
+          const ok = await mutate(() => api.trashMove([{ kind: "collection", id: n.id }]));
           if (ok !== undefined && active === n.id) onScope({ kind: "all" });
         },
       },
@@ -110,7 +110,7 @@ export function Collections({ scope, onScope, extra }: { scope: Scope; onScope: 
             else onScope({ kind: "collection", id: n.id, name: n.name });
           }}
           onContextMenu={(e) => menu(e, n)}
-          title={sub ? `${n.name}（再点一下${isOpen ? "收起" : "展开"}子集合）` : n.name}
+          title={n.name}
         >
           {depth > 0 && <i className="pith-strip-node" aria-hidden="true" />}
           {n.name}
@@ -140,7 +140,6 @@ export function Collections({ scope, onScope, extra }: { scope: Scope; onScope: 
   return (
     <div className="lib-cols">
       <div ref={strip} className="pith-strip" role="toolbar" aria-label="集合">
-        {nodes.length === 0 && list.data && <span className="pith-strip-empty">还没有集合</span>}
         {render(null, 0)}
         <button className="pith-strip-item pith-ink is-add" onClick={() => create(null)} title="新建集合">
           ＋ 集合

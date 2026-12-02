@@ -1,4 +1,4 @@
-// 输入框：/ 点名技能，@ 请一个角色，# 选知识库（选了留成小标签）。等回答时字段里是「Pith 在想……」。
+// 输入框：/ 点名技能，@ 请一个角色，# 选知识库（选了留成小标签）。等回答时字段里是「在想……」。
 // Enter 发送，Shift+Enter 换行。打 / @ # 作为第一个字也会弹出对应的单子。
 // 单子放在 body 上，和别的弹出层同一套定位（useAnchoredPop）：首页往下开、对话里往上开，放不下就翻过去，高出来的自己滚。
 import { useEffect, useRef, useState } from "react";
@@ -24,7 +24,8 @@ export function Composer({
 }: {
   placeholder: string;
   busy?: boolean;
-  onSend: (a: Ask) => void | Promise<void>;
+  /** 返回 false：没发出去（输入框把字放回去） */
+  onSend: (a: Ask) => void | boolean | Promise<void | boolean>;
   defaultKbs?: string[];
   allowSkill?: boolean;
   onTyping?: (typing: boolean) => void;
@@ -86,10 +87,17 @@ export function Composer({
   const send = () => {
     const t = text.trim();
     if (busy || (!t && !skill)) return;
-    void onSend({ text: t || SKILLS.find((s) => s.id === skill)!.name, role: role ?? "pith", kbs, skill });
+    const was = { text, skill, role };
     setText("");
     setSkill(null);
     setRole(null);
+    void Promise.resolve(onSend({ text: t || SKILLS.find((s) => s.id === skill)!.name, role: role ?? "pith", kbs, skill })).then((ok) => {
+      if (ok === false) {
+        setText(was.text);
+        setSkill(was.skill);
+        setRole(was.role);
+      }
+    });
   };
 
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -110,7 +118,8 @@ export function Composer({
         return;
       }
     }
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    // 输入法选字的回车：WebKit 先结束组字再发 keydown（isComposing 已经是 false），只能看 keyCode 229
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
       e.preventDefault();
       send();
     } else if (e.key === "Backspace" && text === "") {
@@ -143,14 +152,14 @@ export function Composer({
         {busy ? (
           <span className="pith-thinking">
             <Agent id="think" className="pith-agent" />
-            <span className="pith-shimmer">Pith 在想……</span>
+            <span className="pith-shimmer">在想……</span>
           </span>
         ) : (
           <>
             {skill && (
               <span className="pith-chip is-skill">
                 {SKILLS.find((s) => s.id === skill)?.cmd}
-                <button className="chip-x" onClick={() => setSkill(null)} aria-label="不用这个技能">
+                <button className="chip-x" onClick={() => setSkill(null)} aria-label="去掉">
                   ×
                 </button>
               </span>
@@ -158,7 +167,7 @@ export function Composer({
             {roleObj && (
               <span className="pith-chip is-role">
                 @{roleObj.name}
-                <button className="chip-x" onClick={() => setRole(null)} aria-label="不请这个角色">
+                <button className="chip-x" onClick={() => setRole(null)} aria-label="去掉">
                   ×
                 </button>
               </span>
@@ -168,12 +177,12 @@ export function Composer({
               .map((k) => (
                 <span key={k.uid} className="pith-chip">
                   # {k.name}
-                  <button className="chip-x" onClick={() => setKbs((x) => x.filter((u) => u !== k.uid))} aria-label="不在这个知识库里找">
+                  <button className="chip-x" onClick={() => setKbs((x) => x.filter((u) => u !== k.uid))} aria-label="去掉">
                     ×
                   </button>
                 </span>
               ))}
-            <textarea ref={ref} rows={1} value={text} onChange={(e) => onChange(e.target.value)} onKeyDown={onKey} placeholder={skill ? SKILLS.find((s) => s.id === skill)?.line : placeholder} className="selectable" />
+            <textarea ref={ref} rows={1} value={text} onChange={(e) => onChange(e.target.value)} onKeyDown={onKey} placeholder={placeholder} className="selectable" />
           </>
         )}
       </div>
@@ -193,7 +202,7 @@ export function Composer({
         </div>
       )}
       {busy && onStop ? (
-        <button className="pith-send comp-stop" onClick={onStop} aria-label="停下这一回" title="停下（已经写出来的照样留着）">
+        <button className="pith-send comp-stop" onClick={onStop} aria-label="停下" title="停下">
           <i />
         </button>
       ) : (
@@ -211,7 +220,7 @@ export function Composer({
           >
             {show === "/" && (
               <>
-                <p>/ 技能：点名用一个，不点 Pith 自己挑</p>
+                <p>技能</p>
                 {SKILLS.map((s, i) => (
                   <button key={s.id} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
                     <span className="k">{s.cmd}</span>
@@ -222,22 +231,21 @@ export function Composer({
             )}
             {show === "@" && (
               <>
-                <p>@ 角色：请一位答这一回</p>
+                <p>角色</p>
                 {roles.data?.map((r, i) => (
                   <button key={r.uid} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
                     <i className="av" style={{ background: `color-mix(in srgb, ${roleTone(i)} 26%, var(--color-page))` }}>
                       {r.mark}
                     </i>
                     {r.name}
-                    <span className="r">{r.line}</span>
                   </button>
                 ))}
               </>
             )}
             {show === "#" && (
               <>
-                <p># 知识库：这一次在哪几个里找</p>
-                {kbList.data?.length === 0 && <p style={{ border: 0 }}>还没有知识库。到顶栏的知识库里建一个。</p>}
+                <p>知识库</p>
+                {kbList.data?.length === 0 && <p style={{ border: 0 }}>没有</p>}
                 {kbList.data?.map((k, i) => (
                   <button key={k.uid} className={`${kbs.includes(k.uid) ? "is-on" : ""} ${i === active ? "is-active" : ""}`} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
                     <span className="ck" />

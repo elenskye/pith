@@ -262,38 +262,200 @@ impl Secret {
     }
 }
 
+/// 正式版启动时（自己的线程里）读一次钥匙串：装了新版以后系统的授权框就在打开 App 时弹一次，不在回答到一半时弹
+pub fn warm() {
+    keychain::warm();
+}
+
+/// 钥匙串（1.3.5，照 Pomelo）：所有密钥放在**一个**条目里（服务 Pith、账户 `api-keys`，内容是 JSON：条目名 → 密钥）。
+/// 自签名的 App 每装一次新版，钥匙串就当它是新的 App、每个条目问一次；以前一把密钥一个条目，十一把要问十一次，
+/// 现在一次。读一次放进内存，之后不再读；存、清掉时整条写回。
+/// 找不到这一个条目、但有以前一把一个的条目时：各读一次（最后一次、各问一次），合进这一个条目，删掉读到的旧条目。
+pub(crate) mod vault {
+    use std::collections::HashMap;
+    use std::sync::{Condvar, Mutex};
+
+    /// 放所有密钥的那个条目
+    pub const ITEM: &str = "api-keys";
+
+    /// 钥匙串本身（同一个服务名下）：macOS 上是真的，测试里是内存里的假的
+    pub trait Raw: Send + Sync {
+        /// 条目的内容；没有这个条目是 Ok(None)；用户拒绝、读不了是 Err（可能弹系统的授权框）
+        fn read(&self, account: &str) -> Result<Option<Vec<u8>>, String>;
+        /// 这个服务名下有哪些条目（只读属性，不弹框）
+        fn accounts(&self) -> Vec<String>;
+        fn write(&self, account: &str, data: &[u8]) -> Result<(), String>;
+        /// 尽量删（别的版本写的条目可能删不掉，用户在「钥匙串访问」里删）
+        fn remove(&self, account: &str);
+    }
+
+    enum Loaded {
+        NotYet,
+        Loading,
+        Ok(HashMap<String, String>),
+        /// 拒绝了、读不了：下次用到（用户的动作）再试
+        Failed,
+    }
+
+    pub struct Vault<R: Raw> {
+        raw: R,
+        state: Mutex<Loaded>,
+        done: Condvar,
+    }
+
+    const DENIED: &str = "钥匙串没让读密钥：系统询问时输入登录密码、点「始终允许」";
+
+    impl<R: Raw> Vault<R> {
+        pub const fn new(raw: R) -> Self {
+            Vault { raw, state: Mutex::new(Loaded::NotYet), done: Condvar::new() }
+        }
+
+        /// 全部密钥：没读过（或上次没读成）就读；别的线程正在读就等它
+        fn all(&self) -> Result<HashMap<String, String>, String> {
+            let mut s = self.state.lock().map_err(|_| "内部错误".to_string())?;
+            loop {
+                match &*s {
+                    Loaded::Ok(m) => return Ok(m.clone()),
+                    Loaded::Loading => s = self.done.wait(s).map_err(|_| "内部错误".to_string())?,
+                    Loaded::NotYet | Loaded::Failed => break,
+                }
+            }
+            *s = Loaded::Loading;
+            drop(s);
+            let read = self.read_all();
+            let mut s = self.state.lock().map_err(|_| "内部错误".to_string())?;
+            *s = match &read {
+                Ok(m) => Loaded::Ok(m.clone()),
+                Err(_) => Loaded::Failed,
+            };
+            self.done.notify_all();
+            read
+        }
+
+        fn read_all(&self) -> Result<HashMap<String, String>, String> {
+            if let Some(raw) = self.raw.read(ITEM)? {
+                return serde_json::from_slice(&raw).map_err(|_| "钥匙串里的密钥读不出来，到「设置 › API 接口」重新填".to_string());
+            }
+            let old: Vec<String> = self.raw.accounts().into_iter().filter(|a| a != ITEM).collect();
+            if old.is_empty() {
+                return Ok(HashMap::new());
+            }
+            let mut keys = HashMap::new();
+            for account in &old {
+                if let Ok(Some(raw)) = self.raw.read(account) {
+                    if let Ok(k) = String::from_utf8(raw) {
+                        let k = k.trim();
+                        if !k.is_empty() {
+                            keys.insert(account.clone(), k.to_string());
+                        }
+                    }
+                }
+            }
+            self.write_all(&keys)?;
+            for account in old.iter().filter(|a| keys.contains_key(*a)) {
+                self.raw.remove(account);
+            }
+            Ok(keys)
+        }
+
+        fn write_all(&self, keys: &HashMap<String, String>) -> Result<(), String> {
+            let raw = zeroize::Zeroizing::new(serde_json::to_vec(keys).map_err(|_| "内部错误".to_string())?);
+            self.raw.write(ITEM, &raw).map_err(|e| format!("存不进钥匙串：{e}"))
+        }
+
+        fn change(&self, f: impl FnOnce(&mut HashMap<String, String>)) -> Result<(), String> {
+            let mut keys = self.all().map_err(|_| DENIED.to_string())?;
+            f(&mut keys);
+            self.write_all(&keys)?;
+            *self.state.lock().map_err(|_| "内部错误".to_string())? = Loaded::Ok(keys);
+            Ok(())
+        }
+
+        pub fn warm(&self) {
+            let _ = self.all();
+        }
+
+        #[cfg(test)]
+        pub fn raw_for_test(&self) -> &R {
+            &self.raw
+        }
+
+        pub fn load(&self, account: &str) -> Result<Option<String>, String> {
+            Ok(self.all().map_err(|_| DENIED.to_string())?.get(account).cloned())
+        }
+
+        pub fn save(&self, account: &str, key: &str) -> Result<(), String> {
+            self.change(|m| {
+                m.insert(account.to_string(), key.to_string());
+            })
+        }
+
+        pub fn delete(&self, account: &str) -> Result<(), String> {
+            self.change(|m| {
+                m.remove(account);
+            })
+        }
+    }
+}
+
 #[cfg(all(not(test), target_os = "macos"))]
 mod keychain {
+    use security_framework::item::{ItemClass, ItemSearchOptions, Limit, SearchResult};
     use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
+
+    use super::vault::{Raw, Vault};
 
     const SERVICE: &str = "Pith";
     /// errSecItemNotFound
     const NOT_FOUND: i32 = -25300;
 
+    struct Mac;
+
+    impl Raw for Mac {
+        fn read(&self, account: &str) -> Result<Option<Vec<u8>>, String> {
+            match get_generic_password(SERVICE, account) {
+                Ok(b) => Ok(Some(b)),
+                Err(e) if e.code() == NOT_FOUND => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        fn accounts(&self) -> Vec<String> {
+            let found = ItemSearchOptions::new().class(ItemClass::generic_password()).service(SERVICE).load_attributes(true).limit(Limit::All).search().unwrap_or_default();
+            found
+                .into_iter()
+                .filter_map(|r| match r {
+                    SearchResult::Dict(_) => r.simplify_dict().and_then(|d| d.get("acct").cloned()),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn write(&self, account: &str, data: &[u8]) -> Result<(), String> {
+            let put = || set_generic_password(SERVICE, account, data);
+            if put().is_ok() {
+                return Ok(());
+            }
+            // 旧版本写的条目先要让这个版本读得到（系统弹一次授权），再写
+            let _ = get_generic_password(SERVICE, account);
+            put().map_err(|e| e.to_string())
+        }
+        fn remove(&self, account: &str) {
+            let _ = delete_generic_password(SERVICE, account);
+        }
+    }
+
+    static VAULT: Vault<Mac> = Vault::new(Mac);
+
+    pub fn warm() {
+        VAULT.warm();
+    }
     pub fn save(account: &str, key: &str) -> Result<(), String> {
-        let put = || set_generic_password(SERVICE, account, key.as_bytes());
-        if put().is_ok() {
-            return Ok(());
-        }
-        // 旧版本写的条目先要让这个版本读得到（系统弹一次授权），再写
-        let _ = get_generic_password(SERVICE, account);
-        put().map_err(|e| format!("存不进钥匙串：{e}"))
+        VAULT.save(account, key)
     }
-
     pub fn load(account: &str) -> Result<Option<String>, String> {
-        match get_generic_password(SERVICE, account) {
-            Ok(b) => Ok(Some(String::from_utf8_lossy(&b).trim().to_string()).filter(|k| !k.is_empty())),
-            Err(e) if e.code() == NOT_FOUND => Ok(None),
-            Err(e) => Err(format!("读不了钥匙串里的密钥：{e}。系统询问时请输入登录密码并点「始终允许」。")),
-        }
+        VAULT.load(account)
     }
-
     pub fn delete(account: &str) -> Result<(), String> {
-        match delete_generic_password(SERVICE, account) {
-            Ok(()) => Ok(()),
-            Err(e) if e.code() == NOT_FOUND => Ok(()),
-            Err(e) => Err(format!("删不掉钥匙串里的密钥：{e}")),
-        }
+        VAULT.delete(account)
     }
 }
 
@@ -301,6 +463,7 @@ mod keychain {
 #[cfg(all(not(test), not(target_os = "macos")))]
 mod keychain {
     const UNSUPPORTED: &str = "钥匙串只在 macOS 上可用";
+    pub fn warm() {}
     pub fn save(_: &str, _: &str) -> Result<(), String> {
         Err(UNSUPPORTED.into())
     }
@@ -312,9 +475,10 @@ mod keychain {
     }
 }
 
-/// 测试从不碰钥匙串
+/// 测试从不碰钥匙串（`vault` 的逻辑用内存里的假钥匙串测，见下面的 tests）
 #[cfg(test)]
 mod keychain {
+    pub fn warm() {}
     pub fn save(_: &str, _: &str) -> Result<(), String> {
         Err("测试不碰钥匙串".into())
     }
@@ -441,4 +605,88 @@ mod tests {
         s.save(TAVILY).unwrap();
         assert_eq!(s.load().unwrap().as_deref(), Some(TAVILY));
     }
+
+    use vault::Raw as _;
+
+    /// 内存里的假钥匙串：每个条目各自能设成「拒绝」，记下读了几次（每读一次 = 真钥匙串上可能弹一次框）
+    #[derive(Default)]
+    struct Fake {
+        items: Mutex<Vec<(String, Vec<u8>)>>,
+        denied: Mutex<Vec<String>>,
+        reads: Mutex<usize>,
+    }
+    impl vault::Raw for Fake {
+        fn read(&self, account: &str) -> Result<Option<Vec<u8>>, String> {
+            *self.reads.lock().unwrap() += 1;
+            if self.denied.lock().unwrap().iter().any(|a| a == account) {
+                return Err("denied".into());
+            }
+            Ok(self.items.lock().unwrap().iter().find(|(a, _)| a == account).map(|(_, d)| d.clone()))
+        }
+        fn accounts(&self) -> Vec<String> {
+            self.items.lock().unwrap().iter().map(|(a, _)| a.clone()).collect()
+        }
+        fn write(&self, account: &str, data: &[u8]) -> Result<(), String> {
+            let mut items = self.items.lock().unwrap();
+            items.retain(|(a, _)| a != account);
+            items.push((account.to_string(), data.to_vec()));
+            Ok(())
+        }
+        fn remove(&self, account: &str) {
+            self.items.lock().unwrap().retain(|(a, _)| a != account);
+        }
+    }
+
+    #[test]
+    fn old_items_move_into_one_and_later_reads_are_one() {
+        let fake = Fake::default();
+        fake.write("anthropic-api-key", FAKE.as_bytes()).unwrap();
+        fake.write("deepseek-api-key", format!(" {DEEPSEEK}\n").as_bytes()).unwrap();
+        fake.write("tavily-api-key", TAVILY.as_bytes()).unwrap();
+        // Tavily 那一条这次被拒：留着旧条目，下次再搬
+        fake.denied.lock().unwrap().push("tavily-api-key".into());
+        let v = vault::Vault::new(fake);
+        v.warm();
+        assert_eq!(v.load("anthropic-api-key").unwrap().as_deref(), Some(FAKE));
+        assert_eq!(v.load("deepseek-api-key").unwrap().as_deref(), Some(DEEPSEEK));
+        assert_eq!(v.load("tavily-api-key").unwrap(), None);
+        // 读过一次就放在内存里：再取、再取都不再碰钥匙串
+        let reads = *v_reads(&v);
+        assert_eq!(v.load("anthropic-api-key").unwrap().as_deref(), Some(FAKE));
+        assert_eq!(*v_reads(&v), reads);
+    }
+
+    fn v_reads(v: &vault::Vault<Fake>) -> std::sync::MutexGuard<'_, usize> {
+        v.raw_for_test().reads.lock().unwrap()
+    }
+
+    #[test]
+    fn one_item_holds_every_key_and_saves_rewrite_it() {
+        let v = vault::Vault::new(Fake::default());
+        assert_eq!(v.load("openai-api-key").unwrap(), None);
+        v.save("openai-api-key", "sk-proj-x").unwrap();
+        v.save("kimi-api-key", "sk-kimi").unwrap();
+        v.delete("openai-api-key").unwrap();
+        let items = v.raw_for_test().items.lock().unwrap().clone();
+        assert_eq!(items.len(), 1, "只有一个条目");
+        assert_eq!(items[0].0, vault::ITEM);
+        let m: std::collections::HashMap<String, String> = serde_json::from_slice(&items[0].1).unwrap();
+        assert_eq!(m.get("kimi-api-key").map(String::as_str), Some("sk-kimi"));
+        assert!(!m.contains_key("openai-api-key"));
+    }
+
+    #[test]
+    fn a_refused_read_is_retried_and_saving_refuses_to_overwrite() {
+        let fake = Fake::default();
+        fake.write(vault::ITEM, br#"{"anthropic-api-key":"k"}"#).unwrap();
+        fake.denied.lock().unwrap().push(vault::ITEM.into());
+        let v = vault::Vault::new(fake);
+        v.warm();
+        assert!(v.load("anthropic-api-key").is_err());
+        // 拒了：不能拿空的一份盖掉钥匙串里的
+        assert!(v.save("kimi-api-key", "x").is_err());
+        v.raw_for_test().denied.lock().unwrap().clear();
+        assert_eq!(v.load("anthropic-api-key").unwrap().as_deref(), Some("k"));
+    }
 }
+

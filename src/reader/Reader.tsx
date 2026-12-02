@@ -16,6 +16,7 @@ import {
   Circle,
   Ellipsis,
   Highlighter,
+  LoaderCircle,
   Minus,
   MousePointer2,
   MoveUpRight,
@@ -62,12 +63,12 @@ const SHAPES: { tool: Shape; label: string; icon: React.ReactNode }[] = [
   { tool: "arrow", label: "箭头", icon: <MoveUpRight size={15} /> },
 ];
 const TOOLS: { tool: AppMarkTool; label: string; icon: React.ReactNode }[] = [
-  { tool: "select", label: "选择、选字", icon: <MousePointer2 size={15} /> },
-  { tool: "highlight", label: "高亮：选中字就画上", icon: <Highlighter size={15} /> },
+  { tool: "select", label: "选择", icon: <MousePointer2 size={15} /> },
+  { tool: "highlight", label: "高亮", icon: <Highlighter size={15} /> },
   { tool: "underline", label: "下划线", icon: <Underline size={15} /> },
   { tool: "strikeout", label: "删除线", icon: <Strikethrough size={15} /> },
-  { tool: "note", label: "便签：点一下放", icon: <StickyNote size={15} /> },
-  { tool: "textBox", label: "文本框：拖出一个框", icon: <Type size={15} /> },
+  { tool: "note", label: "便签", icon: <StickyNote size={15} /> },
+  { tool: "textBox", label: "文本框", icon: <Type size={15} /> },
   { tool: "ink", label: "手绘", icon: <PenLine size={15} /> },
 ];
 
@@ -161,13 +162,14 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
     async (ids: number[]) => {
       if ((await mutate(() => api.annotationsDelete(ids))) === undefined) return;
       setSelected(null);
-      ui.notify(`已删除 ${ids.length} 条标注`, "info", { label: "撤销", onClick: () => void mutate(() => api.annotationsRestore(ids)) });
+      // 删的时候不问，这条通知带着「撤销」
+      ui.notify(`已删除 ${ids.length}`, "info", { label: "撤销", onClick: () => void mutate(() => api.annotationsRestore(ids)) });
     },
     [mutate, ui],
   );
   const copy = (text: string) =>
     navigator.clipboard.writeText(text).then(
-      () => ui.notify("已复制"),
+      () => {},
       () => ui.notify("复制失败", "error"),
     );
 
@@ -510,26 +512,23 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
   // ---- 导出带标注的 PDF ----
   const exportPdf = async () => {
     const title = (doc.data?.title || "PDF").replace(/\.pdf$/i, "").replace(/[/:]/g, " ");
-    const path = await api.pickSavePath("导出带标注的 PDF（原文件不动）", `${title}（带标注）.pdf`);
+    const path = await api.pickSavePath("导出带标注的 PDF", `${title}（带标注）.pdf`);
     if (!path) return;
-    await mutate(() => api.annotationsExport(attachmentId, path, true, pw.current), (n) => (n > 0 ? `导出了 ${n} 条标注，用「预览」打开了` : "导出了一份副本（这份 PDF 在库里没有标注）"));
+    // 导出完「预览」自己打开，不弹通知
+    await mutate(() => api.annotationsExport(attachmentId, path, true, pw.current));
   };
 
   // ---- 第 5 期：另存成新附件、签名、密码 ----
   const onClose = async () => {
-    if (dirty && !(await ui.confirm({ title: pending.signed ? "签名还没存" : "表单改过了，还没存", message: "关上就丢了。要留着就先「存成新附件」。", confirm: "丢掉", danger: true }))) return;
+    if (dirty && !(await ui.confirm({ title: pending.signed ? "丢掉没存的签名？" : "丢掉没存的表单？", confirm: "丢掉", danger: true }))) return;
     close();
   };
   const onShowItem = async (id: number) => {
-    if (dirty && !(await ui.confirm({ title: "签名、表单还没存", message: "去文献库就丢了。", confirm: "丢掉", danger: true }))) return;
+    if (dirty && !(await ui.confirm({ title: "丢掉没存的签名、表单？", confirm: "丢掉", danger: true }))) return;
     showItem(id);
   };
-  // 存好了：打开新的那一份（原来那份不动，提示条上能回去）
-  const opened = (r: Copied) => {
-    const extra = [r.annotations > 0 && `带上了 ${r.annotations} 条标注`, r.flattened && "表单变成了页面上的字"].filter(Boolean).join("，");
-    ui.notify(`存成了新附件「${r.title}」${extra ? `：${extra}` : ""}；原来那份不动`, "info", { label: "回原来那份", onClick: () => onOpenAttachment(attachmentId) });
-    onOpenAttachment(r.id);
-  };
+  // 存好了：打开新的那一份（原来那份不动；不弹通知，标题栏已经换成新的那份）
+  const opened = (r: Copied) => onOpenAttachment(r.id);
   const saveCopy = async (request: CopyRequest, password = pw.current) => {
     const r = await mutate(() => api.readerSaveCopy(attachmentId, request, password));
     if (r) opened(r);
@@ -570,10 +569,11 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
   };
   const lockCopy = async (o: { password: string; restrict: boolean; withMarks: boolean }) => {
     const title = (doc.data?.title || "PDF").replace(/\.pdf$/i, "").replace(/[/:]/g, " ");
-    const path = await api.pickSavePath("设密码另存一份（原文件不动）", `${title}（加了密码）.pdf`);
+    const path = await api.pickSavePath("设密码另存", `${title}（加了密码）.pdf`);
     if (!path) return;
     setDialog(null);
-    await mutate(() => api.readerLockExport(attachmentId, { path, ...o }, pw.current), "存好了，在访达里显示了");
+    // 存好访达自己显示出来，不弹通知
+    await mutate(() => api.readerLockExport(attachmentId, { path, ...o }, pw.current));
   };
 
   const go = (n: number | null) => {
@@ -593,14 +593,14 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
   const error = doc.error ? String(doc.error) : typeof status === "object" ? status.error : null;
   const shapeTool = SHAPES.find((s) => s.tool === tool);
   const shapeMenu: MenuEntry[] = SHAPES.map((s) => ({ key: s.tool, label: s.label, on: tool === s.tool, onPick: () => setTool(s.tool) }));
-  const locks = encrypted ? "有密码：先「去掉密码」" : undefined;
+  const locks = encrypted ? "有密码" : undefined;
   const moreMenu: MenuEntry[] = [
-    { key: "organize", label: "整理页面…", hint: locks ?? "删页、转页、插入、改目录", disabled: !!readonly || encrypted || status !== "ready", onPick: () => void startOrganize() },
+    { key: "organize", label: "整理页面…", hint: locks, disabled: !!readonly || encrypted || status !== "ready", onPick: () => void startOrganize() },
     { key: "sign", label: "签名…", hint: locks, disabled: !!readonly || encrypted || status !== "ready", onPick: () => setDialog({ kind: "sign" }) },
     { key: "s1", sep: true },
-    { key: "export", label: "导出带标注的 PDF…", hint: locks ?? "原文件不动", disabled: encrypted || kb, onPick: () => void exportPdf() },
-    { key: "lock", label: "设密码另存一份…", hint: "不进文献库", disabled: status !== "ready" || kb, onPick: () => setDialog({ kind: "lock" }) },
-    ...(encrypted ? [{ key: "unlock", label: "去掉密码…", hint: "存成新附件", disabled: !!readonly, onPick: () => setDialog({ kind: "unlock" }) }] : []),
+    { key: "export", label: "导出带标注的 PDF…", hint: locks, disabled: encrypted || kb, onPick: () => void exportPdf() },
+    { key: "lock", label: "设密码另存…", disabled: status !== "ready" || kb, onPick: () => setDialog({ kind: "lock" }) },
+    ...(encrypted ? [{ key: "unlock", label: "去掉密码…", disabled: !!readonly, onPick: () => setDialog({ kind: "unlock" }) }] : []),
     { key: "s2", sep: true },
     { key: "open", label: "用系统程序打开", onPick: openSystem },
   ];
@@ -612,7 +612,7 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
         <ToolButton onClick={() => void onClose()} title="返回">
           <ArrowLeft size={15} />
         </ToolButton>
-        <ToolButton onClick={() => setLeft((l) => (l ? null : "outline"))} title="目录、缩略图" active={left !== null}>
+        <ToolButton onClick={() => setLeft((l) => (l ? null : "outline"))} title="目录" active={left !== null}>
           <PanelLeft size={15} />
         </ToolButton>
         <div className="rd-title">
@@ -661,7 +661,7 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
                     {t.icon}
                   </ToolButton>
                 ))}
-                <button ref={shapesBtn} className={`rd-btn ${shapeTool ? "is-on" : ""}`} title="形状：矩形、椭圆、直线、箭头" aria-label="形状" onClick={() => setMenu(menu === "shapes" ? null : "shapes")}>
+                <button ref={shapesBtn} className={`rd-btn ${shapeTool ? "is-on" : ""}`} title="形状" aria-label="形状" onClick={() => setMenu(menu === "shapes" ? null : "shapes")}>
                   {shapeTool?.icon ?? <Square size={15} />}
                 </button>
                 <Menu open={menu === "shapes"} anchor={shapesBtn} items={shapeMenu} onClose={() => setMenu(null)} />
@@ -676,7 +676,7 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
                 setFind((f) => ({ ...f, open: true }));
                 requestAnimationFrame(() => findInput.current?.select());
               }}
-              title="在文档里查找（⌘F）"
+              title="查找（⌘F）"
               active={find.open}
             >
               <Search size={15} />
@@ -702,27 +702,24 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
           {(status === "loading" || error || locked) && (
             <div className="rd-cover">
               {locked && !error ? (
-                <PasswordPrompt key={locked.n} wrong={locked.wrong} onOpen={(p) => void reopen.current?.(p)} onSystem={openSystem} onClose={close} />
+                <PasswordPrompt key={locked.n} wrong={locked.wrong} onOpen={(p) => void reopen.current?.(p)} onSystem={openSystem} />
               ) : error ? (
                 <div className="rd-error">
                   <p className="selectable">{error}</p>
                   <div>
                     <button className="pith-button pith-button--quiet" onClick={openSystem}>
-                      用系统程序打开
-                    </button>
-                    <button className="pith-button pith-button--quiet" onClick={close}>
-                      返回
+                      系统程序
                     </button>
                   </div>
                 </div>
               ) : (
-                <p>正在打开 PDF…</p>
+                <LoaderCircle size={16} className="animate-spin" aria-label="在打开" />
               )}
             </div>
           )}
           {cited && (
             <div className="rd-cited">
-              亮着的是引用的那一段
+              引用段落
               <button aria-label="不亮了" onClick={() => (viewer.current?.clearSpotlight(), setCited(false))}>
                 <X size={12} />
               </button>
@@ -742,14 +739,14 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
                   findTimer.current = setTimeout(() => runFind(query, "new"), 280);
                 }}
                 onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return;
+                  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                   if (e.key === "Enter") runFind(find.query, e.shiftKey ? "previous" : "next");
                   if (e.key === "Escape") closeFind();
                 }}
-                placeholder="查找（简繁、扫描页都能找）"
+                placeholder="查找"
                 className="selectable"
               />
-              <span className="num">{!find.query.trim() ? "" : find.pending ? "查找中…" : find.total === 0 ? "没找到" : `${find.current} / ${find.total}`}</span>
+              <span className="num">{!find.query.trim() ? "" : find.pending ? "…" : find.total === 0 ? "0" : `${find.current} / ${find.total}`}</span>
               <ToolButton onClick={() => runFind(find.query, "previous")} title="上一个（⇧Enter）">
                 <ChevronLeft size={13} />
               </ToolButton>
@@ -761,16 +758,16 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
               </ToolButton>
             </div>
           )}
-          {tool !== "select" && !readonly && <div className="rd-hint">{hint(tool)}（Esc 回到选择）</div>}
-          {placing && <div className="rd-hint">拖着挪、拉角改大小（Esc 放好）</div>}
+          {/* 用工具时不写用法（工具栏上那一格亮着）；摆签名时留一个「Esc 放好」 */}
+          {placing && <div className="rd-hint">Esc 放好</div>}
           {dirty && !readonly && status === "ready" && (
             <div className="rd-pending" role="status">
-              <span>{pending.signed ? `签了 ${pending.signed} 处${pending.form ? "、填了表" : ""}，还没存` : "表单改过了，还没存"}</span>
+              <span>{[pending.signed && `签名 ${pending.signed}`, pending.form && "表单"].filter(Boolean).join(" · ")} · 未存</span>
               <button className="pith-button pith-button--quiet pith-button--s" onClick={discard}>
                 放弃
               </button>
               <button className="pith-button pith-button--s" onClick={() => void saveEdits()}>
-                存成新附件「{pending.signed ? "签好的" : "填好的"}」
+                存成新附件
               </button>
             </div>
           )}
@@ -820,23 +817,6 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
   );
 }
 
-function hint(tool: AppMarkTool): string {
-  switch (tool) {
-    case "highlight":
-    case "underline":
-    case "strikeout":
-      return "选中字就画上";
-    case "note":
-      return "点页面放一张便签";
-    case "textBox":
-      return "拖出一个框写字（点一下是默认大小）";
-    case "ink":
-      return "按住画";
-    default:
-      return "拖出形状";
-  }
-}
-
 function ToolButton({ onClick, title, children, disabled, active }: { onClick: () => void; title: string; children: React.ReactNode; disabled?: boolean; active?: boolean }) {
   return (
     <button onClick={onClick} title={title} aria-label={title} aria-pressed={active} disabled={disabled} className={`rd-btn ${active ? "is-on" : ""}`}>
@@ -859,7 +839,6 @@ function PageInput({ value, onGo }: { value: string; onGo: (v: string) => boolea
       onBlur={() => setDraft(value)}
       className="selectable rd-page num"
       aria-label="页码"
-      title="输入页码（印刷的页码也行）后回车"
     />
   );
 }
@@ -884,7 +863,7 @@ function Side({ mode, onMode, viewer, pages, current, onGo }: { mode: "outline" 
       <div className="rd-side-body">
         {mode === "outline" ? (
           outline === null ? null : outline.length === 0 ? (
-            <p className="rd-empty">这份 PDF 没有目录。</p>
+            <p className="rd-empty">没有</p>
           ) : (
             <Tree items={outline} current={current} onGo={onGo} />
           )

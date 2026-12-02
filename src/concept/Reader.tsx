@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BookText, LoaderCircle, MessageCircleQuestion, Route, Sparkles, X } from "lucide-react";
 import { api, type ConceptPara, type ConceptRunRequest, type ConceptSkill, type ConceptUnitView } from "@/shared/ipc";
-import { Badge, Notice, Page } from "@/format/parts";
+import { Notice, Page } from "@/format/parts";
 import { useStoredState } from "@/shared/ui";
 import { ROLE } from "@/concept/labels";
 import { AskDialog, FreeDialog, TraceDialog } from "@/concept/Entries";
@@ -55,7 +55,7 @@ function Body({ p, focus, pages }: { p: ConceptPara; focus: Focus; pages: boolea
   for (let i = 0; i < points.length - 1; i++) {
     const [a, b] = [points[i], points[i + 1]];
     const brk = pages ? p.breaks.find((x) => x.at === a) : undefined;
-    if (brk) out.push(<span key={`b${a}`} className="mx-0.5 rounded bg-muted px-1 align-[1px] text-[10px] text-muted-foreground tabular-nums select-none" title={`第 ${brk.page} 页从这里开始`}>{`p.${brk.page}`}</span>);
+    if (brk) out.push(<span key={`b${a}`} className="mx-0.5 rounded bg-muted px-1 align-[1px] text-[10px] text-muted-foreground tabular-nums select-none" title={`第 ${brk.page} 页`}>{`p.${brk.page}`}</span>);
     const piece = chars.slice(a, b).join("");
     out.push(hl && a >= hl[0] && b <= hl[1] ? <mark key={a} className="hl-mark rounded px-0.5">{piece}</mark> : <span key={a}>{piece}</span>);
   }
@@ -161,7 +161,7 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
           {g.en.length === 0 && (
             <>
               <div />
-              {showEn && <div className="text-xs text-muted-foreground">（原文里没有对应的段落）</div>}
+              {showEn && <div className="text-xs text-muted-foreground">—</div>}
             </>
           )}
           {g.en.map((p) => {
@@ -170,7 +170,7 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
             return (
               <div key={p.seq} className={`col-span-full grid grid-cols-subgrid rounded ${picked ? "bg-accent/40" : ""} ${focus?.key === p.key ? "ring-1 ring-primary/50" : ""}`}>
                 <div className="pt-0.5 text-right">
-                  <button onClick={() => toggle(p.seq)} title={picked ? "不选这一段" : "选这一段"} className={`rounded px-1 text-[11px] font-medium tabular-nums ${picked ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"}`}>
+                  <button onClick={() => toggle(p.seq)} title={picked ? "不选" : "选"} className={`rounded px-1 text-[11px] font-medium tabular-nums ${picked ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"}`}>
                     {p.key}
                   </button>
                   {pages && p.page && <div className="mt-0.5 text-[10px] text-muted-foreground tabular-nums">p.{p.page}</div>}
@@ -190,11 +190,11 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
         {showZh && (
           <div className="space-y-2 text-[14px] leading-relaxed">
             {several && (
-              <div className="text-[10px] text-muted-foreground select-none" title="中英分段不同：这几段是自动对在一起的">
-                {g.en.length} 段原文 ↔ {g.zh.length} 段中译
+              <div className="text-[10px] text-muted-foreground tabular-nums select-none">
+                {g.en.length} ↔ {g.zh.length}
               </div>
             )}
-            {g.zh.length === 0 && <span className="text-xs text-muted-foreground">{g.en.some((p) => p.text.includes("\t")) ? "（表格：中译里没有对应的文字）" : "（没有对齐的中译）"}</span>}
+            {g.zh.length === 0 && <span className="text-xs text-muted-foreground">—</span>}
             {g.zh.map((zh) => (
               <div key={zh.seq} data-key={`译:${zh.key}`} className="selectable">
                 <Body p={zh} focus={focus && focus.key === `译:${zh.key}` ? { ...focus, key: zh.key } : null} pages={false} />
@@ -257,33 +257,27 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
           模型和密钥
         </button>
       </div>
-      <p className="text-xs text-muted-foreground">
-        {body.length} 段正文{view.unit.sidenotes + view.unit.notes > 0 ? `、${view.unit.sidenotes} 条旁注、${view.unit.notes} 条注释` : ""}
-        {pages && view.unit.pages ? `，第 ${view.unit.pages[0]}–${view.unit.pages[1]} 页` : "，这个版本没有页码（只给段落号）"}
-        。划选或点段落号选几段，再选技能。
+      <p className="text-xs text-muted-foreground tabular-nums">
+        {body.length} 段{view.unit.sidenotes + view.unit.notes > 0 ? ` · 旁注 ${view.unit.sidenotes} · 注释 ${view.unit.notes}` : ""}
+        {pages && view.unit.pages ? ` · p.${view.unit.pages[0]}–${view.unit.pages[1]}` : ""}
       </p>
-      {hasZh && !view.aligned && (
-        <Notice title={`这一章没有对齐的中译（原文 ${body.length} 段 / 中译 ${view.unit.otherCount ?? "?"} 段）。`}>两边差得太远，没有硬对。中译单独看：右上角切到「中译」。卡片里的原文句不带中译句。</Notice>
-      )}
+      {hasZh && !view.aligned && <Notice title={`未对齐 · ${body.length} / ${view.unit.otherCount ?? "?"} 段`} />}
       {hasZh && view.aligned && view.unit.low && (
-        <Notice title="这一章的中英对齐把握不大">
-          {view.unit.method === "fitted"
-            ? `中英分段不同（原文 ${body.length} 段 / 中译 ${view.unit.otherCount ?? "?"} 段），是自动对齐的，对得稳的约占 ${Math.round((view.unit.confidence ?? 0) * 100)}%。个别段落可能对错了，引用中译前对照一下。`
-            : `两边都是 ${body.length} 段，按顺序一段对一段；但有些段落长短对不上，中间可能错开了。引用中译前对照一下。`}
-        </Notice>
+        <Notice
+          title={`对齐存疑 · ${body.length} / ${view.unit.otherCount ?? "?"} 段${view.unit.method === "fitted" ? ` · ${Math.round((view.unit.confidence ?? 0) * 100)}%` : ""}`}
+        />
       )}
       {hasZh && view.aligned && !view.unit.low && view.unit.method === "fitted" && (
-        <p className="text-xs text-muted-foreground">
-          这一章中英分段不同（原文 {body.length} 段 / 中译 {view.unit.otherCount ?? "?"} 段），是自动对齐的
-          {view.merged > 0 ? `：${view.merged} 处是一段对几段` : ""}
-          {view.unmatched > 0 ? `${view.merged > 0 ? "，" : "："}${view.unmatched} 段没有对应` : ""}
-          。个别段落可能有偏差。
+        <p className="text-xs text-muted-foreground tabular-nums">
+          自动对齐 · {body.length} / {view.unit.otherCount ?? "?"} 段
+          {view.merged > 0 ? ` · 一对多 ${view.merged}` : ""}
+          {view.unmatched > 0 ? ` · 无对应 ${view.unmatched}` : ""}
         </p>
       )}
       {showZh && guides.length > 0 && (
         <details className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
           <summary className="cursor-pointer font-medium">
-            译本的导读（{guides.length} 段） <Badge>不是原著正文</Badge>
+            导读（{guides.length} 段）
           </summary>
           <div className="selectable mt-2 space-y-1.5 leading-relaxed text-muted-foreground">
             {guides.map((g) => (
@@ -368,7 +362,7 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
       {dialog === "free" && (
         <FreeDialog
           base={chosen.length ? { ...selectionRequest("free"), entry: "selection" } : { ...chapterRequest, skill: "free" }}
-          label={chosen.length ? `划选的 ${chosen.length} 段` : unitLabel}
+          label={chosen.length ? `${chosen.length} 段` : unitLabel}
           onClose={() => setDialog(null)}
           onRequest={(r) => (setDialog(null), onRequest(r))}
         />

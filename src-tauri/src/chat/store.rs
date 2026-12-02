@@ -170,6 +170,15 @@ pub fn title_of(text: &str) -> String {
     if t.chars().count() > 40 { format!("{}……", t.chars().take(40).collect::<String>()) } else if t.is_empty() { "新对话".into() } else { t.to_string() }
 }
 
+/// 换这段对话勾的知识库
+pub fn set_kbs(c: &Connection, uid: &str, kbs: &[String]) -> Result<(), String> {
+    let n = c.execute("UPDATE conversations SET kbs = ?1 WHERE uid = ?2", params![serde_json::to_string(kbs).map_err(err)?, uid]).map_err(err)?;
+    if n == 0 {
+        return Err("找不到这段对话".into());
+    }
+    Ok(())
+}
+
 pub fn create(c: &Connection, title: &str, role: &str, kbs: &[String], skill: Option<&str>, ref_uid: Option<&str>, now: &str) -> Result<String, String> {
     let uid = new_uid()?;
     c.execute(

@@ -1,7 +1,7 @@
 // 知识库（R1，1.0.3 借文献库的两栏）：第一栏左边是一排知识库，右边是种类和搜索；第二栏是生长阶段；
 // 下面是卡片墙（瀑布流，shared/masonry），十种记录各一种样子；标题的字重跟着生长阶段（字会长）。
 // 点一张卡，右边滑出面板：正文（书是原文：一章一章读，能对照译文）、从哪来、在哪几个库（一份材料能进几个库），
-// 能改、能照料（换阶段）、能打开原处。从对话的页边注点「知识库里这一段」过来时，读到那一段、它亮着。
+// 能改、能照料（换阶段）、能打开原处。从对话的页边注点「知识库里」过来时，读到那一段、它亮着。
 // 「种进来」：解析好的书（全文）、文献库的 PDF（1.2.0，能搜标题）、做完的调查（调查报告）、概念研究的卡片（概念卡），
 // 或者自己写一条笔记、记一条摘抄；1.3.0 起还有本机文件（txt、Markdown、RTF、字幕、存下的网页、Word）和一个网址。
 // PDF 的段落带页码，点页码在阅读器里打开那一页、亮出这一段；本机文件、网页的段落带位置（「〈小标题〉第 3 段」「第 120 行」「00:12:30」）。
@@ -11,7 +11,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { Check, X } from "lucide-react";
-import { api, type KbFilePlanted, type KbFolderProgress, type KbFolderScan, type KbImported, type KnowledgeBase, type Material, type MaterialKind } from "@/shared/ipc";
+import { api, type KbFilePlanted, type KbFolderProgress, type KbFolderScan, type KnowledgeBase, type Material, type MaterialKind } from "@/shared/ipc";
 import { Modal, useUi } from "@/shared/ui";
 import { Select, useWheelX } from "@/shared/controls";
 import { useMasonry } from "@/shared/masonry";
@@ -108,7 +108,8 @@ export function KnowledgePage() {
     const last = pickedMats.filter((m) => m.kbs.length <= 1).length;
     const ok = await ui.confirm({
       title: `从「${sel.name}」里拿掉 ${pickedMats.length} 份？`,
-      message: last ? `其中 ${last} 份只在这一个库里：拿掉就没了。原来的书、文件、对话都还在。` : "它们别的库里还有，只是这个库里不再有。",
+      // 只在这个库里的拿掉就没了（原来的书、文件、对话还在）
+      message: last ? "不能撤销" : undefined,
       confirm: "拿掉",
       danger: last > 0,
     });
@@ -120,7 +121,7 @@ export function KnowledgePage() {
   };
 
   const create = async () => {
-    const name = await ui.prompt({ title: "新建知识库", label: "名字", placeholder: "例如：读《国富论》、毕业论文", confirm: "建好" });
+    const name = await ui.prompt({ title: "新建知识库", placeholder: "名字", confirm: "建好" });
     if (!name) return;
     try {
       const uid = await api.kbCreate(name, "");
@@ -166,7 +167,7 @@ export function KnowledgePage() {
           </div>
           {sel && all.length > 0 && (
             <div className="lib-find-row">
-              <Select value={kind} onChange={setKind} title="按种类筛选">
+              <Select value={kind} onChange={setKind} title="种类">
                 <option value="">全部种类</option>
                 {kinds.map((k) => (
                   <option key={k} value={k}>
@@ -176,7 +177,7 @@ export function KnowledgePage() {
               </Select>
               <label className="pith-search">
                 <Mark path="icons/search" />
-                <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQ("")} placeholder="搜索标题、正文" className="selectable" />
+                <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQ("")} placeholder="搜索" className="selectable" />
                 {q && (
                   <button onClick={() => setQ("")} aria-label="清空" className="pith-search-x">
                     ×
@@ -208,22 +209,19 @@ export function KnowledgePage() {
         <div className="page-body">
           {kbs.data && list.length === 0 ? (
             <div className="empty">
-              <p>还没有知识库。知识库是文献库和对话之间的一层：读过的书、做完的调查、对话里存下的回答都种在这里，回答时 Pith 在你勾的库里找。</p>
               <button className="pith-button pith-sweep" onClick={create}>
-                建第一个知识库 <i className="ar not-italic">→</i>
+                新建知识库 <i className="ar not-italic">→</i>
               </button>
             </div>
           ) : mats.data && mats.data.length === 0 ? (
             <div className="empty">
-              <p>「{sel?.name}」还是空的。本机的文件、一个文件夹、一个网址，解析好的书、做完的调查，都能种进来；对话里的回答也能「存进」它。</p>
               <button className="pith-button pith-sweep" onClick={() => setPlanting(true)}>
                 种进来 <i className="ar not-italic">→</i>
               </button>
             </div>
           ) : mats.data && shown.length === 0 ? (
             <div className="empty">
-              <p>没有符合条件的</p>
-              <p className="empty-sub">换个搜索词，或者去掉种类、阶段的筛选。</p>
+              <p>没有</p>
             </div>
           ) : (
             <div className={`wall ${choosing ? "choosing" : ""}`} ref={wallRef}>
@@ -244,8 +242,8 @@ export function KnowledgePage() {
       <MaterialPanel m={current} kb={sel} kbs={list} focus={current && current.uid === nav.kb.material ? nav.kb.passage : null} onClose={() => setOpen(null)} onImport={(uid) => setImporting([uid])} />
       {choosing && (
         <div className="kb-pickbar" role="toolbar" aria-label="选中的材料">
-          <span className="num">{picked.length ? `选了 ${picked.length} 份` : "点卡片选"}</span>
-          <button className="pith-link" disabled={!importable.length} title={importable.length ? "本机 PDF、网页文献页" : "选中的里面没有本机 PDF、网页文献页"} onClick={() => setImporting(importable.map((m) => m.uid))}>
+          <span className="num">{`选了 ${picked.length} 份`}</span>
+          <button className="pith-link" disabled={!importable.length} onClick={() => setImporting(importable.map((m) => m.uid))}>
             导入文献库{importable.length ? `（${importable.length}）` : ""}
           </button>
           <button className="pith-link" disabled={!picked.length} onClick={() => void removePicked()}>
@@ -280,7 +278,7 @@ function Card({ m, i, on, picked, onClick }: { m: Material; i: number; on: boole
     <span className="lbl">
       <KindIcon kind={m.kind} />
       {KIND_NAMES[m.kind]}
-      {m.missing && <em className="kc-gone">原文件不在了</em>}
+      {m.missing && <em className="kc-gone">丢失</em>}
     </span>
   );
   const tt = <span className={`tt w${m.stage}`}>{m.title}</span>;
@@ -304,7 +302,7 @@ function Card({ m, i, on, picked, onClick }: { m: Material; i: number; on: boole
           <span className="bx">
             {lbl}
             <span className="tx">{m.sub}</span>
-            <span className="chip">{m.sourceKind === "attachment" || m.toLibrary === "pdf" ? (m.passages > 0 ? "带页码 · 能引用" : "后台在读") : "带段落号 · 能引用"}</span>
+            <span className="chip">{m.sourceKind === "attachment" || m.toLibrary === "pdf" ? (m.passages > 0 ? "带页码" : "在读") : "带段落号"}</span>
           </span>
         </>
       );
@@ -369,7 +367,7 @@ function Card({ m, i, on, picked, onClick }: { m: Material; i: number; on: boole
           <span className="bx">
             {lbl}
             {tt}
-            <span className="chip">{m.passages > 0 ? "认出了字 · 能检索" : "没认出字"}</span>
+            <span className="chip">{m.passages > 0 ? "已识别" : "未识别"}</span>
             {mt}
           </span>
         </>
@@ -386,7 +384,7 @@ function Card({ m, i, on, picked, onClick }: { m: Material; i: number; on: boole
           <span className="bx">
             {lbl}
             {tt}
-            <span className="chip">已识别文字 · 能检索</span>
+            <span className="chip">已识别</span>
             {mt}
           </span>
         </>
@@ -506,7 +504,8 @@ function MaterialPanel({ m, kb, kbs, focus, onClose, onImport }: { m: Material |
     const last = m.kbs.length <= 1;
     const ok = await ui.confirm({
       title: `从「${from.name}」里拿掉？`,
-      message: last ? "它只在这一个库里：拿掉就没了。原来的书、调查、对话都还在。" : "别的库里还有它，只是这个库里不再有。",
+      // 只在这一个库里的拿掉就没了（原来的书、调查、对话还在）
+      message: last ? "不能撤销" : undefined,
       confirm: "拿掉",
       danger: last,
     });
@@ -545,34 +544,42 @@ function MaterialPanel({ m, kb, kbs, focus, onClose, onImport }: { m: Material |
             <span>{KIND_NAMES[m.kind]}</span>
           </p>
           {edit ? (
-            <input className="pith-field kb-title-in" value={title} onChange={(e) => setTitle(e.target.value)} />
+            <input
+              className="pith-field kb-title-in"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !(e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) void update(title, body, m.stage);
+                else if (e.key === "Escape") setEdit(false);
+              }}
+            />
           ) : (
             <h2 className={`w${m.stage}`}>{m.title}</h2>
           )}
           {m.sub && <p className="s">{m.sub}</p>}
-          {edit ? <textarea className="pith-field" value={body} onChange={(e) => setBody(e.target.value)} /> : reads ? <Original m={m} focus={focus} file={localPdf} /> : m.body && <p className="t selectable">{m.body}</p>}
-          {!edit && (pdf !== null || localPdf !== null) && m.passages === 0 && <p className="t kb-waiting">后台还在读这份 PDF（设置 › 知识库与检索 能看读到哪）。读完了就能在这里读原文，对话里也找得到、能引用。</p>}
+          {edit ? <textarea className="pith-field" value={body} onChange={(e) => setBody(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setEdit(false)} /> : reads ? <Original m={m} focus={focus} file={localPdf} /> : m.body && <p className="t selectable">{m.body}</p>}
+          {!edit && (pdf !== null || localPdf !== null) && m.passages === 0 && <p className="t kb-waiting">在读</p>}
           <p className="acts">
             {edit ? (
               <>
                 <button className="pith-button pith-sweep" onClick={() => void update(title, body, m.stage)}>
-                  完成
+                  存好
                 </button>
-                <button className="pith-button pith-button--quiet" onClick={() => setEdit(false)}>
-                  算了
+                <button className="pith-link" onClick={() => setEdit(false)} aria-label="不改了">
+                  <X size={16} />
                 </button>
               </>
             ) : (
               <>
-                {/* 只有第一个是主按钮：在阅读器里打开 › 打开这本书（对话）› 打开原文件 */}
+                {/* 只有第一个是主按钮：阅读 › 打开这本书（对话）› 打开原文件 */}
                 {pdf !== null && (
                   <button className="pith-button pith-sweep" onClick={() => read(pdf)}>
-                    在阅读器里打开 <i className="ar not-italic">→</i>
+                    阅读 <i className="ar not-italic">→</i>
                   </button>
                 )}
                 {localPdf !== null && (
                   <button className="pith-button pith-sweep" onClick={() => readFile(localPdf)}>
-                    在阅读器里打开 <i className="ar not-italic">→</i>
+                    阅读 <i className="ar not-italic">→</i>
                   </button>
                 )}
                 {origin && (
@@ -588,7 +595,7 @@ function MaterialPanel({ m, kb, kbs, focus, onClose, onImport }: { m: Material |
                 )}
                 {local && (
                   <button className={`pith-button ${pdf !== null || localPdf !== null || origin ? "pith-button--quiet" : "pith-sweep"}`} onClick={() => void api.kbOpenFile(m.uid).catch((e) => ui.notify(String(e), "error"))}>
-                    打开原文件 <i className="ar not-italic">↗</i>
+                    原文件 <i className="ar not-italic">↗</i>
                   </button>
                 )}
                 {m.url && (
@@ -631,7 +638,7 @@ function MaterialPanel({ m, kb, kbs, focus, onClose, onImport }: { m: Material |
                 <dt>原文件</dt>
                 <dd className="kb-file-path selectable" title={file.data.path}>
                   {file.data.path}
-                  {m.missing && <span className="kb-file-gone">{dateOf(m.missing)} 再导文件夹时不在了；存进来的那一份还在</span>}
+                  {m.missing && <span className="kb-file-gone">{dateOf(m.missing)} 丢失</span>}
                 </dd>
               </>
             )}
@@ -657,7 +664,7 @@ function MaterialPanel({ m, kb, kbs, focus, onClose, onImport }: { m: Material |
                 );
               })}
               {others.length > 0 && (
-                <Select value="" onChange={(v) => void link(v)} title="再放进一个知识库" render={() => "＋ 也放进…"}>
+                <Select value="" onChange={(v) => void link(v)} title="放进" render={() => "＋ 放进"}>
                   {others.map((k) => (
                     <option key={k.uid} value={k.uid}>
                       {k.name}
@@ -669,7 +676,7 @@ function MaterialPanel({ m, kb, kbs, focus, onClose, onImport }: { m: Material |
             {m.passages > 0 && (
               <>
                 <dt>检索</dt>
-                <dd className="num">切成 {m.passages} 块，对话里能找到、能引用</dd>
+                <dd className="num">{m.passages} 块</dd>
               </>
             )}
           </dl>
@@ -707,7 +714,7 @@ function Original({ m, focus, file }: { m: Material; focus: number | null; file:
       {v.passages.length > 0 && (v.units.length > 1 || hasPairs || name(v.unit) !== "正文") && (
       <div className="kb-read-bar">
         {v.units.length > 1 ? (
-          <Select value={String(v.unit)} onChange={(x) => setUnit(Number(x))} title="换一章" className="min-w-0">
+          <Select value={String(v.unit)} onChange={(x) => setUnit(Number(x))} title="章" className="min-w-0">
             {v.units.map((u, i) => (
               <option key={`${u.key}-${i}`} value={String(i)}>
                 {name(i)}
@@ -733,7 +740,7 @@ function Original({ m, focus, file }: { m: Material; focus: number | null; file:
           <div key={p.id} ref={p.id === v.focus ? focusRef : undefined} className={`kb-read-p ${p.id === v.focus ? "is-focus" : ""} ${p.role !== "body" ? "is-aside" : ""}`}>
             {(p.loc || p.key || p.page) &&
               (p.pdfPage !== null && (p.attachment !== null || file !== null) ? (
-                <button className="kb-read-loc kb-read-open num" title="在阅读器里打开这一页，亮出这一段" onClick={() => (p.attachment !== null ? read(p.attachment, p.pdfPage!, p.id) : readFile(file!, p.pdfPage!, p.id))}>
+                <button className="kb-read-loc kb-read-open num" onClick={() => (p.attachment !== null ? read(p.attachment, p.pdfPage!, p.id) : readFile(file!, p.pdfPage!, p.id))}>
                   {p.loc || [p.key, p.page && `第 ${p.page} 页`].filter(Boolean).join(" · ")} <i className="ar not-italic">↗</i>
                 </button>
               ) : (
@@ -754,29 +761,22 @@ function Original({ m, focus, file }: { m: Material; focus: number | null; file:
   );
 }
 
-/** 一份材料从哪来、怎么打开（文献库的 PDF 在面板里另有「在阅读器里打开」） */
+/** 一份材料从哪来、怎么打开（文献库的 PDF 在面板里另有「阅读」） */
 function originOf(m: Material): { label: string; target: Parameters<ReturnType<typeof useNav>["openChat"]>[0] } | null {
   const r = m.sourceRef;
-  if (m.sourceKind === "concept_text" && r) return { label: "打开这本书", target: { kind: "book", text: r, title: `读《${m.title}》` } };
+  if (m.sourceKind === "concept_text" && r) return { label: "打开书", target: { kind: "book", text: r, title: `读《${m.title}》` } };
   if (m.sourceKind === "research_run" && r) return { label: "看调查", target: { kind: "ref", skill: "research", ref: r, title: m.title } };
-  if (m.sourceKind === "concept_card" && r) return { label: "看这次研究", target: { kind: "ref", skill: "concept", ref: r.split("#")[0], title: m.title } };
-  if (m.conversation) return { label: "回到那段对话", target: { kind: "chat", uid: m.conversation } };
+  if (m.sourceKind === "concept_card" && r) return { label: "看研究", target: { kind: "ref", skill: "concept", ref: r.split("#")[0], title: m.title } };
+  if (m.conversation) return { label: "回对话", target: { kind: "chat", uid: m.conversation } };
   return null;
 }
 
-/** 种本机文件的结果写成一句：种下几份、更新了几份、已经有的几份、读不了的是哪几份、为什么 */
-function plantedSummary(got: KbFilePlanted[]): string {
-  const n = (s: KbFilePlanted["status"]) => got.filter((g) => g.status === s).length;
-  const parts = [
-    n("new") && `种下 ${n("new")} 份`,
-    n("library") && `${n("library")} 份 PDF 文献库里就有，种的是文献库那一份`,
-    n("updated") && `${n("updated")} 份改过了，换成了现在的样子`,
-    n("same") && `${n("same")} 份已经有了`,
-    n("kept") && `${n("kept")} 份已经导入文献库，原文件改过了，文献库里那份没换`,
-  ].filter(Boolean) as string[];
-  const failed = got.filter((g) => g.status === "failed");
-  if (failed.length) parts.push(`${failed.length} 份没种成：${failed.map((f) => f.error ?? f.name).join("；")}`);
-  return parts.join("；") || "没有种进来。";
+/** 种本机文件没种成的：后台给的原因（种成的不报，卡片墙上已经看得见） */
+function failedSummary(got: KbFilePlanted[]): string {
+  return got
+    .filter((g) => g.status === "failed")
+    .map((f) => f.error ?? f.name)
+    .join("；");
 }
 
 /** 种进来：能种的东西，或者自己写一条 */
@@ -796,6 +796,8 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
   /** 文件夹（1.3.0 第 5 期）：扫过的清单 */
   const [scan, setScan] = useState<KbFolderScan | null>(null);
   const folders = useQuery({ queryKey: ["kbFolders"], queryFn: api.kbFolders, staleTime: 0 });
+  /** 文件夹正在种：弹窗不能关（1.3.5 审查：以前 Esc、点外面关了，「停下」跟着没了，停不了，再开还能再种一遍） */
+  const [folderRunning, setFolderRunning] = useState(false);
   const planted = useMemo(() => new Set((have.data ?? []).map((m) => `${m.sourceKind}|${m.sourceRef}`)), [have.data]);
 
   const add = async (m: Partial<Material> & { kind: MaterialKind; title: string }, from?: Element | null) => {
@@ -822,9 +824,9 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
       const got = await api.kbPlantFiles(kb.uid, paths);
       nav.seed(from);
       await refreshAll();
-      const failed = got.filter((g) => g.status === "failed");
-      ui.notify(plantedSummary(got), failed.length ? "error" : "info");
-      if (!failed.length) onClose();
+      const failed = failedSummary(got);
+      if (failed) ui.notify(failed, "error");
+      else onClose();
     } catch (e) {
       ui.notify(String(e), "error");
     } finally {
@@ -849,10 +851,9 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
     if (!u) return;
     setBusy("url");
     try {
-      const [m, updated] = await api.kbPlantUrl(kb.uid, u);
+      await api.kbPlantUrl(kb.uid, u);
       nav.seed(from);
       await refreshAll();
-      ui.notify(updated ? `「${m.title}」以前种过，换成了现在的样子` : `种下了「${m.title}」`);
       onClose();
     } catch (e) {
       ui.notify(String(e), "error");
@@ -862,27 +863,28 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
   };
 
   // 按来源分组：文献库的 PDF 可能有几百份，能按标题、作者筛
-  const groups: [string, string, string][] = [
-    ["concept_text", "解析好的书", "还没有。文献库里给书的附件点「解析成文本」。"],
-    ["attachment", "文献库的 PDF", "文献库里的 PDF 都种进来了（或者还没有 PDF）。"],
-    ["research_run", "做完的调查", "还没有做完的调查。对话里用 /调查。"],
-    ["concept_card", "概念研究的卡片", "还没有。对话里用 /概念。"],
+  const groups: [string, string][] = [
+    ["concept_text", "解析好的书"],
+    ["attachment", "文献库的 PDF"],
+    ["research_run", "做完的调查"],
+    ["concept_card", "概念研究的卡片"],
   ];
   const needle = pdfQuery.trim().toLowerCase();
   return (
-    <Modal title={`种进「${kb.name}」`} onClose={onClose} width="w-[560px]">
+    <Modal title={`种进「${kb.name}」`} onClose={() => !folderRunning && onClose()} width="w-[560px]">
       {scan ? (
         <FolderPlant
           kb={kb}
           scan={scan}
+          onRunning={setFolderRunning}
           onBack={() => setScan(null)}
           onDone={async (got, from) => {
             nav.seed(from);
             await refreshAll();
             void qc.invalidateQueries({ queryKey: ["kbFolders"] });
-            const failed = got.planted.filter((g) => g.status === "failed");
-            const tail = [got.stopped && `停下了，还有 ${got.left} 份没种（再导一次接着种）`, got.missing && `${got.missing} 份原文件不在了，材料留着、卡片上标了出来`].filter(Boolean).join("；");
-            ui.notify([got.planted.length ? plantedSummary(got.planted) : "", tail].filter(Boolean).join("；") || "都是最新的。", failed.length ? "error" : "info");
+            // 种成的、停下的、丢失的都不报（卡片墙、卡片上的「丢失」看得见），没种成的才说
+            const failed = failedSummary(got.planted);
+            if (failed) ui.notify(failed, "error");
             onClose();
           }}
         />
@@ -891,7 +893,7 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
           <input
             className="pith-field"
             autoFocus
-            placeholder="网址，例如 https://…"
+            placeholder="网址"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             onKeyDown={(e) => {
@@ -909,8 +911,8 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
         </div>
       ) : write ? (
         <div className="space-y-3">
-          <input className="pith-field" autoFocus placeholder={write === "excerpt" ? "出处，例如：Stigler 1951 的摘抄" : "标题"} value={title} onChange={(e) => setTitle(e.target.value)} />
-          <textarea className="pith-field" placeholder={write === "excerpt" ? "摘下来的原话" : "写点什么"} value={body} onChange={(e) => setBody(e.target.value)} />
+          <input className="pith-field" autoFocus placeholder={write === "excerpt" ? "出处" : "标题"} value={title} onChange={(e) => setTitle(e.target.value)} />
+          <textarea className="pith-field" placeholder={write === "excerpt" ? "原话" : "正文"} value={body} onChange={(e) => setBody(e.target.value)} />
           <div className="flex justify-end gap-2">
             <button className="pith-button pith-button--quiet" onClick={() => setWrite(null)}>
               返回
@@ -931,10 +933,10 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
         <div className="space-y-4">
           <div className="flex flex-wrap gap-2">
             <button className="pith-button pith-button--quiet" onClick={() => setWrite("note")}>
-              写一条笔记
+              笔记
             </button>
             <button className="pith-button pith-button--quiet" onClick={() => setWrite("excerpt")}>
-              记一条摘抄
+              摘抄
             </button>
             <button className="pith-button pith-button--quiet" disabled={busy === "files"} onClick={(e) => void pickFiles(e.currentTarget)}>
               {busy === "files" ? "在读…" : "本机文件…"}
@@ -953,25 +955,27 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
                 {(folders.data ?? []).map((f) => (
                   <button key={f.path} disabled={!f.exists || busy === "folder"} title={f.path} onClick={() => void scanFolder(f.path)} className={f.exists ? "" : "opacity-50"}>
                     {f.name}
-                    <span>{f.exists ? `${f.files} 份${f.missing ? ` · ${f.missing} 份不在了` : ""} · ${dateOf(f.plantedAt ?? f.addedAt)} · 再导一次` : "文件夹不在了"}</span>
+                    <span>{f.exists ? `${f.files} 份${f.missing ? ` · 丢失 ${f.missing}` : ""} · ${dateOf(f.plantedAt ?? f.addedAt)}` : "丢失"}</span>
                   </button>
                 ))}
               </div>
             </section>
           )}
-          {groups.map(([source, name, empty]) => {
+          {groups.map(([source, name]) => {
             const all = (cand.data ?? []).filter((c) => c.sourceKind === source);
             const rows = source === "attachment" && needle ? all.filter((c) => `${c.title} ${c.sub}`.toLowerCase().includes(needle)) : all;
+            // 这一类一份都没有：整节不出
+            if (all.length === 0) return null;
             return (
               <section key={source}>
                 <p className="set-h3 !mt-2">
                   {name}
                   {source === "attachment" && all.length > 8 && (
-                    <input className="pith-field kb-plant-find" placeholder={`在 ${all.length} 份里找`} value={pdfQuery} onChange={(e) => setPdfQuery(e.target.value)} />
+                    <input className="pith-field kb-plant-find" placeholder="搜索" value={pdfQuery} onChange={(e) => setPdfQuery(e.target.value)} />
                   )}
                 </p>
                 {rows.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">{all.length > 0 ? "没有对得上的。" : empty}</p>
+                  <p className="text-xs text-muted-foreground">没有</p>
                 ) : (
                   <div className="qcard-list !mt-0 max-h-56 overflow-y-auto">
                     {rows.map((c) => {
@@ -996,7 +1000,7 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
 }
 
 /** 文件夹的清单：要读的（新的、改过的）、没改的、每种几份、原文件不在了的、跳过的和为什么；「种进」一份一份种、能停 */
-function FolderPlant({ kb, scan, onBack, onDone }: { kb: KnowledgeBase; scan: KbFolderScan; onBack: () => void; onDone: (got: Awaited<ReturnType<typeof api.kbFolderPlant>>, from: Element | null) => void }) {
+function FolderPlant({ kb, scan, onBack, onDone, onRunning }: { kb: KnowledgeBase; scan: KbFolderScan; onBack: () => void; onDone: (got: Awaited<ReturnType<typeof api.kbFolderPlant>>, from: Element | null) => void; onRunning: (running: boolean) => void }) {
   const ui = useUi();
   const [progress, setProgress] = useState<KbFolderProgress | null>(null);
   const [stopping, setStopping] = useState(false);
@@ -1014,6 +1018,8 @@ function FolderPlant({ kb, scan, onBack, onDone }: { kb: KnowledgeBase; scan: Kb
   const fresh = scan.todo.filter((t) => t.status === "new").length;
   const changed = scan.todo.length - fresh;
   const running = progress !== null;
+  useEffect(() => onRunning(running), [running, onRunning]);
+  useEffect(() => () => onRunning(false), [onRunning]);
   const go = async (from: Element | null) => {
     setProgress({ folder: scan.folder, done: 0, total: scan.todo.length, name: "" });
     try {
@@ -1023,16 +1029,20 @@ function FolderPlant({ kb, scan, onBack, onDone }: { kb: KnowledgeBase; scan: Kb
       setProgress(null);
     }
   };
-  const label = scan.todo.length ? `种进 ${scan.todo.length} 份` : scan.missing.length ? "标出不在了的" : "都是最新的";
+  const label = scan.todo.length ? `种进 ${scan.todo.length} 份` : scan.missing.length ? "标出丢失" : "都是最新的";
   return (
     <div className="kb-folder">
       <p className="kb-folder-head">{scan.name || scan.folder}</p>
       <p className="kb-folder-path">{scan.folder}</p>
-      <p className="kb-folder-sum">
-        {scan.todo.length ? `要读 ${scan.todo.length} 份` : "没有要读的"}
-        {scan.known && scan.todo.length > 0 && `（新的 ${fresh}、改过的 ${changed}）`}
-        {scan.same > 0 && `；${scan.same} 份种过、没改`}
-        {scan.missing.length > 0 && `；${scan.missing.length} 份原文件不在了（材料留着，卡片上标出来）`}
+      <p className="kb-folder-sum num">
+        {[
+          scan.todo.length > 0 && `要读 ${scan.todo.length}`,
+          scan.known && scan.todo.length > 0 && `新 ${fresh} · 改 ${changed}`,
+          scan.same > 0 && `没改 ${scan.same}`,
+          scan.missing.length > 0 && `丢失 ${scan.missing.length}`,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
       </p>
       {/* 每种几份只在第一次导这个文件夹时列（再导时只关心要读的那几份） */}
       {scan.kinds.length > 0 && !scan.known && (
@@ -1056,7 +1066,7 @@ function FolderPlant({ kb, scan, onBack, onDone }: { kb: KnowledgeBase; scan: Kb
       )}
       {scan.missing.length > 0 && (
         <details className="kb-folder-more">
-          <summary>原文件不在了的 {scan.missing.length} 份</summary>
+          <summary>丢失 {scan.missing.length}</summary>
           <ul>
             {scan.missing.map((g) => (
               <li key={g.rel}>
@@ -1069,7 +1079,7 @@ function FolderPlant({ kb, scan, onBack, onDone }: { kb: KnowledgeBase; scan: Kb
       )}
       {scan.skipped.length > 0 && (
         <details className="kb-folder-more">
-          <summary>跳过的 {scan.skipped.length} 个</summary>
+          <summary>跳过 {scan.skipped.length}</summary>
           <ul>
             {scan.skipped.map((g) => (
               <li key={g.rel}>
@@ -1101,7 +1111,7 @@ function FolderPlant({ kb, scan, onBack, onDone }: { kb: KnowledgeBase; scan: Kb
               void api.kbFolderStop();
             }}
           >
-            {stopping ? "种完这一份就停…" : "停下"}
+            {stopping ? "在停…" : "停下"}
           </button>
         ) : (
           <button className="pith-button pith-button--quiet" onClick={onBack}>
@@ -1132,22 +1142,10 @@ function ToLibrary({ kb, mats, onClose }: { kb: KnowledgeBase; mats: Material[];
       const got = await api.kbToLibrary(kb.uid, [...pdfs, ...papers].map((m) => m.uid), collection ? Number(collection) : null);
       await qc.invalidateQueries({ queryKey: ["materials"] });
       for (const k of ["items", "overview", "collections", "kbs", "item"]) void qc.invalidateQueries({ queryKey: [k] });
-      const n = (st: KbImported["status"]) => got.filter((g) => g.status === st).length;
-      const cost = got.reduce((a, g) => a + g.costUsd, 0);
-      const fetched = got.filter((g) => g.pdf).length;
+      // 导成的不报（卡片上有了「文献库」），没导成的才说后台给的原因
       const failed = got.filter((g) => g.status === "failed");
-      const notes = got.filter((g) => g.status !== "failed" && g.note).map((g) => `「${g.title}」${g.note!.replace(/。$/, "")}`);
-      const parts = [
-        n("new") && `建了 ${n("new")} 条文献`,
-        n("joined") && `${n("joined")} 份加到了文献库里同一个 DOI 的条目`,
-        n("same") && `${n("same")} 份文献库里本来就有`,
-        fetched && `取回了 ${fetched} 份 PDF，种进了「${kb.name}」`,
-        cost > 0 && `模型读第一页花了 $${cost.toFixed(4)}`,
-        failed.length && `${failed.length} 份没导成：${failed.map((f) => (f.note ?? "").replace(/。$/, "")).join("；")}`,
-        ...notes,
-      ].filter(Boolean) as string[];
       const first = got.find((g) => g.item !== null)?.item ?? null;
-      ui.notify(parts.join("；") || "没有导入。", failed.length ? "error" : "info", first !== null ? { label: "去文献库", onClick: () => nav.openItem(first) } : undefined);
+      if (failed.length) ui.notify(failed.map((f) => f.note ?? f.title).join("；"), "error", first !== null ? { label: "去文献库", onClick: () => nav.openItem(first) } : undefined);
       onClose(true);
     } catch (e) {
       ui.notify(String(e), "error");
@@ -1162,12 +1160,6 @@ function ToLibrary({ kb, mats, onClose }: { kb: KnowledgeBase; mats: Material[];
   return (
     <Modal title="导入文献库" onClose={() => !busy && onClose(false)} width="w-[520px]">
       <div className="space-y-3">
-        {pdfs.length > 0 && (
-          <p className="kb-folder-sum !mt-0">
-            本机 PDF {pdfs.length} 份：认出 DOI 的照「联网补全」补字段，认不出的让对话的默认模型读第一页（每份几分钱以内）。导入以后能标注，知识库里的编号不变。
-          </p>
-        )}
-        {papers.length > 0 && <p className="kb-folder-sum !mt-0">网页文献页 {papers.length} 个：用网页里的题名、作者、DOI 建条目；有 PDF 的取回当附件，也种进「{kb.name}」。</p>}
         <ul className="kb-folder-list">
           {[...pdfs, ...papers].map((m) => (
             <li key={m.uid}>
@@ -1178,8 +1170,8 @@ function ToLibrary({ kb, mats, onClose }: { kb: KnowledgeBase; mats: Material[];
         </ul>
         <label className="kb-to-col">
           <span>新条目放进</span>
-          <Select value={collection} onChange={setCollection} title="新条目放进哪个集合">
-            <option value="">不放进集合</option>
+          <Select value={collection} onChange={setCollection} title="集合">
+            <option value="">不放</option>
             {flat.map((c) => (
               <option key={c.id} value={String(c.id)}>
                 {"　".repeat(depth(c.id))}
@@ -1189,9 +1181,6 @@ function ToLibrary({ kb, mats, onClose }: { kb: KnowledgeBase; mats: Material[];
           </Select>
         </label>
         <div className="flex justify-end gap-2">
-          <button className="pith-button pith-button--quiet" disabled={busy} onClick={() => onClose(false)}>
-            算了
-          </button>
           <button className="pith-button pith-sweep" disabled={busy || !(pdfs.length + papers.length)} onClick={() => void run()}>
             {busy ? "在导…" : `导入 ${pdfs.length + papers.length} 份`}
           </button>

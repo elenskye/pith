@@ -365,14 +365,21 @@ pub fn forget(c: &Connection, folder: &str) -> Result<(), String> {
 
 /// 种一份本机文件（读在锁外面，存在锁里、一个事务）；种不了的写明为什么
 pub fn plant_one(state: &crate::AppState, kb: &str, p: &str) -> files::Planted {
+    plant_one_with(state, kb, p, &std::cell::Cell::new(false))
+}
+
+/// 一批里种几份：`backed` 记这一批做过「导入前」备份没有（1.3.5 审查：以前每本 EPUB 各做一份整库备份，
+/// 种一个有好几本书的文件夹要写好几份、卡住界面，还把这一批开头的那份备份挤掉了）
+pub fn plant_one_with(state: &crate::AppState, kb: &str, p: &str, backed: &std::cell::Cell<bool>) -> files::Planted {
     let path = PathBuf::from(p);
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(p).to_string();
     let done = files::read(&path).and_then(|r| {
         files::store_at(&state.paths.root).put(&r.bytes, &r.ext)?;
         state.with_db(|c| {
             // 书（EPUB）照概念研究的规矩先做一份「导入前」备份：要在事务外面（`VACUUM INTO` 不能在事务里跑）
-            if r.book.is_some() {
+            if r.book.is_some() && !backed.get() {
                 crate::import::backup_before(c, &state.paths.backups)?;
+                backed.set(true);
             }
             let tx = crate::common::Tx::begin(c)?;
             let planted = files::plant(c, &state.paths.root, &r, kb, &crate::text::now_iso())?;
@@ -409,6 +416,8 @@ pub fn plant_all(state: &crate::AppState, folder: &str, kb: &str, paths: &[Strin
     let total = paths.len();
     let mut planted = Vec::new();
     let mut stopped = false;
+    // 开头已经备份过了
+    let backed = std::cell::Cell::new(true);
     for p in paths {
         if stop.load(std::sync::atomic::Ordering::SeqCst) {
             stopped = true;
@@ -416,7 +425,7 @@ pub fn plant_all(state: &crate::AppState, folder: &str, kb: &str, paths: &[Strin
         }
         let name = Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p).to_string();
         progress(planted.len(), total, &name);
-        planted.push(plant_one(state, kb, p));
+        planted.push(plant_one_with(state, kb, p, &backed));
     }
     progress(planted.len(), total, "");
     let missing = state.with_db(|c| {

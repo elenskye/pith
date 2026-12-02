@@ -26,7 +26,7 @@ export function ConceptSidebar({ at, onAt }: { at: ConceptAt; onAt: (at: Concept
   const runs = useQuery({ queryKey: ["conceptRuns", at.text], queryFn: () => api.conceptRunsList(at.text!), enabled: !!at.text, staleTime: 0 });
 
   const remove = async (r: ConceptRunSummary) => {
-    const ok = await ui.confirm({ title: "删除这次研究？", message: `「${r.skillTitle}：${r.label.slice(0, 40)}」和它的 ${r.cards.length} 张卡片。已经加入文献库的来源不受影响。`, confirm: "删除", danger: true });
+    const ok = await ui.confirm({ title: "删除这次研究？", message: "不能撤销", confirm: "删除", danger: true });
     if (!ok) return;
     try {
       await api.conceptRunDelete(r.uid);
@@ -44,7 +44,7 @@ export function ConceptSidebar({ at, onAt }: { at: ConceptAt; onAt: (at: Concept
 
   const runItems = (list: ConceptRunSummary[]) =>
     list.map((r) => {
-      const menu = (e: React.MouseEvent) => ui.menu(e, [{ label: "删除这次研究…", danger: true, onClick: () => void remove(r) }]);
+      const menu = (e: React.MouseEvent) => ui.menu(e, [{ label: "删除…", danger: true, onClick: () => void remove(r) }]);
       return (
         <div key={r.uid}>
           <NavItem
@@ -80,12 +80,11 @@ export function ConceptSidebar({ at, onAt }: { at: ConceptAt; onAt: (at: Concept
     <SideNav title="概念">
       <NavItem icon={<BookOpenText size={14} />} label="书" active={!at.text} onClick={() => onAt({ text: null, unit: null, run: null, card: null })} />
       {texts.error && <p className="selectable px-2 text-xs text-destructive">{String(texts.error)}</p>}
-      {texts.data && books.length === 0 && <p className="px-2 py-1 text-xs text-muted-foreground">还没有解析过的书。在文献库里选一条有 EPUB / PDF 附件的文献，点附件上的「解析成文本」。</p>}
       {books.map((b) => (
         <div key={b.uid} className="mt-1">
           <NavItem
             label={b.title || b.itemTitle || "（无标题）"}
-            sub={[b.language === "zh" ? "中文" : "英文", b.translationUid ? "有对齐的中译" : null, b.hasPages ? "有页码" : null].filter(Boolean).join(" · ")}
+            sub={[b.language === "zh" ? "中文" : "英文", b.translationUid ? "有中译" : null, b.hasPages ? "有页码" : null].filter(Boolean).join(" · ")}
             active={at.text === b.uid && at.unit === null && !at.run}
             onClick={() => onAt({ text: b.uid, unit: null, run: null, card: null })}
           />
@@ -100,9 +99,9 @@ export function ConceptSidebar({ at, onAt }: { at: ConceptAt; onAt: (at: Concept
                     title={u.label}
                     right={
                       u.aligned === false ? (
-                        <Badge tone="warn" title="这一章没有对齐的中译：译本里找不到这一章，或者两边差得太远">未对齐</Badge>
+                        <Badge tone="warn">未对齐</Badge>
                       ) : u.low ? (
-                        <Badge tone="warn" title={u.method === "fitted" ? "这一章中英分段不同，是自动对齐的，把握不大，个别段落可能对错了" : "这一章中英段数相同，但有些段落长短对不上，中间可能错开了"}>对齐存疑</Badge>
+                        <Badge tone="warn">对齐存疑</Badge>
                       ) : undefined
                     }
                     active={at.unit === u.index && !at.run}
@@ -113,7 +112,7 @@ export function ConceptSidebar({ at, onAt }: { at: ConceptAt; onAt: (at: Concept
               ))}
               {others.length > 0 && (
                 <>
-                  <NavLabel>其他（问题、追踪、反方、推演）</NavLabel>
+                  <NavLabel>其他</NavLabel>
                   {runItems(others)}
                 </>
               )}

@@ -24,13 +24,10 @@ export function AnnotationList({ list, readonly, selected, fresh, onJump, onDele
         标注
         <span className="ml-1.5 text-muted-foreground tabular-nums">{list.length}</span>
       </div>
-      {readonly && <p className="border-b bg-muted px-3 py-2 text-xs text-muted-foreground">{readonly}</p>}
+      {/* 只读的原因（readonly 是后台给的一句话）不上界面，只标「只读」 */}
+      {readonly && <p className="border-b bg-muted px-3 py-2 text-xs text-muted-foreground">只读</p>}
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
-        {list.length === 0 ? (
-          <p className="px-2 py-6 text-center text-xs leading-relaxed text-muted-foreground">
-            {readonly ? "没有标注" : "选中文字，点一个颜色就能高亮。工具栏里还有下划线、删除线、便签、文本框、手绘和形状。标注只存在库里，PDF 原文件不动。"}
-          </p>
-        ) : (
+        {list.length > 0 && (
           <ul className="space-y-2">
             {list.map((a) => (
               <Card key={a.id} a={a} selected={a.id === selected} fresh={a.id === fresh} onJump={onJump} onDelete={onDelete} onCopy={onCopy} />
@@ -55,15 +52,15 @@ function Card({ a, selected, fresh, onJump, onDelete, onCopy }: { a: Annotation;
       style={{ borderLeft: `3px solid ${color}` }}
     >
       <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-        <button onClick={() => onJump(a)} className="hover:text-foreground hover:underline" title="跳到这里">
+        <button onClick={() => onJump(a)} className="hover:text-foreground hover:underline">
           第 {page} 页
         </button>
         <span>· {kindLabel(a.kind)}</span>
         {a.authorName && <span className="truncate">· {a.authorName}</span>}
-        {a.isExternal && <span title="来自 PDF 文件本身，只读">· PDF 自带</span>}
+        {a.isExternal && <span>· PDF 自带</span>}
       </div>
       {a.kind === "text" && a.editable ? (
-        <EditableText value={a.text} onSave={(v) => update({ text: v })} multiline placeholder="写在框里的字…" startEditing={fresh} className="mt-1 text-[12.5px] leading-relaxed" />
+        <EditableText value={a.text} onSave={(v) => update({ text: v })} multiline placeholder="文字" startEditing={fresh} className="mt-1 text-[12.5px] leading-relaxed" />
       ) : a.text !== null &&
         (selected && a.editable ? (
           <EditableText value={a.text} onSave={(v) => update({ text: v })} multiline className="mt-1 text-[12.5px] leading-relaxed" />
@@ -72,7 +69,7 @@ function Card({ a, selected, fresh, onJump, onDelete, onCopy }: { a: Annotation;
         ))}
       <div className="mt-1 text-xs" onClick={(e) => selected && e.stopPropagation()}>
         {a.editable ? (
-          <EditableText value={a.comment} onSave={(v) => update({ comment: v })} multiline placeholder="添加评论…" startEditing={fresh && a.kind !== "text"} className="leading-relaxed" />
+          <EditableText value={a.comment} onSave={(v) => update({ comment: v })} multiline placeholder="评论" startEditing={fresh && a.kind !== "text"} className="leading-relaxed" />
         ) : (
           a.comment && <p className="selectable leading-relaxed whitespace-pre-wrap">{a.comment}</p>
         )}
@@ -93,8 +90,8 @@ function Card({ a, selected, fresh, onJump, onDelete, onCopy }: { a: Annotation;
               <button
                 key={c.value}
                 onClick={() => c.value !== color && void update({ color: c.value })}
-                title={`改成${c.label}色`}
-                aria-label={`改成${c.label}色`}
+                title={`${c.label}色`}
+                aria-label={`${c.label}色`}
                 className={`size-3.5 rounded-full border border-black/10 ${c.value === color ? "ring-2 ring-ring ring-offset-1 ring-offset-background" : ""}`}
                 style={{ background: c.value }}
               />
@@ -102,12 +99,12 @@ function Card({ a, selected, fresh, onJump, onDelete, onCopy }: { a: Annotation;
           <span className="flex-1" />
           <span className="text-[11px] text-muted-foreground">{formatTime(a.updatedAt)}</span>
           {a.text && (
-            <button onClick={() => onCopy(a)} title="复制摘录（带页码）" aria-label="复制摘录" className="rounded p-1 hover:bg-muted">
+            <button onClick={() => onCopy(a)} title="复制" aria-label="复制" className="rounded p-1 hover:bg-muted">
               <Copy size={13} />
             </button>
           )}
           {a.editable && (
-            <button onClick={() => onDelete(a.id)} title="删除（可撤销）" aria-label="删除标注" className="rounded p-1 text-destructive hover:bg-muted">
+            <button onClick={() => onDelete(a.id)} title="删除" aria-label="删除" className="rounded p-1 text-destructive hover:bg-muted">
               <Trash2 size={13} />
             </button>
           )}

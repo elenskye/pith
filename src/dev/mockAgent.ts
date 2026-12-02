@@ -70,7 +70,7 @@ function status(): AgentStatus {
 function estimate(inputTokens: number, typicalOutput: number, maxOutput: number): AgentEstimate {
   const typicalUsd = (inputTokens * PRICE.input + typicalOutput * PRICE.output) / 1e6;
   const maxUsd = (inputTokens * 1.1 * PRICE.input + maxOutput * PRICE.output) / 1e6;
-  return { model: MODEL, inputTokens, typicalUsd, maxUsd, budgetUsd, monthSpentUsd: monthSpent(), withinBudget: monthSpent() + maxUsd <= budgetUsd };
+  return { model: MODEL, provider: "Anthropic", inputTokens, typicalUsd, maxUsd, budgetUsd, monthSpentUsd: monthSpent(), withinBudget: monthSpent() + maxUsd <= budgetUsd };
 }
 
 function record(purpose: string, input: number, output: number): AgentCall {

@@ -326,3 +326,36 @@ fn add_and_rename_attachments() {
     assert!(attachment_add(&c, &root, None, &dir.join("missing.pdf")).is_err());
     assert!(attachment_add(&c, &root, Some(999), &src).is_err());
 }
+
+#[test]
+fn emptying_trash_with_a_trashed_child_and_its_parent_and_kb_detach() {
+    // 1.3.5 审查：子附件先进回收站、后来所属文献也进回收站，「清空回收站」以前在查子附件的父条目时整批回滚
+    let e = zotero_env("edit-trash-cascade");
+    let c = &e.c;
+    let att12 = id_of(c, "attachments", "ATT00012");
+    let j5 = id_of(c, "items", "JRNL0005");
+    // 种进知识库：永久删掉以后，材料要和这个附件号摘开（附件号会被下一个新附件重用）
+    let kb = crate::kb::store::kb_create(c, "论文", "", "2026-12-02T00:00:00Z").unwrap();
+    c.execute(
+        "INSERT INTO kb_materials (uid, kb_id, kind, title, source_kind, source_ref, created_at, tended_at)
+         SELECT 'm-att12', id, 'full', 'trashed.pdf', 'attachment', ?1, '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z' FROM knowledge_bases WHERE uid = ?2",
+        params![att12.to_string(), kb],
+    )
+    .unwrap();
+    c.execute("INSERT INTO passages (material_id, seq, text, attachment_id, pdf_page) SELECT id, 1, '第一页', ?1, 1 FROM kb_materials WHERE uid = 'm-att12'", params![att12]).unwrap();
+    trash(c, &[Target { kind: Kind::Attachment, id: att12 }]).unwrap();
+    trash(c, &[Target::item(j5)]).unwrap();
+    let (report, refs) = empty_trash(c, &e.paths.backups, &e.paths.attachments).unwrap();
+    assert!(report.records >= 2);
+    assert!(refs.contains(&DocRef::item(j5)));
+    assert_eq!(one::<i64>(c, &format!("SELECT COUNT(*) FROM attachments WHERE id = {att12}")), 0);
+    assert_eq!(library::overview(c).unwrap().trash, 0);
+    // 材料还在、块还在，但不再指着这个附件号
+    assert_eq!(one::<String>(c, &format!("SELECT source_kind FROM kb_materials WHERE source_ref = '{att12}'")), crate::kb::pdf::GONE);
+    assert_eq!(one::<i64>(c, &format!("SELECT COUNT(*) FROM passages WHERE attachment_id = {att12}")), 0);
+    assert_eq!(one::<i64>(c, "SELECT COUNT(*) FROM passages WHERE text = '第一页'"), 1);
+    // 再切块（材料改了、后台读完一份同号的新 PDF）也不动它的块
+    let m: i64 = one(c, &format!("SELECT id FROM kb_materials WHERE source_ref = '{att12}'"));
+    crate::kb::passages::sync(c, m).unwrap();
+    assert_eq!(one::<i64>(c, "SELECT COUNT(*) FROM passages WHERE text = '第一页'"), 1);
+}

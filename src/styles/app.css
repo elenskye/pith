@@ -571,7 +571,7 @@
 
 /* ---------- 设置：常驻的枝桠 + 一页 ---------- */
 .set { position: absolute; inset: 0; display: grid; grid-template-columns: 280px minmax(0, 1fr); }
-.set-nav { position: relative; height: 100%; overflow: clip; }
+.set-nav { position: relative; height: 100%; overflow-x: clip; overflow-y: auto; scrollbar-width: none; }
 .set-nav .br-svg path { animation: br-draw .6s var(--out) forwards; animation-delay: var(--d); }
 .set-nav .br-svg .main { animation-duration: .8s; }
 @keyframes br-draw { to { stroke-dashoffset: 0; } }
@@ -586,6 +586,7 @@
 .set-k { font: 700 12.5px/1 var(--font-sans); letter-spacing: .07em; color: var(--color-second); }
 .set-h2 { margin-top: 12px; font: 600 clamp(36px, 3.6vw, 48px)/1.1 var(--font-serif); }
 .set-line { margin-top: 6px; margin-bottom: 26px; font: 300 20px/1.35 var(--font-serif); color: var(--color-text-3); }
+.set-h2-page { margin-bottom: 34px; }
 .set-h3 { margin: 34px 0 12px; font: 700 11.5px/1 var(--font-sans); letter-spacing: .12em; color: var(--color-text-4); }
 .set-block { padding-top: 26px; margin-top: 30px; border-top: 1px solid var(--color-line); }
 .set-block:first-of-type { margin-top: 0; padding-top: 0; border-top: 0; }
@@ -689,13 +690,20 @@
 
 /* ---------- 设置 › API 接口、用量与费用（1.1.0 照 R1 重画的「模型与费用」，1.3.4 分成三页） ---------- */
 .mdl { max-width: 860px; }
-.mdl-mock { margin-bottom: 24px; padding: 10px 14px; border-radius: var(--radius-m); background: var(--color-tint); font-size: 13px; line-height: 1.6; color: var(--color-text-3); }
+.mdl-mock { display: inline-block; margin-bottom: 20px; padding: 2px 10px; border-radius: var(--radius-pill); background: var(--color-tint); font-size: 12px; line-height: 1.6; color: var(--color-text-3); }
 .mdl-spend { display: grid; grid-template-columns: auto 1fr 260px; align-items: center; gap: 34px; padding: 8px 0 26px; border-bottom: 1px solid var(--color-line); }
 .mdl-big { margin-top: 10px; font: 300 64px/1 var(--font-serif); letter-spacing: -.02em; color: var(--color-text); }
 .mdl-of { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; font-size: 14px; color: var(--color-text-3); }
 .mdl-budget { display: inline-flex; align-items: center; gap: 8px; }
 .mdl-budget input { width: 76px; height: 30px; }
 .mdl-hint { margin-top: 10px; max-width: 520px; font-size: 13px; line-height: 1.6; color: var(--color-text-4); }
+.mdl-cur { flex: none; font: 400 13px/1 var(--font-serif); color: var(--color-text-4); }
+.mdl-dot { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--color-text-4); }
+.mdl-dot::before { content: ""; width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--color-line-2); }
+.mdl-dot.is-on::before { background: var(--color-accent); box-shadow: none; }
+.mdl-x { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: var(--color-text-4); transition: color .2s, background .2s; }
+.mdl-x:hover { color: var(--color-text); background: var(--color-tint); }
+.mdl-cmd { grid-column: 1 / -1; justify-self: start; padding: 2px 8px; border-radius: 5px; background: var(--color-tint); font: 12.5px/1.6 var(--font-mono, ui-monospace, monospace); color: var(--color-text-2); }
 .mdl-warn { margin-top: 10px; font-size: 13px; color: var(--color-coral); }
 .mdl-spend-side .use-days { margin-top: 0; }
 .mdl-slices { margin-top: 16px; display: grid; gap: 8px; }
@@ -705,7 +713,6 @@
 @keyframes use-grow { from { transform: scaleX(0); } }
 .mdl-cache { margin-top: 14px; font-size: 13px; color: var(--color-text-3); }
 .mdl-cache b { margin: 0 4px; color: var(--color-text); }
-.mdl-cache span { display: block; margin-top: 2px; font-size: 12px; color: var(--color-text-4); }
 .mdl-key { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 20px; padding: 16px 0; border-bottom: 1px solid var(--color-line); }
 .mdl-key-name { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
 .mdl-key-name i { flex: none; width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--color-line-2); transform: translateY(-1px); transition: background .3s, box-shadow .3s; }
@@ -716,13 +723,7 @@
 .mdl-key-form { display: flex; align-items: center; gap: 8px; }
 .mdl-key-form input { width: 260px; height: 34px; }
 .mdl-key-form .mdl-loc { width: 120px; }
-.mdl-key.is-vertex { grid-template-columns: 1fr; }
 .mdl-key.is-vertex .mdl-key-form input:first-child { width: 300px; }
-.mdl-adc { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; color: var(--color-text-4); }
-.mdl-adc > span { display: inline-flex; align-items: center; gap: 6px; }
-.mdl-adc > span::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--color-line-2); }
-.mdl-adc > span.is-on::before { background: var(--color-accent); }
-.mdl-adc code { padding: 2px 8px; border-radius: 5px; background: var(--color-tint); font: 12.5px/1.6 var(--font-mono, ui-monospace, monospace); color: var(--color-text-2); }
 .mdl-calls { display: grid; }
 .mdl-call { display: grid; grid-template-columns: 96px 70px minmax(0, 1fr) 170px 64px; align-items: baseline; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--color-line); font-size: 13px; color: var(--color-text-3); }
 .mdl-call .mdl-call-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-2); }
@@ -753,7 +754,6 @@
 .mdl-prov.is-off .mdl-key-name b { color: var(--color-text-3); }
 .mdl-prov-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin: -6px 0 6px 20px; font-size: 12.5px; color: var(--color-text-4); }
 .mdl-free { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--color-text-2); }
-.mdl-free em { font-style: normal; font-size: 12px; color: var(--color-text-4); }
 @media (max-width: 1100px) {
   .mdl-def { grid-template-columns: 120px minmax(0, 1fr); }
   .mdl-def .mdl-brief { grid-column: 2; }
@@ -761,7 +761,6 @@
 
 /* ---------- 设置 › 模型预设（1.3.4，decisions/0051）：模型、预设一行一个，「改」在原地展开；用在哪一格一个选框 ---------- */
 .mdl.prs { max-width: 980px; }
-.prs .mdl-hint { margin: -2px 0 14px; }
 .prs-list { display: grid; }
 .prs-rate { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; padding: 0 0 12px; font-size: 13px; color: var(--color-text-3); }
 .prs-rate b { font: 400 16px/1 var(--font-serif); color: var(--color-text); }
@@ -779,8 +778,7 @@
 .prs-line .pith-link { justify-self: end; font-size: 13px; }
 .prs-used { display: flex; flex-wrap: wrap; gap: 4px; }
 .prs-used i { padding: 1px 8px; border-radius: var(--radius-pill); background: var(--color-tint); font-style: normal; font-size: 11.5px; color: var(--color-accent-text); }
-.prs-note { margin: -6px 0 14px 4px; max-width: 660px; font-size: 13px; line-height: 1.65; color: var(--color-text-3); }
-.prs-need { margin: -8px 0 12px 4px; font-size: 12.5px; color: var(--color-coral); }
+.prs-need { margin-left: 8px; font-size: 12px; color: var(--color-coral); }
 .prs-add { justify-self: start; margin-top: 14px; padding: 6px 0; font-size: 13.5px; color: var(--color-accent-text); transition: transform .3s var(--spring); }
 .prs-add:hover:not(:disabled) { transform: translateX(2px); }
 .prs-add:disabled { color: var(--color-text-4); }
@@ -811,9 +809,8 @@
 .prs-del:disabled { color: var(--color-text-4); }
 /* 用在哪 */
 .prs-slots { display: grid; }
-.prs-slot { display: grid; grid-template-columns: 168px minmax(220px, 300px) minmax(0, 1fr); align-items: center; gap: 8px 20px; padding: 11px 0; border-top: 1px solid color-mix(in srgb, var(--color-line) 70%, transparent); }
-.prs-hint { font-size: 12.5px; line-height: 1.55; color: var(--color-text-4); }
-/* 选预设的下拉框：每一项下面一行模型、想多深、价，再一行说明 */
+.prs-slot { display: grid; grid-template-columns: 168px minmax(220px, 320px); align-items: center; gap: 8px 20px; padding: 11px 0; border-top: 1px solid color-mix(in srgb, var(--color-line) 70%, transparent); }
+/* 选预设的下拉框：每一项下面一行模型、想多深、价（1.3.5 不再列备注） */
 .prs-menu { min-width: 390px; max-width: 470px; }
 .prs-menu .pith-menu-item { flex-direction: column; align-items: stretch; gap: 3px; padding-top: 9px; padding-bottom: 9px; --dot-y: 17px; }
 .prs-menu .pith-menu-item > span { overflow: visible; white-space: normal; font: 400 15px/1.35 var(--font-serif); color: var(--color-text); }
@@ -821,7 +818,6 @@
 .prs-menu .pith-menu-item.is-on::after { top: 17px; }
 .prs-opt { display: grid; gap: 3px; margin-top: 2px; font-size: 12px; line-height: 1.5; color: var(--color-text-4); white-space: normal; }
 .prs-opt em { margin-left: 8px; font-style: normal; color: var(--color-coral); }
-.prs-opt-note { color: var(--color-text-3); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .prs-cur { display: inline-flex; align-items: baseline; gap: 8px; }
 .prs-cur em.is-mock { font-style: normal; font-size: 11px; color: var(--color-text-4); }
 .prs-pick.is-line { font-size: 13px; }
@@ -830,7 +826,6 @@
   .prs-line > :is(.prs-caps, .prs-used, .prs-price) { grid-column: 1 / 3; }
   .prs-line .pith-link { grid-row: 1; grid-column: 3; }
   .prs-slot { grid-template-columns: 130px minmax(0, 1fr); }
-  .prs-slot .prs-hint { grid-column: 2; }
   .prs-edit { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { .prs-edit { animation: none; } .prs-chip:hover, .prs-add:hover { transform: none; } }

@@ -7,7 +7,7 @@ import { LockKeyhole } from "lucide-react";
 import { Modal } from "@/shared/ui";
 
 /** 打开时问密码（盖在页面区上） */
-export function PasswordPrompt({ wrong, onOpen, onSystem, onClose }: { wrong: boolean; onOpen: (pw: string) => void; onSystem: () => void; onClose: () => void }) {
+export function PasswordPrompt({ wrong, onOpen, onSystem }: { wrong: boolean; onOpen: (pw: string) => void; onSystem: () => void }) {
   const [pw, setPw] = useState("");
   return (
     <form
@@ -18,15 +18,12 @@ export function PasswordPrompt({ wrong, onOpen, onSystem, onClose }: { wrong: bo
       }}
     >
       <LockKeyhole size={22} strokeWidth={1.5} />
-      <h3>这份 PDF 有密码</h3>
-      <p>{wrong ? "密码不对，再试一次。" : "输入打开密码。只在这次打开时记着，关上就忘了。"}</p>
-      <input type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} placeholder="密码" aria-label="PDF 的密码" className={`pith-field ${wrong ? "is-wrong" : ""}`} />
+      <h3>有密码</h3>
+      {wrong && <p>密码不对</p>}
+      <input type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} placeholder="密码" aria-label="密码" className={`pith-field ${wrong ? "is-wrong" : ""}`} />
       <div>
-        <button type="button" className="pith-button pith-button--quiet" onClick={onClose}>
-          返回
-        </button>
         <button type="button" className="pith-button pith-button--quiet" onClick={onSystem}>
-          用系统程序打开
+          系统程序
         </button>
         <button type="submit" className="pith-button" disabled={!pw}>
           打开
@@ -45,39 +42,35 @@ export function LockDialog({ hasMarks, onSave, onClose }: { hasMarks: boolean; o
   const mismatch = again.length > 0 && again !== pw;
   const ok = pw.trim().length > 0 && pw === again;
   return (
-    <Modal title="设密码另存一份" onClose={onClose} width="w-[440px]">
+    <Modal title="设密码另存" onClose={onClose} width="w-[440px]">
       <div className="rd-form">
         <label className="rd-check">
           <input type="radio" className="pith-radio" name="lock" checked={!restrict} onChange={() => setRestrict(false)} />
           <span>
-            <b>打开就要密码</b>
-            <small>没有密码看不到内容</small>
+            <b>打开要密码</b>
           </span>
         </label>
         <label className="rd-check">
           <input type="radio" className="pith-radio" name="lock" checked={restrict} onChange={() => setRestrict(true)} />
           <span>
-            <b>能打开，打印、复制、修改要密码</b>
-            <small>别人能看，不能随手打印、复制字、改动</small>
+            <b>打印、复制、修改要密码</b>
           </span>
         </label>
         <input type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} placeholder="密码" aria-label="密码" className="pith-field" />
-        <input type="password" value={again} onChange={(e) => setAgain(e.target.value)} placeholder="再输一次" aria-label="再输一次密码" className={`pith-field ${mismatch ? "is-wrong" : ""}`} />
+        <input type="password" value={again} onChange={(e) => setAgain(e.target.value)} placeholder="再输一次" aria-label="再输一次" className={`pith-field ${mismatch ? "is-wrong" : ""}`} />
         {hasMarks && (
           <label className="rd-check">
             <input type="checkbox" className="pith-check" checked={withMarks} onChange={(e) => setWithMarks(e.target.checked)} />
-            <span>带上库里的标注</span>
+            <span>带标注</span>
           </label>
         )}
-        <p className="rd-form-note">{mismatch ? "两次输的不一样。" : "原文件不动；这一份存到你选的地方，不进文献库。密码 Pith 不记，忘了就打不开了。"}</p>
+        {/* 忘了密码就打不开：规则 0 的例外（找不回的事），留五个字 */}
+        <p className="rd-form-note">{mismatch ? "不一样" : "Pith 不记密码"}</p>
       </div>
       <footer className="pith-dialog-acts">
         <span className="flex-1" />
-        <button className="pith-button pith-button--quiet" onClick={onClose}>
-          取消
-        </button>
         <button className="pith-button" disabled={!ok} onClick={() => onSave({ password: pw, restrict, withMarks })}>
-          选个地方存…
+          另存…
         </button>
       </footer>
     </Modal>
@@ -96,14 +89,9 @@ export function UnlockDialog({ initial, onSave, onClose }: { initial: string; on
           if (pw) onSave(pw);
         }}
       >
-        <p>存成同一条文献下的一份新附件「去掉密码」：能搜、能种进知识库、能整理页面。原来那份不动。</p>
         <input type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} placeholder="权限密码" aria-label="权限密码" className="pith-field" />
-        <p className="rd-form-note">要用权限密码（设密码的人定的那个，常常和打开密码一样）。</p>
         <footer className="pith-dialog-acts">
           <span className="flex-1" />
-          <button type="button" className="pith-button pith-button--quiet" onClick={onClose}>
-            取消
-          </button>
           <button type="submit" className="pith-button" disabled={!pw}>
             去掉密码
           </button>

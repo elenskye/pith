@@ -1,6 +1,6 @@
 // 置顶搜索窗（decisions/0015、0017）：Word 里点 Add/Edit Citation 时 Pith 打开它；选文献、填页码，回车插入。
 // 窗口由 Rust 创建、显示、藏起；每次打开 Rust 发 picker-open 事件带上这一次（新插入 / 编辑已有引文的预填）。
-// 键盘：输入即搜；↑↓ 选、回车加入；搜索框空着时回车 = 插入；⌘回车 = 插入；Esc = 取消。
+// 键盘：输入即搜；↑↓ 选、回车加入；搜索框空着时回车 = 插入；⌘回车 = 插入；Esc（或右下的 ×）= 取消。
 // v0.4：选中一本解析过的书时多一栏「卡片里的原文」，定位可选「页 / 段」（conceptLocator.ts）。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -21,9 +21,9 @@ function Quotes({ cite, quotes, onCite }: { cite: CiteRef; quotes: ConceptQuote[
   return (
     <div className="mt-1 flex w-full basis-full flex-col gap-1 pl-5">
       <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-        <span className="shrink-0">卡片里的原文</span>
+        <span className="shrink-0">原文</span>
         <Select variant="field" className="pith-select--s min-w-0 flex-1" value={String(chosen)} onChange={(v) => pick(Number(v), mode)}>
-          <option value={-1}>（不插原文）</option>
+          <option value={-1}>（不插）</option>
           {quotes.map((q, i) => (
             <option key={i} value={i}>
               {q.paragraph}
@@ -40,7 +40,6 @@ function Quotes({ cite, quotes, onCite }: { cite: CiteRef; quotes: ConceptQuote[
                 setMode(m);
                 if (chosen >= 0) pick(chosen, m);
               }}
-              title={m === "page" ? "定位写页码，后面带段落号" : "定位只写段落号"}
               className={`px-1.5 py-0.5 disabled:opacity-40 ${mode === m ? "bg-accent text-accent-foreground" : ""}`}
             >
               {m === "page" ? "页" : "段"}
@@ -48,7 +47,7 @@ function Quotes({ cite, quotes, onCite }: { cite: CiteRef; quotes: ConceptQuote[
           ))}
         </span>
       </div>
-      {chosen >= 0 && <p className="line-clamp-2 text-[11px] text-muted-foreground">插入时在引文前面加上：“{quotes[chosen].text}”</p>}
+      {chosen >= 0 && <p className="line-clamp-2 text-[11px] text-muted-foreground">“{quotes[chosen].text}”</p>}
     </div>
   );
 }
@@ -188,15 +187,15 @@ export function PickerApp() {
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={onKey}
-          placeholder={session.editing ? "搜索要加进这处引文的文献…" : "搜索标题、作者、年份…"}
+          placeholder="搜索"
           className="selectable min-w-0 flex-1 bg-transparent py-1 text-sm outline-none placeholder:text-muted-foreground"
         />
         {searching && <LoaderCircle size={14} className="shrink-0 animate-spin text-muted-foreground" />}
       </div>
 
       <div ref={list} className="min-h-0 flex-1 overflow-y-auto py-1">
-        {results.length === 0 && !searching && <p className="px-4 py-6 text-center text-xs text-muted-foreground">{q ? "没有找到" : "文献库是空的"}</p>}
-        {!q && results.length > 0 && <p className="px-3 pt-1 pb-0.5 text-[11px] text-muted-foreground">最近加入的</p>}
+        {results.length === 0 && !searching && <p className="px-4 py-6 text-center text-xs text-muted-foreground">{q ? "没有" : "空"}</p>}
+        {!q && results.length > 0 && <p className="px-3 pt-1 pb-0.5 text-[11px] text-muted-foreground">最近</p>}
         {results.map((r, i) => (
           <button
             key={r.uid}
@@ -212,9 +211,7 @@ export function PickerApp() {
       </div>
 
       <div className="border-t bg-sidebar px-3 py-2">
-        {chosen.length === 0 ? (
-          <p className="py-1 text-xs text-muted-foreground">还没选文献：在上面搜索，回车或点一下加进来。</p>
-        ) : (
+        {chosen.length > 0 && (
           <ul className="mb-2 max-h-48 space-y-1 overflow-y-auto">
             {chosen.map((c, i) => (
               <li key={c.cite.id} className="flex flex-wrap items-center gap-2 rounded-md border bg-background px-2 py-1">
@@ -222,7 +219,7 @@ export function PickerApp() {
                 <div className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate text-xs">{c.info.title}</span>
                   <span className="truncate text-[11px] text-muted-foreground">
-                    {c.info.inTrash ? "在回收站里 · " : !c.info.inLibrary ? "不在文献库里，用文档自带的数据 · " : ""}
+                    {c.info.inTrash ? "回收站 · " : !c.info.inLibrary ? "不在库里 · " : ""}
                     {[c.info.creators, c.info.year].filter(Boolean).join(" · ")}
                   </span>
                 </div>
@@ -241,7 +238,7 @@ export function PickerApp() {
                     className="selectable w-20 rounded border bg-background px-1.5 py-0.5 text-xs text-foreground outline-none focus:border-ring"
                   />
                 </label>
-                <button onClick={() => remove(i)} title="从这处引文去掉" className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted">
+                <button onClick={() => remove(i)} aria-label="去掉" className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted">
                   <X size={13} />
                 </button>
                 {(quotes[c.cite.id]?.length ?? 0) > 0 && <Quotes cite={c.cite} quotes={quotes[c.cite.id]} onCite={(cite) => setCite(i, cite)} />}
@@ -253,12 +250,12 @@ export function PickerApp() {
           {session.editing && (
             <button onClick={() => finish({ kind: "remove" })} className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-destructive hover:bg-muted">
               <Trash2 size={13} />
-              删除这处引文
+              删除
             </button>
           )}
           <span className="flex-1 truncate text-[11px] text-muted-foreground">{error}</span>
-          <button onClick={cancel} className="rounded-md border px-3 py-1 text-xs hover:bg-muted">
-            取消
+          <button onClick={cancel} aria-label="取消" className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted">
+            <X size={16} />
           </button>
           <button
             onClick={insert}

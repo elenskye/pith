@@ -51,7 +51,7 @@ export function Organize({ viewer, info, onSave, onCancel }: Props) {
       setSel(at);
     } catch (e) {
       const name = (e as Error)?.name;
-      ui.notify(name === "PasswordException" ? "这份 PDF 有密码，插不进来" : `插不进来：${String((e as Error)?.message ?? e)}`, "error");
+      ui.notify(name === "PasswordException" ? "有密码" : String((e as Error)?.message ?? e), "error");
     }
   };
 
@@ -112,29 +112,27 @@ export function Organize({ viewer, info, onSave, onCancel }: Props) {
         </div>
         {tab === "pages" && (
           <div className="rd-org-tools">
-            <button className="rd-btn" onClick={() => void insert()} title="在选中的页后面插入另一份 PDF">
+            <button className="rd-btn" onClick={() => void insert()}>
               <FilePlus2 size={15} /> 插入 PDF…
             </button>
-            <button className="rd-btn" onClick={() => act(() => org.rotate(sel, 90))} title="选中的页顺时针转 90°">
+            <button className="rd-btn" onClick={() => act(() => org.rotate(sel, 90))} title="转 90°" aria-label="转 90°">
               <RotateCw size={15} />
             </button>
-            <button className="rd-btn" onClick={() => remove(sel)} disabled={pages.length <= 1} title="删掉选中的页（Delete）">
+            <button className="rd-btn" onClick={() => remove(sel)} disabled={pages.length <= 1} title="删掉（Delete）" aria-label="删掉">
               <Trash2 size={15} />
             </button>
           </div>
         )}
         <span className="flex-1" />
-        <button className="pith-button pith-button--quiet" onClick={onCancel}>
-          取消
-        </button>
         <button className="pith-button" disabled={!changed || busy} onClick={() => void save()}>
-          {busy ? "正在存…" : "存成新附件"}
+          {busy ? "在存…" : "存成新附件"}
+        </button>
+        {/* 不另放「取消」：Esc 或这个 × */}
+        <button className="rd-btn" onClick={onCancel} title="关上" aria-label="关上">
+          <X size={16} />
         </button>
       </header>
-      <p className="rd-org-note">
-        存成同一条文献下的「整理过」一份，原来的 PDF 和它上面的标注不动；标注跟着页复制过去。
-        {info.fields.length > 0 && " 这份有表单：调了页序或转了页，表单会变成页面上的字，不能再填。"}
-      </p>
+      {info.fields.length > 0 && <p className="rd-org-note">表单会变成字</p>}
       {tab === "pages" ? (
         <div className="rd-org-grid">
           {pages.map((p, i) => (
@@ -171,7 +169,7 @@ export function Organize({ viewer, info, onSave, onCancel }: Props) {
                 <button onClick={(e) => (e.stopPropagation(), act(() => org.rotate(i, 90)))} title="转 90°" aria-label="转 90°">
                   <RotateCw size={13} />
                 </button>
-                <button onClick={(e) => (e.stopPropagation(), remove(i))} disabled={pages.length <= 1} title="删掉这一页" aria-label="删掉这一页">
+                <button onClick={(e) => (e.stopPropagation(), remove(i))} disabled={pages.length <= 1} title="删掉" aria-label="删掉">
                   <X size={13} />
                 </button>
               </div>
@@ -236,7 +234,7 @@ function OutlinePane({ editor, pages, outputOf, selected, pdf, onChange }: { edi
           <input
             defaultValue={it.title}
             className="selectable"
-            aria-label="目录项的名字"
+            aria-label="名字"
             onBlur={(e) => {
               const t = e.target.value.trim();
               if (t && t !== it.title) run(() => editor.rename(path, t));
@@ -258,13 +256,13 @@ function OutlinePane({ editor, pages, outputOf, selected, pdf, onChange }: { edi
             <button title="往下" aria-label="往下" disabled={i === list.length - 1} onClick={() => run(() => editor.move(path, parent, i + 1))}>
               <ArrowDown size={13} />
             </button>
-            <button title="往外提一层" aria-label="往外提一层" disabled={parent.length === 0} onClick={() => run(() => editor.move(path, parent.slice(0, -1), parent[parent.length - 1] + 1))}>
+            <button title="提一层" aria-label="提一层" disabled={parent.length === 0} onClick={() => run(() => editor.move(path, parent.slice(0, -1), parent[parent.length - 1] + 1))}>
               <ArrowLeft size={13} />
             </button>
-            <button title="放进上一条里" aria-label="放进上一条里" disabled={i === 0} onClick={() => run(() => editor.move(path, [...parent, i - 1], list[i - 1].children?.length ?? 0))}>
+            <button title="缩进" aria-label="缩进" disabled={i === 0} onClick={() => run(() => editor.move(path, [...parent, i - 1], list[i - 1].children?.length ?? 0))}>
               <ArrowRight size={13} />
             </button>
-            <button title="删掉这一条" aria-label="删掉这一条" onClick={() => run(() => editor.remove(path))}>
+            <button title="删掉" aria-label="删掉" onClick={() => run(() => editor.remove(path))}>
               <X size={13} />
             </button>
           </span>
@@ -275,9 +273,10 @@ function OutlinePane({ editor, pages, outputOf, selected, pdf, onChange }: { edi
   walk(items, []);
   return (
     <div className="rd-org-outline">
-      {rows.length === 0 ? <p className="rd-empty">这份 PDF 没有目录。在「页面」里选一页，再点下面加一条。</p> : <ul>{rows}</ul>}
-      <button className="rd-btn rd-org-add" disabled={!selected || selected.source !== 0} onClick={() => void add()} title={selected?.source === 0 ? "加一条指向选中的那一页" : "先在「页面」里选原文件的一页"}>
-        <Plus size={14} /> 加一条：指向选中的那一页
+      {rows.length > 0 && <ul>{rows}</ul>}
+      {/* 加的一条指向「页面」里选中的那一页 */}
+      <button className="rd-btn rd-org-add" disabled={!selected || selected.source !== 0} onClick={() => void add()}>
+        <Plus size={14} /> 加一条
       </button>
     </div>
   );

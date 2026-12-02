@@ -3,8 +3,10 @@
 //   中国的几家按人民币填，汇率在这里改。
 // - 预设：一个模型 + 想不想、想多深 + 一句说明（适合干什么）。选的时候看得见说明和价，不用记哪个模型适合哪个。
 // - 用在哪：对话、子代理、联网搜索、导入文献库、事实调查两步、概念研究、Word 排版各选一个预设。
-// 大留白、少按钮：每一行只露「改」，点开在原地改，改完「存好」。
+// 大留白、少按钮：每一行只露「改」，点开在原地改，「存好」就收起；Esc 或 × 不改了（1.3.5 规则 0，decisions/0052：不写说明）。
 import { useState } from "react";
+import { X } from "lucide-react";
+import { useNav } from "@/app/nav";
 import { api, EFFORTS, type ModelCurrency, type ModelDef, type ModelItemView, type ModelProvider, type ModelStatus, type ModelThinking, type Preset, type PresetView } from "@/shared/ipc";
 import { Select } from "@/shared/controls";
 import { useUi } from "@/shared/ui";
@@ -47,12 +49,10 @@ export function PresetSettings() {
   if (!s) return null;
   return (
     <div className="mdl prs">
-      {s.mock && <p className="mdl-mock">开发版、测试用模拟模型：不联网、不花钱。这里改的只在这次运行里。</p>}
+      {s.mock && <p className="mdl-mock">模拟</p>}
       <p className="set-h3">模型</p>
-      <p className="mdl-hint">上限和价格照官方文档填，Pith 先填好了推荐的几个（2026-12-01 核过）。中国的几家（阿里云、阶跃、Kimi、DeepSeek）走中国站、按人民币填。</p>
       <Models s={s} onStatus={put} />
       <p className="set-h3">预设</p>
-      <p className="mdl-hint">一个预设是一个模型加上想不想、想多深，再写一句它适合干什么。别处都只选预设。</p>
       <Presets s={s} onStatus={put} />
       <p className="set-h3">用在哪</p>
       <Slots s={s} onStatus={put} />
@@ -87,7 +87,7 @@ function Rate({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) => v
   const [v, setV] = useState(String(s.cnyPerUsd));
   return (
     <div className="prs-rate">
-      人民币折美元记账：1 美元 =
+      <span className="num">$1 = ¥</span>
       {editing ? (
         <form
           className="mdl-budget"
@@ -95,19 +95,19 @@ function Rate({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) => v
             e.preventDefault();
             void run(() => api.modelRateSet(Number(v))).then((ok) => ok && setEditing(false));
           }}
+          onKeyDown={(e) => e.key === "Escape" && setEditing(false)}
         >
           <input className="pith-field num" type="number" min={1} max={20} step={0.01} value={v} onChange={(e) => setV(e.target.value)} autoFocus />
-          元
           <button className="pith-link" type="submit">
             存好
           </button>
-          <button className="pith-link" type="button" onClick={() => setEditing(false)}>
-            算了
+          <button className="mdl-x" type="button" onClick={() => setEditing(false)} aria-label="不改">
+            <X size={16} />
           </button>
         </form>
       ) : (
         <>
-          <b className="num">{s.cnyPerUsd}</b> 元
+          <b className="num">{s.cnyPerUsd}</b>
           <button className="pith-link" onClick={() => (setV(String(s.cnyPerUsd)), setEditing(true))}>
             改
           </button>
@@ -167,11 +167,11 @@ function ModelEditor({ s, old, start, users = [], onDone, onStatus }: { s: Model
   const numIn = (v: number, on: (n: number) => void) => <input className="pith-field num" type="number" min={0} step="any" value={Number.isFinite(v) ? v : ""} onChange={(e) => on(Number(e.target.value))} />;
   const save = async () => {
     const def: ModelDef = { ...d, apiModel: d.apiModel.trim(), label: d.label.trim(), efforts: d.thinking === "never" ? [] : d.efforts, defaultEffort: d.thinking === "never" ? null : d.defaultEffort };
-    if (await run(() => api.modelDefSave(def, old), old ? "模型改好了" : "模型加好了")) onDone();
+    if (await run(() => api.modelDefSave(def, old))) onDone();
   };
   const remove = async () => {
     if (!old) return;
-    if (!(await confirm({ title: `删掉「${d.label || d.apiModel}」？`, message: "只是从清单里拿掉；以前的账照旧。", confirm: "删掉", danger: true }))) return;
+    if (!(await confirm({ title: `删掉「${d.label || d.apiModel}」？`, confirm: "删掉", danger: true }))) return;
     if (await run(() => api.modelDefDelete(old))) onDone();
   };
   const c = sym(d.currency);
@@ -183,25 +183,26 @@ function ModelEditor({ s, old, start, users = [], onDone, onStatus }: { s: Model
         e.preventDefault();
         void save();
       }}
+      onKeyDown={(e) => e.key === "Escape" && onDone()}
     >
       <label className="prs-f">
         <span>接口</span>
-        <Select variant="field" value={d.provider} onChange={(v) => chooseProvider(v as ModelProvider)} options={s.providers.map((p) => ({ value: p.id, label: p.label, hint: p.note }))} />
+        <Select variant="field" value={d.provider} onChange={(v) => chooseProvider(v as ModelProvider)} options={s.providers.map((p) => ({ value: p.id, label: p.label, hint: p.cny ? "¥" : undefined }))} />
       </label>
       <label className="prs-f">
         <span>显示名</span>
-        <input className="pith-field" placeholder="空着用接口里的名字" value={d.label} onChange={(e) => set({ label: e.target.value })} />
+        <input className="pith-field" placeholder="可空" value={d.label} onChange={(e) => set({ label: e.target.value })} />
       </label>
       <label className="prs-f is-wide">
         <span>接口里的名字</span>
-        <input className="pith-field selectable" placeholder={d.provider === "openrouter" ? "厂家/模型，例如 moonshotai/kimi-k3.1-pro" : "例如 deepseek-flash"} value={d.apiModel} onChange={(e) => set({ apiModel: e.target.value })} autoFocus={!old} />
+        <input className="pith-field selectable" placeholder={d.provider === "openrouter" ? "厂家/模型" : "model-id"} value={d.apiModel} onChange={(e) => set({ apiModel: e.target.value })} autoFocus={!old} />
       </label>
       <label className="prs-f">
-        <span>最大输入（token）</span>
+        <span>最大输入</span>
         {numIn(d.context, (n) => set({ context: n }))}
       </label>
       <label className="prs-f">
-        <span>最大输出（token，思考算在里面）</span>
+        <span>最大输出</span>
         {numIn(d.maxOutput, (n) => set({ maxOutput: n }))}
       </label>
       <div className="prs-f is-wide">
@@ -216,10 +217,10 @@ function ModelEditor({ s, old, start, users = [], onDone, onStatus }: { s: Model
       </div>
       {d.thinking !== "never" && (
         <div className="prs-f is-wide">
-          <span>它认的强度（点选）· 默认哪一档</span>
+          <span>强度</span>
           <div className="prs-chips">
             {EFFORTS.filter((e) => e !== "none").map((e) => (
-              <button type="button" key={e} className={`prs-chip ${d.efforts.includes(e) ? "is-on" : ""} ${d.defaultEffort === e ? "is-def" : ""}`} onClick={() => toggleEffort(e)} onDoubleClick={() => d.efforts.includes(e) && set({ defaultEffort: e })} title={`${e}；双击设成默认`}>
+              <button type="button" key={e} className={`prs-chip ${d.efforts.includes(e) ? "is-on" : ""} ${d.defaultEffort === e ? "is-def" : ""}`} onClick={() => toggleEffort(e)} onDoubleClick={() => d.efforts.includes(e) && set({ defaultEffort: e })} title={e}>
                 {EFFORT[e]}
                 <em>{e}</em>
               </button>
@@ -232,10 +233,10 @@ function ModelEditor({ s, old, start, users = [], onDone, onStatus }: { s: Model
       )}
       <label className="prs-f prs-check">
         <input type="checkbox" className="pith-check" checked={d.vision} onChange={(e) => set({ vision: e.target.checked })} />
-        能看图（PDF 页图、网页里的图给它看）
+        看图
       </label>
       <div className="prs-f is-wide">
-        <span>价格（每百万 token）</span>
+        <span>价格 · 每百万 token</span>
         <div className="prs-prices">
           <div className="seg">
             {(["usd", "cny"] as ModelCurrency[]).map((x) => (
@@ -261,7 +262,7 @@ function ModelEditor({ s, old, start, users = [], onDone, onStatus }: { s: Model
       <div className="prs-f is-wide">
         <label className="prs-check">
           <input type="checkbox" className="pith-check" checked={!!d.above} onChange={(e) => set({ above: e.target.checked ? { tokens: 200_000, input: d.input, output: d.output, cacheRead: d.cacheRead } : null })} />
-          长提示另一档价（一次请求的提示超过多少 token，整条按这一档算）
+          长提示另一档
         </label>
         {d.above && (
           <div className="prs-prices">
@@ -289,15 +290,15 @@ function ModelEditor({ s, old, start, users = [], onDone, onStatus }: { s: Model
         <button className="pith-button pith-sweep" type="submit" disabled={!d.apiModel.trim()}>
           存好
         </button>
-        <button className="pith-link" type="button" onClick={onDone}>
-          算了
+        <button className="mdl-x" type="button" onClick={onDone} aria-label="不改">
+          <X size={16} />
         </button>
         {old && (
-          <button className="pith-link prs-del" type="button" onClick={() => void remove()} disabled={users.length > 0} title={users.length ? `预设「${users.join("」「")}」在用它` : undefined}>
+          <button className="pith-link prs-del" type="button" onClick={() => void remove()} disabled={users.length > 0}>
             删掉
           </button>
         )}
-        {users.length > 0 && <em>在用它的预设：{users.join("、")}</em>}
+        {users.length > 0 && <em>在用：{users.join("、")}</em>}
       </div>
     </form>
   );
@@ -327,12 +328,18 @@ function Presets({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) =
 }
 
 function PresetRow({ s, p, open, onOpen, onStatus }: { s: ModelStatus; p: PresetView; open: boolean; onOpen: (o: boolean) => void; onStatus: (s: ModelStatus) => void }) {
+  const nav = useNav();
   return (
     <div className={`prs-row ${open ? "is-open" : ""} ${p.ready || s.mock ? "" : "is-off"}`}>
       <div className="prs-line">
         <b>{p.name}</b>
         <span className="prs-where">
           {p.modelLabel} · {thinkOf(p)}
+          {!p.ready && !s.mock && (
+            <button className="prs-need" onClick={() => nav.openSettings("keys")}>
+              缺密钥
+            </button>
+          )}
         </span>
         <span className="prs-used">
           {p.slots.map((x) => (
@@ -344,8 +351,7 @@ function PresetRow({ s, p, open, onOpen, onStatus }: { s: ModelStatus; p: Preset
           {open ? "收起" : "改"}
         </button>
       </div>
-      {p.note && !open && <p className="prs-note">{p.note}</p>}
-      {!p.ready && !s.mock && <p className="prs-need">这个接口还没填密钥：到「API 接口」填好才用得上。</p>}
+
       {open && <PresetEditor s={s} start={p} onDone={() => onOpen(false)} onStatus={onStatus} />}
     </div>
   );
@@ -362,10 +368,10 @@ function PresetEditor({ s, start, onDone, onStatus }: { s: ModelStatus; start: P
     set({ model: id, think: d?.thinking === "always" ? true : p.think, effort: d && p.effort && d.efforts.includes(p.effort) ? p.effort : (d?.defaultEffort ?? null) });
   };
   const save = async () => {
-    if (await run(() => api.modelPresetSave({ ...p, name: p.name.trim(), note: p.note.trim() }), p.id ? "预设改好了" : "预设加好了")) onDone();
+    if (await run(() => api.modelPresetSave({ ...p, name: p.name.trim(), note: p.note.trim() }))) onDone();
   };
   const remove = async () => {
-    if (!(await confirm({ title: `删掉预设「${p.name}」？`, message: "用了它的角色会改用「对话」那一格的预设。", confirm: "删掉", danger: true }))) return;
+    if (!(await confirm({ title: `删掉预设「${p.name}」？`, confirm: "删掉", danger: true }))) return;
     if (await run(() => api.modelPresetDelete(p.id))) onDone();
   };
   const think = m ? m.thinking === "always" || (m.thinking === "switch" && p.think) : false;
@@ -377,10 +383,11 @@ function PresetEditor({ s, start, onDone, onStatus }: { s: ModelStatus; start: P
         e.preventDefault();
         void save();
       }}
+      onKeyDown={(e) => e.key === "Escape" && onDone()}
     >
       <label className="prs-f">
-        <span>预设名</span>
-        <input className="pith-field" placeholder="例如 日常 · Flash Max" value={p.name} onChange={(e) => set({ name: e.target.value })} autoFocus={!p.id} maxLength={24} />
+        <span>名字</span>
+        <input className="pith-field" value={p.name} onChange={(e) => set({ name: e.target.value })} autoFocus={!p.id} maxLength={24} />
       </label>
       <label className="prs-f is-wide">
         <span>模型</span>
@@ -393,7 +400,7 @@ function PresetEditor({ s, start, onDone, onStatus }: { s: ModelStatus; start: P
       </label>
       {m && m.thinking !== "never" && (
         <div className="prs-f is-wide">
-          <span>想不想、想多深</span>
+          <span>思考</span>
           <div className="prs-think">
             {m.thinking === "switch" && (
               <div className="seg">
@@ -417,15 +424,15 @@ function PresetEditor({ s, start, onDone, onStatus }: { s: ModelStatus; start: P
         </div>
       )}
       <label className="prs-f is-wide">
-        <span>说明：适合干什么、要注意什么</span>
-        <textarea className="pith-field" rows={2} maxLength={200} placeholder="例如：便宜的长文阅读；不会时爱猜，问事实要让它查" value={p.note} onChange={(e) => set({ note: e.target.value })} />
+        <span>备注</span>
+        <textarea className="pith-field" rows={2} maxLength={200} value={p.note} onChange={(e) => set({ note: e.target.value })} />
       </label>
       <div className="prs-act">
         <button className="pith-button pith-sweep" type="submit" disabled={!p.name.trim() || !p.model}>
           存好
         </button>
-        <button className="pith-link" type="button" onClick={onDone}>
-          算了
+        <button className="mdl-x" type="button" onClick={onDone} aria-label="不改">
+          <X size={16} />
         </button>
         {p.id && (
           <button className="pith-link prs-del" type="button" onClick={() => void remove()}>
@@ -447,7 +454,6 @@ function Slots({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) => 
         <div className="prs-slot" key={x.id}>
           <span className="mdl-def-k">{x.label}</span>
           <PresetPicker status={s} value={x.preset} onPick={(id) => void run(() => api.modelSlotSet(x.id, id))} />
-          <span className="prs-hint">{x.hint}</span>
         </div>
       ))}
     </div>

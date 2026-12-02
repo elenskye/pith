@@ -346,6 +346,9 @@ fn snippets_center_on_the_first_hit() {
     let s = index::snippet(&text, "政治效能感");
     assert!(s.starts_with('…') && s.ends_with('…') && s.contains("政治效能感是一个重要的变量"), "{s}");
     assert!(index::snippet("Political efficacy matters.", "EFFICACY").contains("efficacy"));
+    // 1.3.5 审查：「İ」整串转小写会变成两个字，位置对不上原文；以前切片越界 panic、把数据库锁弄坏
+    let turkish = format!("{} political efficacy", "İ".repeat(60));
+    assert!(index::snippet(&turkish, "efficacy").contains("efficacy"));
 }
 
 fn kit_for(state: &AppState, mock: bool) -> tools::PdfTools<'_> {

@@ -229,6 +229,10 @@ impl WireStream for ChatStream {
         }
         let mut out = Vec::new();
         for choice in data["choices"].as_array().into_iter().flatten() {
+            // Kimi（月之暗面）流式的用量放在最后一块的 choices[0].usage 里（1.3.5 审查：以前只读顶层，Kimi 每次都记成 0）
+            if choice["usage"].is_object() {
+                self.usage(&choice["usage"]);
+            }
             let d = &choice["delta"];
             let thought = d["reasoning_content"].as_str().filter(|t| !t.is_empty()).or_else(|| d["reasoning"].as_str().filter(|t| !t.is_empty()));
             if let Some(t) = thought {

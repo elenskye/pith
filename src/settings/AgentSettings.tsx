@@ -1,10 +1,11 @@
 // 设置 › 技能 › 排版（decisions/0018；1.2.0 第 6 期照 R1 重画）：用的预设（1.3.4 起，decisions/0051）、论文发送方式、最近的调用。
 // 密钥在「设置 › API 接口」，月上限在「用量与费用」，所有接口合计（decisions/0023、0036）。发送方式点了就存。
+// 1.3.5 规则 0：说明不上界面——两种发送方式发什么见 format/labels 的 MODE_HINT（确认框里还写着）。
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { api, type FormatMode } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
-import { count, MODE, MODE_HINT, modelName, PURPOSE, usd, when } from "@/format/labels";
+import { count, MODE, modelName, PURPOSE, usd, when } from "@/format/labels";
 import { SlotLine } from "@/settings/SlotLine";
 import "@/styles/st-skills.css";
 
@@ -22,7 +23,6 @@ export function AgentSettingsSection({ onKeys }: { onKeys: () => void }) {
 
   return (
     <>
-      <p className="st-note">「排版」里提炼要求清单、生成文档计划这两步要用模型（「Word 排版」那一格的预设）。只在你点「发送」时，把确认框里列出的内容发给那个预设的接口；排版和核对都在这台电脑上做。</p>
       {status.isLoading && (
         <p className="st-empty">
           <LoaderCircle size={14} className="st-spin" />
@@ -30,32 +30,29 @@ export function AgentSettingsSection({ onKeys }: { onKeys: () => void }) {
       )}
       {s && (
         <>
-          {s.mock && <p className="mdl-mock">开发版、测试用模拟模型：不联网、不花钱。下面的密钥和上限只在换成真模型时用到。</p>}
+          {s.mock && <p className="mdl-mock">模拟</p>}
           {s.ledgerError && (
             <div className="st-err selectable">
-              用量账本读不了，为了不超支，现在发不了请求。
+              账本读不了
               <small>{s.ledgerError}</small>
             </div>
           )}
 
           <div className="st-rows">
             <SlotLine slot="format" k="模型" />
+            {!s.hasKey && (
+              <div className="st-row">
+                <span className="st-k">密钥</span>
+                <span className="st-v st-warn">缺</span>
+                <span className="st-act">
+                  <button className="pith-link" onClick={onKeys}>
+                    填
+                  </button>
+                </span>
+              </div>
+            )}
             <div className="st-row">
-              <span className="st-k">密钥与上限</span>
-              <span className="st-v">
-                <span className={s.hasKey ? "" : "st-warn"}>{s.hasKey ? "这个预设的接口填了密钥" : "这个预设的接口还没有填密钥"}</span>
-                <small className="num">
-                  本月花了 {usd(s.monthSpentUsd)}，上限 {usd(s.budgetUsd)}（所有接口合计）
-                </small>
-              </span>
-              <span className="st-act">
-                <button className="pith-link" onClick={onKeys}>
-                  去「API 接口」
-                </button>
-              </span>
-            </div>
-            <div className="st-row">
-              <span className="st-k">论文发送方式</span>
+              <span className="st-k">发送</span>
               <div className="st-v">
                 <div className="st-choices">
                   {(["brief", "full"] as FormatMode[]).map((m) => (
@@ -64,35 +61,31 @@ export function AgentSettingsSection({ onKeys }: { onKeys: () => void }) {
                       <span>
                         {MODE[m]}
                         {m === "brief" && <span className="st-tag">默认</span>}
-                        <small>{MODE_HINT[m]}</small>
                       </span>
                     </label>
                   ))}
                 </div>
-                <small>生成文档计划时给模型看论文的哪些内容。两种排出来的结果相当，「全文」约贵两三倍；每次发送前的确认框会写明用的是哪种。</small>
               </div>
             </div>
           </div>
 
           {error && <p className="st-err st-pre selectable">{String(error)}</p>}
 
-          <p className="set-h3">最近的调用</p>
-          {s.calls.length === 0 ? (
-            <p className="st-empty">还没有调用过模型。</p>
-          ) : (
+          {s.calls.length > 0 && <p className="set-h3">最近</p>}
+          {s.calls.length === 0 ? null : (
             <div className="st-calls">
               {s.calls.map((c, i) => (
                 <div key={`${c.at}-${i}`} className={`st-call ${c.mock ? "is-mock" : ""}`} title={c.note ?? undefined}>
                   <span>
                     <b>{PURPOSE[c.purpose] ?? c.purpose}</b>
                     <span className="st-sub num">
-                      {when(c.at)} · {modelName(c.model)} · 输入 {count(c.tokens.input)} / 输出 {count(c.tokens.output)} token
+                      {when(c.at)} · {modelName(c.model)} · {count(c.tokens.input)} → {count(c.tokens.output)}
                     </span>
                   </span>
                   <span className="st-call-cost num">
                     {c.mock ? "模拟" : usd(c.costUsd)}
                     {c.estimated && (
-                      <span className="st-tag is-warn" title="中断或出错，拿不到确切用量，按估计记（宁多勿少）">
+                      <span className="st-tag is-warn">
                         估计
                       </span>
                     )}

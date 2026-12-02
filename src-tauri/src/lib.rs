@@ -166,6 +166,13 @@ impl AppState {
             eprintln!("重建搜索索引失败：{e}");
         }
         kb::on_startup(live);
+        // 1.3.5 审查：知识库、概念研究的按词索引只比 id 对不对得上；恢复以后 id 一样、字可能不一样（重种过、重新解析过），整个重建
+        if let Err(e) = kb::index::rebuild(live) {
+            eprintln!("重建知识库的搜索索引失败：{e}");
+        }
+        if let Err(e) = concept::search::rebuild(live) {
+            eprintln!("重建概念研究的搜索索引失败：{e}");
+        }
         if let Err(e) = pdf::index::ensure(live) {
             eprintln!("重建 PDF 的搜索索引失败：{e}");
         }
@@ -829,6 +836,10 @@ pub fn run() {
             app.manage(word::WordState::default());
             // 排版 Agent：密钥、进行中的调用
             agent::manage(app);
+            // 正式版：钥匙串里放密钥的那一个条目现在读一次（装了新版，系统的授权框在打开时弹一次，不在回答到一半时）
+            if agent::official() {
+                std::thread::spawn(agent::secret::warm);
+            }
             // 事实调查：DeepSeek、Tavily 的密钥，后台进行中的调查
             research::commands::manage(app);
             // 概念研究：后台进行中的研究、待确认的解析

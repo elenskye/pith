@@ -118,7 +118,7 @@ impl Model for Paid {
         false
     }
     fn complete(&self, _key: &str, _req: &Request, _p: &dyn Fn(Progress), _c: &AtomicBool) -> Result<claude::Reply, Failure> {
-        Ok(claude::Reply { text: self.0.clone(), model: usage::MODEL.into(), tokens: usage::Tokens { input: 50_000, output: 10_000, cache_read: 0, cache_write: 0 }, stop_reason: self.1.into(), request_id: Some("req_1".into()) })
+        Ok(claude::Reply { text: self.0.clone(), model: usage::MODEL.into(), tokens: usage::Tokens { input: 50_000, output: 10_000, cache_read: 0, cache_write: 0 }, stop_reason: self.1.into(), request_id: Some("req_1".into()), cost_usd: None })
     }
 }
 
@@ -249,7 +249,8 @@ fn real_model() -> crate::gateway::port::FormatPort {
     let keys = std::fs::read_to_string(std::env::var(secret::KEY_FILE_ENV).expect("设 PITH_API_KEY_FILE")).expect("读密钥文件");
     let key = crate::gateway::keys::key_of(spec.provider).and_then(|k| k.find_in(&keys)).expect("密钥文件里没有这个接口的密钥");
     let http = crate::gateway::http::HttpModel::new(spec, crate::gateway::http::Credential::Key(key), None).unwrap();
-    crate::gateway::port::FormatPort { model: Box::new(http), pick: spec.settle(true, None) }
+    let meter = crate::gateway::meter::Meter::new(&std::env::temp_dir().join("pith-format-real"), accept_budget(), Default::default());
+    crate::gateway::port::FormatPort { model: Box::new(http), pick: spec.settle(true, None), meter }
 }
 
 fn print_call(c: &Call, estimated_input: u64) {
@@ -471,4 +472,19 @@ fn real_ruleset_spec() {
 fn prepare_e2e_thesis() {
     let dir = std::path::PathBuf::from(std::env::var("PITH_E2E_DIR").expect("设 PITH_E2E_DIR"));
     println!("{}", write_thesis(&dir).display());
+}
+
+#[test]
+fn parallel_requests_hold_their_worst_case_under_the_cap() {
+    // 1.3.5 审查：几路子代理并行时，各自拿「本月已花」查一次，谁也看不见别人正在花
+    let dir = crate::db::tests::temp_dir("usage-hold");
+    let ledger = usage::Ledger::new(&dir);
+    let month = &crate::text::now_iso()[..7];
+    let a = ledger.reserve(month, 3.0, 5.0).unwrap().expect("第一路占得下");
+    assert!((ledger.in_flight() - 3.0).abs() < 1e-9);
+    let (spent, held) = ledger.reserve(month, 3.0, 5.0).unwrap().err().expect("第二路要等第一路");
+    assert_eq!((spent, held), (0.0, 3.0));
+    drop(a);
+    assert_eq!(ledger.in_flight(), 0.0);
+    assert!(ledger.reserve(month, 3.0, 5.0).unwrap().is_ok(), "第一路结束、放回以后能占");
 }

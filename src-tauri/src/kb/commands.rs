@@ -144,7 +144,9 @@ pub fn kb_save_web(app: AppHandle, state: State<AppState>, page: i64, kb: Option
 #[tauri::command(async)]
 pub fn kb_plant_files(app: AppHandle, state: State<AppState>, pdf: State<Arc<crate::pdf::index::Indexer>>, kb: Option<String>, paths: Vec<String>) -> Result<Vec<files::Planted>, String> {
     let kb = state.with_db(|c| kb_or_default(c, kb.as_deref(), &now_iso()))?;
-    let out: Vec<files::Planted> = paths.iter().map(|p| folders::plant_one(&state, &kb, p)).collect();
+    // 一批只做一份「导入前」备份（有书的时候）
+    let backed = std::cell::Cell::new(false);
+    let out: Vec<files::Planted> = paths.iter().map(|p| folders::plant_one_with(&state, &kb, p, &backed)).collect();
     if out.iter().any(reads_pdf) {
         pdf.nudge();
     }

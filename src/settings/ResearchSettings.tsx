@@ -1,6 +1,6 @@
 // 设置 › 技能 › 事实调查（decisions/0020；1.2.0 第 6 期照 R1 重画）：计划模型和执行模型、各接口的专用搜索、下载失败时的网页抓取、单价、可信度等级表、最近的调用。
 // 密钥和月上限在「设置 › 模型与费用」（1.1.0 起是 ModelSettings，decisions/0036），这里只看填了没有。
-// 改动先放在草稿里，点「保存设置」才一起存；「还原」回到存着的那份。
+// 1.3.5 规则 0（decisions/0052）：改了就存（选框、勾选马上存，单价离开输入框时存），没有「保存设置」「还原」；说明不上界面。
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
@@ -24,7 +24,7 @@ function PriceInput({ value, onChange, label }: { value: number; onChange: (v: n
       onChange={(e) => setV(e.target.value)}
       onBlur={() => {
         const n = Number(v);
-        if (Number.isFinite(n) && n >= 0) onChange(n);
+        if (Number.isFinite(n) && n >= 0) n !== value && onChange(n);
         else setV(String(value));
       }}
       className="pith-field pith-field--s st-num selectable"
@@ -38,32 +38,26 @@ export function ResearchSettingsSection({ onKeys }: { onKeys: () => void }) {
   const status = useQuery({ queryKey: ["researchStatus"], queryFn: api.researchStatus, staleTime: 0 });
   const put = (s: ResearchStatus) => qc.setQueryData(["researchStatus"], s);
   const s = status.data;
-  const [draft, setDraft] = useState<ResearchSettings | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [draft, setDraftState] = useState<ResearchSettings | null>(null);
   useEffect(() => {
-    if (s) setDraft(structuredClone(s.settings));
+    if (s) setDraftState(structuredClone(s.settings));
   }, [s]);
-  const dirty = !!s && !!draft && JSON.stringify(draft) !== JSON.stringify(s.settings);
-
-  const save = async () => {
-    if (!draft) return;
-    setSaving(true);
+  // 改一处就存一处；存不进退回存着的那份、说原因
+  const setDraft = async (next: ResearchSettings) => {
+    setDraftState(next);
     try {
-      put(await api.researchSettingsSet(draft));
-      notify("事实调查的设置已保存");
+      put(await api.researchSettingsSet(next));
     } catch (e) {
       notify(String(e), "error");
-    } finally {
-      setSaving(false);
+      if (s) setDraftState(structuredClone(s.settings));
     }
   };
-  const setTier = (kind: string, tier: ResearchTier) => draft && setDraft({ ...draft, trust: { tiers: { ...draft.trust.tiers, [kind]: tier } } });
+  const setTier = (kind: string, tier: ResearchTier) => draft && void setDraft({ ...draft, trust: { tiers: { ...draft.trust.tiers, [kind]: tier } } });
   const tierOf = (kind: string, fallback: ResearchTier) => (draft?.trust.tiers as Record<string, ResearchTier> | undefined)?.[kind] ?? fallback;
   const missing = s ? s.keys.filter((k) => k.needed && !k.has).map((k) => k.label) : [];
 
   return (
     <>
-      <p className="st-note">调查时，拆问题、写结论用一个预设，读网页、摘证据用另一个（在「模型预设」里选）；检索用读网页那个预设的接口自带的搜索，没有就用 Tavily。网页和文件在这台电脑上下载，摘录和数字由 Pith 核对。每次发送前都先列出要发的内容和预计的费用。</p>
       {status.isLoading && (
         <p className="st-empty">
           <LoaderCircle size={14} className="st-spin" />
@@ -72,50 +66,46 @@ export function ResearchSettingsSection({ onKeys }: { onKeys: () => void }) {
       {status.error && <p className="st-err selectable">{String(status.error)}</p>}
       {s && draft && (
         <>
-          {s.mock && <p className="mdl-mock">开发版、测试用模拟接口：不联网、不花钱。下面的密钥、模型和单价只在换成真接口时用到。</p>}
+          {s.mock && <p className="mdl-mock">模拟</p>}
           {s.ledgerError && (
             <div className="st-err selectable">
-              用量账本读不了，为了不超支，现在发不了请求。
+              账本读不了
               <small>{s.ledgerError}</small>
             </div>
           )}
 
-          <div className="st-rows">
-            <div className="st-row">
-              <span className="st-k">密钥与上限</span>
-              <span className="st-v">
-                <span className={missing.length ? "st-warn" : ""}>{missing.length ? `还没有填 ${missing.join("、")} 的密钥` : "要用的密钥都填了"}</span>
-                <small className="num">
-                  本月花了 {money(s.monthSpentUsd)}，上限 {money(s.budgetUsd)}（所有接口合计）
-                </small>
-              </span>
-              <span className="st-act">
-                <button className="pith-link" onClick={onKeys}>
-                  去「API 接口」
-                </button>
-              </span>
+          {missing.length > 0 && (
+            <div className="st-rows">
+              <div className="st-row">
+                <span className="st-k">密钥</span>
+                <span className="st-v st-warn">缺 {missing.join("、")}</span>
+                <span className="st-act">
+                  <button className="pith-link" onClick={onKeys}>
+                    填
+                  </button>
+                </span>
+              </div>
             </div>
-          </div>
+          )}
 
           <p className="set-h3">模型</p>
           <div className="st-rows">
-            <SlotLine slot="research_plan" k="计划和结论" />
-            <SlotLine slot="research_work" k="读网页、摘证据" />
+            <SlotLine slot="research_plan" k="计划" />
+            <SlotLine slot="research_work" k="摘证据" />
           </div>
 
           <p className="set-h3">检索</p>
           <div className="st-rows">
             <div className="st-row">
-              <span className="st-k">检索</span>
+              <span className="st-k">引擎</span>
               <div className="st-v">
                 {ENGINE[s.searchEngine] ?? s.searchEngine}
-                <small>读网页那个预设的接口自带的搜索；接口没有（DeepSeek）用「联网搜索」那一格的预设的，再没有用 Tavily。</small>
               </div>
             </div>
             <div className="st-row">
-              <span className="st-k">Tavily 搜索深度</span>
+              <span className="st-k">Tavily 深度</span>
               <div className="st-v">
-                <Select variant="field" value={draft.tavilyDepth} onChange={(v) => setDraft({ ...draft, tavilyDepth: v as "basic" | "advanced" })}>
+                <Select variant="field" value={draft.tavilyDepth} onChange={(v) => void setDraft({ ...draft, tavilyDepth: v as "basic" | "advanced" })}>
                   <option value="basic">基础（1 点）</option>
                   <option value="advanced">高级（2 点）</option>
                 </Select>
@@ -126,39 +116,37 @@ export function ResearchSettingsSection({ onKeys }: { onKeys: () => void }) {
               <div className="st-v">
                 <span className="st-inline">
                   <label className="st-check">
-                    <input type="checkbox" className="pith-check" checked={draft.webFetchFallback} onChange={(e) => setDraft({ ...draft, webFetchFallback: e.target.checked })} />
-                    改用 Claude 网页抓取
+                    <input type="checkbox" className="pith-check" checked={draft.webFetchFallback} onChange={(e) => void setDraft({ ...draft, webFetchFallback: e.target.checked })} />
+                    Claude 抓取
                   </label>
                 </span>
-                <small>网站挡程序、证书太旧这类本机下载不了的网页和 PDF，交给 Claude 抓一次：用「模型预设」里 Anthropic 上最便宜的那个预设（没有 Claude 的预设、没填 Anthropic 的密钥就不用）。不按次收费，抓到的正文按输入 token 计；报告里会注明哪些来源是这样拿到的。</small>
               </div>
             </div>
           </div>
 
-          <p className="set-h3">搜索的单价</p>
-          <p className="st-note">模型的价在「模型预设」里填。Tavily 的免费额度也照价记。</p>
+          <p className="set-h3">单价</p>
           <div className="st-rows">
             <div className="st-row">
               <span className="st-k">搜索</span>
               <span className="st-v">
                 <span className="st-inline st-sm">
                   <span className="st-pair">
-                    Tavily 每点 $
-                    <PriceInput label="Tavily 每点的价钱" value={draft.prices.tavilyCreditUsd ?? s.tavilyCreditUsd} onChange={(v) => setDraft({ ...draft, prices: { ...draft.prices, tavilyCreditUsd: v } })} />
+                    Tavily / 点 $
+                    <PriceInput label="Tavily 每点" value={draft.prices.tavilyCreditUsd ?? s.tavilyCreditUsd} onChange={(v) => void setDraft({ ...draft, prices: { ...draft.prices, tavilyCreditUsd: v } })} />
                   </span>
                   <span className="st-pair">
-                    Claude 网页搜索每次 $
-                    <PriceInput label="Claude 网页搜索每次的价钱" value={draft.prices.claudeSearchUsd ?? s.claudeSearchUsd} onChange={(v) => setDraft({ ...draft, prices: { ...draft.prices, claudeSearchUsd: v } })} />
+                    Claude 搜索 / 次 $
+                    <PriceInput label="Claude 搜索每次" value={draft.prices.claudeSearchUsd ?? s.claudeSearchUsd} onChange={(v) => void setDraft({ ...draft, prices: { ...draft.prices, claudeSearchUsd: v } })} />
                   </span>
                 </span>
               </span>
             </div>
           </div>
 
-          <p className="set-h3">可信度等级表</p>
+          <p className="set-h3">可信度</p>
           <p className="st-note">
-            按数据生产者（谁统计的，不是谁转述的）分级，来源和事实照它排序，报告里写明用的是哪张表。现在用的是<b>「{s.trustName}」</b>。
-            <button className="pith-link" onClick={() => setDraft({ ...draft, trust: { tiers: {} } })}>
+            <b>{s.trustName}</b>
+            <button className="pith-link" onClick={() => void setDraft({ ...draft, trust: { tiers: {} } })}>
               恢复默认
             </button>
           </p>
@@ -167,7 +155,7 @@ export function ResearchSettingsSection({ onKeys }: { onKeys: () => void }) {
               const tier = tierOf(t.kind, t.defaultTier);
               return (
                 <div key={t.kind} className="st-row">
-                  <span className="st-k" title={t.hint}>
+                  <span className="st-k">
                     {t.label}
                   </span>
                   <span className="st-v">
@@ -179,7 +167,7 @@ export function ResearchSettingsSection({ onKeys }: { onKeys: () => void }) {
                           </option>
                         ))}
                       </Select>
-                      {tier !== t.defaultTier && <span className="st-sm">默认「{TIER[t.defaultTier]}」</span>}
+                      {tier !== t.defaultTier && <span className="st-sm">默认 {TIER[t.defaultTier]}</span>}
                     </span>
                   </span>
                 </div>
@@ -187,27 +175,15 @@ export function ResearchSettingsSection({ onKeys }: { onKeys: () => void }) {
             })}
           </div>
 
-          <div className="st-bar">
-            <button className="pith-button pith-button--s pith-sweep" onClick={() => void save()} disabled={!dirty || saving}>
-              {saving ? "在保存…" : "保存设置"}
-            </button>
-            <button className="pith-button pith-button--s pith-button--quiet" onClick={() => setDraft(structuredClone(s.settings))} disabled={!dirty}>
-              还原
-            </button>
-            {dirty && <span className="st-sm st-warn">有改动还没保存</span>}
-          </div>
-
-          <p className="set-h3">最近的调用</p>
-          {s.calls.length === 0 ? (
-            <p className="st-empty">还没有调用过。</p>
-          ) : (
+          {s.calls.length > 0 && <p className="set-h3">最近</p>}
+          {s.calls.length === 0 ? null : (
             <div className="st-calls is-scroll">
               {s.calls.map((c, i) => (
                 <div key={`${c.at}-${i}`} className={`st-call ${c.mock ? "is-mock" : ""}`} title={c.note ?? undefined}>
                   <span>
                     <b>{PURPOSE[c.purpose] ?? c.purpose}</b>
                     <span className="st-sub num">
-                      {when(c.at)} · {PROVIDER[c.provider] ?? c.provider} · {c.model} · {c.kind === "search" ? `${c.searches} 次` : `输入 ${count(c.tokens.input)} / 输出 ${count(c.tokens.output)} token`}
+                      {when(c.at)} · {PROVIDER[c.provider] ?? c.provider} · {c.model} · {c.kind === "search" ? `${c.searches} 次` : `${count(c.tokens.input)} → ${count(c.tokens.output)}`}
                     </span>
                   </span>
                   <span className="st-call-cost num">

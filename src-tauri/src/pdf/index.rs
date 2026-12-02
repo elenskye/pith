@@ -141,12 +141,14 @@ pub fn doc_hits(c: &Connection, q: &str) -> Result<HashMap<DocRef, (PageHit, usi
 /// 那一页里第一个命中的词前后各约 40 个字（换行并成空格；中文之间的换行去掉）
 pub fn snippet(text: &str, q: &str) -> String {
     let flat = flatten(text);
-    let lower = flat.to_lowercase();
     let chars: Vec<char> = flat.chars().collect();
-    let lower_chars: Vec<char> = lower.chars().collect();
+    // 一个字对一个字地转小写（1.3.5 审查：整串 to_lowercase 时「İ」变成两个字，位置对不上原文，切片越界会 panic，
+    // 而这里跑在数据库锁里，锁一坏整个 App 都用不了）
+    let low = |c: &char| c.to_lowercase().next().unwrap_or(*c);
+    let lower_chars: Vec<char> = chars.iter().map(low).collect();
     let mut at: Option<(usize, usize)> = None;
     for w in q.split_whitespace() {
-        let w: Vec<char> = w.to_lowercase().chars().collect();
+        let w: Vec<char> = w.chars().map(|c| low(&c)).collect();
         if w.is_empty() || w.len() > lower_chars.len() {
             continue;
         }

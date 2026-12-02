@@ -61,17 +61,17 @@ const SLOTS: { id: PresetSlot; label: string; hint: string }[] = [
 ];
 const slots: Record<PresetSlot, string> = Object.fromEntries(SLOTS.map((x) => [x.id, x.id === "subagent" || x.id === "web" ? "ember" : "daily"])) as Record<PresetSlot, string>;
 
-const PROVIDERS: { id: ModelProvider; label: string; key: ApiKeyWhich | null; note: string }[] = [
-  { id: "anthropic", label: "Anthropic", key: "anthropic", note: "Claude。按美元计价" },
-  { id: "openai", label: "OpenAI", key: "openai", note: "GPT。按美元计价" },
-  { id: "google", label: "Gemini", key: "google", note: "Gemini 的 API Key（aistudio.google.com）。按美元计价" },
-  { id: "vertex", label: "Vertex AI", key: null, note: "Gemini，用 Google Cloud 的项目计费；不用密钥，用 gcloud 登录" },
-  { id: "meta", label: "Meta", key: "meta", note: "Muse（dev.meta.ai，现在只对美国开发者开放预览）。按美元计价" },
-  { id: "aliyun", label: "阿里云百炼", key: "aliyun", note: "通义千问等。走北京（中国站），要北京地域的密钥；按人民币计价" },
-  { id: "stepfun", label: "阶跃星辰", key: "stepfun", note: "Step。走中国站 api.stepfun.com；按人民币计价" },
-  { id: "kimi", label: "Kimi", key: "kimi", note: "Kimi（月之暗面）。走中国站 api.moonshot.cn；按人民币计价" },
-  { id: "deepseek", label: "DeepSeek", key: "deepseek", note: "DeepSeek 官方。按人民币计价" },
-  { id: "openrouter", label: "OpenRouter", key: "openrouter", note: "转给各家的模型（模型名写成 厂家/模型）。按美元计价，按它报的实际花费记账" },
+const PROVIDERS: { id: ModelProvider; label: string; key: ApiKeyWhich | null; cny?: boolean }[] = [
+  { id: "anthropic", label: "Anthropic", key: "anthropic" },
+  { id: "openai", label: "OpenAI", key: "openai" },
+  { id: "google", label: "Gemini", key: "google" },
+  { id: "vertex", label: "Vertex AI", key: null },
+  { id: "meta", label: "Meta", key: "meta" },
+  { id: "aliyun", label: "阿里云百炼", key: "aliyun", cny: true },
+  { id: "stepfun", label: "阶跃星辰", key: "stepfun", cny: true },
+  { id: "kimi", label: "Kimi", key: "kimi", cny: true },
+  { id: "deepseek", label: "DeepSeek", key: "deepseek", cny: true },
+  { id: "openrouter", label: "OpenRouter", key: "openrouter" },
 ];
 
 const keys = new Set<ApiKeyWhich>(["anthropic", "deepseek"]);
@@ -88,11 +88,11 @@ const usd = (d: ModelDef, v: number) => (d.currency === "cny" ? v / rate : v);
 const status = (): ModelStatus => ({
   mock: true,
   providers: PROVIDERS.map(
-    (p): ModelProviderView => ({ id: p.id, label: p.label, ready: ready(p.id), key: p.key, keyPlace: p.key ? "memory" : null, note: p.note, free: p.id === "google" || p.id === "vertex" ? free.has(p.id) : null, models: defs.filter((d) => d.provider === p.id).length }),
+    (p): ModelProviderView => ({ id: p.id, label: p.label, ready: ready(p.id), key: p.key, keyPlace: p.key ? "memory" : null, cny: !!p.cny, free: p.id === "google" || p.id === "vertex" ? free.has(p.id) : null, models: defs.filter((d) => d.provider === p.id).length }),
   ),
   otherKeys: [
-    { which: "tavily", label: "Tavily", has: keys.has("tavily"), place: "memory", note: "联网搜索：接口没有自带搜索时用它" },
-    { which: "mathpix", label: "Mathpix", has: keys.has("mathpix"), place: "memory", note: "概念研究：短的 PDF 转成文字" },
+    { which: "tavily", label: "Tavily", has: keys.has("tavily"), place: "memory" },
+    { which: "mathpix", label: "Mathpix", has: keys.has("mathpix"), place: "memory" },
   ],
   vertex,
   models: defs.map((d): ModelItemView => ({ id: idOf(d), label: d.label || d.apiModel, def: d, ready: true, presets: presets.filter((p) => p.model === idOf(d)).map((p) => p.name) })),

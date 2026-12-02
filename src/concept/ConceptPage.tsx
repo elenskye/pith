@@ -70,7 +70,7 @@ export function ConceptPage({ at, onAt, onSettings }: { at: ConceptAt; onAt: (at
       {preparing && (
         <div className="fixed right-4 bottom-4 z-40 flex items-center gap-2 rounded-md border bg-card px-3 py-2 text-xs shadow">
           <LoaderCircle size={13} className="animate-spin" />
-          估算要发什么、多少钱…
+          估算…
         </div>
       )}
       {pending && <RunConfirm pending={pending} skill={skills.find((s) => s.name === pending.preview.skill)} onSent={sent} onClose={() => setPending(null)} onSettings={onSettings} />}
@@ -78,7 +78,7 @@ export function ConceptPage({ at, onAt, onSettings }: { at: ConceptAt; onAt: (at
   );
 }
 
-/** 没选书：解析过的书、怎么加书 */
+/** 没选书：解析过的书 */
 function Shelf({ onOpen, onSettings }: { onOpen: (uid: string) => void; onSettings: () => void }) {
   const texts = useQuery({ queryKey: ["conceptTexts"], queryFn: api.conceptTextsList, staleTime: 0 });
   const status = useQuery({ queryKey: ["conceptStatus"], queryFn: api.conceptStatus, staleTime: 0 });
@@ -86,35 +86,27 @@ function Shelf({ onOpen, onSettings }: { onOpen: (uid: string) => void; onSettin
   const books = (texts.data ?? []).filter((t) => !t.originalUid);
   return (
     <Page crumbs={[{ label: "概念" }, { label: "书" }]}>
-      <div className="space-y-2 text-xs text-muted-foreground">
-        <p>
-          读一本经典著作：书是文献库里的一条文献，它的 EPUB（或短 PDF）附件「解析成文本」后在这里读。原文带段落号（有页码的版本也标页码），中英并排；
-          划选一段、整章、问一个问题、追踪一个概念，交给技能做成卡片。<span className="text-foreground">卡片里每句「原文」都由 Pith 在存下的原文里逐字核对</span>，
-          解释、推演、他人的话分开标明。
-        </p>
-        {s && !s.mock && (
-          <p className="tabular-nums">
-            模型 {MODEL_NAME[s.settings.model] ?? s.settings.model}；本月已花 {money(s.monthSpentUsd)} / 上限 {money(s.budgetUsd)}（和排版、调查共用）。
-          </p>
-        )}
-      </div>
-      {s?.mock && <Notice tone="info" title="现在是模拟接口：不联网、不花钱，卡片来自录制的回复（公有领域的英文夹具 + 合成的中文）。" />}
+      {s && (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
+          {s.mock ? (
+            <Badge tone="warn">模拟</Badge>
+          ) : (
+            <span>
+              {MODEL_NAME[s.settings.model] ?? s.settings.model} · {money(s.monthSpentUsd)} / {money(s.budgetUsd)}
+            </span>
+          )}
+        </div>
+      )}
       {s && !s.mock && s.keys.some((k) => k.needed && !k.has) && (
-        <Notice title={`还没有填 ${s.keys.filter((k) => k.needed && !k.has).map((k) => k.label).join("、")} 的密钥。`}>
+        <Notice title={`缺 ${s.keys.filter((k) => k.needed && !k.has).map((k) => k.label).join("、")} 密钥`}>
           <button onClick={onSettings} className="pith-link">
-            去「设置 › 密钥与费用」填写
+            设置
           </button>
         </Notice>
       )}
       <section>
         <SectionTitle>解析过的书</SectionTitle>
         {texts.error && <p className="selectable text-xs text-destructive">{String(texts.error)}</p>}
-        {texts.data && books.length === 0 && (
-          <p className="rounded-md border border-dashed px-3 py-4 text-xs text-muted-foreground">
-            还没有。到文献库里选一条有 EPUB 或 PDF 附件的文献，在附件上点「解析成文本」：先看结构预览（各章段数、正文 / 旁注 / 注释 / 导读的数量、有没有页码），确认后才存。
-            原著和译本各是一条文献，存译本时选它对应的原著，两份文本按段落对齐。
-          </p>
-        )}
         <ul className="space-y-2">
           {books.map((b) => {
             const tr = texts.data?.find((t) => t.uid === b.translationUid);
@@ -125,7 +117,7 @@ function Shelf({ onOpen, onSettings }: { onOpen: (uid: string) => void; onSettin
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-medium">{b.title || b.itemTitle}</span>
                     <span className="block text-xs text-muted-foreground">
-                      {[b.format.toUpperCase(), b.language === "zh" ? "中文" : "英文", b.hasPages ? "有页码" : "没有页码", b.numbering === "glasgow" ? "段落号：篇.章.段" : b.numbering === "chapter" ? "段落号：章.段" : "段落号：段"].join(" · ")}
+                      {[b.format.toUpperCase(), b.language === "zh" ? "中文" : "英文", b.hasPages ? "有页码" : null, b.numbering === "glasgow" ? "篇.章.段" : b.numbering === "chapter" ? "章.段" : "段"].filter(Boolean).join(" · ")}
                     </span>
                     {tr && <span className="block text-xs text-muted-foreground">中译：{tr.title || tr.itemTitle}</span>}
                   </span>
@@ -156,13 +148,12 @@ function BookHome({ uid, onUnit }: { uid: string; onUnit: (unit: number) => void
       await api.conceptTextLink(translation, uid);
       qc.invalidateQueries({ queryKey: ["conceptText"] });
       qc.invalidateQueries({ queryKey: ["conceptTexts"] });
-      ui.notify("已关联并对齐");
     } catch (e) {
       ui.notify(String(e), "error");
     }
   };
   const remove = async () => {
-    if (!(await ui.confirm({ title: "删除这份文本？", message: "解析出来的段落和对它做的研究、卡片都会删掉。文献库里的文献和附件不受影响，可以再解析。", confirm: "删除", danger: true }))) return;
+    if (!(await ui.confirm({ title: "删除这份文本？", message: "不能撤销", confirm: "删除", danger: true }))) return;
     try {
       await api.conceptTextDelete(uid);
       qc.invalidateQueries({ queryKey: ["conceptTexts"] });
@@ -178,12 +169,12 @@ function BookHome({ uid, onUnit }: { uid: string; onUnit: (unit: number) => void
       actions={
         <span className="flex gap-2">
           {attachment !== null && (
-            <button onClick={() => setReparsing(true)} title="从文献库里的附件再解析一次：替换文本，旧卡片按引文重新找锚点" className="pith-button pith-button--quiet pith-button--s">
+            <button onClick={() => setReparsing(true)} className="pith-button pith-button--quiet pith-button--s">
               重新解析…
             </button>
           )}
           <button onClick={() => void remove()} className="pith-link is-danger">
-            删除这份文本…
+            删除…
           </button>
         </span>
       }
@@ -191,30 +182,29 @@ function BookHome({ uid, onUnit }: { uid: string; onUnit: (unit: number) => void
       {reparsing && attachment !== null && <ParseDialog attachmentId={attachment} title={d.summary.title || d.summary.itemTitle || "书"} onClose={() => setReparsing(false)} />}
       <div className="text-xs text-muted-foreground">
         <p>
-          {d.summary.itemTitle && <>文献库：{d.summary.itemTitle} · </>}
-          {d.summary.format.toUpperCase()} · {d.summary.hasPages ? `有页码（${d.summary.pageSource}）` : "没有页码，只给段落号"}
+          {d.summary.itemTitle && <>{d.summary.itemTitle} · </>}
+          {d.summary.format.toUpperCase()} · {d.summary.hasPages ? `页码 · ${d.summary.pageSource}` : "无页码"}
           {d.summary.converter && ` · ${d.summary.converter}`}
         </p>
         {d.translation ? (
-          <p>
-            中译：{d.translation.title || d.translation.itemTitle}；{d.alignedUnits} 章对齐
-            {d.fittedUnits > 0 && `（其中 ${d.fittedUnits} 章中英分段不同，是自动对齐的）`}
-            {d.lowUnits.length > 0 && <span className="text-warn">，{d.lowUnits.length} 章对齐存疑（{d.lowUnits.slice(0, 8).join("、")}{d.lowUnits.length > 8 ? "…" : ""}）</span>}
-            {d.mismatchedUnits.length > 0 && <span className="text-warn">，{d.mismatchedUnits.length} 章没有对齐（{d.mismatchedUnits.slice(0, 8).join("、")}{d.mismatchedUnits.length > 8 ? "…" : ""}）</span>}
+          <p className="tabular-nums">
+            中译：{d.translation.title || d.translation.itemTitle} · 对齐 {d.alignedUnits} 章
+            {d.fittedUnits > 0 && ` · 自动 ${d.fittedUnits}`}
+            {d.lowUnits.length > 0 && <span className="text-warn"> · 存疑 {d.lowUnits.length}（{d.lowUnits.slice(0, 8).join("、")}{d.lowUnits.length > 8 ? "…" : ""}）</span>}
+            {d.mismatchedUnits.length > 0 && <span className="text-warn"> · 未对齐 {d.mismatchedUnits.length}（{d.mismatchedUnits.slice(0, 8).join("、")}{d.mismatchedUnits.length > 8 ? "…" : ""}）</span>}
           </p>
         ) : (
           orphans.length > 0 && (
             <p className="flex items-center gap-2">
-              还没有关联中译。
               {orphans.map((o) => (
                 <button key={o.uid} onClick={() => void link(o.uid)} className="pith-button pith-button--quiet pith-button--s">
-                  把「{o.title || o.itemTitle}」作为它的译本
+                  关联中译「{o.title || o.itemTitle}」
                 </button>
               ))}
             </p>
           )
         )}
-        {d.summary.warnings.length > 0 && <Notice title="解析时的提示" items={d.summary.warnings} />}
+        {d.summary.warnings.length > 0 && <Notice title="提示" items={d.summary.warnings} />}
       </div>
       <section>
         <SectionTitle>各章</SectionTitle>
@@ -241,11 +231,11 @@ function BookHome({ uid, onUnit }: { uid: string; onUnit: (unit: number) => void
                   {u.aligned === null ? (
                     ""
                   ) : !u.aligned ? (
-                    <Badge tone="warn" title="译本里找不到这一章，或者两边差得太远">{`没对上（${u.otherCount ?? 0} 段）`}</Badge>
+                    <Badge tone="warn">{`未对齐（${u.otherCount ?? 0} 段）`}</Badge>
                   ) : u.low ? (
-                    <Badge tone="warn" title="个别段落可能对错了，读的时候留意">{u.method === "fitted" ? `自动对齐，存疑（${u.otherCount ?? 0} 段）` : "对齐存疑"}</Badge>
+                    <Badge tone="warn">{u.method === "fitted" ? `存疑（${u.otherCount ?? 0} 段）` : "对齐存疑"}</Badge>
                   ) : u.method === "fitted" ? (
-                    <Badge title="中英分段不同，按长度、数字等自动对齐，一段可能对着几段">{`自动对齐（${u.otherCount ?? 0} 段）`}</Badge>
+                    <Badge>{`自动对齐（${u.otherCount ?? 0} 段）`}</Badge>
                   ) : (
                     <Badge tone="ok">对齐</Badge>
                   )}

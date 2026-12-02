@@ -60,8 +60,8 @@ export function SignatureDialog({ onPick, onClose }: { onPick: (input: Signature
 
   const pickImage = (f: File | undefined) => {
     if (!f) return;
-    if (!/^image\/(png|jpeg)$/.test(f.type)) return ui.notify("签名图片只能是 PNG 或 JPEG", "error");
-    if (f.size > 1_400_000) return ui.notify("这张图太大（超过 1.4 MB），换一张小一点的", "error");
+    if (!/^image\/(png|jpeg)$/.test(f.type)) return ui.notify("只能是 PNG、JPEG", "error");
+    if (f.size > 1_400_000) return ui.notify("超过 1.4 MB", "error");
     const r = new FileReader();
     r.onload = () => setImage(String(r.result));
     r.readAsDataURL(f);
@@ -73,14 +73,14 @@ export function SignatureDialog({ onPick, onClose }: { onPick: (input: Signature
     <Modal title="签名" onClose={onClose} width="w-[520px]">
       {list.length > 0 && (
         <section className="rd-sig-saved">
-          <h3>存过的，点一下就签</h3>
+          <h3>存过的</h3>
           <div>
             {list.map((s) => (
               <div key={s.id} className="rd-sig-card">
                 <button onClick={() => void use(s, s.id)} aria-label="用这个签名">
                   <Preview s={s} />
                 </button>
-                <button className="rd-sig-x" onClick={() => void remove(s.id)} title="删掉这个签名" aria-label="删掉这个签名">
+                <button className="rd-sig-x" onClick={() => void remove(s.id)} title="删掉" aria-label="删掉">
                   <X size={12} />
                 </button>
               </div>
@@ -105,15 +105,15 @@ export function SignatureDialog({ onPick, onClose }: { onPick: (input: Signature
         {mode === "draw" && <DrawPad strokes={strokes} onChange={setStrokes} />}
         {mode === "text" && (
           <div className="rd-sig-type">
-            <input autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder="打你的名字" className="pith-field selectable" maxLength={80} />
+            <input autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder="名字" className="pith-field selectable" maxLength={80} />
             <p style={{ fontFamily: FONT }}>{text.trim() || " "}</p>
           </div>
         )}
         {mode === "image" && (
           <div className="rd-sig-image">
-            {image ? <img src={image} alt="签名图片" /> : <p>一张白底或透明底的签名照片（PNG、JPEG）</p>}
+            {image ? <img src={image} alt="签名图片" /> : <p>PNG、JPEG</p>}
             <button className="pith-button pith-button--quiet" onClick={() => fileInput.current?.click()}>
-              <ImagePlus size={14} /> {image ? "换一张…" : "选一张图片…"}
+              <ImagePlus size={14} /> {image ? "换一张…" : "选图片…"}
             </button>
             <input ref={fileInput} type="file" accept="image/png,image/jpeg" hidden onChange={(e) => pickImage(e.target.files?.[0])} />
           </div>
@@ -122,12 +122,9 @@ export function SignatureDialog({ onPick, onClose }: { onPick: (input: Signature
       <footer className="pith-dialog-acts rd-sig-foot">
         <label className="rd-check">
           <input type="checkbox" className="pith-check" checked={keep} onChange={(e) => setKeep(e.target.checked)} />
-          <span>存下来，下次直接用</span>
+          <span>存下来</span>
         </label>
         <span className="flex-1" />
-        <button className="pith-button pith-button--quiet" onClick={onClose}>
-          取消
-        </button>
         <button className="pith-button" disabled={!d} onClick={() => d && void use(d)}>
           放到这一页
         </button>
@@ -161,18 +158,16 @@ function DrawPad({ strokes, onChange }: { strokes: Point[][]; onChange: (s: Poin
         }}
         onPointerUp={() => (live.current = null)}
         onPointerCancel={() => (live.current = null)}
-        aria-label="手写板：按住画"
+        aria-label="手写板"
       >
         <line x1="24" x2={PAD.width - 24} y1={PAD.height - 34} y2={PAD.height - 34} className="rd-sig-line" />
         {strokes.map((s, i) => (
           <polyline key={i} points={s.map((p) => `${p.x},${p.y}`).join(" ")} />
         ))}
       </svg>
-      {strokes.length === 0 ? (
-        <span className="rd-sig-hint">在这里按住写</span>
-      ) : (
+      {strokes.length > 0 && (
         <button className="pith-link rd-sig-clear" onClick={() => onChange([])}>
-          清掉重写
+          清掉
         </button>
       )}
     </div>

@@ -35,10 +35,7 @@ export function RunView({ rulesetId, runId, onRoot, onBack }: { rulesetId: strin
       const hadResult = !!v?.result;
       qc.setQueryData(key, await api.formatPlanUpdate(rulesetId, runId, draft));
       apply.reset();
-      if (hadResult) {
-        refreshRuleset();
-        notify("计划改了，之前的排版结果作废，需要重新排版");
-      }
+      if (hadResult) refreshRuleset();
     } catch (e) {
       notify(String(e), "error");
       setRev((n) => n + 1);
@@ -49,7 +46,7 @@ export function RunView({ rulesetId, runId, onRoot, onBack }: { rulesetId: strin
 
   const remove = async () => {
     if (!v) return;
-    const ok = await confirm({ title: `删除「${v.thesisName}」的计划？`, message: "计划和报告的存档会删掉。论文原文件、已经写出的排版结果不动。", confirm: "删除", danger: true });
+    const ok = await confirm({ title: `删除「${v.thesisName}」的计划？`, message: "不能撤销", confirm: "删除", danger: true });
     if (!ok) return;
     try {
       await api.formatRunDelete(rulesetId, runId);
@@ -85,7 +82,7 @@ export function RunView({ rulesetId, runId, onRoot, onBack }: { rulesetId: strin
     <Page
       crumbs={crumbs}
       actions={
-        <button onClick={remove} title="删除这份计划" className="sk-icon is-danger">
+        <button onClick={remove} title="删除" className="sk-icon is-danger">
           <Trash2 size={13} />
         </button>
       }
@@ -93,16 +90,12 @@ export function RunView({ rulesetId, runId, onRoot, onBack }: { rulesetId: strin
       <div>
         <div className="flex items-start gap-2">
           <h2 className="selectable min-w-0 flex-1 text-base font-semibold break-all">{v.thesisName}</h2>
-          {v.mock && (
-            <Badge tone="warn" title="模拟模型按固定规矩推的计划，不代表真模型的水平">
-              模拟
-            </Badge>
-          )}
+          {v.mock && <Badge tone="warn">模拟</Badge>}
         </div>
         <p className="selectable mt-1 text-xs break-all text-muted-foreground">{v.thesisPath}</p>
         <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-          {when(v.createdAt)} · {MODE[v.mode]}（发出 {count(v.sentChars)} 字） · {v.mock ? "模拟，没有花钱" : v.call ? `实际费用 ${usd(v.call.costUsd)}` : ""}
-          {v.call?.note ? `（${v.call.note}）` : ""}
+          {when(v.createdAt)} · {MODE[v.mode]} · {count(v.sentChars)} 字{!v.mock && v.call ? ` · ${usd(v.call.costUsd)}` : ""}
+          {v.call?.note ? ` · ${v.call.note}` : ""}
         </p>
       </div>
 
@@ -115,11 +108,7 @@ export function RunView({ rulesetId, runId, onRoot, onBack }: { rulesetId: strin
         </div>
       )}
 
-      {d.problems.length > 0 && <Notice title="模型给的计划里，这些项没通过程序核对，已经去掉：" items={d.problems} />}
-
-      <p className="text-xs text-muted-foreground">
-        下面几部分是交给排版程序的计划：勾上的才执行，可以改、可以加减。「命中」是程序按现在的勾选在论文里实际数出来的，不是模型说的。
-      </p>
+      {d.problems.length > 0 && <Notice title="已去掉" items={d.problems} />}
 
       <fieldset disabled={busy} className="min-w-0 space-y-6">
         <StyleMap v={v} rev={rev} onSave={save} />
@@ -131,8 +120,7 @@ export function RunView({ rulesetId, runId, onRoot, onBack }: { rulesetId: strin
 
       {d.observations.length > 0 && (
         <div>
-          <SectionTitle>计划解决不了的情况</SectionTitle>
-          <p className="mb-2 text-xs text-muted-foreground">模型分析时看到的，供参考（没有经过程序核对）。</p>
+          <SectionTitle>未解决</SectionTitle>
           <ul className="selectable list-disc space-y-1 pl-5">
             {d.observations.map((o, i) => (
               <li key={i}>
@@ -145,13 +133,10 @@ export function RunView({ rulesetId, runId, onRoot, onBack }: { rulesetId: strin
       )}
 
       <div className="border-t pt-5">
-        <div className="flex items-center gap-3">
-          <p className="min-w-0 flex-1 text-xs text-muted-foreground">
-            排版是确定性的：不联网、不花钱，改的是一份副本，原文件不动；写出前由另一套程序核对文字、公式、域都没有变。
-          </p>
+        <div className="flex items-center justify-end gap-3">
           <button onClick={() => apply.mutate()} disabled={busy} className="pith-button pith-button--s pith-sweep shrink-0">
             {apply.isPending ? <LoaderCircle size={13} className="animate-spin" /> : <Play size={13} />}
-            {apply.isPending ? "正在排版…" : v.result ? "重新排版" : "开始排版"}
+            {apply.isPending ? "排版中" : v.result ? "重新排版" : "开始排版"}
           </button>
         </div>
         {apply.error && <p className="selectable mt-2 text-xs whitespace-pre-wrap text-destructive">{String(apply.error)}</p>}
@@ -180,15 +165,14 @@ function RoleSelect({ value, onChange }: { value: string; onChange: (v: string) 
 
 /** 命中的段落：数量和几段开头 */
 function Hits({ enabled, hits }: { enabled: boolean; hits: FormatHit[] }) {
-  if (!enabled) return <p className="text-xs text-muted-foreground">没有勾选，不执行</p>;
+  if (!enabled) return null;
   const n = hits.reduce((sum, h) => sum + h.count, 0);
   const samples = hits.flatMap((h) => h.samples).slice(0, 5);
-  if (n === 0) return <p className="text-xs text-warn">命中 0 段：论文里没有段落会因此改变</p>;
+  if (n === 0) return <p className="text-xs text-warn">命中 0 段</p>;
   return (
     <div className="text-xs">
       <p className="tabular-nums">
         命中 <span className="font-medium">{count(n)}</span> 段
-        {samples.length > 0 && <span className="text-muted-foreground">，例如：</span>}
       </p>
       {samples.length > 0 && (
         <ul className="selectable mt-0.5 space-y-0.5 text-muted-foreground">
@@ -209,7 +193,7 @@ function Row({ enabled, onToggle, onRemove, children }: { enabled: boolean; onTo
       <input type="checkbox" checked={enabled} onChange={(e) => onToggle(e.target.checked)} className="pith-check mt-1 shrink-0" />
       <div className="min-w-0 flex-1 space-y-1">{children}</div>
       {onRemove && (
-        <button onClick={onRemove} title="删掉这一项" className="sk-icon">
+        <button onClick={onRemove} title="删掉" className="sk-icon">
           <X size={13} />
         </button>
       )}
@@ -236,7 +220,6 @@ function StyleMap({ v, rev, onSave }: { v: FormatRunView; rev: number; onSave: (
   return (
     <div>
       <SectionTitle>样式映射</SectionTitle>
-      <p className="mb-2 text-xs text-muted-foreground">用了别的样式、实际充当某个角色的段落，整体改到目标样式（例如粘贴来的样式充当正文）。</p>
       <ul className="divide-y rounded-md border">
         {d.styleMap.map((m, i) => (
           <Row key={`${m.from}-${rev}`} enabled={m.enabled} onToggle={(enabled) => set(i, { enabled })} onRemove={() => onSave({ ...d, styleMap: d.styleMap.filter((_, j) => j !== i) })}>
@@ -249,11 +232,10 @@ function StyleMap({ v, rev, onSave }: { v: FormatRunView; rev: number; onSave: (
             <Hits enabled={m.enabled} hits={v.hits.filter((h) => h.how === "style" && h.from === m.from.toLowerCase())} />
           </Row>
         ))}
-        {d.styleMap.length === 0 && <li className="px-3 py-2.5 text-xs text-muted-foreground">没有样式映射：论文里的样式都用对了，或模型没看出要改的。</li>}
         <li className="flex flex-wrap items-center gap-2 bg-muted/40 px-3 py-2 text-xs">
           <span className="text-muted-foreground">加一条</span>
           {free.length === 0 ? (
-            <span className="text-muted-foreground">{v.styles.length === 0 ? "读不到论文里的样式" : "论文里的样式都已经列在上面"}</span>
+            <span className="text-muted-foreground">{v.styles.length === 0 ? "读不到样式" : "全部已列"}</span>
           ) : (
             <>
               <Select variant="field" className="pith-select--s max-w-48 min-w-0" value={pick} onChange={setFrom}>
@@ -295,13 +277,13 @@ function Rules({ v, rev, onSave }: { v: FormatRunView; rev: number; onSave: (d: 
   const set = (i: number, patch: Partial<FormatRule>) => onSave({ ...d, paragraphRules: d.paragraphRules.map((r, j) => (j === i ? { ...r, ...patch } : r)) });
   const setMaxChars = (i: number, text: string) => {
     const n = toMaxChars(text);
-    if (n === null) notify("字数上限写整数，0 或空着是不限", "error");
+    if (n === null) notify("字数写整数", "error");
     else set(i, { maxChars: n });
   };
   const add = () => {
     const n = toMaxChars(max);
     if (!pattern.trim()) return;
-    if (n === null) return notify("字数上限写整数，0 或空着是不限", "error");
+    if (n === null) return notify("字数写整数", "error");
     onSave({ ...d, paragraphRules: [...d.paragraphRules, { pattern: pattern.trim(), maxChars: n, style, reason: "手动添加", enabled: true }] });
     setPattern("");
     setMax("");
@@ -311,37 +293,33 @@ function Rules({ v, rev, onSave }: { v: FormatRunView; rev: number; onSave: (d: 
   return (
     <div>
       <SectionTitle>按文字识别</SectionTitle>
-      <p className="mb-2 text-xs text-muted-foreground">
-        用正则认出手动排的图题、表题这类段落（匹配段落去掉首尾空白后的文字，从头匹配要写 ^），优先于样式映射。字数上限用来排除以同样文字开头的正文句子，0 是不限。
-      </p>
       <ul className="divide-y rounded-md border">
         {d.paragraphRules.map((r, i) => (
           <Row key={`${i}-${rev}`} enabled={r.enabled} onToggle={(enabled) => set(i, { enabled })} onRemove={() => onSave({ ...d, paragraphRules: d.paragraphRules.filter((_, j) => j !== i) })}>
             <CommitInput value={r.pattern} onCommit={(next) => set(i, { pattern: next })} className="w-full font-mono text-xs" />
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-              <span className="text-muted-foreground">不超过</span>
+              <span className="text-muted-foreground">≤</span>
               <CommitInput value={String(r.maxChars)} inputMode="numeric" onCommit={(next) => setMaxChars(i, next)} className="w-14 text-right tabular-nums" />
-              <span className="text-muted-foreground">字{r.maxChars === 0 ? "（不限）" : ""}的段落 →</span>
+              <span className="text-muted-foreground">字{r.maxChars === 0 ? "（不限）" : ""} →</span>
               <RoleSelect value={r.style} onChange={(next) => set(i, { style: next })} />
             </div>
             {r.reason && <p className="selectable text-xs text-muted-foreground">{r.reason}</p>}
             <Hits enabled={r.enabled} hits={v.hits.filter((h) => h.how === "rule" && h.to === r.style.toLowerCase())} />
-            {r.enabled && shared(r) && <p className="text-xs text-muted-foreground">几条规则改到同一个样式时，命中是它们合起来的数。</p>}
+            {r.enabled && shared(r) && <p className="text-xs text-muted-foreground">合计</p>}
           </Row>
         ))}
-        {d.paragraphRules.length === 0 && <li className="px-3 py-2.5 text-xs text-muted-foreground">没有文字规则。</li>}
         <li className="flex flex-wrap items-center gap-2 bg-muted/40 px-3 py-2 text-xs">
           <span className="text-muted-foreground">加一条</span>
           <input
             value={pattern}
             onChange={(e) => setPattern(e.target.value)}
-            placeholder="正则，如 ^图\s*\d+"
+            placeholder="正则"
             className="sk-input selectable min-w-32 flex-1 font-mono"
           />
           <input
             value={max}
             onChange={(e) => setMax(e.target.value)}
-            placeholder="字数上限"
+            placeholder="字数"
             inputMode="numeric"
             className="sk-input selectable w-20"
           />
@@ -371,9 +349,8 @@ function Protect({ v, onSave }: { v: FormatRunView; onSave: (d: FormatDraft) => 
   return (
     <div>
       <SectionTitle>受保护的分节</SectionTitle>
-      <p className="mb-2 text-xs text-muted-foreground">勾上的分节整节保持原样：不清理、不映射（封面、题名页、声明这类学校有统一格式的内容）。节里还有摘要、目录或正文就不要勾。</p>
       {indexes.length === 0 ? (
-        <p className="text-xs text-muted-foreground">读不到论文的分节。</p>
+        <p className="text-xs text-muted-foreground">读不到</p>
       ) : (
         <ul className="divide-y rounded-md border">
           {indexes.map((index) => {
@@ -386,7 +363,7 @@ function Protect({ v, onSave }: { v: FormatRunView; onSave: (d: FormatDraft) => 
                   <span className="font-medium">第 {index} 节</span>
                   {s && (
                     <span className="text-xs text-muted-foreground tabular-nums">
-                      {count(s.paragraphs)} 个段落，{count(s.chars)} 字
+                      {count(s.paragraphs)} 段 · {count(s.chars)} 字
                     </span>
                   )}
                   {on && <Badge tone="accent">保持原样</Badge>}
@@ -416,10 +393,10 @@ function Zones({ v, onSave }: { v: FormatRunView; onSave: (d: FormatDraft) => vo
   const d = v.draft;
   const l = d.layout;
   const set = (patch: Partial<typeof l>) => onSave({ ...d, layout: { ...l, ...patch } });
-  const rows: { key: "frontStart" | "bodyStart" | "backStart"; label: string; hint: string; none: string }[] = [
-    { key: "frontStart", label: "前置部分从", hint: "一般是中文摘要的标题。它前面是封面、题名页：没有页眉页码。", none: "（没有前置部分）" },
-    { key: "bodyStart", label: "正文从", hint: "一般是引言（绪论）的标题。页码从这里重新从 1 起。", none: "（没有指出：页眉、页码不处理）" },
-    { key: "backStart", label: "正文之后从", hint: "致谢后面不要页眉的部分，如原创性声明。参考文献、附录、致谢都算正文。", none: "（没有）" },
+  const rows: { key: "frontStart" | "bodyStart" | "backStart"; label: string }[] = [
+    { key: "frontStart", label: "前置部分从" },
+    { key: "bodyStart", label: "正文从" },
+    { key: "backStart", label: "正文之后从" },
   ];
   const pick = (key: (typeof rows)[number]["key"], value: string) => {
     const a = v.anchors.find((x) => String(x.paragraph) === value) ?? null;
@@ -429,10 +406,7 @@ function Zones({ v, onSave }: { v: FormatRunView; onSave: (d: FormatDraft) => vo
   return (
     <div>
       <SectionTitle>分区</SectionTitle>
-      <p className="mb-2 text-xs text-muted-foreground">
-        页眉、页码按论文的几个部分分别处理。分界处没有分节符的会加一个（不新增段落）；起点选错了页眉页码就会排错地方，请对照论文确认。
-      </p>
-      {!l.bodyStart && <Notice title="还没有指出正文从哪一段开始：页眉、页码、奇数页起这几项不会处理，报告里会标成不符合。" />}
+      {!l.bodyStart && <Notice title="未选正文起点" />}
       <dl className="grid grid-cols-[6.5rem_minmax(0,1fr)] items-start gap-x-3 gap-y-2 rounded-md border px-3 py-2.5">
         {rows.map((r) => (
           <div key={r.key} className="contents">
@@ -445,14 +419,13 @@ function Zones({ v, onSave }: { v: FormatRunView; onSave: (d: FormatDraft) => vo
                 value={l[r.key] ? String(l[r.key]!.paragraph) : ""}
                 onChange={(v) => pick(r.key, v)}
               >
-                <option value="">{r.none}</option>
+                <option value="">—</option>
                 {v.anchors.map((a) => (
                   <option key={a.paragraph} value={a.paragraph}>
                     {label(a)}
                   </option>
                 ))}
               </Select>
-              <p className="mt-0.5 text-xs text-muted-foreground">{r.hint}</p>
             </dd>
           </div>
         ))}
@@ -462,14 +435,14 @@ function Zones({ v, onSave }: { v: FormatRunView; onSave: (d: FormatDraft) => vo
             {[false, true].map((duplex) => (
               <label key={String(duplex)} className="flex cursor-default items-center gap-1.5">
                 <input type="radio" className="pith-radio" name="format-duplex" checked={l.duplex === duplex} onChange={() => set({ duplex })} />
-                {duplex ? "双面（页眉分奇偶页）" : "单面"}
+                {duplex ? "双面" : "单面"}
               </label>
             ))}
           </div>
           {l.duplexNote && <p className="selectable mt-0.5 text-xs text-muted-foreground">{l.duplexNote}</p>}
         </dd>
       </dl>
-      {l.reason && <p className="selectable mt-1.5 text-xs text-muted-foreground">模型的依据：{l.reason}</p>}
+      {l.reason && <p className="selectable mt-1.5 text-xs text-muted-foreground">依据：{l.reason}</p>}
     </div>
   );
 }
@@ -486,9 +459,6 @@ function Tables({ v, onSave }: { v: FormatRunView; onSave: (d: FormatDraft) => v
   return (
     <div>
       <SectionTitle>表格</SectionTitle>
-      <p className="mb-2 text-xs text-muted-foreground">
-        勾上的排成三线表：只留顶线、表头下的栏目线、底线（1.5 / 0.75 / 1.5 磅），去掉竖线和其他横线。不是数据表的（信息栏、签名栏、用表格排的公式）去掉勾。没有边框的表格程序自己跳过。
-      </p>
       <ul className="divide-y rounded-md border">
         {v.tables.map((t) => {
           const skip = d.skipTables.find((x) => x.table === t.index && x.enabled);
@@ -497,15 +467,15 @@ function Tables({ v, onSave }: { v: FormatRunView; onSave: (d: FormatDraft) => v
               <input type="checkbox" checked={t.state === "three_line"} disabled={t.state === "auto"} onChange={(e) => toggle(t.index, e.target.checked)} className="pith-check mt-1" />
               <div className="min-w-0 flex-1 space-y-0.5">
                 <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span className="font-medium">第 {t.index} 个表格</span>
+                  <span className="font-medium">表 {t.index}</span>
                   <span className="text-xs text-muted-foreground tabular-nums">
-                    {t.rows} 行 × {t.cols} 列，从 ¶{t.paragraph} 开始
+                    {t.rows} × {t.cols} · ¶{t.paragraph}
                   </span>
                   {t.state === "three_line" && <Badge tone="accent">三线表</Badge>}
                 </p>
                 {t.firstRow && (
                   <p className="selectable truncate text-xs text-muted-foreground" title={t.firstRow}>
-                    第一行：{t.firstRow}
+                    首行：{t.firstRow}
                   </p>
                 )}
                 {t.state === "auto" && <p className="text-xs text-muted-foreground">不排：{t.why}</p>}
@@ -540,24 +510,21 @@ function Result({ r, onReveal }: { r: FormatRunResult; onReveal: (path: string) 
             )}
           </div>
           <p className="mt-1 text-muted-foreground tabular-nums">
-            {when(r.appliedAt)} · 保真校验通过，原文件没有改动{r.reportPath ? `；报告也存在旁边：${baseName(r.reportPath)}` : ""}
+            {when(r.appliedAt)} · 保真 ✓{r.reportPath ? ` · ${baseName(r.reportPath)}` : ""}
           </p>
         </div>
       ) : (
-        <Notice tone="danger" title="保真校验没通过，没有写出文件，原文件没有改动。">
-          发现 {r.fidelityProblems} 处问题：排版后的文字、公式、域或结构与原文不一致。具体见下面报告里的「保真问题」。
-        </Notice>
+        <Notice tone="danger" title={`保真校验没通过 · ${r.fidelityProblems} 处`} />
       )}
 
       <p className="flex items-center gap-1.5 text-xs">
         {r.specFailed === 0 ? <CircleCheck size={13} className="shrink-0 text-ok" /> : <CircleAlert size={13} className="shrink-0 text-warn" />}
-        <span className="tabular-nums">规范核对：{r.specChecks === 0 ? "没有检查" : r.specFailed === 0 ? `${r.specChecks} 项全部符合` : `${r.specChecks} 项中 ${r.specFailed} 项不符合`}</span>
+        <span className="tabular-nums">规范：{r.specChecks === 0 ? "—" : r.specFailed === 0 ? `${r.specChecks} 项符合` : `${r.specFailed} / ${r.specChecks} 项不符`}</span>
       </p>
 
       {r.checks.length > 0 && (
         <div>
-          <SectionTitle>只检查、不改的要求</SectionTitle>
-          <p className="mb-2 text-xs text-muted-foreground">统计由程序完成，不是模型数的。「需人工核对」的程序没有检查。</p>
+          <SectionTitle>只检查</SectionTitle>
           <table className="w-full text-left text-xs">
             <thead className="text-muted-foreground">
               <tr className="border-b">
@@ -575,7 +542,7 @@ function Result({ r, onReveal }: { r: FormatRunResult; onReveal: (path: string) 
                     {c.text}
                   </td>
                   <td className="py-1.5 pr-3 whitespace-nowrap">
-                    {c.ok === true ? <span className="text-ok">✓ 符合</span> : c.ok === false ? <span className="font-medium text-destructive">✗ 不符合</span> : <span className="text-warn">需人工核对</span>}
+                    {c.ok === true ? <span className="text-ok">✓ 符合</span> : c.ok === false ? <span className="font-medium text-destructive">✗ 不符合</span> : <span className="text-warn">人工核对</span>}
                   </td>
                   <td className="py-1.5 pr-3 tabular-nums">{c.value}</td>
                   <td className="py-1.5 text-muted-foreground">{c.detail}</td>

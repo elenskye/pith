@@ -19,6 +19,17 @@ use crate::pdf::store::LineBox;
 use crate::pdf::{PageText, Source};
 
 pub const SOURCE: &str = "attachment";
+/// 附件永久删掉以后，种过它的材料改成这个来源（1.3.5）：块留着（正文是材料自己的一份），不再跟任何附件走
+pub const GONE: &str = "attachment_gone";
+
+/// 附件要永久删掉：种过它的材料、块、本机文件都和它摘开（附件的 id 会被下一个新附件重用）
+pub fn detach_attachment(c: &Connection, attachment: i64) -> Result<(), String> {
+    let r = attachment.to_string();
+    c.execute("UPDATE kb_materials SET source_kind = ?1 WHERE source_kind = ?2 AND source_ref = ?3", params![GONE, SOURCE, r]).map_err(err)?;
+    c.execute("UPDATE passages SET attachment_id = NULL, pdf_page = NULL WHERE attachment_id = ?1", [attachment]).map_err(err)?;
+    c.execute("UPDATE kb_files SET attachment_id = NULL WHERE attachment_id = ?1", [attachment]).map_err(err)?;
+    Ok(())
+}
 
 /// 没有目录时：这么多页以内是一整份，再长每 `CHAPTER_PAGES` 页一章
 const WHOLE_PAGES: u32 = 40;

@@ -184,7 +184,6 @@ function Who({ author, roles }: { author: string; roles: Role[] }) {
         {role.mark}
       </i>
       <b>{role.name}</b>
-      <span>{role.line}</span>
     </div>
   );
 }
@@ -207,12 +206,12 @@ function Status({ steps, live }: { steps: ChatStep[]; live?: boolean }) {
 
 const ENDING: Partial<Record<NonNullable<ChatBody["ending"]>, string>> = {
   stopped: "停了",
-  budget: "到了月上限",
-  refusal: "模型没有答",
-  truncated: "写到上限了",
-  error: "出错了",
-  limit: "先停在这里",
-  looping: "先停在这里",
+  budget: "月上限",
+  refusal: "拒答",
+  truncated: "截断",
+  error: "出错",
+  limit: "先停",
+  looping: "先停",
 };
 
 function AskCard({ ask, onAnswer, answered }: { ask: ChatAsk; onAnswer?: (text: string) => void; answered: boolean }) {
@@ -231,7 +230,6 @@ function AskCard({ ask, onAnswer, answered }: { ask: ChatAsk; onAnswer?: (text: 
             ))}
           </div>
         )}
-        {!answered && <p className="ask-hint">也可以直接在下面写你的回答。</p>}
       </div>
     </div>
   );
@@ -302,7 +300,7 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
       <span className="pith-sidenote-go">
         {c.material ? (
           <button className="pith-link" onClick={() => nav.openKb(c.kb ?? null, c.material, c.passage ?? null)}>
-            {c.webPage ? "知识库里" : "知识库里这一段"}
+            知识库里
           </button>
         ) : (
           typeof c.webPage === "number" && <WebSave cite={c} conv={conv} kb={b.delivery?.kb?.uid ?? null} />
@@ -314,12 +312,12 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
         )}
         {typeof c.attachment === "number" && (
           <button className="pith-link" onClick={() => read(c.attachment!, c.pdfPage ?? undefined, c.passage ?? undefined)}>
-            在阅读器里打开
+            阅读
           </button>
         )}
         {typeof c.file === "number" && typeof c.attachment !== "number" && (
           <button className="pith-link" onClick={() => readFile(c.file!, c.pdfPage ?? undefined, c.passage ?? undefined)}>
-            在阅读器里打开
+            阅读
           </button>
         )}
         {c.openFile && c.material && (
@@ -353,7 +351,7 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
           {b.note}
         </p>
       )}
-      {b.mock && <span className="mock-note">1.0 的演示回答</span>}
+      {b.mock && <span className="mock-note">模拟</span>}
       {b.delivery && (
         <article className={`pith-deliver ${saved.data ? "is-saved" : ""}`}>
           <span className="deliver-grow">

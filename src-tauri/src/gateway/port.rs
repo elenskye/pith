@@ -5,7 +5,7 @@
 //!   读回来先把 JSON 抠出来（去掉 ```json 围栏、前后的话），再交给原来的解析和核对，程序照旧不信模型的话。
 //! - 输出上限照模型的最大（思考算在里面），和对话一样（`decisions/0048`）；想多深照预设。
 //! - 事实调查、概念研究：发之前查月上限、收完记账都由网关做（`meter::send`，用途照旧：research_plan、concept……）。
-//!   Word 排版的记账照旧在 `agent::call` 里（它自己查上限、记账），这里只发。
+//!   Word 排版 1.3.5 起也由网关查上限、记账（以前在 `agent::call` 里按写死的 Claude 价和 48K 输出查，实际发的是预设模型的最大输出）。
 //! - 计划时让模型自己上网摸底（以前只有 Claude 能）不做了：搜索交给检索那一步。
 
 use std::sync::atomic::AtomicBool;
@@ -97,10 +97,11 @@ impl research_engine::ports::Model for ResearchPort {
     }
 }
 
-/// Word 排版用的模型（`agent::claude::Model`）：只发，记账在 `agent::call`
+/// Word 排版用的模型（`agent::claude::Model`）：经网关查上限、发、记账（`metered`）
 pub struct FormatPort {
     pub model: Box<dyn Model>,
     pub pick: Pick,
+    pub meter: Meter,
 }
 
 impl crate::agent::claude::Model for FormatPort {
@@ -110,6 +111,10 @@ impl crate::agent::claude::Model for FormatPort {
 
     fn provider(&self) -> &str {
         self.pick.model.provider.id()
+    }
+
+    fn metered(&self) -> bool {
+        true
     }
 
     fn complete(&self, _key: &str, req: &crate::agent::claude::Request, progress: &dyn Fn(crate::agent::claude::Progress), cancel: &AtomicBool) -> Result<crate::agent::claude::Reply, crate::agent::claude::Failure> {
@@ -123,16 +128,17 @@ impl crate::agent::claude::Model for FormatPort {
             }
             progress(crate::agent::claude::Progress { thinking_chars: thinking, output_chars: output });
         };
-        match self.model.send(&r, &mut on, cancel) {
-            Ok(reply) => {
+        match super::meter::send(self.model.as_ref(), &self.meter, &Use { purpose: req.purpose, conversation: None }, &r, &mut on, cancel) {
+            Ok((reply, cost)) => {
                 let stop_reason = match reply.stop {
                     Stop::MaxTokens => "max_tokens",
                     Stop::Refusal => "refusal",
                     _ => "end_turn",
                 };
-                Ok(crate::agent::claude::Reply { text: json_text(&reply.message.text()), model: reply.model, tokens: reply.tokens, stop_reason: stop_reason.into(), request_id: reply.request_id })
+                Ok(crate::agent::claude::Reply { text: json_text(&reply.message.text()), model: reply.model, tokens: reply.tokens, stop_reason: stop_reason.into(), request_id: reply.request_id, cost_usd: Some(cost) })
             }
-            Err(e) => Err(crate::agent::claude::Failure { message: e.message.clone(), spent: e.spent, cancelled: e.kind == ErrorKind::Cancelled }),
+            // 中途停了、断了按估计记的那一笔网关已经记过了
+            Err(e) => Err(crate::agent::claude::Failure { message: e.message.clone(), spent: None, cancelled: e.kind == ErrorKind::Cancelled }),
         }
     }
 }

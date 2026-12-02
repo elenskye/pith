@@ -27,28 +27,32 @@ export function ChatScreen() {
   return <ConvThread key={t.uid} uid={t.uid} />;
 }
 
-/** 接着问：点名了技能就开一段新对话，否则在这段里问（回答在后台跑，ConvThread 轮询 chatLive） */
-function useFollowUp(uid: () => Promise<string>) {
+/** 接着问：点名了技能就开一段新对话，否则在这段里问（回答在后台跑，ConvThread 轮询 chatLive）。
+ *  uid 是 null（一本书的页面，还没有对话）：拿这一句开一段新对话（1.3.5 审查：以前先拿书名开一段、书名被当成问题回答，
+ *  这一句再发时被「上一句还在回答」拒掉、字也没了）。返回是否发出去了（没发出去输入框留着字） */
+function useFollowUp(uid: (() => Promise<string>) | null, startRole = "pith") {
   const nav = useNav();
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const send = async (a: Ask) => {
     setBusy(true);
     try {
-      if (a.skill) {
-        const chat = await api.chatStart(a.text, a.role, a.kbs, a.skill);
+      if (a.skill || !uid) {
+        const chat = await api.chatStart(a.text, a.skill || a.role !== "pith" ? a.role : startRole, a.kbs, a.skill);
         qc.setQueryData(["chat", chat.uid], chat);
         nav.openChat({ kind: "chat", uid: chat.uid });
       } else {
         const id = await uid();
         qc.removeQueries({ queryKey: ["chatLive", id] });
-        const chat = await api.chatSend(id, a.text, a.role === "pith" ? null : a.role);
+        const chat = await api.chatSend(id, a.text, a.role === "pith" ? null : a.role, a.kbs);
         qc.setQueryData(["chat", chat.uid], chat);
         if (nav.chat?.kind !== "chat" || nav.chat.uid !== chat.uid) nav.openChat({ kind: "chat", uid: chat.uid });
       }
       void qc.invalidateQueries({ queryKey: ["chats"] });
+      return true;
     } catch (e) {
       nav.say(String(e));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -104,14 +108,14 @@ function ConvThread({ uid }: { uid: string }) {
     void qc.invalidateQueries({ queryKey: ["chats"] });
   };
   const rename = async () => {
-    const t = await ui.prompt({ title: "给这段对话改个名", initial: c.title, confirm: "改名" });
+    const t = await ui.prompt({ title: "改名", initial: c.title, confirm: "改名" });
     if (!t) return;
     await api.chatRename(uid, t);
     void qc.invalidateQueries({ queryKey: ["chat", uid] });
     void qc.invalidateQueries({ queryKey: ["chats"] });
   };
   const remove = async () => {
-    const ok = await ui.confirm({ title: "删掉这段对话？", message: c.skill ? "对话删掉以后，里面跑过的调查、研究还在，对话历史里照样能打开。存进知识库的东西也还在。" : "存进知识库的东西还在。", confirm: "删掉", danger: true });
+    const ok = await ui.confirm({ title: "删掉这段对话？", message: "不能撤销", confirm: "删掉", danger: true });
     if (!ok) return;
     await api.chatDelete(uid);
     void qc.invalidateQueries({ queryKey: ["chats"] });
@@ -191,7 +195,7 @@ function RefThread({ skill, refUid, title }: { skill: SkillId; refUid: string; t
 function BookThread({ text, title }: { text: string; title: string }) {
   const nav = useNav();
   const qc = useQueryClient();
-  const { busy, send } = useFollowUp(async () => (await api.chatStart(title, "companion", [], null)).uid);
+  const { busy, send } = useFollowUp(null, "companion");
   const onRun = async (run: string) => {
     const chat = await api.chatStart(title, "companion", [], "concept");
     await api.chatLink(chat.uid, "concept", run);
@@ -286,13 +290,12 @@ function ResearchStart({ question, onLinked }: { question: string; onLinked: (re
   const missing = s ? s.keys.filter((k) => k.needed && !k.has).map((k) => k.label) : [];
   return (
     <div className="qcard">
-      <p>要查证这个问题吗？模型先把它拆成能核实的子问题，你确认计划以后 Pith 检索、下载、摘证据，每个数字都在保存下来的原文里逐字核对。</p>
-      {s?.mock && <p className="mt-2 text-xs text-muted-foreground">现在是模拟接口：不联网、不花钱，来源和数字都是虚构的「示例市」。</p>}
+      {s?.mock && <p className="mt-2 text-xs text-muted-foreground">模拟</p>}
       {s && !s.mock && missing.length > 0 && (
         <p className="mt-2 text-xs">
-          还没有填 {missing.join("、")} 的密钥。
+          缺密钥 · {missing.join("、")}{" "}
           <button className="pith-link" onClick={() => nav.openSettings("keys")}>
-            去设置 › API 接口
+            去填
           </button>
         </p>
       )}
@@ -300,10 +303,9 @@ function ResearchStart({ question, onLinked }: { question: string; onLinked: (re
         <button className="pith-button pith-sweep" onClick={prepare} disabled={preparing || !!s?.running}>
           {preparing && <LoaderCircle size={14} className="animate-spin" />}
           开始调查 <i className="ar not-italic">→</i>
-          <span className="rec">先看要花多少</span>
         </button>
       </div>
-      {s?.running && <p className="mt-2 text-xs text-muted-foreground">有一次调查正在进行，做完或停止以后才能开始新的。</p>}
+      {s?.running && <p className="mt-2 text-xs text-muted-foreground">另一次在跑</p>}
       {error && <p className="selectable mt-2 text-xs whitespace-pre-wrap text-destructive">{error}</p>}
       {preview && (
         <PlanSend
@@ -355,7 +357,12 @@ function ConceptHost({ initial, onRun }: { initial: ConceptAt; onRun?: (run: str
 
 /** 以前的概念研究：先找到它是哪本书的，再打开 */
 function ConceptRef({ run }: { run: string }) {
-  const view = useQuery({ queryKey: ["conceptRun", run], queryFn: () => api.conceptRunGet(run) });
+  const view = useQuery({
+    queryKey: ["conceptRun", run],
+    queryFn: () => api.conceptRunGet(run),
+    staleTime: 0,
+    refetchInterval: (x) => (x.state.data?.running || x.state.data?.run.status === "running" ? 3000 : false),
+  });
   if (view.error) return <p className="selectable mt-6 text-destructive">{String(view.error)}</p>;
   if (!view.data) return null;
   return <ConceptHost initial={{ text: view.data.textUid, unit: null, run, card: null }} />;

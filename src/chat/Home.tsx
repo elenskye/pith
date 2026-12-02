@@ -35,8 +35,10 @@ export function Home() {
       qc.setQueryData(["chat", chat.uid], chat);
       void qc.invalidateQueries({ queryKey: ["chats"] });
       nav.openChat({ kind: "chat", uid: chat.uid });
+      return true;
     } catch (e) {
       nav.say(String(e));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -47,7 +49,6 @@ export function Home() {
     <div className={`home ${typing ? "is-typing" : ""}`}>
       <div className="hello">
         <h1>今天想弄清什么？</h1>
-        <p>问一个问题。/ 叫一个技能，@ 请一个角色，# 选知识库。</p>
       </div>
       <div className="home-leaf" ref={leaf}>
         <Leaf />

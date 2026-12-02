@@ -1,5 +1,5 @@
 // 设置 › 技能 › 概念研究（v0.4，decisions/0024；1.2.0 第 6 期照 R1 重画）：用的预设（1.3.4 起，decisions/0051）、专用搜索、PDF 页数上限，
-// 技能列表（内置的、用户的、覆盖内置的；在访达里打开技能文件夹），本机模型，最近的调用。点了就存。
+// 技能列表（内置的、用户的、覆盖内置的；在访达里打开技能文件夹），本机模型，最近的调用。点了就存。1.3.5 规则 0：说明不上界面。
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
@@ -39,33 +39,29 @@ export function ConceptSettingsSection({ onKeys }: { onKeys: () => void }) {
   const missing = s.keys.filter((k) => k.needed && !k.has && k.which !== "mathpix" && k.which !== "tavily");
   return (
     <>
-      <p className="st-note">读书、做卡片用的预设和联网。每次发送前都先列出要发的段落、步骤和按最坏情况算的费用，你确认了才发；费用和别的技能共用一个月上限。</p>
-      {s.mock && <p className="mdl-mock">开发版、测试用模拟接口：不联网、不花钱。下面的设置在换成真接口时用到。</p>}
+      {s.mock && <p className="mdl-mock">模拟</p>}
       {!s.mock && missing.length > 0 && (
         <p className="st-err">
-          还没有填 {missing.map((k) => k.label).join("、")} 的密钥。
+          缺 {missing.map((k) => k.label).join("、")}
           <button className="pith-link" onClick={onKeys}>
-            去「API 接口」
+            填
           </button>
         </p>
       )}
 
       <div className="st-rows">
-        <SlotLine slot="concept" k="模型" note="思考的 token 也算输出、占每步的输出上限：越深越贵" />
+        <SlotLine slot="concept" k="模型" />
         <div className="st-row">
-          <span className="st-k">专用搜索</span>
+          <span className="st-k">自带搜索</span>
           <div className="st-v">
             <label className="st-check">
               <input type="checkbox" className="pith-check" checked={s.settings.dedicatedSearch} disabled={saving} onChange={(e) => void set({ dedicatedSearch: e.target.checked })} />
-              反方「也上网找」时用这个预设的接口自带的网页搜索
+              {SEARCH_ENGINE[s.searchEngine] ?? s.searchEngine}
             </label>
-            <small className="num">
-              现在用 {SEARCH_ENGINE[s.searchEngine] ?? s.searchEngine}，搜到的内容按输入 token 计；接口没有自带搜索的用「联网搜索」那一格的预设的；关掉就用 Tavily（要填 Tavily 的密钥）。网页照旧在这台电脑上下载、存快照。
-            </small>
           </div>
         </div>
         <div className="st-row">
-          <span className="st-k">PDF 页数上限</span>
+          <span className="st-k">PDF 上限</span>
           <div className="st-v">
             <form
               className="st-inline"
@@ -81,22 +77,21 @@ export function ConceptSettingsSection({ onKeys }: { onKeys: () => void }) {
                 存好
               </button>
             </form>
-            <small className="num">超过就提示改用 EPUB；Mathpix 每页 ${s.mathpixPageUsd}。</small>
+            <small className="num">Mathpix ${s.mathpixPageUsd} / 页</small>
           </div>
         </div>
       </div>
 
       <p className="set-h3">技能（{s.skills.length}）</p>
-      <p className="st-note">技能是一个文件夹里的 SKILL.md：开头写名字、入口、产出和步骤，正文写每步怎么做。自己的技能放进下面的文件夹；和内置技能同名的，覆盖内置的。</p>
       <div className="st-rows">
         <div className="st-row">
-          <span className="st-k">技能文件夹</span>
+          <span className="st-k">文件夹</span>
           <span className="st-v">
             <span className="st-path selectable">{s.skillsDir}</span>
           </span>
           <span className="st-act">
             <button className="pith-link" onClick={() => void api.conceptSkillsReveal().catch((e) => ui.notify(String(e), "error"))}>
-              在访达里打开
+              访达
             </button>
           </span>
         </div>
@@ -105,11 +100,9 @@ export function ConceptSettingsSection({ onKeys }: { onKeys: () => void }) {
             <span className="st-k st-id selectable">{k.name}</span>
             <span className="st-v">
               {k.title}
-              <span className={`st-tag ${k.origin === "user" ? "is-accent" : ""}`}>{k.overridesBuiltin ? "用户的（覆盖内置的）" : k.origin === "user" ? "用户的" : "内置"}</span>
-              <small>{k.description}</small>
+              <span className={`st-tag ${k.origin === "user" ? "is-accent" : ""}`}>{k.overridesBuiltin ? "覆盖内置" : k.origin === "user" ? "用户" : "内置"}</span>
               <small>
-                入口：{k.entries.map((e) => ENTRY[e]).join("、")} · 步骤：
-                {k.steps.map((st) => `${st.title || st.id}${st.kind === "library" ? "（查文献库）" : st.kind === "web" ? "（网页检索）" : ""}${st.optional ? "（可选）" : ""}`).join(" → ")}
+                {k.entries.map((e) => ENTRY[e]).join("、")} · {k.steps.map((st) => st.title || st.id).join(" → ")}
               </small>
             </span>
           </div>
@@ -117,7 +110,7 @@ export function ConceptSettingsSection({ onKeys }: { onKeys: () => void }) {
       </div>
       {s.brokenSkills.length > 0 && (
         <div className="st-err selectable">
-          这些技能读不了（格式不对），没有列进来：
+          读不了：
           <ul>
             {s.brokenSkills.map((b, i) => (
               <li key={i}>
@@ -132,7 +125,7 @@ export function ConceptSettingsSection({ onKeys }: { onKeys: () => void }) {
 
       {s.calls.length > 0 && (
         <>
-          <p className="set-h3">最近的调用</p>
+          <p className="set-h3">最近</p>
           <div className="st-calls">
             {s.calls.map((c, i) => (
               <div key={i} className={`st-call ${c.mock ? "is-mock" : ""}`}>
@@ -165,10 +158,10 @@ function LocalModels() {
         {m ? (
           <>
             {m.name}
-            <span className={`st-tag ${running ? "is-accent" : ""}`}>{running ? "在运行" : "没在运行，用到时启动"}</span>
+            <span className={`st-tag ${running ? "is-accent" : ""}`}>{running ? "在运行" : "未运行"}</span>
           </>
         ) : (
-          <span className="st-dim">清单里没有</span>
+          <span className="st-dim">—</span>
         )}
       </span>
     </div>
@@ -176,8 +169,7 @@ function LocalModels() {
   return (
     <>
       <p className="set-h3">本机模型</p>
-      <p className="st-note">「问这本书」按意思找段落、反方挑相关的片段时用：向量模型把段落变成向量，重排模型给候选段落打分。都在这台电脑上算，不联网、不花钱；用到时才启动，闲置 15 分钟自己停。</p>
-      {st.mode === "mock" && <p className="mdl-mock">现在用的是模拟的本机模型（测试用）。</p>}
+      {st.mode === "mock" && <p className="mdl-mock">模拟</p>}
       {st.issue && <p className="st-err selectable">{st.issue}</p>}
       <div className="st-rows">
         <div className="st-row">
@@ -186,8 +178,8 @@ function LocalModels() {
             <span className="st-path selectable">{st.dir}</span>
           </span>
         </div>
-        {st.mode !== "off" && row("向量模型", st.embedding, st.embeddingRunning)}
-        {st.mode !== "off" && row("重排模型", st.rerank, st.rerankRunning)}
+        {st.mode !== "off" && row("向量", st.embedding, st.embeddingRunning)}
+        {st.mode !== "off" && row("重排", st.rerank, st.rerankRunning)}
       </div>
     </>
   );

@@ -15,7 +15,7 @@ export function LookupStatus() {
           {p.done} / {p.total}
         </b>
       </span>
-      <button className="pith-link" onClick={() => void api.metadataCancel().then(() => status.refetch())} title="停止（正在查的这条查完就停）">
+      <button className="pith-link" onClick={() => void api.metadataCancel().then(() => status.refetch())} title="停止">
         停止
       </button>
       <i aria-hidden="true" />

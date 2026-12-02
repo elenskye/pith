@@ -4,9 +4,8 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle, Plus } from "lucide-react";
 import { api, type FormatExtractPreview } from "@/shared/ipc";
-import { useUi } from "@/shared/ui";
 import { usd } from "@/format/labels";
-import { Notice, Page } from "@/format/parts";
+import { Badge, Notice, Page } from "@/format/parts";
 import { ExtractSend } from "@/format/SendConfirm";
 import { RulesetView } from "@/format/RulesetView";
 import { RunView } from "@/format/RunView";
@@ -23,7 +22,6 @@ export function FormatPage({ at, onAt, onSettings }: { at: FormatAt; onAt: (at: 
 
 function RulesetList({ onOpen, onSettings }: { onOpen: (id: string) => void; onSettings: () => void }) {
   const qc = useQueryClient();
-  const { notify } = useUi();
   const list = useQuery({ queryKey: ["formatRulesets"], queryFn: api.formatRulesetsList });
   const status = useQuery({ queryKey: ["agentStatus"], queryFn: api.agentStatus, staleTime: 0 });
   const [preparing, setPreparing] = useState(false);
@@ -55,43 +53,26 @@ function RulesetList({ onOpen, onSettings }: { onOpen: (id: string) => void; onS
         </button>
       }
     >
-      <div className="space-y-2 text-xs text-muted-foreground">
-        <p>
-          选学校的论文规范、模板、附件，模型提炼成「要求清单」，你逐条确认；再选一份论文，模型给出「文档计划」，你确认后由排版程序改一份副本、核对、出报告。模型只出清单和计划，不碰论文；原文件从不改写。
-        </p>
-        <p>
-          只有提炼清单、出计划这两步联网，每次发送前都会列出要发的内容和预计费用。
-          {s && !s.mock && (
-            <span className="tabular-nums">
-              {" "}
-              本月已花 {usd(s.monthSpentUsd)} / 上限 {usd(s.budgetUsd)}。
+      {s && (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
+          {s.mock ? (
+            <Badge tone="warn">模拟</Badge>
+          ) : (
+            <span>
+              {usd(s.monthSpentUsd)} / {usd(s.budgetUsd)}
             </span>
           )}
-        </p>
-      </div>
-
-      {s?.mock && <Notice tone="info" title="现在是模拟模型：不联网、不花钱，结果是示例。" />}
+        </div>
+      )}
       {s && !s.mock && !s.hasKey && (
-        <Notice title="还没有填 Anthropic API 密钥。">
-          提炼要求、生成计划要用它。
-          <button onClick={onSettings} className="pith-link ml-1">
-            去「设置 › 密钥与费用」填写
+        <Notice title="缺密钥">
+          <button onClick={onSettings} className="pith-link">
+            设置
           </button>
         </Notice>
       )}
       {error && <p className="selectable text-xs whitespace-pre-wrap text-destructive">{error}</p>}
       {list.error && <p className="selectable text-xs text-destructive">{String(list.error)}</p>}
-
-      <div className="rounded-md border border-dashed px-4 py-8 text-center text-xs text-muted-foreground">
-        {list.data && list.data.length > 0 ? (
-          <p>在左边选一套规范，或者点「新建规范」再加一套。</p>
-        ) : (
-          <>
-            <p>还没有规范。</p>
-            <p className="mt-1">点「新建规范」，选学校发的规范文档（.docx、.doc、.rtf、.txt、.md，可多选；PDF 请先另存为 Word 或文本）。</p>
-          </>
-        )}
-      </div>
 
       {preview && (
         <ExtractSend
@@ -102,7 +83,6 @@ function RulesetList({ onOpen, onSettings }: { onOpen: (id: string) => void; onS
             setPreview(null);
             qc.setQueryData(["formatRuleset", r.id], r);
             qc.invalidateQueries({ queryKey: ["formatRulesets"] });
-            notify(r.mock ? `提炼出 ${r.requirements.length} 条要求（模拟模型，没有花钱）` : `提炼出 ${r.requirements.length} 条要求，实际费用 ${usd(r.call?.costUsd ?? 0)}`);
             onOpen(r.id);
           }}
         />

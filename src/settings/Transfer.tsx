@@ -1,5 +1,5 @@
 // 整库导出、从导出恢复，以及恢复结果（备份恢复共用）。规则与核对都在 Rust（transfer.rs）。
-// 1.2.0 第 6 期照 R1 重画：小标题、一段说明、两个按钮；结果是一张 .st-done 小卡，核对表折在卡里。
+// 1.2.0 第 6 期照 R1 重画：小标题、两个按钮；结果是一张 .st-done 小卡，核对表折在卡里（1.3.5 规则 0：不写说明）。
 import { useState } from "react";
 import { LoaderCircle, X } from "lucide-react";
 import { api, type ExportPreview, type ExportReport, type LibraryCounts, type RestoreReport } from "@/shared/ipc";
@@ -18,16 +18,15 @@ export function RestoreResult({ r, title, onClose }: { r: RestoreReport; title: 
       <h4>{title}</h4>
       <p className="num">{countsLine(r.counts)}</p>
       {r.fromSchema !== r.toSchema && (
-        <p>
-          数据库从第 {r.fromSchema} 版升级到了第 {r.toSchema} 版。
+        <p className="num">
+          数据库 {r.fromSchema} → {r.toSchema}
         </p>
       )}
-      {r.missingFiles > 0 && <p className="st-err">{r.missingFiles} 个附件文件找不到，这些附件打不开（记录还在）。</p>}
-      {r.safetyBackup && <p>恢复前的库已经自动备份了一份（备份列表里的「恢复前」），需要时可以再恢复回来。</p>}
+      {r.missingFiles > 0 && <p className="st-err">缺 {r.missingFiles} 个附件文件</p>}
       <button className="st-x" onClick={onClose} aria-label="关上">
         <X size={14} />
       </button>
-      <Checks title="核对（导出 ↔ 恢复后的库）" checks={r.checks} columns={["导出里", "库里"]} />
+      <Checks title="核对" checks={r.checks} columns={["导出里", "库里"]} />
     </div>
   );
 }
@@ -36,24 +35,23 @@ function ExportResult({ r, onClose }: { r: ExportReport; onClose: () => void }) 
   const { notify } = useUi();
   return (
     <div className={`st-done ${r.missingFiles.length > 0 ? "is-warn" : ""}`}>
-      <h4>导出好了</h4>
+      <h4>导出了</h4>
       <p className="num">{countsLine(r.counts)}</p>
       <p>
         <span className="st-path selectable">{r.path}</span>
         <button className="pith-link" onClick={() => api.exportReveal(r.path).catch((e) => notify(String(e), "error"))}>
-          在访达里显示
+          访达
         </button>
       </p>
       {r.missingFiles.length > 0 && (
-        <p className="st-err">
-          {r.missingFiles.length} 个附件文件在文件库里本来就找不到，没有导出：{r.missingFiles.slice(0, 5).join("、")}
-          {r.missingFiles.length > 5 ? " 等" : ""}
+        <p className="st-err" title={r.missingFiles.join("\n")}>
+          缺 {r.missingFiles.length} 个附件文件
         </p>
       )}
       <button className="st-x" onClick={onClose} aria-label="关上">
         <X size={14} />
       </button>
-      <Checks title="自检（库里 ↔ 按导出重建的库）" checks={r.checks} columns={["库里", "导出里"]} />
+      <Checks title="自检" checks={r.checks} columns={["库里", "导出里"]} />
     </div>
   );
 }
@@ -62,22 +60,21 @@ function PreviewDialog({ p, onCancel, onOk }: { p: ExportPreview; onCancel: () =
   return (
     <Modal title="从导出恢复" onClose={onCancel} width="w-[30rem]">
       <div className="pith-dialog-msg st-dlg">
-        <p>
-          导出于 {formatTime(p.exportedAt)} · App {p.appVersion} · 数据库第 {p.schemaVersion} 版
+        <p className="num">
+          {formatTime(p.exportedAt)} · App {p.appVersion} · 数据库 {p.schemaVersion}
         </p>
         <p className="st-path selectable" title={p.path}>
           {p.path}
         </p>
         <p className="st-sub num">{countsLine(p.counts)}</p>
-        {p.missingFiles > 0 && <p className="st-err">{p.missingFiles} 个附件文件在导出里找不到（或大小不对），恢复后这些附件打不开。</p>}
-        <p>现在的整个库会换成这份导出。替换前会自动备份一份「恢复前」，需要时可以从备份列表恢复回来。</p>
+        {p.missingFiles > 0 && <p className="st-err">缺 {p.missingFiles} 个附件文件</p>}
       </div>
       <div className="pith-dialog-acts">
         <button onClick={onCancel} className="pith-button pith-button--quiet">
-          算了
+          取消
         </button>
         <button onClick={onOk} className="pith-button pith-sweep pith-button--danger">
-          替换现在的库
+          替换
         </button>
       </div>
     </Modal>
@@ -105,17 +102,17 @@ export function ExportSection({ exportsDir, onRestored }: { exportsDir: string |
   };
 
   const doExport = async () => {
-    const dir = await api.pickFolder("选择导出到哪个文件夹（会在里面新建一个文件夹）", exportsDir);
+    const dir = await api.pickFolder("导出到", exportsDir);
     if (!dir) return;
     setRestored(null);
-    const r = await run("正在导出并自检…", () => api.exportCreate(dir));
+    const r = await run("在导出", () => api.exportCreate(dir));
     if (r) setExported(r);
   };
 
   const pickRestore = async () => {
-    const dir = await api.pickFolder("选择整库导出的文件夹（里面有 library.json）", exportsDir);
+    const dir = await api.pickFolder("整库导出的文件夹", exportsDir);
     if (!dir) return;
-    const p = await run("正在读取导出…", () => api.exportInspect(dir));
+    const p = await run("在读", () => api.exportInspect(dir));
     if (p) setPreview({ dir, p });
   };
 
@@ -124,7 +121,7 @@ export function ExportSection({ exportsDir, onRestored }: { exportsDir: string |
     const { dir } = preview;
     setPreview(null);
     setExported(null);
-    const r = await run("正在恢复…", () => api.exportRestore(dir));
+    const r = await run("在恢复", () => api.exportRestore(dir));
     if (r) {
       setRestored(r);
       onRestored();
@@ -134,15 +131,12 @@ export function ExportSection({ exportsDir, onRestored }: { exportsDir: string |
   return (
     <>
       <p className="set-h3">整库导出</p>
-      <p className="st-note">
-        把整个库（文献、笔记、标注、设置）连同全部附件文件导出到一个文件夹，导出后自动核对一遍。<b>library.json</b> 是普通 JSON，不靠这个 App 也能读。换电脑、从开发版搬到正式版时，在新的地方「从导出恢复」。
-      </p>
       <div className="st-bar">
         <button className="pith-button pith-button--s pith-sweep" onClick={doExport} disabled={busy !== null}>
           导出到…
         </button>
         <button className="pith-button pith-button--s pith-button--quiet" onClick={pickRestore} disabled={busy !== null}>
-          从导出恢复…
+          恢复…
         </button>
       </div>
       {busy && (

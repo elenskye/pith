@@ -52,10 +52,11 @@ export function useNav(): Nav {
   return n;
 }
 
-export const SKILLS: { id: SkillId; cmd: string; name: string; line: string }[] = [
-  { id: "research", cmd: "/调查", name: "事实调查", line: "拆成能核实的子问题，检索、下载、逐字核对" },
-  { id: "concept", cmd: "/概念", name: "概念研究", line: "读一本解析好的书：问这本书、追踪概念、整章分析" },
-  { id: "format", cmd: "/排版", name: "排版", line: "照学校的规范排 Word 论文" },
+// 技能各做什么写在 docs/requirements.md，不上界面（decisions/0052）
+export const SKILLS: { id: SkillId; cmd: string; name: string }[] = [
+  { id: "research", cmd: "/调查", name: "事实调查" },
+  { id: "concept", cmd: "/概念", name: "概念研究" },
+  { id: "format", cmd: "/排版", name: "排版" },
 ];
 
 export const skillName = (id: SkillId | null | undefined) => SKILLS.find((s) => s.id === id)?.name ?? "对话";

@@ -555,6 +555,8 @@ export type AgentStatus = {
 /** 发送前的费用估计。typicalUsd：一般情况；maxUsd：最坏情况；withinBudget：最坏情况也不超月度上限 */
 export type AgentEstimate = {
   model: string;
+  /** 发给哪个接口（排版经预设发） */
+  provider: string;
   inputTokens: number;
   typicalUsd: number;
   maxUsd: number;
@@ -1497,14 +1499,14 @@ export type ModelProviderView = {
   ready: boolean;
   key: ApiKeyWhich | null;
   keyPlace: AgentKeyPlace | null;
-  /** 走哪个站、怎么计价 */
-  note: string;
+  /** 按人民币计价（中国的几家） */
+  cny: boolean;
   /** Gemini、Vertex：标了用免费额度（账本记 0）；别家是 null */
   free: boolean | null;
   /** 清单里有几个模型在这个接口上 */
   models: number;
 };
-export type ModelKeyView = { which: ApiKeyWhich; label: string; has: boolean; place: AgentKeyPlace; note: string };
+export type ModelKeyView = { which: ApiKeyWhich; label: string; has: boolean; place: AgentKeyPlace };
 export type ModelStatus = {
   /** 开发版、测试：模拟模型，不联网、不花钱 */
   mock: boolean;
@@ -1746,7 +1748,8 @@ export const api = {
   chatGet: (uid: string) => invoke<Chat>("chat_get", { uid }),
   /** skill 是 null：Pith 在后台回答（running，轮询 chatLive）；点名了技能：先建对话，技能跑起来以后 chatLink */
   chatStart: (text: string, role: string, kbs: string[], skill: SkillId | null) => invoke<Chat>("chat_start", { text, role, kbs, skill }),
-  chatSend: (uid: string, text: string, role: string | null) => invoke<Chat>("chat_send", { uid, text, role }),
+  /** kbs：这一句在输入框里勾的知识库（换掉这段对话的）；null 不动 */
+  chatSend: (uid: string, text: string, role: string | null, kbs: string[] | null = null) => invoke<Chat>("chat_send", { uid, text, role, kbs }),
   /** 正在回答的那一回到哪了；没在回答是 null */
   chatLive: (uid: string) => invoke<ChatLive | null>("chat_live", { uid }),
   chatStop: (uid: string) => invoke<void>("chat_stop", { uid }),

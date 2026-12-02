@@ -35,19 +35,8 @@ export function SettingsPage({ section, onKeys, onRestored }: { section: Setting
   };
 
   const restore = async (b: BackupInfo) => {
-    const ok = await confirm({
-      title: "恢复到这份备份？",
-      message: (
-        <>
-          <p className="mb-1.5 font-medium text-foreground">
-            {b.createdAt}（{backupLabel(b.label)}）
-          </p>
-          现在的整个库会换成这份备份，这之后做的修改都会不见。替换前会自动备份一份「恢复前」，需要时可以再恢复回来。附件文件不受影响。
-        </>
-      ),
-      confirm: "恢复",
-      danger: true,
-    });
+    // 替换前自动备份一份「恢复前」（Rust 做），所以只写是哪一份
+    const ok = await confirm({ title: `恢复到 ${b.createdAt}？`, confirm: "恢复", danger: true });
     if (!ok) return;
     setRestoring(b.fileName);
     try {
@@ -73,32 +62,29 @@ export function SettingsPage({ section, onKeys, onRestored }: { section: Setting
               </span>
               <span className="st-act">
                 <button className="pith-link" onClick={() => reveal.mutate()}>
-                  在访达里显示
+                  访达
                 </button>
               </span>
             </div>
             <div className="st-row">
               <span className="st-k">数据库</span>
-              <span className="st-v">{i ? (i.schemaVersion === null ? "没打开" : `第 ${i.schemaVersion} 版`) : ""}</span>
-              <span className="st-act">{i && `这个 App 认到第 ${i.latestSchema} 版`}</span>
+              <span className="st-v num">{i ? (i.schemaVersion === null ? "没打开" : `${i.schemaVersion} / ${i.latestSchema}`) : ""}</span>
+              <span />
             </div>
             <div className="st-row">
               <span className="st-k">App</span>
               <span className="st-v">
                 {i?.appVersion}
-                {i?.isDev && <span className="st-tag">开发版：数据和正式版分开放</span>}
+                {i?.isDev && <span className="st-tag">开发版</span>}
               </span>
               <span />
             </div>
             <div className="st-row">
               <span className="st-k">搜索索引</span>
-              <span className="st-v">
-                文献库的搜索靠它
-                <small>由文献库自动生成，打开时会看要不要重建。搜索结果不对时可以手动重建，不动文献数据。{rebuild.data !== undefined && `已重建：${rebuild.data} 条。`}</small>
-              </span>
+              <span className="st-v num">{rebuild.data !== undefined ? `${rebuild.data} 条` : ""}</span>
               <span className="st-act">
                 <button className="pith-link" onClick={() => rebuild.mutate()} disabled={rebuild.isPending}>
-                  {rebuild.isPending ? "在重建…" : "重建"}
+                  {rebuild.isPending ? "在重建" : "重建"}
                 </button>
               </span>
             </div>
@@ -111,17 +97,14 @@ export function SettingsPage({ section, onKeys, onRestored }: { section: Setting
       {section === "backup" && (
         <>
           <p className="set-h3">备份</p>
-          <p className="st-note">每天第一次打开时自动备份（留最近 30 份，另外每月留一份）；升级数据库、导入、永久删除、恢复之前也会先备份。备份只有数据库，附件文件共用：还有备份用到的文件不会删，恢复哪一份附件都在。</p>
           <div className="st-bar">
             <button className="pith-button pith-button--s pith-sweep" onClick={() => backupNow.mutate()} disabled={backupNow.isPending}>
-              {backupNow.isPending ? "在备份…" : "现在备份一份"}
+              {backupNow.isPending ? "在备份" : "现在备份"}
             </button>
           </div>
           {backupNow.error && <p className="st-err">{String(backupNow.error)}</p>}
           {restored && <RestoreResult r={restored.r} title={`恢复到了 ${restored.b.createdAt} 的备份（${backupLabel(restored.b.label)}）`} onClose={() => setRestored(null)} />}
-          {backups.data && backups.data.length === 0 ? (
-            <p className="st-empty">还没有备份。</p>
-          ) : (
+          {backups.data && backups.data.length === 0 ? null : (
             <div className="st-list">
               {backups.data?.map((b) => (
                 <div key={b.fileName} className="st-item" title={b.fileName}>
@@ -136,7 +119,7 @@ export function SettingsPage({ section, onKeys, onRestored }: { section: Setting
                       <LoaderCircle size={14} className="st-spin" />
                     ) : (
                       <button className="pith-link" onClick={() => restore(b)} disabled={restoring !== null}>
-                        恢复到这一份
+                        恢复
                       </button>
                     )}
                   </span>

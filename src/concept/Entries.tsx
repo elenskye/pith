@@ -25,7 +25,7 @@ function Hits({ hits, chosen, onChosen, grouped }: { hits: Hit[]; chosen: Set<st
     if (last && last[0] === g) last[1].push(h);
     else groups.push([g, [h]]);
   }
-  if (hits.length === 0) return <p className="py-4 text-center text-xs text-muted-foreground">没有搜到。换个说法，或用英文、中文各写一个词。</p>;
+  if (hits.length === 0) return <p className="py-4 text-center text-xs text-muted-foreground">没搜到</p>;
   return (
     <div className="max-h-[50vh] space-y-2 overflow-y-auto pr-1">
       {groups.map(([g, list]) => (
@@ -37,13 +37,13 @@ function Hits({ hits, chosen, onChosen, grouped }: { hits: Hit[]; chosen: Set<st
               <span className="min-w-0 flex-1">
                 <span className="font-medium tabular-nums">{h.key}</span>
                 {h.role !== "body" && <span className="ml-1 text-muted-foreground">（{ROLE[h.role]}）</span>}
-                {h.viaTranslation && <span className="ml-1 text-warn">在中译里搜到</span>}
+                {h.viaTranslation && <span className="ml-1 text-warn">中译</span>}
                 {typeof h.score === "number" && (
-                  <span className="ml-1 rounded bg-muted px-1 text-[10px] text-muted-foreground tabular-nums" title="相关度（本机的重排模型打的分，0–100）">
+                  <span className="ml-1 rounded bg-muted px-1 text-[10px] text-muted-foreground tabular-nums" title="相关度">
                     {Math.round(h.score * 100)}
                   </span>
                 )}
-                {h.via === "keyword" && <span className="ml-1 text-[10px] text-muted-foreground">按词搜到</span>}
+                {h.via === "keyword" && <span className="ml-1 text-[10px] text-muted-foreground">按词</span>}
                 <span className="line-clamp-2 text-muted-foreground">{h.text}</span>
                 {h.viaTranslation && h.translationText && <span className="line-clamp-1 text-muted-foreground">中译：{h.translationText}</span>}
               </span>
@@ -115,16 +115,16 @@ function useAsk(textUid: string) {
 
 function IndexLine({ index }: { index: ConceptIndexStatus | null }) {
   if (!index) return null;
-  if (index.issue) return <p className="text-muted-foreground">{index.issue}现在按词找：长句子可以只写关键词（用「；」分开几个词）。</p>;
-  if (index.error && !index.running) return <p className="selectable text-destructive">语义索引没建成：{index.error}</p>;
+  if (index.issue) return <p className="text-muted-foreground">{index.issue}</p>;
+  if (index.error && !index.running) return <p className="selectable text-destructive">{index.error}</p>;
   if (index.done < index.total)
     return (
-      <p className="flex items-center gap-1.5 text-muted-foreground">
+      <p className="flex items-center gap-1.5 text-muted-foreground tabular-nums">
         {index.running && <LoaderCircle size={12} className="animate-spin" />}
-        正在给这本书建语义索引：{index.done} / {index.total} 段（{index.model}，在本机算，不联网）。建好之前按词找。
+        索引 {index.done} / {index.total}
       </p>
     );
-  return <p className="text-muted-foreground">按意思找：直接写问题就行，中文、英文都可以（{index.model}，在本机算，不联网、不花钱）。</p>;
+  return null;
 }
 
 export function AskDialog({ textUid, onRequest, onClose }: { textUid: string; onRequest: (r: ConceptRunRequest) => void; onClose: () => void }) {
@@ -133,7 +133,6 @@ export function AskDialog({ textUid, onRequest, onClose }: { textUid: string; on
   return (
     <Modal title="问这本书" onClose={onClose} width="w-[640px]">
       <div className="space-y-3 text-xs">
-        <p className="text-muted-foreground">先在这本书里找出相关的段落，勾选以后再问模型。找段落在本机做；勾选的段落确认后才发给模型。</p>
         <form
           className="flex gap-2"
           onSubmit={(e) => {
@@ -141,28 +140,23 @@ export function AskDialog({ textUid, onRequest, onClose }: { textUid: string; on
             if (question.trim()) void s.run(question, 6);
           }}
         >
-          <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="例如：分工为什么受市场范围的限制？" className="sk-input selectable min-w-0 flex-1" />
+          <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="问题" className="sk-input selectable min-w-0 flex-1" />
           <button type="submit" disabled={!question.trim() || s.busy} className="pith-button pith-button--quiet pith-button--s">
             {s.busy ? <LoaderCircle size={13} className="animate-spin" /> : <Search size={13} />}
             找段落
           </button>
         </form>
         <IndexLine index={s.index} />
-        {s.busy && <p className="text-muted-foreground">第一次找要先启动本机的模型，可能要等十几秒。</p>}
         {s.error && <p className="selectable text-destructive">{s.error}</p>}
         {s.result?.note && <p className="selectable text-warn">{s.result.note}</p>}
-        {s.result && s.result.mode === "semantic" && s.result.hits.length > 0 && <p className="text-muted-foreground">按相关度排，数字是相关度（0–100）；前 6 段已经勾上。</p>}
         {s.result && <Hits hits={s.result.hits} chosen={s.chosen} onChosen={s.setChosen} />}
         <div className="flex justify-end gap-2">
-          <button onClick={onClose} className="pith-button pith-button--quiet pith-button--s">
-            取消
-          </button>
           <button
             disabled={!question.trim() || s.chosen.size === 0}
             onClick={() => onRequest({ textUid, skill: "ask", entry: "question", question, paragraphs: [...s.chosen] })}
             className="pith-button pith-button--s pith-sweep"
           >
-            用勾选的 {s.chosen.size} 段提问…
+            提问 {s.chosen.size} 段…
           </button>
         </div>
       </div>
@@ -178,7 +172,6 @@ export function TraceDialog({ textUid, onRequest, onClose }: { textUid: string; 
   return (
     <Modal title="追踪概念" onClose={onClose} width="w-[640px]">
       <div className="space-y-3 text-xs">
-        <p className="text-muted-foreground">写下这个概念的英文和中文写法，在全书里检索，按章列出命中；勾选要看的段落，再让模型按章列出用法与变化。</p>
         <form
           className="flex gap-2"
           onSubmit={(e) => {
@@ -186,8 +179,8 @@ export function TraceDialog({ textUid, onRequest, onClose }: { textUid: string; 
             if (terms.length) void s.run(terms.join("；"), 40);
           }}
         >
-          <input value={en} onChange={(e) => setEn(e.target.value)} placeholder="英文，如 division of labour" className="sk-input selectable min-w-0 flex-1" />
-          <input value={zh} onChange={(e) => setZh(e.target.value)} placeholder="中文，如 分工" className="sk-input selectable w-40" />
+          <input value={en} onChange={(e) => setEn(e.target.value)} placeholder="英文" className="sk-input selectable min-w-0 flex-1" />
+          <input value={zh} onChange={(e) => setZh(e.target.value)} placeholder="中文" className="sk-input selectable w-40" />
           <button type="submit" disabled={!terms.length || s.busy} className="pith-button pith-button--quiet pith-button--s">
             {s.busy ? <LoaderCircle size={13} className="animate-spin" /> : <Search size={13} />}
             检索
@@ -196,11 +189,8 @@ export function TraceDialog({ textUid, onRequest, onClose }: { textUid: string; 
         {s.error && <p className="selectable text-destructive">{s.error}</p>}
         {s.hits && <Hits hits={s.hits} chosen={s.chosen} onChosen={s.setChosen} grouped />}
         <div className="flex justify-end gap-2">
-          <button onClick={onClose} className="pith-button pith-button--quiet pith-button--s">
-            取消
-          </button>
           <button disabled={!terms.length || s.chosen.size === 0} onClick={() => onRequest({ textUid, skill: "trace", entry: "concept", terms, paragraphs: [...s.chosen] })} className="pith-button pith-button--s pith-sweep">
-            追踪勾选的 {s.chosen.size} 段…
+            追踪 {s.chosen.size} 段…
           </button>
         </div>
       </div>
@@ -215,8 +205,8 @@ export function FreeDialog({ base, label, onRequest, onClose }: { base: ConceptR
   return (
     <Modal title="自由" onClose={onClose} width="w-[520px]">
       <div className="space-y-3 text-xs">
-        <p className="text-muted-foreground">范围：{label}。写一句要求，结果做成笔记；好用的可以固化成技能（放进技能文件夹）。</p>
-        <textarea value={instruction} onChange={(e) => setInstruction(e.target.value)} rows={3} placeholder="例如：做一份术语表" className="pith-field selectable" />
+        <p className="text-muted-foreground">范围：{label}</p>
+        <textarea value={instruction} onChange={(e) => setInstruction(e.target.value)} rows={3} placeholder="要求" className="pith-field selectable" />
         <div className="flex flex-wrap gap-1">
           {examples.map((x) => (
             <button key={x} onClick={() => setInstruction(x)} className="rounded-full border px-2 py-0.5 text-muted-foreground hover:bg-muted">
@@ -225,9 +215,6 @@ export function FreeDialog({ base, label, onRequest, onClose }: { base: ConceptR
           ))}
         </div>
         <div className="flex justify-end gap-2">
-          <button onClick={onClose} className="pith-button pith-button--quiet pith-button--s">
-            取消
-          </button>
           <button disabled={!instruction.trim()} onClick={() => onRequest({ ...base, skill: "free", instruction })} className="pith-button pith-button--s pith-sweep">
             下一步…
           </button>

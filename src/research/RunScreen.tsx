@@ -1,4 +1,4 @@
-// 一次调查：确认计划（删改子问题、加网址或文件）→ 进度（可以停止）→ 短答 + 全过程 + 导出 / 加入文献库 / 重查。
+// 一次调查：确认计划（删改子问题、加网址或文件）→ 进度（可以停止）→ 短答 + 全过程 + 导出（导出后在访达里显示）/ 加入文献库 / 重查。
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
@@ -26,7 +26,7 @@ function SubQuestionEditor({ q, onChange, onRemove }: { q: ResearchSubQuestion; 
   return (
     <li className={`rounded-md border px-3 py-2 ${q.enabled ? "" : "opacity-50"}`}>
       <div className="flex items-start gap-2">
-        <input type="checkbox" className="pith-check mt-1.5" checked={q.enabled} onChange={(e) => onChange({ ...q, enabled: e.target.checked })} title="不想查这一项就去掉勾" />
+        <input type="checkbox" className="pith-check mt-1.5" checked={q.enabled} onChange={(e) => onChange({ ...q, enabled: e.target.checked })} />
         <span className="mt-1 w-6 shrink-0 font-mono text-xs text-muted-foreground">{q.id || "新"}</span>
         <div className="min-w-0 flex-1 space-y-1.5">
           <textarea
@@ -44,7 +44,7 @@ function SubQuestionEditor({ q, onChange, onRemove }: { q: ResearchSubQuestion; 
             ))}
           </div>
           <label className="block text-xs">
-            <span className="text-muted-foreground">搜索词（一行一个）</span>
+            <span className="text-muted-foreground">搜索词</span>
             <textarea
               value={queries}
               rows={Math.max(1, Math.min(4, q.queries.length))}
@@ -54,7 +54,7 @@ function SubQuestionEditor({ q, onChange, onRemove }: { q: ResearchSubQuestion; 
             />
           </label>
         </div>
-        <button onClick={onRemove} title="删掉这个子问题" className="sk-icon is-danger">
+        <button onClick={onRemove} title="删掉" className="sk-icon is-danger">
           <Trash2 size={13} />
         </button>
       </div>
@@ -109,13 +109,13 @@ function PlanEditor({ view, onView, onStart }: { view: ResearchRunView; onView: 
     <div className="space-y-5">
       <div className="space-y-2 text-xs">
         {run.plan.summary && <p className="text-sm">{run.plan.summary}</p>}
-        {run.plan.problems.length > 0 && <Notice title="读回计划时改正、丢掉的地方" items={run.plan.problems} />}
-        {run.plan.dimensions.length > 0 && <Notice tone="info" title="官方统计之外的衡量维度" items={run.plan.dimensions.map((d) => `${d.name}：${d.why}${d.sources ? `（${d.sources}）` : ""}`)} />}
-        {run.plan.caveats.length > 0 && <Notice title="比较时要小心的地方" items={run.plan.caveats} />}
+        {run.plan.problems.length > 0 && <Notice title="修正" items={run.plan.problems} />}
+        {run.plan.dimensions.length > 0 && <Notice tone="info" title="其他维度" items={run.plan.dimensions.map((d) => `${d.name}：${d.why}${d.sources ? `（${d.sources}）` : ""}`)} />}
+        {run.plan.caveats.length > 0 && <Notice title="注意" items={run.plan.caveats} />}
       </div>
 
       <div>
-        <SectionTitle right={saving ? <LoaderCircle size={13} className="animate-spin text-muted-foreground" /> : <span className="text-xs text-muted-foreground">{enabled} 个要查</span>}>子问题：可以删改、去掉勾、加新的</SectionTitle>
+        <SectionTitle right={saving ? <LoaderCircle size={13} className="animate-spin text-muted-foreground" /> : <span className="text-xs text-muted-foreground tabular-nums">{enabled}</span>}>子问题</SectionTitle>
         <ul className="space-y-2">
           {subs.map((q, i) => (
             <SubQuestionEditor key={`${q.id}-${i}`} q={q} onChange={(n) => setSub(i, n)} onRemove={() => removeSub(i)} />
@@ -128,7 +128,7 @@ function PlanEditor({ view, onView, onStart }: { view: ResearchRunView; onView: 
             addSub();
           }}
         >
-          <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="再加一个子问题（会直接拿它当搜索词，可以再改）" className="sk-input selectable min-w-0 flex-1 text-xs" />
+          <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="子问题" className="sk-input selectable min-w-0 flex-1 text-xs" />
           <button type="submit" disabled={!draft.trim() || saving} className="pith-button pith-button--quiet pith-button--s shrink-0">
             <Plus size={12} />
             加子问题
@@ -137,8 +137,7 @@ function PlanEditor({ view, onView, onStart }: { view: ResearchRunView; onView: 
       </div>
 
       <div>
-        <SectionTitle>自己加的来源（可选）</SectionTitle>
-        <p className="mb-2 text-xs text-muted-foreground">知道哪份统计表、报告、网页有用，可以直接加进来，和搜到的一起读。PDF、Excel、CSV、网页、Word、文本都行。</p>
+        <SectionTitle>手动来源</SectionTitle>
         {manual.length > 0 && (
           <ul className="mb-2 divide-y rounded-md border text-xs">
             {manual.map((s) => (
@@ -175,7 +174,7 @@ function PlanEditor({ view, onView, onStart }: { view: ResearchRunView; onView: 
       <div className="flex justify-end">
         <button onClick={onStart} disabled={enabled === 0 || saving} className="pith-button pith-button--s pith-sweep">
           <Play size={13} />
-          确认计划，开始调查…
+          开始调查…
         </button>
       </div>
     </div>
@@ -202,7 +201,7 @@ function ProgressPanel({ uid }: { uid: string }) {
       </ol>
       <div className="flex items-center gap-2">
         <LoaderCircle size={14} className="shrink-0 animate-spin text-muted-foreground" />
-        <span className="selectable min-w-0 flex-1 truncate">{stopping ? "正在停止（做完手上这一步）…" : (p?.message ?? "正在开始…")}</span>
+        <span className="selectable min-w-0 flex-1 truncate">{stopping ? "停止中" : (p?.message ?? "开始中")}</span>
         {p && p.total > 0 && (
           <span className="shrink-0 text-muted-foreground tabular-nums">
             {Math.min(p.done + 1, p.total)} / {p.total}
@@ -225,7 +224,6 @@ function ProgressPanel({ uid }: { uid: string }) {
           <div className="h-full bg-primary transition-all" style={{ width: `${Math.min(100, ((p.done + 1) / p.total) * 100)}%` }} />
         </div>
       )}
-      <p className="text-muted-foreground">每做完一步都存下来：停止、关掉 App 之后可以接着做，做过的不重做。</p>
     </div>
   );
 }
@@ -241,7 +239,7 @@ function Actions({ view, selected, onView, onOpen }: { view: ResearchRunView; se
     setBusy(format);
     try {
       const path = await api.researchExport(uid, format, dir);
-      notify(`已导出：${path.split("/").pop()}`, "info", { label: "在访达中显示", onClick: () => void api.researchReveal(path) });
+      void api.researchReveal(path).catch(() => {});
     } catch (e) {
       notify(String(e), "error");
     } finally {
@@ -255,9 +253,8 @@ function Actions({ view, selected, onView, onOpen }: { view: ResearchRunView; se
       onView(r.view);
       qc.invalidateQueries({ queryKey: ["overview"] });
       qc.invalidateQueries({ queryKey: ["items"] });
-      const created = r.added.filter((a) => a.created).length;
       const missing = r.added.filter((a) => a.attachmentError).length;
-      notify(`${created} 个来源加入了文献库${r.added.length - created > 0 ? `，${r.added.length - created} 个已经在库里` : ""}${missing > 0 ? `；${missing} 个的原件没能作为附件` : ""}`);
+      if (missing > 0) notify(`${missing} 个缺原件`, "error");
     } catch (e) {
       notify(String(e), "error");
     } finally {
@@ -283,7 +280,7 @@ function Actions({ view, selected, onView, onOpen }: { view: ResearchRunView; se
       {(
         [
           ["markdown", "Markdown"],
-          ["html", "单文件 HTML"],
+          ["html", "HTML"],
           ["docx", "Word"],
         ] as [ResearchExportFormat, string][]
       ).map(([f, label]) => (
@@ -293,11 +290,11 @@ function Actions({ view, selected, onView, onOpen }: { view: ResearchRunView; se
         </button>
       ))}
       <span className="mx-1 h-4 w-px bg-border" />
-      <button onClick={() => void addToLibrary()} disabled={busy !== null || selected.length === 0} title={selected.length === 0 ? "先在下面「来源」里勾上要加的" : undefined} className="pith-button pith-button--quiet pith-button--s">
+      <button onClick={() => void addToLibrary()} disabled={busy !== null || selected.length === 0} className="pith-button pith-button--quiet pith-button--s">
         {spin("library") || <BookPlus size={12} />}
-        把勾上的 {selected.length} 个来源加入文献库
+        加入文献库（{selected.length}）
       </button>
-      <button onClick={() => void rerun()} disabled={busy !== null} className="pith-button pith-button--quiet pith-button--s" title="同一个问题再查一次，标出哪些数字、来源和结论变了">
+      <button onClick={() => void rerun()} disabled={busy !== null} className="pith-button pith-button--quiet pith-button--s">
         {spin("rerun") || <RefreshCw size={12} />}
         重查
       </button>
@@ -340,7 +337,7 @@ export function RunScreen({ uid, onRoot, onOpen, onSettings }: { uid: string; on
 
   const remove = async () => {
     if (!view) return;
-    const ok = await confirm({ title: `删除第 ${view.run.seq} 次调查？`, message: "调查记录和只有它用到的网页快照会删掉。已经加入文献库的来源不受影响。", confirm: "删除", danger: true });
+    const ok = await confirm({ title: `删除第 ${view.run.seq} 次调查？`, message: "不能撤销", confirm: "删除", danger: true });
     if (!ok) return;
     try {
       await api.researchRunDelete(uid);
@@ -359,7 +356,7 @@ export function RunScreen({ uid, onRoot, onOpen, onSettings }: { uid: string; on
       crumbs={[{ label: "调查", onClick: onRoot }, { label: run ? `${title}（第 ${run.seq} 次）` : title }]}
       actions={
         run && !running ? (
-          <button onClick={() => void remove()} className="sk-icon is-danger" title="删除这次调查">
+          <button onClick={() => void remove()} className="sk-icon is-danger" title="删除">
             <Trash2 size={14} />
           </button>
         ) : undefined
@@ -373,15 +370,11 @@ export function RunScreen({ uid, onRoot, onOpen, onSettings }: { uid: string; on
             <p className="selectable text-base leading-relaxed font-medium">{run.question}</p>
             <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <Badge tone={STATUS_TONE[running ? "running" : run.status]}>{running ? "进行中" : STATUS[run.status]}</Badge>
-              {run.mock && (
-                <Badge tone="warn" title="模拟接口给的示例：不联网、不花钱，数字是虚构的">
-                  模拟
-                </Badge>
-              )}
+              {run.mock && <Badge tone="warn">模拟</Badge>}
               <span>{when(run.createdAt)}</span>
               {run.config.planner.provider !== "mock" && (
                 <span>
-                  {modelName(run.config.planner.model)} 定计划、下结论 · {run.config.worker.model} 摘证据
+                  {modelName(run.config.planner.model)} · {run.config.worker.model}
                 </span>
               )}
               {!run.mock && view.report.totals.costUsd > 0 && <span className="tabular-nums">费用 {money(view.report.totals.costUsd)}</span>}
@@ -391,20 +384,16 @@ export function RunScreen({ uid, onRoot, onOpen, onSettings }: { uid: string; on
           {running ? (
             <ProgressPanel uid={uid} />
           ) : view.planEditable ? (
-            <>
-              <Notice tone="info" title="先看一下计划：子问题可以删改、去掉勾、加新的，也可以自己加网址或文件。确认以后才开始检索、下载、花钱。" />
-              <PlanEditor view={view} onView={setView} onStart={() => void prepare()} />
-            </>
+            <PlanEditor view={view} onView={setView} onStart={() => void prepare()} />
           ) : run.status === "cancelled" || run.status === "failed" ? (
-            <Notice tone={run.status === "failed" ? "danger" : "warn"} title={run.status === "failed" ? `停在了「${STAGE[run.stage]}」：${run.error ?? "出错了"}` : `停在了「${STAGE[run.stage]}」。`}>
-              做过的都存着。处理好以后可以接着做（不重做已经做过的）。
-              <span className="mt-2 flex gap-2">
+            <Notice tone={run.status === "failed" ? "danger" : "warn"} title={run.status === "failed" ? `停在「${STAGE[run.stage]}」：${run.error ?? "出错"}` : `停在「${STAGE[run.stage]}」`}>
+              <span className="flex gap-2">
                 <button onClick={() => void prepare()} className="pith-button pith-button--s pith-sweep">
                   <Play size={12} />
                   接着做…
                 </button>
                 <button onClick={onSettings} className="pith-button pith-button--quiet pith-button--s">
-                  去设置
+                  设置
                 </button>
               </span>
             </Notice>
@@ -412,7 +401,7 @@ export function RunScreen({ uid, onRoot, onOpen, onSettings }: { uid: string; on
 
           {run.status === "done" && !running && (
             <>
-              {view.findings.length > 0 && <Notice tone="danger" title="从头再核一遍时发现对不上的地方（存下来的结果或快照可能被改过）" items={view.findings.map((f) => f.message)} />}
+              {view.findings.length > 0 && <Notice tone="danger" title="核对不符" items={view.findings.map((f) => f.message)} />}
               <div>
                 <SectionTitle>短答</SectionTitle>
                 <ShortAnswer report={view.report} />

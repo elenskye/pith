@@ -4,7 +4,7 @@ import { useState } from "react";
 import { LoaderCircle, Send } from "lucide-react";
 import { api, type ConceptRunPreview, type ConceptRunRequest, type ConceptSkill } from "@/shared/ipc";
 import { Modal } from "@/shared/ui";
-import { Notice, Switch } from "@/format/parts";
+import { Badge, Notice, Switch } from "@/format/parts";
 import { money } from "@/research/labels";
 import { MODEL_NAME, SEARCH_ENGINE } from "@/concept/labels";
 
@@ -52,7 +52,7 @@ export function RunConfirm({ pending, skill, onSent, onClose, onSettings }: { pe
 
   const optional = skill?.steps.filter((s) => s.optional) ?? [];
   return (
-    <Modal title={`${pv.resume ? "接着做" : "发送前确认"}：${pv.skillTitle}`} onClose={onClose} width="w-[640px]">
+    <Modal title={`${pv.resume ? "接着做" : "发送"}：${pv.skillTitle}`} onClose={onClose} width="w-[640px]">
       <div className="space-y-3 text-xs">
         <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-x-3 gap-y-1">
           <span className="text-muted-foreground">范围</span>
@@ -63,7 +63,7 @@ export function RunConfirm({ pending, skill, onSent, onClose, onSettings }: { pe
                 {pv.last && pv.last !== pv.first ? ` … ${pv.last}` : ""}），{pv.chars.toLocaleString()} 字
               </>
             ) : (
-              "没有原文段落"
+              "—"
             )}
             {pv.targets.length > 0 && <span className="block text-muted-foreground">卡片：{pv.targets.join("、")}</span>}
           </span>
@@ -72,7 +72,7 @@ export function RunConfirm({ pending, skill, onSent, onClose, onSettings }: { pe
           <span className="text-muted-foreground">模型</span>
           <span>
             {MODEL_NAME[pv.model] ?? pv.model}
-            {pv.provider === "openai" && !pv.mock && <span className="text-muted-foreground">（推理深浅 {pv.effort}；store: false，不让 OpenAI 存对话）</span>}
+            {pv.provider === "openai" && !pv.mock && <span className="text-muted-foreground"> · {pv.effort}</span>}
           </span>
         </div>
 
@@ -86,7 +86,7 @@ export function RunConfirm({ pending, skill, onSent, onClose, onSettings }: { pe
                   <label key={s.id} className="flex items-center gap-2">
                     <Switch on={on} disabled={busy} onChange={(v) => void toggle(s.id, s.offByDefault ? "with" : "skip", s.offByDefault ? v : !v)} />
                     <span>{s.title || s.id}</span>
-                    {s.kind === "web" && <span className="text-muted-foreground">（网页检索：{SEARCH_ENGINE[pv.searchEngine] ?? pv.searchEngine}，本机下载 + 快照）</span>}
+                    {s.kind === "web" && <span className="text-muted-foreground">{SEARCH_ENGINE[pv.searchEngine] ?? pv.searchEngine}</span>}
                   </label>
                 );
               })}
@@ -107,7 +107,7 @@ export function RunConfirm({ pending, skill, onSent, onClose, onSettings }: { pe
                 <td className="py-1 pr-2 whitespace-nowrap">{s.title || s.id}</td>
                 <td className="py-1 pr-2 text-muted-foreground">
                   {s.sends}
-                  {s.kind === "model" && <span className="block tabular-nums">输入约 {s.inputTokens.toLocaleString()} token；输出最多 {s.maxOutputTokens.toLocaleString()} token（推理也算在内）</span>}
+                  {s.kind === "model" && <span className="block tabular-nums">输入 {s.inputTokens.toLocaleString()} · 输出 ≤ {s.maxOutputTokens.toLocaleString()} token</span>}
                 </td>
                 <td className="py-1 text-right whitespace-nowrap tabular-nums">{pv.mock ? "—" : `${money(s.typicalUsd)} / ${money(s.maxUsd)}`}</td>
               </tr>
@@ -116,31 +116,28 @@ export function RunConfirm({ pending, skill, onSent, onClose, onSettings }: { pe
         </table>
 
         {pv.mock ? (
-          <Notice tone="info" title="现在是模拟接口：不联网、不花钱，卡片来自录制的回复。" />
+          <Badge tone="warn">模拟</Badge>
         ) : (
           <p className="tabular-nums">
-            合计约 <span className="font-medium">{money(pv.typicalUsd)}</span>，最多 {money(pv.maxUsd)}
+            约 <span className="font-medium">{money(pv.typicalUsd)}</span> · 最多 {money(pv.maxUsd)}
             <span className="ml-2 text-muted-foreground">
-              本月已花 {money(pv.monthSpentUsd)} / 上限 {money(pv.budgetUsd)}（和排版、调查共用）
+              本月 {money(pv.monthSpentUsd)} / {money(pv.budgetUsd)}
             </span>
           </p>
         )}
-        {!pv.withinBudget && <Notice tone="danger" title="最坏情况会超过月度上限，发不了。可以少选几段、去掉几步，或在「设置 › 密钥与费用」调高上限。" />}
+        {!pv.withinBudget && <Notice tone="danger" title="超出月上限" />}
         {pv.missingKeys.length > 0 && (
-          <Notice tone="danger" title={`还没有填 ${pv.missingKeys.join("、")} 的密钥，发不了。`}>
+          <Notice tone="danger" title={`缺 ${pv.missingKeys.join("、")} 密钥`}>
             <button onClick={onSettings} className="pith-link">
-              去「设置 › 密钥与费用」
+              设置
             </button>
           </Notice>
         )}
         {error && <p className="selectable whitespace-pre-wrap text-destructive">{error}</p>}
         <div className="flex justify-end gap-2 pt-1">
-          <button onClick={onClose} className="pith-button pith-button--quiet pith-button--s">
-            取消
-          </button>
           <button onClick={() => void send()} disabled={busy || blocked} className="pith-button pith-button--s pith-sweep">
             {busy ? <LoaderCircle size={13} className="animate-spin" /> : <Send size={13} />}
-            {pv.mock ? "开始（模拟）" : "发送"}
+            {pv.mock ? "开始" : "发送"}
           </button>
         </div>
       </div>

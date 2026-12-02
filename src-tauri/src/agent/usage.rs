@@ -180,7 +180,45 @@ pub const PURPOSE_PDF_MATHPIX: &str = "pdf_mathpix";
 /// engine-web 账本里 Tavily 的那一行（事实调查、对话的搜索都在里面，引擎的账不分是谁搜的）
 pub const PURPOSE_WEB_TAVILY: &str = "web_tavily";
 
+/// 正在路上的请求按最坏情况先占着的钱（1.3.5 审查）：同一个数据目录一份，进程里共用。
+/// 以前子代理几路并行时，每一路都拿「本月已花」查一次、谁也看不见别人正在花，月上限能被冲过好几倍
+static IN_FLIGHT: std::sync::Mutex<Vec<(PathBuf, u64, f64)>> = std::sync::Mutex::new(Vec::new());
+
+/// 占着的一笔：请求结束（记完账）时丢掉就放回
+pub struct Hold {
+    path: PathBuf,
+    id: u64,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut v = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        v.retain(|(p, id, _)| !(p == &self.path && *id == self.id));
+    }
+}
+
 impl Ledger {
+    /// 别的请求正占着多少
+    pub fn in_flight(&self) -> f64 {
+        let v = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        v.iter().filter(|(p, _, _)| p == &self.path).map(|(_, _, usd)| usd).sum()
+    }
+
+    /// 查上限并占住：本月已花 + 别的请求占着的 + 这一笔最坏情况，不超过 `budget` 才占；返回（已花, 占着的）给报错用。
+    /// 查和占在同一把锁里，几路并行时不会都以为还有余量
+    pub fn reserve(&self, month: &str, worst_usd: f64, budget: f64) -> Result<Result<Hold, (f64, f64)>, String> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let mut v = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        let spent = self.month_total(month)?;
+        let held: f64 = v.iter().filter(|(p, _, _)| p == &self.path).map(|(_, _, usd)| usd).sum();
+        if spent + held + worst_usd > budget {
+            return Ok(Err((spent, held)));
+        }
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        v.push((self.path.clone(), id, worst_usd));
+        Ok(Ok(Hold { path: self.path.clone(), id }))
+    }
+
     pub fn new(data_dir: &Path) -> Self {
         // 引擎和服务的名字照 engine-pdf 的 `mathpix::Options::book`（pdf/tests.rs 核对两边一样）
         Ledger {
@@ -296,6 +334,8 @@ pub const NARROW_CHARS_PER_TOKEN: f64 = 2.0;
 #[serde(rename_all = "camelCase")]
 pub struct Estimate {
     pub model: String,
+    /// 发给哪个接口（1.3.5：排版经预设发，不一定是 Anthropic）
+    pub provider: String,
     pub input_tokens: u64,
     /// 一般情况：输入 + 通常的输出量
     pub typical_usd: f64,
@@ -311,7 +351,7 @@ pub fn estimate(input_tokens: u64, typical_output: u64, max_output: u64, budget_
     let p = price(MODEL);
     let typical_usd = (input_tokens as f64 * p.input + typical_output as f64 * p.output) / 1e6;
     let max_usd = (input_tokens as f64 * 1.1 * p.input + max_output as f64 * p.output) / 1e6;
-    Estimate { model: MODEL.into(), input_tokens, typical_usd, max_usd, budget_usd, month_spent_usd, within_budget: month_spent_usd + max_usd <= budget_usd }
+    Estimate { model: MODEL.into(), provider: "Anthropic".into(), input_tokens, typical_usd, max_usd, budget_usd, month_spent_usd, within_budget: month_spent_usd + max_usd <= budget_usd }
 }
 
 pub fn over_budget_message(e: &Estimate) -> String {

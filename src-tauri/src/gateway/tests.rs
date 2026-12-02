@@ -269,17 +269,22 @@ fn openai_deepseek_gemini_streams_finish_with_usage() {
         json!({ "candidates": [{ "content": { "parts": [{ "functionCall": { "name": "calculate", "args": { "expr": "3" } }, "thoughtSignature": "TS" }] } }] }),
         json!({ "candidates": [{ "content": { "parts": [] }, "finishReason": "STOP" }], "usageMetadata": { "promptTokenCount": 500, "cachedContentTokenCount": 100, "candidatesTokenCount": 20, "thoughtsTokenCount": 30 } }),
     ]);
-    let (_s, m) = served(id, s);
+    let (_s, m) = served(id, s.clone());
     let r = run(&m, &request(&origin(id))).0.unwrap();
     assert_eq!(r.stop, Stop::ToolUse);
     assert_eq!(r.tokens, Tokens { input: 400, output: 50, cache_read: 100, cache_write: 0 });
-    match &r.message.parts[1] {
+    let first = match &r.message.parts[1] {
         Part::ToolCall { call_id, signature: Some(sig), .. } => {
             assert!(call_id.starts_with("pith-call-"));
             assert_eq!(sig.data["thoughtSignature"], "TS");
+            call_id.clone()
         }
         other => panic!("{other:?}"),
-    }
+    };
+    // 1.3.5 审查：下一轮编的 id 不能和上一轮的一样
+    let (_s2, m2) = served(id, s);
+    let r2 = run(&m2, &request(&origin(id))).0.unwrap();
+    assert_ne!(r2.message.tool_calls()[0].0, first);
 }
 
 #[test]
@@ -621,6 +626,16 @@ fn chat_streams_read_cached_tokens_wherever_they_are() {
         assert_eq!((reply.tokens.input, reply.tokens.cache_read, reply.tokens.cache_write), want, "{id}");
         assert!(matches!(&reply.message.parts[0], Part::Reasoning { text, .. } if text == "嗯"));
     }
+}
+
+#[test]
+fn kimi_usage_inside_the_last_choice_is_read() {
+    // 1.3.5 审查：Kimi 流式的用量在最后一块的 choices[0].usage 里，以前只读顶层，每次都记成 0
+    let id = "kimi/kimi-k3.1-pro";
+    let s = sse(&[json!({ "choices": [{ "delta": { "content": "好" } }] }), json!({ "choices": [{ "delta": {}, "finish_reason": "stop", "usage": { "prompt_tokens": 1000, "completion_tokens": 10 } }] })]) + "data: [DONE]\n\n";
+    let (_s, m) = served(id, s);
+    let reply = run(&m, &request(&origin(id))).0.unwrap();
+    assert_eq!((reply.tokens.input, reply.tokens.output), (1000, 10));
 }
 
 /// 1.3.4 真实验收（`decisions/0051`）：推荐的每个模型（密钥文件里有那个接口的）走一回工具调用来回——调 add、交回结果、再答，

@@ -363,8 +363,11 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     else say(c, String(text), String(role));
     return structuredClone(c);
   },
-  chat_send: ({ uid: u, text, role }) => {
+  chat_send: ({ uid: u, text, role, kbs }) => {
     const c = find(u);
+    // 和 Rust 一样：还在回答时不收（以前模拟的不拦，藏住了书页提问丢字的问题）
+    if (c.running) throw "上一句还在回答。等它答完，或者先点停。";
+    if (Array.isArray(kbs)) c.kbs = kbs as string[];
     say(c, String(text), (role as string | null) ?? c.role);
     return structuredClone(c);
   },

@@ -8,7 +8,7 @@
 use std::io::{BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -49,7 +49,7 @@ impl HttpModel {
             },
         };
         let quota_project = (spec.provider == Provider::Vertex).then(|| vertex.map(|v| v.project.trim().to_string()).unwrap_or_default());
-        Ok(HttpModel { spec, credential, url, quota_project, agent: crate::research::meter::agent(Duration::from_secs(1800)), waits: WAITS.to_vec() })
+        Ok(HttpModel { spec, credential, url, quota_project, agent: crate::research::meter::agent(Duration::from_secs(BODY_SECS)), waits: WAITS.to_vec() })
     }
 
     /// 测试用：换成本机假服务的地址、不真等
@@ -155,9 +155,17 @@ pub fn retry_delay(v: &Value) -> Option<u64> {
     d["retryDelay"].as_str()?.trim_end_matches('s').parse::<f64>().ok().map(|x| x.ceil() as u64)
 }
 
-/// 中途断了、停了：按估计算已经花掉的（输入按估计，输出按收到的字数，往高里算）
-fn spent(input_estimate: u64, chars: usize) -> Tokens {
-    Tokens { input: input_estimate, output: chars as u64 * 3 / 2 + 200, ..Default::default() }
+/// 一次回答最长读多久（1.3.5：以前 30 分钟，Kimi 这类慢的长回答会被截断、白花；现在靠下面「多久没字」断）
+const BODY_SECS: u64 = 3 * 60 * 60;
+/// 多久一个字（连同心跳行）都没有就断开（1.3.5 审查：以前挂着不回能一直等到 30 分钟）
+const IDLE_SECS: u64 = 10 * 60;
+
+/// 中途断了、停了：按估计算已经花掉的。输入按估计；输出按收到的字数和过了多久（每秒约 60 token，
+/// 思考只回摘要、不回字的那段也在计费）取大的，不超过这次的输出上限——宁多勿少
+fn spent(input_estimate: u64, chars: usize, secs: u64, max_output: u64) -> Tokens {
+    let by_chars = chars as u64 * 3 / 2 + 200;
+    let by_time = (secs * 60).min(max_output.max(by_chars));
+    Tokens { input: input_estimate, output: by_chars.max(by_time), ..Default::default() }
 }
 
 impl Model for HttpModel {
@@ -181,6 +189,10 @@ impl Model for HttpModel {
             let sent = r.send(body.as_str());
             let mut resp = match sent {
                 Ok(resp) => resp,
+                // 请求已经发出去、等回应等超时了：对方可能已经在算、在计费，不再重发（1.3.5 审查：以前重发五次，可能重复计费）
+                Err(ureq::Error::Timeout(ureq::Timeout::RecvResponse)) => {
+                    return Err(GateError { kind: ErrorKind::Network, message: format!("{who} 5 分钟没有回应，断开了。请求已经发出，输入按估计记进了用量。"), spent: Some(spent(input_estimate, 0, 0, 0)) });
+                }
                 Err(e) => {
                     if attempt < self.waits.len() {
                         wait(self.waits[attempt], cancel)?;
@@ -213,7 +225,7 @@ impl Model for HttpModel {
         let sse = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|s| s.starts_with("text/event-stream"));
         let mut stream = self.stream(request_id);
         if !sse {
-            return Err(GateError { kind: ErrorKind::Upstream, message: format!("{who} 没有按流式回答。"), spent: Some(spent(input_estimate, 0)) });
+            return Err(GateError { kind: ErrorKind::Upstream, message: format!("{who} 没有按流式回答。"), spent: Some(spent(input_estimate, 0, 0, 0)) });
         }
         // 读流的线程：一行一行送过来；这边停了，它在下一行时丢掉连接
         let (tx, rx) = mpsc::sync_channel::<Result<String, String>>(512);
@@ -232,7 +244,10 @@ impl Model for HttpModel {
                 }
             }
         });
-        let fail = |stream: &dyn WireStream, kind: ErrorKind, message: String| GateError { kind, message, spent: Some(spent(input_estimate, stream.chars())) };
+        let started = Instant::now();
+        let max_output = req.max_output_tokens as u64;
+        let fail = |stream: &dyn WireStream, kind: ErrorKind, message: String| GateError { kind, message, spent: Some(spent(input_estimate, stream.chars(), started.elapsed().as_secs(), max_output)) };
+        let mut last = Instant::now();
         loop {
             if cancel.load(Ordering::SeqCst) {
                 stop.store(true, Ordering::SeqCst);
@@ -240,6 +255,7 @@ impl Model for HttpModel {
             }
             match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(Ok(line)) => {
+                    last = Instant::now();
                     let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
                     if data == "[DONE]" {
                         break;
@@ -254,11 +270,18 @@ impl Model for HttpModel {
                     }
                 }
                 Ok(Err(e)) => return Err(fail(stream.as_ref(), ErrorKind::Network, format!("接收回答时连接断了（{e}）。已经生成的部分按估计记进了用量。"))),
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if last.elapsed() > Duration::from_secs(IDLE_SECS) {
+                        stop.store(true, Ordering::SeqCst);
+                        return Err(fail(stream.as_ref(), ErrorKind::Network, format!("{who} {} 分钟没有回一个字，断开了。已经生成的部分按估计记进了用量。", IDLE_SECS / 60)));
+                    }
+                    continue;
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
         let chars = stream.chars();
-        stream.finish().map_err(|m| GateError { kind: ErrorKind::Upstream, message: m, spent: Some(spent(input_estimate, chars)) })
+        let secs = started.elapsed().as_secs();
+        stream.finish().map_err(|m| GateError { kind: ErrorKind::Upstream, message: m, spent: Some(spent(input_estimate, chars, secs, max_output)) })
     }
 }

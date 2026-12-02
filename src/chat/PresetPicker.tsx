@@ -1,4 +1,4 @@
-// 选预设（1.3.4 起预设制，decisions/0051）：一层，每一项是预设名，下面一行写它用哪个模型、想多深、多少钱，再一行它适合干什么。
+// 选预设（1.3.4 起预设制，decisions/0051）：一层，每一项是预设名，下面一行写它用哪个模型、想多深、多少钱（1.3.5 规则 0：备注不上选框）。
 // 输入框下面一行（换「对话」那一格）、设置 › 模型预设的「用在哪」、角色里都用它。下拉框是方案 pith 的 Select（弹出层放在 body 上、
 // 贴着按钮、放不下翻上去），这里只拼选项。接口没填密钥的预设灰着、不能选（开发版的模拟模型不看密钥）。
 import { Select, type Option } from "@/shared/controls";
@@ -17,7 +17,7 @@ export const pricePair = (p: Pick<PresetView, "currency" | "input" | "output">) 
   return `${money(sym, p.input)} / ${money(sym, p.output)}`;
 };
 
-export function presetOptions(status: ModelStatus, withNote = true): Option[] {
+export function presetOptions(status: ModelStatus): Option[] {
   return status.presets.map((p) => ({
     value: p.id,
     label: p.name,
@@ -26,9 +26,8 @@ export function presetOptions(status: ModelStatus, withNote = true): Option[] {
       <span className="prs-opt">
         <span>
           {p.modelLabel} · {thinkOf(p)} · <span className="num">{pricePair(p)}</span>
-          {!p.ready && !status.mock && <em>先填 {p.provider ? status.providers.find((x) => x.id === p.provider)?.label : ""} 的密钥</em>}
+          {!p.ready && !status.mock && <em>缺密钥</em>}
         </span>
-        {withNote && p.note && <span className="prs-opt-note">{p.note}</span>}
       </span>
     ),
   }));
