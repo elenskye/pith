@@ -5,6 +5,7 @@
 ## 现在（2026-12-03）
 
 - **在做 2.0.0**：站主定的在 `docs/decisions/0053`，第 2–10 期的开发方案在 `0055`，分期表和验收清单在 `ROADMAP.md`。**第 7 期（编码角色）做完、提交了，装了正式版**；等你说「进入下一期」开第 8 期（原型和提示词库）。这一期你定了两件，写在 `docs/decisions/0057`：「审」单独一格、默认 Terra（那一家没密钥退回「编码」）；「工」也单独一格、默认「日常 · Flash Max」。
+- **正式版**：2026-12-03 16:12 装了第 7 期这一版（`/Applications/Pith.app`、`~/.local/bin/pith` 2.0.0）。装的时候脚本把开着的旧版（第 4 期那一版）退掉了，没有替你重新打开；第一次打开时它自己先备份再升级数据。
 - **引擎**：钉 agent-engine 的 tag **`v1.0.1`**（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml`）；装着的 `engine` 是 1.0.1。Pomelo 钉同一个 tag，1.3.0 正式版已装。
 - **路径**：仓库在 `~/Documents/Forge/pith`；`~/Documents/Studio/` 是正式版项目的默认位置（开发、测试不碰，用 `<数据目录>/Studio`）；测试材料在 `~/Documents/Sandbox/`（这次验收的项目在 `pith-acceptance/`），API Key 在 `~/Documents/Sandbox/personal-api-key/`。
 
@@ -80,7 +81,7 @@
 
 ## 等你
 
-1. **推送**：Pith `main` 这一轮的一笔（`b050093` `v2.0.0: phase 6, project tools: write, patch, sandboxed run, snapshots and undo`）和交接这一笔。agent-engine 这一轮没改。
+1. **推送**：Pith `main` 这一轮的一笔（`8a9d8a5` `v2.0.0: phase 7, coding role, workers and reviewer, queues, keep running when closed`）和交接这一笔。agent-engine 这一轮没改。
 2. **第 1–4 期验收多出来的数据**：知识库「暂存箱」里 `tiny` 的 `REPORT.md`，《国富论》里「扣针工场」「market-notes」和 `x` 的交接报告 001，对话历史里的验收对话，不要就删；`~/Documents/Sandbox/pith-acceptance/` 也可以删。
 3. **新图标**：输入框上暂存箱的小标记先用 lucide 的 `Inbox` 顶着；要在 Atelier 的方案 `pith` 里画一个，画好我换上（待定）。
 4. **废纸篓**看一眼再清空：`personal-engine-studio-2026-12-02`（11 GB）、`peck-cleanup-2026-12-02`（14 GB）、12-02 挪进去的四个 Peck 残留文件夹。
