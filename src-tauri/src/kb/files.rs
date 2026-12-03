@@ -801,14 +801,25 @@ pub fn tool_id(c: &Connection, source_kind: Option<&str>, source_ref: Option<&st
 }
 
 /// 存进来的那一份的路径（只放行引擎工具读得了的格式，`Format::engine`）。文件名用原来的（引擎按扩展名认格式）
-pub fn tool_file(c: &Connection, root: &Path, id: i64) -> Result<PathBuf, String> {
+/// `kbs`：只认这几个库里的材料（空 = 全部；2.0.0 第 3 期收紧到这段对话勾的库和项目引用的库）
+pub fn tool_file(c: &Connection, root: &Path, id: i64, kbs: &[String]) -> Result<PathBuf, String> {
     let f = file(c, id)?.ok_or_else(|| format!("知识库里没有 {}。", file_id(id)))?;
     let format = Format::from_key(&f.format).ok_or_else(|| format!("{} 的格式不认得。", file_id(id)))?;
     if !format.engine() {
         return Err(format!("{} 是{}，引擎工具读不了；用 kb_read 读它的段落。", file_id(id), format.label()));
     }
-    if material_of(c, &f)?.is_none() {
+    let Some(material) = material_of(c, &f)? else {
         return Err(format!("{} 已经不在知识库里了。", file_id(id)));
+    };
+    if !kbs.is_empty() {
+        let marks = vec!["?"; kbs.len()].join(", ");
+        let sql = format!("SELECT COUNT(*) FROM kb_members m JOIN kb_materials x ON x.id = m.material_id JOIN knowledge_bases k ON k.id = m.kb_id WHERE x.uid = ?1 AND k.uid IN ({marks})");
+        let mut args: Vec<&dyn rusqlite::ToSql> = vec![&material];
+        args.extend(kbs.iter().map(|k| k as &dyn rusqlite::ToSql));
+        let n: i64 = c.query_row(&sql, args.as_slice(), |r| r.get(0)).map_err(err)?;
+        if n == 0 {
+            return Err(format!("{} 不在这段对话用的知识库里。", file_id(id)));
+        }
     }
     store_at(root).original(&f.sha256, &f.ext)
 }

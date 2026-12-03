@@ -1005,6 +1005,7 @@ pub fn run() {
             project::commands::project_folder_add,
             project::commands::project_folder_remove,
             project::commands::project_folder_set,
+            project::commands::project_reveal,
             kb::commands::kb_list,
             kb::commands::kb_create,
             kb::commands::kb_update,

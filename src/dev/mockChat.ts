@@ -2,7 +2,7 @@
 // 四个知识库、十种记录、读《国富论》那段对话。规则在 Rust（src-tauri/src/chat/、src-tauri/src/kb/），这里只大致模仿：
 // 一份材料能进几个库；《国富论》切成段落块（三章、带段落号和页码、中译对照）；回答在知识库里找、引用编号点开是那一段。
 import { emit } from "@tauri-apps/api/event";
-import { createProject, onRemoved, projects } from "./mockProject";
+import { createProject, onRemoved, projects, tasks } from "./mockProject";
 import type { Chat, ChatBody, ChatCite, ChatLive, ChatStep, ChatSummary, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
@@ -262,6 +262,35 @@ function initReply(c: Chat, text: string, command: string | null): { beats: Beat
     after: () => (c.project = made.project.uid),
   };
 }
+/** /handoff、/takeover（2.0.0 第 3 期）：不在项目里说一声；交出去一张卡；接回最近一张、列交回的文件 */
+function handoffReply(c: Chat, text: string, command: string | null): { beats: Beat[]; body: ChatBody } | null {
+  if (command !== "handoff" && command !== "takeover") return null;
+  const p = projects.find((x) => x.uid === c.project);
+  if (!p) return scripted([{ agent: "think", text: "想了想" }, { agent: "write", text: "写好了" }], ["这段对话不在项目里，交接要在项目里做。打 /init 起一个项目，或者把已有的文件夹挂成项目。"], {});
+  const list = (tasks[p.uid] ??= []);
+  if (command === "handoff") {
+    const number = Math.max(0, ...list.map((t) => t.number)) + 1;
+    const title = text.trim() && text !== "交给外面的 Agent" ? text.trim().slice(0, 24) : "把首页做出来";
+    const dir = `tasks/${String(number).padStart(3, "0")}-${number === 1 ? "home-page" : "task"}`;
+    list.push({ number, title, dir, taken: false });
+    return scripted(
+      [{ agent: "think", text: "想了想" }, { agent: "read", text: "读了 HANDOFF.md" }, { agent: "write", text: `写了交接单 ${String(number).padStart(3, "0")}：${title}` }, { agent: "write", text: "写好了" }],
+      [`交接单 ${String(number).padStart(3, "0")} 写好了，HANDOFF.md 也换好了。在 Claude Code 里打开项目的文件夹，让它照 ${dir}/TASK.md 做；做完回来打 /takeover。`],
+      { task: { kind: "handoff", project: p.uid, number, title, dir, path: `${p.root}/${dir}` } },
+    );
+  }
+  const t = [...list].reverse().find((x) => !x.taken);
+  if (!t) return scripted([{ agent: "think", text: "想了想" }, { agent: "write", text: "写好了" }], [list.length ? "没有还没接回的交接单。要再看一张就说它的编号。" : "这个项目还没有交出去过交接单，先打 /handoff。"], {});
+  t.taken = true;
+  const no = String(t.number).padStart(3, "0");
+  const kb = p.kbs[0] ?? "kb-inbox";
+  return scripted(
+    [{ agent: "think", text: "想了想" }, { agent: "read", text: `接回了交接单 ${no}` }, { agent: "write", text: "写好了" }],
+    [`交接单 ${no}「${t.title}」接回来了，REPORT.md 种进了知识库。`, "1. 首页能打开 —— 做到了（报告第 1 条，提交 a1b2c3d 改了 src/home.tsx）\n2. 检查全过 —— 看不出（报告说跑过，改动里没有检查的输出）", "下一步：请站主自己跑一遍检查。"],
+    { task: { kind: "takeover", project: p.uid, number: t.number, title: t.title, dir: t.dir, path: `${p.root}/${t.dir}`, report: { status: "new", kb: kb === "kb-inbox" ? "暂存箱" : "国富论", kbUid: kb, material: null }, outputs: [{ name: `${t.dir}/首页截图.png`, path: `${p.root}/${t.dir}/首页截图.png` }, { name: `${t.dir}/改动说明.md`, path: `${p.root}/${t.dir}/改动说明.md` }] } },
+  );
+}
+
 const sims = new Map<string, Sim>();
 
 /** 这一问的回答：先查、再做交付卡、再写；问题里有「还是」就给一张问题卡 */
@@ -360,8 +389,8 @@ const summary = (c: Chat): ChatSummary => ({ uid: c.uid, title: c.title, role: c
 const find = (u: unknown) => chats.find((c) => c.uid === u) ?? (() => { throw "这段对话不存在了。"; })();
 const say = (c: Chat, text: string, role: string, command: string | null = null) => {
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
-  c.messages.push({ position: c.messages.length + 1, author: "you", body: { text, role, command: command === "init" ? "init" : null }, createdAt: now() });
-  const { beats, body, after }: { beats: Beat[]; body: ChatBody; after?: () => void } = initReply(c, text, command) ?? reply(text, c.kbs);
+  c.messages.push({ position: c.messages.length + 1, author: "you", body: { text, role, command: command === "init" || command === "handoff" || command === "takeover" ? command : null }, createdAt: now() });
+  const { beats, body, after }: { beats: Beat[]; body: ChatBody; after?: () => void } = initReply(c, text, command) ?? handoffReply(c, text, command) ?? reply(text, c.kbs);
   sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after });
   c.running = true;
   c.updatedAt = now();

@@ -3,7 +3,7 @@
 //! - 系统提示的第三块（App 规矩 + 插件、角色之后，也打缓存断点）：项目名、类型、文件夹、项目根的 `CLAUDE.md`
 //!   （没有读 `AGENTS.md`；最多 32 KB，超了截断并写明）。同一个项目的对话一样。
 //! - 每句话前面的环境（不进系统提示，免得打穿缓存）：主文件夹、git 分支和有没有没提交的（有 `.git` 时）、暂存箱有几份、文件夹不在了。
-//! - 斜杠命令（`/init`）：这一句前面加一段固定的指示，真正动手的是工具，规矩写在工具里。
+//! - 斜杠命令（`/init`、`/handoff`、`/takeover`）：这一句前面加一段固定的指示，真正动手的是工具，规矩写在工具里。
 
 use std::path::Path;
 
@@ -46,7 +46,14 @@ pub fn system_block(p: &Project, kinds: &[Kind]) -> String {
     for f in &p.folders {
         s.push_str(&format!("\n- 挂的文件夹：{}（{}）", f.path, if f.writable { "能改" } else { "只读" }));
     }
-    s.push_str("\n\n项目里的规矩、交接、计划都在文件夹里（CLAUDE.md、HANDOFF.md、ROADMAP.md、docs/decisions/、skills/），对话不落在文件夹里。你现在还没有读写项目文件的工具：要动文件的活，说清楚怎么做，交给站主。");
+    s.push_str("\n\n项目里的规矩、交接、计划都在文件夹里（CLAUDE.md、HANDOFF.md、ROADMAP.md、docs/decisions/、skills/），对话不落在文件夹里。");
+    s.push_str("你能读项目里的文件（list_directory、read_file、find_files、search_text；路径写相对主文件夹的，挂的文件夹写完整路径；引擎工具的 file 也能这样写），还不能改。");
+    // 第 6 期有了改文件的工具以后，这里只提议重活
+    if p.suggest_handoff {
+        s.push_str("要改项目文件、要跑命令、要很久的活，先用 ask_user 一张卡提议交给外面的 Agent（选项如「交给 Claude Code」「先在这里说说」）；站主点了再照 /handoff 的做法调 handoff_write。");
+    } else {
+        s.push_str("要改项目文件的活，说清楚怎么做，交给站主；站主说交接再调 handoff_write。");
+    }
     match rules(Path::new(&p.root)) {
         Some((name, text)) => s.push_str(&format!("\n\n项目的规矩（主文件夹里的 {name}，照着做；和 Pith 的规矩冲突时照 Pith 的）：\n\n{}", text.trim())),
         None if p.initialized => s.push_str("\n\n主文件夹里没有 CLAUDE.md。"),
@@ -74,20 +81,7 @@ pub fn env_note(p: &Project) -> String {
 
 /// 只跑只读的 git 命令（不写锁）：（分支, 有没有没提交的）
 fn git_state(root: &Path) -> Option<(String, bool)> {
-    if !root.join(".git").exists() {
-        return None;
-    }
-    let git = |args: &[&str]| {
-        std::process::Command::new("git")
-            .args(args)
-            .current_dir(root)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-    };
+    let git = |args: &[&str]| super::handoff::git(root, args);
     let branch = git(&["symbolic-ref", "--short", "-q", "HEAD"]).filter(|b| !b.is_empty()).or_else(|| git(&["rev-parse", "--short", "HEAD"]).map(|h| format!("{h}（不在分支上）")))?;
     let dirty = git(&["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
     Some((branch, dirty))
@@ -108,15 +102,20 @@ pub fn inbox_count(root: &Path) -> usize {
 }
 
 /// 斜杠命令（Pith 自己的，不带插件前缀）
-pub const COMMANDS: &[&str] = &["init"];
+pub const COMMANDS: &[&str] = &["init", "handoff", "takeover"];
 
 /// 这一句前面加的指示（`command` 是 `init` 这样的名字）
 pub fn command_note(command: &str, project: Option<&Project>, t: &Templates, home_default: &Path) -> Option<String> {
-    match command {
-        "init" => Some(match project {
-            Some(p) => format!("（站主用了 /init，但这段对话已经属于项目「{}」了：告诉他不用再起，要另起一个项目就开一段新对话。）", p.name),
-            None => init_note(t, home_default),
-        }),
+    let outside = |what: &str| format!("（站主用了 /{what}，但这段对话不在项目里：告诉他交接要在项目里做，提议用 /init 起一个项目，或把已有的文件夹挂成项目。不要调别的工具。）");
+    match (command, project) {
+        ("init", Some(p)) => Some(format!("（站主用了 /init，但这段对话已经属于项目「{}」了：告诉他不用再起，要另起一个项目就开一段新对话。）", p.name)),
+        ("init", None) => Some(init_note(t, home_default)),
+        ("handoff", None) => Some(outside("handoff")),
+        ("handoff", Some(_)) => Some(
+            "（站主用了 /handoff：把这件活交给外面的 Agent（Claude Code、Codex……）。先用 read_file 读 HANDOFF.md（有的话），要看的项目文件也读一读，再调 handoff_write：目标、用哪些文件和材料、要交回什么、怎样算做完（一条条、能核对）、约束；handoff 写改好的 HANDOFF.md 全文。站主这句没说交什么，就交这段对话前面谈定的活。不写对话摘要。）".into(),
+        ),
+        ("takeover", None) => Some(outside("takeover")),
+        ("takeover", Some(_)) => Some("（站主用了 /takeover：调 takeover_read 接回交接单（站主写了编号就传那个编号），再对着「怎样算做完」一条条写：做到了 / 没做到 / 看不出，各附依据；最后一句说接下来做什么。）".into()),
         _ => None,
     }
 }

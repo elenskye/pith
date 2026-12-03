@@ -21,6 +21,7 @@
 | objc2 / block2 / objc2-foundation | 0.6.5 / 0.6.2 / 0.3.2 | MIT | 换配色的水面：调 WKWebView 的 `takeSnapshot`（1.0.4，`decisions/0033`；本来就是 Tauri（wry）的间接依赖，只在 macOS 上编译） | https://github.com/madsmtm/objc2 |
 | objc2-app-kit / objc2-web-kit / objc2-core-graphics / objc2-core-foundation | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 同上：NSImage → CGImage → 原始像素（只开用到的几项特性） | https://github.com/madsmtm/objc2 |
 | regex | 1.13.2 | MIT OR Apache-2.0 | 排版 Agent：核对模型给的文字规则、模拟模型认题注（v0.2 W3；文档引擎已在用） | https://github.com/rust-lang/regex |
+| ignore / grep-searcher / grep-regex / globset | 0.4.35 / 0.1.18 / 0.1.15 / 0.4.22 | MIT OR Unlicense | 项目的只读工具（2.0.0 第 3 期，`project/read.rs`）：遍历守 `.gitignore`、进程内搜字（ripgrep 的库）、文件名的 glob | https://github.com/BurntSushi/ripgrep |
 | zotero-import（本仓库 `crates/zotero-import`） | 0.0.1 | 本项目 | Zotero 只读读取与审计（Phase 2 起由 App 引用） | — |
 | docx-engine（本仓库 `crates/docx-engine`） | 0.2.0 | 本项目 | Word 文档引擎：引文写入与核对、VBA 工程与 Word 模板生成（v0.2 起由 App 引用，`decisions/0016`） | — |
 | roxmltree（开发） | 0.21.2 | MIT OR Apache-2.0 | 测试里读回 Word 模板的选项卡 XML | https://github.com/RazrFalcon/roxmltree |

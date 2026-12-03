@@ -118,3 +118,12 @@ pub fn project_folder_set(state: State<AppState>, uid: String, path: String, wri
         store::get(c, &uid)
     })
 }
+
+/// 交接单的文件夹、交回的文件在访达里显示（只认这个项目的文件夹里的）
+#[tauri::command]
+pub fn project_reveal(app: tauri::AppHandle, state: State<AppState>, uid: String, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let p = state.with_db(|c| store::get(c, &uid))?;
+    let real = super::read::Files::of(&p)?.resolve(&path)?;
+    app.opener().reveal_item_in_dir(real).map_err(|e| format!("无法打开访达：{e}"))
+}

@@ -8,7 +8,9 @@
 
 pub mod commands;
 pub mod context;
+pub mod handoff;
 pub mod init;
+pub mod read;
 pub mod roots;
 pub mod store;
 

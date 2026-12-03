@@ -152,7 +152,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
             let att = state.paths.clone();
             crate::engines::Caller {
                 catalog: crate::engines::catalog(),
-                resolve: Box::new(move |id: &str| state.with_db(|c| crate::engines::resolve(c, &att, id))),
+                resolve: Box::new(move |id: &str| state.with_db(|c| crate::engines::resolve(c, &att, &crate::engines::Scope::default(), id))),
                 mathpix: Box::new(|| key(crate::agent::secret::ApiKey::Mathpix)),
                 meter: Some(crate::research::meter::Meter::new(root, BUDGET, prices.clone())),
                 images: state.paths.chat_images.clone(),
@@ -160,6 +160,8 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
             }
         }),
         engine: std::sync::OnceLock::new(),
+        project: None,
+        files: None,
     };
     let sink = |e: Event| {
         if let Event::Step(s) = e {

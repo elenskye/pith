@@ -45,6 +45,10 @@ pub trait Env: Send + Sync {
     fn project_init(&self, _req: &crate::project::init::Request) -> Result<String, String> {
         Err("这里起不了项目。".into())
     }
+    /// 项目里的工具（2.0.0 第 3 期起，`crate::project`）：读、列、找、搜、交出去、接回来。交回给模型看的文字和回答下面的卡
+    fn project(&self, _name: &str, _input: &Value) -> Result<crate::project::handoff::Said, String> {
+        Err("这段对话不在项目里。".into())
+    }
 }
 
 /// 知识库检索的结果（已经写成给模型看的文字）
@@ -116,15 +120,17 @@ pub struct ToolOut {
     pub announced: bool,
     /// 页图（能看图的模型才有）
     pub images: Vec<Image>,
+    /// 交出去、接回来的卡（项目的 handoff_write、takeover_read）
+    pub task: Option<Value>,
 }
 
 impl ToolOut {
     fn ok(output: impl Into<String>, step: Step) -> ToolOut {
-        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new() }
+        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None }
     }
 
     pub fn error(output: impl Into<String>) -> ToolOut {
-        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new() }
+        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None }
     }
 
     fn with_images(mut self, images: Vec<Image>) -> ToolOut {
@@ -140,6 +146,9 @@ pub struct Tool {
     pub schema: fn() -> Value,
     pub read_only: bool,
 }
+
+/// 项目那一组的插件名
+pub const PROJECT: &str = "项目";
 
 /// 全部工具（顺序固定：缓存的前缀里不能变）
 pub static TOOLS: &[Tool] = &[
@@ -269,6 +278,79 @@ pub static TOOLS: &[Tool] = &[
             "max_hits": { "type": "integer", "minimum": 1, "maximum": 50, "description": "最多列几处，默认 20" }
         }, "required": ["url", "query"] }),
         read_only: true,
+    },    // 项目（2.0.0 第 3 期）：只在对话属于一个项目时给；路径写相对主文件夹的（挂的文件夹写完整路径），走不出项目的文件夹
+    Tool {
+        plugin: "项目",
+        name: "list_directory",
+        description: "列项目文件夹里有什么（守 .gitignore，不进 .git，软链接标 →、不跟进去）。path 写相对主文件夹的路径，挂的文件夹写完整路径；不写是主文件夹。",
+        schema: || json!({ "type": "object", "properties": {
+            "path": { "type": "string", "description": "文件夹；不写是主文件夹" },
+            "depth": { "type": "integer", "minimum": 1, "maximum": 3, "description": "列几层，默认 1" }
+        } }),
+        read_only: true,
+    },
+    Tool {
+        plugin: "项目",
+        name: "read_file",
+        description: "读项目里的一个文字文件，每行带行号；一次最多 2000 行或 50 KB，长的用 start_line 接着读。PDF、Word、表格这类读不了，用引擎工具（file 写同一个相对路径）。项目的文件夹以外的读不了。改 HANDOFF.md 之前要先用它读一遍。",
+        schema: || json!({ "type": "object", "properties": {
+            "path": { "type": "string", "description": "文件：相对主文件夹的路径，挂的文件夹写完整路径" },
+            "start_line": { "type": "integer", "minimum": 1, "description": "从第几行读，默认 1" },
+            "line_count": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "读几行，默认 2000" }
+        }, "required": ["path"] }),
+        read_only: true,
+    },
+    Tool {
+        plugin: "项目",
+        name: "find_files",
+        description: "按文件名找项目里的文件（glob：*.md、src/**/*.ts），新改的在前，最多 100 个；守 .gitignore。",
+        schema: || json!({ "type": "object", "properties": {
+            "pattern": { "type": "string", "description": "glob；不带 / 的只比文件名" },
+            "path": { "type": "string", "description": "在哪个文件夹下找；不写是主文件夹" }
+        }, "required": ["pattern"] }),
+        read_only: true,
+    },
+    Tool {
+        plugin: "项目",
+        name: "search_text",
+        description: "在项目的文件里搜字（默认照原样比，regex 为 true 是正则），守 .gitignore、跳过二进制文件。mode：content 列命中的行（context 带前后几行），files 只列文件，count 每个文件几处。结果多时照提示用 offset 往后翻。",
+        schema: || json!({ "type": "object", "properties": {
+            "pattern": { "type": "string" },
+            "regex": { "type": "boolean", "description": "pattern 是正则，默认 false" },
+            "ignore_case": { "type": "boolean", "description": "不分大小写，默认 false" },
+            "path": { "type": "string", "description": "文件夹或一个文件；不写是主文件夹" },
+            "glob": { "type": "string", "description": "只搜这些文件，如 *.rs" },
+            "mode": { "type": "string", "enum": ["content", "files", "count"], "description": "默认 content" },
+            "context": { "type": "integer", "minimum": 0, "maximum": 10, "description": "命中行前后各带几行，默认 0" },
+            "max": { "type": "integer", "minimum": 1, "maximum": 500, "description": "最多几条，默认 100" },
+            "offset": { "type": "integer", "minimum": 0, "description": "跳过前几条（翻页）" }
+        }, "required": ["pattern"] }),
+        read_only: true,
+    },
+    Tool {
+        plugin: "项目",
+        name: "handoff_write",
+        description: "把一件活交给外面的 Agent（Claude Code、Codex……）：程序定编号，写 tasks/<编号>-<短名>/TASK.md，换掉 HANDOFF.md。项目里有 HANDOFF.md 时先用 read_file 读它，handoff 写改好的全文（现状、交出去了哪张单子、下一步；不带行号）。交接单只写五项：目标、用哪些文件和材料、要交回什么、怎样算做完（一条条、能核对）、约束；不写对话摘要。挂上的项目没有 HANDOFF.md 就不建。",
+        schema: || json!({ "type": "object", "properties": {
+            "title": { "type": "string", "description": "一句话的标题" },
+            "slug": { "type": "string", "description": "文件夹用的英文短名（小写字母、数字、横线）；不写从标题猜" },
+            "goal": { "type": "string", "description": "目标：做成什么样、为什么" },
+            "inputs": { "type": "array", "items": { "type": "string" }, "description": "用哪些文件和材料（项目里的相对路径、知识库的段落编号……）" },
+            "deliverables": { "type": "array", "items": { "type": "string" }, "description": "要交回什么" },
+            "done": { "type": "array", "items": { "type": "string" }, "description": "怎样算做完：一条一句，能核对" },
+            "constraints": { "type": "array", "items": { "type": "string" }, "description": "约束：不能碰的、要守的" },
+            "handoff": { "type": "string", "description": "新的 HANDOFF.md 全文" }
+        }, "required": ["title", "goal", "deliverables", "done"] }),
+        read_only: false,
+    },
+    Tool {
+        plugin: "项目",
+        name: "takeover_read",
+        description: "接回一张交接单（站主说了才调，不自己去盯）：读 REPORT.md、交接单原文、HANDOFF.md、Git 改了什么（不用 Git 的项目是交出去以后改过的文件）；REPORT.md 自动种进知识库，再接一次是更新同一份。number 不写是最近一张还没接回的。读完对着「怎样算做完」一条条写：做到了 / 没做到 / 看不出。",
+        schema: || json!({ "type": "object", "properties": {
+            "number": { "type": "integer", "minimum": 1, "description": "交接单编号；不写是最近一张还没接回的" }
+        } }),
+        read_only: false,
     },
 ];
 
@@ -306,8 +388,10 @@ impl Toolbox {
         Toolbox::for_chat_with(crate::engines::catalog(), in_project)
     }
 
+    /// 项目里的：没有 `project_init`，多「项目」一组（排在固定工具最后、引擎工具前面）；不在项目里的没有「项目」
     pub fn for_chat_with(engine: std::sync::Arc<crate::engines::Catalog>, in_project: bool) -> Toolbox {
-        Toolbox { names: TOOLS.iter().map(|t| t.name).filter(|n| !(in_project && *n == "project_init")).collect(), engine, sub: false }
+        let names = TOOLS.iter().filter(|t| if in_project { t.name != "project_init" } else { t.plugin != PROJECT }).map(|t| t.name).collect();
+        Toolbox { names, engine, sub: false }
     }
 
     /// 有这个工具
@@ -316,7 +400,7 @@ impl Toolbox {
     }
 
     pub fn subagent_with(engine: std::sync::Arc<crate::engines::Catalog>) -> Toolbox {
-        Toolbox { names: TOOLS.iter().filter(|t| t.read_only && t.name != "delegate").map(|t| t.name).collect(), engine, sub: true }
+        Toolbox { names: TOOLS.iter().filter(|t| t.read_only && t.name != "delegate" && t.plugin != PROJECT).map(|t| t.name).collect(), engine, sub: true }
     }
 
     fn fixed(&self) -> impl Iterator<Item = &'static Tool> + '_ {
@@ -443,6 +527,30 @@ impl Toolbox {
                         ToolOut::ok(text, Step::new("save", what))
                     }
                     Err(e) => ToolOut::error(format!("项目没起成：{e}")),
+                }
+            }
+            "list_directory" | "read_file" | "find_files" | "search_text" | "handoff_write" | "takeover_read" => {
+                let path = || if s("path").is_empty() { "主文件夹".to_string() } else { short(&s("path"), 40) };
+                let (kind, what) = match name {
+                    "list_directory" => ("lib", format!("看了{}里有什么", if s("path").is_empty() { "主文件夹".to_string() } else { format!(" {} ", path()) })),
+                    "read_file" => ("read", format!("读了 {}{}", path(), input.get("start_line").and_then(Value::as_u64).filter(|n| *n > 1).map(|n| format!(" 第 {n} 行起")).unwrap_or_default())),
+                    "find_files" => ("search", format!("找了文件 {}", short(&s("pattern"), 30))),
+                    "search_text" => ("search", format!("在项目里搜「{}」", short(&s("pattern"), 20))),
+                    "handoff_write" => ("write", format!("写了交接单：{}", short(&s("title"), 24))),
+                    _ => ("read", "接回了交接单".to_string()),
+                };
+                match ctx.env.project(name, input) {
+                    Ok(said) => {
+                        let what = match (name, said.card.as_ref().and_then(|c| c["number"].as_i64())) {
+                            ("handoff_write", Some(n)) => format!("写了交接单 {n:03}：{}", short(&s("title"), 24)),
+                            ("takeover_read", Some(n)) => format!("接回了交接单 {n:03}"),
+                            _ => what,
+                        };
+                        let mut r = ToolOut::ok(said.text, Step::new(kind, what));
+                        r.task = said.card;
+                        r
+                    }
+                    Err(e) => ToolOut::error(e),
                 }
             }
             "library_search" => {

@@ -170,6 +170,7 @@ pub fn reply_body(o: &Outcome, model_label: &str, kb: Option<(&str, &str)>, cite
         "ending": o.ending,
         "note": o.note,
         "transcript": o.turns,
+        "task": o.task,
     })
 }
 
@@ -239,6 +240,9 @@ pub struct ChatEnv<'a> {
     /// 引擎工具（2.0.0 起走装好的 `engine`，`crate::engines`）第一次用到时才造
     pub make_engine: Box<dyn Fn() -> crate::engines::Caller<'a> + Send + Sync + 'a>,
     pub engine: std::sync::OnceLock<crate::engines::Caller<'a>>,
+    /// 这段对话属于的项目（2.0.0），和它的文件夹（主文件夹不在了是 None）；这一回读过的文件记在 `files` 里
+    pub project: Option<crate::project::store::Project>,
+    pub files: Option<Arc<crate::project::read::Files>>,
 }
 
 impl ChatEnv<'_> {
@@ -249,14 +253,14 @@ impl ChatEnv<'_> {
 
 /// App 里造引擎工具：文件只放行文献库里的 PDF 和知识库里存进来的本机文件；Mathpix 的密钥真要识别时才读；
 /// 开发版、测试不给花钱的工具、不记账
-pub fn engine_kit(app: &AppHandle) -> crate::engines::Caller<'static> {
+pub fn engine_kit(app: &AppHandle, scope: crate::engines::Scope) -> crate::engines::Caller<'static> {
     let state: tauri::State<AppState> = app.state();
     let real = crate::agent::use_real_model();
     let data = state.paths.clone();
     let (a, b) = (app.clone(), app.clone());
     let resolve = Box::new(move |id: &str| {
         let st: tauri::State<AppState> = a.state();
-        st.with_db(|c| crate::engines::resolve(c, &data, id))
+        st.with_db(|c| crate::engines::resolve(c, &data, &scope, id))
     });
     let mathpix = Box::new(move || -> Option<String> {
         keys::present(&b, crate::agent::secret::ApiKey::Mathpix).then(|| keys::load(&b, crate::agent::secret::ApiKey::Mathpix).ok()).flatten()
@@ -307,6 +311,25 @@ fn item_pdfs(c: &rusqlite::Connection, item: i64) -> Result<Vec<String>, String>
 }
 
 impl Env for ChatEnv<'_> {
+    /// 项目里的工具：读的四个不碰库；交出去、接回来要记一笔（接回来种了报告就在后台补向量）
+    fn project(&self, name: &str, input: &Value) -> Result<crate::project::handoff::Said, String> {
+        use crate::project::handoff;
+        let p = self.project.as_ref().ok_or("这段对话不在项目里。")?;
+        let f = self.files.as_deref().ok_or_else(|| format!("项目「{}」的主文件夹 {} 不在了。", p.name, p.root))?;
+        let now = crate::text::now_iso();
+        match name {
+            "handoff_write" => self.state.with_db(|c| handoff::write(c, p, f, input, &now)),
+            "takeover_read" => {
+                let (said, planted) = self.state.with_db(|c| handoff::take(c, &self.state.paths.root, p, f, input, &now))?;
+                if planted {
+                    (self.backfill)();
+                }
+                Ok(said)
+            }
+            _ => crate::project::read::call(f, name, input).map(|text| handoff::Said { text, card: None }),
+        }
+    }
+
     /// 起项目（`project_init`）：这段对话从此属于它
     fn project_init(&self, req: &crate::project::init::Request) -> Result<String, String> {
         let conv = self.conversation.as_deref().ok_or("这里起不了项目。")?;
@@ -555,6 +578,13 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, cancel: 
     let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::commands::settings(&state).prices);
     meter.free = crate::gateway::commands::free(&state);
     let provider = main.model.provider;
+    // 项目里的对话：项目的文件夹（读过的文件记在这里）；引擎工具的 FILE-n 只认这段对话勾的库和项目引用的库（勾的是空 = 全部）
+    let files = project.as_ref().and_then(|p| crate::project::read::Files::of(p).ok()).map(Arc::new);
+    let mut scope_kbs = conv.kbs.clone();
+    if !scope_kbs.is_empty() {
+        scope_kbs.extend(project.iter().flat_map(|p| p.kbs.iter().cloned()).filter(|k| !conv.kbs.contains(k)));
+    }
+    let scope = crate::engines::Scope { kbs: scope_kbs, files: files.clone() };
     let env = ChatEnv {
         state: &state,
         kbs: conv.kbs.clone(),
@@ -563,8 +593,10 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, cancel: 
         backfill: Box::new(|| crate::kb::index::start(app)),
         make_web: Box::new(move || web_kit(app, provider, conv_uid)),
         web: std::sync::OnceLock::new(),
-        make_engine: Box::new(move || engine_kit(app)),
+        make_engine: Box::new(move || engine_kit(app, scope.clone())),
         engine: std::sync::OnceLock::new(),
+        project: project.clone(),
+        files,
     };
     let sink = |e: Event| {
         if let Ok(mut v) = view.lock() {

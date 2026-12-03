@@ -349,17 +349,43 @@ fn page_of(filename: &str) -> Option<u32> {
     filename.strip_prefix("page-")?.split(['.', '-']).next()?.parse().ok()
 }
 
-/// App 里：模型写的编号 → 能给引擎读的路径。`PDF-12`：文献库里的 PDF；`FILE-3`：知识库里存进来的本机文件
-pub fn resolve(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, id: &str) -> Result<PathBuf, String> {
-    let bad = || "file 要写文献库里 PDF 的编号（如 PDF-12，library_search 给的），或者知识库里本机文件的编号（如 FILE-3，kb_search 给的）。".to_string();
+/// 引擎工具能读哪些（2.0.0 第 3 期）：`FILE-n` 只认这几个库里的材料（空 = 全部）；项目里的对话还认项目里的路径
+#[derive(Clone, Default)]
+pub struct Scope {
+    pub kbs: Vec<String>,
+    pub files: Option<Arc<crate::project::read::Files>>,
+}
+
+/// App 里：模型写的编号 → 能给引擎读的路径。`PDF-12`：文献库里的 PDF；`FILE-3`：知识库里存进来的本机文件；
+/// 项目里的对话另认项目里的路径（相对主文件夹，挂的文件夹写完整路径；走不出项目的文件夹）
+pub fn resolve(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scope: &Scope, id: &str) -> Result<PathBuf, String> {
+    let bad = || {
+        let project = if scope.files.is_some() { "，或者项目里的文件（相对主文件夹的路径）" } else { "" };
+        format!("file 要写文献库里 PDF 的编号（如 PDF-12，library_search 给的），或者知识库里本机文件的编号（如 FILE-3，kb_search 给的）{project}。")
+    };
     let s = id.trim();
-    if let Some(n) = s.strip_prefix("FILE-").or_else(|| s.strip_prefix("file-")) {
-        let n: i64 = n.trim().parse().ok().filter(|n| *n > 0).ok_or_else(bad)?;
-        return crate::kb::files::tool_file(c, &paths.root, n);
+    if let Some(n) = s.strip_prefix("FILE-").or_else(|| s.strip_prefix("file-"))
+        && let Ok(n) = n.trim().parse::<i64>()
+        && n > 0
+    {
+        return crate::kb::files::tool_file(c, &paths.root, n, &scope.kbs);
     }
-    let n = s.strip_prefix("PDF-").or_else(|| s.strip_prefix("pdf-")).ok_or_else(bad)?;
-    let n: i64 = n.trim().parse().ok().filter(|n| *n > 0).ok_or_else(bad)?;
-    crate::pdf::tools::library_pdf(c, paths, n)
+    if let Some(n) = s.strip_prefix("PDF-").or_else(|| s.strip_prefix("pdf-"))
+        && let Ok(n) = n.trim().parse::<i64>()
+        && n > 0
+    {
+        return crate::pdf::tools::library_pdf(c, paths, n);
+    }
+    match &scope.files {
+        Some(f) => {
+            let real = f.resolve(s)?;
+            if real.is_dir() {
+                return Err(format!("{s} 是文件夹，用 list_directory 看。"));
+            }
+            Ok(real)
+        }
+        None => Err(bad()),
+    }
 }
 
 /// 交给 `engine` 的账本：正式版共用的那份，开发版不记，`cargo test` 在数据目录里（`pdf::ledger`）

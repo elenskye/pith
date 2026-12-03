@@ -45,8 +45,9 @@ pith/
 │                               浮动工具条、查找、目录和缩略图、导出带标注的 PDF、引用亮框）、marks（库里的标注 ↔ 引擎的 AppMark）、engine（资源、取文件）、
 │                               AnnotationList、useRead
 ├── src-tauri/                  Rust 后端（唯一读写 SQLite 的地方）
-│   ├── migrations/             0001_library … 0012_web；顺序编号，用过永不改
+│   ├── migrations/             0001_library … 0021_project_tasks；顺序编号，用过永不改
 │   ├── defaults/init/          项目模板（2.0.0）：一种类型一个文件夹（kind.json + 骨架文件），build.rs 编进 App
+│   ├── defaults/handoff/       交接单的模板 TASK.md、给外面 Agent 的八条规矩 RULES.md（2.0.0 第 3 期）
 │   ├── word/                   Word 一侧的源文件：Pith.bas（宏，ASCII）、customUI.xml（选项卡）、images/（选项卡图标 PNG）、Pith.applescript、pith-bridge.sh
 │   ├── fixtures/               冻结的样本库 library-vN.json（每个数据库版本一份，升级测试用，`decisions/0013`）；agent/（合成的示例规范与模拟模型的清单）；
 │   │                           research/（虚构「示例市」的网页、统计表原件，录制的 Anthropic / DeepSeek / Tavily 回复）
@@ -77,8 +78,9 @@ pith/
 │       │                       读到的那几段旁边的图才下载）、store（web_pages、web_blocks（引擎的段落编号和位置）、web_images）、
 │       │                       gemini（Gemini 的 Google 搜索）；搜索复用 research 的 ClaudeSearch、Tavily 和 concept 的 OpenAiSearch
 │       ├── harness/            Agent 循环（1.1.0，`decisions/0037`）：mod（一轮一轮、停的条件、防打转、事件）、prompt（提示分层；项目里的对话多一层）、
-│       │                       tools（按插件分组的工具：基础（含 project_init）、知识库、文献库、联网；子代理）、calc（精确计算）、brain（开发版的模拟模型）
-│       ├── project/            项目（2.0.0，`decisions/0055`）：store、roots（文件夹的规矩）、init（模板 → 骨架）、context（项目层提示、环境、/init）、commands
+│       │                       tools（按插件分组的工具：基础（含 project_init）、知识库、文献库、联网、项目；子代理）、calc（精确计算）、brain（开发版的模拟模型）
+│       ├── project/            项目（2.0.0，`decisions/0055`）：store、roots（文件夹的规矩）、init（模板 → 骨架）、context（项目层提示、环境、斜杠命令）、
+│       │                       read（读、列、找、搜）、handoff（交接单、接回来）、commands
 │       ├── library.rs          文献库只读查询（概览、列表的范围 / 搜索 / 筛选 / 排序、四种详情、集合树、标签、附件打开位置）
 │       ├── edit.rs             写操作：编辑、新建、标签、集合、批量、回收站、合并、添加附件
 │       ├── fields.rs           条目字段规则：由字段推出常用列（导入与编辑共用）
@@ -366,13 +368,20 @@ format_apply ─▶ 排版器改副本 ─▶ 校验器（另一套解析器）�
 
 M3 Pro / 18 GB：不常驻解析服务或大模型；PDF 文本提取按需、可取消。本机的向量和重排服务各占约 1.6 GB，用到时才启动、闲置 15 分钟停。
 
-## 项目（2.0.0 第 2 期，`decisions/0053`、`0055`）
+## 项目（2.0.0 第 2、3 期，`decisions/0053`、`0055`）
 
 - `project/`：`store`（`projects`、`project_folders`、对话属于哪个项目，migration 0020）、`roots`（路径一律先规范化：展开 `~`、存在的那一截解开软链接、拒 `.` `..`；不能是 `/`、家目录和它的上层、数据目录（只有 `<数据目录>/Studio/<x>` 能用）、`~/Zotero`、`~/Pith`、`~/Pith Dev`，不能和别的项目的主文件夹、挂的文件夹互相套着）、`init`（模板 → 骨架）、`context`（提示）、`commands`（`project_*`）。
-- **模板是文件**：`src-tauri/defaults/init/<类型>/`，`build.rs` 编进 App（`$OUT_DIR/init_templates.rs`，不加依赖）。一种类型 = 一个文件夹，带 `kind.json`（名字、一句话、`order`、用不用 Git、要问的几句和默认回答）和 `CLAUDE.md`、`HANDOFF.md`、`ROADMAP.md`（缺一个不算一种），文件夹里别的文件照样抄进骨架。占位符 `{{name}}`、`{{slug}}`、`{{date}}` 和问的几句的键。
+- **模板是文件**：`src-tauri/defaults/init/<类型>/`，`build.rs` 编进 App（`$OUT_DIR/init_templates.rs`，不加依赖）。一种类型 = 一个文件夹，带 `kind.json`（名字、一句话、`order`、用不用 Git、要问的几句和默认回答）和 `CLAUDE.md`、`HANDOFF.md`、`ROADMAP.md`（缺一个不算一种），文件夹里别的文件照样抄进骨架。占位符 `{{name}}`、`{{slug}}`、`{{date}}`、`{{rules}}`（`defaults/handoff/RULES.md`，八条规矩只写这一份）和问的几句的键。
 - **`init::create` 的顺序**：选的文件夹里 `.pith/project.json` 的 `uid` 对得上一个项目 → 认回来（换它的主文件夹）；照规矩查；文件夹不存在或是空的（只有 `.DS_Store` 也算）才写骨架（模板文件、`docs/decisions/`、`skills/`、`scripts/`、`tasks/`、`inbox/`、`AGENTS.md` → `CLAUDE.md`、`.claude/skills` 和 `.agents/skills` → `../skills`、`.pith/project.json`；Git 类 `git init -b main`，不提交），有东西的只记一行、一个文件不加。模型不能硬让它写。
 - **提示分层**：系统提示第三块是项目层（名字、类型、文件夹和读写、主文件夹的 `CLAUDE.md`（没有读 `AGENTS.md`，最多 32 KB）），同一个项目的对话一样，打缓存断点。每句话前面的那一行加环境（主文件夹、git 分支和有没有没提交的、暂存箱有几份、文件夹不在了），不进系统提示。
-- **斜杠命令**：`chat_start` / `chat_send` 的 `command`（现在只有 `init`）在这一句前面加一段固定的指示（`context::command_note`），动手的是工具 `project_init`（基础插件，排在知识库前面；只在这段对话还没有项目时给，`Toolbox::for_chat`；跑完这段对话属于新项目）。开发版的模拟模型照样走一遍：问题卡 → `project_init` → 一句话。
+- **斜杠命令**：`chat_start` / `chat_send` 的 `command`（`init`、`handoff`、`takeover`）在这一句前面加一段固定的指示（`context::command_note`），动手的是工具。`project_init`（基础插件，排在知识库前面；只在这段对话还没有项目时给；跑完这段对话属于新项目）。不在项目里用 `/handoff`、`/takeover`：指示说不在项目里、提议 `/init`。开发版的模拟模型三条都照样走一遍。
+- **「项目」插件**（第 3 期）：只在项目里的对话给（`Toolbox::for_chat(true)`，排在固定工具最后、引擎工具前面；子代理没有）。`Env::project(名字, 参数)`，App 里 `ChatEnv` 带着这段对话的项目和 `read::Files`（项目文件夹的真身 + 这一回读过的文件：大小、SHA-256）。
+  - `read`：`list_directory`、`read_file`（带行号、2000 行 / 50 KB 一页，二进制指给引擎工具，大于 8 MB 边读边数）、`find_files`（glob，新改的在前）、`search_text`（ripgrep 的库，默认照原样比）。路径一律先 `canonicalize`，必须在项目的文件夹里：`..`、绝对路径、软链接走出去的都拒；遍历守 `.gitignore`、不进 `.git`、不跟软链接。
+  - `handoff::write`（`handoff_write`）：编号 = 库里和 `tasks/` 下的最大 + 1；写 `tasks/<三位编号>-<短名>/TASK.md`（`defaults/handoff/TASK.md`，只有五项，没有对话摘要）；`HANDOFF.md` 有的话必须这一回读过、没变，临时文件 + 改名原子地换；挂上的项目没有就不建，八条规矩写进交接单。记 `base_commit`（只读的 git，`GIT_OPTIONAL_LOCKS=0`）。
+  - `handoff::take`（`takeover_read`）：交接单原文、`REPORT.md`、`HANDOFF.md`、`base..HEAD` 的提交和 `--stat`、没提交的（没有 Git：交出去以后改过的文件），交接单文件夹里别的文件列成产出。`REPORT.md` 走 `kb::files::plant` 种进项目引用的第一个还在的库，没有就进暂存箱（删了就重建，`kb::store::inbox_ensure`）；按路径认，再接一次是更新同一份。
+  - 回答的 body 多一个 `task`（交出去：编号、标题、文件夹；接回来：报告种进了哪、产出），前端画成回答下面的卡（复制路径、在访达里显示 `project_reveal`，产出「种进来」走 `kb_plant_files`）。
+  - 引擎工具：`engines::resolve` 收一个 `Scope`：项目里的对话 `file` 能写项目里的路径（同样走 `Files::resolve`）；`FILE-n` 只认这段对话勾的库和项目引用的库里的材料（勾的是空 = 全部）。
+- **提议交接**：项目开着「提议交接」时系统提示的项目层多一句：要改文件、跑命令、很久的活先用问题卡提议交给外面的 Agent（第 6 期有了改文件的工具以后只提议重活）。
 - 默认位置：设置项 `project.home`；空的时候正式版（数据目录是 `~/Pith`）是 `~/Documents/Studio`，开发版和测试是 `<数据目录>/Studio`，所以开发、测试不会写进 `~/Documents/Studio`。
 
 ## 引擎（2.0.0 起，agent-engine，`decisions/0053`）

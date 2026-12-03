@@ -138,6 +138,8 @@ pub struct Outcome {
     pub steps: Vec<Step>,
     pub ask: Option<AskCard>,
     pub delivery: Option<Delivery>,
+    /// 交出去、接回来的那张卡（2.0.0 第 3 期，`project::handoff`）：一回里最后一张
+    pub task: Option<serde_json::Value>,
     pub ending: Ending,
     /// 结束原因的一句话（停了、超了月上限、出错……）
     pub note: Option<String>,
@@ -306,6 +308,9 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             out.steps.append(&mut r.sub_steps);
             if let Some(a) = r.ask.take() {
                 out.ask = Some(a);
+            }
+            if let Some(t) = r.task.take() {
+                out.task = Some(t);
             }
             if let Some(d) = r.delivery.take() {
                 out.delivery = Some(d);

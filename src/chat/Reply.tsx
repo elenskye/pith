@@ -1,11 +1,13 @@
 // 一条消息：你说的；Pith（或点名的角色）的——一行状态行（每一步一个 Agent 图标，子代理的步骤收在派它的那一格下面）、
 // 正文（轻量的 Markdown：段落、列表、加粗、小标题；[n] 是编号，点开在右边展开页边注：那一段原文、段落号和页码、对照译文，
 // 一步到知识库里那一段、文献库里那本书；网页是那一块、网站和日子，能打开网页、存进知识库）、问题卡（点选项就当你这样回答）、
-// 交付卡（「存进……」把它种进知识库，种子落到顶栏的知识库图标），和这一回怎么结束的（停了、月上限、拒答……）。
+// 交付卡（「存进……」把它种进知识库，种子落到顶栏的知识库图标）、交接单的卡（交出去：编号、文件夹；接回来：报告在哪个库、
+// 交回的文件各一个「种进来」），和这一回怎么结束的（停了、月上限、拒答……）。
 // 正在回答的那一回（LiveReply）：状态行一格格长出来，正文一边写一边出来。
 import { Fragment, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type ChatAsk, type ChatBody, type ChatCite, type ChatLive, type ChatMessage, type ChatStep, type Role } from "@/shared/ipc";
+import { api, type ChatAsk, type ChatBody, type ChatCite, type ChatLive, type ChatMessage, type ChatStep, type ChatTask, type Role } from "@/shared/ipc";
+import { tilde } from "@/settings/ProjectSettings";
 import { Agent, Stage } from "@/shared/marks";
 import { useNav, roleTone } from "@/app/nav";
 import { money } from "@/research/labels";
@@ -235,6 +237,74 @@ function AskCard({ ask, onAnswer, answered }: { ask: ChatAsk; onAnswer?: (text: 
   );
 }
 
+/** 交接单的卡：交出去（复制路径、在访达里显示）；接回来（报告去看，交回的文件种进来） */
+function TaskCard({ task }: { task: ChatTask }) {
+  const nav = useNav();
+  const qc = useQueryClient();
+  const [planted, setPlanted] = useState<Record<string, string>>({});
+  const reveal = (path: string) => void api.projectReveal(task.project, path).catch((e) => nav.say(String(e)));
+  const plant = async (o: { name: string; path: string }, at: HTMLElement) => {
+    try {
+      const [got] = await api.kbPlantFiles(task.report?.kbUid ?? null, [o.path]);
+      if (!got?.material) throw got?.error ?? "没种进去";
+      setPlanted((p) => ({ ...p, [o.path]: got.material!.uid }));
+      nav.seed(at);
+      void qc.invalidateQueries({ queryKey: ["materials"] });
+    } catch (e) {
+      nav.say(String(e));
+    }
+  };
+  const no = String(task.number).padStart(3, "0");
+  return (
+    <article className="task-card">
+      <span className="task-no num">{no}</span>
+      <div className="task-body">
+        <b>{task.title}</b>
+        <span className="task-path num selectable">{tilde(task.path)}</span>
+        {task.kind === "handoff" ? (
+          <span className="task-acts">
+            <button className="pith-link" onClick={() => void navigator.clipboard.writeText(task.path).then(() => nav.say("路径复制好了"))}>
+              复制路径
+            </button>
+            <button className="pith-link" onClick={() => reveal(task.path)}>
+              在访达里显示
+            </button>
+          </span>
+        ) : (
+          <>
+            {task.report && (
+              <span className="task-acts">
+                <span>REPORT.md · {task.report.kb}</span>
+                {task.report.material && (
+                  <button className="pith-link" onClick={() => nav.openKb(task.report!.kbUid, task.report!.material)}>
+                    去看
+                  </button>
+                )}
+              </span>
+            )}
+            {(task.outputs ?? []).map((o) => (
+              <span key={o.path} className="task-out">
+                <button className="pith-link num" onClick={() => reveal(o.path)}>
+                  {o.name.split("/").pop()}
+                </button>
+                {planted[o.path] ? (
+                  <button className="pith-link" onClick={() => nav.openKb(task.report?.kbUid ?? null, planted[o.path])}>
+                    知识库里
+                  </button>
+                ) : (
+                  <button className="pith-link act" onClick={(e) => void plant(o, e.currentTarget)}>
+                    种进来
+                  </button>
+                )}
+              </span>
+            ))}
+          </>
+        )}
+      </div>
+    </article>
+  );
+}
+
 export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg: ChatMessage; conv: string; roles: Role[]; fresh: boolean; first: boolean; last: boolean; onAnswer?: (text: string) => void }) {
   const nav = useNav();
   const { read, readFile } = useRead();
@@ -383,6 +453,7 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
           )}
         </article>
       )}
+      {b.task && <TaskCard task={b.task} />}
       {b.model && (
         <p className="reply-meta">
           {b.model}

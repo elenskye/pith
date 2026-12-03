@@ -565,7 +565,7 @@ fn the_model_reads_planted_text_files_through_txt_tools() {
         catalog: std::sync::Arc::new(catalog),
         resolve: Box::new(|id: &str| {
             let n: i64 = id.trim().strip_prefix("FILE-").and_then(|n| n.parse().ok()).ok_or("要写 FILE-3")?;
-            super::Db::with(&db, |c| super::files::tool_file(c, &root, n))
+            super::Db::with(&db, |c| super::files::tool_file(c, &root, n, &[]))
         }),
         mathpix: Box::new(|| None),
         meter: None,

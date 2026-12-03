@@ -1,5 +1,5 @@
 // ?mock 的项目（2.0.0 第 2 期）：三个项目（一个写了骨架的、一个只挂上的、一个文件夹不在了的），和 Rust 一样的规矩说法。
-// 对话属于哪个项目记在 mockChat 的对话上；/init 的模拟（问题卡 → 起项目）也在 mockChat。
+// 对话属于哪个项目记在 mockChat 的对话上；/init 的模拟（问题卡 → 起项目）、/handoff、/takeover 也在 mockChat。
 import type { Project, ProjectCreated, ProjectKind, ProjectPatch } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
@@ -38,6 +38,9 @@ export const projects: Project[] = [
   make({ uid: "pj-pith", name: "Pith", slug: "pith", kind: "code", root: `${HOME}/Documents/Forge/pith`, createdAt: ago(4) }),
   make({ uid: "pj-thesis", name: "毕业论文", slug: "thesis", kind: "work", root: `${HOME}/Documents/Studio/thesis`, initialized: true, kbs: ["kb-thesis"], missing: true }),
 ];
+
+/** 每个项目交出去的交接单（mockChat 的 /handoff、/takeover） */
+export const tasks: Record<string, { number: number; title: string; dir: string; taken: boolean }[]> = {};
 
 /** 项目删了：对话变成没有项目的（mockChat 挂上来） */
 export const onRemoved: ((uid: string) => void)[] = [];
@@ -126,6 +129,7 @@ export const projectHandlers: Record<string, (a: Args) => unknown> = {
     p.folders = p.folders.filter((f) => f.path !== path);
     return structuredClone(p);
   },
+  project_reveal: () => undefined,
   project_folder_set: ({ uid: u, path, writable }) => {
     const p = find(u);
     const f = p.folders.find((x) => x.path === path);

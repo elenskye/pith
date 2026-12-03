@@ -425,6 +425,16 @@ pub fn inbox_id(c: &Connection) -> Result<Option<i64>, String> {
     c.query_row("SELECT id FROM knowledge_bases WHERE uid = ?1", [uid], |r| r.get(0)).optional().map_err(err)
 }
 
+/// 暂存箱的 uid：删掉了就新建一个（交回来的报告没别处放时进这里，2.0.0 第 3 期）
+pub fn inbox_ensure(c: &Connection, now: &str) -> Result<String, String> {
+    if let Some(id) = inbox_id(c)? {
+        return c.query_row("SELECT uid FROM knowledge_bases WHERE id = ?1", [id], |r| r.get(0)).map_err(err);
+    }
+    let uid = kb_create(c, INBOX, INBOX_NOTE, now)?;
+    c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![INBOX_KEY, uid]).map_err(err)?;
+    Ok(uid)
+}
+
 /// 1.1.0 升级时建的「书架」改叫「暂存箱」（站主自己建的同名库不动）
 fn rename_shelf(c: &Connection) -> Result<(), String> {
     if setting(c, INBOX_KEY)?.is_some() {

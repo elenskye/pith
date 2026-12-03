@@ -1,6 +1,7 @@
 //! 开发版的模拟模型的「脑子」：不联网、不花钱，照真模型的样子走一遍循环——先查（问题里有算式先算，再查知识库、文献库）、
 //! 再做一张交付卡、最后写回答，回答里引用知识库找到的前两段（`[P123]`，程序换成 [1]），说清楚这是模拟的。
 //! 站主用了 `/init`（2.0.0 第 2 期）：先一张问题卡问类型，答了调 `project_init`（默认位置、短名带时刻），再说一句起好了。
+//! `/handoff`（第 3 期）：读 `HANDOFF.md` → `handoff_write`（原样加一行）→ 说一句；`/takeover`：`takeover_read` → 每条「看不出（模拟）」。
 //! 正式版、`PITH_REAL_MODEL=1` 用不到它。
 
 use serde_json::json;
@@ -66,6 +67,64 @@ fn init_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     Some(Turn::call("project_init", json!({ "name": "演示", "slug": format!("demo-{kind}-{stamp}"), "kind": kind })))
 }
 
+/// `/handoff`、`/takeover` 那一句前面的指示（`project::context::command_note`）
+const HANDOFF_MARK: &str = "站主用了 /handoff：";
+const TAKEOVER_MARK: &str = "站主用了 /takeover：";
+const OUTSIDE_MARK: &str = "但这段对话不在项目里";
+
+/// read_file 的结果去掉行号和末尾的分页提示 → 原文
+fn unnumbered(read: &str) -> String {
+    read.lines().filter_map(|l| l.split_once('\t').filter(|(n, _)| n.trim().chars().all(|c| c.is_ascii_digit()) && !n.trim().is_empty()).map(|(_, t)| t)).collect::<Vec<_>>().join("\n")
+}
+
+fn handoff_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
+    let last = req.messages.iter().rev().filter(|m| m.role == Role::User).map(Message::text).find(|t| !t.trim().is_empty())?;
+    if (last.contains("站主用了 /handoff") || last.contains("站主用了 /takeover")) && last.contains(OUTSIDE_MARK) {
+        return Some(Turn::text("（模拟）这段对话不在项目里，交接要在项目里做。打 /init 起一个项目，或者把已有的文件夹挂成项目，再在那个项目里交。"));
+    }
+    let got = |name: &str| done.iter().find(|(n, _)| n == name).map(|(_, r)| r.clone());
+    if last.contains(HANDOFF_MARK) && req.tools.iter().any(|t| t.name == "handoff_write") {
+        if let Some(out) = got("handoff_write") {
+            return Some(Turn::text(match out.split_once('：') {
+                Some((head, _)) if out.starts_with("交接单") => format!("（模拟）{head}。在 Claude Code 里打开项目的文件夹，让它照这张单子做；做完回来打 /takeover。"),
+                _ => format!("（模拟）没交成：{out}"),
+            }));
+        }
+        let Some(read) = got("read_file") else {
+            return Some(Turn { text: "我先看看现在的 HANDOFF.md。".into(), calls: vec![("read_file".into(), json!({ "path": "HANDOFF.md" }))], ..Default::default() });
+        };
+        let q = question(req);
+        let title: String = if q.is_empty() { "模拟的交接".into() } else { q.chars().filter(|c| !"？?。！!".contains(*c)).take(24).collect() };
+        let now = unnumbered(&read);
+        let handoff = if now.is_empty() { String::new() } else { format!("{}\n\n- 交出去了：{title}（模拟）。\n", now.trim_end()) };
+        return Some(Turn::call(
+            "handoff_write",
+            json!({
+                "title": title,
+                "goal": format!("（模拟）{}", if q.is_empty() { "照这段对话谈定的做" } else { &q }),
+                "inputs": ["HANDOFF.md"],
+                "deliverables": ["改好的文件", "REPORT.md"],
+                "done": ["改动提交了（用 Git 的项目）", "REPORT.md 写了每一条做到没有"],
+                "constraints": ["只改这件事要改的文件"],
+                "handoff": handoff,
+            }),
+        ));
+    }
+    if last.contains(TAKEOVER_MARK) && req.tools.iter().any(|t| t.name == "takeover_read") {
+        let Some(out) = got("takeover_read") else {
+            return Some(Turn::call("takeover_read", json!({})));
+        };
+        if !out.starts_with("# 交接单") {
+            return Some(Turn::text(format!("（模拟）没接回来：{out}")));
+        }
+        // 交接单原文里「怎样算做完」那几条
+        let items: Vec<String> = out.split("## 怎样算做完").nth(1).unwrap_or("").lines().map(str::trim).take_while(|l| !l.starts_with("##")).filter(|l| l.chars().next().is_some_and(|c| c.is_ascii_digit())).map(|l| format!("{l} —— 看不出（模拟：没有真的去对照）")).collect();
+        let head = out.lines().next().unwrap_or("").trim_start_matches("# ").to_string();
+        return Some(Turn::text(format!("（模拟）{head}。\n\n{}\n\n下一步：照 HANDOFF.md 接着做。", if items.is_empty() { "交接单里没写「怎样算做完」。".to_string() } else { items.join("\n") })));
+    }
+    None
+}
+
 pub fn brain() -> Brain {
     Box::new(|req: &Request| {
         let q = question(req);
@@ -73,7 +132,7 @@ pub fn brain() -> Brain {
         if req.no_tools {
             return Turn::text("（模拟）先写到这里。");
         }
-        if let Some(t) = init_turn(req, &done) {
+        if let Some(t) = init_turn(req, &done).or_else(|| handoff_turn(req, &done)) {
             return t;
         }
         let has = |name: &str| done.iter().any(|(n, _)| n == name);

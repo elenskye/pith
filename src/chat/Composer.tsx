@@ -13,7 +13,12 @@ import { SKILLS, roleTone } from "@/app/nav";
 export type Ask = { text: string; role: string; kbs: string[]; skill: SkillId | null; command: ChatCommand | null };
 
 /** Pith 自己的斜杠命令（不在项目里的对话才有 /init） */
-const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string }[] = [{ id: "init", cmd: "/init", name: "起项目", text: "起一个项目" }];
+/** 斜杠命令：`/init` 只在还没有项目的对话里；`/handoff`、`/takeover` 都有（不在项目里时 Pith 说一声、提议 /init） */
+const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string; inProject: boolean; outside: boolean }[] = [
+  { id: "init", cmd: "/init", name: "起项目", text: "起一个项目", inProject: false, outside: true },
+  { id: "handoff", cmd: "/handoff", name: "交出去", text: "交给外面的 Agent", inProject: true, outside: true },
+  { id: "takeover", cmd: "/takeover", name: "接回来", text: "接回交接单", inProject: true, outside: true },
+];
 
 type Menu = "/" | "@" | "#" | null;
 
@@ -45,7 +50,7 @@ export function Composer({
   const [text, setText] = useState("");
   const [skill, setSkill] = useState<SkillId | null>(null);
   const [command, setCommand] = useState<ChatCommand | null>(null);
-  const commands = project ? [] : COMMANDS;
+  const commands = COMMANDS.filter((c) => (project ? c.inProject : c.outside));
   const [role, setRole] = useState<string | null>(null);
   const [kbs, setKbs] = useState<string[]>(defaultKbs ?? []);
   const [menu, setMenu] = useState<Menu>(null);

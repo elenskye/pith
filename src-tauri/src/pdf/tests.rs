@@ -357,7 +357,7 @@ fn kit_for(state: &AppState, real: bool, meter: Option<Meter>) -> Option<crate::
     let paths = state.paths.clone();
     Some(crate::engines::Caller {
         catalog: std::sync::Arc::new(catalog),
-        resolve: Box::new(move |id: &str| state.with_db(|c| crate::engines::resolve(c, &paths, id))),
+        resolve: Box::new(move |id: &str| state.with_db(|c| crate::engines::resolve(c, &paths, &crate::engines::Scope::default(), id))),
         mathpix: Box::new(|| Some("id:key".into())),
         meter,
         images: state.paths.chat_images.clone(),

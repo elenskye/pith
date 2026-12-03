@@ -4,7 +4,7 @@
 //! 模型不能硬让它在有东西的文件夹里写。文件夹里有 `.pith/project.json`、uid 对得上一个项目：认回来（换那个项目的主文件夹）。
 //!
 //! 模板是文件：`src-tauri/defaults/init/<类型>/`（`build.rs` 编进 App）。每种带 `kind.json`（名字、一句话、用不用 Git、要问站主的几句和
-//! 默认回答）和骨架里每个文件的模板，占位符 `{{name}}`、`{{slug}}`、`{{date}}` 和 `kind.json` 里问的那几句（`{{stack}}` 等）。
+//! 默认回答）和骨架里每个文件的模板，占位符 `{{name}}`、`{{slug}}`、`{{date}}`、`{{rules}}`（给外面 Agent 的八条规矩，`defaults/handoff/RULES.md`）和 `kind.json` 里问的那几句（`{{stack}}` 等）。
 //! 加一种类型 = 加一个文件夹。骨架里不随类型变的（几个空文件夹、三个软链接、`.pith/project.json`）由这里写。
 
 use std::collections::BTreeMap;
@@ -296,6 +296,7 @@ pub fn create(c: &Connection, fence: &Fence, home_default: &Path, t: &Templates,
             vars.insert("name".into(), name.clone());
             vars.insert("slug".into(), slug.clone());
             vars.insert("date".into(), now.get(..10).unwrap_or(now).to_string());
+            vars.insert("rules".into(), super::handoff::RULES.trim_end().to_string());
             let uid = crate::common::new_uid()?;
             let wrote = write_skeleton(&root, k, t, &vars, &uid, now)?;
             let git = k.git.then(|| git_init(&root));

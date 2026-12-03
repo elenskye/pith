@@ -28,6 +28,11 @@ sha2 = "0.11"
 md-5 = "0.11"
 biblatex = "0.12"
 regex = "1"
+# 项目的只读工具（2.0.0 第 3 期，src/project/read.rs）：遍历守 .gitignore、进程内搜字（ripgrep 的库）、文件名的 glob
+ignore = "^0.4.34"
+grep-searcher = "^0.1.17"
+grep-regex = "^0.1.14"
+globset = "^0.4.21"
 ureq = { version = "3.5.1", default-features = false, features = ["native-tls", "gzip"] }
 calamine = "0.38.0"
 # 引擎（2.0.0 起都在 agent-engine 一个仓库、一个 tag，decisions/0053）。模型用的工具不从这里来，走装好的 `engine` 命令

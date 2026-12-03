@@ -1590,6 +1590,19 @@ export type ChatCite = {
   openFile?: boolean;
 };
 export type ChatDelivery = { kind: string; title: string; desc: string; meta: string; kb: { uid: string; name: string } | null; body?: string };
+/** 交接单的卡（2.0.0 第 3 期，project/handoff.rs）：handoff 交出去了（编号、标题、文件夹）；takeover 接回来（报告种进了哪个库、交回的文件） */
+export type ChatTask = {
+  kind: "handoff" | "takeover";
+  project: string;
+  number: number;
+  title: string;
+  /** tasks/007-short-name */
+  dir: string;
+  /** 文件夹的完整路径 */
+  path: string;
+  report?: { status: string; kb: string; kbUid: string; material: string | null } | null;
+  outputs?: { name: string; path: string }[];
+};
 /** 问题卡（1.1.0）：一句问话、几个选项；1.0.x 的演示回答是一句话 */
 export type ChatAsk = string | { question: string; options: string[] };
 /** done 写完 / asked 问了你 / limit 轮数到了 / looping 打转 / stopped 停了 / budget 月上限 / refusal 拒答 / truncated 被截断 / error 出错 */
@@ -1606,6 +1619,8 @@ export type ChatBody = {
   cites?: ChatCite[];
   ask?: ChatAsk | null;
   delivery?: ChatDelivery | null;
+  /** 交出去、接回来的卡（2.0.0 第 3 期） */
+  task?: ChatTask | null;
   model?: string;
   costUsd?: number;
   ending?: ChatEnding;
@@ -1643,7 +1658,7 @@ export type ProjectSetup = { kinds: ProjectKind[]; home: string; homeSet: boolea
 export type ProjectCreated = { project: Project; how: "initialized" | "attached" | "relinked"; wrote: string[]; git: boolean | null };
 export type ProjectPatch = Partial<{ name: string; slug: string; kind: string; kbs: string[]; preset: string; suggestHandoff: boolean }>;
 /** 斜杠命令（Pith 自己的）：这一句前面加一段固定的指示 */
-export type ChatCommand = "init";
+export type ChatCommand = "init" | "handoff" | "takeover";
 
 export type Role = {
   uid: string;
@@ -1831,6 +1846,8 @@ export const api = {
   /** 对话里取回的一页存进知识库（网页快照）；kb 空着：第一个知识库 */
   kbSaveWeb: (page: number, kb: string | null, conversation: string | null) => invoke<Material>("kb_save_web", { page, kb, conversation }),
   /** 种本机文件进知识库（1.3.0 第 3 期）：一份一份读，读不了的写明为什么；kb 空着：第一个知识库 */
+  /** 项目里的文件夹、文件在访达里显示（只认这个项目的文件夹里的） */
+  projectReveal: (uid: string, path: string) => invoke<void>("project_reveal", { uid, path }),
   kbPlantFiles: (kb: string | null, paths: string[]) => invoke<KbFilePlanted[]>("kb_plant_files", { kb, paths }),
   /** 种一个网址进知识库（网页快照）：以前种过、存过同一个网址就重抓、更新同一份。返回（材料, 是不是更新了以前的） */
   kbPlantUrl: (kb: string | null, url: string) => invoke<[Material, boolean]>("kb_plant_url", { kb, url }),
