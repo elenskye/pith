@@ -53,17 +53,18 @@
   - 外面的 Agent 拿不到花钱的路：`pith` 里没有密钥、不联网，本机模型用 `passive()`——没开着不启动，只在 `127.0.0.1` 上已经开着时用；没有调付费接口的代码路径；过。
   - 编号重建有升级测试，旧引用还点得开：上面的 v21 → v22 测试（`cites` 前后一样、`passage_where` 认得）；过。
   - 正式版装上、`~/.local/bin/pith` 是这一版：见下一条。
-- 正式版：`pnpm app:install` 装了 App 和 `~/.local/bin/pith`；`pith --version` 是 2.0.0，和 `target/release/pith-cli` 的摘要一样；在 `/tmp` 跑 `pith kb list` 说「不在 Pith 的项目里」、退出码 2。
+- 正式版：`pnpm app:install` 装了 App 和 `~/.local/bin/pith`；`pith --version` 是 2.0.0，和 `target/release/pith-cli` 的摘要一样；在 `/tmp` 跑 `pith kb list` 说「Pith 的库还是旧版的：先开一次新版 Pith，让它升级。」（`~/Pith` 还是 21 版，开一次正式版升到 22 后就能用；我没开，不碰正式数据）。
 - 没做的：没在 Tauri 开发版窗口里点一遍（只在 `?mock` 和测试里）；没在真的 Claude Code 里用 `pith`（你验收时试，`ROADMAP.md` 写了怎么试）。
 
 ## 等你
 
-1. **推送**：Pith `main`（这一期的一笔 `v2.0.0: phase 4, …`）。agent-engine 这一期没改。
-2. **新图标**：输入框上暂存箱的小标记先用 lucide 的 `Inbox` 顶着；要在 Atelier 的方案 `pith` 里画一个，画好我换上（待定）。
-3. **废纸篓**看一眼再清空：`personal-engine-studio-2026-12-02`（11 GB）、`peck-cleanup-2026-12-02`（14 GB）、12-02 挪进去的四个 Peck 残留文件夹。
-4. `~/.codex/config.toml` 里 26 处 Peck 项目的信任记录（没动，是 Codex 自己的配置）。
-5. `ROADMAP.md`「用户验收清单」：2.0.0-4 四条（正式版上试）、2.0.0-3 三条、2.0.0-2 三条、2.0.0-1 两条、1.3.5 两条，以前的照旧。
-6. GitHub 上的旧引擎仓库验收完你来删。
+1. **开一次正式版 Pith**（升到 22 版，启动时先备份），之后 `pith` 才能读 `~/Pith`。
+2. **推送**：Pith `main`（这一期的 `v2.0.0: phase 4, kb read-only cli and inbox`、`v2.0.0: phase 4, handoff`）。agent-engine 这一期没改。
+3. **新图标**：输入框上暂存箱的小标记先用 lucide 的 `Inbox` 顶着；要在 Atelier 的方案 `pith` 里画一个，画好我换上（待定）。
+4. **废纸篓**看一眼再清空：`personal-engine-studio-2026-12-02`（11 GB）、`peck-cleanup-2026-12-02`（14 GB）、12-02 挪进去的四个 Peck 残留文件夹。
+5. `~/.codex/config.toml` 里 26 处 Peck 项目的信任记录（没动，是 Codex 自己的配置）。
+6. `ROADMAP.md`「用户验收清单」：2.0.0-4 四条（正式版上试）、2.0.0-3 三条、2.0.0-2 三条、2.0.0-1 两条、1.3.5 两条，以前的照旧。
+7. GitHub 上的旧引擎仓库验收完你来删。
 
 ## 已知的、没做的
 
