@@ -729,6 +729,8 @@ struct ProjEnv {
     /// 这一回的快照（一回一份，`fresh_round` 换新的）
     undo: std::sync::Mutex<std::sync::Arc<super::undo::Recorder>>,
     conv: String,
+    /// 「工」「审」用的模型（第 7 期；None：派不了）
+    crew: Option<(Box<dyn crate::gateway::Model>, Box<dyn crate::gateway::Model>)>,
 }
 
 impl ProjEnv {
@@ -742,7 +744,33 @@ impl ProjEnv {
             project: p.clone(),
             undo: std::sync::Mutex::new(std::sync::Arc::new(undo)),
             conv: conv.into(),
+            crew: None,
         }
+    }
+
+    /// 改文件、跑命令（`ChatEnv::act` 的做法，不弹卡）
+    fn act(&self, name: &str, input: &serde_json::Value, vision: bool, files: &Files) -> Result<handoff::Said, String> {
+        let rec = self.undo.lock().unwrap().clone();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let choose = |_: &crate::harness::AskCard| None;
+        let others = Vec::new;
+        let last = || crate::chat::store::last_round(&self.c.lock().unwrap(), &self.conv);
+        let mark = |id: i64| crate::chat::store::mark_undone(&self.c.lock().unwrap(), id, NOW);
+        let images = self.data.join("chat-images");
+        let act = super::act::Act {
+            files,
+            data: &self.data,
+            project: &self.project.uid,
+            conversation: &self.conv,
+            recorder: &rec,
+            cancel: &cancel,
+            choose: &choose,
+            others: &others,
+            images: &images,
+            last_round: &last,
+            mark_undone: &mark,
+        };
+        super::act::call(&act, name, input, vision)
     }
 
     /// 这一回结束：改了什么；再开一回新的快照
@@ -766,27 +794,7 @@ impl crate::harness::tools::Env for ProjEnv {
         vision: bool,
     ) -> Result<handoff::Said, String> {
         if super::act::NAMES.contains(&name) {
-            let rec = self.undo.lock().unwrap().clone();
-            let cancel = std::sync::atomic::AtomicBool::new(false);
-            let choose = |_: &crate::harness::AskCard| None;
-            let others = Vec::new;
-            let last = || crate::chat::store::last_round(&self.c.lock().unwrap(), &self.conv);
-            let mark = |id: i64| crate::chat::store::mark_undone(&self.c.lock().unwrap(), id, NOW);
-            let images = self.data.join("chat-images");
-            let act = super::act::Act {
-                files: &self.files,
-                data: &self.data,
-                project: &self.project.uid,
-                conversation: &self.conv,
-                recorder: &rec,
-                cancel: &cancel,
-                choose: &choose,
-                others: &others,
-                images: &images,
-                last_round: &last,
-                mark_undone: &mark,
-            };
-            return super::act::call(&act, name, input, vision);
+            return self.act(name, input, vision, &self.files);
         }
         let c = self.c.lock().unwrap();
         let now = crate::text::now_iso();
@@ -815,6 +823,24 @@ impl crate::harness::tools::Env for ProjEnv {
                 ..Default::default()
             }),
         }
+    }
+    fn project_scoped(&self, name: &str, input: &serde_json::Value, vision: bool, only: &[PathBuf]) -> Result<handoff::Said, String> {
+        if !crate::harness::tools::WORKER_PROJECT.contains(&name) {
+            return Err(format!("「工」用不了 {name}。"));
+        }
+        if super::act::NAMES.contains(&name) {
+            return self.act(name, input, vision, &self.files.with_only(only.to_vec()));
+        }
+        pread::call(&self.files, name, input).map(|text| handoff::Said { text, ..Default::default() })
+    }
+    fn work_areas(&self, paths: &[String]) -> Result<Vec<PathBuf>, String> {
+        paths.iter().map(|p| self.files.writable_area(p).map_err(|e| format!("划给「工」的 {p}：{e}"))).collect()
+    }
+    fn round_diff(&self) -> Result<String, String> {
+        Ok(self.undo.lock().unwrap().diff())
+    }
+    fn crew(&self) -> Option<crate::harness::tools::Crew<'_>> {
+        self.crew.as_ref().map(|(w, r)| crate::harness::tools::Crew { worker: (w.as_ref(), None), review: (r.as_ref(), None) })
     }
     fn library_search(&self, _query: &str, _limit: usize) -> Result<Vec<crate::harness::tools::LibHit>, String> {
         Ok(vec![])
@@ -1304,4 +1330,156 @@ fn engine_word_writes_land_in_the_project_and_can_be_undone() {
         super::undo::Undone::Done(1)
     );
     assert!(!proj.join("报告.docx").exists());
+}
+
+/// 一个 Code 项目（git init 了，提交用的名字写在项目里）、一段属于它的编码对话
+fn code_project(w: &World, slug: &str) -> (PathBuf, store::Project, String) {
+    let root = w.home.join("Documents/Studio").join(slug);
+    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "小工具", slug, Some("code")), NOW).unwrap().project;
+    git_in(&root, &["config", "user.name", "t"]);
+    git_in(&root, &["config", "user.email", "t@example.com"]);
+    git_in(&root, &["config", "commit.gpgsign", "false"]);
+    let conv = crate::chat::store::create(&w.c, "小工具", "coding", &[], None, None, NOW).unwrap();
+    store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
+    (root, p, conv)
+}
+
+/// 「工」（第 7 期）：只改得了划给它的几块（写文件、跑命令都一样），提交不了、撤销不了；这一回的改动「审」拿得到
+#[test]
+fn workers_only_change_their_own_areas() {
+    use crate::harness::tools::Env;
+    use serde_json::json;
+    if !super::undo::available() || !cfg!(target_os = "macos") {
+        return;
+    }
+    let w = world("proj-crew-fence");
+    let (root, p, conv) = code_project(&w, "fence");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("README.md"), "hi\n").unwrap();
+    let World { _dir, data, c, .. } = w;
+    let env = ProjEnv::new(c, &data, &p, &conv);
+    let only = env.work_areas(&["src".into()]).unwrap();
+    assert!(env.work_areas(&["../x".into()]).is_err() && env.work_areas(&[".git/config".into()]).is_err());
+    env.project_scoped("write_file", &json!({ "path": "src/b.rs", "content": "fn b() {}\n" }), false, &only).unwrap();
+    let e = env.project_scoped("write_file", &json!({ "path": "README.md", "content": "改了\n" }), false, &only).unwrap_err();
+    assert!(e.contains("不在划给你的范围里"), "{e}");
+    let e = env.project_scoped("write_patch", &json!({ "edits": [{ "path": "README.md", "old_text": "hi", "new_text": "改了" }] }), false, &only).unwrap_err();
+    assert!(e.contains("不在划给你的范围里"), "{e}");
+    let out = env.project_scoped("bash_run", &json!({ "command": "echo z > src/c.rs; echo y > README.md" }), false, &only).unwrap().text;
+    assert!(root.join("src/c.rs").is_file(), "{out}");
+    assert_eq!(std::fs::read_to_string(root.join("README.md")).unwrap(), "hi\n", "{out}");
+    assert!(out.contains("「工」的命令只能写划给你的几块"), "{out}");
+    // 提交、撤销不归「工」
+    let out = env.project_scoped("bash_run", &json!({ "command": "git add -A && git commit -q -m x" }), false, &only).unwrap().text;
+    let head = std::process::Command::new("git").args(["rev-parse", "--verify", "HEAD"]).current_dir(&root).output().unwrap();
+    assert!(!head.status.success(), "「工」提交不了：{out}");
+    assert!(env.project_scoped("undo_round", &json!({}), false, &only).is_err());
+    // 「审」拿到的：这一回改的，没改的不在里面
+    let diff = env.round_diff().unwrap();
+    assert!(diff.contains("src/b.rs") && diff.contains("src/c.rs") && !diff.contains("README.md"), "{diff}");
+}
+
+/// 一批里两个「工」划的重叠：后一个被拒，前一个照做
+#[test]
+fn overlapping_workers_in_one_batch_are_rejected() {
+    use crate::gateway::mock::{Brain, MockModel, Turn};
+    use crate::gateway::{Part, Request, catalog, meter::Meter};
+    use crate::harness::{self, Ctx, Limits, prompt, tools::Toolbox};
+    if !super::undo::available() || !cfg!(target_os = "macos") {
+        return;
+    }
+    fn brain() -> Brain {
+        Box::new(|req: &Request| {
+            if !req.tools.iter().any(|t| t.name == "delegate") {
+                return Turn::text("（模拟）做完了。");
+            }
+            let results: Vec<String> = req.messages.iter().flat_map(|m| m.parts.iter()).filter_map(|p| match p {
+                Part::ToolResult { output, .. } => Some(output.clone()),
+                _ => None,
+            }).collect();
+            if !results.is_empty() {
+                return Turn::text(results.join("\n---\n"));
+            }
+            Turn {
+                calls: vec![
+                    ("delegate".into(), serde_json::json!({ "kind": "work", "title": "整个 src", "task": "改 src", "paths": ["src"] })),
+                    ("delegate".into(), serde_json::json!({ "kind": "work", "title": "a.rs", "task": "改 a.rs", "paths": ["src/a.rs"] })),
+                ],
+                ..Default::default()
+            }
+        })
+    }
+    let w = world("proj-crew-overlap");
+    let (_root, p, conv) = code_project(&w, "overlap");
+    let role = crate::chat::store::role_get(&w.c, "coding").unwrap();
+    let World { _dir, data, c, .. } = w;
+    let mut env = ProjEnv::new(c, &data, &p, &conv);
+    let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
+    env.crew = Some((Box::new(MockModel::with_brain(spec, brain())), Box::new(MockModel::with_brain(spec, brain()))));
+    let model = MockModel::with_brain(spec, brain());
+    let meter = Meter::new(&_dir.join("meter"), 30.0, Default::default());
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let toolbox = Toolbox::for_chat(true);
+    let ctx = Ctx { model: &model, effort: None, strong: None, meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &|_| {}, limits: Limits::default() };
+    let o = harness::run(&ctx, &prompt::system_for(&role, &toolbox, &[], None), &toolbox, vec![crate::gateway::Message::user("分头改")], "chat");
+    assert!(o.text.contains("「工」「整个 src」交回的报告"), "{}", o.text);
+    assert!(o.text.contains("和同一批的「整个 src」划的文件重叠了"), "{}", o.text);
+    assert_eq!(o.board.iter().filter(|b| b.status == "done").count(), 1, "{:?}", o.board);
+}
+
+/// 编码角色走一遍（第 7 期，模拟模型）：两个「工」各写一个文件 → 跑测试 → 「审」看这一回的改动 → 模型自己提交；
+/// 任务板记着三格；项目记住换的预设
+#[test]
+fn a_coding_round_splits_reviews_and_commits_through_the_loop() {
+    use crate::chat::{run, store as chats};
+    use crate::gateway::{catalog, meter::Meter, mock::MockModel};
+    use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::Toolbox};
+    if !super::undo::available() || !cfg!(target_os = "macos") {
+        return;
+    }
+    let w = world("proj-crew");
+    let (root, p, conv) = code_project(&w, "crew");
+    let role = chats::role_get(&w.c, "coding").unwrap();
+    // 项目里换了预设：存在项目上，下一回照它挑
+    let p = store::update(&w.c, &p.uid, &store::Patch { preset: Some("terra".into()), ..Default::default() }, NOW).unwrap();
+    assert_eq!(p.preset.as_deref(), Some("terra"));
+    let setup = crate::gateway::presets::load_in(&w.c).unwrap();
+    assert_eq!(setup.chat_pick_for(p.preset.as_deref(), None, true).model.api_model, "gpt-6.1-terra");
+    let World { _dir, data, c, .. } = w;
+    let mut env = ProjEnv::new(c, &data, &p, &conv);
+    let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
+    env.crew = Some((Box::new(MockModel::with_brain(spec, harness::brain::brain())), Box::new(MockModel::with_brain(spec, harness::brain::brain()))));
+    let model = MockModel::with_brain(spec, harness::brain::brain());
+    let mut meter = Meter::new(&_dir.join("meter"), 30.0, Default::default());
+    meter.now = || NOW.into();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let toolbox = Toolbox::for_chat(true);
+    let layer = super::context::system_block(&p, &Templates::builtin().kinds());
+    let history = {
+        let c = env.c.lock().unwrap();
+        let you = run::you_body(&c, &data, &chats::get(&c, &conv).unwrap(), "做个数词的小工具，分头写", "coding", "2026-12-03", None).unwrap();
+        chats::add_message(&c, &conv, "you", &you, NOW).unwrap();
+        run::history(&chats::get(&c, &conv).unwrap())
+    };
+    let ctx = Ctx { model: &model, effort: Some("medium"), strong: None, meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &|_| {}, limits: Limits::default() };
+    let o = harness::run(&ctx, &prompt::system_for(&role, &toolbox, &[], Some(&layer)), &toolbox, history, "chat");
+    assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
+    assert_eq!(std::fs::read_to_string(root.join("tools/count.py")).unwrap(), harness::brain::COUNT_PY);
+    assert_eq!(std::fs::read_to_string(root.join("tests/test_count.py")).unwrap(), harness::brain::TEST_PY);
+    assert!(o.text.contains("改的 2 个文件") && o.text.contains("结论：通过"), "「审」拿到这一回两个「工」的改动：{}", o.text);
+    let board: Vec<(&str, &str)> = o.board.iter().map(|b| (b.kind.as_str(), b.status.as_str())).collect();
+    assert_eq!(board, [("work", "done"), ("work", "done"), ("review", "done")]);
+    // 「工」「审」的步骤挂在各自那一格下面
+    let subs: std::collections::BTreeSet<&str> = o.steps.iter().filter_map(|s| s.sub.as_deref()).collect();
+    assert_eq!(subs.len(), 3, "{:?}", o.steps);
+    // 模型自己提交的
+    let log = std::process::Command::new("git").args(["log", "--format=%s"]).current_dir(&root).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "加一个数词的小工具");
+    let body = run::reply_body(&o, spec.label, None, &[]);
+    assert_eq!(body["board"].as_array().map(Vec::len), Some(3));
+    // 这一回改的：两个「工」写的算在里面
+    let r = env.fresh_round().unwrap();
+    let mut files: Vec<String> = r.files.iter().map(|f| f.path.clone()).collect();
+    files.sort();
+    assert!(files.contains(&"tests/test_count.py".to_string()) && files.contains(&"tools/count.py".to_string()), "{files:?}");
 }

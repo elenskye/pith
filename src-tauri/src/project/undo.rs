@@ -292,6 +292,9 @@ pub struct Round {
     pub undone: bool,
 }
 
+/// 给「审」的改动最多这么长
+pub const DIFF_BYTES: usize = 60_000;
+
 /// 一回的快照：第一次要改文件之前拍「之前」，结束时拍「之后」
 pub struct Recorder {
     data: PathBuf,
@@ -345,6 +348,37 @@ impl Recorder {
             .filter_map(|s| s.tree("before").ok().map(|t| (s, t)))
             .collect();
         *b = Some(shots);
+    }
+
+    /// 这一回到现在的改动，写成 diff（给「审」，2.0.0 第 7 期）：太长截到 `DIFF_BYTES`
+    pub fn diff(&self) -> String {
+        let Ok(b) = self.before.lock() else { return String::new() };
+        let Some(shots) = b.as_ref() else { return "（这一回还没改过文件。）".into() };
+        let main = self.roots.first();
+        let mut out = String::new();
+        for (s, before) in shots {
+            let Ok(now) = s.tree("review") else { continue };
+            let Ok(d) = s.run(&["diff", "--no-renames", "--no-color", before, &now]) else { continue };
+            if d.trim().is_empty() {
+                continue;
+            }
+            if Some(&s.root) != main {
+                out.push_str(&format!("# 挂的文件夹 {}\n", s.root.display()));
+            }
+            out.push_str(&d);
+        }
+        if out.trim().is_empty() {
+            return "（这一回还没改过文件。）".into();
+        }
+        if out.len() > DIFF_BYTES {
+            let mut cut = DIFF_BYTES;
+            while !out.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            out.truncate(cut);
+            out.push_str("\n……（改动太长，后面截掉了：要看的文件用 read_file 读）");
+        }
+        out
     }
 
     /// 这一回到现在改了什么（没拍过「之前」、什么都没改：None）

@@ -33,6 +33,7 @@ export function Composer({
   onStop,
   project,
   onLeaveProject,
+  baseRole = "pith",
 }: {
   placeholder: string;
   busy?: boolean;
@@ -47,6 +48,8 @@ export function Composer({
   project?: Project | null;
   /** 新对话：去掉项目的小标签（开成没有项目的） */
   onLeaveProject?: () => void;
+  /** 不点名角色时用谁（Code 类项目的新对话是「编码」，2.0.0 第 7 期） */
+  baseRole?: string;
 }) {
   const [text, setText] = useState("");
   const [skill, setSkill] = useState<SkillId | null>(null);
@@ -81,7 +84,7 @@ export function Composer({
   useEffect(() => {
     const on = (e: Event) => {
       const r = (e as CustomEvent<{ role: string }>).detail.role;
-      setRole(r === "pith" ? null : r);
+      setRole(r === baseRole ? null : r);
       ref.current?.focus();
     };
     window.addEventListener("pith:compose", on);
@@ -107,7 +110,7 @@ export function Composer({
       setSkill(SKILLS[i].id);
       setCommand(null);
     }
-    else if (menu === "@" && roles.data) setRole(roles.data[i].uid === "pith" ? null : roles.data[i].uid);
+    else if (menu === "@" && roles.data) setRole(roles.data[i].uid === baseRole ? null : roles.data[i].uid);
     else if (menu === "#" && kbList.data) {
       const uid = kbList.data[i].uid;
       setKbs((k) => (k.includes(uid) ? k.filter((x) => x !== uid) : [...k, uid]));
@@ -126,7 +129,7 @@ export function Composer({
     setRole(null);
     setCommand(null);
     const fallback = skill ? SKILLS.find((s) => s.id === skill)!.name : (COMMANDS.find((c) => c.id === command)?.text ?? fileOf(command)?.title ?? "");
-    void Promise.resolve(onSend({ text: t || fallback, role: role ?? "pith", kbs, skill, command })).then((ok) => {
+    void Promise.resolve(onSend({ text: t || fallback, role: role ?? baseRole, kbs, skill, command })).then((ok) => {
       if (ok === false) {
         setText(was.text);
         setSkill(was.skill);

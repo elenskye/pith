@@ -1054,3 +1054,19 @@ ol.pith-list { list-style: decimal; }
 .undo-row.is-undone .undo-file { text-decoration: line-through; color: var(--color-text-4); }
 
 .prj-nosnap { margin-top: 18px; font-size: 13px; color: var(--color-second); }
+
+/* 任务板：这一回派的「工」「审」（2.0.0 第 7 期） */
+.board { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 12px; padding: 0; list-style: none; font-size: 12.5px; color: var(--color-text-3); }
+.board-item { display: flex; align-items: baseline; gap: 8px; min-width: 0; animation: rise .3s ease both; }
+.board-item > b { font-weight: 500; color: var(--color-text-2); }
+.board-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.board-paths { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 11.5px/1.4 var(--font-mono, ui-monospace, monospace); color: var(--color-text-4); }
+.board-dot { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--color-line-2); transform: translateY(-1px); }
+.board-item.is-running .board-dot { background: var(--color-accent); animation: board-pulse 1.2s ease-in-out infinite; }
+.board-item.is-done .board-dot { background: var(--color-accent); }
+.board-item.is-failed .board-dot { background: var(--color-second); }
+.board-item.is-done, .board-item.is-failed { color: var(--color-text-4); }
+@keyframes board-pulse { 50% { opacity: .35; } }
+/* 对话历史里在回答的那几段 */
+.br-run { display: inline-block; width: 6px; height: 6px; margin-right: 7px; border-radius: 50%; background: var(--color-accent); vertical-align: .18em; animation: board-pulse 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .board-item.is-running .board-dot, .br-run { animation: none; } }

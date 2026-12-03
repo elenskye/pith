@@ -27,11 +27,11 @@ pub(crate) fn sample(c: &Connection) {
 fn roles_builtin_edit_reset_and_custom() {
     let c = memory_db();
     let names: Vec<String> = store::roles_list(&c).unwrap().into_iter().map(|r| r.name).collect();
-    assert_eq!(names, ["Pith", "伴读", "审稿人", "编辑"]);
+    assert_eq!(names, ["Pith", "伴读", "审稿人", "编辑", "编码"]);
 
     let edited = store::role_save(&c, &Role { line: "说话再短一点".into(), ..store::role_get(&c, "reviewer").unwrap() }, NOW).unwrap();
     assert!(edited.builtin && edited.edited);
-    assert_eq!(store::roles_list(&c).unwrap().len(), 4, "改内置的不多出一个");
+    assert_eq!(store::roles_list(&c).unwrap().len(), 5, "改内置的不多出一个");
 
     let mine = store::role_save(&c, &Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: String::new(), prompt: String::new(), kb: String::new(), model: String::new(), skills: vec!["事实调查".into()], builtin: false, edited: false }, NOW).unwrap();
     assert_eq!(mine.mark, "导", "没给头像字就用名字的第一个字");
@@ -254,7 +254,7 @@ fn sample_round_trips() {
     sample(&c);
     assert_eq!(store::list(&c).unwrap().len(), 1);
     assert_eq!(kbs::materials(&c, None).unwrap().len(), 2);
-    assert_eq!(store::roles_list(&c).unwrap().len(), 5);
+    assert_eq!(store::roles_list(&c).unwrap().len(), 6, "自带的五个加样本里的一个");
 }
 
 #[test]

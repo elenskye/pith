@@ -209,6 +209,11 @@ pub fn profile(f: &Fences, temp: &Path, mode: Mode) -> String {
         .collect();
     reopen.push(format!("(subpath {})", sb(temp)));
     p.push_str(&format!("(allow file-read* {})", reopen.join(" ")));
+    // 只读的文件夹不能写（它们在临时目录这类本来能写的地方时也挡住）；再放开能改的（「工」划的几块在只读的主文件夹里面）
+    let read_only: Vec<String> = f.read_only.iter().map(|d| format!("(subpath {})", sb(d))).collect();
+    if !read_only.is_empty() {
+        p.push_str(&format!("(deny file-write* {})", read_only.join(" ")));
+    }
     let writable: Vec<String> = f
         .writable
         .iter()
@@ -216,7 +221,7 @@ pub fn profile(f: &Fences, temp: &Path, mode: Mode) -> String {
         .chain([format!("(subpath {})", sb(temp))])
         .collect();
     p.push_str(&format!("(allow file-write* {})", writable.join(" ")));
-    // `.git` 只读、只读的文件夹不能写（它们在临时目录这类本来能写的地方时也挡住）
+    // `.git` 只读
     let mut locked: Vec<String> = Vec::new();
     for d in &f.writable {
         locked.push(format!("(subpath {})", sb(&d.join(".git"))));
@@ -225,8 +230,9 @@ pub fn profile(f: &Fences, temp: &Path, mode: Mode) -> String {
             locked.push(format!("(subpath {})", sb(&g)));
         }
     }
-    locked.extend(f.read_only.iter().map(|d| format!("(subpath {})", sb(d))));
-    p.push_str(&format!("(deny file-write* {})", locked.join(" ")));
+    if !locked.is_empty() {
+        p.push_str(&format!("(deny file-write* {})", locked.join(" ")));
+    }
     if mode == Mode::Commit {
         for dir in f.writable.iter().flat_map(|d| git_dirs(d)) {
             p.push_str(&format!("(allow file-write* (subpath {}))", sb(&dir)));
@@ -595,7 +601,10 @@ mod tests {
         let p = profile(&f, Path::new("/t/tmp-1"), Mode::Project);
         assert!(p.contains("(allow default)") && !p.contains("deny network*"));
         let last_deny = &p[p.rfind("(deny file-write*").unwrap()..];
-        assert!(last_deny.contains("/u/proj/.git") && last_deny.contains("/u/ref"));
+        assert!(last_deny.contains("/u/proj/.git"));
+        // 只读的先挡，能改的后放开（「工」划的几块在只读的主文件夹里面）
+        let ro = p.find("(deny file-write* (subpath \"/u/ref\"))").unwrap();
+        assert!(p[ro..].contains("(allow file-write* (subpath \"/u/proj\")"));
         assert!(p.contains("(deny file-write* (subpath \"/u/Pith Dev\") (subpath \"/u/Zotero\"))(deny file-read* (subpath \"/u/Pith Dev\")"));
         assert!(p.contains("(deny file-write* (subpath \"/u/other\"))"));
         assert!(p.contains("(deny file-read* file-write* (subpath \"/u/.ssh\"))"));

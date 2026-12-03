@@ -19,11 +19,27 @@ pub const MAX_EDITS: usize = 50;
 pub const MAX_WRITE: usize = 4 * 1024 * 1024;
 
 impl Files {
-    /// 模型要写的路径 → 真身（文件可以还没有）。必须在能改的文件夹里、不在 `.git` 里
+    /// 模型要写的路径 → 真身（文件可以还没有）。必须在能改的文件夹里、不在 `.git` 里；划了范围的（「工」）还要在范围里
     pub fn resolve_write(&self, raw: &str) -> Result<PathBuf, String> {
+        let full = self.writable_area(raw)?;
+        let raw = raw.trim();
+        if self.folders.iter().any(|(f, _)| *f == full) || full.is_dir() {
+            return Err(format!("{raw} 是文件夹，不是文件。"));
+        }
+        if !self.only.is_empty() && !self.only.iter().any(|o| full.starts_with(o)) {
+            return Err(format!("{raw} 不在划给你的范围里，不能改。要改别处，在报告里说。"));
+        }
+        Ok(full)
+    }
+
+    /// 能改的一块（文件或文件夹，可以还没有；`.` 是主文件夹）→ 真身。划给「工」的范围先走这里
+    pub fn writable_area(&self, raw: &str) -> Result<PathBuf, String> {
         let raw = raw.trim();
         if raw.is_empty() {
             return Err("path 是空的。".into());
+        }
+        if raw == "." {
+            return Ok(self.root.clone());
         }
         let given = if raw == "~" || raw.starts_with("~/") {
             super::home().join(raw.trim_start_matches('~').trim_start_matches('/'))
@@ -73,9 +89,6 @@ impl Files {
                 folder.display()
             ));
         }
-        if full == *folder {
-            return Err(format!("{raw} 是文件夹，不是文件。"));
-        }
         if full
             .strip_prefix(folder)
             .is_ok_and(|r| r.components().any(|c| c.as_os_str() == ".git"))
@@ -83,9 +96,6 @@ impl Files {
             return Err(
                 "不改 .git 里面的东西：提交用 bash_run 跑 `git add`、`git commit`。".into(),
             );
-        }
-        if full.is_dir() {
-            return Err(format!("{raw} 是文件夹，不是文件。"));
         }
         Ok(full)
     }

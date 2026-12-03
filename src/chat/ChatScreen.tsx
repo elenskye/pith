@@ -232,7 +232,7 @@ function ConvThread({ uid }: { uid: string }) {
         ) : (
           <Composer placeholder="接着问……" busy={busy || running} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} project={project} />
         )}
-        <UsageLine conversation={uid} />
+        <UsageLine conversation={uid} project={project} role={c.role} />
       </div>
     </div>
   );

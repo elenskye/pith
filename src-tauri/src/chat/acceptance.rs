@@ -165,6 +165,10 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
         skills: Vec::new(),
         gate: None,
         undo: None,
+        pen: std::sync::Mutex::new(None),
+        title: String::new(),
+        crew: None,
+        layer: None,
     };
     let sink = |e: Event| {
         if let Event::Step(s) = e {

@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
-use super::store::{self, Conversation, Role};
+use super::store::{self, Conversation};
 use crate::AppState;
 use crate::gateway::catalog::Pick;
 use crate::gateway::meter::Meter;
@@ -38,6 +38,8 @@ pub struct LiveView {
     pub started_at: String,
     /// 停在闸门上等站主的 ASK 卡（2.0.0 第 5 期）
     pub ask: Option<AskCard>,
+    /// 任务板：这一回派的「工」「审」（2.0.0 第 7 期）
+    pub board: Vec<harness::BoardItem>,
 }
 
 /// 交给等着的闸门的
@@ -81,6 +83,25 @@ impl Runs {
             return false;
         }
         r.signal.lock().map(|mut slot| *slot = Some(s)).is_ok()
+    }
+
+    /// 在跑的有几段（退出前问）
+    pub fn count(&self) -> usize {
+        self.live.lock().map(|l| l.len()).unwrap_or(0)
+    }
+
+    /// 在跑的是哪几段对话（对话历史里标出来）
+    pub fn list(&self) -> Vec<String> {
+        self.live.lock().map(|l| l.keys().cloned().collect()).unwrap_or_default()
+    }
+
+    /// 退出前：全部停掉（项目里的命令跟着结束整个进程组）
+    pub fn stop_all(&self) {
+        if let Ok(l) = self.live.lock() {
+            for r in l.values() {
+                r.cancel.store(true, Ordering::SeqCst);
+            }
+        }
     }
 
     pub fn stop(&self, conv: &str) {
@@ -242,6 +263,7 @@ pub fn reply_body(o: &Outcome, model_label: &str, kb: Option<(&str, &str)>, cite
         "transcript": o.turns,
         "task": o.task,
         "skill": o.skill,
+        "board": o.board,
     })
 }
 
@@ -320,6 +342,22 @@ pub struct ChatEnv<'a> {
     pub gate: Option<ChatGate<'a>>,
     /// 这一回的快照（项目里的对话、机器上 git 能用才有；2.0.0 第 6 期）
     pub undo: Option<crate::project::undo::Recorder>,
+    /// 这个项目的笔（2.0.0 第 7 期）：第一次改文件时拿，这一回结束放下
+    pub pen: Mutex<Option<crate::project::workers::Pen>>,
+    /// 这段对话的标题（别的对话等笔时写在状态行上）
+    pub title: String,
+    /// 「工」「审」的模型（项目里的对话才有）
+    pub crew: Option<CrewModels>,
+    /// 项目层的系统提示（「工」「审」也带）
+    pub layer: Option<String>,
+}
+
+/// 「工」「审」用的模型（预设「用在哪」的两格）
+pub struct CrewModels {
+    pub worker: Box<dyn Model>,
+    pub worker_effort: Option<&'static str>,
+    pub review: Box<dyn Model>,
+    pub review_effort: Option<&'static str>,
 }
 
 /// App 里的闸门：卡片给界面（`LiveView::ask`）、存进库，等站主
@@ -473,6 +511,60 @@ impl ChatEnv<'_> {
         }
     }
 
+    /// 改文件之前先拿这个项目的笔：同一个项目同时只让一回改文件，别的对话拿着就等（2.0.0 第 7 期）
+    fn hold(&self) -> Result<(), String> {
+        let (Some(p), Some(conv)) = (self.project.as_ref(), self.conversation.as_deref()) else { return Ok(()) };
+        let mut pen = self.pen.lock().map_err(|_| "内部错误".to_string())?;
+        if pen.is_some() {
+            return Ok(());
+        }
+        let waiting = |other: &str| {
+            if let Some(g) = &self.gate
+                && let Ok(mut v) = g.view.lock()
+            {
+                v.steps.push(Step::new("bg", format!("等「{other}」改完这个项目的文件")));
+            }
+        };
+        *pen = Some(crate::project::workers::take(&p.uid, conv, &self.title, self.cancel, &waiting)?);
+        Ok(())
+    }
+
+    /// 改文件、跑命令、撤销（`project::act`）。`files` 是「工」时只能写划给它的几块；`choose` 弹卡（「工」不弹）
+    fn act(&self, name: &str, input: &Value, vision: bool, files: &crate::project::read::Files, choose: &dyn Fn(&AskCard) -> Option<String>) -> Result<crate::project::handoff::Said, String> {
+        let p = self.project.as_ref().ok_or("这段对话不在项目里。")?;
+        let conv = self.conversation.as_deref().ok_or("这段对话不在项目里。")?;
+        if name != "read_notebook" {
+            self.hold()?;
+        }
+        let none = crate::project::undo::Recorder::new(&self.state.paths.root, &p.uid, Vec::new());
+        let others = || {
+            self.state
+                .with_db(|c| crate::project::store::list(c))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|o| o.uid != p.uid)
+                .flat_map(|o| std::iter::once(o.root.clone()).chain(o.folders.into_iter().map(|x| x.path)).collect::<Vec<_>>())
+                .filter_map(|r| std::path::Path::new(&r).canonicalize().ok())
+                .collect()
+        };
+        let last = || self.state.with_db(|c| store::last_round(c, conv));
+        let mark = |id: i64| self.state.with_db(|c| store::mark_undone(c, id, &crate::text::now_iso()));
+        let act = crate::project::act::Act {
+            files,
+            data: &self.state.paths.root,
+            project: &p.uid,
+            conversation: conv,
+            recorder: self.undo.as_ref().unwrap_or(&none),
+            cancel: self.cancel,
+            choose,
+            others: &others,
+            images: &self.state.paths.chat_images,
+            last_round: &last,
+            mark_undone: &mark,
+        };
+        crate::project::act::call(&act, name, input, vision)
+    }
+
     /// 改文件之前拍「之前」的快照
     fn before_change(&self) {
         if let Some(u) = &self.undo {
@@ -515,43 +607,7 @@ impl Env for ChatEnv<'_> {
         let f = self.files.as_deref().ok_or_else(|| format!("项目「{}」的主文件夹 {} 不在了。", p.name, p.root))?;
         let now = crate::text::now_iso();
         if crate::project::act::NAMES.contains(&name) {
-            let conv = self.conversation.as_deref().ok_or("这段对话不在项目里。")?;
-            let none =
-                crate::project::undo::Recorder::new(&self.state.paths.root, &p.uid, Vec::new());
-            let others = || {
-                self.state
-                    .with_db(|c| crate::project::store::list(c))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|o| o.uid != p.uid)
-                    .flat_map(|o| {
-                        std::iter::once(o.root.clone())
-                            .chain(o.folders.into_iter().map(|x| x.path))
-                            .collect::<Vec<_>>()
-                    })
-                    .filter_map(|r| std::path::Path::new(&r).canonicalize().ok())
-                    .collect()
-            };
-            let choose = |card: &AskCard| self.choose(card);
-            let last = || self.state.with_db(|c| store::last_round(c, conv));
-            let mark = |id: i64| {
-                self.state
-                    .with_db(|c| store::mark_undone(c, id, &crate::text::now_iso()))
-            };
-            let act = crate::project::act::Act {
-                files: f,
-                data: &self.state.paths.root,
-                project: &p.uid,
-                conversation: conv,
-                recorder: self.undo.as_ref().unwrap_or(&none),
-                cancel: self.cancel,
-                choose: &choose,
-                others: &others,
-                images: &self.state.paths.chat_images,
-                last_round: &last,
-                mark_undone: &mark,
-            };
-            return crate::project::act::call(&act, name, input, vision);
+            return self.act(name, input, vision, f, &|card: &AskCard| self.choose(card));
         }
         match name {
             "handoff_write" => self.state.with_db(|c| handoff::write(c, p, f, input, &now)),
@@ -588,6 +644,39 @@ impl Env for ChatEnv<'_> {
                 ..Default::default()
             }),
         }
+    }
+
+    /// 「工」的项目工具：读的照旧，写、跑命令只能碰划给它的几块，不弹卡
+    fn project_scoped(&self, name: &str, input: &Value, vision: bool, only: &[std::path::PathBuf]) -> Result<crate::project::handoff::Said, String> {
+        if !crate::harness::tools::WORKER_PROJECT.contains(&name) && name != "apply_patch" {
+            return Err(format!("「工」用不了 {name}。"));
+        }
+        let p = self.project.as_ref().ok_or("这段对话不在项目里。")?;
+        let f = self.files.as_deref().ok_or_else(|| format!("项目「{}」的主文件夹 {} 不在了。", p.name, p.root))?;
+        if crate::project::act::NAMES.contains(&name) {
+            return self.act(name, input, vision, &f.with_only(only.to_vec()), &|_| None);
+        }
+        crate::project::read::call(f, name, input).map(|text| crate::project::handoff::Said { text, ..Default::default() })
+    }
+
+    fn work_areas(&self, paths: &[String]) -> Result<Vec<std::path::PathBuf>, String> {
+        let f = self.files.as_deref().ok_or("「工」只在项目里的对话能派。")?;
+        if paths.is_empty() {
+            return Err("派「工」要写 paths：划给它能改的文件或文件夹（相对主文件夹）。".into());
+        }
+        paths.iter().map(|p| f.writable_area(p).map_err(|e| format!("划给「工」的 {p}：{e}"))).collect()
+    }
+
+    fn round_diff(&self) -> Result<String, String> {
+        self.undo.as_ref().map(|u| u.diff()).ok_or_else(|| "这台机器上 git 用不了，拿不到这一回的改动。".into())
+    }
+
+    fn project_layer(&self) -> Option<String> {
+        self.layer.clone()
+    }
+
+    fn crew(&self) -> Option<harness::tools::Crew<'_>> {
+        self.crew.as_ref().map(|c| harness::tools::Crew { worker: (c.worker.as_ref(), c.worker_effort), review: (c.review.as_ref(), c.review_effort) })
     }
 
     /// 起项目（`project_init`）：这段对话从此属于它
@@ -629,6 +718,9 @@ impl Env for ChatEnv<'_> {
         let writes = caller.catalog.get(name).is_some_and(|t| t.writes);
         if writes && self.files.is_none() {
             return Err(format!("{name} 会出新文件，只在项目里的对话用。"));
+        }
+        if writes {
+            self.hold()?;
         }
         let mut said = caller.call(name, input, vision, &stop, &confirm)?;
         if let Some(f) = self.files.as_deref().filter(|_| writes) {
@@ -791,11 +883,6 @@ fn build(app: &AppHandle, state: &AppState, pick: Pick) -> Result<Box<dyn Model>
     crate::gateway::commands::http_model(app, state, pick)
 }
 
-/// 这一回用哪个预设：角色指定了预设就用它，不然用「对话」那一格的；子代理用「子代理」那一格的
-fn picks(app: &AppHandle, state: &AppState, role: &Role) -> (Pick, Pick) {
-    let m = role.model.trim();
-    crate::gateway::commands::picks(app, state, (!m.is_empty()).then_some(m))
-}
 
 /// 别处要用模型做一件小事（1.3.0 第 5 期：导入文献库时读 PDF 的第一页）：「导入文献库」那一格的预设、账本和月上限（和对话同一本账）
 pub fn default_model(app: &AppHandle) -> Result<(Box<dyn Model>, Meter), String> {
@@ -1004,12 +1091,19 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
         };
         Ok((conv, role, crate::kb::store::kbs_list(c)?, crate::project::store::of_conversation(c, conv_uid)?, old))
     })?;
-    let (main, strong) = picks(app, &state, &main_role);
+    // 主模型：项目记住的预设 → 角色指定的 → 「编码」角色用「编码」那一格（2.0.0 第 7 期）
+    let role_preset = Some(main_role.model.trim()).filter(|m| !m.is_empty());
+    let pk = crate::gateway::commands::picks(app, &state, project.as_ref().and_then(|p| p.preset.as_deref()), role_preset, main_role.uid == "coding");
+    let (main, strong) = (pk.main, pk.sub);
     if !ready(app, &state, main.model.provider) {
         return Err(crate::gateway::commands::not_ready(main.model.provider));
     }
     let model = build(app, &state, main)?;
     let strong_model = build(app, &state, strong)?;
+    let crew = match project {
+        Some(_) => Some(CrewModels { worker: build(app, &state, pk.worker)?, worker_effort: pk.worker.effort, review: build(app, &state, pk.review)?, review_effort: pk.review.effort }),
+        None => None,
+    };
     let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::commands::settings(&state).prices);
     meter.free = crate::gateway::commands::free(&state);
     let provider = main.model.provider;
@@ -1046,6 +1140,15 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
         _ => None,
     };
     let skills = skills_for(&state.paths.root, project.as_ref());
+    let general: Vec<crate::plugins::Skill> = skills.iter().filter(|s| s.origin != "project").cloned().collect();
+    let layer = project.as_ref().map(|p| {
+        let mut l = crate::project::context::system_block(p, &crate::project::init::Templates::builtin().kinds());
+        let mine: Vec<crate::plugins::Skill> = skills.iter().filter(|s| s.origin == "project").cloned().collect();
+        if let Some(cat) = crate::project::skills::catalog_block(&mine) {
+            l.push_str(&format!("\n\n{cat}"));
+        }
+        l
+    });
     let kb = conv.kbs.first().and_then(|u| kbs.iter().find(|k| &k.uid == u)).map(|k| (k.uid.clone(), k.name.clone()));
     let env = ChatEnv {
         state: &state,
@@ -1071,6 +1174,10 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
             toolbox: &toolbox,
         }),
         undo,
+        pen: Mutex::new(None),
+        title: conv.title.clone(),
+        crew,
+        layer: layer.clone(),
     };
     let sink = |e: Event| {
         if let Ok(mut v) = view.lock() {
@@ -1078,6 +1185,11 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
                 Event::Step(s) => v.steps.push(s),
                 Event::Text(t) => v.text.push_str(&t),
                 Event::Reset => v.text.clear(),
+                // 同一格换状态：原地换，顺序照派的先后
+                Event::Board(b) => match v.board.iter_mut().find(|x| x.id == b.id) {
+                    Some(x) => *x = b,
+                    None => v.board.push(b),
+                },
             }
         }
     };
@@ -1098,15 +1210,6 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
         past.push(r.results.clone());
     }
     crate::gateway::images::hydrate(&mut past, &state.paths.chat_images);
-    let general: Vec<crate::plugins::Skill> = skills.iter().filter(|s| s.origin != "project").cloned().collect();
-    let layer = project.as_ref().map(|p| {
-        let mut l = crate::project::context::system_block(p, &crate::project::init::Templates::builtin().kinds());
-        let mine: Vec<crate::plugins::Skill> = skills.iter().filter(|s| s.origin == "project").cloned().collect();
-        if let Some(cat) = crate::project::skills::catalog_block(&mine) {
-            l.push_str(&format!("\n\n{cat}"));
-        }
-        l
-    });
     let mut outcome = harness::run(&ctx, &prompt::system_for(&main_role, &toolbox, &general, layer.as_deref()), &toolbox, past, "chat");
     if let (Some(r), Some(old)) = (resume, old.as_ref()) {
         outcome = resumed(old, r, outcome, &toolbox);

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkContextKind, SinkMatch};
@@ -50,7 +50,9 @@ pub struct Files {
     pub root: PathBuf,
     /// （真身, 能不能改）；第一个是主文件夹
     pub folders: Vec<(PathBuf, bool)>,
-    reads: Mutex<HashMap<PathBuf, Mark>>,
+    reads: Arc<Mutex<HashMap<PathBuf, Mark>>>,
+    /// 划给「工」的几块（2.0.0 第 7 期，真身）：不是空的就只能写这几块里面
+    pub only: Vec<PathBuf>,
 }
 
 impl Files {
@@ -73,8 +75,14 @@ impl Files {
         Files {
             root,
             folders,
-            reads: Mutex::new(HashMap::new()),
+            reads: Arc::new(Mutex::new(HashMap::new())),
+            only: Vec::new(),
         }
+    }
+
+    /// 只能写这几块的一份（「工」用）：读过的记录和主对话共用
+    pub fn with_only(&self, only: Vec<PathBuf>) -> Files {
+        Files { root: self.root.clone(), folders: self.folders.clone(), reads: self.reads.clone(), only }
     }
 
     /// 在项目的哪个文件夹里（真身）

@@ -1475,7 +1475,7 @@ export type ModelDef = {
   off?: string | null;
 };
 export type ModelItemView = { id: string; label: string; def: ModelDef; ready: boolean; presets: string[] };
-export type PresetSlot = "chat" | "subagent" | "web" | "import" | "research_plan" | "research_work" | "concept" | "format";
+export type PresetSlot = "chat" | "coding" | "subagent" | "worker" | "review" | "web" | "import" | "research_plan" | "research_work" | "concept" | "format";
 export type Preset = { id: string; name: string; model: string; think: boolean; effort: string | null; note: string };
 export type PresetView = Preset & {
   modelLabel: string;
@@ -1641,6 +1641,8 @@ export type ChatBody = {
   task?: ChatTask | null;
   /** 这一回改了项目里的哪些文件（2.0.0 第 6 期）：回答下面「撤销」 */
   undo?: ChatUndo | null;
+  /** 任务板：这一回派的「工」「审」（2.0.0 第 7 期） */
+  board?: ChatBoardItem[];
   model?: string;
   costUsd?: number;
   ending?: ChatEnding;
@@ -1651,8 +1653,10 @@ export type ChatMessage = { position: number; author: string; body: ChatBody; cr
 export type ChatUndo = { project: string; files: { path: string; kind: "create" | "modify" | "delete" }[]; undone?: boolean };
 /** 撤销的结果：done；没做是因为这些文件后来又改过（changed），问过站主带 force 再调 */
 export type UndoReply = { done: boolean; count: number; changed: string[] };
+/** 任务板的一项：「工」（work，paths 是划给它的）、「审」（review）；status：waiting 排着 / running 在做 / done 做完 / failed 没做成 */
+export type ChatBoardItem = { id: string; kind: "work" | "review"; title: string; paths?: string[]; status: "waiting" | "running" | "done" | "failed" };
 /** 正在回答的那一回（轮询 chat_live） */
-export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null };
+export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; board?: ChatBoardItem[] };
 /** pending：等着你回答的 ASK 卡（点过停、App 重开过；正在回答时看 chatLive 的 ask） */
 export type Chat = Omit<ChatSummary, "uid"> & { uid: string; kbs: string[]; messages: ChatMessage[]; running: boolean; pending?: AskCard | null };
 
@@ -1823,6 +1827,8 @@ export const api = {
   chatList: () => invoke<ChatSummary[]>("chat_list"),
   chatGet: (uid: string) => invoke<Chat>("chat_get", { uid }),
   /** skill 是 null：Pith 在后台回答（running，轮询 chatLive）；点名了技能：先建对话，技能跑起来以后 chatLink */
+  /** 在跑的对话（对话历史里标出来，2.0.0 第 7 期） */
+  chatRunning: () => invoke<string[]>("chat_running"),
   chatStart: (text: string, role: string, kbs: string[], skill: SkillId | null, project: string | null = null, command: ChatCommand | null = null) =>
     invoke<Chat>("chat_start", { text, role, kbs, skill, project, command }),
   /** kbs：这一句在输入框里勾的知识库（换掉这段对话的）；null 不动 */

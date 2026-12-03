@@ -397,6 +397,16 @@ M3 Pro / 18 GB：不常驻解析服务或大模型；PDF 文本提取按需、�
 - **提示**：基本规矩一句「项目文件夹里的文件可以直接改（都能撤销这一回）；项目外的不直接改，先给站主看」（`harness/prompt.rs`）；项目层说怎么读、改、跑、撤销（`context.rs`）。
 - 模拟模型：说「写个脚本把 data/ 里的表合并」→ `list_directory` → `write_file merge.sh` → `bash_run` → 交回结果；「撤销这一回」→ `undo_round`（`brain.rs` 的 `work_turn`）；`?mock` 界面同样两句（`mockChat.ts` 的 `workReply`、`project_undo`）。
 
+## 编码角色、「工」和「审」（2.0.0 第 7 期，`decisions/0055`、`0057`）
+
+- **角色和预设**：`chat::store::BUILTIN` 第五个 `coding`（「编码」）；前端 `Composer` 的 `baseRole` 在 Code 类项目里是 `coding`。`gateway::presets::Slot` 加 `Coding`、`Worker`、`Review`；`Setup::chat_pick_for(项目的预设, 角色的预设, 是不是编码)`：项目 → 角色 → 「编码」或「对话」那一格；`Setup::picks` 一次挑好主、子代理、工、审（审：「审」→「编码」→ 主，取第一个有密钥的）。界面 `UsageLine` 在项目里换预设调 `project_update { preset }`。
+- **派**（`harness/tools.rs` 的 `delegate`）：`kind` = `read` / `work` / `review`。`work` 的 `paths` 经 `Env::work_areas` 换成真路径（`Files::writable_area`），同一批里重叠的在 `run_all` 里拒；子代理的 Env 包一层 `Scoped`，项目工具走 `Env::project_scoped(…, only)`：`ChatEnv` 用 `Files::with_only` 收窄（`resolve_write` 拒范围外的；`shell::fences` 把项目改成只读、只放开 `only`；「工」不弹出沙箱的卡、不放开提交）。`review` 的任务后面接 `Env::round_diff()`（`undo::Recorder::diff`）。模型：`Env::crew()` 交回「工」「审」的模型和想多深。工具箱 `Toolbox::worker` / `reviewer`（`crew_with`：子代理那一份去掉 `web_search`，加 `WORKER_PROJECT` 的八个或前五个只读的）；系统提示 `prompt::crew_system`。
+- **任务板**：`Event::Board(BoardItem)` → `LiveView.board`（同一格原地换）→ `Outcome.board` → `body.board`；前端 `Reply.tsx` 的 `Board`。
+- **提醒**（`harness::run`）：工具箱能写文件、轮数上限 ≥ `NUDGE_MIN_ROUNDS`（10）的一回：过半还没改过（`ACTIONS` 成功或派过 `work`）提醒一次；离上限 `WRAP_ROUNDS`（2）轮提醒一次收尾。接在那一批最后一个结果后面。
+- **同一个项目排队**（`project/workers.rs`）：进程里一张表「项目 → 拿着笔的对话、标题、拿了几次」。`ChatEnv::hold` 在第一次改文件（`act` 里除了 `read_notebook`，和出新文件的引擎工具）时 `take`，拿不到在状态行写「等「…」改完这个项目的文件」，点停交回错；`ChatEnv.pen` 随这一回结束放下。
+- **关窗口不退出**（`window.rs`）：`WindowEvent::CloseRequested` 主窗口 `prevent_close` + `hide`；`RunEvent::Reopen` 显示；自己的菜单（默认菜单换掉「退出」），⌘Q → `window::quit`（`Runs::count` > 0 用对话框问）；`ExitRequested { code: None }` 挡掉；`RunEvent::Exit` 先 `window::drain`（`Runs::stop_all`，最多等 4 秒）。对话历史用 `chat_running` 每 1.5 秒取在跑的。
+- 模拟模型：项目里说「小工具」「分头」→ 一批两个 `delegate work`（`tools/count.py`、`tests/test_count.py`）→ `bash_run` 跑测试 → `delegate review` → `bash_run git add && git commit` → 一句话；「工」照划给它的第一块 `write_file`，「审」数改了几个文件交「结论：通过」（`brain.rs` 的 `crew_turn`）。前端 `mockChat` 的 `crewReply` 照这个样子走、带任务板。
+
 ## 命令行 `pith`（2.0.0 第 4 期，`decisions/0055`）
 
 - 外面的 Agent（Claude Code……）在项目文件夹里查站主的知识库。代码在 `src-tauri/src/cli/`（`run(参数, Ctx)` 交回退出码和字，测试直接调），入口 `src/bin/pith.rs`；Cargo 里叫 `pith-cli`（App 的可执行文件已经叫 `pith`，`autobins = false`、`default-run = "pith"`），`scripts/install-cli.sh` 装成 `~/.local/bin/pith`：`pnpm app:install` 装完 App 跟着装正式版，`pnpm cli:install` 装调试版（读 `~/Pith Dev`）。数据目录照 `paths.rs`。

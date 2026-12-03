@@ -76,6 +76,15 @@ impl Preset {
     }
 }
 
+/// 一回用到的几个模型：主对话、读的子代理、「工」、「审」
+#[derive(Clone, Copy, Debug)]
+pub struct Picks {
+    pub main: Pick,
+    pub sub: Pick,
+    pub worker: Pick,
+    pub review: Pick,
+}
+
 /// 用在哪
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -88,10 +97,16 @@ pub enum Slot {
     ResearchWork,
     Concept,
     Format,
+    /// 「编码」角色（2.0.0 第 7 期）
+    Coding,
+    /// 「审」子代理：对着这一回的改动挑毛病，默认另一家
+    Review,
+    /// 「工」子代理：改划给它的文件
+    Worker,
 }
 
 impl Slot {
-    pub const ALL: [Slot; 8] = [Slot::Chat, Slot::Subagent, Slot::Web, Slot::Import, Slot::ResearchPlan, Slot::ResearchWork, Slot::Concept, Slot::Format];
+    pub const ALL: [Slot; 11] = [Slot::Chat, Slot::Coding, Slot::Subagent, Slot::Worker, Slot::Review, Slot::Web, Slot::Import, Slot::ResearchPlan, Slot::ResearchWork, Slot::Concept, Slot::Format];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -103,6 +118,9 @@ impl Slot {
             Slot::ResearchWork => "事实调查 · 读网页摘证据",
             Slot::Concept => "概念研究",
             Slot::Format => "Word 排版",
+            Slot::Coding => "编码",
+            Slot::Review => "审",
+            Slot::Worker => "工",
         }
     }
 
@@ -117,6 +135,9 @@ impl Slot {
             Slot::ResearchWork => "读取回的网页、摘证据",
             Slot::Concept => "读整章、做概念卡和论证卡",
             Slot::Format => "从学校规范里提要求、出排版计划",
+            Slot::Coding => "「编码」角色；项目里换过预设的用项目记住的",
+            Slot::Review => "对着这一回的改动挑毛病；最好和编码不是同一家",
+            Slot::Worker => "编码时分头改划给它的文件",
         }
     }
 }
@@ -155,9 +176,21 @@ pub fn recommended_presets() -> Vec<Preset> {
     ]
 }
 
-/// 默认：都用「日常 · Flash Max」，子代理和联网搜索用「轻快 · Ember」（站主 2026-12-01 定）
+pub const TERRA: &str = "terra";
+
+/// 默认：都用「日常 · Flash Max」，子代理和联网搜索用「轻快 · Ember」（站主 2026-12-01 定）；「审」用另一家的「英文 · Terra」（站主 2026-12-03 定）
 pub fn recommended_slots() -> BTreeMap<Slot, String> {
-    Slot::ALL.into_iter().map(|s| (s, if matches!(s, Slot::Subagent | Slot::Web) { EMBER } else { DAILY }.to_string())).collect()
+    Slot::ALL
+        .into_iter()
+        .map(|s| {
+            let id = match s {
+                Slot::Subagent | Slot::Web => EMBER,
+                Slot::Review => TERRA,
+                _ => DAILY,
+            };
+            (s, id.to_string())
+        })
+        .collect()
 }
 
 fn get(c: &Connection, key: &str) -> Option<String> {
@@ -184,13 +217,15 @@ pub fn load_in(c: &Connection) -> Result<Setup, String> {
     };
     let presets: Vec<Preset> = get(c, PRESETS_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
     let mut slots: BTreeMap<Slot, String> = get(c, SLOTS_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
-    // 没选的、选的预设删掉了的：用对话那一格的，再没有用第一个
+    // 没选的（升级上来新加的格）、选的预设删掉了的：推荐的那个还在就用它，不然用对话那一格的，再没有用第一个
     let fallback = slots.get(&Slot::Chat).filter(|id| presets.iter().any(|p| &p.id == *id)).cloned().or_else(|| presets.first().map(|p| p.id.clone()));
+    let recommended = recommended_slots();
     for s in Slot::ALL {
-        if !slots.get(&s).is_some_and(|id| presets.iter().any(|p| &p.id == id))
-            && let Some(f) = &fallback
-        {
-            slots.insert(s, f.clone());
+        if !slots.get(&s).is_some_and(|id| presets.iter().any(|p| &p.id == id)) {
+            let pick = recommended.get(&s).filter(|id| !slots.contains_key(&s) && presets.iter().any(|p| &p.id == *id)).or(fallback.as_ref());
+            if let Some(f) = pick {
+                slots.insert(s, f.clone());
+            }
         }
     }
     let cny_per_usd = get(c, RATE_KEY).and_then(|v| v.parse::<f64>().ok()).filter(|r| (1.0..=20.0).contains(r)).unwrap_or(CNY_PER_USD);
@@ -226,9 +261,22 @@ impl Setup {
         if slot == Slot::Chat || ready(p.model.provider) { p } else { self.pick(Slot::Chat) }
     }
 
-    /// 角色指定了预设就用它，不然用「对话」那一格的
-    pub fn chat_pick(&self, role_preset: Option<&str>) -> Pick {
-        role_preset.and_then(|id| self.preset(id)).and_then(Preset::pick).unwrap_or_else(|| self.pick(Slot::Chat))
+    /// 这一回的主模型：项目记住的预设 → 角色指定的 → 「编码」角色用「编码」那一格、别的用「对话」那一格
+    pub fn chat_pick_for(&self, project: Option<&str>, role: Option<&str>, coding: bool) -> Pick {
+        project
+            .or(role)
+            .and_then(|id| self.preset(id))
+            .and_then(Preset::pick)
+            .unwrap_or_else(|| self.pick(if coding { Slot::Coding } else { Slot::Chat }))
+    }
+
+    /// 一回用到的几个模型（2.0.0 第 7 期）：子代理那一格没填密钥退回对话的；「工」退回主模型；「审」退回「编码」那一格、再退回主模型
+    pub fn picks(&self, project: Option<&str>, role: Option<&str>, coding: bool, ready: impl Fn(Provider) -> bool) -> Picks {
+        let main = self.chat_pick_for(project, role, coding);
+        let sub = self.pick_ready(Slot::Subagent, &ready);
+        let worker = Some(self.pick(Slot::Worker)).filter(|p| ready(p.model.provider)).unwrap_or(main);
+        let review = [Slot::Review, Slot::Coding].into_iter().map(|s| self.pick(s)).find(|p| ready(p.model.provider)).unwrap_or(main);
+        Picks { main, sub, worker, review }
     }
 
     /// 某个接口上能用的预设，最便宜的在前（按输入 + 输出单价）：自带搜索挑它
@@ -405,12 +453,42 @@ mod tests {
     fn role_presets_and_cheapest_search_model() {
         let c = db();
         let s = load_in(&c).unwrap();
-        assert_eq!(s.chat_pick(Some("neon")).model.api_model, "gemini-4-neon");
-        assert_eq!(s.chat_pick(Some("anthropic/claude-opus-5-5")).model.api_model, "deepseek-flash", "以前角色里写的模型名不认，用对话的");
+        assert_eq!(s.chat_pick_for(None, Some("neon"), false).model.api_model, "gemini-4-neon");
+        assert_eq!(s.chat_pick_for(None, Some("anthropic/claude-opus-5-5"), false).model.api_model, "deepseek-flash", "以前角色里写的模型名不认，用对话的");
         // Gemini 上两个预设：搜索挑便宜的 Hydrogen
         assert_eq!(s.cheapest_on(Provider::Google).unwrap().model.api_model, "gemini-4-hydrogen");
         assert!(s.cheapest_on(Provider::Vertex).is_none());
         // 汇率：出界的存不进（存得进的会换掉全局的汇率，别的测试在算人民币的钱，这里不存）
         assert!(set_rate(&c, 0.0).is_err() && set_rate(&c, 25.0).is_err());
+    }
+    #[test]
+    fn coding_review_and_worker_slots_and_the_project_preset() {
+        let c = db();
+        let s = load_in(&c).unwrap();
+        // 新的三格：编码、工用「日常」，审用另一家的 Terra
+        assert_eq!(s.of(Slot::Coding).unwrap().id, DAILY);
+        assert_eq!(s.of(Slot::Worker).unwrap().id, DAILY);
+        assert_eq!(s.of(Slot::Review).unwrap().id, TERRA);
+        assert_ne!(s.pick(Slot::Review).model.provider, s.pick(Slot::Coding).model.provider);
+        // 主模型：项目记住的 → 角色指定的 → 编码角色用「编码」那一格
+        set_slot(&c, Slot::Coding, "qwen").unwrap();
+        let s = load_in(&c).unwrap();
+        assert_eq!(s.chat_pick_for(None, None, true).model.api_model, "qwen4-max");
+        assert_eq!(s.chat_pick_for(None, None, false).model.api_model, "deepseek-flash");
+        assert_eq!(s.chat_pick_for(None, Some("neon"), true).model.api_model, "gemini-4-neon");
+        assert_eq!(s.chat_pick_for(Some("terra"), Some("neon"), true).model.api_model, "gpt-6.1-terra");
+        // 「审」那一家没填密钥：退回「编码」那一格；「工」没填：退回主模型
+        let only_deepseek = |p: Provider| p == Provider::Deepseek;
+        let k = s.picks(None, None, false, only_deepseek);
+        assert_eq!(k.review.model.provider, Provider::Deepseek);
+        let all = s.picks(None, None, true, |_| true);
+        assert_eq!(all.review.model.api_model, "gpt-6.1-terra");
+        assert_eq!(all.worker.model.api_model, "deepseek-flash");
+        // 升级上来的（存的设置里没有新的三格）：补上推荐的
+        let mut old = recommended_slots();
+        old.retain(|k, _| !matches!(k, Slot::Coding | Slot::Review | Slot::Worker));
+        put(&c, SLOTS_KEY, &old).unwrap();
+        let s = load_in(&c).unwrap();
+        assert_eq!(s.of(Slot::Review).unwrap().id, TERRA);
     }
 }

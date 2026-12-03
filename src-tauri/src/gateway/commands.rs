@@ -52,10 +52,10 @@ pub fn pick(app: &AppHandle, state: &AppState, slot: Slot) -> Pick {
 }
 
 /// 对话、子代理这一回用哪个模型、思考多深。角色指定了预设就用它
-pub fn picks(app: &AppHandle, state: &AppState, role_preset: Option<&str>) -> (Pick, Pick) {
+/// 一回用到的几个模型：`project` 项目记住的预设，`role` 角色指定的，`coding` 是「编码」角色
+pub fn picks(app: &AppHandle, state: &AppState, project: Option<&str>, role: Option<&str>, coding: bool) -> presets::Picks {
     let real = crate::agent::use_real_model();
-    let s = presets::load(state);
-    (s.chat_pick(role_preset), s.pick_ready(Slot::Subagent, |p| !real || ready(app, state, p)))
+    presets::load(state).picks(project, role, coding, |p| !real || ready(app, state, p))
 }
 
 /// 联网搜索用谁：对话的接口上最便宜的预设、「联网搜索」那一格的预设、别的填了密钥的接口上最便宜的预设

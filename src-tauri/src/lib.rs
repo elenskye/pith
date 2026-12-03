@@ -35,6 +35,7 @@ mod store;
 mod text;
 mod transfer;
 mod web;
+mod window;
 mod word;
 
 use paths::DataPaths;
@@ -863,8 +864,12 @@ pub fn run() {
             // 1.2.0：后台把文献库里的 PDF 一页页读出字（扫描页本机识别）
             pdf::manage(app);
             word::start_service(app.handle());
+            // 关窗口不退出：「退出」换成自己的，有回答在跑先问（2.0.0 第 7 期）
+            app.set_menu(window::menu(app.handle())?)?;
             Ok(())
         })
+        .on_menu_event(|app, e| window::handle_menu(app, e.id().as_ref()))
+        .on_window_event(window::handle_window)
         .invoke_handler(tauri::generate_handler![
             app_info,
             pdf::pdf_index_status,
@@ -994,6 +999,7 @@ pub fn run() {
             chat::commands::chat_list,
             chat::commands::chat_get,
             chat::commands::chat_start,
+            chat::commands::chat_running,
             chat::commands::chat_send,
             chat::commands::chat_live,
             chat::commands::chat_answer,
@@ -1105,7 +1111,15 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Pith 启动失败")
         .run(|app, event| {
+            match &event {
+                // 主窗口藏着、别的窗口都关了：不退出
+                tauri::RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen { .. } => window::show(app),
+                _ => {}
+            }
             if let tauri::RunEvent::Exit = event {
+                window::drain(app);
                 word::stop_service(app);
                 if let Some(state) = app.try_state::<AppState>() {
                     state.local.stop_ours_on_exit();

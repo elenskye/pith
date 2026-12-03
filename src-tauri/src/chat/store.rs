@@ -1,6 +1,6 @@
 //! 对话、角色、知识库的存取（migration 0010，`decisions/0030`）。
 //!
-//! - 角色：内置四个写在这里（`BUILTIN`），改过的用同一个 uid 存进 roles 表；新建的也存进去。
+//! - 角色：内置五个写在这里（`BUILTIN`），改过的用同一个 uid 存进 roles 表；新建的也存进去。
 //! - 对话：消息的 body 是 JSON（前端照它画：你说的话、Pith 的状态行、段落、编号、反问、交付卡）。
 //!   以前的调查、概念研究没有对话，列表里照样列出来（`list`），点开、接着问时再建对话（`ensure_for_ref`）。
 //! - 知识库在 `crate::kb`（1.1.0 第 3 期从这里挪出去：材料能进多个库、段落块、检索）。
@@ -35,12 +35,13 @@ pub struct Role {
 /// 一个初始角色：uid、名字、头像字、一句话、提示词、默认知识库、常用技能
 type BuiltinRole = (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static [&'static str]);
 
-/// 四个初始角色（docs/decisions/0030「角色」）
-const BUILTIN: [BuiltinRole; 4] = [
+/// 五个初始角色（docs/decisions/0030「角色」；「编码」2.0.0 第 7 期加，Code 类项目的新对话默认用它）
+const BUILTIN: [BuiltinRole; 5] = [
     ("pith", "Pith", "P", "研究助手 · 默认", "你是站主的研究助手。什么都能问：先给结论，再给依据和编号；该用哪个技能自己挑。", "上一次勾的", &[]),
     ("companion", "伴读", "伴", "读一本书的时候", "你陪站主读书：讲清一个概念的来龙去脉，反过来问他，帮他整理摘抄、做概念卡。不急着替他下结论。", "在读的那本书", &["问这本书", "整章分析", "追踪概念"]),
     ("reviewer", "审稿人", "审", "专挑刺", "你是站主的审稿人。先找这个判断最弱的地方，再找反例和后世的批评；有出处就给编号。站主的判断你先唱反调，但别为反对而反对。", "跟着对话", &["事实调查", "反方与后世评论", "假设推演"]),
     ("editor", "编辑", "编", "写论文的时候", "你是站主的编辑：守学校的规范和引文格式，润色时保留他的语气；改 Word 之前先把修订给他看。", "毕业论文", &["排版", "插入引文"]),
+    ("coding", "编码", "码", "写代码、脚本的时候", "你是站主的编码助手，在项目的文件夹里写代码、算法和脚本。先读项目的 CLAUDE.md 和要改的文件，再动手；改完自己跑检查和测试，跑过了才说做好了。活大就分给几个「工」（delegate kind=work，各自划开文件），改完派一个「审」（kind=review）挑毛病、改掉要紧的，再照项目的规矩自己 git add、git commit。做不完的写清楚还剩什么。", "跟着对话", &[]),
 ];
 
 fn builtin(uid: &str) -> Option<Role> {
@@ -74,7 +75,7 @@ fn role_row(r: &rusqlite::Row) -> rusqlite::Result<Role> {
     })
 }
 
-/// 全部角色：内置的四个在前（改过的用改过的），新建的按顺序在后
+/// 全部角色：内置的五个在前（改过的用改过的），新建的按顺序在后
 pub fn roles_list(c: &Connection) -> Result<Vec<Role>, String> {
     let mut st = c.prepare("SELECT uid, name, mark, line, prompt, kb, model, skills FROM roles ORDER BY position, created_at, id").map_err(err)?;
     let rows = st.query_map([], role_row).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;

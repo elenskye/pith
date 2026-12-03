@@ -1,10 +1,11 @@
-// 输入框下面一行（1.1.0，decisions/0036）：左边是用哪个预设（1.3.4 起预设制，换的是「对话」那一格，decisions/0051），右边是本月花了多少的小圈（点开看明细）。
+// 输入框下面一行（1.1.0，decisions/0036）：左边是用哪个预设（1.3.4 起预设制，换的是「对话」那一格，decisions/0051；2.0.0 第 7 期起项目里的对话换的是
+// 这个项目记住的预设，没换过时显示「编码」或「对话」那一格），右边是本月花了多少的小圈（点开看明细）。
 // 花钱只看月上限（decisions/0030）：不逐次确认，这里一直看得见。
 // 明细弹出层放在 body 上、贴着小圈：首页先往下放，放不下就翻到上面；对话里先往上；还是放不下就在框里滚（以前会被窗口截掉）。
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type UsageSummary } from "@/shared/ipc";
+import { api, type Project, type UsageSummary } from "@/shared/ipc";
 import { PresetPicker } from "@/chat/PresetPicker";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { useNav } from "@/app/nav";
@@ -52,7 +53,7 @@ function useClickAway(open: boolean, refs: React.RefObject<HTMLElement | null>[]
 
 const POP_W = 310;
 
-export function UsageLine({ conversation, below }: { conversation?: string | null; below?: boolean }) {
+export function UsageLine({ conversation, below, project, role }: { conversation?: string | null; below?: boolean; project?: Project | null; role?: string }) {
   const nav = useNav();
   const qc = useQueryClient();
   const status = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 30_000 });
@@ -69,12 +70,16 @@ export function UsageLine({ conversation, below }: { conversation?: string | nul
   if (!s || !u) return <div className="use-line" />;
   const pick = async (preset: string) => {
     try {
-      qc.setQueryData(["modelStatus"], await api.modelSlotSet("chat", preset));
+      if (project) {
+        await api.projectUpdate(project.uid, { preset });
+        await qc.invalidateQueries({ queryKey: ["projects"] });
+      } else qc.setQueryData(["modelStatus"], await api.modelSlotSet("chat", preset));
     } catch (e) {
       nav.say(String(e));
     }
   };
-  const chat = s.slots.find((x) => x.id === "chat")?.preset ?? "";
+  const slot = role === "coding" ? "coding" : "chat";
+  const chat = project?.preset || (s.slots.find((x) => x.id === slot)?.preset ?? "");
 
   return (
     <div className={`use-line ${below ? "is-below" : ""}`} ref={wrap}>

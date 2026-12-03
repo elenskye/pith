@@ -62,12 +62,14 @@ pub fn fences(files: &Files, data: &Path, sandbox_home: PathBuf, others: Vec<Pat
     let mut f = Fences::new(data, &super::home(), sandbox_home);
     for (p, writable) in &files.folders {
         f.readable.push(p.clone());
-        if *writable {
+        // 「工」（2.0.0 第 7 期）：只能写划给它的几块，项目别处都只读
+        if *writable && files.only.is_empty() {
             f.writable.push(p.clone())
         } else {
             f.read_only.push(p.clone())
         }
     }
+    f.writable.extend(files.only.iter().cloned());
     f.others = others
         .into_iter()
         .filter(|o| {
@@ -165,8 +167,10 @@ pub fn bash_run(sh: &Shell, input: &Value) -> Result<String, String> {
             );
         }
     }
-    let commit = risk::plain_commit(command);
-    let outside = session_allowed(sh.conversation);
+    // 「工」（划了范围的）不提交、不出沙箱
+    let crew = !sh.files.only.is_empty();
+    let commit = !crew && risk::plain_commit(command);
+    let outside = !crew && session_allowed(sh.conversation);
     let mode = if outside {
         Mode::Outside
     } else if commit {
@@ -182,7 +186,9 @@ pub fn bash_run(sh: &Shell, input: &Value) -> Result<String, String> {
         String::new()
     };
     if mode != Mode::Outside && ran.denied() {
-        if ran.denied_git() {
+        if crew {
+            note.push_str("（沙箱挡了：「工」的命令只能写划给你的几块。要写别处、要提交，在报告里说。）\n");
+        } else if ran.denied_git() {
             note.push_str(
                 "（沙箱挡了写 .git：项目里只能 `git add` 加 `git commit`，单独成一条命令。）\n",
             );

@@ -3,7 +3,7 @@
 // 一份材料能进几个库；《国富论》切成段落块（三章、带段落号和页码、中译对照）；回答在知识库里找、引用编号点开是那一段。
 import { emit } from "@tauri-apps/api/event";
 import { createProject, inbox, onRemoved, projects, tasks } from "./mockProject";
-import type { AskAnswer, AskCard, Chat, ChatBody, ChatCite, ChatLive, ChatStep, ChatSummary, SkillFile, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
+import type { AskAnswer, AskCard, Chat, ChatBoardItem, ChatBody, ChatCite, ChatLive, ChatStep, ChatSummary, SkillFile, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -17,6 +17,7 @@ const roles: Role[] = [
   { uid: "companion", name: "伴读", mark: "伴", line: "读一本书的时候", prompt: "你陪站主读书：讲清一个概念的来龙去脉，反过来问他，帮他整理摘抄、做概念卡。不急着替他下结论。", kb: "在读的那本书", model: "", skills: ["问这本书", "整章分析", "追踪概念"], builtin: true, edited: false },
   { uid: "reviewer", name: "审稿人", mark: "审", line: "专挑刺", prompt: "你是站主的审稿人。先找这个判断最弱的地方，再找反例和后世的批评；有出处就给编号。", kb: "跟着对话", model: "", skills: ["事实调查", "反方与后世评论", "假设推演"], builtin: true, edited: false },
   { uid: "editor", name: "编辑", mark: "编", line: "写论文的时候", prompt: "你是站主的编辑：守学校的规范和引文格式，润色时保留他的语气；改 Word 之前先把修订给他看。", kb: "毕业论文", model: "", skills: ["排版", "插入引文"], builtin: true, edited: false },
+  { uid: "coding", name: "编码", mark: "码", line: "写代码、脚本的时候", prompt: "你是站主的编码助手，在项目的文件夹里写代码、算法和脚本。先读项目的 CLAUDE.md 和要改的文件，再动手；改完自己跑检查和测试，跑过了才说做好了。活大就分给几个「工」，改完派一个「审」挑毛病，再照项目的规矩自己 git add、git commit。", kb: "跟着对话", model: "", skills: [], builtin: true, edited: false },
 ];
 
 const kbs: (Omit<KnowledgeBase, "count">)[] = [
@@ -227,7 +228,7 @@ const chats: Chat[] = [
 
 // ---------- 一回回答（1.1.0）：照 Agent 循环的样子，几秒里一格格出来、一个字一个字写；能停 ----------
 
-type Beat = { at: number; step?: ChatStep; text?: string; reset?: true };
+type Beat = { at: number; step?: ChatStep; text?: string; reset?: true; board?: ChatBoardItem };
 type Turn = { beats: Beat[]; body: ChatBody; after?: () => void; ask?: Gate };
 /** ASK 卡（2.0.0 第 5 期）：走到 at 停在闸门上等你；答了接着写 then 给的 */
 type Gate = { card: AskCard; at: number; then: (a: AskAnswer) => Turn };
@@ -377,12 +378,59 @@ function workReply(c: Chat, text: string): Turn | null {
       after: () => last.body.undo && (last.body.undo = { ...last.body.undo, undone: true }),
     };
   }
+  if (/小工具|分头/.test(text)) return crewReply(c);
   if (!/脚本/.test(text)) return null;
   return scripted(
     [{ agent: "think", text: "想了想" }, { agent: "lib", text: "看了 data 里有什么" }, { agent: "write", text: "写了 merge.sh" }, { agent: "compute", text: "跑了 sh merge.sh" }, { agent: "write", text: "写好了" }],
     ["写了 merge.sh，跑了一遍：合并了 3 张表，412 行。结果在 merged.csv，表头只留了第一张的。"],
     { undo: { project: c.project, files: [{ path: "merge.sh", kind: "create" }, { path: "merged.csv", kind: "create" }] } },
   );
+}
+
+/** 编码角色做一个小工具（2.0.0 第 7 期）：两个「工」分头改、跑测试、一个「审」、提交；任务板跟着走 */
+function crewReply(c: Chat): Turn {
+  const w1: ChatBoardItem = { id: "s1", kind: "work", title: "解析 CSV", paths: ["src/parse.py"], status: "waiting" };
+  const w2: ChatBoardItem = { id: "s2", kind: "work", title: "测试", paths: ["tests/"], status: "waiting" };
+  const rv: ChatBoardItem = { id: "s3", kind: "review", title: "看一遍改动", status: "waiting" };
+  const steps: ChatStep[] = [
+    { agent: "think", text: "想了想" },
+    { agent: "read", text: "读了 CLAUDE.md" },
+    { agent: "bg", text: "请DeepSeek V4.1 Flash改：解析 CSV" },
+    { agent: "write", text: "写了 src/parse.py", sub: "s1" },
+    { agent: "bg", text: "请DeepSeek V4.1 Flash改：测试" },
+    { agent: "write", text: "写了 tests/test_parse.py", sub: "s2" },
+    { agent: "compute", text: "跑了 python -m pytest -q" },
+    { agent: "bg", text: "请GPT-6.1 Terra审：看一遍改动" },
+    { agent: "read", text: "读了 src/parse.py", sub: "s3" },
+    { agent: "compute", text: "跑了 git add -A && git commit -m \"csv tool\"" },
+    { agent: "write", text: "写好了" },
+  ];
+  const full = "做好了：`src/parse.py` 读 data/ 里的表，`tests/test_parse.py` 两个测试都过了。「审」挑出空表会报错，改掉了；提交了一笔「csv tool」。";
+  const beats: Beat[] = [
+    { at: 0, step: steps[0] },
+    { at: 300, step: steps[1] },
+    { at: 600, board: w1 },
+    { at: 600, board: w2 },
+    { at: 700, step: steps[2], board: { ...w1, status: "running" } },
+    { at: 800, step: steps[4], board: { ...w2, status: "running" } },
+    { at: 1400, step: steps[3] },
+    { at: 1600, step: steps[5] },
+    { at: 2000, board: { ...w1, status: "done" } },
+    { at: 2100, board: { ...w2, status: "done" } },
+    { at: 2400, step: steps[6] },
+    { at: 2800, board: rv },
+    { at: 2900, step: steps[7], board: { ...rv, status: "running" } },
+    { at: 3400, step: steps[8] },
+    { at: 4000, board: { ...rv, status: "done" } },
+    { at: 4300, step: steps[9] },
+  ];
+  let at = 4500;
+  for (let i = 0; i < full.length; i += 3) beats.push({ at: (at += 40), text: full.slice(i, i + 3) });
+  const board = [w1, w2, rv].map((b) => ({ ...b, status: "done" as const }));
+  return {
+    beats,
+    body: { steps, paragraphs: [full], cites: [], ask: null, delivery: null, model: "DeepSeek V4.1 Flash", costUsd: 0.012, ending: "done", note: null, board, undo: { project: c.project!, files: [{ path: "src/parse.py", kind: "create" }, { path: "tests/test_parse.py", kind: "create" }] } },
+  };
 }
 
 /** 这一问的回答：先查、再做交付卡、再写；问题里有「还是」就给一张问题卡 */
@@ -472,15 +520,17 @@ const elapsed = (sim: Sim) => (sim.ask ? Math.min(Date.now() - sim.started, sim.
 
 function liveOf(sim: Sim, t: number): ChatLive {
   let text = "";
+  let board: ChatBoardItem[] = [];
   const steps: ChatStep[] = [];
   for (const b of sim.beats) {
     if (b.at > t) break;
     if (b.step) steps.push(b.step);
     if (b.text) text += b.text;
     if (b.reset) text = "";
+    if (b.board) board = board.some((x) => x.id === b.board!.id) ? board.map((x) => (x.id === b.board!.id ? b.board! : x)) : [...board, b.board];
   }
   const waiting = sim.ask && t >= sim.ask.at ? sim.ask.card : null;
-  return { run: sim.run, author: sim.author, steps, text, startedAt: new Date(sim.started).toISOString(), ask: waiting };
+  return { run: sim.run, author: sim.author, steps, text, startedAt: new Date(sim.started).toISOString(), ask: waiting, board };
 }
 
 /** 答了：接着写的几格接在后面，这一回接着走 */
@@ -572,6 +622,7 @@ function pdfIndex() {
 export const chatHandlers: Record<string, (a: Args) => unknown> = {
   chat_list: () => [...chats].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(summary),
   chat_get: ({ uid: u }) => (tick(u), structuredClone(find(u))),
+  chat_running: () => [...sims.keys()],
   chat_live: ({ uid: u }) => {
     tick(u);
     const sim = sims.get(String(u));

@@ -7,7 +7,7 @@
 // 正在回答的那一回（LiveReply）：状态行一格格长出来，正文一边写一边出来。
 import { Fragment, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type ChatAsk, type ChatAsked, type ChatBody, type ChatCite, type ChatLive, type ChatMessage, type ChatSkillCard, type ChatStep, type ChatTask, type ChatUndo, type Role } from "@/shared/ipc";
+import { api, type ChatAsk, type ChatAsked, type ChatBoardItem, type ChatBody, type ChatCite, type ChatLive, type ChatMessage, type ChatSkillCard, type ChatStep, type ChatTask, type ChatUndo, type Role } from "@/shared/ipc";
 import { tilde } from "@/settings/ProjectSettings";
 import { Agent, Stage } from "@/shared/marks";
 import { useNav, roleTone } from "@/app/nav";
@@ -214,6 +214,25 @@ function Status({ steps, live }: { steps: ChatStep[]; live?: boolean }) {
     </p>
   );
 }
+
+/** 任务板（2.0.0 第 7 期）：这一回派的「工」「审」，一行一个：圆点是状态，后面是划给它的文件 */
+function Board({ items }: { items?: ChatBoardItem[] }) {
+  if (!items?.length) return null;
+  return (
+    <ul className="board">
+      {items.map((b) => (
+        <li key={b.id} className={`board-item is-${b.status}`}>
+          <i className="board-dot" aria-label={BOARD_STATUS[b.status]} />
+          <b>{b.kind === "work" ? "工" : "审"}</b>
+          <span className="board-title">{b.title}</span>
+          {!!b.paths?.length && <span className="board-paths">{b.paths.join("  ")}</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const BOARD_STATUS: Record<ChatBoardItem["status"], string> = { waiting: "排着", running: "在做", done: "做完", failed: "没做成" };
 
 const ENDING: Partial<Record<NonNullable<ChatBody["ending"]>, string>> = {
   stopped: "停了",
@@ -566,6 +585,7 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
     <div className="msg">
       <Who author={msg.author} roles={roles} />
       <Status steps={b.steps ?? []} />
+      <Board items={b.board} />
       {(b.paragraphs ?? []).map((p, i) => (
         <div key={i} className="pith-block">
           <Block text={p} open={open} onRef={onRefIn(i)} className={`pith-p selectable ${fresh ? "unfold" : ""} ${first && i === 0 ? "cap" : ""}`} style={fresh ? { animationDelay: `${i * 0.18}s` } : undefined} />
@@ -637,6 +657,7 @@ export function LiveReply({ live, roles, onStop }: { live: ChatLive; roles: Role
     <div className="msg is-live">
       <Who author={live.author} roles={roles} />
       <Status steps={shown} live />
+      <Board items={live.board} />
       {paragraphs.map((p, i) => (
         <div key={i} className="pith-block">
           <Block text={p} open={null} onRef={() => {}} className={`pith-p selectable ${i === paragraphs.length - 1 ? "is-writing" : ""}`} />

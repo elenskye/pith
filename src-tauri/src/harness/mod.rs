@@ -57,6 +57,22 @@ pub struct Delivery {
     pub body: String,
 }
 
+/// 任务板的一项（2.0.0 第 7 期）：这一回派出去的「工」「审」，谁在做什么。进度由程序填，模型不改
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardItem {
+    /// 和它的步骤的 `sub` 一样（`s3`）
+    pub id: String,
+    /// `work` / `review`
+    pub kind: String,
+    pub title: String,
+    /// 划给「工」的几块（相对主文件夹）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// `waiting` 排着 / `running` 在做 / `done` 做完 / `failed` 没做成
+    pub status: String,
+}
+
 /// 实时的事件（界面轮询 `chat_live` 看到的就是这些攒起来的样子）
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -65,6 +81,8 @@ pub enum Event {
     Text(String),
     /// 这一轮写的是「我查一下」这类过程话、接着调了工具：正文清掉重来
     Reset,
+    /// 任务板的一项变了（同一个 id 换掉）
+    Board(BoardItem),
 }
 
 /// 这一回怎么结束的
@@ -150,6 +168,8 @@ pub struct Outcome {
     pub model: String,
     /// 派了几个子代理
     pub subagents: usize,
+    /// 任务板（2.0.0 第 7 期）：这一回派的「工」「审」，最后的样子
+    pub board: Vec<BoardItem>,
 }
 
 impl Outcome {
@@ -170,6 +190,10 @@ const STOPPED: &str = "已经写出来的留着。";
 
 /// 打转的提醒：同一个调用、同一个结果第几次
 pub const LOOP_WARN: u32 = 3;
+/// 轮数上限小于这个的不提醒
+pub const NUDGE_MIN_ROUNDS: usize = 10;
+/// 离上限还剩几轮时提醒收尾
+pub const WRAP_ROUNDS: usize = 2;
 pub const LOOP_STOP: u32 = 5;
 
 /// 跑一回。`history` 是给模型看的整段对话（最后一条是站主这一问）。
@@ -190,6 +214,9 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
     let mut carry = false;
     let u = Use { purpose, conversation: ctx.conversation };
     let mut round = 0;
+    // 提醒（2.0.0 第 7 期，源自 Peck 的 `loop.rs`（nudge），照 Pith 改写）：能改文件的一回，轮数过半还一处没改提醒一次动手，离上限还剩 2 轮提醒一次收尾
+    let can_act = toolbox.has("write_file") && ctx.limits.rounds >= NUDGE_MIN_ROUNDS;
+    let (mut acted, mut idle_told, mut wrap_told) = (false, false, false);
     loop {
         if ctx.cancel.load(Ordering::SeqCst) {
             out.ending = Ending::Stopped;
@@ -338,7 +365,30 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             } else if entry.1 >= LOOP_WARN {
                 r.output.push_str(&format!("\n\n（提醒：这个调用和结果已经重复 {} 次了。换个办法，或者直接回答。）", entry.1));
             }
+            if let Some(b) = r.board.take() {
+                out.board.retain(|x| x.id != b.id);
+                out.board.push(b);
+            }
+            if !r.is_error && (tools::ACTIONS.contains(&name.as_str()) || (name == "delegate" && input["kind"] == "work")) {
+                acted = true;
+            }
             parts.push(Part::ToolResult { call_id, output: r.output, is_error: r.is_error, images: std::mem::take(&mut r.images) });
+        }
+        // 提醒接在这一批最后一个结果后面（只往后追加，缓存不断）
+        if can_act && out.ending == Ending::Done && !wrap_up {
+            let note = if !wrap_told && round + WRAP_ROUNDS >= ctx.limits.rounds {
+                wrap_told = true;
+                idle_told = true;
+                Some(format!("（提醒：离这一回的轮数上限还剩 {} 轮。别开新的活：让改过的能编过、原来的测试照样过（改了一半的宁可改回去），然后写回答：做完了什么、还剩什么。）", ctx.limits.rounds.saturating_sub(round)))
+            } else if !idle_told && !acted && round >= ctx.limits.rounds / 2 {
+                idle_told = true;
+                Some(format!("（提醒：已经 {round} 轮了，一个文件还没改。要改、也已经知道得够了，现在就动手；有什么挡着，停下来说清楚。别为了查而查。）"))
+            } else {
+                None
+            };
+            if let (Some(n), Some(Part::ToolResult { output, .. })) = (note, parts.iter_mut().rev().find(|p| matches!(p, Part::ToolResult { .. }))) {
+                output.push_str(&format!("\n\n{n}"));
+            }
         }
         // 闸门：等站主回答，等的时候不发请求
         let mut retired = false;

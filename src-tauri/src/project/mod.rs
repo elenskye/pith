@@ -28,6 +28,7 @@ pub mod spill;
 pub mod store;
 pub mod undo;
 pub mod v4a;
+pub mod workers;
 pub mod write;
 
 #[cfg(test)]

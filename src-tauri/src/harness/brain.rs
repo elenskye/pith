@@ -4,6 +4,8 @@
 //! `/handoff`（第 3 期）：读 `HANDOFF.md` → `handoff_write`（原样加一行）→ 说一句；`/takeover`：`takeover_read` → 每条「看不出（模拟）」。
 //! 项目里说「写个脚本……」（第 6 期）：看 `data/` → `write_file` 写 `merge.sh`（把 data/ 里的 CSV 合成 `merged.csv`）→ `bash_run` 跑一遍 → 说一句；
 //! 说「撤销……」：`undo_round` → 说一句。
+//! 编码项目里说「小工具」「分头」（第 7 期）：一批派两个「工」（各划一个文件）→ 跑测试 → 派「审」→ 自己 `git commit` → 说一句；
+//! 「工」照划给它的第一块写文件，「审」看改动交「结论：通过」。
 //! 正式版、`PITH_REAL_MODEL=1` 用不到它。
 
 use serde_json::json;
@@ -228,6 +230,69 @@ fn work_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     )))
 }
 
+/// 模拟的「工」写的：数一段话有几个词
+pub const COUNT_PY: &str = "\"\"\"（模拟）数一段话有几个词。\"\"\"\n\n\ndef count(text):\n    return len(text.split())\n";
+/// 模拟的「工」写的测试：直接跑
+pub const TEST_PY: &str = "import os\nimport sys\n\nsys.path.insert(0, os.path.join(os.path.dirname(__file__), \"..\", \"tools\"))\nfrom count import count\n\nassert count(\"a b  c\") == 3\nassert count(\"\") == 0\nprint(\"2 个测试都过了\")\n";
+
+/// 最后一条站主消息（整条：「工」「审」的任务写在后半）
+fn last_ask(req: &Request) -> String {
+    req.messages.iter().rev().filter(|m| m.role == Role::User).map(Message::text).find(|t| !t.trim().is_empty()).unwrap_or_default()
+}
+
+/// 编码项目里分给「工」、派「审」、自己提交（第 7 期）
+fn crew_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
+    let can = |name: &str| req.tools.iter().any(|t| t.name == name);
+    let got = |name: &str| done.iter().rev().find(|(n, _)| n == name).map(|(_, r)| r.clone());
+    let ask = last_ask(req);
+    // 「工」：写划给它的第一块
+    if let Some((_, list)) = ask.split_once("你能改的（别处改不了）：") {
+        let path = list.lines().find_map(|l| l.trim().strip_prefix("- ")).unwrap_or("").trim().to_string();
+        if let Some(r) = got("write_file") {
+            return Some(Turn::text(format!("（模拟）{r}。只动了 {path}。")));
+        }
+        if path.is_empty() || !can("write_file") {
+            return Some(Turn::text("（模拟）没划到能改的文件。"));
+        }
+        let content = if path.ends_with("test_count.py") { TEST_PY } else if path.ends_with(".py") { COUNT_PY } else { "（模拟）\n" };
+        return Some(Turn::call("write_file", json!({ "path": path, "content": content })));
+    }
+    // 「审」：数一数改了几个文件，交结论
+    if ask.contains("这一回到现在的改动：") && ask.contains("```diff") {
+        let files = ask.matches("diff --git").count();
+        return Some(Turn::text(format!("（模拟）看了这一回改的 {files} 个文件，没看出要紧的毛病。\n\n结论：通过")));
+    }
+    let q = question(req);
+    if !((q.contains("小工具") || q.contains("分头")) && can("delegate") && can("bash_run")) {
+        return None;
+    }
+    let delegated = done.iter().filter(|(n, _)| n == "delegate").count();
+    let ran = done.iter().filter(|(n, _)| n == "bash_run").count();
+    if delegated == 0 {
+        return Some(Turn {
+            text: "分给两个「工」：一个写工具，一个写测试。".into(),
+            calls: vec![
+                ("delegate".into(), json!({ "kind": "work", "title": "写数词的工具", "task": "在 tools/count.py 写 count(text)：数一段话有几个词。", "paths": ["tools/count.py"] })),
+                ("delegate".into(), json!({ "kind": "work", "title": "写测试", "task": "在 tests/test_count.py 写测试，python3 直接跑。", "paths": ["tests/test_count.py"] })),
+            ],
+            ..Default::default()
+        });
+    }
+    if ran == 0 {
+        return Some(Turn::call("bash_run", json!({ "command": "python3 -B tests/test_count.py" })));
+    }
+    if delegated < 3 {
+        return Some(Turn::call("delegate", json!({ "kind": "review", "title": "审这一回", "task": "看这一回的改动，挑要紧的毛病。" })));
+    }
+    if ran < 2 {
+        return Some(Turn::call("bash_run", json!({ "command": "git add -A && git commit -q -m \"加一个数词的小工具\"" })));
+    }
+    // 「审」的报告（去掉「交回的报告」那一行）
+    let review = got("delegate").unwrap_or_default();
+    let said: Vec<&str> = review.lines().skip(1).map(str::trim).filter(|l| !l.is_empty()).map(|l| l.trim_start_matches("（模拟）")).collect();
+    Some(Turn::text(format!("（模拟）两个「工」写了 tools/count.py 和 tests/test_count.py，测试跑过了；「审」说：{}；提交了。", said.join(" "))))
+}
+
 pub fn brain() -> Brain {
     Box::new(|req: &Request| {
         let q = question(req);
@@ -237,6 +302,7 @@ pub fn brain() -> Brain {
         }
         if let Some(t) = init_turn(req, &done)
             .or_else(|| handoff_turn(req, &done))
+            .or_else(|| crew_turn(req, &done))
             .or_else(|| work_turn(req, &done))
         {
             return t;

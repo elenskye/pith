@@ -80,9 +80,9 @@ export function Home({ project }: { project?: string } = {}) {
       </div>
       <div className="composer-wrap">
         {project && !p ? null : (
-          <Composer key={project ?? ""} placeholder="问 Pith……" busy={busy} onSend={send} onTyping={setTyping} project={p} defaultKbs={p?.kbs} onLeaveProject={p ? () => nav.openChat(null) : undefined} />
+          <Composer key={project ?? ""} placeholder="问 Pith……" busy={busy} onSend={send} onTyping={setTyping} project={p} defaultKbs={p?.kbs} onLeaveProject={p ? () => nav.openChat(null) : undefined} baseRole={p?.kind === "code" ? "coding" : undefined} />
         )}
-        <UsageLine below />
+        <UsageLine below project={p} role={p?.kind === "code" ? "coding" : undefined} />
       </div>
     </div>
   );

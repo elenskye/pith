@@ -15,7 +15,7 @@
 
 use serde_json::{Value, json};
 
-use super::{AskCard, Ctx, Delivery, Limits, Outcome, Step, calc, prompt};
+use super::{AskCard, BoardItem, Ctx, Delivery, Event, Limits, Outcome, Step, calc, prompt};
 use super::ask::{Gate, Reply};
 use crate::gateway::images::Image;
 use crate::gateway::{BAD_INPUT_KEY, Message, SystemBlock, Tokens, ToolSpec};
@@ -64,6 +64,83 @@ pub trait Env: Send + Sync {
         _vision: bool,
     ) -> Result<crate::project::handoff::Said, String> {
         Err("这段对话不在项目里。".into())
+    }
+    /// 划给「工」的几块 → 真身（2.0.0 第 7 期）：要在项目能改的文件夹里
+    fn work_areas(&self, _paths: &[String]) -> Result<Vec<std::path::PathBuf>, String> {
+        Err("「工」只在项目里的对话能派。".into())
+    }
+    /// 「工」用的项目工具：只能写 `only` 这几块，不弹卡问站主
+    fn project_scoped(
+        &self,
+        name: &str,
+        _input: &Value,
+        _vision: bool,
+        _only: &[std::path::PathBuf],
+    ) -> Result<crate::project::handoff::Said, String> {
+        Err(format!("这里用不了 {name}。"))
+    }
+    /// 这一回到现在改了什么（影子仓库的 diff），给「审」
+    fn round_diff(&self) -> Result<String, String> {
+        Err("「审」只在项目里的对话能派。".into())
+    }
+    /// 项目层的系统提示（「工」「审」也照项目的规矩）
+    fn project_layer(&self) -> Option<String> {
+        None
+    }
+    /// 「工」「审」用的模型（项目里的对话才有）
+    fn crew(&self) -> Option<Crew<'_>> {
+        None
+    }
+}
+
+/// 「工」「审」用的模型和思考多深（预设「用在哪」的「工」「审」两格，2.0.0 第 7 期）
+pub struct Crew<'a> {
+    pub worker: (&'a dyn crate::gateway::Model, Option<&'a str>),
+    pub review: (&'a dyn crate::gateway::Model, Option<&'a str>),
+}
+
+/// 「工」看到的环境：项目工具只能写划给它的几块、不弹卡；别的照主对话的
+struct Scoped<'a> {
+    inner: &'a dyn Env,
+    only: Vec<std::path::PathBuf>,
+}
+
+impl Env for Scoped<'_> {
+    fn library_search(&self, query: &str, limit: usize) -> Result<Vec<LibHit>, String> {
+        self.inner.library_search(query, limit)
+    }
+    fn library_item(&self, id: i64) -> Result<String, String> {
+        self.inner.library_item(id)
+    }
+    fn kb_search(&self, query: &str, limit: usize, vision: bool) -> Result<KbFound, String> {
+        self.inner.kb_search(query, limit, vision)
+    }
+    fn kb_read(&self, req: &KbRead) -> Result<String, String> {
+        self.inner.kb_read(req)
+    }
+    fn kb_chapter(&self, passage: i64) -> Result<(String, String), String> {
+        self.inner.kb_chapter(passage)
+    }
+    fn web_search(&self, query: &str, limit: usize) -> Result<(String, usize), String> {
+        self.inner.web_search(query, limit)
+    }
+    fn web_fetch(&self, ask: &WebAsk) -> Result<WebRead, String> {
+        self.inner.web_fetch(ask)
+    }
+    fn web_find(&self, url: &str, query: &str, under: Option<&str>, max_hits: usize) -> Result<(String, String), String> {
+        self.inner.web_find(url, query, under, max_hits)
+    }
+    fn engine(&self, name: &str, input: &Value, vision: bool) -> Result<Said, String> {
+        self.inner.engine(name, input, vision)
+    }
+    fn skill(&self, name: &str) -> Result<String, String> {
+        self.inner.skill(name)
+    }
+    fn project(&self, name: &str, input: &Value, vision: bool) -> Result<crate::project::handoff::Said, String> {
+        self.inner.project_scoped(name, input, vision, &self.only)
+    }
+    fn project_layer(&self) -> Option<String> {
+        self.inner.project_layer()
     }
 }
 
@@ -140,15 +217,17 @@ pub struct ToolOut {
     pub task: Option<Value>,
     /// 提议写的项目技能（propose_skill）
     pub skill: Option<Value>,
+    /// 「工」「审」做完时任务板上那一项（2.0.0 第 7 期）
+    pub board: Option<BoardItem>,
 }
 
 impl ToolOut {
     fn ok(output: impl Into<String>, step: Step) -> ToolOut {
-        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None }
+        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None }
     }
 
     pub fn error(output: impl Into<String>) -> ToolOut {
-        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None }
+        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None }
     }
 
     fn with_images(mut self, images: Vec<Image>) -> ToolOut {
@@ -201,10 +280,11 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "basic",
         name: "delegate",
-        description: "派一个子代理去做一件独立的事，它用强一档的模型、看不到这段对话，做完交回一份报告。适合：读整章、读很长的东西、写一段要深想的分析。task 写清楚要什么；要它读知识库里的一整章，chapter 写那一章里任意一段的编号（如 P123），程序把整章原文交给它；别的材料原文放 materials。可以一次派几个，并行做。",
+        description: "派一个子代理去做一件独立的事，它看不到这段对话，做完交回一份报告。可以一次派几个，并行做。kind=read（读、想、写报告）：读整章、读很长的东西、写一段要深想的分析，它用强一档的模型；要它读知识库里的一整章，chapter 写那一章里任意一段的编号（如 P123），程序把整章原文交给它；别的材料原文放 materials。项目里还有两种：kind=work（「工」）照写清楚的子任务改代码，paths 划给它能改的文件或文件夹（相对主文件夹），只能改这几块；同一批的几个「工」划的不能重叠；它不提交、不问站主。kind=review（「审」）用另一家的模型对着这一回到现在的改动挑毛病（程序把改动交给它），只读；改完、提交之前派一个。",
         schema: || {
             json!({ "type": "object", "properties": {
-                "kind": { "type": "string", "enum": ["read"], "description": "read：读、想、写报告" },
+                "kind": { "type": "string", "enum": ["read", "work", "review"], "description": "read：读、想、写报告；work：「工」，改 paths 里的文件（只在项目里）；review：「审」，看这一回的改动挑毛病（只在项目里）" },
+                "paths": { "type": "array", "items": { "type": "string" }, "description": "kind=work 时必填：划给它能改的文件或文件夹，相对主文件夹（如 src/parse.rs、tests/）" },
                 "title": { "type": "string", "description": "几个字的标题，给站主看" },
                 "task": { "type": "string" },
                 "chapter": { "type": "string", "description": "要它读的整章：这一章里任意一段的编号，如 P123" },
@@ -489,6 +569,12 @@ pub const ACTIONS: [&str; 5] = [
     "undo_round",
 ];
 
+/// 「工」能用的项目工具；前五个只读，「审」也有
+pub const WORKER_PROJECT: [&str; 8] = ["list_directory", "read_file", "find_files", "search_text", "read_notebook", "write_file", "write_patch", "bash_run"];
+
+/// 「工」最多几轮
+pub const WORK_ROUNDS: usize = 32;
+
 /// 工具箱里的一个：插件、名字
 pub struct Listed {
     pub plugin: String,
@@ -589,6 +675,28 @@ impl Toolbox {
         }
     }
 
+    /// 「工」：子代理那一份加项目里读、写、跑命令的（没有撤销、交接、暂存箱、提议技能，也没有出新文件的引擎工具）；
+    /// GPT 这一家改几处用 V4A
+    pub fn worker(v4a: bool) -> Toolbox {
+        Toolbox::crew_with(crate::engines::catalog(), &WORKER_PROJECT).v4a(v4a)
+    }
+
+    /// 「审」：子代理那一份加项目里只读的
+    pub fn reviewer() -> Toolbox {
+        Toolbox::crew_with(crate::engines::catalog(), &WORKER_PROJECT[..5])
+    }
+
+    /// 「工」「审」：子代理那一份去掉 `web_search`（按次计费），加项目里的
+    pub fn crew_with(engine: std::sync::Arc<crate::engines::Catalog>, project: &[&str]) -> Toolbox {
+        let sub = Toolbox::subagent_with(engine.clone());
+        Toolbox {
+            names: TOOLS.iter().filter(|t| (sub.names.contains(&t.name) && t.name != "web_search") || project.contains(&t.name)).map(|t| t.name).collect(),
+            engine,
+            sub: true,
+            project: false,
+        }
+    }
+
     fn fixed(&self) -> impl Iterator<Item = &'static Tool> + '_ {
         TOOLS.iter().filter(|t| self.names.contains(&t.name))
     }
@@ -646,6 +754,8 @@ impl Toolbox {
         let mut results: Vec<Option<ToolOut>> = (0..calls.len()).map(|_| None).collect();
         // （第几个调用, 子代理的序号：这一回里第几个子代理）
         let mut parallel: Vec<(usize, usize)> = Vec::new();
+        // 这一批的「工」划走的几块：（标题, 真身）。几个「工」同时跑，划的不能重叠（2.0.0 第 7 期）
+        let mut claimed: Vec<(String, Vec<std::path::PathBuf>)> = Vec::new();
         for (i, (_, name, input)) in calls.iter().enumerate() {
             match self.read_only(name) {
                 Some(true) => {
@@ -654,7 +764,26 @@ impl Toolbox {
                             results[i] = Some(ToolOut::error(format!("这一回已经派了 {} 个子代理，到上限了。用已经有的结果回答。", ctx.limits.subagents)));
                             continue;
                         }
+                        let kind = input["kind"].as_str().unwrap_or("read");
+                        let title = input["title"].as_str().unwrap_or("").trim().to_string();
+                        if kind == "work" {
+                            let areas = match ctx.env.work_areas(&paths_of(input)) {
+                                Ok(a) => a,
+                                Err(e) => {
+                                    results[i] = Some(ToolOut::error(e));
+                                    continue;
+                                }
+                            };
+                            if let Some((other, _)) = claimed.iter().find(|(_, a)| crate::project::workers::overlap(a, &areas)) {
+                                results[i] = Some(ToolOut::error(format!("和同一批的「{other}」划的文件重叠了：几个「工」不能同时改同一块。重新划开，或者合成一个「工」。")));
+                                continue;
+                            }
+                            claimed.push((title.clone(), areas));
+                        }
                         out.subagents += 1;
+                        if kind == "work" || kind == "review" {
+                            (ctx.sink)(Event::Board(BoardItem { id: format!("s{}", out.subagents), kind: kind.into(), title: if title.is_empty() { short(input["task"].as_str().unwrap_or(""), 16) } else { title }, paths: paths_of(input), status: "waiting".into() }));
+                        }
                     }
                     parallel.push((i, out.subagents));
                 }
@@ -926,7 +1055,7 @@ impl Toolbox {
                         Err(e) => return ToolOut::error(format!("整章拿不到：{e}")),
                     }
                 }
-                delegate(ctx, &title, &s("task"), &materials, seq)
+                delegate(ctx, input["kind"].as_str().unwrap_or("read"), &title, &s("task"), &materials, &paths_of(input), seq)
             }
             other => ToolOut::error(format!("没有叫 {other} 的工具。")),
         }
@@ -1000,49 +1129,92 @@ fn pdf_pages(input: &Value) -> String {
 /// 子代理交回的报告最多这么长（太长的截断，主对话的上下文不被撑爆）
 pub const REPORT_CHARS: usize = 8000;
 
-/// 派一个子代理：强一档的模型、看不到主对话、只带只读的工具；它的步骤收在派它的这一格下面，花的钱算进这一回
-fn delegate(ctx: &Ctx, title: &str, task: &str, materials: &str, seq: usize) -> ToolOut {
+/// 派一个子代理，看不到主对话；它的步骤收在派它的这一格下面，花的钱算进这一回。
+/// - `read`：强一档的模型、只读的工具；
+/// - `work`（「工」，2.0.0 第 7 期）：「工」那一格的模型，项目里读、写、跑命令，只能写划给它的几块；
+/// - `review`（「审」）：「审」那一格的模型，只读，拿到这一回到现在的改动
+fn delegate(ctx: &Ctx, kind: &str, title: &str, task: &str, materials: &str, paths: &[String], seq: usize) -> ToolOut {
     if task.is_empty() {
         return ToolOut::error("要写清楚 task：让子代理做什么。");
     }
     let title = if title.is_empty() { short(task, 16) } else { title.to_string() };
     let id = format!("s{seq}");
-    let (model, effort) = ctx.strong.unwrap_or((ctx.model, ctx.effort));
+    let crew = ctx.env.crew();
+    let ((model, effort), verb) = match (kind, crew.as_ref()) {
+        ("work", Some(c)) => (c.worker, "改"),
+        ("review", Some(c)) => (c.review, "审"),
+        ("work" | "review", None) => return ToolOut::error("「工」「审」只在项目里的对话能派。"),
+        _ => (ctx.strong.unwrap_or((ctx.model, ctx.effort)), "读"),
+    };
+    let mut ask = format!("任务：{task}");
+    // 「工」：划给它的几块（真身）；「审」：这一回到现在的改动
+    let mut only = Vec::new();
+    if kind == "work" {
+        only = match ctx.env.work_areas(paths) {
+            Ok(a) if !a.is_empty() => a,
+            Ok(_) => return ToolOut::error("派「工」要写 paths：划给它能改的文件或文件夹（相对主文件夹）。"),
+            Err(e) => return ToolOut::error(e),
+        };
+        ask.push_str(&format!("\n\n你能改的（别处改不了）：\n{}", paths.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n")));
+    }
+    if kind == "review" {
+        match ctx.env.round_diff() {
+            Ok(d) => ask.push_str(&format!("\n\n这一回到现在的改动：\n\n```diff\n{d}\n```")),
+            Err(e) => return ToolOut::error(e),
+        }
+    }
+    if !materials.is_empty() {
+        ask.push_str(&format!("\n\n材料：\n{materials}"));
+    }
     let parent = ctx.sink;
+    let board = matches!(kind, "work" | "review");
+    let item = |status: &str| BoardItem { id: id.clone(), kind: kind.into(), title: title.clone(), paths: paths.to_vec(), status: status.into() };
+    if board {
+        parent(Event::Board(item("running")));
+    }
     // 先露出这一格，它的步骤接在下面
-    let announce = Step::new("bg", format!("请{}读：{}", model.spec().label, short(&title, 20)));
-    parent(super::Event::Step(announce.clone()));
+    let announce = Step::new("bg", format!("请{}{verb}：{}", model.spec().label, short(&title, 20)));
+    parent(Event::Step(announce.clone()));
     let sub_id = id.clone();
-    let sink = move |e: super::Event| {
-        if let super::Event::Step(mut s) = e {
+    let sink = move |e: Event| {
+        if let Event::Step(mut s) = e {
             s.sub = Some(sub_id.clone());
-            parent(super::Event::Step(s));
+            parent(Event::Step(s));
         }
     };
+    let scoped = Scoped { inner: ctx.env, only };
+    let env: &dyn Env = if kind == "work" { &scoped } else { ctx.env };
+    let toolbox = match kind {
+        "work" => Toolbox::worker(model.spec().provider == crate::gateway::Provider::Openai),
+        "review" => Toolbox::reviewer(),
+        _ => Toolbox::subagent(),
+    };
+    let rounds = if kind == "work" { WORK_ROUNDS.max(ctx.limits.sub_rounds) } else { ctx.limits.sub_rounds };
     let sub = Ctx {
         model,
         effort,
         strong: None,
         meter: ctx.meter,
         conversation: ctx.conversation,
-        env: ctx.env,
+        env,
         cancel: ctx.cancel,
         sink: &sink,
-        limits: Limits { rounds: ctx.limits.sub_rounds, ..ctx.limits },
+        limits: Limits { rounds, ..ctx.limits },
     };
-    let system: Vec<SystemBlock> = prompt::subagent_system();
-    let mut ask = format!("任务：{task}");
-    if !materials.is_empty() {
-        ask.push_str(&format!("\n\n材料：\n{materials}"));
-    }
-    let o = super::run(&sub, &system, &Toolbox::subagent(), vec![Message::user(ask)], "chat_subagent");
+    let system: Vec<SystemBlock> = prompt::crew_system(kind, &toolbox, ctx.env.project_layer().as_deref());
+    let o = super::run(&sub, &system, &toolbox, vec![Message::user(ask)], "chat_subagent");
     let mut report = o.text.trim().to_string();
     if report.chars().count() > REPORT_CHARS {
         report = format!("{}……（报告太长，后面截掉了）", report.chars().take(REPORT_CHARS).collect::<String>());
     }
     let failed = report.is_empty();
     let note = o.note.clone().unwrap_or_default();
-    let output = if failed { format!("子代理「{title}」没有交回报告。{note}") } else { format!("子代理「{title}」交回的报告：\n\n{report}") };
+    let who = match kind {
+        "work" => "「工」",
+        "review" => "「审」",
+        _ => "子代理",
+    };
+    let output = if failed { format!("{who}「{title}」没有交回报告。{note}") } else { format!("{who}「{title}」交回的报告：\n\n{report}") };
     let mut r = ToolOut::ok(output, announce);
     r.announced = true;
     r.is_error = failed;
@@ -1052,5 +1224,15 @@ fn delegate(ctx: &Ctx, title: &str, task: &str, materials: &str, seq: usize) -> 
         s.sub = Some(id.clone());
         s
     }).collect();
+    if board {
+        let done = item(if failed { "failed" } else { "done" });
+        parent(Event::Board(done.clone()));
+        r.board = Some(done);
+    }
     r
+}
+
+/// `delegate` 的 paths
+fn paths_of(input: &Value) -> Vec<String> {
+    input["paths"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()).unwrap_or_default()
 }

@@ -44,6 +44,8 @@ export function History() {
   const nav = useNav();
   const list = useQuery({ queryKey: ["chats"], queryFn: api.chatList, enabled: nav.side, staleTime: 0 });
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projectList, enabled: nav.side, staleTime: 0 });
+  const running = useQuery({ queryKey: ["chatRunning"], queryFn: api.chatRunning, enabled: nav.side, refetchInterval: nav.side ? 1500 : false });
+  const busy = new Set(running.data ?? []);
   const current = nav.chat?.kind === "chat" ? nav.chat.uid : nav.chat?.kind === "ref" ? nav.chat.ref : null;
 
   const rows = useMemo(() => {
@@ -111,11 +113,14 @@ export function History() {
             return (
               <button
                 key={c.uid ?? `${c.skill}-${c.refUid}`}
-                className={`br-lbl br-it pith-row ${r.on ? "is-on" : ""}`}
+                className={`br-lbl br-it pith-row ${r.on ? "is-on" : ""} ${c.uid && busy.has(c.uid) ? "is-running" : ""}`}
                 style={{ ...style, top: r.y - 11 }}
                 onClick={() => nav.openChat(c.uid ? { kind: "chat", uid: c.uid } : { kind: "ref", skill: c.skill!, ref: c.refUid!, title: c.title })}
               >
-                <b style={{ fontWeight: STAGE_WEIGHT[c.stage] }}>{c.title}</b>
+                <b style={{ fontWeight: STAGE_WEIGHT[c.stage] }}>
+                  {c.uid && busy.has(c.uid) && <i className="br-run" aria-label="在回答" />}
+                  {c.title}
+                </b>
                 <span>
                   {c.skill ? skillName(c.skill) : roleName(c.role)} · {when(c.updatedAt)}
                 </span>
@@ -128,5 +133,5 @@ export function History() {
   );
 }
 
-const ROLE_NAMES: Record<string, string> = { pith: "Pith", companion: "伴读", reviewer: "审稿人", editor: "编辑" };
+const ROLE_NAMES: Record<string, string> = { pith: "Pith", companion: "伴读", reviewer: "审稿人", editor: "编辑", coding: "编码" };
 const roleName = (uid: string) => ROLE_NAMES[uid] ?? "角色";

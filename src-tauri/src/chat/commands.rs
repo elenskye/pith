@@ -31,6 +31,14 @@ pub fn chat_get(state: State<AppState>, runs: State<Runs>, uid: String) -> Resul
     Ok(run::for_ui(conv, runs.running(&uid)))
 }
 
+/// 在跑的是哪几段对话（对话历史里标出来，2.0.0 第 7 期）
+#[tauri::command]
+pub fn chat_running(runs: State<Runs>) -> Vec<String> {
+    let mut v = runs.list();
+    v.sort();
+    v
+}
+
 /// 开始一段对话。skill 是空的：Pith 在后台回答；点名了技能：先建对话，技能跑起来以后 `chat_link`。
 /// project：在这个项目里开（2.0.0）；command：`init` 这样的斜杠命令
 #[tauri::command]

@@ -51,7 +51,10 @@ let presets: Preset[] = [
 ];
 const SLOTS: { id: PresetSlot; label: string; hint: string }[] = [
   { id: "chat", label: "对话", hint: "首页和对话里回答你的；输入框下面也能换。角色可以另指定" },
+  { id: "coding", label: "编码", hint: "「编码」角色；项目里换过预设的用项目记住的" },
   { id: "subagent", label: "子代理", hint: "读整章、写长东西时派出去的" },
+  { id: "worker", label: "工", hint: "编码时分头改划给它的文件" },
+  { id: "review", label: "审", hint: "对着这一回的改动挑毛病；最好和编码不是同一家" },
   { id: "web", label: "联网搜索", hint: "对话的模型所在的接口自带搜索就用它（挑那个接口上最便宜的预设来搜）；没有的（DeepSeek）用这个预设的搜索" },
   { id: "import", label: "导入文献库", hint: "导入文献库时读 PDF 第一页、认题名作者年份" },
   { id: "research_plan", label: "事实调查 · 计划和结论", hint: "拆子问题、定计划、写结论" },
@@ -59,7 +62,7 @@ const SLOTS: { id: PresetSlot; label: string; hint: string }[] = [
   { id: "concept", label: "概念研究", hint: "读整章、做概念卡和论证卡" },
   { id: "format", label: "Word 排版", hint: "从学校规范里提要求、出排版计划" },
 ];
-const slots: Record<PresetSlot, string> = Object.fromEntries(SLOTS.map((x) => [x.id, x.id === "subagent" || x.id === "web" ? "ember" : "daily"])) as Record<PresetSlot, string>;
+const slots: Record<PresetSlot, string> = Object.fromEntries(SLOTS.map((x) => [x.id, x.id === "subagent" || x.id === "web" ? "ember" : x.id === "review" ? "terra" : "daily"])) as Record<PresetSlot, string>;
 
 const PROVIDERS: { id: ModelProvider; label: string; key: ApiKeyWhich | null; cny?: boolean }[] = [
   { id: "anthropic", label: "Anthropic", key: "anthropic" },

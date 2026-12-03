@@ -639,3 +639,47 @@ fn live_page_images() {
         assert!(seen * 2 >= words.len(), "{id} 没看到图：{}", out.text);
     }
 }
+
+/// 「工」「审」（2.0.0 第 7 期）：没有问题卡、不能再派、不能交付、没有按次计费的搜索；「审」只读、不能跑命令
+#[test]
+fn workers_and_reviewers_cannot_ask_delegate_or_spend() {
+    let worker = Toolbox::worker(false);
+    let reviewer = Toolbox::reviewer();
+    for t in [&worker, &reviewer] {
+        for name in ["ask_user", "delegate", "deliver", "load_skill", "web_search", "undo_round", "handoff_write", "takeover_read", "inbox_plant", "propose_skill", "project_init"] {
+            assert!(!t.has(name), "{name}");
+        }
+        assert!(t.has("read_file") && t.has("search_text"));
+    }
+    assert!(worker.has("write_file") && worker.has("write_patch") && worker.has("bash_run"));
+    assert!(!reviewer.has("write_file") && !reviewer.has("write_patch") && !reviewer.has("bash_run") && !reviewer.has("apply_patch"));
+    assert!(Toolbox::worker(true).has("apply_patch") && !Toolbox::worker(true).has("write_patch"));
+}
+
+/// 提醒（2.0.0 第 7 期，源自 Peck 的 `loop.rs` 的 nudge）：能改文件的一回，过半还没改提醒一次、快到上限提醒收尾一次；只读的一回不提醒
+#[test]
+fn nudges_once_at_half_without_changes_and_once_near_the_limit() {
+    let notes = |toolbox: Toolbox| {
+        let n = std::sync::atomic::AtomicUsize::new(0);
+        let m = MockModel::with_brain(
+            spec(),
+            Box::new(move |req| {
+                if req.no_tools {
+                    return Turn::text("先写到这里。");
+                }
+                let i = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Turn::call("calculate", json!({ "expression": format!("{i}+1") }))
+            }),
+        );
+        let meter = meter("harness-nudge");
+        let cancel = AtomicBool::new(false);
+        let ctx = Ctx { model: &m, effort: None, strong: None, meter: &meter, conversation: Some("conv-1"), env: &FakeEnv, cancel: &cancel, sink: &|_| {}, limits: Limits { rounds: 10, ..Limits::default() } };
+        let o = run(&ctx, &system(), &toolbox, vec![Message::user("改一下")], "chat");
+        o.turns.iter().flat_map(|t| t.parts.iter()).filter_map(|p| match p {
+            Part::ToolResult { output, .. } => output.split_once("（提醒：").map(|(_, n)| n.chars().take(13).collect::<String>()),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    assert_eq!(notes(Toolbox::for_chat(true)), ["已经 5 轮了，一个文件还", "离这一回的轮数上限还剩 2"]);
+    assert!(notes(Toolbox::main()).is_empty());
+}
