@@ -110,7 +110,8 @@ pub fn find_gcloud() -> Option<PathBuf> {
     if let Some(p) = shell_path() {
         candidates.extend(std::env::split_paths(p).map(|d| d.join("gcloud")));
     }
-    candidates.push(home.join("Documents/GitHub/pith/gcloud/google-cloud-sdk/bin/gcloud"));
+    // 仓库根的那份：位置在编译时记下（不写死在家目录下的哪一层），仓库挪了地方重新编译、重装就跟上
+    candidates.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../gcloud/google-cloud-sdk/bin/gcloud")));
     candidates.extend(
         [
             "/opt/homebrew/bin/gcloud",

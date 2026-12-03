@@ -455,7 +455,22 @@ pub fn list_materials(c: &Connection, kbs: &[String]) -> Result<String, String> 
     if rows.len() > 60 {
         out.push_str(&format!("……还有 {} 份没列出来。\n", rows.len() - 60));
     }
-    out.push_str("（kb_read 加 material 看一份材料的目录；kb_search 给搜索词找段落。写着 FILE 编号的本机文件，也能用 txt_outline、txt_read、txt_find 按行、按章、按时间读原文件。）");
+    out.push_str("（kb_read 加 material 看一份材料的目录；kb_search 给搜索词找段落。");
+    // 写着 FILE 编号的本机文件还能读原文件：照这台机器上现在有的引擎工具说（没装 engine 就不提）
+    let mut ways: Vec<&str> = Vec::new();
+    if crate::engines::has("txt_read") {
+        ways.push("txt、Markdown、EPUB、字幕用 txt_outline、txt_read、txt_find 按行、按章、按时间读");
+    }
+    if crate::engines::has("word_read") {
+        ways.push("Word 用 word_outline、word_read、word_find");
+    }
+    if crate::engines::has("pdf_read") {
+        ways.push("PDF 用 pdf_read、pdf_find");
+    }
+    if !ways.is_empty() {
+        out.push_str(&format!("写着 FILE 编号的本机文件，也能读原文件：{}。", ways.join("；")));
+    }
+    out.push('）');
     Ok(out)
 }
 

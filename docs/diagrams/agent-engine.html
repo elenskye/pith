@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-engine 架构图</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  /* 版式：一栏正文，图比正文宽，窄屏时图自己横向滚 */
+  --page:#f6f5f1;--surface:#fcfbf7;--tint:#ebe8e3;--line:#d3d3d1;--ink:#353534;--ink2:#4a4a46;--ink3:#6b6865;
+  --sea:#00758f;--sea-fill:#dff1f3;--sea-line:#04a5bb;--rose:#960462;--rose-fill:#f5e4ee;--coral:#f4806b;--gold:#ffe6c7;--gold-line:#d9a15a;
+  --serif:"Newsreader","Noto Serif SC","Songti SC",serif;--sans:"Lato","Noto Sans SC","PingFang SC",sans-serif;--mono:ui-monospace,"SF Mono",Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;
+  --page:#1d1c1a;--surface:#252422;--tint:#33312d;--line:#4a4741;--ink:#efede8;--ink2:#dcd9d2;--ink3:#bfbbb3;
+  --sea:#6fdbe9;--sea-fill:#12343a;--sea-line:#2ec4d8;--rose:#ef9fcc;--rose-fill:#3a2030;--coral:#ff9b86;--gold:#3d3020;--gold-line:#b08a55;}}
+:root[data-theme="dark"]{color-scheme:dark;
+  --page:#1d1c1a;--surface:#252422;--tint:#33312d;--line:#4a4741;--ink:#efede8;--ink2:#dcd9d2;--ink3:#bfbbb3;
+  --sea:#6fdbe9;--sea-fill:#12343a;--sea-line:#2ec4d8;--rose:#ef9fcc;--rose-fill:#3a2030;--coral:#ff9b86;--gold:#3d3020;--gold-line:#b08a55;}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--page);color:var(--ink);font-family:var(--sans);font-size:16px;line-height:1.75}
+main{max-width:1180px;margin:0 auto;padding:56px 24px 96px;display:grid;gap:56px}
+header{display:grid;gap:14px;max-width:44rem}
+.eyebrow{font-size:12.5px;letter-spacing:.14em;color:var(--sea);font-weight:700}
+h1{font-family:var(--serif);font-weight:500;font-size:clamp(34px,5vw,52px);line-height:1.15;margin:0;text-wrap:balance}
+h2{font-family:var(--serif);font-weight:500;font-size:26px;line-height:1.25;margin:0;text-wrap:balance}
+p{margin:0}
+.lead{font-family:var(--serif);font-size:19px;line-height:1.8;color:var(--ink2)}
+section{display:grid;gap:18px}
+.sec-head{display:grid;gap:8px;max-width:44rem}
+.sec-head p{color:var(--ink2)}
+figure{margin:0;display:grid;gap:12px}
+.scroll{overflow-x:auto;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:18px}
+svg{display:block;width:100%;height:auto}
+figcaption{font-size:14px;color:var(--ink3);max-width:46rem}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}
+.note{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px 18px;display:grid;gap:6px;align-content:start}
+.note b{font-family:var(--serif);font-weight:600;font-size:17px}
+.note span{font-size:14.5px;color:var(--ink2);line-height:1.7}
+.legend{display:flex;flex-wrap:wrap;gap:8px 20px;font-size:13.5px;color:var(--ink3)}
+.legend i{display:inline-block;width:14px;height:14px;border-radius:4px;vertical-align:-2px;margin-right:6px;border:1.5px solid}
+code{font-family:var(--mono);font-size:.88em;background:var(--tint);padding:1px 5px;border-radius:4px}
+footer{font-size:13px;color:var(--ink3)}
+/* 图里的字和形 */
+.t{font-family:var(--sans);fill:var(--ink);font-size:13px}
+.t.h{font-family:var(--serif);font-weight:600}
+.t.s{fill:var(--ink2);font-size:12.5px}
+.t.m{font-family:var(--mono);font-size:12px}
+.t.l{fill:var(--ink3);font-size:12px}
+.t.c{fill:var(--ink2)}
+.t.big{font-family:var(--serif);font-weight:600;font-size:17px}
+.t.sea{fill:var(--sea)}.t.rose{fill:var(--rose)}.t.dim{fill:var(--ink3)}
+.t.nn{fill:var(--page);font-weight:700}
+.card{fill:var(--page);stroke:var(--line);stroke-width:1.4}
+.plain{fill:var(--surface);stroke:var(--line);stroke-width:1.4}
+.house{fill:var(--tint);stroke:var(--line);stroke-width:1.4}
+.sea{fill:var(--sea-fill);stroke:var(--sea-line);stroke-width:1.6}
+.rose{fill:var(--rose-fill);stroke:var(--rose);stroke-width:1.6}
+.gold{fill:var(--gold);stroke:var(--gold-line);stroke-width:1.4}
+.ghost{fill:none;stroke:var(--ink3);stroke-width:1.3;stroke-dasharray:5 4}
+.chip{fill:var(--surface);stroke:var(--line);stroke-width:1.2}
+.chip-sea{fill:var(--sea-fill);stroke:var(--sea-line);stroke-width:1.2}
+.chip-rose{fill:var(--rose-fill);stroke:var(--rose);stroke-width:1.2}
+.chip-ghost{fill:none;stroke:var(--ink3);stroke-width:1.2;stroke-dasharray:4 3}
+.a{stroke:var(--ink3);stroke-width:1.6}.a.head{fill:var(--ink3);stroke:none}
+.a-sea{stroke:var(--sea-line);stroke-width:2}.a-sea.head{fill:var(--sea-line);stroke:none}
+.a-rose{stroke:var(--rose);stroke-width:2}.a-rose.head{fill:var(--rose);stroke:none}
+.a-coral{stroke:var(--coral);stroke-width:2}.a-coral.head{fill:var(--coral);stroke:none}
+.dash{stroke-dasharray:6 5}
+.lbg{fill:var(--surface);opacity:.92}
+.n{fill:var(--sea-line)}.n-rose{fill:var(--rose)}.n-coral{fill:var(--coral)}.n-dim{fill:var(--ink3)}
+.rule{stroke:var(--line);stroke-width:1.2}
+.done{fill:var(--sea-fill);stroke:var(--sea-line);stroke-width:1.6}
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <div class="eyebrow">AGENT-ENGINE 1.0.0 · 2026-12-02</div>
+  <h1>一间给 Agent 用的工具房</h1>
+  <p class="lead">agent-engine 把读 PDF、读网页、读写 Word、读文字和表格这些手艺，做成一件件有说明书的工具。模型按名字点一件、给参数、拿结果；工具房里怎么干的，它不用管。</p>
+</header>
+
+<section>
+  <div class="sec-head">
+    <h2>全貌：三类来客，两扇门，五张工作台，一层地基</h2>
+    <p>模型和外面的 Agent 走柜台，也就是 <code>engine</code> 这一个命令。App 的程序自己走内部通道，把同一批代码编进 App。两条路进的是同一间屋子。</p>
+  </div>
+  <figure>
+    <div class="scroll"><svg viewBox="0 0 1120 800" role="img" aria-label="agent-engine 的全貌：三类使用者经过两个入口，用到同一间工具房里的五个引擎和共用的地基" style="min-width:873px"><text x="40" y="26" class="t l">谁来用</text><rect x="40" y="40" width="320" height="92" rx="10" class="card"/><text x="56" y="69" class="t h" font-size="15">Pith、Pomelo 里的模型</text><text x="56" y="91" class="t s">对话到一半，要读文件、找一句话</text><rect x="400" y="40" width="320" height="92" rx="10" class="card"/><text x="416" y="69" class="t h" font-size="15">Claude Code、Codex</text><text x="416" y="91" class="t s">在任何一个项目文件夹里干活</text><rect x="760" y="40" width="320" height="92" rx="10" class="card"/><text x="776" y="69" class="t h" font-size="15">Pith、Pomelo 的程序自己</text><text x="776" y="91" class="t s">阅读器翻页、入库取字、抓网页</text><text x="40" y="190" class="t l">从哪进</text><rect x="40" y="204" width="680" height="112" rx="10" class="sea"/><text x="60" y="234" class="t big sea">柜台：engine 命令</text><text x="60" y="258" class="t m">engine list　看有哪些工具</text><text x="60" y="278" class="t m">engine call pdf_find '{…}'　办一件事，办完就走</text><text x="60" y="300" class="t s">装在 ~/.local/bin/engine，一台机器只有这一个</text><rect x="470" y="222" width="232" height="76" rx="8" class="plain"/><text x="486" y="244" class="t s">重装一次，</text><text x="486" y="262" class="t s">所有来柜台的同时用上新工具，</text><text x="486" y="280" class="t s">两个 App 都不用动</text><rect x="760" y="204" width="320" height="112" rx="10" class="rose"/><text x="780" y="234" class="t big rose">内部通道：编进 App 的库</text><text x="780" y="258" class="t s">App 记着一个版本号（钉 v1.0.0）</text><text x="780" y="276" class="t s">又快又稳，适合翻页这种一秒几十次的</text><text x="780" y="294" class="t s">App 自己要新能力时才换版本</text><path d="M200 132 L200 202" class="a-sea" fill="none"/><polygon points="200,202 196.3,193.8 203.7,193.8" class="a-sea head"/><rect x="201.0" y="145" width="106.0" height="36" class="lbg"/><text x="206" y="158" class="t l">带着名字、密钥、</text><text x="206" y="174" class="t l">允许读哪几份文件</text><path d="M560 132 L560 202" class="a-sea" fill="none"/><polygon points="560,202 556.3,193.8 563.7,193.8" class="a-sea head"/><rect x="561.0" y="145" width="94.0" height="36" class="lbg"/><text x="566" y="158" class="t l">什么都不带：</text><text x="566" y="174" class="t l">只能用不花钱的</text><path d="M920 132 L920 202" class="a-rose" fill="none"/><polygon points="920,202 916.3,193.8 923.7,193.8" class="a-rose head"/><rect x="921.0" y="151" width="70.0" height="20" class="lbg"/><text x="926" y="164" class="t l">直接调函数</text><path d="M380 316 L380 366" class="a-sea" fill="none"/><polygon points="380,366 376.3,357.8 383.7,357.8" class="a-sea head"/><path d="M920 316 L920 366" class="a-rose" fill="none"/><polygon points="920,366 916.3,357.8 923.7,357.8" class="a-rose head"/><rect x="40" y="368" width="1040" height="400" rx="14" class="house"/><text x="60" y="398" class="t big">agent-engine：一个仓库，一个版本号</text><text x="1060" y="398" class="t l" text-anchor="end">公开 · MIT · 全中文</text><rect x="60" y="418" width="158" height="150" rx="10" class="card"/><text x="74" y="444" class="t h" font-size="16">PDF</text><text x="204" y="444" class="t l" text-anchor="end">17 件</text><line x1="74" y1="454" x2="204" y2="454" class="rule"/><text x="74" y="476" class="t s">读页、页图</text><text x="74" y="496" class="t s">认扫描件的字</text><text x="74" y="516" class="t s">标注、填表</text><text x="74" y="536" class="t s">拼、拆、涂黑</text><text x="74" y="558" class="t sea" font-size="12.5">＋ 找字</text><rect x="230" y="418" width="158" height="150" rx="10" class="card"/><text x="244" y="444" class="t h" font-size="16">网页</text><text x="374" y="444" class="t l" text-anchor="end">6 件</text><line x1="244" y1="454" x2="374" y2="454" class="rule"/><text x="244" y="476" class="t s">搜索</text><text x="244" y="496" class="t s">读一个网页</text><text x="244" y="516" class="t s">取正文</text><text x="244" y="536" class="t s">脚本页先渲染</text><text x="244" y="558" class="t sea" font-size="12.5">＋ 找字</text><rect x="400" y="418" width="158" height="150" rx="10" class="card"/><text x="414" y="444" class="t h" font-size="16">Word</text><text x="544" y="444" class="t l" text-anchor="end">9 件</text><line x1="414" y1="454" x2="544" y2="454" class="rule"/><text x="414" y="476" class="t s">读、看结构</text><text x="414" y="496" class="t s">生成、润色</text><text x="414" y="516" class="t s">按规范排版</text><text x="414" y="536" class="t s">公式读成 LaTeX</text><text x="414" y="558" class="t sea" font-size="12.5">＋ 找字</text><rect x="570" y="418" width="158" height="150" rx="10" class="card"/><text x="584" y="444" class="t h" font-size="16">文字</text><text x="714" y="444" class="t l" text-anchor="end">4 件</text><line x1="584" y1="454" x2="714" y2="454" class="rule"/><text x="584" y="476" class="t s">txt（猜编码）</text><text x="584" y="496" class="t s">Markdown</text><text x="584" y="516" class="t s">EPUB</text><text x="584" y="536" class="t s">字幕</text><text x="584" y="558" class="t sea" font-size="12.5">＋ 找字</text><rect x="740" y="418" width="158" height="150" rx="10" class="card"/><text x="754" y="444" class="t h" font-size="16">表格</text><text x="884" y="444" class="t l" text-anchor="end">3 件</text><line x1="754" y1="454" x2="884" y2="454" class="rule"/><text x="754" y="476" class="t s">Excel、CSV</text><text x="754" y="496" class="t s">Numbers</text><text x="754" y="516" class="t s">读、查</text><text x="754" y="558" class="t sea" font-size="12.5">＋ 找字</text><rect x="910" y="418" width="170" height="150" rx="10" class="ghost"/><text x="924" y="444" class="t h dim" font-size="16">空着的工作台</text><text x="924" y="476" class="t l">PPT</text><text x="924" y="496" class="t l">图片</text><text x="924" y="516" class="t l">Word 的批注和表格</text><text x="924" y="536" class="t l">Excel 的改与建</text><text x="924" y="558" class="t l">还没做</text><rect x="60" y="590" width="1000" height="158" rx="10" class="gold"/><text x="80" y="618" class="t h" font-size="16">地基：engine-core，每个工作台都踩在它上面</text><text x="80" y="642" class="t h" font-size="13.5">工具说明书</text><text x="184" y="642" class="t s">每件工具写清：做什么、要什么、花不花钱、要不要先问</text><text x="80" y="667" class="t h" font-size="13.5">同一种「找」</text><text x="184" y="667" class="t s">简体繁体、被换行拆开的词、扫描页，都找得到；给出原文和位置</text><text x="80" y="692" class="t h" font-size="13.5">花钱的规矩</text><text x="184" y="692" class="t s">超过门槛才停下问；每一笔记在同一本账上</text><text x="80" y="717" class="t h" font-size="13.5">随时能停</text><text x="184" y="717" class="t s">调用方说停，正在跑的就停</text><text x="700" y="642" class="t l">还有</text><rect x="700" y="652" width="82.5" height="24" rx="12.0" class="chip"/><text x="741.25" y="668.5" class="t c" text-anchor="middle" font-size="12.5">认文字编码</text><rect x="790.5" y="652" width="107.5" height="24" rx="12.0" class="chip"/><text x="844.25" y="668.5" class="t c" text-anchor="middle" font-size="12.5">段落的稳定编号</text><rect x="906.0" y="652" width="45.0" height="24" rx="12.0" class="chip"/><text x="928.5" y="668.5" class="t c" text-anchor="middle" font-size="12.5">清理</text></svg></div>
+    <figcaption>柜台有三条规矩：没带密钥的，花钱的工具（Mathpix 识别公式、Tavily 搜索）不开；只碰来客点名的那几份文件；页图、新文件这类大件写进文件夹，交回路径。</figcaption>
+  </figure>
+  <div class="legend">
+    <span><i style="background:var(--sea-fill);border-color:var(--sea-line)"></i>柜台这条路（运行时，随装随新）</span>
+    <span><i style="background:var(--rose-fill);border-color:var(--rose)"></i>内部通道（编译进 App，钉版本）</span>
+    <span><i style="background:var(--gold);border-color:var(--gold-line)"></i>地基（所有引擎共用）</span>
+    <span><i style="border-color:var(--ink3);border-style:dashed"></i>还没做</span>
+  </div>
+</section>
+
+<section>
+  <div class="sec-head">
+    <h2>一次调用怎么走</h2>
+    <p>拿「在一篇论文里找一句话」举例。模型从头到尾没见过文件的真实路径，Pith 在中间换了两次。</p>
+  </div>
+  <figure>
+    <div class="scroll"><svg viewBox="0 0 1120 330" role="img" aria-label="一次 pdf_find 调用的来回：你提问，模型选工具，Pith 换成真实路径并限定文件，engine 命令办完就退，结果带页码回到回答里" style="min-width:873px"><rect x="20" y="40" width="196" height="96" rx="10" class="card"/><circle cx="42" cy="62" r="11" class="n"/><text x="42" y="66.5" class="t nn" text-anchor="middle" font-size="12.5">1</text><text x="62" y="67" class="t h" font-size="15">你</text><text x="36" y="96" class="t s">问：论文里哪儿</text><text x="36" y="115" class="t s">讲了随机森林？</text><path d="M218 88 L244 88" class="a-sea" fill="none"/><polygon points="244,88 235.8,91.7 235.8,84.3" class="a-sea head"/><rect x="246" y="40" width="196" height="96" rx="10" class="card"/><circle cx="268" cy="62" r="11" class="n"/><text x="268" y="66.5" class="t nn" text-anchor="middle" font-size="12.5">2</text><text x="288" y="67" class="t h" font-size="15">模型</text><text x="262" y="96" class="t s">决定用 pdf_find，</text><text x="262" y="115" class="t s">文件写成 PDF-12</text><path d="M444 88 L470 88" class="a-sea" fill="none"/><polygon points="470,88 461.8,91.7 461.8,84.3" class="a-sea head"/><rect x="472" y="40" width="196" height="96" rx="10" class="card"/><circle cx="494" cy="62" r="11" class="n"/><text x="494" y="66.5" class="t nn" text-anchor="middle" font-size="12.5">3</text><text x="514" y="67" class="t h" font-size="15">Pith</text><text x="488" y="96" class="t s">把 PDF-12 换成真实</text><text x="488" y="115" class="t s">路径，只放行这一份</text><path d="M670 88 L696 88" class="a-sea" fill="none"/><polygon points="696,88 687.8,91.7 687.8,84.3" class="a-sea head"/><rect x="698" y="40" width="196" height="96" rx="10" class="sea"/><circle cx="720" cy="62" r="11" class="n"/><text x="720" y="66.5" class="t nn" text-anchor="middle" font-size="12.5">4</text><text x="740" y="67" class="t h" font-size="15">engine 命令</text><text x="714" y="96" class="t s">起一个进程，</text><text x="714" y="115" class="t s">办完就退</text><path d="M896 88 L922 88" class="a-sea" fill="none"/><polygon points="922,88 913.8,91.7 913.8,84.3" class="a-sea head"/><rect x="924" y="40" width="196" height="96" rx="10" class="house"/><circle cx="946" cy="62" r="11" class="n"/><text x="946" y="66.5" class="t nn" text-anchor="middle" font-size="12.5">5</text><text x="966" y="67" class="t h" font-size="15">PDF 工作台 + 地基</text><text x="940" y="96" class="t s">取出每页的字，</text><text x="940" y="115" class="t s">抹平写法再比对</text><rect x="924" y="206" width="196" height="96" rx="10" class="plain"/><circle cx="946" cy="228" r="11" class="n-coral"/><text x="946" y="232.5" class="t nn" text-anchor="middle" font-size="12.5">6</text><text x="966" y="233" class="t h" font-size="15">交回</text><text x="940" y="262" class="t s">第 7 页，命中的原文，</text><text x="940" y="281" class="t s">它在页上的位置</text><rect x="472" y="206" width="196" height="96" rx="10" class="plain"/><circle cx="494" cy="228" r="11" class="n-coral"/><text x="494" y="232.5" class="t nn" text-anchor="middle" font-size="12.5">7</text><text x="514" y="233" class="t h" font-size="15">换回编号</text><text x="488" y="262" class="t s">结果里的路径</text><text x="488" y="281" class="t s">换回 PDF-12</text><rect x="246" y="206" width="196" height="96" rx="10" class="plain"/><circle cx="268" cy="228" r="11" class="n-coral"/><text x="268" y="232.5" class="t nn" text-anchor="middle" font-size="12.5">8</text><text x="288" y="233" class="t h" font-size="15">写回答</text><text x="262" y="262" class="t s">回答里的 [1] 点开，</text><text x="262" y="281" class="t s">阅读器翻到第 7 页</text><path d="M1022.0 136 L1022.0 204" class="a-coral" fill="none"/><polygon points="1022.0,204 1018.3,195.8 1025.7,195.8" class="a-coral head"/><path d="M922 254 L670 254" class="a-coral" fill="none"/><polygon points="670,254 678.2,250.3 678.2,257.7" class="a-coral head"/><rect x="743.0" y="233" width="106.0" height="20" class="lbg"/><text x="796.0" y="246" class="t l" text-anchor="middle">经过柜台原路回去</text><path d="M470 254 L444 254" class="a-coral" fill="none"/><polygon points="444,254 452.2,250.3 452.2,257.7" class="a-coral head"/><path d="M244 254 L150 254 L118 138" class="a-coral" fill="none"/><polygon points="118,138 123.7,144.9 116.6,146.9" class="a-coral head"/></svg></div>
+    <figcaption>去程五步（蓝），回程三步（珊瑚）。第 4 步每次都是新起的进程，办完就退，机器上没有一直开着的服务。</figcaption>
+  </figure>
+</section>
+
+<section>
+  <div class="sec-head">
+    <h2>为什么合成一个</h2>
+    <p>以前每个引擎一个仓库，地基一动，上面一串都要跟着发版、改版本号、重装。</p>
+  </div>
+  <figure>
+    <div class="scroll"><svg viewBox="0 0 1120 350" role="img" aria-label="合并前后对比：以前地基改一处要六个仓库发版、三个 App 改钉；现在发一个版本、重装一次命令行" style="min-width:873px"><text x="40" y="30" class="t big">以前：八个仓库</text><rect x="40" y="46" width="150" height="56" rx="10" class="gold"/><text x="115" y="79" class="t h" text-anchor="middle" font-size="14">地基改一处</text><rect x="250" y="46" width="150" height="42" rx="10" class="card"/><text x="325" y="72" class="t s" text-anchor="middle" font-size="13">PDF 发一版</text><path d="M190 74 L220 74 L220 67 L248 67" class="a" fill="none"/><polygon points="248,67 239.8,70.7 239.8,63.3" class="a head"/><rect x="250" y="100" width="150" height="42" rx="10" class="card"/><text x="325" y="126" class="t s" text-anchor="middle" font-size="13">网页 发一版</text><path d="M190 74 L220 74 L220 121 L248 121" class="a" fill="none"/><polygon points="248,121 239.8,124.7 239.8,117.3" class="a head"/><rect x="250" y="154" width="150" height="42" rx="10" class="card"/><text x="325" y="180" class="t s" text-anchor="middle" font-size="13">Word 发一版</text><path d="M190 74 L220 74 L220 175 L248 175" class="a" fill="none"/><polygon points="248,175 239.8,178.7 239.8,171.3" class="a head"/><rect x="250" y="208" width="150" height="42" rx="10" class="card"/><text x="325" y="234" class="t s" text-anchor="middle" font-size="13">文字 发一版</text><path d="M190 74 L220 74 L220 229 L248 229" class="a" fill="none"/><polygon points="248,229 239.8,232.7 239.8,225.3" class="a head"/><rect x="250" y="262" width="150" height="42" rx="10" class="card"/><text x="325" y="288" class="t s" text-anchor="middle" font-size="13">表格 发一版</text><path d="M190 74 L220 74 L220 283 L248 283" class="a" fill="none"/><polygon points="248,283 239.8,286.7 239.8,279.3" class="a head"/><rect x="470" y="80" width="170" height="46" rx="10" class="card"/><text x="555" y="108" class="t s" text-anchor="middle" font-size="13">Peck 改、重装</text><path d="M400 175 L436 175 L436 103 L468 103" class="a" fill="none"/><polygon points="468,103 459.8,106.7 459.8,99.3" class="a head"/><rect x="470" y="150" width="170" height="46" rx="10" class="card"/><text x="555" y="178" class="t s" text-anchor="middle" font-size="13">Pith 改、重装</text><path d="M400 175 L436 175 L436 173 L468 173" class="a" fill="none"/><polygon points="468,173 459.8,176.7 459.8,169.3" class="a head"/><rect x="470" y="220" width="170" height="46" rx="10" class="card"/><text x="555" y="248" class="t s" text-anchor="middle" font-size="13">Pomelo 改、重装</text><path d="M400 175 L436 175 L436 243 L468 243" class="a" fill="none"/><polygon points="468,243 459.8,246.7 459.8,239.3" class="a head"/><text x="40" y="320" class="t l" font-size="13">一处小改 = 发 6 个版本、改 3 个 App（12 月 1 日真发生过一次）</text><line x1="690" y1="20" x2="690" y2="330" class="rule"/><text x="730" y="30" class="t big sea">现在：一个仓库</text><rect x="730" y="46" width="150" height="56" rx="10" class="gold"/><text x="805" y="79" class="t h" text-anchor="middle" font-size="14">改任何一处</text><rect x="730" y="140" width="150" height="56" rx="10" class="sea"/><text x="805" y="164" class="t h" text-anchor="middle" font-size="14">发一个版本</text><text x="805" y="184" class="t s" text-anchor="middle">重装一次 engine</text><path d="M805 102 L805 138" class="a-sea" fill="none"/><polygon points="805,138 801.3,129.8 808.7,129.8" class="a-sea head"/><rect x="930" y="126" width="160" height="84" rx="10" class="card"/><text x="1010" y="152" class="t h" text-anchor="middle" font-size="14">Pith、Pomelo</text><text x="1010" y="174" class="t s" text-anchor="middle">重开一下就有新工具</text><text x="1010" y="192" class="t s" text-anchor="middle">不改代码、不重装 App</text><path d="M880 168 L928 168" class="a-sea" fill="none"/><polygon points="928,168 919.8,171.7 919.8,164.3" class="a-sea head"/><rect x="730" y="236" width="360" height="64" rx="10" class="plain"/><text x="746" y="260" class="t s">只有 App 自己直接调的那部分（阅读器、入库、抓取）</text><text x="746" y="280" class="t s">要用新能力时，才改一行版本号</text><text x="730" y="320" class="t l" font-size="13">一处小改 = 发 1 个版本、装 1 次</text></svg></div>
+    <figcaption>左边是合并前的连锁反应，右边是现在。</figcaption>
+  </figure>
+</section>
+
+<section>
+  <div class="sec-head"><h2>四个词</h2></div>
+  <div class="notes">
+    <div class="note"><b>工具</b><span>模型能点名用的一个动作，名字是「引擎_动作」，比如 <code>pdf_read</code>、<code>word_find</code>。现在一共 39 件。</span></div>
+    <div class="note"><b>说明书（清单）</b><span>每件工具的一页纸：什么时候用、要哪些参数、结果长什么样、会出什么错、花不花钱。<code>engine list</code> 打印的就是它的目录。</span></div>
+    <div class="note"><b>钉版本</b><span>App 在自己的配置里写死「我用 agent-engine 的 v1.0.0」。只管内部通道那条路。</span></div>
+    <div class="note"><b>找字</b><span>五个引擎都有一件 <code>_find</code>，问法和答法一样：给一句话，交回原文、前后几十个字和位置（第几页、第几段、哪个单元格）。</span></div>
+  </div>
+</section>
+
+<footer>照 agent-engine 仓库 2026-12-02 的 README、CLAUDE.md 和 <code>engine list</code> 画的。</footer>
+
+</main>
+</body>
+</html>

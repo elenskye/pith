@@ -109,7 +109,7 @@
 
 ## 规则 10：改用到的引擎（2026-11-27 用户定；2.0.0 起是 agent-engine）
 
-- 引擎都在 `../agent-engine`（2.0.0 起一个公开仓库、一个版本号、一个 tag，`decisions/0053`）。模型用的工具走装好的 `engine` 命令（`src-tauri/src/engines.rs`，重装就有新工具）；程序自己调的（阅读器、入库、抓取）照旧在 `src-tauri/Cargo.toml` 里钉它的包。Pith 的会话可以直接改它、照那边的规矩提交和打 tag，不用另开会话、不用先问；动之前读它的 `CLAUDE.md`、`HANDOFF.md`、`ROADMAP.md`。
+- 引擎都在 `../agent-engine`（2.0.0 起一个公开仓库、一个版本号、一个 tag，`decisions/0053`）。模型用的工具走装好的 `engine` 命令（`src-tauri/src/engines.rs`，重装 `engine`、重开 Pith 就有新工具）；程序自己调的（阅读器、入库、抓取）照旧在 `src-tauri/Cargo.toml` 里钉它的包。Pith 的会话可以直接改它、照那边的规矩提交和打 tag，不用另开会话、不用先问；动之前读它的 `CLAUDE.md`、`HANDOFF.md`、`ROADMAP.md`。
 - 细则（改已有接口两个 App 同一轮改好、版本号、开发时怎么指本机路径、push 先后）见 agent-engine `CLAUDE.md`「二」「三」。
 - **引擎的会话来改 Pith**（2026-12-01 用户定）：agent-engine 的会话可以直接改 Pith：改钉、跟着改调用的代码、优化接口，不用另开会话。必读本文件，照这里的规矩做（检查、Git、HANDOFF、正式版）。版本是规则 7 的例外，不用先问程度：Pith 正在做某一版就算进那一版；没在做新版时算补丁号（如 1.3.0 → 1.3.1），照规则 7 做完自动装正式版（钉的 tag 要已经推上 GitHub，没推先用 `[patch]` 指本机路径提交，正式版等推了、换回钉 tag 再装）。要给 Pith 加功能、改界面和用户看得见的行为，照旧先问。
 - **统一钉最新版本**（同上）：钉 agent-engine 最新的 tag；开了哪些 feature、用哪些包写在 `docs/architecture.md`「引擎」那一节。装正式版前确认装好的 `engine` 不比钉的旧（`agent-engine/scripts/install.sh`）。

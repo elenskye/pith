@@ -23,7 +23,7 @@ if [ "${1:-}" = "--build" ]; then
   rm -rf "$DST/dist"
   cp -R "$TMP/web/dist" "$DST/dist"
   cp "$TMP/web/package.json" "$DST/package.json"
-  printf 'kit: Pith 自己的 PDF 阅读器套件（源码 source/，源自 engine-pdf v1.0.3 的 web/）\n' >"$DST/VERSION"
+  printf '%s\n' 'kit: Pith 自己的 PDF 阅读器套件（源码 source/，源自 engine-pdf v1.0.3 的 web/，那边的提交 d492058；之后只在这里改）' >"$DST/VERSION"
   sums
   echo "阅读器套件编译好了：$DST/dist"
   exit 0

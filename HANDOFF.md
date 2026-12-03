@@ -1,173 +1,43 @@
 # HANDOFF — 交接记录
 
-> 规则：每轮开发结束必须更新本文件（`CLAUDE.md` 规则 1）。只写当前状态，历史看 git。
+> 规则：每轮开发结束必须更新本文件（`CLAUDE.md` 规则 1）。只写当前状态；做过什么看 `ROADMAP.md`「做完的」、`docs/decisions/` 和 git。
 
-## 现在：2.0.0 第 1 期（= agent-engine 第 3 期）做完（2026-12-02），等你推 agent-engine、说「进入下一期」；正式版还是 1.3.5
+## 现在（2026-12-03）
 
-### 2.0.0 第 1 期：清场、接 agent-engine（12-02）
+- **在做 2.0.0**（Peck 并进 Pith、引擎合成 agent-engine，计划全在 `docs/decisions/0053`，分期在 `ROADMAP.md`）。**第 1 期（清场、接 agent-engine）和它的审核补修都做完、提交了**；第 2 期（项目和初始化）没开始，等你说「进入下一期」。正式版还是 **1.3.5**（2.0.0 第 4 期做完才装）。
+- **引擎**：agent-engine **1.0.1**（`v1.0.1` 打在本机，等你推）；装着的 `engine` 是 1.0.1。Pith 钉的**还是本机路径**（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml` 里 `path = "…/agent-engine/…"`），你推了以后换成钉 tag，见「下一轮」第 1 条。
+- **路径**：仓库在 `~/Documents/Forge/pith`（以前 `~/Documents/GitHub/`）；`Studio/` 是 Agent 的常用工作区，`Sandbox/` 放测试材料，API Key 在 `~/Documents/Sandbox/personal-api-key/`（每家一个文件）。脚本找旁边的仓库都用相对路径。
 
-- **清场**（你看过清单、点了头）：Peck.app、Peck 和 Peck Dev 的数据、四家 CLI（claude、codex、muse、grok 和 `bin`）、`~/.config/muse`、`~/.grok`、Peck 的测试项目、Peck 源码的 target / node_modules / dist，都挪进废纸篓 `peck-cleanup-2026-12-02/`（14 GB），没清空。`personal-cli-studio` 只剩 `cli/README.md` 和 `peck/` 源码（第 9 期整个删）。
-- **gcloud** 挪到本仓库根 `gcloud/`（不进 Git，`.gitignore` 加了）；`~/.zshrc` 第 66 行的 PATH 改指这里（你让我改的），`which gcloud`、`gcloud --version`、ADC 都对。Vertex 找 gcloud 多了这个位置（`gateway/vertex.rs`）。
-- **版本 2.0.0**：`package.json`、`src-tauri/Cargo.toml`、`tauri.conf.json`。
-- **改钉 agent-engine**：`src-tauri/Cargo.toml` 里 engine-core、engine-pdf（pdfium、fake）、engine-web（render）、engine-txt **暂时是本机路径** `../../agent-engine/…`（GitHub 上还没有这个仓库，`[patch]` 也会去连、报错）。你推了 `v1.0.0` 以后换成 `git = "https://github.com/elenskye/agent-engine", tag = "v1.0.0"`、`cargo update`、再跑 `pnpm check`。PDFium 克隆改指 agent-engine 的 `local/pdf/pdfium/`。
-- **对话里的引擎工具改成运行时读**（`src-tauri/src/engines.rs`）：第一次要用时读一次 `engine tools`，调用时起 `engine call --json --context -`（engine-core 的 `runtime`），重装 `engine` 下一段对话就有新工具，Pith 不用动。
-  - **我自己定的**：只给不改文件的（`effects.writes = none`）；整个 `web` 引擎不给（Pith 的联网插件自己管快照和 W 编号）；各引擎的工具挂到插件（pdf → PDF，txt → 文件，word → Word，excel → 表格）；模型写 `PDF-12`、`FILE-3`，Pith 换成真实路径、只让引擎读这几份，结果里的路径换回编号；Mathpix 先免费报价、按 Pith 的月上限拦，引擎要问时走确认；`engine` 没装或比 1.0.0 旧就不给这些工具。知识库检索带的页图照旧在 Pith 里画（编进来的 engine-pdf）。
-  - 子代理拿到的工具清单因此多了 `pdf_fields`、`pdf_objects`（引擎新给的只读工具）。
-  - **设置 › API 接口 › 其他**最后一行「engine」：圆点、版本 · 工具数；没装时写安装命令。
-- **阅读器套件存在 Pith**：源码在 `src/vendor/engine-pdf-web/source/`（engine-pdf v1.0.3 的 `web/`），`scripts/engine-web.sh` 默认只核对 `SHA256SUMS`，`--build` 从源码编（编出来和原来的 dist 一样）。
-- **文档**：`CLAUDE.md` 规则 4（Peck、gcloud）、规则 10（agent-engine、`engine` 命令、装之前核对版本）；`docs/architecture.md`「引擎」一节；`THIRD_PARTY.md` 加「2.0.0 引擎合并成 agent-engine」。
-- **验证**：`pnpm check` 全过（Pith 主包 Rust 426 个过、38 个默认忽略，前端 30 个过）；对话工具的测试真经装好的 `engine` 调（读页、找字、Mathpix 按月上限拦、只能读这次的文件）。`tsconfig.json` 排除了阅读器套件的源码（它有自己的 tsconfig）。设置里 engine 那行在 `?mock` 预览里看过（1.0.0 · 31）。没用真模型跑一遍对话。
-- **Pomelo 1.3.0** 同一轮做了（交接在 Pomelo `HANDOFF.md`），agent-engine 的 `HANDOFF.md` 写了这一期。
+## 第 1 期留下的样子
 
-### agent-engine 第 1、2 期（12-02）
+细节在 `0053`（计划）、`0054`（审核和补修）、`docs/architecture.md`「引擎」。接手要知道的：
 
-合并成一个仓库、一个 `engine` 命令，细节在 `~/Documents/GitHub/agent-engine/HANDOFF.md` 和它的 `CHANGELOG.md`。和 Pith 有关的两条：经命令行时网页工具的缓存只在一次调用里有效（Pith 不给模型 `web_*`，不受影响）；engine-web 读存下网页时前 4 KB 末尾落在汉字中间会崩的 Bug，这次改钉一起带上了修好的。
+- **清场**：Peck.app、它的数据、四家 CLI、残留的缓存都进了废纸篓（没清空）；`../personal-cli-studio` 只剩 `peck/` 源码，第 9 期整个删（删之前给你看清单）。gcloud 在本仓库根 `gcloud/`（不进 Git），`~/.zshrc` 第 66 行的 PATH 指这里。
+- **对话里的引擎工具是运行时读的**（`src-tauri/src/engines.rs`）：第一次要用时读 `engine tools`，调用时起 `engine call`；重装 `engine`、重开 Pith 就有新工具。只给不改文件的；整个 `web` 引擎不给（联网插件自己管快照）；花钱的只给 `pdf_mathpix`（先报价、按月上限拦）；模型写 `PDF-12`、`FILE-3`，Pith 换成真实路径、只让引擎读这几份。清单没读成不记死（10 秒后再试），一次调用最长 10 分钟；`engine` 不在时系统提示不提它的工具。
+- **程序自己调的**（阅读器、入库、抓取、页图）照旧编进 App：engine-core、engine-pdf（pdfium、fake）、engine-web（render）、engine-txt；`Cargo.lock` 里引擎各只有一份。
+- **阅读器套件是 Pith 自己的一份**：`src/vendor/engine-pdf-web/`（源码在 `source/`），`scripts/engine-web.sh` 核对 `SHA256SUMS`，改了源码跑 `--build`。
+- **设置 › API 接口 › 其他**最后一行「engine」：圆点、版本 · 工具数。
+- **两张架构图**（云端，私有）：[agent-engine](https://claude.ai/artifact/XhuK2RpQ5fzCxeYzWjVtf5)、[Pith 2.0.0 完全体](https://claude.ai/artifact/ViJ2Y5V68JRkYhrjoZiC5M)；源文件 `docs/diagrams/`（要改直接改 HTML）。
 
-### 2.0.0 计划这两轮（12-02，只做了提问、问卷和文档，没改代码）
+## 测试
 
-- **方向**：Peck 退场、并进 Pith（项目 = 文件夹 + 对话，初始化，交接，知识库只读层和暂存箱，「编码」角色）；任何项目不再调用 Coding CLI；八个引擎仓库合成公开的 `agent-engine`（MIT、不带历史、全中文），模型用的工具从本机命令行 `engine` 来，程序自己调的照旧编译。
-- **怎么定的**：问卷前三轮提问，问卷（45 题，你 12-02 交了），问卷后五轮提问（答案之间顶着的、留了缺口的 19 个点，加你中途问的 Python）。全部结论在 `0053`：「站主定的」六张表、「Agent 定的」、「分期」。
-- **分期**：agent-engine 1.0.0 三期（合并 → 命令行 → 两个 App 改钉）→ Pith 2.0.0 十期（清场接引擎 → 项目和初始化 → 交接 → 只读层和暂存箱 → 技能格式和 ASK 卡 → 项目工具 → 编码角色 → 原型和提示词库 → 收口 → 验收）。第 4、7 期做完各装一次正式版（规则 7 的例外，只这一版）。表在 `ROADMAP.md`。
-- **和我的建议不同、照你的来的**：ASK 卡进 2.0.0；已有的文件夹只挂上；只有 Code 类用 Git；交回来、整理暂存箱都要你下命令（`/takeover`、`/organize`）；外面的 Agent 能拿原件（克隆进项目）、不能用花钱的工具；沙箱默认联网、装依赖不问；Pith 不带 Python 和 uv，用本机的环境、每个项目自己的环境；不做项目记忆、按项目花费、定时任务；Git Plan 只把规则写进 `CLAUDE.md`、模型自己提交；初始化入口只有 `/init` 和自然语言，设置里加一页「项目」；引擎不带历史、旧文件夹合并完马上删；Peck 的提示词不导出。
-- **改了的文档**：`0053`（新）；`0049`、`0050`、`0047`、`0034`、`0035` 开头的状态；`docs/decisions/README.md`；`ROADMAP.md`（路线整段换了）；`CLAUDE.md` 规则 4 加一条「不调用 Coding CLI」（规则 9、10 里的路径等合并完再改）；`docs/questionnaire/README.md`。引擎总仓库 `../personal-engine-studio` 加了一份 `0018` 指过来、`ROADMAP.md` 开头写明旧计划停了。
-- **没改的**：`docs/requirements.md`、`architecture.md`、`schema.md` 还是 1.3.5 的样子，各期做到哪改到哪，第 9 期对齐。
-- **检查**：只改了文档，`pnpm check` 没跑。
-- **提交**：Pith `a6f3aaf v2.0.0: planning questionnaire for peck merge and agent-engine`、`v2.0.0: plan for peck merge and agent-engine`（这一笔）；`personal-engine-studio` 一笔 `plan: merge into agent-engine`（那个仓库只在本机、不推）。
-
-### 1.3.5 这一轮（你定的程度：小幅优化、Bug 修复）
-
-**两条新规则**（优先级最高）：写进 `CLAUDE.md` 规则 0 和 `docs/decisions/0052`：界面不写说明文字（非写不可的几个字，能用图形就用图形）；交互极简（存好就收起、Esc 或 × 退出，不再点「算了」；只有删了找不回、花钱、改你的文件才问）。记忆里也记了。
-
-**照规则过了全部界面**（三路并行：设置页我改，文献库 / 对话 / 知识库 / 阅读器一个代理，三个旧技能页和导入一个代理，我复核过）：
-- 设置十页：页头的介绍句、各块的说明段、勾选框后面的小字、长占位符、确认框正文都去掉；状态改成圆点和数字（Vertex 的「● gcloud ● 登录」、PDF 的锁和坏文件图标）；中国的几家接口名后一个「¥」；钥匙串是常态不写，只标「临时」「文件」。
-- **换密钥**：点「存好」就收起回到那一行（以前要再点「算了」）；Vertex 的项目也一样；模型、预设、汇率、月上限、每回轮数的编辑同样存好即收、Esc 或 × 退出。
-- 事实调查的设置改成改了就存（拿掉「保存设置」「还原」）。成功的提示（「已保存」「已导入」）都不弹了，失败才说。
-- 选预设的下拉不再列备注；预设行里缺密钥的标「缺密钥」，点了去「API 接口」。
-- 角色里「默认知识库」「常用技能」**先不摆出来**：审查发现 Rust 里没人读这两项（只存不用），数据照旧存着。
-- 加密 PDF 的对话框留了五个字「Pith 不记密码」（忘了打不开，属于找不回的事）。
-- 设置左栏：主干照页数算长度（以前写死 470，第十页「外观」挂在枝外面）；窗口矮时左栏能滚。
-
-**文献库的标签树**：两指滑叫不出来，原因是 1.2.0 第 6 期给 `.lib` 加了 `overflow: clip`、面板藏在右边让它「宽过窗口」，滑动的判断把它当成能横滚的地方吞了。改成只认 `auto`/`scroll`（`src/app/App.tsx`）。
-
-**钥匙串一次授权**（照 Pomelo，`src-tauri/src/agent/secret.rs`）：所有密钥并进钥匙串里**一个**条目（服务 Pith、账户 `api-keys`），正式版启动时在后台线程读一次，所以装了新版后授权框在打开 App 时弹、只弹一次，不在回答到一半时弹。第一次打开 1.3.5 会把以前一把一个的条目各读一次（**这一次每个旧条目还会各问一次**，macOS 对每个条目单独认、没有一次授权全部的办法；你选了这次逐个点完），并进新条目。
-装完第一版后你说「钥匙串在重复弹出」：就是这 11 个旧条目各问一次。又改了两处，保证以后每次打开只问一次：搬过的旧条目**不删**（删别的版本写的条目钥匙串可能再问一次），新条目里记一项 `_moved` 写明哪些搬过了，以后不再读；第一次被拒的旧条目下次打开再试；清掉的密钥不会从旧条目里搬回来。旧条目留在钥匙串里不碍事，想清理就在「钥匙串访问」里搜 Pith、删 `api-keys` 以外的。
-
-**代码审查**（三个只读代理：Rust 数据层、Rust 模型与计费、前端；共 20 处，每处我读代码核过再改）：
-- 数据：永久删掉附件时，种过它的知识库材料改成「附件没了」、块和本机文件跟它摘开（附件 id 会被下一个新附件重用，以前材料会被新 PDF 的字盖掉、引用打开别的 PDF）；清空回收站时子附件和它的文献都在回收站会整批回滚，修了；恢复备份后知识库、概念研究的按词索引整个重建；种多本 EPUB 只做一份「导入前」备份（以前每本一份、还把这批开头那份挤掉）；PDF 搜索摘要遇到「İ」会 panic 把数据库锁弄坏，修了。
-- 计费：并行请求（子代理、联网）先按最坏情况**占住**月上限里的钱，结束放回（以前几路各查各的，能冲过上限好几倍）；Word 排版改走网关查上限、记账，按预设模型的价和它真发的输出上限（以前按写死的 Claude 价、48K 查，实际发的是模型最大输出），确认框写真的接口（以前写死 Anthropic）；删正在回答的对话先停下；流 10 分钟没一个字就断（以前能挂 30 分钟），整次最长 3 小时（以前 30 分钟会截断慢的长回答）；等回应超时不再重发（可能重复计费）；停了、断了按字数和时长取大的估（思考不回字的那段也计费）；Kimi 的用量在最后一块的 choices 里，以前记成 0；接口一点用量都不报时按估计记；Gemini 编的工具调用 id 每次回答都从 1 起会重复，改成各次不同。
-- 前端：书的页面里提问会先拿书名开一段对话、问题被拒掉还丢字（还白花一次），改成拿这一句开对话；发不出去时输入框把字放回；接着问时勾的知识库以前不生效，现在随这一句改掉这段对话的；概念研究跑完时这一屏没开着会一直显示「在跑」，改成在跑时轮询；导入以后标签树、⌘K 不刷新；种文件夹时弹窗能被关掉、停不下来；输入法选字的回车会提前发出去（看 keyCode 229）。
-- **没修**：整库导出不含知识库的本机文件、网页快照、调查和概念研究的来源文件（以前就记在「已知」里，要改导出格式，放以后）。**修了一半**：点停时连接要等下一行才断，这段时间对方可能还在算——估计里按时长补了，连接本身没提前断。
-
-### 测试
-
-- `pnpm check` 全过（Rust 637 个过、43 个默认忽略；前端类型检查、30 + 29 个前端测试）。
-- 新加的测试：钥匙串一个条目（旧条目搬进来、拒了的留着下次再搬、搬过的旧条目不再读、每次打开只读一次、清掉的不搬回来、读一次以后不再碰钥匙串、拒了不能拿空的盖掉）；清空回收站父子都在 + 知识库摘开；「İ」摘要；并行占上限；Kimi choices 里的用量；Gemini 两次回答的 id 不同。
-- `?mock` 里点过：标签树两指右滑出现、左滑收起；换密钥存好即收；设置十页都能打开、主干到「外观」下面。
-- **正式版真窗口验收**（整屏控制，我做的）：设置左栏主干长到「外观」下面；API 接口页没有说明文字、中国的几家带 ¥；文献库两指往右滑长出标签树、往左滑收起；首页换成最便宜的「轻快 · Ember」问「只回一个字：好」，回了「好」，**$0.0008**，发的时候钥匙串没再问（启动时读过了），问完把输入框下面的预设换回「日常 · Flash Max」；退出再打开同一版，**一次也没问**。你的对话历史里多了这一段「只回一个字：好」，不要可以删。
-- 钥匙串：第一版装上时 11 个旧条目各问一次（你逐个点完了），合成一个条目；修好的一版装上后问了一次（`api-keys`）；同一版再打开不问。旧条目 `anthropic-api-key` 还在钥匙串里（上一版删它时没删掉），新版不会再读它。
-
-### 提交
-
-- `b5560e5 v1.3.5: ui without explanations, one-step edits, audit fixes, one keychain prompt`（规则、`0052`、全部界面、审查修复、钥匙串一个条目）
-- `0126d20 v1.3.5: keep note text when saving fails`（种笔记存不进时不关弹窗）
-- `b3ff69e v1.3.5: one keychain prompt per launch, keep moved items`（旧条目不删、记下搬过的；拒过的下次再试）
-- 本文件的最后一次更新另有一个提交。正式版装的是 `b3ff69e`。
-
-### 1.3.4 预设制（`docs/decisions/0051`，取代 `0041` 的模型那一半）
-
-你推翻了「每家一份模型清单、每个模型各定思考」：所有调用模型的地方只选**预设**。提问定的：1.3.4 一轮做完；旧流程（事实调查、概念研究、Word 排版）一起改；推荐模型 = 你的 7 个 + Fable 5.2 + Haiku 5.5 + Kimi K3.1 Pro（走 Kimi 自己的接口）；Step-5 保留、说明照数据改；新接口的自带搜索一起接；各处默认「日常 · Flash Max」、子代理和联网搜索「轻快 · Ember」；中国的模型一律人民币、走中国站。
-
-- **设置分三页**：「API 接口」（十个接口和 Tavily、Mathpix 的密钥，只管存取和更新）、「模型预设」（模型 → 预设 → 用在哪）、「用量与费用」（月上限、一回最多几轮、最近几笔）。设置从八页变十页。
-- **模型**手填：接口、接口里的名字、显示名、最大输入、最大输出、思考（一直想 / 能关 / 不想）和认的强度、看图、币种和价（入 / 出 / 缓存读，可再填一档长提示价）。推荐的十个先填好（价、上限、出处在 `0051`）。人民币按 1 美元 = 7.1 元折美元记账（「模型预设」里改）。
-- **预设** = 模型 + 想不想、想多深 + 说明；**用在哪**八格：对话、子代理、联网搜索、导入文献库、事实调查两步、概念研究、Word 排版。角色改成选预设；输入框下面换的是「对话」那一格（一层的下拉，每项写模型、强度、价、说明）。
-- **十个接口**：新加 Meta（Responses）、阿里云百炼（北京）、阶跃星辰（中国站）、Kimi（中国站）、OpenRouter（后四家 Chat Completions 的方言，`gateway/chat.rs`）。各家思考开关、放回、缓存字段、Meta 的 `phase`、Kimi 的 `strict: false`、OpenRouter 照 `usage.cost` 记账都在 `0051` 的表里。
-- **联网**：先用对话的模型所在接口自带的搜索（挑这个接口上最便宜的预设来搜）；新加阿里云、Meta 的 Responses 网页搜索，阶跃、Kimi 的搜索接口，OpenRouter 的 web 插件；DeepSeek 没有，用「联网搜索」那格的预设的，再不行 Tavily。
-- **旧流程**经网关发预设（`gateway/port.rs`）：要 JSON 的能约束就约束（Anthropic 要每个对象写 `additionalProperties: false`，网关补上），不能的靠提示词，读回来照旧核对。拿掉了排版的 Claude 客户端、事实调查的 OpenAI 兼容客户端、刷新模型清单（`discover`）。
-- **升级**：第一次打开填好推荐的模型、预设和默认；以前存的「默认模型」「每个模型的思考」「刷新拿到的模型」不再读；1.3.3 以前清单里的 Opus、Sonnet、Astra、Sol、Luna、V4 Pro、Carbon、Argon、3.8 Flash、Flash Lite 不再预置（要用在「模型预设」里加）。角色里以前写的模型名不认，跟「对话」那一格。
-- **engine-core**：最新 v0.5.1，1.3.3 已经钉上（经 engine-pdf v1.0.3、engine-web v0.6.1、engine-txt v0.4.1），`Cargo.lock` 只有这一版，接口没变，不用改。
-
-### 测试
-
-- `pnpm check` 全过（Rust 631 个过、43 个默认忽略——拿掉了两个旧客户端的测试、加了新的；前端类型检查和测试）。
-- 新加的测试：推荐的模型和预设都过自己的检查、人民币折算、改模型名时预设跟着走、有人用的模型和预设删不掉、子代理的接口没密钥时退回对话的；阿里云 / 阶跃 / Kimi / OpenRouter 的 body 和流（思考开关、放回、缓存字段、OpenRouter 的 `reasoning_details` 和 `usage.cost`）；Meta 的 `phase` 和不带工具；四种线协议的 JSON Schema；各接口的搜索怎么挑、正文里列的网址也读；事实调查端到端改走网关（流式、人民币价）。
-- `?mock` 里看了：三页设置、新增模型（存得进）、预设编辑、用在哪、输入框下面的预设下拉（切到「研究主力」生效）。
-- **真接口**（默认忽略的 `gateway::tests::live_presets`、`web::native::tests::live_native_search`，共约 $0.06）：
-  - 工具调用来回（调 add、交回结果、答 42）+ 旧流程要 JSON，都过：GPT-6.1 Terra、DeepSeek V4.1 Flash、Qwen4-Max（阿里云北京）、Claude Fable 5.2、Claude Haiku 5.5、OpenRouter 上的 Muse Ember。Qwen4-Max、Flash 又用 `high` 各跑一次：思考开着、调工具时放回 `reasoning_content`，第二轮都接受。
-  - 真接口上修的两处：阿里云的新密钥里有点号（形状检查放开）；Anthropic 的结构化输出要每个对象写 `additionalProperties: false`（网关补上）。
-  - 搜索：阿里云网页搜索 5 条、OpenRouter web 插件 5 条（模型照「列出来源」写在正文里没挂引用，读正文里的网址）。
-  - **没过 / 没测**：Gemini 4 Hydrogen 一次 503、一次挂着不回；Neon 没有免费层（你的 Google 项目没开计费）。Meta、阶跃、Kimi 没有密钥，只有本机假服务的测试。
-
-### 提交
-
-- `70cdd96 v1.3.4: model presets and ten api interfaces`（代码、`0051`、文档）。
-- `v1.3.4: accept preset providers in research settings`：装完第一版后自查发现的——技能页里存事实调查的设置会被拒（旧的检查还在查计划、执行模型的接口名，现在那两项是预设的接口名，如 `deepseek`），去掉这项检查；真接口测试能指定思考强度。正式版装的是这一版。
-
-### 1.3.3 和之前（简）
-
-- 1.3.3 引擎改钉（engine-word 的会话做的）：engine-core v0.5.1（find 查询那头带横线找不到），engine-pdf v1.0.3、engine-web v0.6.1、engine-txt v0.4.1 跟着改钉。
-
-### 1.3.2：两份 brief 进路线 + 输出上限
-
-你上传了两份 brief（知识库变成工作区、CLI 当工人），加一条「输出上限改成官方最大」。分三轮用提问问了你，计划写进决策文件，1.3.2 当场做完。
-
-**路线（只拟计划，没写代码）**
-
-- **1.9.0 知识库工作区**（`docs/decisions/0049`）：你定的：放 1.9.0；文件夹在数据目录外、英文命名 `~/Pith Workspace/<库的英文短名>/`（开发版 `~/Pith Dev Workspace/`），短名 Pith 起、你能改；App 管一份 Python（uv）；改文件、跑脚本不问，只有装包、联网问；一个库开一次联网就一直开（库的设置里能关）；工作区不进备份和整库导出（快照照样有、能撤销）。
-- **1.10.0 CLI 当工人**（`0050`，补充 `0035`）：你定的：四家都接（第 1 期 Claude Code、Codex，第 2 期 Muse、Grok）；照 Peck 抄进 Pith（不抽引擎）；交出去前给卡、常用的能设成不问；额度用完停下等；「读」用 CLI 先不做。1.6.0 子代理长全时把后端设计成能换。
-- WonderLab、学术研究往后挪两位（1.11.0、1.12.0）。改了 `ROADMAP.md`、`docs/requirements.md`、`docs/decisions/README.md`，`0034`、`0035`、`0047` 的状态行。
-
-**1.3.2 输出上限放到官方最大**（`0048`）
-
-- 对话、子代理这些流式请求不再写死 16,000：照模型清单里官方的最大输出发（思考算在里面），输入很长时让出位置、不超过上下文；上下文不截断。四家现在的模型默认就是整个窗口，不用另开请求头。不流式的小调用照旧。
-- 价格：分档（Haiku 5.5 过 10 万、GPT-6.x 过 27.2 万整条换档）核过没变；新加按日子换价：**Gemini 4 Carbon、Argon 今天（12-01）起 $4 / $20**（之前 $2 / $10），Gemini 3.8 Flash 2027-01-01 起 $1.50 / $7.50，账本照调用那天的价记；DeepSeek V4 Pro 照官方页改成 $1.32 / $3.96（高峰）。
-- 刷新拿到的模型：接口报了上限用接口的，没报的（OpenAI、DeepSeek）照同一系列推断，设置里标「上限推断的」。
-- 一起放开（你选的）：一回最多 **40 轮**（以前 16，设置 › 模型与费用里能改 5–200）；同时跑 **8** 个（子代理和只读工具，以前 3）；子代理各自 **16 轮**（以前 8）；联网搜一次 **20 条**（以前 10）；一次附 **8 张图**（PDF 页图、检索命中的图、网页文中的图，以前 4）。一次回答最多派 12 个子代理、一次请求最多带 16 张图没动。
-- 设置 › 模型与费用：每个模型一行写「最多输出 128K」；「默认模型」下面一行「一回最多查几轮 · 40 轮 · 改」。
-- 月上限的最坏情况检查照旧，所以**这一笔的最坏情况变大了**：Fable 5.2 约 $5.1、Opus 5.5 约 $2.6、GPT-6.2 Astra 约 $5.1、DeepSeek V4 Pro 约 $1.6、Gemini 4 Carbon 约 $1.3（再加输入）。月底剩得少时会早一点挡下来、提示去调高上限。
-
-**每个模型的上限和出处**（2026-12-01 查；详细在 `0048`）
-
-| 模型 | 上下文 | 最大输出 | 出处 |
-| --- | --- | --- | --- |
-| Claude Fable 5.2 / Opus 5.5 / Sonnet 5.5 / Haiku 5.5 | 1,000,000 | 128,000 | Claude API 文档（模型概览；Models API 的 `max_input_tokens`、`max_tokens`） |
-| GPT-6.2 Astra / 6.2 Sol / 6.1 Terra / 6 Luna | 1,050,000（输入最多 922,000） | 128,000 | developers.openai.com/api/docs/models/（各模型页） |
-| DeepSeek V4 Pro / V4.1 Flash | 1M | 384K = 393,216 | api-docs.deepseek.com/quick_start/pricing |
-| Gemini 4 Carbon / 4 Argon | 1,048,576（输入输出共用） | 65,536 | aistudio.google.com/docs/models/gemini-4-carbon（long decode 能到 1,048,576，只在 Interactions API，没接） |
-| Gemini 3.8 Flash / 3.5 Flash Lite | 1,048,576 | 65,536 | aistudio.google.com/docs/models/（各模型页） |
-| Vertex AI 上的三个 Gemini | 同 Google | 同 Google | 同上 |
-
-**真接口核对**（`gateway::tests::live_max_output`，默认忽略；共约 $0.004）：Claude 四个、GPT 四个、DeepSeek 两个、Gemini 3.5 Flash Lite 都收了最大输出、回了「好」。Gemini 4 Carbon、4 Argon、3.8 Flash 这次没问到：免费层今天的次数用完了（429，不是上限被拒），约 3 小时后恢复；Vertex 没测。
-
-#### 1.3.2 的测试
-
-- `pnpm check` 全过（Rust 634 个过、41 个默认忽略，前端类型检查）。
-- 新加：每个模型发的是官方最大、长输入时让位；Google 换价的日子；刷新的模型照系列推断（以前存的照旧认）；PDF 一次附 8 张图（示例 PDF 第 1–6 页有一页空白、引擎不附图，以前上限 4 张看不出来）。
-- `?mock` 里看了设置 › 模型与费用：每个模型的「最多输出」、刷新拿到的标「上限推断的」、「一回最多查几轮」改成 60 能存、出界的存不进。
-
-#### 1.3.2 的提交
-
-- `0dc22d8 v1.3.2: plan kb workspace and cli workers`（`0049`、`0050` 和路线）；`v1.3.2: max output per model, looser loop limits`（代码、`0048`、本文件）。
-
-### 1.4.0 计划（12-01 上一轮，`0047`）
-
-ASK 卡完全照 Claude Code、占住输入框；借 Peck、Pomelo 的任务清单、上下文压缩、重答留旧版本、等你时通知、花钱用 ASK 卡问、`@` 引用以前的对话；插件库（插件 / 技能两类、设置里一页、卡片墙 + 小窗、手画图标、流程图照真实做法）；`/调查` 每次先问三个问题、可信度、三种导出；八期。改文献库的确认卡放进 1.8.0。
-
-### 1.3.1（engine-pdf 的会话做的）
-
-engine-pdf 改钉 v1.0.2：Notion 导出的 PDF 碎成一两个字一行的文字层，换成 PDFium 的整行；以前读碎的后台重读一次（只碰碎的那几份）。细节看 git `68913bc`、`eb5ae2d`。
+- `pnpm check` 全过（2026-12-03，装着的 `engine` 1.0.1）：Rust 639 个过、43 个默认忽略（Pith 主包 428 个过）；前端类型检查、30 + 29 个前端测试。
+- 对话工具的测试真经装好的 `engine` 调（读页、找字、Mathpix 按月上限拦、只能读这次的文件）；没装、或装着的比编进来的旧就不过，不再悄悄跳过。
+- 没做的：没用真模型跑一遍带引擎工具的对话（留到第 10 期真实验收）。
 
 ## 等你
 
-0. **在 GitHub 建 agent-engine 仓库、推 `v1.0.0`**（命令和注意事项见这一轮的汇报）。推完说一声：我把 Pith、Pomelo 换成钉 tag，Pomelo 装 1.3.0 正式版。
-1. **推送**：先 agent-engine（`main` 和 `v1.0.0`），再 Pith `main`、Pomelo `main`。
-2. **废纸篓**：`personal-engine-studio-2026-12-02`（11 GB，你点了头；它的决策记录 0001–0018、问卷、`GUIDE.md` 和 engine-word 里没提交的 git-plan 插件先抄进了 agent-engine 的 `local/history/`，不进 Git）和 `peck-cleanup-2026-12-02`（14 GB），看一眼再清空。
-3. **看一遍没有说明文字的界面**：哪里删多了直接说，我照 `0052` 改。拿不准、留着没删的：选预设下拉里不再显示备注；`@` 菜单和回答头上不再显示角色的一句话介绍；角色的「默认知识库」「常用技能」先不摆出来（没接上）。
-4. 钥匙串：想清理就在「钥匙串访问」搜 Pith，删 `api-keys` 以外的（`anthropic-api-key`）；不删也不碍事。
-5. `ROADMAP.md`「用户验收清单」：2.0.0-1 两条、1.3.5 两条；以前的照旧。
-6. Pith 第 9 期删整个 `personal-cli-studio/` 之前再给你看清单。GitHub 上的旧仓库验收完你来删。
+1. **推送**，按这个顺序：agent-engine（`main` 和 `v1.0.1`）→ Pith `main` → Pomelo `main` → Atelier（`main` 和 `v1.0.4`）。网站 `AGENTS.md` 改了一行路径、没提交，你在 Pomelo 里提交。
+2. **钥匙串**：两条「Peck API」自己删（「钥匙串访问」里搜 Peck）。想顺手清 Pith 的旧条目：搜 Pith，删 `api-keys` 以外的；不删也不碍事。
+3. **废纸篓**看一眼再清空：`personal-engine-studio-2026-12-02`（11 GB；它的决策记录和问卷抄在 agent-engine 的 `local/history/`）、`peck-cleanup-2026-12-02`（14 GB）、12-02 挪进去的四个 Peck 残留文件夹。
+4. **机器上别的工具里的旧路径**（没动，是那些工具自己的配置）：`~/.claude/settings.json` 第 64 行的信任说明还写 `…/Documents/GitHub/pomelo`；`~/.codex/config.toml` 里 26 处 Peck 项目的信任记录。
+5. **看一遍没有说明文字的界面**（1.3.5）：哪里删多了直接说，照 `0052` 改。
+6. `ROADMAP.md`「用户验收清单」：2.0.0-1 两条，以前的照旧。
+7. GitHub 上的旧引擎仓库验收完你来删。
 
 ## 已知的、没做的
 
+- **第 1 期审核记下没修的**（`0054`「没修、记下的」）：`pdf/tools.rs` 里只剩测试在用的 `parse_file_id` 和 `library_pdf` 的负数分支；`engines::resolve` 认任何文献库 PDF、任何知识库的文件，不限这段对话勾的库（第 2、4 期做项目和只读层时收紧）；阅读器套件 `source/tests/` 没人跑。
 - **1.3.5 审查没修的**：整库导出不含知识库的本机文件、网页快照、调查和概念研究的来源文件（下面原来就记着）；点停时连接要等下一行才断（费用按时长补估了）。段落块的编号（`passages` 没有 AUTOINCREMENT）删了最新的材料后会被下一份重用，存着的引用会指到新字上（要重建表，放 2.0 前）。
 - 审查里记下没改的小事：在对话里删调查、概念研究的那一次，对话还指着它；⌘K 的搜索结果只在导入后刷新；引擎账本坏行会被跳过（Tavily、Mathpix 的钱可能少算）；记账写不进时回答被丢掉。
 
@@ -191,5 +61,5 @@ engine-pdf 改钉 v1.0.2：Notion 导出的 PDF 碎成一两个字一行的文�
 
 ## 下一轮
 
-0. 你推了 agent-engine：两个 App 的 `Cargo.toml` 换成 `git = "https://github.com/elenskye/agent-engine", tag = "v1.0.0"`、`cargo update`、`pnpm check`，各提交一笔；Pomelo 照它的规矩做升级测试、装 1.3.0。
-1. 你说「进入下一期」：2.0.0 第 2 期（`0053`「分期」、`ROADMAP.md`）。决策点照旧都用 ASK 问。
+1. **你推了 agent-engine 以后**：两处 `Cargo.toml` 的 `path = "…/agent-engine/…"` 换成 `git = "https://github.com/elenskye/agent-engine", tag = "v1.0.1"`，`cargo update`，`pnpm check`，提交一笔（`v2.0.0: pin agent-engine v1.0.1`）。Pomelo 同样换钉，然后照它的规矩做升级测试、装 1.3.0（它的 `HANDOFF.md`）。
+2. **你说「进入下一期」**：2.0.0 第 2 期（项目和初始化；`0053`「分期」、`ROADMAP.md`）。决策点都用 ASK 问。

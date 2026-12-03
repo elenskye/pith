@@ -11,6 +11,9 @@ use crate::gateway::SystemBlock;
 
 use super::tools::Toolbox;
 
+/// 有 `pdf_read` 时才加进规矩里的一条（`engine` 没装好时不提，免得模型去叫不存在的工具）
+const PDF_RULE: &str = "- 要读文献库里的 PDF，用 pdf_read（按页读字，扫描页已经在本机识别成字）、pdf_find（找一句话在哪一页），file 写工具给的 PDF 编号，如 PDF-12。引用 PDF 里的话写清哪篇、第几页（有印刷页码写印刷页码）。";
+
 const APP_RULES: &str = "你在 Pith 里工作。Pith 是站主电脑上的研究工作台：文献库（条目、PDF、标注）、知识库（读过的书、摘抄、笔记、调查报告、存下的回答）、对话。站主是研究生 / 研究者，文献以英文为主，和你说中文。
 
 做事的时候：
@@ -19,7 +22,6 @@ const APP_RULES: &str = "你在 Pith 里工作。Pith 是站主电脑上的研�
 - 问到站主读过的书、存下的东西（摘抄、笔记、调查报告、以前的回答），用 kb_search 在知识库里找原文；要看前后文、整章、对照译文用 kb_read。
 - 引用知识库里的原文时，在那句话后面写上工具给的段落编号，如 [P123]（几段一起写 [P12, P34]）。程序会换成 [1]，页边是那一段原文和页码，站主点开就能核对。只写工具给过的编号，不编。
 - 说到站主文献库里的某一条，先用 library_search 找、要细节用 library_item，写出作者、年份、标题；没找到就说没找到，不编文献。library_search 也搜 PDF 里的字，会列出命中的页。
-- 要读文献库里的 PDF，用 pdf_read（按页读字，扫描页已经在本机识别成字）、pdf_find（找一句话在哪一页），file 写工具给的 PDF 编号，如 PDF-12。引用 PDF 里的话写清哪篇、第几页（有印刷页码写印刷页码）。
 - 需要最新的、知识库和文献库里没有的事实，用 web_search 在网上搜，用 web_fetch 取回原文再说（长网页里找一句话用 web_find）；引用网页写段落编号，如 [W12]。只看搜索摘要不算核实过。只取站主给的、搜到的、读过的网页里出现过的网址，不自己拼网址。
 - 读整章、读很长的东西、要写一段需要深想的分析时，可以用 delegate 派子代理去做（它用强一档的模型）；读知识库里的一整章就在 chapter 写那一章里一段的编号。拿回报告再整理给站主。
 - 要站主拍板（几个方向选一个、缺关键信息）时用 ask_user 给一张问题卡；小事自己判断，不要事事都问。
@@ -56,9 +58,18 @@ fn plugins_of(toolbox: &Toolbox) -> String {
     format!("插件和它们的工具：\n{}", lines.join("\n"))
 }
 
+/// App 的规矩：读 PDF 的那一条跟在「说到文献库」后面，只在这台机器上现在有 `pdf_read` 时才有
+fn app_rules() -> String {
+    if !crate::engines::has("pdf_read") {
+        return APP_RULES.to_string();
+    }
+    let at = "- 需要最新的、知识库和文献库里没有的事实";
+    APP_RULES.replacen(at, &format!("{PDF_RULE}\n{at}"), 1)
+}
+
 /// 主对话的系统提示：App 的规矩 + 插件清单（一块）、角色（一块），两块后面各打一个缓存断点
 pub fn system(role: &Role) -> Vec<SystemBlock> {
-    vec![SystemBlock { text: format!("{APP_RULES}\n\n{}", plugins()), cache: true }, SystemBlock { text: role_block(role), cache: true }]
+    vec![SystemBlock { text: format!("{}\n\n{}", app_rules(), plugins()), cache: true }, SystemBlock { text: role_block(role), cache: true }]
 }
 
 pub fn role_block(role: &Role) -> String {

@@ -286,8 +286,9 @@ impl Toolbox {
         TOOLS.iter().filter(|t| self.names.contains(&t.name))
     }
 
+    /// 引擎工具：子代理只要不花钱的；和上面固定的工具重名的让给固定的（一次请求里工具名不能重）
     fn engine_tools(&self) -> impl Iterator<Item = &crate::engines::Tool> + '_ {
-        self.engine.tools.iter().filter(|t| !self.sub || t.read_only)
+        self.engine.tools.iter().filter(|t| !self.sub || t.read_only).filter(|t| !TOOLS.iter().any(|f| f.name == t.name()))
     }
 
     /// 全部（顺序固定）
@@ -538,7 +539,11 @@ fn format_hits(q: &str, hits: &[LibHit]) -> String {
         }
     }
     if hits.iter().any(|h| !h.pages.is_empty()) {
-        out.push_str("（PDF 里的字是后台读出来的，扫描页是本机识别的。要读那几页用 pdf_read。）\n");
+        out.push_str("（PDF 里的字是后台读出来的，扫描页是本机识别的。");
+        if crate::engines::has("pdf_read") {
+            out.push_str("要读那几页用 pdf_read。");
+        }
+        out.push_str("）\n");
     }
     out
 }

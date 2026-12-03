@@ -23,7 +23,7 @@
       "name": "atelier-bench",
       "runtimeExecutable": "node",
       "runtimeArgs": [
-        "/Users/elenskye/Documents/GitHub/visual-atelier/bench/bin/dw.js",
+        "../visual-atelier/bench/bin/dw.js",
         "serve",
         "--port",
         "4321"

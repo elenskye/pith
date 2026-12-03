@@ -676,7 +676,7 @@ dependencies = [
 name = "concept-engine"
 version = "0.4.0"
 dependencies = [
- "engine-txt 0.4.1",
+ "engine-txt",
  "research-engine",
  "serde",
  "serde_json",
@@ -1252,23 +1252,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine-core"
-version = "0.5.1"
-source = "git+https://github.com/elenskye/engine-core?tag=v0.5.1#0936a7d9f4d83a12d2f8a2ff41415d73ee607c08"
-dependencies = [
- "chardetng",
- "encoding_rs",
- "serde",
- "serde_json",
- "tempfile",
- "unicode-general-category",
- "unicode-normalization",
- "unicode-script",
- "zeroize",
-]
-
-[[package]]
-name = "engine-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -1283,9 +1267,9 @@ dependencies = [
 
 [[package]]
 name = "engine-pdf"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
- "engine-core 1.0.0",
+ "engine-core",
  "log",
  "lopdf",
  "objc2",
@@ -1306,23 +1290,10 @@ dependencies = [
 
 [[package]]
 name = "engine-txt"
-version = "0.4.1"
-source = "git+https://github.com/elenskye/engine-txt?tag=v0.4.1#f4be6cfd6e8cedca9ef9d541c8423ff354273f3b"
+version = "1.0.1"
 dependencies = [
  "encoding_rs",
- "engine-core 0.5.1",
- "pulldown-cmark",
- "serde",
- "serde_json",
- "zip 9.4.1",
-]
-
-[[package]]
-name = "engine-txt"
-version = "1.0.0"
-dependencies = [
- "encoding_rs",
- "engine-core 1.0.0",
+ "engine-core",
  "pulldown-cmark",
  "serde",
  "serde_json",
@@ -1331,13 +1302,13 @@ dependencies = [
 
 [[package]]
 name = "engine-web"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chardetng",
  "dom_query",
  "dom_smoothie",
  "encoding_rs",
- "engine-core 1.0.0",
+ "engine-core",
  "log",
  "psl",
  "regex",
@@ -3399,9 +3370,9 @@ dependencies = [
  "concept-engine",
  "docx-engine",
  "encoding_rs",
- "engine-core 1.0.0",
+ "engine-core",
  "engine-pdf",
- "engine-txt 1.0.0",
+ "engine-txt",
  "engine-web",
  "getrandom 0.3.4",
  "libc",

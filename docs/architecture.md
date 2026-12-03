@@ -367,11 +367,11 @@ M3 Pro / 18 GB：不常驻解析服务或大模型；PDF 文本提取按需、�
 ## 引擎（2.0.0 起，agent-engine，`decisions/0053`）
 
 - 所有引擎在一个公开仓库 `../agent-engine`（MIT，一个版本号、一个 tag）。**程序自己调的**（阅读器的查找和导出、入库读 PDF、抓取和取正文、知识库读文字文件、概念研究的 Mathpix）照旧编译进来：`src-tauri/Cargo.toml` 钉 `engine-core`、`engine-pdf`（`pdfium`、`fake`；测试另开 `samples`）、`engine-web`（`render`）、`engine-txt`，都是同一个 tag。
-- **模型用的工具**走装好的 `engine` 命令（`~/.local/bin/engine`，`agent-engine/scripts/install.sh`）：`engines.rs` 第一次用到时跑 `engine version`、`engine tools` 读清单（这次启动就这一份），挑出**不改文件、不出新文件**的（`effects.writes = none`）；网页引擎不给（「联网」插件自己的 `web_*` 存快照、编段落号）；花钱的只在正式版给。按引擎分组成插件（PDF、文件、Word、表格），排在固定的工具后面，顺序照清单。重装 `engine` 出了新工具，下次启动就有，Pith 不用改。
-- **调用**：`engine call <工具> @参数 --json --context -`（`engine-core::runtime`），context 交 App 名、允许读的文件（模型写的 `PDF-12`、`FILE-3` 由 `engines::resolve` 换成真路径，只放这几个）、Mathpix 的密钥（只在 `pdf_mathpix` 时）、账本（正式版共用的、开发版不记、测试在数据目录）、Pith 的覆盖（说明里怎么写 file、`pdf_read` 的默认和上限）。附件放在每次调用自己的临时文件夹：页图存成 `chat-images/` 里的文件，文字附件接在结果后面；结果里的真路径换回编号。停止按钮先 SIGTERM，几秒后强行结束。
-- `engine` 没装、比 `MIN_VERSION` 旧、清单读不出：对话里没有引擎工具；「设置 › API 接口」最下面一行 engine 的圆点和版本，没装时给安装命令。
+- **模型用的工具**走装好的 `engine` 命令（`~/.local/bin/engine`，`agent-engine/scripts/install.sh`）：`engines.rs` 第一次用到时跑 `engine version`、`engine tools` 读清单（读成了这次启动就用这一份；没读成不记死，过 10 秒再试），挑出**不改文件、不出新文件**的（`effects.writes = none`）；网页引擎不给（「联网」插件自己的 `web_*` 存快照、编段落号）；花钱的只给 Pith 会算钱的 `pdf_mathpix`（过月上限），只在正式版给，引擎以后出的别的花钱工具先不给。和固定工具重名的让给固定的。清单里 Pith 读不懂的工具、和清单对不上的覆盖，只丢那一个。按引擎分组成插件（PDF、文件、Word、表格），排在固定的工具后面，顺序照清单。重装 `engine` 出了新工具，重开 Pith 就有，Pith 不用改。
+- **调用**：`engine call <工具> @参数 --json --context -`（`engine-core::runtime`），context 交 App 名、允许读的文件（模型写的 `PDF-12`、`FILE-3` 由 `engines::resolve` 换成真路径，只放这几个）、Mathpix 的密钥（只在 `pdf_mathpix` 时）、账本（正式版共用的、开发版不记、测试在数据目录）、Pith 的覆盖（说明里怎么写 file、`pdf_read` 的默认和上限）。附件放在每次调用自己的临时文件夹：页图存成 `chat-images/` 里的文件，文字附件接在结果后面；结果里的真路径换回编号。停止按钮先 SIGTERM，几秒后强行结束；一次调用最长 10 分钟。问版本、读清单 15 秒没回应就放弃。
+- `engine` 没装、比 `MIN_VERSION` 旧、清单读不出：对话里没有引擎工具，系统提示和工具结果里也不提它们（`engines::has`）；装好以后下一句话就有；「设置 › API 接口」最下面一行 engine 的圆点和版本，没装时给安装命令。
 - `kb_search` 命中 PDF 的段落自动附的页图是程序自己画的（`pdf::tools::page_image`，不走命令）。
-- 测试：`Toolbox::main()` 在测试里用编进来的 engine-pdf、engine-txt 的清单（`engines::built_in_manifest`），不看装没装；真调引擎的几个测试用装好的 `engine`，没装就跳过。
+- 测试：`Toolbox::main()` 在测试里用编进来的 engine-pdf、engine-txt 的清单（`engines::built_in_manifest`），不看装没装；真调引擎的几个测试用装好的 `engine`：没装、比编进来的旧就不过（先在 agent-engine 跑 `./scripts/install.sh`），`PITH_SKIP_ENGINE_TESTS=1` 才跳过。
 
 ## PDF（1.2.0 起交给 engine-pdf，`decisions/0042`）
 

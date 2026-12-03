@@ -2,7 +2,7 @@
 //! 删掉 Mathpix 上的副本、记账都在引擎。由行拼段落照旧在 `concept_engine::mathpix::from_lines`。
 //!
 //! - 花钱：月上限照 Pith 的（`Meter::check`，过了就不发）；要不要先问照引擎的（一次超过 $0.5、或所有 App 最近 24 小时
-//!   合计超过 $5，总仓库 `decisions/0011`）——概念研究的确认框每次都问，比引擎的严。
+//!   合计超过 $5，agent-engine `CLAUDE.md`「五」）——概念研究的确认框每次都问，比引擎的严。
 //! - 账：引擎记进共用账本（App 名见 `pdf::app_name`），Pith 不另记；用量圈、月上限从那里读（`agent::usage::Ledger`）。
 //! - 模拟模式用引擎的 `FakeTransport::echo()`：用上传件的文字层拼成识别结果，不联网、不花钱、不记账。
 

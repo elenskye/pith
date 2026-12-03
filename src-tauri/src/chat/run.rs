@@ -303,7 +303,8 @@ impl Env for ChatEnv<'_> {
             let mut text = describe_item(c, id)?;
             let pdfs = item_pdfs(c, id)?;
             if !pdfs.is_empty() {
-                text.push_str(&format!("\nPDF：{}（用 pdf_read、pdf_find 读）", pdfs.join("；")));
+                let how = if crate::engines::has("pdf_read") { "（用 pdf_read、pdf_find 读）" } else { "" };
+                text.push_str(&format!("\nPDF：{}{how}", pdfs.join("；")));
             }
             Ok(text)
         })

@@ -7,7 +7,7 @@
 //! v0.3 起排版 Agent 和事实调查共用这本账和同一个月度上限：每行记着是哪个接口（`provider`）、
 //! 是模型调用还是搜索（`kind`），月度合计不分接口。
 //!
-//! 1.2.0 起 Mathpix 交给 engine-pdf：钱记在引擎所有 App 共用的账本（总仓库 `decisions/0011`），Pith 不另记；
+//! 1.2.0 起 Mathpix 交给 engine-pdf：钱记在引擎所有 App 共用的账本（agent-engine `CLAUDE.md`「五」「花钱的规矩」），Pith 不另记；
 //! `Ledger::all` 把那里 Pith 自己名字的行（`pdf::app_name`）一起读进来，月上限、用量圈照样算到。
 
 use std::collections::BTreeMap;

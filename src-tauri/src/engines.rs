@@ -1,10 +1,12 @@
 //! 对话里模型用的引擎工具（2.0.0 第 1 期，`decisions/0053`）：不编译进 Pith，从装好的 `engine` 命令来
-//! （agent-engine，`engine-core` 的 runtime）。启动后第一次用到时读一次 `engine tools`，重装 `engine` 就有新工具，Pith 不用改。
+//! （agent-engine，`engine-core` 的 runtime）。启动后第一次用到时读一次 `engine tools`，读成了这次启动就用它：重装 `engine` 以后
+//! 重开 Pith 就有新工具，Pith 不用改。没读成（没装、太旧、卡住）不记死，过 [`RETRY`] 再试，装好以后下一句话就有。
 //!
 //! - **给哪些**：清单里**不改文件、不出新文件**的（`effects.writes = none`），按引擎分组（`plugin`）。网页引擎不给：
 //!   Pith 自己的「联网」插件（`web_search`、`web_fetch`、`web_find`）存快照、给段落编号，同名的引擎工具让给它。
-//!   花钱的（`pdf_mathpix`）只在正式版给；子代理不给。`engine` 没装、太旧、读不出清单：对话里没有引擎工具
-//!   （`Catalog::problem` 说为什么）。
+//!   花钱的只给 Pith 会算钱的那一个（`pdf_mathpix`，过月上限），只在正式版给，子代理不给；引擎以后出的别的花钱工具
+//!   先不给，免得绕过月上限。`engine` 没装、太旧、读不出清单：对话里没有引擎工具（`Catalog::problem` 说为什么），
+//!   提示词里也不提它们（`has`）。清单里 Pith 读不懂的工具、和清单对不上的覆盖，只丢那一个。
 //! - **Pith 改的**（交给引擎的覆盖，`overrides`）：有 `file` 参数的说明后面写 Pith 里怎么写文件（`PDF-12`、`FILE-3`）；
 //!   `pdf_read` 默认不附页图、扫描页本机识别、页图上限 `MAX_IMAGES` 张；看不了图的模型没有 `pdf_render`，`pdf_read` 只给字。
 //! - **文件**：模型写编号，Pith 换成真路径再交给引擎，只把这几个路径放进 `read`；结果里的路径换回编号。
@@ -13,7 +15,8 @@
 //! - **页图**存成文件（`gateway::images`），对话里只记 SHA-256。
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use engine_core::call::{ToolError, Zeroizing};
 use engine_core::overrides::{self, Override, Overrides};
@@ -32,6 +35,12 @@ pub const MAX_IMAGES: u64 = 8;
 const MAX_SIDE: u64 = 1568;
 /// 这一版不给的引擎：网页（Pith 的「联网」插件自己做）
 const OFF_ENGINES: [&str; 1] = ["web"];
+/// Pith 会算钱（先报价、过月上限）的花钱工具；别的花钱工具不给
+const METERED: [&str; 1] = ["pdf_mathpix"];
+/// 清单没读成时隔多久再试
+const RETRY: Duration = Duration::from_secs(10);
+/// 一次工具调用最长多久（到了当取消）：卡住的 `engine` 不能一直占着这一回
+const CALL_TIMEOUT: Duration = Duration::from_secs(600);
 
 const PDF_NOTE: &str = "file 写文献库里 PDF 的编号，如 PDF-12（library_search、library_item 给的）；知识库里的本机 PDF 写 FILE-3（kb_search 给的）。";
 const FILE_NOTE: &str = "file 写知识库里本机文件的编号，如 FILE-3（kb_search、kb_read 给的）。";
@@ -87,7 +96,7 @@ impl Catalog {
         for t in &manifest.tools {
             let s = &t.spec;
             let metered = matches!(s.cost, Cost::Metered { .. });
-            let off = OFF_ENGINES.contains(&t.engine.as_str()) || s.effects.writes != Writes::None || (metered && !real);
+            let off = OFF_ENGINES.contains(&t.engine.as_str()) || s.effects.writes != Writes::None || (metered && !(real && METERED.contains(&s.name.as_str())));
             if off {
                 o.insert(s.name.clone(), Override { disabled: true, ..Default::default() });
                 continue;
@@ -113,6 +122,10 @@ impl Catalog {
             if change != Override::default() {
                 o.insert(s.name.clone(), change);
             }
+        }
+        // 引擎改了某个工具的参数、Pith 的覆盖对不上：只丢那一条覆盖，别的工具照给
+        if overrides::apply(&raw, &o).is_err() {
+            o.retain(|name, change| change.disabled || overrides::apply(&raw, &Overrides::from([(name.clone(), change.clone())])).is_ok());
         }
         let specs = overrides::apply(&raw, &o).map_err(|e| format!("Pith 对引擎工具的覆盖和清单对不上：{e:?}"))?;
         let tools = specs
@@ -181,15 +194,28 @@ pub fn load(real: bool) -> Catalog {
     read().unwrap_or_else(Catalog::unavailable)
 }
 
-/// 这次启动的引擎工具（第一次用到时读）
+/// 这次启动的引擎工具（第一次用到时读）。读成了一直用它；没读成的过 [`RETRY`] 再读一次
 pub fn catalog() -> Arc<Catalog> {
-    static CATALOG: OnceLock<Arc<Catalog>> = OnceLock::new();
+    static CATALOG: Mutex<Option<(Arc<Catalog>, Instant)>> = Mutex::new(None);
     // 测试里不看装没装：用编进来的几个引擎的清单（真要调的测试用 `installed_for_tests`）
     #[cfg(test)]
     let make = || Catalog::from_manifest(None, &built_in_manifest(), true).expect("编进来的清单");
     #[cfg(not(test))]
     let make = || load(crate::agent::use_real_model());
-    CATALOG.get_or_init(|| Arc::new(make())).clone()
+    let mut slot = CATALOG.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((c, at)) = slot.as_ref()
+        && (c.problem.is_none() || at.elapsed() < RETRY)
+    {
+        return c.clone();
+    }
+    let c = Arc::new(make());
+    *slot = Some((c.clone(), Instant::now()));
+    c
+}
+
+/// 现在有没有这个引擎工具（提示词、工具结果里提到它之前先问）
+pub fn has(name: &str) -> bool {
+    catalog().get(name).is_some()
 }
 
 /// 一段对话里调引擎工具要的东西
@@ -244,7 +270,7 @@ impl Caller<'_> {
         }
         let mut context = Context {
             app: Some(crate::pdf::app_name().into()),
-            read: Some(files.iter().map(|(_, p)| p.clone()).collect()),
+            read: files.iter().map(|(_, p)| p.clone()).collect(),
             ledger: self.ledger.clone(),
             overrides: self.catalog.overrides.clone(),
             ..Default::default()
@@ -255,7 +281,7 @@ impl Caller<'_> {
             context.keys.insert("mathpix_app_id".into(), Zeroizing::new(id.trim().to_string()));
             context.keys.insert("mathpix_app_key".into(), Zeroizing::new(key.trim().to_string()));
             // 先免费报价：查月上限、引擎要不要先问
-            let quote = engine.call("pdf_mathpix_quote", &input, &context, &Options { cancelled: Some(cancelled), ..Default::default() })?;
+            let quote = engine.call("pdf_mathpix_quote", &input, &context, &Options { cancelled: Some(cancelled), timeout: Some(CALL_TIMEOUT), ..Default::default() }).map_err(|e| back_to_ids(&e, &files))?;
             let data = match quote {
                 Called::Done(d) => d.data,
                 Called::Failed(e) => return Err(said(&e, &files)),
@@ -272,7 +298,8 @@ impl Caller<'_> {
                 return Err(format!("这一次（{} 页，约 ${usd:.3}）要先问站主才能花：{why}对话里这一版不问，所以没有调。一次少识别几页，或者告诉站主在概念研究里转这份 PDF。", data["units"].as_f64().unwrap_or(0.0)));
             }
         }
-        let called = engine.call(name, &input, &context, &Options { cancelled: Some(cancelled), ..Default::default() })?;
+        // 起不来、输出读不懂的错里可能带真路径：也换回编号
+        let called = engine.call(name, &input, &context, &Options { cancelled: Some(cancelled), timeout: Some(CALL_TIMEOUT), ..Default::default() }).map_err(|e| back_to_ids(&e, &files))?;
         let done = match called {
             Called::Done(d) => d,
             Called::Failed(e) => return Err(said(&e, &files)),
@@ -357,16 +384,69 @@ pub fn built_in_manifest() -> Manifest {
     for (engine, specs) in [("pdf", pdf.manifest().to_vec()), ("txt", engine_txt::tools::manifest().to_vec())] {
         tools.extend(specs.into_iter().map(|spec| RemoteSpec { spec, engine: engine.into() }));
     }
-    Manifest { version: engine_core::VERSION.into(), features: Map::new(), tools }
+    Manifest { version: engine_core::VERSION.into(), features: Map::new(), tools, skipped: Vec::new() }
 }
 
-/// 测试里要真的调引擎：装好的 `engine`（没装就是 None，测试跳过）
+/// 测试里要真的调引擎：装好的 `engine`。没装、比编进来的旧（`agent-engine/scripts/install.sh` 重装）就让测试不过，
+/// 免得「全过」其实一个都没跑；这台机器上确实不装的，设 `PITH_SKIP_ENGINE_TESTS=1` 才跳过。
 #[cfg(test)]
 pub fn installed_for_tests(real: bool) -> Option<Catalog> {
-    let c = load(real);
-    if c.problem.is_some() {
-        eprintln!("跳过：{}", c.problem.unwrap_or_default());
+    if std::env::var_os("PITH_SKIP_ENGINE_TESTS").is_some() {
+        eprintln!("跳过：设了 PITH_SKIP_ENGINE_TESTS");
         return None;
     }
+    let c = load(real);
+    if let Some(why) = &c.problem {
+        panic!("要装好的 engine 才能测（{why}）。在 agent-engine 里跑 ./scripts/install.sh，或设 PITH_SKIP_ENGINE_TESTS=1 跳过。");
+    }
+    let version = c.version.clone().unwrap_or_default();
+    assert!(engine_core::runtime::at_least(&version, engine_core::VERSION), "装着的 engine 是 {version}，比编进来的 {} 旧：在 agent-engine 里跑 ./scripts/install.sh", engine_core::VERSION);
     Some(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_core::runtime::RemoteSpec;
+
+    fn spec(name: &str, engine: &str, cost: Value, writes: &str) -> RemoteSpec {
+        let v = json!({
+            "name": name, "title": name, "description": "说明", "engine": engine,
+            "params": { "type": "object", "properties": { "file": { "type": "string" } } }, "result": "文字", "result_schema": {},
+            "errors": [], "cost": cost, "confirm": { "kind": "never" }, "effects": { "network": false, "writes": writes }, "examples": []
+        });
+        serde_json::from_value(v).expect("样本工具")
+    }
+
+    #[test]
+    fn only_tools_pith_can_bill_or_that_change_nothing_are_offered() {
+        let metered = json!({ "kind": "metered", "service": "X", "unit": "page", "usd_per_unit": 0.01 });
+        let m = Manifest {
+            version: "9.9.9".into(),
+            features: Map::new(),
+            tools: vec![
+                spec("pdf_info", "pdf", json!({ "kind": "free" }), "none"),
+                spec("pdf_mathpix", "pdf", metered.clone(), "none"),
+                spec("ppt_speak", "ppt", metered, "none"),
+                spec("word_edit", "word", json!({ "kind": "free" }), "new_bytes"),
+                spec("web_find", "web", json!({ "kind": "free" }), "none"),
+                spec("ppt_read", "ppt", json!({ "kind": "free" }), "none"),
+            ],
+            skipped: Vec::new(),
+        };
+        let names = |real| Catalog::from_manifest(None, &m, real).unwrap().tools.iter().map(|t| t.name().to_string()).collect::<Vec<_>>();
+        // 新引擎的只读工具自动出现；它的花钱工具、改文件的、网页的不给
+        assert_eq!(names(true), ["pdf_info", "pdf_mathpix", "ppt_read"]);
+        assert_eq!(names(false), ["pdf_info", "ppt_read"]);
+    }
+
+    #[test]
+    fn an_override_that_no_longer_fits_is_dropped_alone() {
+        // 引擎把 pdf_read 的参数改了（没有 max_images 了）：Pith 给它的默认值对不上，只丢这一条
+        let m = Manifest { version: "9.9.9".into(), features: Map::new(), tools: vec![spec("pdf_read", "pdf", json!({ "kind": "free" }), "none"), spec("txt_read", "txt", json!({ "kind": "free" }), "none")], skipped: Vec::new() };
+        let c = Catalog::from_manifest(None, &m, true).unwrap();
+        assert_eq!(c.tools.len(), 2);
+        assert!(!c.overrides.contains_key("pdf_read"));
+        assert!(c.get("txt_read").unwrap().spec.description.contains("FILE-3"));
+    }
 }
