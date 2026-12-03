@@ -27,7 +27,7 @@
 
 ## 等你
 
-1. **推送**，按这个顺序：agent-engine（`main` 和 `v1.0.1`）→ Pith `main` → Pomelo `main` → Atelier（`main` 和 `v1.0.4`）。网站 `AGENTS.md` 改了一行路径、没提交，你在 Pomelo 里提交。
+1. **推送**，按这个顺序：agent-engine（`main` 和 `v1.0.1`）→ Pith `main` → Pomelo `main`（Atelier 的 `v1.0.4` 已经推了）。网站 `AGENTS.md` 改了一行路径、没提交，你在 Pomelo 里提交。
 2. **钥匙串**：两条「Peck API」自己删（「钥匙串访问」里搜 Peck）。想顺手清 Pith 的旧条目：搜 Pith，删 `api-keys` 以外的；不删也不碍事。
 3. **废纸篓**看一眼再清空：`personal-engine-studio-2026-12-02`（11 GB；它的决策记录和问卷抄在 agent-engine 的 `local/history/`）、`peck-cleanup-2026-12-02`（14 GB）、12-02 挪进去的四个 Peck 残留文件夹。
 4. **机器上别的工具里的旧路径**（没动，是那些工具自己的配置）：`~/.claude/settings.json` 第 64 行的信任说明还写 `…/Documents/GitHub/pomelo`；`~/.codex/config.toml` 里 26 处 Peck 项目的信任记录。
