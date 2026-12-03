@@ -326,6 +326,12 @@ impl Env for ChatEnv<'_> {
                 }
                 Ok(said)
             }
+            "inbox_list" => self.state.with_db(|c| crate::project::inbox::call(c, &self.state.paths, p, name, input, &now)).map(|text| handoff::Said { text, card: None }),
+            "inbox_plant" => {
+                let text = self.state.with_db(|c| crate::project::inbox::call(c, &self.state.paths, p, name, input, &now))?;
+                (self.backfill)();
+                Ok(handoff::Said { text, card: None })
+            }
             _ => crate::project::read::call(f, name, input).map(|text| handoff::Said { text, card: None }),
         }
     }

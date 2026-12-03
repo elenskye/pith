@@ -5,7 +5,7 @@
 //!
 //! 模板是文件：`src-tauri/defaults/init/<类型>/`（`build.rs` 编进 App）。每种带 `kind.json`（名字、一句话、用不用 Git、要问站主的几句和
 //! 默认回答）和骨架里每个文件的模板，占位符 `{{name}}`、`{{slug}}`、`{{date}}`、`{{rules}}`（给外面 Agent 的八条规矩，`defaults/handoff/RULES.md`）和 `kind.json` 里问的那几句（`{{stack}}` 等）。
-//! 加一种类型 = 加一个文件夹。骨架里不随类型变的（几个空文件夹、三个软链接、`.pith/project.json`）由这里写。
+//! 加一种类型 = 加一个文件夹。骨架里不随类型变的（几个空文件夹、三个软链接、`skills/pith/SKILL.md`、`.pith/project.json`）由这里写。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -361,6 +361,10 @@ fn write_skeleton(root: &Path, kind: &Kind, t: &Templates, vars: &BTreeMap<Strin
             note(link, false);
         }
     }
+    // 外面的 Agent 查知识库的用法（第 4 期，`pith skill` 打出来的就是这一份）
+    let skill = root.join("skills/pith/SKILL.md");
+    std::fs::create_dir_all(root.join("skills/pith")).map_err(io(&skill))?;
+    std::fs::write(&skill, crate::cli::SKILL).map_err(io(&skill))?;
     let marker = root.join(MARKER);
     let body = serde_json::json!({ "uid": uid, "createdAt": now });
     std::fs::write(&marker, format!("{}\n", serde_json::to_string_pretty(&body).unwrap_or_default())).map_err(io(&marker))?;

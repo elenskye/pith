@@ -368,21 +368,31 @@ format_apply ─▶ 排版器改副本 ─▶ 校验器（另一套解析器）�
 
 M3 Pro / 18 GB：不常驻解析服务或大模型；PDF 文本提取按需、可取消。本机的向量和重排服务各占约 1.6 GB，用到时才启动、闲置 15 分钟停。
 
-## 项目（2.0.0 第 2、3 期，`decisions/0053`、`0055`）
+## 项目（2.0.0 第 2–4 期，`decisions/0053`、`0055`）
 
-- `project/`：`store`（`projects`、`project_folders`、对话属于哪个项目，migration 0020）、`roots`（路径一律先规范化：展开 `~`、存在的那一截解开软链接、拒 `.` `..`；不能是 `/`、家目录和它的上层、数据目录（只有 `<数据目录>/Studio/<x>` 能用）、`~/Zotero`、`~/Pith`、`~/Pith Dev`，不能和别的项目的主文件夹、挂的文件夹互相套着）、`init`（模板 → 骨架）、`context`（提示）、`commands`（`project_*`）。
+- `project/`：`inbox`（暂存箱，第 4 期）、`store`（`projects`、`project_folders`、对话属于哪个项目，migration 0020）、`roots`（路径一律先规范化：展开 `~`、存在的那一截解开软链接、拒 `.` `..`；不能是 `/`、家目录和它的上层、数据目录（只有 `<数据目录>/Studio/<x>` 能用）、`~/Zotero`、`~/Pith`、`~/Pith Dev`，不能和别的项目的主文件夹、挂的文件夹互相套着）、`init`（模板 → 骨架）、`context`（提示）、`commands`（`project_*`）。
 - **模板是文件**：`src-tauri/defaults/init/<类型>/`，`build.rs` 编进 App（`$OUT_DIR/init_templates.rs`，不加依赖）。一种类型 = 一个文件夹，带 `kind.json`（名字、一句话、`order`、用不用 Git、要问的几句和默认回答）和 `CLAUDE.md`、`HANDOFF.md`、`ROADMAP.md`（缺一个不算一种），文件夹里别的文件照样抄进骨架。占位符 `{{name}}`、`{{slug}}`、`{{date}}`、`{{rules}}`（`defaults/handoff/RULES.md`，八条规矩只写这一份）和问的几句的键。
-- **`init::create` 的顺序**：选的文件夹里 `.pith/project.json` 的 `uid` 对得上一个项目 → 认回来（换它的主文件夹）；照规矩查；文件夹不存在或是空的（只有 `.DS_Store` 也算）才写骨架（模板文件、`docs/decisions/`、`skills/`、`scripts/`、`tasks/`、`inbox/`、`AGENTS.md` → `CLAUDE.md`、`.claude/skills` 和 `.agents/skills` → `../skills`、`.pith/project.json`；Git 类 `git init -b main`，不提交），有东西的只记一行、一个文件不加。模型不能硬让它写。
+- **`init::create` 的顺序**：选的文件夹里 `.pith/project.json` 的 `uid` 对得上一个项目 → 认回来（换它的主文件夹）；照规矩查；文件夹不存在或是空的（只有 `.DS_Store` 也算）才写骨架（模板文件、`docs/decisions/`、`skills/`（带 `skills/pith/SKILL.md`，就是 `pith skill` 打出的那一份）、`scripts/`、`tasks/`、`inbox/`、`AGENTS.md` → `CLAUDE.md`、`.claude/skills` 和 `.agents/skills` → `../skills`、`.pith/project.json`；Git 类 `git init -b main`，不提交），有东西的只记一行、一个文件不加。模型不能硬让它写。
 - **提示分层**：系统提示第三块是项目层（名字、类型、文件夹和读写、主文件夹的 `CLAUDE.md`（没有读 `AGENTS.md`，最多 32 KB）），同一个项目的对话一样，打缓存断点。每句话前面的那一行加环境（主文件夹、git 分支和有没有没提交的、暂存箱有几份、文件夹不在了），不进系统提示。
-- **斜杠命令**：`chat_start` / `chat_send` 的 `command`（`init`、`handoff`、`takeover`）在这一句前面加一段固定的指示（`context::command_note`），动手的是工具。`project_init`（基础插件，排在知识库前面；只在这段对话还没有项目时给；跑完这段对话属于新项目）。不在项目里用 `/handoff`、`/takeover`：指示说不在项目里、提议 `/init`。开发版的模拟模型三条都照样走一遍。
+- **斜杠命令**：`chat_start` / `chat_send` 的 `command`（`init`、`handoff`、`takeover`、`organize`）在这一句前面加一段固定的指示（`context::command_note`），动手的是工具。`project_init`（基础插件，排在知识库前面；只在这段对话还没有项目时给；跑完这段对话属于新项目）。不在项目里用 `/handoff`、`/takeover`：指示说不在项目里、提议 `/init`。开发版的模拟模型三条都照样走一遍。
 - **「项目」插件**（第 3 期）：只在项目里的对话给（`Toolbox::for_chat(true)`，排在固定工具最后、引擎工具前面；子代理没有）。`Env::project(名字, 参数)`，App 里 `ChatEnv` 带着这段对话的项目和 `read::Files`（项目文件夹的真身 + 这一回读过的文件：大小、SHA-256）。
   - `read`：`list_directory`、`read_file`（带行号、2000 行 / 50 KB 一页，二进制指给引擎工具，大于 8 MB 边读边数）、`find_files`（glob，新改的在前）、`search_text`（ripgrep 的库，默认照原样比）。路径一律先 `canonicalize`，必须在项目的文件夹里：`..`、绝对路径、软链接走出去的都拒；遍历守 `.gitignore`、不进 `.git`、不跟软链接。
   - `handoff::write`（`handoff_write`）：编号 = 库里和 `tasks/` 下的最大 + 1；写 `tasks/<三位编号>-<短名>/TASK.md`（`defaults/handoff/TASK.md`，只有五项，没有对话摘要）；`HANDOFF.md` 有的话必须这一回读过、没变，临时文件 + 改名原子地换；挂上的项目没有就不建，八条规矩写进交接单。记 `base_commit`（只读的 git，`GIT_OPTIONAL_LOCKS=0`）。
   - `handoff::take`（`takeover_read`）：交接单原文、`REPORT.md`、`HANDOFF.md`、`base..HEAD` 的提交和 `--stat`、没提交的（没有 Git：交出去以后改过的文件），交接单文件夹里别的文件列成产出。`REPORT.md` 走 `kb::files::plant` 种进项目引用的第一个还在的库，没有就进暂存箱（删了就重建，`kb::store::inbox_ensure`）；按路径认，再接一次是更新同一份。
+  - 交接单里给外面 Agent 的 `pith` 用法：写过骨架的项目一句话指到 `skills/pith/SKILL.md`（没有就在这次交接补上，`handoff::add_skill`）；挂上的项目几条常用的写进交接单，加「跑 `pith skill` 看全部用法」。
+  - `inbox`（第 4 期，`inbox_list`、`inbox_plant`）：`inbox/` 第一层的文件，不算藏起来的、`organized/`、写来源的同名 `.md`（`报告.pdf.md` 或 `报告.md`；`pith inbox add` 写「来源：」「备注：」两行，别人写的第一行当来源）。列的时候按 SHA-256 看是不是已经在知识库里（`kb_files`、文献库附件种成的材料）。种：`kb::files::read` → 存一份 → `kb::files::plant`（EPUB 先做「导入前」备份），连来源挪到 `inbox/organized/<日期>/`，`kb_files.path` 跟着改；库按名字认，空的和「暂存箱」进暂存箱库。进哪个库模型定。输入框上的小标记读 `project_inbox`（5 秒取一次）。
   - 回答的 body 多一个 `task`（交出去：编号、标题、文件夹；接回来：报告种进了哪、产出），前端画成回答下面的卡（复制路径、在访达里显示 `project_reveal`，产出「种进来」走 `kb_plant_files`）。
   - 引擎工具：`engines::resolve` 收一个 `Scope`：项目里的对话 `file` 能写项目里的路径（同样走 `Files::resolve`）；`FILE-n` 只认这段对话勾的库和项目引用的库里的材料（勾的是空 = 全部）。
 - **提议交接**：项目开着「提议交接」时系统提示的项目层多一句：要改文件、跑命令、很久的活先用问题卡提议交给外面的 Agent（第 6 期有了改文件的工具以后只提议重活）。
 - 默认位置：设置项 `project.home`；空的时候正式版（数据目录是 `~/Pith`）是 `~/Documents/Studio`，开发版和测试是 `<数据目录>/Studio`，所以开发、测试不会写进 `~/Documents/Studio`。
+
+## 命令行 `pith`（2.0.0 第 4 期，`decisions/0055`）
+
+- 外面的 Agent（Claude Code……）在项目文件夹里查站主的知识库。代码在 `src-tauri/src/cli/`（`run(参数, Ctx)` 交回退出码和字，测试直接调），入口 `src/bin/pith.rs`；Cargo 里叫 `pith-cli`（App 的可执行文件已经叫 `pith`，`autobins = false`、`default-run = "pith"`），`scripts/install-cli.sh` 装成 `~/.local/bin/pith`：`pnpm app:install` 装完 App 跟着装正式版，`pnpm cli:install` 装调试版（读 `~/Pith Dev`）。数据目录照 `paths.rs`。
+- **只读**：主库 `SQLITE_OPEN_READ_ONLY` + `mode=ro` + `query_only`，`search.db` 也 `mode=ro` 挂上；`search.db` 还没有知识库的索引（`kb_fts`、`kb_vecs`）就在内存里临时建一份。库的版本和命令对不上就停（旧库叫开一次新 Pith，新库叫重装）。WAL 的 `-shm` 是 SQLite 读的时候要的，别的文件一个不碰（测试比修改时间和摘要）。不带密钥、不联网、不花钱：本机模型 `LocalModels::passive()`，服务开着才用，不替它启动。
+- **认项目**：从当前文件夹往上找 `.pith/project.json`；找不到拿真路径对每个项目的主文件夹和挂的文件夹（最长的那个）。不在项目里：一句话、退出码 2；用法错 64。**范围**只是项目引用的、还在的库：`find`（`kb::retrieve::search`，空范围不查）、`read`（`P` 和 `M` 都先查在不在范围里）、`file`、`cite`、对照译文都一样；空的什么都查不到、说去「设置 › 项目」勾。
+- `kb file`：种进来的本机文件和文献库的 PDF 用 `cp -c` 克隆进 `materials/M<号>-<原名>`（克隆完去掉只读），一样的再拿一次是同一份；没有原件的写 `M<号>-<标题>.md`（每段带 `[P123]`）。只交回相对路径。`lib cite`：`word::csl::items_csl`；`--format text` 是简单的一行（作者. 年. 题名. 出处.），排版引擎在前端，命令行用不了。
+- 用法只有一份：`src-tauri/defaults/skills/pith/SKILL.md`（编进 `cli::SKILL`）。
 
 ## 引擎（2.0.0 起，agent-engine，`decisions/0053`）
 

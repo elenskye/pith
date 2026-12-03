@@ -104,6 +104,9 @@
 .pith-composer-field textarea { flex: 1; min-width: 160px; max-height: 160px; padding: 6px 0; border: 0; outline: 0; resize: none; background: transparent; font: inherit; color: inherit; field-sizing: content; }
 .pith-composer-field textarea::placeholder { color: var(--color-text-4); }
 .pith-sig > button.is-open { background: var(--color-tint); color: var(--color-text); }
+/* 项目暂存箱的小标记（2.0.0 第 4 期）：图形加数字，点了填上 /organize */
+.pith-sig > .comp-inbox { display: inline-flex; align-items: center; gap: 3px; width: auto; padding: 0 7px; color: var(--color-accent); }
+.comp-inbox .num { font-size: 12px; }
 .pith-send { flex: none; transition: transform .3s var(--spring), opacity .2s; }
 .pith-send:disabled { opacity: .35; }
 .pith-send .mark { width: 19px; height: 19px; }
@@ -352,6 +355,9 @@
 .kb-read-p { margin: 14px -12px 0; padding: 6px 12px; border-radius: var(--radius-m); transition: background 1.6s var(--out); }
 .kb-read-p p { font: 400 16px/1.75 var(--font-serif); color: var(--color-text-2); white-space: pre-wrap; }
 .kb-read-p.is-aside p { font-size: 14px; color: var(--color-text-3); }
+/* 报告里的段落编号 [P123]：点开那一段（2.0.0 第 4 期） */
+.kb-pref { padding: 0 1px; color: var(--color-accent); font: inherit; font-size: .82em; cursor: pointer; border-radius: 3px; }
+.kb-pref:hover { background: var(--color-tint); }
 .kb-read-p.is-focus { background: color-mix(in srgb, var(--color-accent) 14%, transparent); animation: kb-focus 2.4s var(--out) both; }
 @keyframes kb-focus { from { background: color-mix(in srgb, var(--color-accent) 34%, transparent); } }
 .kb-read-loc { display: block; font: 700 11px/1 var(--font-sans); letter-spacing: .05em; color: var(--color-second); }

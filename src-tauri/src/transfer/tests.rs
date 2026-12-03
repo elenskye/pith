@@ -345,14 +345,53 @@ fn project(full: &BTreeMap<String, Table>, v: usize) -> (Connection, BTreeMap<St
 
 #[test]
 fn migrations_only_add() {
-    // 投影的前提：migration 只建表、加列、建索引，不改、不删已有的数据
-    for m in db::MIGRATIONS {
+    // 投影的前提：migration 只建表、加列、建索引，不改、不删已有的数据。
+    // 例外（各有自己的升级测试）：0022 重建 passages（编号不重用），见 `passage_ids_survive_the_rebuild`
+    for m in db::MIGRATIONS.iter().filter(|m| m.version != 22) {
         let sql = m.sql.to_uppercase();
         for bad in ["UPDATE ", "DELETE ", "DROP ", "INSERT ", "RENAME "] {
             let hit = sql.lines().filter(|l| !l.trim_start().starts_with("--")).any(|l| l.contains(bad) && !l.contains("ON DELETE") && !l.contains("ON UPDATE"));
             assert!(!hit, "{:04}_{} 含有 {bad}：投影式的升级测试不再成立，需要为它单独写升级测试", m.version, m.name);
         }
     }
+}
+
+/// 0022 重建 passages（AUTOINCREMENT）：编号、图挂的块原样留着，旧的 [P123] 还打得开；删了编号最大的再加，不会重用
+#[test]
+fn passage_ids_survive_the_rebuild() {
+    let lib = rich_library("tr-passage-ids");
+    let (mut c, _) = project(&dump(&lib.c).unwrap(), 21);
+    let max: i64 = one(&c, "SELECT MAX(id) FROM passages");
+    let (material, top): (i64, i64) = c.query_row("SELECT material_id, id FROM passages ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    c.execute("INSERT INTO kb_images (material_id, passage_id, seq, src) VALUES (?1, ?2, 900, 'a.png')", rusqlite::params![material, top]).unwrap();
+    let rows = |c: &Connection| -> Vec<(i64, i64, i64, String)> {
+        c.prepare("SELECT id, material_id, seq, text FROM passages ORDER BY id").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect()
+    };
+    let before = rows(&c);
+    assert!(before.len() > 3);
+    let cite_before = crate::kb::cite::cites(&c, &[crate::kb::cite::Handle::P(top)]).unwrap();
+    assert_eq!(cite_before.len(), 1);
+
+    db::upgrade(&mut c, db::MIGRATIONS, None).unwrap();
+    assert_eq!(rows(&c), before, "编号和内容原样");
+    assert_eq!(one::<i64>(&c, "SELECT passage_id FROM kb_images WHERE seq = 900"), top, "图还挂在原来的块上");
+    let sql: String = one(&c, "SELECT sql FROM sqlite_master WHERE name = 'passages'");
+    assert!(sql.contains("AUTOINCREMENT") && sql.contains("STRICT"), "{sql}");
+    assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'passages_anchor'"), 1);
+    assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%keep%' OR name = 'passages_v22'"), 0);
+    let cite_after = crate::kb::cite::cites(&c, &[crate::kb::cite::Handle::P(top)]).unwrap();
+    assert_eq!(cite_after, cite_before, "旧的引用打开还是同一段");
+    let at = crate::kb::commands::passage_where(&c, top).unwrap().unwrap();
+    assert_eq!(at.material, one::<String>(&c, &format!("SELECT uid FROM kb_materials WHERE id = {material}")), "知识库面板里点 [P{top}] 还是那份材料");
+    crate::search::attach_memory(&c).unwrap();
+    exercise(&c);
+
+    // 删了编号最大的那份材料，再写一块：新编号比以前所有的都大
+    c.execute("DELETE FROM kb_materials WHERE id = ?1", [material]).unwrap();
+    let other: i64 = one(&c, "SELECT id FROM kb_materials ORDER BY id LIMIT 1");
+    c.execute("INSERT INTO passages (material_id, seq, text) VALUES (?1, 9999, '新的一段。')", [other]).unwrap();
+    let newest: i64 = one(&c, "SELECT MAX(id) FROM passages");
+    assert!(newest > max, "删了 P{max} 再加，新的是 P{newest}，不重用");
 }
 
 #[test]

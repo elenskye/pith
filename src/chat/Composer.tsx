@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
+import { Inbox } from "lucide-react";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { api, type ChatCommand, type Project, type SkillId } from "@/shared/ipc";
 import { Agent, Mark } from "@/shared/marks";
@@ -12,12 +13,12 @@ import { SKILLS, roleTone } from "@/app/nav";
 
 export type Ask = { text: string; role: string; kbs: string[]; skill: SkillId | null; command: ChatCommand | null };
 
-/** Pith 自己的斜杠命令（不在项目里的对话才有 /init） */
-/** 斜杠命令：`/init` 只在还没有项目的对话里；`/handoff`、`/takeover` 都有（不在项目里时 Pith 说一声、提议 /init） */
+/** 斜杠命令：`/init` 只在还没有项目的对话里；`/handoff`、`/takeover`、`/organize` 都有（不在项目里时 Pith 说一声） */
 const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string; inProject: boolean; outside: boolean }[] = [
   { id: "init", cmd: "/init", name: "起项目", text: "起一个项目", inProject: false, outside: true },
   { id: "handoff", cmd: "/handoff", name: "交出去", text: "交给外面的 Agent", inProject: true, outside: true },
   { id: "takeover", cmd: "/takeover", name: "接回来", text: "接回交接单", inProject: true, outside: true },
+  { id: "organize", cmd: "/organize", name: "整理暂存箱", text: "整理暂存箱", inProject: true, outside: true },
 ];
 
 type Menu = "/" | "@" | "#" | null;
@@ -68,6 +69,8 @@ export function Composer({
   const pos = useAnchoredPop({ open: !!menu && presence.mounted, anchor: wrap, pop: menuRef, minWidth: 280, maxHeight: 340, prefer, align: "end", gap: 8, measure: menu });
   const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList });
   const kbList = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
+  // 项目的暂存箱有东西：输入框上一个小标记（图形加数字），点了填上 /organize
+  const inbox = useQuery({ queryKey: ["projectInbox", project?.uid], queryFn: () => api.projectInbox(project!.uid), enabled: !!project && !project.missing, refetchInterval: 5000 });
 
   useEffect(() => onTyping?.(text.length > 0 || !!skill || !!command), [text, skill, command, onTyping]);
   // 设置 › 角色的「和它开始对话」
@@ -233,6 +236,21 @@ export function Composer({
       </div>
       {!busy && (
         <div className="pith-sig">
+          {project && (inbox.data ?? 0) > 0 && (
+            <button
+              className={`pith-ink comp-inbox ${command === "organize" ? "is-open" : ""}`}
+              onClick={() => {
+                setCommand("organize");
+                setSkill(null);
+                ref.current?.focus();
+              }}
+              aria-label="/organize"
+              title="/organize"
+            >
+              <Inbox size={14} strokeWidth={1.8} />
+              <span className="num">{inbox.data}</span>
+            </button>
+          )}
           {allowSkill && (
             <button className={`pith-ink ${menu === "/" ? "is-open" : ""}`} onClick={() => open("/")} aria-label="技能">
               /

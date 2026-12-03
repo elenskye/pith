@@ -71,6 +71,7 @@ fn init_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
 const HANDOFF_MARK: &str = "站主用了 /handoff：";
 const TAKEOVER_MARK: &str = "站主用了 /takeover：";
 const OUTSIDE_MARK: &str = "但这段对话不在项目里";
+const ORGANIZE_MARK: &str = "站主用了 /organize：";
 
 /// read_file 的结果去掉行号和末尾的分页提示 → 原文
 fn unnumbered(read: &str) -> String {
@@ -81,6 +82,12 @@ fn handoff_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     let last = req.messages.iter().rev().filter(|m| m.role == Role::User).map(Message::text).find(|t| !t.trim().is_empty())?;
     if (last.contains("站主用了 /handoff") || last.contains("站主用了 /takeover")) && last.contains(OUTSIDE_MARK) {
         return Some(Turn::text("（模拟）这段对话不在项目里，交接要在项目里做。打 /init 起一个项目，或者把已有的文件夹挂成项目，再在那个项目里交。"));
+    }
+    if last.contains("站主用了 /organize") && last.contains(OUTSIDE_MARK) {
+        return Some(Turn::text("（模拟）暂存箱在项目文件夹里（inbox/），到项目的对话里再打 /organize。"));
+    }
+    if last.contains(ORGANIZE_MARK) && req.tools.iter().any(|t| t.name == "inbox_plant") {
+        return Some(organize_turn(done));
     }
     let got = |name: &str| done.iter().find(|(n, _)| n == name).map(|(_, r)| r.clone());
     if last.contains(HANDOFF_MARK) && req.tools.iter().any(|t| t.name == "handoff_write") {
@@ -123,6 +130,32 @@ fn handoff_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
         return Some(Turn::text(format!("（模拟）{head}。\n\n{}\n\n下一步：照 HANDOFF.md 接着做。", if items.is_empty() { "交接单里没写「怎样算做完」。".to_string() } else { items.join("\n") })));
     }
     None
+}
+
+/// /organize：先列，再一份一份种（来源或名字里带着项目引用的库名就进那个库，别的进「暂存箱」），种完说几份进了哪
+fn organize_turn(done: &[(String, String)]) -> Turn {
+    let Some(list) = done.iter().find(|(n, _)| n == "inbox_list").map(|(_, r)| r.clone()) else {
+        return Turn { text: "我先看看暂存箱里有什么。".into(), calls: vec![("inbox_list".into(), json!({}))], ..Default::default() };
+    };
+    let planted: Vec<&String> = done.iter().filter(|(n, _)| n == "inbox_plant").map(|(_, r)| r).collect();
+    // 能种进的库：「项目引用的 「a」「b」；」那一段
+    let mine: Vec<String> = list.split("项目引用的 ").nth(1).and_then(|t| t.split('；').next()).map(|t| t.split('「').filter_map(|x| x.split_once('」').map(|(n, _)| n.to_string())).collect()).unwrap_or_default();
+    let files: Vec<(String, String)> = list
+        .lines()
+        .filter_map(|l| l.strip_prefix("- "))
+        .filter(|l| !l.contains("Pith 收不了"))
+        .filter_map(|l| l.split(" · ").next().map(|n| (n.to_string(), l.to_string())))
+        .collect();
+    let tried = planted.len();
+    if let Some((name, line)) = files.get(tried) {
+        let kb = mine.iter().find(|k| line.contains(k.as_str())).cloned().unwrap_or_else(|| crate::kb::store::INBOX.to_string());
+        return Turn::call("inbox_plant", json!({ "name": name, "kb": kb }));
+    }
+    if files.is_empty() {
+        return Turn::text("（模拟）暂存箱里没有能种的文件。");
+    }
+    let lines: Vec<String> = planted.iter().map(|r| format!("- {}", r.lines().next().unwrap_or(""))).collect();
+    Turn::text(format!("（模拟）整理完了，{} 份：\n{}", lines.len(), lines.join("\n")))
 }
 
 pub fn brain() -> Brain {

@@ -34,6 +34,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 19, name: "kb_folders", sql: include_str!("../migrations/0019_kb_folders.sql") },
     Migration { version: 20, name: "projects", sql: include_str!("../migrations/0020_projects.sql") },
     Migration { version: 21, name: "project_tasks", sql: include_str!("../migrations/0021_project_tasks.sql") },
+    Migration { version: 22, name: "passage_ids", sql: include_str!("../migrations/0022_passage_ids.sql") },
 ];
 
 pub fn latest() -> i64 {
@@ -146,7 +147,7 @@ pub mod tests {
     fn schema_has_all_tables_strict_with_foreign_keys() {
         let c = memory_db();
         let tables: Vec<(String, String)> = c
-            .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
             .unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap()

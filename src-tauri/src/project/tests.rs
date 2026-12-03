@@ -101,7 +101,7 @@ fn empty_folders_get_the_whole_skeleton_per_kind() {
         assert!(made.project.initialized && made.project.kind.as_deref() == Some(kind));
         let mut want = vec![
             ".agents/", ".agents/skills → ../skills", ".claude/", ".claude/skills → ../skills", ".pith/", ".pith/project.json", "AGENTS.md → CLAUDE.md", "CLAUDE.md", "HANDOFF.md", "ROADMAP.md", "docs/", "docs/decisions/", "inbox/",
-            "scripts/", "skills/", "tasks/",
+            "scripts/", "skills/", "skills/pith/", "skills/pith/SKILL.md", "tasks/",
         ];
         if kind == "code" {
             want.extend([".git/", ".gitignore"]);
@@ -460,9 +460,15 @@ fn handoff_numbers_continue_and_need_a_fresh_read() {
     assert!(task.contains("`CLAUDE.md`") && !task.contains("## 规矩"), "初始化的项目：规矩在 CLAUDE.md 里，不重复");
     assert!(!task.contains("{{") && !task.contains("对话"), "{task}");
     assert!(std::fs::read_to_string(root.join("HANDOFF.md")).unwrap().ends_with("- 交出去了 001\n"));
+    assert!(task.contains("`skills/pith/SKILL.md`") && task.contains("[P123]") && !said.text.contains("补上了"), "{task}");
+    assert_eq!(std::fs::read_to_string(root.join("skills/pith/SKILL.md")).unwrap(), crate::cli::SKILL, "骨架里带着 pith 的用法");
+    // 第 4 期以前起的项目没有这一份：下次交接补上
+    std::fs::remove_dir_all(root.join("skills/pith")).unwrap();
     // 刚写过的算读过：接着再交一张；中文标题猜不出短名用 task
     let now = std::fs::read_to_string(root.join("HANDOFF.md")).unwrap();
-    assert_eq!(handoff::write(&w.c, &p, &f, &ticket("做首页", &now), NOW).unwrap().card.unwrap()["dir"], "tasks/002-task");
+    let again = handoff::write(&w.c, &p, &f, &ticket("做首页", &now), NOW).unwrap();
+    assert_eq!(again.card.unwrap()["dir"], "tasks/002-task");
+    assert!(again.text.contains("补上了 skills/pith/SKILL.md") && root.join("skills/pith/SKILL.md").is_file(), "{}", again.text);
     // 手建的 tasks/007-…：接着排 008
     std::fs::create_dir_all(root.join("tasks/007-by-hand")).unwrap();
     assert_eq!(handoff::write(&w.c, &p, &f, &json!({ "title": "x", "slug": "Next Step", "goal": "g", "deliverables": "d", "done": "c", "handoff": now }), NOW).unwrap().card.unwrap()["dir"], "tasks/008-next-step");
@@ -495,6 +501,7 @@ fn attached_projects_only_gain_tasks() {
     let task = std::fs::read_to_string(root.join("tasks/001-fix-it/TASK.md")).unwrap();
     assert!(task.contains("## 规矩") && handoff::RULES.lines().all(|r| task.contains(r)), "挂上的项目：八条写进交接单");
     assert!(task.contains("不用建"), "{task}");
+    assert!(task.contains("pith kb find") && task.contains("跑 `pith skill` 看全部用法") && !root.join("skills").exists(), "挂上的项目：pith 的用法写在交接单里，不建 skills/");
     // 已经有 HANDOFF.md：读过才更新，不加别的
     std::fs::write(root.join("HANDOFF.md"), "# 旧交接\n").unwrap();
     assert!(handoff::write(&w.c, &p, &f, &ticket("Again", "新的"), NOW).unwrap_err().contains("还没读过"));
@@ -622,7 +629,7 @@ fn project_tools_only_in_projects() {
     let inside = names(&Toolbox::for_chat(true));
     let outside = names(&Toolbox::for_chat(false));
     let project: Vec<&str> = inside.iter().filter(|(p, _)| p == "项目").map(|(_, n)| n.as_str()).collect();
-    assert_eq!(project, ["list_directory", "read_file", "find_files", "search_text", "handoff_write", "takeover_read"]);
+    assert_eq!(project, ["list_directory", "read_file", "find_files", "search_text", "handoff_write", "takeover_read", "inbox_list", "inbox_plant"]);
     assert!(!outside.iter().any(|(p, _)| p == "项目"));
     // 顺序：固定工具 → 项目 → 引擎
     let last_fixed = inside.iter().rposition(|(p, _)| ["基础", "知识库", "文献库", "联网"].contains(&p.as_str())).unwrap();
@@ -640,6 +647,8 @@ fn project_tools_only_in_projects() {
     assert!(!super::context::system_block(&off, &kinds).contains("提议交给外面"));
     // 不在项目里打 /handoff、/takeover：说不在项目里、提议 /init
     let t = Templates::builtin();
+    assert!(super::context::command_note("organize", None, &t, &w.data).unwrap().contains("项目的对话里"));
+    assert!(super::context::command_note("organize", Some(&p), &t, &w.data).unwrap().contains("inbox_plant"));
     for cmd in ["handoff", "takeover"] {
         assert!(super::context::command_note(cmd, None, &t, &w.data).unwrap().contains("/init"));
         assert!(super::context::command_note(cmd, Some(&p), &t, &w.data).unwrap().contains(if cmd == "handoff" { "handoff_write" } else { "takeover_read" }));
@@ -661,6 +670,7 @@ impl crate::harness::tools::Env for ProjEnv {
         match name {
             "handoff_write" => handoff::write(&c, &self.project, &self.files, input, &now),
             "takeover_read" => handoff::take(&c, &self.data, &self.project, &self.files, input, &now).map(|(s, _)| s),
+            "inbox_list" | "inbox_plant" => super::inbox::call(&c, &crate::paths::DataPaths::new(self.data.clone()), &self.project, name, input, &now).map(|text| handoff::Said { text, card: None }),
             _ => pread::call(&self.files, name, input).map(|text| handoff::Said { text, card: None }),
         }
     }
@@ -738,4 +748,77 @@ fn handoff_and_takeover_run_through_the_loop() {
     assert_eq!(body["task"]["report"]["status"], "new");
     assert!(body["task"]["outputs"][0]["name"].as_str().unwrap().ends_with("综述.docx"));
     assert!(o.text.contains("1. 改动提交了（用 Git 的项目） —— 看不出") && o.text.contains("2. REPORT.md"), "{}", o.text);
+}
+
+/// 模拟模型走一遍 /organize：列 → 一份一份种（来源写着项目引用的库名的进那个库，别的进暂存箱；已经在库里的只放进去）→ 挪走
+#[test]
+fn organize_runs_through_the_loop() {
+    use crate::chat::{run, store as chats};
+    use crate::gateway::{catalog, meter::Meter, mock::MockModel};
+    use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::Toolbox};
+    let w = world("proj-organize");
+    let root = w.home.join("Documents/Studio/r");
+    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "读书会", "r", Some("research")), NOW).unwrap().project;
+    let kb = crate::kb::store::kb_create(&w.c, "国富论", "", NOW).unwrap();
+    let p = store::update(&w.c, &p.uid, &store::Patch { kbs: Some(vec![kb.clone()]), ..Default::default() }, NOW).unwrap();
+    let inbox = root.join("inbox");
+    std::fs::write(inbox.join("分工.md"), "# 分工\n\n扣针工场。\n").unwrap();
+    std::fs::write(inbox.join("分工.md.md"), super::inbox::side_text("国富论 第一篇", Some("讲分工"), NOW)).unwrap();
+    std::fs::write(inbox.join("杂记.md"), "# 杂记\n\n不知道放哪。\n").unwrap();
+    std::fs::write(inbox.join("程序.exe"), "x").unwrap();
+    std::fs::create_dir_all(inbox.join("organized/2026-01-01")).unwrap();
+    std::fs::write(inbox.join("organized/2026-01-01/旧.md"), "旧的").unwrap();
+    // 和已经种进「国富论」的那份一样的
+    std::fs::write(w.home.join("同一份.md"), "# 同一份\n\n已经有了。\n").unwrap();
+    let r = crate::kb::files::read(&w.home.join("同一份.md")).unwrap();
+    crate::kb::files::store_at(&w.data).put(&r.bytes, &r.ext).unwrap();
+    crate::kb::files::plant(&w.c, &w.data, &r, &kb, NOW).unwrap();
+    std::fs::copy(w.home.join("同一份.md"), inbox.join("又一份.md")).unwrap();
+    assert_eq!(super::context::inbox_count(&root), 4);
+
+    let conv = chats::create(&w.c, "/organize", "pith", &[], None, None, NOW).unwrap();
+    store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
+    let role = chats::role_get(&w.c, "pith").unwrap();
+    let World { _dir, data: dd, c, .. } = w;
+    let env = ProjEnv { c: std::sync::Mutex::new(c), data: dd.clone(), files: Files::of(&p).unwrap(), project: p.clone() };
+    let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
+    let model = MockModel::with_brain(spec, harness::brain::brain());
+    let mut meter = Meter::new(&_dir.join("meter"), 30.0, Default::default());
+    meter.now = || NOW.into();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let sink = |_e: harness::Event| {};
+    let toolbox = Toolbox::for_chat(true);
+    let layer = super::context::system_block(&p, &Templates::builtin().kinds());
+    let history = {
+        let c = env.c.lock().unwrap();
+        let you = run::you_body(&c, &dd, &chats::get(&c, &conv).unwrap(), "", "pith", "2026-12-03", Some("organize")).unwrap();
+        chats::add_message(&c, &conv, "you", &you, NOW).unwrap();
+        run::history(&chats::get(&c, &conv).unwrap())
+    };
+    let ctx = Ctx { model: &model, effort: Some("medium"), strong: None, meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    let o = harness::run(&ctx, &prompt::system_for(&role, &toolbox, Some(&layer)), &toolbox, history, "chat");
+    assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
+    let steps: Vec<&str> = o.steps.iter().filter(|s| s.text.contains("暂存箱") || s.text.contains("种进")).map(|s| s.text.as_str()).collect();
+    assert_eq!(steps, ["看了暂存箱", "把 分工.md 种进「国富论」", "把 又一份.md 种进「国富论」", "把 杂记.md 种进「暂存箱」"], "{:?}", o.steps);
+    assert!(o.text.contains("整理完了，3 份"), "{}", o.text);
+
+    let c = env.c.lock().unwrap();
+    let in_kb = |name: &str, title: &str| -> i64 {
+        c.query_row("SELECT COUNT(*) FROM kb_members m JOIN knowledge_bases k ON k.id = m.kb_id JOIN kb_materials x ON x.id = m.material_id WHERE k.name = ?1 AND x.title = ?2", [name, title], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(in_kb("国富论", "分工"), 1, "来源写着库名的进了那个库");
+    assert_eq!(in_kb("暂存箱", "杂记"), 1, "拿不准的进暂存箱");
+    let same: i64 = c.query_row("SELECT COUNT(*) FROM kb_materials WHERE title = '同一份'", [], |r| r.get(0)).unwrap();
+    assert_eq!(same, 1, "一样的内容不重复存");
+    // 种了的连来源挪到 organized/今天/；收不了的留着
+    let day = &crate::text::now_iso()[..10];
+    let moved = inbox.join("organized").join(day);
+    for f in ["分工.md", "分工.md.md", "杂记.md", "又一份.md"] {
+        assert!(moved.join(f).is_file(), "{f}");
+    }
+    assert_eq!(super::inbox::names(&root), ["程序.exe"]);
+    assert!(inbox.join("organized/2026-01-01/旧.md").is_file());
+    // 记的原文件路径跟着挪
+    let path: String = c.query_row("SELECT path FROM kb_files WHERE name = '杂记.md'", [], |r| r.get(0)).unwrap();
+    assert!(path.ends_with(&format!("inbox/organized/{day}/杂记.md")), "{path}");
 }

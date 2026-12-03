@@ -6,6 +6,7 @@
 mod agent;
 mod backup;
 mod chat;
+pub mod cli;
 mod common;
 mod concept;
 mod db;
@@ -1006,6 +1007,7 @@ pub fn run() {
             project::commands::project_folder_remove,
             project::commands::project_folder_set,
             project::commands::project_reveal,
+            project::commands::project_inbox,
             kb::commands::kb_list,
             kb::commands::kb_create,
             kb::commands::kb_update,
@@ -1034,6 +1036,7 @@ pub fn run() {
             kb::commands::kb_file_info,
             kb::commands::kb_open_file,
             kb::commands::kb_read,
+            kb::commands::kb_passage_where,
             kb::commands::kb_index_status,
             kb::commands::kb_index_start,
             research::commands::research_status,

@@ -18,6 +18,7 @@ import { useMasonry } from "@/shared/masonry";
 import { KindIcon, KIND_NAMES, Mark, Stage, STAGE_NAMES } from "@/shared/marks";
 import { useNav, dateOf } from "@/app/nav";
 import { useRead } from "@/reader/useRead";
+import { splitRefs } from "./refs";
 
 /** 书封的颜色：从方案的几种颜色里轮着取（不写死色值） */
 // 卡面的底色和字色：墨色的底明暗都深，字用纸色（暗色下 on-accent 是深的，第 7 期在真窗口里看到深底深字）
@@ -557,7 +558,11 @@ function MaterialPanel({ m, kb, kbs, focus, onClose, onImport }: { m: Material |
             <h2 className={`w${m.stage}`}>{m.title}</h2>
           )}
           {m.sub && <p className="s">{m.sub}</p>}
-          {edit ? <textarea className="pith-field" value={body} onChange={(e) => setBody(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setEdit(false)} /> : reads ? <Original m={m} focus={focus} file={localPdf} /> : m.body && <p className="t selectable">{m.body}</p>}
+          {edit ? <textarea className="pith-field" value={body} onChange={(e) => setBody(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setEdit(false)} /> : reads ? <Original m={m} focus={focus} file={localPdf} /> : m.body && (
+            <p className="t selectable">
+              <Refs text={m.body} />
+            </p>
+          )}
           {!edit && (pdf !== null || localPdf !== null) && m.passages === 0 && <p className="t kb-waiting">在读</p>}
           <p className="acts">
             {edit ? (
@@ -687,6 +692,39 @@ function MaterialPanel({ m, kb, kbs, focus, onClose, onImport }: { m: Material |
 }
 
 /** 原文：一章一章读（书有目录），从页边注过来时读到那一段、它亮着；书有对齐的译本时能对照 */
+/** 字里的段落编号 [P123]（外面的 Agent 写的报告、存下的回答）画成能点的：开那份材料、跳到那一段 */
+function Refs({ text }: { text: string }) {
+  const nav = useNav();
+  const parts = splitRefs(text);
+  if (parts.every((p) => typeof p === "string")) return <>{text}</>;
+  const go = async (id: number) => {
+    const at = await api.kbPassageWhere(id).catch(() => null);
+    if (at) nav.openKb(at.kb, at.material, id);
+    else nav.say(`P${id} 不在知识库里了`);
+  };
+  return (
+    <>
+      {parts.map((ids, i) => {
+        if (typeof ids === "string") return ids;
+        return (
+          <span key={i} className="num">
+            [
+            {ids.map((id, j) => (
+              <span key={id}>
+                {j > 0 && ", "}
+                <button className="kb-pref" onClick={() => void go(id)}>
+                  P{id}
+                </button>
+              </span>
+            ))}
+            ]
+          </span>
+        );
+      })}
+    </>
+  );
+}
+
 function Original({ m, focus, file }: { m: Material; focus: number | null; file: number | null }) {
   const [unit, setUnit] = useState<number | null>(null);
   const [pairs, setPairs] = useState(false);
@@ -746,7 +784,9 @@ function Original({ m, focus, file }: { m: Material; focus: number | null; file:
               ) : (
                 <span className="kb-read-loc num">{p.loc || [p.key, p.page && `第 ${p.page} 页`].filter(Boolean).join(" · ")}</span>
               ))}
-            <p className="selectable">{p.text}</p>
+            <p className="selectable">
+              <Refs text={p.text} />
+            </p>
             {pairs && v.pairs[String(p.id)] && <p className="kb-read-zh selectable">{v.pairs[String(p.id)]}</p>}
             {v.images?.[String(p.id)]?.map((im) => (
               <figure key={`${im.kind}-${im.id}`} className="kb-read-fig">

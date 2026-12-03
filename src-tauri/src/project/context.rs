@@ -47,7 +47,7 @@ pub fn system_block(p: &Project, kinds: &[Kind]) -> String {
         s.push_str(&format!("\n- 挂的文件夹：{}（{}）", f.path, if f.writable { "能改" } else { "只读" }));
     }
     s.push_str("\n\n项目里的规矩、交接、计划都在文件夹里（CLAUDE.md、HANDOFF.md、ROADMAP.md、docs/decisions/、skills/），对话不落在文件夹里。");
-    s.push_str("你能读项目里的文件（list_directory、read_file、find_files、search_text；路径写相对主文件夹的，挂的文件夹写完整路径；引擎工具的 file 也能这样写），还不能改。");
+    s.push_str("你能读项目里的文件（list_directory、read_file、find_files、search_text；路径写相对主文件夹的，挂的文件夹写完整路径；引擎工具的 file 也能这样写），还不能改。暂存箱（inbox/）里的资料用 inbox_list、inbox_plant 种进知识库（站主说了才整理）。");
     // 第 6 期有了改文件的工具以后，这里只提议重活
     if p.suggest_handoff {
         s.push_str("要改项目文件、要跑命令、要很久的活，先用 ask_user 一张卡提议交给外面的 Agent（选项如「交给 Claude Code」「先在这里说说」）；站主点了再照 /handoff 的做法调 handoff_write。");
@@ -87,22 +87,13 @@ fn git_state(root: &Path) -> Option<(String, bool)> {
     Some((branch, dirty))
 }
 
-/// 暂存箱里有几份：`inbox/` 第一层的文件，不算藏起来的、整理过的（`organized/`）、写来源的同名 `.md`
+/// 暂存箱里有几份：`inbox/` 第一层的文件，不算藏起来的、整理过的（`organized/`）、写来源的同名 `.md`（`super::inbox::names`）
 pub fn inbox_count(root: &Path) -> usize {
-    let Ok(rd) = std::fs::read_dir(root.join("inbox")) else { return 0 };
-    let names: Vec<String> = rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with('.')).collect();
-    names
-        .iter()
-        .filter(|n| {
-            // 「报告.pdf.md」「报告.md」旁边有「报告.pdf」：是写来源的，不算一份
-            let Some(stem) = n.strip_suffix(".md") else { return true };
-            !names.iter().any(|o| o != *n && (o == stem || Path::new(o).file_stem().is_some_and(|s| s == stem)))
-        })
-        .count()
+    super::inbox::names(root).len()
 }
 
 /// 斜杠命令（Pith 自己的，不带插件前缀）
-pub const COMMANDS: &[&str] = &["init", "handoff", "takeover"];
+pub const COMMANDS: &[&str] = &["init", "handoff", "takeover", "organize"];
 
 /// 这一句前面加的指示（`command` 是 `init` 这样的名字）
 pub fn command_note(command: &str, project: Option<&Project>, t: &Templates, home_default: &Path) -> Option<String> {
@@ -115,6 +106,10 @@ pub fn command_note(command: &str, project: Option<&Project>, t: &Templates, hom
             "（站主用了 /handoff：把这件活交给外面的 Agent（Claude Code、Codex……）。先用 read_file 读 HANDOFF.md（有的话），要看的项目文件也读一读，再调 handoff_write：目标、用哪些文件和材料、要交回什么、怎样算做完（一条条、能核对）、约束；handoff 写改好的 HANDOFF.md 全文。站主这句没说交什么，就交这段对话前面谈定的活。不写对话摘要。）".into(),
         ),
         ("takeover", None) => Some(outside("takeover")),
+        ("organize", None) => Some("（站主用了 /organize，但这段对话不在项目里：暂存箱是项目文件夹里的 inbox/。告诉他到项目的对话里再打 /organize。不要调别的工具。）".into()),
+        ("organize", Some(_)) => Some(
+            "（站主用了 /organize：整理项目的暂存箱。先调 inbox_list，再把每份调一次 inbox_plant 种进合适的知识库：看来源、备注和文件名判断，项目引用的库优先，拿不准的写「暂存箱」；已经在知识库里的照样种（程序只放进那个库、不重复存）；Pith 收不了的格式跳过。全种完用几句话说清：几份进了哪个库，哪几份没种、为什么。站主这句里说了怎么分就照他说的。不补题录、不调花钱的工具。）".into(),
+        ),
         ("takeover", Some(_)) => Some("（站主用了 /takeover：调 takeover_read 接回交接单（站主写了编号就传那个编号），再对着「怎样算做完」一条条写：做到了 / 没做到 / 看不出，各附依据；最后一句说接下来做什么。）".into()),
         _ => None,
     }

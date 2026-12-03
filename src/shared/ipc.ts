@@ -1658,7 +1658,7 @@ export type ProjectSetup = { kinds: ProjectKind[]; home: string; homeSet: boolea
 export type ProjectCreated = { project: Project; how: "initialized" | "attached" | "relinked"; wrote: string[]; git: boolean | null };
 export type ProjectPatch = Partial<{ name: string; slug: string; kind: string; kbs: string[]; preset: string; suggestHandoff: boolean }>;
 /** 斜杠命令（Pith 自己的）：这一句前面加一段固定的指示 */
-export type ChatCommand = "init" | "handoff" | "takeover";
+export type ChatCommand = "init" | "handoff" | "takeover" | "organize";
 
 export type Role = {
   uid: string;
@@ -1840,6 +1840,8 @@ export const api = {
   kbMaterialLink: (uid: string, kb: string) => invoke<Material>("kb_material_link", { uid, kb }),
   /** 读一份材料的原文：给了段落读它那一章，给了章（目录下标）读那一章 */
   kbRead: (material: string, unit: number | null, passage: number | null) => invoke<KbView>("kb_read", { material, unit, passage }),
+  /** 段落编号在哪份材料、哪个库（面板里点 [P123]）；不在了是 null */
+  kbPassageWhere: (passage: number) => invoke<{ kb: string; material: string } | null>("kb_passage_where", { passage }),
   kbIndexStatus: () => invoke<KbIndexStatus>("kb_index_status"),
   pdfIndexStatus: () => invoke<PdfIndexStatus>("pdf_index_status"),
   pdfIndexPause: (paused: boolean) => invoke<PdfIndexStatus>("pdf_index_pause", { paused }),
@@ -1848,6 +1850,8 @@ export const api = {
   /** 种本机文件进知识库（1.3.0 第 3 期）：一份一份读，读不了的写明为什么；kb 空着：第一个知识库 */
   /** 项目里的文件夹、文件在访达里显示（只认这个项目的文件夹里的） */
   projectReveal: (uid: string, path: string) => invoke<void>("project_reveal", { uid, path }),
+  /** 暂存箱（inbox/）里有几份 */
+  projectInbox: (uid: string) => invoke<number>("project_inbox", { uid }),
   kbPlantFiles: (kb: string | null, paths: string[]) => invoke<KbFilePlanted[]>("kb_plant_files", { kb, paths }),
   /** 种一个网址进知识库（网页快照）：以前种过、存过同一个网址就重抓、更新同一份。返回（材料, 是不是更新了以前的） */
   kbPlantUrl: (kb: string | null, url: string) => invoke<[Material, boolean]>("kb_plant_url", { kb, url }),

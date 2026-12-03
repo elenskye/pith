@@ -127,3 +127,10 @@ pub fn project_reveal(app: tauri::AppHandle, state: State<AppState>, uid: String
     let real = super::read::Files::of(&p)?.resolve(&path)?;
     app.opener().reveal_item_in_dir(real).map_err(|e| format!("无法打开访达：{e}"))
 }
+
+/// 暂存箱里有几份（输入框上的小标记，2.0.0 第 4 期）；主文件夹不在了是 0
+#[tauri::command]
+pub fn project_inbox(state: State<AppState>, uid: String) -> Result<usize, String> {
+    let p = state.with_db(|c| store::get(c, &uid))?;
+    Ok(super::inbox::names(std::path::Path::new(&p.root)).len())
+}

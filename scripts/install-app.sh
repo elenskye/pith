@@ -42,3 +42,5 @@ fi
 mv "$SRC" "$DST"
 codesign --verify --strict "$DST"
 echo "已安装：$DST"
+# 命令行 pith（外面的 Agent 查知识库，2.0.0 起）跟着 App 一起换
+bash scripts/install-cli.sh

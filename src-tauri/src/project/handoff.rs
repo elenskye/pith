@@ -136,6 +136,22 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     })
 }
 
+/// 给外面 Agent 的 `pith` 用法（第 4 期）：写过骨架的项目有 `skills/pith/SKILL.md`，交接单里只提一句
+const PITH_SHORT: &str = "## 查站主的知识库\n\n用 `pith` 命令（只读），用法在 `skills/pith/SKILL.md`，或者跑 `pith skill`。报告里用到知识库的话，句子后面写段落编号，如 [P123]。\n";
+/// 挂上的项目没有 `skills/pith/`：常用的几条写进交接单
+const PITH_LONG: &str = "## 查站主的知识库\n\n这台机器上有 `pith` 命令（只读，只看得到这个项目引用的知识库）：\n\n- `pith kb find \"<问句>\"`：找段落，每段带编号 [P123]；\n- `pith kb read P123`：读这一段和上下文；`pith kb file M12`：原件拿进 `materials/`；\n- 找到值得留的资料：`pith inbox add <文件> --source \"<来源>\"`。\n\n报告里用到知识库的话，句子后面写段落编号，如 [P123]。跑 `pith skill` 看全部用法。\n";
+
+/// `skills/pith/SKILL.md` 没有就写上（`skills/` 得是项目里真的文件夹）。写了是 true
+pub fn add_skill(root: &Path) -> bool {
+    let skills = root.join("skills");
+    let real = std::fs::symlink_metadata(&skills).is_ok_and(|m| m.is_dir());
+    let at = skills.join("pith/SKILL.md");
+    if !real || std::fs::symlink_metadata(&at).is_ok() {
+        return false;
+    }
+    std::fs::create_dir_all(skills.join("pith")).is_ok() && std::fs::write(&at, crate::cli::SKILL).is_ok()
+}
+
 /// `handoff_write`：写交接单、换 `HANDOFF.md`、记一笔
 pub fn write(c: &Connection, p: &Project, files: &Files, input: &Value, now: &str) -> Result<Said, String> {
     let title = str_of(input, "title");
@@ -193,13 +209,15 @@ pub fn write(c: &Connection, p: &Project, files: &Files, input: &Value, now: &st
     put("done", done);
     put("constraints", Some(lines_of(input, "constraints", false)).filter(|s| !s.is_empty()).unwrap_or_else(|| "没有另外的；照项目的规矩。".into()));
     let has_handoff = handoff.is_some() || exists;
+    // 写过骨架的项目：`skills/pith/SKILL.md` 没有就补上（第 4 期以前起的项目）
+    let skill_added = p.initialized && add_skill(&root);
     if p.initialized {
         put("intro", "先读项目根的 `CLAUDE.md`（规矩，含给外面 Agent 的八条）和 `HANDOFF.md`（现在到哪），再照这张单子做。".into());
-        put("extra", String::new());
+        put("extra", format!("\n{PITH_SHORT}"));
     } else {
         put("intro", format!("先读完这张单子（规矩在下面「规矩」一节）{}，再动手。", if has_handoff { "和项目根的 `HANDOFF.md`" } else { "" }));
-        // 第 4 期在这里加 `pith` 命令的用法（这类项目没有 skills/pith/）
-        put("extra", format!("\n## 规矩\n\n{}\n", RULES.trim_end()));
+        // 这类项目没有 skills/pith/：用法写在单子里
+        put("extra", format!("\n## 规矩\n\n{}\n\n{PITH_LONG}", RULES.trim_end()));
     }
     put("last", format!("{}{}", if has_handoff { "更新 `HANDOFF.md`" } else { "这个项目没有 `HANDOFF.md`，不用建" }, if git_project { "；提交（提交信息英文一行），不 push。" } else { "。" }));
     let text = super::init::render(TASK, &vars);
@@ -228,13 +246,14 @@ pub fn write(c: &Connection, p: &Project, files: &Files, input: &Value, now: &st
     )
     .map_err(err)?;
 
+    let skill_said = if skill_added { "；补上了 skills/pith/SKILL.md（外面的 Agent 查知识库的用法）" } else { "" };
     let handoff_said = match (&handoff, exists) {
         (Some(_), true) => "HANDOFF.md 换好了",
         (Some(_), false) => "HANDOFF.md 建好了",
         (None, _) => "这个项目没有 HANDOFF.md，没建",
     };
     let text = format!(
-        "交接单 {number:03} 写好了：{dir}/TASK.md；{handoff_said}。站主在 Claude Code（或别的 Agent）里打开 {} 让它照 {dir}/TASK.md 做；做完回 Pith 打 /takeover。用一两句告诉站主交了什么，不要复述交接单。",
+        "交接单 {number:03} 写好了：{dir}/TASK.md；{handoff_said}{skill_said}。站主在 Claude Code（或别的 Agent）里打开 {} 让它照 {dir}/TASK.md 做；做完回 Pith 打 /takeover。用一两句告诉站主交了什么，不要复述交接单。",
         root.display()
     );
     let card = json!({ "kind": "handoff", "project": p.uid, "number": number, "title": title, "dir": dir, "path": task_dir.to_string_lossy() });
@@ -364,6 +383,7 @@ pub fn take(c: &Connection, data: &Path, p: &Project, files: &Files, input: &Val
     if report.is_some() {
         let (kb_uid, kb_name) = report_kb(c, p, now)?;
         let read = crate::kb::files::read(&report_path)?;
+        crate::kb::files::store_at(data).put(&read.bytes, &read.ext)?;
         let got = crate::kb::files::plant(c, data, &read, &kb_uid, now)?;
         if let Some(e) = &got.error {
             return Err(format!("REPORT.md 没种进知识库：{e}"));

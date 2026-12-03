@@ -628,3 +628,21 @@ pub fn kb_index_start(app: AppHandle, state: State<AppState>, ix: State<Arc<Inde
     index::start(&app);
     index::status(&state, &state.local, &ix)
 }
+
+/// 段落编号在哪份材料、哪个库（知识库面板里点 `[P123]`，2.0.0 第 4 期）；不在了是 None
+#[derive(serde::Serialize)]
+pub struct PassageAt {
+    pub kb: String,
+    pub material: String,
+}
+
+#[tauri::command]
+pub fn kb_passage_where(state: State<AppState>, passage: i64) -> Result<Option<PassageAt>, String> {
+    state.with_db(|c| passage_where(c, passage))
+}
+
+pub fn passage_where(c: &rusqlite::Connection, passage: i64) -> Result<Option<PassageAt>, String> {
+    let Some(p) = super::passages::get(c, passage)? else { return Ok(None) };
+    let s = super::retrieve::source(c, p.material_id)?;
+    Ok(Some(PassageAt { kb: s.kb, material: s.uid }))
+}

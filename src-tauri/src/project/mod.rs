@@ -4,11 +4,14 @@
 //! - `roots`：文件夹的规矩（不能互相套着、不能是 `/`、家目录、数据目录、`~/Zotero`、别的项目的文件夹）；
 //! - `init`：模板 → 骨架；空文件夹才写，有东西的只挂上；
 //! - `context`：项目层的系统提示、每句话前面的环境、斜杠命令的指示；
+//! - `read`、`handoff`：项目里的只读工具、交接单和接回（第 3 期）；
+//! - `inbox`：暂存箱（第 4 期）：列、放、种进知识库；
 //! - `commands`：Tauri 命令（`project_*`）。
 
 pub mod commands;
 pub mod context;
 pub mod handoff;
+pub mod inbox;
 pub mod init;
 pub mod read;
 pub mod roots;

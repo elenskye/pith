@@ -18,6 +18,7 @@ pnpm install
 | 开发版 | `pnpm app:dev` | `~/Pith Dev/` | 模拟接口，不联网、不碰钥匙串 |
 | 打包版 | `pnpm app:build`，再 `open --env PITH_DATA_DIR=<临时目录> target/release/bundle/macos/Pith.app` | 你指定的目录 | 同上（测试用） |
 | 正式版 | `pnpm app:install` | `~/Pith/` | 真接口，密钥在钥匙串 |
+| 命令行 `pith`（给外面的 Agent 查知识库） | `pnpm app:install` 一起装成 `~/.local/bin/pith`；`pnpm cli:install` 换成调试版 | 正式版读 `~/Pith`，调试版读 `~/Pith Dev`（只读） | 不用、不花钱 |
 
 - 正式版装在「应用程序」里，用固定的自签名证书「Pith Self-Signed」签名（钥匙串访问 › 证书助理 › 创建证书：自签名根证书、代码签名，建一次）。新版第一次打开会先备份、再升级数据库；装完到 设置 › Word 与引文 点一次「更新」。
 - 只看界面（浏览器，不启动 Rust）：`pnpm dev`，打开 http://localhost:1430/?mock 。

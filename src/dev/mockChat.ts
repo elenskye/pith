@@ -2,7 +2,7 @@
 // 四个知识库、十种记录、读《国富论》那段对话。规则在 Rust（src-tauri/src/chat/、src-tauri/src/kb/），这里只大致模仿：
 // 一份材料能进几个库；《国富论》切成段落块（三章、带段落号和页码、中译对照）；回答在知识库里找、引用编号点开是那一段。
 import { emit } from "@tauri-apps/api/event";
-import { createProject, onRemoved, projects, tasks } from "./mockProject";
+import { createProject, inbox, onRemoved, projects, tasks } from "./mockProject";
 import type { Chat, ChatBody, ChatCite, ChatLive, ChatStep, ChatSummary, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
@@ -44,6 +44,8 @@ const materials: Material[] = [
   // 1.3.0 第 3 期：种进来的本机文件（kb_files 1、2，块带引擎给的位置）
   m("kb-wn", "file", "读书报告：分工与市场", "Word · 读书报告：分工与市场.docx", "", 0, 7, { sourceKind: "file", sourceRef: "1" }),
   m("kb-wn", "file", "斯密与市场：一节公开课", "字幕 · smith-lecture.srt", "", 1, 5, { sourceKind: "file", sourceRef: "2" }),
+  // 2.0.0 第 4 期：Claude Code 交回的报告（带段落编号，面板里点得开）
+  m("kb-wn", "file", "REPORT：分工的三条证据", "Markdown · REPORT.md", "", 0, 1, { sourceKind: "file", sourceRef: "5" }),
   // 1.3.0 第 4 期：图片（卡片上是那张图，识别出的字成块）
   m("kb-wn", "image", "白板：分工的三个原因", "图片 · 白板.heic", "", 0, 3, { sourceKind: "file", sourceRef: "3", picture: 1 }),
   // 1.3.0 第 5 期：种进来的本机 PDF（只看，能导入文献库）、网页文献页（能导入文献库）
@@ -98,6 +100,11 @@ const FILE_PASSAGES: Record<string, KbPassage[]> = {
     filePara(8004, 3, "body", "二、市场的范围", "〈二、市场的范围〉第 1 段", "第三章说分工受市场范围限制：苏格兰高地的农夫只能什么都自己做；水运打开了更大的市场，所以分工先在沿海和河边出现。"),
   ],
   "3": [filePara(8201, 0, "body", "", "第 1–3 行", "分工的三个原因\n1. 熟练\n2. 省下换工的时间")],
+  "5": [
+    filePara(8301, 0, "heading", "分工的三条证据", "〈分工的三条证据〉", "分工的三条证据"),
+    filePara(8302, 1, "body", "分工的三条证据", "〈分工的三条证据〉第 1 段", "扣针工场：十个人一天四万八千多枚 [P5003]。产量的增加归于三种情况 [P5004]。"),
+    filePara(8303, 2, "body", "分工的三条证据", "〈分工的三条证据〉第 2 段", "分工受市场范围限制，苏格兰高地的农夫什么都得自己做 [P5009, P5010]。这一段在知识库里找不到：[P99999]。"),
+  ],
   // 本机 PDF：块带物理页码（没有附件号），点页码在阅读器里只看
   "4": [
     { ...filePara(8301, 0, "body", "", "", "Political efficacy is the feeling that individual political action does have an impact."), page: "1", pdfPage: 2, anchor: null },
@@ -291,6 +298,30 @@ function handoffReply(c: Chat, text: string, command: string | null): { beats: B
   );
 }
 
+/** /organize（2.0.0 第 4 期）：列暂存箱、一份一份种（来源像文献的进项目引用的第一个库，别的进「暂存箱」），种完清空 */
+function organizeReply(c: Chat, command: string | null): { beats: Beat[]; body: ChatBody } | null {
+  if (command !== "organize") return null;
+  const p = projects.find((x) => x.uid === c.project);
+  if (!p) return scripted([{ agent: "think", text: "想了想" }, { agent: "write", text: "写好了" }], ["暂存箱在项目文件夹里（inbox/），到项目的对话里再打 /organize。"], {});
+  const items = inbox[p.uid] ?? [];
+  if (!items.length) return scripted([{ agent: "think", text: "想了想" }, { agent: "lib", text: "看了暂存箱" }, { agent: "write", text: "写好了" }], ["暂存箱是空的。"], {});
+  const home = kbs.find((k) => k.uid === p.kbs[0]);
+  const inboxKb = kbs.find((k) => k.name === "暂存箱") ?? (kbs.push({ uid: "kb-inbox", name: "暂存箱", note: "", createdAt: now() }), kbs[kbs.length - 1]);
+  const went = items.map((f) => {
+    const k = home && /https?:|知网|jstor/i.test(f.source) ? home : inboxKb;
+    const ext = f.name.split(".").pop() ?? "";
+    materials.push(m(k.uid, "file", f.name.replace(/\.[^.]+$/, ""), `${ext.toUpperCase()} · ${f.name}`, "", 0, 0, { sourceKind: "file", sourceRef: `inbox-${f.name}` }));
+    return { f, k };
+  });
+  inbox[p.uid] = [];
+  const day = now().slice(0, 10);
+  return scripted(
+    [{ agent: "think", text: "想了想" }, { agent: "lib", text: "看了暂存箱" }, ...went.map(({ f, k }) => ({ agent: "save" as const, text: `把 ${f.name} 种进「${k.name}」` })), { agent: "write", text: "写好了" }],
+    [`整理完了，${went.length} 份：`, went.map(({ f, k }) => `- ${f.name} → 「${k.name}」（来源：${f.source}）`).join("\n"), `文件都挪到了 inbox/organized/${day}/。`],
+    {},
+  );
+}
+
 const sims = new Map<string, Sim>();
 
 /** 这一问的回答：先查、再做交付卡、再写；问题里有「还是」就给一张问题卡 */
@@ -389,8 +420,8 @@ const summary = (c: Chat): ChatSummary => ({ uid: c.uid, title: c.title, role: c
 const find = (u: unknown) => chats.find((c) => c.uid === u) ?? (() => { throw "这段对话不存在了。"; })();
 const say = (c: Chat, text: string, role: string, command: string | null = null) => {
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
-  c.messages.push({ position: c.messages.length + 1, author: "you", body: { text, role, command: command === "init" || command === "handoff" || command === "takeover" ? command : null }, createdAt: now() });
-  const { beats, body, after }: { beats: Beat[]; body: ChatBody; after?: () => void } = initReply(c, text, command) ?? handoffReply(c, text, command) ?? reply(text, c.kbs);
+  c.messages.push({ position: c.messages.length + 1, author: "you", body: { text, role, command: command === "init" || command === "handoff" || command === "takeover" || command === "organize" ? command : null }, createdAt: now() });
+  const { beats, body, after }: { beats: Beat[]; body: ChatBody; after?: () => void } = initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? reply(text, c.kbs);
   sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after });
   c.running = true;
   c.updatedAt = now();
@@ -518,6 +549,13 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     if (!x.kbs.includes(String(kb))) x.kbs.push(String(kb));
     x.tendedAt = now();
     return x;
+  },
+  kb_passage_where: ({ passage }) => {
+    const id = Number(passage);
+    if (book.some((p) => p.id === id)) return { kb: wnFull.kb, material: wnFull.uid };
+    const ref = Object.entries(FILE_PASSAGES).find(([, ps]) => ps.some((p) => p.id === id))?.[0];
+    const x = ref ? materials.find((y) => y.sourceKind === "file" && y.sourceRef === ref) : undefined;
+    return x ? { kb: x.kb, material: x.uid } : null;
   },
   kb_read: ({ material, unit, passage }) => {
     const x = materials.find((y) => y.uid === material);

@@ -352,6 +352,24 @@ pub static TOOLS: &[Tool] = &[
         } }),
         read_only: false,
     },
+    // 暂存箱（2.0.0 第 4 期）：项目的 inbox/，站主或外面的 Agent（`pith inbox add`）放进来的资料
+    Tool {
+        plugin: "项目",
+        name: "inbox_list",
+        description: "列项目暂存箱（inbox/）里的文件：名字、大小、格式、来源和备注（同名 .md 里写的）、是不是已经在知识库里；后面附能种进的知识库（项目引用的在前）。",
+        schema: || json!({ "type": "object", "properties": {} }),
+        read_only: true,
+    },
+    Tool {
+        plugin: "项目",
+        name: "inbox_plant",
+        description: "把暂存箱里的一份文件种进一个知识库（存一份、切块、去重都由程序做；内容一样的已经在库里就只放进这个库），种完连写来源的 .md 挪到 inbox/organized/<日期>/。kb 写库名，看来源和内容判断；拿不准就写「暂存箱」。一次一份。",
+        schema: || json!({ "type": "object", "properties": {
+            "name": { "type": "string", "description": "inbox_list 列出的文件名" },
+            "kb": { "type": "string", "description": "知识库的名字；拿不准写「暂存箱」" }
+        }, "required": ["name", "kb"] }),
+        read_only: false,
+    },
 ];
 
 /// 工具箱里的一个：插件、名字
@@ -529,7 +547,7 @@ impl Toolbox {
                     Err(e) => ToolOut::error(format!("项目没起成：{e}")),
                 }
             }
-            "list_directory" | "read_file" | "find_files" | "search_text" | "handoff_write" | "takeover_read" => {
+            "list_directory" | "read_file" | "find_files" | "search_text" | "handoff_write" | "takeover_read" | "inbox_list" | "inbox_plant" => {
                 let path = || if s("path").is_empty() { "主文件夹".to_string() } else { short(&s("path"), 40) };
                 let (kind, what) = match name {
                     "list_directory" => ("lib", format!("看了{}里有什么", if s("path").is_empty() { "主文件夹".to_string() } else { format!(" {} ", path()) })),
@@ -537,6 +555,8 @@ impl Toolbox {
                     "find_files" => ("search", format!("找了文件 {}", short(&s("pattern"), 30))),
                     "search_text" => ("search", format!("在项目里搜「{}」", short(&s("pattern"), 20))),
                     "handoff_write" => ("write", format!("写了交接单：{}", short(&s("title"), 24))),
+                    "inbox_list" => ("lib", "看了暂存箱".to_string()),
+                    "inbox_plant" => ("save", format!("把 {} 种进「{}」", short(&s("name"), 24), short(&s("kb"), 12))),
                     _ => ("read", "接回了交接单".to_string()),
                 };
                 match ctx.env.project(name, input) {
