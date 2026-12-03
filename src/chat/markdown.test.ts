@@ -2,7 +2,7 @@
 // 回答的轻量 Markdown（1.1.0 第 5 期真实验收里发现：模型常用单个换行把小标题、列表、段落隔开）
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { segments } from "./markdown.ts";
+import { paragraphsOf, segments } from "./markdown.ts";
 
 test("a block with a bold heading, a list and a plain line comes apart in order", () => {
   const t = "**1. 核心论证（第一篇第三章开头）**\n- 原话：“As it is…” [1]\n- 中译：“交换能力……” [2]\n白话：市场小就卖不掉。\n## 例子\n1. 搬运工\n2. 钉匠";
@@ -53,4 +53,11 @@ test("a markdown table becomes rows of cells, the divider row marks the header",
   // 没有分隔行：都是行；一格的不算表
   assert.deepEqual(segments("| a | b |\n| c | d |"), [{ kind: "table", head: null, rows: [["a", "b"], ["c", "d"]] }]);
   assert.deepEqual(segments("|只有一格|"), [{ kind: "p", lines: ["|只有一格|"] }]);
+});
+
+test("fenced code stays raw, blank lines and all; paragraphs don't split inside it", () => {
+  const t = "改成这样：\n\n```python\n# 不是标题\n\n- 不是列表\n```\n\n好了。";
+  assert.deepEqual(paragraphsOf(t), ["改成这样：", "```python\n# 不是标题\n\n- 不是列表\n```", "好了。"]);
+  assert.deepEqual(segments(paragraphsOf(t)[1]), [{ kind: "code", lang: "python", lines: ["# 不是标题", "", "- 不是列表"] }]);
+  assert.deepEqual(segments("看：\n```\nx\n"), [{ kind: "p", lines: ["看："] }, { kind: "code", lang: "", lines: ["x", ""] }]);
 });

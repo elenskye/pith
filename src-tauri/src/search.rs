@@ -746,6 +746,49 @@ pub(crate) fn parse_query(q: &str) -> Parsed {
     Parsed { fts, literals }
 }
 
+/// 西文里太常见、单拿出来不算「词」的
+const STOP: [&str; 24] = ["the", "of", "and", "or", "is", "are", "was", "why", "what", "how", "does", "did", "do", "in", "on", "to", "for", "an", "by", "with", "that", "this", "it", "as"];
+
+/// 按词放宽：整句找不到时用。中文每个二元组、西文每个词（前缀）各算一个，命中几个算几个（`OR`，bm25 排）。
+/// 没有能用的词返回 None。
+pub(crate) fn loose_query(q: &str) -> Option<String> {
+    let mut terms: Vec<String> = Vec::new();
+    let mut cjk: Vec<char> = Vec::new();
+    let mut tok = String::new();
+    let flush = |terms: &mut Vec<String>, cjk: &mut Vec<char>, tok: &mut String| {
+        let mut add = |t: String| {
+            if !terms.contains(&t) {
+                terms.push(t);
+            }
+        };
+        match cjk.len() {
+            0 => {}
+            1 => add(quote(&cjk[0].to_string())),
+            _ => cjk.windows(2).for_each(|w| add(quote(&w.iter().collect::<String>()))),
+        }
+        cjk.clear();
+        let w = std::mem::take(tok).to_lowercase();
+        if w.chars().count() > 1 && !STOP.contains(&w.as_str()) {
+            add(format!("{}*", quote(&w)));
+        }
+    };
+    for ch in q.chars().map(halfwidth) {
+        let (is_c, is_w) = (is_cjk(ch), is_word_char(ch));
+        // 中文和西文换边、或者碰到别的字：前面那一截收起来
+        if (is_c && !tok.is_empty()) || (is_w && !cjk.is_empty()) || (!is_c && !is_w) {
+            flush(&mut terms, &mut cjk, &mut tok);
+        }
+        if is_c {
+            cjk.push(ch);
+        } else if is_w {
+            tok.push(ch);
+        }
+    }
+    flush(&mut terms, &mut cjk, &mut tok);
+    terms.truncate(MAX_TERMS);
+    (terms.len() > 1).then(|| terms.join(" OR "))
+}
+
 /// 搜索。查询去掉空白后为空返回 None（不过滤）；否则返回命中的文档 → 相关度（bm25，越小越相关）。
 /// 只有符号的词（`#`、emoji）没法进全文索引，按原文子串在各列里找；查询里只有这种词时相关度都是 0。
 pub fn query(c: &Connection, q: &str) -> Result<Option<HashMap<DocRef, f64>>, String> {

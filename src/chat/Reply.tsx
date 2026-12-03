@@ -11,13 +11,13 @@ import { tilde } from "@/settings/ProjectSettings";
 import { Agent, Stage } from "@/shared/marks";
 import { useNav, roleTone } from "@/app/nav";
 import { money } from "@/research/labels";
-import { segments, type Seg } from "@/chat/markdown";
+import { paragraphsOf, segments, type Seg } from "@/chat/markdown";
 import { useRead } from "@/reader/useRead";
 
-/** 一行里的 **加粗**、*斜体*、[n] 编号、[文字](网址)（网址在系统浏览器里打开） */
+/** 一行里的 **加粗**、*斜体*、`代码`、[n] 编号、[文字](网址)（网址在系统浏览器里打开） */
 function Inline({ text, open, onRef }: { text: string; open: number | null; onRef: (n: number, at?: HTMLElement) => void }) {
   const nav = useNav();
-  const parts = text.split(/(\[\d+\]|\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|(?<![*\w])\*[^*\s][^*]*\*(?![*\w]))/g);
+  const parts = text.split(/(`[^`]+`|\[\d+\]|\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|(?<![*\w])\*[^*\s][^*]*\*(?![*\w]))/g);
   return (
     <>
       {parts.map((p, i) => {
@@ -28,6 +28,8 @@ function Inline({ text, open, onRef }: { text: string; open: number | null; onRe
               {link[1]}
             </a>
           );
+        const code = /^`([^`]+)`$/.exec(p);
+        if (code) return <code key={i} className="pith-code">{code[1]}</code>;
         const em = /^\*([^*]+)\*$/.exec(p);
         if (em) return <em key={i}>{em[1]}</em>;
         const ref = /^\[(\d+)\]$/.exec(p);
@@ -55,6 +57,12 @@ function Block({ text, open, onRef, className, style }: { text: string; open: nu
   const one = (seg: Seg, key: number) => {
     const className = cls(key);
     if (seg.kind === "rule") return <hr key={key} className="pith-rule" style={style} />;
+    if (seg.kind === "code")
+      return (
+        <pre key={key} className={`${className.replace(/\bcap\b/, "")} pith-pre`} style={style} data-lang={seg.lang || undefined}>
+          <code>{seg.lines.join("\n")}</code>
+        </pre>
+      );
     // 表格（1.3.0 第 7 期）：格子里的编号照样能点；宽了横着滚
     if (seg.kind === "table")
       return (
@@ -467,7 +475,7 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
 /** 正在回答的那一回 */
 export function LiveReply({ live, roles, onStop }: { live: ChatLive; roles: Role[]; onStop: () => void }) {
   const steps: ChatStep[] = live.steps.length ? live.steps : [{ agent: "think", text: "在想" }];
-  const paragraphs = live.text.split(/\n{2,}/).filter((p) => p.trim());
+  const paragraphs = paragraphsOf(live.text);
   const writing = paragraphs.length > 0;
   const shown: ChatStep[] = writing ? [...steps, { agent: "write", text: "在写" }] : steps;
   return (

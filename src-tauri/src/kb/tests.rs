@@ -107,7 +107,11 @@ fn bodies_are_cut_into_passages_that_keep_their_ids() {
     let after = passages::all(&c, m.id).unwrap();
     assert_eq!(after.iter().map(|p| p.id).collect::<Vec<_>>(), ps.iter().map(|p| p.id).collect::<Vec<_>>(), "块的第一段没改，块的 id 都不变");
     assert!(index::keyword(&c, "改过", &[], 5).unwrap().iter().any(|(id, _)| *id == ps[1].id));
-    assert!(index::keyword(&c, "又一句短的", &[], 5).unwrap().is_empty());
+    assert!(index::keyword(&c, "句短", &[], 5).unwrap().is_empty(), "改掉的字不在索引里了");
+    // 整句原文里没有：按词放宽（中文二元组、西文的词）还找得到
+    assert!(index::keyword(&c, "市场的范围怎样限制分工", &[], 5).unwrap().iter().any(|(id, _)| ps.iter().any(|p| p.id == *id && p.text.starts_with("分工受市场"))));
+    assert_eq!(index::keyword(&c, "what did Stigler say about young industries", &[], 5).unwrap()[0].0, stigler);
+    assert!(index::keyword(&c, "完全无关的问句", &[], 5).unwrap().is_empty());
     assert_eq!(index::keyword(&c, "Stigler", &[], 5).unwrap()[0].0, stigler);
     // 在一块的开头插一段：那一块的第一段换了、编号跟着换，前面的块 id 照旧
     let inserted = changed.replace("## 后来的人\n\n", "## 后来的人\n\n新加在小标题下面的一段。\n\n");

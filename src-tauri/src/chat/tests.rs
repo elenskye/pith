@@ -254,3 +254,12 @@ fn sample_round_trips() {
     assert_eq!(kbs::materials(&c, None).unwrap().len(), 2);
     assert_eq!(store::roles_list(&c).unwrap().len(), 5);
 }
+
+#[test]
+fn code_fences_keep_their_blank_lines() {
+    let t = "改成这样：\n\n```python\nimport csv\n\n\nprint(1)\n```\n\n好了。\n\n~~~\na\n\nb\n~~~";
+    assert_eq!(super::run::paragraphs(t), ["改成这样：", "```python\nimport csv\n\n\nprint(1)\n```", "好了。", "~~~\na\n\nb\n~~~"]);
+    // 没收尾的围栏：后面整段都算代码
+    assert_eq!(super::run::paragraphs("看：\n\n```\nx\n\ny"), ["看：", "```\nx\n\ny"]);
+    assert_eq!(super::run::paragraphs("一段\n\n\n两段"), ["一段", "两段"]);
+}

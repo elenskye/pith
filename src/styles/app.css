@@ -887,6 +887,9 @@ ol.pith-list { list-style: decimal; }
 .pith-rule { width: 96px; height: 1px; margin: 26px auto; border: 0; background: var(--color-line-2); }
 /* 回答里的「>」引文、[文字](网址) */
 .pith-quote { margin-top: 14px; padding: 2px 0 2px 18px; border-left: 2px solid var(--color-line-2); font-style: italic; color: var(--color-text-2); }
+.pith-code { padding: 1px 5px; border-radius: 4px; background: var(--color-tint); font: .88em/1 var(--font-mono, ui-monospace, monospace); color: var(--color-text-2); overflow-wrap: anywhere; }
+.pith-pre { margin-top: 14px; padding: 12px 16px; border-radius: var(--radius-m); background: var(--color-tint); overflow-x: auto; }
+.pith-pre code { font: 400 12.5px/1.6 var(--font-mono, ui-monospace, monospace); color: var(--color-text); white-space: pre; }
 .pith-inline-link { color: var(--color-accent-text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; cursor: pointer; }
 .pith-status-step.is-sub { font-size: 13px; }
 .pith-status-step.is-sub > .pith-agent { width: 14px; height: 14px; }

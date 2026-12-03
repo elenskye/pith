@@ -160,6 +160,10 @@ fn bigrams_and_query_expressions() {
     assert_eq!(p("AI时代"), [r#""AI"*"#, r#""时代""#]);
     assert_eq!(p("\"NEAR(a b)\" -x a:b *"), [r#""NEAR a"*"#, r#""b"*"#, r#""x"*"#, r#""a b"*"#]);
     assert_eq!(parse_query("🔥 #").literals, ["🔥", "#"]);
+    assert_eq!(loose_query("分工受限制").as_deref(), Some(r#""分工" OR "工受" OR "受限" OR "限制""#));
+    assert_eq!(loose_query("Why is the division of labour limited?").as_deref(), Some(r#""division"* OR "labour"* OR "limited"*"#));
+    assert_eq!(loose_query("AI时代").as_deref(), Some(r#""ai"* OR "时代""#));
+    assert_eq!(loose_query("分工"), None, "一个词不用放宽");
     assert!(parse_query("🔥").fts.is_empty());
     assert_eq!(parse_query(&"词 ".repeat(100)).fts.len(), MAX_TERMS);
     for r in [DocRef::item(1), DocRef::attachment(7), DocRef::note(0), DocRef::item(-5), DocRef::note(i64::MAX / 4 - 1)] {

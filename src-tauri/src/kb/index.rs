@@ -115,8 +115,26 @@ pub fn keyword(c: &Connection, q: &str, scope: &[i64], limit: usize) -> Result<V
     }
     sql.push_str(&scope_sql(scope));
     sql.push_str(&format!(" ORDER BY 2, p.id LIMIT {}", limit.max(1)));
-    let mut st = c.prepare(&sql).map_err(err)?;
-    st.query_map(rusqlite::params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| format!("检索失败：{e}"))?.collect::<Result<_, _>>().map_err(|e| format!("检索失败：{e}"))
+    let run = |sql: &str, args: Vec<rusqlite::types::Value>| -> Result<Vec<(i64, f64)>, String> {
+        let mut st = c.prepare(sql).map_err(err)?;
+        st.query_map(rusqlite::params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?))).map_err(|e| format!("检索失败：{e}"))?.collect::<Result<_, _>>().map_err(|e| format!("检索失败：{e}"))
+    };
+    let mut found = run(&sql, args)?;
+    // 整句（中文连着的一串、西文连着的几个词）找到的不够：按词放宽，接在后面
+    if found.len() < limit
+        && let Some(loose) = crate::search::loose_query(q)
+    {
+        let sql = format!("SELECT p.id, bm25(kb_fts) FROM search.kb_fts f JOIN passages p ON p.id = f.rowid WHERE kb_fts MATCH ?1 AND p.role IN {SEARCHABLE}{} ORDER BY 2, p.id LIMIT {}", scope_sql(scope), limit.max(1));
+        for hit in run(&sql, vec![loose.into()])? {
+            if found.len() >= limit {
+                break;
+            }
+            if !found.iter().any(|x| x.0 == hit.0) {
+                found.push(hit);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// 按意思找：和问题的向量最像的块（块 id, 余弦），从高到低

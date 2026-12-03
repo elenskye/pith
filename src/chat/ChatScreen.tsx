@@ -71,8 +71,11 @@ function useLive(uid: string, running: boolean) {
     void qc.invalidateQueries({ queryKey: ["chat", uid] });
     void qc.invalidateQueries({ queryKey: ["usage"] });
     void qc.invalidateQueries({ queryKey: ["chats"] });
-    // 这一回可能起了项目（/init）
+    // 这一回可能起了项目（/init）、往知识库里种了东西（/takeover、/organize、存进）、收了暂存箱
     void qc.invalidateQueries({ queryKey: ["projects"] });
+    void qc.invalidateQueries({ queryKey: ["kbs"] });
+    void qc.invalidateQueries({ queryKey: ["materials"] });
+    void qc.invalidateQueries({ queryKey: ["projectInbox"] });
   }, [done, uid, qc]);
   return running ? (live.data ?? null) : null;
 }

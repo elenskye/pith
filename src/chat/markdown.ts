@@ -17,7 +17,31 @@ export type Seg =
   | { kind: "list"; ordered: boolean; items: string[] }
   | { kind: "quote"; lines: string[] }
   | { kind: "table"; head: string[] | null; rows: string[][] }
+  | { kind: "code"; lang: string; lines: string[] }
   | { kind: "p"; lines: string[] };
+
+/** 围栏代码块的开头、结尾：``` 或 ~~~（开头可以带语言） */
+const FENCE = /^\s*(```|~~~)\s*([\w+#.-]*)\s*$/;
+
+/** 回答拆成段：空行隔开，但围栏代码块里的空行不算（Rust 的 `chat::run::paragraphs` 是同一个规矩） */
+export function paragraphsOf(text: string): string[] {
+  const out: string[] = [];
+  let cur: string[] = [];
+  let fence: string | null = null;
+  const flush = () => {
+    const t = cur.join("\n").trim();
+    if (t) out.push(t);
+    cur = [];
+  };
+  for (const l of text.split("\n")) {
+    const f = FENCE.exec(l);
+    if (f) fence = fence === null ? f[1] : f[1] === fence ? null : fence;
+    if (fence === null && !f && !l.trim()) flush();
+    else cur.push(l);
+  }
+  flush();
+  return out;
+}
 
 /** 表格的一行：「| a | b |」（模型常用来列清单，1.3.0 第 7 期在真窗口里看到画成了一串竖线）；至少两格 */
 const ROW = /^\s*\|.*\|\s*$/;
@@ -28,7 +52,22 @@ const cells = (l: string) => l.trim().replace(/^\|/, "").replace(/\|$/, "").spli
 /** 一段文字拆成几截：小标题、列表（- 或 1.）、「>」引文、普通的几行。模型常常只用单个换行把它们隔开 */
 export function segments(text: string): Seg[] {
   const out: Seg[] = [];
-  for (const l of text.split("\n").filter((x) => x.trim())) {
+  let code: { kind: "code"; lang: string; lines: string[]; fence: string } | null = null;
+  for (const l of text.split("\n")) {
+    // 围栏代码块：原样收着（空行、缩进、# 都不当 Markdown），到同样的围栏为止；没收尾的到这一段结束
+    const f = FENCE.exec(l);
+    if (code) {
+      if (f && f[1] === code.fence && !f[2]) {
+        out.push({ kind: "code", lang: code.lang, lines: code.lines });
+        code = null;
+      } else code.lines.push(l);
+      continue;
+    }
+    if (f) {
+      code = { kind: "code", lang: f[2], lines: [], fence: f[1] };
+      continue;
+    }
+    if (!l.trim()) continue;
     const last = out[out.length - 1];
     const head = headOf(l);
     const quote = /^\s*>\s?(.*)$/.exec(l);
@@ -55,6 +94,7 @@ export function segments(text: string): Seg[] {
     } else if (last?.kind === "p") last.lines.push(l);
     else out.push({ kind: "p", lines: [l] });
   }
+  if (code) out.push({ kind: "code", lang: code.lang, lines: code.lines });
   return out;
 }
 

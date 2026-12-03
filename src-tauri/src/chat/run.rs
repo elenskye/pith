@@ -141,12 +141,44 @@ fn kind_label(kind: &str) -> &'static str {
     }
 }
 
+/// 回答拆成段：空行隔开，围栏代码块（``` 或 ~~~）里的空行不算。前端 `chat/markdown.ts` 的 `paragraphsOf` 是同一个规矩
+pub fn paragraphs(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    let mut fence: Option<&str> = None;
+    let mut flush = |cur: &mut Vec<&str>| {
+        let t = cur.join("\n");
+        if !t.trim().is_empty() {
+            out.push(t.trim().to_string());
+        }
+        cur.clear();
+    };
+    for l in text.split('\n') {
+        let t = l.trim();
+        let f = ["```", "~~~"].into_iter().find(|f| t.starts_with(f) && t[f.len()..].chars().all(|c| c.is_alphanumeric() || "+#.-_ ".contains(c)));
+        if let Some(f) = f {
+            fence = match fence {
+                None => Some(f),
+                Some(open) if open == f => None,
+                other => other,
+            };
+        }
+        if fence.is_none() && f.is_none() && t.is_empty() {
+            flush(&mut cur);
+        } else {
+            cur.push(l);
+        }
+    }
+    flush(&mut cur);
+    out
+}
+
 /// 一回的结果 → 消息的 body（前端照它画：状态行、段落、页边注、问题卡、交付卡；`transcript` 只给下一回用）。
 /// `cites` 是回答里的段落编号查出来的页边注（`kb::cite::cites`）：正文里的 [P123] 换成 [1]；
 /// 交付卡存进知识库的正文也换好，后面附上出处
 pub fn reply_body(o: &Outcome, model_label: &str, kb: Option<(&str, &str)>, cites: &[Cite]) -> Value {
     let text = cite::number(&o.text, &cite::order_of(cites));
-    let paragraphs: Vec<String> = text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect();
+    let paragraphs = paragraphs(&text);
     let delivery = o.delivery.as_ref().map(|d| {
         let body = if d.body.trim().is_empty() { &o.text } else { &d.body };
         json!({
