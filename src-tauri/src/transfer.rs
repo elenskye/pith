@@ -87,6 +87,8 @@ const LABELS: &[(&str, &str)] = &[
     ("kb_files", "种进知识库的本机文件"),
     ("kb_images", "知识库里的图"),
     ("kb_folders", "导进知识库的文件夹"),
+    ("projects", "项目"),
+    ("project_folders", "项目挂的文件夹"),
 ];
 
 fn label(table: &str) -> String {

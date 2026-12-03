@@ -13,10 +13,10 @@ fn today() -> String {
     now_iso().get(..10).unwrap_or("").to_string()
 }
 
-/// 存下站主这一句（带发给模型的样子）
-fn say(c: &rusqlite::Connection, uid: &str, text: &str, role: &str) -> Result<(), String> {
+/// 存下站主这一句（带发给模型的样子；`command` 是 `/init` 这样的 Pith 自己的斜杠命令）
+fn say(c: &rusqlite::Connection, data: &std::path::Path, uid: &str, text: &str, role: &str, command: Option<&str>) -> Result<(), String> {
     let conv = store::get(c, uid)?;
-    let body = run::you_body(c, &conv, text, role, &today())?;
+    let body = run::you_body(c, data, &conv, text, role, &today(), command)?;
     store::add_message(c, uid, "you", &body, &now_iso())
 }
 
@@ -31,13 +31,18 @@ pub fn chat_get(state: State<AppState>, runs: State<Runs>, uid: String) -> Resul
     Ok(run::for_ui(conv, runs.running(&uid)))
 }
 
-/// 开始一段对话。skill 是空的：Pith 在后台回答；点名了技能：先建对话，技能跑起来以后 `chat_link`
+/// 开始一段对话。skill 是空的：Pith 在后台回答；点名了技能：先建对话，技能跑起来以后 `chat_link`。
+/// project：在这个项目里开（2.0.0）；command：`init` 这样的斜杠命令
 #[tauri::command]
-pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, text: String, role: String, kbs: Vec<String>, skill: Option<String>) -> Result<Conversation, String> {
+#[allow(clippy::too_many_arguments)]
+pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, text: String, role: String, kbs: Vec<String>, skill: Option<String>, project: Option<String>, command: Option<String>) -> Result<Conversation, String> {
     let uid = state.with_db(|c| {
         let tx = Tx::begin(c)?;
         let uid = store::create(c, &text, &role, &kbs, skill.as_deref(), None, &now_iso())?;
-        say(c, &uid, &text, &role)?;
+        if let Some(p) = project.as_deref().filter(|p| !p.is_empty()) {
+            crate::project::store::set_conversation(c, &uid, Some(p))?;
+        }
+        say(c, &state.paths.root, &uid, &text, &role, command.as_deref())?;
         tx.commit()?;
         Ok(uid)
     })?;
@@ -50,7 +55,8 @@ pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, tex
 
 /// 接着问。role 是这一句点名的角色（@），空的就用对话的角色
 #[tauri::command]
-pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, text: String, role: Option<String>, kbs: Option<Vec<String>>) -> Result<Conversation, String> {
+#[allow(clippy::too_many_arguments)]
+pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, text: String, role: Option<String>, kbs: Option<Vec<String>>, command: Option<String>) -> Result<Conversation, String> {
     if runs.running(&uid) {
         return Err("上一句还在回答。等它答完，或者先点停。".into());
     }
@@ -63,7 +69,7 @@ pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid:
             Some(r) => r,
             None => store::get(c, &uid)?.role,
         };
-        say(c, &uid, &text, &role)?;
+        say(c, &state.paths.root, &uid, &text, &role, command.as_deref())?;
         Ok(role)
     })?;
     run::start(&app, &uid, &role)?;

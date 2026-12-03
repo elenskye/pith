@@ -32,6 +32,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 17, name: "kb_files", sql: include_str!("../migrations/0017_kb_files.sql") },
     Migration { version: 18, name: "kb_images", sql: include_str!("../migrations/0018_kb_images.sql") },
     Migration { version: 19, name: "kb_folders", sql: include_str!("../migrations/0019_kb_folders.sql") },
+    Migration { version: 20, name: "projects", sql: include_str!("../migrations/0020_projects.sql") },
 ];
 
 pub fn latest() -> i64 {
@@ -175,10 +176,12 @@ pub mod tests {
             "kb_files", "kb_images",
             // 1.3.0 导过的文件夹（0019）
             "kb_folders",
+            // 2.0.0 项目（0020）
+            "projects", "project_folders",
         ] {
             assert!(names.contains(&t), "缺表 {t}");
         }
-        assert_eq!(names.len(), 59);
+        assert_eq!(names.len(), 61);
         assert!(tables.iter().all(|(_, sql)| sql.trim_end().ends_with("STRICT")), "全部是 STRICT 表");
         // 外键生效：不存在的条目不能挂作者
         let bad = c.execute("INSERT INTO creators (item_id, role, position) VALUES (999, 'author', 0)", []);

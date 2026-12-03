@@ -1,0 +1,28 @@
+{
+  "name": "Research",
+  "line": "出论文和调查",
+  "order": 3,
+  "git": false,
+  "questions": [
+    {
+      "key": "stack",
+      "ask": "研究什么、用什么方法和资料",
+      "default": "还没定：开工前把问题、方法和资料写下来。"
+    },
+    {
+      "key": "check",
+      "ask": "引用和数据怎么核对",
+      "default": "每条引用写清出处和页码、能点回原文；数据和图能用 `scripts/` 里的脚本重跑出来。"
+    },
+    {
+      "key": "env",
+      "ask": "分析的环境建在哪",
+      "default": "要跑分析时建在项目里：Python 用 `conda create -p ./env` 或 `python -m venv .venv`，R 用 `renv`。"
+    },
+    {
+      "key": "boundaries",
+      "ask": "有什么不能碰",
+      "default": "原始数据只读，改之前先复制一份；不编文献、不编数据。"
+    }
+  ]
+}

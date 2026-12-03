@@ -10,10 +10,12 @@ export type ChatTarget =
   | { kind: "chat"; uid: string }
   | { kind: "ref"; skill: SkillId; ref: string; title: string }
   /** 打开一本解析好的书（概念研究）；在书里跑起一次研究时才建对话 */
-  | { kind: "book"; text: string; title: string };
+  | { kind: "book"; text: string; title: string }
+  /** 在这个项目里开新对话（对话历史组头的「＋」）：首页，发出去的第一句属于这个项目 */
+  | { kind: "project"; project: string };
 
-/** 设置的八页（R1 的七页 + 1.0.3 从文献库挪来的导入） */
-export type SetSection = "roles" | "skills" | "kb" | "keys" | "presets" | "usage" | "word" | "import" | "data" | "look";
+/** 设置的十一页（2.0.0 第 2 期加「项目」） */
+export type SetSection = "roles" | "projects" | "skills" | "kb" | "keys" | "presets" | "usage" | "word" | "import" | "data" | "look";
 
 /** 从别处跳进文献库：看某一条、待确认的补全 */
 export type LibRequest = { kind: "item"; id: number } | { kind: "review" };

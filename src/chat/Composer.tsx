@@ -1,15 +1,19 @@
-// 输入框：/ 点名技能，@ 请一个角色，# 选知识库（选了留成小标签）。等回答时字段里是「在想……」。
+// 输入框：/ 点名技能或用命令（/init 起项目，2.0.0），@ 请一个角色，# 选知识库（选了留成小标签）。等回答时字段里是「在想……」。
+// 项目里的对话：字段里头一个是项目的小标签（文件夹不在了是虚的）。
 // Enter 发送，Shift+Enter 换行。打 / @ # 作为第一个字也会弹出对应的单子。
 // 单子放在 body 上，和别的弹出层同一套定位（useAnchoredPop）：首页往下开、对话里往上开，放不下就翻过去，高出来的自己滚。
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
-import { api, type SkillId } from "@/shared/ipc";
+import { api, type ChatCommand, type Project, type SkillId } from "@/shared/ipc";
 import { Agent, Mark } from "@/shared/marks";
 import { SKILLS, roleTone } from "@/app/nav";
 
-export type Ask = { text: string; role: string; kbs: string[]; skill: SkillId | null };
+export type Ask = { text: string; role: string; kbs: string[]; skill: SkillId | null; command: ChatCommand | null };
+
+/** Pith 自己的斜杠命令（不在项目里的对话才有 /init） */
+const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string }[] = [{ id: "init", cmd: "/init", name: "起项目", text: "起一个项目" }];
 
 type Menu = "/" | "@" | "#" | null;
 
@@ -21,6 +25,8 @@ export function Composer({
   allowSkill = true,
   onTyping,
   onStop,
+  project,
+  onLeaveProject,
 }: {
   placeholder: string;
   busy?: boolean;
@@ -31,9 +37,15 @@ export function Composer({
   onTyping?: (typing: boolean) => void;
   /** 正在回答时给一个「停」 */
   onStop?: () => void;
+  /** 这段对话（或要开的新对话）属于的项目：字段里一个小标签；在项目里没有 /init */
+  project?: Project | null;
+  /** 新对话：去掉项目的小标签（开成没有项目的） */
+  onLeaveProject?: () => void;
 }) {
   const [text, setText] = useState("");
   const [skill, setSkill] = useState<SkillId | null>(null);
+  const [command, setCommand] = useState<ChatCommand | null>(null);
+  const commands = project ? [] : COMMANDS;
   const [role, setRole] = useState<string | null>(null);
   const [kbs, setKbs] = useState<string[]>(defaultKbs ?? []);
   const [menu, setMenu] = useState<Menu>(null);
@@ -52,7 +64,7 @@ export function Composer({
   const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList });
   const kbList = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
 
-  useEffect(() => onTyping?.(text.length > 0 || !!skill), [text, skill, onTyping]);
+  useEffect(() => onTyping?.(text.length > 0 || !!skill || !!command), [text, skill, command, onTyping]);
   // 设置 › 角色的「和它开始对话」
   useEffect(() => {
     const on = (e: Event) => {
@@ -71,9 +83,15 @@ export function Composer({
     return () => window.removeEventListener("mousedown", off);
   }, [menu]);
 
-  const options = menu === "/" ? SKILLS.length : menu === "@" ? (roles.data?.length ?? 0) : menu === "#" ? (kbList.data?.length ?? 0) : 0;
+  const options = menu === "/" ? SKILLS.length + commands.length : menu === "@" ? (roles.data?.length ?? 0) : menu === "#" ? (kbList.data?.length ?? 0) : 0;
   const pick = (i: number) => {
-    if (menu === "/") setSkill(SKILLS[i].id);
+    if (menu === "/" && i >= SKILLS.length) {
+      setCommand(commands[i - SKILLS.length].id);
+      setSkill(null);
+    } else if (menu === "/") {
+      setSkill(SKILLS[i].id);
+      setCommand(null);
+    }
     else if (menu === "@" && roles.data) setRole(roles.data[i].uid === "pith" ? null : roles.data[i].uid);
     else if (menu === "#" && kbList.data) {
       const uid = kbList.data[i].uid;
@@ -86,16 +104,19 @@ export function Composer({
 
   const send = () => {
     const t = text.trim();
-    if (busy || (!t && !skill)) return;
-    const was = { text, skill, role };
+    if (busy || (!t && !skill && !command)) return;
+    const was = { text, skill, role, command };
     setText("");
     setSkill(null);
     setRole(null);
-    void Promise.resolve(onSend({ text: t || SKILLS.find((s) => s.id === skill)!.name, role: role ?? "pith", kbs, skill })).then((ok) => {
+    setCommand(null);
+    const fallback = skill ? SKILLS.find((s) => s.id === skill)!.name : COMMANDS.find((c) => c.id === command)?.text ?? "";
+    void Promise.resolve(onSend({ text: t || fallback, role: role ?? "pith", kbs, skill, command })).then((ok) => {
       if (ok === false) {
         setText(was.text);
         setSkill(was.skill);
         setRole(was.role);
+        setCommand(was.command);
       }
     });
   };
@@ -124,6 +145,7 @@ export function Composer({
       send();
     } else if (e.key === "Backspace" && text === "") {
       if (skill) setSkill(null);
+      else if (command) setCommand(null);
       else if (role) setRole(null);
     }
   };
@@ -144,7 +166,7 @@ export function Composer({
   };
   const roleObj = roles.data?.find((r) => r.uid === role);
   const show = menu ?? shown;
-  const ready = !busy && (text.trim().length > 0 || !!skill);
+  const ready = !busy && (text.trim().length > 0 || !!skill || !!command);
 
   return (
     <div className="pith-composer" ref={wrap}>
@@ -156,6 +178,24 @@ export function Composer({
           </span>
         ) : (
           <>
+            {project && (
+              <span className={`pith-chip is-project ${project.missing ? "is-missing" : ""}`} title={project.missing ? `${project.root} 不在了` : project.root}>
+                {project.name}
+                {onLeaveProject && (
+                  <button className="chip-x" onClick={onLeaveProject} aria-label="去掉">
+                    ×
+                  </button>
+                )}
+              </span>
+            )}
+            {command && (
+              <span className="pith-chip is-skill">
+                {COMMANDS.find((c) => c.id === command)?.cmd}
+                <button className="chip-x" onClick={() => setCommand(null)} aria-label="去掉">
+                  ×
+                </button>
+              </span>
+            )}
             {skill && (
               <span className="pith-chip is-skill">
                 {SKILLS.find((s) => s.id === skill)?.cmd}
@@ -227,6 +267,16 @@ export function Composer({
                     {s.name}
                   </button>
                 ))}
+                {commands.length > 0 && <p>命令</p>}
+                {commands.map((c, j) => {
+                  const i = SKILLS.length + j;
+                  return (
+                    <button key={c.id} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
+                      <span className="k">{c.cmd}</span>
+                      {c.name}
+                    </button>
+                  );
+                })}
               </>
             )}
             {show === "@" && (

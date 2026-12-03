@@ -131,7 +131,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
     let (conv, role) = state
         .with_db(|c| {
             let conv = store::get(c, &uid)?;
-            let body = run::you_body(c, &conv, question, "pith", &crate::text::now_iso()[..10])?;
+            let body = run::you_body(c, &state.paths.root, &conv, question, "pith", &crate::text::now_iso()[..10], None)?;
             store::add_message(c, &uid, "you", &body, &crate::text::now_iso())?;
             Ok((store::get(c, &uid)?, store::role_get(c, "pith")?))
         })

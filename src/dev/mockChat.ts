@@ -2,6 +2,7 @@
 // 四个知识库、十种记录、读《国富论》那段对话。规则在 Rust（src-tauri/src/chat/、src-tauri/src/kb/），这里只大致模仿：
 // 一份材料能进几个库；《国富论》切成段落块（三章、带段落号和页码、中译对照）；回答在知识库里找、引用编号点开是那一段。
 import { emit } from "@tauri-apps/api/event";
+import { createProject, onRemoved, projects } from "./mockProject";
 import type { Chat, ChatBody, ChatCite, ChatLive, ChatStep, ChatSummary, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
@@ -205,7 +206,7 @@ const firstReply: ChatBody = {
 };
 
 const chats: Chat[] = [
-  { uid: "c-wn", title: Q, role: "companion", kbs: ["kb-wn"], skill: null, refUid: null, stage: 0, createdAt: ago(2), updatedAt: ago(0.01), running: false, messages: [
+  { uid: "c-wn", title: Q, role: "companion", kbs: ["kb-wn"], skill: null, refUid: null, project: "pj-wn", stage: 0, createdAt: ago(2), updatedAt: ago(0.01), running: false, messages: [
     { position: 1, author: "you", body: { text: Q, role: "companion" }, createdAt: ago(0.02) },
     { position: 2, author: "companion", body: firstReply, createdAt: ago(0.01) },
   ] },
@@ -214,13 +215,53 @@ const chats: Chat[] = [
     { t: "四大古文明发源的地理条件", role: "companion", days: 5, stage: 0, kbs: ["kb-gh"] },
     { t: "第 2 章的引文格式", role: "editor", days: 8, stage: 2, kbs: ["kb-thesis"] },
     { t: "政治效能感最早怎么定义", role: "pith", days: 30, stage: 2, kbs: ["kb-thesis"] },
-  ].map((c, i) => ({ uid: `c-old${i}`, title: c.t, role: c.role, kbs: c.kbs, skill: null, refUid: null, stage: c.stage, createdAt: ago(c.days + 1), updatedAt: ago(c.days), running: false, messages: [{ position: 1, author: "you", body: { text: c.t }, createdAt: ago(c.days) }, { position: 2, author: c.role, body: reply(c.t, c.kbs).body, createdAt: ago(c.days) }] })),
+  ].map((c, i) => ({ uid: `c-old${i}`, title: c.t, role: c.role, kbs: c.kbs, skill: null, refUid: null, project: [null, null, "pj-thesis", null][i], stage: c.stage, createdAt: ago(c.days + 1), updatedAt: ago(c.days), running: false, messages: [{ position: 1, author: "you", body: { text: c.t }, createdAt: ago(c.days) }, { position: 2, author: c.role, body: reply(c.t, c.kbs).body, createdAt: ago(c.days) }] })),
 ];
 
 // ---------- 一回回答（1.1.0）：照 Agent 循环的样子，几秒里一格格出来、一个字一个字写；能停 ----------
 
 type Beat = { at: number; step?: ChatStep; text?: string; reset?: true };
-type Sim = { conv: string; author: string; run: string; started: number; beats: Beat[]; end: number; reply: ChatBody };
+type Sim = { conv: string; author: string; run: string; started: number; beats: Beat[]; end: number; reply: ChatBody; after?: () => void };
+
+// 项目删了：对话变成没有项目的
+onRemoved.push((p) => chats.forEach((c) => c.project === p && (c.project = null)));
+
+/** 照着写好的几格、几段出一回（/init 用） */
+function scripted(steps: ChatStep[], paragraphs: string[], extra: Partial<ChatBody>): { beats: Beat[]; body: ChatBody } {
+  const beats: Beat[] = [{ at: 0, step: steps[0] }];
+  let at = 300;
+  for (const st of steps.slice(1, -1)) beats.push({ at: (at += 380), step: st });
+  const full = paragraphs.join("\n\n");
+  for (let i = 0; i < full.length; i += 3) beats.push({ at: (at += 40), text: full.slice(i, i + 3) });
+  return { beats, body: { steps, paragraphs, cites: [], ask: null, delivery: null, model: "Claude Sonnet 5.5", costUsd: 0.006, ending: "done", note: null, ...extra } };
+}
+
+const INIT_KINDS = [["code", "Code"], ["work", "Work"], ["research", "Research"]] as const;
+
+/** /init：先一张问题卡；答了在默认位置起项目，这段对话属于它（和开发版的模拟模型一样） */
+function initReply(c: Chat, text: string, command: string | null): { beats: Beat[]; body: ChatBody; after?: () => void } | null {
+  if (c.project) return null;
+  if (command === "init")
+    return scripted(
+      [{ agent: "think", text: "想了想" }, { agent: "ask", text: "问你一句" }, { agent: "write", text: "写好了" }],
+      ["起项目之前对一下：名字、英文短名、类型、放在哪。不说位置就放在默认位置（~/Pith Dev/Studio/短名）。"],
+      { ask: { question: "起一个什么样的项目？", options: INIT_KINDS.map(([, n]) => `${n} 项目「演示」，放在默认位置`) }, ending: "asked" },
+    );
+  // 站主上一句（这一句已经记下了）带着 /init：这一句是回答
+  const before = c.messages.slice(0, -1).filter((m) => m.author === "you").pop();
+  if (before?.body.command !== "init") return null;
+  const kind = INIT_KINDS.find(([, n]) => text.includes(n))?.[0] ?? "work";
+  const slug = `demo-${kind}-${projects.length + 1}`;
+  const made = createProject(null, "演示", slug, kind);
+  return {
+    ...scripted(
+      [{ agent: "think", text: "想了想" }, { agent: "save", text: "起了项目「演示」" }, { agent: "write", text: "写好了" }],
+      [`起好了：${made.project.root.replace("/Users/mock", "~")} 里摆好了 CLAUDE.md、HANDOFF.md、ROADMAP.md 和几个文件夹${kind === "code" ? "，git init 了" : ""}。`, "以后在左栏这个项目的组里开新对话，就是在这个项目里问。"],
+      {},
+    ),
+    after: () => (c.project = made.project.uid),
+  };
+}
 const sims = new Map<string, Sim>();
 
 /** 这一问的回答：先查、再做交付卡、再写；问题里有「还是」就给一张问题卡 */
@@ -305,6 +346,7 @@ function finish(sim: Sim, stopped = false) {
     body = { steps: l.steps, paragraphs: l.text.split(/\n{2,}/).filter((p) => p.trim()), cites: [], model: sim.reply.model, costUsd: 0.004, ending: "stopped", note: "已经写出来的留着。" };
   }
   c.messages.push({ position: c.messages.length + 1, author: sim.author, body, createdAt: now() });
+  if (!stopped) sim.after?.();
   c.running = false;
   c.updatedAt = now();
 }
@@ -314,13 +356,13 @@ function tick(conv: unknown) {
   if (sim && Date.now() - sim.started > sim.end) finish(sim);
 }
 
-const summary = (c: Chat): ChatSummary => ({ uid: c.uid, title: c.title, role: c.role, skill: c.skill, refUid: c.refUid, stage: c.stage, createdAt: c.createdAt, updatedAt: c.updatedAt });
+const summary = (c: Chat): ChatSummary => ({ uid: c.uid, title: c.title, role: c.role, skill: c.skill, refUid: c.refUid, project: c.project ?? null, stage: c.stage, createdAt: c.createdAt, updatedAt: c.updatedAt });
 const find = (u: unknown) => chats.find((c) => c.uid === u) ?? (() => { throw "这段对话不存在了。"; })();
-const say = (c: Chat, text: string, role: string) => {
+const say = (c: Chat, text: string, role: string, command: string | null = null) => {
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
-  c.messages.push({ position: c.messages.length + 1, author: "you", body: { text, role }, createdAt: now() });
-  const { beats, body } = reply(text, c.kbs);
-  sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body });
+  c.messages.push({ position: c.messages.length + 1, author: "you", body: { text, role, command: command === "init" ? "init" : null }, createdAt: now() });
+  const { beats, body, after }: { beats: Beat[]; body: ChatBody; after?: () => void } = initReply(c, text, command) ?? reply(text, c.kbs);
+  sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after });
   c.running = true;
   c.updatedAt = now();
 };
@@ -356,19 +398,19 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     const sim = sims.get(String(u));
     if (sim) finish(sim, true);
   },
-  chat_start: ({ text, role, kbs: picked, skill }) => {
-    const c: Chat = { uid: uid("c"), title: String(text).slice(0, 40), role: String(role), kbs: picked as string[], skill: (skill as Chat["skill"]) ?? null, refUid: null, stage: 0, createdAt: now(), updatedAt: now(), running: false, messages: [] };
+  chat_start: ({ text, role, kbs: picked, skill, project, command }) => {
+    const c: Chat = { uid: uid("c"), title: String(text).slice(0, 40), role: String(role), kbs: picked as string[], skill: (skill as Chat["skill"]) ?? null, refUid: null, project: projects.some((p) => p.uid === project) ? String(project) : null, stage: 0, createdAt: now(), updatedAt: now(), running: false, messages: [] };
     chats.push(c);
     if (skill) c.messages.push({ position: 1, author: "you", body: { text: String(text), role: String(role) }, createdAt: now() });
-    else say(c, String(text), String(role));
+    else say(c, String(text), String(role), (command as string | null) ?? null);
     return structuredClone(c);
   },
-  chat_send: ({ uid: u, text, role, kbs }) => {
+  chat_send: ({ uid: u, text, role, kbs, command }) => {
     const c = find(u);
     // 和 Rust 一样：还在回答时不收（以前模拟的不拦，藏住了书页提问丢字的问题）
     if (c.running) throw "上一句还在回答。等它答完，或者先点停。";
     if (Array.isArray(kbs)) c.kbs = kbs as string[];
-    say(c, String(text), (role as string | null) ?? c.role);
+    say(c, String(text), (role as string | null) ?? c.role, (command as string | null) ?? null);
     return structuredClone(c);
   },
   chat_open_ref: ({ skill, refUid, title }) => {

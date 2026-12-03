@@ -1,0 +1,13 @@
+# Pith 认项目用的、外面的 Agent 克隆进来的原件，不进 Git
+.pith/
+materials/
+
+# 项目里的运行环境和依赖
+env/
+.venv/
+node_modules/
+target/
+__pycache__/
+
+.DS_Store
+.env

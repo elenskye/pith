@@ -22,6 +22,7 @@ export function ChatScreen() {
   const nav = useNav();
   const t = nav.chat;
   if (!t) return <Home />;
+  if (t.kind === "project") return <Home key={t.project} project={t.project} />;
   if (t.kind === "ref") return <RefThread key={`${t.skill}-${t.ref}`} skill={t.skill} refUid={t.ref} title={t.title} />;
   if (t.kind === "book") return <BookThread key={t.text} text={t.text} title={t.title} />;
   return <ConvThread key={t.uid} uid={t.uid} />;
@@ -30,7 +31,7 @@ export function ChatScreen() {
 /** 接着问：点名了技能就开一段新对话，否则在这段里问（回答在后台跑，ConvThread 轮询 chatLive）。
  *  uid 是 null（一本书的页面，还没有对话）：拿这一句开一段新对话（1.3.5 审查：以前先拿书名开一段、书名被当成问题回答，
  *  这一句再发时被「上一句还在回答」拒掉、字也没了）。返回是否发出去了（没发出去输入框留着字） */
-function useFollowUp(uid: (() => Promise<string>) | null, startRole = "pith") {
+function useFollowUp(uid: (() => Promise<string>) | null, startRole = "pith", project: string | null = null) {
   const nav = useNav();
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -38,13 +39,13 @@ function useFollowUp(uid: (() => Promise<string>) | null, startRole = "pith") {
     setBusy(true);
     try {
       if (a.skill || !uid) {
-        const chat = await api.chatStart(a.text, a.skill || a.role !== "pith" ? a.role : startRole, a.kbs, a.skill);
+        const chat = await api.chatStart(a.text, a.skill || a.role !== "pith" ? a.role : startRole, a.kbs, a.skill, project, a.command);
         qc.setQueryData(["chat", chat.uid], chat);
         nav.openChat({ kind: "chat", uid: chat.uid });
       } else {
         const id = await uid();
         qc.removeQueries({ queryKey: ["chatLive", id] });
-        const chat = await api.chatSend(id, a.text, a.role === "pith" ? null : a.role, a.kbs);
+        const chat = await api.chatSend(id, a.text, a.role === "pith" ? null : a.role, a.kbs, a.command);
         qc.setQueryData(["chat", chat.uid], chat);
         if (nav.chat?.kind !== "chat" || nav.chat.uid !== chat.uid) nav.openChat({ kind: "chat", uid: chat.uid });
       }
@@ -70,6 +71,8 @@ function useLive(uid: string, running: boolean) {
     void qc.invalidateQueries({ queryKey: ["chat", uid] });
     void qc.invalidateQueries({ queryKey: ["usage"] });
     void qc.invalidateQueries({ queryKey: ["chats"] });
+    // 这一回可能起了项目（/init）
+    void qc.invalidateQueries({ queryKey: ["projects"] });
   }, [done, uid, qc]);
   return running ? (live.data ?? null) : null;
 }
@@ -81,7 +84,10 @@ function ConvThread({ uid }: { uid: string }) {
   const chat = useQuery({ queryKey: ["chat", uid], queryFn: () => api.chatGet(uid) });
   const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList });
   const kbs = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
-  const { busy, send } = useFollowUp(async () => uid);
+  const projects = useQuery({ queryKey: ["projects"], queryFn: api.projectList });
+  const projectUid = chat.data?.project ?? null;
+  const project = projects.data?.find((p) => p.uid === projectUid) ?? null;
+  const { busy, send } = useFollowUp(async () => uid, "pith", projectUid);
   const running = !!chat.data?.running;
   const live = useLive(uid, running);
   const scroller = useRef<HTMLDivElement>(null);
@@ -158,7 +164,7 @@ function ConvThread({ uid }: { uid: string }) {
                 fresh={false}
                 first={!c.skill && i === 0}
                 last={!running && i === rest.length - 1}
-                onAnswer={(text) => void send({ text, role: c.role, kbs: c.kbs, skill: null })}
+                onAnswer={(text) => void send({ text, role: c.role, kbs: c.kbs, skill: null, command: null })}
               />
             ),
           )}
@@ -166,7 +172,7 @@ function ConvThread({ uid }: { uid: string }) {
         </div>
       </div>
       <div className="composer-wrap">
-        <Composer placeholder="接着问……" busy={busy || running} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} />
+        <Composer placeholder="接着问……" busy={busy || running} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} project={project} />
         <UsageLine conversation={uid} />
       </div>
     </div>

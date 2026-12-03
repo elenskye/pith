@@ -41,6 +41,10 @@ pub trait Env: Send + Sync {
     fn engine(&self, name: &str, _input: &Value, _vision: bool) -> Result<Said, String> {
         Err(format!("这里用不了 {name}。"))
     }
+    /// 起项目（2.0.0 第 2 期，`crate::project::init`）：交回给模型看的一句；这段对话从此属于这个项目
+    fn project_init(&self, _req: &crate::project::init::Request) -> Result<String, String> {
+        Err("这里起不了项目。".into())
+    }
 }
 
 /// 知识库检索的结果（已经写成给模型看的文字）
@@ -183,6 +187,22 @@ pub static TOOLS: &[Tool] = &[
         read_only: true,
     },
     Tool {
+        plugin: "基础",
+        name: "project_init",
+        description: "起一个项目：在一个文件夹里摆好骨架和规矩，或者把一个已有的文件夹挂成项目；这段对话从此属于它（只在这段对话还不在项目里时有）。先用 ask_user 一张卡把名字、英文短名、类型、位置和这种类型要问的几句给站主看，他答了再调。程序判断：文件夹不存在或是空的才写骨架（CLAUDE.md、AGENTS.md 指向它、HANDOFF.md、ROADMAP.md、docs/decisions/、skills/、scripts/、tasks/、inbox/、.pith/；Code 类另外 git init）；有东西的只挂上，一个文件都不加。",
+        schema: || {
+            let kinds: Vec<String> = crate::project::init::Templates::builtin().kinds().into_iter().map(|k| k.id).collect();
+            json!({ "type": "object", "properties": {
+                "name": { "type": "string", "description": "项目的名字（给人看的，中文也行）" },
+                "slug": { "type": "string", "description": "英文短名：小写字母、数字、横线，如 pin-factory；也是默认文件夹的名字" },
+                "kind": { "type": "string", "enum": kinds, "description": "类型；挂上已有的文件夹时可以不写" },
+                "path": { "type": "string", "description": "文件夹的完整路径（~/ 开头也行）。不写：默认位置下的短名文件夹。挂上已有的文件夹就写它的路径" },
+                "answers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "这种类型要问的几句的回答，键是 stack、check、env、boundaries；没写的用模板的默认" }
+            }, "required": ["name", "slug"] })
+        },
+        read_only: false,
+    },
+    Tool {
         plugin: "知识库",
         name: "kb_search",
         description: "在站主的知识库里找段落（读过的书、摘抄、笔记、调查报告、存下的回答），按意思和词找，返回最相关的几段原文，每段前面是编号（如 [P123]）、出处（段落号、页码），书有译本时带对照。范围是这段对话勾的知识库，没勾就是全部。query 空着：列出有哪些材料。",
@@ -266,6 +286,8 @@ pub struct Toolbox {
 }
 
 impl Toolbox {
+    /// 不在项目里的一段对话的工具箱（测试用；App 里照对话在不在项目里取 `for_chat`）
+    #[cfg(test)]
     pub fn main() -> Toolbox {
         Toolbox::main_with(crate::engines::catalog())
     }
@@ -274,8 +296,23 @@ impl Toolbox {
         Toolbox::subagent_with(crate::engines::catalog())
     }
 
+    #[cfg(test)]
     pub fn main_with(engine: std::sync::Arc<crate::engines::Catalog>) -> Toolbox {
-        Toolbox { names: TOOLS.iter().map(|t| t.name).collect(), engine, sub: false }
+        Toolbox::for_chat_with(engine, false)
+    }
+
+    /// 一段对话的工具箱：项目里的对话没有 `project_init`（2.0.0 第 2 期）
+    pub fn for_chat(in_project: bool) -> Toolbox {
+        Toolbox::for_chat_with(crate::engines::catalog(), in_project)
+    }
+
+    pub fn for_chat_with(engine: std::sync::Arc<crate::engines::Catalog>, in_project: bool) -> Toolbox {
+        Toolbox { names: TOOLS.iter().map(|t| t.name).filter(|n| !(in_project && *n == "project_init")).collect(), engine, sub: false }
+    }
+
+    /// 有这个工具
+    pub fn has(&self, name: &str) -> bool {
+        self.read_only(name).is_some()
     }
 
     pub fn subagent_with(engine: std::sync::Arc<crate::engines::Catalog>) -> Toolbox {
@@ -394,6 +431,19 @@ impl Toolbox {
                 let mut r = ToolOut::ok("交付卡已经放在回答下面了。站主点「存进」才会种进知识库。", Step::new("save", format!("做了一张交付卡：{}", short(&title, 24))));
                 r.delivery = Some(Delivery { kind, title, desc: summary, body: input.get("body").and_then(Value::as_str).unwrap_or("").to_string() });
                 r
+            }
+            "project_init" => {
+                let req: crate::project::init::Request = match serde_json::from_value(input.clone()) {
+                    Ok(r) => r,
+                    Err(e) => return ToolOut::error(format!("参数不对：{e}")),
+                };
+                match ctx.env.project_init(&req) {
+                    Ok(text) => {
+                        let what = if text.starts_with("起好了") { format!("起了项目「{}」", short(&req.name, 20)) } else { format!("挂上了项目「{}」", short(&req.name, 20)) };
+                        ToolOut::ok(text, Step::new("save", what))
+                    }
+                    Err(e) => ToolOut::error(format!("项目没起成：{e}")),
+                }
             }
             "library_search" => {
                 let q = s("query");

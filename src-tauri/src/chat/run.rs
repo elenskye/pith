@@ -109,12 +109,25 @@ pub fn history(conv: &Conversation) -> Vec<Message> {
     out
 }
 
-/// 站主这一句存成什么样：`text` 给人看，`sent` 是发给模型的（带今天几号、勾了哪些知识库、`@` 请了谁）
-pub fn you_body(c: &rusqlite::Connection, conv: &Conversation, text: &str, role: &str, today: &str) -> Result<Value, String> {
+/// 站主这一句存成什么样：`text` 给人看，`sent` 是发给模型的（带今天几号、勾了哪些知识库、`@` 请了谁；项目里的对话带项目的环境；
+/// 用了斜杠命令的，前面加一段固定的指示）。`data` 是数据目录（项目默认建在哪要用）
+pub fn you_body(c: &rusqlite::Connection, data: &std::path::Path, conv: &Conversation, text: &str, role: &str, today: &str, command: Option<&str>) -> Result<Value, String> {
     let kbs = crate::kb::store::kbs_list(c)?;
     let names: Vec<String> = conv.kbs.iter().filter_map(|u| kbs.iter().find(|k| &k.uid == u).map(|k| k.name.clone())).collect();
     let asked = (role != conv.role).then(|| store::role_get(c, role).ok()).flatten();
-    Ok(json!({ "text": text, "role": role, "sent": prompt::user_text(text, today, &names, asked.as_ref()) }))
+    let project = match &conv.project {
+        Some(p) => crate::project::store::find(c, p)?,
+        None => None,
+    };
+    let env = project.as_ref().map(crate::project::context::env_note);
+    let command = command.map(str::trim).map(|c| c.trim_start_matches('/')).filter(|c| crate::project::context::COMMANDS.contains(c));
+    let note = command.and_then(|cmd| crate::project::context::command_note(cmd, project.as_ref(), &crate::project::init::Templates::builtin(), &crate::project::default_home(c, data)));
+    let sent = prompt::user_text(text, today, &names, asked.as_ref(), env.as_deref(), note.as_deref());
+    let mut body = json!({ "text": text, "role": role, "sent": sent });
+    if let Some(cmd) = command {
+        body["command"] = json!(cmd);
+    }
+    Ok(body)
 }
 
 // ---------- 存下的回答 ----------
@@ -294,6 +307,21 @@ fn item_pdfs(c: &rusqlite::Connection, item: i64) -> Result<Vec<String>, String>
 }
 
 impl Env for ChatEnv<'_> {
+    /// 起项目（`project_init`）：这段对话从此属于它
+    fn project_init(&self, req: &crate::project::init::Request) -> Result<String, String> {
+        let conv = self.conversation.as_deref().ok_or("这里起不了项目。")?;
+        let data = &self.state.paths.root;
+        self.state.with_db(|c| {
+            if let Some(p) = crate::project::store::of_conversation(c, conv)? {
+                return Err(format!("这段对话已经属于项目「{}」了。", p.name));
+            }
+            let home = crate::project::default_home(c, data);
+            let made = crate::project::init::create(c, &crate::project::fence(data), &home, &crate::project::init::Templates::builtin(), req, &crate::text::now_iso())?;
+            crate::project::store::set_conversation(c, conv, Some(&made.project.uid))?;
+            Ok(made.describe())
+        })
+    }
+
     fn library_search(&self, query: &str, limit: usize) -> Result<Vec<LibHit>, String> {
         self.state.with_db(|c| with_pdfs(c, query, search_library(c, query, limit)?))
     }
@@ -513,10 +541,10 @@ pub fn start(app: &AppHandle, conv: &str, author: &str) -> Result<(), String> {
 
 fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, cancel: &AtomicBool) -> Result<Value, String> {
     let state: tauri::State<AppState> = app.state();
-    let (conv, main_role, kbs) = state.with_db(|c| {
+    let (conv, main_role, kbs, project) = state.with_db(|c| {
         let conv = store::get(c, conv_uid)?;
         let role = store::role_get(c, &conv.role).or_else(|_| store::role_get(c, "pith"))?;
-        Ok((conv, role, crate::kb::store::kbs_list(c)?))
+        Ok((conv, role, crate::kb::store::kbs_list(c)?, crate::project::store::of_conversation(c, conv_uid)?))
     })?;
     let (main, strong) = picks(app, &state, &main_role);
     if !ready(app, &state, main.model.provider) {
@@ -561,7 +589,10 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, cancel: 
     // 以前几回的页图从文件读回来（对话里只记了 SHA-256）
     let mut past = history(&conv);
     crate::gateway::images::hydrate(&mut past, &state.paths.chat_images);
-    let outcome = harness::run(&ctx, &prompt::system(&main_role), &Toolbox::main(), past, "chat");
+    // 项目里的对话：工具箱里没有 project_init，系统提示多一块项目层（2.0.0）
+    let toolbox = Toolbox::for_chat(project.is_some());
+    let layer = project.as_ref().map(|p| crate::project::context::system_block(p, &crate::project::init::Templates::builtin().kinds()));
+    let outcome = harness::run(&ctx, &prompt::system_for(&main_role, &toolbox, layer.as_deref()), &toolbox, past, "chat");
     let kb = conv.kbs.first().and_then(|u| kbs.iter().find(|k| &k.uid == u)).map(|k| (k.uid.as_str(), k.name.as_str()));
     let cites = state.with_db(|c| cite::cites(c, &cite::handles(&outcome.text)))?;
     drop(env);

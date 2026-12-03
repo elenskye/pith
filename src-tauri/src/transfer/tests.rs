@@ -72,6 +72,8 @@ pub(crate) fn rich_library(name: &str) -> Lib {
     crate::kb::files::plant(&c, &paths.root, &crate::kb::files::read(&md).unwrap(), &kb, "2026-11-30T10:00:00.000Z").unwrap();
     // 1.3.0 第 5 期：导过的文件夹
     crate::kb::folders::remember(&c, &dir.to_string_lossy(), &kb, "2026-11-30T11:00:00.000Z").unwrap();
+    // 2.0.0 第 2 期：项目、挂的文件夹、第一段对话属于它
+    crate::project::tests::sample(&c);
     crate::search::rebuild(&c).unwrap();
     Lib { _dir: dir, paths, c }
 }
@@ -136,7 +138,11 @@ fn exercise(c: &Connection) {
     for s in crate::chat::store::list(c).unwrap() {
         if let Some(uid) = s.uid {
             crate::chat::store::get(c, &uid).unwrap();
+            crate::project::store::of_conversation(c, &uid).unwrap();
         }
+    }
+    for p in crate::project::store::list(c).unwrap() {
+        crate::project::store::get(c, &p.uid).unwrap();
     }
     for k in crate::kb::store::kbs_list(c).unwrap() {
         crate::kb::store::materials(c, Some(&k.uid)).unwrap();

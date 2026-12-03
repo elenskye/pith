@@ -1,0 +1,120 @@
+//! 项目的 Tauri 命令（设置 › 项目、对话历史的分组）。规矩都在 `store`、`roots`、`init` 里，这里只取连接、记时间。
+
+use serde::Serialize;
+use tauri::State;
+
+use super::init::{self, Created, Kind, Request, Templates};
+use super::store::{self, Patch, Project};
+use super::{fence, roots};
+use crate::AppState;
+use crate::text::now_iso;
+
+/// 新建用的：有哪些类型、默认建在哪
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Setup {
+    pub kinds: Vec<Kind>,
+    pub home: String,
+    /// 设置里改过默认位置
+    pub home_set: bool,
+}
+
+#[tauri::command]
+pub fn project_list(state: State<AppState>) -> Result<Vec<Project>, String> {
+    state.with_db(|c| store::list(c))
+}
+
+#[tauri::command]
+pub fn project_get(state: State<AppState>, uid: String) -> Result<Project, String> {
+    state.with_db(|c| store::get(c, &uid))
+}
+
+#[tauri::command]
+pub fn project_setup(state: State<AppState>) -> Result<Setup, String> {
+    state.with_db(|c| {
+        let home_set = crate::metadata::setting(c, init::HOME_KEY)?.is_some_and(|s| !s.trim().is_empty());
+        Ok(Setup { kinds: Templates::builtin().kinds(), home: super::default_home(c, &state.paths.root).to_string_lossy().into_owned(), home_set })
+    })
+}
+
+/// 默认建在哪（空：回到默认）
+#[tauri::command]
+pub fn project_home_set(state: State<AppState>, path: Option<String>) -> Result<(), String> {
+    state.with_db(|c| {
+        let path = match path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            Some(p) => Some(roots::normalize(p, &super::home())?.to_string_lossy().into_owned()),
+            None => None,
+        };
+        crate::metadata::put_setting(c, init::HOME_KEY, path.as_deref())
+    })
+}
+
+/// 新建（设置 › 项目：选文件夹、类型、名字，用模板的默认回答，不经模型）。空文件夹写骨架，有东西的只挂上
+#[tauri::command]
+pub fn project_create(state: State<AppState>, path: Option<String>, name: String, slug: Option<String>, kind: Option<String>) -> Result<Created, String> {
+    state.with_db(|c| {
+        let home_default = super::default_home(c, &state.paths.root);
+        let req = Request { path, name, slug: slug.unwrap_or_default(), kind, answers: Default::default() };
+        init::create(c, &fence(&state.paths.root), &home_default, &Templates::builtin(), &req, &now_iso())
+    })
+}
+
+#[tauri::command]
+pub fn project_update(state: State<AppState>, uid: String, patch: Patch, root: Option<String>) -> Result<Project, String> {
+    state.with_db(|c| {
+        let now = now_iso();
+        if let Some(raw) = root.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+            move_root(c, &state.paths.root, &uid, raw, &now)?;
+        }
+        store::update(c, &uid, &patch, &now)
+    })
+}
+
+/// 换主文件夹：照规矩查过（不和别的项目、自己挂的文件夹套着）
+fn move_root(c: &rusqlite::Connection, data: &std::path::Path, uid: &str, raw: &str, now: &str) -> Result<(), String> {
+    let p = store::get(c, uid)?;
+    let f = fence(data);
+    let root = roots::normalize(raw, &f.home)?;
+    if !root.is_dir() {
+        return Err("这个文件夹不在。".into());
+    }
+    let mut taken = store::taken(c, Some(uid))?;
+    taken.extend(p.folders.iter().map(|x| (p.name.clone(), x.path.clone())));
+    f.check(&root, &taken)?;
+    store::set_root(c, uid, &root.to_string_lossy(), now)
+}
+
+#[tauri::command]
+pub fn project_remove(state: State<AppState>, uid: String) -> Result<(), String> {
+    state.with_db(|c| store::remove(c, &uid))
+}
+
+#[tauri::command]
+pub fn project_folder_add(state: State<AppState>, uid: String, path: String, writable: bool) -> Result<Project, String> {
+    state.with_db(|c| {
+        let f = fence(&state.paths.root);
+        let p = roots::normalize(&path, &f.home)?;
+        if !p.is_dir() {
+            return Err("这个文件夹不在。".into());
+        }
+        f.check(&p, &store::taken(c, None)?)?;
+        store::folder_add(c, &uid, &p.to_string_lossy(), writable, &now_iso())?;
+        store::get(c, &uid)
+    })
+}
+
+#[tauri::command]
+pub fn project_folder_remove(state: State<AppState>, uid: String, path: String) -> Result<Project, String> {
+    state.with_db(|c| {
+        store::folder_remove(c, &uid, &path, &now_iso())?;
+        store::get(c, &uid)
+    })
+}
+
+#[tauri::command]
+pub fn project_folder_set(state: State<AppState>, uid: String, path: String, writable: bool) -> Result<Project, String> {
+    state.with_db(|c| {
+        store::folder_set(c, &uid, &path, writable, &now_iso())?;
+        store::get(c, &uid)
+    })
+}

@@ -1555,6 +1555,8 @@ export type ChatSummary = {
   refUid: string | null;
   /** 生长阶段：0 发芽、1 生长、2 常青 */
   stage: number;
+  /** 属于哪个项目（项目的 uid；2.0.0 第 2 期） */
+  project?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -1596,6 +1598,8 @@ export type ChatEnding = "done" | "asked" | "limit" | "looping" | "stopped" | "b
 export type ChatBody = {
   text?: string;
   role?: string;
+  /** 站主这一句用了斜杠命令（/init） */
+  command?: ChatCommand | null;
   mock?: boolean;
   steps?: ChatStep[];
   paragraphs?: string[];
@@ -1611,6 +1615,35 @@ export type ChatMessage = { position: number; author: string; body: ChatBody; cr
 /** 正在回答的那一回（轮询 chat_live） */
 export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string };
 export type Chat = Omit<ChatSummary, "uid"> & { uid: string; kbs: string[]; messages: ChatMessage[]; running: boolean };
+
+// ---------- 项目（2.0.0 第 2 期，decisions/0053、0055；src-tauri/src/project/） ----------
+
+export type ProjectFolder = { path: string; writable: boolean; missing: boolean };
+export type Project = {
+  uid: string;
+  name: string;
+  slug: string;
+  /** code / work / research；挂上的可以没有 */
+  kind: string | null;
+  /** 主文件夹（能改） */
+  root: string;
+  /** Pith 在空文件夹里写了骨架；false：只挂上 */
+  initialized: boolean;
+  kbs: string[];
+  preset: string | null;
+  suggestHandoff: boolean;
+  folders: ProjectFolder[];
+  /** 主文件夹不在了 */
+  missing: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+export type ProjectKind = { id: string; name: string; line: string; git: boolean; questions: { key: string; ask: string; default: string }[] };
+export type ProjectSetup = { kinds: ProjectKind[]; home: string; homeSet: boolean };
+export type ProjectCreated = { project: Project; how: "initialized" | "attached" | "relinked"; wrote: string[]; git: boolean | null };
+export type ProjectPatch = Partial<{ name: string; slug: string; kind: string; kbs: string[]; preset: string; suggestHandoff: boolean }>;
+/** 斜杠命令（Pith 自己的）：这一句前面加一段固定的指示 */
+export type ChatCommand = "init";
 
 export type Role = {
   uid: string;
@@ -1749,9 +1782,10 @@ export const api = {
   chatList: () => invoke<ChatSummary[]>("chat_list"),
   chatGet: (uid: string) => invoke<Chat>("chat_get", { uid }),
   /** skill 是 null：Pith 在后台回答（running，轮询 chatLive）；点名了技能：先建对话，技能跑起来以后 chatLink */
-  chatStart: (text: string, role: string, kbs: string[], skill: SkillId | null) => invoke<Chat>("chat_start", { text, role, kbs, skill }),
+  chatStart: (text: string, role: string, kbs: string[], skill: SkillId | null, project: string | null = null, command: ChatCommand | null = null) =>
+    invoke<Chat>("chat_start", { text, role, kbs, skill, project, command }),
   /** kbs：这一句在输入框里勾的知识库（换掉这段对话的）；null 不动 */
-  chatSend: (uid: string, text: string, role: string | null, kbs: string[] | null = null) => invoke<Chat>("chat_send", { uid, text, role, kbs }),
+  chatSend: (uid: string, text: string, role: string | null, kbs: string[] | null = null, command: ChatCommand | null = null) => invoke<Chat>("chat_send", { uid, text, role, kbs, command }),
   /** 正在回答的那一回到哪了；没在回答是 null */
   chatLive: (uid: string) => invoke<ChatLive | null>("chat_live", { uid }),
   chatStop: (uid: string) => invoke<void>("chat_stop", { uid }),
@@ -1759,6 +1793,20 @@ export const api = {
   chatLink: (uid: string, skill: SkillId, refUid: string) => invoke<void>("chat_link", { uid, skill, refUid }),
   chatRename: (uid: string, title: string) => invoke<void>("chat_rename", { uid, title }),
   chatDelete: (uid: string) => invoke<void>("chat_delete", { uid }),
+  projectList: () => invoke<Project[]>("project_list"),
+  projectGet: (uid: string) => invoke<Project>("project_get", { uid }),
+  projectSetup: () => invoke<ProjectSetup>("project_setup"),
+  /** null：回到默认位置 */
+  projectHomeSet: (path: string | null) => invoke<void>("project_home_set", { path }),
+  /** 空文件夹写骨架（用模板的默认回答），有东西的只挂上；path 是 null：默认位置/短名 */
+  projectCreate: (path: string | null, name: string, slug: string | null, kind: string | null) => invoke<ProjectCreated>("project_create", { path, name, slug, kind }),
+  /** root：换主文件夹（照规矩查过） */
+  projectUpdate: (uid: string, patch: ProjectPatch, root: string | null = null) => invoke<Project>("project_update", { uid, patch, root }),
+  /** 只删记录：对话变成没有项目的，文件夹一个字不动 */
+  projectRemove: (uid: string) => invoke<void>("project_remove", { uid }),
+  projectFolderAdd: (uid: string, path: string, writable: boolean) => invoke<Project>("project_folder_add", { uid, path, writable }),
+  projectFolderRemove: (uid: string, path: string) => invoke<Project>("project_folder_remove", { uid, path }),
+  projectFolderSet: (uid: string, path: string, writable: boolean) => invoke<Project>("project_folder_set", { uid, path, writable }),
   roleList: () => invoke<Role[]>("role_list"),
   roleSave: (role: Role) => invoke<Role>("role_save", { role }),
   /** 内置的是改回默认 */

@@ -1,5 +1,6 @@
 //! 开发版的模拟模型的「脑子」：不联网、不花钱，照真模型的样子走一遍循环——先查（问题里有算式先算，再查知识库、文献库）、
 //! 再做一张交付卡、最后写回答，回答里引用知识库找到的前两段（`[P123]`，程序换成 [1]），说清楚这是模拟的。
+//! 站主用了 `/init`（2.0.0 第 2 期）：先一张问题卡问类型，答了调 `project_init`（默认位置、短名带时刻），再说一句起好了。
 //! 正式版、`PITH_REAL_MODEL=1` 用不到它。
 
 use serde_json::json;
@@ -38,12 +39,42 @@ fn arithmetic(q: &str) -> Option<String> {
     (expr.chars().any(|c| c.is_ascii_digit()) && expr.chars().any(|c| "+-*/×÷".contains(c))).then_some(expr)
 }
 
+/// `/init` 那一句前面的指示（`project::context::command_note`）
+const INIT_MARK: &str = "站主用了 /init：要起一个项目";
+const INIT_KINDS: [(&str, &str); 3] = [("code", "Code"), ("work", "Work"), ("research", "Research")];
+
+/// `/init`：这一句带着指示 → 问题卡；上一句带着、这一句是回答 → project_init；调过了 → 说一句
+fn init_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
+    if !req.tools.iter().any(|t| t.name == "project_init") {
+        return None;
+    }
+    let users: Vec<String> = req.messages.iter().filter(|m| m.role == Role::User).map(Message::text).filter(|t| !t.trim().is_empty()).collect();
+    let last = users.last()?;
+    if let Some((_, out)) = done.iter().find(|(n, _)| n == "project_init") {
+        return Some(Turn::text(format!("（模拟）{out}\n\n以后在左栏这个项目的组里开新对话，就是在这个项目里问。")));
+    }
+    if last.contains(INIT_MARK) {
+        let options: Vec<String> = INIT_KINDS.iter().map(|(_, name)| format!("{name} 项目「演示」，放在默认位置")).collect();
+        return Some(Turn::call("ask_user", json!({ "question": "起一个什么样的项目？（模拟：名字是「演示」，英文短名带上现在的时刻）", "options": options })));
+    }
+    let asked = users.len() >= 2 && users[users.len() - 2].contains(INIT_MARK);
+    if !asked {
+        return None;
+    }
+    let kind = INIT_KINDS.iter().find(|(_, name)| last.contains(name)).map(|(id, _)| *id).unwrap_or("work");
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() % 100_000).unwrap_or(0);
+    Some(Turn::call("project_init", json!({ "name": "演示", "slug": format!("demo-{kind}-{stamp}"), "kind": kind })))
+}
+
 pub fn brain() -> Brain {
     Box::new(|req: &Request| {
         let q = question(req);
         let done = since_question(req);
         if req.no_tools {
             return Turn::text("（模拟）先写到这里。");
+        }
+        if let Some(t) = init_turn(req, &done) {
+            return t;
         }
         let has = |name: &str| done.iter().any(|(n, _)| n == name);
         if let Some(expr) = arithmetic(&q).filter(|_| !has("calculate")) {

@@ -1,0 +1,33 @@
+//! 项目（2.0.0，`decisions/0053`、`0055`）：一个真文件夹加它的对话。规矩、Skill、脚本、交接单留在文件夹里，对话留在 Pith 的库里。
+//!
+//! - `store`：项目的表、挂的文件夹、对话属于哪个项目（migration 0020）；
+//! - `roots`：文件夹的规矩（不能互相套着、不能是 `/`、家目录、数据目录、`~/Zotero`、别的项目的文件夹）；
+//! - `init`：模板 → 骨架；空文件夹才写，有东西的只挂上；
+//! - `context`：项目层的系统提示、每句话前面的环境、斜杠命令的指示；
+//! - `commands`：Tauri 命令（`project_*`）。
+
+pub mod commands;
+pub mod context;
+pub mod init;
+pub mod roots;
+pub mod store;
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+use std::path::{Path, PathBuf};
+
+/// 用户的家目录（不碰 Tauri；测试和 App 一样）
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// 这个 Pith 的规矩（数据目录来自 `DataPaths`）
+pub fn fence(data: &Path) -> roots::Fence {
+    roots::Fence::new(&home(), data)
+}
+
+/// 项目默认建在哪（设置里能改）
+pub fn default_home(c: &rusqlite::Connection, data: &Path) -> PathBuf {
+    init::default_home(crate::metadata::setting(c, init::HOME_KEY).ok().flatten(), &home(), data)
+}

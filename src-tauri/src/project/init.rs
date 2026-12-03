@@ -1,0 +1,397 @@
+//! 起项目（`decisions/0053`「项目和初始化」、`0055` 第 2 期）。
+//!
+//! **程序判断**：文件夹不存在或是空的（只有 `.DS_Store` 也算空）才写骨架；有东西就只挂上、一个文件不加（连 `.pith/` 也不加）。
+//! 模型不能硬让它在有东西的文件夹里写。文件夹里有 `.pith/project.json`、uid 对得上一个项目：认回来（换那个项目的主文件夹）。
+//!
+//! 模板是文件：`src-tauri/defaults/init/<类型>/`（`build.rs` 编进 App）。每种带 `kind.json`（名字、一句话、用不用 Git、要问站主的几句和
+//! 默认回答）和骨架里每个文件的模板，占位符 `{{name}}`、`{{slug}}`、`{{date}}` 和 `kind.json` 里问的那几句（`{{stack}}` 等）。
+//! 加一种类型 = 加一个文件夹。骨架里不随类型变的（几个空文件夹、三个软链接、`.pith/project.json`）由这里写。
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+
+use super::roots::{self, Fence};
+use super::store::{self, New, Project};
+
+mod embedded {
+    include!(concat!(env!("OUT_DIR"), "/init_templates.rs"));
+}
+
+/// 每种类型都有的空文件夹
+const DIRS: &[&str] = &["docs/decisions", "skills", "scripts", "tasks", "inbox", ".pith", ".claude", ".agents"];
+/// 每种类型都有的软链接：（链接, 指向）
+const LINKS: &[(&str, &str)] = &[("AGENTS.md", "CLAUDE.md"), (".claude/skills", "../skills"), (".agents/skills", "../skills")];
+/// 模板里必须有的
+const REQUIRED: &[&str] = &["CLAUDE.md", "HANDOFF.md", "ROADMAP.md"];
+pub const MARKER: &str = ".pith/project.json";
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Question {
+    pub key: String,
+    pub ask: String,
+    pub default: String,
+}
+
+/// 一种类型（`kind.json`）
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Kind {
+    pub id: String,
+    pub name: String,
+    pub line: String,
+    pub git: bool,
+    pub questions: Vec<Question>,
+}
+
+#[derive(Deserialize)]
+struct KindFile {
+    name: String,
+    #[serde(default)]
+    line: String,
+    #[serde(default)]
+    git: bool,
+    #[serde(default)]
+    questions: Vec<Question>,
+    /// 排在第几（没写排在后面，再按名字）
+    #[serde(default)]
+    order: Option<i64>,
+}
+
+/// 模板：（`<类型>/<相对路径>`, 内容）
+pub struct Templates {
+    files: Vec<(String, String)>,
+}
+
+impl Templates {
+    /// 编进 App 的那一份
+    pub fn builtin() -> Templates {
+        Templates { files: embedded::FILES.iter().map(|(p, s)| (p.to_string(), s.to_string())).collect() }
+    }
+
+    /// 从一个文件夹读（测试：加一种类型只加文件夹）
+    #[cfg(test)]
+    pub fn from_dir(dir: &Path) -> Templates {
+        fn walk(base: &Path, d: &Path, out: &mut Vec<(String, String)>) {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(base, &p, out);
+                } else {
+                    out.push((p.strip_prefix(base).unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&p).unwrap()));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(dir, dir, &mut files);
+        files.sort();
+        Templates { files }
+    }
+
+    /// 全部类型：有 `kind.json`、带齐 `CLAUDE.md`、`HANDOFF.md`、`ROADMAP.md` 的文件夹
+    pub fn kinds(&self) -> Vec<Kind> {
+        let mut out: Vec<(i64, Kind)> = Vec::new();
+        for (path, text) in &self.files {
+            let Some(id) = path.strip_suffix("/kind.json") else { continue };
+            if id.contains('/') {
+                continue;
+            }
+            let Ok(k) = serde_json::from_str::<KindFile>(text) else { continue };
+            if !REQUIRED.iter().all(|f| self.files.iter().any(|(p, _)| p == &format!("{id}/{f}"))) {
+                continue;
+            }
+            out.push((k.order.unwrap_or(i64::MAX), Kind { id: id.into(), name: k.name, line: k.line, git: k.git, questions: k.questions }));
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
+        out.into_iter().map(|(_, k)| k).collect()
+    }
+
+    pub fn kind(&self, id: &str) -> Option<Kind> {
+        self.kinds().into_iter().find(|k| k.id == id)
+    }
+
+    /// 这种类型要写进项目的文件：（相对路径, 模板）
+    fn files_of<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+        self.files.iter().filter_map(move |(p, s)| p.strip_prefix(kind).and_then(|r| r.strip_prefix('/')).filter(|r| *r != "kind.json").map(|r| (r, s.as_str())))
+    }
+}
+
+/// 把 `{{键}}` 换成值；没有的键换成空
+pub fn render(template: &str, vars: &BTreeMap<String, String>) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(i) = rest.find("{{") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        match after.find("}}") {
+            Some(j) if after[..j].chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
+                out.push_str(vars.get(&after[..j]).map(String::as_str).unwrap_or(""));
+                rest = &after[j + 2..];
+            }
+            _ => {
+                out.push_str("{{");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+pub fn check_name(name: &str) -> Result<String, String> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Err("项目要有名字。".into());
+    }
+    if name.chars().count() > 60 {
+        return Err("名字太长了（最多 60 个字）。".into());
+    }
+    Ok(name)
+}
+
+/// 英文短名：小写字母、数字、横线（也是默认文件夹的名字）
+pub fn check_slug(slug: &str) -> Result<String, String> {
+    let s = slug.trim().to_lowercase();
+    let ok = !s.is_empty() && s.len() <= 64 && s.starts_with(|c: char| c.is_ascii_alphanumeric()) && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' || c == '.');
+    if !ok {
+        return Err("英文短名只能用小写字母、数字、横线，如 pin-factory。".into());
+    }
+    Ok(s)
+}
+
+/// 从名字或文件夹名猜一个英文短名（猜不出是空的）
+pub fn guess_slug(from: &str) -> String {
+    let mut out = String::new();
+    for c in from.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_matches('-').chars().take(64).collect()
+}
+
+/// 空文件夹：不存在，或者里面只有 `.DS_Store`
+pub fn is_empty_dir(p: &Path) -> bool {
+    match std::fs::read_dir(p) {
+        Ok(rd) => rd.flatten().all(|e| e.file_name() == ".DS_Store"),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// 起项目的请求（`project_init` 工具、设置 › 项目的新建）
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Request {
+    /// 不写：默认位置下的短名文件夹
+    #[serde(default)]
+    pub path: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// 模板要问的几句的回答（没给的用默认）
+    #[serde(default)]
+    pub answers: BTreeMap<String, String>,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    /// 空文件夹：写了骨架
+    Initialized,
+    /// 有东西：只挂上，一个文件没加
+    Attached,
+    /// `.pith` 对上了一个项目：认回来，换了它的主文件夹
+    Relinked,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Created {
+    pub project: Project,
+    pub how: How,
+    /// 写了什么（相对主文件夹，顶层的）
+    pub wrote: Vec<String>,
+    /// Code 类：git init 了没有（没装 git 是 false）
+    pub git: Option<bool>,
+}
+
+impl Created {
+    /// 给模型看的一句
+    pub fn describe(&self) -> String {
+        let p = &self.project;
+        let kind = p.kind.as_deref().map(|k| format!("，{k}")).unwrap_or_default();
+        match self.how {
+            How::Initialized => {
+                let git = match self.git {
+                    Some(true) => "；git init 了（没有提交）",
+                    Some(false) => "；这台机器没有 git，没有 git init",
+                    None => "",
+                };
+                format!("起好了项目「{}」（{}{kind}）：{}\n写了：{}{git}。\n这段对话现在属于这个项目。", p.name, p.slug, p.root, self.wrote.join("、"))
+            }
+            How::Attached => format!("文件夹里已经有东西：只把它挂成了项目「{}」（{}{kind}）：{}，一个文件没加。\n这段对话现在属于这个项目。", p.name, p.slug, p.root),
+            How::Relinked => format!("这个文件夹是项目「{}」挪了地方：认回来了，主文件夹换成 {}。\n这段对话现在属于这个项目。", p.name, p.root),
+        }
+    }
+}
+
+/// 起项目或挂上：先查规矩，空文件夹写骨架，最后记进库
+pub fn create(c: &Connection, fence: &Fence, home_default: &Path, t: &Templates, req: &Request, now: &str) -> Result<Created, String> {
+    let name = check_name(&req.name)?;
+    let raw_path = req.path.as_deref().map(str::trim).filter(|p| !p.is_empty());
+    let slug = if req.slug.trim().is_empty() {
+        let from_folder = raw_path.and_then(|p| Path::new(p).file_name()).map(|n| guess_slug(&n.to_string_lossy())).unwrap_or_default();
+        let guess = if from_folder.is_empty() { guess_slug(&name) } else { from_folder };
+        check_slug(&guess).map_err(|_| "要一个英文短名（小写字母、数字、横线）。".to_string())?
+    } else {
+        check_slug(&req.slug)?
+    };
+    let kind = match req.kind.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        Some(k) => Some(t.kind(k).ok_or_else(|| format!("没有「{k}」这种类型，能用的：{}。", t.kinds().iter().map(|k| k.id.as_str()).collect::<Vec<_>>().join("、")))?),
+        None => None,
+    };
+    let root = match raw_path {
+        Some(p) => roots::normalize(p, &fence.home)?,
+        None => roots::normalize(&home_default.join(&slug).to_string_lossy(), &fence.home)?,
+    };
+    if root.exists() && !root.is_dir() {
+        return Err("这是一个文件，不是文件夹。".into());
+    }
+    let root_s = root.to_string_lossy().into_owned();
+
+    // 文件夹里的 .pith 对上了一个项目：认回来
+    let marker = read_marker(&root);
+    if let Some(uid) = &marker
+        && let Some(p) = store::find(c, uid)?
+    {
+        if p.root == root_s {
+            return Err(format!("这个文件夹已经是项目「{}」了。", p.name));
+        }
+        let mut taken = store::taken(c, Some(uid))?;
+        taken.extend(p.folders.iter().map(|f| (p.name.clone(), f.path.clone())));
+        fence.check(&root, &taken)?;
+        store::set_root(c, uid, &root_s, now)?;
+        return Ok(Created { project: store::get(c, uid)?, how: How::Relinked, wrote: vec![], git: None });
+    }
+
+    fence.check(&root, &store::taken(c, None)?)?;
+    let empty = is_empty_dir(&root);
+    if empty && kind.is_none() {
+        return Err(format!("空文件夹要选一种类型：{}。", t.kinds().iter().map(|k| format!("{}（{}）", k.id, k.line)).collect::<Vec<_>>().join("、")));
+    }
+    let (wrote, git) = match (&kind, empty) {
+        (Some(k), true) => {
+            let mut vars: BTreeMap<String, String> = k.questions.iter().map(|q| (q.key.clone(), q.default.clone())).collect();
+            for (key, v) in &req.answers {
+                if !v.trim().is_empty() {
+                    vars.insert(key.clone(), v.trim().to_string());
+                }
+            }
+            vars.insert("name".into(), name.clone());
+            vars.insert("slug".into(), slug.clone());
+            vars.insert("date".into(), now.get(..10).unwrap_or(now).to_string());
+            let uid = crate::common::new_uid()?;
+            let wrote = write_skeleton(&root, k, t, &vars, &uid, now)?;
+            let git = k.git.then(|| git_init(&root));
+            (Some((uid, wrote)), git)
+        }
+        _ => (None, None),
+    };
+    let new = New {
+        // 删过记录、又挂回来的文件夹（.pith 还在）：沿用原来的 uid
+        uid: wrote.as_ref().map(|(u, _)| u.clone()).or(marker.clone()),
+        name,
+        slug,
+        kind: kind.map(|k| k.id),
+        root: root_s,
+        initialized: wrote.is_some() || marker.is_some(),
+        kbs: vec![],
+    };
+    let uid = store::insert(c, &new, now)?;
+    let how = if wrote.is_some() { How::Initialized } else { How::Attached };
+    Ok(Created { project: store::get(c, &uid)?, how, wrote: wrote.map(|(_, w)| w).unwrap_or_default(), git })
+}
+
+/// 文件夹里 `.pith/project.json` 记的 uid
+pub fn read_marker(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(root.join(MARKER)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    v.get("uid").and_then(|u| u.as_str()).map(str::to_string)
+}
+
+fn io(what: &Path) -> impl Fn(std::io::Error) -> String + '_ {
+    move |e| format!("写不了 {}：{e}", what.display())
+}
+
+/// 写骨架：模板里的文件、几个空文件夹、三个软链接、`.pith/project.json`。交回写了的顶层名字
+fn write_skeleton(root: &Path, kind: &Kind, t: &Templates, vars: &BTreeMap<String, String>, uid: &str, now: &str) -> Result<Vec<String>, String> {
+    std::fs::create_dir_all(root).map_err(io(root))?;
+    let mut top: Vec<String> = Vec::new();
+    let mut note = |rel: &str, dir: bool| {
+        let first = rel.split('/').next().unwrap_or(rel);
+        let shown = if dir || rel.contains('/') { format!("{first}/") } else { first.to_string() };
+        if !top.contains(&shown) {
+            top.push(shown);
+        }
+    };
+    for (rel, text) in t.files_of(&kind.id) {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(io(parent))?;
+        }
+        std::fs::write(&path, render(text, vars)).map_err(io(&path))?;
+        note(rel, false);
+    }
+    for d in DIRS {
+        let path = root.join(d);
+        std::fs::create_dir_all(&path).map_err(io(&path))?;
+        note(d, true);
+    }
+    for (link, to) in LINKS {
+        let path = root.join(link);
+        symlink(Path::new(to), &path).map_err(io(&path))?;
+        if !link.contains('/') {
+            note(link, false);
+        }
+    }
+    let marker = root.join(MARKER);
+    let body = serde_json::json!({ "uid": uid, "createdAt": now });
+    std::fs::write(&marker, format!("{}\n", serde_json::to_string_pretty(&body).unwrap_or_default())).map_err(io(&marker))?;
+    // 顺序：规矩在前，文件夹在后
+    top.sort_by_key(|n| (n.ends_with('/'), n.starts_with('.'), n.clone()));
+    Ok(top)
+}
+
+#[cfg(unix)]
+fn symlink(to: &Path, at: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(to, at)
+}
+
+#[cfg(not(unix))]
+fn symlink(_to: &Path, _at: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::other("这台机器上做不了软链接"))
+}
+
+/// Code 类：`git init`（程序只做这一步，不提交）。没装 git 是 false
+fn git_init(root: &Path) -> bool {
+    let run = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(root).stdin(std::process::Stdio::null()).output().map(|o| o.status.success()).unwrap_or(false);
+    run(&["init", "-q", "-b", "main"]) || run(&["init", "-q"])
+}
+
+/// 项目默认建在哪：设置里的 `project.home`；没设过：正式版 `~/Documents/Studio`，开发版、测试、换了数据目录的 `<数据目录>/Studio`
+pub fn default_home(setting: Option<String>, home: &Path, data: &Path) -> PathBuf {
+    if let Some(s) = setting.filter(|s| !s.trim().is_empty())
+        && let Ok(p) = roots::normalize(&s, home)
+    {
+        return p;
+    }
+    if !crate::paths::is_dev() && data == home.join("Pith") { home.join("Documents/Studio") } else { data.join("Studio") }
+}
+
+pub const HOME_KEY: &str = "project.home";

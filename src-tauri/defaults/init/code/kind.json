@@ -1,0 +1,28 @@
+{
+  "name": "Code",
+  "line": "出软件",
+  "order": 1,
+  "git": true,
+  "questions": [
+    {
+      "key": "stack",
+      "ask": "用什么写",
+      "default": "还没定：第一版开工前定下来，写进这里和 `docs/decisions/`。"
+    },
+    {
+      "key": "check",
+      "ask": "检查跑哪条命令",
+      "default": "还没定：定了技术栈就写一条命令，跑完类型检查、测试和格式检查。"
+    },
+    {
+      "key": "env",
+      "ask": "运行环境建在哪",
+      "default": "建在项目里：Python 用 `conda create -p ./env` 或 `python -m venv .venv`，Node 用项目里的 `node_modules`，Rust 用 cargo。"
+    },
+    {
+      "key": "boundaries",
+      "ask": "有什么不能碰",
+      "default": "只改这个文件夹里的文件；要动别处的先问站主。"
+    }
+  ]
+}

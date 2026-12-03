@@ -6,6 +6,7 @@ import { agentHandlers } from "./mockAgent";
 import { researchHandlers } from "./mockResearch";
 import { conceptHandlers } from "./mockConcept";
 import { chatHandlers } from "./mockChat";
+import { projectHandlers } from "./mockProject";
 import { modelHandlers } from "./mockModel";
 import type {
   Annotation,
@@ -884,12 +885,14 @@ const handlers: Record<string, (a: Args) => unknown> = {
   ...conceptHandlers,
   // 对话、角色、知识库（mockChat.ts）
   ...chatHandlers,
+  // 项目（mockProject.ts）
+  ...projectHandlers,
   // 模型和用量（mockModel.ts）；月上限两边都记
   ...modelHandlers,
   agent_budget_set: (a) => (modelHandlers.agent_budget_set(a), agentHandlers.agent_budget_set(a)),
   // 系统对话框（@tauri-apps/plugin-dialog）：返回合成路径
   "plugin:dialog|open": (a) => {
-    const o = (a.options ?? {}) as { directory?: boolean; multiple?: boolean; title?: string; filters?: unknown[] };
+    const o = (a.options ?? {}) as { directory?: boolean; multiple?: boolean; title?: string; filters?: unknown[]; defaultPath?: string };
     // 知识库「种进来 › 本机文件…」（多选，1.3.0）：Markdown、字幕、存下的网页、一份老 .doc（模拟读不了）
     if (o.multiple && o.title?.includes("种进来")) return ["/Users/mock/Documents/笔记/分工的三个原因.md", "/Users/mock/Movies/课程/lecture-02.srt", "/Users/mock/Downloads/知网 · 市场范围与分工.html", "/Users/mock/Books/国富论（节选）.epub", "/Users/mock/Pictures/截图 2026-11-30.png", "/Users/mock/Documents/旧稿/开题报告.doc"];
     // 排版：规范文档（多选）、要排的论文
@@ -903,6 +906,11 @@ const handlers: Record<string, (a: Args) => unknown> = {
       if (o.title?.includes("种进来的文件夹")) return "/Users/mock/Documents/读书";
       if (o.title?.includes("整库导出的文件夹")) return "/Users/mock/Pith Dev/exports/Pith 导出 20261109-130000";
       if (o.title?.includes("导出到")) return "/Users/mock/Pith Dev/exports";
+      // 项目（2.0.0 第 2 期）：新建选的文件夹（Studio 下、空的）、挂一个、换主文件夹、默认位置
+      if (o.title === "项目的文件夹") return "/Users/mock/Documents/Studio/pin-factory";
+      if (o.title === "挂一个文件夹") return "/Users/mock/Documents/Sandbox/survey-2026";
+      if (o.title === "主文件夹") return `/Users/mock/Archive/${String(o.defaultPath ?? "project").split("/").pop()}`;
+      if (o.title === "项目默认建在哪") return "/Users/mock/Documents/Studio";
       return o.title?.includes("根目录") ? "/Users/mock/Documents/papers" : "/Users/mock/ResearchLab-test/zotero-copy";
     }
     if ((o.filters as { extensions: string[] }[] | undefined)?.some((f) => f.extensions.includes("pdf"))) return "/Users/mock/Downloads/插入的样本.pdf";

@@ -12,6 +12,7 @@ type Row = { g: string; k: string; n: string; r?: string; run: (e?: { x: number;
 
 const SECTIONS: [SetSection, string][] = [
   ["roles", "角色"],
+  ["projects", "项目"],
   ["skills", "技能"],
   ["kb", "知识库与检索"],
   ["keys", "API 接口"],

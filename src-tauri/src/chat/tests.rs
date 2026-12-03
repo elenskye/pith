@@ -54,7 +54,7 @@ fn history_replays_what_was_sent_and_the_transcripts() {
     let uid = store::create(&c, "分工", "pith", std::slice::from_ref(&kb), None, None, NOW).unwrap();
     let conv = store::get(&c, &uid).unwrap();
     // 站主这一句：给人看的和发给模型的分开存；@ 请了别的角色就在开头说
-    let you = run::you_body(&c, &conv, "分工受什么限制？", "reviewer", "2026-11-26").unwrap();
+    let you = run::you_body(&c, &std::env::temp_dir(), &conv, "分工受什么限制？", "reviewer", "2026-11-26", None).unwrap();
     assert_eq!(you["text"], "分工受什么限制？");
     let sent = you["sent"].as_str().unwrap();
     assert!(sent.starts_with("（今天是 2026-11-26；这一问勾了知识库：读《国富论》。）") && sent.contains("「审稿人」") && sent.ends_with("分工受什么限制？"));
@@ -135,7 +135,7 @@ fn two_turns_with_the_dev_brain_replay_cleanly() {
         {
             let c = env.0.lock().unwrap();
             let conv = store::get(&c, &uid).unwrap();
-            let you = run::you_body(&c, &conv, q, "pith", "2026-11-26").unwrap();
+            let you = run::you_body(&c, &std::env::temp_dir(), &conv, q, "pith", "2026-11-26", None).unwrap();
             store::add_message(&c, &uid, "you", &you, NOW).unwrap();
         }
         let conv = store::get(&env.0.lock().unwrap(), &uid).unwrap();

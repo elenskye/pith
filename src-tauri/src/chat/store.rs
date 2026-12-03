@@ -124,6 +124,8 @@ pub fn role_delete(c: &Connection, uid: &str) -> Result<(), String> {
 pub struct ConvSummary {
     /// 以前的调查、研究还没有对话时是空的
     pub uid: Option<String>,
+    /// 属于哪个项目（2.0.0，项目的 uid）
+    pub project: Option<String>,
     pub title: String,
     pub role: String,
     pub skill: Option<String>,
@@ -151,6 +153,8 @@ pub struct Conversation {
     pub kbs: Vec<String>,
     pub skill: Option<String>,
     pub ref_uid: Option<String>,
+    /// 属于哪个项目（2.0.0，项目的 uid）
+    pub project: Option<String>,
     pub stage: i64,
     pub created_at: String,
     pub updated_at: String,
@@ -210,10 +214,13 @@ pub fn add_message(c: &Connection, uid: &str, author: &str, body: &Value, now: &
 
 pub fn get(c: &Connection, uid: &str) -> Result<Conversation, String> {
     let id = conv_id(c, uid)?;
-    let (title, role, kbs, skill, ref_uid, stage, created_at, updated_at): (String, String, String, Option<String>, Option<String>, i64, String, String) = c
-        .query_row("SELECT title, role_uid, kbs, skill, ref_uid, stage, created_at, updated_at FROM conversations WHERE id = ?1", [id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
-        })
+    #[allow(clippy::type_complexity)]
+    let (title, role, kbs, skill, ref_uid, stage, created_at, updated_at, project): (String, String, String, Option<String>, Option<String>, i64, String, String, Option<String>) = c
+        .query_row(
+            "SELECT v.title, v.role_uid, v.kbs, v.skill, v.ref_uid, v.stage, v.created_at, v.updated_at, p.uid FROM conversations v LEFT JOIN projects p ON p.id = v.project_id WHERE v.id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
+        )
         .map_err(err)?;
     let mut st = c.prepare("SELECT position, author, body, created_at FROM messages WHERE conversation_id = ?1 ORDER BY position").map_err(err)?;
     let messages = st
@@ -224,7 +231,7 @@ pub fn get(c: &Connection, uid: &str) -> Result<Conversation, String> {
         .map_err(err)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(err)?;
-    Ok(Conversation { uid: uid.into(), title, role, kbs: serde_json::from_str(&kbs).unwrap_or_default(), skill, ref_uid, stage, created_at, updated_at, messages, running: false })
+    Ok(Conversation { uid: uid.into(), title, role, kbs: serde_json::from_str(&kbs).unwrap_or_default(), skill, ref_uid, project, stage, created_at, updated_at, messages, running: false })
 }
 
 /// 技能的那次运行有没有对话
@@ -258,10 +265,10 @@ pub fn delete(c: &Connection, uid: &str) -> Result<(), String> {
 
 /// 对话历史：对话，加上还没有对话的调查（每个问题最新的那次）和概念研究；新的在前
 pub fn list(c: &Connection) -> Result<Vec<ConvSummary>, String> {
-    let mut st = c.prepare("SELECT uid, title, role_uid, skill, ref_uid, stage, created_at, updated_at FROM conversations").map_err(err)?;
+    let mut st = c.prepare("SELECT v.uid, v.title, v.role_uid, v.skill, v.ref_uid, v.stage, v.created_at, v.updated_at, p.uid FROM conversations v LEFT JOIN projects p ON p.id = v.project_id").map_err(err)?;
     let mut out = st
         .query_map([], |r| {
-            Ok(ConvSummary { uid: Some(r.get(0)?), title: r.get(1)?, role: r.get(2)?, skill: r.get(3)?, ref_uid: r.get(4)?, stage: r.get(5)?, created_at: r.get(6)?, updated_at: r.get(7)? })
+            Ok(ConvSummary { uid: Some(r.get(0)?), title: r.get(1)?, role: r.get(2)?, skill: r.get(3)?, ref_uid: r.get(4)?, stage: r.get(5)?, created_at: r.get(6)?, updated_at: r.get(7)?, project: r.get(8)? })
         })
         .map_err(err)?
         .collect::<Result<Vec<_>, _>>()
@@ -272,7 +279,7 @@ pub fn list(c: &Connection) -> Result<Vec<ConvSummary>, String> {
         if refs.is_empty() || linked(&out, "research", &refs) {
             continue;
         }
-        out.push(ConvSummary { uid: None, title: title_of(&q.text), role: "pith".into(), skill: Some("research".into()), ref_uid: Some(refs[0].into()), stage: 1, created_at: q.created_at, updated_at: q.updated_at });
+        out.push(ConvSummary { uid: None, title: title_of(&q.text), role: "pith".into(), skill: Some("research".into()), ref_uid: Some(refs[0].into()), project: None, stage: 1, created_at: q.created_at, updated_at: q.updated_at });
     }
     let mut st = c
         .prepare("SELECT r.uid, r.skill_title, t.title, r.created_at, r.updated_at FROM concept_runs r LEFT JOIN concept_texts t ON t.id = r.text_id")
@@ -287,7 +294,7 @@ pub fn list(c: &Connection) -> Result<Vec<ConvSummary>, String> {
             Some(t) => format!("{skill_title} · {t}"),
             None => skill_title,
         };
-        out.push(ConvSummary { uid: None, title: title_of(&title), role: "companion".into(), skill: Some("concept".into()), ref_uid: Some(uid), stage: 1, created_at, updated_at });
+        out.push(ConvSummary { uid: None, title: title_of(&title), role: "companion".into(), skill: Some("concept".into()), ref_uid: Some(uid), project: None, stage: 1, created_at, updated_at });
     }
     out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     Ok(out)

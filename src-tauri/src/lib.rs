@@ -23,6 +23,7 @@ mod metadata;
 mod net;
 mod paths;
 mod pdf;
+mod project;
 mod protocol;
 mod reader;
 mod research;
@@ -994,6 +995,16 @@ pub fn run() {
             chat::commands::role_list,
             chat::commands::role_save,
             chat::commands::role_delete,
+            project::commands::project_list,
+            project::commands::project_get,
+            project::commands::project_setup,
+            project::commands::project_home_set,
+            project::commands::project_create,
+            project::commands::project_update,
+            project::commands::project_remove,
+            project::commands::project_folder_add,
+            project::commands::project_folder_remove,
+            project::commands::project_folder_set,
             kb::commands::kb_list,
             kb::commands::kb_create,
             kb::commands::kb_update,

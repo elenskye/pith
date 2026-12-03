@@ -14,8 +14,11 @@ const VIEW = { x: 100, y: 286, w: 1032, h: 324 };
 const BUDS = [...leafSvg.matchAll(/class="bd bd(\d)"[^>]*? cx="([\d.]+)" cy="([\d.]+)"/g)].map((m) => ({ n: Number(m[1]), x: Number(m[2]), y: Number(m[3]) }));
 const AT = ["l", "b", "b", "b", "r"] as const;
 
-export function Home() {
+/** project：在这个项目里开新对话（对话历史组头的「＋」）；第一句发出去这段对话就属于它 */
+export function Home({ project }: { project?: string } = {}) {
   const nav = useNav();
+  const projects = useQuery({ queryKey: ["projects"], queryFn: api.projectList, enabled: !!project });
+  const p = project ? projects.data?.find((x) => x.uid === project) : undefined;
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [typing, setTyping] = useState(false);
@@ -31,7 +34,7 @@ export function Home() {
   const send = async (a: Ask) => {
     setBusy(true);
     try {
-      const chat = await api.chatStart(a.text, a.role, a.kbs, a.skill);
+      const chat = await api.chatStart(a.text, a.role, a.kbs, a.skill, project ?? null, a.command);
       qc.setQueryData(["chat", chat.uid], chat);
       void qc.invalidateQueries({ queryKey: ["chats"] });
       nav.openChat({ kind: "chat", uid: chat.uid });
@@ -76,7 +79,9 @@ export function Home() {
         </div>
       </div>
       <div className="composer-wrap">
-        <Composer placeholder="问 Pith……" busy={busy} onSend={send} onTyping={setTyping} />
+        {project && !p ? null : (
+          <Composer key={project ?? ""} placeholder="问 Pith……" busy={busy} onSend={send} onTyping={setTyping} project={p} defaultKbs={p?.kbs} onLeaveProject={p ? () => nav.openChat(null) : undefined} />
+        )}
         <UsageLine below />
       </div>
     </div>

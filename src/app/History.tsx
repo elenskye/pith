@@ -1,13 +1,37 @@
 // 对话历史：没有按钮，⌘\（Ctrl+\）或两指往右滑叫出来，往左滑、Esc、点空白处收起。
 // 不是有底色的侧栏，是从左边长出来的枝桠，和对话页是同一张纸；叫出来时页面往右让 60、正文变淡。
+// 有项目时按项目分组（2.0.0 第 2 期）：组头是项目名和一个「＋」（在这个项目里开新对话），最后一组是「没有项目的」；没有项目照旧按时间分。
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api, type ChatSummary } from "@/shared/ipc";
+import { api, type ChatSummary, type Project } from "@/shared/ipc";
 import { Mark, STAGE_WEIGHT } from "@/shared/marks";
 import { useNav, skillName, when } from "@/app/nav";
 import { branch, labelDelay, type BranchNode } from "@/app/branch";
 
-type Row = BranchNode & { t?: string; c?: ChatSummary };
+type Row = BranchNode & { t?: string; c?: ChatSummary; p?: Project };
+type Group = { t: string; p?: Project; chats: ChatSummary[] };
+
+/** 最多列这么多段对话 */
+const MAX = 60;
+
+/** 按项目分：项目按最近一段对话排（没有对话的按项目自己的时间），没有项目的放最后 */
+function byProject(chats: ChatSummary[], projects: Project[]): Group[] {
+  const known = new Set(projects.map((p) => p.uid));
+  const latest = (p: Project) => chats.find((c) => c.project === p.uid)?.updatedAt ?? p.updatedAt;
+  const groups: Group[] = [...projects].sort((a, b) => latest(b).localeCompare(latest(a))).map((p) => ({ t: p.name, p, chats: chats.filter((c) => c.project === p.uid) }));
+  groups.push({ t: "没有项目的", chats: chats.filter((c) => !c.project || !known.has(c.project)) });
+  return groups;
+}
+
+function byTime(chats: ChatSummary[]): Group[] {
+  const groups: Group[] = [];
+  for (const c of chats) {
+    const t = group(c.updatedAt);
+    if (groups[groups.length - 1]?.t !== t) groups.push({ t, chats: [] });
+    groups[groups.length - 1].chats.push(c);
+  }
+  return groups;
+}
 
 function group(iso: string): string {
   const days = (Date.now() - new Date(iso).getTime()) / 86400000;
@@ -19,24 +43,31 @@ function group(iso: string): string {
 export function History() {
   const nav = useNav();
   const list = useQuery({ queryKey: ["chats"], queryFn: api.chatList, enabled: nav.side, staleTime: 0 });
+  const projects = useQuery({ queryKey: ["projects"], queryFn: api.projectList, enabled: nav.side, staleTime: 0 });
   const current = nav.chat?.kind === "chat" ? nav.chat.uid : nav.chat?.kind === "ref" ? nav.chat.ref : null;
 
   const rows = useMemo(() => {
     const out: Row[] = [{ kind: "new", y: 54 }];
     let y = 54;
-    let last = "";
-    for (const c of (list.data ?? []).slice(0, 60)) {
-      const g = group(c.updatedAt);
-      if (g !== last) {
-        y += last ? 78 : 58;
-        out.push({ kind: "g", y, t: g });
-        y += 34;
-        last = g;
-      } else y += 56;
-      out.push({ kind: "i", y, c, on: (c.uid ?? c.refUid) === current });
+    const chats = list.data ?? [];
+    const ps = projects.data ?? [];
+    const groups = ps.length ? byProject(chats, ps).filter((g) => g.p || g.chats.length) : byTime(chats);
+    let left = MAX;
+    // 间距：新对话 → 组头 58，组头 → 组头 44（空的项目），对话 → 组头 78，组头 → 对话 34，对话 → 对话 56
+    let prev: Row["kind"] = "new";
+    for (const g of groups) {
+      y += prev === "new" ? 58 : prev === "g" ? 44 : 78;
+      out.push({ kind: "g", y, t: g.t, p: g.p, on: !!g.p && nav.chat?.kind === "project" && nav.chat.project === g.p.uid });
+      prev = "g";
+      for (const c of g.chats.slice(0, left)) {
+        y += prev === "g" ? 34 : 56;
+        out.push({ kind: "i", y, c, on: (c.uid ?? c.refUid) === current });
+        prev = "i";
+      }
+      left = Math.max(0, left - g.chats.length);
     }
     return out;
-  }, [list.data, current]);
+  }, [list.data, projects.data, current, nav.chat]);
 
   const height = rows[rows.length - 1].y + 80;
   const { paths, dots } = branch(30, height - 40, rows);
@@ -64,7 +95,14 @@ export function History() {
                 </button>
               );
             if (r.kind === "g")
-              return (
+              return r.p ? (
+                <p key={`p${r.p.uid}`} className={`br-lbl br-g br-pj ${r.p.missing ? "is-missing" : ""} ${r.on ? "is-on" : ""}`} style={{ ...style, top: r.y - 7 }} title={r.p.missing ? `${r.p.root} 不在了` : r.p.root}>
+                  {r.t}
+                  <button className="br-add" onClick={() => nav.openChat({ kind: "project", project: r.p!.uid })} aria-label={`在「${r.t}」里开新对话`}>
+                    ＋
+                  </button>
+                </p>
+              ) : (
                 <p key={`g${k}`} className="br-lbl br-g" style={{ ...style, top: r.y - 7 }}>
                   {r.t}
                 </p>

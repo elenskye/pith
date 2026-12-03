@@ -15,15 +15,15 @@ pith/
 │   ├── styles/                 app.css：外框和几屏的版面（照 Explore R1，跟着窗口伸缩；设置页的块 .st-* 也在这里）；st-word、st-skills、st-import、skill-parts 是 1.2.0 第 6 期重画的设置旧块、导入页、技能页共用部件的补充（由用到的组件引入）。组件的样子（含下拉框、两层选框、勾选框这些控件）和动效零件在 vendor/pith/bundle.css
 │   ├── app/                    外框（`0031`）：App（顶栏 + 一屏；⌘K、⌘\、⌘N、两指横滑：文献库里叫标签树、别处叫对话历史；阅读器占满窗口；存卡的种子、换配色的波纹）、nav（几屏之间跳、技能清单）、
 │   │                           water（换配色的整页水面：原生截图 + WebGL 着色器，`0033`）、
-│   │                           TopBar、History（对话历史的枝桠）、Palette（⌘K）、branch（枝桠的画法，历史和设置共用）、SideNav（技能左边那一列）
-│   ├── chat/                   对话：Home（问候、叶子、最近照料的五份材料）、Composer（/ @ #）、ChatScreen（一段对话；技能放进对话：调查、概念、排版原来那一页）、
+│   │                           TopBar、History（对话历史的枝桠；有项目时按项目分组，组头「＋」在这个项目里开新对话）、Palette（⌘K）、branch（枝桠的画法，历史和设置共用）、SideNav（技能左边那一列）
+│   ├── chat/                   对话：Home（问候、叶子、最近照料的五份材料；在项目里开新对话时带项目）、Composer（/ @ #；/init、项目的小标签）、ChatScreen（一段对话；技能放进对话：调查、概念、排版原来那一页）、
 │   │                           Reply（状态行、轻量 Markdown、编号和页边注、问题卡、交付卡和「存进」；LiveReply 是正在回答的那一回）、
 │   │                           Usage（输入框下面一行：模型名、本月用量的小圈和明细，1.1.0）
 │   ├── kb/KnowledgePage.tsx    知识库：两栏（知识库 | 种类、搜索；生长阶段）、卡片墙（十一种记录各一种样子）、右边的面板（书读原文：一章一章、
 │   │                           读到的那一段亮着、对照译文；在哪几个库、再放进一个库）、「种进来」
 │   ├── library/                LibraryScreen（页头、两栏：范围 | 类型、搜索；集合；标签筛选；右边的面板）、Collections（集合一栏，子集合点开接在后面）、
 │   │                           TagTree（标签树，两指往右滑）、ItemList（表格、排序、多选、右键菜单、「新建」）、ItemDetail（可编辑详情、批量面板、合并）、scope、labels
-│   ├── settings/               SettingsScreen（枝桠 + 八页；角色、知识库、外观是新的，导入 1.0.3 从文献库挪来）、SettingsPage（原来八页的内容块：数据目录与备份、Word、密钥、三个技能……）、
+│   ├── settings/               SettingsScreen（枝桠 + 十一页；角色、知识库、外观是新的，导入 1.0.3 从文献库挪来，项目 2.0.0）、ProjectSettings（设置 › 项目）、SettingsPage（原来八页的内容块：数据目录与备份、Word、密钥、三个技能……）、
 │   │                           Transfer、WordSettings、CiteSettings、ResearchSettings、ConceptSettings、AgentSettings；
 │   │                           ModelSettings（模型与费用：本月用量、默认模型、各家密钥、Vertex，1.1.0 重画）
 │   ├── shared/                 ipc.ts（带类型的 api 对象，唯一的 invoke 入口）、ui.tsx（弹窗、右键菜单、提示条、就地编辑、标签输入）、
@@ -46,6 +46,7 @@ pith/
 │                               AnnotationList、useRead
 ├── src-tauri/                  Rust 后端（唯一读写 SQLite 的地方）
 │   ├── migrations/             0001_library … 0012_web；顺序编号，用过永不改
+│   ├── defaults/init/          项目模板（2.0.0）：一种类型一个文件夹（kind.json + 骨架文件），build.rs 编进 App
 │   ├── word/                   Word 一侧的源文件：Pith.bas（宏，ASCII）、customUI.xml（选项卡）、images/（选项卡图标 PNG）、Pith.applescript、pith-bridge.sh
 │   ├── fixtures/               冻结的样本库 library-vN.json（每个数据库版本一份，升级测试用，`decisions/0013`）；agent/（合成的示例规范与模拟模型的清单）；
 │   │                           research/（虚构「示例市」的网页、统计表原件，录制的 Anthropic / DeepSeek / Tavily 回复）
@@ -75,8 +76,9 @@ pith/
 │       │                       一段对话一份「出现过的网址」、App 一份缓存、渲染、Claude 网页抓取当引擎的后备；存快照和分段，写成给模型看的 [W12]；
 │       │                       读到的那几段旁边的图才下载）、store（web_pages、web_blocks（引擎的段落编号和位置）、web_images）、
 │       │                       gemini（Gemini 的 Google 搜索）；搜索复用 research 的 ClaudeSearch、Tavily 和 concept 的 OpenAiSearch
-│       ├── harness/            Agent 循环（1.1.0，`decisions/0037`）：mod（一轮一轮、停的条件、防打转、事件）、prompt（提示分层）、
-│       │                       tools（按插件分组的工具：基础、知识库、文献库、联网；子代理）、calc（精确计算）、brain（开发版的模拟模型）
+│       ├── harness/            Agent 循环（1.1.0，`decisions/0037`）：mod（一轮一轮、停的条件、防打转、事件）、prompt（提示分层；项目里的对话多一层）、
+│       │                       tools（按插件分组的工具：基础（含 project_init）、知识库、文献库、联网；子代理）、calc（精确计算）、brain（开发版的模拟模型）
+│       ├── project/            项目（2.0.0，`decisions/0055`）：store、roots（文件夹的规矩）、init（模板 → 骨架）、context（项目层提示、环境、/init）、commands
 │       ├── library.rs          文献库只读查询（概览、列表的范围 / 搜索 / 筛选 / 排序、四种详情、集合树、标签、附件打开位置）
 │       ├── edit.rs             写操作：编辑、新建、标签、集合、批量、回收站、合并、添加附件
 │       ├── fields.rs           条目字段规则：由字段推出常用列（导入与编辑共用）
@@ -363,6 +365,15 @@ format_apply ─▶ 排版器改副本 ─▶ 校验器（另一套解析器）�
 ## 资源约束
 
 M3 Pro / 18 GB：不常驻解析服务或大模型；PDF 文本提取按需、可取消。本机的向量和重排服务各占约 1.6 GB，用到时才启动、闲置 15 分钟停。
+
+## 项目（2.0.0 第 2 期，`decisions/0053`、`0055`）
+
+- `project/`：`store`（`projects`、`project_folders`、对话属于哪个项目，migration 0020）、`roots`（路径一律先规范化：展开 `~`、存在的那一截解开软链接、拒 `.` `..`；不能是 `/`、家目录和它的上层、数据目录（只有 `<数据目录>/Studio/<x>` 能用）、`~/Zotero`、`~/Pith`、`~/Pith Dev`，不能和别的项目的主文件夹、挂的文件夹互相套着）、`init`（模板 → 骨架）、`context`（提示）、`commands`（`project_*`）。
+- **模板是文件**：`src-tauri/defaults/init/<类型>/`，`build.rs` 编进 App（`$OUT_DIR/init_templates.rs`，不加依赖）。一种类型 = 一个文件夹，带 `kind.json`（名字、一句话、`order`、用不用 Git、要问的几句和默认回答）和 `CLAUDE.md`、`HANDOFF.md`、`ROADMAP.md`（缺一个不算一种），文件夹里别的文件照样抄进骨架。占位符 `{{name}}`、`{{slug}}`、`{{date}}` 和问的几句的键。
+- **`init::create` 的顺序**：选的文件夹里 `.pith/project.json` 的 `uid` 对得上一个项目 → 认回来（换它的主文件夹）；照规矩查；文件夹不存在或是空的（只有 `.DS_Store` 也算）才写骨架（模板文件、`docs/decisions/`、`skills/`、`scripts/`、`tasks/`、`inbox/`、`AGENTS.md` → `CLAUDE.md`、`.claude/skills` 和 `.agents/skills` → `../skills`、`.pith/project.json`；Git 类 `git init -b main`，不提交），有东西的只记一行、一个文件不加。模型不能硬让它写。
+- **提示分层**：系统提示第三块是项目层（名字、类型、文件夹和读写、主文件夹的 `CLAUDE.md`（没有读 `AGENTS.md`，最多 32 KB）），同一个项目的对话一样，打缓存断点。每句话前面的那一行加环境（主文件夹、git 分支和有没有没提交的、暂存箱有几份、文件夹不在了），不进系统提示。
+- **斜杠命令**：`chat_start` / `chat_send` 的 `command`（现在只有 `init`）在这一句前面加一段固定的指示（`context::command_note`），动手的是工具 `project_init`（基础插件，排在知识库前面；只在这段对话还没有项目时给，`Toolbox::for_chat`；跑完这段对话属于新项目）。开发版的模拟模型照样走一遍：问题卡 → `project_init` → 一句话。
+- 默认位置：设置项 `project.home`；空的时候正式版（数据目录是 `~/Pith`）是 `~/Documents/Studio`，开发版和测试是 `<数据目录>/Studio`，所以开发、测试不会写进 `~/Documents/Studio`。
 
 ## 引擎（2.0.0 起，agent-engine，`decisions/0053`）
 

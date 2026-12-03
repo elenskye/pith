@@ -1,0 +1,162 @@
+//! 项目文件夹的规矩：源自 Peck 的 `workspace.rs`，照 Pith 改写（不能互相套着、不能是 `/`、家目录、Pith 的数据目录、
+//! `~/Zotero`、别的项目的文件夹）。路径都先规范化（`normalize`：展开 `~`、跟着符号链接走到真身），再比。
+//!
+//! 唯一的例外：开发版、测试默认把项目建在数据目录下的 `Studio/`（`~/Pith Dev/Studio/`），那一层里面可以。
+
+use std::path::{Component, Path, PathBuf};
+
+/// 规范化：展开 `~`，必须是绝对路径；已经在的部分跟着符号链接走到真身，还不在的部分照写（不认 `.`、`..`）
+pub fn normalize(raw: &str, home: &Path) -> Result<PathBuf, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("要写一个文件夹的路径。".into());
+    }
+    let p = if raw == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        home.join(rest)
+    } else {
+        PathBuf::from(raw)
+    };
+    if !p.is_absolute() {
+        return Err("要写完整的路径（从 / 或 ~ 开始）。".into());
+    }
+    let mut existing = p.clone();
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    while std::fs::symlink_metadata(&existing).is_err() {
+        let name = existing.file_name().ok_or("路径里不能有 . 或 ..。")?.to_os_string();
+        rest.push(name);
+        existing = existing.parent().ok_or("路径不对。")?.to_path_buf();
+    }
+    let mut out = existing.canonicalize().map_err(|e| format!("读不了这个路径：{e}"))?;
+    for name in rest.iter().rev() {
+        if name == "." || name == ".." {
+            return Err("路径里不能有 . 或 ..。".into());
+        }
+        out.push(name);
+    }
+    if out.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+        return Err("路径里不能有 . 或 ..。".into());
+    }
+    Ok(out)
+}
+
+/// 已经在的路径换成真身（比的时候两边一样规范；不在的原样）
+fn real(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// `path` 在 `folder` 里面（或就是它）：按路径的每一段比
+pub fn inside(folder: &Path, path: &Path) -> bool {
+    path.starts_with(folder)
+}
+
+/// 规矩要用的几个地方
+#[derive(Clone, Debug)]
+pub struct Fence {
+    pub home: PathBuf,
+    /// 这个 Pith 的数据目录
+    pub data: PathBuf,
+    /// 数据目录下可以放项目的那一层（`<数据目录>/Studio`）
+    pub studio: PathBuf,
+    /// 别的不能碰的：Zotero、正式版和开发版的数据目录（名字, 路径）
+    pub off_limits: Vec<(&'static str, PathBuf)>,
+}
+
+impl Fence {
+    pub fn new(home: &Path, data: &Path) -> Fence {
+        let home = real(home);
+        let data = real(data);
+        Fence {
+            studio: data.join("Studio"),
+            off_limits: vec![("Zotero 的文献库", real(&home.join("Zotero"))), ("Pith 的数据目录", real(&home.join("Pith"))), ("Pith 开发版的数据目录", real(&home.join("Pith Dev")))],
+            home,
+            data,
+        }
+    }
+
+    /// 一个文件夹能不能挂进项目。`taken`：别的项目（和自己别的文件夹）占着的（名字, 路径）
+    pub fn check(&self, path: &Path, taken: &[(String, String)]) -> Result<(), String> {
+        if path.parent().is_none() {
+            return Err("不能把整个磁盘当项目。".into());
+        }
+        if path == self.home {
+            return Err("不能把整个家目录当项目。".into());
+        }
+        if inside(path, &self.home) {
+            return Err("这个文件夹包着家目录，不能当项目。".into());
+        }
+        let in_studio = inside(&self.studio, path) && path != self.studio;
+        if !in_studio && (inside(&self.data, path) || inside(path, &self.data)) {
+            return Err("Pith 的数据目录不能当项目，也不能和它套在一起。".into());
+        }
+        for (what, p) in &self.off_limits {
+            // 开发版的数据目录下的 Studio 是项目默认的位置
+            if in_studio && p == &self.data {
+                continue;
+            }
+            if inside(p, path) || inside(path, p) {
+                return Err(format!("{what}不能当项目，也不能和它套在一起。"));
+            }
+        }
+        for (name, other) in taken {
+            let other = Path::new(other);
+            if other == path {
+                return Err(format!("这个文件夹已经是项目「{name}」的了。"));
+            }
+            if inside(other, path) || inside(path, other) {
+                return Err(format!("和项目「{name}」的文件夹套在一起了。"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::tests::temp_dir;
+
+    #[test]
+    fn normalizes_tilde_symlinks_and_missing_tails() {
+        let dir = temp_dir("roots-norm");
+        let home = real(&dir);
+        std::fs::create_dir_all(home.join("a/b")).unwrap();
+        assert_eq!(normalize("~/a/b", &home).unwrap(), home.join("a/b"));
+        assert_eq!(normalize("~/a/new/deeper", &home).unwrap(), home.join("a/new/deeper"), "还不在的部分照写");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.join("a/b"), home.join("link")).unwrap();
+            assert_eq!(normalize(&home.join("link").to_string_lossy(), &home).unwrap(), home.join("a/b"), "符号链接走到真身");
+        }
+        assert!(normalize("relative/x", &home).is_err());
+        assert!(normalize("~/a/new/../x", &home).is_err());
+        assert!(normalize("", &home).is_err());
+    }
+
+    #[test]
+    fn refuses_root_home_data_zotero_and_nesting() {
+        let dir = temp_dir("roots-fence");
+        let home = real(&dir);
+        let data = home.join("Pith Dev");
+        std::fs::create_dir_all(&data).unwrap();
+        let f = Fence::new(&home, &data);
+        let none: Vec<(String, String)> = vec![];
+        assert!(f.check(Path::new("/"), &none).is_err());
+        assert!(f.check(&home, &none).is_err());
+        assert!(f.check(home.parent().unwrap(), &none).is_err(), "包着家目录");
+        assert!(f.check(&data, &none).is_err(), "数据目录本身");
+        assert!(f.check(&data.join("backups"), &none).is_err(), "数据目录里面");
+        assert!(f.check(&data.join("Studio"), &none).is_err(), "Studio 本身不行");
+        assert!(f.check(&data.join("Studio/demo"), &none).is_ok(), "Studio 里面可以");
+        assert!(f.check(&home.join("Zotero"), &none).is_err());
+        assert!(f.check(&home.join("Zotero/storage"), &none).is_err());
+        assert!(f.check(&home.join("Pith"), &none).is_err(), "正式版的数据目录");
+        assert!(f.check(&home.join("Documents/Studio/x"), &none).is_ok());
+        let taken = vec![("甲".to_string(), home.join("Documents/Studio/x").to_string_lossy().into_owned())];
+        assert!(f.check(&home.join("Documents/Studio/x"), &taken).unwrap_err().contains("「甲」"));
+        assert!(f.check(&home.join("Documents/Studio/x/sub"), &taken).is_err(), "套在别的项目里面");
+        assert!(f.check(&home.join("Documents/Studio"), &taken).is_err(), "包着别的项目");
+        assert!(f.check(&home.join("Documents/Studio/xy"), &taken).is_ok(), "按路径的段比，不按字");
+    }
+}
