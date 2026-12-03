@@ -856,9 +856,9 @@ const handlers: Record<string, (a: Args) => unknown> = {
   backups_restore: ({ fileName }) => {
     const b = backups.find((x) => x.fileName === fileName) ?? fail("找不到这份备份，可能已经被清理了");
     const safety = addBackup("before-restore");
-    return { source: b.fileName, safetyBackup: safety.fileName, fromSchema: 5, toSchema: 5, counts: counts(), checks: [], filesCopied: 0, missingFiles: 0 } satisfies RestoreReport;
+    return { source: b.fileName, safetyBackup: safety.fileName, fromSchema: 5, toSchema: 5, counts: counts(), checks: [], filesCopied: 0, missingFiles: 0, dataFiles: 0 } satisfies RestoreReport;
   },
-  export_create: ({ dir }) => ({ path: `${dir}/Pith 导出 ${stampOf(new Date())}`, counts: counts(), checks: tableChecks(), missingFiles: [] }),
+  export_create: ({ dir }) => ({ path: `${dir}/Pith 导出 ${stampOf(new Date())}`, counts: counts(), checks: tableChecks(), missingFiles: [], dataFiles: 3 }),
   export_reveal: () => null,
   export_inspect: ({ dir }) => {
     if (!String(dir).includes("导出")) fail("这个文件夹里没有 library.json，不是 Pith 的整库导出");
@@ -866,7 +866,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
   export_restore: ({ dir }) => {
     const safety = addBackup("before-restore");
-    return { source: String(dir), safetyBackup: safety.fileName, fromSchema: 5, toSchema: 5, counts: counts(), checks: tableChecks(), filesCopied: 2, missingFiles: 1 } satisfies RestoreReport;
+    return { source: String(dir), safetyBackup: safety.fileName, fromSchema: 5, toSchema: 5, counts: counts(), checks: tableChecks(), filesCopied: 2, missingFiles: 1, dataFiles: 3 } satisfies RestoreReport;
   },
   import_zotero_preview: ({ dir, baseDir }) => zoteroPreview(dir as string, (baseDir as string | null) ?? null),
   import_zotero_run: ({ dir }) => {
@@ -982,6 +982,41 @@ let pickerSession = new URLSearchParams(location.search).has("edit")
     }
   : { id: 1, editing: false, items: [] as { cite: { id: string; locator?: string }; info: ReturnType<typeof pickInfo> }[] };
 
+// 文献库 ⌘Z（2.0.0 第 9 期）：能撤的命令跑之前拍一份文献库的样子，撤销、重做就换回去
+const UNDOABLE: Record<string, string> = {
+  items_create: "新建条目", items_update: "改条目", items_set_field: "批量改", items_merge: "合并", attachments_rename: "改附件名",
+  tags_add: "加标签", tags_remove: "去掉标签", tags_rename: "改标签名", tags_delete: "删标签",
+  collections_create: "新建集合", collections_rename: "改集合名", collections_move: "挪集合", collections_add: "放进集合", collections_remove: "移出集合",
+  trash_move: "移进回收站", trash_restore: "拿回来",
+};
+type Snap = { items: MItem[]; atts: MAtt[]; notes: MNote[]; colls: MColl[]; tags: [string, number][]; nextId: number };
+const undone: { label: string; snap: Snap }[] = [];
+const redone: { label: string; snap: Snap }[] = [];
+const snapLib = (): Snap => structuredClone({ items, atts, notes, colls, tags: [...tagIds], nextId });
+const putLib = (x: Snap) => {
+  items.splice(0, items.length, ...x.items);
+  atts.splice(0, atts.length, ...x.atts);
+  notes.splice(0, notes.length, ...x.notes);
+  colls.splice(0, colls.length, ...x.colls);
+  tagIds.clear();
+  x.tags.forEach(([k, v]) => tagIds.set(k, v));
+  nextId = x.nextId;
+};
+handlers.library_undo = () => {
+  const s = undone.pop();
+  if (!s) return { label: null };
+  redone.push({ label: s.label, snap: snapLib() });
+  putLib(s.snap);
+  return { label: s.label };
+};
+handlers.library_redo = () => {
+  const s = redone.pop();
+  if (!s) return { label: null };
+  undone.push({ label: s.label, snap: snapLib() });
+  putLib(s.snap);
+  return { label: s.label };
+};
+
 export async function installMockIpc() {
   const picker = new URLSearchParams(location.search).get("window") === "picker";
   mockWindows(picker ? "picker" : "main");
@@ -989,6 +1024,10 @@ export async function installMockIpc() {
     (cmd, payload) => {
       const h = handlers[cmd];
       if (!h) throw `mock 里没有命令 ${cmd}`;
+      if (UNDOABLE[cmd]) {
+        undone.push({ label: UNDOABLE[cmd], snap: snapLib() });
+        redone.length = 0;
+      }
       return h((payload ?? {}) as Args);
     },
     { shouldMockEvents: true },

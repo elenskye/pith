@@ -20,7 +20,7 @@ pub(crate) fn sample(c: &Connection) {
     store::add_message(c, &conv, "companion", &reply, NOW).unwrap();
     kbs::material_add(c, &Material { kb, kind: "answer".into(), title: "分工受市场范围限制".into(), body: "演示".into(), conversation: Some(conv), ..Default::default() }, NOW).unwrap();
     store::role_save(c, &Role { name: "审稿人".into(), mark: "审".into(), line: "只挑最要紧的".into(), ..store::role_get(c, "reviewer").unwrap() }, NOW).unwrap();
-    store::role_save(c, &Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: "看大方向".into(), prompt: String::new(), kb: String::new(), model: String::new(), skills: vec![], builtin: false, edited: false }, NOW).unwrap();
+    store::role_save(c, &Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: "看大方向".into(), prompt: String::new(), model: String::new(), builtin: false, edited: false }, NOW).unwrap();
 }
 
 #[test]
@@ -33,7 +33,7 @@ fn roles_builtin_edit_reset_and_custom() {
     assert!(edited.builtin && edited.edited);
     assert_eq!(store::roles_list(&c).unwrap().len(), 5, "改内置的不多出一个");
 
-    let mine = store::role_save(&c, &Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: String::new(), prompt: String::new(), kb: String::new(), model: String::new(), skills: vec!["事实调查".into()], builtin: false, edited: false }, NOW).unwrap();
+    let mine = store::role_save(&c, &Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: String::new(), prompt: String::new(), model: String::new(), builtin: false, edited: false }, NOW).unwrap();
     assert_eq!(mine.mark, "导", "没给头像字就用名字的第一个字");
     assert!(!mine.builtin);
     assert_eq!(store::roles_list(&c).unwrap().last().unwrap().uid, mine.uid);

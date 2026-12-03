@@ -5,6 +5,7 @@
 #
 #   bash scripts/engine-web.sh           核对 dist 和源码没被单独改过（pnpm dev、build、check、app:* 先跑）
 #   bash scripts/engine-web.sh --build   改了 source/ 以后：照它的锁文件装、编译，换掉 dist/，重写 SHA256SUMS
+#   套件的测试（source/tests/，测的是编译好的 dist/）在 pnpm check 里跑
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DST=src/vendor/engine-pdf-web

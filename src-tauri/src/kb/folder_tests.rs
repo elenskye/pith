@@ -162,8 +162,7 @@ fn a_local_pdf_is_read_in_the_background_cut_by_page_and_readable_by_the_model()
     let src = state.with_db(|c| super::retrieve::source(c, m.id)).unwrap();
     let file = src.pdf_file.unwrap();
     assert!(super::retrieve::pdf_at_of(&ps[0], &src).contains(&format!("FILE-{file} 物理第")));
-    assert_eq!(crate::pdf::tools::parse_file_id(&format!("FILE-{file}")), Some(-file));
-    let opened = state.with_db(|c| crate::pdf::tools::library_pdf(c, &state.paths, -file)).unwrap();
+    let opened = state.with_db(|c| crate::engines::resolve(c, &state.paths, &Default::default(), &format!("FILE-{file}"))).unwrap();
     assert!(opened.is_file());
     let cites = state.with_db(|c| super::cite::cites(c, &[super::cite::Handle::P(ps[0].id)])).unwrap();
     assert_eq!((cites[0].file, cites[0].attachment), (Some(file), None));

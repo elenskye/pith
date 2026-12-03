@@ -16,7 +16,7 @@
   "scripts": {
     "build": "tsc",
     "check": "tsc --noEmit",
-    "test": "pnpm run build && node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs"
   },
   "peerDependencies": { "pdfjs-dist": "~6.5.438" },
   "devDependencies": { "pdfjs-dist": "6.5.438", "typescript": "^5.9.3" }

@@ -21,9 +21,7 @@ pub struct Role {
     pub mark: String,
     pub line: String,
     pub prompt: String,
-    pub kb: String,
     pub model: String,
-    pub skills: Vec<String>,
     /// 内置的（不能删，只能改回默认）
     #[serde(default)]
     pub builtin: bool,
@@ -32,44 +30,39 @@ pub struct Role {
     pub edited: bool,
 }
 
-/// 一个初始角色：uid、名字、头像字、一句话、提示词、默认知识库、常用技能
-type BuiltinRole = (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static [&'static str]);
+/// 一个初始角色：uid、名字、头像字、一句话、提示词（库里 `roles` 的 `kb`、`skills` 两列 2.0.0 第 9 期起不读不写）
+type BuiltinRole = (&'static str, &'static str, &'static str, &'static str, &'static str);
 
 /// 五个初始角色（docs/decisions/0030「角色」；「编码」2.0.0 第 7 期加，Code 类项目的新对话默认用它）
 const BUILTIN: [BuiltinRole; 5] = [
-    ("pith", "Pith", "P", "研究助手 · 默认", "你是站主的研究助手。什么都能问：先给结论，再给依据和编号；该用哪个技能自己挑。", "上一次勾的", &[]),
-    ("companion", "伴读", "伴", "读一本书的时候", "你陪站主读书：讲清一个概念的来龙去脉，反过来问他，帮他整理摘抄、做概念卡。不急着替他下结论。", "在读的那本书", &["问这本书", "整章分析", "追踪概念"]),
-    ("reviewer", "审稿人", "审", "专挑刺", "你是站主的审稿人。先找这个判断最弱的地方，再找反例和后世的批评；有出处就给编号。站主的判断你先唱反调，但别为反对而反对。", "跟着对话", &["事实调查", "反方与后世评论", "假设推演"]),
-    ("editor", "编辑", "编", "写论文的时候", "你是站主的编辑：守学校的规范和引文格式，润色时保留他的语气；改 Word 之前先把修订给他看。", "毕业论文", &["排版", "插入引文"]),
-    ("coding", "编码", "码", "写代码、脚本的时候", "你是站主的编码助手，在项目的文件夹里写代码、算法和脚本。先读项目的 CLAUDE.md 和要改的文件，再动手；改完自己跑检查和测试，跑过了才说做好了。活大就分给几个「工」（delegate kind=work，各自划开文件），改完派一个「审」（kind=review）挑毛病、改掉要紧的，再照项目的规矩自己 git add、git commit。做不完的写清楚还剩什么。", "跟着对话", &[]),
+    ("pith", "Pith", "P", "研究助手 · 默认", "你是站主的研究助手。什么都能问：先给结论，再给依据和编号；该用哪个技能自己挑。"),
+    ("companion", "伴读", "伴", "读一本书的时候", "你陪站主读书：讲清一个概念的来龙去脉，反过来问他，帮他整理摘抄、做概念卡。不急着替他下结论。"),
+    ("reviewer", "审稿人", "审", "专挑刺", "你是站主的审稿人。先找这个判断最弱的地方，再找反例和后世的批评；有出处就给编号。站主的判断你先唱反调，但别为反对而反对。"),
+    ("editor", "编辑", "编", "写论文的时候", "你是站主的编辑：守学校的规范和引文格式，润色时保留他的语气；改 Word 之前先把修订给他看。"),
+    ("coding", "编码", "码", "写代码、脚本的时候", "你是站主的编码助手，在项目的文件夹里写代码、算法和脚本。先读项目的 CLAUDE.md 和要改的文件，再动手；改完自己跑检查和测试，跑过了才说做好了。活大就分给几个「工」（delegate kind=work，各自划开文件），改完派一个「审」（kind=review）挑毛病、改掉要紧的，再照项目的规矩自己 git add、git commit。做不完的写清楚还剩什么。"),
 ];
 
 fn builtin(uid: &str) -> Option<Role> {
-    BUILTIN.iter().find(|b| b.0 == uid).map(|&(uid, name, mark, line, prompt, kb, skills)| Role {
+    BUILTIN.iter().find(|b| b.0 == uid).map(|&(uid, name, mark, line, prompt)| Role {
         uid: uid.into(),
         name: name.into(),
         mark: mark.into(),
         line: line.into(),
         prompt: prompt.into(),
-        kb: kb.into(),
         model: String::new(),
-        skills: skills.iter().map(|s| s.to_string()).collect(),
         builtin: true,
         edited: false,
     })
 }
 
 fn role_row(r: &rusqlite::Row) -> rusqlite::Result<Role> {
-    let skills: String = r.get(7)?;
     Ok(Role {
         uid: r.get(0)?,
         name: r.get(1)?,
         mark: r.get(2)?,
         line: r.get(3)?,
         prompt: r.get(4)?,
-        kb: r.get(5)?,
-        model: r.get(6)?,
-        skills: serde_json::from_str(&skills).unwrap_or_default(),
+        model: r.get(5)?,
         builtin: false,
         edited: false,
     })
@@ -77,7 +70,7 @@ fn role_row(r: &rusqlite::Row) -> rusqlite::Result<Role> {
 
 /// 全部角色：内置的五个在前（改过的用改过的），新建的按顺序在后
 pub fn roles_list(c: &Connection) -> Result<Vec<Role>, String> {
-    let mut st = c.prepare("SELECT uid, name, mark, line, prompt, kb, model, skills FROM roles ORDER BY position, created_at, id").map_err(err)?;
+    let mut st = c.prepare("SELECT uid, name, mark, line, prompt, model FROM roles ORDER BY position, created_at, id").map_err(err)?;
     let rows = st.query_map([], role_row).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
     let mut out: Vec<Role> = BUILTIN.iter().map(|b| builtin(b.0).expect("内置角色")).collect();
     for r in rows {
@@ -101,12 +94,11 @@ pub fn role_save(c: &Connection, role: &Role, now: &str) -> Result<Role, String>
     }
     let uid = if role.uid.is_empty() { new_uid()? } else { role.uid.clone() };
     let mark = role.mark.trim().chars().next().map(String::from).unwrap_or_else(|| name.chars().next().unwrap_or('?').to_string());
-    let skills = serde_json::to_string(&role.skills).map_err(err)?;
     c.execute(
-        "INSERT INTO roles (uid, name, mark, line, prompt, kb, model, skills, position, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT COALESCE(MAX(position), 0) + 1 FROM roles), ?9, ?9)
-         ON CONFLICT(uid) DO UPDATE SET name = ?2, mark = ?3, line = ?4, prompt = ?5, kb = ?6, model = ?7, skills = ?8, updated_at = ?9",
-        params![uid, name, mark, role.line.trim(), role.prompt.trim(), role.kb.trim(), role.model.trim(), skills, now],
+        "INSERT INTO roles (uid, name, mark, line, prompt, model, position, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT COALESCE(MAX(position), 0) + 1 FROM roles), ?7, ?7)
+         ON CONFLICT(uid) DO UPDATE SET name = ?2, mark = ?3, line = ?4, prompt = ?5, model = ?6, updated_at = ?7",
+        params![uid, name, mark, role.line.trim(), role.prompt.trim(), role.model.trim(), now],
     )
     .map_err(err)?;
     role_get(c, &uid)

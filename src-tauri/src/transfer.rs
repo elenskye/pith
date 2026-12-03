@@ -1,6 +1,7 @@
 //! 整库导出与恢复（Phase 6，`decisions/0013`）。
 //!
-//! 导出 = 一个文件夹：`library.json`（全部表、逐行，格式版本 1）+ `attachments/`（文件库里的文件，布局相同）+ `skills/`（站主的技能，2.0.0）+ `README.txt`。
+//! 导出 = 一个文件夹：`library.json`（全部表、逐行，格式版本 1）+ `attachments/`（文件库里的文件，布局相同）+ `skills/`（站主的技能，2.0.0）
+//! + `data/`（知识库的本机文件和图、网页快照、调查和概念研究的来源、对话里的图，2.0.0 第 9 期，`stores`）+ `README.txt`。
 //! `library.json` 是通用的表转储：所有表、所有列，以后 migration 新加的列自动包括；每张表记下行数与摘要（SHA-256）。
 //! 导出写完马上自检：按导出重建一个临时库，逐表核对，全部文件重算哈希，都对才算导出成功。
 //!
@@ -363,6 +364,8 @@ pub struct ExportReport {
     pub checks: Vec<Check>,
     /// 文件库里本来就找不到、没能导出的文件（原文件名或 sha256 开头）
     pub missing_files: Vec<String>,
+    /// 跟着导出的本机文件（`data/`）
+    pub data_files: usize,
 }
 
 fn write_json(path: &Path, s: &Snapshot, app_version: &str) -> Result<(), String> {
@@ -399,7 +402,9 @@ fn readme(s: &Snapshot, app_version: &str) -> String {
          digests 是每张表的行数与摘要，恢复时用来核对。\n\
          - attachments/：附件文件，按内容的 SHA-256 存放（attachments/<前两位>/<sha256>.<扩展名>），\n  \
          与 library.json 里的 files 表一一对应；原文件名在 attachments 表的 original_name 列。\n\
-         - skills/：站主自己的技能（skills/<名字>/SKILL.md），恢复时放回数据目录（同名的已经有了不换）。\n\n\
+         - skills/：站主自己的技能（skills/<名字>/SKILL.md），恢复时放回数据目录（同名的已经有了不换）。\n\
+         - data/：知识库的本机文件和图、网页快照、调查和概念研究的来源、对话里的图，目录结构和数据目录里一样；\n  \
+         data/files.json 记着每份的 SHA-256，恢复时放回数据目录（已经有的不换）。\n\n\
          恢复：Pith → 设置 → 整库导出 →「从导出恢复…」，选这个文件夹。\n\
          恢复会替换当时的整个库，替换前自动备份。\n",
         s.stamp,
@@ -447,9 +452,13 @@ pub fn export(s: &Snapshot, attachments: &Path, parent: &Path, app_version: &str
         }
         write_json(&partial.join(JSON_NAME), s, app_version)?;
         // 站主的技能（2.0.0 第 5 期）：文件，跟着导出
-        if let Some(data) = attachments.parent() {
-            crate::plugins::export_user_skills(data, &partial)?;
-        }
+        let data_files = match attachments.parent() {
+            Some(data) => {
+                crate::plugins::export_user_skills(data, &partial)?;
+                stores::export(data, &partial)?
+            }
+            None => 0,
+        };
         std::fs::write(partial.join("README.txt"), readme(s, app_version)).map_err(|e| format!("写不了说明文件：{e}"))?;
         // 自检：按导出完整地准备一次恢复（读、核对摘要、重建临时库、逐表核对、重算全部文件的哈希），
         // 重建出来的每张表都要与库里的一模一样
@@ -463,13 +472,14 @@ pub fn export(s: &Snapshot, attachments: &Path, parent: &Path, app_version: &str
         if missing_after.len() != missing.len() || missing.iter().any(|m| !missing_after.contains(m)) {
             return Err("导出自检没通过：附件文件对不上，已删除这次导出".into());
         }
-        Ok((checks, missing))
+        stores::verify(&partial)?;
+        Ok((checks, missing, data_files))
     })();
     match result {
-        Ok((checks, missing)) => {
+        Ok((checks, missing, data_files)) => {
             std::fs::rename(&partial, &target).map_err(|e| format!("导出写完了，但改不了文件夹名：{e}（在 {}）", partial.display()))?;
             let missing_files = missing.iter().map(|m| s.names.get(m).cloned().unwrap_or_else(|| m[..12].to_string())).collect();
-            Ok(ExportReport { path: target.display().to_string(), counts: s.counts.clone(), checks, missing_files })
+            Ok(ExportReport { path: target.display().to_string(), counts: s.counts.clone(), checks, missing_files, data_files })
         }
         Err(e) => {
             let _ = std::fs::remove_dir_all(&partial);
@@ -710,6 +720,8 @@ pub struct RestoreReport {
     pub files_copied: usize,
     /// 恢复后库里记着、文件库里没有的附件文件
     pub missing_files: usize,
+    /// 从导出放回数据目录的本机文件（`data/`）
+    pub data_files: usize,
 }
 
 /// 在主库的锁里执行：附件放进文件库 → 整库复制进主库。调用前已做好「恢复前」备份。
@@ -732,8 +744,11 @@ pub fn apply(live: &mut Connection, attachments: &Path, p: Prepared, safety_back
         checks: p.checks.clone(),
         files_copied: copied,
         missing_files: missing,
+        data_files: 0,
     })
 }
+
+pub mod stores;
 
 #[cfg(test)]
 pub(crate) mod tests;

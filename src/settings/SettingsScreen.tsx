@@ -101,7 +101,7 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
 
 // ---------- 角色 ----------
 
-const EMPTY: Role = { uid: "", name: "", mark: "", line: "", prompt: "", kb: "", model: "", skills: [], builtin: false, edited: false };
+const EMPTY: Role = { uid: "", name: "", mark: "", line: "", prompt: "", model: "", builtin: false, edited: false };
 
 function Roles() {
   const nav = useNav();
@@ -163,7 +163,6 @@ function Roles() {
           </div>
           <input className="pith-field" placeholder="一句话" value={draft.line} onChange={(e) => setDraft({ ...draft, line: e.target.value })} />
           <textarea className="pith-field" placeholder="怎么做事" value={draft.prompt} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} />
-          {/* 1.3.5 审查：「默认知识库」「常用技能」只存不用（Rust 里没人读），先不摆出来，数据照旧存着 */}
           <div className="grid grid-cols-2 gap-3">
             {models.data ? (
               <Select

@@ -166,7 +166,7 @@ mod tests {
     use super::*;
 
     fn role(uid: &str, name: &str, line: &str, prompt: &str) -> Role {
-        Role { uid: uid.into(), name: name.into(), mark: String::new(), line: line.into(), prompt: prompt.into(), kb: String::new(), model: String::new(), skills: vec![], builtin: true, edited: false }
+        Role { uid: uid.into(), name: name.into(), mark: String::new(), line: line.into(), prompt: prompt.into(), model: String::new(), builtin: true, edited: false }
     }
 
     #[test]

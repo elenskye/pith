@@ -393,25 +393,14 @@ function UndoRow({ undo, conv, position }: { undo: ChatUndo; conv: string; posit
   );
 }
 
-function AskCard({ ask, onAnswer, answered }: { ask: ChatAsk; onAnswer?: (text: string) => void; answered: boolean }) {
-  if (typeof ask === "string") return <p className="ask-back">{ask}</p>;
-  return (
-    <div className={`ask-card ${answered ? "is-answered" : ""}`}>
-      <Agent id="ask" className="pith-agent" once />
-      <div>
-        <p className="ask-q">{ask.question}</p>
-        {ask.options.length > 0 && (
-          <div className="ask-opts">
-            {ask.options.map((o) => (
-              <button key={o} className="ask-opt" disabled={answered || !onAnswer} onClick={() => onAnswer?.(o)}>
-                {o}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
+/** 1.1.0–1.3.x 存下的旧问题卡：照「问过的」那一行画（回答在站主下一句里，这里写「—」） */
+function legacyAsked(ask: ChatAsk): ChatAsked {
+  const q = typeof ask === "string" ? { question: ask, options: [] as string[] } : ask;
+  return {
+    card: { questions: [{ question: q.question, header: "", multiSelect: false, options: q.options.map((label) => ({ label })) }] },
+    callId: "legacy",
+    answer: { skipped: false, items: [{ picked: [], other: "", note: "" }] },
+  };
 }
 
 /** 交接单的卡：交出去（复制路径、在访达里显示）；接回来（报告去看，交回的文件种进来） */
@@ -482,7 +471,7 @@ function TaskCard({ task }: { task: ChatTask }) {
   );
 }
 
-export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg: ChatMessage; conv: string; roles: Role[]; fresh: boolean; first: boolean; last: boolean; onAnswer?: (text: string) => void }) {
+export function Reply({ msg, conv, roles, fresh, first }: { msg: ChatMessage; conv: string; roles: Role[]; fresh: boolean; first: boolean }) {
   const nav = useNav();
   const { read, readFile } = useRead();
   const qc = useQueryClient();
@@ -592,7 +581,7 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
           {b.cites?.filter((c) => open === c.n && p.includes(`[${c.n}]`) && (noteAt ? noteAt.block === i : (b.paragraphs ?? []).findIndex((x) => x.includes(`[${c.n}]`)) === i)).map(cite)}
         </div>
       ))}
-      {b.ask && <AskCard ask={b.ask} onAnswer={onAnswer} answered={!last} />}
+      {b.ask && <AskedLine asked={legacyAsked(b.ask)} />}
       {(b.asks ?? []).map((a) => (
         <AskedLine key={a.callId} asked={a} />
       ))}

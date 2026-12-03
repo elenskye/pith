@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { captureEditors } from "../dist/capture.js";
-import { captureFields } from "../dist/forms.js";
-import { PageOrganizer } from "../dist/organizer.js";
-import { OutlineEditor } from "../dist/outline.js";
-import { compactPlan } from "../dist/plan.js";
+import { captureEditors } from "../../dist/capture.js";
+import { captureFields } from "../../dist/forms.js";
+import { PageOrganizer } from "../../dist/organizer.js";
+import { OutlineEditor } from "../../dist/outline.js";
+import { compactPlan } from "../../dist/plan.js";
 
-const fixture = name => JSON.parse(readFileSync(new URL(`../../tests/fixtures/plan/${name}.json`, import.meta.url)));
+const fixture = name => JSON.parse(readFileSync(new URL(`./fixtures/plan/${name}.json`, import.meta.url)));
 
 test("页面、目录及链接用同一套结构改动单", () => {
   const pages = new PageOrganizer(2);

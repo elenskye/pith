@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeLines, pagesOf, rectsOn, resize, shift } from "../dist/marks.js";
+import { mergeLines, pagesOf, rectsOn, resize, shift } from "../../dist/marks.js";
 
 test("选区里同一行的几个字框并成一个，不同行分开", () => {
   const rects = [

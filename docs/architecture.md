@@ -82,7 +82,7 @@ pith/
 │       ├── project/            项目（2.0.0，`decisions/0055`）：store、roots（文件夹的规矩）、init（模板 → 骨架）、context（项目层提示、环境、斜杠命令）、
 │       │                       read（读、列、找、搜）、handoff（交接单、接回来）、commands
 │       ├── library.rs          文献库只读查询（概览、列表的范围 / 搜索 / 筛选 / 排序、四种详情、集合树、标签、附件打开位置）
-│       ├── edit.rs             写操作：编辑、新建、标签、集合、批量、回收站、合并、添加附件
+│       ├── edit.rs             写操作：编辑、新建、标签、集合、批量、回收站、合并、添加附件；edit/undo（文献库 ⌘Z）
 │       ├── fields.rs           条目字段规则：由字段推出常用列（导入与编辑共用）
 │       ├── dedup.rs            去重提示与「不是重复」
 │       ├── search.rs           搜索索引（search.db，FTS5 + 中文二元组）
@@ -98,7 +98,7 @@ pith/
 │       ├── text.rs             标题规范化、语言判定、日期解析、DOI / ISBN、HTML → 纯文本
 │       ├── import/             mod（写入工具、导入记录、核对）、zotero（Zotero 副本）、file（文件写入层）、
 │       │                       formats/（bibtex / ris / csl_json 解析 → 统一 Record）
-│       ├── transfer.rs         整库导出（通用表转储 + 摘要 + 自检）、从导出 / 备份准备恢复用的临时库（`decisions/0013`）
+│       ├── transfer.rs         整库导出（通用表转储 + 摘要 + 自检）、从导出 / 备份准备恢复用的临时库（`decisions/0013`）；transfer/stores（数据目录里的原件跟着导出）
 │       ├── word/               Word 集成（v0.2，`decisions/0016`、`0017`）：service（本机服务）、bridge（宏协议）、picker（置顶搜索窗）、
 │                               render（排版桥）、csl（文献 → CSL-JSON、Zotero 条目 key → 文献库）、install（模板与脚本的安装）、
 │                               styles（内置 + 导入的 .csl）
@@ -158,7 +158,7 @@ pith/
 
 ## 对话、角色、知识库（1.0.2，`decisions/0031`）
 
-- **存**：`chat::store`，migration 0010 的五张表（`docs/schema.md`）。消息的 body 是 JSON：你说的 `{text, role, sent}`（`sent` 是发给模型的样子，1.1.0）；Pith 的 `{steps, paragraphs, cites, ask, delivery, model, costUsd, tokens, ending, note, transcript}`（2.0.0 起还有 `task`、`skill`、`undo`，见「项目」「项目工具」），前端照它画状态行、正文（`[n]` 是编号）、页边注、问题卡、交付卡和怎么结束的；`sent`、`transcript` 只给模型看，`chat_get` 不给前端。1.0.x 的演示回答带 `mock: true`、`ask` 是一句话，照样能显示，不进给模型看的对话。
+- **存**：`chat::store`，migration 0010 的五张表（`docs/schema.md`）。消息的 body 是 JSON：你说的 `{text, role, sent}`（`sent` 是发给模型的样子，1.1.0）；Pith 的 `{steps, paragraphs, cites, ask, delivery, model, costUsd, tokens, ending, note, transcript}`（2.0.0 起还有 `task`、`skill`、`undo`，见「项目」「项目工具」），前端照它画状态行、正文（`[n]` 是编号）、页边注、问题卡、交付卡和怎么结束的；`sent`、`transcript` 只给模型看，`chat_get` 不给前端。1.0.x 的演示回答带 `mock: true`、`ask` 是一句话；1.1.0–1.3.x 的旧问题卡 `ask` 是一句问话加选项。2.0.0 第 9 期起这两种都照 ASK 卡「问过的」那一行画（`Reply.tsx` 的 `legacyAsked`），不进给模型看的对话。
 - **角色**：内置四个在 `chat::store::BUILTIN`，改过的用同一个 uid 存一份，删掉就是改回默认；新建的 uid 是 ULID。
 - **技能进对话**：`conversations.skill` + `ref_uid` 连到那次运行（research：调查 uid；concept：研究 uid；format：`规范 id:排版 id`）。点名了技能的对话先只存你说的那句，技能跑起来以后 `chat_link`。以前的调查和研究没有对话：`chat_list` 把每个问题最新的那次调查、每次研究也列出来（`uid` 是空的），接着问时 `chat_open_ref` 才建对话。
 - **知识库**（`crate::kb`，1.1.0 起，`0038`）：一份材料能进几个库（`kb_members`），同一来源 `(source_kind, source_ref)` 全库一份，再种进别的库只是多一个库、再种进同一个库只是照料；`kb_materials.kb_id` 是「家」。`kb_candidates` 列出能种的：解析好的书（`concept_text`）、做完的调查（`research_run`）、做完的研究的卡片（`concept_card`，`研究 uid#卡片 key`）。`kb_material_add` 不给库时种进第一个，没有就建「随手存」；种好、改了正文就切段落块、后台补向量。`kb_material_delete(uid, kb)` 从一个库里拿掉，哪个库都没有了才删。
@@ -257,8 +257,15 @@ web_fetch（工具）─▶ 本机下载（失败：Claude 网页抓取）─▶
 ## 恢复的流程（`decisions/0013`）
 
 1. 准备（不占锁）：来源（备份 / 导出）→ 临时库 → 检查、核对 → 升到最新版本。
-2. 替换（在锁里）：停下联网补全、库「代号」加一 →「恢复前」备份 → 导出里的附件放进文件库 → backup API 整库复制进主库 → 重建搜索索引。
+2. 替换（在锁里）：停下联网补全、库「代号」加一、清空文献库的撤销记录 →「恢复前」备份 → 导出里的附件放进文件库 → backup API 整库复制进主库 → 重建搜索索引。从导出恢复的，之后放回站主的技能和 `data/` 里的原件（见「文献库撤销、整库导出的原件」）。
 3. 主库打不开时：原文件挪进备份目录（「恢复前」），在新建的库上恢复，失败就挪回去。
+
+## 文献库撤销、整库导出的原件（2.0.0 第 9 期，`decisions/0059`）
+
+- **⌘Z / ⌘⇧Z**（`edit/undo.rs`，参考 Pomelo）：文献库里改数据的命令（`items_create` / `items_update` / `items_set_field` / `items_merge`、`attachments_rename`、`tags_*`、`collections_*` 里改的、`trash_move` / `trash_restore`）走 `lib.rs` 的 `undoable`：在 SQLite session 里跑（rusqlite 的 `session` feature），changeset（连外键级联的）和动过的搜索文档压进 `AppState.history`，最多 100 步。撤销放反面、重做再放一次，都关掉外键动作、任何冲突整步不做并清空这一摞（别处改过同一行：联网补全、永久删除、对话里改的）；放完照记下的文档更新 `search.db`。不记 `settings`、`metadata_lookups`、`reader_states`。永久删除、清空回收站、导入、加附件不记；整库恢复清空。只在这次打开期间。
+- 前端 `LibraryScreen` 的 `useUndoKeys`：焦点在输入框、开着弹窗或 ⌘K 时不管（输入框照旧撤字）；撤了刷新全部查询，状态行写「撤销 · 加标签」。
+- **整库导出带原件**（`transfer/stores.rs`）：数据目录里的 `kb/files`（知识库的本机文件和图）、`web`（网页快照）、`research/sources`、`concept/sources`（调查、概念研究的来源）、`chat-images`（对话里的图）原样抄进导出的 `data/`，`data/files.json` 记每份的 SHA-256 和大小；导出自检重算一遍，不对就删掉这次导出。恢复时放回数据目录：已经有的不换、哈希不对的不放、清单里的路径只认这五个文件夹（导出是外来的）。以前没有 `data/` 的导出照样恢复。
+- **不跟着导出的**：`search.db`、`pdf-text.db`（派生，恢复后重建、后台重读）；`snapshots/`（项目的「撤销这一回」，只对这台机器上的项目文件夹有意义）；`runs/`（命令的长输出）；`backups/`、`exports/`；引擎账本（`engine-*` 的花销记录，在 `~/Library/Application Support`）；钥匙串里的密钥；项目文件夹本身（站主自己的文件夹，不在数据目录里）。
 
 ## 导入的流程（`decisions/0009`）
 

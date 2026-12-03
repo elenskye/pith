@@ -5,7 +5,7 @@
 //! - 模型预设：模型（站主手填，Pith 先填好推荐的）、预设、用在哪、人民币汇率（`presets`）。
 //! - 一回最多几轮（`chat.rounds`）。
 //! - 用量：本月合计、各家、各用途、缓存命中、最近几笔（都从账本算，不存别处）。
-//! - 以前的「默认模型」（`model.prefs`）、「每个模型的思考」（`model.thinking`）、「刷新拿到的模型」（`model.discovered`）不再读。
+//! - 以前的「默认模型」（`model.prefs`）、「每个模型的思考」（`model.thinking`）、「刷新拿到的模型」（`model.discovered`）不再读，`presets::load_in` 读的时候删掉。
 
 use serde::Serialize;
 use tauri::{AppHandle, State};

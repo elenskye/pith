@@ -13,8 +13,8 @@
     "cli:install": "bash scripts/install-cli.sh --debug",
     "app:icon": "bash scripts/app-icon.sh",
     "clean:build": "bash scripts/clean-build.sh",
-    "check": "bash scripts/clean-build.sh --auto && bash scripts/pdfium.sh && bash scripts/engine-web.sh && mkdir -p dist && tsc --noEmit && node --test 'src/**/*.test.ts' && cargo test --workspace --quiet && pnpm --dir poc/word-addin check",
-    "test:web": "node --test 'src/**/*.test.ts'"
+    "check": "bash scripts/clean-build.sh --auto && bash scripts/pdfium.sh && bash scripts/engine-web.sh && mkdir -p dist && tsc --noEmit && node --test 'src/**/*.test.ts' src/vendor/engine-pdf-web/source/tests/*.test.mjs && cargo test --workspace --quiet && pnpm --dir poc/word-addin check",
+    "test:web": "node --test 'src/**/*.test.ts' src/vendor/engine-pdf-web/source/tests/*.test.mjs"
   },
   "dependencies": {
     "@elenskye/engine-pdf-web": "link:src/vendor/engine-pdf-web",

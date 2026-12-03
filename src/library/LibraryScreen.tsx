@@ -2,7 +2,7 @@
 // 第二栏只放集合，左右滑；标签树两指往右滑从左边长出来。点一行右边滑出面板（详情、编辑、附件、阅读）。
 // 导入在 设置 › 导入。
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/shared/ipc";
 import { Select, useWheelX } from "@/shared/controls";
 import { useNav, type LibRequest } from "@/app/nav";
@@ -25,8 +25,34 @@ const SPECIAL: { kind: Scope["kind"]; name: string; n: "missingFiles" | "duplica
   { kind: "trash", name: "回收站", n: "trash" },
 ];
 
+/** ⌘Z / ⌘⇧Z 撤销、重做文献库的上一步（记录在 Rust，`edit::undo`）。输入框里的照旧撤字；开着弹窗、⌘K 时不管 */
+function useUndoKeys(say: (text: string) => void) {
+  const qc = useQueryClient();
+  useEffect(() => {
+    const onKey = async (e: KeyboardEvent) => {
+      if (!e.metaKey || e.key.toLowerCase() !== "z" || e.altKey || e.ctrlKey) return;
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
+      if (document.querySelector("dialog[open], [role=dialog]")) return;
+      e.preventDefault();
+      const redo = e.shiftKey;
+      try {
+        const r = await (redo ? api.libraryRedo() : api.libraryUndo());
+        if (!r.label) return;
+        await qc.invalidateQueries();
+        say(`${redo ? "重做" : "撤销"} · ${r.label}`);
+      } catch (err) {
+        say(String(err));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [qc, say]);
+}
+
 export function LibraryScreen({ request, onDone }: { request: LibRequest | null; onDone: () => void }) {
   const nav = useNav();
+  useUndoKeys(nav.say);
   const [scope, setScope] = useState<Scope>({ kind: "all" });
   // 右键「种进知识库…」（集合、选中的文献，1.2.0 第 3 期）
   const [plant, setPlant] = useState<PlantWhat | null>(null);

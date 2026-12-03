@@ -58,6 +58,8 @@ pub struct AppState {
     lookups: metadata::Queue,
     /// 本机的向量和重排模型（语义检索；测试里是模拟的）
     local: std::sync::Arc<local::LocalModels>,
+    /// 文献库的撤销（这次打开期间，`edit::undo`）
+    history: Mutex<edit::undo::History>,
 }
 
 /// 搜索索引是派生数据：挂不上或重建失败都不挡启动，搜索时再报错
@@ -99,7 +101,7 @@ impl AppState {
             }
             Ok(conn)
         });
-        Self { paths, db: Mutex::new(opened), epoch: AtomicU64::new(0), lookups: metadata::Queue::default(), local: std::sync::Arc::new(local::LocalModels::detect()) }
+        Self { paths, db: Mutex::new(opened), epoch: AtomicU64::new(0), lookups: metadata::Queue::default(), local: std::sync::Arc::new(local::LocalModels::detect()), history: Mutex::default() }
     }
 
     fn with_db<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T, String>) -> Result<T, String> {
@@ -132,6 +134,10 @@ impl AppState {
         self.lookups.cancel();
         let mut guard = self.db.lock().map_err(|_| "数据库连接异常，请重启 App".to_string())?;
         self.epoch.fetch_add(1, Ordering::SeqCst);
+        // 整库换掉：记下的改动对不上新库了
+        if let Ok(mut h) = self.history.lock() {
+            h.clear();
+        }
         let p = &self.paths;
         let report = match guard.as_mut() {
             Ok(live) => {
@@ -284,14 +290,46 @@ fn mutate<T>(state: &AppState, f: impl FnOnce(&Connection) -> Result<(T, Vec<sea
     })
 }
 
+/// 文献库里能撤销的改动：记下改了什么，压进撤销的一摞（`edit::undo`），再更新索引。锁的先后：库 → 撤销记录
+fn undoable<T>(state: &AppState, label: &str, f: impl FnOnce(&Connection) -> Result<(T, Vec<search::DocRef>), String>) -> Result<T, String> {
+    state.with_db(|c| {
+        let ((out, refs), cs) = edit::undo::record(c, f)?;
+        if let Some(bytes) = cs {
+            state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?.push(label, bytes, refs.clone());
+        }
+        reindex(c, &refs);
+        Ok(out)
+    })
+}
+
+/// ⌘Z / ⌘⇧Z：撤销、重做文献库的上一步，照它记下的文档更新索引
+fn step_back(state: &AppState, redo: bool) -> Result<edit::undo::Done, String> {
+    state.with_db(|c| {
+        let mut h = state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?;
+        let done = if redo { edit::undo::redo(c, &mut h)? } else { edit::undo::undo(c, &mut h)? };
+        reindex(c, &done.refs);
+        Ok(done)
+    })
+}
+
+#[tauri::command(async)]
+fn library_undo(state: State<AppState>) -> Result<edit::undo::Done, String> {
+    step_back(&state, false)
+}
+
+#[tauri::command(async)]
+fn library_redo(state: State<AppState>) -> Result<edit::undo::Done, String> {
+    step_back(&state, true)
+}
+
 #[tauri::command(async)]
 fn items_create(state: State<AppState>, item_type: String, collection_id: Option<i64>) -> Result<i64, String> {
-    mutate(&state, |c| edit::item_create(c, &item_type, collection_id).map(|id| (id, vec![search::DocRef::item(id)])))
+    undoable(&state, "新建条目", |c| edit::item_create(c, &item_type, collection_id).map(|id| (id, vec![search::DocRef::item(id)])))
 }
 
 #[tauri::command(async)]
 fn items_update(app: tauri::AppHandle, state: State<AppState>, id: i64, patch: edit::ItemPatch) -> Result<(), String> {
-    mutate(&state, |c| Ok(((), edit::item_update(c, id, &patch)?)))?;
+    undoable(&state, "改条目", |c| Ok(((), edit::item_update(c, id, &patch)?)))?;
     // 填了 / 改了 DOI、ISBN（或 extra 里的「DOI: …」）：打开了自动补全就去查（标识没变的不会重复查）
     let touched = patch.fields.iter().any(|(k, v)| ["DOI", "ISBN", "extra"].contains(&k.as_str()) && !v.trim().is_empty());
     if touched && state.with_db(|c| Ok(metadata::auto_allowed(c)))? {
@@ -302,12 +340,12 @@ fn items_update(app: tauri::AppHandle, state: State<AppState>, id: i64, patch: e
 
 #[tauri::command(async)]
 fn items_set_field(state: State<AppState>, ids: Vec<i64>, field: String, value: String) -> Result<(), String> {
-    mutate(&state, |c| Ok(((), edit::items_set_field(c, &ids, &field, &value)?)))
+    undoable(&state, "批量改", |c| Ok(((), edit::items_set_field(c, &ids, &field, &value)?)))
 }
 
 #[tauri::command(async)]
 fn items_merge(state: State<AppState>, master_id: i64, other_ids: Vec<i64>) -> Result<(), String> {
-    mutate(&state, |c| Ok(((), edit::items_merge(c, master_id, &other_ids)?)))
+    undoable(&state, "合并", |c| Ok(((), edit::items_merge(c, master_id, &other_ids)?)))
 }
 
 #[tauri::command(async)]
@@ -322,62 +360,62 @@ fn attachments_add(state: State<AppState>, item_id: Option<i64>, path: String) -
 
 #[tauri::command(async)]
 fn attachments_rename(state: State<AppState>, id: i64, title: String) -> Result<(), String> {
-    mutate(&state, |c| Ok(((), edit::attachment_rename(c, id, &title)?)))
+    undoable(&state, "改附件名", |c| Ok(((), edit::attachment_rename(c, id, &title)?)))
 }
 
 #[tauri::command(async)]
 fn tags_add(state: State<AppState>, targets: Vec<edit::Target>, name: String) -> Result<(), String> {
-    mutate(&state, |c| Ok(((), edit::tags_add(c, &targets, &name)?)))
+    undoable(&state, "加标签", |c| Ok(((), edit::tags_add(c, &targets, &name)?)))
 }
 
 #[tauri::command(async)]
 fn tags_remove(state: State<AppState>, targets: Vec<edit::Target>, name: String) -> Result<(), String> {
-    mutate(&state, |c| Ok(((), edit::tags_remove(c, &targets, &name)?)))
+    undoable(&state, "去掉标签", |c| Ok(((), edit::tags_remove(c, &targets, &name)?)))
 }
 
 #[tauri::command(async)]
 fn tags_rename(state: State<AppState>, id: i64, name: String) -> Result<(), String> {
-    mutate(&state, |c| Ok(((), edit::tag_rename(c, id, &name)?)))
+    undoable(&state, "改标签名", |c| Ok(((), edit::tag_rename(c, id, &name)?)))
 }
 
 #[tauri::command(async)]
 fn tags_delete(state: State<AppState>, id: i64) -> Result<(), String> {
-    mutate(&state, |c| Ok(((), edit::tag_delete(c, id)?)))
+    undoable(&state, "删标签", |c| Ok(((), edit::tag_delete(c, id)?)))
 }
 
 #[tauri::command(async)]
 fn collections_create(state: State<AppState>, name: String, parent_id: Option<i64>) -> Result<i64, String> {
-    state.with_db(|c| edit::collection_create(c, &name, parent_id))
+    undoable(&state, "新建集合", |c| Ok((edit::collection_create(c, &name, parent_id)?, vec![])))
 }
 
 #[tauri::command(async)]
 fn collections_rename(state: State<AppState>, id: i64, name: String) -> Result<(), String> {
-    state.with_db(|c| edit::collection_rename(c, id, &name))
+    undoable(&state, "改集合名", |c| Ok((edit::collection_rename(c, id, &name)?, vec![])))
 }
 
 #[tauri::command(async)]
 fn collections_move(state: State<AppState>, id: i64, parent_id: Option<i64>) -> Result<(), String> {
-    state.with_db(|c| edit::collection_move(c, id, parent_id))
+    undoable(&state, "挪集合", |c| Ok((edit::collection_move(c, id, parent_id)?, vec![])))
 }
 
 #[tauri::command(async)]
 fn collections_add(state: State<AppState>, id: i64, targets: Vec<edit::Target>) -> Result<usize, String> {
-    state.with_db(|c| edit::collection_add(c, id, &targets))
+    undoable(&state, "放进集合", |c| Ok((edit::collection_add(c, id, &targets)?, vec![])))
 }
 
 #[tauri::command(async)]
 fn collections_remove(state: State<AppState>, id: i64, targets: Vec<edit::Target>) -> Result<usize, String> {
-    state.with_db(|c| edit::collection_remove(c, id, &targets))
+    undoable(&state, "移出集合", |c| Ok((edit::collection_remove(c, id, &targets)?, vec![])))
 }
 
 #[tauri::command(async)]
 fn trash_move(state: State<AppState>, targets: Vec<edit::Target>) -> Result<(), String> {
-    mutate(&state, |c| Ok(((), edit::trash(c, &targets)?)))
+    undoable(&state, "移进回收站", |c| Ok(((), edit::trash(c, &targets)?)))
 }
 
 #[tauri::command(async)]
 fn trash_restore(state: State<AppState>, targets: Vec<edit::Target>) -> Result<(), String> {
-    mutate(&state, |c| Ok(((), edit::restore(c, &targets)?)))
+    undoable(&state, "拿回来", |c| Ok(((), edit::restore(c, &targets)?)))
 }
 
 #[tauri::command(async)]
@@ -773,9 +811,14 @@ fn export_inspect(state: State<AppState>, dir: String) -> Result<transfer::Expor
 #[tauri::command(async)]
 fn export_restore(state: State<AppState>, dir: String) -> Result<transfer::RestoreReport, String> {
     let prepared = transfer::prepare_export(std::path::Path::new(&dir), Some(&state.paths.attachments), false)?;
-    let report = state.replace_library(prepared)?;
+    let mut report = state.replace_library(prepared)?;
     if let Err(e) = plugins::restore_user_skills(std::path::Path::new(&dir), &state.paths.root) {
         eprintln!("技能没放回去：{e}");
+    }
+    // 2.0.0 第 9 期：知识库的本机文件、网页快照、来源文件、对话里的图（`transfer::stores`）
+    match transfer::stores::restore(std::path::Path::new(&dir), &state.paths.root) {
+        Ok(r) => report.data_files = r.copied,
+        Err(e) => eprintln!("本机文件没放回去：{e}"),
     }
     Ok(report)
 }
@@ -903,6 +946,8 @@ pub fn run() {
             collections_move,
             collections_add,
             collections_remove,
+            library_undo,
+            library_redo,
             trash_move,
             trash_restore,
             trash_delete,
@@ -1311,8 +1356,11 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         std::fs::create_dir_all(paths.root.join("skills/mine")).unwrap();
         std::fs::write(paths.root.join("skills/mine/SKILL.md"), "---\nname: mine\ndescription: 我的\n---\n正文").unwrap();
+        std::fs::create_dir_all(paths.root.join("kb/files/ab")).unwrap();
+        std::fs::write(paths.root.join("kb/files/ab/abcd.pdf"), "知识库里的本机文件").unwrap();
         let r = transfer::export(&snap, &paths.attachments, &out, "0.1.0").unwrap();
         assert!(std::path::Path::new(&r.path).join("skills/mine/SKILL.md").is_file(), "站主的技能跟着导出");
+        assert_eq!(r.data_files, 1, "知识库的本机文件跟着导出");
 
         let target = temp_dir("lib-export-target");
         let other = AppState::init(DataPaths::new(target.join("data")));
@@ -1325,6 +1373,8 @@ mod tests {
         assert_eq!(plugins::restore_user_skills(std::path::Path::new(&r.path), &other.paths.root).unwrap(), 1);
         assert_eq!(plugins::user_skills(&other.paths.root)[0].name, "mine");
         assert_eq!(plugins::restore_user_skills(std::path::Path::new(&r.path), &other.paths.root).unwrap(), 0, "同名的已经有了不换");
+        assert_eq!(transfer::stores::restore(std::path::Path::new(&r.path), &other.paths.root).unwrap().copied, 1);
+        assert!(other.paths.root.join("kb/files/ab/abcd.pdf").is_file());
     }
 
     fn dir_of(p: &DataPaths) -> std::path::PathBuf {

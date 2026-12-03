@@ -220,8 +220,6 @@ function ConvThread({ uid }: { uid: string }) {
                 roles={rs}
                 fresh={false}
                 first={!c.skill && i === 0}
-                last={!running && i === rest.length - 1}
-                onAnswer={(text) => void send({ text, role: c.role, kbs: c.kbs, skill: null, command: null })}
               />
             ),
           )}

@@ -9,7 +9,7 @@
 | --- | --- | --- | --- | --- |
 | tauri / tauri-build | 2.12.5 / 2.7.4 | MIT OR Apache-2.0 | 桌面 App 框架 | https://github.com/tauri-apps/tauri |
 | tauri-plugin-opener | 2.7.2 | MIT OR Apache-2.0 | 在访达中显示数据目录 | https://github.com/tauri-apps/plugins-workspace |
-| rusqlite（features: bundled、backup） | 0.41.1 | MIT | 读写 library.db；backup：恢复时整库复制 | https://github.com/rusqlite/rusqlite |
+| rusqlite（features: bundled、backup、session） | 0.41.1 | MIT | 读写 library.db；backup：恢复时整库复制；session：文献库的撤销（开了它，libsqlite3-sys 编译时多用 bindgen 生成绑定，只在编译时） | https://github.com/rusqlite/rusqlite |
 | serde / serde_json | 1.0.229 / 1.0.154 | MIT OR Apache-2.0 | 命令参数与返回值 | https://github.com/serde-rs |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | ULID 的随机部分 | https://github.com/rust-random/getrandom |
 | tauri-plugin-dialog | 2.8.4 | Apache-2.0 OR MIT | 导入时选择文件夹 / 文件的系统对话框（Phase 2） | https://github.com/tauri-apps/plugins-workspace |

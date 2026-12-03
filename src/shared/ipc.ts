@@ -175,7 +175,8 @@ export type BackupInfo = { fileName: string; label: string; createdAt: string; s
 export type LibraryCounts = { items: number; attachments: number; notes: number; annotations: number; collections: number; tags: number; files: number; bytes: number };
 
 /** checks：自检，库里（source）↔ 按导出重建的库（stored），逐表 */
-export type ExportReport = { path: string; counts: LibraryCounts; checks: Check[]; missingFiles: string[] };
+/** dataFiles：跟着导出的本机文件（知识库的文件和图、网页快照、来源、对话里的图，2.0.0 第 9 期） */
+export type ExportReport = { path: string; counts: LibraryCounts; checks: Check[]; missingFiles: string[]; dataFiles: number };
 
 /** exportedAt：UTC ISO；missingFiles：导出里没有、文件库里也没有的附件文件个数 */
 export type ExportPreview = { path: string; exportedAt: string; appVersion: string; schemaVersion: number; counts: LibraryCounts; missingFiles: number };
@@ -191,6 +192,8 @@ export type RestoreReport = {
   checks: Check[];
   filesCopied: number;
   missingFiles: number;
+  /** 放回数据目录的本机文件 */
+  dataFiles: number;
 };
 
 // ---- 导入 ----
@@ -1712,9 +1715,7 @@ export type Role = {
   mark: string;
   line: string;
   prompt: string;
-  kb: string;
   model: string;
-  skills: string[];
   builtin: boolean;
   edited: boolean;
 };
@@ -1982,6 +1983,9 @@ export const api = {
   collectionsAdd: (id: number, targets: Target[]) => invoke<number>("collections_add", { id, targets }),
   collectionsRemove: (id: number, targets: Target[]) => invoke<number>("collections_remove", { id, targets }),
   trashMove: (targets: Target[]) => invoke<void>("trash_move", { targets }),
+  /** 文献库 ⌘Z / ⌘⇧Z（2.0.0 第 9 期）：撤销、重做了哪一步；label 是 null = 没有可撤的 */
+  libraryUndo: () => invoke<{ label: string | null }>("library_undo"),
+  libraryRedo: () => invoke<{ label: string | null }>("library_redo"),
   trashRestore: (targets: Target[]) => invoke<void>("trash_restore", { targets }),
   trashDelete: (targets: Target[]) => invoke<DeleteReport>("trash_delete", { targets }),
   trashEmpty: () => invoke<DeleteReport>("trash_empty"),
