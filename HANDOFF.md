@@ -4,7 +4,7 @@
 
 ## 现在（2026-12-03）
 
-- **在做 2.0.0**（Peck 并进 Pith、引擎合成 agent-engine，计划全在 `docs/decisions/0053`，分期在 `ROADMAP.md`）。**第 1 期（清场、接 agent-engine）和它的审核补修都做完、提交了**；第 2 期（项目和初始化）没开始，等你说「进入下一期」。正式版还是 **1.3.5**（2.0.0 第 4 期做完才装）。
+- **在做 2.0.0**（Peck 并进 Pith、引擎合成 agent-engine；站主定的全在 `docs/decisions/0053`，第 2–10 期的开发方案在 `0055`，分期表在 `ROADMAP.md`）。**第 1 期（清场、接 agent-engine）和它的审核补修都做完、提交了**；第 2 期（项目和初始化）没开始，等你说「进入下一期」。正式版还是 **1.3.5**（2.0.0 第 4 期做完才装）。
 - **引擎**：agent-engine **1.0.1**（`v1.0.1` 打在本机，等你推）；装着的 `engine` 是 1.0.1。Pith 钉的**还是本机路径**（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml` 里 `path = "…/agent-engine/…"`），你推了以后换成钉 tag，见「下一轮」第 1 条。
 - **路径**：仓库在 `~/Documents/Forge/pith`（以前 `~/Documents/GitHub/`）；`Studio/` 是 Agent 的常用工作区，`Sandbox/` 放测试材料，API Key 在 `~/Documents/Sandbox/personal-api-key/`（每家一个文件）。脚本找旁边的仓库都用相对路径。
 
@@ -62,4 +62,4 @@
 ## 下一轮
 
 1. **你推了 agent-engine 以后**：两处 `Cargo.toml` 的 `path = "…/agent-engine/…"` 换成 `git = "https://github.com/elenskye/agent-engine", tag = "v1.0.1"`，`cargo update`，`pnpm check`，提交一笔（`v2.0.0: pin agent-engine v1.0.1`）。Pomelo 同样换钉，然后照它的规矩做升级测试、装 1.3.0（它的 `HANDOFF.md`）。
-2. **你说「进入下一期」**：2.0.0 第 2 期（项目和初始化；`0053`「分期」、`ROADMAP.md`）。决策点都用 ASK 问。
+2. **你说「进入下一期」**：2.0.0 第 2 期（项目和初始化）。第 2–10 期照 `docs/decisions/0055` 做（先读它的「一、给实施会话的规矩」和「三、跨期的结构」）；站主 12-03 定：由另一个会话（Opus）实施，全部做完由审核会话照 `0055`「六、审核」审。
