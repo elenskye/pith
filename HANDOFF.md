@@ -68,7 +68,7 @@
 
 ## 等你
 
-1. **推送**：Pith `main` 这一轮的一笔（COMMITLINE）。agent-engine 这一轮没改。
+1. **推送**：Pith `main` 这一轮的一笔（`b050093` `v2.0.0: phase 6, project tools: write, patch, sandboxed run, snapshots and undo`）和交接这一笔。agent-engine 这一轮没改。
 2. **第 1–4 期验收多出来的数据**：知识库「暂存箱」里 `tiny` 的 `REPORT.md`，《国富论》里「扣针工场」「market-notes」和 `x` 的交接报告 001，对话历史里的验收对话，不要就删；`~/Documents/Sandbox/pith-acceptance/` 也可以删。
 3. **新图标**：输入框上暂存箱的小标记先用 lucide 的 `Inbox` 顶着；要在 Atelier 的方案 `pith` 里画一个，画好我换上（待定）。
 4. **废纸篓**看一眼再清空：`personal-engine-studio-2026-12-02`（11 GB）、`peck-cleanup-2026-12-02`（14 GB）、12-02 挪进去的四个 Peck 残留文件夹。
