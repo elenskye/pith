@@ -183,7 +183,7 @@ pith/
 
 ```
 站主一句 ─▶ chat::run：拼出给模型看的对话（sent + transcript，只往后追加）、提示分层（App 规矩 + 插件 | 角色）、选预设（「对话」那一格或角色指定的、「子代理」那一格的，`0051`）
-   ─▶ harness::run：调模型（gateway::meter::send，流式）─▶ 有工具调用？─ 只读的并行跑（计算、查文献库、子代理）、问题卡 / 交付卡按顺序 ─▶ 结果接回去 ─▶ 下一轮
+   ─▶ harness::run：调模型（gateway::meter::send，流式）─▶ 有工具调用？─ 只读的并行跑（计算、查文献库、子代理）、交付卡按顺序、ASK 卡最后过闸门等站主 ─▶ 结果接回去 ─▶ 下一轮
    ─▶ 停（写完 / 问了 / 轮数 / 打转 / 月上限 / 拒答 / 截断 / 停 / 出错）─▶ Outcome（正文、状态行、问题卡、交付卡、transcript、花费）─▶ 存成一条消息
 ```
 
@@ -383,7 +383,7 @@ M3 Pro / 18 GB：不常驻解析服务或大模型；PDF 文本提取按需、�
   - `inbox`（第 4 期，`inbox_list`、`inbox_plant`）：`inbox/` 第一层的文件，不算藏起来的、`organized/`、写来源的同名 `.md`（`报告.pdf.md` 或 `报告.md`；`pith inbox add` 写「来源：」「备注：」两行，别人写的第一行当来源）。列的时候按 SHA-256 看是不是已经在知识库里（`kb_files`、文献库附件种成的材料）。种：`kb::files::read` → 存一份 → `kb::files::plant`（EPUB 先做「导入前」备份），连来源挪到 `inbox/organized/<日期>/`，`kb_files.path` 跟着改；库按名字认，空的和「暂存箱」进暂存箱库。进哪个库模型定。输入框上的小标记读 `project_inbox`（5 秒取一次）。
   - 回答的 body 多一个 `task`（交出去：编号、标题、文件夹；接回来：报告种进了哪、产出），前端画成回答下面的卡（复制路径、在访达里显示 `project_reveal`，产出「种进来」走 `kb_plant_files`）。
   - 引擎工具：`engines::resolve` 收一个 `Scope`：项目里的对话 `file` 能写项目里的路径（同样走 `Files::resolve`）；`FILE-n` 只认这段对话勾的库和项目引用的库里的材料（勾的是空 = 全部）。
-- **提议交接**：项目开着「提议交接」时系统提示的项目层多一句：要改文件、跑命令、很久的活先用问题卡提议交给外面的 Agent（第 6 期有了改文件的工具以后只提议重活）。
+- **提议交接**：项目开着「提议交接」时系统提示的项目层多一句：要改文件、跑命令、很久的活先用 ASK 卡提议交给外面的 Agent（第 6 期有了改文件的工具以后只提议重活）。
 - 默认位置：设置项 `project.home`；空的时候正式版（数据目录是 `~/Pith`）是 `~/Documents/Studio`，开发版和测试是 `<数据目录>/Studio`，所以开发、测试不会写进 `~/Documents/Studio`。
 
 ## 命令行 `pith`（2.0.0 第 4 期，`decisions/0055`）
@@ -393,6 +393,16 @@ M3 Pro / 18 GB：不常驻解析服务或大模型；PDF 文本提取按需、�
 - **认项目**：从当前文件夹往上找 `.pith/project.json`；找不到拿真路径对每个项目的主文件夹和挂的文件夹（最长的那个）。不在项目里：一句话、退出码 2；用法错 64。**范围**只是项目引用的、还在的库：`find`（`kb::retrieve::search`，空范围不查）、`read`（`P` 和 `M` 都先查在不在范围里）、`file`、`cite`、对照译文都一样；空的什么都查不到、说去「设置 › 项目」勾。
 - `kb file`：种进来的本机文件和文献库的 PDF 用 `cp -c` 克隆进 `materials/M<号>-<原名>`（克隆完去掉只读），一样的再拿一次是同一份；没有原件的写 `M<号>-<标题>.md`（每段带 `[P123]`）。只交回相对路径。`lib cite`：`word::csl::items_csl`；`--format text` 是简单的一行（作者. 年. 题名. 出处.），排版引擎在前端，命令行用不了。
 - 用法只有一份：`src-tauri/defaults/skills/pith/SKILL.md`（编进 `cli::SKILL`）。
+
+## 技能和 ASK 卡（2.0.0 第 5 期，`decisions/0047`、`0055`）
+
+- **插件是文件夹**：`src-tauri/defaults/plugins/<名字>/.claude-plugin/plugin.json`（照 Claude Code 的格式，多一节 `pith`：中文名、图标、必带不必带、哪些工具或哪个引擎），技能在 `skills/<名字>/SKILL.md`，`plugins.rs` 编进 App（`include_str!`）。九个：`basic`、`kb`、`library`、`web`、`project`、`pdf`、`files`、`word`、`excel`。`TOOLS` 里每个工具的 `plugin` 就是这些英文名，引擎的分组经 `plugins::of_engine`；给模型看的是中文名。没有插件库的界面。
+- **技能**：三处——自带插件的（名字 `插件:技能`，现在只有 `project:write-skill`）、站主的 `数据目录/skills/<名字>/SKILL.md`、项目里的 `skills/`、`.claude/skills/`、`.agents/skills/`（`project/skills.rs`）。读的时候：一份最多 64 KB、一处最多 200 个；软链接指到同一份只算一次；项目的真实路径不在主文件夹里的不认。名录（名字 + 一句话，顺序固定）进系统提示：自带和站主的在第一块（工具箱有 `load_skill` 才放），项目的接在项目层后面；`load_skill` 读全文（子代理没有）。站主在输入框打 `/名字`，这一句前面加上那份技能（`chat::run::you_body`）。站主的技能进整库导出、恢复时不覆盖已有的；每天的备份只备数据库，不含它们。
+- **提议写技能**：`propose_skill`（项目插件，只在项目里）整理名字（小写、`-`）和正文、查像不像密钥（改写自 Peck 的 `skill_propose.rs`），只交回一张卡（`body.skill`）。站主点「存」（`chat_skill_save`）才写 `skills/<名字>/SKILL.md`（三处里已经有同名的就换那一份），写前再查一遍密钥、不跟着软链接写到外面。
+- **ASK 卡**（`harness/ask.rs`）：`ask_user` 的参数照 Claude Code 的 AskUserQuestion（`questions[1–4]`：`question`、`header` ≤ 12 字、`multiSelect`、`options[2–4]` 带 `label`、`description`、可选 `preview`），旧的 `question + options` 照样认。一批工具里先跑别的，再一张张过闸门 `Env::ask(Gate)` → `Answered`（结果是「站主回答了：〈页签〉问题 → 答案」，同一回接着写）/ `Interrupted`（点停、退出：`waiting`，停在这次调用上，不把结果接回去）/ `Retired`（站主直接发了新消息：结果是「没回答」，同一批后面的卡记「没给站主」）/ `Unavailable`（测试、命令行）。一回（站主上一句以来）最多 5 次，问的不算打转。子代理没有 `ask_user`。
+- **App 里的闸门**（`chat::run::ChatGate`）：先把这一回存成一条消息、卡片和这一批的结果存进 `chat_asks`，`LiveView.ask` 亮出卡片，每 80 毫秒看一次回答和停；等着时不发请求。答了（`chat_answer`）：正在等就把回答交给它；App 重开过、点过停的从库里的卡接着开一回（`resume_of`：历史 + 这一批的结果），写完并进同一条消息（`resumed`）。`chat_send` 先 `retire`：等着的卡记成没回答、补进 transcript。
+- 用到 ASK 卡的：`/init`（一张卡问完名字、短名、类型、位置和这种类型要问的几句）、提议交接、引擎花钱前问（`AskCard::spend`，只有「允许 / 不要」，只在等着的这一回里问，不存进库；答「允许」带 `yes` 再调一次）。
+- **界面**：`AskPanel` 替掉输入框（页签、最后一个「核对」、一题单选点了就交；数字键、↑↓ ←→ ↵；「其他」、预览和记一句、「跳过，直接说」）；问过的在回答里留一行淡字（`AskedLine`），旧的问题卡照旧画。卡片出来、跑了一分钟以上的回答写完而窗口不在前面时，发系统通知（`tauri-plugin-notification`），点了回到那段对话。
 
 ## 引擎（2.0.0 起，agent-engine，`decisions/0053`）
 

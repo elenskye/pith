@@ -4,13 +4,14 @@
 
 ## 现在（2026-12-03）
 
-- **在做 2.0.0**：站主定的在 `docs/decisions/0053`，第 2–10 期的开发方案在 `0055`，分期表和验收清单在 `ROADMAP.md`。**第 4 期（知识库只读层和暂存箱）做完、提交了，正式版装上了**（App 和 `~/.local/bin/pith`，2.0.0 第 4 期的样子）；第 5 期（技能格式和 ASK 卡）没开始，等你说「进入下一期」。
+- **在做 2.0.0**：站主定的在 `docs/decisions/0053`，第 2–10 期的开发方案在 `0055`，分期表和验收清单在 `ROADMAP.md`。**第 5 期（技能格式和 ASK 卡）做完、提交了**，没装正式版（下一次装是第 7 期）；等你说「进入下一期」开第 6 期（项目工具）。
+- **验收**：这一轮开头替你在正式版、真实数据上走完了 2.0.0 第 1–4 期的验收（见「测试」），修的问题单独提交了。
 - **引擎**：钉 agent-engine 的 tag **`v1.0.1`**（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml`）；装着的 `engine` 是 1.0.1。Pomelo 钉同一个 tag，1.3.0 正式版已装。
-- **路径**：仓库在 `~/Documents/Forge/pith`；`~/Documents/Studio/` 是正式版项目的默认位置（开发、测试不碰，用 `<数据目录>/Studio`）；测试材料在 `~/Documents/Sandbox/`，API Key 在 `~/Documents/Sandbox/personal-api-key/`。
+- **路径**：仓库在 `~/Documents/Forge/pith`；`~/Documents/Studio/` 是正式版项目的默认位置（开发、测试不碰，用 `<数据目录>/Studio`）；测试材料在 `~/Documents/Sandbox/`（这次验收的项目在 `pith-acceptance/`），API Key 在 `~/Documents/Sandbox/personal-api-key/`。
 
 ## 2.0.0 已经有的（接手先读）
 
-做法在 `docs/architecture.md`「项目」「命令行 `pith`」「引擎」，表在 `docs/schema.md`（0020–0022），站主能做什么在 `docs/requirements.md`。
+做法在 `docs/architecture.md`「项目」「命令行 `pith`」「技能和 ASK 卡」「引擎」，表在 `docs/schema.md`（0020–0023），站主能做什么在 `docs/requirements.md`。
 
 - **项目**（第 2 期，`src-tauri/src/project/`）：`store`、`roots`（文件夹的规矩）、`init`（模板 → 骨架；空文件夹才写，有东西的只挂上）、`context`（项目层提示、环境、斜杠命令的指示）、`commands`（`project_*`）。模板在 `src-tauri/defaults/init/<类型>/`，加一种类型 = 加一个文件夹。界面：设置第二页「项目」、左栏按项目分组、输入框的项目小标签。
 - **交接**（第 3 期）：
@@ -25,50 +26,56 @@
   - 暂存箱 `project/inbox.rs`：`inbox_list`、`inbox_plant` 两个项目工具、`/organize`、输入框上的小标记（`project_inbox`）；种了的连来源挪到 `inbox/organized/<日期>/`。
   - 知识库面板里 `[P123]` 能点（`kb_passage_where`，`src/kb/refs.ts` 切字）。
   - 顺手修的第 3 期漏洞：`/takeover` 种 `REPORT.md` 时没存那一份（`kb file`、`FILE-n` 读不到），补上了。
+- **技能和 ASK 卡**（第 5 期）：
+  - 插件是文件夹 `src-tauri/defaults/plugins/<名字>/`（`.claude-plugin/plugin.json` 带 `pith` 一节、`skills/`），`plugins.rs` 编进来；`TOOLS` 的 `plugin` 用这些英文名。技能三处：自带插件的、`数据目录/skills/`、项目里的三处（`project/skills.rs`）；名录进提示，`load_skill` 读全文，`/名字` 用一份。`propose_skill` 只出卡，`chat_skill_save` 才写。
+  - ASK 卡在 `harness/ask.rs`（参数照 Claude Code、闸门 `Env::ask`、一回最多 5 次），App 里的闸门是 `chat::run::ChatGate`（migration `0023` 存等着的卡；`chat_answer` 接着写同一条，`chat_send` 先收卡）。引擎花钱前也问（`AskCard::spend`）。
+  - 界面 `src/chat/AskPanel.tsx`（替掉输入框）、`Reply.tsx` 的 `AskedLine`、`SkillCard`；`src/chat/notify.ts` 窗口不在前面时发通知；`/` 单子列技能文件（`chat_skills`）。`?mock` 里能走：带「还是」的问题出两题的卡，`/init` 出带预览的卡，项目对话里说「记成技能」出提议卡。
 - **引擎**（第 1 期，`src-tauri/src/engines.rs`）：对话里的引擎工具运行时读 `engine tools`、调 `engine call`，重装 `engine` 不用改 Pith；程序自己调的（阅读器、入库、抓取）照旧编进来。阅读器套件是 Pith 自己的一份（`src/vendor/engine-pdf-web/`）。
 - **两张架构图**（云端，私有）：[agent-engine](https://claude.ai/artifact/XhuK2RpQ5fzCxeYzWjVtf5)、[Pith 2.0.0 完全体](https://claude.ai/artifact/ViJ2Y5V68JRkYhrjoZiC5M)；源文件 `docs/diagrams/`。
 
-### 第 4 期我定的（`0055` 没写死的地方）
+### 第 5 期我定的（`0055`、`0047` 没写死的地方）
 
-- 你答的：项目没勾库 `pith kb find` 什么都查不到、说去设置里勾；`/organize` 这一期不补题录；`kb file` 没有原件给带编号的整份 `.md`；做完就装。
-- `pith` 的数据目录照 `paths.rs`：正式版读 `~/Pith`，`pnpm cli:install` 装的调试版读 `~/Pith Dev`（再 `pnpm app:install` 换回正式版）。退出码：不在项目里 2，用法错 64，别的错 1。
-- 范围：项目引用的、还在的库；对照译文也只给范围里的。`--kb` 按库名（也认 uid）。`search.db` 还没有知识库索引时在内存里临时建（只读不能写回）。
-- `inbox add`：只收 Pith 认得的格式、要写 `--source`；一样的内容不再放；同名不同内容改名「x (2).md」；项目引用的库里已经有的不放、说在哪；只在没引用的库里有的照常放（不说那个库）。写来源的 `.md` 是「来源：」「备注：」「放进来：」三行（UTC）。
-- `kb file`：克隆名 `M12-<原文件名>`，克隆完去掉只读；内容一样的再拿一次是同一份，不一样的加「-2」。`lib cite --format text` 是简单的一行（作者. 年. 题名. 出处. DOI），正经的格式要前端的排版器。
-- `/organize`：库按名字认，空的或「暂存箱」进暂存箱库（删了重建）；已经在库里的内容照样种（只多放进一个库）；收不了的格式留在 `inbox/`。挪进 `organized/` 的日期用 UTC。
-- 输入框的小标记：lucide 的 `Inbox` 图标顶着（方案 `pith` 里还没有这一个，见「等你」），5 秒取一次数。
+- 验收时你答的：在正式版和真实数据上验、花钱上限 $5、测试项目放 `~/Documents/Sandbox/pith-acceptance/`、「减少动效」不测（从清单删了）。
+- 闸门放在一批工具的最后：先跑同一批里别的工具，再一张张问；前一张没答（点停、发新消息）后面的卡不给你看。
+- 点停、退出时等着的卡留着，回答停在问的地方（`ending` 是「问了」）；答了从那一批的结果接着开一回、并进同一条消息。只有花钱的确认卡不存：点停就当「不要」。
+- 通知两种：卡出来、跑了一分钟以上的回答写完，都只在窗口不在前面时发。
+- 自带插件里只放一份技能 `project:write-skill`（写项目技能的做法）；站主的技能先只能放文件夹里、`/` 单子里用，没有界面（插件库的界面在 2.0.0 之后）。
+- 新图标：没有新的；ASK 卡用现成的「问」图标。
 
 ## 测试
 
-- `pnpm check` 全过（2026-12-03 第 4 期收尾）：Pith 主包 Rust 462 个过、38 个默认忽略（第 3 期 455 个）；前端类型检查、31 + 29 个前端测试。
-- 第 4 期新的测试：
-  - `cli/tests.rs`（临时数据目录，Pith 的连接一直开着）：项目里、项目外（退出码 2）、挂上的项目、没勾库的项目；`list`、`find`、`read`（段和材料）、`file`（克隆、路径不露、再拿一次同一份）、`cite`、`inbox add`（去重、改名、库里已有的说在哪）；没引用的库四条命令都拿不到；只有向量在、服务开着才按意思找；每条命令跑完数据目录逐个文件比摘要（`-wal`、`-shm` 除外）。
-  - `transfer/tests.rs`：v21 样本库（`fixtures/library-v21.json`，0022 之前冻结的）升到 22，段落编号、内容、图的 `passage_id` 原样；表是 AUTOINCREMENT、STRICT，索引在、临时表没留下；旧的 `kb::cite` 前后一样、`kb_passage_where` 认得；删掉最新的材料再加，新编号比旧的最大值大。
-  - `project/tests.rs`：骨架有 `skills/pith/SKILL.md`；`/handoff` 给以前的项目补上、不重写；挂上项目的交接单有 `pith` 用法和「跑 `pith skill` 看全部用法」；模拟模型走完 `/organize`（列、按库名种、拿不准的进暂存箱、收不了的留着、挪进 `organized/<日期>/`、`kb_files.path` 跟着改、一样的内容只一份）。`inbox.rs` 的单元测试：来源 `.md` 不算一份。
-  - 前端 `src/kb/refs.test.ts`：`[P123]`、`[P1, P2]` 切出来，别的方括号不动。
-- `?mock` 里看过：项目里输入框上的暂存箱标记（3），点了填 `/organize`；回答种了 3 份（两份进《国富论》、一份进暂存箱），标记消失。`[P]` 点开走的是单元测试和代码，浏览器预览窗被藏起来没点成。
-- **审核清单自查**（`0055` 第 4 期）：
-  - `pith` 跑任何命令以后数据目录里没有文件被改：库用 `?mode=ro` 只读打开、再加 `query_only`；`search.db` 也只读挂，缺知识库索引时在内存里建；测试每条命令前后比全部文件的摘要（`-wal`、`-shm` 除外）；过。
-  - 项目没引用的库 `find`、`read`、`file`、`cite` 都拿不到：范围只取项目引用的、还在的库，测试对私人库四条命令都试；过。
-  - 外面的 Agent 拿不到花钱的路：`pith` 里没有密钥、不联网，本机模型用 `passive()`——没开着不启动，只在 `127.0.0.1` 上已经开着时用；没有调付费接口的代码路径；过。
-  - 编号重建有升级测试，旧引用还点得开：上面的 v21 → v22 测试（`cites` 前后一样、`passage_where` 认得）；过。
-  - 正式版装上、`~/.local/bin/pith` 是这一版：见下一条。
-- 正式版：`pnpm app:install` 装了 App 和 `~/.local/bin/pith`；`pith --version` 是 2.0.0，和 `target/release/pith-cli` 的摘要一样；在 `/tmp` 跑 `pith kb list` 说「Pith 的库还是旧版的：先开一次新版 Pith，让它升级。」（`~/Pith` 还是 21 版，开一次正式版升到 22 后就能用；我没开，不碰正式数据）。
-- 没做的：没在 Tauri 开发版窗口里点一遍（只在 `?mock` 和测试里）；没在真的 Claude Code 里用 `pith`（你验收时试，`ROADMAP.md` 写了怎么试）。
+- `pnpm check` 全过（2026-12-03 第 5 期收尾）：Pith 主包 Rust 477 个过、38 个默认忽略（第 4 期 462 个）；前端类型检查、32 + 29 个前端测试。
+- 第 5 期新的测试：`harness/tests.rs`（ASK：等着时不发请求、答了接着写且前面的请求原样、点停卡片留着、发新消息收卡、最多 5 次、子代理没有、新旧参数都认）；`chat/tests.rs`（存卡、重开后接着写进同一条、收卡、旧问题卡照旧）；`project/tests.rs`（三处技能、软链接、提议和存、`/名字`、名录进提示，`/init` 走 ASK）；`plugins.rs` 单元测试；`lib.rs` 站主的技能随整库导出恢复；`fixtures/library-v22.json`（0023 之前冻结）。
+- `?mock` 里用键盘走过：两题的卡（数字键选、多选打勾、→ 到「核对」、↵ 提交）→ 接着写、留一行「问了你：…」；卡出来时点停 → 卡还在 → 答了并进同一条；`/init` 的卡（README 那题有预览）→「跳过，直接说」；项目对话里的技能提议卡「全文」「存」。走的时候修了：卡片比输入框高时挡住回答（正文底下让出卡片的高度、出来时滚到底）、`/` 单子里技能名折行、预览里第一个标题上面的空白。
+- 没做的：没在 Tauri 窗口里点过 ASK 卡和通知（第 7 期装了正式版你再看，`ROADMAP.md` 写了怎么看）；真模型没调过新的 `ask_user` 参数。
+- **审核清单自查**（`0055` 第 5 期）：
+  - 等 ASK 时不发请求、不计费，回答作为工具结果回来，缓存前缀不变：闸门在发请求之前停住、每 80 毫秒只看库里的信号；`harness/tests.rs` 数请求次数、比对答之后那次请求的前面几条和答之前一字不差；过。
+  - 旧的问题卡还能看：旧格式（`body.ask`）照旧画（`Reply.tsx` 的 `AskCard`），新卡存在 `body.asks`；`chat/tests.rs` 读一条旧消息；过。
+  - 项目外的技能文件进不了名录：读之前取真实路径、不在主文件夹里的丢掉；测试里放一个指到外面的软链接，名录里没有它；存也不跟着软链接写；过。
+  - 这一期不做插件库界面：没有加界面，只有 `/` 单子里列技能；过。
+- **这一轮开头的验收**（正式版 + `~/Pith`，只经 App 的界面；真实花费约 $0.06，DeepSeek V4.1 Flash）：
+  - 2.0.0-1：引擎一行 1.0.1 · 23 个工具、和 `engine list` 对得上；问带 .txt 的走 `txt_*`；Peck.app 没了、`which gcloud` 在 `pith/gcloud/` 下。
+  - 2.0.0-2：`/init` 起了 Code、Work、Research 三个（骨架、`CLAUDE.md` 规矩都对）；挂上 `~/Documents/Forge/pith` 一个文件没加；挪走文件夹变虚、「换」回来；挂只读文件夹。
+  - 2.0.0-3：`tiny`（沙盒里的小 Git 仓库）`/handoff` 只多 `tasks/`、交接单有八条规矩；我当外面的 Agent 照单做、写 `REPORT.md`、提交，`/takeover` 逐条对得上、报告只种一份；「提议交接」开着出卡、关了不出。
+  - 2.0.0-4：`pith kb list/find/read/file/cite`、没勾的库找不到；`inbox add` 去重；`/organize` 种进《国富论》、挪进 `organized/<日期>/`、小标记消失；报告里的 `[P6109]` 点得开。
+  - 修的（`59910a1`）：`pith kb find` 整句只按词时找不到 → 不够时按词放宽（中文二元组、西文词，`OR`）；回答里的代码块和行内代码露出反引号 → 认围栏和行内代码；回答写完知识库的数量不刷新 → 刷新。命令行重装了，App 没重装（第 7 期）。
+  - 不是毛病的：菜单第一下点不中、`[P]` 点了没反应——都是整屏控制模拟点击的坐标问题，用无障碍元素点、在 Chromium 里都正常。
+  - 真实数据里多了的：知识库「暂存箱」多一份 `tiny` 的 `REPORT.md`，《国富论》多「扣针工场」「market-notes」两份和 `x` 的交接报告 001；对话历史里多了几段验收的对话。验收的项目从 Pith 里移除了，文件夹留在 `~/Documents/Sandbox/pith-acceptance/`（`x`、`r`、`w-moved`、`tiny`、`found`）。
 
 ## 等你
 
-1. **开一次正式版 Pith**（升到 22 版，启动时先备份），之后 `pith` 才能读 `~/Pith`。
-2. **推送**：Pith `main`（这一期的 `v2.0.0: phase 4, kb read-only cli and inbox`、`v2.0.0: phase 4, handoff`）。agent-engine 这一期没改。
+1. **推送**：Pith `main`（`v2.0.0: phase 4, kb read-only cli and inbox`、`v2.0.0: phase 4, handoff`、`v2.0.0: acceptance fixes`、`v2.0.0: phase 5, skills format and ask card` 和这一轮的文档）。agent-engine 这一轮没改。
+2. **验收多出来的数据**：知识库里那四份（见「测试」）、对话历史里的验收对话，不要就删；`~/Documents/Sandbox/pith-acceptance/` 也可以删。
 3. **新图标**：输入框上暂存箱的小标记先用 lucide 的 `Inbox` 顶着；要在 Atelier 的方案 `pith` 里画一个，画好我换上（待定）。
 4. **废纸篓**看一眼再清空：`personal-engine-studio-2026-12-02`（11 GB）、`peck-cleanup-2026-12-02`（14 GB）、12-02 挪进去的四个 Peck 残留文件夹。
 5. `~/.codex/config.toml` 里 26 处 Peck 项目的信任记录（没动，是 Codex 自己的配置）。
-6. `ROADMAP.md`「用户验收清单」：2.0.0-4 四条（正式版上试）、2.0.0-3 三条、2.0.0-2 三条、2.0.0-1 两条、1.3.5 两条，以前的照旧。
+6. `ROADMAP.md`「用户验收清单」：2.0.0 第 1–4 期的我验完删了，剩下的要密码、密钥、Word、你的口味或者等第 7 期装正式版。
 7. GitHub 上的旧引擎仓库验收完你来删。
 
 ## 已知的、没做的
 
 - **2.0.0 留到后面几期的**：项目的「预设」存着、界面没摆（第 7 期）；挂的文件夹「能改」只是记着、项目里还不能改文件（第 6 期）；`/organize` 不补题录（要调模型，留到有花钱卡的那一期）；`pdf/tools.rs` 里只剩测试在用的 `parse_file_id` 和 `library_pdf` 的负数分支、阅读器套件 `source/tests/` 没人跑（第 9 期收口）。
+- **第 5 期**：引擎花钱的确认卡不存，点停、退出就当「不要」；站主的技能不在每天的备份里（只在整库导出里）；技能名录变了，那一回的缓存断一次；接着写的那一回跑着时，存好的半条和正在写的会同时出现一下。
 - **`pith`**：只读打开的库，Pith 正在写的那一下读到的是写之前的；向量服务没开着就只按词找（不替它启动）；`lib cite --format text` 是简单的一行，正经的格式要 App 里的排版器。
 - **整库导出不含**知识库的本机文件和图（`数据目录/kb/files/`）、网页快照、调查和概念研究的来源文件：换电脑恢复以后「打开原文件」开原来的路径，`txt_*` 读不了、图不显示；`pith kb file` 也拿不到。
 - **钱和账**：引擎账本坏行会被跳过（Tavily、Mathpix 的钱可能少算）；记账写不进时回答被丢掉；点停时连接要等下一行才断（按时长补估）；Tavily 的钱不进「这段对话花了多少」，月合计里有。
@@ -79,4 +86,4 @@
 
 ## 下一轮
 
-1. **你说「进入下一期」**：2.0.0 第 5 期（技能格式和 ASK 卡）。照 `0055` 第 5 期做，开工前把标 **ASK** 的问你。
+1. **你说「进入下一期」**：2.0.0 第 6 期（项目工具）。照 `0055` 第 6 期做，开工前把标 **ASK** 的问你。
