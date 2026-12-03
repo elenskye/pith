@@ -3,7 +3,7 @@
 // 一份材料能进几个库；《国富论》切成段落块（三章、带段落号和页码、中译对照）；回答在知识库里找、引用编号点开是那一段。
 import { emit } from "@tauri-apps/api/event";
 import { createProject, inbox, onRemoved, projects, tasks } from "./mockProject";
-import type { AskAnswer, AskCard, Chat, ChatBoardItem, ChatBody, ChatCite, ChatLive, ChatStep, ChatSummary, SkillFile, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
+import type { AskAnswer, AskCard, BackgroundInfo, Prompt, Chat, ChatBoardItem, ChatBody, ChatCite, ChatLive, ChatStep, ChatSummary, SkillFile, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -362,6 +362,43 @@ function skillReply(c: Chat, text: string): Turn | null {
   );
 }
 
+/** 项目的后台命令、提示词（2.0.0 第 8 期）：只在内存里 */
+const background = new Map<string, BackgroundInfo[]>();
+const prompts: Prompt[] = [];
+const bgChanged = (project: string) => void emit("pith:background", project);
+
+/** 项目里说「做个网页」（2.0.0 第 8 期）：写 index.html、留着起 dev server、截一张、预览的交付卡；说「停掉」：后台的都停 */
+function pageReply(c: Chat, text: string): Turn | null {
+  if (!c.project) return null;
+  const project = c.project;
+  if (/停掉/.test(text)) {
+    const list = background.get(project) ?? [];
+    const running = list.filter((b) => b.status === "running");
+    return {
+      ...scripted([{ agent: "think", text: "想了想" }, { agent: "compute", text: "看了后台命令" }, ...running.map((b) => ({ agent: "compute", text: `停了后台命令 ${b.id}` })), { agent: "write", text: "写好了" }], [`停了 ${running.length} 个后台命令。`], {}),
+      after: () => {
+        for (const b of running) b.status = "stopped";
+        bgChanged(project);
+      },
+    };
+  }
+  if (!/网页/.test(text)) return null;
+  const url = "http://localhost:5173/";
+  return {
+    ...scripted(
+      [{ agent: "think", text: "想了想" }, { agent: "write", text: "写了 index.html" }, { agent: "compute", text: "在后台起了 npm run dev" }, { agent: "web", text: `截了 ${url}` }, { agent: "save", text: "做了一张交付卡：一个小网页" }, { agent: "write", text: "写好了" }],
+      ["做了 index.html，dev server 留在 5173；截了一张看过，标题和按钮都在。点下面的卡在预览窗里看。"],
+      { delivery: { kind: "page", title: "一个小网页", desc: "index.html，本机的 dev server 留着", meta: "网页 • 模拟", kb: null, url }, undo: { project, files: [{ path: "index.html", kind: "create" }] } },
+    ),
+    after: () => {
+      const list = background.get(project) ?? [];
+      list.unshift({ id: uid("srv"), name: "dev", command: "npm run dev", keep: true, status: "running", exitCode: null, url, port: 5173, startedAt: Date.now() });
+      background.set(project, list);
+      bgChanged(project);
+    },
+  };
+}
+
 /** 项目里说「写个脚本……」（2.0.0 第 6 期）：看 data/、写 merge.sh、跑一遍，回答下面能撤销；说「撤销」：撤销上一回改的 */
 function workReply(c: Chat, text: string): Turn | null {
   if (!c.project) return null;
@@ -594,7 +631,7 @@ const find = (u: unknown) => chats.find((c) => c.uid === u) ?? (() => { throw "�
 const say = (c: Chat, text: string, role: string, command: string | null = null) => {
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
   c.messages.push({ position: c.messages.length + 1, author: "you", body: { text, role, command: command || null }, createdAt: now() });
-  const { beats, body, after, ask }: Turn = initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? workReply(c, text) ?? reply(text, c.kbs);
+  const { beats, body, after, ask }: Turn = initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? reply(text, c.kbs);
   sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask });
   c.running = true;
   c.updatedAt = now();
@@ -646,6 +683,45 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     return structuredClone(c);
   },
   chat_skills: ({ project }) => skillFiles(project ? String(project) : null),
+  project_background: ({ project }) => structuredClone(background.get(String(project)) ?? []),
+  project_background_stop: ({ id }) => {
+    for (const [p, list] of background) {
+      const b = list.find((x) => x.id === id);
+      if (b) {
+        b.status = "stopped";
+        bgChanged(p);
+        return;
+      }
+    }
+    throw "这个后台命令不在了。";
+  },
+  // 浏览器里没有预览窗：另开一页（只认本机地址）
+  preview_open: ({ url }) => {
+    if (!/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(String(url))) throw "只开本机的网页（http://localhost:端口/…）。";
+    window.open(`${location.pathname}?mock&window=preview&u=${encodeURIComponent(String(url))}`, "pith-preview");
+  },
+  preview_browser: ({ url }) => void window.open(String(url), "_blank"),
+  preview_guard: () => undefined,
+  prompt_list: () => structuredClone([...prompts].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))),
+  prompt_save: ({ name, body }) => {
+    const text = String(body).trimEnd();
+    if (!text.trim()) throw "提示词是空的。";
+    const p: Prompt = { uid: uid("pr"), name: (String(name).trim() || text.trim().split("\n")[0]).slice(0, 40), body: text, updatedAt: now() };
+    prompts.push(p);
+    return structuredClone(p);
+  },
+  prompt_update: ({ uid: u, name, body }) => {
+    const p = prompts.find((x) => x.uid === u);
+    if (!p) throw "这条提示词不在了。";
+    if (typeof body === "string") p.body = body.trimEnd();
+    if (typeof name === "string") p.name = (name.trim() || p.body.trim().split("\n")[0]).slice(0, 40);
+    p.updatedAt = now();
+    return structuredClone(p);
+  },
+  prompt_delete: ({ uid: u }) => {
+    const i = prompts.findIndex((x) => x.uid === u);
+    if (i >= 0) prompts.splice(i, 1);
+  },
   // 回答下面的「撤销」（2.0.0 第 6 期）：merged.csv 第一次点算「后来又改过」，带 force 才撤销
   project_undo: ({ conversation, position, force }) => {
     const c = find(String(conversation));

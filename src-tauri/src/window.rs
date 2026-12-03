@@ -138,6 +138,8 @@ pub fn quit(app: &AppHandle) {
 
 /// 真退出之前：停掉在跑的回答，等它们存下来（最多 `DRAIN`）
 pub fn drain(app: &AppHandle) {
+    // 后台命令、留着的 dev server 都停（2.0.0 第 8 期）
+    crate::project::background::stop_all();
     let Some(runs) = app.try_state::<Runs>() else { return };
     runs.stop_all();
     let start = Instant::now();

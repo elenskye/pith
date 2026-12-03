@@ -407,6 +407,19 @@ pub fn run(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<Ran, String> {
+    run_with(f, command, cwd, mode, timeout, cancel, &mut |_| {})
+}
+
+/// 同 [`run`]，输出边到边交给 `on`（后台命令用，2.0.0 第 8 期）
+pub fn run_with(
+    f: &Fences,
+    command: &str,
+    cwd: &Path,
+    mode: Mode,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    on: &mut dyn FnMut(&[u8]),
+) -> Result<Ran, String> {
     // 没有沙箱就不跑：别的系统交回不支持，不在沙箱外悄悄跑
     if !cfg!(target_os = "macos") {
         return Err("这台机器上没有沙箱（只支持 macOS），不能跑命令。".into());
@@ -439,6 +452,8 @@ pub fn run(
         .env("TERM", "dumb")
         .env("COREPACK_ENABLE_AUTO_PIN", "0")
         .env("PITH_SANDBOX", "seatbelt")
+        // Python 不在终端里会攒着输出不写：后台命令要边出边读（dev server 的地址）
+        .env("PYTHONUNBUFFERED", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -497,6 +512,7 @@ pub fn run(
     let mut kept: Vec<u8> = Vec::new();
     let mut dropped = 0usize;
     let mut take = |bytes: Vec<u8>, kept: &mut Vec<u8>| {
+        on(&bytes);
         let room = KEEP_BYTES.saturating_sub(kept.len());
         kept.extend_from_slice(&bytes[..bytes.len().min(room)]);
         dropped += bytes.len().saturating_sub(room);

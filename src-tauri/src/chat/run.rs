@@ -195,6 +195,7 @@ fn kind_label(kind: &str) -> &'static str {
         "note" => "笔记",
         "concept" => "概念卡",
         "excerpt" => "摘抄",
+        "page" => "网页",
         _ => "存下的回答",
     }
 }
@@ -246,6 +247,7 @@ pub fn reply_body(o: &Outcome, model_label: &str, kb: Option<(&str, &str)>, cite
             "meta": format!("{} • {model_label}", kind_label(&d.kind)),
             "kb": kb.map(|(uid, name)| json!({ "uid": uid, "name": name })),
             "body": cite::with_sources(body, cites),
+            "url": (!d.url.is_empty()).then_some(&d.url),
         })
     });
     json!({
@@ -533,7 +535,7 @@ impl ChatEnv<'_> {
     fn act(&self, name: &str, input: &Value, vision: bool, files: &crate::project::read::Files, choose: &dyn Fn(&AskCard) -> Option<String>) -> Result<crate::project::handoff::Said, String> {
         let p = self.project.as_ref().ok_or("这段对话不在项目里。")?;
         let conv = self.conversation.as_deref().ok_or("这段对话不在项目里。")?;
-        if name != "read_notebook" {
+        if !crate::project::act::READS.contains(&name) {
             self.hold()?;
         }
         let none = crate::project::undo::Recorder::new(&self.state.paths.root, &p.uid, Vec::new());
@@ -1211,6 +1213,8 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
     }
     crate::gateway::images::hydrate(&mut past, &state.paths.chat_images);
     let mut outcome = harness::run(&ctx, &prompt::system_for(&main_role, &toolbox, &general, layer.as_deref()), &toolbox, past, "chat");
+    // 这一回起的后台命令一起停（留着的 dev server 不动，2.0.0 第 8 期）
+    crate::project::background::stop_owned(conv_uid);
     if let (Some(r), Some(old)) = (resume, old.as_ref()) {
         outcome = resumed(old, r, outcome, &toolbox);
     }

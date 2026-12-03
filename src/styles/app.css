@@ -1050,7 +1050,8 @@ ol.pith-list { list-style: decimal; }
 .undo-file.is-delete { color: var(--color-second); }
 .undo-ask { display: inline-flex; align-items: baseline; gap: 14px; flex-shrink: 0; }
 .undo-ask > .num { font-size: 12px; color: var(--color-text-3); }
-.undo-done { flex-shrink: 0; color: var(--color-text-4); }
+.undo-done { flex-shrink: 0; white-space: nowrap; color: var(--color-text-4); }
+.undo-row > .pith-link, .undo-ask > .pith-link { flex-shrink: 0; white-space: nowrap; }
 .undo-row.is-undone .undo-file { text-decoration: line-through; color: var(--color-text-4); }
 
 .prj-nosnap { margin-top: 18px; font-size: 13px; color: var(--color-second); }
@@ -1070,3 +1071,30 @@ ol.pith-list { list-style: decimal; }
 /* 对话历史里在回答的那几段 */
 .br-run { display: inline-block; width: 6px; height: 6px; margin-right: 7px; border-radius: 50%; background: var(--color-accent); vertical-align: .18em; animation: board-pulse 1.2s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .board-item.is-running .board-dot, .br-run { animation: none; } }
+
+/* 2.0.0 第 8 期：项目对话顶上的后台命令（实心点：留着的 dev server；空心：这一回起的） */
+.bg-bar { position: absolute; z-index: 3; top: 14px; right: var(--gutter); display: flex; gap: 8px; }
+.bg-chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 4px 0 10px; border: 1px solid var(--color-line); border-radius: 999px; background: var(--color-surface); font-size: 12px; color: var(--color-text-2); }
+.bg-chip > i { width: 6px; height: 6px; border-radius: 50%; border: 1px solid var(--color-accent); }
+.bg-chip.is-kept > i { background: var(--color-accent); }
+.bg-chip > button:not(.bg-x) { color: inherit; }
+.bg-chip > button:not(.bg-x):hover { color: var(--color-accent); }
+.bg-chip .bg-x { width: 18px; height: 18px; border-radius: 50%; color: var(--color-text-4); line-height: 1; }
+.bg-chip .bg-x:hover { color: var(--color-text); background: var(--color-line); }
+.pith-deliver.is-page { grid-template-columns: 1fr auto; }
+
+/* 预览窗：顶上一条（地址、在浏览器里打开），下面整块是页面 */
+.preview-app { position: fixed; inset: 0; display: grid; grid-template-rows: 36px 1fr; background: var(--color-page); }
+.preview-bar { display: flex; align-items: center; gap: 14px; padding: 0 14px; border-bottom: 1px solid var(--color-line); font-size: 12px; color: var(--color-text-3); }
+.preview-bar .num { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-bar .pith-link { white-space: nowrap; }
+.preview-app iframe { width: 100%; height: 100%; border: 0; background: #fff; }
+
+/* ⌘K 里改一条提示词 */
+.palette-edit { display: grid; gap: 10px; padding: 14px 18px 16px; }
+.palette-edit input, .palette-edit textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--color-line); border-radius: var(--radius-s); background: var(--color-page); font: inherit; color: var(--color-text); resize: vertical; }
+.palette-edit textarea { font-size: 13px; line-height: 1.6; }
+.palette-edit > div { display: flex; justify-content: flex-end; gap: 18px; font-size: 13px; }
+.palette-edit .danger { margin-right: auto; color: var(--color-second); }
+.palette-row .pr.pith-link { color: var(--color-text-4); }
+.palette-row:hover .pr.pith-link, .palette-row.is-active .pr.pith-link { color: var(--color-accent); }

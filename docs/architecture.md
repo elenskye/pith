@@ -407,6 +407,14 @@ M3 Pro / 18 GB：不常驻解析服务或大模型；PDF 文本提取按需、�
 - **关窗口不退出**（`window.rs`）：`WindowEvent::CloseRequested` 主窗口 `prevent_close` + `hide`；`RunEvent::Reopen` 显示；自己的菜单（默认菜单换掉「退出」），⌘Q → `window::quit`（`Runs::count` > 0 用对话框问）；`ExitRequested { code: None }` 挡掉；`RunEvent::Exit` 先 `window::drain`（`Runs::stop_all`，最多等 4 秒）。对话历史用 `chat_running` 每 1.5 秒取在跑的。
 - 模拟模型：项目里说「小工具」「分头」→ 一批两个 `delegate work`（`tools/count.py`、`tests/test_count.py`）→ `bash_run` 跑测试 → `delegate review` → `bash_run git add && git commit` → 一句话；「工」照划给它的第一块 `write_file`，「审」数改了几个文件交「结论：通过」（`brain.rs` 的 `crew_turn`）。前端 `mockChat` 的 `crewReply` 照这个样子走、带任务板。
 
+## 后台命令、截本机网页、预览窗、提示词库（2.0.0 第 8 期，`decisions/0055`、`0058`）
+
+- **后台命令**（`project/background.rs`，工具 `bash_background`：start / read / stop / list）：进程里一张表，一条命令一个线程跑 `sandbox::run_with`（和 `bash_run` 同一套沙箱、环境、进程组）。模型起的这一回结束停（`chat/run.rs` 在 `harness::run` 之后 `stop_owned(对话)`），一段对话最多 `PER_ROUND`（4）个；`keep` 的跨回合，一个项目最多 `KEPT_PER_PROJECT`（4）个，`window.rs` 的 `drain` 先 `stop_all`。表有变化经 `on_change` 发 `pith:background`（项目 uid）；命令 `project_background`、`project_background_stop`；前端 `chat/Background.tsx` 画在项目对话顶上。
+- **截本机网页**（`project/page.rs` + `page.js`，工具 `page_screenshot`，只读、要能看图的模型）：`osascript -l JavaScript` 开屏幕外的 WKWebView；`page::RULES`（WebKit 内容规则：先挡一切，再放开 localhost、127.0.0.1、[::1]、data、blob、about）开页面前装上；`page::local_url` 认地址。图经 `gateway::images::save` 存、随工具结果交给模型。
+- **预览窗**（`preview.rs`，窗口 `preview`，权限 `capabilities/preview.json` 只有 `core:default`）：`preview_open` 建或换地址（`pith:preview`）；页面 `index.html?window=preview&u=`（`preview/Preview.tsx`）先调 `preview_guard`（`with_webview` 拿到 WKWebView，编 `preview::rules()` = `RULES` 加 `tauri:`、`ipc:`、`asset:`，装到 `userContentController`），装好才放 iframe；`preview_browser` 用 `/usr/bin/open` 开本机地址。交付卡 `kind = page` 带 `url`（`Delivery.url`）。
+- **提示词库**（`prompts.rs`，表 `prompts`）：`prompt_list`、`prompt_save`、`prompt_update`、`prompt_delete`。前端 `Composer` 的 `/` 单子（命令后面一组、最后「存成提示词」）、`app/Palette.tsx`（一组「提示词」，名字和正文都搜；`PromptEdit` 改名、改、删）；⌘K 选了经 `pith:compose`（`{text}`）填进输入框。
+- 模拟模型：项目里说「网页」→ `write_file index.html` → `bash_background start keep` → `page_screenshot` → `deliver page`；「停掉」→ `list` 再停在跑的。
+
 ## 命令行 `pith`（2.0.0 第 4 期，`decisions/0055`）
 
 - 外面的 Agent（Claude Code……）在项目文件夹里查站主的知识库。代码在 `src-tauri/src/cli/`（`run(参数, Ctx)` 交回退出码和字，测试直接调），入口 `src/bin/pith.rs`；Cargo 里叫 `pith-cli`（App 的可执行文件已经叫 `pith`，`autobins = false`、`default-run = "pith"`），`scripts/install-cli.sh` 装成 `~/.local/bin/pith`：`pnpm app:install` 装完 App 跟着装正式版，`pnpm cli:install` 装调试版（读 `~/Pith Dev`）。数据目录照 `paths.rs`。

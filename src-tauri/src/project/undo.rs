@@ -234,8 +234,9 @@ impl Shadow {
             .collect()
     }
 
-    /// 这几个文件回到 `tree` 的样子：新建的删掉，改过、删掉的写回
-    pub fn restore(&self, tree: &str, changes: &[Change]) -> Result<(), String> {
+    /// 这几个文件回到 `tree` 的样子：新建的删掉，改过、删掉的写回。新建的删掉以后空下来的文件夹，
+    /// 只删 `since`（拍「之前」的时刻，毫秒）以后建的：本来就在的空文件夹（项目骨架的 `docs/`、`scripts/`）留着
+    pub fn restore(&self, tree: &str, changes: &[Change], since: u64) -> Result<(), String> {
         let back: Vec<&str> = changes
             .iter()
             .filter(|c| c.kind != "create")
@@ -261,7 +262,12 @@ impl Shadow {
             }
             let mut dir = full.parent();
             while let Some(d) = dir {
-                if d == self.root || !d.starts_with(&self.root) || std::fs::remove_dir(d).is_err() {
+                if d == self.root
+                    || !d.starts_with(&self.root)
+                    || since == 0
+                    || born_ms(d).is_none_or(|t| t < since)
+                    || std::fs::remove_dir(d).is_err()
+                {
                     break;
                 }
                 dir = d.parent();
@@ -271,6 +277,18 @@ impl Shadow {
     }
 }
 
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// 建的时刻（毫秒）：系统给不出（有的文件系统没有）就是 None，撤销时不删这个文件夹
+fn born_ms(p: &Path) -> Option<u64> {
+    let t = std::fs::metadata(p).ok()?.created().ok()?;
+    t.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
+}
+
 /// 一回里一个文件夹的前后
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -278,6 +296,9 @@ pub struct Folder {
     pub root: String,
     pub before: String,
     pub after: String,
+    /// 拍「之前」的时刻（毫秒）；旧的回答没有：撤销时不删空文件夹
+    #[serde(default)]
+    pub at: u64,
 }
 
 /// 一回改了什么（存进回答的 body：`undo`）
@@ -301,7 +322,7 @@ pub struct Recorder {
     project: String,
     /// 能改的文件夹（第一个是主文件夹）
     roots: Vec<PathBuf>,
-    before: Mutex<Option<Vec<(Shadow, String)>>>,
+    before: Mutex<Option<Vec<(Shadow, String, u64)>>>,
 }
 
 impl Recorder {
@@ -316,13 +337,13 @@ impl Recorder {
 
     /// 接着开的一回：「之前」照停下那一回的
     pub fn resume(&self, r: &Round) {
-        let shots: Vec<(Shadow, String)> = r
+        let shots: Vec<(Shadow, String, u64)> = r
             .folders
             .iter()
             .filter_map(|f| {
                 Shadow::open(&self.data, &self.project, Path::new(&f.root))
                     .ok()
-                    .map(|s| (s, f.before.clone()))
+                    .map(|s| (s, f.before.clone(), f.at))
             })
             .collect();
         if let Ok(mut b) = self.before.lock() {
@@ -345,7 +366,10 @@ impl Recorder {
             .roots
             .iter()
             .filter_map(|r| Shadow::open(&self.data, &self.project, r).ok())
-            .filter_map(|s| s.tree("before").ok().map(|t| (s, t)))
+            .filter_map(|s| {
+                let at = now_ms();
+                s.tree("before").ok().map(|t| (s, t, at))
+            })
             .collect();
         *b = Some(shots);
     }
@@ -356,7 +380,7 @@ impl Recorder {
         let Some(shots) = b.as_ref() else { return "（这一回还没改过文件。）".into() };
         let main = self.roots.first();
         let mut out = String::new();
-        for (s, before) in shots {
+        for (s, before, _) in shots {
             let Ok(now) = s.tree("review") else { continue };
             let Ok(d) = s.run(&["diff", "--no-renames", "--no-color", before, &now]) else { continue };
             if d.trim().is_empty() {
@@ -390,7 +414,7 @@ impl Recorder {
             project: self.project.clone(),
             ..Default::default()
         };
-        for (s, before) in shots {
+        for (s, before, at) in shots {
             let Ok(after) = s.tree("after") else { continue };
             let changes = s.changes(before, &after).unwrap_or_default();
             if changes.is_empty() {
@@ -411,6 +435,7 @@ impl Recorder {
                 root: s.root.to_string_lossy().into_owned(),
                 before: before.clone(),
                 after,
+                at: *at,
             });
         }
         (!round.files.is_empty()).then_some(round)
@@ -457,7 +482,7 @@ pub fn undo(data: &Path, r: &Round, force: bool) -> Result<Undone, String> {
     let mut n = 0;
     for (s, f, changes) in &plan {
         let _ = s.tree("before-undo");
-        s.restore(&f.before, changes)?;
+        s.restore(&f.before, changes, f.at)?;
         n += changes.len();
     }
     Ok(Undone::Done(n))
@@ -486,12 +511,14 @@ mod tests {
         write(&root, ".gitignore", "secret/\n");
         write(&root, "secret/x", "s");
         write(&root, "node_modules/m.js", "m");
+        std::fs::create_dir_all(root.join("scripts")).unwrap();
         let rec = Recorder::new(&data, "p1", vec![root.clone()]);
         assert!(rec.finish().is_none(), "没拍过之前");
         rec.ensure();
         write(&root, "a.txt", "changed\n");
         std::fs::remove_file(root.join("gone.txt")).unwrap();
         write(&root, "new/dir/b.txt", "new\n");
+        write(&root, "scripts/check.sh", "true\n");
         write(&root, "node_modules/m.js", "m2");
         let round = rec.finish().unwrap();
         let mut files: Vec<(String, String)> = round
@@ -505,20 +532,25 @@ mod tests {
             vec![
                 ("a.txt".into(), "modify".into()),
                 ("gone.txt".into(), "delete".into()),
-                ("new/dir/b.txt".into(), "create".into())
+                ("new/dir/b.txt".into(), "create".into()),
+                ("scripts/check.sh".into(), "create".into())
             ]
         );
         assert!(
             data.join("snapshots/p1").is_dir() && !root.join(".git").exists(),
             "快照在数据目录里，项目里没多东西"
         );
-        assert_eq!(undo(&data, &round, false).unwrap(), Undone::Done(3));
+        assert_eq!(undo(&data, &round, false).unwrap(), Undone::Done(4));
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "a\n");
         assert_eq!(
             std::fs::read_to_string(root.join("gone.txt")).unwrap(),
             "keep me\n"
         );
         assert!(!root.join("new").exists());
+        assert!(
+            root.join("scripts").is_dir() && !root.join("scripts/check.sh").exists(),
+            "本来就在的空文件夹留着"
+        );
         assert_eq!(
             std::fs::read_to_string(root.join("node_modules/m.js")).unwrap(),
             "m2",

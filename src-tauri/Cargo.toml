@@ -69,9 +69,10 @@ libc = "0.2"
 # 换配色的水面扭曲：让 WKWebView 拍一张当前的样子（src/snapshot.rs）。都是 Tauri（wry）已经在用的版本，只开要的几项
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSGraphicsContext", "NSView", "NSResponder", "objc2-core-graphics"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
+# 预览窗挡外网（src/preview.rs，2.0.0 第 8 期）：同一个依赖多开内容规则的几项
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebViewConfiguration"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGDataProvider"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData"] }
 

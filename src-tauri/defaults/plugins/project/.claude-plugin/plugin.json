@@ -1,6 +1,6 @@
 {
   "name": "project",
-  "description": "Read and change a project's folder, run commands in a sandbox, undo a round, hand work to outside agents, take reports back, file the inbox, propose project skills.",
+  "description": "Read and change a project's folder, run commands in a sandbox (also in the background), screenshot local pages, undo a round, hand work to outside agents, take reports back, file the inbox, propose project skills.",
   "version": "2.0.0",
-  "pith": { "title": "项目", "icon": "lib", "required": true, "tools": ["list_directory", "read_file", "find_files", "search_text", "handoff_write", "takeover_read", "inbox_list", "inbox_plant", "propose_skill", "read_notebook", "write_file", "write_patch", "apply_patch", "bash_run", "undo_round"] }
+  "pith": { "title": "项目", "icon": "lib", "required": true, "tools": ["list_directory", "read_file", "find_files", "search_text", "handoff_write", "takeover_read", "inbox_list", "inbox_plant", "propose_skill", "read_notebook", "write_file", "write_patch", "apply_patch", "bash_run", "bash_background", "page_screenshot", "undo_round"] }
 }

@@ -55,6 +55,9 @@ pub struct Delivery {
     /// 存进去的正文（空着就存这一回的回答）
     #[serde(default)]
     pub body: String,
+    /// `page`：本机网址（点开是预览窗，2.0.0 第 8 期）
+    #[serde(default)]
+    pub url: String,
 }
 
 /// 任务板的一项（2.0.0 第 7 期）：这一回派出去的「工」「审」，谁在做什么。进度由程序填，模型不改

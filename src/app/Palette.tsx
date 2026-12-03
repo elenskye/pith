@@ -1,14 +1,22 @@
 // ⌘K：去任何一屏、任何一段对话、任何一个知识库、设置的任何一页；换配色、明暗；打两个字以上也搜文献库。Esc 关上。
+// 提示词（2.0.0 第 8 期）：选了填进输入框；条目右边「改」：改名、改正文、删（不为它另开一页设置）。
 // 出来从上往下落一点，关上时往上收、淡出（usePresence 留 0.18 秒演退场）。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { usePresence } from "@/shared/controls";
 import { warmWater } from "@/app/water";
-import { useQuery } from "@tanstack/react-query";
-import { api } from "@/shared/ipc";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, type Prompt } from "@/shared/ipc";
 import { PALETTES, useLook } from "@/shared/theme";
 import { useNav, skillName, when, type SetSection } from "@/app/nav";
 
-type Row = { g: string; k: string; n: string; r?: string; run: (e?: { x: number; y: number }) => void };
+type Row = { g: string; k: string; n: string; r?: string; s?: string; run: (e?: { x: number; y: number }) => void; edit?: () => void };
+
+/** 提示词填进输入框：这一屏没有输入框就先开新对话 */
+function compose(text: string, openChat: () => void) {
+  const here = document.querySelector(".pith-composer textarea");
+  if (!here) openChat();
+  setTimeout(() => window.dispatchEvent(new CustomEvent("pith:compose", { detail: { text } })), here ? 0 : 120);
+}
 
 const SECTIONS: [SetSection, string][] = [
   ["roles", "角色"],
@@ -37,8 +45,11 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
   const [q, setQ] = useState("");
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
+  const inRef = useRef<HTMLInputElement>(null);
   const chats = useQuery({ queryKey: ["chats"], queryFn: api.chatList, staleTime: 0 });
   const kbs = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
+  const prompts = useQuery({ queryKey: ["prompts"], queryFn: api.promptList, staleTime: 0 });
+  const [editing, setEditing] = useState<Prompt | null>(null);
   const term = q.trim();
   const items = useQuery({
     queryKey: ["palette-items", term],
@@ -60,6 +71,14 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
         n: c.title,
         r: when(c.updatedAt),
         run: close(() => nav.openChat(c.uid ? { kind: "chat", uid: c.uid } : { kind: "ref", skill: c.skill!, ref: c.refUid!, title: c.title })),
+      })),
+      ...(prompts.data ?? []).map((p) => ({
+        g: "提示词",
+        k: "提示词",
+        n: p.name,
+        s: p.body,
+        run: close(() => compose(p.body, () => nav.openChat(null))),
+        edit: () => setEditing(p),
       })),
       { g: "去", k: "知识库", n: "知识库", run: close(() => nav.go("kb")) },
       { g: "去", k: "文献库", n: "文献库", run: close(() => nav.go("lib")) },
@@ -102,8 +121,8 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
     ];
     if (!term) return all;
     const t = term.toLowerCase();
-    return all.filter((r) => r.g === "文献" || `${r.k} ${r.n} ${r.r ?? ""}`.toLowerCase().includes(t));
-  }, [chats.data, kbs.data, items.data, look, term, nav, onClose, setLook]);
+    return all.filter((r) => r.g === "文献" || `${r.k} ${r.n} ${r.r ?? ""} ${r.s ?? ""}`.toLowerCase().includes(t));
+  }, [chats.data, kbs.data, prompts.data, items.data, look, term, nav, onClose, setLook]);
 
   useEffect(() => setActive(0), [term]);
   useEffect(() => {
@@ -112,6 +131,10 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
 
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") onClose();
+    else if (e.key === "e" && e.metaKey && rows[active]?.edit) {
+      e.preventDefault();
+      rows[active].edit!();
+    }
     else if (e.key === "ArrowDown") {
       e.preventDefault();
       setActive((a) => Math.min(rows.length - 1, a + 1));
@@ -130,9 +153,18 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
       <div className={`pal-scrim ${leaving ? "is-out" : ""}`} onClick={onClose} />
       <div className={`palette ${leaving ? "is-out" : ""}`} role="dialog" aria-label="去任何地方">
         <div className="palette-in">
-          <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} readOnly={leaving} placeholder="去哪" />
+          <input ref={inRef} autoFocus value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} readOnly={leaving} placeholder="去哪" />
           <kbd>esc</kbd>
         </div>
+        {editing ? (
+          <PromptEdit
+            prompt={editing}
+            onDone={() => {
+              setEditing(null);
+              setTimeout(() => inRef.current?.focus(), 0);
+            }}
+          />
+        ) : (
         <div className="palette-list" ref={listRef}>
           {rows.length === 0 && <p className="palette-g">没有</p>}
           {rows.map((r, i) => {
@@ -144,13 +176,67 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
                 <button className={`palette-row ${i === active ? "is-active" : ""}`} onMouseEnter={() => setActive(i)} onClick={(e) => r.run({ x: e.clientX, y: e.clientY })}>
                   <span className="pk">{r.k}</span>
                   <span className="pn">{r.n}</span>
-                  <span className="pr">{r.r}</span>
+                  {r.edit ? (
+                    <span
+                      className="pr pith-link"
+                      role="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        r.edit!();
+                      }}
+                    >
+                      改
+                    </span>
+                  ) : (
+                    <span className="pr">{r.r}</span>
+                  )}
                 </button>
               </div>
             );
           })}
         </div>
+        )}
       </div>
     </>
+  );
+}
+
+/** ⌘K 里改一条提示词：名字、正文；删 */
+function PromptEdit({ prompt, onDone }: { prompt: Prompt; onDone: () => void }) {
+  const qc = useQueryClient();
+  const nav = useNav();
+  const [name, setName] = useState(prompt.name);
+  const [body, setBody] = useState(prompt.body);
+  const run = (f: () => Promise<unknown>) => () =>
+    void f()
+      .then(() => qc.invalidateQueries({ queryKey: ["prompts"] }))
+      .then(onDone)
+      .catch((e) => nav.say(String(e)));
+  const save = run(() => api.promptUpdate(prompt.uid, name, body));
+  const remove = run(() => api.promptDelete(prompt.uid));
+  return (
+    <div
+      className="palette-edit"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          onDone();
+        } else if (e.key === "Enter" && e.metaKey) save();
+      }}
+    >
+      <input autoFocus value={name} onChange={(e) => setName(e.target.value)} aria-label="名字" />
+      <textarea className="selectable" value={body} onChange={(e) => setBody(e.target.value)} rows={8} aria-label="正文" />
+      <div>
+        <button className="pith-link danger" onClick={remove}>
+          删
+        </button>
+        <button className="pith-link" onClick={onDone}>
+          不改
+        </button>
+        <button className="pith-link act" onClick={save} disabled={!body.trim()}>
+          存
+        </button>
+      </div>
+    </div>
   );
 }

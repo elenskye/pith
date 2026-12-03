@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "preview",
+  "description": "预览窗（只开本机地址的 iframe；Pith 自己的那一条只要收事件）",
+  "windows": ["preview"],
+  "permissions": ["core:default"]
+}

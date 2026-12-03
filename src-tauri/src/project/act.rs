@@ -12,14 +12,19 @@ use super::undo::{Recorder, Round, Undone};
 use crate::harness::AskCard;
 
 /// 这几个名字归这里
-pub const NAMES: [&str; 6] = [
+pub const NAMES: [&str; 8] = [
     "read_notebook",
     "write_file",
     "write_patch",
     "apply_patch",
     "bash_run",
+    "bash_background",
+    "page_screenshot",
     "undo_round",
 ];
+
+/// 不改文件的（不用拿项目的笔、不拍快照）
+pub const READS: [&str; 2] = ["read_notebook", "page_screenshot"];
 
 pub struct Act<'a> {
     pub files: &'a Files,
@@ -89,6 +94,37 @@ pub fn call(a: &Act, name: &str, input: &Value, vision: bool) -> Result<Said, St
                 before_change: &before,
             };
             super::shell::bash_run(&sh, input).map(text)
+        }
+        "bash_background" => {
+            let fences = super::shell::fences(
+                a.files,
+                a.data,
+                super::shell::sandbox_home(a.project),
+                (a.others)(),
+            );
+            let c = super::background::Ctx {
+                files: a.files,
+                fences: &fences,
+                project: a.project,
+                conversation: a.conversation,
+                outside: super::shell::session_allowed(a.conversation),
+                log_dir: super::spill::dir(a.data, a.conversation),
+                cancel: a.cancel,
+                before_change: &before,
+            };
+            super::background::call(&c, input).map(text)
+        }
+        "page_screenshot" => {
+            if !vision {
+                return Err("这个模型看不了图，截了也看不到：换一个能看图的预设再截，或者让站主自己在预览窗里看。".into());
+            }
+            let shot = super::page::screenshot(input, &super::spill::dir(a.data, a.conversation))?;
+            let image = crate::gateway::images::save(a.images, shot.png, "image/png", &format!("{} 的截图", shot.url))?;
+            Ok(Said {
+                text: format!("截了 {}（{}×{}），图在下面。", shot.url, shot.width, shot.height),
+                images: vec![image],
+                ..Default::default()
+            })
         }
         "undo_round" => undo_round(a).map(text),
         _ => Err(format!("没有叫 {name} 的工具。")),

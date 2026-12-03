@@ -29,7 +29,7 @@ pub const SESSION: &str = "本次会话允许";
 /// 「本次会话允许」出沙箱的对话（App 退出就忘）
 static OUTSIDE: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
-fn session_allowed(conv: &str) -> bool {
+pub fn session_allowed(conv: &str) -> bool {
     OUTSIDE
         .lock()
         .ok()

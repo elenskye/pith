@@ -25,7 +25,9 @@ mod net;
 mod paths;
 mod pdf;
 mod plugins;
+mod preview;
 mod project;
+mod prompts;
 mod protocol;
 mod reader;
 mod research;
@@ -43,7 +45,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 pub struct AppState {
@@ -852,6 +854,11 @@ pub fn run() {
             }
             // 项目里的命令用站主登录 shell 的环境：先在后台读一次（2.0.0 第 6 期）
             project::sandbox::warm();
+            // 后台命令起了、停了、出了地址：告诉界面（项目对话顶上的小标记，2.0.0 第 8 期）
+            let handle = app.handle().clone();
+            project::background::on_change(move |project| {
+                let _ = handle.emit("pith:background", project);
+            });
             // 事实调查：DeepSeek、Tavily 的密钥，后台进行中的调查
             research::commands::manage(app);
             // 概念研究：后台进行中的研究、待确认的解析
@@ -1026,6 +1033,15 @@ pub fn run() {
             project::commands::project_reveal,
             project::commands::project_inbox,
             project::commands::project_undo,
+            project::commands::project_background,
+            project::commands::project_background_stop,
+            preview::preview_open,
+            preview::preview_browser,
+            preview::preview_guard,
+            prompts::prompt_list,
+            prompts::prompt_save,
+            prompts::prompt_update,
+            prompts::prompt_delete,
             kb::commands::kb_list,
             kb::commands::kb_create,
             kb::commands::kb_update,

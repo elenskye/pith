@@ -9,6 +9,7 @@ import { Stage } from "@/shared/marks";
 import { useNav, skillName, dateOf, when } from "@/app/nav";
 import { Home } from "@/chat/Home";
 import { Composer, type Ask } from "@/chat/Composer";
+import { BackgroundBar } from "@/chat/Background";
 import { AskPanel } from "@/chat/AskPanel";
 import { LiveReply, Reply, YouLine } from "@/chat/Reply";
 import { UsageLine } from "@/chat/Usage";
@@ -185,6 +186,7 @@ function ConvThread({ uid }: { uid: string }) {
 
   return (
     <div className="thread-screen" style={{ "--dock-h": `${dock}px` } as React.CSSProperties}>
+      {project && <BackgroundBar project={project.uid} />}
       <div className={`thread ${c.skill ? "is-wide" : ""}`} ref={scroller}>
         <div className="art">
           <Header

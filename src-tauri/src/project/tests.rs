@@ -429,7 +429,7 @@ fn read_handoff(f: &Files) -> String {
 
 #[test]
 fn rules_are_in_every_template() {
-    let w = world("proj-rules");
+    let w = world("proj-rules-all");
     let rules: Vec<&str> = handoff::RULES.lines().filter(|l| !l.trim().is_empty()).collect();
     assert_eq!(rules.len(), 8, "八条");
     for kind in ["code", "work", "research"] {
@@ -655,6 +655,8 @@ fn project_tools_only_in_projects() {
             "write_file",
             "write_patch",
             "bash_run",
+            "bash_background",
+            "page_screenshot",
             "undo_round"
         ]
     );
@@ -682,6 +684,8 @@ fn project_tools_only_in_projects() {
             "write_file",
             "apply_patch",
             "bash_run",
+            "bash_background",
+            "page_screenshot",
             "undo_round"
         ]
     );
@@ -1482,4 +1486,106 @@ fn a_coding_round_splits_reviews_and_commits_through_the_loop() {
     let mut files: Vec<String> = r.files.iter().map(|f| f.path.clone()).collect();
     files.sort();
     assert!(files.contains(&"tests/test_count.py".to_string()) && files.contains(&"tools/count.py".to_string()), "{files:?}");
+}
+
+/// 第 8 期：做个网页（模拟的脑子）：写页面、留着起 dev server、截一张、预览的交付卡；模型起的后台命令这一回结束就停，
+/// 留着的跨回合还在、退出 Pith 时停；一个项目最多留 4 个。后台命令的表是进程里一张，停全部的都在这一个测试里做
+#[test]
+fn background_commands_stop_with_the_round_and_kept_servers_with_pith() {
+    use super::background as bg;
+    use crate::chat::{run, store as chats};
+    use crate::gateway::{catalog, meter::Meter, mock::MockModel};
+    use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::Toolbox};
+    if !cfg!(target_os = "macos") || !super::undo::available() {
+        return;
+    }
+    let w = world("proj-page");
+    let root = w.home.join("Documents/Studio/web");
+    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "网页", "web", Some("code")), NOW).unwrap().project;
+    let conv = chats::create(&w.c, "网页", "pith", &[], None, None, NOW).unwrap();
+    store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
+    let role = chats::role_get(&w.c, "pith").unwrap();
+    let World { _dir, data, c, .. } = w;
+    let env = ProjEnv::new(c, &data, &p, &conv);
+    let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
+    let model = MockModel::with_brain(spec, harness::brain::brain());
+    let mut meter = Meter::new(&_dir.join("meter"), 30.0, Default::default());
+    meter.now = || NOW.into();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let sink = |_e: harness::Event| {};
+    let toolbox = Toolbox::for_chat(true);
+    assert!(toolbox.has("bash_background") && toolbox.has("page_screenshot") && toolbox.gathers("bash_background"));
+    assert!(!Toolbox::worker(false).has("bash_background") && !Toolbox::subagent().has("page_screenshot"), "「工」、子代理没有");
+    let layer = super::context::system_block(&p, &Templates::builtin().kinds());
+    let ask = |text: &str| {
+        let history = {
+            let c = env.c.lock().unwrap();
+            let you = run::you_body(&c, &data, &chats::get(&c, &conv).unwrap(), text, "pith", "2026-12-03", None).unwrap();
+            chats::add_message(&c, &conv, "you", &you, NOW).unwrap();
+            run::history(&chats::get(&c, &conv).unwrap())
+        };
+        let ctx = Ctx { model: &model, effort: Some("medium"), strong: None, meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+        let o = harness::run(&ctx, &prompt::system_for(&role, &toolbox, &[], Some(&layer)), &toolbox, history, "chat");
+        // 这一回结束（`chat::run::answer` 里同一句）
+        bg::stop_owned(&conv);
+        let body = run::reply_body(&o, spec.label, None, &[]);
+        chats::add_message(&env.c.lock().unwrap(), &conv, "pith", &body, NOW).unwrap();
+        (o, body)
+    };
+    let wait_until = |what: &dyn Fn() -> bool| {
+        let start = std::time::Instant::now();
+        while !what() && start.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        what()
+    };
+    let get = |url: &str| -> Option<String> {
+        use std::io::{Read, Write};
+        let port = bg::port_of(url)?;
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+        write!(s, "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n").ok()?;
+        let mut out = String::new();
+        s.read_to_string(&mut out).ok()?;
+        Some(out)
+    };
+
+    let (o, body) = ask("做个网页");
+    assert_eq!(o.ending, Ending::Done, "{:?} {:?}", o.note, o.steps);
+    let steps: Vec<&str> = o.steps.iter().map(|s| s.text.as_str()).collect();
+    assert!(steps.iter().any(|s| s.starts_with("写了 index.html")) && steps.iter().any(|s| s.starts_with("在后台起了 python3")), "{steps:?}");
+    assert!(steps.iter().any(|s| s.starts_with("截了 http://127.0.0.1:")), "能看图的模型截了一张：{steps:?}");
+    assert_eq!(body["delivery"]["kind"], "page");
+    let url = body["delivery"]["url"].as_str().unwrap().to_string();
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+    // 留着的跨回合还在
+    let kept: Vec<bg::Info> = bg::list(&p.uid).iter().map(|b| b.info()).collect();
+    assert!(kept.len() == 1 && kept[0].keep && kept[0].status == bg::Status::Running && kept[0].port == bg::port_of(&url), "{kept:?}");
+    assert!(get(&url).is_some_and(|r| r.contains("index.html") || r.contains("小网页")), "dev server 在");
+
+    // 模型起的：这一回结束一起停
+    let started = env.act("bash_background", &serde_json::json!({ "action": "start", "command": "sleep 600", "name": "slow" }), false, &env.files).unwrap().text;
+    assert!(started.contains("这一回结束时一起停"), "{started}");
+    let read = env.act("bash_background", &serde_json::json!({ "action": "list" }), false, &env.files).unwrap().text;
+    assert!(read.contains("「slow」在跑") && read.contains("留着的 dev server 「dev」在跑"), "{read}");
+    let slow = bg::list(&p.uid).into_iter().find(|b| b.name == "slow").unwrap();
+    bg::stop_owned(&conv);
+    assert!(wait_until(&|| !slow.running()), "这一回起的停了");
+    assert!(bg::list(&p.uid).iter().any(|b| b.name == "dev" && b.running()), "留着的不停");
+    // 推送、改历史的不让放后台
+    assert!(env.act("bash_background", &serde_json::json!({ "action": "start", "command": "git push" }), false, &env.files).is_err());
+    // 一个项目最多留 4 个
+    for i in 0..3 {
+        env.act("bash_background", &serde_json::json!({ "action": "start", "command": "sleep 600", "name": format!("k{i}"), "keep": true }), false, &env.files).unwrap();
+    }
+    let fifth = env.act("bash_background", &serde_json::json!({ "action": "start", "command": "sleep 600", "keep": true }), false, &env.files);
+    assert!(fifth.is_err_and(|e| e.contains("4 个")));
+    // 说「停掉」：模拟的脑子 list 再一个个 stop
+    let (o, _) = ask("把后台的都停掉");
+    assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
+    assert!(wait_until(&|| bg::list(&p.uid).iter().all(|b| !b.running())), "都停了");
+    assert!(get(&url).is_none(), "dev server 没了");
+    // 退出 Pith：留着的全停
+    env.act("bash_background", &serde_json::json!({ "action": "start", "command": "sleep 600", "name": "late", "keep": true }), false, &env.files).unwrap();
+    bg::stop_all();
+    assert!(bg::list(&p.uid).iter().all(|b| !b.running()), "退出时一个不留");
 }

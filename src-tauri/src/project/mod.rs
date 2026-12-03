@@ -9,15 +9,18 @@
 //! - `skills`：项目里的 Skill（第 5 期）：名录、读全文、提议写；
 //! - 第 6 期（改文件、跑命令、撤销）：`write`（`write_file`、`write_patch`）、`v4a`（GPT 的 `apply_patch`）、`notebook`、
 //!   `shell`（`bash_run`）、`sandbox`、`risk`（高危命令）、`spill`（长输出落盘）、`undo`（快照和撤销）；
+//! - 第 8 期：`background`（后台命令、留着的 dev server）、`page`（截本机网页）；
 //! - `commands`：Tauri 命令（`project_*`）。
 
 pub mod act;
+pub mod background;
 pub mod commands;
 pub mod context;
 pub mod handoff;
 pub mod inbox;
 pub mod init;
 pub mod notebook;
+pub mod page;
 pub mod read;
 pub mod risk;
 pub mod roots;

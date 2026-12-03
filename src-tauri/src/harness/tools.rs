@@ -266,13 +266,14 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "basic",
         name: "deliver",
-        description: "把这一回值得留下的成果做成一张交付卡（整理好的回答、概念卡、清单、摘抄）。站主点「存进」才会种进知识库，你不能自己存。body 空着就存这一回的回答。",
+        description: "把这一回值得留下的成果做成一张交付卡（整理好的回答、概念卡、清单、摘抄）。站主点「存进」才会种进知识库，你不能自己存。body 空着就存这一回的回答。项目里做好的网页：kind=page、url 写本机地址（dev server 用 bash_background keep=true 留着），站主点开是 Pith 里的预览窗。",
         schema: || {
             json!({ "type": "object", "properties": {
-                "kind": { "type": "string", "enum": ["answer", "note", "concept", "excerpt"], "description": "answer 存下的回答 / note 笔记 / concept 概念卡 / excerpt 摘抄" },
+                "kind": { "type": "string", "enum": ["answer", "note", "concept", "excerpt", "page"], "description": "answer 存下的回答 / note 笔记 / concept 概念卡 / excerpt 摘抄 / page 本机网页（预览）" },
                 "title": { "type": "string" },
                 "summary": { "type": "string", "description": "一两句话说它是什么" },
-                "body": { "type": "string" }
+                "body": { "type": "string" },
+                "url": { "type": "string", "description": "kind=page 时：本机地址，如 http://localhost:5173/" }
             }, "required": ["kind", "title", "summary"] })
         },
         read_only: false,
@@ -553,6 +554,38 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         plugin: "project",
+        name: "bash_background",
+        description: "在后台跑一条要跑很久的命令（dev server、监视改动的、很长的测试），不等它跑完：action=start（command、cwd?、name?、keep?）起了就回来，交回 id 和开头的输出（dev server 的地址）；action=read（id、wait_sec? 最多 30）读上次以后的新输出、还在不在跑；action=stop（id）停掉；action=list 列这个项目的。沙箱、规矩和 bash_run 一样，没有超时。你起的这一回结束时一起停；keep=true 只给站主要接着看的 dev server：这一回结束不停，退出 Pith 才停，站主在项目对话顶上看得到端口、能停，以后的回合 list 看得到。别的东西别 keep。输出是命令写出来才有的：别把长命令接给 head、tail、grep（它们会攒到命令结束），读的时候再挑。同一回最多 4 个，一个项目最多留 4 个。",
+        schema: || {
+            json!({ "type": "object", "properties": {
+            "action": { "type": "string", "enum": ["start", "read", "stop", "list"] },
+            "command": { "type": "string", "description": "start 时：一条 shell 命令" },
+            "cwd": { "type": "string", "description": "start 时：工作目录（项目里的文件夹）；不写是主文件夹" },
+            "name": { "type": "string", "description": "start 时：短名字，如 dev、tests" },
+            "keep": { "type": "boolean", "description": "start 时：留着（只给 dev server）" },
+            "id": { "type": "string", "description": "read、stop 时" },
+            "wait_sec": { "type": "integer", "minimum": 0, "maximum": 30, "description": "read 时：没有新输出最多等几秒" }
+        }, "required": ["action"] })
+        },
+        read_only: false,
+    },
+    Tool {
+        plugin: "project",
+        name: "page_screenshot",
+        description: "看一个本机网页（自己做的界面）：Pith 在屏幕外开一个 WebKit 窗口打开它，截一张图附在结果里。先用 bash_background 起好 dev server（keep=true），照它给的地址截。只开本机地址（localhost、127.0.0.1）；页面里连外网、读本机文件的都被挡（外面的图、字体出不来是这个原因）。每次重新加载。不要自己起 Chrome 之类的浏览器来截。模型看不了图时用不了。",
+        schema: || {
+            json!({ "type": "object", "properties": {
+            "url": { "type": "string", "description": "本机地址，如 http://localhost:5173/" },
+            "width": { "type": "integer", "minimum": 320, "maximum": 1568, "description": "宽（像素），默认 1280" },
+            "height": { "type": "integer", "minimum": 240, "maximum": 1568, "description": "高（像素），默认 800" },
+            "color_scheme": { "type": "string", "enum": ["light", "dark"], "description": "按亮、暗看；不写照系统" },
+            "wait_ms": { "type": "integer", "minimum": 0, "maximum": 10000, "description": "加载完再等多少毫秒（等动画、请求），默认 300" }
+        }, "required": ["url"] })
+        },
+        read_only: true,
+    },
+    Tool {
+        plugin: "project",
         name: "undo_round",
         description: "撤销这段对话里最近一回改的文件（站主说「撤销这一回」「改回去」时用）：那一回新建的删掉、改的和删的写回原样，别的文件不动；之后又被别人改过的先问站主。撤销本身算在这一回里，还能再撤销。",
         schema: || json!({ "type": "object", "properties": {} }),
@@ -561,11 +594,12 @@ pub static TOOLS: &[Tool] = &[
 ];
 
 /// 改文件、跑命令的工具：跟着它写的文字也是过程话
-pub const ACTIONS: [&str; 5] = [
+pub const ACTIONS: [&str; 6] = [
     "write_file",
     "write_patch",
     "apply_patch",
     "bash_run",
+    "bash_background",
     "undo_round",
 ];
 
@@ -838,11 +872,20 @@ impl Toolbox {
                     return ToolOut::error("交付卡要有标题。");
                 }
                 let kind = match s("kind").as_str() {
-                    k @ ("answer" | "note" | "concept" | "excerpt") => k.to_string(),
+                    k @ ("answer" | "note" | "concept" | "excerpt" | "page") => k.to_string(),
                     _ => "answer".into(),
                 };
-                let mut r = ToolOut::ok("交付卡已经放在回答下面了。站主点「存进」才会种进知识库。", Step::new("save", format!("做了一张交付卡：{}", short(&title, 24))));
-                r.delivery = Some(Delivery { kind, title, desc: summary, body: input.get("body").and_then(Value::as_str).unwrap_or("").to_string() });
+                let url = if kind == "page" {
+                    match crate::project::page::local_url(&s("url")) {
+                        Ok(u) => u,
+                        Err(e) => return ToolOut::error(format!("预览的交付卡：{e}")),
+                    }
+                } else {
+                    String::new()
+                };
+                let said = if kind == "page" { "交付卡已经放在回答下面了。站主点开是 Pith 里的预览窗。" } else { "交付卡已经放在回答下面了。站主点「存进」才会种进知识库。" };
+                let mut r = ToolOut::ok(said, Step::new("save", format!("做了一张交付卡：{}", short(&title, 24))));
+                r.delivery = Some(Delivery { kind, title, desc: summary, body: input.get("body").and_then(Value::as_str).unwrap_or("").to_string(), url });
                 r
             }
             "project_init" => {
@@ -861,7 +904,7 @@ impl Toolbox {
             "list_directory" | "read_file" | "find_files" | "search_text" | "handoff_write"
             | "takeover_read" | "inbox_list" | "inbox_plant" | "propose_skill"
             | "read_notebook" | "write_file" | "write_patch" | "apply_patch" | "bash_run"
-            | "undo_round" => {
+            | "bash_background" | "page_screenshot" | "undo_round" => {
                 let path = || {
                     if s("path").is_empty() {
                         "主文件夹".to_string()
@@ -916,6 +959,13 @@ impl Toolbox {
                         )
                     }
                     "bash_run" => ("compute", format!("跑了 {}", short(&s("command"), 40))),
+                    "bash_background" => match s("action").as_str() {
+                        "read" => ("compute", format!("看了后台命令 {} 的输出", short(&s("id"), 20))),
+                        "stop" => ("compute", format!("停了后台命令 {}", short(&s("id"), 20))),
+                        "list" => ("compute", "看了后台命令".to_string()),
+                        _ => ("compute", format!("在后台起了 {}", short(&s("command"), 40))),
+                    },
+                    "page_screenshot" => ("web", format!("截了 {}", short(&s("url"), 40))),
                     "undo_round" => ("save", "撤销了上一回改的文件".to_string()),
                     _ => ("read", "接回了交接单".to_string()),
                 };

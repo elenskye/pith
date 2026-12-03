@@ -295,6 +295,7 @@ CREATE INDEX metadata_lookups_item ON metadata_lookups(item_id, id);
 | `0021_project_tasks.sql` | 2.0.0 | `project_tasks`（`project_id` 删项目连带删、`number`（同一个项目里唯一，接着排）、`title`、`dir`（`tasks/007-short-name`）、`base_commit`（交出去时的 HEAD，没有 Git 是空）、`handed_at`、`taken_at`（接回来、报告种进去了才写）、`report_material`（`REPORT.md` 种成的材料 uid）） | 交接（2.0.0 第 3 期）。编号取库里记的和 `tasks/` 下已有文件夹的最大的加一。交接单和报告是项目文件夹里的文件，这里只记编号和接没接回 |
 | `0022_passage_ids.sql` | 2.0.0 | `passages` 重建成 `id INTEGER PRIMARY KEY AUTOINCREMENT`（列、唯一约束、外键、`passages_anchor` 索引都照旧，编号原样抄过去） | 段落块的编号永不重用（2.0.0 第 4 期）：以前删了编号最大的材料，下一份会用掉同样的编号；从这一版起外面的 Agent 把编号写进报告。`kb_images.passage_id` 指向这张表（删旧表时会被置空），先存进临时表、换好再写回。`search.db` 里按编号存的（`kb_fts` 的 rowid、`kb_vecs`）不用动。不是「只加」的 migration，升级测试单独写（`transfer/tests.rs` 的 `passage_ids_survive_the_rebuild`） |
 | `0023_chat_asks.sql` | 2.0.0 | `chat_asks`（`conversation_id` 唯一、删对话连带删；`message_id` 这一回存成的那条消息、删了连带删；`call_id`、`card`（JSON：1–4 题）、`results`（JSON：这一批工具的结果，这张卡那一格是占位）、`created_at`） | 等着的 ASK 卡（2.0.0 第 5 期，`0047`「ASK 卡」）：模型调 `ask_user` 时这一回停在闸门上，卡片存这里，退出、点停都还在；答了从这个工具结果接着开一回、续写同一条消息，这一行删掉；直接发新消息也删（那张卡记成没回答）。只建表。夹具 `fixtures/library-v22.json` 是 0023 之前冻结的 |
+| `0024_prompts.sql` | 2.0.0 | `prompts`（`uid` 唯一、`name`、`body`、`created_at`、`updated_at`） | 提示词库（2.0.0 第 8 期，`0058`）：从空的开始；最近改过的排前面。整库导出带上（「提示词」）。只建表 |
 
 ## 不在主库里的
 

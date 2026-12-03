@@ -5,6 +5,7 @@ import { App } from "@/app/App";
 import { installPlainInputs } from "@/shared/plainInputs";
 import { startRenderer } from "@/cite/renderer";
 import { PickerApp } from "@/picker/Picker";
+import { PreviewApp } from "@/preview/Preview";
 import { startLook } from "@/shared/theme";
 import "./index.css";
 
@@ -14,11 +15,13 @@ startLook();
 const params = new URLSearchParams(location.search);
 // 置顶搜索窗（Word 里插入 / 编辑引文）与主窗口共用这一份前端，按 ?window=picker 区分
 const isPicker = params.get("window") === "picker";
+// 预览窗（2.0.0 第 8 期）：?window=preview&u=本机地址
+const preview = params.get("window") === "preview" ? (params.get("u") ?? "") : null;
 
 // 浏览器里预览界面：`pnpm dev` → http://localhost:1430/?mock（只在开发构建里，打包时剔除；搜索窗：?mock&window=picker）
 if (import.meta.env.DEV && params.has("mock")) {
   await (await import("./dev/mockIpc")).installMockIpc();
-} else if (!isPicker) {
+} else if (!isPicker && preview === null) {
   // Word 引文的排版器（citeproc-js）：Rust 经事件请求、这里排好交回（decisions/0016）。只在主窗口
   startRenderer().catch((e) => console.error("引文排版器没有启动", e));
 }
@@ -37,6 +40,8 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     {isPicker ? (
       <PickerApp />
+    ) : preview !== null ? (
+      <PreviewApp initial={preview} />
     ) : (
       <QueryClientProvider client={queryClient}>
         <App />

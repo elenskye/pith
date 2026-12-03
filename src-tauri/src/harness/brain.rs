@@ -6,6 +6,8 @@
 //! 说「撤销……」：`undo_round` → 说一句。
 //! 编码项目里说「小工具」「分头」（第 7 期）：一批派两个「工」（各划一个文件）→ 跑测试 → 派「审」→ 自己 `git commit` → 说一句；
 //! 「工」照划给它的第一块写文件，「审」看改动交「结论：通过」。
+//! 项目里说「做个网页」（第 8 期）：写 `index.html` → `bash_background` 留着起一个本机的 `http.server` → `page_screenshot`
+//! 截一张（模型看不了图就跳过）→ 预览的交付卡（`page`）→ 说一句；说「停掉」：`list` → 一个个 `stop`。
 //! 正式版、`PITH_REAL_MODEL=1` 用不到它。
 
 use serde_json::json;
@@ -230,6 +232,55 @@ fn work_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     )))
 }
 
+/// 模拟做的网页
+pub const PAGE_HTML: &str = "<!doctype html>\n<meta charset=\"utf-8\">\n<title>演示</title>\n<body style=\"font-family: -apple-system; padding: 48px\">\n<h1>（模拟）一个小网页</h1>\n<p>Pith 在预览窗里打开它。</p>\n</body>\n";
+
+/// 项目里做网页、看、交出预览；停掉后台命令（第 8 期）
+fn page_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
+    let q = question(req);
+    let can = |name: &str| req.tools.iter().any(|t| t.name == name);
+    let got = |name: &str| done.iter().rev().find(|(n, _)| n == name).map(|(_, r)| r.clone());
+    if !can("bash_background") {
+        return None;
+    }
+    if q.contains("停掉") {
+        let Some(list) = got("bash_background") else {
+            return Some(Turn::call("bash_background", json!({ "action": "list" })));
+        };
+        if done.iter().filter(|(n, _)| n == "bash_background").count() == 1 {
+            let ids: Vec<String> = list
+                .lines()
+                .filter(|l| l.contains("在跑"))
+                .filter_map(|l| l.split_once("id ").map(|(_, r)| r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect()))
+                .collect();
+            let calls: Vec<(String, serde_json::Value)> = ids.into_iter().map(|id| ("bash_background".to_string(), json!({ "action": "stop", "id": id }))).collect();
+            if !calls.is_empty() {
+                return Some(Turn { text: "停掉在跑的。".into(), calls, ..Default::default() });
+            }
+        }
+        return Some(Turn::text("（模拟）在跑的后台命令都停了。"));
+    }
+    if !(q.contains("网页") && can("write_file")) {
+        return None;
+    }
+    if got("write_file").is_none() {
+        return Some(Turn { text: "先写一页。".into(), calls: vec![("write_file".into(), json!({ "path": "index.html", "content": PAGE_HTML }))], ..Default::default() });
+    }
+    let Some(started) = got("bash_background") else {
+        return Some(Turn::call("bash_background", json!({ "action": "start", "name": "dev", "keep": true, "command": "python3 -m http.server 0 --bind 127.0.0.1" })));
+    };
+    let Some(url) = crate::project::background::local_url(&started) else {
+        return Some(Turn::text(format!("（模拟）dev server 没给出地址：{}", started.lines().next().unwrap_or(""))));
+    };
+    if can("page_screenshot") && got("page_screenshot").is_none() {
+        return Some(Turn::call("page_screenshot", json!({ "url": url, "width": 800, "height": 500 })));
+    }
+    if got("deliver").is_none() {
+        return Some(Turn::call("deliver", json!({ "kind": "page", "title": "（模拟）一个小网页", "summary": "index.html，本机的 dev server 留着", "url": url })));
+    }
+    Some(Turn::text(format!("（模拟）做了 index.html，dev server 留在 {url}；点下面的卡在预览窗里看。不要了就说「停掉」，或者点对话顶上的停。")))
+}
+
 /// 模拟的「工」写的：数一段话有几个词
 pub const COUNT_PY: &str = "\"\"\"（模拟）数一段话有几个词。\"\"\"\n\n\ndef count(text):\n    return len(text.split())\n";
 /// 模拟的「工」写的测试：直接跑
@@ -304,6 +355,7 @@ pub fn brain() -> Brain {
             .or_else(|| handoff_turn(req, &done))
             .or_else(|| crew_turn(req, &done))
             .or_else(|| work_turn(req, &done))
+            .or_else(|| page_turn(req, &done))
         {
             return t;
         }

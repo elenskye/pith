@@ -603,7 +603,19 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
         </p>
       )}
       {b.mock && <span className="mock-note">模拟</span>}
-      {b.delivery && (
+      {b.delivery?.kind === "page" && b.delivery.url && (
+        <article className="pith-deliver is-page">
+          <div>
+            <b className="pith-deliver-title">{b.delivery.title}</b>
+            <p className="pith-deliver-desc">{b.delivery.desc}</p>
+            <p className="pith-deliver-meta num">{b.delivery.url}</p>
+          </div>
+          <button className="pith-link act" onClick={() => void api.previewOpen(b.delivery!.url!).catch((e) => nav.say(String(e)))}>
+            预览 →
+          </button>
+        </article>
+      )}
+      {b.delivery && b.delivery.kind !== "page" && (
         <article className={`pith-deliver ${saved.data ? "is-saved" : ""}`}>
           <span className="deliver-grow">
             <Stage stage={0} className="g1" />

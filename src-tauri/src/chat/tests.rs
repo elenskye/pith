@@ -178,7 +178,7 @@ fn reply_body_has_paragraphs_cards_and_the_transcript() {
         steps: vec![Step::new("think", "想了想")],
         asks: vec![Asked { card: AskCard::parse(&json!({ "question": "先看哪一个？", "options": ["斯密"] })).unwrap(), call_id: "c1".into(), answer: None, retired: false }],
         waiting: true,
-        delivery: Some(Delivery { kind: "concept".into(), title: "分工".into(), desc: "一句话".into(), body: String::new() }),
+        delivery: Some(Delivery { kind: "concept".into(), title: "分工".into(), desc: "一句话".into(), body: String::new(), url: String::new() }),
         ending: Ending::Asked,
         cost_usd: 0.012,
         ..Default::default()

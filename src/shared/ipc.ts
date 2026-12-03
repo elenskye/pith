@@ -1589,7 +1589,8 @@ export type ChatCite = {
   /** 出自种进知识库的本机文件（1.3.0 第 3 期）：「打开原文件」 */
   openFile?: boolean;
 };
-export type ChatDelivery = { kind: string; title: string; desc: string; meta: string; kb: { uid: string; name: string } | null; body?: string };
+/** kind=page（2.0.0 第 8 期）：url 是本机网址，点开是预览窗，不「存进」 */
+export type ChatDelivery = { kind: string; title: string; desc: string; meta: string; kb: { uid: string; name: string } | null; body?: string; url?: string | null };
 /** 交接单的卡（2.0.0 第 3 期，project/handoff.rs）：handoff 交出去了（编号、标题、文件夹）；takeover 接回来（报告种进了哪个库、交回的文件） */
 export type ChatTask = {
   kind: "handoff" | "takeover";
@@ -1687,6 +1688,20 @@ export type ProjectKind = { id: string; name: string; line: string; git: boolean
 export type ProjectSetup = { kinds: ProjectKind[]; home: string; homeSet: boolean; snapshots: boolean };
 export type ProjectCreated = { project: Project; how: "initialized" | "attached" | "relinked"; wrote: string[]; git: boolean | null };
 export type ProjectPatch = Partial<{ name: string; slug: string; kind: string; kbs: string[]; preset: string; suggestHandoff: boolean }>;
+/** 项目的后台命令（2.0.0 第 8 期，project/background.rs）：keep 是留着的 dev server（退出 Pith 才停） */
+export type BackgroundInfo = {
+  id: string;
+  name: string;
+  command: string;
+  keep: boolean;
+  status: "running" | "exited" | "stopped";
+  exitCode: number | null;
+  url: string | null;
+  port: number | null;
+  startedAt: number;
+};
+/** 提示词（2.0.0 第 8 期，prompts.rs） */
+export type Prompt = { uid: string; name: string; body: string; updatedAt: string };
 /** 斜杠命令（Pith 自己的）：这一句前面加一段固定的指示 */
 export type ChatCommand = "init" | "handoff" | "takeover" | "organize" | (string & {});
 
@@ -1892,6 +1907,19 @@ export const api = {
   projectReveal: (uid: string, path: string) => invoke<void>("project_reveal", { uid, path }),
   /** 暂存箱（inbox/）里有几份 */
   projectInbox: (uid: string) => invoke<number>("project_inbox", { uid }),
+  /** 项目的后台命令（对话顶上的小标记）；变了发 `pith:background`（项目的 uid） */
+  projectBackground: (project: string) => invoke<BackgroundInfo[]>("project_background", { project }),
+  projectBackgroundStop: (id: string) => invoke<void>("project_background_stop", { id }),
+  /** 预览窗（只开本机地址） */
+  previewOpen: (url: string) => invoke<void>("preview_open", { url }),
+  previewBrowser: (url: string) => invoke<void>("preview_browser", { url }),
+  /** 预览窗里：挡外网的规则装好了才放 iframe */
+  previewGuard: () => invoke<void>("preview_guard"),
+  promptList: () => invoke<Prompt[]>("prompt_list"),
+  /** name 空着：取正文第一行 */
+  promptSave: (name: string, body: string) => invoke<Prompt>("prompt_save", { name, body }),
+  promptUpdate: (uid: string, name: string | null, body: string | null) => invoke<Prompt>("prompt_update", { uid, name, body }),
+  promptDelete: (uid: string) => invoke<void>("prompt_delete", { uid }),
   kbPlantFiles: (kb: string | null, paths: string[]) => invoke<KbFilePlanted[]>("kb_plant_files", { kb, paths }),
   /** 种一个网址进知识库（网页快照）：以前种过、存过同一个网址就重抓、更新同一份。返回（材料, 是不是更新了以前的） */
   kbPlantUrl: (kb: string | null, url: string) => invoke<[Material, boolean]>("kb_plant_url", { kb, url }),

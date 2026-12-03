@@ -4,7 +4,7 @@
 // 单子放在 body 上，和别的弹出层同一套定位（useAnchoredPop）：首页往下开、对话里往上开，放不下就翻过去，高出来的自己滚。
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Inbox } from "lucide-react";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { api, type ChatCommand, type Project, type SkillId } from "@/shared/ipc";
@@ -51,6 +51,7 @@ export function Composer({
   /** 不点名角色时用谁（Code 类项目的新对话是「编码」，2.0.0 第 7 期） */
   baseRole?: string;
 }) {
+  const qc = useQueryClient();
   const [text, setText] = useState("");
   const [skill, setSkill] = useState<SkillId | null>(null);
   const [command, setCommand] = useState<ChatCommand | null>(null);
@@ -75,16 +76,21 @@ export function Composer({
   const prefer = wrap.current?.closest(".home") ? "down" : "up";
   const pos = useAnchoredPop({ open: !!menu && presence.mounted, anchor: wrap, pop: menuRef, minWidth: 280, maxHeight: 340, prefer, align: "end", gap: 8, measure: menu });
   const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList });
+  // 提示词（2.0.0 第 8 期）：`/` 单子里命令后面；选了填进输入框。输入框里有字时最后一行「存成提示词」
+  const prompts = useQuery({ queryKey: ["prompts"], queryFn: api.promptList, enabled: allowSkill });
+  const promptList = allowSkill ? (prompts.data ?? []) : [];
+  const canSave = allowSkill && text.trim().length > 0;
   const kbList = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
   // 项目的暂存箱有东西：输入框上一个小标记（图形加数字），点了填上 /organize
   const inbox = useQuery({ queryKey: ["projectInbox", project?.uid], queryFn: () => api.projectInbox(project!.uid), enabled: !!project && !project.missing, refetchInterval: 5000 });
 
   useEffect(() => onTyping?.(text.length > 0 || !!skill || !!command), [text, skill, command, onTyping]);
-  // 设置 › 角色的「和它开始对话」
+  // 设置 › 角色的「和它开始对话」；⌘K 里选了提示词（text，2.0.0 第 8 期）
   useEffect(() => {
     const on = (e: Event) => {
-      const r = (e as CustomEvent<{ role: string }>).detail.role;
-      setRole(r === baseRole ? null : r);
+      const d = (e as CustomEvent<{ role?: string; text?: string }>).detail;
+      if (d.role) setRole(d.role === baseRole ? null : d.role);
+      if (typeof d.text === "string") setText(d.text);
       ref.current?.focus();
     };
     window.addEventListener("pith:compose", on);
@@ -98,9 +104,17 @@ export function Composer({
     return () => window.removeEventListener("mousedown", off);
   }, [menu]);
 
-  const options = menu === "/" ? SKILLS.length + files.length + commands.length : menu === "@" ? (roles.data?.length ?? 0) : menu === "#" ? (kbList.data?.length ?? 0) : 0;
+  const fixed = SKILLS.length + files.length + commands.length;
+  const options = menu === "/" ? fixed + promptList.length + (canSave ? 1 : 0) : menu === "@" ? (roles.data?.length ?? 0) : menu === "#" ? (kbList.data?.length ?? 0) : 0;
   const pick = (i: number) => {
-    if (menu === "/" && i >= SKILLS.length + files.length) {
+    if (menu === "/" && i >= fixed + promptList.length) {
+      void api
+        .promptSave("", text)
+        .then(() => qc.invalidateQueries({ queryKey: ["prompts"] }))
+        .catch((e) => console.error(e));
+    } else if (menu === "/" && i >= fixed) {
+      setText(promptList[i - fixed].body);
+    } else if (menu === "/" && i >= SKILLS.length + files.length) {
       setCommand(commands[i - SKILLS.length - files.length].id);
       setSkill(null);
     } else if (menu === "/" && i >= SKILLS.length) {
@@ -319,6 +333,21 @@ export function Composer({
                     </button>
                   );
                 })}
+                {(promptList.length > 0 || canSave) && <p>提示词</p>}
+                {promptList.map((p, j) => {
+                  const i = fixed + j;
+                  return (
+                    <button key={p.uid} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)} title={p.body}>
+                      <span className="t">{p.name}</span>
+                    </button>
+                  );
+                })}
+                {canSave && (
+                  <button className={fixed + promptList.length === active ? "is-active" : ""} onMouseEnter={() => setActive(fixed + promptList.length)} onClick={() => pick(fixed + promptList.length)}>
+                    <span className="k">＋</span>
+                    存成提示词
+                  </button>
+                )}
               </>
             )}
             {show === "@" && (

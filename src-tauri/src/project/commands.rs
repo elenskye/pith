@@ -190,3 +190,17 @@ pub fn project_undo(
         }
     }
 }
+
+/// 一个项目的后台命令（项目对话顶上的小标记：留着的 dev server、这一回起的，2.0.0 第 8 期）
+#[tauri::command]
+pub fn project_background(project: String) -> Vec<super::background::Info> {
+    super::background::list(&project).iter().map(|b| b.info()).collect()
+}
+
+/// 点了停
+#[tauri::command]
+pub fn project_background_stop(id: String) -> Result<(), String> {
+    let b = super::background::get(&id).ok_or("这个后台命令不在了。")?;
+    super::background::stop_and_wait(&b);
+    Ok(())
+}
