@@ -196,7 +196,11 @@ pub fn propose(root: &Path, input: &Value) -> Result<super::handoff::Said, Strin
         if replaces { "换掉现有的那一份" } else { "新的一份" }
     );
     let card = serde_json::json!({ "name": d.name, "description": d.description, "body": d.body, "path": path, "replaces": replaces });
-    Ok(super::handoff::Said { text, card: Some(card) })
+    Ok(super::handoff::Said {
+        text,
+        card: Some(card),
+        ..Default::default()
+    })
 }
 
 /// 对话里那张提议卡上点了「存」：找到那条消息的卡、写进这段对话所属项目的文件夹，卡上记下存在哪

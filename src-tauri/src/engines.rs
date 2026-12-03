@@ -2,7 +2,9 @@
 //! （agent-engine，`engine-core` 的 runtime）。启动后第一次用到时读一次 `engine tools`，读成了这次启动就用它：重装 `engine` 以后
 //! 重开 Pith 就有新工具，Pith 不用改。没读成（没装、太旧、卡住）不记死，过 [`RETRY`] 再试，装好以后下一句话就有。
 //!
-//! - **给哪些**：清单里**不改文件、不出新文件**的（`effects.writes = none`），按引擎分组（`plugin`）。网页引擎不给：
+//! - **给哪些**：清单里的工具按引擎分组（`plugin`）。**出新文件**的（`effects.writes = new_bytes`，`Tool::writes`）只给项目里的
+//!   主对话（2.0.0 第 6 期）：交回的文件 Pith 写进项目（默认换掉原文件，`save_as` 另存；原文件不在项目里的存进主文件夹），
+//!   改之前拍快照、能撤销；要「每次问」的（`pdf_redact`）先弹「允许 / 不要」。网页引擎不给：
 //!   Pith 自己的「联网」插件（`web_search`、`web_fetch`、`web_find`）存快照、给段落编号，同名的引擎工具让给它。
 //!   花钱的只给 Pith 会算钱的那一个（`pdf_mathpix`，过月上限），只在正式版给，子代理不给；引擎以后出的别的花钱工具
 //!   先不给，免得绕过月上限。`engine` 没装、太旧、读不出清单：对话里没有引擎工具（`Catalog::problem` 说为什么），
@@ -46,12 +48,30 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(600);
 const PDF_NOTE: &str = "file 写文献库里 PDF 的编号，如 PDF-12（library_search、library_item 给的）；知识库里的本机 PDF 写 FILE-3（kb_search 给的）。";
 const FILE_NOTE: &str = "file 写知识库里本机文件的编号，如 FILE-3（kb_search、kb_read 给的）。";
 
-/// 一次工具调用交回的：给模型看的文字、页图
+/// 一次工具调用交回的：给模型看的文字、页图、出的新文件
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Said {
     pub text: String,
     pub images: Vec<Image>,
+    /// 出新文件的工具交回的文件（还没写进项目：调用方照 `source`、`save_as` 放）
+    pub outputs: Vec<Output>,
+    /// 改的是哪个文件（`file` 换成的真路径）
+    pub source: Option<PathBuf>,
+    /// 模型写的另存路径（`save_as`）
+    pub save_as: Option<String>,
 }
+
+/// 出新文件的工具交回的一份
+#[derive(Clone, Debug, PartialEq)]
+pub struct Output {
+    pub filename: String,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// 出新文件的工具，Pith 在参数里多加的一项（交给引擎之前拿掉）
+pub const SAVE_AS: &str = "save_as";
+const WRITE_NOTE: &str = "交回的文件 Pith 直接写进项目：默认换掉原文件（file 写项目里的相对路径），save_as 写项目里的另一个相对路径就另存；原文件不在项目里（文献库、知识库的）的存进主文件夹。改了能撤销这一回。";
 
 /// 给模型的一个引擎工具
 #[derive(Clone, Debug)]
@@ -61,8 +81,10 @@ pub struct Tool {
     pub plugin: String,
     /// 覆盖过的说明和参数
     pub spec: ToolSpec,
-    /// 不花钱：一批里并行跑、子代理也能用
+    /// 不花钱、不出新文件：一批里并行跑、子代理也能用
     pub read_only: bool,
+    /// 出新文件（只给项目里的主对话）
+    pub writes: bool,
 }
 
 impl Tool {
@@ -97,15 +119,29 @@ impl Catalog {
         for t in &manifest.tools {
             let s = &t.spec;
             let metered = matches!(s.cost, Cost::Metered { .. });
-            let off = OFF_ENGINES.contains(&t.engine.as_str()) || s.effects.writes != Writes::None || (metered && !(real && METERED.contains(&s.name.as_str())));
+            let off = OFF_ENGINES.contains(&t.engine.as_str())
+                || (metered && !(real && METERED.contains(&s.name.as_str())));
             if off {
                 o.insert(s.name.clone(), Override { disabled: true, ..Default::default() });
                 continue;
             }
             let mut change = Override::default();
-            if s.params.pointer("/properties/file").is_some() {
-                let note = if t.engine == "pdf" { PDF_NOTE } else { FILE_NOTE };
+            if s.params.pointer("/properties/file").is_some()
+                || s.params.pointer("/properties/files").is_some()
+            {
+                let note = if t.engine == "pdf" {
+                    PDF_NOTE
+                } else {
+                    FILE_NOTE
+                };
                 change.description = Some(format!("{} {note}", s.description));
+            }
+            if s.effects.writes != Writes::None {
+                let base = change
+                    .description
+                    .take()
+                    .unwrap_or_else(|| s.description.clone());
+                change.description = Some(format!("{base} {WRITE_NOTE}"));
             }
             match s.name.as_str() {
                 "pdf_read" => {
@@ -133,8 +169,15 @@ impl Catalog {
             .into_iter()
             .filter_map(|spec| {
                 let engine = manifest.get(&spec.name)?.engine.clone();
-                let read_only = !matches!(spec.cost, Cost::Metered { .. });
-                Some(Tool { plugin: plugin(&engine), engine, spec, read_only })
+                let writes = spec.effects.writes != Writes::None;
+                let read_only = !matches!(spec.cost, Cost::Metered { .. }) && !writes;
+                Some(Tool {
+                    plugin: plugin(&engine),
+                    engine,
+                    spec,
+                    read_only,
+                    writes,
+                })
             })
             .collect();
         Ok(Catalog { engine, version: Some(manifest.version.clone()), tools, overrides: o, problem: None })
@@ -154,6 +197,11 @@ impl Catalog {
                 }
             }
             return (format!("按原文件物理页读取文字（扫描页在本机识别成字；这个模型看不了图，不附页图）。要精确找一句话用 pdf_find。{PDF_NOTE}"), params);
+        }
+        if t.writes
+            && let Some(props) = params.get_mut("properties").and_then(Value::as_object_mut)
+        {
+            props.insert(SAVE_AS.into(), json!({ "type": "string", "description": "另存到项目里的这个相对路径（不写：换掉原文件；没有原文件的存进主文件夹）" }));
         }
         (t.spec.description.clone(), params)
     }
@@ -243,15 +291,37 @@ impl Caller<'_> {
             return Err("这个模型看不了图，没有 pdf_render。用 pdf_read 读字。".into());
         }
         let mut input = input.clone();
-        if name == "pdf_read" && !vision && let Some(o) = input.as_object_mut() {
+        let save_as = if tool.writes {
+            input
+                .as_object_mut()
+                .and_then(|o| o.remove(SAVE_AS))
+                .and_then(|v| {
+                    v.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+        } else {
+            None
+        };
+        if name == "pdf_read"
+            && !vision
+            && let Some(o) = input.as_object_mut()
+        {
             o.insert("images".into(), json!(false));
             o.insert("max_images".into(), json!(0));
         }
         // 编号换成真路径，只放行这几个
         let mut files: Vec<(String, PathBuf)> = Vec::new();
         if let Some(o) = input.as_object_mut() {
-            for key in ["file", "files"] {
-                let Some(v) = o.get_mut(key) else { continue };
+            // 文件参数：file、files；pdf_edit 的附加 PDF（sources）、word_create 的模板（template）
+            let keys: &[&str] = match name {
+                "pdf_edit" => &["file", "files", "sources"],
+                "word_create" => &["template"],
+                _ => &["file", "files"],
+            };
+            for key in keys {
+                let Some(v) = o.get_mut(*key) else { continue };
                 let ids: Vec<&mut Value> = match v {
                     Value::Array(a) => a.iter_mut().collect(),
                     one => vec![one],
@@ -272,7 +342,22 @@ impl Caller<'_> {
             ..Default::default()
         };
         let mut yes = false;
-        if tool.engine == "pdf" && !tool.read_only {
+        // 每次都要问的（永久涂黑）：先问站主
+        if tool.spec.confirm == engine_core::tool::Confirm::Always {
+            let label = files.first().map(|(id, _)| id.as_str()).unwrap_or("文件");
+            let card = crate::harness::AskCard::confirm(
+                "确认",
+                &format!(
+                    "{name} 要改 {label}：这一步改了的内容在新文件里救不回来（项目里换掉的原文件能撤销这一回）。"
+                ),
+                &[("允许", "照这样做"), ("不要", "不做")],
+            );
+            if !confirm(&card) {
+                return Err(format!("站主没让做 {name}，没有调。"));
+            }
+            yes = true;
+        }
+        if tool.engine == "pdf" && matches!(tool.spec.cost, Cost::Metered { .. }) {
             let pair = (self.mathpix)().ok_or("没填 Mathpix 的密钥（设置 › API 接口）。扫描页已经在本机识别过了，先用 pdf_read 读字。")?;
             let (id, key) = pair.split_once(':').ok_or("Mathpix 的密钥不完整（设置 › API 接口）。")?;
             context.keys.insert("mathpix_app_id".into(), Zeroizing::new(id.trim().to_string()));
@@ -320,7 +405,18 @@ impl Caller<'_> {
         let label = files.first().map(|(id, _)| id.clone()).unwrap_or_else(|| "PDF".into());
         let mut text = back_to_ids(&done.text, &files);
         let mut images = Vec::new();
+        let mut outputs = Vec::new();
         for a in &done.attachments {
+            if tool.writes {
+                let bytes =
+                    std::fs::read(&a.path).map_err(|e| format!("引擎交回的文件读不了：{e}"))?;
+                outputs.push(Output {
+                    filename: a.filename().to_string(),
+                    mime_type: a.mime_type.clone(),
+                    bytes,
+                });
+                continue;
+            }
             match a.mime_type.as_str() {
                 m @ ("image/jpeg" | "image/png") if vision => {
                     let bytes = std::fs::read(&a.path).map_err(|e| format!("页图读不了：{e}"))?;
@@ -338,7 +434,18 @@ impl Caller<'_> {
         if let Some(next) = &done.next {
             text.push_str(&format!("\n\n（没读完：接着读把这些参数加进去再调一次 {name}：{}）", back_to_ids(&next.to_string(), &files)));
         }
-        Ok(Said { text, images })
+        let source = input
+            .get("file")
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .filter(|_| tool.writes);
+        Ok(Said {
+            text,
+            images,
+            outputs,
+            source,
+            save_as,
+        })
     }
 }
 
@@ -457,8 +564,9 @@ mod tests {
     }
 
     #[test]
-    fn only_tools_pith_can_bill_or_that_change_nothing_are_offered() {
-        let metered = json!({ "kind": "metered", "service": "X", "unit": "page", "usd_per_unit": 0.01 });
+    fn only_tools_pith_can_bill_are_offered_and_writers_are_marked() {
+        let metered =
+            json!({ "kind": "metered", "service": "X", "unit": "page", "usd_per_unit": 0.01 });
         let m = Manifest {
             version: "9.9.9".into(),
             features: Map::new(),
@@ -472,10 +580,35 @@ mod tests {
             ],
             skipped: Vec::new(),
         };
-        let names = |real| Catalog::from_manifest(None, &m, real).unwrap().tools.iter().map(|t| t.name().to_string()).collect::<Vec<_>>();
-        // 新引擎的只读工具自动出现；它的花钱工具、改文件的、网页的不给
-        assert_eq!(names(true), ["pdf_info", "pdf_mathpix", "ppt_read"]);
-        assert_eq!(names(false), ["pdf_info", "ppt_read"]);
+        let names = |real| {
+            Catalog::from_manifest(None, &m, real)
+                .unwrap()
+                .tools
+                .iter()
+                .map(|t| t.name().to_string())
+                .collect::<Vec<_>>()
+        };
+        // 新引擎的只读工具自动出现；它的花钱工具、网页的不给；出新文件的标出来（只给项目里的主对话，`Toolbox`）
+        assert_eq!(
+            names(true),
+            ["pdf_info", "pdf_mathpix", "word_edit", "ppt_read"]
+        );
+        assert_eq!(names(false), ["pdf_info", "word_edit", "ppt_read"]);
+        let c = Catalog::from_manifest(None, &m, false).unwrap();
+        let w = c.get("word_edit").unwrap();
+        assert!(w.writes && !w.read_only && w.spec.description.contains("写进项目"));
+        assert!(
+            c.for_model(w, true)
+                .1
+                .pointer("/properties/save_as")
+                .is_some()
+        );
+        assert!(
+            c.for_model(c.get("pdf_info").unwrap(), true)
+                .1
+                .pointer("/properties/save_as")
+                .is_none()
+        );
     }
 
     #[test]

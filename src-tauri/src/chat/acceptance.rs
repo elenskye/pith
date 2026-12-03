@@ -164,6 +164,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
         files: None,
         skills: Vec::new(),
         gate: None,
+        undo: None,
     };
     let sink = |e: Event| {
         if let Event::Step(s) = e {

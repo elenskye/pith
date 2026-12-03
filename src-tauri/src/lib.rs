@@ -849,6 +849,8 @@ pub fn run() {
             if agent::official() {
                 std::thread::spawn(agent::secret::warm);
             }
+            // 项目里的命令用站主登录 shell 的环境：先在后台读一次（2.0.0 第 6 期）
+            project::sandbox::warm();
             // 事实调查：DeepSeek、Tavily 的密钥，后台进行中的调查
             research::commands::manage(app);
             // 概念研究：后台进行中的研究、待确认的解析
@@ -1017,6 +1019,7 @@ pub fn run() {
             project::commands::project_folder_set,
             project::commands::project_reveal,
             project::commands::project_inbox,
+            project::commands::project_undo,
             kb::commands::kb_list,
             kb::commands::kb_create,
             kb::commands::kb_update,

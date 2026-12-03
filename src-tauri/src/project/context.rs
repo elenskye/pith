@@ -47,12 +47,11 @@ pub fn system_block(p: &Project, kinds: &[Kind]) -> String {
         s.push_str(&format!("\n- 挂的文件夹：{}（{}）", f.path, if f.writable { "能改" } else { "只读" }));
     }
     s.push_str("\n\n项目里的规矩、交接、计划都在文件夹里（CLAUDE.md、HANDOFF.md、ROADMAP.md、docs/decisions/、skills/），对话不落在文件夹里。");
-    s.push_str("你能读项目里的文件（list_directory、read_file、find_files、search_text；路径写相对主文件夹的，挂的文件夹写完整路径；引擎工具的 file 也能这样写），还不能改。暂存箱（inbox/）里的资料用 inbox_list、inbox_plant 种进知识库（站主说了才整理）。");
-    // 第 6 期有了改文件的工具以后，这里只提议重活
+    s.push_str("你能读、改项目里的文件（list_directory、read_file、find_files、search_text、read_notebook；write_file、改几处的工具；路径写相对主文件夹的，挂的文件夹写完整路径；引擎工具的 file 也能这样写，改 Word、PDF 的引擎工具交回的文件直接写进项目），能用 bash_run 在沙箱里跑命令（脚本、装依赖、测试、git add 加 git commit；不推送、不改历史）。这一回改的文件站主在回答下面点「撤销」就回去；站主说「撤销这一回」用 undo_round。只读的文件夹、项目以外的文件不改。暂存箱（inbox/）里的资料用 inbox_list、inbox_plant 种进知识库（站主说了才整理）。");
     if p.suggest_handoff {
-        s.push_str("要改项目文件、要跑命令、要很久的活，先用 ask_user 一张卡提议交给外面的 Agent（选项如「交给 Claude Code」「先在这里说说」）；站主点了再照 /handoff 的做法调 handoff_write。");
+        s.push_str("要很久、要大改很多文件的重活，先用 ask_user 一张卡提议交给外面的 Agent（选项如「交给 Claude Code」「在这里做」）；站主点了再照 /handoff 的做法调 handoff_write。");
     } else {
-        s.push_str("要改项目文件的活，说清楚怎么做，交给站主；站主说交接再调 handoff_write。");
+        s.push_str("站主说交接再调 handoff_write。");
     }
     match rules(Path::new(&p.root)) {
         Some((name, text)) => s.push_str(&format!("\n\n项目的规矩（主文件夹里的 {name}，照着做；和 Pith 的规矩冲突时照 Pith 的）：\n\n{}", text.trim())),

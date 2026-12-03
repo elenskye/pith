@@ -58,8 +58,23 @@ impl Files {
     pub fn of(p: &Project) -> Result<Files, String> {
         let root = Path::new(&p.root).canonicalize().map_err(|_| format!("项目「{}」的主文件夹 {} 不在了。", p.name, p.root))?;
         let mut folders = vec![(root.clone(), true)];
-        folders.extend(p.folders.iter().filter_map(|f| Path::new(&f.path).canonicalize().ok().map(|x| (x, f.writable))));
-        Ok(Files { root, folders, reads: Mutex::new(HashMap::new()) })
+        folders.extend(p.folders.iter().filter_map(|f| {
+            Path::new(&f.path)
+                .canonicalize()
+                .ok()
+                .map(|x| (x, f.writable))
+        }));
+        Ok(Files::new(folders))
+    }
+
+    /// 已经是真身的文件夹（第一个是主文件夹）
+    pub fn new(folders: Vec<(PathBuf, bool)>) -> Files {
+        let root = folders.first().map(|f| f.0.clone()).unwrap_or_default();
+        Files {
+            root,
+            folders,
+            reads: Mutex::new(HashMap::new()),
+        }
     }
 
     /// 在项目的哪个文件夹里（真身）

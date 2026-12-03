@@ -2,6 +2,8 @@
 //! 再做一张交付卡、最后写回答，回答里引用知识库找到的前两段（`[P123]`，程序换成 [1]），说清楚这是模拟的。
 //! 站主用了 `/init`（2.0.0 第 2 期）：先一张 ASK 卡问类型（第 5 期起两题、带预览，答了同一回接着做），答了调 `project_init`（默认位置、短名带时刻），再说一句起好了。
 //! `/handoff`（第 3 期）：读 `HANDOFF.md` → `handoff_write`（原样加一行）→ 说一句；`/takeover`：`takeover_read` → 每条「看不出（模拟）」。
+//! 项目里说「写个脚本……」（第 6 期）：看 `data/` → `write_file` 写 `merge.sh`（把 data/ 里的 CSV 合成 `merged.csv`）→ `bash_run` 跑一遍 → 说一句；
+//! 说「撤销……」：`undo_round` → 说一句。
 //! 正式版、`PITH_REAL_MODEL=1` 用不到它。
 
 use serde_json::json;
@@ -172,6 +174,60 @@ fn organize_turn(done: &[(String, String)]) -> Turn {
     Turn::text(format!("（模拟）整理完了，{} 份：\n{}", lines.len(), lines.join("\n")))
 }
 
+/// 模拟写的脚本：data/ 里的 CSV 合成 merged.csv，表头只留一份
+pub const MERGE_SCRIPT: &str = "#!/bin/sh\n# 模拟：把 data/ 里的 CSV 合成 merged.csv（表头只留第一份的）\nset -e\nout=merged.csv\n: > \"$out\"\nfirst=1\nfor f in data/*.csv; do\n  [ -e \"$f\" ] || continue\n  if [ \"$first\" = 1 ]; then cat \"$f\" >> \"$out\"; first=0; else tail -n +2 \"$f\" >> \"$out\"; fi\ndone\necho \"合并了 $(ls data/*.csv 2>/dev/null | wc -l | tr -d ' ') 张表，$(wc -l < \"$out\" | tr -d ' ') 行\"\n";
+
+/// 项目里改文件、跑命令、撤销（第 6 期）
+fn work_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
+    let q = question(req);
+    let can = |name: &str| req.tools.iter().any(|t| t.name == name);
+    let got = |name: &str| {
+        done.iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, r)| r.clone())
+    };
+    if q.contains("撤销") && can("undo_round") {
+        return Some(match got("undo_round") {
+            None => Turn::call("undo_round", json!({})),
+            Some(r) => Turn::text(format!("（模拟）{r}")),
+        });
+    }
+    if !(q.contains("脚本") && can("bash_run") && can("write_file")) {
+        return None;
+    }
+    if got("list_directory").is_none() {
+        return Some(Turn {
+            text: "我先看看 data/ 里有什么。".into(),
+            calls: vec![("list_directory".into(), json!({ "path": "data" }))],
+            ..Default::default()
+        });
+    }
+    if got("write_file").is_none() {
+        return Some(Turn {
+            text: "写一个合并的脚本。".into(),
+            calls: vec![(
+                "write_file".into(),
+                json!({ "path": "merge.sh", "content": MERGE_SCRIPT }),
+            )],
+            ..Default::default()
+        });
+    }
+    let Some(ran) = got("bash_run") else {
+        return Some(Turn::call("bash_run", json!({ "command": "sh merge.sh" })));
+    };
+    let last = ran
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Some(Turn::text(format!(
+        "（模拟）写了 merge.sh，跑了一遍：{last}。结果在 merged.csv；回答下面点「撤销」能回到写之前。"
+    )))
+}
+
 pub fn brain() -> Brain {
     Box::new(|req: &Request| {
         let q = question(req);
@@ -179,7 +235,10 @@ pub fn brain() -> Brain {
         if req.no_tools {
             return Turn::text("（模拟）先写到这里。");
         }
-        if let Some(t) = init_turn(req, &done).or_else(|| handoff_turn(req, &done)) {
+        if let Some(t) = init_turn(req, &done)
+            .or_else(|| handoff_turn(req, &done))
+            .or_else(|| work_turn(req, &done))
+        {
             return t;
         }
         let has = |name: &str| done.iter().any(|(n, _)| n == name);

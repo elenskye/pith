@@ -56,7 +56,13 @@ pub trait Env: Send + Sync {
         all.iter().find(|s| s.name == name.trim()).map(crate::plugins::render).ok_or_else(|| format!("没有叫 {} 的技能。名录里有：{}", name.trim(), all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join("、")))
     }
     /// 项目里的工具（2.0.0 第 3 期起，`crate::project`）：读、列、找、搜、交出去、接回来。交回给模型看的文字和回答下面的卡
-    fn project(&self, _name: &str, _input: &Value) -> Result<crate::project::handoff::Said, String> {
+    /// `vision`：这个模型能不能看图（`read_notebook` 的图）
+    fn project(
+        &self,
+        _name: &str,
+        _input: &Value,
+        _vision: bool,
+    ) -> Result<crate::project::handoff::Said, String> {
         Err("这段对话不在项目里。".into())
     }
 }
@@ -400,6 +406,87 @@ pub static TOOLS: &[Tool] = &[
         }, "required": ["name", "description", "body"] }),
         read_only: false,
     },
+    // 改文件、跑命令、撤销（2.0.0 第 6 期，`crate::project::{write, v4a, shell, notebook, undo}`）：改的都能撤销这一回
+    Tool {
+        plugin: "project",
+        name: "read_notebook",
+        description: "读项目里的 Jupyter Notebook（.ipynb）：每个单元的代码或文字和输出（文字、出错）；输出里的图给能看图的模型附上（一次最多 6 张）。cells 写单元号：3、1-10、5-。要改 Notebook 用 read_file 读原文、用改文件的工具改 JSON。",
+        schema: || {
+            json!({ "type": "object", "properties": {
+            "path": { "type": "string", "description": ".ipynb 文件：相对主文件夹的路径" },
+            "cells": { "type": "string", "description": "单元号范围，不写是全部" }
+        }, "required": ["path"] })
+        },
+        read_only: true,
+    },
+    Tool {
+        plugin: "project",
+        name: "write_file",
+        description: "写一个文件的全文（新建，或整个换掉）。换掉已有的文件之前，这段对话里要先用 read_file 读过、读过以后它没变；只改几处用改几处的工具。只写项目里能改的文件夹，不写 .git；项目外的文件不改（改好的内容写在回答里给站主看）。改了能撤销这一回。",
+        schema: || {
+            json!({ "type": "object", "properties": {
+            "path": { "type": "string", "description": "相对主文件夹的路径（挂的文件夹写完整路径）；中间的文件夹没有会建" },
+            "content": { "type": "string", "description": "整份文件的内容" }
+        }, "required": ["path", "content"] })
+        },
+        read_only: false,
+    },
+    Tool {
+        plugin: "project",
+        name: "write_patch",
+        description: "改文件里的几处：每处给 path、old_text（文件里原样的一段，要唯一；多带几行）、new_text，replace_all 为 true 时换掉所有相同的。一批要么全改、要么一处都不改；找不到时给最像的几行。新建文件用 write_file。改了能撤销这一回。",
+        schema: || {
+            json!({ "type": "object", "properties": {
+            "edits": { "type": "array", "maxItems": 50, "items": { "type": "object", "properties": {
+                "path": { "type": "string" },
+                "old_text": { "type": "string" },
+                "new_text": { "type": "string" },
+                "replace_all": { "type": "boolean" }
+            }, "required": ["path", "old_text", "new_text"] } }
+        }, "required": ["edits"] })
+        },
+        read_only: false,
+    },
+    Tool {
+        plugin: "project",
+        name: "apply_patch",
+        description: "用 V4A 补丁改项目里的文件：*** Begin Patch 开头、*** End Patch 结尾；*** Add File: 路径（每行 + 开头）、*** Update File: 路径（可带 *** Move to:，@@ 一行定位，空格、-、+ 开头的行）、*** Delete File: 路径。整份要么全改、要么一处都不改。只改项目里能改的文件夹，不改 .git；.gitignore 里的文件不删。改了能撤销这一回。",
+        schema: || {
+            json!({ "type": "object", "properties": {
+            "patch": { "type": "string", "description": "整份补丁" }
+        }, "required": ["patch"] })
+        },
+        read_only: false,
+    },
+    Tool {
+        plugin: "project",
+        name: "bash_run",
+        description: "在项目里跑一条命令（/bin/sh -c，工作目录默认主文件夹）：跑脚本、装依赖、构建、测试、`git add` 加 `git commit`。在沙箱里：只能写项目里能改的文件夹和临时目录；Pith 的数据、Zotero、别的项目、.git（只做 git add、git commit 的那一条除外）、推送用的凭据都碰不到。要写别处会被挡，Pith 问站主能不能出沙箱跑。推送、改历史（push、reset --hard、rebase、commit --amend……）不让做。删整个项目、删 .git、删 .gitignore 里的文件先问站主。没有输入（不能交互）；超时默认 120 秒、最多 600 秒。输出超过 16 KB 的整份存起来，结果里给开头、结尾和路径。改的文件能撤销这一回。",
+        schema: || {
+            json!({ "type": "object", "properties": {
+            "command": { "type": "string", "description": "一条 shell 命令" },
+            "cwd": { "type": "string", "description": "工作目录（项目里的文件夹）；不写是主文件夹" },
+            "timeout": { "type": "integer", "minimum": 1, "maximum": 600, "description": "超时秒数，默认 120" }
+        }, "required": ["command"] })
+        },
+        read_only: false,
+    },
+    Tool {
+        plugin: "project",
+        name: "undo_round",
+        description: "撤销这段对话里最近一回改的文件（站主说「撤销这一回」「改回去」时用）：那一回新建的删掉、改的和删的写回原样，别的文件不动；之后又被别人改过的先问站主。撤销本身算在这一回里，还能再撤销。",
+        schema: || json!({ "type": "object", "properties": {} }),
+        read_only: false,
+    },
+];
+
+/// 改文件、跑命令的工具：跟着它写的文字也是过程话
+pub const ACTIONS: [&str; 5] = [
+    "write_file",
+    "write_patch",
+    "apply_patch",
+    "bash_run",
+    "undo_round",
 ];
 
 /// 工具箱里的一个：插件、名字
@@ -413,6 +500,8 @@ pub struct Toolbox {
     names: Vec<&'static str>,
     engine: std::sync::Arc<crate::engines::Catalog>,
     sub: bool,
+    /// 项目里的主对话：才有出新文件的引擎工具
+    project: bool,
 }
 
 impl Toolbox {
@@ -436,10 +525,45 @@ impl Toolbox {
         Toolbox::for_chat_with(crate::engines::catalog(), in_project)
     }
 
-    /// 项目里的：没有 `project_init`，多「项目」一组（排在固定工具最后、引擎工具前面）；不在项目里的没有「项目」
-    pub fn for_chat_with(engine: std::sync::Arc<crate::engines::Catalog>, in_project: bool) -> Toolbox {
-        let names = TOOLS.iter().filter(|t| if in_project { t.name != "project_init" } else { t.plugin != PROJECT }).map(|t| t.name).collect();
-        Toolbox { names, engine, sub: false }
+    /// 项目里的：没有 `project_init`，多「项目」一组（排在固定工具最后、引擎工具前面）、多出新文件的引擎工具；
+    /// 不在项目里的没有「项目」。改几处默认 `write_patch`，GPT 这一家换成 `apply_patch`（[`Toolbox::v4a`]）
+    pub fn for_chat_with(
+        engine: std::sync::Arc<crate::engines::Catalog>,
+        in_project: bool,
+    ) -> Toolbox {
+        let names = TOOLS
+            .iter()
+            .filter(|t| t.name != "apply_patch")
+            .filter(|t| {
+                if in_project {
+                    t.name != "project_init"
+                } else {
+                    t.plugin != PROJECT
+                }
+            })
+            .map(|t| t.name)
+            .collect();
+        Toolbox {
+            names,
+            engine,
+            sub: false,
+            project: in_project,
+        }
+    }
+
+    /// GPT 这一家（OpenAI 的线协议）改几处用 V4A 补丁：`write_patch` 换成 `apply_patch`
+    pub fn v4a(mut self, on: bool) -> Toolbox {
+        if on && self.names.contains(&"write_patch") {
+            self.names = TOOLS
+                .iter()
+                .filter(|t| {
+                    t.name != "write_patch"
+                        && (self.names.contains(&t.name) || t.name == "apply_patch")
+                })
+                .map(|t| t.name)
+                .collect();
+        }
+        self
     }
 
     /// 有这个工具
@@ -448,7 +572,21 @@ impl Toolbox {
     }
 
     pub fn subagent_with(engine: std::sync::Arc<crate::engines::Catalog>) -> Toolbox {
-        Toolbox { names: TOOLS.iter().filter(|t| t.read_only && t.name != "delegate" && t.name != "load_skill" && t.plugin != PROJECT).map(|t| t.name).collect(), engine, sub: true }
+        Toolbox {
+            names: TOOLS
+                .iter()
+                .filter(|t| {
+                    t.read_only
+                        && t.name != "delegate"
+                        && t.name != "load_skill"
+                        && t.plugin != PROJECT
+                })
+                .map(|t| t.name)
+                .collect(),
+            engine,
+            sub: true,
+            project: false,
+        }
     }
 
     fn fixed(&self) -> impl Iterator<Item = &'static Tool> + '_ {
@@ -457,7 +595,12 @@ impl Toolbox {
 
     /// 引擎工具：子代理只要不花钱的；和上面固定的工具重名的让给固定的（一次请求里工具名不能重）
     fn engine_tools(&self) -> impl Iterator<Item = &crate::engines::Tool> + '_ {
-        self.engine.tools.iter().filter(|t| !self.sub || t.read_only).filter(|t| !TOOLS.iter().any(|f| f.name == t.name()))
+        self.engine
+            .tools
+            .iter()
+            .filter(|t| !self.sub || t.read_only)
+            .filter(|t| !t.writes || self.project)
+            .filter(|t| !TOOLS.iter().any(|f| f.name == t.name()))
     }
 
     /// 全部（顺序固定）
@@ -482,9 +625,12 @@ impl Toolbox {
         fixed.chain(engine).collect()
     }
 
-    /// 查、读、算这类（只读的）工具：跟着它写的文字是过程话
+    /// 查、读、算这类（只读的）工具，和改文件、跑命令的：跟着它写的文字是过程话
     pub fn gathers(&self, name: &str) -> bool {
         self.read_only(name).unwrap_or(false)
+            || (self.has(name)
+                && (ACTIONS.contains(&name)
+                    || self.engine_tools().any(|t| t.writes && t.name() == name)))
     }
 
     /// 有这个工具时：它是不是只读的
@@ -583,8 +729,17 @@ impl Toolbox {
                     Err(e) => ToolOut::error(format!("项目没起成：{e}")),
                 }
             }
-            "list_directory" | "read_file" | "find_files" | "search_text" | "handoff_write" | "takeover_read" | "inbox_list" | "inbox_plant" | "propose_skill" => {
-                let path = || if s("path").is_empty() { "主文件夹".to_string() } else { short(&s("path"), 40) };
+            "list_directory" | "read_file" | "find_files" | "search_text" | "handoff_write"
+            | "takeover_read" | "inbox_list" | "inbox_plant" | "propose_skill"
+            | "read_notebook" | "write_file" | "write_patch" | "apply_patch" | "bash_run"
+            | "undo_round" => {
+                let path = || {
+                    if s("path").is_empty() {
+                        "主文件夹".to_string()
+                    } else {
+                        short(&s("path"), 40)
+                    }
+                };
                 let (kind, what) = match name {
                     "list_directory" => ("lib", format!("看了{}里有什么", if s("path").is_empty() { "主文件夹".to_string() } else { format!(" {} ", path()) })),
                     "read_file" => ("read", format!("读了 {}{}", path(), input.get("start_line").and_then(Value::as_u64).filter(|n| *n > 1).map(|n| format!(" 第 {n} 行起")).unwrap_or_default())),
@@ -594,16 +749,59 @@ impl Toolbox {
                     "inbox_list" => ("lib", "看了暂存箱".to_string()),
                     "inbox_plant" => ("save", format!("把 {} 种进「{}」", short(&s("name"), 24), short(&s("kb"), 12))),
                     "propose_skill" => ("write", format!("提议写技能 {}", short(&s("name"), 30))),
+                    "read_notebook" => ("read", format!("读了 Notebook {}", path())),
+                    "write_file" => ("write", format!("写了 {}", path())),
+                    "write_patch" => {
+                        let mut paths: Vec<String> = input["edits"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|e| e["path"].as_str())
+                            .map(|p| short(p, 30))
+                            .collect();
+                        paths.dedup();
+                        (
+                            "write",
+                            format!(
+                                "改了 {}",
+                                if paths.len() > 2 {
+                                    format!("{} 等 {} 个文件", paths[..2].join("、"), paths.len())
+                                } else {
+                                    paths.join("、")
+                                }
+                            ),
+                        )
+                    }
+                    "apply_patch" => {
+                        let n = crate::project::v4a::targets(input).len();
+                        (
+                            "write",
+                            if n == 1 {
+                                format!(
+                                    "改了 {}",
+                                    short(&crate::project::v4a::targets(input)[0], 30)
+                                )
+                            } else {
+                                format!("改了 {n} 个文件")
+                            },
+                        )
+                    }
+                    "bash_run" => ("compute", format!("跑了 {}", short(&s("command"), 40))),
+                    "undo_round" => ("save", "撤销了上一回改的文件".to_string()),
                     _ => ("read", "接回了交接单".to_string()),
                 };
-                match ctx.env.project(name, input) {
+                match ctx.env.project(name, input, ctx.model.spec().vision()) {
                     Ok(said) => {
-                        let what = match (name, said.card.as_ref().and_then(|c| c["number"].as_i64())) {
-                            ("handoff_write", Some(n)) => format!("写了交接单 {n:03}：{}", short(&s("title"), 24)),
-                            ("takeover_read", Some(n)) => format!("接回了交接单 {n:03}"),
-                            _ => what,
-                        };
-                        let mut r = ToolOut::ok(said.text, Step::new(kind, what));
+                        let what =
+                            match (name, said.card.as_ref().and_then(|c| c["number"].as_i64())) {
+                                ("handoff_write", Some(n)) => {
+                                    format!("写了交接单 {n:03}：{}", short(&s("title"), 24))
+                                }
+                                ("takeover_read", Some(n)) => format!("接回了交接单 {n:03}"),
+                                _ => what,
+                            };
+                        let mut r =
+                            ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images);
                         if name == "propose_skill" {
                             r.skill = said.card;
                         } else {

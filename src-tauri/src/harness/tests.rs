@@ -24,7 +24,11 @@ impl Env for FakeEnv {
         } else {
             Vec::new()
         };
-        Ok(crate::harness::tools::Said { text: format!("PDF-3 第 {page} 页"), images })
+        Ok(crate::harness::tools::Said {
+            text: format!("PDF-3 第 {page} 页"),
+            images,
+            ..Default::default()
+        })
     }
 
     fn library_search(&self, query: &str, limit: usize) -> Result<Vec<LibHit>, String> {
@@ -606,8 +610,13 @@ fn live_page_images() {
             let doc = engine_pdf::Document::from_bytes(&self.0).map_err(|e| e.to_string())?;
             let img = doc.render(1, engine_pdf::ImageFormat::Jpeg, 1568).map_err(|e| e.to_string())?;
             let dir = std::env::temp_dir().join("pith-live-images");
-            let image = crate::gateway::images::save(&dir, img.bytes, "image/jpeg", "PDF-1 第 1 页")?;
-            Ok(crate::harness::tools::Said { text: "## 第 1 页\n（页图见附件。）".into(), images: vec![image] })
+            let image =
+                crate::gateway::images::save(&dir, img.bytes, "image/jpeg", "PDF-1 第 1 页")?;
+            Ok(crate::harness::tools::Said {
+                text: "## 第 1 页\n（页图见附件。）".into(),
+                images: vec![image],
+                ..Default::default()
+            })
         }
     }
     let keys = std::fs::read_to_string(std::env::var("PITH_API_KEY_FILE").expect("要设 PITH_API_KEY_FILE")).unwrap();

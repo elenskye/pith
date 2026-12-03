@@ -1605,7 +1605,7 @@ export type ChatTask = {
 };
 /** 旧的问题卡（1.1.0–1.3.x）：一句问话、几个选项；1.0.x 的演示回答是一句话。2.0.0 起是 `asks` */
 export type ChatAsk = string | { question: string; options: string[] };
-/** ASK 卡（2.0.0 第 5 期，照 Claude Code 的 AskUserQuestion）：1–4 题；kind 是 spend：花钱的确认，只有「允许 / 不要」 */
+/** ASK 卡（2.0.0 第 5 期，照 Claude Code 的 AskUserQuestion）：1–4 题；kind 是 spend：花钱的确认，只有「允许 / 不要」；confirm（第 6 期）：出沙箱、高危命令、撤销冲突，只有给的几项 */
 export type AskChoice = { label: string; description?: string; preview?: string };
 export type AskQuestion = { question: string; header: string; multiSelect: boolean; options: AskChoice[] };
 export type AskCard = { questions: AskQuestion[]; kind?: string };
@@ -1639,12 +1639,18 @@ export type ChatBody = {
   delivery?: ChatDelivery | null;
   /** 交出去、接回来的卡（2.0.0 第 3 期） */
   task?: ChatTask | null;
+  /** 这一回改了项目里的哪些文件（2.0.0 第 6 期）：回答下面「撤销」 */
+  undo?: ChatUndo | null;
   model?: string;
   costUsd?: number;
   ending?: ChatEnding;
   note?: string | null;
 };
 export type ChatMessage = { position: number; author: string; body: ChatBody; createdAt: string };
+/** 一回改的文件（kind：create 新建 / modify 改 / delete 删；主文件夹里是相对路径）；undone：撤销过了 */
+export type ChatUndo = { project: string; files: { path: string; kind: "create" | "modify" | "delete" }[]; undone?: boolean };
+/** 撤销的结果：done；没做是因为这些文件后来又改过（changed），问过站主带 force 再调 */
+export type UndoReply = { done: boolean; count: number; changed: string[] };
 /** 正在回答的那一回（轮询 chat_live） */
 export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null };
 /** pending：等着你回答的 ASK 卡（点过停、App 重开过；正在回答时看 chatLive 的 ask） */
@@ -1673,7 +1679,8 @@ export type Project = {
   updatedAt: string;
 };
 export type ProjectKind = { id: string; name: string; line: string; git: boolean; questions: { key: string; ask: string; default: string }[] };
-export type ProjectSetup = { kinds: ProjectKind[]; home: string; homeSet: boolean };
+/** snapshots：这台机器上 git 能用（不能用就没有快照、不能撤销） */
+export type ProjectSetup = { kinds: ProjectKind[]; home: string; homeSet: boolean; snapshots: boolean };
 export type ProjectCreated = { project: Project; how: "initialized" | "attached" | "relinked"; wrote: string[]; git: boolean | null };
 export type ProjectPatch = Partial<{ name: string; slug: string; kind: string; kbs: string[]; preset: string; suggestHandoff: boolean }>;
 /** 斜杠命令（Pith 自己的）：这一句前面加一段固定的指示 */
@@ -1836,6 +1843,8 @@ export const api = {
   projectList: () => invoke<Project[]>("project_list"),
   projectGet: (uid: string) => invoke<Project>("project_get", { uid }),
   projectSetup: () => invoke<ProjectSetup>("project_setup"),
+  /** 回答下面的「撤销」：position 是那条回答的位置；后来又改过的先交回来（changed），force 照样撤销 */
+  projectUndo: (conversation: string, position: number, force: boolean) => invoke<UndoReply>("project_undo", { conversation, position, force }),
   /** null：回到默认位置 */
   projectHomeSet: (path: string | null) => invoke<void>("project_home_set", { path }),
   /** 空文件夹写骨架（用模板的默认回答），有东西的只挂上；path 是 null：默认位置/短名 */

@@ -634,8 +634,67 @@ fn project_tools_only_in_projects() {
     let names = |t: &Toolbox| t.tools().into_iter().map(|l| (l.plugin, l.name)).collect::<Vec<_>>();
     let inside = names(&Toolbox::for_chat(true));
     let outside = names(&Toolbox::for_chat(false));
-    let project: Vec<&str> = inside.iter().filter(|(p, _)| p == "project").map(|(_, n)| n.as_str()).collect();
-    assert_eq!(project, ["list_directory", "read_file", "find_files", "search_text", "handoff_write", "takeover_read", "inbox_list", "inbox_plant", "propose_skill"]);
+    let project: Vec<&str> = inside
+        .iter()
+        .filter(|(p, _)| p == "project")
+        .map(|(_, n)| n.as_str())
+        .collect();
+    assert_eq!(
+        project,
+        [
+            "list_directory",
+            "read_file",
+            "find_files",
+            "search_text",
+            "handoff_write",
+            "takeover_read",
+            "inbox_list",
+            "inbox_plant",
+            "propose_skill",
+            "read_notebook",
+            "write_file",
+            "write_patch",
+            "bash_run",
+            "undo_round"
+        ]
+    );
+    // GPT 这一家改几处用 V4A 补丁：同一个位置换成 apply_patch
+    let gpt: Vec<String> = Toolbox::for_chat(true)
+        .v4a(true)
+        .tools()
+        .into_iter()
+        .filter(|l| l.plugin == "project")
+        .map(|l| l.name)
+        .collect();
+    assert_eq!(
+        gpt,
+        [
+            "list_directory",
+            "read_file",
+            "find_files",
+            "search_text",
+            "handoff_write",
+            "takeover_read",
+            "inbox_list",
+            "inbox_plant",
+            "propose_skill",
+            "read_notebook",
+            "write_file",
+            "apply_patch",
+            "bash_run",
+            "undo_round"
+        ]
+    );
+    assert!(
+        !Toolbox::for_chat(false).v4a(true).has("apply_patch"),
+        "不在项目里的没有改文件的工具"
+    );
+    // 改文件、跑命令的工具跟着写的文字是过程话
+    assert!(
+        Toolbox::for_chat(true).gathers("bash_run")
+            && Toolbox::for_chat(true).gathers("write_patch")
+            && !Toolbox::for_chat(true).gathers("ask_user")
+    );
     assert!(!outside.iter().any(|(p, _)| p == "project"));
     // 顺序：固定工具 → 项目 → 引擎
     let last_fixed = inside.iter().rposition(|(p, _)| ["basic", "kb", "library", "web"].contains(&p.as_str())).unwrap();
@@ -667,17 +726,94 @@ struct ProjEnv {
     data: PathBuf,
     project: store::Project,
     files: Files,
+    /// 这一回的快照（一回一份，`fresh_round` 换新的）
+    undo: std::sync::Mutex<std::sync::Arc<super::undo::Recorder>>,
+    conv: String,
+}
+
+impl ProjEnv {
+    fn new(c: Connection, data: &Path, p: &store::Project, conv: &str) -> ProjEnv {
+        let files = Files::of(p).unwrap();
+        let undo = super::undo::Recorder::new(data, &p.uid, vec![files.root.clone()]);
+        ProjEnv {
+            c: std::sync::Mutex::new(c),
+            data: data.to_path_buf(),
+            files,
+            project: p.clone(),
+            undo: std::sync::Mutex::new(std::sync::Arc::new(undo)),
+            conv: conv.into(),
+        }
+    }
+
+    /// 这一回结束：改了什么；再开一回新的快照
+    fn fresh_round(&self) -> Option<super::undo::Round> {
+        let mut u = self.undo.lock().unwrap();
+        let r = u.finish();
+        *u = std::sync::Arc::new(super::undo::Recorder::new(
+            &self.data,
+            &self.project.uid,
+            vec![self.files.root.clone()],
+        ));
+        r
+    }
 }
 
 impl crate::harness::tools::Env for ProjEnv {
-    fn project(&self, name: &str, input: &serde_json::Value) -> Result<handoff::Said, String> {
+    fn project(
+        &self,
+        name: &str,
+        input: &serde_json::Value,
+        vision: bool,
+    ) -> Result<handoff::Said, String> {
+        if super::act::NAMES.contains(&name) {
+            let rec = self.undo.lock().unwrap().clone();
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let choose = |_: &crate::harness::AskCard| None;
+            let others = Vec::new;
+            let last = || crate::chat::store::last_round(&self.c.lock().unwrap(), &self.conv);
+            let mark = |id: i64| crate::chat::store::mark_undone(&self.c.lock().unwrap(), id, NOW);
+            let images = self.data.join("chat-images");
+            let act = super::act::Act {
+                files: &self.files,
+                data: &self.data,
+                project: &self.project.uid,
+                conversation: &self.conv,
+                recorder: &rec,
+                cancel: &cancel,
+                choose: &choose,
+                others: &others,
+                images: &images,
+                last_round: &last,
+                mark_undone: &mark,
+            };
+            return super::act::call(&act, name, input, vision);
+        }
         let c = self.c.lock().unwrap();
         let now = crate::text::now_iso();
         match name {
             "handoff_write" => handoff::write(&c, &self.project, &self.files, input, &now),
-            "takeover_read" => handoff::take(&c, &self.data, &self.project, &self.files, input, &now).map(|(s, _)| s),
-            "inbox_list" | "inbox_plant" => super::inbox::call(&c, &crate::paths::DataPaths::new(self.data.clone()), &self.project, name, input, &now).map(|text| handoff::Said { text, card: None }),
-            _ => pread::call(&self.files, name, input).map(|text| handoff::Said { text, card: None }),
+            "takeover_read" => {
+                handoff::take(&c, &self.data, &self.project, &self.files, input, &now)
+                    .map(|(s, _)| s)
+            }
+            "inbox_list" | "inbox_plant" => super::inbox::call(
+                &c,
+                &crate::paths::DataPaths::new(self.data.clone()),
+                &self.project,
+                name,
+                input,
+                &now,
+            )
+            .map(|text| handoff::Said {
+                text,
+                card: None,
+                ..Default::default()
+            }),
+            _ => pread::call(&self.files, name, input).map(|text| handoff::Said {
+                text,
+                card: None,
+                ..Default::default()
+            }),
         }
     }
     fn library_search(&self, _query: &str, _limit: usize) -> Result<Vec<crate::harness::tools::LibHit>, String> {
@@ -716,7 +852,7 @@ fn handoff_and_takeover_run_through_the_loop() {
     store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
     let role = chats::role_get(&w.c, "pith").unwrap();
     let World { _dir, data, c, .. } = w;
-    let env = ProjEnv { c: std::sync::Mutex::new(c), data: data.clone(), files: Files::of(&p).unwrap(), project: p.clone() };
+    let env = ProjEnv::new(c, &data, &p, &conv);
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
     let model = MockModel::with_brain(spec, harness::brain::brain());
     let mut meter = Meter::new(&_dir.join("meter"), 30.0, Default::default());
@@ -785,8 +921,10 @@ fn organize_runs_through_the_loop() {
     let conv = chats::create(&w.c, "/organize", "pith", &[], None, None, NOW).unwrap();
     store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
     let role = chats::role_get(&w.c, "pith").unwrap();
-    let World { _dir, data: dd, c, .. } = w;
-    let env = ProjEnv { c: std::sync::Mutex::new(c), data: dd.clone(), files: Files::of(&p).unwrap(), project: p.clone() };
+    let World {
+        _dir, data: dd, c, ..
+    } = w;
+    let env = ProjEnv::new(c, &dd, &p, &conv);
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
     let model = MockModel::with_brain(spec, harness::brain::brain());
     let mut meter = Meter::new(&_dir.join("meter"), 30.0, Default::default());
@@ -939,4 +1077,231 @@ fn slash_skill_reads_the_skill_in_front_and_load_skill_is_listed() {
     let sys = crate::harness::prompt::system_for(&role, &crate::harness::tools::Toolbox::for_chat(true), &general, Some("项目层"));
     assert!(sys[0].text.contains("- mine：我的写法") && sys[0].text.contains("load_skill") && !sys[0].text.contains("- merge："));
     assert!(sys[0].text.contains("- 基础：calculate、ask_user、deliver、delegate、load_skill") && sys[0].text.contains("- 项目：list_directory"));
+}
+
+/// 模拟模型走一遍第 6 期的用例：「写个脚本把 data/ 里的表合并」→ 写、跑、给结果；「撤销这一回」→ 回到写之前；撤销本身也能撤销
+#[test]
+fn a_script_is_written_run_and_undone_through_the_loop() {
+    use crate::chat::{run, store as chats};
+    use crate::gateway::{catalog, meter::Meter, mock::MockModel};
+    use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::Toolbox};
+    if !super::undo::available() || !cfg!(target_os = "macos") {
+        return;
+    }
+    let w = world("proj-script");
+    let root = w.home.join("Documents/Studio/d");
+    let p = init::create(
+        &w.c,
+        &w.fence,
+        &w.home,
+        &Templates::builtin(),
+        &req(&root, "数据", "d", Some("work")),
+        NOW,
+    )
+    .unwrap()
+    .project;
+    std::fs::create_dir_all(root.join("data")).unwrap();
+    std::fs::write(root.join("data/a.csv"), "name,n\nx,1\n").unwrap();
+    std::fs::write(root.join("data/b.csv"), "name,n\ny,2\n").unwrap();
+    let conv = chats::create(&w.c, "合并", "pith", &[], None, None, NOW).unwrap();
+    store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
+    let role = chats::role_get(&w.c, "pith").unwrap();
+    let World { _dir, data, c, .. } = w;
+    let env = ProjEnv::new(c, &data, &p, &conv);
+    let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
+    let model = MockModel::with_brain(spec, harness::brain::brain());
+    let mut meter = Meter::new(&_dir.join("meter"), 30.0, Default::default());
+    meter.now = || NOW.into();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let sink = |_e: harness::Event| {};
+    let toolbox = Toolbox::for_chat(true);
+    let layer = super::context::system_block(&p, &Templates::builtin().kinds());
+    let ask = |text: &str| {
+        let history = {
+            let c = env.c.lock().unwrap();
+            let you = run::you_body(
+                &c,
+                &data,
+                &chats::get(&c, &conv).unwrap(),
+                text,
+                "pith",
+                "2026-12-03",
+                None,
+            )
+            .unwrap();
+            chats::add_message(&c, &conv, "you", &you, NOW).unwrap();
+            run::history(&chats::get(&c, &conv).unwrap())
+        };
+        let ctx = Ctx {
+            model: &model,
+            effort: Some("medium"),
+            strong: None,
+            meter: &meter,
+            conversation: Some(&conv),
+            env: &env,
+            cancel: &cancel,
+            sink: &sink,
+            limits: Limits::default(),
+        };
+        let o = harness::run(
+            &ctx,
+            &prompt::system_for(&role, &toolbox, &[], Some(&layer)),
+            &toolbox,
+            history,
+            "chat",
+        );
+        let mut body = run::reply_body(&o, spec.label, None, &[]);
+        if let Some(r) = env.fresh_round() {
+            body["undo"] = serde_json::json!(r);
+        }
+        chats::add_message(&env.c.lock().unwrap(), &conv, "pith", &body, NOW).unwrap();
+        (o, body)
+    };
+    let (o, body) = ask("写个脚本把 data/ 里的表合并");
+    assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
+    let steps: Vec<(&str, &str)> = o
+        .steps
+        .iter()
+        .filter(|s| ["write", "compute"].contains(&s.agent.as_str()))
+        .map(|s| (s.agent.as_str(), s.text.as_str()))
+        .collect();
+    assert_eq!(
+        steps[..2],
+        [("write", "写了 merge.sh"), ("compute", "跑了 sh merge.sh")],
+        "{:?}",
+        o.steps
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("merged.csv")).unwrap(),
+        "name,n\nx,1\ny,2\n"
+    );
+    assert!(
+        o.text.contains("合并了 2 张表，3 行") && !o.text.contains("写一个合并的脚本"),
+        "过程话不进回答：{}",
+        o.text
+    );
+    let mut files: Vec<String> = body["undo"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            format!(
+                "{} {}",
+                f["kind"].as_str().unwrap(),
+                f["path"].as_str().unwrap()
+            )
+        })
+        .collect();
+    files.sort();
+    assert_eq!(files, ["create merge.sh", "create merged.csv"]);
+    // 「撤销这一回」：回到写之前，data/ 不动
+    let (o, body) = ask("撤销这一回");
+    assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
+    assert!(
+        !root.join("merge.sh").exists()
+            && !root.join("merged.csv").exists()
+            && root.join("data/a.csv").is_file(),
+        "{}",
+        o.text
+    );
+    assert!(o.text.contains("撤销了那一回改的 2 个文件"), "{}", o.text);
+    assert!(
+        chats::last_round(&env.c.lock().unwrap(), &conv)
+            .unwrap()
+            .is_some_and(|(_, r)| r.files.iter().all(|f| f.kind == "delete")),
+        "撤销本身记成这一回的改动"
+    );
+    // 撤销那一次撤销（界面上的「撤销」）：脚本和结果回来
+    let round: super::undo::Round = serde_json::from_value(body["undo"].clone()).unwrap();
+    assert_eq!(
+        super::undo::undo(&data, &round, false).unwrap(),
+        super::undo::Undone::Done(2)
+    );
+    assert!(root.join("merge.sh").is_file() && root.join("merged.csv").is_file());
+    assert!(
+        data.join("snapshots").join(&p.uid).is_dir()
+            && !data.starts_with(&root)
+            && !root.join("snapshots").exists(),
+        "快照在数据目录里，不在项目文件夹里"
+    );
+}
+
+/// 引擎改 Word（出新文件）：写进项目、换掉原文件，能撤销（要装好的 engine）
+#[test]
+fn engine_word_writes_land_in_the_project_and_can_be_undone() {
+    if !super::undo::available() {
+        return;
+    }
+    let Some(catalog) = crate::engines::installed_for_tests(false) else {
+        return;
+    };
+    if catalog.get("word_create").is_none() || catalog.get("word_edit").is_none() {
+        return;
+    }
+    let dir = crate::db::tests::temp_dir("proj-word");
+    let root = dir.canonicalize().unwrap();
+    let data = root.join("data-dir");
+    let proj = root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let files = std::sync::Arc::new(Files::new(vec![(proj.clone(), true)]));
+    let scope_files = files.clone();
+    let caller = crate::engines::Caller {
+        catalog: std::sync::Arc::new(catalog),
+        resolve: Box::new(move |id: &str| scope_files.resolve(id)),
+        mathpix: Box::new(|| None),
+        meter: None,
+        images: data.join("chat-images"),
+        ledger: Some("off".into()),
+    };
+    let rec = super::undo::Recorder::new(&data, "pw", vec![proj.clone()]);
+    let never = |_: &crate::harness::AskCard| false;
+    let said = caller
+        .call(
+            "word_create",
+            &serde_json::json!({ "markdown": "# 报告\n\n第一段。", "name": "报告.docx" }),
+            false,
+            &|| false,
+            &never,
+        )
+        .unwrap();
+    assert!(said.outputs.len() == 1 && said.source.is_none());
+    let text = super::write::place(&files, &said.outputs, None, None, &|| rec.ensure()).unwrap();
+    assert!(
+        text.contains("报告.docx") && proj.join("报告.docx").is_file(),
+        "{text}"
+    );
+    let first = rec.finish().unwrap();
+    // 改这一份：默认换掉原文件
+    let rec2 = super::undo::Recorder::new(&data, "pw", vec![proj.clone()]);
+    let before = std::fs::read(proj.join("报告.docx")).unwrap();
+    let said = caller.call("word_edit", &serde_json::json!({ "file": "报告.docx", "edits": [{ "para": 2, "starts_with": "第一段", "text": "改过的一段。" }] }), false, &|| false, &never).unwrap();
+    assert_eq!(
+        said.source.as_deref(),
+        Some(proj.join("报告.docx").as_path())
+    );
+    let text = super::write::place(
+        &files,
+        &said.outputs,
+        said.source.as_deref(),
+        said.save_as.as_deref(),
+        &|| rec2.ensure(),
+    )
+    .unwrap();
+    assert!(text.contains("换掉了原文件"), "{text}");
+    assert_ne!(std::fs::read(proj.join("报告.docx")).unwrap(), before);
+    let r = rec2.finish().unwrap();
+    assert_eq!(
+        super::undo::undo(&data, &r, false).unwrap(),
+        super::undo::Undone::Done(1)
+    );
+    assert_eq!(
+        std::fs::read(proj.join("报告.docx")).unwrap(),
+        before,
+        "撤销回到改之前"
+    );
+    assert_eq!(
+        super::undo::undo(&data, &first, false).unwrap(),
+        super::undo::Undone::Done(1)
+    );
+    assert!(!proj.join("报告.docx").exists());
 }

@@ -599,7 +599,7 @@ fn fetch_error_message(code: &str) -> String {
 }
 
 /// 标准 base64（PDF 用这个返回）；忽略空白
-fn base64_decode(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let val = |c: u8| -> Option<u32> {
         Some(match c {
             b'A'..=b'Z' => c - b'A',

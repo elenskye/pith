@@ -236,6 +236,53 @@ pub fn set_body(c: &Connection, id: i64, body: &Value, now: &str) -> Result<(), 
     Ok(())
 }
 
+/// 一段对话里最近一回改了文件、还没撤销的回答（2.0.0 第 6 期，body 的 `undo`）：（行号, 那一回）
+pub fn last_round(
+    c: &Connection,
+    uid: &str,
+) -> Result<Option<(i64, crate::project::undo::Round)>, String> {
+    let id = conv_id(c, uid)?;
+    let mut st = c.prepare("SELECT id, body FROM messages WHERE conversation_id = ?1 AND body LIKE '%\"undo\"%' ORDER BY position DESC").map_err(err)?;
+    let rows = st
+        .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .map_err(err)?;
+    for row in rows {
+        let (id, body) = row.map_err(err)?;
+        let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        if let Ok(round) =
+            serde_json::from_value::<crate::project::undo::Round>(body["undo"].clone())
+            && !round.undone
+        {
+            return Ok(Some((id, round)));
+        }
+    }
+    Ok(None)
+}
+
+/// 一段对话里第几条消息的（行号, body）
+pub fn message_at(c: &Connection, uid: &str, position: i64) -> Result<(i64, Value), String> {
+    let id = conv_id(c, uid)?;
+    c.query_row(
+        "SELECT id, body FROM messages WHERE conversation_id = ?1 AND position = ?2",
+        params![id, position],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+    )
+    .optional()
+    .map_err(err)?
+    .map(|(i, b)| (i, serde_json::from_str(&b).unwrap_or(Value::Null)))
+    .ok_or_else(|| "那条消息不在了。".to_string())
+}
+
+/// 一回标成撤销过了
+pub fn mark_undone(c: &Connection, message: i64, now: &str) -> Result<(), String> {
+    let (_, mut body) = message_body(c, message)?;
+    if body["undo"].is_object() {
+        body["undo"]["undone"] = Value::Bool(true);
+        set_body(c, message, &body, now)?;
+    }
+    Ok(())
+}
+
 // ---------- 等着的 ASK 卡（migration 0023） ----------
 
 /// 一段对话里等着的那张卡

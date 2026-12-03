@@ -194,6 +194,36 @@ impl AskCard {
     }
 }
 
+impl AskCard {
+    /// Pith 自己要先问的事（出沙箱、高危命令、撤销时文件又被改过）：只有给的这几项，没有「其他」「跳过」
+    pub fn confirm(header: &str, question: &str, options: &[(&str, &str)]) -> AskCard {
+        AskCard {
+            questions: vec![Question {
+                question: question.into(),
+                header: header.chars().take(HEADER_MAX).collect(),
+                multi_select: false,
+                options: options
+                    .iter()
+                    .map(|(l, d)| Choice {
+                        label: (*l).into(),
+                        description: (*d).into(),
+                        preview: None,
+                    })
+                    .collect(),
+            }],
+            kind: "confirm".into(),
+        }
+    }
+}
+
+/// 第一题点的那一项（跳过、没点是 None）
+pub fn picked(a: &Answer) -> Option<String> {
+    if a.skipped {
+        return None;
+    }
+    a.items.first().and_then(|p| p.picked.first().cloned())
+}
+
 /// 站主答应了花钱
 pub fn allowed(a: &Answer) -> bool {
     !a.skipped && a.items.first().is_some_and(|p| p.picked.iter().any(|l| l == "允许"))

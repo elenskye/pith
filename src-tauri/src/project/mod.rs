@@ -7,17 +7,28 @@
 //! - `read`、`handoff`：项目里的只读工具、交接单和接回（第 3 期）；
 //! - `inbox`：暂存箱（第 4 期）：列、放、种进知识库；
 //! - `skills`：项目里的 Skill（第 5 期）：名录、读全文、提议写；
+//! - 第 6 期（改文件、跑命令、撤销）：`write`（`write_file`、`write_patch`）、`v4a`（GPT 的 `apply_patch`）、`notebook`、
+//!   `shell`（`bash_run`）、`sandbox`、`risk`（高危命令）、`spill`（长输出落盘）、`undo`（快照和撤销）；
 //! - `commands`：Tauri 命令（`project_*`）。
 
+pub mod act;
 pub mod commands;
 pub mod context;
 pub mod handoff;
 pub mod inbox;
 pub mod init;
+pub mod notebook;
 pub mod read;
+pub mod risk;
 pub mod roots;
+pub mod sandbox;
+pub mod shell;
 pub mod skills;
+pub mod spill;
 pub mod store;
+pub mod undo;
+pub mod v4a;
+pub mod write;
 
 #[cfg(test)]
 pub(crate) mod tests;

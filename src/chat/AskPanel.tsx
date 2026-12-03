@@ -18,7 +18,8 @@ export function labelOf(label: string): { text: string; recommended: boolean } {
 const empty = (): AskPicked => ({ picked: [], other: "", note: "" });
 
 export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a: AskAnswer) => void; busy?: boolean }) {
-  const spend = card.kind === "spend";
+  // spend（花钱）、confirm（出沙箱、高危命令、撤销冲突）：只有给的几项，没有「其他」「跳过」
+  const spend = card.kind === "spend" || card.kind === "confirm";
   const qs = card.questions;
   // 一题单选：点了就交；别的有「核对」页签
   const quick = qs.length === 1 && !qs[0].multiSelect;

@@ -158,7 +158,7 @@ pith/
 
 ## 对话、角色、知识库（1.0.2，`decisions/0031`）
 
-- **存**：`chat::store`，migration 0010 的五张表（`docs/schema.md`）。消息的 body 是 JSON：你说的 `{text, role, sent}`（`sent` 是发给模型的样子，1.1.0）；Pith 的 `{steps, paragraphs, cites, ask, delivery, model, costUsd, tokens, ending, note, transcript}`，前端照它画状态行、正文（`[n]` 是编号）、页边注、问题卡、交付卡和怎么结束的；`sent`、`transcript` 只给模型看，`chat_get` 不给前端。1.0.x 的演示回答带 `mock: true`、`ask` 是一句话，照样能显示，不进给模型看的对话。
+- **存**：`chat::store`，migration 0010 的五张表（`docs/schema.md`）。消息的 body 是 JSON：你说的 `{text, role, sent}`（`sent` 是发给模型的样子，1.1.0）；Pith 的 `{steps, paragraphs, cites, ask, delivery, model, costUsd, tokens, ending, note, transcript}`（2.0.0 起还有 `task`、`skill`、`undo`，见「项目」「项目工具」），前端照它画状态行、正文（`[n]` 是编号）、页边注、问题卡、交付卡和怎么结束的；`sent`、`transcript` 只给模型看，`chat_get` 不给前端。1.0.x 的演示回答带 `mock: true`、`ask` 是一句话，照样能显示，不进给模型看的对话。
 - **角色**：内置四个在 `chat::store::BUILTIN`，改过的用同一个 uid 存一份，删掉就是改回默认；新建的 uid 是 ULID。
 - **技能进对话**：`conversations.skill` + `ref_uid` 连到那次运行（research：调查 uid；concept：研究 uid；format：`规范 id:排版 id`）。点名了技能的对话先只存你说的那句，技能跑起来以后 `chat_link`。以前的调查和研究没有对话：`chat_list` 把每个问题最新的那次调查、每次研究也列出来（`uid` 是空的），接着问时 `chat_open_ref` 才建对话。
 - **知识库**（`crate::kb`，1.1.0 起，`0038`）：一份材料能进几个库（`kb_members`），同一来源 `(source_kind, source_ref)` 全库一份，再种进别的库只是多一个库、再种进同一个库只是照料；`kb_materials.kb_id` 是「家」。`kb_candidates` 列出能种的：解析好的书（`concept_text`）、做完的调查（`research_run`）、做完的研究的卡片（`concept_card`，`研究 uid#卡片 key`）。`kb_material_add` 不给库时种进第一个，没有就建「随手存」；种好、改了正文就切段落块、后台补向量。`kb_material_delete(uid, kb)` 从一个库里拿掉，哪个库都没有了才删。
@@ -383,8 +383,19 @@ M3 Pro / 18 GB：不常驻解析服务或大模型；PDF 文本提取按需、�
   - `inbox`（第 4 期，`inbox_list`、`inbox_plant`）：`inbox/` 第一层的文件，不算藏起来的、`organized/`、写来源的同名 `.md`（`报告.pdf.md` 或 `报告.md`；`pith inbox add` 写「来源：」「备注：」两行，别人写的第一行当来源）。列的时候按 SHA-256 看是不是已经在知识库里（`kb_files`、文献库附件种成的材料）。种：`kb::files::read` → 存一份 → `kb::files::plant`（EPUB 先做「导入前」备份），连来源挪到 `inbox/organized/<日期>/`，`kb_files.path` 跟着改；库按名字认，空的和「暂存箱」进暂存箱库。进哪个库模型定。输入框上的小标记读 `project_inbox`（5 秒取一次）。
   - 回答的 body 多一个 `task`（交出去：编号、标题、文件夹；接回来：报告种进了哪、产出），前端画成回答下面的卡（复制路径、在访达里显示 `project_reveal`，产出「种进来」走 `kb_plant_files`）。
   - 引擎工具：`engines::resolve` 收一个 `Scope`：项目里的对话 `file` 能写项目里的路径（同样走 `Files::resolve`）；`FILE-n` 只认这段对话勾的库和项目引用的库里的材料（勾的是空 = 全部）。
-- **提议交接**：项目开着「提议交接」时系统提示的项目层多一句：要改文件、跑命令、很久的活先用 ASK 卡提议交给外面的 Agent（第 6 期有了改文件的工具以后只提议重活）。
+- **提议交接**：项目开着「提议交接」时系统提示的项目层多一句：很久、很重的活先用 ASK 卡提议交给外面的 Agent（第 6 期起改文件、跑命令 Pith 自己做）。
 - 默认位置：设置项 `project.home`；空的时候正式版（数据目录是 `~/Pith`）是 `~/Documents/Studio`，开发版和测试是 `<数据目录>/Studio`，所以开发、测试不会写进 `~/Documents/Studio`。
+
+## 项目工具（2.0.0 第 6 期，`decisions/0055`、`0056`）
+
+- **六个工具**（「项目」插件，只在项目里的主对话；`project/act.rs` 按名字调，App 的 `ChatEnv` 和测试用同一份）：`read_notebook`（`notebook`：单元格带编号，输出去掉 ANSI，图给能看图的模型、存进 `chat-images`）、`write_file`、`write_patch`（`write`）、`apply_patch`（`v4a`，V4A 格式，解析改写自 Peck）、`bash_run`（`shell`）、`undo_round`。`Toolbox::for_chat(..).v4a(provider == Openai)` 把 `write_patch` 换成 `apply_patch`。`ACTIONS` 和引擎里出新文件的工具算「做事」（`gathers`）。
+- **写**（`write.rs`）：`Files::resolve_write`：不许 `..`，最深的已有一截 `canonicalize`，必须在能改的文件夹里、不在 `.git` 里、不是目录。换掉已有文件要这一回 `read_file` / `read_notebook` 记过、没变；最多 4 MB。改几处先在内存里全做完（照原样找不到再宽松地比：行尾空白、缩进、引号；还找不到交回最像的几行），`commit` 一批临时文件 + 改名，中途失败把已改的换回去。每次写之前 `before_change()` 拍快照。
+- **跑**（`shell.rs`、`sandbox.rs`、`risk.rs`、`spill.rs`）：`risk::assess` 先看：改历史的拒，删项目、`.git`、忽略着的文件弹 `AskCard::confirm`。`sandbox::run`：`sandbox-exec` + 现写的 SBPL（`Fences`：能改的、只读的、别的项目、数据目录、封住的、凭据），`setsid` 起进程组，到时或点停杀整组，`cwd` 是主文件夹；环境来自登录 shell（`warm`，App 启动时在后台读一次）去掉像密钥的，HOME 换成 `$TMPDIR/pith-sandbox/<uid>/home`。三种 `Mode`：`Project`、`Commit`（`plain_commit` 的那一条能写 `.git` 的对象和引用）、`Outside`（不挡项目外，硬边界照旧）。被挡了（不是 `.git`）弹三项的卡，「本次会话允许」记在 `shell::OUTSIDE`（内存，按对话 uid）。输出先 `redact` 再 `shape`：超过 16 KB 整份写 `数据目录/runs/<对话 uid>/`，上下文留头尾和路径。
+- **快照和撤销**（`undo.rs`）：`Shadow` 是一个能改的文件夹的 bare 影子仓库（`数据目录/snapshots/<项目 uid>/<路径的 sha256 前 8 位>`），`tree()` = `add -A` + `write-tree`（排除 `BUILD_DIRS`、`materials/`、`inbox/`、`.git`，守 `.gitignore`），`changes(a, b)` = `diff --name-status`，`restore` = `checkout <tree> -- 路径` / 删新建的。`Recorder::ensure` 第一次要改之前拍「之前」，`finish` 拍「之后」、交回 `Round{project, folders, files}`，存进回答 body 的 `undo`（停在 ASK 卡上的那一回用 `resume` 接着记）。`undo(data, round, force)`：先比现在的和「之后」，有变化又不 `force` 交回 `Conflict(文件)`。git 用不了（`available()`）就不拍，`project_setup` 的 `snapshots` 是 false。
+- **撤销的两条路**：回答下面的 `UndoRow`（`project_undo(conversation, position, force)`，这段对话在跑时不做；冲突先列出来「照样撤销 / 不撤销」；做完 `chat::store::mark_undone` 写 `undo.undone`）；模型的 `undo_round`：取这段对话最近一回没撤销过的（`chat::store::last_round`），先 `ensure`（撤销本身也是这一回的改动），冲突弹卡。
+- **引擎里出新文件的工具**（`engines.rs`）：清单里 `effects.writes = new_bytes` 的标成 `Tool.writes`，只在 `Toolbox.project` 时给；Pith 给它们加 `save_as`。调完把附件读成 `Said.outputs`，`ChatEnv::engine` 交给 `write::place`：`save_as` → 那里；原文件在能改的文件夹里、只出一份、后缀一样 → 换掉；别的 → 主文件夹，重名加「 (2)」。`Confirm::Always` 先弹 `AskCard::confirm`，允许了带 `yes`。
+- **提示**：基本规矩一句「项目文件夹里的文件可以直接改（都能撤销这一回）；项目外的不直接改，先给站主看」（`harness/prompt.rs`）；项目层说怎么读、改、跑、撤销（`context.rs`）。
+- 模拟模型：说「写个脚本把 data/ 里的表合并」→ `list_directory` → `write_file merge.sh` → `bash_run` → 交回结果；「撤销这一回」→ `undo_round`（`brain.rs` 的 `work_turn`）；`?mock` 界面同样两句（`mockChat.ts` 的 `workReply`、`project_undo`）。
 
 ## 命令行 `pith`（2.0.0 第 4 期，`decisions/0055`）
 

@@ -31,6 +31,8 @@ const LIST_MAX: usize = 50;
 pub struct Said {
     pub text: String,
     pub card: Option<Value>,
+    /// 给能看图的模型的图（`read_notebook` 的输出图）
+    pub images: Vec<crate::gateway::images::Image>,
 }
 
 /// 一张交接单（`project_tasks`）
@@ -257,7 +259,11 @@ pub fn write(c: &Connection, p: &Project, files: &Files, input: &Value, now: &st
         root.display()
     );
     let card = json!({ "kind": "handoff", "project": p.uid, "number": number, "title": title, "dir": dir, "path": task_dir.to_string_lossy() });
-    Ok(Said { text, card: Some(card) })
+    Ok(Said {
+        text,
+        card: Some(card),
+        ..Default::default()
+    })
 }
 
 /// 读一个文件给模型看（太长截断、写明）
@@ -414,5 +420,12 @@ pub fn take(c: &Connection, data: &Path, p: &Project, files: &Files, input: &Val
         "outputs": outputs.iter().map(|(r, p)| json!({ "name": r, "path": p.to_string_lossy() })).collect::<Vec<_>>(),
     });
     let did_plant = planted.is_some();
-    Ok((Said { text, card: Some(card) }, did_plant))
+    Ok((
+        Said {
+            text,
+            card: Some(card),
+            ..Default::default()
+        },
+        did_plant,
+    ))
 }

@@ -361,6 +361,30 @@ function skillReply(c: Chat, text: string): Turn | null {
   );
 }
 
+/** 项目里说「写个脚本……」（2.0.0 第 6 期）：看 data/、写 merge.sh、跑一遍，回答下面能撤销；说「撤销」：撤销上一回改的 */
+function workReply(c: Chat, text: string): Turn | null {
+  if (!c.project) return null;
+  if (/撤销/.test(text)) {
+    const last = [...c.messages].reverse().find((m) => m.body.undo && !m.body.undo.undone);
+    if (!last?.body.undo) return scripted([{ agent: "think", text: "想了想" }, { agent: "write", text: "写好了" }], ["这段对话里没有能撤销的改动。"], {});
+    const files = last.body.undo.files;
+    return {
+      ...scripted(
+        [{ agent: "think", text: "想了想" }, { agent: "save", text: "撤销了上一回改的文件" }, { agent: "write", text: "写好了" }],
+        [`撤销了那一回改的 ${files.length} 个文件：${files.map((f) => f.path).join("、")}。这次撤销也算在这一回里，还能再撤销。`],
+        { undo: { project: c.project, files: files.map((f) => ({ path: f.path, kind: f.kind === "create" ? "delete" : f.kind === "delete" ? "create" : "modify" })) } },
+      ),
+      after: () => last.body.undo && (last.body.undo = { ...last.body.undo, undone: true }),
+    };
+  }
+  if (!/脚本/.test(text)) return null;
+  return scripted(
+    [{ agent: "think", text: "想了想" }, { agent: "lib", text: "看了 data 里有什么" }, { agent: "write", text: "写了 merge.sh" }, { agent: "compute", text: "跑了 sh merge.sh" }, { agent: "write", text: "写好了" }],
+    ["写了 merge.sh，跑了一遍：合并了 3 张表，412 行。结果在 merged.csv，表头只留了第一张的。"],
+    { undo: { project: c.project, files: [{ path: "merge.sh", kind: "create" }, { path: "merged.csv", kind: "create" }] } },
+  );
+}
+
 /** 这一问的回答：先查、再做交付卡、再写；问题里有「还是」就给一张问题卡 */
 function reply(q: string, picked: string[]): Turn {
   const pool = materials.filter((x) => picked.length === 0 || picked.includes(x.kb));
@@ -520,7 +544,7 @@ const find = (u: unknown) => chats.find((c) => c.uid === u) ?? (() => { throw "�
 const say = (c: Chat, text: string, role: string, command: string | null = null) => {
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
   c.messages.push({ position: c.messages.length + 1, author: "you", body: { text, role, command: command || null }, createdAt: now() });
-  const { beats, body, after, ask }: Turn = initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? reply(text, c.kbs);
+  const { beats, body, after, ask }: Turn = initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? workReply(c, text) ?? reply(text, c.kbs);
   sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask });
   c.running = true;
   c.updatedAt = now();
@@ -571,6 +595,19 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     return structuredClone(c);
   },
   chat_skills: ({ project }) => skillFiles(project ? String(project) : null),
+  // 回答下面的「撤销」（2.0.0 第 6 期）：merged.csv 第一次点算「后来又改过」，带 force 才撤销
+  project_undo: ({ conversation, position, force }) => {
+    const c = find(String(conversation));
+    if (c.running) throw "这段对话正在回答，等它停下再撤销。";
+    const m = c.messages.find((x) => x.position === position);
+    const u = m?.body.undo;
+    if (!m || !u) throw "这一回没有改文件。";
+    if (u.undone) throw "这一回已经撤销过了。";
+    const changed = u.files.filter((f) => f.path === "merged.csv").map((f) => f.path);
+    if (changed.length && !force) return { done: false, count: 0, changed };
+    m.body = { ...m.body, undo: { ...u, undone: true } };
+    return { done: true, count: u.files.length, changed: [] };
+  },
   chat_skill_save: ({ uid: u, position }) => {
     const c = find(u);
     const m = c.messages.find((x) => x.position === position);

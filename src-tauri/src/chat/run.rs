@@ -318,6 +318,8 @@ pub struct ChatEnv<'a> {
     pub skills: Vec<crate::plugins::Skill>,
     /// ASK 卡的闸门（App 里的对话才有；没有的问不了）
     pub gate: Option<ChatGate<'a>>,
+    /// 这一回的快照（项目里的对话、机器上 git 能用才有；2.0.0 第 6 期）
+    pub undo: Option<crate::project::undo::Recorder>,
 }
 
 /// App 里的闸门：卡片给界面（`LiveView::ask`）、存进库，等站主
@@ -432,7 +434,15 @@ impl ChatEnv<'_> {
         let now = crate::text::now_iso();
         self.state.with_db(|c| {
             let cites = cite::cites(c, &cite::handles(&o.text))?;
-            let body = reply_body(&o, &g.label, g.kb.as_ref().map(|(u, n)| (u.as_str(), n.as_str())), &cites);
+            let mut body = reply_body(
+                &o,
+                &g.label,
+                g.kb.as_ref().map(|(u, n)| (u.as_str(), n.as_str())),
+                &cites,
+            );
+            if let Some(r) = self.undo.as_ref().and_then(|u| u.finish()) {
+                body["undo"] = json!(r);
+            }
             let mut message = g.message.lock().map_err(|_| "内部错误".to_string())?;
             let id = match *message {
                 Some(id) => {
@@ -452,6 +462,22 @@ impl ChatEnv<'_> {
     fn confirm(&self, card: &AskCard) -> bool {
         let Some(g) = &self.gate else { return false };
         matches!(g.wait(card, self.cancel), Some(Signal::Answer(a)) if harness::ask::allowed(&a))
+    }
+
+    /// Pith 自己要先问的（出沙箱、高危命令、撤销冲突）：同样只在这一回里等，交回点的那一项
+    fn choose(&self, card: &AskCard) -> Option<String> {
+        let g = self.gate.as_ref()?;
+        match g.wait(card, self.cancel) {
+            Some(Signal::Answer(a)) => harness::ask::picked(&a),
+            _ => None,
+        }
+    }
+
+    /// 改文件之前拍「之前」的快照
+    fn before_change(&self) {
+        if let Some(u) = &self.undo {
+            u.ensure();
+        }
     }
 }
 
@@ -478,11 +504,55 @@ impl Env for ChatEnv<'_> {
     }
 
     /// 项目里的工具：读的四个不碰库；交出去、接回来要记一笔（接回来种了报告就在后台补向量）
-    fn project(&self, name: &str, input: &Value) -> Result<crate::project::handoff::Said, String> {
+    fn project(
+        &self,
+        name: &str,
+        input: &Value,
+        vision: bool,
+    ) -> Result<crate::project::handoff::Said, String> {
         use crate::project::handoff;
         let p = self.project.as_ref().ok_or("这段对话不在项目里。")?;
         let f = self.files.as_deref().ok_or_else(|| format!("项目「{}」的主文件夹 {} 不在了。", p.name, p.root))?;
         let now = crate::text::now_iso();
+        if crate::project::act::NAMES.contains(&name) {
+            let conv = self.conversation.as_deref().ok_or("这段对话不在项目里。")?;
+            let none =
+                crate::project::undo::Recorder::new(&self.state.paths.root, &p.uid, Vec::new());
+            let others = || {
+                self.state
+                    .with_db(|c| crate::project::store::list(c))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|o| o.uid != p.uid)
+                    .flat_map(|o| {
+                        std::iter::once(o.root.clone())
+                            .chain(o.folders.into_iter().map(|x| x.path))
+                            .collect::<Vec<_>>()
+                    })
+                    .filter_map(|r| std::path::Path::new(&r).canonicalize().ok())
+                    .collect()
+            };
+            let choose = |card: &AskCard| self.choose(card);
+            let last = || self.state.with_db(|c| store::last_round(c, conv));
+            let mark = |id: i64| {
+                self.state
+                    .with_db(|c| store::mark_undone(c, id, &crate::text::now_iso()))
+            };
+            let act = crate::project::act::Act {
+                files: f,
+                data: &self.state.paths.root,
+                project: &p.uid,
+                conversation: conv,
+                recorder: self.undo.as_ref().unwrap_or(&none),
+                cancel: self.cancel,
+                choose: &choose,
+                others: &others,
+                images: &self.state.paths.chat_images,
+                last_round: &last,
+                mark_undone: &mark,
+            };
+            return crate::project::act::call(&act, name, input, vision);
+        }
         match name {
             "handoff_write" => self.state.with_db(|c| handoff::write(c, p, f, input, &now)),
             "takeover_read" => {
@@ -492,14 +562,31 @@ impl Env for ChatEnv<'_> {
                 }
                 Ok(said)
             }
-            "inbox_list" => self.state.with_db(|c| crate::project::inbox::call(c, &self.state.paths, p, name, input, &now)).map(|text| handoff::Said { text, card: None }),
+            "inbox_list" => self
+                .state
+                .with_db(|c| {
+                    crate::project::inbox::call(c, &self.state.paths, p, name, input, &now)
+                })
+                .map(|text| handoff::Said {
+                    text,
+                    card: None,
+                    ..Default::default()
+                }),
             "propose_skill" => crate::project::skills::propose(&f.root, input),
             "inbox_plant" => {
                 let text = self.state.with_db(|c| crate::project::inbox::call(c, &self.state.paths, p, name, input, &now))?;
                 (self.backfill)();
-                Ok(handoff::Said { text, card: None })
+                Ok(handoff::Said {
+                    text,
+                    card: None,
+                    ..Default::default()
+                })
             }
-            _ => crate::project::read::call(f, name, input).map(|text| handoff::Said { text, card: None }),
+            _ => crate::project::read::call(f, name, input).map(|text| handoff::Said {
+                text,
+                card: None,
+                ..Default::default()
+            }),
         }
     }
 
@@ -537,7 +624,27 @@ impl Env for ChatEnv<'_> {
     fn engine(&self, name: &str, input: &Value, vision: bool) -> Result<crate::engines::Said, String> {
         let stop = || self.cancel.load(std::sync::atomic::Ordering::SeqCst);
         let confirm = |card: &AskCard| self.confirm(card);
-        self.engine.get_or_init(|| (self.make_engine)()).call(name, input, vision, &stop, &confirm)
+        let caller = self.engine.get_or_init(|| (self.make_engine)());
+        // 出新文件的（2.0.0 第 6 期）：只在项目里，交回的文件写进项目（改之前拍快照）
+        let writes = caller.catalog.get(name).is_some_and(|t| t.writes);
+        if writes && self.files.is_none() {
+            return Err(format!("{name} 会出新文件，只在项目里的对话用。"));
+        }
+        let mut said = caller.call(name, input, vision, &stop, &confirm)?;
+        if let Some(f) = self.files.as_deref().filter(|_| writes) {
+            let placed = crate::project::write::place(
+                f,
+                &said.outputs,
+                said.source.as_deref(),
+                said.save_as.as_deref(),
+                &|| self.before_change(),
+            )?;
+            if !placed.is_empty() {
+                said.text = format!("{}\n\n{placed}", said.text.trim_end());
+            }
+            said.outputs.clear();
+        }
+        Ok(said)
     }
 
     fn kb_search(&self, query: &str, limit: usize, vision: bool) -> Result<KbFound, String> {
@@ -914,7 +1021,30 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
     }
     let scope = crate::engines::Scope { kbs: scope_kbs, files: files.clone() };
     // 项目里的对话：工具箱里没有 project_init，系统提示多一块项目层（2.0.0）；技能：自带的、站主的进第一块，项目的进项目层
-    let toolbox = Toolbox::for_chat(project.is_some());
+    // GPT 这一家改几处用 V4A 补丁（`apply_patch`），别家用 `write_patch`（2.0.0 第 6 期）
+    let toolbox =
+        Toolbox::for_chat(project.is_some()).v4a(provider == crate::gateway::Provider::Openai);
+    // 快照（2.0.0 第 6 期）：项目里能改的文件夹；接着开的一回「之前」照停下那一回的
+    let undo = match (project.as_ref(), files.as_ref()) {
+        (Some(p), Some(f)) if crate::project::undo::available() => {
+            let rec = crate::project::undo::Recorder::new(
+                &state.paths.root,
+                &p.uid,
+                f.folders
+                    .iter()
+                    .filter(|(_, w)| *w)
+                    .map(|(r, _)| r.clone())
+                    .collect(),
+            );
+            if let Some(r) = old.as_ref().and_then(|o| {
+                serde_json::from_value::<crate::project::undo::Round>(o["undo"].clone()).ok()
+            }) {
+                rec.resume(&r);
+            }
+            Some(rec)
+        }
+        _ => None,
+    };
     let skills = skills_for(&state.paths.root, project.as_ref());
     let kb = conv.kbs.first().and_then(|u| kbs.iter().find(|k| &k.uid == u)).map(|k| (k.uid.clone(), k.name.clone()));
     let env = ChatEnv {
@@ -930,7 +1060,17 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
         project: project.clone(),
         files,
         skills: skills.clone(),
-        gate: Some(ChatGate { conv: conv_uid.into(), author: author.into(), view: view.clone(), signal: signal.clone(), message: Mutex::new(resume.map(|r| r.message)), label: main.model.label.to_string(), kb: kb.clone(), toolbox: &toolbox }),
+        gate: Some(ChatGate {
+            conv: conv_uid.into(),
+            author: author.into(),
+            view: view.clone(),
+            signal: signal.clone(),
+            message: Mutex::new(resume.map(|r| r.message)),
+            label: main.model.label.to_string(),
+            kb: kb.clone(),
+            toolbox: &toolbox,
+        }),
+        undo,
     };
     let sink = |e: Event| {
         if let Ok(mut v) = view.lock() {
@@ -973,11 +1113,21 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
     }
     let kb = kb.as_ref().map(|(u, n)| (u.as_str(), n.as_str()));
     let cites = state.with_db(|c| cite::cites(c, &cite::handles(&outcome.text)))?;
-    let message = env.gate.as_ref().and_then(|g| g.message.lock().ok().and_then(|m| *m));
+    let message = env
+        .gate
+        .as_ref()
+        .and_then(|g| g.message.lock().ok().and_then(|m| *m));
+    let round = env.undo.as_ref().and_then(|u| u.finish());
     drop(env);
-    let body = reply_body(&outcome, main.model.label, kb, &cites);
-    Ok((match old.as_ref() {
-        Some(old) => keep_cards(body, old),
-        None => body,
-    }, message))
+    let mut body = reply_body(&outcome, main.model.label, kb, &cites);
+    if let Some(r) = round {
+        body["undo"] = json!(r);
+    }
+    Ok((
+        match old.as_ref() {
+            Some(old) => keep_cards(body, old),
+            None => body,
+        },
+        message,
+    ))
 }

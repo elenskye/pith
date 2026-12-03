@@ -17,6 +17,19 @@ pub struct Setup {
     pub home: String,
     /// 设置里改过默认位置
     pub home_set: bool,
+    /// 机器上的 git 能用（不能用就没有快照、回答下面没有「撤销」，2.0.0 第 6 期）
+    pub snapshots: bool,
+}
+
+/// 撤销一回的结果：做完了，或者这些文件后来又改过（界面问过站主再带 force 调一次）
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoReply {
+    pub done: bool,
+    /// 回去了几个文件
+    pub count: usize,
+    /// 后来又改过的
+    pub changed: Vec<String>,
 }
 
 #[tauri::command]
@@ -32,8 +45,16 @@ pub fn project_get(state: State<AppState>, uid: String) -> Result<Project, Strin
 #[tauri::command]
 pub fn project_setup(state: State<AppState>) -> Result<Setup, String> {
     state.with_db(|c| {
-        let home_set = crate::metadata::setting(c, init::HOME_KEY)?.is_some_and(|s| !s.trim().is_empty());
-        Ok(Setup { kinds: Templates::builtin().kinds(), home: super::default_home(c, &state.paths.root).to_string_lossy().into_owned(), home_set })
+        let home_set =
+            crate::metadata::setting(c, init::HOME_KEY)?.is_some_and(|s| !s.trim().is_empty());
+        Ok(Setup {
+            kinds: Templates::builtin().kinds(),
+            home: super::default_home(c, &state.paths.root)
+                .to_string_lossy()
+                .into_owned(),
+            home_set,
+            snapshots: super::undo::available(),
+        })
     })
 }
 
@@ -133,4 +154,39 @@ pub fn project_reveal(app: tauri::AppHandle, state: State<AppState>, uid: String
 pub fn project_inbox(state: State<AppState>, uid: String) -> Result<usize, String> {
     let p = state.with_db(|c| store::get(c, &uid))?;
     Ok(super::inbox::names(std::path::Path::new(&p.root)).len())
+}
+
+/// 回答下面的「撤销这一回」（2.0.0 第 6 期）：`position` 是那条回答在对话里的位置。后来又改过的先交回来问站主，`force` 才照样撤销
+#[tauri::command]
+pub fn project_undo(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    conversation: String,
+    position: i64,
+    force: bool,
+) -> Result<UndoReply, String> {
+    use tauri::Manager;
+    let runs: State<crate::chat::run::Runs> = app.state();
+    if runs.running(&conversation) {
+        return Err("这段对话正在回答，等它停下再撤销。".into());
+    }
+    let (id, body) =
+        state.with_db(|c| crate::chat::store::message_at(c, &conversation, position))?;
+    let round: super::undo::Round = serde_json::from_value(body["undo"].clone())
+        .map_err(|_| "这一回没有改文件。".to_string())?;
+    match super::undo::undo(&state.paths.root, &round, force)? {
+        super::undo::Undone::Conflict(changed) => Ok(UndoReply {
+            done: false,
+            count: 0,
+            changed,
+        }),
+        super::undo::Undone::Done(count) => {
+            state.with_db(|c| crate::chat::store::mark_undone(c, id, &now_iso()))?;
+            Ok(UndoReply {
+                done: true,
+                count,
+                changed: Vec::new(),
+            })
+        }
+    }
 }

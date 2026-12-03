@@ -101,6 +101,7 @@ export function ProjectSettings() {
       )}
       <p className="set-h3">默认位置</p>
       <DefaultHome />
+      {setup.data && !setup.data.snapshots && <p className="prj-nosnap">没有 git：改了文件不能撤销</p>}
     </>
   );
 }
