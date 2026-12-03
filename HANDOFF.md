@@ -52,7 +52,7 @@
 
 ## 等你
 
-1. **推送**：Pith `main`（本轮的提交）、Pomelo `main`（`v1.3.0: pin agent-engine v1.0.1`、`v1.3.0: handoff`）。agent-engine 这轮没有新提交。网站 `AGENTS.md` 改了一行路径、没提交，你在 Pomelo 里提交。
+1. **推送**（先后不要紧，tag 都已推）：Pith `main`（`v2.0.0: pin agent-engine v1.0.1`、`v2.0.0: phase 2, projects and init`、`v2.0.0: handoff`）、Pomelo `main`（`v1.3.0: pin agent-engine v1.0.1`、`v1.3.0: handoff`）、agent-engine `main`（`v1.0.1: handoff`，只改交接）。网站 `AGENTS.md` 改了一行路径、没提交，你在 Pomelo 里提交。
 2. **废纸篓**看一眼再清空：`personal-engine-studio-2026-12-02`（11 GB；它的决策记录和问卷抄在 agent-engine 的 `local/history/`）、`peck-cleanup-2026-12-02`（14 GB）、12-02 挪进去的四个 Peck 残留文件夹。
 3. `~/.codex/config.toml` 里 26 处 Peck 项目的信任记录（没动，是 Codex 自己的配置）。
 4. **看一遍没有说明文字的界面**（1.3.5）：哪里删多了直接说，照 `0052` 改。
