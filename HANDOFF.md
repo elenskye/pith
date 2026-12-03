@@ -4,14 +4,14 @@
 
 ## 现在（2026-12-03）
 
-- **在做 2.0.0**：站主定的在 `docs/decisions/0053`，第 2–10 期的开发方案在 `0055`，分期表和验收清单在 `ROADMAP.md`。**第 7 期（编码角色）做完、提交了，装了正式版**；等你说「进入下一期」开第 8 期（原型和提示词库）。这一期你定了两件，写在 `docs/decisions/0057`：「审」单独一格、默认 Terra（那一家没密钥退回「编码」）；「工」也单独一格、默认「日常 · Flash Max」。
-- **正式版**：2026-12-03 16:12 装了第 7 期这一版（`/Applications/Pith.app`、`~/.local/bin/pith` 2.0.0）。装的时候脚本把开着的旧版（第 4 期那一版）退掉了，没有替你重新打开；第一次打开时它自己先备份再升级数据。
+- **在做 2.0.0**：站主定的在 `docs/decisions/0053`，第 2–10 期的开发方案在 `0055`，分期表和验收清单在 `ROADMAP.md`。**第 8 期（原型和提示词库）做完、提交了**（`0058`）；等你说「进入下一期」。
+- **正式版**：还是第 7 期那一版（2026-12-03 16:12 装的，`/Applications/Pith.app`、`~/.local/bin/pith` 2.0.0）。第 8 期没装（照计划第 10 期装）。
 - **引擎**：钉 agent-engine 的 tag **`v1.0.1`**（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml`）；装着的 `engine` 是 1.0.1。Pomelo 钉同一个 tag，1.3.0 正式版已装。
 - **路径**：仓库在 `~/Documents/Forge/pith`；`~/Documents/Studio/` 是正式版项目的默认位置（开发、测试不碰，用 `<数据目录>/Studio`）；测试材料在 `~/Documents/Sandbox/`（这次验收的项目在 `pith-acceptance/`），API Key 在 `~/Documents/Sandbox/personal-api-key/`。
 
 ## 2.0.0 已经有的（接手先读）
 
-做法在 `docs/architecture.md`「项目」「项目工具」「命令行 `pith`」「技能和 ASK 卡」「引擎」，表在 `docs/schema.md`（0020–0023），站主能做什么在 `docs/requirements.md`。
+做法在 `docs/architecture.md`「项目」「项目工具」「后台命令、截本机网页、预览窗、提示词库」「命令行 `pith`」「技能和 ASK 卡」「引擎」，表在 `docs/schema.md`（0020–0024），站主能做什么在 `docs/requirements.md`。
 
 - **项目**（第 2 期，`src-tauri/src/project/`）：`store`、`roots`（文件夹的规矩）、`init`（模板 → 骨架；空文件夹才写，有东西的只挂上）、`context`（项目层提示、环境、斜杠命令的指示）、`commands`（`project_*`）。模板在 `src-tauri/defaults/init/<类型>/`，加一种类型 = 加一个文件夹。界面：设置第二页「项目」、左栏按项目分组、输入框的项目小标签。
 - **交接**（第 3 期）：
@@ -45,53 +45,63 @@
   - `project/workers.rs`：每个项目一支「笔」，第一次改文件时拿、拿不到状态行写在等谁；`ChatEnv::hold`。
   - `window.rs`：关主窗口只藏起来、程序坞图标拿回来、自己的「退出」菜单（⌘Q 有回答在跑先问）、退出前停掉在跑的回答最多等 4 秒；对话历史里在跑的有小点（`chat_running`）。
   - `?mock` 和模拟大脑：项目对话里说「小工具」「分头」走一遍两个「工」→ 跑测试 → 「审」→ 提交。
+- **后台命令、截本机网页、预览窗、提示词库**（第 8 期，`0058`）：
+  - `project/background.rs`（`bash_background`：start / read / stop / list；`sandbox::run_with` 边跑边收输出）；这一回结束 `stop_owned`，退出前 `window.rs` 的 `drain` 先 `stop_all`；前端 `chat/Background.tsx`。
+  - `project/page.rs` + `page.js`（`page_screenshot`，osascript 开屏幕外 WKWebView，`page::RULES` 挡掉本机以外的一切）；`preview.rs` + `src/preview/Preview.tsx`（预览窗装同一份规则、装好才放 iframe；`capabilities/preview.json`）；交付卡 `kind = page`。
+  - `prompts.rs`（migration `0024`）；前端 `Composer` 的 `/` 单子、`app/Palette.tsx` 的「提示词」和 `PromptEdit`。
+  - `?mock` 和模拟大脑：项目对话里说「做个网页」→ 写 `index.html` → 留 dev server → 截图 → 交 `page` 卡；「把后台的都停掉」。
 - **引擎**（第 1 期，`src-tauri/src/engines.rs`）：对话里的引擎工具运行时读 `engine tools`、调 `engine call`，重装 `engine` 不用改 Pith；程序自己调的（阅读器、入库、抓取）照旧编进来。阅读器套件是 Pith 自己的一份（`src/vendor/engine-pdf-web/`）。
 - **两张架构图**（云端，私有）：[agent-engine](https://claude.ai/artifact/XhuK2RpQ5fzCxeYzWjVtf5)、[Pith 2.0.0 完全体](https://claude.ai/artifact/ViJ2Y5V68JRkYhrjoZiC5M)；源文件 `docs/diagrams/`。
 
-### 第 7 期我定的（`0055` 没写死的地方，全在 `0057`）
+### 第 8 期我定的（`0055` 没写死的地方，全在 `0058`）
 
-- 同一批两个「工」划的重叠：后一个直接拒，不排队（Pith 的派是同步的，「工」和主对话不会同时改，只有同一批的「工」之间要挡）。
-- 「审」不跑命令（只读五个项目工具加子代理那一份）；跑测试是主对话和「工」的事。
-- 「工」「审」都拿不到 `web_search`（按次计费）。看「读」的子代理（以前就有的）还有 `web_search`，没动。
-- 「工」被沙箱挡了不弹出沙箱的卡、不能提交，在报告里说。
-- 项目的「笔」在第一次改文件时才拿，只读的一回不排队。
-- 项目里换预设存到项目上，不再改全局的「对话」那一格。
-- 提醒只在能改文件、轮数上限不少于 10 的一回。
-- 新图标：没有（任务板用小圆点，在跑的对话也是小圆点）。新依赖：没有。
+- 推送、改历史、整片删的命令不让放后台（交回去让模型用 `bash_run`，那里有确认卡）；后台命令不弹出沙箱的卡。
+- `bash_background` 算改文件的工具（拿项目的「笔」）；`page_screenshot` 只读、不拿。
+- 截图和预览窗用同一份 WebKit 内容规则：先挡一切，再一种一条放开 localhost、127.0.0.1、[::1]、data、blob、about；预览窗另外放开 Pith 自己的页面。`file:` 不放开。
+- ⌘K 里提示词的名字和正文都能搜；`⌘E` 打开改的那一格。
+- 新图标：没有（小标记用圆点、端口和 ×）。新依赖：没有（`objc2-foundation`、`objc2-web-kit` 多开几项 feature）。
 
 ## 测试
 
-- `pnpm check` 全过（2026-12-03 第 7 期收尾）：Pith 主包 Rust 513 个过、38 个默认忽略（第 6 期 504 个）；前端类型检查、32 + 29 个前端测试。
-- 第 7 期新的测试（都在临时目录里建项目，不碰 `~/Documents/Studio/`）：
-  - `project/tests.rs`：
-    - `workers_only_change_their_own_areas`：「工」写文件、改几处、跑命令都出不了划给它的 `src/`，提交不了、撤销不了；「审」拿到的 diff 有改了的、没有没改的。
-    - `overlapping_workers_in_one_batch_are_rejected`：一批里 `src` 和 `src/a.rs` 重叠，后一个被拒、前一个照做。
-    - `a_coding_round_splits_reviews_and_commits_through_the_loop`：经模拟大脑走「两个工 → 跑测试 → 审 → 模型自己提交」，任务板三格、「审」说改了 2 个文件、`git log` 一笔；项目上存的预设决定挑哪个模型。
-  - `harness/tests.rs`：「工」「审」没有问题卡、再派、交付、`web_search`，「审」没有写和命令；提醒过半一次、快到上限一次，只读的一回不提醒。
-  - `project/workers.rs`：划的重叠怎么算；同一个项目第二段对话等第一段放下，别的项目不挡，等的时候状态行写在等谁、点停就不等了。
-  - `gateway/presets.rs`：三格新预设的默认、「审」没密钥退回「编码」、升级上来的补上三格、项目 → 角色 → 格子。
-  - `window.rs`：关主窗口是藏起来、别的窗口照常关；没在回答直接退、在回答先问。
-- `?mock` 浏览器里走过：Code 项目里开新对话，角色「编码」、预设「日常 · Flash Max」；说「做个小工具，分头写」→ 任务板两格「工」在做 → 做完 → 「审」在做 → 做完，顺序不跳；换成「英文 · Terra」后再开这个项目的新对话还是 Terra；对话跑着时左栏标题前有小点。
-- 没做的：关窗口以后回答照跑、存下来这一条没有自动测试（要真窗口），回答本来就不挂在窗口上（`Runs` 在后台线程），正式版里你看一次（验收清单有）；真模型没走过「工」「审」。
-- **审核清单自查**（`0055` 第 7 期）：
-  - 「工」之间、「工」和主对话之间不会同时改同一个文件：派是同步的，一批「工」跑完主对话才接着走；同一批重叠的程序拒（测试）；「工」的写和命令只出得了自己那几块（测试）；不同对话同一个项目靠「笔」排队（测试）。过。
-  - 子代理没有问题卡、不能再派、不能用花钱的工具：「工」「审」的工具箱没有 `ask_user`、`delegate`、`web_search`，引擎工具只给不花钱的（测试）。「读」的子代理以前就有 `web_search`，这一期没动。过（「读」那一条见上）。
-  - 程序里没有替模型提交的代码：搜过，`git commit` 只出现在提示词、沙箱放开的那一条和测试里；影子仓库只写自己的 bare 仓库。过。
-  - 关窗口不丢正在跑的回答、退出时不留进程：关窗口只藏；退出前 `stop_all` 等最多 4 秒，命令按进程组结束。过（真窗口里的样子在验收清单）。
+- `pnpm check` 全过（2026-12-03 第 8 期收尾）：Rust 全工作区 731 个过、43 个默认忽略（Pith 主包 520 个，第 7 期 513 个）；前端类型检查、32 + 29 个前端测试。
+- 第 8 期新的测试（都在临时目录里）：
+  - `project/tests.rs` 的 `background_commands_stop_with_the_round_and_kept_servers_with_pith`：经模拟大脑「做个网页」：留着的 dev server 这一回结束后 HTTP 还取得到；没 keep 的 `sleep` 这一回结束就停；`git push` 不让放后台；第 5 个留着的被拒；「把后台的都停掉」都停；`stop_all` 后一个不剩。
+  - `project/page.rs`：只认本机地址（`localhost.evil.com`、`*.localhost`、带 `@`、`file:` 都拒）；真截一张本机页面，页面里去连别的主机的请求被挡（去掉挡的规则这个测试会失败，试过）。
+  - `preview.rs`：预览窗的规则先挡一切、放开 Pith 自己的、不放开 `file:`；「在浏览器里打开」不开本机以外的。
+  - `prompts.rs`：从空的开始，存、改名、改正文、删，名字取第一行、太长截短。
+  - 顺手修的：`project/tests.rs` 两个测试共用一个临时文件夹名（`proj-rules`），并行时偶尔互删（全量跑时撞上一次），改了名字。
+- `?mock` 浏览器里走过：项目对话说「做个网页」→ 顶上 `:5173` 的小标记、`page` 卡「预览 →」开出预览窗（地址、刷新、在浏览器里打开）；`/` 单子「存成提示词」→ 列在「提示词」下、选了填进输入框；⌘K 找到（名字、正文都能搜）、「改」改名、`⌘E`、删。
+- 没在真窗口里看的：预览窗。开发版 `pnpm app:dev` 的窗口不是 App 包，电脑操控点不了它；规则是否装上靠 `preview_guard` 的代码和截图那一份同样规则的真 WebKit 测试。第 10 期装正式版后看一次（见「下一轮」）。
+- **审核清单自查**（`0055` 第 8 期）：
+  - 退出 Pith 以后没有留下 dev server：退出前 `stop_all` 按进程组停、等最多 3 秒（测试里 `stop_all` 后 HTTP 连不上、表里一个不剩）。过。
+  - 截图、预览窗都到不了外网和本机文件：两边只开本机地址（`local_url`），页面里的请求被 WebKit 内容规则挡（截图那边有真测试；预览窗同一份规则、装好才放 iframe，`file:` 不放开）。截图那边过；预览窗真窗口没看。
+  - 提示词库是空的开始，没有导入 Peck 的：migration 只建表，测试查过一开始是空的；代码里没有读 Peck 的地方。过。
+
+## 这次替你验收的（正式版、真模型，2026-12-03）
+
+- 过了：2.0.0-7 编码角色做小工具、项目记住预设、两个项目同时跑和排队、关窗口不退出（⌘Q 先问，退出后没有留下进程）；2.0.0-6 写脚本合并 CSV、跑、撤销（文件回到原样），出沙箱的卡（点「允许」写到项目外），项目里的 Word 改一段（引擎读回来对）、PDF 涂黑先弹「允许 / 不要」、撤销；2.0.0-5 ASK 卡（模型自己问「涂哪段」，数字键选），记成技能（「存」以后 `skills/merge-csv-tables/SKILL.md` 在了）。
+- 修了：撤销会删掉原来就有的空文件夹（只删这一回新长的）；撤销那一行在窄处挤成竖排；`bash_run` 说明里加了一句「`~` 不是站主的家目录，站主的文件写绝对路径」（验收时模型先用 `~` 写错了地方才改）。
+- 花了：真模型约 $0.33（第 7 期验收约 $0.30，这次约 $0.03）。
+- 验收留下的：`~/Documents/Sandbox/pith-acceptance/` 下 p6-csv、p7-a、p7-b 几个测试项目和它们的对话；正式版对话历史里这几段验收对话。不要就删。
 
 ## 等你
 
-1. **推送**：Pith `main` 这一轮的一笔（`8a9d8a5` `v2.0.0: phase 7, coding role, workers and reviewer, queues, keep running when closed`）和交接这一笔。agent-engine 这一轮没改。
-2. **第 1–4 期验收多出来的数据**：知识库「暂存箱」里 `tiny` 的 `REPORT.md`，《国富论》里「扣针工场」「market-notes」和 `x` 的交接报告 001，对话历史里的验收对话，不要就删；`~/Documents/Sandbox/pith-acceptance/` 也可以删。
+1. **推送**：Pith `main` 这一轮的两笔（`5bd6384` `v2.0.0: phase 8, background commands, local page screenshots, preview window, prompt library` 和交接这一笔）。agent-engine 这一轮没改。
+2. **验收留下的数据**：上面「这次替你验收的」最后一条，加上第 1–4 期的（知识库「暂存箱」里 `tiny` 的 `REPORT.md`，《国富论》里「扣针工场」「market-notes」和 `x` 的交接报告 001），不要就删。
 3. **新图标**：输入框上暂存箱的小标记先用 lucide 的 `Inbox` 顶着；要在 Atelier 的方案 `pith` 里画一个，画好我换上（待定）。
 4. **废纸篓**看一眼再清空：`personal-engine-studio-2026-12-02`（11 GB）、`peck-cleanup-2026-12-02`（14 GB）、12-02 挪进去的四个 Peck 残留文件夹。
 5. `~/.codex/config.toml` 里 26 处 Peck 项目的信任记录（没动，是 Codex 自己的配置）。
-6. `ROADMAP.md`「用户验收清单」：正式版装好了，第 5–7 期的可以在正式版里看了（第 7 期五条：编码角色做小工具、项目记住预设、两个项目同时跑和排队、关窗口不退出、窗口藏着时的通知）。测试项目请建在新文件夹里，别用 `~/Documents/Studio/` 里真的项目。
+6. `ROADMAP.md`「用户验收清单」：精简成了短表，剩下的都要你本人看。
 7. GitHub 上的旧引擎仓库验收完你来删。
 
 ## 已知的、没做的
 
 - **2.0.0 留到后面几期的**：`/organize` 不补题录（要调模型，留到有花钱卡的那一期）；`pdf/tools.rs` 里只剩测试在用的 `parse_file_id` 和 `library_pdf` 的负数分支、阅读器套件 `source/tests/` 没人跑（第 9 期收口）。
+- **第 8 期**：
+  - 预览窗没在真窗口里看过（开发版窗口操控不了；第 10 期装正式版后看）；正式版的页面是 `tauri://`，iframe 开 `http://localhost` 会不会被当成混合内容挡掉也到那时看。
+  - 后台命令的输出只在内存里留最近 256 KB；整份在日志里，但前端没有地方看日志。
+  - 留着的 dev server 只在 Pith 退出时停，Pith 被强杀（不是正常退出）时会留下，进程组没人收。
+  - 验收时 DeepSeek 回答里的两个代码块每行之间多一个空行：WebKit 里 `\r\n` 不会画成两行（试过），渲染代码按原样画，看样子是模型写出来就带空行；没读你的正式数据去核对。再看到就告诉我。
 - **第 7 期**：
   - 从程序坞右键「退出」、关机、`osascript quit` 退出时不问（只有菜单的「退出 Pith」/ ⌘Q 问）；在跑的回答照样先停、存下来（`RunEvent::Exit` 里等最多 4 秒）。
   - 窗口藏着时点系统通知能不能叫回窗口，要看 macOS（验收清单里有一条）。
@@ -116,4 +126,5 @@
 
 ## 下一轮
 
-1. **你说「进入下一期」**：2.0.0 第 8 期（原型和提示词库）。照 `0055` 第 8 期做，开工前把标 **ASK** 的问你。
+1. **你说「进入下一期」**：2.0.0 第 9 期（收口）。照 `0055` 第 9 期做，开工前把标 **ASK** 的问你（文献库撤销的范围、整库导出要不要补上本机文件）；清没人用的先列清单给你看。
+2. 第 10 期装正式版以后先看预览窗：项目对话里让它做个小网页，点卡上「预览 →」看得到页面、顶上小标记点端口也能开、退出 Pith 后 `lsof -iTCP -sTCP:LISTEN` 里没有它起的 server。

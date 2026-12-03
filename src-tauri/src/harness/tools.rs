@@ -542,7 +542,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "project",
         name: "bash_run",
-        description: "在项目里跑一条命令（/bin/sh -c，工作目录默认主文件夹）：跑脚本、装依赖、构建、测试、`git add` 加 `git commit`。在沙箱里：只能写项目里能改的文件夹和临时目录；Pith 的数据、Zotero、别的项目、.git（只做 git add、git commit 的那一条除外）、推送用的凭据都碰不到。要写别处会被挡，Pith 问站主能不能出沙箱跑。推送、改历史（push、reset --hard、rebase、commit --amend……）不让做。删整个项目、删 .git、删 .gitignore 里的文件先问站主。没有输入（不能交互）；超时默认 120 秒、最多 600 秒。输出超过 16 KB 的整份存起来，结果里给开头、结尾和路径。改的文件能撤销这一回。",
+        description: "在项目里跑一条命令（/bin/sh -c，工作目录默认主文件夹）：跑脚本、装依赖、构建、测试、`git add` 加 `git commit`。在沙箱里：只能写项目里能改的文件夹和临时目录；Pith 的数据、Zotero、别的项目、.git（只做 git add、git commit 的那一条除外）、推送用的凭据都碰不到。要写别处会被挡，Pith 问站主能不能出沙箱跑。HOME 是 Pith 给的一份（装依赖的缓存在那里），`~` 不是站主的家目录：站主的文件写绝对路径。推送、改历史（push、reset --hard、rebase、commit --amend……）不让做。删整个项目、删 .git、删 .gitignore 里的文件先问站主。没有输入（不能交互）；超时默认 120 秒、最多 600 秒。输出超过 16 KB 的整份存起来，结果里给开头、结尾和路径。改的文件能撤销这一回。",
         schema: || {
             json!({ "type": "object", "properties": {
             "command": { "type": "string", "description": "一条 shell 命令" },
