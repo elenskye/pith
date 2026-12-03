@@ -1,12 +1,13 @@
 // 一条消息：你说的；Pith（或点名的角色）的——一行状态行（每一步一个 Agent 图标，子代理的步骤收在派它的那一格下面）、
 // 正文（轻量的 Markdown：段落、列表、加粗、小标题；[n] 是编号，点开在右边展开页边注：那一段原文、段落号和页码、对照译文，
-// 一步到知识库里那一段、文献库里那本书；网页是那一块、网站和日子，能打开网页、存进知识库）、问题卡（点选项就当你这样回答）、
+// 一步到知识库里那一段、文献库里那本书；网页是那一块、网站和日子，能打开网页、存进知识库）、问过的 ASK 卡（一行淡字，点开看全部；
+// 2.0.0 以前的问题卡照旧画，点选项就当你这样回答）、提议写的项目技能（「存」才写进项目）、
 // 交付卡（「存进……」把它种进知识库，种子落到顶栏的知识库图标）、交接单的卡（交出去：编号、文件夹；接回来：报告在哪个库、
 // 交回的文件各一个「种进来」），和这一回怎么结束的（停了、月上限、拒答……）。
 // 正在回答的那一回（LiveReply）：状态行一格格长出来，正文一边写一边出来。
 import { Fragment, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type ChatAsk, type ChatBody, type ChatCite, type ChatLive, type ChatMessage, type ChatStep, type ChatTask, type Role } from "@/shared/ipc";
+import { api, type ChatAsk, type ChatAsked, type ChatBody, type ChatCite, type ChatLive, type ChatMessage, type ChatSkillCard, type ChatStep, type ChatTask, type Role } from "@/shared/ipc";
 import { tilde } from "@/settings/ProjectSettings";
 import { Agent, Stage } from "@/shared/marks";
 import { useNav, roleTone } from "@/app/nav";
@@ -224,6 +225,103 @@ const ENDING: Partial<Record<NonNullable<ChatBody["ending"]>, string>> = {
   looping: "先停",
 };
 
+/** 一小段 Markdown（ASK 卡的预览用；和回答同一套渲染） */
+export function Markdown({ text }: { text: string }) {
+  return (
+    <>
+      {paragraphsOf(text).map((p, i) => (
+        <Block key={i} text={p} open={null} onRef={() => {}} className="pith-p" />
+      ))}
+    </>
+  );
+}
+
+const RECOMMENDED = /\s*(（推荐）|\(Recommended\))$/;
+
+/** 问过的 ASK 卡：一行淡字「问了你：范围 → 16–24 岁 · 口径 → …」，点开看全部 */
+function AskedLine({ asked }: { asked: ChatAsked }) {
+  const [open, setOpen] = useState(false);
+  const rows = asked.card.questions.map((q, i) => {
+    const p = asked.answer?.items?.[i];
+    const said = [...(p?.picked ?? []).map((l) => l.replace(RECOMMENDED, "")), ...(p?.other ? [p.other] : [])];
+    return { head: q.header || q.question, question: q.question, said: asked.answer?.skipped ? "跳过了" : asked.retired ? "没回答" : said.length ? said.join("、") : "—", note: p?.note ?? "" };
+  });
+  if (!asked.answer && !asked.retired) return null;
+  return (
+    <div className={`asked-line ${open ? "is-open" : ""}`}>
+      <button className="asked-sum" onClick={() => setOpen((o) => !o)}>
+        <Agent id="ask" className="pith-agent" once />
+        <span>
+          问了你：{asked.answer?.skipped || asked.retired ? `${rows.map((r) => r.head).join("、")} → ${rows[0]?.said}` : rows.map((r) => `${r.head} → ${r.said}`).join(" · ")}
+        </span>
+      </button>
+      {open && (
+        <dl className="asked-all">
+          {rows.map((r, i) => (
+            <Fragment key={i}>
+              <dt>{r.question}</dt>
+              <dd>
+                {r.said}
+                {r.note && <span className="asked-note">{r.note}</span>}
+              </dd>
+            </Fragment>
+          ))}
+        </dl>
+      )}
+    </div>
+  );
+}
+
+/** 提议写的项目技能：名字、一句话、全文；「存」才写进项目 */
+function SkillCard({ skill, conv, position }: { skill: ChatSkillCard; conv: string; position: number }) {
+  const nav = useNav();
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    try {
+      const chat = await api.chatSkillSave(conv, position);
+      qc.setQueryData(["chat", conv], chat);
+      void qc.invalidateQueries({ queryKey: ["chatSkills"] });
+    } catch (e) {
+      nav.say(String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <article className={`skill-card ${skill.saved ? "is-saved" : ""}`}>
+      <div className="skill-head">
+        <b className="skill-name num">/{skill.name}</b>
+        <span className="skill-path num">{skill.saved ?? skill.path}</span>
+        {skill.replaces && !skill.saved && <span className="skill-tag">换掉</span>}
+      </div>
+      <p className="skill-desc">{skill.description}</p>
+      {open && (
+        <div className="skill-body">
+          <Markdown text={skill.body} />
+        </div>
+      )}
+      <div className="skill-acts">
+        <button className="pith-link" onClick={() => setOpen((o) => !o)}>
+          {open ? "收起" : "全文"}
+        </button>
+        {skill.saved ? (
+          <span className="skill-ok">
+            <Agent id="save" className="pith-agent" once />
+            存了
+          </span>
+        ) : (
+          <button className="pith-link act" onClick={() => void save()} disabled={saving}>
+            存 →
+          </button>
+        )}
+      </div>
+    </article>
+  );
+}
+
 function AskCard({ ask, onAnswer, answered }: { ask: ChatAsk; onAnswer?: (text: string) => void; answered: boolean }) {
   if (typeof ask === "string") return <p className="ask-back">{ask}</p>;
   return (
@@ -423,6 +521,9 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
         </div>
       ))}
       {b.ask && <AskCard ask={b.ask} onAnswer={onAnswer} answered={!last} />}
+      {(b.asks ?? []).map((a) => (
+        <AskedLine key={a.callId} asked={a} />
+      ))}
       {(ending || b.note) && (
         <p className={`reply-note ${b.ending === "done" || b.ending === "asked" ? "" : `is-${b.ending}`}`}>
           {ending && <b>{ending}</b>}
@@ -462,6 +563,7 @@ export function Reply({ msg, conv, roles, fresh, first, last, onAnswer }: { msg:
         </article>
       )}
       {b.task && <TaskCard task={b.task} />}
+      {b.skill && <SkillCard skill={b.skill} conv={conv} position={msg.position} />}
       {b.model && (
         <p className="reply-meta">
           {b.model}

@@ -373,7 +373,7 @@ fn go() -> bool {
 fn chat_tools_read_library_pdfs() {
     let (_d, state, _item, att) = library_with("pdf-tools", "工具", Sample::Mixed);
     let Some(kit) = kit_for(&state, false, None) else { return };
-    let call = |name: &str, input: serde_json::Value, vision: bool| kit.call(name, &input, vision, &go);
+    let call = |name: &str, input: serde_json::Value, vision: bool| kit.call(name, &input, vision, &go, &|_| false);
     let file = tools::file_id(att);
     let info = call("pdf_info", json!({ "file": file }), true).unwrap();
     assert!(info.text.contains("10"), "{}", info.text);
@@ -417,7 +417,7 @@ fn chat_tool_mathpix_checks_the_monthly_cap_first() {
     m.now = || "2026-11-29T10:00:00.000Z".into();
     let Some(kit) = kit_for(&state, true, Some(m)) else { return };
     // 先免费报价，超了月上限就不调（假的密钥，真调会报错而不是「月度上限」）
-    let e = kit.call("pdf_mathpix", &json!({ "file": tools::file_id(att), "pages": [8] }), true, &go).unwrap_err();
+    let e = kit.call("pdf_mathpix", &json!({ "file": tools::file_id(att), "pages": [8] }), true, &go, &|_| false).unwrap_err();
     assert!(e.contains("月度上限"), "{e}");
 }
 
@@ -646,7 +646,7 @@ fn real_scan_marks() {
 fn chat_tools_include_local_ocr() {
     let (_d, state, _item, att) = library_with("pdf-tools-ocr", "扫描", Sample::ScannedTwoColumn);
     let Some(kit) = kit_for(&state, false, None) else { return };
-    let said = kit.call("pdf_ocr", &json!({ "file": tools::file_id(att), "pages": [1] }), false, &go).unwrap();
+    let said = kit.call("pdf_ocr", &json!({ "file": tools::file_id(att), "pages": [1] }), false, &go, &|_| false).unwrap();
     assert!(said.text.chars().filter(|c| !c.is_whitespace()).count() > 40, "{}", said.text);
     assert!(said.images.is_empty());
 }

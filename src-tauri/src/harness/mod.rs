@@ -2,7 +2,8 @@
 //!
 //! 一轮：调模型（流式）→ 跑工具（只读的并行跑）→ 结果接回去 → 下一轮。停：
 //! - 没有工具调用（写完了）；
-//! - 问了站主（问题卡）：等他回答，这一回到此为止；
+//! - 问了站主（ASK 卡，2.0.0 第 5 期起）：停在闸门上等他回答（不发请求），答了接着写；点了停、App 退出，这一回停在这张卡上，
+//!   答了从这个工具结果接着开一回（`ask`）；
 //! - 轮数上限：最后一轮不许调工具，让模型收尾；
 //! - 打转：同一个调用、同一个结果第 3 次提醒、第 5 次让它收尾；
 //! - 月上限、模型拒答、写到上限被截断、点了停、出错。
@@ -10,6 +11,7 @@
 //! 每一步一条事件（状态行的一格：Agent 图标 + 一句话），子代理的步骤带它的 id；正文一边写一边流出来。
 //! 给模型看的对话只往后追加（缓存才命中）：这一回新加的消息（模型的、工具结果）原样存进回答的 body（`transcript`）。
 
+pub mod ask;
 pub mod brain;
 pub mod calc;
 pub mod prompt;
@@ -41,13 +43,7 @@ impl Step {
     }
 }
 
-/// 问题卡：一句问话、几个选项（点了就当站主这样回答）
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AskCard {
-    pub question: String,
-    #[serde(default)]
-    pub options: Vec<String>,
-}
+pub use ask::{AskCard, Asked};
 
 /// 交付卡：站主点「存进」才种进知识库
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -77,7 +73,7 @@ pub enum Event {
 pub enum Ending {
     #[default]
     Done,
-    /// 问了站主，等他回答
+    /// 问了站主：停在 ASK 卡上等他（`Outcome::waiting`），或者他没回答、直接说了别的
     Asked,
     /// 轮数到了，最后一轮收的尾
     Limit,
@@ -136,7 +132,12 @@ pub struct Outcome {
     /// 给站主看的回答（最后一条模型消息的文字）
     pub text: String,
     pub steps: Vec<Step>,
-    pub ask: Option<AskCard>,
+    /// 这一回问过的 ASK 卡（答了的带回答）
+    pub asks: Vec<Asked>,
+    /// 停在最后一张卡上等站主（点了停、App 退出）：`turns` 停在那次调用，答了从它的结果接着开一回
+    pub waiting: bool,
+    /// 提议写的项目技能（2.0.0 第 5 期，`project::skills`）：一回里最后一份
+    pub skill: Option<serde_json::Value>,
     pub delivery: Option<Delivery>,
     /// 交出去、接回来的那张卡（2.0.0 第 3 期，`project::handoff`）：一回里最后一张
     pub task: Option<serde_json::Value>,
@@ -182,6 +183,8 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
     };
     step(&mut out, Step::new("think", "想了想"));
     let mut seen: HashMap<String, (String, u32)> = HashMap::new();
+    // 这一问以来已经问了几次（接着开的一回从存下的对话里数）
+    let mut asked = ask::asked_since_user(&msgs);
     let mut wrap_up = false;
     // 界面上已经写出来、下一轮接着写时要另起一段的
     let mut carry = false;
@@ -297,6 +300,8 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             None => toolbox.run_all(ctx, &calls, &mut out),
         };
         let mut parts = Vec::new();
+        // 这一批里的 ASK 卡：（第几格, 卡）。别的工具都跑完了再一张一张问
+        let mut cards: Vec<(usize, AskCard)> = Vec::new();
         for ((call_id, name, input), mut r) in calls.into_iter().zip(results) {
             if let Some(s) = r.step.take() {
                 if r.announced {
@@ -306,21 +311,24 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
                 }
             }
             out.steps.append(&mut r.sub_steps);
+            let asking = r.ask.is_some();
             if let Some(a) = r.ask.take() {
-                out.ask = Some(a);
+                cards.push((parts.len(), a));
             }
             if let Some(t) = r.task.take() {
                 out.task = Some(t);
+            }
+            if let Some(k) = r.skill.take() {
+                out.skill = Some(k);
             }
             if let Some(d) = r.delivery.take() {
                 out.delivery = Some(d);
             }
             out.cost_usd += r.cost_usd;
             out.add_tokens(&r.tokens);
-            // 打转：同一个调用、同一个结果
-            let key = format!("{name}:{input}");
-            let entry = seen.entry(key).or_insert((String::new(), 0));
-            if entry.0 == r.output {
+            // 打转：同一个调用、同一个结果（问站主的不算：答案在后面才有）
+            let entry = seen.entry(format!("{name}:{input}")).or_insert((String::new(), 0));
+            if entry.0 == r.output && !asking {
                 entry.1 += 1;
             } else {
                 *entry = (r.output.clone(), 1);
@@ -332,13 +340,57 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             }
             parts.push(Part::ToolResult { call_id, output: r.output, is_error: r.is_error, images: std::mem::take(&mut r.images) });
         }
+        // 闸门：等站主回答，等的时候不发请求
+        let mut retired = false;
+        for (i, card) in cards {
+            let set = |parts: &mut Vec<Part>, text: String, error: bool| {
+                if let Some(Part::ToolResult { output, is_error, .. }) = parts.get_mut(i) {
+                    *output = text;
+                    *is_error = error;
+                }
+            };
+            let Some(Part::ToolResult { call_id, .. }) = parts.get(i) else { continue };
+            let call_id = call_id.clone();
+            if retired {
+                set(&mut parts, ask::NOT_SHOWN.into(), false);
+                continue;
+            }
+            if asked >= ask::MAX_ASKS {
+                set(&mut parts, format!("这一回已经问了 {} 次，不再问站主了：自己判断，在回答里写明你的假设。", ask::MAX_ASKS), false);
+                continue;
+            }
+            asked += 1;
+            let reply = ctx.env.ask(&ask::Gate { card: &card, call_id: &call_id, out: &out, results: &parts });
+            match reply {
+                ask::Reply::Answered(a) => {
+                    set(&mut parts, card.result_text(&a), false);
+                    out.asks.push(Asked { card, call_id, answer: Some(a), retired: false });
+                }
+                ask::Reply::Interrupted => {
+                    out.asks.push(Asked { card, call_id, answer: None, retired: false });
+                    out.waiting = true;
+                    break;
+                }
+                ask::Reply::Retired => {
+                    set(&mut parts, ask::RETIRED.into(), false);
+                    out.asks.push(Asked { card, call_id, answer: None, retired: true });
+                    retired = true;
+                }
+                ask::Reply::Unavailable(why) => set(&mut parts, why, true),
+            }
+        }
+        if out.waiting {
+            // 停在这张卡上：这一批的结果不接（答了以后由接着开的一回补上，`chat::run`）
+            out.ending = Ending::Asked;
+            break;
+        }
         let results = Message { role: Role::User, parts };
         msgs.push(results.clone());
         out.turns.push(results);
         if out.ending != Ending::Done {
             break;
         }
-        if out.ask.is_some() {
+        if retired {
             out.ending = Ending::Asked;
             break;
         }

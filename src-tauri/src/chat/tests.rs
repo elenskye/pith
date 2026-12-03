@@ -172,11 +172,12 @@ fn two_turns_with_the_dev_brain_replay_cleanly() {
 
 #[test]
 fn reply_body_has_paragraphs_cards_and_the_transcript() {
-    use crate::harness::{AskCard, Delivery, Ending, Outcome, Step};
+    use crate::harness::{AskCard, Asked, Delivery, Ending, Outcome, Step};
     let o = Outcome {
         text: "第一段。\n\n  第二段 **要点**。\n\n".into(),
         steps: vec![Step::new("think", "想了想")],
-        ask: Some(AskCard { question: "先看哪一个？".into(), options: vec!["斯密".into()] }),
+        asks: vec![Asked { card: AskCard::parse(&json!({ "question": "先看哪一个？", "options": ["斯密"] })).unwrap(), call_id: "c1".into(), answer: None, retired: false }],
+        waiting: true,
         delivery: Some(Delivery { kind: "concept".into(), title: "分工".into(), desc: "一句话".into(), body: String::new() }),
         ending: Ending::Asked,
         cost_usd: 0.012,
@@ -184,7 +185,8 @@ fn reply_body_has_paragraphs_cards_and_the_transcript() {
     };
     let b = run::reply_body(&o, "Claude Sonnet 5.5", Some(("kb1", "读《国富论》")), &[]);
     assert_eq!(b["paragraphs"], json!(["第一段。", "第二段 **要点**。"]));
-    assert_eq!(b["ask"]["options"], json!(["斯密"]));
+    assert_eq!(b["asks"][0]["card"]["questions"][0]["options"][0]["label"], "斯密");
+    assert_eq!(b["waiting"], true);
     assert_eq!(b["delivery"]["meta"], "概念卡 • Claude Sonnet 5.5");
     assert_eq!(b["delivery"]["kb"]["name"], "读《国富论》");
     assert_eq!(b["ending"], "asked");
@@ -262,4 +264,122 @@ fn code_fences_keep_their_blank_lines() {
     // 没收尾的围栏：后面整段都算代码
     assert_eq!(super::run::paragraphs("看：\n\n```\nx\n\ny"), ["看：", "```\nx\n\ny"]);
     assert_eq!(super::run::paragraphs("一段\n\n\n两段"), ["一段", "两段"]);
+}
+
+// ---------- 等着的 ASK 卡（2.0.0 第 5 期）----------
+
+/// 一段停在 ASK 卡上的对话（闸门存下的样子）：站主一句、停在那次调用的一条、`chat_asks` 一行
+fn waiting_conv(c: &Connection) -> (String, crate::gateway::Message) {
+    use crate::gateway::{Message, Part, Role as Who};
+    use crate::harness::{AskCard, Asked, Ending, Outcome, Step};
+    let card = AskCard::parse(&json!({ "questions": [{ "question": "先看哪一个？", "header": "方向", "multiSelect": false, "options": [{ "label": "斯密", "description": "" }, { "label": "Stigler", "description": "" }] }] })).unwrap();
+    let call = Message {
+        role: Who::Assistant,
+        parts: vec![
+            Part::Text { text: "先问一句。".into() },
+            Part::ToolCall { call_id: "a1".into(), name: "ask_user".into(), input: json!({}), signature: None },
+            Part::ToolCall { call_id: "c1".into(), name: "calculate".into(), input: json!({ "expression": "1+1" }), signature: None },
+        ],
+    };
+    let results = vec![
+        Part::ToolResult { call_id: "a1".into(), output: crate::harness::ask::PLACEHOLDER.into(), is_error: false, images: vec![] },
+        Part::ToolResult { call_id: "c1".into(), output: "1+1 = 2".into(), is_error: false, images: vec![] },
+    ];
+    let uid = store::create(c, "分工", "pith", &[], None, None, NOW).unwrap();
+    store::add_message(c, &uid, "you", &json!({ "text": "分工", "sent": "（今天是 2026-12-03。）\n\n分工" }), NOW).unwrap();
+    let o = Outcome {
+        turns: vec![call.clone()],
+        steps: vec![Step::new("think", "想了想"), Step::new("ask", "问你：方向")],
+        asks: vec![Asked { card: card.clone(), call_id: "a1".into(), answer: None, retired: false }],
+        waiting: true,
+        ending: Ending::Asked,
+        cost_usd: 0.01,
+        text: "先问一句。".into(),
+        ..Default::default()
+    };
+    let id = store::add_message_id(c, &uid, "pith", &run::reply_body(&o, "模拟", None, &[]), NOW).unwrap();
+    store::pending_put(c, &uid, &store::Pending { message: id, call_id: "a1".into(), card: serde_json::to_value(&card).unwrap(), results: serde_json::to_value(&results).unwrap() }, NOW).unwrap();
+    (uid, call)
+}
+
+#[test]
+fn a_waiting_card_survives_a_restart_and_resumes_into_the_same_message() {
+    use crate::gateway::{Message, Part, Role as Who};
+    use crate::harness::Step;
+    use crate::harness::ask::{Answer, Picked};
+    let dir = crate::db::tests::temp_dir("chat-ask-restart");
+    let path = dir.join("library.db");
+    let (uid, call) = {
+        let mut c = crate::db::open(&path).unwrap();
+        crate::db::migrate(&mut c, crate::db::MIGRATIONS, &dir.join("backups")).unwrap();
+        waiting_conv(&c)
+    };
+    // 退出再开：卡片还在
+    let c = crate::db::open(&path).unwrap();
+    let conv = store::get(&c, &uid).unwrap();
+    assert_eq!(conv.pending.as_ref().unwrap()["questions"][0]["header"], "方向");
+    assert_eq!(conv.messages[1].body["waiting"], true);
+    // 答了：从那个工具结果接着开一回；同一批别的工具的结果原样
+    let p = store::pending_get(&c, &uid).unwrap().unwrap();
+    let r = run::resume_of(&p, Some(Answer { skipped: false, items: vec![Picked { picked: vec!["斯密".into()], ..Default::default() }] })).unwrap();
+    let out = |i: usize| match &r.results.parts[i] {
+        Part::ToolResult { output, .. } => output.clone(),
+        _ => panic!(),
+    };
+    assert_eq!(out(0), "站主回答了：〈方向〉先看哪一个？ → 斯密");
+    assert_eq!(out(1), "1+1 = 2");
+    // 给模型看的对话：站主那句 → 停下的那次调用 → 补上的结果（和一口气答完的一样，缓存的前缀不变）
+    let mut past = run::history(&conv);
+    past.push(r.results.clone());
+    assert_eq!(past.len(), 3);
+    assert_eq!(past[1], call);
+    // 接着开的一回并进同一条消息：对话、状态行、钱接上
+    let more = crate::harness::Outcome { turns: vec![Message { role: Who::Assistant, parts: vec![Part::Text { text: "从斯密讲起。".into() }] }], steps: vec![Step::new("think", "想了想"), Step::new("write", "写好了")], cost_usd: 0.02, ..Default::default() };
+    let (_, old) = store::message_body(&c, p.message).unwrap();
+    let o = run::resumed(&old, &r, more, &crate::harness::tools::Toolbox::for_chat(false));
+    assert_eq!(o.turns.len(), 3);
+    assert_eq!(o.turns[1], r.results);
+    assert_eq!(o.steps.len(), 4);
+    assert!((o.cost_usd - 0.03).abs() < 1e-9);
+    assert_eq!(o.asks.len(), 1);
+    assert!(o.asks[0].answer.is_some());
+    assert_eq!(o.text, "从斯密讲起。");
+}
+
+#[test]
+fn a_new_message_retires_the_waiting_card() {
+    use crate::gateway::Part;
+    let c = memory_db();
+    let (uid, _) = waiting_conv(&c);
+    run::retire_in(&c, &uid, NOW).unwrap();
+    let conv = store::get(&c, &uid).unwrap();
+    assert!(conv.pending.is_none() && store::pending_get(&c, &uid).unwrap().is_none());
+    let body = &conv.messages[1].body;
+    assert_eq!(body["waiting"], false);
+    assert_eq!(body["asks"][0]["retired"], true);
+    // 旧卡还画得出来
+    assert_eq!(body["asks"][0]["card"]["questions"][0]["question"], "先看哪一个？");
+    // 那一条的对话补全了：下一句接在结果后面（并成一条）
+    store::add_message(&c, &uid, "you", &json!({ "text": "换个问题", "sent": "换个问题" }), NOW).unwrap();
+    let h = run::history(&store::get(&c, &uid).unwrap());
+    assert_eq!(h.len(), 3);
+    assert!(matches!(&h[2].parts[0], Part::ToolResult { output, .. } if output == crate::harness::ask::RETIRED));
+    assert!(h[2].text().contains("换个问题"));
+    // 没有等着的卡：什么都不做
+    run::retire_in(&c, &uid, NOW).unwrap();
+    // 删对话连卡一起删
+    let (other, _) = waiting_conv(&c);
+    store::delete(&c, &other).unwrap();
+    assert_eq!(c.query_row("SELECT COUNT(*) FROM chat_asks", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn old_question_cards_still_come_back() {
+    // 2.0.0 以前存的问题卡（question + options）原样留在 body 里给界面画
+    let c = memory_db();
+    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    store::add_message(&c, &uid, "pith", &json!({ "paragraphs": ["你想从哪个方向看？"], "ask": { "question": "先看哪一个？", "options": ["斯密", "Stigler"] }, "ending": "asked" }), NOW).unwrap();
+    let conv = run::for_ui(store::get(&c, &uid).unwrap(), false);
+    assert_eq!(conv.messages[0].body["ask"]["options"][1], "Stigler");
+    assert!(conv.pending.is_none());
 }

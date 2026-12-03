@@ -1,0 +1,6 @@
+{
+  "name": "word",
+  "description": "Read-only tools of the installed engine command (word).",
+  "version": "2.0.0",
+  "pith": { "title": "Word", "icon": "write", "required": false, "engine": "word" }
+}

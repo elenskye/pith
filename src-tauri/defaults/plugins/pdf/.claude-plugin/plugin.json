@@ -1,0 +1,6 @@
+{
+  "name": "pdf",
+  "description": "Read-only tools of the installed engine command (pdf).",
+  "version": "2.0.0",
+  "pith": { "title": "PDF", "icon": "read", "required": false, "engine": "pdf" }
+}

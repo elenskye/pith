@@ -11,6 +11,7 @@
     "opener:default",
     "dialog:allow-open",
     "dialog:allow-save",
+    "notification:default",
     "core:window:allow-start-dragging"
   ]
 }

@@ -577,7 +577,7 @@ fn the_model_reads_planted_text_files_through_txt_tools() {
         ledger: Some("off".into()),
     };
     let go = || false;
-    let call = |name: &str, input: serde_json::Value| kit.call(name, &input, false, &go).map(|s| s.text);
+    let call = |name: &str, input: serde_json::Value| kit.call(name, &input, false, &go, &|_| false).map(|s| s.text);
     let file = super::files::file_id(id);
     let outline = call("txt_outline", serde_json::json!({ "file": file })).unwrap();
     assert!(outline.contains("第3回"), "{outline}");
@@ -592,7 +592,7 @@ fn the_model_reads_planted_text_files_through_txt_tools() {
     // 说明里写着怎么写 file；工具在「文件」一组
     let toolbox = crate::harness::tools::Toolbox::main();
     assert!(toolbox.specs().iter().find(|t| t.name == "txt_read").unwrap().description.contains("FILE-3"));
-    assert_eq!(toolbox.tools().iter().filter(|t| t.plugin == "文件").count(), 4);
+    assert_eq!(toolbox.tools().iter().filter(|t| t.plugin == "files").count(), 4);
 }
 
 #[test]

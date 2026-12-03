@@ -13,6 +13,7 @@
 | serde / serde_json | 1.0.229 / 1.0.154 | MIT OR Apache-2.0 | 命令参数与返回值 | https://github.com/serde-rs |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | ULID 的随机部分 | https://github.com/rust-random/getrandom |
 | tauri-plugin-dialog | 2.8.4 | Apache-2.0 OR MIT | 导入时选择文件夹 / 文件的系统对话框（Phase 2） | https://github.com/tauri-apps/plugins-workspace |
+| tauri-plugin-notification | 2.8.1 | Apache-2.0 OR MIT | Pith 不在前台时：等你回答 ASK 卡、一回做了一分钟以上做完，发系统通知（2.0.0 第 5 期，`decisions/0047`） | https://github.com/tauri-apps/plugins-workspace |
 | biblatex | 0.12.0 | MIT OR Apache-2.0 | 解析 BibTeX / BibLaTeX（Phase 2） | https://github.com/typst/biblatex |
 | sha2 / md-5 | 0.11.1 / 0.11.0 | MIT OR Apache-2.0 | 附件复制进文件库时边写边算 SHA-256 / MD5（Phase 2） | https://github.com/RustCrypto/hashes |
 | ureq（features: native-tls、gzip） | 3.5.2 | MIT OR Apache-2.0 | 联网补全的 HTTP 请求（Phase 5，`decisions/0012`）；v0.2 W3 起也用来调用 Anthropic 的 Messages API（流式，`decisions/0018`） | https://github.com/algesten/ureq |
@@ -43,6 +44,7 @@ Phase 5 新增的间接依赖：ureq-proto、native-tls、security-framework / s
 | @tauri-apps/api | 2.12.4 | MIT OR Apache-2.0 | 调用 Rust 命令、浏览器 mock | https://github.com/tauri-apps/tauri |
 | lucide-react | 1.70.0 | ISC | 图标；Word 选项卡的 6 个图标也由它的图标数据生成 PNG（`scripts/word-icons.mjs`，打包进 Pith.dotm，v0.2 W2） | https://lucide.dev |
 | @tauri-apps/plugin-dialog | 2.8.4 | MIT OR Apache-2.0 | 选择文件夹 / 文件（Phase 2） | https://github.com/tauri-apps/plugins-workspace |
+| @tauri-apps/plugin-notification | 2.8.1 | MIT OR Apache-2.0 | 发系统通知（2.0.0 第 5 期，`src/chat/notify.ts`） | https://github.com/tauri-apps/plugins-workspace |
 | pdfjs-dist | 6.5.438 | Apache-2.0 | PDF 阅读器：解析、渲染、文字层、查找（Phase 4，`decisions/0011`） | https://github.com/mozilla/pdf.js |
 | @tauri-apps/cli（开发） | 2.12.4 | MIT OR Apache-2.0 | `tauri dev / build / icon` | https://github.com/tauri-apps/tauri |
 | vite / @vitejs/plugin-react（开发） | 8.3.6 / 6.2.1 | MIT | 开发服务器与打包 | https://vite.dev |

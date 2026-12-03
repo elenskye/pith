@@ -1,0 +1,6 @@
+{
+  "name": "excel",
+  "description": "Read-only tools of the installed engine command (excel).",
+  "version": "2.0.0",
+  "pith": { "title": "表格", "icon": "lib", "required": false, "engine": "excel" }
+}

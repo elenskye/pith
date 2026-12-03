@@ -3,14 +3,16 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
-import { api, type Chat, type Role, type SkillId, type ResearchPlanPreview } from "@/shared/ipc";
+import { api, type AskAnswer, type AskCard, type Chat, type ChatLive, type Role, type SkillId, type ResearchPlanPreview } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { Stage } from "@/shared/marks";
 import { useNav, skillName, dateOf, when } from "@/app/nav";
 import { Home } from "@/chat/Home";
 import { Composer, type Ask } from "@/chat/Composer";
+import { AskPanel } from "@/chat/AskPanel";
 import { LiveReply, Reply, YouLine } from "@/chat/Reply";
 import { UsageLine } from "@/chat/Usage";
+import { notify } from "@/chat/notify";
 import { RunScreen as ResearchRun } from "@/research/RunScreen";
 import { PlanSend } from "@/research/Confirm";
 import { ConceptPage, type ConceptAt } from "@/concept/ConceptPage";
@@ -80,6 +82,24 @@ function useLive(uid: string, running: boolean) {
   return running ? (live.data ?? null) : null;
 }
 
+/** Pith 不在前台时（decisions/0047「通知」）：弹了 ASK 卡、一回做了一分钟以上做完，发一条系统通知；回到 Pith 时打开那段对话 */
+function useAskNotice(uid: string, title: string, card: AskCard | null, live: ChatLive | null) {
+  const nav = useNav();
+  const started = useRef<string | null>(null);
+  const wasLive = useRef(false);
+  const key = card ? JSON.stringify(card) : null;
+  const open = () => nav.openChat({ kind: "chat", uid });
+  useEffect(() => {
+    if (card) void notify("Pith 在问你", card.questions[0]?.question ?? title, open);
+  }, [key]);
+  useEffect(() => {
+    if (live) started.current = live.startedAt;
+    const now = !!live;
+    if (wasLive.current && !now && started.current && Date.now() - Date.parse(started.current) > 60_000) void notify("Pith 答好了", title, open);
+    wasLive.current = now;
+  }, [live === null]);
+}
+
 function ConvThread({ uid }: { uid: string }) {
   const nav = useNav();
   const ui = useUi();
@@ -103,6 +123,38 @@ function ConvThread({ uid }: { uid: string }) {
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 320 || liveSize === 0) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [count, liveSize]);
   const stop = () => void api.chatStop(uid).catch((e) => nav.say(String(e)));
+  // ASK 卡：正等着的（chatLive）或者点过停、重开过还在等的（pending）；答了接着写
+  const card = live?.ask ?? (!running ? (chat.data?.pending ?? null) : null);
+  const [answering, setAnswering] = useState(false);
+  const answer = async (a: AskAnswer) => {
+    setAnswering(true);
+    try {
+      if (!live?.ask) qc.removeQueries({ queryKey: ["chatLive", uid] });
+      const next = await api.chatAnswer(uid, a);
+      qc.setQueryData(["chat", uid], next);
+    } catch (e) {
+      nav.say(String(e));
+    } finally {
+      setAnswering(false);
+    }
+  };
+  useAskNotice(uid, chat.data?.title ?? "", card, live);
+  // ASK 卡比输入框高：正文底下让出卡片那么高，卡片出来时滚到底（不挡住回答）
+  const [dock, setDock] = useState(0);
+  const dockRef = useRef<ResizeObserver | null>(null);
+  const watchDock = (el: HTMLDivElement | null) => {
+    dockRef.current?.disconnect();
+    if (!el) return;
+    dockRef.current = new ResizeObserver(() => setDock(el.offsetHeight));
+    dockRef.current.observe(el);
+  };
+  const cardKey = card ? JSON.stringify(card) : "";
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !cardKey) return;
+    const f = requestAnimationFrame(() => el.scrollTo({ top: el.scrollHeight }));
+    return () => cancelAnimationFrame(f);
+  }, [cardKey, dock, running, count]);
 
   if (chat.error) return <p className="empty selectable">{String(chat.error)}</p>;
   const c = chat.data;
@@ -132,7 +184,7 @@ function ConvThread({ uid }: { uid: string }) {
   };
 
   return (
-    <div className="thread-screen">
+    <div className="thread-screen" style={{ "--dock-h": `${dock}px` } as React.CSSProperties}>
       <div className={`thread ${c.skill ? "is-wide" : ""}`} ref={scroller}>
         <div className="art">
           <Header
@@ -174,8 +226,12 @@ function ConvThread({ uid }: { uid: string }) {
           {running && <LiveReply live={live ?? { run: "", author: c.role, steps: [], text: "", startedAt: "" }} roles={rs} onStop={stop} />}
         </div>
       </div>
-      <div className="composer-wrap">
-        <Composer placeholder="接着问……" busy={busy || running} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} project={project} />
+      <div className="composer-wrap" ref={watchDock}>
+        {card ? (
+          <AskPanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} />
+        ) : (
+          <Composer placeholder="接着问……" busy={busy || running} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} project={project} />
+        )}
         <UsageLine conversation={uid} />
       </div>
     </div>

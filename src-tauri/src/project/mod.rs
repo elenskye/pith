@@ -6,6 +6,7 @@
 //! - `context`：项目层的系统提示、每句话前面的环境、斜杠命令的指示；
 //! - `read`、`handoff`：项目里的只读工具、交接单和接回（第 3 期）；
 //! - `inbox`：暂存箱（第 4 期）：列、放、种进知识库；
+//! - `skills`：项目里的 Skill（第 5 期）：名录、读全文、提议写；
 //! - `commands`：Tauri 命令（`project_*`）。
 
 pub mod commands;
@@ -15,6 +16,7 @@ pub mod inbox;
 pub mod init;
 pub mod read;
 pub mod roots;
+pub mod skills;
 pub mod store;
 
 #[cfg(test)]

@@ -161,6 +161,8 @@ pub struct Conversation {
     pub messages: Vec<Message>,
     /// 正在后台回答（1.1.0）
     pub running: bool,
+    /// 等着站主回答的 ASK 卡（2.0.0 第 5 期；正在回答时看 `chat_live` 的那张）
+    pub pending: Option<Value>,
 }
 
 pub(crate) fn conv_id(c: &Connection, uid: &str) -> Result<i64, String> {
@@ -194,6 +196,11 @@ pub fn create(c: &Connection, title: &str, role: &str, kbs: &[String], skill: Op
 }
 
 pub fn add_message(c: &Connection, uid: &str, author: &str, body: &Value, now: &str) -> Result<(), String> {
+    add_message_id(c, uid, author, body, now).map(|_| ())
+}
+
+/// 同 `add_message`，交回这条消息的行号（ASK 卡等着时先存一份，答了接着写进它）
+pub fn add_message_id(c: &Connection, uid: &str, author: &str, body: &Value, now: &str) -> Result<i64, String> {
     let id = conv_id(c, uid)?;
     c.execute(
         "INSERT INTO messages (conversation_id, position, author, body, created_at)
@@ -201,6 +208,7 @@ pub fn add_message(c: &Connection, uid: &str, author: &str, body: &Value, now: &
         params![id, author, body.to_string(), now],
     )
     .map_err(err)?;
+    let message = c.last_insert_rowid();
     // 对话越常被照料长得越好：三问以上「生长」，十问以上「常青」
     c.execute(
         "UPDATE conversations SET updated_at = ?2,
@@ -209,6 +217,63 @@ pub fn add_message(c: &Connection, uid: &str, author: &str, body: &Value, now: &
         params![id, now],
     )
     .map_err(err)?;
+    Ok(message)
+}
+
+/// 一条消息的（作者, body）
+pub fn message_body(c: &Connection, id: i64) -> Result<(String, Value), String> {
+    c.query_row("SELECT author, body FROM messages WHERE id = ?1", [id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .optional()
+        .map_err(err)?
+        .map(|(a, b)| (a, serde_json::from_str(&b).unwrap_or(Value::Null)))
+        .ok_or_else(|| "那条消息不在了。".to_string())
+}
+
+/// 换一条消息的 body（ASK 卡答了以后接着写进同一条）
+pub fn set_body(c: &Connection, id: i64, body: &Value, now: &str) -> Result<(), String> {
+    c.execute("UPDATE messages SET body = ?2 WHERE id = ?1", params![id, body.to_string()]).map_err(err)?;
+    c.execute("UPDATE conversations SET updated_at = ?2 WHERE id = (SELECT conversation_id FROM messages WHERE id = ?1)", params![id, now]).map_err(err)?;
+    Ok(())
+}
+
+// ---------- 等着的 ASK 卡（migration 0023） ----------
+
+/// 一段对话里等着的那张卡
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pending {
+    /// 这一回存成的那条消息（行号）
+    pub message: i64,
+    pub call_id: String,
+    pub card: Value,
+    /// 这一批工具的结果（`Vec<Part>`，这张卡那一格是占位）
+    pub results: Value,
+}
+
+pub fn pending_get(c: &Connection, uid: &str) -> Result<Option<Pending>, String> {
+    let id = conv_id(c, uid)?;
+    c.query_row("SELECT message_id, call_id, card, results FROM chat_asks WHERE conversation_id = ?1", [id], |r| {
+        let (card, results): (String, String) = (r.get(2)?, r.get(3)?);
+        Ok(Pending { message: r.get(0)?, call_id: r.get(1)?, card: serde_json::from_str(&card).unwrap_or(Value::Null), results: serde_json::from_str(&results).unwrap_or(Value::Null) })
+    })
+    .optional()
+    .map_err(err)
+}
+
+/// 存（换掉这段对话原来等着的那张）
+pub fn pending_put(c: &Connection, uid: &str, p: &Pending, now: &str) -> Result<(), String> {
+    let id = conv_id(c, uid)?;
+    c.execute(
+        "INSERT INTO chat_asks (conversation_id, message_id, call_id, card, results, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(conversation_id) DO UPDATE SET message_id = ?2, call_id = ?3, card = ?4, results = ?5, created_at = ?6",
+        params![id, p.message, p.call_id, p.card.to_string(), p.results.to_string(), now],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+pub fn pending_drop(c: &Connection, uid: &str) -> Result<(), String> {
+    let id = conv_id(c, uid)?;
+    c.execute("DELETE FROM chat_asks WHERE conversation_id = ?1", [id]).map_err(err)?;
     Ok(())
 }
 
@@ -231,7 +296,7 @@ pub fn get(c: &Connection, uid: &str) -> Result<Conversation, String> {
         .map_err(err)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(err)?;
-    Ok(Conversation { uid: uid.into(), title, role, kbs: serde_json::from_str(&kbs).unwrap_or_default(), skill, ref_uid, project, stage, created_at, updated_at, messages, running: false })
+    Ok(Conversation { uid: uid.into(), title, role, kbs: serde_json::from_str(&kbs).unwrap_or_default(), skill, ref_uid, project, stage, created_at, updated_at, messages, running: false, pending: pending_get(c, uid)?.map(|p| p.card) })
 }
 
 /// 技能的那次运行有没有对话

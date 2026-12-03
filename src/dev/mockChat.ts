@@ -3,7 +3,7 @@
 // 一份材料能进几个库；《国富论》切成段落块（三章、带段落号和页码、中译对照）；回答在知识库里找、引用编号点开是那一段。
 import { emit } from "@tauri-apps/api/event";
 import { createProject, inbox, onRemoved, projects, tasks } from "./mockProject";
-import type { Chat, ChatBody, ChatCite, ChatLive, ChatStep, ChatSummary, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
+import type { AskAnswer, AskCard, Chat, ChatBody, ChatCite, ChatLive, ChatStep, ChatSummary, SkillFile, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -228,7 +228,12 @@ const chats: Chat[] = [
 // ---------- 一回回答（1.1.0）：照 Agent 循环的样子，几秒里一格格出来、一个字一个字写；能停 ----------
 
 type Beat = { at: number; step?: ChatStep; text?: string; reset?: true };
-type Sim = { conv: string; author: string; run: string; started: number; beats: Beat[]; end: number; reply: ChatBody; after?: () => void };
+type Turn = { beats: Beat[]; body: ChatBody; after?: () => void; ask?: Gate };
+/** ASK 卡（2.0.0 第 5 期）：走到 at 停在闸门上等你；答了接着写 then 给的 */
+type Gate = { card: AskCard; at: number; then: (a: AskAnswer) => Turn };
+type Sim = { conv: string; author: string; run: string; started: number; beats: Beat[]; end: number; reply: ChatBody; after?: () => void; ask?: Gate };
+/** 点过停、还在等的卡：答了接着写进最后一条 */
+const parked = new Map<string, Gate>();
 
 // 项目删了：对话变成没有项目的
 onRemoved.push((p) => chats.forEach((c) => c.project === p && (c.project = null)));
@@ -246,17 +251,27 @@ function scripted(steps: ChatStep[], paragraphs: string[], extra: Partial<ChatBo
 const INIT_KINDS = [["code", "Code"], ["work", "Work"], ["research", "Research"]] as const;
 
 /** /init：先一张问题卡；答了在默认位置起项目，这段对话属于它（和开发版的模拟模型一样） */
-function initReply(c: Chat, text: string, command: string | null): { beats: Beat[]; body: ChatBody; after?: () => void } | null {
+function initReply(c: Chat, text: string, command: string | null): Turn | null {
   if (c.project) return null;
-  if (command === "init")
-    return scripted(
-      [{ agent: "think", text: "想了想" }, { agent: "ask", text: "问你一句" }, { agent: "write", text: "写好了" }],
-      ["起项目之前对一下：名字、英文短名、类型、放在哪。不说位置就放在默认位置（~/Pith Dev/Studio/短名）。"],
-      { ask: { question: "起一个什么样的项目？", options: INIT_KINDS.map(([, n]) => `${n} 项目「演示」，放在默认位置`) }, ending: "asked" },
-    );
-  // 站主上一句（这一句已经记下了）带着 /init：这一句是回答
+  if (command === "init") {
+    const head = scripted([{ agent: "think", text: "想了想" }, { agent: "ask", text: "问你：类型" }], ["起项目之前先定几件事。"], {});
+    const card: AskCard = {
+      questions: [
+        { question: "起一个什么样的项目？", header: "类型", multiSelect: false, options: INIT_KINDS.map(([, n], i) => ({ label: `${n} 项目「演示」${i === 0 ? "（推荐）" : ""}`, description: "放在默认位置，英文短名带上现在的时刻" })) },
+        { question: "要不要先放一份 README？", header: "README", multiSelect: false, options: [{ label: "要（推荐）", description: "写一段说明", preview: "# 演示\n\n- 类型：**Code**\n- 位置：默认\n\n| 文件 | 写什么 |\n| --- | --- |\n| README.md | 一段说明 |" }, { label: "不要", description: "只摆骨架" }] },
+      ],
+    };
+    const at = head.beats[head.beats.length - 1].at + 200;
+    return { ...head, body: { ...head.body, ending: "asked" }, ask: { card, at, then: (a) => (a.skipped ? scripted([{ agent: "write", text: "写好了" }], ["好，你直接说要起什么样的项目。"], {}) : made(c, a.items[0]?.picked[0] ?? a.items[0]?.other ?? "")) } };
+  }
+  // 站主上一句（这一句已经记下了）带着 /init：这一句是回答（2.0.0 第 5 期以前的路子）
   const before = c.messages.slice(0, -1).filter((m) => m.author === "you").pop();
   if (before?.body.command !== "init") return null;
+  return made(c, text);
+}
+
+/** 起好项目（/init 答了以后） */
+function made(c: Chat, text: string): Turn {
   const kind = INIT_KINDS.find(([, n]) => text.includes(n))?.[0] ?? "work";
   const slug = `demo-${kind}-${projects.length + 1}`;
   const made = createProject(null, "演示", slug, kind);
@@ -324,8 +339,30 @@ function organizeReply(c: Chat, command: string | null): { beats: Beat[]; body: 
 
 const sims = new Map<string, Sim>();
 
+/** 技能（2.0.0 第 5 期）：自带插件的一个、站主的一个，项目里多一个；提议存了的也算 */
+const savedSkills = new Set<string>();
+function skillFiles(project: string | null): SkillFile[] {
+  const out: SkillFile[] = [
+    { name: "project:write-skill", title: "写项目技能", description: "把这个项目里摸出来的做法写成一份项目技能", origin: "plugin:project", path: null },
+    { name: "cite-style", title: "引文格式", description: "按 APA 第 7 版写参考文献", origin: "user", path: "skills/cite-style/SKILL.md" },
+  ];
+  if (project) out.push({ name: "merge-tables", title: "merge-tables", description: "合并两张问卷表，按学号对齐", origin: "project", path: ".claude/skills/merge-tables/SKILL.md" });
+  for (const n of savedSkills) if (project) out.push({ name: n, title: n, description: "刚存的", origin: "project", path: `skills/${n}/SKILL.md` });
+  return out;
+}
+
+/** 项目里说「记成技能」：提议一份项目技能（卡上点「存」才写） */
+function skillReply(c: Chat, text: string): Turn | null {
+  if (!c.project || !/记成技能|写成技能|技能/.test(text)) return null;
+  return scripted(
+    [{ agent: "think", text: "想了想" }, { agent: "write", text: "提议写技能 merge-survey" }, { agent: "write", text: "写好了" }],
+    ["把今天合表的做法记成一份技能，下面是提议。点「存」才写进项目。"],
+    { skill: { name: "merge-survey", description: "合并两期问卷：按学号对齐，缺的标出来", body: "# 合并两期问卷\n\n1. 读两张表的表头，对上学号那一列\n2. 按学号合并，缺的一行标「缺」\n3. 数一遍：合并前后人数对得上", path: "skills/merge-survey/SKILL.md", replaces: false } },
+  );
+}
+
 /** 这一问的回答：先查、再做交付卡、再写；问题里有「还是」就给一张问题卡 */
-function reply(q: string, picked: string[]): { beats: Beat[]; body: ChatBody } {
+function reply(q: string, picked: string[]): Turn {
   const pool = materials.filter((x) => picked.length === 0 || picked.includes(x.kb));
   const hits = pool.filter((x) => [...q].some((ch) => ch.trim() && `${x.title}${x.body}`.includes(ch))).slice(0, 3);
   const name = kbs.find((k) => k.uid === picked[0])?.name;
@@ -348,9 +385,17 @@ function reply(q: string, picked: string[]): { beats: Beat[]; body: ChatBody } {
     { agent: "lib", text: `在文献库里找「${query}」：${hits.length} 条` },
   ];
   const either = q.split("还是");
-  const ask = either.length === 2 ? { question: "你想先从哪一边看？", options: [either[0].replace(/^.*[，,]/, "").trim() || "前一个", either[1].replace(/[？?]/g, "").trim() || "后一个"] } : null;
+  const sides = either.length === 2 ? [either[0].replace(/[，,、\s]+$/, "").split(/[，,]/).pop()!.trim() || "前一个", either[1].replace(/[？?]/g, "").trim() || "后一个"] : null;
+  const ask: AskCard | null = sides
+    ? {
+        questions: [
+          { question: "你想先从哪一边看？", header: "方向", multiSelect: false, options: sides.map((x, i) => ({ label: `${x}${i === 0 ? "（推荐）" : ""}`, description: i === 0 ? "知识库里这一边的段落多" : "要多查几处", preview: i === 0 ? `**${x}**\n\n- 斯密讲市场范围[1]\n- 别针厂的例子[2]` : undefined })) },
+          { question: "在哪些地方找？", header: "范围", multiSelect: true, options: [{ label: "知识库", description: "读过的书、摘抄" }, { label: "文献库", description: "条目和 PDF" }, { label: "网上", description: "最新的、库里没有的" }] },
+        ],
+      }
+    : null;
   if (!ask) steps.push({ agent: "save", text: `做了一张交付卡：${q.slice(0, 14)}` });
-  else steps.push({ agent: "ask", text: "问你一句" });
+  else steps.push({ agent: "ask", text: "问你：方向" });
   steps.push({ agent: "write", text: "写好了" });
   const paragraphs = ask
     ? ["这个问题两头都能讲，先问你一句：你更想先看哪一边？选一个，我接着往下查。"]
@@ -367,7 +412,7 @@ function reply(q: string, picked: string[]): { beats: Beat[]; body: ChatBody } {
     steps,
     paragraphs,
     cites: ask ? [] : [...found.map((p, i) => bookCite(i + 1, p)), ...(online ? [webCite(found.length + 1)] : []), ...(efficacy ? [pdfCite(found.length + (online ? 2 : 1))] : []), ...(files ? fileCites(fileN) : [])],
-    ask,
+    ask: null,
     delivery: ask ? null : { kind: "answer", title: q.slice(0, 40), desc: "模拟回答：查了什么、找到了什么。", meta: "存下的回答 • Claude Sonnet 5.5", kb: name ? { uid: picked[0], name } : null, body: "" },
     model: "Claude Sonnet 5.5",
     costUsd: 0.0123,
@@ -380,8 +425,26 @@ function reply(q: string, picked: string[]): { beats: Beat[]; body: ChatBody } {
   for (const st of steps.slice(1, -1)) beats.push({ at: (at += 380), step: st });
   const full = paragraphs.join("\n\n");
   for (let i = 0; i < full.length; i += 3) beats.push({ at: (at += 40), text: full.slice(i, i + 3) });
-  return { beats, body };
+  if (!ask) return { beats, body };
+  // 问了：停在闸门上；答了同一回接着写
+  return {
+    beats,
+    body: { ...body, steps: steps.slice(0, -1) },
+    ask: {
+      card: ask,
+      at: at + 200,
+      then: (a) => {
+        if (a.skipped) return scripted([{ agent: "write", text: "写好了" }], ["好，你直接说。"], {});
+        const side = (a.items[0]?.picked[0] ?? a.items[0]?.other ?? "").replace("（推荐）", "");
+        const where = [...(a.items[1]?.picked ?? []), ...(a.items[1]?.other ? [a.items[1].other] : [])].join("、") || "知识库";
+        return scripted([{ agent: "search", text: `在${where}里找「${side}」` }, { agent: "write", text: "写好了" }], [`照你选的，先从「${side}」看，在${where}里找（模拟）。`], {});
+      },
+    },
+  };
 }
+
+/** 走到哪了：停在闸门上时不往前走 */
+const elapsed = (sim: Sim) => (sim.ask ? Math.min(Date.now() - sim.started, sim.ask.at) : Date.now() - sim.started);
 
 function liveOf(sim: Sim, t: number): ChatLive {
   let text = "";
@@ -392,7 +455,21 @@ function liveOf(sim: Sim, t: number): ChatLive {
     if (b.text) text += b.text;
     if (b.reset) text = "";
   }
-  return { run: sim.run, author: sim.author, steps, text, startedAt: new Date(sim.started).toISOString() };
+  const waiting = sim.ask && t >= sim.ask.at ? sim.ask.card : null;
+  return { run: sim.run, author: sim.author, steps, text, startedAt: new Date(sim.started).toISOString(), ask: waiting };
+}
+
+/** 答了：接着写的几格接在后面，这一回接着走 */
+function goOn(sim: Sim, a: AskAnswer) {
+  const g = sim.ask!;
+  const next = g.then(a);
+  const asked = { card: g.card, callId: uid("call"), answer: a };
+  const shift = g.at;
+  sim.beats = [...sim.beats.filter((b) => b.at <= shift), ...next.beats.map((b) => ({ ...b, at: b.at + shift + 100 }))];
+  sim.end = sim.beats[sim.beats.length - 1].at + 300;
+  sim.reply = { ...sim.reply, steps: [...(sim.reply.steps ?? []), ...(next.body.steps ?? [])], paragraphs: [...(sim.reply.paragraphs ?? []), ...(next.body.paragraphs ?? [])], asks: [...(sim.reply.asks ?? []), asked], ending: "done", waiting: false };
+  if (next.after) sim.after = next.after;
+  sim.ask = next.ask;
 }
 
 /** 答完（或停了）：存成一条消息 */
@@ -401,11 +478,22 @@ function finish(sim: Sim, stopped = false) {
   const c = chats.find((x) => x.uid === sim.conv);
   if (!c) return;
   let body = sim.reply;
+  const resumed = (sim as Sim & { into?: number }).into;
   if (stopped) {
-    const l = liveOf(sim, Date.now() - sim.started);
+    const l = liveOf(sim, elapsed(sim));
     body = { steps: l.steps, paragraphs: l.text.split(/\n{2,}/).filter((p) => p.trim()), cites: [], model: sim.reply.model, costUsd: 0.004, ending: "stopped", note: "已经写出来的留着。" };
+    // 停在 ASK 卡上：卡片留着，答了接着写进这一条
+    if (l.ask && sim.ask) {
+      body = { ...body, asks: [...(sim.reply.asks ?? []), { card: sim.ask.card, callId: uid("call"), answer: null }], waiting: true, ending: "asked", note: null };
+      parked.set(c.uid, sim.ask);
+      c.pending = sim.ask.card;
+    }
   }
-  c.messages.push({ position: c.messages.length + 1, author: sim.author, body, createdAt: now() });
+  const last = c.messages[c.messages.length - 1];
+  if (resumed && last?.position === resumed) {
+    const old = last.body;
+    last.body = { ...body, steps: [...(old.steps ?? []), ...(body.steps ?? [])], paragraphs: [...(old.paragraphs ?? []), ...(body.paragraphs ?? [])], asks: [...(old.asks ?? []).map((x, i, all) => (i === all.length - 1 && !x.answer ? { ...x, answer: body.asks?.[0]?.answer ?? null } : x)), ...(body.asks ?? []).slice(1)], waiting: body.waiting ?? false };
+  } else c.messages.push({ position: c.messages.length + 1, author: sim.author, body, createdAt: now() });
   if (!stopped) sim.after?.();
   c.running = false;
   c.updatedAt = now();
@@ -413,16 +501,27 @@ function finish(sim: Sim, stopped = false) {
 
 function tick(conv: unknown) {
   const sim = sims.get(String(conv));
-  if (sim && Date.now() - sim.started > sim.end) finish(sim);
+  if (sim && !sim.ask && Date.now() - sim.started > sim.end) finish(sim);
+}
+
+/** 站主直接发了新消息：等着的卡收掉（记成没回答） */
+function retire(c: Chat) {
+  const sim = sims.get(c.uid);
+  if (sim?.ask && Date.now() - sim.started >= sim.ask.at) finish(sim, true);
+  if (!c.pending) return;
+  const last = c.messages[c.messages.length - 1];
+  if (last?.body.asks?.length) last.body = { ...last.body, waiting: false, asks: last.body.asks.map((x, i, all) => (i === all.length - 1 && !x.answer ? { ...x, retired: true } : x)) };
+  parked.delete(c.uid);
+  c.pending = null;
 }
 
 const summary = (c: Chat): ChatSummary => ({ uid: c.uid, title: c.title, role: c.role, skill: c.skill, refUid: c.refUid, project: c.project ?? null, stage: c.stage, createdAt: c.createdAt, updatedAt: c.updatedAt });
 const find = (u: unknown) => chats.find((c) => c.uid === u) ?? (() => { throw "这段对话不存在了。"; })();
 const say = (c: Chat, text: string, role: string, command: string | null = null) => {
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
-  c.messages.push({ position: c.messages.length + 1, author: "you", body: { text, role, command: command === "init" || command === "handoff" || command === "takeover" || command === "organize" ? command : null }, createdAt: now() });
-  const { beats, body, after }: { beats: Beat[]; body: ChatBody; after?: () => void } = initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? reply(text, c.kbs);
-  sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after });
+  c.messages.push({ position: c.messages.length + 1, author: "you", body: { text, role, command: command || null }, createdAt: now() });
+  const { beats, body, after, ask }: Turn = initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? reply(text, c.kbs);
+  sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask });
   c.running = true;
   c.updatedAt = now();
 };
@@ -452,7 +551,34 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   chat_live: ({ uid: u }) => {
     tick(u);
     const sim = sims.get(String(u));
-    return sim ? liveOf(sim, Date.now() - sim.started) : null;
+    return sim ? liveOf(sim, elapsed(sim)) : null;
+  },
+  chat_answer: ({ uid: u, answer }) => {
+    const c = find(u);
+    const a = answer as AskAnswer;
+    const sim = sims.get(c.uid);
+    if (sim?.ask && Date.now() - sim.started >= sim.ask.at) goOn(sim, a);
+    else {
+      const g = parked.get(c.uid);
+      if (!g) throw "这张卡已经收起来了。";
+      parked.delete(c.uid);
+      c.pending = null;
+      const next = g.then(a);
+      const s2: Sim & { into?: number } = { conv: c.uid, author: c.messages[c.messages.length - 1].author, run: uid("run"), started: Date.now(), beats: next.beats, end: next.beats[next.beats.length - 1].at + 300, reply: { ...next.body, asks: [{ card: g.card, callId: uid("call"), answer: a }] }, after: next.after, ask: next.ask, into: c.messages[c.messages.length - 1].position };
+      sims.set(c.uid, s2);
+      c.running = true;
+    }
+    return structuredClone(c);
+  },
+  chat_skills: ({ project }) => skillFiles(project ? String(project) : null),
+  chat_skill_save: ({ uid: u, position }) => {
+    const c = find(u);
+    const m = c.messages.find((x) => x.position === position);
+    const sk = m?.body.skill;
+    if (!m || !sk) throw "那条消息里没有技能的提议。";
+    m.body = { ...m.body, skill: { ...sk, saved: sk.path } };
+    savedSkills.add(sk.name);
+    return structuredClone(c);
   },
   chat_stop: ({ uid: u }) => {
     const sim = sims.get(String(u));
@@ -468,6 +594,7 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   chat_send: ({ uid: u, text, role, kbs, command }) => {
     const c = find(u);
     // 和 Rust 一样：还在回答时不收（以前模拟的不拦，藏住了书页提问丢字的问题）
+    retire(c);
     if (c.running) throw "上一句还在回答。等它答完，或者先点停。";
     if (Array.isArray(kbs)) c.kbs = kbs as string[];
     say(c, String(text), (role as string | null) ?? c.role, (command as string | null) ?? null);

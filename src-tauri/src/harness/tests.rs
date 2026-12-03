@@ -162,16 +162,193 @@ fn read_only_tools_run_together_and_keep_their_order() {
     assert_eq!(agents(&r.out.steps), ["think", "compute", "compute", "lib", "write"]);
 }
 
+// ---------- ASK 卡（2.0.0 第 5 期）----------
+
+/// 闸门照剧本答；记下每次问的时候模型已经收了几个请求、这一批的结果
+struct AskEnv<'a> {
+    model: &'a MockModel,
+    replies: Mutex<Vec<crate::harness::ask::Reply>>,
+    seen: Mutex<Vec<(usize, Vec<Part>)>>,
+}
+
+impl Env for AskEnv<'_> {
+    fn library_search(&self, q: &str, l: usize) -> Result<Vec<LibHit>, String> {
+        FakeEnv.library_search(q, l)
+    }
+    fn library_item(&self, id: i64) -> Result<String, String> {
+        FakeEnv.library_item(id)
+    }
+    fn kb_search(&self, q: &str, l: usize, v: bool) -> Result<KbFound, String> {
+        FakeEnv.kb_search(q, l, v)
+    }
+    fn kb_read(&self, r: &KbRead) -> Result<String, String> {
+        FakeEnv.kb_read(r)
+    }
+    fn kb_chapter(&self, p: i64) -> Result<(String, String), String> {
+        FakeEnv.kb_chapter(p)
+    }
+    fn web_search(&self, q: &str, l: usize) -> Result<(String, usize), String> {
+        FakeEnv.web_search(q, l)
+    }
+    fn web_fetch(&self, a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
+        FakeEnv.web_fetch(a)
+    }
+    fn ask(&self, gate: &crate::harness::ask::Gate) -> crate::harness::ask::Reply {
+        self.seen.lock().unwrap().push((self.model.requests().len(), gate.results.to_vec()));
+        let mut r = self.replies.lock().unwrap();
+        if r.is_empty() { crate::harness::ask::Reply::Interrupted } else { r.remove(0) }
+    }
+}
+
+fn ask_env<'a>(model: &'a MockModel, replies: Vec<crate::harness::ask::Reply>) -> AskEnv<'a> {
+    AskEnv { model, replies: Mutex::new(replies), seen: Mutex::new(Vec::new()) }
+}
+
+fn go_env(model: &MockModel, env: &dyn Env, history: Vec<Message>) -> Outcome {
+    let sink = |_: Event| {};
+    let cancel = AtomicBool::new(false);
+    let meter = meter("harness-ask");
+    let ctx = Ctx { model, effort: None, strong: None, meter: &meter, conversation: Some("conv-1"), env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    run(&ctx, &system(), &Toolbox::main(), history, "chat")
+}
+
+fn card_input() -> serde_json::Value {
+    json!({ "questions": [
+        { "question": "先看哪一个？", "header": "方向", "multiSelect": false, "options": [{ "label": "斯密（推荐）", "description": "从分工讲起" }, { "label": "Stigler", "description": "从产业讲起", "preview": "**Stigler 1951**" }] },
+        { "question": "要几段？", "header": "篇幅", "multiSelect": true, "options": [{ "label": "一段", "description": "" }, { "label": "三段", "description": "" }] }
+    ] })
+}
+
+fn answer(picks: &[&[&str]]) -> crate::harness::ask::Answer {
+    crate::harness::ask::Answer { skipped: false, items: picks.iter().map(|p| crate::harness::ask::Picked { picked: p.iter().map(|s| s.to_string()).collect(), ..Default::default() }).collect() }
+}
+
+fn result_of(turn: &Message, i: usize) -> (String, bool) {
+    match &turn.parts[i] {
+        Part::ToolResult { output, is_error, .. } => (output.clone(), *is_error),
+        _ => panic!("不是工具结果"),
+    }
+}
+
 #[test]
-fn a_question_card_ends_the_turn() {
-    let m = MockModel::scripted(spec(), vec![Turn { text: "你想从哪个方向看？".into(), calls: vec![("ask_user".into(), json!({ "question": "先看哪一个？", "options": ["斯密", "Stigler", ""] }))], ..Default::default() }, Turn::text("不该走到这里")]);
-    let r = go(&m, None, &meter("harness-ask"), Limits::default(), false, "分工");
-    assert_eq!(r.out.ending, Ending::Asked);
-    assert_eq!(r.out.ask, Some(AskCard { question: "先看哪一个？".into(), options: vec!["斯密".into(), "Stigler".into()] }));
-    assert_eq!(m.requests().len(), 1, "问了就停下，不再调模型");
-    // 问题卡的调用也配上了结果（下一回的对话成立）
-    assert!(matches!(r.out.turns.last().unwrap().parts[0], Part::ToolResult { .. }));
-    assert_eq!(r.out.text, "你想从哪个方向看？");
+fn ask_waits_at_the_gate_then_the_same_turn_goes_on() {
+    let m = MockModel::scripted(spec(), vec![Turn { text: "先问一句。".into(), calls: vec![("ask_user".into(), card_input())], ..Default::default() }, Turn::text("照你选的，从斯密讲起。")]);
+    let env = ask_env(&m, vec![crate::harness::ask::Reply::Answered(answer(&[&["斯密（推荐）"], &["一段", "三段"]]))]);
+    let o = go_env(&m, &env, vec![Message::user("分工")]);
+    // 等的时候没有请求：问的那一刻只发过第一个
+    let seen = env.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0, 1, "等 ASK 的时候不发请求");
+    assert!(matches!(&seen[0].1[0], Part::ToolResult { output, .. } if output == crate::harness::ask::PLACEHOLDER));
+    // 答了作为工具结果回去，同一回接着写
+    assert_eq!(o.ending, Ending::Done);
+    assert_eq!(m.requests().len(), 2);
+    assert_eq!(result_of(&o.turns[1], 0), ("站主回答了：\n〈方向〉先看哪一个？ → 斯密（推荐）\n〈篇幅〉要几段？ → 一段、三段".into(), false));
+    assert!(o.text.ends_with("照你选的，从斯密讲起。"));
+    assert_eq!(o.asks.len(), 1);
+    assert!(o.asks[0].answer.is_some() && !o.waiting);
+    assert_eq!(o.asks[0].card.questions[1].options[1].label, "三段");
+    // 缓存的前缀没变：第二个请求的系统提示、工具、前面的消息和第一个一样，只往后追加
+    let reqs = m.requests();
+    assert_eq!(reqs[0].system, reqs[1].system);
+    assert_eq!(reqs[0].tools, reqs[1].tools);
+    assert_eq!(reqs[1].messages[..reqs[0].messages.len()], reqs[0].messages[..]);
+    assert_eq!(reqs[1].messages.len(), reqs[0].messages.len() + 2);
+    assert_eq!(agents(&o.steps), ["think", "ask", "write"]);
+}
+
+#[test]
+fn stopping_while_waiting_keeps_the_card_and_the_call() {
+    let m = MockModel::scripted(spec(), vec![Turn { text: "先问一句。".into(), calls: vec![("ask_user".into(), card_input()), ("calculate".into(), json!({ "expression": "1+1" }))], ..Default::default() }, Turn::text("不该走到这里")]);
+    let env = ask_env(&m, vec![crate::harness::ask::Reply::Interrupted]);
+    let o = go_env(&m, &env, vec![Message::user("分工")]);
+    assert_eq!(o.ending, Ending::Asked);
+    assert!(o.waiting);
+    assert_eq!(m.requests().len(), 1, "停在卡上，不再调模型");
+    // 对话停在那次调用（结果等答了以后补上）；同一批别的工具已经跑完，结果交给闸门存着
+    assert_eq!(o.turns.len(), 1);
+    assert_eq!(o.turns[0].tool_calls().len(), 2);
+    assert_eq!(env.seen.lock().unwrap()[0].1.len(), 2);
+    assert!(matches!(&env.seen.lock().unwrap()[0].1[1], Part::ToolResult { output, .. } if output == "1+1 = 2"));
+    assert!(o.asks[0].answer.is_none());
+}
+
+#[test]
+fn a_retired_card_ends_the_turn_with_a_result() {
+    let m = MockModel::scripted(spec(), vec![Turn { text: String::new(), calls: vec![("ask_user".into(), card_input()), ("ask_user".into(), card_input())], ..Default::default() }, Turn::text("不该走到这里")]);
+    let env = ask_env(&m, vec![crate::harness::ask::Reply::Retired]);
+    let o = go_env(&m, &env, vec![Message::user("分工")]);
+    assert_eq!(o.ending, Ending::Asked);
+    assert!(!o.waiting);
+    assert_eq!(m.requests().len(), 1);
+    assert_eq!(result_of(&o.turns[1], 0).0, crate::harness::ask::RETIRED);
+    assert_eq!(result_of(&o.turns[1], 1).0, crate::harness::ask::NOT_SHOWN, "同一批后面那张没给站主");
+    assert_eq!(env.seen.lock().unwrap().len(), 1);
+    assert!(o.asks[0].retired);
+}
+
+#[test]
+fn at_most_five_asks_a_turn() {
+    let mut turns: Vec<Turn> = (0..6).map(|_| Turn { text: String::new(), calls: vec![("ask_user".into(), card_input())], ..Default::default() }).collect();
+    turns.push(Turn::text("按假设写了。"));
+    let m = MockModel::scripted(spec(), turns);
+    let env = ask_env(&m, (0..6).map(|_| crate::harness::ask::Reply::Answered(answer(&[&["斯密（推荐）"], &["一段"]]))).collect());
+    let o = go_env(&m, &env, vec![Message::user("分工")]);
+    assert_eq!(env.seen.lock().unwrap().len(), 5, "第 6 次不再给站主");
+    assert!(result_of(&o.turns[11], 0).0.contains("已经问了 5 次"));
+    assert_eq!(o.ending, Ending::Done);
+    assert_eq!(o.asks.len(), 5);
+}
+
+#[test]
+fn the_count_carries_over_when_a_turn_resumes_and_subagents_and_others_cannot_ask() {
+    // 接着开的一回：对话里站主那句以后已经问了 5 次
+    let call = |i: usize| Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: format!("a{i}"), name: "ask_user".into(), input: card_input(), signature: None }] };
+    let res = |i: usize| Message { role: Role::User, parts: vec![Part::ToolResult { call_id: format!("a{i}"), output: "站主回答了：…".into(), is_error: false, images: vec![] }] };
+    let mut history = vec![Message::user("分工")];
+    for i in 0..5 {
+        history.push(call(i));
+        history.push(res(i));
+    }
+    assert_eq!(crate::harness::ask::asked_since_user(&history), 5);
+    let m = MockModel::scripted(spec(), vec![Turn { text: String::new(), calls: vec![("ask_user".into(), card_input())], ..Default::default() }, Turn::text("好。")]);
+    let env = ask_env(&m, vec![]);
+    let o = go_env(&m, &env, history);
+    assert!(env.seen.lock().unwrap().is_empty());
+    assert!(result_of(&o.turns[1], 0).0.contains("已经问了 5 次"));
+    // 问不了的地方（FakeEnv、命令行）：工具报错，让模型自己判断
+    let m = MockModel::scripted(spec(), vec![Turn { text: String::new(), calls: vec![("ask_user".into(), card_input())], ..Default::default() }, Turn::text("好。")]);
+    let o = go_env(&m, &FakeEnv, vec![Message::user("分工")]);
+    assert!(result_of(&o.turns[1], 0).1 && result_of(&o.turns[1], 0).0.contains("问不了站主"));
+    // 子代理没有 ask_user
+    assert!(!Toolbox::subagent().has("ask_user") && !Toolbox::subagent().has("load_skill"));
+}
+
+#[test]
+fn ask_card_parsing_and_answers() {
+    use crate::harness::ask::{AskCard, Answer, Picked};
+    let card = AskCard::parse(&card_input()).unwrap();
+    assert_eq!(card.questions.len(), 2);
+    assert!(card.questions[1].multi_select && card.questions[0].options[1].preview.as_deref() == Some("**Stigler 1951**"));
+    // 旧的 question + options 照样认
+    let old = AskCard::parse(&json!({ "question": "先看哪一个？", "options": ["斯密", "Stigler", ""] })).unwrap();
+    assert_eq!(old.questions[0].options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["斯密", "Stigler"]);
+    // 不合规的
+    assert!(AskCard::parse(&json!({ "questions": [] })).is_err());
+    assert!(AskCard::parse(&json!({ "questions": [{ "question": "x", "header": "h", "options": [{ "label": "只有一个" }] }] })).is_err());
+    let long = AskCard::parse(&json!({ "questions": [{ "question": "x", "header": "一二三四五六七八九十十一十二十三", "options": ["a", "b"] }] })).unwrap();
+    assert_eq!(long.questions[0].header.chars().count(), 12, "页签截到 12 个字");
+    // 其他、预览下记的话、跳过
+    let one = AskCard::parse(&json!({ "questions": [{ "question": "年龄段？", "header": "范围", "options": ["16–24 岁", "25–29 岁"] }] })).unwrap();
+    let a = Answer { skipped: false, items: vec![Picked { picked: vec!["16–24 岁".into()], other: "再加 30–34 岁".into(), note: "按国家统计局口径".into() }] };
+    assert_eq!(one.result_text(&a), "站主回答了：〈范围〉年龄段？ → 16–24 岁、其他：再加 30–34 岁（记了一句：按国家统计局口径）");
+    assert!(one.result_text(&Answer { skipped: true, items: vec![] }).contains("跳过，直接说"));
+    assert_eq!(one.result_text(&Answer::default()), "站主回答了：〈范围〉年龄段？ → （没答）");
+    // 花钱的卡：只有允许 / 不要
+    let spend = AskCard::spend("花钱", "识别 110 页，约 $0.6", "一次超过 $0.5");
+    assert_eq!(spend.kind, "spend");
+    assert!(crate::harness::ask::allowed(&Answer { skipped: false, items: vec![Picked { picked: vec!["允许".into()], ..Default::default() }] }));
+    assert!(!crate::harness::ask::allowed(&Answer { skipped: false, items: vec![Picked { picked: vec!["不要".into()], ..Default::default() }] }));
 }
 
 #[test]

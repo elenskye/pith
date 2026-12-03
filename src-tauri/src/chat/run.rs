@@ -22,7 +22,8 @@ use crate::gateway::mock::MockModel;
 use crate::gateway::{Message, Model, Part, Provider, Role as Who, keys};
 use crate::harness::tools::{Env, KbFound, KbRead, LibHit, Toolbox, WebAsk, WebRead};
 use crate::kb::cite::{self, Cite};
-use crate::harness::{self, Ctx, Ending, Event, Limits, Outcome, Step, prompt};
+use crate::harness::ask::{Answer, Gate, Reply};
+use crate::harness::{self, AskCard, Asked, Ctx, Ending, Event, Limits, Outcome, Step, prompt};
 
 /// 正在回答的那一回（界面轮询看到的样子）
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
@@ -35,11 +36,24 @@ pub struct LiveView {
     /// 正在写的正文
     pub text: String,
     pub started_at: String,
+    /// 停在闸门上等站主的 ASK 卡（2.0.0 第 5 期）
+    pub ask: Option<AskCard>,
 }
+
+/// 交给等着的闸门的
+#[derive(Clone, Debug, PartialEq)]
+pub enum Signal {
+    Answer(Answer),
+    /// 站主没回答，直接发了新消息
+    Retire,
+}
+
+type Slot = Arc<Mutex<Option<Signal>>>;
 
 struct Live {
     view: Arc<Mutex<LiveView>>,
     cancel: Arc<AtomicBool>,
+    signal: Slot,
 }
 
 #[derive(Default)]
@@ -57,6 +71,16 @@ impl Runs {
         let mut v = self.live.lock().ok()?.get(conv).and_then(|l| l.view.lock().ok().map(|v| v.clone()))?;
         v.text = cite::number_live(&v.text);
         Some(v)
+    }
+
+    /// 交给等着的闸门（没在等：false）
+    pub fn signal(&self, conv: &str, s: Signal) -> bool {
+        let Ok(l) = self.live.lock() else { return false };
+        let Some(r) = l.get(conv) else { return false };
+        if !r.view.lock().map(|v| v.ask.is_some()).unwrap_or(false) {
+            return false;
+        }
+        r.signal.lock().map(|mut slot| *slot = Some(s)).is_ok()
     }
 
     pub fn stop(&self, conv: &str) {
@@ -120,14 +144,27 @@ pub fn you_body(c: &rusqlite::Connection, data: &std::path::Path, conv: &Convers
         None => None,
     };
     let env = project.as_ref().map(crate::project::context::env_note);
-    let command = command.map(str::trim).map(|c| c.trim_start_matches('/')).filter(|c| crate::project::context::COMMANDS.contains(c));
-    let note = command.and_then(|cmd| crate::project::context::command_note(cmd, project.as_ref(), &crate::project::init::Templates::builtin(), &crate::project::default_home(c, data)));
+    let typed = command.map(str::trim).map(|c| c.trim_start_matches('/')).filter(|c| !c.is_empty());
+    let command = typed.filter(|c| crate::project::context::COMMANDS.contains(c));
+    let mut note = command.and_then(|cmd| crate::project::context::command_note(cmd, project.as_ref(), &crate::project::init::Templates::builtin(), &crate::project::default_home(c, data)));
+    // 技能（2.0.0 第 5 期）：`/名字` 在这一回开头先读进来
+    let skill = typed.filter(|_| command.is_none()).and_then(|name| skills_for(data, project.as_ref()).into_iter().find(|s| s.name == name));
+    if let Some(s) = &skill {
+        note = Some(format!("（站主用了 /{}：这一回先照下面这份技能做。）\n{}", s.name, crate::plugins::render(s)));
+    }
+    let command = command.or(skill.as_ref().map(|s| s.name.as_str()));
     let sent = prompt::user_text(text, today, &names, asked.as_ref(), env.as_deref(), note.as_deref());
     let mut body = json!({ "text": text, "role": role, "sent": sent });
     if let Some(cmd) = command {
         body["command"] = json!(cmd);
     }
     Ok(body)
+}
+
+/// 这段对话能用的技能：自带插件的 → 站主的 → 项目的（同名的后面的盖前面的）
+pub fn skills_for(data: &std::path::Path, project: Option<&crate::project::store::Project>) -> Vec<crate::plugins::Skill> {
+    let mine = project.filter(|p| !p.missing).map(|p| crate::project::skills::scan(std::path::Path::new(&p.root))).unwrap_or_default();
+    crate::plugins::merge(&[crate::plugins::builtin_skills(), crate::plugins::user_skills(data), mine])
 }
 
 // ---------- 存下的回答 ----------
@@ -194,7 +231,8 @@ pub fn reply_body(o: &Outcome, model_label: &str, kb: Option<(&str, &str)>, cite
         "steps": o.steps,
         "paragraphs": paragraphs,
         "cites": cites,
-        "ask": o.ask,
+        "asks": o.asks,
+        "waiting": o.waiting,
         "delivery": delivery,
         "model": model_label,
         "costUsd": o.cost_usd,
@@ -203,6 +241,7 @@ pub fn reply_body(o: &Outcome, model_label: &str, kb: Option<(&str, &str)>, cite
         "note": o.note,
         "transcript": o.turns,
         "task": o.task,
+        "skill": o.skill,
     })
 }
 
@@ -275,6 +314,46 @@ pub struct ChatEnv<'a> {
     /// 这段对话属于的项目（2.0.0），和它的文件夹（主文件夹不在了是 None）；这一回读过的文件记在 `files` 里
     pub project: Option<crate::project::store::Project>,
     pub files: Option<Arc<crate::project::read::Files>>,
+    /// 这段对话能用的技能（`load_skill`）
+    pub skills: Vec<crate::plugins::Skill>,
+    /// ASK 卡的闸门（App 里的对话才有；没有的问不了）
+    pub gate: Option<ChatGate<'a>>,
+}
+
+/// App 里的闸门：卡片给界面（`LiveView::ask`）、存进库，等站主
+pub struct ChatGate<'a> {
+    pub conv: String,
+    pub author: String,
+    pub view: Arc<Mutex<LiveView>>,
+    pub signal: Slot,
+    /// 这一回存成的那条消息（接着开的一回一开始就有）
+    pub message: Mutex<Option<i64>>,
+    pub label: String,
+    pub kb: Option<(String, String)>,
+    pub toolbox: &'a Toolbox,
+}
+
+impl ChatGate<'_> {
+    /// 等站主：`Some(回答)`，或者没在等了（点停、没回答直接说了别的）
+    fn wait(&self, card: &AskCard, cancel: &AtomicBool) -> Option<Signal> {
+        if let Ok(mut v) = self.view.lock() {
+            v.ask = Some(card.clone());
+        }
+        let take = || self.signal.lock().ok().and_then(|mut s| s.take());
+        let got = loop {
+            if let Some(s) = take() {
+                break Some(s);
+            }
+            if cancel.load(Ordering::SeqCst) {
+                break take();
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        };
+        if let Ok(mut v) = self.view.lock() {
+            v.ask = None;
+        }
+        got
+    }
 }
 
 impl ChatEnv<'_> {
@@ -342,7 +421,62 @@ fn item_pdfs(c: &rusqlite::Connection, item: i64) -> Result<Vec<String>, String>
         .collect())
 }
 
+impl ChatEnv<'_> {
+    /// 等着时先存一份（App 退出了卡片还在）：这一回到现在的样子存成一条消息、卡片和这一批的结果存进 `chat_asks`
+    fn keep(&self, g: &ChatGate, gate: &Gate) -> Result<(), String> {
+        let mut o = gate.out.clone();
+        o.asks.push(Asked { card: gate.card.clone(), call_id: gate.call_id.into(), answer: None, retired: false });
+        o.waiting = true;
+        o.ending = Ending::Asked;
+        o.text = harness::answer_text(&o.turns, g.toolbox);
+        let now = crate::text::now_iso();
+        self.state.with_db(|c| {
+            let cites = cite::cites(c, &cite::handles(&o.text))?;
+            let body = reply_body(&o, &g.label, g.kb.as_ref().map(|(u, n)| (u.as_str(), n.as_str())), &cites);
+            let mut message = g.message.lock().map_err(|_| "内部错误".to_string())?;
+            let id = match *message {
+                Some(id) => {
+                    store::set_body(c, id, &body, &now)?;
+                    id
+                }
+                None => store::add_message_id(c, &g.conv, &g.author, &body, &now)?,
+            };
+            *message = Some(id);
+            let results = serde_json::to_value(gate.results).map_err(crate::common::err)?;
+            let card = serde_json::to_value(gate.card).map_err(crate::common::err)?;
+            store::pending_put(c, &g.conv, &store::Pending { message: id, call_id: gate.call_id.into(), card, results }, &now)
+        })
+    }
+
+    /// 引擎说要先问的花钱：一张「允许 / 不要」的卡，只在这一回里等（不存：点停、关了 App 就当「不要」）
+    fn confirm(&self, card: &AskCard) -> bool {
+        let Some(g) = &self.gate else { return false };
+        matches!(g.wait(card, self.cancel), Some(Signal::Answer(a)) if harness::ask::allowed(&a))
+    }
+}
+
 impl Env for ChatEnv<'_> {
+    fn ask(&self, gate: &Gate) -> Reply {
+        let Some(g) = &self.gate else { return Reply::Unavailable("这里问不了站主：自己判断，在回答里写明你的假设。".into()) };
+        if let Err(e) = self.keep(g, gate) {
+            eprintln!("存不下问题卡：{e}");
+        }
+        let got = g.wait(gate.card, self.cancel);
+        if got.is_some() {
+            let _ = self.state.with_db(|c| store::pending_drop(c, &g.conv));
+        }
+        match got {
+            Some(Signal::Answer(a)) => Reply::Answered(a),
+            Some(Signal::Retire) => Reply::Retired,
+            None => Reply::Interrupted,
+        }
+    }
+
+    fn skill(&self, name: &str) -> Result<String, String> {
+        let name = name.trim().trim_start_matches('/');
+        self.skills.iter().find(|s| s.name == name).map(crate::plugins::render).ok_or_else(|| format!("没有叫 {name} 的技能。能用的有：{}", self.skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join("、")))
+    }
+
     /// 项目里的工具：读的四个不碰库；交出去、接回来要记一笔（接回来种了报告就在后台补向量）
     fn project(&self, name: &str, input: &Value) -> Result<crate::project::handoff::Said, String> {
         use crate::project::handoff;
@@ -359,6 +493,7 @@ impl Env for ChatEnv<'_> {
                 Ok(said)
             }
             "inbox_list" => self.state.with_db(|c| crate::project::inbox::call(c, &self.state.paths, p, name, input, &now)).map(|text| handoff::Said { text, card: None }),
+            "propose_skill" => crate::project::skills::propose(&f.root, input),
             "inbox_plant" => {
                 let text = self.state.with_db(|c| crate::project::inbox::call(c, &self.state.paths, p, name, input, &now))?;
                 (self.backfill)();
@@ -401,7 +536,8 @@ impl Env for ChatEnv<'_> {
 
     fn engine(&self, name: &str, input: &Value, vision: bool) -> Result<crate::engines::Said, String> {
         let stop = || self.cancel.load(std::sync::atomic::Ordering::SeqCst);
-        self.engine.get_or_init(|| (self.make_engine)()).call(name, input, vision, &stop)
+        let confirm = |card: &AskCard| self.confirm(card);
+        self.engine.get_or_init(|| (self.make_engine)()).call(name, input, vision, &stop, &confirm)
     }
 
     fn kb_search(&self, query: &str, limit: usize, vision: bool) -> Result<KbFound, String> {
@@ -573,23 +709,171 @@ pub fn ready(app: &AppHandle, state: &AppState, p: Provider) -> bool {
 
 // ---------- 跑一回 ----------
 
+/// 答了等着的 ASK 卡以后接着开的一回：从那个工具结果接着写，续进同一条消息
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resume {
+    pub message: i64,
+    /// 补上的那一批工具结果（这张卡那一格是站主的回答，没回答的是一句「没回答」）
+    pub results: Message,
+    pub asked: Asked,
+}
+
+/// 等着的卡 → 补上的那一批结果。`answer` 空着：站主没回答、直接说了别的
+pub fn resume_of(p: &store::Pending, answer: Option<Answer>) -> Result<Resume, String> {
+    let card: AskCard = serde_json::from_value(p.card.clone()).map_err(crate::common::err)?;
+    let mut parts: Vec<Part> = serde_json::from_value(p.results.clone()).map_err(crate::common::err)?;
+    let text = match &answer {
+        Some(a) => card.result_text(a),
+        None => harness::ask::RETIRED.into(),
+    };
+    for part in &mut parts {
+        if let Part::ToolResult { call_id, output, is_error, .. } = part {
+            if *call_id == p.call_id {
+                *output = text.clone();
+                *is_error = false;
+            } else if output == harness::ask::PLACEHOLDER {
+                *output = harness::ask::NOT_SHOWN.into();
+            }
+        }
+    }
+    Ok(Resume { message: p.message, results: Message { role: Who::User, parts }, asked: Asked { card, call_id: p.call_id.clone(), retired: answer.is_none(), answer } })
+}
+
+/// 存下的 body 里的一项（读不出就是默认的）
+fn field<T: serde::de::DeserializeOwned + Default>(body: &Value, key: &str) -> T {
+    body.get(key).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+}
+
+/// 问过的卡：换掉同一次调用的那张
+fn with_asked(mut asks: Vec<Asked>, a: &Asked) -> Vec<Asked> {
+    match asks.iter_mut().find(|x| x.call_id == a.call_id) {
+        Some(x) => *x = a.clone(),
+        None => asks.push(a.clone()),
+    }
+    asks
+}
+
+/// 接着开的一回和停下的那一回并成一回：对话、状态行、问过的卡、钱都接上，回答照全部重算
+pub fn resumed(old: &Value, r: &Resume, mut o: Outcome, toolbox: &Toolbox) -> Outcome {
+    let mut turns: Vec<Message> = field(old, "transcript");
+    turns.push(r.results.clone());
+    turns.append(&mut o.turns);
+    o.turns = turns;
+    let mut steps: Vec<Step> = field(old, "steps");
+    steps.append(&mut o.steps);
+    o.steps = steps;
+    let mut asks = with_asked(field(old, "asks"), &r.asked);
+    asks.append(&mut o.asks);
+    o.asks = asks;
+    o.cost_usd += old.get("costUsd").and_then(Value::as_f64).unwrap_or(0.0);
+    let t: crate::gateway::Tokens = field(old, "tokens");
+    o.tokens = crate::gateway::Tokens { input: o.tokens.input + t.input, output: o.tokens.output + t.output, cache_read: o.tokens.cache_read + t.cache_read, cache_write: o.tokens.cache_write + t.cache_write };
+    o.text = harness::answer_text(&o.turns, toolbox);
+    o
+}
+
+/// 并好的 body：停下那一回的交付卡、交接单、技能提议，新的一回没有就留着
+fn keep_cards(mut body: Value, old: &Value) -> Value {
+    for k in ["delivery", "task", "skill"] {
+        if body[k].is_null() && !old[k].is_null() {
+            body[k] = old[k].clone();
+        }
+    }
+    body
+}
+
+/// 站主没回答、直接发了新消息：等着的卡收掉（记成没回答），那一条消息的对话补上这一批结果（不然下一回的对话不成立）
+pub fn retire_in(c: &rusqlite::Connection, conv: &str, now: &str) -> Result<(), String> {
+    let Some(p) = store::pending_get(c, conv)? else { return Ok(()) };
+    let r = resume_of(&p, None)?;
+    if let Ok((_, mut body)) = store::message_body(c, p.message) {
+        let mut turns: Vec<Message> = field(&body, "transcript");
+        turns.push(r.results.clone());
+        body["transcript"] = json!(turns);
+        body["asks"] = json!(with_asked(field(&body, "asks"), &r.asked));
+        body["waiting"] = json!(false);
+        store::set_body(c, p.message, &body, now)?;
+    }
+    store::pending_drop(c, conv)
+}
+
+/// 站主在这段对话里直接发新消息之前：正等着的闸门放开（那一回收尾），存着的卡收掉
+pub fn retire(app: &AppHandle, conv: &str) -> Result<(), String> {
+    let runs: tauri::State<Runs> = app.state();
+    if runs.signal(conv, Signal::Retire) {
+        for _ in 0..200 {
+            if !runs.running(conv) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    let state: tauri::State<AppState> = app.state();
+    state.with_db(|c| retire_in(c, conv, &crate::text::now_iso()))
+}
+
+/// 站主答了 ASK 卡：正等着的交给闸门；不在等的（点过停、App 重开过）从那个工具结果接着开一回
+pub fn answer_card(app: &AppHandle, conv: &str, answer: Answer) -> Result<(), String> {
+    let runs: tauri::State<Runs> = app.state();
+    if runs.signal(conv, Signal::Answer(answer.clone())) {
+        return Ok(());
+    }
+    if runs.running(conv) {
+        return Err("上一句还在回答。等它答完，或者先点停。".into());
+    }
+    let state: tauri::State<AppState> = app.state();
+    let (resume, author) = state.with_db(|c| {
+        let p = store::pending_get(c, conv)?.ok_or("这张卡已经收起来了。")?;
+        let (author, _) = store::message_body(c, p.message)?;
+        let r = resume_of(&p, Some(answer))?;
+        store::pending_drop(c, conv)?;
+        Ok((r, author))
+    })?;
+    start_with(app, conv, &author, Some(resume))
+}
+
 /// 在后台开始回答。`author` 是这一句请的角色（`@`），空的就是对话的角色
 pub fn start(app: &AppHandle, conv: &str, author: &str) -> Result<(), String> {
+    start_with(app, conv, author, None)
+}
+
+fn start_with(app: &AppHandle, conv: &str, author: &str, resume: Option<Resume>) -> Result<(), String> {
     let runs: tauri::State<Runs> = app.state();
     let view = Arc::new(Mutex::new(LiveView { run: crate::common::new_uid()?, author: author.into(), started_at: crate::text::now_iso(), ..Default::default() }));
     let cancel = Arc::new(AtomicBool::new(false));
+    let signal: Slot = Arc::new(Mutex::new(None));
     {
         let mut live = runs.live.lock().map_err(|_| "内部错误".to_string())?;
         if live.contains_key(conv) {
             return Err("上一句还在回答。等它答完，或者先点停。".into());
         }
-        live.insert(conv.to_string(), Live { view: view.clone(), cancel: cancel.clone() });
+        live.insert(conv.to_string(), Live { view: view.clone(), cancel: cancel.clone(), signal: signal.clone() });
     }
     let (app, conv, author) = (app.clone(), conv.to_string(), author.to_string());
     std::thread::spawn(move || {
-        let body = answer(&app, &conv, &view, &cancel).unwrap_or_else(|e| json!({ "steps": [], "paragraphs": [], "ending": Ending::Error, "note": e }));
         let state: tauri::State<AppState> = app.state();
-        if let Err(e) = state.with_db(|c| store::add_message(c, &conv, &author, &body, &crate::text::now_iso())) {
+        let now = crate::text::now_iso();
+        let saved = match answer(&app, &conv, &author, &view, &signal, &cancel, resume.as_ref()) {
+            Ok((body, Some(id))) => state.with_db(|c| store::set_body(c, id, &body, &now)),
+            Ok((body, None)) => state.with_db(|c| store::add_message(c, &conv, &author, &body, &now)),
+            // 接着开的一回起不来：那一条补上这一批结果、记一句错（对话还成立）
+            Err(e) => match &resume {
+                Some(r) => state.with_db(|c| {
+                    let (_, old) = store::message_body(c, r.message)?;
+                    let mut turns: Vec<Message> = field(&old, "transcript");
+                    turns.push(r.results.clone());
+                    let mut body = old.clone();
+                    body["transcript"] = json!(turns);
+                    body["asks"] = json!(with_asked(field(&old, "asks"), &r.asked));
+                    body["waiting"] = json!(false);
+                    body["ending"] = json!(Ending::Error);
+                    body["note"] = json!(e);
+                    store::set_body(c, r.message, &body, &now)
+                }),
+                None => state.with_db(|c| store::add_message(c, &conv, &author, &json!({ "steps": [], "paragraphs": [], "ending": Ending::Error, "note": e }), &now)),
+            },
+        };
+        if let Err(e) = saved {
             eprintln!("存不进回答：{e}");
         }
         let runs: tauri::State<Runs> = app.state();
@@ -600,12 +884,18 @@ pub fn start(app: &AppHandle, conv: &str, author: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, cancel: &AtomicBool) -> Result<Value, String> {
+/// 跑一回，交回存下的 body 和它该写进的那条消息（停在 ASK 卡上存过、或者接着开的一回）
+#[allow(clippy::too_many_arguments)]
+fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveView>>, signal: &Slot, cancel: &AtomicBool, resume: Option<&Resume>) -> Result<(Value, Option<i64>), String> {
     let state: tauri::State<AppState> = app.state();
-    let (conv, main_role, kbs, project) = state.with_db(|c| {
+    let (conv, main_role, kbs, project, old) = state.with_db(|c| {
         let conv = store::get(c, conv_uid)?;
         let role = store::role_get(c, &conv.role).or_else(|_| store::role_get(c, "pith"))?;
-        Ok((conv, role, crate::kb::store::kbs_list(c)?, crate::project::store::of_conversation(c, conv_uid)?))
+        let old = match resume {
+            Some(r) => Some(store::message_body(c, r.message)?.1),
+            None => None,
+        };
+        Ok((conv, role, crate::kb::store::kbs_list(c)?, crate::project::store::of_conversation(c, conv_uid)?, old))
     })?;
     let (main, strong) = picks(app, &state, &main_role);
     if !ready(app, &state, main.model.provider) {
@@ -623,6 +913,10 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, cancel: 
         scope_kbs.extend(project.iter().flat_map(|p| p.kbs.iter().cloned()).filter(|k| !conv.kbs.contains(k)));
     }
     let scope = crate::engines::Scope { kbs: scope_kbs, files: files.clone() };
+    // 项目里的对话：工具箱里没有 project_init，系统提示多一块项目层（2.0.0）；技能：自带的、站主的进第一块，项目的进项目层
+    let toolbox = Toolbox::for_chat(project.is_some());
+    let skills = skills_for(&state.paths.root, project.as_ref());
+    let kb = conv.kbs.first().and_then(|u| kbs.iter().find(|k| &k.uid == u)).map(|k| (k.uid.clone(), k.name.clone()));
     let env = ChatEnv {
         state: &state,
         kbs: conv.kbs.clone(),
@@ -635,6 +929,8 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, cancel: 
         engine: std::sync::OnceLock::new(),
         project: project.clone(),
         files,
+        skills: skills.clone(),
+        gate: Some(ChatGate { conv: conv_uid.into(), author: author.into(), view: view.clone(), signal: signal.clone(), message: Mutex::new(resume.map(|r| r.message)), label: main.model.label.to_string(), kb: kb.clone(), toolbox: &toolbox }),
     };
     let sink = |e: Event| {
         if let Ok(mut v) = view.lock() {
@@ -656,15 +952,32 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, cancel: 
         sink: &sink,
         limits: Limits { rounds: crate::gateway::commands::rounds(&state), ..Limits::default() },
     };
-    // 以前几回的页图从文件读回来（对话里只记了 SHA-256）
+    // 以前几回的页图从文件读回来（对话里只记了 SHA-256）；接着开的一回先补上那一批结果
     let mut past = history(&conv);
+    if let Some(r) = resume {
+        past.push(r.results.clone());
+    }
     crate::gateway::images::hydrate(&mut past, &state.paths.chat_images);
-    // 项目里的对话：工具箱里没有 project_init，系统提示多一块项目层（2.0.0）
-    let toolbox = Toolbox::for_chat(project.is_some());
-    let layer = project.as_ref().map(|p| crate::project::context::system_block(p, &crate::project::init::Templates::builtin().kinds()));
-    let outcome = harness::run(&ctx, &prompt::system_for(&main_role, &toolbox, layer.as_deref()), &toolbox, past, "chat");
-    let kb = conv.kbs.first().and_then(|u| kbs.iter().find(|k| &k.uid == u)).map(|k| (k.uid.as_str(), k.name.as_str()));
+    let general: Vec<crate::plugins::Skill> = skills.iter().filter(|s| s.origin != "project").cloned().collect();
+    let layer = project.as_ref().map(|p| {
+        let mut l = crate::project::context::system_block(p, &crate::project::init::Templates::builtin().kinds());
+        let mine: Vec<crate::plugins::Skill> = skills.iter().filter(|s| s.origin == "project").cloned().collect();
+        if let Some(cat) = crate::project::skills::catalog_block(&mine) {
+            l.push_str(&format!("\n\n{cat}"));
+        }
+        l
+    });
+    let mut outcome = harness::run(&ctx, &prompt::system_for(&main_role, &toolbox, &general, layer.as_deref()), &toolbox, past, "chat");
+    if let (Some(r), Some(old)) = (resume, old.as_ref()) {
+        outcome = resumed(old, r, outcome, &toolbox);
+    }
+    let kb = kb.as_ref().map(|(u, n)| (u.as_str(), n.as_str()));
     let cites = state.with_db(|c| cite::cites(c, &cite::handles(&outcome.text)))?;
+    let message = env.gate.as_ref().and_then(|g| g.message.lock().ok().and_then(|m| *m));
     drop(env);
-    Ok(reply_body(&outcome, main.model.label, kb, &cites))
+    let body = reply_body(&outcome, main.model.label, kb, &cites);
+    Ok((match old.as_ref() {
+        Some(old) => keep_cards(body, old),
+        None => body,
+    }, message))
 }

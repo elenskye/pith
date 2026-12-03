@@ -1603,8 +1603,20 @@ export type ChatTask = {
   report?: { status: string; kb: string; kbUid: string; material: string | null } | null;
   outputs?: { name: string; path: string }[];
 };
-/** 问题卡（1.1.0）：一句问话、几个选项；1.0.x 的演示回答是一句话 */
+/** 旧的问题卡（1.1.0–1.3.x）：一句问话、几个选项；1.0.x 的演示回答是一句话。2.0.0 起是 `asks` */
 export type ChatAsk = string | { question: string; options: string[] };
+/** ASK 卡（2.0.0 第 5 期，照 Claude Code 的 AskUserQuestion）：1–4 题；kind 是 spend：花钱的确认，只有「允许 / 不要」 */
+export type AskChoice = { label: string; description?: string; preview?: string };
+export type AskQuestion = { question: string; header: string; multiSelect: boolean; options: AskChoice[] };
+export type AskCard = { questions: AskQuestion[]; kind?: string };
+export type AskPicked = { picked: string[]; other: string; note: string };
+export type AskAnswer = { skipped: boolean; items: AskPicked[] };
+/** 一回里问过的一张：答了带回答；retired：没回答、直接说了别的 */
+export type ChatAsked = { card: AskCard; callId: string; answer?: AskAnswer | null; retired?: boolean };
+/** 提议写的项目技能（propose_skill）：点「存」才写进 path；saved 是存进去的位置 */
+export type ChatSkillCard = { name: string; description: string; body: string; path: string; replaces: boolean; saved?: string };
+/** 技能（2.0.0 第 5 期，plugins.rs）：origin 是 plugin:<插件>、user、project */
+export type SkillFile = { name: string; description: string; title: string; origin: string; path: string | null };
 /** done 写完 / asked 问了你 / limit 轮数到了 / looping 打转 / stopped 停了 / budget 月上限 / refusal 拒答 / truncated 被截断 / error 出错 */
 export type ChatEnding = "done" | "asked" | "limit" | "looping" | "stopped" | "budget" | "refusal" | "truncated" | "error";
 /** 一条消息的内容：你说的只有 text；Pith 的是状态行、段落（[n] 是编号）、出处、问题卡、交付卡，和这一回用的模型、花的钱、怎么结束的 */
@@ -1618,6 +1630,12 @@ export type ChatBody = {
   paragraphs?: string[];
   cites?: ChatCite[];
   ask?: ChatAsk | null;
+  /** 这一回问过的 ASK 卡 */
+  asks?: ChatAsked[];
+  /** 停在最后一张卡上等你 */
+  waiting?: boolean;
+  /** 提议写的项目技能 */
+  skill?: ChatSkillCard | null;
   delivery?: ChatDelivery | null;
   /** 交出去、接回来的卡（2.0.0 第 3 期） */
   task?: ChatTask | null;
@@ -1628,8 +1646,9 @@ export type ChatBody = {
 };
 export type ChatMessage = { position: number; author: string; body: ChatBody; createdAt: string };
 /** 正在回答的那一回（轮询 chat_live） */
-export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string };
-export type Chat = Omit<ChatSummary, "uid"> & { uid: string; kbs: string[]; messages: ChatMessage[]; running: boolean };
+export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null };
+/** pending：等着你回答的 ASK 卡（点过停、App 重开过；正在回答时看 chatLive 的 ask） */
+export type Chat = Omit<ChatSummary, "uid"> & { uid: string; kbs: string[]; messages: ChatMessage[]; running: boolean; pending?: AskCard | null };
 
 // ---------- 项目（2.0.0 第 2 期，decisions/0053、0055；src-tauri/src/project/） ----------
 
@@ -1658,7 +1677,7 @@ export type ProjectSetup = { kinds: ProjectKind[]; home: string; homeSet: boolea
 export type ProjectCreated = { project: Project; how: "initialized" | "attached" | "relinked"; wrote: string[]; git: boolean | null };
 export type ProjectPatch = Partial<{ name: string; slug: string; kind: string; kbs: string[]; preset: string; suggestHandoff: boolean }>;
 /** 斜杠命令（Pith 自己的）：这一句前面加一段固定的指示 */
-export type ChatCommand = "init" | "handoff" | "takeover" | "organize";
+export type ChatCommand = "init" | "handoff" | "takeover" | "organize" | (string & {});
 
 export type Role = {
   uid: string;
@@ -1804,6 +1823,12 @@ export const api = {
   /** 正在回答的那一回到哪了；没在回答是 null */
   chatLive: (uid: string) => invoke<ChatLive | null>("chat_live", { uid }),
   chatStop: (uid: string) => invoke<void>("chat_stop", { uid }),
+  /** 答 ASK 卡：正等着的接着写；点过停、App 重开过的从那个工具结果接着开一回 */
+  chatAnswer: (uid: string, answer: AskAnswer) => invoke<Chat>("chat_answer", { uid, answer }),
+  /** 提议的项目技能点「存」 */
+  chatSkillSave: (uid: string, position: number) => invoke<Chat>("chat_skill_save", { uid, position }),
+  /** 输入框 / 里列的技能：自带插件的、站主的、这个项目的 */
+  chatSkills: (project: string | null) => invoke<SkillFile[]>("chat_skills", { project }),
   chatOpenRef: (skill: SkillId, refUid: string, title: string) => invoke<string>("chat_open_ref", { skill, refUid, title }),
   chatLink: (uid: string, skill: SkillId, refUid: string) => invoke<void>("chat_link", { uid, skill, refUid }),
   chatRename: (uid: string, title: string) => invoke<void>("chat_rename", { uid, title }),

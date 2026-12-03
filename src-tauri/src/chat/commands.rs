@@ -57,6 +57,8 @@ pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, tex
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, text: String, role: Option<String>, kbs: Option<Vec<String>>, command: Option<String>) -> Result<Conversation, String> {
+    // 等着的 ASK 卡：站主没回答、直接说了别的，收掉
+    run::retire(&app, &uid)?;
     if runs.running(&uid) {
         return Err("上一句还在回答。等它答完，或者先点停。".into());
     }
@@ -75,6 +77,31 @@ pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid:
     run::start(&app, &uid, &role)?;
     let conv = state.with_db(|c| store::get(c, &uid))?;
     Ok(run::for_ui(conv, runs.running(&uid)))
+}
+
+/// 答 ASK 卡（2.0.0 第 5 期）：正等着的那一回接着写；点过停、App 重开过的从那个工具结果接着开一回
+#[tauri::command]
+pub fn chat_answer(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, answer: crate::harness::ask::Answer) -> Result<Conversation, String> {
+    run::answer_card(&app, &uid, answer)?;
+    let conv = state.with_db(|c| store::get(c, &uid))?;
+    Ok(run::for_ui(conv, runs.running(&uid)))
+}
+
+/// 存下提议的项目技能（`propose_skill` 的卡上点「存」）：写进项目的文件夹，卡上记一笔
+#[tauri::command]
+pub fn chat_skill_save(state: State<AppState>, runs: State<Runs>, uid: String, position: i64) -> Result<Conversation, String> {
+    state.with_db(|c| crate::project::skills::save_from_chat(c, &uid, position, &now_iso()))?;
+    state.with_db(|c| store::get(c, &uid)).map(|conv| run::for_ui(conv, runs.running(&uid)))
+}
+
+/// 输入框 / 里列的技能（2.0.0 第 5 期）：自带插件的、站主的、这个项目的
+#[tauri::command]
+pub fn chat_skills(state: State<AppState>, project: Option<String>) -> Result<Vec<crate::plugins::Skill>, String> {
+    let p = match project.as_deref().filter(|p| !p.is_empty()) {
+        Some(uid) => state.with_db(|c| crate::project::store::find(c, uid))?,
+        None => None,
+    };
+    Ok(run::skills_for(&state.paths.root, p.as_ref()))
 }
 
 /// 正在回答的那一回到哪了（没在回答是 null）

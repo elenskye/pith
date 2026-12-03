@@ -24,6 +24,7 @@ mod metadata;
 mod net;
 mod paths;
 mod pdf;
+mod plugins;
 mod project;
 mod protocol;
 mod reader;
@@ -769,7 +770,11 @@ fn export_inspect(state: State<AppState>, dir: String) -> Result<transfer::Expor
 #[tauri::command(async)]
 fn export_restore(state: State<AppState>, dir: String) -> Result<transfer::RestoreReport, String> {
     let prepared = transfer::prepare_export(std::path::Path::new(&dir), Some(&state.paths.attachments), false)?;
-    state.replace_library(prepared)
+    let report = state.replace_library(prepared)?;
+    if let Err(e) = plugins::restore_user_skills(std::path::Path::new(&dir), &state.paths.root) {
+        eprintln!("技能没放回去：{e}");
+    }
+    Ok(report)
 }
 
 fn zotero_options(base_dir: Option<String>) -> import::zotero::Options {
@@ -827,6 +832,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .register_asynchronous_uri_scheme_protocol(protocol::SCHEME, |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn_blocking(move || responder.respond(serve_file(&app, &request)));
@@ -988,6 +994,9 @@ pub fn run() {
             chat::commands::chat_start,
             chat::commands::chat_send,
             chat::commands::chat_live,
+            chat::commands::chat_answer,
+            chat::commands::chat_skill_save,
+            chat::commands::chat_skills,
             chat::commands::chat_stop,
             chat::commands::chat_open_ref,
             chat::commands::chat_link,
@@ -1267,7 +1276,10 @@ mod tests {
         let snap = state.with_db(|c| transfer::snapshot(c)).unwrap();
         let out = dir_of(&paths).join("exports-test");
         std::fs::create_dir_all(&out).unwrap();
+        std::fs::create_dir_all(paths.root.join("skills/mine")).unwrap();
+        std::fs::write(paths.root.join("skills/mine/SKILL.md"), "---\nname: mine\ndescription: 我的\n---\n正文").unwrap();
         let r = transfer::export(&snap, &paths.attachments, &out, "0.1.0").unwrap();
+        assert!(std::path::Path::new(&r.path).join("skills/mine/SKILL.md").is_file(), "站主的技能跟着导出");
 
         let target = temp_dir("lib-export-target");
         let other = AppState::init(DataPaths::new(target.join("data")));
@@ -1277,6 +1289,9 @@ mod tests {
         assert_eq!(report.counts, r.counts);
         assert_eq!(count(&other, "SELECT COUNT(*) FROM items"), count(&state, "SELECT COUNT(*) FROM items"));
         assert!(report.safety_backup.is_some_and(|b| b.ends_with("-before-restore.db")));
+        assert_eq!(plugins::restore_user_skills(std::path::Path::new(&r.path), &other.paths.root).unwrap(), 1);
+        assert_eq!(plugins::user_skills(&other.paths.root)[0].name, "mine");
+        assert_eq!(plugins::restore_user_skills(std::path::Path::new(&r.path), &other.paths.root).unwrap(), 0, "同名的已经有了不换");
     }
 
     fn dir_of(p: &DataPaths) -> std::path::PathBuf {

@@ -1,6 +1,6 @@
 //! 开发版的模拟模型的「脑子」：不联网、不花钱，照真模型的样子走一遍循环——先查（问题里有算式先算，再查知识库、文献库）、
 //! 再做一张交付卡、最后写回答，回答里引用知识库找到的前两段（`[P123]`，程序换成 [1]），说清楚这是模拟的。
-//! 站主用了 `/init`（2.0.0 第 2 期）：先一张问题卡问类型，答了调 `project_init`（默认位置、短名带时刻），再说一句起好了。
+//! 站主用了 `/init`（2.0.0 第 2 期）：先一张 ASK 卡问类型（第 5 期起两题、带预览，答了同一回接着做），答了调 `project_init`（默认位置、短名带时刻），再说一句起好了。
 //! `/handoff`（第 3 期）：读 `HANDOFF.md` → `handoff_write`（原样加一行）→ 说一句；`/takeover`：`takeover_read` → 每条「看不出（模拟）」。
 //! 正式版、`PITH_REAL_MODEL=1` 用不到它。
 
@@ -54,14 +54,28 @@ fn init_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     if let Some((_, out)) = done.iter().find(|(n, _)| n == "project_init") {
         return Some(Turn::text(format!("（模拟）{out}\n\n以后在左栏这个项目的组里开新对话，就是在这个项目里问。")));
     }
-    if last.contains(INIT_MARK) {
-        let options: Vec<String> = INIT_KINDS.iter().map(|(_, name)| format!("{name} 项目「演示」，放在默认位置")).collect();
-        return Some(Turn::call("ask_user", json!({ "question": "起一个什么样的项目？（模拟：名字是「演示」，英文短名带上现在的时刻）", "options": options })));
+    // 问过了：站主的回答作为 ask_user 的结果回来（2.0.0 第 5 期起同一回接着写）；旧的路子是下一句话
+    let answered = done.iter().find(|(n, _)| n == "ask_user").map(|(_, out)| out.clone());
+    if last.contains(INIT_MARK) && answered.is_none() {
+        let options: Vec<serde_json::Value> = INIT_KINDS.iter().enumerate().map(|(i, (_, name))| json!({ "label": format!("{name} 项目「演示」{}", if i == 0 { "（推荐）" } else { "" }), "description": "放在默认位置，英文短名带上现在的时刻" })).collect();
+        return Some(Turn {
+            text: "起项目之前先定几件事。".into(),
+            calls: vec![("ask_user".into(), json!({ "questions": [
+                { "question": "起一个什么样的项目？（模拟：名字是「演示」）", "header": "类型", "multiSelect": false, "options": options },
+                { "question": "要不要先放一份 README？（模拟，不影响结果）", "header": "README", "multiSelect": false, "options": [
+                    { "label": "要（推荐）", "description": "写一段说明", "preview": "# 演示\n\n- 类型：Code\n- 位置：默认" },
+                    { "label": "不要", "description": "只摆骨架" }
+                ] }
+            ] }))],
+            ..Default::default()
+        });
     }
-    let asked = users.len() >= 2 && users[users.len() - 2].contains(INIT_MARK);
-    if !asked {
-        return None;
-    }
+    let last = match &answered {
+        Some(a) if a.contains("跳过") => return Some(Turn::text("（模拟）好，你直接说要起什么样的项目。")),
+        Some(a) => a.clone(),
+        None if users.len() >= 2 && users[users.len() - 2].contains(INIT_MARK) => last.clone(),
+        None => return None,
+    };
     let kind = INIT_KINDS.iter().find(|(_, name)| last.contains(name)).map(|(id, _)| *id).unwrap_or("work");
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() % 100_000).unwrap_or(0);
     Some(Turn::call("project_init", json!({ "name": "演示", "slug": format!("demo-{kind}-{stamp}"), "kind": kind })))

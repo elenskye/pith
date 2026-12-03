@@ -52,6 +52,10 @@ export function Composer({
   const [skill, setSkill] = useState<SkillId | null>(null);
   const [command, setCommand] = useState<ChatCommand | null>(null);
   const commands = COMMANDS.filter((c) => (project ? c.inProject : c.outside));
+  // 技能文件（2.0.0 第 5 期）：自带插件的、站主的、这个项目的；选了这一回开头先读进来
+  const skillFiles = useQuery({ queryKey: ["chatSkills", project?.uid ?? null], queryFn: () => api.chatSkills(project?.uid ?? null), enabled: allowSkill });
+  const files = allowSkill ? (skillFiles.data ?? []) : [];
+  const fileOf = (name: string | null) => files.find((f) => f.name === name);
   const [role, setRole] = useState<string | null>(null);
   const [kbs, setKbs] = useState<string[]>(defaultKbs ?? []);
   const [menu, setMenu] = useState<Menu>(null);
@@ -91,10 +95,13 @@ export function Composer({
     return () => window.removeEventListener("mousedown", off);
   }, [menu]);
 
-  const options = menu === "/" ? SKILLS.length + commands.length : menu === "@" ? (roles.data?.length ?? 0) : menu === "#" ? (kbList.data?.length ?? 0) : 0;
+  const options = menu === "/" ? SKILLS.length + files.length + commands.length : menu === "@" ? (roles.data?.length ?? 0) : menu === "#" ? (kbList.data?.length ?? 0) : 0;
   const pick = (i: number) => {
-    if (menu === "/" && i >= SKILLS.length) {
-      setCommand(commands[i - SKILLS.length].id);
+    if (menu === "/" && i >= SKILLS.length + files.length) {
+      setCommand(commands[i - SKILLS.length - files.length].id);
+      setSkill(null);
+    } else if (menu === "/" && i >= SKILLS.length) {
+      setCommand(files[i - SKILLS.length].name);
       setSkill(null);
     } else if (menu === "/") {
       setSkill(SKILLS[i].id);
@@ -118,7 +125,7 @@ export function Composer({
     setSkill(null);
     setRole(null);
     setCommand(null);
-    const fallback = skill ? SKILLS.find((s) => s.id === skill)!.name : COMMANDS.find((c) => c.id === command)?.text ?? "";
+    const fallback = skill ? SKILLS.find((s) => s.id === skill)!.name : (COMMANDS.find((c) => c.id === command)?.text ?? fileOf(command)?.title ?? "");
     void Promise.resolve(onSend({ text: t || fallback, role: role ?? "pith", kbs, skill, command })).then((ok) => {
       if (ok === false) {
         setText(was.text);
@@ -198,7 +205,7 @@ export function Composer({
             )}
             {command && (
               <span className="pith-chip is-skill">
-                {COMMANDS.find((c) => c.id === command)?.cmd}
+                {COMMANDS.find((c) => c.id === command)?.cmd ?? `/${command}`}
                 <button className="chip-x" onClick={() => setCommand(null)} aria-label="去掉">
                   ×
                 </button>
@@ -290,9 +297,18 @@ export function Composer({
                     {s.name}
                   </button>
                 ))}
+                {files.map((f, j) => {
+                  const i = SKILLS.length + j;
+                  return (
+                    <button key={f.name} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)} title={f.description}>
+                      <span className="k is-file">/{f.name}</span>
+                      <span className="t">{f.title !== f.name ? f.title : f.description}</span>
+                    </button>
+                  );
+                })}
                 {commands.length > 0 && <p>命令</p>}
                 {commands.map((c, j) => {
-                  const i = SKILLS.length + j;
+                  const i = SKILLS.length + files.length + j;
                   return (
                     <button key={c.id} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
                       <span className="k">{c.cmd}</span>

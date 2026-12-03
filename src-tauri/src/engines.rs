@@ -10,7 +10,8 @@
 //! - **Pith 改的**（交给引擎的覆盖，`overrides`）：有 `file` 参数的说明后面写 Pith 里怎么写文件（`PDF-12`、`FILE-3`）；
 //!   `pdf_read` 默认不附页图、扫描页本机识别、页图上限 `MAX_IMAGES` 张；看不了图的模型没有 `pdf_render`，`pdf_read` 只给字。
 //! - **文件**：模型写编号，Pith 换成真路径再交给引擎，只把这几个路径放进 `read`；结果里的路径换回编号。
-//! - **钱**：Mathpix 先免费报价（`pdf_mathpix_quote`）查 Pith 的月上限；引擎说要先问站主的这一版不在对话里问，直接不调。
+//! - **钱**：Mathpix 先免费报价（`pdf_mathpix_quote`）查 Pith 的月上限；引擎说要先问站主的，弹一张「允许 / 不要」的 ASK 卡
+//!   （2.0.0 第 5 期），「不要」一个请求都不发；子代理、问不了的地方照旧不调。
 //!   账记在引擎的共用账本，Pith 的用量从那里读（`agent::usage::Ledger`）。开发版、测试不记账。
 //! - **页图**存成文件（`gateway::images`），对话里只记 SHA-256。
 
@@ -163,15 +164,9 @@ impl Catalog {
     }
 }
 
+/// 引擎那一组的插件名（`defaults/plugins/<名字>/` 的 `engine`）
 fn plugin(engine: &str) -> String {
-    match engine {
-        "pdf" => "PDF",
-        "txt" => "文件",
-        "word" => "Word",
-        "excel" => "表格",
-        other => other,
-    }
-    .to_string()
+    crate::plugins::of_engine(engine)
 }
 
 fn obj(v: Value) -> Map<String, Value> {
@@ -235,7 +230,8 @@ pub struct Caller<'a> {
 
 impl Caller<'_> {
     /// 调一个工具，交回给模型看的文字和页图。`vision`：这个模型能不能看图
-    pub fn call(&self, name: &str, input: &Value, vision: bool, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<Said, String> {
+    /// `confirm`：引擎说要先问站主的花钱，弹一张「允许 / 不要」的 ASK 卡（交回站主答应了没有；问不了的交回 false）
+    pub fn call(&self, name: &str, input: &Value, vision: bool, cancelled: &(dyn Fn() -> bool + Sync), confirm: &dyn Fn(&crate::harness::AskCard) -> bool) -> Result<Said, String> {
         let Some(tool) = self.catalog.get(name) else {
             return Err(match &self.catalog.problem {
                 Some(why) => format!("没有叫 {name} 的工具（{why}）。"),
@@ -275,6 +271,7 @@ impl Caller<'_> {
             overrides: self.catalog.overrides.clone(),
             ..Default::default()
         };
+        let mut yes = false;
         if tool.engine == "pdf" && !tool.read_only {
             let pair = (self.mathpix)().ok_or("没填 Mathpix 的密钥（设置 › API 接口）。扫描页已经在本机识别过了，先用 pdf_read 读字。")?;
             let (id, key) = pair.split_once(':').ok_or("Mathpix 的密钥不完整（设置 › API 接口）。")?;
@@ -294,16 +291,31 @@ impl Caller<'_> {
                 m.check(usd, "Mathpix 识别这几页").map_err(|e| e.message)?;
             }
             if data["ask"].as_bool() == Some(true) {
-                let why = data["why"].as_str().unwrap_or("");
-                return Err(format!("这一次（{} 页，约 ${usd:.3}）要先问站主才能花：{why}对话里这一版不问，所以没有调。一次少识别几页，或者告诉站主在概念研究里转这份 PDF。", data["units"].as_f64().unwrap_or(0.0)));
+                let why = data["why"].as_str().unwrap_or("").trim().to_string();
+                let pages = data["units"].as_f64().unwrap_or(0.0);
+                let label = files.first().map(|(id, _)| id.as_str()).unwrap_or("PDF");
+                if !confirm(&crate::harness::AskCard::spend("花钱", &format!("用 Mathpix 识别 {label} 的 {pages} 页，约 ${usd:.3}"), &why)) {
+                    return Err(format!("站主没答应这一次（{pages} 页，约 ${usd:.3}），没有调、没花钱。先用 pdf_read 读本机识别的字，或者一次少识别几页。"));
+                }
+                yes = true;
             }
         }
         // 起不来、输出读不懂的错里可能带真路径：也换回编号
-        let called = engine.call(name, &input, &context, &Options { cancelled: Some(cancelled), timeout: Some(CALL_TIMEOUT), ..Default::default() }).map_err(|e| back_to_ids(&e, &files))?;
-        let done = match called {
+        let run = |yes: bool| engine.call(name, &input, &context, &Options { yes, cancelled: Some(cancelled), timeout: Some(CALL_TIMEOUT), ..Default::default() }).map_err(|e| back_to_ids(&e, &files));
+        let done = match run(yes)? {
             Called::Done(d) => d,
             Called::Failed(e) => return Err(said(&e, &files)),
-            Called::Quote { why, .. } => return Err(format!("这一次要先问站主才能花：{}对话里这一版不问，所以没有调。", why.unwrap_or_default())),
+            Called::Quote { why, .. } => {
+                let why = why.unwrap_or_default();
+                if !confirm(&crate::harness::AskCard::spend("花钱", &format!("{name} 这一次要花钱"), &why)) {
+                    return Err(format!("这一次要先问站主才能花（{why}），站主没答应，没有调。"));
+                }
+                match run(true)? {
+                    Called::Done(d) => d,
+                    Called::Failed(e) => return Err(said(&e, &files)),
+                    Called::Quote { .. } => return Err("站主答应了，引擎还是要再问一次，没有调。".into()),
+                }
+            }
         };
         let label = files.first().map(|(id, _)| id.clone()).unwrap_or_else(|| "PDF".into());
         let mut text = back_to_ids(&done.text, &files);
