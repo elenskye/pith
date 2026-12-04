@@ -118,6 +118,14 @@
 /* 不在了的（文件夹、项目、知识库）：淡、划掉 */
 .pith-chip.is-missing, .br-pj.is-missing, .prj-row.is-missing b, .prj-row.is-missing span, .prj-path.is-missing, .prj-folder.is-missing > .num { opacity: .55; text-decoration: line-through; }
 .pith-chip.is-missing { text-decoration-thickness: 1px; }
+/* @ 点名的以前的对话、调查报告（2.0.0 第 11 期）：图形加标题；删了的是虚线框、不划掉 */
+.pith-chip.is-ref { display: inline-flex; align-items: center; gap: 5px; max-width: 240px; background: transparent; box-shadow: inset 0 0 0 1.2px color-mix(in srgb, var(--color-accent) 45%, transparent); color: var(--color-accent-text); }
+.pith-chip.is-ref svg { flex: none; }
+.pith-chip.is-ref .ref-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pith-chip.is-ref.is-missing { opacity: .6; text-decoration: none; box-shadow: none; outline: 1.2px dashed var(--color-line-2); outline-offset: -1.2px; color: var(--color-text-4); }
+.you .pith-chip.is-ref { margin: 0 6px 0 0; vertical-align: 1px; font-size: 12.5px; cursor: pointer; }
+.you .pith-chip.is-ref:disabled { cursor: default; }
+.comp-menu .comp-past .k { display: inline-flex; width: 18px; color: var(--color-text-4); }
 /* `/@#` 的单子：放在 body 上，位置由 useAnchoredPop 定（1.2.0 第 6 期）；往下开从上面落一点，往上开从下面浮起 */
 .comp-menu { position: fixed; z-index: 70; max-width: min(420px, calc(100vw - 16px)); overflow-y: auto; padding: 6px; border: 1px solid var(--color-line); border-radius: var(--radius-m); background: var(--color-raised); box-shadow: var(--shadow-lg); scrollbar-width: thin; animation: comp-down .2s var(--out) both; }
 .comp-menu.is-up { animation-name: rise; }
@@ -1094,6 +1102,19 @@ ol.pith-list { list-style: decimal; }
 .pith-field[aria-invalid="true"]:not(:focus) { box-shadow: inset 0 0 0 1.5px var(--color-second); }
 
 /* 任务板：这一回派的「工」「审」（2.0.0 第 7 期） */
+/* 任务清单（2.0.0 第 11 期）：状态行上面，一项一行；空圈 → 呼吸的实心点 → 勾，做完的字淡下去 */
+.plan { display: flex; flex-direction: column; gap: 5px; margin: 4px 0 12px; padding: 0; list-style: none; font-size: 13px; color: var(--color-text-2); }
+.plan-item { display: flex; align-items: baseline; gap: 9px; min-width: 0; transition: color .3s; }
+.plan-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-mark { position: relative; flex: none; display: inline-grid; place-items: center; width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 1.3px var(--color-line-2); transform: translateY(1px); transition: background .3s, box-shadow .3s; }
+.plan-item.is-in_progress .plan-mark { box-shadow: inset 0 0 0 1.3px var(--color-accent); }
+.plan-item.is-in_progress .plan-mark::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--color-accent); }
+.plan.is-live .plan-item.is-in_progress .plan-mark::after { animation: board-pulse 1.2s ease-in-out infinite; }
+.plan-item.is-in_progress > span { color: var(--color-text); }
+.plan-item.is-completed { color: var(--color-text-4); }
+.plan-item.is-completed .plan-mark { background: var(--color-accent); box-shadow: none; color: var(--color-on-accent); animation: plan-tick .35s var(--spring) both; }
+@keyframes plan-tick { from { transform: translateY(1px) scale(.4); } to { transform: translateY(1px) scale(1); } }
+@media (prefers-reduced-motion: reduce) { .plan-item.is-completed .plan-mark, .plan.is-live .plan-item.is-in_progress .plan-mark::after { animation: none; } }
 .board { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 12px; padding: 0; list-style: none; font-size: 12.5px; color: var(--color-text-3); }
 .board-item { display: flex; align-items: baseline; gap: 8px; min-width: 0; animation: rise .3s ease both; }
 .board-item > b { font-weight: 500; color: var(--color-text-2); }

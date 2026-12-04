@@ -171,6 +171,11 @@ fn from_text(c: &Connection, text_uid: &str) -> Result<Option<Vec<Block>>, Strin
 }
 
 /// 做完的调查：报告的 Markdown
+/// 一次调查的报告全文（Markdown）：`@` 引用一份没种进知识库的调查报告时读（2.0.0 第 11 期）
+pub fn report_markdown(c: &Connection, run_uid: &str) -> Option<String> {
+    from_report(c, run_uid)
+}
+
 fn from_report(c: &Connection, run_uid: &str) -> Option<String> {
     let run = crate::research::store::run_load(c, run_uid).ok()?;
     let doc = research_engine::render::document(&research_engine::report::build(&run, None));

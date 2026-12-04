@@ -1,5 +1,6 @@
-// 回答顶上的几行：谁在答（点名的角色）、状态行（每一步一个 Agent 图标）、任务板（这一回派的「工」「审」）。
-import type { ChatBoardItem, ChatStep, Role } from "@/shared/ipc";
+// 回答顶上的几行：谁在答（点名的角色）、任务清单（update_plan）、状态行（每一步一个 Agent 图标）、任务板（这一回派的「工」「审」）。
+import type { ChatBoardItem, ChatPlanItem, ChatStep, Role } from "@/shared/ipc";
+import { Check } from "lucide-react";
 import { Agent } from "@/shared/marks";
 import { roleTone } from "@/app/nav";
 
@@ -51,3 +52,22 @@ export function Board({ items }: { items?: ChatBoardItem[] }) {
 }
 
 const BOARD_STATUS: Record<ChatBoardItem["status"], string> = { waiting: "排着", running: "在做", done: "做完", failed: "没做成" };
+
+/** 任务清单（2.0.0 第 11 期）：一项一行，没做是空圈、在做是会呼吸的实心点、做完是勾（字淡下去）。不写说明 */
+export function Plan({ items, live }: { items?: ChatPlanItem[]; live?: boolean }) {
+  if (!items?.length) return null;
+  return (
+    <ul className={`plan ${live ? "is-live" : ""}`}>
+      {items.map((p, i) => (
+        <li key={i} className={`plan-item is-${p.status}`}>
+          <i className="plan-mark" aria-label={PLAN_STATUS[p.status]}>
+            {p.status === "completed" && <Check size={10} strokeWidth={2.6} />}
+          </i>
+          <span>{p.content}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const PLAN_STATUS: Record<ChatPlanItem["status"], string> = { pending: "没做", in_progress: "在做", completed: "做完" };

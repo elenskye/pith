@@ -3,13 +3,16 @@
 // 这一回改的文件和「撤销」（都在 cards/），和这一回怎么结束的（停了、月上限、拒答……）。
 // 正在回答的那一回（LiveReply）：状态行一格格长出来，正文一边写一边出来。
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { FoldVertical, Pencil } from "lucide-react";
-import type { ChatBody, ChatLive, ChatMessage, ChatStep, ChatSummaryMark, Role } from "@/shared/ipc";
+import { api, type ChatBody, type ChatLive, type ChatMessage, type ChatRef, type ChatStep, type ChatSummaryMark, type Role } from "@/shared/ipc";
+import { useNav } from "@/app/nav";
+import { RefMark, refAlive } from "@/chat/Composer";
 import { money } from "@/research/labels";
 import { paragraphsOf } from "@/chat/markdown";
 import { Block } from "@/chat/MarkdownView";
 import { Sidenote } from "@/chat/Sidenote";
-import { Board, Status, Who } from "@/chat/Status";
+import { Board, Plan, Status, Who } from "@/chat/Status";
 import { AskedLine, legacyAsked } from "@/chat/cards/AskedLine";
 import { DeliverCard } from "@/chat/cards/DeliverCard";
 import { SkillCard } from "@/chat/cards/SkillCard";
@@ -45,6 +48,7 @@ export function YouLine({ body, roles, onEdit }: { body: ChatBody; roles: Role[]
   return (
     <p className="you selectable">
       你：{r && r.uid !== "pith" && <b>@{r.name} </b>}
+      {!!body.refs?.length && <Refs refs={body.refs} />}
       {body.text}
       {onEdit && (
         <button className="you-pen" aria-label="改了再答" onClick={() => setDraft(body.text ?? "")}>
@@ -52,6 +56,31 @@ export function YouLine({ body, roles, onEdit }: { body: ChatBody; roles: Role[]
         </button>
       )}
     </p>
+  );
+}
+
+/** 站主那句 @ 点名的以前的（2.0.0 第 11 期）：小标签，点了打开那一段；删了的画成虚线、点不了 */
+function Refs({ refs }: { refs: ChatRef[] }) {
+  const nav = useNav();
+  const chats = useQuery({ queryKey: ["chats"], queryFn: api.chatList });
+  return (
+    <>
+      {refs.map((x) => {
+        const alive = refAlive(x, chats.data);
+        return (
+          <button
+            key={x.uid}
+            className={`pith-chip is-ref ${alive ? "" : "is-missing"}`}
+            disabled={!alive}
+            title={x.title}
+            onClick={() => nav.openChat(x.kind === "chat" ? { kind: "chat", uid: x.uid } : { kind: "ref", skill: "research", ref: x.uid, title: x.title })}
+          >
+            <RefMark kind={x.kind} />
+            <span className="ref-t">{x.title}</span>
+          </button>
+        );
+      })}{" "}
+    </>
   );
 }
 
@@ -130,6 +159,7 @@ export function Reply({ msg, conv, roles, first, retry }: { msg: ChatMessage; co
   return (
     <div className="msg">
       <Who author={msg.author} roles={roles} />
+      <Plan items={b.plan} />
       <Status steps={b.steps ?? []} />
       <Board items={b.board} />
       {paragraphs.map((p, i) => (
@@ -175,6 +205,7 @@ export function LiveReply({ live, roles, onStop }: { live: ChatLive; roles: Role
   return (
     <div className="msg is-live">
       <Who author={live.author} roles={roles} />
+      <Plan items={live.plan} live />
       <Status steps={shown} live />
       <Board items={live.board} />
       {paragraphs.map((p, i) => (

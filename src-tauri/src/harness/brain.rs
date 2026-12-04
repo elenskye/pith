@@ -344,6 +344,50 @@ fn crew_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     Some(Turn::text(format!("（模拟）两个「工」写了 tools/count.py 和 tests/test_count.py，测试跑过了；「审」说：{}；提交了。", said.join(" "))))
 }
 
+/// 站主说「清单」「分几步」「五步」（第 11 期）：列三项的清单，查知识库、查文献库、做交付卡，一项一项勾掉，最后全勾上再写回答
+fn plan_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
+    let q = question(req);
+    if !(["清单", "分几步", "五步", "一步步"].iter().any(|w| q.contains(w)) && req.tools.iter().any(|t| t.name == "update_plan")) {
+        return None;
+    }
+    let has = |name: &str| done.iter().any(|(n, _)| n == name);
+    let items = ["在知识库里找原文", "在文献库里找条目", "整理成一张交付卡"];
+    let plan = |doing: usize| json!({ "items": items.iter().enumerate().map(|(i, c)| json!({ "content": c, "status": if i < doing { "completed" } else if i == doing { "in_progress" } else { "pending" } })).collect::<Vec<_>>() });
+    let call = |doing: usize, name: &str, input: serde_json::Value| Turn { calls: vec![("update_plan".into(), plan(doing)), (name.into(), input)], ..Default::default() };
+    let title: String = q.chars().take(24).collect();
+    Some(if !has("kb_search") {
+        Turn { text: "这件事分三步，我先列个清单。".into(), ..call(0, "kb_search", json!({ "query": q, "limit": 4 })) }
+    } else if !has("library_search") {
+        call(1, "library_search", json!({ "query": title }))
+    } else if !has("deliver") {
+        call(2, "deliver", json!({ "kind": "note", "title": title, "summary": "模拟的三步：找原文、找条目、整理。" }))
+    } else if !done.iter().any(|(n, r)| n == "update_plan" && r.contains("都做完了")) {
+        Turn::call("update_plan", plan(3))
+    } else {
+        let kb = done.iter().find(|(n, _)| n == "kb_search").map(|(_, r)| r.clone()).unwrap_or_default();
+        let cited: Vec<String> = crate::kb::cite::handles(&kb).into_iter().take(1).map(|h| format!("[{h}]")).collect();
+        Turn::text(format!("（模拟）三步都做完了：知识库里找到了原文{}，文献库查过，整理成了下面的交付卡。", cited.join("")))
+    })
+}
+
+/// 站主 `@` 了以前的对话（第 11 期）：先 `conversation_read`，再说一句读到了什么
+fn ref_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
+    let last = req.messages.iter().rev().filter(|m| m.role == Role::User).map(Message::text).find(|t| !t.trim().is_empty()).unwrap_or_default();
+    let (_, rest) = last.split_once("uid: ")?;
+    let uid: String = rest.chars().take_while(|c| !"）) ，、".contains(*c)).collect();
+    if uid.is_empty() || !req.tools.iter().any(|t| t.name == "conversation_read") {
+        return None;
+    }
+    Some(match done.iter().find(|(n, _)| n == "conversation_read") {
+        None => Turn { text: "我先读一下你点名的那一段。".into(), calls: vec![("conversation_read".into(), json!({ "uid": uid }))], ..Default::default() },
+        Some((_, r)) => {
+            let first = r.lines().find(|l| l.starts_with("1. ")).map(|l| l.trim_start_matches("1. ").to_string()).unwrap_or_default();
+            let cited: Vec<String> = crate::kb::cite::handles(r).into_iter().take(1).map(|h| format!("[{h}]")).collect();
+            Turn::text(format!("（模拟）读了那一段：你当时问的是「{first}」{}。接着这个往下说。", if cited.is_empty() { String::new() } else { format!("，引过的原文还在 {}", cited.join("")) }))
+        }
+    })
+}
+
 pub fn brain() -> Brain {
     Box::new(|req: &Request| {
         // 压缩（2.0.0 第 10 期）：照四节写一份摘要，引对话里出现过的头两个编号
@@ -358,6 +402,8 @@ pub fn brain() -> Brain {
             return Turn::text("（模拟）先写到这里。");
         }
         if let Some(t) = init_turn(req, &done)
+            .or_else(|| ref_turn(req, &done))
+            .or_else(|| plan_turn(req, &done))
             .or_else(|| handoff_turn(req, &done))
             .or_else(|| crew_turn(req, &done))
             .or_else(|| work_turn(req, &done))

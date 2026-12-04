@@ -1,6 +1,6 @@
 {
   "name": "basic",
-  "description": "Calculate, ask the user, deliver results, delegate to subagents, load skills.",
+  "description": "Calculate, ask the user, deliver results, delegate to subagents, keep a task list, read referenced conversations, load skills.",
   "version": "2.0.0",
-  "pith": { "title": "基础", "icon": "think", "required": true, "tools": ["calculate", "ask_user", "deliver", "delegate", "load_skill", "project_init"] }
+  "pith": { "title": "基础", "icon": "think", "required": true, "tools": ["calculate", "ask_user", "deliver", "delegate", "update_plan", "conversation_read", "load_skill", "project_init"] }
 }

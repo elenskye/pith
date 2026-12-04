@@ -29,6 +29,8 @@ pnpm check
 | 项目里「写个脚本把 data/ 里的表合并」；「撤销这一回」 | `list_directory` → `write_file merge.sh` → `bash_run` → 交回结果；`undo_round`（`work_turn` / `workReply`） |
 | 项目里「小工具」「分头」 | 一批两个 `delegate work`（各写划给它的文件）→ `bash_run` 跑测试 → `delegate review`（交「结论：通过」）→ `bash_run git add && git commit`，带任务板（`crew_turn` / `crewReply`） |
 | 项目里「网页」；「停掉」 | `write_file index.html` → `bash_background start keep` → `page_screenshot` → `deliver page`；`list` 再停在跑的 |
+| 「分几步」「清单」 | `update_plan` 列三项（`?mock` 四项）→ 一项项查 → 交付 → 全勾上（`plan_turn` / `planReply`） |
+| `@` 一段以前的对话再问 | `conversation_read(uid)` → 回答引那段的原话（`ref_turn` / `refReply`） |
 | 压缩（系统提示里有「把较早的对话压缩成一份交接摘要」） | 开发版写固定的四段摘要；`?mock` 里两回以后小环的「压缩」能点，摘要也是固定的；「重答」、点笔改字都走 `chat_retry`，模拟出新的一版 |
 
 ## 各模块测什么

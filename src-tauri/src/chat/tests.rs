@@ -83,7 +83,7 @@ fn history_replays_what_was_sent_and_the_transcripts() {
 }
 
 /// 文献库查询给 Agent 用（测试里直接连一个库）
-struct DbEnv(std::sync::Mutex<Connection>);
+pub(super) struct DbEnv(pub(super) std::sync::Mutex<Connection>);
 
 impl crate::harness::tools::Env for DbEnv {
     fn library_search(&self, query: &str, limit: usize) -> Result<Vec<crate::harness::tools::LibHit>, String> {

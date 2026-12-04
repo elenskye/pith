@@ -1,17 +1,35 @@
-// 输入框：/ 点名技能或用命令（/init 起项目，2.0.0），@ 请一个角色，# 选知识库（选了留成小标签）。等回答时字段里是「在想……」。
+// 输入框：/ 点名技能或用命令（/init 起项目，2.0.0），@ 请一个角色或点名以前的对话、调查报告（2.0.0 第 11 期；打字筛），# 选知识库（选了留成小标签）。等回答时字段里是「在想……」。
 // 项目里的对话：字段里头一个是项目的小标签（文件夹不在了是虚的）。
 // Enter 发送，Shift+Enter 换行。打 / @ # 作为第一个字也会弹出对应的单子。
 // 单子放在 body 上，和别的弹出层同一套定位（useAnchoredPop）：首页往下开、对话里往上开，放不下就翻过去，高出来的自己滚。
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Inbox } from "lucide-react";
+import { FileText, Inbox, MessageCircle } from "lucide-react";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
-import { api, type ChatCommand, type Project, type SkillId } from "@/shared/ipc";
+import { api, type ChatCommand, type ChatRef, type ChatSummary, type Project, type SkillId } from "@/shared/ipc";
 import { Agent, Mark } from "@/shared/marks";
 import { SKILLS, roleTone, useNav } from "@/app/nav";
 
-export type Ask = { text: string; role: string; kbs: string[]; skill: SkillId | null; command: ChatCommand | null };
+export type Ask = { text: string; role: string; kbs: string[]; skill: SkillId | null; command: ChatCommand | null; refs: ChatRef[] };
+
+/** @ 单子「以前的」里的一条：对话（有 uid）、还没有对话的调查报告 */
+export function refOf(s: ChatSummary): ChatRef | null {
+  if (s.uid) return { kind: "chat", uid: s.uid, title: s.title };
+  if (s.skill === "research" && s.refUid) return { kind: "research", uid: s.refUid, title: s.title };
+  return null;
+}
+
+/** 点名的那一段还在不在（删了的小标签画成虚线） */
+export function refAlive(r: ChatRef, list: ChatSummary[] | undefined): boolean {
+  if (!list) return true;
+  return list.some((s) => (r.kind === "chat" ? s.uid === r.uid : s.refUid === r.uid && s.skill === "research"));
+}
+
+/** 小标签上的图形：对话、调查报告 */
+export function RefMark({ kind }: { kind: ChatRef["kind"] }) {
+  return kind === "chat" ? <MessageCircle size={12} strokeWidth={1.8} /> : <FileText size={12} strokeWidth={1.8} />;
+}
 
 /** 斜杠命令：`/init` 只在还没有项目的对话里；`/handoff`、`/takeover`、`/organize` 都有（不在项目里时 Pith 说一声） */
 const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string }[] = [
@@ -34,6 +52,7 @@ export function Composer({
   project,
   onLeaveProject,
   baseRole = "pith",
+  current,
 }: {
   placeholder: string;
   busy?: boolean;
@@ -50,6 +69,8 @@ export function Composer({
   onLeaveProject?: () => void;
   /** 不点名角色时用谁（Code 类项目的新对话是「编码」，2.0.0 第 7 期） */
   baseRole?: string;
+  /** 这段对话自己（@ 单子里不列它） */
+  current?: string;
 }) {
   const qc = useQueryClient();
   const nav = useNav();
@@ -62,6 +83,9 @@ export function Composer({
   const files = allowSkill ? (skillFiles.data ?? []).filter((f) => !COMMANDS.some((c) => c.id === f.name)) : [];
   const fileOf = (name: string | null) => files.find((f) => f.name === name);
   const [role, setRole] = useState<string | null>(null);
+  // @ 点名的以前的对话、调查报告（2.0.0 第 11 期）；atFrom：@ 单子开着时，从字段的第几个字起是筛的字
+  const [refs, setRefs] = useState<ChatRef[]>([]);
+  const [atFrom, setAtFrom] = useState<number | null>(null);
   const [kbs, setKbs] = useState<string[]>(defaultKbs ?? []);
   // 首页去掉、换了项目的小标签：勾的知识库跟着换成那个项目的（打了的字留着）
   const projectUid = project?.uid ?? null;
@@ -86,6 +110,16 @@ export function Composer({
   const prefer = wrap.current?.closest(".home") ? "down" : "up";
   const pos = useAnchoredPop({ open: !!menu && presence.mounted, anchor: wrap, pop: menuRef, minWidth: 280, maxHeight: 340, prefer, align: "end", gap: 8, measure: menu });
   const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList });
+  const chats = useQuery({ queryKey: ["chats"], queryFn: api.chatList, enabled: menu === "@" || refs.length > 0 });
+  const query = menu === "@" && atFrom !== null ? text.slice(atFrom).trim().toLowerCase() : "";
+  const roleOpts = (roles.data ?? []).filter((r) => !query || r.name.toLowerCase().includes(query));
+  const pastOpts = (chats.data ?? [])
+    .map((s) => ({ s, r: refOf(s) }))
+    .filter((x): x is { s: ChatSummary; r: ChatRef } => !!x.r && x.r.uid !== current && !refs.some((y) => y.uid === x.r!.uid))
+    .filter((x) => !query || x.s.title.toLowerCase().includes(query))
+    .sort((a, b) => b.s.updatedAt.localeCompare(a.s.updatedAt))
+    .slice(0, 30);
+  useEffect(() => setActive(0), [query]);
   // 提示词（2.0.0 第 8 期）：`/` 单子里命令后面；选了填进输入框。输入框里有字时最后一行「存成提示词」
   const prompts = useQuery({ queryKey: ["prompts"], queryFn: api.promptList, enabled: allowSkill });
   const promptList = allowSkill ? (prompts.data ?? []) : [];
@@ -114,7 +148,7 @@ export function Composer({
   }, [menu]);
 
   const fixed = SKILLS.length + files.length + commands.length;
-  const options = menu === "/" ? fixed + promptList.length + (canSave ? 1 : 0) : menu === "@" ? (roles.data?.length ?? 0) : menu === "#" ? (kbList.data?.length ?? 0) : 0;
+  const options = menu === "/" ? fixed + promptList.length + (canSave ? 1 : 0) : menu === "@" ? roleOpts.length + pastOpts.length : menu === "#" ? (kbList.data?.length ?? 0) : 0;
   const pick = (i: number) => {
     if (menu === "/" && i >= fixed + promptList.length) {
       void api
@@ -135,7 +169,15 @@ export function Composer({
       setSkill(SKILLS[i].id);
       setCommand(null);
     }
-    else if (menu === "@" && roles.data) setRole(roles.data[i].uid === baseRole ? null : roles.data[i].uid);
+    else if (menu === "@") {
+      // 筛的字不留在字段里
+      if (atFrom !== null) setText((t) => t.slice(0, atFrom));
+      if (i < roleOpts.length) setRole(roleOpts[i].uid === baseRole ? null : roleOpts[i].uid);
+      else {
+        const r = pastOpts[i - roleOpts.length]?.r;
+        if (r) setRefs((x) => [...x, r]);
+      }
+    }
     else if (menu === "#" && kbList.data) {
       const uid = kbList.data[i].uid;
       setKbs((k) => (k.includes(uid) ? k.filter((x) => x !== uid) : [...k, uid]));
@@ -148,14 +190,16 @@ export function Composer({
   const send = () => {
     const t = text.trim();
     if (busy || (!t && !skill && !command)) return;
-    const was = { text, skill, role, command };
+    const was = { text, skill, role, command, refs };
     setText("");
     setSkill(null);
     setRole(null);
     setCommand(null);
+    setRefs([]);
     const fallback = skill ? SKILLS.find((s) => s.id === skill)!.name : (COMMANDS.find((c) => c.id === command)?.text ?? fileOf(command)?.title ?? "");
-    void Promise.resolve(onSend({ text: t || fallback, role: role ?? baseRole, kbs, skill, command })).then((ok) => {
+    void Promise.resolve(onSend({ text: t || fallback, role: role ?? baseRole, kbs, skill, command, refs })).then((ok) => {
       if (ok === false) {
+        setRefs(was.refs);
         setText(was.text);
         setSkill(was.skill);
         setRole(was.role);
@@ -190,6 +234,7 @@ export function Composer({
       if (skill) setSkill(null);
       else if (command) setCommand(null);
       else if (role) setRole(null);
+      else if (refs.length) setRefs((x) => x.slice(0, -1));
     }
   };
 
@@ -198,6 +243,7 @@ export function Composer({
     if (text === "" && (v === "/" || v === "@" || v === "#") && (v !== "/" || allowSkill)) {
       setMenu(v as Menu);
       setActive(0);
+      setAtFrom(0);
       return;
     }
     setText(v);
@@ -206,6 +252,7 @@ export function Composer({
   const open = (m: Menu) => {
     setMenu(menu === m ? null : m);
     setActive(0);
+    setAtFrom(text.length);
   };
   const roleObj = roles.data?.find((r) => r.uid === role);
   const show = menu ?? shown;
@@ -255,6 +302,15 @@ export function Composer({
                 </button>
               </span>
             )}
+            {refs.map((r) => (
+              <span key={r.uid} className={`pith-chip is-ref ${refAlive(r, chats.data) ? "" : "is-missing"}`} title={r.title}>
+                <RefMark kind={r.kind} />
+                <span className="ref-t">{r.title}</span>
+                <button className="chip-x" onClick={() => setRefs((x) => x.filter((y) => y.uid !== r.uid))} aria-label="去掉">
+                  ×
+                </button>
+              </span>
+            ))}
             {kbList.data
               ?.filter((k) => kbs.includes(k.uid))
               .map((k) => (
@@ -363,15 +419,28 @@ export function Composer({
             )}
             {show === "@" && (
               <>
-                <p>角色</p>
-                {roles.data?.map((r, i) => (
+                {roleOpts.length > 0 && <p>角色</p>}
+                {roleOpts.map((r, i) => (
                   <button key={r.uid} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
-                    <i className="av" style={{ background: `color-mix(in srgb, ${roleTone(i)} 26%, var(--color-page))` }}>
+                    <i className="av" style={{ background: `color-mix(in srgb, ${roleTone(roles.data?.indexOf(r) ?? i)} 26%, var(--color-page))` }}>
                       {r.mark}
                     </i>
                     {r.name}
                   </button>
                 ))}
+                {pastOpts.length > 0 && <p>以前的</p>}
+                {pastOpts.map(({ s, r }, j) => {
+                  const i = roleOpts.length + j;
+                  return (
+                    <button key={r.uid} className={`comp-past ${i === active ? "is-active" : ""}`} onMouseEnter={() => setActive(i)} onClick={() => pick(i)} title={s.title}>
+                      <span className="k">
+                        <RefMark kind={r.kind} />
+                      </span>
+                      <span className="t">{s.title}</span>
+                      <span className="r num">{s.updatedAt.slice(5, 10).replace("-", "/")}</span>
+                    </button>
+                  );
+                })}
               </>
             )}
             {show === "#" && (

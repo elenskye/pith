@@ -41,13 +41,13 @@ function useFollowUp(uid: (() => Promise<string>) | null, startRole = "pith", pr
     setBusy(true);
     try {
       if (a.skill || !uid) {
-        const chat = await api.chatStart(a.text, a.skill || a.role !== "pith" ? a.role : startRole, a.kbs, a.skill, project, a.command);
+        const chat = await api.chatStart(a.text, a.skill || a.role !== "pith" ? a.role : startRole, a.kbs, a.skill, project, a.command, a.refs);
         qc.setQueryData(["chat", chat.uid], chat);
         nav.openChat({ kind: "chat", uid: chat.uid });
       } else {
         const id = await uid();
         qc.removeQueries({ queryKey: ["chatLive", id] });
-        const chat = await api.chatSend(id, a.text, a.role === "pith" ? null : a.role, a.kbs, a.command);
+        const chat = await api.chatSend(id, a.text, a.role === "pith" ? null : a.role, a.kbs, a.command, a.refs);
         qc.setQueryData(["chat", chat.uid], chat);
         if (nav.chat?.kind !== "chat" || nav.chat.uid !== chat.uid) nav.openChat({ kind: "chat", uid: chat.uid });
       }
@@ -240,7 +240,7 @@ function ConvThread({ uid }: { uid: string }) {
       <div className="composer-wrap" ref={watchDock}>
         {card && <AskPanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} />}
         {/* 正等着的卡替掉输入框；停住的卡（这一回不在跑了）下面照常有输入框：直接发新消息，旧卡收掉 */}
-        {(!card || !running) && <Composer placeholder="接着问……" busy={busy || running || answering} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} project={project} />}
+        {(!card || !running) && <Composer placeholder="接着问……" busy={busy || running || answering} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} project={project} current={uid} />}
         <UsageLine conversation={uid} project={project} role={c.role} running={running} />
       </div>
     </div>

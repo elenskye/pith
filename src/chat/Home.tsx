@@ -40,7 +40,7 @@ export function Home({ project }: { project?: string } = {}) {
   const send = async (a: Ask) => {
     setBusy(true);
     try {
-      const chat = await api.chatStart(a.text, a.role, a.kbs, a.skill, project ?? null, a.command);
+      const chat = await api.chatStart(a.text, a.role, a.kbs, a.skill, project ?? null, a.command, a.refs);
       qc.setQueryData(["chat", chat.uid], chat);
       void qc.invalidateQueries({ queryKey: ["chats"] });
       nav.openChat({ kind: "chat", uid: chat.uid });

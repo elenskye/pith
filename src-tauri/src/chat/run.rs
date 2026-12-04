@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
 use super::store::{self, Conversation};
-use super::{compact, evidence};
+use super::{compact, evidence, refs};
 use crate::AppState;
 use crate::gateway::catalog::Pick;
 use crate::gateway::meter::Meter;
@@ -41,6 +41,8 @@ pub struct LiveView {
     pub ask: Option<AskCard>,
     /// 任务板：这一回派的「工」「审」（2.0.0 第 7 期）
     pub board: Vec<harness::BoardItem>,
+    /// 任务清单（2.0.0 第 11 期）
+    pub plan: Vec<harness::PlanItem>,
 }
 
 /// 交给等着的闸门的
@@ -172,6 +174,7 @@ pub fn save_half(c: &rusqlite::Connection, half: &Half, now: &str) -> Result<boo
         "paragraphs": paragraphs(&text),
         "cites": cites,
         "board": half.view.board,
+        "plan": half.view.plan,
         "ending": Ending::Stopped,
         "note": "退出 Pith 时还没答完，停在这里。",
     });
@@ -232,12 +235,12 @@ pub fn history(conv: &Conversation) -> Vec<Message> {
 /// 用了斜杠命令的，前面加一段固定的指示）。`data` 是数据目录（项目默认建在哪要用）
 #[cfg(test)]
 pub fn you_body(c: &rusqlite::Connection, data: &std::path::Path, conv: &Conversation, text: &str, role: &str, today: &str, command: Option<&str>) -> Result<Value, String> {
-    you_body_with(c, data, conv, text, role, today, command, None)
+    you_body_with(c, data, conv, text, role, today, command, None, &[])
 }
 
 /// 同上；`env` 是在库的锁外面拼好的项目环境（要跑 git、数暂存箱，`project::context::env_note`）。没给就在这里拼（测试）
 #[allow(clippy::too_many_arguments)]
-pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Conversation, text: &str, role: &str, today: &str, command: Option<&str>, env: Option<&str>) -> Result<Value, String> {
+pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Conversation, text: &str, role: &str, today: &str, command: Option<&str>, env: Option<&str>, refs: &[refs::Ref]) -> Result<Value, String> {
     let kbs = crate::kb::store::kbs_list(c)?;
     let names: Vec<String> = conv.kbs.iter().filter_map(|u| kbs.iter().find(|k| &k.uid == u).map(|k| k.name.clone())).collect();
     let asked = (role != conv.role).then(|| store::role_get(c, role).ok()).flatten();
@@ -255,8 +258,17 @@ pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Co
         note = Some(format!("（站主用了 /{}：这一回先照下面这份技能做。）\n{}", s.name, crate::plugins::render(s)));
     }
     let command = command.or(skill.as_ref().map(|s| s.name.as_str()));
+    // `@` 点名的以前的对话、调查报告（2.0.0 第 11 期）
+    let refs = refs::clean(refs);
+    let note = match (refs::note(&refs), note) {
+        (Some(r), Some(n)) => Some(format!("{r}\n{n}")),
+        (r, n) => r.or(n),
+    };
     let sent = prompt::user_text(text, today, &names, asked.as_ref(), env.as_deref(), note.as_deref());
     let mut body = json!({ "text": text, "role": role, "sent": sent });
+    if !refs.is_empty() {
+        body["refs"] = json!(refs);
+    }
     if let Some(cmd) = command {
         body["command"] = json!(cmd);
     }
@@ -374,6 +386,7 @@ pub fn reply_body(o: &Outcome, model_label: &str, kb: Option<(&str, &str)>, cite
         "task": o.task,
         "skill": o.skill,
         "board": o.board,
+        "plan": o.plan,
     })
 }
 
@@ -714,6 +727,12 @@ impl Env for ChatEnv<'_> {
             Some(Signal::Retire) => Reply::Retired,
             None => Reply::Interrupted,
         }
+    }
+
+    /// `@` 点名的以前的对话、调查报告：只认这段对话上点名过的（`refs::read` 先查）
+    fn conversation_read(&self, uid: &str) -> Result<(String, String), String> {
+        let Some(me) = &self.conversation else { return Err("这里读不了以前的对话。".into()) };
+        self.state.with_db(|c| refs::read(c, &store::get(c, me)?, uid))
     }
 
     fn skill(&self, name: &str) -> Result<String, String> {
@@ -1406,6 +1425,7 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
                     Some(x) => *x = b,
                     None => v.board.push(b),
                 },
+                Event::Plan(p) => v.plan = p,
             }
         }
     };

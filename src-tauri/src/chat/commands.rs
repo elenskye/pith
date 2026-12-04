@@ -14,9 +14,10 @@ fn today() -> String {
 }
 
 /// 存下站主这一句（带发给模型的样子；`command` 是 `/init` 这样的 Pith 自己的斜杠命令）
-fn say(c: &rusqlite::Connection, data: &std::path::Path, uid: &str, text: &str, role: &str, command: Option<&str>, env: Option<&str>) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn say(c: &rusqlite::Connection, data: &std::path::Path, uid: &str, text: &str, role: &str, command: Option<&str>, env: Option<&str>, refs: &[crate::chat::refs::Ref]) -> Result<(), String> {
     let conv = store::get(c, uid)?;
-    let body = run::you_body_with(c, data, &conv, text, role, &today(), command, env)?;
+    let body = run::you_body_with(c, data, &conv, text, role, &today(), command, env, refs)?;
     store::add_message(c, uid, "you", &body, &now_iso())
 }
 
@@ -65,7 +66,9 @@ pub fn chat_retry(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid
     let role = state.with_db(|c| {
         let conv = store::get(c, &uid)?;
         let role = field("role").unwrap_or_else(|| conv.role.clone());
-        let body = run::you_body_with(c, &state.paths.root, &conv, &text, &role, &today(), command.as_deref(), env.as_deref())?;
+        // 重答照原来那句点名的（`@` 以前的对话）
+        let refs: Vec<crate::chat::refs::Ref> = you.body.get("refs").and_then(|r| serde_json::from_value(r.clone()).ok()).unwrap_or_default();
+        let body = run::you_body_with(c, &state.paths.root, &conv, &text, &role, &today(), command.as_deref(), env.as_deref(), &refs)?;
         store::add_variant(c, &uid, position, &text, &body, &now_iso())?;
         Ok(role)
     })?;
@@ -123,7 +126,7 @@ pub fn chat_running(runs: State<Runs>) -> Vec<String> {
 /// project：在这个项目里开（2.0.0）；command：`init` 这样的斜杠命令
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, text: String, role: String, kbs: Vec<String>, skill: Option<String>, project: Option<String>, command: Option<String>) -> Result<Conversation, String> {
+pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, text: String, role: String, kbs: Vec<String>, skill: Option<String>, project: Option<String>, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>) -> Result<Conversation, String> {
     let env = match project.as_deref().filter(|p| !p.is_empty()) {
         Some(p) => env_of(state.with_db(|c| crate::project::store::find(c, p))?),
         None => None,
@@ -134,7 +137,7 @@ pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, tex
         if let Some(p) = project.as_deref().filter(|p| !p.is_empty()) {
             crate::project::store::set_conversation(c, &uid, Some(p))?;
         }
-        say(c, &state.paths.root, &uid, &text, &role, command.as_deref(), env.as_deref())?;
+        say(c, &state.paths.root, &uid, &text, &role, command.as_deref(), env.as_deref(), refs.as_deref().unwrap_or_default())?;
         tx.commit()?;
         Ok(uid)
     })?;
@@ -148,7 +151,7 @@ pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, tex
 /// 接着问。role 是这一句点名的角色（@），空的就用对话的角色
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, text: String, role: Option<String>, kbs: Option<Vec<String>>, command: Option<String>) -> Result<Conversation, String> {
+pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, text: String, role: Option<String>, kbs: Option<Vec<String>>, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>) -> Result<Conversation, String> {
     // 等着的 ASK 卡：站主没回答、直接说了别的，收掉
     run::retire(&app, &uid)?;
     if runs.running(&uid) {
@@ -164,7 +167,7 @@ pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid:
             Some(r) => r,
             None => store::get(c, &uid)?.role,
         };
-        say(c, &state.paths.root, &uid, &text, &role, command.as_deref(), env.as_deref())?;
+        say(c, &state.paths.root, &uid, &text, &role, command.as_deref(), env.as_deref(), refs.as_deref().unwrap_or_default())?;
         Ok(role)
     })?;
     run::start(&app, &uid, &role)?;

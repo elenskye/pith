@@ -1631,6 +1631,8 @@ export type ChatBody = {
   role?: string;
   /** 站主这一句用了斜杠命令（/init） */
   command?: ChatCommand | null;
+  /** 站主这一句 @ 点名的以前的对话、调查报告（2.0.0 第 11 期） */
+  refs?: ChatRef[];
   mock?: boolean;
   steps?: ChatStep[];
   paragraphs?: string[];
@@ -1649,6 +1651,8 @@ export type ChatBody = {
   undo?: ChatUndo | null;
   /** 任务板：这一回派的「工」「审」（2.0.0 第 7 期） */
   board?: ChatBoardItem[];
+  /** 任务清单（2.0.0 第 11 期） */
+  plan?: ChatPlanItem[];
   model?: string;
   costUsd?: number;
   ending?: ChatEnding;
@@ -1666,8 +1670,12 @@ export type ChatUndo = { project: string; files: { path: string; kind: "create" 
 export type UndoReply = { done: boolean; count: number; changed: string[] };
 /** 任务板的一项：「工」（work，paths 是划给它的）、「审」（review）；status：waiting 排着 / running 在做 / done 做完 / failed 没做成 */
 export type ChatBoardItem = { id: string; kind: "work" | "review"; title: string; paths?: string[]; status: "waiting" | "running" | "done" | "failed" };
+/** 任务清单的一项（2.0.0 第 11 期，update_plan）：同时只有一项 in_progress */
+export type ChatPlanItem = { content: string; status: "pending" | "in_progress" | "completed" };
+/** @ 点名的以前的一段（2.0.0 第 11 期）：chat 对话（uid 是对话的）、research 调查报告（uid 是调查的） */
+export type ChatRef = { kind: "chat" | "research"; uid: string; title: string };
 /** 正在回答的那一回（轮询 chat_live） */
-export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; board?: ChatBoardItem[] };
+export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; board?: ChatBoardItem[]; plan?: ChatPlanItem[] };
 /** pending：等着你回答的 ASK 卡（点过停、App 重开过；正在回答时看 chatLive 的 ask） */
 export type Chat = Omit<ChatSummary, "uid"> & { uid: string; kbs: string[]; messages: ChatMessage[]; running: boolean; pending?: AskCard | null; summaries?: ChatSummaryMark[] };
 
@@ -1852,10 +1860,10 @@ export const api = {
   /** 在跑的对话（对话历史里标出来，2.0.0 第 7 期） */
   chatRunning: () => invoke<string[]>("chat_running"),
   /** skill 是 null：Pith 在后台回答（running，轮询 chatLive）；点名了技能：先建对话，技能跑起来以后 chatLink */
-  chatStart: (text: string, role: string, kbs: string[], skill: SkillId | null, project: string | null = null, command: ChatCommand | null = null) =>
-    invoke<Chat>("chat_start", { text, role, kbs, skill, project, command }),
+  chatStart: (text: string, role: string, kbs: string[], skill: SkillId | null, project: string | null = null, command: ChatCommand | null = null, refs: ChatRef[] = []) =>
+    invoke<Chat>("chat_start", { text, role, kbs, skill, project, command, refs }),
   /** kbs：这一句在输入框里勾的知识库（换掉这段对话的）；null 不动 */
-  chatSend: (uid: string, text: string, role: string | null, kbs: string[] | null = null, command: ChatCommand | null = null) => invoke<Chat>("chat_send", { uid, text, role, kbs, command }),
+  chatSend: (uid: string, text: string, role: string | null, kbs: string[] | null = null, command: ChatCommand | null = null, refs: ChatRef[] = []) => invoke<Chat>("chat_send", { uid, text, role, kbs, command, refs }),
   /** 正在回答的那一回到哪了；没在回答是 null */
   chatLive: (uid: string) => invoke<ChatLive | null>("chat_live", { uid }),
   chatStop: (uid: string) => invoke<void>("chat_stop", { uid }),

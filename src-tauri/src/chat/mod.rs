@@ -7,6 +7,7 @@
 pub mod commands;
 pub mod compact;
 pub mod evidence;
+pub mod refs;
 pub mod run;
 pub mod store;
 
@@ -15,6 +16,8 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 mod tests_loop;
+#[cfg(test)]
+mod tests_plan;
 
 #[cfg(test)]
 mod acceptance;

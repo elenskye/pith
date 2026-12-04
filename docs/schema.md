@@ -307,6 +307,7 @@ CREATE INDEX metadata_lookups_item ON metadata_lookups(item_id, id);
 - **Word 引文数据**存在 Word 文档自己的数据部件里（`decisions/0006`），主库只提供 `items.uid` 与 CSL-JSON 导出。
 - **备份文件**在 `backups/`，不进表。
 - **项目的快照和长输出**（2.0.0 第 6 期，`decisions/0056`）：`snapshots/<项目 uid>/<文件夹路径摘要>/` 是 bare 的影子 git 仓库，`runs/<对话 uid>/` 是超过 16 KB 的命令输出。都不进表、不进每天的备份和整库导出。一回改了哪些文件记在那条回答的 body 里（`undo`：`project`、`folders`（每个文件夹的 `root`、`before`、`after` 两棵 tree）、`files`（`path`、`kind` = added / modified / deleted）、撤销过了 `undone`），不改表、不加 migration。
+- **任务清单、`@`**（2.0.0 第 11 期，`decisions/0064`）：回答的 body 多一项 `plan`（`[{content, status = pending / in_progress / completed}]`，最后一份），你那句的 body 多一项 `refs`（`[{kind = chat / research, uid, title}]`）。不改表、不加 migration。
 - **任务板**（2.0.0 第 7 期，`decisions/0057`）：派过「工」「审」的回答 body 多一项 `board`：`[{ id, kind = work / review, title, paths（「工」划的，相对主文件夹）, status = waiting / running / done / failed }]`，顺序照派的先后。项目记住的预设还是 `projects.preset`（第 2 期就有的列）。不改表、不加 migration。
 - **整库导出**：`library.json` 是全部表的逐行转储（列与本文一致，按导出时的版本），格式见 `decisions/0013`。加 migration 之前把当时的合成样本库冻结成 `src-tauri/fixtures/library-vN.json`，升级测试用（哪几版有看那个文件夹；没冻的几版由投影式的升级测试兜着，`docs/testing.md`「升级流程」）。
 

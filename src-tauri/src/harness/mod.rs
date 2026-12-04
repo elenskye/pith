@@ -14,6 +14,8 @@
 pub mod ask;
 pub mod brain;
 pub mod calc;
+pub mod clear;
+pub mod plan;
 pub mod prompt;
 pub mod tools;
 
@@ -86,6 +88,17 @@ pub enum Event {
     Reset,
     /// 任务板的一项变了（同一个 id 换掉）
     Board(BoardItem),
+    /// 任务清单（2.0.0 第 11 期，`update_plan`）：整份换掉
+    Plan(Vec<PlanItem>),
+}
+
+/// 任务清单的一项（2.0.0 第 11 期）：照 Claude Code 的 TodoWrite，一次只一项在做
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanItem {
+    pub content: String,
+    /// `pending` / `in_progress` / `completed`
+    pub status: String,
 }
 
 /// 这一回怎么结束的
@@ -173,6 +186,8 @@ pub struct Outcome {
     pub subagents: usize,
     /// 任务板（2.0.0 第 7 期）：这一回派的「工」「审」，最后的样子
     pub board: Vec<BoardItem>,
+    /// 任务清单（2.0.0 第 11 期）：最后的样子；没列过是空的
+    pub plan: Vec<PlanItem>,
 }
 
 impl Outcome {
@@ -220,6 +235,9 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
     // 提醒（2.0.0 第 7 期，源自 Peck 的 `loop.rs`（nudge），照 Pith 改写）：能改文件的一回，轮数过半还一处没改提醒一次动手，离上限还剩 2 轮提醒一次收尾
     let can_act = toolbox.has("write_file") && ctx.limits.rounds >= NUDGE_MIN_ROUNDS;
     let (mut acted, mut idle_told, mut wrap_told) = (false, false, false);
+    // 一回之内清掉较早的工具结果（2.0.0 第 11 期，`clear`）：水位只往前走
+    let step_at = clear::step_of(ctx.model.spec());
+    let mut mark = clear::Mark::default();
     loop {
         if ctx.cancel.load(Ordering::SeqCst) {
             out.ending = Ending::Stopped;
@@ -234,6 +252,13 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
         } else {
             crate::gateway::images::strip(&mut messages);
         }
+        let fixed = Request { system: system.to_vec(), tools: specs.clone(), messages: Vec::new(), max_output_tokens: 0, effort: None, no_tools: false, cache_key: None, json_schema: None }.input_estimate();
+        let moved = clear::advance(&messages, mark, step_at.saturating_sub(fixed), &|m| Request { system: Vec::new(), tools: Vec::new(), messages: m.to_vec(), max_output_tokens: 0, effort: None, no_tools: false, cache_key: None, json_schema: None }.input_estimate());
+        if moved.upto > mark.upto {
+            step(&mut out, Step::new("think", format!("腾了地方：收起 {} 份较早读过的原文", moved.cleared)));
+            mark = moved;
+        }
+        clear::apply(&mut messages, mark.upto);
         let mut req = Request {
             system: system.to_vec(),
             tools: specs.clone(),
@@ -371,6 +396,10 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             if let Some(b) = r.board.take() {
                 out.board.retain(|x| x.id != b.id);
                 out.board.push(b);
+            }
+            if let Some(p) = r.plan.take() {
+                (ctx.sink)(Event::Plan(p.clone()));
+                out.plan = p;
             }
             if !r.is_error && (tools::ACTIONS.contains(&name.as_str()) || (name == "delegate" && input["kind"] == "work")) {
                 acted = true;

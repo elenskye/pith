@@ -95,6 +95,10 @@ pub trait Env: Send + Sync {
     fn crew(&self) -> Option<Crew<'_>> {
         None
     }
+    /// 读站主 `@` 点名的一段以前的对话或调查报告（2.0.0 第 11 期）：（标题, 给模型看的文字）。只认点名了的
+    fn conversation_read(&self, _uid: &str) -> Result<(String, String), String> {
+        Err("这里读不了以前的对话。".into())
+    }
 }
 
 /// 「工」「审」用的模型和思考多深（预设「用在哪」的「工」「审」两格，2.0.0 第 7 期）
@@ -244,15 +248,17 @@ pub struct ToolOut {
     pub skill: Option<Value>,
     /// 「工」「审」做完时任务板上那一项（2.0.0 第 7 期）
     pub board: Option<BoardItem>,
+    /// 任务清单的新样子（`update_plan`，2.0.0 第 11 期）
+    pub plan: Option<Vec<super::PlanItem>>,
 }
 
 impl ToolOut {
     fn ok(output: impl Into<String>, step: Step) -> ToolOut {
-        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None }
+        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None }
     }
 
     pub fn error(output: impl Into<String>) -> ToolOut {
-        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None }
+        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None }
     }
 
     fn with_images(mut self, images: Vec<Image>) -> ToolOut {
@@ -317,6 +323,20 @@ pub static TOOLS: &[Tool] = &[
                 "materials": { "type": "string" }
             }, "required": ["kind", "title", "task"] })
         },
+        read_only: true,
+    },
+    Tool {
+        plugin: "basic",
+        name: "update_plan",
+        description: super::plan::DESCRIPTION,
+        schema: super::plan::schema,
+        read_only: true,
+    },
+    Tool {
+        plugin: "basic",
+        name: "conversation_read",
+        description: "读站主在这一句里用 @ 点名的一段以前的对话或一份调查报告（只读）：交回站主说过的话、最后的回答、交付卡，和那段对话读过、引过的原文编号。只能读点名了的（站主的话里会写 uid），读不了别的。引用里面的原文照样写编号，如 [P123]。",
+        schema: || json!({ "type": "object", "properties": { "uid": { "type": "string", "description": "站主点名的那一段的 uid" } }, "required": ["uid"] }),
         read_only: true,
     },
     Tool {
@@ -723,6 +743,8 @@ impl Toolbox {
                 .filter(|t| {
                     t.read_only
                         && t.name != "delegate"
+                        && t.name != "update_plan"
+                        && t.name != "conversation_read"
                         && t.name != "load_skill"
                         && t.name != "web_search"
                         && t.plugin != PROJECT
@@ -795,7 +817,8 @@ impl Toolbox {
 
     /// 查、读、算这类（只读的）工具，和改文件、跑命令的：跟着它写的文字是过程话
     pub fn gathers(&self, name: &str) -> bool {
-        self.read_only(name).unwrap_or(false)
+        // 列清单不算查：跟着它写的字留着（有的模型把回答和最后一次勾清单写在同一轮）
+        (name != "update_plan" && self.read_only(name).unwrap_or(false))
             || (self.has(name)
                 && (ACTIONS.contains(&name)
                     || self.engine_tools().any(|t| t.writes && t.name() == name)))
@@ -897,6 +920,19 @@ impl Toolbox {
                     r.ask = Some(card);
                     r
                 }
+                Err(e) => ToolOut::error(e),
+            },
+            "update_plan" => match super::plan::parse(input) {
+                Ok(items) => {
+                    let mut r = ToolOut::ok(super::plan::said(&items), Step::new("think", ""));
+                    r.step = None;
+                    r.plan = Some(items);
+                    r
+                }
+                Err(e) => ToolOut::error(e),
+            },
+            "conversation_read" => match ctx.env.conversation_read(&s("uid")) {
+                Ok((title, text)) => ToolOut::ok(text, Step::new("read", format!("读了以前的「{}」", short(&title, 24)))),
                 Err(e) => ToolOut::error(e),
             },
             "load_skill" => {

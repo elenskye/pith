@@ -1122,7 +1122,7 @@ fn slash_skill_reads_the_skill_in_front_and_load_skill_is_listed() {
     let general: Vec<_> = all.iter().filter(|s| s.origin != "project").cloned().collect();
     let sys = crate::harness::prompt::system_for(&role, &crate::harness::tools::Toolbox::for_chat(true), &general, Some("项目层"));
     assert!(sys[0].text.contains("- mine：我的写法") && sys[0].text.contains("load_skill") && !sys[0].text.contains("- merge："));
-    assert!(sys[0].text.contains("- 基础：calculate、ask_user、deliver、delegate、load_skill") && sys[0].text.contains("- 项目：list_directory"));
+    assert!(sys[0].text.contains("- 基础：calculate、ask_user、deliver、delegate、update_plan、conversation_read、load_skill") && sys[0].text.contains("- 项目：list_directory"));
 }
 
 /// 模拟模型走一遍第 6 期的用例：「写个脚本把 data/ 里的表合并」→ 写、跑、给结果；「撤销这一回」→ 回到写之前；撤销本身也能撤销

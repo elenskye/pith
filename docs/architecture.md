@@ -41,8 +41,8 @@ pith/
 | --- | --- |
 | `lib.rs`、`paths.rs`、`db.rs`、`common.rs` | `AppState`（启动：建目录 → 打开 → 升级 → 当天自动备份 → 清没人用的附件文件）、命令注册；数据目录（正式、开发、`PITH_DATA_DIR`）；打开（WAL、外键）、migration、数据库比 App 新就拒绝；`Tx`（SAVEPOINT 嵌套）、ULID |
 | `gateway/` | 模型网关：线协议 `anthropic` / `openai` / `chat` / `gemini`，`catalog`、`presets`、`http`、`vertex`、`port`（旧流程经它发）、`keys`、`meter`、`images`、`mock` |
-| `harness/` | Agent 循环：`mod`（一轮一轮、停的条件、防打转）、`prompt`（提示分层）、`tools`（按插件分组的工具、子代理）、`ask`（ASK 卡）、`calc`、`brain`（模拟模型） |
-| `chat/` | 对话和角色：`store`（含一支对话 `Tree`）、`run`（一回回答、`ChatEnv`、闸门）、`evidence`（证据账）、`compact`（压缩）、`commands` |
+| `harness/` | Agent 循环：`mod`（一轮一轮、停的条件、防打转）、`prompt`（提示分层）、`tools`（按插件分组的工具、子代理）、`ask`（ASK 卡）、`calc`、`plan`（任务清单）、`clear`（一回之内收起较早的工具结果）、`brain`（模拟模型） |
+| `chat/` | 对话和角色：`store`（含一支对话 `Tree`）、`run`（一回回答、`ChatEnv`、闸门）、`evidence`（证据账）、`compact`（压缩）、`refs`（`@` 旧对话）、`commands` |
 | `kb/` | 知识库：`store`，进来的几条路 `files` / `folders` / `pdf` / `images` / `to_library`，`passages`（段落块）、`index`、`retrieve`、`read`、`cite`、`align` |
 | `web/`、`net.rs` | 联网；engine-web 的设置、模拟模式的合成网页、共用账本 |
 | `project/` | 项目（「项目」到「后台命令…」几节） |
@@ -128,6 +128,12 @@ pith/
 - **证据账**（`chat::evidence`）：回答存下时（`run::save_reply`）从 body 的 `transcript` 扫：工具结果里带 `[P…]`、`[W…]` 的记编号；没编号的读原文工具（`read_file`、`engine` 里不出新文件的）记资料、位置、原话前 200 字；模型写过的编号标 `cited`。同一个对话同一笔只记一次。老对话第一次 `chat_get` 时补。没放进 `Env`：存下时扫和补账走同一个函数，子代理报告带回来的编号也在 `transcript` 里。
 - **压缩**（`chat::compact`）：估算和发送、记账用同一个 `Request::input_estimate`；每回开答前估一次，到模型上下文（`ModelSpec.context`）的 80% 先压，或站主在小环里点「压缩」。留最后两回（压不下就一回），较早的交给这段对话的模型写四段摘要（目标、定了什么、查到什么、还没做的），钱记在这段对话上（`purpose = compact`）。发给模型的整块 = 摘要（不在账上的编号去掉）+ 站主原话 + ASK 的回答 + 证据账；存进 `chat_summaries` 后不再变（缓存稳）。`history()` 从最后一份摘要后面接着拼。不盖等着的 ASK 卡；只在这一支上算；原消息一条不改，界面照样能翻。
 - **小环**（`chat_context`）：系统、工具、摘要、对话四块占窗口多少；对话那块照最近一回回答存下的 `context`（窗口、系统、工具）和之后的消息估。
+
+## 任务清单、`@` 旧对话、一回之内收起旧结果（`decisions/0061`、`0064`）
+
+- **任务清单**（`harness/plan.rs`，工具 `update_plan`，基础插件）：每次交回整份（1–20 项、每项 80 字、最多一项 `in_progress`）；结果只回一句「记下了：几项，做完几项」。`ToolOut.plan` → `Event::Plan` → `LiveView.plan` → `Outcome.plan` → body 的 `plan`（`[{content, status}]`）；前端 `chat/Status.tsx` 的 `Plan`，画在状态行上面。不进证据账，不算「查」（`answer_text` 不清跟着它写的字）；压缩时 `compact::render` 把最近一份清单里没做完的交给写摘要的，不原样留。子代理没有。
+- **`@` 旧对话**（`chat/refs.rs`，工具 `conversation_read(uid)`，基础插件，只读）：输入框 `@` 两组（角色、以前的：对话和调查报告，最近改过的在前，最多 30 条，当前这段不列），点名的存进你那句 body 的 `refs`（`[{kind = chat / research, uid, title}]`），发给模型的那一份开头一句「引用了……（uid: …）」；重答照原来的 `refs`。工具只认这一支上点名过的（`refs::named`），别的、自己这段都拒；交回站主说过的、最后的回答（`harness::answer_text` 从 `transcript` 取，编号还是 `[P…]`）、交付卡、那段的证据账（`compact::ledger_text`，先 `evidence::backfill`）；调查报告种进过知识库的给带编号的块，没种的给 `kb::passages::report_markdown`；最多 24000 字。删了的回一句；前端小标签虚线框、点不了。子代理没有。
+- **一回之内收起**（`harness/clear.rs`，站主 12-05 定）：台阶 = 价格台阶（`ModelSpec.price.above`）和窗口一半取小的；每次调模型前估一次（减去系统和工具），过了台阶的九成，水位往前挪到台阶的一半（`advance`），水位只往前走；水位前的工具结果换成一行（哪个工具、原来多少字、带过的编号），只改要发的那一份，`transcript` 原样。最近 3 次调工具的、`ask_user`、`delegate`、`load_skill`、`update_plan`、出错的、1200 字以下的不收。收了状态行一格「腾了地方：收起 N 份较早读过的原文」。子代理同一个循环，照收。
 
 ## 项目（`decisions/0053`、`0055`）
 

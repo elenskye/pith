@@ -41,7 +41,7 @@ fn instructions() -> String {
          ## 目标\n站主要做成什么。\n\
          ## 定了什么\n站主拍板的、你们说定的做法和口径。\n\
          ## 查到什么\n要紧的发现，每条带原来的编号（[P123]、[W45]，只写对话里出现过的，一个都不许编）。\n\
-         ## 还没做的\n说了要做、还没做完的。\n\
+         ## 还没做的\n说了要做、还没做完的（有任务清单的，照它没做完的几项写）。\n\
          不写客套，不复述站主的原话（程序会另外原样附上），不写这四节以外的东西。"
     )
 }
@@ -149,6 +149,14 @@ fn render(ms: &[store::Message], prior: Option<&SummaryMark>, budget_chars: usiz
             }
         }
     }
+    // 任务清单（2.0.0 第 11 期）：不原样留，告诉写摘要的还没做完的几项（写进「还没做的」）
+    let plan: Option<Vec<crate::harness::PlanItem>> = ms.iter().rev().filter(|m| m.author != "you").find_map(|m| m.body.get("plan").and_then(|p| serde_json::from_value::<Vec<crate::harness::PlanItem>>(p.clone()).ok()).filter(|p| !p.is_empty()));
+    if let Some(p) = plan {
+        let open = crate::harness::plan::open_items(&p);
+        if !open.is_empty() {
+            out.push_str(&format!("\n（这时的任务清单还没做完的：{}）\n", open.join("；")));
+        }
+    }
     // 太长：留头留尾（中间的以摘要的上一份和尾巴为准）
     if out.chars().count() > budget_chars {
         let half = budget_chars / 2;
@@ -189,37 +197,45 @@ pub fn block(c: &rusqlite::Connection, text: &str, ms: &[store::Message], reads:
     }
     // 证据账：引过的带出处和原话开头；只读过的按出处列编号
     if !ledger.is_empty() {
-        let hs: Vec<Handle> = cite::handles(&known.iter().map(|k| format!("[{k}]")).collect::<String>());
-        let cites = cite::cites(c, &hs)?;
-        let mut cited = String::new();
-        let mut seen: Vec<(String, Vec<String>)> = Vec::new();
-        let mut loose = String::new();
-        for e in &ledger {
-            match &e.handle {
-                Some(h) => {
-                    let found = cites.iter().find(|x| x.key.map(|k| k.to_string()).as_deref() == Some(h));
-                    let src = found.map(|x| x.src.clone()).unwrap_or_default();
-                    if e.cited {
-                        let (loc, quote) = found.map(|x| (x.loc.clone(), evidence::quote_of(&x.text, LEDGER_QUOTE))).unwrap_or_default();
-                        cited.push_str(&format!("- [{h}] {src} {loc}：「{quote}」\n"));
-                    } else {
-                        match seen.iter_mut().find(|(s, _)| *s == src) {
-                            Some((_, v)) => v.push(h.clone()),
-                            None => seen.push((src, vec![h.clone()])),
-                        }
-                    }
-                }
-                None => loose.push_str(&format!("- {} {}：「{}」\n", e.source, e.locator, evidence::quote_of(&e.quote, LEDGER_QUOTE))),
-            }
-        }
         out.push_str("\n## 读过的原文（证据账）\n");
-        out.push_str(&cited);
-        for (src, hs) in seen {
-            out.push_str(&format!("- {}：{}\n", if src.is_empty() { "（出处不明）" } else { &src }, hs.iter().map(|h| format!("[{h}]")).collect::<Vec<_>>().join(" ")));
-        }
-        out.push_str(&loose);
+        out.push_str(&ledger_text(c, &ledger)?);
     }
     Ok((out, text, known))
+}
+
+/// 证据账写成给模型看的几行：引过的带出处、位置和原话开头；只读过的按出处列编号；没编号的写资料、位置、原话开头
+/// （压缩的摘要块、`@` 旧对话共用）
+pub fn ledger_text(c: &rusqlite::Connection, ledger: &[evidence::Entry]) -> Result<String, String> {
+    let known: Vec<&String> = ledger.iter().filter_map(|e| e.handle.as_ref()).collect();
+    let hs: Vec<Handle> = cite::handles(&known.iter().map(|k| format!("[{k}]")).collect::<String>());
+    let cites = cite::cites(c, &hs)?;
+    let mut cited = String::new();
+    let mut seen: Vec<(String, Vec<String>)> = Vec::new();
+    let mut loose = String::new();
+    for e in ledger {
+        match &e.handle {
+            Some(h) => {
+                let found = cites.iter().find(|x| x.key.map(|k| k.to_string()).as_deref() == Some(h));
+                let src = found.map(|x| x.src.clone()).unwrap_or_default();
+                if e.cited {
+                    let (loc, quote) = found.map(|x| (x.loc.clone(), evidence::quote_of(&x.text, LEDGER_QUOTE))).unwrap_or_default();
+                    cited.push_str(&format!("- [{h}] {src} {loc}：「{quote}」\n"));
+                } else {
+                    match seen.iter_mut().find(|(s, _)| *s == src) {
+                        Some((_, v)) => v.push(h.clone()),
+                        None => seen.push((src, vec![h.clone()])),
+                    }
+                }
+            }
+            None => loose.push_str(&format!("- {} {}：「{}」\n", e.source, e.locator, evidence::quote_of(&e.quote, LEDGER_QUOTE))),
+        }
+    }
+    let mut out = cited;
+    for (src, hs) in seen {
+        out.push_str(&format!("- {}：{}\n", if src.is_empty() { "（出处不明）" } else { &src }, hs.iter().map(|h| format!("[{h}]")).collect::<Vec<_>>().join(" ")));
+    }
+    out.push_str(&loose);
+    Ok(out)
 }
 
 /// 压完的结果
