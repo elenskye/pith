@@ -1,0 +1,189 @@
+//! 证据账（2.0.0 第 10 期，`decisions/0061`「证据账」）：一段对话读过、引过的原文，一段记一笔。
+//!
+//! - 从回答里存下的工具结果来（`transcript`）：结果里带 `[P123]`、`[W45]` 的记编号（知识库、网页快照、文献库 PDF 的块，
+//!   子代理的报告带回来的也算）；没编号的读原文工具（项目里的 `read_file`、`engine` 的读和找）记资料、位置、原话前 200 字。
+//! - 模型在回答里写过的编号标 `cited`。
+//! - 派生的：回答存下时记（`record`），老对话第一次打开时从存下的工具结果补（`backfill`）；删对话连带删。
+//! - 谁用：压缩（`compact`：摘要块里原样列出、核摘要里的编号）；以后的右侧浮出栏、「审」、调研报告、`@` 旧对话。
+
+use std::collections::HashMap;
+
+use rusqlite::{Connection, params};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::common::err;
+use crate::gateway::{Message, Part, Role};
+use crate::kb::cite::{self, Handle};
+
+/// 原话最多留几个字
+pub const QUOTE_CHARS: usize = 200;
+
+/// 账上的一笔
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    /// `P123` / `W45`；没编号的：`资料#位置`
+    pub key: String,
+    pub handle: Option<String>,
+    pub source: String,
+    pub locator: String,
+    pub quote: String,
+    pub tool: String,
+    pub cited: bool,
+}
+
+/// 哪些工具读的是原文（没编号的也记一笔）
+pub type Reads<'a> = &'a dyn Fn(&str) -> bool;
+
+/// App 里：项目里读文件，`engine` 里不出新文件的（读、找、看）
+pub fn app_reads(name: &str) -> bool {
+    name == "read_file" || crate::engines::catalog().get(name).is_some_and(|t| !t.writes)
+}
+
+/// 没编号的那一笔：资料是哪个参数（先到先得）
+const SOURCE_KEYS: [&str; 5] = ["file", "path", "url", "id", "uid"];
+/// 位置：这几个参数照写
+const LOCATOR_KEYS: [&str; 14] = ["pages", "page", "start_line", "end_line", "offset", "limit", "from", "to", "sheet", "range", "rows", "chapter", "unit", "query"];
+
+fn source_of(input: &Value) -> String {
+    SOURCE_KEYS.iter().find_map(|k| input.get(*k).and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_i64().map(|n| n.to_string())))).unwrap_or_default().trim().to_string()
+}
+
+fn locator_of(input: &Value) -> String {
+    LOCATOR_KEYS
+        .iter()
+        .filter_map(|k| {
+            let v = input.get(*k)?;
+            let s = match v {
+                Value::String(s) => s.trim().to_string(),
+                Value::Number(n) => n.to_string(),
+                Value::Array(a) => a.iter().map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string())).collect::<Vec<_>>().join(","),
+                _ => return None,
+            };
+            (!s.is_empty()).then(|| format!("{k}={}", s.chars().take(60).collect::<String>()))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 原话的前几个字（空白并成一个）
+pub fn quote_of(text: &str, n: usize) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(n).collect()
+}
+
+/// 模型写过的编号（这几回模型写的字里）
+pub fn cited_in(turns: &[Message]) -> Vec<Handle> {
+    let mut out = Vec::new();
+    for m in turns.iter().filter(|m| m.role == Role::Assistant) {
+        for p in &m.parts {
+            if let Part::Text { text } = p {
+                for h in cite::handles(text) {
+                    if !out.contains(&h) {
+                        out.push(h);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 从一回（或几回）的对话里扫出账：按第一次出现的先后、不重复
+pub fn scan(turns: &[Message], reads: Reads) -> Vec<Entry> {
+    let mut calls: HashMap<&str, (&str, &Value)> = HashMap::new();
+    let mut out: Vec<Entry> = Vec::new();
+    let cited = cited_in(turns);
+    for m in turns {
+        for p in &m.parts {
+            match p {
+                Part::ToolCall { call_id, name, input, .. } => {
+                    calls.insert(call_id.as_str(), (name.as_str(), input));
+                }
+                Part::ToolResult { call_id, output, is_error, .. } if !is_error => {
+                    let Some(&(name, input)) = calls.get(call_id.as_str()) else { continue };
+                    let hs = cite::handles(output);
+                    if !hs.is_empty() {
+                        for h in hs {
+                            let key = h.to_string();
+                            if !out.iter().any(|e| e.key == key) {
+                                out.push(Entry { key: key.clone(), handle: Some(key), source: String::new(), locator: String::new(), quote: String::new(), tool: name.into(), cited: cited.contains(&h) });
+                            }
+                        }
+                    } else if reads(name) {
+                        let source = source_of(input);
+                        if source.is_empty() {
+                            continue;
+                        }
+                        let locator = locator_of(input);
+                        let key = if locator.is_empty() { source.clone() } else { format!("{source}#{locator}") };
+                        if !out.iter().any(|e| e.key == key) {
+                            out.push(Entry { key, handle: None, source, locator, quote: quote_of(output, QUOTE_CHARS), tool: name.into(), cited: false });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// 一回存下的 body 里的对话
+pub fn turns_of(body: &Value) -> Vec<Message> {
+    body.get("transcript").and_then(|t| serde_json::from_value(t.clone()).ok()).unwrap_or_default()
+}
+
+/// 记一回：没记过的记上（第一次读到是这一回），这一回写过的编号标上引过
+pub fn record(c: &Connection, conv: i64, message: i64, turns: &[Message], reads: Reads, now: &str) -> Result<(), String> {
+    for e in scan(turns, reads) {
+        c.execute(
+            "INSERT INTO chat_evidence (conversation_id, message_id, key, handle, source, locator, quote, tool, cited, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT(conversation_id, key) DO NOTHING",
+            params![conv, message, e.key, e.handle, e.source, e.locator, e.quote, e.tool, e.cited, now],
+        )
+        .map_err(err)?;
+    }
+    // 引过的（也可能是压缩摘要里带过来的、早先读到的）
+    for h in cited_in(turns) {
+        c.execute("UPDATE chat_evidence SET cited = 1 WHERE conversation_id = ?1 AND key = ?2", params![conv, h.to_string()]).map_err(err)?;
+    }
+    Ok(())
+}
+
+/// 存下的一条回答记进账（对话的 uid、消息的行号）
+pub fn record_message(c: &Connection, uid: &str, message: i64, reads: Reads, now: &str) -> Result<(), String> {
+    let conv = super::store::conv_id(c, uid)?;
+    let (author, body) = super::store::message_body(c, message)?;
+    if author == "you" {
+        return Ok(());
+    }
+    record(c, conv, message, &turns_of(&body), reads, now)
+}
+
+/// 老对话（第 10 期以前的）：账是空的就从存下的工具结果补一遍。交回补了几笔
+pub fn backfill(c: &Connection, uid: &str, reads: Reads, now: &str) -> Result<usize, String> {
+    let conv = super::store::conv_id(c, uid)?;
+    let has: i64 = c.query_row("SELECT COUNT(*) FROM chat_evidence WHERE conversation_id = ?1", [conv], |r| r.get(0)).map_err(err)?;
+    if has > 0 {
+        return Ok(0);
+    }
+    let mut st = c.prepare("SELECT id, body FROM messages WHERE conversation_id = ?1 AND author <> 'you' AND body LIKE '%\"transcript\"%' ORDER BY position").map_err(err)?;
+    let rows = st.query_map([conv], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
+    for (id, body) in rows {
+        let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        record(c, conv, id, &turns_of(&body), reads, now)?;
+    }
+    c.query_row("SELECT COUNT(*) FROM chat_evidence WHERE conversation_id = ?1", [conv], |r| r.get::<_, i64>(0)).map(|n| n as usize).map_err(err)
+}
+
+/// 一段对话的账（先读到的在前；第 13 期的右侧浮出栏用）
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn list(c: &Connection, uid: &str) -> Result<Vec<Entry>, String> {
+    let conv = super::store::conv_id(c, uid)?;
+    let mut st = c.prepare("SELECT key, handle, source, locator, quote, tool, cited FROM chat_evidence WHERE conversation_id = ?1 ORDER BY id").map_err(err)?;
+    st.query_map([conv], |r| Ok(Entry { key: r.get(0)?, handle: r.get(1)?, source: r.get(2)?, locator: r.get(3)?, quote: r.get(4)?, tool: r.get(5)?, cited: r.get::<_, i64>(6)? != 0 }))
+        .map_err(err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(err)
+}

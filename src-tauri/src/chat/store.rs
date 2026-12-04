@@ -131,10 +131,44 @@ pub struct ConvSummary {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
+    /// 行号（只在 Rust 里用：证据账、压缩盖到哪）
+    #[serde(skip)]
+    pub id: i64,
     pub position: i64,
     pub author: String,
     pub body: Value,
     pub created_at: String,
+    /// 站主这一句重答过（2.0.0 第 10 期）：同一处的几版，看着的是第几版
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variants: Option<Variants>,
+}
+
+/// 同一处的几版（站主那一句连同后面的回答一起换）
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Variants {
+    /// 看着的是第几版（从 1 起）
+    pub index: usize,
+    /// 每一版站主那一句的位置（按先后）
+    pub positions: Vec<i64>,
+}
+
+/// 压过的地方（2.0.0 第 10 期）：盖到哪一条、摘要
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryMark {
+    /// 盖到这一条（含）的位置：界面在它后面画一条细线
+    pub upto: i64,
+    /// 模型写的摘要（编号核过）
+    pub text: String,
+    pub tokens_before: i64,
+    pub tokens_after: i64,
+    pub created_at: String,
+    /// 发给模型的整块（摘要、站主的原话、ASK 的回答、证据账），只在 Rust 里用
+    #[serde(skip)]
+    pub block: String,
+    #[serde(skip)]
+    pub upto_id: i64,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -156,6 +190,8 @@ pub struct Conversation {
     pub running: bool,
     /// 等着站主回答的 ASK 卡（2.0.0 第 5 期；正在回答时看 `chat_live` 的那张）
     pub pending: Option<Value>,
+    /// 看着的这一支上压过的地方（2.0.0 第 10 期），先后排
+    pub summaries: Vec<SummaryMark>,
 }
 
 pub(crate) fn conv_id(c: &Connection, uid: &str) -> Result<i64, String> {
@@ -192,16 +228,23 @@ pub fn add_message(c: &Connection, uid: &str, author: &str, body: &Value, now: &
     add_message_id(c, uid, author, body, now).map(|_| ())
 }
 
-/// 同 `add_message`，交回这条消息的行号（ASK 卡等着时先存一份，答了接着写进它）
+/// 同 `add_message`，交回这条消息的行号（ASK 卡等着时先存一份，答了接着写进它）。接在看着的那一支后面
 pub fn add_message_id(c: &Connection, uid: &str, author: &str, body: &Value, now: &str) -> Result<i64, String> {
     let id = conv_id(c, uid)?;
+    let parent = tree(c, id)?.leaf().unwrap_or(0);
+    insert(c, id, parent, 1, author, body, now)
+}
+
+/// 插一条、它成了看着的那一支的最后一条
+fn insert(c: &Connection, id: i64, parent: i64, variant: i64, author: &str, body: &Value, now: &str) -> Result<i64, String> {
     c.execute(
-        "INSERT INTO messages (conversation_id, position, author, body, created_at)
-         VALUES (?1, (SELECT COALESCE(MAX(position), 0) + 1 FROM messages WHERE conversation_id = ?1), ?2, ?3, ?4)",
-        params![id, author, body.to_string(), now],
+        "INSERT INTO messages (conversation_id, position, author, body, created_at, parent_id, variant)
+         VALUES (?1, (SELECT COALESCE(MAX(position), 0) + 1 FROM messages WHERE conversation_id = ?1), ?2, ?3, ?4, ?5, ?6)",
+        params![id, author, body.to_string(), now, parent, variant],
     )
     .map_err(err)?;
     let message = c.last_insert_rowid();
+    c.execute("UPDATE conversations SET leaf_id = ?2 WHERE id = ?1", params![id, message]).map_err(err)?;
     // 对话越常被照料长得越好：三问以上「生长」，十问以上「常青」
     c.execute(
         "UPDATE conversations SET updated_at = ?2,
@@ -211,6 +254,146 @@ pub fn add_message_id(c: &Connection, uid: &str, author: &str, body: &Value, now
     )
     .map_err(err)?;
     Ok(message)
+}
+
+// ---------- 一支（重答，2.0.0 第 10 期） ----------
+
+/// 一段对话的消息树：每条的上一条（老消息 parent_id 空着：按先后的上一条）、看着的那一支的最后一条
+pub(crate) struct Tree {
+    /// （行号, 位置, 上一条, 第几版, 作者），按位置排
+    rows: Vec<(i64, i64, Option<i64>, i64, String)>,
+    leaf: Option<i64>,
+}
+
+impl Tree {
+    fn parent(&self, id: i64) -> Option<i64> {
+        self.rows.iter().find(|r| r.0 == id).and_then(|r| r.2)
+    }
+
+    fn children(&self, id: Option<i64>) -> impl Iterator<Item = &(i64, i64, Option<i64>, i64, String)> {
+        self.rows.iter().filter(move |r| r.2 == id)
+    }
+
+    /// 看着的那一支的最后一条
+    pub fn leaf(&self) -> Option<i64> {
+        self.leaf
+    }
+
+    /// 看着的那一支：从头到 leaf 的行号
+    pub fn path(&self) -> Vec<i64> {
+        let mut out = Vec::new();
+        let mut at = self.leaf;
+        while let Some(id) = at {
+            if out.contains(&id) {
+                break;
+            }
+            out.push(id);
+            at = self.parent(id);
+        }
+        out.reverse();
+        out
+    }
+
+    /// 一条往下走到底：每一步走最新的那一条
+    fn deepest(&self, from: i64) -> i64 {
+        let mut at = from;
+        while let Some(next) = self.children(Some(at)).map(|r| r.0).max() {
+            at = next;
+        }
+        at
+    }
+
+    /// 站主这一句的几版（同一个上一条的、站主说的）：（行号, 位置），按先后
+    fn siblings(&self, id: i64) -> Vec<(i64, i64)> {
+        let parent = self.parent(id);
+        self.children(parent).filter(|r| r.4 == "you").map(|r| (r.0, r.1)).collect()
+    }
+}
+
+pub(crate) fn tree(c: &Connection, conv: i64) -> Result<Tree, String> {
+    let mut st = c.prepare("SELECT id, position, parent_id, variant, author FROM messages WHERE conversation_id = ?1 ORDER BY position").map_err(err)?;
+    let raw = st
+        .query_map([conv], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?)))
+        .map_err(err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(err)?;
+    let mut rows = Vec::with_capacity(raw.len());
+    let mut prev: Option<i64> = None;
+    for (id, pos, parent, variant, author) in raw {
+        let parent = match parent {
+            Some(0) => None,
+            Some(p) => Some(p),
+            None => prev,
+        };
+        rows.push((id, pos, parent, variant, author));
+        prev = Some(id);
+    }
+    let stored: Option<i64> = c.query_row("SELECT leaf_id FROM conversations WHERE id = ?1", [conv], |r| r.get(0)).optional().map_err(err)?.flatten();
+    let leaf = stored.filter(|l| rows.iter().any(|r| r.0 == *l)).or_else(|| rows.last().map(|r| r.0));
+    Ok(Tree { rows, leaf })
+}
+
+/// 重答：站主那一句（`position`）另起一版，接在它原来的上一条后面，成了看着的那一支。交回新的那条的行号
+pub fn add_variant(c: &Connection, uid: &str, position: i64, text: &str, body: &Value, now: &str) -> Result<i64, String> {
+    let id = conv_id(c, uid)?;
+    let t = tree(c, id)?;
+    let (target, _) = message_at(c, uid, position)?;
+    if !t.path().contains(&target) {
+        return Err("那一句不在看着的这一支上了。".into());
+    }
+    if t.rows.iter().find(|r| r.0 == target).is_none_or(|r| r.4 != "you") {
+        return Err("只能重答站主说的那一句。".into());
+    }
+    if text.trim().is_empty() {
+        return Err("这一句是空的。".into());
+    }
+    let variant = t.siblings(target).iter().filter_map(|(sid, _)| t.rows.iter().find(|r| r.0 == *sid).map(|r| r.3)).max().unwrap_or(1) + 1;
+    insert(c, id, t.parent(target).unwrap_or(0), variant, "you", body, now)
+}
+
+/// 换着看：站主那一句的另一版（`position`），看那一版往下最新的那一支
+pub fn show_variant(c: &Connection, uid: &str, position: i64) -> Result<(), String> {
+    let id = conv_id(c, uid)?;
+    let t = tree(c, id)?;
+    let (target, _) = message_at(c, uid, position)?;
+    let leaf = t.deepest(target);
+    c.execute("UPDATE conversations SET leaf_id = ?2 WHERE id = ?1", params![id, leaf]).map_err(err)?;
+    Ok(())
+}
+
+// ---------- 压缩摘要（2.0.0 第 10 期，`chat::compact`） ----------
+
+/// 存一份摘要
+#[allow(clippy::too_many_arguments)]
+pub fn summary_add(c: &Connection, uid: &str, upto_id: i64, summary: &Value, before: i64, after: i64, cost_usd: f64, model: &str, now: &str) -> Result<(), String> {
+    let id = conv_id(c, uid)?;
+    c.execute(
+        "INSERT INTO chat_summaries (conversation_id, upto_id, summary, tokens_before, tokens_after, cost_usd, model, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![id, upto_id, summary.to_string(), before, after, cost_usd, model, now],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+/// 这一支上的摘要（盖到的那一条在这一支上），按盖到哪排
+fn summaries_on(c: &Connection, conv: i64, path: &[(i64, i64)]) -> Result<Vec<SummaryMark>, String> {
+    let mut st = c.prepare("SELECT upto_id, summary, tokens_before, tokens_after, created_at FROM chat_summaries WHERE conversation_id = ?1 ORDER BY id").map_err(err)?;
+    let rows = st
+        .query_map([conv], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?)))
+        .map_err(err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(err)?;
+    let mut out: Vec<SummaryMark> = rows
+        .into_iter()
+        .filter_map(|(upto_id, s, before, after, created_at)| {
+            let (_, upto) = *path.iter().find(|(id, _)| *id == upto_id)?;
+            let v: Value = serde_json::from_str(&s).unwrap_or(Value::Null);
+            let get = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            Some(SummaryMark { upto, text: get("text"), block: get("block"), tokens_before: before, tokens_after: after, created_at, upto_id })
+        })
+        .collect();
+    out.sort_by_key(|m| m.upto);
+    Ok(out)
 }
 
 /// 一条消息的（作者, body）
@@ -327,16 +510,29 @@ pub fn get(c: &Connection, uid: &str) -> Result<Conversation, String> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
         )
         .map_err(err)?;
-    let mut st = c.prepare("SELECT position, author, body, created_at FROM messages WHERE conversation_id = ?1 ORDER BY position").map_err(err)?;
-    let messages = st
+    // 看着的那一支（重答过的只走看着的那一版）
+    let t = tree(c, id)?;
+    let path = t.path();
+    let mut st = c.prepare("SELECT id, position, author, body, created_at FROM messages WHERE conversation_id = ?1 ORDER BY position").map_err(err)?;
+    let all = st
         .query_map([id], |r| {
-            let body: String = r.get(2)?;
-            Ok(Message { position: r.get(0)?, author: r.get(1)?, body: serde_json::from_str(&body).unwrap_or(Value::Null), created_at: r.get(3)? })
+            let body: String = r.get(3)?;
+            Ok(Message { id: r.get(0)?, position: r.get(1)?, author: r.get(2)?, body: serde_json::from_str(&body).unwrap_or(Value::Null), created_at: r.get(4)?, variants: None })
         })
         .map_err(err)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(err)?;
-    Ok(Conversation { uid: uid.into(), title, role, kbs: serde_json::from_str(&kbs).unwrap_or_default(), skill, ref_uid, project, stage, created_at, updated_at, messages, running: false, pending: pending_get(c, uid)?.map(|p| p.card) })
+    let mut messages: Vec<Message> = all.into_iter().filter(|m| path.contains(&m.id)).collect();
+    for m in messages.iter_mut().filter(|m| m.author == "you") {
+        let sibs = t.siblings(m.id);
+        if sibs.len() > 1 {
+            let index = sibs.iter().position(|(sid, _)| *sid == m.id).map_or(1, |i| i + 1);
+            m.variants = Some(Variants { index, positions: sibs.iter().map(|(_, p)| *p).collect() });
+        }
+    }
+    let on: Vec<(i64, i64)> = messages.iter().map(|m| (m.id, m.position)).collect();
+    let summaries = summaries_on(c, id, &on)?;
+    Ok(Conversation { uid: uid.into(), title, role, kbs: serde_json::from_str(&kbs).unwrap_or_default(), skill, ref_uid, project, stage, created_at, updated_at, messages, running: false, pending: pending_get(c, uid)?.map(|p| p.card), summaries })
 }
 
 /// 技能的那次运行有没有对话

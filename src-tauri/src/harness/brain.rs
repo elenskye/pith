@@ -346,6 +346,12 @@ fn crew_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
 
 pub fn brain() -> Brain {
     Box::new(|req: &Request| {
+        // 压缩（2.0.0 第 10 期）：照四节写一份摘要，引对话里出现过的头两个编号
+        if req.system.iter().any(|b| b.text.contains(crate::chat::compact::MARK)) {
+            let all = req.messages.iter().map(Message::text).collect::<Vec<_>>().join("\n");
+            let refs: Vec<String> = crate::kb::cite::handles(&all).into_iter().take(2).map(|h| format!("[{h}]")).collect();
+            return Turn::text(format!("## 目标\n（模拟）接着站主的问题往下做。\n## 定了什么\n照站主的原话。\n## 查到什么\n读过的要点 {}\n## 还没做的\n接着回答最新的一问。", refs.join(" ")));
+        }
         let q = question(req);
         let done = since_question(req);
         if req.no_tools {

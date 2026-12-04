@@ -26,7 +26,7 @@ pith/
 | --- | --- |
 | `main.tsx`、`index.css`、`fonts.css`、`styles/` | 入口（`?mock` 装上假后端；`?window=picker`、`?window=preview` 是另两个窗口）；样式先引 `vendor/pith/pith.css`，再把 shadcn 命名的变量指到 pith 的 `--color-*`（对照在 `vendor/pith/DESIGN.md` 第 9 节）；随 App 打包的 Lato、Newsreader；外框和几屏的版面 |
 | `app/` | 外框：顶栏加一屏、对话历史（按项目分组）、⌘K、几屏之间跳（`nav`）、换配色的水面（`water`，`0033`） |
-| `chat/` | 对话：首页、输入框（`/` `@` `#`）、一段对话、回答（状态行、编号和页边注、交付卡、任务板、撤销）、ASK 卡（`AskPanel`）、后台命令（`Background`）、换预设（`PresetPicker`）、用量、系统通知（`notify`） |
+| `chat/` | 对话：首页、输入框（`/` `@` `#`）、一段对话、回答（状态行、编号和页边注、交付卡、任务板、撤销、重答和 ‹ 2 / 3 ›、压缩线）、ASK 卡（`AskPanel`）、后台命令（`Background`）、换预设（`PresetPicker`）、用量和上下文小环（`Usage`）、系统通知（`notify`） |
 | `kb/`、`library/` | 知识库（两栏、卡片墙、右边的面板、「种进来」）；文献库（范围和集合、标签树、表格、详情） |
 | `reader/`、`preview/` | 阅读器（单独打包，第一次阅读时加载）；预览窗的页面 |
 | `settings/` | 设置十一页：枝桠加各页（`ApiSettings` API 接口、`PresetSettings` 和 `SlotLine` 模型预设、`UsageSettings` 用量与费用、`ProjectSettings`……） |
@@ -42,7 +42,7 @@ pith/
 | `lib.rs`、`paths.rs`、`db.rs`、`common.rs` | `AppState`（启动：建目录 → 打开 → 升级 → 当天自动备份 → 清没人用的附件文件）、命令注册；数据目录（正式、开发、`PITH_DATA_DIR`）；打开（WAL、外键）、migration、数据库比 App 新就拒绝；`Tx`（SAVEPOINT 嵌套）、ULID |
 | `gateway/` | 模型网关：线协议 `anthropic` / `openai` / `chat` / `gemini`，`catalog`、`presets`、`http`、`vertex`、`port`（旧流程经它发）、`keys`、`meter`、`images`、`mock` |
 | `harness/` | Agent 循环：`mod`（一轮一轮、停的条件、防打转）、`prompt`（提示分层）、`tools`（按插件分组的工具、子代理）、`ask`（ASK 卡）、`calc`、`brain`（模拟模型） |
-| `chat/` | 对话和角色：`store`、`run`（一回回答、`ChatEnv`、闸门）、`commands` |
+| `chat/` | 对话和角色：`store`（含一支对话 `Tree`）、`run`（一回回答、`ChatEnv`、闸门）、`evidence`（证据账）、`compact`（压缩）、`commands` |
 | `kb/` | 知识库：`store`，进来的几条路 `files` / `folders` / `pdf` / `images` / `to_library`，`passages`（段落块）、`index`、`retrieve`、`read`、`cite`、`align` |
 | `web/`、`net.rs` | 联网；engine-web 的设置、模拟模式的合成网页、共用账本 |
 | `project/` | 项目（「项目」到「后台命令…」几节） |
@@ -120,6 +120,14 @@ pith/
 - 工具接口 `harness::tools::Env`：App 里是 `chat::run::ChatEnv`（不碰 Tauri，真实验收也用它）：文献库 `library::items_list`、`item_get`；知识库 `kb::retrieve`、`kb::read`（范围是这段对话勾的库）；联网 `web`（第一次用到才造、才读密钥）。测试里是假的。
 - 跑完：回答里的 `[P123]`、`[W12]` 查库换成 `[1]`（范围 `[P12–P15]` 换成 `[a]–[b]`）、页边注存进 body 的 `cites`（`kb::cite`）；交付卡的正文换好编号、附出处。
 - 回答是哪些字（`harness::answer_text`）：最后一次查、读、算以后模型写的，跟着交付卡、问题卡写的也算（有的模型把回答和交付卡写在同一轮）；跟着只读工具写的「我查一下」清掉。
+
+## 证据账、上下文压缩、重答（`decisions/0061`、`0063`）
+
+- **一支对话**（`chat::store::Tree`）：消息记前一条（`parent_id`；0 是开头，NULL 是老消息、接在位置上的前一条后面），`conversations.leaf_id` 是正在看的那一支的末尾。`get()`、`history()` 只走这一支；新消息接在 leaf 后面。
+- **重答**（`chat_retry(uid, position, text?)`）：在站主那句同一个前一条下面加一版（`variant` 递增，可改字），从它答一回。这一版是最近一回改了文件、还能撤销的，先自动「撤销这一回」再重答（撤不了就不撤，照样重答；站主 12-04 定）。`chat_variant` 只换看哪一版（换到那一版下面最新的末尾），不动文件。
+- **证据账**（`chat::evidence`）：回答存下时（`run::save_reply`）从 body 的 `transcript` 扫：工具结果里带 `[P…]`、`[W…]` 的记编号；没编号的读原文工具（`read_file`、`engine` 里不出新文件的）记资料、位置、原话前 200 字；模型写过的编号标 `cited`。同一个对话同一笔只记一次。老对话第一次 `chat_get` 时补。没放进 `Env`：存下时扫和补账走同一个函数，子代理报告带回来的编号也在 `transcript` 里。
+- **压缩**（`chat::compact`）：估算和发送、记账用同一个 `Request::input_estimate`；每回开答前估一次，到模型上下文（`ModelSpec.context`）的 80% 先压，或站主在小环里点「压缩」。留最后两回（压不下就一回），较早的交给这段对话的模型写四段摘要（目标、定了什么、查到什么、还没做的），钱记在这段对话上（`purpose = compact`）。发给模型的整块 = 摘要（不在账上的编号去掉）+ 站主原话 + ASK 的回答 + 证据账；存进 `chat_summaries` 后不再变（缓存稳）。`history()` 从最后一份摘要后面接着拼。不盖等着的 ASK 卡；只在这一支上算；原消息一条不改，界面照样能翻。
+- **小环**（`chat_context`）：系统、工具、摘要、对话四块占窗口多少；对话那块照最近一回回答存下的 `context`（窗口、系统、工具）和之后的消息估。
 
 ## 项目（`decisions/0053`、`0055`）
 

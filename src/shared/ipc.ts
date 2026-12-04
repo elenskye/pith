@@ -1654,7 +1654,12 @@ export type ChatBody = {
   ending?: ChatEnding;
   note?: string | null;
 };
-export type ChatMessage = { position: number; author: string; body: ChatBody; createdAt: string };
+/** variants：站主这一句重答过（2.0.0 第 10 期），看着的是第几版（index 从 1 起）、每一版站主那一句的位置 */
+export type ChatMessage = { position: number; author: string; body: ChatBody; createdAt: string; variants?: { index: number; positions: number[] } | null };
+/** 压过的地方（2.0.0 第 10 期）：盖到 upto 那一条（含），后面画一条细线，点开看摘要 */
+export type ChatSummaryMark = { upto: number; text: string; tokensBefore: number; tokensAfter: number; createdAt: string };
+/** 小环（2.0.0 第 10 期）：窗口多大、各块估多少；到 threshold（比例）下一回发之前自动压 */
+export type ChatContext = { window: number; system: number; tools: number; summary: number; chat: number; used: number; threshold: number; canCompact: boolean };
 /** 一回改的文件（kind：create 新建 / modify 改 / delete 删；主文件夹里是相对路径）；undone：撤销过了 */
 export type ChatUndo = { project: string; files: { path: string; kind: "create" | "modify" | "delete" }[]; undone?: boolean };
 /** 撤销的结果：done；没做是因为这些文件后来又改过（changed），问过站主带 force 再调 */
@@ -1664,7 +1669,7 @@ export type ChatBoardItem = { id: string; kind: "work" | "review"; title: string
 /** 正在回答的那一回（轮询 chat_live） */
 export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; board?: ChatBoardItem[] };
 /** pending：等着你回答的 ASK 卡（点过停、App 重开过；正在回答时看 chatLive 的 ask） */
-export type Chat = Omit<ChatSummary, "uid"> & { uid: string; kbs: string[]; messages: ChatMessage[]; running: boolean; pending?: AskCard | null };
+export type Chat = Omit<ChatSummary, "uid"> & { uid: string; kbs: string[]; messages: ChatMessage[]; running: boolean; pending?: AskCard | null; summaries?: ChatSummaryMark[] };
 
 // ---------- 项目（2.0.0 第 2 期，decisions/0053、0055；src-tauri/src/project/） ----------
 
@@ -1856,6 +1861,14 @@ export const api = {
   chatStop: (uid: string) => invoke<void>("chat_stop", { uid }),
   /** 答 ASK 卡：正等着的接着写；点过停、App 重开过的从那个工具结果接着开一回。card：答的是哪一张（卡的 id） */
   chatAnswer: (uid: string, answer: AskAnswer, card?: string) => invoke<Chat>("chat_answer", { uid, answer, card: card || null }),
+  /** 重答（2.0.0 第 10 期）：站主那一句（position）另起一版再答；text 给了是改过的那一句。项目里的：那一版是最近一回改了文件的，先撤销 */
+  chatRetry: (uid: string, position: number, text: string | null = null) => invoke<Chat>("chat_retry", { uid, position, text }),
+  /** 换着看重答过的几版：站主那一句的另一版的位置 */
+  chatVariant: (uid: string, position: number) => invoke<Chat>("chat_variant", { uid, position }),
+  /** 小环：这段对话用了窗口的多少（还没答过一回是 null） */
+  chatContext: (uid: string) => invoke<ChatContext | null>("chat_context", { uid }),
+  /** 现在就压缩（留最后一回完整） */
+  chatCompact: (uid: string) => invoke<Chat>("chat_compact", { uid }),
   /** 提议的项目技能点「存」 */
   chatSkillSave: (uid: string, position: number) => invoke<Chat>("chat_skill_save", { uid, position }),
   /** 输入框 / 里列的技能：自带插件的、站主的、这个项目的 */

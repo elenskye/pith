@@ -5,20 +5,21 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type Project, type UsageSummary } from "@/shared/ipc";
+import { LoaderCircle } from "lucide-react";
+import { api, type ChatContext, type Project, type UsageSummary } from "@/shared/ipc";
 import { PresetPicker } from "@/chat/PresetPicker";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { useNav } from "@/app/nav";
 import { money } from "@/research/labels";
 
 /** 一个圈：花了的占上限多少。过了九成换成提醒的颜色 */
-export function UsageRing({ spent, budget, size = 18, stroke = 2.2 }: { spent: number; budget: number; size?: number; stroke?: number }) {
+export function UsageRing({ spent, budget, size = 18, stroke = 2.2, high = 0.9 }: { spent: number; budget: number; size?: number; stroke?: number; high?: number }) {
   const r = (size - stroke) / 2;
   const f = budget > 0 ? Math.min(1, spent / budget) : 0;
   // pathLength 100：出场时从 0 画到这里（use-ring-draw），之后变了就平滑地走过去
   const off = 100 * (1 - Math.max(f, spent > 0 ? 0.015 : 0));
   return (
-    <svg className={`use-ring ${f >= 0.9 ? "is-high" : ""}`} width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
+    <svg className={`use-ring ${f >= high ? "is-high" : ""}`} width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
       <circle className="bg" cx={size / 2} cy={size / 2} r={r} strokeWidth={stroke} />
       <circle className="fg" cx={size / 2} cy={size / 2} r={r} strokeWidth={stroke} pathLength={100} strokeDasharray="100" strokeDashoffset={off} style={{ "--off": off } as React.CSSProperties} transform={`rotate(-90 ${size / 2} ${size / 2})`} />
     </svg>
@@ -53,7 +54,7 @@ function useClickAway(open: boolean, refs: React.RefObject<HTMLElement | null>[]
 
 const POP_W = 310;
 
-export function UsageLine({ conversation, below, project, role }: { conversation?: string | null; below?: boolean; project?: Project | null; role?: string }) {
+export function UsageLine({ conversation, below, project, role, running }: { conversation?: string | null; below?: boolean; project?: Project | null; role?: string; running?: boolean }) {
   const nav = useNav();
   const qc = useQueryClient();
   const status = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 30_000 });
@@ -84,6 +85,7 @@ export function UsageLine({ conversation, below, project, role }: { conversation
   return (
     <div className={`use-line ${below ? "is-below" : ""}`} ref={wrap}>
       <PresetPicker status={s} value={chat} onPick={(id) => void pick(id)} variant="line" />
+      {conversation && <ContextRing conversation={conversation} running={!!running} below={!!below} />}
       <button ref={spend} className={`use-spend ${open ? "is-open" : ""}`} onClick={() => setOpen(!open)} aria-label="本月用量" aria-expanded={open}>
         <UsageRing spent={u.spentUsd} budget={u.budgetUsd} />
         <span className="num">{money(u.spentUsd)}</span>
@@ -158,11 +160,109 @@ function UsagePop({
   );
 }
 
-function Fragment({ k, v }: { k: string; v: string }) {
+function Fragment({ k, v, dot }: { k: string; v: string; dot?: string }) {
   return (
     <>
-      <dt>{k}</dt>
+      <dt>
+        {dot && <i className={`ctx-dot is-${dot}`} />}
+        {k}
+      </dt>
       <dd className="num">{v}</dd>
     </>
+  );
+}
+
+// ---------- 上下文的小环（2.0.0 第 10 期，decisions/0061）：这段对话用了窗口的多少，点开看各块、现在就压缩 ----------
+
+/** 几块，顺序就是比例条上的先后 */
+const PARTS: { key: "system" | "tools" | "summary" | "chat"; label: string }[] = [
+  { key: "system", label: "系统" },
+  { key: "tools", label: "工具" },
+  { key: "summary", label: "摘要" },
+  { key: "chat", label: "对话" },
+];
+
+/** 12.4 万 / 8,600 */
+const tokens = (n: number) => (n >= 10_000 ? `${(n / 10_000).toFixed(n >= 1_000_000 ? 0 : 1)} 万` : n.toLocaleString("en-US"));
+
+const CTX_W = 260;
+
+function ContextRing({ conversation, running, below }: { conversation: string; running: boolean; below: boolean }) {
+  const nav = useNav();
+  const qc = useQueryClient();
+  const ctx = useQuery({ queryKey: ["chatContext", conversation], queryFn: () => api.chatContext(conversation), staleTime: 5_000 });
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  useClickAway(open, [anchor, popRef], () => setOpen(false));
+  const pop = usePresence(open);
+  const pos = useAnchoredPop({ open: open && pop.mounted, anchor, pop: popRef, width: CTX_W, maxHeight: 420, prefer: below ? "down" : "up", align: "end", gap: 8 });
+  const c = ctx.data;
+  if (!c || c.window <= 0) return null;
+  const compact = async () => {
+    setBusy(true);
+    try {
+      qc.setQueryData(["chat", conversation], await api.chatCompact(conversation));
+      await qc.invalidateQueries({ queryKey: ["chatContext", conversation] });
+      void qc.invalidateQueries({ queryKey: ["usage"] });
+      setOpen(false);
+    } catch (e) {
+      nav.say(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <button ref={anchor} className={`use-ctx ${open ? "is-open" : ""}`} onClick={() => setOpen(!open)} aria-label="上下文" aria-expanded={open}>
+        <UsageRing spent={c.used} budget={c.window} size={16} stroke={2} high={c.threshold} />
+      </button>
+      {pop.mounted &&
+        createPortal(
+          <ContextPop
+            ref={popRef}
+            c={c}
+            busy={busy}
+            running={running}
+            leaving={pop.leaving}
+            up={!!pos?.up}
+            style={pos ? { left: pos.left, top: pos.top, bottom: pos.bottom, width: pos.width, maxHeight: pos.maxHeight } : offStage(CTX_W)}
+            onCompact={() => void compact()}
+          />,
+          document.body,
+        )}
+    </>
+  );
+}
+
+function ContextPop({ ref, c, busy, running, leaving, up, style, onCompact }: { ref: React.Ref<HTMLDivElement>; c: ChatContext; busy: boolean; running: boolean; leaving: boolean; up: boolean; style: React.CSSProperties; onCompact: () => void }) {
+  const pct = Math.round((c.used / c.window) * 100);
+  return (
+    <div ref={ref} className={`use-pop is-ctx ${up ? "is-up" : ""} ${leaving ? "is-leaving" : ""}`} style={style} role="dialog" aria-label="上下文">
+      <div className="use-head">
+        <UsageRing spent={c.used} budget={c.window} size={54} stroke={4} high={c.threshold} />
+        <div>
+          <b className="num">{pct}%</b>
+          <span className="num">
+            {tokens(c.used)} / {tokens(c.window)}
+          </span>
+        </div>
+      </div>
+      <div className="ctx-bar" aria-hidden="true">
+        {PARTS.map((p) => c[p.key] > 0 && <i key={p.key} className={`is-${p.key}`} style={{ flexGrow: c[p.key] }} />)}
+        <i className="is-free" style={{ flexGrow: Math.max(0, c.window - c.used) }} />
+        <span className="ctx-mark" style={{ left: `${c.threshold * 100}%` }} />
+      </div>
+      <dl className="use-kv">
+        {PARTS.filter((p) => c[p.key] > 0).map((p) => (
+          <Fragment key={p.key} k={p.label} v={tokens(c[p.key])} dot={p.key} />
+        ))}
+      </dl>
+      <button className="pith-button ctx-go" disabled={!c.canCompact || busy || running} onClick={onCompact}>
+        {busy && <LoaderCircle size={14} className="animate-spin" />}
+        压缩
+      </button>
+    </div>
   );
 }

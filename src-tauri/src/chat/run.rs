@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
 use super::store::{self, Conversation};
+use super::{compact, evidence};
 use crate::AppState;
 use crate::gateway::catalog::Pick;
 use crate::gateway::meter::Meter;
@@ -184,10 +185,18 @@ pub fn manage(app: &tauri::App) {
 
 // ---------- 给模型看的对话 ----------
 
-/// 由存下的消息拼出给模型看的对话。站主连着说的几句并成一条（几家都认），开头不是站主的去掉
+/// 由存下的消息拼出给模型看的对话（看着的那一支）。站主连着说的几句并成一条（几家都认），开头不是站主的去掉。
+/// 压缩过的（2.0.0 第 10 期）：盖到的那几回换成最后一份摘要的整块，放在头一条站主的消息里，后面照旧
 pub fn history(conv: &Conversation) -> Vec<Message> {
     let mut out: Vec<Message> = Vec::new();
-    for m in &conv.messages {
+    let mut from = 0;
+    if let Some(s) = conv.summaries.last()
+        && let Some(i) = conv.messages.iter().position(|m| m.id == s.upto_id)
+    {
+        out.push(Message::user(s.block.clone()));
+        from = i + 1;
+    }
+    for m in &conv.messages[from..] {
         if m.author == "you" {
             let text = m.body.get("sent").or_else(|| m.body.get("text")).and_then(Value::as_str).unwrap_or("").trim();
             if text.is_empty() {
@@ -258,6 +267,33 @@ pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Co
 pub fn skills_for(data: &std::path::Path, project: Option<&crate::project::store::Project>) -> Vec<crate::plugins::Skill> {
     let mine = project.filter(|p| !p.missing).map(|p| crate::project::skills::scan(std::path::Path::new(&p.root))).unwrap_or_default();
     crate::plugins::merge(&[crate::plugins::builtin_skills(), crate::plugins::user_skills(data), mine])
+}
+
+/// 这一回真要发出去的样子（页图：能看图的只带最近几张，看不了图的去掉；和 `harness::run` 一样），估输入用
+fn sendable(past: &[Message], vision: bool) -> Vec<Message> {
+    let mut m = past.to_vec();
+    if vision {
+        crate::gateway::images::cap(&mut m, crate::gateway::images::MAX_PER_REQUEST);
+    } else {
+        crate::gateway::images::strip(&mut m);
+    }
+    m
+}
+
+/// 存下一条回答，记进证据账（2.0.0 第 10 期）。`id` 有：写进那一条（停在 ASK 卡上存过的）；没有：新加一条。交回行号
+pub fn save_reply(c: &rusqlite::Connection, conv: &str, author: &str, id: Option<i64>, body: &Value, now: &str) -> Result<i64, String> {
+    let id = match id {
+        Some(id) => {
+            store::set_body(c, id, body, now)?;
+            id
+        }
+        None => store::add_message_id(c, conv, author, body, now)?,
+    };
+    // 账记不上不挡回答（它是派生的，下次打开能补）
+    if let Err(e) = evidence::record_message(c, conv, id, &evidence::app_reads, now) {
+        eprintln!("证据账没记上：{e}");
+    }
+    Ok(id)
 }
 
 // ---------- 存下的回答 ----------
@@ -579,13 +615,7 @@ impl ChatEnv<'_> {
             // 消息和卡一起存：只存下一半（有消息没卡）的话，站主看到一张答不了的卡
             let tx = crate::common::Tx::begin(c)?;
             let mut message = g.message.lock().map_err(|_| "内部错误".to_string())?;
-            let id = match *message {
-                Some(id) => {
-                    store::set_body(c, id, &body, &now)?;
-                    id
-                }
-                None => store::add_message_id(c, &g.conv, &g.author, &body, &now)?,
-            };
+            let id = save_reply(c, &g.conv, &g.author, *message, &body, &now)?;
             store::pending_put(c, &g.conv, &store::Pending { message: id, call_id: gate.call_id.into(), card, results }, &now)?;
             tx.commit()?;
             *message = Some(id);
@@ -1008,6 +1038,49 @@ pub fn default_model(app: &AppHandle) -> Result<(Box<dyn Model>, Meter), String>
     Ok((model, meter))
 }
 
+/// 这段对话回答用的模型和账本（站主点「压缩」时写摘要用）：和 `answer` 同一个挑法
+pub fn conv_model(app: &AppHandle, conv_uid: &str) -> Result<(Box<dyn Model>, Meter), String> {
+    let state: tauri::State<AppState> = app.state();
+    let (role, project) = state.with_db(|c| {
+        let conv = store::get(c, conv_uid)?;
+        Ok((store::role_get(c, &conv.role).or_else(|_| store::role_get(c, "pith"))?, crate::project::store::of_conversation(c, conv_uid)?))
+    })?;
+    let role_preset = Some(role.model.trim()).filter(|m| !m.is_empty());
+    let main = crate::gateway::commands::picks(app, &state, project.as_ref().and_then(|p| p.preset.as_deref()), role_preset, role.uid == "coding").main;
+    if !ready(app, &state, main.model.provider) {
+        return Err(crate::gateway::commands::not_ready(main.model.provider));
+    }
+    let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::commands::settings(&state).prices);
+    meter.free = crate::gateway::commands::free(&state);
+    Ok((build(app, &state, main)?, meter))
+}
+
+/// 重答之前（站主 2026-12-04 定）：那一版的回答是最近一回改了文件、还没撤的，先「撤销这一回」把文件还原；
+/// 撤不了（后来又改过、别的对话正在改这个项目、git 用不了）就不撤，照旧重答。交回撤了几个文件
+pub fn undo_before_retry(app: &AppHandle, conv: &str, replies: &[i64]) -> usize {
+    let state: tauri::State<AppState> = app.state();
+    let Ok(Some((id, round))) = state.with_db(|c| store::last_round(c, conv)) else { return 0 };
+    if !replies.contains(&id) {
+        return 0;
+    }
+    let held = state.with_db(|c| Ok(crate::project::store::of_conversation(c, conv)?.map(|p| p.uid))).ok().flatten();
+    let title = state.with_db(|c| store::get(c, conv).map(|v| v.title)).unwrap_or_default();
+    let _pen = match &held {
+        Some(p) => match crate::project::workers::try_take(p, conv, &title) {
+            Ok(pen) => Some(pen),
+            Err(_) => return 0,
+        },
+        None => None,
+    };
+    match crate::project::undo::undo(&state.paths.root, &round, false) {
+        Ok(crate::project::undo::Undone::Done(n)) => {
+            let _ = state.with_db(|c| store::mark_undone(c, id, &crate::text::now_iso()));
+            n
+        }
+        _ => 0,
+    }
+}
+
 pub fn ready(app: &AppHandle, state: &AppState, p: Provider) -> bool {
     !crate::agent::use_real_model() || crate::gateway::commands::ready(app, state, p)
 }
@@ -1179,8 +1252,7 @@ fn start_with(app: &AppHandle, conv: &str, author: &str, resume: Option<Resume>)
         }
         let now = crate::text::now_iso();
         let saved = match ran {
-            Ok((body, Some(id))) => state.with_db(|c| store::set_body(c, id, &body, &now)),
-            Ok((body, None)) => state.with_db(|c| store::add_message(c, &conv, &author, &body, &now)),
+            Ok((body, id)) => state.with_db(|c| save_reply(c, &conv, &author, id, &body, &now).map(|_| ())),
             // 接着开的一回起不来：那一条补上这一批结果、记一句错（对话还成立）
             Err(e) => match &resume {
                 Some(r) => state.with_db(|c| {
@@ -1348,13 +1420,44 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
         sink: &sink,
         limits: Limits { rounds: crate::gateway::commands::rounds(&state), ..Limits::default() },
     };
+    let system = prompt::system_for(&main_role, &toolbox, &general, layer.as_deref());
+    let specs = toolbox.specs_for(main.model.vision());
+    let window = main.model.context;
     // 以前几回的页图从文件读回来（对话里只记了 SHA-256）；接着开的一回先补上那一批结果
-    let mut past = history(&conv);
-    if let Some(r) = resume {
-        past.push(r.results.clone());
+    let past_of = |conv: &Conversation| {
+        let mut past = history(conv);
+        if let Some(r) = resume {
+            past.push(r.results.clone());
+        }
+        crate::gateway::images::hydrate(&mut past, &state.paths.chat_images);
+        past
+    };
+    let mut past = past_of(&conv);
+    // 压缩（2.0.0 第 10 期）：这一回的输入到窗口的八成，先把较早的回合换成摘要（和发请求同一个估法）
+    let mut early: Vec<Step> = Vec::new();
+    if compact::over(compact::estimate(&system, &specs, &sendable(&past, main.model.vision())), window) {
+        let s = Step::new("think", "压缩较早的对话");
+        sink(Event::Step(s.clone()));
+        early.push(s);
+        let w = compact::Writer { model: model.as_ref(), meter: &meter, cancel };
+        match compact::compact(&*state, conv_uid, &w, compact::KEEP, &evidence::app_reads) {
+            Ok(Some(_)) => {
+                let fresh = state.with_db(|c| store::get(c, conv_uid))?;
+                past = past_of(&fresh);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let s = Step::new("think", format!("没压成：{e}"));
+                sink(Event::Step(s.clone()));
+                early.push(s);
+            }
+        }
     }
-    crate::gateway::images::hydrate(&mut past, &state.paths.chat_images);
-    let mut outcome = harness::run(&ctx, &prompt::system_for(&main_role, &toolbox, &general, layer.as_deref()), &toolbox, past, "chat");
+    let mut outcome = harness::run(&ctx, &system, &toolbox, past, "chat");
+    if !early.is_empty() {
+        early.append(&mut outcome.steps);
+        outcome.steps = early;
+    }
     // 这一回起的后台命令一起停（留着的 dev server 不动，2.0.0 第 8 期）
     crate::project::background::stop_owned(conv_uid);
     if let (Some(r), Some(old)) = (resume, old.as_ref()) {
@@ -1372,6 +1475,8 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
     if let Some(r) = round {
         body["undo"] = json!(r);
     }
+    // 小环（2.0.0 第 10 期）：窗口多大、系统提示和工具各占多少
+    body["context"] = compact::context_note(window, compact::estimate(&system, &[], &[]), compact::estimate(&[], &specs, &[]));
     Ok((
         match old.as_ref() {
             Some(old) => keep_cards(body, old),

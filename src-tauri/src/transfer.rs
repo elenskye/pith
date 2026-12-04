@@ -94,6 +94,8 @@ const LABELS: &[(&str, &str)] = &[
     ("project_tasks", "项目的交接单"),
     ("chat_asks", "等着的 ASK 卡"),
     ("prompts", "提示词"),
+    ("chat_evidence", "对话的证据账"),
+    ("chat_summaries", "对话的压缩摘要"),
 ];
 
 fn label(table: &str) -> String {

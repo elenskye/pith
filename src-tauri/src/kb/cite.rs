@@ -157,6 +157,26 @@ pub fn handles(text: &str) -> Vec<Handle> {
     out
 }
 
+/// 只留认得的编号（压缩摘要核编号用，2.0.0 第 10 期）：一处里不认得的去掉，一个都不剩的那一处整个去掉。
+/// 留下的写成 `[P1, W2]`（范围拆成两头）
+pub fn retain(text: &str, keep: impl Fn(Handle) -> bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for g in groups_full(text) {
+        if g.ids.iter().all(|h| keep(*h)) {
+            continue;
+        }
+        out.push_str(&text[last..g.start]);
+        let kept: Vec<String> = g.ids.iter().filter(|h| keep(**h)).map(Handle::to_string).collect();
+        if !kept.is_empty() {
+            out.push_str(&format!("[{}]", kept.join(", ")));
+        }
+        last = g.end;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
 /// 换成 [1]、[2]：`order` 是编号的顺序（第几个就是几）；里面有不认识的那一处原样留着
 pub fn number(text: &str, order: &[Handle]) -> String {
     let mut out = String::with_capacity(text.len());

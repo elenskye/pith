@@ -3,7 +3,7 @@
 // 一份材料能进几个库；《国富论》切成段落块（三章、带段落号和页码、中译对照）；回答在知识库里找、引用编号点开是那一段。
 import { emit } from "@tauri-apps/api/event";
 import { KINDS, createProject, inbox, onRemoved, projects, tasks } from "./mockProject";
-import type { AskAnswer, AskCard, BackgroundInfo, Prompt, Chat, ChatBoardItem, ChatBody, ChatCite, ChatLive, ChatStep, ChatSummary, SkillFile, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
+import type { AskAnswer, AskCard, BackgroundInfo, Prompt, Chat, ChatBoardItem, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SkillFile, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -649,7 +649,7 @@ function finish(sim: Sim, stopped = false) {
   if (resumed && last?.position === resumed) {
     const old = last.body;
     last.body = { ...body, steps: [...(old.steps ?? []), ...(body.steps ?? [])], paragraphs: [...(old.paragraphs ?? []), ...(body.paragraphs ?? [])], asks: [...(old.asks ?? []).map((x, i, all) => (i === all.length - 1 && !x.answer ? { ...x, answer: body.asks?.[0]?.answer ?? null } : x)), ...(body.asks ?? []).slice(1)], waiting: body.waiting ?? false };
-  } else c.messages.push({ position: c.messages.length + 1, author: sim.author, body, createdAt: now() });
+  } else c.messages.push({ position: nextPos(c), author: sim.author, body, createdAt: now() });
   if (!stopped) sim.after?.();
   c.running = false;
   c.updatedAt = now();
@@ -671,11 +671,44 @@ function retire(c: Chat) {
   c.pending = null;
 }
 
+// ---------- 重答留旧版本、上下文的小环和压缩（2.0.0 第 10 期） ----------
+
+/** 重答过的地方：对话 → 第几条（站主那一句在这一支里的下标）→ 几版（每版是从那一句往后的一截）、看着第几版 */
+const forks = new Map<string, Map<number, { versions: ChatMessage[][]; shown: number }>>();
+const forksOf = (c: Chat) => forks.get(c.uid) ?? (forks.set(c.uid, new Map()), forks.get(c.uid)!);
+/** 新消息的位置：看着的和收起来的几版里都没用过的 */
+function nextPos(c: Chat) {
+  const all = [...c.messages, ...[...forksOf(c).values()].flatMap((g) => g.versions.flat())].map((m) => m.position);
+  return Math.max(0, ...all) + 1;
+}
+/** 站主那一句上标几版（往下更深的那几处收起来的版本不留：模拟的只记一层） */
+function markVariants(c: Chat, at: number) {
+  const fs = forksOf(c);
+  for (const k of [...fs.keys()]) if (k > at) fs.delete(k);
+  c.messages.forEach((m, i) => {
+    const g = fs.get(i);
+    m.variants = g && g.versions.length > 1 ? { index: g.shown + 1, positions: g.versions.map((v) => v[0].position) } : null;
+  });
+}
+const MOCK_WINDOW = 200_000;
+/** 模拟的估法：每回答一回算 6000（查到的、工具结果），加上字数 */
+function contextOf(c: Chat): ChatContext | null {
+  if (!c.messages.some((m) => m.author !== "you" && m.body.model)) return null;
+  const last = c.summaries?.[c.summaries.length - 1];
+  const from = last ? c.messages.findIndex((m) => m.position === last.upto) + 1 : 0;
+  const rest = c.messages.slice(from);
+  const chat = rest.reduce((n, m) => n + (m.author === "you" ? 40 : 6000) + Math.round(JSON.stringify(m.body.paragraphs ?? m.body.text ?? "").length * 1.3), 0);
+  const summary = last ? 900 + Math.round(last.text.length * 1.3) : 0;
+  const system = 3400;
+  const tools = 11_200;
+  return { window: MOCK_WINDOW, system, tools, summary, chat, used: system + tools + summary + chat, threshold: 0.8, canCompact: rest.filter((m) => m.author === "you").length >= 2 };
+}
+
 const summary = (c: Chat): ChatSummary => ({ uid: c.uid, title: c.title, role: c.role, skill: c.skill, refUid: c.refUid, project: c.project ?? null, stage: c.stage, createdAt: c.createdAt, updatedAt: c.updatedAt });
 const find = (u: unknown) => chats.find((c) => c.uid === u) ?? (() => { throw "这段对话不存在了。"; })();
 const say = (c: Chat, text: string, role: string, command: string | null = null) => {
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
-  c.messages.push({ position: c.messages.length + 1, author: "you", body: { text, role, command: command || null }, createdAt: now() });
+  c.messages.push({ position: nextPos(c), author: "you", body: { text, role, command: command || null }, createdAt: now() });
   const { beats, body, after, ask }: Turn = initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
   sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask: stamp(ask) });
   c.running = true;
@@ -729,6 +762,55 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
       sims.set(c.uid, s2);
       c.running = true;
     }
+    return structuredClone(c);
+  },
+  // 重答：站主那一句另起一版（改过的用 text），旧的那一截收起来
+  chat_retry: ({ uid: u, position, text }) => {
+    const c = find(u);
+    retire(c);
+    if (c.running) throw "上一句还在回答。等它答完，或者先点停。";
+    const k = c.messages.findIndex((m) => m.position === position && m.author === "you");
+    if (k < 0) throw "那一句不在看着的这一支上了。";
+    const fs = forksOf(c);
+    const g = fs.get(k) ?? { versions: [c.messages.slice(k)], shown: 0 };
+    g.versions[g.shown] = c.messages.slice(k);
+    const old = c.messages[k];
+    c.messages = c.messages.slice(0, k);
+    say(c, String(text ?? "").trim() || old.body.text || "", old.body.role ?? c.role, old.body.command ?? null);
+    g.versions.push(c.messages.slice(k));
+    g.shown = g.versions.length - 1;
+    fs.set(k, g);
+    // 回答写进来时同一截跟着长：换着看之前先存回去（chat_variant）
+    markVariants(c, k);
+    return structuredClone(c);
+  },
+  chat_variant: ({ uid: u, position }) => {
+    const c = find(u);
+    if (c.running) throw "正在回答，等它答完再换着看。";
+    const fs = forksOf(c);
+    for (const [k, g] of fs) {
+      const to = g.versions.findIndex((v) => v[0]?.position === position);
+      if (to < 0) continue;
+      g.versions[g.shown] = c.messages.slice(k);
+      c.messages = [...c.messages.slice(0, k), ...g.versions[to]];
+      g.shown = to;
+      markVariants(c, k);
+      return structuredClone(c);
+    }
+    throw "那一版不在了。";
+  },
+  chat_context: ({ uid: u }) => contextOf(find(u)),
+  chat_compact: ({ uid: u }) => {
+    const c = find(u);
+    if (c.running) throw "正在回答，等它答完再压缩。";
+    const before = contextOf(c);
+    if (!before?.canCompact) throw "没有可以压的回合。";
+    const lastYou = c.messages.map((m) => m.author).lastIndexOf("you");
+    const upto = c.messages[lastYou - 1].position;
+    const text = "## 目标\n弄清站主问的那件事，接着往下做（模拟）。\n## 定了什么\n照站主的原话和问过他的回答。\n## 查到什么\n读过的几段，编号照旧能引用。\n## 还没做的\n接着最后一问。";
+    c.summaries = [...(c.summaries ?? []), { upto, text, tokensBefore: before.chat + before.summary, tokensAfter: 0, createdAt: now() }];
+    const after = contextOf(c)!;
+    c.summaries[c.summaries.length - 1].tokensAfter = after.chat + after.summary;
     return structuredClone(c);
   },
   chat_skills: ({ project }) => skillFiles(project ? String(project) : null),

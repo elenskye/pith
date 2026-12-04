@@ -733,6 +733,22 @@
 .use-kv dd { color: var(--color-text-2); }
 .use-note, .use-warn { margin-top: 10px; font-size: 12px; line-height: 1.5; color: var(--color-text-4); }
 .use-warn { color: var(--color-coral); }
+/* 上下文的小环（2.0.0 第 10 期）：用量圈旁边；点开是各块的比例条、「压缩」 */
+.use-line .use-ctx { margin-left: auto; margin-right: -8px; }
+.use-ctx { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; transition: background .2s; }
+.use-ctx:hover, .use-ctx.is-open { background: var(--color-tint); }
+.ctx-bar { position: relative; display: flex; gap: 2px; height: 6px; margin-top: 16px; }
+.ctx-bar i { min-width: 2px; border-radius: 2px; transform-origin: left; animation: use-grow .9s var(--out) backwards; }
+.ctx-bar .is-system, .ctx-dot.is-system { background: var(--color-text-3); }
+.ctx-bar .is-tools, .ctx-dot.is-tools { background: var(--color-gold); }
+.ctx-bar .is-summary, .ctx-dot.is-summary { background: var(--color-second); }
+.ctx-bar .is-chat, .ctx-dot.is-chat { background: var(--color-accent); }
+.ctx-bar .is-free { background: var(--color-line); }
+.ctx-mark { position: absolute; top: -3px; bottom: -3px; width: 1.5px; margin-left: -1px; border-radius: 1px; background: var(--color-coral); }
+.ctx-dot { display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; }
+.use-pop.is-ctx .use-kv dt { display: flex; align-items: center; }
+.ctx-go { display: flex; margin: 14px 0 0 auto; }
+@media (prefers-reduced-motion: reduce) { .ctx-bar i { animation: none; } }
 
 /* ---------- 设置 › API 接口、用量与费用（1.1.0 照 R1 重画的「模型与费用」，1.3.4 分成三页） ---------- */
 .mdl { max-width: 860px; }
@@ -903,6 +919,29 @@ ol.pith-list { list-style: decimal; }
 .reply-note b { margin-right: 8px; color: var(--color-text-2); }
 .reply-note:is(.is-error, .is-budget, .is-refusal) b { color: var(--color-coral); }
 .reply-meta { margin-top: 14px; font-size: 12px; color: var(--color-text-4); }
+/* 重答、几版之间（2.0.0 第 10 期）：「重答」悬停才出来，‹ 2 / 3 › 一直在 */
+.reply-acts { display: inline-flex; align-items: center; gap: 12px; margin-left: 14px; }
+.reply-pager { display: inline-flex; align-items: center; gap: 4px; color: var(--color-text-3); }
+.reply-pager button { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-size: 14px; line-height: 1; color: var(--color-text-3); transition: background .2s, color .2s; }
+.reply-pager button:hover:not(:disabled) { background: var(--color-tint); color: var(--color-text); }
+.reply-pager button:disabled { opacity: .35; }
+.reply-retry { font-size: 12px; opacity: 0; transition: opacity .2s; }
+.msg:hover .reply-retry, .reply-retry:focus-visible { opacity: 1; }
+.reply-retry:disabled { opacity: 0 !important; pointer-events: none; }
+.you-pen { display: inline-grid; place-items: center; width: 22px; height: 22px; margin-left: 6px; vertical-align: -3px; border-radius: 50%; color: var(--color-text-4); opacity: 0; transition: opacity .2s, background .2s, color .2s; }
+.you:hover .you-pen, .you-pen:focus-visible { opacity: 1; }
+.you-pen:hover { background: var(--color-tint); color: var(--color-text); }
+.you.is-editing { padding-bottom: 2px; }
+.you-edit { display: block; width: 100%; resize: none; padding: 8px 10px; border: 1px solid var(--color-line-2); border-radius: var(--radius-m); background: var(--color-raised); font: inherit; color: var(--color-text); outline: none; }
+.you-edit:focus { border-color: var(--color-accent); }
+/* 压过的地方：一条细线，点开看摘要 */
+.compact-mark { margin: 26px 0 4px; }
+.compact-line { display: flex; align-items: center; gap: 10px; width: 100%; color: var(--color-text-4); transition: color .2s; }
+.compact-line i { flex: 1; height: 1px; background: repeating-linear-gradient(90deg, var(--color-line-2) 0 4px, transparent 4px 8px); }
+.compact-line:hover, .compact-mark.is-open .compact-line { color: var(--color-text-2); }
+.compact-sum { margin-top: 10px; padding: 12px 16px; border-radius: var(--radius-m); background: var(--color-tint); font-size: 14px; color: var(--color-text-3); animation: pith-menu-in .24s cubic-bezier(.23,1,.32,1) both; --menu-dy: -4px; --menu-clip: inset(0 0 70% 0 round var(--radius-m)); }
+.compact-sum .pith-p { font-size: 14px; }
+@media (prefers-reduced-motion: reduce) { .compact-sum { animation: none; } }
 .msg.is-live .pith-p.is-writing::after { content: ""; display: inline-block; width: 2px; height: 1.05em; margin-left: 3px; vertical-align: -2px; background: var(--color-accent); animation: live-caret 1s steps(2) infinite; }
 @keyframes live-caret { 50% { opacity: 0; } }
 .live-stop { margin-top: 14px; font-size: 13px; }

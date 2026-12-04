@@ -5,11 +5,16 @@
 //! - `commands`：Tauri 命令（`chat_*`、`role_*`、`kb_*`）。
 
 pub mod commands;
+pub mod compact;
+pub mod evidence;
 pub mod run;
 pub mod store;
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod tests_loop;
 
 #[cfg(test)]
 mod acceptance;

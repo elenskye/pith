@@ -3,7 +3,8 @@
 // 这一回改的文件和「撤销」（都在 cards/），和这一回怎么结束的（停了、月上限、拒答……）。
 // 正在回答的那一回（LiveReply）：状态行一格格长出来，正文一边写一边出来。
 import { useState } from "react";
-import type { ChatBody, ChatLive, ChatMessage, ChatStep, Role } from "@/shared/ipc";
+import { FoldVertical, Pencil } from "lucide-react";
+import type { ChatBody, ChatLive, ChatMessage, ChatStep, ChatSummaryMark, Role } from "@/shared/ipc";
 import { money } from "@/research/labels";
 import { paragraphsOf } from "@/chat/markdown";
 import { Block } from "@/chat/MarkdownView";
@@ -15,15 +16,92 @@ import { SkillCard } from "@/chat/cards/SkillCard";
 import { TaskCard } from "@/chat/cards/TaskCard";
 import { UndoRow } from "@/chat/cards/UndoRow";
 
-export function YouLine({ body, roles }: { body: ChatBody; roles: Role[] }) {
+/** 你说的。onEdit：改了这一句再答（重答的一版，2.0.0 第 10 期）；回车发，Esc、点别处收起 */
+export function YouLine({ body, roles, onEdit }: { body: ChatBody; roles: Role[]; onEdit?: (text: string) => void }) {
   const r = roles.find((x) => x.uid === body.role);
+  const [draft, setDraft] = useState<string | null>(null);
+  if (draft !== null && onEdit)
+    return (
+      <div className="you is-editing">
+        <textarea
+          className="you-edit"
+          value={draft}
+          autoFocus
+          rows={Math.min(8, draft.split("\n").length + 1)}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => setDraft(null)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setDraft(null);
+            else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              const t = draft.trim();
+              setDraft(null);
+              if (t) onEdit(t);
+            }
+          }}
+        />
+      </div>
+    );
   return (
     <p className="you selectable">
       你：{r && r.uid !== "pith" && <b>@{r.name} </b>}
       {body.text}
+      {onEdit && (
+        <button className="you-pen" aria-label="改了再答" onClick={() => setDraft(body.text ?? "")}>
+          <Pencil size={13} />
+        </button>
+      )}
     </p>
   );
 }
+
+/** 压过的地方：一条细线，点开看摘要（编号去掉，只给人看） */
+export function CompactMark({ mark }: { mark: ChatSummaryMark }) {
+  const [open, setOpen] = useState(false);
+  const text = mark.text.replace(/\s*[[【](?:[PW]\d+[\s,，、–-]*)+[\]】]/g, "");
+  return (
+    <div className={`compact-mark ${open ? "is-open" : ""}`}>
+      <button className="compact-line" onClick={() => setOpen(!open)} aria-expanded={open} aria-label="压缩的摘要">
+        <i />
+        <FoldVertical size={13} />
+        <i />
+      </button>
+      {open && (
+        <div className="compact-sum">
+          {paragraphsOf(text).map((p, i) => (
+            <Block key={i} text={p} open={null} onRef={() => {}} className="pith-p selectable" />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 回答下面：重答、几版之间来回看 */
+function ReplyActs({ you, busy, onRetry, onVariant }: { you: ChatMessage; busy: boolean; onRetry: (position: number) => void; onVariant: (position: number) => void }) {
+  const v = you.variants;
+  return (
+    <span className="reply-acts">
+      {v && v.positions.length > 1 && (
+        <span className="reply-pager num">
+          <button aria-label="上一版" disabled={busy || v.index <= 1} onClick={() => onVariant(v.positions[v.index - 2])}>
+            ‹
+          </button>
+          {v.index} / {v.positions.length}
+          <button aria-label="下一版" disabled={busy || v.index >= v.positions.length} onClick={() => onVariant(v.positions[v.index])}>
+            ›
+          </button>
+        </span>
+      )}
+      <button className="pith-link reply-retry" disabled={busy} onClick={() => onRetry(you.position)}>
+        重答
+      </button>
+    </span>
+  );
+}
+
+/** 重答要的：这一回前面站主那一句、能不能点、点了做什么 */
+export type Retry = { you: ChatMessage; busy: boolean; onRetry: (position: number) => void; onVariant: (position: number) => void };
 
 const ENDING: Partial<Record<NonNullable<ChatBody["ending"]>, string>> = {
   stopped: "停了",
@@ -35,7 +113,7 @@ const ENDING: Partial<Record<NonNullable<ChatBody["ending"]>, string>> = {
   looping: "先停",
 };
 
-export function Reply({ msg, conv, roles, first }: { msg: ChatMessage; conv: string; roles: Role[]; first: boolean }) {
+export function Reply({ msg, conv, roles, first, retry }: { msg: ChatMessage; conv: string; roles: Role[]; first: boolean; retry?: Retry | null }) {
   const b = msg.body;
   const [open, setOpen] = useState<number | null>(null);
   const role = roles.find((r) => r.uid === msg.author);
@@ -81,6 +159,7 @@ export function Reply({ msg, conv, roles, first }: { msg: ChatMessage; conv: str
         <p className="reply-meta">
           {b.model}
           {typeof b.costUsd === "number" && b.costUsd > 0 && <span className="num"> · {money(b.costUsd)}</span>}
+          {retry && <ReplyActs {...retry} />}
         </p>
       )}
     </div>

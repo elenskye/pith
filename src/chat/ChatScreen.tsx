@@ -1,6 +1,6 @@
 // 对话屏：首页（叶子），或者一段对话。对话里点名的技能（事实调查、概念研究、排版）跑的还是原来那套流程，
 // 那一页放进对话里；以前的调查、研究没有对话，照样能打开，接着问时再建一段对话连上它。
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { api, type AskAnswer, type AskCard, type Chat, type ChatLive, type Role, type SkillId, type ResearchPlanPreview } from "@/shared/ipc";
@@ -11,7 +11,7 @@ import { Home } from "@/chat/Home";
 import { Composer, type Ask } from "@/chat/Composer";
 import { BackgroundBar } from "@/chat/Background";
 import { AskPanel } from "@/chat/AskPanel";
-import { LiveReply, Reply, YouLine } from "@/chat/Reply";
+import { CompactMark, LiveReply, Reply, YouLine } from "@/chat/Reply";
 import { UsageLine } from "@/chat/Usage";
 import { RunScreen as ResearchRun } from "@/research/RunScreen";
 import { PlanSend } from "@/research/Confirm";
@@ -72,6 +72,7 @@ function useLive(uid: string, running: boolean) {
     if (!done) return;
     void qc.invalidateQueries({ queryKey: ["chat", uid] });
     void qc.invalidateQueries({ queryKey: ["usage"] });
+    void qc.invalidateQueries({ queryKey: ["chatContext", uid] });
     void qc.invalidateQueries({ queryKey: ["chats"] });
     // 这一回可能起了项目（/init）、往知识库里种了东西（/takeover、/organize、存进）、收了暂存箱
     void qc.invalidateQueries({ queryKey: ["projects"] });
@@ -165,6 +166,26 @@ function ConvThread({ uid }: { uid: string }) {
     void qc.invalidateQueries({ queryKey: ["chat", uid] });
     void qc.invalidateQueries({ queryKey: ["chats"] });
   };
+  // 重答、换着看几版（2.0.0 第 10 期）
+  const retry = async (position: number, text: string | null = null) => {
+    try {
+      qc.removeQueries({ queryKey: ["chatLive", uid] });
+      qc.setQueryData(["chat", uid], await api.chatRetry(uid, position, text));
+      void qc.invalidateQueries({ queryKey: ["chats"] });
+    } catch (e) {
+      nav.say(String(e));
+    }
+  };
+  const variant = async (position: number) => {
+    try {
+      qc.setQueryData(["chat", uid], await api.chatVariant(uid, position));
+      void qc.invalidateQueries({ queryKey: ["chatContext", uid] });
+    } catch (e) {
+      nav.say(String(e));
+    }
+  };
+  const offset = c.messages.length - rest.length;
+  const locked = running || busy || answering;
   const remove = async () => {
     const ok = await ui.confirm({ title: "删掉这段对话？", message: "不能撤销", confirm: "删掉", danger: true });
     if (!ok) return;
@@ -198,19 +219,21 @@ function ConvThread({ uid }: { uid: string }) {
             }
           />
           {c.skill && (c.refUid ? <SkillSurface skill={c.skill} refUid={c.refUid} onRelink={(r) => void relink(c.skill!, r)} /> : <SkillStart chat={c} onLinked={(r) => void relink(c.skill!, r)} />)}
-          {rest.map((m, i) =>
-            m.author === "you" ? (
-              <YouLine key={m.position} body={m.body} roles={rs} />
-            ) : (
-              <Reply
-                key={m.position}
-                msg={m}
-                conv={uid}
-                roles={rs}
-                first={!c.skill && i === 0}
-              />
-            ),
-          )}
+          {rest.map((m, i) => {
+            const prev = c.messages[offset + i - 1];
+            const you = m.author !== "you" && prev?.author === "you" ? prev : null;
+            const mark = c.summaries?.find((s) => s.upto === m.position);
+            return (
+              <Fragment key={m.position}>
+                {m.author === "you" ? (
+                  <YouLine body={m.body} roles={rs} onEdit={locked ? undefined : (t) => void retry(m.position, t)} />
+                ) : (
+                  <Reply msg={m} conv={uid} roles={rs} first={!c.skill && i === 0} retry={you ? { you, busy: locked, onRetry: (p) => void retry(p), onVariant: (p) => void variant(p) } : null} />
+                )}
+                {mark && <CompactMark mark={mark} />}
+              </Fragment>
+            );
+          })}
           {running && <LiveReply live={live ?? { run: "", author: c.role, steps: [], text: "", startedAt: "" }} roles={rs} onStop={stop} />}
         </div>
       </div>
@@ -218,7 +241,7 @@ function ConvThread({ uid }: { uid: string }) {
         {card && <AskPanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} />}
         {/* 正等着的卡替掉输入框；停住的卡（这一回不在跑了）下面照常有输入框：直接发新消息，旧卡收掉 */}
         {(!card || !running) && <Composer placeholder="接着问……" busy={busy || running || answering} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} project={project} />}
-        <UsageLine conversation={uid} project={project} role={c.role} />
+        <UsageLine conversation={uid} project={project} role={c.role} running={running} />
       </div>
     </div>
   );

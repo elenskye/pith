@@ -32,6 +32,81 @@ pub fn chat_list(state: State<AppState>) -> Result<Vec<ConvSummary>, String> {
 
 #[tauri::command]
 pub fn chat_get(state: State<AppState>, runs: State<Runs>, uid: String) -> Result<Conversation, String> {
+    // 老对话第一次打开：证据账从存下的工具结果补（2.0.0 第 10 期）。引擎的清单先在库的锁外面读好
+    let _ = crate::engines::catalog();
+    let conv = state.with_db(|c| {
+        if let Err(e) = super::evidence::backfill(c, &uid, &super::evidence::app_reads, &now_iso()) {
+            eprintln!("补证据账失败：{e}");
+        }
+        store::get(c, &uid)
+    })?;
+    Ok(run::for_ui(conv, runs.running(&uid)))
+}
+
+/// 重答（2.0.0 第 10 期）：站主那一句（`position`）另起一版再答，`text` 给了就是改过的那一句；旧的几版留着。
+/// 项目里的：那一版的回答是最近一回改了文件的，先撤销再重答（撤不了就不撤）
+#[tauri::command]
+pub fn chat_retry(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, position: i64, text: Option<String>) -> Result<Conversation, String> {
+    run::retire(&app, &uid)?;
+    if runs.running(&uid) {
+        return Err("上一句还在回答。等它答完，或者先点停。".into());
+    }
+    let (you, replies, project) = state.with_db(|c| {
+        let conv = store::get(c, &uid)?;
+        let i = conv.messages.iter().position(|m| m.position == position && m.author == "you").ok_or("那一句不在看着的这一支上了。")?;
+        let replies: Vec<i64> = conv.messages[i + 1..].iter().take_while(|m| m.author != "you").map(|m| m.id).collect();
+        Ok((conv.messages[i].clone(), replies, crate::project::store::of_conversation(c, &uid)?))
+    })?;
+    run::undo_before_retry(&app, &uid, &replies);
+    let field = |k: &str| you.body.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    let text = text.filter(|t| !t.trim().is_empty()).or_else(|| field("text")).unwrap_or_default();
+    let command = field("command");
+    let env = env_of(project);
+    let role = state.with_db(|c| {
+        let conv = store::get(c, &uid)?;
+        let role = field("role").unwrap_or_else(|| conv.role.clone());
+        let body = run::you_body_with(c, &state.paths.root, &conv, &text, &role, &today(), command.as_deref(), env.as_deref())?;
+        store::add_variant(c, &uid, position, &text, &body, &now_iso())?;
+        Ok(role)
+    })?;
+    run::start(&app, &uid, &role)?;
+    let conv = state.with_db(|c| store::get(c, &uid))?;
+    Ok(run::for_ui(conv, runs.running(&uid)))
+}
+
+/// 换着看重答过的几版：站主那一句的另一版（`position`）
+#[tauri::command]
+pub fn chat_variant(state: State<AppState>, runs: State<Runs>, uid: String, position: i64) -> Result<Conversation, String> {
+    if runs.running(&uid) {
+        return Err("正在回答，等它答完再换着看。".into());
+    }
+    state.with_db(|c| store::show_variant(c, &uid, position))?;
+    let conv = state.with_db(|c| store::get(c, &uid))?;
+    Ok(run::for_ui(conv, false))
+}
+
+/// 小环：这段对话用了窗口的多少、各块多少（还没答过一回是 null）
+#[tauri::command]
+pub fn chat_context(state: State<AppState>, uid: String) -> Result<Option<super::compact::Measure>, String> {
+    state.with_db(|c| store::get(c, &uid)).map(|conv| super::compact::measure(&conv))
+}
+
+/// 站主点「压缩」：较早的回合现在就换成摘要（留最后一回完整）。要调模型：在线程池里跑
+#[tauri::command(async)]
+pub fn chat_compact(app: AppHandle, uid: String) -> Result<Conversation, String> {
+    use tauri::Manager;
+    let runs: State<Runs> = app.state();
+    if runs.running(&uid) {
+        return Err("正在回答，等它答完再压缩。".into());
+    }
+    let (model, meter) = run::conv_model(&app, &uid)?;
+    let state: State<AppState> = app.state();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let w = super::compact::Writer { model: model.as_ref(), meter: &meter, cancel: &cancel };
+    let _ = crate::engines::catalog();
+    if super::compact::compact(&*state, &uid, &w, 1, &super::evidence::app_reads)?.is_none() {
+        return Err("没有可以压的回合。".into());
+    }
     let conv = state.with_db(|c| store::get(c, &uid))?;
     Ok(run::for_ui(conv, runs.running(&uid)))
 }
