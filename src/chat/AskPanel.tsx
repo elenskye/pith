@@ -1,8 +1,8 @@
 // ASK 卡（2.0.0 第 5 期，decisions/0047「ASK 卡」）：从输入框那里升起来、替掉输入框。上面一排页签（答了的带勾），
 // 几题的最后一个页签「核对」列出全部回答、点「提交」；一题单选的点了就交。数字键选、↑↓ 走、←→ 换页签、↵ 确认；
 // 多选是方框；选项下面一行说明；落在有预览的选项上时右边出预览（用回答的渲染），预览下能记一句话。
-// 「其他」卡片自带；「跳过」交回跳过、输入框回来。花钱、高危的卡（kind = spend / confirm）只有给的几项，开头哪一项都不选中：
-// 回车不放行，要先按数字、方向键或点。
+// 「其他」卡片自带；「跳过」交回跳过、输入框回来。花钱、高危的卡（kind = spend / confirm）只有给的几项，
+// 只认鼠标点：数字、方向键、回车、空格都不管，选项不进 Tab 的顺序（站主 2026-12-04 定，`decisions/0062`）。
 // 键盘只在卡片看得见、焦点没在别处时管：在读 PDF、开着弹窗 / ⌘K / 对话历史、在别的输入框里打字时都不管。
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AskAnswer, AskCard, AskPicked } from "@/shared/ipc";
@@ -70,6 +70,11 @@ export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a
       if (!panel || panel.getClientRects().length === 0 || document.querySelector(".pith-scrim, .palette, .hist-scrim, .pith-menu")) return;
       const t = e.target instanceof HTMLElement ? e.target : null;
       const inside = !!t && panel.contains(t);
+      if (spend) {
+        // 只认鼠标：焦点在卡片里时回车、空格也不让它变成一次点击
+        if (inside && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+        return;
+      }
       if (t && (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement || t.isContentEditable)) {
         // 别处的输入框（下面的输入框、别的页）照它自己的来
         if (!inside) return;
@@ -106,7 +111,6 @@ export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a
           e.preventDefault();
           choose(at);
         }
-        // 哪一项都没选中（花钱、高危的卡刚出来）：回车不放行；焦点正在某个选项上时照按钮自己的来
       } else if (/^[1-9]$/.test(e.key) && q) {
         const i = Number(e.key) - 1;
         if (i < rows) {
@@ -154,8 +158,8 @@ export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a
                 const l = labelOf(o.label);
                 const on = items[tab].picked.includes(o.label);
                 return (
-                  <button key={i} className={`ask-option ${i === at ? "is-focus" : ""} ${on ? "is-on" : ""}`} role={q.multiSelect ? "checkbox" : "radio"} aria-checked={on} onMouseEnter={() => !spend && setFocusAt(i)} onClick={() => choose(i)}>
-                    <span className="ask-key num">{i + 1}</span>
+                  <button key={i} className={`ask-option ${i === at ? "is-focus" : ""} ${on ? "is-on" : ""}`} role={q.multiSelect ? "checkbox" : "radio"} aria-checked={on} tabIndex={spend ? -1 : undefined} onMouseEnter={() => !spend && setFocusAt(i)} onClick={(e) => (spend && e.detail === 0 ? undefined : choose(i))}>
+                    {!spend && <span className="ask-key num">{i + 1}</span>}
                     {q.multiSelect && <span className={`ask-box ${on ? "is-on" : ""}`} />}
                     <span className="ask-text">
                       <span className="ask-label">

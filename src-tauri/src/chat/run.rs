@@ -720,7 +720,7 @@ impl Env for ChatEnv<'_> {
                 }
                 Ok(said)
             }
-            "propose_skill" => crate::project::skills::propose(&f.root, input),
+            "propose_skill" => crate::project::skills::propose(&f.root, &self.state.paths.root, input),
             "inbox_list" | "inbox_plant" => {
                 // 种进去要把文件挪出暂存箱：也是改项目的文件
                 if name == "inbox_plant" {

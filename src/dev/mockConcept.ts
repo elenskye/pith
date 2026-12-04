@@ -87,7 +87,7 @@ function status(): ConceptStatus {
     searchEngine: settings.dedicatedSearch ? (settings.model.startsWith("claude") ? "claude_web_search" : "openai_web_search") : "tavily",
     skills: SKILLS,
     brokenSkills: [],
-    skillsDir: "~/Pith Dev/skills",
+    skillsDir: "~/Pith Dev/skills/concept",
     priceInput: settings.model.startsWith("claude") ? 4 : 2,
     priceCached: settings.model.startsWith("claude") ? 4 : 0.1,
     priceOutput: settings.model.startsWith("claude") ? 20 : 10,

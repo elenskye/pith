@@ -891,7 +891,9 @@ pub fn run() {
         .setup(|app| {
             let home = app.path().home_dir()?;
             let root = paths::resolve_root(&home, std::env::var_os(paths::DATA_DIR_ENV).map(Into::into));
-            app.manage(AppState::init(DataPaths::new(root)));
+            app.manage(AppState::init(DataPaths::new(root.clone())));
+            // 站主的技能：以前平铺在 skills/<名字>/ 的分进类别（skills/chat、skills/concept），读技能之前做一次
+            plugins::sort_skills(&root);
             // Word 集成：本机服务（Word 宏经它调用 Pith）
             app.manage(word::WordState::default());
             // 排版 Agent：密钥、进行中的调用
@@ -902,6 +904,11 @@ pub fn run() {
             }
             // 项目里的命令用站主登录 shell 的环境：先在后台读一次（2.0.0 第 6 期）
             project::sandbox::warm();
+            // 快照、撤销挪走的、落盘的输出：超过 30 天的在后台清，开着的话每天一次（项目列表在库锁里取完就放开）
+            let handle = app.handle().clone();
+            project::sweep::start(root.clone(), move || {
+                handle.state::<AppState>().with_db(|c| project::store::list(c)).map(|v| v.into_iter().map(|p| p.uid).collect())
+            });
             // 后台命令起了、停了、出了地址：告诉界面（项目对话顶上的小标记，2.0.0 第 8 期）
             let handle = app.handle().clone();
             project::background::on_change(move |project| {
@@ -1372,12 +1379,12 @@ mod tests {
         let snap = state.with_db(|c| transfer::snapshot(c)).unwrap();
         let out = dir_of(&paths).join("exports-test");
         std::fs::create_dir_all(&out).unwrap();
-        std::fs::create_dir_all(paths.root.join("skills/mine")).unwrap();
-        std::fs::write(paths.root.join("skills/mine/SKILL.md"), "---\nname: mine\ndescription: 我的\n---\n正文").unwrap();
+        std::fs::create_dir_all(paths.root.join("skills/chat/mine")).unwrap();
+        std::fs::write(paths.root.join("skills/chat/mine/SKILL.md"), "---\nname: mine\ndescription: 我的\n---\n正文").unwrap();
         std::fs::create_dir_all(paths.root.join("kb/files/ab")).unwrap();
         std::fs::write(paths.root.join("kb/files/ab/abcd.pdf"), "知识库里的本机文件").unwrap();
         let r = transfer::export(&snap, &paths.attachments, &out, "0.1.0").unwrap();
-        assert!(std::path::Path::new(&r.path).join("skills/mine/SKILL.md").is_file(), "站主的技能跟着导出");
+        assert!(std::path::Path::new(&r.path).join("skills/chat/mine/SKILL.md").is_file(), "站主的技能跟着导出");
         assert_eq!(r.data_files, 1, "知识库的本机文件跟着导出");
 
         let target = temp_dir("lib-export-target");

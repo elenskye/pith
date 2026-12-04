@@ -299,11 +299,12 @@ impl Search for NoSearch {
 
 // ---------- 技能 ----------
 
+/// 概念研究的技能：`数据目录/skills/concept`（对话的在 `skills/chat`，各读各的，`plugins::CLASSES`）
 pub fn skills_dir(state: &AppState) -> PathBuf {
-    state.paths.root.join("skills")
+    crate::plugins::class_dir(&state.paths.root, crate::plugins::CONCEPT)
 }
 
-/// 用户的技能：`数据目录/skills/<名字>/SKILL.md`
+/// 用户的技能：`数据目录/skills/concept/<名字>/SKILL.md`
 fn user_skills(dir: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else { return out };
@@ -1921,5 +1922,25 @@ mod real_acceptance {
         let mut st = c.prepare("SELECT DISTINCT i.uid FROM concept_texts t JOIN items i ON i.id = t.item_id").map_err(crate::common::err)?;
         let rows = st.query_map([], |r| r.get(0)).map_err(crate::common::err)?.collect::<Result<Vec<String>, _>>().map_err(crate::common::err)?;
         Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 概念研究只读 `skills/concept`：对话的技能不再被列成格式不对
+    #[test]
+    fn concept_reads_only_its_own_class() {
+        let data = crate::db::tests::temp_dir("concept-skill-class");
+        let put = |rel: &str, text: &str| {
+            std::fs::create_dir_all(data.join(rel)).unwrap();
+            std::fs::write(data.join(rel).join("SKILL.md"), text).unwrap();
+        };
+        put("skills/chat/tidy", "---\nname: tidy\ndescription: 整理\n---\n正文");
+        put("skills/concept/glossary", "---\nname: glossary\ntitle: 术语表\nversion: 1\ndescription: \"一章的术语表\"\nentries: [chapter]\nproduces: [note]\nsteps:\n  - id: glossary\n    kind: model\n    produces: [note]\n    input: [scope]\n    max_output_tokens: 4000\n---\n\n## 步骤 glossary\n每个术语一张笔记。\n");
+        let (skills, broken) = skill::catalog(&user_skills(&crate::plugins::class_dir(&data, crate::plugins::CONCEPT)));
+        assert!(broken.is_empty(), "{broken:?}");
+        assert!(skills.iter().any(|s| s.name == "glossary") && !skills.iter().any(|s| s.name == "tidy"));
     }
 }

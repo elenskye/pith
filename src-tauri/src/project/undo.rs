@@ -13,6 +13,7 @@
 //!   路径记一份（[`Pre`]），「之后」里落在这些路径上的「新文件」（这一回改了 `.gitignore` 才冒出来的）不算这一回新建的。
 //!   做完以后这些文件又被别人改过（站主、外面的 Agent、后面几回），先列出来问站主（[`Undone::Conflict`]）。
 //!   撤销之前也拍一份，撤销本身也能再撤销（算在那一回里）。
+//! - **清理**：超过 30 天的引用、`trash/`、`pre/` 由 `sweep` 清掉；那一回再撤销交回 [`expired`]，一个文件都不动。
 //! - 机器上没有能用的 `git`：不拍（[`available`] 为假，设置 › 项目里一个标记），回答下面没有「撤销」。
 
 use std::path::{Path, PathBuf};
@@ -268,30 +269,14 @@ impl Shadow {
     }
 
     fn git(&self) -> Command {
-        let mut c = Command::new("git");
-        c.current_dir(&self.root)
-            .env("GIT_DIR", &self.dir)
-            .env("GIT_WORK_TREE", &self.root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_LITERAL_PATHSPECS", "1")
-            .env("GIT_AUTHOR_NAME", "Pith")
-            .env("GIT_AUTHOR_EMAIL", "snapshot@pith.local")
-            .env("GIT_COMMITTER_NAME", "Pith")
-            .env("GIT_COMMITTER_EMAIL", "snapshot@pith.local")
-            .env_remove("GIT_INDEX_FILE")
-            .stdin(Stdio::null())
-            .args([
-                "-c",
-                "core.quotepath=false",
-                "-c",
-                "core.autocrlf=false",
-                "-c",
-                "core.excludesFile=/dev/null",
-                "-c",
-                "core.hooksPath=/dev/null",
-            ]);
+        let mut c = bare(&self.dir);
+        c.current_dir(&self.root).env("GIT_WORK_TREE", &self.root);
         c
+    }
+
+    /// 这个对象（树）还在影子仓库里
+    fn has(&self, id: &str) -> bool {
+        !id.is_empty() && self.run(&["cat-file", "-e", &format!("{id}^{{tree}}")]).is_ok()
     }
 
     fn run(&self, args: &[&str]) -> Result<String, String> {
@@ -614,6 +599,87 @@ fn born_ms(p: &Path) -> Option<u64> {
     t.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
 }
 
+/// 对着一个影子仓库跑 git（不带工作区）：不读站主的 git 配置、不跑钩子；[`Shadow`] 拍、撤销和清理（`sweep`）都从这里起
+pub(crate) fn bare(dir: &Path) -> Command {
+    let mut c = Command::new("git");
+    c.env("GIT_DIR", dir)
+        .env_remove("GIT_WORK_TREE")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .env("GIT_AUTHOR_NAME", "Pith")
+        .env("GIT_AUTHOR_EMAIL", "snapshot@pith.local")
+        .env("GIT_COMMITTER_NAME", "Pith")
+        .env("GIT_COMMITTER_EMAIL", "snapshot@pith.local")
+        .env_remove("GIT_INDEX_FILE")
+        .stdin(Stdio::null())
+        .args([
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.excludesFile=/dev/null",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ]);
+    c
+}
+
+fn bare_run(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = bare(dir).current_dir(dir).args(args).output().map_err(|e| format!("git 起不来：{e}"))?;
+    if !out.status.success() {
+        return Err(format!("快照出错（git {}）：{}", args.first().unwrap_or(&""), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// 影子仓库里钉快照的引用：（名字, 拍的时刻，毫秒）。时刻取名字里的（`refs/pith/<毫秒>-<序号>`，拍的时候写的，以后不变）；
+/// 名字认不出的退回提交的时间；都没有的不交回（清理不碰）
+pub fn pinned(dir: &Path) -> Result<Vec<(String, u64)>, String> {
+    let out = bare_run(dir, &["for-each-ref", "--format=%(refname) %(committerdate:unix)", "refs/pith/"])?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let (name, date) = l.split_once(' ')?;
+            let named = name.strip_prefix("refs/pith/")?.split('-').next()?.parse::<u64>().ok();
+            let at = named.or_else(|| date.trim().parse::<u64>().ok().map(|s| s * 1000))?;
+            Some((name.to_string(), at))
+        })
+        .collect())
+}
+
+/// 删掉这几个引用，再让 git 清掉没人指着的对象。`grace_until`（秒）以后才写的对象留着：
+/// 同时有一回正在拍（接着开的一回拍「之前」不拿笔），它刚写、还没钉住的对象不能被清
+pub fn unpin(dir: &Path, names: &[String], grace_until: u64) -> Result<(), String> {
+    use std::io::Write;
+    if names.is_empty() {
+        return Ok(());
+    }
+    let mut child = bare(dir)
+        .current_dir(dir)
+        .args(["update-ref", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("git 起不来：{e}"))?;
+    let lines: String = names.iter().map(|n| format!("delete {n}\n")).collect();
+    child.stdin.take().ok_or("git 起不来。")?.write_all(lines.as_bytes()).map_err(|e| format!("git 起不来：{e}"))?;
+    let out = child.wait_with_output().map_err(|e| format!("git 起不来：{e}"))?;
+    if !out.status.success() {
+        return Err(format!("快照出错（git update-ref）：{}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    bare_run(dir, &["reflog", "expire", "--expire=now", "--all"])?;
+    bare_run(dir, &["gc", "-q", &format!("--prune=@{grace_until} +0000")])?;
+    Ok(())
+}
+
+/// 那一回的快照已经被清理（`sweep`）清掉时撤销交回的话
+pub fn expired() -> String {
+    format!("这一回超过 {} 天，快照已经清掉，撤销不了。", super::sweep::KEEP_DAYS)
+}
+
 /// 一回里一个文件夹的前后
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -853,8 +919,17 @@ pub fn undo_noting(data: &Path, r: &Round, force: bool) -> Result<(Undone, Vec<S
     let mut plan: Vec<(Shadow, &Folder, Vec<Change>)> = Vec::new();
     let mut drifted = Vec::new();
     let main = r.folders.first().map(|f| PathBuf::from(&f.root));
+    // 快照被清理清掉了（影子仓库整个没了、树不在了、超过保留天数的「之前」记录没了）：一个文件都不动
+    let old = now_ms().saturating_sub(super::sweep::KEEP_DAYS * super::sweep::DAY_MS);
     for f in &r.folders {
+        if !Shadow::dir_of(data, &r.project, Path::new(&f.root)).join("HEAD").is_file() {
+            return Err(expired());
+        }
         let s = Shadow::open(data, &r.project, Path::new(&f.root))?;
+        let pre_gone = f.at != 0 && f.at < old && !s.dir.join("pre").join(format!("{}.json", f.at)).is_file();
+        if !s.has(&f.before) || !s.has(&f.after) || pre_gone {
+            return Err(expired());
+        }
         let changes = s.round_changes(&f.before, &f.after, f.at)?;
         for p in s.drifted(&f.after, &changes) {
             drifted.push(

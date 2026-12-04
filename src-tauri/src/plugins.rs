@@ -5,8 +5,10 @@
 //!   `skills/<名字>/SKILL.md`。编进 App；工具还是 Rust 写的，`harness::tools::TOOLS` 的 `plugin` 对上这里的名字。
 //! - **技能**：`SKILL.md` 开头 `---` 里写 `name`、`description`（Pith 多认 `title`、`icon`），下面是正文。系统提示只列名字和一句话
 //!   （顺序固定），模型对上了调 `load_skill` 读全文；站主打 `/名字` 在这一回开头先读进来。
-//! - **从哪来**：自带插件的（调用名写成 `插件:技能`）→ 站主的（`数据目录/skills/<名字>/SKILL.md`）→ 项目的（`project::skills`）。
-//!   同名的后面的盖前面的。一份最多 64 KB，一处最多 200 个。
+//! - **从哪来**：自带插件的（调用名写成 `插件:技能`）→ 站主的（`数据目录/skills/chat/<名字>/SKILL.md`）→ 项目的（`project::skills`）。
+//!   同名的后面的盖前面的：项目的赢过站主的（存项目技能时另拦着不许和站主的同名，`project::skills::clash`）。一份最多 64 KB，一处最多 200 个。
+//! - **站主的技能按类别分文件夹**（`CLASSES`）：`数据目录/skills/<类别>/<名字>/SKILL.md`，对话读 `chat`、概念研究读 `concept`，
+//!   各读各的。以前平铺在 `skills/<名字>/` 的，启动时 `sort_skills` 分进去一次。
 //! - 这一期没有插件库的界面，也不能在 Pith 里写站主的技能（`0053`）。
 
 use std::collections::{BTreeMap, HashSet};
@@ -195,17 +197,77 @@ pub fn read_dir(dir: &Path, origin: &str, inside: Option<&Path>, seen: &mut Hash
     out
 }
 
-/// 站主的技能：`数据目录/skills/<名字>/SKILL.md`
-pub fn user_skills(data: &Path) -> Vec<Skill> {
-    let dir = data.join("skills");
+/// 站主技能的类别：对话用的
+pub const CHAT: &str = "chat";
+/// 站主技能的类别：概念研究（格式见 `concept_engine::skill`）
+pub const CONCEPT: &str = "concept";
+/// 全部类别（`数据目录/skills/<类别>/`）。以后的学术研究、WonderLab 到时在这里加
+pub const CLASSES: [&str; 2] = [CHAT, CONCEPT];
+
+/// 一类站主技能的文件夹：`数据目录/skills/<类别>`
+pub fn class_dir(data: &Path, class: &str) -> PathBuf {
+    data.join("skills").join(class)
+}
+
+/// 平铺的旧技能该归哪类：概念研究读得出来的、或开头写了 `steps` 的（格式不对的概念技能，留给概念研究列成格式不对）归 `concept`，别的归 `chat`
+pub fn class_of(folder: &str, text: &str) -> &'static str {
+    let concept = concept_engine::skill::parse(folder, text, concept_engine::skill::Origin::User).is_ok() || front_matter(text).0.contains_key("steps");
+    if concept { CONCEPT } else { CHAT }
+}
+
+/// 读一份 SKILL.md 来分类（读不了、太大的当空的）
+fn peek(file: &Path) -> String {
+    match std::fs::metadata(file) {
+        Ok(m) if m.is_file() && m.len() <= SKILL_MAX => std::fs::read_to_string(file).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// 启动时把平铺在 `数据目录/skills/<名字>/` 的旧技能分进类别（开库之后、读技能之前；跑几次都一样）。
+/// 只看第一层带 `SKILL.md` 的文件夹（名字是类别名的不算）；`rename` 搬整个文件夹，软链接搬链接本身；目标已经有了就留在原处。
+/// 交回搬了几个；一个搬不动只记下、接着搬别的
+pub fn sort_skills(data: &Path) -> usize {
+    let root = data.join("skills");
+    let Ok(entries) = std::fs::read_dir(&root) else { return 0 };
+    let mut dirs: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    dirs.sort();
+    let mut moved = 0;
+    for d in dirs {
+        let Some(folder) = d.file_name().map(|n| n.to_string_lossy().to_string()) else { continue };
+        let file = d.join("SKILL.md");
+        if CLASSES.contains(&folder.as_str()) || !file.is_file() {
+            continue;
+        }
+        let dir = class_dir(data, class_of(&folder, &peek(&file)));
+        let to = dir.join(&folder);
+        if to.symlink_metadata().is_ok() {
+            continue;
+        }
+        match std::fs::create_dir_all(&dir).and_then(|_| std::fs::rename(&d, &to)) {
+            Ok(()) => moved += 1,
+            Err(e) => eprintln!("技能「{folder}」没分进类别：{e}"),
+        }
+    }
+    moved
+}
+
+/// 一类里的技能（`数据目录/skills/<类别>/<名字>/SKILL.md`；`path` 相对数据目录）
+fn class_skills(data: &Path, class: &str) -> Vec<Skill> {
+    let dir = class_dir(data, class);
     let inside = dir.canonicalize().ok();
     read_dir(&dir, "user", inside.as_deref(), &mut HashSet::new(), |p| p.strip_prefix(data).unwrap_or(p).to_string_lossy().to_string())
 }
 
-/// 整库导出带上站主的技能：`数据目录/skills/<名字>/SKILL.md` → `<导出>/skills/<名字>/SKILL.md`（软链接、超过 64 KB 的不带）
+/// 站主的对话技能：`数据目录/skills/chat/<名字>/SKILL.md`
+pub fn user_skills(data: &Path) -> Vec<Skill> {
+    class_skills(data, CHAT)
+}
+
+/// 整库导出带上站主的技能（全部类别）：`数据目录/skills/<类别>/<名字>/SKILL.md` → `<导出>/skills/<类别>/<名字>/SKILL.md`
+/// （指到外面的软链接、超过 64 KB 的不带）
 pub fn export_user_skills(data: &Path, to: &Path) -> Result<usize, String> {
     let mut n = 0;
-    for s in user_skills(data) {
+    for s in CLASSES.iter().flat_map(|c| class_skills(data, c)) {
         let Some(rel) = s.path.as_deref() else { continue };
         let from = data.join(rel);
         let dst = to.join(rel);
@@ -216,23 +278,41 @@ pub fn export_user_skills(data: &Path, to: &Path) -> Result<usize, String> {
     Ok(n)
 }
 
-/// 从整库导出恢复时放回站主的技能：同名的已经有了不换（交回放回了几个）
+/// 从整库导出恢复时放回站主的技能：分了类别的照放；旧导出平铺的（`skills/<名字>/SKILL.md`）照 `class_of` 分进类别。
+/// 已经有了的不换（交回放回了几个）
 pub fn restore_user_skills(export: &Path, data: &Path) -> Result<usize, String> {
-    let mut n = 0;
-    for s in read_dir(&export.join("skills"), "user", export.canonicalize().ok().as_deref(), &mut HashSet::new(), |p| p.strip_prefix(export).unwrap_or(p).to_string_lossy().to_string()) {
+    let inside = export.canonicalize().ok();
+    let label = |p: &Path| p.strip_prefix(export).unwrap_or(p).to_string_lossy().to_string();
+    let mut todo: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for class in CLASSES {
+        for s in read_dir(&export.join("skills").join(class), "user", inside.as_deref(), &mut HashSet::new(), label) {
+            let Some(rel) = s.path.as_deref() else { continue };
+            todo.push((export.join(rel), data.join(rel)));
+        }
+    }
+    for s in read_dir(&export.join("skills"), "user", inside.as_deref(), &mut HashSet::new(), label) {
         let Some(rel) = s.path.as_deref() else { continue };
-        let dst = data.join(rel);
+        let from = export.join(rel);
+        let Some(folder) = from.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().to_string()) else { continue };
+        if CLASSES.contains(&folder.as_str()) {
+            continue;
+        }
+        let dst = class_dir(data, class_of(&folder, &peek(&from))).join(&folder).join("SKILL.md");
+        todo.push((from, dst));
+    }
+    let mut n = 0;
+    for (from, dst) in todo {
         if dst.exists() {
             continue;
         }
         std::fs::create_dir_all(dst.parent().ok_or("位置不对")?).map_err(|e| format!("放不回技能：{e}"))?;
-        std::fs::copy(export.join(rel), &dst).map_err(|e| format!("放不回技能：{e}"))?;
+        std::fs::copy(&from, &dst).map_err(|e| format!("放不回技能：{e}"))?;
         n += 1;
     }
     Ok(n)
 }
 
-/// 合起来：自带 → 站主的 → 项目的，同名的后面的盖前面的（留在前面的位置）
+/// 合起来：自带 → 站主的 → 项目的，同名的后面的盖前面的（留在前面的位置）：项目的赢过站主的
 pub fn merge(lists: &[Vec<Skill>]) -> Vec<Skill> {
     let mut out: Vec<Skill> = Vec::new();
     for s in lists.iter().flatten() {
@@ -339,18 +419,82 @@ mod tests {
     #[test]
     fn user_skills_and_merge() {
         let dir = std::env::temp_dir().join(format!("pith-skills-{}", crate::common::new_uid().unwrap()));
-        std::fs::create_dir_all(dir.join("skills/tidy")).unwrap();
-        std::fs::write(dir.join("skills/tidy/SKILL.md"), "---\nname: tidy\ndescription: 整理\n---\n正文").unwrap();
-        std::fs::create_dir_all(dir.join("skills/big")).unwrap();
-        std::fs::write(dir.join("skills/big/SKILL.md"), "x".repeat(SKILL_MAX as usize + 1)).unwrap();
+        std::fs::create_dir_all(dir.join("skills/chat/tidy")).unwrap();
+        std::fs::write(dir.join("skills/chat/tidy/SKILL.md"), "---\nname: tidy\ndescription: 整理\n---\n正文").unwrap();
+        std::fs::create_dir_all(dir.join("skills/chat/big")).unwrap();
+        std::fs::write(dir.join("skills/chat/big/SKILL.md"), "x".repeat(SKILL_MAX as usize + 1)).unwrap();
+        // 概念研究的技能不进对话的名录
+        std::fs::create_dir_all(dir.join("skills/concept/glossary")).unwrap();
+        std::fs::write(dir.join("skills/concept/glossary/SKILL.md"), CONCEPT_OK).unwrap();
         let mine = user_skills(&dir);
-        assert_eq!(mine.len(), 1, "超过 64 KB 的不读");
-        assert_eq!(mine[0].path.as_deref(), Some("skills/tidy/SKILL.md"));
+        assert_eq!(mine.len(), 1, "超过 64 KB 的不读，概念研究的不列");
+        assert_eq!(mine[0].path.as_deref(), Some("skills/chat/tidy/SKILL.md"));
         let project = vec![Skill { name: "tidy".into(), description: "项目里的".into(), title: "tidy".into(), origin: "project".into(), path: None, body: String::new() }];
         let all = merge(&[builtin_skills(), mine, project]);
         assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["project:write-skill", "tidy"]);
         assert_eq!(all[1].origin, "project", "同名的项目技能盖过站主的");
+        assert_eq!(merge(&[builtin_skills(), user_skills(&dir), vec![]])[1].origin, "user");
         assert_eq!(catalog(&all, "技能：").unwrap(), format!("技能：\n- project:write-skill：{}\n- tidy：项目里的", all[0].description));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 一份概念研究能读出来的技能（文件夹名要是 `glossary`）
+    const CONCEPT_OK: &str = "---\nname: glossary\ntitle: 术语表\nversion: 1\ndescription: \"一章的术语表\"\nentries: [chapter]\nproduces: [note]\nsteps:\n  - id: glossary\n    kind: model\n    produces: [note]\n    input: [scope]\n    max_output_tokens: 4000\n---\n\n## 步骤 glossary\n每个术语一张笔记。\n";
+
+    #[test]
+    fn flat_skills_are_sorted_once() {
+        let dir = crate::db::tests::temp_dir("plugins-sort-skills");
+        let skills = dir.join("skills");
+        let put = |rel: &str, text: &str| {
+            std::fs::create_dir_all(skills.join(rel)).unwrap();
+            std::fs::write(skills.join(rel).join("SKILL.md"), text).unwrap();
+        };
+        assert_eq!(sort_skills(&dir), 0, "没有 skills/ 什么都不做");
+        assert!(concept_engine::skill::parse("glossary", CONCEPT_OK, concept_engine::skill::Origin::User).is_ok());
+        put("glossary", CONCEPT_OK);
+        put("half", "---\nname: half\nsteps:\n  - id: a\n---\n格式不对的概念技能");
+        put("tidy", "---\nname: tidy\ndescription: 整理\n---\n正文");
+        put("clash", "---\nname: clash\n---\n旧的");
+        put("chat/clash", "---\nname: clash\n---\n已经在的");
+        std::fs::create_dir_all(skills.join("empty")).unwrap();
+        // 指到外面的软链接：搬链接本身
+        let outside = dir.join("outside/linked");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("SKILL.md"), "---\nname: linked\n---\n外面的").unwrap();
+        std::os::unix::fs::symlink(&outside, skills.join("linked")).unwrap();
+        assert_eq!(sort_skills(&dir), 4);
+        assert!(skills.join("concept/glossary/SKILL.md").is_file() && skills.join("concept/half/SKILL.md").is_file());
+        assert!(skills.join("chat/tidy/SKILL.md").is_file());
+        assert!(skills.join("chat/linked").symlink_metadata().unwrap().file_type().is_symlink(), "软链接搬的是链接");
+        assert!(outside.join("SKILL.md").is_file(), "链接指的那份不动");
+        assert_eq!(std::fs::read_to_string(skills.join("chat/clash/SKILL.md")).unwrap(), "---\nname: clash\n---\n已经在的", "目标有了不换");
+        assert!(skills.join("clash/SKILL.md").is_file() && skills.join("empty").is_dir(), "搬不了的、没有 SKILL.md 的留在原处");
+        assert_eq!(sort_skills(&dir), 0, "第二次什么都不搬");
+        assert_eq!(user_skills(&dir).iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["clash", "tidy"], "对话不列概念研究的，指到外面的软链接不认");
+    }
+
+    #[test]
+    fn exports_carry_all_classes_and_old_exports_are_sorted() {
+        let dir = crate::db::tests::temp_dir("plugins-skill-export");
+        let (data, export, old, target) = (dir.join("data"), dir.join("export"), dir.join("old"), dir.join("target"));
+        for (rel, text) in [("skills/chat/tidy", "---\nname: tidy\n---\n正文"), ("skills/concept/glossary", CONCEPT_OK)] {
+            std::fs::create_dir_all(data.join(rel)).unwrap();
+            std::fs::write(data.join(rel).join("SKILL.md"), text).unwrap();
+        }
+        assert_eq!(export_user_skills(&data, &export).unwrap(), 2);
+        assert!(export.join("skills/chat/tidy/SKILL.md").is_file() && export.join("skills/concept/glossary/SKILL.md").is_file());
+        assert_eq!(restore_user_skills(&export, &target).unwrap(), 2);
+        assert!(target.join("skills/chat/tidy/SKILL.md").is_file() && target.join("skills/concept/glossary/SKILL.md").is_file());
+        assert_eq!(restore_user_skills(&export, &target).unwrap(), 0, "已经有了不换");
+        // 旧导出：平铺的照同一个规则分类
+        for (rel, text) in [("skills/glossary", CONCEPT_OK), ("skills/merge", "---\nname: merge\n---\n合并")] {
+            std::fs::create_dir_all(old.join(rel)).unwrap();
+            std::fs::write(old.join(rel).join("SKILL.md"), text).unwrap();
+        }
+        let fresh = dir.join("fresh");
+        assert_eq!(restore_user_skills(&old, &fresh).unwrap(), 2);
+        assert!(fresh.join("skills/concept/glossary/SKILL.md").is_file() && fresh.join("skills/chat/merge/SKILL.md").is_file());
+        assert!(!fresh.join("skills/glossary").exists() && !fresh.join("skills/merge").exists());
+        assert_eq!(restore_user_skills(&old, &target).unwrap(), 1, "概念的那份已经有了，只放回 merge");
     }
 }

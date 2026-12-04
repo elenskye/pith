@@ -1046,26 +1046,26 @@ fn proposed_skills_land_on_disk_only_when_saved() {
     std::fs::create_dir_all(root.join("skills/merge")).unwrap();
     std::fs::write(root.join("skills/merge/SKILL.md"), "---\nname: merge\ndescription: 旧的\n---\n旧").unwrap();
     // 提议：一张卡，没点「存」不落盘
-    let said = skills::propose(&root, &json!({ "name": "Merge Tables", "description": "合并两张表，\n按学号对齐", "body": "---\nname: x\n---\n# 做法\n\n1. 读表头" })).unwrap();
+    let said = skills::propose(&root, &w.data, &json!({ "name": "Merge Tables", "description": "合并两张表，\n按学号对齐", "body": "---\nname: x\n---\n# 做法\n\n1. 读表头" })).unwrap();
     let card = said.card.unwrap();
     assert_eq!((card["name"].as_str(), card["path"].as_str(), card["replaces"].as_bool()), (Some("merge-tables"), Some("skills/merge-tables/SKILL.md"), Some(false)));
     assert_eq!(card["description"], "合并两张表， 按学号对齐");
     assert_eq!(card["body"], "# 做法\n\n1. 读表头", "模型多写的 --- 头去掉");
     assert!(!root.join("skills/merge-tables").exists());
     // 同名的是换掉
-    let again = skills::propose(&root, &json!({ "name": "merge", "description": "新的", "body": "新" })).unwrap().card.unwrap();
+    let again = skills::propose(&root, &w.data, &json!({ "name": "merge", "description": "新的", "body": "新" })).unwrap().card.unwrap();
     assert_eq!((again["path"].as_str(), again["replaces"].as_bool()), (Some("skills/merge/SKILL.md"), Some(true)));
     // 像密钥的存不进去（提的时候、存的时候都查）
-    let e = skills::propose(&root, &json!({ "name": "deploy", "description": "发布", "body": "api_key = sk-abcdef1234567890abcdef12" })).unwrap_err();
+    let e = skills::propose(&root, &w.data, &json!({ "name": "deploy", "description": "发布", "body": "api_key = sk-abcdef1234567890abcdef12" })).unwrap_err();
     assert!(e.contains("像密钥"), "{e}");
-    assert!(skills::save_at(&root, &Draft { name: "deploy".into(), description: "发布".into(), body: "token: ghp_ABCdef123456789012345678".into() }, None).is_err());
-    assert!(skills::propose(&root, &json!({ "name": "坏名字", "description": "x", "body": "y" })).is_err());
+    assert!(skills::save_at(&root, &w.data, &Draft { name: "deploy".into(), description: "发布".into(), body: "token: ghp_ABCdef123456789012345678".into() }, None).is_err());
+    assert!(skills::propose(&root, &w.data, &json!({ "name": "坏名字", "description": "x", "body": "y" })).is_err());
     // 对话里那张卡上点「存」：写进项目、卡上记下存在哪
     let conv = chat_store::create(&w.c, "合并", "pith", &[], None, None, NOW).unwrap();
     store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
     chat_store::add_message(&w.c, &conv, "you", &json!({ "text": "合并" }), NOW).unwrap();
     chat_store::add_message(&w.c, &conv, "pith", &json!({ "paragraphs": ["好"], "skill": card }), NOW).unwrap();
-    let rel = skills::save_from_chat(&w.c, &conv, 2, NOW).unwrap();
+    let rel = skills::save_from_chat(&w.c, &w.data, &conv, 2, NOW).unwrap();
     assert_eq!(rel, "skills/merge-tables/SKILL.md");
     let text = std::fs::read_to_string(root.join(&rel)).unwrap();
     assert_eq!(text, "---\nname: merge-tables\ndescription: \"合并两张表， 按学号对齐\"\n---\n\n# 做法\n\n1. 读表头\n");
@@ -1075,8 +1075,24 @@ fn proposed_skills_land_on_disk_only_when_saved() {
     let outside = w.home.join("elsewhere");
     std::fs::create_dir_all(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, root.join("skills/out")).unwrap();
-    assert!(skills::save_at(&root, &Draft { name: "out".into(), description: "x".into(), body: "y".into() }, None).is_err());
+    assert!(skills::save_at(&root, &w.data, &Draft { name: "out".into(), description: "x".into(), body: "y".into() }, None).is_err());
     assert!(!outside.join("SKILL.md").exists());
+    // 和站主自己的对话技能同名：项目里还没有的不出卡、不存；项目里已经有的（merge）照旧换那一份
+    for name in ["tidy", "merge"] {
+        std::fs::create_dir_all(w.data.join("skills/chat").join(name)).unwrap();
+        std::fs::write(w.data.join("skills/chat").join(name).join("SKILL.md"), format!("---\nname: {name}\ndescription: 我的\n---\n我的")).unwrap();
+    }
+    let e = skills::propose(&root, &w.data, &json!({ "name": "tidy", "description": "整理", "body": "做法" })).unwrap_err();
+    assert_eq!(e, "和你自己的技能「tidy」同名，换个名字。");
+    assert!(skills::save_at(&root, &w.data, &Draft { name: "tidy".into(), description: "整理".into(), body: "做法".into() }, None).is_err());
+    assert!(!root.join("skills/tidy").exists());
+    let card = skills::propose(&root, &w.data, &json!({ "name": "merge", "description": "新的", "body": "新" })).unwrap().card.unwrap();
+    assert_eq!(card["replaces"], true);
+    assert_eq!(skills::save_at(&root, &w.data, &Draft { name: "merge".into(), description: "新的".into(), body: "新".into() }, None).unwrap(), "skills/merge/SKILL.md");
+    // 两边真同名（站主手放的）：名录里只出项目那一份
+    let p = store::get(&w.c, &p.uid).unwrap();
+    let all = crate::chat::run::skills_for(&w.data, Some(&p));
+    assert_eq!(all.iter().filter(|s| s.name == "merge").map(|s| s.origin.as_str()).collect::<Vec<_>>(), ["project"]);
 }
 
 #[test]
@@ -1086,8 +1102,8 @@ fn slash_skill_reads_the_skill_in_front_and_load_skill_is_listed() {
     let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "表", "s", Some("work")), NOW).unwrap().project;
     std::fs::create_dir_all(root.join(".claude/skills/merge")).unwrap();
     std::fs::write(root.join(".claude/skills/merge/SKILL.md"), "---\nname: merge\ndescription: 合并两张表\n---\n按学号对齐。").unwrap();
-    std::fs::create_dir_all(w.data.join("skills/mine")).unwrap();
-    std::fs::write(w.data.join("skills/mine/SKILL.md"), "---\nname: mine\ndescription: 我的写法\n---\n先结论。").unwrap();
+    std::fs::create_dir_all(w.data.join("skills/chat/mine")).unwrap();
+    std::fs::write(w.data.join("skills/chat/mine/SKILL.md"), "---\nname: mine\ndescription: 我的写法\n---\n先结论。").unwrap();
     let conv = chat_store::create(&w.c, "合并", "pith", &[], None, None, NOW).unwrap();
     store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
     let c = chat_store::get(&w.c, &conv).unwrap();

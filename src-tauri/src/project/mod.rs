@@ -32,6 +32,7 @@ pub mod shell;
 pub mod skills;
 pub mod spill;
 pub mod store;
+pub mod sweep;
 pub mod undo;
 pub mod v4a;
 pub mod workers;

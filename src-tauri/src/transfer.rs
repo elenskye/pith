@@ -1,6 +1,6 @@
 //! 整库导出与恢复（Phase 6，`decisions/0013`）。
 //!
-//! 导出 = 一个文件夹：`library.json`（全部表、逐行，格式版本 1）+ `attachments/`（文件库里的文件，布局相同）+ `skills/`（站主的技能，2.0.0）
+//! 导出 = 一个文件夹：`library.json`（全部表、逐行，格式版本 1）+ `attachments/`（文件库里的文件，布局相同）+ `skills/<类别>/`（站主的技能，2.0.0）
 //! + `data/`（知识库的本机文件和图、网页快照、调查和概念研究的来源、对话里的图，2.0.0 第 9 期，`stores`）+ `README.txt`。
 //!
 //! `library.json` 是通用的表转储：所有表、所有列，以后 migration 新加的列自动包括；每张表记下行数与摘要（SHA-256）。
@@ -403,7 +403,7 @@ fn readme(s: &Snapshot, app_version: &str) -> String {
          digests 是每张表的行数与摘要，恢复时用来核对。\n\
          - attachments/：附件文件，按内容的 SHA-256 存放（attachments/<前两位>/<sha256>.<扩展名>），\n  \
          与 library.json 里的 files 表一一对应；原文件名在 attachments 表的 original_name 列。\n\
-         - skills/：站主自己的技能（skills/<名字>/SKILL.md），恢复时放回数据目录（同名的已经有了不换）。\n\
+         - skills/：站主自己的技能，按类别分（skills/chat/<名字>/SKILL.md 对话用、skills/concept/<名字>/SKILL.md 概念研究），恢复时放回数据目录（同名的已经有了不换）。\n\
          - data/：知识库的本机文件和图、网页快照、调查和概念研究的来源、对话里的图，目录结构和数据目录里一样；\n  \
          data/files.json 记着每份的 SHA-256，恢复时放回数据目录（已经有的不换）。\n\n\
          恢复：Pith → 设置 → 整库导出 →「从导出恢复…」，选这个文件夹。\n\

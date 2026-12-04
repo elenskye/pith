@@ -116,7 +116,7 @@ pub fn chat_skill_save(state: State<AppState>, runs: State<Runs>, uid: String, p
         Some((project, title)) => Some(crate::project::workers::try_take(project, &uid, title).map_err(|o| crate::project::workers::busy(&o))?),
         None => None,
     };
-    state.with_db(|c| crate::project::skills::save_from_chat(c, &uid, position, &now_iso()))?;
+    state.with_db(|c| crate::project::skills::save_from_chat(c, &state.paths.root, &uid, position, &now_iso()))?;
     state.with_db(|c| store::get(c, &uid)).map(|conv| run::for_ui(conv, runs.running(&uid)))
 }
 
