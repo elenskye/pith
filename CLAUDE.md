@@ -2,6 +2,8 @@
 
 > Pith 是 App 正式名（`decisions/0014`）；旧文档里的「Research Lab」是开发名，指同一个 App。
 
+**Pith 是 All in One 的研究软件兼研究助理**（2026-12-04 用户定，`decisions/0060`）：做研究用的软件（文献管理、PDF 阅读和标注、知识库、Word 引文、论文排版、深度调研）都收进来，理念是准、能核对、读得下去。不碰个人管理（Pomelo 的事）和工程级的开发（Claude Code 的事）。新想法过两关：它让做研究更准、更顺、更读得下去吗？它是不是 Pomelo 或 Claude Code 的事？
+
 本文件是所有 Agent（Claude Code 或其他）进入本仓库时必读的工作规则。
 
 ## 规则 0：界面两条铁律（2026-12-02 用户定，优先级最高，`decisions/0052`）
