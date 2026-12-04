@@ -17,6 +17,24 @@ export type ChatTarget =
 /** 设置的十一页（2.0.0 第 2 期加「项目」） */
 export type SetSection = "roles" | "projects" | "skills" | "kb" | "keys" | "presets" | "usage" | "word" | "import" | "data" | "look";
 
+/** 设置各页的名字，按枝桠上的顺序（设置页、⌘K 都从这里取） */
+export const SET_PAGES: [SetSection, string][] = [
+  ["roles", "角色"],
+  ["projects", "项目"],
+  ["skills", "技能"],
+  ["kb", "知识库与检索"],
+  ["keys", "API 接口"],
+  ["presets", "模型预设"],
+  ["usage", "用量与费用"],
+  ["word", "Word 与引文"],
+  ["import", "导入"],
+  ["data", "数据"],
+  ["look", "外观"],
+];
+
+/** 等着填进输入框的（⌘K 选的提示词、设置 › 角色的「对话」）：下一个输入框拿走 */
+export type Draft = { text?: string; role?: string };
+
 /** 从别处跳进文献库：看某一条、待确认的补全 */
 export type LibRequest = { kind: "item"; id: number } | { kind: "review" };
 
@@ -44,6 +62,9 @@ export type Nav = {
   /** 换配色：湖面波纹从 (x, y) 漾开（颜色从同一点洇开在 shared/theme 的 saveLook） */
   lake: (x: number, y: number) => void;
   say: (text: string) => void;
+  /** 待填：输入框在就填进去；不在（别的屏、正停在 ASK 卡上）留着，输入框出来时拿走 */
+  draft: Draft | null;
+  compose: (d: Draft | null) => void;
 };
 
 export const NavContext = createContext<Nav | null>(null);
@@ -63,8 +84,12 @@ export const SKILLS: { id: SkillId; cmd: string; name: string }[] = [
 
 export const skillName = (id: SkillId | null | undefined) => SKILLS.find((s) => s.id === id)?.name ?? "对话";
 
-/** 角色头像的底色（R1：Pith 海蓝、伴读金、审稿人绯红、编辑珊瑚，其余轮着用） */
-export const roleTone = (i: number) => ["var(--color-accent)", "var(--color-gold)", "var(--color-second)", "var(--color-coral)"][i % 4];
+/** 四个轮着用的颜色：角色头像的底色（R1：Pith 海蓝、伴读金、审稿人绯红、编辑珊瑚）、项目类型的圆点（Code、Work、Research） */
+export const TONES = ["var(--color-accent)", "var(--color-gold)", "var(--color-second)", "var(--color-coral)"];
+export const roleTone = (i: number) => TONES[i % TONES.length];
+
+/** 路径里的家目录写成 ~ */
+export const tilde = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");
 
 /** 「2 天前」「上周」这样的说法 */
 export function when(iso: string): string {

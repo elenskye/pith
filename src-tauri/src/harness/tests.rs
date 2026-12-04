@@ -81,7 +81,10 @@ fn strong_spec() -> &'static catalog::ModelSpec {
 }
 
 fn meter(name: &str) -> Meter {
-    let mut m = Meter::new(&temp_dir(name), 30.0, Prices::default());
+    // 每次一个自己的文件夹：几条测试共用一个名字（`go_env`）时，并行跑会互相删掉对方的账本，那一回就成了「超预算」
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut m = Meter::new(&temp_dir(&format!("{name}-{n}")), 30.0, Prices::default());
     m.now = || "2026-11-26T10:00:00.000Z".into();
     m
 }
@@ -397,7 +400,7 @@ fn the_same_call_with_the_same_result_is_flagged_then_wrapped_up() {
     assert!(!outputs[1].contains("提醒"));
     assert!(outputs[2].contains("重复 3 次"));
     assert_eq!(outputs.len(), LOOP_STOP as usize);
-    assert_eq!(m.requests().last().unwrap().no_tools, true);
+    assert!(m.requests().last().unwrap().no_tools);
     assert_eq!(r.out.ending, Ending::Looping);
 }
 
@@ -450,7 +453,7 @@ fn a_subagent_reads_with_the_stronger_model_and_reports_back() {
     // 2.0.0 起照引擎的清单（顺序也照它），不改文件的都给
     assert_eq!(
         names,
-        ["calculate", "kb_search", "kb_read", "library_search", "library_item", "web_search", "web_fetch", "web_find", "pdf_info", "pdf_read", "pdf_render", "pdf_ocr", "pdf_outline", "pdf_annotations", "pdf_fields", "pdf_objects", "pdf_find", "pdf_mathpix_quote", "txt_info", "txt_outline", "txt_read", "txt_find"]
+        ["calculate", "kb_search", "kb_read", "library_search", "library_item", "web_fetch", "web_find", "pdf_info", "pdf_read", "pdf_render", "pdf_ocr", "pdf_outline", "pdf_annotations", "pdf_fields", "pdf_objects", "pdf_find", "pdf_mathpix_quote", "txt_info", "txt_outline", "txt_read", "txt_find"]
     );
     assert_eq!(sub_reqs[0].effort.as_deref(), Some("high"));
     assert!(sub_reqs[0].messages[0].text().starts_with("任务："));
@@ -523,9 +526,160 @@ fn web_tools_search_fetch_and_continue() {
     assert!(matches!(&results[0], Part::ToolResult { output, is_error: false, .. } if output.contains("[W8]")));
     assert!(matches!(&results[1], Part::ToolResult { output, is_error: false, .. } if output == "[W9] 后半页"));
     assert!(matches!(&results[2], Part::ToolResult { output, is_error: true, .. } if output.contains("没取到")));
-    // 联网工具在「联网」插件里；子代理也能用
+    // 联网工具在「联网」插件里；子代理能取、能找，不能搜（搜索按次计费）
     let names: Vec<String> = Toolbox::subagent().specs().into_iter().map(|t| t.name).collect();
-    assert!(names.contains(&"web_search".to_string()) && names.contains(&"web_fetch".to_string()));
+    assert!(!names.contains(&"web_search".to_string()) && names.contains(&"web_fetch".to_string()) && names.contains(&"web_find".to_string()));
+}
+
+/// 记下工具碰外面的先后、取网页时带没带「只走本机」；给了模型就能派「工」「审」
+#[derive(Default)]
+struct Rec<'a> {
+    log: std::sync::Arc<Mutex<Vec<String>>>,
+    crew: Option<(&'a MockModel, &'a MockModel)>,
+}
+
+impl Rec<'_> {
+    fn note(&self, what: impl Into<String>) {
+        self.log.lock().unwrap().push(what.into());
+    }
+    fn seen(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+}
+
+impl Env for Rec<'_> {
+    fn library_search(&self, q: &str, l: usize) -> Result<Vec<LibHit>, String> {
+        FakeEnv.library_search(q, l)
+    }
+    fn library_item(&self, id: i64) -> Result<String, String> {
+        FakeEnv.library_item(id)
+    }
+    fn kb_search(&self, q: &str, l: usize, v: bool) -> Result<KbFound, String> {
+        self.note(format!("kb:{q}"));
+        FakeEnv.kb_search(q, l, v)
+    }
+    fn kb_read(&self, r: &KbRead) -> Result<String, String> {
+        FakeEnv.kb_read(r)
+    }
+    fn kb_chapter(&self, p: i64) -> Result<(String, String), String> {
+        FakeEnv.kb_chapter(p)
+    }
+    fn web_search(&self, q: &str, l: usize) -> Result<(String, usize), String> {
+        self.note("search");
+        FakeEnv.web_search(q, l)
+    }
+    fn web_fetch(&self, a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
+        self.note(format!("fetch local={}", a.local));
+        FakeEnv.web_fetch(a)
+    }
+    fn web_find(&self, _u: &str, _q: &str, _h: Option<&str>, _m: usize) -> Result<(String, String), String> {
+        self.note("find");
+        Ok(("找到 1 处".into(), "stats.example.gov".into()))
+    }
+    fn web_find_local(&self, _u: &str, _q: &str, _h: Option<&str>, _m: usize) -> Result<(String, String), String> {
+        self.note("find local");
+        Ok(("找到 1 处".into(), "stats.example.gov".into()))
+    }
+    fn project_init(&self, _r: &crate::project::init::Request) -> Result<String, String> {
+        self.note("init");
+        Ok("起好了。".into())
+    }
+    fn project(&self, name: &str, _i: &serde_json::Value, _v: bool) -> Result<crate::project::handoff::Said, String> {
+        self.note(format!("project:{name}"));
+        Ok(crate::project::handoff::Said { text: "好".into(), ..Default::default() })
+    }
+    fn project_scoped(&self, name: &str, _i: &serde_json::Value, _v: bool, _only: &[std::path::PathBuf]) -> Result<crate::project::handoff::Said, String> {
+        self.note(format!("scoped:{name}"));
+        Ok(crate::project::handoff::Said { text: "好".into(), ..Default::default() })
+    }
+    fn work_areas(&self, paths: &[String]) -> Result<Vec<std::path::PathBuf>, String> {
+        Ok(paths.iter().map(std::path::PathBuf::from).collect())
+    }
+    fn round_diff(&self) -> Result<String, String> {
+        Ok("+ 一行".into())
+    }
+    fn crew(&self) -> Option<crate::harness::tools::Crew<'_>> {
+        self.crew.map(|(w, r)| crate::harness::tools::Crew { worker: (w as &dyn crate::gateway::Model, None), review: (r as &dyn crate::gateway::Model, None) })
+    }
+}
+
+fn go_in(env: &dyn Env, model: &MockModel, strong: Option<&MockModel>, meter: &Meter, question: &str) -> Outcome {
+    let sink = |_e: Event| {};
+    let cancel = AtomicBool::new(false);
+    let ctx = Ctx { model, effort: None, strong: strong.map(|s| (s as &dyn crate::gateway::Model, None)), meter, conversation: None, env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    run(&ctx, &system(), &Toolbox::main(), vec![Message::user(question)], "chat")
+}
+
+/// 一批里照写的顺序：改东西的调用前面的只读调用先跑完，后面的后跑（以前改东西的总是抢在同一批所有只读的前面）
+#[test]
+fn a_batch_runs_in_the_order_written_around_a_changing_call() {
+    let env = Rec::default();
+    let main = MockModel::scripted(spec(), vec![Turn::calls(vec![("kb_search", json!({ "query": "前" })), ("project_init", json!({ "name": "新项目" })), ("kb_search", json!({ "query": "后" }))]), Turn::text("好")]);
+    let o = go_in(&env, &main, None, &meter("harness-order"), "先查再起项目再查");
+    assert_eq!(o.ending, Ending::Done);
+    assert_eq!(env.seen(), ["kb:前", "init", "kb:后"]);
+    // 结果还是按调用的顺序
+    assert!(matches!(&o.turns[1].parts[1], Part::ToolResult { output, .. } if output.contains("起好了")));
+}
+
+/// 子代理取网页只在本机取、不能搜；主对话的照旧
+#[test]
+fn subagents_fetch_pages_locally_and_cannot_search() {
+    let env = Rec::default();
+    let url = "https://stats.example.gov/2024";
+    let main = MockModel::scripted(spec(), vec![Turn::calls(vec![("web_fetch", json!({ "url": url })), ("web_find", json!({ "url": url, "query": "失业率" })), ("delegate", json!({ "kind": "read", "title": "读公报", "task": "读这一页" }))]), Turn::text("好")]);
+    let strong = MockModel::with_brain(
+        strong_spec(),
+        Box::new(move |req| if req.messages.len() == 1 { Turn::calls(vec![("web_fetch", json!({ "url": url })), ("web_find", json!({ "url": url, "query": "失业率" })), ("web_search", json!({ "query": "失业率" }))]) } else { Turn::text("报告") }),
+    );
+    go_in(&env, &main, Some(&strong), &meter("harness-sub-web"), "读公报");
+    let mut seen = env.seen();
+    seen.sort();
+    assert_eq!(seen, ["fetch local=false", "fetch local=true", "find", "find local"], "子代理没有搜");
+    // 工具箱里没有 web_search：模型硬调也只拿到一句「没有这个工具」
+    let back = &strong.requests()[1].messages[2].parts;
+    assert!(matches!(&back[2], Part::ToolResult { output, is_error: true, .. } if output.contains("没有叫 web_search 的工具")), "{back:?}");
+    // 环境这一层也把着：三种子代理都搜不了，「审」只有读的五个，读报告的碰不到项目
+    use crate::harness::tools::{Crewed, Scoped};
+    let read = Scoped { inner: &env, kind: Crewed::Read };
+    let review = Scoped { inner: &env, kind: Crewed::Review };
+    let work = Scoped { inner: &env, kind: Crewed::Work(vec!["src".into()]) };
+    for e in [&read, &review, &work] {
+        assert!(e.web_search("x", 3).is_err());
+        assert!(matches!(e.ask(&crate::harness::ask::Gate { card: &AskCard::default(), call_id: "c", out: &Outcome::default(), results: &[] }), crate::harness::ask::Reply::Unavailable(_)));
+    }
+    let empty = json!({});
+    assert!(read.project("read_file", &empty, false).is_err());
+    assert!(review.project("read_file", &empty, false).is_ok() && review.project("write_file", &empty, false).is_err() && review.project("bash_run", &empty, false).is_err() && review.project("undo_round", &empty, false).is_err());
+    assert!(work.project("write_file", &empty, false).is_ok());
+    assert_eq!(env.seen()[4..], ["project:read_file", "scoped:write_file"]);
+}
+
+/// 同一批里又派「工」又派「审」：「审」等「工」做完再开始，写在前面也一样
+#[test]
+fn a_reviewer_in_the_same_batch_waits_for_the_workers() {
+    let log = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+    let (a, b) = (log.clone(), log.clone());
+    let worker = MockModel::with_brain(
+        spec(),
+        Box::new(move |_| {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            a.lock().unwrap().push("工做完".into());
+            Turn::text("改好了")
+        }),
+    );
+    let reviewer = MockModel::with_brain(
+        strong_spec(),
+        Box::new(move |_| {
+            b.lock().unwrap().push("审开始".into());
+            Turn::text("没毛病")
+        }),
+    );
+    let env = Rec { crew: Some((&worker, &reviewer)), ..Default::default() };
+    let main = MockModel::scripted(spec(), vec![Turn::calls(vec![("delegate", json!({ "kind": "review", "title": "审一遍", "task": "看改动" })), ("delegate", json!({ "kind": "work", "title": "改", "task": "改 src", "paths": ["src"] }))]), Turn::text("好")]);
+    let o = go_in(&env, &main, None, &meter("harness-review-after-work"), "改完审一遍");
+    assert_eq!(*log.lock().unwrap(), ["工做完", "审开始"]);
+    assert!(matches!(&o.turns[1].parts[0], Part::ToolResult { output, .. } if output.contains("「审」「审一遍」交回的报告")), "结果还是按调用的顺序");
 }
 
 #[test]

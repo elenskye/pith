@@ -14,9 +14,9 @@ import {
 } from "@/shared/ipc";
 import { EditableText, useUi } from "@/shared/ui";
 import { CERTAINTY, CHECK_KIND, count, HANDLING, HANDLING_ORDER, MODE, propLabel, RUN_STATE, targetLabel, usd, valueChoices, when } from "@/format/labels";
-import { Badge, CommitInput, Notice, Page, SectionTitle, Switch } from "@/format/parts";
+import { Badge, CommitInput, Notice, Page, SectionTitle } from "@/format/parts";
 import { PlanSend } from "@/format/SendConfirm";
-import { Select } from "@/shared/controls";
+import { Select, Switch } from "@/shared/controls";
 
 type Tab = "requirements" | "spec" | "runs";
 

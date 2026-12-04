@@ -357,13 +357,8 @@ pub fn list(c: &Connection) -> Result<Vec<Folder>, String> {
     Ok(out)
 }
 
-/// 不再记这个文件夹（种进来的材料不动）
-pub fn forget(c: &Connection, folder: &str) -> Result<(), String> {
-    c.execute("DELETE FROM kb_folders WHERE path = ?1", [folder]).map_err(err)?;
-    Ok(())
-}
-
-/// 种一份本机文件（读在锁外面，存在锁里、一个事务）；种不了的写明为什么
+/// 种一份本机文件（读在锁外面，存在锁里、一个事务）；种不了的写明为什么（测试用；App 里是 `plant_one_with`）
+#[cfg(test)]
 pub fn plant_one(state: &crate::AppState, kb: &str, p: &str) -> files::Planted {
     plant_one_with(state, kb, p, &std::cell::Cell::new(false))
 }

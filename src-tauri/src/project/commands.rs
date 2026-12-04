@@ -38,11 +38,6 @@ pub fn project_list(state: State<AppState>) -> Result<Vec<Project>, String> {
 }
 
 #[tauri::command]
-pub fn project_get(state: State<AppState>, uid: String) -> Result<Project, String> {
-    state.with_db(|c| store::get(c, &uid))
-}
-
-#[tauri::command]
 pub fn project_setup(state: State<AppState>) -> Result<Setup, String> {
     state.with_db(|c| {
         let home_set =
@@ -107,7 +102,10 @@ fn move_root(c: &rusqlite::Connection, data: &std::path::Path, uid: &str, raw: &
 
 #[tauri::command]
 pub fn project_remove(state: State<AppState>, uid: String) -> Result<(), String> {
-    state.with_db(|c| store::remove(c, &uid))
+    state.with_db(|c| store::remove(c, &uid))?;
+    // 它的后台命令（连留着的 dev server）一起停：项目不在了，界面上再也停不到它们
+    super::background::stop_project(&uid);
+    Ok(())
 }
 
 #[tauri::command]
@@ -172,6 +170,16 @@ pub fn project_undo(
     }
     let (id, body) =
         state.with_db(|c| crate::chat::store::message_at(c, &conversation, position))?;
+    // 同一个项目的另一段对话正在改文件：不等，告诉站主（撤销和它同时写会互相盖掉）
+    let held = state.with_db(|c| {
+        let Some(p) = store::of_conversation(c, &conversation)? else { return Ok(None) };
+        let title: String = c.query_row("SELECT title FROM conversations WHERE uid = ?1", [&conversation], |r| r.get(0)).unwrap_or_default();
+        Ok(Some((p.uid, title)))
+    })?;
+    let _pen = match &held {
+        Some((project, title)) => Some(super::workers::try_take(project, &conversation, title).map_err(|o| super::workers::busy(&o))?),
+        None => None,
+    };
     let round: super::undo::Round = serde_json::from_value(body["undo"].clone())
         .map_err(|_| "这一回没有改文件。".to_string())?;
     match super::undo::undo(&state.paths.root, &round, force)? {
@@ -197,8 +205,8 @@ pub fn project_background(project: String) -> Vec<super::background::Info> {
     super::background::list(&project).iter().map(|b| b.info()).collect()
 }
 
-/// 点了停
-#[tauri::command]
+/// 点了停。等它真停最多 3 秒：在线程池里跑，不占主线程
+#[tauri::command(async)]
 pub fn project_background_stop(id: String) -> Result<(), String> {
     let b = super::background::get(&id).ok_or("这个后台命令不在了。")?;
     super::background::stop_and_wait(&b);

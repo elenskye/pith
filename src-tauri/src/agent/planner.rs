@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use docx_engine::outline::{Hit, Outline, Para, snippet};
+use docx_engine::outline::{Outline, Para, snippet};
 use docx_engine::plan::{Anchor, Layout, ParagraphRule, Plan};
 use docx_engine::spec::Structure;
 use regex::Regex;
@@ -575,8 +575,8 @@ impl Draft {
 }
 
 /// 计划会改到哪些段落（确定性的预览；测试与验收用，界面的在 `mod.rs` 的 `run_view`）
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn preview(o: &Outline, draft: &Draft) -> Result<Vec<Hit>, String> {
+#[cfg(test)]
+pub fn preview(o: &Outline, draft: &Draft) -> Result<Vec<docx_engine::outline::Hit>, String> {
     Ok(docx_engine::outline::preview(o, &draft.to_plan("预览")?))
 }
 

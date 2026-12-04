@@ -151,16 +151,16 @@ fn finding_in_a_page_gives_numbered_hits() {
     s.add(BULLETIN);
     let web = mock(&state.paths.root, s, Arc::new(net::Fixtures { round: 1 }));
     // 没取回过：先取回、存起来，再找
-    let (text, site) = find(&web, &state, BULLETIN, "调查失业率", None, 5, None, &never).unwrap();
+    let (text, site) = find(&web, &state, BULLETIN, "调查失业率", None, 5, None, false, &never).unwrap();
     assert_eq!(site, "fixture.example.invalid");
     let page = state.with_db(|c| store::latest(c, BULLETIN)).unwrap().unwrap();
     let blocks = state.with_db(|c| store::blocks(c, page.id)).unwrap();
     let hit = blocks.iter().find(|b| b.text.contains("调查失业率")).unwrap();
     assert!(text.contains("找到") && text.contains(&format!("[W{}]", hit.id)) && text.contains("**调查失业率**"), "{text}");
     // 简繁、全角也认
-    let (text, _) = find(&web, &state, BULLETIN, "調查失業率", None, 5, None, &never).unwrap();
+    let (text, _) = find(&web, &state, BULLETIN, "調查失業率", None, 5, None, false, &never).unwrap();
     assert!(text.contains(&format!("[W{}]", hit.id)), "{text}");
-    let (text, _) = find(&web, &state, BULLETIN, "这一句网页里没有啊", None, 5, None, &never).unwrap();
+    let (text, _) = find(&web, &state, BULLETIN, "这一句网页里没有啊", None, 5, None, false, &never).unwrap();
     assert!(text.contains("没找到"), "{text}");
 }
 
@@ -337,7 +337,7 @@ fn real_pages_fetch_render_and_find() {
     assert!(blocks.len() > 50 && blocks.iter().all(|b| b.key.is_some()));
     let got = fetch_images(&web, &state, &shown.blocks, &never).unwrap();
     println!("读到的这一段旁边下了 {} 张图：{:?}", got.len(), got.iter().map(|i| (&i.ext, i.words())).collect::<Vec<_>>());
-    let (found, _) = find(&web, &state, "https://en.wikipedia.org/wiki/World_Bank", "Bretton Woods", None, 3, None, &never).unwrap();
+    let (found, _) = find(&web, &state, "https://en.wikipedia.org/wiki/World_Bank", "Bretton Woods", None, 3, None, false, &never).unwrap();
     println!("{found}");
     assert!(found.contains("[W"));
     // 只有脚本外壳的页：渲染后有正文
@@ -390,4 +390,17 @@ fn listing_pages_are_told_to_the_model() {
         .unwrap();
     let text = state.with_db(|c| render(c, page, None)).unwrap();
     assert!(text.contains("看着是列表页"), "{text}");
+}
+
+/// 子代理取网页只走本机：有付费的代取可用也不让引擎换它
+#[test]
+fn a_local_only_fetch_never_asks_a_paid_service() {
+    let (_dir, state, ..) = library_with_books("web-local-only");
+    let none = |_: ApiKey| None;
+    let mut web = kit(&setup(&state.paths.root, false, Provider::Anthropic, &none));
+    assert_eq!(via_of(&web, FetchArgs::default()), "local", "没有付费的服务：本来就只走本机");
+    web.claude = true;
+    assert_eq!(via_of(&web, FetchArgs::default()), "auto");
+    assert_eq!(via_of(&web, FetchArgs { local: true, ..Default::default() }), "local");
+    assert_eq!(via_of(&web, FetchArgs { local: true, fresh: true, render: true }), "local");
 }

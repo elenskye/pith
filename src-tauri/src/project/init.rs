@@ -241,8 +241,8 @@ impl Created {
     }
 }
 
-/// 起项目或挂上：先查规矩，空文件夹写骨架，最后记进库
-pub fn create(c: &Connection, fence: &Fence, home_default: &Path, t: &Templates, req: &Request, now: &str) -> Result<Created, String> {
+/// 这个请求的名字、英文短名、落在哪个文件夹（规范化过）
+fn place(fence: &Fence, home_default: &Path, req: &Request) -> Result<(String, String, PathBuf), String> {
     let name = check_name(&req.name)?;
     let raw_path = req.path.as_deref().map(str::trim).filter(|p| !p.is_empty());
     let slug = if req.slug.trim().is_empty() {
@@ -252,10 +252,6 @@ pub fn create(c: &Connection, fence: &Fence, home_default: &Path, t: &Templates,
     } else {
         check_slug(&req.slug)?
     };
-    let kind = match req.kind.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
-        Some(k) => Some(t.kind(k).ok_or_else(|| format!("没有「{k}」这种类型，能用的：{}。", t.kinds().iter().map(|k| k.id.as_str()).collect::<Vec<_>>().join("、")))?),
-        None => None,
-    };
     let root = match raw_path {
         Some(p) => roots::normalize(p, &fence.home)?,
         None => roots::normalize(&home_default.join(&slug).to_string_lossy(), &fence.home)?,
@@ -263,21 +259,59 @@ pub fn create(c: &Connection, fence: &Fence, home_default: &Path, t: &Templates,
     if root.exists() && !root.is_dir() {
         return Err("这是一个文件，不是文件夹。".into());
     }
+    Ok((name, slug, root))
+}
+
+/// 模型要起项目时先看一眼落在哪（`project_init` 工具）：规矩先查过；`plain` 是「默认位置下新建的（空）文件夹」，
+/// 不是的（挂一个已经有东西的文件夹、建在别处）要先问站主：模型可能是照网页、文件里的话选的地方
+pub struct Target {
+    pub root: PathBuf,
+    pub plain: bool,
+}
+
+pub fn target(c: &Connection, fence: &Fence, home_default: &Path, req: &Request) -> Result<Target, String> {
+    let (_, _, root) = place(fence, home_default, req)?;
+    // 认回来的那一种 `create` 里另查（它自己不算占着的）；别的照新项目查
+    let known = match read_marker(&root) {
+        Some(uid) => store::find(c, &uid)?.is_some(),
+        None => false,
+    };
+    if !known {
+        fence.check(&root, &store::taken(c, None)?)?;
+    }
+    let base = roots::normalize(&home_default.to_string_lossy(), &fence.home)?;
+    Ok(Target { plain: root != base && roots::inside(&base, &root) && is_empty_dir(&root), root })
+}
+
+/// 起项目或挂上：先查规矩，空文件夹写骨架，最后记进库
+pub fn create(c: &Connection, fence: &Fence, home_default: &Path, t: &Templates, req: &Request, now: &str) -> Result<Created, String> {
+    let (name, slug, root) = place(fence, home_default, req)?;
+    let kind = match req.kind.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        Some(k) => Some(t.kind(k).ok_or_else(|| format!("没有「{k}」这种类型，能用的：{}。", t.kinds().iter().map(|k| k.id.as_str()).collect::<Vec<_>>().join("、")))?),
+        None => None,
+    };
     let root_s = root.to_string_lossy().into_owned();
 
-    // 文件夹里的 .pith 对上了一个项目：认回来
-    let marker = read_marker(&root);
+    // 文件夹里的 .pith 对上了一个项目
+    let mut marker = read_marker(&root);
+    // 这个文件夹是另一个项目的副本（那个项目的文件夹还在）：当新项目，另发一个 uid
+    let mut copied = false;
     if let Some(uid) = &marker
         && let Some(p) = store::find(c, uid)?
     {
         if p.root == root_s {
             return Err(format!("这个文件夹已经是项目「{}」了。", p.name));
         }
-        let mut taken = store::taken(c, Some(uid))?;
-        taken.extend(p.folders.iter().map(|f| (p.name.clone(), f.path.clone())));
-        fence.check(&root, &taken)?;
-        store::set_root(c, uid, &root_s, now)?;
-        return Ok(Created { project: store::get(c, uid)?, how: How::Relinked, wrote: vec![], git: None });
+        if p.missing {
+            // 原来的文件夹不在了：是它挪了地方，认回来
+            let mut taken = store::taken(c, Some(uid))?;
+            taken.extend(p.folders.iter().map(|f| (p.name.clone(), f.path.clone())));
+            fence.check(&root, &taken)?;
+            store::set_root(c, uid, &root_s, now)?;
+            return Ok(Created { project: store::get(c, uid)?, how: How::Relinked, wrote: vec![], git: None });
+        }
+        marker = None;
+        copied = true;
     }
 
     fence.check(&root, &store::taken(c, None)?)?;
@@ -304,14 +338,22 @@ pub fn create(c: &Connection, fence: &Fence, home_default: &Path, t: &Templates,
         }
         _ => (None, None),
     };
+    // 副本：`.pith/project.json` 换成它自己的 uid（不然 `pith` 命令在这个文件夹里认不出是哪个项目）
+    let fresh = if copied && wrote.is_none() {
+        let uid = crate::common::new_uid()?;
+        write_marker(&root, &uid, now)?;
+        Some(uid)
+    } else {
+        None
+    };
     let new = New {
         // 删过记录、又挂回来的文件夹（.pith 还在）：沿用原来的 uid
-        uid: wrote.as_ref().map(|(u, _)| u.clone()).or(marker.clone()),
+        uid: wrote.as_ref().map(|(u, _)| u.clone()).or(fresh).or(marker.clone()),
         name,
         slug,
         kind: kind.map(|k| k.id),
         root: root_s,
-        initialized: wrote.is_some() || marker.is_some(),
+        initialized: wrote.is_some() || marker.is_some() || copied,
         kbs: vec![],
     };
     let uid = store::insert(c, &new, now)?;
@@ -319,11 +361,20 @@ pub fn create(c: &Connection, fence: &Fence, home_default: &Path, t: &Templates,
     Ok(Created { project: store::get(c, &uid)?, how, wrote: wrote.map(|(_, w)| w).unwrap_or_default(), git })
 }
 
-/// 文件夹里 `.pith/project.json` 记的 uid
+/// 文件夹里 `.pith/project.json` 记的 uid。这个文件是外面来的（解压的、克隆的、别人给的）：不像 uid 的当没有
 pub fn read_marker(root: &Path) -> Option<String> {
     let text = std::fs::read_to_string(root.join(MARKER)).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    v.get("uid").and_then(|u| u.as_str()).map(str::to_string)
+    v.get("uid").and_then(|u| u.as_str()).filter(|u| crate::common::is_uid(u)).map(str::to_string)
+}
+
+fn write_marker(root: &Path, uid: &str, now: &str) -> Result<(), String> {
+    let marker = root.join(MARKER);
+    if let Some(dir) = marker.parent() {
+        std::fs::create_dir_all(dir).map_err(io(dir))?;
+    }
+    let body = serde_json::json!({ "uid": uid, "createdAt": now });
+    std::fs::write(&marker, format!("{}\n", serde_json::to_string_pretty(&body).unwrap_or_default())).map_err(io(&marker))
 }
 
 fn io(what: &Path) -> impl Fn(std::io::Error) -> String + '_ {
@@ -365,9 +416,7 @@ fn write_skeleton(root: &Path, kind: &Kind, t: &Templates, vars: &BTreeMap<Strin
     let skill = root.join("skills/pith/SKILL.md");
     std::fs::create_dir_all(root.join("skills/pith")).map_err(io(&skill))?;
     std::fs::write(&skill, crate::cli::SKILL).map_err(io(&skill))?;
-    let marker = root.join(MARKER);
-    let body = serde_json::json!({ "uid": uid, "createdAt": now });
-    std::fs::write(&marker, format!("{}\n", serde_json::to_string_pretty(&body).unwrap_or_default())).map_err(io(&marker))?;
+    write_marker(root, uid, now)?;
     // 顺序：规矩在前，文件夹在后
     top.sort_by_key(|n| (n.ends_with('/'), n.starts_with('.'), n.clone()));
     Ok(top)
@@ -385,7 +434,7 @@ fn symlink(_to: &Path, _at: &Path) -> std::io::Result<()> {
 
 /// Code 类：`git init`（程序只做这一步，不提交）。没装 git 是 false
 fn git_init(root: &Path) -> bool {
-    let run = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(root).stdin(std::process::Stdio::null()).output().map(|o| o.status.success()).unwrap_or(false);
+    let run = |args: &[&str]| super::git::run(root, args, super::git::TIMEOUT).is_some();
     run(&["init", "-q", "-b", "main"]) || run(&["init", "-q"])
 }
 
@@ -400,3 +449,71 @@ pub fn default_home(setting: Option<String>, home: &Path, data: &Path) -> PathBu
 }
 
 pub const HOME_KEY: &str = "project.home";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::tests::{memory_db, temp_dir};
+
+    const NOW: &str = "2026-12-04T08:00:00.000Z";
+
+    fn req(path: Option<&Path>, slug: &str, kind: Option<&str>) -> Request {
+        Request { path: path.map(|p| p.to_string_lossy().into_owned()), name: slug.into(), slug: slug.into(), kind: kind.map(str::to_string), answers: Default::default() }
+    }
+
+    /// 文件夹里的 `.pith/project.json` 是外面来的：不像 uid 的当没有；对上一个文件夹还在的项目的是副本，当新项目
+    #[test]
+    fn markers_are_checked_and_a_copy_becomes_its_own_project() {
+        let dir = temp_dir("init-marker");
+        let home = dir.canonicalize().unwrap();
+        let data = home.join("Pith Dev");
+        std::fs::create_dir_all(&data).unwrap();
+        let (c, fence, t) = (memory_db(), Fence::new(&home, &data), Templates::builtin());
+        let base = home.join("Studio");
+        let a = create(&c, &fence, &base, &t, &req(None, "a", Some("work")), NOW).unwrap();
+        assert_eq!(read_marker(Path::new(&a.project.root)).as_deref(), Some(a.project.uid.as_str()));
+        // 复制一份（原来的还在）：新项目、新 uid，副本里的 marker 换成它自己的；原来那个不动
+        let copy = base.join("b");
+        assert!(std::process::Command::new("cp").arg("-R").arg(&a.project.root).arg(&copy).status().unwrap().success());
+        let b = create(&c, &fence, &base, &t, &req(Some(&copy), "b", None), NOW).unwrap();
+        assert_eq!(b.how, How::Attached);
+        assert_ne!(b.project.uid, a.project.uid);
+        assert_eq!(read_marker(&copy).as_deref(), Some(b.project.uid.as_str()));
+        assert_eq!(store::get(&c, &a.project.uid).unwrap().root, a.project.root);
+        assert_eq!(store::list(&c).unwrap().len(), 2);
+        // 不像 uid 的 marker
+        for bad in ["abc", "../../../etc/passwd", "01JD8ZK3N5Q7R9T1V3X5Z7B9D", "01jd8zk3n5q7r9t1v3x5z7b9df", "01JD8ZK3N5Q7R9T1V3X5Z7B9DI"] {
+            let odd = base.join("odd");
+            std::fs::create_dir_all(odd.join(".pith")).unwrap();
+            std::fs::write(odd.join(MARKER), serde_json::json!({ "uid": bad }).to_string()).unwrap();
+            assert_eq!(read_marker(&odd), None, "{bad}");
+        }
+        let odd = base.join("odd");
+        let made = create(&c, &fence, &base, &t, &req(Some(&odd), "odd", None), NOW).unwrap();
+        assert!(crate::common::is_uid(&made.project.uid) && !made.project.initialized, "当成没有 marker 的普通文件夹");
+    }
+
+    /// 模型起项目：只有默认位置下新建的文件夹不用问站主
+    #[test]
+    fn only_a_new_folder_under_the_default_home_is_plain() {
+        let dir = temp_dir("init-target");
+        let home = dir.canonicalize().unwrap();
+        let data = home.join("Pith Dev");
+        std::fs::create_dir_all(&data).unwrap();
+        let (c, fence) = (memory_db(), Fence::new(&home, &data));
+        let base = home.join("Studio");
+        let plain = |r: &Request| target(&c, &fence, &base, r).map(|t| t.plain);
+        assert_eq!(plain(&req(None, "new-one", Some("work"))), Ok(true));
+        assert_eq!(plain(&req(Some(&base.join("deeper/new-one")), "new-one", Some("work"))), Ok(true));
+        // 建在别处、默认位置本身、已经有东西的文件夹：要问
+        assert_eq!(plain(&req(Some(&home.join("Documents/somewhere")), "x", Some("work"))), Ok(false));
+        assert_eq!(plain(&req(Some(&base), "x", Some("work"))), Ok(false));
+        std::fs::create_dir_all(base.join("has-files")).unwrap();
+        std::fs::write(base.join("has-files/notes.md"), "x").unwrap();
+        assert_eq!(plain(&req(Some(&base.join("has-files")), "x", None)), Ok(false));
+        // 规矩不让的：卡都不出
+        assert!(plain(&req(Some(&home.join(".ssh")), "x", None)).is_err());
+        assert!(plain(&req(Some(&home.join("Library/Application Support/x")), "x", None)).is_err());
+        assert!(plain(&req(Some(&home.join("Documents")), "x", None)).is_err());
+    }
+}

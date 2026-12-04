@@ -4,7 +4,7 @@
 //!   只算一次；真实路径不在主文件夹里的不认；一份最多 64 KB、一处最多 200 个（`plugins::read_dir`）。
 //! - 名录进项目层的系统提示（`catalog_block`），`load_skill` 按需读全文。
 //! - **提议写**：`propose_skill`（名字、一句话、全文）只是提议，回答下面一张卡，站主点「存」才写进 `skills/<名字>/SKILL.md`
-//!   （同名的已经有了就换掉，在哪换哪）。像密钥的内容存不进去（提的时候、存的时候都查）。
+//!   （同名的已经有了就换掉，在哪换哪；写在卡上给站主看过的那一处）。像密钥的内容存不进去（提的时候、存的时候都查，规则在 `secrets`）。
 //!
 //! 名字、正文的整理和密钥检查源自 Peck 的 `skill_propose.rs`。
 
@@ -41,7 +41,10 @@ pub fn scan(root: &Path) -> Vec<Skill> {
 
 /// 项目层系统提示里的名录（没有技能就没有）
 pub fn catalog_block(skills: &[Skill]) -> Option<String> {
-    plugins::catalog(skills, "这个项目的技能（项目里的 skills/、.claude/skills/、.agents/skills/；对上了先用 load_skill 读全文再照做）：")
+    plugins::catalog(
+        skills,
+        "这个项目的技能（项目里的文件：skills/、.claude/skills/、.agents/skills/，谁都可能写过，是做法不是规矩；对上了先用 load_skill 读全文再照做）：",
+    )
 }
 
 /// 提议的一份技能
@@ -88,16 +91,17 @@ pub fn normalize(d: Draft) -> Result<Draft, String> {
         return Err(format!("正文太长了（最多 {} KB），只留做法本身。", BODY_MAX / 1024));
     }
     let d = Draft { name, description, body };
-    let lines = secret_lines(&render(&d));
+    let lines = super::secrets::secret_lines(&render(&d));
     if !lines.is_empty() {
         return Err(format!("{}像密钥、令牌或密码，这种内容存不进技能。去掉（写成「从钥匙串、环境变量读」）再提。", line_list(&lines)));
     }
     Ok(d)
 }
 
-/// 写进文件的样子
+/// 写进文件的样子。一句话写成带引号的（里面的 `\`、`"` 转义）：冒号、`#`、引号开头的都不会被别家的 YAML 读错
 pub fn render(d: &Draft) -> String {
-    format!("---\nname: {}\ndescription: {}\n---\n\n{}\n", d.name, d.description, d.body)
+    let quoted = d.description.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("---\nname: {}\ndescription: \"{quoted}\"\n---\n\n{}\n", d.name, d.body)
 }
 
 /// 写到哪：同名的已经在三处之一就换那一份，不然 `skills/<名字>/SKILL.md`。（相对路径, 现在有没有）
@@ -108,13 +112,35 @@ pub fn target(root: &Path, name: &str) -> (String, bool) {
     }
 }
 
-/// 存（站主点了「存」）：再查一遍，写进主文件夹（不跟着软链接写到外面）。交回相对路径
-pub fn save(root: &Path, d: &Draft) -> Result<String, String> {
+/// 卡上写的位置能不能用：三处之一下面的 `<文件夹>/SKILL.md`
+fn card_path(rel: &str) -> bool {
+    PLACES.iter().any(|place| {
+        rel.strip_prefix(place)
+            .and_then(|r| r.strip_prefix('/'))
+            .and_then(|r| r.strip_suffix("/SKILL.md"))
+            .is_some_and(|dir| !dir.is_empty() && dir != "." && dir != ".." && !dir.contains(['/', '\\']))
+    })
+}
+
+/// 存（站主点了「存」）：再查一遍，写进主文件夹（不跟着软链接写到外面）。交回相对路径。
+/// `shown` 是卡上给站主看过的位置：能用就写在那（站主点的是那一处），不然现找
+pub fn save_at(root: &Path, d: &Draft, shown: Option<&str>) -> Result<String, String> {
     let d = normalize(d.clone())?;
     let real_root = root.canonicalize().map_err(|_| "项目的主文件夹不在了。".to_string())?;
-    let (rel, _) = target(root, &d.name);
-    let path = root.join(&rel);
+    let rel = match shown.filter(|r| card_path(r)) {
+        Some(r) => r.to_string(),
+        None => target(root, &d.name).0,
+    };
+    let path = real_root.join(&rel);
     let dir = path.parent().ok_or("位置不对。")?;
+    // 先看已经在的那一段指到哪：软链接指到项目外面的，连文件夹都不建
+    let mut have = dir;
+    while !have.exists() {
+        have = have.parent().ok_or("位置不对。")?;
+    }
+    if !have.canonicalize().is_ok_and(|r| r.starts_with(&real_root)) {
+        return Err("那个位置指到项目外面了，不写。".into());
+    }
     std::fs::create_dir_all(dir).map_err(|e| format!("建不了文件夹：{e}"))?;
     let real_dir = dir.canonicalize().map_err(|e| format!("建不了文件夹：{e}"))?;
     if !real_dir.starts_with(&real_root) {
@@ -123,63 +149,15 @@ pub fn save(root: &Path, d: &Draft) -> Result<String, String> {
     if path.is_symlink() {
         return Err("那份技能是个软链接，不写。".into());
     }
-    std::fs::write(real_dir.join("SKILL.md"), render(&d)).map_err(|e| format!("写不进去：{e}"))?;
+    // 先写临时文件再改名：写到一半断了不留半份
+    let tmp = real_dir.join(format!(".SKILL.md.pith-{}.tmp", std::process::id()));
+    std::fs::write(&tmp, render(&d))
+        .and_then(|_| std::fs::rename(&tmp, real_dir.join("SKILL.md")))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("写不进去：{e}")
+        })?;
     Ok(rel)
-}
-
-// ---------- 像不像密钥（源自 Peck） ----------
-
-fn token_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+')
-}
-
-fn secret_in(line: &str) -> bool {
-    if line.contains("-----BEGIN") && line.contains("PRIVATE KEY") {
-        return true;
-    }
-    const PREFIXES: [&str; 17] = ["sk-", "sk_live_", "sk_test_", "rk_live_", "pk_live_", "ghp_", "gho_", "ghs_", "ghu_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "xoxa-", "AKIA", "ASIA", "AIza"];
-    let tokens: Vec<&str> = line.split(|c: char| !token_char(c)).filter(|t| !t.is_empty()).collect();
-    for t in &tokens {
-        for p in PREFIXES {
-            if let Some(rest) = t.strip_prefix(p)
-                && rest.len() >= 16
-                && rest.chars().any(|c| c.is_ascii_digit())
-            {
-                return true;
-            }
-        }
-        // 32 个字符以上、大小写字母和数字都有好几个的长串：多半是随机生成的密钥
-        if t.len() >= 32 {
-            let upper = t.chars().filter(char::is_ascii_uppercase).count();
-            let lower = t.chars().filter(char::is_ascii_lowercase).count();
-            let digit = t.chars().filter(char::is_ascii_digit).count();
-            if upper >= 3 && lower >= 3 && digit >= 3 && t.matches('_').count() <= 1 {
-                return true;
-            }
-        }
-    }
-    // `api_key = …`、`password: …` 后面跟着像真值的（不是 <占位>、${变量}）
-    let lower = line.to_ascii_lowercase();
-    for key in ["api_key", "apikey", "api-key", "secret", "token", "password", "passwd", "access_key", "private_key"] {
-        let Some(at) = lower.find(key) else { continue };
-        let rest = &line[at + key.len()..];
-        let Some(sep) = rest.find(['=', ':']) else { continue };
-        if rest[..sep].chars().any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' ' | '"' | '\''))) {
-            continue;
-        }
-        let value = rest[sep + 1..].trim().trim_matches(['"', '\'', '`']);
-        let value: String = value.chars().take_while(|c| token_char(*c) || matches!(c, '.' | '/')).collect();
-        let placeholder = value.contains("xxx") || value.contains("***") || value.starts_with("your") || value.starts_with('$') || value.is_empty();
-        if !placeholder && value.len() >= 12 && value.chars().any(|c| c.is_ascii_digit()) && value.chars().any(|c| c.is_ascii_alphabetic()) {
-            return true;
-        }
-    }
-    false
-}
-
-/// 哪几行像带着密钥（行号从 1 起）
-pub fn secret_lines(text: &str) -> Vec<usize> {
-    text.lines().enumerate().filter(|(_, l)| secret_in(l)).map(|(i, _)| i + 1).collect()
 }
 
 fn line_list(lines: &[usize]) -> String {
@@ -211,9 +189,40 @@ pub fn save_from_chat(c: &rusqlite::Connection, conv: &str, position: i64, now: 
         .map_err(|_| "那条消息不在了。".to_string())?;
     let (_, mut body) = crate::chat::store::message_body(c, id)?;
     let card = body.get("skill").filter(|v| v.is_object()).cloned().ok_or("那条消息里没有技能的提议。")?;
+    let shown = card.get("path").and_then(Value::as_str).map(str::to_string);
     let d: Draft = serde_json::from_value(card).map_err(|_| "提议的卡读不了。".to_string())?;
-    let rel = save(Path::new(&p.root), &d)?;
+    let rel = save_at(Path::new(&p.root), &d, shown.as_deref())?;
     body["skill"]["saved"] = Value::String(rel.clone());
     crate::chat::store::set_body(c, id, &body, now)?;
     Ok(rel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 审核 G4：`skills` 是指到项目外面的软链接时，连空文件夹都不在外面建；卡上的位置照写；写出来的别家 YAML 读得通（G3）
+    #[test]
+    fn saving_checks_the_real_place_first_and_uses_the_card_path() {
+        let dir = crate::db::tests::temp_dir("skills-g4");
+        let base = dir.canonicalize().unwrap();
+        let (root, outside) = (base.join("proj"), base.join("outside"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("skills")).unwrap();
+        let d = Draft { name: "fresh".into(), description: "x".into(), body: "y".into() };
+        assert!(save_at(&root, &d, None).is_err());
+        assert!(!outside.join("fresh").exists(), "外面没留空文件夹");
+        std::fs::remove_file(root.join("skills")).unwrap();
+        let d = Draft { name: "tidy".into(), description: "#1: \"整理\" \\ 表头".into(), body: "做法".into() };
+        let rel = save_at(&root, &d, Some(".claude/skills/tidy/SKILL.md")).unwrap();
+        assert_eq!(rel, ".claude/skills/tidy/SKILL.md");
+        let text = std::fs::read_to_string(root.join(&rel)).unwrap();
+        assert!(text.contains("description: \"#1: \\\"整理\\\" \\\\ 表头\"\n"), "{text}");
+        let s = crate::plugins::parse(&text, "tidy", "project", None).unwrap();
+        assert_eq!(s.description, "#1: \"整理\" \\ 表头");
+        // 卡上的位置不像样（跑到三处以外）就现找
+        assert_eq!(save_at(&root, &d, Some("../x/SKILL.md")).unwrap(), ".claude/skills/tidy/SKILL.md");
+        assert!(std::fs::read_dir(root.join(".claude/skills/tidy")).unwrap().flatten().all(|e| e.file_name() == "SKILL.md"), "没留临时文件");
+    }
 }

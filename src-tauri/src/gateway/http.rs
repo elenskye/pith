@@ -124,7 +124,7 @@ fn retryable(status: u16) -> bool {
 
 fn error_kind(status: u16) -> ErrorKind {
     match status {
-        401 | 402 | 403 => ErrorKind::Auth,
+        401..=403 => ErrorKind::Auth,
         429 | 529 => ErrorKind::Busy,
         s if s >= 500 => ErrorKind::Busy,
         _ => ErrorKind::BadRequest,

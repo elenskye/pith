@@ -1058,7 +1058,7 @@ fn proposed_skills_land_on_disk_only_when_saved() {
     // 像密钥的存不进去（提的时候、存的时候都查）
     let e = skills::propose(&root, &json!({ "name": "deploy", "description": "发布", "body": "api_key = sk-abcdef1234567890abcdef12" })).unwrap_err();
     assert!(e.contains("像密钥"), "{e}");
-    assert!(skills::save(&root, &Draft { name: "deploy".into(), description: "发布".into(), body: "token: ghp_ABCdef123456789012345678".into() }).is_err());
+    assert!(skills::save_at(&root, &Draft { name: "deploy".into(), description: "发布".into(), body: "token: ghp_ABCdef123456789012345678".into() }, None).is_err());
     assert!(skills::propose(&root, &json!({ "name": "坏名字", "description": "x", "body": "y" })).is_err());
     // 对话里那张卡上点「存」：写进项目、卡上记下存在哪
     let conv = chat_store::create(&w.c, "合并", "pith", &[], None, None, NOW).unwrap();
@@ -1068,14 +1068,14 @@ fn proposed_skills_land_on_disk_only_when_saved() {
     let rel = skills::save_from_chat(&w.c, &conv, 2, NOW).unwrap();
     assert_eq!(rel, "skills/merge-tables/SKILL.md");
     let text = std::fs::read_to_string(root.join(&rel)).unwrap();
-    assert_eq!(text, "---\nname: merge-tables\ndescription: 合并两张表， 按学号对齐\n---\n\n# 做法\n\n1. 读表头\n");
+    assert_eq!(text, "---\nname: merge-tables\ndescription: \"合并两张表， 按学号对齐\"\n---\n\n# 做法\n\n1. 读表头\n");
     assert_eq!(chat_store::get(&w.c, &conv).unwrap().messages[1].body["skill"]["saved"], "skills/merge-tables/SKILL.md");
     assert!(skills::scan(&root).iter().any(|s| s.name == "merge-tables"));
     // 指到外面的文件夹不写
     let outside = w.home.join("elsewhere");
     std::fs::create_dir_all(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, root.join("skills/out")).unwrap();
-    assert!(skills::save(&root, &Draft { name: "out".into(), description: "x".into(), body: "y".into() }).is_err());
+    assert!(skills::save_at(&root, &Draft { name: "out".into(), description: "x".into(), body: "y".into() }, None).is_err());
     assert!(!outside.join("SKILL.md").exists());
 }
 

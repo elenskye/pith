@@ -353,7 +353,7 @@ fn registry() -> &'static RwLock<Registry> {
 
 fn made(r: &mut Registry, d: &ModelDef) -> &'static ModelSpec {
     let key = format!("{}|{}", r.cny_per_usd, serde_json::to_string(d).unwrap_or_default());
-    *r.made.entry(key).or_insert_with(|| Box::leak(Box::new(make(d, r.cny_per_usd))))
+    r.made.entry(key).or_insert_with(|| Box::leak(Box::new(make(d, r.cny_per_usd))))
 }
 
 /// 登记设置里的模型（整份换掉）和汇率；推荐的照旧能按 id 找到

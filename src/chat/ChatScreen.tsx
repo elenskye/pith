@@ -1,6 +1,6 @@
 // 对话屏：首页（叶子），或者一段对话。对话里点名的技能（事实调查、概念研究、排版）跑的还是原来那套流程，
 // 那一页放进对话里；以前的调查、研究没有对话，照样能打开，接着问时再建一段对话连上它。
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { api, type AskAnswer, type AskCard, type Chat, type ChatLive, type Role, type SkillId, type ResearchPlanPreview } from "@/shared/ipc";
@@ -13,7 +13,6 @@ import { BackgroundBar } from "@/chat/Background";
 import { AskPanel } from "@/chat/AskPanel";
 import { LiveReply, Reply, YouLine } from "@/chat/Reply";
 import { UsageLine } from "@/chat/Usage";
-import { notify } from "@/chat/notify";
 import { RunScreen as ResearchRun } from "@/research/RunScreen";
 import { PlanSend } from "@/research/Confirm";
 import { ConceptPage, type ConceptAt } from "@/concept/ConceptPage";
@@ -24,8 +23,8 @@ import { FormatSidebar } from "@/format/FormatSidebar";
 export function ChatScreen() {
   const nav = useNav();
   const t = nav.chat;
-  if (!t) return <Home />;
-  if (t.kind === "project") return <Home key={t.project} project={t.project} />;
+  // 首页和「在这个项目里开新对话」是同一个（同一个 key）：去掉项目的小标签不重来，打了的字还在
+  if (!t || t.kind === "project") return <Home key="home" project={t?.project} />;
   if (t.kind === "ref") return <RefThread key={`${t.skill}-${t.ref}`} skill={t.skill} refUid={t.ref} title={t.title} />;
   if (t.kind === "book") return <BookThread key={t.text} text={t.text} title={t.title} />;
   return <ConvThread key={t.uid} uid={t.uid} />;
@@ -83,24 +82,6 @@ function useLive(uid: string, running: boolean) {
   return running ? (live.data ?? null) : null;
 }
 
-/** Pith 不在前台时（decisions/0047「通知」）：弹了 ASK 卡、一回做了一分钟以上做完，发一条系统通知；回到 Pith 时打开那段对话 */
-function useAskNotice(uid: string, title: string, card: AskCard | null, live: ChatLive | null) {
-  const nav = useNav();
-  const started = useRef<string | null>(null);
-  const wasLive = useRef(false);
-  const key = card ? JSON.stringify(card) : null;
-  const open = () => nav.openChat({ kind: "chat", uid });
-  useEffect(() => {
-    if (card) void notify("Pith 在问你", card.questions[0]?.question ?? title, open);
-  }, [key]);
-  useEffect(() => {
-    if (live) started.current = live.startedAt;
-    const now = !!live;
-    if (wasLive.current && !now && started.current && Date.now() - Date.parse(started.current) > 60_000) void notify("Pith 答好了", title, open);
-    wasLive.current = now;
-  }, [live === null]);
-}
-
 function ConvThread({ uid }: { uid: string }) {
   const nav = useNav();
   const ui = useUi();
@@ -124,14 +105,22 @@ function ConvThread({ uid }: { uid: string }) {
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 320 || liveSize === 0) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [count, liveSize]);
   const stop = () => void api.chatStop(uid).catch((e) => nav.say(String(e)));
-  // ASK 卡：正等着的（chatLive）或者点过停、重开过还在等的（pending）；答了接着写
-  const card = live?.ask ?? (!running ? (chat.data?.pending ?? null) : null);
+  // ASK 卡：正等着的（chatLive）或者点过停、重开过还在等的（pending）；答了接着写。
+  // 停在卡上点「停」：这一回收了（chatLive 空了）、对话还没刷新的那一拍照旧画着这张卡（不然输入框闪一下、卡重来、选了的清空）
+  const held = useRef<AskCard | null>(null);
+  if (live?.ask) held.current = live.ask;
+  else if (live || !running) held.current = null;
+  const card = live?.ask ?? (running ? held.current : (chat.data?.pending ?? null));
   const [answering, setAnswering] = useState(false);
   const answer = async (a: AskAnswer) => {
+    if (!card) return;
     setAnswering(true);
     try {
       if (!live?.ask) qc.removeQueries({ queryKey: ["chatLive", uid] });
-      const next = await api.chatAnswer(uid, a);
+      const next = await api.chatAnswer(uid, a, card.id);
+      held.current = null;
+      // 下一次问到哪了之前先把卡收掉（不然这 0.2 秒里还能再交一次）
+      qc.setQueryData<ChatLive | null>(["chatLive", uid], (l) => (l ? { ...l, ask: null } : l));
       qc.setQueryData(["chat", uid], next);
     } catch (e) {
       nav.say(String(e));
@@ -139,16 +128,16 @@ function ConvThread({ uid }: { uid: string }) {
       setAnswering(false);
     }
   };
-  useAskNotice(uid, chat.data?.title ?? "", card, live);
   // ASK 卡比输入框高：正文底下让出卡片那么高，卡片出来时滚到底（不挡住回答）
   const [dock, setDock] = useState(0);
   const dockRef = useRef<ResizeObserver | null>(null);
-  const watchDock = (el: HTMLDivElement | null) => {
+  const watchDock = useCallback((el: HTMLDivElement | null) => {
     dockRef.current?.disconnect();
+    dockRef.current = null;
     if (!el) return;
     dockRef.current = new ResizeObserver(() => setDock(el.offsetHeight));
     dockRef.current.observe(el);
-  };
+  }, []);
   const cardKey = card ? JSON.stringify(card) : "";
   useEffect(() => {
     const el = scroller.current;
@@ -218,7 +207,6 @@ function ConvThread({ uid }: { uid: string }) {
                 msg={m}
                 conv={uid}
                 roles={rs}
-                fresh={false}
                 first={!c.skill && i === 0}
               />
             ),
@@ -227,11 +215,9 @@ function ConvThread({ uid }: { uid: string }) {
         </div>
       </div>
       <div className="composer-wrap" ref={watchDock}>
-        {card ? (
-          <AskPanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} />
-        ) : (
-          <Composer placeholder="接着问……" busy={busy || running} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} project={project} />
-        )}
+        {card && <AskPanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} />}
+        {/* 正等着的卡替掉输入框；停住的卡（这一回不在跑了）下面照常有输入框：直接发新消息，旧卡收掉 */}
+        {(!card || !running) && <Composer placeholder="接着问……" busy={busy || running || answering} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} project={project} />}
         <UsageLine conversation={uid} project={project} role={c.role} />
       </div>
     </div>
@@ -354,7 +340,7 @@ function ResearchStart({ question, onLinked }: { question: string; onLinked: (re
   const s = status.data;
   const missing = s ? s.keys.filter((k) => k.needed && !k.has).map((k) => k.label) : [];
   return (
-    <div className="qcard">
+    <div className="tint-card qcard">
       {s?.mock && <p className="mt-2 text-xs text-muted-foreground">模拟</p>}
       {s && !s.mock && missing.length > 0 && (
         <p className="mt-2 text-xs">

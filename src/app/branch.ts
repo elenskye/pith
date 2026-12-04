@@ -5,8 +5,8 @@ const r1 = (v: number) => Math.round(v * 10) / 10;
 const bx = (y: number) => 56 + 2.6 * Math.sin(y / 64);
 
 export type BranchNode = { y: number; kind: "g" | "i" | "new"; on?: boolean };
-export type BranchPath = { d: string; cls: string; delay: number; dur?: number };
-export type BranchDot = { cx: number; cy: number; on: boolean; delay: number };
+type BranchPath = { d: string; cls: string; delay: number; dur?: number };
+type BranchDot = { cx: number; cy: number; on: boolean; delay: number };
 
 /** 主枝从 y0 长到 y1；lead 是起头的延时，step 是一个节点接一个的间隔（秒） */
 export function branch(y0: number, y1: number, nodes: BranchNode[], { lead = 0.05, step = 0.055 } = {}) {

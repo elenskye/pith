@@ -33,6 +33,7 @@ impl Turn {
         Turn { calls: vec![(name.into(), input)], ..Default::default() }
     }
 
+    #[cfg(test)]
     pub fn calls(calls: Vec<(&str, Value)>) -> Turn {
         Turn { calls: calls.into_iter().map(|(n, v)| (n.to_string(), v)).collect(), ..Default::default() }
     }
@@ -52,6 +53,7 @@ pub struct MockModel {
 }
 
 impl MockModel {
+    #[cfg(test)]
     pub fn scripted(spec: &'static ModelSpec, turns: Vec<Turn>) -> MockModel {
         MockModel { spec, script: Mutex::new(turns.into()), brain: None, delay: Duration::ZERO, seen: Mutex::new(Vec::new()) }
     }
@@ -60,6 +62,7 @@ impl MockModel {
         MockModel { spec, script: Mutex::new(VecDeque::new()), brain: Some(brain), delay: Duration::ZERO, seen: Mutex::new(Vec::new()) }
     }
 
+    #[cfg(test)]
     pub fn requests(&self) -> Vec<Request> {
         self.seen.lock().map(|s| s.clone()).unwrap_or_default()
     }

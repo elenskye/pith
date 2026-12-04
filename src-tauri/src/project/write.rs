@@ -5,7 +5,8 @@
 //! - `write_file` 换掉已有的文件之前，这段对话里必须读过它、读过以后它没变（`read::Files::read_mark`）。
 //! - `write_patch` 一批要么全改、要么一处都不改：先在内存里全算好，再一起写（临时文件 + 改名，中途失败写回原样）。
 //!   找不到原文时给最像的几行和空白差异；有几处时列行号。宽松匹配（行尾空白、中英文标点）也必须唯一，结果里写明。
-//! - 改之前拍「之前」的快照（调用方给的 `before_change`），改了都能撤销。
+//!   文件是 CRLF 换行的，换进去的字也转成 CRLF。
+//! - 改之前拍「之前」的快照（调用方给的 `before_change`），改了都能撤销。换掉快照不拍的文件（被忽略的）时结果里说一句：撤销不回来。
 
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
@@ -91,7 +92,7 @@ impl Files {
         }
         if full
             .strip_prefix(folder)
-            .is_ok_and(|r| r.components().any(|c| c.as_os_str() == ".git"))
+            .is_ok_and(|r| r.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")))
         {
             return Err(
                 "不改 .git 里面的东西：提交用 bash_run 跑 `git add`、`git commit`。".into(),
@@ -103,6 +104,20 @@ impl Files {
 
 fn line_of(text: &str, byte: usize) -> usize {
     text[..byte].matches('\n').count() + 1
+}
+
+/// 换掉了快照不拍的文件：接在结果后面的一句
+pub fn unsnapped_note(f: &Files, changed: &[PathBuf]) -> String {
+    let names: Vec<String> = changed.iter().filter(|p| f.unsnapped(p)).map(|p| f.rel(p)).collect();
+    if names.is_empty() {
+        return String::new();
+    }
+    format!("\n（{} 不在快照里（被忽略的）：这次改动撤销不回来。）", names.join("、"))
+}
+
+/// 整份都是 CRLF 换行（没有单独的 LF）
+fn all_crlf(text: &str) -> bool {
+    text.contains("\r\n") && !text.replace("\r\n", "").contains('\n')
 }
 
 /// 改动处前后 3 行（带行号）
@@ -155,6 +170,7 @@ pub fn write_file(f: &Files, input: &Value, before_change: &dyn Fn()) -> Result<
             return Ok(format!("{rel} 本来就是这样，没有改。"));
         }
     }
+    let note = if existed { unsnapped_note(f, std::slice::from_ref(&path)) } else { String::new() };
     before_change();
     commit(
         f,
@@ -167,7 +183,7 @@ pub fn write_file(f: &Files, input: &Value, before_change: &dyn Fn()) -> Result<
     f.remember(&path, content.as_bytes());
     let lines = content.lines().count();
     Ok(if existed {
-        format!("{rel} 整个换了（{lines} 行）。")
+        format!("{rel} 整个换了（{lines} 行）。{note}")
     } else {
         format!("新建了 {rel}（{lines} 行）。")
     })
@@ -407,6 +423,14 @@ pub fn write_patch(f: &Files, input: &Value, before_change: &dyn Fn()) -> Result
                 if loose { "（宽松匹配）" } else { "" }
             ));
         }
+        // 文件是 CRLF 换行的：换进去的也用 CRLF（模型写的多半是 LF），不留下混着的换行
+        let fitted;
+        let new = if all_crlf(&staged[idx].2) && !all_crlf(new) && new.contains('\n') {
+            fitted = new.replace("\r\n", "\n").replace('\n', "\r\n");
+            fitted.as_str()
+        } else {
+            new
+        };
         let mut next = current.clone();
         for (s, e) in ranges.iter().rev() {
             next.replace_range(*s..*e, new);
@@ -422,7 +446,7 @@ pub fn write_patch(f: &Files, input: &Value, before_change: &dyn Fn()) -> Result
                 String::new()
             },
             if loose {
-                "（宽松匹配：忽略了行尾空白、中英文标点的差别）"
+                "（宽松匹配：忽略了行尾空白、中英文标点的差别；那一段整个换成了 new_text，标点照 new_text 的）"
             } else {
                 ""
             }
@@ -447,14 +471,16 @@ pub fn write_patch(f: &Files, input: &Value, before_change: &dyn Fn()) -> Result
     if !files.is_empty() {
         before_change();
     }
+    let changed: Vec<PathBuf> = files.iter().map(|(p, _, _)| p.clone()).collect();
     commit(f, files)?;
     for (path, _, _, after) in &staged {
         f.remember(path, after.as_bytes());
     }
     Ok(format!(
-        "改好了 {} 处：\n\n{}",
+        "改好了 {} 处：\n\n{}{}",
         edits.len(),
-        report.join("\n\n")
+        report.join("\n\n"),
+        unsnapped_note(f, &changed)
     ))
 }
 
@@ -489,47 +515,43 @@ pub fn place(
             n
         }
     };
-    let own =
-        source.filter(|s| f.folders.iter().any(|(r, w)| *w && s.starts_with(r)) && s.is_file());
+    // 换原文件也要过写的检查（能改的文件夹、不在 .git 里、「工」划的范围）：过不了的另存
+    let own = source.filter(|s| s.is_file() && f.resolve_write(&s.to_string_lossy()).is_ok_and(|p| p == **s));
     let mut targets: Vec<(PathBuf, bool)> = Vec::new();
+    // 不重名：这一批里已经有了（`disk`：或者盘上已经有了）就加「 (2)」
+    let unique = |mut p: PathBuf, targets: &[(PathBuf, bool)], disk: bool| -> PathBuf {
+        let (stem, dot) = {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            match name.rsplit_once('.') {
+                Some((a, b)) if !a.is_empty() => (a.to_string(), format!(".{b}")),
+                _ => (name, String::new()),
+            }
+        };
+        let mut n = 2;
+        while (disk && p.exists()) || targets.iter().any(|(t, _)| *t == p) {
+            p = p.with_file_name(format!("{stem} ({n}){dot}"));
+            n += 1;
+        }
+        p
+    };
     for o in outputs {
         let (path, replace) = match save_as {
             Some(raw) if outputs.len() == 1 => (f.resolve_write(raw)?, false),
             Some(raw) => (
-                f.resolve_write(&format!(
-                    "{}/{}",
-                    raw.trim_end_matches('/'),
-                    clean(&o.filename)
-                ))?,
+                unique(f.resolve_write(&format!("{}/{}", raw.trim_end_matches('/'), clean(&o.filename)))?, &targets, false),
                 false,
             ),
             None => match own {
                 Some(src) if outputs.len() == 1 && ext(src) == ext(Path::new(&o.filename)) => {
                     (src.to_path_buf(), true)
                 }
-                _ => {
-                    let mut p = f.resolve_write(&clean(&o.filename))?;
-                    let (stem, dot) = {
-                        let name = p
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        match name.rsplit_once('.') {
-                            Some((a, b)) if !a.is_empty() => (a.to_string(), format!(".{b}")),
-                            _ => (name, String::new()),
-                        }
-                    };
-                    let mut n = 2;
-                    while p.exists() || targets.iter().any(|(t, _)| *t == p) {
-                        p = p.with_file_name(format!("{stem} ({n}){dot}"));
-                        n += 1;
-                    }
-                    (p, false)
-                }
+                _ => (unique(f.resolve_write(&clean(&o.filename))?, &targets, true), false),
             },
         };
         targets.push((path, replace));
     }
+    let replaced: Vec<PathBuf> = targets.iter().filter(|(p, _)| p.exists()).map(|(p, _)| p.clone()).collect();
+    let note = unsnapped_note(f, &replaced);
     before_change();
     let files = targets
         .iter()
@@ -553,7 +575,7 @@ pub fn place(
             )
         })
         .collect();
-    Ok(format!("交回的文件写进了项目：\n{}", lines.join("\n")))
+    Ok(format!("交回的文件写进了项目：\n{}{note}", lines.join("\n")))
 }
 
 fn human(n: u64) -> String {
@@ -616,8 +638,14 @@ pub fn commit(f: &Files, files: Vec<(PathBuf, Option<Vec<u8>>, Vec<u8>)>) -> Res
         if let Err(e) = renamed {
             let mut stuck: Vec<String> = Vec::new();
             for (done, prior, _) in &files[..i] {
+                // 写回也走临时文件加改名：断在半路不留半份
                 let restored = match prior {
-                    Some(bytes) => std::fs::write(done, bytes),
+                    Some(bytes) => {
+                        let back = done.with_extension(format!("pith-{}.tmp", crate::common::new_uid().unwrap_or_else(|_| "back".into())));
+                        std::fs::write(&back, bytes).and_then(|_| std::fs::rename(&back, done)).inspect_err(|_| {
+                            let _ = std::fs::remove_file(&back);
+                        })
+                    }
                     None => std::fs::remove_file(done),
                 };
                 if restored.is_err() {
@@ -807,6 +835,47 @@ mod tests {
             .unwrap_err()
             .contains("只读")
         );
+    }
+
+    /// 审核 C1、C2、C4、C5
+    #[test]
+    fn unsnapped_files_crlf_names_and_big_files() {
+        let (_a, _b, f) = project("w6");
+        let none = || {};
+        // C1：换掉被忽略的文件，结果里说撤销不回来；新建的、拍得到的不说
+        std::fs::write(f.root.join(".gitignore"), ".env\nout/\n").unwrap();
+        std::fs::write(f.root.join(".env"), "A=1\n").unwrap();
+        crate::project::read::read_file(&f, &json!({ "path": ".env" })).unwrap();
+        let out = write_file(&f, &json!({ "path": ".env", "content": "A=2\n" }), &none).unwrap();
+        assert!(out.contains("不在快照里"), "{out}");
+        std::fs::create_dir_all(f.root.join("out")).unwrap();
+        std::fs::write(f.root.join("out/r.md"), "old\n").unwrap();
+        let out = write_patch(&f, &json!({ "edits": [edit("out/r.md", "old", "new")] }), &none).unwrap();
+        assert!(out.contains("不在快照里"), "{out}");
+        let out = write_file(&f, &json!({ "path": "plain.md", "content": "x" }), &none).unwrap();
+        assert!(!out.contains("不在快照里"));
+        // C2：CRLF 的文件换进去的也是 CRLF
+        std::fs::write(f.root.join("w.txt"), "one\r\ntwo\r\nthree\r\n").unwrap();
+        write_patch(&f, &json!({ "edits": [edit("w.txt", "two", "TWO\nmore")] }), &none).unwrap();
+        assert_eq!(std::fs::read(f.root.join("w.txt")).unwrap(), b"one\r\nTWO\r\nmore\r\nthree\r\n");
+        // C5：`.GIT` 也不让写
+        assert!(f.resolve_write(".GIT/hooks/pre-commit").unwrap_err().contains(".git"));
+        // C5：超过 8 MB 的读过也记一笔，之后能换掉
+        let big = f.root.join("big.log");
+        std::fs::write(&big, "x\n".repeat(5 * 1024 * 1024)).unwrap();
+        crate::project::read::read_file(&f, &json!({ "path": "big.log", "line_count": 2 })).unwrap();
+        write_file(&f, &json!({ "path": "big.log", "content": "small\n" }), &none).unwrap();
+        assert_eq!(std::fs::read_to_string(&big).unwrap(), "small\n");
+        // C4：一次交回几份同名的不互相盖掉；「工」不能经引擎换掉划给它以外的原文件
+        let out = |name: &str, bytes: &[u8]| crate::engines::Output { filename: name.into(), mime_type: "application/pdf".into(), bytes: bytes.to_vec() };
+        place(&f, &[out("p.pdf", b"1"), out("p.pdf", b"2")], None, Some("parts"), &none).unwrap();
+        assert_eq!(std::fs::read(f.root.join("parts/p.pdf")).unwrap(), b"1");
+        assert_eq!(std::fs::read(f.root.join("parts/p (2).pdf")).unwrap(), b"2");
+        std::fs::create_dir_all(f.root.join("mine")).unwrap();
+        std::fs::write(f.root.join("src.docx"), "orig").unwrap();
+        let crew = f.with_only(vec![f.root.join("mine")]);
+        let _ = place(&crew, &[out("src.docx", b"new")], Some(&f.root.join("src.docx")), None, &none);
+        assert_eq!(std::fs::read(f.root.join("src.docx")).unwrap(), b"orig");
     }
 
     #[test]

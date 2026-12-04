@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::common::err;
 use crate::kb::passages::{self, Passage};
-use crate::kb::retrieve;
+use crate::kb::{Borrowed, retrieve};
 use crate::local::LocalModels;
 use crate::paths::DataPaths;
 use crate::project::store::Project;
@@ -119,11 +119,9 @@ pub fn main() -> i32 {
         now: crate::text::now_iso(),
     };
     let out = run(&args, &ctx);
-    if out.code == 0 {
-        println!("{}", out.text);
-    } else {
-        eprintln!("{}", out.text);
-    }
+    // 管道那头关了（`pith kb find … | head`）不算出错：`println!` 这时会 panic
+    use std::io::Write;
+    let _ = if out.code == 0 { writeln!(std::io::stdout(), "{}", out.text) } else { writeln!(std::io::stderr(), "{}", out.text) };
     out.code
 }
 
@@ -212,17 +210,20 @@ pub fn open_readonly(paths: &DataPaths) -> Result<Connection, String> {
     Ok(c)
 }
 
-/// 当前文件夹属于哪个项目：往上找 `.pith/project.json`；找不到对库里记的文件夹（最长的那个）
+/// 当前文件夹属于哪个项目：往上找 `.pith/project.json`；找不到对库里记的文件夹（最长的那个）。
+/// `.pith/project.json` 是文件夹里的一个文件，谁都能写（复制来的、解压来的、别人给的）：只有它所在的文件夹
+/// 就是库里记的这个项目的文件夹（主文件夹或挂的）才认，不然抄一个 uid 就能读到那个项目引用的知识库
 pub fn which_project(c: &Connection, cwd: &Path) -> Result<Option<Project>, String> {
     let here = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let real = |s: &str| std::fs::canonicalize(s).unwrap_or_else(|_| PathBuf::from(s));
     for dir in here.ancestors() {
         if let Some(uid) = crate::project::init::read_marker(dir)
             && let Some(p) = crate::project::store::find(c, &uid)?
+            && std::iter::once(&p.root).chain(p.folders.iter().map(|f| &f.path)).any(|f| real(f) == dir)
         {
             return Ok(Some(p));
         }
     }
-    let real = |s: &str| std::fs::canonicalize(s).unwrap_or_else(|_| PathBuf::from(s));
     let mut best: Option<(usize, Project)> = None;
     for p in crate::project::store::list(c)? {
         for f in std::iter::once(p.root.clone()).chain(p.folders.iter().map(|f| f.path.clone())) {
@@ -277,6 +278,26 @@ fn safe_name(s: &str) -> String {
     let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
     let t: String = t.chars().take(80).collect();
     if t.is_empty() { "material".into() } else { t }
+}
+
+/// 检索结果里给外面看的一条
+struct Shown<'h> {
+    passage: &'h Passage,
+    source: &'h retrieve::Source,
+    pair: Vec<&'h Passage>,
+    pair_source: Option<&'h retrieve::Source>,
+    score: Option<f32>,
+}
+
+/// 只给范围（项目引用的库）里的：检索在译本里找到一段时会把主的换成原著那一段，原著可能不在范围里。
+/// 主的在范围外、对照的在范围里：给对照的那一段；都不在：这一条不给。对照的也只留范围里的
+fn in_scope<'h>(h: &'h retrieve::Hit, scope: &[i64]) -> Option<Shown<'h>> {
+    let pair: Vec<&Passage> = h.pair.iter().filter(|p| scope.contains(&p.material_id)).collect();
+    if scope.contains(&h.passage.material_id) {
+        return Some(Shown { passage: &h.passage, source: &h.source, pair_source: h.pair_source.as_ref().filter(|_| !pair.is_empty()), pair, score: h.score });
+    }
+    let first = *pair.first()?;
+    Some(Shown { passage: first, source: h.pair_source.as_ref()?, pair: Vec::new(), pair_source: None, score: h.score })
 }
 
 fn passage_json(p: &Passage) -> Value {
@@ -357,23 +378,22 @@ impl Scope<'_> {
             _ => "只按词找",
         };
         let note = found.note.clone().map(|n| n.replace("kb_read", "pith kb read")).unwrap_or_default();
-        let mut text = if found.hits.is_empty() {
+        let shown: Vec<Shown> = found.hits.iter().filter_map(|h| in_scope(h, &scope)).collect();
+        let mut text = if shown.is_empty() {
             format!("在{}里没找到和「{q}」有关的段落（{how}）。换个说法再找，或者 pith kb list --kb 库名 看有哪些材料。", names.join(""))
         } else {
-            format!("在{}里找「{q}」：{} 段（{how}）。", names.join(""), found.hits.len())
+            format!("在{}里找「{q}」：{} 段（{how}）。", names.join(""), shown.len())
         };
         if !note.is_empty() {
             text.push_str(&format!("\n（{note}）"));
         }
         let mut hits = Vec::new();
-        for h in &found.hits {
+        for h in &shown {
             let unit = if h.passage.unit_label.is_empty() || h.passage.key.is_empty() { String::new() } else { format!(" · {}", h.passage.unit_label) };
-            text.push_str(&format!("\n\n[P{}] {} · M{} · {}{unit}\n{}", h.passage.id, retrieve::title_line(&h.source), h.source.id, retrieve::locator(&h.passage), clip(&h.passage.text, h.passage.id)));
-            // 对照译文只给在范围里的
-            let pair: Vec<&Passage> = h.pair.iter().filter(|p| scope.contains(&p.material_id)).collect();
-            if let (Some(first), Some(ps)) = (pair.first(), h.pair_source.as_ref().filter(|_| !pair.is_empty())) {
-                let handles = pair.iter().map(|p| format!("P{}", p.id)).collect::<Vec<_>>().join(", ");
-                let body = pair.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
+            text.push_str(&format!("\n\n[P{}] {} · M{} · {}{unit}\n{}", h.passage.id, retrieve::title_line(h.source), h.source.id, retrieve::locator(h.passage), clip(&h.passage.text, h.passage.id)));
+            if let (Some(first), Some(ps)) = (h.pair.first(), h.pair_source.filter(|_| !h.pair.is_empty())) {
+                let handles = h.pair.iter().map(|p| format!("P{}", p.id)).collect::<Vec<_>>().join(", ");
+                let body = h.pair.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
                 text.push_str(&format!("\n  对照 [{handles}] 《{}》 {}：{}", ps.title, retrieve::locator(first), clip(&body, first.id)));
             }
             hits.push(json!({
@@ -381,15 +401,15 @@ impl Scope<'_> {
                 "material": format!("M{}", h.source.id),
                 "title": h.source.title,
                 "sub": h.source.sub,
-                "locator": retrieve::locator(&h.passage),
+                "locator": retrieve::locator(h.passage),
                 "unit": h.passage.unit_label,
                 "page": h.passage.page,
                 "text": h.passage.text,
                 "score": h.score,
-                "pair": pair.iter().map(|p| passage_json(p)).collect::<Vec<_>>(),
+                "pair": h.pair.iter().map(|p| passage_json(p)).collect::<Vec<_>>(),
             }));
         }
-        if !found.hits.is_empty() {
+        if !shown.is_empty() {
             text.push_str("\n\n（引用时在句子后面写编号，如 [P123]；上下文用 pith kb read P123。）");
         }
         Ok((text, json!({ "query": q, "mode": found.mode, "reranked": found.reranked, "note": found.note, "hits": hits })))
@@ -472,12 +492,15 @@ impl Scope<'_> {
         let root = PathBuf::from(&self.project.root);
         let dir = root.join("materials");
         std::fs::create_dir_all(&dir).map_err(|e| format!("建不了 materials/：{e}"))?;
+        if crate::project::real_inside(&root, &dir).is_none() {
+            return Err("materials/ 指到项目外面了，不往里放。".into());
+        }
         let (rel, how) = match original.filter(|(p, _)| p.is_file()) {
             Some((from, name)) => {
                 let name = format!("M{}-{}", src.id, safe_name(&name));
                 let sha = sha_file(&from)?;
                 let to = free_or_same(&dir, &name, |p| sha_file(p).is_ok_and(|s| s == sha));
-                if !to.exists() {
+                if std::fs::symlink_metadata(&to).is_err() {
                     clone(&from, &to)?;
                 }
                 (format!("materials/{}", to.file_name().unwrap_or_default().to_string_lossy()), "clone")
@@ -486,7 +509,7 @@ impl Scope<'_> {
                 let body = whole_text(self.c, &src)?;
                 let name = format!("M{}-{}.md", src.id, safe_name(&src.title));
                 let to = free_or_same(&dir, &name, |p| std::fs::read_to_string(p).is_ok_and(|t| t == body));
-                if !to.exists() {
+                if std::fs::symlink_metadata(&to).is_err() {
                     std::fs::write(&to, &body).map_err(|e| format!("写不了 materials/：{e}"))?;
                 }
                 (format!("materials/{}", to.file_name().unwrap_or_default().to_string_lossy()), "text")
@@ -598,13 +621,16 @@ fn plain_reference(csl: &Value) -> String {
 }
 
 fn sha_file(p: &Path) -> Result<String, String> {
-    std::fs::read(p).map(|b| zotero_import::util::sha256_hex(&b)).map_err(|e| format!("读不了原件：{e}"))
+    crate::kb::files::sha_file(p).map_err(|e| format!("读不了原件：{e}"))
 }
 
 /// `dir/name`：已经有一样的就是它，不一样就换「名字-2」
 fn free_or_same(dir: &Path, name: &str, same: impl Fn(&Path) -> bool) -> PathBuf {
+    // 软链接不算「一样的」，也不往它指的地方写（它可能指到项目外面）
+    let free = |p: &Path| std::fs::symlink_metadata(p).is_err();
+    let ours = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) && same(p);
     let first = dir.join(name);
-    if !first.exists() || same(&first) {
+    if free(&first) || ours(&first) {
         return first;
     }
     let p = Path::new(name);
@@ -612,7 +638,7 @@ fn free_or_same(dir: &Path, name: &str, same: impl Fn(&Path) -> bool) -> PathBuf
     let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     for i in 2.. {
         let x = dir.join(format!("{stem}-{i}{ext}"));
-        if !x.exists() || same(&x) {
+        if free(&x) || ours(&x) {
             return x;
         }
     }
@@ -632,15 +658,6 @@ fn clone(from: &Path, to: &Path) -> Result<(), String> {
         let _ = std::fs::set_permissions(to, perm);
     }
     Ok(())
-}
-
-/// 借出这一个连接（`retrieve::search` 要一个 `Db`）
-struct Borrowed<'a>(&'a Connection);
-
-impl crate::kb::Db for Borrowed<'_> {
-    fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
-        f(self.0)
-    }
 }
 
 #[cfg(test)]

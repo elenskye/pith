@@ -17,7 +17,8 @@
 //! ```
 //!
 //! 整份先在内存里算好、校验完再一起写（`write::commit`）；找不到上下文一处都不改，报是哪个文件的哪一段。
-//! 匹配先精确、再忽略行尾空白、再忽略两头空白。删的文件快照里要有（撤销得回来）；快照不拍的不删。
+//! 匹配先精确、再忽略行尾空白、再忽略两头空白。每一行的换行照原来的（CRLF 的还是 CRLF，混着的不整份改）。
+//! 删的文件快照里要有（撤销得回来）；快照不拍的不删。要删的先改个名字放着，别的都写成了才真删，写不成就改回来。
 
 use std::path::PathBuf;
 
@@ -272,9 +273,22 @@ fn reindent(old: &[String], original: &[String], new: &[String]) -> Vec<String> 
 /// 把一个文件按段改好（内存里）。
 fn apply_chunks(path: &str, text: &str, chunks: &[Chunk]) -> Result<String, String> {
     let trailing = text.ends_with('\n');
-    // 原来是 CRLF 的照样写 CRLF（`lines()` 去掉了 \r）。
-    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    // 每一行记着自己的换行：CRLF 的照样 CRLF，混着的各是各的；新加的行跟它换掉的那一行（没有就跟多数）
+    let mut lines: Vec<String> = Vec::new();
+    let mut ends: Vec<&str> = Vec::new();
+    for piece in text.split_inclusive('\n') {
+        let (line, end) = match piece.strip_suffix("\r\n") {
+            Some(l) => (l, "\r\n"),
+            None => match piece.strip_suffix('\n') {
+                Some(l) => (l, "\n"),
+                None => (piece, ""),
+            },
+        };
+        lines.push(line.to_string());
+        ends.push(end);
+    }
+    let crlf = ends.iter().filter(|e| **e == "\r\n").count();
+    let eol = if crlf > 0 && crlf * 2 >= ends.iter().filter(|e| !e.is_empty()).count() { "\r\n" } else { "\n" };
     let mut cursor = 0usize;
     let mut edits: Vec<(usize, usize, Vec<String>)> = Vec::new();
     for (n, c) in chunks.iter().enumerate() {
@@ -300,12 +314,23 @@ fn apply_chunks(path: &str, text: &str, chunks: &[Chunk]) -> Result<String, Stri
     }
     edits.sort_by_key(|e| e.0);
     for (at, len, new) in edits.into_iter().rev() {
+        // 第 k 行跟换掉的那一段的第 k 行（多出来的跟最后一行）；换掉的是空段就跟后面那一行
+        let own = |k: usize| -> &str {
+            let i = if len > 0 { at + k.min(len - 1) } else { at };
+            ends.get(i).copied().filter(|e| !e.is_empty()).unwrap_or(eol)
+        };
+        let fitted: Vec<&str> = (0..new.len()).map(own).collect();
+        ends.splice(at..at + len, fitted);
         lines.splice(at..at + len, new);
     }
-    let mut out = lines.join(eol);
-    // 原来以换行结尾（或者是空文件）就照样以换行结尾；原来没有就不加。
-    if (trailing || text.is_empty()) && !lines.is_empty() {
-        out.push_str(eol);
+    let mut out = String::with_capacity(text.len());
+    let last = lines.len().saturating_sub(1);
+    for (i, (line, end)) in lines.iter().zip(&ends).enumerate() {
+        out.push_str(line);
+        // 原来以换行结尾（或者是空文件）就照样以换行结尾；原来没有就不加。
+        if i < last || trailing || text.is_empty() {
+            out.push_str(if end.is_empty() { eol } else { end });
+        }
     }
     Ok(out)
 }
@@ -316,6 +341,8 @@ pub fn apply_patch(f: &Files, input: &Value, before_change: &dyn Fn()) -> Result
     let ops = parse(text)?;
     // 每个文件：真身、显示路径、原来的（没有为空）、改成的（删掉为空）
     let mut staged: Vec<(PathBuf, String, Option<String>, Option<String>)> = Vec::new();
+    // 要删的不是文字的文件：原来的字节（写不成时照这个写回去）
+    let mut raw: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let read = |p: &PathBuf, rel: &str| -> Result<Option<String>, String> {
         match std::fs::read(p) {
             Ok(b) => String::from_utf8(b)
@@ -331,6 +358,12 @@ pub fn apply_patch(f: &Files, input: &Value, before_change: &dyn Fn()) -> Result
             Op::Add { path, content } => {
                 let file = resolve(path)?;
                 let rel = f.rel(&file);
+                // 这份补丁前面刚删掉的：先删再建，就是整个换掉
+                if let Some(i) = staged.iter().position(|(p, _, _, after)| *p == file && after.is_none()) {
+                    report.push(format!("重建 {rel}（{} 行）", content.lines().count()));
+                    staged[i].3 = Some(content.clone());
+                    continue;
+                }
                 if staged.iter().any(|(p, ..)| *p == file) || file.exists() {
                     return Err(format!(
                         "{rel} 已经有了：改它用 *** Update File。一处都没改。"
@@ -342,19 +375,33 @@ pub fn apply_patch(f: &Files, input: &Value, before_change: &dyn Fn()) -> Result
             Op::Delete { path } => {
                 let file = resolve(path)?;
                 let rel = f.rel(&file);
-                if f.folders
-                    .iter()
-                    .find(|(r, _)| file.starts_with(r))
-                    .is_some_and(|(r, _)| super::undo::ignored(r, &file))
-                {
+                if f.unsnapped(&file) {
                     return Err(format!(
                         "{rel} 快照不拍（.gitignore 里的），删了撤销不回来：要删用 bash_run（会先问站主）。一处都没改。"
                     ));
                 }
-                let before = read(&file, &rel)?
-                    .ok_or_else(|| format!("{rel} 不存在，删不了。一处都没改。"))?;
+                // 这份补丁前面建的、改的：按那时的算；不然读盘上的（不是文字的也能删）
+                let before = match staged.iter().position(|(p, ..)| *p == file) {
+                    Some(i) => {
+                        let (_, _, before, after) = staged.remove(i);
+                        if after.is_none() {
+                            return Err(format!("{rel} 在这份补丁里已经删过了。一处都没改。"));
+                        }
+                        before
+                    }
+                    None => {
+                        let bytes = std::fs::read(&file).map_err(|_| format!("{rel} 不存在，删不了。一处都没改。"))?;
+                        let text = String::from_utf8_lossy(&bytes).into_owned();
+                        if text.as_bytes() != bytes {
+                            raw.push((file.clone(), bytes));
+                        }
+                        Some(text)
+                    }
+                };
                 report.push(format!("删掉 {rel}"));
-                staged.push((file, rel, Some(before), None));
+                if before.is_some() {
+                    staged.push((file, rel, before, None));
+                }
             }
             Op::Update {
                 path,
@@ -404,30 +451,47 @@ pub fn apply_patch(f: &Files, input: &Value, before_change: &dyn Fn()) -> Result
                 .as_ref()
                 .filter(|a| Some(*a) != before.as_ref())
                 .map(|a| {
-                    (
-                        p.clone(),
-                        before.clone().map(String::into_bytes),
-                        a.clone().into_bytes(),
-                    )
+                    let prior = raw.iter().find(|(r, _)| r == p).map(|(_, b)| b.clone()).or_else(|| before.clone().map(String::into_bytes));
+                    (p.clone(), prior, a.clone().into_bytes())
                 })
         })
         .collect();
     if staged.iter().any(|(_, _, b, a)| b != a) {
         before_change();
     }
-    super::write::commit(f, writes)?;
-    for (p, rel, _, after) in &staged {
-        if after.is_none() {
-            std::fs::remove_file(p)
-                .map_err(|e| format!("删不掉 {rel}：{e}（前面的改动已经写了）。"))?;
+    let note = super::write::unsnapped_note(f, &writes.iter().filter(|(_, prior, _)| prior.is_some()).map(|(p, _, _)| p.clone()).collect::<Vec<_>>());
+    // 要删的先改名放着：别的都写成了才真删；哪一步不成就改回来，一处都不改
+    let mut parked: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let unpark = |parked: &[(PathBuf, PathBuf)]| {
+        for (from, to) in parked.iter().rev() {
+            let _ = std::fs::rename(to, from);
         }
+    };
+    for (p, rel, _, after) in &staged {
+        if after.is_some() {
+            continue;
+        }
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let to = p.with_file_name(format!(".{name}.pith-{}.tmp", crate::common::new_uid().unwrap_or_else(|_| "del".into())));
+        if let Err(e) = std::fs::rename(p, &to) {
+            unpark(&parked);
+            return Err(format!("删不掉 {rel}：{e}。一处都没改。"));
+        }
+        parked.push((p.clone(), to));
+    }
+    if let Err(e) = super::write::commit(f, writes) {
+        unpark(&parked);
+        return Err(e);
+    }
+    for (_, to) in &parked {
+        let _ = std::fs::remove_file(to);
     }
     for (p, _, _, after) in &staged {
         if let Some(a) = after {
             f.remember(p, a.as_bytes());
         }
     }
-    Ok(format!("补丁打好了：\n{}", report.join("\n")))
+    Ok(format!("补丁打好了：\n{}{note}", report.join("\n")))
 }
 
 #[cfg(test)]
@@ -484,6 +548,35 @@ mod tests {
             apply_chunks("a.py", "def f():\n    return 1\n", &[chunk]).unwrap(),
             "def f():\n    return 2\n    # done\n"
         );
+    }
+
+    /// 审核 C3：混着的换行各行照旧；二进制的能删；先删再建同一个就是换掉；写不成时删的也不删
+    #[test]
+    fn line_endings_binary_deletes_and_failed_writes() {
+        let (_d, f) = files("v4a3");
+        put(&f, "mixed.txt", "a\r\nb\nc\r\n");
+        apply_patch(&f, &json!({ "patch": "*** Begin Patch\n*** Update File: mixed.txt\n a\n-b\n+B\n c\n*** End Patch" }), &|| {}).unwrap();
+        assert_eq!(get(&f, "mixed.txt"), "a\r\nB\nc\r\n");
+        put(&f, "crlf.txt", "x\r\ny\r\n");
+        apply_patch(&f, &json!({ "patch": "*** Begin Patch\n*** Update File: crlf.txt\n x\n+new\n y\n*** End Patch" }), &|| {}).unwrap();
+        assert_eq!(get(&f, "crlf.txt"), "x\r\nnew\r\ny\r\n");
+        std::fs::write(f.root.join("img.bin"), [0u8, 159, 146, 150, 0]).unwrap();
+        apply_patch(&f, &json!({ "patch": "*** Begin Patch\n*** Delete File: img.bin\n*** End Patch" }), &|| {}).unwrap();
+        assert!(!f.root.join("img.bin").exists());
+        put(&f, "r.md", "old\n");
+        apply_patch(&f, &json!({ "patch": "*** Begin Patch\n*** Delete File: r.md\n*** Add File: r.md\n+new\n*** End Patch" }), &|| {}).unwrap();
+        assert_eq!(get(&f, "r.md"), "new\n");
+        // 写到一半失败：删的那份还在，改的写回原样
+        put(&f, "gone.txt", "keep\n");
+        put(&f, "u.txt", "u\n");
+        put(&f, "v.txt", "v\n");
+        crate::project::write::FAIL_RENAME_AT.with(|x| x.set(Some(1)));
+        let err = apply_patch(&f, &json!({ "patch": "*** Begin Patch\n*** Delete File: gone.txt\n*** Update File: u.txt\n-u\n+U\n*** Update File: v.txt\n-v\n+V\n*** End Patch" }), &|| {});
+        crate::project::write::FAIL_RENAME_AT.with(|x| x.set(None));
+        assert!(err.is_err());
+        assert_eq!((get(&f, "gone.txt"), get(&f, "u.txt"), get(&f, "v.txt")), ("keep\n".into(), "u\n".into(), "v\n".into()));
+        let leftovers: Vec<_> = std::fs::read_dir(&f.root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".pith-")).collect();
+        assert!(leftovers.is_empty(), "没留临时文件");
     }
 
     #[test]

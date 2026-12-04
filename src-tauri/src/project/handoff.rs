@@ -76,27 +76,12 @@ pub fn next_number(c: &Connection, project: &str, root: &Path) -> Result<i64, St
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let digits: String = name.chars().take_while(char::is_ascii_digit).collect();
-            digits.parse::<i64>().ok()
+            // 不像编号的一长串数字不算（也免得加一溢出）
+            digits.parse::<i64>().ok().filter(|n| *n < 1_000_000)
         })
         .max()
         .unwrap_or(0);
     Ok(in_db.max(on_disk) + 1)
-}
-
-/// 只读的 git（不写锁）：成功时交回去掉首尾空白的输出
-pub fn git(root: &Path, args: &[&str]) -> Option<String> {
-    if !root.join(".git").exists() {
-        return None;
-    }
-    std::process::Command::new("git")
-        .args(args)
-        .current_dir(root)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
 fn str_of<'a>(input: &'a Value, k: &str) -> &'a str {
@@ -106,25 +91,48 @@ fn str_of<'a>(input: &'a Value, k: &str) -> &'a str {
 /// 字符串或字符串数组 → 几行（`numbered`：1. 2. 3.；不然 - ）
 fn lines_of(input: &Value, k: &str, numbered: bool) -> String {
     let items: Vec<String> = match input.get(k) {
-        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect(),
+        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(|s| strip_marker(s, numbered)).filter(|s| !s.is_empty()).map(str::to_string).collect(),
         Some(Value::String(s)) if !s.trim().is_empty() => {
             let s = s.trim();
             // 一段话原样；一行一条的照样编号
             if !s.contains('\n') {
-                return if numbered { format!("1. {s}") } else { s.to_string() };
+                return if numbered { format!("1. {}", strip_marker(s, true)) } else { s.to_string() };
             }
-            s.lines().map(|l| l.trim().trim_start_matches(['-', '*']).trim().to_string()).filter(|l| !l.is_empty()).collect()
+            s.lines().map(|l| strip_marker(l, numbered).to_string()).filter(|l| !l.is_empty()).collect()
         }
         _ => vec![],
     };
     items.iter().enumerate().map(|(i, s)| if numbered { format!("{}. {s}", i + 1) } else { format!("- {s}") }).collect::<Vec<_>>().join("\n")
 }
 
-/// 模型把 read_file 的行号一起抄进来了（大半行是「   12\t…」）
+/// 一行开头的列表记号去掉：`- `、`* `、`+ `（记号后面要有空格，`**粗体**` 不动）；`numbered` 时已经写好的「1. 」「2) 」「3、」也去掉，免得再编一次号
+fn strip_marker(line: &str, numbered: bool) -> &str {
+    let l = line.trim();
+    for m in ["- ", "* ", "+ "] {
+        if let Some(rest) = l.strip_prefix(m) {
+            return rest.trim();
+        }
+    }
+    if numbered {
+        let digits = l.chars().take_while(char::is_ascii_digit).count();
+        if (1..=3).contains(&digits) {
+            let rest = &l[digits..];
+            for m in [". ", ") ", "、", "．"] {
+                if let Some(r) = rest.strip_prefix(m) {
+                    return r.trim();
+                }
+            }
+        }
+    }
+    l
+}
+
+/// 模型把 read_file 的行号一起抄进来了：大半行是「   12\t…」，而且号是一行接一行往上数的（表格里碰巧第一列是数字的不算）
 fn has_line_numbers(text: &str) -> bool {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let numbered = lines.iter().filter(|l| l.split_once('\t').is_some_and(|(n, _)| !n.trim().is_empty() && n.trim().chars().all(|c| c.is_ascii_digit()))).count();
-    lines.len() >= 2 && numbered * 2 > lines.len()
+    let numbers: Vec<u64> = lines.iter().filter_map(|l| l.split_once('\t').and_then(|(n, _)| n.trim().parse().ok())).collect();
+    let in_a_row = numbers.windows(2).filter(|w| w[1] > w[0] && w[1] - w[0] <= 2).count();
+    lines.len() >= 2 && numbers.len() * 2 > lines.len() && (in_a_row + 1) * 2 > lines.len()
 }
 
 /// 原子地写：同一个文件夹里先写临时文件，再改名换上
@@ -146,12 +154,17 @@ const PITH_LONG: &str = "## 查站主的知识库\n\n这台机器上有 `pith` �
 /// `skills/pith/SKILL.md` 没有就写上（`skills/` 得是项目里真的文件夹）。写了是 true
 pub fn add_skill(root: &Path) -> bool {
     let skills = root.join("skills");
-    let real = std::fs::symlink_metadata(&skills).is_ok_and(|m| m.is_dir());
-    let at = skills.join("pith/SKILL.md");
-    if !real || std::fs::symlink_metadata(&at).is_ok() {
+    let real = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    let dir = skills.join("pith");
+    let at = dir.join("SKILL.md");
+    if !real(&skills) || std::fs::symlink_metadata(&at).is_ok() {
         return false;
     }
-    std::fs::create_dir_all(skills.join("pith")).is_ok() && std::fs::write(&at, crate::cli::SKILL).is_ok()
+    // `skills/pith` 也得是真的文件夹（是软链接就不往里写）；已经有同名的不换
+    if std::fs::symlink_metadata(&dir).is_err() && std::fs::create_dir(&dir).is_err() {
+        return false;
+    }
+    real(&dir) && std::fs::OpenOptions::new().write(true).create_new(true).open(&at).and_then(|mut f| std::io::Write::write_all(&mut f, crate::cli::SKILL.as_bytes())).is_ok()
 }
 
 /// `handoff_write`：写交接单、换 `HANDOFF.md`、记一笔
@@ -225,28 +238,39 @@ pub fn write(c: &Connection, p: &Project, files: &Files, input: &Value, now: &st
     let text = super::init::render(TASK, &vars);
 
     let task_dir = root.join(&dir);
-    std::fs::create_dir_all(task_dir.parent().unwrap_or(&root)).map_err(|e| format!("建不了 tasks/：{e}"))?;
-    std::fs::create_dir(&task_dir).map_err(|e| format!("建不了 {dir}：{e}"))?;
-    if let Err(e) = std::fs::write(task_dir.join("TASK.md"), &text) {
-        let _ = std::fs::remove_dir_all(&task_dir);
-        return Err(format!("写不进 {dir}/TASK.md：{e}"));
+    let tasks_dir = root.join("tasks");
+    std::fs::create_dir_all(&tasks_dir).map_err(|e| format!("建不了 tasks/：{e}"))?;
+    // `tasks` 是指到项目外面的软链接：不往里写
+    if super::real_inside(&root, &tasks_dir).is_none() {
+        return Err("tasks/ 指到项目外面了，不往里写交接单。".into());
     }
+    let base = super::git::read(&root, &["rev-parse", "HEAD"]).filter(|h| !h.is_empty());
+    let project = project_id(c, &p.uid)?;
+    std::fs::create_dir(&task_dir).map_err(|e| format!("建不了 {dir}：{e}"))?;
+    // 从这里起哪一步不成，前面做了的都退回去：文件夹删掉、库里那一笔不留、HANDOFF.md 不动
+    let undo = |e: String| {
+        let _ = std::fs::remove_dir_all(&task_dir);
+        e
+    };
+    std::fs::write(task_dir.join("TASK.md"), &text).map_err(|e| undo(format!("写不进 {dir}/TASK.md：{e}")))?;
+    c.execute(
+        "INSERT INTO project_tasks (project_id, number, title, dir, base_commit, handed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![project, number, title, dir, base, now],
+    )
+    .map_err(|e| undo(err(e)))?;
     if let Some(path) = &handoff {
         let body = if new_handoff.ends_with('\n') { new_handoff.to_string() } else { format!("{new_handoff}\n") };
-        if let Err(e) = write_atomic(path, &body) {
-            let _ = std::fs::remove_dir_all(&task_dir);
-            return Err(e);
+        // 换之前再看一眼：读过以后到现在没变（前面建文件夹、记库隔了一小会儿）
+        let still = !exists || files.read_mark(path).is_some_and(|m| Mark::now(path).as_ref() == Some(&m));
+        let done = if still { write_atomic(path, &body) } else { Err("HANDOFF.md 在你读过以后变了：再读一遍，照现在的样子改。".into()) };
+        if let Err(e) = done {
+            let _ = c.execute("DELETE FROM project_tasks WHERE project_id = ?1 AND number = ?2", params![project, number]);
+            return Err(undo(e));
         }
         if let Ok(real) = path.canonicalize() {
             files.remember(&real, body.as_bytes());
         }
     }
-    let base = git(&root, &["rev-parse", "HEAD"]).filter(|h| !h.is_empty());
-    c.execute(
-        "INSERT INTO project_tasks (project_id, number, title, dir, base_commit, handed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![project_id(c, &p.uid)?, number, title, dir, base, now],
-    )
-    .map_err(err)?;
 
     let skill_said = if skill_added { "；补上了 skills/pith/SKILL.md（外面的 Agent 查知识库的用法）" } else { "" };
     let handoff_said = match (&handoff, exists) {
@@ -266,9 +290,11 @@ pub fn write(c: &Connection, p: &Project, files: &Files, input: &Value, now: &st
     })
 }
 
-/// 读一个文件给模型看（太长截断、写明）
-fn show(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
+/// 读项目里的一个文件给模型看（太长截断、写明）。不在是 None；软链接指到项目外面的不读，写一句
+fn show(root: &Path, path: &Path) -> Option<String> {
+    std::fs::symlink_metadata(path).ok()?;
+    let Some(real) = super::real_inside(root, path) else { return Some(OUTSIDE.into()) };
+    let bytes = std::fs::read(real).ok()?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
     if text.len() <= SHOW_MAX {
         return Some(text);
@@ -279,6 +305,8 @@ fn show(path: &Path) -> Option<String> {
     }
     Some(format!("{}\n（后面还有 {} KB 没显示；要看用 read_file）", &text[..cut], (text.len() - cut).div_ceil(1024)))
 }
+
+const OUTSIDE: &str = "（这是一个指到项目外面的软链接，没读。）";
 
 fn first_lines(text: &str, n: usize) -> String {
     let total = text.lines().count();
@@ -300,9 +328,24 @@ fn report_kb(c: &Connection, p: &Project, now: &str) -> Result<(String, String),
     Ok((uid, crate::kb::store::INBOX.into()))
 }
 
-/// `takeover_read`：把交回来的一起交给模型；`REPORT.md` 种进知识库。交回（给模型看的文字和卡, 种了没有）
-pub fn take(c: &Connection, data: &Path, p: &Project, files: &Files, input: &Value, now: &str) -> Result<(Said, bool), String> {
-    let root = files.root.clone();
+/// 接回的第一步（库里查，很快）：接哪一张、它是什么时候交出去的
+pub struct Picked {
+    pub task: Task,
+    /// 交出去的时间（Unix 秒；没有 Git 的项目拿它比文件的修改时间）
+    since: i64,
+}
+
+/// 接回的第二步（不碰库：读文件、跑 git、走一遍文件夹、读好报告）
+pub struct Gathered {
+    text: String,
+    task_dir: PathBuf,
+    outputs: Vec<(String, PathBuf)>,
+    /// 读好、切好的 `REPORT.md`（读不出来的带原因）
+    report: Option<Result<crate::kb::files::Read, String>>,
+}
+
+/// 接哪一张：写了编号就是它，不然最近一张还没接回的
+pub fn pick(c: &Connection, p: &Project, input: &Value) -> Result<Picked, String> {
     let all = tasks(c, &p.uid)?;
     let wanted = input.get("number").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().trim_start_matches('0').parse().ok())));
     let task = match wanted {
@@ -317,17 +360,26 @@ pub fn take(c: &Connection, data: &Path, p: &Project, files: &Files, input: &Val
             }
         },
     };
-    let task_dir = root.join(&task.dir);
-    if !task_dir.is_dir() {
+    let since: i64 = c.query_row("SELECT CAST(strftime('%s', ?1) AS INTEGER)", [&task.handed_at], |r| r.get(0)).unwrap_or(0);
+    Ok(Picked { task, since })
+}
+
+/// 把交回来的读出来（库的锁外面做：git、遍历、解析都可能慢）。`data` 是数据目录（报告的原件先存一份）
+pub fn gather(data: &Path, files: &Files, picked: &Picked) -> Result<Gathered, String> {
+    let root = files.root.clone();
+    let task = &picked.task;
+    let at = root.join(&task.dir);
+    if !at.is_dir() {
         return Err(format!("{} 不在了（被挪走或删了）。", task.dir));
     }
+    let task_dir = super::real_inside(&root, &at).ok_or_else(|| format!("{} 指到项目外面了，不接。", task.dir))?;
     let mut text = format!("# 交接单 {:03}「{}」交回来了\n\n交出去的时间：{}。\n", task.number, task.title, task.handed_at);
 
-    let _ = write!(text, "\n## 交接单原文（{}/TASK.md）\n\n{}\n", task.dir, show(&task_dir.join("TASK.md")).unwrap_or_else(|| "（TASK.md 不在了）".into()).trim());
+    let _ = write!(text, "\n## 交接单原文（{}/TASK.md）\n\n{}\n", task.dir, show(&root, &task_dir.join("TASK.md")).unwrap_or_else(|| "（TASK.md 不在了）".into()).trim());
     let report_path = task_dir.join("REPORT.md");
-    let report = show(&report_path);
-    let _ = write!(text, "\n## REPORT.md\n\n{}\n", report.as_deref().map(str::trim).unwrap_or("（还没有 REPORT.md：外面的 Agent 可能还没做完。）"));
-    match show(&root.join(HANDOFF)) {
+    let shown = show(&root, &report_path);
+    let _ = write!(text, "\n## REPORT.md\n\n{}\n", shown.as_deref().map(str::trim).unwrap_or("（还没有 REPORT.md：外面的 Agent 可能还没做完。）"));
+    match show(&root, &root.join(HANDOFF)) {
         Some(h) => {
             let _ = write!(text, "\n## HANDOFF.md（现在的）\n\n{}\n", h.trim());
         }
@@ -335,24 +387,27 @@ pub fn take(c: &Connection, data: &Path, p: &Project, files: &Files, input: &Val
     }
 
     // 改了什么：有 Git 看提交和 --stat，没有看交出去以后改过的文件
+    let git = |args: &[&str]| super::git::read(&root, args);
     if root.join(".git").exists() {
         text.push_str("\n## Git\n\n");
         match task.base_commit.as_deref() {
+            Some(base) if git(&["rev-parse", "--verify", "--quiet", &format!("{base}^{{commit}}")]).is_none() => {
+                let _ = writeln!(text, "交出去时在 {}，这个提交现在找不到了（历史被改过，或者 git 用不了）：看不出之后提交了什么。", &base[..base.len().min(10)]);
+            }
             Some(base) => {
                 let range = format!("{base}..HEAD");
-                let log = git(&root, &["log", "--oneline", "--no-decorate", &range]).unwrap_or_default();
-                let stat = git(&root, &["diff", "--stat", &range]).unwrap_or_default();
+                let log = git(&["log", "--oneline", "--no-decorate", &range]).unwrap_or_default();
+                let stat = git(&["diff", "--no-ext-diff", "--stat", &range]).unwrap_or_default();
                 let _ = write!(text, "交出去时在 {}。\n\n之后的提交：\n{}\n\n改了的文件：\n{}\n", &base[..base.len().min(10)], if log.is_empty() { "（没有新提交）".into() } else { first_lines(&log, LIST_MAX) }, if stat.is_empty() { "（没有）".into() } else { first_lines(&stat, LIST_MAX) });
             }
             None => {
-                let log = git(&root, &["log", "--oneline", "--no-decorate", "-20"]).unwrap_or_default();
+                let log = git(&["log", "--oneline", "--no-decorate", "-20"]).unwrap_or_default();
                 let _ = write!(text, "交出去时还没有提交。现在的提交：\n{}\n", if log.is_empty() { "（没有）".into() } else { log });
             }
         }
-        let status = git(&root, &["status", "--porcelain"]).unwrap_or_default();
+        let status = git(&["status", "--porcelain"]).unwrap_or_default();
         let _ = write!(text, "\n没提交的：\n{}\n", if status.is_empty() { "（没有）".into() } else { first_lines(&status, LIST_MAX) });
     } else {
-        let since: i64 = c.query_row("SELECT CAST(strftime('%s', ?1) AS INTEGER)", [&task.handed_at], |r| r.get(0)).unwrap_or(0);
         let mut changed: Vec<(std::time::SystemTime, String)> = super::read::walker(&root, None)
             .build()
             .flatten()
@@ -360,10 +415,10 @@ pub fn take(c: &Connection, data: &Path, p: &Project, files: &Files, input: &Val
             .filter_map(|e| {
                 let m = e.metadata().ok()?.modified().ok()?;
                 let secs = m.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
-                (secs >= since).then(|| (m, files.rel(e.path())))
+                (secs >= picked.since).then(|| (m, files.rel(e.path())))
             })
             .collect();
-        changed.sort_by(|a, b| b.0.cmp(&a.0));
+        changed.sort_by_key(|a| std::cmp::Reverse(a.0));
         let n = changed.len();
         let mut list = changed.iter().take(LIST_MAX).map(|(_, p)| format!("- {p}")).collect::<Vec<_>>().join("\n");
         if n > LIST_MAX {
@@ -384,15 +439,28 @@ pub fn take(c: &Connection, data: &Path, p: &Project, files: &Files, input: &Val
         let _ = write!(text, "\n## 交接单文件夹里交回的文件\n\n{}\n（列在回答下面，站主点「种进来」才进知识库）\n", outputs.iter().map(|(r, _)| format!("- {r}")).collect::<Vec<_>>().join("\n"));
     }
 
-    // REPORT.md 种进知识库；再接一次是更新同一份
-    let mut planted = None;
-    if report.is_some() {
-        let (kb_uid, kb_name) = report_kb(c, p, now)?;
-        let read = crate::kb::files::read(&report_path)?;
+    // REPORT.md 读好、原件存一份（真身要在项目里；它插的图也只认项目里的）
+    let report = super::real_inside(&root, &report_path).filter(|p| p.is_file()).map(|real| {
+        let read = crate::kb::files::read_within(&real, Some(&root))?;
         crate::kb::files::store_at(data).put(&read.bytes, &read.ext)?;
+        Ok(read)
+    });
+    Ok(Gathered { text, task_dir, outputs, report })
+}
+
+/// 接回的第三步（库里）：`REPORT.md` 种进知识库（一个事务；再接一次是更新同一份），记一笔。
+/// 种不了只写一句，别的照样交给模型。交回（给模型看的文字和卡, 种了没有）
+pub fn finish(c: &Connection, data: &Path, p: &Project, picked: &Picked, g: Gathered, now: &str) -> Result<(Said, bool), String> {
+    let task = &picked.task;
+    let Gathered { mut text, task_dir, outputs, report } = g;
+    let mut planted = None;
+    let tried = report.map(|read| {
+        let read = read?;
+        let (kb_uid, kb_name) = report_kb(c, p, now)?;
+        let tx = crate::common::Tx::begin(c)?;
         let got = crate::kb::files::plant(c, data, &read, &kb_uid, now)?;
         if let Some(e) = &got.error {
-            return Err(format!("REPORT.md 没种进知识库：{e}"));
+            return Err(e.clone());
         }
         let material = got.material.as_ref().map(|m| m.uid.clone());
         c.execute(
@@ -400,13 +468,23 @@ pub fn take(c: &Connection, data: &Path, p: &Project, files: &Files, input: &Val
             params![project_id(c, &p.uid)?, task.number, now, material],
         )
         .map_err(err)?;
-        let how = match got.status.as_str() {
-            "new" => "种进了",
-            "updated" => "更新了",
-            _ => "已经在",
-        };
-        let _ = write!(text, "\nREPORT.md {how}知识库「{kb_name}」。\n");
-        planted = Some(json!({ "status": got.status, "kb": kb_name, "kbUid": kb_uid, "material": material }));
+        tx.commit()?;
+        Ok((got.status, kb_name, kb_uid, material))
+    });
+    match tried {
+        Some(Ok((status, kb_name, kb_uid, material))) => {
+            let how = match status.as_str() {
+                "new" => "种进了",
+                "updated" => "更新了",
+                _ => "已经在",
+            };
+            let _ = write!(text, "\nREPORT.md {how}知识库「{kb_name}」。\n");
+            planted = Some(json!({ "status": status, "kb": kb_name, "kbUid": kb_uid, "material": material }));
+        }
+        Some(Err(e)) => {
+            let _ = write!(text, "\nREPORT.md 没种进知识库：{e}（告诉站主一声；别的照常。）\n");
+        }
+        None => {}
     }
     text.push_str("\n对着「怎样算做完」一条条写：做到了 / 没做到 / 看不出，各附依据（报告里的哪句、哪个提交或文件）。报告说做到、但改动里看不到的，写「看不出」。最后一句说接下来做什么。");
     let card = json!({
@@ -428,4 +506,135 @@ pub fn take(c: &Connection, data: &Path, p: &Project, files: &Files, input: &Val
         },
         did_plant,
     ))
+}
+
+/// `takeover_read` 一口气做完（测试用；App 里分三步，读文件、跑 git 那一步在库的锁外面，`chat::run`）
+#[cfg(test)]
+pub fn take(c: &Connection, data: &Path, p: &Project, files: &Files, input: &Value, now: &str) -> Result<(Said, bool), String> {
+    let picked = pick(c, p, input)?;
+    let g = gather(data, files, &picked)?;
+    finish(c, data, p, &picked, g, now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::tests::{memory_db, temp_dir};
+    use crate::project::store::{self, New};
+
+    const NOW: &str = "2026-12-04T08:00:00.000Z";
+
+    /// 一个写过骨架的项目（只有文件夹和库里的一行）
+    fn project(c: &Connection, root: &Path, initialized: bool) -> (Project, Files) {
+        std::fs::create_dir_all(root).unwrap();
+        let uid = store::insert(c, &New { name: "小工具".into(), slug: "z".into(), kind: Some("work".into()), root: root.to_string_lossy().into(), initialized, ..Default::default() }, NOW).unwrap();
+        let p = store::get(c, &uid).unwrap();
+        let f = Files::of(&p).unwrap();
+        (p, f)
+    }
+
+    fn ticket() -> Value {
+        json!({ "title": "做首页", "slug": "home", "goal": "做出首页", "deliverables": ["index.html"], "done": ["打开能看"] })
+    }
+
+    #[test]
+    fn list_markers_line_numbers_and_task_numbers() {
+        // 列表记号后面要有空格：`**粗体**` 开头的一行不吃星号
+        assert_eq!(strip_marker("**重点** 先做这个", false), "**重点** 先做这个");
+        assert_eq!(strip_marker("* 一条", false), "一条");
+        assert_eq!(strip_marker("-5 度以下不测", false), "-5 度以下不测");
+        assert_eq!(lines_of(&json!({ "k": ["**粗** 的", "- 普通"] }), "k", false), "- **粗** 的\n- 普通");
+        // 已经编了号的不再编一次；一段话原样
+        assert_eq!(lines_of(&json!({ "k": "1. 能打开\n2) 能点\n3、能存" }), "k", true), "1. 能打开\n2. 能点\n3. 能存");
+        assert_eq!(lines_of(&json!({ "k": "2024 年的数对得上" }), "k", true), "1. 2024 年的数对得上");
+        assert_eq!(lines_of(&json!({ "k": "就一句话" }), "k", false), "就一句话");
+        // read_file 的行号：一行接一行往上数的才算；第一列碰巧是数字的表格不算
+        assert!(has_line_numbers("     1\t# 现状\n     2\t\n     3\t做到第三步"));
+        assert!(!has_line_numbers("2024\t失业率 5.1\n1999\t失业率 3.1\n2010\t失业率 4.1"));
+        assert!(!has_line_numbers("# 现状\n\n做到第三步"));
+        // 下一张的编号：不像编号的一长串数字不算
+        let dir = temp_dir("handoff-number");
+        let c = memory_db();
+        let (p, f) = project(&c, &dir.join("p"), false);
+        for name in ["007-old", "20261204120000-export", "99999999999999999999999-junk", "notes"] {
+            std::fs::create_dir_all(f.root.join("tasks").join(name)).unwrap();
+        }
+        assert_eq!(next_number(&c, &p.uid, &f.root).unwrap(), 8);
+    }
+
+    /// 接回、写交接单都不跟着软链接走到项目外面
+    #[cfg(unix)]
+    #[test]
+    fn links_out_of_the_project_are_neither_written_through_nor_read() {
+        use std::os::unix::fs::symlink;
+        let dir = temp_dir("handoff-links");
+        let c = memory_db();
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.md"), "# 别人的\n\n紫色大象的密码。\n").unwrap();
+        let (p, f) = project(&c, &dir.join("p"), true);
+        // tasks/ 指到外面：不写，库里也不留那一笔
+        symlink(&outside, f.root.join("tasks")).unwrap();
+        // skills/ 指到外面：不往里补 SKILL.md
+        symlink(&outside, f.root.join("skills")).unwrap();
+        let e = write(&c, &p, &f, &ticket(), NOW).unwrap_err();
+        assert!(e.contains("指到项目外面"), "{e}");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1, "外面一个文件没多");
+        assert!(tasks(&c, &p.uid).unwrap().is_empty());
+        // 真的 tasks/：写得进；skills/pith 是指到外面的软链接：也不往里写
+        std::fs::remove_file(f.root.join("tasks")).unwrap();
+        std::fs::remove_file(f.root.join("skills")).unwrap();
+        std::fs::create_dir_all(f.root.join("skills")).unwrap();
+        symlink(&outside, f.root.join("skills/pith")).unwrap();
+        let said = write(&c, &p, &f, &ticket(), NOW).unwrap();
+        assert!(!said.text.contains("补上了 skills/pith"), "{}", said.text);
+        assert!(!outside.join("SKILL.md").exists());
+        // 外面的 Agent 把 REPORT.md、HANDOFF.md 做成指到项目外面的软链接：不读、不种
+        let task = f.root.join("tasks/001-home");
+        symlink(outside.join("secret.md"), task.join("REPORT.md")).unwrap();
+        symlink(outside.join("secret.md"), f.root.join("HANDOFF.md")).unwrap();
+        let (said, planted) = take(&c, &dir.join("data"), &p, &f, &json!({}), NOW).unwrap();
+        assert!(!planted && !said.text.contains("紫色大象"), "{}", said.text);
+        assert_eq!(said.text.matches(OUTSIDE).count(), 2, "{}", said.text);
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM kb_materials", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        // 交接单的文件夹自己被换成指到外面的软链接：不接
+        std::fs::remove_dir_all(&task).unwrap();
+        symlink(&outside, &task).unwrap();
+        assert!(take(&c, &dir.join("data"), &p, &f, &json!({}), NOW).unwrap_err().contains("指到项目外面"));
+    }
+
+    /// 报告种不进知识库（这里：原件存不下）：写一句，别的照样交回；HANDOFF.md 换不上时交接单不留半截
+    #[test]
+    fn a_failed_step_neither_blocks_the_takeover_nor_leaves_half_a_ticket() {
+        let dir = temp_dir("handoff-half");
+        let c = memory_db();
+        let (p, f) = project(&c, &dir.join("p"), true);
+        // 有 HANDOFF.md、读过，写交接单之前它又变了：交接单的文件夹、库里那一笔都退回去
+        std::fs::write(f.root.join("HANDOFF.md"), "# 现状\n\n旧的\n").unwrap();
+        let real = f.resolve("HANDOFF.md").unwrap();
+        f.remember(&real, "# 现状\n\n旧的\n".as_bytes());
+        std::fs::write(&real, "# 现状\n\n站主刚改过\n").unwrap();
+        let mut input = ticket();
+        input["handoff"] = json!("# 现状\n\n交给了 Claude Code\n");
+        assert!(write(&c, &p, &f, &input, NOW).unwrap_err().contains("变了"));
+        assert!(!f.root.join("tasks/001-home").exists() && tasks(&c, &p.uid).unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "# 现状\n\n站主刚改过\n");
+        // 再读一遍就写得进，编号还是 001
+        f.remember(&real, "# 现状\n\n站主刚改过\n".as_bytes());
+        let said = write(&c, &p, &f, &input, NOW).unwrap();
+        assert_eq!(said.card.unwrap()["dir"], "tasks/001-home");
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "# 现状\n\n交给了 Claude Code\n");
+        // 报告的原件存不下（数据目录那里是个文件）：照样接回，写一句没种进去，交接单没记成接回了
+        std::fs::write(f.root.join("tasks/001-home/REPORT.md"), "# 报告\n\n做完了。\n").unwrap();
+        let blocked = dir.join("not-a-folder");
+        std::fs::write(&blocked, "x").unwrap();
+        let (said, planted) = take(&c, &blocked, &p, &f, &json!({}), NOW).unwrap();
+        assert!(!planted && said.text.contains("REPORT.md 没种进知识库") && said.text.contains("做完了。") && said.text.contains("怎样算做完"), "{}", said.text);
+        assert!(said.card.unwrap()["report"].is_null());
+        assert!(tasks(&c, &p.uid).unwrap()[0].taken_at.is_none());
+        // 存得下了：种进去、记一笔
+        let (said, planted) = take(&c, &dir.join("data"), &p, &f, &json!({}), NOW).unwrap();
+        assert!(planted && said.text.contains("种进了知识库"), "{}", said.text);
+        assert!(tasks(&c, &p.uid).unwrap()[0].taken_at.is_some());
+    }
 }

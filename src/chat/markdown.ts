@@ -1,5 +1,5 @@
 // 回答的轻量 Markdown：一段文字拆成小标题、列表、普通的几行（Reply 照它画）。单独放一个文件，node --test 能直接测。
-export const LIST = /^\s*([-*•]|\d+[.、)])\s+/;
+const LIST = /^\s*([-*•]|\d+[.、)])\s+/;
 /** 单独一行的小标题：# 开头（「### 标题」，模型也常写「###标题」；单个 # 要带空格，免得把「#暂存箱」当标题；结尾的 # 去掉），
  *  或者整行加粗（「**1. 核心论证**」）。level：# 的个数，整行加粗算 3 */
 const headOf = (l: string): { text: string; level: number } | null => {
@@ -20,8 +20,13 @@ export type Seg =
   | { kind: "code"; lang: string; lines: string[] }
   | { kind: "p"; lines: string[] };
 
-/** 围栏代码块的开头、结尾：``` 或 ~~~（开头可以带语言） */
-const FENCE = /^\s*(```|~~~)\s*([\w+#.-]*)\s*$/;
+/** 围栏代码块的开头、结尾：``` 或 ~~~，后面可以带一串说明（语言，也认带空格、中文的：「```jsx demo」「```示例」）。
+ *  和 Rust 的 `chat::run::paragraphs` 同一个规矩：说明里只能是字母、数字和 `+#.-_ `；同一种围栏的下一行就是收尾，带不带说明都算 */
+const FENCE = /^(```|~~~)([\p{Alphabetic}\p{N}+#.\-_ ]*)$/u;
+const fenceOf = (l: string): { mark: string; lang: string } | null => {
+  const m = FENCE.exec(l.trim());
+  return m ? { mark: m[1], lang: m[2].trim().split(" ")[0] } : null;
+};
 
 /** 回答拆成段：空行隔开，但围栏代码块里的空行不算（Rust 的 `chat::run::paragraphs` 是同一个规矩） */
 export function paragraphsOf(text: string): string[] {
@@ -34,8 +39,8 @@ export function paragraphsOf(text: string): string[] {
     cur = [];
   };
   for (const l of text.split("\n")) {
-    const f = FENCE.exec(l);
-    if (f) fence = fence === null ? f[1] : f[1] === fence ? null : fence;
+    const f = fenceOf(l);
+    if (f) fence = fence === null ? f.mark : f.mark === fence ? null : fence;
     if (fence === null && !f && !l.trim()) flush();
     else cur.push(l);
   }
@@ -55,16 +60,16 @@ export function segments(text: string): Seg[] {
   let code: { kind: "code"; lang: string; lines: string[]; fence: string } | null = null;
   for (const l of text.split("\n")) {
     // 围栏代码块：原样收着（空行、缩进、# 都不当 Markdown），到同样的围栏为止；没收尾的到这一段结束
-    const f = FENCE.exec(l);
+    const f = fenceOf(l);
     if (code) {
-      if (f && f[1] === code.fence && !f[2]) {
+      if (f && f.mark === code.fence) {
         out.push({ kind: "code", lang: code.lang, lines: code.lines });
         code = null;
       } else code.lines.push(l);
       continue;
     }
     if (f) {
-      code = { kind: "code", lang: f[2], lines: [], fence: f[1] };
+      code = { kind: "code", lang: f.lang, lines: [], fence: f.mark };
       continue;
     }
     if (!l.trim()) continue;

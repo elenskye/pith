@@ -3,6 +3,7 @@
 //! thought signature 是回放的关键：调用工具的那一段必须原样带回，不然 400。
 //! - 挂在工具调用上的：放进 `Part::ToolCall.signature`；
 //! - 挂在文字或思考上的：那一块后面跟一个空文字的 `Part::Reasoning`，私有数据 `{"thoughtSignature": …, "on": "previous"}`，回放时贴回前一块。
+//!
 //! 流里一块常被拆成好几段（同一种文字接着来），这里拼回去。Gemini 不总给工具调用 id，没给的编一个 `pith-call-<n>`，回放时不发。
 //! 缓存是隐式的（同样的前缀自动命中），命中数在 `cachedContentTokenCount`。
 

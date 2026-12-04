@@ -691,7 +691,6 @@ function MaterialPanel({ m, kb, kbs, focus, onClose, onImport }: { m: Material |
   );
 }
 
-/** 原文：一章一章读（书有目录），从页边注过来时读到那一段、它亮着；书有对齐的译本时能对照 */
 /** 字里的段落编号 [P123]（外面的 Agent 写的报告、存下的回答）画成能点的：开那份材料、跳到那一段 */
 function Refs({ text }: { text: string }) {
   const nav = useNav();
@@ -725,6 +724,7 @@ function Refs({ text }: { text: string }) {
   );
 }
 
+/** 原文：一章一章读（书有目录），从页边注过来时读到那一段、它亮着；书有对齐的译本时能对照 */
 function Original({ m, focus, file }: { m: Material; focus: number | null; file: number | null }) {
   const [unit, setUnit] = useState<number | null>(null);
   const [pairs, setPairs] = useState(false);

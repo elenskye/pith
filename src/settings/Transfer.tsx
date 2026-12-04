@@ -14,7 +14,7 @@ export function countsLine(c: LibraryCounts) {
 /** 恢复完成后的结果（从备份或从导出） */
 export function RestoreResult({ r, title, onClose }: { r: RestoreReport; title: string; onClose: () => void }) {
   return (
-    <div className={`st-done ${r.missingFiles > 0 ? "is-warn" : ""}`}>
+    <div className={`st-done ${r.missingFiles > 0 || r.dataFilesBad > 0 ? "is-warn" : ""}`}>
       <h4>{title}</h4>
       <p className="num">{countsLine(r.counts)}</p>
       {r.fromSchema !== r.toSchema && (
@@ -23,6 +23,7 @@ export function RestoreResult({ r, title, onClose }: { r: RestoreReport; title: 
         </p>
       )}
       {r.missingFiles > 0 && <p className="st-err">缺 {r.missingFiles} 个附件文件</p>}
+      {r.dataFilesBad > 0 && <p className="st-err">{r.dataFilesBad} 个文件没放回</p>}
       <button className="st-x" onClick={onClose} aria-label="关上">
         <X size={14} />
       </button>

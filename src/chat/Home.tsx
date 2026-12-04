@@ -19,6 +19,12 @@ export function Home({ project }: { project?: string } = {}) {
   const nav = useNav();
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projectList, enabled: !!project });
   const p = project ? projects.data?.find((x) => x.uid === project) : undefined;
+  // 项目不在了（移除了）：回到没有项目的首页，不然这一页一直没有输入框
+  const gone = !!project && !!projects.data && !p;
+  useEffect(() => {
+    if (gone) nav.openChat(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gone]);
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [typing, setTyping] = useState(false);
@@ -79,9 +85,7 @@ export function Home({ project }: { project?: string } = {}) {
         </div>
       </div>
       <div className="composer-wrap">
-        {project && !p ? null : (
-          <Composer key={project ?? ""} placeholder="问 Pith……" busy={busy} onSend={send} onTyping={setTyping} project={p} defaultKbs={p?.kbs} onLeaveProject={p ? () => nav.openChat(null) : undefined} baseRole={p?.kind === "code" ? "coding" : undefined} />
-        )}
+        <Composer placeholder="问 Pith……" busy={busy} onSend={send} onTyping={setTyping} project={p} defaultKbs={p?.kbs} onLeaveProject={p ? () => nav.openChat(null) : undefined} baseRole={p?.kind === "code" ? "coding" : undefined} />
         <UsageLine below project={p} role={p?.kind === "code" ? "coding" : undefined} />
       </div>
     </div>

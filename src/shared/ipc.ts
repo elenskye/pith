@@ -192,8 +192,9 @@ export type RestoreReport = {
   checks: Check[];
   filesCopied: number;
   missingFiles: number;
-  /** 放回数据目录的本机文件 */
+  /** 放回数据目录的本机文件；dataFilesBad：没放回去的（导出里的那一份坏了、写不进） */
   dataFiles: number;
+  dataFilesBad: number;
 };
 
 // ---- 导入 ----
@@ -1587,7 +1588,7 @@ export type ChatCite = {
   pdfPage?: number | null;
   /** 出自种进知识库的本机 PDF（1.3.0 第 5 期，`kb_files.id`）：「在阅读器里打开」只看 */
   file?: number | null;
-  /** 这一段后面的图（1.3.0）：web 是网页里的图（`api.webImageUrl`），kb 是知识库里的图（`api.kbImageUrl`） */
+  /** 这一段后面的图（1.3.0）：网页里的、知识库里的（`api.pictureUrl`） */
   images?: KbPicture[];
   /** 出自种进知识库的本机文件（1.3.0 第 3 期）：「打开原文件」 */
   openFile?: boolean;
@@ -1609,10 +1610,11 @@ export type ChatTask = {
 };
 /** 旧的问题卡（1.1.0–1.3.x）：一句问话、几个选项；1.0.x 的演示回答是一句话。2.0.0 起是 `asks` */
 export type ChatAsk = string | { question: string; options: string[] };
-/** ASK 卡（2.0.0 第 5 期，照 Claude Code 的 AskUserQuestion）：1–4 题；kind 是 spend：花钱的确认，只有「允许 / 不要」；confirm（第 6 期）：出沙箱、高危命令、撤销冲突，只有给的几项 */
+/** ASK 卡（2.0.0 第 5 期，照 Claude Code 的 AskUserQuestion）：1–4 题；kind 是 spend：花钱的确认，只有「允许 / 不要」；confirm（第 6 期）：出沙箱、高危命令，只有给的几项。
+ *  id：这张卡的号（旧的卡没有），回答时带回去，后端核对答的是不是这一张 */
 export type AskChoice = { label: string; description?: string; preview?: string };
 export type AskQuestion = { question: string; header: string; multiSelect: boolean; options: AskChoice[] };
-export type AskCard = { questions: AskQuestion[]; kind?: string };
+export type AskCard = { questions: AskQuestion[]; kind?: string; id?: string };
 export type AskPicked = { picked: string[]; other: string; note: string };
 export type AskAnswer = { skipped: boolean; items: AskPicked[] };
 /** 一回里问过的一张：答了带回答；retired：没回答、直接说了别的 */
@@ -1842,9 +1844,9 @@ export const api = {
   // 对话、角色、知识库
   chatList: () => invoke<ChatSummary[]>("chat_list"),
   chatGet: (uid: string) => invoke<Chat>("chat_get", { uid }),
-  /** skill 是 null：Pith 在后台回答（running，轮询 chatLive）；点名了技能：先建对话，技能跑起来以后 chatLink */
   /** 在跑的对话（对话历史里标出来，2.0.0 第 7 期） */
   chatRunning: () => invoke<string[]>("chat_running"),
+  /** skill 是 null：Pith 在后台回答（running，轮询 chatLive）；点名了技能：先建对话，技能跑起来以后 chatLink */
   chatStart: (text: string, role: string, kbs: string[], skill: SkillId | null, project: string | null = null, command: ChatCommand | null = null) =>
     invoke<Chat>("chat_start", { text, role, kbs, skill, project, command }),
   /** kbs：这一句在输入框里勾的知识库（换掉这段对话的）；null 不动 */
@@ -1852,8 +1854,8 @@ export const api = {
   /** 正在回答的那一回到哪了；没在回答是 null */
   chatLive: (uid: string) => invoke<ChatLive | null>("chat_live", { uid }),
   chatStop: (uid: string) => invoke<void>("chat_stop", { uid }),
-  /** 答 ASK 卡：正等着的接着写；点过停、App 重开过的从那个工具结果接着开一回 */
-  chatAnswer: (uid: string, answer: AskAnswer) => invoke<Chat>("chat_answer", { uid, answer }),
+  /** 答 ASK 卡：正等着的接着写；点过停、App 重开过的从那个工具结果接着开一回。card：答的是哪一张（卡的 id） */
+  chatAnswer: (uid: string, answer: AskAnswer, card?: string) => invoke<Chat>("chat_answer", { uid, answer, card: card || null }),
   /** 提议的项目技能点「存」 */
   chatSkillSave: (uid: string, position: number) => invoke<Chat>("chat_skill_save", { uid, position }),
   /** 输入框 / 里列的技能：自带插件的、站主的、这个项目的 */
@@ -1863,7 +1865,6 @@ export const api = {
   chatRename: (uid: string, title: string) => invoke<void>("chat_rename", { uid, title }),
   chatDelete: (uid: string) => invoke<void>("chat_delete", { uid }),
   projectList: () => invoke<Project[]>("project_list"),
-  projectGet: (uid: string) => invoke<Project>("project_get", { uid }),
   projectSetup: () => invoke<ProjectSetup>("project_setup"),
   /** 回答下面的「撤销」：position 是那条回答的位置；后来又改过的先交回来（changed），force 照样撤销 */
   projectUndo: (conversation: string, position: number, force: boolean) => invoke<UndoReply>("project_undo", { conversation, position, force }),
@@ -1903,7 +1904,6 @@ export const api = {
   pdfIndexPause: (paused: boolean) => invoke<PdfIndexStatus>("pdf_index_pause", { paused }),
   /** 对话里取回的一页存进知识库（网页快照）；kb 空着：第一个知识库 */
   kbSaveWeb: (page: number, kb: string | null, conversation: string | null) => invoke<Material>("kb_save_web", { page, kb, conversation }),
-  /** 种本机文件进知识库（1.3.0 第 3 期）：一份一份读，读不了的写明为什么；kb 空着：第一个知识库 */
   /** 项目里的文件夹、文件在访达里显示（只认这个项目的文件夹里的） */
   projectReveal: (uid: string, path: string) => invoke<void>("project_reveal", { uid, path }),
   /** 暂存箱（inbox/）里有几份 */
@@ -1921,6 +1921,7 @@ export const api = {
   promptSave: (name: string, body: string) => invoke<Prompt>("prompt_save", { name, body }),
   promptUpdate: (uid: string, name: string | null, body: string | null) => invoke<Prompt>("prompt_update", { uid, name, body }),
   promptDelete: (uid: string) => invoke<void>("prompt_delete", { uid }),
+  /** 种本机文件进知识库（1.3.0 第 3 期）：一份一份读，读不了的写明为什么；kb 空着：第一个知识库 */
   kbPlantFiles: (kb: string | null, paths: string[]) => invoke<KbFilePlanted[]>("kb_plant_files", { kb, paths }),
   /** 种一个网址进知识库（网页快照）：以前种过、存过同一个网址就重抓、更新同一份。返回（材料, 是不是更新了以前的） */
   kbPlantUrl: (kb: string | null, url: string) => invoke<[Material, boolean]>("kb_plant_url", { kb, url }),
@@ -1933,7 +1934,6 @@ export const api = {
   kbFolderPlant: (kb: string | null, folder: string, paths: string[]) => invoke<KbFolderDone>("kb_folder_plant", { kb, folder, paths }),
   kbFolderStop: () => invoke<void>("kb_folder_stop"),
   kbFolders: () => invoke<KbFolder[]>("kb_folders"),
-  kbFolderForget: (folder: string) => invoke<void>("kb_folder_forget", { folder }),
   pickKbFolder: async () => {
     const got = await open({ directory: true, multiple: false, title: "选择要种进来的文件夹" });
     return typeof got === "string" ? got : null;
@@ -2007,9 +2007,7 @@ export const api = {
   notesGet: (id: number) => invoke<NoteDetail>("notes_get", { id }),
   /** 文件库里的文件（rl-file 协议，按附件 id，不暴露本机路径） */
   fileUrl: (id: number) => convertFileSrc(String(id), "rl-file"),
-  /** 对话里取回的网页的图（1.3.0；rl-file 协议的 web-image/，只给下载好的） */
-  webImageUrl: (id: number) => convertFileSrc(`web-image/${id}`, "rl-file"),
-  /** 知识库里的图（1.3.0 第 4 期） */
+  /** 知识库里的图（1.3.0 第 4 期）；pictureUrl：一段后面的图，网页里的（rl-file 协议的 web-image/，只给下载好的）或知识库里的 */
   kbImageUrl: (id: number) => convertFileSrc(`kb-image/${id}`, "rl-file"),
   pictureUrl: (p: { kind: string; id: number }) => (p.kind === "kb" ? convertFileSrc(`kb-image/${p.id}`, "rl-file") : convertFileSrc(`web-image/${p.id}`, "rl-file")),
   /** PDF 里的超链接交给系统浏览器（只认 http(s) / mailto） */
@@ -2112,9 +2110,6 @@ export const api = {
   /** 事实调查：设置、密钥 */
   researchStatus: () => invoke<ResearchStatus>("research_status"),
   researchSettingsSet: (settings: ResearchSettings) => invoke<ResearchStatus>("research_settings_set", { settings }),
-  researchKeySet: (which: ResearchKeyWhich, key: string) => invoke<ResearchStatus>("research_key_set", { which, key }),
-  researchKeyClear: (which: ResearchKeyWhich) => invoke<ResearchStatus>("research_key_clear", { which }),
-  researchQuestionsList: () => invoke<ResearchQuestion[]>("research_questions_list"),
   /** prepare 不联网：算出要发什么、大概多少钱；用户确认后拿 ticket 调 run（联网） */
   researchPlanPrepare: (question: string) => invoke<ResearchPlanPreview>("research_plan_prepare", { question }),
   researchPlanRun: (ticket: number) => invoke<ResearchRunView>("research_plan_run", { ticket }),
@@ -2128,7 +2123,6 @@ export const api = {
   researchCancel: () => invoke<void>("research_cancel"),
   researchRerun: (uid: string) => invoke<ResearchRunView>("research_rerun", { uid }),
   researchRunDelete: (uid: string) => invoke<void>("research_run_delete", { uid }),
-  researchQuestionDelete: (id: number) => invoke<void>("research_question_delete", { id }),
   /** 写到 dir 下的新文件（不覆盖），返回路径 */
   researchExport: (uid: string, format: ResearchExportFormat, dir: string) => invoke<string>("research_export", { uid, format, dir }),
   researchReveal: (path: string) => invoke<void>("research_reveal", { path }),
@@ -2139,8 +2133,6 @@ export const api = {
   /** 概念研究：设置、密钥（OpenAI 一个框；Mathpix 两个框：appId、appKey） */
   conceptStatus: () => invoke<ConceptStatus>("concept_status"),
   conceptSettingsSet: (settings: ConceptSettings) => invoke<ConceptStatus>("concept_settings_set", { settings }),
-  conceptKeySet: (which: ConceptKeyWhich, key: string, appKey?: string) => invoke<ConceptStatus>("concept_key_set", { which, key, appKey: appKey ?? null }),
-  conceptKeyClear: (which: ConceptKeyWhich) => invoke<ConceptStatus>("concept_key_clear", { which }),
   conceptSkillsReveal: () => invoke<void>("concept_skills_reveal"),
   /** 解析成文本：EPUB 直接出结构预览；PDF 先算页数和费用，确认后 conceptPdfConvert（联网或本机） */
   conceptTextPrepare: (attachmentId: number) => invoke<ConceptPrepared>("concept_text_prepare", { attachmentId }),

@@ -30,7 +30,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use super::library::{self as shelf, Copying, DbShelf, MockWeb};
 use super::responses;
 use crate::gateway::catalog::Pick;
-use super::{keys, reparse, search, store};
+use super::{reparse, search, store};
 use crate::agent::secret::{ApiKey, Place};
 use crate::agent::usage::{self, Ledger, Prices};
 use crate::agent::{self as format_agent, AgentState};
@@ -601,28 +601,6 @@ pub fn concept_settings_set(state: State<AppState>, agent: State<AgentState>, re
     settings.check()?;
     let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
     state.with_db(|c| crate::metadata::put_setting(c, SETTINGS_KEY, Some(&json)))?;
-    Ok(status(&state, &agent, &research, &concept))
-}
-
-/// OpenAI 一个框；Mathpix 两个框（`key` 是 app_id，`app_key` 是 app_key）
-#[tauri::command(async)]
-pub fn concept_key_set(state: State<AppState>, agent: State<AgentState>, research: State<ResearchState>, concept: State<ConceptState>, which: ApiKey, key: String, app_key: Option<String>) -> Result<ConceptStatus, String> {
-    if !matches!(which, ApiKey::Openai | ApiKey::Mathpix) {
-        return Err("这里只填 OpenAI 和 Mathpix 的密钥。".into());
-    }
-    let value = if which == ApiKey::Mathpix { keys::mathpix_pair(&key, app_key.as_deref().unwrap_or("")) } else { key };
-    keys::secret(which).save(&value)?;
-    state.with_db(|c| crate::metadata::put_setting(c, keys::saved_setting(which), Some("1")))?;
-    Ok(status(&state, &agent, &research, &concept))
-}
-
-#[tauri::command(async)]
-pub fn concept_key_clear(state: State<AppState>, agent: State<AgentState>, research: State<ResearchState>, concept: State<ConceptState>, which: ApiKey) -> Result<ConceptStatus, String> {
-    if !matches!(which, ApiKey::Openai | ApiKey::Mathpix) {
-        return Err("这里只管 OpenAI 和 Mathpix 的密钥。".into());
-    }
-    keys::secret(which).clear()?;
-    state.with_db(|c| crate::metadata::put_setting(c, keys::saved_setting(which), None))?;
     Ok(status(&state, &agent, &research, &concept))
 }
 
@@ -1553,7 +1531,7 @@ pub fn quotes_for_item(c: &rusqlite::Connection, item_uid: &str) -> Result<Vec<Q
     Ok(out)
 }
 
-// ---------- C4 真实验收（默认忽略；会联网花钱，事先问用户上限） ----------
+// ---------- C4 真实验收（默认忽略；会联网花钱，在那一版的上限内直接花，`CLAUDE.md` 规则 4） ----------
 
 #[cfg(test)]
 mod real_acceptance {

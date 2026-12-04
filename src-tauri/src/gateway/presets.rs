@@ -202,14 +202,20 @@ fn put(c: &Connection, key: &str, value: &impl Serialize) -> Result<(), String> 
     crate::metadata::put_setting(c, key, Some(&json))
 }
 
-/// 1.3.4 起不再读的旧设置（默认模型、每个模型的思考、刷新拿到的模型），读的时候顺手删掉（2.0.0 第 9 期）
+/// 1.3.4 起不再读的旧设置（默认模型、每个模型的思考、刷新拿到的模型）：启动时（和整库恢复以后）删掉（2.0.0 第 9 期）
 const RETIRED: [&str; 3] = ["model.prefs", "model.thinking", "model.discovered"];
+
+/// 启动时删掉旧设置（一次；以前每次读预设都删一遍，连接只读时整个读取跟着失败）。尽力而为
+pub fn on_startup(c: &Connection) {
+    for k in RETIRED {
+        if let Err(e) = crate::metadata::put_setting(c, k, None) {
+            eprintln!("删不掉旧设置 {k}：{e}");
+        }
+    }
+}
 
 /// 读这一套（第一次读时填好推荐的、存下），顺手登记模型
 pub fn load_in(c: &Connection) -> Result<Setup, String> {
-    for k in RETIRED {
-        crate::metadata::put_setting(c, k, None)?;
-    }
     let defs: Vec<ModelDef> = match get(c, DEFS_KEY) {
         Some(v) => serde_json::from_str(&v).map_err(|e| format!("设置里的模型清单读不了：{e}"))?,
         None => {
@@ -412,7 +418,13 @@ mod tests {
         let c = db();
         crate::metadata::put_setting(&c, "model.prefs", Some("{}")).unwrap();
         let s = load_in(&c).unwrap();
-        assert_eq!(crate::metadata::setting(&c, "model.prefs").unwrap(), None, "旧设置删掉了");
+        assert!(crate::metadata::setting(&c, "model.prefs").unwrap().is_some(), "读的时候不删");
+        on_startup(&c);
+        assert_eq!(crate::metadata::setting(&c, "model.prefs").unwrap(), None, "启动时删掉了");
+        // 读第二遍（推荐的已经存下）不写库：只读的连接也读得了
+        c.execute_batch("PRAGMA query_only = 1").unwrap();
+        assert_eq!(load_in(&c).unwrap().presets.len(), s.presets.len());
+        c.execute_batch("PRAGMA query_only = 0").unwrap();
         assert_eq!(s.defs, catalog::recommended());
         assert_eq!(s.presets.len(), recommended_presets().len());
         for p in &s.presets {

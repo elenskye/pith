@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Role } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { PALETTES, paletteVars, useLook, type ThemePref } from "@/shared/theme";
-import { useNav, roleTone, type SetSection } from "@/app/nav";
+import { useNav, roleTone, SET_PAGES, type SetSection } from "@/app/nav";
 import { branch, labelDelay } from "@/app/branch";
 import { SettingsPage, type SettingsSection } from "@/settings/SettingsPage";
 import { ImportPage } from "@/import/ImportPage";
@@ -19,19 +19,13 @@ import { presetOptions } from "@/chat/PresetPicker";
 import { Select } from "@/shared/controls";
 import { warmWater } from "@/app/water";
 
-const PAGES: { id: SetSection; name: string; blocks?: [SettingsSection, string][] }[] = [
-  { id: "roles", name: "角色" },
-  { id: "projects", name: "项目" },
-  { id: "skills", name: "技能", blocks: [["research", "事实调查"], ["concept", "概念研究"], ["format", "排版"]] },
-  { id: "kb", name: "知识库与检索" },
-  { id: "keys", name: "API 接口" },
-  { id: "presets", name: "模型预设" },
-  { id: "usage", name: "用量与费用" },
-  { id: "word", name: "Word 与引文", blocks: [["word", ""]] },
-  { id: "import", name: "导入" },
-  { id: "data", name: "数据", blocks: [["general", ""], ["backup", "备份与导出"], ["library", "联网补全"]] },
-  { id: "look", name: "外观" },
-];
+/** 哪几页是旧设置页的块拼的（页的名字和顺序在 nav 的 SET_PAGES） */
+const BLOCKS: Partial<Record<SetSection, [SettingsSection, string][]>> = {
+  skills: [["research", "事实调查"], ["concept", "概念研究"], ["format", "排版"]],
+  word: [["word", ""]],
+  data: [["general", ""], ["backup", "备份与导出"], ["library", "联网补全"]],
+};
+const PAGES = SET_PAGES.map(([id, name]) => ({ id, name, blocks: BLOCKS[id] }));
 
 const STEP = 46;
 const NODES = [{ kind: "g" as const, y: 36 }, ...PAGES.map((_, i) => ({ kind: "i" as const, y: 92 + i * STEP }))];
@@ -193,8 +187,8 @@ function Roles() {
               <button
                 className="pith-link"
                 onClick={() => {
+                  nav.compose({ role: r.uid });
                   nav.openChat(null);
-                  setTimeout(() => window.dispatchEvent(new CustomEvent("pith:compose", { detail: { role: r.uid } })), 50);
                 }}
               >
                 对话 →

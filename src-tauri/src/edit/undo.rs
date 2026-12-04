@@ -57,17 +57,45 @@ pub fn record<T>(c: &Connection, f: impl FnOnce(&Connection) -> Result<T, String
     }
     let mut bytes = Vec::new();
     s.changeset_strm(&mut bytes).map_err(err)?;
-    Ok((out, Some(bytes)))
+    // 改了又改回去（净改动为空）：不压一个什么都不做的步
+    Ok((out, (!bytes.is_empty()).then_some(bytes)))
+}
+
+const CHANGED: &str = "文献库在这之后又改过，这一步撤不回了。";
+
+/// 违反外键的行（表, rowid）：放之前、放之后各数一次
+fn dangling(c: &Connection) -> Result<std::collections::BTreeSet<(String, Option<i64>)>, String> {
+    let mut st = c.prepare("PRAGMA foreign_key_check").map_err(err)?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))).map_err(err)?;
+    rows.collect::<Result<_, _>>().map_err(err)
 }
 
 /// changeset 里已经有级联的改动，放的时候关掉外键动作（不然放回去的删除会再级联一次、撞上自己）。
-/// 有任何冲突 = 数据变了 → 整步不做
+/// 有任何冲突 = 数据变了 → 整步不做。外键关着放，放完查一遍：没记下的写入在这一步的行下面挂了东西
+/// （新建的集合里又按 DOI 加了条目、新建的条目标了「不是重复」），撤掉它会留下指向不存在的行，也当数据变了、整步不做
 fn apply(c: &Connection, changeset: &[u8]) -> Result<(), String> {
     c.execute_batch("PRAGMA foreign_keys = OFF").map_err(err)?;
-    let mut input: &[u8] = changeset;
-    let r = c.apply_strm(&mut input, None::<fn(&str) -> bool>, |_: ConflictType, _| ConflictAction::SQLITE_CHANGESET_ABORT);
+    let r = apply_checked(c, changeset);
     c.execute_batch("PRAGMA foreign_keys = ON").map_err(err)?;
-    r.map_err(|_| "文献库在这之后又改过，这一步撤不回了。".to_string())
+    r
+}
+
+fn apply_checked(c: &Connection, changeset: &[u8]) -> Result<(), String> {
+    // 以前留下的悬空行不算这一步的
+    let before = dangling(c)?;
+    c.execute_batch("BEGIN").map_err(err)?;
+    let mut input: &[u8] = changeset;
+    let applied = c.apply_strm(&mut input, None::<fn(&str) -> bool>, |_: ConflictType, _| ConflictAction::SQLITE_CHANGESET_ABORT).map_err(|_| CHANGED.to_string());
+    let checked = applied.and_then(|_| dangling(c)).and_then(|after| if after.is_subset(&before) { Ok(()) } else { Err(CHANGED.to_string()) });
+    match checked {
+        Ok(()) => c.execute_batch("COMMIT").map_err(err).inspect_err(|_| {
+            let _ = c.execute_batch("ROLLBACK");
+        }),
+        Err(e) => {
+            let _ = c.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
 }
 
 fn invert(changeset: &[u8]) -> Result<Vec<u8>, String> {
@@ -197,6 +225,79 @@ mod tests {
         assert_eq!(date, "1777", "整步不做");
         assert_eq!(title(&c, a), "甲");
         assert_eq!(undo(&c, &mut h).unwrap().label, None, "这一摞清空了");
+    }
+
+    /// 没记下的写入在这一步的行下面挂了东西：撤掉会留下悬空的行，整步不做（审核 7–9 期二.24 的三个例子）
+    #[test]
+    fn undoing_a_row_that_unrecorded_writes_hang_on_is_refused() {
+        let c = crate::db::tests::memory_db();
+        let now = "2026-12-04T08:00:00.000Z";
+        let dangling = |c: &Connection| n(c, "SELECT count(*) FROM pragma_foreign_key_check");
+        // 新建集合 → 按 DOI 加进这个集合（`metadata_add` 走 mutate，不记）→ 撤销新建集合
+        let mut h = History::default();
+        let item = edit::item_create(&c, "book", None).unwrap();
+        let mut coll = 0;
+        step(&c, &mut h, "新建集合", |c| {
+            coll = edit::collection_create(c, "新书", None)?;
+            Ok(())
+        });
+        c.execute("INSERT INTO collection_items (collection_id, item_id) VALUES (?1, ?2)", [coll, item]).unwrap();
+        assert_eq!(undo(&c, &mut h).unwrap_err(), CHANGED);
+        assert_eq!(n(&c, "SELECT count(*) FROM collections WHERE deleted_at IS NULL"), 1, "集合还在");
+        assert_eq!(dangling(&c), 0);
+        assert_eq!(n(&c, "PRAGMA foreign_keys"), 1);
+        assert_eq!(undo(&c, &mut h).unwrap().label, None, "这一摞清空了");
+        // 新建条目 →「不是重复」（只插 duplicate_dismissals）→ 撤销新建条目
+        let mut x = 0;
+        step(&c, &mut h, "新建条目", |c| {
+            x = edit::item_create(c, "book", None)?;
+            Ok(())
+        });
+        let (a, b) = (item.min(x), item.max(x));
+        c.execute("INSERT INTO duplicate_dismissals (item_a, item_b, created_at) VALUES (?1, ?2, ?3)", rusqlite::params![a, b, now]).unwrap();
+        assert!(undo(&c, &mut h).is_err());
+        assert_eq!(n(&c, &format!("SELECT count(*) FROM items WHERE id = {x}")), 1, "条目还在");
+        assert_eq!(dangling(&c), 0);
+        // 新建条目 → 自动补全失败只插 metadata_lookups（不记的表）→ 撤销新建条目
+        let mut y = 0;
+        step(&c, &mut h, "新建条目", |c| {
+            y = edit::item_create(c, "book", None)?;
+            Ok(())
+        });
+        c.execute("INSERT INTO metadata_lookups (item_id, identifier, trigger, status, created_at, updated_at) VALUES (?1, 'doi:10.1/x', 'add', 'failed', ?2, ?2)", rusqlite::params![y, now]).unwrap();
+        assert!(undo(&c, &mut h).is_err());
+        assert_eq!(n(&c, &format!("SELECT count(*) FROM items WHERE id = {y}")), 1);
+        assert_eq!(dangling(&c), 0);
+        // 没挂东西的照样撤得回；以前就悬空的行不挡后面的撤销
+        c.execute_batch("PRAGMA foreign_keys = OFF; INSERT INTO collection_items (collection_id, item_id) VALUES (99999, 99999); PRAGMA foreign_keys = ON;").unwrap();
+        let old = dangling(&c);
+        assert!(old > 0);
+        let mut z = 0;
+        step(&c, &mut h, "新建条目", |c| {
+            z = edit::item_create(c, "book", None)?;
+            Ok(())
+        });
+        assert_eq!(undo(&c, &mut h).unwrap().label.as_deref(), Some("新建条目"));
+        assert_eq!(n(&c, &format!("SELECT count(*) FROM items WHERE id = {z}")), 0);
+        assert_eq!(dangling(&c), old, "以前那一行还在，没多");
+    }
+
+    /// 改了又改回去：不压一个空步
+    #[test]
+    fn a_change_undone_within_the_same_command_is_not_a_step() {
+        let c = crate::db::tests::memory_db();
+        let a = edit::item_create(&c, "book", None).unwrap();
+        let patch = |t: &str| serde_json::from_value::<edit::ItemPatch>(serde_json::json!({ "fields": { "title": t } })).unwrap();
+        edit::item_update(&c, a, &patch("甲")).unwrap();
+        let set = |c: &Connection, t: &str| c.execute("UPDATE item_fields SET value = ?2 WHERE item_id = ?1 AND field = 'title'", rusqlite::params![a, t]).map(|_| ()).map_err(err);
+        let ((), cs) = record(&c, |c| {
+            set(c, "乙")?;
+            set(c, "甲")
+        })
+        .unwrap();
+        assert!(cs.is_none(), "净改动为空");
+        let ((), cs) = record(&c, |c| set(c, "乙")).unwrap();
+        assert!(cs.is_some());
     }
 
     #[test]

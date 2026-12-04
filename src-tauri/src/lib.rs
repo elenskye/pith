@@ -86,6 +86,7 @@ impl AppState {
             concept::commands::on_startup(&conn);
             // 1.1.0 知识库：家进 kb_members、解析好的书迁成全文材料、段落块和检索索引对上主库
             kb::on_startup(&conn);
+            gateway::presets::on_startup(&conn);
             if existed {
                 // 尽力而为：自动备份失败不挡启动，设置页能看到备份列表
                 match backup::daily(&conn, &paths.backups) {
@@ -105,7 +106,9 @@ impl AppState {
     }
 
     fn with_db<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T, String>) -> Result<T, String> {
-        let mut guard = self.db.lock().map_err(|_| "数据库连接异常，请重启 App".to_string())?;
+        // 拿着这把锁时 panic 过一次（中毒）照样用：没提交的事务在栈展开时已经撤回（`common::Tx` 的 Drop），连接是好的；
+        // 不然一次 panic 以后每条命令都报错，只能重启
+        let mut guard = self.db.lock().unwrap_or_else(|e| e.into_inner());
         match guard.as_mut() {
             Ok(conn) => f(conn),
             Err(e) => Err(format!("数据库没有打开：{e}")),
@@ -113,7 +116,7 @@ impl AppState {
     }
 
     fn startup_error(&self) -> Option<String> {
-        self.db.lock().ok().and_then(|g| g.as_ref().err().cloned())
+        self.db.lock().unwrap_or_else(|e| e.into_inner()).as_ref().err().cloned()
     }
 
     /// 用准备好的来源替换整个库：停下联网补全 →「恢复前」备份 → 整库复制 → 重建搜索索引。
@@ -122,9 +125,7 @@ impl AppState {
     /// 否则退出后的内容可能还在 -wal 文件里，只拷走 library.db 会丢数据（正式版实测发现）。
     fn close(&self) {
         self.lookups.cancel();
-        if let Ok(guard) = self.db.lock()
-            && let Ok(c) = guard.as_ref()
-        {
+        if let Ok(c) = self.db.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             let _ = c.execute_batch("PRAGMA search.wal_checkpoint(TRUNCATE);");
         }
@@ -132,7 +133,7 @@ impl AppState {
 
     fn replace_library(&self, prepared: transfer::Prepared) -> Result<transfer::RestoreReport, String> {
         self.lookups.cancel();
-        let mut guard = self.db.lock().map_err(|_| "数据库连接异常，请重启 App".to_string())?;
+        let mut guard = self.db.lock().unwrap_or_else(|e| e.into_inner());
         self.epoch.fetch_add(1, Ordering::SeqCst);
         // 整库换掉：记下的改动对不上新库了
         if let Ok(mut h) = self.history.lock() {
@@ -179,6 +180,7 @@ impl AppState {
             eprintln!("重建搜索索引失败：{e}");
         }
         kb::on_startup(live);
+        gateway::presets::on_startup(live);
         // 1.3.5 审查：知识库、概念研究的按词索引只比 id 对不对得上；恢复以后 id 一样、字可能不一样（重种过、重新解析过），整个重建
         if let Err(e) = kb::index::rebuild(live) {
             eprintln!("重建知识库的搜索索引失败：{e}");
@@ -817,7 +819,10 @@ fn export_restore(state: State<AppState>, dir: String) -> Result<transfer::Resto
     }
     // 2.0.0 第 9 期：知识库的本机文件、网页快照、来源文件、对话里的图（`transfer::stores`）
     match transfer::stores::restore(std::path::Path::new(&dir), &state.paths.root) {
-        Ok(r) => report.data_files = r.copied,
+        Ok(r) => {
+            report.data_files = r.copied;
+            report.data_files_bad = r.bad;
+        }
         Err(e) => eprintln!("本机文件没放回去：{e}"),
     }
     Ok(report)
@@ -1066,7 +1071,6 @@ pub fn run() {
             chat::commands::role_save,
             chat::commands::role_delete,
             project::commands::project_list,
-            project::commands::project_get,
             project::commands::project_setup,
             project::commands::project_home_set,
             project::commands::project_create,
@@ -1105,7 +1109,6 @@ pub fn run() {
             kb::commands::kb_folder_plant,
             kb::commands::kb_folder_stop,
             kb::commands::kb_folders,
-            kb::commands::kb_folder_forget,
             kb::commands::kb_to_library,
             kb::commands::kb_file_reader,
             kb::commands::kb_file_find,
@@ -1120,9 +1123,6 @@ pub fn run() {
             kb::commands::kb_index_start,
             research::commands::research_status,
             research::commands::research_settings_set,
-            research::commands::research_key_set,
-            research::commands::research_key_clear,
-            research::commands::research_questions_list,
             research::commands::research_plan_prepare,
             research::commands::research_plan_run,
             research::commands::research_run_get,
@@ -1134,14 +1134,11 @@ pub fn run() {
             research::commands::research_cancel,
             research::commands::research_rerun,
             research::commands::research_run_delete,
-            research::commands::research_question_delete,
             research::commands::research_export,
             research::commands::research_reveal,
             research::commands::research_add_to_library,
             concept::commands::concept_status,
             concept::commands::concept_settings_set,
-            concept::commands::concept_key_set,
-            concept::commands::concept_key_clear,
             concept::commands::concept_skills_reveal,
             concept::commands::concept_text_prepare,
             concept::commands::concept_pdf_convert,
@@ -1203,6 +1200,27 @@ mod tests {
         assert!(dir.join("data/library.db").exists() && dir.join("data/attachments").is_dir());
         assert_eq!(state.with_db(|c| db::user_version(c)).unwrap(), db::latest());
         assert!(backup::list(&dir.join("data/backups")).unwrap().is_empty(), "新库不用备份");
+    }
+
+    /// 拿着库的锁时 panic 过一次：没提交的撤回了，后面的命令照样能用
+    #[test]
+    fn a_panic_inside_a_command_does_not_lock_the_library_for_good() {
+        let dir = temp_dir("init-poison");
+        let state = AppState::init(DataPaths::new(dir.join("data")));
+        let before = state.with_db(|c| library::overview(c)).unwrap();
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = state.with_db(|c| -> Result<(), String> {
+                let _tx = common::Tx::begin(c)?;
+                c.execute("DELETE FROM items", []).map_err(|e| e.to_string())?;
+                c.execute("CREATE TABLE half_done (x)", []).map_err(|e| e.to_string())?;
+                panic!("故意的");
+            });
+        }));
+        assert!(crashed.is_err());
+        assert!(state.startup_error().is_none());
+        assert_eq!(state.with_db(|c| library::overview(c)).unwrap(), before, "照样能用");
+        let left: i64 = state.with_db(|c| c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'half_done'", [], |r| r.get(0)).map_err(|e| e.to_string())).unwrap();
+        assert_eq!(left, 0, "没提交的撤回了");
     }
 
     #[test]

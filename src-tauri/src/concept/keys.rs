@@ -1,6 +1,6 @@
 //! 概念研究的两把新密钥（`decisions/0024`「密钥」）：OpenAI、Mathpix（`app_id:app_key` 一对存在一个条目里）。
 //! 和别的密钥一样用 `Secret::for_key`：正式版存钥匙串，开发版、测试在内存或 `PITH_API_KEY_FILE` 的文件里。
-//! 放在进程级的静态变量里，事实调查的「密钥与费用」命令（`research_key_set` 等）也能找到它们。
+//! 放在进程级的静态变量里，设置页的密钥命令（`gateway::commands`）也能找到它们。
 
 use std::sync::OnceLock;
 

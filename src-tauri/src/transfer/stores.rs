@@ -22,10 +22,10 @@ struct Entry {
     size: u64,
 }
 
-/// 只认 `DIRS` 里面、不带 `..` 的相对路径（导出文件夹是外来的，别让它写到数据目录以外）
+/// 只认 `DIRS` 里面（比它至少多一层：不能是那个文件夹本身）、不带 `..` 的相对路径（导出文件夹是外来的，别让它写到数据目录以外）
 fn safe(rel: &str) -> bool {
     let p = Path::new(rel);
-    p.components().all(|c| matches!(c, Component::Normal(_))) && DIRS.iter().any(|d| p.starts_with(d))
+    p.components().all(|c| matches!(c, Component::Normal(_))) && DIRS.iter().any(|d| p.starts_with(d) && p.components().count() > Path::new(d).components().count())
 }
 
 fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {
@@ -121,12 +121,14 @@ pub fn restore(export: &Path, data: &Path) -> Result<Restored, String> {
             r.bad += 1;
             continue;
         }
-        std::fs::create_dir_all(dst.parent().ok_or("位置不对")?).map_err(|e| format!("放不回文件：{e}"))?;
+        // 一份放不回去（盘满、那里有个同名的文件夹）不挡别的，记进「坏了的」
         let tmp = dst.with_file_name(format!(".incoming-{}", crate::common::new_uid()?));
-        std::fs::copy(&src, &tmp).and_then(|_| std::fs::rename(&tmp, &dst)).map_err(|e| {
+        let put = dst.parent().map_or(Err(std::io::ErrorKind::NotFound.into()), std::fs::create_dir_all).and_then(|_| std::fs::copy(&src, &tmp)).and_then(|_| std::fs::rename(&tmp, &dst));
+        if put.is_err() {
             let _ = std::fs::remove_file(&tmp);
-            format!("放不回文件：{e}")
-        })?;
+            r.bad += 1;
+            continue;
+        }
         r.copied += 1;
     }
     Ok(r)
@@ -187,11 +189,38 @@ mod tests {
             assert!(!safe(bad), "{bad}");
         }
         assert!(safe("kb/files/ab/abcd.pdf") && safe("chat-images/a.png"));
+        // 正好是那个文件夹本身：不认（不然一个文件会被放成 `chat-images`）
+        for whole in ["chat-images", "kb/files", "web", "research/sources"] {
+            assert!(!safe(whole), "{whole}");
+        }
         let out = tmp("crafted");
         std::fs::create_dir_all(out.join("data")).unwrap();
         std::fs::write(out.join("data/files.json"), r#"[{"path":"../evil","sha256":"00","size":1}]"#).unwrap();
         let data = tmp("crafted-data");
         assert_eq!(restore(&out, &data).unwrap().bad, 1);
         assert!(!data.parent().unwrap().join("evil").exists());
+        // 清单写 `chat-images`，文件也在：不放成数据目录里的 `chat-images` 文件
+        std::fs::write(out.join("data/chat-images"), "x").unwrap();
+        let sha = zotero_import::util::hash_file(&out.join("data/chat-images")).unwrap().0;
+        std::fs::write(out.join("data/files.json"), format!(r#"[{{"path":"chat-images","sha256":"{sha}","size":1}}]"#)).unwrap();
+        assert_eq!(restore(&out, &data).unwrap(), Restored { copied: 0, bad: 1 });
+        assert!(!data.join("chat-images").exists());
+    }
+
+    /// 一份放不回去（那里被一个同名的文件夹占着）：不挡别的，算进坏了的
+    #[test]
+    fn a_file_that_cannot_be_put_back_is_counted_and_the_rest_go_on() {
+        let data = tmp("putback-data");
+        put(&data, "web/aa/one.html", "一");
+        put(&data, "web/bb/two.html", "二");
+        let out = tmp("putback-out");
+        assert_eq!(export(&data, &out).unwrap(), 2);
+        let other = tmp("putback-other");
+        std::fs::create_dir_all(other.join("web/aa")).unwrap();
+        // 父文件夹的位置是个文件：建不了文件夹
+        std::fs::write(other.join("web/bb"), "占着").unwrap();
+        let r = restore(&out, &other).unwrap();
+        assert_eq!(r, Restored { copied: 1, bad: 1 });
+        assert_eq!(std::fs::read_to_string(other.join("web/aa/one.html")).unwrap(), "一");
     }
 }

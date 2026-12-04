@@ -1,5 +1,5 @@
 //! 长输出落盘（2.0.0 第 6 期，源自 Peck 的 `harness/spill.rs`）：超过 16 KB 的命令输出整份存进
-//! `数据目录/runs/<对话 uid>/`，上下文里只留开头、结尾和路径（`read_file` 能读这一处）。成功时留开头 2 KB、结尾 6 KB；
+//! `数据目录/runs/<对话 uid>/`，上下文里只留开头、结尾和路径（`read_file` 能读自己这段对话的：`Files::with_spill`，命令在沙箱里也读得到）。成功时留开头 2 KB、结尾 6 KB；
 //! 失败时错误多半在后面，留开头 1 KB、结尾 7 KB。存之前把像密钥的那几行遮掉。这一处不进每天的备份和整库导出。
 
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const INLINE_LIMIT: usize = 16 * 1024;
 
-/// 这段对话落盘的地方
+/// 这段对话落盘的地方（`read_file` 只认自己这段对话的：`Files::with_spill`）
 pub fn dir(data: &Path, conversation: &str) -> PathBuf {
     data.join("runs").join(conversation)
 }
@@ -36,20 +36,9 @@ pub fn tail(s: &str, n: usize) -> &str {
     &s[i..]
 }
 
-/// 像密钥的值：`KEY=…`、`token: …`、`Bearer …`、`sk-…` 这类，换成 `***`
+/// 像密钥的值换成 `***`（规则在 `secrets`）
 pub fn redact(text: &str) -> String {
-    use std::sync::OnceLock;
-    static RE: OnceLock<[regex::Regex; 3]> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        [
-            regex::Regex::new(r"(?i)\b([A-Z0-9_]*(?:API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Z0-9_]*)\s*[=:]\s*\S+").expect("正则"),
-            regex::Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{12,}").expect("正则"),
-            regex::Regex::new(r"\b(?:sk|pk|ghp|gho|github_pat|xox[abp])[-_][A-Za-z0-9_\-]{16,}").expect("正则"),
-        ]
-    });
-    let a = re[0].replace_all(text, "$1=***");
-    let b = re[1].replace_all(&a, "Bearer ***");
-    re[2].replace_all(&b, "***").into_owned()
+    super::secrets::redact(text)
 }
 
 static COUNT: AtomicUsize = AtomicUsize::new(0);

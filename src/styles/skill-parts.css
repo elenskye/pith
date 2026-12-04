@@ -55,12 +55,6 @@
 .sk-input.is-bad { box-shadow: inset 0 0 0 1px var(--color-second); color: var(--color-second); }
 
 /* ---------- 开关 ---------- */
-.sk-switch { position: relative; flex-shrink: 0; width: 30px; height: 18px; border-radius: var(--radius-pill); background: var(--color-line-2); transition: background-color .25s var(--out), opacity .2s; }
-.sk-switch.is-on { background: var(--color-accent); }
-.sk-switch > span { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--color-raised); box-shadow: var(--shadow-sm); transition: transform .32s var(--spring); }
-.sk-switch.is-on > span { transform: translateX(12px); }
-.sk-switch:disabled { opacity: .5; }
-.sk-switch:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent); outline-offset: 2px; }
 
 /* ---------- 很小的 Markdown（排版报告）：正文衬线，表格小字 ---------- */
 .sk-md { font: 400 14.5px/1.75 var(--font-serif); color: var(--color-text-2); }
@@ -83,5 +77,4 @@
 
 @media (prefers-reduced-motion: reduce) {
   .sk-notice { animation: none; }
-  .sk-switch, .sk-switch > span { transition: none; }
 }

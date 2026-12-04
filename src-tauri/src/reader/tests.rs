@@ -511,7 +511,7 @@ fn highlight_across_pages_follows_organized_pages() {
         c.execute(&format!("INSERT INTO attachments (id, uid, item_id, kind, sha256, status, title, content_type, created_at, updated_at) VALUES ({to}, 'A{to}', 1, 'stored', '{}', 'ok', 'x', 'application/pdf', 't', 't')", "aa".repeat(32)), []).unwrap();
         copy::copy_annotations(&c, 10, to, map, &[]).unwrap();
         let mut list: Vec<(i64, bool, f64)> = annotations_list(&c, to).unwrap().iter().map(|a| (a.page_index, a.position.get("nextPageRects").is_some(), a.position["rects"][0][1].as_f64().unwrap())).collect();
-        list.sort_by(|x, y| x.0.cmp(&y.0));
+        list.sort_by_key(|x| x.0);
         list
     };
     // 两页照旧挨着（前面插了一页）：整条跟过去

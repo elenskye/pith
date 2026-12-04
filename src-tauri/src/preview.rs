@@ -147,8 +147,20 @@ mod tests {
 
     #[test]
     fn the_preview_only_opens_local_addresses() {
-        for bad in ["https://example.com/", "file:///Users/x/a.html", "http://localhost.evil.com/", "javascript:alert(1)"] {
+        for bad in ["https://example.com/", "file:///Users/x/a.html", "http://localhost.evil.com/", "javascript:alert(1)", "http://localhost:pw@evil.com/", "http://[::1]evil.com/", "http://localhost:1430/"] {
             assert!(preview_browser(bad.into()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn pages_in_the_preview_cannot_reach_outside() {
+        use crate::project::page::allowed;
+        let rules = rules();
+        for ok in ["http://localhost:5173/", "ws://localhost:5173/", "tauri://localhost/index.html?window=preview", "ipc://localhost/preview_guard", "asset://localhost/a.png"] {
+            assert!(allowed(&rules, ok), "{ok}");
+        }
+        for bad in ["https://example.com/", "http://localhost:pw@evil.com/", "http://[::1]evil.com/", "http://localhost.evil.com/x.js", "wss://evil.com/", "file:///etc/hosts"] {
+            assert!(!allowed(&rules, bad), "{bad}");
         }
     }
 }

@@ -136,16 +136,26 @@ pub fn quit(app: &AppHandle) {
         });
 }
 
-/// 真退出之前：停掉在跑的回答，等它们存下来（最多 `DRAIN`）
+/// 真退出之前：停掉在跑的回答，等它们存下来（最多 `DRAIN`）；没等到的，已经写出来的替它存成一条「停了」的回答。
+/// 回答都收了尾（各自停了这一回起的后台命令、拍了快照）以后，才停留着的 dev server（2.0.0 第 8 期）：
+/// 先停后台命令，还在跑的那一回会读到它们「停了」，白走几步
 pub fn drain(app: &AppHandle) {
-    // 后台命令、留着的 dev server 都停（2.0.0 第 8 期）
-    crate::project::background::stop_all();
-    let Some(runs) = app.try_state::<Runs>() else { return };
-    runs.stop_all();
-    let start = Instant::now();
-    while runs.count() > 0 && start.elapsed() < DRAIN {
-        std::thread::sleep(Duration::from_millis(50));
+    if let Some(runs) = app.try_state::<Runs>() {
+        runs.stop_all();
+        let start = Instant::now();
+        while runs.count() > 0 && start.elapsed() < DRAIN {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Some(state) = app.try_state::<crate::AppState>() {
+            let now = crate::text::now_iso();
+            for half in runs.abandon() {
+                if !matches!(state.with_db(|c| crate::chat::run::save_half(c, &half, &now)), Ok(true)) {
+                    half.give_back();
+                }
+            }
+        }
     }
+    crate::project::background::stop_all();
 }
 
 #[cfg(test)]

@@ -14,10 +14,15 @@ fn today() -> String {
 }
 
 /// 存下站主这一句（带发给模型的样子；`command` 是 `/init` 这样的 Pith 自己的斜杠命令）
-fn say(c: &rusqlite::Connection, data: &std::path::Path, uid: &str, text: &str, role: &str, command: Option<&str>) -> Result<(), String> {
+fn say(c: &rusqlite::Connection, data: &std::path::Path, uid: &str, text: &str, role: &str, command: Option<&str>, env: Option<&str>) -> Result<(), String> {
     let conv = store::get(c, uid)?;
-    let body = run::you_body(c, data, &conv, text, role, &today(), command)?;
+    let body = run::you_body_with(c, data, &conv, text, role, &today(), command, env)?;
     store::add_message(c, uid, "you", &body, &now_iso())
+}
+
+/// 项目的环境（主文件夹、git 分支、暂存箱有几份）：要跑 git、读文件夹，在库的锁外面拼
+fn env_of(project: Option<crate::project::store::Project>) -> Option<String> {
+    project.as_ref().map(crate::project::context::env_note)
 }
 
 #[tauri::command]
@@ -44,13 +49,17 @@ pub fn chat_running(runs: State<Runs>) -> Vec<String> {
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, text: String, role: String, kbs: Vec<String>, skill: Option<String>, project: Option<String>, command: Option<String>) -> Result<Conversation, String> {
+    let env = match project.as_deref().filter(|p| !p.is_empty()) {
+        Some(p) => env_of(state.with_db(|c| crate::project::store::find(c, p))?),
+        None => None,
+    };
     let uid = state.with_db(|c| {
         let tx = Tx::begin(c)?;
         let uid = store::create(c, &text, &role, &kbs, skill.as_deref(), None, &now_iso())?;
         if let Some(p) = project.as_deref().filter(|p| !p.is_empty()) {
             crate::project::store::set_conversation(c, &uid, Some(p))?;
         }
-        say(c, &state.paths.root, &uid, &text, &role, command.as_deref())?;
+        say(c, &state.paths.root, &uid, &text, &role, command.as_deref(), env.as_deref())?;
         tx.commit()?;
         Ok(uid)
     })?;
@@ -70,6 +79,7 @@ pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid:
     if runs.running(&uid) {
         return Err("上一句还在回答。等它答完，或者先点停。".into());
     }
+    let env = env_of(state.with_db(|c| crate::project::store::of_conversation(c, &uid))?);
     let role = state.with_db(|c| {
         // 接着问时在输入框里勾的知识库（1.3.5 审查：以前勾了不生效）：换成这几个，这一回和以后都在它们里面找
         if let Some(kbs) = &kbs {
@@ -79,7 +89,7 @@ pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid:
             Some(r) => r,
             None => store::get(c, &uid)?.role,
         };
-        say(c, &state.paths.root, &uid, &text, &role, command.as_deref())?;
+        say(c, &state.paths.root, &uid, &text, &role, command.as_deref(), env.as_deref())?;
         Ok(role)
     })?;
     run::start(&app, &uid, &role)?;
@@ -88,9 +98,11 @@ pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid:
 }
 
 /// 答 ASK 卡（2.0.0 第 5 期）：正等着的那一回接着写；点过停、App 重开过的从那个工具结果接着开一回
+///
+/// `card` 是答的那张卡的号（卡上带着）：和正等着的不是同一张（连点了两下、卡已经换了）就不认
 #[tauri::command]
-pub fn chat_answer(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, answer: crate::harness::ask::Answer) -> Result<Conversation, String> {
-    run::answer_card(&app, &uid, answer)?;
+pub fn chat_answer(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, answer: crate::harness::ask::Answer, card: Option<String>) -> Result<Conversation, String> {
+    run::answer_card(&app, &uid, answer, card.as_deref())?;
     let conv = state.with_db(|c| store::get(c, &uid))?;
     Ok(run::for_ui(conv, runs.running(&uid)))
 }
@@ -98,6 +110,12 @@ pub fn chat_answer(app: AppHandle, state: State<AppState>, runs: State<Runs>, ui
 /// 存下提议的项目技能（`propose_skill` 的卡上点「存」）：写进项目的文件夹，卡上记一笔
 #[tauri::command]
 pub fn chat_skill_save(state: State<AppState>, runs: State<Runs>, uid: String, position: i64) -> Result<Conversation, String> {
+    // 写进项目的文件夹：同一个项目的另一段对话正在改文件就不写（不等）
+    let held = state.with_db(|c| Ok(crate::project::store::of_conversation(c, &uid)?.map(|p| (p.uid, store::get(c, &uid).map(|v| v.title).unwrap_or_default()))))?;
+    let _pen = match &held {
+        Some((project, title)) => Some(crate::project::workers::try_take(project, &uid, title).map_err(|o| crate::project::workers::busy(&o))?),
+        None => None,
+    };
     state.with_db(|c| crate::project::skills::save_from_chat(c, &uid, position, &now_iso()))?;
     state.with_db(|c| store::get(c, &uid)).map(|conv| run::for_ui(conv, runs.running(&uid)))
 }

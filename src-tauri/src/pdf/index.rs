@@ -152,10 +152,10 @@ pub fn snippet(text: &str, q: &str) -> String {
         if w.is_empty() || w.len() > lower_chars.len() {
             continue;
         }
-        if let Some(i) = (0..=lower_chars.len() - w.len()).find(|&i| lower_chars[i..i + w.len()] == w[..]) {
-            if at.is_none_or(|(j, _)| i < j) {
-                at = Some((i, w.len()));
-            }
+        if let Some(i) = (0..=lower_chars.len() - w.len()).find(|&i| lower_chars[i..i + w.len()] == w[..])
+            && at.is_none_or(|(j, _)| i < j)
+        {
+            at = Some((i, w.len()));
         }
     }
     let (i, n) = at.unwrap_or((0, 0));
@@ -244,10 +244,8 @@ impl Indexer {
 
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::SeqCst);
-        if paused {
-            if let Ok(mut c) = self.current.lock() {
-                *c = None;
-            }
+        if paused && let Ok(mut c) = self.current.lock() {
+            *c = None;
         }
         self.nudge();
     }

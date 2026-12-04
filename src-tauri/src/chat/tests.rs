@@ -383,3 +383,168 @@ fn old_question_cards_still_come_back() {
     assert_eq!(conv.messages[0].body["ask"]["options"][1], "Stigler");
     assert!(conv.pending.is_none());
 }
+
+// ---------- 卡的号和闸门（第 5–6 期审核 F1、F3、F4）----------
+
+fn gate_of<'a>(conv: &str, toolbox: &'a crate::harness::tools::Toolbox) -> (run::ChatGate<'a>, std::sync::Arc<std::sync::Mutex<run::LiveView>>, run::Slot) {
+    let view = std::sync::Arc::new(std::sync::Mutex::new(run::LiveView::default()));
+    let slot: run::Slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+    (run::ChatGate { conv: conv.into(), author: "pith".into(), view: view.clone(), signal: slot.clone(), message: std::sync::Mutex::new(None), label: "模拟".into(), kb: None, toolbox }, view, slot)
+}
+
+/// 等到闸门挂出卡，交回卡的号
+fn shown(runs: &run::Runs, conv: &str) -> String {
+    for _ in 0..200 {
+        if let Some(card) = runs.view(conv).and_then(|v| v.ask) {
+            return card.id;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("卡没挂出来");
+}
+
+#[test]
+fn an_answer_only_reaches_the_card_it_was_given_for() {
+    use crate::harness::AskCard;
+    use crate::harness::ask::{Answer, Picked};
+    use std::sync::atomic::AtomicBool;
+    let toolbox = crate::harness::tools::Toolbox::for_chat(false);
+    let (gate, view, slot) = gate_of("c1", &toolbox);
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let runs = run::Runs::default();
+    runs.watch("c1", view.clone(), slot.clone(), cancel.clone());
+    let pick = |l: &str| Answer { skipped: false, items: vec![Picked { picked: vec![l.into()], ..Default::default() }] };
+    // 没在等：不交
+    assert_eq!(runs.signal("c1", run::Signal::Answer(pick("早了")), None), Ok(false));
+    // 上一张卡迟到的回答还在槽里：新卡进门先清掉，不算到它头上
+    *slot.lock().unwrap() = Some(run::Signal::Answer(pick("上一张的")));
+    let card = AskCard::confirm("出沙箱", "让它联网吗？", &[("允许", ""), ("不要", "")]);
+    std::thread::scope(|s| {
+        let waiting = s.spawn(|| gate.wait(&card, &cancel));
+        let id = shown(&runs, "c1");
+        assert!(!id.is_empty(), "发卡时填了号");
+        assert!(slot.lock().unwrap().is_none());
+        // 答的是别的卡（连点两下、界面上还是旧卡）：不认，卡照样等着
+        assert_eq!(runs.signal("c1", run::Signal::Answer(pick("不要")), Some("别的号")), Err(run::CARD_GONE.to_string()));
+        assert!(runs.view("c1").unwrap().ask.is_some());
+        assert_eq!(runs.signal("c1", run::Signal::Answer(pick("允许")), Some(&id)), Ok(true));
+        assert_eq!(waiting.join().unwrap(), Some(run::Signal::Answer(pick("允许"))));
+        // 答完卡收了：同一个回答再来一次（连点）不会留到下一张卡
+        assert_eq!(runs.signal("c1", run::Signal::Answer(pick("允许")), Some(&id)), Ok(false));
+        assert!(runs.view("c1").unwrap().ask.is_none() && slot.lock().unwrap().is_none());
+    });
+    // 存着的卡（点过停、重开过）：号对不上的不认、卡还在；旧数据里没有号的卡照样能答
+    let c = memory_db();
+    let (uid, _) = waiting_conv(&c);
+    assert_eq!(run::take_pending(&c, &uid, pick("斯密"), Some("别的号")).unwrap_err(), run::CARD_GONE);
+    let mut p = store::pending_get(&c, &uid).unwrap().unwrap();
+    p.card["id"] = json!("K1");
+    store::pending_put(&c, &uid, &p, NOW).unwrap();
+    assert_eq!(run::take_pending(&c, &uid, pick("斯密"), Some("K0")).unwrap_err(), run::CARD_GONE);
+    assert!(store::pending_get(&c, &uid).unwrap().is_some());
+    assert!(run::take_pending(&c, &uid, pick("斯密"), Some("K1")).is_ok());
+    assert_eq!(run::take_pending(&c, &uid, pick("斯密"), Some("K1")).unwrap_err(), run::CARD_GONE);
+    let (old, _) = waiting_conv(&c);
+    assert!(run::take_pending(&c, &old, pick("斯密"), None).is_ok());
+}
+
+/// Pith 自己出的确认卡等着时站主直接说了别的：这一回跟着停，不当成「不要」接着做
+#[test]
+fn a_confirm_card_passed_over_stops_the_run() {
+    use crate::harness::AskCard;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let toolbox = crate::harness::tools::Toolbox::for_chat(false);
+    let (gate, view, slot) = gate_of("c2", &toolbox);
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let runs = run::Runs::default();
+    runs.watch("c2", view, slot, cancel.clone());
+    let card = AskCard::confirm("高危命令", "真的要跑吗？", &[("跑", ""), ("不跑", "")]);
+    std::thread::scope(|s| {
+        let waiting = s.spawn(|| gate.decide(&card, &cancel));
+        shown(&runs, "c2");
+        assert_eq!(runs.signal("c2", run::Signal::Retire, None), Ok(true));
+        assert_eq!(waiting.join().unwrap(), None);
+    });
+    assert!(cancel.load(Ordering::SeqCst));
+    assert!(runs.view("c2").unwrap().ask.is_none());
+}
+
+/// 卡存不下来（这里：对话不在了）：不挂出去等，按「问不了」交回模型
+#[test]
+fn a_card_that_cannot_be_kept_is_not_shown() {
+    use crate::harness::ask::{Gate, Reply};
+    use crate::harness::tools::Env;
+    use crate::harness::{AskCard, Outcome};
+    let (_dir, state, ..) = crate::concept::tests::library_with_books("chat-ask-keep");
+    let toolbox = crate::harness::tools::Toolbox::for_chat(false);
+    let (gate, view, _slot) = gate_of("没有这段对话", &toolbox);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let env = run::ChatEnv {
+        state: &state,
+        kbs: Vec::new(),
+        conversation: Some("没有这段对话".into()),
+        cancel: &cancel,
+        backfill: Box::new(|| {}),
+        make_web: Box::new(|| unreachable!()),
+        web: std::sync::OnceLock::new(),
+        make_engine: Box::new(|| unreachable!()),
+        engine: std::sync::OnceLock::new(),
+        project: None,
+        files: None,
+        skills: Vec::new(),
+        gate: Some(gate),
+        undo: None,
+        pen: std::sync::Mutex::new(None),
+        title: String::new(),
+        crew: None,
+        layer: None,
+    };
+    let mut card = AskCard::parse(&json!({ "questions": [{ "question": "先看哪一个？", "header": "方向", "multiSelect": false, "options": [{ "label": "斯密", "description": "" }, { "label": "Stigler", "description": "" }] }] })).unwrap();
+    card.stamp();
+    let reply = env.ask(&Gate { card: &card, call_id: "a1", out: &Outcome::default(), results: &[] });
+    assert!(matches!(&reply, Reply::Unavailable(why) if why.contains("没存下来")), "{reply:?}");
+    assert!(view.lock().unwrap().ask.is_none());
+}
+
+/// `FILE-n` 的范围：项目里的对话没勾库，落到项目引用的库，不是「全部」
+#[test]
+fn file_scope_falls_back_to_the_projects_knowledge_bases() {
+    let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(run::file_scope(&[], Some(&v(&["a", "b"]))), v(&["a", "b"]));
+    assert_eq!(run::file_scope(&v(&["c", "a"]), Some(&v(&["a", "b"]))), v(&["c", "a", "b"]));
+    assert_eq!(run::file_scope(&v(&["c"]), None), v(&["c"]));
+    assert!(run::file_scope(&[], None).is_empty() && run::file_scope(&[], Some(&[])).is_empty(), "都空着才是全部");
+}
+
+/// 退出时没等到收尾的一回：已经写出来的存成一条「停了」的回答；它的线程回头结束了不再存一遍
+#[test]
+fn a_run_cut_off_by_quitting_keeps_what_it_had_written() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+    let c = memory_db();
+    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    store::add_message(&c, &uid, "you", &json!({ "text": "分工是什么" }), NOW).unwrap();
+    let runs = run::Runs::default();
+    let view = Arc::new(Mutex::new(run::LiveView { text: "分工是把一件活拆开。\n\n第二段写到一半".into(), ..Default::default() }));
+    runs.watch(&uid, view.clone(), Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)));
+    let left = runs.abandon();
+    assert_eq!(left.len(), 1);
+    assert!(runs.abandon().is_empty(), "存的那一下只给一次");
+    assert_eq!(run::save_half(&c, &left[0], NOW), Ok(true));
+    let conv = store::get(&c, &uid).unwrap();
+    let last = conv.messages.last().unwrap();
+    assert_eq!(last.author, "pith");
+    assert_eq!(last.body["ending"], json!(crate::harness::Ending::Stopped));
+    assert_eq!(last.body["paragraphs"].as_array().unwrap().len(), 2);
+    assert!(last.body["note"].as_str().unwrap().contains("退出"));
+    // 这一回已经有存下的那条（最后一条不是站主的）：不再加；还回去以后线程自己能存
+    assert_eq!(run::save_half(&c, &left[0], NOW), Ok(false));
+    left[0].give_back();
+    assert_eq!(runs.abandon().len(), 1);
+    // 什么都没写出来的不存
+    let empty = store::create(&c, "空", "pith", &[], None, None, NOW).unwrap();
+    store::add_message(&c, &empty, "you", &json!({ "text": "在吗" }), NOW).unwrap();
+    let runs = run::Runs::default();
+    runs.watch(&empty, Arc::default(), Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)));
+    assert_eq!(run::save_half(&c, &runs.abandon()[0], NOW), Ok(false));
+}

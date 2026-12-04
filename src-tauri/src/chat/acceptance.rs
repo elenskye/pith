@@ -326,8 +326,7 @@ fn library(state: &AppState) -> String {
     let atts: Vec<i64> = state
         .with_db(|c| {
             let mut st = c.prepare(&format!("SELECT attachment_id FROM ({}) ORDER BY attachment_id", pdfstore::LIBRARY_PDFS)).map_err(crate::common::err)?;
-            let v = st.query_map([], |r| r.get(0)).map_err(crate::common::err)?.collect::<Result<Vec<i64>, _>>().map_err(crate::common::err);
-            v
+            st.query_map([], |r| r.get(0)).map_err(crate::common::err)?.collect::<Result<Vec<i64>, _>>().map_err(crate::common::err)
         })
         .unwrap();
     let p = state.with_db(|c| crate::kb::pdf::plant(c, &atts, &kb, &now())).unwrap();

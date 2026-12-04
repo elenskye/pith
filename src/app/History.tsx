@@ -11,7 +11,7 @@ import { branch, labelDelay, type BranchNode } from "@/app/branch";
 type Row = BranchNode & { t?: string; c?: ChatSummary; p?: Project };
 type Group = { t: string; p?: Project; chats: ChatSummary[] };
 
-/** 最多列这么多段对话 */
+/** 最多列这么多段对话；按项目分组时是每组各这么多（前面的组再长，后面的组也看得到） */
 const MAX = 60;
 
 /** 按项目分：项目按最近一段对话排（没有对话的按项目自己的时间），没有项目的放最后 */
@@ -45,6 +45,8 @@ export function History() {
   const list = useQuery({ queryKey: ["chats"], queryFn: api.chatList, enabled: nav.side, staleTime: 0 });
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projectList, enabled: nav.side, staleTime: 0 });
   const running = useQuery({ queryKey: ["chatRunning"], queryFn: api.chatRunning, enabled: nav.side, refetchInterval: nav.side ? 1500 : false });
+  const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList, enabled: nav.side });
+  const roleName = (uid: string) => roles.data?.find((r) => r.uid === uid)?.name ?? "";
   const busy = new Set(running.data ?? []);
   const current = nav.chat?.kind === "chat" ? nav.chat.uid : nav.chat?.kind === "ref" ? nav.chat.ref : null;
 
@@ -53,7 +55,8 @@ export function History() {
     let y = 54;
     const chats = list.data ?? [];
     const ps = projects.data ?? [];
-    const groups = ps.length ? byProject(chats, ps).filter((g) => g.p || g.chats.length) : byTime(chats);
+    const grouped = ps.length > 0;
+    const groups = grouped ? byProject(chats, ps).filter((g) => g.p || g.chats.length) : byTime(chats);
     let left = MAX;
     // 间距：新对话 → 组头 58，组头 → 组头 44（空的项目），对话 → 组头 78，组头 → 对话 34，对话 → 对话 56
     let prev: Row["kind"] = "new";
@@ -61,12 +64,13 @@ export function History() {
       y += prev === "new" ? 58 : prev === "g" ? 44 : 78;
       out.push({ kind: "g", y, t: g.t, p: g.p, on: !!g.p && nav.chat?.kind === "project" && nav.chat.project === g.p.uid });
       prev = "g";
-      for (const c of g.chats.slice(0, left)) {
+      const shown = g.chats.slice(0, grouped ? MAX : left);
+      for (const c of shown) {
         y += prev === "g" ? 34 : 56;
         out.push({ kind: "i", y, c, on: (c.uid ?? c.refUid) === current });
         prev = "i";
       }
-      left = Math.max(0, left - g.chats.length);
+      left = Math.max(0, left - shown.length);
     }
     return out;
   }, [list.data, projects.data, current, nav.chat]);
@@ -98,7 +102,7 @@ export function History() {
               );
             if (r.kind === "g")
               return r.p ? (
-                <p key={`p${r.p.uid}`} className={`br-lbl br-g br-pj ${r.p.missing ? "is-missing" : ""} ${r.on ? "is-on" : ""}`} style={{ ...style, top: r.y - 7 }} title={r.p.missing ? `${r.p.root} 不在了` : r.p.root}>
+                <p key={`p${r.p.uid}`} className={`br-lbl br-g br-pj ${r.p.missing ? "is-missing" : ""} ${r.on ? "is-on" : ""}`} style={{ ...style, top: r.y - 7 }} title={r.p.root}>
                   {r.t}
                   <button className="br-add" onClick={() => nav.openChat({ kind: "project", project: r.p!.uid })} aria-label={`在「${r.t}」里开新对话`}>
                     ＋
@@ -113,7 +117,7 @@ export function History() {
             return (
               <button
                 key={c.uid ?? `${c.skill}-${c.refUid}`}
-                className={`br-lbl br-it pith-row ${r.on ? "is-on" : ""} ${c.uid && busy.has(c.uid) ? "is-running" : ""}`}
+                className={`br-lbl br-it pith-row ${r.on ? "is-on" : ""}`}
                 style={{ ...style, top: r.y - 11 }}
                 onClick={() => nav.openChat(c.uid ? { kind: "chat", uid: c.uid } : { kind: "ref", skill: c.skill!, ref: c.refUid!, title: c.title })}
               >
@@ -122,7 +126,7 @@ export function History() {
                   {c.title}
                 </b>
                 <span>
-                  {c.skill ? skillName(c.skill) : roleName(c.role)} · {when(c.updatedAt)}
+                  {[c.skill ? skillName(c.skill) : roleName(c.role), when(c.updatedAt)].filter(Boolean).join(" · ")}
                 </span>
               </button>
             );
@@ -132,6 +136,3 @@ export function History() {
     </>
   );
 }
-
-const ROLE_NAMES: Record<string, string> = { pith: "Pith", companion: "伴读", reviewer: "审稿人", editor: "编辑", coding: "编码" };
-const roleName = (uid: string) => ROLE_NAMES[uid] ?? "角色";

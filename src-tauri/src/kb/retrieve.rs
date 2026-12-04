@@ -48,6 +48,7 @@ pub struct Source {
 }
 
 pub fn source(c: &Connection, material: i64) -> Result<Source, String> {
+    #[allow(clippy::type_complexity)]
     let (uid, kind, title, sub, kb, sk, sr, item_id): (String, String, String, String, String, Option<String>, Option<String>, Option<i64>) = c
         .query_row(
             "SELECT m.uid, m.kind, m.title, m.sub, k.uid, m.source_kind, m.source_ref, m.item_id FROM kb_materials m JOIN knowledge_bases k ON k.id = m.kb_id WHERE m.id = ?1",
@@ -114,6 +115,8 @@ pub fn partner(c: &Connection, material: i64) -> Result<Option<Partner>, String>
     let (o, t) = if other_is_translation { (uid.clone(), other.clone()) } else { (other.clone(), uid.clone()) };
     let alignment = match crate::concept::store::alignment_load(c, &o, &t)? {
         Some(a) => a,
+        // 只读打开的库（命令行 `pith`）：只用存下的对齐，没有就不带对照，不算、不写
+        None if c.is_readonly(rusqlite::MAIN_DB).unwrap_or(false) => return Ok(None),
         None => {
             let (ot, tt) = (crate::concept::store::text_load(c, &o)?, crate::concept::store::text_load(c, &t)?);
             crate::concept::store::alignment_ensure(c, &o, &ot, &t, &tt, &crate::text::now_iso())?
@@ -124,8 +127,8 @@ pub fn partner(c: &Connection, material: i64) -> Result<Option<Partner>, String>
 
 /// 一段对面的那几段
 pub fn pair_of(c: &Connection, p: &Passage, partners: &mut HashMap<i64, Option<Partner>>) -> Result<Vec<Passage>, String> {
-    if !partners.contains_key(&p.material_id) {
-        partners.insert(p.material_id, partner(c, p.material_id)?);
+    if let std::collections::hash_map::Entry::Vacant(e) = partners.entry(p.material_id) {
+        e.insert(partner(c, p.material_id)?);
     }
     let Some(Some(x)) = partners.get(&p.material_id) else { return Ok(Vec::new()) };
     let mut out = Vec::new();

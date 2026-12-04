@@ -25,12 +25,15 @@ const SPECIAL: { kind: Scope["kind"]; name: string; n: "missingFiles" | "duplica
   { kind: "trash", name: "回收站", n: "trash" },
 ];
 
-/** ⌘Z / ⌘⇧Z 撤销、重做文献库的上一步（记录在 Rust，`edit::undo`）。输入框里的照旧撤字；开着弹窗、⌘K 时不管 */
+/** ⌘Z / ⌘⇧Z 撤销、重做文献库的上一步（记录在 Rust，`edit::undo`）。输入框里的照旧撤字；开着弹窗、⌘K、在读 PDF（文献库只是藏着）时不管；
+ *  按住不连着撤 */
 function useUndoKeys(say: (text: string) => void) {
   const qc = useQueryClient();
   useEffect(() => {
     const onKey = async (e: KeyboardEvent) => {
-      if (!e.metaKey || e.key.toLowerCase() !== "z" || e.altKey || e.ctrlKey) return;
+      if (!e.metaKey || e.key.toLowerCase() !== "z" || e.altKey || e.ctrlKey || e.repeat) return;
+      // 在读 PDF：整个外框 display:none
+      if (!document.querySelector(".app")?.getClientRects().length) return;
       const el = document.activeElement as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
       if (document.querySelector("dialog[open], [role=dialog]")) return;

@@ -261,11 +261,14 @@ pub fn has(name: &str) -> bool {
     catalog().get(name).is_some()
 }
 
+/// 编号 → 真路径
+pub type Resolve<'a> = Box<dyn Fn(&str) -> Result<PathBuf, String> + Send + Sync + 'a>;
+
 /// 一段对话里调引擎工具要的东西
 pub struct Caller<'a> {
     pub catalog: Arc<Catalog>,
     /// 模型写的编号（`PDF-12`、`FILE-3`）→ 真路径（权限在这里查）
-    pub resolve: Box<dyn Fn(&str) -> Result<PathBuf, String> + Send + Sync + 'a>,
+    pub resolve: Resolve<'a>,
     /// Mathpix 的 `app_id:app_key`（没填是 None）。只在真要识别时才读（正式版第一次读钥匙串会问）
     pub mathpix: Box<dyn Fn() -> Option<String> + Send + Sync + 'a>,
     /// 月上限（开发版不查）

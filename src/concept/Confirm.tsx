@@ -4,7 +4,8 @@ import { useState } from "react";
 import { LoaderCircle, Send } from "lucide-react";
 import { api, type ConceptRunPreview, type ConceptRunRequest, type ConceptSkill } from "@/shared/ipc";
 import { Modal } from "@/shared/ui";
-import { Badge, Notice, Switch } from "@/format/parts";
+import { Badge, Notice } from "@/format/parts";
+import { Switch } from "@/shared/controls";
 import { money } from "@/research/labels";
 import { MODEL_NAME, SEARCH_ENGINE } from "@/concept/labels";
 

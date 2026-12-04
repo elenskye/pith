@@ -38,6 +38,10 @@ pub trait Env: Send + Sync {
     fn web_find(&self, _url: &str, _query: &str, _under: Option<&str>, _max_hits: usize) -> Result<(String, String), String> {
         Err("这里用不了 web_find。".into())
     }
+    /// 同上，这一页没取回过、要先取时只在本机取（子代理用）
+    fn web_find_local(&self, url: &str, query: &str, under: Option<&str>, max_hits: usize) -> Result<(String, String), String> {
+        self.web_find(url, query, under, max_hits)
+    }
     /// 引擎工具（2.0.0 起走 `engine` 命令）：交回给模型看的文字和页图（`vision` 才给图）
     fn engine(&self, name: &str, _input: &Value, _vision: bool) -> Result<Said, String> {
         Err(format!("这里用不了 {name}。"))
@@ -99,10 +103,22 @@ pub struct Crew<'a> {
     pub review: (&'a dyn crate::gateway::Model, Option<&'a str>),
 }
 
-/// 「工」看到的环境：项目工具只能写划给它的几块、不弹卡；别的照主对话的
-struct Scoped<'a> {
-    inner: &'a dyn Env,
-    only: Vec<std::path::PathBuf>,
+/// 子代理是哪一种
+pub(super) enum Crewed {
+    /// 读、想、写报告：不碰项目
+    Read,
+    /// 「审」：项目里只读
+    Review,
+    /// 「工」：只能写划给它的几块
+    Work(Vec<std::path::PathBuf>),
+}
+
+/// 子代理看到的环境（三种都包这一层，工具箱之外再把一道关）：不问站主、不起项目、不再派；不上网搜，取网页只在本机取
+/// （付费的代取、搜索按次计费，子代理花的钱站主看不到卡）；项目工具照它是哪一种：「工」只能写划给它的几块、不弹卡，
+/// 「审」只有读的五个，读报告的没有。别的照主对话的
+pub(super) struct Scoped<'a> {
+    pub(super) inner: &'a dyn Env,
+    pub(super) kind: Crewed,
 }
 
 impl Env for Scoped<'_> {
@@ -121,14 +137,17 @@ impl Env for Scoped<'_> {
     fn kb_chapter(&self, passage: i64) -> Result<(String, String), String> {
         self.inner.kb_chapter(passage)
     }
-    fn web_search(&self, query: &str, limit: usize) -> Result<(String, usize), String> {
-        self.inner.web_search(query, limit)
+    fn web_search(&self, _query: &str, _limit: usize) -> Result<(String, usize), String> {
+        Err("子代理不上网搜：要搜什么写进报告，让主对话去搜。".into())
     }
     fn web_fetch(&self, ask: &WebAsk) -> Result<WebRead, String> {
-        self.inner.web_fetch(ask)
+        self.inner.web_fetch(&WebAsk { local: true, ..ask.clone() })
     }
     fn web_find(&self, url: &str, query: &str, under: Option<&str>, max_hits: usize) -> Result<(String, String), String> {
-        self.inner.web_find(url, query, under, max_hits)
+        self.inner.web_find_local(url, query, under, max_hits)
+    }
+    fn web_find_local(&self, url: &str, query: &str, under: Option<&str>, max_hits: usize) -> Result<(String, String), String> {
+        self.inner.web_find_local(url, query, under, max_hits)
     }
     fn engine(&self, name: &str, input: &Value, vision: bool) -> Result<Said, String> {
         self.inner.engine(name, input, vision)
@@ -137,7 +156,11 @@ impl Env for Scoped<'_> {
         self.inner.skill(name)
     }
     fn project(&self, name: &str, input: &Value, vision: bool) -> Result<crate::project::handoff::Said, String> {
-        self.inner.project_scoped(name, input, vision, &self.only)
+        match &self.kind {
+            Crewed::Work(only) => self.inner.project_scoped(name, input, vision, only),
+            Crewed::Review if WORKER_PROJECT[..5].contains(&name) => self.inner.project(name, input, vision),
+            _ => Err(format!("这里用不了 {name}。")),
+        }
     }
     fn project_layer(&self) -> Option<String> {
         self.inner.project_layer()
@@ -171,6 +194,8 @@ pub struct WebAsk {
     pub render: bool,
     /// 能看图的模型：附上读到的那几段旁边的图
     pub vision: bool,
+    /// 只在本机取，不让付费的服务代取（子代理）
+    pub local: bool,
 }
 
 /// `web_fetch` 交回的
@@ -699,6 +724,7 @@ impl Toolbox {
                     t.read_only
                         && t.name != "delegate"
                         && t.name != "load_skill"
+                        && t.name != "web_search"
                         && t.plugin != PROJECT
                 })
                 .map(|t| t.name)
@@ -720,11 +746,11 @@ impl Toolbox {
         Toolbox::crew_with(crate::engines::catalog(), &WORKER_PROJECT[..5])
     }
 
-    /// 「工」「审」：子代理那一份去掉 `web_search`（按次计费），加项目里的
+    /// 「工」「审」：子代理那一份加项目里的
     pub fn crew_with(engine: std::sync::Arc<crate::engines::Catalog>, project: &[&str]) -> Toolbox {
         let sub = Toolbox::subagent_with(engine.clone());
         Toolbox {
-            names: TOOLS.iter().filter(|t| (sub.names.contains(&t.name) && t.name != "web_search") || project.contains(&t.name)).map(|t| t.name).collect(),
+            names: TOOLS.iter().filter(|t| sub.names.contains(&t.name) || project.contains(&t.name)).map(|t| t.name).collect(),
             engine,
             sub: true,
             project: false,
@@ -783,13 +809,31 @@ impl Toolbox {
         self.engine_tools().find(|t| t.name() == name).map(|t| t.read_only)
     }
 
-    /// 一批调用：只读的并行（每次最多 `parallel` 个），别的按顺序；结果按原来的顺序
+    /// 一批调用，照模型写的顺序：连着的只读调用并行（每次最多 `parallel` 个），碰到改东西的先把前面攒的只读批跑完、
+    /// 再单独跑它（「先读再改」「先改再读」都照写的来）。同一批里既派了「工」又派了「审」：「审」等「工」做完再开始
+    /// （它要审的是改完的样子）。结果按原来的顺序
     pub fn run_all(&self, ctx: &Ctx, calls: &[(String, String, Value)], out: &mut Outcome) -> Vec<ToolOut> {
         let mut results: Vec<Option<ToolOut>> = (0..calls.len()).map(|_| None).collect();
-        // （第几个调用, 子代理的序号：这一回里第几个子代理）
-        let mut parallel: Vec<(usize, usize)> = Vec::new();
-        // 这一批的「工」划走的几块：（标题, 真身）。几个「工」同时跑，划的不能重叠（2.0.0 第 7 期）
+        // 攒着的只读批：（第几个调用, 子代理的序号：这一回里第几个子代理）
+        let mut batch: Vec<(usize, usize)> = Vec::new();
+        // 攒着的这一批里「工」划走的几块：（标题, 真身）。几个「工」同时跑，划的不能重叠（2.0.0 第 7 期）
         let mut claimed: Vec<(String, Vec<std::path::PathBuf>)> = Vec::new();
+        let crew = |i: usize| (calls[i].1 == "delegate").then(|| calls[i].2["kind"].as_str().unwrap_or("read"));
+        let flush = |batch: &mut Vec<(usize, usize)>, results: &mut Vec<Option<ToolOut>>| {
+            let works = batch.iter().any(|&(i, _)| crew(i) == Some("work"));
+            let (late, first): (Vec<_>, Vec<_>) = batch.drain(..).partition(|&(i, _)| works && crew(i) == Some("review"));
+            for wave in [first, late] {
+                for chunk in wave.chunks(ctx.limits.parallel.max(1)) {
+                    let done: Vec<(usize, ToolOut)> = std::thread::scope(|s| {
+                        let handles: Vec<_> = chunk.iter().map(|&(i, seq)| (i, s.spawn(move || self.run_one(ctx, &calls[i].1, &calls[i].2, seq)))).collect();
+                        handles.into_iter().map(|(i, h)| (i, h.join().unwrap_or_else(|_| ToolOut::error("工具出了内部错误。")))).collect()
+                    });
+                    for (i, r) in done {
+                        results[i] = Some(r);
+                    }
+                }
+            }
+        };
         for (i, (_, name, input)) in calls.iter().enumerate() {
             match self.read_only(name) {
                 Some(true) => {
@@ -819,21 +863,17 @@ impl Toolbox {
                             (ctx.sink)(Event::Board(BoardItem { id: format!("s{}", out.subagents), kind: kind.into(), title: if title.is_empty() { short(input["task"].as_str().unwrap_or(""), 16) } else { title }, paths: paths_of(input), status: "waiting".into() }));
                         }
                     }
-                    parallel.push((i, out.subagents));
+                    batch.push((i, out.subagents));
                 }
-                Some(_) => results[i] = Some(self.run_one(ctx, name, input, out.subagents)),
+                Some(_) => {
+                    flush(&mut batch, &mut results);
+                    claimed.clear();
+                    results[i] = Some(self.run_one(ctx, name, input, out.subagents));
+                }
                 None => results[i] = Some(ToolOut::error(format!("没有叫 {name} 的工具。"))),
             }
         }
-        for chunk in parallel.chunks(ctx.limits.parallel.max(1)) {
-            let done: Vec<(usize, ToolOut)> = std::thread::scope(|s| {
-                let handles: Vec<_> = chunk.iter().map(|&(i, seq)| (i, s.spawn(move || self.run_one(ctx, &calls[i].1, &calls[i].2, seq)))).collect();
-                handles.into_iter().map(|(i, h)| (i, h.join().unwrap_or_else(|_| ToolOut::error("工具出了内部错误。")))).collect()
-            });
-            for (i, r) in done {
-                results[i] = Some(r);
-            }
-        }
+        flush(&mut batch, &mut results);
         results.into_iter().map(|r| r.unwrap_or_else(|| ToolOut::error("工具没有执行。"))).collect()
     }
 
@@ -1075,7 +1115,7 @@ impl Toolbox {
             "web_fetch" => {
                 let from = input.get("from").and_then(Value::as_str).and_then(|h| h.trim().trim_start_matches(['W', 'w']).parse().ok());
                 let flag = |k: &str| input.get(k).and_then(Value::as_bool).unwrap_or(false);
-                let ask = WebAsk { url: s("url"), from, fresh: flag("fresh"), render: flag("render"), vision: ctx.model.spec().vision() };
+                let ask = WebAsk { url: s("url"), from, fresh: flag("fresh"), render: flag("render"), vision: ctx.model.spec().vision(), local: false };
                 match ctx.env.web_fetch(&ask) {
                     Ok(r) => ToolOut::ok(r.text, Step::new("web", if from.is_some() { format!("接着读 {} 的网页", r.site) } else { format!("取回了 {} 的网页", r.site) })).with_images(r.images),
                     Err(e) => ToolOut::error(format!("这个网页没取到：{e}")),
@@ -1232,8 +1272,15 @@ fn delegate(ctx: &Ctx, kind: &str, title: &str, task: &str, materials: &str, pat
             parent(Event::Step(s));
         }
     };
-    let scoped = Scoped { inner: ctx.env, only };
-    let env: &dyn Env = if kind == "work" { &scoped } else { ctx.env };
+    let scoped = Scoped {
+        inner: ctx.env,
+        kind: match kind {
+            "work" => Crewed::Work(only),
+            "review" => Crewed::Review,
+            _ => Crewed::Read,
+        },
+    };
+    let env: &dyn Env = &scoped;
     let toolbox = match kind {
         "work" => Toolbox::worker(model.spec().provider == crate::gateway::Provider::Openai),
         "review" => Toolbox::reviewer(),

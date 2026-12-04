@@ -346,13 +346,13 @@ pub(crate) mod vault {
             }
             let before = moved.len();
             for account in &old {
-                if let Ok(Some(raw)) = self.raw.read(account) {
-                    if let Ok(k) = String::from_utf8(raw) {
-                        let k = k.trim();
-                        if !k.is_empty() {
-                            keys.insert(account.clone(), k.to_string());
-                            moved.insert(account.clone());
-                        }
+                if let Ok(Some(raw)) = self.raw.read(account)
+                    && let Ok(k) = String::from_utf8(raw)
+                {
+                    let k = k.trim();
+                    if !k.is_empty() {
+                        keys.insert(account.clone(), k.to_string());
+                        moved.insert(account.clone());
                     }
                 }
             }

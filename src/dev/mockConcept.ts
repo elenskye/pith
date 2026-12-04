@@ -351,17 +351,6 @@ export const conceptHandlers: Record<string, (a: Args) => unknown> = {
     settings = s as ConceptSettings;
     return status();
   },
-  concept_key_set: ({ which, key, appKey }) => {
-    const w = which as "openai" | "mathpix";
-    if (w === "openai" && !String(key).trim().startsWith("sk-")) fail("这看起来不是 OpenAI 的 API 密钥（应以 sk- 开头）。");
-    if (w === "mathpix" && (!String(key).trim() || !String(appKey ?? "").trim())) fail("Mathpix 要填 app_id 和 app_key 两项。");
-    keys[w] = true;
-    return status();
-  },
-  concept_key_clear: ({ which }) => {
-    keys[which as "openai" | "mathpix"] = false;
-    return status();
-  },
   concept_skills_reveal: () => void console.info("（预览）在访达中打开技能文件夹"),
   concept_text_prepare: ({ attachmentId }) => {
     const id = attachmentId as number;

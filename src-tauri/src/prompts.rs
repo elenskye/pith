@@ -35,12 +35,10 @@ fn name_of(name: &str, body: &str) -> String {
 /// 最近改过的在前
 pub fn list(c: &Connection) -> Result<Vec<Prompt>, String> {
     let mut st = c.prepare("SELECT uid, name, body, updated_at FROM prompts ORDER BY updated_at DESC, id DESC").map_err(err)?;
-    let rows = st
-        .query_map([], |r| Ok(Prompt { uid: r.get(0)?, name: r.get(1)?, body: r.get(2)?, updated_at: r.get(3)? }))
+    st.query_map([], |r| Ok(Prompt { uid: r.get(0)?, name: r.get(1)?, body: r.get(2)?, updated_at: r.get(3)? }))
         .map_err(err)?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(err);
-    rows
+        .map_err(err)
 }
 
 pub fn get(c: &Connection, uid: &str) -> Result<Prompt, String> {

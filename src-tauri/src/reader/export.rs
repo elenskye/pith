@@ -77,7 +77,7 @@ pub fn mark(a: &Annotation) -> Option<Mark> {
                 .flatten()
                 .filter_map(|path| {
                     let v: Vec<f64> = path.as_array()?.iter().filter_map(Value::as_f64).collect();
-                    let pts: Vec<Point> = v.chunks_exact(2).map(|xy| Point { x: xy[0], y: xy[1] }).collect();
+                    let pts: Vec<Point> = v.as_chunks::<2>().0.iter().map(|&[x, y]| Point { x, y }).collect();
                     (pts.len() >= 2).then_some(pts)
                 })
                 .collect();

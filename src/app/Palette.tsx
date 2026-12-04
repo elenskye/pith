@@ -1,36 +1,17 @@
 // ⌘K：去任何一屏、任何一段对话、任何一个知识库、设置的任何一页；换配色、明暗；打两个字以上也搜文献库。Esc 关上。
-// 提示词（2.0.0 第 8 期）：选了填进输入框；条目右边「改」：改名、改正文、删（不为它另开一页设置）。
+// 提示词（2.0.0 第 8 期）：选了填进输入框（nav.compose：这一屏没有输入框就开新对话）；条目右边「改」：改名、改正文、删（不为它另开一页设置）。
 // 出来从上往下落一点，关上时往上收、淡出（usePresence 留 0.18 秒演退场）。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { usePresence } from "@/shared/controls";
 import { warmWater } from "@/app/water";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { X } from "lucide-react";
 import { api, type Prompt } from "@/shared/ipc";
 import { PALETTES, useLook } from "@/shared/theme";
-import { useNav, skillName, when, type SetSection } from "@/app/nav";
+import { useUi } from "@/shared/ui";
+import { useNav, skillName, when, SET_PAGES } from "@/app/nav";
 
 type Row = { g: string; k: string; n: string; r?: string; s?: string; run: (e?: { x: number; y: number }) => void; edit?: () => void };
-
-/** 提示词填进输入框：这一屏没有输入框就先开新对话 */
-function compose(text: string, openChat: () => void) {
-  const here = document.querySelector(".pith-composer textarea");
-  if (!here) openChat();
-  setTimeout(() => window.dispatchEvent(new CustomEvent("pith:compose", { detail: { text } })), here ? 0 : 120);
-}
-
-const SECTIONS: [SetSection, string][] = [
-  ["roles", "角色"],
-  ["projects", "项目"],
-  ["skills", "技能"],
-  ["kb", "知识库与检索"],
-  ["keys", "API 接口"],
-  ["presets", "模型预设"],
-  ["usage", "用量与费用"],
-  ["word", "Word 与引文"],
-  ["import", "导入"],
-  ["data", "数据"],
-  ["look", "外观"],
-];
 
 export function Palette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { mounted, leaving } = usePresence(open, 180);
@@ -77,13 +58,17 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
         k: "提示词",
         n: p.name,
         s: p.body,
-        run: close(() => compose(p.body, () => nav.openChat(null))),
+        run: close(() => {
+          nav.compose({ text: p.body });
+          // 不在对话屏（那里没有输入框）：开新对话；在对话里就填进这一段的输入框
+          if (nav.screen !== "chat") nav.openChat(null);
+        }),
         edit: () => setEditing(p),
       })),
       { g: "去", k: "知识库", n: "知识库", run: close(() => nav.go("kb")) },
       { g: "去", k: "文献库", n: "文献库", run: close(() => nav.go("lib")) },
       { g: "去", k: "设置", n: "导入文献", r: "Zotero · BibTeX", run: close(() => nav.openSettings("import")) },
-      ...SECTIONS.map(([s, n]) => ({ g: "去", k: "设置", n, run: close(() => nav.openSettings(s)) })),
+      ...SET_PAGES.map(([s, n]) => ({ g: "去", k: "设置", n, run: close(() => nav.openSettings(s)) })),
       ...(kbs.data ?? []).map((k) => ({ g: "知识库", k: "知识库", n: k.name, r: `${k.count} 份`, run: close(() => nav.openKb(k.uid)) })),
       ...PALETTES.filter((p) => p.id !== look.palette).map((p) => ({
         g: "外观",
@@ -130,6 +115,11 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
   }, [active]);
 
   const onKey = (e: React.KeyboardEvent) => {
+    // 在改提示词：列表看不见，搜索框只认 Esc（回到列表）
+    if (editing) {
+      if (e.key === "Escape") setEditing(null);
+      return;
+    }
     if (e.key === "Escape") onClose();
     else if (e.key === "e" && e.metaKey && rows[active]?.edit) {
       e.preventDefault();
@@ -201,37 +191,47 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
   );
 }
 
-/** ⌘K 里改一条提示词：名字、正文；删 */
+/** ⌘K 里改一条提示词：名字（回车就存）、正文（⌘↵ 存）；删（问一句，删了找不回）；× 或 Esc 不改 */
 function PromptEdit({ prompt, onDone }: { prompt: Prompt; onDone: () => void }) {
   const qc = useQueryClient();
   const nav = useNav();
+  const ui = useUi();
   const [name, setName] = useState(prompt.name);
   const [body, setBody] = useState(prompt.body);
-  const run = (f: () => Promise<unknown>) => () =>
+  // 确认框开着时键盘是它的
+  const [asking, setAsking] = useState(false);
+  const run = (f: () => Promise<unknown>) =>
     void f()
       .then(() => qc.invalidateQueries({ queryKey: ["prompts"] }))
       .then(onDone)
       .catch((e) => nav.say(String(e)));
-  const save = run(() => api.promptUpdate(prompt.uid, name, body));
-  const remove = run(() => api.promptDelete(prompt.uid));
+  const save = () => body.trim() && run(() => api.promptUpdate(prompt.uid, name, body));
+  const remove = async () => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    setAsking(true);
+    const ok = await ui.confirm({ title: `删掉「${prompt.name}」？`, confirm: "删掉", danger: true });
+    setAsking(false);
+    if (ok) run(() => api.promptDelete(prompt.uid));
+  };
   return (
     <div
       className="palette-edit"
       onKeyDown={(e) => {
+        if (asking) return;
         if (e.key === "Escape") {
           e.stopPropagation();
           onDone();
         } else if (e.key === "Enter" && e.metaKey) save();
       }}
     >
-      <input autoFocus value={name} onChange={(e) => setName(e.target.value)} aria-label="名字" />
+      <input autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.metaKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 && (e.preventDefault(), save())} aria-label="名字" />
       <textarea className="selectable" value={body} onChange={(e) => setBody(e.target.value)} rows={8} aria-label="正文" />
       <div>
-        <button className="pith-link danger" onClick={remove}>
+        <button className="pith-link danger" onClick={() => void remove()}>
           删
         </button>
-        <button className="pith-link" onClick={onDone}>
-          不改
+        <button className="mdl-x" onClick={onDone} aria-label="不改">
+          <X size={14} />
         </button>
         <button className="pith-link act" onClick={save} disabled={!body.trim()}>
           存

@@ -256,20 +256,6 @@ export const researchHandlers: Record<string, (a: Args) => unknown> = {
     settings = clone(a.settings as ResearchSettings);
     return status();
   },
-  research_key_set: (a) => {
-    const which = a.which as keyof typeof keys;
-    const key = String(a.key).trim();
-    const ok = { anthropic: key.startsWith("sk-ant-") && key.length >= 40, deepseek: key.startsWith("sk-") && !key.startsWith("sk-ant-") && key.length >= 20, tavily: key.startsWith("tvly-") && key.length >= 20 }[which];
-    if (!ok) fail(`这看起来不是 ${which === "anthropic" ? "Anthropic" : which === "deepseek" ? "DeepSeek" : "Tavily"} 的 API 密钥。`);
-    keys[which] = true;
-    return status();
-  },
-  research_key_clear: (a) => {
-    keys[a.which as keyof typeof keys] = false;
-    return status();
-  },
-  research_questions_list: () =>
-    [...questions].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map((q) => ({ ...q, runs: summaries(q.id) })),
   research_plan_prepare: (a): ResearchPlanPreview => {
     const question = String(a.question ?? "").trim();
     if (!question) fail("先写下要调查的问题。");
@@ -398,11 +384,6 @@ export const researchHandlers: Record<string, (a: Args) => unknown> = {
     const v = findView(a.uid);
     views.delete(v.run.uid);
     if (summaries(v.questionId).length === 0) questions.splice(questions.findIndex((q) => q.id === v.questionId), 1);
-    return null;
-  },
-  research_question_delete: (a) => {
-    for (const [k, v] of views) if (v.questionId === a.id) views.delete(k);
-    questions.splice(questions.findIndex((q) => q.id === a.id), 1);
     return null;
   },
   research_export: (a) => {

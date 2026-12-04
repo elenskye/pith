@@ -2,28 +2,55 @@
 //!
 //! - **影子仓库**：每个能改的文件夹一份 bare 仓库，放在 `数据目录/snapshots/<项目 uid>/<文件夹的摘要>/`，用
 //!   `GIT_DIR=影子仓库`、`GIT_WORK_TREE=文件夹` 拍，项目自己的 `.git`（index、提交、stash）一样都不碰。
-//!   守项目的 `.gitignore`；另外不拍能重新生成的构建、缓存目录（`risk::BUILD_DIRS`）、`materials/`、`inbox/`。
+//!   守项目的 `.gitignore`（每一层的）；另外不拍不可能是成果的缓存目录（[`CACHE_DIRS`]）、根上的 `materials/`、`inbox/`、
+//!   自带 `.git` 的子文件夹（嵌套仓库：git 只肯记一个指针，里面的文件拍不到）。什么算「不拍」只有 [`ignored`] 一处说了算。
+//!   不读站主的全局 gitignore、不认项目的 `.gitattributes`（换行、filter 都不转，写回的字节和原来一样）。
 //!   这一处不进每天的备份和整库导出。
 //! - **一回**：这一回第一次要改文件（写、补丁、命令、引擎改文件、撤销）之前拍「之前」（[`Recorder::ensure`]），
 //!   这一回结束时拍「之后」（[`Recorder::finish`]），改了什么记进回答的 body（`undo`）。子代理只读，改不了文件。
-//! - **撤销**：改过的文件回到「之前」：这一回新建的删掉、改的和删的写回原样；别的文件不动。做完以后这些文件又被别人改过
-//!   （站主、外面的 Agent、后面几回），先列出来问站主（[`Undone::Conflict`]）。撤销之前也拍一份，撤销本身也能再撤销（算在那一回里）。
+//! - **撤销**：改过的文件回到「之前」：改的和删的写回原样；这一回新建的**不删**，挪进 `数据目录/snapshots/<项目>/trash/<回>/`
+//!   （从不拍的地方挪过来的认得出就挪回原处）；别的文件不动。撤销绝不删掉这一回开始之前就在盘上的东西：拍「之前」时把当时不拍的
+//!   路径记一份（[`Pre`]），「之后」里落在这些路径上的「新文件」（这一回改了 `.gitignore` 才冒出来的）不算这一回新建的。
+//!   做完以后这些文件又被别人改过（站主、外面的 Agent、后面几回），先列出来问站主（[`Undone::Conflict`]）。
+//!   撤销之前也拍一份，撤销本身也能再撤销（算在那一回里）。
 //! - 机器上没有能用的 `git`：不拍（[`available`] 为假，设置 › 项目里一个标记），回答下面没有「撤销」。
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// 快照不拍的（除了项目的 .gitignore）
+/// 快照从不拍的缓存目录（任何一层）：能重新生成、不可能是成果的。`dist/`、`build/`、`out/` 这类可能就是产出，
+/// 只在项目自己的 `.gitignore` 忽略时才不拍
+pub const CACHE_DIRS: [&str; 19] = [
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "target",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".turbo",
+    ".vite",
+    ".cache",
+    ".parcel-cache",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".gradle",
+    "DerivedData",
+    ".tox",
+    ".ipynb_checkpoints",
+];
+
+/// 快照不拍的（除了项目的 .gitignore）：影子仓库的 `info/exclude`
 pub fn excluded() -> Vec<String> {
-    let mut v: Vec<String> = super::risk::BUILD_DIRS
-        .iter()
-        .map(|d| format!("{d}/"))
-        .collect();
-    v.extend(["materials/".into(), "/inbox/".into(), ".DS_Store".into()]);
+    let mut v: Vec<String> = CACHE_DIRS.iter().map(|d| format!("{d}/")).collect();
+    v.extend(["/materials/".into(), "/inbox/".into(), ".DS_Store".into(), "*.pith-*.tmp".into()]);
     v
 }
 
@@ -41,23 +68,99 @@ pub fn available() -> bool {
     })
 }
 
-/// 一个路径（绝对、在 `root` 里）被快照忽略着：项目的 .gitignore（根上那一份）或 [`excluded`]。高危卡用（`risk`）
+/// 一个路径（绝对、在 `root` 里）快照不拍：被哪一层的 `.gitignore` 忽略着、在 [`excluded`] 里、或在自带 `.git` 的子文件夹里。
+/// 高危卡（`risk`）、写文件的提示（`write`、`v4a`）都问这一处；规则和影子仓库拍的时候用的一样
 pub fn ignored(root: &Path, path: &Path) -> bool {
+    use ignore::Match;
+    use ignore::gitignore::GitignoreBuilder;
     let Ok(rel) = path.strip_prefix(root) else {
         return false;
     };
-    if rel
-        .components()
-        .next()
-        .is_some_and(|c| c.as_os_str() == "materials" || c.as_os_str() == "inbox")
-    {
-        return true;
+    if rel.as_os_str().is_empty() {
+        return false;
     }
-    let mut b = ignore::gitignore::GitignoreBuilder::new(root);
-    let _ = b.add(root.join(".gitignore"));
-    let Ok(g) = b.build() else { return false };
-    g.matched_path_or_any_parents(path, path.is_dir())
-        .is_ignore()
+    let is_dir = path.is_dir();
+    // 从深到浅：近的 .gitignore 说了算
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        if !d.starts_with(root) {
+            break;
+        }
+        if d != root && d.join(".git").exists() {
+            return true;
+        }
+        let file = d.join(".gitignore");
+        if file.is_file() {
+            let mut b = GitignoreBuilder::new(d);
+            let _ = b.add(&file);
+            if let Ok(g) = b.build() {
+                match g.matched_path_or_any_parents(path, is_dir) {
+                    Match::Ignore(_) => return true,
+                    Match::Whitelist(_) => return false,
+                    Match::None => {}
+                }
+            }
+        }
+        if d == root {
+            break;
+        }
+        dir = d.parent();
+    }
+    let mut b = GitignoreBuilder::new(root);
+    for line in excluded() {
+        let _ = b.add_line(None, &line);
+    }
+    b.build()
+        .is_ok_and(|g| g.matched_path_or_any_parents(path, is_dir).is_ignore())
+}
+
+/// 找嵌套仓库时最多看这么多条目、这么深（大项目里不拖慢每条命令）
+const NESTED_SCAN: usize = 20_000;
+const NESTED_DEPTH: usize = 6;
+
+/// 这个文件夹里自带 `.git` 的子文件夹（相对路径；根自己的不算，缓存目录里的不找，找到一个就不再往里走）
+pub fn nested_repos(root: &Path) -> Vec<PathBuf> {
+    let found: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
+    let (sink, base) = (found.clone(), root.to_path_buf());
+    let mut w = ignore::WalkBuilder::new(root);
+    w.standard_filters(false)
+        .max_depth(Some(NESTED_DEPTH))
+        .filter_entry(move |e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            if !e.file_type().is_some_and(|t| t.is_dir()) {
+                return false;
+            }
+            let name = e.file_name().to_string_lossy();
+            if name == ".git" || CACHE_DIRS.iter().any(|c| name == *c) {
+                return false;
+            }
+            if e.path().join(".git").exists() {
+                if let (Ok(rel), Ok(mut v)) = (e.path().strip_prefix(&base), sink.lock()) {
+                    v.push(rel.to_path_buf());
+                }
+                return false;
+            }
+            true
+        });
+    for _ in w.build().take(NESTED_SCAN) {}
+    let mut out = found.lock().map(|v| v.clone()).unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// 一行 gitignore 规则：只匹配这一个相对路径（特殊字符转义）
+fn exclude_line(rel: &Path) -> String {
+    let mut out = String::from("/");
+    for c in rel.to_string_lossy().chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '\\' | '!' | '#' | ' ') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('/');
+    out
 }
 
 /// 一个文件夹的影子仓库
@@ -81,9 +184,32 @@ fn digest(s: &str) -> String {
 pub struct Change {
     /// 文件夹里的相对路径
     pub path: String,
-    /// create（撤销时删掉）、modify、delete（撤销时写回）
+    /// create（撤销时挪走）、modify、delete（撤销时写回）
     pub kind: String,
 }
+
+/// 拍「之前」那一刻快照不拍的东西（存在影子仓库的 `pre/<时刻>.json`）：撤销时靠它认出「本来就在」的
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Pre {
+    /// 不拍的路径（相对；文件夹以 `/` 结尾，不往里列）
+    pub ignored: Vec<String>,
+    /// 其中不是缓存的那些文件：（相对路径, 大小）。最多 [`PRE_FILES`] 个
+    pub files: Vec<(String, u64)>,
+}
+
+/// [`Pre::files`] 最多记这么多
+const PRE_FILES: usize = 5000;
+
+impl Pre {
+    /// 这个路径当时就在不拍的地方
+    pub fn covers(&self, path: &str) -> bool {
+        self.ignored
+            .iter()
+            .any(|e| e == path || (e.ends_with('/') && path.starts_with(e.as_str())))
+    }
+}
+
+static REFS: AtomicUsize = AtomicUsize::new(0);
 
 impl Shadow {
     pub fn dir_of(data: &Path, project: &str, root: &Path) -> PathBuf {
@@ -126,8 +252,19 @@ impl Shadow {
             }
         }
         let _ = std::fs::create_dir_all(s.dir.join("info"));
-        let _ = std::fs::write(s.dir.join("info/exclude"), excluded().join("\n") + "\n");
+        s.write_exclude(&[]);
+        // 项目的 .gitattributes 不算数（info/attributes 最优先）：不转换行、不过 filter，写回的字节和原来一样
+        let _ = std::fs::write(
+            s.dir.join("info/attributes"),
+            "* -text -filter -ident -eol -working-tree-encoding\n",
+        );
         Ok(s)
+    }
+
+    fn write_exclude(&self, nested: &[PathBuf]) {
+        let mut lines = excluded();
+        lines.extend(nested.iter().map(|n| exclude_line(n)));
+        let _ = std::fs::write(self.dir.join("info/exclude"), lines.join("\n") + "\n");
     }
 
     fn git(&self) -> Command {
@@ -137,13 +274,23 @@ impl Shadow {
             .env("GIT_WORK_TREE", &self.root)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_LITERAL_PATHSPECS", "1")
             .env("GIT_AUTHOR_NAME", "Pith")
             .env("GIT_AUTHOR_EMAIL", "snapshot@pith.local")
             .env("GIT_COMMITTER_NAME", "Pith")
             .env("GIT_COMMITTER_EMAIL", "snapshot@pith.local")
             .env_remove("GIT_INDEX_FILE")
             .stdin(Stdio::null())
-            .args(["-c", "core.quotepath=false", "-c", "core.autocrlf=false"]);
+            .args([
+                "-c",
+                "core.quotepath=false",
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "core.excludesFile=/dev/null",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ]);
         c
     }
 
@@ -163,16 +310,92 @@ impl Shadow {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    /// 拍一份：交回树的编号（留一个提交钉住它）
+    /// 拍一份：交回树的编号（留一个提交、一个 ref 钉住它）
     pub fn tree(&self, label: &str) -> Result<String, String> {
+        self.tree_noting(label).map(|(t, _)| t)
+    }
+
+    /// 同 [`Shadow::tree`]，另交回没拍进去的嵌套仓库（相对路径）
+    pub fn tree_noting(&self, label: &str) -> Result<(String, Vec<PathBuf>), String> {
         let _ = std::fs::remove_file(self.dir.join("index.lock"));
+        let nested = nested_repos(&self.root);
+        self.write_exclude(&nested);
         self.run(&["add", "-A"])?;
         let tree = self.run(&["write-tree"])?.trim().to_string();
         if tree.is_empty() {
             return Err("快照出错：没拍到。".into());
         }
-        let _ = self.run(&["commit-tree", &tree, "-m", label]);
-        Ok(tree)
+        if let Ok(commit) = self.run(&["commit-tree", &tree, "-m", label]) {
+            let name = format!(
+                "refs/pith/{}-{}",
+                now_ms(),
+                REFS.fetch_add(1, Ordering::SeqCst)
+            );
+            let _ = self.run(&["update-ref", &name, commit.trim()]);
+        }
+        Ok((tree, nested))
+    }
+
+    /// 记下现在快照不拍的东西（拍「之前」的时候）
+    fn record_pre(&self, at: u64) {
+        let Ok(out) = self.run(&[
+            "ls-files",
+            "-o",
+            "-i",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ]) else {
+            return;
+        };
+        let mut pre = Pre::default();
+        for e in out.split('\0').filter(|s| !s.is_empty()) {
+            pre.ignored.push(e.to_string());
+            if pre.files.len() >= PRE_FILES {
+                continue;
+            }
+            let full = self.root.join(e);
+            if !e.ends_with('/') {
+                if let Ok(m) = std::fs::symlink_metadata(&full)
+                    && m.is_file()
+                {
+                    pre.files.push((e.to_string(), m.len()));
+                }
+                continue;
+            }
+            let name = Path::new(e.trim_end_matches('/'))
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if CACHE_DIRS.iter().any(|c| name == *c) || full.join(".git").exists() {
+                continue;
+            }
+            let mut w = ignore::WalkBuilder::new(&full);
+            w.standard_filters(false);
+            for entry in w.build().flatten().take(PRE_FILES) {
+                if pre.files.len() >= PRE_FILES {
+                    break;
+                }
+                if entry.file_type().is_some_and(|t| t.is_file())
+                    && let (Ok(rel), Ok(m)) = (entry.path().strip_prefix(&self.root), entry.metadata())
+                {
+                    pre.files.push((rel.to_string_lossy().into_owned(), m.len()));
+                }
+            }
+        }
+        let dir = self.dir.join("pre");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(text) = serde_json::to_string(&pre) {
+            let _ = std::fs::write(dir.join(format!("{at}.json")), text);
+        }
+    }
+
+    /// 那一回拍「之前」时记的（旧的回答没有：空的）
+    pub fn pre(&self, at: u64) -> Pre {
+        std::fs::read_to_string(self.dir.join("pre").join(format!("{at}.json")))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
     }
 
     /// 两份之间改了哪些
@@ -197,6 +420,16 @@ impl Shadow {
         Ok(v)
     }
 
+    /// 一回改了哪些：「之后」里冒出来、其实拍「之前」时就在不拍的地方的（这一回改了 `.gitignore`），不算这一回新建的
+    pub fn round_changes(&self, before: &str, after: &str, at: u64) -> Result<Vec<Change>, String> {
+        let pre = self.pre(at);
+        Ok(self
+            .changes(before, after)?
+            .into_iter()
+            .filter(|c| !(c.kind == "create" && pre.covers(&c.path)))
+            .collect())
+    }
+
     fn blob_at(&self, tree: &str, path: &str) -> Option<String> {
         self.run(&[
             "rev-parse",
@@ -211,7 +444,27 @@ impl Shadow {
 
     fn blob_now(&self, path: &str) -> Option<String> {
         let full = self.root.join(path);
-        if !(full.is_file() || full.is_symlink()) {
+        // 软链接：树里存的是它指到哪，不是那个文件的内容
+        if full.is_symlink() {
+            use std::io::Write;
+            use std::os::unix::ffi::OsStrExt;
+            let target = std::fs::read_link(&full).ok()?;
+            let mut child = self
+                .git()
+                .args(["hash-object", "--stdin"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+            child.stdin.take()?.write_all(target.as_os_str().as_bytes()).ok()?;
+            let out = child.wait_with_output().ok()?;
+            return out
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string());
+        }
+        if !full.is_file() {
             return None;
         }
         let out = self
@@ -234,9 +487,22 @@ impl Shadow {
             .collect()
     }
 
-    /// 这几个文件回到 `tree` 的样子：新建的删掉，改过、删掉的写回。新建的删掉以后空下来的文件夹，
-    /// 只删 `since`（拍「之前」的时刻，毫秒）以后建的：本来就在的空文件夹（项目骨架的 `docs/`、`scripts/`）留着
-    pub fn restore(&self, tree: &str, changes: &[Change], since: u64) -> Result<(), String> {
+    /// 这一回新建的文件挪到哪（`snapshots/<项目>/trash/<回>/<文件夹的摘要>/`）
+    fn trash_dir(&self, since: u64) -> PathBuf {
+        let stamp = if since == 0 { now_ms() } else { since };
+        let name = self.dir.file_name().map(PathBuf::from).unwrap_or_default();
+        self.dir
+            .parent()
+            .unwrap_or(&self.dir)
+            .join("trash")
+            .join(stamp.to_string())
+            .join(name)
+    }
+
+    /// 这几个文件回到 `tree` 的样子：改过、删掉的写回；新建的不删——从不拍的地方挪过来的（`pre` 里有同名同大小、原处现在没有的）
+    /// 挪回原处，别的挪进 [`Shadow::trash_dir`]。新建的挪走以后空下来的文件夹，只删 `since`（拍「之前」的时刻，毫秒）以后建的：
+    /// 本来就在的空文件夹（项目骨架的 `docs/`、`scripts/`）留着。交回给人看的说明（挪到了哪）
+    pub fn restore(&self, tree: &str, changes: &[Change], since: u64) -> Result<Vec<String>, String> {
         let back: Vec<&str> = changes
             .iter()
             .filter(|c| c.kind != "create")
@@ -247,6 +513,9 @@ impl Shadow {
             args.extend(chunk);
             self.run(&args)?;
         }
+        let pre = self.pre(since);
+        let trash = self.trash_dir(since);
+        let (mut returned, mut trashed) = (Vec::new(), 0usize);
         for c in changes.iter().filter(|c| c.kind == "create") {
             let rel = Path::new(&c.path);
             if rel.is_absolute()
@@ -258,7 +527,21 @@ impl Shadow {
             }
             let full = self.root.join(rel);
             if full.is_file() || full.is_symlink() {
-                std::fs::remove_file(&full).map_err(|e| format!("删不掉 {}：{e}", c.path))?;
+                let size = std::fs::symlink_metadata(&full).map(|m| m.len()).unwrap_or(0);
+                let home = pre.files.iter().find(|(p, n)| {
+                    *n == size
+                        && Path::new(p).file_name() == rel.file_name()
+                        && !self.root.join(p).exists()
+                });
+                let to = match home {
+                    Some((p, _)) => self.root.join(p),
+                    None => free(&trash.join(rel)),
+                };
+                move_file(&full, &to).map_err(|e| format!("挪不走 {}：{e}", c.path))?;
+                match home {
+                    Some((p, _)) => returned.push(format!("{} → {p}", c.path)),
+                    None => trashed += 1,
+                }
             }
             let mut dir = full.parent();
             while let Some(d) = dir {
@@ -273,8 +556,50 @@ impl Shadow {
                 dir = d.parent();
             }
         }
-        Ok(())
+        let mut notes = Vec::new();
+        if !returned.is_empty() {
+            notes.push(format!(
+                "这一回从快照不拍的地方挪过来的文件挪回了原处：{}。",
+                returned.join("、")
+            ));
+        }
+        if trashed > 0 {
+            notes.push(format!(
+                "这一回新建的 {trashed} 个文件没有删，挪到了 {}。",
+                trash.display()
+            ));
+        }
+        Ok(notes)
     }
+}
+
+/// 不重名的位置（已经有了就加 `.2`、`.3`）
+fn free(p: &Path) -> PathBuf {
+    let mut out = p.to_path_buf();
+    let mut n = 2;
+    while out.exists() || out.is_symlink() {
+        let mut name = p.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".{n}"));
+        out = p.with_file_name(name);
+        n += 1;
+    }
+    out
+}
+
+/// 挪一个文件（跨盘时复制再删）
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    if from.is_symlink() {
+        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
+    } else {
+        std::fs::copy(from, to)?;
+    }
+    std::fs::remove_file(from)
 }
 
 fn now_ms() -> u64 {
@@ -323,6 +648,10 @@ pub struct Recorder {
     /// 能改的文件夹（第一个是主文件夹）
     roots: Vec<PathBuf>,
     before: Mutex<Option<Vec<(Shadow, String, u64)>>>,
+    /// 没拍成的、没拍进去的（给模型看一次，它会告诉站主）
+    notes: Mutex<Vec<String>>,
+    /// 这一回里站主拒过的（`shell`：同一条命令不再弹卡）
+    refused: Mutex<Vec<String>>,
 }
 
 impl Recorder {
@@ -332,12 +661,69 @@ impl Recorder {
             project: project.into(),
             roots,
             before: Mutex::new(None),
+            notes: Mutex::new(Vec::new()),
+            refused: Mutex::new(Vec::new()),
         }
     }
 
-    /// 接着开的一回：「之前」照停下那一回的
+    /// 站主这一回拒过这一条
+    pub fn refused(&self, key: &str) -> bool {
+        self.refused.lock().is_ok_and(|r| r.iter().any(|k| k == key))
+    }
+
+    pub fn refuse(&self, key: &str) {
+        if let Ok(mut r) = self.refused.lock() {
+            r.push(key.to_string());
+        }
+    }
+
+    fn note(&self, text: String) {
+        if let Ok(mut n) = self.notes.lock() {
+            n.push(text);
+        }
+    }
+
+    /// 拍快照时出的状况（取走就清空）：哪个文件夹没拍成、哪些嵌套仓库不在快照里
+    pub fn take_notes(&self) -> Vec<String> {
+        self.notes
+            .lock()
+            .map(|mut n| std::mem::take(&mut *n))
+            .unwrap_or_default()
+    }
+
+    /// 拍一个文件夹的「之前」（拍不了记一句，不挡着干活）
+    fn shoot(&self, root: &Path) -> Option<(Shadow, String, u64)> {
+        let s = match Shadow::open(&self.data, &self.project, root) {
+            Ok(s) => s,
+            Err(e) => {
+                self.note(format!("{} 没拍成快照（{e}），这一回在这里的改动撤销不了。", root.display()));
+                return None;
+            }
+        };
+        let at = now_ms();
+        match s.tree_noting("before") {
+            Ok((tree, nested)) => {
+                if !nested.is_empty() {
+                    let names: Vec<String> = nested.iter().take(5).map(|n| n.to_string_lossy().into_owned()).collect();
+                    self.note(format!(
+                        "{}{} 自带 .git（嵌套的仓库），不在快照里：那里面的改动撤销不了。",
+                        names.join("、"),
+                        if nested.len() > names.len() { format!(" 等 {} 处", nested.len()) } else { String::new() }
+                    ));
+                }
+                s.record_pre(at);
+                Some((s, tree, at))
+            }
+            Err(e) => {
+                self.note(format!("{} 没拍成快照（{e}），这一回在这里的改动撤销不了。", root.display()));
+                None
+            }
+        }
+    }
+
+    /// 接着开的一回：「之前」照停下那一回的；那一回没改过的文件夹现在拍
     pub fn resume(&self, r: &Round) {
-        let shots: Vec<(Shadow, String, u64)> = r
+        let mut shots: Vec<(Shadow, String, u64)> = r
             .folders
             .iter()
             .filter_map(|f| {
@@ -346,12 +732,21 @@ impl Recorder {
                     .map(|s| (s, f.before.clone(), f.at))
             })
             .collect();
+        if available() {
+            for root in &self.roots {
+                if !shots.iter().any(|(s, _, _)| s.root == *root)
+                    && let Some(shot) = self.shoot(root)
+                {
+                    shots.push(shot);
+                }
+            }
+        }
         if let Ok(mut b) = self.before.lock() {
             *b = Some(shots);
         }
     }
 
-    /// 要改文件之前：这一回还没拍过就拍「之前」（拍不了不挡着干活）
+    /// 要改文件之前：这一回还没拍过就拍「之前」（拍不了不挡着干活，记进 [`Recorder::take_notes`]）
     pub fn ensure(&self) {
         if !available() {
             return;
@@ -362,16 +757,7 @@ impl Recorder {
         if b.is_some() {
             return;
         }
-        let shots = self
-            .roots
-            .iter()
-            .filter_map(|r| Shadow::open(&self.data, &self.project, r).ok())
-            .filter_map(|s| {
-                let at = now_ms();
-                s.tree("before").ok().map(|t| (s, t, at))
-            })
-            .collect();
-        *b = Some(shots);
+        *b = Some(self.roots.iter().filter_map(|r| self.shoot(r)).collect());
     }
 
     /// 这一回到现在的改动，写成 diff（给「审」，2.0.0 第 7 期）：太长截到 `DIFF_BYTES`
@@ -416,7 +802,7 @@ impl Recorder {
         };
         for (s, before, at) in shots {
             let Ok(after) = s.tree("after") else { continue };
-            let changes = s.changes(before, &after).unwrap_or_default();
+            let changes = s.round_changes(before, &after, *at).unwrap_or_default();
             if changes.is_empty() {
                 continue;
             }
@@ -453,6 +839,11 @@ pub enum Undone {
 
 /// 撤销一回。`force`：别人又改过的也一起回去（站主答应了）
 pub fn undo(data: &Path, r: &Round, force: bool) -> Result<Undone, String> {
+    undo_noting(data, r, force).map(|(u, _)| u)
+}
+
+/// 同 [`undo`]，另交回给人看的说明（这一回新建的文件挪到了哪）
+pub fn undo_noting(data: &Path, r: &Round, force: bool) -> Result<(Undone, Vec<String>), String> {
     if r.undone {
         return Err("这一回已经撤销过了。".into());
     }
@@ -464,7 +855,7 @@ pub fn undo(data: &Path, r: &Round, force: bool) -> Result<Undone, String> {
     let main = r.folders.first().map(|f| PathBuf::from(&f.root));
     for f in &r.folders {
         let s = Shadow::open(data, &r.project, Path::new(&f.root))?;
-        let changes = s.changes(&f.before, &f.after)?;
+        let changes = s.round_changes(&f.before, &f.after, f.at)?;
         for p in s.drifted(&f.after, &changes) {
             drifted.push(
                 if Some(&s.root) == main.as_ref() && r.files.iter().any(|c| c.path == p) {
@@ -477,15 +868,15 @@ pub fn undo(data: &Path, r: &Round, force: bool) -> Result<Undone, String> {
         plan.push((s, f, changes));
     }
     if !drifted.is_empty() && !force {
-        return Ok(Undone::Conflict(drifted));
+        return Ok((Undone::Conflict(drifted), Vec::new()));
     }
-    let mut n = 0;
+    let (mut n, mut notes) = (0, Vec::new());
     for (s, f, changes) in &plan {
         let _ = s.tree("before-undo");
-        s.restore(&f.before, changes, f.at)?;
+        notes.extend(s.restore(&f.before, changes, f.at)?);
         n += changes.len();
     }
-    Ok(Undone::Done(n))
+    Ok((Undone::Done(n), notes))
 }
 
 #[cfg(test)]
@@ -556,6 +947,128 @@ mod tests {
             "m2",
             "不拍的不动"
         );
+    }
+
+    /// 审核 D1 例一：从不拍的 `inbox/` 挪进来的文件，撤销时挪回原处，不删；这一回真新建的挪进 trash，也不删
+    #[test]
+    fn undo_moves_a_file_back_to_the_unsnapped_place_it_came_from() {
+        if !available() {
+            return;
+        }
+        let data = crate::db::tests::temp_dir("undo-d1a-data");
+        let dir = crate::db::tests::temp_dir("undo-d1a-proj");
+        let root = dir.canonicalize().unwrap();
+        write(&root, "inbox/a.pdf", "%PDF-1.7 bytes");
+        write(&root, "papers/keep.md", "k");
+        let rec = Recorder::new(&data, "p-d1a", vec![root.clone()]);
+        rec.ensure();
+        std::fs::rename(root.join("inbox/a.pdf"), root.join("papers/a.pdf")).unwrap();
+        write(&root, "notes.md", "new");
+        let round = rec.finish().unwrap();
+        let mut files: Vec<(String, String)> = round.files.iter().map(|c| (c.path.clone(), c.kind.clone())).collect();
+        files.sort();
+        assert_eq!(files, vec![("notes.md".into(), "create".into()), ("papers/a.pdf".into(), "create".into())]);
+        let (done, notes) = undo_noting(&data, &round, false).unwrap();
+        assert_eq!(done, Undone::Done(2));
+        assert_eq!(std::fs::read_to_string(root.join("inbox/a.pdf")).unwrap(), "%PDF-1.7 bytes", "挪回了原处");
+        assert!(!root.join("papers/a.pdf").exists() && root.join("papers/keep.md").exists());
+        assert!(!root.join("notes.md").exists());
+        let trashed: Vec<PathBuf> = ignore::WalkBuilder::new(data.join("snapshots/p-d1a/trash"))
+            .standard_filters(false)
+            .build()
+            .flatten()
+            .filter(|e| e.file_name() == "notes.md")
+            .map(|e| e.into_path())
+            .collect();
+        assert_eq!(trashed.len(), 1, "新建的挪进了 trash，没删");
+        assert_eq!(std::fs::read_to_string(&trashed[0]).unwrap(), "new");
+        assert!(notes.iter().any(|n| n.contains("inbox/a.pdf")) && notes.iter().any(|n| n.contains("trash")), "{notes:?}");
+    }
+
+    /// 审核 D1 例二：这一回从 `.gitignore` 里删掉 `data/`，`data/` 里本来就在的文件不算这一回新建的，撤销不碰它们
+    #[test]
+    fn undo_after_a_gitignore_change_keeps_files_that_were_already_there() {
+        if !available() {
+            return;
+        }
+        let data = crate::db::tests::temp_dir("undo-d1b-data");
+        let dir = crate::db::tests::temp_dir("undo-d1b-proj");
+        let root = dir.canonicalize().unwrap();
+        write(&root, ".gitignore", "data/\n");
+        write(&root, "data/x.csv", "1,2\n");
+        write(&root, "data/deep/y.csv", "3,4\n");
+        write(&root, "a.txt", "a");
+        let rec = Recorder::new(&data, "p-d1b", vec![root.clone()]);
+        rec.ensure();
+        write(&root, ".gitignore", "*.log\n");
+        let round = rec.finish().unwrap();
+        let files: Vec<(String, String)> = round.files.iter().map(|c| (c.path.clone(), c.kind.clone())).collect();
+        assert_eq!(files, vec![(".gitignore".into(), "modify".into())], "data/ 里本来就在的不算新建");
+        assert_eq!(undo(&data, &round, false).unwrap(), Undone::Done(1));
+        assert_eq!(std::fs::read_to_string(root.join(".gitignore")).unwrap(), "data/\n");
+        assert_eq!(std::fs::read_to_string(root.join("data/x.csv")).unwrap(), "1,2\n");
+        assert_eq!(std::fs::read_to_string(root.join("data/deep/y.csv")).unwrap(), "3,4\n");
+    }
+
+    /// 审核 D5、D6：名字里带通配字符的照字面认；CRLF、`.gitattributes` 的转换都不做，写回的字节和原来一样
+    #[test]
+    fn undo_restores_exact_bytes_and_literal_names() {
+        if !available() {
+            return;
+        }
+        let data = crate::db::tests::temp_dir("undo-d56-data");
+        let dir = crate::db::tests::temp_dir("undo-d56-proj");
+        let root = dir.canonicalize().unwrap();
+        write(&root, ".gitattributes", "* text=auto eol=lf\n*.txt ident\n");
+        write(&root, "crlf.txt", "line1\r\nline2 $Id$\r\n");
+        write(&root, "a[1].txt", "bracket");
+        write(&root, "a1.txt", "plain");
+        write(&root, "*.md", "star");
+        write(&root, "x.md", "x");
+        let rec = Recorder::new(&data, "p-d56", vec![root.clone()]);
+        rec.ensure();
+        write(&root, "crlf.txt", "changed\n");
+        write(&root, "a[1].txt", "bracket changed");
+        write(&root, "a1.txt", "plain changed");
+        std::fs::remove_file(root.join("*.md")).unwrap();
+        let round = rec.finish().unwrap();
+        // x.md 不是这一回改的：之后别人改了它，撤销（写回 `*.md`）不能碰它
+        write(&root, "x.md", "x untouched by the round");
+        assert_eq!(undo(&data, &round, false).unwrap(), Undone::Done(4));
+        assert_eq!(std::fs::read(root.join("crlf.txt")).unwrap(), b"line1\r\nline2 $Id$\r\n", "字节原样");
+        assert_eq!(std::fs::read_to_string(root.join("a[1].txt")).unwrap(), "bracket");
+        assert_eq!(std::fs::read_to_string(root.join("a1.txt")).unwrap(), "plain");
+        assert_eq!(std::fs::read_to_string(root.join("*.md")).unwrap(), "star");
+        assert_eq!(std::fs::read_to_string(root.join("x.md")).unwrap(), "x untouched by the round", "通配没配到别的文件");
+    }
+
+    /// 审核 D4：自带 `.git` 的子文件夹不在快照里，拍的时候说一声，别的照拍
+    #[test]
+    fn nested_repos_are_left_out_and_noted() {
+        if !available() {
+            return;
+        }
+        let data = crate::db::tests::temp_dir("undo-d4-data");
+        let dir = crate::db::tests::temp_dir("undo-d4-proj");
+        let root = dir.canonicalize().unwrap();
+        write(&root, "a.txt", "a");
+        // 没有提交的空仓库：以前 `git add -A` 会整个失败
+        std::fs::create_dir_all(root.join("vendor/x")).unwrap();
+        let ok = Command::new("git").args(["init", "-q"]).current_dir(root.join("vendor/x")).status().unwrap();
+        assert!(ok.success());
+        write(&root, "vendor/x/lib.rs", "v");
+        let rec = Recorder::new(&data, "p-d4", vec![root.clone()]);
+        rec.ensure();
+        let notes = rec.take_notes();
+        assert!(notes.iter().any(|n| n.contains("vendor/x") && n.contains("嵌套")), "{notes:?}");
+        assert!(ignored(&root, &root.join("vendor/x/lib.rs")));
+        write(&root, "a.txt", "b");
+        write(&root, "vendor/x/lib.rs", "w");
+        let round = rec.finish().unwrap();
+        assert_eq!(round.files, vec![Change { path: "a.txt".into(), kind: "modify".into() }]);
+        // 拍过的都有 ref 钉着（D7）
+        let s = Shadow::open(&data, "p-d4", &root).unwrap();
+        assert!(s.run(&["for-each-ref", "refs/pith/"]).unwrap().lines().count() >= 2);
     }
 
     #[test]

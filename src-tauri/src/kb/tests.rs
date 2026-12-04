@@ -62,7 +62,7 @@ fn a_material_lives_in_several_knowledge_bases() {
     // 再放回 a；删掉 b：家挪回 a，材料还在
     store::material_link(&c, &first.uid, &a, NOW).unwrap();
     store::kb_delete(&c, &b).unwrap();
-    assert_eq!(store::material_get(&c, &first.uid).unwrap().kbs, [a.clone()]);
+    assert_eq!(store::material_get(&c, &first.uid).unwrap().kbs, std::slice::from_ref(&a));
     // 只在一个库里的：拿掉就没了，段落块一起
     let only = store::material_add(&c, &note(&a, "笔记", "一段。"), NOW).unwrap();
     assert_eq!(only.passages, 1);
@@ -687,7 +687,7 @@ fn an_epub_is_planted_as_a_parsed_book_with_its_pictures() {
     assert_eq!(pic.caption, "别针工厂的示意图");
     let (file, ext, _) = super::images::file(&c, &root, pic.id).unwrap().unwrap();
     assert_eq!((ext.as_str(), std::fs::read(&file).unwrap() == png), ("png", true));
-    assert_eq!(super::images::for_passages(&c, &[caption.id]).unwrap(), [pic.clone()]);
+    assert_eq!(super::images::for_passages(&c, &[caption.id]).unwrap(), vec![pic.clone()]);
     assert_eq!(cite::cites(&c, &[cite::Handle::P(caption.id)]).unwrap()[0].images.iter().map(|i| (i.kind, i.id)).collect::<Vec<_>>(), [("kb", pic.id)]);
     let view = read::view(&c, m.id, None, None).unwrap();
     assert_eq!(view.images.get(&caption.id).map(Vec::len), Some(1));
@@ -756,4 +756,52 @@ fn page_range_units_are_not_repeated_in_locations() {
     assert_eq!(retrieve::locator(&p), "第 1 页");
     let q = super::passages::Passage { unit_label: "Leaders".into(), page: Some("7".into()), ..Default::default() };
     assert_eq!(retrieve::locator(&q), "Leaders · 第 7 页");
+}
+
+/// 只读打开的库（命令行 `pith`）：只用存下的对齐，没有就不带对照；不算、不写，也不报错
+#[test]
+fn a_read_only_connection_never_writes_an_alignment() {
+    let (_dir, state, en, zh, _) = library_with_books("kb-align-readonly");
+    let (en_m, _) = shelve(&state, &en, &zh);
+    let count = |c: &Connection| c.query_row("SELECT COUNT(*) FROM concept_alignments", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err);
+    state.with_db(|c| c.execute("DELETE FROM concept_alignments", []).map(|_| ()).map_err(crate::common::err)).unwrap();
+    let ro = crate::cli::open_readonly(&state.paths).unwrap();
+    assert!(retrieve::partner(&ro, en_m).unwrap().is_none(), "没存过：不带对照");
+    assert_eq!(count(&ro).unwrap(), 0);
+    // App 里（能写的连接）：算一遍、存下；之后只读的也用得上
+    assert!(state.with_db(|c| retrieve::partner(c, en_m)).unwrap().is_some());
+    assert_eq!(state.with_db(|c| count(c)).unwrap(), 1);
+    let ro = crate::cli::open_readonly(&state.paths).unwrap();
+    assert!(retrieve::partner(&ro, en_m).unwrap().is_some());
+}
+
+/// 自动种的 Markdown（接回的报告、暂存箱里的）：它插的本机图真身要在项目里才带进来
+#[test]
+fn a_markdown_read_within_a_folder_leaves_outside_images_behind() {
+    let dir = crate::db::tests::temp_dir("kb-read-within");
+    let (inside, outside) = (dir.join("project"), dir.join("elsewhere"));
+    std::fs::create_dir_all(inside.join("img")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    // 最小的 PNG 头就够认成图片
+    let png: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+    std::fs::write(inside.join("img/ours.png"), png).unwrap();
+    std::fs::write(outside.join("theirs.png"), png).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.join("theirs.png"), inside.join("img/link.png")).unwrap();
+    let md = inside.join("REPORT.md");
+    std::fs::write(&md, format!("# 报告\n\n![里面的](img/ours.png)\n\n![外面的](../elsewhere/theirs.png)\n\n![绝对路径]({})\n\n![软链接](img/link.png)\n", outside.join("theirs.png").display())).unwrap();
+    let by_src = |r: &super::files::Read, src: &str| r.images.iter().find(|im| im.src.contains(src)).map(|im| (im.bytes.is_some(), im.error.clone()));
+    // 站主自己选文件种的：照旧都带
+    let free = super::files::read(&md).unwrap();
+    assert_eq!(by_src(&free, "elsewhere/theirs.png").map(|x| x.0), Some(true));
+    // 自动种的：只带项目里的
+    let kept = super::files::read_within(&md, Some(&inside)).unwrap();
+    assert_eq!(by_src(&kept, "img/ours.png"), Some((true, None)));
+    for src in ["../elsewhere/theirs.png", &outside.join("theirs.png").to_string_lossy(), "img/link.png"] {
+        if cfg!(not(unix)) && src == "img/link.png" {
+            continue;
+        }
+        let got = by_src(&kept, src).unwrap_or_else(|| panic!("{src}"));
+        assert!(!got.0 && got.1.as_deref().is_some_and(|e| e.contains("项目外面")), "{src}：{got:?}");
+    }
 }

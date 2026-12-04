@@ -1,34 +1,29 @@
 // ASK 卡（2.0.0 第 5 期，decisions/0047「ASK 卡」）：从输入框那里升起来、替掉输入框。上面一排页签（答了的带勾），
 // 几题的最后一个页签「核对」列出全部回答、点「提交」；一题单选的点了就交。数字键选、↑↓ 走、←→ 换页签、↵ 确认；
 // 多选是方框；选项下面一行说明；落在有预览的选项上时右边出预览（用回答的渲染），预览下能记一句话。
-// 「其他」卡片自带；「跳过，直接说」交回跳过、输入框回来。花钱的卡（kind = spend）只有「允许 / 不要」。
+// 「其他」卡片自带；「跳过」交回跳过、输入框回来。花钱、高危的卡（kind = spend / confirm）只有给的几项，开头哪一项都不选中：
+// 回车不放行，要先按数字、方向键或点。
+// 键盘只在卡片看得见、焦点没在别处时管：在读 PDF、开着弹窗 / ⌘K / 对话历史、在别的输入框里打字时都不管。
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AskAnswer, AskCard, AskPicked } from "@/shared/ipc";
 import { Agent } from "@/shared/marks";
-import { Markdown } from "@/chat/Reply";
-
-const RECOMMENDED = "（推荐）";
-
-/** 选项的字和「推荐」小标签 */
-export function labelOf(label: string): { text: string; recommended: boolean } {
-  const recommended = label.endsWith(RECOMMENDED) || label.endsWith("(Recommended)");
-  return { text: recommended ? label.replace(RECOMMENDED, "").replace("(Recommended)", "").trim() : label, recommended };
-}
+import { labelOf } from "@/chat/ask";
+import { Markdown } from "@/chat/MarkdownView";
 
 const empty = (): AskPicked => ({ picked: [], other: "", note: "" });
 
 export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a: AskAnswer) => void; busy?: boolean }) {
-  // spend（花钱）、confirm（出沙箱、高危命令、撤销冲突）：只有给的几项，没有「其他」「跳过」
+  // spend（花钱）、confirm（出沙箱、高危命令）：只有给的几项，没有「其他」「跳过」
   const spend = card.kind === "spend" || card.kind === "confirm";
   const qs = card.questions;
   // 一题单选：点了就交；别的有「核对」页签
   const quick = qs.length === 1 && !qs[0].multiSelect;
   const tabs = quick ? 1 : qs.length + 1;
   const [tab, setTab] = useState(0);
-  const [focus, setFocus] = useState<number[]>(() => qs.map(() => 0));
+  const [focus, setFocus] = useState<number[]>(() => qs.map(() => (spend ? -1 : 0)));
   const [items, setItems] = useState<AskPicked[]>(() => qs.map(empty));
   const otherRef = useRef<HTMLInputElement>(null);
-  const noteRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const review = !quick && tab === qs.length;
   const q = review ? null : qs[tab];
   // 选项的个数（加上「其他」）
@@ -70,17 +65,26 @@ export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
-      if (typing) {
-        if (e.key === "Enter" && !e.isComposing) {
+      const panel = panelRef.current;
+      // 卡片藏着（在读 PDF）、上面盖着弹窗 / ⌘K / 对话历史 / 菜单：不管
+      if (!panel || panel.getClientRects().length === 0 || document.querySelector(".pith-scrim, .palette, .hist-scrim, .pith-menu")) return;
+      const t = e.target instanceof HTMLElement ? e.target : null;
+      const inside = !!t && panel.contains(t);
+      if (t && (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement || t.isContentEditable)) {
+        // 别处的输入框（下面的输入框、别的页）照它自己的来
+        if (!inside) return;
+        // 输入法选字的回车：WebKit 先结束组字再发 keydown（isComposing 已经是 false），只能看 keyCode 229
+        if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
           e.preventDefault();
-          (e.target as HTMLElement).blur();
+          t.blur();
           if (quick && items[0].other.trim()) submit();
           else if (!quick) advance();
         }
-        if (e.key === "Escape") (e.target as HTMLElement).blur();
+        if (e.key === "Escape") t.blur();
         return;
       }
+      // 焦点在别处的按钮、链接上：回车、数字是给它的
+      if (t && !inside && t !== document.body && t !== document.documentElement) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "ArrowLeft" && tabs > 1) {
         e.preventDefault();
@@ -95,10 +99,14 @@ export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a
         e.preventDefault();
         setFocusAt(Math.max(0, at - 1));
       } else if (e.key === "Enter") {
-        e.preventDefault();
         if (review) {
+          e.preventDefault();
           if (all) submit();
-        } else choose(at);
+        } else if (at >= 0) {
+          e.preventDefault();
+          choose(at);
+        }
+        // 哪一项都没选中（花钱、高危的卡刚出来）：回车不放行；焦点正在某个选项上时照按钮自己的来
       } else if (/^[1-9]$/.test(e.key) && q) {
         const i = Number(e.key) - 1;
         if (i < rows) {
@@ -115,7 +123,7 @@ export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a
   const summary = useMemo(() => qs.map((qq, i) => ({ head: qq.header || qq.question, said: [...items[i].picked.map((l) => labelOf(l).text), ...(items[i].other.trim() ? [items[i].other.trim()] : [])] })), [qs, items]);
 
   return (
-    <div className={`ask-panel ${spend ? "is-spend" : ""}`} role="dialog" aria-label="问你">
+    <div ref={panelRef} className={`ask-panel ${spend ? "is-spend" : ""}`} role="dialog" aria-label="问你">
       <div className="ask-top">
         <Agent id="ask" className="pith-agent ask-mark" />
         {tabs > 1 && (
@@ -133,7 +141,7 @@ export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a
         )}
         {!spend && (
           <button className="pith-link ask-skip" onClick={skip} disabled={busy}>
-            跳过，直接说
+            跳过
           </button>
         )}
       </div>
@@ -146,13 +154,13 @@ export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a
                 const l = labelOf(o.label);
                 const on = items[tab].picked.includes(o.label);
                 return (
-                  <button key={i} className={`ask-option ${i === at ? "is-focus" : ""} ${on ? "is-on" : ""}`} role={q.multiSelect ? "checkbox" : "radio"} aria-checked={on} onMouseEnter={() => setFocusAt(i)} onClick={() => choose(i)}>
+                  <button key={i} className={`ask-option ${i === at ? "is-focus" : ""} ${on ? "is-on" : ""}`} role={q.multiSelect ? "checkbox" : "radio"} aria-checked={on} onMouseEnter={() => !spend && setFocusAt(i)} onClick={() => choose(i)}>
                     <span className="ask-key num">{i + 1}</span>
                     {q.multiSelect && <span className={`ask-box ${on ? "is-on" : ""}`} />}
                     <span className="ask-text">
                       <span className="ask-label">
                         {l.text}
-                        {l.recommended && <span className="ask-rec">推荐</span>}
+                        {l.recommended && <span className="mini-tag">推荐</span>}
                       </span>
                       {o.description && <span className="ask-desc">{o.description}</span>}
                     </span>
@@ -179,7 +187,7 @@ export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a
               <div className="ask-preview-body">
                 <Markdown text={preview} />
               </div>
-              <input ref={noteRef} className="ask-note" placeholder="记一句" value={items[tab].note} onChange={(e) => update((p) => ({ ...p, note: e.target.value }))} />
+              <input className="ask-note" placeholder="记一句" value={items[tab].note} onChange={(e) => update((p) => ({ ...p, note: e.target.value }))} />
             </div>
           )}
         </div>

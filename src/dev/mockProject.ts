@@ -98,8 +98,8 @@ export function createProject(path: string | null, name: string, slug: string, k
 
 export const projectHandlers: Record<string, (a: Args) => unknown> = {
   project_list: () => structuredClone(projects),
-  project_get: ({ uid: u }) => structuredClone(find(u)),
-  project_setup: () => ({ kinds: KINDS, home: homeSet ?? DEFAULT_HOME, homeSet: !!homeSet, snapshots: true }),
+  // 地址带 nogit：这台机器上没有 git（设置 › 项目里的「没有 git」）
+  project_setup: () => ({ kinds: KINDS, home: homeSet ?? DEFAULT_HOME, homeSet: !!homeSet, snapshots: !new URLSearchParams(location.search).has("nogit") }),
   project_home_set: ({ path }) => void (homeSet = path ? normalize(String(path)) : null),
   project_create: ({ path, name, slug, kind }) => createProject((path as string | null) ?? null, String(name), String(slug ?? ""), (kind as string | null) ?? null),
   project_update: ({ uid: u, patch, root }) => {

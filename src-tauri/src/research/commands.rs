@@ -673,26 +673,7 @@ pub fn research_settings_set(state: State<AppState>, agent: State<AgentState>, r
     Ok(status(&state, &agent, &research))
 }
 
-#[tauri::command(async)]
-pub fn research_key_set(state: State<AppState>, agent: State<AgentState>, research: State<ResearchState>, which: ApiKey, key: String) -> Result<ResearchStatus, String> {
-    secret_of(which, &agent, &research).save(&key)?;
-    state.with_db(|c| crate::metadata::put_setting(c, key_saved_setting(which), Some("1")))?;
-    Ok(status(&state, &agent, &research))
-}
-
-#[tauri::command(async)]
-pub fn research_key_clear(state: State<AppState>, agent: State<AgentState>, research: State<ResearchState>, which: ApiKey) -> Result<ResearchStatus, String> {
-    secret_of(which, &agent, &research).clear()?;
-    state.with_db(|c| crate::metadata::put_setting(c, key_saved_setting(which), None))?;
-    Ok(status(&state, &agent, &research))
-}
-
 // ---------- 命令：调查 ----------
-
-#[tauri::command(async)]
-pub fn research_questions_list(state: State<AppState>) -> Result<Vec<store::QuestionSummary>, String> {
-    state.with_db(|c| store::questions_list(c))
-}
 
 /// 新问题：算出要发什么、大概多少钱。不联网。
 #[tauri::command(async)]
@@ -950,18 +931,6 @@ pub fn research_run_delete(state: State<AppState>, research: State<ResearchState
         }
         Ok(())
     })?;
-    sweep_snapshots(&state);
-    Ok(())
-}
-
-#[tauri::command(async)]
-pub fn research_question_delete(state: State<AppState>, research: State<ResearchState>, id: i64) -> Result<(), String> {
-    let running = research.running();
-    let runs = state.with_db(|c| store::question_get(c, id))?.runs;
-    if runs.iter().any(|r| Some(&r.uid) == running.as_ref()) {
-        return Err("这个问题的调查正在进行，先停止。".into());
-    }
-    state.with_db(|c| store::question_delete(c, id))?;
     sweep_snapshots(&state);
     Ok(())
 }

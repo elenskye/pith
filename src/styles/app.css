@@ -115,7 +115,9 @@
 .pith-chip.is-role { color: var(--color-second); }
 .pith-chip.is-skill { background: var(--color-accent); color: var(--color-on-accent); }
 .pith-chip.is-project { background: transparent; box-shadow: inset 0 0 0 1.2px var(--color-line-2); color: var(--color-text-2); }
-.pith-chip.is-missing { opacity: .55; text-decoration: line-through; text-decoration-thickness: 1px; }
+/* 不在了的（文件夹、项目、知识库）：淡、划掉 */
+.pith-chip.is-missing, .br-pj.is-missing, .prj-row.is-missing b, .prj-row.is-missing span, .prj-path.is-missing, .prj-folder.is-missing > .num { opacity: .55; text-decoration: line-through; }
+.pith-chip.is-missing { text-decoration-thickness: 1px; }
 /* `/@#` 的单子：放在 body 上，位置由 useAnchoredPop 定（1.2.0 第 6 期）；往下开从上面落一点，往上开从下面浮起 */
 .comp-menu { position: fixed; z-index: 70; max-width: min(420px, calc(100vw - 16px)); overflow-y: auto; padding: 6px; border: 1px solid var(--color-line); border-radius: var(--radius-m); background: var(--color-raised); box-shadow: var(--shadow-lg); scrollbar-width: thin; animation: comp-down .2s var(--out) both; }
 .comp-menu.is-up { animation-name: rise; }
@@ -159,8 +161,6 @@
 .who b { font: 700 14px/1 var(--font-sans); }
 .who span { font-size: 13px; color: var(--color-text-4); }
 .msg .pith-p.cap::first-letter { float: left; margin: 8px 10px 0 0; font: 600 58px/.9 var(--font-serif); }
-.unfold { animation: unfurl 1s var(--out) backwards; }
-@keyframes unfurl { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0 0 -20% 0); } }
 .mock-note { display: inline-block; margin-top: 10px; padding: 2px 9px; border-radius: var(--radius-pill); background: var(--color-tint); font-size: 12px; color: var(--color-text-3); }
 /* 页边注：跟着点开的编号，写在正文右边 */
 .side-note { position: absolute; left: calc(100% + 32px); width: var(--width-sidenote); animation: note-in .5s var(--spring) both; }
@@ -194,7 +194,14 @@
 .pith-deliver.is-saved .g2 { opacity: 1; transform: none; }
 .pith-deliver .pith-deliver-title { transition: font-weight 2.2s var(--out); }
 /* 交接单的卡（2.0.0 第 3 期）：编号、标题、文件夹；接回来的列交回的文件 */
-.task-card { display: flex; gap: 16px; margin-top: 22px; padding: 14px 18px; border-radius: var(--radius-m); background: var(--color-tint); }
+/* 淡底卡：交接单、提议的技能、问题卡共用 */
+.tint-card { padding: 14px 18px; border-radius: var(--radius-m); background: var(--color-tint); }
+/* 卡片、选项里的小标（「推荐」「换掉」） */
+.mini-tag { padding: 1px 7px; border-radius: var(--radius-pill); background: var(--color-tint); font-size: 11px; font-weight: 400; color: var(--color-accent); }
+.tint-card .mini-tag { background: var(--color-surface); }
+/* 只有图标的链接（复制、在访达里显示、刷新、在浏览器里打开） */
+.icon-link { display: inline-grid; place-items: center; align-self: center; }
+.task-card { display: flex; gap: 16px; margin-top: 22px; }
 .task-no { flex: none; font: 300 26px/1 var(--font-serif); color: var(--color-accent); }
 .task-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .task-body > b { font: 400 17px/1.35 var(--font-serif); }
@@ -202,10 +209,9 @@
 .task-acts, .task-out { display: flex; align-items: baseline; gap: 14px; font-size: 13px; color: var(--color-text-3); }
 .task-out { padding-top: 6px; border-top: 1px solid var(--color-line-2); }
 /* 问题卡：要你拍板的地方才有按钮 */
-.qcard { margin-top: 18px; padding: 16px 18px; border-radius: var(--radius-m); background: var(--color-tint); }
+.qcard { margin-top: 18px; padding-block: 16px; }
 .qcard > p { font: 400 17px/1.5 var(--font-serif); }
 .qcard .opts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.qcard .rec { margin-left: 6px; font-size: 12px; opacity: .85; }
 .qcard-list { display: flex; flex-direction: column; margin-top: 10px; border-top: 1px solid var(--color-line-2); }
 .qcard-list button { display: flex; align-items: baseline; gap: 12px; padding: 9px 2px; border-bottom: 1px solid var(--color-line-2); text-align: left; font: 400 16px/1.35 var(--font-serif); color: var(--color-text); }
 .qcard-list button > span:not(.mark) { flex: none; margin-left: auto; font: 400 12px/1 var(--font-sans); color: var(--color-text-4); white-space: nowrap; }
@@ -259,7 +265,6 @@
 /* 项目的组头（2.0.0）：名字 + 「＋」在这个项目里开新对话；文件夹不在了是虚的 */
 .br-pj { display: flex; align-items: center; gap: 6px; max-width: 236px; letter-spacing: .06em; color: var(--color-text-3); }
 .br-pj.is-on { color: var(--color-accent-text); }
-.br-pj.is-missing { opacity: .55; text-decoration: line-through; }
 .br-add { width: 18px; height: 18px; border-radius: 50%; font: 400 13px/18px var(--font-sans); color: var(--color-text-4); opacity: 0; transition: opacity .2s, color .2s, background .2s; }
 .br-pj:hover .br-add, .br-pj.is-on .br-add, .br-add:focus-visible { opacity: 1; }
 .br-add:hover { color: var(--color-accent-text); background: var(--color-tint); }
@@ -357,7 +362,7 @@
 .kb-read-p p { font: 400 16px/1.75 var(--font-serif); color: var(--color-text-2); white-space: pre-wrap; }
 .kb-read-p.is-aside p { font-size: 14px; color: var(--color-text-3); }
 /* 报告里的段落编号 [P123]：点开那一段（2.0.0 第 4 期） */
-.kb-pref { padding: 0 1px; color: var(--color-accent); font: inherit; font-size: .82em; cursor: pointer; border-radius: 3px; }
+.kb-pref { padding: 0 1px; color: var(--color-accent); font: inherit; font-size: .82em; cursor: pointer; border-radius: calc(var(--radius-s) / 2); }
 .kb-pref:hover { background: var(--color-tint); }
 .kb-read-p.is-focus { background: color-mix(in srgb, var(--color-accent) 14%, transparent); animation: kb-focus 2.4s var(--out) both; }
 @keyframes kb-focus { from { background: color-mix(in srgb, var(--color-accent) 34%, transparent); } }
@@ -415,7 +420,7 @@
 .kb-folder-now { margin-top: 8px; font-size: 12.5px; color: var(--color-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kb-to-col { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--color-text-3); }
 @media (prefers-reduced-motion: reduce) {
-  .kb-pickbar, .kc, .page-enter, .side-note, .unfold, .kb-read-p.is-focus { animation: none; }
+  .kb-pickbar, .kc, .page-enter, .side-note, .kb-read-p.is-focus { animation: none; }
   .kc .kc-pick, .kb-progress i, .panel, .panel.is-open, .page, .kb-read-p { transition: none; }
   .kc { transition: box-shadow .3s; }
   .kc:hover { transform: none; }
@@ -655,13 +660,11 @@
 .prj-row b { font: 400 18px/1.3 var(--font-serif); color: var(--color-text-2); }
 .prj-row span { font-size: 12.5px; color: var(--color-text-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .prj-row.is-on b { color: var(--color-text); font-weight: 700; }
-.prj-row.is-missing b, .prj-row.is-missing span { opacity: .55; text-decoration: line-through; }
 .prj-add b { font: 700 14px/1.3 var(--font-sans); color: var(--color-accent-text); }
 .prj-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 1.2px var(--color-line-2); }
 .seg .prj-dot { margin-right: 7px; vertical-align: 0; }
 .prj-pick { width: 100%; text-align: left; color: var(--color-text-2); }
 .prj-path { display: flex; gap: 12px; align-items: baseline; }
-.prj-path.is-missing, .prj-folder.is-missing > .num { opacity: .55; text-decoration: line-through; }
 .prj-folders { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .prj-folder { display: flex; align-items: center; gap: 10px; }
 .seg.seg-sm button { height: 24px; padding: 0 10px; font-size: 12px; }
@@ -746,7 +749,7 @@
 .mdl-dot.is-on::before { background: var(--color-accent); box-shadow: none; }
 .mdl-x { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: var(--color-text-4); transition: color .2s, background .2s; }
 .mdl-x:hover { color: var(--color-text); background: var(--color-tint); }
-.mdl-cmd { grid-column: 1 / -1; justify-self: start; padding: 2px 8px; border-radius: 5px; background: var(--color-tint); font: 12.5px/1.6 var(--font-mono, ui-monospace, monospace); color: var(--color-text-2); }
+.mdl-cmd { grid-column: 1 / -1; justify-self: start; padding: 2px 8px; border-radius: 5px; background: var(--color-tint); font: 12.5px/1.6 var(--font-mono); color: var(--color-text-2); }
 .mdl-warn { margin-top: 10px; font-size: 13px; color: var(--color-coral); }
 .mdl-spend-side .use-days { margin-top: 0; }
 .mdl-slices { margin-top: 16px; display: grid; gap: 8px; }
@@ -815,7 +818,7 @@
 .prs-line.is-model { grid-template-columns: minmax(140px, 1fr) minmax(0, 1.25fr) minmax(0, 1.45fr) 120px 40px; }
 .prs-line b { font: 400 17px/1.35 var(--font-serif); color: var(--color-text); overflow-wrap: anywhere; }
 .prs-where { color: var(--color-text-2); overflow-wrap: anywhere; }
-.prs-where code { font: 12px/1.4 var(--font-mono, ui-monospace, monospace); color: var(--color-text-3); }
+.prs-where code { font: 12px/1.4 var(--font-mono); color: var(--color-text-3); }
 .prs-price { text-align: right; color: var(--color-text-2); }
 .prs-price em { display: block; margin-top: 2px; font-style: normal; font-size: 11.5px; color: var(--color-text-4); }
 .prs-line .pith-link { justify-self: end; font-size: 13px; }
@@ -836,7 +839,7 @@
 .prs-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--color-text-2); }
 .prs-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .prs-chip { display: inline-flex; align-items: baseline; gap: 6px; height: 30px; padding: 0 12px; border-radius: var(--radius-pill); box-shadow: inset 0 0 0 1px var(--color-line-2); font-size: 13px; color: var(--color-text-3); transition: box-shadow .2s, color .2s, background .2s, transform .25s var(--spring); }
-.prs-chip em { font: normal 11px/1 var(--font-mono, ui-monospace, monospace); color: var(--color-text-4); }
+.prs-chip em { font: normal 11px/1 var(--font-mono); color: var(--color-text-4); }
 .prs-chip:hover { transform: translateY(-1px); }
 .prs-chip.is-on { background: var(--color-tint); box-shadow: inset 0 0 0 1.5px var(--color-accent); color: var(--color-text); }
 .prs-chip.is-def { box-shadow: inset 0 0 0 1.5px var(--color-accent), 0 0 0 3px color-mix(in srgb, var(--color-accent) 18%, transparent); }
@@ -888,9 +891,9 @@ ol.pith-list { list-style: decimal; }
 .pith-rule { width: 96px; height: 1px; margin: 26px auto; border: 0; background: var(--color-line-2); }
 /* 回答里的「>」引文、[文字](网址) */
 .pith-quote { margin-top: 14px; padding: 2px 0 2px 18px; border-left: 2px solid var(--color-line-2); font-style: italic; color: var(--color-text-2); }
-.pith-code { padding: 1px 5px; border-radius: 4px; background: var(--color-tint); font: .88em/1 var(--font-mono, ui-monospace, monospace); color: var(--color-text-2); overflow-wrap: anywhere; }
+.pith-code { padding: 1px 5px; border-radius: calc(var(--radius-s) - 2px); background: var(--color-tint); font: .88em/1 var(--font-mono); color: var(--color-text-2); overflow-wrap: anywhere; }
 .pith-pre { margin-top: 14px; padding: 12px 16px; border-radius: var(--radius-m); background: var(--color-tint); overflow-x: auto; }
-.pith-pre code { font: 400 12.5px/1.6 var(--font-mono, ui-monospace, monospace); color: var(--color-text); white-space: pre; }
+.pith-pre code { font: 400 12.5px/1.6 var(--font-mono); color: var(--color-text); white-space: pre; }
 .pith-inline-link { color: var(--color-accent-text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; cursor: pointer; }
 .pith-status-step.is-sub { font-size: 13px; }
 .pith-status-step.is-sub > .pith-agent { width: 14px; height: 14px; }
@@ -932,7 +935,7 @@ ol.pith-list { list-style: decimal; }
 .st-v .st-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .st-act { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 6px 16px; font-size: 13px; white-space: nowrap; color: var(--color-text-4); }
 .st-act .pith-link { font-size: 13px; }
-.st-path { font: 400 13px/1.55 var(--font-mono, ui-monospace, monospace); color: var(--color-text-2); }
+.st-path { font: 400 13px/1.55 var(--font-mono); color: var(--color-text-2); }
 .st-tag { display: inline-block; margin-left: 8px; padding: 2px 9px; border-radius: var(--radius-pill); background: var(--color-tint); font: 400 11.5px/1.5 var(--font-sans); color: var(--color-text-3); vertical-align: 2px; }
 .st-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; margin: 16px 0 6px; }
 .st-err { margin: 6px 0; font-size: 13px; line-height: 1.6; color: var(--color-second); }
@@ -983,14 +986,13 @@ ol.pith-list { list-style: decimal; }
 .ask-option { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 8px 10px; border-radius: var(--radius-s); text-align: left; color: var(--color-text-2); cursor: pointer; transition: background .15s, color .15s; }
 .ask-option.is-focus { background: var(--color-tint); color: var(--color-text); }
 .ask-option.is-on .ask-label { color: var(--color-text); font-weight: 600; }
-.ask-key { flex: none; width: 20px; height: 20px; margin-top: 1px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--color-line-2); font-size: 11.5px; line-height: 20px; text-align: center; color: var(--color-text-4); }
+.ask-key { flex: none; width: 20px; height: 20px; margin-top: 1px; border-radius: var(--radius-s); box-shadow: inset 0 0 0 1px var(--color-line-2); font-size: 11.5px; line-height: 20px; text-align: center; color: var(--color-text-4); }
 .ask-option.is-focus .ask-key, .ask-option.is-on .ask-key { box-shadow: inset 0 0 0 1px var(--color-text-3); color: var(--color-text-2); }
 .ask-option.is-on:not(:has(.ask-box)) .ask-key { background: var(--color-text); color: var(--color-raised); box-shadow: none; }
-.ask-box { flex: none; width: 14px; height: 14px; margin-top: 4px; border-radius: 4px; box-shadow: inset 0 0 0 1.5px var(--color-line-2); transition: background .15s, box-shadow .15s; }
+.ask-box { flex: none; width: 14px; height: 14px; margin-top: 4px; border-radius: calc(var(--radius-s) - 2px); box-shadow: inset 0 0 0 1.5px var(--color-line-2); transition: background .15s, box-shadow .15s; }
 .ask-box.is-on { background: var(--color-accent); box-shadow: none; }
 .ask-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .ask-label { display: inline-flex; align-items: center; gap: 6px; font-size: 14.5px; line-height: 1.45; }
-.ask-rec { padding: 1px 6px; border-radius: var(--radius-pill); background: var(--color-tint); font-size: 11px; font-weight: 400; color: var(--color-accent); }
 .ask-desc { font-size: 12.5px; line-height: 1.45; color: var(--color-text-4); }
 .ask-option.is-other { align-items: center; cursor: text; }
 .ask-other { flex: 1; min-width: 0; height: 24px; border: 0; outline: 0; background: transparent; font: inherit; font-size: 14.5px; color: var(--color-text); }
@@ -1008,7 +1010,10 @@ ol.pith-list { list-style: decimal; }
 .ask-missing { color: var(--color-text-4); }
 .ask-submit { align-self: flex-end; margin-top: 12px; }
 .ask-panel.is-spend .ask-question { font-size: 16.5px; }
+/* 花钱、高危的卡：不先选中哪一项，鼠标指着的才亮 */
+.ask-panel.is-spend .ask-option:hover { background: var(--color-tint); color: var(--color-text); }
 @media (max-width: 720px) { .ask-body.has-preview { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { .ask-panel, .ask-preview { animation: none; } }
 
 /* 问过的：一行淡字，点开看全部 */
 .asked-line { margin-top: 14px; }
@@ -1022,11 +1027,10 @@ ol.pith-list { list-style: decimal; }
 .asked-note { display: block; font-style: italic; color: var(--color-text-3); }
 
 /* 提议的项目技能 */
-.skill-card { margin-top: 20px; padding: 14px 18px; border-radius: var(--radius-m); background: var(--color-tint); animation: rise .4s var(--out) backwards; }
+.skill-card { margin-top: 20px; animation: rise .4s var(--out) backwards; }
 .skill-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .skill-name { font-size: 15px; color: var(--color-text); }
 .skill-path { font-size: 12px; color: var(--color-text-4); }
-.skill-tag { padding: 1px 7px; border-radius: var(--radius-pill); background: var(--color-surface); font-size: 11px; color: var(--color-accent); }
 .skill-desc { margin-top: 6px; font: 400 16px/1.5 var(--font-serif); color: var(--color-text-2); }
 .skill-body { margin-top: 10px; padding: 10px 14px; border-radius: var(--radius-m); background: var(--color-surface); font-size: 13.5px; }
 .skill-acts { display: flex; justify-content: flex-end; align-items: center; gap: 18px; margin-top: 10px; font-size: 13px; }
@@ -1040,32 +1044,36 @@ ol.pith-list { list-style: decimal; }
 .undo-file.is-create { color: var(--color-accent); }
 .undo-file.is-delete { color: var(--color-second); }
 .undo-ask { display: inline-flex; align-items: baseline; gap: 14px; flex-shrink: 0; }
+.undo-ask > .mdl-x { align-self: center; margin: -6px 0; }
 .undo-ask > .num { font-size: 12px; color: var(--color-text-3); }
 .undo-done { flex-shrink: 0; white-space: nowrap; color: var(--color-text-4); }
 .undo-row > .pith-link, .undo-ask > .pith-link { flex-shrink: 0; white-space: nowrap; }
 .undo-row.is-undone .undo-file { text-decoration: line-through; color: var(--color-text-4); }
 
-.prj-nosnap { margin-top: 18px; font-size: 13px; color: var(--color-second); }
+.prj-nosnap { display: flex; align-items: center; gap: 6px; margin-top: 18px; font-size: 13px; color: var(--color-second); }
+/* 「建好」还按不了时，缺的那一格 */
+.pith-field[aria-invalid="true"]:not(:focus) { box-shadow: inset 0 0 0 1.5px var(--color-second); }
 
 /* 任务板：这一回派的「工」「审」（2.0.0 第 7 期） */
 .board { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 12px; padding: 0; list-style: none; font-size: 12.5px; color: var(--color-text-3); }
 .board-item { display: flex; align-items: baseline; gap: 8px; min-width: 0; animation: rise .3s ease both; }
 .board-item > b { font-weight: 500; color: var(--color-text-2); }
 .board-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.board-paths { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 11.5px/1.4 var(--font-mono, ui-monospace, monospace); color: var(--color-text-4); }
-.board-dot { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--color-line-2); transform: translateY(-1px); }
+.board-paths { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 11.5px/1.4 var(--font-mono); color: var(--color-text-4); }
+.board-dot, .br-run { width: 6px; height: 6px; border-radius: 50%; }
+.board-dot { flex-shrink: 0; background: var(--color-line-2); transform: translateY(-1px); }
 .board-item.is-running .board-dot { background: var(--color-accent); animation: board-pulse 1.2s ease-in-out infinite; }
 .board-item.is-done .board-dot { background: var(--color-accent); }
 .board-item.is-failed .board-dot { background: var(--color-second); }
 .board-item.is-done, .board-item.is-failed { color: var(--color-text-4); }
 @keyframes board-pulse { 50% { opacity: .35; } }
 /* 对话历史里在回答的那几段 */
-.br-run { display: inline-block; width: 6px; height: 6px; margin-right: 7px; border-radius: 50%; background: var(--color-accent); vertical-align: .18em; animation: board-pulse 1.2s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .board-item.is-running .board-dot, .br-run { animation: none; } }
+.br-run { display: inline-block; margin-right: 7px; background: var(--color-accent); vertical-align: .18em; animation: board-pulse 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .board-item, .board-item.is-running .board-dot, .br-run, .skill-card { animation: none; } }
 
 /* 2.0.0 第 8 期：项目对话顶上的后台命令（实心点：留着的 dev server；空心：这一回起的） */
 .bg-bar { position: absolute; z-index: 3; top: 14px; right: var(--gutter); display: flex; gap: 8px; }
-.bg-chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 4px 0 10px; border: 1px solid var(--color-line); border-radius: 999px; background: var(--color-surface); font-size: 12px; color: var(--color-text-2); }
+.bg-chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 4px 0 10px; border: 1px solid var(--color-line); border-radius: var(--radius-pill); background: var(--color-surface); font-size: 12px; color: var(--color-text-2); }
 .bg-chip > i { width: 6px; height: 6px; border-radius: 50%; border: 1px solid var(--color-accent); }
 .bg-chip.is-kept > i { background: var(--color-accent); }
 .bg-chip > button:not(.bg-x) { color: inherit; }
@@ -1079,6 +1087,7 @@ ol.pith-list { list-style: decimal; }
 .preview-bar { display: flex; align-items: center; gap: 14px; padding: 0 14px; border-bottom: 1px solid var(--color-line); font-size: 12px; color: var(--color-text-3); }
 .preview-bar .num { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .preview-bar .pith-link { white-space: nowrap; }
+.preview-bar .num.is-fail { color: var(--color-second); }
 .preview-app iframe { width: 100%; height: 100%; border: 0; background: #fff; }
 
 /* ⌘K 里改一条提示词 */
@@ -1089,3 +1098,12 @@ ol.pith-list { list-style: decimal; }
 .palette-edit .danger { margin-right: auto; color: var(--color-second); }
 .palette-row .pr.pith-link { color: var(--color-text-4); }
 .palette-row:hover .pr.pith-link, .palette-row.is-active .pr.pith-link { color: var(--color-accent); }
+
+/* 开关（shared/controls 的 Switch；设置、排版、概念研究共用） */
+.sk-switch { position: relative; flex-shrink: 0; width: 30px; height: 18px; border-radius: var(--radius-pill); background: var(--color-line-2); transition: background-color .25s var(--out), opacity .2s; }
+.sk-switch.is-on { background: var(--color-accent); }
+.sk-switch > span { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--color-raised); box-shadow: var(--shadow-sm); transition: transform .32s var(--spring); }
+.sk-switch.is-on > span { transform: translateX(12px); }
+.sk-switch:disabled { opacity: .5; }
+.sk-switch:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .sk-switch, .sk-switch > span { transition: none; } }

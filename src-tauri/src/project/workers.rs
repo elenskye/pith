@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, LazyLock, Mutex};
+use std::sync::{Condvar, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// `outer` 盖住 `path`（同一个，或者在它下面）
@@ -35,24 +35,51 @@ pub struct Pen {
 impl Drop for Pen {
     fn drop(&mut self) {
         let (lock, cv) = &*PENS;
-        if let Ok(mut m) = lock.lock() {
-            if let Some((c, _, n)) = m.get_mut(&self.project)
-                && *c == self.conversation
-            {
-                *n -= 1;
-                if *n == 0 {
-                    m.remove(&self.project);
-                }
+        // 中毒的锁照样放下：不放，这个项目以后谁都改不了
+        let mut m = pens(lock);
+        if let Some((c, _, n)) = m.get_mut(&self.project)
+            && *c == self.conversation
+        {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(&self.project);
             }
         }
+        drop(m);
         cv.notify_all();
     }
+}
+
+/// 表里只有几个字符串和计数，拿着锁时 panic 也不会留下半截的东西：中毒的照样用
+fn pens(lock: &Mutex<Holders>) -> MutexGuard<'_, Holders> {
+    lock.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 拿得到就拿，拿不到不等：别的对话拿着时交回那段对话的标题（站主点的「撤销这一回」「存技能」用）
+pub fn try_take(project: &str, conversation: &str, title: &str) -> Result<Pen, String> {
+    let mut m = pens(&PENS.0);
+    match m.get_mut(project) {
+        Some((c, t, _)) if c != conversation => Err(t.clone()),
+        Some((_, _, n)) => {
+            *n += 1;
+            Ok(Pen { project: project.into(), conversation: conversation.into() })
+        }
+        None => {
+            m.insert(project.into(), (conversation.into(), title.into(), 1));
+            Ok(Pen { project: project.into(), conversation: conversation.into() })
+        }
+    }
+}
+
+/// 站主点的那一下拿不到笔时说的话
+pub fn busy(other: &str) -> String {
+    format!("「{other}」正在改这个项目的文件，等它停下再试。")
 }
 
 /// 拿这个项目的笔。别的对话拿着：先调一次 `waiting(那段对话的标题)`，再等它放下；点了停交回 Err
 pub fn take(project: &str, conversation: &str, title: &str, cancel: &AtomicBool, waiting: &dyn Fn(&str)) -> Result<Pen, String> {
     let (lock, cv) = &*PENS;
-    let mut m = lock.lock().map_err(|_| "内部错误".to_string())?;
+    let mut m = pens(lock);
     let mut told = false;
     loop {
         let other = match m.get_mut(project) {
@@ -73,14 +100,14 @@ pub fn take(project: &str, conversation: &str, title: &str, cancel: &AtomicBool,
         if cancel.load(Ordering::SeqCst) {
             return Err("停了：没等到这个项目的另一段对话改完。".into());
         }
-        m = cv.wait_timeout(m, Duration::from_millis(200)).map_err(|_| "内部错误".to_string())?.0;
+        m = cv.wait_timeout(m, Duration::from_millis(200)).unwrap_or_else(|e| e.into_inner()).0;
     }
 }
 
 /// 这个项目的笔现在在哪段对话手里
 #[cfg(test)]
 pub fn holder(project: &str) -> Option<String> {
-    PENS.0.lock().ok()?.get(project).map(|(c, ..)| c.clone())
+    pens(&PENS.0).get(project).map(|(c, ..)| c.clone())
 }
 
 #[cfg(test)]
@@ -131,5 +158,29 @@ mod tests {
         assert!(take("proj-pen", "conv-c", "丙", &stop, &|_| ()).is_err());
         drop(a);
         assert_eq!(holder("proj-pen"), None, "都放下了");
+    }
+
+    #[test]
+    fn a_click_does_not_wait_for_the_pen_and_a_poisoned_table_still_lets_go() {
+        let cancel = AtomicBool::new(false);
+        let a = take("proj-try", "conv-a", "甲", &cancel, &|_| ()).unwrap();
+        // 别的对话拿着：不等，交回它的标题
+        assert_eq!(try_take("proj-try", "conv-b", "乙").err().as_deref(), Some("甲"));
+        assert!(busy("甲").contains("甲"));
+        // 同一段对话：拿得到
+        drop(try_take("proj-try", "conv-a", "甲").unwrap());
+        drop(a);
+        let b = try_take("proj-try", "conv-b", "乙").unwrap();
+        assert_eq!(holder("proj-try").as_deref(), Some("conv-b"));
+        // 拿着表的锁时 panic 了一次：笔照样放得下、拿得到
+        let _ = std::thread::spawn(|| {
+            let _g = PENS.0.lock().unwrap_or_else(|e| e.into_inner());
+            panic!("故意的");
+        })
+        .join();
+        drop(b);
+        assert_eq!(holder("proj-try"), None, "中毒了也放下");
+        drop(take("proj-try", "conv-c", "丙", &cancel, &|_| ()).unwrap());
+        PENS.0.clear_poison();
     }
 }

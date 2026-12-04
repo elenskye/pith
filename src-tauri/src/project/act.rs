@@ -52,6 +52,11 @@ pub fn call(a: &Act, name: &str, input: &Value, vision: bool) -> Result<Said, St
         text: t,
         ..Default::default()
     };
+    // 拍快照时出的状况（哪个文件夹没拍成、哪些嵌套仓库不在快照里）接在结果后面，只说一次
+    let noted = |t: String| {
+        let notes = a.recorder.take_notes();
+        text(if notes.is_empty() { t } else { format!("{t}\n（快照：{}）", notes.join("")) })
+    };
     match name {
         "read_notebook" => {
             let (t, pictures) = super::notebook::read_notebook(a.files, input, vision)?;
@@ -74,16 +79,11 @@ pub fn call(a: &Act, name: &str, input: &Value, vision: bool) -> Result<Said, St
                 ..Default::default()
             })
         }
-        "write_file" => super::write::write_file(a.files, input, &before).map(text),
-        "write_patch" => super::write::write_patch(a.files, input, &before).map(text),
-        "apply_patch" => super::v4a::apply_patch(a.files, input, &before).map(text),
+        "write_file" => super::write::write_file(a.files, input, &before).map(noted),
+        "write_patch" => super::write::write_patch(a.files, input, &before).map(noted),
+        "apply_patch" => super::v4a::apply_patch(a.files, input, &before).map(noted),
         "bash_run" => {
-            let fences = super::shell::fences(
-                a.files,
-                a.data,
-                super::shell::sandbox_home(a.project),
-                (a.others)(),
-            );
+            let fences = fences(a);
             let sh = super::shell::Shell {
                 files: a.files,
                 fences: &fences,
@@ -92,16 +92,12 @@ pub fn call(a: &Act, name: &str, input: &Value, vision: bool) -> Result<Said, St
                 cancel: a.cancel,
                 choose: a.choose,
                 before_change: &before,
+                round: Some(a.recorder),
             };
-            super::shell::bash_run(&sh, input).map(text)
+            super::shell::bash_run(&sh, input).map(noted)
         }
         "bash_background" => {
-            let fences = super::shell::fences(
-                a.files,
-                a.data,
-                super::shell::sandbox_home(a.project),
-                (a.others)(),
-            );
+            let fences = fences(a);
             let c = super::background::Ctx {
                 files: a.files,
                 fences: &fences,
@@ -112,7 +108,7 @@ pub fn call(a: &Act, name: &str, input: &Value, vision: bool) -> Result<Said, St
                 cancel: a.cancel,
                 before_change: &before,
             };
-            super::background::call(&c, input).map(text)
+            super::background::call(&c, input).map(noted)
         }
         "page_screenshot" => {
             if !vision {
@@ -131,6 +127,14 @@ pub fn call(a: &Act, name: &str, input: &Value, vision: bool) -> Result<Said, St
     }
 }
 
+/// 这个项目的沙箱边界；这段对话落盘的输出命令也读得到（`cat`、`grep` 那份日志）
+fn fences(a: &Act) -> super::sandbox::Fences {
+    let mut f = super::shell::fences(a.files, a.data, super::shell::sandbox_home(a.project), (a.others)());
+    let runs = super::spill::dir(a.data, a.conversation);
+    f.readable.push(runs.canonicalize().unwrap_or(runs));
+    f
+}
+
 fn list(files: &[String]) -> String {
     let shown: Vec<&str> = files.iter().take(8).map(String::as_str).collect();
     let more = if files.len() > shown.len() {
@@ -146,7 +150,8 @@ fn undo_round(a: &Act) -> Result<String, String> {
         return Err("这段对话里没有能撤销的改动（没改过文件，或者都撤销过了）。".into());
     };
     a.recorder.ensure();
-    let n = match super::undo::undo(a.data, &round, false)? {
+    let (done, mut notes) = super::undo::undo_noting(a.data, &round, false)?;
+    let n = match done {
         Undone::Done(n) => n,
         Undone::Conflict(changed) => {
             let q = format!(
@@ -163,7 +168,9 @@ fn undo_round(a: &Act) -> Result<String, String> {
             {
                 return Err(format!("站主没让撤销：{} 后来又改过。", list(&changed)));
             }
-            match super::undo::undo(a.data, &round, true)? {
+            let (done, more) = super::undo::undo_noting(a.data, &round, true)?;
+            notes = more;
+            match done {
                 Undone::Done(n) => n,
                 Undone::Conflict(_) => return Err("撤销没做成。".into()),
             }
@@ -172,7 +179,8 @@ fn undo_round(a: &Act) -> Result<String, String> {
     (a.mark_undone)(id)?;
     let names: Vec<String> = round.files.iter().map(|c| c.path.clone()).collect();
     Ok(format!(
-        "撤销了那一回改的 {n} 个文件：{}。这次撤销也算在这一回里，还能再撤销。",
-        list(&names)
+        "撤销了那一回改的 {n} 个文件：{}。{}这次撤销也算在这一回里，还能再撤销。",
+        list(&names),
+        notes.join("")
     ))
 }

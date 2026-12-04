@@ -1,6 +1,4 @@
 //! 各模块共用的小工具：嵌套事务、对外稳定 ID（ULID）、错误转换。
-// Tx 与 new_uid 从 Phase 2（导入）开始在正式代码里使用，Phase 1 只有测试用到
-#![cfg_attr(not(test), allow(dead_code))]
 
 use rusqlite::Connection;
 
@@ -51,6 +49,11 @@ pub fn new_uid() -> Result<String, String> {
     let mut rand = [0u8; 10];
     getrandom::fill(&mut rand).map_err(|e| format!("无法生成随机 ID：{e}"))?;
     Ok(encode_ulid(ms, rand))
+}
+
+/// 像不像一个 uid：26 位、都在 Crockford 的字母表里（外面读进来的，比如文件夹里的 `.pith/project.json`，先过这一道）
+pub fn is_uid(s: &str) -> bool {
+    s.len() == 26 && s.bytes().all(|b| CROCKFORD.contains(&b))
 }
 
 fn encode_ulid(ms: u64, rand: [u8; 10]) -> String {

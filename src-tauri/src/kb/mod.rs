@@ -53,6 +53,15 @@ impl Db for std::sync::Mutex<Connection> {
     }
 }
 
+/// 借出手里已经有的一个连接（`pith` 命令、测试：没有锁）
+pub struct Borrowed<'a>(pub &'a Connection);
+
+impl Db for Borrowed<'_> {
+    fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+        f(self.0)
+    }
+}
+
 /// 启动时（和整库恢复以后）：升级（家进 `kb_members`、并重复、迁书、补切段落块），再让按词的索引对上主库。
 /// 尽力而为：失败只打印，不挡启动
 pub fn on_startup(c: &Connection) {

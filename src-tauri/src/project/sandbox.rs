@@ -4,13 +4,19 @@
 //! 规则（Apple 的 SBPL，后面的规则优先）：默认全放开（读、联网、起进程），只管写，另外挡几样：
 //! - **能写**：项目里能改的文件夹、这条命令的临时目录、Pith 给的 HOME（`$TMPDIR/pith-sandbox/<项目>/home`）、
 //!   系统临时目录、`~/.cargo` 的下载缓存。装依赖用的缓存（npm、pip、conda 的 `~/.conda/pkgs`）在那个 HOME 里。
-//! - **不能写**：Pith 的数据目录（这一个和 `~/Pith`、`~/Pith Dev`）、`~/Zotero`、别的项目的文件夹、项目里只读的文件夹、
-//!   各个能改的文件夹里的 `.git`（[`Mode::Commit`] 那一条除外：只做 `git add`、`git commit` 的能写 `.git`，`config`、`hooks`、`info` 不能）。
-//! - **不能读**：Pith 的数据目录（这一段对话落盘的输出除外）、`~/Zotero`、推送用的凭据（`~/.ssh`、`~/.git-credentials`、
-//!   `~/.config/gh`、`~/.netrc`……），连不上 ssh-agent，钥匙串的三个服务也挡（站主 2026-12-03 定：挡掉凭据）。
-//! - 不让开 App（`open -a`）、不让发 Apple Events：那两条路跑起来的东西在沙箱外、也不在进程组里。
+//! - **不能写**：Pith 的数据目录（这一个和 `~/Pith`、`~/Pith Dev`）、`~/Zotero`、别的项目的文件夹和它们的沙箱 HOME、项目里只读的文件夹、
+//!   各个能改的文件夹根上的 `.git` 和命令开始时已经在的嵌套仓库的 `.git`（命令自己新 clone 出来的不挡）。
+//!   [`Mode::Commit`] 例外：Pith 自己起的 `git add`、`git commit`（`risk::commit_plan`，不经 shell、不跑钩子）能写根上的 `.git`，
+//!   `config`、`hooks`、`info` 照样不能。
+//! - **不能读**：Pith 的数据目录（这一段对话落盘的输出除外）、`~/Zotero`、凭据（[`SECRETS`]：`~/.ssh`、`~/.aws`、`~/.config/gh`、
+//!   shell 的历史、引擎的账本……），连不上 ssh-agent，钥匙串的三个服务也挡（站主 2026-12-03 定：挡掉凭据）。
+//! - 硬链接绕不过去：Seatbelt 对 `link` 的源也按写来查，写不了的文件链不进项目（`shell` 的测试真跑过）。
+//! - 不让开 App（`open -a`）、不让发 Apple Events、不让起 `launchctl`、`at`、`crontab`：这几条路跑起来的东西在沙箱外、也不在进程组里。
+//! - 推送：`GIT_ASKPASS`、`SSH_ASKPASS` 指到 `false`，`url.….pushInsteadOf` 把推送的地址都换成一个不存在的（远端地址里写着令牌的也推不了）。
+//!   这只挡得住经 git 走的；命令自己读 `.git/config` 里的令牌再发请求挡不住（别把令牌写在远端地址里）。
 //!
-//! [`Mode::Outside`]（站主在卡上点了「允许」）：上面的「能写」放开到整个盘，别的照旧——数据目录、Zotero、`.git`、凭据、钥匙串都还挡着。
+//! [`Mode::Outside`]（站主在卡上点了「允许」）：上面的「能写」放开到整个盘，别的照旧——数据目录、Zotero、`.git`、凭据、钥匙串都还挡着，
+//! 另外几处「以后会在沙箱外被执行」的也不能写（[`GUARDED`]：`~/.local/bin/engine`、shell 的 rc、`~/Library/LaunchAgents`、`~/.gitconfig`、Pith.app）。
 //!
 //! 环境：站主登录 shell 的那份（conda、node、cargo 都在，App 打开时在后台读一次），去掉名字像密钥、令牌、密码的变量、
 //! `SSH_AUTH_SOCK` 和 `PITH_` 开头的；`CI=1`、`PAGER=cat`、`NO_COLOR=1`，stdin 接空。跑完、超时、点停都结束整个进程组。
@@ -18,7 +24,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -27,7 +33,7 @@ use std::time::{Duration, Instant};
 pub enum Mode {
     /// 平常：只写项目能改的文件夹和临时目录
     Project,
-    /// 只做提交的那一条（`risk::plain_commit`）：另外能写 `.git`
+    /// 只做提交的那一条（`risk::commit_plan`，Pith 自己一条条起 git）：另外能写 `.git`
     Commit,
     /// 站主批了「出沙箱跑」：哪里都能写，硬边界照旧
     Outside,
@@ -52,10 +58,16 @@ pub struct Fences {
     pub home: PathBuf,
     /// 站主自己的 `~/.cargo`（有的话）：只放开下载缓存
     pub cargo: Option<PathBuf>,
+    /// 出了沙箱也不能写的（[`GUARDED`]）
+    pub guarded: Vec<PathBuf>,
+    /// 不能读的凭据里按名字认的那几处（SBPL 正则）
+    pub secret_patterns: Vec<String>,
+    /// 各个项目的沙箱 HOME 放在哪（`$TMPDIR/pith-sandbox`）：里面只有自己的 HOME 和临时目录能写
+    pub homes: Option<PathBuf>,
 }
 
-/// 推送用的凭据（相对家目录）
-pub const SECRETS: [&str; 8] = [
+/// 凭据（相对家目录）：读、写都挡
+pub const SECRETS: [&str; 30] = [
     ".ssh",
     ".git-credentials",
     ".config/git/credentials",
@@ -64,6 +76,48 @@ pub const SECRETS: [&str; 8] = [
     ".npmrc",
     ".pypirc",
     ".docker/config.json",
+    ".aws",
+    ".config/gcloud",
+    ".kube",
+    ".gnupg",
+    ".claude",
+    ".claude.json",
+    ".codex",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".zsh_history",
+    ".zsh_sessions",
+    ".bash_history",
+    ".bash_sessions",
+    ".local/share/fish/fish_history",
+    ".python_history",
+    ".node_repl_history",
+    ".psql_history",
+    ".mysql_history",
+    ".sqlite_history",
+    ".lesshst",
+    "Library/Keychains",
+    "Library/Cookies",
+];
+
+/// 出了沙箱也不能写的（相对家目录）：以后会在沙箱外被执行、被读进环境的
+pub const GUARDED: [&str; 16] = [
+    ".local/bin/engine",
+    ".local/bin/pith",
+    ".zshrc",
+    ".zshenv",
+    ".zprofile",
+    ".zlogin",
+    ".zlogout",
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".profile",
+    ".config/fish",
+    ".gitconfig",
+    ".config/git",
+    "Library/LaunchAgents",
+    "Library/LaunchDaemons",
 ];
 
 fn real(p: &Path) -> PathBuf {
@@ -88,7 +142,23 @@ impl Fences {
                 out.sealed.push(s);
             }
         }
-        out.secrets = SECRETS.iter().map(|s| home.join(s)).collect();
+        // 软链接的两头都挡（`~/.ssh` 指到别处时）
+        for s in SECRETS {
+            let p = home.join(s);
+            let r = real(&p);
+            if r != p {
+                out.secrets.push(r);
+            }
+            out.secrets.push(p);
+        }
+        // 引擎的账本（`~/Library/Application Support/engine-<引擎>/`）：按名字认，以后新出的引擎也算
+        let support = home.join("Library/Application Support");
+        if !support.to_string_lossy().contains('"') {
+            out.secret_patterns.push(format!("^{}/engine-[^/]+", escape_regex(&real(&support).to_string_lossy())));
+        }
+        out.guarded = GUARDED.iter().map(|s| home.join(s)).collect();
+        out.guarded.push(PathBuf::from("/Applications/Pith.app"));
+        out.guarded.push(home.join("Applications/Pith.app"));
         out.cargo = Some(home.join(".cargo"))
             .filter(|c| c.is_dir())
             .map(|c| real(&c));
@@ -111,10 +181,10 @@ fn escape_regex(s: &str) -> String {
     out
 }
 
-/// 这个文件夹下面任何一层的 `.git`：SBPL 的正则。路径里有引号就不写这条
-fn nested_git(dir: &Path) -> Option<String> {
-    let s = dir.to_string_lossy();
-    (!s.contains('"')).then(|| format!("(regex #\"^{}/(.+/)?\\.git(/|$)\")", escape_regex(&s)))
+/// 这个文件夹里现在已经在的嵌套仓库（子模块、克隆来的）的 `.git`：它们的历史也不让改。
+/// 命令自己新建出来的（`git clone`、`swift build` 的 checkouts）不在这里，放行
+fn nested_git(dir: &Path) -> Vec<PathBuf> {
+    super::undo::nested_repos(dir).into_iter().map(|rel| dir.join(rel).join(".git")).collect()
 }
 
 /// 这个文件夹的 git 目录：`.git` 是文件夹就是它；是文件（worktree）就是它指的那个，加上共用的那个
@@ -141,8 +211,10 @@ fn git_dirs(dir: &Path) -> Vec<PathBuf> {
 
 /// 钥匙串的三个服务：命令碰不到钥匙串（不挡的话起 Chrome 这类程序系统会连弹「Keychain Not Found」）
 pub const KEYCHAIN: &str = "(deny mach-lookup (global-name \"com.apple.SecurityServer\") (global-name \"com.apple.securityd\") (global-name \"com.apple.securityd.xpc\"))";
-/// ssh-agent：系统的（launchd 给的套接字）和常见的几家（1Password、Secretive 的 `agent.sock`）
-pub const AGENTS: &str = "(deny network-outbound (remote unix-socket (path-regex #\"^/private/tmp/com\\.apple\\.launchd\\.[^/]+/Listeners$\" #\"agent\\.sock$\" #\"ssh-agent\")))";
+/// ssh-agent：系统的（launchd 给的套接字）和常见的几家（1Password 的 `agent.sock`、Secretive 的 `socket.ssh`、gpg-agent 的 `S.gpg-agent.ssh`）
+pub const AGENTS: &str = "(deny network-outbound (remote unix-socket (path-regex #\"^/private/tmp/com\\.apple\\.launchd\\.[^/]+/Listeners$\" #\"agent\\.sock$\" #\"ssh-agent\" #\"socket\\.ssh$\" #\"S\\.gpg-agent\")))";
+/// 在沙箱外起进程的几个程序：不让起（`brew services` 这类也跟着用不了）
+pub const ESCAPES: &str = "(deny process-exec (literal \"/bin/launchctl\") (literal \"/usr/bin/at\") (literal \"/usr/bin/batch\") (literal \"/usr/bin/crontab\"))";
 
 /// 沙箱规则。`temp` 是这条命令的临时目录
 pub fn profile(f: &Fences, temp: &Path, mode: Mode) -> String {
@@ -199,6 +271,17 @@ pub fn profile(f: &Fences, temp: &Path, mode: Mode) -> String {
             secrets.join(" ")
         ));
     }
+    for pattern in f.secret_patterns.iter().filter(|x| !x.contains('"')) {
+        p.push_str(&format!("(deny file-read* file-write* (regex #\"{pattern}\"))"));
+    }
+    let guarded: Vec<String> = f.guarded.iter().map(|d| format!("(subpath {})", sb(d))).collect();
+    if !guarded.is_empty() {
+        p.push_str(&format!("(deny file-write* {})", guarded.join(" ")));
+    }
+    // 别的项目的沙箱 HOME：整块不能写，只放开自己的 HOME（这条命令的临时目录在下面放开）
+    if let Some(homes) = &f.homes {
+        p.push_str(&format!("(deny file-write* (subpath {}))(allow file-write* (subpath {}))", sb(homes), sb(&f.home)));
+    }
     // 项目在数据目录下面时（开发版的 `~/Pith Dev/Studio/`）：项目的文件夹和这段对话落盘的输出照样能读、能改的照样能写
     let mut reopen: Vec<String> = f
         .writable
@@ -221,11 +304,11 @@ pub fn profile(f: &Fences, temp: &Path, mode: Mode) -> String {
         .chain([format!("(subpath {})", sb(temp))])
         .collect();
     p.push_str(&format!("(allow file-write* {})", writable.join(" ")));
-    // `.git` 只读
+    // `.git` 只读：每个能改的文件夹根上的（连 worktree、子模块指的那个），和现在已经在的嵌套仓库的
     let mut locked: Vec<String> = Vec::new();
     for d in &f.writable {
         locked.push(format!("(subpath {})", sb(&d.join(".git"))));
-        locked.extend(nested_git(d));
+        locked.extend(nested_git(d).iter().map(|g| format!("(subpath {})", sb(g))));
         for g in git_dirs(d) {
             locked.push(format!("(subpath {})", sb(&g)));
         }
@@ -247,37 +330,16 @@ pub fn profile(f: &Fences, temp: &Path, mode: Mode) -> String {
     }
     p.push_str(KEYCHAIN);
     p.push_str(AGENTS);
+    p.push_str(ESCAPES);
     p.push_str("(deny lsopen)(deny appleevent-send)");
     p
 }
 
 // ---------- 环境 ----------
 
-/// 名字像 Key、令牌、密码的变量不带进命令；`SSH_AUTH_SOCK` 也去掉
+/// 名字像 Key、令牌、密码的变量不带进命令；`SSH_AUTH_SOCK` 也去掉（规则在 `secrets`）
 pub fn looks_secret(name: &str) -> bool {
-    let n = name.to_ascii_uppercase();
-    if n == "SSH_AUTH_SOCK" || n == "SSH_AGENT_PID" || n.starts_with("PITH_") {
-        return true;
-    }
-    [
-        "KEY",
-        "TOKEN",
-        "SECRET",
-        "PASSWORD",
-        "PASSWD",
-        "CREDENTIAL",
-        "_AUTH",
-        "AUTH_",
-        "COOKIE",
-        "SESSION",
-        "PRIVATE",
-        "DATABASE_URL",
-    ]
-    .iter()
-    .any(|w| n.contains(w))
-        || ["_PASS", "_PAT", "_DSN", "_PWD"]
-            .iter()
-            .any(|w| n.ends_with(w))
+    super::secrets::name_is_secret(name)
 }
 
 const ENV_MARK: &str = "__PITH_ENV_7c1e__";
@@ -302,39 +364,50 @@ fn parse_env(raw: &[u8]) -> Option<Vec<(String, String)>> {
     vars.iter().any(|(k, _)| k == "PATH").then_some(vars)
 }
 
-/// 站主登录 shell 的环境（读一次）。读不出来是 None：用 App 自己的
-fn login_env() -> &'static Option<Vec<(String, String)>> {
-    static ENV: OnceLock<Option<Vec<(String, String)>>> = OnceLock::new();
-    ENV.get_or_init(|| {
-        if cfg!(test) {
-            return None;
-        }
-        let shell = std::env::var("SHELL")
-            .ok()
-            .filter(|s| Path::new(s).is_file())
-            .unwrap_or_else(|| "/bin/zsh".into());
-        let script = format!("printf %s {ENV_MARK}; /usr/bin/env -0; printf %s {ENV_MARK}");
-        let mut child = Command::new(shell)
-            .args(["-l", "-i", "-c", &script])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        let mut stdout = child.stdout.take()?;
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        std::thread::spawn(move || {
-            let mut raw = Vec::new();
-            let _ = stdout.read_to_end(&mut raw);
-            let _ = tx.send(raw);
-        });
-        let raw = rx.recv_timeout(ENV_WAIT).ok();
-        if raw.is_none() {
-            let _ = child.kill();
-        }
-        let _ = child.wait();
-        parse_env(&raw?)
-    })
+/// 读不出来以后隔这么久再试（shell 卡住时不让每条命令都等 8 秒）
+const ENV_RETRY: Duration = Duration::from_secs(60);
+
+fn read_login_env() -> Option<Vec<(String, String)>> {
+    if cfg!(test) {
+        return None;
+    }
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| Path::new(s).is_file())
+        .unwrap_or_else(|| "/bin/zsh".into());
+    let script = format!("printf %s {ENV_MARK}; /usr/bin/env -0; printf %s {ENV_MARK}");
+    let mut child = Command::new(shell)
+        .args(["-l", "-i", "-c", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut raw = Vec::new();
+        let _ = stdout.read_to_end(&mut raw);
+        let _ = tx.send(raw);
+    });
+    let raw = rx.recv_timeout(ENV_WAIT).ok();
+    if raw.is_none() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    parse_env(&raw?)
+}
+
+/// 站主登录 shell 的环境。读出来了记住；读不出来（超时、shell 出错）是 None：用 App 自己的，过一会儿再试，不记死
+fn login_env() -> Option<Vec<(String, String)>> {
+    type Cache = (Option<Vec<(String, String)>>, Option<Instant>);
+    static ENV: Mutex<Cache> = Mutex::new((None, None));
+    let mut e = ENV.lock().unwrap_or_else(|p| p.into_inner());
+    if e.0.is_none() && e.1.is_none_or(|t| t.elapsed() >= ENV_RETRY) {
+        e.0 = read_login_env();
+        e.1 = Some(Instant::now());
+    }
+    e.0.clone()
 }
 
 /// App 打开时在后台先读一遍，第一条命令就不用等
@@ -344,12 +417,12 @@ pub fn warm() {
     });
 }
 
-/// 命令的环境：去掉像密钥的
+/// 命令的环境：去掉名字像密钥的、值像密钥的（`postgres://user:pass@…`）
 pub fn command_env() -> Vec<(String, String)> {
-    let base: Vec<(String, String)> = login_env()
-        .clone()
-        .unwrap_or_else(|| std::env::vars().collect());
-    base.into_iter().filter(|(k, _)| !looks_secret(k)).collect()
+    let base: Vec<(String, String)> = login_env().unwrap_or_else(|| std::env::vars().collect());
+    base.into_iter()
+        .filter(|(k, v)| !looks_secret(k) && !super::secrets::value_is_secret(v))
+        .collect()
 }
 
 // ---------- 跑 ----------
@@ -364,38 +437,79 @@ pub struct Ran {
     pub cancelled: bool,
     /// stdout 和 stderr 按到达顺序合在一起
     pub output: String,
+    /// 只有 stderr 的（最后 [`ERR_KEEP`] 字节）：认「被沙箱挡了」只看这里，`echo "Operation not permitted"` 不算
+    pub errors: String,
     pub duration: Duration,
 }
 
+/// stderr 另留这么多（认沙箱的拒绝用）
+pub const ERR_KEEP: usize = 64 * 1024;
+
+/// 一行像是沙箱的拒绝
+fn refusal(line: &str) -> bool {
+    line.contains("Operation not permitted") || line.contains("Read-only file system")
+}
+
 impl Ran {
-    /// 像是被沙箱拦了（写到不让写的地方）
+    /// 像是被沙箱拦了（写到不让写的地方）：失败了，而且 stderr 里有拒绝的话
     pub fn denied(&self) -> bool {
         cfg!(target_os = "macos")
             && self.exit_code != Some(0)
             && !self.timed_out
             && !self.cancelled
-            && (self.output.contains("Operation not permitted")
-                || self.output.contains("Read-only file system"))
+            && self.errors.lines().any(refusal)
     }
 
     /// 被挡的是写 `.git`
     pub fn denied_git(&self) -> bool {
-        self.output.lines().any(|l| {
-            (l.contains("Operation not permitted") || l.contains("Read-only file system"))
-                && (l.contains(".git/") || l.contains("/.git"))
-        })
+        self.errors
+            .lines()
+            .any(|l| refusal(l) && (l.contains(".git/") || l.contains("/.git")))
     }
 }
 
-fn kill_group(pgid: u32) {
-    for sig in ["-TERM", "-KILL"] {
-        let _ = Command::new("/bin/kill")
+/// 结束进程组：先 TERM，给最多 2 秒收尾（dev server 关端口、删锁文件），还在就 KILL。`reap`：顺手收掉已经退出的那个子进程
+fn kill_group(pgid: u32, reap: &mut dyn FnMut()) {
+    let signal = |sig: &str| {
+        Command::new("/bin/kill")
             .args([sig, "--", &format!("-{pgid}")])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if !signal("-TERM") {
+        return;
     }
+    let until = Instant::now() + KILL_GRACE;
+    loop {
+        reap();
+        if !signal("-0") {
+            return;
+        }
+        if Instant::now() >= until {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    signal("-KILL");
+}
+
+const KILL_GRACE: Duration = Duration::from_secs(2);
+/// 推送的地址都换成这个（不存在）：`url.<这个>.pushInsteadOf`
+const NO_PUSH: &str = "/dev/null/pith-no-push/";
+
+/// 起什么
+#[derive(Debug, Clone, Copy)]
+pub enum Program<'a> {
+    /// 交给 `/bin/sh -c`
+    Shell(&'a str),
+    /// 直接起这个程序（不经 shell），`stdin` 喂给它（提交说明）
+    Exec {
+        argv: &'a [String],
+        stdin: Option<&'a [u8]>,
+    },
 }
 
 /// 跑一条命令。`cwd` 已经查过在项目里；超时、`cancel` 变 true 都结束整个进程组
@@ -420,6 +534,39 @@ pub fn run_with(
     cancel: &AtomicBool,
     on: &mut dyn FnMut(&[u8]),
 ) -> Result<Ran, String> {
+    launch(f, Program::Shell(command), cwd, mode, timeout, cancel, on)
+}
+
+/// 不经 shell 直接起一个程序（提交那一条：`risk::commit_plan` 拆出来的 `git add`、`git commit`）
+pub fn exec(
+    f: &Fences,
+    argv: &[String],
+    stdin: Option<&[u8]>,
+    cwd: &Path,
+    mode: Mode,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<Ran, String> {
+    launch(f, Program::Exec { argv, stdin }, cwd, mode, timeout, cancel, &mut |_| {})
+}
+
+/// 站主自己的全局 git 配置（有的话）
+pub fn owner_git_config() -> Option<PathBuf> {
+    let home = crate::project::home();
+    [home.join(".gitconfig"), home.join(".config/git/config")]
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+fn launch(
+    f: &Fences,
+    program: Program,
+    cwd: &Path,
+    mode: Mode,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    on: &mut dyn FnMut(&[u8]),
+) -> Result<Ran, String> {
     // 没有沙箱就不跑：别的系统交回不支持，不在沙箱外悄悄跑
     if !cfg!(target_os = "macos") {
         return Err("这台机器上没有沙箱（只支持 macOS），不能跑命令。".into());
@@ -438,23 +585,40 @@ pub fn run_with(
     let env = command_env();
     let real_home = crate::project::home();
     let mut cmd = Command::new("/usr/bin/sandbox-exec");
-    cmd.args(["-p", &profile(f, &temp, mode), "/bin/sh", "-c", command]);
+    cmd.args(["-p", &profile(f, &temp, mode)]);
+    match program {
+        Program::Shell(command) => cmd.args(["/bin/sh", "-c", command]),
+        Program::Exec { argv, .. } => cmd.args(argv),
+    };
+    // 推送的地址一律换成不存在的那个。环境里原有的 GIT_CONFIG_*（`command_env` 已经去掉了 KEY 那一半）不带进来
+    let env: Vec<(String, String)> = env.into_iter().filter(|(k, _)| !k.starts_with("GIT_CONFIG_")).collect();
+    let mut n: usize = 0;
+    let mut git_env: Vec<(String, String)> = Vec::new();
+    for prefix in ["https://", "http://", "ssh://", "git://", "git@"] {
+        git_env.push((format!("GIT_CONFIG_KEY_{n}"), format!("url.{NO_PUSH}.pushInsteadOf")));
+        git_env.push((format!("GIT_CONFIG_VALUE_{n}"), prefix.to_string()));
+        n += 1;
+    }
+    git_env.push(("GIT_CONFIG_COUNT".into(), n.to_string()));
     cmd.current_dir(cwd)
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .envs(git_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .env("HOME", &home)
         .env("TMPDIR", &temp)
         .env("CI", "1")
         .env("PAGER", "cat")
         .env("GIT_PAGER", "cat")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "/usr/bin/false")
+        .env("SSH_ASKPASS", "/usr/bin/false")
         .env("NO_COLOR", "1")
         .env("TERM", "dumb")
         .env("COREPACK_ENABLE_AUTO_PIN", "0")
         .env("PITH_SANDBOX", "seatbelt")
         // Python 不在终端里会攒着输出不写：后台命令要边出边读（dev server 的地址）
         .env("PYTHONUNBUFFERED", "1")
-        .stdin(Stdio::null())
+        .stdin(if matches!(program, Program::Exec { stdin: Some(_), .. }) { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(cargo) = &f.cargo {
@@ -463,15 +627,16 @@ pub fn run_with(
     if real_home.join(".rustup").is_dir() {
         cmd.env("RUSTUP_HOME", real_home.join(".rustup"));
     }
-    // git 认得出是谁提交（HOME 是 Pith 给的，读不到站主的 ~/.gitconfig）：指到站主自己的那份，沙箱里只能读
-    if let Some(global) = [
-        real_home.join(".gitconfig"),
-        real_home.join(".config/git/config"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file())
-    {
-        cmd.env("GIT_CONFIG_GLOBAL", global);
+    // git 认得出是谁提交（HOME 是 Pith 给的，读不到站主的 ~/.gitconfig）：指到站主自己的那份，沙箱里只能读。
+    // 提交那一条（能写 .git）没有站主的就指到空的：不读命令能写的那个 HOME 里的 .gitconfig（里面能配 filter、fsmonitor 这类会被执行的）
+    match owner_git_config() {
+        Some(global) => {
+            cmd.env("GIT_CONFIG_GLOBAL", global);
+        }
+        None if mode == Mode::Commit => {
+            cmd.env("GIT_CONFIG_GLOBAL", "/dev/null");
+        }
+        None => {}
     }
     #[cfg(unix)]
     {
@@ -483,42 +648,62 @@ pub fn run_with(
         return Err("已停止，命令没起。".into());
     }
     let started = Instant::now();
-    let mut child = cmd.spawn().map_err(|e| format!("命令起不来：{e}"))?;
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&temp);
+            return Err(format!("命令起不来：{e}"));
+        }
+    };
     let pgid = child.id();
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    let pump = |mut r: Box<dyn Read + Send>, tx: mpsc::Sender<Vec<u8>>| {
+    if let (Program::Exec { stdin: Some(bytes), .. }, Some(mut pipe)) = (program, child.stdin.take()) {
+        let bytes = bytes.to_vec();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = pipe.write_all(&bytes);
+        });
+    }
+    // （是不是 stderr, 这一块）
+    let (tx, rx) = mpsc::channel::<(bool, Vec<u8>)>();
+    let pump = |mut r: Box<dyn Read + Send>, err: bool, tx: mpsc::Sender<(bool, Vec<u8>)>| {
         std::thread::spawn(move || {
             let mut buf = vec![0u8; 16 * 1024];
             loop {
                 match r.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if tx.send(buf[..n].to_vec()).is_err() {
+                        if tx.send((err, buf[..n].to_vec())).is_err() {
                             break;
                         }
                     }
                 }
             }
-        })
+        });
     };
-    let mut pumps = Vec::new();
     if let Some(o) = child.stdout.take() {
-        pumps.push(pump(Box::new(o), tx.clone()));
+        pump(Box::new(o), false, tx.clone());
     }
     if let Some(e) = child.stderr.take() {
-        pumps.push(pump(Box::new(e), tx.clone()));
+        pump(Box::new(e), true, tx.clone());
     }
     drop(tx);
     let mut kept: Vec<u8> = Vec::new();
+    let mut errs: Vec<u8> = Vec::new();
     let mut dropped = 0usize;
-    let mut take = |bytes: Vec<u8>, kept: &mut Vec<u8>| {
+    let mut take = |(err, bytes): (bool, Vec<u8>), kept: &mut Vec<u8>| {
         on(&bytes);
+        if err {
+            errs.extend_from_slice(&bytes);
+            if errs.len() > ERR_KEEP {
+                errs.drain(..errs.len() - ERR_KEEP);
+            }
+        }
         let room = KEEP_BYTES.saturating_sub(kept.len());
         kept.extend_from_slice(&bytes[..bytes.len().min(room)]);
         dropped += bytes.len().saturating_sub(room);
     };
     let (mut timed_out, mut cancelled) = (false, false);
-    let exit = loop {
+    let mut exit = loop {
         while let Ok(b) = rx.try_recv() {
             take(b, &mut kept);
         }
@@ -544,9 +729,15 @@ pub fn run_with(
         }
     };
     // 命令退出了也一样：后台起的子进程不留；剩下的输出再收一小会儿
-    kill_group(pgid);
-    let _ = child.kill();
-    let exit = exit.or_else(|| child.wait().ok());
+    kill_group(pgid, &mut || {
+        if exit.is_none() {
+            exit = child.try_wait().ok().flatten();
+        }
+    });
+    if exit.is_none() {
+        let _ = child.kill();
+        exit = child.wait().ok();
+    }
     let grace = Instant::now();
     while grace.elapsed() < Duration::from_millis(500) {
         match rx.recv_timeout(Duration::from_millis(50)) {
@@ -569,6 +760,7 @@ pub fn run_with(
         timed_out,
         cancelled,
         output,
+        errors: String::from_utf8_lossy(&errs).into_owned(),
         duration: started.elapsed(),
     })
 }
@@ -612,7 +804,9 @@ mod tests {
             secrets: vec![PathBuf::from("/u/.ssh")],
             readable: vec![PathBuf::from("/u/Pith Dev/runs/c1")],
             home: PathBuf::from("/t/home"),
-            cargo: None,
+            guarded: vec![PathBuf::from("/u/.zshrc")],
+            homes: Some(PathBuf::from("/t")),
+            ..Default::default()
         };
         let p = profile(&f, Path::new("/t/tmp-1"), Mode::Project);
         assert!(p.contains("(allow default)") && !p.contains("deny network*"));

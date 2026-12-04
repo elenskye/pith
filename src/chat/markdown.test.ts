@@ -61,3 +61,16 @@ test("fenced code stays raw, blank lines and all; paragraphs don't split inside 
   assert.deepEqual(segments(paragraphsOf(t)[1]), [{ kind: "code", lang: "python", lines: ["# 不是标题", "", "- 不是列表"] }]);
   assert.deepEqual(segments("看：\n```\nx\n"), [{ kind: "p", lines: ["看："] }, { kind: "code", lang: "", lines: ["x", ""] }]);
 });
+
+test("a fence may carry an info string with spaces or Chinese; the same rule as Rust's paragraphs (2.0.0 审核)", () => {
+  const t = "看：\n\n```jsx demo one\nconst a = 1;\n\nconst b = 2;\n```\n\n后面的字。";
+  assert.deepEqual(paragraphsOf(t), ["看：", "```jsx demo one\nconst a = 1;\n\nconst b = 2;\n```", "后面的字。"]);
+  assert.deepEqual(segments(paragraphsOf(t)[1]), [{ kind: "code", lang: "jsx", lines: ["const a = 1;", "", "const b = 2;"] }]);
+  assert.deepEqual(segments("```示例\n# x\n```\n后面"), [{ kind: "code", lang: "示例", lines: ["# x"] }, { kind: "p", lines: ["后面"] }]);
+  // 说明里有别的符号（=、引号）不算围栏，两边都当普通的一行
+  assert.deepEqual(paragraphsOf("```jsx title=\"a\"\n\nx"), ["```jsx title=\"a\"", "x"]);
+  // 拆段和画的时候对「到哪收尾」看法一样：同一种围栏的下一行（带不带说明）就收
+  const nested = "```md\n```python\n\n剩下的";
+  assert.deepEqual(paragraphsOf(nested), ["```md\n```python", "剩下的"]);
+  assert.deepEqual(segments(paragraphsOf(nested)[0]), [{ kind: "code", lang: "md", lines: [] }]);
+});

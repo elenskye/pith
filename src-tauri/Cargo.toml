@@ -11,7 +11,7 @@ autobins = false
 name = "pith_lib"
 crate-type = ["rlib"]
 
-# 命令行 `pith`（2.0.0 第 4 期，src/cli.rs）：App 的可执行文件已经叫 pith，这个先叫 pith-cli，装的时候改名成 ~/.local/bin/pith
+# 命令行 `pith`（2.0.0 第 4 期，src/cli/mod.rs）：App 的可执行文件已经叫 pith，这个先叫 pith-cli，装的时候改名成 ~/.local/bin/pith
 [[bin]]
 name = "pith"
 path = "src/main.rs"

@@ -22,6 +22,9 @@ pub struct AskCard {
     /// `spend`：引擎要先问的花钱（只有「允许 / 不要」，没有「其他」「跳过」）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
+    /// 这张卡的号（闸门发卡时填的随机号）：回答带着它来，对不上的是答给已经收起来的卡，不认。旧数据里的卡没有号
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -133,9 +136,9 @@ impl AskCard {
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
-                    .filter_map(|o| match o {
-                        Value::String(l) => Some(Choice { label: l.trim().to_string(), ..Default::default() }),
-                        o => Some(Choice { label: s(o, "label"), description: s(o, "description"), preview: o.get("preview").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).map(str::to_string) }),
+                    .map(|o| match o {
+                        Value::String(l) => Choice { label: l.trim().to_string(), ..Default::default() },
+                        o => Choice { label: s(o, "label"), description: s(o, "description"), preview: o.get("preview").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).map(str::to_string) },
                     })
                     .filter(|c| !c.label.is_empty())
                     .collect();
@@ -145,14 +148,14 @@ impl AskCard {
                 let header: String = s(q, "header").chars().take(HEADER_MAX).collect();
                 questions.push(Question { question, header, multi_select: q.get("multiSelect").and_then(Value::as_bool).unwrap_or(false), options });
             }
-            return Ok(AskCard { questions, kind: String::new() });
+            return Ok(AskCard { questions, kind: String::new(), id: String::new() });
         }
         let question = s(input, "question");
         if question.is_empty() {
             return Err("问题卡要有问题：questions 写 1 到 4 题。".into());
         }
         let options = input.get("options").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::trim).filter(|o| !o.is_empty()).take(4).map(|l| Choice { label: l.into(), ..Default::default() }).collect();
-        Ok(AskCard { questions: vec![Question { question, header: String::new(), multi_select: false, options }], kind: String::new() })
+        Ok(AskCard { questions: vec![Question { question, header: String::new(), multi_select: false, options }], kind: String::new(), id: String::new() })
     }
 
     /// 回答写成工具结果：「站主回答了：〈页签〉问题 → 答案」，多选用顿号连，「其他」写的原样附上，预览上记的话附在后面
@@ -190,6 +193,7 @@ impl AskCard {
                 options: vec![Choice { label: "允许".into(), description: why.into(), preview: None }, Choice { label: "不要".into(), description: "一个请求都不发".into(), preview: None }],
             }],
             kind: "spend".into(),
+            id: String::new(),
         }
     }
 }
@@ -212,6 +216,14 @@ impl AskCard {
                     .collect(),
             }],
             kind: "confirm".into(),
+            id: String::new(),
+        }
+    }
+
+    /// 发卡前给它一个号（已经有的不换）
+    pub fn stamp(&mut self) {
+        if self.id.is_empty() {
+            self.id = crate::common::new_uid().unwrap_or_default();
         }
     }
 }

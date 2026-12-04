@@ -28,7 +28,7 @@ export function usePresence(open: boolean, ms = 160) {
   return { mounted, leaving };
 }
 
-export type PopPos = { left: number; top?: number; bottom?: number; width: number; maxHeight: number; up: boolean };
+type PopPos = { left: number; top?: number; bottom?: number; width: number; maxHeight: number; up: boolean };
 
 /**
  * 弹出层的一套定位（1.2.0 第 6 期统一：下拉、菜单、右键菜单、`/@#` 菜单、选模型、用量都用它）。放在 body 上、position: fixed。
@@ -365,4 +365,13 @@ function textOf(n: React.ReactNode): string {
   if (Array.isArray(n)) return n.map(textOf).join("");
   if (isValidElement(n)) return textOf((n.props as { children?: React.ReactNode }).children);
   return "";
+}
+
+/** 开关 */
+export function Switch({ on, onChange, disabled, title }: { on: boolean; onChange: (v: boolean) => void; disabled?: boolean; title?: string }) {
+  return (
+    <button role="switch" aria-checked={on} title={title} disabled={disabled} onClick={() => onChange(!on)} className={`sk-switch ${on ? "is-on" : ""}`}>
+      <span />
+    </button>
+  );
 }

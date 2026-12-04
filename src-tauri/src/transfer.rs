@@ -2,6 +2,7 @@
 //!
 //! 导出 = 一个文件夹：`library.json`（全部表、逐行，格式版本 1）+ `attachments/`（文件库里的文件，布局相同）+ `skills/`（站主的技能，2.0.0）
 //! + `data/`（知识库的本机文件和图、网页快照、调查和概念研究的来源、对话里的图，2.0.0 第 9 期，`stores`）+ `README.txt`。
+//!
 //! `library.json` 是通用的表转储：所有表、所有列，以后 migration 新加的列自动包括；每张表记下行数与摘要（SHA-256）。
 //! 导出写完马上自检：按导出重建一个临时库，逐表核对，全部文件重算哈希，都对才算导出成功。
 //!
@@ -722,6 +723,8 @@ pub struct RestoreReport {
     pub missing_files: usize,
     /// 从导出放回数据目录的本机文件（`data/`）
     pub data_files: usize,
+    /// 导出的 `data/` 里坏了、缺了、放不回去的（站主看得出少了文件）
+    pub data_files_bad: usize,
 }
 
 /// 在主库的锁里执行：附件放进文件库 → 整库复制进主库。调用前已做好「恢复前」备份。
@@ -745,6 +748,7 @@ pub fn apply(live: &mut Connection, attachments: &Path, p: Prepared, safety_back
         files_copied: copied,
         missing_files: missing,
         data_files: 0,
+        data_files_bad: 0,
     })
 }
 

@@ -27,6 +27,8 @@ pub struct Done {
     pub estimated: bool,
     /// Mathpix 上的副本删掉了没有（`None` 没上传）
     pub deleted: Option<bool>,
+    /// Mathpix 上的编号（只有真跑的验收打出来看）
+    #[cfg(test)]
     pub pdf_id: Option<String>,
 }
 
@@ -73,7 +75,7 @@ pub fn convert(bytes: &[u8], keys: &Keys, opts: &Options, meter: Option<&Meter>,
     match mx::run(&doc, &quote, keys, opts, &cancel, &on) {
         Ok(r) => {
             let lines = r.lines_json().ok_or("Mathpix 没交回 lines.json。")?;
-            Ok(Done { lines, mmd: r.mmd, pages: r.usage.pages_billed, usd: r.usage.usd, estimated: r.usage.estimated, deleted: r.usage.remote_deleted, pdf_id: r.usage.pdf_id })
+            Ok(Done { lines, mmd: r.mmd, pages: r.usage.pages_billed, usd: r.usage.usd, estimated: r.usage.estimated, deleted: r.usage.remote_deleted, #[cfg(test)] pdf_id: r.usage.pdf_id })
         }
         Err(f) => {
             let spent = if f.usage.usd > 0.0 { format!("（已经花了 ${:.3}，记进了用量）", f.usage.usd) } else { String::new() };

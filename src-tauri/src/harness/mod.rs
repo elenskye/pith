@@ -395,7 +395,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
         }
         // 闸门：等站主回答，等的时候不发请求
         let mut retired = false;
-        for (i, card) in cards {
+        for (i, mut card) in cards {
             let set = |parts: &mut Vec<Part>, text: String, error: bool| {
                 if let Some(Part::ToolResult { output, is_error, .. }) = parts.get_mut(i) {
                     *output = text;
@@ -413,6 +413,8 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
                 continue;
             }
             asked += 1;
+            // 发卡：给它一个号，回答带着号来才认（`chat::run::Runs::signal`）
+            card.stamp();
             let reply = ctx.env.ask(&ask::Gate { card: &card, call_id: &call_id, out: &out, results: &parts });
             match reply {
                 ask::Reply::Answered(a) => {

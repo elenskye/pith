@@ -128,21 +128,6 @@ export function CommitInput({
   );
 }
 
-export function Switch({ on, onChange, disabled, title }: { on: boolean; onChange: (v: boolean) => void; disabled?: boolean; title?: string }) {
-  return (
-    <button
-      role="switch"
-      aria-checked={on}
-      title={title}
-      disabled={disabled}
-      onClick={() => onChange(!on)}
-      className={`sk-switch ${on ? "is-on" : ""}`}
-    >
-      <span />
-    </button>
-  );
-}
-
 // ---------------- Markdown（只认排版报告用到的：标题、列表、表格、粗体、引用、分隔线） ----------------
 
 /** 一行里的 **粗体** 与 `代码` */

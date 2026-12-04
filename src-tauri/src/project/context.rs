@@ -3,6 +3,7 @@
 //! - 系统提示的第三块（App 规矩 + 插件、角色之后，也打缓存断点）：项目名、类型、文件夹、项目根的 `CLAUDE.md`
 //!   （没有读 `AGENTS.md`；最多 32 KB，超了截断并写明）。同一个项目的对话一样。
 //! - 每句话前面的环境（不进系统提示，免得打穿缓存）：主文件夹、git 分支和有没有没提交的（有 `.git` 时）、暂存箱有几份、文件夹不在了。
+//!   要跑 git、读文件夹，在库的锁外面拼（`chat::commands::say`）。
 //! - 斜杠命令（`/init`、`/handoff`、`/takeover`）：这一句前面加一段固定的指示，真正动手的是工具，规矩写在工具里。
 
 use std::path::Path;
@@ -16,7 +17,9 @@ pub const RULES_MAX: usize = 32 * 1024;
 /// 项目根的规矩：`CLAUDE.md`，没有读 `AGENTS.md`。（文件名, 内容；超了截断并写明）
 pub fn rules(root: &Path) -> Option<(&'static str, String)> {
     for name in ["CLAUDE.md", "AGENTS.md"] {
-        let Ok(bytes) = std::fs::read(root.join(name)) else { continue };
+        // 软链接指到项目外面的不读（克隆来的仓库、外面的 Agent 都能放一个）
+        let Some(real) = super::real_inside(root, &root.join(name)) else { continue };
+        let Ok(bytes) = std::fs::read(real) else { continue };
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if text.len() <= RULES_MAX {
             return Some((name, text));
@@ -80,7 +83,7 @@ pub fn env_note(p: &Project) -> String {
 
 /// 只跑只读的 git 命令（不写锁）：（分支, 有没有没提交的）
 fn git_state(root: &Path) -> Option<(String, bool)> {
-    let git = |args: &[&str]| super::handoff::git(root, args);
+    let git = |args: &[&str]| super::git::read(root, args);
     let branch = git(&["symbolic-ref", "--short", "-q", "HEAD"]).filter(|b| !b.is_empty()).or_else(|| git(&["rev-parse", "--short", "HEAD"]).map(|h| format!("{h}（不在分支上）")))?;
     let dirty = git(&["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
     Some((branch, dirty))
@@ -145,6 +148,25 @@ mod tests {
         let (name, text) = rules(&dir).unwrap();
         assert_eq!(name, "CLAUDE.md");
         assert!(text.len() < RULES_MAX + 200 && text.contains("截掉了") && text.starts_with("规规"));
+    }
+
+    /// CLAUDE.md 是指到项目外面的软链接：不读进系统提示（换 AGENTS.md）；指到项目里的照读
+    #[cfg(unix)]
+    #[test]
+    fn rules_do_not_follow_links_out_of_the_project() {
+        use std::os::unix::fs::symlink;
+        let dir = temp_dir("ctx-rules-link");
+        let root = dir.join("p");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(dir.join("secret.md"), "紫色大象的密码").unwrap();
+        symlink(dir.join("secret.md"), root.join("CLAUDE.md")).unwrap();
+        assert!(rules(&root).is_none());
+        std::fs::write(root.join("AGENTS.md"), "代理的规矩").unwrap();
+        assert_eq!(rules(&root).unwrap().0, "AGENTS.md");
+        std::fs::remove_file(root.join("CLAUDE.md")).unwrap();
+        std::fs::write(root.join("docs/rules.md"), "项目里的规矩").unwrap();
+        symlink(root.join("docs/rules.md"), root.join("CLAUDE.md")).unwrap();
+        assert_eq!(rules(&root).unwrap(), ("CLAUDE.md", "项目里的规矩".to_string()));
     }
 
     #[test]

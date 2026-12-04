@@ -67,7 +67,7 @@ fn post(url: &str, key: &str, body: &Value, who: &str, cancel: &AtomicBool) -> R
             attempt += 1;
             continue;
         }
-        let fatal = matches!(status, 401 | 402 | 403);
+        let fatal = matches!(status, 401..=403);
         let why = match status {
             401 => format!("{who} 的密钥不对或已失效"),
             402 => format!("{who} 账户余额不足"),
@@ -92,6 +92,7 @@ fn dedup(mut hits: Vec<Hit>, max: usize) -> Vec<Hit> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record(m: &Meter, provider: Provider, model: &str, tokens: Tokens, searches: u64, cost: f64, query: &str, request_id: Option<String>) -> Result<(), PortError> {
     m.record(m.call(PURPOSE, provider.id(), usage::KIND_SEARCH, model, tokens, searches, cost, false, Some(format!("搜索「{query}」")), request_id))
 }

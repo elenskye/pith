@@ -199,12 +199,6 @@ pub fn kb_folders(state: State<AppState>) -> Result<Vec<folders::Folder>, String
     state.with_db(|c| folders::list(c))
 }
 
-/// 不再记这个文件夹（种进来的材料不动）
-#[tauri::command]
-pub fn kb_folder_forget(state: State<AppState>, folder: String) -> Result<(), String> {
-    state.with_db(|c| folders::forget(c, &folder))
-}
-
 /// 知识库里的本机 PDF、网页文献页「导入文献库」（1.3.0 第 5 期，`kb::to_library`）。先做「导入前」备份，一份一份导，一份出错不挡别的。
 /// kb：文献页取回的 PDF 种进哪个库（空着：那份网页材料的家）；collection：新条目放进哪个集合
 #[tauri::command(async)]
@@ -231,7 +225,7 @@ pub fn to_library_with(state: &AppState, make_model: ModelMaker, web_for: &dyn F
     }
     let auto = state.with_db(|c| Ok(crate::metadata::auto_allowed(c)))?;
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let mut model: Option<Result<(Box<dyn crate::gateway::Model>, crate::gateway::meter::Meter), String>> = None;
+    let mut model: Option<Result<Made, String>> = None;
     let mut out = Vec::new();
     let mut lookups = Vec::new();
     let mut read_pdfs = false;
@@ -247,12 +241,15 @@ pub fn to_library_with(state: &AppState, make_model: ModelMaker, web_for: &dyn F
     Ok((out, lookups, read_pdfs))
 }
 
+/// 建好的模型和它的计费（导 PDF 时第一次要用才建，之后共用）
+type Made = (Box<dyn crate::gateway::Model>, crate::gateway::meter::Meter);
+
 /// 导一份本机 PDF（见 `kb::to_library`）
 #[allow(clippy::too_many_arguments)]
 fn import_pdf(
     make_model: ModelMaker,
     state: &AppState,
-    model: &mut Option<Result<(Box<dyn crate::gateway::Model>, crate::gateway::meter::Meter), String>>,
+    model: &mut Option<Result<Made, String>>,
     cancel: &std::sync::atomic::AtomicBool,
     auto: bool,
     collection: Option<i64>,
@@ -437,7 +434,7 @@ pub fn kb_plant_url(app: AppHandle, state: State<AppState>, kb: Option<String>, 
 /// 种一个网址（不碰 Tauri，验收直接调）：`web` 是取网页的工具包
 pub fn plant_url_with(state: &AppState, web: &crate::web::Web, kb: Option<&str>, url: &str) -> Result<(Material, bool), String> {
     let stop = std::sync::atomic::AtomicBool::new(false);
-    let page = crate::web::fetch(web, state, url, None, crate::web::FetchArgs { fresh: true, render: false }, &stop)?;
+    let page = crate::web::fetch(web, state, url, None, crate::web::FetchArgs { fresh: true, ..Default::default() }, &stop)?;
     // 文中的图一起下好（面板里原位显示，命中时给能看图的模型）；下不了的照样种
     let blocks: Vec<i64> = state.with_db(|c| crate::web::store::blocks(c, page))?.into_iter().map(|b| b.id).collect();
     let _ = crate::web::fetch_images_up_to(web, state, &blocks, crate::web::IMAGES_PER_PLANT, &stop);
@@ -473,6 +470,7 @@ pub fn kb_candidates(state: State<AppState>) -> Result<Vec<Material>, String> {
 /// 种文献库的 PDF 进知识库（1.2.0 第 3 期）：几份附件、一条文献的 PDF、或一个集合里的 PDF（种的时候有的，`0042`）。
 /// kb 空着：第一个知识库，没有就建「随手存」。后台还没读完的先种着，读完了切块；种进来的后台先读
 #[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
 pub fn kb_plant_pdfs(
     app: AppHandle,
     state: State<AppState>,

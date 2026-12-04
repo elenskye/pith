@@ -123,7 +123,7 @@ fn is_broken(path: &str) -> bool {
 }
 
 /// 测试用：ATTACH 一个内存库。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn attach_memory(c: &Connection) -> Result<(), String> {
     open_at(c, ":memory:")
 }

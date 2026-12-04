@@ -281,3 +281,62 @@ fn semantic_only_when_vectors_exist() {
     assert!(v["hits"].as_array().unwrap().iter().all(|h| !h["text"].as_str().unwrap().contains("紫色大象")));
     assert_eq!(fingerprint(&w.paths.root), before);
 }
+
+/// `.pith/project.json` 谁都能写：抄一个项目的 uid 放进别的文件夹，认不成那个项目（读不到它引用的库）
+#[test]
+fn a_copied_marker_elsewhere_is_not_the_project() {
+    let w = world("cli-marker");
+    let marker = std::fs::read_to_string(w.project.join(".pith/project.json")).unwrap();
+    let away = w.dir.join("downloads/unpacked");
+    std::fs::create_dir_all(away.join(".pith")).unwrap();
+    std::fs::write(away.join(".pith/project.json"), &marker).unwrap();
+    assert_eq!(w.run(&away, &["kb", "find", "扣针"]).code, OUTSIDE);
+    // 抄进别的项目里：认的是那个文件夹自己的项目（靠路径），不是 marker 写的那个
+    std::fs::create_dir_all(w.bare.join(".pith")).unwrap();
+    std::fs::write(w.bare.join(".pith/project.json"), &marker).unwrap();
+    let none = w.ok(&w.bare, &["kb", "find", "扣针"]);
+    assert!(none.contains("设置 › 项目") && !none.contains("[P"), "{none}");
+    // 真的那个照常
+    assert!(w.ok(&w.project.join("sub/deeper"), &["kb", "find", "扣针"]).contains("[P"));
+}
+
+/// `kb find`：范围外的段不给。译本里找到的那一段会被换成原著的，原著不在范围里时给回译本那一段
+#[test]
+fn hits_outside_the_scope_are_dropped_or_swapped_back() {
+    let p = |id: i64, m: i64| Passage { id, material_id: m, text: format!("第 {id} 段"), ..Default::default() };
+    let src = |id: i64, title: &str| retrieve::Source { id, title: title.into(), ..Default::default() };
+    let hit = retrieve::Hit { passage: p(1, 10), source: src(10, "原著"), pair: vec![p(2, 20), p(3, 20)], pair_source: Some(src(20, "译本")), score: Some(0.5), via: "keyword" };
+    // 两本都在范围里：照旧
+    let both = in_scope(&hit, &[10, 20]).unwrap();
+    assert_eq!((both.passage.id, both.source.id, both.pair.len(), both.pair_source.map(|s| s.id)), (1, 10, 2, Some(20)));
+    // 只有原著：对照的不给
+    let only = in_scope(&hit, &[10]).unwrap();
+    assert_eq!((only.passage.id, only.pair.len(), only.pair_source.is_none()), (1, 0, true));
+    // 只有译本：给译本那一段，不带原著的字
+    let swapped = in_scope(&hit, &[20]).unwrap();
+    assert_eq!((swapped.passage.id, swapped.source.title.as_str(), swapped.pair.len()), (2, "译本", 0));
+    // 都不在：不给
+    assert!(in_scope(&hit, &[30]).is_none());
+}
+
+/// `materials/` 是指到项目外面的软链接：不往里放
+#[cfg(unix)]
+#[test]
+fn kb_file_does_not_write_through_a_symlinked_materials_folder() {
+    let w = world("cli-materials-link");
+    let outside = w.dir.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, w.project.join("materials")).unwrap();
+    let o = w.run(&w.project, &["kb", "file", &format!("M{}", w.file_m)]);
+    assert_eq!(o.code, 1);
+    assert!(o.text.contains("指到项目外面"), "{}", o.text);
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    // 文件夹是真的、里面有个同名的软链接：不跟着它写，换个名字
+    std::fs::remove_file(w.project.join("materials")).unwrap();
+    std::fs::create_dir_all(w.project.join("materials")).unwrap();
+    let name = format!("M{}-分工.md", w.file_m);
+    std::os::unix::fs::symlink(outside.join("stolen.md"), w.project.join("materials").join(&name)).unwrap();
+    let v = w.json(&w.project, &["kb", "file", &format!("M{}", w.file_m)]);
+    assert_ne!(v["path"], format!("materials/{name}"));
+    assert!(!outside.join("stolen.md").exists());
+}

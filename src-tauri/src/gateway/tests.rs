@@ -292,7 +292,7 @@ fn truncated_tool_input_is_marked_not_dropped() {
     let v = parse_tool_input("{\"expr\": \"1+");
     assert!(v.get(BAD_INPUT_KEY).is_some());
     assert_eq!(parse_tool_input(""), json!({}));
-    assert_eq!(parse_tool_input("[1]").get(BAD_INPUT_KEY).is_some(), true);
+    assert!(parse_tool_input("[1]").get(BAD_INPUT_KEY).is_some());
 }
 
 #[test]

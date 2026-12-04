@@ -129,6 +129,8 @@ pub fn insert(c: &Connection, p: &New, now: &str) -> Result<String, String> {
 
 pub fn update(c: &Connection, uid: &str, p: &Patch, now: &str) -> Result<Project, String> {
     let id = id_of(c, uid)?;
+    // 几项一起改：有一项不对（比如类型写错）前面的也不留
+    let tx = crate::common::Tx::begin(c)?;
     if let Some(name) = &p.name {
         let name = super::init::check_name(name)?;
         c.execute("UPDATE projects SET name = ?2 WHERE id = ?1", params![id, name]).map_err(err)?;
@@ -155,6 +157,7 @@ pub fn update(c: &Connection, uid: &str, p: &Patch, now: &str) -> Result<Project
         c.execute("UPDATE projects SET suggest_handoff = ?2 WHERE id = ?1", params![id, on as i64]).map_err(err)?;
     }
     c.execute("UPDATE projects SET updated_at = ?2 WHERE id = ?1", params![id, now]).map_err(err)?;
+    tx.commit()?;
     get(c, uid)
 }
 
@@ -234,4 +237,23 @@ pub fn set_conversation(c: &Connection, conv: &str, project: Option<&str>) -> Re
     };
     let n = c.execute("UPDATE conversations SET project_id = ?2 WHERE uid = ?1", params![conv, id]).map_err(err)?;
     if n == 0 { Err("这段对话不存在了。".into()) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 几项一起改，后面一项不对（类型写错）：前面改了的名字也不留
+    #[test]
+    fn a_bad_field_leaves_the_whole_patch_undone() {
+        let c = crate::db::tests::memory_db();
+        let now = "2026-12-04T08:00:00.000Z";
+        let uid = insert(&c, &New { name: "旧名".into(), slug: "old".into(), kind: Some("work".into()), root: "/tmp/pith-store-patch".into(), ..Default::default() }, now).unwrap();
+        let bad = Patch { name: Some("新名".into()), slug: Some("new".into()), kind: Some("nope".into()), ..Default::default() };
+        assert!(update(&c, &uid, &bad, now).is_err());
+        let p = get(&c, &uid).unwrap();
+        assert_eq!((p.name.as_str(), p.slug.as_str()), ("旧名", "old"));
+        let ok = Patch { name: Some("新名".into()), ..Default::default() };
+        assert_eq!(update(&c, &uid, &ok, now).unwrap().name, "新名");
+    }
 }

@@ -98,7 +98,6 @@ pub struct ListQuery {
 }
 
 impl ListQuery {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn of(scope: Scope) -> Self {
         ListQuery { scope, q: String::new(), tags: vec![], item_type: None, sort: None, desc: false }
     }

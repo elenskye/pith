@@ -2,20 +2,17 @@
 // 每个项目：挂的文件夹和只读 / 能改、引用的知识库、「提议交接」开关、移除。规矩（套着、家目录、数据目录）在 Rust 里查，这里只显示它说的。
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { X } from "lucide-react";
+import { TriangleAlert, X } from "lucide-react";
 import { api, type Project, type ProjectKind } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
-import { useNav } from "@/app/nav";
-import { Switch } from "@/format/parts";
+import { Switch } from "@/shared/controls";
+import { useNav, tilde, TONES } from "@/app/nav";
 
 /** 类型的圆点颜色：Code 海蓝、Work 金、Research 绯红，往后的轮着用；没定类型是空心 */
-export const kindTone = (kinds: ProjectKind[], id: string | null) => {
+const kindTone = (kinds: ProjectKind[], id: string | null) => {
   const i = kinds.findIndex((k) => k.id === id);
-  return i < 0 ? null : ["var(--color-accent)", "var(--color-gold)", "var(--color-second)", "var(--color-coral)"][i % 4];
+  return i < 0 ? null : TONES[i % TONES.length];
 };
-
-/** 路径里的家目录写成 ~ */
-export const tilde = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");
 
 export function ProjectSettings() {
   const ui = useUi();
@@ -39,7 +36,6 @@ export function ProjectSettings() {
       refresh();
       setDraft(null);
       setSel(made.project.uid);
-      ui.notify(made.how === "initialized" ? "骨架摆好了" : made.how === "relinked" ? "认回来了" : "挂上了，一个文件没加");
     } catch (e) {
       ui.notify(String(e), "error");
     }
@@ -50,6 +46,10 @@ export function ProjectSettings() {
     const base = dir.split("/").filter(Boolean).pop() ?? "";
     setDraft({ ...draft, path: dir, name: draft.name || base, slug: draft.slug || slugOf(base) });
   };
+
+  // 「建好」灰着时缺的那一格标出来：没选文件夹就要英文短名（名字是中文时算不出来）；填了别的还没起名字
+  const lacksSlug = !!draft && !draft.path && !draft.slug.trim() && !!draft.name.trim();
+  const lacksName = !!draft && !draft.name.trim() && !!(draft.path || draft.slug.trim());
 
   return (
     <>
@@ -76,19 +76,19 @@ export function ProjectSettings() {
             {tilde(draft.path ?? `${setup.data?.home ?? ""}/${draft.slug || "…"}`)}
           </button>
           <div className="grid grid-cols-2 gap-3">
-            <input className="pith-field" placeholder="名字" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value, slug: draft.slug === slugOf(draft.name) ? slugOf(e.target.value) : draft.slug })} />
-            <input className="pith-field num" placeholder="英文短名" value={draft.slug} onChange={(e) => setDraft({ ...draft, slug: e.target.value })} />
+            <input className="pith-field" placeholder="名字" aria-invalid={lacksName || undefined} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value, slug: draft.slug === slugOf(draft.name) ? slugOf(e.target.value) : draft.slug })} />
+            <input className="pith-field num" placeholder="英文短名" aria-invalid={lacksSlug || undefined} value={draft.slug} onChange={(e) => setDraft({ ...draft, slug: e.target.value })} />
           </div>
           <div className="seg">
             {kinds.map((k) => (
-              <button key={k.id} className={draft.kind === k.id ? "is-on" : ""} onClick={() => setDraft({ ...draft, kind: k.id })} title={k.line}>
+              <button key={k.id} className={draft.kind === k.id ? "is-on" : ""} onClick={() => setDraft({ ...draft, kind: k.id })}>
                 <i className="prj-dot" style={{ background: kindTone(kinds, k.id)! }} />
                 {k.name}
               </button>
             ))}
           </div>
           <div className="flex gap-2 pt-2">
-            <button className="pith-button pith-sweep" onClick={create} disabled={!draft.name.trim() || (!draft.path && !draft.slug.trim())}>
+            <button className="pith-button pith-sweep" onClick={create} disabled={!draft.name.trim() || lacksSlug}>
               建好
             </button>
             <button className="mdl-x" onClick={() => setDraft(null)} aria-label="不建">
@@ -101,7 +101,12 @@ export function ProjectSettings() {
       )}
       <p className="set-h3">默认位置</p>
       <DefaultHome />
-      {setup.data && !setup.data.snapshots && <p className="prj-nosnap">没有 git：改了文件不能撤销</p>}
+      {setup.data && !setup.data.snapshots && (
+        <p className="prj-nosnap">
+          <TriangleAlert size={14} />
+          没有 git
+        </p>
+      )}
     </>
   );
 }
@@ -117,14 +122,16 @@ function slugOf(name: string) {
 function ProjectDetail({ p, kinds, onChanged, onRemoved }: { p: Project; kinds: ProjectKind[]; onChanged: () => void; onRemoved: () => void }) {
   const ui = useUi();
   const nav = useNav();
-  const qc = useQueryClient();
   const kbs = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
+  /** 做成了返回 true（没做成已经说过了） */
   const run = async (f: () => Promise<unknown>) => {
     try {
       await f();
       onChanged();
+      return true;
     } catch (e) {
       ui.notify(String(e), "error");
+      return false;
     }
   };
   const kind = kinds.find((k) => k.id === p.kind);
@@ -141,10 +148,8 @@ function ProjectDetail({ p, kinds, onChanged, onRemoved }: { p: Project; kinds: 
     if (dir) await run(() => api.projectUpdate(p.uid, {}, dir));
   };
   const remove = async () => {
-    const ok = await ui.confirm({ title: `移除「${p.name}」？`, message: "文件夹和对话都留着", confirm: "移除", danger: true });
-    if (!ok) return;
-    await run(() => api.projectRemove(p.uid));
-    void qc.invalidateQueries({ queryKey: ["chats"] });
+    const ok = await ui.confirm({ title: `移除「${p.name}」？`, confirm: "移除", danger: true });
+    if (!ok || !(await run(() => api.projectRemove(p.uid)))) return;
     onRemoved();
   };
   const toggleKb = (uid: string) => run(() => api.projectUpdate(p.uid, { kbs: p.kbs.includes(uid) ? p.kbs.filter((k) => k !== uid) : [...p.kbs, uid] }));

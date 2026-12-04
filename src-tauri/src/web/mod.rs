@@ -414,6 +414,13 @@ pub struct FetchArgs {
     pub fresh: bool,
     /// 先用 WebKit 渲染（脚本页）
     pub render: bool,
+    /// 只在本机取，不让付费的服务代取（子代理：它花的钱站主看不到卡）
+    pub local: bool,
+}
+
+/// 这一次让谁取：有付费的服务可用、又没说只走本机，才让引擎在本机取不到时换它
+fn via_of(web: &Web, how: FetchArgs) -> &'static str {
+    if !how.local && (web.tavily.is_some() || web.claude) { "auto" } else { "local" }
 }
 
 /// 下载一页（不拿数据库的锁），存起来，返回（这一页的 id）。同一个网址同样的内容只存一份
@@ -422,8 +429,7 @@ pub fn fetch(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option
     if !(u.starts_with("https://") || u.starts_with("http://")) {
         return Err("只能取 http(s) 的网址。".into());
     }
-    let via = if web.tavily.is_some() || web.claude { "auto" } else { "local" };
-    let mut args = json!({ "url": u, "max_chars": 500, "via": via });
+    let mut args = json!({ "url": u, "max_chars": 500, "via": via_of(web, how) });
     if how.fresh {
         args["fresh"] = json!(true);
     }
@@ -726,8 +732,9 @@ pub(crate) fn shrink(_: &Path) -> Option<Vec<u8>> {
 }
 
 /// 在一页里找字（engine-web 的 `web_find`）：命中的段对回存下的块，前面写编号 `[W12]`。这一页还没取回就先取回、存起来
+/// （`local`：这时只在本机取）
 #[allow(clippy::too_many_arguments)]
-pub fn find(web: &Web, db: &impl crate::kb::Db, url: &str, query: &str, under: Option<&str>, max_hits: usize, conversation: Option<&str>, cancel: &AtomicBool) -> Result<(String, String), String> {
+pub fn find(web: &Web, db: &impl crate::kb::Db, url: &str, query: &str, under: Option<&str>, max_hits: usize, conversation: Option<&str>, local: bool, cancel: &AtomicBool) -> Result<(String, String), String> {
     let u = url.trim();
     let q = query.trim();
     if q.is_empty() {
@@ -736,7 +743,7 @@ pub fn find(web: &Web, db: &impl crate::kb::Db, url: &str, query: &str, under: O
     let page = match db.with(|c| store::latest(c, u))? {
         Some(p) => p,
         None => {
-            let id = fetch(web, db, u, conversation, FetchArgs::default(), cancel)?;
+            let id = fetch(web, db, u, conversation, FetchArgs { local, ..Default::default() }, cancel)?;
             db.with(|c| store::page(c, id))?.ok_or("这一页不在了。")?
         }
     };

@@ -44,10 +44,10 @@ pub fn candidates(total: u32, pages: Option<&[crate::pdf::PageText]>, query: &st
 /// 查一次。查到一半被新的一次停掉：交回 Err("已停止")
 pub fn find(doc: &Document, pages: &[u32], query: &str, max_hits: usize) -> Result<Found<Location>, String> {
     let cancel = Cancel::new();
-    if let Ok(mut r) = RUNNING.lock() {
-        if let Some(old) = r.replace(cancel.clone()) {
-            old.cancel();
-        }
+    if let Ok(mut r) = RUNNING.lock()
+        && let Some(old) = r.replace(cancel.clone())
+    {
+        old.cancel();
     }
     let q = Query { text: query.trim().to_string(), max_hits: max_hits.clamp(1, 500), context: 40 };
     let out = if pages.is_empty() {

@@ -9,16 +9,16 @@ import { Inbox } from "lucide-react";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { api, type ChatCommand, type Project, type SkillId } from "@/shared/ipc";
 import { Agent, Mark } from "@/shared/marks";
-import { SKILLS, roleTone } from "@/app/nav";
+import { SKILLS, roleTone, useNav } from "@/app/nav";
 
 export type Ask = { text: string; role: string; kbs: string[]; skill: SkillId | null; command: ChatCommand | null };
 
 /** 斜杠命令：`/init` 只在还没有项目的对话里；`/handoff`、`/takeover`、`/organize` 都有（不在项目里时 Pith 说一声） */
-const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string; inProject: boolean; outside: boolean }[] = [
-  { id: "init", cmd: "/init", name: "起项目", text: "起一个项目", inProject: false, outside: true },
-  { id: "handoff", cmd: "/handoff", name: "交出去", text: "交给外面的 Agent", inProject: true, outside: true },
-  { id: "takeover", cmd: "/takeover", name: "接回来", text: "接回交接单", inProject: true, outside: true },
-  { id: "organize", cmd: "/organize", name: "整理暂存箱", text: "整理暂存箱", inProject: true, outside: true },
+const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string }[] = [
+  { id: "init", cmd: "/init", name: "起项目", text: "起一个项目" },
+  { id: "handoff", cmd: "/handoff", name: "交出去", text: "交给外面的 Agent" },
+  { id: "takeover", cmd: "/takeover", name: "接回来", text: "接回交接单" },
+  { id: "organize", cmd: "/organize", name: "整理暂存箱", text: "整理暂存箱" },
 ];
 
 type Menu = "/" | "@" | "#" | null;
@@ -52,16 +52,26 @@ export function Composer({
   baseRole?: string;
 }) {
   const qc = useQueryClient();
+  const nav = useNav();
   const [text, setText] = useState("");
   const [skill, setSkill] = useState<SkillId | null>(null);
   const [command, setCommand] = useState<ChatCommand | null>(null);
-  const commands = COMMANDS.filter((c) => (project ? c.inProject : c.outside));
-  // 技能文件（2.0.0 第 5 期）：自带插件的、站主的、这个项目的；选了这一回开头先读进来
+  const commands = COMMANDS.filter((c) => c.id !== "init" || !project);
+  // 技能文件（2.0.0 第 5 期）：自带插件的、站主的、这个项目的；选了这一回开头先读进来。和内置命令同名的不列（发出去只有一个名字，分不出是哪个）
   const skillFiles = useQuery({ queryKey: ["chatSkills", project?.uid ?? null], queryFn: () => api.chatSkills(project?.uid ?? null), enabled: allowSkill });
-  const files = allowSkill ? (skillFiles.data ?? []) : [];
+  const files = allowSkill ? (skillFiles.data ?? []).filter((f) => !COMMANDS.some((c) => c.id === f.name)) : [];
   const fileOf = (name: string | null) => files.find((f) => f.name === name);
   const [role, setRole] = useState<string | null>(null);
   const [kbs, setKbs] = useState<string[]>(defaultKbs ?? []);
+  // 首页去掉、换了项目的小标签：勾的知识库跟着换成那个项目的（打了的字留着）
+  const projectUid = project?.uid ?? null;
+  const firstProject = useRef(projectUid);
+  useEffect(() => {
+    if (firstProject.current === projectUid) return;
+    firstProject.current = projectUid;
+    setKbs(defaultKbs ?? []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectUid]);
   const [menu, setMenu] = useState<Menu>(null);
   const [active, setActive] = useState(0);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -85,17 +95,16 @@ export function Composer({
   const inbox = useQuery({ queryKey: ["projectInbox", project?.uid], queryFn: () => api.projectInbox(project!.uid), enabled: !!project && !project.missing, refetchInterval: 5000 });
 
   useEffect(() => onTyping?.(text.length > 0 || !!skill || !!command), [text, skill, command, onTyping]);
-  // 设置 › 角色的「和它开始对话」；⌘K 里选了提示词（text，2.0.0 第 8 期）
+  // 待填的（nav.draft）：设置 › 角色的「对话」；⌘K 里选了提示词（2.0.0 第 8 期）。拿走就清掉
+  const draft = nav.draft;
   useEffect(() => {
-    const on = (e: Event) => {
-      const d = (e as CustomEvent<{ role?: string; text?: string }>).detail;
-      if (d.role) setRole(d.role === baseRole ? null : d.role);
-      if (typeof d.text === "string") setText(d.text);
-      ref.current?.focus();
-    };
-    window.addEventListener("pith:compose", on);
-    return () => window.removeEventListener("pith:compose", on);
-  }, []);
+    if (!draft) return;
+    if (draft.role) setRole(draft.role === baseRole ? null : draft.role);
+    if (typeof draft.text === "string") setText(draft.text);
+    nav.compose(null);
+    requestAnimationFrame(() => ref.current?.focus());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft]);
   // 点外面收起单子
   useEffect(() => {
     if (!menu) return;
@@ -111,9 +120,11 @@ export function Composer({
       void api
         .promptSave("", text)
         .then(() => qc.invalidateQueries({ queryKey: ["prompts"] }))
-        .catch((e) => console.error(e));
+        .catch((e) => nav.say(String(e)));
     } else if (menu === "/" && i >= fixed) {
-      setText(promptList[i - fixed].body);
+      // 接在已经打的字后面（不盖掉）
+      const body = promptList[i - fixed].body;
+      setText((t) => (t.trim() ? `${t.replace(/\s+$/, "")}\n${body}` : body));
     } else if (menu === "/" && i >= SKILLS.length + files.length) {
       setCommand(commands[i - SKILLS.length - files.length].id);
       setSkill(null);
@@ -211,7 +222,7 @@ export function Composer({
         ) : (
           <>
             {project && (
-              <span className={`pith-chip is-project ${project.missing ? "is-missing" : ""}`} title={project.missing ? `${project.root} 不在了` : project.root}>
+              <span className={`pith-chip is-project ${project.missing ? "is-missing" : ""}`} title={project.root}>
                 {project.name}
                 {onLeaveProject && (
                   <button className="chip-x" onClick={onLeaveProject} aria-label="去掉">

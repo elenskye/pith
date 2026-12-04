@@ -67,13 +67,6 @@ pub fn attach(c: &Connection, path: &std::path::Path) -> Result<(), String> {
     c.execute_batch(TABLES).map_err(err)
 }
 
-/// 测试用：ATTACH 一个内存库
-#[cfg(test)]
-pub fn attach_memory(c: &Connection) -> Result<(), String> {
-    c.execute("ATTACH DATABASE ':memory:' AS pdftext", []).map_err(err)?;
-    c.execute_batch(&format!("{TABLES} PRAGMA pdftext.user_version = {VERSION};")).map_err(err)
-}
-
 pub fn ready(c: &Connection) -> bool {
     c.query_row("SELECT 1 FROM pdftext.sqlite_master WHERE name = 'pages'", [], |_| Ok(())).optional().ok().flatten().is_some()
 }

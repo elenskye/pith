@@ -9,11 +9,12 @@ import { INK_READY } from "@/shared/theme";
 import { UiProvider, useUi } from "@/shared/ui";
 import { ReadContext, ReadFileContext } from "@/reader/useRead";
 import { MetadataProvider } from "@/metadata/MetadataProvider";
-import { NavContext, type ChatTarget, type LibRequest, type Nav, type Screen, type SetSection } from "@/app/nav";
+import { NavContext, type ChatTarget, type Draft, type LibRequest, type Nav, type Screen, type SetSection } from "@/app/nav";
 import { TopBar } from "@/app/TopBar";
 import { History } from "@/app/History";
 import { Palette } from "@/app/Palette";
 import { ChatScreen } from "@/chat/ChatScreen";
+import { useChatNotices } from "@/chat/notify";
 import { KnowledgePage } from "@/kb/KnowledgePage";
 import { LibraryScreen } from "@/library/LibraryScreen";
 import { SettingsScreen } from "@/settings/SettingsScreen";
@@ -40,6 +41,7 @@ function Shell() {
   const [side, setSide] = useState(false);
   const [tags, setTags] = useState(false);
   const [palette, setPalette] = useState(false);
+  const [draft, setDraft] = useState<Draft | null>(null);
   const [reading, setReading] = useState<number | null>(null);
   // 打开到哪一页（搜索命中 PDF 里的字、引用点开时）；null 回到上次读到的地方。passage：亮出知识库的这一段（1.2.0 第 3 期）
   const [readPage, setReadPage] = useState<number | null>(null);
@@ -135,8 +137,19 @@ function Shell() {
       seed,
       lake,
       say: (text) => ui.notify(text),
+      draft,
+      compose: setDraft,
     }),
-    [screen, go, chat, setSection, kb, side, tags, seed, lake, ui],
+    [screen, go, chat, setSection, kb, side, tags, seed, lake, ui, draft],
+  );
+
+  // Pith 不在前台时弹了 ASK 卡、长的一回做完：发系统通知，回来时打开那段对话
+  useChatNotices(
+    useCallback((uid: string) => {
+      setReading(null);
+      setChat({ kind: "chat", uid });
+      go("chat");
+    }, [go]),
   );
 
   // ⌘K 去任何地方；⌘\ 对话历史；⌘N 新对话；Esc 收起

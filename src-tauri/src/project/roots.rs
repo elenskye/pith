@@ -1,5 +1,7 @@
 //! 项目文件夹的规矩：源自 Peck 的 `workspace.rs`，照 Pith 改写（不能互相套着、不能是 `/`、家目录、Pith 的数据目录、
-//! `~/Zotero`、别的项目的文件夹）。路径都先规范化（`normalize`：展开 `~`、跟着符号链接走到真身），再比。
+//! `~/Zotero`、别的项目的文件夹；也不能是 `~/Library`（iCloud、网盘同步的文件夹除外）、家目录下以 `.` 开头的文件夹
+//! （`.ssh`、`.config` 这些）和它们里面，`~/Documents`、`~/Desktop`、`~/Downloads` 本身）。
+//! 路径都先规范化（`normalize`：展开 `~`、跟着符号链接走到真身），再比。
 //!
 //! 唯一的例外：开发版、测试默认把项目建在数据目录下的 `Studio/`（`~/Pith Dev/Studio/`），那一层里面可以。
 
@@ -90,6 +92,21 @@ impl Fence {
         if !in_studio && (inside(&self.data, path) || inside(path, &self.data)) {
             return Err("Pith 的数据目录不能当项目，也不能和它套在一起。".into());
         }
+        if !in_studio && let Ok(rel) = path.strip_prefix(&self.home) {
+            let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            let first = parts.first().map(String::as_str).unwrap_or("");
+            // 系统和各个 App 放设置、密钥、数据的地方。iCloud 云盘、网盘同步下来的文件夹在 ~/Library 里，那两处里面的可以
+            let synced = parts.len() >= 3 && first == "Library" && matches!(parts[1].as_str(), "Mobile Documents" | "CloudStorage");
+            if first == "Library" && !synced {
+                return Err("~/Library 是系统和各个 App 放数据的地方，不能当项目。".into());
+            }
+            if first.starts_with('.') {
+                return Err(format!("~/{first} 是藏起来的文件夹（放设置、密钥的地方），它和它里面的都不能当项目。"));
+            }
+            if parts.len() == 1 && matches!(first, "Documents" | "Desktop" | "Downloads") {
+                return Err(format!("不能把整个 ~/{first} 当项目：在里面建一个文件夹。"));
+            }
+        }
         for (what, p) in &self.off_limits {
             // 开发版的数据目录下的 Studio 是项目默认的位置
             if in_studio && p == &self.data {
@@ -158,5 +175,24 @@ mod tests {
         assert!(f.check(&home.join("Documents/Studio/x/sub"), &taken).is_err(), "套在别的项目里面");
         assert!(f.check(&home.join("Documents/Studio"), &taken).is_err(), "包着别的项目");
         assert!(f.check(&home.join("Documents/Studio/xy"), &taken).is_ok(), "按路径的段比，不按字");
+    }
+
+    #[test]
+    fn refuses_library_dot_folders_and_the_big_three_themselves() {
+        let dir = temp_dir("roots-fence-home");
+        let home = real(&dir);
+        let data = home.join("Pith Dev");
+        std::fs::create_dir_all(&data).unwrap();
+        let f = Fence::new(&home, &data);
+        let none: Vec<(String, String)> = vec![];
+        for no in ["Library", "Library/Application Support/Some App", "Library/Keychains", "Library/Mobile Documents", "Library/CloudStorage", ".ssh", ".config/gh", ".claude/projects/x", "Documents", "Desktop", "Downloads"] {
+            assert!(f.check(&home.join(no), &none).is_err(), "{no}");
+        }
+        for yes in ["Documents/论文", "Desktop/demo", "Downloads/unpacked", "Library/Mobile Documents/com~apple~CloudDocs/Studio/x", "Library/CloudStorage/Dropbox/x", "code/.hidden-inside-is-fine", "Developer/x"] {
+            assert!(f.check(&home.join(yes), &none).is_ok(), "{yes}");
+        }
+        // 数据目录在藏起来的文件夹里时（没人这么放，但规矩不该自己打架）：Studio 里面照样可以
+        let odd = Fence::new(&home, &home.join(".pith-data"));
+        assert!(odd.check(&home.join(".pith-data/Studio/demo"), &none).is_ok());
     }
 }

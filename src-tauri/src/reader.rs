@@ -109,7 +109,8 @@ pub struct NewAnnotation {
 }
 
 impl NewAnnotation {
-    /// 测试、别处拼一条用：别的字段都空着
+    /// 测试拼一条用：别的字段都空着
+    #[cfg(test)]
     pub fn blank() -> NewAnnotation {
         NewAnnotation {
             attachment_id: 0,
@@ -133,8 +134,6 @@ impl NewAnnotation {
     }
 }
 
-/// 能新建的种类（`decisions/0042` 的七种；`text` 是文本框，沿用 Zotero 的名字）
-pub const NEW_KINDS: [&str; 7] = ["highlight", "underline", "strikeout", "note", "text", "ink", "shape"];
 const SHAPES: [&str; 4] = ["rectangle", "ellipse", "line", "arrow"];
 
 #[derive(Debug, Clone, Default, Deserialize)]
