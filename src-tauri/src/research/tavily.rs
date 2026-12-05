@@ -32,13 +32,6 @@ pub enum Depth {
 }
 
 impl Depth {
-    pub fn credits(self) -> u64 {
-        match self {
-            Depth::Basic => 1,
-            Depth::Advanced => 2,
-        }
-    }
-
     pub fn key(self) -> &'static str {
         match self {
             Depth::Basic => "basic",

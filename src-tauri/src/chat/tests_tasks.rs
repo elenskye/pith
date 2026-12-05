@@ -744,6 +744,10 @@ fn background_work_recites_its_plan_at_the_end_of_each_request() {
         let t = tail(r);
         assert!(t.starts_with("（你的清单") && t.contains("[>] 找三篇综述") && t.contains("[ ] 写报告"), "{t}");
     }
+    // 发出去的前文只往后长：上一次附的复述下一次还在原处（思考块绑着前文，`harness::bind`）
+    for w in seen.windows(2) {
+        assert_eq!(w[0].messages[..], w[1].messages[..w[0].messages.len()]);
+    }
     assert!(o.turns.iter().flat_map(|t| t.parts.iter()).all(|p| !matches!(p, Part::Text { text } if text.contains("你的清单"))), "存下的对话不带复述");
     // 前台的子代理：没有 update_plan，不复述
     let model = MockModel::scripted(spec(), script());

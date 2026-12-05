@@ -1,7 +1,7 @@
 //! 证据账（2.0.0 第 10 期，`decisions/0061`「证据账」）：一段对话读过、引过的原文，一段记一笔。
 //!
 //! - 从回答里存下的工具结果来（`transcript`）：结果里带 `[P123]`、`[W45]` 的记编号（知识库、网页快照、文献库 PDF 的块，
-//!   子代理的报告带回来的也算）；没编号的读原文工具（项目里的 `read_file`、`engine` 的读和找）记资料、位置、原话前 200 字。
+//!   子代理找、搜、读的报告带回来的也算；技能、「审」、请来的角色、报告的工具交回的不算，见 `echoes`）；没编号的读原文工具（项目里的 `read_file`、`engine` 的读和找）记资料、位置、原话前 200 字。
 //! - 模型在回答里写过的编号标 `cited`。
 //! - 派生的：回答存下时记（`record`），老对话第一次打开时从存下的工具结果补（`backfill`）；删对话连带删。
 //! - 谁用：压缩（`compact`：摘要块里原样列出、核摘要里的编号）；以后的右侧浮出栏、「审」、调研报告、`@` 旧对话。
@@ -89,6 +89,17 @@ pub fn cited_in(turns: &[Message]) -> Vec<Handle> {
     out
 }
 
+/// 结果里的编号是模型自己写的字带回来的，不算读过原文（2.0.0 第 16 期）：技能的全文（示范的编号）、「审」的意见、请来的角色的话、
+/// 报告的工具（`report_read` 交回报告本身，`source_rank` 照抄模型给的 ref）。子代理找、搜、读交回的照算（写报告时还要库里真有那一段）
+pub fn echoes(name: &str, input: &Value) -> bool {
+    matches!(name, "load_skill" | "ask_role" | "source_rank") || name.starts_with("report_") || (name == "delegate" && input.get("kind").and_then(Value::as_str) == Some("review"))
+}
+
+/// 账里存下的那一笔是不是 [`echoes`] 的工具记的（存下时只记了工具名，`delegate` 的种类看不出来）
+pub fn echo_tool(tool: &str) -> bool {
+    echoes(tool, &Value::Null)
+}
+
 /// 从一回（或几回）的对话里扫出账：按第一次出现的先后、不重复
 pub fn scan(turns: &[Message], reads: Reads) -> Vec<Entry> {
     let mut calls: HashMap<&str, (&str, &Value)> = HashMap::new();
@@ -102,6 +113,9 @@ pub fn scan(turns: &[Message], reads: Reads) -> Vec<Entry> {
                 }
                 Part::ToolResult { call_id, output, is_error, .. } if !is_error => {
                     let Some(&(name, input)) = calls.get(call_id.as_str()) else { continue };
+                    if echoes(name, input) {
+                        continue;
+                    }
                     let hs = cite::handles(output);
                     if !hs.is_empty() {
                         for h in hs {

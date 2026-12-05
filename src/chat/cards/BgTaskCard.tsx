@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import type { ChatBgTask, ChatBody, ChatMessage } from "@/shared/ipc";
 import { CrewAvatar } from "@/shared/marks";
-import { money } from "@/research/labels";
+import { money } from "@/shared/format";
 import { paragraphsOf } from "@/chat/markdown";
 import { Block } from "@/chat/MarkdownView";
 import { Sidenote } from "@/chat/Sidenote";

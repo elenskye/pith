@@ -9,7 +9,7 @@ import { Download, FileText, LoaderCircle, Play, RotateCcw, Square, Trash2 } fro
 import { api, type ConceptAnchoredParagraph, type ConceptCard, type ConceptCardKind, type ConceptExportFormat, type ConceptProgress, type ConceptRunRequest, type ConceptRunView, type ConceptSentence } from "@/shared/ipc";
 import { Modal, useUi } from "@/shared/ui";
 import { Badge, Notice, Page } from "@/format/parts";
-import { money } from "@/research/labels";
+import { money } from "@/shared/format";
 import { CARD_KIND, CARD_KINDS, CATEGORY, CATEGORY_TONE, RELATION, RUN_STATUS, RUN_TONE, anchorLabel, shown } from "@/concept/labels";
 import type { Pending } from "@/concept/Confirm";
 import type { Focus } from "@/concept/Reader";
@@ -99,7 +99,7 @@ function scopeLabel(r: ConceptRunView["run"]): string {
   return r.targets.map((c) => c.title).join("、");
 }
 
-export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted }: { uid: string; card: string | null; onCard: (c: string | null) => void; onOpenText: (unit: number, focus: Focus) => void; onPrepare: (p: Promise<Pending>) => void; onDeleted: () => void }) {
+export function RunPanel({ uid, card, onCard, onOpenText, onPrepare, onDeleted }: { uid: string; card: string | null; onCard: (c: string | null) => void; onOpenText: (unit: number, focus: Focus) => void; onPrepare: (p: Promise<Pending>) => void; onDeleted: () => void }) {
   const qc = useQueryClient();
   const ui = useUi();
   // 在跑的时候也轮询（1.3.5 审查：跑完那一刻这一屏没开着，就收不到 concept-done，回来一直是「在跑」）
@@ -160,7 +160,7 @@ export function RunScreen({ uid, card, onCard, onOpenText, onPrepare, onDeleted 
     if (!dir) return;
     try {
       const path = await api.conceptExport(uid, format, dir);
-      void api.researchReveal(path).catch(() => {});
+      void api.reportReveal(path).catch(() => {});
     } catch (e) {
       ui.notify(String(e), "error");
     }

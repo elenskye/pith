@@ -1,0 +1,13 @@
+{
+  "name": "research",
+  "description": "Deep research: ask first, split the question, search and read sources, check, write a report with figures, keep it.",
+  "version": "2.0.0",
+  "pith": {
+    "title": "调查",
+    "icon": "search",
+    "required": false,
+    "command": "/调查",
+    "tools": ["report_write", "report_read", "source_rank"],
+    "ask_first": { "questions": 3, "hint": "范围、口径和时间、拿来做什么", "before": ["web_search", "web_fetch", "delegate:search", "delegate:find", "delegate:read"] }
+  }
+}

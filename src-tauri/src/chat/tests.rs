@@ -235,7 +235,7 @@ fn conversation_messages_stage_and_link() {
 }
 
 #[test]
-fn history_lists_old_runs_until_they_get_a_conversation() {
+fn history_lists_concept_runs_but_not_old_research() {
     let dir = crate::db::tests::temp_dir("chat-history");
     let c = memory_db();
     let q = crate::research::store::question_create(&c, research_engine::fixture::QUESTION, "2026-11-12T08:59:00.000Z").unwrap();
@@ -244,24 +244,22 @@ fn history_lists_old_runs_until_they_get_a_conversation() {
     let item = crate::edit::item_create(&c, "book", None).unwrap();
     crate::concept::tests::sample(&c, &dir, item);
 
+    // 旧事实调查迁成了报告（`report::legacy`），历史里不再列没有对话的调查
     let list = store::list(&c).unwrap();
-    let research: Vec<_> = list.iter().filter(|s| s.skill.as_deref() == Some("research")).collect();
-    assert_eq!(research.len(), 1, "一个问题一条");
-    assert_eq!(research[0].ref_uid.as_deref(), Some("01JRESEARCHRUN000000000002"), "连最新的那次");
-    assert!(research[0].uid.is_none());
-    let concept = list.iter().filter(|s| s.skill.as_deref() == Some("concept")).count();
-    assert!(concept >= 1);
-
-    let uid = store::ensure_for_ref(&c, "research", "01JRESEARCHRUN000000000002", &research[0].title, NOW).unwrap();
+    assert!(!list.iter().any(|s| s.skill.as_deref() == Some("research")));
+    let concept: Vec<_> = list.iter().filter(|s| s.skill.as_deref() == Some("concept")).collect();
+    assert!(!concept.is_empty() && concept[0].uid.is_none());
+    let run = concept[0].ref_uid.clone().unwrap();
+    let uid = store::ensure_for_ref(&c, "concept", &run, &concept[0].title, NOW).unwrap();
     let list = store::list(&c).unwrap();
-    let research: Vec<_> = list.iter().filter(|s| s.skill.as_deref() == Some("research")).collect();
-    assert_eq!(research.len(), 1, "有了对话就不再重复列");
-    assert_eq!(research[0].uid.as_deref(), Some(uid.as_str()));
+    let same: Vec<_> = list.iter().filter(|s| s.skill.as_deref() == Some("concept") && s.ref_uid.as_deref() == Some(run.as_str())).collect();
+    assert_eq!(same.len(), 1, "有了对话就不再重复列");
+    assert_eq!(same[0].uid.as_deref(), Some(uid.as_str()));
 
-    // 能种进知识库的：两份文本、做完的调查、研究的卡片
+    // 能种进知识库的：两份文本、研究的卡片；旧调查不再是候选（迁成报告时已经种进去了）
     let cand = kbs::candidates(&c).unwrap();
     assert_eq!(cand.iter().filter(|m| m.kind == "full").count(), 2);
-    assert_eq!(cand.iter().filter(|m| m.kind == "report").count(), 1);
+    assert_eq!(cand.iter().filter(|m| m.kind == "report").count(), 0);
     assert!(cand.iter().any(|m| m.kind == "concept" && m.source_ref.as_deref().is_some_and(|r| r.contains('#'))));
 }
 

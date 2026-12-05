@@ -45,9 +45,42 @@ const PROMPTS: Handbook["prompts"] = [
 /** 和后端一样：title 是 / 单子里写的，plugin 只有自带的有，projectName 交出去时照项目填；body 是正文（不带 `---` 头） */
 type Skill = Omit<HandbookSkill, "projectName">;
 const md = (_name: string, desc: string, steps: string[]) => `# ${desc}\n\n${steps.map((s, i) => `${i + 1}. ${s}`).join("\n")}\n`;
+/** 插件 research 的技能（照 decisions/0069 §1 的样子写；真的在 src-tauri/defaults/plugins/research/skills/survey/SKILL.md） */
+const SURVEY = `# 深度调研
+
+站主问的是一个要查证的问题。交出去的是一份报告：短答在前，正文是判断加出处，图由数据画，来源按可信度排。
+
+## 问
+先用 ASK 卡问三件事：范围、口径和时间、拿来做什么。没问过就搜，工具会拒。
+
+## 拆
+把问题拆成三五个子问题，写进任务清单。
+
+## 找
+先派「查」翻站主的知识库和文献库，再派「搜」上网。官方的、学术的、媒体的分头找。
+
+## 读
+长的交「读」。数字只认原话里的，抄下位置。
+
+## 审
+写完派「审」，带上报告的编号，对着证据账核。改不改你定，改了就是下一版。
+
+## 写
+用 report_write 写块：heading、para、quote、list、table、figure。每个数带编号；图的每个点带 ref（段落、网页或计算的 Cn）。来源交给 source_rank 定等级。
+
+不要的写法：「背景、现状、挑战、展望」；每段「综上所述」；没判断的罗列；编不出处。
+
+好的短答：现在公布的 16–24 岁失业率不含在校生[W3]，和 2023 年 6 月以前的 21.3%[W1] 不是一个数。
+
+好的正文：新口径把在找工作的在校生从分子和分母里一起拿掉[P1]，两条线中间的落差[C1]主要来自这一步。
+
+## 留
+报告自己种进知识库。站主追问时 report_read 再 report_write 的 edit：加一节、改一段、补一张图，不重跑。
+`;
+
 const skills: Skill[] = [
   { name: "project:write-skill", title: "写项目技能", plugin: "project", origin: "builtin", editable: false, description: "把这个项目里摸出来的做法写成一份项目技能", body: md("write-skill", "把做法写成项目技能", ["说清什么时候用", "写方法，不写步骤表", "给一段好的示范"]) },
-  { name: "research:survey", title: "调查", plugin: "research", origin: "builtin", editable: false, description: "先问清楚，分头搜和读，审一遍，交一页报告", body: md("survey", "深度调研的方法", ["问：范围、口径和时间、拿来做什么", "拆：列出要回答的几个子问题", "找：先查自己的库，再搜网上", "读：长的交「读」", "审：草稿交「审」对着证据账核", "写：短答在前", "留：报告进知识库"]) },
+  { name: "research:survey", title: "深度调研", plugin: "research", origin: "builtin", editable: false, description: "先问清楚，分头查和搜，算、写、审，交一份带出处的报告", body: SURVEY },
   { name: "concept:card", title: "概念卡", plugin: "concept", origin: "builtin", editable: false, description: "读一章，做概念卡和论证卡", body: md("card", "做概念卡", ["找出这一章立起来的概念", "每张卡写定义、来历、反例", "论证卡写前提和结论"]) },
   { name: "cite:check", title: "核引文", plugin: "cite", origin: "builtin", editable: false, description: "对着原文核每一条引文的页码和原话", body: md("check", "核引文", ["一条条找到原文那一页", "原话对不上就标出来", "页码用物理页码"]) },
   { name: "cite-style", title: "引文格式", origin: "user", editable: true, description: "按 APA 第 7 版写参考文献", body: md("cite-style", "按 APA 第 7 版写参考文献", ["作者姓在前、名缩写", "年份放括号", "期刊名斜体"]) },

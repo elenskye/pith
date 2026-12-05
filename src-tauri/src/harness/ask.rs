@@ -130,6 +130,10 @@ pub enum Reply {
 
 /// 等着时那一格的占位（答了换成回答）
 pub const PLACEHOLDER: &str = "（这张卡还在等站主回答。）";
+/// 点了「跳过，直接说」
+pub const SKIPPED: &str = "站主没选，点了「跳过，直接说」：他想自己说。不要替他选，简短收个尾，等他下一句。";
+/// 答了的卡的结果开头
+pub const ANSWERED: &str = "站主回答了：";
 /// 没回答、直接说了别的
 pub const RETIRED: &str = "站主没回答这张卡，直接说了下面的话。";
 /// 同一批里排在后面的卡：前一张没回答，没给站主
@@ -182,7 +186,7 @@ impl AskCard {
             return super::perms::pending_text(a);
         }
         if a.skipped {
-            return "站主没选，点了「跳过，直接说」：他想自己说。不要替他选，简短收个尾，等他下一句。".into();
+            return SKIPPED.into();
         }
         let lines: Vec<String> = self
             .questions
@@ -201,7 +205,7 @@ impl AskCard {
                 line
             })
             .collect();
-        if lines.len() == 1 { format!("站主回答了：{}", lines[0]) } else { format!("站主回答了：\n{}", lines.join("\n")) }
+        if lines.len() == 1 { format!("{ANSWERED}{}", lines[0]) } else { format!("{ANSWERED}\n{}", lines.join("\n")) }
     }
 
     /// 花钱的确认卡（只有「允许 / 不要」）

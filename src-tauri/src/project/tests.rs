@@ -1117,7 +1117,7 @@ fn slash_skill_reads_the_skill_in_front_and_load_skill_is_listed() {
     assert!(you.get("command").is_none() && !you["sent"].as_str().unwrap().contains("技能"));
     // 名录：自带的、站主的在第一块，项目的在项目层
     let all = chat_run::skills_for(&w.data, Some(&p));
-    assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["project:write-skill", "mine", "merge", "pith"], "模板摆的 skills/pith 也算");
+    assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["project:write-skill", "research:survey", "mine", "merge", "pith"], "模板摆的 skills/pith 也算");
     let role = chat_store::role_get(&w.c, "pith").unwrap();
     let general: Vec<_> = all.iter().filter(|s| s.origin != "project").cloned().collect();
     let sys = crate::harness::prompt::system_for(&role, &crate::harness::tools::Toolbox::for_chat(true), &general, Some("项目层"));

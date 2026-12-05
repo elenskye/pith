@@ -184,7 +184,7 @@ mod tests {
     use crate::research::content;
     use research_engine::fold::fold;
 
-    /// 原件取出来的正文，和引擎那边手写的正文是同一批文字（录制的模型回复里的摘录两边都要找得到）
+    /// 原件取出来的正文，和引擎那边手写的正文是同一批文字
     #[test]
     fn raw_fixtures_match_the_engine_text_fixtures() {
         for doc in fixture::DOCS {
@@ -200,12 +200,6 @@ mod tests {
                 let text = fold(&ex.text.unwrap_or_else(|e| panic!("{}：{e}", doc.path)));
                 for line in doc.text_in(round).lines().filter(|l| !l.trim().is_empty()) {
                     assert!(text.contains(&fold(line)), "{}（第 {round} 轮）取出来的正文里没有「{line}」", doc.path);
-                }
-                // 录制的摘录在原件的正文里逐字找得到（除了故意写错的那一条）
-                let reply: serde_json::Value = serde_json::from_str(doc.extract_in(round)).unwrap();
-                for f in reply["facts"].as_array().unwrap() {
-                    let quote = f["quote"].as_str().unwrap();
-                    assert_eq!(text.contains(&fold(quote)), !quote.contains("35%"), "{}：「{quote}」", doc.path);
                 }
             }
         }

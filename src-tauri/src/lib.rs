@@ -30,6 +30,7 @@ mod project;
 mod prompts;
 mod protocol;
 mod reader;
+mod report;
 mod research;
 mod search;
 mod snapshot;
@@ -78,7 +79,6 @@ impl AppState {
         let opened = paths.ensure().and_then(|_| {
             let mut conn = db::open(&paths.library_db)?;
             db::migrate(&mut conn, db::MIGRATIONS, &paths.backups)?;
-            research::commands::on_startup(&conn);
             attach_search(&conn, &paths);
             // 1.2.0：每份 PDF 每页的字（pdf-text.db）和它的搜索索引
             pdf::attach(&conn, &paths);
@@ -86,6 +86,8 @@ impl AppState {
             concept::commands::on_startup(&conn);
             // 1.1.0 知识库：家进 kb_members、解析好的书迁成全文材料、段落块和检索索引对上主库
             kb::on_startup(&conn);
+            // 2.0.0 第 16 期：旧调查迁成报告（一次，先做「导入前」备份）
+            report::legacy::on_startup(&conn, &paths.backups);
             gateway::presets::on_startup(&conn);
             // 上次关 App 时还在跑的后台的活：标「没做完」，不重跑（2.0.0 第 13 期）
             chat::tasks::on_startup(&conn);
@@ -182,6 +184,7 @@ impl AppState {
             eprintln!("重建搜索索引失败：{e}");
         }
         kb::on_startup(live);
+        report::legacy::on_startup(live, &p.backups);
         gateway::presets::on_startup(live);
         chat::tasks::on_startup(live);
         // 1.3.5 审查：知识库、概念研究的按词索引只比 id 对不对得上；恢复以后 id 一样、字可能不一样（重种过、重新解析过），整个重建
@@ -945,8 +948,8 @@ pub fn run() {
             project::background::on_change(move |project| {
                 let _ = handle.emit("pith:background", project);
             });
-            // 事实调查：DeepSeek、Tavily 的密钥，后台进行中的调查
-            research::commands::manage(app);
+            // 旧事实调查留下的：DeepSeek、Tavily 的密钥
+            research::keys::manage(app);
             // 概念研究：后台进行中的研究、待确认的解析
             concept::commands::manage(app);
             // 本机的向量和重排模型（语义检索）
@@ -1174,22 +1177,13 @@ pub fn run() {
             kb::commands::kb_passage_where,
             kb::commands::kb_index_status,
             kb::commands::kb_index_start,
-            research::commands::research_status,
-            research::commands::research_settings_set,
-            research::commands::research_plan_prepare,
-            research::commands::research_plan_run,
-            research::commands::research_run_get,
-            research::commands::research_plan_update,
-            research::commands::research_source_add,
-            research::commands::research_source_remove,
-            research::commands::research_execute_prepare,
-            research::commands::research_execute,
-            research::commands::research_cancel,
-            research::commands::research_rerun,
-            research::commands::research_run_delete,
-            research::commands::research_export,
-            research::commands::research_reveal,
-            research::commands::research_add_to_library,
+            report::commands::report_get,
+            report::commands::report_list,
+            report::commands::report_export,
+            report::commands::report_save_html,
+            report::commands::report_reveal,
+            report::commands::research_trust,
+            report::commands::research_trust_set,
             concept::commands::concept_status,
             concept::commands::concept_settings_set,
             concept::commands::concept_skills_reveal,

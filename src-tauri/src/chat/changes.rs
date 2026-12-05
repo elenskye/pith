@@ -39,7 +39,6 @@ pub enum Op {
     KbFile { kb: String, path: String },
     KbPlace { material: String, kb: String },
     KbStage { material: String, from: i64, to: i64 },
-    Research { question: String },
     Concept { text: String, skill: String, chapter: String },
     /// 换这段对话的预设（2.0.0 第 15 期）：`from` 是原来这段对话换过的（空的 = 跟着角色）。
     /// 第 14 期卡上的 `project`、`slot` 不再认（读得进来，做的时候换的照旧是这段对话的）
@@ -51,10 +50,9 @@ pub enum Op {
     },
 }
 
-/// 开调查、开概念研究（App 里才有：要 `AppHandle`，`run.rs` 造）
+/// 开概念研究（App 里才有：要 `AppHandle`，`run.rs` 造）
 #[derive(Clone, Debug, PartialEq)]
 pub enum Start {
-    Research { question: String },
     Concept { text: String, skill: String, chapter: String },
 }
 
@@ -155,7 +153,7 @@ pub fn plan(d: &Doer, tool: &str, input: &Value) -> Result<Plan, String> {
             })?;
             p
         }
-        "research_start" | "concept_start" => start_plan(d, tool, input)?,
+        "concept_start" => start_plan(d, tool, input)?,
         "chat_preset" => {
             let p = d.state.with_db(|c| preset_plan(d, c, input))?;
             // 试一遍：真换再回滚
@@ -437,32 +435,20 @@ fn kb_plan(d: &Doer, c: &Connection, tool: &str, input: &Value) -> Result<Plan, 
     Ok(plan_of(tool, items, None))
 }
 
-fn start_of(tool: &str, input: &Value) -> Result<Start, String> {
-    Ok(match tool {
-        "research_start" => {
-            let question = text(input, "question");
-            if question.is_empty() {
-                return Err("question 要写要调查的问题。".into());
-            }
-            Start::Research { question }
-        }
-        _ => {
-            let (t, skill, chapter) = (text(input, "text"), text(input, "skill"), text(input, "chapter"));
-            if t.is_empty() || skill.is_empty() || chapter.is_empty() {
-                return Err("text、skill、chapter 都要写。".into());
-            }
-            Start::Concept { text: t, skill, chapter }
-        }
-    })
+fn start_of(input: &Value) -> Result<Start, String> {
+    let (t, skill, chapter) = (text(input, "text"), text(input, "skill"), text(input, "chapter"));
+    if t.is_empty() || skill.is_empty() || chapter.is_empty() {
+        return Err("text、skill、chapter 都要写。".into());
+    }
+    Ok(Start::Concept { text: t, skill, chapter })
 }
 
 fn start_plan(d: &Doer, tool: &str, input: &Value) -> Result<Plan, String> {
-    let starter = d.starter.ok_or("这里开不了调查和概念研究（只在 App 里的对话能开）。")?;
-    let s = start_of(tool, input)?;
+    let starter = d.starter.ok_or("这里开不了概念研究（只在 App 里的对话能开）。")?;
+    let s = start_of(input)?;
     let quote = starter(&s, false)?;
     let spend = Spend { usd: quote.usd, over_budget: quote.over_budget, what: perms::label(tool).into() };
     let item = match s {
-        Start::Research { question } => change(0, cut(&question, 80), "调查", None, Some("开始调查".into()), &Op::Research { question }),
         Start::Concept { text, skill, chapter } => {
             let title = d.state.with_db(|c| Ok(crate::concept::store::texts_list(c)?.into_iter().find(|t| t.uid == text).map(|t| t.title))).ok().flatten().unwrap_or_else(|| text.clone());
             change(0, cut(&title, 60), "概念研究", None, Some(format!("第 {chapter} 章 · {skill}")), &Op::Concept { text, skill, chapter })
@@ -575,12 +561,11 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
             (d.planted)();
             if steps.is_empty() { (Value::Null, "已经在那个库里了，没改。".into()) } else { (json!({ "kind": "kb", "steps": steps }), String::new()) }
         }
-        "research_start" | "concept_start" => {
-            let starter = d.starter.ok_or("这里开不了调查和概念研究。")?;
+        "concept_start" => {
+            let starter = d.starter.ok_or("这里开不了概念研究。")?;
             let s = match &ops[0] {
-                Op::Research { question } => Start::Research { question: question.clone() },
                 Op::Concept { text, skill, chapter } => Start::Concept { text: text.clone(), skill: skill.clone(), chapter: chapter.clone() },
-                _ => return Err("卡上的这一项不是开调查。".into()),
+                _ => return Err("卡上的这一项不是开概念研究。".into()),
             };
             (Value::Null, starter(&s, true)?.said)
         }
@@ -594,7 +579,7 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
     };
     let undoable = !undo.is_null();
     let summary = match plan.tool.as_str() {
-        "research_start" | "concept_start" => format!("{} · 开始了", perms::label(&plan.tool)),
+        "concept_start" => format!("{} · 开始了", perms::label(&plan.tool)),
         t if !undoable && t.starts_with("kb_") => format!("{} · 已经在了", perms::label(t)),
         t => perms::summary(t, chosen.len()),
     };
@@ -915,7 +900,7 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
 }
 
-// ---------- App 里开调查、开概念研究 ----------
+// ---------- App 里开概念研究 ----------
 
 fn quote_of(v: &Value, max: &Value, within: &Value) -> Result<Started, String> {
     let missing: Vec<String> = v["missingKeys"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
@@ -926,27 +911,10 @@ fn quote_of(v: &Value, max: &Value, within: &Value) -> Result<Started, String> {
     Ok(Started { usd: if mock { Some(0.0) } else { max.as_f64() }, over_budget: !mock && within.as_bool() == Some(false), said: String::new() })
 }
 
-/// `ChatEnv::starter`（`run.rs` 造）：用「调查」「概念研究」页同一套命令，先报价，`go` 才真开（在后台跑）
+/// `ChatEnv::starter`（`run.rs` 造）：用「概念研究」页同一套命令，先报价，`go` 才真开（在后台跑）
 pub fn start_in_app(app: &tauri::AppHandle, s: &Start, go: bool) -> Result<Started, String> {
     use tauri::Manager;
     match s {
-        Start::Research { question } => {
-            let p = crate::research::commands::research_plan_prepare(app.state(), app.state(), app.state(), question.clone())?;
-            let v = serde_json::to_value(&p).map_err(err)?;
-            let mut q = quote_of(&v, &v["estimate"]["maxUsd"], &v["estimate"]["withinBudget"])?;
-            if !go {
-                return Ok(q);
-            }
-            let ticket = v["ticket"].as_u64().ok_or("报价过期了，再来一次。")?;
-            let app = app.clone();
-            std::thread::spawn(move || {
-                if let Err(e) = crate::research::commands::research_plan_run(app.clone(), app.state(), app.state(), app.state(), ticket) {
-                    eprintln!("对话里开的调查没开成：{e}");
-                }
-            });
-            q.said = "调查开始了：程序先把问题拆成子问题，站主在「调查」页里看计划、确认，再出报告。".into();
-            Ok(q)
-        }
         Start::Concept { text, skill, chapter } => {
             let state: tauri::State<AppState> = app.state();
             let (uid, title, keys) = state.with_db(|c| {

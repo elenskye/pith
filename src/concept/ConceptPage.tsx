@@ -7,12 +7,12 @@ import { BookOpenText, LoaderCircle } from "lucide-react";
 import { api, type ConceptRunRequest } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { Badge, Notice, Page, SectionTitle } from "@/format/parts";
-import { money } from "@/research/labels";
+import { money } from "@/shared/format";
 import { MODEL_NAME } from "@/concept/labels";
 import { RunConfirm, prepare, type Pending } from "@/concept/Confirm";
 import { ParseDialog } from "@/concept/ParseDialog";
 import { UnitScreen, type Focus } from "@/concept/Reader";
-import { RunScreen } from "@/concept/RunView";
+import { RunPanel } from "@/concept/RunView";
 
 /** 概念页看到哪：哪本书、哪一章、哪次研究、哪张卡片 */
 export type ConceptAt = { text: string | null; unit: number | null; run: string | null; card: string | null; focus?: Focus };
@@ -47,7 +47,7 @@ export function ConceptPage({ at, onAt, onSettings }: { at: ConceptAt; onAt: (at
   let body: React.ReactNode;
   if (at.run) {
     body = (
-      <RunScreen
+      <RunPanel
         key={at.run}
         uid={at.run}
         card={at.card}

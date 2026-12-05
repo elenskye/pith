@@ -16,7 +16,6 @@ export function useModelStatus() {
   const status = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 0 });
   const put = (s: ModelStatus) => {
     qc.setQueryData(["modelStatus"], s);
-    void qc.invalidateQueries({ queryKey: ["researchStatus"] });
     void qc.invalidateQueries({ queryKey: ["agentStatus"] });
     void qc.invalidateQueries({ queryKey: ["conceptStatus"] });
   };

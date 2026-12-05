@@ -56,8 +56,6 @@ const SLOTS: { id: PresetSlot; label: string; hint: string }[] = [
   { id: "review", label: "审", hint: "对着这一回的改动挑毛病；最好和编码不是同一家" },
   { id: "web", label: "联网搜索", hint: "对话的模型所在的接口自带搜索就用它（挑那个接口上最便宜的预设来搜）；没有的（DeepSeek）用这个预设的搜索" },
   { id: "import", label: "导入文献库", hint: "导入文献库时读 PDF 第一页、认题名作者年份" },
-  { id: "research_plan", label: "事实调查 · 计划和结论", hint: "拆子问题、定计划、写结论" },
-  { id: "research_work", label: "事实调查 · 读网页摘证据", hint: "读取回的网页、摘证据" },
   { id: "concept", label: "概念研究", hint: "读整章、做概念卡和论证卡" },
   { id: "format", label: "Word 排版", hint: "从学校规范里提要求、出排版计划" },
 ];
@@ -146,7 +144,7 @@ export const slotLabel = (slot: PresetSlot) => SLOTS.find((x) => x.id === slot)?
 export const hasPreset = (id: string) => presets.some((p) => p.id === id);
 
 export const ledger: UsageCall[] = [
-  call(day(3, 9), "research_plan", "anthropic", "claude-opus-5-5", 9_000, 3_000, 0, 0.096),
+  call(day(3, 9), "research_conclude", "anthropic", "claude-opus-5-5", 9_000, 3_000, 0, 0.096),
   call(day(3, 9), "research_extract", "openai_compatible", "deepseek-flash", 60_000, 9_000, 0, 0.029),
   call(day(9, 14), "concept", "openai", "gpt-6.1-sol", 40_000, 6_000, 12_000, 0.14),
   call(day(14, 20), "chat", "anthropic", "claude-sonnet-5-5", 2_400, 900, 18_000, 0.0156, "c-wn"),

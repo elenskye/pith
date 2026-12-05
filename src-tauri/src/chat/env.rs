@@ -200,7 +200,7 @@ pub fn engine_kit(app: &AppHandle, scope: crate::engines::Scope) -> crate::engin
     let mathpix = Box::new(move || -> Option<String> {
         keys::present(&b, crate::agent::secret::ApiKey::Mathpix).then(|| keys::load(&b, crate::agent::secret::ApiKey::Mathpix).ok()).flatten()
     });
-    let meter = real.then(|| crate::research::meter::Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::commands::settings(&state).prices));
+    let meter = real.then(|| crate::research::meter::Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::keys::settings(&state).prices));
     crate::engines::Caller { catalog: crate::engines::catalog(), resolve, mathpix, meter, images: state.paths.chat_images.clone(), ledger: crate::engines::ledger_of(&state.paths.root, real) }
 }
 
@@ -640,6 +640,42 @@ impl Env for ChatEnv<'_> {
         self.state.with_db(|c| super::evidence::quotes(c, uid, super::evidence::QUOTES_CHARS))
     }
 
+    fn report_write(&self, input: &Value, seen: &crate::report::Seen) -> Result<crate::report::Saved, String> {
+        let uid = self.conversation.as_deref().ok_or("这里写不了报告。")?;
+        let now = crate::text::now_iso();
+        let saved = self.state.with_db(|c| {
+            let trust = crate::report::commands::trust_in(c);
+            crate::report::write(c, uid, input, seen, &trust, &now)
+        })?;
+        // 报告的块进了知识库：后台补向量
+        (self.backfill)();
+        Ok(saved)
+    }
+
+    fn report_read(&self, report: Option<&str>) -> Result<String, String> {
+        let uid = self.conversation.as_deref().ok_or("这里读不了报告。")?;
+        self.state.with_db(|c| crate::report::read(c, uid, report))
+    }
+
+    fn report_draft(&self, report: &str) -> Result<String, String> {
+        let uid = self.conversation.as_deref().ok_or("这里拿不到报告。")?;
+        self.state.with_db(|c| crate::report::draft(c, uid, report))
+    }
+
+    fn report(&self) -> Option<crate::report::Card> {
+        let uid = self.conversation.as_deref()?;
+        self.state.with_db(|c| crate::report::card_of(c, uid)).ok().flatten()
+    }
+
+    fn trust(&self) -> research_engine::trust::TrustTable {
+        self.state.with_db(|c| Ok(crate::report::commands::trust_in(c))).unwrap_or_default()
+    }
+
+    fn saved_calcs(&self) -> crate::report::Calcs {
+        let Some(uid) = self.conversation.as_deref() else { return Default::default() };
+        self.state.with_db(|c| crate::report::saved_calcs(c, uid)).unwrap_or_default()
+    }
+
     fn background(&self, ask: &crate::harness::crew::TaskAsk) -> Result<String, String> {
         match &self.spawn {
             Some(s) => s(ask),
@@ -686,7 +722,7 @@ pub(super) fn web_kit(app: &AppHandle, provider: Provider, conversation: &str) -
         key: &key,
         vertex: (vertex.is_set() && crate::gateway::vertex::adc_present()).then_some(vertex),
         budget_usd: crate::agent::budget(&state),
-        prices: crate::research::commands::settings(&state).prices,
+        prices: crate::research::keys::settings(&state).prices,
         conversation: Some(conversation),
         seen: state.with_db(|c| crate::web::seen_texts(c, conversation)).unwrap_or_default(),
     })
@@ -704,7 +740,7 @@ pub fn plant_web_kit(app: &AppHandle, url: &str) -> crate::web::Web {
         key: &key,
         vertex: None,
         budget_usd: crate::agent::budget(&state),
-        prices: crate::research::commands::settings(&state).prices,
+        prices: crate::research::keys::settings(&state).prices,
         conversation: None,
         seen: vec![url.to_string()],
     })

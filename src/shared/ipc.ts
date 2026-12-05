@@ -753,11 +753,8 @@ export type FormatPlanPreview = {
   hasKey: boolean;
 };
 
-// ---------- 事实调查（v0.3，decisions/0020；Rust：src-tauri/src/research/、crates/research-engine） ----------
+// ---------- 可信度（`research_engine::trust`；报告的来源、Agent 页「调查」卡的名单用） ----------
 
-export type ResearchStage = "plan" | "search" | "download" | "extract" | "verify" | "conclude" | "report";
-/** awaiting_plan 计划出来了等确认 | running 后台在做 | cancelled 停下了（可以接着做）| failed 出错停下（可以接着做）| done 做完 */
-export type ResearchRunStatus = "awaiting_plan" | "running" | "cancelled" | "failed" | "done";
 export type ResearchTier = "high" | "medium" | "low";
 export type ResearchProducerKind =
   | "intl_org"
@@ -771,265 +768,8 @@ export type ResearchProducerKind =
   | "cn_state_media"
   | "self_media"
   | "unknown";
-export type ResearchUncertainty = "not_found" | "conflicting" | "outdated" | "unclear_definition" | "low_trust_only";
-
-export type ResearchSubQuestion = {
-  id: string;
-  text: string;
-  metric: string;
-  definition: string;
-  population: string;
-  region: string;
-  period: string;
-  /** official 官方统计 | alternative 官方统计之外的维度 */
-  angle: "official" | "alternative";
-  sourceTypes: string[];
-  queries: string[];
-  enabled: boolean;
-};
-export type ResearchDimension = { name: string; why: string; sources: string };
-export type ResearchPlan = { summary: string; subQuestions: ResearchSubQuestion[]; dimensions: ResearchDimension[]; caveats: string[]; problems: string[] };
-export type ResearchHit = { url: string; title: string; snippet: string; published: string | null };
-export type ResearchSearch = { subQuestion: string; query: string; engine: string; hits: ResearchHit[]; error: string | null; at: string };
-
-export type ResearchSource = {
-  id: string;
-  url: string;
-  origin: "search" | "manual";
-  subQuestions: string[];
-  title: string;
-  finalUrl: string | null;
-  fetchedAt: string | null;
-  sha256: string | null;
-  kind: string | null;
-  contentType: string | null;
-  ext: string | null;
-  bytes: number;
-  textChars: number;
-  fetchError: string | null;
-  /** 不是本机直接下载到的：claude_web_fetch = 本机下载失败后改用 Claude 网页抓取 */
-  fetchedVia: string | null;
-  textError: string | null;
-  extracted: boolean;
-  readChars: number;
-  truncated: boolean;
-  extractError: string | null;
-  publisher: string;
-  published: string;
-  tier: ResearchTier | null;
-  itemId: number | null;
-};
-
-export type ResearchFact = {
-  id: string;
-  source: string;
-  subQuestion: string;
-  metric: string;
-  value: string;
-  unit: string;
-  region: string;
-  population: string;
-  period: string;
-  definition: string;
-  producer: string;
-  producerKind: ResearchProducerKind;
-  relayed: boolean;
-  quote: string;
-  unitQuote: string;
-  check: { status: "pending" | "verified" | "unverified"; reason: string | null; span: { start: number; end: number } | null; occurrences: number; parsed: unknown };
-  tier: ResearchTier;
-};
-
-export type ResearchCalc = { id: string; op: "diff" | "ratio" | "pct_change" | "mean" | "sum"; inputs: string[]; label: string; decimals: number; result: string | null; shown: string; unit: string; steps: string; error: string | null };
-
-export type ResearchSegment = { kind: "text"; text: string } | { kind: "fact"; id: string; text: string } | { kind: "calc"; id: string; text: string } | { kind: "unmatched"; text: string; why: string };
-
-export type ResearchConclusion = { id: string; template: string; segments: ResearchSegment[]; facts: string[]; calcs: string[]; uncertainty: ResearchUncertainty[]; note: string; issues: string[] };
-
-export type ResearchStep = {
-  kind: ResearchStage;
-  label: string;
-  at: string;
-  provider: string;
-  model: string;
-  inputTokens: number;
-  outputTokens: number;
-  searches: number;
-  costUsd: number;
-  mock: boolean;
-  ok: boolean;
-  note: string | null;
-};
-
-export type ResearchModelRef = { provider: string; model: string };
-
-export type ResearchRun = {
-  uid: string;
-  question: string;
-  seq: number;
-  previous: string | null;
-  createdAt: string;
-  updatedAt: string;
-  finishedAt: string | null;
-  stage: ResearchStage;
-  status: ResearchRunStatus;
-  error: string | null;
-  mock: boolean;
-  config: { planner: ResearchModelRef; worker: ResearchModelRef; searchEngine: string; trust: { tiers: Partial<Record<ResearchProducerKind, ResearchTier>> }; limits: Record<string, number> };
-  plan: ResearchPlan;
-  searches: ResearchSearch[];
-  sources: ResearchSource[];
-  facts: ResearchFact[];
-  calcs: ResearchCalc[];
-  conclusions: ResearchConclusion[];
-  gaps: string[];
-  steps: ResearchStep[];
-};
-
-/** state：ok 可读并摘过 | failed 下载失败 | no_text 取不出文字 | pending 还没做到 */
-export type ResearchSourceRow = ResearchSource & { tierLabel: string | null; facts: number; verified: number; producers: string[]; state: "ok" | "failed" | "no_text" | "pending" };
-export type ResearchFactRow = ResearchFact & { producerKindLabel: string; tierLabel: string; sourceTitle: string; sourceUrl: string };
-export type ResearchFactBrief = { id: string; metric: string; region: string; population: string; period: string; producer: string; value: string; source: string };
-export type ResearchDiff = {
-  previousUid: string;
-  previousAt: string;
-  changed: { old: ResearchFactBrief; new: ResearchFactBrief }[];
-  added: ResearchFactBrief[];
-  removed: ResearchFactBrief[];
-  unchanged: number;
-  sourcesAdded: { id: string; title: string; url: string }[];
-  sourcesRemoved: { id: string; title: string; url: string }[];
-  conclusionsAdded: string[];
-  conclusionsRemoved: string[];
-  conclusionsSame: number;
-};
-
-export type ResearchReport = {
-  uid: string;
-  question: string;
-  seq: number;
-  status: ResearchRunStatus;
-  createdAt: string;
-  finishedAt: string | null;
-  mock: boolean;
-  plannerModel: string;
-  workerModel: string;
-  searchEngine: string;
-  conclusions: ResearchConclusion[];
-  gaps: string[];
-  tableName: string;
-  table: { tier: ResearchTier; label: string; kinds: string[] }[];
-  tableChanges: string[];
-  summary: string;
-  subQuestions: ResearchSubQuestion[];
-  dimensions: ResearchDimension[];
-  caveats: string[];
-  planProblems: string[];
-  searches: ResearchSearch[];
-  sources: ResearchSourceRow[];
-  facts: ResearchFactRow[];
-  calcs: ResearchCalc[];
-  steps: ResearchStep[];
-  totals: {
-    subQuestions: number;
-    searches: number;
-    sources: number;
-    readable: number;
-    downloadFailed: number;
-    noText: number;
-    facts: number;
-    verified: number;
-    unverified: number;
-    conclusionIssues: number;
-    costUsd: number;
-    calls: number;
-  };
-  notes: string[];
-  diff: ResearchDiff | null;
-};
-
-/** 审计：对存下来的调查从头再核一遍发现的问题 */
-export type ResearchFinding = { kind: "quote" | "value" | "unit" | "text" | "tier" | "calc" | "conclusion" | "order"; target: string; message: string };
-
-export type ResearchRunView = { questionId: number; run: ResearchRun; report: ResearchReport; findings: ResearchFinding[]; running: boolean; planEditable: boolean };
-
-export type ResearchRunSummary = {
-  uid: string;
-  seq: number;
-  stage: ResearchStage;
-  status: ResearchRunStatus;
-  mock: boolean;
-  createdAt: string;
-  finishedAt: string | null;
-  sources: number;
-  verifiedFacts: number;
-  conclusions: number;
-  costUsd: number;
-};
-export type ResearchQuestion = { id: number; uid: string; text: string; createdAt: string; updatedAt: string; runs: ResearchRunSummary[] };
-
-export type ResearchEstimateLine = { label: string; count: number; typicalUsd: number; maxUsd: number };
-export type ResearchEstimate = { typicalUsd: number; maxUsd: number; budgetUsd: number; monthSpentUsd: number; withinBudget: boolean; lines: ResearchEstimateLine[] };
-
-export type ResearchPlanPreview = { ticket: number; question: string; chars: number; provider: string; model: string; webSearches: number; estimate: ResearchEstimate; mock: boolean; missingKeys: string[] };
-export type ResearchExecutePreview = {
-  ticket: number;
-  uid: string;
-  stage: ResearchStage;
-  subQuestions: number;
-  queries: number;
-  searchEngine: string;
-  maxSources: number;
-  manualSources: number;
-  workerModel: string;
-  plannerModel: string;
-  estimate: ResearchEstimate;
-  mock: boolean;
-  missingKeys: string[];
-  /** 最坏情况会超过月度上限：做到一半可能停下 */
-  mayStop: boolean;
-};
-
-export type ResearchProgress = { uid: string | null; stage: ResearchStage; done: number; total: number; message: string };
-
-/** 1.3.4 起事实调查的两个模型是预设：哪个接口的密钥都可能要 */
-export type ResearchKeyWhich = ApiKeyWhich;
-export type ResearchEndpoint = { provider: "anthropic" | "openai_compatible"; model: string; baseUrl: string | null };
-export type ResearchPrice = { input: number; output: number };
-export type ResearchSettings = {
-  planner: ResearchEndpoint;
-  worker: ResearchEndpoint;
-  /** 每个模型接口的专用搜索：claude_web_search | none（用 Tavily） */
-  dedicatedSearch: Record<string, string>;
-  tavilyDepth: "basic" | "advanced";
-  planWebSearches: number;
-  trust: { tiers: Partial<Record<ResearchProducerKind, ResearchTier>> };
-  prices: { models: Record<string, ResearchPrice>; tavilyCreditUsd: number | null; claudeSearchUsd: number | null };
-  /** 本机下载失败时改用 Claude 网页抓取（要 Anthropic 的密钥） */
-  webFetchFallback: boolean;
-  /** 网页抓取用的模型 */
-  fetchModel: string;
-};
-export type ResearchStatus = {
-  mock: boolean;
-  settings: ResearchSettings;
-  keys: { which: ResearchKeyWhich; label: string; has: boolean; place: AgentKeyPlace; needed: boolean }[];
-  searchEngine: string;
-  planWebSearches: number;
-  prices: { role: "planner" | "worker"; model: string; input: number; output: number; known: boolean }[];
-  tavilyCreditUsd: number;
-  claudeSearchUsd: number;
-  trust: { kind: ResearchProducerKind; label: string; hint: string; tier: ResearchTier; defaultTier: ResearchTier }[];
-  trustName: string;
-  budgetUsd: number;
-  month: string;
-  monthSpentUsd: number;
-  calls: (AgentCall & { provider: string; kind: string; searches: number })[];
-  ledgerError: string | null;
-  running: string | null;
-};
-export type ResearchAdded = { key: string; itemId: number; created: boolean; attachmentId: number | null; attachmentError: string | null };
-export type ResearchExportFormat = "markdown" | "html" | "docx";
+/** 模型的单价（美元 / 百万 token）和搜索的单价 */
+export type ModelPrices = { models: Record<string, { input: number; output: number }>; tavilyCreditUsd: number | null; claudeSearchUsd: number | null };
 
 // ---------- 概念研究（v0.4，decisions/0024；Rust：src-tauri/src/concept/、crates/concept-engine） ----------
 
@@ -1262,7 +1002,7 @@ export type ConceptSettings = {
   pdfPageLimit: number;
   openaiBase: string | null;
   mathpixBase: string | null;
-  prices: ResearchSettings["prices"];
+  prices: ModelPrices;
 };
 
 export type ConceptStatus = {
@@ -1282,7 +1022,7 @@ export type ConceptStatus = {
   mathpixPageUsd: number;
   budgetUsd: number;
   monthSpentUsd: number;
-  calls: ResearchStatus["calls"];
+  calls: (AgentCall & { provider: string; kind: string; searches: number })[];
   running: string | null;
 };
 
@@ -1480,7 +1220,7 @@ export type ModelDef = {
 };
 export type ModelItemView = { id: string; label: string; def: ModelDef; ready: boolean; presets: string[] };
 /** find：查和搜（2.0.0 第 13 期加）；subagent：读（第 13 期起叫「读」，键不变）。第 15 期起没有「对话」「编码」两格：主角色用自己的预设 */
-export type PresetSlot = "find" | "subagent" | "worker" | "review" | "web" | "import" | "research_plan" | "research_work" | "concept" | "format";
+export type PresetSlot = "find" | "subagent" | "worker" | "review" | "web" | "import" | "concept" | "format";
 export type Preset = { id: string; name: string; model: string; think: boolean; effort: string | null; note: string };
 export type PresetView = Preset & {
   modelLabel: string;
@@ -1548,11 +1288,11 @@ export type UsageSummary = {
 
 // ---------- 对话、角色、知识库（1.0.2，decisions/0030；1.1.0 起回答是 Agent 循环，src-tauri/src/harness/） ----------
 
-/** 技能：对话里点名用（/），跑的还是原来的那套流程 */
+/** 技能：对话里点名用（/），跑的还是原来的那套流程。research 只标旧的事实调查对话（refUid 是迁成的报告 uid，0069 §6） */
 export type SkillId = "research" | "concept" | "format";
 
 export type ChatSummary = {
-  /** 以前的调查、研究还没有对话时是 null（点开接着问时再建） */
+  /** 以前的研究还没有对话时是 null（点开接着问时再建） */
   uid: string | null;
   title: string;
   role: string;
@@ -1684,6 +1424,8 @@ export type ChatBody = {
   costUsd?: number;
   ending?: ChatEnding;
   note?: string | null;
+  /** 这一回写了、改了报告（2.0.0 第 16 期，`report_write`）：报告卡 */
+  report?: ReportCard | null;
 };
 /** variants：站主这一句重答过（2.0.0 第 10 期），看着的是第几版（index 从 1 起）、每一版站主那一句的位置 */
 export type ChatMessage = { position: number; author: string; body: ChatBody; createdAt: string; variants?: { index: number; positions: number[] } | null };
@@ -1710,7 +1452,7 @@ export type ChatBgTask = { uid: string; kind: TaskKind; title: string; status: T
 export type SourceGroup = { source: string; cites: ChatCite[] };
 /** 任务清单的一项（2.0.0 第 11 期，update_plan）：同时只有一项 in_progress */
 export type ChatPlanItem = { content: string; status: "pending" | "in_progress" | "completed" };
-/** @ 点名的以前的一段（2.0.0 第 11 期）：chat 对话（uid 是对话的）、research 调查报告（uid 是调查的） */
+/** @ 点名的以前的一段（2.0.0 第 11 期）：chat 对话（uid 是对话的）、research 调查报告（uid 是报告的；旧消息里存的是旧调查的 uid，后端照 legacy_run 认） */
 export type ChatRef = { kind: "chat" | "research"; uid: string; title: string };
 /** 正在回答的那一回（轮询 chat_live） */
 export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; board?: ChatBoardItem[]; plan?: ChatPlanItem[]; guests?: { author: string; body: ChatBody }[]; changes?: ChatChange[] };
@@ -1798,6 +1540,40 @@ export type Handbook = {
   prompts: { id: string; label: string; editable: boolean }[];
 };
 
+// ---------- 报告（2.0.0 第 16 期，decisions/0069 §3、§5；src-tauri/src/report/） ----------
+
+/** 可信度三档（沿用旧调查的 `ResearchTier`） */
+export type ReportTier = ResearchTier;
+/** 图上的一个点：x 是横轴（日期、类别；compare 里是行），y 是数（compare 里也可以是字）；ref 是出处：
+ *  存的是原编号（`W3`、`P12`、`C1`），`report_get` 交回的换成了旁注的号（`"3"`；也认 `"[3]"`、数字） */
+export type ReportPoint = { x: string; y?: number | string | null; text?: string | null; ref?: string | number | null };
+export type ReportSeries = { name: string; points: ReportPoint[] };
+/** line 折线、bar 柱、dot 点（一行一类，几列的点排在同一根轴上）、compare 对照（series 是列、x 是行，格子里是字或数） */
+export type ReportFigureKind = "line" | "bar" | "dot" | "compare";
+export type ReportFigure = { id: string; type: "figure"; kind: ReportFigureKind; title: string; unit?: string | null; series: ReportSeries[]; note?: string | null };
+export type ReportBlock =
+  | { id: string; type: "heading"; text: string }
+  | { id: string; type: "para"; text: string }
+  | { id: string; type: "quote"; text: string; ref?: string | number | null }
+  | { id: string; type: "list"; items: string[] }
+  | { id: string; type: "table"; head: string[]; rows: string[][] }
+  | ReportFigure;
+/** 一条来源：producer 是 `research_engine::trust::ProducerKind`，等级和理由由程序照名单填；n 是旁注的号（`report_get` 给） */
+/** report_get 的 sources（Rust `render::SourceRow`）：没有原编号，n 是旁注的号；label 是生产者的中文名。ref 只在存的 doc.sources 里 */
+export type ReportSource = { ref?: string; n?: number | null; title: string; url?: string | null; producer: string; label?: string; tier: ReportTier; tierLabel?: string; reason: string };
+/** 报告的内容（Rust `report::Doc`） */
+export type ReportDoc = { title: string; short: string; blocks: ReportBlock[]; sources: ReportSource[]; gaps?: string | null };
+export type ReportVersion = { version: number; createdAt: string };
+/** report_get：doc 里的编号换成了 [n]，cites 是旁注（同回答的；`Cn` 的 kind 是 calc），sources 照等级排好的那份 */
+export type ReportView = { uid: string; title: string; conversation: string | null; versions: ReportVersion[]; version: number; createdAt?: string; doc: ReportDoc; cites: ChatCite[]; sources: ReportSource[] };
+/** 回答里的报告卡（body.report）：short 是存的原样（带原编号） */
+export type ReportCard = { uid: string; version: number; title: string; short: string };
+/** 报告单子的一行：legacyRun 是迁过来的旧调查 uid */
+export type ReportRow = { uid: string; title: string; conversation: string | null; legacyRun: string | null; updatedAt: string };
+export type ReportFormat = "markdown" | "docx";
+/** 设置 › Agent「调查」卡上的可信度名单：一行一类来源；default 是默认的档 */
+export type TrustRow = { producer: ResearchProducerKind; label: string; hint: string; tier: ReportTier; default: ReportTier };
+
 export type KnowledgeBase = { uid: string; name: string; note: string; count: number; createdAt: string };
 
 /** 十一种记录（1.3.0 第 4 期加了图片） */
@@ -1814,7 +1590,7 @@ export type Material = {
   sub: string;
   body: string;
   stage: number;
-  /** concept_text / research_run / concept_card（研究 uid#卡片 key）/ web_page / attachment（文献库的 PDF，1.2.0）/ conversation */
+  /** concept_text / report / concept_card（研究 uid#卡片 key）/ web_page / attachment（文献库的 PDF，1.2.0）/ conversation */
   sourceKind: string | null;
   sourceRef: string | null;
   conversation: string | null;
@@ -2212,29 +1988,16 @@ export const api = {
   formatApply: (rulesetId: string, runId: string) => invoke<FormatRunView>("format_apply", { rulesetId, runId }),
   /** 停止进行中的模型调用 */
   formatCancel: () => invoke<void>("format_cancel"),
-  /** 事实调查：设置、密钥 */
-  researchStatus: () => invoke<ResearchStatus>("research_status"),
-  researchSettingsSet: (settings: ResearchSettings) => invoke<ResearchStatus>("research_settings_set", { settings }),
-  /** prepare 不联网：算出要发什么、大概多少钱；用户确认后拿 ticket 调 run（联网） */
-  researchPlanPrepare: (question: string) => invoke<ResearchPlanPreview>("research_plan_prepare", { question }),
-  researchPlanRun: (ticket: number) => invoke<ResearchRunView>("research_plan_run", { ticket }),
-  researchRunGet: (uid: string) => invoke<ResearchRunView>("research_run_get", { uid }),
-  researchPlanUpdate: (uid: string, plan: ResearchPlan) => invoke<ResearchRunView>("research_plan_update", { uid, plan }),
-  researchSourceAdd: (uid: string, url: string) => invoke<ResearchRunView>("research_source_add", { uid, url }),
-  researchSourceRemove: (uid: string, key: string) => invoke<ResearchRunView>("research_source_remove", { uid, key }),
-  researchExecutePrepare: (uid: string) => invoke<ResearchExecutePreview>("research_execute_prepare", { uid }),
-  /** 在后台做；进度看 research-progress 事件，做完看 research-done */
-  researchExecute: (uid: string, ticket: number) => invoke<void>("research_execute", { uid, ticket }),
-  researchCancel: () => invoke<void>("research_cancel"),
-  researchRerun: (uid: string) => invoke<ResearchRunView>("research_rerun", { uid }),
-  researchRunDelete: (uid: string) => invoke<void>("research_run_delete", { uid }),
-  /** 写到 dir 下的新文件（不覆盖），返回路径 */
-  researchExport: (uid: string, format: ResearchExportFormat, dir: string) => invoke<string>("research_export", { uid, format, dir }),
-  researchReveal: (path: string) => invoke<void>("research_reveal", { path }),
-  researchAddToLibrary: (uid: string, keys: string[]) => invoke<{ added: ResearchAdded[]; view: ResearchRunView }>("research_add_to_library", { uid, keys }),
-  /** 手动加的来源文件 */
-  pickResearchFile: async () =>
-    (await open({ directory: false, multiple: false, title: "选择要加进来的文件", filters: [{ name: "网页、PDF、表格、文档", extensions: ["pdf", "html", "htm", "xlsx", "xls", "csv", "tsv", "docx", "txt", "md"] }] })) as string | null,
+  // 报告（2.0.0 第 16 期）：看一版、导出、存前端拼的 HTML、在访达里显示；可信度名单（null 改回默认）
+  reportGet: (uid: string, version: number | null = null) => invoke<ReportView>("report_get", { uid, version }),
+  reportExport: (uid: string, version: number, format: ReportFormat, dir: string) => invoke<string>("report_export", { uid, version, format, dir }),
+  reportSaveHtml: (uid: string, version: number, html: string, dir: string) => invoke<string>("report_save_html", { uid, version, html, dir }),
+  reportReveal: (path: string) => invoke<void>("report_reveal", { path }),
+  /** 全部报告，新的在前（@ 单子用） */
+  reportList: () => invoke<ReportRow[]>("report_list"),
+  researchTrust: () => invoke<TrustRow[]>("research_trust"),
+  /** 改一类的等级（null = 改回默认），交回整张名单 */
+  researchTrustSet: (producer: ResearchProducerKind, tier: ReportTier | null) => invoke<TrustRow[]>("research_trust_set", { producer, tier }),
   /** 概念研究：设置、密钥（OpenAI 一个框；Mathpix 两个框：appId、appKey） */
   conceptStatus: () => invoke<ConceptStatus>("concept_status"),
   conceptSettingsSet: (settings: ConceptSettings) => invoke<ConceptStatus>("concept_settings_set", { settings }),
@@ -2268,7 +2031,7 @@ export const api = {
   conceptRunsList: (textUid: string) => invoke<ConceptRunSummary[]>("concept_runs_list", { textUid }),
   conceptRunGet: (uid: string) => invoke<ConceptRunView>("concept_run_get", { uid }),
   conceptRunDelete: (uid: string) => invoke<void>("concept_run_delete", { uid }),
-  /** 写到 dir 下的新文件（不覆盖），返回路径；在访达中显示用 researchReveal */
+  /** 写到 dir 下的新文件（不覆盖），返回路径；在访达中显示用 reportReveal */
   conceptExport: (uid: string, format: ConceptExportFormat, dir: string) => invoke<string>("concept_export", { uid, format, dir }),
   conceptAddToLibrary: (uid: string, keys: string[]) => invoke<{ added: { key: string; itemId: number; created: boolean; attachmentError: string | null }[]; view: ConceptRunView }>("concept_add_to_library", { uid, keys }),
   /** Word 搜索窗：一条文献解析过的书里，卡片上核对通过的原文 */

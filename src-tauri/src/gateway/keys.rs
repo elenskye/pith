@@ -11,7 +11,7 @@ use super::Provider;
 use crate::AppState;
 use crate::agent::AgentState;
 use crate::agent::secret::{ApiKey, Secret};
-use crate::research::commands::{ResearchState, key_saved_setting, secret_of};
+use crate::research::keys::{ResearchState, key_saved_setting, secret_of};
 
 /// 网关自己管的几把（别的几把在排版 Agent、事实调查、概念研究那里）
 pub fn gateway_secret(which: ApiKey) -> &'static Secret {

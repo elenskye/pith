@@ -69,7 +69,8 @@ impl Snapshots {
         Ok(self.dir(sha)?.join(format!("{sha}.{ext}")))
     }
 
-    /// 一个来源的原件在哪（加入文献库时作为附件）
+    /// 一个来源的原件在哪（测试里核下载存下的原件）
+    #[cfg(test)]
     pub fn original_of(&self, source: &research_engine::model::Source) -> Result<PathBuf, String> {
         let sha = source.sha256.as_deref().ok_or_else(|| "这个来源没有下载到".to_string())?;
         let path = self.original(sha, source.ext.as_deref().unwrap_or(""))?;

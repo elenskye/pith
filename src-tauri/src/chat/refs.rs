@@ -3,7 +3,8 @@
 //! - 站主在输入框里 `@` 点名的，存在这一句的 body 里（`refs`），发给模型的那一份开头写明引用了哪几段、uid 是什么。
 //! - 模型用 `conversation_read(uid)` 读：只认这段对话（看着的这一支）上站主点名过的，别的一概读不了，不是翻全部历史的口子。
 //! - 读到的：站主说过的话、最后的回答（编号是原来的 `[P123]`，这段对话里照样能引）、交付卡，加那段对话的证据账；
-//!   调查报告：种进过知识库的给带编号的块，没种的给报告全文。只读，项目的对话点名别的项目的也只读。
+//!   调查报告（`report`；旧的点名记的是迁过来的那次调查的 uid，`report::legacy::resolve`）：种进过知识库的给带编号的块，
+//!   没种的给报告全文。只读，项目的对话点名别的项目的也只读。
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,7 @@ use super::{compact, evidence, store};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ref {
-    /// `chat`：一段对话（对话的 uid）；`research`：一次调查（调查的 uid）
+    /// `chat`：一段对话（对话的 uid）；`research`：一份调查报告（报告的 uid，旧的是迁过来的那次调查的 uid）
     pub kind: String,
     pub uid: String,
     pub title: String,
@@ -146,10 +147,10 @@ fn strip_numbers(text: &str) -> String {
 }
 
 fn read_research(c: &Connection, r: &Ref) -> Result<String, String> {
+    let gone = || format!("「{}」这份报告不在了。", r.title);
+    let uid = crate::report::legacy::resolve(c, &r.uid)?.ok_or_else(gone)?;
     // 种进过知识库的：给带编号的块（这段对话里照样能引）
-    let material: Option<i64> = c
-        .query_row("SELECT id FROM kb_materials WHERE source_kind = 'research_run' AND source_ref = ?1", [&r.uid], |x| x.get(0))
-        .ok();
+    let material: Option<i64> = c.query_row("SELECT id FROM kb_materials WHERE source_kind = ?1 AND source_ref = ?2", [crate::report::SOURCE, uid.as_str()], |x| x.get(0)).ok();
     if let Some(id) = material {
         let mut st = c.prepare("SELECT id, text FROM passages WHERE material_id = ?1 ORDER BY seq").map_err(crate::common::err)?;
         let rows: Vec<(i64, String)> = st.query_map([id], |x| Ok((x.get(0)?, x.get(1)?))).map_err(crate::common::err)?.filter_map(Result::ok).collect();
@@ -158,8 +159,8 @@ fn read_research(c: &Connection, r: &Ref) -> Result<String, String> {
             return Ok(format!("# 调查报告「{}」（种进了知识库，段前是编号）\n\n{body}", r.title));
         }
     }
-    let md = crate::kb::passages::report_markdown(c, &r.uid).ok_or_else(|| format!("「{}」这次调查不在了。", r.title))?;
-    Ok(format!("# 调查报告「{}」\n\n{md}", r.title))
+    let doc = crate::report::store::version(c, &uid, None).map_err(|_| gone())?.doc;
+    Ok(format!("# 调查报告「{}」\n\n{}", r.title, crate::report::render::markdown_raw(&doc, false)))
 }
 
 #[cfg(test)]

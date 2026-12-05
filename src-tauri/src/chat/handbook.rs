@@ -153,8 +153,8 @@ const LOOP: [Stop; 7] = [
     ("split", "拆", &[("tool", "update_plan")]),
     ("find", "找", &[("crew", "find"), ("crew", "search")]),
     ("read", "读", &[("crew", "read"), ("tool", "kb_read"), ("feature", "engine")]),
-    ("review", "审", &[("crew", "review")]),
-    ("write", "写", &[("role", "pith"), ("tool", "deliver")]),
+    ("review", "审", &[("crew", "review"), ("tool", "source_rank")]),
+    ("write", "写", &[("role", "pith"), ("tool", "deliver"), ("tool", "report_write")]),
     ("keep", "留", &[("feature", "kb"), ("tool", "conversation_read")]),
 ];
 

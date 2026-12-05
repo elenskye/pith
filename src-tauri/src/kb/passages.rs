@@ -170,18 +170,6 @@ fn from_text(c: &Connection, text_uid: &str) -> Result<Option<Vec<Block>>, Strin
     ))
 }
 
-/// 做完的调查：报告的 Markdown
-/// 一次调查的报告全文（Markdown）：`@` 引用一份没种进知识库的调查报告时读（2.0.0 第 11 期）
-pub fn report_markdown(c: &Connection, run_uid: &str) -> Option<String> {
-    from_report(c, run_uid)
-}
-
-fn from_report(c: &Connection, run_uid: &str) -> Option<String> {
-    let run = crate::research::store::run_load(c, run_uid).ok()?;
-    let doc = research_engine::render::document(&research_engine::report::build(&run, None));
-    Some(research_engine::render::markdown(&doc))
-}
-
 /// 概念研究的一张卡：一句一行
 fn from_card(c: &Connection, reference: &str) -> Option<String> {
     let (run, key) = reference.split_once('#')?;
@@ -209,15 +197,22 @@ fn blocks_of(c: &Connection, id: i64) -> Result<Option<Vec<Block>>, String> {
     if source_kind.as_deref() == Some(super::files::SOURCE) || source_kind.as_deref() == Some(super::pdf::GONE) {
         return Ok(None);
     }
+    // 旧事实调查（`research_run`）启动时迁成了报告（`report::legacy`）；迁不了、正文又空着的留着原来的块
+    if source_kind.as_deref() == Some("research_run") && body.trim().is_empty() {
+        return Ok(None);
+    }
     let source = || -> Option<String> {
         match (source_kind.as_deref(), source_ref.as_deref()) {
-            (Some("research_run"), Some(r)) => from_report(c, r),
             (Some("concept_card"), Some(r)) => from_card(c, r),
             _ => None,
         }
     };
     if let (Some("concept_text"), Some(r)) = (source_kind.as_deref(), source_ref.as_deref()) {
         return from_text(c, r);
+    }
+    // 深度调研的报告（2.0.0 第 16 期）：最新一版，每块用块的 id 对回，出新版时段落编号不变
+    if let (Some(crate::report::SOURCE), Some(r)) = (source_kind.as_deref(), source_ref.as_deref()) {
+        return crate::report::kb_blocks(c, r);
     }
     // 对话里取回的网页：块就是那一页的块（小标题记在名下）
     if let (Some("web_page"), Some(r)) = (source_kind.as_deref(), source_ref.as_deref()) {

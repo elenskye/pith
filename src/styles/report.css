@@ -1,0 +1,61 @@
+/* 报告页（2.0.0 第 16 期，src/report/ReportPage.tsx）：对话页那一栏（正文 640，右边页边注），短答大一号，来源一行一条、等级是三颗点 */
+.rp-wait { margin-top: 80px; color: var(--color-text-4); }
+.rp-head { display: flex; align-items: flex-start; gap: 16px; }
+.rp-head .art-title { flex: 1; min-width: 0; }
+.rp-head-acts { display: inline-flex; flex: none; align-items: center; gap: 8px; margin-top: 22px; }
+.rp-pager { font-size: 13px; }
+.rp-more { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; color: var(--color-text-3); transition: background .2s, color .2s; }
+.rp-more:hover, .rp-more[aria-expanded="true"] { background: var(--color-tint); color: var(--color-text); }
+.rp-more:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+
+.rp-short { margin-top: 22px; padding-bottom: 6px; border-bottom: 1px solid var(--color-line); }
+.rp-short .pith-p { font-size: 21px; line-height: 1.75; color: var(--color-text); }
+.rp-short .pith-p:first-child { margin-top: 0; }
+.rp-short > .side-note { top: 6px; }
+
+.rp .pith-p.pith-h:not(.is-sub) { margin-top: 40px; font-size: 20px; }
+.rp .pith-p.pith-h.is-sub { font-size: var(--text-body); }
+.rp-fig { margin: 30px 0 0; }
+.rp-fig figcaption { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; font: 700 13px/1.4 var(--font-sans); letter-spacing: .03em; color: var(--color-text-2); }
+.rp-fig figcaption .num { font-weight: 400; color: var(--color-text-4); }
+.rp-chart { min-height: 40px; }
+.rp-chart .ch-hit:focus-visible { outline: none; }
+.rp-fig-note { margin-top: 6px; font: 400 12.5px/1.6 var(--font-sans); color: var(--color-text-4); }
+.rp-b.is-figure > .side-note { top: 40px; }
+
+.rp-sec { margin-top: 48px; }
+.rp-lbl { padding-top: 14px; border-top: 1px solid var(--color-line-2); font: 700 11.5px/1 var(--font-sans); letter-spacing: .12em; color: var(--color-text-4); }
+.rp-src-row { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--color-line); }
+.rp-src-row:last-child { border-bottom: 0; }
+.rp-src-row > .side-note { top: 4px; }
+.rp-tier { display: inline-flex; gap: 3px; padding-top: 8px; }
+.rp-tier i { width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1.2px var(--color-line-2); }
+.rp-tier.is-high i, .rp-tier.is-medium i:nth-child(-n + 2), .rp-tier.is-low i:first-child { background: var(--color-accent); box-shadow: none; }
+.rp-tier.is-low i:first-child { background: var(--color-second); }
+.rp-src-t { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font: 400 16px/1.5 var(--font-serif); color: var(--color-text); }
+.rp-src-t .pith-ref { flex: none; }
+.rp-src-why { margin-top: 2px; font: 400 13px/1.5 var(--font-sans); color: var(--color-text-3); }
+.rp-gaps .pith-p { color: var(--color-text-2); }
+
+/* 窄了：正文占满一栏，页边注落到那一块下面 */
+@media (max-width: 960px) {
+  .thread.rp-thread { padding-right: var(--gutter); }
+  .rp-thread .art.rp { width: auto; min-width: 0; }
+  .rp .pith-block > .side-note { display: block; position: relative; left: auto; top: auto !important; width: auto; margin: 12px 0 4px; }
+  .rp-src-row > .side-note { grid-column: 1 / -1; }
+  .rp-head { flex-wrap: wrap; }
+  .rp-head-acts { margin-top: 0; }
+}
+
+/* 报告卡（cards/ReportCard.tsx）：壳是交付卡 */
+.pith-deliver.is-report { cursor: pointer; transition: transform .25s var(--out), box-shadow .25s var(--out); }
+.pith-deliver.is-report:hover { transform: translateY(-3px); }
+.pith-deliver.is-report:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.pith-deliver.is-report > .tyi { display: grid; place-items: center; width: 30px; height: 30px; color: var(--color-second); }
+.pith-deliver.is-report > .tyi svg { width: 26px; height: 26px; }
+.pith-deliver.is-report .pith-deliver-desc { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+@media (prefers-reduced-motion: reduce) {
+  .pith-deliver.is-report, .rp-more { transition: none; }
+  .pith-deliver.is-report:hover { transform: none; }
+}

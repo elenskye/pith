@@ -24,7 +24,7 @@ import { warmWater } from "@/app/water";
 
 /** 哪几页是旧设置页的块拼的（页的名字和顺序在 nav 的 SET_PAGES） */
 const BLOCKS: Partial<Record<SetSection, [SettingsSection, string][]>> = {
-  skills: [["research", "事实调查"], ["concept", "概念研究"], ["format", "排版"]],
+  skills: [["concept", "概念研究"], ["format", "排版"]],
   word: [["word", ""]],
   data: [["general", ""], ["backup", "备份与导出"], ["library", "联网补全"]],
 };

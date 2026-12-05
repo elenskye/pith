@@ -97,6 +97,8 @@ const LABELS: &[(&str, &str)] = &[
     ("chat_evidence", "对话的证据账"),
     ("chat_summaries", "对话的压缩摘要"),
     ("chat_tasks", "对话的后台的活"),
+    ("reports", "调查报告"),
+    ("report_versions", "调查报告的版本"),
 ];
 
 fn label(table: &str) -> String {

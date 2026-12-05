@@ -10,7 +10,7 @@ import { api, type ChatContext, type UsageSummary } from "@/shared/ipc";
 import { PresetPicker } from "@/chat/PresetPicker";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { useNav } from "@/app/nav";
-import { money } from "@/research/labels";
+import { money } from "@/shared/format";
 
 /** 一个圈：花了的占上限多少。过了九成换成提醒的颜色 */
 export function UsageRing({ spent, budget, size = 18, stroke = 2.2, high = 0.9 }: { spent: number; budget: number; size?: number; stroke?: number; high?: number }) {

@@ -124,7 +124,7 @@ pub fn cost_usd(model: &str, t: &Tokens) -> f64 {
 pub struct Call {
     /// 本地时间 2026-11-10T16:20:31
     pub at: String,
-    /// extract 提炼要求 / plan 文档计划；事实调查的是 research_plan / research_extract / research_conclude / research_search
+    /// extract 提炼要求 / plan 文档计划；概念研究的是 concept；旧事实调查记的是 research_ 开头的几种（第 16 期起不再记）
     pub purpose: String,
     /// 哪个接口：anthropic / openai_compatible / tavily。v0.2 写的行没有这一项，都是 anthropic
     #[serde(default = "anthropic")]

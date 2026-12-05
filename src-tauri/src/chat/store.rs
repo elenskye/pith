@@ -651,11 +651,13 @@ pub fn rename(c: &Connection, uid: &str, title: &str) -> Result<(), String> {
 }
 
 pub fn delete(c: &Connection, uid: &str) -> Result<(), String> {
+    // 这段对话的报告留着（知识库里、报告页都打得开），只是不再连着对话（`reports.conversation` 不挂外键）
+    c.execute("UPDATE reports SET conversation = NULL WHERE conversation = ?1", [uid]).map_err(err)?;
     c.execute("DELETE FROM conversations WHERE uid = ?1", [uid]).map_err(err)?;
     Ok(())
 }
 
-/// 对话历史：对话，加上还没有对话的调查（每个问题最新的那次）和概念研究；新的在前
+/// 对话历史：对话，加上还没有对话的概念研究；新的在前（旧事实调查迁成了报告，`report::legacy`，不再列）
 pub fn list(c: &Connection) -> Result<Vec<ConvSummary>, String> {
     let mut st = c.prepare("SELECT v.uid, v.title, v.role_uid, v.skill, v.ref_uid, v.stage, v.created_at, v.updated_at, p.uid FROM conversations v LEFT JOIN projects p ON p.id = v.project_id").map_err(err)?;
     let mut out = st
@@ -665,21 +667,14 @@ pub fn list(c: &Connection) -> Result<Vec<ConvSummary>, String> {
         .map_err(err)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(err)?;
-    let linked = |out: &[ConvSummary], skill: &str, refs: &[&str]| out.iter().any(|s| s.skill.as_deref() == Some(skill) && s.ref_uid.as_deref().is_some_and(|r| refs.contains(&r)));
-    for q in crate::research::store::questions_list(c)? {
-        let refs: Vec<&str> = q.runs.iter().map(|r| r.uid.as_str()).collect();
-        if refs.is_empty() || linked(&out, "research", &refs) {
-            continue;
-        }
-        out.push(ConvSummary { uid: None, title: title_of(&q.text), role: "pith".into(), skill: Some("research".into()), ref_uid: Some(refs[0].into()), project: None, stage: 1, created_at: q.created_at, updated_at: q.updated_at });
-    }
+    let linked = |out: &[ConvSummary], skill: &str, r: &str| out.iter().any(|s| s.skill.as_deref() == Some(skill) && s.ref_uid.as_deref() == Some(r));
     let mut st = c
         .prepare("SELECT r.uid, r.skill_title, t.title, r.created_at, r.updated_at FROM concept_runs r LEFT JOIN concept_texts t ON t.id = r.text_id")
         .map_err(err)?;
     let runs = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))).map_err(err)?;
     for row in runs {
         let (uid, skill_title, text_title, created_at, updated_at) = row.map_err(err)?;
-        if linked(&out, "concept", &[uid.as_str()]) {
+        if linked(&out, "concept", &uid) {
             continue;
         }
         let title = match text_title.filter(|t| !t.is_empty()) {

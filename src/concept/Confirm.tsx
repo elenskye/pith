@@ -6,7 +6,7 @@ import { api, type ConceptRunPreview, type ConceptRunRequest, type ConceptSkill 
 import { Modal } from "@/shared/ui";
 import { Badge, Notice } from "@/format/parts";
 import { Switch } from "@/shared/controls";
-import { money } from "@/research/labels";
+import { money } from "@/shared/format";
 import { MODEL_NAME, SEARCH_ENGINE } from "@/concept/labels";
 
 export type Pending = { request: ConceptRunRequest | null; preview: ConceptRunPreview };

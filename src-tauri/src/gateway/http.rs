@@ -91,8 +91,9 @@ impl HttpModel {
             (Credential::Key(k), Provider::Anthropic) => {
                 h.push(("x-api-key", k.clone()));
                 h.push(("anthropic-version", anthropic::API_VERSION.into()));
-                if self.spec.fallback {
-                    h.push(("anthropic-beta", anthropic::FALLBACK_BETA.into()));
+                let betas: Vec<&str> = [(self.spec.fallback, anthropic::FALLBACK_BETA), (anthropic::binds(self.spec), anthropic::BINDING_BETA)].into_iter().filter_map(|(on, b)| on.then_some(b)).collect();
+                if !betas.is_empty() {
+                    h.push(("anthropic-beta", betas.join(",")));
                 }
             }
             (Credential::Key(k), Provider::Google) => h.push(("x-goog-api-key", k.clone())),

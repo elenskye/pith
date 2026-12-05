@@ -64,7 +64,7 @@ fn anthropic_body_has_cache_breakpoints_thinking_and_fallback() {
     let id = "anthropic/claude-sonnet-5-5";
     let b = body(id, &request(&origin(id)));
     assert_eq!(b["model"], "claude-sonnet-5-5");
-    assert_eq!(b["thinking"], json!({ "type": "adaptive", "display": "summarized" }));
+    assert_eq!(b["thinking"], json!({ "type": "adaptive", "display": "summarized", "block_binding": { "prefix_mismatch_behavior": "drop_block" } }));
     assert_eq!(b["output_config"]["effort"], "medium");
     assert_eq!(b["fallbacks"], "default");
     assert!(b.get("temperature").is_none());
@@ -305,11 +305,11 @@ fn retries_busy_answers_then_reports_in_chinese() {
     let r = run(&m, &Request { messages: vec![Message::user("hi")], max_output_tokens: 100, ..Default::default() }).0.unwrap();
     assert_eq!(r.stop, Stop::EndTurn);
     assert_eq!(hits.load(Ordering::SeqCst), 3);
-    // 请求头：密钥、版本；Haiku 没有回退的 beta
+    // 请求头：密钥、版本；Haiku 没有回退的 beta，只有思考绑前文的
     let reqs = server.requests();
     assert_eq!(reqs[0].header("x-api-key"), Some("sk-ant-test"));
     assert_eq!(reqs[0].header("anthropic-version"), Some(anthropic::API_VERSION));
-    assert_eq!(reqs[0].header("anthropic-beta"), None);
+    assert_eq!(reqs[0].header("anthropic-beta"), Some(anthropic::BINDING_BETA));
 
     // 密钥不对：不重试，说清楚、不带密钥
     let server = FakeServer::start(|_| Resp::json(401, r#"{"error":{"type":"authentication_error","message":"invalid x-api-key"}}"#));
@@ -319,7 +319,7 @@ fn retries_busy_answers_then_reports_in_chinese() {
     assert!(e.message.contains("密钥") && !e.message.contains("secret"));
     assert!(e.spent.is_none());
     assert_eq!(server.requests().len(), 1);
-    assert_eq!(server.requests()[0].header("anthropic-beta"), Some(anthropic::FALLBACK_BETA));
+    assert_eq!(server.requests()[0].header("anthropic-beta"), Some(format!("{},{}", anthropic::FALLBACK_BETA, anthropic::BINDING_BETA).as_str()));
 }
 
 #[test]
@@ -419,6 +419,10 @@ fn thinking_can_be_switched_off_where_the_model_allows() {
     assert_eq!((b["thinking"].clone(), b.get("output_config").is_none()), (json!({ "type": "between_tools" }), true));
     assert_eq!(body("anthropic/claude-haiku-5-5", &req)["thinking"], json!({ "type": "disabled" }));
     assert_eq!(body("anthropic/claude-opus-5-5", &req)["thinking"]["type"], "adaptive");
+    // 思考块绑着前文：开着时旧的照发、前文变了让 API 丢（`block_binding`）；关着时带不了，这一问以前的不发
+    assert!(b.to_string().contains("between_tools") && !b.to_string().contains("\"SIG\""));
+    let on = body("anthropic/claude-opus-5-5", &req);
+    assert!(on.to_string().contains("\"SIG\"") && on["thinking"]["block_binding"]["prefix_mismatch_behavior"] == "drop_block");
     // OpenAI：能关的写 none，一直开着的不写深浅
     assert_eq!(body("openai/gpt-6.1-terra", &req)["reasoning"], json!({ "effort": "none" }));
     assert_eq!(body("openai/gpt-6.2-sol", &req)["reasoning"], json!({ "summary": "auto" }));

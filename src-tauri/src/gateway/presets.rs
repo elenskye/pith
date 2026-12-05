@@ -1,10 +1,10 @@
 //! 预设（1.3.4，`decisions/0051`）：别处不直接选模型，只选预设。
 //!
 //! - 一个预设 = 名字 + 一个模型（`catalog` 里站主填的）+ 想不想、想多深 + 一句说明（这个预设适合干什么）。
-//! - 「用在哪」（`Slot`）：子代理（查和搜、读、工、审）、联网搜索、导入文献库、事实调查两步、概念研究、Word 排版，各选一个预设。
+//! - 「用在哪」（`Slot`）：子代理（查和搜、读、工、审）、联网搜索、导入文献库、概念研究、Word 排版，各选一个预设。
 //! - 和站主说话的（2.0.0 第 15 期，站主 12-05 定）：每个角色都有预设（没设的是「日常 · Flash Max」）；输入框下面换的只是这段对话
 //!   主角色的（`conversations.preset`，空的跟着角色）。`@` 点名答一句的、`ask_role` 请来的用各自角色的。以前的「对话」「编码」两格
-//!   拿掉了，旧设置里这两格的值读的时候跳过（`slots_of`）；原来靠它们的别处用这段对话主角色实际用的预设，没有对话的用「日常」。
+//!   拿掉了，第 16 期拿掉了事实调查的两格，旧设置里这几格的值读的时候跳过（`slots_of`）；原来靠它们的别处用这段对话主角色实际用的预设，没有对话的用「日常」。
 //! - 存在设置里：`model.defs`（模型）、`model.presets`、`model.slots`、`model.cny_per_usd`（人民币汇率）。
 //!   第一次读（升级上来、新装）时填好推荐的模型、预设和默认（都用「日常 · Flash Max」，子代理和联网搜索用「轻快 · Ember」，
 //!   站主 2026-12-01 定的）。以前的「默认模型」「每个模型的思考」「刷新拿到的模型」不再读（`0041` 的做法拿掉了）。
@@ -100,8 +100,6 @@ pub enum Slot {
     Find,
     Web,
     Import,
-    ResearchPlan,
-    ResearchWork,
     Concept,
     Format,
     /// 「审」子代理：对着这一回的改动挑毛病，默认另一家
@@ -111,7 +109,7 @@ pub enum Slot {
 }
 
 impl Slot {
-    pub const ALL: [Slot; 10] = [Slot::Find, Slot::Subagent, Slot::Worker, Slot::Review, Slot::Web, Slot::Import, Slot::ResearchPlan, Slot::ResearchWork, Slot::Concept, Slot::Format];
+    pub const ALL: [Slot; 8] = [Slot::Find, Slot::Subagent, Slot::Worker, Slot::Review, Slot::Web, Slot::Import, Slot::Concept, Slot::Format];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -119,8 +117,6 @@ impl Slot {
             Slot::Find => "查和搜",
             Slot::Web => "联网搜索",
             Slot::Import => "导入文献库",
-            Slot::ResearchPlan => "事实调查 · 计划和结论",
-            Slot::ResearchWork => "事实调查 · 读网页摘证据",
             Slot::Concept => "概念研究",
             Slot::Format => "Word 排版",
             Slot::Review => "审",
@@ -135,8 +131,6 @@ impl Slot {
             Slot::Find => "派去查知识库和文献库、上网搜的子代理（最便宜的一档就够）",
             Slot::Web => "主角色的模型所在的接口自带搜索就用它（挑那个接口上最便宜的预设来搜）；没有的（DeepSeek）用这个预设的搜索",
             Slot::Import => "导入文献库时读 PDF 第一页、认题名作者年份",
-            Slot::ResearchPlan => "拆子问题、定计划、写结论",
-            Slot::ResearchWork => "读取回的网页、摘证据",
             Slot::Concept => "读整章、做概念卡和论证卡",
             Slot::Format => "从学校规范里提要求、出排版计划",
             Slot::Review => "对着这一回的改动或草稿挑毛病；最好和主角色不是同一家",
@@ -587,12 +581,12 @@ mod tests {
         assert_eq!(s.of(Slot::Review).unwrap().id, TERRA);
     }
 
-    /// 第 15 期以前存的设置里有「对话」「编码」两格：读得进来、不报错，别的格子照读，这两格的值不再用
+    /// 第 15 期以前存的设置里有「对话」「编码」两格，第 16 期以前有事实调查的两格：读得进来、不报错，别的格子照读，这几格的值不再用
     #[test]
     fn old_chat_and_coding_slots_are_read_and_ignored() {
         let c = db();
         load_in(&c).unwrap();
-        let json = r#"{"chat":"qwen","coding":"terra","subagent":"haiku","find":"ember","web":"ember","import":"step","research_plan":"daily","research_work":"daily","concept":"kimi","format":"daily","review":"terra","worker":"daily"}"#;
+        let json = r#"{"chat":"qwen","coding":"terra","subagent":"haiku","find":"ember","web":"ember","import":"step","research_work":"daily","concept":"kimi","format":"daily","review":"terra","worker":"daily"}"#;
         crate::metadata::put_setting(&c, SLOTS_KEY, Some(json)).unwrap();
         let s = load_in(&c).unwrap();
         assert_eq!(s.slots.len(), Slot::ALL.len());
@@ -604,8 +598,9 @@ mod tests {
         let s = set_slot(&c, Slot::Format, "step").unwrap();
         assert_eq!(s.of(Slot::Format).unwrap().id, "step");
         let saved = crate::metadata::setting(&c, SLOTS_KEY).unwrap().unwrap();
-        assert!(!saved.contains("\"chat\"") && !saved.contains("\"coding\""), "{saved}");
+        assert!(!saved.contains("\"chat\"") && !saved.contains("\"coding\"") && !saved.contains("research_"), "{saved}");
         assert!(serde_json::from_value::<Slot>(serde_json::json!("chat")).is_err(), "界面再传「对话」那一格：认不得");
+        assert!(serde_json::from_value::<Slot>(serde_json::json!("research_work")).is_err(), "事实调查的格子：认不得");
     }
 
     #[test]

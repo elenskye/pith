@@ -18,6 +18,7 @@ import { useChatNotices, useTaskDone } from "@/chat/notify";
 import { KnowledgePage } from "@/kb/KnowledgePage";
 import { LibraryScreen } from "@/library/LibraryScreen";
 import { SettingsScreen } from "@/settings/SettingsScreen";
+import { ReportPage } from "@/report/ReportPage";
 
 // 阅读器连同 pdf.js 单独打包，第一次阅读时才加载
 const Reader = lazy(() => import("@/reader/Reader"));
@@ -38,6 +39,7 @@ function Shell() {
   const [setSection, setSetSection] = useState<SetSection>("roles");
   const [kb, setKb] = useState<{ uid: string | null; material: string | null; passage: number | null }>({ uid: null, material: null, passage: null });
   const [libRequest, setLibRequest] = useState<LibRequest | null>(null);
+  const [report, setReport] = useState<{ uid: string; version: number | null } | null>(null);
   const [side, setSide] = useState(false);
   const [tags, setTags] = useState(false);
   const [palette, setPalette] = useState(false);
@@ -122,6 +124,11 @@ function Shell() {
         setKb((k) => ({ uid: uid ?? k.uid, material, passage }));
         go("kb");
       },
+      report,
+      openReport: (uid, version = null) => {
+        setReport({ uid, version });
+        go("report");
+      },
       openLibrary: (r) => {
         setLibRequest(r);
         go("lib");
@@ -140,7 +147,7 @@ function Shell() {
       draft,
       compose: setDraft,
     }),
-    [screen, go, chat, setSection, kb, side, tags, seed, lake, ui, draft],
+    [screen, go, chat, setSection, kb, report, side, tags, seed, lake, ui, draft],
   );
 
   // Pith 不在前台时弹了 ASK 卡、长的一回做完：发系统通知，回来时打开那段对话
@@ -232,6 +239,7 @@ function Shell() {
     setChat(null);
     setKb({ uid: null, material: null, passage: null });
     setLibRequest(null);
+    setReport(null);
     void qc.invalidateQueries();
   }, [qc]);
 
@@ -285,6 +293,7 @@ function Shell() {
                 {screen === "kb" && <KnowledgePage />}
                 {screen === "lib" && <LibraryScreen request={libRequest} onDone={() => setLibRequest(null)} />}
                 {screen === "set" && <SettingsScreen onRestored={afterRestore} />}
+                {screen === "report" && report && <ReportPage key={report.uid} uid={report.uid} version={report.version} />}
               </main>
             </div>
             {lakeAt && (

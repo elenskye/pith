@@ -153,11 +153,15 @@ fn exercise(c: &Connection) {
         assert!(!m.kbs.is_empty() && m.kbs.contains(&m.kb), "每份材料都在它的家里");
         crate::kb::read::view(c, m.id, None, None).unwrap();
     }
+    // 旧调查（冻住的表）读得出来、转得成报告；报告读得出来
     for q in crate::research::store::questions_list(c).unwrap() {
         for r in &q.runs {
             let run = crate::research::store::run_load(c, &r.uid).unwrap();
             research_engine::report::build(&run, None);
         }
+    }
+    for r in crate::report::commands::list(c).unwrap() {
+        crate::report::render::view(c, &r.uid, None).unwrap();
     }
     crate::search::rebuild(c).unwrap();
 }

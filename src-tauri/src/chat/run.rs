@@ -332,6 +332,9 @@ pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Co
     let env = project.as_ref().map(|p| env.map(str::to_string).unwrap_or_else(|| crate::project::context::env_note(p)));
     let typed = command.map(str::trim).map(|c| c.trim_start_matches('/')).filter(|c| !c.is_empty());
     let command = typed.filter(|c| crate::project::context::COMMANDS.contains(c));
+    // 插件的斜杠命令（`/调查` → `research:survey`，2.0.0 第 16 期）
+    let by_command = typed.and_then(crate::plugins::by_command);
+    let typed = by_command.as_deref().or(typed);
     let mut note = command.and_then(|cmd| crate::project::context::command_note(cmd, project.as_ref(), &crate::project::init::Templates::builtin(), &crate::project::default_home(c, data)));
     // 技能（2.0.0 第 5 期）：`/名字` 在这一回开头先读进来
     let skill = typed.filter(|_| command.is_none()).and_then(|name| skills_for(data, project.as_ref()).into_iter().find(|s| s.name == name));
@@ -385,6 +388,10 @@ pub fn save_reply(c: &rusqlite::Connection, conv: &str, author: &str, id: Option
     // 账记不上不挡回答（它是派生的，下次打开能补）
     if let Err(e) = evidence::record_message(c, conv, id, &evidence::app_reads, now) {
         eprintln!("证据账没记上：{e}");
+    }
+    // 报告卡（2.0.0 第 16 期）：这一版（和同一回里的前几版）记在这条回答上
+    if let (Some(uid), Some(v)) = (body["report"]["uid"].as_str(), body["report"]["version"].as_i64()) {
+        crate::report::store::link_message(c, uid, v, id)?;
     }
     Ok(id)
 }
@@ -469,6 +476,7 @@ pub fn reply_body(o: &Outcome, model_label: &str, kb: Option<(&str, &str)>, cite
         "board": o.board,
         "plan": o.plan,
         "changes": o.changes,
+        "report": o.report,
     })
 }
 
@@ -516,7 +524,7 @@ pub fn default_model(app: &AppHandle) -> Result<(Box<dyn Model>, Meter), String>
         return Err(crate::gateway::commands::not_ready(main.model.provider));
     }
     let model = build(app, &state, main)?;
-    let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::commands::settings(&state).prices);
+    let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::keys::settings(&state).prices);
     meter.free = crate::gateway::commands::free(&state);
     Ok((model, meter))
 }
@@ -552,7 +560,7 @@ pub fn conv_model(app: &AppHandle, conv_uid: &str) -> Result<(Box<dyn Model>, Me
     if !ready(app, &state, main.model.provider) {
         return Err(crate::gateway::commands::not_ready(main.model.provider));
     }
-    let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::commands::settings(&state).prices);
+    let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::keys::settings(&state).prices);
     meter.free = crate::gateway::commands::free(&state);
     Ok((build(app, &state, main)?, meter))
 }
@@ -657,7 +665,7 @@ pub fn resumed(old: &Value, r: &Resume, mut o: Outcome, toolbox: &Toolbox) -> Ou
 
 /// 并好的 body：停下那一回的交付卡、交接单、技能提议，新的一回没有就留着
 fn keep_cards(mut body: Value, old: &Value) -> Value {
-    for k in ["delivery", "task", "skill"] {
+    for k in ["delivery", "task", "skill", "report"] {
         if body[k].is_null() && !old[k].is_null() {
             body[k] = old[k].clone();
         }
@@ -867,7 +875,7 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
     let strong_model = build(app, &state, strong)?;
     // 子代理的模型：「查和搜」在哪都有；「工」只在项目里派得出（`work_areas`），「审」不在项目里时核草稿（2.0.0 第 13 期）
     let crew = Some(CrewModels { worker: build(app, &state, pk.worker)?, worker_effort: pk.worker.effort, review: build(app, &state, pk.review)?, review_effort: pk.review.effort, find: build(app, &state, pk.find)?, find_effort: pk.find.effort });
-    let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::commands::settings(&state).prices);
+    let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::keys::settings(&state).prices);
     meter.free = crate::gateway::commands::free(&state);
     let provider = main.model.provider;
     // 项目里的对话：项目的文件夹（读过的文件记在这里）；引擎工具的 FILE-n 只认这段对话勾的库和项目引用的库（`file_scope`）
@@ -1021,6 +1029,10 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
         && let Some(r) = state.with_db(|c| store::roles_list(c)).ok().and_then(|rs| prompt::roster(&rs, &main_role.uid))
     {
         system.push(SystemBlock { text: r, cache: true });
+    }
+    // 这段对话有报告（2.0.0 第 16 期）：追问改这一份
+    if let Some(card) = state.with_db(|c| crate::report::card_of(c, conv_uid)).ok().flatten() {
+        system.push(SystemBlock { text: prompt::report_note(&card), cache: true });
     }
     let specs = toolbox.specs_for(main.model.vision());
     let window = main.model.context;

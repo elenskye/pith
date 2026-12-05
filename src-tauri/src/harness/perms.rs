@@ -1,4 +1,4 @@
-//! 写的工具和它们的权限（2.0.0 第 14 期，`decisions/0061`「三」工具权限）：文献库、知识库、开调查、换预设这些会改东西的工具，
+//! 写的工具和它们的权限（2.0.0 第 14 期，`decisions/0061`「三」工具权限）：文献库、知识库、开概念研究、换预设这些会改东西的工具，
 //! 每个一档——Never（模型看不到）、Ask（出改库卡，站主勾了才做）、Auto（直接做，回答里留一行、能撤）。
 //!
 //! **只在这一处查**：`Toolbox::run_one` 碰到有 `writes` 的工具（项目里的那几个除外，照旧）只交给 [`call`]；
@@ -103,7 +103,6 @@ pub fn label(name: &str) -> &'static str {
         "kb_add" => "种进知识库",
         "kb_place" => "放进另一个库",
         "kb_stage" => "改生长阶段",
-        "research_start" => "开调查",
         "concept_start" => "开概念研究",
         "chat_preset" => "换预设",
         "write_file" => "写文件",
@@ -199,7 +198,7 @@ pub struct Row {
     pub summary: String,
     #[serde(default)]
     pub undone: bool,
-    /// 能不能撤（开调查、开概念研究不能；界面上没有「撤销」）
+    /// 能不能撤（开概念研究不能；界面上没有「撤销」）
     #[serde(default = "yes")]
     pub undoable: bool,
     /// 怎么撤（程序自己的写法，给界面前去掉）

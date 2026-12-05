@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { api, type ConceptSettings, type LocalStatus } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
-import { money } from "@/research/labels";
+import { money } from "@/shared/format";
 import { SEARCH_ENGINE } from "@/concept/labels";
 import { SlotLine } from "@/settings/SlotLine";
 import "@/styles/st-skills.css";

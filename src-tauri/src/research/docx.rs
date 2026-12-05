@@ -191,12 +191,8 @@ fn numbering(lists: u32) -> String {
     )
 }
 
-/// 报告 → .docx 的字节（事实调查：「短答」「全过程」两个一级标题）
-pub fn write(doc: &Doc) -> Result<Vec<u8>, String> {
-    write_with(doc, "短答", Some("全过程"))
-}
-
-/// 同 `write`，开头一段和后面各节用自己的一级标题（概念研究：「概要」、各节直接用二级标题，`rest` 为空）
+/// 报告 → .docx 的字节：开头一段和后面各节用自己的一级标题（深度调研：「短答」、各节直接用二级标题；
+/// 概念研究：「概要」；`rest` 给了就在后面各节前加一个一级标题）
 pub fn write_with(doc: &Doc, lead: &str, rest: Option<&str>) -> Result<Vec<u8>, String> {
     let mut b = Builder { body: String::new(), links: Vec::new(), bookmark: 0, numbered: 0 };
     b.para(Some("Title"), "", &run(&doc.title, ""));
@@ -272,7 +268,7 @@ mod tests {
 
     #[test]
     fn report_becomes_a_valid_word_document() {
-        let bytes = write(&sample()).unwrap();
+        let bytes = write_with(&sample(), "短答", Some("全过程")).unwrap();
         let pkg = Package::read(&bytes).unwrap();
         for part in ["[Content_Types].xml", "_rels/.rels", "word/document.xml", "word/styles.xml", "word/numbering.xml", "word/_rels/document.xml.rels", "docProps/core.xml"] {
             let xml = pkg.get_str(part).unwrap();
@@ -301,7 +297,7 @@ mod tests {
         let q = crate::research::store::question_create(&c, research_engine::fixture::QUESTION, "t").unwrap();
         let run = crate::research::store::tests::investigate(&c, q, "01RUNWORDAAAAAAAAAAAAAAAAA", 1, None);
         let doc = research_engine::render::document(&research_engine::report::build(&run, None));
-        let pkg = Package::read(&write(&doc).unwrap()).unwrap();
+        let pkg = Package::read(&write_with(&doc, "短答", Some("全过程")).unwrap()).unwrap();
         let text = docx_engine::outline::doc_text(&pkg).unwrap();
         assert!(text.contains("比 2023 年的 13.4% 低 1.1 个百分点") && text.contains("默认等级表") && text.contains("未核实：摘录在保存的正文里找不到"));
         // 每个被引用的事实都有书签

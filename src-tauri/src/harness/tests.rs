@@ -162,8 +162,8 @@ fn read_only_tools_run_together_and_keep_their_order() {
         Part::ToolResult { output, is_error, .. } => (output.clone(), *is_error),
         _ => panic!(),
     }).collect();
-    assert_eq!(results[0], ("1+1 = 2".into(), false));
-    assert_eq!(results[1], ("2*3 = 6".into(), false));
+    assert_eq!(results[0], ("C1 = 1+1 = 2".into(), false));
+    assert_eq!(results[1], ("C2 = 2*3 = 6".into(), false));
     assert!(results[2].0.starts_with("Stigler"));
     assert!(results[3].1 && results[3].0.contains("除数"));
     assert_eq!(agents(&r.out.steps), ["think", "compute", "compute", "lib", "write"]);
@@ -276,7 +276,7 @@ fn stopping_while_waiting_keeps_the_card_and_the_call() {
     assert_eq!(o.turns.len(), 1);
     assert_eq!(o.turns[0].tool_calls().len(), 2);
     assert_eq!(env.seen.lock().unwrap()[0].1.len(), 2);
-    assert!(matches!(&env.seen.lock().unwrap()[0].1[1], Part::ToolResult { output, .. } if output == "1+1 = 2"));
+    assert!(matches!(&env.seen.lock().unwrap()[0].1[1], Part::ToolResult { output, .. } if output == "C1 = 1+1 = 2"));
     assert!(o.asks[0].answer.is_none());
 }
 

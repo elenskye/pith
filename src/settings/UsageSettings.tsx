@@ -6,7 +6,7 @@ import { X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ModelStatus, type UsageCall } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
-import { money } from "@/research/labels";
+import { money } from "@/shared/format";
 import { UsageRing, DayBars } from "@/chat/Usage";
 import { useModelStatus, useSet } from "@/settings/ApiSettings";
 

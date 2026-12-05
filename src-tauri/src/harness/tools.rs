@@ -130,6 +130,30 @@ pub trait Env: Send + Sync {
     fn spend_ok(&self, _card: &AskCard) -> bool {
         false
     }
+    /// 深度调研的报告（2.0.0 第 16 期，`crate::report`）：核过了写新报告或下一版。`seen`：这一回到现在读过的、算过的
+    fn report_write(&self, _input: &Value, _seen: &crate::report::Seen) -> Result<crate::report::Saved, String> {
+        Err("这里写不了报告。".into())
+    }
+    /// 报告最新一版的 doc（不给 uid 是这段对话的那份）
+    fn report_read(&self, _uid: Option<&str>) -> Result<String, String> {
+        Err("这里读不了报告。".into())
+    }
+    /// 给「审」核的报告：带原编号、块的 id 和这一版引到的原文
+    fn report_draft(&self, _uid: &str) -> Result<String, String> {
+        Err("这里拿不到报告。".into())
+    }
+    /// 这段对话的报告（有的话）
+    fn report(&self) -> Option<crate::report::Card> {
+        None
+    }
+    /// 站主的可信度名单（`source_rank`、报告的来源）
+    fn trust(&self) -> research_engine::trust::TrustTable {
+        research_engine::trust::TrustTable::default()
+    }
+    /// 库里存下的这段对话算过的（`calculate` 接着编号；压缩掉的早先几回也算）
+    fn saved_calcs(&self) -> crate::report::Calcs {
+        crate::report::Calcs::new()
+    }
 }
 
 /// 知识库检索的结果（已经写成给模型看的文字）
@@ -215,15 +239,19 @@ pub struct ToolOut {
     pub guest: Option<super::GuestReply>,
     /// 写的工具直接做了（Auto，2.0.0 第 14 期）：回答里的那一行
     pub change: Option<perms::Row>,
+    /// 写好的报告（`report_write`，2.0.0 第 16 期）：回答下面的报告卡
+    pub report: Option<crate::report::Card>,
+    /// 插件的「先问」拦下的（`super::gate`）：不算打转
+    pub gated: bool,
 }
 
 impl ToolOut {
     pub(super) fn ok(output: impl Into<String>, step: Step) -> ToolOut {
-        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None, guest: None, change: None }
+        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None, guest: None, change: None, report: None, gated: false }
     }
 
     pub fn error(output: impl Into<String>) -> ToolOut {
-        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None, guest: None, change: None }
+        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None, guest: None, change: None, report: None, gated: false }
     }
 
     fn with_images(mut self, images: Vec<Image>) -> ToolOut {
@@ -252,7 +280,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "basic",
         name: "calculate",
-        description: "精确计算一个算式（加减乘除、括号、百分数如 12%、整数次方 ^）。凡是要算的数都用它，不要心算。",
+        description: "精确计算一个算式（加减乘除、括号、百分数如 12%、整数次方 ^）。凡是要算的数都用它，不要心算。主对话里结果开头是这次计算的编号（C1、C2……，这段对话里接着编），报告里引这个数写 [C1]。",
         schema: || json!({ "type": "object", "properties": { "expression": { "type": "string", "description": "算式，例如 (1234 - 1000) / 1000 * 100" } }, "required": ["expression"] }),
         read_only: true,
         writes: None,
@@ -287,7 +315,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "basic",
         name: "delegate",
-        description: "派一个子代理去做一件独立的事。它看不到这段对话、不能问站主、不能再派，做完交回一份报告（用到的原文带编号，如 [P123]、[W12]）。可以一次派几个，并行做。五种：\n- kind=find（查）：只在知识库、文献库里找原文和条目，用便宜的模型；要翻很多处、查几样东西时派它。\n- kind=search（搜）：只上网，搜、取回原文（存快照）、在网页里找；要搜几个问题、读几个网页时派它。花钱要先问站主的（超门槛、算不出价）它不搜，报告里会写「超门槛，没搜」，那就由你自己调 web_search（会给站主一张花钱的卡）。\n- kind=read（读）：读整章、读很长的东西、写一段要深想的分析，用强一档的模型，有知识库、文献库和读文件（PDF、Word、表格）的工具；要它读知识库里的一整章，chapter 写那一章里任意一段的编号（如 P123），程序把整章原文交给它；别的材料原文放 materials。\n- kind=review（审）：用另一家的模型挑毛病，只读。项目里不写 draft：对着这一回到现在的改动看（程序把改动交给它），改完、提交之前派一个。写了 draft（一份要给站主的草稿）：对着这段对话读过的原文（证据账）逐句核，交回哪一句、对不上哪一段；在不在项目里都行。\n- kind=work（工，只在项目里）：照写清楚的子任务改代码，paths 划给它能改的文件或文件夹（相对主文件夹），只能改这几块；同一批的几个「工」划的不能重叠；它不提交、不问站主。\nbackground=true（只给 find、search、read）：放到后台做，这一格马上交回一句，你接着答站主、这一回照常结束；做完对话里出一张卡，报告接进下一回。一段对话同时最多 4 件。要很久的（搜好几个问题、读好几篇）才放后台；马上要用结果的别放。",
+        description: "派一个子代理去做一件独立的事。它看不到这段对话、不能问站主、不能再派，做完交回一份报告（用到的原文带编号，如 [P123]、[W12]）。可以一次派几个，并行做。五种：\n- kind=find（查）：只在知识库、文献库里找原文和条目，用便宜的模型；要翻很多处、查几样东西时派它。\n- kind=search（搜）：只上网，搜、取回原文（存快照）、在网页里找；要搜几个问题、读几个网页时派它。花钱要先问站主的（超门槛、算不出价）它不搜，报告里会写「超门槛，没搜」，那就由你自己调 web_search（会给站主一张花钱的卡）。\n- kind=read（读）：读整章、读很长的东西、写一段要深想的分析，用强一档的模型，有知识库、文献库和读文件（PDF、Word、表格）的工具；要它读知识库里的一整章，chapter 写那一章里任意一段的编号（如 P123），程序把整章原文交给它；别的材料原文放 materials。\n- kind=review（审）：用另一家的模型挑毛病，只读。项目里不写 draft：对着这一回到现在的改动看（程序把改动交给它），改完、提交之前派一个。写了 draft（一份要给站主的草稿）：对着这段对话读过的原文（证据账）逐句核，交回哪一句、对不上哪一段；在不在项目里都行。写了 report（报告的 uid）：核这份调查报告的最新一版，意见写块的 id。\n- kind=work（工，只在项目里）：照写清楚的子任务改代码，paths 划给它能改的文件或文件夹（相对主文件夹），只能改这几块；同一批的几个「工」划的不能重叠；它不提交、不问站主。\nbackground=true（只给 find、search、read）：放到后台做，这一格马上交回一句，你接着答站主、这一回照常结束；做完对话里出一张卡，报告接进下一回。一段对话同时最多 4 件。要很久的（搜好几个问题、读好几篇）才放后台；马上要用结果的别放。",
         schema: || {
             json!({ "type": "object", "properties": {
                 "kind": { "type": "string", "enum": ["find", "search", "read", "review", "work"], "description": "find：查知识库、文献库；search：上网搜、取回；read：读、想、写报告；review：「审」，看这一回的改动或核一份 draft；work：「工」，改 paths 里的文件（只在项目里）" },
@@ -297,7 +325,8 @@ pub static TOOLS: &[Tool] = &[
                 "chapter": { "type": "string", "description": "要它读的整章：这一章里任意一段的编号，如 P123" },
                 "materials": { "type": "string" },
                 "background": { "type": "boolean", "description": "放到后台做（只给 find、search、read）" },
-                "draft": { "type": "string", "description": "kind=review：要核的草稿全文（编号照原样写，如 [P123]）" }
+                "draft": { "type": "string", "description": "kind=review：要核的草稿全文（编号照原样写，如 [P123]）" },
+                "report": { "type": "string", "description": "kind=review：要核的调查报告的 uid（report_write 给的）；程序把最新一版交给「审」" }
             }, "required": ["kind", "title", "task"] })
         },
         read_only: true,
@@ -344,15 +373,6 @@ pub static TOOLS: &[Tool] = &[
         undo: Undo::None,
     },
     // 写的工具（2.0.0 第 14 期）：权限只在 `perms::call` 查（Never 的不给、Ask 出改库卡、Auto 直接做）
-    Tool {
-        plugin: "basic",
-        name: "research_start",
-        description: "开一次事实调查（联网查证、出报告）：question 写要查的问题，写清范围、口径和时间。程序先估要花多少钱，给站主一张改库卡，他点头才开始（花钱超过门槛还会再问一次）；开始以后站主在「调查」页里看计划、确认、出报告。开了不能撤销。",
-        schema: || json!({ "type": "object", "properties": { "question": { "type": "string", "description": "要调查的问题（2000 字以内）" } }, "required": ["question"] }),
-        read_only: false,
-        writes: Some(Writes::Research),
-        undo: Undo::None,
-    },
     Tool {
         plugin: "basic",
         name: "concept_start",
@@ -576,7 +596,36 @@ pub static TOOLS: &[Tool] = &[
         read_only: true,
         writes: None,
         undo: Undo::None,
-    },    // 项目（2.0.0 第 3 期）：只在对话属于一个项目时给；路径写相对主文件夹的（挂的文件夹写完整路径），走不出项目的文件夹
+    },
+    // 调查（2.0.0 第 16 期，插件 `research`，`crate::report`）：报告是这段对话的产物，和交付卡一样不归权限管
+    Tool {
+        plugin: "research",
+        name: "report_write",
+        description: "写或改这段对话的调查报告（做法在技能 research:survey 里，没读过先 load_skill）。action=new：title、short（短答，三到五句，先回答问题，带编号）、blocks（heading、para、quote、list、table、figure）、sources（每条 ref、title、url、producer）、gaps（没查到的）；一段对话只有一份，已经有了再 new 就是整份重写、出下一版。action=edit：ops 里写 {op: add, after?, blocks}、{op: replace, id, block}、{op: remove, id}（块的 id 用 report_read 看），可以另给新的 short、title、sources、gaps；出下一版，旧版本留着。程序先核（edit 只核新的和改了的）：每个 [P..]、[W..] 都要是这段对话读过、库里还在的原文，[C..] 是 calculate 算过的，不写光秃秃的 [3]；图上每个数要在它的 ref 那段原文里找得到，或等于那次计算的结果（位数只能比原文少）；来源的等级和理由由程序照站主的名单填。核不过整个调用不写，错误说哪一块哪个编号。写好自动种进知识库，回答下面出报告卡。图只给数据，样子由程序画。",
+        schema: crate::report::schema::write,
+        read_only: false,
+        writes: None,
+        undo: Undo::None,
+    },
+    Tool {
+        plugin: "research",
+        name: "report_read",
+        description: "读这段对话的调查报告最新一版（JSON，带块的 id）。站主追问、要改报告之前先读，再用 report_write 的 edit 改。",
+        schema: || json!({ "type": "object", "properties": { "report": { "type": "string", "description": "报告的 uid；不写是这段对话的那份" } } }),
+        read_only: true,
+        writes: None,
+        undo: Undo::None,
+    },
+    Tool {
+        plugin: "research",
+        name: "source_rank",
+        description: "照站主的可信度名单给几个来源排等级：每条写 ref（原文的编号）和 producer（数据的生产者：谁统计的，不是谁转述的）。交回每条的等级（高、中、低）和一句理由，高的在前。默认中国政府官方统计、中国官方媒体低一级；名单站主在设置里改。等级低的照样能用，用的时候在正文里说清是谁统计的。",
+        schema: crate::report::schema::rank,
+        read_only: true,
+        writes: None,
+        undo: Undo::None,
+    },
+    // 项目（2.0.0 第 3 期）：只在对话属于一个项目时给；路径写相对主文件夹的（挂的文件夹写完整路径），走不出项目的文件夹
     Tool {
         plugin: "project",
         name: "list_directory",
@@ -955,6 +1004,7 @@ impl Toolbox {
                         && t.name != "load_skill"
                         && t.name != "web_search"
                         && t.plugin != PROJECT
+                        && t.plugin != crate::report::PLUGIN
                 })
                 .map(|t| t.name)
                 .collect(),
@@ -1062,7 +1112,10 @@ impl Toolbox {
     /// 一批调用，照模型写的顺序：连着的只读调用并行（每次最多 `parallel` 个），碰到改东西的先把前面攒的只读批跑完、
     /// 再单独跑它（「先读再改」「先改再读」都照写的来）。同一批里既派了「工」又派了「审」：「审」等「工」做完再开始
     /// （它要审的是改完的样子）。结果按原来的顺序
-    pub fn run_all(&self, ctx: &Ctx, calls: &[(String, String, Value)], out: &mut Outcome) -> Vec<ToolOut> {
+    ///
+    /// 主对话（不是子代理）多两件：读进了插件的技能、还没问过站主的调用先拦下（`super::gate`）；`calculate` 接着这段对话编号
+    /// （C1、C2……，报告里引 `[C1]`），`report_write` 拿这一回到现在读过的、算过的去核（`msgs` 是这一回到现在的整段对话）
+    pub fn run_all(&self, ctx: &Ctx, calls: &[(String, String, Value)], msgs: &[crate::gateway::Message], out: &mut Outcome) -> Vec<ToolOut> {
         let mut results: Vec<Option<ToolOut>> = (0..calls.len()).map(|_| None).collect();
         // 攒着的只读批：（第几个调用, 子代理的序号：这一回里第几个子代理）
         let mut batch: Vec<(usize, usize)> = Vec::new();
@@ -1084,7 +1137,26 @@ impl Toolbox {
                 }
             }
         };
+        // 下一个计算的编号（用到才数）
+        let mut calc_next: Option<u32> = None;
         for (i, (_, name, input)) in calls.iter().enumerate() {
+            if !self.sub && self.has(name) {
+                if let Some(why) = super::gate::ask_first(name, input, msgs, &|p| p == crate::report::PLUGIN && ctx.env.report().is_some()) {
+                    let mut r = ToolOut::error(why);
+                    r.gated = true;
+                    results[i] = Some(r);
+                    continue;
+                }
+                if name == "calculate" && input.get(BAD_INPUT_KEY).is_none() {
+                    let next = calc_next.get_or_insert_with(|| {
+                        let mut all = ctx.env.saved_calcs();
+                        all.extend(crate::report::seen_in(msgs).calcs);
+                        all.keys().max().copied().unwrap_or(0) + 1
+                    });
+                    results[i] = Some(numbered_calc(input, next));
+                    continue;
+                }
+            }
             match self.read_only(name) {
                 Some(true) => {
                     if name == "ask_role" {
@@ -1125,7 +1197,7 @@ impl Toolbox {
                 Some(_) => {
                     flush(&mut batch, &mut results);
                     claimed.clear();
-                    results[i] = Some(self.run_one(ctx, name, input, out.subagents));
+                    results[i] = Some(if name == "report_write" && !self.sub { report_write(ctx, input, msgs) } else { self.run_one(ctx, name, input, out.subagents) });
                 }
                 None => results[i] = Some(ToolOut::error(format!("没有叫 {name} 的工具。"))),
             }
@@ -1138,7 +1210,7 @@ impl Toolbox {
         if let Some(raw) = input.get(BAD_INPUT_KEY) {
             return ToolOut::error(format!("参数不是完整的 JSON（可能被截断）：{}。重新调用一次。", raw.as_str().unwrap_or("")));
         }
-        // 写的工具（文献库、知识库、开调查、换预设）：权限只在这一处查，真改库只经它（2.0.0 第 14 期）
+        // 写的工具（文献库、知识库、开概念研究、换预设）：权限只在这一处查，真改库只经它（2.0.0 第 14 期）
         if TOOLS.iter().any(|t| t.name == name && perms::managed(t)) {
             return perms::call(ctx, self, name, input);
         }
@@ -1174,6 +1246,14 @@ impl Toolbox {
                 Err(e) => ToolOut::error(e),
             },
             "ask_role" => guest(ctx, &s("role"), &s("question"), seq),
+            "report_read" => match ctx.env.report_read(input.get("report").and_then(Value::as_str)) {
+                Ok(text) => ToolOut::ok(text, Step::new("read", "读了报告")),
+                Err(e) => ToolOut::error(e),
+            },
+            "source_rank" => match crate::report::rank_sources(input, &ctx.env.trust()) {
+                Ok(text) => ToolOut::ok(text, Step::new("lib", format!("给 {} 个来源排了等级", input["sources"].as_array().map_or(0, Vec::len)))),
+                Err(e) => ToolOut::error(e),
+            },
             "load_skill" => {
                 let name = s("name");
                 match ctx.env.skill(&name) {
@@ -1420,12 +1500,55 @@ impl Toolbox {
                         Err(e) => return ToolOut::error(format!("整章拿不到：{e}")),
                     }
                 }
-                let (task, draft, paths) = (s("task"), s("draft"), paths_of(input));
+                let (task, mut draft, paths) = (s("task"), s("draft"), paths_of(input));
+                // 「审」核报告（2.0.0 第 16 期）：最新一版写成带原编号、块 id 的草稿
+                let report = s("report");
+                if !report.is_empty() {
+                    if input["kind"].as_str() != Some("review") {
+                        return ToolOut::error("report 只给 kind=review：让「审」对着这段对话读过的原文核这份报告。");
+                    }
+                    match ctx.env.report_draft(&report) {
+                        Ok(d) => draft = d,
+                        Err(e) => return ToolOut::error(e),
+                    }
+                }
                 let brief = Brief { kind: input["kind"].as_str().unwrap_or("read"), title: &title, task: &task, materials: &materials, paths: &paths, draft: &draft, background: input.get("background").and_then(Value::as_bool).unwrap_or(false) };
                 delegate(ctx, &brief, seq)
             }
             other => ToolOut::error(format!("没有叫 {other} 的工具。")),
         }
+    }
+}
+
+/// 主对话里的一次计算：结果开头写这段对话里的编号（「C3 = 1+2 = 3」），出错的不占号
+fn numbered_calc(input: &Value, next: &mut u32) -> ToolOut {
+    let e = input.get("expression").and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
+    match calc::eval(&e) {
+        Ok(v) => {
+            let n = *next;
+            *next += 1;
+            ToolOut::ok(format!("C{n} = {e} = {v}"), Step::new("compute", format!("算了 {} = {v}", short(&e, 40))))
+        }
+        Err(why) => ToolOut::error(format!("算不了：{why}")),
+    }
+}
+
+/// `report_write`：这一回到现在读过的、算过的，加上库里存下的计算，交给环境去核、去写
+fn report_write(ctx: &Ctx, input: &Value, msgs: &[crate::gateway::Message]) -> ToolOut {
+    if let Some(raw) = input.get(BAD_INPUT_KEY) {
+        return ToolOut::error(format!("参数不是完整的 JSON（可能被截断）：{}。重新调用一次。", raw.as_str().unwrap_or("")));
+    }
+    let mut seen = crate::report::seen_in(msgs);
+    for (n, c) in ctx.env.saved_calcs() {
+        seen.calcs.entry(n).or_insert(c);
+    }
+    match ctx.env.report_write(input, &seen) {
+        Ok(saved) => {
+            let mut r = ToolOut::ok(saved.said, Step::new("write", format!("写了报告「{}」第 {} 版", short(&saved.card.title, 20), saved.card.version)));
+            r.report = Some(saved.card);
+            r
+        }
+        Err(e) => ToolOut::error(e),
     }
 }
 

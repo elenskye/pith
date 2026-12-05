@@ -1,4 +1,4 @@
-// 输入框：/ 点名技能或用命令（/init 起项目，2.0.0），@ 请一个角色或点名以前的对话、调查报告（2.0.0 第 11 期；打字筛），# 选知识库（选了留成小标签）。等回答时字段里是「在想……」。
+// 输入框：/ 点名技能或用命令（/init 起项目，2.0.0；/调查 读进深度调研的技能，第 16 期），@ 请一个角色或点名以前的对话、调查报告（2.0.0 第 11 期；打字筛），# 选知识库（选了留成小标签）。等回答时字段里是「在想……」。
 // 项目里的对话：字段里头一个是项目的小标签（文件夹不在了是虚的）。
 // Enter 发送，Shift+Enter 换行。打 / @ # 作为第一个字也会弹出对应的单子。
 // 单子放在 body 上，和别的弹出层同一套定位（useAnchoredPop）：首页往下开、对话里往上开，放不下就翻过去，高出来的自己滚。
@@ -7,23 +7,21 @@ import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText, Inbox, MessageCircle } from "lucide-react";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
-import { api, type ChatCommand, type ChatRef, type ChatSummary, type Project, type SkillId } from "@/shared/ipc";
+import { api, type ChatCommand, type ChatRef, type ChatSummary, type Project, type ReportRow, type SkillId } from "@/shared/ipc";
 import { Agent, Avatar, Mark } from "@/shared/marks";
 import { SKILLS, roleTone, useNav } from "@/app/nav";
 
 export type Ask = { text: string; role: string; kbs: string[]; skill: SkillId | null; command: ChatCommand | null; refs: ChatRef[] };
 
-/** @ 单子「以前的」里的一条：对话（有 uid）、还没有对话的调查报告 */
+/** @ 单子「以前的」里的一条：对话（有 uid 的）；调查报告另从 report_list 来 */
 export function refOf(s: ChatSummary): ChatRef | null {
-  if (s.uid) return { kind: "chat", uid: s.uid, title: s.title };
-  if (s.skill === "research" && s.refUid) return { kind: "research", uid: s.refUid, title: s.title };
-  return null;
+  return s.uid ? { kind: "chat", uid: s.uid, title: s.title } : null;
 }
 
-/** 点名的那一段还在不在（删了的小标签画成虚线） */
-export function refAlive(r: ChatRef, list: ChatSummary[] | undefined): boolean {
-  if (!list) return true;
-  return list.some((s) => (r.kind === "chat" ? s.uid === r.uid : s.refUid === r.uid && s.skill === "research"));
+/** 点名的那一段还在不在（删了的小标签画成虚线）；调查报告认新 uid，也认旧调查的 uid（legacyRun） */
+export function refAlive(r: ChatRef, list: ChatSummary[] | undefined, reports: ReportRow[] | undefined): boolean {
+  if (r.kind === "chat") return !list || list.some((s) => s.uid === r.uid);
+  return !reports || reports.some((x) => x.uid === r.uid || x.legacyRun === r.uid);
 }
 
 /** 小标签上的图形：对话、调查报告 */
@@ -38,6 +36,11 @@ const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string }[] =
   { id: "takeover", cmd: "/takeover", name: "接回来", text: "接回交接单" },
   { id: "organize", cmd: "/organize", name: "整理暂存箱", text: "整理暂存箱" },
 ];
+
+/** `/` 单子的技能：/调查 读进技能 research:survey（深度调研，0069 §1，技能文件里不再列它）；/概念、/排版 跑原来的流程 */
+const SURVEY = "research:survey";
+type Head = { key: string; cmd: string; name: string; skill: SkillId | null; command: ChatCommand | null };
+const HEADS: Head[] = [{ key: SURVEY, cmd: "/调查", name: "深度调研", skill: null, command: SURVEY }, ...SKILLS.map((s) => ({ key: s.id, cmd: s.cmd, name: s.name, skill: s.id, command: null }))];
 
 type Menu = "/" | "@" | "#" | null;
 
@@ -84,7 +87,7 @@ export function Composer({
   const commands = COMMANDS.filter((c) => c.id !== "init" || !project);
   // 技能文件（2.0.0 第 5 期）：自带插件的、站主的、这个项目的；选了这一回开头先读进来。和内置命令同名的不列（发出去只有一个名字，分不出是哪个）
   const skillFiles = useQuery({ queryKey: ["chatSkills", project?.uid ?? null], queryFn: () => api.chatSkills(project?.uid ?? null), enabled: allowSkill });
-  const files = allowSkill ? (skillFiles.data ?? []).filter((f) => !COMMANDS.some((c) => c.id === f.name)) : [];
+  const files = allowSkill ? (skillFiles.data ?? []).filter((f) => f.name !== SURVEY && !COMMANDS.some((c) => c.id === f.name)) : [];
   const fileOf = (name: string | null) => files.find((f) => f.name === name);
   const [role, setRole] = useState<string | null>(null);
   // @ 点名的以前的对话、调查报告（2.0.0 第 11 期）；atFrom：@ 单子开着时，从字段的第几个字起是筛的字
@@ -115,13 +118,17 @@ export function Composer({
   const pos = useAnchoredPop({ open: !!menu && presence.mounted, anchor: wrap, pop: menuRef, minWidth: 280, maxHeight: 340, prefer, align: "end", gap: 8, measure: menu });
   const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList });
   const chats = useQuery({ queryKey: ["chats"], queryFn: api.chatList, enabled: menu === "@" || refs.length > 0 });
+  const reports = useQuery({ queryKey: ["reports"], queryFn: api.reportList, enabled: menu === "@" || refs.length > 0 });
   const query = menu === "@" && atFrom !== null ? text.slice(atFrom).trim().toLowerCase() : "";
   const roleOpts = (roles.data ?? []).filter((r) => !query || r.name.toLowerCase().includes(query));
-  const pastOpts = (chats.data ?? [])
-    .map((s) => ({ s, r: refOf(s) }))
-    .filter((x): x is { s: ChatSummary; r: ChatRef } => !!x.r && x.r.uid !== current && !refs.some((y) => y.uid === x.r!.uid))
-    .filter((x) => !query || x.s.title.toLowerCase().includes(query))
-    .sort((a, b) => b.s.updatedAt.localeCompare(a.s.updatedAt))
+  // 以前的：对话和调查报告（这段对话自己的那份不列）按更新时间排在一起
+  const pastOpts = [
+    ...(chats.data ?? []).map((s) => ({ r: refOf(s), at: s.updatedAt })),
+    ...(reports.data ?? []).filter((x) => !current || x.conversation !== current).map((x) => ({ r: { kind: "research", uid: x.uid, title: x.title } as ChatRef, at: x.updatedAt })),
+  ]
+    .filter((x): x is { r: ChatRef; at: string } => !!x.r && x.r.uid !== current && !refs.some((y) => y.uid === x.r!.uid))
+    .filter((x) => !query || x.r.title.toLowerCase().includes(query))
+    .sort((a, b) => b.at.localeCompare(a.at))
     .slice(0, 30);
   useEffect(() => setActive(0), [query]);
   // 提示词（2.0.0 第 8 期）：`/` 单子里命令后面；选了填进输入框。输入框里有字时最后一行「存成提示词」
@@ -156,7 +163,7 @@ export function Composer({
     return () => window.removeEventListener("mousedown", off);
   }, [menu]);
 
-  const fixed = SKILLS.length + files.length + commands.length;
+  const fixed = HEADS.length + files.length + commands.length;
   const options = menu === "/" ? fixed + promptList.length + (canSave ? 1 : 0) : menu === "@" ? roleOpts.length + pastOpts.length : menu === "#" ? (kbList.data?.length ?? 0) : 0;
   const pick = (i: number) => {
     if (menu === "/" && i >= fixed + promptList.length) {
@@ -168,15 +175,15 @@ export function Composer({
       // 接在已经打的字后面（不盖掉）
       const body = promptList[i - fixed].body;
       setText((t) => (t.trim() ? `${t.replace(/\s+$/, "")}\n${body}` : body));
-    } else if (menu === "/" && i >= SKILLS.length + files.length) {
-      setCommand(commands[i - SKILLS.length - files.length].id);
+    } else if (menu === "/" && i >= HEADS.length + files.length) {
+      setCommand(commands[i - HEADS.length - files.length].id);
       setSkill(null);
-    } else if (menu === "/" && i >= SKILLS.length) {
-      setCommand(files[i - SKILLS.length].name);
+    } else if (menu === "/" && i >= HEADS.length) {
+      setCommand(files[i - HEADS.length].name);
       setSkill(null);
     } else if (menu === "/") {
-      setSkill(SKILLS[i].id);
-      setCommand(null);
+      setSkill(HEADS[i].skill);
+      setCommand(HEADS[i].command);
     }
     else if (menu === "@") {
       // 筛的字不留在字段里
@@ -197,16 +204,23 @@ export function Composer({
   };
 
   const send = () => {
-    const t = text.trim();
+    let t = text.trim();
     if (busy || (!t && !skill && !command)) return;
     const was = { text, skill, role, command, refs };
+    // 贴进来的「/调查 问题」：当成选了 /调查
+    let cmd = command;
+    const typed = !skill && !command && allowSkill ? /^\/调查\s*/.exec(t) : null;
+    if (typed) {
+      cmd = SURVEY;
+      t = t.slice(typed[0].length).trim();
+    }
     setText("");
     setSkill(null);
     setRole(null);
     setCommand(null);
     setRefs([]);
-    const fallback = skill ? SKILLS.find((s) => s.id === skill)!.name : (COMMANDS.find((c) => c.id === command)?.text ?? fileOf(command)?.title ?? "");
-    void Promise.resolve(onSend({ text: t || fallback, role: role ?? baseRole, kbs, skill, command, refs })).then((ok) => {
+    const fallback = skill ? SKILLS.find((s) => s.id === skill)!.name : (HEADS.find((h) => h.command === cmd)?.name ?? COMMANDS.find((c) => c.id === cmd)?.text ?? fileOf(cmd)?.title ?? "");
+    void Promise.resolve(onSend({ text: t || fallback, role: role ?? baseRole, kbs, skill, command: cmd, refs })).then((ok) => {
       if (ok === false) {
         setRefs(was.refs);
         setText(was.text);
@@ -289,7 +303,7 @@ export function Composer({
             )}
             {command && (
               <span className="pith-chip is-skill">
-                {COMMANDS.find((c) => c.id === command)?.cmd ?? `/${command}`}
+                {(HEADS.find((h) => h.command === command) ?? COMMANDS.find((c) => c.id === command))?.cmd ?? `/${command}`}
                 <button className="chip-x" onClick={() => setCommand(null)} aria-label="去掉">
                   ×
                 </button>
@@ -312,7 +326,7 @@ export function Composer({
               </span>
             )}
             {refs.map((r) => (
-              <span key={r.uid} className={`pith-chip is-ref ${refAlive(r, chats.data) ? "" : "is-missing"}`} title={r.title}>
+              <span key={r.uid} className={`pith-chip is-ref ${refAlive(r, chats.data, reports.data) ? "" : "is-missing"}`} title={r.title}>
                 <RefMark kind={r.kind} />
                 <span className="ref-t">{r.title}</span>
                 <button className="chip-x" onClick={() => setRefs((x) => x.filter((y) => y.uid !== r.uid))} aria-label="去掉">
@@ -384,14 +398,14 @@ export function Composer({
             {show === "/" && (
               <>
                 <p>技能</p>
-                {SKILLS.map((s, i) => (
-                  <button key={s.id} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
+                {HEADS.map((s, i) => (
+                  <button key={s.key} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
                     <span className="k">{s.cmd}</span>
                     {s.name}
                   </button>
                 ))}
                 {files.map((f, j) => {
-                  const i = SKILLS.length + j;
+                  const i = HEADS.length + j;
                   return (
                     <button key={f.name} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)} title={f.description}>
                       <span className="k is-file">/{f.name}</span>
@@ -401,7 +415,7 @@ export function Composer({
                 })}
                 {commands.length > 0 && <p>命令</p>}
                 {commands.map((c, j) => {
-                  const i = SKILLS.length + files.length + j;
+                  const i = HEADS.length + files.length + j;
                   return (
                     <button key={c.id} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
                       <span className="k">{c.cmd}</span>
@@ -436,15 +450,15 @@ export function Composer({
                   </button>
                 ))}
                 {pastOpts.length > 0 && <p>以前的</p>}
-                {pastOpts.map(({ s, r }, j) => {
+                {pastOpts.map(({ r, at }, j) => {
                   const i = roleOpts.length + j;
                   return (
-                    <button key={r.uid} className={`comp-past ${i === active ? "is-active" : ""}`} onMouseEnter={() => setActive(i)} onClick={() => pick(i)} title={s.title}>
+                    <button key={r.uid} className={`comp-past ${i === active ? "is-active" : ""}`} onMouseEnter={() => setActive(i)} onClick={() => pick(i)} title={r.title}>
                       <span className="k">
                         <RefMark kind={r.kind} />
                       </span>
-                      <span className="t">{s.title}</span>
-                      <span className="r num">{s.updatedAt.slice(5, 10).replace("-", "/")}</span>
+                      <span className="t">{r.title}</span>
+                      <span className="r num">{at.slice(5, 10).replace("-", "/")}</span>
                     </button>
                   );
                 })}

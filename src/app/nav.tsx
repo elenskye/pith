@@ -2,7 +2,8 @@
 import { createContext, useContext } from "react";
 import type { SkillId } from "@/shared/ipc";
 
-export type Screen = "chat" | "kb" | "lib" | "set";
+/** report：一份调查报告（2.0.0 第 16 期，`nav.report` 是哪一份、哪一版） */
+export type Screen = "chat" | "kb" | "lib" | "set" | "report";
 
 /** 对话屏看的是什么：首页（null）、一段对话、还没有对话的一次调查或研究、一本书 */
 export type ChatTarget =
@@ -49,6 +50,9 @@ export type Nav = {
   /** 知识库：哪个库、哪份材料、读到哪一段（空串：照旧） */
   kb: { uid: string | null; material: string | null; passage: number | null };
   openKb: (uid: string | null, material?: string | null, passage?: number | null) => void;
+  /** 报告页：哪一份、看第几版（null 是最新的） */
+  report: { uid: string; version: number | null } | null;
+  openReport: (uid: string, version?: number | null) => void;
   /** 文献库：选中一条、看待确认的补全 */
   openLibrary: (r: LibRequest) => void;
   openItem: (id: number) => void;
@@ -76,14 +80,15 @@ export function useNav(): Nav {
   return n;
 }
 
-// 技能各做什么写在 docs/requirements.md，不上界面（decisions/0052）
+// 技能各做什么写在 docs/requirements.md，不上界面（decisions/0052）。/调查 是读进技能 research:survey（Composer 的 HEADS，0069 §1）
 export const SKILLS: { id: SkillId; cmd: string; name: string }[] = [
-  { id: "research", cmd: "/调查", name: "事实调查" },
   { id: "concept", cmd: "/概念", name: "概念研究" },
   { id: "format", cmd: "/排版", name: "排版" },
 ];
 
-export const skillName = (id: SkillId | null | undefined) => SKILLS.find((s) => s.id === id)?.name ?? "对话";
+/** 对话头上的技能名；research 只剩旧的事实调查对话 */
+const SKILL_NAME: Record<SkillId, string> = { research: "调查", concept: "概念研究", format: "排版" };
+export const skillName = (id: SkillId | null | undefined) => (id ? SKILL_NAME[id] : "对话");
 
 /** 四个轮着用的颜色：角色头像的底色（R1：Pith 海蓝、伴读金、审稿人绯红、编辑珊瑚）、项目类型的圆点（Code、Work、Research） */
 export const TONES = ["var(--color-accent)", "var(--color-gold)", "var(--color-second)", "var(--color-coral)"];

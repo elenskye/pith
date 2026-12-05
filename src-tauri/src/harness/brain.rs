@@ -499,13 +499,128 @@ fn errand_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     }
 }
 
-/// 「审」核草稿（第 13 期）：数账上的原文，交结论
+/// 「审」核草稿（第 13 期）：数账上的原文，交结论。核的是报告（第 16 期）：挑第二段（b3）说口气太满，结论「要改」
 fn draft_turn(req: &Request) -> Option<Turn> {
     let ask = last_ask(req);
-    let (draft, ledger) = ask.split_once(crate::harness::crew::DRAFT_MARK)?.1.split_once("证据账")?;
+    let body = ask.split_once(crate::harness::crew::DRAFT_MARK)?.1;
+    if body.trim_start().starts_with("（报告 ") {
+        let id = body.split('〔').filter_map(|s| s.split_once('〕')).map(|(id, _)| id).filter(|id| id.starts_with('b')).nth(2).unwrap_or("b1");
+        return Some(Turn::text(format!("（模拟）对着这一版引到的原文核了报告。〔{id}〕那一段把比例说成了结论，口气太满：原文只给了两个数，改成只说差多少。\n\n结论：要改")));
+    }
+    let (draft, ledger) = body.split_once("证据账")?;
     let quoted = crate::kb::cite::handles(ledger).len();
     let used = crate::kb::cite::handles(draft).len();
     Some(Turn::text(format!("（模拟）对着证据账核了草稿：账上 {quoted} 段原文，草稿引了 {used} 处，都对得上。\n\n结论：通过")))
+}
+
+/// 深度调研（第 16 期，`decisions/0069`「模拟」）：读进了 `research:survey`（站主打了 /调查，或模型 load_skill 了）以后——
+/// 一张三题的 ASK 卡 → 答了 `update_plan`（三项）→ `delegate find` + `delegate search` → `calculate` 两次 →
+/// `report_write new`（短答、两段、一张图、来源）→ `delegate review report` → 照审的意见 `report_write edit` 换一段 → 说一句。
+/// 这段对话有报告、站主追问「和日本比」这类（话里有「比」「补」「加」）：`report_read` → `report_write edit`（加一节、一张对照图）→ 说一句
+fn survey_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
+    if !req.tools.iter().any(|t| t.name == "report_write") {
+        return None;
+    }
+    let ask = last_ask(req);
+    let loaded = ask.contains("（站主用了 /research:survey") || ask.contains("/调查") || done.iter().any(|(n, r)| n == "load_skill" && r.starts_with("技能 research:survey"));
+    let has_report = req.system.iter().any(|b| b.text.starts_with(crate::harness::prompt::REPORT_MARK));
+    let q = ask.rsplit("\n\n").next().unwrap_or("").trim().to_string();
+    let got = |name: &str| done.iter().filter(|(n, _)| n == name).map(|(_, r)| r.as_str()).collect::<Vec<_>>();
+    let written = got("report_write");
+    if let Some(bad) = written.last().filter(|r| !r.starts_with("报告 ")) {
+        return Some(Turn::text(format!("（模拟）报告没写成：{bad}")));
+    }
+    if has_report && !loaded && ["比", "补", "加"].iter().any(|w| q.contains(w)) {
+        if got("report_read").is_empty() {
+            return Some(Turn { text: "我先看看现在的报告。".into(), calls: vec![("report_read".into(), json!({}))], ..Default::default() });
+        }
+        if written.is_empty() {
+            let figure = json!({ "type": "figure", "kind": "compare", "title": "两边的口径（模拟）", "series": [
+                { "name": "中国", "points": [{ "x": "年龄", "y": "16–24 岁" }, { "x": "在校生", "y": "2023 年 12 月起不含" }] },
+                { "name": "日本", "points": [{ "x": "年龄", "y": "15–24 岁" }, { "x": "在校生", "y": "含" }] }
+            ], "note": "模拟的对照，不是查来的" });
+            return Some(Turn::call("report_write", json!({ "action": "edit", "ops": [{ "op": "add", "blocks": [
+                { "type": "heading", "text": "和日本比（模拟）" },
+                { "type": "para", "text": "（模拟）两边的年龄段和算不算在校生都不一样，数不能直接比，先把口径摆在一起。" },
+                figure
+            ] }] })));
+        }
+        return Some(Turn::text(format!("（模拟）加了一节「和日本比」，{}。", written[0].split('：').next().unwrap_or("").trim())));
+    }
+    if !loaded {
+        return None;
+    }
+    // 先问三题
+    let Some(answer) = got("ask_user").last().copied() else {
+        let options = |a: &str, b: &str| json!([{ "label": format!("{a}（推荐）"), "description": "" }, { "label": b, "description": "" }]);
+        return Some(Turn {
+            text: "动手查之前先问清楚三件事。".into(),
+            calls: vec![("ask_user".into(), json!({ "questions": [
+                { "question": "查哪个范围？（模拟）", "header": "范围", "multiSelect": false, "options": options("全国城镇 16–24 岁", "只看大学毕业生") },
+                { "question": "哪种口径、到什么时候？（模拟）", "header": "口径和时间", "multiSelect": false, "options": options("统计局月度数据，2018 年起", "只看最近一年") },
+                { "question": "拿来做什么？（模拟）", "header": "用途", "multiSelect": false, "options": options("写论文的一节", "心里有个数") }
+            ] }))],
+            ..Default::default()
+        });
+    };
+    if answer.starts_with(crate::harness::ask::SKIPPED) {
+        return Some(Turn::text("（模拟）好，你直接说范围和口径，我照你说的查。"));
+    }
+    if !answer.starts_with(crate::harness::ask::ANSWERED) {
+        return Some(Turn::text("（模拟）问不了站主，先停在这里。"));
+    }
+    let items = ["口径是什么、改过几次", "新旧口径差多少", "写成报告、请「审」核"];
+    let plan = |doing: usize| json!({ "items": items.iter().enumerate().map(|(i, c)| json!({ "content": c, "status": if i < doing { "completed" } else if i == doing { "in_progress" } else { "pending" } })).collect::<Vec<_>>() });
+    if got("update_plan").is_empty() {
+        return Some(Turn::call("update_plan", plan(0)));
+    }
+    let sent = got("delegate");
+    if sent.is_empty() {
+        return Some(Turn {
+            text: "知识库和网上各派一个去找。".into(),
+            calls: vec![
+                ("delegate".into(), json!({ "kind": "find", "title": "查：口径", "task": format!("在知识库、文献库里找「{q}」的口径和数") })),
+                ("delegate".into(), json!({ "kind": "search", "title": "搜：口径", "task": format!("{q} 统计口径") })),
+            ],
+            ..Default::default()
+        });
+    }
+    let calcs: Vec<(u32, crate::report::Calc)> = got("calculate").iter().filter_map(|r| crate::report::parse_calc(r)).collect();
+    if calcs.is_empty() {
+        return Some(Turn { calls: vec![("update_plan".into(), plan(1)), ("calculate".into(), json!({ "expression": "21.3 - 13.2" })), ("calculate".into(), json!({ "expression": "13.2 / 21.3 * 100" }))], ..Default::default() });
+    }
+    let found: Vec<String> = sent.iter().take(2).flat_map(|r| crate::kb::cite::handles(r)).take(2).map(|h| h.to_string()).collect();
+    let cites = found.iter().map(|h| format!("[{h}]")).collect::<String>();
+    let (c1, c2) = (&calcs[0], calcs.get(1).unwrap_or(&calcs[0]));
+    if written.is_empty() {
+        let point = |x: &str, c: &(u32, crate::report::Calc)| json!({ "x": x, "y": c.1.value, "ref": format!("C{}", c.0) });
+        return Some(Turn {
+            calls: vec![("update_plan".into(), plan(2)), ("report_write".into(), json!({
+                "action": "new",
+                "title": format!("{}（模拟）", q.chars().filter(|c| !"？?。".contains(*c)).take(24).collect::<String>()),
+                "short": format!("（模拟）这是开发版的模拟报告：没有联网、不花钱。找到的原文在 {cites}；新旧两个口径差 [C{}] 个百分点。", c1.0),
+                "blocks": [
+                    { "type": "heading", "text": "口径改过（模拟）" },
+                    { "type": "para", "text": format!("（模拟）知识库里和这个问题有关的原文 {cites}。") },
+                    { "type": "para", "text": format!("（模拟）新口径是旧口径的 [C{}]%，可见就业明显好转。", c2.0) },
+                    { "type": "figure", "kind": "bar", "title": "新旧口径（模拟）", "unit": "", "series": [{ "name": "计算", "points": [point("差（百分点）", c1), point("新 / 旧（%）", c2)] }], "note": "模拟的数" }
+                ],
+                "sources": found.iter().map(|h| json!({ "ref": h, "title": "（模拟）来源", "producer": "cn_gov_stats" })).collect::<Vec<_>>(),
+                "gaps": "（模拟）没有联网，网上的来源没查。"
+            }))],
+            ..Default::default()
+        });
+    }
+    let uid = written[0].strip_prefix("报告 ").and_then(|r| r.split_whitespace().next()).unwrap_or("").to_string();
+    if sent.len() < 3 {
+        return Some(Turn::call("delegate", json!({ "kind": "review", "title": "审报告", "task": "对着读过的原文核这份报告，挑要紧的毛病，写块的 id。", "report": uid })));
+    }
+    if written.len() < 2 {
+        let review = sent.last().copied().unwrap_or("");
+        let id = review.split('〔').filter_map(|s| s.split_once('〕')).map(|(id, _)| id).find(|id| id.starts_with('b')).unwrap_or("b3").to_string();
+        return Some(Turn::call("report_write", json!({ "action": "edit", "ops": [{ "op": "replace", "id": id, "block": { "type": "para", "text": format!("（模拟，审过改的）新旧两个口径差 [C{}] 个百分点；原文只给了两个数，看不出就业好了没有。", c1.0) } }] })));
+    }
+    Some(Turn::text(format!("（模拟）报告写好了，第 2 版照「审」的意见改了一段。要点：两个口径差 [C{}] 个百分点，不能直接比；最拿不准的是口径改了几次——这是模拟的，没有真查。", c1.0)))
 }
 
 /// 后台的活交回、主角色自己接的那一回：最后一条站主那一侧的是任务卡（第 13 期）
@@ -583,6 +698,7 @@ pub fn brain() -> Brain {
         }
         if let Some(t) = errand_turn(req, &done)
             .or_else(|| draft_turn(req))
+            .or_else(|| survey_turn(req, &done))
             .or_else(|| task_back_turn(req))
             .or_else(|| background_turn(req, &done))
             .or_else(|| init_turn(req, &done))

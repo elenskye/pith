@@ -66,6 +66,34 @@ export const tokens = {
       "light": "#ffd09c",
       "dark": "#7a5c33"
     },
+    "chart-1": {
+      "light": "#06899d",
+      "dark": "#84eef9"
+    },
+    "chart-2": {
+      "light": "#aa3606",
+      "dark": "#fea06e"
+    },
+    "chart-3": {
+      "light": "#4256a6",
+      "dark": "#acb8fe"
+    },
+    "chart-4": {
+      "light": "#a77612",
+      "dark": "#fdd583"
+    },
+    "chart-5": {
+      "light": "#770a4d",
+      "dark": "#f0afc2"
+    },
+    "chart-grid": {
+      "light": "#e3e3e0",
+      "dark": "#36342f"
+    },
+    "chart-axis": {
+      "light": "#6b6865",
+      "dark": "#c4c0b8"
+    },
     "app-ink": {
       "light": "#2b2a27",
       "dark": "#2b2a27"
@@ -309,6 +337,34 @@ export const tokens = {
           "light": "#ffd09c",
           "dark": "#7a5c33"
         },
+        "chart-1": {
+          "light": "#06899d",
+          "dark": "#84eef9"
+        },
+        "chart-2": {
+          "light": "#aa3606",
+          "dark": "#fea06e"
+        },
+        "chart-3": {
+          "light": "#4256a6",
+          "dark": "#acb8fe"
+        },
+        "chart-4": {
+          "light": "#a77612",
+          "dark": "#fdd583"
+        },
+        "chart-5": {
+          "light": "#770a4d",
+          "dark": "#f0afc2"
+        },
+        "chart-grid": {
+          "light": "#e3e3e0",
+          "dark": "#36342f"
+        },
+        "chart-axis": {
+          "light": "#6b6865",
+          "dark": "#c4c0b8"
+        },
         "app-ink": {
           "light": "#2b2a27",
           "dark": "#2b2a27"
@@ -390,6 +446,34 @@ export const tokens = {
         "gold": {
           "light": "#f0d3a4",
           "dark": "#6a5230"
+        },
+        "chart-1": {
+          "light": "#ab5819",
+          "dark": "#f7be83"
+        },
+        "chart-2": {
+          "light": "#264a8e",
+          "dark": "#88bcf6"
+        },
+        "chart-3": {
+          "light": "#1a8279",
+          "dark": "#99f7da"
+        },
+        "chart-4": {
+          "light": "#7f1e30",
+          "dark": "#fb9bb9"
+        },
+        "chart-5": {
+          "light": "#8455be",
+          "dark": "#f1cbfe"
+        },
+        "chart-grid": {
+          "light": "#dde1e6",
+          "dark": "#2d3239"
+        },
+        "chart-axis": {
+          "light": "#58606b",
+          "dark": "#b6bdc7"
         },
         "app-ink": {
           "light": "#22272e",

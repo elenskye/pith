@@ -5,7 +5,6 @@
 
 use serde::Serialize;
 
-use crate::conclude::fact_number;
 use crate::diff::{self, Diff};
 use crate::model::{Calc, Conclusion, Dimension, Fact, Run, SearchRecord, Source, Status, Step, SubQuestion};
 use crate::trust::{Tier, first_out_of_order};
@@ -112,6 +111,11 @@ fn tier_rank(t: Option<Tier>) -> u8 {
         Some(Tier::Low) => 2,
         None => 3,
     }
+}
+
+/// F12 → 12（排序用）
+pub fn fact_number(id: &str) -> u32 {
+    id.trim_start_matches(|c: char| c.is_ascii_alphabetic()).parse().unwrap_or(u32::MAX)
 }
 
 pub fn build(run: &Run, previous: Option<&Run>) -> Report {

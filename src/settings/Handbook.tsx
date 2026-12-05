@@ -22,6 +22,7 @@ import {
   Lock,
   MessageCircleQuestionMark,
   Quote,
+  RotateCcw,
   Sheet,
   SlidersHorizontal,
   Sparkles,
@@ -32,13 +33,14 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import { api, type Handbook as HandbookData, type HandbookCrew, type HandbookRole, type HandbookSkill, type HandbookStation, type LoopUse, type Role } from "@/shared/ipc";
+import { api, type Handbook as HandbookData, type HandbookCrew, type HandbookRole, type HandbookSkill, type HandbookStation, type LoopUse, type ReportTier, type Role, type TrustRow } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { Avatar, CrewAvatar } from "@/shared/marks";
 import { useNav } from "@/app/nav";
 import { PresetPicker } from "@/chat/PresetPicker";
 import { PermSettings } from "@/settings/PermSettings";
 import { VIEW, groupSkills, layout, linked, skillKey, type NodeKey } from "@/settings/handbookMap";
+import { TIER_NAME, TIERS } from "@/report/text";
 import "@/styles/st-agent.css";
 
 // ---------- 图标：工具照名字的前缀，功能照 id ----------
@@ -457,6 +459,7 @@ function SkillCard({ s, open, onOpen, onOpenKey }: { s: HandbookSkill; open: boo
           </button>
         </>
       )}
+      {s.plugin === "research" && <TrustList />}
     </div>
   );
 }
@@ -482,6 +485,62 @@ function SkillEditor({ body, onSave }: { body: string; onSave: (b: string) => Pr
       <button className="pith-button pith-sweep" onClick={() => void save()} disabled={busy || draft === body}>
         存好
       </button>
+    </div>
+  );
+}
+
+// ---------- 「调查」卡上的可信度名单（2.0.0 第 16 期，decisions/0069）：一类来源一行，三颗点选档（高 中 低），点一下就存；
+// 改过的那行后面一个小钮改回默认。名单存在设置 research.settings 的 trust，source_rank、报告的来源照它排 ----------
+
+function TrustList() {
+  const qc = useQueryClient();
+  const { notify } = useUi();
+  const rows = useQuery({ queryKey: ["researchTrust"], queryFn: api.researchTrust, staleTime: 0 });
+  const set = async (r: TrustRow, tier: ReportTier | null) => {
+    const next = tier ?? r.default;
+    if (next === r.tier) return;
+    qc.setQueryData<TrustRow[]>(["researchTrust"], (all) => all?.map((x) => (x.producer === r.producer ? { ...x, tier: next } : x)));
+    try {
+      const got = await api.researchTrustSet(r.producer, tier === r.default ? null : tier);
+      if (Array.isArray(got)) qc.setQueryData(["researchTrust"], got);
+      else void qc.invalidateQueries({ queryKey: ["researchTrust"] });
+    } catch (e) {
+      notify(String(e), "error");
+      void qc.invalidateQueries({ queryKey: ["researchTrust"] });
+    }
+  };
+  if (rows.isLoading)
+    return (
+      <p className="st-empty trust">
+        <LoaderCircle size={14} className="st-spin" />
+      </p>
+    );
+  if (rows.error) return <p className="st-err trust selectable">{String(rows.error)}</p>;
+  return (
+    <div className="perm trust" role="group" aria-label="可信度">
+      <div className="perm-head" aria-hidden="true">
+        <span />
+        {TIERS.map((t) => (
+          <span key={t}>{TIER_NAME[t]}</span>
+        ))}
+      </div>
+      {(rows.data ?? []).map((r) => (
+        <div key={r.producer} className="perm-row" role="radiogroup" aria-label={r.label}>
+          <span className="perm-label" title={r.hint}>
+            {r.label}
+            {r.tier !== r.default && (
+              <button className="trust-reset" aria-label="改回默认" title={`默认 ${TIER_NAME[r.default]}`} onClick={() => void set(r, null)}>
+                <RotateCcw size={12} />
+              </button>
+            )}
+          </span>
+          {TIERS.map((t) => (
+            <span key={t} className="perm-cell">
+              <button role="radio" aria-checked={r.tier === t} aria-label={TIER_NAME[t]} title={TIER_NAME[t]} className={`perm-dot ${r.tier === t ? "is-on" : ""}`} onClick={() => void set(r, t)} />
+            </span>
+          ))}
+        </div>
+      ))}
     </div>
   );
 }

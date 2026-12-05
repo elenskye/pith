@@ -1,0 +1,1607 @@
+{
+  "uid": "RUN2",
+  "question": "2022–2024 年示例市 16–24 岁青年的就业情况怎么样？和样本市比呢？",
+  "seq": 2,
+  "previous": "RUN1",
+  "createdAt": "2026-11-12T09:00:00.000Z",
+  "updatedAt": "2026-11-12T09:00:00.000Z",
+  "finishedAt": "2026-11-12T09:00:00.000Z",
+  "stage": "report",
+  "status": "done",
+  "error": null,
+  "mock": true,
+  "config": {
+    "planner": {
+      "provider": "mock",
+      "model": "mock-planner"
+    },
+    "worker": {
+      "provider": "mock",
+      "model": "mock-worker"
+    },
+    "searchEngine": "mock",
+    "trust": {
+      "tiers": {
+        "intl_org": "high",
+        "foreign_gov_stats": "high",
+        "academic": "high",
+        "independent_survey": "medium",
+        "platform_data": "medium",
+        "industry_report": "medium",
+        "commercial_media": "medium",
+        "cn_gov_stats": "low",
+        "cn_state_media": "low",
+        "self_media": "low",
+        "unknown": "low"
+      }
+    },
+    "limits": {
+      "subQuestions": 12,
+      "queriesPerSubQuestion": 3,
+      "resultsPerQuery": 5,
+      "sources": 40,
+      "chunkChars": 20000,
+      "chunksPerSource": 3
+    }
+  },
+  "plan": {
+    "summary": "先看示例市官方口径的青年失业率、工资和求人倍率，再用独立调查和招聘平台的数据对照，最后和样本市比较。官方数字与其他来源的口径不同，比较时分开写。",
+    "subQuestions": [
+      {
+        "id": "Q1",
+        "text": "示例市 16–24 岁青年的调查失业率近几年是多少？",
+        "metric": "16–24 岁城镇青年调查失业率",
+        "definition": "城镇调查失业率，不含在校学生",
+        "population": "16–24 岁城镇青年",
+        "region": "示例市",
+        "period": "2022–2024 年",
+        "angle": "official",
+        "sourceTypes": [
+          "统计局公报",
+          "统计年鉴表格",
+          "官方媒体"
+        ],
+        "queries": [
+          "示例市 青年失业率 统计公报",
+          "示例市 16-24岁 调查失业率"
+        ],
+        "enabled": true
+      },
+      {
+        "id": "Q2",
+        "text": "示例市城镇单位就业人员的平均工资是多少（非私营、私营）？",
+        "metric": "城镇单位就业人员年平均工资",
+        "definition": "分非私营单位、私营单位",
+        "population": "城镇单位就业人员",
+        "region": "示例市",
+        "period": "2024 年",
+        "angle": "official",
+        "sourceTypes": [
+          "统计局公报"
+        ],
+        "queries": [
+          "示例市 2024 平均工资 非私营 私营"
+        ],
+        "enabled": true
+      },
+      {
+        "id": "Q3",
+        "text": "示例市的求人倍率是多少？",
+        "metric": "求人倍率",
+        "definition": "公共就业服务机构的岗位数与求职人数之比",
+        "population": "",
+        "region": "示例市",
+        "period": "2022–2024 年",
+        "angle": "official",
+        "sourceTypes": [
+          "人社部门数据"
+        ],
+        "queries": [
+          "示例市 求人倍率"
+        ],
+        "enabled": true
+      },
+      {
+        "id": "Q4",
+        "text": "独立调查或学术研究估计的示例市青年失业率是多少？",
+        "metric": "青年失业率（独立估计）",
+        "definition": "看各自的口径，例如是否包含放弃找工作的人",
+        "population": "16–24 岁青年",
+        "region": "示例市",
+        "period": "2024 年",
+        "angle": "alternative",
+        "sourceTypes": [
+          "高校与研究机构的调查",
+          "独立调查机构"
+        ],
+        "queries": [
+          "示例市 青年就业调查 大学"
+        ],
+        "enabled": true
+      },
+      {
+        "id": "Q5",
+        "text": "招聘平台上示例市的岗位数和招聘薪资是多少？",
+        "metric": "新发布岗位数、平均招聘月薪",
+        "definition": "平台自己的业务数据",
+        "population": "",
+        "region": "示例市",
+        "period": "2024 年",
+        "angle": "alternative",
+        "sourceTypes": [
+          "招聘平台数据"
+        ],
+        "queries": [
+          "示例招聘 示例市 岗位数 薪资"
+        ],
+        "enabled": true
+      },
+      {
+        "id": "Q6",
+        "text": "样本市同一口径的青年失业率是多少？",
+        "metric": "16–24 岁城镇青年调查失业率",
+        "definition": "城镇调查失业率",
+        "population": "16–24 岁城镇青年",
+        "region": "样本市",
+        "period": "2024 年",
+        "angle": "official",
+        "sourceTypes": [
+          "统计局公报"
+        ],
+        "queries": [
+          "样本市 青年失业率 2024"
+        ],
+        "enabled": true
+      }
+    ],
+    "dimensions": [
+      {
+        "name": "独立调查与学术估计",
+        "why": "口径由研究者自己定，可以检验官方调查失业率是否偏低",
+        "sources": "高校、研究机构的抽样调查"
+      },
+      {
+        "name": "招聘平台的岗位数与薪资",
+        "why": "反映企业实际的招聘需求和开价，不依赖登记或调查口径",
+        "sources": "招聘平台发布的季度数据"
+      },
+      {
+        "name": "社保参保人数",
+        "why": "反映有正式劳动关系的就业规模，可以和就业人员总数对照",
+        "sources": "人社部门、社保基金年报"
+      }
+    ],
+    "caveats": [
+      "城镇调查失业率不含在校学生，独立调查的宽口径把放弃找工作的人也算作失业，两者不能直接比大小。",
+      "招聘平台的数据只覆盖在该平台招聘的企业。",
+      "不同城市的统计公报发布时间不同，比较时要看是不是同一年。"
+    ],
+    "problems": []
+  },
+  "searches": [
+    {
+      "subQuestion": "Q1",
+      "query": "示例市 青年失业率 统计公报",
+      "engine": "mock",
+      "hits": [
+        {
+          "url": "https://fixture.example.invalid/stats/bulletin-2024.html",
+          "title": "示例市 2024 年国民经济和社会发展统计公报",
+          "snippet": "（合成的搜索结果）示例市 2024 年国民经济和社会发展统计公报",
+          "published": null
+        },
+        {
+          "url": "https://fixture.example.invalid/news/daily-relay.html",
+          "title": "示例市青年就业形势总体稳定",
+          "snippet": "（合成的搜索结果）示例市青年就业形势总体稳定",
+          "published": null
+        },
+        {
+          "url": "https://fixture.example.invalid/stats/h1-2025.html",
+          "title": "2025 年上半年示例市就业情况",
+          "snippet": "（合成的搜索结果）2025 年上半年示例市就业情况",
+          "published": null
+        },
+        {
+          "url": "https://fixture.example.invalid/stats/report-2023-missing.html",
+          "title": "示例市 2023 年统计公报",
+          "snippet": "（合成的搜索结果）示例市 2023 年统计公报",
+          "published": null
+        }
+      ],
+      "error": null,
+      "at": "2026-11-12T09:00:00.000Z"
+    },
+    {
+      "subQuestion": "Q1",
+      "query": "示例市 16-24岁 调查失业率",
+      "engine": "mock",
+      "hits": [
+        {
+          "url": "https://fixture.example.invalid/stats/labour-table.csv",
+          "title": "表 3 示例市劳动力市场主要指标",
+          "snippet": "（合成的搜索结果）表 3 示例市劳动力市场主要指标",
+          "published": null
+        },
+        {
+          "url": "https://fixture.example.invalid/stats/bulletin-2024.html",
+          "title": "示例市 2024 年国民经济和社会发展统计公报",
+          "snippet": "（合成的搜索结果）示例市 2024 年国民经济和社会发展统计公报",
+          "published": null
+        }
+      ],
+      "error": null,
+      "at": "2026-11-12T09:00:00.000Z"
+    },
+    {
+      "subQuestion": "Q2",
+      "query": "示例市 2024 平均工资 非私营 私营",
+      "engine": "mock",
+      "hits": [
+        {
+          "url": "https://fixture.example.invalid/stats/bulletin-2024.html",
+          "title": "示例市 2024 年国民经济和社会发展统计公报",
+          "snippet": "（合成的搜索结果）示例市 2024 年国民经济和社会发展统计公报",
+          "published": null
+        },
+        {
+          "url": "https://fixture.example.invalid/scan/yearbook-scan.pdf",
+          "title": "示例市统计年鉴（扫描件）",
+          "snippet": "（合成的搜索结果）示例市统计年鉴（扫描件）",
+          "published": null
+        }
+      ],
+      "error": null,
+      "at": "2026-11-12T09:00:00.000Z"
+    },
+    {
+      "subQuestion": "Q3",
+      "query": "示例市 求人倍率",
+      "engine": "mock",
+      "hits": [
+        {
+          "url": "https://fixture.example.invalid/stats/labour-table.csv",
+          "title": "表 3 示例市劳动力市场主要指标",
+          "snippet": "（合成的搜索结果）表 3 示例市劳动力市场主要指标",
+          "published": null
+        }
+      ],
+      "error": null,
+      "at": "2026-11-12T09:00:00.000Z"
+    },
+    {
+      "subQuestion": "Q4",
+      "query": "示例市 青年就业调查 大学",
+      "engine": "mock",
+      "hits": [
+        {
+          "url": "https://fixture.example.invalid/survey/youth-survey-2024.pdf",
+          "title": "示例市青年就业调查报告（2024）",
+          "snippet": "（合成的搜索结果）示例市青年就业调查报告（2024）",
+          "published": null
+        }
+      ],
+      "error": null,
+      "at": "2026-11-12T09:00:00.000Z"
+    },
+    {
+      "subQuestion": "Q5",
+      "query": "示例招聘 示例市 岗位数 薪资",
+      "engine": "mock",
+      "hits": [
+        {
+          "url": "https://fixture.example.invalid/platform/platform-2024q4.xlsx",
+          "title": "示例招聘平台 2024 年第四季度岗位数据",
+          "snippet": "（合成的搜索结果）示例招聘平台 2024 年第四季度岗位数据",
+          "published": null
+        }
+      ],
+      "error": null,
+      "at": "2026-11-12T09:00:00.000Z"
+    },
+    {
+      "subQuestion": "Q6",
+      "query": "样本市 青年失业率 2024",
+      "engine": "mock",
+      "hits": [
+        {
+          "url": "https://fixture.example.invalid/stats/sample-city-2024.html",
+          "title": "样本市 2024 年国民经济和社会发展统计公报",
+          "snippet": "（合成的搜索结果）样本市 2024 年国民经济和社会发展统计公报",
+          "published": null
+        }
+      ],
+      "error": null,
+      "at": "2026-11-12T09:00:00.000Z"
+    }
+  ],
+  "sources": [
+    {
+      "id": "S1",
+      "url": "https://fixture.example.invalid/stats/bulletin-2024.html",
+      "origin": "search",
+      "subQuestions": [
+        "Q1",
+        "Q2"
+      ],
+      "title": "示例市 2024 年国民经济和社会发展统计公报",
+      "finalUrl": "https://fixture.example.invalid/stats/bulletin-2024.html",
+      "fetchedAt": "2026-11-12T09:00:00",
+      "sha256": "58449964add4e1c358449964add4e1c358449964add4e1c358449964add4e1c3",
+      "kind": "html",
+      "contentType": null,
+      "ext": "html",
+      "bytes": 660,
+      "textChars": 280,
+      "fetchError": null,
+      "fetchedVia": null,
+      "textError": null,
+      "extracted": true,
+      "readChars": 280,
+      "truncated": false,
+      "extractError": null,
+      "publisher": "示例市统计局",
+      "published": "2025 年 9 月 1 日修订",
+      "tier": "low",
+      "itemId": null
+    },
+    {
+      "id": "S2",
+      "url": "https://fixture.example.invalid/stats/labour-table.csv",
+      "origin": "search",
+      "subQuestions": [
+        "Q3",
+        "Q1"
+      ],
+      "title": "表 3 示例市劳动力市场主要指标",
+      "finalUrl": "https://fixture.example.invalid/stats/labour-table.csv",
+      "fetchedAt": "2026-11-12T09:00:00",
+      "sha256": "9e5a3ef962abb61b9e5a3ef962abb61b9e5a3ef962abb61b9e5a3ef962abb61b",
+      "kind": "csv",
+      "contentType": null,
+      "ext": "csv",
+      "bytes": 219,
+      "textChars": 111,
+      "fetchError": null,
+      "fetchedVia": null,
+      "textError": null,
+      "extracted": true,
+      "readChars": 111,
+      "truncated": false,
+      "extractError": null,
+      "publisher": "示例市统计局、示例市人力资源和社会保障局",
+      "published": "",
+      "tier": "low",
+      "itemId": null
+    },
+    {
+      "id": "S3",
+      "url": "https://fixture.example.invalid/survey/youth-survey-2024.pdf",
+      "origin": "search",
+      "subQuestions": [
+        "Q4"
+      ],
+      "title": "示例市青年就业调查报告（2024）",
+      "finalUrl": "https://fixture.example.invalid/survey/youth-survey-2024.pdf",
+      "fetchedAt": "2026-11-12T09:00:00",
+      "sha256": "94f2b52ecac6367794f2b52ecac6367794f2b52ecac6367794f2b52ecac63677",
+      "kind": "pdf",
+      "contentType": null,
+      "ext": "pdf",
+      "bytes": 353,
+      "textChars": 159,
+      "fetchError": null,
+      "fetchedVia": null,
+      "textError": null,
+      "extracted": true,
+      "readChars": 159,
+      "truncated": false,
+      "extractError": null,
+      "publisher": "示例大学劳动经济研究所",
+      "published": "2025 年 1 月",
+      "tier": "high",
+      "itemId": null
+    },
+    {
+      "id": "S4",
+      "url": "https://fixture.example.invalid/platform/platform-2024q4.xlsx",
+      "origin": "search",
+      "subQuestions": [
+        "Q5"
+      ],
+      "title": "示例招聘平台 2024 年第四季度岗位数据",
+      "finalUrl": "https://fixture.example.invalid/platform/platform-2024q4.xlsx",
+      "fetchedAt": "2026-11-12T09:00:00",
+      "sha256": "06c31ef3a1ee370006c31ef3a1ee370006c31ef3a1ee370006c31ef3a1ee3700",
+      "kind": "xlsx",
+      "contentType": null,
+      "ext": "xlsx",
+      "bytes": 194,
+      "textChars": 98,
+      "fetchError": null,
+      "fetchedVia": null,
+      "textError": null,
+      "extracted": true,
+      "readChars": 98,
+      "truncated": false,
+      "extractError": null,
+      "publisher": "示例招聘平台",
+      "published": "",
+      "tier": "medium",
+      "itemId": null
+    },
+    {
+      "id": "S5",
+      "url": "https://fixture.example.invalid/stats/sample-city-2024.html",
+      "origin": "search",
+      "subQuestions": [
+        "Q6"
+      ],
+      "title": "样本市 2024 年国民经济和社会发展统计公报",
+      "finalUrl": "https://fixture.example.invalid/stats/sample-city-2024.html",
+      "fetchedAt": "2026-11-12T09:00:00",
+      "sha256": "25f3c33d240ab4f325f3c33d240ab4f325f3c33d240ab4f325f3c33d240ab4f3",
+      "kind": "html",
+      "contentType": null,
+      "ext": "html",
+      "bytes": 247,
+      "textChars": 115,
+      "fetchError": null,
+      "fetchedVia": null,
+      "textError": null,
+      "extracted": true,
+      "readChars": 115,
+      "truncated": false,
+      "extractError": null,
+      "publisher": "样本市统计局",
+      "published": "2025 年 2 月 25 日",
+      "tier": "low",
+      "itemId": null
+    },
+    {
+      "id": "S6",
+      "url": "https://fixture.example.invalid/news/daily-relay.html",
+      "origin": "search",
+      "subQuestions": [
+        "Q1"
+      ],
+      "title": "示例市青年就业形势总体稳定",
+      "finalUrl": "https://fixture.example.invalid/news/daily-relay.html",
+      "fetchedAt": "2026-11-12T09:00:00",
+      "sha256": "5b40a634ac965dad5b40a634ac965dad5b40a634ac965dad5b40a634ac965dad",
+      "kind": "html",
+      "contentType": null,
+      "ext": "html",
+      "bytes": 323,
+      "textChars": 131,
+      "fetchError": null,
+      "fetchedVia": null,
+      "textError": null,
+      "extracted": true,
+      "readChars": 131,
+      "truncated": false,
+      "extractError": null,
+      "publisher": "示例日报",
+      "published": "2025 年 2 月 21 日",
+      "tier": "low",
+      "itemId": null
+    },
+    {
+      "id": "S7",
+      "url": "https://fixture.example.invalid/scan/yearbook-scan.pdf",
+      "origin": "search",
+      "subQuestions": [
+        "Q2"
+      ],
+      "title": "示例市统计年鉴（扫描件）",
+      "finalUrl": "https://fixture.example.invalid/scan/yearbook-scan.pdf",
+      "fetchedAt": "2026-11-12T09:00:00",
+      "sha256": "7729f9ba9134301b7729f9ba9134301b7729f9ba9134301b7729f9ba9134301b",
+      "kind": "pdf",
+      "contentType": "application/pdf",
+      "ext": "pdf",
+      "bytes": 20480,
+      "textChars": 0,
+      "fetchError": null,
+      "fetchedVia": null,
+      "textError": "取文字失败：PDF 里没有可以提取的文字（可能是扫描件）",
+      "extracted": false,
+      "readChars": 0,
+      "truncated": false,
+      "extractError": null,
+      "publisher": "",
+      "published": "",
+      "tier": null,
+      "itemId": null
+    },
+    {
+      "id": "S8",
+      "url": "https://fixture.example.invalid/stats/h1-2025.html",
+      "origin": "search",
+      "subQuestions": [
+        "Q1"
+      ],
+      "title": "2025 年上半年示例市就业情况",
+      "finalUrl": "https://fixture.example.invalid/stats/h1-2025.html",
+      "fetchedAt": "2026-11-12T09:00:00",
+      "sha256": "24892c54d407a72c24892c54d407a72c24892c54d407a72c24892c54d407a72c",
+      "kind": "html",
+      "contentType": null,
+      "ext": "html",
+      "bytes": 161,
+      "textChars": 79,
+      "fetchError": null,
+      "fetchedVia": null,
+      "textError": null,
+      "extracted": true,
+      "readChars": 79,
+      "truncated": false,
+      "extractError": null,
+      "publisher": "示例市统计局",
+      "published": "2025 年 7 月 18 日",
+      "tier": "low",
+      "itemId": null
+    },
+    {
+      "id": "S9",
+      "url": "https://fixture.example.invalid/stats/report-2023-missing.html",
+      "origin": "search",
+      "subQuestions": [
+        "Q1"
+      ],
+      "title": "示例市 2023 年统计公报",
+      "finalUrl": null,
+      "fetchedAt": null,
+      "sha256": null,
+      "kind": null,
+      "contentType": null,
+      "ext": null,
+      "bytes": 0,
+      "textChars": 0,
+      "fetchError": "服务器说没有这个网页（404）",
+      "fetchedVia": null,
+      "textError": null,
+      "extracted": false,
+      "readChars": 0,
+      "truncated": false,
+      "extractError": null,
+      "publisher": "",
+      "published": "",
+      "tier": null,
+      "itemId": null
+    }
+  ],
+  "facts": [
+    {
+      "id": "F1",
+      "source": "S1",
+      "subQuestion": "Q1",
+      "metric": "16–24 岁城镇青年调查失业率",
+      "value": "12.6",
+      "unit": "%",
+      "region": "示例市",
+      "population": "16–24 岁城镇青年",
+      "period": "2024 年",
+      "definition": "城镇调查失业率，不含在校学生；修订数",
+      "producer": "示例市统计局",
+      "producerKind": "cn_gov_stats",
+      "relayed": false,
+      "quote": "2024 年，全市 16–24 岁城镇青年调查失业率为 12.6%（修订数），比上年下降 0.8 个百分点。",
+      "unitQuote": "",
+      "check": {
+        "status": "verified",
+        "reason": null,
+        "span": {
+          "start": 97,
+          "end": 151
+        },
+        "occurrences": 1,
+        "parsed": {
+          "one": {
+            "number": "12.6",
+            "scale": 0,
+            "unit": "%",
+            "span": {
+              "start": 0,
+              "end": 4
+            }
+          }
+        }
+      },
+      "tier": "low"
+    },
+    {
+      "id": "F2",
+      "source": "S1",
+      "subQuestion": "Q2",
+      "metric": "城镇非私营单位就业人员年平均工资",
+      "value": "98,560",
+      "unit": "元",
+      "region": "示例市",
+      "population": "城镇非私营单位就业人员",
+      "period": "2024 年",
+      "definition": "",
+      "producer": "示例市统计局",
+      "producerKind": "cn_gov_stats",
+      "relayed": false,
+      "quote": "全年城镇非私营单位就业人员年平均工资为 98,560 元",
+      "unitQuote": "",
+      "check": {
+        "status": "verified",
+        "reason": null,
+        "span": {
+          "start": 153,
+          "end": 181
+        },
+        "occurrences": 1,
+        "parsed": {
+          "one": {
+            "number": "98560",
+            "scale": 0,
+            "unit": "元",
+            "span": {
+              "start": 0,
+              "end": 6
+            }
+          }
+        }
+      },
+      "tier": "low"
+    },
+    {
+      "id": "F3",
+      "source": "S1",
+      "subQuestion": "Q2",
+      "metric": "城镇私营单位就业人员年平均工资",
+      "value": "61,240",
+      "unit": "元",
+      "region": "示例市",
+      "population": "城镇私营单位就业人员",
+      "period": "2024 年",
+      "definition": "",
+      "producer": "示例市统计局",
+      "producerKind": "cn_gov_stats",
+      "relayed": false,
+      "quote": "城镇私营单位就业人员年平均工资为 61,240 元",
+      "unitQuote": "",
+      "check": {
+        "status": "verified",
+        "reason": null,
+        "span": {
+          "start": 182,
+          "end": 207
+        },
+        "occurrences": 1,
+        "parsed": {
+          "one": {
+            "number": "61240",
+            "scale": 0,
+            "unit": "元",
+            "span": {
+              "start": 0,
+              "end": 6
+            }
+          }
+        }
+      },
+      "tier": "low"
+    },
+    {
+      "id": "F4",
+      "source": "S2",
+      "subQuestion": "Q1",
+      "metric": "16–24 岁城镇青年调查失业率",
+      "value": "14.2",
+      "unit": "%",
+      "region": "示例市",
+      "population": "16–24 岁城镇青年",
+      "period": "2022 年",
+      "definition": "城镇调查失业率",
+      "producer": "示例市统计局",
+      "producerKind": "cn_gov_stats",
+      "relayed": false,
+      "quote": "2022\t14.2\t1.18",
+      "unitQuote": "16–24岁城镇青年调查失业率（%）",
+      "check": {
+        "status": "verified",
+        "reason": null,
+        "span": {
+          "start": 66,
+          "end": 80
+        },
+        "occurrences": 1,
+        "parsed": {
+          "one": {
+            "number": "14.2",
+            "scale": 0,
+            "unit": "%",
+            "span": {
+              "start": 0,
+              "end": 4
+            }
+          }
+        }
+      },
+      "tier": "low"
+    },
+    {
+      "id": "F5",
+      "source": "S2",
+      "subQuestion": "Q1",
+      "metric": "16–24 岁城镇青年调查失业率",
+      "value": "13.4",
+      "unit": "%",
+      "region": "示例市",
+      "population": "16–24 岁城镇青年",
+      "period": "2023 年",
+      "definition": "城镇调查失业率",
+      "producer": "示例市统计局",
+      "producerKind": "cn_gov_stats",
+      "relayed": false,
+      "quote": "2023\t13.4\t1.21",
+      "unitQuote": "16–24岁城镇青年调查失业率（%）",
+      "check": {
+        "status": "verified",
+        "reason": null,
+        "span": {
+          "start": 81,
+          "end": 95
+        },
+        "occurrences": 1,
+        "parsed": {
+          "one": {
+            "number": "13.4",
+            "scale": 0,
+            "unit": "%",
+            "span": {
+              "start": 0,
+              "end": 4
+            }
+          }
+        }
+      },
+      "tier": "low"
+    },
+    {
+      "id": "F6",
+      "source": "S2",
+      "subQuestion": "Q3",
+      "metric": "求人倍率",
+      "value": "1.25",
+      "unit": "",
+      "region": "示例市",
+      "population": "",
+      "period": "2024 年",
+      "definition": "",
+      "producer": "示例市人力资源和社会保障局",
+      "producerKind": "cn_gov_stats",
+      "relayed": false,
+      "quote": "2024\t12.3\t1.25",
+      "unitQuote": "",
+      "check": {
+        "status": "verified",
+        "reason": null,
+        "span": {
+          "start": 96,
+          "end": 110
+        },
+        "occurrences": 1,
+        "parsed": {
+          "one": {
+            "number": "1.25",
+            "scale": 0,
+            "unit": "",
+            "span": {
+              "start": 0,
+              "end": 4
+            }
+          }
+        }
+      },
+      "tier": "low"
+    },
+    {
+      "id": "F7",
+      "source": "S3",
+      "subQuestion": "Q4",
+      "metric": "青年失业率（独立估计）",
+      "value": "15.8",
+      "unit": "%",
+      "region": "示例市",
+      "population": "16–24 岁青年",
+      "period": "2024 年",
+      "definition": "宽口径：把已经放弃找工作的人也算作失业",
+      "producer": "示例大学劳动经济研究所",
+      "producerKind": "academic",
+      "relayed": false,
+      "quote": "按照把已经放弃找工作的人也算作失业的宽口径估计，2024 年示例市 16–24 岁青年失业率为 15.8%。",
+      "unitQuote": "",
+      "check": {
+        "status": "verified",
+        "reason": null,
+        "span": {
+          "start": 81,
+          "end": 135
+        },
+        "occurrences": 1,
+        "parsed": {
+          "one": {
+            "number": "15.8",
+            "scale": 0,
+            "unit": "%",
+            "span": {
+              "start": 0,
+              "end": 4
+            }
+          }
+        }
+      },
+      "tier": "high"
+    },
+    {
+      "id": "F8",
+      "source": "S3",
+      "subQuestion": "Q4",
+      "metric": "调查的有效样本量",
+      "value": "3,200",
+      "unit": "人",
+      "region": "示例市",
+      "population": "",
+      "period": "2024 年 10 月至 11 月",
+      "definition": "",
+      "producer": "示例大学劳动经济研究所",
+      "producerKind": "academic",
+      "relayed": false,
+      "quote": "本次调查于 2024 年 10 月至 11 月进行，有效样本 3,200 人。",
+      "unitQuote": "",
+      "check": {
+        "status": "verified",
+        "reason": null,
+        "span": {
+          "start": 41,
+          "end": 80
+        },
+        "occurrences": 1,
+        "parsed": {
+          "one": {
+            "number": "3200",
+            "scale": 0,
+            "unit": "人",
+            "span": {
+              "start": 0,
+              "end": 5
+            }
+          }
+        }
+      },
+      "tier": "high"
+    },
+    {
+      "id": "F9",
+      "source": "S4",
+      "subQuestion": "Q5",
+      "metric": "新发布岗位数",
+      "value": "48200",
+      "unit": "个",
+      "region": "示例市",
+      "population": "",
+      "period": "2024 年第四季度",
+      "definition": "平台自己的业务数据",
+      "producer": "示例招聘平台",
+      "producerKind": "platform_data",
+      "relayed": false,
+      "quote": "示例市\t2024Q4\t48200\t8520",
+      "unitQuote": "新发布岗位数（个）",
+      "check": {
+        "status": "verified",
+        "reason": null,
+        "span": {
+          "start": 54,
+          "end": 75
+        },
+        "occurrences": 1,
+        "parsed": {
+          "one": {
+            "number": "48200",
+            "scale": 0,
+            "unit": "个",
+            "span": {
+              "start": 0,
+              "end": 5
+            }
+          }
+        }
+      },
+      "tier": "medium"
+    },
+    {
+      "id": "F10",
+      "source": "S4",
+      "subQuestion": "Q5",
+      "metric": "平均招聘月薪",
+      "value": "8520",
+      "unit": "元",
+      "region": "示例市",
+      "population": "",
+      "period": "2024 年第四季度",
+      "definition": "平台自己的业务数据",
+      "producer": "示例招聘平台",
+      "producerKind": "platform_data",
+      "relayed": false,
+      "quote": "示例市\t2024Q4\t48200\t8520",
+      "unitQuote": "平均招聘月薪（元）",
+      "check": {
+        "status": "verified",
+        "reason": null,
+        "span": {
+          "start": 54,
+          "end": 75
+        },
+        "occurrences": 1,
+        "parsed": {
+          "one": {
+            "number": "8520",
+            "scale": 0,
+            "unit": "元",
+            "span": {
+              "start": 0,
+              "end": 4
+            }
+          }
+        }
+      },
+      "tier": "medium"
+    },
+    {
+      "id": "F11",
+      "source": "S5",
+      "subQuestion": "Q6",
+      "metric": "16–24 岁城镇青年调查失业率",
+      "value": "10.1",
+      "unit": "%",
+      "region": "样本市",
+      "population": "16–24 岁城镇青年",
+      "period": "2024 年",
+      "definition": "城镇调查失业率",
+      "producer": "样本市统计局",
+      "producerKind": "cn_gov_stats",
+      "relayed": false,
+      "quote": "2024 年，样本市 16–24 岁城镇青年调查失业率为 10.1%。",
+      "unitQuote": "",
+      "check": {
+        "status": "verified",
+        "reason": null,
+        "span": {
+          "start": 48,
+          "end": 83
+        },
+        "occurrences": 1,
+        "parsed": {
+          "one": {
+            "number": "10.1",
+            "scale": 0,
+            "unit": "%",
+            "span": {
+              "start": 0,
+              "end": 4
+            }
+          }
+        }
+      },
+      "tier": "low"
+    },
+    {
+      "id": "F12",
+      "source": "S6",
+      "subQuestion": "Q1",
+      "metric": "16–24 岁城镇青年调查失业率",
+      "value": "12.3",
+      "unit": "%",
+      "region": "示例市",
+      "population": "16–24 岁城镇青年",
+      "period": "2024 年",
+      "definition": "城镇调查失业率",
+      "producer": "示例市统计局",
+      "producerKind": "cn_gov_stats",
+      "relayed": true,
+      "quote": "记者从示例市统计局获悉，2024 年全市 16–24 岁城镇青年调查失业率为 12.3%",
+      "unitQuote": "",
+      "check": {
+        "status": "verified",
+        "reason": null,
+        "span": {
+          "start": 42,
+          "end": 86
+        },
+        "occurrences": 1,
+        "parsed": {
+          "one": {
+            "number": "12.3",
+            "scale": 0,
+            "unit": "%",
+            "span": {
+              "start": 0,
+              "end": 4
+            }
+          }
+        }
+      },
+      "tier": "low"
+    },
+    {
+      "id": "F13",
+      "source": "S8",
+      "subQuestion": "Q1",
+      "metric": "16–24 岁城镇青年调查失业率",
+      "value": "11.9",
+      "unit": "%",
+      "region": "示例市",
+      "population": "16–24 岁城镇青年",
+      "period": "2025 年上半年",
+      "definition": "城镇调查失业率",
+      "producer": "示例市统计局",
+      "producerKind": "cn_gov_stats",
+      "relayed": false,
+      "quote": "2025 年上半年，全市 16–24 岁城镇青年调查失业率为 11.9%。",
+      "unitQuote": "",
+      "check": {
+        "status": "verified",
+        "reason": null,
+        "span": {
+          "start": 41,
+          "end": 78
+        },
+        "occurrences": 1,
+        "parsed": {
+          "one": {
+            "number": "11.9",
+            "scale": 0,
+            "unit": "%",
+            "span": {
+              "start": 0,
+              "end": 4
+            }
+          }
+        }
+      },
+      "tier": "low"
+    }
+  ],
+  "calcs": [
+    {
+      "id": "C1",
+      "op": "diff",
+      "inputs": [
+        "F5",
+        "F1"
+      ],
+      "label": "官方青年失业率 2023 年比 2024 年高多少",
+      "decimals": 1,
+      "result": "0.8",
+      "shown": "0.8 个百分点",
+      "unit": "pp",
+      "steps": "13.4%（F5） − 12.6%（F1） = 0.8 个百分点",
+      "error": null
+    },
+    {
+      "id": "C2",
+      "op": "diff",
+      "inputs": [
+        "F7",
+        "F1"
+      ],
+      "label": "独立估计比官方数字高多少",
+      "decimals": 1,
+      "result": "3.2",
+      "shown": "3.2 个百分点",
+      "unit": "pp",
+      "steps": "15.8%（F7） − 12.6%（F1） = 3.2 个百分点",
+      "error": null
+    },
+    {
+      "id": "C3",
+      "op": "ratio",
+      "inputs": [
+        "F2",
+        "F3"
+      ],
+      "label": "非私营单位工资是私营单位的几倍",
+      "decimals": 2,
+      "result": "1.60940562",
+      "shown": "1.61倍",
+      "unit": "倍",
+      "steps": "98,560元（F2） ÷ 61,240元（F3） = 1.61倍",
+      "error": null
+    },
+    {
+      "id": "C4",
+      "op": "diff",
+      "inputs": [
+        "F1",
+        "F11"
+      ],
+      "label": "示例市比样本市高多少",
+      "decimals": 1,
+      "result": "2.5",
+      "shown": "2.5 个百分点",
+      "unit": "pp",
+      "steps": "12.6%（F1） − 10.1%（F11） = 2.5 个百分点",
+      "error": null
+    }
+  ],
+  "conclusions": [
+    {
+      "id": "K1",
+      "template": "按官方口径，示例市 16–24 岁城镇青年调查失业率 2024 年为 {F1}，比 2023 年的 {F5} 低 {C1}。数字由示例市统计局发布。",
+      "segments": [
+        {
+          "kind": "text",
+          "text": "按官方口径，示例市 16–24 岁城镇青年调查失业率 2024 年为 "
+        },
+        {
+          "kind": "fact",
+          "id": "F1",
+          "text": "12.6%"
+        },
+        {
+          "kind": "text",
+          "text": "，比 2023 年的 "
+        },
+        {
+          "kind": "fact",
+          "id": "F5",
+          "text": "13.4%"
+        },
+        {
+          "kind": "text",
+          "text": " 低 "
+        },
+        {
+          "kind": "calc",
+          "id": "C1",
+          "text": "0.8 个百分点"
+        },
+        {
+          "kind": "text",
+          "text": "。数字由示例市统计局发布。"
+        }
+      ],
+      "facts": [
+        "F1",
+        "F5"
+      ],
+      "calcs": [
+        "C1"
+      ],
+      "uncertainty": [
+        "low_trust_only"
+      ],
+      "note": "调查失业率不含在校学生",
+      "issues": []
+    },
+    {
+      "id": "K2",
+      "template": "独立调查给出的数字更高：示例大学劳动经济研究所按宽口径估计 2024 年为 {F7}，比官方数字高 {C2}。宽口径把放弃找工作的人也算作失业，两个数不能直接比大小。",
+      "segments": [
+        {
+          "kind": "text",
+          "text": "独立调查给出的数字更高：示例大学劳动经济研究所按宽口径估计 2024 年为 "
+        },
+        {
+          "kind": "fact",
+          "id": "F7",
+          "text": "15.8%"
+        },
+        {
+          "kind": "text",
+          "text": "，比官方数字高 "
+        },
+        {
+          "kind": "calc",
+          "id": "C2",
+          "text": "3.2 个百分点"
+        },
+        {
+          "kind": "text",
+          "text": "。宽口径把放弃找工作的人也算作失业，两个数不能直接比大小。"
+        }
+      ],
+      "facts": [
+        "F7",
+        "F1"
+      ],
+      "calcs": [
+        "C2"
+      ],
+      "uncertainty": [
+        "conflicting",
+        "unclear_definition"
+      ],
+      "note": "口径不同",
+      "issues": []
+    },
+    {
+      "id": "K3",
+      "template": "工资方面，2024 年示例市城镇非私营单位就业人员年平均工资为 {F2}，私营单位为 {F3}，前者是后者的 {C3}。",
+      "segments": [
+        {
+          "kind": "text",
+          "text": "工资方面，2024 年示例市城镇非私营单位就业人员年平均工资为 "
+        },
+        {
+          "kind": "fact",
+          "id": "F2",
+          "text": "98,560元"
+        },
+        {
+          "kind": "text",
+          "text": "，私营单位为 "
+        },
+        {
+          "kind": "fact",
+          "id": "F3",
+          "text": "61,240元"
+        },
+        {
+          "kind": "text",
+          "text": "，前者是后者的 "
+        },
+        {
+          "kind": "calc",
+          "id": "C3",
+          "text": "1.61倍"
+        },
+        {
+          "kind": "text",
+          "text": "。"
+        }
+      ],
+      "facts": [
+        "F2",
+        "F3"
+      ],
+      "calcs": [
+        "C3"
+      ],
+      "uncertainty": [
+        "low_trust_only"
+      ],
+      "note": "",
+      "issues": []
+    },
+    {
+      "id": "K4",
+      "template": "招聘平台的数据显示，2024 年第四季度示例市新发布岗位 {F9}，平均招聘月薪 {F10}。这是示例招聘平台自己的业务数据，只覆盖在该平台招聘的企业。",
+      "segments": [
+        {
+          "kind": "text",
+          "text": "招聘平台的数据显示，2024 年第四季度示例市新发布岗位 "
+        },
+        {
+          "kind": "fact",
+          "id": "F9",
+          "text": "48200个"
+        },
+        {
+          "kind": "text",
+          "text": "，平均招聘月薪 "
+        },
+        {
+          "kind": "fact",
+          "id": "F10",
+          "text": "8520元"
+        },
+        {
+          "kind": "text",
+          "text": "。这是示例招聘平台自己的业务数据，只覆盖在该平台招聘的企业。"
+        }
+      ],
+      "facts": [
+        "F9",
+        "F10"
+      ],
+      "calcs": [],
+      "uncertainty": [],
+      "note": "",
+      "issues": []
+    },
+    {
+      "id": "K5",
+      "template": "和样本市比，2024 年示例市的官方青年失业率高 {C4}（样本市为 {F11}）。",
+      "segments": [
+        {
+          "kind": "text",
+          "text": "和样本市比，2024 年示例市的官方青年失业率高 "
+        },
+        {
+          "kind": "calc",
+          "id": "C4",
+          "text": "2.5 个百分点"
+        },
+        {
+          "kind": "text",
+          "text": "（样本市为 "
+        },
+        {
+          "kind": "fact",
+          "id": "F11",
+          "text": "10.1%"
+        },
+        {
+          "kind": "text",
+          "text": "）。"
+        }
+      ],
+      "facts": [
+        "F1",
+        "F11"
+      ],
+      "calcs": [
+        "C4"
+      ],
+      "uncertainty": [
+        "low_trust_only"
+      ],
+      "note": "同为城镇调查失业率",
+      "issues": []
+    }
+  ],
+  "gaps": [
+    "没有找到示例市社保参保人数、灵活就业和平台就业的可靠数据。",
+    "2022 年以前和 2025 年全年的数据不在这次查到的来源里。"
+  ],
+  "steps": [
+    {
+      "kind": "search",
+      "label": "搜索「示例市 青年失业率 统计公报」",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "mock",
+      "model": "",
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "searches": 1,
+      "costUsd": 0.0,
+      "mock": true,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "search",
+      "label": "搜索「示例市 16-24岁 调查失业率」",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "mock",
+      "model": "",
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "searches": 1,
+      "costUsd": 0.0,
+      "mock": true,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "search",
+      "label": "搜索「示例市 2024 平均工资 非私营 私营」",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "mock",
+      "model": "",
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "searches": 1,
+      "costUsd": 0.0,
+      "mock": true,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "search",
+      "label": "搜索「示例市 求人倍率」",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "mock",
+      "model": "",
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "searches": 1,
+      "costUsd": 0.0,
+      "mock": true,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "search",
+      "label": "搜索「示例市 青年就业调查 大学」",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "mock",
+      "model": "",
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "searches": 1,
+      "costUsd": 0.0,
+      "mock": true,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "search",
+      "label": "搜索「示例招聘 示例市 岗位数 薪资」",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "mock",
+      "model": "",
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "searches": 1,
+      "costUsd": 0.0,
+      "mock": true,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "search",
+      "label": "搜索「样本市 青年失业率 2024」",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "mock",
+      "model": "",
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "searches": 1,
+      "costUsd": 0.0,
+      "mock": true,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "download",
+      "label": "下载 9 个来源：7 个可读，1 个下载失败，1 个取不出文字",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "",
+      "model": "",
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "searches": 0,
+      "costUsd": 0.0,
+      "mock": false,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "extract",
+      "label": "从 S1 摘证据",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "mock",
+      "model": "mock-worker",
+      "inputTokens": 2430,
+      "outputTokens": 1041,
+      "searches": 0,
+      "costUsd": 0.0,
+      "mock": true,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "extract",
+      "label": "从 S2 摘证据",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "mock",
+      "model": "mock-worker",
+      "inputTokens": 2252,
+      "outputTokens": 993,
+      "searches": 0,
+      "costUsd": 0.0,
+      "mock": true,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "extract",
+      "label": "从 S3 摘证据",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "mock",
+      "model": "mock-worker",
+      "inputTokens": 2307,
+      "outputTokens": 735,
+      "searches": 0,
+      "costUsd": 0.0,
+      "mock": true,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "extract",
+      "label": "从 S4 摘证据",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "mock",
+      "model": "mock-worker",
+      "inputTokens": 2251,
+      "outputTokens": 673,
+      "searches": 0,
+      "costUsd": 0.0,
+      "mock": true,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "extract",
+      "label": "从 S5 摘证据",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "mock",
+      "model": "mock-worker",
+      "inputTokens": 2268,
+      "outputTokens": 399,
+      "searches": 0,
+      "costUsd": 0.0,
+      "mock": true,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "extract",
+      "label": "从 S6 摘证据",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "mock",
+      "model": "mock-worker",
+      "inputTokens": 2268,
+      "outputTokens": 405,
+      "searches": 0,
+      "costUsd": 0.0,
+      "mock": true,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "extract",
+      "label": "从 S8 摘证据",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "mock",
+      "model": "mock-worker",
+      "inputTokens": 2216,
+      "outputTokens": 404,
+      "searches": 0,
+      "costUsd": 0.0,
+      "mock": true,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "verify",
+      "label": "核对 13 条事实：13 条核实，0 条没核上",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "",
+      "model": "",
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "searches": 0,
+      "costUsd": 0.0,
+      "mock": false,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "conclude",
+      "label": "写结论",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "mock",
+      "model": "mock-planner",
+      "inputTokens": 3276,
+      "outputTokens": 1211,
+      "searches": 0,
+      "costUsd": 0.0,
+      "mock": true,
+      "ok": true,
+      "note": null
+    },
+    {
+      "kind": "report",
+      "label": "生成报告",
+      "at": "2026-11-12T09:00:00.000Z",
+      "provider": "",
+      "model": "",
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "searches": 0,
+      "costUsd": 0.0,
+      "mock": false,
+      "ok": true,
+      "note": null
+    }
+  ]
+}

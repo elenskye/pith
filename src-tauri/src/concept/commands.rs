@@ -36,7 +36,7 @@ use crate::agent::usage::{self, Ledger, Prices};
 use crate::agent::{self as format_agent, AgentState};
 use crate::common::new_uid;
 use crate::research::anthropic;
-use crate::research::commands::ResearchState;
+use crate::research::keys::ResearchState;
 use crate::research::download::{Downloader, WithFallback};
 use crate::research::meter::{self, Logged, Meter};
 use crate::research::snapshot::Snapshots;
@@ -231,14 +231,14 @@ pub fn on_startup(c: &rusqlite::Connection) {
 }
 
 // ---------- 密钥 ----------
-// OpenAI、Mathpix 在 `concept::keys`；Anthropic、Tavily 和排版、调查共用（都经 `research::commands` 找）
+// OpenAI、Mathpix 在 `concept::keys`；Anthropic、Tavily 和排版、调查共用（都经 `research::keys` 找）
 
 fn has_key(state: &AppState, agent: &AgentState, research: &ResearchState, which: ApiKey) -> bool {
-    crate::research::commands::key_known(state, agent, research, which)
+    crate::research::keys::key_known(state, agent, research, which)
 }
 
 fn load_key(agent: &AgentState, research: &ResearchState, which: ApiKey) -> Result<String, String> {
-    crate::research::commands::key_load(which, agent, research)
+    crate::research::keys::key_load(which, agent, research)
 }
 
 fn missing_keys(state: &AppState, agent: &AgentState, research: &ResearchState, s: &Settings, with_web: bool) -> Vec<String> {
@@ -270,11 +270,11 @@ fn kit(state: &AppState, agent: &AgentState, research: &ResearchState, s: &Setti
     let prices = s.prices.clone();
     let meter = Arc::new(Meter::new(root, format_agent::budget(state), prices));
     let pick = s.pick.ok_or("没读到概念研究的预设。")?;
-    let model: Box<dyn Model> = crate::research::commands::port_for(state, agent, research, pick)?;
+    let model: Box<dyn Model> = crate::research::keys::port_for(state, agent, research, pick)?;
     // 上网找：开着「专用搜索」照对话的规矩挑（这个接口自带的 → 「联网搜索」预设的 → Tavily → 借别的接口的），关了只用 Tavily；
     // 都没有时真要上网才报错（没开「也上网找」不要求）
     let search: Box<dyn Search> = if s.dedicated_search {
-        crate::research::commands::search_for(state, agent, research, pick.model.provider, &meter).unwrap_or_else(|| Box::new(NoSearch))
+        crate::research::keys::search_for(state, agent, research, pick.model.provider, &meter).unwrap_or_else(|| Box::new(NoSearch))
     } else {
         match load_key(agent, research, ApiKey::Tavily) {
             Ok(k) => Box::new(Tavily::new(None, k, Depth::Basic, meter.clone())),
@@ -378,7 +378,7 @@ fn status(state: &AppState, agent: &AgentState, research: &ResearchState, concep
     // 这个预设的接口那一把、Mathpix
     let mut which: Vec<ApiKey> = s.pick.and_then(|p| crate::gateway::keys::key_of(p.model.provider)).into_iter().collect();
     which.push(ApiKey::Mathpix);
-    let keys = which.into_iter().map(|k| KeyStatus { which: k, label: k.label(), has: has_key(state, agent, research, k), place: crate::research::commands::secret_of(k, agent, research).place(), needed: needed.contains(&k) || k == ApiKey::Mathpix }).collect();
+    let keys = which.into_iter().map(|k| KeyStatus { which: k, label: k.label(), has: has_key(state, agent, research, k), place: crate::research::keys::secret_of(k, agent, research).place(), needed: needed.contains(&k) || k == ApiKey::Mathpix }).collect();
     let p = s.prices.model(&s.model);
     ConceptStatus {
         mock: mock_mode(),
@@ -1423,7 +1423,7 @@ fn export_path(dir: &Path, title: &str, ext: &str) -> PathBuf {
     dir.join(name(n))
 }
 
-/// 导出到选的文件夹（同名的不覆盖）。返回文件路径；在访达中显示用 `research_reveal`
+/// 导出到选的文件夹（同名的不覆盖）。返回文件路径；在访达中显示用 `report_reveal`
 #[tauri::command(async)]
 pub fn concept_export(state: State<AppState>, uid: String, format: Format, dir: String) -> Result<String, String> {
     let (text_uid, run) = state.with_db(|c| Ok((store::run_text(c, &uid)?, store::run_load(c, &uid)?)))?;
@@ -1781,7 +1781,7 @@ mod real_acceptance {
     }
 
     /// 把一个数据目录里的概念研究（书、文本、研究、评论来源的快照、账本里的真实调用）导进另一个数据目录。
-    /// 用户要求把 C4 的真实验收结果导进正式版（同 v0.3 的 `import_research_runs`，规则 4 的一次性例外）。
+    /// 用户要求把 C4 的真实验收结果导进正式版（v0.3 事实调查也这样导过，规则 4 的一次性例外）。
     /// 文本和研究的 uid 不变，已有的跳过；文献和附件在目标里新建（附件按 SHA-256 核对）；先做「导入前」备份，导完重新审计。
     /// 目标是正式数据目录时先退出正式版；`PITH_DRY_RUN=1` 只列出要导的东西，不打开目标（打开会把它升到最新版本）。
     #[test]

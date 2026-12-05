@@ -3,7 +3,7 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { agentHandlers } from "./mockAgent";
-import { researchHandlers } from "./mockResearch";
+import { reportHandlers } from "./mockReport";
 import { conceptHandlers } from "./mockConcept";
 import { chatHandlers, lib } from "./mockChat";
 import { projectHandlers } from "./mockProject";
@@ -880,8 +880,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
   import_runs_get: ({ id }) => runs.find((r) => r.id === id) ?? fail("找不到这次导入的记录"),
   // 排版 Agent（模拟实现和示例数据在 mockAgent.ts）
   ...agentHandlers,
-  // 事实调查（模拟实现和示例数据在 mockResearch.ts）
-  ...researchHandlers,
+  // 报告、可信度名单（mockReport.ts）
+  ...reportHandlers,
   ...conceptHandlers,
   // 对话、角色、知识库（mockChat.ts）
   ...chatHandlers,

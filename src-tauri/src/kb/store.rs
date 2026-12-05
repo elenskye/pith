@@ -366,7 +366,7 @@ pub fn material_remove(c: &Connection, uid: &str, kb: Option<&str>) -> Result<()
     Ok(())
 }
 
-/// 能种进知识库的东西：解析好的书（全文）、做完的调查（调查报告）、概念研究的卡片（概念卡）、文献库的 PDF
+/// 能种进知识库的东西：解析好的书（全文）、概念研究的卡片（概念卡）、文献库的 PDF（报告写好就自己种进去，不在这里）
 pub fn candidates(c: &Connection) -> Result<Vec<Material>, String> {
     let mut out = Vec::new();
     let mut st = c.prepare("SELECT uid, title, language, meta FROM concept_texts ORDER BY created_at, id").map_err(err)?;
@@ -383,11 +383,6 @@ pub fn candidates(c: &Connection) -> Result<Vec<Material>, String> {
         };
         let sub = [by, lang, "带段落号"].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
         out.push(Material { kind: "full".into(), title: if title.is_empty() { "（没有书名）".into() } else { title }, sub, stage: 2, source_kind: Some("concept_text".into()), source_ref: Some(uid), ..Default::default() });
-    }
-    for q in crate::research::store::questions_list(c)? {
-        if let Some(run) = q.runs.iter().find(|r| r.status == "done") {
-            out.push(Material { kind: "report".into(), title: crate::chat::store::title_of(&q.text), sub: format!("事实调查 · 第 {} 次", run.seq), stage: 1, source_kind: Some("research_run".into()), source_ref: Some(run.uid.clone()), ..Default::default() });
-        }
     }
     let mut st = c
         .prepare("SELECT r.uid, k.key, k.kind, k.title, t.title FROM concept_cards k JOIN concept_runs r ON r.id = k.run_id LEFT JOIN concept_texts t ON t.id = r.text_id WHERE r.status = 'done' ORDER BY r.created_at, k.position")

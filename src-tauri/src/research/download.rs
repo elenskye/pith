@@ -44,6 +44,7 @@ impl Downloader {
     }
 
     /// 模拟模式：合成来源，不联网、不等待
+    #[cfg(test)]
     pub fn mock(data_dir: &Path, round: u32) -> Self {
         Downloader::new(Arc::new(net::Fixtures { round }), data_dir, net::mock_options())
     }
@@ -69,7 +70,7 @@ impl Downloader {
         Ok(Fetched { final_url, fetched_at: (self.now)(), sha256, kind: ex.kind.key().to_string(), content_type, ext: ex.ext.to_string(), bytes: body.len() as u64, title: ex.title, text: ex.text, via: None })
     }
 
-    /// 快照文件在哪（测试用；App 里直接用 `Snapshots::original_of`）
+    /// 快照文件在哪（测试用）
     #[cfg(test)]
     pub fn original_path(&self, source: &Source) -> Result<std::path::PathBuf, String> {
         self.snapshots.original_of(source)

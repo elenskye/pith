@@ -84,12 +84,6 @@ pub fn worst_case(prices: &Prices, model: &str, req: &ModelRequest, search_usd: 
     (input_estimate(req) as f64 * 1.1 * p.input + req.max_tokens as f64 * p.output) / 1e6 + req.web_searches as f64 * search_usd
 }
 
-/// 一般情况（确认框里的「预计约」）
-pub fn typical_case(prices: &Prices, model: &str, req: &ModelRequest, search_usd: f64) -> f64 {
-    let p = prices.model(model);
-    (input_estimate(req) as f64 * p.input + req.typical_output_tokens as f64 * p.output) / 1e6 + req.web_searches.min(3) as f64 * search_usd
-}
-
 // ---------- HTTP ----------
 
 pub fn agent(timeout_recv_body: Duration) -> ureq::Agent {
@@ -256,7 +250,6 @@ mod tests {
         // 账本坏了：不当成没花钱
         std::fs::write(dir.join("agent/usage.jsonl"), "{坏了\n").unwrap();
         assert_eq!(m.check(0.01, "x").unwrap_err().kind, ErrorKind::Fatal);
-        assert!(typical_case(&m.prices, "claude-opus-5-5", &req(32_000, 5), 0.01) < big);
     }
 
     #[test]

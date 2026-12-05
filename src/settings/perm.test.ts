@@ -10,10 +10,10 @@ const row = (tool: string, x: Partial<PermRow> = {}): PermRow => ({ tool, plugin
 test("tools that cannot be undone cannot be set to auto; fixed rows cannot be changed at all", () => {
   assert.equal(canPick(row("library_tag"), "auto"), true);
   assert.equal(canPick(row("library_tag"), "never"), true);
-  const research = row("research_start", { plugin: "basic", undo: "none", level: "ask" });
-  assert.equal(canPick(research, "auto"), false);
-  assert.equal(canPick(research, "ask"), true);
-  assert.equal(canPick(research, "never"), true);
+  const start = row("concept_start", { plugin: "basic", undo: "none", level: "ask" });
+  assert.equal(canPick(start, "auto"), false);
+  assert.equal(canPick(start, "ask"), true);
+  assert.equal(canPick(start, "never"), true);
   const fixed = row("project_write", { plugin: "project", fixed: true, undo: "round" });
   for (const l of ["never", "ask", "auto"] as const) assert.equal(canPick(fixed, l), false);
 });
@@ -25,8 +25,8 @@ test("groups by plugin in a fixed order, unknown plugins last, rows keep their o
 });
 
 test("setLevel only changes the clicked row and only to a level it may take", () => {
-  const rows = [row("library_tag"), row("research_start", { undo: "none", level: "ask" })];
+  const rows = [row("library_tag"), row("concept_start", { undo: "none", level: "ask" })];
   assert.equal(setLevel(rows, "library_tag", "ask")[0].level, "ask");
   assert.equal(setLevel(rows, "library_tag", "ask")[1].level, "ask");
-  assert.equal(setLevel(rows, "research_start", "auto")[1].level, "ask");
+  assert.equal(setLevel(rows, "concept_start", "auto")[1].level, "ask");
 });

@@ -307,7 +307,7 @@ function ModelEditor({ s, old, start, users = [], onDone, onStatus }: { s: Model
 // ---------- 预设 ----------
 
 // 「对话」「编码」两格 2.0.0 第 15 期拿掉了（主角色用自己的预设）；格子都是后端交回的，这里只是短名
-const SLOT_SHORT: Record<string, string> = { find: "查和搜", subagent: "读", worker: "工", review: "审", web: "联网搜索", import: "导入文献库", research_plan: "调查·计划", research_work: "调查·摘证据", concept: "概念研究", format: "排版" };
+const SLOT_SHORT: Record<string, string> = { find: "查和搜", subagent: "读", worker: "工", review: "审", web: "联网搜索", import: "导入文献库", concept: "概念研究", format: "排版" };
 
 function Presets({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) => void }) {
   const [open, setOpen] = useState<string | null>(null);

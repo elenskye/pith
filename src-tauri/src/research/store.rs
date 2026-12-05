@@ -1,20 +1,26 @@
-//! 调查在主库里的存取（migration 0006，`decisions/0020`「代码与数据」）。
+//! 旧事实调查在主库里的存取（migration 0006，`decisions/0020`「代码与数据」）。
 //!
-//! 引擎的一份 `Run` 拆进 research_* 各表：每次保存在一个事务里把这次调查的行整份换掉（一次调查最多几十个来源、几百条事实）。
-//! 读回来是同一份 `Run`（来源的正文不在库里，在快照的 .txt 里）。
+//! 引擎的一份 `Run` 拆进 research_* 各表，读回来是同一份 `Run`（来源的正文不在库里，在快照的 .txt 里）。
+//! 2.0.0 第 16 期起这几张表冻住了：只在迁成报告（`report::legacy`）时读；写的几个只留给测试造旧数据。
 
-use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use std::collections::HashMap;
 
 use research_engine::dec::Dec;
 use research_engine::fold::Span;
 use research_engine::model::{Calc, Check, Conclusion, Fact, Run, SearchRecord, Segment, Source, Step};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension};
+#[cfg(test)]
+use rusqlite::params;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::common::{Tx, err, new_uid};
+use crate::common::err;
+#[cfg(test)]
+use crate::common::{Tx, new_uid};
 
 /// 枚举 ↔ 库里的小写文字（和引擎的 JSON 写法一致）
+#[cfg(test)]
 fn word<T: Serialize>(v: &T) -> Result<String, String> {
     match serde_json::to_value(v).map_err(err)? {
         serde_json::Value::String(s) => Ok(s),
@@ -26,6 +32,7 @@ fn from_word<T: DeserializeOwned>(s: &str, what: &str) -> Result<T, String> {
     serde_json::from_value(serde_json::Value::String(s.to_string())).map_err(|_| format!("调查记录里的{what}「{s}」读不懂（可能是新版本写的）"))
 }
 
+#[cfg(test)]
 fn json<T: Serialize>(v: &T) -> Result<String, String> {
     serde_json::to_string(v).map_err(err)
 }
@@ -62,6 +69,7 @@ pub struct QuestionSummary {
     pub runs: Vec<RunSummary>,
 }
 
+#[cfg(test)]
 pub fn question_create(c: &Connection, text: &str, now: &str) -> Result<i64, String> {
     let text = text.trim();
     if text.is_empty() {
@@ -69,23 +77,6 @@ pub fn question_create(c: &Connection, text: &str, now: &str) -> Result<i64, Str
     }
     c.execute("INSERT INTO research_questions (uid, text, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)", params![new_uid()?, text, now]).map_err(err)?;
     Ok(c.last_insert_rowid())
-}
-
-/// 删掉一个问题和它的全部调查。快照文件由调用方按 `snapshot_shas` 清理。
-pub fn question_delete(c: &Connection, id: i64) -> Result<(), String> {
-    let n = c.execute("DELETE FROM research_questions WHERE id = ?1", [id]).map_err(err)?;
-    if n == 0 {
-        return Err("这个问题不存在了。".into());
-    }
-    Ok(())
-}
-
-pub fn run_delete(c: &Connection, uid: &str) -> Result<(), String> {
-    let n = c.execute("DELETE FROM research_runs WHERE uid = ?1", [uid]).map_err(err)?;
-    if n == 0 {
-        return Err("这次调查不存在了。".into());
-    }
-    Ok(())
 }
 
 fn summaries(c: &Connection, question_id: i64) -> Result<Vec<RunSummary>, String> {
@@ -126,24 +117,8 @@ pub fn questions_list(c: &Connection) -> Result<Vec<QuestionSummary>, String> {
     rows.into_iter().map(|(id, uid, text, created_at, updated_at)| Ok(QuestionSummary { runs: summaries(c, id)?, id, uid, text, created_at, updated_at })).collect()
 }
 
-pub fn question_get(c: &Connection, id: i64) -> Result<QuestionSummary, String> {
-    let row = c.query_row("SELECT uid, text, created_at, updated_at FROM research_questions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional().map_err(err)?;
-    let (uid, text, created_at, updated_at) = row.ok_or_else(|| "这个问题不存在了。".to_string())?;
-    Ok(QuestionSummary { runs: summaries(c, id)?, id, uid, text, created_at, updated_at })
-}
-
-/// 这个问题下一次调查的序号
-pub fn next_seq(c: &Connection, question_id: i64) -> Result<u32, String> {
-    let max: Option<i64> = c.query_row("SELECT MAX(seq) FROM research_runs WHERE question_id = ?1", [question_id], |r| r.get(0)).map_err(err)?;
-    Ok(max.unwrap_or(0) as u32 + 1)
-}
-
-/// 一次调查属于哪个问题
-pub fn question_of(c: &Connection, run_uid: &str) -> Result<i64, String> {
-    c.query_row("SELECT question_id FROM research_runs WHERE uid = ?1", [run_uid], |r| r.get(0)).optional().map_err(err)?.ok_or_else(|| "这次调查不存在了。".to_string())
-}
-
 /// 存一次调查（新建或整份更新）。
+#[cfg(test)]
 pub fn run_save(c: &Connection, question_id: i64, run: &Run) -> Result<(), String> {
     let tx = Tx::begin(c)?;
     tx.execute(
@@ -418,7 +393,7 @@ pub fn run_load(c: &Connection, uid: &str) -> Result<Run, String> {
         let facts = rows(c, "SELECT f.key FROM research_conclusion_facts x JOIN research_facts f ON f.id = x.fact_id WHERE x.conclusion_id = ?1 ORDER BY x.position", row, |r| r.get::<_, String>(0))?;
         // 「单位写两遍」修正之前存下的结论，读出来时同样去掉重复的单位（`decisions/0022`）
         let mut segments: Vec<Segment> = from_json(&segments, "结论")?;
-        research_engine::conclude::drop_repeated_units(&mut segments);
+        research_engine::model::drop_repeated_units(&mut segments);
         Ok(Conclusion { id: key, template, segments, facts, calcs: from_json(&calcs, "结论用到的计算")?, uncertainty: from_json(&uncertainty, "不确定类型")?, note, issues: from_json(&issues, "结论的问题")? })
     })
     .collect::<Result<Vec<_>, String>>()?;
@@ -474,7 +449,8 @@ pub fn run_load(c: &Connection, uid: &str) -> Result<Run, String> {
     })
 }
 
-/// 把一个来源和文献库里的条目连起来（加入文献库之后）
+/// 把一个来源和文献库里的条目连起来（以前「加入文献库」做的）
+#[cfg(test)]
 pub fn source_set_item(c: &Connection, run_uid: &str, key: &str, item_id: i64) -> Result<(), String> {
     let n = c
         .execute("UPDATE research_sources SET item_id = ?1 WHERE key = ?2 AND run_id = (SELECT id FROM research_runs WHERE uid = ?3)", params![item_id, key, run_uid])
@@ -485,59 +461,23 @@ pub fn source_set_item(c: &Connection, run_uid: &str, key: &str, item_id: i64) -
     Ok(())
 }
 
-/// 库里还用着的快照（清理没人用的快照文件前查）
-pub fn snapshot_shas(c: &Connection) -> Result<HashSet<String>, String> {
-    let mut st = c.prepare("SELECT DISTINCT sha256 FROM research_sources WHERE sha256 IS NOT NULL").map_err(err)?;
-    st.query_map([], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
-}
-
-/// 程序异常退出时停在「进行中」的调查：下次启动标成「已停止」，可以接着做
-pub fn mark_interrupted(c: &Connection) -> Result<usize, String> {
-    c.execute("UPDATE research_runs SET status = 'cancelled', error = NULL WHERE status = 'running'", []).map_err(err)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::db::{self, tests::memory_db};
-    use research_engine::fixture::{MockFetch, MockModel, MockSearch, QUESTION};
-    use research_engine::flow;
-    use research_engine::model::{Config, ModelRef, Status};
-    use research_engine::ports::{Ports, Progress, Recorder};
-    use std::sync::atomic::AtomicBool;
+    use research_engine::fixture::QUESTION;
+    use research_engine::model::Status;
 
-    pub(crate) struct DbRecorder<'a> {
-        pub c: &'a Connection,
-        pub question_id: i64,
-        pub saves: usize,
-    }
-
-    impl Recorder for DbRecorder<'_> {
-        fn save(&mut self, run: &Run) -> Result<(), String> {
-            self.saves += 1;
-            run_save(self.c, self.question_id, run)
-        }
-    }
-
-    pub(crate) fn config() -> Config {
-        Config { planner: ModelRef { provider: "mock".into(), model: "mock-planner".into() }, worker: ModelRef { provider: "mock".into(), model: "mock-worker".into() }, search_engine: "mock".into(), ..Default::default() }
-    }
-
-    /// 在合成夹具上查一次，每一步都存进库。`previous`：重查。
+    /// 在合成夹具上查过的一次（流程在第 16 期拿掉了，查完的样子冻成 `fixtures/research/runs/run-<round>.json`），存进库。
+    /// `previous`：重查（第 2 次）。
     pub(crate) fn investigate(c: &Connection, question_id: i64, uid: &str, round: u32, previous: Option<&Run>) -> Run {
-        let (planner, worker, search, fetch) = (MockModel::new("mock-planner", round), MockModel::new("mock-worker", round), MockSearch::new(round), MockFetch::new(round));
-        let cancel = AtomicBool::new(false);
-        let mut recorder = DbRecorder { c, question_id, saves: 0 };
-        let now = || "2026-11-12T09:00:00.000Z".to_string();
-        let quiet = |_: Progress| {};
-        let mut ports = Ports { planner: &planner, worker: &worker, search: &search, fetch: &fetch, recorder: &mut recorder, now: &now, progress: &quiet, cancel: &cancel };
-        let mut run = match previous {
-            Some(p) => flow::rerun_from(p, uid, config(), now()),
-            None => flow::plan(QUESTION, uid, 1, None, config(), 0, &mut ports).unwrap(),
-        };
-        flow::execute(&mut run, &mut ports).unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("fixtures/research/runs/run-{round}.json"));
+        let mut run: Run = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        run.uid = uid.into();
+        run.seq = round;
+        run.previous = previous.map(|p| p.uid.clone());
         assert_eq!(run.status, Status::Done);
-        assert!(recorder.saves >= 7);
+        run_save(c, question_id, &run).unwrap();
         run
     }
 
@@ -553,10 +493,8 @@ pub(crate) mod tests {
     fn fresh_database_stores_and_reloads_a_whole_investigation() {
         let c = memory_db();
         let q = question_create(&c, &format!("  {QUESTION}  "), "2026-11-12T08:59:00.000Z").unwrap();
-        assert_eq!(next_seq(&c, q).unwrap(), 1);
         let run = investigate(&c, q, "01RUNAAAAAAAAAAAAAAAAAAAAA", 1, None);
         assert_eq!(run_load(&c, &run.uid).unwrap(), without_text(run.clone()));
-        assert_eq!(question_of(&c, &run.uid).unwrap(), q);
         // 结论与事实的对应进了关联表，顺序保留
         let links: i64 = c.query_row("SELECT COUNT(*) FROM research_conclusion_facts", [], |r| r.get(0)).unwrap();
         assert_eq!(links as usize, run.conclusions.iter().map(|k| k.facts.len()).sum::<usize>());
@@ -566,13 +504,11 @@ pub(crate) mod tests {
         assert_eq!((list[0].text.as_str(), list[0].runs.len()), (QUESTION, 1));
         let s = &list[0].runs[0];
         assert_eq!((s.seq, s.status.as_str(), s.stage.as_str(), s.mock, s.sources, s.verified_facts, s.conclusions, s.cost_usd), (1, "done", "report", true, 9, 13, 5, 0.0));
-        assert_eq!(snapshot_shas(&c).unwrap().len(), 8);
 
         // 重查：同一个问题的第 2 次
-        assert_eq!(next_seq(&c, q).unwrap(), 2);
         let second = investigate(&c, q, "01RUNBBBBBBBBBBBBBBBBBBBBB", 2, Some(&run));
         assert_eq!(run_load(&c, &second.uid).unwrap(), without_text(second.clone()));
-        assert_eq!(question_get(&c, q).unwrap().runs.iter().map(|r| r.seq).collect::<Vec<_>>(), [2, 1]);
+        assert_eq!(questions_list(&c).unwrap()[0].runs.iter().map(|r| r.seq).collect::<Vec<_>>(), [2, 1]);
         let diff = research_engine::diff::compare(&run_load(&c, &run.uid).unwrap(), &run_load(&c, &second.uid).unwrap());
         assert_eq!((diff.changed.len(), diff.added.len(), diff.removed.len()), (1, 1, 1));
 
@@ -584,16 +520,6 @@ pub(crate) mod tests {
         run_save(&c, q, &again).unwrap();
         assert_eq!(run_load(&c, &again.uid).unwrap(), without_text(again));
         assert!(run_load(&c, "没有这个").unwrap_err().contains("不存在"));
-
-        // 删一次调查、删整个问题：子表跟着清
-        run_delete(&c, &second.uid).unwrap();
-        assert_eq!(question_get(&c, q).unwrap().runs.len(), 1);
-        question_delete(&c, q).unwrap();
-        for t in ["research_runs", "research_searches", "research_sources", "research_facts", "research_calcs", "research_conclusions", "research_conclusion_facts", "research_steps"] {
-            let n: i64 = c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0)).unwrap();
-            assert_eq!(n, 0, "{t}");
-        }
-        assert!(question_delete(&c, q).is_err());
         assert!(question_create(&c, "  ", "t").is_err());
     }
 
@@ -612,18 +538,6 @@ pub(crate) mod tests {
         // 文献被永久删除：链接清空，调查还在
         c.execute("DELETE FROM items WHERE id = ?1", [item]).unwrap();
         assert_eq!(run_load(&c, &run.uid).unwrap().source("S1").unwrap().item_id, None);
-    }
-
-    #[test]
-    fn interrupted_runs_can_be_resumed_after_a_restart() {
-        let c = memory_db();
-        let q = question_create(&c, QUESTION, "t").unwrap();
-        let mut run = investigate(&c, q, "01RUNDDDDDDDDDDDDDDDDDDDDD", 1, None);
-        run.status = Status::Running;
-        run_save(&c, q, &run).unwrap();
-        assert_eq!(mark_interrupted(&c).unwrap(), 1);
-        assert_eq!(run_load(&c, &run.uid).unwrap().status, Status::Cancelled);
-        assert_eq!(mark_interrupted(&c).unwrap(), 0);
     }
 
     /// 升级：第 5 版的库（已有文献）升到最新，文献不动，调查的表可用

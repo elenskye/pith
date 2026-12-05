@@ -8,7 +8,7 @@ import { LoaderCircle } from "lucide-react";
 import { api, type ConceptExisting, type ConceptNumbering, type ConceptPrepared, type ConceptReparseReport, type ConceptReparseResult, type ConceptTextPreview } from "@/shared/ipc";
 import { Modal } from "@/shared/ui";
 import { Badge, Notice } from "@/format/parts";
-import { money } from "@/research/labels";
+import { money } from "@/shared/format";
 import { Select } from "@/shared/controls";
 
 const KIND: Record<string, string> = { book: "篇", chapter: "章", section: "节", part: "正文", container: "", guide: "导读", notes: "注释", matter: "前后附" };

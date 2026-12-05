@@ -1,9 +1,8 @@
-// 对话屏：首页（叶子），或者一段对话。对话里点名的技能（事实调查、概念研究、排版）跑的还是原来那套流程，
-// 那一页放进对话里；以前的调查、研究没有对话，照样能打开，接着问时再建一段对话连上它。
+// 对话屏：首页（叶子），或者一段对话。对话里点名的技能（概念研究、排版）跑的还是原来那套流程，
+// 那一页放进对话里；以前的研究没有对话，照样能打开，接着问时再建一段对话连上它。旧的事实调查对话只出那份报告的卡（0069 §6）。
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle } from "lucide-react";
-import { api, type AskAnswer, type AskCard, type ChangeAnswer, type Chat, type ChatLive, type Role, type SkillId, type ResearchPlanPreview } from "@/shared/ipc";
+import { api, type AskAnswer, type AskCard, type ChangeAnswer, type Chat, type ChatLive, type Role, type SkillId } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { Stage } from "@/shared/marks";
 import { useNav, skillName, dateOf, when } from "@/app/nav";
@@ -17,8 +16,7 @@ import { BgTaskCard } from "@/chat/cards/BgTaskCard";
 import { SidePanel } from "@/chat/SidePanel";
 import { UsageLine } from "@/chat/Usage";
 import { homePick, presetShown } from "@/chat/preset";
-import { RunScreen as ResearchRun } from "@/research/RunScreen";
-import { PlanSend } from "@/research/Confirm";
+import { ReportCard } from "@/chat/cards/ReportCard";
 import { ConceptPage, type ConceptAt } from "@/concept/ConceptPage";
 import { ConceptSidebar } from "@/concept/ConceptSidebar";
 import { FormatPage, type FormatAt } from "@/format/FormatPage";
@@ -247,7 +245,7 @@ function ConvThread({ uid }: { uid: string }) {
               </>
             }
           />
-          {c.skill && (c.refUid ? <SkillSurface skill={c.skill} refUid={c.refUid} onRelink={(r) => void relink(c.skill!, r)} /> : <SkillStart chat={c} onLinked={(r) => void relink(c.skill!, r)} />)}
+          {c.skill && (c.refUid ? <SkillSurface skill={c.skill} refUid={c.refUid} /> : <SkillStart chat={c} onLinked={(r) => void relink(c.skill!, r)} />)}
           {rest.map((m, i) => {
             // 重答挂在站主那句后面的回答上；中间请来说一条的角色跳过（2.0.0 第 12 期）
             // 后台的活交回的任务卡（作者是 task，第 13 期）也跳过
@@ -358,80 +356,24 @@ function Header({ kicker, stage, who, title, tags, planted, tended, actions }: {
 // ---------- 技能：开始（还没有那次运行）、跑着或跑完（原来那一页放进对话里） ----------
 
 function SkillStart({ chat, onLinked }: { chat: Chat; onLinked: (ref: string) => void }) {
-  const question = chat.messages[0]?.body.text ?? chat.title;
-  if (chat.skill === "research") return <ResearchStart question={question} onLinked={onLinked} />;
+  if (chat.skill === "research") return null;
   if (chat.skill === "concept") return <ConceptHost initial={{ text: null, unit: null, run: null, card: null }} onRun={onLinked} />;
   return <FormatHost initial={{ rulesetId: null, runId: null }} onRun={(rs, run) => onLinked(`${rs}:${run}`)} />;
 }
 
-function SkillSurface({ skill, refUid, onRelink }: { skill: SkillId; refUid: string; onRelink?: (ref: string) => void }) {
-  const nav = useNav();
-  if (skill === "research")
-    return (
-      <div className="skill-surface">
-        <ResearchRun key={refUid} uid={refUid} onRoot={() => nav.openChat(null)} onOpen={(uid) => onRelink?.(uid)} onSettings={() => nav.openSettings("keys")} />
-      </div>
-    );
+function SkillSurface({ skill, refUid }: { skill: SkillId; refUid: string }) {
+  if (skill === "research") return <LegacyReport uid={refUid} />;
   if (skill === "concept") return <ConceptRef run={refUid} />;
   const [rulesetId, runId] = refUid.split(":");
   return <FormatHost initial={{ rulesetId, runId: runId ?? null }} />;
 }
 
-/** 事实调查：拿你问的那句当问题，先算要发什么、多少钱（不联网），你确认以后模型拆子问题 */
-function ResearchStart({ question, onLinked }: { question: string; onLinked: (ref: string) => void }) {
-  const nav = useNav();
-  const qc = useQueryClient();
-  const status = useQuery({ queryKey: ["researchStatus"], queryFn: api.researchStatus, staleTime: 0 });
-  const [preview, setPreview] = useState<ResearchPlanPreview | null>(null);
-  const [preparing, setPreparing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const prepare = async () => {
-    setError(null);
-    setPreparing(true);
-    try {
-      setPreview(await api.researchPlanPrepare(question));
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setPreparing(false);
-    }
-  };
-  const s = status.data;
-  const missing = s ? s.keys.filter((k) => k.needed && !k.has).map((k) => k.label) : [];
-  return (
-    <div className="tint-card qcard">
-      {s?.mock && <p className="mt-2 text-xs text-muted-foreground">模拟</p>}
-      {s && !s.mock && missing.length > 0 && (
-        <p className="mt-2 text-xs">
-          缺密钥 · {missing.join("、")}{" "}
-          <button className="pith-link" onClick={() => nav.openSettings("keys")}>
-            去填
-          </button>
-        </p>
-      )}
-      <div className="opts">
-        <button className="pith-button pith-sweep" onClick={prepare} disabled={preparing || !!s?.running}>
-          {preparing && <LoaderCircle size={14} className="animate-spin" />}
-          开始调查 <i className="ar not-italic">→</i>
-        </button>
-      </div>
-      {s?.running && <p className="mt-2 text-xs text-muted-foreground">另一次在跑</p>}
-      {error && <p className="selectable mt-2 text-xs whitespace-pre-wrap text-destructive">{error}</p>}
-      {preview && (
-        <PlanSend
-          preview={preview}
-          onSettings={() => nav.openSettings("keys")}
-          onClose={() => setPreview(null)}
-          onDone={(v) => {
-            setPreview(null);
-            qc.setQueryData(["researchRun", v.run.uid], v);
-            void qc.invalidateQueries({ queryKey: ["researchQuestions"] });
-            onLinked(v.run.uid);
-          }}
-        />
-      )}
-    </div>
-  );
+/** 旧的事实调查对话：迁成的那份报告的卡，点开是报告页 */
+function LegacyReport({ uid }: { uid: string }) {
+  const q = useQuery({ queryKey: ["report", uid, null], queryFn: () => api.reportGet(uid) });
+  const v = q.data;
+  if (!v) return null;
+  return <ReportCard report={{ uid: v.uid, version: v.version, title: v.title, short: v.doc.short }} />;
 }
 
 /** 概念研究：书架 → 一本书 → 一章 → 研究；左边是这本书的目录（原来的侧栏）。第一次跑起来时把对话连上那次研究 */

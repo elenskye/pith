@@ -8,13 +8,14 @@ import { FoldVertical, Pencil } from "lucide-react";
 import { api, type ChatBody, type ChatLive, type ChatMessage, type ChatRef, type ChatStep, type ChatSummaryMark, type Role } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
 import { RefMark, refAlive } from "@/chat/Composer";
-import { money } from "@/research/labels";
+import { money } from "@/shared/format";
 import { paragraphsOf } from "@/chat/markdown";
 import { Block } from "@/chat/MarkdownView";
 import { Sidenote } from "@/chat/Sidenote";
 import { Board, Plan, Status, Who } from "@/chat/Status";
 import { AskedLine, legacyAsked } from "@/chat/cards/AskedLine";
 import { DeliverCard } from "@/chat/cards/DeliverCard";
+import { ReportCard } from "@/chat/cards/ReportCard";
 import { SkillCard } from "@/chat/cards/SkillCard";
 import { TaskCard } from "@/chat/cards/TaskCard";
 import { isBgTask } from "@/chat/cards/BgTaskCard";
@@ -64,18 +65,19 @@ export function YouLine({ body, roles, onEdit }: { body: ChatBody; roles: Role[]
 /** 站主那句 @ 点名的以前的（2.0.0 第 11 期）：小标签，点了打开那一段；删了的画成虚线、点不了 */
 function Refs({ refs }: { refs: ChatRef[] }) {
   const nav = useNav();
-  const chats = useQuery({ queryKey: ["chats"], queryFn: api.chatList });
+  const chats = useQuery({ queryKey: ["chats"], queryFn: api.chatList, enabled: refs.some((x) => x.kind === "chat") });
+  const reports = useQuery({ queryKey: ["reports"], queryFn: api.reportList, enabled: refs.some((x) => x.kind === "research") });
   return (
     <>
       {refs.map((x) => {
-        const alive = refAlive(x, chats.data);
+        const alive = refAlive(x, chats.data, reports.data);
         return (
           <button
             key={x.uid}
             className={`pith-chip is-ref ${alive ? "" : "is-missing"}`}
             disabled={!alive}
             title={x.title}
-            onClick={() => nav.openChat(x.kind === "chat" ? { kind: "chat", uid: x.uid } : { kind: "ref", skill: "research", ref: x.uid, title: x.title })}
+            onClick={() => (x.kind === "chat" ? nav.openChat({ kind: "chat", uid: x.uid }) : nav.openReport(x.uid))}
           >
             <RefMark kind={x.kind} />
             <span className="ref-t">{x.title}</span>
@@ -184,6 +186,7 @@ export function Reply({ msg, conv, roles, first, retry }: { msg: ChatMessage; co
       )}
       {b.mock && <span className="mock-note">模拟</span>}
       <DeliverCard msg={msg} conv={conv} by={role ? role.name : "Picky"} />
+      {b.report && <ReportCard report={b.report} />}
       {b.task && !isBgTask(b.task) && <TaskCard task={b.task} />}
       {b.skill && <SkillCard skill={b.skill} conv={conv} position={msg.position} />}
       {b.undo && b.undo.files.length > 0 && <UndoRow undo={b.undo} conv={conv} position={msg.position} />}

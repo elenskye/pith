@@ -46,7 +46,7 @@ pub fn mock_options() -> FetchOptions {
     FetchOptions { user_agent: crate::metadata::net::APP_UA.into(), allow_private: true, follow_other_sites: true, ..Default::default() }
 }
 
-/// 模拟模式、开发版：按路径给事实调查的合成网页（`research::fixtures`），不联网。`round` = 同一问题的第几次调查
+/// 模拟模式、开发版：按路径给合成网页（`research::fixtures`，原是事实调查的夹具），不联网。`round` = 第几轮的那一版
 pub struct Fixtures {
     pub round: u32,
 }

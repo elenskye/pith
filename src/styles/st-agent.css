@@ -95,3 +95,10 @@ button.hb-text.is-edit:hover { background: var(--color-tint); }
   .hb-arrow { animation: none; opacity: 1; }
   .hb-node, .hb-card, .hb-skill.is-open { animation: none; }
 }
+/* 设置 › Agent「调查」卡上的可信度名单（Handbook.tsx 的 TrustList）：照权限表的三颗点 */
+.trust { margin: 18px 14px 0; }
+.trust .perm-head { background: none; }
+.trust .perm-row { min-height: 40px; }
+.trust .perm-label { font-size: 15px; }
+.trust-reset { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; color: var(--color-text-4); transition: background .2s, color .2s; }
+.trust-reset:hover { background: var(--color-tint); color: var(--color-text); }

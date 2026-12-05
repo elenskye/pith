@@ -536,12 +536,6 @@ impl ClaudeFetch {
         meter::worst_case(prices, model, &Self::request(url), 0.0) + 2.0 * FETCH_MAX_CONTENT_TOKENS as f64 * p.input / 1e6
     }
 
-    /// 一般情况（确认框里的「预计约」）：正文按 1.5 万 token 算
-    pub fn typical_usd(prices: &usage::Prices, model: &str, url: &str) -> f64 {
-        let p = prices.model(model);
-        meter::typical_case(prices, model, &Self::request(url), 0.0) + 2.0 * 15_000.0 * p.input / 1e6
-    }
-
     pub fn fetch(&self, url: &str, cancel: &AtomicBool) -> Result<ClaudeFetched, String> {
         let m = &self.model;
         m.meter.check(Self::worst_usd(&m.meter.prices, &m.model, url), "这次网页抓取").map_err(|e| e.message)?;
@@ -642,8 +636,16 @@ mod tests {
         Arc::new(m)
     }
 
+    /// 录下来的回复是旧事实调查「拆子问题」那一步的：请求照它的样子造（第 16 期起提示词拿掉了）
     fn plan_request(web_searches: u32) -> ModelRequest {
-        research_engine::prompts::plan_request("示例市青年就业怎么样？", &Default::default(), web_searches)
+        let schema = json!({ "type": "object", "properties": { "summary": { "type": "string" }, "sub_questions": { "type": "array" } }, "required": ["summary", "sub_questions"], "additionalProperties": false });
+        ModelRequest { purpose: research_engine::ports::Purpose::Plan, system: "把问题拆成子问题，只回 JSON。".into(), user: vec!["要调查的问题：\n示例市青年就业怎么样？".into()], schema, max_tokens: 16_000, typical_output_tokens: 2_000, web_searches, tag: "plan".into() }
+    }
+
+    /// 回复是一份计划：JSON，有 summary 和子问题
+    fn is_plan(text: &str) -> bool {
+        let t = text.trim().trim_start_matches("```json").trim_matches('`').trim();
+        serde_json::from_str::<serde_json::Value>(t).is_ok_and(|v| v.get("summary").is_some() && v.get("sub_questions").is_some_and(|s| s.is_array()))
     }
 
     #[test]
@@ -664,7 +666,7 @@ mod tests {
         assert_eq!((queries, error), (vec!["示例市 青年失业率 统计公报".to_string()], None));
         // 最后的回答是工具结果之后的文字，拼起来是计划的 JSON
         let text = final_text(&blocks);
-        assert!(text.starts_with("{\"summary\"") && research_engine::prompts::parse_plan(&text, &Default::default()).is_ok(), "{text}");
+        assert!(text.starts_with("{\"summary\"") && is_plan(&text), "{text}");
     }
 
     #[test]
@@ -696,7 +698,7 @@ mod tests {
         let server = FakeServer::start(|_| Resp::sse(PLAN_SSE).with("request-id", "req_123"));
         let a = Anthropic::new(Some(&server.base), "sk-ant-fake".into(), "claude-opus-5-5", meter(&dir, 30.0));
         let reply = a.complete(&plan_request(3), &AtomicBool::new(false)).unwrap();
-        assert!(research_engine::prompts::parse_plan(&reply.text, &Default::default()).is_ok());
+        assert!(is_plan(&reply.text));
         assert_eq!(reply.hits.len(), 2);
         // 费用：Opus 5.5 $4 / $20 每百万 token + 网页搜索每次 $0.01
         let cost = (9100.0 * 4.0 + 1480.0 * 20.0) / 1e6 + 0.01;
@@ -709,7 +711,7 @@ mod tests {
         let calls = crate::agent::usage::Ledger::new(&dir).all().unwrap();
         assert_eq!(calls.len(), 1);
         let c = &calls[0];
-        assert_eq!((c.purpose.as_str(), c.provider.as_str(), c.kind.as_str(), c.searches, c.request_id.as_deref(), c.mock), ("research_plan", "anthropic", "model", 1, Some("req_123"), false));
+        assert_eq!((c.purpose.as_str(), c.provider.as_str(), c.kind.as_str(), c.searches, c.request_id.as_deref(), c.mock), (research_engine::ports::Purpose::Plan.key(), "anthropic", "model", 1, Some("req_123"), false));
         assert!((c.cost_usd - cost).abs() < 1e-9);
     }
 

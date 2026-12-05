@@ -19,6 +19,13 @@ use super::{Delta, Message, Opaque, Origin, Part, Reply, Request, Role, Stop, To
 pub const URL: &str = "https://api.anthropic.com/v1/messages";
 pub const API_VERSION: &str = crate::research::anthropic::API_VERSION;
 pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+/// 思考块绑着前文：前文变了的旧思考块让 API 丢掉、不报 400（`block_binding`，只能和 adaptive 一起发）
+pub const BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
+
+/// 会查思考块前文的模型（Claude 5 系）
+pub fn binds(spec: &ModelSpec) -> bool {
+    ["claude-fable-5", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5", "claude-mythos-5"].iter().any(|p| spec.api_model.starts_with(p))
+}
 
 /// 统一的请求 → Messages 的 body
 pub fn encode(req: &Request, spec: &ModelSpec, origin: &Origin) -> Value {
@@ -39,12 +46,16 @@ pub fn encode(req: &Request, spec: &ModelSpec, origin: &Origin) -> Value {
             .collect();
         body["system"] = Value::Array(blocks);
     }
+    // 关了思考（disabled、between_tools）带不了 `block_binding`：这一问以前的思考块不发（系统提示可能变了，发了是 400）
+    let adaptive = !matches!((&req.effort, spec.thinking, spec.off), (None, Thinking::Switch, Some(_)));
+    let turn = if adaptive { 0 } else { req.messages.iter().rposition(|m| m.role == Role::User && !m.parts.iter().any(|p| matches!(p, Part::ToolResult { .. }))).unwrap_or(0) };
     let mut messages: Vec<Value> = req
         .messages
         .iter()
-        .filter_map(|m| {
+        .enumerate()
+        .filter_map(|(i, m)| {
             let (role, content) = match m.role {
-                Role::Assistant => ("assistant", assistant_blocks(m, origin)),
+                Role::Assistant => ("assistant", assistant_blocks(m, origin, i >= turn)),
                 Role::User => ("user", user_blocks(m)),
             };
             (!content.is_empty()).then(|| json!({ "role": role, "content": content }))
@@ -74,6 +85,9 @@ pub fn encode(req: &Request, spec: &ModelSpec, origin: &Origin) -> Value {
         (None, Thinking::Switch, Some(off)) => body["thinking"] = json!({ "type": off }),
         (effort, _, _) => {
             body["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
+            if binds(spec) {
+                body["thinking"]["block_binding"] = json!({ "prefix_mismatch_behavior": "drop_block" });
+            }
             if let Some(e) = effort {
                 body["output_config"] = json!({ "effort": e });
             }
@@ -116,10 +130,11 @@ fn ours<'a>(o: &'a Opaque, target: &Origin) -> Option<&'a Value> {
 }
 
 /// 一条消息 → content 块
-fn assistant_blocks(m: &Message, target: &Origin) -> Vec<Value> {
+fn assistant_blocks(m: &Message, target: &Origin, thoughts: bool) -> Vec<Value> {
     let mut out = Vec::new();
     for part in &m.parts {
         match part {
+            Part::Reasoning { .. } if !thoughts => {}
             Part::Reasoning { text, opaque } => {
                 let Some(data) = opaque.as_ref().and_then(|o| ours(o, target)) else { continue };
                 if data["type"] == "redacted_thinking" {

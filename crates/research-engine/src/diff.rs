@@ -9,7 +9,6 @@
 
 use serde::Serialize;
 
-use crate::flow::normalize_url;
 use crate::fold::fold;
 use crate::model::{Fact, Run};
 use crate::numbers::Found;
@@ -182,6 +181,25 @@ pub fn compare(old: &Run, new: &Run) -> Diff {
     d.conclusions_removed = old_k.iter().filter(|t| !within(&new_k, t)).cloned().collect();
     d.conclusions_same = new_k.iter().filter(|t| within(&old_k, t)).count();
     d
+}
+
+/// 网址去重用：小写的协议和主机，去掉 #片段、utm_ 参数和结尾的斜线
+pub fn normalize_url(url: &str) -> String {
+    let url = url.trim();
+    let url = url.split('#').next().unwrap_or(url);
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let (host, path) = match rest.find(['/', '?']) {
+        Some(i) => rest.split_at(i),
+        None => (rest, ""),
+    };
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let kept: Vec<&str> = query.split('&').filter(|p| !p.is_empty() && !p.to_ascii_lowercase().starts_with("utm_")).collect();
+    let mut out = format!("{}://{}{}", scheme.to_ascii_lowercase(), host.to_ascii_lowercase(), path.trim_end_matches('/'));
+    if !kept.is_empty() {
+        out.push('?');
+        out.push_str(&kept.join("&"));
+    }
+    out
 }
 
 #[cfg(test)]

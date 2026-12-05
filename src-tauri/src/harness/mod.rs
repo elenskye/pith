@@ -12,10 +12,12 @@
 //! 给模型看的对话只往后追加（缓存才命中）：这一回新加的消息（模型的、工具结果）原样存进回答的 body（`transcript`）。
 
 pub mod ask;
+pub mod bind;
 pub mod brain;
 pub mod calc;
 pub mod clear;
 pub mod crew;
+pub mod gate;
 pub mod perms;
 pub mod plan;
 pub mod prompt;
@@ -197,6 +199,8 @@ pub struct Outcome {
     /// 提议写的项目技能（2.0.0 第 5 期，`project::skills`）：一回里最后一份
     pub skill: Option<serde_json::Value>,
     pub delivery: Option<Delivery>,
+    /// 这一回写的报告（2.0.0 第 16 期，`report`）：最后一版的卡
+    pub report: Option<crate::report::Card>,
     /// 交出去、接回来的那张卡（2.0.0 第 3 期，`project::handoff`）：一回里最后一张
     pub task: Option<serde_json::Value>,
     pub ending: Ending,
@@ -268,6 +272,9 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
     // 一回之内清掉较早的工具结果（2.0.0 第 11 期，`clear`）：水位只往前走
     let step_at = clear::step_of(ctx.model.spec());
     let mut mark = clear::Mark::default();
+    // 思考块绑着前文（`bind`）；清单复述附过的位置都记着、以后照样附，发出去的前文只往后长
+    let mut bound = bind::Bind::default();
+    let mut recited: Vec<(usize, String)> = Vec::new();
     loop {
         if ctx.cancel.load(Ordering::SeqCst) {
             out.ending = Ending::Stopped;
@@ -290,12 +297,18 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
         }
         clear::apply(&mut messages, mark.upto);
         // 长活：清单复述在上下文的尾巴上，不跑偏（存下的对话不带它）
-        if ctx.limits.recite
-            && !out.plan.is_empty()
-            && let Some(m) = messages.last_mut().filter(|m| m.role == crate::gateway::Role::User)
-        {
-            m.parts.push(Part::Text { text: plan::recite(&out.plan) });
+        if ctx.limits.recite && !out.plan.is_empty() && messages.last().is_some_and(|m| m.role == crate::gateway::Role::User) {
+            let at = messages.len() - 1;
+            if recited.last().is_none_or(|(i, _)| *i != at) {
+                recited.push((at, plan::recite(&out.plan)));
+            }
         }
+        for (i, text) in &recited {
+            if let Some(m) = messages.get_mut(*i) {
+                m.parts.push(Part::Text { text: text.clone() });
+            }
+        }
+        bound.fix(&mut messages);
         let mut req = Request {
             system: system.to_vec(),
             tools: specs.clone(),
@@ -389,7 +402,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
         };
         let results: Vec<ToolOut> = match refuse {
             Some(why) => calls.iter().map(|_| ToolOut::error(why)).collect(),
-            None => toolbox.run_all(ctx, &calls, &mut out),
+            None => toolbox.run_all(ctx, &calls, &msgs, &mut out),
         };
         let mut parts = Vec::new();
         // 这一批里的 ASK 卡：（第几格, 卡）。别的工具都跑完了再一张一张问
@@ -416,11 +429,16 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             if let Some(d) = r.delivery.take() {
                 out.delivery = Some(d);
             }
+            if let Some(rp) = r.report.take() {
+                out.report = Some(rp);
+            }
             out.cost_usd += r.cost_usd;
             out.add_tokens(&r.tokens);
-            // 打转：同一个调用、同一个结果（问站主的不算：答案在后面才有）
+            // 打转：同一个调用、同一个结果（问站主的不算：答案在后面才有；插件的「先问」拒的也不算）
             let entry = seen.entry(format!("{name}:{input}")).or_insert((String::new(), 0));
-            if entry.0 == r.output && !asking {
+            if r.gated {
+                *entry = (String::new(), 0);
+            } else if entry.0 == r.output && !asking {
                 entry.1 += 1;
             } else {
                 *entry = (r.output.clone(), 1);

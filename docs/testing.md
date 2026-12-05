@@ -12,12 +12,12 @@ pnpm check
 
 ## 约定
 
-- **合成数据**：Zotero 合成夹具 `zotero_import::fixture`、各格式的合成样例、`transfer::tests::rich_library`（夹具导入 + App 里会产生的各种数据）；事实调查用虚构的「示例市」，概念研究的 EPUB 夹具现拼。
+- **合成数据**：Zotero 合成夹具 `zotero_import::fixture`、各格式的合成样例、`transfer::tests::rich_library`（夹具导入 + App 里会产生的各种数据）；旧事实调查用虚构的「示例市」（两次查完的样子冻在 `src-tauri/fixtures/research/runs/`，迁旧调查的测试用），概念研究的 EPUB 夹具现拼。
 - **地方**：临时目录 `db::tests::temp_dir`（离开作用域删除）、内存库 `db::tests::memory_db`（带内存搜索索引）。Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类。
 - **不联网、不花钱**：测试、开发版、用 `PITH_DATA_DIR` 另指数据目录的打包版里，模型、搜索、网页、Mathpix、本机向量和重排都是模拟的，不碰钥匙串；HTTP 用本地假服务器回放。`PITH_REAL_MODEL=1` 加 `PITH_API_KEY_FILE`（每行 `名字=密钥`）才用真接口，测试代码从不读钥匙串。
 - **手动跑的**标 `#[ignore]`：读真实副本的、联网的、花钱的。真实验收在每版的上限内直接花（`CLAUDE.md` 规则 4），结果记进那一版的验收决策；真实数据只读副本、只打印聚合数字，绝不读写 `~/Zotero/`、`~/Pith/`。
-- **浏览器预览**：`pnpm dev` → http://localhost:1430/?mock （假后端在 `src/dev/`，新增 Rust 命令时同步；1430 被占时用 `.claude/launch.json` 的 `web-mock-alt`，1432）。调阅读器：把一份 PDF 放到 `local/` 下，`?mock&pdf=/local/<文件名>.pdf`。`?mock&research=real` 假装真接口（看缺密钥时的确认框）。排版试用选 `src-tauri/fixtures/agent/示例规范.txt`，出处才核对得上。
-- **mock 数据由引擎生成**，改了引擎的输出结构就重新生成：`cargo run -q -p research-engine --example mock_data > src/dev/mockResearch.json`、`cargo run -q -p concept-engine --example mock_data > src/dev/mockConcept.json`。
+- **浏览器预览**：`pnpm dev` → http://localhost:1430/?mock （假后端在 `src/dev/`，新增 Rust 命令时同步；1430 被占时用 `.claude/launch.json` 的 `web-mock-alt`，1432）。调阅读器：把一份 PDF 放到 `local/` 下，`?mock&pdf=/local/<文件名>.pdf`。排版试用选 `src-tauri/fixtures/agent/示例规范.txt`，出处才核对得上。
+- **mock 数据由引擎生成**，改了引擎的输出结构就重新生成：`cargo run -q -p concept-engine --example mock_data > src/dev/mockConcept.json`。
 
 ## 模拟模型走哪条路
 
@@ -32,6 +32,7 @@ pnpm check
 | 「分几步」「清单」 | `update_plan` 列三项（`?mock` 四项）→ 一项项查 → 交付 → 全勾上（`plan_turn` / `planReply`） |
 | `@` 一段以前的对话再问 | `conversation_read(uid)` → 回答引那段的原话（`ref_turn` / `refReply`） |
 | 「请编辑看看……」（话里写角色名，最多请两个） | 照话里的先后 `ask_role` → 被请的各答一条（开发版：「我是编辑……」）→ 接着答；第 3 个被拒（`guest_turn` / `guestReply`） |
+| `/调查`（或读进 `research:survey` 技能）；有报告后追问「和日本比」这类（话里有比、补、加） | `ask_user` 三题 → `update_plan` → `delegate find` + `delegate search` → 两次 `calculate`（C1、C2）→ `report_write new`（第 1 版）→ `delegate review`（带 `report`，挑 〔b3〕）→ `report_write edit` 改那一段（第 2 版）；追问：`report_read` → `report_write edit` 加一节和一张对照图（第 3 版）；跳过卡、问不了站主各收一句（`survey_turn`） |
 | 压缩（系统提示里有「把较早的对话压缩成一份交接摘要」） | 开发版写固定的四段摘要；`?mock` 里两回以后小环的「压缩」能点，摘要也是固定的；「重答」、点笔改字都走 `chat_retry`，模拟出新的一版 |
 
 ## 各模块测什么
@@ -62,7 +63,7 @@ pnpm check
 | 文档引擎 | `crates/docx-engine/tests/`（`w5_layout`、`structure`、`outline`、`cite`）、`crates/docx-engine/src/` | 结构类排版六类、单面 / 双面、重复执行不重复加；**把排好的文档逐项改坏，校验器都查得出**；计划预览的命中数 = 排版器实际改的段落数；引文刷新、独立核对查出手改、Zotero 域代码转换、VBA 和模板生成确定 |
 | 引文排版（前端） | `src/cite/*.test.ts` | citeproc-js：APA / GB/T / Chicago 的引文与书目、全部内置样式能排；GB/T 页码在方括号外「[2]17」；前后缀、中文全名；概念研究的页码 + 段落号写法 |
 | 轻量 Markdown（前端） | `src/chat/markdown.test.ts` | 小标题、列表、段落按顺序拆开；整行加粗算小标题；`>` 引文连成一段；表格 |
-| 事实调查 | `crates/research-engine`（单元测试、`tests/flow.rs`）、`research/*.rs`、`research/tests.rs` | 认数、文字折叠、计算、结论核对、可信度、重查对比；整条流程、取消后接着做、超预算、单个来源失败；**改坏**（摘录改一个字、数字改一位、单位错）流程里拦一次、`audit` 再查一次；下载失败改用 Claude 网页抓取；端到端连本地假 Anthropic / DeepSeek / Tavily / 网站，每笔费用对上账本 |
+| 旧事实调查留下的、迁成报告 | `crates/research-engine`（单元测试）、`research/*.rs`、`report/legacy.rs` | 认数、文字折叠、计算、可信度、旧报告组装和对比；冻住的旧调查存取；迁移：一个问题一份报告、旧编号写成纯文字（没有会被当成编号的方括号）、旧引用和链接认到报告、知识库最早那份材料改指报告（正文和段落编号不动，别的几份原样留着、点开认到报告）、没种的进暂存箱、迁前备份一次、坏的一次跳过别的照迁、跑两次不多建、迁过来的接着改得了 |
 | 概念研究 | `crates/concept-engine`（单元测试、`tests/text.rs`、`tests/flow.rs`、`tests/reanchor.rs`）、`concept/tests.rs`、`concept/reparse_tests.rs` | 单元、角色、段落号、页码（不一直往下带）；对齐（合并、拆分、多出一段，结果确定）；`SKILL.md` 格式检查；四种入口、反方、推演；**改坏**（引文改一个字、挂错段落、标成原文却没有锚点）都拦下；重新解析（uid、id、对齐、研究跟过去，中途出错整个回滚）；EPUB 经 engine-txt 读出 |
 | 本机模型、语义检索 | `local/*.rs`、`concept/semantic.rs`、`crates/concept-engine/src/excerpt.rs` | 清单取每类第一个、只停自己启动的；向量只建一次、文字变了只重算那一段；索引没建、重排用不了、向量服务用不了各有退路；长文挑片段都是原文里连续的文字 |
 
@@ -89,7 +90,6 @@ pnpm check
 | `real_embedding`、`real_rerank`、`real_semantic`、`real_excerpt`、`real_alignment` | `PITH_LOCAL_MODELS=real`（经 `llmctl.sh` 启动服务，测完 `llmctl.sh stop embedding` / `stop rerank`） | 真的本机向量和重排；两本书的对齐比较（`0038`） |
 | `real_pages_fetch_render_and_find` | 联网，不花钱 | 维基百科一页、只有脚本外壳的页渲染后有正文、没出现过的网址不取 |
 | `live_page_images`、`live_max_output`、`live_presets`、`live_native_search` | `PITH_API_KEY_FILE`，`PITH_ONLY=<接口>`；各几美分以内 | 页图的三家编码、最大输出收不收、推荐的每个模型走一回工具调用、接口自带的搜索（`0048`、`0051`） |
-| `real_research_run`、`import_research_runs` | 见下 | 事实调查真实验收（`0022`、`0023`）；把调查导进另一个数据目录 |
 | `real_concept_run`、`import_concept_runs` | 见下 | 概念研究真实验收（`0025`）；把研究导进另一个数据目录 |
 | `real_thesis_digest`、`real_agent_extract`、`real_agent_plan`、`real_agent_reapply`、`real_ruleset_spec` | 见下 | 排版 Agent 的真模型验收和不花钱的复查（`0018`、`0019`、`0021`） |
 | `real_chat_acceptance`、`real_pdf_acceptance`、`real_kb_acceptance`（`chat/acceptance.rs`） | 见下 | 1.1.0、1.2.0、1.3.0 的真实验收（`0040`、`0043`、`0046`） |
@@ -107,16 +107,6 @@ PITH_LOCAL_MODELS=real PITH_API_KEY_FILE=<密钥文件> PITH_ACCEPT_DIR=$PWD/loc
 - `real_pdf_acceptance` 另要 `ZOTERO_COPY_DIR`，可加 `PITH_EXTRA_PDFS`；每个 PDF 的引用还核对点开在那一页找得到框。
 - `real_kb_acceptance` 另要 `PITH_FOLDER`（材料在 `local/import-1.3.0/`），可加 `PITH_URLS`、`PITH_TO_LIBRARY`。
 - 在正式版的真窗口里接着看（不碰正式数据和钥匙串，先退出开着的 Pith）：`PITH_DATA_DIR=<那个数据目录> PITH_REAL_MODEL=1 PITH_API_KEY_FILE=<密钥文件> /Applications/Pith.app/Contents/MacOS/pith`。
-
-### 事实调查
-
-密钥文件每行一把（Anthropic、DeepSeek、Tavily 按形状认；别放别家 `sk-` 开头的，会被当成 DeepSeek 的）。
-
-```bash
-PITH_REAL_MODEL=1 PITH_API_KEY_FILE=<密钥文件> PITH_ACCEPT_DIR=<数据目录> PITH_BUDGET=<月上限> PITH_STAGE=plan cargo test -p pith real_research_run -- --ignored --nocapture
-```
-
-`PITH_STAGE`：`plan`（打印计划、uid、下一步的预计费用）→ `execute PITH_RUN=<uid> PITH_EXPORT_DIR=<目录>`；`rerun PITH_RUN=<上一次的 uid>`；`export`（只重新审计、导出，不联网）；`fetch PITH_URLS=<网址,网址>`（只试下载）。导进另一个数据目录：`PITH_FROM=<源> PITH_TO=<目标> cargo test -p pith import_research_runs -- --ignored --nocapture`（先做「导入前」备份；目标是正式数据目录时先退出正式版，先 `PITH_DRY_RUN=1` 看一遍）。
 
 ### 概念研究
 

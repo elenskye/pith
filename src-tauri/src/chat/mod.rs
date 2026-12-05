@@ -33,6 +33,11 @@ mod tests_tasks;
 mod tests_perms;
 #[cfg(test)]
 mod tests_handbook;
+#[cfg(test)]
+mod tests_report;
 
 #[cfg(test)]
 mod acceptance;
+
+#[cfg(test)]
+mod acceptance_survey;

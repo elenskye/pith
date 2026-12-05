@@ -35,6 +35,7 @@ static BUILTIN: &[Builtin] = &[
     ("files", include_str!("../defaults/plugins/files/.claude-plugin/plugin.json"), &[]),
     ("word", include_str!("../defaults/plugins/word/.claude-plugin/plugin.json"), &[]),
     ("excel", include_str!("../defaults/plugins/excel/.claude-plugin/plugin.json"), &[]),
+    ("research", include_str!("../defaults/plugins/research/.claude-plugin/plugin.json"), &[("survey", include_str!("../defaults/plugins/research/skills/survey/SKILL.md"))]),
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -51,6 +52,21 @@ pub struct Plugin {
     /// 引擎那几组：哪个引擎
     pub engine: Option<String>,
     pub skills: Vec<Skill>,
+    /// 输入框里的斜杠命令（`/调查`）：这一句前面先读进这个插件的第一个技能（2.0.0 第 16 期）
+    pub command: Option<String>,
+    /// 先问几题（`harness::gate`，2.0.0 第 16 期）：读进这个插件的技能以后，`before` 里的工具要先问过站主
+    pub ask_first: Option<AskFirst>,
+}
+
+/// 插件声明的「先问」：读进技能以后，`before` 里的工具（`delegate:search` 指 `delegate` 且 `kind = search`）在站主答过一张
+/// 至少 `questions` 题的 ASK 卡（或点了「跳过」）之前调不了
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskFirst {
+    pub questions: usize,
+    /// 问什么（写进拒的那一句，如「范围、口径和时间、拿来做什么」）
+    pub hint: String,
+    pub before: Vec<String>,
 }
 
 /// 一个技能
@@ -89,6 +105,12 @@ pub fn builtin() -> &'static [Plugin] {
                     required: p["required"].as_bool().unwrap_or(false),
                     tools: p["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
                     engine: p.get("engine").and_then(Value::as_str).map(str::to_string),
+                    command: p.get("command").and_then(Value::as_str).map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
+                    ask_first: p.get("ask_first").filter(|a| a.is_object()).map(|a| AskFirst {
+                        questions: a["questions"].as_u64().unwrap_or(1).max(1) as usize,
+                        hint: s(a, "hint"),
+                        before: a["before"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
+                    }),
                     skills: skills.iter().filter_map(|(skill, text)| parse(text, skill, &format!("plugin:{name}"), None).map(|mut k| {
                         k.name = format!("{name}:{}", k.name);
                         k
@@ -102,6 +124,12 @@ pub fn builtin() -> &'static [Plugin] {
 /// 插件的中文名（不认得的原样）
 pub fn title(name: &str) -> String {
     builtin().iter().find(|p| p.name == name).map(|p| p.title.clone()).unwrap_or_else(|| name.to_string())
+}
+
+/// 斜杠命令（`/调查`、`调查`）对着的技能：那个插件的第一个技能
+pub fn by_command(typed: &str) -> Option<String> {
+    let typed = typed.trim().trim_start_matches('/');
+    builtin().iter().find(|p| p.command.as_deref().is_some_and(|c| c.trim_start_matches('/') == typed)).and_then(|p| p.skills.first()).map(|s| s.name.clone())
 }
 
 /// 引擎那一组的插件名（`pdf` → `pdf`、`txt` → `files`）
@@ -369,7 +397,7 @@ mod tests {
     #[test]
     fn builtin_plugins_read_and_match_the_tools() {
         let all = builtin();
-        assert_eq!(all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["basic", "kb", "library", "web", "project", "pdf", "files", "word", "excel"]);
+        assert_eq!(all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["basic", "kb", "library", "web", "project", "pdf", "files", "word", "excel", "research"]);
         assert!(all.iter().all(|p| !p.title.is_empty() && !p.icon.is_empty() && p.version == "2.0.0"));
         // TOOLS 里的 plugin 对上插件的名字，插件写的工具都在 TOOLS 里、归它
         for t in crate::harness::tools::TOOLS {
@@ -386,6 +414,23 @@ mod tests {
         let skills = builtin_skills();
         assert_eq!(skills[0].name, "project:write-skill");
         assert!(skills[0].title == "写项目技能" && skills[0].description.contains("propose_skill") && skills[0].body.starts_with("# 写项目技能"));
+        // 调查（2.0.0 第 16 期）：斜杠命令、先问三题、技能
+        let r = all.iter().find(|p| p.name == "research").unwrap();
+        assert_eq!((r.title.as_str(), r.command.as_deref()), ("调查", Some("/调查")));
+        let a = r.ask_first.as_ref().unwrap();
+        assert_eq!((a.questions, a.before.as_slice()), (3, ["web_search".to_string(), "web_fetch".into(), "delegate:search".into(), "delegate:find".into(), "delegate:read".into()].as_slice()));
+        assert!(all.iter().filter(|p| p.name != "research").all(|p| p.command.is_none() && p.ask_first.is_none()));
+        assert_eq!(by_command("/调查").as_deref(), Some("research:survey"));
+        assert_eq!(by_command("调查").as_deref(), Some("research:survey"));
+        assert_eq!(by_command("排版"), None);
+        let survey = skills.iter().find(|s| s.name == "research:survey").unwrap();
+        assert_eq!(survey.title, "深度调研");
+        for station in ["## 问", "## 拆", "## 找", "## 读", "## 审", "## 写", "## 留"] {
+            assert!(survey.body.contains(station), "技能里没有「{station}」");
+        }
+        for tool in ["report_write", "report_read", "source_rank", "ask_user"] {
+            assert!(survey.body.contains(tool), "技能里没写 {tool}");
+        }
     }
 
     #[test]
@@ -431,10 +476,10 @@ mod tests {
         assert_eq!(mine[0].path.as_deref(), Some("skills/chat/tidy/SKILL.md"));
         let project = vec![Skill { name: "tidy".into(), description: "项目里的".into(), title: "tidy".into(), origin: "project".into(), path: None, body: String::new() }];
         let all = merge(&[builtin_skills(), mine, project]);
-        assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["project:write-skill", "tidy"]);
-        assert_eq!(all[1].origin, "project", "同名的项目技能盖过站主的");
-        assert_eq!(merge(&[builtin_skills(), user_skills(&dir), vec![]])[1].origin, "user");
-        assert_eq!(catalog(&all, "技能：").unwrap(), format!("技能：\n- project:write-skill：{}\n- tidy：项目里的", all[0].description));
+        assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["project:write-skill", "research:survey", "tidy"]);
+        assert_eq!(all[2].origin, "project", "同名的项目技能盖过站主的");
+        assert_eq!(merge(&[builtin_skills(), user_skills(&dir), vec![]])[2].origin, "user");
+        assert_eq!(catalog(&all, "技能：").unwrap(), format!("技能：\n- project:write-skill：{}\n- research:survey：{}\n- tidy：项目里的", all[0].description, all[1].description));
         let _ = std::fs::remove_dir_all(dir);
     }
 

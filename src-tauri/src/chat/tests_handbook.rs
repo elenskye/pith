@@ -92,7 +92,7 @@ fn the_handbook_comes_from_the_real_lists() {
     }
     let at = |id: &str| hb.stations.iter().find(|s| s.id == id).unwrap().uses.iter().map(|u| u.id.clone()).collect::<Vec<_>>();
     assert_eq!(at("find"), ["find", "search"]);
-    assert_eq!(at("review"), ["review"]);
+    assert_eq!(at("review"), ["review", "source_rank"]);
     assert!(at("ask").contains(&"ask_user".to_string()) && at("split").contains(&"update_plan".to_string()));
 
     // 提示词库：登记的都在，能改
@@ -280,7 +280,7 @@ fn conversations_upgraded_to_0028_follow_their_role() {
     crate::db::upgrade(&mut c, &crate::db::MIGRATIONS[..27], None).unwrap();
     c.execute("INSERT INTO conversations (uid, title, role_uid, kbs, created_at, updated_at) VALUES ('C1', '旧对话', 'editor', '[]', ?1, ?1)", [NOW]).unwrap();
     c.execute("INSERT INTO roles (uid, name, mark, line, prompt, model, position, created_at, updated_at) VALUES ('editor', '编辑', '编', '', '', 'step', 1, ?1, ?1)", [NOW]).unwrap();
-    assert_eq!(crate::db::upgrade(&mut c, crate::db::MIGRATIONS, None).unwrap(), 28);
+    assert_eq!(crate::db::upgrade(&mut c, crate::db::MIGRATIONS, None).unwrap(), crate::db::latest());
     crate::search::attach_memory(&c).unwrap();
     let v = store::get(&c, "C1").unwrap();
     assert_eq!((v.preset, v.preset_effective.as_str(), v.role.as_str()), (None, "step", "editor"));

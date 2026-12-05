@@ -369,6 +369,26 @@ impl Conclusion {
     }
 }
 
+/// 占位符换上去的值已经带着单位；模型在占位符后面又写了一遍单位（「{C1}个百分点」）时，去掉后面这一遍，
+/// 免得读成「26.8 个百分点个百分点」（F4 真实调查里出现过）
+pub fn drop_repeated_units(segments: &mut [Segment]) {
+    for i in 1..segments.len() {
+        let unit = match &segments[i - 1] {
+            Segment::Fact { text, .. } | Segment::Calc { text, .. } => text.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+' | '−')).trim().to_string(),
+            _ => continue,
+        };
+        if unit.is_empty() {
+            continue;
+        }
+        if let Segment::Text { text } = &mut segments[i] {
+            let rest = text.trim_start();
+            if let Some(after) = rest.strip_prefix(unit.as_str()) {
+                *text = after.to_string();
+            }
+        }
+    }
+}
+
 // ---------- 流程 ----------
 
 /// 做到哪一步（`decisions/0020`「流程」）

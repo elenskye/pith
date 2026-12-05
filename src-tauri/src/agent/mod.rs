@@ -309,7 +309,7 @@ fn status(state: &AppState, agent: &AgentState) -> AgentStatus {
         has_key: match crate::gateway::keys::key_of(pick.model.provider) {
             None => true,
             Some(secret::ApiKey::Anthropic) => agent.secret.known_present(setting(state, KEY_SAVED).as_deref() == Some("1")),
-            Some(k) => setting(state, crate::research::commands::key_saved_setting(k)).as_deref() == Some("1") || std::env::var_os(secret::KEY_FILE_ENV).is_some_and(|v| !v.is_empty()),
+            Some(k) => setting(state, crate::research::keys::key_saved_setting(k)).as_deref() == Some("1") || std::env::var_os(secret::KEY_FILE_ENV).is_some_and(|v| !v.is_empty()),
         },
         key_place: agent.secret.place(),
         model: preset.of(crate::gateway::presets::Slot::Format).map(|x| x.name.clone()).unwrap_or_else(|| pick.model.label.into()),
