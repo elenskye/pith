@@ -15,12 +15,12 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 
 use super::store::{self, Conversation};
-use super::{compact, evidence, refs};
+use super::{compact, evidence, guest, refs};
 use crate::AppState;
 use crate::gateway::catalog::Pick;
 use crate::gateway::meter::Meter;
 use crate::gateway::mock::MockModel;
-use crate::gateway::{Message, Model, Part, Provider, Role as Who, keys};
+use crate::gateway::{Message, Model, Part, Provider, Role as Who, SystemBlock, keys};
 use crate::harness::tools::{Env, KbFound, KbRead, LibHit, Toolbox, WebAsk, WebRead};
 use crate::kb::cite::{self, Cite};
 use crate::harness::ask::{Answer, Gate, Reply};
@@ -43,6 +43,8 @@ pub struct LiveView {
     pub board: Vec<harness::BoardItem>,
     /// 任务清单（2.0.0 第 11 期）
     pub plan: Vec<harness::PlanItem>,
+    /// 这一回请来的角色答的（2.0.0 第 12 期）：和存下的那一条同一个样子（`guest::body`）
+    pub guests: Vec<Value>,
 }
 
 /// 交给等着的闸门的
@@ -200,6 +202,9 @@ pub fn history(conv: &Conversation) -> Vec<Message> {
         from = i + 1;
     }
     for m in &conv.messages[from..] {
+        if guest::is_guest(&m.body) {
+            continue;
+        }
         if m.author == "you" {
             let text = m.body.get("sent").or_else(|| m.body.get("text")).and_then(Value::as_str).unwrap_or("").trim();
             if text.is_empty() {
@@ -441,6 +446,9 @@ pub fn describe_item(c: &rusqlite::Connection, id: i64) -> Result<String, String
     Ok(lines.join("\n"))
 }
 
+/// 被请来的角色用哪个模型：交它的预设，回模型和想多深（2.0.0 第 12 期）
+pub type MakeGuest<'a> = dyn Fn(&str) -> Result<(Box<dyn Model>, Option<&'static str>), String> + Send + Sync + 'a;
+
 /// Agent 的工具碰到的外面：数据库、本机模型、联网（不碰 Tauri：App 和真实验收共用这一套）
 pub struct ChatEnv<'a> {
     pub state: &'a AppState,
@@ -463,6 +471,8 @@ pub struct ChatEnv<'a> {
     pub skills: Vec<crate::plugins::Skill>,
     /// ASK 卡的闸门（App 里的对话才有；没有的问不了）
     pub gate: Option<ChatGate<'a>>,
+    /// 请来的角色用的模型（2.0.0 第 12 期）：角色指定的预设（空的照对话的）→ 模型、想多深。没有的请不了
+    pub make_guest: Option<Box<MakeGuest<'a>>>,
     /// 这一回的快照（项目里的对话、机器上 git 能用才有；2.0.0 第 6 期）
     pub undo: Option<crate::project::undo::Recorder>,
     /// 这个项目的笔（2.0.0 第 7 期）：第一次改文件时拿，这一回结束放下
@@ -494,6 +504,8 @@ pub struct ChatGate<'a> {
     pub label: String,
     pub kb: Option<(String, String)>,
     pub toolbox: &'a Toolbox,
+    /// 停在 ASK 卡上先存那一条时，已经替它存下的请来的角色（几条）
+    pub guests_saved: Mutex<usize>,
 }
 
 impl ChatGate<'_> {
@@ -628,6 +640,10 @@ impl ChatEnv<'_> {
             // 消息和卡一起存：只存下一半（有消息没卡）的话，站主看到一张答不了的卡
             let tx = crate::common::Tx::begin(c)?;
             let mut message = g.message.lock().map_err(|_| "内部错误".to_string())?;
+            // 请来的角色先存（排在这一回的回答前面）
+            let mut done = g.guests_saved.lock().map_err(|_| "内部错误".to_string())?;
+            guest::save(c, &g.conv, &g.author, &o.guests[(*done).min(o.guests.len())..], &now)?;
+            *done = o.guests.len();
             let id = save_reply(c, &g.conv, &g.author, *message, &body, &now)?;
             store::pending_put(c, &g.conv, &store::Pending { message: id, call_id: gate.call_id.into(), card, results }, &now)?;
             tx.commit()?;
@@ -733,6 +749,20 @@ impl Env for ChatEnv<'_> {
     fn conversation_read(&self, uid: &str) -> Result<(String, String), String> {
         let Some(me) = &self.conversation else { return Err("这里读不了以前的对话。".into()) };
         self.state.with_db(|c| refs::read(c, &store::get(c, me)?, uid))
+    }
+
+    /// 请一个角色（2.0.0 第 12 期）：按名字找，在答的这个请不了自己；用它的预设，看这段对话写成的文字
+    fn guest(&self, role: &str) -> Result<harness::tools::Guest, String> {
+        let (Some(me), Some(make)) = (&self.conversation, &self.make_guest) else { return Err("这里请不了别的角色。".into()) };
+        let author = self.gate.as_ref().map(|g| g.author.clone()).unwrap_or_else(|| "pith".into());
+        let (role, asker, context) = self.state.with_db(|c| {
+            let conv = store::get(c, me)?;
+            let author = if author.is_empty() { conv.role.clone() } else { author.clone() };
+            let asker = store::role_get(c, &author).map(|r| r.name).unwrap_or_else(|_| "Picky".into());
+            Ok((guest::find(c, role, &author)?, asker, guest::context(c, &conv)?))
+        })?;
+        let (model, effort) = make(role.model.trim())?;
+        Ok(harness::tools::Guest { role, model, effort, context, asker })
     }
 
     fn skill(&self, name: &str) -> Result<String, String> {
@@ -1407,7 +1437,14 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
             label: main.model.label.to_string(),
             kb: kb.clone(),
             toolbox: &toolbox,
+            guests_saved: Mutex::new(0),
         }),
+        make_guest: Some(Box::new(move |preset: &str| {
+            let state: tauri::State<AppState> = app.state();
+            let pk = crate::gateway::commands::picks(app, &state, None, Some(preset).filter(|p| !p.is_empty()), false);
+            let model = build(app, &state, pk.main)?;
+            Ok((model, pk.main.effort))
+        })),
         undo,
         pen: Mutex::new(None),
         title: conv.title.clone(),
@@ -1426,6 +1463,12 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
                     None => v.board.push(b),
                 },
                 Event::Plan(p) => v.plan = p,
+                Event::Guest(g) => {
+                    let cites = state.with_db(|c| cite::cites(c, &cite::handles(&g.text))).unwrap_or_default();
+                    let mut b = guest::body(&g, author, &cites);
+                    b.as_object_mut().map(|o| o.remove("transcript"));
+                    v.guests.push(json!({ "author": g.role, "body": b }));
+                }
             }
         }
     };
@@ -1440,7 +1483,13 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
         sink: &sink,
         limits: Limits { rounds: crate::gateway::commands::rounds(&state), ..Limits::default() },
     };
-    let system = prompt::system_for(&main_role, &toolbox, &general, layer.as_deref());
+    let mut system = prompt::system_for(&main_role, &toolbox, &general, layer.as_deref());
+    // 能请的角色（2.0.0 第 12 期）：从库里取
+    if toolbox.has("ask_role")
+        && let Some(r) = state.with_db(|c| store::roles_list(c)).ok().and_then(|rs| prompt::roster(&rs, &main_role.uid))
+    {
+        system.push(SystemBlock { text: r, cache: true });
+    }
     let specs = toolbox.specs_for(main.model.vision());
     let window = main.model.context;
     // 以前几回的页图从文件读回来（对话里只记了 SHA-256）；接着开的一回先补上那一批结果
@@ -1490,7 +1539,13 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
         .as_ref()
         .and_then(|g| g.message.lock().ok().and_then(|m| *m));
     let round = env.undo.as_ref().and_then(|u| u.finish());
+    let skip = env.gate.as_ref().and_then(|g| g.guests_saved.lock().ok().map(|n| *n)).unwrap_or(0);
     drop(env);
+    // 请来的角色答的：先存，排在这一回的回答前面
+    if outcome.guests.len() > skip {
+        let now = crate::text::now_iso();
+        state.with_db(|c| guest::save(c, conv_uid, author, &outcome.guests[skip..], &now))?;
+    }
     let mut body = reply_body(&outcome, main.model.label, kb, &cites);
     if let Some(r) = round {
         body["undo"] = json!(r);

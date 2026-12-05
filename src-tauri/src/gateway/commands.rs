@@ -405,6 +405,7 @@ pub fn purpose_label(p: &str) -> &'static str {
     match p {
         "chat" => "对话",
         "chat_subagent" => "子代理",
+        "chat_guest" => "请来的角色",
         "chat_web" => "联网",
         "model_probe" => "刷新模型清单",
         "extract" | "plan" => "排版",

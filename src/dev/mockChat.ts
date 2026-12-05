@@ -13,11 +13,11 @@ const uid = (p: string) => `${p}${++seq}`;
 
 
 const roles: Role[] = [
-  { uid: "pith", name: "Pith", mark: "P", line: "研究助手 · 默认", prompt: "你是站主的研究助手。什么都能问：先给结论，再给依据和编号；该用哪个技能自己挑。", model: "", builtin: true, edited: false },
-  { uid: "companion", name: "伴读", mark: "伴", line: "读一本书的时候", prompt: "你陪站主读书：讲清一个概念的来龙去脉，反过来问他，帮他整理摘抄、做概念卡。不急着替他下结论。", model: "", builtin: true, edited: false },
-  { uid: "reviewer", name: "审稿人", mark: "审", line: "专挑刺", prompt: "你是站主的审稿人。先找这个判断最弱的地方，再找反例和后世的批评；有出处就给编号。", model: "", builtin: true, edited: false },
-  { uid: "editor", name: "编辑", mark: "编", line: "写论文的时候", prompt: "你是站主的编辑：守学校的规范和引文格式，润色时保留他的语气；改 Word 之前先把修订给他看。", model: "", builtin: true, edited: false },
-  { uid: "coding", name: "编码", mark: "码", line: "写代码、脚本的时候", prompt: "你是站主的编码助手，在项目的文件夹里写代码、算法和脚本。先读项目的 CLAUDE.md 和要改的文件，再动手；改完自己跑检查和测试，跑过了才说做好了。活大就分给几个「工」，改完派一个「审」挑毛病，再照项目的规矩自己 git add、git commit。", model: "", builtin: true, edited: false },
+  { uid: "pith", name: "Picky", mark: "P", line: "挑剔、追出处 · 默认", prompt: "你是 Picky，站主的研究助手，挑剔、追出处。先给结论，再给依据：每个判断都要有出处编号，找不到出处就直说没找到，不编、不凑；站主说得不对、证据不够，直接指出来，不顺着说。该用哪个技能自己挑。", model: "", avatar: "picky", builtin: true, edited: false },
+  { uid: "companion", name: "伴读", mark: "伴", line: "读一本书的时候", prompt: "你陪站主读书：讲清一个概念的来龙去脉，反过来问他，帮他整理摘抄、做概念卡。不急着替他下结论。", model: "", avatar: "companion", builtin: true, edited: false },
+  { uid: "reviewer", name: "审稿人", mark: "审", line: "专挑刺", prompt: "你是站主的审稿人。先找这个判断最弱的地方，再找反例和后世的批评；有出处就给编号。", model: "", avatar: "reviewer", builtin: true, edited: false },
+  { uid: "editor", name: "编辑", mark: "编", line: "写论文的时候", prompt: "你是站主的编辑：守学校的规范和引文格式，润色时保留他的语气；改 Word 之前先把修订给他看。", model: "", avatar: "editor", builtin: true, edited: false },
+  { uid: "coding", name: "编码", mark: "码", line: "写代码、脚本的时候", prompt: "你是站主的编码助手，在项目的文件夹里写代码、算法和脚本。先读项目的 CLAUDE.md 和要改的文件，再动手；改完自己跑检查和测试，跑过了才说做好了。活大就分给几个「工」，改完派一个「审」挑毛病，再照项目的规矩自己 git add、git commit。", model: "", avatar: "coding", builtin: true, edited: false },
 ];
 
 const kbs: (Omit<KnowledgeBase, "count">)[] = [
@@ -228,7 +228,8 @@ const chats: Chat[] = [
 
 // ---------- 一回回答（1.1.0）：照 Agent 循环的样子，几秒里一格格出来、一个字一个字写；能停 ----------
 
-type Beat = { at: number; step?: ChatStep; text?: string; reset?: true; board?: ChatBoardItem; plan?: ChatPlanItem[] };
+/** guest：请来的角色说完的那一条（2.0.0 第 12 期），到点出现在这一回前面 */
+type Beat = { at: number; step?: ChatStep; text?: string; reset?: true; board?: ChatBoardItem; plan?: ChatPlanItem[]; guest?: { author: string; body: ChatBody } };
 type Turn = { beats: Beat[]; body: ChatBody; after?: () => void; ask?: Gate };
 /** ASK 卡（2.0.0 第 5 期）：走到 at 停在闸门上等你；答了接着写 then 给的 */
 type Gate = { card: AskCard; at: number; then: (a: AskAnswer) => Turn };
@@ -408,6 +409,31 @@ function pageReply(c: Chat, text: string): Turn | null {
       bgChanged(project);
     },
   };
+}
+
+/** 「请编辑看看」（2.0.0 第 12 期）：照话里的先后请一两个角色各说一条（一回最多 2 个），再接着答 */
+function guestReply(text: string, me: string): Turn | null {
+  if (!/请/.test(text)) return null;
+  const rest = text.slice(text.indexOf("请"));
+  const wanted = roles.filter((r) => r.uid !== me && rest.toLowerCase().includes(r.name.toLowerCase())).sort((a, b) => rest.toLowerCase().indexOf(a.name.toLowerCase()) - rest.toLowerCase().indexOf(b.name.toLowerCase()));
+  if (!wanted.length) return null;
+  const asked = wanted.slice(0, 2);
+  const asker = roles.find((r) => r.uid === me)?.name ?? "Picky";
+  const steps: ChatStep[] = [{ agent: "think", text: "想了想" }];
+  const beats: Beat[] = [{ at: 0, step: steps[0] }];
+  let at = 300;
+  for (const r of asked) {
+    const st: ChatStep = { agent: "bg", text: `请${r.name}说一条` };
+    steps.push(st);
+    beats.push({ at: (at += 400), step: st });
+    const said = r.uid === "editor" ? "第二段的主语换了三次，读着累；「效能感」前后写法不一，统一成一种。别的先不动。" : `（模拟）我是${r.name}。看了这段：最要紧的一处先改，别的不急。`;
+    beats.push({ at: (at += 900), guest: { author: r.uid, body: { guest: true, askedBy: me, steps: [{ agent: "think", text: "看了这段对话" }, { agent: "write", text: "写好了" }], paragraphs: [said], cites: [], model: "Claude Sonnet 5.5", ending: "done" } } });
+  }
+  const last: ChatStep = { agent: "write", text: "写好了" };
+  steps.push(last);
+  const full = wanted.length > 2 ? `${asked.map((r) => r.name).join("、")}说的我都看了；一回最多请两个，${wanted.slice(2).map((r) => r.name).join("、")}这回没请。照它们说的，先改最要紧的那一处。` : `${asked.map((r) => r.name).join("、")}说的我看了，照它说的先改最要紧的那一处；${asker}这边没别的要补。`;
+  for (let i = 0; i < full.length; i += 3) beats.push({ at: (at += 40), text: full.slice(i, i + 3) });
+  return { beats, body: { steps, paragraphs: [full], cites: [], ask: null, delivery: null, model: "Claude Sonnet 5.5", costUsd: 0.012, ending: "done", note: null } };
 }
 
 /** 项目里说「写个脚本……」（2.0.0 第 6 期）：看 data/、写 merge.sh、跑一遍，回答下面能撤销；说「撤销」：撤销上一回改的 */
@@ -641,8 +667,10 @@ function liveOf(sim: Sim, t: number): ChatLive {
   let board: ChatBoardItem[] = [];
   let plan: ChatPlanItem[] = [];
   const steps: ChatStep[] = [];
+  const guests: { author: string; body: ChatBody }[] = [];
   for (const b of sim.beats) {
     if (b.at > t) break;
+    if (b.guest) guests.push(b.guest);
     if (b.plan) plan = b.plan;
     if (b.step) steps.push(b.step);
     if (b.text) text += b.text;
@@ -650,7 +678,7 @@ function liveOf(sim: Sim, t: number): ChatLive {
     if (b.board) board = board.some((x) => x.id === b.board!.id) ? board.map((x) => (x.id === b.board!.id ? b.board! : x)) : [...board, b.board];
   }
   const waiting = sim.ask && t >= sim.ask.at ? sim.ask.card : null;
-  return { run: sim.run, author: sim.author, steps, text, startedAt: new Date(sim.started).toISOString(), ask: waiting, board, plan };
+  return { run: sim.run, author: sim.author, steps, text, startedAt: new Date(sim.started).toISOString(), ask: waiting, board, plan, guests };
 }
 
 /** 答了：接着写的几格接在后面，这一回接着走 */
@@ -683,6 +711,9 @@ function finish(sim: Sim, stopped = false) {
       c.pending = sim.ask.card;
     }
   }
+  // 请来的角色说的：各存一条，排在这一回前面（停了只存已经说完的）
+  const said = sim.beats.filter((b) => b.guest && (!stopped || b.at <= elapsed(sim))).map((b) => b.guest!);
+  for (const g of said) c.messages.push({ position: nextPos(c), author: g.author, body: g.body, createdAt: now() });
   const last = c.messages[c.messages.length - 1];
   if (resumed && last?.position === resumed) {
     const old = last.body;
@@ -747,7 +778,7 @@ const find = (u: unknown) => chats.find((c) => c.uid === u) ?? (() => { throw "�
 const say = (c: Chat, text: string, role: string, command: string | null = null, refs: ChatRef[] = []) => {
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
   c.messages.push({ position: nextPos(c), author: "you", body: { text, role, command: command || null, ...(refs.length ? { refs } : {}) }, createdAt: now() });
-  const { beats, body, after, ask }: Turn = refReply(refs) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
+  const { beats, body, after, ask }: Turn = refReply(refs) ?? guestReply(text, role) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
   sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask: stamp(ask) });
   c.running = true;
   c.updatedAt = now();

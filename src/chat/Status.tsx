@@ -1,18 +1,25 @@
 // 回答顶上的几行：谁在答（点名的角色）、任务清单（update_plan）、状态行（每一步一个 Agent 图标）、任务板（这一回派的「工」「审」）。
 import type { ChatBoardItem, ChatPlanItem, ChatStep, Role } from "@/shared/ipc";
 import { Check } from "lucide-react";
-import { Agent } from "@/shared/marks";
-import { roleTone } from "@/app/nav";
+import { Agent, Avatar, CrewAvatar } from "@/shared/marks";
+import { roleTone, useNav } from "@/app/nav";
 
-export function Who({ author, roles }: { author: string; roles: Role[] }) {
+/** 谁在答（不是 Picky 的才写）。点头像：下一句由它答（输入框上出它的小标签，发一句就收回，2.0.0 第 12 期） */
+export function Who({ author, roles, live }: { author: string; roles: Role[]; live?: boolean }) {
+  const nav = useNav();
   const role = roles.find((r) => r.uid === author);
   const i = roles.findIndex((r) => r.uid === author);
   if (!role || role.uid === "pith") return null;
+  const av = <Avatar role={role} tone={roleTone(i)} />;
   return (
     <div className="who">
-      <i className="av" style={{ background: `color-mix(in srgb, ${roleTone(i)} 26%, var(--color-page))` }}>
-        {role.mark}
-      </i>
+      {live ? (
+        av
+      ) : (
+        <button className="who-pick" aria-label={role.name} onClick={() => nav.compose({ role: role.uid })}>
+          {av}
+        </button>
+      )}
       <b>{role.name}</b>
     </div>
   );
@@ -42,7 +49,9 @@ export function Board({ items }: { items?: ChatBoardItem[] }) {
       {items.map((b) => (
         <li key={b.id} className={`board-item is-${b.status}`}>
           <i className="board-dot" aria-label={BOARD_STATUS[b.status]} />
-          <b>{b.kind === "work" ? "工" : "审"}</b>
+          <span title={b.kind === "work" ? "工" : "审"}>
+            <CrewAvatar kind={b.kind} className="board-av" />
+          </span>
           <span className="board-title">{b.title}</span>
           {!!b.paths?.length && <span className="board-paths">{b.paths.join("  ")}</span>}
         </li>

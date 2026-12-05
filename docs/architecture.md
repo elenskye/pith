@@ -42,7 +42,7 @@ pith/
 | `lib.rs`、`paths.rs`、`db.rs`、`common.rs` | `AppState`（启动：建目录 → 打开 → 升级 → 当天自动备份 → 清没人用的附件文件）、命令注册；数据目录（正式、开发、`PITH_DATA_DIR`）；打开（WAL、外键）、migration、数据库比 App 新就拒绝；`Tx`（SAVEPOINT 嵌套）、ULID |
 | `gateway/` | 模型网关：线协议 `anthropic` / `openai` / `chat` / `gemini`，`catalog`、`presets`、`http`、`vertex`、`port`（旧流程经它发）、`keys`、`meter`、`images`、`mock` |
 | `harness/` | Agent 循环：`mod`（一轮一轮、停的条件、防打转）、`prompt`（提示分层）、`tools`（按插件分组的工具、子代理）、`ask`（ASK 卡）、`calc`、`plan`（任务清单）、`clear`（一回之内收起较早的工具结果）、`brain`（模拟模型） |
-| `chat/` | 对话和角色：`store`（含一支对话 `Tree`）、`run`（一回回答、`ChatEnv`、闸门）、`evidence`（证据账）、`compact`（压缩）、`refs`（`@` 旧对话）、`commands` |
+| `chat/` | 对话和角色：`store`（含一支对话 `Tree`）、`run`（一回回答、`ChatEnv`、闸门）、`evidence`（证据账）、`compact`（压缩）、`refs`（`@` 旧对话）、`guest`（请别的角色说一条）、`commands` |
 | `kb/` | 知识库：`store`，进来的几条路 `files` / `folders` / `pdf` / `images` / `to_library`，`passages`（段落块）、`index`、`retrieve`、`read`、`cite`、`align` |
 | `web/`、`net.rs` | 联网；engine-web 的设置、模拟模式的合成网页、共用账本 |
 | `project/` | 项目（「项目」到「后台命令…」几节） |
@@ -87,7 +87,7 @@ pith/
 ## 对话、角色、知识库（`decisions/0031`）
 
 - **存**：`chat::store`，表见 `docs/schema.md`。消息的 body 是 JSON：你说的 `{text, role, sent}`（`sent` 是发给模型的样子）；Pith 的 `{steps, paragraphs, cites, ask, delivery, model, costUsd, tokens, ending, note, transcript}`，项目里还有 `task`、`skill`、`undo`、`board`（见「项目」「项目工具」「编码角色、『工』和『审』」），前端照它画状态行、正文（`[n]` 是编号）、页边注、问题卡、交付卡和怎么结束的；`sent`、`transcript` 只给模型看，`chat_get` 不给前端。以前的两种问题卡（带 `mock: true` 的演示回答、一句问话加选项的）照 ASK 卡「问过的」那一行画（`chat/cards/AskedLine.tsx` 的 `legacyAsked`），不进给模型看的对话。
-- **角色**：内置五个在 `chat::store::BUILTIN`，改过的用同一个 uid 存一份，删掉就是改回默认；新建的 uid 是 ULID。
+- **角色**：内置五个在 `chat::store::BUILTIN`（默认的 uid 是 `pith`，2.0.0 第 12 期起名字叫 Picky），改过的用同一个 uid 存一份，删掉就是改回默认；新建的 uid 是 ULID。头像见「Picky、请别的角色说一条、头像」。
 - **技能进对话**：`conversations.skill` + `ref_uid` 连到那次运行（research：调查 uid；concept：研究 uid；format：`规范 id:排版 id`）。点名了技能的对话先只存你说的那句，技能跑起来以后 `chat_link`。以前的调查和研究没有对话：`chat_list` 把每个问题最新的那次调查、每次研究也列出来（`uid` 是空的），接着问时 `chat_open_ref` 才建对话。
 - **知识库**（`crate::kb`，`0038`）：一份材料能进几个库（`kb_members`），同一来源 `(source_kind, source_ref)` 全库一份，再种进别的库只是多一个库、再种进同一个库只是照料；`kb_materials.kb_id` 是「家」。`kb_candidates` 列出能种的：解析好的书（`concept_text`）、做完的调查（`research_run`）、做完的研究的卡片（`concept_card`，`研究 uid#卡片 key`）。`kb_material_add` 不给库时种进第一个，没有就建「随手存」；种好、改了正文就切段落块、后台补向量。`kb_material_delete(uid, kb)` 从一个库里拿掉，哪个库都没有了才删。
 - **回答**（`decisions/0037`）：`chat_start` / `chat_send` 存下站主这一句、在后台线程开始一回（`chat::run::start`），马上返回（`running: true`）；界面每 0.2 秒 `chat_live` 看状态行和正文到哪了，`chat_stop` 停；跑完存成一条消息、`chat_live` 变 null，界面刷新这段对话和用量。同一段对话同时只答一句。
@@ -134,6 +134,15 @@ pith/
 - **任务清单**（`harness/plan.rs`，工具 `update_plan`，基础插件）：每次交回整份（1–20 项、每项 80 字、最多一项 `in_progress`）；结果只回一句「记下了：几项，做完几项」。`ToolOut.plan` → `Event::Plan` → `LiveView.plan` → `Outcome.plan` → body 的 `plan`（`[{content, status}]`）；前端 `chat/Status.tsx` 的 `Plan`，画在状态行上面。不进证据账，不算「查」（`answer_text` 不清跟着它写的字）；压缩时 `compact::render` 把最近一份清单里没做完的交给写摘要的，不原样留。子代理没有。
 - **`@` 旧对话**（`chat/refs.rs`，工具 `conversation_read(uid)`，基础插件，只读）：输入框 `@` 两组（角色、以前的：对话和调查报告，最近改过的在前，最多 30 条，当前这段不列），点名的存进你那句 body 的 `refs`（`[{kind = chat / research, uid, title}]`），发给模型的那一份开头一句「引用了……（uid: …）」；重答照原来的 `refs`。工具只认这一支上点名过的（`refs::named`），别的、自己这段都拒；交回站主说过的、最后的回答（`harness::answer_text` 从 `transcript` 取，编号还是 `[P…]`）、交付卡、那段的证据账（`compact::ledger_text`，先 `evidence::backfill`）；调查报告种进过知识库的给带编号的块，没种的给 `kb::passages::report_markdown`；最多 24000 字。删了的回一句；前端小标签虚线框、点不了。子代理没有。
 - **一回之内收起**（`harness/clear.rs`，站主 12-05 定）：台阶 = 价格台阶（`ModelSpec.price.above`）和窗口一半取小的；每次调模型前估一次（减去系统和工具），过了台阶的九成，水位往前挪到台阶的一半（`advance`），水位只往前走；水位前的工具结果换成一行（哪个工具、原来多少字、带过的编号），只改要发的那一份，`transcript` 原样。最近 3 次调工具的、`ask_user`、`delegate`、`load_skill`、`update_plan`、出错的、1200 字以下的不收。收了状态行一格「腾了地方：收起 N 份较早读过的原文」。子代理同一个循环，照收。
+
+## Picky、请别的角色说一条、头像（`decisions/0061`、`0065`）
+
+- **Picky**：默认角色（uid `pith`）的名字、一句话、提示词换了；`roles_list` 把还是旧名字、旧一句话、旧提示词的那一份（改过别的，比如只换了预设）升成新的，站主改过名字或提示词的不动。
+- **`ask_role(role, question)`**（`harness/tools.rs` 的 `guest`，基础插件，只读）：`Env::guest(role)` 交回 `Guest{role, model, effort, context, asker}`；App 里 `ChatEnv::guest` 用 `chat::guest::find`（名字或 uid，这一回在答的那个拒）、`guest::context`（看着的这一支写成文字：摘要、站主原话、各角色最后答的，最多 3 万字，从后往前留）、`make_guest`（它自己的预设，`Setup::chat_pick_for`）。跑一个子循环：`Scoped{Crewed::Read}`、`Toolbox::subagent()`（没有 `ask_role`、`delegate`、搜索、项目写工具）、系统提示 `prompt::guest_system`、`purpose = chat_guest`，花的钱进 `ToolOut.cost_usd`。一回最多 `MAX_GUESTS = 2` 次（`run_all` 数，第 3 次直接回错误）。答完 `ToolOut.guest` → `Event::Guest`（`LiveView.guests`，界面先画出来）→ `Outcome.guests` → `guest::save`：各存成它自己的一条（body `{guest: true, askedBy, steps, paragraphs, cites, model, ending, said, transcript}`），排在这一回的回答前面（停在 ASK 卡上时 `ChatGate.guests_saved` 记已经存了几条）。
+- **名单**：有 `ask_role` 的回合，系统提示末尾附 `prompt::roster`（从 `roles` 表取、去掉自己）；提示词里不写死角色。
+- **下一回**：`history()`、`compact::render`、`refs` 的「最后的回答」、重答都跳过被请的那条（它的原话在请它那一回的 `transcript` 里）。
+- **追问**：点被请那条的头像（`chat/Status.tsx` 的 `Who`）→ `nav.compose({role})`，输入框出它的小标签，发一句就收（已有的 `@角色`）。
+- **头像**：印章来自方案 `pith` 1.6.x（`src/vendor/pith/marks/avatars/`），`shared/marks.tsx` 的 `Avatar`（角色：`roles.avatar` 的键，空就画字）、`CrewAvatar`（看板上的「工」「审」，以后查、搜、读也用）、`ROLE_AVATARS`（设置里能挑的 13 枚）。内置角色没设就用默认的那枚；`role_save` 只收小写字母、数字、`-`，32 字以内，别的存空。
 
 ## 项目（`decisions/0053`、`0055`）
 

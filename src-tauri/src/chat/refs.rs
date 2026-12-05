@@ -82,7 +82,7 @@ fn read_chat(c: &Connection, r: &Ref) -> Result<String, String> {
             out.push_str(&format!("{}. {t}\n", i + 1));
         }
     }
-    if let Some(last) = conv.messages.iter().rev().find(|m| m.author != "you") {
+    if let Some(last) = conv.messages.iter().rev().find(|m| m.author != "you" && !super::guest::is_guest(&m.body)) {
         let answer = answer_of(&last.body);
         if !answer.trim().is_empty() {
             out.push_str(&format!("\n## 最后的回答\n{}\n", answer.trim()));
@@ -113,7 +113,7 @@ fn read_chat(c: &Connection, r: &Ref) -> Result<String, String> {
 }
 
 /// 回答的原文：从存下的对话里取模型最后写的（编号还是 `[P123]`）；技能流程留下的没有，用段落（编号已换成 [n]，去掉）
-fn answer_of(body: &Value) -> String {
+pub(super) fn answer_of(body: &Value) -> String {
     let turns = evidence::turns_of(body);
     if !turns.is_empty() {
         let toolbox = crate::harness::tools::Toolbox::for_chat(false);

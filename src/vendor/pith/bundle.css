@@ -13,6 +13,7 @@
 .pith-glyph .st { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
 .pith-glyph .co { fill: var(--color-coral); }
 .pith-type { width: 16px; height: 16px; color: var(--color-second); }
+.pith-avatar { width: 32px; height: 32px; color: var(--color-second); }
 .pith-stage { width: 28px; height: 28px; color: var(--color-accent); }
 .pith-appicon .ap-bg { fill: var(--color-app-ink); }
 .pith-appicon .ap .so { fill: var(--color-app-paper); }

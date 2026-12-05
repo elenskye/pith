@@ -164,7 +164,13 @@
 .msg { position: relative; }
 .msg .pith-status { margin: 16px 0 4px; }
 .msg .pith-status .is-run .pith-shimmer { color: transparent; }
+.av.is-seal { background: none; border-radius: 50%; color: var(--color-second); }
+.av.is-seal > svg { width: 100%; height: 100%; }
 .who { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+.who-pick { display: inline-flex; padding: 0; border: 0; border-radius: 50%; background: none; cursor: pointer; transition: transform .25s var(--out), box-shadow .25s var(--out); }
+.who-pick:hover { transform: translateY(-1px); box-shadow: 0 0 0 2px var(--color-page), 0 0 0 3.5px var(--color-coral); }
+.board-av { width: 18px; height: 18px; vertical-align: -4px; }
+.msg.is-guest { padding-left: 14px; border-left: 1.5px solid color-mix(in srgb, var(--color-second) 30%, transparent); }
 .who .av { width: 28px; height: 28px; font-size: 13px; }
 .who b { font: 700 14px/1 var(--font-sans); }
 .who span { font-size: 13px; color: var(--color-text-4); }
@@ -634,6 +640,13 @@
 .person:hover i { transform: translateY(-2px); box-shadow: 0 0 0 2px var(--color-page), 0 0 0 3.5px var(--color-coral); }
 .person.is-on i { box-shadow: 0 0 0 2px var(--color-page), 0 0 0 3.5px var(--color-text); }
 .person.is-on { color: var(--color-text); font-weight: 700; }
+.person i.has-seal { background: none; }
+.person i.has-seal .av { width: 100%; height: 100%; }
+.seal-pick { display: flex; flex-wrap: wrap; gap: 6px; }
+.seal-pick button { display: inline-flex; padding: 3px; border: 0; border-radius: 50%; background: none; cursor: pointer; opacity: .55; transition: opacity .2s var(--out), box-shadow .2s var(--out), transform .2s var(--out); }
+.seal-pick button:hover { opacity: 1; transform: translateY(-1px); }
+.seal-pick button.is-on { opacity: 1; box-shadow: 0 0 0 1.5px var(--color-text); }
+.seal-pick .av { width: 30px; height: 30px; }
 .person.add i { background: transparent; box-shadow: inset 0 0 0 1.5px var(--color-line-2); color: var(--color-text-4); }
 .role-k { display: flex; align-items: center; justify-content: space-between; margin-top: 34px; }
 .role-desc { margin-top: 18px; font: 400 18px/1.85 var(--font-serif); }

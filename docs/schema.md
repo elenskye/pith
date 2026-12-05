@@ -297,6 +297,7 @@ CREATE INDEX metadata_lookups_item ON metadata_lookups(item_id, id);
 | `0023_chat_asks.sql` | 2.0.0 | `chat_asks`（`conversation_id` 唯一、删对话连带删；`message_id` 这一回存成的那条消息、删了连带删；`call_id`、`card`（JSON：1–4 题）、`results`（JSON：这一批工具的结果，这张卡那一格是占位）、`created_at`） | 等着的 ASK 卡（2.0.0 第 5 期，`0047`「ASK 卡」）：模型调 `ask_user` 时这一回停在闸门上，卡片存这里，退出、点停都还在；答了从这个工具结果接着开一回、续写同一条消息，这一行删掉；直接发新消息也删（那张卡记成没回答）。只建表。夹具 `fixtures/library-v22.json` 是 0023 之前冻结的 |
 | `0024_prompts.sql` | 2.0.0 | `prompts`（`uid` 唯一、`name`、`body`、`created_at`、`updated_at`） | 提示词库（2.0.0 第 8 期，`0058`）：从空的开始；最近改过的排前面。整库导出带上（「提示词」）。只建表 |
 | `0025_chat_loop.sql` | 2.0.0 | `messages.parent_id`（前一条；0 是一支的开头，NULL 是第 10 期以前的老消息、按位置接在前一条后面）、`messages.variant`（重答的第几版，默认 1）、`conversations.leaf_id`（正在看的那一支的最后一条）；`chat_evidence`（证据账：`conversation_id`、`message_id` 第一次读到是哪一回，都连带删；`key`（`P123` / `W45`，没编号的是 `资料#位置`）、`handle`、`source`、`locator`、`quote`（原话前 200 字）、`tool`、`cited`、`created_at`；`(conversation_id, key)` 唯一）；`chat_summaries`（压缩：`conversation_id`、`upto_id` 盖到哪一条，都连带删；`summary`（JSON：给人看的摘要、发给模型的整块、核过的编号）、`tokens_before`、`tokens_after`、`cost_usd`、`model`、`created_at`） | 研究的循环（一）（2.0.0 第 10 期，`0063`）。重答在站主那句同一个前一条下面加一条新版本，后面接新的回答；`history()` 只走正在看的那一支。证据账是派生的：回答存下时从 `transcript` 记，老对话第一次打开时补；整库导出照样带上。压缩不改原消息，摘要块存下以后不再变。只加列、只建表。夹具 `fixtures/library-v24.json` 是 0025 之前冻结的 |
+| `0026_role_avatar.sql` | 2.0.0 | `roles.avatar`（印章的键，默认空 = 画字） | Picky 和头像（2.0.0 第 12 期，`0065`）。内置角色空着用默认的那枚；被请来说一条的消息 body 多 `guest: true`、`askedBy`（请它的角色 uid）、`said`（原话，编号还是 `[P…]`），不改表。只加列。夹具 `fixtures/library-v25.json` 是 0026 之前冻结的 |
 
 ## 不在主库里的
 

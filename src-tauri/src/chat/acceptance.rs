@@ -164,6 +164,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
         files: None,
         skills: Vec::new(),
         gate: None,
+        make_guest: None,
         undo: None,
         pen: std::sync::Mutex::new(None),
         title: String::new(),

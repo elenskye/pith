@@ -125,6 +125,10 @@ fn render(ms: &[store::Message], prior: Option<&SummaryMark>, budget_chars: usiz
             }
             continue;
         }
+        // 请来的角色那一条：请它的那一回的工具结果里有它的原话
+        if super::guest::is_guest(&m.body) {
+            continue;
+        }
         let turns = evidence::turns_of(&m.body);
         if turns.is_empty() {
             let text = m.body.get("paragraphs").and_then(Value::as_array).map(|ps| ps.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n\n")).unwrap_or_default();

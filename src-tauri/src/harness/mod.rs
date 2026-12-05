@@ -90,6 +90,24 @@ pub enum Event {
     Board(BoardItem),
     /// 任务清单（2.0.0 第 11 期，`update_plan`）：整份换掉
     Plan(Vec<PlanItem>),
+    /// 请来的角色答了一条（2.0.0 第 12 期，`ask_role`）
+    Guest(GuestReply),
+}
+
+/// 请来的角色答的一条（2.0.0 第 12 期）：存成那个角色的消息，排在这一回的回答前面
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestReply {
+    /// 角色的 uid
+    pub role: String,
+    pub name: String,
+    /// 用的模型（给人看的名字）
+    pub model: String,
+    pub text: String,
+    pub steps: Vec<Step>,
+    /// 它那一回的消息（证据账照它记）
+    pub turns: Vec<Message>,
+    pub ending: Ending,
 }
 
 /// 任务清单的一项（2.0.0 第 11 期）：照 Claude Code 的 TodoWrite，一次只一项在做
@@ -188,6 +206,10 @@ pub struct Outcome {
     pub board: Vec<BoardItem>,
     /// 任务清单（2.0.0 第 11 期）：最后的样子；没列过是空的
     pub plan: Vec<PlanItem>,
+    /// 请来的角色答的（2.0.0 第 12 期），照请的先后
+    pub guests: Vec<GuestReply>,
+    /// 请过几次（被拒的不算）
+    pub invited: usize,
 }
 
 impl Outcome {
@@ -400,6 +422,10 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             if let Some(p) = r.plan.take() {
                 (ctx.sink)(Event::Plan(p.clone()));
                 out.plan = p;
+            }
+            if let Some(g) = r.guest.take() {
+                (ctx.sink)(Event::Guest(g.clone()));
+                out.guests.push(g);
             }
             if !r.is_error && (tools::ACTIONS.contains(&name.as_str()) || (name == "delegate" && input["kind"] == "work")) {
                 acted = true;

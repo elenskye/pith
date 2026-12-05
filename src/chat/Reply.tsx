@@ -157,7 +157,7 @@ export function Reply({ msg, conv, roles, first, retry }: { msg: ChatMessage; co
   const paragraphs = b.paragraphs ?? [];
   const ending = b.ending && ENDING[b.ending];
   return (
-    <div className="msg">
+    <div className={`msg ${b.guest ? "is-guest" : ""}`}>
       <Who author={msg.author} roles={roles} />
       <Plan items={b.plan} />
       <Status steps={b.steps ?? []} />
@@ -181,7 +181,7 @@ export function Reply({ msg, conv, roles, first, retry }: { msg: ChatMessage; co
         </p>
       )}
       {b.mock && <span className="mock-note">模拟</span>}
-      <DeliverCard msg={msg} conv={conv} by={role ? role.name : "Pith"} />
+      <DeliverCard msg={msg} conv={conv} by={role ? role.name : "Picky"} />
       {b.task && <TaskCard task={b.task} />}
       {b.skill && <SkillCard skill={b.skill} conv={conv} position={msg.position} />}
       {b.undo && b.undo.files.length > 0 && <UndoRow undo={b.undo} conv={conv} position={msg.position} />}
@@ -203,8 +203,12 @@ export function LiveReply({ live, roles, onStop }: { live: ChatLive; roles: Role
   const writing = paragraphs.length > 0;
   const shown: ChatStep[] = writing ? [...steps, { agent: "write", text: "在写" }] : steps;
   return (
+    <>
+      {(live.guests ?? []).map((g, i) => (
+        <Reply key={`g${i}`} msg={{ position: -1 - i, author: g.author, body: g.body, createdAt: "" }} conv="" roles={roles} first={false} />
+      ))}
     <div className="msg is-live">
-      <Who author={live.author} roles={roles} />
+      <Who author={live.author} roles={roles} live />
       <Plan items={live.plan} live />
       <Status steps={shown} live />
       <Board items={live.board} />
@@ -217,5 +221,6 @@ export function LiveReply({ live, roles, onStop }: { live: ChatLive; roles: Role
         停
       </button>
     </div>
+    </>
   );
 }

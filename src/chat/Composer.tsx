@@ -8,7 +8,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText, Inbox, MessageCircle } from "lucide-react";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { api, type ChatCommand, type ChatRef, type ChatSummary, type Project, type SkillId } from "@/shared/ipc";
-import { Agent, Mark } from "@/shared/marks";
+import { Agent, Avatar, Mark } from "@/shared/marks";
 import { SKILLS, roleTone, useNav } from "@/app/nav";
 
 export type Ask = { text: string; role: string; kbs: string[]; skill: SkillId | null; command: ChatCommand | null; refs: ChatRef[] };
@@ -422,9 +422,7 @@ export function Composer({
                 {roleOpts.length > 0 && <p>角色</p>}
                 {roleOpts.map((r, i) => (
                   <button key={r.uid} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
-                    <i className="av" style={{ background: `color-mix(in srgb, ${roleTone(roles.data?.indexOf(r) ?? i)} 26%, var(--color-page))` }}>
-                      {r.mark}
-                    </i>
+                    <Avatar role={r} tone={roleTone(roles.data?.indexOf(r) ?? i)} />
                     {r.name}
                   </button>
                 ))}

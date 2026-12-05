@@ -96,10 +96,28 @@ pub trait Env: Send + Sync {
         None
     }
     /// 读站主 `@` 点名的一段以前的对话或调查报告（2.0.0 第 11 期）：（标题, 给模型看的文字）。只认点名了的
+    /// 请一个角色来说一条（2.0.0 第 12 期，`ask_role`）：它是谁、用的模型、给它看的这段对话。子代理、被请的角色都没有
+    fn guest(&self, _role: &str) -> Result<Guest, String> {
+        Err("这里请不了别的角色。".into())
+    }
     fn conversation_read(&self, _uid: &str) -> Result<(String, String), String> {
         Err("这里读不了以前的对话。".into())
     }
 }
+
+/// 请来的角色（`Env::guest`）
+pub struct Guest {
+    pub role: crate::chat::store::Role,
+    pub model: Box<dyn crate::gateway::Model>,
+    pub effort: Option<&'static str>,
+    /// 这段对话到现在（站主说的、各角色答的），写成给它看的文字
+    pub context: String,
+    /// 请它的是谁（名字）
+    pub asker: String,
+}
+
+/// 一回最多请几次别的角色
+pub const MAX_GUESTS: usize = 2;
 
 /// 「工」「审」用的模型和思考多深（预设「用在哪」的「工」「审」两格，2.0.0 第 7 期）
 pub struct Crew<'a> {
@@ -250,15 +268,17 @@ pub struct ToolOut {
     pub board: Option<BoardItem>,
     /// 任务清单的新样子（`update_plan`，2.0.0 第 11 期）
     pub plan: Option<Vec<super::PlanItem>>,
+    /// 请来的角色答的那一条（`ask_role`，2.0.0 第 12 期）
+    pub guest: Option<super::GuestReply>,
 }
 
 impl ToolOut {
     fn ok(output: impl Into<String>, step: Step) -> ToolOut {
-        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None }
+        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None, guest: None }
     }
 
     pub fn error(output: impl Into<String>) -> ToolOut {
-        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None }
+        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None, guest: None }
     }
 
     fn with_images(mut self, images: Vec<Image>) -> ToolOut {
@@ -337,6 +357,16 @@ pub static TOOLS: &[Tool] = &[
         name: "conversation_read",
         description: "读站主在这一句里用 @ 点名的一段以前的对话或一份调查报告（只读）：交回站主说过的话、最后的回答、交付卡，和那段对话读过、引过的原文编号。只能读点名了的（站主的话里会写 uid），读不了别的。引用里面的原文照样写编号，如 [P123]。",
         schema: || json!({ "type": "object", "properties": { "uid": { "type": "string", "description": "站主点名的那一段的 uid" } }, "required": ["uid"] }),
+        read_only: true,
+    },
+    Tool {
+        plugin: "basic",
+        name: "ask_role",
+        description: "请站主的另一个角色在这段对话里说一条（系统提示里列了能请谁）：它看得到站主说过的话和前面的回答，用它自己的提示词和模型答你这一问，站主会看到它单独的一条。要另一种眼光时用（挑刺、看文字、换个角度）；它只读、不改文件、不再请别人。question 写清楚要它看什么、答什么，这一回刚查到的原文要它看就抄进去（它看不到你这一回的工具结果）。一回最多请两次。拿到它的话再接着答站主，不用复述它说的。",
+        schema: || json!({ "type": "object", "properties": {
+            "role": { "type": "string", "description": "角色的名字，照系统提示里的写" },
+            "question": { "type": "string", "description": "要它看什么、答什么" }
+        }, "required": ["role", "question"] }),
         read_only: true,
     },
     Tool {
@@ -745,6 +775,7 @@ impl Toolbox {
                         && t.name != "delegate"
                         && t.name != "update_plan"
                         && t.name != "conversation_read"
+                        && t.name != "ask_role"
                         && t.name != "load_skill"
                         && t.name != "web_search"
                         && t.plugin != PROJECT
@@ -860,6 +891,13 @@ impl Toolbox {
         for (i, (_, name, input)) in calls.iter().enumerate() {
             match self.read_only(name) {
                 Some(true) => {
+                    if name == "ask_role" {
+                        if out.invited >= MAX_GUESTS {
+                            results[i] = Some(ToolOut::error(format!("这一回已经请过 {MAX_GUESTS} 次别的角色了，到上限了。用已经有的回答接着答站主。")));
+                            continue;
+                        }
+                        out.invited += 1;
+                    }
                     if name == "delegate" {
                         if out.subagents >= ctx.limits.subagents {
                             results[i] = Some(ToolOut::error(format!("这一回已经派了 {} 个子代理，到上限了。用已经有的结果回答。", ctx.limits.subagents)));
@@ -935,6 +973,7 @@ impl Toolbox {
                 Ok((title, text)) => ToolOut::ok(text, Step::new("read", format!("读了以前的「{}」", short(&title, 24)))),
                 Err(e) => ToolOut::error(e),
             },
+            "ask_role" => guest(ctx, &s("role"), &s("question"), seq),
             "load_skill" => {
                 let name = s("name");
                 match ctx.env.skill(&name) {
@@ -1361,6 +1400,67 @@ fn delegate(ctx: &Ctx, kind: &str, title: &str, task: &str, materials: &str, pat
         let done = item(if failed { "failed" } else { "done" });
         parent(Event::Board(done.clone()));
         r.board = Some(done);
+    }
+    r
+}
+
+/// 请一个角色说一条（2.0.0 第 12 期）：它看这段对话（写成文字），用自己的提示词和模型答 `question`；工具和子代理「读」的一样
+/// （只读、不上网搜、取网页只在本机、没有项目工具、不能再请别人、不派子代理），花的钱算进这一回。
+/// 它答的存成它自己的一条（`ToolOut::guest`），给模型的结果是它的原话
+fn guest(ctx: &Ctx, role: &str, question: &str, seq: usize) -> ToolOut {
+    if question.is_empty() {
+        return ToolOut::error("要写 question：请它看什么、答什么。");
+    }
+    let g = match ctx.env.guest(role) {
+        Ok(g) => g,
+        Err(e) => return ToolOut::error(e),
+    };
+    let name = g.role.name.clone();
+    let id = format!("g{seq}");
+    let parent = ctx.sink;
+    let announce = Step::new("bg", format!("请{name}说一条"));
+    parent(Event::Step(announce.clone()));
+    let sub_id = id.clone();
+    let sink = move |e: Event| {
+        if let Event::Step(mut s) = e {
+            s.sub = Some(sub_id.clone());
+            parent(Event::Step(s));
+        }
+    };
+    let scoped = Scoped { inner: ctx.env, kind: Crewed::Read };
+    let toolbox = Toolbox::subagent();
+    let sub = Ctx {
+        model: g.model.as_ref(),
+        effort: g.effort,
+        strong: None,
+        meter: ctx.meter,
+        conversation: ctx.conversation,
+        env: &scoped,
+        cancel: ctx.cancel,
+        sink: &sink,
+        limits: Limits { rounds: ctx.limits.sub_rounds, ..ctx.limits },
+    };
+    let system = prompt::guest_system(&g.role, &toolbox, &g.asker);
+    let ask = format!("{}
+
+---
+
+{} 请你说一条：{question}", g.context.trim(), g.asker);
+    let o = super::run(&sub, &system, &toolbox, vec![Message::user(ask)], "chat_guest");
+    let text = o.text.trim().to_string();
+    let failed = text.is_empty();
+    let output = if failed { format!("「{name}」没答出来。{}", o.note.clone().unwrap_or_default()) } else { format!("「{name}」答：\n\n{text}") };
+    let mut r = ToolOut::ok(output, announce);
+    r.announced = true;
+    r.is_error = failed;
+    r.cost_usd = o.cost_usd;
+    r.tokens = o.tokens;
+    r.sub_steps = o.steps.iter().cloned().map(|mut s| {
+        s.sub = Some(id.clone());
+        s
+    }).collect();
+    if !failed {
+        r.guest = Some(super::GuestReply { role: g.role.uid.clone(), name, model: g.model.spec().label.to_string(), text, steps: o.steps, turns: o.turns, ending: o.ending });
     }
     r
 }

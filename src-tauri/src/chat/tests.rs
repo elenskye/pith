@@ -20,20 +20,20 @@ pub(crate) fn sample(c: &Connection) {
     store::add_message(c, &conv, "companion", &reply, NOW).unwrap();
     kbs::material_add(c, &Material { kb, kind: "answer".into(), title: "分工受市场范围限制".into(), body: "演示".into(), conversation: Some(conv), ..Default::default() }, NOW).unwrap();
     store::role_save(c, &Role { name: "审稿人".into(), mark: "审".into(), line: "只挑最要紧的".into(), ..store::role_get(c, "reviewer").unwrap() }, NOW).unwrap();
-    store::role_save(c, &Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: "看大方向".into(), prompt: String::new(), model: String::new(), builtin: false, edited: false }, NOW).unwrap();
+    store::role_save(c, &Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: "看大方向".into(), prompt: String::new(), model: String::new(), avatar: String::new(), builtin: false, edited: false }, NOW).unwrap();
 }
 
 #[test]
 fn roles_builtin_edit_reset_and_custom() {
     let c = memory_db();
     let names: Vec<String> = store::roles_list(&c).unwrap().into_iter().map(|r| r.name).collect();
-    assert_eq!(names, ["Pith", "伴读", "审稿人", "编辑", "编码"]);
+    assert_eq!(names, ["Picky", "伴读", "审稿人", "编辑", "编码"]);
 
     let edited = store::role_save(&c, &Role { line: "说话再短一点".into(), ..store::role_get(&c, "reviewer").unwrap() }, NOW).unwrap();
     assert!(edited.builtin && edited.edited);
     assert_eq!(store::roles_list(&c).unwrap().len(), 5, "改内置的不多出一个");
 
-    let mine = store::role_save(&c, &Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: String::new(), prompt: String::new(), model: String::new(), builtin: false, edited: false }, NOW).unwrap();
+    let mine = store::role_save(&c, &Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: String::new(), prompt: String::new(), model: String::new(), avatar: String::new(), builtin: false, edited: false }, NOW).unwrap();
     assert_eq!(mine.mark, "导", "没给头像字就用名字的第一个字");
     assert!(!mine.builtin);
     assert_eq!(store::roles_list(&c).unwrap().last().unwrap().uid, mine.uid);
@@ -389,7 +389,7 @@ fn old_question_cards_still_come_back() {
 fn gate_of<'a>(conv: &str, toolbox: &'a crate::harness::tools::Toolbox) -> (run::ChatGate<'a>, std::sync::Arc<std::sync::Mutex<run::LiveView>>, run::Slot) {
     let view = std::sync::Arc::new(std::sync::Mutex::new(run::LiveView::default()));
     let slot: run::Slot = std::sync::Arc::new(std::sync::Mutex::new(None));
-    (run::ChatGate { conv: conv.into(), author: "pith".into(), view: view.clone(), signal: slot.clone(), message: std::sync::Mutex::new(None), label: "模拟".into(), kb: None, toolbox }, view, slot)
+    (run::ChatGate { conv: conv.into(), author: "pith".into(), view: view.clone(), signal: slot.clone(), message: std::sync::Mutex::new(None), label: "模拟".into(), kb: None, toolbox, guests_saved: std::sync::Mutex::new(0) }, view, slot)
 }
 
 /// 等到闸门挂出卡，交回卡的号
@@ -493,6 +493,7 @@ fn a_card_that_cannot_be_kept_is_not_shown() {
         files: None,
         skills: Vec::new(),
         gate: Some(gate),
+        make_guest: None,
         undo: None,
         pen: std::sync::Mutex::new(None),
         title: String::new(),

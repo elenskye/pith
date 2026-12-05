@@ -2,6 +2,7 @@
 // （1.3.4 把「模型与费用」分成三页，decisions/0051）。
 // 原来八页的内容（SettingsPage 的各块）分进这几页；角色、外观、知识库的管理是 1.0.2 新的，导入 1.0.3 从文献库挪过来。
 import { useEffect, useRef, useState } from "react";
+import { Avatar, ROLE_AVATARS } from "@/shared/marks";
 import { FileX, Lock, X } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Role } from "@/shared/ipc";
@@ -95,7 +96,7 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
 
 // ---------- 角色 ----------
 
-const EMPTY: Role = { uid: "", name: "", mark: "", line: "", prompt: "", model: "", builtin: false, edited: false };
+const EMPTY: Role = { uid: "", name: "", mark: "", line: "", prompt: "", model: "", avatar: "", builtin: false, edited: false };
 
 function Roles() {
   const nav = useNav();
@@ -139,7 +140,7 @@ function Roles() {
       <div className="people">
         {list.map((x, i) => (
           <button key={x.uid} className={`person ${x.uid === r?.uid && !draft ? "is-on" : ""}`} onClick={() => (setSel(x.uid), setDraft(null))} style={{ "--tone": roleTone(i) } as React.CSSProperties}>
-            <i>{x.mark}</i>
+            <i className={x.avatar ? "has-seal" : ""}>{x.avatar ? <Avatar role={x} /> : x.mark}</i>
             {x.name}
           </button>
         ))}
@@ -154,6 +155,13 @@ function Roles() {
           <div className="grid grid-cols-[1fr_90px] gap-3">
             <input className="pith-field" placeholder="名字" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
             <input className="pith-field" placeholder="字" value={draft.mark} maxLength={2} onChange={(e) => setDraft({ ...draft, mark: e.target.value })} />
+          </div>
+          <div className="seal-pick" role="radiogroup">
+            {ROLE_AVATARS.map((k) => (
+              <button key={k} role="radio" aria-checked={draft.avatar === k} aria-label={k} className={draft.avatar === k ? "is-on" : ""} onClick={() => setDraft({ ...draft, avatar: draft.avatar === k ? "" : k })}>
+                <Avatar role={{ mark: "", avatar: k }} />
+              </button>
+            ))}
           </div>
           <input className="pith-field" placeholder="一句话" value={draft.line} onChange={(e) => setDraft({ ...draft, line: e.target.value })} />
           <textarea className="pith-field" placeholder="怎么做事" value={draft.prompt} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} />

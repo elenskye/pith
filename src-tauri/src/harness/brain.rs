@@ -388,6 +388,35 @@ fn ref_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     })
 }
 
+/// 请别的角色说一条（第 12 期）：站主说「请编辑看看」→ `ask_role`，拿到它的话再接一句；
+/// 被请来的那一个（系统提示里写着被请来）：照自己的名字说一条，不调工具
+fn guest_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
+    if req.system.iter().any(|b| b.text.starts_with("你被请来")) {
+        let me = req.system.iter().find_map(|b| b.text.split_once("现在由「").and_then(|(_, r)| r.split_once("」")).map(|(n, _)| n.to_string())).unwrap_or_default();
+        let ask = req.messages.last().map(Message::text).unwrap_or_default();
+        let q = ask.rsplit_once("请你说一条：").map(|(_, q)| q.trim().to_string()).unwrap_or_default();
+        return Some(Turn::text(format!("（模拟）我是{me}。看了「{}」：最要紧的一处先改，别的不急。", q.chars().take(20).collect::<String>())));
+    }
+    if !req.tools.iter().any(|t| t.name == "ask_role") {
+        return None;
+    }
+    let last = req.messages.iter().rev().filter(|m| m.role == Role::User).map(Message::text).find(|t| !t.trim().is_empty()).unwrap_or_default();
+    // 「请编辑看看这段」「请审稿人、编辑都说说」：请到的名字照写的先后
+    let (_, rest) = last.split_once("请")?;
+    let wanted: Vec<String> = req.system.iter().filter_map(|b| b.text.split_once("请来说一条的角色")).flat_map(|(_, list)| list.lines().filter_map(|l| l.strip_prefix("- ")).map(|l| l.split_once("：").map_or(l, |(n, _)| n).to_string()).collect::<Vec<_>>()).filter(|n| rest.contains(n.as_str())).collect();
+    let mut wanted = wanted;
+    wanted.sort_by_key(|n| rest.find(n.as_str()));
+    if wanted.is_empty() {
+        return None;
+    }
+    let asked: Vec<&String> = done.iter().filter(|(n, _)| n == "ask_role").map(|(_, r)| r).collect();
+    if let Some(next) = wanted.get(asked.len()).filter(|_| asked.len() < 3) {
+        return Some(Turn { text: format!("我请{next}看看。"), calls: vec![("ask_role".into(), json!({ "role": next, "question": rest.trim() }))], ..Default::default() });
+    }
+    let said = if asked.iter().all(|r| r.contains("到上限")) { "请不到了" } else { "它们说的我都看了" };
+    Some(Turn::text(format!("（模拟）{said}：我补一句，改之前先把原文对一遍。")))
+}
+
 pub fn brain() -> Brain {
     Box::new(|req: &Request| {
         // 压缩（2.0.0 第 10 期）：照四节写一份摘要，引对话里出现过的头两个编号
@@ -402,6 +431,7 @@ pub fn brain() -> Brain {
             return Turn::text("（模拟）先写到这里。");
         }
         if let Some(t) = init_turn(req, &done)
+            .or_else(|| guest_turn(req, &done))
             .or_else(|| ref_turn(req, &done))
             .or_else(|| plan_turn(req, &done))
             .or_else(|| handoff_turn(req, &done))

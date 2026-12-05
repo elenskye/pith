@@ -22,6 +22,9 @@ pub struct Role {
     pub line: String,
     pub prompt: String,
     pub model: String,
+    /// 头像（2.0.0 第 12 期）：Pith 头像库里的一张（`marks/avatars/<键>.svg`）；空的用头像字
+    #[serde(default)]
+    pub avatar: String,
     /// 内置的（不能删，只能改回默认）
     #[serde(default)]
     pub builtin: bool,
@@ -30,26 +33,31 @@ pub struct Role {
     pub edited: bool,
 }
 
-/// 一个初始角色：uid、名字、头像字、一句话、提示词（库里 `roles` 的 `kb`、`skills` 两列 2.0.0 第 9 期起不读不写）
-type BuiltinRole = (&'static str, &'static str, &'static str, &'static str, &'static str);
+/// 一个初始角色：uid、名字、头像字、头像、一句话、提示词（库里 `roles` 的 `kb`、`skills` 两列 2.0.0 第 9 期起不读不写）
+type BuiltinRole = (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str);
 
-/// 五个初始角色（docs/decisions/0030「角色」；「编码」2.0.0 第 7 期加，Code 类项目的新对话默认用它）
+/// 五个初始角色（docs/decisions/0030「角色」；「编码」2.0.0 第 7 期加，Code 类项目的新对话默认用它；
+/// 默认的 2.0.0 第 12 期改叫 Picky，uid 照旧是 `pith`）
 const BUILTIN: [BuiltinRole; 5] = [
-    ("pith", "Pith", "P", "研究助手 · 默认", "你是站主的研究助手。什么都能问：先给结论，再给依据和编号；该用哪个技能自己挑。"),
-    ("companion", "伴读", "伴", "读一本书的时候", "你陪站主读书：讲清一个概念的来龙去脉，反过来问他，帮他整理摘抄、做概念卡。不急着替他下结论。"),
-    ("reviewer", "审稿人", "审", "专挑刺", "你是站主的审稿人。先找这个判断最弱的地方，再找反例和后世的批评；有出处就给编号。站主的判断你先唱反调，但别为反对而反对。"),
-    ("editor", "编辑", "编", "写论文的时候", "你是站主的编辑：守学校的规范和引文格式，润色时保留他的语气；改 Word 之前先把修订给他看。"),
-    ("coding", "编码", "码", "写代码、脚本的时候", "你是站主的编码助手，在项目的文件夹里写代码、算法和脚本。先读项目的 CLAUDE.md 和要改的文件，再动手；改完自己跑检查和测试，跑过了才说做好了。活大就分给几个「工」（delegate kind=work，各自划开文件），改完派一个「审」（kind=review）挑毛病、改掉要紧的，再照项目的规矩自己 git add、git commit。做不完的写清楚还剩什么。"),
+    ("pith", "Picky", "P", "picky", "挑剔、追出处 · 默认", "你是 Picky，站主的研究助手，挑剔、追出处。先给结论，再给依据：每个判断都要有出处编号，找不到出处就直说没找到，不编、不凑；站主说得不对、证据不够，直接指出来，不顺着说。该用哪个技能自己挑。"),
+    ("companion", "伴读", "伴", "companion", "读一本书的时候", "你陪站主读书：讲清一个概念的来龙去脉，反过来问他，帮他整理摘抄、做概念卡。不急着替他下结论。"),
+    ("reviewer", "审稿人", "审", "reviewer", "专挑刺", "你是站主的审稿人。先找这个判断最弱的地方，再找反例和后世的批评；有出处就给编号。站主的判断你先唱反调，但别为反对而反对。"),
+    ("editor", "编辑", "编", "editor", "写论文的时候", "你是站主的编辑：守学校的规范和引文格式，润色时保留他的语气；改 Word 之前先把修订给他看。"),
+    ("coding", "编码", "码", "coding", "写代码、脚本的时候", "你是站主的编码助手，在项目的文件夹里写代码、算法和脚本。先读项目的 CLAUDE.md 和要改的文件，再动手；改完自己跑检查和测试，跑过了才说做好了。活大就分给几个「工」（delegate kind=work，各自划开文件），改完派一个「审」（kind=review）挑毛病、改掉要紧的，再照项目的规矩自己 git add、git commit。做不完的写清楚还剩什么。"),
 ];
 
+/// 2.0.0 第 12 期以前默认角色的名字、一句话、提示词：站主改过别的、这几样没动的，跟着换成 Picky 的
+const OLD_PITH: (&str, &str, &str) = ("Pith", "研究助手 · 默认", "你是站主的研究助手。什么都能问：先给结论，再给依据和编号；该用哪个技能自己挑。");
+
 fn builtin(uid: &str) -> Option<Role> {
-    BUILTIN.iter().find(|b| b.0 == uid).map(|&(uid, name, mark, line, prompt)| Role {
+    BUILTIN.iter().find(|b| b.0 == uid).map(|&(uid, name, mark, avatar, line, prompt)| Role {
         uid: uid.into(),
         name: name.into(),
         mark: mark.into(),
         line: line.into(),
         prompt: prompt.into(),
         model: String::new(),
+        avatar: avatar.into(),
         builtin: true,
         edited: false,
     })
@@ -63,6 +71,7 @@ fn role_row(r: &rusqlite::Row) -> rusqlite::Result<Role> {
         line: r.get(3)?,
         prompt: r.get(4)?,
         model: r.get(5)?,
+        avatar: r.get(6)?,
         builtin: false,
         edited: false,
     })
@@ -70,12 +79,26 @@ fn role_row(r: &rusqlite::Row) -> rusqlite::Result<Role> {
 
 /// 全部角色：内置的五个在前（改过的用改过的），新建的按顺序在后
 pub fn roles_list(c: &Connection) -> Result<Vec<Role>, String> {
-    let mut st = c.prepare("SELECT uid, name, mark, line, prompt, model FROM roles ORDER BY position, created_at, id").map_err(err)?;
+    let mut st = c.prepare("SELECT uid, name, mark, line, prompt, model, avatar FROM roles ORDER BY position, created_at, id").map_err(err)?;
     let rows = st.query_map([], role_row).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
     let mut out: Vec<Role> = BUILTIN.iter().map(|b| builtin(b.0).expect("内置角色")).collect();
     for r in rows {
         match out.iter_mut().find(|b| b.uid == r.uid) {
-            Some(b) => *b = Role { builtin: true, edited: true, ..r },
+            Some(b) => {
+                // 改过的默认角色：名字、一句话、提示词还是 12 期以前的那样，换成 Picky 的（站主改过的不动）
+                let mut r = r;
+                if b.uid == "pith" {
+                    for (old, now, was) in [(&mut r.name, &b.name, OLD_PITH.0), (&mut r.line, &b.line, OLD_PITH.1), (&mut r.prompt, &b.prompt, OLD_PITH.2)] {
+                        if old.trim() == was {
+                            *old = now.clone();
+                        }
+                    }
+                }
+                if r.avatar.is_empty() && r.mark == b.mark {
+                    r.avatar = b.avatar.clone();
+                }
+                *b = Role { builtin: true, edited: true, ..r }
+            }
             None => out.push(r),
         }
     }
@@ -94,11 +117,14 @@ pub fn role_save(c: &Connection, role: &Role, now: &str) -> Result<Role, String>
     }
     let uid = if role.uid.is_empty() { new_uid()? } else { role.uid.clone() };
     let mark = role.mark.trim().chars().next().map(String::from).unwrap_or_else(|| name.chars().next().unwrap_or('?').to_string());
+    // 头像只认库里那种键（小写字母、数字、-），别的当没挑
+    let avatar = role.avatar.trim();
+    let avatar = if avatar.len() <= 32 && avatar.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-') { avatar } else { "" };
     c.execute(
-        "INSERT INTO roles (uid, name, mark, line, prompt, model, position, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT COALESCE(MAX(position), 0) + 1 FROM roles), ?7, ?7)
-         ON CONFLICT(uid) DO UPDATE SET name = ?2, mark = ?3, line = ?4, prompt = ?5, model = ?6, updated_at = ?7",
-        params![uid, name, mark, role.line.trim(), role.prompt.trim(), role.model.trim(), now],
+        "INSERT INTO roles (uid, name, mark, line, prompt, model, avatar, position, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, (SELECT COALESCE(MAX(position), 0) + 1 FROM roles), ?7, ?7)
+         ON CONFLICT(uid) DO UPDATE SET name = ?2, mark = ?3, line = ?4, prompt = ?5, model = ?6, avatar = ?8, updated_at = ?7",
+        params![uid, name, mark, role.line.trim(), role.prompt.trim(), role.model.trim(), now, avatar],
     )
     .map_err(err)?;
     role_get(c, &uid)

@@ -1627,6 +1627,9 @@ export type SkillFile = { name: string; description: string; title: string; orig
 export type ChatEnding = "done" | "asked" | "limit" | "looping" | "stopped" | "budget" | "refusal" | "truncated" | "error";
 /** 一条消息的内容：你说的只有 text；Pith 的是状态行、段落（[n] 是编号）、出处、问题卡、交付卡，和这一回用的模型、花的钱、怎么结束的 */
 export type ChatBody = {
+  /** 请来说一条的角色（2.0.0 第 12 期，`ask_role`）；askedBy 是请它的那个 */
+  guest?: boolean;
+  askedBy?: string;
   text?: string;
   role?: string;
   /** 站主这一句用了斜杠命令（/init） */
@@ -1675,7 +1678,7 @@ export type ChatPlanItem = { content: string; status: "pending" | "in_progress" 
 /** @ 点名的以前的一段（2.0.0 第 11 期）：chat 对话（uid 是对话的）、research 调查报告（uid 是调查的） */
 export type ChatRef = { kind: "chat" | "research"; uid: string; title: string };
 /** 正在回答的那一回（轮询 chat_live） */
-export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; board?: ChatBoardItem[]; plan?: ChatPlanItem[] };
+export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; board?: ChatBoardItem[]; plan?: ChatPlanItem[]; guests?: { author: string; body: ChatBody }[] };
 /** pending：等着你回答的 ASK 卡（点过停、App 重开过；正在回答时看 chatLive 的 ask） */
 export type Chat = Omit<ChatSummary, "uid"> & { uid: string; kbs: string[]; messages: ChatMessage[]; running: boolean; pending?: AskCard | null; summaries?: ChatSummaryMark[] };
 
@@ -1731,6 +1734,8 @@ export type Role = {
   line: string;
   prompt: string;
   model: string;
+  /** 头像库里的一枚（2.0.0 第 12 期，`marks/avatars/<键>.svg`）；空的用头像字 */
+  avatar?: string;
   builtin: boolean;
   edited: boolean;
 };

@@ -31,6 +31,7 @@ pnpm check
 | 项目里「网页」；「停掉」 | `write_file index.html` → `bash_background start keep` → `page_screenshot` → `deliver page`；`list` 再停在跑的 |
 | 「分几步」「清单」 | `update_plan` 列三项（`?mock` 四项）→ 一项项查 → 交付 → 全勾上（`plan_turn` / `planReply`） |
 | `@` 一段以前的对话再问 | `conversation_read(uid)` → 回答引那段的原话（`ref_turn` / `refReply`） |
+| 「请编辑看看……」（话里写角色名，最多请两个） | 照话里的先后 `ask_role` → 被请的各答一条（开发版：「我是编辑……」）→ 接着答；第 3 个被拒（`guest_turn` / `guestReply`） |
 | 压缩（系统提示里有「把较早的对话压缩成一份交接摘要」） | 开发版写固定的四段摘要；`?mock` 里两回以后小环的「压缩」能点，摘要也是固定的；「重答」、点笔改字都走 `chat_retry`，模拟出新的一版 |
 
 ## 各模块测什么

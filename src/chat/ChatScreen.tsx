@@ -202,7 +202,7 @@ function ConvThread({ uid }: { uid: string }) {
           <Header
             kicker={c.skill ? skillName(c.skill) : "对话"}
             stage={c.stage}
-            who={`${role?.name ?? "Pith"} · ${when(c.updatedAt)}`}
+            who={`${role?.name ?? "Picky"} · ${when(c.updatedAt)}`}
             title={c.title}
             tags={c.kbs.map((k) => kbs.data?.find((x) => x.uid === k)?.name).filter((x): x is string => !!x)}
             planted={c.createdAt}
@@ -220,15 +220,18 @@ function ConvThread({ uid }: { uid: string }) {
           />
           {c.skill && (c.refUid ? <SkillSurface skill={c.skill} refUid={c.refUid} onRelink={(r) => void relink(c.skill!, r)} /> : <SkillStart chat={c} onLinked={(r) => void relink(c.skill!, r)} />)}
           {rest.map((m, i) => {
-            const prev = c.messages[offset + i - 1];
-            const you = m.author !== "you" && prev?.author === "you" ? prev : null;
+            // 重答挂在站主那句后面的回答上；中间请来说一条的角色跳过（2.0.0 第 12 期）
+            let k = offset + i - 1;
+            while (k >= 0 && c.messages[k].body.guest) k--;
+            const prev = c.messages[k];
+            const you = m.author !== "you" && !m.body.guest && prev?.author === "you" ? prev : null;
             const mark = c.summaries?.find((s) => s.upto === m.position);
             return (
               <Fragment key={m.position}>
                 {m.author === "you" ? (
                   <YouLine body={m.body} roles={rs} onEdit={locked ? undefined : (t) => void retry(m.position, t)} />
                 ) : (
-                  <Reply msg={m} conv={uid} roles={rs} first={!c.skill && i === 0} retry={you ? { you, busy: locked, onRetry: (p) => void retry(p), onVariant: (p) => void variant(p) } : null} />
+                  <Reply msg={m} conv={uid} roles={rs} first={!c.skill && !m.body.guest && rest.slice(0, i).every((x) => x.body.guest)} retry={you ? { you, busy: locked, onRetry: (p) => void retry(p), onVariant: (p) => void variant(p) } : null} />
                 )}
                 {mark && <CompactMark mark={mark} />}
               </Fragment>

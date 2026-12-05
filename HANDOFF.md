@@ -4,8 +4,8 @@
 
 ## 现在（2026-12-05）
 
-- **在做 2.0.0（共十八期）**：第 1–11 期做完。第 11 期（12-05，`0064`）：任务清单 `update_plan`、`@` 旧对话和调查报告（`conversation_read`）、一回之内过了价格台阶收起较早的工具结果（站主 12-05 定），没加 migration。第 10 期（`0063`）：证据账、上下文压缩、重答留旧版本，migration `0025`。第 2–9 期的审核和补修在 `0062`；定位和分水岭在 `0060`，第 10–18 期怎么做在 `0061`，分期表和验收清单在 `ROADMAP.md`。**下一期是第 12 期：Picky**（默认角色改名、请别的角色说话）。
-- **正式版**：2026-12-04 22:05 装了（站主要求的，提交 `ee6e5bc`）：`/Applications/Pith.app`、`~/.local/bin/pith` 2.0.0，带第 8、9 期、审核补修和站主定的六件。装完还没打开过：第一次打开会升级库、把旧的技能文件夹分类（验收第 1、2 条）。第 10、11 期没装（等第 18 期一起进正式版）。
+- **在做 2.0.0（共十八期）**：第 1–12 期做完。第 12 期（12-05，`0065`）：默认角色改名 Picky（uid 照旧 `pith`）、基础工具 `ask_role` 请别的角色说一条（一回最多 2 次，被请的只读、不花钱、不能再请）、角色和子代理的植物印章头像（Atelier 方案 `pith` 1.6.1 同步进来），migration `0026`。第 11 期（`0064`）：任务清单 `update_plan`、`@` 旧对话和调查报告（`conversation_read`）、一回之内过了价格台阶收起较早的工具结果（站主 12-05 定），没加 migration。第 10 期（`0063`）：证据账、上下文压缩、重答留旧版本，migration `0025`。第 2–9 期的审核和补修在 `0062`；定位和分水岭在 `0060`，第 10–18 期怎么做在 `0061`，分期表和验收清单在 `ROADMAP.md`。**下一期是第 13 期：子代理长全**（查、搜、读、审、工，真后台，右侧浮出栏）。
+- **正式版**：2026-12-04 22:05 装了（站主要求的，提交 `ee6e5bc`）：`/Applications/Pith.app`、`~/.local/bin/pith` 2.0.0，带第 8、9 期、审核补修和站主定的六件。装完还没打开过：第一次打开会升级库、把旧的技能文件夹分类（验收第 1、2 条）。第 10–12 期没装（等第 18 期一起进正式版）。
 - **引擎**：钉 agent-engine 的 tag `v1.0.1`（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml`）；装着的 `engine` 是 1.0.1。
 - **路径**：仓库在 `~/Documents/Forge/pith`；`~/Documents/Studio/` 是正式版项目的默认位置（开发、测试用 `<数据目录>/Studio`）；测试材料在 `~/Documents/Sandbox/`，API Key 在 `~/Documents/Sandbox/personal-api-key/`。
 - **两张架构图**（云端，私有）：[agent-engine](https://claude.ai/artifact/XhuK2RpQ5fzCxeYzWjVtf5)、[Pith 2.0.0](https://claude.ai/artifact/1BZUoW5uBsLneZbti9Cbr5)；源文件 `docs/diagrams/`。
@@ -13,24 +13,24 @@
 ## 接手先读
 
 - 做什么、为什么：`ROADMAP.md`、`0060`（定位、分水岭、研究的循环、证据账）、`0061`（第 10–18 期每期的范围、数据、测试、审核清单）。
-- 现在怎么做的：`docs/architecture.md`「对话」「项目」「项目工具」「编码角色、「工」和「审」」「后台命令、截本机网页、预览窗、提示词库」「命令行 `pith`」「技能和 ASK 卡」「引擎」「文献库撤销、整库导出的原件」「证据账、上下文压缩、重答」「任务清单、`@` 旧对话、一回之内收起旧结果」；表在 `docs/schema.md`（到 `0025`）；站主能做什么在 `docs/requirements.md`；怎么测在 `docs/testing.md`。
+- 现在怎么做的：`docs/architecture.md`「对话」「项目」「项目工具」「编码角色、「工」和「审」」「后台命令、截本机网页、预览窗、提示词库」「命令行 `pith`」「技能和 ASK 卡」「引擎」「文献库撤销、整库导出的原件」「证据账、上下文压缩、重答」「任务清单、`@` 旧对话、一回之内收起旧结果」「Picky、请别的角色说一条、头像」；表在 `docs/schema.md`（到 `0026`）；站主能做什么在 `docs/requirements.md`；怎么测在 `docs/testing.md`。
 - 审核改了什么、站主定了什么、没修什么：`0062`。代码里新的两处入口：`project/git.rs`（跑 git 只走这里）、`project/secrets.rs`（「像不像密钥」只写这一份）。
 - 第 10 期新的入口：`chat/evidence.rs`（证据账）、`chat/compact.rs`（压缩）、`chat/store.rs` 的 `Tree`（一支对话）；测试在 `chat/tests_loop.rs`。
 - 第 11 期新的入口：`harness/plan.rs`（清单）、`harness/clear.rs`（一回之内收起）、`chat/refs.rs`（`@` 旧对话）；前端 `chat/Composer.tsx` 的 `@` 单子和小标签、`chat/Status.tsx` 的 `Plan`；测试在 `chat/tests_plan.rs`。
-- `harness/tools.rs`、`chat/run.rs` 各 1300 多行，第 10、11 期只往里加了几处（存回答、压缩、重答、清单、`@`），没拆；第 12–13 期再定拆法。
+- 第 12 期新的入口：`chat/guest.rs`（找角色、给被请的看的对话、存它那一条）、`harness/tools.rs` 的 `guest`（子循环）、`harness/prompt.rs` 的 `guest_system` / `roster`；前端 `shared/marks.tsx` 的 `Avatar` / `CrewAvatar`、`chat/Status.tsx` 的 `Who`（点头像追问）、设置里的 `.seal-pick`；测试在 `chat/tests_guest.rs`。
+- `harness/tools.rs` 1471 行、`chat/run.rs` 1559 行，第 12 期又各加了一段（`guest`、`make_guest` 和存被请的），还是没拆：第 13 期子代理长全时 `delegate` / `guest` 一起挪进 `harness/crew.rs`，`ChatEnv` 挪进 `chat/env.rs`。
 
 ## 测试
 
-- `pnpm check` 全过（2026-12-05，第 11 期收尾）：Rust 全工作区 819 个过、43 个默认忽略（Pith 主包 608 个；第 11 期新加 12 个：`chat/tests_plan.rs` 5 个、`harness/clear.rs` 5 个、`harness/plan.rs`、`chat/refs.rs` 各 1 个）；前端类型检查、43 个前端测试、Word 插件 29 个。
+- `pnpm check` 全过（2026-12-05，第 12 期收尾）：Rust 全工作区 824 个过、43 个默认忽略（Pith 主包 613 个；第 12 期新加 `chat/tests_guest.rs` 5 个）；前端类型检查、43 个前端测试、Word 插件 29 个。之后修了两处 clippy（`MakeGuest` 类型别名、去掉一处 `clone`），`cargo test -p pith --lib guest` 5 个过。
 - `cargo clippy --workspace --all-targets` 0 警告。
-- 没加 migration，夹具不用冻。
-- `?mock` 浏览器里看过（第 11 期，深色）：说「分几步」，回答上面四项清单一项项勾上；输入框打 `@` 出两组（角色、以前的），打「斯密」筛到一条，选了成小标签、字段里的筛字去掉；发出去你那句带小标签，模拟回答读了那段。没看的：删了的那段变虚线框（只有单测和 CSS）、浅色。
-- **第 11 期审核清单自查**（`0061` 第 11 期）：
-  - `conversation_read` 不是翻全部历史的口子：过。只认这一支上站主 `@` 过的 uid（`refs::named` 从你那句的 body 取），别的 uid、自己这段都拒；测试里猜一个存在的 uid 读不到（`only_named_conversations_can_be_read_and_their_citations_still_open`）。子代理没有这个工具。
-  - 清单不进证据账：过。`update_plan` 的结果不带编号，测试里清单的字不在 `chat_evidence`（`the_plan_ticks_one_item_at_a_time_and_stays_out_of_the_ledger`）。
-  - 清单不进压缩的「原样留」：过。整块里没有清单原文，只在交给写摘要的那份里写「还没做完的」（`compaction_hands_open_plan_items_to_the_writer_but_does_not_keep_the_plan_verbatim`）。
-  - `0061` 的测试项：清单同时一项在做（`plan::parse` 拒两项，有测试）；读不到没点名的（同上）；删了标签变虚线（工具回「已经删了」有测试，虚线框只看了代码）；带进来的编号点得开（测试里读回的 `[P…]` 用 `kb::cite::cites` 查得到原文，和回答里换编号走同一个函数）；项目的对话 `@` 别的项目的照样只读（`conversation_read` 标只读、没有写的路，没单独测）。
-  - 一回之内收起（这期站主加的）：Haiku 一回读 30 段八千字，每次发的都在 10 万台阶下、收了不超过 6 次、`transcript` 原样（`a_long_round_clears_old_tool_results_past_the_price_step_and_keeps_the_transcript`）。
+- 加了 migration `0026`：先冻了夹具 `fixtures/library-v25.json`，升级测试过。
+- `?mock` 浏览器里看过（第 12 期，浅色）：说「请编辑看看这段的文字」，状态行出「请编辑说一条」，编辑那条（印章头像、左边细线）先出来、排在 Picky 前面，首字下沉落在 Picky 那条上；点编辑的头像，输入框上出「@编辑」，发一句是编辑答、小标签收起；设置 › 角色五枚印章，改角色时一排印章能挑。没看的：看板上「工」「审」换成的印章（`?mock` 里没找到挂项目的对话入口）、深色。
+- **第 12 期审核清单自查**（`0061` 第 12 期）：
+  - 角色之间不能互相请：过。被请的用 `Toolbox::subagent()`，里面去掉了 `ask_role`、`delegate`（`subagent_with`）；请自己、请不存在的都回错误（`roles_cannot_invite_themselves_or_unknown_ones_and_subagents_cannot_invite`）。
+  - 被请的不能改文件、不能花钱：过。环境包 `Scoped{Crewed::Read}`（`web_search` 回错误、取网页只走本机、项目工具一个不放），工具箱只有只读的、没有项目插件，引擎工具只留不花钱的（`engine_tools` 子代理只要 `read_only`）；编码角色被请也拿不到 `write_file` / `bash_run`（同上那条测试）。它调模型本身的钱记在请它的那一回、这段对话上（`the_editor_answers_its_own_message_before_picky_and_is_skipped_next_round` 查账本里的 `chat_guest`）。
+  - 提示词里不写死角色：过。名单由 `prompt::roster` 从 `roles` 表取、去掉自己，附在系统提示末尾；`APP_RULES` 和 `GUEST_RULES` 里没有角色名。
+  - `0061` 的测试项：第 3 次被拒（`a_third_invitation_in_one_round_is_refused`）；被请的没有 `ask_role`（同上）；钱记在这段对话、用它自己的预设（第一条：挑模型时交的是编辑自己的预设 `fast`，账本里 `chat_guest` 那次记在这段对话上）；旧 `pith` 消息照样显示（`the_default_role_is_picky_and_old_pith_messages_still_show`）；编码角色能被请、拿不到写项目的工具（第三条）。
 
 ## 正式版窗口验收（交给验收的会话）
 
@@ -61,18 +61,20 @@
 
 ## 等你
 
-1. **推送**：Pith `main` 上第 11 期这一笔。agent-engine 没改。
-2. **验收留下的数据**：`~/Documents/Sandbox/pith-acceptance/` 下的测试项目和正式版里对应的对话；知识库「暂存箱」里 `tiny` 的 `REPORT.md`，《国富论》里「扣针工场」「market-notes」和 `x` 的交接报告 001。不要就删。
-3. **新图标**：输入框上暂存箱的小标记先用 lucide 的 `Inbox` 顶着；要在 Atelier 的方案 `pith` 里画一个。
-4. **废纸篓**看一眼再清空：`personal-engine-studio-2026-12-02`、`peck-cleanup-2026-12-02`、四个 Peck 残留文件夹、`personal-cli-studio-2026-12-03`（含 4 笔没推的提交）。钥匙串里的「Peck API」你自己删。
-5. `~/.codex/config.toml` 里 26 处 Peck 项目的信任记录（没动）；GitHub 上的旧引擎仓库验收完你来删。
-6. `ROADMAP.md`「用户验收清单」里的都要你本人看。
+1. **推送**：Pith `main` 上第 12 期这一笔；visual-atelier `main` 上 `b6982ef`、`3cb8c1d` 和 tag `pith-v1.6.0`、`pith-v1.6.1`（先推哪个都行，Pith 只复制了文件）。agent-engine 没改。
+2. **印章头像**：照你说的「不用等我批」，方案 `pith` 1.6.1 把 18 枚印章标成 approved 直接同步了；想换哪枚在 Atelier 里说，改了出 1.6.2 再同步。
+3. **验收留下的数据**：`~/Documents/Sandbox/pith-acceptance/` 下的测试项目和正式版里对应的对话；知识库「暂存箱」里 `tiny` 的 `REPORT.md`，《国富论》里「扣针工场」「market-notes」和 `x` 的交接报告 001。不要就删。
+4. **新图标**：输入框上暂存箱的小标记先用 lucide 的 `Inbox` 顶着；要在 Atelier 的方案 `pith` 里画一个。
+5. **废纸篓**看一眼再清空：`personal-engine-studio-2026-12-02`、`peck-cleanup-2026-12-02`、四个 Peck 残留文件夹、`personal-cli-studio-2026-12-03`（含 4 笔没推的提交）。钥匙串里的「Peck API」你自己删。
+6. `~/.codex/config.toml` 里 26 处 Peck 项目的信任记录（没动）；GitHub 上的旧引擎仓库验收完你来删。
+7. `ROADMAP.md`「用户验收清单」里的都要你本人看。
 
 ## 已知的、没做的
 
 - **审核时没修的**：见上面验收一节最后一段和 `0062`。
 - **压缩和重答**（第 10 期）：一回开答前压；一回里面只收起较早的工具结果（第 11 期），最近 3 次本身就过台阶的收不下去、照发；小环照最近一回存下的窗口估，换了预设要答过一回才准；模拟模型写的摘要是固定的四段，真模型写得好不好第 18 期看；证据账还没有界面（第 13 期右侧浮出栏）；跨支时「撤销这一回」只认这一支最近的一回；`?mock` 里的分支只模拟一层。
 - **清单和 `@`**（第 11 期）：收起以后模型要原文得再调一次工具（读网页的会再取，本机快照有的不花钱）；`@` 只认对话和调查报告（概念研究、知识库材料用 `#` 和 `kb_search`）；读回来的最多 24000 字，长对话截尾；清单只存最后一份，不进界面以外的地方；真模型会不会好好用清单第 18 期看。
+- **Picky 和请别的角色**（第 12 期）：被请的看不到这一回请它之前读过的工具结果（要原文它自己再查）；被请的那条不能单独重答，重答站主那句一起重来；名单只在系统提示末尾；真模型会不会好好挑人、请得太勤第 18 期看；看板上的印章只看了代码和类型检查，`?mock` 里没找到挂项目的对话入口去看（第 13 期做浮出栏时一起看）。
 - **30 天清理**（`project/sweep.rs`）：真到 30 天的那部分只有单测；清掉以后那一回撤销不了（交回一句话）；有对话正在改文件的项目这次跳过、下次再清；git 可能晚一次才把对象真删掉。
 - **技能**：对话的在 `数据目录/skills/chat/`、概念研究的在 `skills/concept/`；旧文件夹启动时搬一次，目标已有同名的留在原处不动；学术研究、WonderLab 的类别到做的时候加。
 - **撤销和快照**：超过 30 天的撤销不了；`.gitignore` 忽略着的文件不进快照，命令改了它们撤销不回来（删、清空之前会问，写工具会在结果里说）；嵌套的 Git 仓库不拍；项目的钩子（husky 这类）在 Pith 里提交时不跑。
@@ -91,4 +93,4 @@
 ## 下一轮
 
 1. **验收的会话**：照「正式版窗口验收」逐条走，结果写回那一节。
-2. **开发的会话**：站主说「进入下一期」就开**第 12 期：Picky**（默认角色改名、`ask_role` 请别的角色说一条），照 `0061` 第 12 期那一节；开工先用 ASK 问站主 `0061` 末表第 12 行（头像字「P」、性子：挑剔、追出处）。`harness/tools.rs`、`chat/run.rs` 该拆了，这期定拆法。第 10–18 期由 Opus 的开发会话实施，每期做完停下；全部做完由 Fable 的会话照 `0061` 各期的审核清单审一遍。
+2. **开发的会话**：站主说「进入下一期」就开**第 13 期：子代理长全**（查、搜、读、审、工，真后台，右侧浮出栏），照 `0061` 第 13 期那一节，加上 `ROADMAP.md` 第 13 期下面那行（压缩研究里站主定进这期的三件）。开头先拆：`delegate` / `guest` 挪进 `harness/crew.rs`、`ChatEnv` 挪进 `chat/env.rs`。第 10–18 期由 Opus 的开发会话实施，每期做完停下；全部做完由 Fable 的会话照 `0061` 各期的审核清单审一遍。

@@ -1,6 +1,6 @@
 // Pith 的图形：同步来的 vendor/pith/marks/ 原样内联（类名留着，bundle.css 的动效零件照类名动）。
 // 只在这里取 SVG，组件里不另画图标；界面里零碎的小图标（关闭、箭头）还用 Lucide。
-import type { MaterialKind } from "@/shared/ipc";
+import type { MaterialKind, Role } from "@/shared/ipc";
 
 const FILES = import.meta.glob("../vendor/pith/marks/**/*.svg", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 
@@ -47,6 +47,27 @@ export const KIND_NAMES: Record<MaterialKind, string> = {
 /** 十一种记录的类型图标（图片 1.3.0 第 4 期加的，图标是方案 `pith` 1.5.0 的） */
 export function KindIcon({ kind, className }: { kind: MaterialKind; className?: string }) {
   return <Mark path={`types/${kind}`} className={`tyi ${className ?? ""}`} />;
+}
+
+/** 头像库（方案 pith 1.6.1，植物印章）：角色能挑的十三枚（内置五个的、给自建的八枚）；子代理的五枚固定，不给角色挑 */
+export const ROLE_AVATARS = ["picky", "companion", "reviewer", "editor", "coding", "acorn", "ginkgo", "lotus", "bamboo", "pinecone", "clover", "moss", "sunflower"];
+/** 子代理（delegate 的 kind，第 13 期加查、搜）→ 它的头像 */
+export const CREW_AVATAR: Record<string, string> = { read: "read", work: "work", review: "check", look: "look", seek: "seek" };
+
+/** 角色的头像：挑了库里的一枚就是那枚印（第二色），没挑是头像字。tone：头像字的底色 */
+export function Avatar({ role, tone, className }: { role: Pick<Role, "mark" | "avatar">; tone?: string; className?: string }) {
+  const key = role.avatar ?? "";
+  if (key && FILES[`../vendor/pith/marks/avatars/${key}.svg`]) return <Mark path={`avatars/${key}`} className={`av is-seal ${className ?? ""}`} />;
+  return (
+    <i className={`av ${className ?? ""}`} style={tone ? { background: `color-mix(in srgb, ${tone} 26%, var(--color-page))` } : undefined}>
+      {role.mark}
+    </i>
+  );
+}
+
+/** 子代理的头像（delegate 的 kind） */
+export function CrewAvatar({ kind, className }: { kind: string; className?: string }) {
+  return <Mark path={`avatars/${CREW_AVATAR[kind] ?? "read"}`} className={`av is-seal ${className ?? ""}`} />;
 }
 
 /** 首页的叶子（marks/garden/leaf.svg） */
