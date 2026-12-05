@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
-import { api, type AskAnswer, type AskCard, type Chat, type ChatLive, type Role, type SkillId, type ResearchPlanPreview } from "@/shared/ipc";
+import { api, type AskAnswer, type AskCard, type ChangeAnswer, type Chat, type ChatLive, type Role, type SkillId, type ResearchPlanPreview } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { Stage } from "@/shared/marks";
 import { useNav, skillName, dateOf, when } from "@/app/nav";
@@ -11,6 +11,7 @@ import { Home } from "@/chat/Home";
 import { Composer, type Ask } from "@/chat/Composer";
 import { BackgroundBar } from "@/chat/Background";
 import { AskPanel } from "@/chat/AskPanel";
+import { ChangePanel } from "@/chat/ChangePanel";
 import { CompactMark, LiveReply, Reply, YouLine } from "@/chat/Reply";
 import { BgTaskCard } from "@/chat/cards/BgTaskCard";
 import { SidePanel } from "@/chat/SidePanel";
@@ -70,8 +71,16 @@ function useLive(uid: string, running: boolean) {
   const qc = useQueryClient();
   const live = useQuery({ queryKey: ["chatLive", uid], queryFn: () => api.chatLive(uid), enabled: running, refetchInterval: running ? 200 : false, gcTime: 0 });
   const done = running && live.isFetched && live.data === null;
+  // 这一回改了文献库、知识库（Auto、改库卡确认，2.0.0 第 14 期）：答完照 ⌘Z 一样刷新全部查询
+  const changed = useRef(false);
+  if (live.data?.changes?.length) changed.current = true;
   useEffect(() => {
     if (!done) return;
+    if (changed.current) {
+      changed.current = false;
+      void qc.invalidateQueries();
+      return;
+    }
     void qc.invalidateQueries({ queryKey: ["chat", uid] });
     void qc.invalidateQueries({ queryKey: ["usage"] });
     void qc.invalidateQueries({ queryKey: ["chatContext", uid] });
@@ -117,7 +126,7 @@ function ConvThread({ uid }: { uid: string }) {
   else if (live || !running) held.current = null;
   const card = live?.ask ?? (running ? held.current : (chat.data?.pending ?? null));
   const [answering, setAnswering] = useState(false);
-  const answer = async (a: AskAnswer) => {
+  const answer = async (a: AskAnswer | ChangeAnswer) => {
     if (!card) return;
     setAnswering(true);
     try {
@@ -252,7 +261,7 @@ function ConvThread({ uid }: { uid: string }) {
         </div>
       </div>
       <div className="composer-wrap" ref={watchDock}>
-        {card && <AskPanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} />}
+        {card && (card.kind === "change" ? <ChangePanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} /> : <AskPanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} />)}
         {/* 正等着的卡替掉输入框；停住的卡（这一回不在跑了）下面照常有输入框：直接发新消息，旧卡收掉 */}
         {(!card || !running) && <Composer placeholder="接着问……" busy={busy || running || answering} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} project={project} current={uid} />}
         <UsageLine conversation={uid} project={project} role={c.role} running={running} />

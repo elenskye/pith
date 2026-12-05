@@ -1,0 +1,50 @@
+/// <reference types="node" />
+// 改库卡的纯函数（2.0.0 第 14 期）
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { AskCard } from "@/shared/ipc";
+import { changeSaid, diffParts, isChangeAnswer, toggleAll } from "./change.ts";
+
+test("lists joined by 、 diff item by item: kept plain, added bold, removed struck", () => {
+  assert.deepEqual(diffParts("政治心理、测量", "政治心理、测量、就业"), [
+    { text: "政治心理", kind: "same" },
+    { text: "测量", kind: "same" },
+    { text: "就业", kind: "add" },
+  ]);
+  assert.deepEqual(diffParts("政治心理、测量", "政治心理"), [
+    { text: "政治心理", kind: "same" },
+    { text: "测量", kind: "del" },
+  ]);
+});
+
+test("added only bold, removed only struck, nothing shared means whole before struck and whole after bold", () => {
+  assert.deepEqual(diffParts(null, "就业"), [{ text: "就业", kind: "add" }]);
+  assert.deepEqual(diffParts("就业", null), [{ text: "就业", kind: "del" }]);
+  assert.deepEqual(diffParts("", "就业"), [{ text: "就业", kind: "add" }]);
+  assert.deepEqual(diffParts("Old title, part 1", "New title, part 1"), [
+    { text: "Old title, part 1", kind: "del" },
+    { text: "New title, part 1", kind: "add" },
+  ]);
+  assert.deepEqual(diffParts("生长", "常青"), [
+    { text: "生长", kind: "del" },
+    { text: "常青", kind: "add" },
+  ]);
+  assert.deepEqual(diffParts(null, null), []);
+  assert.deepEqual(diffParts("同", "同"), [{ text: "同", kind: "same" }]);
+});
+
+test("change answers are told apart and counted against the card", () => {
+  const card: AskCard = { kind: "change", questions: [], changes: [1, 2, 3].map((n) => ({ id: `c${n}`, target: `t${n}`, field: "标签", before: null, after: "就业" })) };
+  assert.equal(isChangeAnswer({ kind: "change", checked: [] }), true);
+  assert.equal(isChangeAnswer({ skipped: false, items: [] }), false);
+  assert.equal(isChangeAnswer(null), false);
+  assert.deepEqual(changeSaid(card, { kind: "change", checked: ["c1", "c3", "gone"] }), { checked: 2, total: 3 });
+  // 全不勾：后端存下的回答不写空的 checked
+  assert.deepEqual(changeSaid(card, { kind: "change" } as unknown as { kind: "change"; checked: string[] }), { checked: 0, total: 3 });
+});
+
+test("the top box checks all, or clears all when all are checked", () => {
+  assert.deepEqual(toggleAll(["a", "b"], ["a", "b"]), []);
+  assert.deepEqual(toggleAll(["a", "b"], ["a"]), ["a", "b"]);
+  assert.deepEqual(toggleAll(["a", "b"], []), ["a", "b"]);
+});

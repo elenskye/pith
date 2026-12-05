@@ -16,6 +16,7 @@ pub mod brain;
 pub mod calc;
 pub mod clear;
 pub mod crew;
+pub mod perms;
 pub mod plan;
 pub mod prompt;
 pub mod tools;
@@ -93,6 +94,8 @@ pub enum Event {
     Plan(Vec<PlanItem>),
     /// 请来的角色答了一条（2.0.0 第 12 期，`ask_role`）
     Guest(GuestReply),
+    /// 写的工具改了库（2.0.0 第 14 期）：回答里多一行「改了 3 条 · 撤销」
+    Change(perms::Row),
 }
 
 /// 请来的角色答的一条（2.0.0 第 12 期）：存成那个角色的消息，排在这一回的回答前面
@@ -213,6 +216,8 @@ pub struct Outcome {
     pub guests: Vec<GuestReply>,
     /// 请过几次（被拒的不算）
     pub invited: usize,
+    /// 写的工具改了库的（2.0.0 第 14 期）：Auto 做的、改库卡确认后做的，照先后
+    pub changes: Vec<perms::Row>,
 }
 
 impl Outcome {
@@ -437,6 +442,10 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
                 (ctx.sink)(Event::Guest(g.clone()));
                 out.guests.push(g);
             }
+            if let Some(c) = r.change.take() {
+                (ctx.sink)(Event::Change(c.clone()));
+                out.changes.push(c);
+            }
             if !r.is_error && (tools::ACTIONS.contains(&name.as_str()) || (name == "delegate" && input["kind"] == "work")) {
                 acted = true;
             }
@@ -473,15 +482,29 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
                 set(&mut parts, ask::NOT_SHOWN.into(), false);
                 continue;
             }
-            if asked >= ask::MAX_ASKS {
+            // 改库卡（2.0.0 第 14 期）不算「问」：模型要改库，程序照权限出的卡
+            let change = card.kind == perms::CHANGE;
+            if !change && asked >= ask::MAX_ASKS {
                 set(&mut parts, format!("这一回已经问了 {} 次，不再问站主了：自己判断，在回答里写明你的假设。", ask::MAX_ASKS), false);
                 continue;
             }
-            asked += 1;
+            if !change {
+                asked += 1;
+            }
             // 发卡：给它一个号，回答带着号来才认（`chat::run::Runs::signal`）
             card.stamp();
             let reply = ctx.env.ask(&ask::Gate { card: &card, call_id: &call_id, out: &out, results: &parts });
             match reply {
+                // 改库卡：只做勾了的，照卡上存的那一份做（不再问模型）
+                ask::Reply::Answered(a) if change => {
+                    let (text, error, row) = perms::settle(ctx, &card, &a);
+                    set(&mut parts, text, error);
+                    if let Some(row) = row {
+                        (ctx.sink)(Event::Change(row.clone()));
+                        out.changes.push(row);
+                    }
+                    out.asks.push(Asked { card, call_id, answer: Some(a), retired: false });
+                }
                 ask::Reply::Answered(a) => {
                     set(&mut parts, card.result_text(&a), false);
                     out.asks.push(Asked { card, call_id, answer: Some(a), retired: false });
@@ -496,6 +519,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
                     out.asks.push(Asked { card, call_id, answer: None, retired: true });
                     retired = true;
                 }
+                ask::Reply::Unavailable(why) if change => set(&mut parts, format!("这张改库卡没给站主（{why}），库没改。"), true),
                 ask::Reply::Unavailable(why) => set(&mut parts, why, true),
             }
         }

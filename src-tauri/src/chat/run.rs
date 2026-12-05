@@ -45,6 +45,11 @@ pub struct LiveView {
     pub plan: Vec<harness::PlanItem>,
     /// 这一回请来的角色答的（2.0.0 第 12 期）：和存下的那一条同一个样子（`guest::body`）
     pub guests: Vec<Value>,
+    /// 这一回改的库（2.0.0 第 14 期）：「改了 3 条 · 撤销」，不带怎么撤
+    pub changes: Vec<harness::perms::Row>,
+    /// 同上，带怎么撤：只给 Rust（退出时没答完、出错了，存进 body 还能撤），不给界面
+    #[serde(skip)]
+    pub kept: Vec<harness::perms::Row>,
 }
 
 /// 交给等着的闸门的
@@ -244,6 +249,7 @@ pub fn save_half(c: &rusqlite::Connection, half: &Half, now: &str) -> Result<boo
         "plan": half.view.plan,
         "ending": Ending::Stopped,
         "note": "退出 Pith 时还没答完，停在这里。",
+        "changes": half.view.kept,
     });
     store::add_message(c, &half.conv, &half.author, &body, now)?;
     Ok(true)
@@ -462,6 +468,7 @@ pub fn reply_body(o: &Outcome, model_label: &str, kb: Option<(&str, &str)>, cite
         "skill": o.skill,
         "board": o.board,
         "plan": o.plan,
+        "changes": o.changes,
     })
 }
 
@@ -472,6 +479,12 @@ pub fn for_ui(mut conv: Conversation, running: bool) -> Conversation {
         if let Some(o) = m.body.as_object_mut() {
             o.remove("sent");
             o.remove("transcript");
+            // 改库的那几行：怎么撤只给 Rust（2.0.0 第 14 期）
+            if let Some(cs) = o.get_mut("changes").and_then(Value::as_array_mut) {
+                for c in cs.iter_mut().filter_map(Value::as_object_mut) {
+                    c.remove("undo");
+                }
+            }
             if task {
                 o.remove("said");
             }
@@ -610,6 +623,9 @@ pub fn resumed(old: &Value, r: &Resume, mut o: Outcome, toolbox: &Toolbox) -> Ou
     let mut steps: Vec<Step> = field(old, "steps");
     steps.append(&mut o.steps);
     o.steps = steps;
+    let mut changes: Vec<harness::perms::Row> = field(old, "changes");
+    changes.append(&mut o.changes);
+    o.changes = changes;
     let mut asks = with_asked(field(old, "asks"), &r.asked);
     asks.append(&mut o.asks);
     o.asks = asks;
@@ -725,6 +741,8 @@ pub fn launch(app: &AppHandle, conv: &str, claim: Claim, resume: Option<Resume>,
             return;
         }
         let now = crate::text::now_iso();
+        // 这一回已经改了的库（出错了也存进那一条，那几行还能撤）
+        let kept = view.lock().map(|v| v.kept.clone()).unwrap_or_default();
         let saved = match ran {
             Ok((body, id)) => state.with_db(|c| save_reply(c, &conv, &author, id, &body, &now).map(|_| ())),
             // 接着开的一回起不来：那一条补上这一批结果、记一句错（对话还成立）
@@ -732,8 +750,11 @@ pub fn launch(app: &AppHandle, conv: &str, claim: Claim, resume: Option<Resume>,
                 Some(r) => state.with_db(|c| {
                     let (_, old) = store::message_body(c, r.message)?;
                     let mut turns: Vec<Message> = field(&old, "transcript");
-                    turns.push(r.results.clone());
+                    turns.push(changed_or_not(r, &kept, &e).results);
                     let mut body = old.clone();
+                    let mut changes: Vec<harness::perms::Row> = field(&old, "changes");
+                    changes.extend(kept.iter().cloned());
+                    body["changes"] = json!(changes);
                     body["transcript"] = json!(turns);
                     body["asks"] = json!(with_asked(field(&old, "asks"), &r.asked));
                     body["waiting"] = json!(false);
@@ -741,13 +762,34 @@ pub fn launch(app: &AppHandle, conv: &str, claim: Claim, resume: Option<Resume>,
                     body["note"] = json!(e);
                     store::set_body(c, r.message, &body, &now)
                 }),
-                None => state.with_db(|c| store::add_message(c, &conv, &author, &json!({ "steps": [], "paragraphs": [], "ending": Ending::Error, "note": e }), &now)),
+                None => state.with_db(|c| store::add_message(c, &conv, &author, &json!({ "steps": [], "paragraphs": [], "ending": Ending::Error, "note": e, "changes": kept }), &now)),
             },
         };
         if let Err(e) = saved {
             eprintln!("存不进回答：{e}");
         }
     });
+}
+
+/// 接着开的一回出错了、停在的是改库卡：补上的那一批结果别写「站主勾了几项」（模型会以为改了）。照卡做了的
+/// （这一回第一行改动就是这张卡的）写做了，没做到的写没做
+pub fn changed_or_not(r: &Resume, kept: &[harness::perms::Row], e: &str) -> Resume {
+    let mut r = r.clone();
+    if r.asked.card.kind != harness::perms::CHANGE || r.asked.answer.as_ref().is_none_or(|a| a.skipped || a.checked.is_empty()) {
+        return r;
+    }
+    let text = match kept.first().filter(|k| k.tool == r.asked.card.tool) {
+        Some(k) => format!("站主确认了，做了（{}），但这一回后来出错了：{e}", k.summary),
+        None => format!("没做：这一回没起来（{e}），库没改。"),
+    };
+    for part in &mut r.results.parts {
+        if let Part::ToolResult { call_id, output, .. } = part
+            && *call_id == r.asked.call_id
+        {
+            *output = text.clone();
+        }
+    }
+    r
 }
 
 /// 一回的线程结束时（正常、出错、崩了）把这段对话从「在回答」里拿掉
@@ -815,7 +857,7 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
     // 项目里的对话：工具箱里没有 project_init，系统提示多一块项目层（2.0.0）；技能：自带的、站主的进第一块，项目的进项目层
     // GPT 这一家改几处用 V4A 补丁（`apply_patch`），别家用 `write_patch`（2.0.0 第 6 期）
     let toolbox =
-        Toolbox::for_chat(project.is_some()).v4a(provider == crate::gateway::Provider::Openai);
+        Toolbox::for_chat(project.is_some()).v4a(provider == crate::gateway::Provider::Openai).with_perms(&super::perms::load(&state));
     // 快照（2.0.0 第 6 期）：项目里能改的文件夹；接着开的一回「之前」照停下那一回的
     let undo = match (project.as_ref(), files.as_ref()) {
         (Some(p), Some(f)) if crate::project::undo::available() => {
@@ -885,6 +927,7 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
         layer: layer.clone(),
         // 派到后台（2.0.0 第 13 期）；自己接的那一回不再派（不然一件接一件停不下来）
         spawn: (!auto).then(|| Box::new(move |ask: &harness::crew::TaskAsk| super::tasks::spawn(app, conv_uid, ask)) as Box<super::env::Spawn>),
+        starter: Some(Box::new(move |s: &super::changes::Start, go: bool| super::changes::start_in_app(app, s, go))),
     };
     let sink = |e: Event| {
         // 请来的角色那一条：页边注先在库里取好，再拿 view 的锁（不在 view 的锁里等库的锁：库 → Runs → view 会绕成环）
@@ -911,6 +954,10 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
                     None => v.board.push(b),
                 },
                 Event::Plan(p) => v.plan = p,
+                Event::Change(c) => {
+                    v.changes.push(c.shown());
+                    v.kept.push(c);
+                }
                 Event::Guest(_) => {}
             }
         }
@@ -926,6 +973,29 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
         sink: &sink,
         limits: Limits { rounds: crate::gateway::commands::rounds(&state), ..Limits::default() },
     };
+    // 停在改库卡上、点过停或 App 重开过以后才答的（2.0.0 第 14 期）：照卡上存的那一份做，占位的那一句换成做了什么
+    let mut settled_row = None;
+    let patched: Option<Resume> = match resume {
+        Some(r) if r.asked.card.kind == harness::perms::CHANGE => r.asked.answer.as_ref().map(|a| {
+            let (text, is_err, row) = harness::perms::settle(&ctx, &r.asked.card, a);
+            if let Some(row) = &row {
+                sink(Event::Change(row.clone()));
+            }
+            settled_row = row;
+            let mut r = r.clone();
+            for part in &mut r.results.parts {
+                if let Part::ToolResult { call_id, output, is_error, .. } = part
+                    && *call_id == r.asked.call_id
+                {
+                    *output = text.clone();
+                    *is_error = is_err;
+                }
+            }
+            r
+        }),
+        _ => None,
+    };
+    let resume = patched.as_ref().or(resume);
     let mut system = prompt::system_for(&main_role, &toolbox, &general, layer.as_deref());
     // 能请的角色（2.0.0 第 12 期）：从库里取
     if toolbox.has("ask_role")
@@ -975,6 +1045,9 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
         }
     }
     let mut outcome = harness::run(&ctx, &system, &toolbox, past, "chat");
+    if let Some(row) = settled_row {
+        outcome.changes.insert(0, row);
+    }
     if !early.is_empty() {
         early.append(&mut outcome.steps);
         outcome.steps = early;

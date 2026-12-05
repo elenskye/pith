@@ -1,4 +1,4 @@
-// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），十一页：角色、项目（2.0.0）、技能、知识库与检索、API 接口、模型预设、用量与费用、Word 与引文、导入、数据、外观
+// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），十二页：角色、项目（2.0.0）、技能、Agent（2.0.0 第 14 期：权限表）、知识库与检索、API 接口、模型预设、用量与费用、Word 与引文、导入、数据、外观
 // （1.3.4 把「模型与费用」分成三页，decisions/0051）。
 // 原来八页的内容（SettingsPage 的各块）分进这几页；角色、外观、知识库的管理是 1.0.2 新的，导入 1.0.3 从文献库挪过来。
 import { useEffect, useRef, useState } from "react";
@@ -16,6 +16,7 @@ import { ApiSettings } from "@/settings/ApiSettings";
 import { PresetSettings } from "@/settings/PresetSettings";
 import { ProjectSettings } from "@/settings/ProjectSettings";
 import { UsageSettings } from "@/settings/UsageSettings";
+import { PermSettings } from "@/settings/PermSettings";
 import { presetOptions } from "@/chat/PresetPicker";
 import { Select } from "@/shared/controls";
 import { warmWater } from "@/app/water";
@@ -76,6 +77,7 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
           <h2 className="set-h2 set-h2-page">{page.name}</h2>
           {page.id === "roles" && <Roles />}
           {page.id === "projects" && <ProjectSettings />}
+          {page.id === "agent" && <PermSettings />}
           {page.id === "kb" && <KnowledgeBases />}
           {page.id === "look" && <Appearance />}
           {page.id === "keys" && <ApiSettings />}

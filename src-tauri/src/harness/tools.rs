@@ -16,6 +16,7 @@
 use serde_json::{Value, json};
 
 use super::{AskCard, BoardItem, Ctx, Delivery, Event, Outcome, Step, calc};
+use super::perms::{self, Level, Undo, Writes};
 use super::ask::{Gate, Reply};
 use super::crew::{Brief, delegate, guest, paths_of};
 use crate::gateway::images::Image;
@@ -117,6 +118,18 @@ pub trait Env: Send + Sync {
     fn background(&self, _ask: &super::crew::TaskAsk) -> Result<String, String> {
         Err("这里派不了后台的活：在这一回里做（不写 background）。".into())
     }
+    /// 写的工具（2.0.0 第 14 期）：算出要改的每一项，在回滚的事务里试一遍；试不过交回原因。只由 `perms::call` 调
+    fn change_plan(&self, _tool: &str, _input: &Value) -> Result<perms::Plan, String> {
+        Err("这里改不了库。".into())
+    }
+    /// 照计划做（`checked` 空 = 全部，只做勾了的）：一次算撤销的一步。只由 `perms::execute` 调（权限、花钱的门槛都在那里）
+    fn change_apply(&self, _plan: &perms::Plan, _checked: &[String]) -> Result<perms::Applied, String> {
+        Err("这里改不了库。".into())
+    }
+    /// 花钱的门槛：一张「允许 / 不要」的卡，只在这一回里等；问不了就是不要
+    fn spend_ok(&self, _card: &AskCard) -> bool {
+        false
+    }
 }
 
 /// 知识库检索的结果（已经写成给模型看的文字）
@@ -200,15 +213,17 @@ pub struct ToolOut {
     pub plan: Option<Vec<super::PlanItem>>,
     /// 请来的角色答的那一条（`ask_role`，2.0.0 第 12 期）
     pub guest: Option<super::GuestReply>,
+    /// 写的工具直接做了（Auto，2.0.0 第 14 期）：回答里的那一行
+    pub change: Option<perms::Row>,
 }
 
 impl ToolOut {
     pub(super) fn ok(output: impl Into<String>, step: Step) -> ToolOut {
-        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None, guest: None }
+        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None, guest: None, change: None }
     }
 
     pub fn error(output: impl Into<String>) -> ToolOut {
-        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None, guest: None }
+        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None, guest: None, change: None }
     }
 
     fn with_images(mut self, images: Vec<Image>) -> ToolOut {
@@ -223,6 +238,10 @@ pub struct Tool {
     pub description: &'static str,
     pub schema: fn() -> Value,
     pub read_only: bool,
+    /// 改哪（2.0.0 第 14 期）：只读的没有
+    pub writes: Option<Writes>,
+    /// 怎么撤
+    pub undo: Undo,
 }
 
 /// 项目那一组的插件名
@@ -236,6 +255,8 @@ pub static TOOLS: &[Tool] = &[
         description: "精确计算一个算式（加减乘除、括号、百分数如 12%、整数次方 ^）。凡是要算的数都用它，不要心算。",
         schema: || json!({ "type": "object", "properties": { "expression": { "type": "string", "description": "算式，例如 (1234 - 1000) / 1000 * 100" } }, "required": ["expression"] }),
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "basic",
@@ -243,6 +264,8 @@ pub static TOOLS: &[Tool] = &[
         description: super::ask::DESCRIPTION,
         schema: super::ask::schema,
         read_only: false,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "basic",
@@ -258,6 +281,8 @@ pub static TOOLS: &[Tool] = &[
             }, "required": ["kind", "title", "summary"] })
         },
         read_only: false,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "basic",
@@ -276,6 +301,8 @@ pub static TOOLS: &[Tool] = &[
             }, "required": ["kind", "title", "task"] })
         },
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "basic",
@@ -283,6 +310,8 @@ pub static TOOLS: &[Tool] = &[
         description: super::plan::DESCRIPTION,
         schema: super::plan::schema,
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "basic",
@@ -290,6 +319,8 @@ pub static TOOLS: &[Tool] = &[
         description: "读站主在这一句里用 @ 点名的一段以前的对话或一份调查报告（只读）：交回站主说过的话、最后的回答、交付卡，和那段对话读过、引过的原文编号。只能读点名了的（站主的话里会写 uid），读不了别的。引用里面的原文照样写编号，如 [P123]。",
         schema: || json!({ "type": "object", "properties": { "uid": { "type": "string", "description": "站主点名的那一段的 uid" } }, "required": ["uid"] }),
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "basic",
@@ -300,6 +331,8 @@ pub static TOOLS: &[Tool] = &[
             "question": { "type": "string", "description": "要它看什么、答什么" }
         }, "required": ["role", "question"] }),
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "basic",
@@ -307,6 +340,40 @@ pub static TOOLS: &[Tool] = &[
         description: "读一个技能的全文（系统提示里列了名字和一句话的那些：自带插件的、站主的、这个项目的）。站主的要求对上了某个技能就先读它，再照着做。",
         schema: || json!({ "type": "object", "properties": { "name": { "type": "string", "description": "技能的名字，照名录写" } }, "required": ["name"] }),
         read_only: true,
+        writes: None,
+        undo: Undo::None,
+    },
+    // 写的工具（2.0.0 第 14 期）：权限只在 `perms::call` 查（Never 的不给、Ask 出改库卡、Auto 直接做）
+    Tool {
+        plugin: "basic",
+        name: "research_start",
+        description: "开一次事实调查（联网查证、出报告）：question 写要查的问题，写清范围、口径和时间。程序先估要花多少钱，给站主一张改库卡，他点头才开始（花钱超过门槛还会再问一次）；开始以后站主在「调查」页里看计划、确认、出报告。开了不能撤销。",
+        schema: || json!({ "type": "object", "properties": { "question": { "type": "string", "description": "要调查的问题（2000 字以内）" } }, "required": ["question"] }),
+        read_only: false,
+        writes: Some(Writes::Research),
+        undo: Undo::None,
+    },
+    Tool {
+        plugin: "basic",
+        name: "concept_start",
+        description: "开一次概念研究（读书里的一整章，做概念卡、论证卡）：text 写书（概念研究里解析好的书的 uid 或书名），skill 写技能名，chapter 写章的编号。程序先估要花多少钱，给站主一张改库卡，他点头才开始（花钱超过门槛还会再问一次）；做完在那本书的概念研究里看。开了不能撤销。",
+        schema: || json!({ "type": "object", "properties": {
+            "text": { "type": "string", "description": "书的 uid 或书名" },
+            "skill": { "type": "string", "description": "概念研究的技能名" },
+            "chapter": { "type": "string", "description": "章的编号" }
+        }, "required": ["text", "skill", "chapter"] }),
+        read_only: false,
+        writes: Some(Writes::Research),
+        undo: Undo::None,
+    },
+    Tool {
+        plugin: "basic",
+        name: "chat_preset",
+        description: "换下一回起用的模型预设（和输入框下面那个预设按钮换的是同一处）：preset 写预设的名字（站主设置里的那些）。项目里的对话换的是这个项目的预设（项目里别的对话也跟着换）；不在项目里的换全局的「对话」那一格（编码角色换「编码」那一格），别的对话也跟着换——跟站主说清楚这一点。角色自带预设的对话换不了（换了也不生效）。站主说「换成 xx」「用便宜点的」时用。能撤销（换回原来的）。",
+        schema: || json!({ "type": "object", "properties": { "preset": { "type": "string", "description": "预设的名字" } }, "required": ["preset"] }),
+        read_only: false,
+        writes: Some(Writes::Chat),
+        undo: Undo::Chat,
     },
     Tool {
         plugin: "basic",
@@ -323,6 +390,8 @@ pub static TOOLS: &[Tool] = &[
             }, "required": ["name", "slug"] })
         },
         read_only: false,
+        writes: Some(Writes::Project),
+        undo: Undo::None,
     },
     Tool {
         plugin: "kb",
@@ -330,6 +399,8 @@ pub static TOOLS: &[Tool] = &[
         description: "在站主的知识库里找段落（读过的书、摘抄、笔记、调查报告、存下的回答），按意思和词找，返回最相关的几段原文，每段前面是编号（如 [P123]）、出处（段落号、页码），书有译本时带对照。范围是这段对话勾的知识库，没勾就是全部。query 空着：列出有哪些材料。",
         schema: || json!({ "type": "object", "properties": { "query": { "type": "string", "description": "要找什么：一句话或几个词；书是英文的也可以用中文问" }, "limit": { "type": "integer", "minimum": 1, "maximum": 20 } }, "required": ["query"] }),
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "kb",
@@ -346,6 +417,45 @@ pub static TOOLS: &[Tool] = &[
             } })
         },
         read_only: true,
+        writes: None,
+        undo: Undo::None,
+    },
+    Tool {
+        plugin: "kb",
+        name: "kb_add",
+        description: "把东西种进站主的一个知识库（存一份、切块、去重都由程序做）：url 写网址（这段对话取回过的就用那一份快照，没取回过的先取回）；path 写项目里的一个文件（相对主文件夹，只在项目里的对话；文字、Markdown、Word、PDF、EPUB、网页、字幕、图片这些知识库收得了的）。两样只写一样，一次一份。kb 写库名（照 kb_search 列出的写；拿不准就写「暂存箱」）。程序照站主设的权限：有的直接做（回答里留一行，站主能撤销），有的先给站主一张改库卡，他点头才做。撤销这一步是把它从这个库里移出，原文件不动。",
+        schema: || json!({ "type": "object", "properties": {
+            "kb": { "type": "string", "description": "知识库的名字" },
+            "url": { "type": "string", "description": "网址（这段对话里出现过的）" },
+            "path": { "type": "string", "description": "项目里的文件，相对主文件夹" }
+        }, "required": ["kb"] }),
+        read_only: false,
+        writes: Some(Writes::Kb),
+        undo: Undo::Kb,
+    },
+    Tool {
+        plugin: "kb",
+        name: "kb_place",
+        description: "把知识库里的几份材料再放进另一个库（还留在原来的库里）。materials 写材料号（kb_search、kb_read 里 [材料 12] 的数），kb 写要放进的库名。权限同 kb_add。撤销是从那个库里移出。",
+        schema: || json!({ "type": "object", "properties": {
+            "materials": { "type": "array", "items": { "type": "integer" }, "maxItems": 50 },
+            "kb": { "type": "string", "description": "要放进的知识库的名字" }
+        }, "required": ["materials", "kb"] }),
+        read_only: false,
+        writes: Some(Writes::Kb),
+        undo: Undo::Kb,
+    },
+    Tool {
+        plugin: "kb",
+        name: "kb_stage",
+        description: "改知识库里几份材料的生长阶段：0 发芽（刚存下）、1 生长（读过、整理过）、2 常青（定下来了）。materials 写材料号，stage 写 0、1、2。权限同 kb_add。撤销是改回原来的阶段。",
+        schema: || json!({ "type": "object", "properties": {
+            "materials": { "type": "array", "items": { "type": "integer" }, "maxItems": 50 },
+            "stage": { "type": "integer", "minimum": 0, "maximum": 2 }
+        }, "required": ["materials", "stage"] }),
+        read_only: false,
+        writes: Some(Writes::Kb),
+        undo: Undo::Kb,
     },
     Tool {
         plugin: "library",
@@ -353,6 +463,8 @@ pub static TOOLS: &[Tool] = &[
         description: "在站主的文献库里搜条目（标题、作者、标签、摘要、笔记、PDF 里的字）。返回条目号、第一作者、年份、标题、期刊或书名、PDF 的编号（如 PDF-12），PDF 里的字命中时列出是哪一页和那一页里的一句。",
         schema: || json!({ "type": "object", "properties": { "query": { "type": "string", "description": "搜索词；英文文献用英文词" }, "limit": { "type": "integer", "minimum": 1, "maximum": 20 } }, "required": ["query"] }),
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "library",
@@ -360,6 +472,73 @@ pub static TOOLS: &[Tool] = &[
         description: "看文献库里一个条目的详情（作者、日期、出处、DOI、摘要、标签、附件和笔记的数目）。id 是 library_search 给的条目号。",
         schema: || json!({ "type": "object", "properties": { "id": { "type": "integer" } }, "required": ["id"] }),
         read_only: true,
+        writes: None,
+        undo: Undo::None,
+    },
+    Tool {
+        plugin: "library",
+        name: "library_update",
+        description: "改文献库里条目的字段，一次可以改几条。changes 每项给条目号 id（library_search 给的）、字段 field、新值 value（空字符串是删掉这个字段）。field 用 title（标题）、date（日期）、container（期刊或书名）、DOI、ISBN、abstractNote（摘要）、language、url、volume、issue、pages、publisher、place、extra 这类 Zotero 的字段名，itemType 是改类型。程序照站主设的权限：有的直接改（回答里留一行，站主能撤销，文献库里 ⌘Z 也撤得回），有的先给站主一张改库卡（每项一个勾），他勾了哪几项才改哪几项。改之前先在不提交的事务里试一遍，试不过（条目不在、字段不认）会告诉你原因，什么都不改。",
+        schema: || json!({ "type": "object", "properties": {
+            "changes": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "object", "properties": {
+                "id": { "type": "integer" },
+                "field": { "type": "string" },
+                "value": { "type": "string" }
+            }, "required": ["id", "field", "value"] } }
+        }, "required": ["changes"] }),
+        read_only: false,
+        writes: Some(Writes::Library),
+        undo: Undo::Library,
+    },
+    Tool {
+        plugin: "library",
+        name: "library_tag",
+        description: "给文献库里的几条加标签、去掉标签。items 写条目号；add 是要加上的标签，remove 是要去掉的（至少写一样）。已经有的、本来就没有的跳过。权限同 library_update（直接做或先给站主一张改库卡）；能撤销。",
+        schema: || json!({ "type": "object", "properties": {
+            "items": { "type": "array", "items": { "type": "integer" }, "minItems": 1, "maxItems": 50 },
+            "add": { "type": "array", "items": { "type": "string" } },
+            "remove": { "type": "array", "items": { "type": "string" } }
+        }, "required": ["items"] }),
+        read_only: false,
+        writes: Some(Writes::Library),
+        undo: Undo::Library,
+    },
+    Tool {
+        plugin: "library",
+        name: "library_collect",
+        description: "建集合、把条目放进集合、从集合里拿出来。collection 写集合的名字（文献库里有这个名字的就用它；没有就新建一个，parent 写上级集合的名字可以建在它下面）；add 是放进去的条目号，remove 是拿出来的条目号。权限同 library_update；能撤销。",
+        schema: || json!({ "type": "object", "properties": {
+            "collection": { "type": "string", "description": "集合的名字" },
+            "parent": { "type": "string", "description": "新建时：上级集合的名字" },
+            "add": { "type": "array", "items": { "type": "integer" }, "maxItems": 50 },
+            "remove": { "type": "array", "items": { "type": "integer" }, "maxItems": 50 }
+        }, "required": ["collection"] }),
+        read_only: false,
+        writes: Some(Writes::Library),
+        undo: Undo::Library,
+    },
+    Tool {
+        plugin: "library",
+        name: "library_merge",
+        description: "把重复的条目合并成一条：others 并进 master（附件、笔记、标签、集合都挪过去，master 缺的字段用别的补上），并掉的移进回收站。只合并核对过是同一篇的（作者、年份、标题都对得上）。权限同 library_update；能撤销。",
+        schema: || json!({ "type": "object", "properties": {
+            "master": { "type": "integer", "description": "留下的那一条" },
+            "others": { "type": "array", "items": { "type": "integer" }, "minItems": 1, "maxItems": 20 }
+        }, "required": ["master", "others"] }),
+        read_only: false,
+        writes: Some(Writes::Library),
+        undo: Undo::Library,
+    },
+    Tool {
+        plugin: "library",
+        name: "library_trash",
+        description: "把文献库里的几条移进回收站（能撤销，也能从回收站拿回来）。永久删除、清空回收站只有站主自己能做，没有工具。权限同 library_update。",
+        schema: || json!({ "type": "object", "properties": {
+            "items": { "type": "array", "items": { "type": "integer" }, "minItems": 1, "maxItems": 50 }
+        }, "required": ["items"] }),
+        read_only: false,
+        writes: Some(Writes::Library),
+        undo: Undo::Library,
     },
     Tool {
         plugin: "web",
@@ -367,6 +546,8 @@ pub static TOOLS: &[Tool] = &[
         description: "在网上搜（需要最新的、知识库和文献库里没有的事实时用）。返回几条结果的标题、网址和摘要；摘要不能当原文引用，要用哪一条就用 web_fetch 取回。",
         schema: || json!({ "type": "object", "properties": { "query": { "type": "string", "description": "搜索词；查外文资料用外文" }, "limit": { "type": "integer", "minimum": 1, "maximum": 20 } }, "required": ["query"] }),
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "web",
@@ -379,6 +560,8 @@ pub static TOOLS: &[Tool] = &[
             "render": { "type": "boolean", "description": "先用 WebKit 渲染再读（内容要开 JavaScript 才出来、读到的只有菜单时用）" }
         }, "required": ["url"] }),
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "web",
@@ -391,6 +574,8 @@ pub static TOOLS: &[Tool] = &[
             "max_hits": { "type": "integer", "minimum": 1, "maximum": 50, "description": "最多列几处，默认 20" }
         }, "required": ["url", "query"] }),
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },    // 项目（2.0.0 第 3 期）：只在对话属于一个项目时给；路径写相对主文件夹的（挂的文件夹写完整路径），走不出项目的文件夹
     Tool {
         plugin: "project",
@@ -401,6 +586,8 @@ pub static TOOLS: &[Tool] = &[
             "depth": { "type": "integer", "minimum": 1, "maximum": 3, "description": "列几层，默认 1" }
         } }),
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "project",
@@ -412,6 +599,8 @@ pub static TOOLS: &[Tool] = &[
             "line_count": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "读几行，默认 2000" }
         }, "required": ["path"] }),
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "project",
@@ -422,6 +611,8 @@ pub static TOOLS: &[Tool] = &[
             "path": { "type": "string", "description": "在哪个文件夹下找；不写是主文件夹" }
         }, "required": ["pattern"] }),
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "project",
@@ -439,6 +630,8 @@ pub static TOOLS: &[Tool] = &[
             "offset": { "type": "integer", "minimum": 0, "description": "跳过前几条（翻页）" }
         }, "required": ["pattern"] }),
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "project",
@@ -455,6 +648,8 @@ pub static TOOLS: &[Tool] = &[
             "handoff": { "type": "string", "description": "新的 HANDOFF.md 全文" }
         }, "required": ["title", "goal", "deliverables", "done"] }),
         read_only: false,
+        writes: Some(Writes::Project),
+        undo: Undo::Round,
     },
     Tool {
         plugin: "project",
@@ -464,6 +659,8 @@ pub static TOOLS: &[Tool] = &[
             "number": { "type": "integer", "minimum": 1, "description": "交接单编号；不写是最近一张还没接回的" }
         } }),
         read_only: false,
+        writes: Some(Writes::Project),
+        undo: Undo::None,
     },
     // 暂存箱（2.0.0 第 4 期）：项目的 inbox/，站主或外面的 Agent（`pith inbox add`）放进来的资料
     Tool {
@@ -472,6 +669,8 @@ pub static TOOLS: &[Tool] = &[
         description: "列项目暂存箱（inbox/）里的文件：名字、大小、格式、来源和备注（同名 .md 里写的）、是不是已经在知识库里；后面附能种进的知识库（项目引用的在前）。",
         schema: || json!({ "type": "object", "properties": {} }),
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "project",
@@ -482,6 +681,8 @@ pub static TOOLS: &[Tool] = &[
             "kb": { "type": "string", "description": "知识库的名字；拿不准写「暂存箱」" }
         }, "required": ["name", "kb"] }),
         read_only: false,
+        writes: Some(Writes::Project),
+        undo: Undo::None,
     },
     Tool {
         plugin: "project",
@@ -493,6 +694,8 @@ pub static TOOLS: &[Tool] = &[
             "body": { "type": "string", "description": "SKILL.md 的正文（Markdown，不带 --- 开头那块）：目标、做法、怎么核对、坑" }
         }, "required": ["name", "description", "body"] }),
         read_only: false,
+        writes: Some(Writes::Project),
+        undo: Undo::None,
     },
     // 改文件、跑命令、撤销（2.0.0 第 6 期，`crate::project::{write, v4a, shell, notebook, undo}`）：改的都能撤销这一回
     Tool {
@@ -506,6 +709,8 @@ pub static TOOLS: &[Tool] = &[
         }, "required": ["path"] })
         },
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "project",
@@ -518,6 +723,8 @@ pub static TOOLS: &[Tool] = &[
         }, "required": ["path", "content"] })
         },
         read_only: false,
+        writes: Some(Writes::Project),
+        undo: Undo::Round,
     },
     Tool {
         plugin: "project",
@@ -534,6 +741,8 @@ pub static TOOLS: &[Tool] = &[
         }, "required": ["edits"] })
         },
         read_only: false,
+        writes: Some(Writes::Project),
+        undo: Undo::Round,
     },
     Tool {
         plugin: "project",
@@ -545,6 +754,8 @@ pub static TOOLS: &[Tool] = &[
         }, "required": ["patch"] })
         },
         read_only: false,
+        writes: Some(Writes::Project),
+        undo: Undo::Round,
     },
     Tool {
         plugin: "project",
@@ -558,6 +769,8 @@ pub static TOOLS: &[Tool] = &[
         }, "required": ["command"] })
         },
         read_only: false,
+        writes: Some(Writes::Project),
+        undo: Undo::Round,
     },
     Tool {
         plugin: "project",
@@ -575,6 +788,8 @@ pub static TOOLS: &[Tool] = &[
         }, "required": ["action"] })
         },
         read_only: false,
+        writes: Some(Writes::Project),
+        undo: Undo::Round,
     },
     Tool {
         plugin: "project",
@@ -590,6 +805,8 @@ pub static TOOLS: &[Tool] = &[
         }, "required": ["url"] })
         },
         read_only: true,
+        writes: None,
+        undo: Undo::None,
     },
     Tool {
         plugin: "project",
@@ -597,6 +814,8 @@ pub static TOOLS: &[Tool] = &[
         description: "撤销这段对话里最近一回改的文件（站主说「撤销这一回」「改回去」时用）：那一回新建的删掉、改的和删的写回原样，别的文件不动；之后又被别人改过的先问站主。撤销本身算在这一回里，还能再撤销。",
         schema: || json!({ "type": "object", "properties": {} }),
         read_only: false,
+        writes: Some(Writes::Project),
+        undo: Undo::Round,
     },
 ];
 
@@ -625,6 +844,8 @@ pub struct Toolbox {
     project: bool,
     /// 不要引擎工具（「查」「搜」，2.0.0 第 13 期）
     bare: bool,
+    /// 写的工具的档（2.0.0 第 14 期）：没写的取默认；Never 的已经从 `names` 里拿掉
+    saved: perms::Saved,
 }
 
 /// 「查」能用的：知识库、文献库的读工具（加精确计算）
@@ -677,7 +898,20 @@ impl Toolbox {
             sub: false,
             project: in_project,
             bare: false,
+            saved: perms::Saved::new(),
         }
+    }
+
+    /// 照设置里的权限（2.0.0 第 14 期）：Never 的从清单里拿掉（模型看不到），别的记下档，`perms::call` 照它走
+    pub fn with_perms(mut self, saved: &perms::Saved) -> Toolbox {
+        self.names.retain(|n| TOOLS.iter().find(|t| t.name == *n).is_none_or(|t| !perms::managed(t) || perms::level_of(saved, n, t.undo) != Level::Never));
+        self.saved = saved.clone();
+        self
+    }
+
+    /// 写的工具现在的档（工具箱里没有它、不是权限管的：None）
+    pub fn level(&self, name: &str) -> Option<Level> {
+        self.fixed().find(|t| t.name == name && perms::managed(t)).map(|t| perms::level_of(&self.saved, name, t.undo))
     }
 
     /// GPT 这一家（OpenAI 的线协议）改几处用 V4A 补丁：`write_patch` 换成 `apply_patch`
@@ -728,6 +962,7 @@ impl Toolbox {
             sub: true,
             project: false,
             bare: false,
+            saved: perms::Saved::new(),
         }
     }
 
@@ -742,7 +977,7 @@ impl Toolbox {
     }
 
     fn only(names: &[&str]) -> Toolbox {
-        Toolbox { names: TOOLS.iter().filter(|t| names.contains(&t.name)).map(|t| t.name).collect(), engine: crate::engines::catalog(), sub: true, project: false, bare: true }
+        Toolbox { names: TOOLS.iter().filter(|t| names.contains(&t.name)).map(|t| t.name).collect(), engine: crate::engines::catalog(), sub: true, project: false, bare: true, saved: perms::Saved::new() }
     }
 
     /// 「工」：子代理那一份加项目里读、写、跑命令的（没有撤销、交接、暂存箱、提议技能，也没有出新文件的引擎工具）；
@@ -765,6 +1000,7 @@ impl Toolbox {
             sub: true,
             project: false,
             bare: false,
+            saved: perms::Saved::new(),
         }
     }
 
@@ -809,6 +1045,7 @@ impl Toolbox {
     pub fn gathers(&self, name: &str) -> bool {
         // 列清单不算查：跟着它写的字留着（有的模型把回答和最后一次勾清单写在同一轮）
         (name != "update_plan" && self.read_only(name).unwrap_or(false))
+            || self.level(name).is_some()
             || (self.has(name)
                 && (ACTIONS.contains(&name)
                     || self.engine_tools().any(|t| t.writes && t.name() == name)))
@@ -900,6 +1137,10 @@ impl Toolbox {
     fn run_one(&self, ctx: &Ctx, name: &str, input: &Value, seq: usize) -> ToolOut {
         if let Some(raw) = input.get(BAD_INPUT_KEY) {
             return ToolOut::error(format!("参数不是完整的 JSON（可能被截断）：{}。重新调用一次。", raw.as_str().unwrap_or("")));
+        }
+        // 写的工具（文献库、知识库、开调查、换预设）：权限只在这一处查，真改库只经它（2.0.0 第 14 期）
+        if TOOLS.iter().any(|t| t.name == name && perms::managed(t)) {
+            return perms::call(ctx, self, name, input);
         }
         let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
         match name {
@@ -1188,7 +1429,7 @@ impl Toolbox {
     }
 }
 
-pub(super) fn short(s: &str, n: usize) -> String {
+pub(crate) fn short(s: &str, n: usize) -> String {
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() > n { format!("{}…", s.chars().take(n).collect::<String>()) } else { s }
 }

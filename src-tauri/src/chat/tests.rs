@@ -325,7 +325,7 @@ fn a_waiting_card_survives_a_restart_and_resumes_into_the_same_message() {
     assert_eq!(conv.messages[1].body["waiting"], true);
     // 答了：从那个工具结果接着开一回；同一批别的工具的结果原样
     let p = store::pending_get(&c, &uid).unwrap().unwrap();
-    let r = run::resume_of(&p, Some(Answer { skipped: false, items: vec![Picked { picked: vec!["斯密".into()], ..Default::default() }] })).unwrap();
+    let r = run::resume_of(&p, Some(Answer { skipped: false, items: vec![Picked { picked: vec!["斯密".into()], ..Default::default() }], ..Default::default() })).unwrap();
     let out = |i: usize| match &r.results.parts[i] {
         Part::ToolResult { output, .. } => output.clone(),
         _ => panic!(),
@@ -417,7 +417,7 @@ fn an_answer_only_reaches_the_card_it_was_given_for() {
     let cancel = std::sync::Arc::new(AtomicBool::new(false));
     let runs = run::Runs::default();
     runs.watch("c1", view.clone(), slot.clone(), cancel.clone());
-    let pick = |l: &str| Answer { skipped: false, items: vec![Picked { picked: vec![l.into()], ..Default::default() }] };
+    let pick = |l: &str| Answer { skipped: false, items: vec![Picked { picked: vec![l.into()], ..Default::default() }], ..Default::default() };
     // 没在等：不交
     assert_eq!(runs.signal("c1", run::Signal::Answer(pick("早了")), None), Ok(false));
     // 上一张卡迟到的回答还在槽里：新卡进门先清掉，不算到它头上
@@ -504,6 +504,7 @@ fn a_card_that_cannot_be_kept_is_not_shown() {
         crew: None,
         layer: None,
         spawn: None,
+        starter: None,
     };
     let mut card = AskCard::parse(&json!({ "questions": [{ "question": "先看哪一个？", "header": "方向", "multiSelect": false, "options": [{ "label": "斯密", "description": "" }, { "label": "Stigler", "description": "" }] }] })).unwrap();
     card.stamp();

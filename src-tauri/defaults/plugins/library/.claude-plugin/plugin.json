@@ -1,6 +1,6 @@
 {
   "name": "library",
-  "description": "Search the reference library and read item details.",
+  "description": "Search the reference library and read item details; edit, tag, collect, merge and trash items.",
   "version": "2.0.0",
-  "pith": { "title": "文献库", "icon": "lib", "required": false, "tools": ["library_search", "library_item"] }
+  "pith": { "title": "文献库", "icon": "lib", "required": false, "tools": ["library_search", "library_item", "library_update", "library_tag", "library_collect", "library_merge", "library_trash"] }
 }

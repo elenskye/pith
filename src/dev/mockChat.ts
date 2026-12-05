@@ -4,7 +4,7 @@
 import { emit } from "@tauri-apps/api/event";
 import { KINDS, createProject, inbox, onRemoved, projects, tasks } from "./mockProject";
 import { groupSources } from "@/chat/side";
-import type { AskAnswer, AskCard, BackgroundInfo, Prompt, Chat, ChatBgTask, ChatBoardItem, TaskView, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SkillFile, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
+import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, PermLevel, PermRow, BackgroundInfo, Prompt, Chat, ChatBgTask, ChatBoardItem, TaskView, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SkillFile, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -230,10 +230,12 @@ const chats: Chat[] = [
 // ---------- 一回回答（1.1.0）：照 Agent 循环的样子，几秒里一格格出来、一个字一个字写；能停 ----------
 
 /** guest：请来的角色说完的那一条（2.0.0 第 12 期），到点出现在这一回前面 */
-type Beat = { at: number; step?: ChatStep; text?: string; reset?: true; board?: ChatBoardItem; plan?: ChatPlanItem[]; guest?: { author: string; body: ChatBody } };
+/** change：这一刻做完的一次写（2.0.0 第 14 期，回答里的改动行） */
+type Beat = { at: number; step?: ChatStep; text?: string; reset?: true; board?: ChatBoardItem; plan?: ChatPlanItem[]; guest?: { author: string; body: ChatBody }; change?: ChatChange };
 type Turn = { beats: Beat[]; body: ChatBody; after?: () => void; ask?: Gate };
 /** ASK 卡（2.0.0 第 5 期）：走到 at 停在闸门上等你；答了接着写 then 给的 */
-type Gate = { card: AskCard; at: number; then: (a: AskAnswer) => Turn };
+/** 改库卡（kind = change）的回答是 { kind, checked }：那几张卡的 then 读 checked */
+type Gate = { card: AskCard; at: number; then: (a: AskAnswer & Partial<ChangeAnswer>) => Turn };
 /** into：接着写进哪一条（停住的卡答了以后） */
 type Sim = { conv: string; author: string; run: string; started: number; beats: Beat[]; end: number; reply: ChatBody; after?: () => void; ask?: Gate; into?: number };
 /** 点过停、还在等的卡：答了接着写进最后一条 */
@@ -753,6 +755,150 @@ function reply(q: string, picked: string[]): Turn {
   };
 }
 
+// ---------- 一句话整理库（2.0.0 第 14 期）：权限表、写的工具、改库卡、回答里的改动行 ----------
+// 规则在 Rust（harness 的权限一处查）；这里只照约定走：Never 模型看不到、Ask 出改库卡（勾了的才做）、Auto 直接做留一行。
+// 改的是 mockIpc 里同一份假文献库（lib 由 mockIpc 接上），每次写都进文献库的 ⌘Z。
+
+/** 文献库那边（mockIpc 接上）：条目、集合、跑一条文献库命令（不另记 ⌘Z）、记一步 ⌘Z、从 ⌘Z 里拿掉一步 */
+export const lib = {
+  firstItems: (_n: number): number[] => [],
+  item: (_id: number): { title: string; tags: string[]; colls: string[] } => ({ title: "", tags: [], colls: [] }),
+  collectionId: (_name: string): number | null => null,
+  run: (_cmd: string, _args: Args): unknown => undefined,
+  step: (_label: string): object => ({}),
+  drop: (_step: object): void => undefined,
+  removeCollection: (_id: number): void => undefined,
+};
+
+const perm = (tool: string, plugin: string, label: string, writes: PermRow["writes"], undo: PermRow["undo"], fixed = false, level?: PermLevel): PermRow => ({ tool, plugin, label, writes, undo, level: level ?? (undo === "none" ? "ask" : "auto"), fixed });
+/** 站主 12-05：能撤的默认直接做，不能撤的默认先问 */
+const perms: PermRow[] = [
+  perm("library_update", "library", "改条目", "library", "library"),
+  perm("library_tag", "library", "加减标签", "library", "library"),
+  perm("library_collect", "library", "放进集合", "library", "library"),
+  perm("library_merge", "library", "合并重复", "library", "library"),
+  perm("library_trash", "library", "移进回收站", "library", "library"),
+  perm("kb_add", "kb", "种进知识库", "kb", "kb"),
+  perm("kb_place", "kb", "放进另一个库", "kb", "kb"),
+  perm("kb_stage", "kb", "改生长阶段", "kb", "kb"),
+  perm("research_start", "basic", "开调查", "research", "none"),
+  perm("concept_start", "basic", "开概念研究", "research", "none"),
+  perm("chat_preset", "basic", "换预设", "chat", "chat"),
+  perm("write_file", "project", "写文件", "project", "round", true, "auto"),
+  perm("write_patch", "project", "改文件", "project", "round", true, "auto"),
+  perm("bash_run", "project", "跑命令", "project", "round", true, "auto"),
+];
+const levelOf = (tool: string) => perms.find((p) => p.tool === tool)?.level ?? "ask";
+
+/** 做过的写：撤销回答里那一行用 */
+const changeLog = new Map<string, { conv: string; change: ChatChange; step: object; undo: () => void }>();
+const itemTarget = (id: number) => ({ kind: "item" as const, id });
+
+/** 写一次（一次调用算 ⌘Z 的一步）：tag 给这几条加标签；collect 放进集合（没有就新建） */
+function libWrite(conv: string, tool: "library_tag" | "library_collect", ids: number[], name: string): ChatChange | null {
+  if (tool === "library_tag") {
+    const targets = ids.filter((id) => !lib.item(id).tags.includes(name));
+    if (!targets.length) return null;
+    const step = lib.step("加标签");
+    lib.run("tags_add", { targets: targets.map(itemTarget), name });
+    const change: ChatChange = { id: uid("chg"), tool, summary: `加减标签 · 改了 ${targets.length} 条`, undoable: true, undone: false };
+    changeLog.set(change.id, { conv, change, step, undo: () => lib.run("tags_remove", { targets: targets.map(itemTarget), name }) });
+    return change;
+  }
+  const had = lib.collectionId(name);
+  const targets = ids.filter((id) => !lib.item(id).colls.includes(name));
+  if (had !== null && !targets.length) return null;
+  const step = lib.step(had === null ? "新建集合" : "放进集合");
+  const coll = had ?? (lib.run("collections_create", { name, parentId: null }) as number);
+  lib.run("collections_add", { id: coll, targets: targets.map(itemTarget) });
+  const change: ChatChange = { id: uid("chg"), tool, summary: `放进集合 · 改了 ${targets.length} 条`, undoable: true, undone: false };
+  changeLog.set(change.id, {
+    conv,
+    change,
+    step,
+    undo: () => {
+      lib.run("collections_remove", { id: coll, targets: targets.map(itemTarget) });
+      if (had === null) lib.removeCollection(coll);
+    },
+  });
+  return change;
+}
+
+/** 改库卡的项：试写一遍（这里是照现在的样子算），已经是那样的不出 */
+function cardItems(tool: "library_tag" | "library_collect", ids: number[], name: string): ChangeItem[] {
+  return ids.flatMap((id) => {
+    const it = lib.item(id);
+    const now = tool === "library_tag" ? it.tags : it.colls;
+    if (now.includes(name)) return [];
+    return [{ id: `i${id}`, target: it.title, field: tool === "library_tag" ? "标签" : "集合", before: now.length ? now.join("、") : null, after: [...now, name].join("、") }];
+  });
+}
+
+/** 「把这几篇打上『就业』放进新集合」：先 library_tag、再 library_collect，各照自己的档走 */
+function libraryReply(c: Chat, text: string): Turn | null {
+  if (!/打上|标签/.test(text) || !/集合/.test(text)) return null;
+  const name = /[『「“"]([^』」”"]+)[』」”"]/.exec(text)?.[1] ?? "就业";
+  const ids = lib.firstItems(3);
+  const tools = ["library_tag", "library_collect"] as const;
+  const LABEL = { library_tag: "加标签", library_collect: "放进集合" } as const;
+  const said = (tool: (typeof tools)[number], ch: ChatChange | null, n: number) =>
+    !ch ? (tool === "library_tag" ? `这几篇已经有「${name}」了。` : `这几篇已经在「${name}」里了。`) : tool === "library_tag" ? `这 ${n} 篇打上了「${name}」。` : `放进了集合「${name}」。`;
+  const THINK: ChatStep[] = [{ agent: "think", text: "想了想" }];
+  /** 从第 k 个工具接着走；steps、changes、notes 是到这里为止的；first：这一回的头一段（答了卡接着写的不再「想了想」） */
+  const go = (k: number, steps: ChatStep[], changes: ChatChange[], notes: string[], first = true): Turn => {
+    for (; k < tools.length; k++) {
+      const tool = tools[k];
+      const level = levelOf(tool);
+      if (level === "never") {
+        notes.push(tool === "library_tag" ? "加减标签关着，标签没动。" : "放进集合关着，没放进集合。");
+        continue;
+      }
+      if (level === "auto") {
+        const n = tool === "library_tag" ? ids.filter((id) => !lib.item(id).tags.includes(name)).length : ids.filter((id) => !lib.item(id).colls.includes(name)).length;
+        const ch = libWrite(c.uid, tool, ids, name);
+        if (ch) {
+          changes.push(ch);
+          steps.push({ agent: "lib", text: `${LABEL[tool]}：${n} 条` });
+        }
+        notes.push(said(tool, ch, n));
+        continue;
+      }
+      const items = cardItems(tool, ids, name);
+      if (!items.length) {
+        notes.push(said(tool, null, 0));
+        continue;
+      }
+      const head = scripted([...(first ? THINK : []), ...steps, { agent: "ask", text: `问你：${LABEL[tool]}` }], [], { changes: [...changes] });
+      const beats = withChanges(head.beats, changes);
+      const card: AskCard = { kind: "change", tool, title: `${LABEL[tool]} · ${items.length} 条`, questions: [], changes: items };
+      const at = beats[beats.length - 1].at + 200;
+      return {
+        beats,
+        body: { ...head.body, ending: "asked" },
+        ask: {
+          card,
+          at,
+          then: (a) => {
+            const picked = items.filter((x) => (a.checked ?? []).includes(x.id)).map((x) => Number(x.id.slice(1)));
+            const ch = picked.length ? libWrite(c.uid, tool, picked, name) : null;
+            const rest: ChatStep[] = ch ? [{ agent: "lib", text: `${LABEL[tool]}：${picked.length} 条` }] : [];
+            return go(k + 1, rest, ch ? [ch] : [], [...notes, picked.length ? said(tool, ch, picked.length) : tool === "library_tag" ? "标签没改，你没要。" : "没放进集合，你没要。"], false);
+          },
+        },
+      };
+    }
+    const t = scripted([...(first ? THINK : []), ...steps, { agent: "write", text: "写好了" }], [`${notes.join("")}（模拟）`], { changes });
+    return { ...t, beats: withChanges(t.beats, changes) };
+  };
+  return go(0, [{ agent: "lib", text: "查文献库：3 条" }], [], []);
+}
+
+/** 改动行在写完那一格出来：第 i 个改动挂在第 i+1 个「lib」格上（第一个「lib」是查） */
+function withChanges(beats: Beat[], changes: ChatChange[]): Beat[] {
+  const at = beats.filter((b) => b.step?.agent === "lib").map((b) => b.at);
+  return [...beats, ...changes.map((change, i) => ({ at: (at[i + 1] ?? at[at.length - 1] ?? 0) + 120, change }))].sort((a, b) => a.at - b.at);
+}
+
 /** 走到哪了：停在闸门上时不往前走 */
 const elapsed = (sim: Sim) => (sim.ask ? Math.min(Date.now() - sim.started, sim.ask.at) : Date.now() - sim.started);
 
@@ -762,8 +908,10 @@ function liveOf(sim: Sim, t: number): ChatLive {
   let plan: ChatPlanItem[] = [];
   const steps: ChatStep[] = [];
   const guests: { author: string; body: ChatBody }[] = [];
+  const changes: ChatChange[] = [];
   for (const b of sim.beats) {
     if (b.at > t) break;
+    if (b.change) changes.push(b.change);
     if (b.guest) guests.push(b.guest);
     if (b.plan) plan = b.plan;
     if (b.step) steps.push(b.step);
@@ -772,18 +920,18 @@ function liveOf(sim: Sim, t: number): ChatLive {
     if (b.board) board = board.some((x) => x.id === b.board!.id) ? board.map((x) => (x.id === b.board!.id ? b.board! : x)) : [...board, b.board];
   }
   const waiting = sim.ask && t >= sim.ask.at ? sim.ask.card : null;
-  return { run: sim.run, author: sim.author, steps, text, startedAt: new Date(sim.started).toISOString(), ask: waiting, board, plan, guests };
+  return { run: sim.run, author: sim.author, steps, text, startedAt: new Date(sim.started).toISOString(), ask: waiting, board, plan, guests, changes };
 }
 
 /** 答了：接着写的几格接在后面，这一回接着走 */
-function goOn(sim: Sim, a: AskAnswer) {
+function goOn(sim: Sim, a: AskAnswer & Partial<ChangeAnswer>) {
   const g = sim.ask!;
   const next = g.then(a);
   const asked = { card: g.card, callId: uid("call"), answer: a };
   const shift = g.at;
   sim.beats = [...sim.beats.filter((b) => b.at <= shift), ...next.beats.map((b) => ({ ...b, at: b.at + shift + 100 }))];
   sim.end = sim.beats[sim.beats.length - 1].at + 300;
-  sim.reply = { ...sim.reply, steps: [...(sim.reply.steps ?? []), ...(next.body.steps ?? [])], paragraphs: [...(sim.reply.paragraphs ?? []), ...(next.body.paragraphs ?? [])], asks: [...(sim.reply.asks ?? []), asked], ending: "done", waiting: false };
+  sim.reply = { ...sim.reply, steps: [...(sim.reply.steps ?? []), ...(next.body.steps ?? [])], paragraphs: [...(sim.reply.paragraphs ?? []), ...(next.body.paragraphs ?? [])], asks: [...(sim.reply.asks ?? []), asked], changes: [...(sim.reply.changes ?? []), ...(next.body.changes ?? [])], ending: "done", waiting: false };
   if (next.after) sim.after = next.after;
   sim.ask = stamp(next.ask);
 }
@@ -811,7 +959,7 @@ function finish(sim: Sim, stopped = false) {
   const last = c.messages[c.messages.length - 1];
   if (resumed && last?.position === resumed) {
     const old = last.body;
-    last.body = { ...body, steps: [...(old.steps ?? []), ...(body.steps ?? [])], paragraphs: [...(old.paragraphs ?? []), ...(body.paragraphs ?? [])], asks: [...(old.asks ?? []).map((x, i, all) => (i === all.length - 1 && !x.answer ? { ...x, answer: body.asks?.[0]?.answer ?? null } : x)), ...(body.asks ?? []).slice(1)], waiting: body.waiting ?? false };
+    last.body = { ...body, steps: [...(old.steps ?? []), ...(body.steps ?? [])], paragraphs: [...(old.paragraphs ?? []), ...(body.paragraphs ?? [])], asks: [...(old.asks ?? []).map((x, i, all) => (i === all.length - 1 && !x.answer ? { ...x, answer: body.asks?.[0]?.answer ?? null } : x)), ...(body.asks ?? []).slice(1)], changes: [...(old.changes ?? []), ...(body.changes ?? [])], waiting: body.waiting ?? false };
   } else c.messages.push({ position: nextPos(c), author: sim.author, body, createdAt: now() });
   if (!stopped) sim.after?.();
   c.running = false;
@@ -875,7 +1023,7 @@ const say = (c: Chat, text: string, role: string, command: string | null = null,
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
   c.messages.push({ position: nextPos(c), author: "you", body: { text, role, command: command || null, ...(refs.length ? { refs } : {}) }, createdAt: now() });
   autoNext.delete(c.uid);
-  const { beats, body, after, ask }: Turn = bgReply(c, text) ?? refReply(refs) ?? guestReply(text, role) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
+  const { beats, body, after, ask }: Turn = bgReply(c, text) ?? refReply(refs) ?? guestReply(text, role) ?? libraryReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
   sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask: stamp(ask) });
   c.running = true;
   c.updatedAt = now();
@@ -913,7 +1061,7 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   // card：这个回答冲着的那张卡的号（给了就得是正等着的那一张：连点两下、答给收起来的卡都拒）
   chat_answer: ({ uid: u, answer, card }) => {
     const c = find(u);
-    const a = answer as AskAnswer;
+    const a = answer as AskAnswer & Partial<ChangeAnswer>;
     const sim = sims.get(c.uid);
     const gone = "这张卡已经收起来了。";
     if (sim?.ask && Date.now() - sim.started >= sim.ask.at) {
@@ -929,6 +1077,28 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
       sims.set(c.uid, s2);
       c.running = true;
     }
+    return structuredClone(c);
+  },
+  // 2.0.0 第 14 期：权限表、撤销回答里那一行改动
+  agent_permissions: () => structuredClone(perms),
+  agent_permission_set: ({ tool, level }) => {
+    const p = perms.find((x) => x.tool === tool) ?? (() => { throw "没有这个工具。"; })();
+    if (p.fixed) throw "这一行是项目的规矩，改不了。";
+    if (level === "auto" && p.undo === "none") throw "撤不回的工具不能直接做。";
+    p.level = level as PermLevel;
+    return structuredClone(perms);
+  },
+  chat_change_undo: ({ uid: u, change }) => {
+    const c = find(u);
+    if (sims.has(c.uid)) throw "这一回还在答，答完再撤。";
+    const r = changeLog.get(String(change));
+    if (!r || r.conv !== c.uid) throw "找不到这一行改动。";
+    if (!r.change.undoable) throw "这一行撤不了。";
+    if (r.change.undone) return structuredClone(c);
+    r.undo();
+    lib.drop(r.step);
+    r.change.undone = true;
+    for (const m of c.messages) if (m.body.changes?.some((x) => x.id === r.change.id)) m.body = { ...m.body, changes: m.body.changes.map((x) => (x.id === r.change.id ? { ...x, undone: true } : x)) };
     return structuredClone(c);
   },
   // 重答：站主那一句另起一版（改过的用 text），旧的那一截收起来

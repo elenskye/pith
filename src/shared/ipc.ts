@@ -1615,11 +1615,32 @@ export type ChatAsk = string | { question: string; options: string[] };
  *  id：这张卡的号（旧的卡没有），回答时带回去，后端核对答的是不是这一张 */
 export type AskChoice = { label: string; description?: string; preview?: string };
 export type AskQuestion = { question: string; header: string; multiSelect: boolean; options: AskChoice[] };
-export type AskCard = { questions: AskQuestion[]; kind?: string; id?: string };
+export type AskCard = { questions: AskQuestion[]; kind?: string; id?: string; tool?: string; title?: string; changes?: ChangeItem[]; spend?: ChangeSpend | null };
 export type AskPicked = { picked: string[]; other: string; note: string };
 export type AskAnswer = { skipped: boolean; items: AskPicked[] };
+/** 改库卡（kind = change，2.0.0 第 14 期）的一项：改的是谁、改哪、原来的（删除线）、改成的（加粗）；null 是没有（新加的、删掉的） */
+export type ChangeItem = { id: string; target: string; field: string; before: string | null; after: string | null; op?: unknown };
+/** 改库卡做的时候还要花钱（不画：后端另出花钱卡） */
+export type ChangeSpend = { usd: number | null; overBudget: boolean; what: string };
+/** 答改库卡：勾了哪几项（项的 id）；全不勾 = 不要，库不变 */
+export type ChangeAnswer = { kind: "change"; checked: string[] };
 /** 一回里问过的一张：答了带回答；retired：没回答、直接说了别的 */
-export type ChatAsked = { card: AskCard; callId: string; answer?: AskAnswer | null; retired?: boolean };
+export type ChatAsked = { card: AskCard; callId: string; answer?: AskAnswer | ChangeAnswer | null; retired?: boolean };
+/** 回答里的改动行（2.0.0 第 14 期）：Auto 做的、改库卡确认后做的，一次调用一行；summary 是整句（「加减标签 · 改了 3 条」「开调查 · 开始了」）；
+ *  undoable：能不能撤（开调查、开概念研究不能，不画「撤销」）；undone：撤过了 */
+export type ChatChange = { id: string; tool: string; summary: string; undoable: boolean; undone: boolean };
+/** 写的工具的权限（2.0.0 第 14 期）：never 模型看不到、ask 出改库卡、auto 直接做 */
+export type PermLevel = "never" | "ask" | "auto";
+/** 设置 › Agent 权限表的一行。undo = none 的不能 auto；fixed：项目里改文件、跑命令的现有规矩，只看不改 */
+export type PermRow = {
+  tool: string;
+  plugin: string;
+  label: string;
+  writes: "library" | "kb" | "research" | "chat" | "project" | "settings";
+  undo: "library" | "kb" | "chat" | "round" | "none";
+  level: PermLevel;
+  fixed: boolean;
+};
 /** 提议写的项目技能（propose_skill）：点「存」才写进 path；saved 是存进去的位置 */
 export type ChatSkillCard = { name: string; description: string; body: string; path: string; replaces: boolean; saved?: string };
 /** 技能（2.0.0 第 5 期，plugins.rs）：origin 是 plugin:<插件>、user、project */
@@ -1653,6 +1674,8 @@ export type ChatBody = {
   task?: ChatTask | ChatBgTask | null;
   /** 这一回改了项目里的哪些文件（2.0.0 第 6 期）：回答下面「撤销」 */
   undo?: ChatUndo | null;
+  /** 这一回改了文献库、知识库的哪几次（2.0.0 第 14 期）：一行「改了 3 条 · 撤销」 */
+  changes?: ChatChange[];
   /** 任务板：这一回派的「工」「审」（2.0.0 第 7 期） */
   board?: ChatBoardItem[];
   /** 任务清单（2.0.0 第 11 期） */
@@ -1690,7 +1713,7 @@ export type ChatPlanItem = { content: string; status: "pending" | "in_progress" 
 /** @ 点名的以前的一段（2.0.0 第 11 期）：chat 对话（uid 是对话的）、research 调查报告（uid 是调查的） */
 export type ChatRef = { kind: "chat" | "research"; uid: string; title: string };
 /** 正在回答的那一回（轮询 chat_live） */
-export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; board?: ChatBoardItem[]; plan?: ChatPlanItem[]; guests?: { author: string; body: ChatBody }[] };
+export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; board?: ChatBoardItem[]; plan?: ChatPlanItem[]; guests?: { author: string; body: ChatBody }[]; changes?: ChatChange[] };
 /** pending：等着你回答的 ASK 卡（点过停、App 重开过；正在回答时看 chatLive 的 ask） */
 export type Chat = Omit<ChatSummary, "uid"> & { uid: string; kbs: string[]; messages: ChatMessage[]; running: boolean; pending?: AskCard | null; summaries?: ChatSummaryMark[] };
 
@@ -1891,7 +1914,9 @@ export const api = {
   /** 这段对话用到的资料：证据账里 cited 的，按资料分组 */
   chatSources: (uid: string) => invoke<SourceGroup[]>("chat_sources", { uid }),
   /** 答 ASK 卡：正等着的接着写；点过停、App 重开过的从那个工具结果接着开一回。card：答的是哪一张（卡的 id） */
-  chatAnswer: (uid: string, answer: AskAnswer, card?: string) => invoke<Chat>("chat_answer", { uid, answer, card: card || null }),
+  chatAnswer: (uid: string, answer: AskAnswer | ChangeAnswer, card?: string) => invoke<Chat>("chat_answer", { uid, answer, card: card || null }),
+  /** 撤销回答里那一行改动（2.0.0 第 14 期，Auto 做的、改库卡确认后做的）：change 是那一行的 id；之后别处又改过同一行报错 */
+  chatChangeUndo: (uid: string, change: string) => invoke<Chat>("chat_change_undo", { uid, change }),
   /** 重答（2.0.0 第 10 期）：站主那一句（position）另起一版再答；text 给了是改过的那一句。项目里的：那一版是最近一回改了文件的，先撤销 */
   chatRetry: (uid: string, position: number, text: string | null = null) => invoke<Chat>("chat_retry", { uid, position, text }),
   /** 换着看重答过的几版：站主那一句的另一版的位置 */
@@ -2131,6 +2156,10 @@ export const api = {
   modelVertexSet: (config: { project: string; location: string }) => invoke<ModelStatus>("model_vertex_set", { config }),
   usageSummary: (conversation?: string | null) => invoke<UsageSummary>("usage_summary", { conversation: conversation ?? null }),
   agentSendModeSet: (mode: FormatMode) => invoke<AgentStatus>("agent_send_mode_set", { mode }),
+  /** 设置 › Agent 的权限表（2.0.0 第 14 期）：一行一个会写的工具，加上项目里的现有规矩（fixed） */
+  agentPermissions: () => invoke<PermRow[]>("agent_permissions"),
+  /** 改一个工具的档：不能撤的设 auto、fixed 的报错 */
+  agentPermissionSet: (tool: string, level: PermLevel) => invoke<PermRow[]>("agent_permission_set", { tool, level }),
   formatRulesetsList: () => invoke<FormatRulesetSummary[]>("format_rulesets_list"),
   formatRulesetGet: (id: string) => invoke<FormatRulesetView>("format_ruleset_get", { id }),
   formatRulesetDelete: (id: string) => invoke<void>("format_ruleset_delete", { id }),

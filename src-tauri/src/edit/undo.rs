@@ -19,6 +19,8 @@ const LIMIT: usize = 100;
 const SKIP: &[&str] = &["settings", "metadata_lookups", "reader_states"];
 
 struct Step {
+    /// 这一步的号（对话里的改库行认它，2.0.0 第 14 期）
+    id: String,
     label: String,
     /// 正向的 changeset（这一步做了什么）
     forward: Vec<u8>,
@@ -37,13 +39,48 @@ impl History {
         self.redo.clear();
     }
 
-    pub fn push(&mut self, label: &str, forward: Vec<u8>, refs: Vec<DocRef>) {
-        self.undo.push(Step { label: label.into(), forward, refs });
+    /// 压一步，交回它的号
+    pub fn push(&mut self, label: &str, forward: Vec<u8>, refs: Vec<DocRef>) -> String {
+        let id = crate::common::new_uid().unwrap_or_else(|_| format!("{}-{}", label, self.undo.len()));
+        self.undo.push(Step { id: id.clone(), label: label.into(), forward, refs });
         if self.undo.len() > LIMIT {
             self.undo.remove(0);
         }
         self.redo.clear();
+        id
     }
+}
+
+/// 撤掉指定的一步（对话里改库那一行的「撤销」，2.0.0 第 14 期）
+#[derive(Debug, PartialEq)]
+pub enum Reverted {
+    /// 撤了；要更新索引的文档（这一步还在这一摞里时是它记下的，不在时是调用方给的）
+    Done(Vec<DocRef>),
+    /// 已经用 ⌘Z 撤过了（在重做那一摞里）：从重做那一摞拿掉，⌘⇧Z 不再把它放回来
+    Already,
+}
+
+/// 撤销冲突（之后别处又改过同一行）：整步不做
+pub const REVERT_CHANGED: &str = "之后又改过这几条，这一步撤不回了。";
+
+/// 撤掉号是 `id` 的那一步：不必是栈顶。`forward` 是存在对话里的那份 changeset（App 重开过、这一摞里已经没有它时用它）。
+/// 冲突（之后别处又改过同一行、撤了会留下悬空的行）整步不做；这一摞不清（别的步照样能撤）。撤成了从这一摞里拿掉它
+pub fn revert(c: &Connection, h: &mut History, id: &str, forward: &[u8], refs: Vec<DocRef>) -> Result<Reverted, String> {
+    if let Some(i) = h.redo.iter().position(|s| s.id == id) {
+        h.redo.remove(i);
+        return Ok(Reverted::Already);
+    }
+    let at = h.undo.iter().position(|s| s.id == id);
+    let bytes = at.map(|i| h.undo[i].forward.clone()).unwrap_or_else(|| forward.to_vec());
+    if bytes.is_empty() {
+        return Err("这一步没有记下改了什么，撤不回。".into());
+    }
+    invert(&bytes).and_then(|inv| apply(c, &inv)).map_err(|_| REVERT_CHANGED.to_string())?;
+    let refs = match at {
+        Some(i) => h.undo.remove(i).refs,
+        None => refs,
+    };
+    Ok(Reverted::Done(refs))
 }
 
 /// 跑 `f`，记下它改了什么；什么都没改交回 None

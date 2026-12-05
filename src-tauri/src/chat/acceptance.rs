@@ -172,6 +172,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
         crew: None,
         layer: None,
         spawn: None,
+        starter: None,
     };
     let sink = |e: Event| {
         if let Event::Step(s) = e {

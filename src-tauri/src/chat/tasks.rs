@@ -528,6 +528,7 @@ fn run_in_app(app: &AppHandle, conv_uid: &str, ask: &TaskAsk, cancel: &AtomicBoo
         crew: None,
         layer: None,
         spawn: None,
+        starter: None,
     };
     let sink = |e: Event| {
         if let Event::Step(s) = e

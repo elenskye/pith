@@ -25,6 +25,18 @@ pub struct AskCard {
     /// 这张卡的号（闸门发卡时填的随机号）：回答带着它来，对不上的是答给已经收起来的卡，不认。旧数据里的卡没有号
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
+    /// 改库卡（`kind = change`，2.0.0 第 14 期）：哪个工具
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tool: String,
+    /// 改库卡的标题（几个字，如「加标签 · 3 条」）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// 改库卡上的每一项（每项一个勾）；确认时照它们做
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<super::perms::ChangeItem>,
+    /// 改库卡做的时候还要花钱（花钱的卡另问）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend: Option<super::perms::Spend>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -61,6 +73,12 @@ pub struct Answer {
     /// 一题一项，和卡上的题目同序
     #[serde(default)]
     pub items: Vec<Picked>,
+    /// 答改库卡（2.0.0 第 14 期）：`change`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    /// 改库卡上勾了的那几项（全不勾 = 不要）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checked: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -148,18 +166,21 @@ impl AskCard {
                 let header: String = s(q, "header").chars().take(HEADER_MAX).collect();
                 questions.push(Question { question, header, multi_select: q.get("multiSelect").and_then(Value::as_bool).unwrap_or(false), options });
             }
-            return Ok(AskCard { questions, kind: String::new(), id: String::new() });
+            return Ok(AskCard { questions, ..Default::default() });
         }
         let question = s(input, "question");
         if question.is_empty() {
             return Err("问题卡要有问题：questions 写 1 到 4 题。".into());
         }
         let options = input.get("options").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::trim).filter(|o| !o.is_empty()).take(4).map(|l| Choice { label: l.into(), ..Default::default() }).collect();
-        Ok(AskCard { questions: vec![Question { question, header: String::new(), multi_select: false, options }], kind: String::new(), id: String::new() })
+        Ok(AskCard { questions: vec![Question { question, header: String::new(), multi_select: false, options }], ..Default::default() })
     }
 
     /// 回答写成工具结果：「站主回答了：〈页签〉问题 → 答案」，多选用顿号连，「其他」写的原样附上，预览上记的话附在后面
     pub fn result_text(&self, a: &Answer) -> String {
+        if self.kind == super::perms::CHANGE {
+            return super::perms::pending_text(a);
+        }
         if a.skipped {
             return "站主没选，点了「跳过，直接说」：他想自己说。不要替他选，简短收个尾，等他下一句。".into();
         }
@@ -193,7 +214,7 @@ impl AskCard {
                 options: vec![Choice { label: "允许".into(), description: why.into(), preview: None }, Choice { label: "不要".into(), description: "一个请求都不发".into(), preview: None }],
             }],
             kind: "spend".into(),
-            id: String::new(),
+            ..Default::default()
         }
     }
 }
@@ -216,7 +237,7 @@ impl AskCard {
                     .collect(),
             }],
             kind: "confirm".into(),
-            id: String::new(),
+            ..Default::default()
         }
     }
 

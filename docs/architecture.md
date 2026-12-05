@@ -161,6 +161,17 @@ pith/
 - **前端**：`chat/SidePanel.tsx`（浮出栏、小圆点、浮层）、`chat/cards/BgTaskCard.tsx`（任务卡，壳是 `.pith-deliver`）、`chat/side.ts`（纯函数：轮询判断、分组、跳转、编号）。浮出栏在旁注那一栏（宽 270），ResizeObserver 量正文右边剩多宽，够才出；旁注开着（`Sidenote` 的 `useNoteOpen`）整栏淡出、`inert`，换成输入框旁的小圆点；有在跑的活或这一回在答时每 1 秒取 `chat_tasks`（兜底）；`chat/notify.ts` 的 `useTaskDone` 听 `pith:task-done`：开着的那段立刻刷新对话、任务、资料、用量（接的那一回开始轮询 `chat_live`），不开着的刷新左栏；窗口不在前台时记下那段，窗口重新获得焦点时打开它。资料点了照旁注的顺序跳：阅读器 → 知识库那一段 → 网页 → 文献库。
 - **模拟**：`harness/brain.rs` 认「后台读 / 去读 / 后台查 / 去查 / 去搜 / 后台搜」，一句里有几样派几件；`?mock` 里说「去搜一下这三个问题、读完这五篇」走一遍（`src/dev/mockChat.ts`）。
 
+## 一句话整理库、工具权限（`decisions/0061`、`0067`）
+
+- **写工具**（`harness/tools.rs`）：文献库 `library_update` / `library_tag` / `library_collect` / `library_merge` / `library_trash`，知识库 `kb_add`（网址：这段对话取回过的用快照，没有照 `web_fetch` 的默认取；`path` 只认项目里的文件）/ `kb_place` / `kb_stage`（`materials` 可以几份），基础 `research_start` / `concept_start`（整章）/ `chat_preset`。清单每项多 `writes`（library、kb、research、chat、project、settings）和 `undo`（library、kb、chat、round、none）。
+- **一处查**（`harness/perms.rs`）：档存在设置 `agent.permissions`（工具名 → never / ask / auto），没存的照默认：能撤的 auto，不能撤的 ask；不能撤的写成 auto 也照 ask。`Toolbox::with_perms` 把 never 的拿掉；`run_one` 把权限管的写工具全交给 `perms::call`：`Env::change_plan` 算计划、在回滚的 Tx 里试写（不过 → 「没改：原因」交回模型，不出卡）→ ask 出 `kind=change` 的 ASK 卡（不计入 `MAX_ASKS`），答了 `settle` 只做勾了的、用卡上存的计划；auto 直接 `execute`。`execute` 先过花钱门槛（超过 $0.5、算不出、超月上限要问，和档无关），再 `Env::change_apply` → `chat/changes.rs::apply`。有测试扫源码守着这几个入口只在一处。
+- **做**（`chat/changes.rs`）：文献库整张卡在一个 session 里做完，经 `lib.rs::undoable_kept` 压进 ⌘Z 算一步，那一行存 step id 和 changeset（hex）；`chat_change_undo` 用 `edit/undo.rs::revert` + `lib.rs::revert_step` 撤指定的一步（不必是栈顶，冲突整步不做、报短错，已经 ⌘Z 撤过的当已撤，App 重开也能撤）。知识库撤销 = 从那个库移出（原来在暂存箱的放回去；哪个库都没有了放回暂存箱；这一步新种的那份删掉，原网页、原文件不动），阶段改回（冲突不撤）。换预设 = 换回（之后又换过不撤）；换的是输入框下面那一格（项目里是项目记住的，不在项目里是全局「对话」那一格，会影响别的对话；卡上如实写），角色自带预设的对话不能换。确认时核对「原来的」：卡出来以后又改过的那几项跳过、全都改过整步拒绝。知识库一批在一个事务里（取网页、读文件、写文件库先在事务外做好），要么全做、要么全不做；`kb_add` 试写只核对、不取网页、不落盘。合并的那一行存全部文档的 refs，App 重开后撤也更新 search.db。⌘Z 撤过再点那一行：从重做那一摞拿掉，⌘⇧Z 不会放回来。退出时没答完的一回，改动行（`LiveView.kept`，带怎么撤，不给界面）照样存进 body。开调查、开概念研究走原来的 prepare / run，先报价，确认后在后台开，不能撤。
+- **回答里**：body 和 `LiveView` 的 `changes`（`id`、`tool`、`summary` 整句、`undoable`、`undone`；`for_ui` 去掉内部的 `undo`）；这一回还在答时不能撤。停在改库卡上的一回存进库，接着开的那一回照存下的卡做、并进那一行。
+- **子代理**（五种、后台的活、被请的角色）没有写工具。
+- **IPC**：`agent_permissions`、`agent_permission_set`（不能撤的设 auto、项目的 `fixed` 行报错）、`chat_change_undo`。
+- **前端**：`chat/ChangePanel.tsx`（改库卡，代替 AskPanel；只认鼠标；三项以上有总勾；全不勾按钮变「不要」）、`chat/change.ts`（`diffParts`：「、」连着的几样逐样比，加的加粗、去的删除线）、`chat/cards/ChangeRow.tsx`（改动行，撤了刷新全部查询、变灰）、`settings/PermSettings.tsx` + `perm.ts`（设置 › Agent：按插件分组，三颗圆点「不给 / 先问 / 直接」）。问过的改库卡在回答里是一行淡字「加标签 · 3 条 → 2 / 3」。
+- **模拟**：`harness/brain.rs` 认「打上『x』…集合」，调 `library_tag` + `library_collect`；`?mock` 同一句话默认直接做，调成「先问」出卡。
+
 ## 项目（`decisions/0053`、`0055`）
 
 - `project/`：`inbox`（暂存箱）、`store`（`projects`、`project_folders`、对话属于哪个项目，migration 0020）、`roots`（路径一律先规范化：展开 `~`、存在的那一截解开软链接、拒 `.` `..`；不能是 `/`、家目录和它的上层、数据目录（只有 `<数据目录>/Studio/<x>` 能用）、`~/Zotero`、`~/Pith`、`~/Pith Dev`、`~/Library`（iCloud、`CloudStorage` 里的除外）、家目录下的点文件夹和它们里面、`~/Documents` / `~/Desktop` / `~/Downloads` 本身，不能和别的项目的主文件夹、挂的文件夹互相套着）、`init`（模板 → 骨架）、`context`（提示）、`commands`（`project_*`）、`git`（跑 git 的一个入口：限时 10 秒、不跑钩子和 fsmonitor、不写锁、不弹提示；接回、每句的环境、`git init` 都走它）。软链接指到项目外的不读（`project::real_inside`：接回、系统提示的 `CLAUDE.md`、暂存箱的来源；种进来的 Markdown 里的图真身也要在项目里）。

@@ -1,0 +1,294 @@
+//! 写的工具和它们的权限（2.0.0 第 14 期，`decisions/0061`「三」工具权限）：文献库、知识库、开调查、换预设这些会改东西的工具，
+//! 每个一档——Never（模型看不到）、Ask（出改库卡，站主勾了才做）、Auto（直接做，回答里留一行、能撤）。
+//!
+//! **只在这一处查**：`Toolbox::run_one` 碰到有 `writes` 的工具（项目里的那几个除外，照旧）只交给 [`call`]；
+//! 真改库只有 `Env::change_apply` 一条路，只由这里的 [`execute`] 调。
+//! - 先 `Env::change_plan`：算出要改的每一项（改的是谁、改哪、原来的、改成的），在回滚的事务里试一遍；试不过不出卡，原因交回模型；
+//! - Ask：计划放进改库卡（ASK 闸门里的一种，`kind = change`），站主勾了哪几项就只做哪几项、整张卡算撤销的一步；
+//!   确认时用卡上存的那份计划去做，不再问模型（[`settle`]）；
+//! - Auto：直接做，一次调用算一步；
+//! - 花钱的门槛是另一处（[`Spend`]）：Auto 也绕不过，确认了改库卡也照样再问一次花钱。
+//!
+//! 不给模型的：密钥、导入导出、备份恢复、清空回收站、删知识库、永久删除——这里根本没有这些工具。
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::ask::{Answer, AskCard};
+use super::tools::{ToolOut, Toolbox, short};
+use super::{Ctx, Step};
+
+/// 一档
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    /// 不给模型
+    Never,
+    /// 出改库卡，站主勾了才做
+    Ask,
+    /// 直接做，回答里留一行、能撤
+    Auto,
+}
+
+/// 改哪
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Writes {
+    Library,
+    Kb,
+    Research,
+    Chat,
+    Project,
+    Settings,
+}
+
+/// 怎么撤
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Undo {
+    /// 文献库的 ⌘Z（`edit::undo`）
+    Library,
+    /// 知识库：撤销这一步（移出那个库、阶段改回；不删原件）
+    Kb,
+    /// 这段对话的设置改回去
+    Chat,
+    /// 项目：撤销这一回（快照）
+    Round,
+    /// 不能撤
+    None,
+}
+
+/// 卡的种类
+pub const CHANGE: &str = "change";
+
+/// 默认档（站主 12-05 定）：能撤的 Auto，不能撤的 Ask
+pub fn default_level(undo: Undo) -> Level {
+    if undo == Undo::None { Level::Ask } else { Level::Auto }
+}
+
+/// 这一档对这个工具能不能用：不能撤的不能 Auto
+pub fn allowed(undo: Undo, level: Level) -> bool {
+    !(undo == Undo::None && level == Level::Auto)
+}
+
+/// 设置里存的：工具名 → 档（没存的取默认）
+pub type Saved = BTreeMap<String, Level>;
+
+/// 一个工具现在的档：存的（不合规矩的不认）→ 默认
+pub fn level_of(saved: &Saved, name: &str, undo: Undo) -> Level {
+    saved.get(name).copied().filter(|l| allowed(undo, *l)).unwrap_or_else(|| default_level(undo))
+}
+
+/// 项目里那几个（权限表上 `fixed`，只看不改）真实的样子：起项目、提议技能要站主点头（起项目先出 ask_user 卡，技能卡点「存」才写），
+/// 别的直接做（改文件、跑命令出沙箱、高危命令照旧另弹确认卡）
+pub fn fixed_level(name: &str) -> Level {
+    if matches!(name, "project_init" | "propose_skill") { Level::Ask } else { Level::Auto }
+}
+
+/// 由权限管的工具（有 `writes`，项目里的那几个除外：它们照项目的规矩，权限表里只看不改）
+pub fn managed(t: &super::tools::Tool) -> bool {
+    t.writes.is_some_and(|w| w != Writes::Project)
+}
+
+/// 几个字的中文名（权限表、改库卡用）
+pub fn label(name: &str) -> &'static str {
+    match name {
+        "library_update" => "改条目",
+        "library_tag" => "加减标签",
+        "library_collect" => "放进集合",
+        "library_merge" => "合并重复",
+        "library_trash" => "移进回收站",
+        "kb_add" => "种进知识库",
+        "kb_place" => "放进另一个库",
+        "kb_stage" => "改生长阶段",
+        "research_start" => "开调查",
+        "concept_start" => "开概念研究",
+        "chat_preset" => "换预设",
+        "write_file" => "写文件",
+        "write_patch" => "改文件",
+        "apply_patch" => "改文件（补丁）",
+        "bash_run" => "跑命令",
+        "bash_background" => "后台命令",
+        "undo_round" => "撤销这一回",
+        "handoff_write" => "写交接单",
+        "inbox_plant" => "整理暂存箱",
+        "project_init" => "起项目",
+        "propose_skill" => "提议技能",
+        _ => "",
+    }
+}
+
+/// 改库卡上的一项
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeItem {
+    pub id: String,
+    /// 改的是谁：条目标题、集合名、材料名
+    pub target: String,
+    /// 改哪：标签、集合、标题、阶段、库……
+    pub field: String,
+    /// 原来的（卡上删除线）
+    pub before: Option<String>,
+    /// 改成的（卡上加粗）
+    pub after: Option<String>,
+    /// 真做的时候照它做（程序自己的写法，界面不用）：卡上显示的和真做的是同一份
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub op: Value,
+}
+
+/// 花钱：照 agent-engine 的门槛——一次预计超过 $0.5、算不出要花多少、或会超过这个月的上限，先问站主
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Spend {
+    /// 最多花多少；算不出是 None
+    pub usd: Option<f64>,
+    /// 会超过这个月的上限
+    #[serde(default)]
+    pub over_budget: bool,
+    /// 花在哪（几个字）
+    pub what: String,
+}
+
+/// 一次超过这么多先问（agent-engine「花钱的规矩」）
+pub const SPEND_ASK_USD: f64 = 0.5;
+
+impl Spend {
+    pub fn asks(&self) -> bool {
+        self.over_budget || self.usd.is_none_or(|u| u > SPEND_ASK_USD)
+    }
+
+    fn card(&self, title: &str) -> AskCard {
+        let how = match self.usd {
+            Some(u) => format!("最多约 ${u:.2}{}", if self.over_budget { "，会超过这个月的上限" } else { "" }),
+            None => "算不出要花多少".into(),
+        };
+        AskCard::spend("花钱", &format!("{title}：{}", self.what), &how)
+    }
+}
+
+/// 一次调用算出来的计划
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    pub tool: String,
+    /// 几个字，如「加标签 · 3 条」
+    pub title: String,
+    pub items: Vec<ChangeItem>,
+    pub spend: Option<Spend>,
+}
+
+impl Plan {
+    /// 改库卡
+    pub fn card(&self) -> AskCard {
+        AskCard { kind: CHANGE.into(), tool: self.tool.clone(), title: self.title.clone(), changes: self.items.clone(), spend: self.spend.clone(), ..Default::default() }
+    }
+
+    /// 卡上存的那一份
+    pub fn of_card(card: &AskCard) -> Plan {
+        Plan { tool: card.tool.clone(), title: card.title.clone(), items: card.changes.clone(), spend: card.spend.clone() }
+    }
+}
+
+/// 回答里的一行（Auto 做的、卡确认后做的）：「改了 3 条 · 撤销」
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Row {
+    pub id: String,
+    pub tool: String,
+    pub summary: String,
+    #[serde(default)]
+    pub undone: bool,
+    /// 能不能撤（开调查、开概念研究不能；界面上没有「撤销」）
+    #[serde(default = "yes")]
+    pub undoable: bool,
+    /// 怎么撤（程序自己的写法，给界面前去掉）
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub undo: Value,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Row {
+    /// 给界面的样子（去掉怎么撤）
+    pub fn shown(&self) -> Row {
+        Row { undo: Value::Null, ..self.clone() }
+    }
+}
+
+/// 做完的
+#[derive(Clone, Debug, PartialEq)]
+pub struct Applied {
+    pub row: Row,
+    /// 交回模型的（短而准：改了哪几条）
+    pub said: String,
+}
+
+/// 写的工具的一次调用（`Toolbox::run_one` 只把它们交到这里）
+pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut {
+    let level = match toolbox.level(name) {
+        Some(l) if l != Level::Never => l,
+        _ => return ToolOut::error(format!("没有叫 {name} 的工具。")),
+    };
+    let plan = match ctx.env.change_plan(name, input) {
+        Ok(p) => p,
+        Err(e) => return ToolOut::error(format!("没改：{e}")),
+    };
+    if plan.items.is_empty() {
+        return ToolOut::ok("不用改：要的样子已经是这样了。", Step::new("lib", format!("{}：不用改", label(name))));
+    }
+    match level {
+        Level::Ask => {
+            let mut r = ToolOut::ok(super::ask::PLACEHOLDER, Step::new("ask", format!("改库：{}", short(&plan.title, 24))));
+            r.ask = Some(plan.card());
+            r
+        }
+        _ => match execute(ctx, &plan, &[]) {
+            Ok(a) => {
+                let mut r = ToolOut::ok(format!("{}（站主看得到这一行，能撤销。）", a.said), Step::new("save", a.row.summary.clone()));
+                r.change = Some(a.row);
+                r
+            }
+            Err(e) => ToolOut::error(format!("没做成：{e}")),
+        },
+    }
+}
+
+/// 照计划做（`checked` 空 = 全部）：先过花钱的门槛（和档无关，Auto 也要过），再交给 `Env::change_apply`。
+/// 真改库只有这一处
+pub fn execute(ctx: &Ctx, plan: &Plan, checked: &[String]) -> Result<Applied, String> {
+    if let Some(s) = plan.spend.as_ref().filter(|s| s.asks())
+        && !ctx.env.spend_ok(&s.card(&plan.title))
+    {
+        return Err("站主没答应花这笔钱，没做。".into());
+    }
+    ctx.env.change_apply(plan, checked)
+}
+
+/// 站主答了改库卡：只做勾了的（卡上存的那一份，不再问模型）。交回（给模型的结果, 是不是出错, 回答里的那一行）
+pub fn settle(ctx: &Ctx, card: &AskCard, a: &Answer) -> (String, bool, Option<Row>) {
+    let plan = Plan::of_card(card);
+    let checked: Vec<String> = if a.skipped { Vec::new() } else { plan.items.iter().filter(|i| a.checked.contains(&i.id)).map(|i| i.id.clone()).collect() };
+    if checked.is_empty() {
+        return ("站主没要这张改库卡上的改动，库没改。别换个法子再改，要改先问清楚他要什么。".into(), false, None);
+    }
+    match execute(ctx, &plan, &checked) {
+        Ok(applied) => {
+            let part = if checked.len() < plan.items.len() { format!("站主只勾了 {} 项（共 {} 项），只做了这几项。", checked.len(), plan.items.len()) } else { "站主确认了。".to_string() };
+            (format!("{part}{}", applied.said), false, Some(applied.row))
+        }
+        Err(e) => (format!("站主确认了，但没做成：{e}"), true, None),
+    }
+}
+
+/// 卡的结果写成什么（停在卡上、App 重开以后接着开的一回先用它占位，真做完再换）
+pub fn pending_text(a: &Answer) -> String {
+    if a.skipped || a.checked.is_empty() { "站主没要这张改库卡上的改动，库没改。".into() } else { format!("站主勾了 {} 项。", a.checked.len()) }
+}
+
+/// 回答里的那一行的字：「加标签 · 改了 3 条」
+pub fn summary(tool: &str, n: usize) -> String {
+    format!("{} · 改了 {n} 条", label(tool))
+}

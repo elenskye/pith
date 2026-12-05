@@ -5,7 +5,7 @@ import { emit } from "@tauri-apps/api/event";
 import { agentHandlers } from "./mockAgent";
 import { researchHandlers } from "./mockResearch";
 import { conceptHandlers } from "./mockConcept";
-import { chatHandlers } from "./mockChat";
+import { chatHandlers, lib } from "./mockChat";
 import { projectHandlers } from "./mockProject";
 import { modelHandlers } from "./mockModel";
 import type {
@@ -1016,6 +1016,31 @@ handlers.library_redo = () => {
   putLib(s.snap);
   return { label: s.label };
 };
+
+// 对话里 Agent 的写工具（2.0.0 第 14 期，mockChat 的 lib）：改同一份假文献库；一次调用记一步 ⌘Z，撤销回答里那一行时从 ⌘Z 里拿掉
+Object.assign(lib, {
+  firstItems: (n: number) => items.filter((i) => !i.deletedAt).slice(0, n).map((i) => i.id),
+  item: (id: number) => {
+    const i = findItem(id);
+    return { title: i.fields.title ?? "（无标题）", tags: [...i.tags], colls: named(i.collectionIds).map((c) => c.name) };
+  },
+  collectionId: (name: string) => liveColls().find((c) => c.name === name)?.id ?? null,
+  run: (cmd: string, args: Args) => handlers[cmd](args),
+  step: (label: string) => {
+    const e = { label, snap: snapLib() };
+    undone.push(e);
+    redone.length = 0;
+    return e;
+  },
+  drop: (e: object) => {
+    const k = undone.indexOf(e as (typeof undone)[number]);
+    if (k >= 0) undone.splice(k, 1);
+  },
+  removeCollection: (id: number) => {
+    const k = colls.findIndex((c) => c.id === id);
+    if (k >= 0) colls.splice(k, 1);
+  },
+});
 
 export async function installMockIpc() {
   const picker = new URLSearchParams(location.search).get("window") === "picker";

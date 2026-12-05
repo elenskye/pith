@@ -319,7 +319,7 @@ impl crate::harness::tools::Env for InitEnv {
     fn ask(&self, gate: &crate::harness::ask::Gate) -> crate::harness::ask::Reply {
         assert!(store::list(&self.c.lock().unwrap()).unwrap().is_empty(), "答之前什么都没建");
         let items = gate.card.questions.iter().map(|q| crate::harness::ask::Picked { picked: vec![q.options[0].label.clone()], ..Default::default() }).collect();
-        crate::harness::ask::Reply::Answered(crate::harness::ask::Answer { skipped: false, items })
+        crate::harness::ask::Reply::Answered(crate::harness::ask::Answer { skipped: false, items, ..Default::default() })
     }
     fn project_init(&self, req: &Request) -> Result<String, String> {
         let c = self.c.lock().unwrap();

@@ -1110,6 +1110,63 @@ ol.pith-list { list-style: decimal; }
 .undo-row > .pith-link, .undo-ask > .pith-link { flex-shrink: 0; white-space: nowrap; }
 .undo-row.is-undone .undo-file { text-decoration: line-through; color: var(--color-text-4); }
 
+/* 改库卡（2.0.0 第 14 期，ASK 卡的一种）：一项一行，勾 · 改的是谁 · 改哪 · 前后对比（删除线 / 加粗）；只认鼠标 */
+.chg-title { min-width: 0; font: 400 16.5px/1.45 var(--font-serif); color: var(--color-text); }
+.chg-list { display: grid; grid-template-columns: 14px minmax(0, 1.5fr) auto minmax(0, 1.2fr); column-gap: 14px; margin-top: 8px; max-height: 46vh; overflow-y: auto; scrollbar-width: thin; }
+.chg-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; padding: 7px 10px; border-radius: var(--radius-s); text-align: left; color: var(--color-text-2); cursor: pointer; transition: background .15s, opacity .2s; }
+.chg-row:hover { background: var(--color-tint); color: var(--color-text); }
+/* 只认鼠标：点过的不留焦点框 */
+.ask-panel.is-change button:focus { outline: none; }
+.chg-row > .ask-box { align-self: start; margin-top: 4px; }
+.chg-row.is-off .chg-target, .chg-row.is-off .chg-field, .chg-row.is-off .chg-diff { opacity: .45; }
+.chg-all { padding-top: 4px; padding-bottom: 4px; }
+.chg-all .chg-count { grid-column: 2 / -1; font-size: 12px; color: var(--color-text-4); }
+.ask-box.is-mixed { box-shadow: inset 0 0 0 1.5px var(--color-accent); background: linear-gradient(var(--color-accent), var(--color-accent)) center / 8px 2px no-repeat; }
+.chg-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 15px/1.5 var(--font-serif); color: var(--color-text); }
+.chg-field { font-size: 12px; white-space: nowrap; color: var(--color-text-4); }
+.chg-diff { min-width: 0; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; color: var(--color-text-3); }
+.chg-diff del { text-decoration-thickness: 1px; color: var(--color-text-4); }
+.chg-diff b { font-weight: 700; color: var(--color-text); }
+.chg-sep { color: var(--color-text-4); }
+.chg-acts { display: flex; justify-content: flex-end; margin-top: 12px; }
+.chg-acts > .pith-button { min-width: 76px; justify-content: center; transition: background .2s, color .2s, box-shadow .2s; }
+/* 问过的改库卡：点开是勾了哪几项 */
+.asked-changes { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 0 24px; font-size: 13px; color: var(--color-text-2); }
+.asked-changes > li { display: flex; align-items: baseline; gap: 8px; }
+.asked-changes > li.is-off { color: var(--color-text-4); }
+.asked-changes .ask-box { width: 11px; height: 11px; margin-top: 0; align-self: center; }
+/* 回答里的改动行：图标 · 改了 3 条 · 撤销；撤了变灰 */
+.chg-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--color-line); }
+.chg-line { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--color-text-2); animation: rise .4s var(--out) backwards; }
+.chg-icon { flex: none; color: var(--color-accent); }
+.chg-dot { color: var(--color-text-4); }
+.chg-done { color: var(--color-text-4); }
+.chg-line.is-undone { color: var(--color-text-4); }
+.chg-line.is-undone .chg-icon { color: var(--color-text-4); }
+.chg-line.is-undone .chg-sum { text-decoration: line-through; }
+@media (max-width: 720px) { .chg-list { grid-template-columns: 14px minmax(0, 1fr) auto; } .chg-diff { grid-column: 2 / -1; } }
+@media (prefers-reduced-motion: reduce) { .chg-line { animation: none; } }
+
+/* 设置 › Agent 的权限表（2.0.0 第 14 期）：一行一个工具，三颗圆点选档；表头写一次档名 */
+.perm { --perm-cols: minmax(0, 1fr) repeat(3, 64px); max-width: 560px; }
+.perm-head { display: grid; grid-template-columns: var(--perm-cols); padding: 8px 0; background: var(--color-page); border-bottom: 1px solid var(--color-line); font: 400 12px/1.4 var(--font-sans); color: var(--color-text-4); text-align: center; }
+.perm-g { margin: 26px 0 4px; font: 700 11.5px/1 var(--font-sans); letter-spacing: .12em; color: var(--color-text-4); }
+.perm-row { display: grid; grid-template-columns: var(--perm-cols); align-items: center; min-height: 44px; border-bottom: 1px solid var(--color-line); }
+.perm-label { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font: 400 16px/1.5 var(--font-serif); color: var(--color-text); }
+.perm-row.is-fixed .perm-label { color: var(--color-text-3); }
+.perm-lock { flex: none; color: var(--color-text-4); }
+.perm-cell { display: flex; justify-content: center; }
+.perm-dot { position: relative; width: 28px; height: 28px; border-radius: 50%; cursor: pointer; }
+.perm-dot::after { content: ""; position: absolute; inset: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--color-line-2); transition: background .2s, box-shadow .2s, transform .25s var(--out); }
+.perm-dot:hover::after { box-shadow: inset 0 0 0 1.5px var(--color-text-3); }
+.perm-dot.is-on::after { background: var(--color-accent); box-shadow: none; transform: scale(1.12); }
+.perm-dot:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -4px; }
+/* 不能撤的「直接」：虚线圈、点不了；项目的规矩（fixed）：整行淡、点不了，选着的那颗是灰的 */
+.perm-dot.is-locked, .perm-dot.is-fixed { cursor: default; }
+.perm-dot.is-locked::after { box-shadow: none; border: 1.5px dashed var(--color-line-2); }
+.perm-dot.is-fixed::after { box-shadow: inset 0 0 0 1.5px var(--color-line); }
+.perm-dot.is-fixed.is-on::after { background: var(--color-text-4); box-shadow: none; transform: none; }
+
 .prj-nosnap { display: flex; align-items: center; gap: 6px; margin-top: 18px; font-size: 13px; color: var(--color-second); }
 /* 「建好」还按不了时，缺的那一格 */
 .pith-field[aria-invalid="true"]:not(:focus) { box-shadow: inset 0 0 0 1.5px var(--color-second); }

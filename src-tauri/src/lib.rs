@@ -307,6 +307,34 @@ fn undoable<T>(state: &AppState, label: &str, f: impl FnOnce(&Connection) -> Res
     })
 }
 
+/// 压进撤销那一摞的一步：（号, changeset）
+pub(crate) type Kept = (String, Vec<u8>);
+
+/// 同上，交回压进去的那一步的号和 changeset（对话里改库，2.0.0 第 14 期：回答里那一行的「撤销」认它）；什么都没改是 None
+pub(crate) fn undoable_kept<T>(state: &AppState, label: &str, f: impl FnOnce(&Connection) -> Result<(T, Vec<search::DocRef>), String>) -> Result<(T, Option<Kept>), String> {
+    state.with_db(|c| {
+        let ((out, refs), cs) = edit::undo::record(c, f)?;
+        let kept = match cs {
+            Some(bytes) => Some((state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?.push(label, bytes.clone(), refs.clone()), bytes)),
+            None => None,
+        };
+        reindex(c, &refs);
+        Ok((out, kept))
+    })
+}
+
+/// 撤掉文献库里指定的一步（不必是上一步，2.0.0 第 14 期），照记下的文档更新索引
+pub(crate) fn revert_step(state: &AppState, id: &str, forward: &[u8], refs: Vec<search::DocRef>) -> Result<edit::undo::Reverted, String> {
+    state.with_db(|c| {
+        let mut h = state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?;
+        let r = edit::undo::revert(c, &mut h, id, forward, refs)?;
+        if let edit::undo::Reverted::Done(refs) = &r {
+            reindex(c, refs);
+        }
+        Ok(r)
+    })
+}
+
 /// ⌘Z / ⌘⇧Z：撤销、重做文献库的上一步，照它记下的文档更新索引
 fn step_back(state: &AppState, redo: bool) -> Result<edit::undo::Done, String> {
     state.with_db(|c| {
@@ -1075,6 +1103,9 @@ pub fn run() {
             chat::commands::chat_send,
             chat::commands::chat_live,
             chat::commands::chat_answer,
+            chat::perms::agent_permissions,
+            chat::perms::agent_permission_set,
+            chat::perms::chat_change_undo,
             chat::commands::chat_skill_save,
             chat::commands::chat_skills,
             chat::commands::chat_stop,

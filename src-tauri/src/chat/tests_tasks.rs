@@ -252,6 +252,7 @@ fn the_background_env_has_no_gate_cannot_spawn_and_cannot_write() {
         crew: None,
         layer: None,
         spawn: None,
+        starter: None,
     };
     let card = AskCard::parse(&json!({ "question": "先看哪一个？", "options": ["斯密"] })).unwrap();
     assert!(matches!(env.ask(&Gate { card: &card, call_id: "a1", out: &Outcome::default(), results: &[] }), AskReply::Unavailable(_)));

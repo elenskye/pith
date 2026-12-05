@@ -94,6 +94,8 @@ pub struct ChatEnv<'a> {
     pub layer: Option<String>,
     /// 派到后台（2.0.0 第 13 期，`super::tasks`）：主对话才有；后台的活、子代理、测试没有
     pub spawn: Option<Box<Spawn<'a>>>,
+    /// 开调查、开概念研究（2.0.0 第 14 期，`super::changes`）：App 里的主对话才有
+    pub starter: Option<Box<super::changes::Starter<'a>>>,
 }
 
 /// 派一件后台的活：交回给模型看的一句
@@ -167,6 +169,21 @@ impl ChatGate<'_> {
 impl ChatEnv<'_> {
     fn web(&self) -> &crate::web::Web {
         self.web.get_or_init(|| (self.make_web)())
+    }
+
+    /// 写的工具在 App 里怎么做（2.0.0 第 14 期）：交给 `super::changes`
+    fn doing<T>(&self, f: impl FnOnce(&super::changes::Doer) -> T) -> T {
+        let fetch = |url: &str| crate::web::fetch(self.web(), self.state, url, self.conversation.as_deref(), crate::web::FetchArgs::default(), self.cancel);
+        let d = super::changes::Doer {
+            state: self.state,
+            conversation: self.conversation.as_deref(),
+            project: self.project.as_ref(),
+            files: self.files.as_deref(),
+            fetch: &fetch,
+            starter: self.starter.as_deref(),
+            planted: &*self.backfill,
+        };
+        f(&d)
     }
 }
 
@@ -343,6 +360,18 @@ impl ChatEnv<'_> {
 }
 
 impl Env for ChatEnv<'_> {
+    fn change_plan(&self, tool: &str, input: &Value) -> Result<harness::perms::Plan, String> {
+        self.doing(|d| super::changes::plan(d, tool, input))
+    }
+
+    fn change_apply(&self, plan: &harness::perms::Plan, checked: &[String]) -> Result<harness::perms::Applied, String> {
+        self.doing(|d| super::changes::apply(d, plan, checked))
+    }
+
+    fn spend_ok(&self, card: &AskCard) -> bool {
+        self.confirm(card)
+    }
+
     fn ask(&self, gate: &Gate) -> Reply {
         let Some(g) = &self.gate else { return Reply::Unavailable("这里问不了站主：自己判断，在回答里写明你的假设。".into()) };
         // 存不下就不问：卡只在内存里的话，App 一退它就没了，这一回也接不上

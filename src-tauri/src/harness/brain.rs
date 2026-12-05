@@ -11,6 +11,8 @@
 //! 后台的活（第 13 期）：说「后台读一下……」「后台查一下……」「去搜一下……」→ `delegate background=true`（一句里几样都有就派几件）→
 //! 说一句派出去了；「查」：`kb_search` → `library_search` → 报告；「搜」：`web_search` → `web_fetch` 第一条 → 报告（搜不了就把那一句写进报告）；
 //! 「读」：`kb_search` → 报告；任务卡回来、主角色自己接的那一回：说一句收到了，引卡里的头两个编号；「审」核草稿：数一数账上的原文，交「结论：通过」。
+//! 「把这几篇打上『就业』放进新集合」（第 14 期）：翻文献库取头三条 → `library_tag` → `library_collect`（集合名就是那个标签）→ 说一句；
+//! 照站主设的权限，直接做的回答里留一行，要问的出改库卡。
 //! 正式版、`PITH_REAL_MODEL=1` 用不到它。
 
 use serde_json::json;
@@ -521,6 +523,51 @@ fn task_back_turn(req: &Request) -> Option<Turn> {
     Some(Turn::text(format!("（模拟）后台的「{title}」交回来了{}。接着刚才的往下说。", if cited.is_empty() { String::new() } else { format!("，要紧的是这几段{}", cited.join("")) })))
 }
 
+/// 引号里的那个词：『就业』「就业」“就业”
+fn quoted(q: &str) -> Option<String> {
+    for (a, b) in [('『', '』'), ('「', '」'), ('“', '”')] {
+        if let Some((_, r)) = q.split_once(a)
+            && let Some((t, _)) = r.split_once(b)
+            && !t.trim().is_empty()
+        {
+            return Some(t.trim().to_string());
+        }
+    }
+    None
+}
+
+/// 整理文献库（第 14 期）：「打上『x』」加标签，句子里有「集合」再放进叫 x 的集合
+fn tidy_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
+    let q = question(req);
+    let can = |n: &str| req.tools.iter().any(|t| t.name == n);
+    if !(q.contains("打上") && can("library_search") && can("library_tag")) {
+        return None;
+    }
+    let tag = quoted(&q).unwrap_or_else(|| "待读".into());
+    let got = |n: &str| done.iter().find(|(x, _)| x == n).map(|(_, r)| r.clone());
+    let Some(found) = got("library_search") else {
+        return Some(Turn { text: "我先看看是哪几篇。".into(), calls: vec![("library_search".into(), json!({ "query": "", "limit": 3 }))], ..Default::default() });
+    };
+    let items: Vec<i64> = found.lines().filter_map(|l| l.strip_prefix("[条目 ").and_then(|r| r.split_once(']')).and_then(|(n, _)| n.trim().parse().ok())).take(3).collect();
+    if items.is_empty() {
+        return Some(Turn::text("（模拟）文献库里还没有条目，没什么可整理的。"));
+    }
+    let Some(tagged) = got("library_tag") else {
+        return Some(Turn { text: format!("给这 {} 篇打上「{tag}」。", items.len()), calls: vec![("library_tag".into(), json!({ "items": items, "add": [tag] }))], ..Default::default() });
+    };
+    let collect = q.contains("集合") && can("library_collect");
+    let collected = got("library_collect");
+    if collect && collected.is_none() {
+        return Some(Turn { text: format!("再放进集合「{tag}」。"), calls: vec![("library_collect".into(), json!({ "collection": tag, "add": items }))], ..Default::default() });
+    }
+    let first = |r: &str| r.lines().next().unwrap_or("").trim().to_string();
+    let mut said = vec![format!("标签：{}", first(&tagged))];
+    if let Some(c) = collected {
+        said.push(format!("集合：{}", first(&c)));
+    }
+    Some(Turn::text(format!("（模拟）整理好了。{}", said.join("；"))))
+}
+
 pub fn brain() -> Brain {
     Box::new(|req: &Request| {
         // 压缩（2.0.0 第 10 期）：照四节写一份摘要，引对话里出现过的头两个编号
@@ -546,6 +593,7 @@ pub fn brain() -> Brain {
             .or_else(|| crew_turn(req, &done))
             .or_else(|| work_turn(req, &done))
             .or_else(|| page_turn(req, &done))
+            .or_else(|| tidy_turn(req, &done))
         {
             return t;
         }

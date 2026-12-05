@@ -227,7 +227,7 @@ fn card_input() -> serde_json::Value {
 }
 
 fn answer(picks: &[&[&str]]) -> crate::harness::ask::Answer {
-    crate::harness::ask::Answer { skipped: false, items: picks.iter().map(|p| crate::harness::ask::Picked { picked: p.iter().map(|s| s.to_string()).collect(), ..Default::default() }).collect() }
+    crate::harness::ask::Answer { skipped: false, items: picks.iter().map(|p| crate::harness::ask::Picked { picked: p.iter().map(|s| s.to_string()).collect(), ..Default::default() }).collect(), ..Default::default() }
 }
 
 fn result_of(turn: &Message, i: usize) -> (String, bool) {
@@ -347,15 +347,15 @@ fn ask_card_parsing_and_answers() {
     assert_eq!(long.questions[0].header.chars().count(), 12, "页签截到 12 个字");
     // 其他、预览下记的话、跳过
     let one = AskCard::parse(&json!({ "questions": [{ "question": "年龄段？", "header": "范围", "options": ["16–24 岁", "25–29 岁"] }] })).unwrap();
-    let a = Answer { skipped: false, items: vec![Picked { picked: vec!["16–24 岁".into()], other: "再加 30–34 岁".into(), note: "按国家统计局口径".into() }] };
+    let a = Answer { skipped: false, items: vec![Picked { picked: vec!["16–24 岁".into()], other: "再加 30–34 岁".into(), note: "按国家统计局口径".into() }], ..Default::default() };
     assert_eq!(one.result_text(&a), "站主回答了：〈范围〉年龄段？ → 16–24 岁、其他：再加 30–34 岁（记了一句：按国家统计局口径）");
-    assert!(one.result_text(&Answer { skipped: true, items: vec![] }).contains("跳过，直接说"));
+    assert!(one.result_text(&Answer { skipped: true, items: vec![], ..Default::default() }).contains("跳过，直接说"));
     assert_eq!(one.result_text(&Answer::default()), "站主回答了：〈范围〉年龄段？ → （没答）");
     // 花钱的卡：只有允许 / 不要
     let spend = AskCard::spend("花钱", "识别 110 页，约 $0.6", "一次超过 $0.5");
     assert_eq!(spend.kind, "spend");
-    assert!(crate::harness::ask::allowed(&Answer { skipped: false, items: vec![Picked { picked: vec!["允许".into()], ..Default::default() }] }));
-    assert!(!crate::harness::ask::allowed(&Answer { skipped: false, items: vec![Picked { picked: vec!["不要".into()], ..Default::default() }] }));
+    assert!(crate::harness::ask::allowed(&Answer { skipped: false, items: vec![Picked { picked: vec!["允许".into()], ..Default::default() }], ..Default::default() }));
+    assert!(!crate::harness::ask::allowed(&Answer { skipped: false, items: vec![Picked { picked: vec!["不要".into()], ..Default::default() }], ..Default::default() }));
 }
 
 #[test]

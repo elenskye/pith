@@ -19,6 +19,7 @@ import { SkillCard } from "@/chat/cards/SkillCard";
 import { TaskCard } from "@/chat/cards/TaskCard";
 import { isBgTask } from "@/chat/cards/BgTaskCard";
 import { UndoRow } from "@/chat/cards/UndoRow";
+import { ChangeRows } from "@/chat/cards/ChangeRow";
 
 /** 你说的。onEdit：改了这一句再答（重答的一版，2.0.0 第 10 期）；回车发，Esc、点别处收起 */
 export function YouLine({ body, roles, onEdit }: { body: ChatBody; roles: Role[]; onEdit?: (text: string) => void }) {
@@ -186,6 +187,7 @@ export function Reply({ msg, conv, roles, first, retry }: { msg: ChatMessage; co
       {b.task && !isBgTask(b.task) && <TaskCard task={b.task} />}
       {b.skill && <SkillCard skill={b.skill} conv={conv} position={msg.position} />}
       {b.undo && b.undo.files.length > 0 && <UndoRow undo={b.undo} conv={conv} position={msg.position} />}
+      <ChangeRows changes={b.changes} conv={conv} />
       {b.model && (
         <p className="reply-meta">
           {b.model}
@@ -218,6 +220,7 @@ export function LiveReply({ live, roles, onStop }: { live: ChatLive; roles: Role
           <Block text={p} open={null} onRef={() => {}} className={`pith-p selectable ${i === paragraphs.length - 1 ? "is-writing" : ""}`} />
         </div>
       ))}
+      <ChangeRows changes={live.changes} conv="" />
       <button className="pith-link live-stop" onClick={onStop}>
         停
       </button>
