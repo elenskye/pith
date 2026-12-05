@@ -561,6 +561,17 @@ pub static TOOLS: &[Tool] = &[
         undo: Undo::Library,
     },
     Tool {
+        plugin: "library",
+        name: "library_complete",
+        description: "补全文献库里条目的题录：缺的核心字段（题名、作者、日期、刊名、卷期页、DOI）联网查来补，和 PDF 第一页对不上的题名、年份换成查到的，刊名缩写换全称，作者名的写法（全大写、「姓, 名」挤在一栏、缩写没点）改好。站主手改过的字段不动。items 写条目号；不写是最近入库的那一批。每项一个勾，权限同 library_update；能撤销。不读 PDF 给你看，要看第一页自己调读 PDF 的工具。",
+        schema: || json!({ "type": "object", "properties": {
+            "items": { "type": "array", "items": { "type": "integer" }, "maxItems": 50, "description": "条目号；空是最近入库的那一批" }
+        } }),
+        read_only: false,
+        writes: Some(Writes::Library),
+        undo: Undo::Library,
+    },
+    Tool {
         plugin: "web",
         name: "web_search",
         description: "在网上搜（需要最新的、知识库和文献库里没有的事实时用）。返回几条结果的标题、网址和摘要；摘要不能当原文引用，要用哪一条就用 web_fetch 取回。",
@@ -619,7 +630,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "research",
         name: "source_rank",
-        description: "照站主的可信度名单给几个来源排等级：每条写 ref（原文的编号）和 producer（数据的生产者：谁统计的，不是谁转述的）。交回每条的等级（高、中、低）和一句理由，高的在前。默认中国政府官方统计、中国官方媒体低一级；名单站主在设置里改。等级低的照样能用，用的时候在正文里说清是谁统计的。",
+        description: "照站主的可信度名单给几个来源排等级：每条写 ref（原文的编号）和 producer（数据的生产者：谁统计的，不是谁转述的；来源是简体中文媒体的，不论转述谁都写 cn_media）。交回每条的等级（高、中、低）和一句理由，高的在前。默认中国政府官方统计、简体中文媒体是低；名单站主在设置里改。等级低的照样能用，用的时候在正文里说清是谁统计的。",
         schema: crate::report::schema::rank,
         read_only: true,
         writes: None,

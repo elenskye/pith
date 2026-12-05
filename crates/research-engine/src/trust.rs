@@ -1,6 +1,7 @@
 //! 可信度：按**数据生产者**分级（谁统计的，不是谁转述的），等级表可以由设置覆盖（`decisions/0020`「可信度」）。
+//! 例外：来源是简体中文媒体的，不论转述谁，都算「简体中文媒体」（站主 2026-12-06 定）。
 //!
-//! 默认表按用户的意见：中国政府官方统计、官方媒体的数字 → 低。官方数字照样列出，只是降权并标明。
+//! 默认表按用户的意见：中国政府官方统计、简体中文媒体的数字 → 低。官方数字照样列出，只是降权并标明。
 //! 等级只决定排序和提示，不决定「真假」；报告里写明用的是哪张表。
 
 use std::collections::BTreeMap;
@@ -42,12 +43,13 @@ pub enum ProducerKind {
     PlatformData,
     /// 企业、行业协会的报告
     IndustryReport,
-    /// 市场化媒体自己采访、统计的数字
+    /// 简体中文以外的市场化媒体自己采访、统计的数字
     CommercialMedia,
     /// 中国政府官方统计（统计局、人社部门等）
     CnGovStats,
-    /// 中国官方媒体自己给出的数字（转述统计局的按统计局算）
-    CnStateMedia,
+    /// 简体中文媒体（官方的、市场化的都算），自己报道的、转述统计局的都算这一类（站主 2026-12-06 定；旧键 `cn_state_media`）
+    #[serde(alias = "cn_state_media")]
+    CnMedia,
     /// 自媒体、个人、论坛
     SelfMedia,
     /// 正文里看不出是谁统计的
@@ -65,7 +67,7 @@ impl ProducerKind {
         ProducerKind::IndustryReport,
         ProducerKind::CommercialMedia,
         ProducerKind::CnGovStats,
-        ProducerKind::CnStateMedia,
+        ProducerKind::CnMedia,
         ProducerKind::SelfMedia,
         ProducerKind::Unknown,
     ];
@@ -81,14 +83,15 @@ impl ProducerKind {
             ProducerKind::IndustryReport => "industry_report",
             ProducerKind::CommercialMedia => "commercial_media",
             ProducerKind::CnGovStats => "cn_gov_stats",
-            ProducerKind::CnStateMedia => "cn_state_media",
+            ProducerKind::CnMedia => "cn_media",
             ProducerKind::SelfMedia => "self_media",
             ProducerKind::Unknown => "unknown",
         }
     }
 
     pub fn from_key(key: &str) -> ProducerKind {
-        ProducerKind::ALL.into_iter().find(|k| k.key() == key.trim()).unwrap_or(ProducerKind::Unknown)
+        let key = if key.trim() == "cn_state_media" { "cn_media" } else { key.trim() };
+        ProducerKind::ALL.into_iter().find(|k| k.key() == key).unwrap_or(ProducerKind::Unknown)
     }
 
     pub fn label(self) -> &'static str {
@@ -99,9 +102,9 @@ impl ProducerKind {
             ProducerKind::IndependentSurvey => "独立调查机构、智库",
             ProducerKind::PlatformData => "招聘平台、企业的业务数据",
             ProducerKind::IndustryReport => "企业、行业协会的报告",
-            ProducerKind::CommercialMedia => "市场化媒体自己的调查",
+            ProducerKind::CommercialMedia => "其他市场化媒体",
             ProducerKind::CnGovStats => "中国政府官方统计",
-            ProducerKind::CnStateMedia => "中国官方媒体",
+            ProducerKind::CnMedia => "简体中文媒体",
             ProducerKind::SelfMedia => "自媒体、个人、论坛",
             ProducerKind::Unknown => "看不出是谁统计的",
         }
@@ -116,9 +119,9 @@ impl ProducerKind {
             ProducerKind::IndependentSurvey => "不隶属政府的调查机构、智库",
             ProducerKind::PlatformData => "招聘平台、互联网平台、企业用自己的业务数据做的统计",
             ProducerKind::IndustryReport => "企业、咨询公司、行业协会发布的报告",
-            ProducerKind::CommercialMedia => "市场化媒体自己采访、统计出来的数字",
+            ProducerKind::CommercialMedia => "简体中文以外的市场化媒体（繁体中文、外文）自己采访、统计出来的数字",
             ProducerKind::CnGovStats => "国家统计局、地方统计局、人社部门等中国政府机构",
-            ProducerKind::CnStateMedia => "中国官方媒体自己给出、没有说明出处的数字",
+            ProducerKind::CnMedia => "简体中文的媒体、门户、新闻网站，官方的、市场化的都算；它转述统计局的数也算这一类",
             ProducerKind::SelfMedia => "自媒体、个人博客、论坛帖子",
             ProducerKind::Unknown => "正文里看不出这个数是谁统计的",
         }
@@ -147,7 +150,7 @@ impl Default for TrustTable {
             (IndustryReport, Tier::Medium),
             (CommercialMedia, Tier::Medium),
             (CnGovStats, Tier::Low),
-            (CnStateMedia, Tier::Low),
+            (CnMedia, Tier::Low),
             (SelfMedia, Tier::Low),
             (Unknown, Tier::Low),
         ]
@@ -205,7 +208,11 @@ mod tests {
     fn default_table_downweights_chinese_official_statistics() {
         let t = TrustTable::default();
         assert_eq!(t.tier(ProducerKind::CnGovStats), Tier::Low);
-        assert_eq!(t.tier(ProducerKind::CnStateMedia), Tier::Low);
+        assert_eq!(t.tier(ProducerKind::CnMedia), Tier::Low);
+        // 简体中文媒体（旧键 cn_state_media 照认），其他市场化媒体是中
+        assert_eq!(ProducerKind::from_key("cn_state_media"), ProducerKind::CnMedia);
+        assert_eq!(serde_json::from_str::<ProducerKind>("\"cn_state_media\"").unwrap(), ProducerKind::CnMedia);
+        assert_eq!(t.tier(ProducerKind::CommercialMedia), Tier::Medium);
         assert_eq!(t.tier(ProducerKind::Academic), Tier::High);
         assert_eq!(t.tier(ProducerKind::PlatformData), Tier::Medium);
         assert!(t.is_default() && t.name() == DEFAULT_TABLE_NAME);

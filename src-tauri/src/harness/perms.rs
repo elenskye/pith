@@ -100,6 +100,7 @@ pub fn label(name: &str) -> &'static str {
         "library_collect" => "放进集合",
         "library_merge" => "合并重复",
         "library_trash" => "移进回收站",
+        "library_complete" => "补全条目",
         "kb_add" => "种进知识库",
         "kb_place" => "放进另一个库",
         "kb_stage" => "改生长阶段",

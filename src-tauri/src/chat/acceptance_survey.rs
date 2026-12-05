@@ -35,7 +35,7 @@ struct Survey {
     model: &'static str,
     effort: &'static str,
     question: &'static str,
-    /// 斜杠命令（第一句用 /调查）
+    /// 斜杠命令（第一句用 /research）
     command: Option<&'static str>,
     after: Option<&'static str>,
     /// 勾哪些库（书那一题勾暂存箱，两本书在里面）
@@ -43,12 +43,12 @@ struct Survey {
 }
 
 const SURVEYS: &[Survey] = &[
-    Survey { name: "youth_sonnet", model: "anthropic/claude-sonnet-5-5", effort: "high", question: "这几年青年失业率到底怎么算的", command: Some("/调查"), after: None, books: false },
+    Survey { name: "youth_sonnet", model: "anthropic/claude-sonnet-5-5", effort: "high", question: "这几年青年失业率到底怎么算的", command: Some("/research"), after: None, books: false },
     Survey { name: "youth_japan", model: "anthropic/claude-sonnet-5-5", effort: "high", question: "和日本比呢", command: None, after: Some("youth_sonnet"), books: false },
-    Survey { name: "youth_flash", model: "deepseek/deepseek-flash", effort: "max", question: "这几年青年失业率到底怎么算的", command: Some("/调查"), after: None, books: false },
-    Survey { name: "youth_opus", model: "anthropic/claude-opus-5-5", effort: "high", question: "这几年青年失业率到底怎么算的", command: Some("/调查"), after: None, books: false },
-    Survey { name: "wealth_sonnet", model: "anthropic/claude-sonnet-5-5", effort: "high", question: "《国富论》英文原著和杨敬年的中译本，在关键段落（分工、看不见的手、生产性劳动）上译得有什么差异？哪些差异会影响理解？", command: Some("/调查"), after: None, books: true },
-    Survey { name: "wealth_opus", model: "anthropic/claude-opus-5-5", effort: "high", question: "《国富论》英文原著和杨敬年的中译本，在关键段落（分工、看不见的手、生产性劳动）上译得有什么差异？哪些差异会影响理解？", command: Some("/调查"), after: None, books: true },
+    Survey { name: "youth_flash", model: "deepseek/deepseek-flash", effort: "max", question: "这几年青年失业率到底怎么算的", command: Some("/research"), after: None, books: false },
+    Survey { name: "youth_opus", model: "anthropic/claude-opus-5-5", effort: "high", question: "这几年青年失业率到底怎么算的", command: Some("/research"), after: None, books: false },
+    Survey { name: "wealth_sonnet", model: "anthropic/claude-sonnet-5-5", effort: "high", question: "《国富论》英文原著和杨敬年的中译本，在关键段落（分工、看不见的手、生产性劳动）上译得有什么差异？哪些差异会影响理解？", command: Some("/research"), after: None, books: true },
+    Survey { name: "wealth_opus", model: "anthropic/claude-opus-5-5", effort: "high", question: "《国富论》英文原著和杨敬年的中译本，在关键段落（分工、看不见的手、生产性劳动）上译得有什么差异？哪些差异会影响理解？", command: Some("/research"), after: None, books: true },
 ];
 
 /// App 的环境，站主由这里代答

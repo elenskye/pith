@@ -377,3 +377,146 @@ fn from_open_library(o: &serde_json::Map<String, Value>) -> Found {
     let creators = names(o.get("authors")).iter().map(|n| split_name(n)).collect();
     Found { source: "openlibrary".into(), item_type: "book".into(), fields, creators, date_alternatives: Vec::new() }
 }
+
+// ---------------- 入库用的两个查询（2.0.0 第 17 期，`decisions/0070`） ----------------
+
+/// 查询参数里的字：除了不保留字符都百分号编码
+pub fn query_escape(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// XML 的几个实体换回字
+fn xml_unescape(s: &str) -> String {
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&#39;", "'").replace("&amp;", "&")
+}
+
+/// `<tag ...>里面</tag>` 的里面（第一个；没有是 None）。`tag` 可以带前缀（`arxiv:doi`）
+fn xml_first(body: &str, tag: &str) -> Option<String> {
+    xml_all(body, tag).into_iter().next()
+}
+
+fn xml_all(body: &str, tag: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = body;
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    while let Some(i) = rest.find(&open) {
+        let after = &rest[i + open.len()..];
+        // 别把 <author> 当成 <authorX>：后面要是 > 或空白
+        if !after.starts_with(['>', ' ', '\n', '\t', '\r', '/']) {
+            rest = after;
+            continue;
+        }
+        let Some(gt) = after.find('>') else { break };
+        if after[..gt].ends_with('/') {
+            rest = &after[gt + 1..];
+            continue;
+        }
+        let inner = &after[gt + 1..];
+        let Some(end) = inner.find(&close) else { break };
+        out.push(inner[..end].to_string());
+        rest = &inner[end + close.len()..];
+    }
+    out
+}
+
+/// 去掉 arXiv 号的版本号（2301.01234v2 → 2301.01234）
+pub fn arxiv_base(id: &str) -> String {
+    let id = id.trim();
+    match id.rfind('v') {
+        Some(i) if i > 0 && id[i + 1..].chars().all(|c| c.is_ascii_digit()) && !id[i + 1..].is_empty() && id[..i].chars().last().is_some_and(|c| c.is_ascii_digit()) => id[..i].to_string(),
+        _ => id.to_string(),
+    }
+}
+
+/// arXiv 号 → arXiv 的 Atom 接口（`export.arxiv.org/api/query?id_list=`）：题名、作者、年份、摘要、正式发表的 DOI。
+/// 有 DOI 的由调用方再按 DOI 查一次
+pub fn lookup_arxiv(http: &dyn Http, pacer: &mut Pacer, id: &str) -> Result<Outcome, NetError> {
+    let id = arxiv_base(id);
+    let url = format!("https://export.arxiv.org/api/query?id_list={}", query_escape(&id));
+    // arXiv 要求两次请求至少隔 3 秒
+    let r = get_polite(http, pacer, "arxiv.org", Duration::from_secs(3), &url, "application/atom+xml", false)?;
+    if r.status != 200 {
+        return Err(NetError::Other(format!("arXiv 返回错误（{}）", r.status)));
+    }
+    let Some(entry) = xml_first(&r.body, "entry") else { return Ok(Outcome::NotFound("arXiv 上没有这个编号".into())) };
+    let entry_id = xml_first(&entry, "id").unwrap_or_default();
+    let title = xml_first(&entry, "title").map(|t| plain(&xml_unescape(&t))).unwrap_or_default();
+    if entry_id.contains("/api/errors") || title.is_empty() || title.eq_ignore_ascii_case("error") {
+        return Ok(Outcome::NotFound("arXiv 上没有这个编号".into()));
+    }
+    let mut fields = BTreeMap::new();
+    fields.insert("title".to_string(), title);
+    if let Some(s) = xml_first(&entry, "summary").map(|s| xml_unescape(&s).split_whitespace().collect::<Vec<_>>().join(" ")).filter(|s| !s.is_empty()) {
+        fields.insert("abstractNote".into(), s);
+    }
+    if let Some(d) = xml_first(&entry, "published").map(|d| d.trim().chars().take(10).collect::<String>()).filter(|d| d.len() == 10) {
+        fields.insert("date".into(), d);
+    }
+    if let Some(doi) = xml_first(&entry, "arxiv:doi").and_then(|d| text::normalize_doi(&xml_unescape(&d))) {
+        fields.insert("DOI".into(), doi);
+    }
+    if let Some(j) = xml_first(&entry, "arxiv:journal_ref").map(|j| plain(&xml_unescape(&j))).filter(|j| !j.is_empty()) {
+        fields.insert("extra".into(), format!("Journal ref: {j}"));
+    }
+    fields.insert("url".into(), format!("https://arxiv.org/abs/{id}"));
+    fields.insert("repository".into(), "arXiv".into());
+    fields.insert("archiveID".into(), format!("arXiv:{id}"));
+    let creators = xml_all(&entry, "author").iter().filter_map(|a| xml_first(a, "name")).map(|n| split_name(&plain(&xml_unescape(&n)))).collect();
+    Ok(Outcome::Found(Found { source: "arxiv".into(), item_type: "preprint".into(), fields, creators, date_alternatives: Vec::new() }))
+}
+
+/// Crossref 按题名搜到的一条（只用来认 DOI）
+#[derive(Debug, Clone, PartialEq)]
+pub struct Candidate {
+    pub doi: String,
+    pub title: String,
+    pub first_family: Option<String>,
+    pub year: Option<i64>,
+}
+
+/// 按题名在 Crossref 搜（`query.bibliographic`，前 3 条）
+pub fn crossref_search(http: &dyn Http, pacer: &mut Pacer, title: &str) -> Result<Vec<Candidate>, NetError> {
+    let url = format!("https://api.crossref.org/works?query.bibliographic={}&rows=3&select=DOI,title,author,issued", query_escape(title.trim()));
+    let r = get_polite(http, pacer, "crossref.org", Duration::from_millis(250), &url, "application/json", true)?;
+    if r.status != 200 {
+        return Err(NetError::Other(format!("Crossref 返回错误（{}）", r.status)));
+    }
+    let v: Value = serde_json::from_str(&r.body).map_err(|_| NetError::Other("Crossref 的返回看不懂".into()))?;
+    let items = v.pointer("/message/items").and_then(Value::as_array).cloned().unwrap_or_default();
+    Ok(items
+        .iter()
+        .take(3)
+        .filter_map(|it| {
+            let doi = it["DOI"].as_str().and_then(text::normalize_doi)?;
+            let title = it["title"].as_array().and_then(|a| a.first()).and_then(Value::as_str).map(plain).unwrap_or_default();
+            let first_family = it["author"].as_array().and_then(|a| a.first()).and_then(|a| a["family"].as_str().or(a["name"].as_str())).map(plain);
+            let year = it.pointer("/issued/date-parts/0/0").and_then(|y| y.as_i64().or_else(|| y.as_str().and_then(|s| s.parse().ok())));
+            Some(Candidate { doi, title, first_family, year })
+        })
+        .collect())
+}
+
+/// 搜到的几条里认出那一条：归一题名完全相同，且第一作者的姓或年份对得上（`decisions/0070`）。只认一条，认不出是 None
+pub fn crossref_pick(cands: &[Candidate], title: &str, first_family: Option<&str>, year: Option<i64>) -> Option<String> {
+    let want = text::title_norm(title);
+    if want.is_empty() {
+        return None;
+    }
+    let fam = first_family.map(text::title_norm).filter(|f| !f.is_empty());
+    cands
+        .iter()
+        .find(|c| {
+            text::title_norm(&c.title) == want
+                && (fam.as_ref().is_some_and(|f| c.first_family.as_deref().map(text::title_norm).as_ref() == Some(f)) || (year.is_some() && c.year == year))
+        })
+        .map(|c| c.doi.clone())
+}

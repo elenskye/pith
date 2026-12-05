@@ -1,6 +1,6 @@
 // 文献库（1.0.3）：页头；第一栏左边是范围（全部、未分类、文件缺失……回收站），右边是类型和搜索；
 // 第二栏只放集合，左右滑；标签树两指往右滑从左边长出来。点一行右边滑出面板（详情、编辑、附件、阅读）。
-// 导入在 设置 › 导入。
+// 导入在 设置 › 文献库；整页接拖放、⌘V 贴标识，入库中的行在表格最上面（2.0.0 第 17 期，IntakeRows.tsx）。
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/shared/ipc";
@@ -11,6 +11,7 @@ import { DetailPane } from "@/library/ItemDetail";
 import { Collections } from "@/library/Collections";
 import { TagTree } from "@/library/TagTree";
 import { PlantDialog, type PlantWhat } from "@/library/PlantPdfs";
+import { IntakeRows, useIntake, useIntakeDrop, useIntakePaste } from "@/library/IntakeRows";
 import { ITEM_TYPE_OPTIONS, itemTypeLabel } from "@/library/labels";
 import type { Scope } from "@/library/scope";
 import { LookupStatus } from "@/metadata/LookupStatus";
@@ -56,6 +57,9 @@ function useUndoKeys(say: (text: string) => void) {
 export function LibraryScreen({ request, onDone }: { request: LibRequest | null; onDone: () => void }) {
   const nav = useNav();
   useUndoKeys(nav.say);
+  const intake = useIntake();
+  const drop = useIntakeDrop(intake);
+  useIntakePaste(intake);
   const [scope, setScope] = useState<Scope>({ kind: "all" });
   // 右键「种进知识库…」（集合、选中的文献，1.2.0 第 3 期）
   const [plant, setPlant] = useState<PlantWhat | null>(null);
@@ -193,7 +197,7 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
   );
 
   return (
-    <div className={`lib ${panel ? "has-panel" : ""} ${nav.tags ? "is-tags" : opened.current ? "was-tags" : ""}`}>
+    <div className={`lib ${panel ? "has-panel" : ""} ${nav.tags ? "is-tags" : opened.current ? "was-tags" : ""}`} {...drop.props}>
       <TagTree open={nav.tags} tags={tags} onTags={setTags} />
       <main ref={pageRef} className="page lib-page page-enter" data-w={w}>
         <ItemList
@@ -208,6 +212,8 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
           onImport={() => nav.openSettings("import")}
           bars={bars}
           status={<LookupStatus />}
+          intake={scope.kind === "trash" ? null : <IntakeRows intake={intake} />}
+          intakeCount={scope.kind === "trash" ? 0 : intake.shown.length}
         />
       </main>
       <aside className={`panel ${panel ? "is-open" : ""}`} aria-hidden={!panel}>
@@ -217,6 +223,7 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
         {panel && <DetailPane selection={selection} onSelection={setSelection} scope={scope} />}
       </aside>
       {plant && <PlantDialog what={plant} onClose={() => setPlant(null)} />}
+      {drop.over && <div className="lib-drop" aria-hidden="true" />}
     </div>
   );
 }

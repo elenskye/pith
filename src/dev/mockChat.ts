@@ -576,7 +576,7 @@ function crewReply(c: Chat): Turn {
   };
 }
 
-// ---------- 深度调研（2.0.0 第 16 期，decisions/0069 §7）：/调查 或读进技能 research:survey 以后先出三题的 ASK 卡；
+// ---------- 深度调研（2.0.0 第 16 期，decisions/0069 §7）：/research 或读进技能 research:survey 以后先出三题的 ASK 卡；
 // 答了（或跳过）：任务清单三项 → 派「查」「搜」→ 算 → 写报告第 1 版 → 派「审」核报告 → 照审的意见改出第 2 版 → 回答一句，带报告卡。
 // 这段对话有报告以后追问「和日本比呢」：读报告 → 搜一下 → 算 → 改出新的一版（加一节、一张对照图）。报告存在 mockReport，自动种进知识库 ----------
 
@@ -884,6 +884,8 @@ function reply(q: string, picked: string[]): Turn {
 export const lib = {
   firstItems: (_n: number): number[] => [],
   item: (_id: number): { title: string; tags: string[]; colls: string[] } => ({ title: "", tags: [], colls: [] }),
+  /** 一条的字段（补全用）；不在、在回收站里的 gone */
+  fields: (_id: number): { title: string; fields: Record<string, string>; gone: boolean } => ({ title: "", fields: {}, gone: true }),
   collectionId: (_name: string): number | null => null,
   run: (_cmd: string, _args: Args): unknown => undefined,
   step: (_label: string): object => ({}),
@@ -899,6 +901,8 @@ const perms: PermRow[] = [
   perm("library_collect", "library", "放进集合", "library", "library"),
   perm("library_merge", "library", "合并重复", "library", "library"),
   perm("library_trash", "library", "移进回收站", "library", "library"),
+  // 2.0.0 第 17 期：Rust 默认照「能撤的 Auto」；?mock 先问，好看得到改库卡（设置 › Agent 的权限表里能改回 Auto）
+  perm("library_complete", "library", "补全条目", "library", "library", false, "ask"),
   perm("kb_add", "kb", "种进知识库", "kb", "kb"),
   perm("kb_place", "kb", "放进另一个库", "kb", "kb"),
   perm("kb_stage", "kb", "改生长阶段", "kb", "kb"),
@@ -1011,6 +1015,66 @@ function libraryReply(c: Chat, text: string): Turn | null {
     return { ...t, beats: withChanges(t.beats, changes) };
   };
   return go(0, [{ agent: "lib", text: "查文献库：3 条" }], [], []);
+}
+
+// ---------- 补全条目（2.0.0 第 17 期，工具 library_complete）：查这批缺的核心字段，照档走（Auto 直接补、Ask 出改库卡） ----------
+// 补哪几项是写死的几条合成数据（Rust 才真去查 Crossref、对 PDF 第一页、看作者写法）；已经有的字段不提。
+const COMPLETE: { id: string; item: number; key: string; label: string; after: string }[] = [
+  { id: "c5-volume", item: 5, key: "volume", label: "卷", after: "36" },
+  { id: "c5-issue", item: 5, key: "issue", label: "期", after: "2" },
+  { id: "c5-pages", item: 5, key: "pages", label: "页码", after: "45-70" },
+  { id: "c3-pages", item: 3, key: "numPages", label: "页数", after: "212" },
+];
+const completeFixes = () =>
+  COMPLETE.flatMap((f) => {
+    const it = lib.fields(f.item);
+    return it.gone || it.fields[f.key] ? [] : [{ ...f, title: it.title }];
+  });
+
+/** 补一次（一次调用算 ⌘Z 的一步） */
+function completeWrite(conv: string, fixes: ReturnType<typeof completeFixes>): ChatChange {
+  const step = lib.step("补全条目");
+  const byItem = new Map<number, Record<string, string>>();
+  for (const f of fixes) byItem.set(f.item, { ...(byItem.get(f.item) ?? {}), [f.key]: f.after });
+  for (const [id, fields] of byItem) lib.run("items_update", { id, patch: { fields } });
+  const change: ChatChange = { id: uid("chg"), tool: "library_complete", summary: `补全条目 · 改了 ${byItem.size} 条`, undoable: true, undone: false };
+  changeLog.set(change.id, {
+    conv,
+    change,
+    step,
+    undo: () => {
+      for (const [id, fields] of byItem) lib.run("items_update", { id, patch: { fields: Object.fromEntries(Object.keys(fields).map((k) => [k, ""])) } });
+    },
+  });
+  return change;
+}
+
+/** 「把这批补全」：查缺项 → 照 library_complete 的档 */
+function completeReply(c: Chat, text: string): Turn | null {
+  if (!text.includes("补全")) return null;
+  const fixes = completeFixes();
+  const THINK: ChatStep[] = [{ agent: "think", text: "想了想" }];
+  const WRITE: ChatStep = { agent: "write", text: "写好了" };
+  const n = new Set(fixes.map((f) => f.item)).size;
+  if (!fixes.length) return scripted([...THINK, { agent: "lib", text: "查这批的缺项：都齐了" }, WRITE], ["这批条目的核心字段都齐了。（模拟）"], {});
+  const look: ChatStep = { agent: "lib", text: `查这批的缺项：${n} 条` };
+  const level = levelOf("library_complete");
+  if (level === "never") return scripted([...THINK, look, WRITE], ["补全条目关着，没改。（模拟）"], {});
+  const done = (picked: typeof fixes, first: boolean): Turn => {
+    const ch = picked.length ? completeWrite(c.uid, picked) : null;
+    const steps: ChatStep[] = [...(first ? [...THINK, look] : []), ...(ch ? [{ agent: "lib" as const, text: `补全：${picked.length} 项` }] : []), WRITE];
+    const t = scripted(steps, [ch ? `补上了 ${picked.length} 项（Crossref）。（模拟）` : "没改，你没要。（模拟）"], { changes: ch ? [ch] : [] });
+    return ch ? { ...t, beats: withChanges(t.beats, [ch]) } : t;
+  };
+  if (level === "auto") return done(fixes, true);
+  const items: ChangeItem[] = fixes.map((f) => ({ id: f.id, target: f.title, field: f.label, before: null, after: f.after }));
+  const head = scripted([...THINK, look, { agent: "ask", text: "问你：补全条目" }], [], {});
+  const card: AskCard = { kind: "change", tool: "library_complete", title: `补全条目 · ${items.length} 项`, questions: [], changes: items };
+  return {
+    beats: head.beats,
+    body: { ...head.body, ending: "asked" },
+    ask: { card, at: head.beats[head.beats.length - 1].at + 200, then: (a) => done(fixes.filter((f) => (a.checked ?? []).includes(f.id)), false) },
+  };
 }
 
 /** 改动行在写完那一格出来：第 i 个改动挂在第 i+1 个「lib」格上（第一个「lib」是查） */
@@ -1151,7 +1215,7 @@ const say = (c: Chat, text: string, role: string, command: string | null = null,
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
   c.messages.push({ position: nextPos(c), author: "you", body: { text, role, command: command || null, ...(refs.length ? { refs } : {}) }, createdAt: now() });
   autoNext.delete(c.uid);
-  const { beats, body, after, ask }: Turn = researchReply(c, text, command) ?? bgReply(c, text) ?? refReply(refs) ?? guestReply(text, role) ?? libraryReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
+  const { beats, body, after, ask }: Turn = researchReply(c, text, command) ?? bgReply(c, text) ?? refReply(refs) ?? guestReply(text, role) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
   sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask: stamp(ask) });
   c.running = true;
   c.updatedAt = now();

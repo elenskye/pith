@@ -355,10 +355,29 @@ web_fetch、web_find（工具）─▶ engine-web 本机取（没取到：Tavily
 
 ## 文献库撤销、整库导出的原件（`decisions/0059`）
 
-- **⌘Z / ⌘⇧Z**（`edit/undo.rs`，参考 Pomelo）：文献库里改数据的命令（`items_create` / `items_update` / `items_set_field` / `items_merge`、`attachments_rename`、`tags_*`、`collections_*` 里改的、`trash_move` / `trash_restore`）走 `lib.rs` 的 `undoable`：在 SQLite session 里跑（rusqlite 的 `session` feature），changeset（连外键级联的）和动过的搜索文档压进 `AppState.history`，最多 100 步；净改动为空的不算一步。撤销放反面、重做再放一次，都关掉外键动作、任何冲突整步不做并清空这一摞（别处改过同一行：联网补全、永久删除、对话里改的）；放完前后各数一次 `foreign_key_check`，多出悬空行（没记下的写入挂在撤掉的行下面）也整步回滚、当冲突；放完照记下的文档更新 `search.db`。不记 `settings`、`metadata_lookups`、`reader_states`。永久删除、清空回收站、导入、加附件不记；整库恢复清空。只在这次打开期间。
+- **⌘Z / ⌘⇧Z**（`edit/undo.rs`，参考 Pomelo）：文献库里改数据的命令（`items_create` / `items_update` / `items_set_field` / `items_merge`、`attachments_rename`、`tags_*`、`collections_*` 里改的、`trash_move` / `trash_restore`）走 `lib.rs` 的 `undoable`：在 SQLite session 里跑（rusqlite 的 `session` feature），changeset（连外键级联的）和动过的搜索文档压进 `AppState.history`，最多 100 步；净改动为空的不算一步。撤销放反面、重做再放一次，都关掉外键动作、任何冲突整步不做并清空这一摞（别处改过同一行：联网补全、永久删除、对话里改的）；放完前后各数一次 `foreign_key_check`，多出悬空行（没记下的写入挂在撤掉的行下面）也整步回滚、当冲突；放完照记下的文档更新 `search.db`。不记 `settings`、`metadata_lookups`、`reader_states`、`field_sources`、`import_queue`、`library_watch`（撤掉条目时先清掉挂在它下面的来源、队列里的条目号置空，再数悬空行）。永久删除、清空回收站、导入、加附件不记；整库恢复清空。只在这次打开期间。
 - 前端 `LibraryScreen` 的 `useUndoKeys`：焦点在输入框、开着弹窗或 ⌘K 时不管（输入框照旧撤字）；撤了刷新全部查询，状态行写「撤销 · 加标签」。
 - **整库导出带原件**（`transfer/stores.rs`）：数据目录里的 `kb/files`（知识库的本机文件和图）、`web`（网页快照）、`research/sources`、`concept/sources`（调查、概念研究的来源）、`chat-images`（对话里的图）原样抄进导出的 `data/`，`data/files.json` 记每份的 SHA-256 和大小；导出自检重算一遍，不对就删掉这次导出。恢复时放回数据目录：已经有的不换、哈希不对的不放、清单里的路径只认这五个文件夹里面（至少多一层，导出是外来的）；一份放不回去不中断，记进 `RestoreReport.data_files_bad`（前端 `dataFilesBad`，「N 个文件没放回」）。以前没有 `data/` 的导出照样恢复。
 - **不跟着导出的**：`search.db`、`pdf-text.db`（派生，恢复后重建、后台重读）；`snapshots/`（项目的「撤销这一回」，只对这台机器上的项目文件夹有意义）；`runs/`（命令的长输出）；`backups/`、`exports/`；引擎账本（`engine-*` 的花销记录，在 `~/Library/Application Support`）；钥匙串里的密钥；项目文件夹本身（站主自己的文件夹，不在数据目录里）。
+
+## 文献入库（`decisions/0070`）
+
+```
+拖进来 / ⌘V / 「入库文件…」（intake_add、intake_upload）、盯着的文件夹（每 20 秒）─▶ import_queue 一行一份
+后台线程 pith-intake（import::intake::start，一次一步，每步写回 step / found / status）：
+  recognize（PDF：大小、SHA-256、属性、前两页的字、里面的 DOI / arXiv / ISBN）─▶ dedup（同一份文件跳过；标识撞上已有条目 → 补那一条、挂 PDF）
+  ─▶ lookup（metadata.enabled 开着才查：arXiv → DOI；只有可信的题名时 Crossref 认 DOI；ISBN）
+  ─▶ model（题名、作者、年份还缺：「导入文献库」那一格的模型读第一页；过花钱的门槛进 needs_you）
+  ─▶ write（题名 + 年份撞上已有的进 needs_you；建条目或补已有的、挂 PDF、标签）─▶ done
+每步发 intake-changed；库里的条目变了再发 library-changed，叫醒 PDF 后台读字
+```
+
+- **不挡界面**：命令只写队列、叫醒线程；线程每步拿一次库锁、联网和读模型在锁外，拖进来的文件（暂存、往下走、读 bib）也在锁外读完再进队列；整库恢复后（`epoch` 变了）这一步不写。关 App 时 `Runtime::stop`，重开从存着的 `step` 接着来；拖进来暂存的（`数据目录/intake/`）启动时清掉没人用的。
+- **字段从哪来**（`field_sources`、`edit::By`）：每个字段只收比现在来源高或一样高的（站主 > 查到的 = 导入的 > 模型 > PDF 属性），站主改的（界面上的 `items_update`、`items_set_field`）谁都不换，站主清空的也留一行 `user`（值空），谁都不再填；第一次从 BibTeX / RIS 建的，记录里有的照记录、查到的只补没有的；回头补的（断网后）只填空的，条目在那之前被删了就不再建。对话里 `library_update` 改的记 `model`（`detail = agent`）。
+- **断网**：查不成的先往下走、用手里有的入库（`completing`、`next_try` 按 1、5、15、60 分钟退避），到时回头只查一次、只填空的；连着失败 10 次（别的错 3 次）算了。「写」不等 `next_try`。
+- **要你看**：重复（卡上每条已有的一项，勾了并进、不勾另起一条）、花钱（一项「读第一页」带报价）用改库卡的样子（`ChangePanel`）；认不出题名是普通问题卡（写一个题名，或「就用文件名」）。
+- **盯文件夹**（`import/watch.rs`）：不加监听依赖、不起常驻进程，开着时后台线程轮询第一层；只收 `.pdf`，跳过隐藏的、下到一半的、加进来以前就有的；大小和修改时间连着两次一样、修改时间过了 5 秒才收；同一个文件夹里收过的路径不再收（后来存了标注、大小变了也不收；失败的除外）。只读，不改名、不挪、不删。`~/Zotero` 和它里面的、数据目录不让加、也不从那里收。
+- **补全**（工具 `library_complete`，`import/complete.rs` 算提议、`chat::changes` 出卡和做）：缺的核心字段联网查来补，和第一页对不上的题名、年份换成查到的（查到的那个在第一页上才换），刊名缩写换全称，作者名照规矩改写法（全大写、两半都像人名的「姓, 名」一栏、分开写的单个字母补点）；题名只来自文件（文件名、贴的标识、PDF 属性）时换成查到的；站主改过的不提；不调模型。每项带来源（`lookup:<哪家>`、`pdf`、`rule`），做了照它记 `field_sources`（`rule` 记 `import`）。不给条目号是最近入库的那一批。
 
 ## 导入的流程（`decisions/0009`）
 
@@ -403,12 +422,12 @@ format_apply ─▶ 排版器改副本 ─▶ 校验器（另一套解析器）�
 ## 深度调研（`decisions/0069`）
 
 ```
-/调查 <问题>（或模型自己 load_skill）─▶ 读进技能 research:survey ─▶ 先问三题（ASK 卡，`harness/gate.rs`）─▶ 拆、找（delegate find / search）、读、算（calculate）
+/research <问题>（或模型自己 load_skill）─▶ 读进技能 research:survey ─▶ 先问三题（ASK 卡，`harness/gate.rs`）─▶ 拆、找（delegate find / search）、读、算（calculate）
    ─▶ report_write new（`report::check` 核每个编号、图上每个数）─▶ 报告（reports / report_versions）─▶ 自动种进知识库、回答下面出报告卡
    ─▶ delegate review report ─▶ report_write edit（下一版，旧版本留着）─▶ 报告页 / 导出 Markdown、Word、HTML
 ```
 
-- 插件 `research`（`defaults/plugins/research/`）：技能 `research:survey` 写方法；工具 `report_write`、`report_read`、`source_rank`，不归权限管（和 `deliver` 一样是这段对话的产物）。`/调查` 由 `plugins::by_command` 换成读进这个技能。
+- 插件 `research`（`defaults/plugins/research/`）：技能 `research:survey` 写方法；工具 `report_write`、`report_read`、`source_rank`，不归权限管（和 `deliver` 一样是这段对话的产物）。`/research` 由 `plugins::by_command` 换成读进这个技能。
 - 先问：插件的 `ask_first` 是通用的关：读进技能以后，`web_search`、`web_fetch`、`delegate` 的 find / search / read（不写种类的算 read）在问过三题（或站主点了跳过、这段对话已经有报告）之前直接交回错误。
 - 报告（`crate::report`）：一段对话最多一份，每改一次多一版。`doc` 存原编号（`[P12]`、`[W3]`、`[C1]`），`ledger` 是这一版引到的原话，报告离开对话也能核；看的时候换成 `[n]` 和旁注。来源的等级和理由由程序照站主的可信度名单填（设置 `research.settings` 的 `trust`，`research_engine::trust`；中国官方统计默认降一级），不收模型写的。
 - 报告页（`src/report/`，`nav` 一屏 `report:<uid>`）：短答、块、页边的旁注、来源按等级排、没查到的；图由 `chart.ts` 画成 SVG（只用图表色变量），HTML 导出用同一个函数；Markdown、Word 里图写成数据表。

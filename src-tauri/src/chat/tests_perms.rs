@@ -80,14 +80,14 @@ pub(super) fn chat_env<'a>(state: &'a AppState, conv: &str, cancel: &'a AtomicBo
     }
 }
 
-type Answering = Box<dyn Fn(&AskCard) -> Reply + Send + Sync>;
+pub(super) type Answering = Box<dyn Fn(&AskCard) -> Reply + Send + Sync>;
 
 /// App 里的环境，站主怎么答卡由测试定；记下出过的卡、真做的计划、花钱的卡
-struct Scripted<'a> {
+pub(super) struct Scripted<'a> {
     inner: env::ChatEnv<'a>,
     answer: Answering,
-    cards: Mutex<Vec<AskCard>>,
-    applied: Mutex<Vec<(Plan, Vec<String>)>>,
+    pub(super) cards: Mutex<Vec<AskCard>>,
+    pub(super) applied: Mutex<Vec<(Plan, Vec<String>)>>,
 }
 
 impl Env for Scripted<'_> {
@@ -125,22 +125,22 @@ impl Env for Scripted<'_> {
     }
 }
 
-fn scripted<'a>(state: &'a AppState, conv: &str, cancel: &'a AtomicBool, answer: Answering) -> Scripted<'a> {
+pub(super) fn scripted<'a>(state: &'a AppState, conv: &str, cancel: &'a AtomicBool, answer: Answering) -> Scripted<'a> {
     Scripted { inner: chat_env(state, conv, cancel), answer, cards: Mutex::default(), applied: Mutex::default() }
 }
 
 /// 勾卡上的前 `n` 项（None：全勾）
-fn check(n: Option<usize>) -> Answering {
+pub(super) fn check(n: Option<usize>) -> Answering {
     Box::new(move |card: &AskCard| Reply::Answered(Answer { kind: "change".into(), checked: card.changes.iter().take(n.unwrap_or(usize::MAX)).map(|i| i.id.clone()).collect(), ..Default::default() }))
 }
 
 /// 没人答（Auto 的用不到卡）
-fn nobody() -> Answering {
+pub(super) fn nobody() -> Answering {
     Box::new(|_| Reply::Unavailable("测试里没人答".into()))
 }
 
 /// 照写好的几个调用一个一个调，调完说一句
-fn calls(seq: Vec<(&'static str, Value)>) -> Brain {
+pub(super) fn calls(seq: Vec<(&'static str, Value)>) -> Brain {
     Box::new(move |req: &Request| {
         let n = req.messages.iter().filter(|m| m.role == Role::Assistant).count();
         match seq.get(n) {
@@ -151,7 +151,7 @@ fn calls(seq: Vec<(&'static str, Value)>) -> Brain {
 }
 
 /// 跑一回：交回结果和这一回发出的改库行
-fn go(env: &dyn Env, toolbox: &Toolbox, brain: Brain, q: &str) -> (Outcome, Vec<harness::perms::Row>) {
+pub(super) fn go(env: &dyn Env, toolbox: &Toolbox, brain: Brain, q: &str) -> (Outcome, Vec<harness::perms::Row>) {
     static N: AtomicUsize = AtomicUsize::new(0);
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
     let model = MockModel::with_brain(spec, brain);
@@ -169,7 +169,7 @@ fn go(env: &dyn Env, toolbox: &Toolbox, brain: Brain, q: &str) -> (Outcome, Vec<
     (o, seen.into_inner().unwrap())
 }
 
-fn toolbox(saved: &[(&str, Level)]) -> Toolbox {
+pub(super) fn toolbox(saved: &[(&str, Level)]) -> Toolbox {
     let saved: Saved = saved.iter().map(|(n, l)| (n.to_string(), *l)).collect();
     Toolbox::for_chat(false).with_perms(&saved)
 }
@@ -187,7 +187,7 @@ fn in_collection(state: &AppState, name: &str) -> Option<usize> {
         .unwrap()
 }
 
-fn results(o: &Outcome) -> Vec<String> {
+pub(super) fn results(o: &Outcome) -> Vec<String> {
     o.turns.iter().flat_map(|m| m.parts.iter()).filter_map(|p| if let crate::gateway::Part::ToolResult { output, .. } = p { Some(output.clone()) } else { None }).collect()
 }
 
@@ -335,10 +335,10 @@ fn trash_can_be_undone_and_there_is_no_tool_to_empty_it() {
     save(&fx, &o);
     perms::undo_change(&fx.state, &fx.conv, &o.changes[0].id).unwrap();
     assert!(!deleted(&fx.state));
-    // 由权限管的就这 11 个：没有永久删除、清空回收站、删知识库、密钥、导入导出、备份
+    // 由权限管的就这 12 个：没有永久删除、清空回收站、删知识库、密钥、导入导出、备份
     let mut managed: Vec<&str> = TOOLS.iter().filter(|t| harness::perms::managed(t)).map(|t| t.name).collect();
     managed.sort();
-    assert_eq!(managed, ["chat_preset", "concept_start", "kb_add", "kb_place", "kb_stage", "library_collect", "library_merge", "library_tag", "library_trash", "library_update"]);
+    assert_eq!(managed, ["chat_preset", "concept_start", "kb_add", "kb_place", "kb_stage", "library_collect", "library_complete", "library_merge", "library_tag", "library_trash", "library_update"]);
     for bad in ["empty", "purge", "delete", "backup", "import", "export", "key", "secret"] {
         assert!(!TOOLS.iter().any(|t| t.writes.is_some() && t.name.contains(bad)), "{bad}");
     }

@@ -25,6 +25,9 @@ type Props = {
   bars?: React.ReactNode;
   /** 页头右边的进度（联网补全） */
   status?: React.ReactNode;
+  /** 入库中的行（2.0.0 第 17 期）：画在表格最上面；有就算列表是空的也出表格 */
+  intake?: React.ReactNode;
+  intakeCount?: number;
 };
 
 const same = (a: Selection, b: Selection) => a.kind === b.kind && a.id === b.id;
@@ -35,7 +38,7 @@ function toQueryScope(s: Scope, includeChildren: boolean): ListQuery["scope"] {
 }
 
 /** 中间的列表。切换范围时排序、Shift 选的起点清空，表格回到顶上；不整个重建（页头下面的两栏也在这里，重建会让集合的枝桠再长一遍）。 */
-export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubcollections, selection, onSelection, onImport, bars, status }: Props) {
+export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubcollections, selection, onSelection, onImport, bars, status, intake, intakeCount = 0 }: Props) {
   const ui = useUi();
   const mutate = useMutate();
   const { read, openItem, openAttachment } = useRead();
@@ -219,6 +222,13 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
           if (ids?.length) onSelection(ids.map((id) => ({ kind: "item" as const, id })));
         },
       },
+      {
+        label: "入库文件…",
+        onClick: async () => {
+          const paths = await api.pickIntakeFiles();
+          if (paths.length) await mutate(() => api.intakeAdd({ paths }));
+        },
+      },
       "-",
       {
         label: "添加独立附件…",
@@ -286,7 +296,7 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
       <div ref={tableRef} tabIndex={0} onKeyDown={onKey} className="lib-table min-h-0 flex-1 overflow-y-auto outline-none">
         {items.error ? (
           <p className="selectable p-6 text-destructive">{String(items.error)}</p>
-        ) : items.data && rows.length === 0 ? (
+        ) : items.data && rows.length === 0 && intakeCount === 0 ? (
           <Empty scope={scope} filtered={filtered} onImport={onImport} inSubcollections={includeChildren ? 0 : inSubcollections} onShowSubcollections={onShowSubcollections} />
         ) : (
           <table className="w-full table-fixed border-collapse">
@@ -299,6 +309,7 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
               </tr>
             </thead>
             <tbody>
+              {intake}
               {rows.map((it, i) => {
                 const active = selection.some((s) => same(s, it));
                 const groupStart = it.group !== undefined && rows[i - 1]?.group !== it.group;

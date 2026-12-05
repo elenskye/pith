@@ -208,7 +208,7 @@ pub fn parse_identifiers(input: &str) -> (Vec<Identifier>, Vec<String>) {
 }
 
 /// 用户输入的 ISBN：只由数字、连字符、X 组成，校验位对，统一成 13 位
-fn isbn_checked(tok: &str) -> Option<String> {
+pub(crate) fn isbn_checked(tok: &str) -> Option<String> {
     if !tok.chars().all(|c| c.is_ascii_digit() || c == '-' || c == 'x' || c == 'X') {
         return None;
     }
@@ -456,7 +456,8 @@ fn write_changes(c: &Connection, item_id: i64, changes: &[&Change], found: &Foun
     if patch.fields.is_empty() && patch.creators.is_none() && patch.item_type.is_none() {
         return Ok(());
     }
-    edit::item_update(c, item_id, &patch)?;
+    // 联网查到的：字段记 lookup（`decisions/0070`）
+    edit::item_update_by(c, item_id, &patch, &edit::By::of(edit::By::LOOKUP, Some(&found.source)))?;
     Ok(())
 }
 
@@ -931,7 +932,7 @@ pub fn add_create(c: &Connection, collection: Option<i64>, id: &Identifier, foun
             patch.fields.entry("ISBN".into()).or_insert_with(|| i.clone());
         }
     }
-    edit::item_update(&tx, item_id, &patch)?;
+    edit::item_update_by(&tx, item_id, &patch, &edit::By::of(edit::By::LOOKUP, Some(&found.source)))?;
     let meta = serde_json::json!({ "identifier": id.key(), "source": found.source });
     tx.execute("UPDATE items SET source = 'lookup', source_key = ?1, source_meta = ?2 WHERE id = ?3", params![id.key(), meta.to_string(), item_id])
         .map_err(err)?;

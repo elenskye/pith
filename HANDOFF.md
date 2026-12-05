@@ -2,9 +2,9 @@
 
 > 规则：每轮开发结束必须更新本文件（`CLAUDE.md` 规则 1）。只写当前状态；做过什么看 `ROADMAP.md`「做完的」、`docs/decisions/` 和 git。
 
-## 现在（2026-12-05）
+## 现在（2026-12-06）
 
-- **在做 2.0.0（共十八期）**：第 1–16 期做完。第 16 期（12-05，`0069`）：深度调研改成插件 `research`（技能 `research:survey` 写问拆找读审写留七站的做法；`/调查` 读进它）；读进技能以后先问三题才放搜和读（`harness/gate.rs`，插件的 `ask_first`，通用的关）；报告一段对话一份、每改一次一版（`0029_reports.sql`），短答、有观点的正文、页边旁注、程序画的四种图、按站主名单排的来源、没查到的；`report_write` 核每个编号都是这段对话真读过的、图上每个数在原文里；追问接着长新版、旧版留着；导出 Markdown、Word、HTML；旧的事实调查页面、流水线、预设两格拿掉，旧调查启动时迁成报告（`report/legacy.rs`）；可信度名单放进设置 › Agent「调查」技能卡；图表色来自 Atelier `pith-v1.6.3`。真跑撞上并修了一个通用的毛病：Claude 5 系的思考块绑着前文，一回之内收起旧结果会让长对话 400（`harness/bind.rs`、`gateway/anthropic.rs`）。第 15 期（12-05，`0068`）：设置 › Agent 是说明书（一张图：角色一排、七站、五种子代理，点哪个出它的卡；角色卡就地改提示词和预设；技能卡片墙，自带的复制一份成你的；最下面是权限表）；预设新规则（站主定）：角色的预设最高、每个角色必须有（默认「日常 · Flash Max」），去掉项目的预设和「对话」「编码」两格，输入框只覆盖这段对话的主角色（`@`、`ask_role` 用各自的），改角色的预设只影响没换过的对话，新对话从角色的预设起步，对话开始后不换主角色；「技能」页改名「旧流程」。第 14 期（`0067`）：一句话整理库：文献库（改字段、加减标签、集合、合并、回收站）、知识库（种进来、放进别的库、改阶段）、开调查、开概念研究、换预设的写工具；Never / Ask / Auto 只在 `harness/perms.rs` 一处查，站主定能撤的默认 Auto；Ask 出改库卡（只认鼠标、勾一半做一半），Auto 回答下留一行「改了 3 条 · 撤销」，文献库的都进 ⌘Z；设置里新加一页「Agent」放权限表；`CLAUDE.md` 规则 4 改成「看设置里的权限」。第 13 期（`0066`）：子代理五种、后台的活、右侧浮出栏、一笔画头像。第 12 期（`0065`）：Picky、`ask_role`。第 11 期（`0064`）、第 10 期（`0063`）：研究的循环。第 2–9 期的审核和补修在 `0062`；定位在 `0060`，第 10–18 期怎么做在 `0061`。**下一期是第 17 期：文献入库**。
+- **在做 2.0.0（共十八期）**：第 1–17 期做完。第 17 期（12-06，`0070`）：文献入库一条路：PDF、文件夹、BibTeX / RIS、DOI、ISBN、arXiv 号、网址拖进文献库（或 ⌘V、「＋ 新建 › 入库文件…」）进一张持久的队列（`0030_intake.sql`），后台一步步认、去重、联网查、模型读第一页（「导入文献库」那一格默认 Haiku 5.5）、写进库，每个字段记来源（`field_sources`：站主 > 查到的 = 导入的 > 模型 > 文件）；表格最上面一行行小点，「要你看」点开是改库卡；设置 › 文献库「盯着的文件夹」（默认不盯，每 20 秒看一遍，只读）；对话里 `library_complete`「把这批补全」走改库卡和权限。站主定的一起做了：斜杠命令一律英文（`/research`、`/concept`、`/format`）；可信度名单里简体中文媒体合成一类 `cn_media`，默认「低」。第 16 期（12-05，`0069`）：深度调研改成插件 `research`（技能 `research:survey` 写问拆找读审写留七站的做法；`/research` 读进它）；读进技能以后先问三题才放搜和读（`harness/gate.rs`，插件的 `ask_first`，通用的关）；报告一段对话一份、每改一次一版（`0029_reports.sql`），短答、有观点的正文、页边旁注、程序画的四种图、按站主名单排的来源、没查到的；`report_write` 核每个编号都是这段对话真读过的、图上每个数在原文里；追问接着长新版、旧版留着；导出 Markdown、Word、HTML；旧的事实调查页面、流水线、预设两格拿掉，旧调查启动时迁成报告（`report/legacy.rs`）；可信度名单放进设置 › Agent「调查」技能卡；图表色来自 Atelier `pith-v1.6.3`。真跑撞上并修了一个通用的毛病：Claude 5 系的思考块绑着前文，一回之内收起旧结果会让长对话 400（`harness/bind.rs`、`gateway/anthropic.rs`）。第 15 期（12-05，`0068`）：设置 › Agent 是说明书（一张图：角色一排、七站、五种子代理，点哪个出它的卡；角色卡就地改提示词和预设；技能卡片墙，自带的复制一份成你的；最下面是权限表）；预设新规则（站主定）：角色的预设最高、每个角色必须有（默认「日常 · Flash Max」），去掉项目的预设和「对话」「编码」两格，输入框只覆盖这段对话的主角色（`@`、`ask_role` 用各自的），改角色的预设只影响没换过的对话，新对话从角色的预设起步，对话开始后不换主角色；「技能」页改名「旧流程」。第 14 期（`0067`）：一句话整理库：文献库（改字段、加减标签、集合、合并、回收站）、知识库（种进来、放进别的库、改阶段）、开调查、开概念研究、换预设的写工具；Never / Ask / Auto 只在 `harness/perms.rs` 一处查，站主定能撤的默认 Auto；Ask 出改库卡（只认鼠标、勾一半做一半），Auto 回答下留一行「改了 3 条 · 撤销」，文献库的都进 ⌘Z；设置里新加一页「Agent」放权限表；`CLAUDE.md` 规则 4 改成「看设置里的权限」。第 13 期（`0066`）：子代理五种、后台的活、右侧浮出栏、一笔画头像。第 12 期（`0065`）：Picky、`ask_role`。第 11 期（`0064`）、第 10 期（`0063`）：研究的循环。第 2–9 期的审核和补修在 `0062`；定位在 `0060`，第 10–18 期怎么做在 `0061`。**下一期是第 18 期：界面排查、真实验收、正式版**。
 - **正式版**：2026-12-04 22:05 装了（站主要求的，提交 `ee6e5bc`）：`/Applications/Pith.app`、`~/.local/bin/pith` 2.0.0，带第 8、9 期、审核补修和站主定的六件。装完还没打开过：第一次打开会升级库、把旧的技能文件夹分类（验收第 1、2 条）。第 10–15 期没装（等第 18 期一起进正式版）。
 - **引擎**：钉 agent-engine 的 tag `v1.0.1`（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml`）；装着的 `engine` 是 1.0.1。
 - **路径**：仓库在 `~/Documents/Forge/pith`；`~/Documents/Studio/` 是正式版项目的默认位置（开发、测试用 `<数据目录>/Studio`）；测试材料在 `~/Documents/Sandbox/`，API Key 在 `~/Documents/Sandbox/personal-api-key/`。
@@ -13,7 +13,7 @@
 ## 接手先读
 
 - 做什么、为什么：`ROADMAP.md`、`0060`（定位、分水岭、研究的循环、证据账）、`0061`（第 10–18 期每期的范围、数据、测试、审核清单）。
-- 现在怎么做的：`docs/architecture.md`「对话」「项目」「项目工具」「编码角色、「工」和「审」」「后台命令、截本机网页、预览窗、提示词库」「命令行 `pith`」「技能和 ASK 卡」「引擎」「文献库撤销、整库导出的原件」「证据账、上下文压缩、重答」「任务清单、`@` 旧对话、一回之内收起旧结果」「Picky、请别的角色说一条、头像」「子代理五种、后台的活、浮出栏」「一句话整理库、工具权限」「Agent 说明书、预设怎么挑」；表在 `docs/schema.md`（到 `0028`）；站主能做什么在 `docs/requirements.md`；怎么测在 `docs/testing.md`。
+- 现在怎么做的：`docs/architecture.md`「对话」「项目」「项目工具」「编码角色、「工」和「审」」「后台命令、截本机网页、预览窗、提示词库」「命令行 `pith`」「技能和 ASK 卡」「引擎」「文献库撤销、整库导出的原件」「证据账、上下文压缩、重答」「任务清单、`@` 旧对话、一回之内收起旧结果」「Picky、请别的角色说一条、头像」「子代理五种、后台的活、浮出栏」「一句话整理库、工具权限」「Agent 说明书、预设怎么挑」「文献入库」；表在 `docs/schema.md`（到 `0030`）；站主能做什么在 `docs/requirements.md`；怎么测在 `docs/testing.md`。
 - 审核改了什么、站主定了什么、没修什么：`0062`。代码里新的两处入口：`project/git.rs`（跑 git 只走这里）、`project/secrets.rs`（「像不像密钥」只写这一份）。
 - 第 10 期新的入口：`chat/evidence.rs`（证据账）、`chat/compact.rs`（压缩）、`chat/store.rs` 的 `Tree`（一支对话）；测试在 `chat/tests_loop.rs`。
 - 第 11 期新的入口：`harness/plan.rs`（清单）、`harness/clear.rs`（一回之内收起）、`chat/refs.rs`（`@` 旧对话）；前端 `chat/Composer.tsx` 的 `@` 单子和小标签、`chat/Status.tsx` 的 `Plan`；测试在 `chat/tests_plan.rs`。
@@ -21,16 +21,20 @@
 - 第 14 期新的入口：`harness/perms.rs`（档、唯一的关 `call` / `execute` / `settle`）、`chat/changes.rs`（算计划、试写、做、撤）、`chat/perms.rs`（设置 `agent.permissions`、IPC）、`lib.rs` 的 `undoable_kept` / `revert_step`、`edit/undo.rs` 的 `revert`；前端 `chat/ChangePanel.tsx`、`chat/change.ts`、`chat/cards/ChangeRow.tsx`、`settings/PermSettings.tsx`、`settings/perm.ts`；测试 `chat/tests_perms.rs`。
 - 第 15 期新的入口：`gateway/presets.rs` 的 `choose`（挑预设只这一处）、`chat/run.rs` 的 `speaker` / `speaker_preset`、`chat/store.rs` 的 `set_preset` / `role_preset`、`chat/handbook.rs`（说明书、`LOOP` 七站、`skill_copy` / `skill_save`）、`project/skills.rs` 的 `write_in`；前端 `settings/Handbook.tsx`、`settings/handbookMap.ts`、`chat/preset.ts`（`presetShown`、`homePick`、`homePreset`）、`dev/mockHandbook.ts`；测试 `chat/tests_handbook.rs`、`src/chat/preset.test.ts`、`src/settings/handbookMap.test.ts`。
 - 第 16 期新的入口：`report/`（`store` 两张表、`check` 核对、`refs` 编号、`render` 报告页 / Markdown / Word / 知识库、`legacy` 迁旧调查、`commands` IPC）、`harness/gate.rs`（先问三题的关）、`harness/bind.rs`（思考块绑前文）、`research/keys.rs`（旧调查只剩密钥和价格）、`defaults/plugins/research/`；前端 `src/report/`（`ReportPage.tsx`、`chart.ts`、`exportHtml.ts`、`text.ts`）、`chat/cards/ReportCard.tsx`、`dev/mockReport.ts`；测试 `chat/tests_report.rs`、`report/tests.rs`、`src/report/*.test.ts`；真跑 `chat/acceptance_survey.rs`（默认忽略）。
+- 第 17 期新的入口：`import/intake.rs`（队列、五步、后台线程 `pith-intake`、要你看的卡）、`import/watch.rs`（盯文件夹）、`import/complete.rs`（补全的提议）、`import/commands.rs`（IPC）、`edit.rs` 的 `By` / `sources`（字段来源）；前端 `src/library/IntakeRows.tsx`、`intake.ts`、`settings/LibrarySettings.tsx`、`dev/mockIntake.ts`；测试 `import/intake_tests.rs`、`chat/tests_intake.rs`、`src/library/intake.test.ts`；真跑 `import/acceptance_intake.rs`（默认忽略）。
 - 第 13 期新的入口：`harness/crew.rs`（五种子代理、`Scoped` 第二道关、`delegate`、`guest`，从 `tools.rs` 拆出来）、`chat/env.rs`（`ChatEnv`，从 `run.rs` 拆出来）、`chat/tasks.rs`（后台的活：登记、线程、收尾、任务卡、自己接一回）、`chat/run.rs` 的 `Runs::claim` / `release` / `hand_over` 和 `launch`（「在回答」先占后用）、`web::search_approved`（花钱卡放行一次）；前端 `chat/SidePanel.tsx`、`chat/cards/BgTaskCard.tsx`、`chat/side.ts`、`chat/notify.ts` 的 `useTaskDone`；测试 `chat/tests_tasks.rs`、`src/chat/side.test.ts`。
 
 ## 测试
 
-- `pnpm check` 全过（2026-12-05，第 16 期收尾）：Rust 全工作区 871 个过、42 个默认忽略（Pith 主包 687 个；`research-engine` 删了流水线和它的测试，数少了）；前端类型检查、85 个前端测试（含 engine-pdf-web 的；新加 `src/report/chart.test.ts`、`report.test.ts`）、Word 插件 29 个。
+- `pnpm check` 全过（2026-12-06，第 17 期收尾）：Rust 全工作区 907 个过、43 个默认忽略（Pith 主包 723 个）；前端类型检查、92 个前端测试、Word 插件 29 个。
 - `cargo clippy --workspace --all-targets -- -D warnings` 0 警告。
-- 加了 migration `0029_reports.sql`（`reports`、`report_versions`），加之前冻了 `fixtures/library-v28.json`。
-- **真跑**（`chat/acceptance_survey.rs`，默认忽略，命令在文件开头；结果在 `local/acceptance-2.0.0-16/`，不进 Git）：青年失业率 Sonnet High（v1 → Terra 审 → v2）、追问「和日本比呢」（v3）、Flash Max、Opus High，《国富论》译本差异 Sonnet High，五回都出了报告；点评和每回的钱在 `0069`「真跑」。第一回撞上 Anthropic 思考块绑前文的 400，修了（`harness/bind.rs`），修后五回都没再出。
+- 加了 migration `0030_intake.sql`（`import_queue`、`field_sources`、`library_watch`），加之前冻了 `fixtures/library-v29.json`。
+- **第 17 期真跑**（`import/acceptance_intake.rs`；结果在 `local/acceptance-2.0.0-17/`，不进 Git）：10 份真 PDF + arXiv 号、DOI、ISBN，47 秒走完，Haiku 8 次共 $0.0023；有 DOI 的走 Crossref、没有的 Haiku 读出像样的题录、贴的 arXiv 号认出和刚入库的《Attention》是同一篇进了重复卡；顺手修了补全不换「只来自文件名的题名」。细节在 `0070`「真跑」。
+- **第 17 期审核清单自查**（`0061` 第 17 期），另有一个只读的 Opus 子代理独立审了一遍（15 条都修了、各配单测，见 `0070`「审核」）：不读写 `~/Zotero`：过（拖进来的文件夹里的软链接原先会跟进去，修了）；补全只走改库卡和权限、站主改的不提：过（站主清空的字段原先会被再填，修了）；盯文件夹只读：过；失败的看得见、能重试、重开接着来：过（挂 PDF 失败原先会卡住，修了）；读第一页记账、过门槛问：过（算不出价原先不问，修了）。
+- **没在真窗口里走过**：拖文件进文献库、⌘V、盯文件夹真等半分钟、要你看的卡、设置 › 文献库（`?mock` 和单测走过）。第 18 期看。
+- **第 16 期真跑**（`chat/acceptance_survey.rs`，默认忽略，命令在文件开头；结果在 `local/acceptance-2.0.0-16/`，不进 Git）：青年失业率 Sonnet High（v1 → Terra 审 → v2）、追问「和日本比呢」（v3）、Flash Max、Opus High，《国富论》译本差异 Sonnet High，五回都出了报告；点评和每回的钱在 `0069`「真跑」。第一回撞上 Anthropic 思考块绑前文的 400，修了（`harness/bind.rs`），修后五回都没再出。
 - **第 16 期审核清单自查**（`0061` 第 16 期），另有一个只读的 Opus 子代理独立审了一遍（12 条都修了，见 `0069`「审核」）：报告里没有账外的引用：过；图是程序照数据画的：过；流程没写死在 Rust 里：过（做法在技能里，Rust 只有三个工具和一处通用的关）；旧页面和旧流水线删干净：过；花钱照门槛：过。
-- **没在真窗口里走过**：报告页、报告卡、三种导出、设置里的可信度名单、知识库里旧调查点开（`?mock` 和单测走过）。第 18 期看。
+- 第 16 期**没在真窗口里走过**：报告页、报告卡、三种导出、设置里的可信度名单、知识库里旧调查点开（`?mock` 和单测走过）。第 18 期看。
 
 ## 正式版窗口验收（交给验收的会话）
 
@@ -61,18 +65,18 @@
 
 ## 等你
 
-1. **推送**：先推 visual-atelier 的 `main`（`02a0e03`，`v1.0.5: pith 1.6.3, chart colors`）和 tag `pith-v1.6.3`（图表色，Pith 已同步进来），再推 Pith `main` 上第 16 期那一笔。agent-engine 没改。
+1. **推送**：Pith `main` 上第 17 期那一笔（第 16 期那一笔还没推的话一起；那之前先推 visual-atelier 的 `main` `02a0e03` 和 tag `pith-v1.6.3`）。agent-engine 没改。
 2. **第 16 期真跑的钱**：一共 $6.50（Anthropic $5.83 从你说的 $20 免费额度出；Terra、Flash、Tavily 合计 $0.68）。2.0.0 的上限 $5 照账面已经超了（前几期 $0.33），多出来的都是 Anthropic 额度；第 18 期的真实验收要多少钱，开工时问你。
-3. **来源等级的名单**：真跑里转述统计局数字的媒体排「中」、统计局原文排「低」（名单是按谁发的排）。要不要改，在设置 › Agent「调查」卡上改，或告诉我。
-4. **验收留下的数据**：`~/Documents/Sandbox/pith-acceptance/` 下的测试项目和正式版里对应的对话；知识库「暂存箱」里 `tiny` 的 `REPORT.md`，《国富论》里「扣针工场」「market-notes」和 `x` 的交接报告 001。不要就删。
-5. **新图标**：输入框上暂存箱的小标记先用 lucide 的 `Inbox` 顶着；要在 Atelier 的方案 `pith` 里画一个。
-6. **废纸篓**看一眼再清空：`personal-engine-studio-2026-12-02`、`peck-cleanup-2026-12-02`、四个 Peck 残留文件夹、`personal-cli-studio-2026-12-03`（含 4 笔没推的提交）。钥匙串里的「Peck API」你自己删。
-7. `~/.codex/config.toml` 里 26 处 Peck 项目的信任记录（没动）；GitHub 上的旧引擎仓库验收完你来删。
-8. `ROADMAP.md`「用户验收清单」里的都要你本人看。
+3. **验收留下的数据**：`~/Documents/Sandbox/pith-acceptance/` 下的测试项目和正式版里对应的对话；知识库「暂存箱」里 `tiny` 的 `REPORT.md`，《国富论》里「扣针工场」「market-notes」和 `x` 的交接报告 001。不要就删。
+4. **新图标**：输入框上暂存箱的小标记先用 lucide 的 `Inbox` 顶着；要在 Atelier 的方案 `pith` 里画一个。
+5. **废纸篓**看一眼再清空：`personal-engine-studio-2026-12-02`、`peck-cleanup-2026-12-02`、四个 Peck 残留文件夹、`personal-cli-studio-2026-12-03`（含 4 笔没推的提交）。钥匙串里的「Peck API」你自己删。
+6. `~/.codex/config.toml` 里 26 处 Peck 项目的信任记录（没动）；GitHub 上的旧引擎仓库验收完你来删。
+7. `ROADMAP.md`「用户验收清单」里的都要你本人看。
 
 ## 已知的、没做的
 
 - **审核时没修的**：见上面验收一节最后一段和 `0062`。
+- **文献入库**（第 17 期，`0070`「没做的」）：网址不取网页，只从网址里认 DOI、arXiv 号；不读 XMP；补全默认 Auto 直接改（能撤），要每次出卡在设置 › Agent 调成「先问」；作者显示「姓 名」带空格（中文名也是）是文献库一向的写法；真窗口里的拖放、⌘V、盯文件夹没走过；Open Library 偶尔慢，ISBN 那次先用标识当题名入库、一分钟后回头补。
 - **深度调研**（第 16 期，`0069`「没做的」）：短答偏长（真跑四份 380–530 字）、Picky 偶尔把「报告写好了」说两遍，技能没改，第 18 期一起看；图四种、不能交互；报告页、导出只在 `?mock` 和单测里走过；迁过来的旧报告没有证据账，旧编号写成纯文字「〔F3〕」不出旁注；`chat_evidence` 里旧的「审」的记录分不出种类，靠「原文要查得到」兜；关着思考时这一问以前的思考块不发，开着时前文变了的由 API 丢（`drop_block`）。
 - **压缩和重答**（第 10 期）：一回开答前压；一回里面只收起较早的工具结果（第 11 期），最近 3 次本身就过台阶的收不下去、照发；小环照最近一回存下的窗口估，换了预设要答过一回才准；模拟模型写的摘要是固定的四段，真模型写得好不好第 18 期看；跨支时「撤销这一回」只认这一支最近的一回；`?mock` 里的分支只模拟一层。
 - **清单和 `@`**（第 11 期）：收起以后模型要原文得再调一次工具（读网页的会再取，本机快照有的不花钱）；`@` 只认对话和调查报告（概念研究、知识库材料用 `#` 和 `kb_search`）；读回来的最多 24000 字，长对话截尾；清单只存最后一份，不进界面以外的地方；真模型会不会好好用清单第 18 期看。
@@ -91,11 +95,11 @@
 - **`pith`**：Pith 正在写的那一下读到的是写之前的；向量服务没开着只按词找；`lib cite --format text` 是简单的一行。
 - **钱和账**：引擎账本坏行会被跳过；记账写不进时回答被丢掉；点停时连接要等下一行才断（按时长补估）；Tavily 的钱不进「这段对话花了多少」，月合计里有。第 6–7 期的真实验收花了约 $0.33。
 - **模型和接口**：Gemini 4 的 long decode 没接（`0048`）；Meta、阶跃、Kimi 没在真接口上跑过；Qwen4-Max 缓存读价、Kimi 最大输出、DeepSeek 闲时半价先按保守的填。
-- **小事**：`/organize` 不补题录（第 17 期入库时做）；在对话里删调查、概念研究的那一次，对话还指着它；⌘K 的搜索结果只在导入后刷新；`pith` 方案的 `DESIGN.md` 还写设置「八页」；网页文献页和本机 PDF 是同一篇、都没有 DOI 时文献库里是两条；文献库表格没虚拟滚动；`gcloud/`（Vertex 用，不进 Git）没登记 `THIRD_PARTY.md`。
+- **小事**：在对话里删调查、概念研究的那一次，对话还指着它；⌘K 的搜索结果只在导入后刷新；`pith` 方案的 `DESIGN.md` 还写设置「八页」；网页文献页和本机 PDF 是同一篇、都没有 DOI 时文献库里是两条；文献库表格没虚拟滚动；`gcloud/`（Vertex 用，不进 Git）没登记 `THIRD_PARTY.md`。
 - **读文件和知识库**：本机 PDF 不存读到哪、原文件改了文献库里那份不换；块的第一段改了那一块换新编号；EPUB 只认 `<img>`、网上的图种的时候不下载；跨页选字遇到知网页眉页脚会带上夹在中间的几行；本机识别对差的扫描件错字多。
 - **引擎下一版**：知网 ⑩ 以上的圈码脚注；`selectionBox().client` 交回最后一行的位置。
 
 ## 下一轮
 
 1. **验收的会话**：照「正式版窗口验收」逐条走，结果写回那一节。
-2. **开发的会话**：站主说「进入下一期」就开**第 17 期：文献入库**，照 `0061` 第 17 期那一节。第 10–18 期由 Opus 的开发会话实施，每期做完停下；全部做完由 Fable 的会话照 `0061` 各期的审核清单审一遍。
+2. **开发的会话**：站主说「进入下一期」就开**第 18 期：界面排查、真实验收、正式版**，照 `0061` 第 18 期那一节；真实验收要多少钱，开工时先问站主。第 10–18 期由 Opus 的开发会话实施，每期做完停下；全部做完由 Fable 的会话照 `0061` 各期的审核清单审一遍。

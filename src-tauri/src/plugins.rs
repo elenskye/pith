@@ -52,7 +52,7 @@ pub struct Plugin {
     /// 引擎那几组：哪个引擎
     pub engine: Option<String>,
     pub skills: Vec<Skill>,
-    /// 输入框里的斜杠命令（`/调查`）：这一句前面先读进这个插件的第一个技能（2.0.0 第 16 期）
+    /// 输入框里的斜杠命令（`/research`）：这一句前面先读进这个插件的第一个技能（2.0.0 第 16 期）
     pub command: Option<String>,
     /// 先问几题（`harness::gate`，2.0.0 第 16 期）：读进这个插件的技能以后，`before` 里的工具要先问过站主
     pub ask_first: Option<AskFirst>,
@@ -126,7 +126,7 @@ pub fn title(name: &str) -> String {
     builtin().iter().find(|p| p.name == name).map(|p| p.title.clone()).unwrap_or_else(|| name.to_string())
 }
 
-/// 斜杠命令（`/调查`、`调查`）对着的技能：那个插件的第一个技能
+/// 斜杠命令（`/research`、`research`）对着的技能：那个插件的第一个技能
 pub fn by_command(typed: &str) -> Option<String> {
     let typed = typed.trim().trim_start_matches('/');
     builtin().iter().find(|p| p.command.as_deref().is_some_and(|c| c.trim_start_matches('/') == typed)).and_then(|p| p.skills.first()).map(|s| s.name.clone())
@@ -416,13 +416,14 @@ mod tests {
         assert!(skills[0].title == "写项目技能" && skills[0].description.contains("propose_skill") && skills[0].body.starts_with("# 写项目技能"));
         // 调查（2.0.0 第 16 期）：斜杠命令、先问三题、技能
         let r = all.iter().find(|p| p.name == "research").unwrap();
-        assert_eq!((r.title.as_str(), r.command.as_deref()), ("调查", Some("/调查")));
+        assert_eq!((r.title.as_str(), r.command.as_deref()), ("调查", Some("/research")));
         let a = r.ask_first.as_ref().unwrap();
         assert_eq!((a.questions, a.before.as_slice()), (3, ["web_search".to_string(), "web_fetch".into(), "delegate:search".into(), "delegate:find".into(), "delegate:read".into()].as_slice()));
         assert!(all.iter().filter(|p| p.name != "research").all(|p| p.command.is_none() && p.ask_first.is_none()));
-        assert_eq!(by_command("/调查").as_deref(), Some("research:survey"));
-        assert_eq!(by_command("调查").as_deref(), Some("research:survey"));
-        assert_eq!(by_command("排版"), None);
+        assert_eq!(by_command("/research").as_deref(), Some("research:survey"));
+        assert_eq!(by_command("research").as_deref(), Some("research:survey"));
+        assert_eq!(by_command("调查"), None);
+        assert_eq!(by_command("format"), None);
         let survey = skills.iter().find(|s| s.name == "research:survey").unwrap();
         assert_eq!(survey.title, "深度调研");
         for station in ["## 问", "## 拆", "## 找", "## 读", "## 审", "## 写", "## 留"] {

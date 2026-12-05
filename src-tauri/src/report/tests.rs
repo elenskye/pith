@@ -350,7 +350,7 @@ fn the_trust_list_is_kept_in_the_old_setting_and_ranks_sources() {
     let cn = rows.iter().find(|r| r.producer == "cn_gov_stats").unwrap();
     assert_eq!((cn.tier, cn.default, cn.label.as_str()), (Tier::Low, Tier::Low, "中国政府官方统计"));
     let said = rank_sources(&json!({ "sources": [{ "ref": "W3", "producer": "cn_gov_stats" }, { "ref": "W4", "producer": "intl_org" }] }), &commands::trust_in(&c)).unwrap();
-    assert!(said.starts_with("等级按站主的名单（默认：中国政府官方统计、官方媒体低一级）"), "{said}");
+    assert!(said.starts_with("等级按站主的名单（默认：中国政府官方统计、简体中文媒体是低）"), "{said}");
     assert!(said.find("[W4] 高").unwrap() < said.find("[W3] 低").unwrap(), "高的在前：{said}");
     assert!(rank_sources(&json!({ "sources": [{ "ref": "W3", "producer": "gossip" }] }), &TrustTable::default()).unwrap_err().contains("不认得"));
     // 改一类、改回默认
@@ -373,7 +373,7 @@ fn reports_upgrade_to_0029() {
     crate::db::configure(&c).unwrap();
     crate::db::upgrade(&mut c, &crate::db::MIGRATIONS[..28], None).unwrap();
     let conv = crate::chat::store::create(&c, "旧对话", "pith", &[], None, None, NOW).unwrap();
-    assert_eq!(crate::db::upgrade(&mut c, crate::db::MIGRATIONS, None).unwrap(), 29);
+    assert_eq!(crate::db::upgrade(&mut c, &crate::db::MIGRATIONS[..29], None).unwrap(), 29);
     crate::search::attach_memory(&c).unwrap();
     assert_eq!((count(&c, "reports"), count(&c, "report_versions")), (0, 0));
     let input = json!({ "action": "new", "title": "旧对话的报告", "short": "没有引用的短答。", "blocks": [{ "type": "para", "text": "一段。" }] });

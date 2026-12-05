@@ -156,19 +156,33 @@ const ASK: &str = "你从一篇文献 PDF 第一页的文字里认出它的书�
 规矩：只写第一页上看得到的，认不出的留空，不要猜、不要编；题名照原文（中文不译）；中文作者 lastName 写姓、firstName 写名，机构作者只写 lastName；\
 date 写 2021 或 2021-02-15；publicationTitle 是期刊、文集、会议名；学位论文 university 写学校；abstractNote 抄摘要原文（没有留空）；language 写 zh 或 en。";
 
-/// 对话的默认模型读第一页，抽出条目的信息。交回（信息, 花了多少钱）；抽不出（回的不是 JSON、没有题名）是 None
-pub fn ask_model(model: &dyn Model, meter: &Meter, file_name: &str, first_page: &str, cancel: &AtomicBool) -> Result<(Option<Meta>, f64), String> {
+/// 读第一页记账用的 purpose（知识库导入、文献入库共用；设置 › 用量里叫「导入文献库」）
+pub const PURPOSE: &str = "kb_import";
+
+/// 读第一页的请求（第一页没有字是 None）
+pub fn ask_request(file_name: &str, first_page: &str) -> Option<Request> {
     let text: String = first_page.chars().take(FIRST_PAGE_CHARS).collect();
     if text.trim().is_empty() {
-        return Ok((None, 0.0));
+        return None;
     }
-    let req = Request {
+    Some(Request {
         system: vec![SystemBlock { text: ASK.into(), cache: false }],
         messages: vec![Message::user(format!("文件名：{file_name}\n\n第一页（PDF 里取出的字，可能有页眉页脚、两栏交错）：\n{text}"))],
         max_output_tokens: 1500,
         ..Default::default()
-    };
-    let u = Use { purpose: "导入文献库：读 PDF 第一页", conversation: None };
+    })
+}
+
+/// 这一次最多花多少（按最坏情况：输入多估一成、输出写满）
+pub fn ask_worst_usd(model: &dyn Model, meter: &Meter, req: &Request) -> f64 {
+    let spec = model.spec();
+    crate::gateway::catalog::worst_usd(&meter.row_for(spec, spec.api_model), req.input_estimate(), req.max_output_tokens)
+}
+
+/// 「导入文献库」那一格的模型读第一页，抽出条目的信息。交回（信息, 花了多少钱）；抽不出（回的不是 JSON、没有题名）是 None
+pub fn ask_model(model: &dyn Model, meter: &Meter, file_name: &str, first_page: &str, cancel: &AtomicBool) -> Result<(Option<Meta>, f64), String> {
+    let Some(req) = ask_request(file_name, first_page) else { return Ok((None, 0.0)) };
+    let u = Use { purpose: PURPOSE, conversation: None };
     let (reply, cost) = crate::gateway::meter::send(model, meter, &u, &req, &mut |_| {}, cancel).map_err(|e| e.message)?;
     Ok((meta_of_json(&reply.message.text()), cost))
 }

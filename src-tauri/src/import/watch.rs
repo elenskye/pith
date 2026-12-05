@@ -1,0 +1,154 @@
+//! 盯着的文件夹（2.0.0 第 17 期，`decisions/0070`）：默认不盯，站主在设置里加。
+//!
+//! 不起常驻进程、不加文件监听的依赖：Pith 开着时入库的后台线程每 20 秒看一遍开着的文件夹（只看第一层），启动时先看一遍。
+//! - 只收 `.pdf`；跳过隐藏文件、下到一半的（`.crdownload` `.part` `.download` `.tmp`）、建立时间（取不到用修改时间）早于加进来那一刻的；
+//! - **稳定**才进队列：连着两次看到的大小和修改时间都一样、且修改时间离现在超过 5 秒；进过队列的（路径 + 大小 + 修改时间）不再进，
+//!   从这个文件夹进过、没失败的同一个路径改过了（存了标注）也不再进；
+//! - 文件夹不在了标 `missing`（界面上一个圆点），不报错；回来了自动清掉；
+//! - 只读：不改名、不挪、不删原文件；`~/Zotero` 和它里面的、Pith 自己的数据目录不让加。
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+use super::intake::{self, NewJob};
+use crate::common::err;
+use crate::metadata::Db;
+
+/// 下到一半的文件
+const PARTIAL: [&str; 4] = ["crdownload", "part", "download", "tmp"];
+/// 修改时间离现在至少多久才算下完
+const SETTLE_SECS: i64 = 5;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Watch {
+    pub id: i64,
+    pub path: String,
+    pub enabled: bool,
+    pub missing: bool,
+    pub since: String,
+}
+
+fn watch_of(r: &rusqlite::Row) -> rusqlite::Result<Watch> {
+    Ok(Watch { id: r.get(0)?, path: r.get(1)?, enabled: r.get::<_, i64>(2)? != 0, missing: r.get::<_, i64>(3)? != 0, since: r.get(4)? })
+}
+
+pub fn list(c: &Connection) -> Result<Vec<Watch>, String> {
+    let mut st = c.prepare("SELECT id, path, enabled, missing, since FROM library_watch ORDER BY id").map_err(err)?;
+    st.query_map([], watch_of).map_err(err)?.collect::<Result<_, _>>().map_err(err)
+}
+
+fn get(c: &Connection, id: i64) -> Result<Watch, String> {
+    c.query_row("SELECT id, path, enabled, missing, since FROM library_watch WHERE id = ?1", [id], watch_of).optional().map_err(err)?.ok_or_else(|| "这个文件夹已经不盯了。".to_string())
+}
+
+/// 加一个（文件夹对话框选的）。`since` 是现在：这以前就在里面的不收
+pub fn add(c: &Connection, path: &str, home: &Path, data: &Path, now: &str) -> Result<Watch, String> {
+    let p = Path::new(path.trim());
+    if !p.is_dir() {
+        return Err("这不是一个文件夹。".into());
+    }
+    if let Some(why) = intake::forbidden(p, home, data) {
+        return Err(why);
+    }
+    let real = p.canonicalize().map_err(|e| format!("读不了这个文件夹：{e}"))?.display().to_string();
+    if c.query_row("SELECT 1 FROM library_watch WHERE path = ?1", [&real], |_| Ok(())).optional().map_err(err)?.is_some() {
+        return Err("已经在盯这个文件夹了。".into());
+    }
+    c.execute("INSERT INTO library_watch (path, enabled, missing, since) VALUES (?1, 1, 0, ?2)", params![real, now]).map_err(err)?;
+    get(c, c.last_insert_rowid())
+}
+
+pub fn remove(c: &Connection, id: i64) -> Result<(), String> {
+    c.execute("DELETE FROM library_watch WHERE id = ?1", [id]).map_err(err)?;
+    Ok(())
+}
+
+pub fn set(c: &Connection, id: i64, enabled: bool) -> Result<(), String> {
+    if c.execute("UPDATE library_watch SET enabled = ?2 WHERE id = ?1", params![id, i64::from(enabled)]).map_err(err)? == 0 {
+        return Err("这个文件夹已经不盯了。".into());
+    }
+    Ok(())
+}
+
+/// 这个文件名收不收（只看名字）
+fn wanted(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    !name.starts_with('.') && low.ends_with(".pdf") && !PARTIAL.iter().any(|e| low.ends_with(&format!(".{e}")))
+}
+
+/// 看一遍开着的文件夹：稳定了的新 PDF 进队列。`seen` 是上一遍看到的（路径 → 大小、修改时间），`now` 是 Unix 秒。交回进了几个
+pub fn scan<D: Db>(db: &D, seen: &mut HashMap<String, (u64, String)>, now: i64) -> Result<usize, String> {
+    let watches: Vec<Watch> = db.with(list)?.into_iter().filter(|w| w.enabled).collect();
+    let stamp = crate::text::iso_from_unix(now, 0);
+    let settled = crate::text::iso_from_unix(now - SETTLE_SECS, 0);
+    let mut added = 0;
+    let mut still = HashMap::new();
+    for w in watches {
+        let dir = Path::new(&w.path);
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            if !w.missing {
+                db.with(|c| c.execute("UPDATE library_watch SET missing = 1, last_scan = ?2 WHERE id = ?1", params![w.id, stamp]).map(|_| ()).map_err(err))?;
+            }
+            continue;
+        };
+        // 第一层的 PDF：现在的大小、修改时间
+        let mut files = Vec::new();
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !wanted(&name) {
+                continue;
+            }
+            let Ok(meta) = e.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let Ok(modified) = meta.modified() else { continue };
+            let mtime = intake::time_iso(modified);
+            let born = intake::time_iso(meta.created().unwrap_or(modified));
+            if born < w.since {
+                continue;
+            }
+            files.push((e.path(), meta.len(), mtime));
+        }
+        files.sort();
+        let mut jobs = Vec::new();
+        for (path, size, mtime) in files {
+            let key = path.display().to_string();
+            let stable = seen.get(&key).is_some_and(|(s, m)| *s == size && *m == mtime) && mtime <= settled;
+            still.insert(key.clone(), (size, mtime.clone()));
+            if stable {
+                jobs.push((key, size, mtime));
+            }
+        }
+        added += db.with(|c| {
+            let tx = crate::common::Tx::begin(c)?;
+            let mut n = 0;
+            for (key, size, mtime) in &jobs {
+                // 进过的不再进：同样大小、修改时间的；这个文件夹里同一个路径进过、没失败（或收起了）的，改过也不再进（PDF 里存了个标注）
+                let known: bool = tx
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM import_queue WHERE source = ?1 AND ((file_size = ?2 AND file_mtime = ?3)
+                           OR (watch_id = ?4 AND (status <> 'failed' OR COALESCE(json_extract(found, '$.dismissed'), 0) = 1))))",
+                        params![key, *size as i64, mtime, w.id],
+                        |r| r.get(0),
+                    )
+                    .map_err(err)?;
+                if known {
+                    continue;
+                }
+                let label = Path::new(key).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                intake::enqueue(&tx, NewJob { kind: "pdf".into(), source: key.clone(), label, watch_id: Some(w.id), file_size: Some(*size as i64), file_mtime: Some(mtime.clone()), ..Default::default() }, &stamp)?;
+                n += 1;
+            }
+            tx.execute("UPDATE library_watch SET missing = 0, last_scan = ?2 WHERE id = ?1", params![w.id, stamp]).map_err(err)?;
+            tx.commit()?;
+            Ok(n)
+        })?;
+    }
+    *seen = still;
+    Ok(added)
+}

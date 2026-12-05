@@ -1,9 +1,9 @@
-// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），十二页：角色、项目（2.0.0）、旧流程（第 15 期以前叫「技能」）、Agent（2.0.0 第 15 期：说明书，含第 14 期的权限表）、知识库与检索、API 接口、模型预设、用量与费用、Word 与引文、导入、数据、外观
+// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），十二页：角色、项目（2.0.0）、旧流程（第 15 期以前叫「技能」）、Agent（2.0.0 第 15 期：说明书，含第 14 期的权限表）、知识库与检索、API 接口、模型预设、用量与费用、Word 与引文、文献库（第 17 期以前叫「导入」）、数据、外观
 // （1.3.4 把「模型与费用」分成三页，decisions/0051）。
 // 原来八页的内容（SettingsPage 的各块）分进这几页；角色、外观、知识库的管理是 1.0.2 新的，导入 1.0.3 从文献库挪过来。
 import { useEffect, useRef, useState } from "react";
 import { Avatar, ROLE_AVATARS } from "@/shared/marks";
-import { FileX, Lock, X } from "lucide-react";
+import { X } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Role } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
@@ -11,7 +11,7 @@ import { PALETTES, paletteVars, useLook, type ThemePref } from "@/shared/theme";
 import { useNav, roleTone, SET_PAGES, type SetSection } from "@/app/nav";
 import { branch, labelDelay } from "@/app/branch";
 import { SettingsPage, type SettingsSection } from "@/settings/SettingsPage";
-import { ImportPage } from "@/import/ImportPage";
+import { LibrarySettings } from "@/settings/LibrarySettings";
 import { ApiSettings } from "@/settings/ApiSettings";
 import { PresetSettings } from "@/settings/PresetSettings";
 import { ProjectSettings } from "@/settings/ProjectSettings";
@@ -26,7 +26,7 @@ import { warmWater } from "@/app/water";
 const BLOCKS: Partial<Record<SetSection, [SettingsSection, string][]>> = {
   skills: [["concept", "概念研究"], ["format", "排版"]],
   word: [["word", ""]],
-  data: [["general", ""], ["backup", "备份与导出"], ["library", "联网补全"]],
+  data: [["general", ""], ["backup", "备份与导出"]],
 };
 const PAGES = SET_PAGES.map(([id, name]) => ({ id, name, blocks: BLOCKS[id] }));
 
@@ -84,7 +84,7 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
           {page.id === "keys" && <ApiSettings />}
           {page.id === "presets" && <PresetSettings />}
           {page.id === "usage" && <UsageSettings />}
-          {page.id === "import" && <ImportPage onDone={() => nav.go("lib")} />}
+          {page.id === "import" && <LibrarySettings onDone={() => nav.go("lib")} />}
           {page.blocks?.map(([s, title]) => (
             <section key={s} className="set-block">
               {title && <h3 className="set-block-title">{title}</h3>}
@@ -288,8 +288,6 @@ function KnowledgeBases() {
       </button>
       <p className="set-h3">检索</p>
       <SearchIndex />
-      <p className="set-h3">文献库 PDF</p>
-      <PdfIndex />
     </>
   );
 }
@@ -362,71 +360,6 @@ function Appearance() {
         ))}
       </div>
     </>
-  );
-}
-
-/** 文献库的 PDF（1.2.0）：后台一页页读出字（扫描页本机识别），文献库搜索、对话都能找到 PDF 里的字。能暂停 */
-function PdfIndex() {
-  const ui = useUi();
-  const q = useQuery({
-    queryKey: ["pdfIndex"],
-    queryFn: api.pdfIndexStatus,
-    refetchInterval: (x) => {
-      const d = x.state.data;
-      return d && !d.paused && d.done + d.locked + d.failed < d.files ? 1500 : 15000;
-    },
-  });
-  const st = q.data;
-  if (!st) return null;
-  const finished = st.done + st.locked + st.failed;
-  const pct = st.files ? Math.round((finished / st.files) * 100) : 100;
-  const running = !st.paused && finished < st.files;
-  const toggle = async () => {
-    try {
-      q.refetch();
-      await api.pdfIndexPause(!st.paused);
-      void q.refetch();
-    } catch (e) {
-      ui.notify(String(e), "error");
-    }
-  };
-  const cur = st.current;
-  return (
-    <div className="kb-index">
-      <div className="kb-index-row">
-        <span className="num">
-          {st.done.toLocaleString()} / {st.files.toLocaleString()} 份 · {st.pages.toLocaleString()} 页
-        </span>
-        {st.ocrPages > 0 && <span className="num">识别 {st.ocrPages.toLocaleString()} 页</span>}
-        {st.locked > 0 && (
-          <span className="num kb-index-ic" title="要密码">
-            <Lock size={13} /> {st.locked}
-          </span>
-        )}
-        {st.failed > 0 && (
-          <span className="num kb-index-ic" title="打不开">
-            <FileX size={13} /> {st.failed}
-          </span>
-        )}
-      </div>
-      {st.files > 0 && (
-        <span className="kb-index-bar" aria-hidden="true">
-          <i style={{ width: `${pct}%` }} className={running && cur ? "is-run" : ""} />
-        </span>
-      )}
-      {running && cur && (
-        <p className="pdf-index-now">
-          {st.warming ? "准备识别 " : cur.ocr ? "识别 " : "在读 "}
-          <b>{cur.title || "无标题"}</b> <span className="num">{cur.page} / {cur.pages}</span>
-        </p>
-      )}
-      {st.error && <p className="mt-2 text-xs text-destructive">{st.error}</p>}
-      {finished < st.files && (
-        <button className="pith-button pith-sweep mt-4" onClick={toggle}>
-          {st.paused ? "接着读" : "暂停"}
-        </button>
-      )}
-    </div>
   );
 }
 

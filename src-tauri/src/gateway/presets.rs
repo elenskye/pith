@@ -174,6 +174,9 @@ pub fn recommended_presets() -> Vec<Preset> {
 }
 
 pub const TERRA: &str = "terra";
+pub const HAIKU: &str = "haiku";
+/// 「导入文献库」那一格从旧默认「日常」改成「快读 · Haiku」做过了（一次；站主以后改回去不再动）
+const IMPORT_HAIKU_KEY: &str = "model.slots.import_haiku";
 
 /// 默认：都用「日常 · Flash Max」，子代理和联网搜索用「轻快 · Ember」（站主 2026-12-01 定）；「审」用另一家的「英文 · Terra」（站主 2026-12-03 定）
 pub fn recommended_slots() -> BTreeMap<Slot, String> {
@@ -183,6 +186,8 @@ pub fn recommended_slots() -> BTreeMap<Slot, String> {
             let id = match s {
                 Slot::Subagent | Slot::Find | Slot::Web => EMBER,
                 Slot::Review => TERRA,
+                // 读 PDF 第一页认题录：「快读 · Haiku」（站主 12-06 定，`decisions/0070`）
+                Slot::Import => HAIKU,
                 _ => DAILY,
             };
             (s, id.to_string())
@@ -209,6 +214,28 @@ pub fn on_startup(c: &Connection) {
             eprintln!("删不掉旧设置 {k}：{e}");
         }
     }
+    if let Err(e) = import_to_haiku(c) {
+        eprintln!("「导入文献库」改不成快读：{e}");
+    }
+}
+
+/// 「导入文献库」那一格还是旧默认「日常」的，改成「快读 · Haiku」一次（2.0.0 第 17 期，站主 12-06 定）。
+/// 做过记在设置里；站主以后改回去不再动。还没存过「用在哪」的（新装）读的时候直接是推荐的
+fn import_to_haiku(c: &Connection) -> Result<(), String> {
+    if get(c, IMPORT_HAIKU_KEY).is_some() {
+        return Ok(());
+    }
+    let tx = crate::common::Tx::begin(c)?;
+    if let Some(raw) = get(c, SLOTS_KEY) {
+        let mut slots: BTreeMap<String, String> = serde_json::from_str(&raw).unwrap_or_default();
+        let has_haiku = known_ids(c).iter().any(|id| id == HAIKU);
+        if has_haiku && slots.get("import").is_some_and(|v| v == DAILY) {
+            slots.insert("import".into(), HAIKU.into());
+            put(c, SLOTS_KEY, &slots)?;
+        }
+    }
+    crate::metadata::put_setting(c, IMPORT_HAIKU_KEY, Some("1"))?;
+    tx.commit()
 }
 
 /// 存着的「用在哪」：认得的格子照读；2.0.0 第 15 期拿掉的「对话」「编码」两格（`chat`、`coding`）和别的不认得的键跳过，不报错
@@ -481,6 +508,30 @@ mod tests {
         assert_eq!(s.pick_ready(Slot::Subagent, s.pick_of("qwen"), |p| p != Provider::Meta).model.api_model, "qwen4-max");
         // 存下了：再读一样
         assert_eq!(load_in(&c).unwrap(), s);
+    }
+
+    /// 「导入文献库」默认「快读 · Haiku」；还是旧默认「日常」的启动时改一次，站主改回去不再动（`decisions/0070`）
+    #[test]
+    fn the_import_slot_moves_from_daily_to_haiku_once() {
+        let c = db();
+        assert_eq!(recommended_slots()[&Slot::Import], HAIKU);
+        let mut old = recommended_slots();
+        old.insert(Slot::Import, DAILY.into());
+        load_in(&c).unwrap();
+        put(&c, SLOTS_KEY, &old).unwrap();
+        on_startup(&c);
+        assert_eq!(load_in(&c).unwrap().slots[&Slot::Import], HAIKU);
+        set_slot(&c, Slot::Import, DAILY).unwrap();
+        on_startup(&c);
+        assert_eq!(load_in(&c).unwrap().slots[&Slot::Import], DAILY, "做过一次，站主改回去不再动");
+        // 原来选的不是「日常」的不动
+        let c = db();
+        let mut mine = recommended_slots();
+        mine.insert(Slot::Import, "qwen".into());
+        load_in(&c).unwrap();
+        put(&c, SLOTS_KEY, &mine).unwrap();
+        on_startup(&c);
+        assert_eq!(load_in(&c).unwrap().slots[&Slot::Import], "qwen");
     }
 
     #[test]

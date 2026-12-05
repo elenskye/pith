@@ -15,8 +15,9 @@ use crate::common::err;
 use crate::search::DocRef;
 
 const LIMIT: usize = 100;
-/// 不是文献库的数据（界面的设置、补全的记录……），不记
-const SKIP: &[&str] = &["settings", "metadata_lookups", "reader_states"];
+/// 不是文献库的数据（界面的设置、补全的记录……），不记。字段的来源（`field_sources`）也不记：⌘Z 撤字段时它不跟着撤；
+/// 入库的队列、盯着的文件夹是过程数据（2.0.0 第 17 期）
+const SKIP: &[&str] = &["settings", "metadata_lookups", "reader_states", "field_sources", "import_queue", "library_watch"];
 
 struct Step {
     /// 这一步的号（对话里的改库行认它，2.0.0 第 14 期）
@@ -123,7 +124,15 @@ fn apply_checked(c: &Connection, changeset: &[u8]) -> Result<(), String> {
     c.execute_batch("BEGIN").map_err(err)?;
     let mut input: &[u8] = changeset;
     let applied = c.apply_strm(&mut input, None::<fn(&str) -> bool>, |_: ConflictType, _| ConflictAction::SQLITE_CHANGESET_ABORT).map_err(|_| CHANGED.to_string());
-    let checked = applied.and_then(|_| dangling(c)).and_then(|after| if after.is_subset(&before) { Ok(()) } else { Err(CHANGED.to_string()) });
+    // 不记的那几张挂在条目下的（字段的来源、入库的队列）：条目撤没了就跟着清掉，不算悬空
+    let swept = applied.and_then(|_| {
+        c.execute_batch(
+            "DELETE FROM field_sources WHERE item_id NOT IN (SELECT id FROM items);
+             UPDATE import_queue SET item_id = NULL WHERE item_id IS NOT NULL AND item_id NOT IN (SELECT id FROM items);",
+        )
+        .map_err(err)
+    });
+    let checked = swept.and_then(|_| dangling(c)).and_then(|after| if after.is_subset(&before) { Ok(()) } else { Err(CHANGED.to_string()) });
     match checked {
         Ok(()) => c.execute_batch("COMMIT").map_err(err).inspect_err(|_| {
             let _ = c.execute_batch("ROLLBACK");

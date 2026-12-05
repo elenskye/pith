@@ -61,6 +61,8 @@ pub struct AppState {
     local: std::sync::Arc<local::LocalModels>,
     /// 文献库的撤销（这次打开期间，`edit::undo`）
     history: Mutex<edit::undo::History>,
+    /// 文献入库的后台（2.0.0 第 17 期，`import::intake`）
+    intake: import::intake::Runtime,
 }
 
 /// 搜索索引是派生数据：挂不上或重建失败都不挡启动，搜索时再报错
@@ -106,7 +108,7 @@ impl AppState {
             }
             Ok(conn)
         });
-        Self { paths, db: Mutex::new(opened), epoch: AtomicU64::new(0), lookups: metadata::Queue::default(), local: std::sync::Arc::new(local::LocalModels::detect()), history: Mutex::default() }
+        Self { paths, db: Mutex::new(opened), epoch: AtomicU64::new(0), lookups: metadata::Queue::default(), local: std::sync::Arc::new(local::LocalModels::detect()), history: Mutex::default(), intake: import::intake::Runtime::default() }
     }
 
     fn with_db<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T, String>) -> Result<T, String> {
@@ -129,6 +131,7 @@ impl AppState {
     /// 否则退出后的内容可能还在 -wal 文件里，只拷走 library.db 会丢数据（正式版实测发现）。
     fn close(&self) {
         self.lookups.cancel();
+        self.intake.stop();
         if let Ok(c) = self.db.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             let _ = c.execute_batch("PRAGMA search.wal_checkpoint(TRUNCATE);");
@@ -365,7 +368,8 @@ fn items_create(state: State<AppState>, item_type: String, collection_id: Option
 
 #[tauri::command(async)]
 fn items_update(app: tauri::AppHandle, state: State<AppState>, id: i64, patch: edit::ItemPatch) -> Result<(), String> {
-    undoable(&state, "改条目", |c| Ok(((), edit::item_update(c, id, &patch)?)))?;
+    // 站主在界面上改的：字段记 user（入库、补全不再换掉，`decisions/0070`）
+    undoable(&state, "改条目", |c| Ok(((), edit::item_update_by(c, id, &patch, &edit::By::user())?)))?;
     // 填了 / 改了 DOI、ISBN（或 extra 里的「DOI: …」）：打开了自动补全就去查（标识没变的不会重复查）
     let touched = patch.fields.iter().any(|(k, v)| ["DOI", "ISBN", "extra"].contains(&k.as_str()) && !v.trim().is_empty());
     if touched && state.with_db(|c| Ok(metadata::auto_allowed(c)))? {
@@ -376,7 +380,7 @@ fn items_update(app: tauri::AppHandle, state: State<AppState>, id: i64, patch: e
 
 #[tauri::command(async)]
 fn items_set_field(state: State<AppState>, ids: Vec<i64>, field: String, value: String) -> Result<(), String> {
-    undoable(&state, "批量改", |c| Ok(((), edit::items_set_field(c, &ids, &field, &value)?)))
+    undoable(&state, "批量改", |c| Ok(((), edit::items_set_field_by(c, &ids, &field, &value, &edit::By::user())?)))
 }
 
 #[tauri::command(async)]
@@ -960,6 +964,8 @@ pub fn run() {
             kb::index::manage(app);
             // 1.2.0：后台把文献库里的 PDF 一页页读出字（扫描页本机识别）
             pdf::manage(app);
+            // 2.0.0 第 17 期：文献入库的后台（队列、盯着的文件夹）
+            import::intake::start(app.handle());
             word::start_service(app.handle());
             // 关窗口不退出：「退出」换成自己的，有回答在跑先问（2.0.0 第 7 期）
             app.set_menu(window::menu(app.handle())?)?;
@@ -969,6 +975,17 @@ pub fn run() {
         .on_window_event(window::handle_window)
         .invoke_handler(tauri::generate_handler![
             app_info,
+            import::commands::intake_add,
+            import::commands::intake_upload,
+            import::commands::intake_list,
+            import::commands::intake_retry,
+            import::commands::intake_dismiss,
+            import::commands::intake_card,
+            import::commands::intake_answer,
+            import::commands::watch_list,
+            import::commands::watch_add,
+            import::commands::watch_remove,
+            import::commands::watch_set,
             pdf::pdf_index_status,
             pdf::pdf_index_pause,
             snapshot::app_snapshot,

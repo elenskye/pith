@@ -332,7 +332,7 @@ pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Co
     let env = project.as_ref().map(|p| env.map(str::to_string).unwrap_or_else(|| crate::project::context::env_note(p)));
     let typed = command.map(str::trim).map(|c| c.trim_start_matches('/')).filter(|c| !c.is_empty());
     let command = typed.filter(|c| crate::project::context::COMMANDS.contains(c));
-    // 插件的斜杠命令（`/调查` → `research:survey`，2.0.0 第 16 期）
+    // 插件的斜杠命令（`/research` → `research:survey`，2.0.0 第 16 期）
     let by_command = typed.and_then(crate::plugins::by_command);
     let typed = by_command.as_deref().or(typed);
     let mut note = command.and_then(|cmd| crate::project::context::command_note(cmd, project.as_ref(), &crate::project::init::Templates::builtin(), &crate::project::default_home(c, data)));

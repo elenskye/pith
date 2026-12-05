@@ -1,4 +1,4 @@
-// 输入框：/ 点名技能或用命令（/init 起项目，2.0.0；/调查 读进深度调研的技能，第 16 期），@ 请一个角色或点名以前的对话、调查报告（2.0.0 第 11 期；打字筛），# 选知识库（选了留成小标签）。等回答时字段里是「在想……」。
+// 输入框：/ 点名技能或用命令（/init 起项目，2.0.0；/research 读进深度调研的技能，第 16 期），@ 请一个角色或点名以前的对话、调查报告（2.0.0 第 11 期；打字筛），# 选知识库（选了留成小标签）。等回答时字段里是「在想……」。
 // 项目里的对话：字段里头一个是项目的小标签（文件夹不在了是虚的）。
 // Enter 发送，Shift+Enter 换行。打 / @ # 作为第一个字也会弹出对应的单子。
 // 单子放在 body 上，和别的弹出层同一套定位（useAnchoredPop）：首页往下开、对话里往上开，放不下就翻过去，高出来的自己滚。
@@ -37,10 +37,10 @@ const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string }[] =
   { id: "organize", cmd: "/organize", name: "整理暂存箱", text: "整理暂存箱" },
 ];
 
-/** `/` 单子的技能：/调查 读进技能 research:survey（深度调研，0069 §1，技能文件里不再列它）；/概念、/排版 跑原来的流程 */
+/** `/` 单子的技能：/research 读进技能 research:survey（深度调研，0069 §1，技能文件里不再列它）；/concept、/format 跑原来的流程 */
 const SURVEY = "research:survey";
 type Head = { key: string; cmd: string; name: string; skill: SkillId | null; command: ChatCommand | null };
-const HEADS: Head[] = [{ key: SURVEY, cmd: "/调查", name: "深度调研", skill: null, command: SURVEY }, ...SKILLS.map((s) => ({ key: s.id, cmd: s.cmd, name: s.name, skill: s.id, command: null }))];
+const HEADS: Head[] = [{ key: SURVEY, cmd: "/research", name: "深度调研", skill: null, command: SURVEY }, ...SKILLS.map((s) => ({ key: s.id, cmd: s.cmd, name: s.name, skill: s.id, command: null }))];
 
 type Menu = "/" | "@" | "#" | null;
 
@@ -207,9 +207,9 @@ export function Composer({
     let t = text.trim();
     if (busy || (!t && !skill && !command)) return;
     const was = { text, skill, role, command, refs };
-    // 贴进来的「/调查 问题」：当成选了 /调查
+    // 贴进来的「/research 问题」：当成选了 /research
     let cmd = command;
-    const typed = !skill && !command && allowSkill ? /^\/调查\s*/.exec(t) : null;
+    const typed = !skill && !command && allowSkill ? /^\/research(\s+|$)/.exec(t) : null;
     if (typed) {
       cmd = SURVEY;
       t = t.slice(typed[0].length).trim();

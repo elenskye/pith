@@ -156,9 +156,9 @@ fn a_survey_asks_first_then_writes_reviews_and_revises_the_report() {
     let env = Surveyed { inner: chat_env(&state, &conv, &cancel), answer: Some(three()), searched: Mutex::default(), asked: Mutex::new(0) };
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
     let model = MockModel::with_brain(spec, harness::brain::brain());
-    let (o, body) = answer(&state, &env, &conv, "这几年青年失业率到底怎么算的", Some("/调查"), &model);
+    let (o, body) = answer(&state, &env, &conv, "这几年青年失业率到底怎么算的", Some("/research"), &model);
     assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
-    // 「/调查」读进了技能：站主这一句前面是技能全文，命令记成技能名
+    // 「/research」读进了技能：站主这一句前面是技能全文，命令记成技能名
     let you = state.with_db(|c| store::get(c, &conv)).unwrap().messages.into_iter().find(|m| m.author == "you").unwrap();
     assert_eq!(you.body["command"], "research:survey");
     assert!(you.body["sent"].as_str().unwrap().contains("（站主用了 /research:survey：这一回先照下面这份技能做。）"));
@@ -273,7 +273,7 @@ fn searching_waits_for_three_answered_questions() {
     // 一整回：问不了站主（App 外面）就停在卡上，不开搜
     let (dir2, state2, conv2) = fixture("survey-gate-run");
     let env2 = Surveyed { inner: chat_env(&state2, &conv2, &cancel), answer: None, searched: Mutex::default(), asked: Mutex::new(0) };
-    let (o, _) = answer(&state2, &env2, &conv2, "青年失业率怎么算", Some("/调查"), &model);
+    let (o, _) = answer(&state2, &env2, &conv2, "青年失业率怎么算", Some("/research"), &model);
     assert_eq!(*env2.asked.lock().unwrap(), 1);
     assert!(results_of(&o, "delegate").is_empty() && env2.searched.lock().unwrap().is_empty());
     assert!(o.text.contains("问不了站主"), "{}", o.text);
@@ -305,7 +305,7 @@ fn no_spend_card_before_the_questions() {
         }
     });
     let model = MockModel::with_brain(spec, brain);
-    let (o, _) = answer(&state, &env, &conv, "青年失业率怎么算", Some("/调查"), &model);
+    let (o, _) = answer(&state, &env, &conv, "青年失业率怎么算", Some("/research"), &model);
     let searched = results_of(&o, "web_search");
     assert!(searched[0].1 && searched[0].0.starts_with("先用 ASK 卡"), "{searched:?}");
     assert!(searched[1].0.contains("测试里不联网"), "{searched:?}");

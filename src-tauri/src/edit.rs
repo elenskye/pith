@@ -187,8 +187,62 @@ fn set_creators(c: &Connection, id: i64, creators: &[CreatorInput]) -> Result<()
     Ok(())
 }
 
-fn set_field(c: &Connection, id: i64, f: &mut BTreeMap<String, String>, name: &str, value: &str) -> Result<(), String> {
+// ---------------- 字段从哪来（2.0.0 第 17 期，`decisions/0070`） ----------------
+
+/// 字段的来源：`user`（站主在界面上改的）、`file`（PDF 属性）、`lookup`（联网查到的）、`model`（模型读第一页）、`import`（Zotero、文件导入）。
+/// 只在写字段的这一处（`set_field`、作者整组）记；`by` 是 None 的写法（以前的调用方）不动 `field_sources`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct By {
+    pub source: &'static str,
+    /// lookup：doi.org / crossref / arxiv / openlibrary；model：模型名
+    pub detail: Option<String>,
+}
+
+impl By {
+    pub const USER: &'static str = "user";
+    pub const FILE: &'static str = "file";
+    pub const LOOKUP: &'static str = "lookup";
+    pub const MODEL: &'static str = "model";
+    pub const IMPORT: &'static str = "import";
+
+    pub fn user() -> By {
+        By { source: Self::USER, detail: None }
+    }
+    pub fn of(source: &'static str, detail: Option<&str>) -> By {
+        By { source, detail: detail.map(str::to_string) }
+    }
+}
+
+/// 作者整组在 `field_sources` 里的键
+pub const CREATORS: &str = "creators";
+
+/// 记下（或清掉）一个字段的来源
+pub fn set_source(c: &Connection, id: i64, field: &str, by: &By, present: bool, now: &str) -> Result<(), String> {
+    if present {
+        c.execute(
+            "INSERT INTO field_sources (item_id, field, source, detail, at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (item_id, field) DO UPDATE SET source = excluded.source, detail = excluded.detail, at = excluded.at",
+            params![id, field, by.source, by.detail, now],
+        )
+    } else {
+        c.execute("DELETE FROM field_sources WHERE item_id = ?1 AND field = ?2", params![id, field])
+    }
+    .map_err(err)?;
+    Ok(())
+}
+
+/// 一条文献每个字段的来源：字段名 → （来源, 细节）
+pub fn sources(c: &Connection, id: i64) -> Result<BTreeMap<String, (String, Option<String>)>, String> {
+    let mut st = c.prepare_cached("SELECT field, source, detail FROM field_sources WHERE item_id = ?1").map_err(err)?;
+    st.query_map([id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))).map_err(err)?.collect::<Result<_, _>>().map_err(err)
+}
+
+fn set_field(c: &Connection, id: i64, f: &mut BTreeMap<String, String>, name: &str, value: &str, by: Option<&By>, now: &str) -> Result<(), String> {
     let v = value.trim();
+    if let Some(b) = by {
+        // 站主清空的也记着（`user`）：入库、补全不再把它填回来；别的来源清空的不再记
+        set_source(c, id, name, b, !v.is_empty() || b.source == By::USER, now)?;
+    }
     if v.is_empty() {
         c.execute("DELETE FROM item_fields WHERE item_id = ?1 AND field = ?2", params![id, name]).map_err(err)?;
         f.remove(name);
@@ -204,8 +258,8 @@ fn set_field(c: &Connection, id: i64, f: &mut BTreeMap<String, String>, name: &s
     Ok(())
 }
 
-/// 改一条文献（在调用方的事务里）。
-fn apply_patch(c: &Connection, id: i64, patch: &ItemPatch, now: &str) -> Result<(), String> {
+/// 改一条文献（在调用方的事务里）。`by` 给了就照它记每个写到的字段的来源
+fn apply_patch(c: &Connection, id: i64, patch: &ItemPatch, now: &str, by: Option<&By>) -> Result<(), String> {
     let old_type: String =
         c.query_row("SELECT item_type FROM items WHERE id = ?1", [id], |r| r.get(0)).optional().map_err(err)?.ok_or("找不到这条文献，可能已被删除")?;
     let mut f = fields::load(c, id)?;
@@ -218,8 +272,12 @@ fn apply_patch(c: &Connection, id: i64, patch: &ItemPatch, now: &str) -> Result<
             && !f.contains_key(new_cf)
             && let Some(v) = f.get(old_cf).cloned()
         {
-            set_field(c, id, &mut f, old_cf, "")?;
-            set_field(c, id, &mut f, new_cf, &v)?;
+            // 挪过去的不算清空：旧字段的来源去掉，新字段照 `by` 记
+            set_field(c, id, &mut f, old_cf, "", None, now)?;
+            if let Some(b) = by {
+                set_source(c, id, old_cf, b, false, now)?;
+            }
+            set_field(c, id, &mut f, new_cf, &v, by, now)?;
         }
         c.execute("UPDATE items SET item_type = ?1 WHERE id = ?2", params![new_type, id]).map_err(err)?;
         ty = new_type.to_string();
@@ -235,23 +293,46 @@ fn apply_patch(c: &Connection, id: i64, patch: &ItemPatch, now: &str) -> Result<
             }
         };
         let real = real.to_string();
-        set_field(c, id, &mut f, &real, value)?;
+        set_field(c, id, &mut f, &real, value, by, now)?;
     }
     if let Some(cr) = &patch.creators {
         set_creators(c, id, cr)?;
+        if let Some(b) = by {
+            let any: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM creators WHERE item_id = ?1)", [id], |r| r.get(0)).map_err(err)?;
+            set_source(c, id, CREATORS, b, any || b.source == By::USER, now)?;
+        }
     }
     fields::refresh_columns(c, id, now)
 }
 
 pub fn item_update(c: &Connection, id: i64, patch: &ItemPatch) -> Result<Vec<DocRef>, String> {
+    item_update_from(c, id, patch, None)
+}
+
+/// 同上，记下写到的字段从哪来（`field_sources`）
+pub fn item_update_by(c: &Connection, id: i64, patch: &ItemPatch, by: &By) -> Result<Vec<DocRef>, String> {
+    item_update_from(c, id, patch, Some(by))
+}
+
+fn item_update_from(c: &Connection, id: i64, patch: &ItemPatch, by: Option<&By>) -> Result<Vec<DocRef>, String> {
     let tx = Tx::begin(c)?;
-    apply_patch(&tx, id, patch, &text::now_iso())?;
+    apply_patch(&tx, id, patch, &text::now_iso(), by)?;
     tx.commit()?;
     Ok(vec![DocRef::item(id)])
 }
 
 /// 批量：多条文献的同一个字段改成同一个值（`itemType` 改类型；`title` / `date` / `container` 同上）。
+#[cfg(test)]
 pub fn items_set_field(c: &Connection, ids: &[i64], field: &str, value: &str) -> Result<Vec<DocRef>, String> {
+    items_set_field_from(c, ids, field, value, None)
+}
+
+/// 同上，记下来源
+pub fn items_set_field_by(c: &Connection, ids: &[i64], field: &str, value: &str, by: &By) -> Result<Vec<DocRef>, String> {
+    items_set_field_from(c, ids, field, value, Some(by))
+}
+
+fn items_set_field_from(c: &Connection, ids: &[i64], field: &str, value: &str, by: Option<&By>) -> Result<Vec<DocRef>, String> {
     let patch = if field == "itemType" {
         ItemPatch { item_type: Some(value.trim().to_string()), ..Default::default() }
     } else {
@@ -260,7 +341,7 @@ pub fn items_set_field(c: &Connection, ids: &[i64], field: &str, value: &str) ->
     let tx = Tx::begin(c)?;
     let now = text::now_iso();
     for &id in ids {
-        apply_patch(&tx, id, &patch, &now)?;
+        apply_patch(&tx, id, &patch, &now, by)?;
     }
     tx.commit()?;
     Ok(ids.iter().map(|&i| DocRef::item(i)).collect())

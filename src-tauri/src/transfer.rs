@@ -99,7 +99,12 @@ const LABELS: &[(&str, &str)] = &[
     ("chat_tasks", "对话的后台的活"),
     ("reports", "调查报告"),
     ("report_versions", "调查报告的版本"),
+    ("field_sources", "字段的来源"),
+    ("library_watch", "盯着的文件夹"),
 ];
+
+/// 不进整库导出的表（过程数据）：入库的队列（2.0.0 第 17 期）。恢复以后它是空的
+const NOT_EXPORTED: &[&str] = &["import_queue"];
 
 fn label(table: &str) -> String {
     LABELS.iter().find(|(t, _)| *t == table).map_or_else(|| table.to_string(), |(_, l)| l.to_string())
@@ -140,7 +145,8 @@ pub struct Digest {
 
 pub fn table_names(c: &Connection) -> Result<Vec<String>, String> {
     let mut st = c.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map_err(err)?;
-    st.query_map([], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
+    let all: Vec<String> = st.query_map([], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    Ok(all.into_iter().filter(|t| !NOT_EXPORTED.contains(&t.as_str())).collect())
 }
 
 pub fn columns(c: &Connection, table: &str) -> Result<Vec<String>, String> {

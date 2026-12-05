@@ -538,6 +538,39 @@
 .lib-table .c { font-size: 13px; color: var(--color-text-2); }
 .lib-table .c.f { color: var(--color-text-4); }
 .lib-table tr.grp td { padding: 6px 14px; background: var(--color-tint); font-size: 11.5px; color: var(--color-text-3); }
+/* 文献入库（2.0.0 第 17 期）：表格最上面的行，一个圆点 + 名字；拖进来时整页一层淡淡的框 */
+.lib-table tbody tr.intake-row { height: 40px; animation: rise .35s var(--out) both; transition: opacity .45s var(--out), background .2s; }
+.lib-table tbody tr.intake-row.is-fading { opacity: 0; }
+.lib-table tbody tr.intake-row:not(.is-live):hover { background: none; }
+.lib-table tbody tr.intake-row:not(.is-live):hover .ti b { color: var(--color-text-3); }
+.lib-table tbody tr.intake-row.is-live { cursor: pointer; }
+.lib-table tbody tr.intake-row.is-open { background: var(--color-surface); }
+.lib-table tr.intake-row .ti b { font-size: 15px; color: var(--color-text-3); }
+.lib-table tr.intake-row:is(.is-done, .is-you, .is-fail) .ti b { color: var(--color-text); }
+.intake-line { display: flex; min-width: 0; align-items: center; gap: 12px; padding-left: 4px; }
+.intake-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--color-line-2); }
+.intake-row.is-read .intake-dot { background: var(--color-accent); animation: board-pulse 1.2s ease-in-out infinite; }
+.intake-row.is-fill .intake-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--color-accent); animation: board-pulse 1.6s ease-in-out infinite; }
+.intake-row.is-done .intake-dot { background: var(--color-accent); }
+.intake-row.is-you .intake-dot { background: var(--color-gold); }
+.intake-row.is-fail .intake-dot { background: var(--color-second); }
+.intake-row.is-skip .intake-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--color-text-4); }
+.intake-x { flex: none; display: inline-grid; place-items: center; width: 24px; height: 24px; margin-left: auto; border-radius: 50%; color: var(--color-text-4); opacity: 0; transition: opacity .2s, color .2s, background .2s; }
+.intake-row:hover .intake-x, .intake-x:focus-visible { opacity: 1; }
+.intake-x:hover { color: var(--color-text); background: var(--color-tint); }
+.lib-table tbody tr.intake-card { height: auto; border-bottom: 1px solid var(--color-line); }
+.lib-table tbody tr.intake-card:hover { background: none; }
+.lib-table tr.intake-card > td { padding: 4px 10px 14px 30px; }
+.intake-ask { max-width: 760px; }
+.intake-err { padding: 4px 0; font-size: 13px; color: var(--color-second); }
+.lib-drop { position: absolute; z-index: 40; inset: 10px; border: 1.5px dashed color-mix(in srgb, var(--color-accent) 50%, transparent); border-radius: var(--radius-l); background: color-mix(in srgb, var(--color-accent) 5%, transparent); pointer-events: none; animation: lib-drop-in .2s var(--out) both; }
+@keyframes lib-drop-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .lib-table tbody tr.intake-row, .intake-row .intake-dot, .lib-drop { animation: none; } }
+/* 设置 › 文献库：盯着的文件夹 */
+.watch-k { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.watch-miss { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--color-second); }
+.watch-act { align-items: center; }
+.watch-row.is-off .st-v, .watch-row.is-off .watch-k > span { opacity: .5; }
 
 /* ---------- 文献库右边的面板：一条文献的详情、编辑、附件 ---------- */
 .panel-k { font: 700 11.5px/1 var(--font-sans); letter-spacing: .08em; color: var(--color-second); }

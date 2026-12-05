@@ -679,7 +679,7 @@ pub fn rank_sources(input: &Value, trust: &TrustTable) -> Result<String, String>
     let changed = !trust.is_default();
     Ok(format!(
         "等级按站主的名单（{}）。高的排前面；等级低的照样能用，用的时候在正文里说清是谁统计的。\n{}",
-        if changed { "站主改过默认的等级" } else { "默认：中国政府官方统计、官方媒体低一级" },
+        if changed { "站主改过默认的等级" } else { "默认：中国政府官方统计、简体中文媒体是低" },
         rows.into_iter().map(|(_, l)| l).collect::<Vec<_>>().join("\n")
     ))
 }

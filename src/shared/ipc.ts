@@ -765,7 +765,7 @@ export type ResearchProducerKind =
   | "industry_report"
   | "commercial_media"
   | "cn_gov_stats"
-  | "cn_state_media"
+  | "cn_media"
   | "self_media"
   | "unknown";
 /** 模型的单价（美元 / 百万 token）和搜索的单价 */
@@ -1690,6 +1690,24 @@ export type PdfIndexStatus = {
   current: { title: string; page: number; pages: number; ocr: boolean } | null;
 };
 
+/** 文献入库（2.0.0 第 17 期，decisions/0070）：队列里的一行。queued / reading 在认，completing 在补（断网的也是它），needs_you 要你看，done 好了，failed 出错，skipped 同一份文件 */
+export type IntakeStatus = "queued" | "reading" | "completing" | "needs_you" | "done" | "failed" | "skipped";
+/** label 是文件名或标识；认出了题名 title 就有；itemId：入了库的、或 skipped 指已有那条；error 一句中文；nextTry：断网、限流时什么时候再试 */
+export type IntakeRow = {
+  uid: string;
+  label: string;
+  kind: string;
+  status: IntakeStatus;
+  reason: "duplicate" | "unrecognized" | "spend" | "same_file" | null;
+  error: string | null;
+  itemId: number | null;
+  title: string | null;
+  updatedAt: string;
+  nextTry: string | null;
+};
+/** 盯着的文件夹：missing 是文件夹不在了；since 是加进来的时间（只收这以后新建的） */
+export type WatchFolder = { id: number; path: string; enabled: boolean; missing: boolean; since: string };
+
 export type KbIndexStatus = { total: number; done: number; running: boolean; error: string | null; model: string | null; issue: string | null; materials: number };
 
 export const api = {
@@ -1861,6 +1879,23 @@ export const api = {
   trashDelete: (targets: Target[]) => invoke<DeleteReport>("trash_delete", { targets }),
   trashEmpty: () => invoke<DeleteReport>("trash_empty"),
   searchRebuild: () => invoke<number>("search_rebuild"),
+  // 文献入库（2.0.0 第 17 期）：入口只往队列写一行，后台一步步做；进度听 `intake-changed`
+  /** 文件对话框选的、贴的标识（DOI / ISBN / arXiv / 网址）或 BibTeX / RIS 原文 */
+  intakeAdd: (input: { paths?: string[]; text?: string }) => invoke<IntakeRow[]>("intake_add", input),
+  /** 拖进来的文件：字节走原始字节 IPC，名字放头里 */
+  intakeUpload: (name: string, bytes: Uint8Array) => invoke<IntakeRow>("intake_upload", bytes, { headers: { "x-name": encodeURIComponent(name) } }),
+  /** 没做完的、要你看的、失败的，加最近 10 秒内做完的 */
+  intakeList: () => invoke<IntakeRow[]>("intake_list"),
+  intakeRetry: (uid: string) => invoke<IntakeRow>("intake_retry", { uid }),
+  /** 只能收起 failed / skipped / needs_you 的 */
+  intakeDismiss: (uid: string) => invoke<null>("intake_dismiss", { uid }),
+  /** needs_you 那一行的卡（kind change，ChangePanel 画） */
+  intakeCard: (uid: string) => invoke<AskCard>("intake_card", { uid }),
+  intakeAnswer: (uid: string, answer: ChangeAnswer | AskAnswer) => invoke<IntakeRow>("intake_answer", { uid, answer }),
+  watchList: () => invoke<WatchFolder[]>("watch_list"),
+  watchAdd: (path: string) => invoke<WatchFolder>("watch_add", { path }),
+  watchRemove: (id: number) => invoke<null>("watch_remove", { id }),
+  watchSet: (id: number, enabled: boolean) => invoke<null>("watch_set", { id, enabled }),
   metadataSettingsGet: () => invoke<MetadataSettings>("metadata_settings_get"),
   metadataSettingsSet: (patch: MetadataSettingsPatch) => invoke<MetadataSettings>("metadata_settings_set", { patch }),
   metadataStatus: () => invoke<LookupProgress>("metadata_status"),
@@ -2043,6 +2078,11 @@ export const api = {
   /** 系统的选择文件夹对话框；取消返回 null */
   pickFolder: async (title: string, defaultPath?: string) => (await open({ directory: true, multiple: false, title, defaultPath })) as string | null,
   /** 任意文件（添加附件用） */
+  /** 入库的文件（PDF、BibTeX、RIS，可多选；2.0.0 第 17 期） */
+  pickIntakeFiles: async () => {
+    const r = await open({ directory: false, multiple: true, title: "入库的文件", filters: [{ name: "PDF、BibTeX、RIS", extensions: ["pdf", "bib", "ris"] }] });
+    return r === null ? [] : Array.isArray(r) ? r : [r];
+  },
   pickAnyFile: async (title: string) => (await open({ directory: false, multiple: false, title })) as string | null,
   pickFile: async (title: string) =>
     (await open({ directory: false, multiple: false, title, filters: [{ name: "文献数据（BibTeX、RIS、CSL JSON）", extensions: ["bib", "bibtex", "ris", "json"] }] })) as string | null,

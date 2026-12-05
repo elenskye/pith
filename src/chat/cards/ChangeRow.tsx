@@ -5,7 +5,7 @@
 // 撤了以后照文献库的 ⌘Z 刷新全部查询（文献库、知识库那边看得到）。
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { BookOpen, FolderInput, FolderPlus, Leaf, Merge, PencilLine, SlidersHorizontal, Sprout, Tag, Trash2, Undo2, type LucideIcon } from "lucide-react";
+import { BookOpen, FolderInput, FolderPlus, Leaf, Merge, PencilLine, SlidersHorizontal, Sprout, Tag, Trash2, Undo2, WandSparkles, type LucideIcon } from "lucide-react";
 import { api, type ChatChange } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
 
@@ -15,6 +15,7 @@ const ICON: Record<string, LucideIcon> = {
   library_collect: FolderPlus,
   library_merge: Merge,
   library_trash: Trash2,
+  library_complete: WandSparkles,
   kb_add: Sprout,
   kb_place: FolderInput,
   kb_stage: Leaf,

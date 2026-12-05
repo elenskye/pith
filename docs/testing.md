@@ -32,7 +32,8 @@ pnpm check
 | 「分几步」「清单」 | `update_plan` 列三项（`?mock` 四项）→ 一项项查 → 交付 → 全勾上（`plan_turn` / `planReply`） |
 | `@` 一段以前的对话再问 | `conversation_read(uid)` → 回答引那段的原话（`ref_turn` / `refReply`） |
 | 「请编辑看看……」（话里写角色名，最多请两个） | 照话里的先后 `ask_role` → 被请的各答一条（开发版：「我是编辑……」）→ 接着答；第 3 个被拒（`guest_turn` / `guestReply`） |
-| `/调查`（或读进 `research:survey` 技能）；有报告后追问「和日本比」这类（话里有比、补、加） | `ask_user` 三题 → `update_plan` → `delegate find` + `delegate search` → 两次 `calculate`（C1、C2）→ `report_write new`（第 1 版）→ `delegate review`（带 `report`，挑 〔b3〕）→ `report_write edit` 改那一段（第 2 版）；追问：`report_read` → `report_write edit` 加一节和一张对照图（第 3 版）；跳过卡、问不了站主各收一句（`survey_turn`） |
+| `/research`（或读进 `research:survey` 技能）；有报告后追问「和日本比」这类（话里有比、补、加） | `ask_user` 三题 → `update_plan` → `delegate find` + `delegate search` → 两次 `calculate`（C1、C2）→ `report_write new`（第 1 版）→ `delegate review`（带 `report`，挑 〔b3〕）→ `report_write edit` 改那一段（第 2 版）；追问：`report_read` → `report_write edit` 加一节和一张对照图（第 3 版）；跳过卡、问不了站主各收一句（`survey_turn`） |
+| 「补全」（工具箱里有 `library_complete`） | `library_complete`（不写条目号 = 最近入库的那一批）→ 照它交回的说一句；默认能撤的直接做、回答里留一行，设成「先问」出改库卡（`complete_turn`；`?mock` 照着出一张改库卡） |
 | 压缩（系统提示里有「把较早的对话压缩成一份交接摘要」） | 开发版写固定的四段摘要；`?mock` 里两回以后小环的「压缩」能点，摘要也是固定的；「重答」、点笔改字都走 `chat_retry`，模拟出新的一版 |
 
 ## 各模块测什么
@@ -46,6 +47,7 @@ pnpm check
 | 搜索 | `search/tests.rs` | 中文二元组、西文前缀、子笔记命中父文献、FTS 特殊字符、索引跟着改动更新 |
 | 阅读 | `reader/tests.rs`、`reader/find.rs`、`protocol.rs`、`src/reader/marks.test.ts` | 矩形合并、排序键与位置 JSON 与 Zotero 逐字符一致；七种标注的位置、挪、改字；导出带标注的副本（引擎读回每页的标注）；查找只现做对得上的扫描页；库里的标注和引擎的 `AppMark` 互换；协议的 Range、拒绝路径穿越 |
 | PDF | `pdf/tests.rs`、`gateway/images.rs` | engine-pdf `samples` 的样本（文字、两栏、文字 / 扫描 / 空白混排、页标签、加密）：每页的字、换页符、页标签、扫描页按上限识别；Mathpix 模拟不记账、过月上限不发；引擎共用账本只算 Pith 自己的行；后台一页页读、能接着读、暂停；`search.db` 删了从 `pdf-text.db` 重建；种进知识库（块不跨页、记附件和物理页码、章照目录）；一段在它那一页找得到框；页图只给能看图的模型、一次请求最多带最近 16 张 |
+| 文献入库、补全 | `import/intake_tests.rs`、`import/complete.rs`、`import/commands.rs`、`chat/tests_intake.rs` | 录好的合成响应、模拟模型、代码生成的 PDF：同一份 PDF 两次只进一条；没 DOI 的扫描件靠模型读第一页（来源记 `model`）；arXiv 号、只有题名（Crossref）各补出 DOI；站主改的字段入库不换、补全不提；断网先入库、回头只填空的；花钱过门槛进 needs_you、不读；重复的并进只剩一条、PDF 挂上，全不勾另起一条；失败看得见、能重试；重开从卡住的那一步接着来；BibTeX 三条三行；不收的类型跳过、`~/Zotero` 和数据目录不让收也不让盯；盯文件夹（下到一半、隐藏、加进来以前就有的不收，稳定了收一次，不在了标 missing，原文件逐字节不变）；导出带 `field_sources`、`library_watch`，不带 `import_queue`；补全走改库卡、照来源记 `field_sources`、作者名和刊名缩写的规矩；模拟模型「补全」走一遍 |
 | 联网补全 | `metadata/tests.rs` | 认 DOI / ISBN、Crossref / Open Library 换成 Zotero 字段、只填空字段、待确认 / 撤销、后台队列 |
 | 模型网关、预设 | `gateway/tests.rs`、`gateway/presets.rs` | 各接口的编码和流、页图的三家编码；第一次读填好推荐的；改模型和预设；角色的预设、最便宜的搜索模型；「工」「审」两格；旧设置里「对话」「编码」两格读进来跳过；角色在用的预设删不掉；对话的覆盖、`@` 和 `ask_role` 各用自己的、改角色的预设只影响没换过的（`chat/tests_handbook.rs`，第 15 期） |
 | Agent 循环 | `harness/tests.rs` | 查了再答、transcript 留着；只读工具并行且顺序不变；轮数上限给最后一轮、打转先提醒再收尾、拒答 / 停 / 出错各有一句；子代理用强的模型、每回有上限；知识库和联网工具；ASK：等着时不发请求、答了同一回接着写且前面的请求原样、点停卡片留着、发新消息收卡、一回最多 5 次、子代理不能问；「工」「审」不能问、不能再派、不能花钱；过半没动手和快到上限各提醒一次 |
@@ -93,6 +95,8 @@ pnpm check
 | `real_concept_run`、`import_concept_runs` | 见下 | 概念研究真实验收（`0025`）；把研究导进另一个数据目录 |
 | `real_thesis_digest`、`real_agent_extract`、`real_agent_plan`、`real_agent_reapply`、`real_ruleset_spec` | 见下 | 排版 Agent 的真模型验收和不花钱的复查（`0018`、`0019`、`0021`） |
 | `real_chat_acceptance`、`real_pdf_acceptance`、`real_kb_acceptance`（`chat/acceptance.rs`） | 见下 | 1.1.0、1.2.0、1.3.0 的真实验收（`0040`、`0043`、`0046`） |
+| `real_survey_acceptance`（`chat/acceptance_survey.rs`） | `PITH_API_KEY_FILE`、`PITH_ACCEPT_DIR`，命令在注释里 | 2.0.0 第 16 期深度调研的真跑（`0069`） |
+| `real_intake_acceptance`（`import/acceptance_intake.rs`） | `PITH_API_KEY_FILE`、`PITH_ACCEPT_DIR`、`PITH_INTAKE_FILES`（`local/import-1.3.0/资料`）；联网，Haiku 几美分 | 2.0.0 第 17 期入库的真跑：真 PDF、arXiv 号、DOI、ISBN 走同一条路，打印每条的字段和来源、补全的提议（`0070`） |
 | `bench_rebuild_5000`；`RL_WORD_DOCX=<绝对路径> cargo test -p docx-engine --test format -- --ignored`；`node scripts/pdf-check.mjs <storage 目录>` | | 索引重建耗时；真实论文过文档引擎；PDF 兼容性 |
 
 ### 对话的真实验收（`chat/acceptance.rs`）

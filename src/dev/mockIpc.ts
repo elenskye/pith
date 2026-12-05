@@ -8,6 +8,7 @@ import { conceptHandlers } from "./mockConcept";
 import { chatHandlers, lib } from "./mockChat";
 import { projectHandlers } from "./mockProject";
 import { modelHandlers } from "./mockModel";
+import { intakeHandlers, intakeLib } from "./mockIntake";
 import type {
   Annotation,
   AnnotationPatch,
@@ -889,12 +890,16 @@ const handlers: Record<string, (a: Args) => unknown> = {
   ...projectHandlers,
   // 模型和用量（mockModel.ts）；月上限两边都记
   ...modelHandlers,
+  // 文献入库、盯着的文件夹（mockIntake.ts，2.0.0 第 17 期）
+  ...intakeHandlers,
   agent_budget_set: (a) => (modelHandlers.agent_budget_set(a), agentHandlers.agent_budget_set(a)),
   // 系统对话框（@tauri-apps/plugin-dialog）：返回合成路径
   "plugin:dialog|open": (a) => {
     const o = (a.options ?? {}) as { directory?: boolean; multiple?: boolean; title?: string; filters?: unknown[]; defaultPath?: string };
     // 知识库「种进来 › 本机文件…」（多选，1.3.0）：Markdown、字幕、存下的网页、一份老 .doc（模拟读不了）
     if (o.multiple && o.title?.includes("种进来")) return ["/Users/mock/Documents/笔记/分工的三个原因.md", "/Users/mock/Movies/课程/lecture-02.srt", "/Users/mock/Downloads/知网 · 市场范围与分工.html", "/Users/mock/Books/国富论（节选）.epub", "/Users/mock/Pictures/截图 2026-11-30.png", "/Users/mock/Documents/旧稿/开题报告.doc"];
+    // 文献库「＋ 新建 › 入库文件…」（2.0.0 第 17 期）
+    if (o.multiple && o.title === "入库的文件") return ["/Users/mock/Downloads/Lindqvist 2021 - Open data.pdf", "/Users/mock/Downloads/refs.bib"];
     // 排版：规范文档（多选）、要排的论文
     if (o.multiple) return ["/Users/mock/Documents/学校规范/某某大学本科毕业论文撰写规范（示例）.docx", "/Users/mock/Documents/学校规范/论文模板.docx"];
     if (o.title?.includes("要排版的论文")) return "/Users/mock/Documents/毕业论文/论文二稿.docx";
@@ -911,6 +916,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
       if (o.title === "挂一个文件夹") return "/Users/mock/Documents/Sandbox/survey-2026";
       if (o.title === "主文件夹") return `/Users/mock/Archive/${String(o.defaultPath ?? "project").split("/").pop()}`;
       if (o.title === "项目默认建在哪") return "/Users/mock/Documents/Studio";
+      // 设置 › 文献库：盯着的文件夹（2.0.0 第 17 期）
+      if (o.title === "盯着的文件夹") return "/Users/mock/Desktop/待读";
       return o.title?.includes("根目录") ? "/Users/mock/Documents/papers" : "/Users/mock/ResearchLab-test/zotero-copy";
     }
     if ((o.filters as { extensions: string[] }[] | undefined)?.some((f) => f.extensions.includes("pdf"))) return "/Users/mock/Downloads/插入的样本.pdf";
@@ -1024,6 +1031,10 @@ Object.assign(lib, {
     const i = findItem(id);
     return { title: i.fields.title ?? "（无标题）", tags: [...i.tags], colls: named(i.collectionIds).map((c) => c.name) };
   },
+  fields: (id: number) => {
+    const i = items.find((x) => x.id === id);
+    return i ? { title: i.fields.title ?? "（无标题）", fields: { ...i.fields }, gone: !!i.deletedAt } : { title: "", fields: {}, gone: true };
+  },
   collectionId: (name: string) => liveColls().find((c) => c.name === name)?.id ?? null,
   run: (cmd: string, args: Args) => handlers[cmd](args),
   step: (label: string) => {
@@ -1042,6 +1053,22 @@ Object.assign(lib, {
   },
 });
 
+// 文献入库（mockIntake.ts）：入库好了的条目写进同一份假文献库，带一个 PDF 附件
+Object.assign(intakeLib, {
+  create: (title: string, creator: string, year: string, pdf: string | null, extra: Record<string, string> = {}) => {
+    const id = nextId++;
+    items.push({ id, uid: `I${id}`, itemType: "journalArticle", fields: { title, ...(year ? { date: year } : {}), ...extra }, creators: creator ? [single(creator)] : [], tags: [], collectionIds: [], source: "intake", createdAt: now(), updatedAt: now(), deletedAt: null });
+    if (pdf) atts.push({ id: nextId++, itemId: id, kind: "stored", title: "Full Text PDF", originalName: pdf, contentType: "application/pdf", status: "ok", size: 240_000, tags: [], collectionIds: [], createdAt: now(), deletedAt: null });
+    return id;
+  },
+  title: (id: number) => findItem(id).fields.title ?? "（无标题）",
+  fill: (id: number, field: string, value: string) => {
+    const i = findItem(id);
+    if (!i.fields[field]) i.fields[field] = value;
+  },
+  attach: (id: number, pdf: string) => void atts.push({ id: nextId++, itemId: id, kind: "stored", title: "Full Text PDF", originalName: pdf, contentType: "application/pdf", status: "ok", size: 240_000, tags: [], collectionIds: [], createdAt: now(), deletedAt: null }),
+});
+
 export async function installMockIpc() {
   const picker = new URLSearchParams(location.search).get("window") === "picker";
   mockWindows(picker ? "picker" : "main");
@@ -1057,6 +1084,14 @@ export async function installMockIpc() {
     },
     { shouldMockEvents: true },
   );
+  // 原始字节的 invoke（intake_upload）：mockIPC 只交 args，名字在头里，这里一起交给假后端
+  const tauri = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown, options?: { headers?: HeadersInit }) => Promise<unknown> } }).__TAURI_INTERNALS__;
+  const rawInvoke = tauri.invoke;
+  tauri.invoke = (cmd, args, options) => {
+    if (cmd !== "intake_upload") return rawInvoke(cmd, args, options);
+    const name = new Headers(options?.headers).get("x-name");
+    return rawInvoke(cmd, { bytes: args, name: name ? decodeURIComponent(name) : "" }, options);
+  };
   const mockWebImage = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270" viewBox="0 0 480 270"><rect width="480" height="270" fill="#efe9dd"/><path d="M40 220 L140 120 L220 180 L320 70 L440 200" fill="none" stroke="#8a6f4e" stroke-width="6"/><text x="40" y="50" font-family="sans-serif" font-size="20" fill="#5a4a36">示例市地铁客流（合成）</text></svg>')}`;
   // rl-file 协议在浏览器里没有：按附件 id 给一份合成 PDF（blob 地址）。
   // 调阅读器时可以 ?mock&pdf=/local/某个.pdf：所有附件都打开这个文件（放在不进 Git 的 local/ 里）

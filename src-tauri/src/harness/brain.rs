@@ -13,6 +13,7 @@
 //! 「读」：`kb_search` → 报告；任务卡回来、主角色自己接的那一回：说一句收到了，引卡里的头两个编号；「审」核草稿：数一数账上的原文，交「结论：通过」。
 //! 「把这几篇打上『就业』放进新集合」（第 14 期）：翻文献库取头三条 → `library_tag` → `library_collect`（集合名就是那个标签）→ 说一句；
 //! 照站主设的权限，直接做的回答里留一行，要问的出改库卡。
+//! 话里有「补全」（第 17 期）：`library_complete`（不写条目号 = 最近入库的那一批）→ 说一句。
 //! 正式版、`PITH_REAL_MODEL=1` 用不到它。
 
 use serde_json::json;
@@ -513,7 +514,7 @@ fn draft_turn(req: &Request) -> Option<Turn> {
     Some(Turn::text(format!("（模拟）对着证据账核了草稿：账上 {quoted} 段原文，草稿引了 {used} 处，都对得上。\n\n结论：通过")))
 }
 
-/// 深度调研（第 16 期，`decisions/0069`「模拟」）：读进了 `research:survey`（站主打了 /调查，或模型 load_skill 了）以后——
+/// 深度调研（第 16 期，`decisions/0069`「模拟」）：读进了 `research:survey`（站主打了 /research，或模型 load_skill 了）以后——
 /// 一张三题的 ASK 卡 → 答了 `update_plan`（三项）→ `delegate find` + `delegate search` → `calculate` 两次 →
 /// `report_write new`（短答、两段、一张图、来源）→ `delegate review report` → 照审的意见 `report_write edit` 换一段 → 说一句。
 /// 这段对话有报告、站主追问「和日本比」这类（话里有「比」「补」「加」）：`report_read` → `report_write edit`（加一节、一张对照图）→ 说一句
@@ -522,7 +523,7 @@ fn survey_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
         return None;
     }
     let ask = last_ask(req);
-    let loaded = ask.contains("（站主用了 /research:survey") || ask.contains("/调查") || done.iter().any(|(n, r)| n == "load_skill" && r.starts_with("技能 research:survey"));
+    let loaded = ask.contains("（站主用了 /research:survey") || ask.lines().any(|l| l.trim_start() == "/research" || l.trim_start().starts_with("/research ")) || done.iter().any(|(n, r)| n == "load_skill" && r.starts_with("技能 research:survey"));
     let has_report = req.system.iter().any(|b| b.text.starts_with(crate::harness::prompt::REPORT_MARK));
     let q = ask.rsplit("\n\n").next().unwrap_or("").trim().to_string();
     let got = |name: &str| done.iter().filter(|(n, _)| n == name).map(|(_, r)| r.as_str()).collect::<Vec<_>>();
@@ -683,6 +684,17 @@ fn tidy_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     Some(Turn::text(format!("（模拟）整理好了。{}", said.join("；"))))
 }
 
+/// 补全（第 17 期）：「补全」→ `library_complete`（最近入库的那一批）→ 照它交回的说一句
+fn complete_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
+    if !(question(req).contains("补全") && req.tools.iter().any(|t| t.name == "library_complete")) {
+        return None;
+    }
+    let Some((_, r)) = done.iter().find(|(n, _)| n == "library_complete") else {
+        return Some(Turn { text: "我看看最近入库的那一批缺什么。".into(), calls: vec![("library_complete".into(), json!({ "items": [] }))], ..Default::default() });
+    };
+    Some(Turn::text(format!("（模拟）补全：{}", r.lines().next().unwrap_or("").trim())))
+}
+
 pub fn brain() -> Brain {
     Box::new(|req: &Request| {
         // 压缩（2.0.0 第 10 期）：照四节写一份摘要，引对话里出现过的头两个编号
@@ -710,6 +722,7 @@ pub fn brain() -> Brain {
             .or_else(|| work_turn(req, &done))
             .or_else(|| page_turn(req, &done))
             .or_else(|| tidy_turn(req, &done))
+            .or_else(|| complete_turn(req, &done))
         {
             return t;
         }

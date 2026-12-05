@@ -24,7 +24,16 @@ use crate::search::DocRef;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Op {
-    Field { item: i64, field: String, value: String },
+    /// `by`：补全（`library_complete`）的来源标签（`lookup:<哪家>` / `pdf` / `rule`）；空的是 Agent 自己改的（记 `model`）
+    Field {
+        item: i64,
+        field: String,
+        value: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
+    /// 作者整组换掉（补全，2.0.0 第 17 期）
+    Creators { item: i64, creators: Vec<edit::CreatorInput>, by: String },
     TagAdd { item: i64, tag: String },
     TagRemove { item: i64, tag: String },
     /// 新建集合（同一张卡上放进它的几项认它）
@@ -123,8 +132,8 @@ fn text(input: &Value, key: &str) -> String {
 /// 算出要改的每一项，在回滚的事务里试一遍：试不过交回原因（什么都不改）
 pub fn plan(d: &Doer, tool: &str, input: &Value) -> Result<Plan, String> {
     let p = match tool {
-        "library_update" | "library_tag" | "library_collect" | "library_merge" | "library_trash" => {
-            let p = d.state.with_db(|c| library_plan(c, tool, input))?;
+        "library_update" | "library_tag" | "library_collect" | "library_merge" | "library_trash" | "library_complete" => {
+            let p = if tool == "library_complete" { complete_plan(d, input)? } else { d.state.with_db(|c| library_plan(c, tool, input))? };
             // 试一遍：真做一次再回滚
             d.state.with_db(|c| {
                 let tx = Tx::begin(c)?;
@@ -239,6 +248,27 @@ fn collection_named(c: &Connection, name: &str) -> Result<Option<i64>, String> {
     .map_err(err)
 }
 
+/// 补全（2.0.0 第 17 期）：`import::complete` 算提议（联网在库锁外），每项一个勾
+fn complete_plan(d: &Doer, input: &Value) -> Result<Plan, String> {
+    use crate::import::complete::Proposed;
+    let proposals = crate::import::complete::plan(d.state, &ints(input, "items"))?;
+    let mut items = Vec::new();
+    for p in proposals {
+        let target = d.state.with_db(|c| live_item(c, p.item))?;
+        let label = if p.field == edit::CREATORS { "作者".to_string() } else { field_label(&p.field) };
+        let op = match p.value {
+            Proposed::Field(value) => Op::Field { item: p.item, field: p.field, value, by: Some(p.by) },
+            Proposed::Creators(creators) => Op::Creators { item: p.item, creators, by: p.by },
+        };
+        let n = items.len();
+        items.push(change(n, target, &label, p.before, p.after, &op));
+    }
+    if items.is_empty() {
+        return Err("这几条没有能补的（缺的字段查不到，站主改过的不动）。".into());
+    }
+    Ok(plan_of("library_complete", items, None))
+}
+
 fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, String> {
     let mut items = Vec::new();
     let mut push = |target: String, field: &str, before: Option<String>, after: Option<String>, op: Op| {
@@ -261,7 +291,7 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, Strin
                 if before.as_deref().map(str::trim) == after.as_deref() {
                     continue;
                 }
-                push(t, &field_label(&field), before, after, Op::Field { item: id, field, value });
+                push(t, &field_label(&field), before, after, Op::Field { item: id, field, value, by: None });
             }
         }
         "library_tag" => {
@@ -499,6 +529,10 @@ fn preset_plan(d: &Doer, c: &Connection, input: &Value) -> Result<Plan, String> 
 fn stale(d: &Doer, c: &Connection, item: &ChangeItem, op: &Op) -> Result<bool, String> {
     let now = match op {
         Op::Field { item: id, field, .. } => field_value(c, *id, field)?,
+        Op::Creators { item: id, .. } => {
+            let now: Vec<edit::CreatorInput> = crate::library::item_get(c, *id)?.creators.into_iter().map(|x| edit::CreatorInput { role: x.role, family: x.family, given: x.given, literal: x.literal }).collect();
+            crate::import::complete::names(&now)
+        }
         Op::KbStage { material, .. } => Some(stage_name(crate::kb::store::material_get(c, material)?.stage)),
         Op::Preset { conversation, .. } => Some(preset_now(c, &preset_conv(d, conversation.as_deref())?)?.1),
         _ => return Ok(false),
@@ -535,7 +569,7 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
     }
     let row_id = crate::common::new_uid()?;
     let (undo, said): (Value, String) = match plan.tool.as_str() {
-        "library_update" | "library_tag" | "library_collect" | "library_merge" | "library_trash" => {
+        "library_update" | "library_tag" | "library_collect" | "library_merge" | "library_trash" | "library_complete" => {
             let label = format!("对话 · {}", perms::label(&plan.tool));
             let (refs, kept) = crate::undoable_kept(d.state, &label, |c| {
                 let tx = Tx::begin(c)?;
@@ -641,7 +675,14 @@ fn run_library(c: &Connection, ops: &[Op]) -> Result<Vec<DocRef>, String> {
     let mut refs = Vec::new();
     for op in ops {
         match op {
-            Op::Field { item, field, value } => refs.extend(edit::items_set_field(c, &[*item], field, value.trim())?),
+            Op::Field { item, field, value, by } => {
+                let by = by.as_deref().map(crate::import::complete::by_of).unwrap_or_else(|| edit::By::of(edit::By::MODEL, Some("agent")));
+                refs.extend(edit::items_set_field_by(c, &[*item], field, value.trim(), &by)?)
+            }
+            Op::Creators { item, creators, by } => {
+                let patch = edit::ItemPatch { creators: Some(creators.clone()), ..Default::default() };
+                refs.extend(edit::item_update_by(c, *item, &patch, &crate::import::complete::by_of(by))?)
+            }
             Op::TagAdd { item, tag } => refs.extend(edit::tags_add(c, &[Target::item(*item)], tag)?),
             Op::TagRemove { item, tag } => refs.extend(edit::tags_remove(c, &[Target::item(*item)], tag)?),
             Op::CollCreate { name, parent } => created = Some(edit::collection_create(c, name, *parent)?),

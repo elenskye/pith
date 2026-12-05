@@ -1,0 +1,158 @@
+//! 文献入库的命令（2.0.0 第 17 期，`decisions/0070` §5）：加进队列、看队列、答「要你看」、盯文件夹。
+//! 写完马上叫醒后台线程，告诉界面 `intake-changed`。
+
+use std::path::PathBuf;
+
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use super::intake::{self, IntakeRow};
+use super::watch::{self, Watch};
+use crate::AppState;
+use crate::harness::ask::{Answer, AskCard};
+use crate::text::now_iso;
+
+fn home(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().home_dir().map_err(|e| format!("找不到用户目录：{e}"))
+}
+
+/// 加了、改了队列：叫醒后台，告诉界面
+fn changed(app: &AppHandle, state: &AppState) {
+    state.intake.nudge();
+    let _ = app.emit("intake-changed", ());
+}
+
+fn rows(state: &AppState, uids: &[String]) -> Result<Vec<IntakeRow>, String> {
+    state.with_db(|c| uids.iter().map(|u| intake::row(c, u)).collect())
+}
+
+/// 拖进来的文件 / 文件夹（`paths`）、贴的 BibTeX / RIS / 标识（`text`）
+#[tauri::command(async)]
+pub fn intake_add(app: AppHandle, state: State<AppState>, paths: Option<Vec<String>>, text: Option<String>) -> Result<Vec<IntakeRow>, String> {
+    let home = home(&app)?;
+    let now = now_iso();
+    let mut uids = Vec::new();
+    if let Some(p) = paths.filter(|p| !p.is_empty()) {
+        // 往下走、读 BibTeX / RIS 在库锁外面
+        let jobs = intake::jobs_of_paths(&p, &home, &state.paths.root)?;
+        uids.extend(state.with_db(|c| intake::enqueue_all(c, jobs, &now))?);
+    }
+    if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
+        uids.extend(state.with_db(|c| intake::add_text(c, &t, &now))?);
+    }
+    if uids.is_empty() {
+        return Err("没有能收的东西。".into());
+    }
+    changed(&app, &state);
+    rows(&state, &uids)
+}
+
+/// 拖进来、但拿不到路径的文件：请求体是文件的字节，头 `x-name` 是 encodeURIComponent 过的文件名。
+/// BibTeX / RIS 里有几条就进几行，交回第一行
+#[tauri::command(async)]
+pub fn intake_upload(app: AppHandle, state: State<AppState>, request: tauri::ipc::Request) -> Result<IntakeRow, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("没收到文件。".into());
+    };
+    let name = request.headers().get("x-name").and_then(|v| v.to_str().ok()).map(percent_decode).unwrap_or_default();
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("没收到文件名。".into());
+    }
+    let dir = state.paths.root.join("intake");
+    // 暂存、读在库锁外面，只进队列时拿锁
+    let jobs = intake::upload_jobs(&dir, name, bytes)?;
+    let uids = state.with_db(|c| intake::enqueue_all(c, jobs, &now_iso()))?;
+    changed(&app, &state);
+    let first = uids.first().ok_or_else(|| "没有能收的东西。".to_string())?;
+    state.with_db(|c| intake::row(c, first))
+}
+
+#[tauri::command(async)]
+pub fn intake_list(state: State<AppState>) -> Result<Vec<IntakeRow>, String> {
+    state.with_db(|c| intake::list(c, intake::now_secs()))
+}
+
+#[tauri::command(async)]
+pub fn intake_retry(app: AppHandle, state: State<AppState>, uid: String) -> Result<IntakeRow, String> {
+    let r = state.with_db(|c| intake::retry(c, &uid, &now_iso()))?;
+    changed(&app, &state);
+    Ok(r)
+}
+
+#[tauri::command(async)]
+pub fn intake_dismiss(app: AppHandle, state: State<AppState>, uid: String) -> Result<(), String> {
+    state.with_db(|c| intake::dismiss(c, &uid, &now_iso()))?;
+    let _ = app.emit("intake-changed", ());
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn intake_card(state: State<AppState>, uid: String) -> Result<AskCard, String> {
+    state.with_db(|c| intake::card(c, &uid))
+}
+
+#[tauri::command(async)]
+pub fn intake_answer(app: AppHandle, state: State<AppState>, uid: String, answer: Answer) -> Result<IntakeRow, String> {
+    let r = state.with_db(|c| intake::answer(c, &uid, &answer, &now_iso()))?;
+    changed(&app, &state);
+    Ok(r)
+}
+
+#[tauri::command(async)]
+pub fn watch_list(state: State<AppState>) -> Result<Vec<Watch>, String> {
+    state.with_db(|c| watch::list(c))
+}
+
+#[tauri::command(async)]
+pub fn watch_add(app: AppHandle, state: State<AppState>, path: String) -> Result<Watch, String> {
+    let home = home(&app)?;
+    let w = state.with_db(|c| watch::add(c, &path, &home, &state.paths.root, &now_iso()))?;
+    changed(&app, &state);
+    Ok(w)
+}
+
+#[tauri::command(async)]
+pub fn watch_remove(state: State<AppState>, id: i64) -> Result<(), String> {
+    state.with_db(|c| watch::remove(c, id))
+}
+
+#[tauri::command(async)]
+pub fn watch_set(app: AppHandle, state: State<AppState>, id: i64, enabled: bool) -> Result<(), String> {
+    state.with_db(|c| watch::set(c, id, enabled))?;
+    if enabled {
+        changed(&app, &state);
+    }
+    Ok(())
+}
+
+/// encodeURIComponent 的反过来（`%XX` → 字节，按 UTF-8 读）
+pub fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::percent_decode;
+
+    #[test]
+    fn decodes_encode_uri_component() {
+        assert_eq!(percent_decode("%E8%AE%BA%E6%96%87%20(1).pdf"), "论文 (1).pdf");
+        assert_eq!(percent_decode("a%2"), "a%2");
+        assert_eq!(percent_decode("plain.bib"), "plain.bib");
+    }
+}

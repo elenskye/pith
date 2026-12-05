@@ -32,6 +32,8 @@ mod tests_tasks;
 #[cfg(test)]
 mod tests_perms;
 #[cfg(test)]
+mod tests_intake;
+#[cfg(test)]
 mod tests_handbook;
 #[cfg(test)]
 mod tests_report;

@@ -29,7 +29,7 @@ export const SET_PAGES: [SetSection, string][] = [
   ["presets", "模型预设"],
   ["usage", "用量与费用"],
   ["word", "Word 与引文"],
-  ["import", "导入"],
+  ["import", "文献库"],
   ["data", "数据"],
   ["look", "外观"],
 ];
@@ -80,10 +80,10 @@ export function useNav(): Nav {
   return n;
 }
 
-// 技能各做什么写在 docs/requirements.md，不上界面（decisions/0052）。/调查 是读进技能 research:survey（Composer 的 HEADS，0069 §1）
+// 技能各做什么写在 docs/requirements.md，不上界面（decisions/0052）。/research 是读进技能 research:survey（Composer 的 HEADS，0069 §1）
 export const SKILLS: { id: SkillId; cmd: string; name: string }[] = [
-  { id: "concept", cmd: "/概念", name: "概念研究" },
-  { id: "format", cmd: "/排版", name: "排版" },
+  { id: "concept", cmd: "/concept", name: "概念研究" },
+  { id: "format", cmd: "/format", name: "排版" },
 ];
 
 /** 对话头上的技能名；research 只剩旧的事实调查对话 */
