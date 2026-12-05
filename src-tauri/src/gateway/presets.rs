@@ -76,11 +76,13 @@ impl Preset {
     }
 }
 
-/// 一回用到的几个模型：主对话、读的子代理、「工」、「审」
+/// 一回用到的几个模型：主对话、读的子代理、查和搜的子代理、「工」、「审」
 #[derive(Clone, Copy, Debug)]
 pub struct Picks {
     pub main: Pick,
     pub sub: Pick,
+    /// 「查」「搜」（2.0.0 第 13 期）
+    pub find: Pick,
     pub worker: Pick,
     pub review: Pick,
 }
@@ -90,7 +92,10 @@ pub struct Picks {
 #[serde(rename_all = "snake_case")]
 pub enum Slot {
     Chat,
+    /// 「读」子代理（2.0.0 第 13 期以前叫「子代理」；存的键照旧是 `subagent`，旧设置照读）
     Subagent,
+    /// 「查」「搜」子代理（2.0.0 第 13 期）：默认最便宜的那一档
+    Find,
     Web,
     Import,
     ResearchPlan,
@@ -106,12 +111,13 @@ pub enum Slot {
 }
 
 impl Slot {
-    pub const ALL: [Slot; 11] = [Slot::Chat, Slot::Coding, Slot::Subagent, Slot::Worker, Slot::Review, Slot::Web, Slot::Import, Slot::ResearchPlan, Slot::ResearchWork, Slot::Concept, Slot::Format];
+    pub const ALL: [Slot; 12] = [Slot::Chat, Slot::Coding, Slot::Find, Slot::Subagent, Slot::Worker, Slot::Review, Slot::Web, Slot::Import, Slot::ResearchPlan, Slot::ResearchWork, Slot::Concept, Slot::Format];
 
     pub fn label(self) -> &'static str {
         match self {
             Slot::Chat => "对话",
-            Slot::Subagent => "子代理",
+            Slot::Subagent => "读",
+            Slot::Find => "查和搜",
             Slot::Web => "联网搜索",
             Slot::Import => "导入文献库",
             Slot::ResearchPlan => "事实调查 · 计划和结论",
@@ -128,7 +134,8 @@ impl Slot {
     pub fn hint(self) -> &'static str {
         match self {
             Slot::Chat => "首页和对话里回答你的；输入框下面也能换。角色可以另指定",
-            Slot::Subagent => "读整章、写长东西时派出去的",
+            Slot::Subagent => "派去读整章、读很长的东西、写要深想的分析的子代理（强一档）",
+            Slot::Find => "派去查知识库和文献库、上网搜的子代理（最便宜的一档就够）",
             Slot::Web => "对话的模型所在的接口自带搜索就用它（挑那个接口上最便宜的预设来搜）；没有的（DeepSeek）用这个预设的搜索",
             Slot::Import => "导入文献库时读 PDF 第一页、认题名作者年份",
             Slot::ResearchPlan => "拆子问题、定计划、写结论",
@@ -184,7 +191,7 @@ pub fn recommended_slots() -> BTreeMap<Slot, String> {
         .into_iter()
         .map(|s| {
             let id = match s {
-                Slot::Subagent | Slot::Web => EMBER,
+                Slot::Subagent | Slot::Find | Slot::Web => EMBER,
                 Slot::Review => TERRA,
                 _ => DAILY,
             };
@@ -282,13 +289,14 @@ impl Setup {
             .unwrap_or_else(|| self.pick(if coding { Slot::Coding } else { Slot::Chat }))
     }
 
-    /// 一回用到的几个模型（2.0.0 第 7 期）：子代理那一格没填密钥退回对话的；「工」退回主模型；「审」退回「编码」那一格、再退回主模型
+    /// 一回用到的几个模型（2.0.0 第 7 期）：「读」「查和搜」那一格没填密钥退回对话的；「工」退回主模型；「审」退回「编码」那一格、再退回主模型
     pub fn picks(&self, project: Option<&str>, role: Option<&str>, coding: bool, ready: impl Fn(Provider) -> bool) -> Picks {
         let main = self.chat_pick_for(project, role, coding);
         let sub = self.pick_ready(Slot::Subagent, &ready);
+        let find = self.pick_ready(Slot::Find, &ready);
         let worker = Some(self.pick(Slot::Worker)).filter(|p| ready(p.model.provider)).unwrap_or(main);
         let review = [Slot::Review, Slot::Coding].into_iter().map(|s| self.pick(s)).find(|p| ready(p.model.provider)).unwrap_or(main);
-        Picks { main, sub, worker, review }
+        Picks { main, sub, find, worker, review }
     }
 
     /// 某个接口上能用的预设，最便宜的在前（按输入 + 输出单价）：自带搜索挑它
@@ -438,6 +446,26 @@ mod tests {
         assert_eq!(s.pick_ready(Slot::Subagent, |p| p != Provider::Meta).model.api_model, "deepseek-flash");
         // 存下了：再读一样
         assert_eq!(load_in(&c).unwrap(), s);
+    }
+
+    #[test]
+    fn the_find_slot_defaults_to_the_cheapest_and_old_subagent_keys_still_read() {
+        let c = db();
+        let s = load_in(&c).unwrap();
+        assert_eq!(s.pick(Slot::Find).model.api_model, "muse-ember-1.0", "「查和搜」默认最便宜的那一档");
+        assert_eq!((Slot::Subagent.label(), Slot::Find.label()), ("读", "查和搜"));
+        // 第 13 期以前存的：只有 subagent（站主换成了 haiku），没有 find
+        let mut old = recommended_slots();
+        old.remove(&Slot::Find);
+        old.insert(Slot::Subagent, "haiku".into());
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(json.contains("\"subagent\":\"haiku\"") && !json.contains("\"find\""));
+        crate::metadata::put_setting(&c, SLOTS_KEY, Some(&json)).unwrap();
+        let s = load_in(&c).unwrap();
+        assert_eq!(s.pick(Slot::Subagent).model.api_model, "claude-haiku-5-5", "旧键照读");
+        assert_eq!(s.pick(Slot::Find).model.api_model, "muse-ember-1.0", "新格子补推荐的");
+        let p = s.picks(None, None, false, |_| true);
+        assert_eq!((p.sub.model.api_model, p.find.model.api_model), ("claude-haiku-5-5", "muse-ember-1.0"));
     }
 
     #[test]

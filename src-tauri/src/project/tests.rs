@@ -844,7 +844,7 @@ impl crate::harness::tools::Env for ProjEnv {
         Ok(self.undo.lock().unwrap().diff())
     }
     fn crew(&self) -> Option<crate::harness::tools::Crew<'_>> {
-        self.crew.as_ref().map(|(w, r)| crate::harness::tools::Crew { worker: (w.as_ref(), None), review: (r.as_ref(), None) })
+        self.crew.as_ref().map(|(w, r)| crate::harness::tools::Crew { worker: (w.as_ref(), None), review: (r.as_ref(), None), find: (r.as_ref(), None) })
     }
     fn library_search(&self, _query: &str, _limit: usize) -> Result<Vec<crate::harness::tools::LibHit>, String> {
         Ok(vec![])

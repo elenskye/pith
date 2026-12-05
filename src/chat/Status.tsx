@@ -1,8 +1,9 @@
-// 回答顶上的几行：谁在答（点名的角色）、任务清单（update_plan）、状态行（每一步一个 Agent 图标）、任务板（这一回派的「工」「审」）。
+// 回答顶上的几行：谁在答（点名的角色）、任务清单（update_plan）、状态行（每一步一个 Agent 图标）、任务板（这一回派的「工」「审」，第 13 期起也有查、搜、读）。
 import type { ChatBoardItem, ChatPlanItem, ChatStep, Role } from "@/shared/ipc";
 import { Check } from "lucide-react";
 import { Agent, Avatar, CrewAvatar } from "@/shared/marks";
 import { roleTone, useNav } from "@/app/nav";
+import { CREW_NAME } from "@/chat/side";
 
 /** 谁在答（不是 Picky 的才写）。点头像：下一句由它答（输入框上出它的小标签，发一句就收回，2.0.0 第 12 期） */
 export function Who({ author, roles, live }: { author: string; roles: Role[]; live?: boolean }) {
@@ -41,7 +42,7 @@ export function Status({ steps, live }: { steps: ChatStep[]; live?: boolean }) {
   );
 }
 
-/** 任务板（2.0.0 第 7 期）：这一回派的「工」「审」，一行一个：圆点是状态，后面是划给它的文件 */
+/** 任务板（2.0.0 第 7 期）：这一回派的子代理，一行一个：圆点是状态、它那一种的印章，后面是划给它的文件 */
 export function Board({ items }: { items?: ChatBoardItem[] }) {
   if (!items?.length) return null;
   return (
@@ -49,7 +50,7 @@ export function Board({ items }: { items?: ChatBoardItem[] }) {
       {items.map((b) => (
         <li key={b.id} className={`board-item is-${b.status}`}>
           <i className="board-dot" aria-label={BOARD_STATUS[b.status]} />
-          <span title={b.kind === "work" ? "工" : "审"}>
+          <span title={CREW_NAME[b.kind] ?? b.kind}>
             <CrewAvatar kind={b.kind} className="board-av" />
           </span>
           <span className="board-title">{b.title}</span>

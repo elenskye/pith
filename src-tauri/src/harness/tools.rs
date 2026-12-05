@@ -15,10 +15,12 @@
 
 use serde_json::{Value, json};
 
-use super::{AskCard, BoardItem, Ctx, Delivery, Event, Limits, Outcome, Step, calc, prompt};
+use super::{AskCard, BoardItem, Ctx, Delivery, Event, Outcome, Step, calc};
 use super::ask::{Gate, Reply};
+use super::crew::{Brief, delegate, guest, paths_of};
 use crate::gateway::images::Image;
-use crate::gateway::{BAD_INPUT_KEY, Message, SystemBlock, Tokens, ToolSpec};
+use crate::gateway::{BAD_INPUT_KEY, Tokens, ToolSpec};
+pub use super::crew::{Crew, Guest, MAX_GUESTS, WORKER_PROJECT};
 pub use crate::engines::Said;
 
 /// 工具要碰的外面的东西（App 里是数据库和本机模型；测试里是假的）
@@ -103,89 +105,17 @@ pub trait Env: Send + Sync {
     fn conversation_read(&self, _uid: &str) -> Result<(String, String), String> {
         Err("这里读不了以前的对话。".into())
     }
-}
-
-/// 请来的角色（`Env::guest`）
-pub struct Guest {
-    pub role: crate::chat::store::Role,
-    pub model: Box<dyn crate::gateway::Model>,
-    pub effort: Option<&'static str>,
-    /// 这段对话到现在（站主说的、各角色答的），写成给它看的文字
-    pub context: String,
-    /// 请它的是谁（名字）
-    pub asker: String,
-}
-
-/// 一回最多请几次别的角色
-pub const MAX_GUESTS: usize = 2;
-
-/// 「工」「审」用的模型和思考多深（预设「用在哪」的「工」「审」两格，2.0.0 第 7 期）
-pub struct Crew<'a> {
-    pub worker: (&'a dyn crate::gateway::Model, Option<&'a str>),
-    pub review: (&'a dyn crate::gateway::Model, Option<&'a str>),
-}
-
-/// 子代理是哪一种
-pub(super) enum Crewed {
-    /// 读、想、写报告：不碰项目
-    Read,
-    /// 「审」：项目里只读
-    Review,
-    /// 「工」：只能写划给它的几块
-    Work(Vec<std::path::PathBuf>),
-}
-
-/// 子代理看到的环境（三种都包这一层，工具箱之外再把一道关）：不问站主、不起项目、不再派；不上网搜，取网页只在本机取
-/// （付费的代取、搜索按次计费，子代理花的钱站主看不到卡）；项目工具照它是哪一种：「工」只能写划给它的几块、不弹卡，
-/// 「审」只有读的五个，读报告的没有。别的照主对话的
-pub(super) struct Scoped<'a> {
-    pub(super) inner: &'a dyn Env,
-    pub(super) kind: Crewed,
-}
-
-impl Env for Scoped<'_> {
-    fn library_search(&self, query: &str, limit: usize) -> Result<Vec<LibHit>, String> {
-        self.inner.library_search(query, limit)
+    /// 联网搜，花钱要先问站主的不问、直接交回出错（子代理「搜」用，2.0.0 第 13 期）
+    fn web_search_quiet(&self, query: &str, limit: usize) -> Result<(String, usize), String> {
+        self.web_search(query, limit)
     }
-    fn library_item(&self, id: i64) -> Result<String, String> {
-        self.inner.library_item(id)
+    /// 这段对话的证据账，写成给「审」看的文字：编号、出处、原话（2.0.0 第 13 期）
+    fn evidence(&self) -> Result<String, String> {
+        Err("这里拿不到这段对话的证据账。".into())
     }
-    fn kb_search(&self, query: &str, limit: usize, vision: bool) -> Result<KbFound, String> {
-        self.inner.kb_search(query, limit, vision)
-    }
-    fn kb_read(&self, req: &KbRead) -> Result<String, String> {
-        self.inner.kb_read(req)
-    }
-    fn kb_chapter(&self, passage: i64) -> Result<(String, String), String> {
-        self.inner.kb_chapter(passage)
-    }
-    fn web_search(&self, _query: &str, _limit: usize) -> Result<(String, usize), String> {
-        Err("子代理不上网搜：要搜什么写进报告，让主对话去搜。".into())
-    }
-    fn web_fetch(&self, ask: &WebAsk) -> Result<WebRead, String> {
-        self.inner.web_fetch(&WebAsk { local: true, ..ask.clone() })
-    }
-    fn web_find(&self, url: &str, query: &str, under: Option<&str>, max_hits: usize) -> Result<(String, String), String> {
-        self.inner.web_find_local(url, query, under, max_hits)
-    }
-    fn web_find_local(&self, url: &str, query: &str, under: Option<&str>, max_hits: usize) -> Result<(String, String), String> {
-        self.inner.web_find_local(url, query, under, max_hits)
-    }
-    fn engine(&self, name: &str, input: &Value, vision: bool) -> Result<Said, String> {
-        self.inner.engine(name, input, vision)
-    }
-    fn skill(&self, name: &str) -> Result<String, String> {
-        self.inner.skill(name)
-    }
-    fn project(&self, name: &str, input: &Value, vision: bool) -> Result<crate::project::handoff::Said, String> {
-        match &self.kind {
-            Crewed::Work(only) => self.inner.project_scoped(name, input, vision, only),
-            Crewed::Review if WORKER_PROJECT[..5].contains(&name) => self.inner.project(name, input, vision),
-            _ => Err(format!("这里用不了 {name}。")),
-        }
-    }
-    fn project_layer(&self) -> Option<String> {
-        self.inner.project_layer()
+    /// 派一件活到后台（查、搜、读，2.0.0 第 13 期，`chat::tasks`）：交回给模型看的一句
+    fn background(&self, _ask: &super::crew::TaskAsk) -> Result<String, String> {
+        Err("这里派不了后台的活：在这一回里做（不写 background）。".into())
     }
 }
 
@@ -273,7 +203,7 @@ pub struct ToolOut {
 }
 
 impl ToolOut {
-    fn ok(output: impl Into<String>, step: Step) -> ToolOut {
+    pub(super) fn ok(output: impl Into<String>, step: Step) -> ToolOut {
         ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None, guest: None }
     }
 
@@ -332,15 +262,17 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "basic",
         name: "delegate",
-        description: "派一个子代理去做一件独立的事，它看不到这段对话，做完交回一份报告。可以一次派几个，并行做。kind=read（读、想、写报告）：读整章、读很长的东西、写一段要深想的分析，它用强一档的模型；要它读知识库里的一整章，chapter 写那一章里任意一段的编号（如 P123），程序把整章原文交给它；别的材料原文放 materials。项目里还有两种：kind=work（「工」）照写清楚的子任务改代码，paths 划给它能改的文件或文件夹（相对主文件夹），只能改这几块；同一批的几个「工」划的不能重叠；它不提交、不问站主。kind=review（「审」）用另一家的模型对着这一回到现在的改动挑毛病（程序把改动交给它），只读；改完、提交之前派一个。",
+        description: "派一个子代理去做一件独立的事。它看不到这段对话、不能问站主、不能再派，做完交回一份报告（用到的原文带编号，如 [P123]、[W12]）。可以一次派几个，并行做。五种：\n- kind=find（查）：只在知识库、文献库里找原文和条目，用便宜的模型；要翻很多处、查几样东西时派它。\n- kind=search（搜）：只上网，搜、取回原文（存快照）、在网页里找；要搜几个问题、读几个网页时派它。花钱要先问站主的（超门槛、算不出价）它不搜，报告里会写「超门槛，没搜」，那就由你自己调 web_search（会给站主一张花钱的卡）。\n- kind=read（读）：读整章、读很长的东西、写一段要深想的分析，用强一档的模型，有知识库、文献库和读文件（PDF、Word、表格）的工具；要它读知识库里的一整章，chapter 写那一章里任意一段的编号（如 P123），程序把整章原文交给它；别的材料原文放 materials。\n- kind=review（审）：用另一家的模型挑毛病，只读。项目里不写 draft：对着这一回到现在的改动看（程序把改动交给它），改完、提交之前派一个。写了 draft（一份要给站主的草稿）：对着这段对话读过的原文（证据账）逐句核，交回哪一句、对不上哪一段；在不在项目里都行。\n- kind=work（工，只在项目里）：照写清楚的子任务改代码，paths 划给它能改的文件或文件夹（相对主文件夹），只能改这几块；同一批的几个「工」划的不能重叠；它不提交、不问站主。\nbackground=true（只给 find、search、read）：放到后台做，这一格马上交回一句，你接着答站主、这一回照常结束；做完对话里出一张卡，报告接进下一回。一段对话同时最多 4 件。要很久的（搜好几个问题、读好几篇）才放后台；马上要用结果的别放。",
         schema: || {
             json!({ "type": "object", "properties": {
-                "kind": { "type": "string", "enum": ["read", "work", "review"], "description": "read：读、想、写报告；work：「工」，改 paths 里的文件（只在项目里）；review：「审」，看这一回的改动挑毛病（只在项目里）" },
+                "kind": { "type": "string", "enum": ["find", "search", "read", "review", "work"], "description": "find：查知识库、文献库；search：上网搜、取回；read：读、想、写报告；review：「审」，看这一回的改动或核一份 draft；work：「工」，改 paths 里的文件（只在项目里）" },
                 "paths": { "type": "array", "items": { "type": "string" }, "description": "kind=work 时必填：划给它能改的文件或文件夹，相对主文件夹（如 src/parse.rs、tests/）" },
                 "title": { "type": "string", "description": "几个字的标题，给站主看" },
                 "task": { "type": "string" },
                 "chapter": { "type": "string", "description": "要它读的整章：这一章里任意一段的编号，如 P123" },
-                "materials": { "type": "string" }
+                "materials": { "type": "string" },
+                "background": { "type": "boolean", "description": "放到后台做（只给 find、search、read）" },
+                "draft": { "type": "string", "description": "kind=review：要核的草稿全文（编号照原样写，如 [P123]）" }
             }, "required": ["kind", "title", "task"] })
         },
         read_only: true,
@@ -678,12 +610,6 @@ pub const ACTIONS: [&str; 6] = [
     "undo_round",
 ];
 
-/// 「工」能用的项目工具；前五个只读，「审」也有
-pub const WORKER_PROJECT: [&str; 8] = ["list_directory", "read_file", "find_files", "search_text", "read_notebook", "write_file", "write_patch", "bash_run"];
-
-/// 「工」最多几轮
-pub const WORK_ROUNDS: usize = 32;
-
 /// 工具箱里的一个：插件、名字
 pub struct Listed {
     pub plugin: String,
@@ -697,7 +623,14 @@ pub struct Toolbox {
     sub: bool,
     /// 项目里的主对话：才有出新文件的引擎工具
     project: bool,
+    /// 不要引擎工具（「查」「搜」，2.0.0 第 13 期）
+    bare: bool,
 }
+
+/// 「查」能用的：知识库、文献库的读工具（加精确计算）
+pub const FIND_TOOLS: [&str; 5] = ["calculate", "kb_search", "kb_read", "library_search", "library_item"];
+/// 「搜」能用的：联网搜、取回（存快照）、在一页里找（加精确计算）
+pub const SEARCH_TOOLS: [&str; 4] = ["calculate", "web_search", "web_fetch", "web_find"];
 
 impl Toolbox {
     /// 不在项目里的一段对话的工具箱（测试用；App 里照对话在不在项目里取 `for_chat`）
@@ -743,6 +676,7 @@ impl Toolbox {
             engine,
             sub: false,
             project: in_project,
+            bare: false,
         }
     }
 
@@ -757,6 +691,14 @@ impl Toolbox {
                 })
                 .map(|t| t.name)
                 .collect();
+        }
+        self
+    }
+
+    /// 多给一个固定的工具（后台的长活多一个 `update_plan`，2.0.0 第 13 期）
+    pub fn with_tool(mut self, name: &'static str) -> Toolbox {
+        if TOOLS.iter().any(|t| t.name == name) && !self.names.contains(&name) {
+            self.names.push(name);
         }
         self
     }
@@ -785,7 +727,22 @@ impl Toolbox {
             engine,
             sub: true,
             project: false,
+            bare: false,
         }
+    }
+
+    /// 「查」（2.0.0 第 13 期）：只有知识库、文献库的读工具，没有引擎工具
+    pub fn finder() -> Toolbox {
+        Toolbox::only(&FIND_TOOLS)
+    }
+
+    /// 「搜」（2.0.0 第 13 期）：只有联网的，没有引擎工具、不碰项目
+    pub fn searcher() -> Toolbox {
+        Toolbox::only(&SEARCH_TOOLS)
+    }
+
+    fn only(names: &[&str]) -> Toolbox {
+        Toolbox { names: TOOLS.iter().filter(|t| names.contains(&t.name)).map(|t| t.name).collect(), engine: crate::engines::catalog(), sub: true, project: false, bare: true }
     }
 
     /// 「工」：子代理那一份加项目里读、写、跑命令的（没有撤销、交接、暂存箱、提议技能，也没有出新文件的引擎工具）；
@@ -807,6 +764,7 @@ impl Toolbox {
             engine,
             sub: true,
             project: false,
+            bare: false,
         }
     }
 
@@ -819,6 +777,7 @@ impl Toolbox {
         self.engine
             .tools
             .iter()
+            .filter(|_| !self.bare)
             .filter(|t| !self.sub || t.read_only)
             .filter(|t| !t.writes || self.project)
             .filter(|t| !TOOLS.iter().any(|f| f.name == t.name()))
@@ -1220,14 +1179,16 @@ impl Toolbox {
                         Err(e) => return ToolOut::error(format!("整章拿不到：{e}")),
                     }
                 }
-                delegate(ctx, input["kind"].as_str().unwrap_or("read"), &title, &s("task"), &materials, &paths_of(input), seq)
+                let (task, draft, paths) = (s("task"), s("draft"), paths_of(input));
+                let brief = Brief { kind: input["kind"].as_str().unwrap_or("read"), title: &title, task: &task, materials: &materials, paths: &paths, draft: &draft, background: input.get("background").and_then(Value::as_bool).unwrap_or(false) };
+                delegate(ctx, &brief, seq)
             }
             other => ToolOut::error(format!("没有叫 {other} 的工具。")),
         }
     }
 }
 
-fn short(s: &str, n: usize) -> String {
+pub(super) fn short(s: &str, n: usize) -> String {
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() > n { format!("{}…", s.chars().take(n).collect::<String>()) } else { s }
 }
@@ -1291,181 +1252,3 @@ fn pdf_pages(input: &Value) -> String {
     }
 }
 
-/// 子代理交回的报告最多这么长（太长的截断，主对话的上下文不被撑爆）
-pub const REPORT_CHARS: usize = 8000;
-
-/// 派一个子代理，看不到主对话；它的步骤收在派它的这一格下面，花的钱算进这一回。
-/// - `read`：强一档的模型、只读的工具；
-/// - `work`（「工」，2.0.0 第 7 期）：「工」那一格的模型，项目里读、写、跑命令，只能写划给它的几块；
-/// - `review`（「审」）：「审」那一格的模型，只读，拿到这一回到现在的改动
-fn delegate(ctx: &Ctx, kind: &str, title: &str, task: &str, materials: &str, paths: &[String], seq: usize) -> ToolOut {
-    if task.is_empty() {
-        return ToolOut::error("要写清楚 task：让子代理做什么。");
-    }
-    let title = if title.is_empty() { short(task, 16) } else { title.to_string() };
-    let id = format!("s{seq}");
-    let crew = ctx.env.crew();
-    let ((model, effort), verb) = match (kind, crew.as_ref()) {
-        ("work", Some(c)) => (c.worker, "改"),
-        ("review", Some(c)) => (c.review, "审"),
-        ("work" | "review", None) => return ToolOut::error("「工」「审」只在项目里的对话能派。"),
-        _ => (ctx.strong.unwrap_or((ctx.model, ctx.effort)), "读"),
-    };
-    let mut ask = format!("任务：{task}");
-    // 「工」：划给它的几块（真身）；「审」：这一回到现在的改动
-    let mut only = Vec::new();
-    if kind == "work" {
-        only = match ctx.env.work_areas(paths) {
-            Ok(a) if !a.is_empty() => a,
-            Ok(_) => return ToolOut::error("派「工」要写 paths：划给它能改的文件或文件夹（相对主文件夹）。"),
-            Err(e) => return ToolOut::error(e),
-        };
-        ask.push_str(&format!("\n\n你能改的（别处改不了）：\n{}", paths.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n")));
-    }
-    if kind == "review" {
-        match ctx.env.round_diff() {
-            Ok(d) => ask.push_str(&format!("\n\n这一回到现在的改动：\n\n```diff\n{d}\n```")),
-            Err(e) => return ToolOut::error(e),
-        }
-    }
-    if !materials.is_empty() {
-        ask.push_str(&format!("\n\n材料：\n{materials}"));
-    }
-    let parent = ctx.sink;
-    let board = matches!(kind, "work" | "review");
-    let item = |status: &str| BoardItem { id: id.clone(), kind: kind.into(), title: title.clone(), paths: paths.to_vec(), status: status.into() };
-    if board {
-        parent(Event::Board(item("running")));
-    }
-    // 先露出这一格，它的步骤接在下面
-    let announce = Step::new("bg", format!("请{}{verb}：{}", model.spec().label, short(&title, 20)));
-    parent(Event::Step(announce.clone()));
-    let sub_id = id.clone();
-    let sink = move |e: Event| {
-        if let Event::Step(mut s) = e {
-            s.sub = Some(sub_id.clone());
-            parent(Event::Step(s));
-        }
-    };
-    let scoped = Scoped {
-        inner: ctx.env,
-        kind: match kind {
-            "work" => Crewed::Work(only),
-            "review" => Crewed::Review,
-            _ => Crewed::Read,
-        },
-    };
-    let env: &dyn Env = &scoped;
-    let toolbox = match kind {
-        "work" => Toolbox::worker(model.spec().provider == crate::gateway::Provider::Openai),
-        "review" => Toolbox::reviewer(),
-        _ => Toolbox::subagent(),
-    };
-    let rounds = if kind == "work" { WORK_ROUNDS.max(ctx.limits.sub_rounds) } else { ctx.limits.sub_rounds };
-    let sub = Ctx {
-        model,
-        effort,
-        strong: None,
-        meter: ctx.meter,
-        conversation: ctx.conversation,
-        env,
-        cancel: ctx.cancel,
-        sink: &sink,
-        limits: Limits { rounds, ..ctx.limits },
-    };
-    let system: Vec<SystemBlock> = prompt::crew_system(kind, &toolbox, ctx.env.project_layer().as_deref());
-    let o = super::run(&sub, &system, &toolbox, vec![Message::user(ask)], "chat_subagent");
-    let mut report = o.text.trim().to_string();
-    if report.chars().count() > REPORT_CHARS {
-        report = format!("{}……（报告太长，后面截掉了）", report.chars().take(REPORT_CHARS).collect::<String>());
-    }
-    let failed = report.is_empty();
-    let note = o.note.clone().unwrap_or_default();
-    let who = match kind {
-        "work" => "「工」",
-        "review" => "「审」",
-        _ => "子代理",
-    };
-    let output = if failed { format!("{who}「{title}」没有交回报告。{note}") } else { format!("{who}「{title}」交回的报告：\n\n{report}") };
-    let mut r = ToolOut::ok(output, announce);
-    r.announced = true;
-    r.is_error = failed;
-    r.cost_usd = o.cost_usd;
-    r.tokens = o.tokens;
-    r.sub_steps = o.steps.into_iter().map(|mut s| {
-        s.sub = Some(id.clone());
-        s
-    }).collect();
-    if board {
-        let done = item(if failed { "failed" } else { "done" });
-        parent(Event::Board(done.clone()));
-        r.board = Some(done);
-    }
-    r
-}
-
-/// 请一个角色说一条（2.0.0 第 12 期）：它看这段对话（写成文字），用自己的提示词和模型答 `question`；工具和子代理「读」的一样
-/// （只读、不上网搜、取网页只在本机、没有项目工具、不能再请别人、不派子代理），花的钱算进这一回。
-/// 它答的存成它自己的一条（`ToolOut::guest`），给模型的结果是它的原话
-fn guest(ctx: &Ctx, role: &str, question: &str, seq: usize) -> ToolOut {
-    if question.is_empty() {
-        return ToolOut::error("要写 question：请它看什么、答什么。");
-    }
-    let g = match ctx.env.guest(role) {
-        Ok(g) => g,
-        Err(e) => return ToolOut::error(e),
-    };
-    let name = g.role.name.clone();
-    let id = format!("g{seq}");
-    let parent = ctx.sink;
-    let announce = Step::new("bg", format!("请{name}说一条"));
-    parent(Event::Step(announce.clone()));
-    let sub_id = id.clone();
-    let sink = move |e: Event| {
-        if let Event::Step(mut s) = e {
-            s.sub = Some(sub_id.clone());
-            parent(Event::Step(s));
-        }
-    };
-    let scoped = Scoped { inner: ctx.env, kind: Crewed::Read };
-    let toolbox = Toolbox::subagent();
-    let sub = Ctx {
-        model: g.model.as_ref(),
-        effort: g.effort,
-        strong: None,
-        meter: ctx.meter,
-        conversation: ctx.conversation,
-        env: &scoped,
-        cancel: ctx.cancel,
-        sink: &sink,
-        limits: Limits { rounds: ctx.limits.sub_rounds, ..ctx.limits },
-    };
-    let system = prompt::guest_system(&g.role, &toolbox, &g.asker);
-    let ask = format!("{}
-
----
-
-{} 请你说一条：{question}", g.context.trim(), g.asker);
-    let o = super::run(&sub, &system, &toolbox, vec![Message::user(ask)], "chat_guest");
-    let text = o.text.trim().to_string();
-    let failed = text.is_empty();
-    let output = if failed { format!("「{name}」没答出来。{}", o.note.clone().unwrap_or_default()) } else { format!("「{name}」答：\n\n{text}") };
-    let mut r = ToolOut::ok(output, announce);
-    r.announced = true;
-    r.is_error = failed;
-    r.cost_usd = o.cost_usd;
-    r.tokens = o.tokens;
-    r.sub_steps = o.steps.iter().cloned().map(|mut s| {
-        s.sub = Some(id.clone());
-        s
-    }).collect();
-    if !failed {
-        r.guest = Some(super::GuestReply { role: g.role.uid.clone(), name, model: g.model.spec().label.to_string(), text, steps: o.steps, turns: o.turns, ending: o.ending });
-    }
-    r
-}
-
-/// `delegate` 的 paths
-fn paths_of(input: &Value) -> Vec<String> {
-    input["paths"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()).unwrap_or_default()
-}

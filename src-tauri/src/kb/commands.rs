@@ -203,7 +203,7 @@ pub fn kb_folders(state: State<AppState>) -> Result<Vec<folders::Folder>, String
 /// kb：文献页取回的 PDF 种进哪个库（空着：那份网页材料的家）；collection：新条目放进哪个集合
 #[tauri::command(async)]
 pub fn kb_to_library(app: AppHandle, state: State<AppState>, pdf: State<Arc<crate::pdf::index::Indexer>>, kb: Option<String>, materials: Vec<String>, collection: Option<i64>) -> Result<Vec<to_library::Imported>, String> {
-    let (out, lookups, read_pdfs) = to_library_with(&state, &|| crate::chat::run::default_model(&app), &|u| crate::chat::run::plant_web_kit(&app, u), kb.as_deref(), &materials, collection)?;
+    let (out, lookups, read_pdfs) = to_library_with(&state, &|| crate::chat::run::default_model(&app), &|u| crate::chat::env::plant_web_kit(&app, u), kb.as_deref(), &materials, collection)?;
     if !lookups.is_empty() {
         crate::enqueue_lookups(&app, &lookups, "import");
     }
@@ -425,7 +425,7 @@ fn pdf_name(url: &str, title: &str) -> String {
 #[tauri::command(async)]
 pub fn kb_plant_url(app: AppHandle, state: State<AppState>, kb: Option<String>, url: String) -> Result<(Material, bool), String> {
     let url = url.trim().to_string();
-    let web = crate::chat::run::plant_web_kit(&app, &url);
+    let web = crate::chat::env::plant_web_kit(&app, &url);
     let saved = plant_url_with(&state, &web, kb.as_deref(), &url)?;
     index::start(&app);
     Ok(saved)

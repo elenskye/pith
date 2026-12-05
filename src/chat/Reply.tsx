@@ -17,6 +17,7 @@ import { AskedLine, legacyAsked } from "@/chat/cards/AskedLine";
 import { DeliverCard } from "@/chat/cards/DeliverCard";
 import { SkillCard } from "@/chat/cards/SkillCard";
 import { TaskCard } from "@/chat/cards/TaskCard";
+import { isBgTask } from "@/chat/cards/BgTaskCard";
 import { UndoRow } from "@/chat/cards/UndoRow";
 
 /** 你说的。onEdit：改了这一句再答（重答的一版，2.0.0 第 10 期）；回车发，Esc、点别处收起 */
@@ -182,7 +183,7 @@ export function Reply({ msg, conv, roles, first, retry }: { msg: ChatMessage; co
       )}
       {b.mock && <span className="mock-note">模拟</span>}
       <DeliverCard msg={msg} conv={conv} by={role ? role.name : "Picky"} />
-      {b.task && <TaskCard task={b.task} />}
+      {b.task && !isBgTask(b.task) && <TaskCard task={b.task} />}
       {b.skill && <SkillCard skill={b.skill} conv={conv} position={msg.position} />}
       {b.undo && b.undo.files.length > 0 && <UndoRow undo={b.undo} conv={conv} position={msg.position} />}
       {b.model && (

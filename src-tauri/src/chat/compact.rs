@@ -60,6 +60,15 @@ pub fn over(total: u64, window: u64) -> bool {
     window > 0 && total as f64 >= window as f64 * THRESHOLD
 }
 
+/// 压过以后，对话要再涨窗口的这么多才再自动压（2.0.0 第 13 期：防止一回压一次）
+pub const REGROW: f64 = 0.15;
+
+/// 这一回要不要自动压：输入到门槛（`total`），并且没压过，或者对话（`chat`，只算消息）比上次压完（`last_after`）又涨了窗口的
+/// [`REGROW`]。压完仍在门槛上（最近几回本身就大）：不一回压一次，等它再长一截
+pub fn due(total: u64, chat: u64, window: u64, last_after: Option<u64>) -> bool {
+    over(total, window) && last_after.is_none_or(|a| chat as f64 >= a as f64 + window as f64 * REGROW)
+}
+
 /// 小环点开看到的：窗口多大、各块多少（都是估的，同一个估法）
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,6 +132,11 @@ fn render(ms: &[store::Message], prior: Option<&SummaryMark>, budget_chars: usiz
             if !t.is_empty() {
                 out.push_str(&format!("\n站主：{t}\n"));
             }
+            continue;
+        }
+        // 后台的活交回的（2.0.0 第 13 期）：照给模型的历史那样写
+        if m.author == super::tasks::AUTHOR {
+            out.push_str(&format!("\n{}\n", super::tasks::history_text(&m.body)));
             continue;
         }
         // 请来的角色那一条：请它的那一回的工具结果里有它的原话

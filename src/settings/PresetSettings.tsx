@@ -2,7 +2,7 @@
 // - 模型：手填（接口、接口里的名字、显示名、最大输入、最大输出、思考和认的强度、能不能看图、价格），Pith 先填好推荐的几个；
 //   中国的几家按人民币填，汇率在这里改。
 // - 预设：一个模型 + 想不想、想多深 + 一句说明（适合干什么）。选的时候看得见说明和价，不用记哪个模型适合哪个。
-// - 用在哪：对话、子代理、联网搜索、导入文献库、事实调查两步、概念研究、Word 排版各选一个预设。
+// - 用在哪：对话、查和搜、读（原「子代理」）、联网搜索、导入文献库、事实调查两步、概念研究、Word 排版各选一个预设。
 // 大留白、少按钮：每一行只露「改」，点开在原地改，「存好」就收起；Esc 或 × 不改了（1.3.5 规则 0，decisions/0052：不写说明）。
 import { useState } from "react";
 import { X } from "lucide-react";
@@ -306,7 +306,7 @@ function ModelEditor({ s, old, start, users = [], onDone, onStatus }: { s: Model
 
 // ---------- 预设 ----------
 
-const SLOT_SHORT: Record<string, string> = { chat: "对话", subagent: "子代理", web: "联网搜索", import: "导入文献库", research_plan: "调查·计划", research_work: "调查·摘证据", concept: "概念研究", format: "排版" };
+const SLOT_SHORT: Record<string, string> = { chat: "对话", coding: "编码", find: "查和搜", subagent: "读", worker: "工", review: "审", web: "联网搜索", import: "导入文献库", research_plan: "调查·计划", research_work: "调查·摘证据", concept: "概念研究", format: "排版" };
 
 function Presets({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) => void }) {
   const [open, setOpen] = useState<string | null>(null);

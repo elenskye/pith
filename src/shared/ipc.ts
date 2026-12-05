@@ -1479,7 +1479,8 @@ export type ModelDef = {
   off?: string | null;
 };
 export type ModelItemView = { id: string; label: string; def: ModelDef; ready: boolean; presets: string[] };
-export type PresetSlot = "chat" | "coding" | "subagent" | "worker" | "review" | "web" | "import" | "research_plan" | "research_work" | "concept" | "format";
+/** find：查和搜（2.0.0 第 13 期加）；subagent：读（第 13 期起叫「读」，键不变） */
+export type PresetSlot = "chat" | "coding" | "find" | "subagent" | "worker" | "review" | "web" | "import" | "research_plan" | "research_work" | "concept" | "format";
 export type Preset = { id: string; name: string; model: string; think: boolean; effort: string | null; note: string };
 export type PresetView = Preset & {
   modelLabel: string;
@@ -1648,8 +1649,8 @@ export type ChatBody = {
   /** 提议写的项目技能 */
   skill?: ChatSkillCard | null;
   delivery?: ChatDelivery | null;
-  /** 交出去、接回来的卡（2.0.0 第 3 期） */
-  task?: ChatTask | null;
+  /** 交出去、接回来的卡（2.0.0 第 3 期）；作者是 task 的消息里是后台的活交回的（第 13 期，ChatBgTask） */
+  task?: ChatTask | ChatBgTask | null;
   /** 这一回改了项目里的哪些文件（2.0.0 第 6 期）：回答下面「撤销」 */
   undo?: ChatUndo | null;
   /** 任务板：这一回派的「工」「审」（2.0.0 第 7 期） */
@@ -1671,8 +1672,19 @@ export type ChatContext = { window: number; system: number; tools: number; summa
 export type ChatUndo = { project: string; files: { path: string; kind: "create" | "modify" | "delete" }[]; undone?: boolean };
 /** 撤销的结果：done；没做是因为这些文件后来又改过（changed），问过站主带 force 再调 */
 export type UndoReply = { done: boolean; count: number; changed: string[] };
-/** 任务板的一项：「工」（work，paths 是划给它的）、「审」（review）；status：waiting 排着 / running 在做 / done 做完 / failed 没做成 */
-export type ChatBoardItem = { id: string; kind: "work" | "review"; title: string; paths?: string[]; status: "waiting" | "running" | "done" | "failed" };
+/** 子代理五种（delegate 的 kind，2.0.0 第 13 期长全）：find 查、search 搜、read 读、review 审、work 工 */
+export type CrewKind = "find" | "search" | "read" | "review" | "work";
+/** 任务板的一项：「工」（work，paths 是划给它的）、「审」（review），第 13 期起也有查、搜、读；status：waiting 排着 / running 在做 / done 做完 / failed 没做成 */
+export type ChatBoardItem = { id: string; kind: CrewKind; title: string; paths?: string[]; status: "waiting" | "running" | "done" | "failed" };
+/** 后台的活（2.0.0 第 13 期，chat_tasks 表）：只有查、搜、读能放后台。unfinished：关了 App 没做完 */
+export type TaskKind = "find" | "search" | "read";
+export type TaskStatus = "running" | "done" | "unfinished" | "stopped" | "failed";
+/** 一段对话的后台的活（chat_tasks）：step 是到哪一步（最近一步的文字），summary 是报告开头几句（做完才有） */
+export type TaskView = { uid: string; kind: TaskKind; title: string; status: TaskStatus; step: string; summary: string; costUsd: number; startedAt: string; finishedAt: string | null };
+/** 任务卡（作者是 task 的那条消息的 body.task）：report 是全文，编号在 body.cites */
+export type ChatBgTask = { uid: string; kind: TaskKind; title: string; status: TaskStatus; summary: string; report: string; costUsd: number };
+/** 这段对话用到的资料（证据账里 cited 的，按资料分组） */
+export type SourceGroup = { source: string; cites: ChatCite[] };
 /** 任务清单的一项（2.0.0 第 11 期，update_plan）：同时只有一项 in_progress */
 export type ChatPlanItem = { content: string; status: "pending" | "in_progress" | "completed" };
 /** @ 点名的以前的一段（2.0.0 第 11 期）：chat 对话（uid 是对话的）、research 调查报告（uid 是调查的） */
@@ -1872,6 +1884,12 @@ export const api = {
   /** 正在回答的那一回到哪了；没在回答是 null */
   chatLive: (uid: string) => invoke<ChatLive | null>("chat_live", { uid }),
   chatStop: (uid: string) => invoke<void>("chat_stop", { uid }),
+  /** 这段对话的后台的活（在跑的和做完的，按开始时间；2.0.0 第 13 期） */
+  chatTasks: (uid: string) => invoke<TaskView[]>("chat_tasks", { uid }),
+  /** 停一个后台的活 */
+  chatTaskStop: (task: string) => invoke<void>("chat_task_stop", { task }),
+  /** 这段对话用到的资料：证据账里 cited 的，按资料分组 */
+  chatSources: (uid: string) => invoke<SourceGroup[]>("chat_sources", { uid }),
   /** 答 ASK 卡：正等着的接着写；点过停、App 重开过的从那个工具结果接着开一回。card：答的是哪一张（卡的 id） */
   chatAnswer: (uid: string, answer: AskAnswer, card?: string) => invoke<Chat>("chat_answer", { uid, answer, card: card || null }),
   /** 重答（2.0.0 第 10 期）：站主那一句（position）另起一版再答；text 给了是改过的那一句。项目里的：那一版是最近一回改了文件的，先撤销 */

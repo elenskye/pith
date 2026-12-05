@@ -743,7 +743,7 @@ fn searching_hands_back_the_pictures_of_the_hits() {
     std::fs::write(&md, "# 白板\n\n关于搬运工的一段话，搬运工只在大城市有活干。\n\n![搬运工](a.png)\n").unwrap();
     plant(&c, &root, &md, &kb);
     let db = Mutex::new(c);
-    let f = crate::chat::run::kb_search_in(&db, &off(), &[], "搬运工", 5, || {}).unwrap();
+    let f = crate::chat::env::kb_search_in(&db, &off(), &[], "搬运工", 5, || {}).unwrap();
     assert!(f.hits > 0);
     assert_eq!(f.pictures.len(), 1, "命中的那一块后面有一张图");
     assert_eq!(f.pictures[0].caption, "搬运工");

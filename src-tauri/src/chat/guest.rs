@@ -53,6 +53,11 @@ pub fn context(c: &Connection, conv: &Conversation) -> Result<String, String> {
             }
             continue;
         }
+        // 后台的活交回的（2.0.0 第 13 期）
+        if m.author == super::tasks::AUTHOR {
+            parts.push(format!("## 后台的活\n{}", super::tasks::history_text(&m.body)));
+            continue;
+        }
         let said = if is_guest(&m.body) { m.body.get("said").and_then(Value::as_str).map(str::to_string).unwrap_or_default() } else { super::refs::answer_of(&m.body) };
         if !said.trim().is_empty() {
             let who = if is_guest(&m.body) { format!("{}（被请来说的）", name_of(&m.author)) } else { name_of(&m.author) };

@@ -5,6 +5,7 @@ use tauri::{AppHandle, State};
 
 use super::run::{self, LiveView, Runs};
 use super::store::{self, ConvSummary, Conversation, Role};
+use super::tasks::{TaskView, Tasks};
 use crate::AppState;
 use crate::common::Tx;
 use crate::text::now_iso;
@@ -49,30 +50,37 @@ pub fn chat_get(state: State<AppState>, runs: State<Runs>, uid: String) -> Resul
 #[tauri::command]
 pub fn chat_retry(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, position: i64, text: Option<String>) -> Result<Conversation, String> {
     run::retire(&app, &uid)?;
-    if runs.running(&uid) {
-        return Err("上一句还在回答。等它答完，或者先点停。".into());
-    }
-    let (you, replies, project) = state.with_db(|c| {
+    let (you, replies, project, role) = state.with_db(|c| {
         let conv = store::get(c, &uid)?;
         let i = conv.messages.iter().position(|m| m.position == position && m.author == "you").ok_or("那一句不在看着的这一支上了。")?;
         let replies: Vec<i64> = conv.messages[i + 1..].iter().take_while(|m| m.author != "you").map(|m| m.id).collect();
-        Ok((conv.messages[i].clone(), replies, crate::project::store::of_conversation(c, &uid)?))
+        let you = conv.messages[i].clone();
+        let role = you.body.get("role").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| conv.role.clone());
+        Ok((you, replies, crate::project::store::of_conversation(c, &uid)?, role))
     })?;
+    // 先占位（和后台的活做完自己接的那一回抢同一个位置），占不到就不动这一句（2.0.0 第 13 期）
+    let claim = runs.claim(&uid, &role)?;
     run::undo_before_retry(&app, &uid, &replies);
     let field = |k: &str| you.body.get(k).and_then(|v| v.as_str()).map(str::to_string);
     let text = text.filter(|t| !t.trim().is_empty()).or_else(|| field("text")).unwrap_or_default();
     let command = field("command");
     let env = env_of(project);
-    let role = state.with_db(|c| {
+    let said = state.with_db(|c| {
         let conv = store::get(c, &uid)?;
-        let role = field("role").unwrap_or_else(|| conv.role.clone());
         // 重答照原来那句点名的（`@` 以前的对话）
         let refs: Vec<crate::chat::refs::Ref> = you.body.get("refs").and_then(|r| serde_json::from_value(r.clone()).ok()).unwrap_or_default();
         let body = run::you_body_with(c, &state.paths.root, &conv, &text, &role, &today(), command.as_deref(), env.as_deref(), &refs)?;
+        let tx = Tx::begin(c)?;
         store::add_variant(c, &uid, position, &text, &body, &now_iso())?;
-        Ok(role)
-    })?;
-    run::start(&app, &uid, &role)?;
+        // 做完了、卡还没存的后台的活（停在 ASK 卡上时做完的）：接在新的这一句后面，这一回看得到
+        super::tasks::post_ready(c, &uid, false, &now_iso())?;
+        tx.commit()
+    });
+    if let Err(e) = said {
+        runs.release(&uid, &claim);
+        return Err(e);
+    }
+    run::launch(&app, &uid, claim, None, false);
     let conv = state.with_db(|c| store::get(c, &uid))?;
     Ok(run::for_ui(conv, runs.running(&uid)))
 }
@@ -141,6 +149,7 @@ pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, tex
         tx.commit()?;
         Ok(uid)
     })?;
+    // 新对话还没有后台的活：不会有人和它抢位置，占位和起线程一起
     if skill.is_none() {
         run::start(&app, &uid, &role)?;
     }
@@ -154,23 +163,27 @@ pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, tex
 pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, text: String, role: Option<String>, kbs: Option<Vec<String>>, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>) -> Result<Conversation, String> {
     // 等着的 ASK 卡：站主没回答、直接说了别的，收掉
     run::retire(&app, &uid)?;
-    if runs.running(&uid) {
-        return Err("上一句还在回答。等它答完，或者先点停。".into());
-    }
     let env = env_of(state.with_db(|c| crate::project::store::of_conversation(c, &uid))?);
-    let role = state.with_db(|c| {
+    let role = match role {
+        Some(r) => r,
+        None => state.with_db(|c| store::get(c, &uid))?.role,
+    };
+    // 先占位（和后台的活做完自己接的那一回抢同一个位置），占不到就照旧说「还在回答」、这一句不存（2.0.0 第 13 期）
+    let claim = runs.claim(&uid, &role)?;
+    let said = state.with_db(|c| {
+        // 做完了、卡还没存的后台的活（停在 ASK 卡上时做完的）：先存卡（不另接），站主这一句排在后面，这一回看得到
+        super::tasks::post_ready(c, &uid, false, &now_iso())?;
         // 接着问时在输入框里勾的知识库（1.3.5 审查：以前勾了不生效）：换成这几个，这一回和以后都在它们里面找
         if let Some(kbs) = &kbs {
             store::set_kbs(c, &uid, kbs)?;
         }
-        let role = match role {
-            Some(r) => r,
-            None => store::get(c, &uid)?.role,
-        };
-        say(c, &state.paths.root, &uid, &text, &role, command.as_deref(), env.as_deref(), refs.as_deref().unwrap_or_default())?;
-        Ok(role)
-    })?;
-    run::start(&app, &uid, &role)?;
+        say(c, &state.paths.root, &uid, &text, &role, command.as_deref(), env.as_deref(), refs.as_deref().unwrap_or_default())
+    });
+    if let Err(e) = said {
+        runs.release(&uid, &claim);
+        return Err(e);
+    }
+    run::launch(&app, &uid, claim, None, false);
     let conv = state.with_db(|c| store::get(c, &uid))?;
     Ok(run::for_ui(conv, runs.running(&uid)))
 }
@@ -220,6 +233,24 @@ pub fn chat_stop(runs: State<Runs>, uid: String) {
     runs.stop(&uid);
 }
 
+/// 一段对话的后台的活（在跑的和做完的），按开始的先后（2.0.0 第 13 期）
+#[tauri::command]
+pub fn chat_tasks(state: State<AppState>, tasks: State<Tasks>, uid: String) -> Result<Vec<TaskView>, String> {
+    Ok(state.with_db(|c| super::tasks::list(c, &uid))?.iter().map(|r| super::tasks::view(r, tasks.step(&r.uid))).collect())
+}
+
+/// 停一件后台的活（主对话的「停」不停它）
+#[tauri::command]
+pub fn chat_task_stop(tasks: State<Tasks>, task: String) {
+    tasks.stop(&task);
+}
+
+/// 这段对话用到的资料：证据账里回答引过的，按资料分组
+#[tauri::command]
+pub fn chat_sources(state: State<AppState>, uid: String) -> Result<Vec<super::evidence::SourceGroup>, String> {
+    state.with_db(|c| super::evidence::sources(c, &uid))
+}
+
 /// 以前的调查、研究：接着问之前建一段对话连上它，返回对话的 uid
 #[tauri::command]
 pub fn chat_open_ref(state: State<AppState>, skill: String, ref_uid: String, title: String) -> Result<String, String> {
@@ -237,9 +268,10 @@ pub fn chat_rename(state: State<AppState>, uid: String, title: String) -> Result
 }
 
 #[tauri::command]
-pub fn chat_delete(state: State<AppState>, runs: State<Runs>, uid: String) -> Result<(), String> {
-    // 还在回答的先停下（1.3.5 审查：以前删了对话，后台照样跑完四十轮、照样花钱，最后存不进、白花）
+pub fn chat_delete(state: State<AppState>, runs: State<Runs>, tasks: State<Tasks>, uid: String) -> Result<(), String> {
+    // 还在回答的先停下（1.3.5 审查：以前删了对话，后台照样跑完四十轮、照样花钱，最后存不进、白花）；后台的活也停
     runs.stop(&uid);
+    tasks.stop_conv(&uid);
     state.with_db(|c| {
         store::delete(c, &uid)?;
         // 这段对话里的页图别处没用到就删掉（删不掉不挡删对话）

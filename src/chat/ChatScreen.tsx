@@ -12,6 +12,8 @@ import { Composer, type Ask } from "@/chat/Composer";
 import { BackgroundBar } from "@/chat/Background";
 import { AskPanel } from "@/chat/AskPanel";
 import { CompactMark, LiveReply, Reply, YouLine } from "@/chat/Reply";
+import { BgTaskCard } from "@/chat/cards/BgTaskCard";
+import { SidePanel } from "@/chat/SidePanel";
 import { UsageLine } from "@/chat/Usage";
 import { RunScreen as ResearchRun } from "@/research/RunScreen";
 import { PlanSend } from "@/research/Confirm";
@@ -63,7 +65,7 @@ function useFollowUp(uid: (() => Promise<string>) | null, startRole = "pith", pr
   return { busy, send };
 }
 
-/** 正在回答：每 0.2 秒问一次到哪了；答完（chatLive 是 null）刷新这段对话、用量、知识库 */
+/** 正在回答：每 0.2 秒问一次到哪了；答完（chatLive 是 null）刷新这段对话、用量、知识库、后台的活和用到的资料 */
 function useLive(uid: string, running: boolean) {
   const qc = useQueryClient();
   const live = useQuery({ queryKey: ["chatLive", uid], queryFn: () => api.chatLive(uid), enabled: running, refetchInterval: running ? 200 : false, gcTime: 0 });
@@ -74,6 +76,8 @@ function useLive(uid: string, running: boolean) {
     void qc.invalidateQueries({ queryKey: ["usage"] });
     void qc.invalidateQueries({ queryKey: ["chatContext", uid] });
     void qc.invalidateQueries({ queryKey: ["chats"] });
+    void qc.invalidateQueries({ queryKey: ["chatTasks", uid] });
+    void qc.invalidateQueries({ queryKey: ["chatSources", uid] });
     // 这一回可能起了项目（/init）、往知识库里种了东西（/takeover、/organize、存进）、收了暂存箱
     void qc.invalidateQueries({ queryKey: ["projects"] });
     void qc.invalidateQueries({ queryKey: ["kbs"] });
@@ -132,9 +136,13 @@ function ConvThread({ uid }: { uid: string }) {
   // ASK 卡比输入框高：正文底下让出卡片那么高，卡片出来时滚到底（不挡住回答）
   const [dock, setDock] = useState(0);
   const dockRef = useRef<ResizeObserver | null>(null);
+  // 右侧浮出栏量位置用的整屏、收成圆点时放在输入框旁（2.0.0 第 13 期）
+  const [screenEl, setScreenEl] = useState<HTMLDivElement | null>(null);
+  const [dockEl, setDockEl] = useState<HTMLDivElement | null>(null);
   const watchDock = useCallback((el: HTMLDivElement | null) => {
     dockRef.current?.disconnect();
     dockRef.current = null;
+    setDockEl(el);
     if (!el) return;
     dockRef.current = new ResizeObserver(() => setDock(el.offsetHeight));
     dockRef.current.observe(el);
@@ -195,7 +203,7 @@ function ConvThread({ uid }: { uid: string }) {
   };
 
   return (
-    <div className="thread-screen" style={{ "--dock-h": `${dock}px` } as React.CSSProperties}>
+    <div className="thread-screen" ref={setScreenEl} style={{ "--dock-h": `${dock}px` } as React.CSSProperties}>
       {project && <BackgroundBar project={project.uid} />}
       <div className={`thread ${c.skill ? "is-wide" : ""}`} ref={scroller}>
         <div className="art">
@@ -221,8 +229,9 @@ function ConvThread({ uid }: { uid: string }) {
           {c.skill && (c.refUid ? <SkillSurface skill={c.skill} refUid={c.refUid} onRelink={(r) => void relink(c.skill!, r)} /> : <SkillStart chat={c} onLinked={(r) => void relink(c.skill!, r)} />)}
           {rest.map((m, i) => {
             // 重答挂在站主那句后面的回答上；中间请来说一条的角色跳过（2.0.0 第 12 期）
+            // 后台的活交回的任务卡（作者是 task，第 13 期）也跳过
             let k = offset + i - 1;
-            while (k >= 0 && c.messages[k].body.guest) k--;
+            while (k >= 0 && (c.messages[k].body.guest || c.messages[k].author === "task")) k--;
             const prev = c.messages[k];
             const you = m.author !== "you" && !m.body.guest && prev?.author === "you" ? prev : null;
             const mark = c.summaries?.find((s) => s.upto === m.position);
@@ -230,6 +239,8 @@ function ConvThread({ uid }: { uid: string }) {
               <Fragment key={m.position}>
                 {m.author === "you" ? (
                   <YouLine body={m.body} roles={rs} onEdit={locked ? undefined : (t) => void retry(m.position, t)} />
+                ) : m.author === "task" ? (
+                  <BgTaskCard msg={m} conv={uid} />
                 ) : (
                   <Reply msg={m} conv={uid} roles={rs} first={!c.skill && !m.body.guest && rest.slice(0, i).every((x) => x.body.guest)} retry={you ? { you, busy: locked, onRetry: (p) => void retry(p), onVariant: (p) => void variant(p) } : null} />
                 )}
@@ -246,6 +257,7 @@ function ConvThread({ uid }: { uid: string }) {
         {(!card || !running) && <Composer placeholder="接着问……" busy={busy || running || answering} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} project={project} current={uid} />}
         <UsageLine conversation={uid} project={project} role={c.role} running={running} />
       </div>
+      <SidePanel uid={uid} answering={running} wide={!!c.skill} screen={screenEl} dock={dockEl} />
     </div>
   );
 }

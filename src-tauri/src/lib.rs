@@ -87,6 +87,8 @@ impl AppState {
             // 1.1.0 知识库：家进 kb_members、解析好的书迁成全文材料、段落块和检索索引对上主库
             kb::on_startup(&conn);
             gateway::presets::on_startup(&conn);
+            // 上次关 App 时还在跑的后台的活：标「没做完」，不重跑（2.0.0 第 13 期）
+            chat::tasks::on_startup(&conn);
             if existed {
                 // 尽力而为：自动备份失败不挡启动，设置页能看到备份列表
                 match backup::daily(&conn, &paths.backups) {
@@ -181,6 +183,7 @@ impl AppState {
         }
         kb::on_startup(live);
         gateway::presets::on_startup(live);
+        chat::tasks::on_startup(live);
         // 1.3.5 审查：知识库、概念研究的按词索引只比 id 对不对得上；恢复以后 id 一样、字可能不一样（重种过、重新解析过），整个重建
         if let Err(e) = kb::index::rebuild(live) {
             eprintln!("重建知识库的搜索索引失败：{e}");
@@ -922,6 +925,7 @@ pub fn run() {
             concept::semantic::manage(app);
             // 对话：后台正在回答的几回（1.1.0 的 Agent 循环）
             chat::run::manage(app);
+            chat::tasks::manage(app);
             kb::index::manage(app);
             // 1.2.0：后台把文献库里的 PDF 一页页读出字（扫描页本机识别）
             pdf::manage(app);
@@ -1074,6 +1078,9 @@ pub fn run() {
             chat::commands::chat_skill_save,
             chat::commands::chat_skills,
             chat::commands::chat_stop,
+            chat::commands::chat_tasks,
+            chat::commands::chat_task_stop,
+            chat::commands::chat_sources,
             chat::commands::chat_open_ref,
             chat::commands::chat_link,
             chat::commands::chat_rename,

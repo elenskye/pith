@@ -1,4 +1,4 @@
-//! 项目里改文件、跑命令、撤销的工具按名字调（2.0.0 第 6 期）：App 的对话（`chat::run::ChatEnv`）和测试用同一份。
+//! 项目里改文件、跑命令、撤销的工具按名字调（2.0.0 第 6 期）：App 的对话（`chat::env::ChatEnv`）和测试用同一份。
 //! 要改文件的先拍「之前」的快照（`undo::Recorder::ensure`）；要问站主的弹「只在这一回里等」的卡（`choose`）。
 
 use std::path::{Path, PathBuf};

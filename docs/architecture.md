@@ -129,6 +129,7 @@ pith/
 - **压缩**（`chat::compact`）：估算和发送、记账用同一个 `Request::input_estimate`；每回开答前估一次，到模型上下文（`ModelSpec.context`）的 80% 先压，或站主在小环里点「压缩」。留最后两回（压不下就一回），较早的交给这段对话的模型写四段摘要（目标、定了什么、查到什么、还没做的），钱记在这段对话上（`purpose = compact`）。发给模型的整块 = 摘要（不在账上的编号去掉）+ 站主原话 + ASK 的回答 + 证据账；存进 `chat_summaries` 后不再变（缓存稳）。`history()` 从最后一份摘要后面接着拼。不盖等着的 ASK 卡；只在这一支上算；原消息一条不改，界面照样能翻。
 - **小环**（`chat_context`）：系统、工具、摘要、对话四块占窗口多少；对话那块照最近一回回答存下的 `context`（窗口、系统、工具）和之后的消息估。
 
+- **不反复压**（2.0.0 第 13 期）：自动压缩用 `compact::due`：到窗口八成，并且没压过、或对话（只算消息）比上次压完的 `tokens_after` 又涨了窗口的 15%（`REGROW`）才压；压完仍在门槛上的那一回状态行说一声，下一回起不再压。站主点「压缩」不受影响。
 ## 任务清单、`@` 旧对话、一回之内收起旧结果（`decisions/0061`、`0064`）
 
 - **任务清单**（`harness/plan.rs`，工具 `update_plan`，基础插件）：每次交回整份（1–20 项、每项 80 字、最多一项 `in_progress`）；结果只回一句「记下了：几项，做完几项」。`ToolOut.plan` → `Event::Plan` → `LiveView.plan` → `Outcome.plan` → body 的 `plan`（`[{content, status}]`）；前端 `chat/Status.tsx` 的 `Plan`，画在状态行上面。不进证据账，不算「查」（`answer_text` 不清跟着它写的字）；压缩时 `compact::render` 把最近一份清单里没做完的交给写摘要的，不原样留。子代理没有。
@@ -142,7 +143,23 @@ pith/
 - **名单**：有 `ask_role` 的回合，系统提示末尾附 `prompt::roster`（从 `roles` 表取、去掉自己）；提示词里不写死角色。
 - **下一回**：`history()`、`compact::render`、`refs` 的「最后的回答」、重答都跳过被请的那条（它的原话在请它那一回的 `transcript` 里）。
 - **追问**：点被请那条的头像（`chat/Status.tsx` 的 `Who`）→ `nav.compose({role})`，输入框出它的小标签，发一句就收（已有的 `@角色`）。
-- **头像**：印章来自方案 `pith` 1.6.x（`src/vendor/pith/marks/avatars/`），`shared/marks.tsx` 的 `Avatar`（角色：`roles.avatar` 的键，空就画字）、`CrewAvatar`（看板上的「工」「审」，以后查、搜、读也用）、`ROLE_AVATARS`（设置里能挑的 13 枚）。内置角色没设就用默认的那枚；`role_save` 只收小写字母、数字、`-`，32 字以内，别的存空。
+- **头像**：印章来自方案 `pith` 1.6.2（一笔画 + 一颗强调色圆点）（`src/vendor/pith/marks/avatars/`），`shared/marks.tsx` 的 `Avatar`（角色：`roles.avatar` 的键，空就画字）、`CrewAvatar`（五种子代理：查 `look`、搜 `seek`、读 `read`、审 `check`、工 `work`）、`ROLE_AVATARS`（设置里能挑的 13 枚）。内置角色没设就用默认的那枚；`role_save` 只收小写字母、数字、`-`，32 字以内，别的存空。
+
+## 子代理五种、后台的活、浮出栏（`decisions/0061`、`0066`）
+
+- **五种**（`harness/crew.rs`）：`delegate(kind)` 的 `find`（查）、`search`（搜）、`read`（读）、`review`（审）、`work`（工）。工具：查 `FIND_TOOLS`（计算、知识库、文献库）、搜 `SEARCH_TOOLS`（计算、联网搜、取回、页内找），都不带引擎工具（`Toolbox.bare`）；读是原来的子代理那一份；审、工见「编码角色、「工」和「审」」。模型：查、搜用预设「查和搜」（`Slot::Find`，键 `find`），读用「读」（键 `subagent`）。工具箱之外 `Scoped{Crewed}` 再拦一道：只有「搜」能联网搜、能让付费服务代取。
+- **「审」核草稿**：给 `draft` 时不要求在项目里；`Env::evidence()` 取这段对话的账，`evidence::quotes` 把原话附进去（每段 600 字、整份 3 万字），规矩换成核草稿（`DRAFT_MARK`）。
+- **「搜」花钱**：Tavily 要先问的（超门槛、算不出价，`web::asks_first`）在子代理里不搜，交回 `OVER_THRESHOLD` 那一句；主对话里出 `AskCard::spend`，站主点头只放行这一次调用（`web::search_approved` 现造一个放行的 Tavily；`web::search` 永远不放行，子代理只走它）。
+- **后台**（`chat/tasks.rs`）：`background=true`（只给查、搜、读）→ `Env::background` → `tasks::spawn`：在 `Tasks` 登记表里占位（同一段对话最多 4 件）、一件一个线程，马上交回一句。`execute` 自己造 `ChatEnv`（没闸门、不能请角色、不能再派、不碰项目），`run_crew` 最多 24 轮，purpose `chat_task`，算在这段对话上。做完走「收尾」，最后系统通知（窗口不在前台才发）+ 事件 `pith:task-done {conversation, task}`。
+- **收尾**（`tasks::finish`）：同一个事务里落 `chat_tasks`、主角色空着时存任务卡（`author = "task"`，报告里的编号进证据账、标引过）；要接就先占位、开那一回；最后才让出位置、发通知、emit。主角色正在答、或停在 ASK 卡上 → 先不存，`run::Leave` 收尾时 `tasks::settle` 存卡，要接就 `Runs::hand_over` 把「在回答」的位置原地换给下一回（中间没有「不在答」的空档）。最早一件做完以后站主没说过话、最后一条不是站主的、上一回不是站主点停的、并且有做成的 → 自己接一回；**自己接的那一回不能再派后台的活**。删对话停掉的只落库，不出卡、不通知。
+- **「在回答」先占后用**：`Runs::claim`（同一把锁里查和占）、`release`（只让自己占的）、`run::launch`（起线程，`auto` 标自己接的）。`chat_send`、`chat_retry`、`chat_answer` 先占位再存站主这一句（占不到报「上一句还在回答」，这句不存）；收掉 ASK 卡以后先 `post_ready` 把已经做完的卡存进来（不接），站主这一句的那一回就看得到报告（`chat_answer` 例外：卡不能插在等着的工具调用和结果中间，等那一回收尾再存）。
+- **任务卡在历史里**：`history()` 当站主那一侧（`tasks::history_text`，用 `said` 原文）；body 也存 `transcript`（delegate 调用和结果两段），压缩的 `known`、`evidence::backfill` 认得报告里的编号；`save_half` 认它；`for_ui` 去掉 `said`、`transcript`；卡上和 `TaskView` 的几句（`summary_of`）去掉编号；`guest` 的 context 按任务卡写；`refs` 的「最后的回答」跳过它。
+- **停和退出**：`chat_task_stop` 停一件；主对话的「停」不停后台；删对话连带停；`quit_all` 停下的标 `unfinished`、不出卡不接；启动（`AppState::init`）和恢复备份之后把还标着 `running` 的改成 `unfinished`，不重跑；退出前问的计数、`drain` 都算上后台的活。
+- **长活的清单**（`crew::run_crew_with(…, long=true)`，只给后台的活）：多 `update_plan` 和 `prompt::LONG_RULES`（先列三到七项，做一项勾一项）；`Limits.recite` 打开时每一轮发请求前把当前清单（`plan::recite`）附在最后一条站主那一侧消息的末尾，只在发出去的那一份里，不存。前台子代理、主对话不复述。
+- **大批阅读**：主对话的规矩（`APP_RULES` 里 delegate 那一条）写明要读很多篇、整章、整本、几个网页时派子代理，长的放后台，主对话的上下文留给和站主说话。
+- **IPC**：`chat_tasks(uid)`（`TaskView`：`step` 是最近一步的字、`summary` 已换成 [n]）、`chat_task_stop(task)`、`chat_sources(uid)`（账里 `cited` 的按 `Cite.src` 分组）。
+- **前端**：`chat/SidePanel.tsx`（浮出栏、小圆点、浮层）、`chat/cards/BgTaskCard.tsx`（任务卡，壳是 `.pith-deliver`）、`chat/side.ts`（纯函数：轮询判断、分组、跳转、编号）。浮出栏在旁注那一栏（宽 270），ResizeObserver 量正文右边剩多宽，够才出；旁注开着（`Sidenote` 的 `useNoteOpen`）整栏淡出、`inert`，换成输入框旁的小圆点；有在跑的活或这一回在答时每 1 秒取 `chat_tasks`（兜底）；`chat/notify.ts` 的 `useTaskDone` 听 `pith:task-done`：开着的那段立刻刷新对话、任务、资料、用量（接的那一回开始轮询 `chat_live`），不开着的刷新左栏；窗口不在前台时记下那段，窗口重新获得焦点时打开它。资料点了照旁注的顺序跳：阅读器 → 知识库那一段 → 网页 → 文献库。
+- **模拟**：`harness/brain.rs` 认「后台读 / 去读 / 后台查 / 去查 / 去搜 / 后台搜」，一句里有几样派几件；`?mock` 里说「去搜一下这三个问题、读完这五篇」走一遍（`src/dev/mockChat.ts`）。
 
 ## 项目（`decisions/0053`、`0055`）
 

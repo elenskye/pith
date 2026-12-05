@@ -14,7 +14,7 @@ import { TopBar } from "@/app/TopBar";
 import { History } from "@/app/History";
 import { Palette } from "@/app/Palette";
 import { ChatScreen } from "@/chat/ChatScreen";
-import { useChatNotices } from "@/chat/notify";
+import { useChatNotices, useTaskDone } from "@/chat/notify";
 import { KnowledgePage } from "@/kb/KnowledgePage";
 import { LibraryScreen } from "@/library/LibraryScreen";
 import { SettingsScreen } from "@/settings/SettingsScreen";
@@ -144,13 +144,17 @@ function Shell() {
   );
 
   // Pith 不在前台时弹了 ASK 卡、长的一回做完：发系统通知，回来时打开那段对话
-  useChatNotices(
-    useCallback((uid: string) => {
+  const openChatFromNotice = useCallback(
+    (uid: string) => {
       setReading(null);
       setChat({ kind: "chat", uid });
       go("chat");
-    }, [go]),
+    },
+    [go],
   );
+  useChatNotices(openChatFromNotice);
+  // 后台的活结束（2.0.0 第 13 期）：刷新那段对话；不在前台时记下，回来打开它
+  useTaskDone(openChatFromNotice);
 
   // ⌘K 去任何地方；⌘\ 对话历史；⌘N 新对话；Esc 收起
   useEffect(() => {

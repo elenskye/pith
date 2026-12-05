@@ -413,7 +413,7 @@ pub fn format(q: &str, f: &Found) -> String {
             out.push_str(&format!("  对照 [{handles}] 《{}》 {}：{}\n", ps.title, locator(first), clip(&text, CLIP / 2)));
         }
     }
-    out.push_str("\n（写到这些段落时在句子后面写上编号，如 [P123]，程序会换成 [1] 并在页边给出原文。要看上下文、整章、对照译文用 kb_read。）");
+    out.push_str("\n（写到这些段落时在句子后面写上它的编号（照每段开头那样：方括号里 P 加数字），程序会换成 [1] 并在页边给出原文。要看上下文、整章、对照译文用 kb_read。）");
     out
 }
 

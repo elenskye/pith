@@ -1180,3 +1180,66 @@ ol.pith-list { list-style: decimal; }
 .sk-switch:disabled { opacity: .5; }
 .sk-switch:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 55%, transparent); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .sk-switch, .sk-switch > span { transition: none; } }
+
+/* ---------- 右侧浮出栏（2.0.0 第 13 期）：页边注那一栏的位置和宽度，浮在正文右边、不跟着滚；页边注开着时让开（淡出往右收），
+   放不下时收成输入框旁的小圆点，点开在圆点上面浮出 ---------- */
+.side-panel { position: absolute; z-index: 12; top: 30px; width: var(--width-sidenote); max-height: calc(100% - 30px - 28px); overflow-y: auto; padding-left: 14px; border-left: 1.5px solid var(--color-line-2); scrollbar-width: thin; animation: side-in .5s var(--spring) both; transition: opacity .3s var(--out), translate .4s var(--out), visibility 0s; }
+.side-panel.is-away { opacity: 0; translate: 14px 0; visibility: hidden; transition: opacity .22s, translate .3s var(--out), visibility 0s .3s; }
+@keyframes side-in { from { opacity: 0; translate: 0 -6px; } }
+.sp-sec + .sp-sec { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--color-line); }
+.sp-h { display: flex; align-items: center; gap: 6px; font: 700 11px/1 var(--font-sans); letter-spacing: .06em; color: var(--color-text-4); }
+.sp-h .pith-agent { width: 15px; height: 15px; color: var(--color-text-3); }
+.sp-h .pith-agent, .sp-h .pith-agent * { animation-play-state: paused !important; }
+.sp-h.is-run .pith-agent { color: var(--color-accent); }
+.sp-h.is-run .pith-agent, .sp-h.is-run .pith-agent * { animation-play-state: running !important; }
+.sp-tasks, .sp-src ul { margin: 0; padding: 0; list-style: none; }
+.sp-task { display: grid; grid-template-columns: 20px 1fr auto; gap: 8px; align-items: start; margin-top: 10px; animation: rise .3s ease both; }
+.sp-av { width: 20px; height: 20px; }
+.sp-t { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sp-t b { overflow: hidden; font: 400 14.5px/1.35 var(--font-serif); color: var(--color-text); text-overflow: ellipsis; white-space: nowrap; }
+.sp-step { overflow: hidden; font-size: 12px; line-height: 1.4; color: var(--color-text-4); text-overflow: ellipsis; white-space: nowrap; }
+.sp-stop { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: var(--color-text-4); transition: background .2s, color .2s; }
+.sp-stop:hover { background: var(--color-tint); color: var(--color-second); }
+.sp-src { margin-top: 10px; }
+.sp-src > b { display: block; font: 400 14.5px/1.35 var(--font-serif); color: var(--color-text); }
+.sp-src li button { display: flex; gap: 8px; width: 100%; padding: 3px 0; font-size: 12.5px; line-height: 1.45; color: var(--color-text-3); text-align: left; cursor: pointer; transition: color .2s, transform .25s var(--out); }
+.sp-src li button:hover:not(:disabled) { color: var(--color-text); transform: translateX(3px); }
+.sp-src li button:disabled { cursor: default; }
+.sp-src li .num { flex: none; max-width: 48%; overflow: hidden; color: var(--color-accent-text); text-overflow: ellipsis; white-space: nowrap; }
+.sp-src li q { min-width: 0; overflow: hidden; font-family: var(--font-serif); font-style: italic; text-overflow: ellipsis; white-space: nowrap; quotes: none; }
+.side-dot { position: absolute; left: calc(100% + 10px); top: 17px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; }
+.side-dot > i { width: 8px; height: 8px; border-radius: 50%; background: var(--color-accent); transition: transform .3s var(--spring); }
+.side-dot:hover > i, .side-dot.is-open > i { transform: scale(1.3); }
+.side-dot.is-run > i { animation: side-ring 1.6s ease-out infinite; }
+@keyframes side-ring { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-accent) 50%, transparent); } to { box-shadow: 0 0 0 8px transparent; } }
+.side-pop { position: absolute; z-index: 20; right: -26px; bottom: calc(100% + 10px); width: var(--width-sidenote); max-height: min(60vh, 520px); overflow-y: auto; padding: 14px 16px 16px; border: 1px solid var(--color-line); border-radius: var(--radius-m); background: var(--color-raised); box-shadow: var(--shadow-lg); scrollbar-width: thin; animation: rise .25s var(--out) both; }
+
+/* 任务卡（2.0.0 第 13 期）：结果卡的壳；点开从上往下展开全文，收起不跳（行高从 0fr 过渡）；展开停稳以后页边注才露得出卡外 */
+.thread .pith-deliver.bg-card { display: block; padding: 0; animation: kc-up .5s var(--out) both; }
+.bg-card-top { display: grid; grid-template-columns: 30px 1fr auto; column-gap: 14px; align-items: center; width: 100%; padding: 18px 22px; text-align: left; cursor: pointer; }
+.bg-card-av { width: 30px; height: 30px; }
+.bg-card-text { display: flex; flex-direction: column; min-width: 0; }
+.bg-card-text .pith-deliver-desc { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.bg-card:not(.is-done) .pith-deliver-title { color: var(--color-text-3); }
+.bg-card-side { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--color-text-4); }
+.bg-badge { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.bg-badge > i { width: 6px; height: 6px; border-radius: 50%; background: var(--color-text-4); }
+.bg-card.is-failed .bg-badge > i { background: var(--color-second); }
+.bg-card.is-unfinished .bg-badge > i { background: transparent; box-shadow: inset 0 0 0 1.2px var(--color-text-4); }
+.bg-card.is-running .bg-badge > i { background: var(--color-accent); }
+.bg-chev { transition: transform .35s var(--out); }
+.bg-card-top:hover .bg-chev { color: var(--color-text); }
+.bg-card.is-open .bg-chev { transform: rotate(180deg); }
+.bg-report { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .42s var(--out); }
+.bg-card.is-open .bg-report { grid-template-rows: 1fr; }
+.bg-report > div { min-height: 0; overflow: hidden; }
+.bg-card.is-settled .bg-report > div { overflow: visible; }
+.bg-report-in { padding: 2px 22px 16px 66px; }
+.bg-report-in .pith-p { font-size: 15.5px; }
+.bg-report-in .reply-meta { margin-top: 10px; }
+.bg-card .pith-block > .side-note { left: calc(100% + 32px + 23px); }
+@media (prefers-reduced-motion: reduce) {
+  .side-panel, .sp-task, .side-pop, .thread .pith-deliver.bg-card, .side-dot.is-run > i { animation: none; }
+  .side-panel, .bg-report, .bg-chev { transition: none; }
+}
+.bg-card-top:disabled { cursor: default; }

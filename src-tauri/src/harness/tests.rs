@@ -599,7 +599,7 @@ impl Env for Rec<'_> {
         Ok("+ 一行".into())
     }
     fn crew(&self) -> Option<crate::harness::tools::Crew<'_>> {
-        self.crew.map(|(w, r)| crate::harness::tools::Crew { worker: (w as &dyn crate::gateway::Model, None), review: (r as &dyn crate::gateway::Model, None) })
+        self.crew.map(|(w, r)| crate::harness::tools::Crew { worker: (w as &dyn crate::gateway::Model, None), review: (r as &dyn crate::gateway::Model, None), find: (r as &dyn crate::gateway::Model, None) })
     }
 }
 
@@ -640,7 +640,7 @@ fn subagents_fetch_pages_locally_and_cannot_search() {
     let back = &strong.requests()[1].messages[2].parts;
     assert!(matches!(&back[2], Part::ToolResult { output, is_error: true, .. } if output.contains("没有叫 web_search 的工具")), "{back:?}");
     // 环境这一层也把着：三种子代理都搜不了，「审」只有读的五个，读报告的碰不到项目
-    use crate::harness::tools::{Crewed, Scoped};
+    use crate::harness::crew::{Crewed, Scoped};
     let read = Scoped { inner: &env, kind: Crewed::Read };
     let review = Scoped { inner: &env, kind: Crewed::Review };
     let work = Scoped { inner: &env, kind: Crewed::Work(vec!["src".into()]) };

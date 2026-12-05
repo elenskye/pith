@@ -151,6 +151,14 @@ pub fn record(c: &Connection, conv: i64, message: i64, turns: &[Message], reads:
     Ok(())
 }
 
+/// 这几个编号标成引过（后台的活交回的报告：站主在任务卡里看得见、点得开，2.0.0 第 13 期）
+pub fn mark_cited(c: &Connection, conv: i64, handles: &[Handle]) -> Result<(), String> {
+    for h in handles {
+        c.execute("UPDATE chat_evidence SET cited = 1 WHERE conversation_id = ?1 AND key = ?2", params![conv, h.to_string()]).map_err(err)?;
+    }
+    Ok(())
+}
+
 /// 存下的一条回答记进账（对话的 uid、消息的行号）
 pub fn record_message(c: &Connection, uid: &str, message: i64, reads: Reads, now: &str) -> Result<(), String> {
     let conv = super::store::conv_id(c, uid)?;
@@ -168,17 +176,22 @@ pub fn backfill(c: &Connection, uid: &str, reads: Reads, now: &str) -> Result<us
     if has > 0 {
         return Ok(0);
     }
-    let mut st = c.prepare("SELECT id, body FROM messages WHERE conversation_id = ?1 AND author <> 'you' AND body LIKE '%\"transcript\"%' ORDER BY position").map_err(err)?;
-    let rows = st.query_map([conv], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
-    for (id, body) in rows {
+    let mut st = c.prepare("SELECT id, author, body FROM messages WHERE conversation_id = ?1 AND author <> 'you' AND body LIKE '%\"transcript\"%' ORDER BY position").map_err(err)?;
+    let rows = st.query_map([conv], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
+    for (id, author, body) in rows {
         let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-        record(c, conv, id, &turns_of(&body), reads, now)?;
+        let turns = turns_of(&body);
+        record(c, conv, id, &turns, reads, now)?;
+        // 任务卡：报告里的编号算引过（和存卡时一样）
+        if author == super::tasks::AUTHOR {
+            let said: String = turns.iter().flat_map(|m| &m.parts).filter_map(|p| if let Part::ToolResult { output, .. } = p { Some(output.as_str()) } else { None }).collect::<Vec<_>>().join("\n");
+            mark_cited(c, conv, &cite::handles(&said))?;
+        }
     }
     c.query_row("SELECT COUNT(*) FROM chat_evidence WHERE conversation_id = ?1", [conv], |r| r.get::<_, i64>(0)).map(|n| n as usize).map_err(err)
 }
 
-/// 一段对话的账（先读到的在前；第 13 期的右侧浮出栏用）
-#[cfg_attr(not(test), allow(dead_code))]
+/// 一段对话的账（先读到的在前；第 13 期的右侧浮出栏、「审」用）
 pub fn list(c: &Connection, uid: &str) -> Result<Vec<Entry>, String> {
     let conv = super::store::conv_id(c, uid)?;
     let mut st = c.prepare("SELECT key, handle, source, locator, quote, tool, cited FROM chat_evidence WHERE conversation_id = ?1 ORDER BY id").map_err(err)?;
@@ -186,4 +199,57 @@ pub fn list(c: &Connection, uid: &str) -> Result<Vec<Entry>, String> {
         .map_err(err)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(err)
+}
+
+/// 给「审」核草稿看的账（2.0.0 第 13 期）整份最多几个字
+pub const QUOTES_CHARS: usize = 30_000;
+/// 一段原文最多给几个字
+const QUOTE_REVIEW: usize = 600;
+
+/// 账里的原话，写成给「审」看的文字：带编号的从库里取原文（截到 600 字），没编号的给存下的前 200 字。整份最多 `max` 字
+pub fn quotes(c: &Connection, uid: &str, max: usize) -> Result<String, String> {
+    let ledger = list(c, uid)?;
+    let hs: Vec<Handle> = ledger.iter().filter_map(|e| e.handle.as_ref()).flat_map(|h| cite::handles(&format!("[{h}]"))).collect();
+    let cites = cite::cites(c, &hs)?;
+    let mut out = String::new();
+    for e in &ledger {
+        let line = match &e.handle {
+            Some(h) => match cites.iter().find(|x| x.key.map(|k| k.to_string()).as_deref() == Some(h.as_str())) {
+                Some(x) => format!("- [{h}] {} {}{}：「{}」\n", x.src, x.loc, if e.cited { "（回答里引过）" } else { "" }, quote_of(&x.text, QUOTE_REVIEW)),
+                None => format!("- [{h}]（库里已经没有这一段了）\n"),
+            },
+            None => format!("- {} {}：「{}」\n", e.source, e.locator, quote_of(&e.quote, QUOTE_CHARS)),
+        };
+        if out.chars().count() + line.chars().count() > max {
+            out.push_str("（账太长，后面的只列编号）\n");
+            let rest: Vec<String> = ledger.iter().filter_map(|e| e.handle.as_ref()).filter(|h| !out.contains(&format!("[{h}]"))).map(|h| format!("[{h}]")).collect();
+            out.push_str(&rest.join(" "));
+            break;
+        }
+        out.push_str(&line);
+    }
+    Ok(out)
+}
+
+/// 这段对话用到的资料里的一份（右侧浮出栏的下半，2.0.0 第 13 期）
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SourceGroup {
+    /// 资料名：书名、网页标题、PDF 标题
+    pub source: String,
+    /// 和回答 body 的 `cites` 同一个样子
+    pub cites: Vec<cite::Cite>,
+}
+
+/// 账里引过的（`cited`），按资料分组；先引到的资料在前，组里照读到的先后
+pub fn sources(c: &Connection, uid: &str) -> Result<Vec<SourceGroup>, String> {
+    let ledger = list(c, uid)?;
+    let hs: Vec<Handle> = ledger.iter().filter(|e| e.cited).filter_map(|e| e.handle.as_ref()).flat_map(|h| cite::handles(&format!("[{h}]"))).collect();
+    let mut out: Vec<SourceGroup> = Vec::new();
+    for x in cite::cites(c, &hs)? {
+        match out.iter_mut().find(|g| g.source == x.src) {
+            Some(g) => g.cites.push(x),
+            None => out.push(SourceGroup { source: x.src.clone(), cites: vec![x] }),
+        }
+    }
+    Ok(out)
 }

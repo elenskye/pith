@@ -10,6 +10,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow, WindowEvent};
 
 use crate::chat::run::Runs;
+use crate::chat::tasks::Tasks;
 
 pub const MAIN: &str = "main";
 const QUIT: &str = "pith-quit";
@@ -109,15 +110,22 @@ pub fn handle_menu(app: &AppHandle, id: &str) {
     }
 }
 
-/// 问一句的话（没有回答在跑：None，直接退出）
-pub fn quit_question(running: usize) -> Option<String> {
-    (running > 0).then(|| format!("还有 {running} 段对话在回答。退出会停掉它们（已经写出来的留着）。"))
+/// 问一句的话（没有回答、没有后台的活在跑：None，直接退出）
+pub fn quit_question(running: usize, tasks: usize) -> Option<String> {
+    let what = match (running, tasks) {
+        (0, 0) => return None,
+        (r, 0) => format!("还有 {r} 段对话在回答"),
+        (0, t) => format!("还有 {t} 件后台的活在做"),
+        (r, t) => format!("还有 {r} 段对话在回答、{t} 件后台的活在做"),
+    };
+    Some(format!("{what}。退出会停掉它们（已经写出来的回答留着；后台的活标「没做完」，下次不重跑）。"))
 }
 
 /// ⌘Q：有回答在跑先问
 pub fn quit(app: &AppHandle) {
     let running = app.state::<Runs>().count();
-    let Some(q) = quit_question(running) else {
+    let tasks = app.try_state::<Tasks>().map_or(0, |t| t.count());
+    let Some(q) = quit_question(running, tasks) else {
         app.exit(0);
         return;
     };
@@ -140,10 +148,15 @@ pub fn quit(app: &AppHandle) {
 /// 回答都收了尾（各自停了这一回起的后台命令、拍了快照）以后，才停留着的 dev server（2.0.0 第 8 期）：
 /// 先停后台命令，还在跑的那一回会读到它们「停了」，白走几步
 pub fn drain(app: &AppHandle) {
+    // 后台的活先标「在退出」：停下的记「没做完」，不出卡、不接一回（2.0.0 第 13 期）
+    let tasks = app.try_state::<Tasks>();
+    if let Some(t) = &tasks {
+        t.quit_all();
+    }
     if let Some(runs) = app.try_state::<Runs>() {
         runs.stop_all();
         let start = Instant::now();
-        while runs.count() > 0 && start.elapsed() < DRAIN {
+        while (runs.count() > 0 || tasks.as_ref().is_some_and(|t| t.count() > 0)) && start.elapsed() < DRAIN {
             std::thread::sleep(Duration::from_millis(50));
         }
         if let Some(state) = app.try_state::<crate::AppState>() {
@@ -166,7 +179,9 @@ mod tests {
     fn closing_hides_the_main_window_and_quitting_asks_while_answers_run() {
         assert_eq!(on_close(MAIN), OnClose::Hide);
         assert_eq!(on_close("reader-12"), OnClose::Close);
-        assert!(quit_question(0).is_none(), "没在回答的直接退出");
-        assert!(quit_question(2).unwrap().contains("2 段对话"));
+        assert!(quit_question(0, 0).is_none(), "没在回答的直接退出");
+        assert!(quit_question(2, 0).unwrap().contains("2 段对话"));
+        assert!(quit_question(0, 3).unwrap().contains("3 件后台的活"), "只有后台的活在做也问");
+        assert!(quit_question(1, 1).unwrap().contains("1 段对话在回答、1 件后台的活"));
     }
 }

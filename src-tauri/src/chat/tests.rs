@@ -3,7 +3,7 @@
 use rusqlite::Connection;
 use serde_json::json;
 
-use super::run;
+use super::{env, run};
 use super::store::{self, Role};
 use crate::kb::store::{self as kbs, Material};
 use crate::db::tests::memory_db;
@@ -18,6 +18,10 @@ pub(crate) fn sample(c: &Connection) {
     store::add_message(c, &conv, "you", &json!({ "text": "斯密为什么说分工受市场范围限制？" }), NOW).unwrap();
     let reply = json!({ "steps": [{ "agent": "think", "text": "想了想" }, { "agent": "write", "text": "写好了" }], "paragraphs": ["因为分工靠交换。"], "cites": [], "transcript": [{ "role": "assistant", "parts": [{ "type": "text", "text": "因为分工靠交换。" }] }] });
     store::add_message(c, &conv, "companion", &reply, NOW).unwrap();
+    // 2.0.0 第 13 期：一件做完的后台的活
+    let ask = crate::harness::crew::TaskAsk { kind: crate::harness::crew::Crewed::Read, title: "读 Stigler".into(), task: "读 Stigler 1951".into(), ask: "任务：读 Stigler 1951".into() };
+    super::tasks::insert(c, &conv, "T-sample", &ask, NOW).unwrap();
+    super::tasks::land(c, "T-sample", &super::tasks::Done { status: "done", report: "行业年轻时企业什么都自己做。".into(), note: String::new(), cost_usd: 0.01, steps: Vec::new() }, NOW).unwrap();
     kbs::material_add(c, &Material { kb, kind: "answer".into(), title: "分工受市场范围限制".into(), body: "演示".into(), conversation: Some(conv), ..Default::default() }, NOW).unwrap();
     store::role_save(c, &Role { name: "审稿人".into(), mark: "审".into(), line: "只挑最要紧的".into(), ..store::role_get(c, "reviewer").unwrap() }, NOW).unwrap();
     store::role_save(c, &Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: "看大方向".into(), prompt: String::new(), model: String::new(), avatar: String::new(), builtin: false, edited: false }, NOW).unwrap();
@@ -87,14 +91,14 @@ pub(super) struct DbEnv(pub(super) std::sync::Mutex<Connection>);
 
 impl crate::harness::tools::Env for DbEnv {
     fn library_search(&self, query: &str, limit: usize) -> Result<Vec<crate::harness::tools::LibHit>, String> {
-        run::search_library(&self.0.lock().unwrap(), query, limit)
+        env::search_library(&self.0.lock().unwrap(), query, limit)
     }
     fn library_item(&self, id: i64) -> Result<String, String> {
-        run::describe_item(&self.0.lock().unwrap(), id)
+        env::describe_item(&self.0.lock().unwrap(), id)
     }
     fn kb_search(&self, query: &str, limit: usize, _vision: bool) -> Result<crate::harness::tools::KbFound, String> {
         let local = crate::local::LocalModels::new(crate::local::Mode::Off, std::path::PathBuf::from("/nonexistent"));
-        run::kb_search_in(&self.0, &local, &[], query, limit, || {})
+        env::kb_search_in(&self.0, &local, &[], query, limit, || {})
     }
     fn kb_read(&self, req: &crate::harness::tools::KbRead) -> Result<String, String> {
         crate::kb::read::read(&self.0.lock().unwrap(), req)
@@ -386,10 +390,10 @@ fn old_question_cards_still_come_back() {
 
 // ---------- 卡的号和闸门（第 5–6 期审核 F1、F3、F4）----------
 
-fn gate_of<'a>(conv: &str, toolbox: &'a crate::harness::tools::Toolbox) -> (run::ChatGate<'a>, std::sync::Arc<std::sync::Mutex<run::LiveView>>, run::Slot) {
+fn gate_of<'a>(conv: &str, toolbox: &'a crate::harness::tools::Toolbox) -> (env::ChatGate<'a>, std::sync::Arc<std::sync::Mutex<run::LiveView>>, run::Slot) {
     let view = std::sync::Arc::new(std::sync::Mutex::new(run::LiveView::default()));
     let slot: run::Slot = std::sync::Arc::new(std::sync::Mutex::new(None));
-    (run::ChatGate { conv: conv.into(), author: "pith".into(), view: view.clone(), signal: slot.clone(), message: std::sync::Mutex::new(None), label: "模拟".into(), kb: None, toolbox, guests_saved: std::sync::Mutex::new(0) }, view, slot)
+    (env::ChatGate { conv: conv.into(), author: "pith".into(), view: view.clone(), signal: slot.clone(), message: std::sync::Mutex::new(None), label: "模拟".into(), kb: None, toolbox, guests_saved: std::sync::Mutex::new(0) }, view, slot)
 }
 
 /// 等到闸门挂出卡，交回卡的号
@@ -479,7 +483,7 @@ fn a_card_that_cannot_be_kept_is_not_shown() {
     let toolbox = crate::harness::tools::Toolbox::for_chat(false);
     let (gate, view, _slot) = gate_of("没有这段对话", &toolbox);
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let env = run::ChatEnv {
+    let env = env::ChatEnv {
         state: &state,
         kbs: Vec::new(),
         conversation: Some("没有这段对话".into()),
@@ -499,6 +503,7 @@ fn a_card_that_cannot_be_kept_is_not_shown() {
         title: String::new(),
         crew: None,
         layer: None,
+        spawn: None,
     };
     let mut card = AskCard::parse(&json!({ "questions": [{ "question": "先看哪一个？", "header": "方向", "multiSelect": false, "options": [{ "label": "斯密", "description": "" }, { "label": "Stigler", "description": "" }] }] })).unwrap();
     card.stamp();

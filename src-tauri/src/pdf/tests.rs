@@ -266,7 +266,7 @@ fn library_pdfs_are_read_page_by_page_and_searchable() {
     assert!(state.with_db(|c| index::ensure(c)).unwrap());
     assert_eq!(state.with_db(|c| index::search(c, &words, 5)).unwrap()[0].page, 2);
     // 给模型的：条目带 PDF 编号和命中的页
-    let hits = state.with_db(|c| crate::chat::run::with_pdfs(c, &words, crate::chat::run::search_library(c, &words, 5)?)).unwrap();
+    let hits = state.with_db(|c| crate::chat::env::with_pdfs(c, &words, crate::chat::env::search_library(c, &words, 5)?)).unwrap();
     assert_eq!(hits[0].pdfs, [format!("PDF-{att}（3 页）")]);
     assert!(hits[0].pages[0].starts_with(&format!("PDF-{att} 第 2 页")), "{:?}", hits[0].pages);
 }

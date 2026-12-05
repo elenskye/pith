@@ -49,10 +49,10 @@ export function KindIcon({ kind, className }: { kind: MaterialKind; className?: 
   return <Mark path={`types/${kind}`} className={`tyi ${className ?? ""}`} />;
 }
 
-/** 头像库（方案 pith 1.6.1，植物印章）：角色能挑的十三枚（内置五个的、给自建的八枚）；子代理的五枚固定，不给角色挑 */
+/** 头像库（方案 pith 1.6.2，植物印章：一笔画 + 一颗强调色圆点）：角色能挑的十三枚（内置五个的、给自建的八枚）；子代理的五枚固定，不给角色挑 */
 export const ROLE_AVATARS = ["picky", "companion", "reviewer", "editor", "coding", "acorn", "ginkgo", "lotus", "bamboo", "pinecone", "clover", "moss", "sunflower"];
-/** 子代理（delegate 的 kind，第 13 期加查、搜）→ 它的头像 */
-export const CREW_AVATAR: Record<string, string> = { read: "read", work: "work", review: "check", look: "look", seek: "seek" };
+/** 子代理（delegate 的 kind，第 13 期加查 find、搜 search）→ 它的头像；印章的键本身也认 */
+export const CREW_AVATAR: Record<string, string> = { find: "look", search: "seek", read: "read", review: "check", work: "work", look: "look", seek: "seek", check: "check" };
 
 /** 角色的头像：挑了库里的一枚就是那枚印（第二色），没挑是头像字。tone：头像字的底色 */
 export function Avatar({ role, tone, className }: { role: Pick<Role, "mark" | "avatar">; tone?: string; className?: string }) {

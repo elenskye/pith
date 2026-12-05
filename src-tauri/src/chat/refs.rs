@@ -82,7 +82,7 @@ fn read_chat(c: &Connection, r: &Ref) -> Result<String, String> {
             out.push_str(&format!("{}. {t}\n", i + 1));
         }
     }
-    if let Some(last) = conv.messages.iter().rev().find(|m| m.author != "you" && !super::guest::is_guest(&m.body)) {
+    if let Some(last) = conv.messages.iter().rev().find(|m| m.author != "you" && m.author != super::tasks::AUTHOR && !super::guest::is_guest(&m.body)) {
         let answer = answer_of(&last.body);
         if !answer.trim().is_empty() {
             out.push_str(&format!("\n## 最后的回答\n{}\n", answer.trim()));

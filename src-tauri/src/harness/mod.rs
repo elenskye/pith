@@ -15,6 +15,7 @@ pub mod ask;
 pub mod brain;
 pub mod calc;
 pub mod clear;
+pub mod crew;
 pub mod plan;
 pub mod prompt;
 pub mod tools;
@@ -150,11 +151,13 @@ pub struct Limits {
     pub parallel: usize,
     /// 子代理自己的轮数
     pub sub_rounds: usize,
+    /// 每一轮发出去之前，把现在的清单附在最后一条消息的末尾（后台的长活，2.0.0 第 13 期；只改要发的那一份）
+    pub recite: bool,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { rounds: ROUNDS_DEFAULT, subagents: 12, parallel: 8, sub_rounds: 16 }
+        Limits { rounds: ROUNDS_DEFAULT, subagents: 12, parallel: 8, sub_rounds: 16, recite: false }
     }
 }
 
@@ -281,6 +284,13 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             mark = moved;
         }
         clear::apply(&mut messages, mark.upto);
+        // 长活：清单复述在上下文的尾巴上，不跑偏（存下的对话不带它）
+        if ctx.limits.recite
+            && !out.plan.is_empty()
+            && let Some(m) = messages.last_mut().filter(|m| m.role == crate::gateway::Role::User)
+        {
+            m.parts.push(Part::Text { text: plan::recite(&out.plan) });
+        }
         let mut req = Request {
             system: system.to_vec(),
             tools: specs.clone(),

@@ -54,6 +54,22 @@ pub fn said(items: &[PlanItem]) -> String {
     }
 }
 
+/// 后台的长活每一轮附在最后的清单（`Limits::recite`）
+pub fn recite(items: &[PlanItem]) -> String {
+    let lines: Vec<String> = items
+        .iter()
+        .map(|i| {
+            let mark = match i.status.as_str() {
+                "completed" => "[x]",
+                "in_progress" => "[>]",
+                _ => "[ ]",
+            };
+            format!("- {mark} {}", i.content)
+        })
+        .collect();
+    format!("（你的清单，照着往下做：\n{}）", lines.join("\n"))
+}
+
 /// 给压缩写摘要的人看（还没做完的几项）
 pub fn open_items(items: &[PlanItem]) -> Vec<&str> {
     items.iter().filter(|i| i.status != "completed").map(|i| i.content.as_str()).collect()

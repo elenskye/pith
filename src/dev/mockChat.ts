@@ -3,7 +3,8 @@
 // 一份材料能进几个库；《国富论》切成段落块（三章、带段落号和页码、中译对照）；回答在知识库里找、引用编号点开是那一段。
 import { emit } from "@tauri-apps/api/event";
 import { KINDS, createProject, inbox, onRemoved, projects, tasks } from "./mockProject";
-import type { AskAnswer, AskCard, BackgroundInfo, Prompt, Chat, ChatBoardItem, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SkillFile, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
+import { groupSources } from "@/chat/side";
+import type { AskAnswer, AskCard, BackgroundInfo, Prompt, Chat, ChatBgTask, ChatBoardItem, TaskView, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SkillFile, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -577,6 +578,99 @@ function crewReply(c: Chat): Turn {
   };
 }
 
+// ---------- 后台的活（2.0.0 第 13 期）：说「去搜一下这三个问题、读完这五篇」派两个，这一回马上答完；几秒后一个个做完、出任务卡，
+// 主角色空着时自己接一回（正在答就等它答完再接）。chat_tasks、chat_task_stop、chat_sources 照 phase13 的约定 ----------
+
+type BgTask = { conv: string; view: TaskView; started: number; steps: { at: number; text: string }[]; end: number; report: string; summary: string; cites: ChatCite[]; cost: number };
+const bgTasks: BgTask[] = [];
+/** 做完时主角色正在答：等它答完再接一回 */
+const autoNext = new Set<string>();
+const BG_MAX = 4;
+
+function bgTask(conv: string, kind: TaskView["kind"], title: string, steps: [number, string][], report: string, cites: ChatCite[], cost: number): BgTask {
+  const started = Date.now() + 700;
+  const t: BgTask = { conv, started, steps: steps.map(([at, text]) => ({ at, text })), end: steps[steps.length - 1][0] + 1400, report, summary: report.split(/\n{2,}/)[0].replace(/\s*[[【][PWpw][^\]】]*[\]】]/g, ""), cites, cost, view: { uid: uid("task"), kind, title, status: "running", step: "", summary: "", costUsd: 0, startedAt: new Date(started).toISOString(), finishedAt: null } };
+  bgTasks.push(t);
+  return t;
+}
+
+/** 「去搜一下……读完……」：派两个后台的活（一个搜、一个读），这一回说一句就结束 */
+function bgReply(c: Chat, text: string): Turn | null {
+  if (!/后台|去搜一下|读完这/.test(text)) return null;
+  const running = bgTasks.filter((t) => t.conv === c.uid && t.view.status === "running").length;
+  if (running + 2 > BG_MAX) return plain(`后台已经有 ${running} 个在跑了，一段对话最多 ${BG_MAX} 个。等它们做完再派。`);
+  const [a, b, d] = [byKey("I.iii.1"), byKey("I.iii.2"), byKey("I.iii.3")];
+  const pdf = pdfCite(4);
+  const files = fileCites(6);
+  const search = bgTask(
+    c.uid,
+    "search",
+    "搜三个问题",
+    [[0, "在网上搜「网购 市场范围 分工」：5 条"], [1600, `取回了 ${webPage.site} 的网页`], [3000, "在网上搜「Stigler 1951 vertical disintegration」：3 条"], [4400, "在知识库里找「市场范围」：2 段"], [5200, "写报告"]],
+    `三个问题都有答案。网购确实把市场又扩大了一次：城市的统计公报里，网上零售额占社零的比重还在涨 [W${webPage.id}]。\n\n斯密的原话是「分工受市场范围的限制」[P${a.id}]；Stigler 1951 把它用在行业的一生上，网上搜到的二手介绍都指向同一篇。\n\n第三个问题（今天还成立吗）没有直接的实证，只有零散的讨论，没写进结论。`,
+    [webCite(1), bookCite(2, a)],
+    0.021,
+  );
+  const read = bgTask(
+    c.uid,
+    "read",
+    "读完五篇",
+    [[0, "读了《The Wealth of Nations》I.iii"], [2200, "读了 Stigler 1951 的摘抄"], [4400, "读了《示例：公民政治效能感的测量与比较》第 2 页"], [6600, "读了读书报告〈二、市场的范围〉"], [8400, "读了公开课字幕"], [9800, "写报告"]],
+    `五篇里有四篇直接讲到市场范围。斯密先讲高地的散村 [P${b.id}]，再讲水运把市场打开 [P${d.id}]；读书报告把这两段串成了一条线 [P${files[0].passage}]，公开课在 42 秒处讲了同一句 [P${files[1].passage}]。\n\n效能感那篇和分工无关，只在第 2 页借了「范围」这个词 [P${pdf.passage}]，可以不看。\n\nStigler 的摘抄只有 8 条，没有原文，结论靠的是二手转述，要用的话最好补原文。`,
+    [bookCite(1, b), bookCite(2, d), { ...files[0], n: 3 }, { ...files[1], n: 4 }, { ...pdf, n: 5 }],
+    0.034,
+  );
+  const steps: ChatStep[] = [
+    { agent: "think", text: "想了想" },
+    { agent: "bg", text: `派到后台：${search.view.title}` },
+    { agent: "bg", text: `派到后台：${read.view.title}` },
+    { agent: "write", text: "写好了" },
+  ];
+  return scripted(steps, [`派了两个到后台：「${search.view.title}」「${read.view.title}」。做完会回到这段对话，你接着说别的就行。`], {});
+}
+
+/** 一个后台的活结束：存一条任务卡（作者是 task）；做完的主角色空着就接一回，正在答就等它答完 */
+function closeBg(t: BgTask, status: TaskView["status"]) {
+  t.view = { ...t.view, status, step: t.view.step, summary: status === "done" ? t.summary : "", costUsd: status === "done" ? t.cost : t.cost / 3, finishedAt: now() };
+  const c = chats.find((x) => x.uid === t.conv);
+  if (!c) return;
+  const task: ChatBgTask = { uid: t.view.uid, kind: t.view.kind, title: t.view.title, status, summary: t.view.summary, report: status === "done" ? t.report : "", costUsd: t.view.costUsd };
+  c.messages.push({ position: nextPos(c), author: "task", body: { task, cites: status === "done" ? t.cites : [] }, createdAt: now() });
+  c.updatedAt = now();
+  if (status === "done") {
+    if (sims.has(c.uid)) autoNext.add(c.uid);
+    else autoTurn(c);
+  }
+  // 和 Rust 一样：任务卡存好、要接的那一回开好以后才发
+  void emit("pith:task-done", { conversation: c.uid, task: t.view.uid });
+}
+
+/** 主角色自己接一回：只看历史，不加站主的话 */
+function autoTurn(c: Chat) {
+  const done = c.messages.flatMap((m) => (m.author === "task" && m.body.task && "status" in m.body.task && m.body.task.status === "done" ? [m.body.task] : []));
+  const last = done[done.length - 1];
+  if (!last) return;
+  const left = bgTasks.filter((t) => t.conv === c.uid && t.view.status === "running").length;
+  const { beats, body } = scripted(
+    [{ agent: "think", text: "想了想" }, { agent: "read", text: `读了后台交回的「${last.title}」` }, { agent: "write", text: "写好了" }],
+    [`「${last.title}」交回来了：${last.summary}${left ? `还有 ${left} 个在后台。` : ""}`],
+    {},
+  );
+  sims.set(c.uid, { conv: c.uid, author: c.role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body });
+  c.running = true;
+}
+
+/** 走一下所有在跑的后台的活：到哪一步、做完没 */
+function tickBg() {
+  const at = Date.now();
+  for (const t of bgTasks) {
+    if (t.view.status !== "running" || at < t.started) continue;
+    const e = at - t.started;
+    t.view.step = [...t.steps].reverse().find((s) => s.at <= e)?.text ?? "";
+    if (e >= t.end) closeBg(t, "done");
+  }
+}
+
 /** 这一问的回答：先查、再做交付卡、再写；问题里有「还是」就给一张问题卡 */
 function reply(q: string, picked: string[]): Turn {
   const pool = materials.filter((x) => picked.length === 0 || picked.includes(x.kb));
@@ -722,6 +816,8 @@ function finish(sim: Sim, stopped = false) {
   if (!stopped) sim.after?.();
   c.running = false;
   c.updatedAt = now();
+  // 后台做完时它正在答：答完接一回
+  if (autoNext.delete(c.uid)) autoTurn(c);
 }
 
 function tick(conv: unknown) {
@@ -778,7 +874,8 @@ const find = (u: unknown) => chats.find((c) => c.uid === u) ?? (() => { throw "�
 const say = (c: Chat, text: string, role: string, command: string | null = null, refs: ChatRef[] = []) => {
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
   c.messages.push({ position: nextPos(c), author: "you", body: { text, role, command: command || null, ...(refs.length ? { refs } : {}) }, createdAt: now() });
-  const { beats, body, after, ask }: Turn = refReply(refs) ?? guestReply(text, role) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
+  autoNext.delete(c.uid);
+  const { beats, body, after, ask }: Turn = bgReply(c, text) ?? refReply(refs) ?? guestReply(text, role) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
   sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask: stamp(ask) });
   c.running = true;
   c.updatedAt = now();
@@ -805,9 +902,10 @@ function pdfIndex() {
 
 export const chatHandlers: Record<string, (a: Args) => unknown> = {
   chat_list: () => [...chats].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(summary),
-  chat_get: ({ uid: u }) => (tick(u), structuredClone(find(u))),
-  chat_running: () => [...sims.keys()],
+  chat_get: ({ uid: u }) => (tickBg(), tick(u), structuredClone(find(u))),
+  chat_running: () => (tickBg(), [...sims.keys()]),
   chat_live: ({ uid: u }) => {
+    tickBg();
     tick(u);
     const sim = sims.get(String(u));
     return sim ? liveOf(sim, elapsed(sim)) : null;
@@ -944,6 +1042,14 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     savedSkills.add(sk.name);
     return structuredClone(c);
   },
+  chat_tasks: ({ uid: u }) => (tickBg(), bgTasks.filter((t) => t.conv === u).map((t) => structuredClone(t.view))),
+  chat_task_stop: ({ task }) => {
+    const t = bgTasks.find((x) => x.view.uid === task);
+    if (!t) throw "这个后台的活不在了。";
+    if (t.view.status === "running") closeBg(t, "stopped");
+  },
+  // 证据账里 cited 的：模拟的拿这段对话里出现过的编号（回答的、任务卡的），按资料分组
+  chat_sources: ({ uid: u }) => (tickBg(), groupSources(find(u).messages.flatMap((m) => (m.author === "you" ? [] : (m.body.cites ?? []))))),
   chat_stop: ({ uid: u }) => {
     const sim = sims.get(String(u));
     if (sim) finish(sim, true);

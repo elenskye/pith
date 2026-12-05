@@ -19,6 +19,8 @@ use crate::agent::usage::Tokens;
 use crate::net;
 
 pub const PROVIDER: &str = "tavily";
+/// 引擎照花钱的规矩要先问站主、这一次没搜时，出错里带的这几个字（对话里认它：主对话出花钱卡，子代理「搜」交回「超门槛，没搜」）
+pub const ASK_FIRST: &str = "要先问站主才能花";
 pub const DEFAULT_BASE: &str = engine_web::tavily::BASE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
@@ -50,6 +52,8 @@ pub struct Tavily {
     key: Zeroizing<String>,
     pub depth: Depth,
     meter: Arc<Meter>,
+    /// 站主在花钱卡上点了「允许」的那一次（2.0.0 第 13 期）：只给那一次调用现造的这一个，不和别的搜索共用
+    approved: bool,
 }
 
 /// 交给 engine-web 的密钥：只有 Tavily 这一把（没填是 None）
@@ -102,7 +106,13 @@ impl Tavily {
         web.tavily_base = base.map(str::trim).filter(|b| !b.is_empty()).unwrap_or(DEFAULT_BASE).trim_end_matches('/').to_string();
         web.ledger = net::ledger(meter.ledger.root());
         web.app = net::app_name().into();
-        Tavily { kit: engine_web::tools::toolkit_with(web), key: Zeroizing::new(key), depth, meter }
+        Tavily { kit: engine_web::tools::toolkit_with(web), key: Zeroizing::new(key), depth, meter, approved: false }
+    }
+
+    /// 站主允许了这一次：要先问的照样搜（`crate::web::search_approved` 为这一次现造一个）
+    pub fn approved(mut self) -> Self {
+        self.approved = true;
+        self
     }
 }
 
@@ -123,10 +133,15 @@ impl Search for Tavily {
             if let Some(q) = prepared.quote() {
                 self.meter.check(q.usd, "这次搜索")?;
             }
-            if prepared.needs_confirm() {
+            let prepared = if !prepared.needs_confirm() {
+                prepared
+            } else if self.approved {
+                prepared.approve()
+            } else {
                 let why = prepared.why().map(|w| w.to_string()).unwrap_or_default();
-                return Err(PortError::new(ErrorKind::Fatal, format!("Tavily 这一次要先问站主才能花：{why}现在没有搜。")));
-            }
+                let usd = prepared.quote().map(|q| format!("（约 ${:.3}）", q.usd)).unwrap_or_default();
+                return Err(PortError::new(ErrorKind::Fatal, format!("Tavily 这一次{usd}{ASK_FIRST}：{why}现在没有搜。")));
+            };
             self.kit.run(prepared, &ctx).map_err(|e| port_error(&e))
         })?;
         let (credits, cost) = out.usage.as_ref().map(|u| (u.units.max(0.0).round() as u64, u.usd)).unwrap_or((0, 0.0));

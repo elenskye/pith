@@ -1,15 +1,30 @@
 // 页边注：点开一个编号，在右边展开那一段原文、段落号和页码、对照译文，一步到知识库里那一段、文献库里那本书；
 // 网页是那一块、网站和日子，能打开网页、存进知识库（存过了是「知识库里」）。
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ChatCite } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
 import { useRead } from "@/reader/useRead";
 
+// 开着几个页边注：右侧浮出栏（SidePanel）看它让开（2.0.0 第 13 期）
+let opened = 0;
+const listeners = new Set<() => void>();
+const subscribe = (f: () => void) => (listeners.add(f), () => void listeners.delete(f));
+/** 有页边注开着 */
+export const useNoteOpen = () => useSyncExternalStore(subscribe, () => opened > 0);
+
 /** kb：这一回交付卡要存进的库（网页存进同一个）；top：对齐点的那个编号所在的行 */
 export function Sidenote({ cite: c, conv, kb, top }: { cite: ChatCite; conv: string; kb: string | null; top?: number }) {
   const nav = useNav();
   const { read, readFile } = useRead();
+  useEffect(() => {
+    opened++;
+    listeners.forEach((f) => f());
+    return () => {
+      opened--;
+      listeners.forEach((f) => f());
+    };
+  }, []);
   return (
     <span className="side-note pith-sidenote" style={top === undefined ? undefined : { top }}>
       <span className="pith-sidenote-head">

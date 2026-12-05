@@ -14,7 +14,8 @@
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use super::run::{self, ChatEnv};
+use super::env::ChatEnv;
+use super::run;
 use super::store;
 use crate::AppState;
 use crate::agent::secret::ApiKey;
@@ -170,6 +171,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
         title: String::new(),
         crew: None,
         layer: None,
+        spawn: None,
     };
     let sink = |e: Event| {
         if let Event::Step(s) = e {

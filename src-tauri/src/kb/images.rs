@@ -6,7 +6,7 @@
 //! - **材料里带的图**：EPUB 的插图（engine-txt 的 `Unit::images`）、Markdown 里插的本机图（相对原文件的路径），
 //!   记在它所在的那一块后面（`passage_id`）；种进来的网页照旧在 `web_images`，按段落编号对回块。
 //! - 图的文件和本机文件存在一起（`files::store_at`，按 SHA-256、只读）；界面按编号取（`rl-file://localhost/kb-image/<id>`）。
-//! - 检索命中带图的块（或图片材料）时，能看图的模型一起看：和 PDF 的页图合起来一次最多 8 张（`chat::run::PAGE_IMAGES`，1.3.2 从 4 张放开）。
+//! - 检索命中带图的块（或图片材料）时，能看图的模型一起看：和 PDF 的页图合起来一次最多 8 张（`chat::env::PAGE_IMAGES`，1.3.2 从 4 张放开）。
 //!   不让模型写图的描述（站主 2026-11-30 定）。
 
 use std::path::Path;

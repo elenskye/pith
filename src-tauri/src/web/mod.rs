@@ -137,6 +137,11 @@ pub fn search_for(s: &Setup, meter: &Arc<Meter>) -> Option<Box<dyn Search>> {
     choose(s, meter).0
 }
 
+/// 这一次搜因为花钱要先问站主没搜（`research::tavily::ASK_FIRST`）
+pub fn asks_first(error: &str) -> bool {
+    error.contains(crate::research::tavily::ASK_FIRST)
+}
+
 /// 一段对话一份「出现过的网址」（进程里记着；App 重开以后从站主的话和取回过的网页重新记）
 fn seen_for(conversation: Option<&str>) -> Arc<SeenUrls> {
     static ALL: OnceLock<Mutex<HashMap<String, Arc<SeenUrls>>>> = OnceLock::new();
@@ -348,8 +353,25 @@ pub fn search(web: &Web, query: &str, limit: usize, cancel: &AtomicBool) -> Resu
             _ => return Err(e.message),
         },
     };
+    Ok(found(web, q, &reply, &used, note.as_deref()))
+}
+
+/// 站主在花钱卡上允许了的这一次（Tavily 要先问的那种，2.0.0 第 13 期）：为这一次现造一个放行的 Tavily 搜，
+/// 不经过共用的开关（并行的别的搜索、子代理「搜」都碰不到这次放行）
+pub fn search_approved(web: &Web, query: &str, limit: usize, cancel: &AtomicBool) -> Result<Found, String> {
+    let q = query.trim();
+    let (Some(key), Some(meter)) = (web.tavily.as_ref(), web.meter.as_ref()) else {
+        return Err("要先问的只有 Tavily；这里没有 Tavily 的密钥。".into());
+    };
+    let t = Tavily::new(None, key.to_string(), Depth::Basic, meter.clone()).approved();
+    let reply = t.search(q, limit.clamp(1, 20), cancel).map_err(|e| e.message)?;
+    Ok(found(web, q, &reply, label("tavily"), None))
+}
+
+/// 搜到的写成给模型看的文字；搜到的网址算出现过
+fn found(web: &Web, q: &str, reply: &research_engine::ports::SearchReply, used: &str, note: Option<&str>) -> Found {
     let mut out = format!("网上搜「{q}」的 {} 条（{used}）：\n", reply.hits.len());
-    if let Some(n) = &note {
+    if let Some(n) = note {
         out.push_str(&format!("（{n}）\n"));
     }
     for (i, h) in reply.hits.iter().enumerate() {
@@ -366,7 +388,7 @@ pub fn search(web: &Web, query: &str, limit: usize, cancel: &AtomicBool) -> Resu
     for h in &reply.hits {
         web.seen.add(&h.url);
     }
-    Ok(Found { text: out, hits: reply.hits.len() })
+    Found { text: out, hits: reply.hits.len() }
 }
 
 
