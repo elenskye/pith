@@ -484,13 +484,13 @@ pub fn spawn(app: &AppHandle, conv: &str, ask: &TaskAsk) -> Result<String, Strin
 /// 在 App 里跑一件：照 `run::answer` 的挑法造它的模型（查、搜用「查和搜」那一格，读用「读」那一格）、账本、环境
 fn run_in_app(app: &AppHandle, conv_uid: &str, ask: &TaskAsk, cancel: &AtomicBool, step: &Arc<Mutex<String>>, quitting: &AtomicBool) -> Result<Done, String> {
     let state: tauri::State<AppState> = app.state();
-    let (conv, role, project) = state.with_db(|c| {
+    let (conv, project, preset) = state.with_db(|c| {
         let conv = store::get(c, conv_uid)?;
-        let role = store::role_get(c, &conv.role).or_else(|_| store::role_get(c, "pith"))?;
-        Ok((conv, role, crate::project::store::of_conversation(c, conv_uid)?))
+        // 主角色这一回用的（和界面上显示的同一个）
+        let preset = conv.preset_effective.clone();
+        Ok((conv, crate::project::store::of_conversation(c, conv_uid)?, preset))
     })?;
-    let role_preset = Some(role.model.trim()).filter(|m| !m.is_empty());
-    let pk = crate::gateway::commands::picks(app, &state, project.as_ref().and_then(|p| p.preset.as_deref()), role_preset, role.uid == "coding");
+    let pk = crate::gateway::commands::picks(app, &state, Some(&preset));
     let pick = match ask.kind {
         Crewed::Find | Crewed::Search => pk.find,
         _ => pk.sub,

@@ -29,7 +29,7 @@ pith/
 | `chat/` | 对话：首页、输入框（`/` `@` `#`）、一段对话、回答（状态行、编号和页边注、交付卡、任务板、撤销、重答和 ‹ 2 / 3 ›、压缩线）、ASK 卡（`AskPanel`）、后台命令（`Background`）、换预设（`PresetPicker`）、用量和上下文小环（`Usage`）、系统通知（`notify`） |
 | `kb/`、`library/` | 知识库（两栏、卡片墙、右边的面板、「种进来」）；文献库（范围和集合、标签树、表格、详情） |
 | `reader/`、`preview/` | 阅读器（单独打包，第一次阅读时加载）；预览窗的页面 |
-| `settings/` | 设置十一页：枝桠加各页（`ApiSettings` API 接口、`PresetSettings` 和 `SlotLine` 模型预设、`UsageSettings` 用量与费用、`ProjectSettings`……） |
+| `settings/` | 设置十二页：枝桠加各页（`Handbook` Agent 说明书、`ApiSettings` API 接口、`PresetSettings` 和 `SlotLine` 模型预设、`UsageSettings` 用量与费用、`ProjectSettings`……；「旧流程」是原来的「技能」页） |
 | `research/`、`concept/`、`format/` | 三个旧流程放在对话里的那一页 |
 | `cite/`、`picker/` | 引文排版（citeproc-js；官方 CSL 文件的来源见 `cite/SOURCES.md`）；Word 插入引文时的置顶搜索窗 |
 | `import/`、`metadata/` | 导入的四步；联网补全的界面 |
@@ -101,7 +101,7 @@ pith/
    ─▶ 记一行账（回报的模型 × 价格表，含缓存读写；对话 uid）─▶ Reply（中立的消息、停的原因、用量）
 ```
 
-- 预设制（`decisions/0051`）：模型是站主在设置里填的（`model.defs`，第一次读时填好推荐的），预设 = 模型 + 想不想、想多深 + 说明（`model.presets`），「用在哪」十一格各选一个预设（`model.slots`，`presets::Slot::ALL`）。别处只认预设：`gateway::commands::pick(app, state, Slot)`、`picks`（对话、子代理；角色可指定预设）；旧流程（事实调查、概念研究、排版）经 `gateway::port` 发。模型登记成 `&'static ModelSpec`（同样的内容不再造一份），推荐的总能按 id 找到。人民币价按 `model.cny_per_usd` 折美元记账。Vertex 的项目、区域在 `model.vertex.*`，令牌由 gcloud 换。
+- 预设制（`decisions/0051`）：模型是站主在设置里填的（`model.defs`，第一次读时填好推荐的），预设 = 模型 + 想不想、想多深 + 说明（`model.presets`），「用在哪」十格各选一个预设（`model.slots`，`presets::Slot::ALL`；第 15 期去掉了「对话」「编码」两格，旧设置里这两格读进来跳过）。对话里答话的模型照「Agent 说明书、预设怎么挑」那一节挑；别处只认预设：`gateway::commands::pick(app, state, Slot)`（那一格的接口没填密钥退回「日常」）、`picks(app, state, preset)`（主模型 + 子代理那几格，格子的接口没填密钥退回主模型）；旧流程（事实调查、概念研究、排版）经 `gateway::port` 发。模型登记成 `&'static ModelSpec`（同样的内容不再造一份），推荐的总能按 id 找到。人民币价按 `model.cny_per_usd` 折美元记账。Vertex 的项目、区域在 `model.vertex.*`，令牌由 gcloud 换。
 - 十个接口：Anthropic（Messages）、OpenAI 和 Meta（Responses，`openai.rs`）、Gemini 和 Vertex（`gemini.rs`）、DeepSeek / 阿里云（北京）/ 阶跃（中国站）/ Kimi（中国站）/ OpenRouter（Chat Completions 的方言，`chat.rs`）。每家思考的写法、放回、缓存命中的字段见 `0051` 的表。
 - 输出上限（`decisions/0048`）：流式请求（对话、子代理、旧流程）照模型填的最大输出发（`catalog::stream_max_output`，输入长时让出位置、不超过上下文），不流式的小调用各写各的。OpenRouter 报了 `usage.cost` 就照它记账。一回最多几轮在设置 `chat.rounds`（默认 40，5–200）。
 - 私有数据（思考签名、密文、Gemini 的 thought signature、Anthropic 回退的块）只回放给同一来源；换了模型就丢掉。
@@ -111,7 +111,7 @@ pith/
 ## Agent 循环（`decisions/0037`）
 
 ```
-站主一句 ─▶ chat::run：拼出给模型看的对话（sent + transcript，只往后追加）、提示分层（App 规矩 + 插件 | 角色）、选预设（「对话」那一格或角色指定的、「子代理」那一格的，`0051`）
+站主一句 ─▶ chat::run：拼出给模型看的对话（sent + transcript，只往后追加）、提示分层（App 规矩 + 插件 | 角色）、选预设（这段对话换过的 → 主角色的 → 「日常」，子代理用各自那一格，`0068`）
    ─▶ harness::run：调模型（gateway::meter::send，流式）─▶ 有工具调用？─ 只读的并行跑（计算、查文献库、子代理）、交付卡按顺序、ASK 卡最后过闸门等站主 ─▶ 结果接回去 ─▶ 下一轮
    ─▶ 停（写完 / 问了 / 轮数 / 打转 / 月上限 / 拒答 / 截断 / 停 / 出错）─▶ Outcome（正文、状态行、问题卡、交付卡、transcript、花费）─▶ 存成一条消息
 ```
@@ -139,7 +139,7 @@ pith/
 ## Picky、请别的角色说一条、头像（`decisions/0061`、`0065`）
 
 - **Picky**：默认角色（uid `pith`）的名字、一句话、提示词换了；`roles_list` 把还是旧名字、旧一句话、旧提示词的那一份（改过别的，比如只换了预设）升成新的，站主改过名字或提示词的不动。
-- **`ask_role(role, question)`**（`harness/tools.rs` 的 `guest`，基础插件，只读）：`Env::guest(role)` 交回 `Guest{role, model, effort, context, asker}`；App 里 `ChatEnv::guest` 用 `chat::guest::find`（名字或 uid，这一回在答的那个拒）、`guest::context`（看着的这一支写成文字：摘要、站主原话、各角色最后答的，最多 3 万字，从后往前留）、`make_guest`（它自己的预设，`Setup::chat_pick_for`）。跑一个子循环：`Scoped{Crewed::Read}`、`Toolbox::subagent()`（没有 `ask_role`、`delegate`、搜索、项目写工具）、系统提示 `prompt::guest_system`、`purpose = chat_guest`，花的钱进 `ToolOut.cost_usd`。一回最多 `MAX_GUESTS = 2` 次（`run_all` 数，第 3 次直接回错误）。答完 `ToolOut.guest` → `Event::Guest`（`LiveView.guests`，界面先画出来）→ `Outcome.guests` → `guest::save`：各存成它自己的一条（body `{guest: true, askedBy, steps, paragraphs, cites, model, ending, said, transcript}`），排在这一回的回答前面（停在 ASK 卡上时 `ChatGate.guests_saved` 记已经存了几条）。
+- **`ask_role(role, question)`**（`harness/tools.rs` 的 `guest`，基础插件，只读）：`Env::guest(role)` 交回 `Guest{role, model, effort, context, asker}`；App 里 `ChatEnv::guest` 用 `chat::guest::find`（名字或 uid，这一回在答的那个拒）、`guest::context`（看着的这一支写成文字：摘要、站主原话、各角色最后答的，最多 3 万字，从后往前留）、`make_guest`（它自己角色的预设，不看这段对话换过的）。跑一个子循环：`Scoped{Crewed::Read}`、`Toolbox::subagent()`（没有 `ask_role`、`delegate`、搜索、项目写工具）、系统提示 `prompt::guest_system`、`purpose = chat_guest`，花的钱进 `ToolOut.cost_usd`。一回最多 `MAX_GUESTS = 2` 次（`run_all` 数，第 3 次直接回错误）。答完 `ToolOut.guest` → `Event::Guest`（`LiveView.guests`，界面先画出来）→ `Outcome.guests` → `guest::save`：各存成它自己的一条（body `{guest: true, askedBy, steps, paragraphs, cites, model, ending, said, transcript}`），排在这一回的回答前面（停在 ASK 卡上时 `ChatGate.guests_saved` 记已经存了几条）。
 - **名单**：有 `ask_role` 的回合，系统提示末尾附 `prompt::roster`（从 `roles` 表取、去掉自己）；提示词里不写死角色。
 - **下一回**：`history()`、`compact::render`、`refs` 的「最后的回答」、重答都跳过被请的那条（它的原话在请它那一回的 `transcript` 里）。
 - **追问**：点被请那条的头像（`chat/Status.tsx` 的 `Who`）→ `nav.compose({role})`，输入框出它的小标签，发一句就收（已有的 `@角色`）。
@@ -165,12 +165,21 @@ pith/
 
 - **写工具**（`harness/tools.rs`）：文献库 `library_update` / `library_tag` / `library_collect` / `library_merge` / `library_trash`，知识库 `kb_add`（网址：这段对话取回过的用快照，没有照 `web_fetch` 的默认取；`path` 只认项目里的文件）/ `kb_place` / `kb_stage`（`materials` 可以几份），基础 `research_start` / `concept_start`（整章）/ `chat_preset`。清单每项多 `writes`（library、kb、research、chat、project、settings）和 `undo`（library、kb、chat、round、none）。
 - **一处查**（`harness/perms.rs`）：档存在设置 `agent.permissions`（工具名 → never / ask / auto），没存的照默认：能撤的 auto，不能撤的 ask；不能撤的写成 auto 也照 ask。`Toolbox::with_perms` 把 never 的拿掉；`run_one` 把权限管的写工具全交给 `perms::call`：`Env::change_plan` 算计划、在回滚的 Tx 里试写（不过 → 「没改：原因」交回模型，不出卡）→ ask 出 `kind=change` 的 ASK 卡（不计入 `MAX_ASKS`），答了 `settle` 只做勾了的、用卡上存的计划；auto 直接 `execute`。`execute` 先过花钱门槛（超过 $0.5、算不出、超月上限要问，和档无关），再 `Env::change_apply` → `chat/changes.rs::apply`。有测试扫源码守着这几个入口只在一处。
-- **做**（`chat/changes.rs`）：文献库整张卡在一个 session 里做完，经 `lib.rs::undoable_kept` 压进 ⌘Z 算一步，那一行存 step id 和 changeset（hex）；`chat_change_undo` 用 `edit/undo.rs::revert` + `lib.rs::revert_step` 撤指定的一步（不必是栈顶，冲突整步不做、报短错，已经 ⌘Z 撤过的当已撤，App 重开也能撤）。知识库撤销 = 从那个库移出（原来在暂存箱的放回去；哪个库都没有了放回暂存箱；这一步新种的那份删掉，原网页、原文件不动），阶段改回（冲突不撤）。换预设 = 换回（之后又换过不撤）；换的是输入框下面那一格（项目里是项目记住的，不在项目里是全局「对话」那一格，会影响别的对话；卡上如实写），角色自带预设的对话不能换。确认时核对「原来的」：卡出来以后又改过的那几项跳过、全都改过整步拒绝。知识库一批在一个事务里（取网页、读文件、写文件库先在事务外做好），要么全做、要么全不做；`kb_add` 试写只核对、不取网页、不落盘。合并的那一行存全部文档的 refs，App 重开后撤也更新 search.db。⌘Z 撤过再点那一行：从重做那一摞拿掉，⌘⇧Z 不会放回来。退出时没答完的一回，改动行（`LiveView.kept`，带怎么撤，不给界面）照样存进 body。开调查、开概念研究走原来的 prepare / run，先报价，确认后在后台开，不能撤。
+- **做**（`chat/changes.rs`）：文献库整张卡在一个 session 里做完，经 `lib.rs::undoable_kept` 压进 ⌘Z 算一步，那一行存 step id 和 changeset（hex）；`chat_change_undo` 用 `edit/undo.rs::revert` + `lib.rs::revert_step` 撤指定的一步（不必是栈顶，冲突整步不做、报短错，已经 ⌘Z 撤过的当已撤，App 重开也能撤）。知识库撤销 = 从那个库移出（原来在暂存箱的放回去；哪个库都没有了放回暂存箱；这一步新种的那份删掉，原网页、原文件不动），阶段改回（冲突不撤）。换预设 = 换回（之后又换过不撤；原来的预设删了就换回跟着角色）；第 15 期起换的是这段对话的 `conversations.preset`（卡上写「这段对话」），换成主角色自己的那个就存成跟着角色。确认时核对「原来的」：卡出来以后又改过的那几项跳过、全都改过整步拒绝。知识库一批在一个事务里（取网页、读文件、写文件库先在事务外做好），要么全做、要么全不做；`kb_add` 试写只核对、不取网页、不落盘。合并的那一行存全部文档的 refs，App 重开后撤也更新 search.db。⌘Z 撤过再点那一行：从重做那一摞拿掉，⌘⇧Z 不会放回来。退出时没答完的一回，改动行（`LiveView.kept`，带怎么撤，不给界面）照样存进 body。开调查、开概念研究走原来的 prepare / run，先报价，确认后在后台开，不能撤。
 - **回答里**：body 和 `LiveView` 的 `changes`（`id`、`tool`、`summary` 整句、`undoable`、`undone`；`for_ui` 去掉内部的 `undo`）；这一回还在答时不能撤。停在改库卡上的一回存进库，接着开的那一回照存下的卡做、并进那一行。
 - **子代理**（五种、后台的活、被请的角色）没有写工具。
 - **IPC**：`agent_permissions`、`agent_permission_set`（不能撤的设 auto、项目的 `fixed` 行报错）、`chat_change_undo`。
 - **前端**：`chat/ChangePanel.tsx`（改库卡，代替 AskPanel；只认鼠标；三项以上有总勾；全不勾按钮变「不要」）、`chat/change.ts`（`diffParts`：「、」连着的几样逐样比，加的加粗、去的删除线）、`chat/cards/ChangeRow.tsx`（改动行，撤了刷新全部查询、变灰）、`settings/PermSettings.tsx` + `perm.ts`（设置 › Agent：按插件分组，三颗圆点「不给 / 先问 / 直接」）。问过的改库卡在回答里是一行淡字「加标签 · 3 条 → 2 / 3」。
 - **模拟**：`harness/brain.rs` 认「打上『x』…集合」，调 `library_tag` + `library_collect`；`?mock` 同一句话默认直接做，调成「先问」出卡。
+
+## Agent 说明书、预设怎么挑（`decisions/0061`、`0068`）
+
+- **预设怎么挑**（`gateway::presets::choose`，唯一的一处）：这段对话换过的（`conversations.preset`）→ 主角色的（`roles.model`）→「日常」（`presets::DAILY`，认不得用第一个认得的）；空的、删掉的跳过。`Setup::main_preset` 建在它上面。一回里答话的是主角色（`run::speaker` 带「是主角色」的标记，主角色删了退回 Picky 也算）才看对话换过的；`@` 点名的、`ask_role` 请来的用它自己角色的预设。子代理照旧用「查和搜 / 读 / 审 / 工」那几格。`Conversation.presetEffective` 和真用的是同一个函数算的。原来靠「对话」「编码」两格的：一回里的自动压缩、联网搜索挑接口、`/organize`、`/init`、后台的活跟着这一回实际用的预设；站主点「压缩」用主角色的；导入文献库那一格没密钥退回「日常」。
+- **角色**：`role_save` 预设必填（空的、认不出的报错）；`roles_list` 没设的填「日常」；有角色在用的预设删不掉（`delete_preset`）。改角色的预设，`preset IS NULL` 的对话自然跟着变。
+- **对话**：`chat_start(…, preset)`（首页发第一句前换过的；换成角色自己的就不传）；`chat_set_preset(uid, preset | null)`（正在答时也能换，下一回起生效；`null` = 跟回角色）。主角色只在 `store::create` 写一次，`chat_send` 的 `role` 只是这一句的 `@`；有扫源码的测试守着。项目不再有预设（`projects.preset` 不读不写）。
+- **说明书**（`chat/handbook.rs`，`agent_handbook`）：数据都从真的清单取：角色（`roles_list` + 它实际拿到的工具箱，照权限，设成 Never 的不列）、五种子代理（`Crewed::toolbox`、`prompt::crew_system`、那一格的预设）、七站（`LOOP`：每站写工具名、子代理 kind、角色 uid 或 App 的一块；清单里没有的跳过，「读」展开装好的 engine 的 `*_read`）、技能（自带的、站主 `skills/chat/` 的、各项目的，项目的文件夹在库锁外面扫）、提示词库（`prompts::list`）。
+- **技能**：`skill_copy(name)` 把自带的复制成站主的（去掉插件前缀，重名加 `-2`…）；`skill_save(origin, name, body, project?)`：自带的报错，站主的换正文或新建，项目的只改已有那份（经 `project::skills::write_in`：不出主文件夹、不写软链接、查密钥、拿项目的笔）；只给正文时原来的 `---` 头照留，名字改不了。
+- **前端**：`settings/Handbook.tsx` + `handbookMap.ts`（一层 SVG 画七站的圈和连线，上面一层按钮按百分比定位；角色一排在上、子代理一排在下；点一个右边出它的卡，窄时卡在图下；悬停亮出连着的）；角色卡就地改提示词和预设（`role_save`），子代理卡只看，技能卡片墙分自带 / 你的 / 各项目，最下面是第 14 期的权限表（`PermSettings`）。`chat/preset.ts`：输入框显示哪个预设（对话里是 `presetEffective`；首页是所选角色的，换过的随 `chat_start` 传）；换过时预设名左边一颗小点，点了跟回角色。设置里原来的「技能」页改名「旧流程」（只剩事实调查、概念研究、排版的旧设置块）。
 
 ## 项目（`decisions/0053`、`0055`）
 
@@ -203,7 +212,7 @@ pith/
 
 ## 编码角色、「工」和「审」（`decisions/0055`、`0057`）
 
-- **角色和预设**：`chat::store::BUILTIN` 第五个 `coding`（「编码」）；前端 `Composer` 的 `baseRole` 在 Code 类项目里是 `coding`。`gateway::presets::Slot` 加 `Coding`、`Worker`、`Review`；`Setup::chat_pick_for(项目的预设, 角色的预设, 是不是编码)`：项目 → 角色 → 「编码」或「对话」那一格；`Setup::picks` 一次挑好主、子代理、工、审（审：「审」→「编码」→ 主，取第一个有密钥的）。界面 `UsageLine` 在项目里换预设调 `project_update { preset }`。
+- **角色和预设**：`chat::store::BUILTIN` 第五个 `coding`（「编码」）；前端 `Composer` 的 `baseRole` 在 Code 类项目里是 `coding`。`gateway::presets::Slot` 加 `Coding`、`Worker`、`Review`；主模型照「Agent 说明书、预设怎么挑」挑（第 15 期起没有项目的预设、没有「编码」那一格）；`Setup::picks` 一次挑好主、子代理、工、审（没填密钥的格子退回主模型）。
 - **派**（`harness/tools.rs` 的 `delegate`）：`kind` = `read` / `work` / `review`。`work` 的 `paths` 经 `Env::work_areas` 换成真路径（`Files::writable_area`），同一批里重叠的在 `run_all` 里拒，同一批里有「工」时「审」排在后一波；三种子代理的 Env 都包一层 `Scoped`（取网页只走本机（`WebAsk.local`）、不能搜；「审」只放读的五个项目工具），「工」的项目工具走 `Env::project_scoped(…, only)`：`ChatEnv` 用 `Files::with_only` 收窄（`resolve_write` 拒范围外的；`shell::fences` 把项目改成只读、只放开 `only`；「工」不弹出沙箱的卡、不放开提交）。`review` 的任务后面接 `Env::round_diff()`（`undo::Recorder::diff`）。模型：`Env::crew()` 交回「工」「审」的模型和想多深。工具箱 `Toolbox::worker` / `reviewer`（`crew_with`：子代理那一份去掉 `web_search`，加 `WORKER_PROJECT` 的八个或前五个只读的）；系统提示 `prompt::crew_system`。
 - **任务板**：`Event::Board(BoardItem)` → `LiveView.board`（同一格原地换）→ `Outcome.board` → `body.board`；前端 `chat/Status.tsx` 的 `Board`。
 - **提醒**（`harness::run`）：工具箱能写文件、轮数上限 ≥ `NUDGE_MIN_ROUNDS`（10）的一回：过半还没改过（`ACTIONS` 成功或派过 `work`）提醒一次；离上限 `WRAP_ROUNDS`（2）轮提醒一次收尾。接在那一批最后一个结果后面。

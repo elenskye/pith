@@ -54,7 +54,7 @@ fn fixture(name: &str) -> Fx {
     Fx { _dir: dir, state, conv, items, kb, other, material }
 }
 
-fn chat_env<'a>(state: &'a AppState, conv: &str, cancel: &'a AtomicBool) -> env::ChatEnv<'a> {
+pub(super) fn chat_env<'a>(state: &'a AppState, conv: &str, cancel: &'a AtomicBool) -> env::ChatEnv<'a> {
     env::ChatEnv {
         state,
         kbs: Vec::new(),
@@ -528,24 +528,36 @@ fn knowledge_base_steps_undo_without_deleting_the_original() {
     assert!(results(&o)[0].contains("只在项目里"), "{:?}", results(&o));
 }
 
+/// 换预设（第 15 期）：换的是这段对话的（`conversations.preset`），撤销换回原来的——没换过就回到 NULL（跟着角色）
 #[test]
 fn switching_the_preset_can_be_switched_back() {
     let fx = fixture("perms-preset");
     let setup = fx.state.with_db(|c| crate::gateway::presets::load_in(c)).unwrap();
-    let now = setup.of(crate::gateway::presets::Slot::Chat).unwrap().id.clone();
+    let conv = || fx.state.with_db(|c| store::get(c, &fx.conv)).unwrap();
+    let now = conv().preset_effective;
+    assert_eq!((conv().preset, now.as_str()), (None, crate::gateway::presets::DAILY), "新对话跟着角色");
     let other = setup.presets.iter().find(|p| p.id != now).unwrap().clone();
+    let other_conv = fx.state.with_db(|c| store::create(c, "别的", "pith", &[], None, None, NOW)).unwrap();
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
     let (o, _) = go(&env, &toolbox(&[]), calls(vec![("chat_preset", json!({ "preset": other.name }))]), "换便宜点的");
     assert_eq!(o.changes.len(), 1, "{:?}", results(&o));
-    let chat = || fx.state.with_db(|c| crate::gateway::presets::load_in(c)).unwrap().of(crate::gateway::presets::Slot::Chat).unwrap().id.clone();
-    assert_eq!(chat(), other.id);
+    assert_eq!((conv().preset.as_deref(), conv().preset_effective.as_str()), (Some(other.id.as_str()), other.id.as_str()));
+    let untouched = fx.state.with_db(|c| store::get(c, &other_conv)).unwrap();
+    assert_eq!((untouched.preset, untouched.preset_effective.as_str()), (None, now.as_str()), "别的对话不跟着换");
+    assert_eq!(fx.state.with_db(|c| store::role_get(c, "pith")).unwrap().model, now, "角色自己的不动");
     save(&fx, &o);
     perms::undo_change(&fx.state, &fx.conv, &o.changes[0].id).unwrap();
-    assert_eq!(chat(), now);
+    assert_eq!((conv().preset, conv().preset_effective), (None, now.clone()), "撤销回到 NULL");
     // 已经是这个了：不用改
     let (o, _) = go(&env, &toolbox(&[]), calls(vec![("chat_preset", json!({ "preset": now }))]), "换");
     assert!(results(&o)[0].starts_with("不用改"), "{:?}", results(&o));
+    // 换过一次再换：撤销第二次回到第一次换的
+    fx.state.with_db(|c| store::set_preset(c, &fx.conv, Some("qwen"))).unwrap();
+    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("chat_preset", json!({ "preset": "terra" }))]), "换");
+    save(&fx, &o);
+    perms::undo_change(&fx.state, &fx.conv, &o.changes[0].id).unwrap();
+    assert_eq!(conv().preset.as_deref(), Some("qwen"));
 }
 
 /// 写的工具只在一处查权限：`.change_apply(` 只有 `harness/perms.rs` 调，`perms::call` 只有 `run_one` 调，
@@ -761,21 +773,25 @@ fn an_item_changed_after_the_card_is_not_done() {
     assert!(env.change_apply(&plan, &[]).unwrap_err().contains("都没做"));
 }
 
+/// 角色自带预设也能换（第 14 期的「拒绝」去掉了）：卡上写「这段对话」，原来的是这段对话真在用的
 #[test]
-fn a_role_with_its_own_preset_cannot_switch_and_the_card_says_which_slot() {
+fn a_role_with_its_own_preset_can_still_switch_this_conversation() {
     let fx = fixture("perms-role-preset");
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
-    let setup = fx.state.with_db(|c| crate::gateway::presets::load_in(c)).unwrap();
-    let now = setup.of(crate::gateway::presets::Slot::Chat).unwrap().clone();
-    let other = setup.presets.iter().find(|p| p.id != now.id).unwrap().clone();
-    let plan = env.change_plan("chat_preset", &json!({ "preset": other.name })).unwrap();
-    assert!(plan.items[0].target.contains("「对话」那一格") && plan.items[0].target.contains("别的对话"));
-    assert_eq!(plan.items[0].before.as_deref(), Some(now.name.as_str()), "原来的是这段对话真在用的");
-    // 角色自带预设：拒绝
-    fx.state.with_db(|c| store::role_save(c, &crate::chat::store::Role { model: other.id.clone(), ..store::role_get(c, "pith")? }, NOW).map(|_| ())).unwrap();
-    let e = env.change_plan("chat_preset", &json!({ "preset": now.name })).unwrap_err();
-    assert!(e.contains("自带预设") && e.contains("不生效"), "{e}");
+    fx.state.with_db(|c| store::role_save(c, &crate::chat::store::Role { model: "neon".into(), ..store::role_get(c, "pith")? }, NOW).map(|_| ())).unwrap();
+    let plan = env.change_plan("chat_preset", &json!({ "preset": "英文 · Terra" })).unwrap();
+    assert_eq!(plan.items[0].target, "这段对话");
+    assert_eq!(plan.items[0].before.as_deref(), Some("英文研究 · Neon"), "原来的是这段对话真在用的（角色的）");
+    assert_eq!(plan.items[0].after.as_deref(), Some("英文 · Terra"));
+    env.change_apply(&plan, &[]).unwrap();
+    let conv = fx.state.with_db(|c| store::get(c, &fx.conv)).unwrap();
+    assert_eq!((conv.preset.as_deref(), conv.preset_effective.as_str()), (Some("terra"), "terra"));
+    // 卡出来以后站主自己在输入框下面换过：照卡上「原来的」比，对不上不做
+    let plan = env.change_plan("chat_preset", &json!({ "preset": "研究主力 · Qwen4-Max" })).unwrap();
+    fx.state.with_db(|c| store::set_preset(c, &fx.conv, Some("step"))).unwrap();
+    assert!(env.change_apply(&plan, &[]).is_err());
+    assert_eq!(fx.state.with_db(|c| store::get(c, &fx.conv)).unwrap().preset.as_deref(), Some("step"));
 }
 
 #[test]

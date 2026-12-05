@@ -904,6 +904,11 @@
 .prs-cur { display: inline-flex; align-items: baseline; gap: 8px; }
 .prs-cur em.is-mock { font-style: normal; font-size: 11px; color: var(--color-text-4); }
 .prs-pick.is-line { font-size: 13px; }
+/* 输入框下面的预设：换过的（只这段对话）前面一颗点，点了跟回角色 */
+.prs-follow { position: absolute; top: 50%; left: -20px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; cursor: pointer; transform: translateY(-50%); }
+.prs-follow::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--color-coral); transition: transform .25s var(--spring), box-shadow .2s; }
+.prs-follow:hover::after { transform: scale(1.35); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-coral) 22%, transparent); }
+.use-preset { position: relative; display: inline-flex; align-items: center; min-width: 0; }
 @media (max-width: 1100px) {
   .prs-line, .prs-line.is-model { grid-template-columns: minmax(130px, 1fr) minmax(0, 1fr) 44px; }
   .prs-line > :is(.prs-caps, .prs-used, .prs-price) { grid-column: 1 / 3; }

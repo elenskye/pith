@@ -45,20 +45,20 @@ pub fn ready(app: &AppHandle, state: &AppState, p: Provider) -> bool {
     }
 }
 
-/// 某一格用哪个模型、思考多深：接口没填密钥的（子代理、联网搜索、旧流程）退回对话的预设。开发版不看密钥
+/// 没有对话的事（导入文献库）用哪个模型、思考多深：那一格的接口没填密钥就用「日常」（2.0.0 第 15 期以前退回「对话」那一格）。开发版不看密钥
 pub fn pick(app: &AppHandle, state: &AppState, slot: Slot) -> Pick {
     let real = crate::agent::use_real_model();
-    presets::load(state).pick_ready(slot, |p| !real || ready(app, state, p))
+    let s = presets::load(state);
+    s.pick_ready(slot, s.daily(), |p| !real || ready(app, state, p))
 }
 
-/// 对话、子代理这一回用哪个模型、思考多深。角色指定了预设就用它
-/// 一回用到的几个模型：`project` 项目记住的预设，`role` 角色指定的，`coding` 是「编码」角色
-pub fn picks(app: &AppHandle, state: &AppState, project: Option<&str>, role: Option<&str>, coding: bool) -> presets::Picks {
+/// 一回用到的几个模型：`preset` 是主角色这一回用的预设（`run::speaker_preset`；空的用「日常」），子代理照它们那几格
+pub fn picks(app: &AppHandle, state: &AppState, preset: Option<&str>) -> presets::Picks {
     let real = crate::agent::use_real_model();
-    presets::load(state).picks(project, role, coding, |p| !real || ready(app, state, p))
+    presets::load(state).picks(preset, |p| !real || ready(app, state, p))
 }
 
-/// 联网搜索用谁：对话的接口上最便宜的预设、「联网搜索」那一格的预设、别的填了密钥的接口上最便宜的预设
+/// 联网搜索用谁：主角色的接口上最便宜的预设、「联网搜索」那一格的预设、别的填了密钥的接口上最便宜的预设
 pub fn searchers(app: &AppHandle, state: &AppState, chat: Provider) -> crate::web::Searchers {
     presets::load(state).searchers(chat, |p| ready(app, state, p))
 }
@@ -275,7 +275,7 @@ pub fn model_preset_delete(app: AppHandle, state: State<AppState>, id: String) -
     with_presets(&app, &state, |c| presets::delete_preset(c, &id))
 }
 
-/// 某一格用哪个预设（输入框下面换的是「对话」）
+/// 某一格用哪个预设（输入框下面换的是这段对话的，`chat_set_preset`）
 #[tauri::command(async)]
 pub fn model_slot_set(app: AppHandle, state: State<AppState>, slot: Slot, preset: String) -> Result<ModelStatus, String> {
     with_presets(&app, &state, |c| presets::set_slot(c, slot, &preset))

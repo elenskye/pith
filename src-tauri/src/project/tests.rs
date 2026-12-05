@@ -1448,7 +1448,7 @@ fn overlapping_workers_in_one_batch_are_rejected() {
 }
 
 /// 编码角色走一遍（第 7 期，模拟模型）：两个「工」各写一个文件 → 跑测试 → 「审」看这一回的改动 → 模型自己提交；
-/// 任务板记着三格；项目记住换的预设
+/// 任务板记着三格；项目不再记预设
 #[test]
 fn a_coding_round_splits_reviews_and_commits_through_the_loop() {
     use crate::chat::{run, store as chats};
@@ -1460,11 +1460,10 @@ fn a_coding_round_splits_reviews_and_commits_through_the_loop() {
     let w = world("proj-crew");
     let (root, p, conv) = code_project(&w, "crew");
     let role = chats::role_get(&w.c, "coding").unwrap();
-    // 项目里换了预设：存在项目上，下一回照它挑
-    let p = store::update(&w.c, &p.uid, &store::Patch { preset: Some("terra".into()), ..Default::default() }, NOW).unwrap();
-    assert_eq!(p.preset.as_deref(), Some("terra"));
-    let setup = crate::gateway::presets::load_in(&w.c).unwrap();
-    assert_eq!(setup.chat_pick_for(p.preset.as_deref(), None, true).model.api_model, "gpt-6.1-terra");
+    // 项目不再记预设（第 15 期）：给了就报错，什么都不改
+    let e = store::update(&w.c, &p.uid, &store::Patch { preset: Some("terra".into()), name: Some("改了名".into()), ..Default::default() }, NOW).unwrap_err();
+    assert!(e.contains("不再记预设"), "{e}");
+    assert_eq!(store::get(&w.c, &p.uid).unwrap().name, p.name);
     let World { _dir, data, c, .. } = w;
     let mut env = ProjEnv::new(c, &data, &p, &conv);
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();

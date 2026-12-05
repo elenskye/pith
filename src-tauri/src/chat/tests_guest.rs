@@ -112,7 +112,7 @@ fn the_editor_answers_its_own_message_before_picky_and_is_skipped_next_round() {
     let c = memory_db();
     let uid = store::create(&c, "改一段", "pith", &[], None, None, NOW).unwrap();
     // 编辑指定了自己的预设
-    store::role_save(&c, &store::Role { model: "fast".into(), ..store::role_get(&c, "editor").unwrap() }, NOW).unwrap();
+    store::role_save(&c, &store::Role { model: "ember".into(), ..store::role_get(&c, "editor").unwrap() }, NOW).unwrap();
     let env = env_for(c, &uid, "pith");
     let (o, events, first, calls) = answer(&env, "请编辑看看这段：分工受市场范围的限制");
     assert_eq!(o.ending, Ending::Done);
@@ -121,7 +121,7 @@ fn the_editor_answers_its_own_message_before_picky_and_is_skipped_next_round() {
     assert!(roster.contains("编辑") && roster.contains("审稿人") && !roster.contains("Picky"), "{roster}");
     assert_eq!(o.guests.len(), 1);
     assert!(events.iter().any(|e| matches!(e, Event::Guest(g) if g.role == "editor")));
-    assert_eq!(env.presets.lock().unwrap().as_slice(), ["fast"], "用它自己的预设");
+    assert_eq!(env.presets.lock().unwrap().as_slice(), ["ember"], "用它自己的预设");
     // 被请的看得到这段对话，拿到的工具里没有 ask_role、delegate、改文件的
     let seen = env.guest_model.requests();
     let g = &seen[0];
@@ -173,7 +173,7 @@ fn roles_cannot_invite_themselves_or_unknown_ones_and_subagents_cannot_invite() 
     assert!(e.contains("没有叫") && e.contains("编辑") && !e.contains("Picky"), "{e}");
     assert_eq!(guest::find(&c, "「编辑」", "pith").unwrap().uid, "editor");
     // 自建的角色也能请
-    let mine = store::role_save(&c, &store::Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: "看大方向".into(), prompt: String::new(), model: String::new(), avatar: String::new(), builtin: false, edited: false }, NOW).unwrap();
+    let mine = store::role_save(&c, &store::Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: "看大方向".into(), prompt: String::new(), model: "step".into(), avatar: String::new(), builtin: false, edited: false }, NOW).unwrap();
     assert_eq!(guest::find(&c, "导师", "pith").unwrap().uid, mine.uid);
     // 编码角色能被请，但给它的工具箱和子代理「读」的一样：没有项目的写工具
     assert_eq!(guest::find(&c, "编码", "pith").unwrap().uid, "coding");
@@ -210,9 +210,9 @@ fn the_default_role_is_picky_and_old_pith_messages_still_show() {
     assert_eq!(conv.messages[1].author, "pith");
     assert_eq!(run::history(&conv).len(), 2);
     // 以前改过默认角色（只改了模型）：名字、提示词跟着换成 Picky；改过名字的不动
-    c.execute("INSERT INTO roles (uid, name, mark, line, prompt, model, position, created_at, updated_at) VALUES ('pith', 'Pith', 'P', '研究助手 · 默认', '你是站主的研究助手。什么都能问：先给结论，再给依据和编号；该用哪个技能自己挑。', 'fast', 1, ?1, ?1)", [NOW]).unwrap();
+    c.execute("INSERT INTO roles (uid, name, mark, line, prompt, model, position, created_at, updated_at) VALUES ('pith', 'Pith', 'P', '研究助手 · 默认', '你是站主的研究助手。什么都能问：先给结论，再给依据和编号；该用哪个技能自己挑。', 'ember', 1, ?1, ?1)", [NOW]).unwrap();
     let r = store::role_get(&c, "pith").unwrap();
-    assert_eq!((r.name.as_str(), r.model.as_str(), r.avatar.as_str()), ("Picky", "fast", "picky"));
+    assert_eq!((r.name.as_str(), r.model.as_str(), r.avatar.as_str()), ("Picky", "ember", "picky"));
     assert!(r.prompt.contains("出处") && r.edited);
     c.execute("UPDATE roles SET name = '小 P', prompt = '我自己的' WHERE uid = 'pith'", []).unwrap();
     let r = store::role_get(&c, "pith").unwrap();

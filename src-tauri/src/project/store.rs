@@ -29,7 +29,6 @@ pub struct Project {
     pub initialized: bool,
     /// 引用的知识库
     pub kbs: Vec<String>,
-    pub preset: Option<String>,
     pub suggest_handoff: bool,
     /// 挂的其他文件夹
     pub folders: Vec<Folder>,
@@ -61,12 +60,12 @@ pub struct Patch {
     /// 空字符串：清掉
     pub kind: Option<String>,
     pub kbs: Option<Vec<String>>,
-    /// 空字符串：清掉
+    /// 项目不再记预设（2.0.0 第 15 期，站主 12-05 定；`projects.preset` 列留着、不读不写）：给了就报错
     pub preset: Option<String>,
     pub suggest_handoff: Option<bool>,
 }
 
-const COLS: &str = "id, uid, name, slug, kind, root, initialized, kbs, preset, suggest_handoff, created_at, updated_at";
+const COLS: &str = "id, uid, name, slug, kind, root, initialized, kbs, suggest_handoff, created_at, updated_at";
 
 fn row(c: &Connection, r: &rusqlite::Row) -> rusqlite::Result<Project> {
     let id: i64 = r.get(0)?;
@@ -88,11 +87,10 @@ fn row(c: &Connection, r: &rusqlite::Row) -> rusqlite::Result<Project> {
         root,
         initialized: r.get::<_, i64>(6)? != 0,
         kbs: serde_json::from_str(&kbs).unwrap_or_default(),
-        preset: r.get(8)?,
-        suggest_handoff: r.get::<_, i64>(9)? != 0,
+        suggest_handoff: r.get::<_, i64>(8)? != 0,
         folders,
-        created_at: r.get(10)?,
-        updated_at: r.get(11)?,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
     })
 }
 
@@ -128,6 +126,9 @@ pub fn insert(c: &Connection, p: &New, now: &str) -> Result<String, String> {
 }
 
 pub fn update(c: &Connection, uid: &str, p: &Patch, now: &str) -> Result<Project, String> {
+    if p.preset.is_some() {
+        return Err("项目不再记预设：在输入框下面换这段对话的，或者在角色里改。".into());
+    }
     let id = id_of(c, uid)?;
     // 几项一起改：有一项不对（比如类型写错）前面的也不留
     let tx = crate::common::Tx::begin(c)?;
@@ -148,10 +149,6 @@ pub fn update(c: &Connection, uid: &str, p: &Patch, now: &str) -> Result<Project
     }
     if let Some(kbs) = &p.kbs {
         c.execute("UPDATE projects SET kbs = ?2 WHERE id = ?1", params![id, serde_json::to_string(kbs).map_err(err)?]).map_err(err)?;
-    }
-    if let Some(preset) = &p.preset {
-        let preset = preset.trim();
-        c.execute("UPDATE projects SET preset = ?2 WHERE id = ?1", params![id, (!preset.is_empty()).then_some(preset)]).map_err(err)?;
     }
     if let Some(on) = p.suggest_handoff {
         c.execute("UPDATE projects SET suggest_handoff = ?2 WHERE id = ?1", params![id, on as i64]).map_err(err)?;

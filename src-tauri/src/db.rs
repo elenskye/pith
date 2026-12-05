@@ -40,6 +40,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 25, name: "chat_loop", sql: include_str!("../migrations/0025_chat_loop.sql") },
     Migration { version: 26, name: "role_avatar", sql: include_str!("../migrations/0026_role_avatar.sql") },
     Migration { version: 27, name: "chat_tasks", sql: include_str!("../migrations/0027_chat_tasks.sql") },
+    Migration { version: 28, name: "conversation_preset", sql: include_str!("../migrations/0028_conversation_preset.sql") },
 ];
 
 pub fn latest() -> i64 {

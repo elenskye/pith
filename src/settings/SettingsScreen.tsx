@@ -1,4 +1,4 @@
-// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），十二页：角色、项目（2.0.0）、技能、Agent（2.0.0 第 14 期：权限表）、知识库与检索、API 接口、模型预设、用量与费用、Word 与引文、导入、数据、外观
+// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），十二页：角色、项目（2.0.0）、旧流程（第 15 期以前叫「技能」）、Agent（2.0.0 第 15 期：说明书，含第 14 期的权限表）、知识库与检索、API 接口、模型预设、用量与费用、Word 与引文、导入、数据、外观
 // （1.3.4 把「模型与费用」分成三页，decisions/0051）。
 // 原来八页的内容（SettingsPage 的各块）分进这几页；角色、外观、知识库的管理是 1.0.2 新的，导入 1.0.3 从文献库挪过来。
 import { useEffect, useRef, useState } from "react";
@@ -16,8 +16,9 @@ import { ApiSettings } from "@/settings/ApiSettings";
 import { PresetSettings } from "@/settings/PresetSettings";
 import { ProjectSettings } from "@/settings/ProjectSettings";
 import { UsageSettings } from "@/settings/UsageSettings";
-import { PermSettings } from "@/settings/PermSettings";
+import { Handbook } from "@/settings/Handbook";
 import { presetOptions } from "@/chat/PresetPicker";
+import { defaultRolePreset } from "@/chat/preset";
 import { Select } from "@/shared/controls";
 import { warmWater } from "@/app/water";
 
@@ -72,12 +73,12 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
         ))}
       </nav>
       <div className="set-main" ref={main}>
-        <div className="inner" key={page.id}>
+        <div className={`inner ${page.id === "agent" ? "is-wide" : ""}`} key={page.id}>
           <p className="set-k">设置</p>
           <h2 className="set-h2 set-h2-page">{page.name}</h2>
           {page.id === "roles" && <Roles />}
           {page.id === "projects" && <ProjectSettings />}
-          {page.id === "agent" && <PermSettings />}
+          {page.id === "agent" && <Handbook />}
           {page.id === "kb" && <KnowledgeBases />}
           {page.id === "look" && <Appearance />}
           {page.id === "keys" && <ApiSettings />}
@@ -105,7 +106,7 @@ function Roles() {
   const ui = useUi();
   const qc = useQueryClient();
   const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList });
-  // 1.3.4：角色指定的是预设（`model` 存预设的 id；空着跟「对话」那一格），decisions/0051
+  // 角色指定的是预设（`model` 存预设的 id，1.3.4，decisions/0051）；2.0.0 第 15 期起每个角色都有，新建时必填（默认填好 Flash Max）
   const models = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 30_000 });
   const presetName = (id: string) => models.data?.presets.find((p) => p.id === id)?.name;
   const list = roles.data ?? [];
@@ -118,6 +119,7 @@ function Roles() {
     try {
       const saved = await api.roleSave(draft);
       await qc.invalidateQueries({ queryKey: ["roles"] });
+      void qc.invalidateQueries({ queryKey: ["agentHandbook"] });
       setSel(saved.uid);
       setDraft(null);
     } catch (e) {
@@ -134,6 +136,7 @@ function Roles() {
     if (!ok) return;
     await api.roleDelete(r.uid);
     await qc.invalidateQueries({ queryKey: ["roles"] });
+    void qc.invalidateQueries({ queryKey: ["agentHandbook"] });
     if (!r.builtin) setSel("pith");
   };
 
@@ -146,7 +149,7 @@ function Roles() {
             {x.name}
           </button>
         ))}
-        <button className={`person add ${draft && !draft.uid ? "is-on" : ""}`} onClick={() => setDraft({ ...EMPTY })}>
+        <button className={`person add ${draft && !draft.uid ? "is-on" : ""}`} onClick={() => setDraft({ ...EMPTY, model: defaultRolePreset(models.data?.presets ?? []) })}>
           <i>＋</i>
           新角色
         </button>
@@ -174,14 +177,15 @@ function Roles() {
                 value={presetName(draft.model) ? draft.model : ""}
                 onChange={(v) => setDraft({ ...draft, model: v })}
                 menuClassName="prs-menu"
-                options={[{ value: "", label: "跟随对话" }, ...presetOptions(models.data)]}
+                placeholder="预设"
+                options={presetOptions(models.data)}
               />
             ) : (
               <span />
             )}
           </div>
           <div className="flex gap-2 pt-2">
-            <button className="pith-button pith-sweep" onClick={save} disabled={!draft.name.trim()}>
+            <button className="pith-button pith-sweep" onClick={save} disabled={!draft.name.trim() || !presetName(draft.model)}>
               存好
             </button>
             <button className="mdl-x" onClick={() => setDraft(null)} aria-label="不改">
@@ -209,7 +213,7 @@ function Roles() {
             <p className="role-desc selectable">{r.prompt}</p>
             <dl className="kv">
               <dt>预设</dt>
-              <dd>{presetName(r.model) ?? "跟随对话"}</dd>
+              <dd>{presetName(r.model) ?? r.model}</dd>
             </dl>
             <div className="mt-5 flex gap-2">
               <button className="pith-button pith-button--quiet" onClick={() => setDraft({ ...r })}>

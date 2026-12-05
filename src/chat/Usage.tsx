@@ -1,12 +1,12 @@
-// 输入框下面一行（1.1.0，decisions/0036）：左边是用哪个预设（1.3.4 起预设制，换的是「对话」那一格，decisions/0051；2.0.0 第 7 期起项目里的对话换的是
-// 这个项目记住的预设，没换过时显示「编码」或「对话」那一格），右边是本月花了多少的小圈（点开看明细）。
+// 输入框下面一行（1.1.0，decisions/0036）：左边是用哪个预设（1.3.4 起预设制，decisions/0051；2.0.0 第 15 期起角色的预设最高，这里换的只是
+// 这段对话的，首页换的是要开的那段的；换过的前面一颗小点，点了跟回角色，见 chat/preset.ts），右边是本月花了多少的小圈（点开看明细）。
 // 花钱只看月上限（decisions/0030）：不逐次确认，这里一直看得见。
 // 明细弹出层放在 body 上、贴着小圈：首页先往下放，放不下就翻到上面；对话里先往上；还是放不下就在框里滚（以前会被窗口截掉）。
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
-import { api, type ChatContext, type Project, type UsageSummary } from "@/shared/ipc";
+import { api, type ChatContext, type UsageSummary } from "@/shared/ipc";
 import { PresetPicker } from "@/chat/PresetPicker";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { useNav } from "@/app/nav";
@@ -54,9 +54,11 @@ function useClickAway(open: boolean, refs: React.RefObject<HTMLElement | null>[]
 
 const POP_W = 310;
 
-export function UsageLine({ conversation, below, project, role, running }: { conversation?: string | null; below?: boolean; project?: Project | null; role?: string; running?: boolean }) {
+/** 输入框下面的预设：显示哪个、换过没有（chat/preset 的 presetShown）、换、跟回角色 */
+export type PresetLine = { value: string; overridden: boolean; onPick: (id: string) => void; onReset: () => void };
+
+export function UsageLine({ conversation, below, preset, running }: { conversation?: string | null; below?: boolean; preset: PresetLine; running?: boolean }) {
   const nav = useNav();
-  const qc = useQueryClient();
   const status = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 30_000 });
   const usage = useQuery({ queryKey: ["usage", conversation ?? null], queryFn: () => api.usageSummary(conversation), staleTime: 5_000 });
   const [open, setOpen] = useState(false);
@@ -69,22 +71,13 @@ export function UsageLine({ conversation, below, project, role, running }: { con
   const s = status.data;
   const u = usage.data;
   if (!s || !u) return <div className="use-line" />;
-  const pick = async (preset: string) => {
-    try {
-      if (project) {
-        await api.projectUpdate(project.uid, { preset });
-        await qc.invalidateQueries({ queryKey: ["projects"] });
-      } else qc.setQueryData(["modelStatus"], await api.modelSlotSet("chat", preset));
-    } catch (e) {
-      nav.say(String(e));
-    }
-  };
-  const slot = role === "coding" ? "coding" : "chat";
-  const chat = project?.preset || (s.slots.find((x) => x.id === slot)?.preset ?? "");
 
   return (
     <div className={`use-line ${below ? "is-below" : ""}`} ref={wrap}>
-      <PresetPicker status={s} value={chat} onPick={(id) => void pick(id)} variant="line" />
+      <span className="use-preset">
+        {preset.overridden && <button className="prs-follow" onClick={preset.onReset} aria-label="跟回角色" title="跟回角色" />}
+        <PresetPicker status={s} value={preset.value} onPick={(id) => id !== preset.value && preset.onPick(id)} variant="line" />
+      </span>
       {conversation && <ContextRing conversation={conversation} running={!!running} below={!!below} />}
       <button ref={spend} className={`use-spend ${open ? "is-open" : ""}`} onClick={() => setOpen(!open)} aria-label="本月用量" aria-expanded={open}>
         <UsageRing spent={u.spentUsd} budget={u.budgetUsd} />

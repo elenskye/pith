@@ -24,7 +24,13 @@ pub(crate) fn sample(c: &Connection) {
     super::tasks::land(c, "T-sample", &super::tasks::Done { status: "done", report: "行业年轻时企业什么都自己做。".into(), note: String::new(), cost_usd: 0.01, steps: Vec::new() }, NOW).unwrap();
     kbs::material_add(c, &Material { kb, kind: "answer".into(), title: "分工受市场范围限制".into(), body: "演示".into(), conversation: Some(conv), ..Default::default() }, NOW).unwrap();
     store::role_save(c, &Role { name: "审稿人".into(), mark: "审".into(), line: "只挑最要紧的".into(), ..store::role_get(c, "reviewer").unwrap() }, NOW).unwrap();
-    store::role_save(c, &Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: "看大方向".into(), prompt: String::new(), model: String::new(), avatar: String::new(), builtin: false, edited: false }, NOW).unwrap();
+    store::role_save(c, &Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: "看大方向".into(), prompt: String::new(), model: "step".into(), avatar: String::new(), builtin: false, edited: false }, NOW).unwrap();
+    // 2.0.0 第 15 期：这段对话换过的预设
+    store::set_preset(c, &conv_of(c, "companion"), Some("qwen")).unwrap();
+}
+
+fn conv_of(c: &Connection, role: &str) -> String {
+    c.query_row("SELECT uid FROM conversations WHERE role_uid = ?1 ORDER BY id LIMIT 1", [role], |r| r.get(0)).unwrap()
 }
 
 #[test]
@@ -37,7 +43,14 @@ fn roles_builtin_edit_reset_and_custom() {
     assert!(edited.builtin && edited.edited);
     assert_eq!(store::roles_list(&c).unwrap().len(), 5, "改内置的不多出一个");
 
-    let mine = store::role_save(&c, &Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: String::new(), prompt: String::new(), model: String::new(), avatar: String::new(), builtin: false, edited: false }, NOW).unwrap();
+    // 预设必填（第 15 期）：空的、没有的存不了；内置的没设过的是「日常」
+    let blank = Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: String::new(), prompt: String::new(), model: String::new(), avatar: String::new(), builtin: false, edited: false };
+    assert_eq!(store::role_save(&c, &blank, NOW).unwrap_err(), "角色要挑一个预设。");
+    assert_eq!(store::role_save(&c, &Role { model: "没有的".into(), ..blank.clone() }, NOW).unwrap_err(), "没有这个预设。");
+    assert_eq!(store::roles_list(&c).unwrap().len(), 5, "存不了的没存进去");
+    assert!(store::roles_list(&c).unwrap().iter().all(|r| r.model == crate::gateway::presets::DAILY));
+    let mine = store::role_save(&c, &Role { model: "step".into(), ..blank }, NOW).unwrap();
+    assert_eq!(mine.model, "step");
     assert_eq!(mine.mark, "导", "没给头像字就用名字的第一个字");
     assert!(!mine.builtin);
     assert_eq!(store::roles_list(&c).unwrap().last().unwrap().uid, mine.uid);

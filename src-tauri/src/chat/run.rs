@@ -521,15 +521,34 @@ pub fn default_model(app: &AppHandle) -> Result<(Box<dyn Model>, Meter), String>
     Ok((model, meter))
 }
 
-/// 这段对话回答用的模型和账本（站主点「压缩」时写摘要用）：和 `answer` 同一个挑法
+/// 这一回答话的是谁（2.0.0 第 15 期）：`main` 是不是这段对话的主角色——这一句没点名（空的）、点名的就是对话的角色、
+/// 点名的角色找不到了，都算主角色（对话的角色删了的照 Picky，但照样是主角色，对话换过的预设照样管用）
+pub struct Speaker {
+    pub role: store::Role,
+    pub main: bool,
+}
+
+/// 这一回答话的角色：`author` 是 `@` 点名的（空的、等于对话的角色、认不得的就是主角色）
+pub fn speaker(c: &rusqlite::Connection, conv: &Conversation, author: &str) -> Result<Speaker, String> {
+    if !author.is_empty() && author != conv.role
+        && let Ok(role) = store::role_get(c, author)
+    {
+        return Ok(Speaker { role, main: false });
+    }
+    Ok(Speaker { role: store::main_role(c, &conv.role)?, main: true })
+}
+
+/// 这一回答话的用哪个预设（站主 12-05 定）：主角色 → `conv.preset_effective`（和界面上显示的是同一个，`store::get` 算的：
+/// 这段对话换过的 → 角色的 → 「日常」）；`@` 点名答一句的（别的角色）→ 它自己角色的 → 「日常」，不看这段对话换过的
+pub fn speaker_preset(setup: &crate::gateway::presets::Setup, conv: &Conversation, who: &Speaker) -> String {
+    if who.main { conv.preset_effective.clone() } else { setup.main_preset(None, Some(&who.role.model)) }
+}
+
+/// 这段对话回答用的模型和账本（站主点「压缩」时写摘要用；以前用「对话」那一格的地方）：主角色这一回用的预设
 pub fn conv_model(app: &AppHandle, conv_uid: &str) -> Result<(Box<dyn Model>, Meter), String> {
     let state: tauri::State<AppState> = app.state();
-    let (role, project) = state.with_db(|c| {
-        let conv = store::get(c, conv_uid)?;
-        Ok((store::role_get(c, &conv.role).or_else(|_| store::role_get(c, "pith"))?, crate::project::store::of_conversation(c, conv_uid)?))
-    })?;
-    let role_preset = Some(role.model.trim()).filter(|m| !m.is_empty());
-    let main = crate::gateway::commands::picks(app, &state, project.as_ref().and_then(|p| p.preset.as_deref()), role_preset, role.uid == "coding").main;
+    let preset = state.with_db(|c| store::get(c, conv_uid).map(|v| v.preset_effective))?;
+    let main = crate::gateway::commands::picks(app, &state, Some(&preset)).main;
     if !ready(app, &state, main.model.provider) {
         return Err(crate::gateway::commands::not_ready(main.model.provider));
     }
@@ -828,18 +847,18 @@ pub fn file_scope(conv_kbs: &[String], project_kbs: Option<&[String]>) -> Vec<St
 #[allow(clippy::too_many_arguments)]
 fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveView>>, signal: &Slot, cancel: &AtomicBool, resume: Option<&Resume>, auto: bool) -> Result<(Value, Option<i64>), String> {
     let state: tauri::State<AppState> = app.state();
-    let (conv, main_role, kbs, project, old) = state.with_db(|c| {
+    let (conv, main_role, kbs, project, old, preset) = state.with_db(|c| {
         let conv = store::get(c, conv_uid)?;
-        let role = store::role_get(c, &conv.role).or_else(|_| store::role_get(c, "pith"))?;
+        let role = store::main_role(c, &conv.role)?;
         let old = match resume {
             Some(r) => Some(store::message_body(c, r.message)?.1),
             None => None,
         };
-        Ok((conv, role, crate::kb::store::kbs_list(c)?, crate::project::store::of_conversation(c, conv_uid)?, old))
+        // 主模型（2.0.0 第 15 期）：主角色答 → 这段对话换过的 → 角色的；`@` 点名的答 → 它自己的
+        let preset = speaker_preset(&crate::gateway::presets::load_in(c)?, &conv, &speaker(c, &conv, author)?);
+        Ok((conv, role, crate::kb::store::kbs_list(c)?, crate::project::store::of_conversation(c, conv_uid)?, old, preset))
     })?;
-    // 主模型：项目记住的预设 → 角色指定的 → 「编码」角色用「编码」那一格（2.0.0 第 7 期）
-    let role_preset = Some(main_role.model.trim()).filter(|m| !m.is_empty());
-    let pk = crate::gateway::commands::picks(app, &state, project.as_ref().and_then(|p| p.preset.as_deref()), role_preset, main_role.uid == "coding");
+    let pk = crate::gateway::commands::picks(app, &state, Some(&preset));
     let (main, strong) = (pk.main, pk.sub);
     if !ready(app, &state, main.model.provider) {
         return Err(crate::gateway::commands::not_ready(main.model.provider));
@@ -916,7 +935,7 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
         }),
         make_guest: Some(Box::new(move |preset: &str| {
             let state: tauri::State<AppState> = app.state();
-            let pk = crate::gateway::commands::picks(app, &state, None, Some(preset).filter(|p| !p.is_empty()), false);
+            let pk = crate::gateway::commands::picks(app, &state, Some(preset).filter(|p| !p.is_empty()));
             let model = build(app, &state, pk.main)?;
             Ok((model, pk.main.effort))
         })),

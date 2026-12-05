@@ -1,6 +1,6 @@
 // 首页（V1「生长」）：问候居中，对话框在中间；打开时一片叶子从对话框长出去——主脉从叶柄画到叶尖、穿过对话框，
 // 侧脉依次长出去，最后勾叶缘；叶缘上五颗芽是最近照料的材料（悬停一颗，通到它的叶脉加深）。
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import leafSvg from "@/vendor/pith/marks/garden/leaf.svg?raw";
 import { api } from "@/shared/ipc";
@@ -8,6 +8,7 @@ import { Leaf, KIND_NAMES } from "@/shared/marks";
 import { useNav, dateOf } from "@/app/nav";
 import { Composer, type Ask } from "@/chat/Composer";
 import { UsageLine } from "@/chat/Usage";
+import { homePreset, homeRole, presetShown } from "@/chat/preset";
 
 // 叶子图里五颗芽的位置（viewBox 100 286 1032 324）；标签放哪：左、下、下、下、右（和 R1 一样）
 const VIEW = { x: 100, y: 286, w: 1032, h: 324 };
@@ -30,6 +31,15 @@ export function Home({ project }: { project?: string } = {}) {
   const [typing, setTyping] = useState(false);
   const leaf = useRef<HTMLDivElement>(null);
   const recent = useQuery({ queryKey: ["materials", null], queryFn: () => api.kbMaterials(null) });
+  // 预设（2.0.0 第 15 期）：显示所选角色的；发第一句前换过的随 chat_start 传，作为这段新对话的覆盖。站主换了角色就跟回那个角色的，不沿用上一段挑的
+  // （规则在 chat/preset 的 homePreset：发送时收起、失败放回 @ 小标签不算换角色）
+  const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList });
+  const baseRole = p?.kind === "code" ? "coding" : "pith";
+  const [pre, dispatch] = useReducer(homePreset, { picked: null, base: baseRole, override: null });
+  useEffect(() => dispatch({ kind: "base", base: baseRole }), [baseRole]);
+  const rolePreset = roles.data?.find((r) => r.uid === homeRole(pre))?.model;
+  const override = pre.override;
+  const shown = presetShown({ override, role: rolePreset });
 
   // 侧脉一根根长：照 R1 的节奏写延时
   useEffect(() => {
@@ -40,7 +50,7 @@ export function Home({ project }: { project?: string } = {}) {
   const send = async (a: Ask) => {
     setBusy(true);
     try {
-      const chat = await api.chatStart(a.text, a.role, a.kbs, a.skill, project ?? null, a.command, a.refs);
+      const chat = await api.chatStart(a.text, a.role, a.kbs, a.skill, project ?? null, a.command, a.refs, override);
       qc.setQueryData(["chat", chat.uid], chat);
       void qc.invalidateQueries({ queryKey: ["chats"] });
       nav.openChat({ kind: "chat", uid: chat.uid });
@@ -85,8 +95,8 @@ export function Home({ project }: { project?: string } = {}) {
         </div>
       </div>
       <div className="composer-wrap">
-        <Composer placeholder="问 Pith……" busy={busy} onSend={send} onTyping={setTyping} project={p} defaultKbs={p?.kbs} onLeaveProject={p ? () => nav.openChat(null) : undefined} baseRole={p?.kind === "code" ? "coding" : undefined} />
-        <UsageLine below project={p} role={p?.kind === "code" ? "coding" : undefined} />
+        <Composer placeholder="问 Pith……" busy={busy} onSend={send} onTyping={setTyping} project={p} defaultKbs={p?.kbs} onLeaveProject={p ? () => nav.openChat(null) : undefined} baseRole={baseRole} onRole={(picked) => dispatch({ kind: "role", picked })} />
+        <UsageLine below preset={{ ...shown, onPick: (id) => dispatch({ kind: "preset", id, rolePreset }), onReset: () => dispatch({ kind: "reset" }) }} />
       </div>
     </div>
   );

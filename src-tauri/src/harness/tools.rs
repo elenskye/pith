@@ -369,7 +369,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "basic",
         name: "chat_preset",
-        description: "换下一回起用的模型预设（和输入框下面那个预设按钮换的是同一处）：preset 写预设的名字（站主设置里的那些）。项目里的对话换的是这个项目的预设（项目里别的对话也跟着换）；不在项目里的换全局的「对话」那一格（编码角色换「编码」那一格），别的对话也跟着换——跟站主说清楚这一点。角色自带预设的对话换不了（换了也不生效）。站主说「换成 xx」「用便宜点的」时用。能撤销（换回原来的）。",
+        description: "换这段对话下一回起用的模型预设（和输入框下面那个预设按钮一样）：preset 写预设的名字（站主设置里的那些）。只换这段对话主角色用的，别的对话、角色自己的预设、@ 点名和请来的角色都不跟着变。站主说「换成 xx」「用便宜点的」时用。能撤销（换回原来的）。",
         schema: || json!({ "type": "object", "properties": { "preset": { "type": "string", "description": "预设的名字" } }, "required": ["preset"] }),
         read_only: false,
         writes: Some(Writes::Chat),

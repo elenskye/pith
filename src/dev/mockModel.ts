@@ -50,8 +50,6 @@ let presets: Preset[] = [
   P("kimi", "长书 · Kimi", "kimi/kimi-k3.1-pro", "high", "长文阅读最强（AA 长文推理 86.3），猜得比 GPT-6.2 Sol 少。慢、输出贵：整本书的概念研究、中文材料。"),
 ];
 const SLOTS: { id: PresetSlot; label: string; hint: string }[] = [
-  { id: "chat", label: "对话", hint: "首页和对话里回答你的；输入框下面也能换。角色可以另指定" },
-  { id: "coding", label: "编码", hint: "「编码」角色；项目里换过预设的用项目记住的" },
   { id: "find", label: "查和搜", hint: "派出去查知识库、文献库，联网搜；挑最便宜的" },
   { id: "subagent", label: "读", hint: "读整章、几篇文献时派出去的" },
   { id: "worker", label: "工", hint: "编码时分头改划给它的文件" },
@@ -140,6 +138,12 @@ const call = (at: string, purpose: string, provider: string, model: string, inpu
   requestId: null,
   conversation: conversation ?? null,
 });
+
+/** 说明书、对话（mockChat）要的：预设的名字、某一格用的预设（2.0.0 第 15 期） */
+export const presetLabel = (id: string) => presets.find((p) => p.id === id)?.name ?? id;
+export const slotPreset = (slot: PresetSlot) => slots[slot] ?? "daily";
+export const slotLabel = (slot: PresetSlot) => SLOTS.find((x) => x.id === slot)?.label ?? slot;
+export const hasPreset = (id: string) => presets.some((p) => p.id === id);
 
 export const ledger: UsageCall[] = [
   call(day(3, 9), "research_plan", "anthropic", "claude-opus-5-5", 9_000, 3_000, 0, 0.096),

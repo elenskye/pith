@@ -5,7 +5,7 @@
 //! - 文献库：一次在一个 session 里做完，压进第 9 期的 ⌘Z（`crate::undoable_kept`）；那一行的「撤销」撤的就是这一步
 //!   （不必是栈顶，`edit::undo::revert`）；changeset 也存进那一行，App 重开以后照样撤得回。
 //! - 知识库：撤销 = 从那个库里移出（原来就在别的库里的放回去，新种的这一份材料删掉；原件——网页快照、本机文件——不动）、阶段改回。
-//! - 换预设：撤销 = 换回原来的（之后又换过就不撤）。
+//! - 换预设（2.0.0 第 15 期起只换这段对话的，`conversations.preset`）：撤销 = 换回原来的（原来没换过就跟回角色的；之后又换过就不撤）。
 //! - 开调查、开概念研究：不能撤。
 
 use std::collections::BTreeSet;
@@ -41,8 +41,14 @@ pub enum Op {
     KbStage { material: String, from: i64, to: i64 },
     Research { question: String },
     Concept { text: String, skill: String, chapter: String },
-    /// 换预设：`project` 有是项目记住的，不然是 `slot` 那一格
-    Preset { preset: String, from: String, project: Option<String>, slot: Option<String> },
+    /// 换这段对话的预设（2.0.0 第 15 期）：`from` 是原来这段对话换过的（空的 = 跟着角色）。
+    /// 第 14 期卡上的 `project`、`slot` 不再认（读得进来，做的时候换的照旧是这段对话的）
+    Preset {
+        preset: String,
+        from: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
+    },
 }
 
 /// 开调查、开概念研究（App 里才有：要 `AppHandle`，`run.rs` 造）
@@ -69,7 +75,6 @@ pub type Starter<'a> = dyn Fn(&Start, bool) -> Result<Started, String> + Send + 
 pub struct Doer<'a> {
     pub state: &'a AppState,
     pub conversation: Option<&'a str>,
-    pub project: Option<&'a crate::project::store::Project>,
     pub files: Option<&'a crate::project::read::Files>,
     /// 取回一页（交回页号）
     pub fetch: &'a dyn Fn(&str) -> Result<i64, String>,
@@ -157,8 +162,8 @@ pub fn plan(d: &Doer, tool: &str, input: &Value) -> Result<Plan, String> {
             d.state.with_db(|c| {
                 let tx = Tx::begin(c)?;
                 for op in ops_of(&p.items)? {
-                    if let Op::Preset { preset, project, slot, .. } = op {
-                        set_preset(&tx, project.as_deref(), slot.as_deref(), &preset)?;
+                    if let Op::Preset { preset, conversation, .. } = op {
+                        crate::chat::store::set_preset(&tx, &preset_conv(d, conversation.as_deref())?, Some(&preset))?;
                     }
                 }
                 drop(tx);
@@ -466,43 +471,20 @@ fn start_plan(d: &Doer, tool: &str, input: &Value) -> Result<Plan, String> {
     Ok(plan_of(tool, vec![item], Some(spend)))
 }
 
-/// 换预设换的是哪一格（和输入框下面那个预设按钮换的同一格）：项目里的对话是项目的预设；不然是「对话」那一格
-/// （编码角色「编码」那一格），全局的，别的对话也跟着换
-struct PresetAt {
-    project: Option<(String, String, Option<String>)>,
-    slot: crate::gateway::presets::Slot,
+/// 换的是哪段对话（卡上记着的，没记的是这一回的）
+fn preset_conv(d: &Doer, on_card: Option<&str>) -> Result<String, String> {
+    on_card.filter(|u| !u.is_empty()).or(d.conversation).map(str::to_string).ok_or_else(|| "这里换不了预设：只在对话里能换。".to_string())
 }
 
-fn preset_at(d: &Doer, c: &Connection) -> Result<PresetAt, String> {
-    let (role, coding) = match d.conversation {
-        Some(uid) => {
-            let conv = crate::chat::store::get(c, uid)?;
-            let role = crate::chat::store::role_get(c, &conv.role).ok();
-            (role.as_ref().map(|r| (r.name.clone(), r.model.trim().to_string())), conv.role == "coding")
-        }
-        None => (None, false),
-    };
-    // 角色自带预设：这一回起用的是角色的，换哪一格都不生效
-    if let Some((name, model)) = role.filter(|(_, m)| !m.is_empty()) {
-        let setup = crate::gateway::presets::load_in(c)?;
-        let p = setup.preset(&model).map(|p| p.name.clone()).unwrap_or(model);
-        return Err(format!("这段对话的角色「{name}」自带预设「{p}」，换了也不生效；要换请站主在角色设置里改。"));
-    }
-    let slot = if coding { crate::gateway::presets::Slot::Coding } else { crate::gateway::presets::Slot::Chat };
-    Ok(PresetAt { project: d.project.map(|p| (p.uid.clone(), p.name.clone(), p.preset.clone().filter(|x| !x.is_empty()))), slot })
+/// 这段对话的主角色这一回实际用的预设（id、名字）和这段对话换过的（没换过是 None）
+fn preset_now(c: &Connection, conv: &str) -> Result<(String, String, Option<String>), String> {
+    let v = crate::chat::store::get(c, conv)?;
+    let name = crate::gateway::presets::label_in(c, &v.preset_effective);
+    Ok((v.preset_effective, name, v.preset))
 }
 
-impl PresetAt {
-    /// 这段对话真在用的预设 id（项目记住的 → 那一格）
-    fn using(&self, setup: &crate::gateway::presets::Setup) -> String {
-        self.project.as_ref().and_then(|(_, _, p)| p.clone().filter(|p| setup.preset(p).is_some())).or_else(|| setup.of(self.slot).map(|x| x.id.clone())).unwrap_or_default()
-    }
-}
-
-fn slot_key(s: crate::gateway::presets::Slot) -> String {
-    serde_json::to_value(s).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()
-}
-
+/// 换预设（2.0.0 第 15 期，站主 12-05 定）：和输入框下面那个预设按钮一样，只换这段对话主角色的（`conversations.preset`），
+/// 别的对话、角色自己的都不动
 fn preset_plan(d: &Doer, c: &Connection, input: &Value) -> Result<Plan, String> {
     let want = text(input, "preset");
     if want.is_empty() {
@@ -513,20 +495,16 @@ fn preset_plan(d: &Doer, c: &Connection, input: &Value) -> Result<Plan, String> 
         let all: Vec<&str> = setup.presets.iter().map(|p| p.name.as_str()).collect();
         format!("没有叫「{want}」的预设（有：{}）。", all.join("、"))
     })?;
-    let at = preset_at(d, c)?;
-    let using = at.using(&setup);
+    let conv = preset_conv(d, None)?;
+    let (using, before, raw) = preset_now(c, &conv)?;
     if using == p.id {
         return Ok(plan_of("chat_preset", Vec::new(), None));
     }
-    let before = setup.preset(&using).map(|x| x.name.clone());
-    // 撤销时写回去的：项目记住的原样（没记是空的，撤销时清掉）；那一格原来选的
-    let (target, from) = match &at.project {
-        Some((_, name, raw)) => (format!("项目「{name}」的预设"), raw.clone().unwrap_or_default()),
-        None if at.slot == crate::gateway::presets::Slot::Coding => ("「编码」那一格（全局的，别的编码对话也跟着换）".into(), using.clone()),
-        None => ("「对话」那一格（全局的，别的对话也跟着换）".into(), using.clone()),
-    };
-    let op = Op::Preset { preset: p.id.clone(), from, project: at.project.as_ref().map(|(u, ..)| u.clone()), slot: Some(slot_key(at.slot)) };
-    Ok(plan_of("chat_preset", vec![change(0, target, "预设", before, Some(p.name.clone()), &op)], None))
+    // 换成的就是主角色自己的预设：存空的（跟回角色，`store::set_preset` 也这么存；撤销时比的是存下的）
+    let to = if crate::chat::store::role_preset(c, &conv)? == p.id { String::new() } else { p.id.clone() };
+    // 撤销时写回去的：这段对话原来换过的（没换过是空的，撤销时跟回角色的）
+    let op = Op::Preset { preset: to, from: raw.unwrap_or_default(), conversation: Some(conv) };
+    Ok(plan_of("chat_preset", vec![change(0, "这段对话".into(), "预设", Some(before), Some(p.name.clone()), &op)], None))
 }
 
 // ---------- 照计划做 ----------
@@ -536,11 +514,7 @@ fn stale(d: &Doer, c: &Connection, item: &ChangeItem, op: &Op) -> Result<bool, S
     let now = match op {
         Op::Field { item: id, field, .. } => field_value(c, *id, field)?,
         Op::KbStage { material, .. } => Some(stage_name(crate::kb::store::material_get(c, material)?.stage)),
-        Op::Preset { .. } => {
-            let setup = crate::gateway::presets::load_in(c)?;
-            let id = preset_at(d, c)?.using(&setup);
-            setup.preset(&id).map(|p| p.name.clone())
-        }
+        Op::Preset { conversation, .. } => Some(preset_now(c, &preset_conv(d, conversation.as_deref())?)?.1),
         _ => return Ok(false),
     };
     Ok(now.as_deref().map(str::trim) != item.before.as_deref().map(str::trim))
@@ -611,9 +585,10 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
             (Value::Null, starter(&s, true)?.said)
         }
         "chat_preset" => {
-            let Op::Preset { preset, from, project, slot } = &ops[0] else { return Err("卡上的这一项不是换预设。".into()) };
-            d.state.with_db(|c| set_preset(c, project.as_deref(), slot.as_deref(), preset))?;
-            (json!({ "kind": "chat", "project": project, "slot": slot, "from": from, "to": preset }), "下一回起用新的预设。".into())
+            let Op::Preset { preset, from, conversation } = &ops[0] else { return Err("卡上的这一项不是换预设。".into()) };
+            let conv = preset_conv(d, conversation.as_deref())?;
+            d.state.with_db(|c| crate::chat::store::set_preset(c, &conv, Some(preset)))?;
+            (json!({ "kind": "chat", "conversation": conv, "from": from, "to": preset }), "这段对话下一回起用新的预设。".into())
         }
         t => return Err(format!("{t} 不是改库的工具。")),
     };
@@ -835,22 +810,6 @@ fn run_kb_in(c: &Connection, root: &std::path::Path, ops: &[Op], ready: &[Ready]
     Ok(steps)
 }
 
-fn set_preset(c: &Connection, project: Option<&str>, slot: Option<&str>, preset: &str) -> Result<(), String> {
-    match project {
-        Some(uid) => {
-            if !preset.is_empty() && crate::gateway::presets::load_in(c)?.preset(preset).is_none() {
-                return Err("没有这个预设。".into());
-            }
-            let patch = crate::project::store::Patch { preset: Some(preset.into()), ..Default::default() };
-            crate::project::store::update(c, uid, &patch, &crate::text::now_iso()).map(|_| ())
-        }
-        None => {
-            let slot: crate::gateway::presets::Slot = serde_json::from_value(json!(slot.unwrap_or("chat"))).map_err(|_| "不认识的那一格。".to_string())?;
-            crate::gateway::presets::set_slot(c, slot, preset).map(|_| ())
-        }
-    }
-}
-
 // ---------- 撤销回答里的那一行 ----------
 
 /// 撤销一行（`chat_change_undo`）：冲突（之后别处又改过）整步不做，交回一句短错
@@ -871,22 +830,15 @@ pub fn undo(state: &AppState, undo: &Value) -> Result<(), String> {
             tx.commit()
         }),
         Some("chat") => state.with_db(|c| {
-            let (project, slot) = (undo["project"].as_str(), undo["slot"].as_str());
+            // 第 14 期换的是项目、全局那一格（没有 conversation）：那两处这一期起不再用，撤不了
+            let conv = undo["conversation"].as_str().ok_or("这一步换的是以前的项目、全局的预设，现在不用了，撤不回。")?;
             let (from, to) = (undo["from"].as_str().unwrap_or(""), undo["to"].as_str().unwrap_or(""));
-            let now = match project {
-                Some(uid) => crate::project::store::find(c, uid)?.ok_or("这个项目不在了。")?.preset.unwrap_or_default(),
-                None => {
-                    let slot: crate::gateway::presets::Slot = serde_json::from_value(json!(slot.unwrap_or("chat"))).map_err(|_| "不认识的那一格。".to_string())?;
-                    crate::gateway::presets::load_in(c)?.of(slot).map(|p| p.id.clone()).unwrap_or_default()
-                }
-            };
-            if now != to {
+            if crate::chat::store::preset_of(c, conv)?.unwrap_or_default() != to {
                 return Err("之后又换过预设，这一步撤不回了。".into());
             }
-            if from.is_empty() && project.is_none() {
-                return Err("原来那一格没有预设，撤不回。".into());
-            }
-            set_preset(c, project, slot, from)
+            // 原来那个预设后来删掉了：跟回角色的（不报错）
+            let from = Some(from).filter(|f| crate::gateway::presets::known_ids(c).iter().any(|k| k == f));
+            crate::chat::store::set_preset(c, conv, from)
         }),
         _ => Err("这一步不能撤销。".into()),
     }

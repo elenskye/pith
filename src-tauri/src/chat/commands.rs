@@ -131,10 +131,11 @@ pub fn chat_running(runs: State<Runs>) -> Vec<String> {
 }
 
 /// 开始一段对话。skill 是空的：Pith 在后台回答；点名了技能：先建对话，技能跑起来以后 `chat_link`。
-/// project：在这个项目里开（2.0.0）；command：`init` 这样的斜杠命令
+/// project：在这个项目里开（2.0.0）；command：`init` 这样的斜杠命令；
+/// preset：发第一句前在首页换过的预设（2.0.0 第 15 期），成了这段对话换过的；没给的从角色的预设起步（NULL）
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, text: String, role: String, kbs: Vec<String>, skill: Option<String>, project: Option<String>, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>) -> Result<Conversation, String> {
+pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, text: String, role: String, kbs: Vec<String>, skill: Option<String>, project: Option<String>, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>, preset: Option<String>) -> Result<Conversation, String> {
     let env = match project.as_deref().filter(|p| !p.is_empty()) {
         Some(p) => env_of(state.with_db(|c| crate::project::store::find(c, p))?),
         None => None,
@@ -142,6 +143,7 @@ pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, tex
     let uid = state.with_db(|c| {
         let tx = Tx::begin(c)?;
         let uid = store::create(c, &text, &role, &kbs, skill.as_deref(), None, &now_iso())?;
+        store::set_preset(c, &uid, preset.as_deref())?;
         if let Some(p) = project.as_deref().filter(|p| !p.is_empty()) {
             crate::project::store::set_conversation(c, &uid, Some(p))?;
         }
@@ -157,7 +159,8 @@ pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, tex
     Ok(run::for_ui(conv, runs.running(&uid)))
 }
 
-/// 接着问。role 是这一句点名的角色（@），空的就用对话的角色
+/// 接着问。role 是这一句点名的角色（@，只答这一句、用它自己角色的预设），空的就用对话的角色。
+/// 对话的主角色第一句以后不变（2.0.0 第 15 期，站主 12-05 定）：这里不改它，也没有别的命令改它（只有 `store::create` 写）
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, text: String, role: Option<String>, kbs: Option<Vec<String>>, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>) -> Result<Conversation, String> {
@@ -186,6 +189,16 @@ pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid:
     run::launch(&app, &uid, claim, None, false);
     let conv = state.with_db(|c| store::get(c, &uid))?;
     Ok(run::for_ui(conv, runs.running(&uid)))
+}
+
+/// 输入框下面换预设（2.0.0 第 15 期，站主 12-05 定）：只换这段对话主角色的，下一回起用；null = 跟回角色的
+#[tauri::command]
+pub fn chat_set_preset(state: State<AppState>, runs: State<Runs>, uid: String, preset: Option<String>) -> Result<Conversation, String> {
+    state.with_db(|c| {
+        store::set_preset(c, &uid, preset.as_deref())?;
+        store::get(c, &uid)
+    })
+    .map(|conv| run::for_ui(conv, runs.running(&uid)))
 }
 
 /// 答 ASK 卡（2.0.0 第 5 期）：正等着的那一回接着写；点过停、App 重开过的从那个工具结果接着开一回
@@ -287,6 +300,7 @@ pub fn role_list(state: State<AppState>) -> Result<Vec<Role>, String> {
     state.with_db(|c| store::roles_list(c))
 }
 
+/// 存角色：预设必填（2.0.0 第 15 期），改了提示词、预设下一句就用（每一回从库里取）
 #[tauri::command]
 pub fn role_save(state: State<AppState>, role: Role) -> Result<Role, String> {
     state.with_db(|c| store::role_save(c, &role, &now_iso()))

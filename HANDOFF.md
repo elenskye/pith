@@ -4,8 +4,8 @@
 
 ## 现在（2026-12-05）
 
-- **在做 2.0.0（共十八期）**：第 1–14 期做完。第 14 期（12-05，`0067`）：一句话整理库：文献库（改字段、加减标签、集合、合并、回收站）、知识库（种进来、放进别的库、改阶段）、开调查、开概念研究、换预设的写工具；Never / Ask / Auto 只在 `harness/perms.rs` 一处查，站主定能撤的默认 Auto；Ask 出改库卡（只认鼠标、勾一半做一半），Auto 回答下留一行「改了 3 条 · 撤销」，文献库的都进 ⌘Z；设置里新加一页「Agent」放权限表；`CLAUDE.md` 规则 4 改成「看设置里的权限」。第 13 期（`0066`）：子代理五种、后台的活、右侧浮出栏、一笔画头像。第 12 期（`0065`）：Picky、`ask_role`。第 11 期（`0064`）、第 10 期（`0063`）：研究的循环。第 2–9 期的审核和补修在 `0062`；定位在 `0060`，第 10–18 期怎么做在 `0061`。**下一期是第 15 期：Agent 说明书**。
-- **正式版**：2026-12-04 22:05 装了（站主要求的，提交 `ee6e5bc`）：`/Applications/Pith.app`、`~/.local/bin/pith` 2.0.0，带第 8、9 期、审核补修和站主定的六件。装完还没打开过：第一次打开会升级库、把旧的技能文件夹分类（验收第 1、2 条）。第 10–14 期没装（等第 18 期一起进正式版）。
+- **在做 2.0.0（共十八期）**：第 1–15 期做完。第 15 期（12-05，`0068`）：设置 › Agent 是说明书（一张图：角色一排、七站、五种子代理，点哪个出它的卡；角色卡就地改提示词和预设；技能卡片墙，自带的复制一份成你的；最下面是权限表）；预设新规则（站主定）：角色的预设最高、每个角色必须有（默认「日常 · Flash Max」），去掉项目的预设和「对话」「编码」两格，输入框只覆盖这段对话的主角色（`@`、`ask_role` 用各自的），改角色的预设只影响没换过的对话，新对话从角色的预设起步，对话开始后不换主角色；「技能」页改名「旧流程」。第 14 期（`0067`）：一句话整理库：文献库（改字段、加减标签、集合、合并、回收站）、知识库（种进来、放进别的库、改阶段）、开调查、开概念研究、换预设的写工具；Never / Ask / Auto 只在 `harness/perms.rs` 一处查，站主定能撤的默认 Auto；Ask 出改库卡（只认鼠标、勾一半做一半），Auto 回答下留一行「改了 3 条 · 撤销」，文献库的都进 ⌘Z；设置里新加一页「Agent」放权限表；`CLAUDE.md` 规则 4 改成「看设置里的权限」。第 13 期（`0066`）：子代理五种、后台的活、右侧浮出栏、一笔画头像。第 12 期（`0065`）：Picky、`ask_role`。第 11 期（`0064`）、第 10 期（`0063`）：研究的循环。第 2–9 期的审核和补修在 `0062`；定位在 `0060`，第 10–18 期怎么做在 `0061`。**下一期是第 16 期：深度调研**。
+- **正式版**：2026-12-04 22:05 装了（站主要求的，提交 `ee6e5bc`）：`/Applications/Pith.app`、`~/.local/bin/pith` 2.0.0，带第 8、9 期、审核补修和站主定的六件。装完还没打开过：第一次打开会升级库、把旧的技能文件夹分类（验收第 1、2 条）。第 10–15 期没装（等第 18 期一起进正式版）。
 - **引擎**：钉 agent-engine 的 tag `v1.0.1`（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml`）；装着的 `engine` 是 1.0.1。
 - **路径**：仓库在 `~/Documents/Forge/pith`；`~/Documents/Studio/` 是正式版项目的默认位置（开发、测试用 `<数据目录>/Studio`）；测试材料在 `~/Documents/Sandbox/`，API Key 在 `~/Documents/Sandbox/personal-api-key/`。
 - **两张架构图**（云端，私有）：[agent-engine](https://claude.ai/artifact/XhuK2RpQ5fzCxeYzWjVtf5)、[Pith 2.0.0](https://claude.ai/artifact/1BZUoW5uBsLneZbti9Cbr5)；源文件 `docs/diagrams/`。
@@ -13,26 +13,26 @@
 ## 接手先读
 
 - 做什么、为什么：`ROADMAP.md`、`0060`（定位、分水岭、研究的循环、证据账）、`0061`（第 10–18 期每期的范围、数据、测试、审核清单）。
-- 现在怎么做的：`docs/architecture.md`「对话」「项目」「项目工具」「编码角色、「工」和「审」」「后台命令、截本机网页、预览窗、提示词库」「命令行 `pith`」「技能和 ASK 卡」「引擎」「文献库撤销、整库导出的原件」「证据账、上下文压缩、重答」「任务清单、`@` 旧对话、一回之内收起旧结果」「Picky、请别的角色说一条、头像」；表在 `docs/schema.md`（到 `0026`）；站主能做什么在 `docs/requirements.md`；怎么测在 `docs/testing.md`。
+- 现在怎么做的：`docs/architecture.md`「对话」「项目」「项目工具」「编码角色、「工」和「审」」「后台命令、截本机网页、预览窗、提示词库」「命令行 `pith`」「技能和 ASK 卡」「引擎」「文献库撤销、整库导出的原件」「证据账、上下文压缩、重答」「任务清单、`@` 旧对话、一回之内收起旧结果」「Picky、请别的角色说一条、头像」「子代理五种、后台的活、浮出栏」「一句话整理库、工具权限」「Agent 说明书、预设怎么挑」；表在 `docs/schema.md`（到 `0028`）；站主能做什么在 `docs/requirements.md`；怎么测在 `docs/testing.md`。
 - 审核改了什么、站主定了什么、没修什么：`0062`。代码里新的两处入口：`project/git.rs`（跑 git 只走这里）、`project/secrets.rs`（「像不像密钥」只写这一份）。
 - 第 10 期新的入口：`chat/evidence.rs`（证据账）、`chat/compact.rs`（压缩）、`chat/store.rs` 的 `Tree`（一支对话）；测试在 `chat/tests_loop.rs`。
 - 第 11 期新的入口：`harness/plan.rs`（清单）、`harness/clear.rs`（一回之内收起）、`chat/refs.rs`（`@` 旧对话）；前端 `chat/Composer.tsx` 的 `@` 单子和小标签、`chat/Status.tsx` 的 `Plan`；测试在 `chat/tests_plan.rs`。
 - 第 12 期新的入口：`chat/guest.rs`（找角色、给被请的看的对话、存它那一条）、`harness/tools.rs` 的 `guest`（子循环）、`harness/prompt.rs` 的 `guest_system` / `roster`；前端 `shared/marks.tsx` 的 `Avatar` / `CrewAvatar`、`chat/Status.tsx` 的 `Who`（点头像追问）、设置里的 `.seal-pick`；测试在 `chat/tests_guest.rs`。
 - 第 14 期新的入口：`harness/perms.rs`（档、唯一的关 `call` / `execute` / `settle`）、`chat/changes.rs`（算计划、试写、做、撤）、`chat/perms.rs`（设置 `agent.permissions`、IPC）、`lib.rs` 的 `undoable_kept` / `revert_step`、`edit/undo.rs` 的 `revert`；前端 `chat/ChangePanel.tsx`、`chat/change.ts`、`chat/cards/ChangeRow.tsx`、`settings/PermSettings.tsx`、`settings/perm.ts`；测试 `chat/tests_perms.rs`。
+- 第 15 期新的入口：`gateway/presets.rs` 的 `choose`（挑预设只这一处）、`chat/run.rs` 的 `speaker` / `speaker_preset`、`chat/store.rs` 的 `set_preset` / `role_preset`、`chat/handbook.rs`（说明书、`LOOP` 七站、`skill_copy` / `skill_save`）、`project/skills.rs` 的 `write_in`；前端 `settings/Handbook.tsx`、`settings/handbookMap.ts`、`chat/preset.ts`（`presetShown`、`homePick`、`homePreset`）、`dev/mockHandbook.ts`；测试 `chat/tests_handbook.rs`、`src/chat/preset.test.ts`、`src/settings/handbookMap.test.ts`。
 - 第 13 期新的入口：`harness/crew.rs`（五种子代理、`Scoped` 第二道关、`delegate`、`guest`，从 `tools.rs` 拆出来）、`chat/env.rs`（`ChatEnv`，从 `run.rs` 拆出来）、`chat/tasks.rs`（后台的活：登记、线程、收尾、任务卡、自己接一回）、`chat/run.rs` 的 `Runs::claim` / `release` / `hand_over` 和 `launch`（「在回答」先占后用）、`web::search_approved`（花钱卡放行一次）；前端 `chat/SidePanel.tsx`、`chat/cards/BgTaskCard.tsx`、`chat/side.ts`、`chat/notify.ts` 的 `useTaskDone`；测试 `chat/tests_tasks.rs`、`src/chat/side.test.ts`。
 
 ## 测试
 
-- `pnpm check` 全过（2026-12-05，第 14 期收尾）：Rust 全工作区 871 个过、43 个默认忽略（Pith 主包 660 个；第 14 期新加 `chat/tests_perms.rs` 26 个）；前端类型检查、56 个前端测试（新加 `change.test.ts`、`perm.test.ts` 7 个）、Word 插件 29 个。
+- `pnpm check` 全过（2026-12-05，第 15 期收尾）：Rust 全工作区 883 个过、43 个默认忽略（Pith 主包 672 个；第 15 期新加 `chat/tests_handbook.rs` 10 个，`presets.rs`、`tests_perms.rs` 改写几个）；前端类型检查、69 个前端测试（新加 `preset.test.ts`、`handbookMap.test.ts`）、Word 插件 29 个。
 - `cargo clippy --workspace --all-targets -- -D warnings` 0 警告。
-- 没加 migration（权限存在 `settings`，改动行存在回答 body 里）。
-- `?mock` 浏览器里看过（第 14 期，浅色深色）：说「把这几篇打上『就业』放进新集合」默认直接做，回答下两行「加减标签 · 改了 3 条 · 撤销」「放进集合 · 改了 3 条 · 撤销」，点撤销变灰；文献库里看得到标签和集合，⌘Z 撤得回；设置 › Agent 把加减标签调成「先问」再说一遍，出改库卡，勾一半确认只做勾的；全不勾按钮变「不要」；回车、数字键不起作用；权限表里不能撤的「直接」是虚线圈、项目那几行带锁。后来对齐后端字段（`undoable`、整句 summary）以后没再开浏览器看，只跑了类型检查和测试。没看的：窄屏（≤720px）时对比挪到下一行。
-- **真 App 里没走过**：真开调查、概念研究（`start_in_app`）和接着开的一回的完整流程要 `AppHandle`，只有分段的单测。第 18 期看。
-- **第 14 期审核清单自查**（`0061` 第 14 期），另有一个只读的会话独立审了一遍（9 条确认的都修了，见 `0067`「审核」）：
-  - 没有一条写的路绕过权限那一处：过。模型的写工具只经 `run_one` → `perms::call`；真改只经 `perms::execute` → `Env::change_apply` → `changes::apply`，有扫源码的测试守着；子代理、后台的活、被请的角色工具箱里没有写工具（测试）。
-  - 不能撤的工具调不成 Auto：过。`level_of`、`set_in` 两处都拦，设置被手改坏整张表回到默认（测试）。
-  - 花钱门槛和权限是两处、都在：过。门槛在 `execute`，Auto 和确认卡两条路都要先过（测试：开调查确认改库卡后还要再问一次花钱）。
-  - 卡上显示的和真做的是同一份：过。用卡上存的计划做、不再问模型，存库读回来一样；确认时核对「原来的」，卡出来以后改过的那项跳过（测试）。
+- 加了 migration `0028_conversation_preset.sql`（`conversations.preset`），加之前冻了 `fixtures/library-v27.json`。
+- `?mock` 浏览器里看过（第 15 期，浅色深色、窄窗口）：Agent 页的图、角色卡看和改、七站卡、子代理卡和展开的提示词、技能只看、复制后编辑、存完的卡片墙；首页 `@伴读` 预设跟着变、首页换预设出小点、用这个覆盖开出的对话、点小点跟回角色、对话里换预设、回首页又是角色的；角色页内置角色的预设、新建角色默认 Flash Max、不挑预设存不了。审核以后的修复只跑了测试和接口调用，没再截图。说明书里换角色预设、项目技能的编辑没在界面里点过（纯函数和类型检查过了）。
+- **真 App 里没走过**：`chat_start` 带 `preset`、`chat_set_preset` 两个命令本身（要起 App），只测了底下的函数。第 18 期看。
+- **第 15 期审核清单自查**（`0061` 第 15 期），另有一个只读的子代理独立审了一遍（4 条确认的都修了，见 `0068`「审核」）：
+  - 说明书和实际用的是同一份数据：过。角色、子代理的工具箱和提示词、七站、技能都从真的清单取，加一个角色、把工具设成 Never，说明书跟着变（测试）。轻微偏差：GPT 那一家实际把 `write_patch` 换成 `apply_patch`，别的角色在项目里会多出项目工具，说明书不体现。
+  - 没有成段的说明文字：过。卡上只有标题、名字、按钮、提示词原文。
+  - 只看的东西没有能改的口子：过。自带技能、子代理的提示词只看；`skill_save` 对自带的报错，项目技能只改已有那份、不出主文件夹、不写软链接（测试）。
 
 ## 正式版窗口验收（交给验收的会话）
 
@@ -63,7 +63,7 @@
 
 ## 等你
 
-1. **推送**：Pith `main` 上第 13、14 期两笔；visual-atelier 的 `main` 已经推了，tag `pith-v1.6.0`–`pith-v1.6.2` 没推的话一起推。agent-engine 没改。
+1. **推送**：Pith `main` 上第 13、14、15 期三笔；visual-atelier 的 `main` 已经推了，tag `pith-v1.6.0`–`pith-v1.6.2` 没推的话一起推。agent-engine 没改。
 2. **验收留下的数据**：`~/Documents/Sandbox/pith-acceptance/` 下的测试项目和正式版里对应的对话；知识库「暂存箱」里 `tiny` 的 `REPORT.md`，《国富论》里「扣针工场」「market-notes」和 `x` 的交接报告 001。不要就删。
 3. **新图标**：输入框上暂存箱的小标记先用 lucide 的 `Inbox` 顶着；要在 Atelier 的方案 `pith` 里画一个。
 4. **废纸篓**看一眼再清空：`personal-engine-studio-2026-12-02`、`peck-cleanup-2026-12-02`、四个 Peck 残留文件夹、`personal-cli-studio-2026-12-03`（含 4 笔没推的提交）。钥匙串里的「Peck API」你自己删。
@@ -77,7 +77,8 @@
 - **清单和 `@`**（第 11 期）：收起以后模型要原文得再调一次工具（读网页的会再取，本机快照有的不花钱）；`@` 只认对话和调查报告（概念研究、知识库材料用 `#` 和 `kb_search`）；读回来的最多 24000 字，长对话截尾；清单只存最后一份，不进界面以外的地方；真模型会不会好好用清单第 18 期看。
 - **Picky 和请别的角色**（第 12 期）：被请的看不到这一回请它之前读过的工具结果（要原文它自己再查）；被请的那条不能单独重答，重答站主那句一起重来；名单只在系统提示末尾；真模型会不会好好挑人、请得太勤第 18 期看；看板上「工」「审」的印章只看了代码和类型检查（`?mock` 里没有挂项目的对话入口）。
 - **子代理和后台**（第 13 期）：重答比任务卡更早的那一句，新的一支看不到已经存在旧的一支上的卡（证据账照样在）；任务卡展开后 summary 和全文开头重复几句；右栏「让开」是旁注一开整栏让开，不看上下是否重叠；点系统通知靠「窗口重新获得焦点时打开最近做完的那段」，不是通知本身的点击；花钱卡放行的那一次真去 Tavily 没测（要联网）；自己接的一回不能再派只靠代码（要起 Tauri）；恢复备份那一刻正在跑的活会短暂显示「没做完」，做完改回；真模型会不会好好派、好好用清单第 18 期看。
-- **整理库和权限**（第 14 期）：换预设没有单独一段对话的，换的是输入框下面那一格（不在项目里是全局的，卡上写了）；`kb_add` 只认网址和项目里的文件（不认 `PDF-n`、`FILE-n`），网址照 `web_fetch` 的默认取（可能付费代取，靠引擎的门槛）；`kb_add` 文件的试写只解析、不在事务里试种（种的时候会落盘）；`concept_start` 只支持整章；对话里开的调查开始以后出错只写到 stderr；知识库撤销以后材料的「家」（`kb_id`）可能和原来不同；`inbox_plant`、`takeover_read` 种进知识库那部分「撤销这一回」撤不了（权限表上如实标了）；在文献库 ⌘Z 撤了以后，对话里那一行要点一下才变灰；真模型会不会好好用写工具第 18 期看。
+- **说明书和预设**（第 15 期）：升级后旧设置里「对话」「编码」两格和项目记住的预设都不再用，内置角色一律从「日常」起（以前全局换过对话预设的，要到角色页重新挑）；第 14 期存下的旧 `chat_preset` 撤销行撤不了（报一句短错）；有角色在用的预设删不掉，所以「日常」一般删不掉；`@` 点名那一回触发的自动压缩用被点名角色的模型；说明书取了提示词库但界面上没画；图上点多了会挤、工具图标按名字前缀挑会有几个一样的。
+- **整理库和权限**（第 14 期）：`kb_add` 只认网址和项目里的文件（不认 `PDF-n`、`FILE-n`），网址照 `web_fetch` 的默认取（可能付费代取，靠引擎的门槛）；`kb_add` 文件的试写只解析、不在事务里试种（种的时候会落盘）；`concept_start` 只支持整章；对话里开的调查开始以后出错只写到 stderr；知识库撤销以后材料的「家」（`kb_id`）可能和原来不同；`inbox_plant`、`takeover_read` 种进知识库那部分「撤销这一回」撤不了（权限表上如实标了）；在文献库 ⌘Z 撤了以后，对话里那一行要点一下才变灰；真模型会不会好好用写工具第 18 期看。
 - **30 天清理**（`project/sweep.rs`）：真到 30 天的那部分只有单测；清掉以后那一回撤销不了（交回一句话）；有对话正在改文件的项目这次跳过、下次再清；git 可能晚一次才把对象真删掉。
 - **技能**：对话的在 `数据目录/skills/chat/`、概念研究的在 `skills/concept/`；旧文件夹启动时搬一次，目标已有同名的留在原处不动；学术研究、WonderLab 的类别到做的时候加。
 - **撤销和快照**：超过 30 天的撤销不了；`.gitignore` 忽略着的文件不进快照，命令改了它们撤销不回来（删、清空之前会问，写工具会在结果里说）；嵌套的 Git 仓库不拍；项目的钩子（husky 这类）在 Pith 里提交时不跑。
@@ -96,4 +97,4 @@
 ## 下一轮
 
 1. **验收的会话**：照「正式版窗口验收」逐条走，结果写回那一节。
-2. **开发的会话**：站主说「进入下一期」就开**第 15 期：Agent 说明书**，照 `0061` 第 15 期那一节。第 10–18 期由 Opus 的开发会话实施，每期做完停下；全部做完由 Fable 的会话照 `0061` 各期的审核清单审一遍。
+2. **开发的会话**：站主说「进入下一期」就开**第 16 期：深度调研**，照 `0061` 第 16 期那一节（收尾在上限内真跑两次调研，`0061` 开头第 3 条）。第 10–18 期由 Opus 的开发会话实施，每期做完停下；全部做完由 Fable 的会话照 `0061` 各期的审核清单审一遍。

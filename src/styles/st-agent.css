@@ -1,0 +1,97 @@
+/* 设置 › Agent 说明书（2.0.0 第 15 期）：图 + 卡、技能卡片墙。颜色只从变量取 */
+
+.set-main > .inner.is-wide { max-width: 1120px; }
+
+/* 图在左、卡在右（卡那一栏一直留着，图不跟着缩放）；窄了（一栏放不下图和卡）卡到图下面 */
+.hb-box { container-type: inline-size; }
+.hb { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 36px; align-items: start; }
+.hb-side { position: sticky; top: 0; min-width: 0; }
+@container (max-width: 900px) { .hb { grid-template-columns: minmax(0, 1fr); gap: 18px; } .hb-side { position: static; } }
+
+.hb-map { position: relative; container-type: inline-size; width: 100%; max-width: 760px; user-select: none; }
+.hb-lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.hb-ring { fill: none; stroke: var(--color-line-2); stroke-width: 1.4; stroke-dasharray: 1; stroke-dashoffset: 1; animation: hb-draw 1.1s var(--out) .1s forwards; }
+.hb-arrow { fill: none; stroke: var(--color-line-2); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; opacity: 0; animation: hb-fade .4s ease 1s forwards; }
+.hb-edge { fill: none; stroke: var(--color-line-2); stroke-width: 1; stroke-dasharray: 1; stroke-dashoffset: 1; animation: hb-draw .9s var(--out) .5s forwards; transition: stroke .25s, opacity .25s, stroke-width .25s; }
+.hb-edge.is-lit { stroke: var(--color-accent); stroke-width: 1.6; }
+.hb-edge.is-dim { opacity: .35; }
+@keyframes hb-draw { to { stroke-dashoffset: 0; } }
+@keyframes hb-fade { to { opacity: 1; } }
+
+.hb-node { position: absolute; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 5px; transform: translate(-50%, -50%); padding: 0; border: 0; background: none; cursor: pointer; transition: opacity .25s, transform .3s var(--out); animation: hb-pop .45s var(--spring) backwards; }
+.hb-node.is-dim { opacity: .4; }
+.hb-node > span { font: 400 clamp(11px, 1.8cqw, 13.5px)/1.2 var(--font-sans); color: var(--color-text-3); white-space: nowrap; transition: color .2s; }
+.hb-node:hover > span, .hb-node.is-on > span { color: var(--color-text); }
+.hb-node.is-on > span { font-weight: 700; }
+/* 头像：印章或头像字 */
+.hb-node.is-person .av { width: clamp(26px, 5.6cqw, 40px); height: clamp(26px, 5.6cqw, 40px); font-size: clamp(12px, 2.4cqw, 17px); background: var(--color-page); transition: box-shadow .25s var(--out), transform .25s var(--out); }
+.hb-node.is-person:hover .av { transform: translateY(-2px); box-shadow: 0 0 0 2px var(--color-page), 0 0 0 3.5px var(--color-coral); }
+.hb-node.is-person.is-on .av { box-shadow: 0 0 0 2px var(--color-page), 0 0 0 3.5px var(--color-text); }
+/* 七站：一圈纸色的圆，里面一个字 */
+.hb-node.is-station { display: grid; place-items: center; width: clamp(30px, 6.4cqw, 46px); height: clamp(30px, 6.4cqw, 46px); border-radius: 50%; background: var(--color-page); box-shadow: inset 0 0 0 1.4px var(--color-line-2); animation-delay: calc(.2s + var(--i, 0) * .07s); }
+.hb-node.is-station b { font: 500 clamp(14px, 3cqw, 21px)/1 var(--font-serif); color: var(--color-text); }
+.hb-node.is-station:hover { box-shadow: inset 0 0 0 1.4px var(--color-coral); }
+.hb-node.is-station.is-on { background: var(--color-accent); box-shadow: none; }
+.hb-node.is-station.is-on b { color: var(--color-on-accent); }
+.hb-node:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; border-radius: 999px; }
+@keyframes hb-pop { from { opacity: 0; transform: translate(-50%, -50%) scale(.6); } }
+
+/* 卡 */
+.hb-card { padding: 20px 22px 22px; border-radius: var(--radius-l); background: var(--color-surface); box-shadow: 0 0 0 1px var(--color-line); animation: hb-in .35s var(--out); }
+@keyframes hb-in { from { opacity: 0; transform: translateY(6px); } }
+.hb-head { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
+.hb-head h3 { font: 600 24px/1.2 var(--font-serif); color: var(--color-text); }
+.hb-head .hb-av { width: 48px; height: 48px; font-size: 20px; }
+.hb-station-mark { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; background: var(--color-accent); color: var(--color-on-accent); font: 500 24px/1 var(--font-serif); }
+.hb-preset { display: block; margin-bottom: 12px; }
+button.hb-preset { font-size: 13.5px; }
+.hb-preset .pith-select { width: 100%; }
+.hb-text { display: block; width: 100%; padding: 8px 10px; margin: 0 -10px; border-radius: var(--radius-s); font: 400 15px/1.75 var(--font-serif); color: var(--color-text-2); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; box-sizing: content-box; }
+.hb-text.is-mono, .hb-area.is-mono { font: 400 12.5px/1.65 var(--font-mono); }
+button.hb-text.is-edit { cursor: text; transition: background-color .2s; }
+button.hb-text.is-edit:hover { background: var(--color-tint); }
+.hb-editing { display: grid; gap: 10px; justify-items: start; }
+.hb-area { min-height: 180px; }
+.hb-fold { position: relative; }
+.hb-fold .hb-text { max-height: 5.25em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
+.hb-fold.is-open .hb-text { max-height: none; -webkit-mask-image: none; mask-image: none; }
+.hb-fold-btn { display: grid; place-items: center; width: 26px; height: 22px; margin: 2px auto 0; border-radius: var(--radius-s); color: var(--color-text-4); transition: transform .3s var(--out), color .2s; }
+.hb-fold-btn:hover { color: var(--color-text); background: var(--color-tint); }
+.hb-fold.is-open .hb-fold-btn { transform: rotate(180deg); }
+
+.hb-tools { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 0 14px; }
+.hb-tool-g { display: inline-flex; gap: 2px; }
+.hb-tool { display: grid; place-items: center; width: 26px; height: 26px; border-radius: var(--radius-s); color: var(--color-text-3); transition: background-color .2s, color .2s; }
+.hb-tool:hover { background: var(--color-tint); color: var(--color-text); }
+
+.hb-uses { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.hb-use { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 4px 8px; margin: 0 -8px; border-radius: var(--radius-s); font: 400 15px/1.4 var(--font-serif); color: var(--color-text-2); text-align: left; box-sizing: content-box; }
+.hb-use .av { width: 26px; height: 26px; font-size: 12px; }
+.hb-use-ic { display: grid; place-items: center; width: 26px; height: 26px; color: var(--color-text-3); }
+.hb-use.is-go { cursor: pointer; transition: background-color .2s, color .2s; }
+.hb-use.is-go:hover { background: var(--color-tint); color: var(--color-text); }
+.hb-use.is-go::after { content: "→"; margin-left: auto; color: var(--color-text-4); font-family: var(--font-sans); font-size: 13px; transition: transform .2s var(--out); }
+.hb-use.is-go:hover::after { transform: translateX(2px); color: var(--color-coral); }
+
+/* 技能卡片墙 */
+.hb-wall-g .perm-g { margin-top: 18px; }
+.hb-skills { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); grid-auto-flow: row dense; gap: 12px; }
+.hb-skill { min-width: 0; border-radius: var(--radius-m); background: var(--color-surface); box-shadow: 0 0 0 1px var(--color-line); transition: box-shadow .25s var(--out), transform .25s var(--out); }
+.hb-skill:not(.is-open):hover { transform: translateY(-2px); box-shadow: 0 0 0 1px var(--color-line-2), var(--shadow-sm); }
+.hb-skill.is-open { grid-column: 1 / -1; padding-bottom: 16px; box-shadow: 0 0 0 1px var(--color-line-2), var(--shadow-sm); animation: hb-in .3s var(--out); }
+.hb-skill-head { display: grid; gap: 4px; width: 100%; padding: 12px 14px; text-align: left; cursor: pointer; }
+.hb-skill-head b { display: inline-flex; align-items: center; gap: 6px; font: 600 13px/1.4 var(--font-mono); color: var(--color-text); }
+.hb-skill-head span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font: 400 14px/1.5 var(--font-serif); color: var(--color-text-3); }
+.hb-skill.is-open .hb-skill-head span { -webkit-line-clamp: unset; }
+.hb-lock { color: var(--color-text-4); }
+.hb-skill .hb-editing, .hb-skill .hb-body, .hb-skill .hb-copy { margin: 0 14px; }
+.hb-skill .hb-editing textarea { width: 100%; min-height: 260px; }
+.hb-skill .hb-editing { justify-items: start; }
+.hb-body { max-height: 360px; overflow: auto; padding: 12px 14px; border-radius: var(--radius-s); background: var(--color-page); font: 400 12.5px/1.65 var(--font-mono); color: var(--color-text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.hb-copy { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .hb-ring, .hb-edge { animation: none; stroke-dashoffset: 0; }
+  .hb-arrow { animation: none; opacity: 1; }
+  .hb-node, .hb-card, .hb-skill.is-open { animation: none; }
+}

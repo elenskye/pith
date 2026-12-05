@@ -53,6 +53,7 @@ export function Composer({
   onLeaveProject,
   baseRole = "pith",
   current,
+  onRole,
 }: {
   placeholder: string;
   busy?: boolean;
@@ -71,6 +72,9 @@ export function Composer({
   baseRole?: string;
   /** 这段对话自己（@ 单子里不列它） */
   current?: string;
+  /** 首页：站主自己换了 @ 的角色说一声（null：没点，用 baseRole），输入框下面的预设跟着换成它的（2.0.0 第 15 期）。
+   *  发送时收起小标签、没发出去再放回来不说（不算换角色） */
+  onRole?: (picked: string | null) => void;
 }) {
   const qc = useQueryClient();
   const nav = useNav();
@@ -129,11 +133,16 @@ export function Composer({
   const inbox = useQuery({ queryKey: ["projectInbox", project?.uid], queryFn: () => api.projectInbox(project!.uid), enabled: !!project && !project.missing, refetchInterval: 5000 });
 
   useEffect(() => onTyping?.(text.length > 0 || !!skill || !!command), [text, skill, command, onTyping]);
+  const pickRole = (uid: string | null) => {
+    const next = uid === baseRole ? null : uid;
+    setRole(next);
+    onRole?.(next);
+  };
   // 待填的（nav.draft）：设置 › 角色的「对话」；⌘K 里选了提示词（2.0.0 第 8 期）。拿走就清掉
   const draft = nav.draft;
   useEffect(() => {
     if (!draft) return;
-    if (draft.role) setRole(draft.role === baseRole ? null : draft.role);
+    if (draft.role) pickRole(draft.role);
     if (typeof draft.text === "string") setText(draft.text);
     nav.compose(null);
     requestAnimationFrame(() => ref.current?.focus());
@@ -172,7 +181,7 @@ export function Composer({
     else if (menu === "@") {
       // 筛的字不留在字段里
       if (atFrom !== null) setText((t) => t.slice(0, atFrom));
-      if (i < roleOpts.length) setRole(roleOpts[i].uid === baseRole ? null : roleOpts[i].uid);
+      if (i < roleOpts.length) pickRole(roleOpts[i].uid);
       else {
         const r = pastOpts[i - roleOpts.length]?.r;
         if (r) setRefs((x) => [...x, r]);
@@ -233,7 +242,7 @@ export function Composer({
     } else if (e.key === "Backspace" && text === "") {
       if (skill) setSkill(null);
       else if (command) setCommand(null);
-      else if (role) setRole(null);
+      else if (role) pickRole(null);
       else if (refs.length) setRefs((x) => x.slice(0, -1));
     }
   };
@@ -297,7 +306,7 @@ export function Composer({
             {roleObj && (
               <span className="pith-chip is-role">
                 @{roleObj.name}
-                <button className="chip-x" onClick={() => setRole(null)} aria-label="去掉">
+                <button className="chip-x" onClick={() => pickRole(null)} aria-label="去掉">
                   ×
                 </button>
               </span>

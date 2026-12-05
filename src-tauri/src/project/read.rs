@@ -533,7 +533,6 @@ mod tests {
             root: root.to_string_lossy().into(),
             initialized: false,
             kbs: vec![],
-            preset: None,
             suggest_handoff: true,
             folders: vec![],
             missing: false,

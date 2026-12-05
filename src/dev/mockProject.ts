@@ -24,7 +24,6 @@ const make = (p: Partial<Project> & Pick<Project, "name" | "slug" | "root">): Pr
   kind: null,
   initialized: false,
   kbs: [],
-  preset: null,
   suggestHandoff: true,
   folders: [],
   missing: false,
@@ -117,7 +116,6 @@ export const projectHandlers: Record<string, (a: Args) => unknown> = {
     if (x.slug !== undefined) p.slug = x.slug;
     if (x.kind !== undefined) p.kind = x.kind || null;
     if (x.kbs) p.kbs = x.kbs;
-    if (x.preset !== undefined) p.preset = x.preset || null;
     if (x.suggestHandoff !== undefined) p.suggestHandoff = x.suggestHandoff;
     p.updatedAt = now();
     return structuredClone(p);

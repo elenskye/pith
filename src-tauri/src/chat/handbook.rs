@@ -1,0 +1,409 @@
+//! Agent 说明书（2.0.0 第 15 期，`decisions/0061` 第 15 期、`0060`「说明书」）：设置 ›「Agent」那一页的数据。
+//!
+//! 都从真的清单取，不另抄一份：
+//! - 角色：`store::roles_list`（内置的 + 自建的），预设、提示词、能用的工具（主对话的工具箱照权限，`Toolbox::for_chat`）；
+//! - 子代理：`harness::crew::Crewed` 五种各自的工具箱（`Crewed::toolbox`）和规矩（`prompt::crew_system`），「用在哪」那一格和它选的预设；
+//! - 循环七站（问 拆 找 读 审 写 留）：每站靠什么，写工具名、子代理的 kind、角色的 uid（`LOOP`），名字从清单取；
+//! - 技能三处：自带插件的（只看，`plugins::builtin_skills`）、站主的（`数据目录/skills/chat/`，能改）、各项目的（`project::skills::scan`，能改）；
+//! - 提示词库（`prompts`）。工具和权限照旧走 `agent_permissions`。
+//!
+//! 能改的：角色（`role_save`）、站主的和项目的技能（`skill_save`）、提示词库（`prompt_*`）、预设（设置 › 模型预设）。
+//! 自带插件的技能只看，要改先 `skill_copy` 成站主的。
+
+use std::path::Path;
+
+use rusqlite::Connection;
+use serde::Serialize;
+use tauri::State;
+
+use super::store;
+use crate::AppState;
+use crate::gateway::presets::{self, Slot};
+use crate::harness::crew::Crewed;
+use crate::harness::prompt;
+use crate::harness::tools::{TOOLS, Toolbox};
+use crate::plugins::{self, Skill};
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Handbook {
+    pub roles: Vec<RoleCard>,
+    pub crew: Vec<CrewCard>,
+    #[serde(rename = "loop")]
+    pub stations: Vec<Station>,
+    pub skills: Vec<SkillCard>,
+    pub prompts: Vec<PromptRow>,
+}
+
+/// 一个角色
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleCard {
+    pub uid: String,
+    pub name: String,
+    pub avatar: Option<String>,
+    /// 角色的预设 id（没设的是「日常」）
+    pub preset: String,
+    pub preset_label: String,
+    pub prompt: String,
+    pub builtin: bool,
+    /// 能用的工具（主对话的工具箱，照权限：Never 的不在）
+    pub tools: Vec<String>,
+}
+
+/// 子代理的一个工具
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolRef {
+    pub name: String,
+    pub plugin: String,
+}
+
+/// 一种子代理（提示词只看）
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrewCard {
+    /// `delegate` 的 kind：find、search、read、review、work
+    pub kind: String,
+    pub name: String,
+    pub avatar: String,
+    /// 用「用在哪」的哪一格（名字，如「查和搜」）
+    pub slot: String,
+    /// 那一格的键（`find`、`subagent`、`review`、`worker`）
+    pub slot_key: Slot,
+    /// 那一格选的预设
+    pub preset: String,
+    pub preset_label: String,
+    pub tools: Vec<ToolRef>,
+    pub prompt: String,
+}
+
+/// 一站靠的一样东西
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Use {
+    /// tool / crew / role / feature
+    pub kind: String,
+    pub id: String,
+    pub label: String,
+}
+
+/// 研究的循环的一站
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Station {
+    pub id: String,
+    pub name: String,
+    pub uses: Vec<Use>,
+}
+
+/// 一个技能
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillCard {
+    /// 调用名（自带插件的是 `插件:技能`）
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    /// builtin / user / project
+    pub origin: String,
+    /// 项目的：哪个项目（uid）、叫什么
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    /// 自带插件的：哪个插件
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+    pub editable: bool,
+    /// 正文（不带 `---` 头）
+    pub body: String,
+}
+
+/// 提示词库的一条
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptRow {
+    pub id: String,
+    pub label: String,
+    pub editable: bool,
+}
+
+/// 在项目里用的角色（工具给项目里的那份）
+const CODING: &str = "coding";
+
+/// 五种子代理：（种类, 名字, 头像, 用哪一格）。头像照前端 `CREW_AVATAR`
+fn crew_kinds() -> [(Crewed, &'static str, &'static str, Slot); 5] {
+    [
+        (Crewed::Find, "查", "look", Slot::Find),
+        (Crewed::Search, "搜", "seek", Slot::Find),
+        (Crewed::Read, "读", "read", Slot::Subagent),
+        (Crewed::Review, "审", "check", Slot::Review),
+        (Crewed::Work(Vec::new()), "工", "work", Slot::Worker),
+    ]
+}
+
+/// 一站：（id, 名字, [(种类, id)]）
+type Stop = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
+
+/// 研究的循环七站（`0060`「研究的循环」）：每站靠什么。tool 写 `TOOLS` 里的名字，crew 写 kind，role 写角色 uid，feature 是 App 的一块
+/// （`kb` 知识库、`engine` 引擎的读工具）。「读」那一站另加装好的 `engine` 里读的工具（`*_read`）
+const LOOP: [Stop; 7] = [
+    ("ask", "问", &[("tool", "ask_user")]),
+    ("split", "拆", &[("tool", "update_plan")]),
+    ("find", "找", &[("crew", "find"), ("crew", "search")]),
+    ("read", "读", &[("crew", "read"), ("tool", "kb_read"), ("feature", "engine")]),
+    ("review", "审", &[("crew", "review")]),
+    ("write", "写", &[("role", "pith"), ("tool", "deliver")]),
+    ("keep", "留", &[("feature", "kb"), ("tool", "conversation_read")]),
+];
+
+fn feature_label(id: &str) -> &'static str {
+    match id {
+        "kb" => "知识库",
+        "engine" => "engine",
+        _ => "",
+    }
+}
+
+fn crew_card(setup: &presets::Setup, kind: Crewed, name: &str, avatar: &str, slot: Slot) -> CrewCard {
+    let toolbox = kind.toolbox(false);
+    let prompt = prompt::crew_system(kind.key(), &toolbox, None, false).into_iter().map(|b| b.text).collect::<Vec<_>>().join("\n\n");
+    let preset = setup.of(slot);
+    CrewCard {
+        kind: kind.key().into(),
+        name: name.into(),
+        avatar: avatar.into(),
+        slot: slot.label().into(),
+        slot_key: slot,
+        preset: preset.map(|p| p.id.clone()).unwrap_or_default(),
+        preset_label: preset.map(|p| p.name.clone()).unwrap_or_default(),
+        tools: toolbox.tools().into_iter().map(|t| ToolRef { name: t.name, plugin: t.plugin }).collect(),
+        prompt,
+    }
+}
+
+fn skill_card(s: &Skill, origin: &str, project: Option<(&str, &str)>) -> SkillCard {
+    SkillCard {
+        name: s.name.clone(),
+        title: s.title.clone(),
+        description: s.description.clone(),
+        origin: origin.into(),
+        project: project.map(|p| p.0.to_string()),
+        project_name: project.map(|p| p.1.to_string()),
+        plugin: s.origin.strip_prefix("plugin:").map(str::to_string),
+        editable: origin != "builtin",
+        body: s.body.clone(),
+    }
+}
+
+/// 库里的那几样（在库的锁里取）：角色、子代理、七站、自带的和站主的技能、提示词；项目（扫项目的文件夹在锁外面）
+fn from_db(c: &Connection, data: &Path) -> Result<(Handbook, Vec<crate::project::store::Project>), String> {
+    let setup = presets::load_in(c)?;
+    let roles_all = store::roles_list(c)?;
+    // 角色能用的工具：照它实际会拿到的那份（照权限）。「编码」角色在项目里用（Code 类项目的新对话默认它），给项目里的那份；
+    // 别的给不在项目里的那份。GPT 这一家把 `write_patch` 换成 `apply_patch` 不在这里体现
+    let perms = super::perms::load_in(c);
+    let tools_of = |in_project: bool| -> Vec<String> { Toolbox::for_chat(in_project).with_perms(&perms).tools().into_iter().map(|t| t.name).collect() };
+    let (plain, in_project) = (tools_of(false), tools_of(true));
+    let roles: Vec<RoleCard> = roles_all
+        .iter()
+        .map(|r| RoleCard {
+            uid: r.uid.clone(),
+            name: r.name.clone(),
+            avatar: Some(r.avatar.clone()).filter(|a| !a.is_empty()),
+            preset: r.model.clone(),
+            preset_label: setup.preset(&r.model).map(|p| p.name.clone()).unwrap_or_else(|| r.model.clone()),
+            prompt: r.prompt.clone(),
+            builtin: r.builtin,
+            tools: if r.uid == CODING { in_project.clone() } else { plain.clone() },
+        })
+        .collect();
+    let kinds = crew_kinds();
+    let crew: Vec<CrewCard> = kinds.iter().cloned().map(|(k, name, avatar, slot)| crew_card(&setup, k, name, avatar, slot)).collect();
+    let engine_reads: Vec<String> = crate::engines::catalog().tools.iter().filter(|t| t.read_only && t.name().ends_with("_read")).map(|t| t.name().to_string()).collect();
+    let stations = LOOP
+        .iter()
+        .map(|(id, name, uses)| {
+            let mut out = Vec::new();
+            for (kind, what) in uses.iter() {
+                let label = match *kind {
+                    "tool" => TOOLS.iter().find(|t| t.name == *what).map(|t| t.name.to_string()),
+                    "crew" => kinds.iter().find(|k| k.0.key() == *what).map(|k| k.1.to_string()),
+                    "role" => roles_all.iter().find(|r| r.uid == *what).map(|r| r.name.clone()),
+                    _ => Some(feature_label(what).to_string()),
+                };
+                // 清单里没有了的不列（说明书和实际用的是同一份）
+                let Some(label) = label else { continue };
+                if *what == "engine" && *kind == "feature" {
+                    // 装好的 engine 里读的工具：有就一个个列，没装就列一块「engine」
+                    if !engine_reads.is_empty() {
+                        out.extend(engine_reads.iter().map(|n| Use { kind: "tool".into(), id: n.clone(), label: n.clone() }));
+                        continue;
+                    }
+                }
+                out.push(Use { kind: (*kind).into(), id: (*what).into(), label });
+            }
+            Station { id: (*id).into(), name: (*name).into(), uses: out }
+        })
+        .collect();
+    let mut skills: Vec<SkillCard> = plugins::builtin_skills().iter().map(|s| skill_card(s, "builtin", None)).collect();
+    skills.extend(plugins::user_skills(data).iter().map(|s| skill_card(s, "user", None)));
+    let prompts = crate::prompts::list(c)?.into_iter().map(|p| PromptRow { id: p.uid, label: p.name, editable: true }).collect();
+    let projects = crate::project::store::list(c)?;
+    Ok((Handbook { roles, crew, stations, skills, prompts }, projects))
+}
+
+/// 整本说明书
+pub fn build(state: &AppState) -> Result<Handbook, String> {
+    let (mut hb, projects) = state.with_db(|c| from_db(c, &state.paths.root))?;
+    for p in projects.iter().filter(|p| !p.missing) {
+        let found = crate::project::skills::scan(Path::new(&p.root));
+        hb.skills.extend(found.iter().map(|s| skill_card(s, "project", Some((&p.uid, &p.name)))));
+    }
+    Ok(hb)
+}
+
+// ---------- 改技能 ----------
+
+/// `---` 那一块（连同结尾那一行），没有是空的
+fn head_of(text: &str) -> &str {
+    let t = text.trim_start_matches('\u{feff}');
+    let Some(rest) = t.strip_prefix("---").filter(|r| r.starts_with('\n') || r.starts_with("\r\n")) else { return "" };
+    let Some(end) = rest.find("\n---") else { return "" };
+    let after = &rest[end + 4..];
+    let line = after.find('\n').map_or(after.len(), |i| i + 1);
+    &t[..3 + end + 4 + line]
+}
+
+/// 改过的全文：`body` 带 `---` 头的当整份；不带的接在原来的 `---` 头后面（名字、一句话照旧）
+fn compose(old: &str, name: &str, body: &str) -> String {
+    let b = body.trim_start_matches('\u{feff}');
+    if b.trim_start().starts_with("---") {
+        return format!("{}\n", b.trim());
+    }
+    let head = head_of(old);
+    let head = if head.is_empty() { format!("---\nname: {name}\n---\n") } else { head.trim_end().to_string() + "\n" };
+    format!("{head}\n{}\n", b.trim())
+}
+
+/// 写一份站主的技能（`数据目录/skills/chat/<文件夹>/SKILL.md`）：不写软链接，不写到文件夹外面；先写临时文件再改名
+fn write_user(data: &Path, folder: &str, text: &str) -> Result<(), String> {
+    if folder.is_empty() || folder.contains(['/', '\\']) || folder == "." || folder == ".." {
+        return Err("位置不对。".into());
+    }
+    let class = plugins::class_dir(data, plugins::CHAT);
+    std::fs::create_dir_all(&class).map_err(|e| format!("建不了文件夹：{e}"))?;
+    let real_class = class.canonicalize().map_err(|e| format!("建不了文件夹：{e}"))?;
+    let dir = real_class.join(folder);
+    if dir.is_symlink() || dir.join("SKILL.md").is_symlink() {
+        return Err("那份技能是个软链接，不写。".into());
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("建不了文件夹：{e}"))?;
+    if !dir.canonicalize().is_ok_and(|d| d.starts_with(&real_class)) {
+        return Err("那个位置指到外面了，不写。".into());
+    }
+    let tmp = dir.join(format!(".SKILL.md.pith-{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, dir.join("SKILL.md"))).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("写不进去：{e}")
+    })
+}
+
+/// 改过的全文先读一遍：读得出、名字没变、不超长
+fn check(text: &str, name: &str, origin: &str) -> Result<(), String> {
+    if text.len() as u64 > plugins::SKILL_MAX {
+        return Err(format!("太长了（最多 {} KB）。", plugins::SKILL_MAX / 1024));
+    }
+    match plugins::parse(text, name, origin, None) {
+        Some(s) if s.name == name => Ok(()),
+        Some(_) => Err("名字不能改：要另起一个就复制一份。".into()),
+        None => Err("读不出这份技能：开头 --- 里的 name 不对。".into()),
+    }
+}
+
+/// 自带插件的技能复制一份成站主的对话技能：名字去掉插件前缀，重名的加 -2、-3……；交回复制出来的那一份
+pub fn copy_in(data: &Path, name: &str) -> Result<SkillCard, String> {
+    let all = plugins::builtin_skills();
+    let s = all.iter().find(|s| s.name == name.trim()).ok_or("没有这个自带的技能。")?;
+    let base = s.name.rsplit(':').next().unwrap_or(&s.name).to_string();
+    let mine = plugins::user_skills(data);
+    let class = plugins::class_dir(data, plugins::CHAT);
+    let taken = |n: &str| mine.iter().any(|m| m.name == n) || class.join(n).symlink_metadata().is_ok();
+    let new = std::iter::once(base.clone()).chain((2..1000).map(|i| format!("{base}-{i}"))).find(|n| !taken(n)).ok_or("重名的太多了。")?;
+    let quoted = s.description.replace('\\', "\\\\").replace('"', "\\\"");
+    let title = s.title.replace('\n', " ");
+    let text = format!("---\nname: {new}\ndescription: \"{quoted}\"\ntitle: {title}\n---\n\n{}\n", s.body.trim());
+    write_user(data, &new, &text)?;
+    plugins::user_skills(data).iter().find(|m| m.name == new).map(|m| skill_card(m, "user", None)).ok_or_else(|| "复制了，但读不回来。".into())
+}
+
+/// 改站主的技能：有就换正文（`---` 头照旧），没有就新建一份（名字照项目技能的规矩）
+pub fn save_user(data: &Path, name: &str, body: &str) -> Result<(), String> {
+    let name = name.trim();
+    if plugins::builtin_skills().iter().any(|s| s.name == name) || name.contains(':') {
+        return Err("自带的技能改不了：先复制一份。".into());
+    }
+    let (folder, old) = match plugins::user_skills(data).into_iter().find(|s| s.name == name) {
+        Some(s) => {
+            let rel = s.path.ok_or("找不到这份技能的文件。")?;
+            let file = data.join(&rel);
+            let folder = file.parent().and_then(Path::file_name).map(|f| f.to_string_lossy().to_string()).ok_or("位置不对。")?;
+            (folder, std::fs::read_to_string(&file).map_err(|e| format!("读不了：{e}"))?)
+        }
+        None if crate::project::skills::valid_name(name) => (name.to_string(), String::new()),
+        None => return Err(format!("技能的名字「{name}」不行：只能用小写字母、数字和 -，最长 64 个。")),
+    };
+    let text = compose(&old, name, body);
+    check(&text, name, "user")?;
+    write_user(data, &folder, &text)
+}
+
+/// 改项目的技能：只改项目里已经有的那一份（写在它原来的位置，照项目工具的规矩：不出主文件夹、不写软链接、像密钥的存不进）
+pub fn save_project(root: &Path, name: &str, body: &str) -> Result<(), String> {
+    let name = name.trim();
+    let s = crate::project::skills::scan(root).into_iter().find(|s| s.name == name).ok_or("项目里没有这个技能。")?;
+    let rel = s.path.ok_or("找不到这份技能的文件。")?;
+    let old = std::fs::read_to_string(root.join(&rel)).map_err(|e| format!("读不了：{e}"))?;
+    let text = compose(&old, name, body);
+    check(&text, name, "project")?;
+    let lines = crate::project::secrets::secret_lines(&text);
+    if !lines.is_empty() {
+        return Err("里面有像密钥、令牌或密码的内容，存不进技能。".into());
+    }
+    crate::project::skills::write_in(root, &rel, &text)
+}
+
+// ---------- 命令 ----------
+
+#[tauri::command]
+pub fn agent_handbook(state: State<AppState>) -> Result<Handbook, String> {
+    build(&state)
+}
+
+/// 自带的技能复制一份成站主的（对话技能）
+#[tauri::command]
+pub fn skill_copy(state: State<AppState>, name: String) -> Result<SkillCard, String> {
+    copy_in(&state.paths.root, &name)
+}
+
+/// 改技能：`origin` 是 user（站主的）或 project（项目的，`project` 写项目的 uid）；自带的报错。
+/// `body` 是正文（不带 `---` 头；带了就当整份）
+#[tauri::command]
+pub fn skill_save(state: State<AppState>, origin: String, name: String, body: String, project: Option<String>) -> Result<(), String> {
+    match origin.as_str() {
+        "user" => save_user(&state.paths.root, &name, &body),
+        "project" => {
+            let uid = project.filter(|p| !p.is_empty()).ok_or("改项目的技能要说是哪个项目。")?;
+            let p = state.with_db(|c| crate::project::store::get(c, &uid))?;
+            if p.missing {
+                return Err("项目的主文件夹不在了。".into());
+            }
+            // 同一个项目的对话正在改文件就不写（不等）
+            let _pen = crate::project::workers::try_take(&p.uid, "agent-handbook", "说明书").map_err(|o| crate::project::workers::busy(&o))?;
+            save_project(Path::new(&p.root), &name, &body)
+        }
+        "builtin" => Err("自带的技能改不了：先复制一份。".into()),
+        o => Err(format!("不认识「{o}」这种技能。")),
+    }
+}

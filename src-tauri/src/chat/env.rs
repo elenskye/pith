@@ -80,7 +80,7 @@ pub struct ChatEnv<'a> {
     pub skills: Vec<crate::plugins::Skill>,
     /// ASK 卡的闸门（App 里的对话才有；没有的问不了）
     pub gate: Option<ChatGate<'a>>,
-    /// 请来的角色用的模型（2.0.0 第 12 期）：角色指定的预设（空的照对话的）→ 模型、想多深。没有的请不了
+    /// 请来的角色用的模型（2.0.0 第 12 期）：它自己角色的预设（不看这段对话换过的，第 15 期）→ 模型、想多深。没有的请不了
     pub make_guest: Option<Box<MakeGuest<'a>>>,
     /// 这一回的快照（项目里的对话、机器上 git 能用才有；2.0.0 第 6 期）
     pub undo: Option<crate::project::undo::Recorder>,
@@ -177,7 +177,6 @@ impl ChatEnv<'_> {
         let d = super::changes::Doer {
             state: self.state,
             conversation: self.conversation.as_deref(),
-            project: self.project.as_ref(),
             files: self.files.as_deref(),
             fetch: &fetch,
             starter: self.starter.as_deref(),
@@ -396,7 +395,8 @@ impl Env for ChatEnv<'_> {
         self.state.with_db(|c| refs::read(c, &store::get(c, me)?, uid))
     }
 
-    /// 请一个角色（2.0.0 第 12 期）：按名字找，在答的这个请不了自己；用它的预设，看这段对话写成的文字
+    /// 请一个角色（2.0.0 第 12 期）：按名字找，在答的这个请不了自己；用它自己角色的预设（第 15 期：不看这段对话换过的），
+    /// 看这段对话写成的文字
     fn guest(&self, role: &str) -> Result<harness::tools::Guest, String> {
         let (Some(me), Some(make)) = (&self.conversation, &self.make_guest) else { return Err("这里请不了别的角色。".into()) };
         let author = self.gate.as_ref().map(|g| g.author.clone()).unwrap_or_else(|| "pith".into());

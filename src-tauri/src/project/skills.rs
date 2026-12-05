@@ -137,12 +137,25 @@ fn card_path(rel: &str) -> bool {
 pub fn save_at(root: &Path, data: &Path, d: &Draft, shown: Option<&str>) -> Result<String, String> {
     let d = normalize(d.clone())?;
     clash(root, data, &d.name)?;
-    let real_root = root.canonicalize().map_err(|_| "项目的主文件夹不在了。".to_string())?;
+    if !root.is_dir() {
+        return Err("项目的主文件夹不在了。".into());
+    }
     let rel = match shown.filter(|r| card_path(r)) {
         Some(r) => r.to_string(),
         None => target(root, &d.name).0,
     };
-    let path = real_root.join(&rel);
+    write_in(root, &rel, &render(&d))?;
+    Ok(rel)
+}
+
+/// 往项目的主文件夹里写一份技能（`rel` 相对主文件夹，`skills/x/SKILL.md` 这样）：不跟着软链接写到外面，先写临时文件再改名。
+/// 卡上点「存」（`save_at`）和说明书里改项目的技能（`chat::handbook::skill_save`）都走这里
+pub fn write_in(root: &Path, rel: &str, text: &str) -> Result<(), String> {
+    if !card_path(rel) {
+        return Err("位置不对。".into());
+    }
+    let real_root = root.canonicalize().map_err(|_| "项目的主文件夹不在了。".to_string())?;
+    let path = real_root.join(rel);
     let dir = path.parent().ok_or("位置不对。")?;
     // 先看已经在的那一段指到哪：软链接指到项目外面的，连文件夹都不建
     let mut have = dir;
@@ -162,13 +175,12 @@ pub fn save_at(root: &Path, data: &Path, d: &Draft, shown: Option<&str>) -> Resu
     }
     // 先写临时文件再改名：写到一半断了不留半份
     let tmp = real_dir.join(format!(".SKILL.md.pith-{}.tmp", std::process::id()));
-    std::fs::write(&tmp, render(&d))
+    std::fs::write(&tmp, text)
         .and_then(|_| std::fs::rename(&tmp, real_dir.join("SKILL.md")))
         .map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             format!("写不进去：{e}")
-        })?;
-    Ok(rel)
+        })
 }
 
 fn line_list(lines: &[usize]) -> String {

@@ -3,8 +3,10 @@
 // 一份材料能进几个库；《国富论》切成段落块（三章、带段落号和页码、中译对照）；回答在知识库里找、引用编号点开是那一段。
 import { emit } from "@tauri-apps/api/event";
 import { KINDS, createProject, inbox, onRemoved, projects, tasks } from "./mockProject";
+import { DAILY, addProjectSkill, handbook, handbookHandlers, skillFiles } from "./mockHandbook";
+import { hasPreset } from "./mockModel";
 import { groupSources } from "@/chat/side";
-import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, PermLevel, PermRow, BackgroundInfo, Prompt, Chat, ChatBgTask, ChatBoardItem, TaskView, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SkillFile, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
+import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, PermLevel, PermRow, BackgroundInfo, Prompt, Chat, ChatBgTask, ChatBoardItem, TaskView, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -14,11 +16,11 @@ const uid = (p: string) => `${p}${++seq}`;
 
 
 const roles: Role[] = [
-  { uid: "pith", name: "Picky", mark: "P", line: "挑剔、追出处 · 默认", prompt: "你是 Picky，站主的研究助手，挑剔、追出处。先给结论，再给依据：每个判断都要有出处编号，找不到出处就直说没找到，不编、不凑；站主说得不对、证据不够，直接指出来，不顺着说。该用哪个技能自己挑。", model: "", avatar: "picky", builtin: true, edited: false },
-  { uid: "companion", name: "伴读", mark: "伴", line: "读一本书的时候", prompt: "你陪站主读书：讲清一个概念的来龙去脉，反过来问他，帮他整理摘抄、做概念卡。不急着替他下结论。", model: "", avatar: "companion", builtin: true, edited: false },
-  { uid: "reviewer", name: "审稿人", mark: "审", line: "专挑刺", prompt: "你是站主的审稿人。先找这个判断最弱的地方，再找反例和后世的批评；有出处就给编号。", model: "", avatar: "reviewer", builtin: true, edited: false },
-  { uid: "editor", name: "编辑", mark: "编", line: "写论文的时候", prompt: "你是站主的编辑：守学校的规范和引文格式，润色时保留他的语气；改 Word 之前先把修订给他看。", model: "", avatar: "editor", builtin: true, edited: false },
-  { uid: "coding", name: "编码", mark: "码", line: "写代码、脚本的时候", prompt: "你是站主的编码助手，在项目的文件夹里写代码、算法和脚本。先读项目的 CLAUDE.md 和要改的文件，再动手；改完自己跑检查和测试，跑过了才说做好了。活大就分给几个「工」，改完派一个「审」挑毛病，再照项目的规矩自己 git add、git commit。", model: "", avatar: "coding", builtin: true, edited: false },
+  { uid: "pith", name: "Picky", mark: "P", line: "挑剔、追出处 · 默认", prompt: "你是 Picky，站主的研究助手，挑剔、追出处。先给结论，再给依据：每个判断都要有出处编号，找不到出处就直说没找到，不编、不凑；站主说得不对、证据不够，直接指出来，不顺着说。该用哪个技能自己挑。", model: "daily", avatar: "picky", builtin: true, edited: false },
+  { uid: "companion", name: "伴读", mark: "伴", line: "读一本书的时候", prompt: "你陪站主读书：讲清一个概念的来龙去脉，反过来问他，帮他整理摘抄、做概念卡。不急着替他下结论。", model: "kimi", avatar: "companion", builtin: true, edited: false },
+  { uid: "reviewer", name: "审稿人", mark: "审", line: "专挑刺", prompt: "你是站主的审稿人。先找这个判断最弱的地方，再找反例和后世的批评；有出处就给编号。", model: "terra", avatar: "reviewer", builtin: true, edited: false },
+  { uid: "editor", name: "编辑", mark: "编", line: "写论文的时候", prompt: "你是站主的编辑：守学校的规范和引文格式，润色时保留他的语气；改 Word 之前先把修订给他看。", model: "daily", avatar: "editor", builtin: true, edited: false },
+  { uid: "coding", name: "编码", mark: "码", line: "写代码、脚本的时候", prompt: "你是站主的编码助手，在项目的文件夹里写代码、算法和脚本。先读项目的 CLAUDE.md 和要改的文件，再动手；改完自己跑检查和测试，跑过了才说做好了。活大就分给几个「工」，改完派一个「审」挑毛病，再照项目的规矩自己 git add、git commit。", model: "qwen", avatar: "coding", builtin: true, edited: false },
 ];
 
 const kbs: (Omit<KnowledgeBase, "count">)[] = [
@@ -215,7 +217,7 @@ const firstReply: ChatBody = {
 };
 
 const chats: Chat[] = [
-  { uid: "c-wn", title: Q, role: "companion", kbs: ["kb-wn"], skill: null, refUid: null, project: "pj-wn", stage: 0, createdAt: ago(2), updatedAt: ago(0.01), running: false, messages: [
+  { uid: "c-wn", title: Q, role: "companion", kbs: ["kb-wn"], skill: null, refUid: null, project: "pj-wn", stage: 0, createdAt: ago(2), updatedAt: ago(0.01), running: false, preset: null, presetEffective: "", messages: [
     { position: 1, author: "you", body: { text: Q, role: "companion" }, createdAt: ago(0.02) },
     { position: 2, author: "companion", body: firstReply, createdAt: ago(0.01) },
   ] },
@@ -224,7 +226,7 @@ const chats: Chat[] = [
     { t: "四大古文明发源的地理条件", role: "companion", days: 5, stage: 0, kbs: ["kb-gh"] },
     { t: "第 2 章的引文格式", role: "editor", days: 8, stage: 2, kbs: ["kb-thesis"] },
     { t: "政治效能感最早怎么定义", role: "pith", days: 30, stage: 2, kbs: ["kb-thesis"] },
-  ].map((c, i) => ({ uid: `c-old${i}`, title: c.t, role: c.role, kbs: c.kbs, skill: null, refUid: null, project: [null, null, "pj-thesis", null][i], stage: c.stage, createdAt: ago(c.days + 1), updatedAt: ago(c.days), running: false, messages: [{ position: 1, author: "you", body: { text: c.t }, createdAt: ago(c.days) }, { position: 2, author: c.role, body: reply(c.t, c.kbs).body, createdAt: ago(c.days) }] })),
+  ].map((c, i) => ({ uid: `c-old${i}`, title: c.t, role: c.role, kbs: c.kbs, skill: null, refUid: null, project: [null, null, "pj-thesis", null][i], stage: c.stage, createdAt: ago(c.days + 1), updatedAt: ago(c.days), running: false, preset: i === 0 ? "fable" : null, presetEffective: "", messages: [{ position: 1, author: "you", body: { text: c.t }, createdAt: ago(c.days) }, { position: 2, author: c.role, body: reply(c.t, c.kbs).body, createdAt: ago(c.days) }] })),
 ];
 
 // ---------- 一回回答（1.1.0）：照 Agent 循环的样子，几秒里一格格出来、一个字一个字写；能停 ----------
@@ -355,17 +357,7 @@ function organizeReply(c: Chat, command: string | null): Turn | null {
 
 const sims = new Map<string, Sim>();
 
-/** 技能（2.0.0 第 5 期）：自带插件的一个、站主的一个，项目里多一个；提议存了的也算 */
-const savedSkills = new Set<string>();
-function skillFiles(project: string | null): SkillFile[] {
-  const out: SkillFile[] = [
-    { name: "project:write-skill", title: "写项目技能", description: "把这个项目里摸出来的做法写成一份项目技能", origin: "plugin:project", path: null },
-    { name: "cite-style", title: "引文格式", description: "按 APA 第 7 版写参考文献", origin: "user", path: "skills/cite-style/SKILL.md" },
-  ];
-  if (project) out.push({ name: "merge-tables", title: "merge-tables", description: "合并两张问卷表，按学号对齐", origin: "project", path: ".claude/skills/merge-tables/SKILL.md" });
-  for (const n of savedSkills) if (project) out.push({ name: n, title: n, description: "刚存的", origin: "project", path: `skills/${n}/SKILL.md` });
-  return out;
-}
+/** 技能（2.0.0 第 5 期）在 mockHandbook：说明书的卡片墙和输入框 / 单子是同一份；提议存了的也算 */
 
 /** 项目里说「记成技能」：提议一份项目技能（卡上点「存」才写） */
 function skillReply(c: Chat, text: string): Turn | null {
@@ -1018,7 +1010,14 @@ function contextOf(c: Chat): ChatContext | null {
 }
 
 const summary = (c: Chat): ChatSummary => ({ uid: c.uid, title: c.title, role: c.role, skill: c.skill, refUid: c.refUid, project: c.project ?? null, stage: c.stage, createdAt: c.createdAt, updatedAt: c.updatedAt });
-const find = (u: unknown) => chats.find((c) => c.uid === u) ?? (() => { throw "这段对话不存在了。"; })();
+/** 实际用的预设（2.0.0 第 15 期）：这段换过的，没换过跟着主角色的（角色的改了，没换过的对话跟着变） */
+/** 覆盖的预设、角色的预设被删了：跟回角色的，再不在就用 Flash Max（和后端一样） */
+const rolePreset = (r: string) => {
+  const m = roles.find((x) => x.uid === r)?.model;
+  return m && hasPreset(m) ? m : DAILY;
+};
+const effective = (c: Chat) => ((c.presetEffective = c.preset && hasPreset(c.preset) ? c.preset : rolePreset(c.role)), c);
+const find = (u: unknown) => effective(chats.find((c) => c.uid === u) ?? (() => { throw "这段对话不存在了。"; })());
 const say = (c: Chat, text: string, role: string, command: string | null = null, refs: ChatRef[] = []) => {
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
   c.messages.push({ position: nextPos(c), author: "you", body: { text, role, command: command || null, ...(refs.length ? { refs } : {}) }, createdAt: now() });
@@ -1081,6 +1080,9 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   },
   // 2.0.0 第 14 期：权限表、撤销回答里那一行改动
   agent_permissions: () => structuredClone(perms),
+  // 2.0.0 第 15 期：说明书（角色是这里的同一份）、技能的复制和改
+  agent_handbook: () => handbook(roles),
+  ...handbookHandlers,
   agent_permission_set: ({ tool, level }) => {
     const p = perms.find((x) => x.tool === tool) ?? (() => { throw "没有这个工具。"; })();
     if (p.fixed) throw "这一行是项目的规矩，改不了。";
@@ -1209,7 +1211,7 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     const sk = m?.body.skill;
     if (!m || !sk) throw "那条消息里没有技能的提议。";
     m.body = { ...m.body, skill: { ...sk, saved: sk.path } };
-    savedSkills.add(sk.name);
+    addProjectSkill(c.project ?? null, sk.name, sk.description, sk.body);
     return structuredClone(c);
   },
   chat_tasks: ({ uid: u }) => (tickBg(), bgTasks.filter((t) => t.conv === u).map((t) => structuredClone(t.view))),
@@ -1224,8 +1226,9 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     const sim = sims.get(String(u));
     if (sim) finish(sim, true);
   },
-  chat_start: ({ text, role, kbs: picked, skill, project, command, refs }) => {
-    const c: Chat = { uid: uid("c"), title: String(text).slice(0, 40), role: String(role), kbs: picked as string[], skill: (skill as Chat["skill"]) ?? null, refUid: null, project: projects.some((p) => p.uid === project) ? String(project) : null, stage: 0, createdAt: now(), updatedAt: now(), running: false, messages: [] };
+  chat_start: ({ text, role, kbs: picked, skill, project, command, refs, preset }) => {
+    if (preset && !hasPreset(String(preset))) throw "没有这个预设。";
+    const c: Chat = effective({ uid: uid("c"), title: String(text).slice(0, 40), role: String(role), kbs: picked as string[], skill: (skill as Chat["skill"]) ?? null, refUid: null, project: projects.some((p) => p.uid === project) ? String(project) : null, stage: 0, createdAt: now(), updatedAt: now(), running: false, preset: preset ? String(preset) : null, presetEffective: "", messages: [] });
     chats.push(c);
     if (skill) c.messages.push({ position: 1, author: "you", body: { text: String(text), role: String(role) }, createdAt: now() });
     else say(c, String(text), String(role), (command as string | null) ?? null, (refs as ChatRef[] | undefined) ?? []);
@@ -1240,10 +1243,17 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     say(c, String(text), (role as string | null) ?? c.role, (command as string | null) ?? null, (refs as ChatRef[] | undefined) ?? []);
     return structuredClone(c);
   },
+  // 输入框下面换预设（2.0.0 第 15 期）：只这段；null 跟回主角色
+  chat_set_preset: ({ uid: u, preset }) => {
+    const c = find(u);
+    if (preset && !hasPreset(String(preset))) throw "没有这个预设。";
+    c.preset = preset ? String(preset) : null;
+    return structuredClone(effective(c));
+  },
   chat_open_ref: ({ skill, refUid, title }) => {
     const had = chats.find((c) => c.skill === skill && c.refUid === refUid);
     if (had) return had.uid;
-    const c: Chat = { uid: uid("c"), title: String(title), role: "pith", kbs: [], skill: skill as Chat["skill"], refUid: String(refUid), stage: 0, createdAt: now(), updatedAt: now(), running: false, messages: [] };
+    const c: Chat = { uid: uid("c"), title: String(title), role: "pith", kbs: [], skill: skill as Chat["skill"], refUid: String(refUid), stage: 0, createdAt: now(), updatedAt: now(), running: false, preset: null, presetEffective: DAILY, messages: [] };
     chats.push(c);
     return c.uid;
   },
@@ -1254,9 +1264,12 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   },
   chat_rename: ({ uid: u, title }) => void (find(u).title = String(title)),
   chat_delete: ({ uid: u }) => void chats.splice(chats.indexOf(find(u)), 1),
-  role_list: () => roles,
+  // 每个角色都有预设：没设的填 Flash Max；新建、改都得挑一个（2.0.0 第 15 期）
+  role_list: () => roles.map((r) => ({ ...r, model: r.model || DAILY })),
   role_save: ({ role }) => {
     const r = role as Role;
+    if (!r.model) throw "角色要挑一个预设。";
+    if (!hasPreset(r.model)) throw "没有这个预设。";
     const i = roles.findIndex((x) => x.uid === r.uid);
     const saved = { ...r, uid: r.uid || uid("r"), mark: r.mark || r.name.slice(0, 1), edited: r.builtin };
     if (i >= 0) roles[i] = saved;

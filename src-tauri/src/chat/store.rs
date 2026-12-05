@@ -21,6 +21,7 @@ pub struct Role {
     pub mark: String,
     pub line: String,
     pub prompt: String,
+    /// 角色的预设（预设的 id；2.0.0 第 15 期起每个角色都有：没设的、认不得的读出来是「日常」，存的时候必填）
     pub model: String,
     /// 头像（2.0.0 第 12 期）：Pith 头像库里的一张（`marks/avatars/<键>.svg`）；空的用头像字
     #[serde(default)]
@@ -77,8 +78,17 @@ fn role_row(r: &rusqlite::Row) -> rusqlite::Result<Role> {
     })
 }
 
-/// 全部角色：内置的五个在前（改过的用改过的），新建的按顺序在后
+/// 全部角色：内置的五个在前（改过的用改过的），新建的按顺序在后。预设没设的、删掉了的填「日常」（2.0.0 第 15 期）
 pub fn roles_list(c: &Connection) -> Result<Vec<Role>, String> {
+    let known = crate::gateway::presets::known_ids(c);
+    let mut out = roles_raw(c)?;
+    for r in &mut out {
+        r.model = crate::gateway::presets::choose(&known, None, Some(&r.model));
+    }
+    Ok(out)
+}
+
+fn roles_raw(c: &Connection) -> Result<Vec<Role>, String> {
     let mut st = c.prepare("SELECT uid, name, mark, line, prompt, model, avatar FROM roles ORDER BY position, created_at, id").map_err(err)?;
     let rows = st.query_map([], role_row).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
     let mut out: Vec<Role> = BUILTIN.iter().map(|b| builtin(b.0).expect("内置角色")).collect();
@@ -114,6 +124,14 @@ pub fn role_save(c: &Connection, role: &Role, now: &str) -> Result<Role, String>
     let name = role.name.trim();
     if name.is_empty() {
         return Err("角色要有名字。".into());
+    }
+    // 预设必填（2.0.0 第 15 期，站主 12-05 定）
+    let preset = role.model.trim();
+    if preset.is_empty() {
+        return Err("角色要挑一个预设。".into());
+    }
+    if !crate::gateway::presets::known_ids(c).iter().any(|k| k == preset) {
+        return Err("没有这个预设。".into());
     }
     let uid = if role.uid.is_empty() { new_uid()? } else { role.uid.clone() };
     let mark = role.mark.trim().chars().next().map(String::from).unwrap_or_else(|| name.chars().next().unwrap_or('?').to_string());
@@ -218,6 +236,10 @@ pub struct Conversation {
     pub pending: Option<Value>,
     /// 看着的这一支上压过的地方（2.0.0 第 10 期），先后排
     pub summaries: Vec<SummaryMark>,
+    /// 这段对话换过的预设（2.0.0 第 15 期，输入框下面换的）：null = 跟着主角色的
+    pub preset: Option<String>,
+    /// 主角色这一回实际用的预设 id：换过的 → 角色的 → 「日常」（删掉了的跳过）
+    pub preset_effective: String,
 }
 
 pub(crate) fn conv_id(c: &Connection, uid: &str) -> Result<i64, String> {
@@ -529,13 +551,14 @@ pub fn pending_drop(c: &Connection, uid: &str) -> Result<(), String> {
 pub fn get(c: &Connection, uid: &str) -> Result<Conversation, String> {
     let id = conv_id(c, uid)?;
     #[allow(clippy::type_complexity)]
-    let (title, role, kbs, skill, ref_uid, stage, created_at, updated_at, project): (String, String, String, Option<String>, Option<String>, i64, String, String, Option<String>) = c
+    let (title, role, kbs, skill, ref_uid, stage, created_at, updated_at, project, preset): (String, String, String, Option<String>, Option<String>, i64, String, String, Option<String>, Option<String>) = c
         .query_row(
-            "SELECT v.title, v.role_uid, v.kbs, v.skill, v.ref_uid, v.stage, v.created_at, v.updated_at, p.uid FROM conversations v LEFT JOIN projects p ON p.id = v.project_id WHERE v.id = ?1",
+            "SELECT v.title, v.role_uid, v.kbs, v.skill, v.ref_uid, v.stage, v.created_at, v.updated_at, p.uid, v.preset FROM conversations v LEFT JOIN projects p ON p.id = v.project_id WHERE v.id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
         )
         .map_err(err)?;
+    let preset_effective = effective(c, &role, preset.as_deref())?;
     // 看着的那一支（重答过的只走看着的那一版）
     let t = tree(c, id)?;
     let path = t.path();
@@ -558,7 +581,49 @@ pub fn get(c: &Connection, uid: &str) -> Result<Conversation, String> {
     }
     let on: Vec<(i64, i64)> = messages.iter().map(|m| (m.id, m.position)).collect();
     let summaries = summaries_on(c, id, &on)?;
-    Ok(Conversation { uid: uid.into(), title, role, kbs: serde_json::from_str(&kbs).unwrap_or_default(), skill, ref_uid, project, stage, created_at, updated_at, messages, running: false, pending: pending_get(c, uid)?.map(|p| p.card), summaries })
+    Ok(Conversation { uid: uid.into(), title, role, kbs: serde_json::from_str(&kbs).unwrap_or_default(), skill, ref_uid, project, stage, created_at, updated_at, messages, running: false, pending: pending_get(c, uid)?.map(|p| p.card), summaries, preset, preset_effective })
+}
+
+/// 这段对话的主角色（角色删了的照 Picky，和 `run::answer` 一样）
+pub fn main_role(c: &Connection, conv_role: &str) -> Result<Role, String> {
+    role_get(c, conv_role).or_else(|_| role_get(c, "pith"))
+}
+
+/// 主角色实际用的预设：这段对话换过的 → 角色的 → 「日常」（`presets::choose`）
+fn effective(c: &Connection, conv_role: &str, preset: Option<&str>) -> Result<String, String> {
+    let role = main_role(c, conv_role)?;
+    let known = crate::gateway::presets::known_ids(c);
+    Ok(crate::gateway::presets::choose(&known, preset, Some(&role.model)))
+}
+
+/// 换这段对话的预设（2.0.0 第 15 期：输入框下面、`chat_preset` 工具、新对话发第一句前在首页换的）：None 或空的 = 跟回角色的。
+/// 换成的就是主角色自己的预设：也存 NULL（跟着角色，之后改角色的预设它跟着变）
+pub fn set_preset(c: &Connection, uid: &str, preset: Option<&str>) -> Result<(), String> {
+    let mut preset = preset.map(str::trim).filter(|p| !p.is_empty());
+    if let Some(p) = preset {
+        if !crate::gateway::presets::known_ids(c).iter().any(|k| k == p) {
+            return Err("没有这个预设。".into());
+        }
+        if role_preset(c, uid)? == p {
+            preset = None;
+        }
+    }
+    let n = c.execute("UPDATE conversations SET preset = ?2 WHERE uid = ?1", params![uid, preset]).map_err(err)?;
+    if n == 0 {
+        return Err("这段对话不存在了。".into());
+    }
+    Ok(())
+}
+
+/// 这段对话主角色自己的预设（角色删了的照 Picky；没设的、认不得的照 `roles_list` 填的）
+pub fn role_preset(c: &Connection, uid: &str) -> Result<String, String> {
+    let role: String = c.query_row("SELECT role_uid FROM conversations WHERE uid = ?1", [uid], |r| r.get(0)).optional().map_err(err)?.ok_or_else(|| "这段对话不存在了。".to_string())?;
+    Ok(main_role(c, &role)?.model)
+}
+
+/// 这段对话换过的预设（没换过是 None）
+pub fn preset_of(c: &Connection, uid: &str) -> Result<Option<String>, String> {
+    c.query_row("SELECT preset FROM conversations WHERE uid = ?1", [uid], |r| r.get(0)).optional().map_err(err)?.ok_or_else(|| "这段对话不存在了。".to_string())
 }
 
 /// 技能的那次运行有没有对话
