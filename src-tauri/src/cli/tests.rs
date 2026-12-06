@@ -258,6 +258,9 @@ fn inbox_add_dedupes_and_knows_whats_already_planted() {
     std::fs::write(here.join("a.exe"), "x").unwrap();
     assert!(w.run(&here, &["inbox", "add", "a.exe", "--source", "x"]).text.contains("收不了"));
     assert!(w.run(&here, &["inbox", "add", "新论文.md"]).text.contains("来源"));
+    // `--help` 写在哪都给用法，不当成文件名
+    let help = w.run(&here, &["inbox", "add", "--help"]);
+    assert!(help.code == 0 && help.text.contains("pith inbox add <文件>"), "{help:?}");
     assert_eq!(crate::project::inbox::names(&w.project), ["d.md", "新论文 (2).md", "新论文.md"]);
     assert_eq!(fingerprint(&w.paths.root), before);
 }

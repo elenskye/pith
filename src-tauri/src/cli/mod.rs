@@ -71,18 +71,23 @@ struct Args {
     pos: Vec<String>,
     flags: HashMap<String, String>,
     json: bool,
+    /// `--help`、`-h` 写在哪都算（`pith inbox add --help`）
+    help: bool,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
     let mut pos = Vec::new();
     let mut flags = HashMap::new();
     let mut json = false;
+    let mut help = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "--json" {
             json = true;
-        } else if a == "--version" || a == "--help" {
-            pos.push(a.trim_start_matches('-').to_string());
+        } else if a == "--help" || a == "-h" {
+            help = true;
+        } else if a == "--version" {
+            pos.push("version".to_string());
         } else if let Some(k) = a.strip_prefix("--") {
             let (k, v) = match k.split_once('=') {
                 Some((k, v)) => (k.to_string(), v.to_string()),
@@ -96,7 +101,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             pos.push(a.clone());
         }
     }
-    Ok(Args { pos, flags, json })
+    Ok(Args { pos, flags, json, help })
 }
 
 impl Args {
@@ -131,9 +136,12 @@ pub fn run(args: &[String], ctx: &Ctx) -> Out {
         Ok(a) => a,
         Err(e) => return Out { code: USAGE_CODE, text: format!("{e}\n\n{HELP}") },
     };
+    if a.help {
+        return Out::ok(HELP);
+    }
     let words: Vec<&str> = a.pos.iter().map(String::as_str).collect();
     match words.as_slice() {
-        [] | ["help"] | ["-h"] => return Out::ok(HELP),
+        [] | ["help"] => return Out::ok(HELP),
         ["skill"] => return Out::ok(SKILL),
         ["version"] => return Out::ok(format!("pith {}", env!("CARGO_PKG_VERSION"))),
         _ => {}
@@ -335,7 +343,7 @@ impl Scope<'_> {
             let id = crate::kb::store::kb_id(self.c, &kb)?;
             let mut st = self
                 .c
-                .prepare("SELECT x.id, x.kind, x.title, x.sub, (SELECT COUNT(*) FROM passages p WHERE p.material_id = x.id AND p.role IN ('body','sidenote','note','guide')) FROM kb_members m JOIN kb_materials x ON x.id = m.material_id WHERE m.kb_id = ?1 ORDER BY x.tended_at DESC, x.id DESC")
+                .prepare("SELECT x.id, x.kind, x.title, x.sub, (SELECT COUNT(*) FROM passages p WHERE p.material_id = x.id AND p.role <> 'matter') FROM kb_members m JOIN kb_materials x ON x.id = m.material_id WHERE m.kb_id = ?1 ORDER BY x.tended_at DESC, x.id DESC")
                 .map_err(err)?;
             let rows: Vec<(i64, String, String, String, i64)> = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
             let mut text = format!("「{name}」里有 {} 份材料：\n", rows.len());
@@ -429,7 +437,9 @@ impl Scope<'_> {
         let src = retrieve::source(self.c, p.material_id)?;
         let n = a.num("around", 2, 0, 8)?;
         let ps = if n == 0 { vec![p.clone()] } else { passages::around(self.c, &p, n as i64)? };
-        let mut text = format!("{} · M{} · {} 的上下文（前后各 {n} 段）：", retrieve::title_line(&src), src.id, retrieve::locator(&p));
+        // 只给同一节里的：这一节到头了就少给，照实写前后各有几段
+        let at = ps.iter().position(|x| x.id == p.id).unwrap_or(0);
+        let mut text = format!("{} · M{} · {} 的上下文（同一节里前 {at} 段、后 {} 段）：", retrieve::title_line(&src), src.id, retrieve::locator(&p), ps.len().saturating_sub(at + 1));
         for x in &ps {
             text.push_str(&render(x, x.id == p.id));
         }

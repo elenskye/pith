@@ -976,7 +976,8 @@ impl Driver {
             return;
         };
         self.scene.borrow_mut().convs.push(uid.clone());
-        let report = Path::new(&p.root).join("REPORT.md").is_file();
+        // 交接单的报告在 `tasks/<编号>-<短名>/REPORT.md`
+        let report = std::fs::read_dir(Path::new(&p.root).join("tasks")).map(|d| d.flatten().any(|e| e.path().join("REPORT.md").is_file())).unwrap_or(false);
         self.note(format!("项目 {}：REPORT.md {}；暂存箱 {} 份", p.root, if report { "在" } else { "不在" }, crate::project::inbox::names(Path::new(&p.root)).len()));
         self.say(&uid, "交出去的做完了，接回来。", Some("takeover"));
         self.say(&uid, "整理一下暂存箱。", Some("organize"));
