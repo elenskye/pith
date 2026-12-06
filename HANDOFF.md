@@ -4,20 +4,18 @@
 
 ## 现在（2026-12-06）
 
-- **2.0.1 做完了**（12-06，补丁号，agent-engine 的会话照规则 10 做）：改钉 agent-engine `v1.1.0`。没有在做的版本，等站主定下一版。2.0.0（十八期）每期做了什么在 `ROADMAP.md`「2.0.0」的表和决策文件 `0063`–`0072`。
-- **2.0.1 这一轮**：
-  - **改钉**：`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml` 的 agent-engine 都钉 `v1.1.0`（`Cargo.lock` 跟着换，zip 升到 9.9.0）；三处版本号 2.0.1；`THIRD_PARTY.md`、`docs/architecture.md`「引擎」「项目工具」、`ROADMAP.md` 跟着改。
+- **2.0.2 做完了**（12-06，补丁号，agent-engine 的会话照规则 10 做）：改钉 agent-engine `v1.1.1`，代码没改（引擎「App 升级要改什么」：只换 tag；engine-excel 多了一个错误种类 `TableScope`，枚举是 `non_exhaustive`，Pith 不用跟着改）。`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml` 换 tag，`Cargo.lock` 只换了五个引擎包（别的依赖没动）；三处版本号 2.0.2；`THIRD_PARTY.md`、`docs/architecture.md`「引擎」、`ROADMAP.md` 跟着改。没有在做的版本，等站主定下一版。2.0.0（十八期）每期做了什么在 `ROADMAP.md`「2.0.0」的表和决策文件 `0063`–`0072`。
+- **2.0.1**（上一笔补丁，留着行为上的变化）：
   - **表格取正文**交给 `engine_excel::Book::text`（`research/content.rs`，`web_fetch` 取回的 XLSX、XLS、CSV、TSV）：删了自己的 `sheet_text`、`csv_rows` 和 CSV 解码，`calamine` 不再是直接依赖。行为有变的：日期、百分比按显示的样子写（以前是序列号、小数）；每张表左边整列空的不再写成前导制表符；只用 `\r` 换行的 CSV 能读了、引号里的换行压成空格；引擎默认 50 MB 以上的表格拒读（以前读完再截 60 万字）；服务器写的编码名不认得时自己认（和以前一样）。
   - **状态行**（`harness/tools/run.rs` 的 `engine_step`）：出新文件的引擎工具不再写「看了 x」：改的写「改了 x」，没有 `file` 的写「建了 名字」，`excel_chart` 只给 `file` 写「看了 x 里的图表」，`check_only` 写「预览了对 x 的修改」。
   - 四个引擎插件的 `plugin.json` 说明改对（pdf、word、excel 不再写 Read-only）；`?mock` 的说明书（`dev/mockHandbook.ts`）项目那份和插件卡补上写的工具。
   - **测试**：`project/tests.rs` 加 `engine_excel_writes_land_in_the_project_and_can_be_undone`（真调装好的 `engine`：建、只预览不出文件、改格子加一行换掉原文件、撤销两回）；`harness/tools/run.rs` 加状态行的单测；`research/content.rs` 的 CSV 测试改成走 `extract`，加 `\r` 换行、`.tsv`、GBK 声明和不认得的编码名。
-  - **提交**：`b717de8`（改钉、表格取正文、文档）、`d1951fc`（状态行、插件说明、Excel 写回测试）、加上这一笔交接。
 - **第 18 期**（12-06）：
   - **审核**（`0071`）：第 10–17 期七份只读审核、九轮补修、界面整理（规则 0、方案的类和变量）、四个大文件拆分、文档对齐；补了漏做的插件开关和技能墙「＋」新建。
   - **真实验收**（`0072`，只用 Anthropic，上限 $18，花了 **$7.03**）：无头驱动 `real_app_acceptance` 十三个场景全过（$6.41，走真的命令函数）；外面的 Agent 照交接单做完、Pith `/takeover` 接回；真窗口用调试版和测试数据走了一遍（$0.62），当场改了三处小毛病。
   - **提交**：`5758fc4`（审核补修、插件开关、新建技能、验收驱动）、`6995211`（状态行「收起 N 份」、验收场景）、`9eb3d53`（交接）、`f5ccec1`（无头验收记录、`pith --help`、`kb read` 的上下文）、加上收尾这一笔（真窗口验收、三处小修、文档）。
 - **正式版**：2026-12-06 19:57 装了 2.0.1（`pnpm app:install`）：`/Applications/Pith.app`、`~/.local/bin/pith` 2.0.1。2.0.0 装完到现在还没打开过：第一次打开会把库升到 `0031`（先自动备份）、把旧的技能文件夹分类，这一步要站主看（`ROADMAP.md`「用户验收清单」`2.0.0-18`）；2.0.1 没加 migration，不影响这一步。
-- **引擎**：钉 agent-engine 的 tag `v1.1.0`（已推）；装着的 `engine` 也是 1.1.0。模型用的工具跟着装好的 `engine` 走（`engines.rs`）：Excel 的五个写工具（`excel_edit`、`excel_create`、`excel_format`、`excel_sheet`、`excel_chart`）只在项目里的主对话给，交回的文件写进项目、能撤销；真模型在 Pith 里用它们还没跑过（只有单测真调了引擎）。
+- **引擎**：钉 agent-engine 的 tag `v1.1.1`（已推）；装着的 `engine` 也是 1.1.1。模型用的工具跟着装好的 `engine` 走（`engines.rs`）：Excel 的五个写工具（`excel_edit`、`excel_create`、`excel_format`、`excel_sheet`、`excel_chart`）只在项目里的主对话给，交回的文件写进项目、能撤销；真模型在 Pith 里用它们还没跑过（只有单测真调了引擎）。
 - **路径**：仓库在 `~/Documents/Forge/pith`；`~/Documents/Studio/` 是正式版项目的默认位置（开发、测试用 `<数据目录>/Studio`）；测试材料在 `~/Documents/Sandbox/`，API Key 在 `~/Documents/Sandbox/personal-api-key/`。
 - **两张架构图**（云端，私有）：[agent-engine](https://claude.ai/artifact/XhuK2RpQ5fzCxeYzWjVtf5)、[Pith 2.0.0](https://claude.ai/artifact/1BZUoW5uBsLneZbti9Cbr5)；源文件 `docs/diagrams/`。
 
@@ -38,7 +36,7 @@
 
 ## 测试
 
-- `pnpm check` 全过（2026-12-06，2.0.1）：Rust 全工作区 959 个过、44 个默认忽略（Pith 主包 783 个）；前端类型检查、93 个前端测试、Word 插件 29 个。
+- `pnpm check` 全过（2026-12-06，2.0.2）：Rust 全工作区 959 个过、44 个默认忽略（Pith 主包 783 个）；前端类型检查、93 个前端测试、Word 插件 29 个。
 - `cargo clippy -p pith --all-targets -- -D warnings` 0 警告（2.0.1）。
 - migration 到 `0031_task_origin.sql`（`chat_tasks.origin_id`），加之前冻了 `fixtures/library-v30.json`；表在 `docs/schema.md`，冻结和升级的测试在 `docs/testing.md`「升级流程」。
 - **真跑和审核清单自查**：第 16 期见 `0069`「真跑」「审核」，第 17 期见 `0070`「真跑」「审核」，第 18 期见 `0072`（无头十三个场景、真窗口）；各驱动怎么跑在 `docs/testing.md`「手动跑的」。
@@ -47,7 +45,7 @@
 
 ## 等你
 
-1. **推送**：Pith `main` 上没推的（第 17 期一笔、第 18 期五笔、2.0.1 三笔）。钉的 agent-engine `v1.1.0` 已经推了。
+1. **推送**：Pith `main` 上没推的（第 17 期一笔、第 18 期五笔、2.0.1 三笔、2.0.2 两笔）。钉的 agent-engine `v1.1.1` 已经推了。
 2. **要你定的（2.0.1 没做）**：CSV / 表格种进知识库（加功能）；Excel 写工具让项目对话每次多约 1.4 万字的工具说明，要不要请引擎出短说明；规则 4「Word 改之前给你看」和引擎 `word_edit` 没有预览的冲突；排版换成 engine-word 放哪一版。
 3. **钱**：第 18 期验收 $7.03（只用 Anthropic，上限 $18，账在 `local/acceptance-2.0.0-18/data/agent/usage.jsonl`）；第 16 期真跑 $6.50。
 4. **验收清单**：`ROADMAP.md`「用户验收清单」里的都要你本人看；`2.0.0-18` 那一行是这次真窗口里没法替你看的。
@@ -88,4 +86,4 @@
 
 1. **等站主定下一版**：做什么、哪种程度（规则 7）。候选在 `ROADMAP.md`「2.0.0 之后」。
 2. **不用等的小件**：`ROADMAP.md`「2.0.0 留下的小件」里的几条（站主说一声就做）。
-3. 站主走「用户验收清单」发现的问题：小的按 2.0.1 修。
+3. 站主走「用户验收清单」发现的问题：小的照补丁号修。

@@ -174,7 +174,7 @@ App 图标（`src-tauri/icons/`）从方案 `pith` 的图标生成（`scripts/ap
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| agent-engine 的 engine-core、engine-pdf（features: pdfium、fake；测试另开 samples）、engine-web（features: render）、engine-txt、engine-excel | 1.1.0（git tag `v1.1.0`，一个仓库一个 tag；concept-engine 也钉 engine-txt） | MIT（站主自己的，公开） | 程序自己调的：取字、扫描页本机识别、阅读器查找和导出、抓取、取正文、脚本页的离屏渲染、文字文件和 EPUB 的读法和切块、下载到的表格（XLSX、XLS、CSV）取正文（engine-excel 的 `Book::text`）、Mathpix 和 Tavily（报价、记账在引擎的共用账本）；`fake` 是模拟模式的 Mathpix；`engine-core` 的 `runtime` 起装好的 `engine` 命令给模型用工具 | https://github.com/elenskye/agent-engine |
+| agent-engine 的 engine-core、engine-pdf（features: pdfium、fake；测试另开 samples）、engine-web（features: render）、engine-txt、engine-excel | 1.1.1（git tag `v1.1.1`，一个仓库一个 tag；concept-engine 也钉 engine-txt） | MIT（站主自己的，公开） | 程序自己调的：取字、扫描页本机识别、阅读器查找和导出、抓取、取正文、脚本页的离屏渲染、文字文件和 EPUB 的读法和切块、下载到的表格（XLSX、XLS、CSV）取正文（engine-excel 的 `Book::text`）、Mathpix 和 Tavily（报价、记账在引擎的共用账本）；`fake` 是模拟模式的 Mathpix；`engine-core` 的 `runtime` 起装好的 `engine` 命令给模型用工具 | https://github.com/elenskye/agent-engine |
 | `@elenskye/engine-pdf-web`（阅读器套件，前端） | 1.0.1（源码在 `src/vendor/engine-pdf-web/source/`，源自 engine-pdf v1.0.3 的 `web/`；改了跑 `scripts/engine-web.sh --build`，编译用它自己的 typescript ^5.9.3） | 站主自己的 | 阅读器的 PDF.js 视图、查找高亮、标注画在页上、目录、缩略图；Pith 自己存的一份，不跟引擎同步；用 Pith 的 pdfjs-dist（同一份） | 本仓库 |
 | PDFium | chromium/8085（libviprs 的预编译静态库，`scripts/pdfium.sh` 从 agent-engine 的 `local/pdf/pdfium/` 克隆，不进 Git） | BSD-3-Clause | engine-pdf 的 `pdfium`：补回 PDFKit 取丢的连字、收紧中文行框（静态链接，约 +7 MiB） | https://github.com/libviprs/libviprs-dep/releases/tag/pdfium-8085 |
 
