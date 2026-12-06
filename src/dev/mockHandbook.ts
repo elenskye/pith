@@ -8,8 +8,10 @@ import { projects } from "./mockProject";
 /** 没设预设的角色用的（后端 presets::DAILY） */
 export const DAILY = "daily";
 
-/** 主对话的工具箱（照后端 TOOLS 的名字，Toolbox::for_chat；不在项目里的那份），加装好的 engine 里读的几个 */
+/** 主对话的工具箱（照后端 TOOLS 的名字，Toolbox::for_chat；不在项目里的那份），加装好的 engine 里读的几个（写的几个只在项目那份） */
 const ENGINE_READS = ["pdf_read", "pdf_find", "txt_read", "word_read", "excel_read"];
+/** 装好的 engine 里会交回新文件的几个（只在项目里的主对话，交回的文件写进项目，engines.rs） */
+const ENGINE_WRITES = ["pdf_edit", "word_create", "word_edit", "excel_edit", "excel_create", "excel_format", "excel_sheet", "excel_chart"];
 const MAIN_TOOLS = [
   "calculate", "ask_user", "deliver", "delegate", "update_plan", "conversation_read", "ask_role", "load_skill", "concept_start", "chat_preset", "project_init",
   "kb_search", "kb_read", "kb_add", "kb_place", "kb_stage",
@@ -19,7 +21,7 @@ const MAIN_TOOLS = [
 ];
 /** 项目里的那份（「编码」角色用）：没有 project_init，多项目的工具 */
 const PROJECT_ONLY = ["list_directory", "read_file", "find_files", "search_text", "handoff_write", "takeover_read", "inbox_list", "inbox_plant", "propose_skill", "read_notebook", "write_file", "write_patch", "bash_run", "bash_background", "page_screenshot", "undo_round"];
-const PROJECT_TOOLS = [...MAIN_TOOLS.filter((n) => n !== "project_init"), ...PROJECT_ONLY];
+const PROJECT_TOOLS = [...MAIN_TOOLS.filter((n) => n !== "project_init"), ...PROJECT_ONLY, ...ENGINE_WRITES];
 
 /** 插件（照 plugin.json：name、pith.title、icon、required、command；固定的工具照 tools，引擎那几组照装好的 engine） */
 const PLUGINS: Omit<HandbookPlugin, "enabled">[] = [
@@ -37,6 +39,7 @@ const PLUGINS: Omit<HandbookPlugin, "enabled">[] = [
 /** 工具 → 插件（后端 TOOLS 的 plugin；引擎的照 engine 那一组） */
 const PLUGIN_OF: Record<string, string> = {
   pdf_read: "pdf", pdf_find: "pdf", txt_read: "files", word_read: "word", excel_read: "excel",
+  ...Object.fromEntries(ENGINE_WRITES.map((n) => [n, n.split("_")[0]])),
   ...Object.fromEntries(["kb_search", "kb_read", "kb_add", "kb_place", "kb_stage"].map((n) => [n, "kb"])),
   ...Object.fromEntries(["web_search", "web_fetch", "web_find"].map((n) => [n, "web"])),
   ...Object.fromEntries(["report_write", "report_read", "source_rank"].map((n) => [n, "research"])),
@@ -142,7 +145,7 @@ export function handbook(roles: Role[]): Handbook {
       return { ...structuredClone(c), tools: c.tools.filter((x) => !pluginsOff.has(x.plugin)), slot: slotLabel(c.slot), preset, presetLabel: presetLabel(preset) };
     }),
     loop: structuredClone(LOOP),
-    plugins: PLUGINS.map((p) => ({ ...structuredClone(p), enabled: !pluginsOff.has(p.name), tools: [...MAIN_TOOLS, ...PROJECT_ONLY].filter((n) => pluginOf(n) === p.name).map((n) => t(n, p.name)) })),
+    plugins: PLUGINS.map((p) => ({ ...structuredClone(p), enabled: !pluginsOff.has(p.name), tools: [...MAIN_TOOLS, ...PROJECT_ONLY, ...ENGINE_WRITES].filter((n) => pluginOf(n) === p.name).map((n) => t(n, p.name)) })),
     skills: skills.map(view),
     prompts: structuredClone(PROMPTS),
   };

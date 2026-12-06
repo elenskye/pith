@@ -347,23 +347,8 @@ impl Toolbox {
                 }
             }
             n if self.engine_tools().any(|t| t.name() == n) => {
-                let file = s("file");
-                let pages = pdf_pages(input);
-                let (kind, what) = match n {
-                    "pdf_read" => ("read", format!("读了 {file}{pages}")),
-                    "pdf_render" => ("read", format!("看了 {file}{pages}的页图")),
-                    "pdf_find" | "txt_find" | "word_find" | "excel_find" => ("search", format!("在 {file} 里找「{}」", short(&s("query"), 20))),
-                    "pdf_mathpix" => ("read", format!("用 Mathpix 识别了 {file}{pages}")),
-                    "pdf_ocr" => ("read", format!("在本机识别了 {file}{pages}")),
-                    "pdf_mathpix_quote" => ("lib", format!("问了 {file}{pages} 用 Mathpix 要多少钱")),
-                    "pdf_outline" | "txt_outline" | "word_outline" | "excel_outline" => ("lib", format!("看了 {file} 的目录")),
-                    "pdf_annotations" => ("lib", format!("看了 {file}{pages} 上的标注")),
-                    "pdf_info" => ("lib", format!("看了 {file} 的页数和信息")),
-                    "txt_info" => ("lib", format!("看了 {file} 的格式和信息")),
-                    "txt_read" => ("read", format!("读了 {file}{}", txt_range(input))),
-                    n if n.ends_with("_read") => ("read", format!("读了 {file}")),
-                    _ => ("lib", format!("看了 {file}")),
-                };
+                let writer = self.engine_tools().any(|t| t.name() == n && t.writes);
+                let (kind, what) = engine_step(n, input, writer);
                 match ctx.env.engine(n, input, ctx.model.spec().vision()) {
                     Ok(said) => ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images),
                     Err(e) => ToolOut::error(e),
@@ -502,6 +487,37 @@ fn format_hits(q: &str, hits: &[LibHit]) -> String {
     out
 }
 
+/// 状态行里引擎工具这一步怎么写。`writer`：会交回新文件的工具（2.0.1：只列出、只预览的照「看」写，改的写「改了」，没有 file 的写「建了」）
+fn engine_step(n: &str, input: &Value, writer: bool) -> (&'static str, String) {
+    let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
+    let file = s("file");
+    let pages = pdf_pages(input);
+    let given = |k: &str| input.get(k).is_some_and(|v| !v.is_null());
+    match n {
+        "excel_chart" if !["add", "edit", "delete"].iter().any(|k| given(k)) => ("lib", format!("看了 {file} 里的图表")),
+        _ if writer && input.get("check_only").and_then(Value::as_bool) == Some(true) => ("lib", format!("预览了对 {file} 的修改")),
+        "pdf_split" => ("write", format!("从 {file}{pages}拆出了新文件")),
+        _ if writer && file.is_empty() => {
+            let name = [s("name"), s(crate::engines::SAVE_AS)].into_iter().find(|v| !v.is_empty()).unwrap_or_else(|| "新文件".into());
+            ("write", format!("建了 {}", short(&name, 40)))
+        }
+        _ if writer => ("write", format!("改了 {file}")),
+        "pdf_read" => ("read", format!("读了 {file}{pages}")),
+        "pdf_render" => ("read", format!("看了 {file}{pages}的页图")),
+        "pdf_find" | "txt_find" | "word_find" | "excel_find" => ("search", format!("在 {file} 里找「{}」", short(&s("query"), 20))),
+        "pdf_mathpix" => ("read", format!("用 Mathpix 识别了 {file}{pages}")),
+        "pdf_ocr" => ("read", format!("在本机识别了 {file}{pages}")),
+        "pdf_mathpix_quote" => ("lib", format!("问了 {file}{pages} 用 Mathpix 要多少钱")),
+        "pdf_outline" | "txt_outline" | "word_outline" | "excel_outline" => ("lib", format!("看了 {file} 的目录")),
+        "pdf_annotations" => ("lib", format!("看了 {file}{pages} 上的标注")),
+        "pdf_info" => ("lib", format!("看了 {file} 的页数和信息")),
+        "txt_info" => ("lib", format!("看了 {file} 的格式和信息")),
+        "txt_read" => ("read", format!("读了 {file}{}", txt_range(input))),
+        n if n.ends_with("_read") => ("read", format!("读了 {file}")),
+        _ => ("lib", format!("看了 {file}")),
+    }
+}
+
 /// 步骤里写的范围（txt_read）：「第 120–135 行」「「第3回」」「00:12:00 起」
 fn txt_range(input: &Value) -> String {
     let g = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
@@ -531,5 +547,27 @@ fn pdf_pages(input: &Value) -> String {
         (Some(a), Some(b)) if a == b => format!(" 第 {a} 页"),
         (Some(a), Some(b)) => format!(" 第 {a}–{b} 页"),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::engine_step;
+    use serde_json::json;
+
+    #[test]
+    fn engine_writers_say_what_they_changed() {
+        let step = |n: &str, input: serde_json::Value, writer: bool| engine_step(n, &input, writer);
+        assert_eq!(step("excel_edit", json!({ "file": "data/a.xlsx", "changes": [] }), true), ("write", "改了 data/a.xlsx".into()));
+        assert_eq!(step("excel_edit", json!({ "file": "a.xlsx", "check_only": true }), true), ("lib", "预览了对 a.xlsx 的修改".into()));
+        assert_eq!(step("excel_create", json!({ "name": "简报.xlsx", "sheets": [] }), true), ("write", "建了 简报.xlsx".into()));
+        assert_eq!(step("word_create", json!({ "markdown": "# x", "save_as": "out/r.docx" }), true), ("write", "建了 out/r.docx".into()));
+        assert_eq!(step("pdf_assemble", json!({ "files": ["a.pdf", "b.pdf"] }), true), ("write", "建了 新文件".into()));
+        assert_eq!(step("excel_chart", json!({ "file": "a.xlsx" }), true), ("lib", "看了 a.xlsx 里的图表".into()));
+        assert_eq!(step("excel_chart", json!({ "file": "a.xlsx", "add": [{ "type": "line", "data": "A1:B5" }] }), true), ("write", "改了 a.xlsx".into()));
+        assert_eq!(step("excel_chart", json!({ "file": "a.xlsx", "edit": [{ "chart": 1 }], "check_only": true }), true), ("lib", "预览了对 a.xlsx 的修改".into()));
+        // 读的照旧
+        assert_eq!(step("excel_read", json!({ "file": "a.xlsx" }), false), ("read", "读了 a.xlsx".into()));
+        assert_eq!(step("excel_outline", json!({ "file": "a.xlsx" }), false), ("lib", "看了 a.xlsx 的目录".into()));
     }
 }

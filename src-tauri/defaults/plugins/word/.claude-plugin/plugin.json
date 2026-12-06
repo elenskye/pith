@@ -1,6 +1,6 @@
 {
   "name": "word",
-  "description": "Read-only tools of the installed engine command (word).",
+  "description": "Tools of the installed engine command (word): read, outline, find, check, read formulas; in project chats also create, polish, restyle and format documents (new files written into the project).",
   "version": "2.0.0",
   "pith": { "title": "Word", "icon": "write", "required": false, "engine": "word" }
 }

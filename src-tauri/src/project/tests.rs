@@ -1352,6 +1352,68 @@ fn engine_word_writes_land_in_the_project_and_can_be_undone() {
     assert!(!proj.join("报告.docx").exists());
 }
 
+/// 引擎改 Excel（agent-engine 1.1.0 的写表工具，2.0.1）：建的落在主文件夹，改一格换掉原文件，只预览的不出文件、不拍快照，
+/// 撤销回到改之前（要装好的 engine）
+#[test]
+fn engine_excel_writes_land_in_the_project_and_can_be_undone() {
+    if !super::undo::git_for_tests() {
+        return;
+    }
+    let Some(catalog) = crate::engines::installed_for_tests(false) else {
+        return;
+    };
+    if catalog.get("excel_create").is_none() || catalog.get("excel_edit").is_none() {
+        return;
+    }
+    assert!(catalog.get("excel_edit").unwrap().writes && catalog.get("excel_read").is_some_and(|t| t.read_only));
+    let dir = crate::db::tests::temp_dir("proj-excel");
+    let root = dir.canonicalize().unwrap();
+    let data = root.join("data-dir");
+    let proj = root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let files = std::sync::Arc::new(Files::new(vec![(proj.clone(), true)]));
+    let scope_files = files.clone();
+    let caller = crate::engines::Caller {
+        catalog: std::sync::Arc::new(catalog),
+        resolve: Box::new(move |id: &str| scope_files.resolve(id)),
+        mathpix: Box::new(|| None),
+        meter: None,
+        images: data.join("chat-images"),
+        ledger: Some("off".into()),
+    };
+    let never = |_: &crate::harness::AskCard| false;
+    let call = |name: &str, input: serde_json::Value| caller.call(name, &input, false, &|| false, &never).unwrap();
+    // 建：没有原文件，落在主文件夹
+    let rec = super::undo::Recorder::new(&data, "px", vec![proj.clone()]);
+    let said = call("excel_create", serde_json::json!({ "name": "失业率", "sheets": [{ "name": "数据", "rows": [["年份", "青年", "成人"], ["2021", "14.3", "5.1"], ["2022", "13", "4.6"]] }] }));
+    assert!(said.outputs.len() == 1 && said.source.is_none());
+    let text = super::write::place(&files, &said.outputs, None, None, &|| rec.ensure()).unwrap();
+    assert!(text.contains("失业率.xlsx") && proj.join("失业率.xlsx").is_file(), "{text}");
+    let first = rec.finish().unwrap();
+    let read = call("excel_read", serde_json::json!({ "file": "失业率.xlsx" }));
+    assert!(read.text.contains("14.3") && read.outputs.is_empty(), "{}", read.text);
+    let before = std::fs::read(proj.join("失业率.xlsx")).unwrap();
+    // 只预览：不出文件，place 什么都不写、不拍快照
+    let rec2 = super::undo::Recorder::new(&data, "px", vec![proj.clone()]);
+    let snapped = std::cell::Cell::new(false);
+    let said = call("excel_edit", serde_json::json!({ "file": "失业率.xlsx", "changes": [{ "cell": "B3", "value": "13.5" }], "check_only": true }));
+    assert!(said.outputs.is_empty());
+    assert_eq!(super::write::place(&files, &said.outputs, said.source.as_deref(), None, &|| snapped.set(true)).unwrap(), "");
+    assert!(!snapped.get() && std::fs::read(proj.join("失业率.xlsx")).unwrap() == before);
+    // 改一格，再加一行：默认换掉原文件
+    let said = call("excel_edit", serde_json::json!({ "file": "失业率.xlsx", "changes": [{ "cell": "B3", "value": "13.5" }], "add_rows": [{ "after": 3, "rows": [["2023", "12.9", "4.4"]] }] }));
+    assert_eq!(said.source.as_deref(), Some(proj.join("失业率.xlsx").as_path()));
+    let text = super::write::place(&files, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|| rec2.ensure()).unwrap();
+    assert!(text.contains("换掉了原文件"), "{text}");
+    let read = call("excel_read", serde_json::json!({ "file": "失业率.xlsx" }));
+    assert!(read.text.contains("13.5") && read.text.contains("2023"), "{}", read.text);
+    let r = rec2.finish().unwrap();
+    assert_eq!(super::undo::undo(&data, &r, false).unwrap(), super::undo::Undone::Done(1));
+    assert_eq!(std::fs::read(proj.join("失业率.xlsx")).unwrap(), before, "撤销回到改之前");
+    assert_eq!(super::undo::undo(&data, &first, false).unwrap(), super::undo::Undone::Done(1));
+    assert!(!proj.join("失业率.xlsx").exists());
+}
+
 /// 一个 Code 项目（git init 了，提交用的名字写在项目里）、一段属于它的编码对话
 fn code_project(w: &World, slug: &str) -> (PathBuf, store::Project, String) {
     let root = w.home.join("Documents/Studio").join(slug);

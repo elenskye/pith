@@ -1,6 +1,6 @@
 {
   "name": "files",
-  "description": "Read-only tools of the installed engine command (txt).",
+  "description": "Read-only tools of the installed engine command (txt): info, outline, read and find text files.",
   "version": "2.0.0",
   "pith": { "title": "文件", "icon": "read", "required": false, "engine": "txt" }
 }

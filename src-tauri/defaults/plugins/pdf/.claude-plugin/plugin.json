@@ -1,6 +1,6 @@
 {
   "name": "pdf",
-  "description": "Read-only tools of the installed engine command (pdf).",
+  "description": "Tools of the installed engine command (pdf): read, render, find, OCR; in project chats also edit, redact, split, assemble and make searchable copies (new files written into the project).",
   "version": "2.0.0",
   "pith": { "title": "PDF", "icon": "read", "required": false, "engine": "pdf" }
 }
