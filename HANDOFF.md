@@ -14,7 +14,7 @@
   - **审核**（`0071`）：第 10–17 期七份只读审核、九轮补修、界面整理（规则 0、方案的类和变量）、四个大文件拆分、文档对齐；补了漏做的插件开关和技能墙「＋」新建。
   - **真实验收**（`0072`，只用 Anthropic，上限 $18，花了 **$7.03**）：无头驱动 `real_app_acceptance` 十三个场景全过（$6.41，走真的命令函数）；外面的 Agent 照交接单做完、Pith `/takeover` 接回；真窗口用调试版和测试数据走了一遍（$0.62），当场改了三处小毛病。
   - **提交**：`5758fc4`（审核补修、插件开关、新建技能、验收驱动）、`6995211`（状态行「收起 N 份」、验收场景）、`9eb3d53`（交接）、`f5ccec1`（无头验收记录、`pith --help`、`kb read` 的上下文）、加上收尾这一笔（真窗口验收、三处小修、文档）。
-- **正式版**：2026-12-06 19:57 装了 2.0.1（`pnpm app:install`）：`/Applications/Pith.app`、`~/.local/bin/pith` 2.0.1。2.0.0 装完到现在还没打开过：第一次打开会把库升到 `0031`（先自动备份）、把旧的技能文件夹分类，这一步要站主看（`ROADMAP.md`「用户验收清单」`2.0.0-18`）；2.0.1 没加 migration，不影响这一步。
+- **正式版**：2026-12-06 23:55 装了 2.0.2（`pnpm app:install`）：`/Applications/Pith.app`、`~/.local/bin/pith` 2.0.2。2.0.0 装完到现在还没打开过：第一次打开会把库升到 `0031`（先自动备份）、把旧的技能文件夹分类，这一步要站主看（`ROADMAP.md`「用户验收清单」`2.0.0-18`）；2.0.1、2.0.2 没加 migration，不影响这一步。
 - **引擎**：钉 agent-engine 的 tag `v1.1.1`（已推）；装着的 `engine` 也是 1.1.1。模型用的工具跟着装好的 `engine` 走（`engines.rs`）：Excel 的五个写工具（`excel_edit`、`excel_create`、`excel_format`、`excel_sheet`、`excel_chart`）只在项目里的主对话给，交回的文件写进项目、能撤销；真模型在 Pith 里用它们还没跑过（只有单测真调了引擎）。
 - **路径**：仓库在 `~/Documents/Forge/pith`；`~/Documents/Studio/` 是正式版项目的默认位置（开发、测试用 `<数据目录>/Studio`）；测试材料在 `~/Documents/Sandbox/`，API Key 在 `~/Documents/Sandbox/personal-api-key/`。
 - **两张架构图**（云端，私有）：[agent-engine](https://claude.ai/artifact/XhuK2RpQ5fzCxeYzWjVtf5)、[Pith 2.0.0](https://claude.ai/artifact/1BZUoW5uBsLneZbti9Cbr5)；源文件 `docs/diagrams/`。
