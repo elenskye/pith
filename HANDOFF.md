@@ -4,13 +4,20 @@
 
 ## 现在（2026-12-06）
 
-- **2.0.0 做完了**（十八期；每期做了什么在 `ROADMAP.md`「2.0.0」的表和各期的决策文件 `0063`–`0072`）。没有在做的版本，等站主定下一版。
+- **2.0.1 做完了**（12-06，补丁号，agent-engine 的会话照规则 10 做）：改钉 agent-engine `v1.1.0`。没有在做的版本，等站主定下一版。2.0.0（十八期）每期做了什么在 `ROADMAP.md`「2.0.0」的表和决策文件 `0063`–`0072`。
+- **2.0.1 这一轮**：
+  - **改钉**：`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml` 的 agent-engine 都钉 `v1.1.0`（`Cargo.lock` 跟着换，zip 升到 9.9.0）；三处版本号 2.0.1；`THIRD_PARTY.md`、`docs/architecture.md`「引擎」「项目工具」、`ROADMAP.md` 跟着改。
+  - **表格取正文**交给 `engine_excel::Book::text`（`research/content.rs`，`web_fetch` 取回的 XLSX、XLS、CSV、TSV）：删了自己的 `sheet_text`、`csv_rows` 和 CSV 解码，`calamine` 不再是直接依赖。行为有变的：日期、百分比按显示的样子写（以前是序列号、小数）；每张表左边整列空的不再写成前导制表符；只用 `\r` 换行的 CSV 能读了、引号里的换行压成空格；引擎默认 50 MB 以上的表格拒读（以前读完再截 60 万字）；服务器写的编码名不认得时自己认（和以前一样）。
+  - **状态行**（`harness/tools/run.rs` 的 `engine_step`）：出新文件的引擎工具不再写「看了 x」：改的写「改了 x」，没有 `file` 的写「建了 名字」，`excel_chart` 只给 `file` 写「看了 x 里的图表」，`check_only` 写「预览了对 x 的修改」。
+  - 四个引擎插件的 `plugin.json` 说明改对（pdf、word、excel 不再写 Read-only）；`?mock` 的说明书（`dev/mockHandbook.ts`）项目那份和插件卡补上写的工具。
+  - **测试**：`project/tests.rs` 加 `engine_excel_writes_land_in_the_project_and_can_be_undone`（真调装好的 `engine`：建、只预览不出文件、改格子加一行换掉原文件、撤销两回）；`harness/tools/run.rs` 加状态行的单测；`research/content.rs` 的 CSV 测试改成走 `extract`，加 `\r` 换行、`.tsv`、GBK 声明和不认得的编码名。
+  - **提交**：`b717de8`（改钉、表格取正文、文档）、`d1951fc`（状态行、插件说明、Excel 写回测试）、加上这一笔交接。
 - **第 18 期**（12-06）：
   - **审核**（`0071`）：第 10–17 期七份只读审核、九轮补修、界面整理（规则 0、方案的类和变量）、四个大文件拆分、文档对齐；补了漏做的插件开关和技能墙「＋」新建。
   - **真实验收**（`0072`，只用 Anthropic，上限 $18，花了 **$7.03**）：无头驱动 `real_app_acceptance` 十三个场景全过（$6.41，走真的命令函数）；外面的 Agent 照交接单做完、Pith `/takeover` 接回；真窗口用调试版和测试数据走了一遍（$0.62），当场改了三处小毛病。
   - **提交**：`5758fc4`（审核补修、插件开关、新建技能、验收驱动）、`6995211`（状态行「收起 N 份」、验收场景）、`9eb3d53`（交接）、`f5ccec1`（无头验收记录、`pith --help`、`kb read` 的上下文）、加上收尾这一笔（真窗口验收、三处小修、文档）。
-- **正式版**：2026-12-06 18:48 装了（`pnpm app:install`，代码是第 18 期收尾这一笔）：`/Applications/Pith.app`、`~/.local/bin/pith` 2.0.0，带第 1–18 期全部。装完还没打开过：第一次打开会把库升到 `0031`（先自动备份）、把旧的技能文件夹分类，这一步要站主看（`ROADMAP.md`「用户验收清单」`2.0.0-18`）。
-- **引擎**：钉 agent-engine 的 tag `v1.0.1`（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml`）。装着的 `engine` 是 1.1.0（agent-engine 的会话 12-06 发的，tag 还没推）：比钉的新，模型用的工具跟着它走（`engines.rs`），重开 Pith 就是 1.1.0 的（Excel 能写表，没在 Pith 里跑过）；程序自己调的（阅读器、入库、抓取）还是 1.0.1，等 `v1.1.0` 推上 GitHub 再改钉。
+- **正式版**：2026-12-06 19:57 装了 2.0.1（`pnpm app:install`）：`/Applications/Pith.app`、`~/.local/bin/pith` 2.0.1。2.0.0 装完到现在还没打开过：第一次打开会把库升到 `0031`（先自动备份）、把旧的技能文件夹分类，这一步要站主看（`ROADMAP.md`「用户验收清单」`2.0.0-18`）；2.0.1 没加 migration，不影响这一步。
+- **引擎**：钉 agent-engine 的 tag `v1.1.0`（已推）；装着的 `engine` 也是 1.1.0。模型用的工具跟着装好的 `engine` 走（`engines.rs`）：Excel 的五个写工具（`excel_edit`、`excel_create`、`excel_format`、`excel_sheet`、`excel_chart`）只在项目里的主对话给，交回的文件写进项目、能撤销；真模型在 Pith 里用它们还没跑过（只有单测真调了引擎）。
 - **路径**：仓库在 `~/Documents/Forge/pith`；`~/Documents/Studio/` 是正式版项目的默认位置（开发、测试用 `<数据目录>/Studio`）；测试材料在 `~/Documents/Sandbox/`，API Key 在 `~/Documents/Sandbox/personal-api-key/`。
 - **两张架构图**（云端，私有）：[agent-engine](https://claude.ai/artifact/XhuK2RpQ5fzCxeYzWjVtf5)、[Pith 2.0.0](https://claude.ai/artifact/1BZUoW5uBsLneZbti9Cbr5)；源文件 `docs/diagrams/`。
 
@@ -31,8 +38,8 @@
 
 ## 测试
 
-- `pnpm check` 全过（2026-12-06，第 18 期收尾）：Rust 全工作区 957 个过、44 个默认忽略（Pith 主包 781 个）；前端类型检查、93 个前端测试、Word 插件 29 个。
-- `cargo clippy -p pith --all-targets -- -D warnings` 0 警告。
+- `pnpm check` 全过（2026-12-06，2.0.1）：Rust 全工作区 959 个过、44 个默认忽略（Pith 主包 783 个）；前端类型检查、93 个前端测试、Word 插件 29 个。
+- `cargo clippy -p pith --all-targets -- -D warnings` 0 警告（2.0.1）。
 - migration 到 `0031_task_origin.sql`（`chat_tasks.origin_id`），加之前冻了 `fixtures/library-v30.json`；表在 `docs/schema.md`，冻结和升级的测试在 `docs/testing.md`「升级流程」。
 - **真跑和审核清单自查**：第 16 期见 `0069`「真跑」「审核」，第 17 期见 `0070`「真跑」「审核」，第 18 期见 `0072`（无头十三个场景、真窗口）；各驱动怎么跑在 `docs/testing.md`「手动跑的」。
 - **真窗口**：走过的和结果在 `0072`「真窗口」（调试版 + 测试数据，不是正式版）。没走过、留给站主的在 `ROADMAP.md`「用户验收清单」：第一次打开新正式版的升级、拖放入库和 ⌘V、盯着的文件夹、系统通知、预览窗和留着的 dev server、退出确认框的两个按钮、三种导出各打开一次、可信度名单、旧调查在知识库里点开、窗口拉窄。
@@ -40,13 +47,14 @@
 
 ## 等你
 
-1. **推送**：Pith `main` 上没推的（第 17 期一笔、第 18 期五笔）。agent-engine 那边还有它自己的会话没推的 `v1.1.0`（8 笔加 tag）；Pith 钉的是已推的 `v1.0.1`，两边谁先推都行。
-2. **钱**：第 18 期验收 $7.03（只用 Anthropic，上限 $18，账在 `local/acceptance-2.0.0-18/data/agent/usage.jsonl`）；第 16 期真跑 $6.50。
-3. **验收清单**：`ROADMAP.md`「用户验收清单」里的都要你本人看；`2.0.0-18` 那一行是这次真窗口里没法替你看的。
-4. **验收留下的数据**：`local/acceptance-2.0.0-18/`（107 MB，不进 Git：测试数据目录、十三个场景导出的对话、三个测试项目），看完不要就删。第 5–7 期留下的：`~/Documents/Sandbox/pith-acceptance/` 下的测试项目和正式版里对应的对话；知识库「暂存箱」里 `tiny` 的 `REPORT.md`，《国富论》里「扣针工场」「market-notes」和 `x` 的交接报告 001。
-5. **新图标**：输入框上暂存箱的小标记先用 lucide 的 `Inbox` 顶着；要在 Atelier 的方案 `pith` 里画一个。
-6. **废纸篓**看一眼再清空：`personal-engine-studio-2026-12-02`、`peck-cleanup-2026-12-02`、四个 Peck 残留文件夹、`personal-cli-studio-2026-12-03`（含 4 笔没推的提交）。钥匙串里的「Peck API」你自己删。
-7. `~/.codex/config.toml` 里 26 处 Peck 项目的信任记录（没动）；GitHub 上的旧引擎仓库验收完你来删。
+1. **推送**：Pith `main` 上没推的（第 17 期一笔、第 18 期五笔、2.0.1 三笔）。钉的 agent-engine `v1.1.0` 已经推了。
+2. **要你定的（2.0.1 没做）**：CSV / 表格种进知识库（加功能）；Excel 写工具让项目对话每次多约 1.4 万字的工具说明，要不要请引擎出短说明；规则 4「Word 改之前给你看」和引擎 `word_edit` 没有预览的冲突；排版换成 engine-word 放哪一版。
+3. **钱**：第 18 期验收 $7.03（只用 Anthropic，上限 $18，账在 `local/acceptance-2.0.0-18/data/agent/usage.jsonl`）；第 16 期真跑 $6.50。
+4. **验收清单**：`ROADMAP.md`「用户验收清单」里的都要你本人看；`2.0.0-18` 那一行是这次真窗口里没法替你看的。
+5. **验收留下的数据**：`local/acceptance-2.0.0-18/`（107 MB，不进 Git：测试数据目录、十三个场景导出的对话、三个测试项目），看完不要就删。第 5–7 期留下的：`~/Documents/Sandbox/pith-acceptance/` 下的测试项目和正式版里对应的对话；知识库「暂存箱」里 `tiny` 的 `REPORT.md`，《国富论》里「扣针工场」「market-notes」和 `x` 的交接报告 001。
+6. **新图标**：输入框上暂存箱的小标记先用 lucide 的 `Inbox` 顶着；要在 Atelier 的方案 `pith` 里画一个。
+7. **废纸篓**看一眼再清空：`personal-engine-studio-2026-12-02`、`peck-cleanup-2026-12-02`、四个 Peck 残留文件夹、`personal-cli-studio-2026-12-03`（含 4 笔没推的提交）。钥匙串里的「Peck API」你自己删。
+8. `~/.codex/config.toml` 里 26 处 Peck 项目的信任记录（没动）；GitHub 上的旧引擎仓库验收完你来删。
 
 ## 已知的、没做的
 
@@ -79,5 +87,5 @@
 ## 下一轮
 
 1. **等站主定下一版**：做什么、哪种程度（规则 7）。候选在 `ROADMAP.md`「2.0.0 之后」。
-2. **不用等的小件**（补丁号 2.0.1，站主说一声就做）：agent-engine `v1.1.0` 推上 GitHub 以后改钉（两处 `Cargo.toml`，照规则 10）；`ROADMAP.md`「2.0.0 留下的小件」里的其余几条。
+2. **不用等的小件**：`ROADMAP.md`「2.0.0 留下的小件」里的几条（站主说一声就做）。
 3. 站主走「用户验收清单」发现的问题：小的按 2.0.1 修。
