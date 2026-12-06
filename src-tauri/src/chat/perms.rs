@@ -31,6 +31,8 @@ pub fn load(state: &AppState) -> Saved {
 pub struct PermRow {
     pub tool: String,
     pub plugin: String,
+    /// 插件的中文名（`plugin.json` 的 `pith.title`）
+    pub plugin_title: String,
     pub label: String,
     pub writes: Writes,
     pub undo: Undo,
@@ -47,9 +49,15 @@ pub fn rows(saved: &Saved) -> Vec<PermRow> {
             let writes = t.writes?;
             let fixed = !perms::managed(t);
             let level = if fixed { perms::fixed_level(t.name) } else { perms::level_of(saved, t.name, t.undo) };
-            Some(PermRow { tool: t.name.into(), plugin: t.plugin.into(), label: perms::label(t.name).into(), writes, undo: t.undo, level, fixed })
+            Some(PermRow { tool: t.name.into(), plugin: t.plugin.into(), plugin_title: crate::plugins::title(t.plugin), label: perms::label(t.name).into(), writes, undo: t.undo, level, fixed })
         })
         .collect()
+}
+
+/// 权限表：关掉的插件那一组不列
+pub fn table_in(c: &Connection) -> Vec<PermRow> {
+    let off = crate::plugins::off_in(c);
+    rows(&load_in(c)).into_iter().filter(|r| !off.contains(&r.plugin)).collect()
 }
 
 /// 改一档：不能撤的不能设成直接做；项目里的规矩不能改
@@ -64,12 +72,12 @@ pub fn set_in(c: &Connection, tool: &str, level: Level) -> Result<Vec<PermRow>, 
     let mut saved = load_in(c);
     saved.insert(tool.into(), level);
     crate::metadata::put_setting(c, KEY, Some(&serde_json::to_string(&saved).map_err(err)?))?;
-    Ok(rows(&saved))
+    Ok(table_in(c))
 }
 
 #[tauri::command]
 pub fn agent_permissions(state: State<AppState>) -> Result<Vec<PermRow>, String> {
-    Ok(rows(&load(&state)))
+    state.with_db(|c| Ok(table_in(c)))
 }
 
 #[tauri::command]

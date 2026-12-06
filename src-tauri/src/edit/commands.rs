@@ -1,0 +1,175 @@
+//! 文献库的改动：条目、标签、集合、回收站的命令，和它们共用的「改完更新索引」「压进撤销那一摞」（⌘Z / ⌘⇧Z）。
+
+use rusqlite::Connection;
+use tauri::State;
+
+use crate::{AppState, enqueue_lookups, metadata, search};
+use crate::edit;
+
+/// 改完库之后更新搜索索引。索引是派生数据：失败只记日志（下次启动会检查重建），不让已经成功的修改报错。
+fn reindex(c: &Connection, refs: &[search::DocRef]) {
+    if let Err(e) = search::update(c, refs) {
+        eprintln!("更新搜索索引失败：{e}");
+    }
+}
+
+/// 执行一个会改库的操作，并按它返回的文档更新索引。
+pub(crate) fn mutate<T>(state: &AppState, f: impl FnOnce(&Connection) -> Result<(T, Vec<search::DocRef>), String>) -> Result<T, String> {
+    state.with_db(|c| {
+        let (out, refs) = f(c)?;
+        reindex(c, &refs);
+        Ok(out)
+    })
+}
+
+/// 文献库里能撤销的改动：记下改了什么，压进撤销的一摞（`edit::undo`），再更新索引。锁的先后：库 → 撤销记录
+pub(crate) fn undoable<T>(state: &AppState, label: &str, f: impl FnOnce(&Connection) -> Result<(T, Vec<search::DocRef>), String>) -> Result<T, String> {
+    state.with_db(|c| {
+        let ((out, refs), cs) = edit::undo::record(c, f)?;
+        if let Some(bytes) = cs {
+            state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?.push(label, bytes, refs.clone());
+        }
+        reindex(c, &refs);
+        Ok(out)
+    })
+}
+
+/// 压进撤销那一摞的一步：（号, changeset）
+pub(crate) type Kept = (String, Vec<u8>);
+
+/// 同上，交回压进去的那一步的号和 changeset（对话里改库，2.0.0 第 14 期：回答里那一行的「撤销」认它）；什么都没改是 None
+pub(crate) fn undoable_kept<T>(state: &AppState, label: &str, f: impl FnOnce(&Connection) -> Result<(T, Vec<search::DocRef>), String>) -> Result<(T, Option<Kept>), String> {
+    state.with_db(|c| {
+        let ((out, refs), cs) = edit::undo::record(c, f)?;
+        let kept = match cs {
+            Some(bytes) => Some((state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?.push(label, bytes.clone(), refs.clone()), bytes)),
+            None => None,
+        };
+        reindex(c, &refs);
+        Ok((out, kept))
+    })
+}
+
+/// 撤掉文献库里指定的一步（不必是上一步，2.0.0 第 14 期），照记下的文档更新索引
+pub(crate) fn revert_step(state: &AppState, id: &str, forward: &[u8], refs: Vec<search::DocRef>) -> Result<edit::undo::Reverted, String> {
+    state.with_db(|c| {
+        let mut h = state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?;
+        let r = edit::undo::revert(c, &mut h, id, forward, refs)?;
+        if let edit::undo::Reverted::Done(refs) = &r {
+            reindex(c, refs);
+        }
+        Ok(r)
+    })
+}
+
+/// ⌘Z / ⌘⇧Z：撤销、重做文献库的上一步，照它记下的文档更新索引
+pub(crate) fn step_back(state: &AppState, redo: bool) -> Result<edit::undo::Done, String> {
+    state.with_db(|c| {
+        let mut h = state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?;
+        let done = if redo { edit::undo::redo(c, &mut h)? } else { edit::undo::undo(c, &mut h)? };
+        reindex(c, &done.refs);
+        Ok(done)
+    })
+}
+
+#[tauri::command(async)]
+pub fn library_undo(state: State<AppState>) -> Result<edit::undo::Done, String> {
+    step_back(&state, false)
+}
+
+#[tauri::command(async)]
+pub fn library_redo(state: State<AppState>) -> Result<edit::undo::Done, String> {
+    step_back(&state, true)
+}
+
+#[tauri::command(async)]
+pub fn items_create(state: State<AppState>, item_type: String, collection_id: Option<i64>) -> Result<i64, String> {
+    undoable(&state, "新建条目", |c| edit::item_create(c, &item_type, collection_id).map(|id| (id, vec![search::DocRef::item(id)])))
+}
+
+#[tauri::command(async)]
+pub fn items_update(app: crate::AppHandle, state: State<AppState>, id: i64, patch: edit::ItemPatch) -> Result<(), String> {
+    // 站主在界面上改的：字段记 user（入库、补全不再换掉，`decisions/0070`）
+    undoable(&state, "改条目", |c| Ok(((), edit::item_update_by(c, id, &patch, &edit::By::user())?)))?;
+    // 填了 / 改了 DOI、ISBN（或 extra 里的「DOI: …」）：打开了自动补全就去查（标识没变的不会重复查）
+    let touched = patch.fields.iter().any(|(k, v)| ["DOI", "ISBN", "extra"].contains(&k.as_str()) && !v.trim().is_empty());
+    if touched && state.with_db(|c| Ok(metadata::auto_allowed(c)))? {
+        enqueue_lookups(&app, &[id], "edit");
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn items_set_field(state: State<AppState>, ids: Vec<i64>, field: String, value: String) -> Result<(), String> {
+    undoable(&state, "批量改", |c| Ok(((), edit::items_set_field_by(c, &ids, &field, &value, &edit::By::user())?)))
+}
+
+#[tauri::command(async)]
+pub fn items_merge(state: State<AppState>, master_id: i64, other_ids: Vec<i64>) -> Result<(), String> {
+    undoable(&state, "合并", |c| Ok(((), edit::items_merge(c, master_id, &other_ids)?)))
+}
+
+#[tauri::command(async)]
+pub fn tags_add(state: State<AppState>, targets: Vec<edit::Target>, name: String) -> Result<(), String> {
+    undoable(&state, "加标签", |c| Ok(((), edit::tags_add(c, &targets, &name)?)))
+}
+
+#[tauri::command(async)]
+pub fn tags_remove(state: State<AppState>, targets: Vec<edit::Target>, name: String) -> Result<(), String> {
+    undoable(&state, "去掉标签", |c| Ok(((), edit::tags_remove(c, &targets, &name)?)))
+}
+
+#[tauri::command(async)]
+pub fn tags_rename(state: State<AppState>, id: i64, name: String) -> Result<(), String> {
+    undoable(&state, "改标签名", |c| Ok(((), edit::tag_rename(c, id, &name)?)))
+}
+
+#[tauri::command(async)]
+pub fn tags_delete(state: State<AppState>, id: i64) -> Result<(), String> {
+    undoable(&state, "删标签", |c| Ok(((), edit::tag_delete(c, id)?)))
+}
+
+#[tauri::command(async)]
+pub fn collections_create(state: State<AppState>, name: String, parent_id: Option<i64>) -> Result<i64, String> {
+    undoable(&state, "新建集合", |c| Ok((edit::collection_create(c, &name, parent_id)?, vec![])))
+}
+
+#[tauri::command(async)]
+pub fn collections_rename(state: State<AppState>, id: i64, name: String) -> Result<(), String> {
+    undoable(&state, "改集合名", |c| Ok((edit::collection_rename(c, id, &name)?, vec![])))
+}
+
+#[tauri::command(async)]
+pub fn collections_move(state: State<AppState>, id: i64, parent_id: Option<i64>) -> Result<(), String> {
+    undoable(&state, "挪集合", |c| Ok((edit::collection_move(c, id, parent_id)?, vec![])))
+}
+
+#[tauri::command(async)]
+pub fn collections_add(state: State<AppState>, id: i64, targets: Vec<edit::Target>) -> Result<usize, String> {
+    undoable(&state, "放进集合", |c| Ok((edit::collection_add(c, id, &targets)?, vec![])))
+}
+
+#[tauri::command(async)]
+pub fn collections_remove(state: State<AppState>, id: i64, targets: Vec<edit::Target>) -> Result<usize, String> {
+    undoable(&state, "移出集合", |c| Ok((edit::collection_remove(c, id, &targets)?, vec![])))
+}
+
+#[tauri::command(async)]
+pub fn trash_move(state: State<AppState>, targets: Vec<edit::Target>) -> Result<(), String> {
+    undoable(&state, "移进回收站", |c| Ok(((), edit::trash(c, &targets)?)))
+}
+
+#[tauri::command(async)]
+pub fn trash_restore(state: State<AppState>, targets: Vec<edit::Target>) -> Result<(), String> {
+    undoable(&state, "拿回来", |c| Ok(((), edit::restore(c, &targets)?)))
+}
+
+#[tauri::command(async)]
+pub fn trash_delete(state: State<AppState>, targets: Vec<edit::Target>) -> Result<edit::DeleteReport, String> {
+    mutate(&state, |c| edit::delete_forever(c, &state.paths.backups, &state.paths.attachments, &targets))
+}
+
+#[tauri::command(async)]
+pub fn trash_empty(state: State<AppState>) -> Result<edit::DeleteReport, String> {
+    mutate(&state, |c| edit::empty_trash(c, &state.paths.backups, &state.paths.attachments))
+}

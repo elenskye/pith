@@ -99,7 +99,7 @@ fn real_intake_acceptance() {
     }
 
     // 「把这批补全」：只看提议，不写
-    match super::complete::plan(&state, &[]) {
+    match super::complete::plan(&state, &[], &|| false) {
         Ok(ps) => {
             println!("\n== library_complete 的提议 {} 项", ps.len());
             for p in ps {

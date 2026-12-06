@@ -194,7 +194,13 @@ fn write_node(n: &Node, out: &mut String) {
 }
 
 pub fn escape_attr(v: &str) -> String {
-    v.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    xml_chars(v).replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// 去掉 XML 1.0 不允许的字符（制表、换行、回车以外的控制字符，U+FFFE、U+FFFF）：网页、模型写来的字里夹着它们，生成的文件 Word 打不开
+fn xml_chars(v: &str) -> std::borrow::Cow<'_, str> {
+    let bad = |c: char| (c < '\u{20}' && !matches!(c, '\t' | '\n' | '\r')) || matches!(c, '\u{FFFE}' | '\u{FFFF}');
+    if v.chars().any(bad) { v.chars().filter(|c| !bad(*c)).collect::<String>().into() } else { v.into() }
 }
 
 /// 反转义 XML 文字或属性值（预定义实体与字符引用；认不出的实体原样保留）。
@@ -233,7 +239,7 @@ pub fn unescape(s: &str) -> String {
 }
 
 pub fn escape_text(v: &str) -> String {
-    v.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    xml_chars(v).replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 pub fn parse(src: &str) -> Result<XmlDoc> {
@@ -313,5 +319,18 @@ impl XmlDoc {
     /// 命名空间 URI 对应的前缀（找不到时返回 None）。
     pub fn prefix_of(&self, uri: &str) -> Option<String> {
         self.ns.iter().find(|(_, u)| u.as_str() == uri).map(|(p, _)| p.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_characters_xml_does_not_allow_are_dropped() {
+        assert_eq!(escape_text("a\u{1}b\u{8}\u{B}c\td\ne\u{FFFF}<"), "abc\td\ne&lt;");
+        assert_eq!(escape_attr("x\u{0}\"y"), "x&quot;y");
+        assert_eq!(escape_text("正常的字 & 符号"), "正常的字 &amp; 符号");
+        assert!(parse(&format!("<w:t>{}</w:t>", escape_text("坏\u{3}字"))).is_ok());
     }
 }

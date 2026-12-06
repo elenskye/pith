@@ -16,6 +16,7 @@ import { BgTaskCard } from "@/chat/cards/BgTaskCard";
 import { SidePanel } from "@/chat/SidePanel";
 import { UsageLine } from "@/chat/Usage";
 import { homePick, presetShown } from "@/chat/preset";
+import { isChangeCard } from "@/chat/change";
 import { ReportCard } from "@/chat/cards/ReportCard";
 import { ConceptPage, type ConceptAt } from "@/concept/ConceptPage";
 import { ConceptSidebar } from "@/concept/ConceptSidebar";
@@ -254,24 +255,27 @@ function ConvThread({ uid }: { uid: string }) {
             const prev = c.messages[k];
             const you = m.author !== "you" && !m.body.guest && prev?.author === "you" ? prev : null;
             const mark = c.summaries?.find((s) => s.upto === m.position);
+            // 点笔改字：技能对话里没有（改了走的是普通的一回），这一句后面得有回答
+            const next = m.author === "you" ? c.messages.slice(offset + i + 1).find((x) => !x.body.guest && x.author !== "task") : undefined;
+            const editable = !locked && !c.skill && !!next && next.author !== "you";
             return (
               <Fragment key={m.position}>
                 {m.author === "you" ? (
-                  <YouLine body={m.body} roles={rs} onEdit={locked ? undefined : (t) => void retry(m.position, t)} />
+                  <YouLine body={m.body} roles={rs} onEdit={editable ? (t) => void retry(m.position, t) : undefined} />
                 ) : m.author === "task" ? (
                   <BgTaskCard msg={m} conv={uid} />
                 ) : (
-                  <Reply msg={m} conv={uid} roles={rs} first={!c.skill && !m.body.guest && rest.slice(0, i).every((x) => x.body.guest)} retry={you ? { you, busy: locked, onRetry: (p) => void retry(p), onVariant: (p) => void variant(p) } : null} />
+                  <Reply msg={m} conv={uid} main={c.role} roles={rs} first={!c.skill && !m.body.guest && rest.slice(0, i).every((x) => x.body.guest)} retry={you ? { you, busy: locked, onRetry: (p) => void retry(p), onVariant: (p) => void variant(p) } : null} />
                 )}
                 {mark && <CompactMark mark={mark} />}
               </Fragment>
             );
           })}
-          {running && <LiveReply live={live ?? { run: "", author: c.role, steps: [], text: "", startedAt: "" }} roles={rs} onStop={stop} />}
+          {running && <LiveReply live={live ?? { run: "", author: c.role, steps: [], text: "", startedAt: "" }} main={c.role} roles={rs} onStop={stop} />}
         </div>
       </div>
       <div className="composer-wrap" ref={watchDock}>
-        {card && (card.kind === "change" ? <ChangePanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} /> : <AskPanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} />)}
+        {card && (isChangeCard(card) ? <ChangePanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} /> : <AskPanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} />)}
         {/* 正等着的卡替掉输入框；停住的卡（这一回不在跑了）下面照常有输入框：直接发新消息，旧卡收掉 */}
         {(!card || !running) && <Composer placeholder="接着问……" busy={busy || running || answering} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} project={project} current={uid} baseRole={c.role} />}
         <UsageLine conversation={uid} preset={{ ...shown, onPick: (id) => void setPreset(homePick(id, role?.model)), onReset: () => void setPreset(null) }} running={running} />

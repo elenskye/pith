@@ -25,7 +25,8 @@ use concept_engine::{graph, mathpix as text_mathpix, mock, render};
 use research_engine::model::ModelRef;
 use research_engine::ports::{Fetch, Model, Search};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, State};
+use crate::AppHandle;
+use tauri::{Emitter, Manager, State};
 
 use super::library::{self as shelf, Copying, DbShelf, MockWeb};
 use super::responses;
@@ -214,7 +215,7 @@ impl Drop for Busy<'_> {
     }
 }
 
-pub fn manage(app: &tauri::App) {
+pub fn manage(app: &crate::App) {
     app.manage(ConceptState::default());
 }
 
@@ -231,14 +232,14 @@ pub fn on_startup(c: &rusqlite::Connection) {
 }
 
 // ---------- 密钥 ----------
-// OpenAI、Mathpix 在 `concept::keys`；Anthropic、Tavily 和排版、调查共用（都经 `research::keys` 找）
+// OpenAI、Mathpix 在 `concept::keys`；Anthropic、Tavily 和排版、调查共用（都经 `gateway::keys` 取）
 
 fn has_key(state: &AppState, agent: &AgentState, research: &ResearchState, which: ApiKey) -> bool {
-    crate::research::keys::key_known(state, agent, research, which)
+    crate::gateway::keys::present_in(state, agent, research, which)
 }
 
 fn load_key(agent: &AgentState, research: &ResearchState, which: ApiKey) -> Result<String, String> {
-    crate::research::keys::key_load(which, agent, research)
+    crate::gateway::keys::load_from(agent, research, which)
 }
 
 fn missing_keys(state: &AppState, agent: &AgentState, research: &ResearchState, s: &Settings, with_web: bool) -> Vec<String> {
@@ -293,7 +294,7 @@ impl Search for NoSearch {
         TAVILY.into()
     }
     fn search(&self, _: &str, _: usize, _: &AtomicBool) -> Result<research_engine::ports::SearchReply, research_engine::ports::PortError> {
-        Err(research_engine::ports::PortError::new(research_engine::ports::ErrorKind::Fatal, "还没有填 Tavily 的密钥，上不了网。到「设置 › 密钥与费用」填写，或者在「设置 › 概念研究」打开专用搜索。"))
+        Err(research_engine::ports::PortError::new(research_engine::ports::ErrorKind::Fatal, "还没有填 Tavily 的密钥，上不了网。到「设置 › API 接口」填写，或者在「设置 › 旧流程」的概念研究里打开专用搜索。"))
     }
 }
 
@@ -1261,7 +1262,7 @@ fn run_create(state: &AppState, agent: &AgentState, research: &ResearchState, co
     let with_web = flow::active_steps(&sk, &probe).iter().any(|i| sk.steps[*i].kind == StepKind::Web);
     let missing = missing_keys(state, agent, research, &s, with_web);
     if !missing.is_empty() {
-        return Err(format!("还没有填 {} 的密钥。到「设置 › 密钥与费用」填写后再试。", missing.join("、")));
+        return Err(format!("还没有填 {} 的密钥。到「设置 › API 接口」填写后再试。", missing.join("、")));
     }
     let uid = match resume {
         Some(u) => u,

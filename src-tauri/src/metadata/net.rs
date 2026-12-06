@@ -1,8 +1,11 @@
 //! 联网查询（`decisions/0012`）：
 //! - DOI → `https://doi.org/<DOI>`，按内容协商要 CSL JSON（doi.org 转到 Crossref、DataCite 等登记机构）；
-//! - ISBN → Open Library 的 Books API。
+//! - ISBN → Open Library 的 Books API；
+//! - arXiv 号 → arXiv 的 Atom 接口；
+//! - 没有标识时按题名搜 Crossref（文献入库、补全：只发题名本身）。
 //!
-//! 只发 DOI / ISBN 本身。联系邮箱只放在发往 doi.org 的 User-Agent 里（Crossref 的「礼貌请求」），Open Library 不带。
+//! 发出去的只有这些标识和题名。联系邮箱（站主填了才有）只放在发往 doi.org、Crossref 的 User-Agent 里（「礼貌请求」），
+//! arXiv、Open Library 不带。
 //! 查到的记录换成 Zotero 字段名（DOI 的 CSL JSON 复用导入用的解析器）。网络不在这里重试以外的地方处理。
 
 use super::{Found, FoundCreator, Identifier};

@@ -299,11 +299,8 @@ fn show(root: &Path, path: &Path) -> Option<String> {
     if text.len() <= SHOW_MAX {
         return Some(text);
     }
-    let mut cut = SHOW_MAX;
-    while !text.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    Some(format!("{}\n（后面还有 {} KB 没显示；要看用 read_file）", &text[..cut], (text.len() - cut).div_ceil(1024)))
+    let kept = super::spill::head(&text, SHOW_MAX);
+    Some(format!("{kept}\n（后面还有 {} KB 没显示；要看用 read_file）", (text.len() - kept.len()).div_ceil(1024)))
 }
 
 const OUTSIDE: &str = "（这是一个指到项目外面的软链接，没读。）";

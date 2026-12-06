@@ -259,19 +259,11 @@ fn identity(home: &Path) -> Vec<String> {
     if sandbox::owner_git_config().is_some() || !file.is_file() {
         return Vec::new();
     }
+    let Some(path) = file.to_str() else { return Vec::new() };
     let mut out = Vec::new();
     for key in ["user.name", "user.email"] {
-        let value = std::process::Command::new("git")
-            .args(["config", "--file"])
-            .arg(&file)
-            .args(["--get", key])
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|v| !v.is_empty() && !v.contains('\n'));
+        // `--file` 只读这一份（不读系统、全局的）
+        let value = super::git::run(home, &["config", "--file", path, "--get", key], super::git::TIMEOUT).filter(|v| !v.is_empty() && !v.contains('\n'));
         if let Some(v) = value {
             out.extend(["-c".to_string(), format!("{key}={v}")]);
         }
@@ -370,7 +362,7 @@ fn shape(sh: &Shell, command: &str, cwd: &Path, ran: &Ran, note: &str) -> String
         }
     };
     let failed = ran.exit_code != Some(0);
-    let clean = spill::redact(&ran.output);
+    let clean = super::secrets::redact(&ran.output);
     let (body, _) = spill::shape(&sh.spill, "bash", &clean, failed);
     let place = if cwd == sh.files.root {
         String::new()
@@ -532,7 +524,7 @@ mod tests {
 
     #[test]
     fn plain_commits_work_and_other_git_writes_are_fenced() {
-        if !cfg!(target_os = "macos") || !crate::project::undo::available() {
+        if !cfg!(target_os = "macos") || !crate::project::undo::git_for_tests() {
             return;
         }
         let f = fix("sh5");
@@ -569,7 +561,7 @@ mod tests {
         let leaked: Vec<&str> = out
             .lines()
             .filter_map(|l| l.split_once('=').map(|(k, _)| k))
-            .filter(|k| *k != "PITH_SANDBOX" && !k.starts_with("GIT_CONFIG_KEY_") && sandbox::looks_secret(k))
+            .filter(|k| *k != "PITH_SANDBOX" && !k.starts_with("GIT_CONFIG_KEY_") && crate::project::secrets::name_is_secret(k))
             .collect();
         assert!(leaked.is_empty(), "像密钥的变量不进命令：{leaked:?}");
     }
@@ -658,7 +650,7 @@ mod tests {
     /// 审核 B1 第四条：仓库自己配的钩子（husky 的 `core.hooksPath`）提交时不跑；`--amen` 不算提交。B2：推送的地址被换掉
     #[test]
     fn commits_skip_the_repos_own_hooks_and_push_urls_go_nowhere() {
-        if !cfg!(target_os = "macos") || !crate::project::undo::available() {
+        if !cfg!(target_os = "macos") || !crate::project::undo::git_for_tests() {
             return;
         }
         let f = fix("sh6");
@@ -755,11 +747,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(sandbox_homes().join("p-sh7-other"));
     }
 
+    /// 规则 4：Coding CLI 起不了（按名字认，软链接到装 Claude Code 的地方也认），出了沙箱也一样；换个名字的普通脚本照样能跑
+    #[test]
+    fn coding_clis_cannot_start_even_outside() {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let f = fix("sh9");
+        let root = f.files.root.clone();
+        let script = |p: &Path, mark: &str| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, format!("#!/bin/sh\necho {mark}\n")).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        for name in ["claude", "codex", "gemini", "grok", "copilot", "opencode", "codex.js"] {
+            script(&root.join("bin").join(name), "cli-ran-5d1");
+        }
+        script(&root.join("bin/helper"), "helper-ran-5d1");
+        // Claude Code 自己装的样子：`claude` 是软链接，真身叫版本号
+        let installed = root.join("fakehome/.local/share/claude/versions/9.9.9");
+        script(&installed, "cli-ran-5d1");
+        std::os::unix::fs::symlink(&installed, root.join("bin/cc")).unwrap();
+        for (cmd, answer) in [("claude --version", NO), ("codex exec x", YES), ("gemini -p x", YES), ("grok", NO), ("copilot", NO), ("opencode", NO), ("codex.js", NO), ("cc --version", YES)] {
+            let (out, _) = run_counting(&f, &f.fences, "c9", &format!("PATH=\"$PWD/bin:$PATH\" {cmd}"), Some(answer), None);
+            let out = out.unwrap();
+            assert!(!out.contains("cli-ran-5d1"), "{cmd}（{answer}）：{out}");
+        }
+        let (out, _) = run_counting(&f, &f.fences, "c9", &format!("cat '{}'", installed.display()), Some(NO), None);
+        assert!(!out.unwrap().contains("cli-ran-5d1"), "装 Claude Code 的地方读不到");
+        let (out, asked) = run_counting(&f, &f.fences, "c9", "PATH=\"$PWD/bin:$PATH\" helper", Some(NO), None);
+        assert!(out.unwrap().contains("helper-ran-5d1") && asked == 0, "普通脚本照样能跑");
+    }
+
+    /// 开发、验收的跑法（`PITH_API_KEY_FILE`）：密钥文件读不到，经软链接也不行
+    #[test]
+    fn the_api_key_file_stays_unreadable() {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let f = fix("sh10");
+        let keys_dir = crate::db::tests::temp_dir("sh10-keys");
+        let keys = keys_dir.canonicalize().unwrap();
+        let key = keys.join("keys.txt");
+        std::fs::write(&key, "sk-ant-secret-5d1").unwrap();
+        let link = keys.join("via-link.txt");
+        std::os::unix::fs::symlink(&key, &link).unwrap();
+        let fake_dir = crate::db::tests::temp_dir("sh10-fakehome");
+        let mut fences = Fences::with_key_file(&f.data, &fake_dir.canonicalize().unwrap(), f.fences.home.clone(), Some(&link));
+        fences.writable.push(f.files.root.clone());
+        fences.readable.push(f.files.root.clone());
+        for p in [&key, &link] {
+            let (out, _) = run_counting(&f, &fences, "c10", &format!("cat '{}'", p.display()), Some(YES), None);
+            assert!(!out.unwrap().contains("5d1"), "{}", p.display());
+        }
+        std::fs::write(keys.join("other.txt"), "plain-5d1").unwrap();
+        let (out, _) = run_counting(&f, &fences, "c10", &format!("cat '{}'", keys.join("other.txt").display()), None, None);
+        assert!(out.unwrap().contains("plain-5d1"), "旁边别的文件照样读得到");
+    }
+
     /// 审核 A5、A6、A10：`echo` 出拒绝的字样不弹卡；根上的 `.git`、已经在的嵌套仓库锁着，命令新建的仓库放行；
     /// 站主这一回拒过的同一条命令不再弹卡
     #[test]
     fn card_triggers_nested_repos_and_refusals_are_remembered() {
-        if !cfg!(target_os = "macos") || !crate::project::undo::available() {
+        if !cfg!(target_os = "macos") || !crate::project::undo::git_for_tests() {
             return;
         }
         let f = fix("sh8");

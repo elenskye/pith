@@ -11,10 +11,10 @@ import { api, type AskAnswer, type ChangeAnswer, type IntakeRow } from "@/shared
 import { useNav } from "@/app/nav";
 import { ChangePanel } from "@/chat/ChangePanel";
 import { AskPanel } from "@/chat/AskPanel";
-import { MAX_UPLOAD, acceptName, dotOf, intakeText, markSeen, mergeOrder, needsPoll, nextTick, shownRows, walkEntries, type EntryLike, type LocalRow, type ShownRow } from "./intake";
+import { MAX_UPLOAD, acceptName, capRows, dotOf, intakeText, markSeen, mergeOrder, needsPoll, nextTick, shownRows, stuck, walkEntries, type EntryLike, type LocalRow, type ShownRow } from "./intake";
 
 let localSeq = 0;
-const localRow = (label: string, error: string): LocalRow => ({ uid: `local-${++localSeq}`, label, kind: "pdf", status: "failed", reason: null, error, itemId: null, title: null, updatedAt: new Date().toISOString(), nextTry: null, local: true });
+const localRow = (label: string, error: string): LocalRow => ({ uid: `local-${++localSeq}`, label, kind: "pdf", status: "failed", reason: null, error, note: null, itemId: null, title: null, updatedAt: new Date().toISOString(), nextTry: null, local: true });
 
 export type Intake = {
   shown: ShownRow[];
@@ -244,6 +244,8 @@ export function IntakeRows({ intake }: { intake: Intake }) {
   const nav = useNav();
   const [open, setOpen] = useState<string | null>(null);
   const shown = intake.shown;
+  // 一次进很多行：只露前几行，其余并成一行数字
+  const { rows, more } = capRows(shown);
   // 开着的那一行不再要你看了（别处答了、收起了）：卡收起
   useEffect(() => {
     if (open && !shown.some((r) => r.uid === open && r.status === "needs_you")) setOpen(null);
@@ -256,10 +258,11 @@ export function IntakeRows({ intake }: { intake: Intake }) {
   };
   return (
     <>
-      {shown.map((r) => {
-        const dot = dotOf(r.status);
-        const closable = r.status === "failed" || r.status === "needs_you";
-        const live = r.status === "failed" || r.status === "needs_you" || ((r.status === "skipped" || r.status === "done") && r.itemId !== null);
+      {rows.map((r) => {
+        const dot = stuck(r) ? "fail" : dotOf(r.status);
+        const closable = stuck(r) || r.status === "needs_you";
+        // 本机挡下的、带错跳过的点了也没有什么可做（不能重试）
+        const live = (r.status === "failed" && !r.local) || r.status === "needs_you" || ((r.status === "done" || (r.status === "skipped" && !stuck(r))) && r.itemId !== null);
         return (
           <IntakeLine key={r.uid} r={r} dot={dot} live={live} closable={closable} open={open === r.uid} onClick={() => click(r)} onDismiss={() => intake.dismiss(r)}>
             {open === r.uid && (
@@ -275,17 +278,30 @@ export function IntakeRows({ intake }: { intake: Intake }) {
           </IntakeLine>
         );
       })}
+      {more > 0 && (
+        <tr className="intake-row is-more">
+          <td colSpan={4} className="ti">
+            <div className="intake-line">
+              <i className="st-dot" aria-hidden="true" />
+              <b>＋{more}</b>
+            </div>
+          </td>
+        </tr>
+      )}
     </>
   );
 }
 
+/** 认、补、好了、要你看、出错、跳过 → 状态圆点 */
+const DOT: Record<string, string> = { read: "is-run", fill: "is-fill", done: "is-done", you: "is-you", fail: "is-fail", skip: "is-wait" };
+
 function IntakeLine({ r, dot, live, closable, open, onClick, onDismiss, children }: { r: ShownRow; dot: string; live: boolean; closable: boolean; open: boolean; onClick: () => void; onDismiss: () => void; children?: React.ReactNode }) {
   return (
     <>
-      <tr className={`intake-row is-${dot} ${r.fading ? "is-fading" : ""} ${live ? "is-live" : ""} ${open ? "is-open" : ""}`} title={r.status === "failed" ? (r.error ?? undefined) : undefined} onClick={live ? onClick : undefined}>
+      <tr className={`intake-row is-${dot} ${r.fading ? "is-fading" : ""} ${live ? "is-live" : ""} ${open ? "is-open" : ""}`} title={(stuck(r) ? r.error : r.note) ?? undefined} onClick={live ? onClick : undefined}>
         <td colSpan={4} className="ti">
           <div className="intake-line">
-            <i className="intake-dot" aria-hidden="true" />
+            <i className={`st-dot ${DOT[dot] ?? ""}`} aria-hidden="true" />
             <b className="truncate">{r.title || r.label}</b>
             {closable && (
               <button

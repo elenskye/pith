@@ -129,7 +129,7 @@ function PdfIndex() {
         )}
       </div>
       {st.files > 0 && (
-        <span className="kb-index-bar" aria-hidden="true">
+        <span className="prog-bar" aria-hidden="true">
           <i style={{ width: `${pct}%` }} className={running && cur ? "is-run" : ""} />
         </span>
       )}

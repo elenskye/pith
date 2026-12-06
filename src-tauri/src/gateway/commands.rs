@@ -8,7 +8,8 @@
 //! - 以前的「默认模型」（`model.prefs`）、「每个模型的思考」（`model.thinking`）、「刷新拿到的模型」（`model.discovered`）不再读，启动时 `presets::on_startup` 删掉。
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use crate::AppHandle;
+use tauri::State;
 
 use super::catalog::{self, ModelDef, Pick};
 use super::presets::{self, Preset, Setup, Slot};
@@ -71,6 +72,35 @@ pub fn http_model(app: &AppHandle, state: &AppState, pick: Pick) -> Result<Box<d
     };
     let vertex = vertex_config(state);
     Ok(Box::new(super::http::HttpModel::new(pick.model, credential, Some(&vertex)).map_err(|e| e.message)?))
+}
+
+/// 开发版、测试用模拟的模型，都能用；真接口看 [`ready`]
+pub fn usable(app: &AppHandle, state: &AppState, p: Provider) -> bool {
+    !crate::agent::use_real_model() || ready(app, state, p)
+}
+
+/// 这个预设的模型：真接口经 [`http_model`]；开发版、测试是照 `harness::brain` 演的模拟模型
+pub fn build(app: &AppHandle, state: &AppState, pick: Pick) -> Result<Box<dyn super::Model>, String> {
+    if !crate::agent::use_real_model() {
+        let mut m = super::mock::MockModel::with_brain(pick.model, crate::harness::brain::brain());
+        m.delay = if cfg!(test) { std::time::Duration::ZERO } else { std::time::Duration::from_millis(35) };
+        return Ok(Box::new(m));
+    }
+    http_model(app, state, pick)
+}
+
+/// 别处要用模型做一件小事（1.3.0 第 5 期：导入文献库时读 PDF 的第一页）：「导入文献库」那一格的预设、账本和月上限（和对话同一本账）
+pub fn default_model(app: &AppHandle) -> Result<(Box<dyn super::Model>, super::meter::Meter), String> {
+    use tauri::Manager;
+    let state: State<AppState> = app.state();
+    let main = pick(app, &state, Slot::Import);
+    if !usable(app, &state, main.model.provider) {
+        return Err(not_ready(main.model.provider));
+    }
+    let model = build(app, &state, main)?;
+    let mut meter = super::meter::Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::keys::settings(&state).prices);
+    meter.free = free(&state);
+    Ok((model, meter))
 }
 
 /// 接口没填密钥时的话
@@ -164,7 +194,6 @@ pub struct PresetView {
 pub struct SlotView {
     id: Slot,
     label: &'static str,
-    hint: &'static str,
     preset: String,
 }
 
@@ -218,7 +247,7 @@ pub fn status(app: &AppHandle, state: &AppState) -> ModelStatus {
         },
         models: s.defs.iter().map(|d| ModelView { id: d.id(), label: d.label().to_string(), def: d.clone(), ready: mock || ready_of(d.provider), presets: s.presets.iter().filter(|p| p.model == d.id()).map(|p| p.name.clone()).collect() }).collect(),
         presets: s.presets.iter().map(|p| preset_view(&s, p, mock || p.spec().is_some_and(|m| ready_of(m.provider)))).collect(),
-        slots: Slot::ALL.into_iter().map(|x| SlotView { id: x, label: x.label(), hint: x.hint(), preset: s.slots.get(&x).cloned().unwrap_or_default() }).collect(),
+        slots: Slot::ALL.into_iter().map(|x| SlotView { id: x, label: x.label(), preset: s.slots.get(&x).cloned().unwrap_or_default() }).collect(),
         cny_per_usd: s.cny_per_usd,
         budget_usd: crate::agent::budget(state),
         rounds: rounds(state),

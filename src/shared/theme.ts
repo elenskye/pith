@@ -15,9 +15,9 @@ export type Palette = "paper-sea" | "mist-ochre";
 export type ThemePref = "system" | "light" | "dark";
 export type Look = { palette: Palette; theme: ThemePref };
 
-export const PALETTES: { id: Palette; name: string; line: string }[] = [
-  { id: "paper-sea", name: "纸与海", line: "默认 · 暖白的纸、海蓝和品红" },
-  { id: "mist-ochre", name: "雾与赭", line: "冷雾灰的纸、赭石和靛蓝" },
+export const PALETTES: { id: Palette; name: string }[] = [
+  { id: "paper-sea", name: "纸与海" },
+  { id: "mist-ochre", name: "雾与赭" },
 ];
 
 const KEY = "pith.look";

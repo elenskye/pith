@@ -137,7 +137,8 @@ pub fn message(e: &Error) -> String {
     }
 }
 
-/// engine-web 的共用账本：正式版、开发版都是共用的那份；`cargo test` 放在数据目录里，不碰共用的（同 `pdf::ledger`）
+/// engine 的共用账本（engine-web、engine-pdf 的 Mathpix、交给 `engine` 命令的都是这一份）：正式版、开发版都是共用的那份
+/// （真花的钱各 App 合计）；`cargo test` 放在数据目录里，不碰共用的
 pub fn ledger(data_dir: &std::path::Path) -> Ledger {
     if cfg!(test) { Ledger::At(data_dir.join("engine-ledger")) } else { Ledger::Shared }
 }

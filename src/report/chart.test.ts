@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ReportFigure } from "@/shared/ipc";
-import { CHART_CSS, categories, chartRefs, chartSvg, fmt, niceTicks, refOf, resolvePalette, timeOf, wrap } from "./chart.ts";
+import { CHART_CSS, categories, chartRefs, chartSvg, fmt, niceTicks, numOf, refOf, resolvePalette, timeOf, wrap } from "./chart.ts";
 
 const line: ReportFigure = {
   id: "b6",
@@ -26,7 +26,7 @@ const compare: ReportFigure = {
   title: "中日口径对照",
   series: [
     { name: "中国", points: [{ x: "年龄段", y: "16–24 岁" }, { x: "在校生", y: "不算（2023 年 12 月起）", ref: "3" }, { x: "2024 年平均", y: 16.1, ref: "C1" }] },
-    { name: "日本", points: [{ x: "年龄段", y: "15–24 岁" }, { x: "在校生", text: "在找工作的算", ref: "5" }, { x: "2024 年平均", y: 4.0, ref: "6" }] },
+    { name: "日本", points: [{ x: "年龄段", y: "15–24 岁" }, { x: "在校生", y: "在找工作的算", ref: "5" }, { x: "2024 年平均", y: 4.0, ref: "6" }] },
   ],
 };
 
@@ -114,6 +114,16 @@ test("helpers: refs, numbers, ticks, wrapping", () => {
   assert.equal(refOf(""), null);
   assert.equal(fmt(12345.678), "12,345.68");
   assert.equal(fmt(-4), "−4");
+  // 很小的数不抹成 0：至少三位有效数字
+  assert.equal(fmt(1 / 300), "0.00333");
+  assert.equal(fmt(-0.0327332242), "−0.0327");
+  assert.equal(fmt(61.971831), "61.97");
+  assert.equal(fmt(0), "0");
+  // 写成字的数和 Rust 核数同一个规矩：百分号、千分位认，别的字不认
+  assert.equal(numOf({ x: "a", y: "21.3%" }), 21.3);
+  assert.equal(numOf({ x: "a", y: "1,234" }), 1234);
+  assert.equal(numOf({ x: "a", y: "−3.2" }), -3.2);
+  for (const y of ["16–24 岁", ",12", "12.", "约 3"]) assert.equal(numOf({ x: "a", y }), null, y);
   assert.deepEqual(niceTicks(0, 21.3), [0, 10, 20, 30]);
   assert.deepEqual(niceTicks(14.9, 21.3), [14, 16, 18, 20, 22]);
   const lines = wrap("不算在校生（2023 年 12 月起）", 60, 13);

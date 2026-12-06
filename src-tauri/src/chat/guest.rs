@@ -31,6 +31,15 @@ pub fn find(c: &Connection, wanted: &str, me: &str) -> Result<Role, String> {
     }
 }
 
+/// 这一回在答的角色：`@` 点名的（`author`），没点名的是对话的主角色；删了的照 Picky（`store::main_role`）。
+/// 能请的名单、请人时排除的、被请的看到的「谁请的」都认它
+pub fn asker(c: &Connection, conv_role: &str, author: &str) -> Result<Role, String> {
+    store::main_role(c, if author.is_empty() { conv_role } else { author })
+}
+
+/// 消息作者的名字：库里没有的（删了的自建角色）不冒充别人
+pub const GONE: &str = "（已删的角色）";
+
 /// 是请来说一条的那种消息
 pub fn is_guest(body: &Value) -> bool {
     body.get("guest").and_then(Value::as_bool).unwrap_or(false)
@@ -39,7 +48,7 @@ pub fn is_guest(body: &Value) -> bool {
 /// 这段对话到现在，写成给被请的看的文字：站主说的原话、各角色最后答的（编号照原来的 `[P123]`）
 pub fn context(c: &Connection, conv: &Conversation) -> Result<String, String> {
     let roles = store::roles_list(c)?;
-    let name_of = |uid: &str| roles.iter().find(|r| r.uid == uid).map(|r| r.name.clone()).unwrap_or_else(|| "Picky".into());
+    let name_of = |uid: &str| roles.iter().find(|r| r.uid == uid).map(|r| r.name.clone()).unwrap_or_else(|| GONE.into());
     let mut parts: Vec<String> = Vec::new();
     if let Some(s) = conv.summaries.last() {
         parts.push(format!("## 较早的对话（摘要）\n{}", s.block.trim()));

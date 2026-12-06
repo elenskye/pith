@@ -157,6 +157,41 @@ pub fn handles(text: &str) -> Vec<Handle> {
     out
 }
 
+/// 打头的编号：一行开头（前面只有空白，或「对照」两个字）的那一处里的编号。交回原文的工具把编号写在每段开头
+/// （`kb_search`、`kb_read`、`web_fetch`、`web_find`、读回的报告），夹在一行中间的是材料、网页、回答里本来就有的字
+pub fn leading(text: &str) -> Vec<Handle> {
+    let mut out = Vec::new();
+    for g in groups_full(text) {
+        let line = text[..g.start].rfind('\n').map_or(0, |i| i + 1);
+        let before = text[line..g.start].trim();
+        if before.is_empty() || before == "对照" {
+            for id in g.ids {
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 材料、网页正文里本来就有的编号写法换成全角（交给模型的原文里不被当成编号认）
+pub fn defang(text: &str) -> String {
+    let gs = groups_full(text);
+    if gs.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut last = 0;
+    for g in gs {
+        out.push_str(&text[last..g.start]);
+        out.push_str(&text[g.start..g.end].replacen('[', "［", 1).replacen('【', "〖", 1).replacen(']', "］", 1).replacen('】', "〗", 1));
+        last = g.end;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
 /// 只留认得的编号（压缩摘要核编号用，2.0.0 第 10 期）：一处里不认得的去掉，一个都不剩的那一处整个去掉。
 /// 留下的写成 `[P1, W2]`（范围拆成两头）
 pub fn retain(text: &str, keep: impl Fn(Handle) -> bool) -> String {
@@ -395,5 +430,15 @@ mod tests {
         let r = "航海条例 [P2685–P2690]，又见 [P10-12, W4]。";
         assert_eq!(handles(r), [P(2685), P(2690), P(10), P(12), W(4)]);
         assert_eq!(number(r, &[P(2685), P(2690), P(10), P(12), W(4)]), "航海条例 [1]–[2]，又见 [3]–[4][5]。");
+    }
+
+    #[test]
+    fn only_leading_handles_are_delivered_and_quoted_ones_are_defanged() {
+        let t = "\n[P1] 《国富论》 · 第 3 段\n正文里转述的 [W5]\n  对照 [P2, P3]：译文\n- [P9] 列表里的\n[W4] 那一段说 [P8]";
+        assert_eq!(leading(t), [P(1), P(2), P(3), W(4)]);
+        let d = defang("见 [W5] 和【P6】，[1] 不动");
+        assert_eq!(d, "见 ［W5］ 和〖P6〗，[1] 不动");
+        assert!(handles(&d).is_empty());
+        assert_eq!(defang("没有编号"), "没有编号");
     }
 }

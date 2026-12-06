@@ -76,7 +76,13 @@ pub fn revert(c: &Connection, h: &mut History, id: &str, forward: &[u8], refs: V
     if bytes.is_empty() {
         return Err("这一步没有记下改了什么，撤不回。".into());
     }
-    invert(&bytes).and_then(|inv| apply(c, &inv)).map_err(|_| REVERT_CHANGED.to_string())?;
+    if invert(&bytes).and_then(|inv| apply(c, &inv)).is_err() {
+        // 不在两摞里（⌘Z 撤过以后重做那一摞被清了、App 重开过）而正向的整步还放得上：现在就是撤过的样子
+        if at.is_none() && fits(c, &bytes) {
+            return Ok(Reverted::Already);
+        }
+        return Err(REVERT_CHANGED.to_string());
+    }
     let refs = match at {
         Some(i) => h.undo.remove(i).refs,
         None => refs,
@@ -142,6 +148,18 @@ fn apply_checked(c: &Connection, changeset: &[u8]) -> Result<(), String> {
             Err(e)
         }
     }
+}
+
+/// 这份 changeset 现在能不能整份放上（只试，不留下）
+fn fits(c: &Connection, changeset: &[u8]) -> bool {
+    if c.execute_batch("PRAGMA foreign_keys = OFF; BEGIN").is_err() {
+        let _ = c.execute_batch("PRAGMA foreign_keys = ON");
+        return false;
+    }
+    let mut input: &[u8] = changeset;
+    let ok = c.apply_strm(&mut input, None::<fn(&str) -> bool>, |_: ConflictType, _| ConflictAction::SQLITE_CHANGESET_ABORT).is_ok();
+    let _ = c.execute_batch("ROLLBACK; PRAGMA foreign_keys = ON");
+    ok
 }
 
 fn invert(changeset: &[u8]) -> Result<Vec<u8>, String> {
@@ -254,6 +272,28 @@ mod tests {
         assert_eq!(redo(&c, &mut h).unwrap().label, None);
         undo(&c, &mut h).unwrap();
         assert_eq!(n(&c, "SELECT count(*) FROM item_tags"), 2, "删标签撤回来，挂着的也回来");
+    }
+
+    /// ⌘Z 撤过、又改了别的（重做那一摞清了）：对话里那一行再撤，认作已经撤过，不报「之后又改过」
+    #[test]
+    fn reverting_a_step_already_undone_after_redo_was_cleared_is_already() {
+        let c = crate::db::tests::memory_db();
+        let mut h = History::default();
+        let a = edit::item_create(&c, "book", None).unwrap();
+        let b = edit::item_create(&c, "book", None).unwrap();
+        let ((), cs) = record(&c, |c| edit::tags_add(c, &[Target::item(a)], "就业").map(|_| ())).unwrap();
+        let forward = cs.unwrap();
+        let id = h.push("加标签", forward.clone(), vec![]);
+        undo(&c, &mut h).unwrap();
+        step(&c, &mut h, "改别的", |c| edit::items_set_field(c, &[b], "date", "1999").map(|_| ()));
+        assert_eq!(revert(&c, &mut h, &id, &forward, vec![]).unwrap(), Reverted::Already);
+        assert_eq!(n(&c, &format!("SELECT count(*) FROM item_tags WHERE item_id = {a}")), 0, "试放的不留下");
+        // 之后别处真改过同一行（不是撤过的样子）：照旧报冲突
+        let ((), cs) = record(&c, |c| edit::items_set_field(c, &[a], "date", "1776").map(|_| ())).unwrap();
+        let forward = cs.unwrap();
+        c.execute("UPDATE item_fields SET value = '1777' WHERE item_id = ?1 AND field = 'date'", [a]).unwrap();
+        h.clear();
+        assert_eq!(revert(&c, &mut h, "gone", &forward, vec![]).unwrap_err(), REVERT_CHANGED);
     }
 
     #[test]

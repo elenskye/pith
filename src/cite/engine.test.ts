@@ -2,7 +2,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { collapseNumbers, render, renderHtml } from "./engine.ts";
-import { htmlToRuns, runsSignature, runsToText } from "./runs.ts";
+import { htmlToRuns } from "./runs.ts";
+import { runsSignature, runsToText } from "./runs.test-helpers.ts";
 import { STYLES } from "./styles.ts";
 import { library, locales, styleSource, styleXml } from "./testing.ts";
 

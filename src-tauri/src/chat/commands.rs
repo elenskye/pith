@@ -1,7 +1,8 @@
 //! 对话、角色的 Tauri 命令（知识库的在 `crate::kb::commands`）。规则都在 `store`、`run` 里，这里只取连接、记时间。
 //! 1.1.0 起回答由 Agent 循环在后台给（`run`）：`chat_start` / `chat_send` 存下站主这一句就返回，界面轮询 `chat_live`。
 
-use tauri::{AppHandle, State};
+use crate::AppHandle;
+use tauri::State;
 
 use super::run::{self, LiveView, Runs};
 use super::store::{self, ConvSummary, Conversation, Role};
@@ -60,23 +61,15 @@ pub fn chat_retry(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid
     })?;
     // 先占位（和后台的活做完自己接的那一回抢同一个位置），占不到就不动这一句（2.0.0 第 13 期）
     let claim = runs.claim(&uid, &role)?;
-    run::undo_before_retry(&app, &uid, &replies);
     let field = |k: &str| you.body.get(k).and_then(|v| v.as_str()).map(str::to_string);
     let text = text.filter(|t| !t.trim().is_empty()).or_else(|| field("text")).unwrap_or_default();
-    let command = field("command");
-    let env = env_of(project);
-    let said = state.with_db(|c| {
-        let conv = store::get(c, &uid)?;
-        // 重答照原来那句点名的（`@` 以前的对话）
-        let refs: Vec<crate::chat::refs::Ref> = you.body.get("refs").and_then(|r| serde_json::from_value(r.clone()).ok()).unwrap_or_default();
-        let body = run::you_body_with(c, &state.paths.root, &conv, &text, &role, &today(), command.as_deref(), env.as_deref(), &refs)?;
-        let tx = Tx::begin(c)?;
-        store::add_variant(c, &uid, position, &text, &body, &now_iso())?;
-        // 做完了、卡还没存的后台的活（停在 ASK 卡上时做完的）：接在新的这一句后面，这一回看得到
-        super::tasks::post_ready(c, &uid, false, &now_iso())?;
-        tx.commit()
-    });
-    if let Err(e) = said {
+    // 重答照原来那句点名的（`@` 以前的对话）
+    let refs: Vec<crate::chat::refs::Ref> = you.body.get("refs").and_then(|r| serde_json::from_value(r.clone()).ok()).unwrap_or_default();
+    let ask = run::Retry { position, text, role, command: field("command"), env: env_of(project), refs };
+    // 新的一版先加成，再撤那一版改的文件（加不成文件不动）
+    if let Err(e) = run::retry_in(&*state, &state.paths.root, &uid, &ask, &today(), &now_iso(), || {
+        run::undo_before_retry(&app, &uid, &replies);
+    }) {
         runs.release(&uid, &claim);
         return Err(e);
     }
@@ -85,12 +78,14 @@ pub fn chat_retry(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid
     Ok(run::for_ui(conv, runs.running(&uid)))
 }
 
-/// 换着看重答过的几版：站主那一句的另一版（`position`）
+/// 换着看重答过的几版：站主那一句的另一版（`position`）。停住的 ASK 卡先收掉（照 `chat_retry`）：
+/// 卡等的那一批工具结果属于原来那一支，换过去再答就接到了别的支上
 #[tauri::command]
-pub fn chat_variant(state: State<AppState>, runs: State<Runs>, uid: String, position: i64) -> Result<Conversation, String> {
+pub fn chat_variant(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, position: i64) -> Result<Conversation, String> {
     if runs.running(&uid) {
         return Err("正在回答，等它答完再换着看。".into());
     }
+    run::retire(&app, &uid)?;
     state.with_db(|c| store::show_variant(c, &uid, position))?;
     let conv = state.with_db(|c| store::get(c, &uid))?;
     Ok(run::for_ui(conv, false))
@@ -102,20 +97,23 @@ pub fn chat_context(state: State<AppState>, uid: String) -> Result<Option<super:
     state.with_db(|c| store::get(c, &uid)).map(|conv| super::compact::measure(&conv))
 }
 
-/// 站主点「压缩」：较早的回合现在就换成摘要（留最后一回完整）。要调模型：在线程池里跑
+/// 站主点「压缩」：较早的回合现在就换成摘要（留最后一回完整）。要调模型：在线程池里跑。
+/// 和一回回答占同一个位置（压的时候发不了新的一句、不会两边各压一次），点停停得下来
 #[tauri::command(async)]
 pub fn chat_compact(app: AppHandle, uid: String) -> Result<Conversation, String> {
     use tauri::Manager;
     let runs: State<Runs> = app.state();
-    if runs.running(&uid) {
-        return Err("正在回答，等它答完再压缩。".into());
-    }
-    let (model, meter) = run::conv_model(&app, &uid)?;
     let state: State<AppState> = app.state();
-    let cancel = std::sync::atomic::AtomicBool::new(false);
-    let w = super::compact::Writer { model: model.as_ref(), meter: &meter, cancel: &cancel };
-    let _ = crate::engines::catalog();
-    if super::compact::compact(&*state, &uid, &w, 1, &super::evidence::app_reads)?.is_none() {
+    let role = state.with_db(|c| store::get(c, &uid))?.role;
+    let claim = runs.claim(&uid, &role).map_err(|_| "正在回答，等它答完再压缩。".to_string())?;
+    let done = (|| {
+        let (model, meter) = run::conv_model(&app, &uid)?;
+        let w = super::compact::Writer { model: model.as_ref(), meter: &meter, cancel: claim.cancel() };
+        let _ = crate::engines::catalog();
+        super::compact::compact(&*state, &uid, &w, 1, &super::evidence::app_reads)
+    })();
+    runs.release(&uid, &claim);
+    if done?.is_none() {
         return Err("没有可以压的回合。".into());
     }
     let conv = state.with_db(|c| store::get(c, &uid))?;
@@ -175,7 +173,7 @@ pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid:
     let claim = runs.claim(&uid, &role)?;
     let said = state.with_db(|c| {
         // 做完了、卡还没存的后台的活（停在 ASK 卡上时做完的）：先存卡（不另接），站主这一句排在后面，这一回看得到
-        super::tasks::post_ready(c, &uid, false, &now_iso())?;
+        super::tasks::post_ready(c, &uid, &now_iso())?;
         // 接着问时在输入框里勾的知识库（1.3.5 审查：以前勾了不生效）：换成这几个，这一回和以后都在它们里面找
         if let Some(kbs) = &kbs {
             store::set_kbs(c, &uid, kbs)?;
@@ -224,14 +222,14 @@ pub fn chat_skill_save(state: State<AppState>, runs: State<Runs>, uid: String, p
     state.with_db(|c| store::get(c, &uid)).map(|conv| run::for_ui(conv, runs.running(&uid)))
 }
 
-/// 输入框 / 里列的技能（2.0.0 第 5 期）：自带插件的、站主的、这个项目的
+/// 输入框 / 里列的技能（2.0.0 第 5 期）：自带插件的（关掉的插件的不列）、站主的、这个项目的
 #[tauri::command]
 pub fn chat_skills(state: State<AppState>, project: Option<String>) -> Result<Vec<crate::plugins::Skill>, String> {
     let p = match project.as_deref().filter(|p| !p.is_empty()) {
         Some(uid) => state.with_db(|c| crate::project::store::find(c, uid))?,
         None => None,
     };
-    Ok(run::skills_for(&state.paths.root, p.as_ref()))
+    Ok(run::skills_on(&state.paths.root, p.as_ref(), &crate::plugins::off(&state)))
 }
 
 /// 正在回答的那一回到哪了（没在回答是 null）

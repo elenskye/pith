@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type MetadataSettingsPatch } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
+import { Switch } from "@/shared/controls";
 import { useMetadata } from "./MetadataProvider";
 import "@/styles/st-word.css";
 
@@ -41,25 +42,14 @@ export function MetadataSettingsSection() {
         <div className="st-row">
           <span className="st-k">联网</span>
           <span className="st-v">
-            <label className="st-check">
-              <input
-                type="checkbox"
-                className="pith-check"
-                checked={s?.enabled === true}
-                onChange={(e) => void (e.target.checked && s?.enabled === null ? ensureConsent() : save({ enabled: e.target.checked }))}
-              />
-              {s?.enabled ? "开" : "关"}
-            </label>
+            <Switch on={s?.enabled === true} onChange={(v) => void (v && s?.enabled === null ? ensureConsent() : save({ enabled: v }))} />
           </span>
           <span />
         </div>
         <div className="st-row">
           <span className="st-k">自动查</span>
           <span className="st-v">
-            <label className="st-check">
-              <input type="checkbox" className="pith-check" checked={s?.auto ?? true} disabled={s?.enabled !== true} onChange={(e) => void save({ auto: e.target.checked })} />
-              {s?.auto ?? true ? "开" : "关"}
-            </label>
+            <Switch on={s?.auto ?? true} disabled={s?.enabled !== true} onChange={(v) => void save({ auto: v })} />
           </span>
           <span />
         </div>

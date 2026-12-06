@@ -55,10 +55,10 @@ fn line(p: &Passage, pairs: &[Passage]) -> String {
         "matter" => return String::new(),
         _ => retrieve::locator(p),
     };
-    let mut s = format!("[P{}] {head}\n{}", p.id, p.text);
+    let mut s = format!("[P{}] {head}\n{}", p.id, super::cite::defang(&p.text));
     if !pairs.is_empty() {
         let handles = pairs.iter().map(|q| format!("P{}", q.id)).collect::<Vec<_>>().join(", ");
-        s.push_str(&format!("\n  对照 [{handles}]：{}", pairs.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("\n")));
+        s.push_str(&format!("\n  对照 [{handles}]：{}", super::cite::defang(&pairs.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("\n"))));
     }
     s
 }

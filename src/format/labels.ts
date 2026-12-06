@@ -125,30 +125,11 @@ export const valueChoices = (target: string, prop: string): [string, string][] |
 
 export const CERTAINTY: Record<FormatCertainty, string> = { explicit: "明文", template: "只在模板", inferred: "推断", unspecified: "未规定" };
 
-export const CERTAINTY_HINT: Record<FormatCertainty, string> = {
-  explicit: "规范正文写明了",
-  template: "只在模板里出现，规范正文没写",
-  inferred: "文档没写，为了让别的要求能执行而补上的",
-  unspecified: "文档没有规定，保留原文档的样子",
-};
-
 export const HANDLING: Record<FormatHandling, string> = { auto: "自动", structure: "待做", check: "只检查", keep: "不动" };
-
-export const HANDLING_HINT: Record<FormatHandling, string> = {
-  auto: "排版程序直接设置",
-  structure: "要改内容或结构才能满足，程序还不会做",
-  check: "只检查、不改",
-  keep: "排版程序不碰",
-};
 
 export const HANDLING_ORDER: FormatHandling[] = ["auto", "structure", "check", "keep"];
 
 export const MODE: Record<FormatMode, string> = { brief: "结构和片段", full: "全文" };
-
-export const MODE_HINT: Record<FormatMode, string> = {
-  brief: "只发样式、标题、每段开头 30 字和表格概况，不发整篇正文",
-  full: "每段全文都发（含表格里的文字）",
-};
 
 export const CHECK_KIND: Record<FormatCheckKind, string> = {
   abstract_zh_chars: "中文摘要字数",

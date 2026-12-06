@@ -59,10 +59,6 @@ impl Dec {
         self.m == 0
     }
 
-    pub fn is_negative(&self) -> bool {
-        self.m < 0
-    }
-
     /// 去掉末尾的 0：`12.30` → `12.3`
     pub fn trimmed(mut self) -> Dec {
         while self.s > 0 && self.m % 10 == 0 {

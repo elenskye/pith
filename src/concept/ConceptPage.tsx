@@ -69,7 +69,7 @@ export function ConceptPage({ at, onAt, onSettings }: { at: ConceptAt; onAt: (at
       {body}
       {preparing && (
         <div className="fixed right-4 bottom-4 z-40 flex items-center gap-2 rounded-md border bg-card px-3 py-2 text-xs shadow">
-          <LoaderCircle size={13} className="animate-spin" />
+          <LoaderCircle size={13} className="st-spin" />
           估算…
         </div>
       )}
@@ -139,7 +139,7 @@ function BookHome({ uid, onUnit }: { uid: string; onUnit: (unit: number) => void
   const texts = useQuery({ queryKey: ["conceptTexts"], queryFn: api.conceptTextsList });
   const [reparsing, setReparsing] = useState(false);
   if (v.error) return <p className="selectable m-6 text-xs text-destructive">{String(v.error)}</p>;
-  if (!v.data) return <LoaderCircle size={16} className="m-6 animate-spin text-muted-foreground" />;
+  if (!v.data) return <LoaderCircle size={16} className="m-6 st-spin text-muted-foreground" />;
   const d = v.data;
   const chapters = d.units.filter((u) => u.body > 0);
   const orphans = (texts.data ?? []).filter((t) => t.uid !== uid && t.language !== d.summary.language && !t.originalUid && !t.translationUid);

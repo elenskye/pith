@@ -24,18 +24,21 @@ export function SkillCard({ skill, conv, position }: { skill: ChatSkillCard; con
     }
   };
   return (
-    <article className={`tint-card skill-card ${skill.saved ? "is-saved" : ""}`}>
-      <div className="skill-head">
-        <b className="skill-name num">/{skill.name}</b>
-        <span className="skill-path num">{skill.saved ?? skill.path}</span>
-        {skill.replaces && !skill.saved && <span className="mini-tag">换掉</span>}
+    <article className={`pith-deliver skill-card ${skill.saved ? "is-saved" : ""}`}>
+      <Agent id="skill" className="pith-agent skill-ic" />
+      <div>
+        <b className="pith-deliver-title skill-name num">
+          /{skill.name}
+          {skill.replaces && !skill.saved && <span className="mini-tag">换掉</span>}
+        </b>
+        <p className="pith-deliver-desc">{skill.description}</p>
+        <p className="pith-deliver-meta num">{skill.saved ?? skill.path}</p>
+        {open && (
+          <div className="skill-body">
+            <Markdown text={skill.body} />
+          </div>
+        )}
       </div>
-      <p className="skill-desc">{skill.description}</p>
-      {open && (
-        <div className="skill-body">
-          <Markdown text={skill.body} />
-        </div>
-      )}
       <div className="skill-acts">
         <button className="pith-link" onClick={() => setOpen((o) => !o)}>
           {open ? "收起" : "全文"}

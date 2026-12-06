@@ -745,3 +745,14 @@ fn live_presets() {
     println!("合计 ${total:.4}");
     assert!(failed.is_empty(), "这些没过：{failed:?}");
 }
+
+#[test]
+fn error_text_from_the_service_hides_keys_before_it_is_cut() {
+    let raw = "invalid key 'sk-ant-api03-abcdefghijklmnop1234' (header: Bearer\tsk-proj-abcdefghijklmnop5678) {\"api_key\": \"tvly-abcdefghijklmnop9012\"}";
+    let s = super::short(raw, 400);
+    for leaked in ["abcdefghijklmnop1234", "abcdefghijklmnop5678", "abcdefghijklmnop9012"] {
+        assert!(!s.contains(leaked), "{s}");
+    }
+    assert!(s.starts_with("invalid key") && !s.contains('\t'));
+    assert_eq!(super::short("a  b\n c", 2), "a …");
+}

@@ -60,8 +60,6 @@ pub struct Patch {
     /// 空字符串：清掉
     pub kind: Option<String>,
     pub kbs: Option<Vec<String>>,
-    /// 项目不再记预设（2.0.0 第 15 期，站主 12-05 定；`projects.preset` 列留着、不读不写）：给了就报错
-    pub preset: Option<String>,
     pub suggest_handoff: Option<bool>,
 }
 
@@ -126,9 +124,6 @@ pub fn insert(c: &Connection, p: &New, now: &str) -> Result<String, String> {
 }
 
 pub fn update(c: &Connection, uid: &str, p: &Patch, now: &str) -> Result<Project, String> {
-    if p.preset.is_some() {
-        return Err("项目不再记预设：在输入框下面换这段对话的，或者在角色里改。".into());
-    }
     let id = id_of(c, uid)?;
     // 几项一起改：有一项不对（比如类型写错）前面的也不留
     let tx = crate::common::Tx::begin(c)?;

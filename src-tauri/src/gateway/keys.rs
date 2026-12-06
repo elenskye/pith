@@ -5,7 +5,8 @@
 
 use std::sync::OnceLock;
 
-use tauri::{AppHandle, Manager};
+use crate::AppHandle;
+use tauri::Manager;
 
 use super::Provider;
 use crate::AppState;
@@ -69,13 +70,23 @@ pub fn secret<'a>(app: &'a AppHandle, which: ApiKey) -> &'a Secret {
 
 /// 填过没有（不读钥匙串）
 pub fn present(app: &AppHandle, which: ApiKey) -> bool {
-    let state: tauri::State<AppState> = app.state();
-    let saved = crate::agent::setting(&state, key_saved_setting(which)).as_deref() == Some("1");
-    secret(app, which).known_present(saved)
+    let (state, agent, research) = (app.state::<AppState>(), app.state::<AgentState>(), app.state::<ResearchState>());
+    present_in(&state, &agent, &research, which)
 }
 
 pub fn load(app: &AppHandle, which: ApiKey) -> Result<String, String> {
-    secret(app, which).load()?.ok_or_else(|| format!("还没有填 {} 的 API 密钥。到「设置 › API 接口」填写后再试。", which.label()))
+    load_from(&app.state::<AgentState>(), &app.state::<ResearchState>(), which)
+}
+
+/// 同 [`present`]，给手里只有这几份状态的（概念研究的命令和它的测试）：钥匙串里有、或设置里记着存过
+pub fn present_in(state: &AppState, agent: &AgentState, research: &ResearchState, which: ApiKey) -> bool {
+    let saved = crate::agent::setting(state, key_saved_setting(which)).as_deref() == Some("1");
+    secret_of(which, agent, research).known_present(saved)
+}
+
+/// 同 [`load`]
+pub fn load_from(agent: &AgentState, research: &ResearchState, which: ApiKey) -> Result<String, String> {
+    secret_of(which, agent, research).load()?.ok_or_else(|| format!("还没有填 {} 的 API 密钥。到「设置 › API 接口」填写后再试。", which.label()))
 }
 
 pub fn save(app: &AppHandle, which: ApiKey, key: &str) -> Result<(), String> {

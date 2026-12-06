@@ -74,8 +74,48 @@ pub(crate) fn rich_library(name: &str) -> Lib {
     crate::kb::folders::remember(&c, &dir.to_string_lossy(), &kb, "2026-11-30T11:00:00.000Z").unwrap();
     // 2.0.0 第 2 期：项目、挂的文件夹、第一段对话属于它
     crate::project::tests::sample(&c);
+    // 2.0.0 第 10–17 期
+    later_sample(&c, &paths, &dir, id);
     crate::search::rebuild(&c).unwrap();
     Lib { _dir: dir, paths, c }
+}
+
+/// 2.0.0 第 10–17 期的表：一段对话（读过一段、回答里引过，进证据账；站主那一句重答过、两版；压过一次），
+/// 这段对话写的两版报告（第 2 版连着回答），一条提示词，一个盯着的文件夹，一本书几个字段的来源
+fn later_sample(c: &Connection, paths: &DataPaths, dir: &Path, item: i64) {
+    use crate::chat::{run, store as chats};
+    use crate::gateway::{Message, Part, Role as Who};
+    use serde_json::json;
+    const NOW: &str = "2026-12-05T10:00:00.000Z";
+    const LATER: &str = "2026-12-05T11:00:00.000Z";
+    let kb: String = one(c, "SELECT uid FROM knowledge_bases ORDER BY id LIMIT 1");
+    let p: i64 = one(c, "SELECT MIN(id) FROM passages");
+    let conv = chats::create(c, "分工和市场", "pith", std::slice::from_ref(&kb), None, None, NOW).unwrap();
+    let asked = chats::add_message_id(c, &conv, "you", &json!({ "text": "分工和市场", "sent": "分工和市场" }), NOW).unwrap();
+    let reply = |text: &str| {
+        let turns = vec![
+            Message { role: Who::Assistant, parts: vec![Part::ToolCall { call_id: "k".into(), name: "kb_search".into(), input: json!({ "query": "分工" }), signature: None }] },
+            Message { role: Who::User, parts: vec![Part::ToolResult { call_id: "k".into(), output: format!("[P{p}] 第一段，讲熟练。"), is_error: false, images: vec![] }] },
+            Message { role: Who::Assistant, parts: vec![Part::Text { text: format!("{text} [P{p}]") }] },
+        ];
+        json!({ "paragraphs": [format!("{text} [P{p}]")], "transcript": turns })
+    };
+    run::save_reply(c, &conv, "pith", None, &reply("熟练靠分工。"), NOW).unwrap();
+    let position: i64 = one(c, &format!("SELECT position FROM messages WHERE id = {asked}"));
+    let again = chats::add_variant(c, &conv, position, "分工和市场的关系", &json!({ "text": "分工和市场的关系", "sent": "分工和市场的关系" }), LATER).unwrap();
+    let answered = run::save_reply(c, &conv, "pith", None, &reply("分工受市场范围限制。"), LATER).unwrap();
+    chats::summary_add(c, &conv, again, &json!({ "text": "问过分工和市场。", "block": "（前情）问过分工和市场。", "handles": [format!("P{p}")] }), 1200, 300, 0.002, "claude-haiku-5-5", LATER).unwrap();
+    let doc = |title: &str, short: &str| -> crate::report::Doc { serde_json::from_value(json!({ "title": title, "short": short, "blocks": [{ "type": "heading", "text": "结论" }, { "type": "para", "text": short }] })).unwrap() };
+    let report = crate::report::store::create(c, Some(&conv), &doc("分工", "熟练靠分工。"), &[], NOW).unwrap();
+    let v = crate::report::store::add_version(c, &report, &doc("分工和市场", "分工受市场范围限制。"), &[], LATER).unwrap();
+    crate::report::store::link_message(c, &report, v, answered).unwrap();
+    crate::prompts::save(c, "精读", "逐段读，标出论证和例子。", NOW).unwrap();
+    let watched = dir.join("watched");
+    std::fs::create_dir_all(&watched).unwrap();
+    crate::import::watch::add(c, &watched.to_string_lossy(), &dir.join("home"), &paths.root, NOW).unwrap();
+    for (field, by) in [("title", edit::By::user()), ("date", edit::By::of(edit::By::LOOKUP, Some("openlibrary"))), (edit::CREATORS, edit::By::of(edit::By::IMPORT, None))] {
+        edit::set_source(c, item, field, &by, true, NOW).unwrap();
+    }
 }
 
 fn digests(t: &BTreeMap<String, Table>) -> BTreeMap<String, Digest> {
@@ -167,6 +207,19 @@ fn exercise(c: &Connection) {
 }
 
 // ---------------- 导出 ----------------
+
+/// 合成库里每张表都有数据（升级测试、导出恢复才有东西可比；新表空着就是空对空）
+#[test]
+fn the_sample_fills_the_newer_tables() {
+    let lib = rich_library("tr-sample-rows");
+    for t in ["chat_evidence", "chat_summaries", "chat_tasks", "reports", "report_versions", "prompts", "library_watch", "field_sources"] {
+        assert!(one::<i64>(&lib.c, &format!("SELECT COUNT(*) FROM {t}")) > 0, "{t} 是空的");
+    }
+    assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM messages WHERE variant > 1 AND parent_id IS NOT NULL") > 0, "重答过的两版");
+    assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM conversations WHERE leaf_id IS NOT NULL") > 0);
+    assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM report_versions WHERE message_id IS NOT NULL") > 0, "报告的一版连着回答");
+    assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM chat_evidence WHERE cited = 1") > 0, "回答里引过");
+}
 
 #[test]
 fn export_writes_folder_and_passes_self_check() {
@@ -466,19 +519,24 @@ fn frozen_fixtures_upgrade_to_latest() {
 #[ignore]
 fn freeze_fixture() {
     let lib = rich_library("tr-freeze");
-    let path = fixtures_dir().join(format!("library-v{}.json", db::latest()));
+    // 加 migration 的那一轮忘了先冻的：`PITH_FREEZE_SCHEMA=<版本>` 把合成库投影到那一版再冻
+    let v = std::env::var("PITH_FREEZE_SCHEMA").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(db::latest() as usize);
+    let path = fixtures_dir().join(format!("library-v{v}.json"));
     assert!(!path.exists(), "{} 已存在：用过的样本库不改", path.display());
+    let (at, _) = project(&dump(&lib.c).unwrap(), v);
     let out = lib._dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
-    let r = export(&snapshot(&lib.c).unwrap(), &lib.paths.attachments, &out, env!("CARGO_PKG_VERSION")).unwrap();
+    let r = export(&snapshot(&at).unwrap(), &lib.paths.attachments, &out, env!("CARGO_PKG_VERSION")).unwrap();
     // 临时目录的路径换成固定的占位（不把本机路径写进仓库），摘要随之重算
+    // （真身、写法两种都换：macOS 的临时目录真身在 /private 下面）
     let base = lib._dir.to_string_lossy().into_owned();
-    let text = std::fs::read_to_string(Path::new(&r.path).join(JSON_NAME)).unwrap().replace(&base, "/fixture");
+    let real = lib._dir.canonicalize().unwrap().to_string_lossy().into_owned();
+    let text = std::fs::read_to_string(Path::new(&r.path).join(JSON_NAME)).unwrap().replace(&real, "/fixture").replace(&base, "/fixture");
     let dir = temp_dir("tr-freeze-check");
     std::fs::write(dir.join(JSON_NAME), &text).unwrap();
     let env = read_envelope(&dir).unwrap();
     let mut c = Connection::open_in_memory().unwrap();
-    db::upgrade(&mut c, db::MIGRATIONS, None).unwrap();
+    db::upgrade(&mut c, &db::MIGRATIONS[..v], None).unwrap();
     let written = load(&mut c, &env.tables, true).unwrap();
     // 保持一行一条记录的排版：只替换 digests 那一行
     let line = format!("\"digests\": {},", serde_json::to_string(&digests(&written)).unwrap());

@@ -140,7 +140,7 @@ pub fn project_folder_set(state: State<AppState>, uid: String, path: String, wri
 
 /// 交接单的文件夹、交回的文件在访达里显示（只认这个项目的文件夹里的）
 #[tauri::command]
-pub fn project_reveal(app: tauri::AppHandle, state: State<AppState>, uid: String, path: String) -> Result<(), String> {
+pub fn project_reveal(app: crate::AppHandle, state: State<AppState>, uid: String, path: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let p = state.with_db(|c| store::get(c, &uid))?;
     let real = super::read::Files::of(&p)?.resolve(&path)?;
@@ -157,7 +157,7 @@ pub fn project_inbox(state: State<AppState>, uid: String) -> Result<usize, Strin
 /// 回答下面的「撤销这一回」（2.0.0 第 6 期）：`position` 是那条回答在对话里的位置。后来又改过的先交回来问站主，`force` 才照样撤销
 #[tauri::command]
 pub fn project_undo(
-    app: tauri::AppHandle,
+    app: crate::AppHandle,
     state: State<AppState>,
     conversation: String,
     position: i64,

@@ -49,6 +49,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
+pub(crate) use edit::commands::{mutate, revert_step, undoable, undoable_kept};
+
+/// 后端用的运行时：App 里是 Wry；测试里是 Tauri 的模拟运行时（真实验收的驱动经它走真的命令函数，`chat::acceptance_app`）
+#[cfg(not(test))]
+pub(crate) type Rt = tauri::Wry;
+#[cfg(test)]
+pub(crate) type Rt = tauri::test::MockRuntime;
+pub(crate) type App = tauri::App<Rt>;
+pub(crate) type AppHandle = tauri::AppHandle<Rt>;
+pub(crate) type Webview = tauri::Webview<Rt>;
+pub(crate) type WebviewWindow = tauri::WebviewWindow<Rt>;
+
 pub struct AppState {
     paths: DataPaths,
     /// 主库；打不开 / 升级失败时是原因（界面显示它，而不是崩溃；这时仍可从备份恢复）
@@ -179,6 +191,11 @@ impl AppState {
             }
         };
         let live = guard.as_ref().map_err(|e| e.clone())?;
+        // 文献入库：下一次写库前再备一份；盯着的文件夹从现在起算（队列不导出，不然恢复前就在的全收一遍）
+        self.intake.reset();
+        if let Err(e) = import::watch::on_restore(live, &text::now_iso()) {
+            eprintln!("盯着的文件夹没改成：{e}");
+        }
         if let Err(e) = backup::prune_safety(&p.backups, backup::KEEP_SAFETY) {
             eprintln!("清理旧备份失败：{e}");
         }
@@ -217,7 +234,7 @@ impl metadata::Db for WorkerDb<'_> {
 }
 
 /// 放进联网补全队列；队列空闲时起一个后台线程查（一次一条，查的时候不占数据库锁）。
-pub(crate) fn enqueue_lookups(app: &tauri::AppHandle, items: &[i64], trigger: &str) {
+pub(crate) fn enqueue_lookups(app: &AppHandle, items: &[i64], trigger: &str) {
     let state = app.state::<AppState>();
     if state.lookups.push(items, trigger) {
         let app = app.clone();
@@ -232,7 +249,7 @@ pub(crate) fn enqueue_lookups(app: &tauri::AppHandle, items: &[i64], trigger: &s
 }
 
 /// 导入完成后：打开了自动补全就把这次导入的文献排进队列
-fn lookups_after_import(app: &tauri::AppHandle, state: &AppState, run_id: i64) {
+pub(crate) fn lookups_after_import(app: &AppHandle, state: &AppState, run_id: i64) {
     let items = state.with_db(|c| if metadata::auto_allowed(c) { metadata::run_items(c, run_id) } else { Ok(Vec::new()) });
     match items {
         Ok(items) => enqueue_lookups(app, &items, "import"),
@@ -254,7 +271,7 @@ struct AppInfo {
 // 数据库命令一律 `async`（在线程池里跑）：导入要几秒，期间界面的其他请求排队等锁，不卡主线程。
 
 #[tauri::command(async)]
-fn app_info(app: tauri::AppHandle, state: State<AppState>) -> AppInfo {
+fn app_info(app: AppHandle, state: State<AppState>) -> AppInfo {
     AppInfo {
         app_version: app.package_info().version.to_string(),
         is_dev: paths::is_dev(),
@@ -266,7 +283,7 @@ fn app_info(app: tauri::AppHandle, state: State<AppState>) -> AppInfo {
 }
 
 #[tauri::command]
-fn app_reveal_data_dir(app: tauri::AppHandle, state: State<AppState>) -> Result<(), String> {
+fn app_reveal_data_dir(app: AppHandle, state: State<AppState>) -> Result<(), String> {
     app.opener().open_path(state.paths.root.display().to_string(), None::<&str>).map_err(|e| format!("无法打开数据目录：{e}"))
 }
 
@@ -285,109 +302,6 @@ fn tags_list(state: State<AppState>) -> Result<Vec<library::TagCount>, String> {
     state.with_db(|c| library::tags_list(c))
 }
 
-/// 改完库之后更新搜索索引。索引是派生数据：失败只记日志（下次启动会检查重建），不让已经成功的修改报错。
-fn reindex(c: &Connection, refs: &[search::DocRef]) {
-    if let Err(e) = search::update(c, refs) {
-        eprintln!("更新搜索索引失败：{e}");
-    }
-}
-
-/// 执行一个会改库的操作，并按它返回的文档更新索引。
-fn mutate<T>(state: &AppState, f: impl FnOnce(&Connection) -> Result<(T, Vec<search::DocRef>), String>) -> Result<T, String> {
-    state.with_db(|c| {
-        let (out, refs) = f(c)?;
-        reindex(c, &refs);
-        Ok(out)
-    })
-}
-
-/// 文献库里能撤销的改动：记下改了什么，压进撤销的一摞（`edit::undo`），再更新索引。锁的先后：库 → 撤销记录
-fn undoable<T>(state: &AppState, label: &str, f: impl FnOnce(&Connection) -> Result<(T, Vec<search::DocRef>), String>) -> Result<T, String> {
-    state.with_db(|c| {
-        let ((out, refs), cs) = edit::undo::record(c, f)?;
-        if let Some(bytes) = cs {
-            state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?.push(label, bytes, refs.clone());
-        }
-        reindex(c, &refs);
-        Ok(out)
-    })
-}
-
-/// 压进撤销那一摞的一步：（号, changeset）
-pub(crate) type Kept = (String, Vec<u8>);
-
-/// 同上，交回压进去的那一步的号和 changeset（对话里改库，2.0.0 第 14 期：回答里那一行的「撤销」认它）；什么都没改是 None
-pub(crate) fn undoable_kept<T>(state: &AppState, label: &str, f: impl FnOnce(&Connection) -> Result<(T, Vec<search::DocRef>), String>) -> Result<(T, Option<Kept>), String> {
-    state.with_db(|c| {
-        let ((out, refs), cs) = edit::undo::record(c, f)?;
-        let kept = match cs {
-            Some(bytes) => Some((state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?.push(label, bytes.clone(), refs.clone()), bytes)),
-            None => None,
-        };
-        reindex(c, &refs);
-        Ok((out, kept))
-    })
-}
-
-/// 撤掉文献库里指定的一步（不必是上一步，2.0.0 第 14 期），照记下的文档更新索引
-pub(crate) fn revert_step(state: &AppState, id: &str, forward: &[u8], refs: Vec<search::DocRef>) -> Result<edit::undo::Reverted, String> {
-    state.with_db(|c| {
-        let mut h = state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?;
-        let r = edit::undo::revert(c, &mut h, id, forward, refs)?;
-        if let edit::undo::Reverted::Done(refs) = &r {
-            reindex(c, refs);
-        }
-        Ok(r)
-    })
-}
-
-/// ⌘Z / ⌘⇧Z：撤销、重做文献库的上一步，照它记下的文档更新索引
-fn step_back(state: &AppState, redo: bool) -> Result<edit::undo::Done, String> {
-    state.with_db(|c| {
-        let mut h = state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?;
-        let done = if redo { edit::undo::redo(c, &mut h)? } else { edit::undo::undo(c, &mut h)? };
-        reindex(c, &done.refs);
-        Ok(done)
-    })
-}
-
-#[tauri::command(async)]
-fn library_undo(state: State<AppState>) -> Result<edit::undo::Done, String> {
-    step_back(&state, false)
-}
-
-#[tauri::command(async)]
-fn library_redo(state: State<AppState>) -> Result<edit::undo::Done, String> {
-    step_back(&state, true)
-}
-
-#[tauri::command(async)]
-fn items_create(state: State<AppState>, item_type: String, collection_id: Option<i64>) -> Result<i64, String> {
-    undoable(&state, "新建条目", |c| edit::item_create(c, &item_type, collection_id).map(|id| (id, vec![search::DocRef::item(id)])))
-}
-
-#[tauri::command(async)]
-fn items_update(app: tauri::AppHandle, state: State<AppState>, id: i64, patch: edit::ItemPatch) -> Result<(), String> {
-    // 站主在界面上改的：字段记 user（入库、补全不再换掉，`decisions/0070`）
-    undoable(&state, "改条目", |c| Ok(((), edit::item_update_by(c, id, &patch, &edit::By::user())?)))?;
-    // 填了 / 改了 DOI、ISBN（或 extra 里的「DOI: …」）：打开了自动补全就去查（标识没变的不会重复查）
-    let touched = patch.fields.iter().any(|(k, v)| ["DOI", "ISBN", "extra"].contains(&k.as_str()) && !v.trim().is_empty());
-    if touched && state.with_db(|c| Ok(metadata::auto_allowed(c)))? {
-        enqueue_lookups(&app, &[id], "edit");
-    }
-    Ok(())
-}
-
-#[tauri::command(async)]
-fn items_set_field(state: State<AppState>, ids: Vec<i64>, field: String, value: String) -> Result<(), String> {
-    undoable(&state, "批量改", |c| Ok(((), edit::items_set_field_by(c, &ids, &field, &value, &edit::By::user())?)))
-}
-
-#[tauri::command(async)]
-fn items_merge(state: State<AppState>, master_id: i64, other_ids: Vec<i64>) -> Result<(), String> {
-    undoable(&state, "合并", |c| Ok(((), edit::items_merge(c, master_id, &other_ids)?)))
-}
-
 #[tauri::command(async)]
 fn duplicates_dismiss(state: State<AppState>, ids: Vec<i64>) -> Result<(), String> {
     state.with_db(|c| dedup::dismiss(c, &ids))
@@ -401,167 +315,6 @@ fn attachments_add(state: State<AppState>, item_id: Option<i64>, path: String) -
 #[tauri::command(async)]
 fn attachments_rename(state: State<AppState>, id: i64, title: String) -> Result<(), String> {
     undoable(&state, "改附件名", |c| Ok(((), edit::attachment_rename(c, id, &title)?)))
-}
-
-#[tauri::command(async)]
-fn tags_add(state: State<AppState>, targets: Vec<edit::Target>, name: String) -> Result<(), String> {
-    undoable(&state, "加标签", |c| Ok(((), edit::tags_add(c, &targets, &name)?)))
-}
-
-#[tauri::command(async)]
-fn tags_remove(state: State<AppState>, targets: Vec<edit::Target>, name: String) -> Result<(), String> {
-    undoable(&state, "去掉标签", |c| Ok(((), edit::tags_remove(c, &targets, &name)?)))
-}
-
-#[tauri::command(async)]
-fn tags_rename(state: State<AppState>, id: i64, name: String) -> Result<(), String> {
-    undoable(&state, "改标签名", |c| Ok(((), edit::tag_rename(c, id, &name)?)))
-}
-
-#[tauri::command(async)]
-fn tags_delete(state: State<AppState>, id: i64) -> Result<(), String> {
-    undoable(&state, "删标签", |c| Ok(((), edit::tag_delete(c, id)?)))
-}
-
-#[tauri::command(async)]
-fn collections_create(state: State<AppState>, name: String, parent_id: Option<i64>) -> Result<i64, String> {
-    undoable(&state, "新建集合", |c| Ok((edit::collection_create(c, &name, parent_id)?, vec![])))
-}
-
-#[tauri::command(async)]
-fn collections_rename(state: State<AppState>, id: i64, name: String) -> Result<(), String> {
-    undoable(&state, "改集合名", |c| Ok((edit::collection_rename(c, id, &name)?, vec![])))
-}
-
-#[tauri::command(async)]
-fn collections_move(state: State<AppState>, id: i64, parent_id: Option<i64>) -> Result<(), String> {
-    undoable(&state, "挪集合", |c| Ok((edit::collection_move(c, id, parent_id)?, vec![])))
-}
-
-#[tauri::command(async)]
-fn collections_add(state: State<AppState>, id: i64, targets: Vec<edit::Target>) -> Result<usize, String> {
-    undoable(&state, "放进集合", |c| Ok((edit::collection_add(c, id, &targets)?, vec![])))
-}
-
-#[tauri::command(async)]
-fn collections_remove(state: State<AppState>, id: i64, targets: Vec<edit::Target>) -> Result<usize, String> {
-    undoable(&state, "移出集合", |c| Ok((edit::collection_remove(c, id, &targets)?, vec![])))
-}
-
-#[tauri::command(async)]
-fn trash_move(state: State<AppState>, targets: Vec<edit::Target>) -> Result<(), String> {
-    undoable(&state, "移进回收站", |c| Ok(((), edit::trash(c, &targets)?)))
-}
-
-#[tauri::command(async)]
-fn trash_restore(state: State<AppState>, targets: Vec<edit::Target>) -> Result<(), String> {
-    undoable(&state, "拿回来", |c| Ok(((), edit::restore(c, &targets)?)))
-}
-
-#[tauri::command(async)]
-fn trash_delete(state: State<AppState>, targets: Vec<edit::Target>) -> Result<edit::DeleteReport, String> {
-    mutate(&state, |c| edit::delete_forever(c, &state.paths.backups, &state.paths.attachments, &targets))
-}
-
-#[tauri::command(async)]
-fn trash_empty(state: State<AppState>) -> Result<edit::DeleteReport, String> {
-    mutate(&state, |c| edit::empty_trash(c, &state.paths.backups, &state.paths.attachments))
-}
-
-#[tauri::command(async)]
-fn metadata_settings_get(state: State<AppState>) -> Result<metadata::Settings, String> {
-    state.with_db(|c| metadata::settings_get(c))
-}
-
-#[tauri::command(async)]
-fn metadata_settings_set(state: State<AppState>, patch: metadata::SettingsPatch) -> Result<metadata::Settings, String> {
-    state.with_db(|c| metadata::settings_set(c, &patch))
-}
-
-#[tauri::command(async)]
-fn metadata_status(state: State<AppState>) -> metadata::Progress {
-    state.lookups.status()
-}
-
-#[tauri::command(async)]
-fn metadata_cancel(state: State<AppState>) {
-    state.lookups.cancel();
-}
-
-/// 手动联网补全（单条或批量）：放进队列，返回排了几条
-#[tauri::command(async)]
-fn metadata_lookup(app: tauri::AppHandle, state: State<AppState>, ids: Vec<i64>) -> Result<usize, String> {
-    state.with_db(|c| metadata::require_enabled(c).map(|_| ()))?;
-    enqueue_lookups(&app, &ids, "manual");
-    Ok(ids.len())
-}
-
-/// 某次导入的文献（第一次同意联网后补查用）
-#[tauri::command(async)]
-fn metadata_lookup_run(app: tauri::AppHandle, state: State<AppState>, run_id: i64) -> Result<usize, String> {
-    let items = state.with_db(|c| {
-        metadata::require_enabled(c)?;
-        metadata::run_items(c, run_id)
-    })?;
-    enqueue_lookups(&app, &items, "import");
-    Ok(items.len())
-}
-
-/// 全部有 DOI / ISBN 的文献（已经查过的跳过），返回排了几条
-#[tauri::command(async)]
-fn metadata_lookup_all(app: tauri::AppHandle, state: State<AppState>) -> Result<usize, String> {
-    let items = state.with_db(|c| {
-        metadata::require_enabled(c)?;
-        metadata::all_items(c)
-    })?;
-    enqueue_lookups(&app, &items, "import");
-    Ok(items.len())
-}
-
-#[tauri::command(async)]
-fn metadata_latest(state: State<AppState>, item_id: i64) -> Result<Option<metadata::LookupView>, String> {
-    state.with_db(|c| metadata::latest(c, item_id))
-}
-
-#[tauri::command(async)]
-fn metadata_resolve(state: State<AppState>, lookup_id: i64, field: String, accept: bool) -> Result<metadata::LookupView, String> {
-    mutate(&state, |c| metadata::resolve(c, lookup_id, &field, accept))
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct UndoResult {
-    lookup: metadata::LookupView,
-    reverted: usize,
-}
-
-#[tauri::command(async)]
-fn metadata_undo(state: State<AppState>, lookup_id: i64) -> Result<UndoResult, String> {
-    mutate(&state, |c| metadata::undo(c, lookup_id).map(|(lookup, reverted, refs)| (UndoResult { lookup, reverted }, refs)))
-}
-
-/// 按 DOI / ISBN 新建文献：读库挑出已有的 → 联网逐个查（不占数据库锁）→ 逐个建。
-#[tauri::command(async)]
-fn metadata_add(state: State<AppState>, text: String, collection_id: Option<i64>) -> Result<metadata::AddReport, String> {
-    let (todo, mut report) = state.with_db(|c| metadata::add_prepare(c, &text))?;
-    let email = state.with_db(|c| metadata::settings_get(c))?.email;
-    let http = metadata::net::Ureq::new(email.as_deref());
-    let mut pacer = metadata::net::Pacer::default();
-    for (i, id) in todo.iter().enumerate() {
-        match metadata::fetch(&http, &mut pacer, std::slice::from_ref(id)) {
-            Ok(metadata::Fetched::Found { found, .. }) => {
-                let item = mutate(&state, |c| metadata::add_create(c, collection_id, id, &found))?;
-                report.created.push(item);
-            }
-            Ok(metadata::Fetched::NotFound { message, .. }) => report.not_found.push(metadata::Missed { identifier: id.label(), message }),
-            Err(e) => {
-                let rest = todo.len() - i - 1;
-                report.failed = Some(if rest > 0 { format!("{}：{}（后面 {rest} 个没有再查）", id.label(), e.message()) } else { format!("{}：{}", id.label(), e.message()) });
-                break;
-            }
-        }
-    }
-    Ok(report)
 }
 
 #[tauri::command(async)]
@@ -581,7 +334,7 @@ fn attachments_get(state: State<AppState>, id: i64) -> Result<library::Attachmen
 
 /// 用系统默认程序打开附件（文件库里的文件只读）；网址链接在浏览器里打开。
 #[tauri::command(async)]
-fn attachments_open(app: tauri::AppHandle, state: State<AppState>, id: i64) -> Result<(), String> {
+fn attachments_open(app: AppHandle, state: State<AppState>, id: i64) -> Result<(), String> {
     match state.with_db(|c| library::attachment_target(c, &state.paths.attachments, id))? {
         library::Openable::File(p) => app.opener().open_path(p.display().to_string(), None::<&str>),
         library::Openable::Url(u) => app.opener().open_url(u, None::<&str>),
@@ -591,7 +344,7 @@ fn attachments_open(app: tauri::AppHandle, state: State<AppState>, id: i64) -> R
 
 /// 文件里的网址链接（PDF 里的超链接等）交给系统浏览器 / 邮件程序；只认 http(s) 与 mailto。
 #[tauri::command(async)]
-fn app_open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+fn app_open_url(app: AppHandle, url: String) -> Result<(), String> {
     let lower = url.to_ascii_lowercase();
     if !(lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")) {
         return Err("只能打开网址或邮件地址".into());
@@ -599,173 +352,8 @@ fn app_open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
     app.opener().open_url(url, None::<&str>).map_err(|e| format!("打不开：{e}"))
 }
 
-#[tauri::command(async)]
-fn reader_get(state: State<AppState>, id: i64) -> Result<reader::ReaderDoc, String> {
-    state.with_db(|c| reader::reader_get(c, id))
-}
-
-#[tauri::command(async)]
-fn reader_save_state(state: State<AppState>, id: i64, reading: serde_json::Value) -> Result<(), String> {
-    state.with_db(|c| reader::reader_save_state(c, id, &reading))
-}
-
-#[tauri::command(async)]
-fn annotations_list(state: State<AppState>, attachment_id: i64) -> Result<Vec<reader::Annotation>, String> {
-    state.with_db(|c| reader::annotations_list(c, attachment_id))
-}
-
-#[tauri::command(async)]
-fn annotations_create(state: State<AppState>, input: reader::NewAnnotation) -> Result<reader::Annotation, String> {
-    mutate(&state, |c| reader::annotation_create(c, &input))
-}
-
-#[tauri::command(async)]
-fn annotations_update(state: State<AppState>, id: i64, patch: reader::AnnotationPatch) -> Result<reader::Annotation, String> {
-    mutate(&state, |c| reader::annotation_update(c, id, &patch))
-}
-
-#[tauri::command(async)]
-fn annotations_delete(state: State<AppState>, ids: Vec<i64>) -> Result<(), String> {
-    mutate(&state, |c| Ok(((), reader::annotations_delete(c, &ids)?)))
-}
-
-#[tauri::command(async)]
-fn annotations_restore(state: State<AppState>, ids: Vec<i64>) -> Result<(), String> {
-    mutate(&state, |c| Ok(((), reader::annotations_restore(c, &ids)?)))
-}
-
-/// 阅读器里的 PDF 文件、后台存下的每页（查找挑页用；没读完是 None）
-fn reader_file(state: &AppState, id: i64) -> Result<(std::path::PathBuf, Option<Vec<pdf::PageText>>), String> {
-    state.with_db(|c| {
-        let path = match library::attachment_target(c, &state.paths.attachments, id)? {
-            library::Openable::File(p) => p,
-            _ => return Err("这个附件不是文件。".into()),
-        };
-        let sha: Option<String> = c.query_row("SELECT sha256 FROM attachments WHERE id = ?1", [id], |r| r.get(0)).ok().flatten();
-        let pages = sha.and_then(|s| pdf::store::pages(c, &s, true).ok().flatten());
-        Ok((path, pages))
-    })
-}
-
-/// 打开时输入的密码（只在这次打开时记在界面的内存里，每次调用交过来，用完清零）
-fn pdf_password(p: Option<String>) -> Option<zeroize::Zeroizing<String>> {
-    p.filter(|p| !p.is_empty()).map(zeroize::Zeroizing::new)
-}
-
-/// 阅读器里查找（1.2.0 第 4 期）：engine-pdf 的 find（简繁、连字、断词、扫描页都能找），交回 Web 套件要的样子。新的一次停掉上一次
-#[tauri::command(async)]
-fn reader_find(state: State<AppState>, id: i64, query: String, password: Option<String>) -> Result<engine_pdf::find::Found<engine_pdf::find::Location>, String> {
-    let (path, pages) = reader_file(&state, id)?;
-    let password = pdf_password(password);
-    let doc = match &password {
-        Some(p) => engine_pdf::Document::open_with_password(&path, p),
-        None => engine_pdf::Document::open(&path),
-    }
-    .map_err(|e| format!("PDF 打不开：{e}"))?;
-    let list = reader::find::candidates(doc.page_count(), pages.as_deref(), &query);
-    reader::find::find(&doc, &list, &query, 300)
-}
-
-/// 导出带标注的 PDF（1.2.0 第 4 期）：库里的标注加进一份副本，存到站主选的地方（原文件不动）；open：存好用「预览」打开
-/// （第 7 期：以前用系统默认的程序，默认是别的浏览器时提示说的「预览」对不上）。交回加进去几条
-#[tauri::command(async)]
-fn annotations_export(app: tauri::AppHandle, state: State<AppState>, id: i64, path: String, open: bool, password: Option<String>) -> Result<usize, String> {
-    let (src, _) = reader_file(&state, id)?;
-    let list = state.with_db(|c| reader::annotations_list(c, id))?;
-    let bytes = std::fs::read(&src).map_err(|e| format!("读不了 PDF 文件：{e}"))?;
-    let (out, n) = reader::export::annotated(&bytes, &list, pdf_password(password).as_ref())?;
-    let dest = std::path::PathBuf::from(&path);
-    if dest == src {
-        return Err("不能存回原文件。".into());
-    }
-    std::fs::write(&dest, out).map_err(|e| format!("存不了：{e}"))?;
-    if open {
-        let _ = app.opener().open_path(dest.to_string_lossy(), Some("Preview"));
-    }
-    Ok(n)
-}
-
-/// 整理、填表要的：页数、有没有密码、表单字段、PDF 自己的目录（1.2.0 第 5 期）
-#[tauri::command(async)]
-fn reader_pdf_info(state: State<AppState>, id: i64, password: Option<String>) -> Result<reader::copy::PdfInfo, String> {
-    let (src, _) = reader_file(&state, id)?;
-    let bytes = std::fs::read(&src).map_err(|e| format!("读不了 PDF 文件：{e}"))?;
-    reader::copy::info(&bytes, pdf_password(password).as_ref())
-}
-
-/// PDF 文件自带的标注（一页）：套件存签名、表单时认出改的是哪一条
-#[tauri::command(async)]
-fn reader_pdf_annotations(state: State<AppState>, id: i64, page: u32, password: Option<String>) -> Result<Vec<engine_pdf::edit::Annotation>, String> {
-    let (src, _) = reader_file(&state, id)?;
-    let bytes = std::fs::read(&src).map_err(|e| format!("读不了 PDF 文件：{e}"))?;
-    reader::copy::open(&bytes, pdf_password(password).as_ref())?.annotations(page).map_err(|e| e.to_string())
-}
-
-/// 整理页面、填表、签名、去掉密码：另存成同一条文献下的新附件，库里的标注跟着页复制过去（1.2.0 第 5 期）
-#[tauri::command(async)]
-fn reader_save_copy(state: State<AppState>, ix: State<std::sync::Arc<pdf::index::Indexer>>, id: i64, request: reader::copy::CopyRequest, password: Option<String>) -> Result<reader::copy::Copied, String> {
-    let (src, _) = reader_file(&state, id)?;
-    let bytes = std::fs::read(&src).map_err(|e| format!("读不了 PDF 文件：{e}"))?;
-    let (out, flattened, total) = reader::copy::make(&bytes, pdf_password(password).as_ref(), &request)?;
-    let map = reader::copy::page_map(request.plan.pages.as_deref(), total);
-    let copied = mutate(&state, |c| reader::copy::save_as_attachment(c, &state.paths.attachments, id, &out, request.made, &map, flattened))?;
-    // 新附件也在后台读字、能搜
-    ix.nudge();
-    Ok(copied)
-}
-
-/// 设密码：加了锁的副本存到站主选的地方（不进文献库），存好在访达里显示
-#[tauri::command(async)]
-fn reader_lock_export(app: tauri::AppHandle, state: State<AppState>, id: i64, request: reader::copy::LockRequest, password: Option<String>) -> Result<(), String> {
-    let (src, _) = reader_file(&state, id)?;
-    let marks = if request.with_marks { state.with_db(|c| reader::annotations_list(c, id))? } else { Vec::new() };
-    let bytes = std::fs::read(&src).map_err(|e| format!("读不了 PDF 文件：{e}"))?;
-    let out = reader::copy::locked(&bytes, pdf_password(password).as_ref(), &request, &marks)?;
-    let dest = std::path::PathBuf::from(&request.path);
-    if dest == src {
-        return Err("不能存回原文件。".into());
-    }
-    std::fs::write(&dest, out).map_err(|e| format!("存不了：{e}"))?;
-    let _ = app.opener().reveal_item_in_dir(&dest);
-    Ok(())
-}
-
-/// 整理页面时插入的另一份 PDF（站主在对话框里选的本机文件）：交回文件的字节给阅读器画缩略图
-#[tauri::command(async)]
-fn reader_source_read(path: String) -> Result<tauri::ipc::Response, String> {
-    let p = std::path::Path::new(&path);
-    if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
-        return Err("只能插入 PDF".into());
-    }
-    let size = std::fs::metadata(p).map_err(|e| format!("读不了这个文件：{e}"))?.len();
-    if size > 500 * 1024 * 1024 {
-        return Err("这份 PDF 太大（超过 500 MB）".into());
-    }
-    Ok(tauri::ipc::Response::new(std::fs::read(p).map_err(|e| format!("读不了这个文件：{e}"))?))
-}
-
-#[tauri::command(async)]
-fn signatures_list(state: State<AppState>) -> Result<Vec<reader::signatures::Signature>, String> {
-    state.with_db(|c| reader::signatures::list(c))
-}
-
-#[tauri::command(async)]
-fn signatures_add(state: State<AppState>, kind: String, data: serde_json::Value) -> Result<reader::signatures::Signature, String> {
-    state.with_db(|c| reader::signatures::add(c, &kind, &data))
-}
-
-#[tauri::command(async)]
-fn signatures_used(state: State<AppState>, id: i64) -> Result<(), String> {
-    state.with_db(|c| reader::signatures::used(c, id))
-}
-
-#[tauri::command(async)]
-fn signatures_delete(state: State<AppState>, id: i64) -> Result<(), String> {
-    state.with_db(|c| reader::signatures::delete(c, id))
-}
-
 /// `rl-file://localhost/<附件 id>`：查库时拿锁，读文件时不拿。
-fn serve_file(app: &tauri::AppHandle, req: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
+fn serve_file(app: &AppHandle, req: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
     use tauri::http::Method;
     let state = app.state::<AppState>();
     let header = |k: &str| req.headers().get(k).and_then(|v| v.to_str().ok());
@@ -807,118 +395,34 @@ fn collections_get(state: State<AppState>, id: i64) -> Result<library::Collectio
     state.with_db(|c| library::collection_get(c, id))
 }
 
-#[tauri::command(async)]
-fn backups_list(state: State<AppState>) -> Result<Vec<backup::BackupInfo>, String> {
-    backup::list(&state.paths.backups)
-}
-
-#[tauri::command(async)]
-fn backups_create(state: State<AppState>) -> Result<backup::BackupInfo, String> {
-    let path = state.with_db(|c| backup::snapshot(c, &state.paths.backups, backup::MANUAL))?;
-    backup::info_of(&path)
-}
-
-/// 恢复到某份备份（主库打不开时也行）。准备（复制、检查、升级）不占锁。
-#[tauri::command(async)]
-fn backups_restore(state: State<AppState>, file_name: String) -> Result<transfer::RestoreReport, String> {
-    let prepared = transfer::prepare_backup(&state.paths.backups, &file_name)?;
-    state.replace_library(prepared)
-}
-
-/// 整库导出到 `dir` 下的新文件夹：在锁里读出全部表，写文件与自检不占锁。
-#[tauri::command(async)]
-fn export_create(app: tauri::AppHandle, state: State<AppState>, dir: String) -> Result<transfer::ExportReport, String> {
-    let snap = state.with_db(|c| transfer::snapshot(c))?;
-    transfer::export(&snap, &state.paths.attachments, std::path::Path::new(&dir), &app.package_info().version.to_string())
-}
-
-/// 在访达中显示一个整库导出（只认里面有 library.json 的文件夹）
-#[tauri::command(async)]
-fn export_reveal(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    let p = std::path::Path::new(&path);
-    if !p.join(transfer::JSON_NAME).is_file() {
-        return Err("这不是整库导出的文件夹".into());
-    }
-    app.opener().reveal_item_in_dir(p).map_err(|e| format!("无法打开访达：{e}"))
-}
-
-#[tauri::command(async)]
-fn export_inspect(state: State<AppState>, dir: String) -> Result<transfer::ExportPreview, String> {
-    transfer::inspect(std::path::Path::new(&dir), &state.paths.attachments)
-}
-
-/// 从整库导出恢复（替换整个库）。读、核对、重建临时库不占锁。
-#[tauri::command(async)]
-fn export_restore(state: State<AppState>, dir: String) -> Result<transfer::RestoreReport, String> {
-    let prepared = transfer::prepare_export(std::path::Path::new(&dir), Some(&state.paths.attachments), false)?;
-    let mut report = state.replace_library(prepared)?;
-    if let Err(e) = plugins::restore_user_skills(std::path::Path::new(&dir), &state.paths.root) {
-        eprintln!("技能没放回去：{e}");
-    }
-    // 2.0.0 第 9 期：知识库的本机文件、网页快照、来源文件、对话里的图（`transfer::stores`）
-    match transfer::stores::restore(std::path::Path::new(&dir), &state.paths.root) {
-        Ok(r) => {
-            report.data_files = r.copied;
-            report.data_files_bad = r.bad;
-        }
-        Err(e) => eprintln!("本机文件没放回去：{e}"),
-    }
-    Ok(report)
-}
-
-fn zotero_options(base_dir: Option<String>) -> import::zotero::Options {
-    import::zotero::Options { base_dir: base_dir.filter(|b| !b.is_empty()).map(Into::into) }
-}
-
-#[tauri::command(async)]
-fn import_zotero_preview(state: State<AppState>, dir: String, base_dir: Option<String>) -> Result<import::zotero::Preview, String> {
-    state.with_db(|c| import::zotero::preview(c, std::path::Path::new(&dir), &zotero_options(base_dir)))
-}
-
-#[tauri::command(async)]
-fn import_zotero_run(app: tauri::AppHandle, state: State<AppState>, dir: String, base_dir: Option<String>) -> Result<import::RunDetail, String> {
-    let run = state.with_db(|c| {
-        let run = import::zotero::run(c, &state.paths, std::path::Path::new(&dir), &zotero_options(base_dir))?;
-        if let Err(e) = search::update_run(c, run.summary.id) {
-            eprintln!("更新搜索索引失败：{e}");
-        }
-        Ok(run)
-    })?;
-    lookups_after_import(&app, &state, run.summary.id);
-    Ok(run)
-}
-
-#[tauri::command(async)]
-fn import_file_preview(state: State<AppState>, path: String) -> Result<import::file::Preview, String> {
-    state.with_db(|c| import::file::preview(c, std::path::Path::new(&path)))
-}
-
-#[tauri::command(async)]
-fn import_file_run(app: tauri::AppHandle, state: State<AppState>, path: String, skip_duplicates: bool, into_collection: bool) -> Result<import::RunDetail, String> {
-    let opts = import::file::Options { skip_duplicates, into_collection };
-    let run = state.with_db(|c| {
-        let run = import::file::run(c, &state.paths, std::path::Path::new(&path), &opts)?;
-        if let Err(e) = search::update_run(c, run.summary.id) {
-            eprintln!("更新搜索索引失败：{e}");
-        }
-        Ok(run)
-    })?;
-    lookups_after_import(&app, &state, run.summary.id);
-    Ok(run)
-}
-
-#[tauri::command(async)]
-fn import_runs_list(state: State<AppState>) -> Result<Vec<import::RunSummary>, String> {
-    state.with_db(|c| import::runs_list(c))
-}
-
-#[tauri::command(async)]
-fn import_runs_get(state: State<AppState>, id: i64) -> Result<import::RunDetail, String> {
-    state.with_db(|c| import::runs_get(c, id))
+/// 后端的状态和后台线程（`run()` 的 setup 和测试里的验收驱动共用）：库、技能、密钥、对话、后台的活、知识库、
+/// PDF 的字、文献入库
+pub(crate) fn manage_backend(app: &App, root: &std::path::Path) {
+    app.manage(AppState::init(DataPaths::new(root.to_path_buf())));
+    // 站主的技能：以前平铺在 skills/<名字>/ 的分进类别（skills/chat、skills/concept），读技能之前做一次
+    plugins::sort_skills(root);
+    // Word 集成：本机服务（Word 宏经它调用 Pith）
+    app.manage(word::WordState::default());
+    // 排版 Agent：密钥、进行中的调用
+    agent::manage(app);
+    // 旧事实调查留下的：DeepSeek、Tavily 的密钥
+    research::keys::manage(app);
+    // 概念研究：后台进行中的研究、待确认的解析
+    concept::commands::manage(app);
+    // 本机的向量和重排模型（语义检索）
+    concept::semantic::manage(app);
+    // 对话：后台正在回答的几回（1.1.0 的 Agent 循环）
+    chat::run::manage(app);
+    chat::tasks::manage(app);
+    kb::index::manage(app);
+    // 1.2.0：后台把文献库里的 PDF 一页页读出字（扫描页本机识别）
+    pdf::manage(app);
+    // 2.0.0 第 17 期：文献入库的后台（队列、盯着的文件夹）
+    import::intake::start(app.handle());
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    tauri::Builder::<Rt>::new()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -929,13 +433,7 @@ pub fn run() {
         .setup(|app| {
             let home = app.path().home_dir()?;
             let root = paths::resolve_root(&home, std::env::var_os(paths::DATA_DIR_ENV).map(Into::into));
-            app.manage(AppState::init(DataPaths::new(root.clone())));
-            // 站主的技能：以前平铺在 skills/<名字>/ 的分进类别（skills/chat、skills/concept），读技能之前做一次
-            plugins::sort_skills(&root);
-            // Word 集成：本机服务（Word 宏经它调用 Pith）
-            app.manage(word::WordState::default());
-            // 排版 Agent：密钥、进行中的调用
-            agent::manage(app);
+            manage_backend(app, &root);
             // 正式版：钥匙串里放密钥的那一个条目现在读一次（装了新版，系统的授权框在打开时弹一次，不在回答到一半时）
             if agent::official() {
                 std::thread::spawn(agent::secret::warm);
@@ -952,20 +450,6 @@ pub fn run() {
             project::background::on_change(move |project| {
                 let _ = handle.emit("pith:background", project);
             });
-            // 旧事实调查留下的：DeepSeek、Tavily 的密钥
-            research::keys::manage(app);
-            // 概念研究：后台进行中的研究、待确认的解析
-            concept::commands::manage(app);
-            // 本机的向量和重排模型（语义检索）
-            concept::semantic::manage(app);
-            // 对话：后台正在回答的几回（1.1.0 的 Agent 循环）
-            chat::run::manage(app);
-            chat::tasks::manage(app);
-            kb::index::manage(app);
-            // 1.2.0：后台把文献库里的 PDF 一页页读出字（扫描页本机识别）
-            pdf::manage(app);
-            // 2.0.0 第 17 期：文献入库的后台（队列、盯着的文件夹）
-            import::intake::start(app.handle());
             word::start_service(app.handle());
             // 关窗口不退出：「退出」换成自己的，有回答在跑先问（2.0.0 第 7 期）
             app.set_menu(window::menu(app.handle())?)?;
@@ -994,77 +478,77 @@ pub fn run() {
             items_list,
             tags_list,
             items_get,
-            items_create,
-            items_update,
-            items_set_field,
-            items_merge,
+            edit::commands::items_create,
+            edit::commands::items_update,
+            edit::commands::items_set_field,
+            edit::commands::items_merge,
             duplicates_dismiss,
             attachments_add,
             attachments_rename,
-            tags_add,
-            tags_remove,
-            tags_rename,
-            tags_delete,
-            collections_create,
-            collections_rename,
-            collections_move,
-            collections_add,
-            collections_remove,
-            library_undo,
-            library_redo,
-            trash_move,
-            trash_restore,
-            trash_delete,
-            trash_empty,
+            edit::commands::tags_add,
+            edit::commands::tags_remove,
+            edit::commands::tags_rename,
+            edit::commands::tags_delete,
+            edit::commands::collections_create,
+            edit::commands::collections_rename,
+            edit::commands::collections_move,
+            edit::commands::collections_add,
+            edit::commands::collections_remove,
+            edit::commands::library_undo,
+            edit::commands::library_redo,
+            edit::commands::trash_move,
+            edit::commands::trash_restore,
+            edit::commands::trash_delete,
+            edit::commands::trash_empty,
             search_rebuild,
-            metadata_settings_get,
-            metadata_settings_set,
-            metadata_status,
-            metadata_cancel,
-            metadata_lookup,
-            metadata_lookup_run,
-            metadata_lookup_all,
-            metadata_latest,
-            metadata_resolve,
-            metadata_undo,
-            metadata_add,
+            metadata::commands::metadata_settings_get,
+            metadata::commands::metadata_settings_set,
+            metadata::commands::metadata_status,
+            metadata::commands::metadata_cancel,
+            metadata::commands::metadata_lookup,
+            metadata::commands::metadata_lookup_run,
+            metadata::commands::metadata_lookup_all,
+            metadata::commands::metadata_latest,
+            metadata::commands::metadata_resolve,
+            metadata::commands::metadata_undo,
+            metadata::commands::metadata_add,
             attachments_get,
             attachments_open,
             app_open_url,
-            reader_get,
-            reader_save_state,
-            annotations_list,
-            annotations_create,
-            annotations_update,
-            annotations_delete,
-            annotations_restore,
-            reader_find,
-            reader_pdf_info,
-            reader_pdf_annotations,
-            reader_save_copy,
-            reader_lock_export,
-            reader_source_read,
-            signatures_list,
-            signatures_add,
-            signatures_used,
-            signatures_delete,
-            annotations_export,
+            reader::commands::reader_get,
+            reader::commands::reader_save_state,
+            reader::commands::annotations_list,
+            reader::commands::annotations_create,
+            reader::commands::annotations_update,
+            reader::commands::annotations_delete,
+            reader::commands::annotations_restore,
+            reader::commands::reader_find,
+            reader::commands::reader_pdf_info,
+            reader::commands::reader_pdf_annotations,
+            reader::commands::reader_save_copy,
+            reader::commands::reader_lock_export,
+            reader::commands::reader_source_read,
+            reader::commands::signatures_list,
+            reader::commands::signatures_add,
+            reader::commands::signatures_used,
+            reader::commands::signatures_delete,
+            reader::commands::annotations_export,
             notes_get,
             collections_list,
             collections_get,
-            backups_list,
-            backups_create,
-            backups_restore,
-            export_create,
-            export_reveal,
-            export_inspect,
-            export_restore,
-            import_zotero_preview,
-            import_zotero_run,
-            import_file_preview,
-            import_file_run,
-            import_runs_list,
-            import_runs_get,
+            transfer::commands::backups_list,
+            transfer::commands::backups_create,
+            transfer::commands::backups_restore,
+            transfer::commands::export_create,
+            transfer::commands::export_reveal,
+            transfer::commands::export_inspect,
+            transfer::commands::export_restore,
+            import::commands::import_zotero_preview,
+            import::commands::import_zotero_run,
+            import::commands::import_file_preview,
+            import::commands::import_file_run,
+            import::commands::import_runs_list,
+            import::commands::import_runs_get,
             word::word_status,
             word::word_install,
             word::word_install_into,
@@ -1127,6 +611,7 @@ pub fn run() {
             chat::handbook::agent_handbook,
             chat::handbook::skill_copy,
             chat::handbook::skill_save,
+            chat::handbook::plugin_set,
             chat::perms::agent_permissions,
             chat::perms::agent_permission_set,
             chat::perms::chat_change_undo,

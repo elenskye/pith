@@ -136,6 +136,8 @@ pub const SKIPPED: &str = "站主没选，点了「跳过，直接说」：他�
 pub const ANSWERED: &str = "站主回答了：";
 /// 没回答、直接说了别的
 pub const RETIRED: &str = "站主没回答这张卡，直接说了下面的话。";
+/// 问不了站主（这里没有站主、卡存不下、这一回问满了）时结果的末尾：模型自己判断
+pub const ON_YOUR_OWN: &str = "自己判断，在回答里写明你的假设。";
 /// 同一批里排在后面的卡：前一张没回答，没给站主
 pub const NOT_SHOWN: &str = "这张卡没给站主（这一回在前一张卡上停过）。还要问就再调一次。";
 

@@ -2,9 +2,10 @@
 // 不是有底色的侧栏，是从左边长出来的枝桠，和对话页是同一张纸；叫出来时页面往右让 60、正文变淡。
 // 有项目时按项目分组（2.0.0 第 2 期）：组头是项目名和一个「＋」（在这个项目里开新对话），最后一组是「没有项目的」；没有项目照旧按时间分。
 import { useMemo } from "react";
+import { Plus } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ChatSummary, type Project } from "@/shared/ipc";
-import { Mark, STAGE_WEIGHT } from "@/shared/marks";
+import { Mark } from "@/shared/marks";
 import { useNav, skillName, when } from "@/app/nav";
 import { branch, labelDelay, type BranchNode } from "@/app/branch";
 
@@ -105,7 +106,7 @@ export function History() {
                 <p key={`p${r.p.uid}`} className={`br-lbl br-g br-pj ${r.p.missing ? "is-missing" : ""} ${r.on ? "is-on" : ""}`} style={{ ...style, top: r.y - 7 }} title={r.p.root}>
                   {r.t}
                   <button className="br-add" onClick={() => nav.openChat({ kind: "project", project: r.p!.uid })} aria-label={`在「${r.t}」里开新对话`}>
-                    ＋
+                    <Plus size={12} strokeWidth={2} />
                   </button>
                 </p>
               ) : (
@@ -121,7 +122,7 @@ export function History() {
                 style={{ ...style, top: r.y - 11 }}
                 onClick={() => nav.openChat(c.uid ? { kind: "chat", uid: c.uid } : { kind: "ref", skill: c.skill!, ref: c.refUid!, title: c.title })}
               >
-                <b style={{ fontWeight: STAGE_WEIGHT[c.stage] }}>
+                <b className={`w${Math.max(0, Math.min(2, c.stage))}`}>
                   {c.uid && busy.has(c.uid) && <i className="br-run" aria-label="在回答" />}
                   {c.title}
                 </b>

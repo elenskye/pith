@@ -1,4 +1,4 @@
-// 仅开发用：文献入库（2.0.0 第 17 期，decisions/0070）的假队列和盯着的文件夹。规则在 Rust（import/intake.rs、import/watch.rs），
+// 仅开发用：文献入库（2.0.0 第 17 期，decisions/0070）的假队列和盯着的文件夹。规则在 Rust（import/intake/、import/watch.rs），
 // 这里只让 ?mock 看得到样子：行按时间走 queued → reading → completing → done，一行要你看（题名年份撞上已有的），一行出错（点了重试会好）。
 // 入库好了的条目写进 mockIpc 的同一份假文献库（intakeLib 由 mockIpc 接上）。数据全是合成的。
 import { emit } from "@tauri-apps/api/event";
@@ -72,7 +72,7 @@ function view(r: MRow): IntakeRow {
   const status = statusOf(r);
   // 在认的前一会儿只有文件名，认出来了换成题名
   const titled = status !== "queued" && (status !== "reading" || now() - r.t0 > 1500);
-  return { uid: r.uid, label: r.label, kind: r.kind, status, reason: r.reason, error: r.error, itemId: r.itemId, title: titled && r.plan !== "fail" ? r.found.title : null, updatedAt: r.updatedAt, nextTry: null };
+  return { uid: r.uid, label: r.label, kind: r.kind, status, reason: r.reason, error: r.error, note: null, itemId: r.itemId, title: titled && r.plan !== "fail" ? r.found.title : null, updatedAt: r.updatedAt, nextTry: null };
 }
 
 const find = (uid: unknown) => rows.find((r) => r.uid === uid) ?? (() => { throw "找不到这一行"; })();

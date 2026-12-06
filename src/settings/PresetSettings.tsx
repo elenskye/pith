@@ -49,7 +49,7 @@ export function PresetSettings() {
   if (!s) return null;
   return (
     <div className="mdl prs">
-      {s.mock && <p className="mdl-mock">模拟</p>}
+      {s.mock && <p className="mock-tag">模拟</p>}
       <p className="set-h3">模型</p>
       <Models s={s} onStatus={put} />
       <p className="set-h3">预设</p>

@@ -201,11 +201,6 @@ pub fn app_name() -> &'static str {
     if crate::paths::is_dev() || std::env::var_os(crate::paths::DATA_DIR_ENV).is_some_and(|v| !v.is_empty()) { "Pith（测试）" } else { "Pith" }
 }
 
-/// engine 的共用账本：正式版、开发版都是共用的那份（真花的钱各 App 合计）；`cargo test` 放在数据目录里，不碰共用的
-pub fn ledger(data_dir: &std::path::Path) -> engine_pdf::mathpix::spend::Ledger {
-    if cfg!(test) { engine_pdf::mathpix::spend::Ledger::At(data_dir.join("engine-ledger")) } else { engine_pdf::mathpix::spend::Ledger::Shared }
-}
-
 /// 进程里用过本机识别没有（第一次加载识别模型要十几秒，界面说「准备识别」）
 static OCR_WARM: AtomicBool = AtomicBool::new(false);
 
@@ -229,7 +224,7 @@ pub fn attach(c: &rusqlite::Connection, paths: &crate::paths::DataPaths) {
 }
 
 /// 起后台读 PDF 的线程
-pub fn manage(app: &tauri::App) {
+pub fn manage(app: &crate::App) {
     use tauri::Manager;
     let ix = std::sync::Arc::new(index::Indexer::default());
     app.manage(ix.clone());

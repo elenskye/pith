@@ -3,7 +3,7 @@
 //! 返回的字节：前 12 个是三个 u32（小端）：宽、高、像素的排法（0 = RGBA，1 = BGRA，2 = ARGB），后面是一行接一行、没有空隙的像素。
 
 #[tauri::command]
-pub async fn app_snapshot(webview: tauri::Webview) -> Result<tauri::ipc::Response, String> {
+pub async fn app_snapshot(webview: crate::Webview) -> Result<tauri::ipc::Response, String> {
     #[cfg(target_os = "macos")]
     {
         mac::snapshot(&webview).await.map(tauri::ipc::Response::new)
@@ -27,7 +27,7 @@ mod mac {
     use objc2_foundation::NSError;
     use objc2_web_kit::WKWebView;
 
-    pub async fn snapshot(webview: &tauri::Webview) -> Result<Vec<u8>, String> {
+    pub async fn snapshot(webview: &crate::Webview) -> Result<Vec<u8>, String> {
         let (tx, rx) = mpsc::sync_channel::<Result<Vec<u8>, String>>(1);
         webview
             .with_webview(move |pv| {

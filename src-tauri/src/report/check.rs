@@ -1,9 +1,10 @@
 //! 写报告之前的核对（`decisions/0069`「核对」）：过不了整个调用不写，错误交回模型，说哪一块哪个编号。
 //!
 //! 1. 正文、短答、表格、引文、来源、没查到的里每个 `[P..]` / `[W..]` 都是这段对话读过、库里还在、不是这份报告自己的那一段；
-//!    `[C..]` 是这段对话算过的。光写数字的 `[3]`、`【3】` 不收；标题、图的系列名、横轴、对照表的格子里不写编号。
+//!    `[C..]` 是这段对话算过的。光写数字的 `[3]`、`【3】`、范围 `[P12–P15]`（只核得了两头）不收；标题、图的系列名、横轴、对照表的格子里不写编号。
 //! 2. 图上每个是数的点都写 `ref`：段的那段原文里找得到这个数（千分位、百分号、全半角、万亿都认；日期不算；
-//!    图上的位数可以比原文少、照四舍五入，不能多），计算的那次结果也一样。对照表里写成字的格子不核数。
+//!    图上的位数可以比原文少、照四舍五入，不能多；原文写「下降 3.2%」的图上可以写 −3.2），计算的那次结果也一样。
+//!    对照表里写成字的格子不核数，写成字的数（「21.3%」）照数核。
 //! 3. 来源的 `producer` 认得（`research_engine::trust::ProducerKind` 的键）。
 //! 4. `edit`：上一版里原样留着的部分不再核（那时核过；迁过来的旧调查里有不合新规矩的），只核新的和改了的。
 
@@ -35,32 +36,70 @@ pub fn close(source: Dec, y: Dec) -> bool {
     source == y || (y.places() < source.places() && source.round(y.places()) == y)
 }
 
-/// 紧跟着年、月、日、号的数是日期（「2023 年」「6 月」「15 号」），不拿来对图上的数
+/// 像日期的数（「2023 年」「6 月」「15 号」）：整数，后面（隔着空格也算）紧跟年、月、日、号，大小也像（年份、1–12 月、1–31 日）。
+/// 不拿来对图上的数；「10.9 年」「工龄 12 年」「4 个月」不是日期
 fn is_date(cs: &[char], q: &numbers::Quantity) -> bool {
-    if matches!(q.unit.as_str(), "年" | "月" | "日") {
-        return true;
+    if q.number.trimmed().places() != 0 {
+        return false;
     }
     let mut i = q.span.start;
     while i < cs.len() && !(cs[i].is_ascii_digit() || ('０'..='９').contains(&cs[i])) {
         i += 1;
     }
-    while i < cs.len() && (cs[i].is_ascii_digit() || ('０'..='９').contains(&cs[i]) || matches!(cs[i], '.' | ',' | '．' | '，')) {
+    while i < cs.len() && (cs[i].is_ascii_digit() || ('０'..='９').contains(&cs[i]) || matches!(cs[i], ',' | '，')) {
         i += 1;
     }
-    cs.get(i).is_some_and(|c| matches!(c, '年' | '月' | '日' | '号' | '號'))
+    while i < cs.len() && matches!(cs[i], ' ' | '\u{3000}') {
+        i += 1;
+    }
+    let Ok(n) = q.number.trimmed().to_string().parse::<i64>() else { return false };
+    match cs.get(i) {
+        Some('年') => (1000..=2200).contains(&n),
+        Some('月') => (1..=12).contains(&n),
+        Some('日' | '号' | '號') => (1..=31).contains(&n),
+        _ => false,
+    }
 }
 
-/// 这段原文里有没有这个数（写出来的数，或换成基本单位的值；日期不算）
+/// 写在前面就说明是往下的词：原文「下降 3.2%」，图上可以写 −3.2
+const DOWN: [&str; 6] = ["下降", "减少", "下跌", "降低", "回落", "缩小"];
+
+/// 这段原文里有没有这个数（写出来的数，或换成基本单位的值；日期不算）。负数：原文里是正的、前面几个字里有「下降」「减少」这类词的也算
 pub fn number_in(text: &str, y: Dec) -> bool {
     let cs: Vec<char> = text.chars().collect();
-    numbers::scan(text).iter().flat_map(|f| f.quantities()).filter(|q| !is_date(&cs, q)).any(|q| close(q.number, y) || q.base().is_some_and(|b| close(b, y)))
+    let hit = |q: &numbers::Quantity, y: Dec| close(q.number, y) || q.base().is_some_and(|b| close(b, y));
+    let all: Vec<numbers::Quantity> = numbers::scan(text).iter().flat_map(|f| f.quantities().into_iter().cloned()).filter(|q| !is_date(&cs, q)).collect();
+    if all.iter().any(|q| hit(q, y)) {
+        return true;
+    }
+    let Some(up) = Dec::ZERO.sub(y).filter(|_| y < Dec::ZERO) else { return false };
+    all.iter().filter(|q| q.number >= Dec::ZERO && hit(q, up)).any(|q| {
+        let from = q.span.start.saturating_sub(8);
+        let before: String = cs[from..q.span.start.min(cs.len())].iter().collect();
+        DOWN.iter().any(|w| before.contains(w))
+    })
 }
 
-/// 点上的 y 当数读：数，或写成字的数
+/// 写成字的数怎么认（和报告页画图的 `numOf` 同一个规矩）：可选负号、数字（可带千分位）、可选小数、可选百分号，前后可以有空白
+pub fn number_text(s: &str) -> Option<Dec> {
+    let t = s.trim().strip_suffix(['%', '％']).unwrap_or(s.trim()).trim_end();
+    let (neg, body) = match t.strip_prefix(['-', '−']) {
+        Some(rest) => (true, rest),
+        None => (false, t),
+    };
+    let (int, frac) = body.split_once('.').unwrap_or((body, ""));
+    let ok_int = !int.is_empty() && int.chars().all(|c| c.is_ascii_digit() || c == ',') && int.starts_with(|c: char| c.is_ascii_digit());
+    if !ok_int || (body.contains('.') && (frac.is_empty() || !frac.chars().all(|c| c.is_ascii_digit()))) {
+        return None;
+    }
+    Dec::parse(&format!("{}{}", if neg { "-" } else { "" }, body.replace(',', "")))
+}
+
+/// 点上的 y 当数读：数，或写成字的数（[`number_text`]）
 pub fn y_number(y: &Value) -> Option<Dec> {
     match y {
         Value::Number(n) => Dec::parse(&n.to_string()),
-        Value::String(s) => Dec::parse(s.trim()),
+        Value::String(s) => number_text(s),
         _ => None,
     }
 }
@@ -122,6 +161,9 @@ pub fn check(doc: &Doc, before: Option<&Doc>, known: &dyn Fn(Handle) -> Option<M
     };
     let texts = |t: &str, at: &str| -> Result<(), String> {
         no_bare(t, at)?;
+        if let Some(g) = refs::groups(t).into_iter().find(|g| !g.ranges.is_empty()) {
+            return Err(format!("{at}的「{}」是一段范围：报告里逐个写读过的编号（[P12, P13]），程序逐个核。{TAIL}", &t[g.start..g.end]));
+        }
         for r in refs::refs_in(t) {
             in_ledger(r, at)?;
         }
@@ -187,7 +229,8 @@ fn figure(id: &str, kind: FigureKind, series: &[super::Series], in_ledger: &dyn 
             no_refs(&shown(&p.x), &format!("{at}的 x "))?;
             let cite = p.cite.trim();
             let y = y_number(&p.y);
-            // 对照表里写成字的格子：不核数（格子里也不写编号，写在 ref 里），写了编号就要在账里
+            // 对照表里写成字的格子（「16–24 岁」）：不核数（格子里也不写编号，写在 ref 里），写了编号就要在账里；
+            // 写成字的数（「21.3%」「1,234」）页上照数画，和 line、bar 一样核
             if kind == FigureKind::Compare && y.is_none() {
                 no_refs(&shown(&p.y), &format!("{at}的格子"))?;
                 if !cite.is_empty() {

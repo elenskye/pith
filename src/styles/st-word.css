@@ -10,30 +10,30 @@
 .st-check { display: inline-flex; align-items: center; gap: 9px; }
 
 /* 等着的一行（正在导出…） */
-.st-wait { display: flex; align-items: center; gap: 8px; margin: 10px 0; font-size: 13px; color: var(--color-text-3); }
+.st-wait { display: flex; align-items: center; gap: 8px; margin: 10px 0; font-size: var(--text-ui); color: var(--color-text-3); }
 
 /* 做完的小卡里：出问题的一行、路径后面的链接、按钮行 */
 .st-done p.st-err { margin: 4px 0 0; color: var(--color-second); }
-.st-done p .pith-link { margin-left: 10px; font-size: 13px; }
+.st-done p .pith-link { margin-left: 10px; font-size: var(--text-ui); }
 .st-done .st-path { overflow-wrap: anywhere; }
 .st-done .st-bar { margin: 12px 0 0; }
 
 /* 折起来的一块（核对表、不一致的清单）：一行小字，前面一个会转的折角 */
 .st-fold { margin-top: 14px; }
-.st-fold > summary { display: inline-flex; align-items: center; gap: 9px; list-style: none; font-size: 13px; line-height: 1.5; color: var(--color-text-3); cursor: default; transition: color .18s var(--out); }
+.st-fold > summary { display: inline-flex; align-items: center; gap: 9px; list-style: none; font-size: var(--text-ui); line-height: 1.5; color: var(--color-text-3); cursor: default; transition: color .18s var(--out); }
 .st-fold > summary::-webkit-details-marker { display: none; }
 .st-fold > summary::before { content: ""; flex: none; width: 5px; height: 5px; margin-left: 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; opacity: .6; transform: rotate(-45deg); transition: transform .28s var(--out); }
 .st-fold[open] > summary::before { transform: rotate(45deg); }
 .st-fold > summary:hover { color: var(--color-text); }
 .st-fold.is-bad > summary { color: var(--color-second); }
-.st-fold table { width: 100%; max-width: 560px; margin-top: 10px; border-collapse: collapse; font-size: 13px; }
-.st-fold th { padding: 0 0 6px; font-weight: 400; font-size: 12px; text-align: right; color: var(--color-text-4); }
+.st-fold table { width: 100%; max-width: 560px; margin-top: 10px; border-collapse: collapse; font-size: var(--text-ui); }
+.st-fold th { padding: 0 0 6px; font-weight: 400; font-size: var(--text-small); text-align: right; color: var(--color-text-4); }
 .st-fold td { padding: 7px 0; border-top: 1px solid var(--color-line); text-align: right; color: var(--color-text-2); }
 .st-fold :is(th, td):first-child { text-align: left; }
 .st-fold :is(th, td) + :is(th, td) { padding-left: 18px; }
 .st-fold td:first-child { font: 400 14px/1.4 var(--font-serif); color: var(--color-text); }
 .st-fold tr.is-bad td:last-child { color: var(--color-second); }
-.st-fold ul { display: grid; gap: 6px; max-width: 620px; margin-top: 10px; font-size: 13px; line-height: 1.6; color: var(--color-text-2); overflow-wrap: anywhere; }
+.st-fold ul { display: grid; gap: 6px; max-width: 620px; margin-top: 10px; font-size: var(--text-ui); line-height: 1.6; color: var(--color-text-2); overflow-wrap: anywhere; }
 
 /* 弹窗里的几段（从导出恢复） */
 .st-dlg { display: grid; gap: 10px; }

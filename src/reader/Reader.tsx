@@ -713,7 +713,7 @@ export default function Reader({ attachmentId, file, page: openAt, passage, onCl
                   </div>
                 </div>
               ) : (
-                <LoaderCircle size={16} className="animate-spin" aria-label="在打开" />
+                <LoaderCircle size={16} className="st-spin" aria-label="在打开" />
               )}
             </div>
           )}
@@ -863,7 +863,7 @@ function Side({ mode, onMode, viewer, pages, current, onGo }: { mode: "outline" 
       <div className="rd-side-body">
         {mode === "outline" ? (
           outline === null ? null : outline.length === 0 ? (
-            <p className="rd-empty">没有</p>
+            <p className="empty-note rd-empty">没有</p>
           ) : (
             <Tree items={outline} current={current} onGo={onGo} />
           )

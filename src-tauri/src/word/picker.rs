@@ -12,7 +12,8 @@ use docx_engine::cite::CiteItemRef;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use crate::AppHandle;
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use super::bridge::{PickOutcome, PickRequest};
 use crate::common::err;
@@ -202,7 +203,7 @@ pub fn search(c: &Connection, q: &str) -> Result<Vec<PickInfo>, String> {
     Ok(rows.iter().filter(|r| r.kind == "item").take(SEARCH_LIMIT).map(info_from_row).collect())
 }
 
-fn window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
+fn window(app: &AppHandle) -> Result<crate::WebviewWindow, String> {
     if let Some(w) = app.get_webview_window(LABEL) {
         return Ok(w);
     }

@@ -15,9 +15,9 @@
 .imp-stat:nth-child(2) { animation-delay: .04s; }
 .imp-stat:nth-child(3) { animation-delay: .08s; }
 .imp-stat:nth-child(4) { animation-delay: .12s; }
-.imp-stat > span { display: block; font-size: 13px; line-height: 1.5; color: var(--color-text-3); }
+.imp-stat > span { display: block; font-size: var(--text-ui); line-height: 1.5; color: var(--color-text-3); }
 .imp-stat > b { display: block; margin-top: 4px; font: 300 34px/1.1 var(--font-serif); letter-spacing: -.01em; color: var(--color-text); }
-.imp-stat > small { display: block; margin-top: 5px; font-size: 12.5px; line-height: 1.5; color: var(--color-text-4); overflow-wrap: anywhere; }
+.imp-stat > small { display: block; margin-top: 5px; font-size: var(--text-small); line-height: 1.5; color: var(--color-text-4); overflow-wrap: anywhere; }
 
 .st-bar.imp-acts { margin-top: 28px; }
 .imp .st-item .st-sub { overflow-wrap: anywhere; }
@@ -37,19 +37,19 @@
 .imp-group { margin-top: 26px; }
 .imp-group .set-h3 { margin: 0 0 10px; }
 .imp-msgs { max-height: 12rem; overflow-y: auto; border-top: 1px solid var(--color-line); scrollbar-width: thin; }
-.imp-msgs li { padding: 7px 0; border-bottom: 1px solid var(--color-line); font-size: 13.5px; line-height: 1.6; color: var(--color-text-2); overflow-wrap: anywhere; }
+.imp-msgs li { padding: 7px 0; border-bottom: 1px solid var(--color-line); font-size: var(--text-ui); line-height: 1.6; color: var(--color-text-2); overflow-wrap: anywhere; }
 .imp-msgs.is-muted li { color: var(--color-text-4); }
 .imp-issues { max-height: 15rem; }
 .imp-issues li b { font: 400 15px/1.45 var(--font-serif); color: var(--color-text); }
 .imp-issues li .st-tag { margin-left: 6px; }
-.imp-hint { margin-top: 8px; font-size: 12.5px; line-height: 1.6; color: var(--color-text-4); }
+.imp-hint { margin-top: 8px; font-size: var(--text-small); line-height: 1.6; color: var(--color-text-4); }
 
 /* 勾选项 */
 .imp-opts { display: grid; gap: 10px; margin-top: 20px; }
 .imp-opt { display: flex; align-items: center; gap: 10px; font: 400 15px/1.5 var(--font-serif); color: var(--color-text-2); }
 
-.imp-foot { margin-top: 22px; font-size: 13px; line-height: 1.6; color: var(--color-text-4); }
-.imp-foot .st-path { font-size: 12.5px; }
+.imp-foot { margin-top: 22px; font-size: var(--text-ui); line-height: 1.6; color: var(--color-text-4); }
+.imp-foot .st-path { font-size: var(--text-small); }
 
 @media (prefers-reduced-motion: reduce) {
   .imp-stat, .imp-note { animation: none; }

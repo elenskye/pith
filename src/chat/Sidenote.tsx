@@ -1,9 +1,10 @@
 // 页边注：点开一个编号，在右边展开那一段原文、段落号和页码、对照译文，一步到知识库里那一段、文献库里那本书；
-// 网页是那一块、网站和日子，能打开网页、存进知识库（存过了是「知识库里」）。
+// 网页是那一块、网站和日子，能打开网页、存进知识库（存过了是「已种下」）。
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ChatCite } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
+import { Planted } from "@/shared/marks";
 import { useRead } from "@/reader/useRead";
 
 // 开着几个页边注：右侧浮出栏（SidePanel）看它让开（2.0.0 第 13 期）
@@ -88,7 +89,7 @@ export function Sidenote({ cite: c, conv, kb, top }: { cite: ChatCite; conv: str
   );
 }
 
-/** 页边注里的网页：存进知识库（存过了就是「知识库里」，点了去看） */
+/** 页边注里的网页：存进知识库（存过了就是「已种下」，点了去看） */
 function WebSave({ cite, conv, kb }: { cite: ChatCite; conv: string; kb: string | null }) {
   const nav = useNav();
   const qc = useQueryClient();
@@ -97,9 +98,7 @@ function WebSave({ cite, conv, kb }: { cite: ChatCite; conv: string; kb: string 
   const saved = useQuery({ queryKey: ["materials", null], queryFn: () => api.kbMaterials(null), select: (ms) => ms.find((m) => m.sourceKind === "web_page" && m.sourceRef === String(cite.webPage)) ?? null });
   if (saved.data)
     return (
-      <button className="pith-link" onClick={() => nav.openKb(saved.data!.kb, saved.data!.uid)}>
-        知识库里
-      </button>
+      <Planted onOpen={() => nav.openKb(saved.data!.kb, saved.data!.uid)} />
     );
   return (
     <button

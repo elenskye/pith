@@ -9,7 +9,8 @@
 //!   同名的后面的盖前面的：项目的赢过站主的（存项目技能时另拦着不许和站主的同名，`project::skills::clash`）。一份最多 64 KB，一处最多 200 个。
 //! - **站主的技能按类别分文件夹**（`CLASSES`）：`数据目录/skills/<类别>/<名字>/SKILL.md`，对话读 `chat`、概念研究读 `concept`，
 //!   各读各的。以前平铺在 `skills/<名字>/` 的，启动时 `sort_skills` 分进去一次。
-//! - 这一期没有插件库的界面，也不能在 Pith 里写站主的技能（`0053`）。
+//! - **关掉插件**（设置 › Agent 的插件卡）：`required` 以外的能关，存在设置 `agent.plugins.off`（[`off_in`]）。关掉的对模型来说不存在：
+//!   工具从每一种工具箱里拿掉（`Toolbox::without_plugins`），技能不进名录、`load_skill` 读不到、`/命令` 不认，「先问」也跟着没有。
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -119,6 +120,55 @@ pub fn builtin() -> &'static [Plugin] {
             })
             .collect()
     })
+}
+
+// ---------- 关掉的插件 ----------
+
+/// 设置里的键：关掉的插件名（JSON 数组，默认空）
+pub const OFF_KEY: &str = "agent.plugins.off";
+
+/// 只留认得、关得掉的（照自带插件的顺序）
+fn only_off(names: &[String]) -> Vec<String> {
+    builtin().iter().filter(|p| !p.required && names.contains(&p.name)).map(|p| p.name.clone()).collect()
+}
+
+/// 关掉的插件：对模型来说它不存在（工具箱里没有它的工具，`Toolbox::without_plugins`；它的技能不进名录、`/命令` 不认）。
+/// 存的不认识、关不了的名字丢掉
+pub fn off_in(c: &rusqlite::Connection) -> Vec<String> {
+    let saved: Vec<String> = crate::metadata::setting(c, OFF_KEY).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    only_off(&saved)
+}
+
+pub fn off(state: &crate::AppState) -> Vec<String> {
+    state.with_db(|c| Ok(off_in(c))).unwrap_or_default()
+}
+
+/// 开、关一个插件：`required` 的关不了，不认得的报错
+pub fn set_in(c: &rusqlite::Connection, name: &str, enabled: bool) -> Result<Vec<String>, String> {
+    let p = builtin().iter().find(|p| p.name == name).ok_or_else(|| format!("没有叫 {name} 的插件。"))?;
+    if p.required && !enabled {
+        return Err(format!("「{}」关不了。", p.title));
+    }
+    let mut off = off_in(c);
+    off.retain(|n| n != name);
+    if !enabled {
+        off.push(name.to_string());
+    }
+    let off = only_off(&off);
+    let value = if off.is_empty() { None } else { Some(serde_json::to_string(&off).map_err(|e| e.to_string())?) };
+    crate::metadata::put_setting(c, OFF_KEY, value.as_deref())?;
+    Ok(off)
+}
+
+/// 这个技能能用：不是关掉的插件带的
+pub fn skill_on(s: &Skill, off: &[String]) -> bool {
+    s.origin.strip_prefix("plugin:").is_none_or(|p| !off.iter().any(|o| o == p))
+}
+
+/// 斜杠命令对着的是一个关掉的插件：交回它的中文名
+pub fn command_off(typed: &str, off: &[String]) -> Option<String> {
+    let typed = typed.trim().trim_start_matches('/');
+    builtin().iter().find(|p| off.contains(&p.name) && p.command.as_deref().is_some_and(|c| c.trim_start_matches('/') == typed)).map(|p| p.title.clone())
 }
 
 /// 插件的中文名（不认得的原样）
@@ -418,7 +468,7 @@ mod tests {
         let r = all.iter().find(|p| p.name == "research").unwrap();
         assert_eq!((r.title.as_str(), r.command.as_deref()), ("调查", Some("/research")));
         let a = r.ask_first.as_ref().unwrap();
-        assert_eq!((a.questions, a.before.as_slice()), (3, ["web_search".to_string(), "web_fetch".into(), "delegate:search".into(), "delegate:find".into(), "delegate:read".into()].as_slice()));
+        assert_eq!((a.questions, a.before.as_slice()), (3, ["web_search".to_string(), "web_fetch".into(), "web_find".into(), "delegate:search".into(), "delegate:find".into(), "delegate:read".into()].as_slice()));
         assert!(all.iter().filter(|p| p.name != "research").all(|p| p.command.is_none() && p.ask_first.is_none()));
         assert_eq!(by_command("/research").as_deref(), Some("research:survey"));
         assert_eq!(by_command("research").as_deref(), Some("research:survey"));

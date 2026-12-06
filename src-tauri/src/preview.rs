@@ -4,7 +4,8 @@
 //! 这个窗口的 WKWebView 装上 WebKit 的内容规则（`project::page::RULES`，另外放开 Pith 自己的页面）：iframe 里的页面连外网、
 //! 读本机文件都被挡。规则装好了前端才放 iframe 进来（`preview_guard`）。
 
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use crate::AppHandle;
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::project::page::local_url;
 
@@ -61,7 +62,7 @@ pub fn preview_browser(url: String) -> Result<(), String> {
 
 /// 预览窗的页面问：挡外网的规则装好了吗（装好才放 iframe 进来）。只认预览窗
 #[tauri::command]
-pub async fn preview_guard(webview: tauri::Webview) -> Result<(), String> {
+pub async fn preview_guard(webview: crate::Webview) -> Result<(), String> {
     if webview.label() != LABEL {
         return Err("只在预览窗里用。".into());
     }
@@ -86,7 +87,7 @@ mod mac {
     use objc2_foundation::{NSError, NSString};
     use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
 
-    pub async fn guard(webview: &tauri::Webview) -> Result<(), String> {
+    pub async fn guard(webview: &crate::Webview) -> Result<(), String> {
         let (tx, rx) = mpsc::sync_channel::<Result<(), String>>(1);
         let rules = super::rules();
         webview

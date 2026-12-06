@@ -18,7 +18,8 @@ use concept_engine::align::Alignment;
 use concept_engine::text::{Role, Text};
 use rusqlite::{Connection, params};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use crate::AppHandle;
+use tauri::{Emitter, Manager, State};
 
 use super::{commands, store};
 use crate::AppState;
@@ -432,7 +433,7 @@ pub fn local_status(state: State<AppState>) -> crate::local::LocalStatus {
     state.local.status()
 }
 
-pub fn manage(app: &tauri::App) {
+pub fn manage(app: &crate::App) {
     if let Some(state) = app.try_state::<AppState>() {
         crate::local::watch(&state.local);
     }

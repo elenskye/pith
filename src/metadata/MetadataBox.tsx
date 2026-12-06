@@ -22,10 +22,10 @@ export function MetadataBox({ itemId, hasIdentifier, locked }: { itemId: number;
   return (
     <div className="mt-5">
       <div className="mb-1.5 flex items-center justify-between">
-        <h3 className="text-xs font-medium text-muted-foreground">联网补全</h3>
+        <h3 className="t-small font-medium text-muted-foreground">联网补全</h3>
         {hasIdentifier && !locked && (
-          <button onClick={() => void lookup([itemId])} disabled={running} className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50">
-            <RefreshCw size={12} className={running ? "animate-spin" : ""} />
+          <button onClick={() => void lookup([itemId])} disabled={running} className="pith-link md-act">
+            <RefreshCw size={12} className={running ? "st-spin" : ""} />
             {running ? "在查…" : l ? "重新查" : "查"}
           </button>
         )}
@@ -40,7 +40,7 @@ function Lookup({ l, locked }: { l: LookupView; locked: boolean }) {
   const when = formatTime(l.createdAt);
   if (l.status !== "found") {
     return (
-      <p className="text-xs text-muted-foreground">
+      <p className="t-small text-muted-foreground">
         {when} {l.status === "not_found" ? "没找到" : "联网失败"}：{l.message}
       </p>
     );
@@ -49,12 +49,12 @@ function Lookup({ l, locked }: { l: LookupView; locked: boolean }) {
   const pending = l.changes.filter((c) => c.state === "pending");
   const decided = l.changes.filter((c) => ["accepted", "ignored", "undone", "kept"].includes(c.state));
   return (
-    <div className="space-y-2 text-xs">
+    <div className="space-y-2 t-small">
       <p className="text-muted-foreground">
         {when} · {sourceName(l.source)}
         {applied.length > 0 ? ` · 补上 ${applied.map((c) => fieldLabel(c.field)).join("、")}` : l.changes.length === 0 ? " · 一致" : ""}
         {applied.length > 0 && !locked && l.trigger !== "add" && (
-          <button onClick={() => void mutate(() => api.metadataUndo(l.id))} className="ml-1.5 inline-flex items-center gap-0.5 text-foreground hover:underline">
+          <button onClick={() => void mutate(() => api.metadataUndo(l.id))} className="pith-link md-act ml-1.5">
             <Undo2 size={11} />
             撤销
           </button>
@@ -62,7 +62,7 @@ function Lookup({ l, locked }: { l: LookupView; locked: boolean }) {
       </p>
       {pending.length > 0 && (
         <ul className="space-y-1.5 rounded-md border border-dashed p-2">
-          <li className="text-[11px] text-muted-foreground">待确认</li>
+          <li className="t-tiny text-muted-foreground">待确认</li>
           {pending.map((c) => (
             <li key={c.field} className="flex items-start gap-2">
               <div className="min-w-0 flex-1">
@@ -73,11 +73,11 @@ function Lookup({ l, locked }: { l: LookupView; locked: boolean }) {
               </div>
               {!locked && (
                 <span className="flex shrink-0 gap-1">
-                  <button onClick={() => void mutate(() => api.metadataResolve(l.id, c.field, true))} className="flex items-center gap-0.5 rounded border px-1.5 py-0.5 hover:bg-muted">
+                  <button onClick={() => void mutate(() => api.metadataResolve(l.id, c.field, true))} className="pd-btn pd-btn--s">
                     <Check size={11} />
                     采用
                   </button>
-                  <button onClick={() => void mutate(() => api.metadataResolve(l.id, c.field, false))} className="flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-muted-foreground hover:bg-muted">
+                  <button onClick={() => void mutate(() => api.metadataResolve(l.id, c.field, false))} className="pd-btn pd-btn--s">
                     <X size={11} />
                     忽略
                   </button>
@@ -88,7 +88,7 @@ function Lookup({ l, locked }: { l: LookupView; locked: boolean }) {
         </ul>
       )}
       {decided.length > 0 && (
-        <p className="text-[11px] text-muted-foreground">
+        <p className="t-tiny text-muted-foreground">
           {decided.map((c) => `${fieldLabel(c.field)}${{ accepted: "已采用", ignored: "已忽略", undone: "已撤销", kept: "保留" }[c.state]}`).join("；")}
         </p>
       )}

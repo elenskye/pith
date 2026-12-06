@@ -6,6 +6,7 @@
 //! - 联网时不拿数据库锁：`prepare`（读库）→ `fetch`（联网）→ `record`（写库）；
 //! - 导入后、填了 DOI / ISBN 后在后台排队查（`Queue` + `work`），一次一条、不超速。
 
+pub mod commands;
 pub mod net;
 
 use crate::common::{Tx, err};

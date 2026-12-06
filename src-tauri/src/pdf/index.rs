@@ -384,7 +384,7 @@ pub fn reread_once(c: &Connection) -> Result<usize, String> {
 }
 
 /// 起后台线程（App 启动时一次）
-pub fn start(app: &tauri::AppHandle, ix: Arc<Indexer>) {
+pub fn start(app: &crate::AppHandle, ix: Arc<Indexer>) {
     use tauri::Manager;
     if ix.started.swap(true, Ordering::SeqCst) {
         return;

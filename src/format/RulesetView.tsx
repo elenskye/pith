@@ -93,7 +93,7 @@ export function RulesetView({ id, onBack, onRun, onSettings }: { id: string; onB
   if (!v) {
     return (
       <Page crumbs={crumbs}>
-        <LoaderCircle size={14} className="animate-spin text-muted-foreground" />
+        <LoaderCircle size={14} className="st-spin text-muted-foreground" />
       </Page>
     );
   }
@@ -293,7 +293,7 @@ function RequirementRow({ rulesetId, r, onChange }: { rulesetId: string; r: Form
                 已核对
               </span>
             ) : (
-              <span className="ml-1 inline-flex items-center gap-0.5 rounded bg-destructive/10 px-1 font-medium whitespace-nowrap text-destructive">
+              <span className="issue-tag ml-1">
                 <TriangleAlert size={11} />
                 没找到
               </span>

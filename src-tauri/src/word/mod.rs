@@ -31,7 +31,8 @@ use docx_engine::cite::zotero::ItemKey;
 use docx_engine::cite::{CiteItemRef, check, convert, docx, fixture};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tauri::{AppHandle, Manager, State};
+use crate::AppHandle;
+use tauri::{Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::{AppState, common, paths, text};

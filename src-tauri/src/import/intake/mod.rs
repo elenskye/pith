@@ -3,17 +3,19 @@
 //!
 //! 后台一个线程（照 `metadata::work` 的样子：联网、读模型时不拿库锁；库被整个换掉以后这一步不再写），一次做一行的一步，
 //! 每步写回 `step`、`found`、`status`，App 重开从 `step` 接着来：
-//! - **recognize**：PDF 算 sha256；DOI、arXiv（去版本号）、ISBN 从文件名、PDF 属性、前两页的字（没字的第一页本机识别）里找；
-//!   PDF 属性里像样的题名记成 `file` 来源。
-//! - **dedup**：同一份文件已在库里 → `skipped`（`same_file`）；同 DOI / arXiv / ISBN 的条目已在 → PDF 挂上那条，`done`。
+//! - **recognize**：PDF 算 sha256；DOI、arXiv（去版本号）、ISBN 从文件名、PDF 属性里找；前两页的字（没字的第一页本机识别）里找到的
+//!   只当候选（可能是脚注里引的别人的），lookup 查到、查到的题名在前两页上才认。PDF 属性里像样的题名记成 `file` 来源。
+//!   同一行连着进来 3 次都没认完（读这个文件让 App 崩了、卡死了）→ `failed`。
+//! - **dedup**：同一份文件已在库里 → `skipped`（`same_file`）；同 DOI / arXiv / ISBN 的条目已在 → PDF 挂上那条，`done`（候选的标识不比）。
 //! - **lookup**（不花钱，`metadata.enabled` 关着跳过）：DOI → doi.org；arXiv → Atom 接口（有正式 DOI 再查 DOI）；ISBN → Open Library；
 //!   都没有、有可信的题名 → Crossref 按题名搜前 3 条，只认题名完全相同、第一作者或年份对得上的那条。断网、限流 → `next_try`
 //!   往后推（1、5、15、60 分钟），先往下走到 write 用手里有的入库，回头补空的。
-//! - **model**（花钱）：还缺题名、作者、年份里的一样，用「导入文献库」那一格读第一页。这一次超过 $0.5、或最近 24 小时
+//! - **model**（花钱）：还缺题名、作者、年份里的一样，用「导入文献库」那一格读第一页（断网先入库的，回头补完还缺也来这一步）。这一次超过 $0.5、或最近 24 小时
 //!   `kb_import` 加上这次超过 $5 → `needs_you`（`spend`）。读不出题名 → `needs_you`（`unrecognized`）。
 //! - **write**：题名（归一）+ 年份撞上已有的 → `needs_you`（`duplicate`）。不然建条目（`source = 'intake'`）或补已有的；
 //!   字段照来源的先后（`user` 永远不动；`lookup` 换得掉 `file`、`model`；`model` 换得掉 `file`），记进 `field_sources`。
-//!   PDF 复制进文件库（原文件不动），一批只备份一次（`before-import`）。不进 ⌘Z（和别的导入一样，条目照常能删）。
+//!   PDF 在库锁外先复制进文件库（原文件不动），锁里只写行。一次打开只在第一次写库前备一份（`before-intake`，和「导入前」分开留）。
+//!   不进 ⌘Z（和别的导入一样，条目照常能删）。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -23,19 +25,24 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::AppState;
 use crate::common::{Tx, err, new_uid};
-use crate::edit::{self, By, CreatorInput, ItemPatch};
+use crate::edit::{self, CreatorInput};
 use crate::gateway::Model;
 use crate::gateway::meter::Meter;
-use crate::harness::ask::{Answer, AskCard};
-use crate::harness::perms::{ChangeItem, Spend};
 use crate::metadata::net::{self, Http, NetError, Outcome, Pacer};
 use crate::metadata::{FoundCreator, Identifier};
 use crate::search::DocRef;
 use crate::text;
+
+mod card;
+mod merge;
+mod run;
+
+pub use card::{answer, card};
+use merge::merge_into;
+pub use run::{http_for, start};
 
 /// 单个文件最大多大
 pub const MAX_BYTES: u64 = 200 * 1024 * 1024;
@@ -45,9 +52,6 @@ const PAGE_CHARS: usize = 4000;
 const BACKOFF_MIN: [i64; 4] = [1, 5, 15, 60];
 /// 补了这么多次还连不上：就这样了（条目已经在库里）
 const MAX_ATTEMPTS: i64 = 10;
-/// 花钱的门槛（agent-engine「花钱的规矩」）：一次、最近 24 小时
-const SPEND_ONCE_USD: f64 = crate::harness::perms::SPEND_ASK_USD;
-const SPEND_DAY_USD: f64 = 5.0;
 /// 盯着的文件夹多久看一遍
 pub const SCAN_EVERY: Duration = Duration::from_secs(20);
 
@@ -75,13 +79,25 @@ pub struct Got {
     pub detail: Option<String>,
 }
 
+/// 前两页的字里认到的标识：只是候选（可能是引的别人的），联网查到、题名在前两页上才认
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Ids {
+    pub doi: Option<String>,
+    pub arxiv: Option<String>,
+    pub isbn: Option<String>,
+}
+
 /// 一行认到的东西（`import_queue.found`）
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Found {
+    /// 信得过的标识：文件名、PDF 属性、贴的、记录给的、核过的
     pub doi: Option<String>,
     pub arxiv: Option<String>,
     pub isbn: Option<String>,
+    /// 前两页的字里认到、还没核过的
+    pub page_ids: Ids,
     /// PDF 属性（题名能用才有）、文件名
     pub file: Option<Got>,
     /// BibTeX / RIS 的这一条
@@ -111,6 +127,8 @@ pub struct Found {
     pub tags: Vec<String>,
     /// 说一句（模型没读成为什么）
     pub note: Option<String>,
+    /// 盯着的文件夹：文件的建立时间（认「同一个文件」用；取不到是 None）
+    pub born: Option<String>,
 }
 
 /// 界面上的一行
@@ -123,6 +141,8 @@ pub struct IntakeRow {
     pub status: String,
     pub reason: Option<String>,
     pub error: Option<String>,
+    /// 做完了也想让站主知道的一句（模型没读成为什么）
+    pub note: Option<String>,
     pub item_id: Option<i64>,
     pub title: Option<String>,
     pub updated_at: String,
@@ -152,7 +172,11 @@ impl Job {
     fn path(&self) -> PathBuf {
         PathBuf::from(self.staged.as_deref().unwrap_or(&self.source))
     }
+    /// 没有题名时用的：PDF 是去掉扩展名的文件名，别的（贴的标识、网址）就是 label 本身（DOI 里的 `/`、`.` 不当路径切）
     fn stem(&self) -> String {
+        if self.kind != "pdf" {
+            return self.label.clone();
+        }
         Path::new(&self.label).file_stem().and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty()).unwrap_or(&self.label).to_string()
     }
 }
@@ -212,7 +236,7 @@ fn save(c: &Connection, j: &Job, n: &Next, now: &str) -> Result<(), String> {
 
 // ---------------- 运行时（AppState 里的一份） ----------------
 
-/// 后台线程的闹钟、做过备份的批、盯文件夹时上次看到的样子；测试里能换掉联网
+/// 后台线程的闹钟、这次打开备份过没有、盯文件夹时上次看到的样子；测试里能换掉联网
 #[derive(Default)]
 pub struct Runtime {
     wake: (Mutex<bool>, Condvar),
@@ -220,8 +244,8 @@ pub struct Runtime {
     pub(crate) cancel: AtomicBool,
     /// 测试里换成录好的回应（正式用 `net::Ureq`）
     pub(crate) net: Mutex<Option<Arc<dyn Http>>>,
-    /// 做过「导入前」备份的批
-    backed: Mutex<HashSet<i64>>,
+    /// 这次打开做过「入库前」备份了
+    backed: AtomicBool,
     /// 盯文件夹：路径 → 上次看到的（大小, 修改时间）
     pub(crate) seen: Mutex<HashMap<String, (u64, String)>>,
 }
@@ -234,6 +258,11 @@ impl Runtime {
             *w = true;
             cv.notify_all();
         }
+    }
+
+    /// 库被整个换掉（恢复）了：下一次写库前再备一份（`seen` 不动：后台看文件夹时拿着它等库锁，这里拿着库锁再去拿它会互等）
+    pub fn reset(&self) {
+        self.backed.store(false, Ordering::SeqCst);
     }
 
     /// 退出：线程在下一步之前停下
@@ -372,34 +401,45 @@ fn ext_of(name: &str) -> String {
     Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
 }
 
-/// 不让收的地方：`~/Zotero`（Zotero 的文献库，CLAUDE.md 规则 4）和它里面的、Pith 自己的数据目录
+/// 不让收的地方（CLAUDE.md 规则 4）：`~/Zotero` 和它里面的、`~/Pith`（正式数据目录，不管现在用哪个）、`~/Pith Dev`、
+/// 现在的数据目录；挪到别处的也认：往上哪一层里有 `zotero.sqlite`（Zotero 数据目录）、有 `library.db` 加 `attachments/`（Pith 数据目录）。
+/// 符号链接解开以后再判
 pub fn forbidden(path: &Path, home: &Path, data: &Path) -> Option<String> {
-    let real = real_path(path);
-    let under = |base: &Path| real.starts_with(real_path(base));
-    if under(&home.join("Zotero")) {
-        return Some("~/Zotero 是 Zotero 的文献库，不从那里收文件。".into());
+    use crate::project::roots;
+    let real = roots::real(path);
+    const ZOTERO: &str = "Zotero 的文献库不收。";
+    const PITH: &str = "Pith 自己的数据文件夹不收。";
+    for (what, base) in roots::off_limits(home) {
+        if real.starts_with(&base) {
+            return Some(if what == roots::ZOTERO { ZOTERO } else { PITH }.into());
+        }
     }
-    if under(data) {
-        return Some("这是 Pith 自己的数据文件夹，不从那里收文件。".into());
+    if real.starts_with(roots::real(data)) {
+        return Some(PITH.into());
+    }
+    for dir in real.ancestors() {
+        match data_dir_kind(dir) {
+            Some(DataDir::Zotero) => return Some(ZOTERO.into()),
+            Some(DataDir::Pith) => return Some(PITH.into()),
+            None => {}
+        }
     }
     None
 }
 
-/// 解开符号链接的路径（还不存在的部分照原样接在最近一层存在的后面；macOS 的 /var 是 /private/var）
-fn real_path(p: &Path) -> PathBuf {
-    let mut rest = Vec::new();
-    let mut cur = p.to_path_buf();
-    loop {
-        if let Ok(r) = cur.canonicalize() {
-            return rest.iter().rev().fold(r, |acc: PathBuf, x| acc.join(x));
-        }
-        match (cur.file_name().map(|n| n.to_os_string()), cur.parent()) {
-            (Some(n), Some(parent)) => {
-                rest.push(n);
-                cur = parent.to_path_buf();
-            }
-            _ => return p.to_path_buf(),
-        }
+enum DataDir {
+    Zotero,
+    Pith,
+}
+
+/// 按里面的东西认数据目录（前端拖进来的文件夹按同样的标志认，`src/library/intake.ts` `dataDirOf`）
+fn data_dir_kind(dir: &Path) -> Option<DataDir> {
+    if dir.join("zotero.sqlite").is_file() {
+        Some(DataDir::Zotero)
+    } else if dir.join("library.db").is_file() && dir.join("attachments").is_dir() {
+        Some(DataDir::Pith)
+    } else {
+        None
     }
 }
 
@@ -415,7 +455,7 @@ pub fn records_of(name: &str, text: &str) -> Result<Vec<NewJob>, String> {
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            let label = r.fields.get("title").map(|t| crate::harness::tools::short(t, 80)).unwrap_or_else(|| format!("{name} 第 {} 条", i + 1));
+            let label = r.fields.get("title").map(|t| crate::text::short(t, 80)).unwrap_or_else(|| format!("{name} 第 {} 条", i + 1));
             let got = got_of_record(r);
             let mut found = Found { record: Some(got), tags: r.tags.clone(), ..Default::default() };
             found.doi = r.fields.get("DOI").and_then(|d| text::normalize_doi(d));
@@ -448,7 +488,7 @@ fn file_jobs(path: &Path) -> Vec<NewJob> {
                 source: path.display().to_string(),
                 label: name.clone(),
                 file_size: meta.as_ref().map(|m| m.len() as i64),
-                file_mtime: meta.as_ref().and_then(|m| m.modified().ok()).map(time_iso),
+                file_mtime: meta.as_ref().and_then(|m| m.modified().ok()).map(text::iso_of),
                 ..Default::default()
             }]
         }
@@ -468,14 +508,9 @@ fn file_jobs(path: &Path) -> Vec<NewJob> {
     }
 }
 
-pub fn time_iso(t: std::time::SystemTime) -> String {
-    let d = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    text::iso_from_unix(d.as_secs() as i64, d.subsec_millis())
-}
-
-/// 文件夹里（往下走）的 PDF、BibTeX、RIS：跳过隐藏的、符号链接（链出去可能到 ~/Zotero），最多 2000 个、8 层
-fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
-    if depth > 8 || out.len() >= 2000 {
+/// 文件夹里（往下走）的 PDF、BibTeX、RIS：跳过隐藏的、符号链接（链出去可能到 ~/Zotero）、不让收的（每进一层都查），最多 2000 个、8 层
+fn walk(dir: &Path, home: &Path, data: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+    if depth > 8 || out.len() >= 2000 || forbidden(dir, home, data).is_some() {
         return;
     }
     let Ok(rd) = std::fs::read_dir(dir) else { return };
@@ -488,7 +523,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
             continue;
         }
         if ft.is_dir() {
-            walk(&p, out, depth + 1);
+            walk(&p, home, data, out, depth + 1);
         } else if ft.is_file() && EXTENSIONS.contains(&ext_of(&name).as_str()) {
             out.push(p);
         }
@@ -508,7 +543,7 @@ pub fn jobs_of_paths(paths: &[String], home: &Path, data: &Path) -> Result<Vec<N
             return Err(why);
         }
         if path.is_dir() {
-            walk(&path, &mut files, 0);
+            walk(&path, home, data, &mut files, 0);
         } else if path.is_file() {
             files.push(path);
         } else {
@@ -653,8 +688,7 @@ pub fn ids_in(s: &str) -> (Option<String>, Option<String>, Option<String>) {
 
 // ---------------- 后台的一步 ----------------
 
-/// 下一行能做的：在认、在补，`next_try` 到了的
-/// 下一行能做的：在等再试的跳过，但「写」不等（断网时先入库，入了库再等）
+/// 下一行能做的：在认、在补，`next_try` 到了的；在等再试的跳过，但「写」不等（断网时先入库，入了库再等）
 fn next_job(c: &Connection, now: &str) -> Result<Option<Job>, String> {
     c.query_row(
         &format!("SELECT {JOB_COLUMNS} FROM import_queue WHERE status IN ('queued', 'reading', 'completing') AND (next_try IS NULL OR next_try <= ?1 OR step = 'write') ORDER BY id LIMIT 1"),
@@ -671,13 +705,17 @@ pub fn next_wake(c: &Connection) -> Result<Option<i64>, String> {
     Ok(t.map(|t| text_secs(&t)))
 }
 
-/// 做一步：取下一行能做的，做它的这一步。没有能做的交回 Ok(None)；做了交回（那一行的 uid, 库里的条目变了没有）
+/// 做一步：取下一行能做的，做它的这一步。没有能做的交回 Ok(None)；做了交回（那一行的 uid, 库里的条目变了没有）。
+/// 这一步 panic 了（畸形的 PDF 让读 PDF 的库崩了）：这一行记失败，队列接着走
 pub fn step(state: &AppState, deps: &Deps, pacer: &mut Pacer) -> Result<Option<(String, bool)>, String> {
     let g = Guard::new(state);
     let now = (deps.now)();
     let Some(mut j) = g.with(|c| next_job(c, &iso(now)))? else { return Ok(None) };
     let uid = j.uid.clone();
-    match run_step(&g, deps, pacer, &mut j, now) {
+    let at = step_name(&j.step);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_step(&g, deps, pacer, &mut j, now)))
+        .unwrap_or_else(|_| Err(if at == "recognize" { UNREADABLE.to_string() } else { "这一步没做成。".to_string() }));
+    match r {
         Ok(changed) => Ok(Some((uid, changed))),
         Err(e) => {
             g.with(|c| save(c, &j, &Next { status: FAILED, step: step_name(&j.step), reason: None, error: Some(e.clone()), next_try: None }, &iso(now)))?;
@@ -685,6 +723,10 @@ pub fn step(state: &AppState, deps: &Deps, pacer: &mut Pacer) -> Result<Option<(
         }
     }
 }
+
+const UNREADABLE: &str = "读不了这个文件。";
+/// 认一个文件最多开始几次（崩了、卡死了重开 App 又从这一步来）
+const MAX_RECOGNIZE: i64 = 3;
 
 /// 存着的步名 → 'static（认不得的从头来）
 fn step_name(s: &str) -> &'static str {
@@ -707,11 +749,11 @@ fn run_step(g: &Guard, deps: &Deps, pacer: &mut Pacer, j: &mut Job, now: i64) ->
     }
     // 入过库、回头补的：条目已经被删了（清空回收站时 item_id 变空）或进了回收站，就到这里，不再补、更不再建一条
     if j.found.wrote && ["lookup", "model", "write"].contains(&step_name(&j.step)) {
-        let alive = match j.item_id {
-            Some(i) => g.with(|c| c.query_row("SELECT 1 FROM items WHERE id = ?1 AND deleted_at IS NULL", [i], |_| Ok(())).optional().map_err(err))?.is_some(),
+        let live = match j.item_id {
+            Some(i) => g.with(|c| alive(c, i))?,
             None => false,
         };
-        if !alive {
+        if !live {
             j.found.offline = false;
             g.with(|c| save(c, j, &Next::go(DONE, "done"), &stamp))?;
             return Ok(false);
@@ -719,7 +761,14 @@ fn run_step(g: &Guard, deps: &Deps, pacer: &mut Pacer, j: &mut Job, now: i64) ->
     }
     match step_name(&j.step) {
         "recognize" => {
-            recognize(g, deps, j)?;
+            // 开始前先记一次：读这个文件让 App 崩了、卡死了，重开以后不会一直在这一行上转
+            if j.attempts >= MAX_RECOGNIZE {
+                return Err(UNREADABLE.into());
+            }
+            j.attempts += 1;
+            g.with(|c| save(c, j, &Next::go(READING, "recognize"), &stamp))?;
+            recognize(deps, j)?;
+            j.attempts = 0;
             g.with(|c| save(c, j, &Next::go(READING, "dedup"), &stamp))?;
             Ok(false)
         }
@@ -735,7 +784,7 @@ fn run_step(g: &Guard, deps: &Deps, pacer: &mut Pacer, j: &mut Job, now: i64) ->
 }
 
 /// recognize：PDF 算 sha256、读属性和前两页、认标识；记录、标识的行这一步没什么要做
-fn recognize(g: &Guard, deps: &Deps, j: &mut Job) -> Result<(), String> {
+fn recognize(deps: &Deps, j: &mut Job) -> Result<(), String> {
     match j.kind.as_str() {
         "pdf" => {
             let path = j.path();
@@ -752,16 +801,17 @@ fn recognize(g: &Guard, deps: &Deps, j: &mut Job) -> Result<(), String> {
             let info = doc.info();
             drop(doc);
             let page = (deps.read_pages)(&path);
+            // 文件名、PDF 属性里的信得过；前两页的字里的只当候选（脚注、参考文献里引的别人的也长这样）
             let mut hay = vec![j.label.clone()];
             hay.extend(info.title.clone());
             hay.extend(info.subject.clone());
             hay.extend(info.keywords.clone());
-            hay.push(page.clone());
-            let all = hay.join("\n");
-            let (doi, arxiv, isbn) = ids_in(&all);
+            let (doi, arxiv, isbn) = ids_in(&hay.join("\n"));
             j.found.doi = j.found.doi.take().or(doi);
             j.found.arxiv = j.found.arxiv.take().or(arxiv).or_else(|| arxiv_bare(&j.stem()));
             j.found.isbn = j.found.isbn.take().or(isbn);
+            let (doi, arxiv, isbn) = ids_in(&page);
+            j.found.page_ids = Ids { doi, arxiv, isbn };
             let mut file = Got::default();
             if let Some(t) = info.title.as_deref().map(str::trim).filter(|t| crate::kb::files::pdf_title_usable(t)) {
                 file.fields.insert("title".into(), t.to_string());
@@ -783,7 +833,6 @@ fn recognize(g: &Guard, deps: &Deps, j: &mut Job) -> Result<(), String> {
         }
         _ => {}
     }
-    let _ = g;
     Ok(())
 }
 
@@ -792,7 +841,15 @@ fn creator_of(name: &str) -> CreatorInput {
     CreatorInput { role: "author".into(), family: f.family, given: f.given, literal: f.literal }
 }
 
-/// 同一个标识的条目已在库里（不在回收站）
+/// ISBN-13（978 开头的）的 10 位写法
+fn isbn10_of(isbn13: &str) -> Option<String> {
+    let core = isbn13.strip_prefix("978").filter(|_| isbn13.len() == 13)?.get(..9)?;
+    let sum: u32 = core.bytes().enumerate().map(|(i, b)| (b - b'0') as u32 * (10 - i as u32)).sum();
+    let check = (11 - sum % 11) % 11;
+    Some(format!("{core}{}", if check == 10 { "X".to_string() } else { check.to_string() }))
+}
+
+/// 同一个标识的条目已在库里（不在回收站）。只比信得过的标识（前两页里认到、没核过的不比）
 fn by_ids(c: &Connection, f: &Found) -> Result<Option<i64>, String> {
     if let Some(d) = &f.doi
         && let Some(i) = crate::kb::to_library::item_by_doi(c, d)?
@@ -815,7 +872,10 @@ fn by_ids(c: &Connection, f: &Found) -> Result<Option<i64>, String> {
         }
     }
     if let Some(i) = &f.isbn {
-        let hit: Option<i64> = c.query_row("SELECT id FROM items WHERE deleted_at IS NULL AND isbn = ?1 ORDER BY id LIMIT 1", [i], |r| r.get(0)).optional().map_err(err)?;
+        // 库里的 ISBN 照原样存（Zotero 导入的旧书常是 10 位），入库这边是 13 位：两种写法都比
+        let ten = isbn10_of(i).unwrap_or_else(|| i.clone());
+        let hit: Option<i64> =
+            c.query_row("SELECT id FROM items WHERE deleted_at IS NULL AND isbn IN (?1, ?2) ORDER BY id LIMIT 1", params![i, ten], |r| r.get(0)).optional().map_err(err)?;
         if hit.is_some() {
             return Ok(hit);
         }
@@ -856,10 +916,10 @@ fn dedup(g: &Guard, j: &mut Job, stamp: &str) -> Result<bool, String> {
 
 /// 同一个标识的条目已在：PDF 挂上（已有同一份的不挂）、空的字段补上，这一行做完
 fn attach_to(g: &Guard, j: &mut Job, item: i64, stamp: &str) -> Result<bool, String> {
-    ensure_backup(g, j.found.batch)?;
-    let refs = write_tx(g, j, |c, j| {
-        let mut refs = merge_into(c, item, j, true)?;
-        refs.extend(attach_pdf(c, &g.state.paths.attachments, j, item)?);
+    let put = before_write(g, j)?;
+    let refs = write_tx(g, j, put.as_ref(), |c, j| {
+        let mut refs = merge_into(c, item, j, true, None)?;
+        refs.extend(attach_pdf(c, j, item, put.as_ref())?);
         j.item_id = Some(item);
         j.found.wrote = true;
         save(c, j, &Next::go(DONE, "done"), stamp)?;
@@ -869,16 +929,24 @@ fn attach_to(g: &Guard, j: &mut Job, item: i64, stamp: &str) -> Result<bool, Str
     Ok(true)
 }
 
+/// 写库前、库锁外面做的：备份（一次打开一次），PDF 先复制进文件库（最大 200 MB，不占着库锁复制）
+fn before_write(g: &Guard, j: &Job) -> Result<Option<crate::store::Put>, String> {
+    ensure_backup(g)?;
+    match (j.kind.as_str(), &j.sha256) {
+        ("pdf", Some(sha)) => crate::store::put(&g.state.paths.attachments, &j.path(), sha, &pdf_ext(j)).map(Some),
+        _ => Ok(None),
+    }
+}
+
+fn pdf_ext(j: &Job) -> String {
+    crate::store::ext_for(Some(&j.label), Some("application/pdf"))
+}
+
 /// 写库的一步（一个事务）。没成：事务撤了，这一行的条目号、`wrote` 退回原样（不留指向撤掉的条目的号），
-/// 这一步新复制进文件库的 PDF 也删掉（撤了以后没有谁用它）
-fn write_tx<T>(g: &Guard, j: &mut Job, f: impl FnOnce(&Connection, &mut Job) -> Result<T, String>) -> Result<T, String> {
+/// 这一步新复制进文件库的 PDF 没有谁用（`files` 里没有它）就删掉
+fn write_tx<T>(g: &Guard, j: &mut Job, put: Option<&crate::store::Put>, f: impl FnOnce(&Connection, &mut Job) -> Result<T, String>) -> Result<T, String> {
     let before = (j.item_id, j.found.wrote);
-    let stored = match (j.kind.as_str(), &j.sha256) {
-        ("pdf", Some(sha)) => Some(g.state.paths.attachments.join(crate::store::rel_path(sha, &crate::store::ext_for(Some(&j.label), None)))),
-        _ => None,
-    };
     let r = g.with(|c| {
-        let fresh = stored.as_ref().is_some_and(|p| !p.exists());
         let r = (|| {
             let tx = Tx::begin(c)?;
             let out = f(&tx, j)?;
@@ -886,13 +954,14 @@ fn write_tx<T>(g: &Guard, j: &mut Job, f: impl FnOnce(&Connection, &mut Job) -> 
             Ok(out)
         })();
         if r.is_err()
-            && fresh
-            && let Some(p) = &stored
+            && let Some(p) = put.filter(|p| p.created)
+            && !c.query_row("SELECT EXISTS (SELECT 1 FROM files WHERE sha256 = ?1)", [&p.sha256], |r| r.get::<_, bool>(0)).unwrap_or(true)
         {
-            crate::store::remove_created(&g.state.paths.attachments, std::slice::from_ref(p));
+            crate::store::remove_created(&g.state.paths.attachments, std::slice::from_ref(&p.path));
         }
         r
     });
+    // 库被换掉了（`g.with` 没进去）：新复制的那份没删成，没有谁用的文件每天清一次（`backup::sweep_files`）
     if r.is_err() {
         (j.item_id, j.found.wrote) = before;
     }
@@ -915,15 +984,17 @@ fn after_write(g: &Guard, j: &Job, refs: &[DocRef]) {
     drop_staged(j);
 }
 
-/// 一批只备一次（「导入前」）；备成了才记下（没备成的下次再备）
-fn ensure_backup(g: &Guard, batch: i64) -> Result<(), String> {
-    let done = g.state.intake.backed.lock().map(|b| b.contains(&batch)).unwrap_or(false);
-    if !done {
-        g.with(|c| super::backup_before(c, &g.state.paths.backups).map(|_| ()))?;
-        if let Ok(mut b) = g.state.intake.backed.lock() {
-            b.insert(batch);
-        }
+/// 一次打开只在第一次写库前备一份（`before-intake`，自己留几份，不挤掉「导入前」的）。另开一个连接 `VACUUM INTO`，不拿库锁；
+/// 备成了才记下（没备成的下次再备）
+fn ensure_backup(g: &Guard) -> Result<(), String> {
+    let rt = &g.state.intake;
+    if rt.backed.load(Ordering::SeqCst) {
+        return Ok(());
     }
+    let p = &g.state.paths;
+    crate::backup::snapshot_file(&p.library_db, &p.backups, crate::backup::BEFORE_INTAKE)?;
+    crate::backup::prune_safety(&p.backups, crate::backup::KEEP_SAFETY)?;
+    rt.backed.store(true, Ordering::SeqCst);
     Ok(())
 }
 
@@ -997,6 +1068,50 @@ pub(crate) fn fetch(http: &dyn Http, pacer: &mut Pacer, f: &mut Found) -> Result
     Ok(None)
 }
 
+/// 前两页里认到的标识一个个查：查到的题名在前两页上才认（不然多半是脚注里引的别人的），认了就当信得过的标识，交回查到的。
+/// 已经有信得过的标识、或一个都没认上：候选丢掉。断网、限流交回错（候选留着，回头补时再核）
+fn verify_page_ids(http: &dyn Http, pacer: &mut Pacer, f: &mut Found) -> Result<Option<Got>, NetError> {
+    let cand = std::mem::take(&mut f.page_ids);
+    if f.doi.is_some() || f.arxiv.is_some() || f.isbn.is_some() {
+        return Ok(None);
+    }
+    let tries = [
+        Found { doi: cand.doi.clone(), ..Default::default() },
+        Found { arxiv: cand.arxiv.clone(), ..Default::default() },
+        Found { isbn: cand.isbn.clone(), ..Default::default() },
+    ];
+    for mut t in tries.into_iter().filter(|t| t.doi.is_some() || t.arxiv.is_some() || t.isbn.is_some()) {
+        let got = match fetch(http, pacer, &mut t) {
+            Ok(g) => g,
+            Err(e) => {
+                f.page_ids = cand;
+                return Err(e);
+            }
+        };
+        if let Some(got) = got.filter(|g| g.fields.get("title").is_some_and(|x| on_page(&f.page, x))) {
+            (f.doi, f.arxiv, f.isbn) = (t.doi, t.arxiv, t.isbn);
+            return Ok(Some(got));
+        }
+    }
+    Ok(None)
+}
+
+/// 去掉空白、归一以后比（页面上的字常被换行断开）
+pub(crate) fn squash(s: &str) -> String {
+    text::title_norm(s).replace(' ', "")
+}
+
+/// `v` 在页面的字里（都归一、去空白以后）
+pub(crate) fn on_page(page: &str, v: &str) -> bool {
+    let (p, v) = (squash(page), squash(v));
+    !p.is_empty() && !v.is_empty() && p.contains(&v)
+}
+
+/// 回头补（条目已经在了）查完以后去哪：核心字段还缺、还没读过第一页的去读（断网先入库的扫描件），不然 `then`
+fn after_revisit(f: &Found, then: Next) -> Next {
+    if !f.model_tried && f.answer.as_deref() != Some("noread") && core_missing(f) { Next::go(COMPLETING, "model") } else { then }
+}
+
 /// lookup：联网补全（关着就跳过）。断网、限流：记下 next_try，先往下走（已经入库的就等着）
 fn lookup(g: &Guard, deps: &Deps, pacer: &mut Pacer, j: &mut Job, now: i64) -> Result<bool, String> {
     let stamp = iso(now);
@@ -1008,23 +1123,28 @@ fn lookup(g: &Guard, deps: &Deps, pacer: &mut Pacer, j: &mut Job, now: i64) -> R
         g.with(|c| save(c, j, &next, &stamp))?;
         return Ok(false);
     }
-    match fetch(deps.http, pacer, &mut j.found) {
+    let fetched = match verify_page_ids(deps.http, pacer, &mut j.found) {
+        Ok(Some(got)) => Ok(Some(got)),
+        Ok(None) => fetch(deps.http, pacer, &mut j.found),
+        Err(e) => Err(e),
+    };
+    match fetched {
         Ok(got) => {
             j.found.offline = false;
             if let Some(got) = got {
                 j.found.lookup = Some(got);
             }
-            // 回头补的：写进已有的那一条；第一次：往下走
-            let next = if revisit { Next::go(COMPLETING, "write") } else { Next::go(COMPLETING, "model") };
+            // 回头补的：写进已有的那一条（还缺的先读第一页）；第一次：往下走
+            let next = if revisit { after_revisit(&j.found, Next::go(COMPLETING, "write")) } else { Next::go(COMPLETING, "model") };
             g.with(|c| save(c, j, &next, &stamp))?;
         }
         Err(e) => {
             j.attempts += 1;
             let give_up = j.attempts >= MAX_ATTEMPTS || (matches!(e, NetError::Other(_)) && j.attempts >= 3);
             if give_up {
-                // 补不成就算了：条目已经在（或往下用手里有的入库）
+                // 补不成就算了：条目已经在（还缺的读第一页），或往下用手里有的入库
                 j.found.offline = false;
-                let next = if revisit { Next::go(DONE, "done") } else { Next::go(COMPLETING, "model") };
+                let next = if revisit { after_revisit(&j.found, Next::go(DONE, "done")) } else { Next::go(COMPLETING, "model") };
                 g.with(|c| save(c, j, &next, &stamp))?;
                 return Ok(false);
             }
@@ -1087,7 +1207,8 @@ fn model(g: &Guard, deps: &Deps, j: &mut Job, stamp: &str) -> Result<bool, Strin
     // 价目里没有这个模型的价（算出来是 0）：算不出要花多少，照规矩先问（模拟模型用的也是清单里的价）
     let quote = (worst > 0.0).then_some(worst);
     let today = spent_today(&meter, (deps.now)());
-    if j.found.answer.as_deref() != Some("read") && quote.is_none_or(|w| w > SPEND_ONCE_USD || today + w > SPEND_DAY_USD) {
+    let spend = crate::harness::perms::Spend { usd: quote, day_usd: today, ..Default::default() };
+    if j.found.answer.as_deref() != Some("read") && spend.asks() {
         j.found.spend_usd = quote;
         g.with(|c| save(c, j, &Next::ask("spend", "model"), stamp))?;
         return Ok(false);
@@ -1142,23 +1263,33 @@ fn write(g: &Guard, j: &mut Job, now: i64) -> Result<bool, String> {
         }
     }
     if let Some(item) = merge_to {
-        return attach_to(g, j, item, &stamp);
+        if g.with(|c| alive(c, item))? {
+            return attach_to(g, j, item, &stamp);
+        }
+        // 要并进的那条在站主答之前进了回收站、删了：重比一遍，还有撞上的再问，没有就另起一条
+        j.found.answer = None;
+        if let Some((t, y)) = dup_key(&j.found) {
+            let dups = g.with(|c| title_dups(c, &t, y))?;
+            if !dups.is_empty() {
+                j.found.dup = dups;
+                g.with(|c| save(c, j, &Next::ask("duplicate", "write"), &stamp))?;
+                return Ok(false);
+            }
+        }
     }
-    // 一个题名都没有：用文件名（或标识）
-    if best_title(&j.found).is_none() {
-        let stem = j.stem();
-        j.found.file.get_or_insert_with(Got::default).fields.insert("title".into(), stem);
-    }
-    ensure_backup(g, j.found.batch)?;
+    // 一个题名都没有：用文件名（或标识）。只写进条目（来源 `file`，查到的、模型读的换得掉），不记进 `found`：
+    // 回头补时不拿文件名当题名去 Crossref 搜，也还算缺题名（还能读第一页）
+    let fallback = best_title(&j.found).is_none().then(|| j.stem());
+    let put = before_write(g, j)?;
     let offline = j.found.offline;
-    let refs = write_tx(g, j, |c, j| {
+    let refs = write_tx(g, j, put.as_ref(), |c, j| {
         let (item, fresh) = match j.item_id {
             Some(i) if c.query_row("SELECT 1 FROM items WHERE id = ?1", [i], |_| Ok(())).optional().map_err(err)?.is_some() => (i, false),
             _ => (create(c, j, &stamp)?, true),
         };
-        let mut refs = merge_into(c, item, j, false)?;
+        let mut refs = merge_into(c, item, j, false, fallback.as_deref())?;
         if fresh {
-            refs.extend(attach_pdf(c, &g.state.paths.attachments, j, item)?);
+            refs.extend(attach_pdf(c, j, item, put.as_ref())?);
             add_tags(c, item, &j.found.tags)?;
         }
         refs.push(DocRef::item(item));
@@ -1206,177 +1337,54 @@ fn add_tags(c: &Connection, item: i64, tags: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// PDF 复制进文件库挂在条目下（这条已经有同一份的不挂）
-fn attach_pdf(c: &Connection, attachments: &Path, j: &Job, item: i64) -> Result<Vec<DocRef>, String> {
-    if j.kind != "pdf" {
+/// 条目在、不在回收站
+fn alive(c: &Connection, item: i64) -> Result<bool, String> {
+    Ok(c.query_row("SELECT 1 FROM items WHERE id = ?1 AND deleted_at IS NULL", [item], |_| Ok(())).optional().map_err(err)?.is_some())
+}
+
+/// 已经复制进文件库的 PDF（`before_write`）挂在条目下（这条已经有同一份的不挂）
+fn attach_pdf(c: &Connection, j: &Job, item: i64, put: Option<&crate::store::Put>) -> Result<Vec<DocRef>, String> {
+    let Some(put) = put.filter(|_| j.kind == "pdf") else { return Ok(Vec::new()) };
+    let has: bool =
+        c.query_row("SELECT EXISTS (SELECT 1 FROM attachments WHERE item_id = ?1 AND sha256 = ?2 AND deleted_at IS NULL)", params![item, put.sha256], |r| r.get(0)).map_err(err)?;
+    if has {
         return Ok(Vec::new());
     }
-    let path = j.path();
-    if let Some(sha) = &j.sha256 {
-        let has: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM attachments WHERE item_id = ?1 AND sha256 = ?2 AND deleted_at IS NULL)", params![item, sha], |r| r.get(0)).map_err(err)?;
-        if has {
-            return Ok(Vec::new());
-        }
-    }
-    let (_, refs) = edit::attachment_add_as(c, attachments, Some(item), &path, &j.label, &j.stem())?;
-    Ok(refs)
-}
-
-/// 来源的先后：站主的最高；查到的、导入的一样高；模型；PDF 属性最低。没记来源、有值的当导入的（不换）
-fn rank(source: &str) -> u8 {
-    match source {
-        By::USER => 9,
-        By::LOOKUP | By::IMPORT => 3,
-        By::MODEL => 2,
-        By::FILE => 1,
-        _ => 3,
-    }
-}
-
-/// 这种类型收不收这个字段（导入的记录照原样收）
-fn fits(item_type: &str, field: &str, source: &str) -> bool {
-    source == By::IMPORT
-        || crate::metadata::allowed(item_type, field)
-        || ["url", "extra", "ISSN", "language", "abstractNote", "DOI", "ISBN", "publisher", "university", "reportNumber"].contains(&field)
-        || (item_type == "preprint" && ["repository", "archiveID"].contains(&field))
-}
-
-/// 虚拟名（title、date、container）落到这条的字段上；这种类型没有「期刊 / 书名」的是 None
-fn resolve(name: &str, ty: &str, cur: &BTreeMap<String, String>) -> Option<String> {
-    Some(match name {
-        "title" => crate::fields::title_field(cur).to_string(),
-        "date" => crate::fields::date_field(cur).to_string(),
-        n if n == "container" || crate::fields::CONTAINER_FIELDS.contains(&n) => crate::fields::container_field(ty, cur)?.to_string(),
-        n => n.to_string(),
-    })
-}
-
-/// 把手里各来源的字段写进条目。`fill_only`：只补空的（并进别人的条目）；不然照来源的先后换（`user` 永远不动）
-fn merge_into(c: &Connection, item: i64, j: &Job, fill_only: bool) -> Result<Vec<DocRef>, String> {
-    let f = &j.found;
-    // 标识：PDF 里、贴的、查到的（DOI 也会在查到的字段里）
-    let mut ids = Got::default();
-    if let Some(d) = &f.doi {
-        ids.fields.insert("DOI".into(), d.clone());
-    }
-    if let Some(i) = &f.isbn {
-        ids.fields.insert("ISBN".into(), i.clone());
-    }
-    let user_title = f.user_title.as_ref().map(|t| Got { fields: BTreeMap::from([("title".to_string(), t.clone())]), ..Default::default() });
-    let layers: Vec<(&Got, By)> = [
-        (Some(&ids), By::of(By::FILE, None)),
-        (f.file.as_ref(), By::of(By::FILE, None)),
-        (f.model.as_ref(), By::of(By::MODEL, f.model.as_ref().and_then(|g| g.detail.as_deref()))),
-        // 查到的和导入的一样高：同级后来的赢，记录排在后面——BibTeX / RIS 里有的字段照记录，查到的只补记录没有的
-        (f.lookup.as_ref(), By::of(By::LOOKUP, f.lookup.as_ref().and_then(|g| g.detail.as_deref()))),
-        (f.record.as_ref(), By::of(By::IMPORT, None)),
-        (user_title.as_ref(), By::user()),
-    ]
-    .into_iter()
-    .filter_map(|(g, b)| g.map(|g| (g, b)))
-    .collect();
-    let mut refs = Vec::new();
-    let srcs = edit::sources(c, item)?;
-    let user_any = srcs.values().any(|(s, _)| s == By::USER);
-    let mut ty: String = c.query_row("SELECT item_type FROM items WHERE id = ?1", [item], |r| r.get(0)).map_err(err)?;
-    // 自己建的条目：查到的类型更准就换（站主改过的条目、记录给了类型的不换）
-    if !fill_only
-        && !user_any
-        && f.record.is_none()
-        && let Some(l) = f.lookup.as_ref().filter(|l| !l.item_type.is_empty() && l.item_type != ty && l.item_type.bytes().all(|b| b.is_ascii_alphanumeric()))
-    {
-        refs.extend(edit::item_update_by(c, item, &ItemPatch { item_type: Some(l.item_type.clone()), ..Default::default() }, &By::of(By::LOOKUP, l.detail.as_deref()))?);
-        ty = l.item_type.clone();
-    }
-    let cur = crate::fields::load(c, item)?;
-    // 每个字段要的值：来源越高越优先（同级后来的换掉先来的）
-    let mut want: BTreeMap<String, (String, By)> = BTreeMap::new();
-    for (g, by) in &layers {
-        for (k, v) in &g.fields {
-            let v = v.trim();
-            if v.is_empty() {
-                continue;
-            }
-            let Some(real) = resolve(k, &ty, &cur) else { continue };
-            if !fits(&ty, &real, by.source) {
-                continue;
-            }
-            if want.get(&real).is_none_or(|(_, w)| rank(by.source) >= rank(w.source)) {
-                want.insert(real, (v.to_string(), by.clone()));
-            }
-        }
-    }
-    let creators: Option<(&Vec<CreatorInput>, By)> = layers.iter().rev().find(|(g, _)| !g.creators.is_empty()).map(|(g, b)| (&g.creators, b.clone()));
-    // 照现在的值和来源挑出要写的，按来源分组写（一组一次 `item_update_by`，来源记在 field_sources）
-    let mut groups: Vec<(By, ItemPatch)> = Vec::new();
-    let mut put = |by: &By, f: &mut dyn FnMut(&mut ItemPatch)| {
-        let i = match groups.iter().position(|(b, _)| b == by) {
-            Some(i) => i,
-            None => {
-                groups.push((by.clone(), ItemPatch::default()));
-                groups.len() - 1
-            }
-        };
-        f(&mut groups[i].1);
-    };
-    // 站主的（连站主清空的）永远不动；别的：空的补上，不是只补空的时候来源更高的换掉
-    let may = |field: &str, has: bool, by: &By| -> bool {
-        let ex = srcs.get(field).map(|(s, _)| rank(s));
-        ex != Some(rank(By::USER)) && (!has || (!fill_only && rank(by.source) > ex.unwrap_or(3)))
-    };
-    for (real, (v, by)) in &want {
-        let now = cur.get(real).map(|x| crate::fields::display_value(real, x)).filter(|x| !x.trim().is_empty());
-        if now.as_deref() == Some(v.as_str()) {
-            continue;
-        }
-        if may(real, now.is_some(), by) {
-            put(by, &mut |p| {
-                p.fields.insert(real.clone(), v.clone());
-            });
-        }
-    }
-    if let Some((list, by)) = creators {
-        let has: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM creators WHERE item_id = ?1)", [item], |r| r.get(0)).map_err(err)?;
-        if may(edit::CREATORS, has, &by) {
-            put(&by, &mut |p| p.creators = Some(list.clone()));
-        }
-    }
-    for (by, patch) in groups {
-        refs.extend(edit::item_update_by(c, item, &patch, &by)?);
-    }
+    let ext: Option<String> = c.query_row("SELECT ext FROM files WHERE sha256 = ?1", [&put.sha256], |r| r.get(0)).optional().map_err(err)?;
+    let (_, refs) = edit::attachment_add_stored(c, Some(item), put, &ext.unwrap_or_else(|| pdf_ext(j)), &j.label, &j.stem())?;
     Ok(refs)
 }
 
 // ---------------- 界面：列表、重试、收起、要你看 ----------------
 
-fn row_of(c: &Connection, j: &Job, error: Option<String>, updated_at: String, next_try: Option<String>) -> Result<IntakeRow, String> {
-    let title = match j.item_id {
-        Some(i) => c.query_row("SELECT title FROM items WHERE id = ?1", [i], |r| r.get::<_, Option<String>>(0)).optional().map_err(err)?.flatten(),
-        None => best_title(&j.found),
-    };
-    Ok(IntakeRow { uid: j.uid.clone(), label: j.label.clone(), kind: j.kind.clone(), status: j.status.clone(), reason: j.reason.clone(), error, item_id: j.item_id, title, updated_at, next_try })
+/// 一行的样子（`item_title`：入了库的条目现在的题名，一起查出来）
+fn row_of(r: &rusqlite::Row) -> rusqlite::Result<IntakeRow> {
+    let j = job_of(r)?;
+    let item_title: Option<String> = r.get(16)?;
+    let title = if j.item_id.is_some() { item_title } else { best_title(&j.found) };
+    Ok(IntakeRow { uid: j.uid, label: j.label, kind: j.kind, status: j.status, reason: j.reason, error: r.get(13)?, note: j.found.note, item_id: j.item_id, title, updated_at: r.get(14)?, next_try: r.get(15)? })
+}
+
+/// 列一行要的：队列的列、错、时间、条目的题名（一条 JOIN，不一行行再查）
+fn row_select(filter: &str) -> String {
+    let cols = JOB_COLUMNS.split(", ").map(|c| format!("q.{c}")).collect::<Vec<_>>().join(", ");
+    format!("SELECT {cols}, q.error, q.updated_at, q.next_try, i.title FROM import_queue q LEFT JOIN items i ON i.id = q.item_id WHERE {filter} ORDER BY q.id")
 }
 
 pub fn row(c: &Connection, uid: &str) -> Result<IntakeRow, String> {
-    let (error, at, next_try): (Option<String>, String, Option<String>) =
-        c.query_row("SELECT error, updated_at, next_try FROM import_queue WHERE uid = ?1", [uid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?;
-    row_of(c, &job(c, uid)?, error, at, next_try)
+    c.query_row(&row_select("q.uid = ?1"), [uid], row_of).optional().map_err(err)?.ok_or_else(|| "找不到这一行，可能已经收起了。".to_string())
 }
 
-/// 没做完的、要你看的、失败的，加最近 10 秒内做完的（收起了的不列）
+/// 没做完的、要你看的、失败的、带错跳过的（认不出的 .bib 之类），加最近 10 秒内做完的（收起了的不列）
 pub fn list(c: &Connection, now: i64) -> Result<Vec<IntakeRow>, String> {
     let recent = iso(now - 10);
     let mut st = c
-        .prepare(&format!(
-            "SELECT {JOB_COLUMNS}, error, updated_at, next_try FROM import_queue
-              WHERE COALESCE(json_extract(found, '$.dismissed'), 0) = 0
-                AND (status IN ('queued', 'reading', 'completing', 'needs_you', 'failed') OR updated_at >= ?1)
-              ORDER BY id"
+        .prepare(&row_select(
+            "COALESCE(json_extract(q.found, '$.dismissed'), 0) = 0
+               AND (q.status IN ('queued', 'reading', 'completing', 'needs_you', 'failed') OR (q.status = 'skipped' AND q.error IS NOT NULL) OR q.updated_at >= ?1)",
         ))
         .map_err(err)?;
-    type Listed = (Job, Option<String>, String, Option<String>);
-    let rows: Vec<Listed> = st.query_map([recent], |r| Ok((job_of(r)?, r.get(13)?, r.get(14)?, r.get(15)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
-    rows.into_iter().map(|(j, e, at, next)| row_of(c, &j, e, at, next)).collect()
+    st.query_map([recent], row_of).map_err(err)?.collect::<Result<_, _>>().map_err(err)
 }
 
 /// 再试一次：失败的从卡住的那一步接着来；在等联网的马上再试
@@ -1402,87 +1410,6 @@ pub fn dismiss(c: &Connection, uid: &str, now: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 「要你看」的那张卡：和改库卡同一个样子（`ChangePanel` 直接画）
-pub fn card(c: &Connection, uid: &str) -> Result<AskCard, String> {
-    let j = job(c, uid)?;
-    if j.status != NEEDS_YOU {
-        return Err("这一行不用你看了。".into());
-    }
-    let ours = best_title(&j.found).unwrap_or_else(|| j.stem());
-    let item = |id: &str, target: String, field: &str, before: Option<String>, after: Option<String>| ChangeItem { id: id.into(), target, field: field.into(), before, after, op: Value::Null };
-    let mut card = AskCard { kind: crate::harness::perms::CHANGE.into(), tool: "intake".into(), ..Default::default() };
-    match j.reason.as_deref() {
-        Some("duplicate") => {
-            card.title = format!("可能重复 · {}", crate::harness::tools::short(&ours, 24));
-            for d in &j.found.dup {
-                let t: Option<String> = c.query_row("SELECT title FROM items WHERE id = ?1", [d], |r| r.get(0)).optional().map_err(err)?.flatten();
-                card.changes.push(item(&format!("merge:{d}"), format!("{}（条目 {d}）", crate::harness::tools::short(&t.unwrap_or_default(), 40)), "并进", None, Some(ours.clone())));
-            }
-            // 一项都不勾（「不要」）= 另起一条
-        }
-        Some("spend") => {
-            let usd = j.found.spend_usd;
-            card.title = format!("读第一页 · {}", crate::harness::tools::short(&j.label, 24));
-            card.changes.push(item("read", j.label.clone(), "读第一页", None, Some(usd.map(|u| format!("约 ${u:.2}")).unwrap_or_else(|| "算不出".into()))));
-            card.spend = Some(Spend { usd, over_budget: false, what: "读 PDF 第一页".into() });
-        }
-        _ => {
-            // 认不出：一张普通的问题卡（写题名，或「就用文件名」）
-            return Ok(AskCard {
-                questions: vec![crate::harness::ask::Question {
-                    question: format!("「{}」的题名", crate::harness::tools::short(&j.label, 40)),
-                    header: "题名".into(),
-                    multi_select: false,
-                    options: vec![crate::harness::ask::Choice { label: USE_FILE_NAME.into(), description: j.stem(), preview: None }],
-                }],
-                ..Default::default()
-            });
-        }
-    }
-    Ok(card)
-}
-
-/// 认不出的卡上那一个选项
-pub const USE_FILE_NAME: &str = "就用文件名";
-
-/// 答了「要你看」：勾了就并进那条、一项不勾另起一条；勾了读一次、不勾不读；写的题名 / 就用文件名。答了接着做
-pub fn answer(c: &Connection, uid: &str, a: &Answer, now: &str) -> Result<IntakeRow, String> {
-    let mut j = job(c, uid)?;
-    if j.status != NEEDS_YOU {
-        return Err("这一行不用你看了。".into());
-    }
-    let step = match j.reason.as_deref() {
-        Some("duplicate") => {
-            let merge = a.checked.iter().filter_map(|k| k.strip_prefix("merge:")).filter_map(|x| x.parse::<i64>().ok()).find(|x| j.found.dup.contains(x));
-            j.found.answer = Some(match merge {
-                Some(x) if !a.skipped => format!("merge:{x}"),
-                _ => "new".into(),
-            });
-            "write"
-        }
-        Some("spend") => {
-            let read = !a.skipped && a.checked.iter().any(|k| k == "read");
-            j.found.answer = Some(if read { "read" } else { "noread" }.into());
-            if read { "model" } else { "write" }
-        }
-        _ => {
-            let first = a.items.first();
-            let use_file = first.is_some_and(|p| p.picked.iter().any(|x| x == USE_FILE_NAME));
-            let typed = first.map(|p| if p.other.trim().is_empty() { p.note.trim() } else { p.other.trim() }).unwrap_or("").to_string();
-            if typed.is_empty() || use_file {
-                let stem = j.stem();
-                j.found.file.get_or_insert_with(Got::default).fields.insert("title".into(), stem);
-            } else {
-                j.found.user_title = Some(typed);
-            }
-            "write"
-        }
-    };
-    j.status = COMPLETING.into();
-    save(c, &j, &Next::go(COMPLETING, step), now)?;
-    row(c, uid)
-}
-
 /// 最近一批入库的条目（Agent 的「补全这批」）：没有是空的
 pub fn last_batch_items(c: &Connection) -> Result<Vec<i64>, String> {
     let batch: Option<i64> = c.query_row("SELECT MAX(json_extract(found, '$.batch')) FROM import_queue WHERE item_id IS NOT NULL", [], |r| r.get(0)).map_err(err)?;
@@ -1493,102 +1420,5 @@ pub fn last_batch_items(c: &Connection) -> Result<Vec<i64>, String> {
     st.query_map([b], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
 }
 
-/// 启动时：暂存文件夹里没有行认领的文件删掉（上次退出时丢下的）
-pub fn sweep_staged(c: &Connection, intake_dir: &Path) {
-    let Ok(rd) = std::fs::read_dir(intake_dir) else { return };
-    let mut st = match c.prepare("SELECT staged FROM import_queue WHERE staged IS NOT NULL AND status NOT IN ('done', 'skipped') AND COALESCE(json_extract(found, '$.dismissed'), 0) = 0") {
-        Ok(s) => s,
-        Err(_) => return,
-    };
-    let keep: HashSet<String> = st.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default();
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.is_file() && !keep.contains(&p.display().to_string()) {
-            let _ = std::fs::remove_file(p);
-        }
-    }
-}
-
-// ---------------- App 里的后台线程 ----------------
-
-/// 起后台线程（App 启动时一次）：做队列里的每一步、每 20 秒看一遍盯着的文件夹；每改一行发 `intake-changed`，
-/// 库里的条目变了再发 `library-changed`
-pub fn start(app: &tauri::AppHandle) {
-    use tauri::{Emitter, Manager};
-    let state = app.state::<AppState>();
-    if state.intake.started.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let _ = state.with_db(|c| {
-        sweep_staged(c, &state.paths.root.join("intake"));
-        Ok(())
-    });
-    let app = app.clone();
-    let spawned = std::thread::Builder::new().name("pith-intake".into()).spawn(move || {
-        let state = app.state::<AppState>();
-        let rt = &state.intake;
-        let mut pacer = Pacer::default();
-        let mut http: Option<(Option<String>, Arc<dyn Http>)> = None;
-        let mut last_scan: Option<std::time::Instant> = None;
-        let make_model = || crate::chat::run::default_model(&app);
-        let read_pages = |p: &Path| crate::kb::to_library::read_first_pages(p);
-        let now = now_secs;
-        loop {
-            if rt.cancel.load(Ordering::SeqCst) {
-                break;
-            }
-            if last_scan.is_none_or(|t| t.elapsed() >= SCAN_EVERY) {
-                let mut seen = rt.seen.lock().unwrap_or_else(|e| e.into_inner());
-                match super::watch::scan(&Guard::new(&state), &mut seen, now_secs()) {
-                    Ok(n) if n > 0 => {
-                        let _ = app.emit("intake-changed", ());
-                    }
-                    Ok(_) => {}
-                    Err(e) => eprintln!("看盯着的文件夹出错：{e}"),
-                }
-                last_scan = Some(std::time::Instant::now());
-            }
-            // 联网：测试换上的、或照联系邮箱造一个（邮箱变了再造）
-            let net = match rt.net.lock().ok().and_then(|n| n.clone()) {
-                Some(n) => n,
-                None => {
-                    let email = state.with_db(|c| crate::metadata::settings_get(c)).ok().and_then(|s| s.email);
-                    match &http {
-                        Some((e, h)) if *e == email => h.clone(),
-                        _ => {
-                            let h: Arc<dyn Http> = Arc::new(net::Ureq::new(email.as_deref()));
-                            http = Some((email, h.clone()));
-                            h
-                        }
-                    }
-                }
-            };
-            let deps = Deps { http: net.as_ref(), make_model: &make_model, read_pages: &read_pages, now: &now, cancel: &rt.cancel };
-            match step(&state, &deps, &mut pacer) {
-                Ok(Some((_, changed))) => {
-                    let _ = app.emit("intake-changed", ());
-                    if changed {
-                        let _ = app.emit("library-changed", ());
-                        if let Some(ix) = app.try_state::<Arc<crate::pdf::index::Indexer>>() {
-                            ix.nudge();
-                        }
-                    }
-                    continue;
-                }
-                Ok(None) => {}
-                Err(e) => eprintln!("入库出错：{e}"),
-            }
-            // 睡到下一次看文件夹、或下一行该再试的时候
-            let until_scan = SCAN_EVERY.saturating_sub(last_scan.map(|t| t.elapsed()).unwrap_or_default());
-            let until_retry = state.with_db(|c| next_wake(c)).ok().flatten().map(|t| Duration::from_secs((t - now_secs()).max(1) as u64));
-            rt.sleep(until_retry.map_or(until_scan, |r| r.min(until_scan)).max(Duration::from_millis(200)));
-        }
-    });
-    if let Err(e) = spawned {
-        eprintln!("起不了入库的后台线程：{e}");
-    }
-}
-
 #[cfg(test)]
-#[path = "intake_tests.rs"]
 mod tests;

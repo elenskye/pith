@@ -40,22 +40,16 @@ impl Meter {
         (self.now)().get(..7).unwrap_or("").to_string()
     }
 
-    pub fn month_spent(&self) -> Result<f64, String> {
-        self.ledger.month_total(&self.month())
-    }
-
-    /// 发送前：这次最多花 `worst_usd`，加上本月已花的会不会超过上限
+    /// 发送前：这次最多花 `worst_usd`，加上本月已花的、别的请求正占着的会不会超过上限（`usage::fits`）
     pub fn check(&self, worst_usd: f64, what: &str) -> Result<(), PortError> {
-        let spent = self.month_spent().map_err(|e| PortError::new(ErrorKind::Fatal, format!("{e}。为了不超支，现在不发请求。")))?;
-        // 对话、子代理正在路上占着的也算（1.3.5 审查）
-        let spent = spent + self.ledger.in_flight();
-        if spent + worst_usd > self.budget_usd {
-            return Err(PortError::new(
+        match self.ledger.check(&self.month(), worst_usd, self.budget_usd) {
+            Err(e) => Err(PortError::new(ErrorKind::Fatal, format!("{e}。为了不超支，现在不发请求。"))),
+            Ok(Ok(())) => Ok(()),
+            Ok(Err((spent, held))) => Err(PortError::new(
                 ErrorKind::Budget,
-                format!("{what}最多可能花 ${worst_usd:.2}，加上本月已花的 ${spent:.2} 会超过月度上限 ${:.2}，所以没有发送。可以在「设置 › 密钥与费用」调高上限后点「继续」。", self.budget_usd),
-            ));
+                format!("{what}最多可能花 ${worst_usd:.2}，加上本月已花的 ${:.2} 会超过月度上限 ${:.2}，所以没有发送。可以在「设置 › 用量与费用」调高上限后点「继续」。", spent + held, self.budget_usd),
+            )),
         }
-        Ok(())
     }
 
     pub fn record(&self, mut call: Call) -> Result<(), PortError> {

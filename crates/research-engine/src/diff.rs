@@ -205,7 +205,7 @@ pub fn normalize_url(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::calc::tests::verified;
+    use crate::testing::verified;
     use crate::model::{Conclusion, Segment, Source};
 
     fn fact(id: &str, metric: &str, period: &str, producer: &str, value: &str) -> Fact {

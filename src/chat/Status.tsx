@@ -5,12 +5,14 @@ import { Agent, Avatar, CrewAvatar } from "@/shared/marks";
 import { roleTone, useNav } from "@/app/nav";
 import { CREW_NAME } from "@/chat/side";
 
-/** 谁在答（不是 Picky 的才写）。点头像：下一句由它答（输入框上出它的小标签，发一句就收回，2.0.0 第 12 期） */
-export function Who({ author, roles, live }: { author: string; roles: Role[]; live?: boolean }) {
+/** 谁在答：这段对话的主角色（`main`；删了的照 Picky）不写，`@` 点名的、被请来的（`guest`）总写。
+ *  点头像：下一句由它答（输入框上出它的小标签，发一句就收回，2.0.0 第 12 期） */
+export function Who({ author, main, roles, live, guest }: { author: string; main: string; roles: Role[]; live?: boolean; guest?: boolean }) {
   const nav = useNav();
   const role = roles.find((r) => r.uid === author);
   const i = roles.findIndex((r) => r.uid === author);
-  if (!role || role.uid === "pith") return null;
+  const mainUid = roles.some((r) => r.uid === main) ? main : "pith";
+  if (!role || (!guest && role.uid === mainUid)) return null;
   const av = <Avatar role={role} tone={roleTone(i)} />;
   return (
     <div className="who">
@@ -49,7 +51,7 @@ export function Board({ items }: { items?: ChatBoardItem[] }) {
     <ul className="board">
       {items.map((b) => (
         <li key={b.id} className={`board-item is-${b.status}`}>
-          <i className="board-dot" aria-label={BOARD_STATUS[b.status]} />
+          <i className={`st-dot ${BOARD_DOT[b.status]}`} aria-label={BOARD_STATUS[b.status]} />
           <span title={CREW_NAME[b.kind] ?? b.kind}>
             <CrewAvatar kind={b.kind} className="board-av" />
           </span>
@@ -62,6 +64,7 @@ export function Board({ items }: { items?: ChatBoardItem[] }) {
 }
 
 const BOARD_STATUS: Record<ChatBoardItem["status"], string> = { waiting: "排着", running: "在做", done: "做完", failed: "没做成" };
+const BOARD_DOT: Record<ChatBoardItem["status"], string> = { waiting: "", running: "is-run", done: "is-done", failed: "is-fail" };
 
 /** 任务清单（2.0.0 第 11 期）：一项一行，没做是空圈、在做是会呼吸的实心点、做完是勾（字淡下去）。不写说明 */
 export function Plan({ items, live }: { items?: ChatPlanItem[]; live?: boolean }) {

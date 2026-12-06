@@ -237,7 +237,18 @@ pub fn iso_to_zotero_time(s: &str) -> String {
 
 /// 现在的 UTC 时间，库里的格式「YYYY-MM-DDTHH:MM:SS.mmmZ」（毫秒，与 schema 约定的 strftime('%Y-%m-%dT%H:%M:%fZ') 一致）。
 pub fn now_iso() -> String {
-    let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    iso_of(std::time::SystemTime::now())
+}
+
+/// 一段话截短：空白合成一个空格，超过 `n` 个字的留前 `n` 个加「…」（卡片标题、步骤、报错里用）
+pub fn short(s: &str, n: usize) -> String {
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.chars().count() > n { format!("{}…", s.chars().take(n).collect::<String>()) } else { s }
+}
+
+/// 一个时刻（文件的修改时间这类）写成库里的 UTC 格式
+pub fn iso_of(t: std::time::SystemTime) -> String {
+    let d = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     iso_from_unix(d.as_secs() as i64, d.subsec_millis())
 }
 
@@ -439,6 +450,16 @@ pub fn excerpt(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times_and_short_text() {
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_764_000_001_500);
+        assert_eq!(iso_of(t), "2025-11-24T16:00:01.500Z");
+        // 知识库存的修改时间只到秒（和以前用 SQLite strftime 写的一样）
+        assert_eq!(crate::kb::files::iso(t), "2025-11-24T16:00:01Z");
+        assert_eq!(short("  一段\n  话  ", 10), "一段 话");
+        assert_eq!(short("一二三四五", 3), "一二三…");
+    }
 
     fn d(y: i32, m: Option<u32>, day: Option<u32>) -> DateParts {
         DateParts { year: Some(y), month: m, day }

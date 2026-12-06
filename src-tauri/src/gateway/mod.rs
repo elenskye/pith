@@ -360,10 +360,9 @@ pub trait WireStream {
     fn chars(&self) -> usize;
 }
 
-/// 一段话截短（报错里只留前面）
+/// 接口报错的原文截短（报错里只留前面）：先遮掉像密钥的（服务有时把收到的密钥原样写回报错里）
 pub fn short(text: &str, max: usize) -> String {
-    let one = text.split_whitespace().filter(|w| !(w.starts_with("sk-") || w.starts_with("AIza") || w.starts_with("tvly-"))).collect::<Vec<_>>().join(" ");
-    if one.chars().count() <= max { one } else { format!("{}…", one.chars().take(max).collect::<String>()) }
+    crate::text::short(&crate::project::secrets::redact(text), max)
 }
 
 /// 系统提示的几块连成一段（不分块的几家用）

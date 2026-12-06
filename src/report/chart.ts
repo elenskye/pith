@@ -1,12 +1,12 @@
 // 报告里的图（2.0.0 第 16 期，decisions/0069 §5）：一块 figure → 一段 SVG 字符串。纯函数，报告页和 HTML 导出用同一个，node --test 直接测。
-// 单位写在图题旁（页面和导出的 figcaption），图里不再写一遍。照方案 pith 画：细线、圆点、淡格线，颜色只用 --color-chart-1…5、--color-chart-grid、--color-chart-axis（没同步进来之前退到方案里现有的色）；
+// 单位写在图题旁（页面和导出的 figcaption），图里不再写一遍。照方案 pith 画：细线、圆点、淡格线，颜色只用 --color-chart-1…5、--color-chart-grid、--color-chart-axis（方案里没有时退到现有的色）；
 // 导出 HTML 时传 resolvePalette 量好的色值，变量换成当时配色的值。不画模型给的图片：只有程序照数据画的线、柱、点和字。
 // 每个点带数和出处编号：悬停（或键盘聚焦）出一个小签，点上的 data-ref 给页面接「点编号跳旁注」。动效照「减弱动态效果」停在终态。
 import type { ReportFigure, ReportPoint, ReportSeries } from "@/shared/ipc";
 
 export type ChartPalette = { series: string[]; grid: string; axis: string; ink: string; page: string };
 
-/** 每一格先找图表色，没有就退到方案里的色（Atelier 1.6.3 的图表色同步进来以前） */
+/** 每一格先找图表色，没有就退到方案里的色（方案里没有图表色的旧版本） */
 const SLOTS: { series: [string, string][]; grid: [string, string]; axis: [string, string]; ink: [string, string]; page: [string, string] } = {
   series: [
     ["--color-chart-1", "--color-accent"],
@@ -86,24 +86,25 @@ export function chartRefs(fig: Pick<ReportFigure, "series">): string[] {
   return out;
 }
 
-/** 数怎么写：整数带千分位，小数最多两位 */
+/** 数怎么写：整数部分带千分位；小数至少留两位、至少留三位有效数字（0.00333 不写成 0，和报告里补的计算结果同一个规矩），末尾的 0 去掉 */
 export function fmt(n: number): string {
   if (!Number.isFinite(n)) return "";
-  const neg = n < 0;
-  const [i, d] = Math.abs(Math.round(n * 100) / 100).toString().split(".");
+  const a = Math.abs(n);
+  const places = a === 0 ? 2 : Math.min(12, Math.max(2, 2 - Math.floor(Math.log10(a))));
+  const [i, d] = a.toFixed(places).replace(/\.?0+$/, "").split(".");
+  if (i === "0" && !d) return "0";
   const grouped = i.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  return `${neg ? "−" : ""}${grouped}${d ? `.${d}` : ""}`;
+  return `${n < 0 ? "−" : ""}${grouped}${d ? `.${d}` : ""}`;
 }
 
-/** 一个点的数：数字照数，写成字的数（"21.3"、"21.3%"）也认；认不出是 null */
+/** 一个点的数：数字照数；写成字的数（"21.3"、"21.3%"、"1,234"）也认，和 Rust 核数时（`report::check::number_text`）同一个规矩；认不出是 null */
 export function numOf(p: ReportPoint): number | null {
   if (typeof p.y === "number") return Number.isFinite(p.y) ? p.y : null;
-  if (typeof p.y === "string" && /^\s*[−-]?[\d,]+(\.\d+)?\s*%?\s*$/.test(p.y)) return Number(p.y.replace(/[,%\s]/g, "").replace("−", "-"));
+  if (typeof p.y === "string" && /^\s*[−-]?\d[\d,]*(\.\d+)?\s*[%％]?\s*$/.test(p.y)) return Number(p.y.replace(/[,%％\s]/g, "").replace("−", "-"));
   return null;
 }
-/** 一个点在对照表里写的字：有 text 用 text，y 是字用 y，是数照数写 */
+/** 一个点在对照表里写的字：y 是字用 y，是数照数写 */
 function cellText(p: ReportPoint, unit: string): string {
-  if (p.text) return p.text;
   if (typeof p.y === "string") return p.y;
   const n = numOf(p);
   return n === null ? "" : `${fmt(n)}${unit}`;
@@ -358,7 +359,7 @@ function compareChart(fig: ReportFigure, c: Ctx): string {
   parts.push(`<line x1="0" x2="${c.W}" y1="${y}" y2="${y}" stroke="${c.pal.axis}" stroke-width="1.2" opacity=".7"/>`);
   rows.forEach((x) => {
     const cells = series.map((s) => s.points.find((p) => p.x === x) ?? null);
-    const nums = cells.map((p) => (p && !p.text && numOf(p) !== null ? numOf(p) : null));
+    const nums = cells.map((p) => (p ? numOf(p) : null));
     const max = Math.max(0, ...nums.filter((v): v is number => v !== null).map(Math.abs));
     const texts = cells.map((p) => (p ? wrap(cellText(p, unit), colW - 20, size) : [""]));
     const labelLines = wrap(x, labelW - 12, 12);

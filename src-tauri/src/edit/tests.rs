@@ -303,6 +303,28 @@ fn merge_duplicates() {
 }
 
 #[test]
+fn merge_carries_field_sources_and_keeps_what_the_owner_cleared() {
+    let c = memory_db();
+    let master = item_create(&c, "journalArticle", None).unwrap();
+    item_update_by(&c, master, &patch(&[("title", "A Quiet Valley"), ("volume", "3")]), &By::of(By::LOOKUP, Some("crossref"))).unwrap();
+    // 站主清空了 master 的卷
+    items_set_field_by(&c, &[master], "volume", "", &By::user()).unwrap();
+    let other = item_create(&c, "journalArticle", None).unwrap();
+    item_update_by(&c, other, &patch(&[("title", "A Quiet Valley"), ("volume", "9"), ("issue", "2")]), &By::of(By::MODEL, Some("m"))).unwrap();
+    item_update_by(&c, other, &patch(&[("pages", "1-9")]), &By::user()).unwrap();
+    item_update_by(&c, other, &ItemPatch { creators: Some(vec![creator("author", Some("Doe"), Some("Jane"), None)]), ..Default::default() }, &By::user()).unwrap();
+    items_merge(&c, master, &[other]).unwrap();
+    let src = sources(&c, master).unwrap();
+    assert_eq!(field(&c, master, "volume"), None, "站主清空的不补");
+    assert_eq!(src["volume"].0, By::USER);
+    assert_eq!(field(&c, master, "issue").as_deref(), Some("2"));
+    assert_eq!((src["issue"].0.as_str(), src["issue"].1.as_deref()), (By::MODEL, Some("m")), "来源跟着搬");
+    assert_eq!(src["pages"].0, By::USER);
+    assert_eq!(src[CREATORS].0, By::USER);
+    assert_eq!(src["title"].0, By::LOOKUP, "master 自己有的不动");
+}
+
+#[test]
 fn add_and_rename_attachments() {
     let dir = temp_dir("edit-attach");
     let c = memory_db();

@@ -11,7 +11,6 @@
 
 use crate::gateway::catalog::ModelSpec;
 use crate::gateway::{Message, Part, Role};
-use crate::kb::cite;
 
 /// 最近几次调了工具的模型消息，结果原样留着
 pub const KEEP: usize = 3;
@@ -23,6 +22,36 @@ pub const AT: f64 = 0.9;
 pub const DOWN_TO: f64 = 0.5;
 /// 这几个工具的结果不清
 const KEEP_TOOLS: [&str; 4] = ["ask_user", "delegate", "load_skill", "update_plan"];
+
+/// 测试里压低的台阶、窗口（真实验收的长对话要让「收起」「压缩」真的发生，`chat::acceptance_app`）：0 = 照模型的
+#[cfg(test)]
+pub static TEST_STEP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+pub static TEST_WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+fn lowered(n: u64, to: &std::sync::atomic::AtomicU64) -> u64 {
+    match to.load(std::sync::atomic::Ordering::SeqCst) {
+        0 => n,
+        t => n.min(t),
+    }
+}
+
+/// 一回之内收起旧结果的台阶（测试里可以压低）
+pub fn step_for(spec: &ModelSpec) -> u64 {
+    #[cfg(test)]
+    return lowered(step_of(spec), &TEST_STEP);
+    #[cfg(not(test))]
+    step_of(spec)
+}
+
+/// 跨回自动压缩看的窗口（测试里可以压低）
+pub fn window_for(spec: &ModelSpec) -> u64 {
+    #[cfg(test)]
+    return lowered(spec.context, &TEST_WINDOW);
+    #[cfg(not(test))]
+    spec.context
+}
 
 /// 这个模型的台阶：有「超过多少整条换价」的，取它和窗口一半里小的；没有的，窗口的一半
 pub fn step_of(spec: &ModelSpec) -> u64 {
@@ -61,7 +90,7 @@ const PREFIX: &str = "〔较早的这份";
 
 /// 换成的那一行
 pub fn placeholder(name: &str, output: &str) -> String {
-    let hs = cite::handles(output);
+    let hs = crate::chat::evidence::delivered(name, &serde_json::Value::Null, output);
     let n = output.chars().count();
     if hs.is_empty() {
         format!("{PREFIX} {name} 结果已从上下文里收起（原来约 {n} 字）。要再看就再调一次 {name}。〕")

@@ -1,6 +1,7 @@
 //! 快照备份：`backups/library-YYYYMMDD-HHMMSS-<标签>[-n].db`，用 `VACUUM INTO` 写出（WAL 下也是一致的单文件）。
 //! 文件名就是全部元数据。标签：`daily`（每天第一次打开自动做，保留最近 30 份 + 每月最新一份）、
-//! `manual`（手动，永不自动删）、`before-vN`（升级前）、`before-import`（导入前）、`before-restore`（恢复前）、`before-delete`（永久删除前）、`before-metadata`（联网补全前）；
+//! `manual`（手动，永不自动删）、`before-vN`（升级前）、`before-import`（导入前）、`before-intake`（入库前，一次打开一份）、`before-restore`（恢复前）、
+//! `before-delete`（永久删除前）、`before-metadata`（联网补全前）；
 //! 各类安全副本各保留最近 3 份。
 //! 备份只有数据库，附件文件在文件库里共用：还有备份用到的文件不删（`sweep_files`），恢复任何一份备份附件都在。
 
@@ -15,6 +16,7 @@ pub const MANUAL: &str = "manual";
 pub const KEEP_DAILY: usize = 30;
 pub const KEEP_SAFETY: usize = 3;
 pub const BEFORE_RESTORE: &str = "before-restore";
+pub const BEFORE_INTAKE: &str = "before-intake";
 
 /// 本地时间 `YYYYMMDD-HHMMSS`（SQLite 算，不引入时间库）
 pub fn local_stamp() -> Result<String, String> {
@@ -42,6 +44,12 @@ pub fn snapshot(conn: &Connection, dir: &Path, label: &str) -> Result<PathBuf, S
     let target = path.to_str().ok_or("备份路径包含无法识别的字符")?;
     conn.execute("VACUUM INTO ?1", [target]).map_err(|e| format!("备份失败：{e}"))?;
     Ok(path)
+}
+
+/// 同上，另开一个只读连接做（不用拿着主库那把锁：WAL 下读写互不挡，拍到的是开始那一刻提交过的）
+pub fn snapshot_file(library_db: &Path, dir: &Path, label: &str) -> Result<PathBuf, String> {
+    let c = Connection::open_with_flags(library_db, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| format!("备份失败：{e}"))?;
+    snapshot(&c, dir, label)
 }
 
 /// 主库打不开（损坏 / 版本比 App 新）时：把 library.db（连同 -wal / -shm）原样挪进备份目录，记为「恢复前」。
@@ -233,6 +241,7 @@ pub fn prune_daily(dir: &Path, keep: usize) -> Result<Vec<PathBuf>, String> {
 fn safety_kind(label: &str) -> Option<&'static str> {
     match label {
         "before-import" => Some("import"),
+        BEFORE_INTAKE => Some("intake"),
         BEFORE_RESTORE => Some("restore"),
         "before-delete" => Some("delete"),
         "before-metadata" => Some("metadata"),

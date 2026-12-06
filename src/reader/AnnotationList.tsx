@@ -20,12 +20,12 @@ type Props = {
 export function AnnotationList({ list, readonly, selected, fresh, onJump, onDelete, onCopy }: Props) {
   return (
     <aside className="flex w-80 shrink-0 flex-col border-l bg-card">
-      <div className="flex h-9 shrink-0 items-center border-b px-3 text-xs font-medium">
+      <div className="flex h-9 shrink-0 items-center border-b px-3 t-small font-medium">
         标注
         <span className="ml-1.5 text-muted-foreground tabular-nums">{list.length}</span>
       </div>
       {/* 只读的原因（readonly 是后台给的一句话）不上界面，只标「只读」 */}
-      {readonly && <p className="border-b bg-muted px-3 py-2 text-xs text-muted-foreground">只读</p>}
+      {readonly && <p className="rl-ann-ro">只读</p>}
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {list.length > 0 && (
           <ul className="space-y-2">
@@ -48,10 +48,10 @@ function Card({ a, selected, fresh, onJump, onDelete, onCopy }: { a: Annotation;
     <li
       id={`rl-card-${a.id}`}
       onClick={() => !selected && onJump(a)}
-      className={`rounded-md border bg-background p-2 ${selected ? "border-ring ring-1 ring-ring" : "hover:border-muted-foreground/40"}`}
-      style={{ borderLeft: `3px solid ${color}` }}
+      className={`rl-ann ${selected ? "is-on" : ""}`}
+      style={{ "--ann": color } as React.CSSProperties}
     >
-      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+      <div className="flex items-center gap-1.5 t-tiny text-muted-foreground">
         <button onClick={() => onJump(a)} className="hover:text-foreground hover:underline">
           第 {page} 页
         </button>
@@ -60,14 +60,14 @@ function Card({ a, selected, fresh, onJump, onDelete, onCopy }: { a: Annotation;
         {a.isExternal && <span>· PDF 自带</span>}
       </div>
       {a.kind === "text" && a.editable ? (
-        <EditableText value={a.text} onSave={(v) => update({ text: v })} multiline placeholder="文字" startEditing={fresh} className="mt-1 text-[12.5px] leading-relaxed" />
+        <EditableText value={a.text} onSave={(v) => update({ text: v })} multiline placeholder="文字" startEditing={fresh} className="mt-1 t-small leading-relaxed" />
       ) : a.text !== null &&
         (selected && a.editable ? (
-          <EditableText value={a.text} onSave={(v) => update({ text: v })} multiline className="mt-1 text-[12.5px] leading-relaxed" />
+          <EditableText value={a.text} onSave={(v) => update({ text: v })} multiline className="mt-1 t-small leading-relaxed" />
         ) : (
-          <p className="selectable mt-1 line-clamp-6 text-[12.5px] leading-relaxed whitespace-pre-wrap">{a.text}</p>
+          <p className="selectable mt-1 line-clamp-6 t-small leading-relaxed whitespace-pre-wrap">{a.text}</p>
         ))}
-      <div className="mt-1 text-xs" onClick={(e) => selected && e.stopPropagation()}>
+      <div className="mt-1 t-small" onClick={(e) => selected && e.stopPropagation()}>
         {a.editable ? (
           <EditableText value={a.comment} onSave={(v) => update({ comment: v })} multiline placeholder="评论" startEditing={fresh && a.kind !== "text"} className="leading-relaxed" />
         ) : (
@@ -77,7 +77,7 @@ function Card({ a, selected, fresh, onJump, onDelete, onCopy }: { a: Annotation;
       {a.tags.length > 0 && (
         <div className="mt-1 flex flex-wrap gap-1">
           {a.tags.map((t) => (
-            <span key={t} className="rounded bg-muted px-1.5 text-[11px] text-muted-foreground">
+            <span key={t} className="rounded bg-muted px-1.5 t-tiny text-muted-foreground">
               {t}
             </span>
           ))}
@@ -92,19 +92,19 @@ function Card({ a, selected, fresh, onJump, onDelete, onCopy }: { a: Annotation;
                 onClick={() => c.value !== color && void update({ color: c.value })}
                 title={`${c.label}色`}
                 aria-label={`${c.label}色`}
-                className={`size-3.5 rounded-full border border-black/10 ${c.value === color ? "ring-2 ring-ring ring-offset-1 ring-offset-background" : ""}`}
+                className={`size-3.5 rounded-full border border-border ${c.value === color ? "ring-2 ring-ring ring-offset-1 ring-offset-background" : ""}`}
                 style={{ background: c.value }}
               />
             ))}
           <span className="flex-1" />
-          <span className="text-[11px] text-muted-foreground">{formatTime(a.updatedAt)}</span>
+          <span className="t-tiny text-muted-foreground">{formatTime(a.updatedAt)}</span>
           {a.text && (
-            <button onClick={() => onCopy(a)} title="复制" aria-label="复制" className="rounded p-1 hover:bg-muted">
+            <button onClick={() => onCopy(a)} title="复制" aria-label="复制" className="rl-ann-btn">
               <Copy size={13} />
             </button>
           )}
           {a.editable && (
-            <button onClick={() => onDelete(a.id)} title="删除" aria-label="删除" className="rounded p-1 text-destructive hover:bg-muted">
+            <button onClick={() => onDelete(a.id)} title="删除" aria-label="删除" className="rl-ann-btn is-danger">
               <Trash2 size={13} />
             </button>
           )}

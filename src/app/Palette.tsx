@@ -156,7 +156,7 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
           />
         ) : (
         <div className="palette-list" ref={listRef}>
-          {rows.length === 0 && <p className="palette-g">没有</p>}
+          {rows.length === 0 && <p className="empty-note px-2.5 py-2">没有</p>}
           {rows.map((r, i) => {
             const head = r.g !== lastG ? <p className="palette-g">{r.g}</p> : null;
             lastG = r.g;

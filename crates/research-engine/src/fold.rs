@@ -54,10 +54,6 @@ impl Folded {
         Folded { text, index, original_chars: n }
     }
 
-    pub fn len_chars(&self) -> usize {
-        self.index.len()
-    }
-
     /// 找折叠后的 `needle`（调用方先 `fold`）：返回第一处在原文里的位置，和一共有几处
     pub fn find(&self, needle: &str) -> Option<(Span, usize)> {
         if needle.is_empty() {

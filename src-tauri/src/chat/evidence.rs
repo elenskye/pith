@@ -4,7 +4,8 @@
 //!   子代理找、搜、读的报告带回来的也算；技能、「审」、请来的角色、报告的工具交回的不算，见 `echoes`）；没编号的读原文工具（项目里的 `read_file`、`engine` 的读和找）记资料、位置、原话前 200 字。
 //! - 模型在回答里写过的编号标 `cited`。
 //! - 派生的：回答存下时记（`record`），老对话第一次打开时从存下的工具结果补（`backfill`）；删对话连带删。
-//! - 谁用：压缩（`compact`：摘要块里原样列出、核摘要里的编号）；以后的右侧浮出栏、「审」、调研报告、`@` 旧对话。
+//! - 谁用：压缩（`compact`：摘要块里原样列出、核摘要里的编号）、`@` 旧对话（`ledger_text`）；
+//!   右侧浮出栏、「审」、调研报告只认看着的这一支读过的（`on_branch`，重答丢掉的那一支读的不算）。
 
 use std::collections::HashMap;
 
@@ -95,6 +96,19 @@ pub fn echoes(name: &str, input: &Value) -> bool {
     matches!(name, "load_skill" | "ask_role" | "source_rank") || name.starts_with("report_") || (name == "delegate" && input.get("kind").and_then(Value::as_str) == Some("review"))
 }
 
+/// 一次工具结果真交回了原文的编号（证据账、报告的核对、清掉的旧结果共用）：模型自己的字带回来的没有（[`echoes`]）；
+/// 子代理交回的报告里全算（交回之前已经去掉了它这一回没读到的，`harness::crew::report_of`）；别的只认每段打头的编号
+/// （`cite::leading`），材料、网页正文里本来就有的编号写法不算
+pub fn delivered(name: &str, input: &Value, output: &str) -> Vec<Handle> {
+    if echoes(name, input) {
+        Vec::new()
+    } else if name == "delegate" {
+        cite::handles(output)
+    } else {
+        cite::leading(output)
+    }
+}
+
 /// 账里存下的那一笔是不是 [`echoes`] 的工具记的（存下时只记了工具名，`delegate` 的种类看不出来）
 pub fn echo_tool(tool: &str) -> bool {
     echoes(tool, &Value::Null)
@@ -116,7 +130,7 @@ pub fn scan(turns: &[Message], reads: Reads) -> Vec<Entry> {
                     if echoes(name, input) {
                         continue;
                     }
-                    let hs = cite::handles(output);
+                    let hs = delivered(name, input, output);
                     if !hs.is_empty() {
                         for h in hs {
                             let key = h.to_string();
@@ -205,7 +219,29 @@ pub fn backfill(c: &Connection, uid: &str, reads: Reads, now: &str) -> Result<us
     c.query_row("SELECT COUNT(*) FROM chat_evidence WHERE conversation_id = ?1", [conv], |r| r.get::<_, i64>(0)).map(|n| n as usize).map_err(err)
 }
 
-/// 一段对话的账（先读到的在前；第 13 期的右侧浮出栏、「审」用）
+/// 看着的这一支读过、引过的（右侧浮出栏、「审」、调研报告用）：照压缩的做法，从这一支存下的工具结果现扫，
+/// 重答丢掉的那一支读的、引的都不算。任务卡报告里的编号算引过（和存卡时一样）；请来的角色那一条不算（存下时也不记）
+pub fn on_branch(c: &Connection, uid: &str, reads: Reads) -> Result<Vec<Entry>, String> {
+    let conv = super::store::get(c, uid)?;
+    let mine = conv.messages.iter().filter(|m| m.author != "you" && !super::guest::is_guest(&m.body));
+    let turns: Vec<Message> = mine.clone().flat_map(|m| turns_of(&m.body)).collect();
+    let mut out = scan(&turns, reads);
+    let reported: Vec<String> = mine
+        .filter(|m| m.author == super::tasks::AUTHOR)
+        .flat_map(|m| turns_of(&m.body))
+        .flat_map(|t| t.parts)
+        .filter_map(|p| if let Part::ToolResult { output, .. } = p { Some(output) } else { None })
+        .flat_map(|o| cite::handles(&o))
+        .map(|h| h.to_string())
+        .collect();
+    for e in out.iter_mut().filter(|e| reported.contains(&e.key)) {
+        e.cited = true;
+    }
+    Ok(out)
+}
+
+/// 一段对话的账（库里的，所有支：先读到的在前）。程序里都按这一支现扫（`on_branch`），测试看库里记了什么
+#[cfg(test)]
 pub fn list(c: &Connection, uid: &str) -> Result<Vec<Entry>, String> {
     let conv = super::store::conv_id(c, uid)?;
     let mut st = c.prepare("SELECT key, handle, source, locator, quote, tool, cited FROM chat_evidence WHERE conversation_id = ?1 ORDER BY id").map_err(err)?;
@@ -215,14 +251,52 @@ pub fn list(c: &Connection, uid: &str) -> Result<Vec<Entry>, String> {
         .map_err(err)
 }
 
+/// 给模型看的账里，引过的每一笔原话抄几个字
+const LEDGER_QUOTE: usize = 120;
+
+/// 证据账写成给模型看的几行：引过的带出处、位置和原话开头；只读过的按出处列编号；没编号的写资料、位置、原话开头
+/// （压缩的摘要块、`@` 旧对话共用）
+pub fn ledger_text(c: &rusqlite::Connection, ledger: &[Entry]) -> Result<String, String> {
+    let known: Vec<&String> = ledger.iter().filter_map(|e| e.handle.as_ref()).collect();
+    let hs: Vec<Handle> = cite::handles(&known.iter().map(|k| format!("[{k}]")).collect::<String>());
+    let cites = cite::cites(c, &hs)?;
+    let mut cited = String::new();
+    let mut seen: Vec<(String, Vec<String>)> = Vec::new();
+    let mut loose = String::new();
+    for e in ledger {
+        match &e.handle {
+            Some(h) => {
+                let found = cites.iter().find(|x| x.key.map(|k| k.to_string()).as_deref() == Some(h));
+                let src = found.map(|x| x.src.clone()).unwrap_or_default();
+                if e.cited {
+                    let (loc, quote) = found.map(|x| (x.loc.clone(), quote_of(&x.text, LEDGER_QUOTE))).unwrap_or_default();
+                    cited.push_str(&format!("- [{h}] {src} {loc}：「{quote}」\n"));
+                } else {
+                    match seen.iter_mut().find(|(s, _)| *s == src) {
+                        Some((_, v)) => v.push(h.clone()),
+                        None => seen.push((src, vec![h.clone()])),
+                    }
+                }
+            }
+            None => loose.push_str(&format!("- {} {}：「{}」\n", e.source, e.locator, quote_of(&e.quote, LEDGER_QUOTE))),
+        }
+    }
+    let mut out = cited;
+    for (src, hs) in seen {
+        out.push_str(&format!("- {}：{}\n", if src.is_empty() { "（出处不明）" } else { &src }, hs.iter().map(|h| format!("[{h}]")).collect::<Vec<_>>().join(" ")));
+    }
+    out.push_str(&loose);
+    Ok(out)
+}
+
 /// 给「审」核草稿看的账（2.0.0 第 13 期）整份最多几个字
 pub const QUOTES_CHARS: usize = 30_000;
 /// 一段原文最多给几个字
 const QUOTE_REVIEW: usize = 600;
 
-/// 账里的原话，写成给「审」看的文字：带编号的从库里取原文（截到 600 字），没编号的给存下的前 200 字。整份最多 `max` 字
+/// 账里的原话（看着的这一支的），写成给「审」看的文字：带编号的从库里取原文（截到 600 字），没编号的给存下的前 200 字。整份最多 `max` 字
 pub fn quotes(c: &Connection, uid: &str, max: usize) -> Result<String, String> {
-    let ledger = list(c, uid)?;
+    let ledger = on_branch(c, uid, &app_reads)?;
     let hs: Vec<Handle> = ledger.iter().filter_map(|e| e.handle.as_ref()).flat_map(|h| cite::handles(&format!("[{h}]"))).collect();
     let cites = cite::cites(c, &hs)?;
     let mut out = String::new();
@@ -254,9 +328,9 @@ pub struct SourceGroup {
     pub cites: Vec<cite::Cite>,
 }
 
-/// 账里引过的（`cited`），按资料分组；先引到的资料在前，组里照读到的先后
+/// 账里引过的（`cited`，看着的这一支的），按资料分组；先引到的资料在前，组里照读到的先后
 pub fn sources(c: &Connection, uid: &str) -> Result<Vec<SourceGroup>, String> {
-    let ledger = list(c, uid)?;
+    let ledger = on_branch(c, uid, &|_| false)?;
     let hs: Vec<Handle> = ledger.iter().filter(|e| e.cited).filter_map(|e| e.handle.as_ref()).flat_map(|h| cite::handles(&format!("[{h}]"))).collect();
     let mut out: Vec<SourceGroup> = Vec::new();
     for x in cite::cites(c, &hs)? {

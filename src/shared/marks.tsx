@@ -75,5 +75,12 @@ export function Leaf({ className }: { className?: string }) {
   return <Mark path="garden/leaf" className={className} />;
 }
 
-/** 字会长：标题的字重跟着生长阶段 */
-export const STAGE_WEIGHT = [300, 430, 640];
+/** 种进知识库了：「已种下」，点了去知识库看它（交付卡、页边注、交接卡、附件同一个样子） */
+export function Planted({ onOpen, className = "pith-link" }: { onOpen: () => void; className?: string }) {
+  return (
+    <button className={`planted ${className}`} onClick={onOpen}>
+      <Agent id="save" className="pith-agent" once />
+      已种下
+    </button>
+  );
+}

@@ -1,7 +1,8 @@
 /// <reference types="node" />
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decodeEntities, htmlToRuns, runsSignature, runsToText } from "./runs.ts";
+import { decodeEntities, htmlToRuns } from "./runs.ts";
+import { runsSignature, runsToText } from "./runs.test-helpers.ts";
 
 test("实体解码", () => {
   assert.equal(decodeEntities("A &#38; B &amp; &lt;x&gt; &#x4E2D;&nbsp;"), "A & B & <x> 中 ");

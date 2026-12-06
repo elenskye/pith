@@ -3,12 +3,11 @@
 // 一份材料能进几个库；《国富论》切成段落块（三章、带段落号和页码、中译对照）；回答在知识库里找、引用编号点开是那一段。
 import { emit } from "@tauri-apps/api/event";
 import { KINDS, createProject, inbox, onRemoved, projects, tasks } from "./mockProject";
-import { DAILY, addProjectSkill, handbook, handbookHandlers, skillFiles } from "./mockHandbook";
+import { DAILY, addProjectSkill, handbook, handbookHandlers, pluginsOff, setRolesSource, skillFiles } from "./mockHandbook";
 import { hasPreset } from "./mockModel";
 import { latestDoc, reportOfChat, reportV1, reportV2, reportV3, SAMPLE_REPORT, writeReport } from "./mockReport";
 import { firstSentences, stripRefs } from "@/report/text";
-import { groupSources } from "@/chat/side";
-import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, PermLevel, PermRow, BackgroundInfo, Prompt, Chat, ChatBgTask, ChatBoardItem, TaskView, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
+import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, PermLevel, PermRow, BackgroundInfo, Prompt, Chat, ChatBgTask, ChatBoardItem, TaskView, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -24,6 +23,7 @@ const roles: Role[] = [
   { uid: "editor", name: "编辑", mark: "编", line: "写论文的时候", prompt: "你是站主的编辑：守学校的规范和引文格式，润色时保留他的语气；改 Word 之前先把修订给他看。", model: "daily", avatar: "editor", builtin: true, edited: false },
   { uid: "coding", name: "编码", mark: "码", line: "写代码、脚本的时候", prompt: "你是站主的编码助手，在项目的文件夹里写代码、算法和脚本。先读项目的 CLAUDE.md 和要改的文件，再动手；改完自己跑检查和测试，跑过了才说做好了。活大就分给几个「工」，改完派一个「审」挑毛病，再照项目的规矩自己 git add、git commit。", model: "qwen", avatar: "coding", builtin: true, edited: false },
 ];
+setRolesSource(() => roles);
 
 const kbs: (Omit<KnowledgeBase, "count">)[] = [
   { uid: "kb-thesis", name: "毕业论文", note: "政治效能感：概念、量表、测量", createdAt: ago(40) },
@@ -701,6 +701,24 @@ function japanReply(c: Chat, uid: string): Turn {
   return { ...r, after: () => (writeReport(uid, c.uid, next), plantReport(c, uid, version)) };
 }
 
+/** 一条引用的身份（同一段只算一次）：知识库的块、网页、或者出处加原话 */
+const citeKey = (c: ChatCite) => (typeof c.passage === "number" ? `p${c.passage}` : typeof c.webPage === "number" ? `w${c.webPage}` : `t${c.src}|${c.loc}|${c.text}`);
+
+/** 按资料分组（chat_sources；正式的在 Rust）：资料名是 src，组和组里的条都照第一次出现的顺序，同一段只留一条 */
+export function groupSources(cites: ChatCite[]): SourceGroup[] {
+  const out: SourceGroup[] = [];
+  const seen = new Set<string>();
+  for (const c of cites) {
+    const k = citeKey(c);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const g = out.find((x) => x.source === c.src);
+    if (g) g.cites.push(c);
+    else out.push({ source: c.src, cites: [c] });
+  }
+  return out;
+}
+
 // ---------- 后台的活（2.0.0 第 13 期）：说「去搜一下这三个问题、读完这五篇」派两个，这一回马上答完；几秒后一个个做完、出任务卡，
 // 主角色空着时自己接一回（正在答就等它答完再接）。chat_tasks、chat_task_stop、chat_sources 照 phase13 的约定 ----------
 
@@ -712,7 +730,7 @@ const BG_MAX = 4;
 
 function bgTask(conv: string, kind: TaskView["kind"], title: string, steps: [number, string][], report: string, cites: ChatCite[], cost: number): BgTask {
   const started = Date.now() + 700;
-  const t: BgTask = { conv, started, steps: steps.map(([at, text]) => ({ at, text })), end: steps[steps.length - 1][0] + 1400, report, summary: report.split(/\n{2,}/)[0].replace(/\s*[[【][PWpw][^\]】]*[\]】]/g, ""), cites, cost, view: { uid: uid("task"), kind, title, status: "running", step: "", summary: "", costUsd: 0, startedAt: new Date(started).toISOString(), finishedAt: null } };
+  const t: BgTask = { conv, started, steps: steps.map(([at, text]) => ({ at, text })), end: steps[steps.length - 1][0] + 1400, report, summary: report.split(/\n{2,}/)[0].replace(/\s*\[\d+\]/g, ""), cites, cost, view: { uid: uid("task"), kind, title, status: "running", step: "" } };
   bgTasks.push(t);
   return t;
 }
@@ -730,7 +748,7 @@ function bgReply(c: Chat, text: string): Turn | null {
     "search",
     "搜三个问题",
     [[0, "在网上搜「网购 市场范围 分工」：5 条"], [1600, `取回了 ${webPage.site} 的网页`], [3000, "在网上搜「Stigler 1951 vertical disintegration」：3 条"], [4400, "在知识库里找「市场范围」：2 段"], [5200, "写报告"]],
-    `三个问题都有答案。网购确实把市场又扩大了一次：城市的统计公报里，网上零售额占社零的比重还在涨 [W${webPage.id}]。\n\n斯密的原话是「分工受市场范围的限制」[P${a.id}]；Stigler 1951 把它用在行业的一生上，网上搜到的二手介绍都指向同一篇。\n\n第三个问题（今天还成立吗）没有直接的实证，只有零散的讨论，没写进结论。`,
+    `三个问题都有答案。网购确实把市场又扩大了一次：城市的统计公报里，网上零售额占社零的比重还在涨 [1]。\n\n斯密的原话是「分工受市场范围的限制」[2]；Stigler 1951 把它用在行业的一生上，网上搜到的二手介绍都指向同一篇。\n\n第三个问题（今天还成立吗）没有直接的实证，只有零散的讨论，没写进结论。`,
     [webCite(1), bookCite(2, a)],
     0.021,
   );
@@ -739,7 +757,7 @@ function bgReply(c: Chat, text: string): Turn | null {
     "read",
     "读完五篇",
     [[0, "读了《The Wealth of Nations》I.iii"], [2200, "读了 Stigler 1951 的摘抄"], [4400, "读了《示例：公民政治效能感的测量与比较》第 2 页"], [6600, "读了读书报告〈二、市场的范围〉"], [8400, "读了公开课字幕"], [9800, "写报告"]],
-    `五篇里有四篇直接讲到市场范围。斯密先讲高地的散村 [P${b.id}]，再讲水运把市场打开 [P${d.id}]；读书报告把这两段串成了一条线 [P${files[0].passage}]，公开课在 42 秒处讲了同一句 [P${files[1].passage}]。\n\n效能感那篇和分工无关，只在第 2 页借了「范围」这个词 [P${pdf.passage}]，可以不看。\n\nStigler 的摘抄只有 8 条，没有原文，结论靠的是二手转述，要用的话最好补原文。`,
+    `五篇里有四篇直接讲到市场范围。斯密先讲高地的散村 [1]，再讲水运把市场打开 [2]；读书报告把这两段串成了一条线 [3]，公开课在 42 秒处讲了同一句 [4]。\n\n效能感那篇和分工无关，只在第 2 页借了「范围」这个词 [5]，可以不看。\n\nStigler 的摘抄只有 8 条，没有原文，结论靠的是二手转述，要用的话最好补原文。`,
     [bookCite(1, b), bookCite(2, d), { ...files[0], n: 3 }, { ...files[1], n: 4 }, { ...pdf, n: 5 }],
     0.034,
   );
@@ -753,11 +771,11 @@ function bgReply(c: Chat, text: string): Turn | null {
 }
 
 /** 一个后台的活结束：存一条任务卡（作者是 task）；做完的主角色空着就接一回，正在答就等它答完 */
-function closeBg(t: BgTask, status: TaskView["status"]) {
-  t.view = { ...t.view, status, step: t.view.step, summary: status === "done" ? t.summary : "", costUsd: status === "done" ? t.cost : t.cost / 3, finishedAt: now() };
+function closeBg(t: BgTask, status: ChatBgTask["status"]) {
+  t.view = { ...t.view, status };
   const c = chats.find((x) => x.uid === t.conv);
   if (!c) return;
-  const task: ChatBgTask = { uid: t.view.uid, kind: t.view.kind, title: t.view.title, status, summary: t.view.summary, report: status === "done" ? t.report : "", costUsd: t.view.costUsd };
+  const task: ChatBgTask = { uid: t.view.uid, kind: t.view.kind, title: t.view.title, status, summary: status === "done" ? t.summary : "", report: status === "done" ? t.report : "", costUsd: status === "done" ? t.cost : t.cost / 3 };
   c.messages.push({ position: nextPos(c), author: "task", body: { task, cites: status === "done" ? t.cites : [] }, createdAt: now() });
   c.updatedAt = now();
   if (status === "done") {
@@ -893,7 +911,9 @@ export const lib = {
   removeCollection: (_id: number): void => undefined,
 };
 
-const perm = (tool: string, plugin: string, label: string, writes: PermRow["writes"], undo: PermRow["undo"], fixed = false, level?: PermLevel): PermRow => ({ tool, plugin, label, writes, undo, level: level ?? (undo === "none" ? "ask" : "auto"), fixed });
+/** 插件的中文名（照 defaults/plugins/<名>/.claude-plugin/plugin.json 的 pith.title） */
+const PLUGIN_TITLE: Record<string, string> = { library: "文献库", kb: "知识库", basic: "基础", research: "调查", project: "项目" };
+const perm = (tool: string, plugin: string, label: string, writes: PermRow["writes"], undo: PermRow["undo"], fixed = false, level?: PermLevel): PermRow => ({ tool, plugin, pluginTitle: PLUGIN_TITLE[plugin] ?? plugin, label, writes, undo, level: level ?? (undo === "none" ? "ask" : "auto"), fixed });
 /** 站主 12-05：能撤的默认直接做，不能撤的默认先问 */
 const perms: PermRow[] = [
   perm("library_update", "library", "改条目", "library", "library"),
@@ -908,6 +928,7 @@ const perms: PermRow[] = [
   perm("kb_stage", "kb", "改生长阶段", "kb", "kb"),
   perm("concept_start", "basic", "开概念研究", "research", "none"),
   perm("chat_preset", "basic", "换预设", "chat", "chat"),
+  perm("report_write", "research", "报告进知识库", "kb", "kb"),
   perm("write_file", "project", "写文件", "project", "round", true, "auto"),
   perm("write_patch", "project", "改文件", "project", "round", true, "auto"),
   perm("bash_run", "project", "跑命令", "project", "round", true, "auto"),
@@ -1272,7 +1293,7 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     return structuredClone(c);
   },
   // 2.0.0 第 14 期：权限表、撤销回答里那一行改动
-  agent_permissions: () => structuredClone(perms),
+  agent_permissions: () => structuredClone(perms.filter((p) => !pluginsOff.has(p.plugin))),
   // 2.0.0 第 15 期：说明书（角色是这里的同一份）、技能的复制和改
   agent_handbook: () => handbook(roles),
   ...handbookHandlers,
@@ -1281,7 +1302,7 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     if (p.fixed) throw "这一行是项目的规矩，改不了。";
     if (level === "auto" && p.undo === "none") throw "撤不回的工具不能直接做。";
     p.level = level as PermLevel;
-    return structuredClone(perms);
+    return structuredClone(perms.filter((x) => !pluginsOff.has(x.plugin)));
   },
   chat_change_undo: ({ uid: u, change }) => {
     const c = find(u);
@@ -1340,9 +1361,7 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     const lastYou = c.messages.map((m) => m.author).lastIndexOf("you");
     const upto = c.messages[lastYou - 1].position;
     const text = "## 目标\n弄清站主问的那件事，接着往下做（模拟）。\n## 定了什么\n照站主的原话和问过他的回答。\n## 查到什么\n读过的几段，编号照旧能引用。\n## 还没做的\n接着最后一问。";
-    c.summaries = [...(c.summaries ?? []), { upto, text, tokensBefore: before.chat + before.summary, tokensAfter: 0, createdAt: now() }];
-    const after = contextOf(c)!;
-    c.summaries[c.summaries.length - 1].tokensAfter = after.chat + after.summary;
+    c.summaries = [...(c.summaries ?? []), { upto, text }];
     return structuredClone(c);
   },
   chat_skills: ({ project }) => skillFiles(project ? String(project) : null),

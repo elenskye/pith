@@ -212,6 +212,25 @@ fn native(pick: &Pick, s: &Setup, meter: &Arc<Meter>) -> Option<Box<dyn Search>>
     }
 }
 
+/// 知识库里「种进来 › 网址…」用的联网工具（1.3.0 第 3 期）：不在对话里，站主给的网址算出现过；本机没取到照样让 Tavily、Claude 取
+pub fn plant_kit(app: &crate::AppHandle, url: &str) -> Web {
+    use tauri::Manager;
+    let state: tauri::State<crate::AppState> = app.state();
+    let key = |k: ApiKey| -> Option<String> { if crate::gateway::keys::present(app, k) { crate::gateway::keys::load(app, k).ok() } else { None } };
+    kit(&Setup {
+        root: &state.paths.root,
+        real: crate::agent::use_real_model(),
+        // 只取网页、不搜
+        searchers: Searchers::default(),
+        key: &key,
+        vertex: None,
+        budget_usd: crate::agent::budget(&state),
+        prices: crate::research::keys::settings(&state).prices,
+        conversation: None,
+        seen: vec![url.to_string()],
+    })
+}
+
 /// 造这一回的联网工具
 pub fn kit(s: &Setup) -> Web {
     let snaps = snapshots(s.root);
@@ -596,7 +615,7 @@ pub fn shown(c: &Connection, page: i64, from: Option<i64>) -> Result<Shown, Stri
     let mut at_page = None;
     let mut shown = Vec::new();
     for (i, b) in all.iter().enumerate().skip(start) {
-        let mut line = if b.role == "heading" { format!("\n## {}", b.text) } else { format!("\n[W{}] {}", b.id, b.text) };
+        let mut line = if b.role == "heading" { format!("\n## {}", b.text) } else { format!("\n[W{}] {}", b.id, crate::kb::cite::defang(&b.text)) };
         // 换页时说一声（PDF 是物理页码，合了几页的文章是第几页）
         if b.page.is_some() && b.page != at_page {
             line = format!("\n（第 {} 页）{line}", b.page.unwrap_or(0));
@@ -791,7 +810,8 @@ pub fn find(web: &Web, db: &impl crate::kb::Db, url: &str, query: &str, under: O
             let pg = l["page"].as_u64().map(|p| format!("第 {p} 页")).unwrap_or_default();
             let at = if path.is_empty() { format!("{pg}第 {} 段", l["paragraph"]) } else { format!("{pg}〈{}〉第 {} 段", path.join(" › "), l["paragraph"]) };
             let tag = w.map(|b| format!("[W{}] ", b.id)).unwrap_or_default();
-            text.push_str(&format!("\n{tag}{at}：{}**{}**{}", h["before"].as_str().unwrap_or(""), h["matched"].as_str().unwrap_or(""), h["after"].as_str().unwrap_or("")));
+            let w = |k: &str| crate::kb::cite::defang(h[k].as_str().unwrap_or(""));
+            text.push_str(&format!("\n{tag}{at}：{}**{}**{}", w("before"), w("matched"), w("after")));
         }
         Ok(())
     })?;

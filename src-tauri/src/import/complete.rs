@@ -5,18 +5,17 @@
 //! - 作者名的写法（全大写、「姓, 名」挤在一栏、缩写不带点）照规矩改；
 //! - **站主改过的字段（`field_sources` 是 `user`）不提**。不调模型。
 //!
-//! 每项带来源（`lookup:<哪家>`、`pdf`、`rule`），真做时照它记 `field_sources`（`changes::run_library`）。
+//! 每项带来源（`lookup:<哪家>`、`pdf`、`rule`），真做时照它记 `field_sources`（`chat::changes::library::run_library`）。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use rusqlite::Connection;
 
-use super::intake::{self, Found, Got};
+use super::intake::{self, Found, Got, on_page, squash};
 use crate::AppState;
 use crate::edit::{self, By, CreatorInput};
-use crate::metadata::net::{Http, Pacer};
+use crate::metadata::net::Pacer;
 use crate::text;
 
 /// 一项提议
@@ -120,10 +119,6 @@ fn first_page(pdf: Option<(PathBuf, Option<String>)>) -> (String, Option<String>
     (page, title)
 }
 
-/// 去掉空白比（第一页上的字常被换行断开）
-fn squash(s: &str) -> String {
-    text::title_norm(s).replace(' ', "")
-}
 
 fn year(s: &str) -> Option<i32> {
     text::parse_date(s).year
@@ -245,8 +240,7 @@ pub fn names(cs: &[CreatorInput]) -> Option<String> {
 fn propose(id: i64, now: &Now, looked: Option<&Got>, page: &str, pdf_title: Option<&str>) -> Vec<Proposal> {
     let mut out = Vec::new();
     let tag = looked.map(|g| format!("lookup:{}", g.detail.clone().unwrap_or_else(|| "lookup".into())));
-    let page_sq = squash(page);
-    let on_page = |v: &str| !page_sq.is_empty() && !squash(v).is_empty() && page_sq.contains(&squash(v));
+    let on_page = |v: &str| on_page(page, v);
     let mut push = |field: &str, before: Option<String>, after: String, by: String| {
         out.push(Proposal { item: id, field: field.into(), before, after: Some(after.clone()), value: Proposed::Field(after), by });
     };
@@ -302,26 +296,20 @@ fn propose(id: i64, now: &Now, looked: Option<&Got>, page: &str, pdf_title: Opti
     out
 }
 
-/// 联网用哪个：测试换上的、或照联系邮箱造一个
-pub fn http_of(state: &AppState) -> Arc<dyn Http> {
-    if let Some(h) = state.intake.net.lock().ok().and_then(|n| n.clone()) {
-        return h;
-    }
-    let email = state.with_db(|c| crate::metadata::settings_get(c)).ok().and_then(|s| s.email);
-    Arc::new(crate::metadata::net::Ureq::new(email.as_deref()))
-}
-
-/// 算这几条的提议（`items` 空 = 最近入库的那一批）。联网在库锁外面做
-pub fn plan(state: &AppState, items: &[i64]) -> Result<Vec<Proposal>, String> {
+/// 算这几条的提议（`items` 空 = 最近入库的那一批）。联网在库锁外面做；每条之前看 `cancelled`，点了停就交回已经算出来的
+pub fn plan(state: &AppState, items: &[i64], cancelled: &dyn Fn() -> bool) -> Result<Vec<Proposal>, String> {
     let ids = if items.is_empty() { state.with_db(|c| intake::last_batch_items(c))? } else { items.to_vec() };
     if ids.is_empty() {
         return Err("最近没有入库的一批；要补哪几条，items 写条目号（library_search 给的）。".into());
     }
     let enabled = state.with_db(|c| Ok(crate::metadata::settings_get(c)?.enabled == Some(true)))?;
-    let http = enabled.then(|| http_of(state));
+    let mut http = enabled.then(|| intake::http_for(state, &mut None));
     let mut pacer = Pacer::default();
     let mut out = Vec::new();
     for id in ids.into_iter().take(50) {
+        if cancelled() {
+            break;
+        }
         let (now, pdf) = state.with_db(|c| {
             let deleted: Option<String> = c.query_row("SELECT deleted_at FROM items WHERE id = ?1", [id], |r| r.get(0)).map_err(|_| format!("文献库里没有条目 {id}。"))?;
             if deleted.is_some() {
@@ -333,8 +321,16 @@ pub fn plan(state: &AppState, items: &[i64]) -> Result<Vec<Proposal>, String> {
         let looked = match &http {
             Some(h) => {
                 let mut f = found_of(&now, &page);
-                // 断网、查不到：只做本地的
-                intake::fetch(h.as_ref(), &mut pacer, &mut f).ok().flatten()
+                match intake::fetch(h.as_ref(), &mut pacer, &mut f) {
+                    Ok(got) => got,
+                    // 断网：这一次后面的都不再联网（每条各等一次超时要好几分钟），只做本地的
+                    Err(crate::metadata::net::NetError::Offline(_)) => {
+                        http = None;
+                        None
+                    }
+                    // 查不到、限流：这一条只做本地的
+                    Err(_) => None,
+                }
             }
             None => None,
         };

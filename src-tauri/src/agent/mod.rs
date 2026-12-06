@@ -30,7 +30,8 @@ use docx_engine::package::Package;
 use docx_engine::plan::Anchor;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter, Manager, State};
+use crate::AppHandle;
+use tauri::{Emitter, Manager, State};
 
 use crate::common::new_uid;
 use crate::{AppState, paths, text};
@@ -90,7 +91,7 @@ fn estimate_preset(state: &AppState, req: &Request, typical_output: u64) -> Resu
     let max_output = crate::gateway::catalog::stream_max_output(pick.model, input);
     let typical_usd = pick.model.price.usd(&usage::Tokens { input, output: typical_output, ..Default::default() });
     let max_usd = crate::gateway::catalog::worst_usd(&pick.model.price, input, max_output);
-    Ok(Estimate { model: pick.model.label.to_string(), provider: pick.model.provider.label().to_string(), input_tokens: input, typical_usd, max_usd, budget_usd, month_spent_usd: spent, within_budget: spent + max_usd <= budget_usd })
+    Ok(Estimate { model: pick.model.label.to_string(), provider: pick.model.provider.label().to_string(), input_tokens: input, typical_usd, max_usd, budget_usd, month_spent_usd: spent, within_budget: usage::fits(spent, 0.0, max_usd, budget_usd) })
 }
 
 /// 一次模型调用：预算检查 → 调用 → 记账 → 看停止原因。返回回答的文字和这次的账目。
@@ -776,7 +777,7 @@ pub fn format_cancel(agent: State<AgentState>) {
     agent.cancel.store(true, Ordering::SeqCst);
 }
 
-pub fn manage(app: &tauri::App) {
+pub fn manage(app: &crate::App) {
     app.manage(AgentState::default());
 }
 

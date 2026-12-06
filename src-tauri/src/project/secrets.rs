@@ -10,8 +10,8 @@ use std::sync::OnceLock;
 use regex::{Captures, Regex};
 
 /// 一眼认得出的令牌开头（后面要跟着够长的一串）
-const PREFIXES: [&str; 18] = [
-    "sk-", "sk_live_", "sk_test_", "rk_live_", "pk_live_", "ghp_", "gho_", "ghs_", "ghu_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "xoxa-", "AKIA", "ASIA", "AIza", "hf_",
+const PREFIXES: [&str; 19] = [
+    "sk-", "sk_live_", "sk_test_", "rk_live_", "pk_live_", "ghp_", "gho_", "ghs_", "ghu_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "xoxa-", "AKIA", "ASIA", "AIza", "hf_", "tvly-",
 ];
 
 /// 名字像 Key、令牌、密码的环境变量；`SSH_AUTH_SOCK` 和 `PITH_` 开头的也算

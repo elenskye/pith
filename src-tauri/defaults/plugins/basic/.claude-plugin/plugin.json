@@ -1,6 +1,6 @@
 {
   "name": "basic",
-  "description": "Calculate, ask the user, deliver results, delegate to subagents, keep a task list, read referenced conversations, ask another role, load skills, start a fact-check or concept study, switch the chat preset.",
+  "description": "Calculate, ask the user, deliver results, delegate to subagents, keep a task list, read referenced conversations, ask another role, load skills, start a concept study, switch the chat preset.",
   "version": "2.0.0",
   "pith": { "title": "基础", "icon": "think", "required": true, "tools": ["calculate", "ask_user", "deliver", "delegate", "update_plan", "conversation_read", "ask_role", "load_skill", "concept_start", "chat_preset", "project_init"] }
 }

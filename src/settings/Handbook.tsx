@@ -1,12 +1,11 @@
 // 设置 › Agent = 说明书（2.0.0 第 15 期，decisions/0061）：用图说话，不写说明文字。
 // 顶上一张图：角色一排（Picky 打头）、中间研究的循环七站（问 拆 找 读 审 写 留，一圈）、下面五种子代理；站和它靠的角色、子代理之间一根细线。
-// 点哪个，右边（窄了在下面）出它的卡；再点一下、点别处收回。下面是技能卡片墙（自带的只看、复制一份；你的和项目的就地改）和工具的权限表（第 14 期）。
-// 数据都是 agent_handbook 交回的（后端从真的清单取），改的走 role_save、skill_copy、skill_save。
+// 点哪个，右边（窄了在下面）出它的卡；再点一下、点别处收回。下面是插件卡片墙（点开看它的工具、技能，能关的一个开关）、
+// 技能卡片墙（自带的只看、复制一份；你的和项目的就地改，「你的」最后一张「＋」新建）和工具的权限表（第 14 期）。
+// 数据都是 agent_handbook 交回的（后端从真的清单取），改的走 role_save、plugin_set、skill_copy、skill_save。
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AtSign,
-  BookMarked,
   Calculator,
   ChevronDown,
   Copy,
@@ -15,12 +14,12 @@ import {
   FileType,
   FolderSearch,
   Globe,
-  Layers,
   Library,
   ListChecks,
   LoaderCircle,
   Lock,
   MessageCircleQuestionMark,
+  Plus,
   Quote,
   RotateCcw,
   Sheet,
@@ -33,13 +32,14 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import { api, type Handbook as HandbookData, type HandbookCrew, type HandbookRole, type HandbookSkill, type HandbookStation, type LoopUse, type ReportTier, type Role, type TrustRow } from "@/shared/ipc";
+import { api, type Handbook as HandbookData, type HandbookCrew, type HandbookPlugin, type HandbookRole, type HandbookSkill, type HandbookStation, type LoopUse, type ReportTier, type Role, type TrustRow } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
+import { Switch } from "@/shared/controls";
 import { Avatar, CrewAvatar } from "@/shared/marks";
 import { useNav } from "@/app/nav";
 import { PresetPicker } from "@/chat/PresetPicker";
 import { PermSettings } from "@/settings/PermSettings";
-import { VIEW, groupSkills, layout, linked, skillKey, type NodeKey } from "@/settings/handbookMap";
+import { VIEW, edgeTarget, groupSkills, layout, linked, skillKey, tidySkillName, type NodeKey } from "@/settings/handbookMap";
 import { TIER_NAME, TIERS } from "@/report/text";
 import "@/styles/st-agent.css";
 
@@ -48,6 +48,9 @@ import "@/styles/st-agent.css";
 const TOOL_ICONS: [RegExp, LucideIcon][] = [
   [/^library_|zotero/, Library],
   [/^kb_/, Sprout],
+  [/^report_read/, FileText],
+  [/^report_/, FilePen],
+  [/^source_/, Quote],
   [/^web_|search/, Globe],
   [/^pdf_|^txt_/, FileText],
   [/^word_/, FileType],
@@ -66,8 +69,24 @@ const TOOL_ICONS: [RegExp, LucideIcon][] = [
 ];
 const toolIcon = (name: string): LucideIcon => TOOL_ICONS.find(([re]) => re.test(name))?.[1] ?? Wrench;
 
-const FEATURE_ICONS: Record<string, LucideIcon> = { ask: MessageCircleQuestionMark, ask_card: MessageCircleQuestionMark, plan: ListChecks, update_plan: ListChecks, kb: Sprout, bg: Layers, ref: AtSign, at: AtSign, evidence: BookMarked, ledger: BookMarked };
+/** 后端七站里的 feature（`chat/handbook.rs` 的 LOOP）：知识库、engine 的读工具（没装时列的那一块） */
+const FEATURE_ICONS: Record<string, LucideIcon> = { kb: Sprout, engine: FileText };
 const featureIcon = (id: string): LucideIcon => FEATURE_ICONS[id] ?? toolIcon(id);
+
+/** 插件照名字取这一页的图标；不认得的照 plugin.json 的 icon 走工具的图标表 */
+const PLUGIN_ICONS: Record<string, LucideIcon> = {
+  basic: ListChecks,
+  kb: Sprout,
+  library: Library,
+  web: Globe,
+  project: Terminal,
+  pdf: FileText,
+  files: FolderSearch,
+  word: FileType,
+  excel: Sheet,
+  research: Telescope,
+};
+const pluginIcon = (p: Pick<HandbookPlugin, "name" | "icon">): LucideIcon => PLUGIN_ICONS[p.name] ?? toolIcon(p.icon);
 
 /** 一排工具的小图标（按插件分小组），悬停出工具名 */
 function ToolRow({ tools }: { tools: { name: string; plugin?: string }[] }) {
@@ -101,6 +120,8 @@ function ToolRow({ tools }: { tools: { name: string; plugin?: string }[] }) {
 export function Handbook() {
   const hb = useQuery({ queryKey: ["agentHandbook"], queryFn: api.agentHandbook, staleTime: 0 });
   const [sel, setSel] = useState<NodeKey | null>(null);
+  // 技能墙上开着的那张（插件卡上点它带的技能跳过来）
+  const [skillOpen, setSkillOpen] = useState<string | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLDivElement>(null);
 
@@ -147,8 +168,10 @@ export function Handbook() {
           </div>
         </div>
       </div>
+      <p className="set-h3">插件</p>
+      <PluginWall plugins={h.plugins} onSkill={(name) => setSkillOpen(skillKey({ origin: "builtin", name }))} />
       <p className="set-h3">技能</p>
-      <SkillWall skills={h.skills} />
+      <SkillWall skills={h.skills} off={h.plugins.filter((p) => !p.enabled).map((p) => p.name)} open={skillOpen} setOpen={setSkillOpen} />
       <p className="set-h3">工具</p>
       <PermSettings />
     </>
@@ -157,10 +180,12 @@ export function Handbook() {
 
 // ---------- 图 ----------
 
+/** 角色的头像字：后端随说明书交回（没有就用名字头一个字） */
+const markOf = (r: Pick<HandbookRole, "mark" | "name">) => r.mark || r.name.slice(0, 1);
+
 const pct = (v: number, of: number) => `${(v / of) * 100}%`;
 
 function Diagram({ h, sel, onPick, onClear }: { h: HandbookData; sel: NodeKey | null; onPick: (k: NodeKey) => void; onClear: () => void }) {
-  const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList });
   const [hover, setHover] = useState<NodeKey | null>(null);
   const l = layout(h);
   const focus = hover ?? sel;
@@ -175,7 +200,6 @@ function Diagram({ h, sel, onPick, onClear }: { h: HandbookData; sel: NodeKey | 
     "aria-pressed": k === sel,
   });
   const roleOf = (uid: string) => h.roles.find((r) => r.uid === uid)!;
-  const markOf = (r: HandbookRole) => roles.data?.find((x) => x.uid === r.uid)?.mark || r.name.slice(0, 1);
 
   return (
     <div className="hb-map" style={{ aspectRatio: `${VIEW.w} / ${VIEW.h}` }} onClick={onClear}>
@@ -255,7 +279,7 @@ function RoleCard({ r }: { r: HandbookRole }) {
   return (
     <>
       <div className="hb-head">
-        <Avatar role={{ mark: full?.mark || r.name.slice(0, 1), avatar: r.avatar ?? "" }} tone="var(--color-second)" className="hb-av" />
+        <Avatar role={{ mark: markOf(r), avatar: r.avatar ?? "" }} tone="var(--color-second)" className="hb-av" />
         <h3>{r.name}</h3>
       </div>
       <div className="hb-preset">
@@ -289,7 +313,7 @@ function StationCard({ s, h, onGo }: { s: HandbookStation; h: HandbookData; onGo
     if (u.kind === "crew") return <CrewAvatar kind={u.id} />;
     if (u.kind === "role") {
       const r = h.roles.find((x) => x.uid === u.id);
-      return <Avatar role={{ mark: (r?.name ?? u.label).slice(0, 1), avatar: r?.avatar ?? "" }} tone="var(--color-second)" />;
+      return <Avatar role={{ mark: r ? markOf(r) : u.label.slice(0, 1), avatar: r?.avatar ?? "" }} tone="var(--color-second)" />;
     }
     const I = u.kind === "tool" ? toolIcon(u.id) : featureIcon(u.id);
     return (
@@ -298,7 +322,6 @@ function StationCard({ s, h, onGo }: { s: HandbookStation; h: HandbookData; onGo
       </span>
     );
   };
-  const target = (u: LoopUse): NodeKey | null => (u.kind === "crew" && h.crew.some((c) => c.kind === u.id) ? `crew:${u.id}` : u.kind === "role" && h.roles.some((r) => r.uid === u.id) ? `role:${u.id}` : null);
   return (
     <>
       <div className="hb-head">
@@ -306,7 +329,7 @@ function StationCard({ s, h, onGo }: { s: HandbookStation; h: HandbookData; onGo
       </div>
       <ul className="hb-uses">
         {s.uses.map((u, i) => {
-          const to = target(u);
+          const to = edgeTarget(u, h);
           return (
             <li key={`${u.kind}:${u.id}:${i}`}>
               {to ? (
@@ -380,25 +403,96 @@ function Folded({ text, mono }: { text: string; mono?: boolean }) {
   );
 }
 
+// ---------- 插件卡片墙：和技能卡同一种卡；关着的整张变淡。点开：它的工具、它带的技能（点了跳到那张技能卡）、能关的一个开关 ----------
+
+function PluginWall({ plugins, onSkill }: { plugins: HandbookPlugin[]; onSkill: (name: string) => void }) {
+  const [open, setOpen] = useState<string | null>(null);
+  return (
+    <div className="hb-skills hb-plugins">
+      {plugins.map((p) => (
+        <PluginCard key={p.name} p={p} open={open === p.name} onOpen={(o) => setOpen(o ? p.name : null)} onSkill={onSkill} />
+      ))}
+    </div>
+  );
+}
+
+function PluginCard({ p, open, onOpen, onSkill }: { p: HandbookPlugin; open: boolean; onOpen: (o: boolean) => void; onSkill: (name: string) => void }) {
+  const qc = useQueryClient();
+  const { notify } = useUi();
+  const I = pluginIcon(p);
+  // 点开关立刻存、立刻生效：先在界面上改，后端交回整本说明书再换上；权限表、/ 单子跟着重取
+  const toggle = async (enabled: boolean) => {
+    qc.setQueryData<HandbookData>(["agentHandbook"], (h) => h && { ...h, plugins: h.plugins.map((x) => (x.name === p.name ? { ...x, enabled } : x)) });
+    try {
+      qc.setQueryData(["agentHandbook"], await api.pluginSet(p.name, enabled));
+    } catch (e) {
+      notify(String(e), "error");
+      void qc.invalidateQueries({ queryKey: ["agentHandbook"] });
+    }
+    void qc.invalidateQueries({ queryKey: ["agentPermissions"] });
+    void qc.invalidateQueries({ queryKey: ["chatSkills"] });
+  };
+  return (
+    <div className={`hb-skill hb-plugin ${open ? "is-open" : ""} ${p.enabled ? "" : "is-off"}`} onKeyDown={(e) => e.key === "Escape" && onOpen(false)}>
+      <button className="hb-skill-head hb-plugin-head" onClick={() => onOpen(!open)} aria-expanded={open}>
+        <i className="hb-plugin-ic">
+          <I size={16} strokeWidth={1.7} />
+        </i>
+        <b>{p.title}</b>
+        {p.command && <code>{p.command}</code>}
+      </button>
+      {open && (
+        <div className="hb-plugin-body">
+          <ToolRow tools={p.tools} />
+          {p.skills.length > 0 && (
+            <ul className="hb-uses">
+              {p.skills.map((n) => (
+                <li key={n}>
+                  <button className="hb-use is-go" onClick={() => onSkill(n)}>
+                    <span className="hb-use-ic">
+                      <Sparkles size={15} strokeWidth={1.7} />
+                    </span>
+                    <span>/{n}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {!p.required && (
+            <label className="hb-plugin-switch">
+              <Switch on={p.enabled} onChange={(v) => void toggle(v)} />
+              启用
+            </label>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ---------- 技能卡片墙 ----------
 
 const ORIGIN_NAME = { builtin: "自带", user: "你的", project: "项目" } as const;
 
-function SkillWall({ skills }: { skills: HandbookSkill[] }) {
+function SkillWall({ skills, off, open, setOpen }: { skills: HandbookSkill[]; off: string[]; open: string | null; setOpen: (k: string | null) => void }) {
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projectList, enabled: skills.some((s) => s.origin === "project" && !s.projectName) });
-  const [open, setOpen] = useState<string | null>(null);
+  const wall = useRef<HTMLDivElement>(null);
+  // 从插件卡跳过来：滚到看得见
+  useEffect(() => {
+    if (open) wall.current?.querySelector(`[data-skill="${CSS.escape(open)}"]`)?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+  }, [open]);
   const groups = groupSkills(skills);
-  if (groups.length === 0) return null;
   return (
-    <div className="hb-wall">
+    <div className="hb-wall" ref={wall}>
       {groups.map((g) => (
         <section key={g.key} className="hb-wall-g">
           <p className="perm-g">{g.origin === "project" ? (g.skills[0].projectName ?? projects.data?.find((p) => p.uid === g.project)?.name ?? ORIGIN_NAME.project) : ORIGIN_NAME[g.origin]}</p>
           <div className="hb-skills">
             {g.skills.map((s) => {
               const k = skillKey(s);
-              return <SkillCard key={k} s={s} open={open === k} onOpen={(o) => setOpen(o ? k : null)} onOpenKey={setOpen} />;
+              return <SkillCard key={k} s={s} off={!!s.plugin && off.includes(s.plugin)} open={open === k} onOpen={(o) => setOpen(o ? k : null)} onOpenKey={setOpen} />;
             })}
+            {g.origin === "user" && <NewSkill />}
           </div>
         </section>
       ))}
@@ -406,7 +500,55 @@ function SkillWall({ skills }: { skills: HandbookSkill[] }) {
   );
 }
 
-function SkillCard({ s, open, onOpen, onOpenKey }: { s: HandbookSkill; open: boolean; onOpen: (o: boolean) => void; onOpenKey: (k: string) => void }) {
+/** 「你的」最后一张：只有「＋」；点了就地变成空的编辑卡（名字一行、正文），存好收起、新卡出现在这一组；Esc、点别处收起不存 */
+function NewSkill() {
+  const qc = useQueryClient();
+  const { notify } = useUi();
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const box = useRef<HTMLDivElement>(null);
+  const close = () => {
+    setOpen(false);
+    setName("");
+  };
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => {
+      const t = e.target as Element | null;
+      if (t && !box.current?.contains(t) && !t.closest?.(".pith-toast, [role=dialog]")) close();
+    };
+    window.addEventListener("mousedown", away);
+    return () => window.removeEventListener("mousedown", away);
+  }, [open]);
+  const save = async (body: string) => {
+    try {
+      await api.skillCreate(name, body);
+      await qc.invalidateQueries({ queryKey: ["agentHandbook"] });
+      void qc.invalidateQueries({ queryKey: ["chatSkills"] });
+      close();
+      return true;
+    } catch (e) {
+      notify(String(e), "error");
+      return false;
+    }
+  };
+  if (!open)
+    return (
+      <button className="hb-skill hb-skill-new" onClick={() => setOpen(true)} aria-label="新建技能" title="新建技能">
+        <Plus size={18} strokeWidth={1.7} />
+      </button>
+    );
+  return (
+    <div className="hb-skill is-open" ref={box} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), close())}>
+      <div className="hb-skill-head">
+        <input className="pith-field hb-skill-name" value={name} autoFocus spellCheck={false} aria-label="名字" placeholder="名字" onChange={(e) => setName(tidySkillName(e.target.value))} />
+      </div>
+      <SkillEditor body="" onSave={save} ready={name.trim().length > 0} focus={false} />
+    </div>
+  );
+}
+
+function SkillCard({ s, off, open, onOpen, onOpenKey }: { s: HandbookSkill; off: boolean; open: boolean; onOpen: (o: boolean) => void; onOpenKey: (k: string) => void }) {
   const qc = useQueryClient();
   const { notify } = useUi();
   const [busy, setBusy] = useState(false);
@@ -441,12 +583,18 @@ function SkillCard({ s, open, onOpen, onOpenKey }: { s: HandbookSkill; open: boo
         /{s.name}
         {!s.editable && <Lock size={11} className="hb-lock" />}
       </b>
-      {s.description && <span>{s.description}</span>}
+      {s.title && s.title !== s.name && <span>{s.title}</span>}
     </button>
   );
-  if (!open) return <div className={`hb-skill ${s.editable ? "" : "is-builtin"}`}>{head}</div>;
+  const cls = `hb-skill ${s.editable ? "" : "is-builtin"} ${off ? "is-off" : ""}`;
+  if (!open)
+    return (
+      <div className={cls} data-skill={skillKey(s)}>
+        {head}
+      </div>
+    );
   return (
-    <div className={`hb-skill is-open ${s.editable ? "" : "is-builtin"}`} onKeyDown={(e) => e.key === "Escape" && onOpen(false)}>
+    <div className={`${cls} is-open`} data-skill={skillKey(s)} onKeyDown={(e) => e.key === "Escape" && onOpen(false)}>
       {head}
       {s.editable ? (
         <SkillEditor body={s.body} onSave={save} />
@@ -464,10 +612,11 @@ function SkillCard({ s, open, onOpen, onOpenKey }: { s: HandbookSkill; open: boo
   );
 }
 
-/** 技能打开就是编辑框（就地改）；存好了收起 */
-function SkillEditor({ body, onSave }: { body: string; onSave: (b: string) => Promise<boolean> }) {
+/** 技能打开就是编辑框（就地改）；存好了收起。正文空的存不了；`ready`：别的（新建时的名字）也齐了 */
+function SkillEditor({ body, onSave, ready = true, focus = true }: { body: string; onSave: (b: string) => Promise<boolean>; ready?: boolean; focus?: boolean }) {
   const [draft, setDraft] = useState(body);
   const [busy, setBusy] = useState(false);
+  const blocked = busy || draft === body || !draft.trim() || !ready;
   const save = async () => {
     setBusy(true);
     await onSave(draft);
@@ -478,11 +627,11 @@ function SkillEditor({ body, onSave }: { body: string; onSave: (b: string) => Pr
       <textarea
         className="pith-field hb-area is-mono"
         value={draft}
-        autoFocus
+        autoFocus={focus}
         onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && (e.preventDefault(), void save())}
+        onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && !blocked && (e.preventDefault(), void save())}
       />
-      <button className="pith-button pith-sweep" onClick={() => void save()} disabled={busy || draft === body}>
+      <button className="pith-button pith-sweep" onClick={() => void save()} disabled={blocked}>
         存好
       </button>
     </div>
@@ -526,7 +675,7 @@ function TrustList() {
       </div>
       {(rows.data ?? []).map((r) => (
         <div key={r.producer} className="perm-row" role="radiogroup" aria-label={r.label}>
-          <span className="perm-label" title={r.hint}>
+          <span className="perm-label">
             {r.label}
             {r.tier !== r.default && (
               <button className="trust-reset" aria-label="改回默认" title={`默认 ${TIER_NAME[r.default]}`} onClick={() => void set(r, null)}>

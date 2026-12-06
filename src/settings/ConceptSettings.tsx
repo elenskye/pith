@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { api, type ConceptSettings, type LocalStatus } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
+import { Switch } from "@/shared/controls";
 import { money } from "@/shared/format";
 import { SEARCH_ENGINE } from "@/concept/labels";
 import { SlotLine } from "@/settings/SlotLine";
@@ -39,7 +40,7 @@ export function ConceptSettingsSection({ onKeys }: { onKeys: () => void }) {
   const missing = s.keys.filter((k) => k.needed && !k.has && k.which !== "mathpix" && k.which !== "tavily");
   return (
     <>
-      {s.mock && <p className="mdl-mock">模拟</p>}
+      {s.mock && <p className="mock-tag">模拟</p>}
       {!s.mock && missing.length > 0 && (
         <p className="st-err">
           缺 {missing.map((k) => k.label).join("、")}
@@ -55,7 +56,7 @@ export function ConceptSettingsSection({ onKeys }: { onKeys: () => void }) {
           <span className="st-k">自带搜索</span>
           <div className="st-v">
             <label className="st-check">
-              <input type="checkbox" className="pith-check" checked={s.settings.dedicatedSearch} disabled={saving} onChange={(e) => void set({ dedicatedSearch: e.target.checked })} />
+              <Switch on={s.settings.dedicatedSearch} disabled={saving} onChange={(v) => void set({ dedicatedSearch: v })} />
               {SEARCH_ENGINE[s.searchEngine] ?? s.searchEngine}
             </label>
           </div>
@@ -169,7 +170,7 @@ function LocalModels() {
   return (
     <>
       <p className="set-h3">本机模型</p>
-      {st.mode === "mock" && <p className="mdl-mock">模拟</p>}
+      {st.mode === "mock" && <p className="mock-tag">模拟</p>}
       {st.issue && <p className="st-err selectable">{st.issue}</p>}
       <div className="st-rows">
         <div className="st-row">

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import type { PermRow } from "@/shared/ipc";
 import { canPick, groupRows, setLevel } from "./perm.ts";
 
-const row = (tool: string, x: Partial<PermRow> = {}): PermRow => ({ tool, plugin: "library", label: tool, writes: "library", undo: "library", level: "auto", fixed: false, ...x });
+const row = (tool: string, x: Partial<PermRow> = {}): PermRow => ({ tool, plugin: "library", pluginTitle: "文献库", label: tool, writes: "library", undo: "library", level: "auto", fixed: false, ...x });
 
 test("tools that cannot be undone cannot be set to auto; fixed rows cannot be changed at all", () => {
   assert.equal(canPick(row("library_tag"), "auto"), true);
@@ -19,7 +19,8 @@ test("tools that cannot be undone cannot be set to auto; fixed rows cannot be ch
 });
 
 test("groups by plugin in a fixed order, unknown plugins last, rows keep their order", () => {
-  const g = groupRows([row("chat_preset", { plugin: "basic" }), row("x", { plugin: "zzz" }), row("kb_add", { plugin: "kb" }), row("library_tag"), row("library_trash"), row("p", { plugin: "project" })]);
+  const g = groupRows([row("chat_preset", { plugin: "basic", pluginTitle: "基础" }), row("x", { plugin: "zzz", pluginTitle: "" }), row("kb_add", { plugin: "kb", pluginTitle: "知识库" }), row("library_tag"), row("library_trash"), row("p", { plugin: "project", pluginTitle: "项目" })]);
+  // 组名是后端交回的插件中文名（没有的用插件名）
   assert.deepEqual(g.map((x) => x.name), ["文献库", "知识库", "基础", "项目", "zzz"]);
   assert.deepEqual(g[0].rows.map((r) => r.tool), ["library_tag", "library_trash"]);
 });

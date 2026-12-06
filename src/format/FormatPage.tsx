@@ -48,7 +48,7 @@ function RulesetList({ onOpen, onSettings }: { onOpen: (id: string) => void; onS
       crumbs={[{ label: "排版" }, { label: "新建规范" }]}
       actions={
         <button onClick={create} disabled={preparing} className="pith-button pith-button--s pith-sweep">
-          {preparing ? <LoaderCircle size={13} className="animate-spin" /> : <Plus size={13} />}
+          {preparing ? <LoaderCircle size={13} className="st-spin" /> : <Plus size={13} />}
           新建规范…
         </button>
       }

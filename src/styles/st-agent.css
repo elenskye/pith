@@ -20,7 +20,7 @@
 
 .hb-node { position: absolute; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 5px; transform: translate(-50%, -50%); padding: 0; border: 0; background: none; cursor: pointer; transition: opacity .25s, transform .3s var(--out); animation: hb-pop .45s var(--spring) backwards; }
 .hb-node.is-dim { opacity: .4; }
-.hb-node > span { font: 400 clamp(11px, 1.8cqw, 13.5px)/1.2 var(--font-sans); color: var(--color-text-3); white-space: nowrap; transition: color .2s; }
+.hb-node > span { font: 400 clamp(var(--text-tiny), 1.8cqw, 13.5px)/1.2 var(--font-sans); color: var(--color-text-3); white-space: nowrap; transition: color .2s; }
 .hb-node:hover > span, .hb-node.is-on > span { color: var(--color-text); }
 .hb-node.is-on > span { font-weight: 700; }
 /* 头像：印章或头像字 */
@@ -40,14 +40,14 @@
 .hb-card { padding: 20px 22px 22px; border-radius: var(--radius-l); background: var(--color-surface); box-shadow: 0 0 0 1px var(--color-line); animation: hb-in .35s var(--out); }
 @keyframes hb-in { from { opacity: 0; transform: translateY(6px); } }
 .hb-head { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
-.hb-head h3 { font: 600 24px/1.2 var(--font-serif); color: var(--color-text); }
+.hb-head h3 { font: 600 var(--text-lead)/1.2 var(--font-serif); color: var(--color-text); }
 .hb-head .hb-av { width: 48px; height: 48px; font-size: 20px; }
-.hb-station-mark { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; background: var(--color-accent); color: var(--color-on-accent); font: 500 24px/1 var(--font-serif); }
+.hb-station-mark { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; background: var(--color-accent); color: var(--color-on-accent); font: 500 var(--text-lead)/1 var(--font-serif); }
 .hb-preset { display: block; margin-bottom: 12px; }
-button.hb-preset { font-size: 13.5px; }
+button.hb-preset { font-size: var(--text-ui); }
 .hb-preset .pith-select { width: 100%; }
 .hb-text { display: block; width: 100%; padding: 8px 10px; margin: 0 -10px; border-radius: var(--radius-s); font: 400 15px/1.75 var(--font-serif); color: var(--color-text-2); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; box-sizing: content-box; }
-.hb-text.is-mono, .hb-area.is-mono { font: 400 12.5px/1.65 var(--font-mono); }
+.hb-text.is-mono, .hb-area.is-mono { font: 400 var(--text-small)/1.65 var(--font-mono); }
 button.hb-text.is-edit { cursor: text; transition: background-color .2s; }
 button.hb-text.is-edit:hover { background: var(--color-tint); }
 .hb-editing { display: grid; gap: 10px; justify-items: start; }
@@ -66,11 +66,11 @@ button.hb-text.is-edit:hover { background: var(--color-tint); }
 
 .hb-uses { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .hb-use { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 4px 8px; margin: 0 -8px; border-radius: var(--radius-s); font: 400 15px/1.4 var(--font-serif); color: var(--color-text-2); text-align: left; box-sizing: content-box; }
-.hb-use .av { width: 26px; height: 26px; font-size: 12px; }
+.hb-use .av { width: 26px; height: 26px; font-size: var(--text-small); }
 .hb-use-ic { display: grid; place-items: center; width: 26px; height: 26px; color: var(--color-text-3); }
 .hb-use.is-go { cursor: pointer; transition: background-color .2s, color .2s; }
 .hb-use.is-go:hover { background: var(--color-tint); color: var(--color-text); }
-.hb-use.is-go::after { content: "→"; margin-left: auto; color: var(--color-text-4); font-family: var(--font-sans); font-size: 13px; transition: transform .2s var(--out); }
+.hb-use.is-go::after { content: "→"; margin-left: auto; color: var(--color-text-4); font-family: var(--font-sans); font-size: var(--text-ui); transition: transform .2s var(--out); }
 .hb-use.is-go:hover::after { transform: translateX(2px); color: var(--color-coral); }
 
 /* 技能卡片墙 */
@@ -80,15 +80,31 @@ button.hb-text.is-edit:hover { background: var(--color-tint); }
 .hb-skill:not(.is-open):hover { transform: translateY(-2px); box-shadow: 0 0 0 1px var(--color-line-2), var(--shadow-sm); }
 .hb-skill.is-open { grid-column: 1 / -1; padding-bottom: 16px; box-shadow: 0 0 0 1px var(--color-line-2), var(--shadow-sm); animation: hb-in .3s var(--out); }
 .hb-skill-head { display: grid; gap: 4px; width: 100%; padding: 12px 14px; text-align: left; cursor: pointer; }
-.hb-skill-head b { display: inline-flex; align-items: center; gap: 6px; font: 600 13px/1.4 var(--font-mono); color: var(--color-text); }
+.hb-skill-head b { display: inline-flex; align-items: center; gap: 6px; font: 600 var(--text-ui)/1.4 var(--font-mono); color: var(--color-text); }
 .hb-skill-head span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font: 400 14px/1.5 var(--font-serif); color: var(--color-text-3); }
-.hb-skill.is-open .hb-skill-head span { -webkit-line-clamp: unset; }
 .hb-lock { color: var(--color-text-4); }
 .hb-skill .hb-editing, .hb-skill .hb-body, .hb-skill .hb-copy { margin: 0 14px; }
 .hb-skill .hb-editing textarea { width: 100%; min-height: 260px; }
 .hb-skill .hb-editing { justify-items: start; }
-.hb-body { max-height: 360px; overflow: auto; padding: 12px 14px; border-radius: var(--radius-s); background: var(--color-page); font: 400 12.5px/1.65 var(--font-mono); color: var(--color-text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.hb-body { max-height: 360px; overflow: auto; padding: 12px 14px; border-radius: var(--radius-s); background: var(--color-page); font: 400 var(--text-small)/1.65 var(--font-mono); color: var(--color-text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .hb-copy { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px !important; }
+
+/* 关着的插件、它带的技能：整张变淡 */
+.hb-skill.is-off > .hb-skill-head { opacity: .45; transition: opacity .2s; }
+/* 新建技能：「你的」最后一张只有「＋」；打开是空的编辑卡（名字一行） */
+.hb-skill-new { display: grid; place-items: center; min-height: 64px; background: none; box-shadow: none; border: 1px dashed var(--color-line-2); color: var(--color-text-4); cursor: pointer; }
+.hb-skill-new:hover { color: var(--color-text); border-color: var(--color-text-4); }
+.hb-skill-head .hb-skill-name { width: 100%; font: 600 var(--text-ui)/1.4 var(--font-mono); }
+
+/* 插件卡片墙：技能卡同一种壳 */
+.hb-plugins { margin-bottom: var(--space-2); }
+.hb-plugin-head { grid-template-columns: auto 1fr auto; align-items: center; gap: var(--space-3); }
+.hb-plugin-ic { display: grid; place-items: center; width: 26px; height: 26px; font-style: normal; color: var(--color-text-3); }
+.hb-plugin-head b { font: 600 var(--text-ui)/1.4 var(--font-sans); color: var(--color-text); }
+.hb-plugin-head code { font: 400 var(--text-small)/1 var(--font-mono); color: var(--color-text-4); }
+.hb-plugin-body { display: grid; gap: var(--space-3); padding: 0 14px; }
+.hb-plugin-body .hb-tools { margin: 0; }
+.hb-plugin-switch { display: inline-flex; align-items: center; gap: var(--space-2); justify-self: start; font: 400 var(--text-ui)/1 var(--font-sans); color: var(--color-text-2); cursor: pointer; }
 
 @media (prefers-reduced-motion: reduce) {
   .hb-ring, .hb-edge { animation: none; stroke-dashoffset: 0; }

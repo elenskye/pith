@@ -6,6 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import { LoaderCircle, Send, Square } from "lucide-react";
 import { api, type AgentEstimate, type AgentProgress, type FormatExtractPreview, type FormatPlanPreview, type FormatRulesetView, type FormatRunView } from "@/shared/ipc";
 import { Modal } from "@/shared/ui";
+import { useNav } from "@/app/nav";
 import { count, MODE, modelName, usd } from "@/format/labels";
 import { Badge, Notice } from "@/format/parts";
 
@@ -20,11 +21,12 @@ type Props<T> = {
   run: () => Promise<T>;
   onDone: (result: T) => void;
   onClose: () => void;
-  /** 去「设置 › 密钥与费用」 */
+  /** 去「设置 › API 接口」 */
   onSettings: () => void;
 };
 
 function SendDialog<T>({ purpose, estimate, mock, hasKey, children, run, onDone, onClose, onSettings }: Props<T>) {
+  const nav = useNav();
   const qc = useQueryClient();
   const [phase, setPhase] = useState<"confirm" | "sending" | "error">("confirm");
   const [progress, setProgress] = useState<AgentProgress | null>(null);
@@ -119,7 +121,7 @@ function SendDialog<T>({ purpose, estimate, mock, hasKey, children, run, onDone,
           )}
           {overBudget && (
             <Notice tone="danger" title="超出月上限">
-              <button onClick={onSettings} className="pith-link">
+              <button onClick={() => nav.openSettings("usage")} className="pith-link">
                 设置
               </button>
             </Notice>
@@ -127,7 +129,7 @@ function SendDialog<T>({ purpose, estimate, mock, hasKey, children, run, onDone,
 
           {phase === "sending" ? (
             <div className="flex items-center gap-2 rounded-md bg-muted px-3 py-2">
-              <LoaderCircle size={14} className="shrink-0 animate-spin text-muted-foreground" />
+              <LoaderCircle size={14} className="shrink-0 st-spin text-muted-foreground" />
               <span className="min-w-0 flex-1 tabular-nums">
                 {stopping ? "停止中" : progressText(progress, mock)}
                 <span className="ml-2 text-muted-foreground">{seconds} 秒</span>

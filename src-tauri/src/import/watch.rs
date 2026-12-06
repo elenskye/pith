@@ -2,8 +2,9 @@
 //!
 //! 不起常驻进程、不加文件监听的依赖：Pith 开着时入库的后台线程每 20 秒看一遍开着的文件夹（只看第一层），启动时先看一遍。
 //! - 只收 `.pdf`；跳过隐藏文件、下到一半的（`.crdownload` `.part` `.download` `.tmp`）、建立时间（取不到用修改时间）早于加进来那一刻的；
-//! - **稳定**才进队列：连着两次看到的大小和修改时间都一样、且修改时间离现在超过 5 秒；进过队列的（路径 + 大小 + 修改时间）不再进，
-//!   从这个文件夹进过、没失败的同一个路径改过了（存了标注）也不再进；
+//! - **稳定**才进队列：连着两次看到的大小和修改时间都一样、且修改时间离现在超过 5 秒；
+//! - 「同一个文件」认路径 + 建立时间：进过、没失败（或收起了）的，改过（存了标注）也不再进；同名的新文件（浏览器常存成 `fulltext.pdf`）
+//!   建立时间是新的，照收。取不到建立时间的认路径 + 大小 + 修改时间；
 //! - 文件夹不在了标 `missing`（界面上一个圆点），不报错；回来了自动清掉；
 //! - 只读：不改名、不挪、不删原文件；`~/Zotero` 和它里面的、Pith 自己的数据目录不让加。
 
@@ -80,6 +81,12 @@ fn wanted(name: &str) -> bool {
     !name.starts_with('.') && low.ends_with(".pdf") && !PARTIAL.iter().any(|e| low.ends_with(&format!(".{e}")))
 }
 
+/// 恢复了一份整库导出：`since` 改成现在（恢复前就在文件夹里的不再收一遍；队列不导出，不然收过的、删过的全回来）
+pub fn on_restore(c: &Connection, now: &str) -> Result<(), String> {
+    c.execute("UPDATE library_watch SET since = ?1", [now]).map_err(err)?;
+    Ok(())
+}
+
 /// 看一遍开着的文件夹：稳定了的新 PDF 进队列。`seen` 是上一遍看到的（路径 → 大小、修改时间），`now` 是 Unix 秒。交回进了几个
 pub fn scan<D: Db>(db: &D, seen: &mut HashMap<String, (u64, String)>, now: i64) -> Result<usize, String> {
     let watches: Vec<Watch> = db.with(list)?.into_iter().filter(|w| w.enabled).collect();
@@ -107,33 +114,33 @@ pub fn scan<D: Db>(db: &D, seen: &mut HashMap<String, (u64, String)>, now: i64) 
                 continue;
             }
             let Ok(modified) = meta.modified() else { continue };
-            let mtime = intake::time_iso(modified);
-            let born = intake::time_iso(meta.created().unwrap_or(modified));
-            if born < w.since {
+            let mtime = crate::text::iso_of(modified);
+            let born = meta.created().ok().map(crate::text::iso_of);
+            if born.as_deref().unwrap_or(&mtime) < w.since.as_str() {
                 continue;
             }
-            files.push((e.path(), meta.len(), mtime));
+            files.push((e.path(), meta.len(), mtime, born));
         }
         files.sort();
         let mut jobs = Vec::new();
-        for (path, size, mtime) in files {
+        for (path, size, mtime, born) in files {
             let key = path.display().to_string();
             let stable = seen.get(&key).is_some_and(|(s, m)| *s == size && *m == mtime) && mtime <= settled;
             still.insert(key.clone(), (size, mtime.clone()));
             if stable {
-                jobs.push((key, size, mtime));
+                jobs.push((key, size, mtime, born));
             }
         }
         added += db.with(|c| {
             let tx = crate::common::Tx::begin(c)?;
             let mut n = 0;
-            for (key, size, mtime) in &jobs {
-                // 进过的不再进：同样大小、修改时间的；这个文件夹里同一个路径进过、没失败（或收起了）的，改过也不再进（PDF 里存了个标注）
+            for (key, size, mtime, born) in &jobs {
+                // 进过的不再进：同样大小、修改时间的；同一个路径、同一个建立时间进过、没失败（或收起了）的，改过也不再进（PDF 里存了个标注）
                 let known: bool = tx
                     .query_row(
                         "SELECT EXISTS (SELECT 1 FROM import_queue WHERE source = ?1 AND ((file_size = ?2 AND file_mtime = ?3)
-                           OR (watch_id = ?4 AND (status <> 'failed' OR COALESCE(json_extract(found, '$.dismissed'), 0) = 1))))",
-                        params![key, *size as i64, mtime, w.id],
+                           OR (?4 IS NOT NULL AND json_extract(found, '$.born') = ?4 AND (status <> 'failed' OR COALESCE(json_extract(found, '$.dismissed'), 0) = 1))))",
+                        params![key, *size as i64, mtime, born],
                         |r| r.get(0),
                     )
                     .map_err(err)?;
@@ -141,7 +148,12 @@ pub fn scan<D: Db>(db: &D, seen: &mut HashMap<String, (u64, String)>, now: i64) 
                     continue;
                 }
                 let label = Path::new(key).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                intake::enqueue(&tx, NewJob { kind: "pdf".into(), source: key.clone(), label, watch_id: Some(w.id), file_size: Some(*size as i64), file_mtime: Some(mtime.clone()), ..Default::default() }, &stamp)?;
+                let found = intake::Found { born: born.clone(), ..Default::default() };
+                intake::enqueue(
+                    &tx,
+                    NewJob { kind: "pdf".into(), source: key.clone(), label, watch_id: Some(w.id), file_size: Some(*size as i64), file_mtime: Some(mtime.clone()), found, ..Default::default() },
+                    &stamp,
+                )?;
                 n += 1;
             }
             tx.execute("UPDATE library_watch SET missing = 0, last_scan = ?2 WHERE id = ?1", params![w.id, stamp]).map_err(err)?;

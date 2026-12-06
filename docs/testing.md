@@ -8,11 +8,12 @@ pnpm check
 
 - 按顺序（`package.json` 的 `check`）：编译缓存超过 20 GB 先清 → PDFium 就位（`scripts/pdfium.sh`）→ 核对阅读器套件没被单独改过（`scripts/engine-web.sh`）→ `tsc --noEmit` → 前端测试（`node --test`：`src/**/*.test.ts` 和阅读器套件的 `tests/*.test.mjs`；单跑 `pnpm test:web`）→ `cargo test --workspace`（App 后端和四个 crate：`zotero-import`、`docx-engine`、`research-engine`、`concept-engine`）→ `poc/word-addin` 的检查。每轮结束前必须通过。
 - **要装好的 `engine`**：真调引擎的几个测试（`engines::installed_for_tests`）在 `engine` 没装、比编进来的旧时不过，先在 `../agent-engine` 跑 `./scripts/install.sh`；这台机器确实不装的设 `PITH_SKIP_ENGINE_TESTS=1`。
+- **要能用的 `git`**：快照、撤销、沙箱里提交、项目的测试（`project::undo::git_for_tests`）在 git 用不了时不过；确实没有 git 的设 `PITH_SKIP_GIT_TESTS=1` 才跳过（打印一句）。
 - 另跑 `cargo clippy --workspace --all-targets`，要 0 警告。
 
 ## 约定
 
-- **合成数据**：Zotero 合成夹具 `zotero_import::fixture`、各格式的合成样例、`transfer::tests::rich_library`（夹具导入 + App 里会产生的各种数据）；旧事实调查用虚构的「示例市」（两次查完的样子冻在 `src-tauri/fixtures/research/runs/`，迁旧调查的测试用），概念研究的 EPUB 夹具现拼。
+- **合成数据**：Zotero 合成夹具 `zotero_import::fixture`、各格式的合成样例、`transfer::tests::rich_library`（夹具导入 + App 里会产生的各种数据，连同证据账、压缩摘要、重答两版、两版的报告、提示词、盯着的文件夹、字段来源，`later_sample`）；旧事实调查用虚构的「示例市」（两次查完的样子冻在 `src-tauri/fixtures/research/runs/`，迁旧调查的测试用），概念研究的 EPUB 夹具现拼。
 - **地方**：临时目录 `db::tests::temp_dir`（离开作用域删除）、内存库 `db::tests::memory_db`（带内存搜索索引）。Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类。
 - **不联网、不花钱**：测试、开发版、用 `PITH_DATA_DIR` 另指数据目录的打包版里，模型、搜索、网页、Mathpix、本机向量和重排都是模拟的，不碰钥匙串；HTTP 用本地假服务器回放。`PITH_REAL_MODEL=1` 加 `PITH_API_KEY_FILE`（每行 `名字=密钥`）才用真接口，测试代码从不读钥匙串。
 - **手动跑的**标 `#[ignore]`：读真实副本的、联网的、花钱的。真实验收在每版的上限内直接花（`CLAUDE.md` 规则 4），结果记进那一版的验收决策；真实数据只读副本、只打印聚合数字，绝不读写 `~/Zotero/`、`~/Pith/`。
@@ -47,17 +48,21 @@ pnpm check
 | 搜索 | `search/tests.rs` | 中文二元组、西文前缀、子笔记命中父文献、FTS 特殊字符、索引跟着改动更新 |
 | 阅读 | `reader/tests.rs`、`reader/find.rs`、`protocol.rs`、`src/reader/marks.test.ts` | 矩形合并、排序键与位置 JSON 与 Zotero 逐字符一致；七种标注的位置、挪、改字；导出带标注的副本（引擎读回每页的标注）；查找只现做对得上的扫描页；库里的标注和引擎的 `AppMark` 互换；协议的 Range、拒绝路径穿越 |
 | PDF | `pdf/tests.rs`、`gateway/images.rs` | engine-pdf `samples` 的样本（文字、两栏、文字 / 扫描 / 空白混排、页标签、加密）：每页的字、换页符、页标签、扫描页按上限识别；Mathpix 模拟不记账、过月上限不发；引擎共用账本只算 Pith 自己的行；后台一页页读、能接着读、暂停；`search.db` 删了从 `pdf-text.db` 重建；种进知识库（块不跨页、记附件和物理页码、章照目录）；一段在它那一页找得到框；页图只给能看图的模型、一次请求最多带最近 16 张 |
-| 文献入库、补全 | `import/intake_tests.rs`、`import/complete.rs`、`import/commands.rs`、`chat/tests_intake.rs` | 录好的合成响应、模拟模型、代码生成的 PDF：同一份 PDF 两次只进一条；没 DOI 的扫描件靠模型读第一页（来源记 `model`）；arXiv 号、只有题名（Crossref）各补出 DOI；站主改的字段入库不换、补全不提；断网先入库、回头只填空的；花钱过门槛进 needs_you、不读；重复的并进只剩一条、PDF 挂上，全不勾另起一条；失败看得见、能重试；重开从卡住的那一步接着来；BibTeX 三条三行；不收的类型跳过、`~/Zotero` 和数据目录不让收也不让盯；盯文件夹（下到一半、隐藏、加进来以前就有的不收，稳定了收一次，不在了标 missing，原文件逐字节不变）；导出带 `field_sources`、`library_watch`，不带 `import_queue`；补全走改库卡、照来源记 `field_sources`、作者名和刊名缩写的规矩；模拟模型「补全」走一遍 |
+| 文献入库、补全 | `import/intake/tests.rs`、`import/complete.rs`、`import/commands.rs`、`chat/tests_intake.rs`、`src/library/intake.test.ts` | 录好的合成响应、模拟模型、代码生成的 PDF：同一份 PDF 两次只进一条；没 DOI 的扫描件靠模型读第一页（来源记 `model`）；arXiv 号、只有题名（Crossref）各补出 DOI；站主改的字段入库不换、补全不提；断网先入库、回头只填空的；花钱过门槛进 needs_you、不读；重复的并进只剩一条、PDF 挂上，全不勾另起一条；失败看得见、能重试；重开从卡住的那一步接着来；BibTeX 三条三行；不收的类型跳过、`~/Zotero`、`~/Pith`、`~/Pith Dev`、数据目录（挪了地方、软链接过去的也认）不让收、不往里走、不让盯；前两页字里的标识核过题名才认（脚注里引的别人的 DOI 不挂）；读文件崩了三次记失败；入库备份一次打开一份、不挤掉「导入前」的；补全点停在两条之间停；盯文件夹（下到一半、隐藏、加进来以前就有的不收，稳定了收一次，不在了标 missing，原文件逐字节不变）；导出带 `field_sources`、`library_watch`，不带 `import_queue`；补全走改库卡、照来源记 `field_sources`、作者名和刊名缩写的规矩；模拟模型「补全」走一遍 |
 | 联网补全 | `metadata/tests.rs` | 认 DOI / ISBN、Crossref / Open Library 换成 Zotero 字段、只填空字段、待确认 / 撤销、后台队列 |
-| 模型网关、预设 | `gateway/tests.rs`、`gateway/presets.rs` | 各接口的编码和流、页图的三家编码；第一次读填好推荐的；改模型和预设；角色的预设、最便宜的搜索模型；「工」「审」两格；旧设置里「对话」「编码」两格读进来跳过；角色在用的预设删不掉；对话的覆盖、`@` 和 `ask_role` 各用自己的、改角色的预设只影响没换过的（`chat/tests_handbook.rs`，第 15 期） |
+| 模型网关、预设 | `gateway/tests.rs`、`gateway/presets.rs` | 各接口的编码和流、页图的三家编码；第一次读填好推荐的；改模型和预设；角色的预设、最便宜的搜索模型；「工」「审」两格；旧设置里「对话」「编码」两格读进来跳过；角色在用的预设删不掉；「读」那一格从 Ember 改成 Haiku 只改一次；对话的覆盖、`@` 和 `ask_role` 各用自己的、改角色的预设只影响没换过的（`chat/tests_handbook.rs`） |
 | Agent 循环 | `harness/tests.rs` | 查了再答、transcript 留着；只读工具并行且顺序不变；轮数上限给最后一轮、打转先提醒再收尾、拒答 / 停 / 出错各有一句；子代理用强的模型、每回有上限；知识库和联网工具；ASK：等着时不发请求、答了同一回接着写且前面的请求原样、点停卡片留着、发新消息收卡、一回最多 5 次、子代理不能问；「工」「审」不能问、不能再派、不能花钱；过半没动手和快到上限各提醒一次 |
-| 对话、角色 | `chat/tests.rs` | 内置角色改了不多出一个、删掉就是改回默认；给模型看的对话照存下的重放；回答 body 的段落、卡片、transcript；以前的调查在有对话前只列一条；代码围栏留着空行；等着的卡重开后还在、接着开一回并进同一条；新消息收卡；旧问题卡还读得出 |
+| 研究的循环 | `chat/tests_loop.rs`、`chat/tests_plan.rs`、`harness/{clear,bind,plan}.rs` | 重答留旧版本、跟着看的那一支、加版成了才撤文件；别的支等着的卡答不了；证据账记一次、老对话补，只认看着的这一支；压缩留原话、ASK 回答和账，不盖等着的卡，不每回都压；小环和压缩按真发的页图算；清单一项在做、不进账；`@` 旧对话只读点名的、证据按那段看着的那一支、别的项目的也只读；一回之内过了台阶收起、`transcript` 原样；思考块前文变了以后不再发 |
+| 请角色、子代理、后台的活 | `chat/tests_guest.rs`、`chat/tests_tasks.rs`、`src/chat/side.test.ts` | 被请的排在前面、下一回跳过，一回第 3 次拒，名单去掉在答的、删了的角色不冒充 Picky；五种子代理的工具照表；后台的环境没闸门、不能再派、不能写；做完先落库再占位、两件一起做完只接一回、站主在答时等那一回；卡接回派活的那一支（0031 之前的照旧）；关 Pith 时没做完的下次存一张「没做完」、不重跑；一段最多 4 件；花钱照月上限 |
+| 写工具和权限、说明书、插件开关 | `chat/tests_perms.rs`、`chat/tests_handbook.rs`、`edit/undo.rs`、`src/chat/{change,preset}.test.ts`、`src/settings/{perm,handbookMap}.test.ts` | 档只在一处查（扫源码守着入口）；先问出改库卡、勾一半做一半，直接做留一行能撤；卡出来以后改过的、删了的、换成链接的跳过；redo 清掉以后再撤算已撤；花钱门槛（单次 $0.5、算不出、24 小时同类合计 $5、月上限），概念研究确认时重报价；报告进知识库照权限；说明书的数据从真清单来；技能复制、改、新建（重名、名字不合规矩、空正文拒）；关掉一个插件它的工具、技能、斜杠命令、「先问」、权限那组都没了，必带的关不掉 |
+| 深度调研 | `chat/tests_report.rs`、`report/tests.rs`、`harness/gate.rs`、`kb/cite.rs`、`src/report/{chart,report}.test.ts` | 先问三题（几张卡答的加起来、跳过、问不了站主当问过）才放搜和读，被拦的同一调用反复调算打转；报告里每个编号都是工具真交回过原文的（子代理复述的、旧报告和知识库块里内嵌的不算），图上的数在原文里、对照表的数格也核，范围写法拒；同一批先读后写看得见；`report_read` 只读这段对话的；计算编号只看这一支；新一版不盖站主手改过的材料；删对话报告留着、版本不再挂着被删的消息；迁旧调查 |
+| 对话、角色 | `chat/tests.rs` | 内置角色改了不多出一个、删掉就是改回默认；给模型看的对话照存下的重放；回答 body 的段落、卡片、transcript；代码围栏留着空行；等着的卡重开后还在、接着开一回并进同一条；新消息收卡；旧问题卡还读得出；以前的概念研究在有对话前列一条，旧调查不列（迁成了报告） |
 | 知识库 | `kb/tests.rs`、`kb/folder_tests.rs` | 一份材料进几个库、同一来源只种一次；切块（改正文时同一位置的块 id 不变）；检索（没向量只按词并说明、中文问题从译本映射回原著、勾了空库找不到）；读原文不出这一章；引用编号 `[P12]` → `[1]` 和页边注；对齐用上相似度；本机文件各格式（Markdown、字幕、GBK 文本、Word、存下的网页、EPUB、图片）、再种是同一份；文件夹（跳过的、改过的、不在了的、停下接着种）；本机 PDF、扫描件亮段；导入文献库 |
 | 联网 | `web/tests.rs`、`web/gemini.rs`、`research/download.rs`、`research/content.rs` | 搜、取回存快照、分段带 `[W12]`、同样的内容只存一份、只取这段对话出现过的网址、重抓按编号对回同一段、`web_find`、文中的图读到才下载；各家用自己的搜索、没有的退到 Tavily 或借别家；账本记 `chat_web`；抓取走引擎（跳转、内网、大小、间隔、停）、编码（GBK、Big5、UTF-16） |
 | 项目、交接 | `project/tests.rs`、`project/read.rs`、`project/context.rs` | 三种骨架逐个文件核对、有东西的文件夹整棵树不变、文件夹的规矩、挪了地方按 `.pith` 认回；读工具走不出项目（`..`、绝对路径、软链接）；交接单编号、没读过 `HANDOFF.md` 就拒、挂上的项目只多 `tasks/`；接回（有 Git、没 Git）、报告只种一份；`FILE-n` 只认这段对话的库 |
 | 命令行 `pith`、暂存箱 | `cli/tests.rs`、`project/inbox.rs` | Pith 的连接一直开着：项目里、项目外（退出码 2）、挂上的、没引用库的项目；只看得到引用的库；`kb file` 是克隆、路径不露、再拿一次不多一份；向量建好才按意思找；`inbox add` 去重；跑完数据目录里 `-wal`、`-shm` 以外的文件没变。`0022` 重建 `passages`：编号和图挂的块不变、删了再加不重用（`transfer/tests.rs`） |
-| 技能、插件 | `plugins.rs`、`project/tests.rs` | 九个插件读得出、名录顺序固定；项目技能三处、软链接指同一份只算一次、指到项目外的不认；`propose_skill` 没点「存」不落盘、带密钥的拒；`/名字` 加上技能；站主的技能随整库导出恢复 |
-| 项目工具：写、跑、撤销 | `project/{write,v4a,notebook,sandbox,shell,risk,spill,undo}.rs`、`project/tests.rs`、`engines.rs` | 写不出能改的文件夹、进不了 `.git`、换已有文件要这一回读过；一批改动要么全做要么不做；V4A 的增改挪删、宽松匹配留原缩进；Notebook 的单元格、输出和图；沙箱里写不出项目，数据目录、`~/Zotero`、别的项目、家目录别处出了沙箱也够不着，密钥不进环境；只有 `add`、`commit` 算提交，推送和改历史拒、删项目和 `.git` 先问；超时杀整组进程；长输出留头尾和整份文件、密钥遮掉；撤销把删的拿回来、新建的拿掉、改的还原，后来改过的先问；引擎出的新文件落在项目里、能撤销；Pith 算不了钱的引擎工具不给 |
+| 技能、插件 | `plugins.rs`、`project/tests.rs` | 十个插件读得出、和工具表对得上、名录顺序固定；项目技能三处、软链接指同一份只算一次、指到项目外的不认；`propose_skill` 没点「存」不落盘、带密钥的拒；`/名字` 加上技能；站主的技能随整库导出恢复 |
+| 项目工具：写、跑、撤销 | `project/{write,v4a,notebook,sandbox,shell,risk,spill,undo}.rs`、`project/tests.rs`、`engines.rs` | 写不出能改的文件夹、进不了 `.git`、换已有文件要这一回读过；一批改动要么全做要么不做；V4A 的增改挪删、宽松匹配留原缩进；Notebook 的单元格、输出和图；沙箱里写不出项目，数据目录、`~/Zotero`、别的项目、家目录别处出了沙箱也够不着，密钥不进环境、`PITH_API_KEY_FILE` 指的文件读不到，Coding CLI 起不来（同名的、软链接到装的位置的都拦，别的名字照跑）；只有 `add`、`commit` 算提交，推送和改历史拒、删项目和 `.git` 先问；超时杀整组进程；长输出留头尾和整份文件、密钥遮掉；撤销把删的拿回来、新建的拿掉、改的还原，后来改过的先问；引擎出的新文件落在项目里、能撤销；Pith 算不了钱的引擎工具不给 |
 | 编码角色、「工」「审」、窗口 | `project/tests.rs`、`project/workers.rs`、`window.rs` | 「工」只改得了划给它的、同一批里重叠的拒；一回分工、审、提交用模拟模型走一遍；同一个项目一回拿着笔、别的等；关主窗口只藏、有回答在跑时退出先问 |
 | 后台命令、截图、预览窗、提示词库 | `project/background.rs`、`project/page.rs`、`preview.rs`、`prompts.rs`、`project/tests.rs` | 后台命令随这一回停、留着的随 Pith 停、认出本机地址和端口；截图和预览窗只认本机地址、内容规则是本机那几条加 Pith 自己；提示词库从空的开始，存、用、改、删 |
 | Word 集成 | `word/*.rs` | 本机服务（令牌、Origin、分块、超大、`service.json` 0600）；宏协议（插入、编辑、删除、切样式、旧名换新、Zotero 转换、搜索窗一次一个会话）；样式（内置清单与 CSL 文件一致、导入、依赖样式）；CSL 映射；模板含全部回调与图片；装进临时「家目录」再卸载 |
@@ -65,7 +70,7 @@ pnpm check
 | 文档引擎 | `crates/docx-engine/tests/`（`w5_layout`、`structure`、`outline`、`cite`）、`crates/docx-engine/src/` | 结构类排版六类、单面 / 双面、重复执行不重复加；**把排好的文档逐项改坏，校验器都查得出**；计划预览的命中数 = 排版器实际改的段落数；引文刷新、独立核对查出手改、Zotero 域代码转换、VBA 和模板生成确定 |
 | 引文排版（前端） | `src/cite/*.test.ts` | citeproc-js：APA / GB/T / Chicago 的引文与书目、全部内置样式能排；GB/T 页码在方括号外「[2]17」；前后缀、中文全名；概念研究的页码 + 段落号写法 |
 | 轻量 Markdown（前端） | `src/chat/markdown.test.ts` | 小标题、列表、段落按顺序拆开；整行加粗算小标题；`>` 引文连成一段；表格 |
-| 旧事实调查留下的、迁成报告 | `crates/research-engine`（单元测试）、`research/*.rs`、`report/legacy.rs` | 认数、文字折叠、计算、可信度、旧报告组装和对比；冻住的旧调查存取；迁移：一个问题一份报告、旧编号写成纯文字（没有会被当成编号的方括号）、旧引用和链接认到报告、知识库最早那份材料改指报告（正文和段落编号不动，别的几份原样留着、点开认到报告）、没种的进暂存箱、迁前备份一次、坏的一次跳过别的照迁、跑两次不多建、迁过来的接着改得了 |
+| 旧事实调查留下的、迁成报告 | `crates/research-engine`（单元测试）、`research/*.rs`、`report/legacy.rs` | 认数、文字折叠、可信度、旧报告组装和对比；冻住的旧调查存取；迁移：一个问题一份报告、旧编号写成纯文字（没有会被当成编号的方括号）、旧引用和链接认到报告、知识库最早那份材料改指报告（正文和段落编号不动，别的几份原样留着、点开认到报告）、没种的进暂存箱、迁前备份一次、坏的一次跳过别的照迁、跑两次不多建、迁过来的接着改得了 |
 | 概念研究 | `crates/concept-engine`（单元测试、`tests/text.rs`、`tests/flow.rs`、`tests/reanchor.rs`）、`concept/tests.rs`、`concept/reparse_tests.rs` | 单元、角色、段落号、页码（不一直往下带）；对齐（合并、拆分、多出一段，结果确定）；`SKILL.md` 格式检查；四种入口、反方、推演；**改坏**（引文改一个字、挂错段落、标成原文却没有锚点）都拦下；重新解析（uid、id、对齐、研究跟过去，中途出错整个回滚）；EPUB 经 engine-txt 读出 |
 | 本机模型、语义检索 | `local/*.rs`、`concept/semantic.rs`、`crates/concept-engine/src/excerpt.rs` | 清单取每类第一个、只停自己启动的；向量只建一次、文字变了只重算那一段；索引没建、重排用不了、向量服务用不了各有退路；长文挑片段都是原文里连续的文字 |
 
@@ -73,7 +78,7 @@ pnpm check
 
 1. `migrations_only_add`：migration 只建表、加列、建索引。要改数据的是例外，为它单独写升级测试（现在只有 `0022`：`passage_ids_survive_the_rebuild`）。
 2. `every_old_version_upgrades_without_loss`：合成的完整库投影到第 1 … N-1 版 → 升到最新 → 旧数据逐表一致、App 的读取全部能用（`exercise`）。
-3. `frozen_fixtures_upgrade_to_latest`：`src-tauri/fixtures/library-vN.json`（当时的代码生成）恢复 → 升级 → 同样检查。**加新 migration 之前**先冻结当前版本（生成后提交，用过的不改）：`cargo test -p pith freeze_fixture -- --ignored`。
+3. `frozen_fixtures_upgrade_to_latest`：`src-tauri/fixtures/library-vN.json`（当时的代码生成）恢复 → 升级 → 同样检查。**加新 migration 之前**先冻结当前版本（生成后提交，提交过的不改）：`cargo test -p pith --lib freeze_fixture -- --ignored`；忘了先冻、migration 已经加上的，`PITH_FREEZE_SCHEMA=<版本>` 把合成库投影到那一版再冻（还没提交的那一份可以重冻）。
 
 ## 手动跑的
 
@@ -97,6 +102,7 @@ pnpm check
 | `real_chat_acceptance`、`real_pdf_acceptance`、`real_kb_acceptance`（`chat/acceptance.rs`） | 见下 | 1.1.0、1.2.0、1.3.0 的真实验收（`0040`、`0043`、`0046`） |
 | `real_survey_acceptance`（`chat/acceptance_survey.rs`） | `PITH_API_KEY_FILE`、`PITH_ACCEPT_DIR`，命令在注释里 | 2.0.0 第 16 期深度调研的真跑（`0069`） |
 | `real_intake_acceptance`（`import/acceptance_intake.rs`） | `PITH_API_KEY_FILE`、`PITH_ACCEPT_DIR`、`PITH_INTAKE_FILES`（`local/import-1.3.0/资料`）；联网，Haiku 几美分 | 2.0.0 第 17 期入库的真跑：真 PDF、arXiv 号、DOI、ISBN 走同一条路，打印每条的字段和来源、补全的提议（`0070`） |
+| `real_app_acceptance`（`chat/acceptance_app.rs`） | `PITH_REAL_MODEL=1`、`PITH_API_KEY_FILE`（只放 Anthropic 一把）、`PITH_ACCEPT_DIR`、`PITH_SCENES=<场景,场景>`；可选 `PITH_MAIN`、`PITH_ACCEPT_BUDGET`（默认 18）、`PITH_TURN_SECS`、`PITH_INTAKE_FILES` | 2.0.0 第 18 期的真实验收（`0071`）：模拟运行时上一个真的 `AppHandle`，调真的命令函数走 App 那条路（占位、权限、压缩、ASK 卡停住再接着跑、后台的活）。场景：`intake`、`tools`、`long`、`background`、`library`、`roles`、`survey`、`code`、`work`、`research`、`takeover`；每个场景导出 `<数据目录的上一级>/out/<场景>.md`。不设 `PITH_REAL_MODEL` 就用模拟模型把驱动走一遍（不花钱） |
 | `bench_rebuild_5000`；`RL_WORD_DOCX=<绝对路径> cargo test -p docx-engine --test format -- --ignored`；`node scripts/pdf-check.mjs <storage 目录>` | | 索引重建耗时；真实论文过文档引擎；PDF 兼容性 |
 
 ### 对话的真实验收（`chat/acceptance.rs`）

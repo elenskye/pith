@@ -10,6 +10,7 @@ import { Agent, CrewAvatar } from "@/shared/marks";
 import { useNav } from "@/app/nav";
 import { useRead } from "@/reader/useRead";
 import { useNoteOpen } from "@/chat/Sidenote";
+import { refreshTaskDone } from "@/chat/notify";
 import { SIDE_GAP, finishedTasks, jumpOf, sideMode, taskPoll } from "@/chat/side";
 
 /** answering：这一回正在答（可能正派出去，先问着）；wide：整宽的页（技能）；screen：.thread-screen；dock：输入框那一块（圆点放它旁边） */
@@ -25,12 +26,7 @@ export function SidePanel({ uid, answering, wide, screen, dock }: { uid: string;
     if (!now) return;
     const done = finishedTasks(before.current, now);
     before.current = now.filter((t) => t.status === "running").map((t) => t.uid);
-    if (done.length === 0) return;
-    void qc.invalidateQueries({ queryKey: ["chat", uid] });
-    void qc.invalidateQueries({ queryKey: ["chatSources", uid] });
-    void qc.invalidateQueries({ queryKey: ["chatContext", uid] });
-    void qc.invalidateQueries({ queryKey: ["chats"] });
-    void qc.invalidateQueries({ queryKey: ["usage"] });
+    if (done.length > 0) refreshTaskDone(qc, uid);
   }, [tasks.data, uid, qc]);
 
   const room = useRoom(screen);
@@ -131,7 +127,7 @@ function SideBody({ running, groups, onStop, onJump }: { running: TaskView[]; gr
                   <b>{t.title}</b>
                   {t.step && <span className="sp-step">{t.step}</span>}
                 </span>
-                <button className="sp-stop" aria-label="停" onClick={() => onStop(t.uid)}>
+                <button className="stop-btn" aria-label="停" onClick={() => onStop(t.uid)}>
                   <Square size={8} fill="currentColor" strokeWidth={0} />
                 </button>
               </li>

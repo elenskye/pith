@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn old_snapshots_trash_pre_and_runs_go_new_ones_stay() {
-        if !undo::available() {
+        if !undo::git_for_tests() {
             return;
         }
         let data = crate::db::tests::temp_dir("sweep-data");

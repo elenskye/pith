@@ -46,7 +46,7 @@ export const roleLabel = (r: string) => ROLES[r] ?? r;
 export function backupLabel(label: string): string {
   const v = /^before-v(\d+)$/.exec(label);
   if (v) return `升级到第 ${v[1]} 版前`;
-  return { daily: "每日自动", manual: "手动", "before-import": "导入前", "before-restore": "恢复前", "before-delete": "永久删除前", "before-metadata": "联网补全前" }[label] ?? label;
+  return { daily: "每日自动", manual: "手动", "before-import": "导入前", "before-intake": "入库前", "before-restore": "恢复前", "before-delete": "永久删除前", "before-metadata": "联网补全前" }[label] ?? label;
 }
 
 export function creatorsSummary(first: string | null, count: number): string {
@@ -166,5 +166,3 @@ export const fieldLabel = (f: string) => {
 /** 「添加字段」里可选的常用字段 */
 export const ADDABLE_FIELDS = ["volume", "issue", "pages", "publisher", "place", "edition", "series", "url", "accessDate", "ISSN", "shortTitle", "numPages", "university", "institution", "reportNumber", "conferenceName", "callNumber"];
 
-/** 永久删除 / 清空回收站的确认说明（decisions/0013：删除前备份，附件文件留到没有备份用到） */
-export const DELETE_FOREVER_NOTE = "会从回收站里彻底去掉。删除前自动备份数据库，后悔了可以在「设置 → 备份」里恢复；附件文件等到没有任何备份用到时才从磁盘删除。";

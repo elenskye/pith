@@ -67,7 +67,21 @@ export type EntryLike<F> = {
   createReader?: () => { readEntries: (ok: (es: EntryLike<F>[]) => void, err?: (e: unknown) => void) => void };
 };
 
-/** 往下走（子文件夹都进），只取 PDF / bib / ris；隐藏的文件夹不进；最多 limit 个 */
+/** Pith 文件库里的文件名：64 位 sha256 + 扩展名 */
+const STORED = /^[0-9a-f]{64}\.[a-z0-9]+$/;
+/** Zotero 每个附件文件夹里的全文索引 */
+const ZOTERO_ITEM = [".zotero-ft-cache", ".zotero-ft-info", ".zotero-reader-state"];
+
+/** 拖进来的文件夹拿不到路径，按里面的东西认数据目录（CLAUDE.md 规则 4，和 Rust 的 `forbidden` 同样的标志）：
+ * 有 zotero.sqlite 的是 Zotero 数据目录，有 Zotero 全文索引的是它的附件文件夹；有 library.db 加 attachments/ 的是 Pith 的数据目录。整棵跳过 */
+export function dataDirOf(kids: { name: string; isFile: boolean; isDirectory: boolean }[]): "zotero" | "pith" | null {
+  const file = (n: string) => kids.some((k) => k.isFile && k.name === n);
+  if (file("zotero.sqlite") || ZOTERO_ITEM.some(file)) return "zotero";
+  if (file("library.db") && kids.some((k) => k.isDirectory && k.name === "attachments")) return "pith";
+  return null;
+}
+
+/** 往下走（子文件夹都进），只取 PDF / bib / ris；隐藏的文件夹、数据目录（`dataDirOf`）、Pith 文件库里的文件不进；最多 limit 个 */
 export async function walkEntries<F>(entries: EntryLike<F>[], limit = MAX_WALK): Promise<F[]> {
   const out: F[] = [];
   const stack = [...entries].reverse();
@@ -75,7 +89,7 @@ export async function walkEntries<F>(entries: EntryLike<F>[], limit = MAX_WALK):
     const e = stack.pop()!;
     if (e.name.startsWith(".")) continue;
     if (e.isFile) {
-      if (!acceptName(e.name) || !e.file) continue;
+      if (!acceptName(e.name) || STORED.test(e.name) || !e.file) continue;
       const f = await new Promise<F | null>((ok) => e.file!(ok, () => ok(null)));
       if (f) out.push(f);
     } else if (e.isDirectory && e.createReader) {
@@ -87,6 +101,7 @@ export async function walkEntries<F>(entries: EntryLike<F>[], limit = MAX_WALK):
         if (!batch.length) break;
         kids.push(...batch);
       }
+      if (dataDirOf(kids)) continue;
       kids.sort((a, b) => a.name.localeCompare(b.name));
       for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
     }
@@ -100,6 +115,19 @@ export async function walkEntries<F>(entries: EntryLike<F>[], limit = MAX_WALK):
 export type LocalRow = IntakeRow & { local: true };
 
 export type ShownRow = (IntakeRow & { local?: boolean }) & { fading: boolean };
+
+/** 卡住了、等站主看一眼的：出错的，和带错跳过的（认不出的 .bib 之类）。画成出错的样子、不淡出，悬停看那句错 */
+export const stuck = (r: IntakeRow) => r.status === "failed" || (r.status === "skipped" && !!r.error);
+/** 好了的、同一份文件的：停一下就淡出 */
+const fades = (r: IntakeRow) => r.status === "done" || (r.status === "skipped" && !r.error);
+
+/** 表格顶上最多露几行（其余并成一行，只有一个数字） */
+export const MAX_SHOWN = 8;
+
+/** 露前 max 行，其余的数一下 */
+export function capRows<R>(rows: R[], max = MAX_SHOWN): { rows: R[]; more: number } {
+  return rows.length > max ? { rows: rows.slice(0, max), more: rows.length - max } : { rows, more: 0 };
+}
 
 /** 圆点：在认、在补、好了、要你看、出错、同一份 */
 export function dotOf(s: IntakeStatus): "read" | "fill" | "done" | "you" | "fail" | "skip" {
@@ -153,7 +181,7 @@ export function mergeOrder(order: string[], rows: { uid: string }[]): string[] {
 export function markSeen(seen: ReadonlyMap<string, number>, rows: IntakeRow[], now: number): Map<string, number> {
   const next = new Map<string, number>();
   for (const r of rows) {
-    if (r.status !== "done" && r.status !== "skipped") continue;
+    if (!fades(r)) continue;
     next.set(r.uid, seen.get(r.uid) ?? now);
   }
   return next;
@@ -166,7 +194,7 @@ export function shownRows(rows: (IntakeRow & { local?: boolean })[], order: stri
   for (const r of rows) {
     if (hidden.has(r.uid)) continue;
     let fading = false;
-    if (r.status === "done" || r.status === "skipped") {
+    if (fades(r)) {
       const t = seen.get(r.uid) ?? now;
       const hold = r.status === "done" ? DONE_HOLD : SKIP_HOLD;
       if (now >= t + hold + FADE) continue;
@@ -181,7 +209,7 @@ export function shownRows(rows: (IntakeRow & { local?: boolean })[], order: stri
 export function nextTick(rows: IntakeRow[], seen: ReadonlyMap<string, number>, now: number): number | null {
   let best: number | null = null;
   for (const r of rows) {
-    if (r.status !== "done" && r.status !== "skipped") continue;
+    if (!fades(r)) continue;
     const t = seen.get(r.uid) ?? now;
     const hold = r.status === "done" ? DONE_HOLD : SKIP_HOLD;
     for (const x of [t + hold, t + hold + FADE]) if (x > now && (best === null || x < best)) best = x;

@@ -414,11 +414,11 @@ function Badges({ row }: { row: ListRow }) {
       {row.kind === "item" && row.attachments > 0 && (
         <span className="flex shrink-0 items-center text-muted-foreground" title={`${row.attachments} 个附件`}>
           <Paperclip size={12} />
-          {row.attachments > 1 && <span className="text-[11px] tabular-nums">{row.attachments}</span>}
+          {row.attachments > 1 && <span className="t-tiny tabular-nums">{row.attachments}</span>}
         </span>
       )}
       {row.missingFiles > 0 && (
-        <span className="shrink-0 rounded bg-destructive/10 px-1 text-[11px] text-destructive">
+        <span className="issue-tag">
           文件缺失
         </span>
       )}

@@ -124,12 +124,3 @@ export function htmlToRuns(html: string): Run[] {
   }
   return merged.filter((r) => r.text.length > 0);
 }
-
-export function runsToText(runs: Run[]): string {
-  return runs.map((r) => r.text).join("");
-}
-
-/** 用于比较 Word 中现有内容与应有内容：只比文字与上下标。 */
-export function runsSignature(runs: Run[]): string {
-  return runs.map((r) => (r.sup ? `^{${r.text}}` : r.sub ? `_{${r.text}}` : r.text)).join("");
-}

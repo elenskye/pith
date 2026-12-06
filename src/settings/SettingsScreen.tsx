@@ -2,7 +2,7 @@
 // （1.3.4 把「模型与费用」分成三页，decisions/0051）。
 // 原来八页的内容（SettingsPage 的各块）分进这几页；角色、外观、知识库的管理是 1.0.2 新的，导入 1.0.3 从文献库挪过来。
 import { useEffect, useRef, useState } from "react";
-import { Avatar, ROLE_AVATARS } from "@/shared/marks";
+import { Avatar, Leaf, ROLE_AVATARS } from "@/shared/marks";
 import { X } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Role } from "@/shared/ipc";
@@ -294,14 +294,6 @@ function KnowledgeBases() {
 
 // ---------- 外观 ----------
 
-const LEAF_MINI = (
-  <svg className="lv" viewBox="0 0 200 60" aria-hidden="true">
-    <path d="M6 32Q14 30 22 30L190 30" className="m" />
-    <path d="M22 30C60 6 140 4 196 30C140 56 60 54 22 30Z" className="o" />
-    <path d="M40 30Q48 18 62 14M40 30Q48 42 62 46M70 30Q78 16 94 11M70 30Q78 44 94 49M100 30Q108 17 124 12M100 30Q108 43 124 48M130 30Q138 20 152 16M130 30Q138 40 152 44M158 30Q164 24 174 22M158 30Q164 36 174 38" className="v" />
-  </svg>
-);
-
 function Appearance() {
   const nav = useNav();
   const [look, setLook] = useLook();
@@ -323,7 +315,7 @@ function Appearance() {
             aria-label={`换成${p.name}`}
           >
             <span className="pv" style={paletteVars(p.id, theme === "dark" ? "dark" : "light")}>
-              {LEAF_MINI}
+              <Leaf className="lv" />
               <b>今天想弄清什么？</b>
               <i className="in">
                 问 Pith……<em>→</em>
@@ -393,7 +385,7 @@ function SearchIndex() {
         )}
       </div>
       {st.model && st.total > 0 && (
-        <span className="kb-index-bar" aria-hidden="true">
+        <span className="prog-bar" aria-hidden="true">
           <i style={{ width: `${pct}%` }} className={st.running ? "is-run" : ""} />
         </span>
       )}

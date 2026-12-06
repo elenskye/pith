@@ -1,13 +1,14 @@
 // 问过的 ASK 卡：一行淡字「范围 → 16–24 岁 · 口径 → …」，点开看全部。
 import { Fragment, useState } from "react";
+import { Check } from "lucide-react";
 import type { ChatAsk, ChatAsked } from "@/shared/ipc";
 import { Agent } from "@/shared/marks";
 import { labelOf } from "@/chat/ask";
-import { changeSaid, isChangeAnswer } from "@/chat/change";
+import { changeSaid, isChangeAnswer, isChangeCard } from "@/chat/change";
 
 export function AskedLine({ asked }: { asked: ChatAsked }) {
   const [open, setOpen] = useState(false);
-  if (asked.card.kind === "change") return <ChangeAskedLine asked={asked} />;
+  if (isChangeCard(asked.card)) return <ChangeAskedLine asked={asked} />;
   const a = isChangeAnswer(asked.answer) ? null : asked.answer;
   const rows = asked.card.questions.map((q, i) => {
     const p = a?.items?.[i];
@@ -38,13 +39,13 @@ export function AskedLine({ asked }: { asked: ChatAsked }) {
   );
 }
 
-/** 问过的改库卡（2.0.0 第 14 期）：一行「加标签 · 3 条 → 2 / 3」（全勾「✓」、全不勾「不要」），点开看勾了哪几项 */
+/** 问过的改库卡（2.0.0 第 14 期）：一行「加标签 · 3 条 → 2 / 3」（全勾一个勾、全不勾「不要」），点开看勾了哪几项 */
 function ChangeAskedLine({ asked }: { asked: ChatAsked }) {
   const [open, setOpen] = useState(false);
   const a = isChangeAnswer(asked.answer) ? asked.answer : null;
   if (!a && !asked.retired) return null;
   const n = a ? changeSaid(asked.card, a) : null;
-  const said = !n ? "没回答" : n.checked === 0 ? "不要" : n.checked === n.total ? "✓" : `${n.checked} / ${n.total}`;
+  const said = !n ? "没回答" : n.checked === 0 ? "不要" : n.checked === n.total ? <Check size={13} strokeWidth={2.2} className="asked-tick" /> : `${n.checked} / ${n.total}`;
   return (
     <div className={`asked-line ${open ? "is-open" : ""}`}>
       <button className="asked-sum" onClick={() => setOpen((o) => !o)}>

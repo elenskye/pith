@@ -15,6 +15,7 @@ use crate::agent::secret::{ApiKey, Secret};
 use crate::agent::usage::Prices;
 use crate::agent::{self as format_agent, AgentState};
 use crate::gateway::catalog::Pick;
+use crate::gateway::keys::{load_from, present_in};
 
 const SETTINGS_KEY: &str = "research.settings";
 
@@ -66,20 +67,11 @@ pub(crate) fn secret_of<'a>(which: ApiKey, agent: &'a AgentState, research: &'a 
     }
 }
 
-/// 填没填（钥匙串里有、或设置里记着存过）
-pub(crate) fn key_known(state: &AppState, agent: &AgentState, research: &ResearchState, which: ApiKey) -> bool {
-    secret_of(which, agent, research).known_present(format_agent::setting(state, key_saved_setting(which)).as_deref() == Some("1"))
-}
-
-pub(crate) fn key_load(which: ApiKey, agent: &AgentState, research: &ResearchState) -> Result<String, String> {
-    secret_of(which, agent, research).load()?.ok_or_else(|| format!("还没有填 {} 的 API 密钥。到「设置 › 密钥与费用」填写后再试。", which.label()))
-}
-
 /// 一个预设经网关发（1.3.4，`gateway::port`）：密钥从这里的几把里取，Vertex 用 gcloud 的 ADC
 pub(crate) fn port_for(state: &AppState, agent: &AgentState, research: &ResearchState, pick: Pick) -> Result<Box<dyn Model>, String> {
     use crate::gateway::http::{Credential, HttpModel};
     let credential = match crate::gateway::keys::key_of(pick.model.provider) {
-        Some(k) => Credential::Key(key_load(k, agent, research)?),
+        Some(k) => Credential::Key(load_from(agent, research, k)?),
         None => Credential::Adc,
     };
     let vertex = crate::gateway::commands::vertex_config(state);
@@ -91,11 +83,11 @@ pub(crate) fn port_for(state: &AppState, agent: &AgentState, research: &Research
 
 /// 检索（1.3.4）：和对话一样，`chat` 这个接口自带的 → 「联网搜索」预设的 → Tavily → 借别的接口的
 pub(crate) fn search_for(state: &AppState, agent: &AgentState, research: &ResearchState, chat: crate::gateway::Provider, meter: &Arc<Meter>) -> Option<Box<dyn Search>> {
-    let key = |k: ApiKey| if key_known(state, agent, research, k) { key_load(k, agent, research).ok() } else { None };
+    let key = |k: ApiKey| if present_in(state, agent, research, k) { load_from(agent, research, k).ok() } else { None };
     let vertex = crate::gateway::commands::vertex_config(state);
     let vertex = (vertex.is_set() && crate::gateway::vertex::adc_present()).then_some(vertex);
     let ready = |p: crate::gateway::Provider| match crate::gateway::keys::key_of(p) {
-        Some(k) => key_known(state, agent, research, k),
+        Some(k) => present_in(state, agent, research, k),
         None => vertex.is_some(),
     };
     let searchers = crate::gateway::presets::load(state).searchers(chat, ready);
@@ -103,7 +95,7 @@ pub(crate) fn search_for(state: &AppState, agent: &AgentState, research: &Resear
     crate::web::search_for(&setup, meter)
 }
 
-pub fn manage(app: &tauri::App) {
+pub fn manage(app: &crate::App) {
     use tauri::Manager;
     app.manage(ResearchState::default());
 }

@@ -1,7 +1,7 @@
 // 一份论文的文档计划：模型给的样式映射、文字规则、受保护的分节、分区与表格（都可以改），确认后确定性排版，看结果与报告。
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleAlert, CircleCheck, FolderOpen, LoaderCircle, Play, Plus, Trash2, X } from "lucide-react";
+import { Check, CircleAlert, CircleCheck, FolderOpen, LoaderCircle, Play, Plus, Trash2, X } from "lucide-react";
 import { api, type FormatAnchor, type FormatDraft, type FormatHit, type FormatRule, type FormatRunResult, type FormatRunView, type FormatStyleMapping } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { baseName, count, MODE, ROLES, usd, when } from "@/format/labels";
@@ -70,7 +70,7 @@ export function RunView({ rulesetId, runId, onRoot, onBack }: { rulesetId: strin
   if (!v) {
     return (
       <Page crumbs={crumbs}>
-        <LoaderCircle size={14} className="animate-spin text-muted-foreground" />
+        <LoaderCircle size={14} className="st-spin text-muted-foreground" />
       </Page>
     );
   }
@@ -135,7 +135,7 @@ export function RunView({ rulesetId, runId, onRoot, onBack }: { rulesetId: strin
       <div className="border-t pt-5">
         <div className="flex items-center justify-end gap-3">
           <button onClick={() => apply.mutate()} disabled={busy} className="pith-button pith-button--s pith-sweep shrink-0">
-            {apply.isPending ? <LoaderCircle size={13} className="animate-spin" /> : <Play size={13} />}
+            {apply.isPending ? <LoaderCircle size={13} className="st-spin" /> : <Play size={13} />}
             {apply.isPending ? "排版中" : v.result ? "重新排版" : "开始排版"}
           </button>
         </div>
@@ -510,7 +510,7 @@ function Result({ r, onReveal }: { r: FormatRunResult; onReveal: (path: string) 
             )}
           </div>
           <p className="mt-1 text-muted-foreground tabular-nums">
-            {when(r.appliedAt)} · 保真 ✓{r.reportPath ? ` · ${baseName(r.reportPath)}` : ""}
+            {when(r.appliedAt)} · 保真 <Check size={12} strokeWidth={2.4} className="inline align-[-1px]" />{r.reportPath ? ` · ${baseName(r.reportPath)}` : ""}
           </p>
         </div>
       ) : (
@@ -542,7 +542,7 @@ function Result({ r, onReveal }: { r: FormatRunResult; onReveal: (path: string) 
                     {c.text}
                   </td>
                   <td className="py-1.5 pr-3 whitespace-nowrap">
-                    {c.ok === true ? <span className="text-ok">✓ 符合</span> : c.ok === false ? <span className="font-medium text-destructive">✗ 不符合</span> : <span className="text-warn">人工核对</span>}
+                    {c.ok === true ? <span className="text-ok inline-flex items-center gap-1"><Check size={12} strokeWidth={2.4} />符合</span> : c.ok === false ? <span className="font-medium text-destructive inline-flex items-center gap-1"><X size={12} strokeWidth={2.4} />不符合</span> : <span className="text-warn">人工核对</span>}
                   </td>
                   <td className="py-1.5 pr-3 tabular-nums">{c.value}</td>
                   <td className="py-1.5 text-muted-foreground">{c.detail}</td>

@@ -288,7 +288,7 @@ pub fn order_problems(report: &Report) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::calc::tests::verified;
+    use crate::testing::verified;
     use crate::model::CheckStatus;
     use crate::trust::ProducerKind;
 

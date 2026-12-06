@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { render } from "./engine.ts";
-import { runsToText } from "./runs.ts";
+import { runsToText } from "./runs.test-helpers.ts";
 import { locales, styleSource } from "./testing.ts";
 import { conceptCite } from "../picker/conceptLocator.ts";
 import type { CslItem } from "./types.ts";

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { LoaderCircle, Send } from "lucide-react";
 import { api, type ConceptRunPreview, type ConceptRunRequest, type ConceptSkill } from "@/shared/ipc";
 import { Modal } from "@/shared/ui";
+import { useNav } from "@/app/nav";
 import { Badge, Notice } from "@/format/parts";
 import { Switch } from "@/shared/controls";
 import { money } from "@/shared/format";
@@ -17,6 +18,7 @@ export async function prepare(request: ConceptRunRequest): Promise<Pending> {
 }
 
 export function RunConfirm({ pending, skill, onSent, onClose, onSettings }: { pending: Pending; skill?: ConceptSkill; onSent: (uid: string) => void; onClose: () => void; onSettings: () => void }) {
+  const nav = useNav();
   const [p, setP] = useState(pending);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -126,7 +128,13 @@ export function RunConfirm({ pending, skill, onSent, onClose, onSettings }: { pe
             </span>
           </p>
         )}
-        {!pv.withinBudget && <Notice tone="danger" title="超出月上限" />}
+        {!pv.withinBudget && (
+          <Notice tone="danger" title="超出月上限">
+            <button onClick={() => nav.openSettings("usage")} className="pith-link">
+              设置
+            </button>
+          </Notice>
+        )}
         {pv.missingKeys.length > 0 && (
           <Notice tone="danger" title={`缺 ${pv.missingKeys.join("、")} 密钥`}>
             <button onClick={onSettings} className="pith-link">
@@ -137,7 +145,7 @@ export function RunConfirm({ pending, skill, onSent, onClose, onSettings }: { pe
         {error && <p className="selectable whitespace-pre-wrap text-destructive">{error}</p>}
         <div className="flex justify-end gap-2 pt-1">
           <button onClick={() => void send()} disabled={busy || blocked} className="pith-button pith-button--s pith-sweep">
-            {busy ? <LoaderCircle size={13} className="animate-spin" /> : <Send size={13} />}
+            {busy ? <LoaderCircle size={13} className="st-spin" /> : <Send size={13} />}
             {pv.mock ? "开始" : "发送"}
           </button>
         </div>

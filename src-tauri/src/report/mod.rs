@@ -209,8 +209,8 @@ pub fn parse_calc(output: &str) -> Option<(u32, Calc)> {
     Some((n, Calc { expr: expr.trim().into(), value: value.trim().into() }))
 }
 
-/// 一段对话（或这一回）的工具结果里：读到的编号、算过的。模型自己写的字带回来的不算（技能里示范的编号、「审」的意见、
-/// 请来的角色的话、报告的工具，`chat::evidence::echoes`）
+/// 一段对话（或这一回）的工具结果里：读到的编号、算过的。只认工具真交回了原文的（`chat::evidence::delivered`）：
+/// 模型自己写的字带回来的、材料和网页正文里本来就有的编号写法都不算
 pub fn seen_in(msgs: &[Message]) -> Seen {
     let mut names: HashMap<&str, (&str, &Value)> = HashMap::new();
     let mut out = Seen::default();
@@ -227,7 +227,8 @@ pub fn seen_in(msgs: &[Message]) -> Seen {
                             out.calcs.insert(n, c);
                         }
                     }
-                    _ => out.handles.extend(cite::handles(output)),
+                    Some((name, input)) => out.handles.extend(crate::chat::evidence::delivered(name, input, output)),
+                    None => {}
                 },
                 _ => {}
             }
@@ -236,15 +237,11 @@ pub fn seen_in(msgs: &[Message]) -> Seen {
     out
 }
 
-/// 库里存下的这段对话的回答里算过的（压缩掉的早先几回也在）
+/// 库里存下的这段对话看着的这一支的回答里算过的（压缩掉的早先几回也在；重答丢掉的那一支算的不算）
 pub fn saved_calcs(c: &Connection, conv: &str) -> Result<Calcs, String> {
-    let id = crate::chat::store::conv_id(c, conv)?;
-    let mut st = c.prepare("SELECT body FROM messages WHERE conversation_id = ?1 ORDER BY id").map_err(crate::common::err)?;
-    let bodies: Vec<String> = st.query_map([id], |r| r.get(0)).map_err(crate::common::err)?.collect::<Result<_, _>>().map_err(crate::common::err)?;
     let mut out = Calcs::new();
-    for b in bodies {
-        let body: Value = serde_json::from_str(&b).unwrap_or(Value::Null);
-        out.extend(seen_in(&crate::chat::evidence::turns_of(&body)).calcs);
+    for m in crate::chat::store::get(c, conv)?.messages.iter().filter(|m| m.author != "you") {
+        out.extend(seen_in(&crate::chat::evidence::turns_of(&m.body)).calcs);
     }
     Ok(out)
 }
@@ -472,8 +469,16 @@ pub struct Saved {
     pub said: String,
 }
 
-/// `report_write`：核过了才写（新报告或下一版），种进知识库。`seen`：这一回到现在读过的、算过的（库里的账另查）
+/// `report_write` 写好、种进知识库（测试里一步做完；App 里种进去那一步照权限走，`harness::perms::plant_report`）
+#[cfg(test)]
 pub fn write(c: &Connection, conv: &str, input: &Value, seen: &Seen, trust: &TrustTable, now: &str) -> Result<Saved, String> {
+    let saved = save(c, conv, input, seen, trust, now)?;
+    plant(c, &saved.card.uid, now)?;
+    Ok(saved)
+}
+
+/// `report_write`：核过了才写（新报告或下一版）。`seen`：这一回到现在读过的、算过的（库里的账另查）。种不种进知识库不在这里
+pub fn save(c: &Connection, conv: &str, input: &Value, seen: &Seen, trust: &TrustTable, now: &str) -> Result<Saved, String> {
     let existing = store::of_conversation(c, conv)?;
     let action = s(input, "action").map(|a| a.trim().to_string()).unwrap_or_else(|| if input.get("ops").is_some() { "edit".into() } else { "new".into() });
     // prev：上一版（只核改了的部分）；整份重写的（new）没有
@@ -528,11 +533,10 @@ pub fn write(c: &Connection, conv: &str, input: &Value, seen: &Seen, trust: &Tru
             (u, v)
         }
     };
-    plant(&tx, &uid, conv, now)?;
     tx.commit()?;
     let figures = doc.blocks.iter().filter(|b| matches!(b, Block::Figure { .. })).count();
     let said = format!(
-        "报告 {uid} 第 {version} 版：{} 块，{} 个编号，{} 张图。已经种进知识库；回答下面有报告卡，站主点开是报告页。回答里用一两句说要点和最拿不准的地方，不用再抄一遍。",
+        "报告 {uid} 第 {version} 版：{} 块，{} 个编号，{} 张图。回答下面有报告卡，站主点开是报告页。回答里用一两句说要点和最拿不准的地方，不用再抄一遍。",
         doc.blocks.len(),
         ledger.len(),
         figures
@@ -553,7 +557,7 @@ fn calcs_with(seen: &Calcs, before: &[Entry]) -> Calcs {
     calcs
 }
 
-/// 引得了哪些段：这段对话读过的（库里的证据账，去掉模型自己的字带回来的；这一回到现在的）、上一版记过的；
+/// 引得了哪些段：这段对话看着的这一支读过的（证据账，去掉模型自己的字带回来的；这一回到现在的）、上一版记过的；
 /// 库里还在（或上一版记下了原话）；不是这份报告自己种进知识库的那一段
 struct Known {
     read: HashSet<Handle>,
@@ -563,7 +567,7 @@ struct Known {
 
 impl Known {
     fn new(c: &Connection, conv: &str, uid: Option<&str>, seen: &Seen, before: &[Entry]) -> Result<Known, String> {
-        let mut read: HashSet<Handle> = crate::chat::evidence::list(c, conv)?.iter().filter(|e| !crate::chat::evidence::echo_tool(&e.tool)).filter_map(|e| e.handle.as_deref()).filter_map(|h| Ref::parse(h)?.handle()).collect();
+        let mut read: HashSet<Handle> = crate::chat::evidence::on_branch(c, conv, &|_| false)?.iter().filter(|e| !crate::chat::evidence::echo_tool(&e.tool)).filter_map(|e| e.handle.as_deref()).filter_map(|h| Ref::parse(h)?.handle()).collect();
         read.extend(seen.handles.iter().copied());
         let kept = before.iter().filter(|e| !e.quote.is_empty()).filter_map(|e| Ref::parse(&e.handle)?.handle()).collect();
         let own = match uid {
@@ -595,27 +599,65 @@ impl Known {
     }
 }
 
-/// 种进知识库（第一次）或换掉正文（之后每一版）：种进这段对话勾的第一个库，没勾就进暂存箱
-fn plant(c: &Connection, uid: &str, conv: &str, now: &str) -> Result<(), String> {
+/// 报告种进知识库的家：这段对话勾的第一个库，没勾（或对话删了）是暂存箱。（库的 uid，空的是还没建的暂存箱；库名）
+pub fn home(c: &Connection, uid: &str) -> Result<(String, String), String> {
+    use crate::kb::store as kbs;
+    let all = kbs::kbs_list(c)?;
+    let mine = match store::head(c, uid)?.conversation {
+        Some(conv) => crate::chat::store::get(c, &conv).map(|v| v.kbs).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    Ok(match mine.iter().find_map(|u| all.iter().find(|k| &k.uid == u)) {
+        Some(k) => (k.uid.clone(), k.name.clone()),
+        None => (all.iter().find(|k| k.name == kbs::INBOX).map(|k| k.uid.clone()).unwrap_or_default(), kbs::INBOX.into()),
+    })
+}
+
+/// 种进知识库的结果
+#[derive(Clone, Debug, PartialEq)]
+pub struct Planted {
+    /// 材料的 uid
+    pub material: String,
+    /// 第一次种（不是换正文）
+    pub fresh: bool,
+    /// 知识库里那份站主手改过正文：这一版没换进去，什么都没动
+    pub kept: bool,
+    /// 交回模型的一句
+    pub said: String,
+}
+
+/// 一版种进知识库的正文（计算的编号写成式子）
+fn kb_body(v: &store::Version) -> String {
+    render::markdown_raw(&render::for_kb(&v.doc, &v.ledger), false)
+}
+
+/// 种进知识库（第一次）或换掉正文（之后每一版）。站主在知识库里手改过正文的（和哪一版种进去的样子都对不上）不盖掉；
+/// 迁过来的旧调查（正文是旧调查种的那一份）照旧换
+pub fn plant(c: &Connection, uid: &str, now: &str) -> Result<Planted, String> {
     use crate::kb::store as kbs;
     let last = store::version(c, uid, None)?;
-    let body = render::markdown_raw(&render::for_kb(&last.doc, &last.ledger), false);
+    let body = kb_body(&last);
+    let head = store::head(c, uid)?;
     match kbs::by_source(c, SOURCE, uid)? {
         Some(m) => {
+            let now_body = kbs::material_get(c, &m)?.body;
+            let legacy: Option<String> = c.query_row("SELECT legacy_run FROM reports WHERE uid = ?1", [uid], |r| r.get(0)).map_err(crate::common::err)?;
+            let ours = legacy.is_some()
+                || store::versions(c, uid)?.into_iter().any(|(v, _)| store::version(c, uid, Some(v)).is_ok_and(|x| kb_body(&x) == now_body || render::markdown_raw(&x.doc, false) == now_body));
+            if !ours {
+                return Ok(Planted { material: m, fresh: false, kept: true, said: format!("知识库里那份报告站主改过，第 {} 版没换进去。", last.version) });
+            }
             let stage = kbs::material_get(c, &m)?.stage;
             kbs::material_update(c, &m, &last.doc.title, &body, stage, now)?;
+            Ok(Planted { material: m, fresh: false, kept: false, said: format!("知识库里的报告换成了第 {} 版。", last.version) })
         }
         None => {
-            let mine = crate::chat::store::get(c, conv)?.kbs;
-            let all = kbs::kbs_list(c)?;
-            let kb = match mine.iter().find(|u| all.iter().any(|k| &k.uid == *u)) {
-                Some(k) => k.clone(),
-                None => kbs::inbox_ensure(c, now)?,
-            };
-            kbs::material_add(c, &kbs::Material { kb, kind: "report".into(), title: last.doc.title.clone(), body, source_kind: Some(SOURCE.into()), source_ref: Some(uid.into()), conversation: Some(conv.into()), ..Default::default() }, now)?;
+            let (kb, name) = home(c, uid)?;
+            let kb = if kb.is_empty() { kbs::inbox_ensure(c, now)? } else { kb };
+            let m = kbs::material_add(c, &kbs::Material { kb, kind: "report".into(), title: last.doc.title.clone(), body, source_kind: Some(SOURCE.into()), source_ref: Some(uid.into()), conversation: head.conversation, ..Default::default() }, now)?;
+            Ok(Planted { material: m.uid, fresh: true, kept: false, said: format!("报告种进了知识库「{name}」。") })
         }
     }
-    Ok(())
 }
 
 /// 知识库里这份报告的块（`kb::passages`）：最新一版（计算的编号写成式子，`render::for_kb`），每块用块的 id 当编号（短答 `short`、来源 `sources`、没查到的 `gaps`），
@@ -632,11 +674,14 @@ pub fn card_of(c: &Connection, conv: &str) -> Result<Option<Card>, String> {
     Ok(Some(Card { uid, version: v.version, title: v.doc.title, short: v.doc.short }))
 }
 
-/// `report_read`：最新一版的 doc（带块的 id），给模型改
+/// `report_read`：这段对话的那份报告最新一版的 doc（带块的 id），给模型改。别的对话的报告读不了（站主 `@` 点名的走 `conversation_read`）
 pub fn read(c: &Connection, conv: &str, uid: Option<&str>) -> Result<String, String> {
-    let uid = match uid.map(str::trim).filter(|u| !u.is_empty()) {
-        Some(u) => u.to_string(),
-        None => store::of_conversation(c, conv)?.ok_or("这段对话还没有报告。")?,
+    let mine = store::of_conversation(c, conv)?;
+    let uid = match (uid.map(str::trim).filter(|u| !u.is_empty()), mine) {
+        (Some(u), Some(m)) if u == m => m,
+        (None, Some(m)) => m,
+        (Some(u), _) => return Err(format!("报告 {u} 不是这段对话的：只能读这段对话自己的那一份；站主 @ 点名的报告用 conversation_read 读。")),
+        (None, None) => return Err("这段对话还没有报告。".into()),
     };
     let v = store::version(c, &uid, None)?;
     let json = serde_json::to_string_pretty(&v.doc).map_err(|e| e.to_string())?;

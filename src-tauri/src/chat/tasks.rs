@@ -5,11 +5,13 @@
 //!   跑 `harness::crew::run_crew`。同一段对话同时最多 4 件。
 //! - 做完（做完、没做成、停了）：落库（`chat_tasks`：报告、步骤、花了多少），对话里加一条 `author = "task"` 的消息（任务卡），
 //!   报告里的编号进这段对话的证据账，Pith 不在前台时发一条系统通知。
-//! - 接一回（站主 12-05 定）：主角色空着 → 存卡、对话的角色自己接一回（只看历史，不加站主的话）；正在答 → 等这一回结束
-//!   （`run::Leave` 收尾时再来）；站主在做完以后说过新的一句 → 只存卡不另接。停在 ASK 卡上等站主的：先不存卡（卡插在
-//!   工具调用和它的结果中间，对话就不成立了），等那张卡答了、那一回结束再存。
+//! - 接一回（站主 12-05 定）：先落库，再占「在回答」的位置（`Runs::claim`），占到了才存卡：存卡和「主角色空着」之间没有空档，
+//!   卡不会插进正在答的一回中间。占到了 → 存卡，要接就用这个位置让对话的角色自己接一回（只看历史，不加站主的话），
+//!   不接就让出来；占不到（正在答）→ 等那一回收尾（`run::Leave`）时存。站主在做完以后说过新的一句 → 只存卡不另接。
+//!   停在 ASK 卡上等站主的：先不存卡（卡插在工具调用和它的结果中间，对话就不成立了），等那张卡答了、那一回结束再存。
 //! - 花的钱记在这段对话上（账本的 purpose 是 `chat_task`），过月上限照 `Meter` 的停。
-//! - 停：`chat_task_stop` 停一件；点主对话的「停」不停它；删对话连带停。关 App 全部停，下次打开时还标着在跑的改成「没做完」，不重跑。
+//! - 停：`chat_task_stop` 停一件；点主对话的「停」不停它；删对话连带停。关 App 全部停，下次打开时还标着在跑的改成「没做完」，
+//!   存一张「没做完」的卡（不接一回、不重跑）。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,16 +20,17 @@ use std::sync::{Arc, Mutex};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter, Manager};
+use crate::AppHandle;
+use tauri::{Emitter, Manager};
 
-use super::run::{self, Runs, held};
+use super::run::{self, Claim, Runs, held};
 use super::{evidence, store};
 use crate::AppState;
 use crate::common::err;
 use crate::gateway::{Message, Part, Role as Who};
 use crate::harness::crew::{self, Crewed, TaskAsk};
 use crate::harness::{Ctx, Ending, Event, Limits, Step};
-use crate::kb::cite;
+use crate::kb::{Db, cite};
 
 /// 同一段对话同时最多几件
 pub const MAX_PER_CONV: usize = 4;
@@ -54,6 +57,8 @@ pub struct Row {
     pub posted_at: Option<String>,
     pub started_at: String,
     pub finished_at: Option<String>,
+    /// 派的那一刻看着的那一支的最后一条（消息的行号）；旧数据没有
+    pub origin: Option<i64>,
 }
 
 /// 给界面的一件（`chat_tasks`）
@@ -66,11 +71,6 @@ pub struct TaskView {
     pub status: String,
     /// 到哪一步（最近一步的文字）；没开始是空的
     pub step: String,
-    /// 报告开头几句（做完才有）
-    pub summary: String,
-    pub cost_usd: f64,
-    pub started_at: String,
-    pub finished_at: Option<String>,
 }
 
 /// 做完的样子
@@ -86,12 +86,13 @@ pub struct Done {
 
 // ---------- 表 ----------
 
-/// 登记一件（在跑）
+/// 登记一件（在跑），记下是在哪一支上派的
 pub fn insert(c: &Connection, conv: &str, uid: &str, ask: &TaskAsk, now: &str) -> Result<(), String> {
     let id = store::conv_id(c, conv)?;
+    let origin = store::tree(c, id)?.leaf();
     c.execute(
-        "INSERT INTO chat_tasks (uid, conversation_id, kind, title, task, status, started_at) VALUES (?1, ?2, ?3, ?4, ?5, 'running', ?6)",
-        params![uid, id, ask.kind.key(), ask.title, ask.task, now],
+        "INSERT INTO chat_tasks (uid, conversation_id, kind, title, task, status, started_at, origin_id) VALUES (?1, ?2, ?3, ?4, ?5, 'running', ?6, ?7)",
+        params![uid, id, ask.kind.key(), ask.title, ask.task, now, origin],
     )
     .map_err(err)?;
     Ok(())
@@ -107,7 +108,7 @@ pub fn land(c: &Connection, uid: &str, d: &Done, now: &str) -> Result<(), String
     Ok(())
 }
 
-const COLUMNS: &str = "t.uid, v.uid, t.kind, t.title, t.task, t.status, t.report, t.note, t.cost_usd, t.steps, t.posted_at, t.started_at, t.finished_at";
+const COLUMNS: &str = "t.uid, v.uid, t.kind, t.title, t.task, t.status, t.report, t.note, t.cost_usd, t.steps, t.posted_at, t.started_at, t.finished_at, t.origin_id";
 
 fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     let steps: String = r.get(9)?;
@@ -125,6 +126,7 @@ fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         posted_at: r.get(10)?,
         started_at: r.get(11)?,
         finished_at: r.get(12)?,
+        origin: r.get(13)?,
     })
 }
 
@@ -134,13 +136,16 @@ pub fn list(c: &Connection, conv: &str) -> Result<Vec<Row>, String> {
     st.query_map([conv], row_of).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)
 }
 
-/// 做完了、卡还没存的（做完的先后）
+/// 结束了的几种（都要存一张卡）
+const ENDED: &str = "'done', 'failed', 'stopped', 'unfinished'";
+
+/// 结束了、卡还没存的（做完的先后）
 pub fn unposted(c: &Connection, conv: &str) -> Result<Vec<Row>, String> {
-    Ok(list(c, conv)?.into_iter().filter(|r| r.posted_at.is_none() && matches!(r.status.as_str(), "done" | "failed" | "stopped")).collect())
+    Ok(list(c, conv)?.into_iter().filter(|r| r.posted_at.is_none() && matches!(r.status.as_str(), "done" | "failed" | "stopped" | "unfinished")).collect())
 }
 
-/// 启动时：上次关 App 时还在跑的标成「没做完」（不重跑）；做完了、卡还没存的（退出那一刻刚做完）补存卡，不接一回。
-/// 交回标了几件
+/// 启动时：上次关 App 时还在跑的标成「没做完」（不重跑）；结束了、卡还没存的（标了「没做完」的、退出那一刻刚做完的）补存卡，
+/// 不接一回。交回标了几件
 pub fn on_startup(c: &Connection) -> usize {
     let n = match c.execute("UPDATE chat_tasks SET status = 'unfinished', note = '关 Pith 时还没做完。', finished_at = COALESCE(finished_at, started_at) WHERE status = 'running'", []) {
         Ok(n) => n,
@@ -158,24 +163,16 @@ pub fn on_startup(c: &Connection) -> usize {
 /// 做完了、卡还没存的几段对话：存卡（不接一回；停在 ASK 卡上的照旧等）
 fn post_left(c: &Connection, now: &str) -> Result<(), String> {
     let convs: Vec<String> = c
-        .prepare("SELECT DISTINCT v.uid FROM chat_tasks t JOIN conversations v ON v.id = t.conversation_id WHERE t.posted_at IS NULL AND t.status IN ('done', 'failed', 'stopped')")
+        .prepare(&format!("SELECT DISTINCT v.uid FROM chat_tasks t JOIN conversations v ON v.id = t.conversation_id WHERE t.posted_at IS NULL AND t.status IN ({ENDED})"))
         .map_err(err)?
         .query_map([], |r| r.get(0))
         .map_err(err)?
         .collect::<Result<_, _>>()
         .map_err(err)?;
     for conv in convs {
-        post_ready(c, &conv, false, now)?;
+        post_ready(c, &conv, now)?;
     }
     Ok(())
-}
-
-fn verb(kind: &str) -> &'static str {
-    match kind {
-        "find" => "查",
-        "search" => "搜",
-        _ => "读",
-    }
 }
 
 /// 报告开头几句：编号（[1]、[1, 2]、[P12]）去掉，卡上那几句点不开
@@ -249,7 +246,8 @@ pub fn history_text(body: &Value) -> String {
     let t = &body["task"];
     let s = |k: &str| t.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
     let report = body.get("said").and_then(Value::as_str).map(str::trim).map(str::to_string).unwrap_or_else(|| s("report"));
-    let head = format!("（这一条是后台的活交回的，不是站主说的话。）\n后台的「{}」（{}）", s("title"), verb(&s("kind")));
+    let verb = Crewed::of_background(&s("kind")).unwrap_or(Crewed::Read).verb();
+    let head = format!("（这一条是后台的活交回的，不是站主说的话。）\n后台的「{}」（{verb}）", s("title"));
     match s("status").as_str() {
         "done" => format!("{head}交回的报告：\n\n{report}"),
         "stopped" if !report.is_empty() => format!("{head}被停了，停之前写出来的：\n\n{report}"),
@@ -258,11 +256,22 @@ pub fn history_text(body: &Value) -> String {
     }
 }
 
-/// 存卡：对话里加一条任务卡（接在看着的那一支后面），报告里的编号记进证据账、标成引过（站主在卡里看得见、点得开），
-/// 标上存过了。交回消息的行号
+/// 这一件是在看着的那一支上派的（旧数据不知道，算是）
+fn here(c: &Connection, r: &Row) -> Result<bool, String> {
+    match r.origin {
+        Some(o) => store::on_path(c, &r.conversation, o),
+        None => Ok(true),
+    }
+}
+
+/// 存卡：对话里加一条任务卡，报告里的编号记进证据账、标成引过（站主在卡里看得见、点得开），标上存过了。
+/// 卡接在派它的那一支后面：就是看着的这一支的接在最后；站主换了一版、重答过的，接回它自己那一支，不换看着的。交回消息的行号
 pub fn post(c: &Connection, r: &Row, now: &str) -> Result<i64, String> {
     let body = card_body(c, r)?;
-    let id = store::add_message_id(c, &r.conversation, AUTHOR, &body, now)?;
+    let id = match r.origin {
+        Some(o) if !here(c, r)? => store::add_message_on(c, &r.conversation, o, AUTHOR, &body, now).or_else(|_| store::add_message_id(c, &r.conversation, AUTHOR, &body, now))?,
+        _ => store::add_message_id(c, &r.conversation, AUTHOR, &body, now)?,
+    };
     let conv = store::conv_id(c, &r.conversation)?;
     evidence::record(c, conv, id, &evidence::turns_of(&body), &|_| false, now)?;
     evidence::mark_cited(c, conv, &cite::handles(&r.report))?;
@@ -273,7 +282,7 @@ pub fn post(c: &Connection, r: &Row, now: &str) -> Result<i64, String> {
 /// 做完的几件该怎么办
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
-    /// 主角色正在答（或者停在 ASK 卡上等站主）：先不存卡，等那一回结束
+    /// 停在 ASK 卡上等站主：先不存卡，等那一回结束
     Wait,
     /// 存卡；`start`：主角色自己接一回
     Post { start: bool },
@@ -281,15 +290,24 @@ pub enum Next {
     Nothing,
 }
 
-/// 主角色在不在答（`running`）、存着的对话 → 该怎么办。站主在最早做完的那一件之后说过话（或者最后一条是站主的）就不另接；
-/// 只有没做成、停了的也不另接
-pub fn decide(c: &Connection, conv: &str, running: bool) -> Result<Next, String> {
-    let rows = unposted(c, conv)?;
-    if rows.is_empty() {
+/// 存着的对话 → 该怎么办（调用方占着「在回答」的位置：自己是那一回、或者刚占到）。站主在最早做完的那一件之后说过话
+/// （或者最后一条是站主的）就不另接；只有没做成、停了、没做完的也不另接；别的支上派的（卡接回那一支）不算
+pub fn decide(c: &Connection, conv: &str) -> Result<Next, String> {
+    let all = unposted(c, conv)?;
+    if all.is_empty() {
         return Ok(Next::Nothing);
     }
-    if running || store::pending_get(c, conv)?.is_some() {
+    if store::pending_get(c, conv)?.is_some() {
         return Ok(Next::Wait);
+    }
+    let mut rows = Vec::new();
+    for r in all {
+        if here(c, &r)? {
+            rows.push(r);
+        }
+    }
+    if rows.is_empty() {
+        return Ok(Next::Post { start: false });
     }
     let first = rows.iter().filter_map(|r| r.finished_at.clone()).min().unwrap_or_default();
     let messages = store::get(c, conv)?.messages;
@@ -301,9 +319,9 @@ pub fn decide(c: &Connection, conv: &str, running: bool) -> Result<Next, String>
     Ok(Next::Post { start: any_done && !spoke && !last_you && !stopped })
 }
 
-/// 存这段对话做完了的卡（照 `decide`）。交回要不要接一回
-pub fn post_ready(c: &Connection, conv: &str, running: bool, now: &str) -> Result<Next, String> {
-    let next = decide(c, conv, running)?;
+/// 存这段对话做完了的卡（照 `decide`；调用方占着「在回答」的位置，或者是启动时还没有谁在答）。交回要不要接一回
+pub fn post_ready(c: &Connection, conv: &str, now: &str) -> Result<Next, String> {
+    let next = decide(c, conv)?;
     if let Next::Post { .. } = next {
         let tx = crate::common::Tx::begin(c)?;
         for r in unposted(c, conv)? {
@@ -314,24 +332,42 @@ pub fn post_ready(c: &Connection, conv: &str, running: bool, now: &str) -> Resul
     Ok(next)
 }
 
-/// 后台的一件结束：落库；主角色空着（`running` 是在库的锁外面先取好的）就在同一个事务里存卡。没做完的（退出时停下的）、
-/// 对话删了停下的（`dropped`）只落库
-pub fn finish(c: &Connection, uid: &str, conv: &str, d: &Done, running: bool, dropped: bool, now: &str) -> Result<Next, String> {
-    let tx = crate::common::Tx::begin(c)?;
-    land(c, uid, d, now)?;
-    let next = if d.status == "unfinished" || dropped { Next::Nothing } else { post_ready(c, conv, running, now)? };
-    tx.commit()?;
-    Ok(next)
+/// 后台的一件结束：先落库（自己一个事务：存卡出错不连带丢掉）；没做完的（退出时停下的）、对话删了停下的（`only_land`）
+/// 只落库，别的照 [`deliver_in`] 存卡。交回占到的位置：要接一回，调用方用它开那一回
+pub fn finish(db: &impl Db, runs: &Runs, uid: &str, conv: &str, d: &Done, only_land: bool, now: &str) -> Result<Option<Claim>, String> {
+    db.with(|c| land(c, uid, d, now))?;
+    if d.status == "unfinished" || only_land {
+        return Ok(None);
+    }
+    deliver_in(db, runs, conv, now)
 }
 
-/// 界面上的一件：在跑的到哪一步从 `live` 取，做完的是最后一步；几句里不带编号（点不开）
+/// 存这段对话结束了的卡：先占「在回答」的位置，占不到（正在答）就交给那一回收尾时存（`run::Leave`）；占到了存卡，
+/// 要接一回就交回这个位置（调用方开那一回），不接就让出来。让出来以后再看一次：占着的这一会儿别的后台的活做完、没占到的，
+/// 指望的是这里
+pub fn deliver_in(db: &impl Db, runs: &Runs, conv: &str, now: &str) -> Result<Option<Claim>, String> {
+    loop {
+        let role = db.with(|c| store::get(c, conv).map(|v| v.role))?;
+        let Ok(claim) = runs.claim(conv, &role) else { return Ok(None) };
+        match db.with(|c| post_ready(c, conv, now)) {
+            Ok(Next::Post { start: true }) => return Ok(Some(claim)),
+            Ok(Next::Post { start: false }) => runs.release(conv, &claim),
+            Ok(_) => {
+                runs.release(conv, &claim);
+                return Ok(None);
+            }
+            Err(e) => {
+                runs.release(conv, &claim);
+                return Err(e);
+            }
+        }
+    }
+}
+
+/// 界面上的一件：在跑的到哪一步从 `live` 取，做完的是最后一步
 pub fn view(r: &Row, live: Option<String>) -> TaskView {
     let step = live.unwrap_or_else(|| r.steps.iter().rev().find(|s| !s.text.is_empty()).map(|s| s.text.clone()).unwrap_or_default());
-    let summary = match r.status.as_str() {
-        "running" => String::new(),
-        _ => summary_of(&r.report),
-    };
-    TaskView { uid: r.uid.clone(), kind: r.kind.clone(), title: r.title.clone(), status: r.status.clone(), step, summary, cost_usd: r.cost_usd, started_at: r.started_at.clone(), finished_at: r.finished_at.clone() }
+    TaskView { uid: r.uid.clone(), kind: r.kind.clone(), title: r.title.clone(), status: r.status.clone(), step }
 }
 
 // ---------- 跑一件（不碰 Tauri，测试直接调） ----------
@@ -339,8 +375,9 @@ pub fn view(r: &Row, live: Option<String>) -> TaskView {
 /// 跑一件：`ctx` 是它自己的（模型、账本、环境、取消）。停了（`cancel`）、出错、过月上限、没交回报告都照实落
 pub fn execute(ctx: &Ctx, ask: &TaskAsk, quitting: &AtomicBool) -> Done {
     let o = crew::run_crew_with(ctx, ask.kind.clone(), ask.ask.clone(), None, "chat_task", true);
-    let report = crew::report_of(&o);
-    let note = o.note.clone().unwrap_or_default();
+    let report = crew::report_of(&o, &ask.given);
+    // 给接手的主角色看的原因（轮数到了、截断这些不上界面的也要带上）
+    let note = o.why();
     let status = if quitting.load(Ordering::SeqCst) {
         "unfinished"
     } else if o.ending == Ending::Stopped || ctx.cancel.load(Ordering::SeqCst) {
@@ -439,7 +476,19 @@ impl Tasks {
     }
 }
 
-pub fn manage(app: &tauri::App) {
+/// 占着的一件：怎么结束（连收尾时崩了）都让出位置，不留一件停不掉的「在跑」
+pub(super) struct Seat<'a> {
+    pub tasks: &'a Tasks,
+    pub uid: String,
+}
+
+impl Drop for Seat<'_> {
+    fn drop(&mut self) {
+        self.tasks.leave(&self.uid);
+    }
+}
+
+pub fn manage(app: &crate::App) {
     app.manage(Tasks::default());
 }
 
@@ -457,21 +506,21 @@ pub fn spawn(app: &AppHandle, conv: &str, ask: &TaskAsk) -> Result<String, Strin
     let said = format!("已派到后台{}：「{}」。做完会回到这段对话（对话里一张卡，报告接进下一回）；你接着答站主，不用等它，也别自己再做一遍。", ask.kind.verb(), ask.title);
     let (app, conv, ask, task_uid) = (app.clone(), conv.to_string(), ask.clone(), uid.clone());
     std::thread::spawn(move || {
+        let tasks: tauri::State<Tasks> = app.state();
+        let seat = Seat { tasks: &tasks, uid: task_uid.clone() };
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_in_app(&app, &conv, &ask, &cancel, &step, &quitting)));
         let done = ran.unwrap_or_else(|_| Err("出了内部错误，停了。".into())).unwrap_or_else(|e| Done { status: if quitting.load(Ordering::SeqCst) { "unfinished" } else { "failed" }, report: String::new(), note: e, cost_usd: 0.0, steps: Vec::new() });
-        // 先落库、存卡、要接就占好位置开一回，最后才让出位置、发通知和事件：界面收到事件时卡和那一回都已经在了
+        // 先落库、存卡、要接就用占到的位置开一回，最后才让出位置、发通知和事件：界面收到事件时卡和那一回都已经在了。
+        // 退出时刚做完的只落库（下次启动补存卡）
         let state: tauri::State<AppState> = app.state();
         let runs: tauri::State<Runs> = app.state();
         let gone = dropped.load(Ordering::SeqCst);
-        let running = runs.running(&conv);
-        match state.with_db(|c| finish(c, &task_uid, &conv, &done, running, gone, &crate::text::now_iso())) {
-            Ok(Next::Post { start: true }) => auto(&app, &conv),
-            // 刚才主角色在答、这会儿已经收尾了：它收尾时可能没看到这一件，再看一次
-            Ok(Next::Wait) if running && !runs.running(&conv) => deliver(&app, &conv),
-            Ok(_) => {}
-            Err(e) => eprintln!("后台的活没落进库：{e}"),
+        match finish(&*state, &runs, &task_uid, &conv, &done, gone || tasks.quitting(), &crate::text::now_iso()) {
+            Ok(Some(claim)) => run::launch(&app, &conv, claim, None, true),
+            Ok(None) => {}
+            Err(e) => eprintln!("后台的活没落进库、卡没存上：{e}"),
         }
-        app.state::<Tasks>().leave(&task_uid);
+        drop(seat);
         if done.status == "unfinished" || gone {
             return;
         }
@@ -551,25 +600,17 @@ fn run_in_app(app: &AppHandle, conv_uid: &str, ask: &TaskAsk, cancel: &AtomicBoo
     Ok(execute(&ctx, ask, quitting))
 }
 
-/// 做完了的卡：主角色空着就存、照 `decide` 接一回；正在答的等它这一回结束（`run::Leave` 收尾时再来）。
-/// 「在不在答」在库的锁外面先取好（不在库的锁里等 Runs 的锁）
+/// 结束了的卡（[`deliver_in`]）：要接一回就用占到的位置开（不能再派后台的活）
 pub fn deliver(app: &AppHandle, conv: &str) {
-    let tasks: tauri::State<Tasks> = app.state();
-    let runs: tauri::State<Runs> = app.state();
-    let state: tauri::State<AppState> = app.state();
-    for _ in 0..3 {
-        if tasks.quitting() {
-            return;
-        }
-        let running = runs.running(conv);
-        match state.with_db(|c| post_ready(c, conv, running, &crate::text::now_iso())) {
-            Ok(Next::Post { start: true }) => auto(app, conv),
-            // 刚才在答、这会儿已经收尾了：再看一次
-            Ok(Next::Wait) if running && !runs.running(conv) => continue,
-            Ok(_) => {}
-            Err(e) => eprintln!("后台的活的卡没存上：{e}"),
-        }
+    if app.state::<Tasks>().quitting() {
         return;
+    }
+    let state: tauri::State<AppState> = app.state();
+    let runs: tauri::State<Runs> = app.state();
+    match deliver_in(&*state, &runs, conv, &crate::text::now_iso()) {
+        Ok(Some(claim)) => run::launch(app, conv, claim, None, true),
+        Ok(None) => {}
+        Err(e) => eprintln!("后台的活的卡没存上：{e}"),
     }
 }
 
@@ -579,8 +620,8 @@ pub fn settle(app: &AppHandle, conv: &str) -> Option<String> {
         return None;
     }
     let state: tauri::State<AppState> = app.state();
-    // 自己这一回的回答已经存下了：当成不在答
-    match state.with_db(|c| post_ready(c, conv, false, &crate::text::now_iso())) {
+    // 自己这一回的回答已经存下了，位置还占着
+    match state.with_db(|c| post_ready(c, conv, &crate::text::now_iso())) {
         Ok(Next::Post { start: true }) => state.with_db(|c| store::get(c, conv).map(|v| v.role)).ok(),
         Ok(_) => None,
         Err(e) => {
@@ -590,24 +631,13 @@ pub fn settle(app: &AppHandle, conv: &str) -> Option<String> {
     }
 }
 
-/// 主角色自己接一回：先占位（和站主的新一句抢同一个位置，站主先占到就不接，他那一回看得到卡），占到了再核一次最后一条
-/// 不是站主的，再起线程（不能再派后台的活）
-fn auto(app: &AppHandle, conv: &str) {
-    let runs: tauri::State<Runs> = app.state();
-    let state: tauri::State<AppState> = app.state();
-    let Ok(role) = state.with_db(|c| store::get(c, conv).map(|v| v.role)) else { return };
-    let Ok(claim) = runs.claim(conv, &role) else { return };
-    let last_you = state.with_db(|c| Ok(store::get(c, conv)?.messages.last().is_some_and(|m| m.author == "you"))).unwrap_or(true);
-    if last_you {
-        runs.release(conv, &claim);
-        return;
-    }
-    run::launch(app, conv, claim, None, true);
-}
-
 /// 结束时 Pith 不在前台就发一条系统通知（前端不发；在前台的看得到卡）。点了回到 Pith 由前端接 `pith:task-done`
 fn notify(app: &AppHandle, title: &str, status: &str) {
     use tauri_plugin_notification::NotificationExt;
+    // 没装通知插件（测试里的模拟 App）：不发
+    if app.try_state::<tauri_plugin_notification::Notification<crate::Rt>>().is_none() {
+        return;
+    }
     let focused = app.get_webview_window(crate::window::MAIN).and_then(|w| w.is_focused().ok()).unwrap_or(false);
     if focused {
         return;

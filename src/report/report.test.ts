@@ -3,9 +3,42 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ReportBlock, ReportSource, ReportView } from "@/shared/ipc";
-import { blockMarkdown, blockRefs, firstSentences, sortSources, sourceWhy, stripRefs, webUrl } from "./text.ts";
+import { blockMarkdown, firstSentences, sortSources, sourceWhy, stripRefs, webUrl } from "./text.ts";
 import { inlineHtml, markdownHtml, reportHtml, resolvePage } from "./exportHtml.ts";
-import { resolvePalette } from "./chart.ts";
+import { chartRefs, refOf, resolvePalette } from "./chart.ts";
+
+/** 一段字里的旁注号（[3]、[3][5]） */
+function numsIn(text: string): number[] {
+  return [...text.matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1]));
+}
+
+/** 一块里有哪些旁注号：字里的 [n]、引文的 ref、图上的点 */
+function blockRefs(b: ReportBlock): number[] {
+  const out = new Set<number>();
+  const add = (t: string) => numsIn(t).forEach((n) => out.add(n));
+  switch (b.type) {
+    case "heading":
+    case "para":
+      add(b.text);
+      break;
+    case "quote": {
+      add(b.text);
+      const r = refOf(b.ref);
+      if (r && /^\d+$/.test(r)) out.add(Number(r));
+      break;
+    }
+    case "list":
+      b.items.forEach(add);
+      break;
+    case "table":
+      [...b.head, ...b.rows.flat()].forEach(add);
+      break;
+    case "figure":
+      chartRefs(b).forEach((r) => /^\d+$/.test(r) && out.add(Number(r)));
+      break;
+  }
+  return [...out];
+}
 
 test("card text: refs stripped, first two sentences, decimals not split", () => {
   const short = "现在的 16–24 岁失业率不含在校生[W3]，和 2023 年 6 月以前的 21.3% 不能直接比[P2][C1]。口径改过两次[W4, W5]。日本的定义宽得多。";

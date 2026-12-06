@@ -21,7 +21,7 @@ export function UsageSettings() {
   if (!s) return null;
   return (
     <div className="mdl">
-      {s.mock && <p className="mdl-mock">模拟</p>}
+      {s.mock && <p className="mock-tag">模拟</p>}
       {usage.data && <Spend s={s} onBudget={() => void Promise.all([status.refetch(), usage.refetch()])} />}
       <p className="set-h3">上限</p>
       <div className="mdl-defaults">

@@ -222,7 +222,7 @@ export function KnowledgePage() {
             </div>
           ) : mats.data && shown.length === 0 ? (
             <div className="empty">
-              <p>没有</p>
+              <p className="empty-note">没有</p>
             </div>
           ) : (
             <div className={`wall ${choosing ? "choosing" : ""}`} ref={wallRef}>
@@ -409,7 +409,10 @@ function Card({ m, i, on, picked, onClick }: { m: Material; i: number; on: boole
         <span className="bx">
           {lbl}
           {tt}
-          <span className="vd">✓ 核对过</span>
+          <span className="vd">
+            <Check size={13} strokeWidth={2.4} />
+            核对过
+          </span>
           {tx}
           <span className="ev">
             <i />
@@ -846,6 +849,21 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
   /** 文件夹正在种：弹窗不能关（1.3.5 审查：以前 Esc、点外面关了，「停下」跟着没了，停不了，再开还能再种一遍） */
   const [folderRunning, setFolderRunning] = useState(false);
   const planted = useMemo(() => new Set((have.data ?? []).map((m) => `${m.sourceKind}|${m.sourceRef}`)), [have.data]);
+  // 子步骤（网址、写一条、文件夹清单）里 Esc 回到选项，先于弹窗自己的 Esc；在种、在取时不动
+  const sub = scan !== null || url !== null || write !== null;
+  useEffect(() => {
+    if (!sub) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      if (folderRunning || busy) return;
+      setScan(null);
+      setUrl(null);
+      setWrite(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [sub, folderRunning, busy]);
 
   const add = async (m: Partial<Material> & { kind: MaterialKind; title: string }, from?: Element | null) => {
     try {
@@ -925,7 +943,6 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
           kb={kb}
           scan={scan}
           onRunning={setFolderRunning}
-          onBack={() => setScan(null)}
           onDone={async (got, from) => {
             nav.seed(from);
             await refreshAll();
@@ -949,9 +966,6 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
             }}
           />
           <div className="flex justify-end gap-2">
-            <button className="pith-button pith-button--quiet" disabled={busy === "url"} onClick={() => setUrl(null)}>
-              返回
-            </button>
             <button className="pith-button pith-sweep" disabled={!url.trim() || busy === "url"} onClick={(e) => void plantUrl(e.currentTarget)}>
               {busy === "url" ? "在取…" : "种下"}
             </button>
@@ -962,9 +976,6 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
           <input className="pith-field" autoFocus placeholder={write === "excerpt" ? "出处" : "标题"} value={title} onChange={(e) => setTitle(e.target.value)} />
           <textarea className="pith-field" placeholder={write === "excerpt" ? "原话" : "正文"} value={body} onChange={(e) => setBody(e.target.value)} />
           <div className="flex justify-end gap-2">
-            <button className="pith-button pith-button--quiet" onClick={() => setWrite(null)}>
-              返回
-            </button>
             <button
               className="pith-button pith-sweep"
               disabled={!title.trim()}
@@ -1023,7 +1034,7 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
                   )}
                 </p>
                 {rows.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">没有</p>
+                  <p className="empty-note">没有</p>
                 ) : (
                   <div className="qcard-list !mt-0 max-h-56 overflow-y-auto">
                     {rows.map((c) => {
@@ -1048,7 +1059,7 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
 }
 
 /** 文件夹的清单：要读的（新的、改过的）、没改的、每种几份、原文件不在了的、跳过的和为什么；「种进」一份一份种、能停 */
-function FolderPlant({ kb, scan, onBack, onDone, onRunning }: { kb: KnowledgeBase; scan: KbFolderScan; onBack: () => void; onDone: (got: Awaited<ReturnType<typeof api.kbFolderPlant>>, from: Element | null) => void; onRunning: (running: boolean) => void }) {
+function FolderPlant({ kb, scan, onDone, onRunning }: { kb: KnowledgeBase; scan: KbFolderScan; onDone: (got: Awaited<ReturnType<typeof api.kbFolderPlant>>, from: Element | null) => void; onRunning: (running: boolean) => void }) {
   const ui = useUi();
   const [progress, setProgress] = useState<KbFolderProgress | null>(null);
   const [stopping, setStopping] = useState(false);
@@ -1140,9 +1151,9 @@ function FolderPlant({ kb, scan, onBack, onDone, onRunning }: { kb: KnowledgeBas
       )}
       {running && (
         <>
-          <p className="kb-progress" aria-hidden="true">
+          <span className="prog-bar" aria-hidden="true">
             <i style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }} />
-          </p>
+          </span>
           <p className="kb-folder-now num">
             {progress.done} / {progress.total}
             {progress.name && `　${progress.name}`}
@@ -1150,7 +1161,7 @@ function FolderPlant({ kb, scan, onBack, onDone, onRunning }: { kb: KnowledgeBas
         </>
       )}
       <div className="mt-4 flex justify-end gap-2">
-        {running ? (
+        {running && (
           <button
             className="pith-button pith-button--quiet"
             disabled={stopping}
@@ -1160,10 +1171,6 @@ function FolderPlant({ kb, scan, onBack, onDone, onRunning }: { kb: KnowledgeBas
             }}
           >
             {stopping ? "在停…" : "停下"}
-          </button>
-        ) : (
-          <button className="pith-button pith-button--quiet" onClick={onBack}>
-            返回
           </button>
         )}
         <button className="pith-button pith-sweep" disabled={running || (!scan.todo.length && !scan.missing.length)} onClick={(e) => void go(e.currentTarget)}>

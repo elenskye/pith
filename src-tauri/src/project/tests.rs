@@ -1131,7 +1131,7 @@ fn a_script_is_written_run_and_undone_through_the_loop() {
     use crate::chat::{run, store as chats};
     use crate::gateway::{catalog, meter::Meter, mock::MockModel};
     use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::Toolbox};
-    if !super::undo::available() || !cfg!(target_os = "macos") {
+    if !super::undo::git_for_tests() || !cfg!(target_os = "macos") {
         return;
     }
     let w = world("proj-script");
@@ -1275,7 +1275,7 @@ fn a_script_is_written_run_and_undone_through_the_loop() {
 /// 引擎改 Word（出新文件）：写进项目、换掉原文件，能撤销（要装好的 engine）
 #[test]
 fn engine_word_writes_land_in_the_project_and_can_be_undone() {
-    if !super::undo::available() {
+    if !super::undo::git_for_tests() {
         return;
     }
     let Some(catalog) = crate::engines::installed_for_tests(false) else {
@@ -1369,7 +1369,7 @@ fn code_project(w: &World, slug: &str) -> (PathBuf, store::Project, String) {
 fn workers_only_change_their_own_areas() {
     use crate::harness::tools::Env;
     use serde_json::json;
-    if !super::undo::available() || !cfg!(target_os = "macos") {
+    if !super::undo::git_for_tests() || !cfg!(target_os = "macos") {
         return;
     }
     let w = world("proj-crew-fence");
@@ -1405,7 +1405,7 @@ fn overlapping_workers_in_one_batch_are_rejected() {
     use crate::gateway::mock::{Brain, MockModel, Turn};
     use crate::gateway::{Part, Request, catalog, meter::Meter};
     use crate::harness::{self, Ctx, Limits, prompt, tools::Toolbox};
-    if !super::undo::available() || !cfg!(target_os = "macos") {
+    if !super::undo::git_for_tests() || !cfg!(target_os = "macos") {
         return;
     }
     fn brain() -> Brain {
@@ -1454,16 +1454,12 @@ fn a_coding_round_splits_reviews_and_commits_through_the_loop() {
     use crate::chat::{run, store as chats};
     use crate::gateway::{catalog, meter::Meter, mock::MockModel};
     use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::Toolbox};
-    if !super::undo::available() || !cfg!(target_os = "macos") {
+    if !super::undo::git_for_tests() || !cfg!(target_os = "macos") {
         return;
     }
     let w = world("proj-crew");
     let (root, p, conv) = code_project(&w, "crew");
     let role = chats::role_get(&w.c, "coding").unwrap();
-    // 项目不再记预设（第 15 期）：给了就报错，什么都不改
-    let e = store::update(&w.c, &p.uid, &store::Patch { preset: Some("terra".into()), name: Some("改了名".into()), ..Default::default() }, NOW).unwrap_err();
-    assert!(e.contains("不再记预设"), "{e}");
-    assert_eq!(store::get(&w.c, &p.uid).unwrap().name, p.name);
     let World { _dir, data, c, .. } = w;
     let mut env = ProjEnv::new(c, &data, &p, &conv);
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
@@ -1511,7 +1507,7 @@ fn background_commands_stop_with_the_round_and_kept_servers_with_pith() {
     use crate::chat::{run, store as chats};
     use crate::gateway::{catalog, meter::Meter, mock::MockModel};
     use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::Toolbox};
-    if !cfg!(target_os = "macos") || !super::undo::available() {
+    if !cfg!(target_os = "macos") || !super::undo::git_for_tests() {
         return;
     }
     let w = world("proj-page");

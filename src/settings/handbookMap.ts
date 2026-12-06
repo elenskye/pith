@@ -31,10 +31,10 @@ export function ringPoints(n: number): { x: number; y: number }[] {
   });
 }
 
-/** 一站连到哪个点：靠的是子代理、角色才连（工具、功能写在那一站的卡里） */
-export function useTarget(u: LoopUse): NodeKey | null {
-  if (u.kind === "crew") return `crew:${u.id}`;
-  if (u.kind === "role") return `role:${u.id}`;
+/** 一站连到哪个点：靠的是说明书里有的子代理、角色才连（工具、功能写在那一站的卡里）。图上的细线和站卡里能点过去的是同一份 */
+export function edgeTarget(u: LoopUse, h: Pick<Handbook, "roles" | "crew">): NodeKey | null {
+  if (u.kind === "crew" && h.crew.some((c) => c.kind === u.id)) return `crew:${u.id}`;
+  if (u.kind === "role" && h.roles.some((r) => r.uid === u.id)) return `role:${u.id}`;
   return null;
 }
 
@@ -59,7 +59,7 @@ export function layout(h: Pick<Handbook, "roles" | "crew" | "loop">): Layout {
   h.loop.forEach((s, i) => {
     const seen = new Set<NodeKey>();
     for (const u of s.uses) {
-      const to = useTarget(u);
+      const to = edgeTarget(u, h);
       const b = to && at.get(to);
       if (!to || !b || seen.has(to)) continue;
       seen.add(to);
@@ -88,7 +88,7 @@ export function linked(edges: Edge[], key: NodeKey | null): Set<NodeKey> {
 
 export type SkillGroup = { key: string; origin: HandbookSkill["origin"]; project?: string; skills: HandbookSkill[] };
 
-/** 技能卡片墙按来源分组：自带、你的、项目的（一个项目一组，照出现的先后）；空的组不出 */
+/** 技能卡片墙按来源分组：自带、你的、项目的（一个项目一组，照出现的先后）；空的组不出，「你的」总在（新建的「＋」在它最后） */
 export function groupSkills(skills: HandbookSkill[]): SkillGroup[] {
   const groups: SkillGroup[] = [
     { key: "builtin", origin: "builtin", skills: skills.filter((s) => s.origin === "builtin") },
@@ -97,8 +97,11 @@ export function groupSkills(skills: HandbookSkill[]): SkillGroup[] {
   const projects: string[] = [];
   for (const s of skills) if (s.origin === "project" && !projects.includes(s.project ?? "")) projects.push(s.project ?? "");
   for (const p of projects) groups.push({ key: `project:${p}`, origin: "project", project: p || undefined, skills: skills.filter((s) => s.origin === "project" && (s.project ?? "") === p) });
-  return groups.filter((g) => g.skills.length > 0);
+  return groups.filter((g) => g.skills.length > 0 || g.origin === "user");
 }
+
+/** 新建技能时名字边打边整理（和后端一样：小写，空格、`_` 换成 `-`；别的照后端校验） */
+export const tidySkillName = (raw: string) => raw.toLowerCase().replace(/[\s_]/g, "-");
 
 /** 一张技能卡的键（同名的技能在不同来源里各是各的） */
 export const skillKey = (s: Pick<HandbookSkill, "origin" | "name" | "project">) => `${s.origin}:${s.project ?? ""}:${s.name}`;

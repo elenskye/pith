@@ -50,7 +50,7 @@ export function DeliverCard({ msg, conv, by }: { msg: ChatMessage; conv: string;
         <Stage stage={1} className="g2" />
       </span>
       <div>
-        <b className="pith-deliver-title" style={{ fontWeight: saved.data ? 520 : 300 }}>
+        <b className={`pith-deliver-title ${saved.data ? "w1" : "w0"}`}>
           {d.title}
         </b>
         <p className="pith-deliver-desc">{d.desc}</p>

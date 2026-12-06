@@ -197,10 +197,10 @@ pub fn read_stream(reader: impl Read, input_estimate: u64, cancel: &AtomicBool) 
 pub fn error_message(status: u16, kind: &str, message: &str) -> String {
     let detail = meter::detail(message);
     match (status, kind) {
-        (401, _) | (_, "authentication_error") => "Anthropic 的 API 密钥不对或已失效。到「设置 › 密钥与费用」重新填写。".into(),
+        (401, _) | (_, "authentication_error") => "Anthropic 的 API 密钥不对或已失效。到「设置 › API 接口」重新填写。".into(),
         (402, _) | (_, "billing_error") => "Anthropic 账户余额不足或没有绑定付款方式。到 console.anthropic.com 的 Billing 里处理后再试。".into(),
         (403, _) | (_, "permission_error") => format!("这个密钥没有权限调用这个模型或网页搜索{detail}。"),
-        (404, _) | (_, "not_found_error") => format!("找不到这个模型{detail}。到「设置 › 事实调查」检查模型名。"),
+        (404, _) | (_, "not_found_error") => format!("找不到这个模型{detail}。到「设置 › 模型预设」核对接口里的名字。"),
         (413, _) | (_, "request_too_large") => "发送的内容太大。".into(),
         (429, _) | (_, "rate_limit_error") => "调用太频繁，被限流了。等一两分钟再点「继续」。".into(),
         (529, _) | (_, "overloaded_error") => "Anthropic 的服务现在过载。等一会儿再点「继续」。".into(),

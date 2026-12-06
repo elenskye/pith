@@ -197,7 +197,19 @@ impl Drop for Hold {
     }
 }
 
+/// 月上限的判断（各处只用这一个）：本月已花 + 别的请求正占着的 + 这一笔最坏情况，不超过上限才发
+pub fn fits(spent: f64, held: f64, worst_usd: f64, budget: f64) -> bool {
+    spent + held + worst_usd <= budget
+}
+
 impl Ledger {
+    /// 只查不占（发完才记账、不和别的请求抢的那几处：概念研究的联网、排版）：超了交回（已花, 别的请求占着的）
+    pub fn check(&self, month: &str, worst_usd: f64, budget: f64) -> Result<Result<(), (f64, f64)>, String> {
+        let spent = self.month_total(month)?;
+        let held = self.in_flight();
+        Ok(if fits(spent, held, worst_usd, budget) { Ok(()) } else { Err((spent, held)) })
+    }
+
     /// 别的请求正占着多少
     pub fn in_flight(&self) -> f64 {
         let v = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
@@ -211,7 +223,7 @@ impl Ledger {
         let mut v = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
         let spent = self.month_total(month)?;
         let held: f64 = v.iter().filter(|(p, _, _)| p == &self.path).map(|(_, _, usd)| usd).sum();
-        if spent + held + worst_usd > budget {
+        if !fits(spent, held, worst_usd, budget) {
             return Ok(Err((spent, held)));
         }
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -224,7 +236,7 @@ impl Ledger {
         Ledger {
             path: data_dir.join("agent").join("usage.jsonl"),
             root: data_dir.to_path_buf(),
-            engine: crate::pdf::ledger(data_dir).book("pdf", "Mathpix"),
+            engine: crate::net::ledger(data_dir).book("pdf", "Mathpix"),
             web: crate::net::ledger(data_dir).book("web", "tavily"),
             app: crate::pdf::app_name(),
         }
@@ -311,6 +323,17 @@ impl Ledger {
     pub fn month_total(&self, month: &str) -> Result<f64, String> {
         Ok(self.all()?.iter().filter(|c| !c.mock && c.at.starts_with(month)).map(|c| c.cost_usd).sum())
     }
+
+    /// `since`（同 `at` 的写法）以后、用途以 `purpose` 开头的真实调用合计
+    pub fn total_since(&self, since: &str, purpose: &str) -> Result<f64, String> {
+        Ok(self.all()?.iter().filter(|c| !c.mock && c.purpose.starts_with(purpose) && c.at.as_str() >= since).map(|c| c.cost_usd).sum())
+    }
+
+    /// 最近 24 小时（往回滚动）这一类活的合计：花钱的门槛按它算（`harness::perms::Spend`）
+    pub fn day_total(&self, purpose: &str) -> Result<f64, String> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+        self.total_since(&crate::text::iso_from_unix(now - 86_400, 0), purpose)
+    }
 }
 
 /// 发送前估计 token 数（不联网：用接口数 token 就得先把内容发出去）。
@@ -351,12 +374,12 @@ pub fn estimate(input_tokens: u64, typical_output: u64, max_output: u64, budget_
     let p = price(MODEL);
     let typical_usd = (input_tokens as f64 * p.input + typical_output as f64 * p.output) / 1e6;
     let max_usd = (input_tokens as f64 * 1.1 * p.input + max_output as f64 * p.output) / 1e6;
-    Estimate { model: MODEL.into(), provider: "Anthropic".into(), input_tokens, typical_usd, max_usd, budget_usd, month_spent_usd, within_budget: month_spent_usd + max_usd <= budget_usd }
+    Estimate { model: MODEL.into(), provider: "Anthropic".into(), input_tokens, typical_usd, max_usd, budget_usd, month_spent_usd, within_budget: fits(month_spent_usd, 0.0, max_usd, budget_usd) }
 }
 
 pub fn over_budget_message(e: &Estimate) -> String {
     format!(
-        "这次调用最多可能花 ${:.2}，加上本月已花的 ${:.2} 会超过月度上限 ${:.2}，所以没有发送。可以在「设置 › 密钥与费用」里调高上限（最高 ${MAX_BUDGET_USD:.0}），或下个月再用。",
+        "这次调用最多可能花 ${:.2}，加上本月已花的 ${:.2} 会超过月度上限 ${:.2}，所以没有发送。可以在「设置 › 用量与费用」里调高上限（最高 ${MAX_BUDGET_USD:.0}），或下个月再用。",
         e.max_usd, e.month_spent_usd, e.budget_usd
     )
 }
@@ -377,6 +400,23 @@ mod tests {
         // 别的模型按它自己的价，不认识的按最贵的
         assert!(cost_usd("claude-opus-5", &t) > cost_usd(MODEL, &t));
         assert_eq!(price("something-new"), Price { input: 10.0, output: 50.0 });
+    }
+
+    /// 月上限只有一处判断（`fits`）：只查的（`check`）和查了占住的（`reserve`）、确认框的估计结论一样，正在路上占着的都算进去
+    #[test]
+    fn every_budget_check_counts_spent_and_held_the_same_way() {
+        let dir = temp_dir("agent-fits");
+        let l = Ledger::new(&dir);
+        l.append(&call("2026-11-02T00:00:00", 4.0, false)).unwrap();
+        assert!(matches!(l.check("2026-11", 1.0, 5.0), Ok(Ok(()))), "正好到上限可以");
+        assert!(matches!(l.check("2026-11", 1.5, 5.0), Ok(Err((s, h))) if s == 4.0 && h == 0.0));
+        let hold = l.reserve("2026-11", 0.6, 5.0).unwrap().ok().unwrap();
+        assert!(matches!(l.check("2026-11", 0.5, 5.0), Ok(Err((_, h))) if (h - 0.6).abs() < 1e-9), "别的请求占着的也算");
+        assert!(l.reserve("2026-11", 0.5, 5.0).unwrap().is_err());
+        drop(hold);
+        assert!(matches!(l.check("2026-11", 0.5, 5.0), Ok(Ok(()))));
+        assert!(estimate(1000, 100, 100, 5.0, 4.0).within_budget);
+        assert!(!estimate(1000, 100, 1_000_000, 5.0, 4.0).within_budget);
     }
 
     #[test]

@@ -47,7 +47,7 @@ function Sentence({ s, onAnchor }: { s: ConceptSentence; onAnchor: (s: ConceptSe
         </button>
       )}
       {s.check.status === "unanchored" && (
-        <span title={s.check.note ?? ""} className="ml-1 rounded bg-destructive/10 px-1 text-[11px] font-medium text-destructive not-italic">
+        <span title={s.check.note ?? ""} className="issue-tag ml-1">
           没挂上原文
         </span>
       )}
@@ -150,7 +150,7 @@ export function RunPanel({ uid, card, onCard, onOpenText, onPrepare, onDeleted }
   }, [card, v?.run.cards.length]);
 
   if (q.error) return <p className="selectable m-6 text-xs text-destructive">{String(q.error)}</p>;
-  if (!v) return <LoaderCircle size={16} className="m-6 animate-spin text-muted-foreground" />;
+  if (!v) return <LoaderCircle size={16} className="m-6 st-spin text-muted-foreground" />;
   const r = v.run;
   const cards = r.cards.filter((c) => filter === "all" || c.kind === filter);
   const scope = r.scope;
@@ -241,7 +241,7 @@ export function RunPanel({ uid, card, onCard, onOpenText, onPrepare, onDeleted }
       {r.error && <Notice tone="danger" title={r.error} />}
       {running && (
         <div className="flex items-center gap-2 rounded-md border px-3 py-2 text-xs">
-          <LoaderCircle size={14} className="animate-spin text-muted-foreground" />
+          <LoaderCircle size={14} className="st-spin text-muted-foreground" />
           <span>{progress?.message ?? "进行中"}</span>
           {progress && <span className="text-muted-foreground tabular-nums">{Math.min(progress.done + 1, progress.total)} / {progress.total}</span>}
         </div>

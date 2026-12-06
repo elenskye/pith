@@ -20,7 +20,7 @@
 | security-framework | 3.7.0 | MIT OR Apache-2.0 | 正式版把各家接口的密钥存进 macOS 钥匙串（`decisions/0018`；也是 native-tls 的间接依赖） | https://github.com/kornelski/rust-security-framework |
 | libc | 0.2.191 | MIT OR Apache-2.0 | 后台读 PDF 的线程降到 macOS 的 utility 档（`pdf/index.rs`；也是间接依赖） | https://github.com/rust-lang/libc |
 | objc2 / block2 / objc2-foundation | 0.6.5 / 0.6.2 / 0.3.2 | MIT | 换配色的水面：调 WKWebView 的 `takeSnapshot`（`snapshot.rs`，`decisions/0033`）；预览窗的内容规则（`preview.rs`，`0058`）。本来就是 Tauri（wry）的间接依赖，只在 macOS 上编译 | https://github.com/madsmtm/objc2 |
-| objc2-app-kit / objc2-web-kit / objc2-core-graphics / objc2-core-foundation | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 同上：NSImage → CGImage → 原始像素、`WKContentRuleList`（只开用到的几项特性） | https://github.com/madsmtm/objc2 |
+| objc2-app-kit / objc2-web-kit / objc2-core-graphics | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 同上：NSImage → CGImage → 原始像素、`WKContentRuleList`（只开用到的几项特性） | https://github.com/madsmtm/objc2 |
 | regex | 1.13.2 | MIT OR Apache-2.0 | 排版 Agent：核对模型给的文字规则、模拟模型认题注（文档引擎也在用） | https://github.com/rust-lang/regex |
 | ignore / grep-searcher / grep-regex / globset | 0.4.35 / 0.1.18 / 0.1.15 / 0.4.22 | MIT OR Unlicense | 项目的只读工具（`project/read.rs`）：遍历守 `.gitignore`、进程内搜字（ripgrep 的库）、文件名的 glob | https://github.com/BurntSushi/ripgrep |
 | zeroize | 1.9.1 | Apache-2.0 OR MIT | 交给 engine-pdf 工具的 Mathpix 密钥用完清零（和引擎同一个版本） | https://github.com/RustCrypto/utils |
@@ -147,11 +147,11 @@ App 图标（`src-tauri/icons/`）从方案 `pith` 的图标生成（`scripts/ap
 | --- | --- | --- |
 | Office.js（`appsforoffice.microsoft.com`） | 微软服务条款 | Word 加载项 API，微软要求从官方 CDN 加载 |
 
-## Rust · 事实调查（src-tauri 的 `research` 模块与 crates/research-engine）
+## Rust · 旧事实调查留下的（src-tauri 的 `research` 模块与 crates/research-engine）
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| research-engine（本仓库 `crates/research-engine`） | 0.3.0 | 本项目 | 事实调查的纯逻辑：流程、核对、可信度、计算、新旧对比、渲染（只依赖 serde / serde_json） | — |
+| research-engine（本仓库 `crates/research-engine`） | 0.3.0 | 本项目 | 旧事实调查留下的纯逻辑：认数、文字折叠、精确小数、可信度等级表、旧调查的数据和报告组装（迁旧调查、报告的来源等级用；只依赖 serde / serde_json） | — |
 | encoding_rs（开发） | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | 测试里造 GBK、Big5 的样本；编码识别在 engine-web、engine-txt（引擎里也用它） | https://github.com/hsivonen/encoding_rs |
 | calamine | 0.38.0 | MIT | 读 XLSX / XLS 统计表 | https://github.com/tafia/calamine |
 

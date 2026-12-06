@@ -82,6 +82,12 @@ impl Env for Surveyed<'_> {
     fn saved_calcs(&self) -> report::Calcs {
         self.inner.saved_calcs()
     }
+    fn change_plan(&self, tool: &str, input: &Value) -> Result<crate::harness::perms::Plan, String> {
+        self.inner.change_plan(tool, input)
+    }
+    fn change_apply(&self, plan: &crate::harness::perms::Plan, checked: &[String]) -> Result<crate::harness::perms::Applied, String> {
+        self.inner.change_apply(plan, checked)
+    }
 }
 
 fn three() -> Answer {
@@ -310,4 +316,43 @@ fn no_spend_card_before_the_questions() {
     assert!(searched[0].1 && searched[0].0.starts_with("先用 ASK 卡"), "{searched:?}");
     assert!(searched[1].0.contains("测试里不联网"), "{searched:?}");
     assert_eq!(env.searched.lock().unwrap().len(), 1, "只有问过以后那一次到了环境");
+}
+
+/// 「先问」拦下以后还原样再调：照常算打转，几轮就收，不一直跑到轮数上限（每轮都是一次付费的模型调用）
+#[test]
+fn calling_a_gated_tool_over_and_over_is_a_loop() {
+    let (_dir, state, conv) = fixture("survey-gate-loop");
+    let cancel = AtomicBool::new(false);
+    let env = Surveyed { inner: chat_env(&state, &conv, &cancel), answer: Some(three()), searched: Mutex::default(), asked: Mutex::new(0) };
+    let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
+    let brain: crate::gateway::mock::Brain = Box::new(|req: &crate::gateway::Request| {
+        use crate::gateway::mock::Turn;
+        if req.no_tools { Turn::text("先不搜了。") } else { Turn::call("web_search", json!({ "query": "青年失业率" })) }
+    });
+    let model = MockModel::with_brain(spec, brain);
+    let (o, _) = answer(&state, &env, &conv, "青年失业率怎么算", Some("/research"), &model);
+    assert_eq!(o.ending, Ending::Looping, "{:?}", o.note);
+    assert!(model.requests().len() <= harness::LOOP_STOP as usize + 1, "{} 次", model.requests().len());
+    assert!(env.searched.lock().unwrap().is_empty());
+}
+
+/// 同一批里先读后写：`report_write` 看得到同一批里已经跑完的读（还没并进对话）
+#[test]
+fn a_report_can_cite_what_the_same_batch_just_read() {
+    let (_dir, state, conv) = fixture("survey-batch");
+    let cancel = AtomicBool::new(false);
+    let env = Surveyed { inner: chat_env(&state, &conv, &cancel), answer: None, searched: Mutex::default(), asked: Mutex::new(0) };
+    let p: i64 = state.with_db(|c| c.query_row("SELECT MIN(id) FROM passages", [], |r| r.get(0)).map_err(crate::common::err)).unwrap();
+    let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
+    let model = MockModel::with_brain(spec, harness::brain::brain());
+    let mut meter = Meter::new(&state.paths.root, 30.0, Default::default());
+    meter.now = || NOW.into();
+    let sink = |_e: Event| {};
+    let ctx = Ctx { model: &model, effort: None, strong: None, meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    let report = json!({ "action": "new", "title": "青年失业率", "short": format!("2023 年 6 月是 21.3% [P{p}]。"), "blocks": [{ "type": "para", "text": format!("旧口径 21.3% [P{p}]。") }] });
+    let calls = vec![("1".to_string(), "kb_search".to_string(), json!({ "query": "青年失业率" })), ("2".to_string(), "report_write".to_string(), report)];
+    let asked = Message { role: Who::Assistant, parts: calls.iter().map(|(id, n, i)| Part::ToolCall { call_id: id.clone(), name: n.clone(), input: i.clone(), signature: None }).collect() };
+    let r = Toolbox::main().run_all(&ctx, &calls, &[Message::user("写报告"), asked], &mut Outcome::default());
+    assert!(r[0].output.contains(&format!("[P{p}]")), "{}", r[0].output);
+    assert!(!r[1].is_error && r[1].output.starts_with("报告 "), "{}", r[1].output);
 }

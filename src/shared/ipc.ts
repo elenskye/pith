@@ -1237,7 +1237,7 @@ export type PresetView = Preset & {
   input: number;
   output: number;
 };
-export type SlotView = { id: PresetSlot; label: string; hint: string; preset: string };
+export type SlotView = { id: PresetSlot; label: string; preset: string };
 export type ModelProviderView = {
   id: ModelProvider;
   label: string;
@@ -1366,8 +1366,8 @@ export type ChangeSpend = { usd: number | null; overBudget: boolean; what: strin
 export type ChangeAnswer = { kind: "change"; checked: string[] };
 /** 一回里问过的一张：答了带回答；retired：没回答、直接说了别的 */
 export type ChatAsked = { card: AskCard; callId: string; answer?: AskAnswer | ChangeAnswer | null; retired?: boolean };
-/** 回答里的改动行（2.0.0 第 14 期）：Auto 做的、改库卡确认后做的，一次调用一行；summary 是整句（「加减标签 · 改了 3 条」「开调查 · 开始了」）；
- *  undoable：能不能撤（开调查、开概念研究不能，不画「撤销」）；undone：撤过了 */
+/** 回答里的改动行（2.0.0 第 14 期）：Auto 做的、改库卡确认后做的，一次调用一行；summary 是整句（「加减标签 · 改了 3 条」「开概念研究 · 开始了」）；
+ *  undoable：能不能撤（开概念研究不能，不画「撤销」）；undone：撤过了 */
 export type ChatChange = { id: string; tool: string; summary: string; undoable: boolean; undone: boolean };
 /** 写的工具的权限（2.0.0 第 14 期）：never 模型看不到、ask 出改库卡、auto 直接做 */
 export type PermLevel = "never" | "ask" | "auto";
@@ -1375,8 +1375,10 @@ export type PermLevel = "never" | "ask" | "auto";
 export type PermRow = {
   tool: string;
   plugin: string;
+  /** 插件的中文名（plugin.json 的 pith.title） */
+  pluginTitle: string;
   label: string;
-  writes: "library" | "kb" | "research" | "chat" | "project" | "settings";
+  writes: "library" | "kb" | "research" | "chat" | "project";
   undo: "library" | "kb" | "chat" | "round" | "none";
   level: PermLevel;
   fixed: boolean;
@@ -1430,7 +1432,7 @@ export type ChatBody = {
 /** variants：站主这一句重答过（2.0.0 第 10 期），看着的是第几版（index 从 1 起）、每一版站主那一句的位置 */
 export type ChatMessage = { position: number; author: string; body: ChatBody; createdAt: string; variants?: { index: number; positions: number[] } | null };
 /** 压过的地方（2.0.0 第 10 期）：盖到 upto 那一条（含），后面画一条细线，点开看摘要 */
-export type ChatSummaryMark = { upto: number; text: string; tokensBefore: number; tokensAfter: number; createdAt: string };
+export type ChatSummaryMark = { upto: number; text: string };
 /** 小环（2.0.0 第 10 期）：窗口多大、各块估多少；到 threshold（比例）下一回发之前自动压 */
 export type ChatContext = { window: number; system: number; tools: number; summary: number; chat: number; used: number; threshold: number; canCompact: boolean };
 /** 一回改的文件（kind：create 新建 / modify 改 / delete 删；主文件夹里是相对路径）；undone：撤销过了 */
@@ -1445,9 +1447,9 @@ export type ChatBoardItem = { id: string; kind: CrewKind; title: string; paths?:
 export type TaskKind = "find" | "search" | "read";
 export type TaskStatus = "running" | "done" | "unfinished" | "stopped" | "failed";
 /** 一段对话的后台的活（chat_tasks）：step 是到哪一步（最近一步的文字），summary 是报告开头几句（做完才有） */
-export type TaskView = { uid: string; kind: TaskKind; title: string; status: TaskStatus; step: string; summary: string; costUsd: number; startedAt: string; finishedAt: string | null };
+export type TaskView = { uid: string; kind: TaskKind; title: string; status: TaskStatus; step: string };
 /** 任务卡（作者是 task 的那条消息的 body.task）：report 是全文，编号在 body.cites */
-export type ChatBgTask = { uid: string; kind: TaskKind; title: string; status: TaskStatus; summary: string; report: string; costUsd: number };
+export type ChatBgTask = { uid: string; kind: TaskKind; title: string; status: Exclude<TaskStatus, "running">; summary: string; report: string; costUsd: number };
 /** 这段对话用到的资料（证据账里 cited 的，按资料分组） */
 export type SourceGroup = { source: string; cites: ChatCite[] };
 /** 任务清单的一项（2.0.0 第 11 期，update_plan）：同时只有一项 in_progress */
@@ -1524,20 +1526,25 @@ export type Role = {
 export type LoopId = "ask" | "split" | "find" | "read" | "review" | "write" | "keep";
 /** 一站靠的一样：工具、子代理（id 是 kind）、角色（id 是 uid）、App 的功能（ASK 卡、任务清单、知识库……） */
 export type LoopUse = { kind: "tool" | "crew" | "role" | "feature"; id: string; label: string };
-export type HandbookRole = { uid: string; name: string; avatar: string | null; preset: string; presetLabel: string; prompt: string; builtin: boolean; tools: string[] };
-/** 子代理：slot 是它用的那一格的名字（slotKey 是键、preset 是那一格选的预设），提示词只看 */
-export type HandbookCrew = { kind: CrewKind; name: string; avatar: string; slot: string; slotKey: PresetSlot; preset: string; presetLabel: string; tools: { name: string; plugin: string }[]; prompt: string };
+/** 角色：mark 是头像字（没选头像时用） */
+export type HandbookRole = { uid: string; name: string; mark: string; avatar: string | null; preset: string; presetLabel: string; prompt: string; tools: string[] };
+/** 子代理：slot 是它用的那一格的名字（preset 是那一格选的预设），提示词只看 */
+export type HandbookCrew = { kind: CrewKind; name: string; avatar: string; slot: string; preset: string; presetLabel: string; tools: { name: string; plugin: string }[]; prompt: string };
 export type HandbookStation = { id: LoopId; name: string; uses: LoopUse[] };
 /** 技能：builtin 自带插件的（只看，要改先复制一份；plugin 是哪个插件）、user 站主的、project 项目的（project 是项目的 uid、projectName 是名字）。
  *  name 是调用名（自带的是「插件:技能」），title 是 / 单子里写的；body 是正文（不带 `---` 头） */
 export type HandbookSkill = { name: string; title: string; description: string; origin: "builtin" | "user" | "project"; project?: string; projectName?: string; plugin?: string; editable: boolean; body: string };
+/** 插件：icon 是 plugin.json 的 pith.icon；required 的关不了；tools 是它的工具（引擎那几组照装好的 engine），skills 是它带的技能的调用名 */
+export type HandbookPlugin = { name: string; title: string; icon: string; required: boolean; enabled: boolean; command: string | null; tools: { name: string; plugin: string }[]; skills: string[] };
 export type Handbook = {
   roles: HandbookRole[];
   crew: HandbookCrew[];
   loop: HandbookStation[];
+  /** 自带的插件（顺序固定）；角色、子代理的工具已经照关掉的收过 */
+  plugins: HandbookPlugin[];
   skills: HandbookSkill[];
   /** prompts.rs 登记的。后端总给，第 15 期界面上不画（提示词库的改法照旧在 ⌘K）；类型照后端交回的写 */
-  prompts: { id: string; label: string; editable: boolean }[];
+  prompts: { id: string; label: string }[];
 };
 
 // ---------- 报告（2.0.0 第 16 期，decisions/0069 §3、§5；src-tauri/src/report/） ----------
@@ -1546,7 +1553,7 @@ export type Handbook = {
 export type ReportTier = ResearchTier;
 /** 图上的一个点：x 是横轴（日期、类别；compare 里是行），y 是数（compare 里也可以是字）；ref 是出处：
  *  存的是原编号（`W3`、`P12`、`C1`），`report_get` 交回的换成了旁注的号（`"3"`；也认 `"[3]"`、数字） */
-export type ReportPoint = { x: string; y?: number | string | null; text?: string | null; ref?: string | number | null };
+export type ReportPoint = { x: string; y?: number | string | null; ref?: string | number | null };
 export type ReportSeries = { name: string; points: ReportPoint[] };
 /** line 折线、bar 柱、dot 点（一行一类，几列的点排在同一根轴上）、compare 对照（series 是列、x 是行，格子里是字或数） */
 export type ReportFigureKind = "line" | "bar" | "dot" | "compare";
@@ -1692,7 +1699,8 @@ export type PdfIndexStatus = {
 
 /** 文献入库（2.0.0 第 17 期，decisions/0070）：队列里的一行。queued / reading 在认，completing 在补（断网的也是它），needs_you 要你看，done 好了，failed 出错，skipped 同一份文件 */
 export type IntakeStatus = "queued" | "reading" | "completing" | "needs_you" | "done" | "failed" | "skipped";
-/** label 是文件名或标识；认出了题名 title 就有；itemId：入了库的、或 skipped 指已有那条；error 一句中文；nextTry：断网、限流时什么时候再试 */
+/** label 是文件名或标识；认出了题名 title 就有；itemId：入了库的、或 skipped 指已有那条；error 一句中文（skipped 带 error 的是认不出的文件）；
+ * note：做完了也想说的一句（模型没读成为什么）；nextTry：断网、限流时什么时候再试 */
 export type IntakeRow = {
   uid: string;
   label: string;
@@ -1700,6 +1708,7 @@ export type IntakeRow = {
   status: IntakeStatus;
   reason: "duplicate" | "unrecognized" | "spend" | "same_file" | null;
   error: string | null;
+  note: string | null;
   itemId: number | null;
   title: string | null;
   updatedAt: string;
@@ -2001,8 +2010,12 @@ export const api = {
   agentHandbook: () => invoke<Handbook>("agent_handbook"),
   /** 自带的技能复制一份成站主的，交回新的那张 */
   skillCopy: (name: string) => invoke<HandbookSkill>("skill_copy", { name }),
+  /** 开、关一个插件（required 的报错）：下一句就生效，交回整本说明书 */
+  pluginSet: (name: string, enabled: boolean) => invoke<Handbook>("plugin_set", { name, enabled }),
   /** 改站主的、项目的技能（自带的报错） */
-  skillSave: (origin: "user" | "project", name: string, body: string, project?: string) => invoke<void>("skill_save", { origin, name, body, project: project ?? null }),
+  skillSave: (origin: "user" | "project", name: string, body: string, project?: string) => invoke<void>("skill_save", { origin, name, body, project: project ?? null, create: null }),
+  /** 新建一份站主的技能（名字照规矩整理；同名的已经有了报错，不改它） */
+  skillCreate: (name: string, body: string) => invoke<void>("skill_save", { origin: "user", name, body, project: null, create: true }),
   formatRulesetsList: () => invoke<FormatRulesetSummary[]>("format_rulesets_list"),
   formatRulesetGet: (id: string) => invoke<FormatRulesetView>("format_ruleset_get", { id }),
   formatRulesetDelete: (id: string) => invoke<void>("format_ruleset_delete", { id }),

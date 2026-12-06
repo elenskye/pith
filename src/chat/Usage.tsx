@@ -128,7 +128,7 @@ function UsagePop({
       </div>
       {u.days.length > 0 && <DayBars days={u.days} />}
       {u.ledgerError && <p className="use-warn selectable">{u.ledgerError}</p>}
-      {u.mock && <p className="use-note">模拟</p>}
+      {u.mock && <p className="mock-tag">模拟</p>}
       <dl className="use-kv">
         {u.conversationUsd !== null && (
           <>
@@ -137,7 +137,7 @@ function UsagePop({
           </>
         )}
         {u.byProvider.map((p) => (
-          <Fragment key={p.key} k={p.label} v={money(p.usd)} />
+          <Kv key={p.key} k={p.label} v={money(p.usd)} />
         ))}
         {u.cache.read + u.cache.input > 0 && (
           <>
@@ -153,7 +153,7 @@ function UsagePop({
   );
 }
 
-function Fragment({ k, v, dot }: { k: string; v: string; dot?: string }) {
+function Kv({ k, v, dot }: { k: string; v: string; dot?: string }) {
   return (
     <>
       <dt>
@@ -249,11 +249,11 @@ function ContextPop({ ref, c, busy, running, leaving, up, style, onCompact }: { 
       </div>
       <dl className="use-kv">
         {PARTS.filter((p) => c[p.key] > 0).map((p) => (
-          <Fragment key={p.key} k={p.label} v={tokens(c[p.key])} dot={p.key} />
+          <Kv key={p.key} k={p.label} v={tokens(c[p.key])} dot={p.key} />
         ))}
       </dl>
       <button className="pith-button ctx-go" disabled={!c.canCompact || busy || running} onClick={onCompact}>
-        {busy && <LoaderCircle size={14} className="animate-spin" />}
+        {busy && <LoaderCircle size={14} className="st-spin" />}
         压缩
       </button>
     </div>

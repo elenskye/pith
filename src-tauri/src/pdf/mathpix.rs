@@ -34,7 +34,7 @@ pub struct Done {
 
 /// 选项：`base` 是设置里改过的接口地址；模拟模式换成假的传输、不记账
 pub fn options(data_dir: &std::path::Path, base: Option<&str>, mock: bool) -> Options {
-    let mut o = Options { lines: true, app: super::app_name().into(), ledger: super::ledger(data_dir), ..Default::default() };
+    let mut o = Options { lines: true, app: super::app_name().into(), ledger: crate::net::ledger(data_dir), ..Default::default() };
     if let Some(b) = base.map(str::trim).filter(|b| !b.is_empty()) {
         o.base = b.trim_end_matches('/').to_string();
     }

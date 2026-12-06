@@ -4,7 +4,7 @@
 //! （模型调了 `load_skill <插件>:…`，或站主打了它的斜杠命令、技能全文放在他那句前面），`before` 里的工具
 //! （`delegate:search` 指 `delegate` 且 `kind = search`）在「问过」之前调用，直接交回一句错误，不算打转。
 //!
-//! 「问过」= 读进技能以后，这一支上有一张 `ask_user` 卡题数 ≥ `questions` 且站主答了，或站主点了「跳过，直接说」；
+//! 「问过」= 读进技能以后，这一支上站主答过的题数（几张卡加起来）≥ `questions`，或站主点了「跳过，直接说」，或问不了站主；
 //! 这段对话已经有这个插件做的东西（调查：已经有报告，之后的追问）也算问过。流程不写进 `harness::run`。
 
 use std::collections::HashMap;
@@ -35,13 +35,14 @@ pub fn refusal(rule: &AskFirst) -> String {
     format!("先用 ASK 卡问站主至少{}个问题{hint}，站主跳过了才能直接搜、读。", count(rule.questions))
 }
 
-/// 这一支上：读进过 `plugin` 的技能没有、读进以后问过没有
+/// 这一支上：读进过 `plugin` 的技能没有、读进以后问过没有。答过的题数几张卡加起来算；问不了站主（没有站主、卡存不下、
+/// 这一回问满了，结果末尾是 `ask::ON_YOUR_OWN`）当跳过
 fn state(plugin: &str, rule: &AskFirst, msgs: &[Message]) -> (bool, bool) {
     let prefix = format!("{plugin}:");
     let typed = format!("（站主用了 /{plugin}:");
     // 调用号 → （工具名, 参数）
     let mut calls: HashMap<&str, (&str, &Value)> = HashMap::new();
-    let (mut loaded, mut asked) = (false, false);
+    let (mut loaded, mut asked, mut answered) = (false, false, 0);
     for m in msgs {
         for p in &m.parts {
             match p {
@@ -49,14 +50,15 @@ fn state(plugin: &str, rule: &AskFirst, msgs: &[Message]) -> (bool, bool) {
                 Part::ToolCall { call_id, name, input, .. } => {
                     calls.insert(call_id.as_str(), (name.as_str(), input));
                 }
-                Part::ToolResult { call_id, output, is_error, .. } if !is_error => {
+                Part::ToolResult { call_id, output, is_error, .. } => {
                     let Some(&(name, input)) = calls.get(call_id.as_str()) else { continue };
                     match name {
-                        "load_skill" if input["name"].as_str().is_some_and(|n| n.trim().trim_start_matches('/').starts_with(&prefix)) => loaded = true,
+                        "load_skill" if !is_error && input["name"].as_str().is_some_and(|n| n.trim().trim_start_matches('/').starts_with(&prefix)) => loaded = true,
                         "ask_user" if loaded => {
-                            let n = input["questions"].as_array().map(Vec::len).unwrap_or(1);
-                            if output.starts_with(ask::SKIPPED) || (output.starts_with(ask::ANSWERED) && n >= rule.questions) {
+                            if output.trim_end().ends_with(ask::ON_YOUR_OWN) || (!is_error && output.starts_with(ask::SKIPPED)) {
                                 asked = true;
+                            } else if !is_error && output.starts_with(ask::ANSWERED) {
+                                answered += input["questions"].as_array().map(Vec::len).unwrap_or(1);
                             }
                         }
                         _ => {}
@@ -66,7 +68,7 @@ fn state(plugin: &str, rule: &AskFirst, msgs: &[Message]) -> (bool, bool) {
             }
         }
     }
-    (loaded, asked)
+    (loaded, asked || answered >= rule.questions)
 }
 
 /// 这个调用要不要先问：要就交回拒的那一句。`done`：这段对话已经有这个插件做的东西（调查：有报告），只在要拒时才问
@@ -123,6 +125,7 @@ mod tests {
         msgs.push(call("a", "ask_user", card(2)));
         msgs.push(result("a", "站主回答了：\n…"));
         assert!(ask_first("web_search", &json!({}), &msgs, &never).is_some(), "题数不够不算");
+        assert!(ask_first("web_find", &json!({ "url": "https://example.org", "query": "x" }), &msgs, &never).is_some(), "web_find 也是往外读");
         // 三题、没回答（直接说了别的）：不算
         msgs.push(call("b", "ask_user", card(3)));
         msgs.push(result("b", ask::RETIRED));
@@ -134,6 +137,23 @@ mod tests {
         assert_eq!(ask_first("web_search", &json!({}), &ok, &never), None);
         assert_eq!(ask_first("delegate", &search, &ok, &never), None);
         assert_eq!(ask_first("web_fetch", &json!({}), &ok, &never), None);
+        // 一题一题问、加起来三题：放行（前面答了两题，再答一题）
+        let mut split = msgs.clone();
+        split.push(call("e", "ask_user", card(1)));
+        split.push(result("e", "站主回答了：〈h〉第 0 题 → a"));
+        assert_eq!(ask_first("web_search", &json!({}), &split, &never), None);
+        // 问不了站主（这一回问满了、这里没有站主）：当跳过
+        for said in [format!("这一回已经问了 5 次，不再问站主了：{}", ask::ON_YOUR_OWN), format!("这里问不了站主：{}", ask::ON_YOUR_OWN)] {
+            let mut full = msgs.clone();
+            full.push(call("f", "ask_user", card(3)));
+            full.push(Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "f".into(), output: said, is_error: true, images: vec![] }] });
+            assert_eq!(ask_first("web_search", &json!({}), &full, &never), None);
+        }
+        // 卡写错了（出错）不算问过
+        let mut bad = msgs.clone();
+        bad.push(call("g", "ask_user", card(3)));
+        bad.push(Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "g".into(), output: "问题卡要有问题".into(), is_error: true, images: vec![] }] });
+        assert!(ask_first("web_search", &json!({}), &bad, &never).is_some());
         // 点了跳过：一题的卡也放行
         let mut skipped = msgs.clone();
         skipped.push(call("d", "ask_user", card(1)));

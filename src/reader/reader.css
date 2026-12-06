@@ -127,7 +127,7 @@
 .rd-side-tabs button { flex: 1; padding: 6px 0; border-radius: var(--radius-s); font: 400 12px/1 var(--font-sans); color: var(--color-text-3); }
 .rd-side-tabs button.is-on { background: var(--color-tint); color: var(--color-text); }
 .rd-side-body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 16px; }
-.rd-empty { padding: 24px 16px; font: 400 12px/1.6 var(--font-sans); color: var(--color-text-3); }
+.rd-empty { padding: 24px 16px; }
 .rd-tree button { display: flex; width: 100%; align-items: baseline; gap: 8px; padding: 6px 10px; text-align: left; font: 400 13px/1.4 var(--font-serif); color: var(--color-text-2); }
 .rd-tree button span { flex: 1; min-width: 0; }
 .rd-tree button i { font: 400 11px/1 var(--font-sans); font-style: normal; color: var(--color-text-4); }
@@ -153,7 +153,6 @@
 .rd-org-tabs .num { color: var(--color-text-4); }
 .rd-org-tools { display: flex; align-items: center; gap: 2px; padding-left: 8px; border-left: 1px solid var(--color-line-2); }
 .rd-org-bar > .pith-button { flex: none; }
-.rd-org-note { flex: none; padding: 10px 24px; font: 400 12.5px/1.6 var(--font-sans); color: var(--color-text-3); }
 .rd-org-grid {
   flex: 1; min-height: 0; overflow-y: auto; display: grid; align-content: start; gap: 22px 18px;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); padding: 8px 24px 40px;
@@ -256,3 +255,11 @@
   --editor-toolbar-shadow: var(--shadow-lg);
   border-radius: var(--radius-s);
 }
+/* 标注栏的卡：左边一道标注的颜色（数据色，--ann），选中时一圈海蓝 */
+.rl-ann { padding: 8px; border: 1px solid var(--color-line); border-left: 3px solid var(--ann); border-radius: var(--radius-m); background: var(--color-page); transition: border-color .2s, box-shadow .2s; }
+.rl-ann:not(.is-on):hover { border-color: var(--color-line-2); border-left-color: var(--ann); }
+.rl-ann.is-on { border-color: var(--color-accent); border-left-color: var(--ann); box-shadow: 0 0 0 1px var(--color-accent); }
+.rl-ann-ro { padding: 8px 12px; border-bottom: 1px solid var(--color-line); background: var(--color-tint); font-size: var(--text-small); color: var(--color-text-3); }
+.rl-ann-btn { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: var(--radius-s); color: var(--color-text-3); transition: background .2s, color .2s; }
+.rl-ann-btn:hover { background: var(--color-tint); color: var(--color-text); }
+.rl-ann-btn.is-danger { color: var(--color-second); }

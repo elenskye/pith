@@ -2,37 +2,18 @@
 //!
 //! - 角色：内置五个写在这里（`BUILTIN`），改过的用同一个 uid 存进 roles 表；新建的也存进去。
 //! - 对话：消息的 body 是 JSON（前端照它画：你说的话、Pith 的状态行、段落、编号、反问、交付卡）。
-//!   以前的调查、概念研究没有对话，列表里照样列出来（`list`），点开、接着问时再建对话（`ensure_for_ref`）。
+//!   概念研究没有对话，列表里照样列出来（`list`），点开、接着问时再建对话（`ensure_for_ref`）；以前的调查迁成了报告，不再列。
 //! - 知识库在 `crate::kb`（1.1.0 第 3 期从这里挪出去：材料能进多个库、段落块、检索）。
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::common::{err, new_uid};
 
 // ---------- 角色 ----------
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Role {
-    pub uid: String,
-    pub name: String,
-    pub mark: String,
-    pub line: String,
-    pub prompt: String,
-    /// 角色的预设（预设的 id；2.0.0 第 15 期起每个角色都有：没设的、认不得的读出来是「日常」，存的时候必填）
-    pub model: String,
-    /// 头像（2.0.0 第 12 期）：Pith 头像库里的一张（`marks/avatars/<键>.svg`）；空的用头像字
-    #[serde(default)]
-    pub avatar: String,
-    /// 内置的（不能删，只能改回默认）
-    #[serde(default)]
-    pub builtin: bool,
-    /// 内置的改过了
-    #[serde(default)]
-    pub edited: bool,
-}
+pub use crate::harness::role::Role;
 
 /// 一个初始角色：uid、名字、头像字、头像、一句话、提示词（库里 `roles` 的 `kb`、`skills` 两列 2.0.0 第 9 期起不读不写）
 type BuiltinRole = (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str);
@@ -205,8 +186,12 @@ pub struct SummaryMark {
     pub upto: i64,
     /// 模型写的摘要（编号核过）
     pub text: String,
+    /// 压之前、之后估的对话多大（只在 Rust 里用：自动压的判断）
+    #[serde(skip)]
     pub tokens_before: i64,
+    #[serde(skip)]
     pub tokens_after: i64,
+    #[serde(skip)]
     pub created_at: String,
     /// 发给模型的整块（摘要、站主的原话、ASK 的回答、证据账），只在 Rust 里用
     #[serde(skip)]
@@ -281,6 +266,23 @@ pub fn add_message_id(c: &Connection, uid: &str, author: &str, body: &Value, now
     let id = conv_id(c, uid)?;
     let parent = tree(c, id)?.leaf().unwrap_or(0);
     insert(c, id, parent, 1, author, body, now)
+}
+
+/// 这一条在不在看着的那一支上
+pub fn on_path(c: &Connection, uid: &str, message: i64) -> Result<bool, String> {
+    Ok(tree(c, conv_id(c, uid)?)?.path().contains(&message))
+}
+
+/// 接在 `from` 那一支的最后一条后面（从它往下每一步走最新的），不换看着的那一支。交回行号
+pub fn add_message_on(c: &Connection, uid: &str, from: i64, author: &str, body: &Value, now: &str) -> Result<i64, String> {
+    let id = conv_id(c, uid)?;
+    let t = tree(c, id)?;
+    if !t.rows.iter().any(|r| r.0 == from) {
+        return Err("那条消息不在了。".into());
+    }
+    let message = insert(c, id, t.deepest(from), 1, author, body, now)?;
+    c.execute("UPDATE conversations SET leaf_id = ?2 WHERE id = ?1", params![id, t.leaf]).map_err(err)?;
+    Ok(message)
 }
 
 /// 插一条、它成了看着的那一支的最后一条
@@ -651,10 +653,13 @@ pub fn rename(c: &Connection, uid: &str, title: &str) -> Result<(), String> {
 }
 
 pub fn delete(c: &Connection, uid: &str) -> Result<(), String> {
-    // 这段对话的报告留着（知识库里、报告页都打得开），只是不再连着对话（`reports.conversation` 不挂外键）
-    c.execute("UPDATE reports SET conversation = NULL WHERE conversation = ?1", [uid]).map_err(err)?;
-    c.execute("DELETE FROM conversations WHERE uid = ?1", [uid]).map_err(err)?;
-    Ok(())
+    let tx = crate::common::Tx::begin(c)?;
+    // 这段对话的报告留着（知识库里、报告页都打得开），只是不再连着对话（`reports.conversation`、
+    // `report_versions.message_id` 不挂外键：指着的消息跟着对话删了，一起置空）
+    tx.execute("UPDATE report_versions SET message_id = NULL WHERE message_id IN (SELECT m.id FROM messages m JOIN conversations v ON v.id = m.conversation_id WHERE v.uid = ?1)", [uid]).map_err(err)?;
+    tx.execute("UPDATE reports SET conversation = NULL WHERE conversation = ?1", [uid]).map_err(err)?;
+    tx.execute("DELETE FROM conversations WHERE uid = ?1", [uid]).map_err(err)?;
+    tx.commit()
 }
 
 /// 对话历史：对话，加上还没有对话的概念研究；新的在前（旧事实调查迁成了报告，`report::legacy`，不再列）

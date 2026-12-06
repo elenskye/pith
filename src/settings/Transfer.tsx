@@ -71,9 +71,6 @@ function PreviewDialog({ p, onCancel, onOk }: { p: ExportPreview; onCancel: () =
         {p.missingFiles > 0 && <p className="st-err">缺 {p.missingFiles} 个附件文件</p>}
       </div>
       <div className="pith-dialog-acts">
-        <button onClick={onCancel} className="pith-button pith-button--quiet">
-          取消
-        </button>
         <button onClick={onOk} className="pith-button pith-sweep pith-button--danger">
           替换
         </button>

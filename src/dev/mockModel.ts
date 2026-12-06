@@ -49,17 +49,17 @@ let presets: Preset[] = [
   P("haiku", "快读 · Haiku", "anthropic/claude-haiku-5-5", "high", "Flash 级里最聪明、最快（AA 36.5，每秒约 246 token），长文读得好：子代理读章节、快问。提示超过 10 万 token 整条按五倍价。"),
   P("kimi", "长书 · Kimi", "kimi/kimi-k3.1-pro", "high", "长文阅读最强（AA 长文推理 86.3），猜得比 GPT-6.2 Sol 少。慢、输出贵：整本书的概念研究、中文材料。"),
 ];
-const SLOTS: { id: PresetSlot; label: string; hint: string }[] = [
-  { id: "find", label: "查和搜", hint: "派出去查知识库、文献库，联网搜；挑最便宜的" },
-  { id: "subagent", label: "读", hint: "读整章、几篇文献时派出去的" },
-  { id: "worker", label: "工", hint: "编码时分头改划给它的文件" },
-  { id: "review", label: "审", hint: "对着这一回的改动挑毛病；最好和编码不是同一家" },
-  { id: "web", label: "联网搜索", hint: "对话的模型所在的接口自带搜索就用它（挑那个接口上最便宜的预设来搜）；没有的（DeepSeek）用这个预设的搜索" },
-  { id: "import", label: "导入文献库", hint: "导入文献库时读 PDF 第一页、认题名作者年份" },
-  { id: "concept", label: "概念研究", hint: "读整章、做概念卡和论证卡" },
-  { id: "format", label: "Word 排版", hint: "从学校规范里提要求、出排版计划" },
+const SLOTS: { id: PresetSlot; label: string }[] = [
+  { id: "find", label: "查和搜" },
+  { id: "subagent", label: "读" },
+  { id: "worker", label: "工" },
+  { id: "review", label: "审" },
+  { id: "web", label: "联网搜索" },
+  { id: "import", label: "导入文献库" },
+  { id: "concept", label: "概念研究" },
+  { id: "format", label: "Word 排版" },
 ];
-const slots: Record<PresetSlot, string> = Object.fromEntries(SLOTS.map((x) => [x.id, x.id === "find" || x.id === "subagent" || x.id === "web" ? "ember" : x.id === "review" ? "terra" : "daily"])) as Record<PresetSlot, string>;
+const slots: Record<PresetSlot, string> = Object.fromEntries(SLOTS.map((x) => [x.id, x.id === "find" || x.id === "web" ? "ember" : x.id === "subagent" || x.id === "import" ? "haiku" : x.id === "review" ? "terra" : "daily"])) as Record<PresetSlot, string>;
 
 const PROVIDERS: { id: ModelProvider; label: string; key: ApiKeyWhich | null; cny?: boolean }[] = [
   { id: "anthropic", label: "Anthropic", key: "anthropic" },

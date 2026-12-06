@@ -61,7 +61,7 @@ engine-txt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.0.1" 
 # 交给 engine-pdf 工具的 Mathpix 密钥用完清零（和引擎同一个版本）
 zeroize = "1.9"
 
-# 只有 Mac 用得上的依赖（钥匙串）。Linux 上不编译，云端开发环境才编得过（CLAUDE.md 规则 7）
+# 只有 Mac 用得上的依赖（钥匙串、页面快照、预览窗）。放在 macOS 段里，别的系统上不编译它们（`scripts/cloud-setup.sh` 的 Linux 环境照样编得过）
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
 # 后台读 PDF 的线程降到 utility 档（pdf/index.rs；已经是间接依赖）
@@ -74,9 +74,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 # 预览窗挡外网（src/preview.rs，2.0.0 第 8 期）：同一个依赖多开内容规则的几项
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebViewConfiguration"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGDataProvider"] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData"] }
 
 [dev-dependencies]
+# 测试里的模拟运行时（`tauri::test`）：真实验收的驱动经真的命令函数走对话那条路（`chat::acceptance_app`）
+tauri = { version = "2", features = ["test"] }
 # 测试里造 GBK、Big5 的样本（1.3.0 起解码交给引擎，正式代码不再直接用）
 encoding_rs = "0.8.44"
 engine-pdf = { git = "https://github.com/elenskye/agent-engine", tag = "v1.0.1", features = ["pdfium", "fake", "samples"] }

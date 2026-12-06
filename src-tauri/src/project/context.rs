@@ -24,12 +24,9 @@ pub fn rules(root: &Path) -> Option<(&'static str, String)> {
         if text.len() <= RULES_MAX {
             return Some((name, text));
         }
-        let mut cut = RULES_MAX;
-        while !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        let more = (text.len() - cut).div_ceil(1024);
-        return Some((name, format!("{}\n\n（后面还有约 {more} KB，太长截掉了；要看全文请站主打开 {name}。）", &text[..cut])));
+        let kept = super::spill::head(&text, RULES_MAX);
+        let more = (text.len() - kept.len()).div_ceil(1024);
+        return Some((name, format!("{kept}\n\n（后面还有约 {more} KB，太长截掉了；要看全文请站主打开 {name}。）")));
     }
     None
 }

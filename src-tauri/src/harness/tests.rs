@@ -386,7 +386,8 @@ fn round_limit_gives_one_last_round_without_tools() {
     assert_eq!(reqs.iter().map(|r| r.no_tools).collect::<Vec<_>>(), [false, false, false, true]);
     assert_eq!(r.out.ending, Ending::Limit);
     assert_eq!(r.out.text, "先写到这里。");
-    assert!(r.out.note.unwrap().contains("3 轮"));
+    assert_eq!(r.out.note, None, "界面只画结束词");
+    assert!(r.out.why().contains("上限"), "子代理没交回东西时，主模型看得到原因");
 }
 
 #[test]
@@ -409,11 +410,13 @@ fn refusal_cancel_and_errors_end_with_a_note() {
     let m = MockModel::scripted(spec(), vec![Turn { text: String::new(), stop: Some(crate::gateway::Stop::Refusal), ..Default::default() }]);
     let r = go(&m, None, &meter("harness-refusal"), Limits::default(), false, "x");
     assert_eq!(r.out.ending, Ending::Refusal);
-    assert!(r.out.note.unwrap().contains("拒绝"));
+    assert_eq!(r.out.note, None, "没给原因就只有结束词");
+    assert!(r.out.why().contains("拒绝"));
 
     let m = MockModel::scripted(spec(), vec![Turn::text("不该发出去")]);
     let r = go(&m, None, &meter("harness-cancel"), Limits::default(), true, "x");
     assert_eq!(r.out.ending, Ending::Stopped);
+    assert_eq!(r.out.note, None);
     assert!(m.requests().is_empty());
 
     let m = MockModel::scripted(spec(), vec![Turn { error: Some(GateError::new(crate::gateway::ErrorKind::Budget, "超过月上限")), ..Default::default() }]);

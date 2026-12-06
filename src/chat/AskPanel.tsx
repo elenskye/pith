@@ -1,10 +1,11 @@
 // ASK 卡（2.0.0 第 5 期，decisions/0047「ASK 卡」）：从输入框那里升起来、替掉输入框。上面一排页签（答了的带勾），
-// 几题的最后一个页签「核对」列出全部回答、点「提交」；一题单选的点了就交。数字键选、↑↓ 走、←→ 换页签、↵ 确认；
+// 几题的最后一个页签「核对」列出全部回答、点「提交」；一题的没有页签：单选点了就交，多选勾完点选项下的「提交」。数字键选、↑↓ 走、←→ 换页签、↵ 确认；
 // 多选是方框；选项下面一行说明；落在有预览的选项上时右边出预览（用回答的渲染），预览下能记一句话。
 // 「其他」卡片自带；「跳过」交回跳过、输入框回来。花钱、高危的卡（kind = spend / confirm）只有给的几项，
 // 只认鼠标点：数字、方向键、回车、空格都不管，选项不进 Tab 的顺序（站主 2026-12-04 定，`decisions/0062`）。
 // 键盘只在卡片看得见、焦点没在别处时管：在读 PDF、开着弹窗 / ⌘K / 对话历史、在别的输入框里打字时都不管。
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Check } from "lucide-react";
 import type { AskAnswer, AskCard, AskPicked } from "@/shared/ipc";
 import { Agent } from "@/shared/marks";
 import { labelOf } from "@/chat/ask";
@@ -16,15 +17,16 @@ export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a
   // spend（花钱）、confirm（出沙箱、高危命令）：只有给的几项，没有「其他」「跳过」
   const spend = card.kind === "spend" || card.kind === "confirm";
   const qs = card.questions;
-  // 一题单选：点了就交；别的有「核对」页签
-  const quick = qs.length === 1 && !qs[0].multiSelect;
-  const tabs = quick ? 1 : qs.length + 1;
+  // 一题：没有「核对」页签（单选点了就交，多选在选项下提交）；几题的有
+  const one = qs.length === 1;
+  const quick = one && !qs[0].multiSelect;
+  const tabs = one ? 1 : qs.length + 1;
   const [tab, setTab] = useState(0);
   const [focus, setFocus] = useState<number[]>(() => qs.map(() => (spend ? -1 : 0)));
   const [items, setItems] = useState<AskPicked[]>(() => qs.map(empty));
   const otherRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const review = !quick && tab === qs.length;
+  const review = !one && tab === qs.length;
   const q = review ? null : qs[tab];
   // 选项的个数（加上「其他」）
   const rows = q ? q.options.length + (spend ? 0 : 1) : 0;
@@ -82,8 +84,8 @@ export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a
         if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
           e.preventDefault();
           t.blur();
-          if (quick && items[0].other.trim()) submit();
-          else if (!quick) advance();
+          if (one && done(0)) submit();
+          else if (!one) advance();
         }
         if (e.key === "Escape") t.blur();
         return;
@@ -134,7 +136,7 @@ export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a
           <div className="ask-tabs" role="tablist">
             {qs.map((qq, i) => (
               <button key={i} role="tab" aria-selected={tab === i} className={`ask-tab ${tab === i ? "is-on" : ""} ${done(i) ? "is-done" : ""}`} onClick={() => setTab(i)}>
-                {done(i) && <span className="ask-tick">✓</span>}
+                {done(i) && <Check size={11} strokeWidth={2.4} className="ask-tick" />}
                 {qq.header || `${i + 1}`}
               </button>
             ))}
@@ -185,6 +187,11 @@ export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a
                 </label>
               )}
             </div>
+            {one && q.multiSelect && (
+              <button className="pith-button ask-submit" onClick={() => submit()} disabled={!done(0) || busy}>
+                提交
+              </button>
+            )}
           </div>
           {preview !== undefined && (
             <div className="ask-preview">

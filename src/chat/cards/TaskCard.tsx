@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, FolderOpen } from "lucide-react";
 import { api, type ChatTask } from "@/shared/ipc";
 import { useNav, tilde } from "@/app/nav";
+import { Planted } from "@/shared/marks";
 
 /** 种过的（路径 → 材料和它的库）：记在查询缓存里，切走再回来还在（重开 App 后再点一次，同一条路径不会种两份） */
 type Planted = Record<string, { uid: string; kb: string }>;
@@ -40,21 +41,12 @@ export function TaskCard({ task }: { task: ChatTask }) {
   };
   const no = String(task.number).padStart(3, "0");
   return (
-    <article className="tint-card task-card">
+    <article className="pith-deliver task-card">
       <span className="task-no num">{no}</span>
       <div className="task-body">
-        <b>{task.title}</b>
-        <span className="task-path num selectable">{tilde(task.path)}</span>
-        {task.kind === "handoff" ? (
-          <span className="task-acts">
-            <button className="pith-link icon-link" onClick={() => void copy()} aria-label="复制路径">
-              {copied ? <Check size={14} /> : <Copy size={14} />}
-            </button>
-            <button className="pith-link icon-link" onClick={() => reveal(task.path)} aria-label="在访达里显示">
-              <FolderOpen size={14} />
-            </button>
-          </span>
-        ) : (
+        <b className="pith-deliver-title">{task.title}</b>
+        <p className="pith-deliver-meta num selectable">{tilde(task.path)}</p>
+        {task.kind === "takeover" && (
           <>
             {task.report && (
               <span className="task-acts">
@@ -72,9 +64,7 @@ export function TaskCard({ task }: { task: ChatTask }) {
                   {o.name.split("/").pop()}
                 </button>
                 {planted[o.path] ? (
-                  <button className="pith-link" onClick={() => nav.openKb(planted[o.path].kb, planted[o.path].uid)}>
-                    知识库里
-                  </button>
+                  <Planted onOpen={() => nav.openKb(planted[o.path].kb, planted[o.path].uid)} />
                 ) : (
                   <button className="pith-link act" onClick={(e) => void plant(o, e.currentTarget)}>
                     种进来
@@ -85,6 +75,16 @@ export function TaskCard({ task }: { task: ChatTask }) {
           </>
         )}
       </div>
+      {task.kind === "handoff" && (
+        <span className="task-acts">
+          <button className="pith-link icon-link" onClick={() => void copy()} aria-label="复制路径">
+            {copied ? <Check size={14} /> : <Copy size={14} />}
+          </button>
+          <button className="pith-link icon-link" onClick={() => reveal(task.path)} aria-label="在访达里显示">
+            <FolderOpen size={14} />
+          </button>
+        </span>
+      )}
     </article>
   );
 }

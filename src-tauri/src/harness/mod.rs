@@ -21,6 +21,7 @@ pub mod gate;
 pub mod perms;
 pub mod plan;
 pub mod prompt;
+pub mod role;
 pub mod tools;
 
 use std::collections::HashMap;
@@ -204,7 +205,7 @@ pub struct Outcome {
     /// 交出去、接回来的那张卡（2.0.0 第 3 期，`project::handoff`）：一回里最后一张
     pub task: Option<serde_json::Value>,
     pub ending: Ending,
-    /// 结束原因的一句话（停了、超了月上限、出错……）
+    /// 界面上跟在结束词后面的：出错、超了月上限的原因，拒答时模型给的原因；别的结束只有结束词（`why` 给模型看的另算）
     pub note: Option<String>,
     pub cost_usd: f64,
     pub tokens: Tokens,
@@ -225,6 +226,20 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// 给模型看的结束原因：子代理、请来的角色没交回东西时，主模型要知道为什么
+    pub fn why(&self) -> String {
+        let note = self.note.as_deref().unwrap_or("");
+        match self.ending {
+            Ending::Stopped => "停了。".into(),
+            Ending::Refusal if note.is_empty() => "模型拒绝回答。".into(),
+            Ending::Refusal => format!("模型拒绝回答（{note}）。"),
+            Ending::Truncated => "回答太长，写到输出上限被截断了。".into(),
+            Ending::Limit => "轮数到了上限还没查完。".into(),
+            Ending::Looping => "同样的查法反复了几次，停下了。".into(),
+            _ => note.to_string(),
+        }
+    }
+
     fn add_tokens(&mut self, t: &Tokens) {
         self.tokens = Tokens { input: self.tokens.input + t.input, output: self.tokens.output + t.output, cache_read: self.tokens.cache_read + t.cache_read, cache_write: self.tokens.cache_write + t.cache_write };
     }
@@ -237,8 +252,6 @@ fn ending_of(kind: ErrorKind) -> Ending {
         _ => Ending::Error,
     }
 }
-
-const STOPPED: &str = "已经写出来的留着。";
 
 /// 打转的提醒：同一个调用、同一个结果第几次
 pub const LOOP_WARN: u32 = 3;
@@ -270,7 +283,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
     let can_act = toolbox.has("write_file") && ctx.limits.rounds >= NUDGE_MIN_ROUNDS;
     let (mut acted, mut idle_told, mut wrap_told) = (false, false, false);
     // 一回之内清掉较早的工具结果（2.0.0 第 11 期，`clear`）：水位只往前走
-    let step_at = clear::step_of(ctx.model.spec());
+    let step_at = clear::step_for(ctx.model.spec());
     let mut mark = clear::Mark::default();
     // 思考块绑着前文（`bind`）；清单复述附过的位置都记着、以后照样附，发出去的前文只往后长
     let mut bound = bind::Bind::default();
@@ -278,7 +291,6 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
     loop {
         if ctx.cancel.load(Ordering::SeqCst) {
             out.ending = Ending::Stopped;
-            out.note = Some(STOPPED.into());
             break;
         }
         let last = round >= ctx.limits.rounds || wrap_up;
@@ -347,13 +359,12 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
                     out.cost_usd += ctx.meter.row_for(ctx.model.spec(), ctx.model.spec().api_model).usd(t);
                 }
                 out.ending = ending_of(e.kind);
-                out.note = Some(match (e.kind, &e.spent) {
-                    (ErrorKind::Cancelled, Some(_)) => format!("{STOPPED}停之前生成的部分照样计费，按估计记进了用量。"),
-                    (ErrorKind::Cancelled, None) => STOPPED.into(),
+                out.note = match (e.kind, &e.spent) {
+                    (ErrorKind::Cancelled, _) => None,
                     // 写到一半断了：已经生成的照样计费（1.1.0 真实验收里 Gemini 中途 503，提示却说没有产生费用）
-                    (_, Some(_)) => format!("{}中途断了，已经生成的部分按估计记进了用量。", e.message.replace("这次没有产生费用。", "")),
-                    _ => e.message,
-                });
+                    (_, Some(_)) => Some(format!("{}中途断了。", e.message.replace("这次没有产生费用。", ""))),
+                    _ => Some(e.message),
+                };
                 break;
             }
         };
@@ -368,14 +379,10 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             Stop::Paused => continue,
             Stop::Refusal => {
                 out.ending = Ending::Refusal;
-                out.note = Some(match reply.refusal {
-                    Some(r) if !r.is_empty() => format!("模型拒绝回答这一问（{r}）。多半是误判，换个说法或换一家再问。"),
-                    _ => "模型拒绝回答这一问。多半是误判，换个说法或换一家再问。".into(),
-                });
+                out.note = reply.refusal.filter(|r| !r.trim().is_empty());
             }
             Stop::MaxTokens => {
                 out.ending = Ending::Truncated;
-                out.note = Some("回答太长，写到上限被截断了。".into());
             }
             _ => {}
         }
@@ -434,11 +441,9 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             }
             out.cost_usd += r.cost_usd;
             out.add_tokens(&r.tokens);
-            // 打转：同一个调用、同一个结果（问站主的不算：答案在后面才有；插件的「先问」拒的也不算）
+            // 打转：同一个调用、同一个结果（问站主的不算：答案在后面才有）。插件的「先问」拒的照算：拒了还原样再调的是在打转
             let entry = seen.entry(format!("{name}:{input}")).or_insert((String::new(), 0));
-            if r.gated {
-                *entry = (String::new(), 0);
-            } else if entry.0 == r.output && !asking {
+            if entry.0 == r.output && !asking {
                 entry.1 += 1;
             } else {
                 *entry = (r.output.clone(), 1);
@@ -503,7 +508,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             // 改库卡（2.0.0 第 14 期）不算「问」：模型要改库，程序照权限出的卡
             let change = card.kind == perms::CHANGE;
             if !change && asked >= ask::MAX_ASKS {
-                set(&mut parts, format!("这一回已经问了 {} 次，不再问站主了：自己判断，在回答里写明你的假设。", ask::MAX_ASKS), false);
+                set(&mut parts, format!("这一回已经问了 {} 次，不再问站主了：{}", ask::MAX_ASKS, ask::ON_YOUR_OWN), false);
                 continue;
             }
             if !change {
@@ -538,7 +543,8 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
                     retired = true;
                 }
                 ask::Reply::Unavailable(why) if change => set(&mut parts, format!("这张改库卡没给站主（{why}），库没改。"), true),
-                ask::Reply::Unavailable(why) => set(&mut parts, why, true),
+                // 问不了站主：结果末尾都是「自己判断」那一句（插件的「先问」当跳过）
+                ask::Reply::Unavailable(why) => set(&mut parts, if why.ends_with(ask::ON_YOUR_OWN) { why } else { format!("{why}{}", ask::ON_YOUR_OWN) }, true),
             }
         }
         if out.waiting {
@@ -560,11 +566,6 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
     out.text = answer_text(&out.turns, toolbox);
     if matches!(out.ending, Ending::Done | Ending::Limit | Ending::Looping | Ending::Asked) && !out.text.trim().is_empty() {
         step(&mut out, Step::new("write", "写好了"));
-    }
-    if out.ending == Ending::Limit {
-        out.note = Some(format!("查了 {} 轮还没查完，先把知道的写下来了。要接着查就说「接着查」。", ctx.limits.rounds));
-    } else if out.ending == Ending::Looping {
-        out.note = Some("同样的查法反复了几次，先停下写了回答。".into());
     }
     out
 }

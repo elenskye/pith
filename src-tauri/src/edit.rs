@@ -215,6 +215,8 @@ impl By {
 
 /// 作者整组在 `field_sources` 里的键
 pub const CREATORS: &str = "creators";
+/// 类型在 `field_sources` 里的键
+pub const ITEM_TYPE: &str = "itemType";
 
 /// 记下（或清掉）一个字段的来源
 pub fn set_source(c: &Connection, id: i64, field: &str, by: &By, present: bool, now: &str) -> Result<(), String> {
@@ -280,6 +282,10 @@ fn apply_patch(c: &Connection, id: i64, patch: &ItemPatch, now: &str, by: Option
             set_field(c, id, &mut f, new_cf, &v, by, now)?;
         }
         c.execute("UPDATE items SET item_type = ?1 WHERE id = ?2", params![new_type, id]).map_err(err)?;
+        // 类型也记来源（`itemType`）：站主改过的，入库回头补时不换回去
+        if let Some(b) = by {
+            set_source(c, id, ITEM_TYPE, b, true, now)?;
+        }
         ty = new_type.to_string();
     }
     for (name, value) in &patch.fields {
@@ -381,7 +387,24 @@ pub fn attachment_add_as(c: &Connection, attachments_dir: &Path, item: Option<i6
     let known: Option<String> = c.query_row("SELECT ext FROM files WHERE sha256 = ?1", [&sha], |r| r.get(0)).optional().map_err(err)?;
     let ext = known.unwrap_or_else(|| store::ext_for(Some(name), None));
     let put = store::put(attachments_dir, path, &sha, &ext)?;
-    let result = (|| {
+    match attachment_add_stored(c, item, &put, &ext, name, title) {
+        Ok(r) => Ok(r),
+        Err(e) => {
+            if put.created {
+                store::remove_created(attachments_dir, &[put.path]);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// 已经复制进文件库的文件（`store::put` 交回的）挂成附件：只写行。复制大文件可以在库锁外先做完（文献入库）；
+/// 没成时新复制的那份由调用方删
+pub fn attachment_add_stored(c: &Connection, item: Option<i64>, put: &store::Put, ext: &str, name: &str, title: &str) -> Result<(i64, Vec<DocRef>), String> {
+    if let Some(i) = item {
+        must_exist(c, Target::item(i))?;
+    }
+    let id = (|| {
         let tx = Tx::begin(c)?;
         let now = text::now_iso();
         tx.execute(
@@ -392,7 +415,7 @@ pub fn attachment_add_as(c: &Connection, attachments_dir: &Path, item: Option<i6
         tx.execute(
             "INSERT INTO attachments (uid, item_id, kind, sha256, status, title, original_name, content_type, created_at, updated_at)
              VALUES (?1, ?2, 'stored', ?3, 'ok', ?4, ?5, ?6, ?7, ?7)",
-            params![new_uid()?, item, put.sha256, title, name, content_type_of(&ext), now],
+            params![new_uid()?, item, put.sha256, title, name, content_type_of(ext), now],
         )
         .map_err(err)?;
         let id = tx.last_insert_rowid();
@@ -400,17 +423,9 @@ pub fn attachment_add_as(c: &Connection, attachments_dir: &Path, item: Option<i6
             touch(&tx, Target::item(i), &now)?;
         }
         tx.commit()?;
-        Ok(id)
-    })();
-    match result {
-        Ok(id) => Ok((id, vec![DocRef::attachment(id)])),
-        Err(e) => {
-            if put.created {
-                store::remove_created(attachments_dir, &[put.path]);
-            }
-            Err(e)
-        }
-    }
+        Ok::<_, String>(id)
+    })()?;
+    Ok((id, vec![DocRef::attachment(id)]))
 }
 
 pub fn attachment_rename(c: &Connection, id: i64, title: &str) -> Result<Vec<DocRef>, String> {
@@ -805,8 +820,9 @@ fn unreferenced_files(c: &Connection) -> Result<Vec<(String, String)>, String> {
 
 // ---------------- 合并重复 ----------------
 
-/// 把 `others` 合并进 `master`：子附件、子笔记、标签、集合、关联都并到 master；master 缺的字段用别的补上（不覆盖已有值），
-/// master 没有作者时用第一条有作者的；其余条目移进回收站，并在 master 上记一条 `dc:replaces` 关联（可追溯）。
+/// 把 `others` 合并进 `master`：子附件、子笔记、标签、集合、关联都并到 master；master 缺的字段用别的补上（不覆盖已有值，
+/// 站主在 master 上清空的不补），master 没有作者时用第一条有作者的；补进来的字段连来源（`field_sources`）一起搬；
+/// 其余条目移进回收站，并在 master 上记一条 `dc:replaces` 关联（可追溯）。
 pub fn items_merge(c: &Connection, master: i64, others: &[i64]) -> Result<Vec<DocRef>, String> {
     if others.is_empty() || others.contains(&master) {
         return Err("请至少选两条不同的文献".into());
@@ -822,6 +838,18 @@ pub fn items_merge(c: &Connection, master: i64, others: &[i64]) -> Result<Vec<Do
         }
     }
     let mut master_fields = fields::load(&tx, master)?;
+    let master_src = sources(&tx, master)?;
+    let cleared = |k: &str| master_src.get(k).is_some_and(|(s, _)| s == By::USER);
+    // 补进来的值的来源照并进来的那条（那条没记的，master 上也不留旧的）
+    let carry = |k: &str, o: i64| -> Result<(), String> {
+        tx.execute("DELETE FROM field_sources WHERE item_id = ?1 AND field = ?2", params![master, k]).map_err(err)?;
+        tx.execute(
+            "INSERT INTO field_sources (item_id, field, source, detail, at) SELECT ?1, field, source, detail, at FROM field_sources WHERE item_id = ?2 AND field = ?3",
+            params![master, o, k],
+        )
+        .map_err(err)?;
+        Ok(())
+    };
     for &o in others {
         tx.execute("UPDATE attachments SET item_id = ?1, updated_at = ?3 WHERE item_id = ?2", params![master, o, now]).map_err(err)?;
         tx.execute("UPDATE notes SET item_id = ?1, updated_at = ?3 WHERE item_id = ?2", params![master, o, now]).map_err(err)?;
@@ -831,22 +859,27 @@ pub fn items_merge(c: &Connection, master: i64, others: &[i64]) -> Result<Vec<Do
         tx.execute("INSERT OR IGNORE INTO item_relations (item_id, predicate, object) SELECT ?1, predicate, object FROM item_relations WHERE item_id = ?2", params![master, o])
             .map_err(err)?;
         for (k, v) in fields::load(&tx, o)? {
-            if master_fields.get(&k).is_none_or(|m| m.trim().is_empty()) && !v.trim().is_empty() {
+            if master_fields.get(&k).is_none_or(|m| m.trim().is_empty()) && !v.trim().is_empty() && !cleared(&k) {
                 tx.execute(
                     "INSERT INTO item_fields (item_id, field, value) VALUES (?1, ?2, ?3) ON CONFLICT (item_id, field) DO UPDATE SET value = excluded.value",
                     params![master, k, v],
                 )
                 .map_err(err)?;
+                carry(&k, o)?;
                 master_fields.insert(k, v);
             }
         }
         let master_has_creators: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM creators WHERE item_id = ?1)", [master], |r| r.get(0)).map_err(err)?;
-        if !master_has_creators {
-            tx.execute(
-                "INSERT INTO creators (item_id, role, family, given, literal, position) SELECT ?1, role, family, given, literal, position FROM creators WHERE item_id = ?2",
-                params![master, o],
-            )
-            .map_err(err)?;
+        if !master_has_creators && !cleared(CREATORS) {
+            let n = tx
+                .execute(
+                    "INSERT INTO creators (item_id, role, family, given, literal, position) SELECT ?1, role, family, given, literal, position FROM creators WHERE item_id = ?2",
+                    params![master, o],
+                )
+                .map_err(err)?;
+            if n > 0 {
+                carry(CREATORS, o)?;
+            }
         }
         let uid: String = tx.query_row("SELECT uid FROM items WHERE id = ?1", [o], |r| r.get(0)).map_err(err)?;
         tx.execute("INSERT OR IGNORE INTO item_relations (item_id, predicate, object) VALUES (?1, 'dc:replaces', ?2)", params![master, format!("researchlab:item:{uid}")])
@@ -858,6 +891,7 @@ pub fn items_merge(c: &Connection, master: i64, others: &[i64]) -> Result<Vec<Do
     Ok(std::iter::once(master).chain(others.iter().copied()).map(DocRef::item).collect())
 }
 
+pub mod commands;
 #[cfg(test)]
 mod tests;
 pub mod undo;

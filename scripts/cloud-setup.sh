@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 云端 Claude 的开发环境（CLAUDE.md 规则 7）。
+# 云端 Claude（claude.ai/code）的开发环境。现在的开发都在本机，这个脚本不在任何流程里；要在云端开会话时才用。
 # 用法：把这个文件的全部内容粘贴到 claude.ai/code 云端环境设置的 Setup script 里。
 # 云端是 Ubuntu 24.04，脚本以 root 运行，必须以 0 退出。只装系统库和工具：不编译，不碰仓库。
 # 哪一步失败都只打印提示、不中断，进会话后由云端 Claude 自己补装。

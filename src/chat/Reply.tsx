@@ -4,7 +4,7 @@
 // 正在回答的那一回（LiveReply）：状态行一格格长出来，正文一边写一边出来。
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { FoldVertical, Pencil } from "lucide-react";
+import { FoldVertical, Pencil, Square } from "lucide-react";
 import { api, type ChatBody, type ChatLive, type ChatMessage, type ChatRef, type ChatStep, type ChatSummaryMark, type Role } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
 import { RefMark, refAlive } from "@/chat/Composer";
@@ -146,7 +146,9 @@ const ENDING: Partial<Record<NonNullable<ChatBody["ending"]>, string>> = {
   looping: "先停",
 };
 
-export function Reply({ msg, conv, roles, first, retry }: { msg: ChatMessage; conv: string; roles: Role[]; first: boolean; retry?: Retry | null }) {
+const WORD_ONLY = new Set<string>(["stopped", "truncated", "limit", "looping"]);
+
+export function Reply({ msg, conv, main, roles, first, retry }: { msg: ChatMessage; conv: string; main: string; roles: Role[]; first: boolean; retry?: Retry | null }) {
   const b = msg.body;
   const [open, setOpen] = useState<number | null>(null);
   const role = roles.find((r) => r.uid === msg.author);
@@ -160,9 +162,11 @@ export function Reply({ msg, conv, roles, first, retry }: { msg: ChatMessage; co
   };
   const paragraphs = b.paragraphs ?? [];
   const ending = b.ending && ENDING[b.ending];
+  // 结束词后面只跟原因（出错、月上限、拒答）；停了、截断、先停只有结束词（旧消息里存着的说明句也不画）
+  const why = b.ending && WORD_ONLY.has(b.ending) ? null : b.note;
   return (
     <div className={`msg ${b.guest ? "is-guest" : ""}`}>
-      <Who author={msg.author} roles={roles} />
+      <Who author={msg.author} main={main} roles={roles} guest={!!b.guest} />
       <Plan items={b.plan} />
       <Status steps={b.steps ?? []} />
       <Board items={b.board} />
@@ -178,19 +182,20 @@ export function Reply({ msg, conv, roles, first, retry }: { msg: ChatMessage; co
       {(b.asks ?? []).map((a) => (
         <AskedLine key={a.callId} asked={a} />
       ))}
-      {(ending || b.note) && (
+      {(ending || why) && (
         <p className={`reply-note ${b.ending === "done" || b.ending === "asked" ? "" : `is-${b.ending}`}`}>
           {ending && <b>{ending}</b>}
-          {b.note}
+          {why}
         </p>
       )}
-      {b.mock && <span className="mock-note">模拟</span>}
+      {b.mock && <span className="mock-tag">模拟</span>}
       <DeliverCard msg={msg} conv={conv} by={role ? role.name : "Picky"} />
       {b.report && <ReportCard report={b.report} />}
       {b.task && !isBgTask(b.task) && <TaskCard task={b.task} />}
       {b.skill && <SkillCard skill={b.skill} conv={conv} position={msg.position} />}
-      {b.undo && b.undo.files.length > 0 && <UndoRow undo={b.undo} conv={conv} position={msg.position} />}
-      <ChangeRows changes={b.changes} conv={conv} />
+      <ChangeRows changes={b.changes} conv={conv}>
+        {b.undo && b.undo.files.length > 0 && <UndoRow undo={b.undo} conv={conv} position={msg.position} />}
+      </ChangeRows>
       {b.model && (
         <p className="reply-meta">
           {b.model}
@@ -203,7 +208,7 @@ export function Reply({ msg, conv, roles, first, retry }: { msg: ChatMessage; co
 }
 
 /** 正在回答的那一回 */
-export function LiveReply({ live, roles, onStop }: { live: ChatLive; roles: Role[]; onStop: () => void }) {
+export function LiveReply({ live, main, roles, onStop }: { live: ChatLive; main: string; roles: Role[]; onStop: () => void }) {
   const steps: ChatStep[] = live.steps.length ? live.steps : [{ agent: "think", text: "在想" }];
   const paragraphs = paragraphsOf(live.text);
   const writing = paragraphs.length > 0;
@@ -211,10 +216,10 @@ export function LiveReply({ live, roles, onStop }: { live: ChatLive; roles: Role
   return (
     <>
       {(live.guests ?? []).map((g, i) => (
-        <Reply key={`g${i}`} msg={{ position: -1 - i, author: g.author, body: g.body, createdAt: "" }} conv="" roles={roles} first={false} />
+        <Reply key={`g${i}`} msg={{ position: -1 - i, author: g.author, body: g.body, createdAt: "" }} conv="" main={main} roles={roles} first={false} />
       ))}
     <div className="msg is-live">
-      <Who author={live.author} roles={roles} live />
+      <Who author={live.author} main={main} roles={roles} live />
       <Plan items={live.plan} live />
       <Status steps={shown} live />
       <Board items={live.board} />
@@ -224,8 +229,8 @@ export function LiveReply({ live, roles, onStop }: { live: ChatLive; roles: Role
         </div>
       ))}
       <ChangeRows changes={live.changes} conv="" />
-      <button className="pith-link live-stop" onClick={onStop}>
-        停
+      <button className="stop-btn live-stop" aria-label="停" onClick={onStop}>
+        <Square size={8} fill="currentColor" strokeWidth={0} />
       </button>
     </div>
     </>

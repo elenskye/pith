@@ -220,11 +220,10 @@ pub fn read_within(path: &Path, within: Option<&Path>) -> Result<Read, String> {
     Ok(Read { path: path.to_path_buf(), name, format, sha256: zotero_import::util::sha256_hex(&bytes), bytes, ext, modified, title: p.title, meta: p.meta, blocks: p.blocks, images: p.images, book: p.book })
 }
 
+/// 文件的修改时间，存进 `kb_files.modified`、下次拿来比「改过没有」：只到秒、不带毫秒（一直这么存的，换了写法每个文件都会被当成改过、重读一遍）
 pub fn iso(t: std::time::SystemTime) -> String {
-    let secs = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    rusqlite::Connection::open_in_memory()
-        .and_then(|c| c.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1, 'unixepoch')", [secs], |r| r.get(0)))
-        .unwrap_or_default()
+    let full = crate::text::iso_of(t);
+    format!("{}Z", &full[..19])
 }
 
 fn stem(name: &str) -> String {

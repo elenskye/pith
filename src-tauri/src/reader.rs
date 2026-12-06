@@ -666,6 +666,7 @@ fn set_deleted(c: &Connection, ids: &[i64], restoring: bool) -> Result<Vec<DocRe
     Ok(atts.into_iter().map(DocRef::attachment).collect())
 }
 
+pub mod commands;
 pub mod copy;
 pub mod export;
 pub mod find;

@@ -127,7 +127,7 @@ fn engine_ledger_rows_count_in_pith_usage() {
     let opts = mathpix::options(&dir, None, false);
     // 引擎那边的账本路径和 Pith 读的是同一份
     let book = opts.book();
-    assert_eq!(book.path(), ledger(&dir).book("pdf", "Mathpix").path());
+    assert_eq!(book.path(), crate::net::ledger(&dir).book("pdf", "Mathpix").path());
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let entry = |app: &str, usd: f64| Entry { at: now, app: app.into(), service: "Mathpix".into(), unit: "page".into(), units: 3.0, usd, estimated: false };
     book.record(&entry(app_name(), 0.015)).unwrap();

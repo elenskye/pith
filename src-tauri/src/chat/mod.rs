@@ -5,6 +5,7 @@
 //! - `commands`：Tauri 命令（`chat_*`、`role_*`、`kb_*`）。
 //! - `handbook`：Agent 说明书（2.0.0 第 15 期）：角色、子代理、循环七站、技能、提示词，都从真的清单取。
 
+mod body;
 pub mod changes;
 pub mod commands;
 pub mod compact;
@@ -12,6 +13,7 @@ pub mod env;
 pub mod evidence;
 pub mod guest;
 pub mod handbook;
+mod live;
 pub mod perms;
 pub mod refs;
 pub mod run;
@@ -43,3 +45,6 @@ mod acceptance;
 
 #[cfg(test)]
 mod acceptance_survey;
+
+#[cfg(test)]
+mod acceptance_app;

@@ -5,9 +5,8 @@ import type { PermLevel, PermRow } from "@/shared/ipc";
 export const LEVELS: PermLevel[] = ["never", "ask", "auto"];
 /** 表头一次写三个档名 */
 export const LEVEL_NAME: Record<PermLevel, string> = { never: "不给", ask: "先问", auto: "直接" };
-/** 插件的组名 */
-const PLUGIN_NAME: Record<string, string> = { library: "文献库", kb: "知识库", basic: "基础", project: "项目" };
-const PLUGIN_ORDER = ["library", "kb", "basic", "project"];
+/** 组的先后（组名用后端给的 pluginTitle） */
+const PLUGIN_ORDER = ["library", "kb", "basic", "research", "project"];
 
 /** 这一行能不能选这一档：项目的现有规矩（fixed）哪档都不能改；不能撤的（undo = none）不能直接做 */
 export function canPick(row: PermRow, level: PermLevel): boolean {
@@ -15,12 +14,12 @@ export function canPick(row: PermRow, level: PermLevel): boolean {
   return !(level === "auto" && row.undo === "none");
 }
 
-/** 按插件分组，组照文献库、知识库、基础、项目排（别的排在后面，组名用插件名），组里照后端给的顺序 */
+/** 按插件分组，组照文献库、知识库、基础、调查、项目排（别的排在后面），组名是插件的中文名，组里照后端给的顺序 */
 export function groupRows(rows: PermRow[]): { plugin: string; name: string; rows: PermRow[] }[] {
   const groups = new Map<string, PermRow[]>();
   for (const r of rows) groups.set(r.plugin, [...(groups.get(r.plugin) ?? []), r]);
   const rank = (p: string) => (PLUGIN_ORDER.includes(p) ? PLUGIN_ORDER.indexOf(p) : PLUGIN_ORDER.length);
-  return [...groups.entries()].sort((a, b) => rank(a[0]) - rank(b[0])).map(([plugin, rows]) => ({ plugin, name: PLUGIN_NAME[plugin] ?? plugin, rows }));
+  return [...groups.entries()].sort((a, b) => rank(a[0]) - rank(b[0])).map(([plugin, rows]) => ({ plugin, name: rows[0].pluginTitle || plugin, rows }));
 }
 
 /** 点了就先画上（后端交回整张表再换成真的） */

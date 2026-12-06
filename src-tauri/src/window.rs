@@ -104,7 +104,7 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 }
 
 /// 菜单里点的
-pub fn handle_menu(app: &AppHandle, id: &str) {
+pub fn handle_menu(app: &crate::AppHandle, id: &str) {
     if id == QUIT {
         quit(app);
     }
@@ -122,7 +122,7 @@ pub fn quit_question(running: usize, tasks: usize) -> Option<String> {
 }
 
 /// ⌘Q：有回答在跑先问
-pub fn quit(app: &AppHandle) {
+pub fn quit(app: &crate::AppHandle) {
     let running = app.state::<Runs>().count();
     let tasks = app.try_state::<Tasks>().map_or(0, |t| t.count());
     let Some(q) = quit_question(running, tasks) else {
@@ -147,7 +147,7 @@ pub fn quit(app: &AppHandle) {
 /// 真退出之前：停掉在跑的回答，等它们存下来（最多 `DRAIN`）；没等到的，已经写出来的替它存成一条「停了」的回答。
 /// 回答都收了尾（各自停了这一回起的后台命令、拍了快照）以后，才停留着的 dev server（2.0.0 第 8 期）：
 /// 先停后台命令，还在跑的那一回会读到它们「停了」，白走几步
-pub fn drain(app: &AppHandle) {
+pub fn drain(app: &crate::AppHandle) {
     // 后台的活先标「在退出」：停下的记「没做完」，不出卡、不接一回（2.0.0 第 13 期）
     let tasks = app.try_state::<Tasks>();
     if let Some(t) = &tasks {

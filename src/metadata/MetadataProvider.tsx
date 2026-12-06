@@ -151,33 +151,25 @@ function ConsentDialog({ initialEmail, onDone }: { initialEmail: string; onDone:
   const [auto, setAuto] = useState(true);
   return (
     <Modal title="联网补全元数据" onClose={() => onDone(null)} width="w-[460px]">
-      <div className="space-y-3 text-xs leading-relaxed">
-        <div className="rounded-md bg-muted px-3 py-2">
-          <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground">
-            <li>DOI、邮箱 → doi.org · Crossref · DataCite</li>
-            <li>ISBN → openlibrary.org</li>
-          </ul>
-        </div>
-        <label className="block">
-          <span className="text-muted-foreground">邮箱</span>
-          <input
-            autoFocus
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="可留空"
-            className="selectable mt-1 w-full rounded-md border bg-background px-2 py-1 outline-none focus:border-ring"
-          />
+      <div className="md-consent">
+        <ul className="md-send">
+          <li>DOI、邮箱 → doi.org · Crossref · DataCite</li>
+          <li>ISBN → openlibrary.org</li>
+        </ul>
+        <label className="md-field">
+          <span>邮箱</span>
+          <input autoFocus value={email} onChange={(e) => setEmail(e.target.value)} placeholder="可留空" className="pith-field pith-field--s selectable" />
         </label>
         <label className="flex items-center gap-2">
           <input type="checkbox" className="pith-check" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
           自动查
         </label>
       </div>
-      <div className="mt-4 flex justify-end gap-2">
-        <button onClick={() => onDone(null)} className="rounded-md border px-3 py-1 text-xs hover:bg-muted">
+      <div className="pith-dialog-acts">
+        <button onClick={() => onDone(null)} className="pith-button pith-button--quiet">
           不联网
         </button>
-        <button onClick={() => onDone({ auto, email: email.trim() })} className="rounded-md bg-primary px-3 py-1 text-xs text-primary-foreground">
+        <button onClick={() => onDone({ auto, email: email.trim() })} className="pith-button pith-sweep">
           同意
         </button>
       </div>
@@ -217,24 +209,19 @@ function AddDialog({ collectionId, onClose }: { collectionId: number | null; onC
             onChange={(e) => setText(e.target.value)}
             rows={5}
             placeholder="DOI / ISBN"
-            className="selectable w-full rounded-md border bg-background px-2 py-1 font-mono text-xs outline-none focus:border-ring"
+            className="pith-field is-mono selectable"
           />
-          {error && <p className="selectable mt-2 text-xs text-destructive">{error}</p>}
-          <div className="mt-3 flex items-center justify-end gap-2">
-            {busy && (
-              <span className="mr-auto flex items-center gap-1.5 text-xs text-muted-foreground">
-                <LoaderCircle size={13} className="animate-spin" />
-                在查…
-              </span>
-            )}
-            <button onClick={run} disabled={busy || !text.trim()} className="rounded-md bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-40">
+          {error && <p className="selectable st-err">{error}</p>}
+          <div className="pith-dialog-acts">
+            {busy && <LoaderCircle size={15} className="st-spin mr-auto self-center text-muted-foreground" aria-label="在查" />}
+            <button onClick={run} disabled={busy || !text.trim()} className="pith-button pith-sweep">
               添加
             </button>
           </div>
         </>
       ) : (
         <>
-          <ul className="selectable space-y-1.5 text-xs leading-relaxed">
+          <ul className="selectable md-report">
             {report.created.length > 0 && <li>新建 {report.created.length}</li>}
             {report.existing.length > 0 && (
               <li>

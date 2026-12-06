@@ -69,6 +69,18 @@ pub fn available() -> bool {
     })
 }
 
+/// 测试里要真的用 git：用不了就让测试不过（免得「全过」其实撤销、提交、清理一条都没测）；
+/// 这台机器上确实没有的，设 `PITH_SKIP_GIT_TESTS=1` 才跳过
+#[cfg(test)]
+pub fn git_for_tests() -> bool {
+    if std::env::var_os("PITH_SKIP_GIT_TESTS").is_some() {
+        eprintln!("跳过：设了 PITH_SKIP_GIT_TESTS");
+        return false;
+    }
+    assert!(available(), "要能用的 git 才能测（装 Xcode 命令行工具：xcode-select --install），或设 PITH_SKIP_GIT_TESTS=1 跳过。");
+    true
+}
+
 /// 一个路径（绝对、在 `root` 里）快照不拍：被哪一层的 `.gitignore` 忽略着、在 [`excluded`] 里、或在自带 `.git` 的子文件夹里。
 /// 高危卡（`risk`）、写文件的提示（`write`、`v4a`）都问这一处；规则和影子仓库拍的时候用的一样
 pub fn ignored(root: &Path, path: &Path) -> bool {
@@ -847,11 +859,7 @@ impl Recorder {
             return "（这一回还没改过文件。）".into();
         }
         if out.len() > DIFF_BYTES {
-            let mut cut = DIFF_BYTES;
-            while !out.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            out.truncate(cut);
+            out.truncate(super::spill::head(&out, DIFF_BYTES).len());
             out.push_str("\n……（改动太长，后面截掉了：要看的文件用 read_file 读）");
         }
         out
@@ -966,7 +974,7 @@ mod tests {
 
     #[test]
     fn undo_brings_back_deleted_removes_created_and_restores_changed() {
-        if !available() {
+        if !git_for_tests() {
             return;
         }
         let data = crate::db::tests::temp_dir("undo-data");
@@ -1027,7 +1035,7 @@ mod tests {
     /// 审核 D1 例一：从不拍的 `inbox/` 挪进来的文件，撤销时挪回原处，不删；这一回真新建的挪进 trash，也不删
     #[test]
     fn undo_moves_a_file_back_to_the_unsnapped_place_it_came_from() {
-        if !available() {
+        if !git_for_tests() {
             return;
         }
         let data = crate::db::tests::temp_dir("undo-d1a-data");
@@ -1063,7 +1071,7 @@ mod tests {
     /// 审核 D1 例二：这一回从 `.gitignore` 里删掉 `data/`，`data/` 里本来就在的文件不算这一回新建的，撤销不碰它们
     #[test]
     fn undo_after_a_gitignore_change_keeps_files_that_were_already_there() {
-        if !available() {
+        if !git_for_tests() {
             return;
         }
         let data = crate::db::tests::temp_dir("undo-d1b-data");
@@ -1088,7 +1096,7 @@ mod tests {
     /// 审核 D5、D6：名字里带通配字符的照字面认；CRLF、`.gitattributes` 的转换都不做，写回的字节和原来一样
     #[test]
     fn undo_restores_exact_bytes_and_literal_names() {
-        if !available() {
+        if !git_for_tests() {
             return;
         }
         let data = crate::db::tests::temp_dir("undo-d56-data");
@@ -1120,7 +1128,7 @@ mod tests {
     /// 审核 D4：自带 `.git` 的子文件夹不在快照里，拍的时候说一声，别的照拍
     #[test]
     fn nested_repos_are_left_out_and_noted() {
-        if !available() {
+        if !git_for_tests() {
             return;
         }
         let data = crate::db::tests::temp_dir("undo-d4-data");
@@ -1148,7 +1156,7 @@ mod tests {
 
     #[test]
     fn changes_made_after_the_round_are_asked_about_first() {
-        if !available() {
+        if !git_for_tests() {
             return;
         }
         let data = crate::db::tests::temp_dir("undo-data2");

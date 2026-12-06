@@ -3,7 +3,7 @@
 .rp-head { display: flex; align-items: flex-start; gap: 16px; }
 .rp-head .art-title { flex: 1; min-width: 0; }
 .rp-head-acts { display: inline-flex; flex: none; align-items: center; gap: 8px; margin-top: 22px; }
-.rp-pager { font-size: 13px; }
+.rp-pager { font-size: var(--text-ui); }
 .rp-more { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; color: var(--color-text-3); transition: background .2s, color .2s; }
 .rp-more:hover, .rp-more[aria-expanded="true"] { background: var(--color-tint); color: var(--color-text); }
 .rp-more:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
@@ -16,15 +16,15 @@
 .rp .pith-p.pith-h:not(.is-sub) { margin-top: 40px; font-size: 20px; }
 .rp .pith-p.pith-h.is-sub { font-size: var(--text-body); }
 .rp-fig { margin: 30px 0 0; }
-.rp-fig figcaption { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; font: 700 13px/1.4 var(--font-sans); letter-spacing: .03em; color: var(--color-text-2); }
+.rp-fig figcaption { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; font: 700 var(--text-ui)/1.4 var(--font-sans); letter-spacing: .03em; color: var(--color-text-2); }
 .rp-fig figcaption .num { font-weight: 400; color: var(--color-text-4); }
 .rp-chart { min-height: 40px; }
 .rp-chart .ch-hit:focus-visible { outline: none; }
-.rp-fig-note { margin-top: 6px; font: 400 12.5px/1.6 var(--font-sans); color: var(--color-text-4); }
+.rp-fig-note { margin-top: 6px; font: 400 var(--text-small)/1.6 var(--font-sans); color: var(--color-text-4); }
 .rp-b.is-figure > .side-note { top: 40px; }
 
 .rp-sec { margin-top: 48px; }
-.rp-lbl { padding-top: 14px; border-top: 1px solid var(--color-line-2); font: 700 11.5px/1 var(--font-sans); letter-spacing: .12em; color: var(--color-text-4); }
+.rp-lbl { padding-top: 14px; border-top: 1px solid var(--color-line-2); font: 700 var(--text-tiny)/1 var(--font-sans); letter-spacing: .12em; color: var(--color-text-4); }
 .rp-src-row { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--color-line); }
 .rp-src-row:last-child { border-bottom: 0; }
 .rp-src-row > .side-note { top: 4px; }
@@ -34,7 +34,7 @@
 .rp-tier.is-low i:first-child { background: var(--color-second); }
 .rp-src-t { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font: 400 16px/1.5 var(--font-serif); color: var(--color-text); }
 .rp-src-t .pith-ref { flex: none; }
-.rp-src-why { margin-top: 2px; font: 400 13px/1.5 var(--font-sans); color: var(--color-text-3); }
+.rp-src-why { margin-top: 2px; font: 400 var(--text-ui)/1.5 var(--font-sans); color: var(--color-text-3); }
 .rp-gaps .pith-p { color: var(--color-text-2); }
 
 /* 窄了：正文占满一栏，页边注落到那一块下面 */

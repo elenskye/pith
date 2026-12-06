@@ -1,6 +1,6 @@
 //! 从文字里认数：千分位、小数、负数、万 / 亿、% / ‰ / 百分点、常见单位、区间（`decisions/0020`「核对」）。
 //!
-//! 只认阿拉伯数字（全角的照认）。「三成」「一半」这类中文数量词认不了，由 `chinese_quantities` 找出来交给调用方标记。
+//! 只认阿拉伯数字（全角的照认）。「三成」「一半」这类中文数量词认不了。
 //! 这里不判断对错，只把文字变成可以精确比较的 `Quantity`。
 
 use crate::dec::Dec;
@@ -312,38 +312,6 @@ pub fn parse_value(value_text: &str, unit_text: &str) -> Result<Found, String> {
     Ok(one)
 }
 
-/// 认不了的中文数量词（「三成」「一半」「翻了一番」「两倍」）：结论里出现就没法核对
-pub fn chinese_quantities(text: &str) -> Vec<String> {
-    const NUM: &str = "一二两三四五六七八九十百千半几数";
-    const UNIT: &[&str] = &["成", "倍", "个百分点", "百分点", "万", "亿", "番"];
-    let cs: Vec<char> = text.chars().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < cs.len() {
-        if NUM.contains(cs[i]) && !i.checked_sub(1).is_some_and(|p| NUM.contains(cs[p]) || cs[p].is_ascii_digit() || cs[p] == '第') {
-            let mut j = i;
-            while j < cs.len() && NUM.contains(cs[j]) {
-                j += 1;
-            }
-            if let Some(u) = UNIT.iter().find(|u| starts_with(&cs, j, u)) {
-                // 「一倍」「三成」算；「一万个理由」里的万后面还要是数量语境，这里从宽：都报
-                out.push(cs[i..j + u.chars().count()].iter().collect());
-                i = j + u.chars().count();
-                continue;
-            }
-            i = j;
-            continue;
-        }
-        i += 1;
-    }
-    for word in ["一半", "过半", "翻番", "翻倍", "百分之"] {
-        if text.contains(word) && !out.iter().any(|o: &String| o.contains(word)) {
-            out.push(word.to_string());
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,13 +420,5 @@ mod tests {
         assert_eq!(v("1.25", ""), "1.25e0");
         assert!(parse_value("很多", "%").is_err());
         assert!(parse_value("12.3 和 15.6", "%").is_err());
-    }
-
-    #[test]
-    fn chinese_quantity_words_are_reported() {
-        assert_eq!(chinese_quantities("约三成受访者，比去年多了一倍"), ["三成", "一倍"]);
-        assert_eq!(chinese_quantities("超过一半"), ["一半"]);
-        assert!(chinese_quantities("第三产业的就业人数 12.3 万").is_empty());
-        assert!(chinese_quantities("示例市青年失业率为 12.3%").is_empty());
     }
 }

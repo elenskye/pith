@@ -3,11 +3,12 @@
 
 use std::path::PathBuf;
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use crate::AppHandle;
+use tauri::{Emitter, Manager, State};
 
 use super::intake::{self, IntakeRow};
 use super::watch::{self, Watch};
-use crate::AppState;
+use crate::{AppState, import, lookups_after_import, search};
 use crate::harness::ask::{Answer, AskCard};
 use crate::text::now_iso;
 
@@ -155,4 +156,57 @@ mod tests {
         assert_eq!(percent_decode("a%2"), "a%2");
         assert_eq!(percent_decode("plain.bib"), "plain.bib");
     }
+}
+
+// ---------- 从 Zotero、文件导入（一次一批，导入记录） ----------
+
+fn zotero_options(base_dir: Option<String>) -> import::zotero::Options {
+    import::zotero::Options { base_dir: base_dir.filter(|b| !b.is_empty()).map(Into::into) }
+}
+
+#[tauri::command(async)]
+pub fn import_zotero_preview(state: State<AppState>, dir: String, base_dir: Option<String>) -> Result<import::zotero::Preview, String> {
+    state.with_db(|c| import::zotero::preview(c, std::path::Path::new(&dir), &zotero_options(base_dir)))
+}
+
+#[tauri::command(async)]
+pub fn import_zotero_run(app: crate::AppHandle, state: State<AppState>, dir: String, base_dir: Option<String>) -> Result<import::RunDetail, String> {
+    let run = state.with_db(|c| {
+        let run = import::zotero::run(c, &state.paths, std::path::Path::new(&dir), &zotero_options(base_dir))?;
+        if let Err(e) = search::update_run(c, run.summary.id) {
+            eprintln!("更新搜索索引失败：{e}");
+        }
+        Ok(run)
+    })?;
+    lookups_after_import(&app, &state, run.summary.id);
+    Ok(run)
+}
+
+#[tauri::command(async)]
+pub fn import_file_preview(state: State<AppState>, path: String) -> Result<import::file::Preview, String> {
+    state.with_db(|c| import::file::preview(c, std::path::Path::new(&path)))
+}
+
+#[tauri::command(async)]
+pub fn import_file_run(app: crate::AppHandle, state: State<AppState>, path: String, skip_duplicates: bool, into_collection: bool) -> Result<import::RunDetail, String> {
+    let opts = import::file::Options { skip_duplicates, into_collection };
+    let run = state.with_db(|c| {
+        let run = import::file::run(c, &state.paths, std::path::Path::new(&path), &opts)?;
+        if let Err(e) = search::update_run(c, run.summary.id) {
+            eprintln!("更新搜索索引失败：{e}");
+        }
+        Ok(run)
+    })?;
+    lookups_after_import(&app, &state, run.summary.id);
+    Ok(run)
+}
+
+#[tauri::command(async)]
+pub fn import_runs_list(state: State<AppState>) -> Result<Vec<import::RunSummary>, String> {
+    state.with_db(|c| import::runs_list(c))
+}
+
+#[tauri::command(async)]
+pub fn import_runs_get(state: State<AppState>, id: i64) -> Result<import::RunDetail, String> {
+    state.with_db(|c| import::runs_get(c, id))
 }

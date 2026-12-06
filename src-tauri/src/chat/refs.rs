@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{compact, evidence, store};
+use super::{evidence, store};
 
 /// 点名的一段
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,8 +73,6 @@ pub fn read(c: &Connection, conv: &store::Conversation, uid: &str) -> Result<(St
 
 fn read_chat(c: &Connection, r: &Ref) -> Result<String, String> {
     let conv = store::get(c, &r.uid).map_err(|_| format!("「{}」这段对话已经删了。", r.title))?;
-    // 老对话的账先补
-    let _ = evidence::backfill(c, &r.uid, &evidence::app_reads, &crate::text::now_iso());
     let mut out = format!("# 以前的对话「{}」\n（{} 开始，{} 最后一次）\n", conv.title, &conv.created_at[..conv.created_at.len().min(10)], &conv.updated_at[..conv.updated_at.len().min(10)]);
     let said: Vec<&str> = conv.messages.iter().filter(|m| m.author == "you").filter_map(|m| m.body.get("text").and_then(Value::as_str)).map(str::trim).filter(|t| !t.is_empty()).collect();
     if !said.is_empty() {
@@ -105,10 +103,11 @@ fn read_chat(c: &Connection, r: &Ref) -> Result<String, String> {
         out.push_str(&cards.join("\n\n"));
         out.push('\n');
     }
-    let ledger = evidence::list(c, &r.uid)?;
+    // 和上面站主说的、最后的回答一样只看那段对话看着的那一支（重答丢掉的那一支读的不算）
+    let ledger = evidence::on_branch(c, &r.uid, &evidence::app_reads)?;
     if !ledger.is_empty() {
         out.push_str("\n## 那段对话读过的原文（证据账；编号照样能引）\n");
-        out.push_str(&compact::ledger_text(c, &ledger)?);
+        out.push_str(&evidence::ledger_text(c, &ledger)?);
     }
     Ok(out)
 }
@@ -155,12 +154,12 @@ fn read_research(c: &Connection, r: &Ref) -> Result<String, String> {
         let mut st = c.prepare("SELECT id, text FROM passages WHERE material_id = ?1 ORDER BY seq").map_err(crate::common::err)?;
         let rows: Vec<(i64, String)> = st.query_map([id], |x| Ok((x.get(0)?, x.get(1)?))).map_err(crate::common::err)?.filter_map(Result::ok).collect();
         if !rows.is_empty() {
-            let body = rows.iter().map(|(p, t)| format!("[P{p}] {}", t.trim())).collect::<Vec<_>>().join("\n\n");
+            let body = rows.iter().map(|(p, t)| format!("[P{p}] {}", crate::kb::cite::defang(t.trim()))).collect::<Vec<_>>().join("\n\n");
             return Ok(format!("# 调查报告「{}」（种进了知识库，段前是编号）\n\n{body}", r.title));
         }
     }
     let doc = crate::report::store::version(c, &uid, None).map_err(|_| gone())?.doc;
-    Ok(format!("# 调查报告「{}」\n\n{}", r.title, crate::report::render::markdown_raw(&doc, false)))
+    Ok(format!("# 调查报告「{}」\n\n{}", r.title, crate::kb::cite::defang(&crate::report::render::markdown_raw(&doc, false))))
 }
 
 #[cfg(test)]

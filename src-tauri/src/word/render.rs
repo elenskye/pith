@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use docx_engine::cite::plan::{Render, RenderRequest, Rendered};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use crate::AppHandle;
+use tauri::Emitter;
 
 pub const EVENT: &str = "cite-render";
 const READY_WAIT: Duration = Duration::from_secs(40);

@@ -238,11 +238,27 @@ pub fn load(real: bool) -> Catalog {
 }
 
 /// 这次启动的引擎工具（第一次用到时读）。读成了一直用它；没读成的过 [`RETRY`] 再读一次
+static CATALOG: Mutex<Option<(Arc<Catalog>, Instant)>> = Mutex::new(None);
+
+/// 测试里改用装好的 `engine`（真实验收的驱动，和 App 读同一份清单、真的调）：设了以后清掉读过的
+#[cfg(test)]
+static INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub fn use_installed() {
+    INSTALLED.store(true, std::sync::atomic::Ordering::SeqCst);
+    *CATALOG.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 pub fn catalog() -> Arc<Catalog> {
-    static CATALOG: Mutex<Option<(Arc<Catalog>, Instant)>> = Mutex::new(None);
-    // 测试里不看装没装：用编进来的几个引擎的清单（真要调的测试用 `installed_for_tests`）
+    // 测试里不看装没装：用编进来的几个引擎的清单（真要调的测试用 `installed_for_tests`、`use_installed`）
     #[cfg(test)]
-    let make = || Catalog::from_manifest(None, &built_in_manifest(), true).expect("编进来的清单");
+    let make = || {
+        if INSTALLED.load(std::sync::atomic::Ordering::SeqCst) {
+            return installed_for_tests(crate::agent::use_real_model()).unwrap_or_else(|| Catalog::unavailable("设了 PITH_SKIP_ENGINE_TESTS"));
+        }
+        Catalog::from_manifest(None, &built_in_manifest(), true).expect("编进来的清单")
+    };
     #[cfg(not(test))]
     let make = || load(crate::agent::use_real_model());
     let mut slot = CATALOG.lock().unwrap_or_else(|e| e.into_inner());
@@ -510,13 +526,13 @@ pub fn resolve(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scope:
     }
 }
 
-/// 交给 `engine` 的账本：正式版共用的那份，开发版不记，`cargo test` 在数据目录里（`pdf::ledger`）
+/// 交给 `engine` 的账本：正式版共用的那份，开发版不记，`cargo test` 在数据目录里（`net::ledger`）
 pub fn ledger_of(data_dir: &std::path::Path, real: bool) -> Option<String> {
     use engine_pdf::mathpix::spend::Ledger;
     if !real {
         return Some("off".into());
     }
-    match crate::pdf::ledger(data_dir) {
+    match crate::net::ledger(data_dir) {
         Ledger::Shared => None,
         Ledger::Off => Some("off".into()),
         Ledger::At(dir) => Some(dir.to_string_lossy().into_owned()),

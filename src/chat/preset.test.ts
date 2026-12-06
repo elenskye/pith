@@ -7,6 +7,8 @@ import { defaultRolePreset, homePick, homePreset, homeRole, presetShown, type Ho
 test("in a conversation the effective preset shows; a dot only when this conversation overrides", () => {
   assert.deepEqual(presetShown({ override: null, role: "daily", effective: "daily" }), { value: "daily", overridden: false });
   assert.deepEqual(presetShown({ override: "kimi", role: "daily", effective: "kimi" }), { value: "kimi", overridden: true });
+  // 换过的预设删了：后端跟回角色，不出小点
+  assert.deepEqual(presetShown({ override: "gone", role: "daily", effective: "daily" }), { value: "daily", overridden: false });
   // 角色的预设改了：没换过的对话跟着变（后端交回的 effective 就是新的）
   assert.deepEqual(presetShown({ override: null, role: "qwen", effective: "qwen" }), { value: "qwen", overridden: false });
 });

@@ -39,7 +39,7 @@ impl Image {
 
 /// 存一张（同样的内容只存一份），交回带数据的 Image
 pub fn save(dir: &Path, bytes: Vec<u8>, media_type: &str, label: &str) -> Result<Image, String> {
-    let sha = hex(&Sha256::digest(&bytes));
+    let sha = zotero_import::util::hex(&Sha256::digest(&bytes));
     let path = file(dir, &sha, media_type);
     if !path.exists() {
         std::fs::create_dir_all(dir).map_err(|e| format!("存不了页图：{e}"))?;
@@ -84,10 +84,6 @@ pub(crate) fn sweep_older(c: &rusqlite::Connection, dir: &Path, age: std::time::
 fn file(dir: &Path, sha: &str, media_type: &str) -> PathBuf {
     let ext = if media_type == "image/png" { "png" } else { "jpg" };
     dir.join(format!("{sha}.{ext}"))
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// 拼对话时：把存下的图读回来；读不到的去掉，在结果后面说一声

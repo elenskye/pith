@@ -64,8 +64,7 @@ export function LockDialog({ hasMarks, onSave, onClose }: { hasMarks: boolean; o
             <span>带标注</span>
           </label>
         )}
-        {/* 忘了密码就打不开：规则 0 的例外（找不回的事），留五个字 */}
-        <p className="rd-form-note">{mismatch ? "不一样" : "Pith 不记密码"}</p>
+        {mismatch && <p className="rd-form-note">不一样</p>}
       </div>
       <footer className="pith-dialog-acts">
         <span className="flex-1" />

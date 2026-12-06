@@ -171,7 +171,7 @@ export function PickerApp() {
   if (!session) {
     return (
       <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-        {error ?? <LoaderCircle size={16} className="animate-spin" />}
+        {error ?? <LoaderCircle size={16} className="st-spin" />}
       </div>
     );
   }
@@ -190,11 +190,11 @@ export function PickerApp() {
           placeholder="搜索"
           className="selectable min-w-0 flex-1 bg-transparent py-1 text-sm outline-none placeholder:text-muted-foreground"
         />
-        {searching && <LoaderCircle size={14} className="shrink-0 animate-spin text-muted-foreground" />}
+        {searching && <LoaderCircle size={14} className="shrink-0 st-spin text-muted-foreground" />}
       </div>
 
       <div ref={list} className="min-h-0 flex-1 overflow-y-auto py-1">
-        {results.length === 0 && !searching && <p className="px-4 py-6 text-center text-xs text-muted-foreground">{q ? "没有" : "空"}</p>}
+        {results.length === 0 && !searching && <p className="empty-note px-4 py-6 text-center">没有</p>}
         {!q && results.length > 0 && <p className="px-3 pt-1 pb-0.5 text-[11px] text-muted-foreground">最近</p>}
         {results.map((r, i) => (
           <button

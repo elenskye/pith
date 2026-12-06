@@ -68,10 +68,10 @@ pub struct Responses {
 pub fn error_message(status: u16, code: &str, message: &str) -> String {
     let detail = meter::detail(message);
     match (status, code) {
-        (401, _) => "OpenAI 的 API 密钥不对或已失效。到「设置 › 密钥与费用」重新填写。".into(),
+        (401, _) => "OpenAI 的 API 密钥不对或已失效。到「设置 › API 接口」重新填写。".into(),
         (429, "insufficient_quota") => "OpenAI 账户余额不足或超过了用量上限。充值后点「继续」。".into(),
         (403, _) => format!("这个 OpenAI 密钥没有权限调用这个模型{detail}。"),
-        (404, _) => format!("OpenAI 找不到这个模型或接口{detail}。到「设置 › 概念研究」检查模型名。"),
+        (404, _) => format!("OpenAI 找不到这个模型或接口{detail}。到「设置 › 模型预设」核对接口里的名字。"),
         (400 | 422, _) => format!("OpenAI 不接受这次请求{detail}。"),
         (429, _) => "OpenAI 说调用太频繁，被限流了。等一会儿再点「继续」。".into(),
         (s, _) if s >= 500 => format!("OpenAI 的服务出错（{s}）。等一会儿再点「继续」。"),

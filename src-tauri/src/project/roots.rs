@@ -43,9 +43,31 @@ pub fn normalize(raw: &str, home: &Path) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-/// 已经在的路径换成真身（比的时候两边一样规范；不在的原样）
-fn real(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+/// 解开符号链接的路径（比的时候两边一样规范）：还不存在的部分照原样接在最近一层存在的后面（macOS 的 /var 是 /private/var）
+pub(crate) fn real(p: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut cur = p.to_path_buf();
+    loop {
+        if let Ok(r) = cur.canonicalize() {
+            return rest.iter().rev().fold(r, |acc: PathBuf, x| acc.join(x));
+        }
+        match (cur.file_name().map(|n| n.to_os_string()), cur.parent()) {
+            (Some(n), Some(parent)) => {
+                rest.push(n);
+                cur = parent.to_path_buf();
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
+/// [`off_limits`] 里 Zotero 那一处的名字
+pub const ZOTERO: &str = "Zotero 的文献库";
+
+/// 谁都不能碰的地方（规则 4；项目的文件夹、沙箱、入库都从这一份取）：Zotero、正式版和开发版的数据目录（名字, 真身）。
+/// 现在用的数据目录各处另算（开发版的项目默认就建在它下面的 `Studio/`）
+pub fn off_limits(home: &Path) -> Vec<(&'static str, PathBuf)> {
+    vec![(ZOTERO, real(&home.join("Zotero"))), ("Pith 的数据目录", real(&home.join("Pith"))), ("Pith 开发版的数据目录", real(&home.join("Pith Dev")))]
 }
 
 /// `path` 在 `folder` 里面（或就是它）：按路径的每一段比
@@ -71,7 +93,7 @@ impl Fence {
         let data = real(data);
         Fence {
             studio: data.join("Studio"),
-            off_limits: vec![("Zotero 的文献库", real(&home.join("Zotero"))), ("Pith 的数据目录", real(&home.join("Pith"))), ("Pith 开发版的数据目录", real(&home.join("Pith Dev")))],
+            off_limits: off_limits(&home),
             home,
             data,
         }

@@ -763,6 +763,7 @@ pub fn apply(live: &mut Connection, attachments: &Path, p: Prepared, safety_back
     })
 }
 
+pub mod commands;
 pub mod stores;
 
 #[cfg(test)]

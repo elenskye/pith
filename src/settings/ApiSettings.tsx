@@ -22,13 +22,12 @@ export function useModelStatus() {
   return { status, put };
 }
 
-/** 发一个改设置的命令：成了换掉状态、说一声；没成把原因说出来 */
+/** 发一个改设置的命令：成了换掉状态；没成把原因说出来 */
 export function useSet(onStatus: (s: ModelStatus) => void) {
   const { notify } = useUi();
-  return async (f: () => Promise<ModelStatus>, ok?: string): Promise<boolean> => {
+  return async (f: () => Promise<ModelStatus>): Promise<boolean> => {
     try {
       onStatus(await f());
-      if (ok) notify(ok);
       return true;
     } catch (e) {
       notify(String(e), "error");
@@ -44,7 +43,7 @@ export function ApiSettings() {
   if (!s) return null;
   return (
     <div className="mdl">
-      {s.mock && <p className="mdl-mock">模拟</p>}
+      {s.mock && <p className="mock-tag">模拟</p>}
       <p className="set-h3">模型</p>
       {s.providers.map((p) => (
         <ProviderBlock key={p.id} s={s} p={p} onStatus={put} />

@@ -1,7 +1,7 @@
 // 界面通用部件（不引入组件库）：弹窗（确认 / 输入 / 选集合）、右键菜单、提示条、就地编辑的文本、执行修改并刷新。
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, X } from "lucide-react";
+import { X } from "lucide-react";
 import { api, type Check, type CollectionNode } from "@/shared/ipc";
 import { Menu } from "@/shared/controls";
 
@@ -156,12 +156,10 @@ export function Modal({ title, children, onClose, width = "w-96" }: { title: str
   );
 }
 
-function Buttons({ onCancel, onOk, ok, danger, disabled }: { onCancel: () => void; onOk: () => void; ok: string; danger?: boolean; disabled?: boolean }) {
+/** 只放动作按钮：退出走 ×、Esc、点外面 */
+function Buttons({ onOk, ok, danger, disabled }: { onOk: () => void; ok: string; danger?: boolean; disabled?: boolean }) {
   return (
     <div className="pith-dialog-acts">
-      <button onClick={onCancel} className="pith-button pith-button--quiet">
-        算了
-      </button>
       <button onClick={onOk} disabled={disabled} className={`pith-button pith-sweep ${danger ? "pith-button--danger" : ""}`}>
         {ok}
       </button>
@@ -173,7 +171,7 @@ function ConfirmDialog({ o, onDone }: { o: ConfirmOpts; onDone: (v: boolean) => 
   return (
     <Modal title={o.title} onClose={() => onDone(false)}>
       {o.message && <div className="pith-dialog-msg">{o.message}</div>}
-      <Buttons onCancel={() => onDone(false)} onOk={() => onDone(true)} ok={o.confirm ?? "确定"} danger={o.danger} />
+      <Buttons onOk={() => onDone(true)} ok={o.confirm ?? "确定"} danger={o.danger} />
     </Modal>
   );
 }
@@ -192,7 +190,7 @@ function PromptDialog({ o, onDone }: { o: PromptOpts; onDone: (v: string | null)
         onKeyDown={(e) => e.key === "Enter" && !(e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) && ok()}
         className="selectable pith-field mt-2"
       />
-      <Buttons onCancel={() => onDone(null)} onOk={ok} ok={o.confirm ?? "确定"} disabled={!v.trim()} />
+      <Buttons onOk={ok} ok={o.confirm ?? "确定"} disabled={!v.trim()} />
     </Modal>
   );
 }
@@ -211,7 +209,7 @@ function PickCollectionDialog({ o, onDone }: { o: PickOpts; onDone: (v: number |
         {cols.data && cols.data.length === 0 && !o.allowRoot && <p className="pith-dialog-msg">还没有集合</p>}
         {cols.data && <CollectionTree nodes={cols.data} exclude={o.exclude} chosen={chosen} onChoose={setChosen} />}
       </div>
-      <Buttons onCancel={() => onDone(null)} onOk={() => chosen !== null && onDone(chosen)} ok={o.confirm ?? "确定"} disabled={chosen === null} />
+      <Buttons onOk={() => chosen !== null && onDone(chosen)} ok={o.confirm ?? "确定"} disabled={chosen === null} />
     </Modal>
   );
 }
@@ -506,8 +504,4 @@ export function EditableText({
     className: `selectable pith-inline is-editing ${multiline ? "is-multi" : ""} ${className}`,
   };
   return <textarea rows={multiline ? Math.min(12, Math.max(3, draft.split("\n").length + 1)) : 1} {...common} />;
-}
-
-export function Chevron({ open }: { open: boolean }) {
-  return <ChevronRight size={12} className={open ? "rotate-90" : ""} />;
 }

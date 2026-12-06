@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileText, Inbox, MessageCircle } from "lucide-react";
+import { FileText, Inbox, MessageCircle, Plus, X } from "lucide-react";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { api, type ChatCommand, type ChatRef, type ChatSummary, type Project, type ReportRow, type SkillId } from "@/shared/ipc";
 import { Agent, Avatar, Mark } from "@/shared/marks";
@@ -89,6 +89,9 @@ export function Composer({
   const skillFiles = useQuery({ queryKey: ["chatSkills", project?.uid ?? null], queryFn: () => api.chatSkills(project?.uid ?? null), enabled: allowSkill });
   const files = allowSkill ? (skillFiles.data ?? []).filter((f) => f.name !== SURVEY && !COMMANDS.some((c) => c.id === f.name)) : [];
   const fileOf = (name: string | null) => files.find((f) => f.name === name);
+  // 「调查」插件关着时 chat_skills 不交回它的技能：/research 跟着不列、贴进来的也不认
+  const surveyOn = !skillFiles.data || skillFiles.data.some((f) => f.name === SURVEY);
+  const heads = surveyOn ? HEADS : HEADS.filter((h) => h.key !== SURVEY);
   const [role, setRole] = useState<string | null>(null);
   // @ 点名的以前的对话、调查报告（2.0.0 第 11 期）；atFrom：@ 单子开着时，从字段的第几个字起是筛的字
   const [refs, setRefs] = useState<ChatRef[]>([]);
@@ -163,7 +166,7 @@ export function Composer({
     return () => window.removeEventListener("mousedown", off);
   }, [menu]);
 
-  const fixed = HEADS.length + files.length + commands.length;
+  const fixed = heads.length + files.length + commands.length;
   const options = menu === "/" ? fixed + promptList.length + (canSave ? 1 : 0) : menu === "@" ? roleOpts.length + pastOpts.length : menu === "#" ? (kbList.data?.length ?? 0) : 0;
   const pick = (i: number) => {
     if (menu === "/" && i >= fixed + promptList.length) {
@@ -175,15 +178,15 @@ export function Composer({
       // 接在已经打的字后面（不盖掉）
       const body = promptList[i - fixed].body;
       setText((t) => (t.trim() ? `${t.replace(/\s+$/, "")}\n${body}` : body));
-    } else if (menu === "/" && i >= HEADS.length + files.length) {
-      setCommand(commands[i - HEADS.length - files.length].id);
+    } else if (menu === "/" && i >= heads.length + files.length) {
+      setCommand(commands[i - heads.length - files.length].id);
       setSkill(null);
-    } else if (menu === "/" && i >= HEADS.length) {
-      setCommand(files[i - HEADS.length].name);
+    } else if (menu === "/" && i >= heads.length) {
+      setCommand(files[i - heads.length].name);
       setSkill(null);
     } else if (menu === "/") {
-      setSkill(HEADS[i].skill);
-      setCommand(HEADS[i].command);
+      setSkill(heads[i].skill);
+      setCommand(heads[i].command);
     }
     else if (menu === "@") {
       // 筛的字不留在字段里
@@ -209,7 +212,7 @@ export function Composer({
     const was = { text, skill, role, command, refs };
     // 贴进来的「/research 问题」：当成选了 /research
     let cmd = command;
-    const typed = !skill && !command && allowSkill ? /^\/research(\s+|$)/.exec(t) : null;
+    const typed = !skill && !command && allowSkill && surveyOn ? /^\/research(\s+|$)/.exec(t) : null;
     if (typed) {
       cmd = SURVEY;
       t = t.slice(typed[0].length).trim();
@@ -296,7 +299,7 @@ export function Composer({
                 {project.name}
                 {onLeaveProject && (
                   <button className="chip-x" onClick={onLeaveProject} aria-label="去掉">
-                    ×
+                    <X size={11} strokeWidth={2} />
                   </button>
                 )}
               </span>
@@ -305,7 +308,7 @@ export function Composer({
               <span className="pith-chip is-skill">
                 {(HEADS.find((h) => h.command === command) ?? COMMANDS.find((c) => c.id === command))?.cmd ?? `/${command}`}
                 <button className="chip-x" onClick={() => setCommand(null)} aria-label="去掉">
-                  ×
+                  <X size={11} strokeWidth={2} />
                 </button>
               </span>
             )}
@@ -313,7 +316,7 @@ export function Composer({
               <span className="pith-chip is-skill">
                 {SKILLS.find((s) => s.id === skill)?.cmd}
                 <button className="chip-x" onClick={() => setSkill(null)} aria-label="去掉">
-                  ×
+                  <X size={11} strokeWidth={2} />
                 </button>
               </span>
             )}
@@ -321,7 +324,7 @@ export function Composer({
               <span className="pith-chip is-role">
                 @{roleObj.name}
                 <button className="chip-x" onClick={() => pickRole(null)} aria-label="去掉">
-                  ×
+                  <X size={11} strokeWidth={2} />
                 </button>
               </span>
             )}
@@ -330,7 +333,7 @@ export function Composer({
                 <RefMark kind={r.kind} />
                 <span className="ref-t">{r.title}</span>
                 <button className="chip-x" onClick={() => setRefs((x) => x.filter((y) => y.uid !== r.uid))} aria-label="去掉">
-                  ×
+                  <X size={11} strokeWidth={2} />
                 </button>
               </span>
             ))}
@@ -340,7 +343,7 @@ export function Composer({
                 <span key={k.uid} className="pith-chip">
                   # {k.name}
                   <button className="chip-x" onClick={() => setKbs((x) => x.filter((u) => u !== k.uid))} aria-label="去掉">
-                    ×
+                    <X size={11} strokeWidth={2} />
                   </button>
                 </span>
               ))}
@@ -398,24 +401,24 @@ export function Composer({
             {show === "/" && (
               <>
                 <p>技能</p>
-                {HEADS.map((s, i) => (
+                {heads.map((s, i) => (
                   <button key={s.key} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
                     <span className="k">{s.cmd}</span>
                     {s.name}
                   </button>
                 ))}
                 {files.map((f, j) => {
-                  const i = HEADS.length + j;
+                  const i = heads.length + j;
                   return (
-                    <button key={f.name} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)} title={f.description}>
+                    <button key={f.name} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
                       <span className="k is-file">/{f.name}</span>
-                      <span className="t">{f.title !== f.name ? f.title : f.description}</span>
+                      {f.title && f.title !== f.name && <span className="t">{f.title}</span>}
                     </button>
                   );
                 })}
                 {commands.length > 0 && <p>命令</p>}
                 {commands.map((c, j) => {
-                  const i = HEADS.length + files.length + j;
+                  const i = heads.length + files.length + j;
                   return (
                     <button key={c.id} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
                       <span className="k">{c.cmd}</span>
@@ -434,7 +437,9 @@ export function Composer({
                 })}
                 {canSave && (
                   <button className={fixed + promptList.length === active ? "is-active" : ""} onMouseEnter={() => setActive(fixed + promptList.length)} onClick={() => pick(fixed + promptList.length)}>
-                    <span className="k">＋</span>
+                    <span className="k">
+                      <Plus size={12} strokeWidth={2} />
+                    </span>
                     存成提示词
                   </button>
                 )}
@@ -467,7 +472,7 @@ export function Composer({
             {show === "#" && (
               <>
                 <p>知识库</p>
-                {kbList.data?.length === 0 && <p style={{ border: 0 }}>没有</p>}
+                {kbList.data?.length === 0 && <p className="empty-note">没有</p>}
                 {kbList.data?.map((k, i) => (
                   <button key={k.uid} className={`${kbs.includes(k.uid) ? "is-on" : ""} ${i === active ? "is-active" : ""}`} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
                     <span className="ck" />

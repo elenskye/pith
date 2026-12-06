@@ -41,7 +41,6 @@ pub enum Writes {
     Research,
     Chat,
     Project,
-    Settings,
 }
 
 /// 怎么撤
@@ -92,6 +91,11 @@ pub fn managed(t: &super::tools::Tool) -> bool {
     t.writes.is_some_and(|w| w != Writes::Project)
 }
 
+/// 只有一步归权限管的工具：`report_write` 报告照写，种进知识库那一步照档（[`plant_report`]）。Never 也留给模型
+pub fn partial(name: &str) -> bool {
+    name == "report_write"
+}
+
 /// 几个字的中文名（权限表、改库卡用）
 pub fn label(name: &str) -> &'static str {
     match name {
@@ -102,6 +106,7 @@ pub fn label(name: &str) -> &'static str {
         "library_trash" => "移进回收站",
         "library_complete" => "补全条目",
         "kb_add" => "种进知识库",
+        "report_write" => "报告进知识库",
         "kb_place" => "放进另一个库",
         "kb_stage" => "改生长阶段",
         "concept_start" => "开概念研究",
@@ -138,7 +143,8 @@ pub struct ChangeItem {
     pub op: Value,
 }
 
-/// 花钱：照 agent-engine 的门槛——一次预计超过 $0.5、算不出要花多少、或会超过这个月的上限，先问站主
+/// 花钱（和 agent-engine「花钱的规矩」一样）：一次预计超过 $0.5、算不出要花多少，或这一类活最近 24 小时已花的加上这一次超过 $5，
+/// 先问站主；另外会超过这个月的上限也问（Pith 自己的月上限）。门槛只在这里
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Spend {
@@ -147,21 +153,46 @@ pub struct Spend {
     /// 会超过这个月的上限
     #[serde(default)]
     pub over_budget: bool,
+    /// 这一类活最近 24 小时已花的（Pith 的账里按用途取，`Ledger::day_total`）
+    #[serde(default)]
+    pub day_usd: f64,
     /// 花在哪（几个字）
     pub what: String,
 }
 
-/// 一次超过这么多先问（agent-engine「花钱的规矩」）
+/// 一次超过这么多先问
 pub const SPEND_ASK_USD: f64 = 0.5;
+/// 24 小时合计超过这么多先问
+pub const SPEND_DAY_USD: f64 = 5.0;
 
 impl Spend {
     pub fn asks(&self) -> bool {
-        self.over_budget || self.usd.is_none_or(|u| u > SPEND_ASK_USD)
+        self.over_budget || self.usd.is_none_or(|u| u > SPEND_ASK_USD || self.day_usd + u > SPEND_DAY_USD)
+    }
+
+    /// 确认时拿到的新报价（`self`）要不要重新问：卡上那份不用问、新的要问，新的会超月上限而卡上那份不会，
+    /// 或比卡上的贵出 $0.5（算不出也算）
+    pub fn changed_from(&self, card: &Spend) -> bool {
+        let dearer = match (self.usd, card.usd) {
+            (Some(n), Some(o)) => n > o + SPEND_ASK_USD,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        dearer || (self.asks() && !card.asks()) || (self.over_budget && !card.over_budget)
     }
 
     fn card(&self, title: &str) -> AskCard {
         let how = match self.usd {
-            Some(u) => format!("最多约 ${u:.2}{}", if self.over_budget { "，会超过这个月的上限" } else { "" }),
+            Some(u) => {
+                let mut s = format!("最多约 ${u:.2}");
+                if self.day_usd + u > SPEND_DAY_USD {
+                    s.push_str(&format!("，24 小时内已花 ${:.2}", self.day_usd));
+                }
+                if self.over_budget {
+                    s.push_str("，会超过这个月的上限");
+                }
+                s
+            }
             None => "算不出要花多少".into(),
         };
         AskCard::spend("花钱", &format!("{title}：{}", self.what), &how)
@@ -256,6 +287,37 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
     }
 }
 
+/// 报告写好以后种进知识库（第一次）或换正文（之后每一版）：照 `report_write` 的档。Never 不种、报告照写；Ask 出改库卡；
+/// Auto 直接种，回答里留一行，撤销 = 移出知识库（报告不删）。种不成不算报告没写成
+pub fn plant_report(ctx: &Ctx, toolbox: &Toolbox, saved: &crate::report::Saved) -> ToolOut {
+    let step = Step::new("write", format!("写了报告「{}」第 {} 版", short(&saved.card.title, 20), saved.card.version));
+    let said = &saved.said;
+    let level = toolbox.level("report_write").unwrap_or(default_level(Undo::Kb));
+    if level == Level::Never {
+        return ToolOut::ok(format!("{said}\n站主设了报告不进知识库，没种。"), step);
+    }
+    let plan = match ctx.env.change_plan("report_write", &serde_json::json!({ "report": saved.card.uid })) {
+        Ok(p) if !p.items.is_empty() => p,
+        Ok(_) => return ToolOut::ok(said.clone(), step),
+        Err(e) => return ToolOut::ok(format!("{said}\n没种进知识库：{e}"), step),
+    };
+    match level {
+        Level::Ask => {
+            let mut r = ToolOut::ok(super::ask::PLACEHOLDER, step);
+            r.ask = Some(plan.card());
+            r
+        }
+        _ => match execute(ctx, &plan, &[]) {
+            Ok(a) => {
+                let mut r = ToolOut::ok(format!("{said}\n{}（站主看得到这一行，能撤销。）", a.said), step);
+                r.change = Some(a.row);
+                r
+            }
+            Err(e) => ToolOut::ok(format!("{said}\n没种进知识库：{e}"), step),
+        },
+    }
+}
+
 /// 照计划做（`checked` 空 = 全部）：先过花钱的门槛（和档无关，Auto 也要过），再交给 `Env::change_apply`。
 /// 真改库只有这一处
 pub fn execute(ctx: &Ctx, plan: &Plan, checked: &[String]) -> Result<Applied, String> {
@@ -272,7 +334,8 @@ pub fn settle(ctx: &Ctx, card: &AskCard, a: &Answer) -> (String, bool, Option<Ro
     let plan = Plan::of_card(card);
     let checked: Vec<String> = if a.skipped { Vec::new() } else { plan.items.iter().filter(|i| a.checked.contains(&i.id)).map(|i| i.id.clone()).collect() };
     if checked.is_empty() {
-        return ("站主没要这张改库卡上的改动，库没改。别换个法子再改，要改先问清楚他要什么。".into(), false, None);
+        let text = if plan.tool == "report_write" { "报告写好了；站主没让它进知识库，没种。" } else { "站主没要这张改库卡上的改动，库没改。别换个法子再改，要改先问清楚他要什么。" };
+        return (text.into(), false, None);
     }
     match execute(ctx, &plan, &checked) {
         Ok(applied) => {

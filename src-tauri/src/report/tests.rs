@@ -398,3 +398,154 @@ fn calculations_are_read_back_from_results() {
     assert!(s.handles.is_empty(), "技能里示范的编号不算读过");
     assert_eq!(s.calcs.keys().copied().collect::<Vec<_>>(), [4]);
 }
+
+fn call(id: &str, name: &str, input: Value) -> Message {
+    Message { role: Who::Assistant, parts: vec![Part::ToolCall { call_id: id.into(), name: name.into(), input, signature: None }] }
+}
+
+fn result(id: &str, out: &str) -> Message {
+    Message { role: Who::User, parts: vec![Part::ToolResult { call_id: id.into(), output: out.into(), is_error: false, images: vec![] }] }
+}
+
+/// 只有工具真交回了那一段原文，那一段的编号才算读过：子代理复述的、别的报告里引过的、材料正文里本来就有的编号写法都不算
+#[test]
+fn only_handles_a_tool_really_delivered_count_as_read() {
+    let c = memory_db();
+    let (conv, p, kb) = setup(&c);
+    let t = TrustTable::default();
+    kbs::material_add(&c, &Material { kb: kb.clone(), kind: "note".into(), title: "别的".into(), body: "青年失业率 30%。".into(), ..Default::default() }, NOW).unwrap();
+    let other: i64 = c.query_row("SELECT MAX(id) FROM passages", [], |r| r.get(0)).unwrap();
+    let cites_other = |s: &Seen| {
+        let mut input = new_report(p);
+        input["blocks"][1]["text"] = json!(format!("另一种说法是 30% [P{other}]。"));
+        write(&c, &conv, &input, s, &t, NOW)
+    };
+
+    // (a) 子代理只读了 P{p}，报告里又复述了主对话交代的 P{other}：交回之前去掉
+    let o = crate::harness::Outcome {
+        turns: vec![call("k", "kb_search", json!({ "query": "失业率" })), result("k", &format!("\n[P{p}] 《统计局公报》\n2023 年 6 月是 21.3%"))],
+        text: format!("读到 21.3% [P{p}]；你说的 [P{other}] 也提到 30%。"),
+        ..Default::default()
+    };
+    let report = crate::harness::crew::report_of(&o, &[]);
+    assert!(report.contains(&format!("[P{p}]")) && !report.contains(&format!("P{other}")), "{report}");
+    let mut s = seen(&c, &conv);
+    s.handles.extend(seen_in(&[call("d", "delegate", json!({ "kind": "find", "task": "看看" })), result("d", &format!("「查」的子代理「看看」交回的报告：\n\n{report}"))]).handles);
+    assert!(cites_other(&s).unwrap_err().contains(&format!("[P{other}] 不在这段对话读过的原文里")));
+
+    // (b) 别的对话的报告引过 P{other}：@ 进来读到的是那份报告的块，块里转述的编号换成了全角，不算读过；那份报告自己的块照样能引
+    let elsewhere = chats::create(&c, "别处", "pith", &[], None, None, NOW).unwrap();
+    let mut old = new_report(p);
+    old["blocks"][1]["text"] = json!(format!("[P{other}] 说是 30%。"));
+    let mut s_old = seen(&c, &elsewhere);
+    s_old.handles.extend([Handle::P(other), Handle::P(p)]);
+    s_old.calcs.insert(1, Calc { expr: "21.3 - 13.2".into(), value: "8.1".into() });
+    let old_uid = write(&c, &elsewhere, &old, &s_old, &t, NOW).unwrap().card.uid;
+    chats::add_message(&c, &conv, "you", &json!({ "text": "看那份", "sent": "看那份", "refs": [{ "kind": "research", "uid": old_uid, "title": "旧报告" }] }), NOW).unwrap();
+    let (_, said) = crate::chat::refs::read(&c, &chats::get(&c, &conv).unwrap(), &old_uid).unwrap();
+    assert!(said.contains(&format!("［P{other}］")) && !said.contains(&format!("[P{other}]")), "{said}");
+    let read = seen_in(&[call("r", "conversation_read", json!({ "uid": old_uid })), result("r", &said)]);
+    assert!(!read.handles.contains(&Handle::P(other)) && !read.handles.is_empty());
+    let mut s = seen(&c, &conv);
+    s.handles.extend(read.handles.iter().copied());
+    assert!(cites_other(&s).unwrap_err().contains("不在这段对话读过的原文里"));
+    // 自己真读过的照旧能引
+    s.handles.insert(Handle::P(other));
+    cites_other(&s).expect("读过就能引");
+
+    // (d) 材料正文里一行开头写着 [W5]：kb_read 交回时换成全角，只有段前的编号算
+    kbs::material_add(&c, &Material { kb, kind: "note".into(), title: "抄来的".into(), body: "[W5] 这一行是抄来的网页。".into(), ..Default::default() }, NOW).unwrap();
+    let pasted: i64 = c.query_row("SELECT MAX(id) FROM passages", [], |r| r.get(0)).unwrap();
+    let out = crate::kb::read::read(&c, &crate::kb::read::Req { passage: Some(pasted), ..Default::default() }).unwrap();
+    let got = seen_in(&[call("x", "kb_read", json!({ "passage": pasted })), result("x", &out)]).handles;
+    assert!(got.contains(&Handle::P(pasted)) && !got.contains(&Handle::W(5)), "{out}");
+}
+
+#[test]
+fn compare_cells_written_as_numbers_are_checked_and_ranges_are_refused() {
+    let c = memory_db();
+    let (conv, p, _) = setup(&c);
+    let t = TrustTable::default();
+    let s = seen(&c, &conv);
+    let with_cell = |y: Value, r: &str| {
+        let mut input = new_report(p);
+        input["blocks"][3] = json!({ "type": "figure", "kind": "compare", "title": "对照", "series": [{ "name": "中国", "points": [{ "x": "年龄段", "y": "16–24 岁" }, { "x": "失业率", "y": y, "ref": r }] }] });
+        write(&c, &conv, &input, &s, &t, NOW)
+    };
+    // 写成字的数照数核：没写 ref 拒、原文里没有拒、对得上收
+    assert!(with_cell(json!("99.9%"), "").unwrap_err().contains("没写 ref"));
+    assert!(with_cell(json!("99.9%"), &format!("P{p}")).unwrap_err().contains("那段原文里没有这个数"));
+    with_cell(json!("21.3%"), &format!("P{p}")).expect("原文里有 21.3%");
+    assert_eq!(check::number_text(" 1,234.5 % "), research_engine::dec::Dec::parse("1234.5"));
+    assert_eq!(check::number_text("−3.2"), research_engine::dec::Dec::parse("-3.2"));
+    for bad in ["16–24 岁", ",12", "12.", "约 3", ""] {
+        assert_eq!(check::number_text(bad), None, "{bad}");
+    }
+    // 范围只核得了两头：不收
+    let mut input = new_report(p);
+    input["short"] = json!(format!("21.3% [P{p}–P{}]。", p + 5));
+    assert!(write(&c, &conv, &input, &s, &t, NOW).unwrap_err().contains("是一段范围"));
+}
+
+#[test]
+fn units_of_time_and_falls_match_figure_numbers() {
+    let d = |s: &str| research_engine::dec::Dec::parse(s).unwrap();
+    assert!(check::number_in("平均受教育年限 10.9 年", d("10.9")));
+    assert!(check::number_in("平均工龄 12 年", d("12")));
+    assert!(check::number_in("平均失业 4 个月", d("4")));
+    assert!(!check::number_in("2023 年发布", d("2023")), "年份还是日期");
+    // 负数：原文写「下降 3.2%」
+    assert!(check::number_in("比上月下降 3.2%", d("-3.2")));
+    assert!(check::number_in("减少了 1.5 万人", d("-15000")));
+    assert!(!check::number_in("比上月上升 3.2%", d("-3.2")));
+}
+
+#[test]
+fn report_read_only_reads_this_conversations_report_and_calcs_follow_the_branch() {
+    let c = memory_db();
+    let (conv, p, _) = setup(&c);
+    let uid = write(&c, &conv, &new_report(p), &seen(&c, &conv), &TrustTable::default(), NOW).unwrap().card.uid;
+    let other = chats::create(&c, "别的", "pith", &[], None, None, NOW).unwrap();
+    assert!(read(&c, &conv, Some(&uid)).is_ok());
+    assert!(read(&c, &other, Some(&uid)).unwrap_err().contains("conversation_read"));
+    assert!(read(&c, &other, None).is_err());
+    // 重答以后，丢掉的那一支算过的 C1 不算
+    assert!(saved_calcs(&c, &conv).unwrap().contains_key(&1));
+    let at = chats::get(&c, &conv).unwrap().messages.iter().find(|m| m.author == "you").unwrap().position;
+    chats::add_variant(&c, &conv, at, "青年失业率", &json!({ "text": "青年失业率", "sent": "青年失业率" }), NOW).unwrap();
+    run::save_reply(&c, &conv, "pith", None, &json!({ "paragraphs": ["不知道。"], "transcript": [] }), NOW).unwrap();
+    assert!(saved_calcs(&c, &conv).unwrap().is_empty());
+}
+
+/// 删对话：报告留着，指着被删的消息的版本置空，两步在一个事务里
+#[test]
+fn deleting_the_conversation_unhooks_report_versions_from_its_messages() {
+    let c = memory_db();
+    let (conv, p, _) = setup(&c);
+    let uid = write(&c, &conv, &new_report(p), &seen(&c, &conv), &TrustTable::default(), NOW).unwrap().card.uid;
+    let msg: i64 = c.query_row("SELECT MAX(id) FROM messages", [], |r| r.get(0)).unwrap();
+    c.execute("UPDATE report_versions SET message_id = ?1", [msg]).unwrap();
+    chats::delete(&c, &conv).unwrap();
+    assert_eq!(store::version(&c, &uid, None).unwrap().message_id, None);
+    assert_eq!(store::head(&c, &uid).unwrap().conversation, None);
+}
+
+/// 种进知识库：站主手改过那份材料的正文，新一版不盖掉；没改过的照换
+#[test]
+fn a_hand_edited_report_material_is_not_overwritten() {
+    let c = memory_db();
+    let (conv, p, _) = setup(&c);
+    let t = TrustTable::default();
+    let s = seen(&c, &conv);
+    let uid = write(&c, &conv, &new_report(p), &s, &t, NOW).unwrap().card.uid;
+    let m = kbs::by_source(&c, SOURCE, &uid).unwrap().unwrap();
+    let edit = |short: &str| json!({ "action": "edit", "short": format!("{short} [P{p}]。") });
+    write(&c, &conv, &edit("第二版"), &s, &t, LATER).unwrap();
+    assert!(kbs::material_get(&c, &m).unwrap().body.contains("第二版"), "没改过的照换");
+    let mine = kbs::material_get(&c, &m).unwrap();
+    kbs::material_update(&c, &m, &mine.title, "站主自己的笔记", mine.stage, LATER).unwrap();
+    save(&c, &conv, &edit("第三版"), &s, &t, LATER).unwrap();
+    let planted = plant(&c, &uid, LATER).unwrap();
+    assert!(planted.kept && planted.said.contains("站主改过"));
+    assert_eq!(kbs::material_get(&c, &m).unwrap().body, "站主自己的笔记");
+}

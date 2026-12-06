@@ -308,7 +308,8 @@ mod tests {
 
         assert_eq!(migrate(c, &lib.paths.backups, NOW).unwrap(), 1, "一个问题一份");
         assert!(names().iter().any(|n| !before.contains(n) && n.contains(crate::import::BEFORE_IMPORT)), "迁之前备份了：{:?}", names());
-        let rows = super::super::commands::list(c).unwrap();
+        // 合成库里本来有一份这段对话写的报告（不是迁来的）
+        let rows: Vec<_> = super::super::commands::list(c).unwrap().into_iter().filter(|r| r.legacy_run.is_some()).collect();
         assert_eq!(rows.len(), 1);
         let r = &rows[0];
         assert_eq!(r.legacy_run.as_deref(), Some(RUN2), "最新做完的那次");
@@ -370,8 +371,8 @@ mod tests {
         assert_eq!(migrate(c, &lib.paths.backups, NOW).unwrap(), 0);
         crate::metadata::put_setting(c, MARK, None).unwrap();
         assert_eq!(migrate(c, &lib.paths.backups, NOW).unwrap(), 0);
-        assert_eq!(count(c, "SELECT COUNT(*) FROM reports"), 1);
-        assert_eq!(count(c, "SELECT COUNT(*) FROM report_versions"), 2);
+        assert_eq!(count(c, "SELECT COUNT(*) FROM reports WHERE legacy_run IS NOT NULL"), 1);
+        assert_eq!(count(c, &format!("SELECT COUNT(*) FROM report_versions WHERE report = '{}'", r.uid)), 2);
         assert_eq!(count(c, "SELECT COUNT(*) FROM kb_materials"), materials);
         // 旧表原样留着
         assert_eq!(count(c, "SELECT COUNT(*) FROM research_runs"), 2);

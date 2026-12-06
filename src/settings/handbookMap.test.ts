@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Handbook, HandbookSkill } from "@/shared/ipc";
-import { RING, VIEW, groupSkills, layout, linked, orderRoles, ringPoints, skillKey } from "./handbookMap.ts";
+import { RING, VIEW, edgeTarget, groupSkills, layout, linked, orderRoles, ringPoints, skillKey, tidySkillName } from "./handbookMap.ts";
 
 const LOOP: Handbook["loop"] = [
   { id: "ask", name: "问", uses: [{ kind: "feature", id: "ask_card", label: "ASK 卡" }] },
@@ -14,8 +14,8 @@ const LOOP: Handbook["loop"] = [
   { id: "write", name: "写", uses: [{ kind: "role", id: "pith", label: "Picky" }, { kind: "role", id: "gone", label: "不在了" }] },
   { id: "keep", name: "留", uses: [{ kind: "feature", id: "kb", label: "知识库" }] },
 ];
-const role = (uid: string) => ({ uid, name: uid, avatar: null, preset: "daily", presetLabel: "Flash Max", prompt: "", builtin: true, tools: [] });
-const crew = (kind: Handbook["crew"][number]["kind"]) => ({ kind, name: kind, avatar: kind, slot: "查和搜", slotKey: "find" as const, preset: "ember", presetLabel: "Ember", tools: [], prompt: "" });
+const role = (uid: string) => ({ uid, name: uid, mark: uid.slice(0, 1), avatar: null, preset: "daily", presetLabel: "Flash Max", prompt: "", tools: [] });
+const crew = (kind: Handbook["crew"][number]["kind"]) => ({ kind, name: kind, avatar: kind, slot: "查和搜", preset: "ember", presetLabel: "Ember", tools: [], prompt: "" });
 const H = { roles: ["companion", "pith", "reviewer"].map(role), crew: (["find", "search", "read", "review", "work"] as const).map(crew), loop: LOOP };
 
 test("Picky comes first in the role row, the rest keep their order", () => {
@@ -51,6 +51,10 @@ test("lines go only to crew and roles that are on the diagram, once each", () =>
   const pairs = l.edges.map((e) => `${e.from}>${e.to}`);
   assert.deepEqual(pairs, ["loop:find>crew:find", "loop:find>crew:search", "loop:read>crew:read", "loop:review>crew:review", "loop:write>role:pith"]);
   assert.ok(l.edges.every((e) => e.d.startsWith("M")));
+  // 站卡里能点过去的和图上的细线是同一份：说明书里没有的角色、工具、功能不连
+  assert.equal(edgeTarget({ kind: "role", id: "gone", label: "" }, H), null);
+  assert.equal(edgeTarget({ kind: "tool", id: "pdf_read", label: "" }, H), null);
+  assert.equal(edgeTarget({ kind: "crew", id: "read", label: "" }, H), "crew:read");
 });
 
 test("picking a node lights it and whatever it is linked to", () => {
@@ -60,11 +64,13 @@ test("picking a node lights it and whatever it is linked to", () => {
   assert.equal(linked(edges, null).size, 0);
 });
 
-test("skills are grouped builtin, user, then one group per project; empty groups drop out", () => {
+test("skills are grouped builtin, user, then one group per project; empty groups drop out but yours stays", () => {
   const s = (name: string, origin: HandbookSkill["origin"], project?: string): HandbookSkill => ({ name, title: name, description: "", origin, project, editable: origin !== "builtin", body: "" });
   const g = groupSkills([s("p1", "project", "pj-a"), s("b1", "builtin"), s("u1", "user"), s("p2", "project", "pj-b"), s("p3", "project", "pj-a")]);
   assert.deepEqual(g.map((x) => x.key), ["builtin", "user", "project:pj-a", "project:pj-b"]);
   assert.deepEqual(g[2].skills.map((x) => x.name), ["p1", "p3"]);
   assert.deepEqual(groupSkills([s("u1", "user")]).map((x) => x.key), ["user"]);
+  assert.deepEqual(groupSkills([s("b1", "builtin"), s("p1", "project", "pj-a")]).map((x) => x.key), ["builtin", "user", "project:pj-a"]);
+  assert.equal(tidySkillName("Tidy notes_v2"), "tidy-notes-v2");
   assert.notEqual(skillKey(s("x", "user")), skillKey(s("x", "project", "pj-a")));
 });

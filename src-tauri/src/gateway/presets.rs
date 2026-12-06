@@ -94,17 +94,22 @@ pub struct Picks {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Slot {
-    /// 「读」子代理（2.0.0 第 13 期以前叫「子代理」；存的键照旧是 `subagent`，旧设置照读）
+    /// 「读」子代理：派去读整章、读很长的东西、写要深想的分析（强一档）。
+    /// 2.0.0 第 13 期以前叫「子代理」；存的键照旧是 `subagent`，旧设置照读
     Subagent,
-    /// 「查」「搜」子代理（2.0.0 第 13 期）：默认最便宜的那一档
+    /// 「查」「搜」子代理（2.0.0 第 13 期）：派去查知识库和文献库、上网搜，默认最便宜的那一档
     Find,
+    /// 联网搜索：主角色的模型所在的接口自带搜索就用它（挑那个接口上最便宜的预设来搜）；没有的（DeepSeek）用这个预设的搜索
     Web,
+    /// 导入文献库时读 PDF 第一页、认题名作者年份
     Import,
+    /// 概念研究：读整章、做概念卡和论证卡
     Concept,
+    /// Word 排版：从学校规范里提要求、出排版计划
     Format,
-    /// 「审」子代理：对着这一回的改动挑毛病，默认另一家
+    /// 「审」子代理：对着这一回的改动或草稿挑毛病，默认另一家
     Review,
-    /// 「工」子代理：改划给它的文件
+    /// 「工」子代理：编码时分头改划给它的文件
     Worker,
 }
 
@@ -121,20 +126,6 @@ impl Slot {
             Slot::Format => "Word 排版",
             Slot::Review => "审",
             Slot::Worker => "工",
-        }
-    }
-
-    /// 设置里那一行的说明
-    pub fn hint(self) -> &'static str {
-        match self {
-            Slot::Subagent => "派去读整章、读很长的东西、写要深想的分析的子代理（强一档）",
-            Slot::Find => "派去查知识库和文献库、上网搜的子代理（最便宜的一档就够）",
-            Slot::Web => "主角色的模型所在的接口自带搜索就用它（挑那个接口上最便宜的预设来搜）；没有的（DeepSeek）用这个预设的搜索",
-            Slot::Import => "导入文献库时读 PDF 第一页、认题名作者年份",
-            Slot::Concept => "读整章、做概念卡和论证卡",
-            Slot::Format => "从学校规范里提要求、出排版计划",
-            Slot::Review => "对着这一回的改动或草稿挑毛病；最好和主角色不是同一家",
-            Slot::Worker => "编码时分头改划给它的文件",
         }
     }
 }
@@ -177,14 +168,18 @@ pub const TERRA: &str = "terra";
 pub const HAIKU: &str = "haiku";
 /// 「导入文献库」那一格从旧默认「日常」改成「快读 · Haiku」做过了（一次；站主以后改回去不再动）
 const IMPORT_HAIKU_KEY: &str = "model.slots.import_haiku";
+/// 「读」那一格从旧默认「轻快 · Ember」改成「快读 · Haiku」做过了（同上）
+const SUBAGENT_HAIKU_KEY: &str = "model.slots.subagent_haiku";
 
-/// 默认：都用「日常 · Flash Max」，子代理和联网搜索用「轻快 · Ember」（站主 2026-12-01 定）；「审」用另一家的「英文 · Terra」（站主 2026-12-03 定）
+/// 默认：都用「日常 · Flash Max」，「查和搜」和联网搜索用「轻快 · Ember」（站主 2026-12-01 定）；「审」用另一家的「英文 · Terra」（站主 2026-12-03 定）
 pub fn recommended_slots() -> BTreeMap<Slot, String> {
     Slot::ALL
         .into_iter()
         .map(|s| {
             let id = match s {
-                Slot::Subagent | Slot::Find | Slot::Web => EMBER,
+                Slot::Find | Slot::Web => EMBER,
+                // 读整章、写分析比查资料强一档（站主 12-06 定）
+                Slot::Subagent => HAIKU,
                 Slot::Review => TERRA,
                 // 读 PDF 第一页认题录：「快读 · Haiku」（站主 12-06 定，`decisions/0070`）
                 Slot::Import => HAIKU,
@@ -214,27 +209,30 @@ pub fn on_startup(c: &Connection) {
             eprintln!("删不掉旧设置 {k}：{e}");
         }
     }
-    if let Err(e) = import_to_haiku(c) {
+    if let Err(e) = to_haiku_once(c, IMPORT_HAIKU_KEY, "import", DAILY) {
         eprintln!("「导入文献库」改不成快读：{e}");
+    }
+    if let Err(e) = to_haiku_once(c, SUBAGENT_HAIKU_KEY, "subagent", EMBER) {
+        eprintln!("「读」改不成快读：{e}");
     }
 }
 
-/// 「导入文献库」那一格还是旧默认「日常」的，改成「快读 · Haiku」一次（2.0.0 第 17 期，站主 12-06 定）。
-/// 做过记在设置里；站主以后改回去不再动。还没存过「用在哪」的（新装）读的时候直接是推荐的
-fn import_to_haiku(c: &Connection) -> Result<(), String> {
-    if get(c, IMPORT_HAIKU_KEY).is_some() {
+/// 一格还是旧默认（`from`）的，改成「快读 · Haiku」一次（「导入文献库」：第 17 期；「读」：第 18 期；站主 12-06 定）。
+/// 做过记在设置里（`done_key`）；站主以后改回去不再动。还没存过「用在哪」的（新装）读的时候直接是推荐的
+fn to_haiku_once(c: &Connection, done_key: &str, slot: &str, from: &str) -> Result<(), String> {
+    if get(c, done_key).is_some() {
         return Ok(());
     }
     let tx = crate::common::Tx::begin(c)?;
     if let Some(raw) = get(c, SLOTS_KEY) {
         let mut slots: BTreeMap<String, String> = serde_json::from_str(&raw).unwrap_or_default();
         let has_haiku = known_ids(c).iter().any(|id| id == HAIKU);
-        if has_haiku && slots.get("import").is_some_and(|v| v == DAILY) {
-            slots.insert("import".into(), HAIKU.into());
+        if has_haiku && slots.get(slot).is_some_and(|v| v == from) {
+            slots.insert(slot.into(), HAIKU.into());
             put(c, SLOTS_KEY, &slots)?;
         }
     }
-    crate::metadata::put_setting(c, IMPORT_HAIKU_KEY, Some("1"))?;
+    crate::metadata::put_setting(c, done_key, Some("1"))?;
     tx.commit()
 }
 
@@ -502,10 +500,10 @@ mod tests {
         }
         assert_eq!(s.daily().model.api_model, "deepseek-flash");
         assert_eq!(s.daily().effort, Some("max"));
-        assert_eq!(s.pick(Slot::Subagent).model.api_model, "muse-ember-1.0");
+        assert_eq!(s.pick(Slot::Subagent).model.api_model, "claude-haiku-5-5");
         assert_eq!(s.pick(Slot::Format).model.api_model, "deepseek-flash");
         // 子代理的接口没密钥：退回给的那个（主角色这一回用的）
-        assert_eq!(s.pick_ready(Slot::Subagent, s.pick_of("qwen"), |p| p != Provider::Meta).model.api_model, "qwen4-max");
+        assert_eq!(s.pick_ready(Slot::Subagent, s.pick_of("qwen"), |p| p != Provider::Anthropic).model.api_model, "qwen4-max");
         // 存下了：再读一样
         assert_eq!(load_in(&c).unwrap(), s);
     }
@@ -532,6 +530,32 @@ mod tests {
         put(&c, SLOTS_KEY, &mine).unwrap();
         on_startup(&c);
         assert_eq!(load_in(&c).unwrap().slots[&Slot::Import], "qwen");
+    }
+
+    /// 「读」比「查和搜」强一档：新装默认「快读 · Haiku」；还是旧默认「轻快 · Ember」的启动时改一次，站主改回去不再动
+    #[test]
+    fn the_read_slot_moves_from_ember_to_haiku_once() {
+        let c = db();
+        let s = load_in(&c).unwrap();
+        assert_eq!((s.slots[&Slot::Subagent].as_str(), s.slots[&Slot::Find].as_str(), s.slots[&Slot::Web].as_str()), (HAIKU, EMBER, EMBER));
+        assert_ne!(s.pick(Slot::Subagent).model.api_model, s.pick(Slot::Find).model.api_model);
+        let mut old = recommended_slots();
+        old.insert(Slot::Subagent, EMBER.into());
+        put(&c, SLOTS_KEY, &old).unwrap();
+        on_startup(&c);
+        let s = load_in(&c).unwrap();
+        assert_eq!((s.slots[&Slot::Subagent].as_str(), s.slots[&Slot::Find].as_str()), (HAIKU, EMBER), "只动「读」那一格");
+        set_slot(&c, Slot::Subagent, EMBER).unwrap();
+        on_startup(&c);
+        assert_eq!(load_in(&c).unwrap().slots[&Slot::Subagent], EMBER, "做过一次，站主改回去不再动");
+        // 原来选的不是 Ember 的不动
+        let c = db();
+        let mut mine = recommended_slots();
+        mine.insert(Slot::Subagent, "qwen".into());
+        load_in(&c).unwrap();
+        put(&c, SLOTS_KEY, &mine).unwrap();
+        on_startup(&c);
+        assert_eq!(load_in(&c).unwrap().slots[&Slot::Subagent], "qwen");
     }
 
     #[test]

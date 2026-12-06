@@ -36,11 +36,6 @@ pub fn tail(s: &str, n: usize) -> &str {
     &s[i..]
 }
 
-/// 像密钥的值换成 `***`（规则在 `secrets`）
-pub fn redact(text: &str) -> String {
-    super::secrets::redact(text)
-}
-
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// 输出放进上下文的样子；太长就落盘。返回（给模型的文字，落盘的路径）
@@ -84,6 +79,7 @@ pub fn shape(dir: &Path, label: &str, full: &str, failed: bool) -> (String, Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::secrets::redact;
 
     #[test]
     fn long_output_keeps_head_tail_and_the_whole_file() {

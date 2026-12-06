@@ -9,7 +9,7 @@ use crate::gateway::{Message, SystemBlock};
 
 /// 请来的角色（`Env::guest`）
 pub struct Guest {
-    pub role: crate::chat::store::Role,
+    pub role: super::role::Role,
     pub model: Box<dyn crate::gateway::Model>,
     pub effort: Option<&'static str>,
     /// 这段对话到现在（站主说的、各角色答的），写成给它看的文字
@@ -100,7 +100,12 @@ pub struct Scoped<'a> {
     pub kind: Crewed,
 }
 
+/// 只转发子代理用得着的。`spend_ok`、`change_*`、`ask`、`guest`、`background`、`crew`、`report_write` 这些故意不转发：
+/// 走 `Env` 的默认值（不放行、报错、没有），子代理花不了钱、改不了库、问不了站主、请不了角色、派不了活。别「补全」它们
 impl Env for Scoped<'_> {
+    fn plugins_off(&self) -> Vec<String> {
+        self.inner.plugins_off()
+    }
     fn library_search(&self, query: &str, limit: usize) -> Result<Vec<LibHit>, String> {
         self.inner.library_search(query, limit)
     }
@@ -179,6 +184,8 @@ pub(super) struct Brief<'a> {
     pub draft: &'a str,
     /// 查、搜、读：放到后台
     pub background: bool,
+    /// 程序交给它的原文（`chapter` 的整章）里的编号
+    pub given: &'a [crate::kb::cite::Handle],
 }
 
 /// 派到后台的一件（`Env::background`，2.0.0 第 13 期）
@@ -190,6 +197,8 @@ pub struct TaskAsk {
     pub task: String,
     /// 发给它的整段（任务、材料）
     pub ask: String,
+    /// 程序交给它的原文（整章）里的编号：它没再读也算读过（`report_of`）
+    pub given: Vec<crate::kb::cite::Handle>,
 }
 
 /// 子代理跑一回：包上 `Scoped`，照它是哪一种给工具箱和规矩。`ctx` 的模型、思考、sink 已经是它自己的；
@@ -200,7 +209,7 @@ pub fn run_crew(ctx: &Ctx, kind: Crewed, ask: String, layer: Option<&str>, purpo
 
 /// 同上；`long`：放到后台的长活，多一个 `update_plan`，每轮最后附上它的清单（前台的子代理不这样）
 pub fn run_crew_with(ctx: &Ctx, kind: Crewed, ask: String, layer: Option<&str>, purpose: &str, long: bool) -> super::Outcome {
-    let mut toolbox = kind.toolbox(ctx.model.spec().provider == crate::gateway::Provider::Openai);
+    let mut toolbox = kind.toolbox(ctx.model.spec().provider == crate::gateway::Provider::Openai).without_plugins(&ctx.env.plugins_off());
     if long {
         toolbox = toolbox.with_tool("update_plan");
     }
@@ -218,9 +227,11 @@ pub fn run_crew_with(ctx: &Ctx, kind: Crewed, ask: String, layer: Option<&str>, 
 /// 「审」核草稿时，给它的那一段的开头
 pub const DRAFT_MARK: &str = "要核的草稿：";
 
-/// 子代理交回的报告：太长截掉
-pub fn report_of(o: &super::Outcome) -> String {
-    let report = o.text.trim().to_string();
+/// 子代理交回的报告：它这一回没真读到的编号去掉（复述的、记错的、编的，都不能当读过带回主对话；`given` 是程序交给它的整章里的）；太长截掉
+pub fn report_of(o: &super::Outcome, given: &[crate::kb::cite::Handle]) -> String {
+    let mut read: std::collections::HashSet<crate::kb::cite::Handle> = crate::report::seen_in(&o.turns).handles;
+    read.extend(given.iter().copied());
+    let report = crate::kb::cite::retain(o.text.trim(), |h| read.contains(&h)).trim().to_string();
     if report.chars().count() > REPORT_CHARS {
         format!("{}……（报告太长，后面截掉了）", report.chars().take(REPORT_CHARS).collect::<String>())
     } else {
@@ -254,7 +265,7 @@ pub(super) fn delegate(ctx: &Ctx, b: &Brief, seq: usize) -> ToolOut {
             return ToolOut::error("只有 find、search、read 能放到后台；「审」「工」要在这一回里做完。");
         };
         let verb = k.verb();
-        return match ctx.env.background(&TaskAsk { kind: k, title: title.clone(), task: task.to_string(), ask }) {
+        return match ctx.env.background(&TaskAsk { kind: k, title: title.clone(), task: task.to_string(), ask, given: b.given.to_vec() }) {
             Ok(said) => ToolOut::ok(said, Step::new("bg", format!("派到后台{verb}：{}", short(&title, 20)))),
             Err(e) => ToolOut::error(e),
         };
@@ -320,9 +331,9 @@ pub(super) fn delegate(ctx: &Ctx, b: &Brief, seq: usize) -> ToolOut {
     };
     let sub = Ctx { model, effort, sink: &sink, ..*ctx };
     let o = run_crew(&sub, crewed, ask, ctx.env.project_layer().as_deref(), "chat_subagent");
-    let report = report_of(&o);
+    let report = report_of(&o, b.given);
     let failed = report.is_empty();
-    let note = o.note.clone().unwrap_or_default();
+    let note = o.why();
     let who = match kind {
         "work" => "「工」".to_string(),
         "review" => "「审」".to_string(),
@@ -370,7 +381,7 @@ pub(super) fn guest(ctx: &Ctx, role: &str, question: &str, seq: usize) -> ToolOu
         }
     };
     let scoped = Scoped { inner: ctx.env, kind: Crewed::Read };
-    let toolbox = Toolbox::subagent();
+    let toolbox = Toolbox::subagent().without_plugins(&ctx.env.plugins_off());
     let sub = Ctx {
         model: g.model.as_ref(),
         effort: g.effort,
@@ -391,7 +402,7 @@ pub(super) fn guest(ctx: &Ctx, role: &str, question: &str, seq: usize) -> ToolOu
     let o = super::run(&sub, &system, &toolbox, vec![Message::user(ask)], "chat_guest");
     let text = o.text.trim().to_string();
     let failed = text.is_empty();
-    let output = if failed { format!("「{name}」没答出来。{}", o.note.clone().unwrap_or_default()) } else { format!("「{name}」答：\n\n{text}") };
+    let output = if failed { format!("「{name}」没答出来。{}", o.why()) } else { format!("「{name}」答：\n\n{text}") };
     let mut r = ToolOut::ok(output, announce);
     r.announced = true;
     r.is_error = failed;

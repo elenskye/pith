@@ -12,6 +12,7 @@
 //!   shell 的历史、引擎的账本……），连不上 ssh-agent，钥匙串的三个服务也挡（站主 2026-12-03 定：挡掉凭据）。
 //! - 硬链接绕不过去：Seatbelt 对 `link` 的源也按写来查，写不了的文件链不进项目（`shell` 的测试真跑过）。
 //! - 不让开 App（`open -a`）、不让发 Apple Events、不让起 `launchctl`、`at`、`crontab`：这几条路跑起来的东西在沙箱外、也不在进程组里。
+//!   Coding CLI（`claude`、`codex`、`gemini` 这些）也起不了（[`ESCAPES`]）。
 //! - 推送：`GIT_ASKPASS`、`SSH_ASKPASS` 指到 `false`，`url.….pushInsteadOf` 把推送的地址都换成一个不存在的（远端地址里写着令牌的也推不了）。
 //!   这只挡得住经 git 走的；命令自己读 `.git/config` 里的令牌再发请求挡不住（别把令牌写在远端地址里）。
 //!
@@ -28,6 +29,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use super::roots::real;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -67,7 +70,7 @@ pub struct Fences {
 }
 
 /// 凭据（相对家目录）：读、写都挡
-pub const SECRETS: [&str; 30] = [
+pub const SECRETS: [&str; 35] = [
     ".ssh",
     ".git-credentials",
     ".config/git/credentials",
@@ -83,6 +86,11 @@ pub const SECRETS: [&str; 30] = [
     ".claude",
     ".claude.json",
     ".codex",
+    ".gemini",
+    ".grok",
+    ".cursor",
+    ".config/github-copilot",
+    ".config/opencode",
     ".cargo/credentials",
     ".cargo/credentials.toml",
     ".zsh_history",
@@ -120,19 +128,16 @@ pub const GUARDED: [&str; 16] = [
     "Library/LaunchDaemons",
 ];
 
-fn real(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
-}
-
 impl Fences {
-    /// 照这个 Pith 的数据目录、家目录填好硬边界（项目的文件夹另填）
+    /// 照这个 Pith 的数据目录、家目录填好硬边界（项目的文件夹另填）。
+    /// 开发、验收的跑法用 `PITH_API_KEY_FILE` 给密钥时，那个文件也读不到（不然命令能拿着明文密钥绕过月上限直接花钱）
     pub fn new(data: &Path, home: &Path, sandbox_home: PathBuf) -> Fences {
-        let sealed = [
-            real(data),
-            real(&home.join("Pith")),
-            real(&home.join("Pith Dev")),
-            real(&home.join("Zotero")),
-        ];
+        let key_file = std::env::var_os(crate::agent::secret::KEY_FILE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from);
+        Self::with_key_file(data, home, sandbox_home, key_file.as_deref())
+    }
+
+    pub(super) fn with_key_file(data: &Path, home: &Path, sandbox_home: PathBuf, key_file: Option<&Path>) -> Fences {
+        let sealed = std::iter::once(real(data)).chain(super::roots::off_limits(home).into_iter().map(|(_, p)| p));
         let mut out = Fences {
             home: sandbox_home,
             ..Default::default()
@@ -143,8 +148,7 @@ impl Fences {
             }
         }
         // 软链接的两头都挡（`~/.ssh` 指到别处时）
-        for s in SECRETS {
-            let p = home.join(s);
+        for p in SECRETS.iter().map(|s| home.join(s)).chain(key_file.map(Path::to_path_buf)) {
             let r = real(&p);
             if r != p {
                 out.secrets.push(r);
@@ -213,8 +217,15 @@ fn git_dirs(dir: &Path) -> Vec<PathBuf> {
 pub const KEYCHAIN: &str = "(deny mach-lookup (global-name \"com.apple.SecurityServer\") (global-name \"com.apple.securityd\") (global-name \"com.apple.securityd.xpc\"))";
 /// ssh-agent：系统的（launchd 给的套接字）和常见的几家（1Password 的 `agent.sock`、Secretive 的 `socket.ssh`、gpg-agent 的 `S.gpg-agent.ssh`）
 pub const AGENTS: &str = "(deny network-outbound (remote unix-socket (path-regex #\"^/private/tmp/com\\.apple\\.launchd\\.[^/]+/Listeners$\" #\"agent\\.sock$\" #\"ssh-agent\" #\"socket\\.ssh$\" #\"S\\.gpg-agent\")))";
-/// 在沙箱外起进程的几个程序：不让起（`brew services` 这类也跟着用不了）
-pub const ESCAPES: &str = "(deny process-exec (literal \"/bin/launchctl\") (literal \"/usr/bin/at\") (literal \"/usr/bin/batch\") (literal \"/usr/bin/crontab\"))";
+/// 在沙箱外起进程的几个程序：不让起（`brew services` 这类也跟着用不了）。
+/// Coding CLI 也不让起（规则 4：Pith 不启动 Claude Code、Codex 这些）：按程序的名字认（`codex.js`、`codex-aarch64-apple-darwin` 这类也算），
+/// 软链接解开以后的真身按装在哪认（Claude Code 自己装的 `~/.local/share/claude/versions/<版本>`、npm 的包、Homebrew 的 cask）；
+/// 装在那几处的文件也读不到，`node <包>/cli.js` 这样绕着起也不行
+pub const ESCAPES: &str = concat!(
+    "(deny process-exec (literal \"/bin/launchctl\") (literal \"/usr/bin/at\") (literal \"/usr/bin/batch\") (literal \"/usr/bin/crontab\"))",
+    "(deny process-exec (regex #\"/(claude|codex|gemini|grok|muse|aider|cursor-agent|copilot|opencode)([-.][^/]*)?$\"))",
+    "(deny process-exec file-read* (regex #\"/\\.local/share/claude/\" #\"/node_modules/(@anthropic-ai/claude-code|@openai/codex|@google/gemini-cli|@github/copilot|@vibe-kit/grok-cli|opencode-ai)(/|$)\" #\"/Caskroom/(claude-code|codex|gemini-cli|opencode)(/|$)\"))",
+);
 
 /// 沙箱规则。`temp` 是这条命令的临时目录
 pub fn profile(f: &Fences, temp: &Path, mode: Mode) -> String {
@@ -337,11 +348,6 @@ pub fn profile(f: &Fences, temp: &Path, mode: Mode) -> String {
 
 // ---------- 环境 ----------
 
-/// 名字像 Key、令牌、密码的变量不带进命令；`SSH_AUTH_SOCK` 也去掉（规则在 `secrets`）
-pub fn looks_secret(name: &str) -> bool {
-    super::secrets::name_is_secret(name)
-}
-
 const ENV_MARK: &str = "__PITH_ENV_7c1e__";
 const ENV_WAIT: Duration = Duration::from_secs(8);
 const ENV_SKIP: [&str; 5] = ["PWD", "OLDPWD", "SHLVL", "_", "TERM"];
@@ -421,7 +427,7 @@ pub fn warm() {
 pub fn command_env() -> Vec<(String, String)> {
     let base: Vec<(String, String)> = login_env().unwrap_or_else(|| std::env::vars().collect());
     base.into_iter()
-        .filter(|(k, v)| !looks_secret(k) && !super::secrets::value_is_secret(v))
+        .filter(|(k, v)| !super::secrets::name_is_secret(k) && !super::secrets::value_is_secret(v))
         .collect()
 }
 
@@ -768,6 +774,7 @@ fn launch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::secrets::name_is_secret;
 
     #[test]
     fn secrets_and_pith_variables_stay_out_of_the_environment() {
@@ -786,12 +793,12 @@ mod tests {
             "PITH_DATA_DIR",
             "PITH_REAL_MODEL",
         ] {
-            assert!(looks_secret(k), "{k}");
+            assert!(name_is_secret(k), "{k}");
         }
         for k in ["PATH", "HOME", "LANG", "NVM_DIR", "CONDA_PREFIX", "MANPATH"] {
-            assert!(!looks_secret(k), "{k}");
+            assert!(!name_is_secret(k), "{k}");
         }
-        assert!(command_env().iter().all(|(k, _)| !looks_secret(k)));
+        assert!(command_env().iter().all(|(k, _)| !name_is_secret(k)));
     }
 
     #[test]

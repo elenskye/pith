@@ -406,10 +406,10 @@ pub fn format(q: &str, f: &Found) -> String {
     for h in &f.hits {
         let unit = if h.passage.unit_label.is_empty() || h.passage.key.is_empty() { String::new() } else { format!(" · {}", h.passage.unit_label) };
         let file = h.source.file.as_ref().map(|f| format!(" · {f}")).unwrap_or_default();
-        out.push_str(&format!("\n[P{}] {} [材料 {}{file}] · {}{unit}{}\n{}\n", h.passage.id, title_line(&h.source), h.source.id, locator(&h.passage), pdf_at_of(&h.passage, &h.source), clip(&h.passage.text, CLIP)));
+        out.push_str(&format!("\n[P{}] {} [材料 {}{file}] · {}{unit}{}\n{}\n", h.passage.id, title_line(&h.source), h.source.id, locator(&h.passage), pdf_at_of(&h.passage, &h.source), clip(&super::cite::defang(&h.passage.text), CLIP)));
         if let (Some(first), Some(ps)) = (h.pair.first(), &h.pair_source) {
             let handles = h.pair.iter().map(|p| format!("P{}", p.id)).collect::<Vec<_>>().join(", ");
-            let text = h.pair.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
+            let text = super::cite::defang(&h.pair.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n"));
             out.push_str(&format!("  对照 [{handles}] 《{}》 {}：{}\n", ps.title, locator(first), clip(&text, CLIP / 2)));
         }
     }

@@ -1,5 +1,5 @@
 // 任务卡（2.0.0 第 13 期）：后台的活（查、搜、读）结束时对话里的一条（作者是 task）。结果卡同一个壳：那一种的印章、标题、几句；
-// 点开一步展开全文（报告里的 [P123] 换成编号，点了照回答那样出页边注），再点收回。做完不标，没做成、停了、没做完是一个圆点几个字。
+// 点开一步展开全文（报告里的编号 Rust 存卡时已经换成 [n]，点了照回答那样出页边注），再点收回。做完不标，没做成、停了、没做完是一个圆点几个字。
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import type { ChatBgTask, ChatBody, ChatMessage } from "@/shared/ipc";
@@ -8,7 +8,7 @@ import { money } from "@/shared/format";
 import { paragraphsOf } from "@/chat/markdown";
 import { Block } from "@/chat/MarkdownView";
 import { Sidenote } from "@/chat/Sidenote";
-import { CREW_NAME, TASK_BADGE, numberReport } from "@/chat/side";
+import { CREW_NAME, TASK_BADGE } from "@/chat/side";
 
 /** body.task 是后台的活交回的（不是交接单的卡） */
 export const isBgTask = (t: ChatBody["task"]): t is ChatBgTask => !!t && (t.kind === "find" || t.kind === "search" || t.kind === "read");
@@ -23,7 +23,7 @@ export function BgTaskCard({ msg, conv }: { msg: ChatMessage; conv: string }) {
   const [settled, setSettled] = useState(false);
   const [note, setNote] = useState<number | null>(null);
   const [noteAt, setNoteAt] = useState<{ block: number; top: number } | null>(null);
-  const paragraphs = useMemo(() => (isBgTask(t) ? paragraphsOf(numberReport(t.report, cites ?? [])) : []), [t, cites]);
+  const paragraphs = useMemo(() => (isBgTask(t) ? paragraphsOf(t.report) : []), [t]);
   useEffect(() => {
     if (!open) return;
     const f = setTimeout(() => setSettled(true), UNFOLD_MS);
@@ -56,7 +56,7 @@ export function BgTaskCard({ msg, conv }: { msg: ChatMessage; conv: string }) {
         <span className="bg-card-side">
           {badge && (
             <span className="bg-badge">
-              <i />
+              <i className={`st-dot ${t.status === "failed" ? "is-fail" : t.status === "unfinished" ? "is-wait" : ""}`} />
               {badge}
             </span>
           )}

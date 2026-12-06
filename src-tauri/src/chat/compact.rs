@@ -17,6 +17,7 @@ use super::store::{self, Conversation, SummaryMark};
 use crate::gateway::meter::{self, Meter, Use};
 use crate::gateway::{Message, Model, Part, Request, Role, SystemBlock, ToolSpec};
 use crate::harness::ask::Asked;
+use crate::harness::prompt::COMPACT_MARK;
 use crate::kb::cite::{self, Handle};
 
 /// 到窗口的多少先压
@@ -29,15 +30,11 @@ const SUMMARY_MAX_OUTPUT: u32 = 4000;
 const RENDER_SHARE: f64 = 0.5;
 /// 一个工具结果最多抄几个字给写摘要的模型
 const RESULT_CHARS: usize = 600;
-/// 证据账里每一笔原话抄几个字（引过的）
-const LEDGER_QUOTE: usize = 120;
 
-/// 写摘要的指示（模拟模型认 [`MARK`]）
-pub const MARK: &str = "把较早的对话压缩成一份交接摘要";
 
 fn instructions() -> String {
     format!(
-        "{MARK}，给接着做这件事的你自己看。只写下面四节，每节几条，短句：\n\
+        "{COMPACT_MARK}，给接着做这件事的你自己看。只写下面四节，每节几条，短句：\n\
          ## 目标\n站主要做成什么。\n\
          ## 定了什么\n站主拍板的、你们说定的做法和口径。\n\
          ## 查到什么\n要紧的发现，每条带原来的编号（[P123]、[W45]，只写对话里出现过的，一个都不许编）。\n\
@@ -88,16 +85,22 @@ pub struct Measure {
     pub can_compact: bool,
 }
 
-/// 回答存下时记下的那一回的输入（窗口、系统提示、工具），body 的 `context`
-pub fn context_note(window: u64, system: u64, tools: u64) -> Value {
-    json!({ "window": window, "system": system, "tools": tools })
+/// 回答存下时记下的那一回的输入（窗口、系统提示、工具、模型看不看得了图），body 的 `context`
+pub fn context_note(window: u64, system: u64, tools: u64, vision: bool) -> Value {
+    json!({ "window": window, "system": system, "tools": tools, "vision": vision })
 }
 
-/// 这段对话现在多大：系统提示和工具照最后一回记下的，对话照现在这一支（有摘要的话换成摘要）
+/// 这一支真要发出去的对话（页图照 `run::sendable` 去掉）：小环、压缩前后、自动压的判断都按它估
+pub fn sendable_history(conv: &Conversation, vision: bool) -> Vec<Message> {
+    super::run::sendable(&super::run::history(conv), vision)
+}
+
+/// 这段对话现在多大：系统提示和工具照最后一回记下的，对话照现在这一支（有摘要的话换成摘要）。
+/// 页图照真发的算（旧的记录没写看不看得了图：当看得了）
 pub fn measure(conv: &Conversation) -> Option<Measure> {
     let ctx = conv.messages.iter().rev().filter(|m| m.author != "you").find_map(|m| m.body.get("context").filter(|c| c.get("window").is_some()))?;
     let n = |k: &str| ctx.get(k).and_then(Value::as_u64).unwrap_or(0);
-    let past = super::run::history(conv);
+    let past = sendable_history(conv, ctx.get("vision").and_then(Value::as_bool).unwrap_or(true));
     let summary = conv.summaries.last().map(|s| estimate_messages(&[Message::user(s.block.clone())])).unwrap_or(0);
     let all = estimate_messages(&past);
     let (system, tools, chat) = (n("system"), n("tools"), all.saturating_sub(summary));
@@ -185,8 +188,8 @@ fn render(ms: &[store::Message], prior: Option<&SummaryMark>, budget_chars: usiz
     out
 }
 
-/// 一块交接摘要：模型写的（编号核过）+ 原样留着的站主原话、ASK 的回答、证据账。`ms` 是从头盖到的这一段
-pub fn block(c: &rusqlite::Connection, text: &str, ms: &[store::Message], reads: Reads) -> Result<(String, String, Vec<String>), String> {
+/// 一块交接摘要：模型写的（编号核过）+ 原样留着的站主原话、ASK 的回答、证据账。`ms` 是从头盖到的这一段。交回（整块, 核过的摘要）
+pub fn block(c: &rusqlite::Connection, text: &str, ms: &[store::Message], reads: Reads) -> Result<(String, String), String> {
     let turns: Vec<Message> = ms.iter().filter(|m| m.author != "you").flat_map(|m| evidence::turns_of(&m.body)).collect();
     let ledger = evidence::scan(&turns, reads);
     let known: Vec<String> = ledger.iter().filter_map(|e| e.handle.clone()).collect();
@@ -216,44 +219,9 @@ pub fn block(c: &rusqlite::Connection, text: &str, ms: &[store::Message], reads:
     // 证据账：引过的带出处和原话开头；只读过的按出处列编号
     if !ledger.is_empty() {
         out.push_str("\n## 读过的原文（证据账）\n");
-        out.push_str(&ledger_text(c, &ledger)?);
+        out.push_str(&evidence::ledger_text(c, &ledger)?);
     }
-    Ok((out, text, known))
-}
-
-/// 证据账写成给模型看的几行：引过的带出处、位置和原话开头；只读过的按出处列编号；没编号的写资料、位置、原话开头
-/// （压缩的摘要块、`@` 旧对话共用）
-pub fn ledger_text(c: &rusqlite::Connection, ledger: &[evidence::Entry]) -> Result<String, String> {
-    let known: Vec<&String> = ledger.iter().filter_map(|e| e.handle.as_ref()).collect();
-    let hs: Vec<Handle> = cite::handles(&known.iter().map(|k| format!("[{k}]")).collect::<String>());
-    let cites = cite::cites(c, &hs)?;
-    let mut cited = String::new();
-    let mut seen: Vec<(String, Vec<String>)> = Vec::new();
-    let mut loose = String::new();
-    for e in ledger {
-        match &e.handle {
-            Some(h) => {
-                let found = cites.iter().find(|x| x.key.map(|k| k.to_string()).as_deref() == Some(h));
-                let src = found.map(|x| x.src.clone()).unwrap_or_default();
-                if e.cited {
-                    let (loc, quote) = found.map(|x| (x.loc.clone(), evidence::quote_of(&x.text, LEDGER_QUOTE))).unwrap_or_default();
-                    cited.push_str(&format!("- [{h}] {src} {loc}：「{quote}」\n"));
-                } else {
-                    match seen.iter_mut().find(|(s, _)| *s == src) {
-                        Some((_, v)) => v.push(h.clone()),
-                        None => seen.push((src, vec![h.clone()])),
-                    }
-                }
-            }
-            None => loose.push_str(&format!("- {} {}：「{}」\n", e.source, e.locator, evidence::quote_of(&e.quote, LEDGER_QUOTE))),
-        }
-    }
-    let mut out = cited;
-    for (src, hs) in seen {
-        out.push_str(&format!("- {}：{}\n", if src.is_empty() { "（出处不明）" } else { &src }, hs.iter().map(|h| format!("[{h}]")).collect::<Vec<_>>().join(" ")));
-    }
-    out.push_str(&loose);
-    Ok(out)
+    Ok((out, text))
 }
 
 /// 压完的结果
@@ -276,7 +244,8 @@ pub struct Writer<'a> {
 pub fn compact(db: &impl crate::kb::Db, uid: &str, w: &Writer, keep: usize, reads: Reads) -> Result<Option<Done>, String> {
     let conv = db.with(|c| store::get(c, uid))?;
     let Some(upto) = (1..=keep.max(1)).rev().find_map(|k| cut(&conv, k)) else { return Ok(None) };
-    let before = estimate_messages(&super::run::history(&conv));
+    let vision = w.model.spec().vision();
+    let before = estimate_messages(&sendable_history(&conv, vision));
     let start = conv.summaries.last().and_then(|s| conv.messages.iter().position(|m| m.id == s.upto_id)).map_or(0, |i| i + 1);
     let window = w.model.spec().context;
     // 按一个字一个 token 算（中文是这样，英文更宽裕）
@@ -302,10 +271,10 @@ pub fn compact(db: &impl crate::kb::Db, uid: &str, w: &Writer, keep: usize, read
     let range = &conv.messages[..=upto];
     let upto_id = conv.messages[upto].id;
     let done = db.with(|c| {
-        let (block, text, handles) = block(c, &written, range, reads)?;
+        let (block, text) = block(c, &written, range, reads)?;
         let after_conv = Conversation { summaries: vec![SummaryMark { upto: conv.messages[upto].position, text: text.clone(), block: block.clone(), tokens_before: 0, tokens_after: 0, created_at: now.clone(), upto_id }], ..conv.clone() };
-        let after = estimate_messages(&super::run::history(&after_conv));
-        store::summary_add(c, uid, upto_id, &json!({ "text": text, "block": block, "handles": handles }), before as i64, after as i64, cost, &model, &now)?;
+        let after = estimate_messages(&sendable_history(&after_conv, vision));
+        store::summary_add(c, uid, upto_id, &json!({ "text": text, "block": block }), before as i64, after as i64, cost, &model, &now)?;
         Ok(Done { before, after, cost_usd: cost })
     })?;
     Ok(Some(done))

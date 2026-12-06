@@ -231,13 +231,17 @@ pub fn inline_calcs(text: &str, value: &dyn Fn(u32) -> Option<String>) -> String
     out
 }
 
-/// 算式结果「17.2/5.1 = 3.37254902」→ 等号后面的数，小数最多留两位
+/// 算式结果「17.2/5.1 = 3.37254902」→ 等号后面的数：小数至少留两位、至少留三位有效数字（0.00333 不写成 0），再去掉末尾的 0
 pub fn calc_value(quote: &str) -> Option<String> {
     let v = quote.rsplit('=').next()?.trim();
     let x: f64 = v.parse().ok()?;
-    let r = format!("{:.2}", (x * 100.0).round() / 100.0);
-    let r = if r.contains('.') { r.trim_end_matches('0').trim_end_matches('.').to_string() } else { r };
-    Some(if v.split('.').nth(1).is_some_and(|d| d.len() <= 2) { v.to_string() } else { r })
+    if v.split('.').nth(1).is_none_or(|d| d.len() <= 2) {
+        return Some(v.to_string());
+    }
+    let places = if x == 0.0 { 2 } else { (2 - x.abs().log10().floor() as i32).clamp(2, 12) as usize };
+    let r = format!("{x:.places$}");
+    let r = r.trim_end_matches('0').trim_end_matches('.');
+    Some(if r == "-0" { "0".into() } else { r.to_string() })
 }
 
 /// 换成 [1]、[2]：`order` 里第几个就是几；里面有不认识的那一处原样留着
@@ -277,7 +281,12 @@ mod tests {
         assert_eq!(calc_value("17.2/5.1 = 3.37254902").as_deref(), Some("3.37"));
         assert_eq!(calc_value("17.2-3.3 = 13.9").as_deref(), Some("13.9"));
         assert_eq!(calc_value("600/9600 = 6.25").as_deref(), Some("6.25"));
-        assert_eq!(calc_value("20/611 = 0.0327332242").as_deref(), Some("0.03"));
+        assert_eq!(calc_value("20/611 = 0.0327332242").as_deref(), Some("0.0327"));
+        // 很小的数不抹成 0；负的一样；大的照旧两位小数
+        assert_eq!(calc_value("1/300 = 0.00333333").as_deref(), Some("0.00333"));
+        assert_eq!(calc_value("-1/300 = -0.00333333").as_deref(), Some("-0.00333"));
+        assert_eq!(calc_value("1234.5678 * 1 = 1234.5678").as_deref(), Some("1234.57"));
+        assert_eq!(calc_value("13.2 / 21.3 * 100 = 61.971831").as_deref(), Some("61.97"));
         assert_eq!(calc_value("3 + 4 = 7").as_deref(), Some("7"));
     }
 

@@ -156,6 +156,57 @@ fn only_named_conversations_can_be_read_and_their_citations_still_open() {
     assert!(refs::read(&c, &store::get(&c, &me).unwrap(), &old).unwrap_err().contains("已经删了"));
 }
 
+/// `@` 旧对话：证据账和站主的原话、最后的回答一样只看那段对话看着的那一支；换回原来那一支才列它读过的
+#[test]
+fn a_named_conversation_lists_only_the_evidence_of_the_branch_it_shows() {
+    let c = memory_db();
+    let p = kb_with_note(&c);
+    let old = old_conversation(&c, p);
+    let first = store::get(&c, &old).unwrap().messages[0].position;
+    store::add_variant(&c, &old, first, "换个问法", &json!({ "text": "换个问法", "role": "pith", "sent": "换个问法" }), NOW).unwrap();
+    run::save_reply(&c, &old, "pith", None, &json!({ "paragraphs": ["没读原文的回答"] }), NOW).unwrap();
+    assert!(evidence::list(&c, &old).unwrap().iter().any(|e| e.key == format!("P{p}")), "库里的账还记着那一支读的");
+    let me = store::create(&c, "接着聊", "pith", &[], None, None, NOW).unwrap();
+    let named = refs::Ref { kind: "chat".into(), uid: old.clone(), title: "斯密为什么说分工受市场范围限制".into() };
+    let conv = store::get(&c, &me).unwrap();
+    let you = run::you_body_with(&c, &std::env::temp_dir(), &conv, "接着上次的说", "pith", "2026-12-05", None, None, std::slice::from_ref(&named)).unwrap();
+    store::add_message(&c, &me, "you", &you, NOW).unwrap();
+    let read = || refs::read(&c, &store::get(&c, &me).unwrap(), &old).unwrap().1;
+    let text = read();
+    assert!(text.contains("换个问法") && text.contains("没读原文的回答"), "{text}");
+    assert!(!text.contains("证据账") && !text.contains(&format!("[P{p}]")), "丢掉的那一支读的不列：{text}");
+    store::show_variant(&c, &old, first).unwrap();
+    let text = read();
+    assert!(text.contains("证据账") && text.contains(&format!("[P{p}]")), "{text}");
+}
+
+/// 项目里的对话 `@` 别的项目的对话：照样读得到，照样只读（两个项目、两段对话一行没变）
+#[test]
+fn a_project_conversation_reads_another_projects_conversation_read_only() {
+    use crate::project::store as projects;
+    let c = memory_db();
+    let p = kb_with_note(&c);
+    let made = |name: &str, slug: &str| projects::insert(&c, &projects::New { name: name.into(), slug: slug.into(), kind: Some("research".into()), root: format!("/fixture/Studio/{slug}"), ..Default::default() }, NOW).unwrap();
+    let (a, b) = (made("论文", "thesis"), made("读书会", "wn-club"));
+    let old = old_conversation(&c, p);
+    projects::set_conversation(&c, &old, Some(&b)).unwrap();
+    let me = store::create(&c, "写论文", "pith", &[], None, None, NOW).unwrap();
+    projects::set_conversation(&c, &me, Some(&a)).unwrap();
+    let rows = |c: &Connection| -> Vec<(i64, String)> { c.prepare("SELECT id, body FROM messages WHERE conversation_id = (SELECT id FROM conversations WHERE uid = ?1) ORDER BY id").unwrap().query_map([&old], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect() };
+    let projects_of = |c: &Connection| (projects::of_conversation(c, &old).unwrap().map(|p| p.uid), projects::of_conversation(c, &me).unwrap().map(|p| p.uid), projects::list(c).unwrap().len());
+    let (before, owners) = (rows(&c), projects_of(&c));
+
+    let named = refs::Ref { kind: "chat".into(), uid: old.clone(), title: "斯密为什么说分工受市场范围限制".into() };
+    let conv = store::get(&c, &me).unwrap();
+    let you = run::you_body_with(&c, &std::env::temp_dir(), &conv, "接着那边的说", "pith", "2026-12-05", None, Some("（项目的环境）"), std::slice::from_ref(&named)).unwrap();
+    store::add_message(&c, &me, "you", &you, NOW).unwrap();
+    let (_, text) = refs::read(&c, &store::get(&c, &me).unwrap(), &old).unwrap();
+    assert!(text.contains(&format!("养不起专做一行的人 [P{p}]")) && text.contains("证据账"), "{text}");
+    assert_eq!(rows(&c), before, "那段对话一行没变");
+    assert_eq!(projects_of(&c), owners, "两段对话还在各自的项目里");
+    assert_eq!(owners, (Some(b), Some(a), 2));
+}
+
 #[test]
 fn the_dev_brain_reads_the_named_conversation_with_the_tool() {
     let c = memory_db();

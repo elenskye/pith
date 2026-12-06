@@ -123,29 +123,6 @@ fn changed(project: &str) {
     }
 }
 
-/// 只留字符边界上的最后 `n` 个字节
-fn tail_bytes(s: &str, n: usize) -> &str {
-    if s.len() <= n {
-        return s;
-    }
-    let mut at = s.len() - n;
-    while !s.is_char_boundary(at) {
-        at += 1;
-    }
-    &s[at..]
-}
-
-fn head_bytes(s: &str, n: usize) -> &str {
-    if s.len() <= n {
-        return s;
-    }
-    let mut at = n;
-    while !s.is_char_boundary(at) {
-        at -= 1;
-    }
-    &s[..at]
-}
-
 /// 去掉颜色码（dev server 爱给地址上色）
 fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -233,7 +210,7 @@ impl Bg {
         s.total += text.len();
         s.tail.push_str(text);
         if s.tail.len() > RING {
-            let keep = tail_bytes(&s.tail, RING).len();
+            let keep = super::spill::tail(&s.tail, RING).len();
             let cut = s.tail.len() - keep;
             s.tail.drain(..cut);
         }
@@ -249,7 +226,7 @@ impl Bg {
                     s.url_done = done || s.scan.len() > 4096;
                 }
                 None => {
-                    let keep = tail_bytes(&s.scan, 64).len();
+                    let keep = super::spill::tail(&s.scan, 64).len();
                     let cut = s.scan.len() - keep;
                     s.scan.drain(..cut);
                 }
@@ -268,7 +245,7 @@ impl Bg {
     pub fn read_new(&self) -> String {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let fresh_bytes = s.total - s.cursor;
-        let fresh = tail_bytes(&s.tail, fresh_bytes).to_string();
+        let fresh = super::spill::tail(&s.tail, fresh_bytes).to_string();
         let lost = fresh_bytes.saturating_sub(fresh.len());
         s.cursor = s.total;
         drop(s);
@@ -279,14 +256,14 @@ impl Bg {
         if fresh.len() > READ_LIMIT {
             out.push_str(&format!(
                 "{}\n…（中间省略，完整的在 {}）…\n{}",
-                head_bytes(&fresh, 2 * 1024),
+                super::spill::head(&fresh, 2 * 1024),
                 self.log.display(),
-                tail_bytes(&fresh, 6 * 1024)
+                super::spill::tail(&fresh, 6 * 1024)
             ));
         } else {
             out.push_str(&fresh);
         }
-        super::spill::redact(&out)
+        super::secrets::redact(&out)
     }
 
     pub fn status_line(&self) -> String {
@@ -412,7 +389,7 @@ impl Sink {
 
     fn log(&mut self, text: &str) {
         let Some(f) = self.file.as_mut() else { return };
-        let safe = super::spill::redact(text);
+        let safe = super::secrets::redact(text);
         if self.written + safe.len() > LOG_LIMIT {
             let _ = f.write_all(format!("\n[日志到 {} MB 了，后面的不写了]\n", LOG_LIMIT / 1024 / 1024).as_bytes());
             self.file = None;

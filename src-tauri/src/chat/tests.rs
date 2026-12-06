@@ -19,7 +19,7 @@ pub(crate) fn sample(c: &Connection) {
     let reply = json!({ "steps": [{ "agent": "think", "text": "想了想" }, { "agent": "write", "text": "写好了" }], "paragraphs": ["因为分工靠交换。"], "cites": [], "transcript": [{ "role": "assistant", "parts": [{ "type": "text", "text": "因为分工靠交换。" }] }] });
     store::add_message(c, &conv, "companion", &reply, NOW).unwrap();
     // 2.0.0 第 13 期：一件做完的后台的活
-    let ask = crate::harness::crew::TaskAsk { kind: crate::harness::crew::Crewed::Read, title: "读 Stigler".into(), task: "读 Stigler 1951".into(), ask: "任务：读 Stigler 1951".into() };
+    let ask = crate::harness::crew::TaskAsk { kind: crate::harness::crew::Crewed::Read, title: "读 Stigler".into(), task: "读 Stigler 1951".into(), ask: "任务：读 Stigler 1951".into(), given: Vec::new() };
     super::tasks::insert(c, &conv, "T-sample", &ask, NOW).unwrap();
     super::tasks::land(c, "T-sample", &super::tasks::Done { status: "done", report: "行业年轻时企业什么都自己做。".into(), note: String::new(), cost_usd: 0.01, steps: Vec::new() }, NOW).unwrap();
     kbs::material_add(c, &Material { kb, kind: "answer".into(), title: "分工受市场范围限制".into(), body: "演示".into(), conversation: Some(conv), ..Default::default() }, NOW).unwrap();
@@ -284,7 +284,7 @@ fn code_fences_keep_their_blank_lines() {
 // ---------- 等着的 ASK 卡（2.0.0 第 5 期）----------
 
 /// 一段停在 ASK 卡上的对话（闸门存下的样子）：站主一句、停在那次调用的一条、`chat_asks` 一行
-fn waiting_conv(c: &Connection) -> (String, crate::gateway::Message) {
+pub(super) fn waiting_conv(c: &Connection) -> (String, crate::gateway::Message) {
     use crate::gateway::{Message, Part, Role as Who};
     use crate::harness::{AskCard, Asked, Ending, Outcome, Step};
     let card = AskCard::parse(&json!({ "questions": [{ "question": "先看哪一个？", "header": "方向", "multiSelect": false, "options": [{ "label": "斯密", "description": "" }, { "label": "Stigler", "description": "" }] }] })).unwrap();
@@ -554,7 +554,7 @@ fn a_run_cut_off_by_quitting_keeps_what_it_had_written() {
     assert_eq!(last.author, "pith");
     assert_eq!(last.body["ending"], json!(crate::harness::Ending::Stopped));
     assert_eq!(last.body["paragraphs"].as_array().unwrap().len(), 2);
-    assert!(last.body["note"].as_str().unwrap().contains("退出"));
+    assert!(last.body.get("note").is_none(), "界面只画结束词");
     // 这一回已经有存下的那条（最后一条不是站主的）：不再加；还回去以后线程自己能存
     assert_eq!(run::save_half(&c, &left[0], NOW), Ok(false));
     left[0].give_back();

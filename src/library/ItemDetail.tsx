@@ -16,7 +16,7 @@ import {
 } from "@/shared/ipc";
 import { EditableText, TagInput, useMutate, useUi } from "@/shared/ui";
 import { Select } from "@/shared/controls";
-import { Mark } from "@/shared/marks";
+import { Mark, Planted } from "@/shared/marks";
 import { useRead } from "@/reader/useRead";
 import { useNav } from "@/app/nav";
 import { plantedSay } from "./PlantPdfs";
@@ -174,7 +174,7 @@ function ParseButton({ id, title, contentType, status }: { id: number; title: st
   );
 }
 
-/** PDF 附件：种进知识库（1.2.0 第 3 期）。种过的显示「知识库里」，点了去知识库看它 */
+/** PDF 附件：种进知识库（1.2.0 第 3 期）。种过的显示「已种下」，点了去知识库看它 */
 export function PlantButton({ id, locked }: { id: number; locked?: boolean }) {
   const nav = useNav();
   const ui = useUi();
@@ -183,9 +183,7 @@ export function PlantButton({ id, locked }: { id: number; locked?: boolean }) {
   const planted = useQuery({ queryKey: ["materials", null], queryFn: () => api.kbMaterials(null), select: (ms) => ms.find((m) => m.sourceKind === "attachment" && m.sourceRef === String(id)) ?? null });
   if (planted.data)
     return (
-      <button className="pd-btn" onClick={() => nav.openKb(planted.data!.kb, planted.data!.uid, null)}>
-        知识库里
-      </button>
+      <Planted className="pd-btn" onOpen={() => nav.openKb(planted.data!.kb, planted.data!.uid, null)} />
     );
   if (locked) return null;
   const plant = async (kb: string) => {
@@ -194,7 +192,7 @@ export function PlantButton({ id, locked }: { id: number; locked?: boolean }) {
       await qc.invalidateQueries({ queryKey: ["materials"] });
       void qc.invalidateQueries({ queryKey: ["kbs"] });
       void qc.invalidateQueries({ queryKey: ["kbCandidates"] });
-      // 种成了按钮就变成「知识库里」，不弹通知；种不了才说
+      // 种成了按钮就变成「已种下」，不弹通知；种不了才说
       const bad = plantedSay(r);
       if (bad) ui.notify(bad, "error");
     } catch (e) {

@@ -4,12 +4,6 @@ import type { ConceptCardKind, ConceptCategory, ConceptRelationKind, ConceptRole
 export const ROLE: Record<ConceptRole, string> = { body: "正文", heading: "标题", sidenote: "旁注", note: "注释", guide: "导读", matter: "前后附" };
 
 export const CATEGORY: Record<ConceptCategory, string> = { original: "原文", others: "他人", explanation: "解释", speculation: "推演" };
-export const CATEGORY_HINT: Record<ConceptCategory, string> = {
-  original: "原著正文，逐字核对过",
-  others: "有出处的别人的话（后世评论、反方，译本的旁注、注释、导读），逐字核对过",
-  explanation: "AI 的解释；尽量挂原文，挂不上的标出来",
-  speculation: "假设推演，不是原著的观点",
-};
 /** 每个类别一个颜色（标签的底色） */
 export const CATEGORY_TONE: Record<ConceptCategory, string> = {
   original: "cat-original",

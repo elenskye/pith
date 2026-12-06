@@ -243,7 +243,7 @@ export function ParseDialog({ attachmentId, title, onClose, onSaved }: { attachm
     <Modal title={`${again ? "重新解析" : "解析成文本"}：${title}`} onClose={onClose} width="w-[680px]">
       {busy && !preview && !pdf && (
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
-          <LoaderCircle size={13} className="animate-spin" />
+          <LoaderCircle size={13} className="st-spin" />
           解析中
         </p>
       )}
@@ -269,7 +269,7 @@ export function ParseDialog({ attachmentId, title, onClose, onSaved }: { attachm
             </button>
             {pdf.hasMathpix && (
               <button onClick={() => void convert(false)} disabled={busy || (!pdf.mock && pdf.monthSpentUsd + pdf.costUsd > pdf.budgetUsd)} className="pith-button pith-button--s pith-sweep">
-                {busy && <LoaderCircle size={13} className="animate-spin" />}
+                {busy && <LoaderCircle size={13} className="st-spin" />}
                 Mathpix 转（{money(pdf.costUsd)}）
               </button>
             )}
@@ -281,7 +281,7 @@ export function ParseDialog({ attachmentId, title, onClose, onSaved }: { attachm
           <Preview p={preview} onNumbering={(n) => void renumber(n)} original={original} onOriginal={setOriginal} />
           <div className="mt-3 flex justify-end gap-2 text-xs">
             <button onClick={() => void (preview.existing ? reparse() : save())} disabled={busy} className="pith-button pith-button--s pith-sweep">
-              {busy && <LoaderCircle size={13} className="animate-spin" />}
+              {busy && <LoaderCircle size={13} className="st-spin" />}
               {preview.existing ? "重新解析" : "存好"}
             </button>
           </div>

@@ -123,6 +123,9 @@ impl Env for Scripted<'_> {
         self.cards.lock().unwrap().push(gate.card.clone());
         (self.answer)(gate.card)
     }
+    fn report_write(&self, input: &Value, seen: &crate::report::Seen) -> Result<crate::report::Saved, String> {
+        self.inner.report_write(input, seen)
+    }
 }
 
 pub(super) fn scripted<'a>(state: &'a AppState, conv: &str, cancel: &'a AtomicBool, answer: Answering) -> Scripted<'a> {
@@ -279,7 +282,7 @@ fn auto_changes_undo_by_the_row_and_by_command_z() {
     let conv = fx.state.with_db(|c| store::get(c, &fx.conv)).unwrap();
     assert_eq!(conv.messages.last().unwrap().body["changes"][0]["undone"], json!(true));
     // ⌘Z：撤的是放进集合那一步（加标签那一步已经从这一摞里拿掉了）
-    crate::step_back(&fx.state, false).unwrap();
+    crate::edit::commands::step_back(&fx.state, false).unwrap();
     assert_eq!(in_collection(&fx.state, "就业"), None);
     // ⌘Z 撤过的那一行再点撤销：认作撤过了
     perms::undo_change(&fx.state, &fx.conv, &o.changes[1].id).unwrap();
@@ -335,10 +338,10 @@ fn trash_can_be_undone_and_there_is_no_tool_to_empty_it() {
     save(&fx, &o);
     perms::undo_change(&fx.state, &fx.conv, &o.changes[0].id).unwrap();
     assert!(!deleted(&fx.state));
-    // 由权限管的就这 12 个：没有永久删除、清空回收站、删知识库、密钥、导入导出、备份
+    // 由权限管的就这 12 个（报告只有种进知识库那一步归它管）：没有永久删除、清空回收站、删知识库、密钥、导入导出、备份
     let mut managed: Vec<&str> = TOOLS.iter().filter(|t| harness::perms::managed(t)).map(|t| t.name).collect();
     managed.sort();
-    assert_eq!(managed, ["chat_preset", "concept_start", "kb_add", "kb_place", "kb_stage", "library_collect", "library_complete", "library_merge", "library_tag", "library_trash", "library_update"]);
+    assert_eq!(managed, ["chat_preset", "concept_start", "kb_add", "kb_place", "kb_stage", "library_collect", "library_complete", "library_merge", "library_tag", "library_trash", "library_update", "report_write"]);
     for bad in ["empty", "purge", "delete", "backup", "import", "export", "key", "secret"] {
         assert!(!TOOLS.iter().any(|t| t.writes.is_some() && t.name.contains(bad)), "{bad}");
     }
@@ -370,7 +373,7 @@ fn a_confirmed_card_is_one_undo_step() {
     let (o, _) = go(&env, &toolbox(&[("library_tag", Level::Ask)]), calls(vec![("library_tag", json!({ "items": fx.items, "add": ["就业", "待读"] }))]), "打标签");
     assert_eq!(o.changes.len(), 1);
     assert!(fx.items.iter().all(|i| tags(&fx.state, *i).len() == 2));
-    let done = crate::step_back(&fx.state, false).unwrap();
+    let done = crate::edit::commands::step_back(&fx.state, false).unwrap();
     assert_eq!(done.label.as_deref(), Some("对话 · 加减标签"));
     assert!(fx.items.iter().all(|i| tags(&fx.state, *i).is_empty()), "一次 ⌘Z 撤掉整张卡");
 }
@@ -456,7 +459,7 @@ impl Env for Costly {
     }
     fn change_plan(&self, tool: &str, _input: &Value) -> Result<Plan, String> {
         let item = harness::perms::ChangeItem { id: "1".into(), target: "一章".into(), field: "概念研究".into(), before: None, after: Some("开始".into()), op: json!({}) };
-        Ok(Plan { tool: tool.into(), title: "开概念研究 · 1 项".into(), items: vec![item], spend: Some(Spend { usd: self.usd, over_budget: false, what: "开概念研究".into() }) })
+        Ok(Plan { tool: tool.into(), title: "开概念研究 · 1 项".into(), items: vec![item], spend: Some(Spend { usd: self.usd, what: "开概念研究".into(), ..Default::default() }) })
     }
     fn change_apply(&self, plan: &Plan, _checked: &[String]) -> Result<Applied, String> {
         self.applied.fetch_add(1, Ordering::SeqCst);
@@ -558,7 +561,7 @@ fn switching_the_preset_can_be_switched_back() {
     assert_eq!(conv().preset.as_deref(), Some("qwen"));
 }
 
-/// 写的工具只在一处查权限：`.change_apply(` 只有 `harness/perms.rs` 调，`perms::call` 只有 `run_one` 调，
+/// 写的工具只在一处查权限：`.change_apply(` 只有 `harness/perms.rs` 调，`perms::call` 只有 `run_one`（`harness/tools/run.rs`）调，
 /// App 里真改库的 `changes::apply` 只有 `ChatEnv::change_apply` 调
 #[test]
 fn every_write_goes_through_the_one_permission_check() {
@@ -579,14 +582,63 @@ fn every_write_goes_through_the_one_permission_check() {
     walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
     let users = |needle: &str| -> Vec<String> { files.iter().filter(|(_, s)| s.contains(needle)).map(|(n, _)| n.clone()).collect() };
     assert_eq!(users(".change_apply("), ["src/harness/perms.rs"]);
-    assert_eq!(users("perms::call("), ["src/harness/tools.rs"]);
+    assert_eq!(users("perms::call("), ["src/harness/tools/run.rs"]);
     assert_eq!(users("changes::apply("), ["src/chat/env.rs"]);
+    // 报告种进知识库只在照计划做的那一处（`report_write` 写报告本身不种）
+    assert_eq!(users("report::plant("), ["src/chat/changes/report.rs"]);
     // 每个由权限管的工具在 `run_one` 里都没有自己的分支（只能走 `perms::call`）
-    let tools = &files.iter().find(|(n, _)| n == "src/harness/tools.rs").unwrap().1;
+    let tools = &files.iter().find(|(n, _)| n == "src/harness/tools/run.rs").unwrap().1;
+    assert!(tools.contains("fn run_one("), "run_one 不在 harness/tools/run.rs 里了");
     for t in TOOLS.iter().filter(|t| harness::perms::managed(t)) {
         assert!(!tools.contains(&format!("\"{}\" =>", t.name)), "{} 在 run_one 里有自己的分支", t.name);
         assert!(!harness::perms::label(t.name).is_empty());
     }
+}
+
+/// 报告种进知识库照 `report_write` 的档：Never 报告照写、不进库；Ask 出改库卡，勾了才种；Auto（默认）直接种、回答里一行，
+/// 撤销 = 移出知识库（报告留着）
+#[test]
+fn planting_a_report_follows_its_permission() {
+    let report = json!({ "action": "new", "title": "分工", "short": "分工受市场限制。", "blocks": [{ "type": "para", "text": "一段。" }] });
+    let planted = |fx: &Fx| {
+        fx.state
+            .with_db(|c| {
+                let uid = crate::report::store::of_conversation(c, &fx.conv)?.ok_or("报告没写")?;
+                kbs::by_source(c, crate::report::SOURCE, &uid)
+            })
+            .unwrap()
+    };
+    let cancel = AtomicBool::new(false);
+    // Never：工具还在，报告照写，不进知识库
+    let fx = fixture("perms-report-never");
+    let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
+    let tb = toolbox(&[("report_write", Level::Never)]);
+    assert!(tb.specs_for(true).iter().any(|s| s.name == "report_write"));
+    let (o, rows) = go(&env, &tb, calls(vec![("report_write", report.clone())]), "写报告");
+    assert!(o.report.is_some() && rows.is_empty() && planted(&fx).is_none(), "{:?}", results(&o));
+    assert!(results(&o)[0].contains("不进知识库"));
+    // Ask：出改库卡，勾了才种
+    let fx = fixture("perms-report-ask");
+    let env = scripted(&fx.state, &fx.conv, &cancel, check(None));
+    let (o, rows) = go(&env, &toolbox(&[("report_write", Level::Ask)]), calls(vec![("report_write", report.clone())]), "写报告");
+    assert_eq!(env.cards.lock().unwrap()[0].tool, "report_write");
+    assert!(o.report.is_some() && rows.len() == 1 && planted(&fx).is_some());
+    // Ask、一项都没勾：报告写了，没种
+    let fx = fixture("perms-report-ask-no");
+    let env = scripted(&fx.state, &fx.conv, &cancel, check(Some(0)));
+    let (o, _) = go(&env, &toolbox(&[("report_write", Level::Ask)]), calls(vec![("report_write", report.clone())]), "写报告");
+    assert!(o.report.is_some() && planted(&fx).is_none());
+    assert!(results(&o)[0].contains("没让它进知识库"), "{:?}", results(&o));
+    // Auto：直接种；撤销那一行 = 移出知识库，报告还在
+    let fx = fixture("perms-report-auto");
+    let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
+    let (o, rows) = go(&env, &toolbox(&[]), calls(vec![("report_write", report)]), "写报告");
+    assert_eq!(rows.len(), 1);
+    assert!(planted(&fx).is_some());
+    save(&fx, &o);
+    perms::undo_change(&fx.state, &fx.conv, &o.changes[0].id).unwrap();
+    assert!(planted(&fx).is_none());
+    assert!(fx.state.with_db(|c| crate::report::store::of_conversation(c, &fx.conv)).unwrap().is_some(), "报告本身不删");
 }
 
 /// 停在改库卡上（点了停、App 退了）：卡和这一批结果存下，库没改；以后答了，照存下的那张卡做，结果换掉占位的那一句，那一行并进回答
@@ -688,11 +740,11 @@ fn a_row_undone_by_command_z_is_not_redone_by_shift_command_z() {
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
     let (o, _) = go(&env, &toolbox(&[]), calls(vec![("library_tag", json!({ "items": [fx.items[0]], "add": ["就业"] }))]), "打标签");
     save(&fx, &o);
-    crate::step_back(&fx.state, false).unwrap();
+    crate::edit::commands::step_back(&fx.state, false).unwrap();
     assert!(tags(&fx.state, fx.items[0]).is_empty());
     perms::undo_change(&fx.state, &fx.conv, &o.changes[0].id).unwrap();
     // ⌘⇧Z：那一步已经从重做那一摞拿掉了
-    assert!(crate::step_back(&fx.state, true).is_err() || tags(&fx.state, fx.items[0]).is_empty());
+    assert!(crate::edit::commands::step_back(&fx.state, true).is_err() || tags(&fx.state, fx.items[0]).is_empty());
     assert!(tags(&fx.state, fx.items[0]).is_empty());
 }
 
@@ -837,4 +889,102 @@ fn project_rows_show_what_they_really_do() {
     assert_eq!(row("inbox_plant").level, Level::Auto);
     assert_eq!(row("undo_round").undo, harness::perms::Undo::Round);
     assert_eq!(row("propose_skill").level, Level::Ask);
+}
+
+/// 花钱的门槛和 agent-engine 一样：一次超过 $0.5、算不出，或这一类活 24 小时已花的加这一次超过 $5；会超月上限也问
+#[test]
+fn spend_threshold_counts_the_last_day() {
+    let s = |usd: Option<f64>, day: f64, over: bool| Spend { usd, over_budget: over, day_usd: day, ..Default::default() };
+    assert!(!s(Some(0.4), 0.0, false).asks());
+    assert!(s(Some(0.4), 4.8, false).asks(), "24 小时里已花 $4.8，再来 $0.4");
+    assert!(!s(Some(0.4), 4.5, false).asks());
+    assert!(s(Some(0.6), 0.0, false).asks() && s(None, 0.0, false).asks() && s(Some(0.1), 0.0, true).asks());
+    // 确认时的新报价：卡上不问、新的要问，或贵出 $0.5 才重新问；卡上问过、站主答应过的照旧
+    assert!(s(Some(0.3), 0.0, true).changed_from(&s(Some(0.3), 0.0, false)));
+    assert!(s(Some(1.4), 0.0, false).changed_from(&s(Some(0.8), 0.0, false)));
+    assert!(!s(Some(0.8), 0.0, false).changed_from(&s(Some(0.8), 0.0, false)));
+    assert!(s(None, 0.0, false).changed_from(&s(Some(0.3), 0.0, false)));
+}
+
+/// 开概念研究：24 小时合计从账本里按用途取；确认时拿新报价再过一次，要重新问的不开
+#[test]
+fn concept_start_requotes_when_confirmed() {
+    use std::sync::atomic::AtomicBool as Flag;
+    let fx = fixture("perms-concept-requote");
+    // 账本：24 小时内概念研究花了 $4.8，别的活和两天前的不算
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let line = |at: i64, purpose: &str, usd: f64| format!("{{\"at\":\"{}\",\"purpose\":\"{purpose}\",\"model\":\"m\",\"tokens\":{{\"input\":1,\"output\":1}},\"costUsd\":{usd}}}\n", crate::text::iso_from_unix(at, 0));
+    std::fs::create_dir_all(fx.state.paths.root.join("agent")).unwrap();
+    std::fs::write(fx.state.paths.root.join("agent/usage.jsonl"), line(now - 3600, "concept", 4.0) + &line(now - 600, "concept_search", 0.8) + &line(now - 600, "chat_web", 9.0) + &line(now - 2 * 86_400, "concept", 9.0)).unwrap();
+    let over = Flag::new(false);
+    let went = AtomicUsize::new(0);
+    let starter = |_s: &super::changes::Start, go: bool| {
+        if go {
+            went.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(super::changes::Started { usd: Some(0.4), over_budget: over.load(Ordering::SeqCst), said: "开了".into() })
+    };
+    let cancel = AtomicBool::new(false);
+    let mut env = chat_env(&fx.state, &fx.conv, &cancel);
+    env.starter = Some(Box::new(starter));
+    let input = json!({ "text": "t", "skill": "s", "chapter": "1" });
+    let plan = env.change_plan("concept_start", &input).unwrap();
+    let spend = plan.spend.clone().unwrap();
+    assert!((spend.day_usd - 4.8).abs() < 1e-9 && spend.asks(), "{spend:?}");
+    // 卡出来时不用问，确认前这个月花到了上限：不开，让模型重新提
+    std::fs::write(fx.state.paths.root.join("agent/usage.jsonl"), "").unwrap();
+    let plan = env.change_plan("concept_start", &input).unwrap();
+    assert!(!plan.spend.as_ref().unwrap().asks());
+    over.store(true, Ordering::SeqCst);
+    let e = env.change_apply(&plan, &[]).unwrap_err();
+    assert!(e.contains("重新调一次 concept_start"), "{e}");
+    assert_eq!(went.load(Ordering::SeqCst), 0);
+    // 报价没变：开
+    over.store(false, Ordering::SeqCst);
+    env.change_apply(&plan, &[]).unwrap();
+    assert_eq!(went.load(Ordering::SeqCst), 1);
+}
+
+/// 卡出来以后条目进了回收站、集合删了：那几项不做（不在回收站里的条目上加标签、不放进删了的集合）
+#[test]
+fn items_trashed_or_collections_removed_after_the_card_are_skipped() {
+    let fx = fixture("perms-stale-trash");
+    let cancel = AtomicBool::new(false);
+    let env = scripted(&fx.state, &fx.conv, &cancel, check(None));
+    let plan = env.change_plan("library_tag", &json!({ "items": [fx.items[0], fx.items[1]], "add": ["就业"] })).unwrap();
+    fx.state.with_db(|c| crate::edit::trash(c, &[crate::edit::Target::item(fx.items[1])]).map(|_| ())).unwrap();
+    let applied = env.change_apply(&plan, &[]).unwrap();
+    assert!(applied.said.contains("又改过，没做"), "{}", applied.said);
+    assert_eq!(tags(&fx.state, fx.items[0]), ["就业"]);
+    assert!(tags(&fx.state, fx.items[1]).is_empty(), "回收站里的不加");
+    // 放进一个卡出来以后删掉的集合：整步不做
+    let coll = fx.state.with_db(|c| crate::edit::collection_create(c, "就业", None)).unwrap();
+    let plan = env.change_plan("library_collect", &json!({ "collection": "就业", "add": [fx.items[2]] })).unwrap();
+    fx.state.with_db(|c| c.execute("UPDATE collections SET deleted_at = ?2 WHERE id = ?1", rusqlite::params![coll, NOW]).map(|_| ()).map_err(crate::common::err)).unwrap();
+    assert!(env.change_apply(&plan, &[]).unwrap_err().contains("都没做"));
+    assert_eq!(fx.state.with_db(|c| c.query_row("SELECT COUNT(*) FROM collection_items", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap(), 0);
+}
+
+/// 项目里的文件种进知识库：确认时再认一遍，卡出来以后换成指向项目外面的软链接的不种
+#[test]
+fn a_project_file_swapped_for_an_outside_link_is_not_planted() {
+    let fx = fixture("perms-kb-file-link");
+    let root = fx._dir.join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    std::fs::write(root.join("a.md"), "# 笔记\n\n分工。\n").unwrap();
+    let outside = fx._dir.join("secret.md");
+    std::fs::write(&outside, "# 外面\n\n不该进来。\n").unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut env = chat_env(&fx.state, &fx.conv, &cancel);
+    env.files = Some(std::sync::Arc::new(crate::project::read::Files::new(vec![(root.clone(), true)])));
+    // 没换过的照种
+    let ok = env.change_plan("kb_add", &json!({ "kb": "读书", "path": "a.md" })).unwrap();
+    env.change_apply(&ok, &[]).unwrap();
+    let plan = env.change_plan("kb_add", &json!({ "kb": "就业", "path": "a.md" })).unwrap();
+    std::fs::remove_file(root.join("a.md")).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("a.md")).unwrap();
+    assert!(env.change_apply(&plan, &[]).unwrap_err().contains("都没做"));
+    let titles: Vec<String> = fx.state.with_db(|c| Ok(kbs::materials(c, None)?.into_iter().map(|m| m.title).collect())).unwrap();
+    assert!(!titles.iter().any(|t| t.contains("外面")), "{titles:?}");
 }

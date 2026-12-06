@@ -375,6 +375,6 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
 export function UnitScreen({ textUid, unit, skills, focus, onRequest, onSettings }: { textUid: string; unit: number; skills: ConceptSkill[]; focus: Focus; onRequest: (r: ConceptRunRequest) => void; onSettings: () => void }) {
   const q = useQuery({ queryKey: ["conceptUnit", textUid, unit], queryFn: () => api.conceptUnitGet(textUid, unit) });
   if (q.error) return <p className="selectable m-6 text-xs text-destructive">{String(q.error)}</p>;
-  if (!q.data) return <LoaderCircle size={16} className="m-6 animate-spin text-muted-foreground" />;
+  if (!q.data) return <LoaderCircle size={16} className="m-6 st-spin text-muted-foreground" />;
   return <Reader view={q.data} skills={skills} focus={focus} onRequest={onRequest} onSettings={onSettings} />;
 }

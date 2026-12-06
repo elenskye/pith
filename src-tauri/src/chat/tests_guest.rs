@@ -228,3 +228,29 @@ fn a_role_keeps_the_avatar_it_picked_and_odd_keys_are_dropped() {
     assert_eq!(odd.avatar, "editor", "不像库里的键当没挑：内置的回到自己那张");
     assert_eq!(odd.mark, "编");
 }
+
+/// 审核低 1：`@` 点名的那一回，能请的名单去掉的是在答的它（主角色 Picky 在名单上）；没点名的去掉主角色。删了的主角色照 Picky
+#[test]
+fn the_roster_leaves_out_whoever_is_answering() {
+    let c = memory_db();
+    let roster = |conv_role: &str, author: &str| prompt::roster(&store::roles_list(&c).unwrap(), &guest::asker(&c, conv_role, author).unwrap().uid).unwrap();
+    let at_editor = roster("pith", "editor");
+    assert!(at_editor.contains("- Picky") && !at_editor.contains("- 编辑"), "{at_editor}");
+    assert_eq!(guest::find(&c, "Picky", &guest::asker(&c, "pith", "editor").unwrap().uid).unwrap().uid, "pith", "名单上的请得到");
+    let main = roster("pith", "");
+    assert!(!main.contains("- Picky") && main.contains("- 编辑"), "{main}");
+    assert_eq!(guest::asker(&c, "删了的", "").unwrap().uid, "pith");
+}
+
+/// 审核低 2：删了的自建角色说过的话不标成 Picky；Picky 改了名，「谁请的」跟着新名字
+#[test]
+fn deleted_roles_are_not_passed_off_as_picky() {
+    let c = memory_db();
+    let uid = store::create(&c, "老对话", "pith", &[], None, None, NOW).unwrap();
+    store::add_message(&c, &uid, "you", &json!({ "text": "问", "role": "pith", "sent": "问" }), NOW).unwrap();
+    store::add_message(&c, &uid, "gone-role", &json!({ "paragraphs": ["删掉的角色说过的"] }), NOW).unwrap();
+    let ctx = guest::context(&c, &store::get(&c, &uid).unwrap()).unwrap();
+    assert!(ctx.contains(&format!("## {}\n删掉的角色说过的", guest::GONE)) && !ctx.contains("## Picky"), "{ctx}");
+    store::role_save(&c, &store::Role { name: "小 P".into(), ..store::role_get(&c, "pith").unwrap() }, NOW).unwrap();
+    assert_eq!(guest::asker(&c, "pith", "gone-role").unwrap().name, "小 P");
+}

@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tauri::{AppHandle, Manager};
+use crate::AppHandle;
+use tauri::Manager;
 
 use super::run::{ATTACH, LiveView, Signal, Slot, held, reply_body, save_reply};
 use super::{guest, refs, store};
@@ -94,7 +95,7 @@ pub struct ChatEnv<'a> {
     pub layer: Option<String>,
     /// 派到后台（2.0.0 第 13 期，`super::tasks`）：主对话才有；后台的活、子代理、测试没有
     pub spawn: Option<Box<Spawn<'a>>>,
-    /// 开调查、开概念研究（2.0.0 第 14 期，`super::changes`）：App 里的主对话才有
+    /// 开概念研究（2.0.0 第 14 期，`super::changes`）：App 里的主对话才有
     pub starter: Option<Box<super::changes::Starter<'a>>>,
 }
 
@@ -181,6 +182,7 @@ impl ChatEnv<'_> {
             fetch: &fetch,
             starter: self.starter.as_deref(),
             planted: &*self.backfill,
+            cancel: self.cancel,
         };
         f(&d)
     }
@@ -399,20 +401,26 @@ impl Env for ChatEnv<'_> {
     /// 看这段对话写成的文字
     fn guest(&self, role: &str) -> Result<harness::tools::Guest, String> {
         let (Some(me), Some(make)) = (&self.conversation, &self.make_guest) else { return Err("这里请不了别的角色。".into()) };
-        let author = self.gate.as_ref().map(|g| g.author.clone()).unwrap_or_else(|| "pith".into());
+        let author = self.gate.as_ref().map(|g| g.author.clone()).unwrap_or_default();
         let (role, asker, context) = self.state.with_db(|c| {
             let conv = store::get(c, me)?;
-            let author = if author.is_empty() { conv.role.clone() } else { author.clone() };
-            let asker = store::role_get(c, &author).map(|r| r.name).unwrap_or_else(|_| "Picky".into());
-            Ok((guest::find(c, role, &author)?, asker, guest::context(c, &conv)?))
+            let asker = guest::asker(c, &conv.role, &author)?;
+            Ok((guest::find(c, role, &asker.uid)?, asker.name, guest::context(c, &conv)?))
         })?;
         let (model, effort) = make(role.model.trim())?;
         Ok(harness::tools::Guest { role, model, effort, context, asker })
     }
 
+    fn plugins_off(&self) -> Vec<String> {
+        crate::plugins::off(self.state)
+    }
+
+    /// 关掉的插件带的技能读不到（这一回开头之后才关的也一样）
     fn skill(&self, name: &str) -> Result<String, String> {
         let name = name.trim().trim_start_matches('/');
-        self.skills.iter().find(|s| s.name == name).map(crate::plugins::render).ok_or_else(|| format!("没有叫 {name} 的技能。能用的有：{}", self.skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join("、")))
+        let off = self.plugins_off();
+        let usable: Vec<&crate::plugins::Skill> = self.skills.iter().filter(|s| crate::plugins::skill_on(s, &off)).collect();
+        usable.iter().find(|s| s.name == name).map(|s| crate::plugins::render(s)).ok_or_else(|| format!("没有叫 {name} 的技能。能用的有：{}", usable.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join("、")))
     }
 
     /// 项目里的工具：读的四个不碰库；交出去、接回来要记一笔（接回来种了报告就在后台补向量）
@@ -643,13 +651,11 @@ impl Env for ChatEnv<'_> {
     fn report_write(&self, input: &Value, seen: &crate::report::Seen) -> Result<crate::report::Saved, String> {
         let uid = self.conversation.as_deref().ok_or("这里写不了报告。")?;
         let now = crate::text::now_iso();
-        let saved = self.state.with_db(|c| {
+        // 种进知识库那一步照权限另走（`harness::perms::plant_report`）
+        self.state.with_db(|c| {
             let trust = crate::report::commands::trust_in(c);
-            crate::report::write(c, uid, input, seen, &trust, &now)
-        })?;
-        // 报告的块进了知识库：后台补向量
-        (self.backfill)();
-        Ok(saved)
+            crate::report::save(c, uid, input, seen, &trust, &now)
+        })
     }
 
     fn report_read(&self, report: Option<&str>) -> Result<String, String> {
@@ -725,24 +731,6 @@ pub(super) fn web_kit(app: &AppHandle, provider: Provider, conversation: &str) -
         prices: crate::research::keys::settings(&state).prices,
         conversation: Some(conversation),
         seen: state.with_db(|c| crate::web::seen_texts(c, conversation)).unwrap_or_default(),
-    })
-}
-
-/// 知识库里「种进来 › 网址…」用的联网工具（1.3.0 第 3 期）：不在对话里，站主给的网址算出现过；本机没取到照样让 Tavily、Claude 取
-pub fn plant_web_kit(app: &AppHandle, url: &str) -> crate::web::Web {
-    let state: tauri::State<AppState> = app.state();
-    let key = |k: crate::agent::secret::ApiKey| -> Option<String> { if keys::present(app, k) { keys::load(app, k).ok() } else { None } };
-    crate::web::kit(&crate::web::Setup {
-        root: &state.paths.root,
-        real: crate::agent::use_real_model(),
-        // 只取网页、不搜
-        searchers: crate::web::Searchers::default(),
-        key: &key,
-        vertex: None,
-        budget_usd: crate::agent::budget(&state),
-        prices: crate::research::keys::settings(&state).prices,
-        conversation: None,
-        seen: vec![url.to_string()],
     })
 }
 

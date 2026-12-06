@@ -1,6 +1,7 @@
 // 项目对话顶上一排小标记（2.0.0 第 8 期）：这个项目在跑的后台命令。留着的 dev server 实心点、这一回起的空心点；
-// 有地址的写端口，点了在预览窗里看；× 停。没有在跑的就什么都不画。
+// 有地址的写端口，点了在预览窗里看；方块停。没有在跑的就什么都不画。
 import { useEffect } from "react";
+import { Square } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "@/shared/ipc";
@@ -40,8 +41,8 @@ export function BackgroundBar({ project }: { project: string }) {
           ) : (
             <span>{b.name}</span>
           )}
-          <button className="bg-x" onClick={() => void stop(b.id)} aria-label="停">
-            ×
+          <button className="stop-btn" onClick={() => void stop(b.id)} aria-label="停">
+            <Square size={7} fill="currentColor" strokeWidth={0} />
           </button>
         </span>
       ))}

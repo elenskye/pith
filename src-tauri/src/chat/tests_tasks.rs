@@ -158,7 +158,7 @@ fn run_task(env: &TaskEnv, model: &dyn Model, meter: &Meter, uid: &str, ask: &Ta
 }
 
 fn ask_of(kind: Crewed, task: &str) -> TaskAsk {
-    TaskAsk { kind, title: task.chars().take(12).collect(), task: task.into(), ask: format!("任务：{task}") }
+    TaskAsk { kind, title: task.chars().take(12).collect(), task: task.into(), ask: format!("任务：{task}"), given: Vec::new() }
 }
 
 /// 一回里的工具结果（结果, 是不是出错）
@@ -276,7 +276,7 @@ fn background_returns_at_once_then_the_card_lands_and_the_next_round_reads_it() 
         let c = env.db.0.lock().unwrap();
         let rows = tasks::list(&c, &env.me).unwrap();
         assert_eq!((rows.len(), rows[0].status.as_str()), (1, "running"), "主对话答完了，后台的还在跑");
-        assert_eq!(tasks::decide(&c, &env.me, false).unwrap(), Next::Nothing, "还没做完：没有卡");
+        assert_eq!(tasks::decide(&c, &env.me).unwrap(), Next::Nothing, "还没做完：没有卡");
     }
     // 站主能接着说
     assert_eq!(say(&env, Some("Wealth of Nations 讲什么？"), &m).ending, Ending::Done);
@@ -289,10 +289,9 @@ fn background_returns_at_once_then_the_card_lands_and_the_next_round_reads_it() 
     assert!(seen[0].system[0].text.starts_with("你是 Pith 派出去的子代理"));
     let tools: Vec<&str> = seen[0].tools.iter().map(|t| t.name.as_str()).collect();
     assert!(!tools.contains(&"delegate") && !tools.contains(&"ask_user") && !tools.contains(&"write_file"), "{tools:?}");
-    // 存卡：主角色正在答 → 等；空着、站主之后没说话 → 存、自己接一回
+    // 存卡：空着、站主之后没说话 → 存、自己接一回
     let c = env.db.0.lock().unwrap();
-    assert_eq!(tasks::decide(&c, &env.me, true).unwrap(), Next::Wait);
-    assert_eq!(tasks::post_ready(&c, &env.me, false, DONE_AT).unwrap(), Next::Post { start: true });
+    assert_eq!(tasks::post_ready(&c, &env.me, DONE_AT).unwrap(), Next::Post { start: true });
     let conv = store::get(&c, &env.me).unwrap();
     let card = conv.messages.last().unwrap();
     assert_eq!(card.author, tasks::AUTHOR);
@@ -303,11 +302,11 @@ fn background_returns_at_once_then_the_card_lands_and_the_next_round_reads_it() 
     assert_eq!((card.body["task"]["status"].as_str(), card.body["task"]["kind"].as_str()), (Some("done"), Some("read")));
     assert!(!card.body["cites"].as_array().unwrap().is_empty());
     assert!(tasks::unposted(&c, &env.me).unwrap().is_empty(), "存过一次就不再存");
-    // 界面上：卡里没有给模型的原文、对话那两份；chat_tasks 的几句也不带编号
+    // 界面上：卡里没有给模型的原文、对话那两份
     let ui = run::for_ui(conv.clone(), false);
     assert!(ui.messages.last().unwrap().body.get("said").is_none() && ui.messages.last().unwrap().body.get("transcript").is_none());
     let view = tasks::view(&tasks::list(&c, &env.me).unwrap()[0], None);
-    assert_eq!((view.status.as_str(), view.summary.contains('[')), ("done", false), "{view:?}");
+    assert_eq!(view.status, "done", "{view:?}");
     // 给模型的历史：算站主那一侧，编号是原样的
     let h = run::history(&conv);
     let last = h.last().unwrap();
@@ -338,7 +337,7 @@ fn background_returns_at_once_then_the_card_lands_and_the_next_round_reads_it() 
 }
 
 #[test]
-fn whether_to_continue_depends_on_who_spoke_and_whether_the_role_is_busy() {
+fn whether_to_continue_depends_on_who_spoke_and_whether_a_card_is_waiting() {
     let env = env_with(false);
     let c = env.db.0.lock().unwrap();
     store::add_message(&c, &env.me, "you", &json!({ "text": "读一下" }), NOW).unwrap();
@@ -348,30 +347,28 @@ fn whether_to_continue_depends_on_who_spoke_and_whether_the_role_is_busy() {
         tasks::land(&c, uid, &tasks::Done { status, report: "读完了。".into(), note: String::new(), cost_usd: 0.0, steps: Vec::new() }, at).unwrap();
     };
     done("T1", "done", DONE_AT);
-    // 正在答：等
-    assert_eq!(tasks::decide(&c, &env.me, true).unwrap(), Next::Wait);
     // 停在 ASK 卡上等站主：也等（卡不能插在工具调用和它的结果中间）
     store::pending_put(&c, &env.me, &store::Pending { message: 1, call_id: "a1".into(), card: json!({}), results: json!([]) }, NOW).unwrap();
-    assert_eq!(tasks::decide(&c, &env.me, false).unwrap(), Next::Wait);
+    assert_eq!(tasks::decide(&c, &env.me).unwrap(), Next::Wait);
     store::pending_drop(&c, &env.me).unwrap();
     // 空着：存、接
-    assert_eq!(tasks::decide(&c, &env.me, false).unwrap(), Next::Post { start: true });
+    assert_eq!(tasks::decide(&c, &env.me).unwrap(), Next::Post { start: true });
     // 站主在做完以后说了一句（那一回答完了）：只存卡，不另接
     store::add_message(&c, &env.me, "you", &json!({ "text": "再看看别的" }), LATER).unwrap();
     store::add_message(&c, &env.me, "pith", &json!({ "paragraphs": ["好"] }), LATER).unwrap();
-    assert_eq!(tasks::decide(&c, &env.me, false).unwrap(), Next::Post { start: false });
-    assert_eq!(tasks::post_ready(&c, &env.me, false, LATER).unwrap(), Next::Post { start: false });
+    assert_eq!(tasks::decide(&c, &env.me).unwrap(), Next::Post { start: false });
+    assert_eq!(tasks::post_ready(&c, &env.me, LATER).unwrap(), Next::Post { start: false });
     assert_eq!(store::get(&c, &env.me).unwrap().messages.last().unwrap().author, tasks::AUTHOR);
     // 只有没做成的：存卡，不接；给模型的历史写一句没做成
     done("T2", "failed", "2026-12-05T10:07:00.000Z");
-    assert_eq!(tasks::decide(&c, &env.me, false).unwrap(), Next::Post { start: false });
-    tasks::post_ready(&c, &env.me, false, LATER).unwrap();
+    assert_eq!(tasks::decide(&c, &env.me).unwrap(), Next::Post { start: false });
+    tasks::post_ready(&c, &env.me, LATER).unwrap();
     let h = run::history(&store::get(&c, &env.me).unwrap());
     assert!(h.last().unwrap().text().contains("没做成"), "{}", h.last().unwrap().text());
     // 最后一条是站主的（他刚说、那一回还没开始）：不另接，他那一回会看到卡
     done("T3", "done", "2026-12-05T10:08:00.000Z");
     store::add_message(&c, &env.me, "you", &json!({ "text": "还有呢" }), "2026-12-05T10:07:30.000Z").unwrap();
-    assert_eq!(tasks::decide(&c, &env.me, false).unwrap(), Next::Post { start: false });
+    assert_eq!(tasks::decide(&c, &env.me).unwrap(), Next::Post { start: false });
 }
 
 #[test]
@@ -386,9 +383,16 @@ fn quitting_marks_running_tasks_unfinished_and_they_never_rerun() {
     let rows = tasks::list(&c, &env.me).unwrap();
     assert_eq!(rows.iter().map(|r| r.status.as_str()).collect::<Vec<_>>(), ["unfinished", "done"]);
     assert!(rows[0].finished_at.is_some() && !rows[0].note.is_empty());
-    // 没做完的不出卡、不接（也就不会重跑）
-    assert!(tasks::unposted(&c, &env.me).unwrap().iter().all(|r| r.uid != "T1"));
+    // 没做完的也出一张卡（「没做完」），模型下一回看得到；不接、不重跑
+    let conv = store::get(&c, &env.me).unwrap();
+    let cards: Vec<&serde_json::Value> = conv.messages.iter().filter(|m| m.author == tasks::AUTHOR).map(|m| &m.body).collect();
+    assert_eq!(cards.iter().filter_map(|b| b["task"]["status"].as_str()).collect::<Vec<_>>(), ["unfinished", "done"]);
+    let h = run::history(&conv);
+    assert!(h.iter().any(|m| m.text().contains("没做成：关 Pith 时还没做完")), "{h:?}");
+    assert!(tasks::unposted(&c, &env.me).unwrap().is_empty());
+    assert_eq!(tasks::list(&c, &env.me).unwrap()[0].status, "unfinished", "不重跑");
     assert_eq!(tasks::on_startup(&c), 0, "再开一次没有要标的");
+    assert_eq!(store::get(&c, &env.me).unwrap().messages.len(), conv.messages.len(), "卡不重存");
     drop(c);
     // 退出那一刻正在跑的：落成「没做完」
     let model = MockModel::with_brain(spec(), harness::brain::brain());
@@ -478,7 +482,7 @@ fn two_background_tasks_write_the_ledger_at_the_same_time_without_losing_any() {
                 let uid = format!("T{i}");
                 let d = run_task(&env, &model, &m, &uid, &ask);
                 // 各自做完就存卡（App 里是各自的线程各自 `deliver`）
-                tasks::post_ready(&env.db.0.lock().unwrap(), &env.me, false, DONE_AT).unwrap();
+                tasks::post_ready(&env.db.0.lock().unwrap(), &env.me, DONE_AT).unwrap();
                 d
             })
         })
@@ -555,39 +559,146 @@ fn summaries_drop_citation_marks() {
     assert_eq!(tasks::summary_of("数组 a[i] 和 [注] 留着"), "数组 a[i] 和 [注] 留着");
 }
 
-/// 审核第 2、10 条：落库和存卡在一个事务里；对话删了停下的只落库，不存卡
-#[test]
-fn finishing_lands_and_posts_together_unless_the_conversation_was_dropped() {
-    let env = env_with(false);
+fn done_with(report: &str) -> tasks::Done {
+    tasks::Done { status: "done", report: report.into(), note: String::new(), cost_usd: 0.0, steps: Vec::new() }
+}
+
+/// 一段对话：站主问、主角色答了（派出去了），登记几件在跑的
+fn sent(env: &TaskEnv, uids: &[&str]) {
     let c = env.db.0.lock().unwrap();
     store::add_message(&c, &env.me, "you", &json!({ "text": "读一下" }), NOW).unwrap();
     store::add_message(&c, &env.me, "pith", &json!({ "paragraphs": ["派出去了"] }), NOW).unwrap();
-    let d = tasks::Done { status: "done", report: "读完了。".into(), note: String::new(), cost_usd: 0.0, steps: Vec::new() };
-    tasks::insert(&c, &env.me, "T1", &ask_of(Crewed::Read, "读"), NOW).unwrap();
-    assert_eq!(tasks::finish(&c, "T1", &env.me, &d, false, false, DONE_AT).unwrap(), Next::Post { start: true });
-    assert_eq!(store::get(&c, &env.me).unwrap().messages.last().unwrap().author, tasks::AUTHOR, "界面收到事件之前卡已经在了");
-    // 主角色在答：落库、等
-    tasks::insert(&c, &env.me, "T2", &ask_of(Crewed::Read, "读"), NOW).unwrap();
-    assert_eq!(tasks::finish(&c, "T2", &env.me, &d, true, false, DONE_AT).unwrap(), Next::Wait);
-    assert_eq!(tasks::list(&c, &env.me).unwrap()[1].status, "done");
-    // 删对话停下的、退出时停下的：只落库
-    tasks::insert(&c, &env.me, "T3", &ask_of(Crewed::Read, "读"), NOW).unwrap();
-    let stopped = tasks::Done { status: "stopped", ..d.clone() };
-    assert_eq!(tasks::finish(&c, "T3", &env.me, &stopped, false, true, DONE_AT).unwrap(), Next::Nothing);
-    let rows = tasks::list(&c, &env.me).unwrap();
-    assert!(rows[2].status == "stopped" && rows[2].posted_at.is_none());
+    for uid in uids {
+        tasks::insert(&c, &env.me, uid, &ask_of(Crewed::Read, "读"), NOW).unwrap();
+    }
 }
 
-/// 审核第 6 条：上一回是站主点停的，只存卡、不接
+fn authors(env: &TaskEnv) -> Vec<String> {
+    store::get(&env.db.0.lock().unwrap(), &env.me).unwrap().messages.iter().map(|m| m.author.clone()).collect()
+}
+
+/// 审核第 2、10 条、第 12/13 期中 1：落库以后先占位再存卡，占到了、要接就交回这个位置；对话删了停下的只落库，不存卡
+#[test]
+fn finishing_lands_then_claims_the_slot_before_posting() {
+    let env = env_with(false);
+    let runs = run::Runs::default();
+    sent(&env, &["T1", "T2", "T3"]);
+    let claim = tasks::finish(&env.db.0, &runs, "T1", &env.me, &done_with("读完了。"), false, DONE_AT).unwrap().expect("空着：占到、要接");
+    assert!(runs.running(&env.me), "位置交给自己接的那一回");
+    assert_eq!(authors(&env).last().unwrap(), tasks::AUTHOR, "界面收到事件之前卡已经在了");
+    // 那一回占着：再做完的只落库，不插进它中间
+    assert!(tasks::finish(&env.db.0, &runs, "T2", &env.me, &done_with("又读完一篇。"), false, DONE_AT).unwrap().is_none());
+    let rows = tasks::list(&env.db.0.lock().unwrap(), &env.me).unwrap();
+    assert!(rows[1].status == "done" && rows[1].posted_at.is_none());
+    runs.release(&env.me, &claim);
+    // 删对话停下的、退出时停下的：只落库
+    let stopped = tasks::Done { status: "stopped", ..done_with("读完了。") };
+    assert!(tasks::finish(&env.db.0, &runs, "T3", &env.me, &stopped, true, DONE_AT).unwrap().is_none());
+    let rows = tasks::list(&env.db.0.lock().unwrap(), &env.me).unwrap();
+    assert!(rows[2].status == "stopped" && rows[2].posted_at.is_none());
+    assert!(!runs.running(&env.me), "只落库的不占位");
+}
+
+/// 审核第 6 条：上一回是站主点停的，只存卡、不接（占的位置让出来）
 #[test]
 fn a_round_the_user_stopped_is_not_continued() {
     let env = env_with(false);
-    let c = env.db.0.lock().unwrap();
-    store::add_message(&c, &env.me, "you", &json!({ "text": "读一下" }), NOW).unwrap();
-    store::add_message(&c, &env.me, "pith", &json!({ "paragraphs": ["写到一半"], "ending": "stopped" }), NOW).unwrap();
-    tasks::insert(&c, &env.me, "T1", &ask_of(Crewed::Read, "读"), NOW).unwrap();
-    let d = tasks::Done { status: "done", report: "读完了。".into(), note: String::new(), cost_usd: 0.0, steps: Vec::new() };
-    assert_eq!(tasks::finish(&c, "T1", &env.me, &d, false, false, DONE_AT).unwrap(), Next::Post { start: false });
+    let runs = run::Runs::default();
+    {
+        let c = env.db.0.lock().unwrap();
+        store::add_message(&c, &env.me, "you", &json!({ "text": "读一下" }), NOW).unwrap();
+        store::add_message(&c, &env.me, "pith", &json!({ "paragraphs": ["写到一半"], "ending": "stopped" }), NOW).unwrap();
+        tasks::insert(&c, &env.me, "T1", &ask_of(Crewed::Read, "读"), NOW).unwrap();
+    }
+    assert!(tasks::finish(&env.db.0, &runs, "T1", &env.me, &done_with("读完了。"), false, DONE_AT).unwrap().is_none());
+    assert_eq!(authors(&env).last().unwrap(), tasks::AUTHOR);
+    assert!(!runs.running(&env.me));
+}
+
+/// 第 12/13 期中 1：两件几乎同时做完，只有一件占得到位置、只接一回；接的那一回开始以前存了的卡都在它前面，
+/// 没赶上的等它答完（收尾时存）。重复多次跑
+#[test]
+fn two_tasks_finishing_together_start_one_round_and_never_post_into_it() {
+    for _ in 0..20 {
+        let env = Arc::new(env_with(false));
+        let runs = Arc::new(run::Runs::default());
+        sent(&env, &["T1", "T2"]);
+        let go = Arc::new(std::sync::Barrier::new(2));
+        let claims: Vec<Option<run::Claim>> = ["T1", "T2"]
+            .into_iter()
+            .map(|uid| {
+                let (env, runs, go) = (env.clone(), runs.clone(), go.clone());
+                std::thread::spawn(move || {
+                    go.wait();
+                    tasks::finish(&env.db.0, &runs, uid, &env.me, &done_with(&format!("{uid} 读完了。")), false, DONE_AT).unwrap()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect();
+        assert_eq!(claims.iter().filter(|c| c.is_some()).count(), 1, "只接一回");
+        let claim = claims.into_iter().flatten().next().unwrap();
+        // 自己接的那一回：读历史、答完存下；收尾时（`Leave`）没赶上的卡存在它后面
+        let before = authors(&env);
+        let posted = before.iter().filter(|a| *a == tasks::AUTHOR).count();
+        assert!(posted >= 1);
+        run::save_reply(&env.db.0.lock().unwrap(), &env.me, "pith", None, &json!({ "paragraphs": ["接着说"] }), DONE_AT).unwrap();
+        let after = authors(&env);
+        assert_eq!(after[..before.len()], before[..], "那一回答的时候没有卡插进来");
+        let next = tasks::post_ready(&env.db.0.lock().unwrap(), &env.me, LATER).unwrap();
+        let all = authors(&env);
+        assert_eq!(all.iter().filter(|a| *a == tasks::AUTHOR).count(), 2, "两张卡都在：{all:?}");
+        if posted == 2 {
+            assert_eq!(next, Next::Nothing, "两张都在那一回之前：不再接");
+            assert_eq!(all.last().unwrap(), "pith");
+        } else {
+            assert_eq!(all.last().unwrap(), tasks::AUTHOR, "没赶上的接在那一回的回答后面");
+        }
+        runs.release(&env.me, &claim);
+    }
+}
+
+/// 第 12/13 期中 1：做完时站主那一回正在答：卡不插进它中间，它答完收尾时存、接上
+#[test]
+fn a_task_finishing_while_the_user_is_answered_waits_for_that_round() {
+    let env = env_with(false);
+    let runs = run::Runs::default();
+    sent(&env, &["T1"]);
+    // 站主说了一句：先占位、再存这一句（`chat_send`）
+    let mine = runs.claim(&env.me, "pith").unwrap();
+    store::add_message(&env.db.0.lock().unwrap(), &env.me, "you", &json!({ "text": "先看别的" }), NOW).unwrap();
+    assert!(tasks::finish(&env.db.0, &runs, "T1", &env.me, &done_with("读完了。"), false, DONE_AT).unwrap().is_none());
+    assert_eq!(authors(&env).last().unwrap(), "you", "卡没插在站主这句和回答中间");
+    run::save_reply(&env.db.0.lock().unwrap(), &env.me, "pith", None, &json!({ "paragraphs": ["好"] }), DONE_AT).unwrap();
+    // 收尾（`Leave`）：存卡、要接就原地交给下一回
+    assert_eq!(tasks::post_ready(&env.db.0.lock().unwrap(), &env.me, LATER).unwrap(), Next::Post { start: true });
+    assert!(runs.hand_over(&env.me, &mine.view, "pith").is_some());
+    assert_eq!(authors(&env), ["you", "pith", "you", "pith", "task"]);
+}
+
+/// 第 12/13 期低 3：存卡出错不连带丢掉落库（不会一直「在跑」），占的位置让出来；收尾时崩了也让出后台的位置
+#[test]
+fn a_failed_post_still_lands_and_a_panic_still_frees_the_seat() {
+    let env = env_with(false);
+    let runs = run::Runs::default();
+    sent(&env, &["T1"]);
+    env.db.0.lock().unwrap().execute_batch("CREATE TEMP TRIGGER no_cards BEFORE INSERT ON messages BEGIN SELECT RAISE(FAIL, '写不进'); END;").unwrap();
+    assert!(tasks::finish(&env.db.0, &runs, "T1", &env.me, &done_with("读完了。"), false, DONE_AT).is_err());
+    let row = tasks::list(&env.db.0.lock().unwrap(), &env.me).unwrap().remove(0);
+    assert!(row.status == "done" && row.posted_at.is_none(), "{row:?}");
+    assert!(!runs.running(&env.me));
+    // 下一回收尾时照样存得上
+    env.db.0.lock().unwrap().execute_batch("DROP TRIGGER no_cards;").unwrap();
+    assert!(tasks::deliver_in(&env.db.0, &runs, &env.me, LATER).unwrap().is_some());
+    // 后台的位置：线程收尾时崩了也让出来
+    let t = Tasks::default();
+    t.claim("C1", "A").unwrap();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _seat = tasks::Seat { tasks: &t, uid: "A".into() };
+        panic!("收尾时崩了");
+    }));
+    assert_eq!(t.count(), 0);
 }
 
 /// 审核第 5 条：退出那一刻刚做完、卡还没存的，下次启动补存卡（不接一回）；停在 ASK 卡上的照旧等
@@ -620,14 +731,13 @@ fn compaction_and_backfill_keep_the_task_reports_handles() {
     let model = MockModel::with_brain(spec(), harness::brain::brain());
     let d = run_task(&env, &model, &m, &uid, &ask);
     let c = env.db.0.lock().unwrap();
-    tasks::post_ready(&c, &env.me, false, DONE_AT).unwrap();
+    tasks::post_ready(&c, &env.me, DONE_AT).unwrap();
     let handles: Vec<String> = crate::kb::cite::handles(&d.report).iter().map(|h| h.to_string()).collect();
     assert!(!handles.is_empty());
     // 压缩：盖到任务卡的那一段
     let ms = store::get(&c, &env.me).unwrap().messages;
     let summary = format!("后台读到的是 [{}]。", handles[0]);
-    let (block, text, known) = super::compact::block(&c, &summary, &ms, &evidence::app_reads).unwrap();
-    assert!(handles.iter().all(|h| known.contains(h)), "{known:?}");
+    let (block, text) = super::compact::block(&c, &summary, &ms, &evidence::app_reads).unwrap();
     assert!(text.contains(&format!("[{}]", handles[0])), "编号认得，摘要里留着：{text}");
     let read = block.split("## 读过的原文").nth(1).unwrap_or("");
     assert!(handles.iter().all(|h| read.contains(h.as_str())), "{block}");
@@ -636,6 +746,9 @@ fn compaction_and_backfill_keep_the_task_reports_handles() {
     assert!(evidence::backfill(&c, &env.me, &evidence::app_reads, LATER).unwrap() > 0);
     let ledger = evidence::list(&c, &env.me).unwrap();
     assert!(handles.iter().all(|h| ledger.iter().any(|e| e.handle.as_deref() == Some(h.as_str()) && e.cited)), "{ledger:?}");
+    // 按这一支现扫的（右栏、「审」、报告用）：一样认得、算引过
+    let branch = evidence::on_branch(&c, &env.me, &evidence::app_reads).unwrap();
+    assert!(handles.iter().all(|h| branch.iter().any(|e| e.handle.as_deref() == Some(h.as_str()) && e.cited)), "{branch:?}");
 }
 
 /// 审核第 2、3 条：「在回答」的位置先占后用：同时只有一处占得到；占了没用上让出来；收尾时原地交给下一回，中间不空
@@ -761,4 +874,88 @@ fn background_work_recites_its_plan_at_the_end_of_each_request() {
     let ctx = Ctx { model: &model, ..ctx };
     assert_eq!(tasks::execute(&ctx, &ask_of(Crewed::Find, "查五篇"), &AtomicBool::new(false)).status, "done");
     assert!(tail(&model.requests()[1]).starts_with("（你的清单"));
+}
+
+/// 审核 M1：A 支上派的活，站主重答成 B 支以后才做完：卡接回 A 支（不换看着的、不另接一回），B 支给模型的历史里没有它；
+/// 换回 A 支看得到。旧数据（不知道在哪一支派的）照旧接在看着的这一支
+#[test]
+fn a_card_goes_back_to_the_branch_that_sent_it() {
+    let env = env_with(false);
+    let data = crate::db::tests::temp_dir("task-branch");
+    let done = |c: &rusqlite::Connection, uid: &str, report: &str| {
+        tasks::land(c, uid, &tasks::Done { status: "done", report: report.into(), note: String::new(), cost_usd: 0.0, steps: Vec::new() }, DONE_AT).unwrap();
+    };
+    let reports = |c: &rusqlite::Connection| -> String { run::history(&store::get(c, &env.me).unwrap()).iter().map(|m| m.text()).collect::<Vec<_>>().join("\n") };
+    let a = {
+        let c = env.db.0.lock().unwrap();
+        store::add_message(&c, &env.me, "you", &json!({ "text": "读一下", "role": "pith", "sent": "读一下" }), NOW).unwrap();
+        tasks::insert(&c, &env.me, "T1", &ask_of(Crewed::Read, "读"), NOW).unwrap();
+        store::add_message(&c, &env.me, "pith", &json!({ "paragraphs": ["派出去了"] }), NOW).unwrap();
+        // 做完了、卡还没存（主角色在答、停在 ASK 卡上的时候做完的）
+        done(&c, "T1", "A 支要的报告：甲乙丙。");
+        store::get(&c, &env.me).unwrap().messages[0].position
+    };
+    // 重答成 B 支（`chat_retry` 的那一段）：做完了的卡不接到新的这一句后面
+    let ask = run::Retry { position: a, text: "读一下（改）".into(), role: "pith".into(), command: None, env: None, refs: Vec::new() };
+    run::retry_in(&env.db.0, &data, &env.me, &ask, "2026-12-05", LATER, || {}).unwrap();
+    let c = env.db.0.lock().unwrap();
+    let conv = store::get(&c, &env.me).unwrap();
+    assert_eq!(conv.messages.len(), 1, "B 支只有新的这一句");
+    assert!(!reports(&c).contains("甲乙丙"));
+    assert!(tasks::list(&c, &env.me).unwrap()[0].posted_at.is_some(), "卡存了，接在 A 支上");
+    // B 支答完以后又一件在 A 支上派的做完：不另接一回
+    store::add_message(&c, &env.me, "pith", &json!({ "paragraphs": ["B 支的回答"] }), LATER).unwrap();
+    let b_leaf = store::get(&c, &env.me).unwrap().messages.last().unwrap().id;
+    tasks::insert(&c, &env.me, "T2", &ask_of(Crewed::Read, "读"), NOW).unwrap();
+    let (a_leaf,): (i64,) = c.query_row("SELECT id FROM messages WHERE body LIKE '%派出去了%'", [], |r| Ok((r.get(0)?,))).unwrap();
+    c.execute("UPDATE chat_tasks SET origin_id = ?1 WHERE uid = 'T2'", [a_leaf]).unwrap();
+    done(&c, "T2", "A 支的第二份：丁戊。");
+    assert_eq!(tasks::decide(&c, &env.me).unwrap(), Next::Post { start: false });
+    tasks::post_ready(&c, &env.me, LATER).unwrap();
+    let conv = store::get(&c, &env.me).unwrap();
+    assert_eq!(conv.messages.last().unwrap().id, b_leaf, "看着的还是 B 支");
+    assert!(!reports(&c).contains("丁戊"));
+    // 换回 A 支：两张卡都在，给模型的历史里有
+    store::show_variant(&c, &env.me, a).unwrap();
+    let conv = store::get(&c, &env.me).unwrap();
+    assert_eq!(conv.messages.iter().filter(|m| m.author == tasks::AUTHOR).count(), 2);
+    let h = reports(&c);
+    assert!(h.contains("甲乙丙") && h.contains("丁戊"), "{h}");
+    // 旧数据：不知道在哪一支派的，接在看着的这一支后面
+    let b = conv.messages[0].variants.as_ref().unwrap().positions[1];
+    store::show_variant(&c, &env.me, b).unwrap();
+    tasks::insert(&c, &env.me, "T3", &ask_of(Crewed::Read, "读"), NOW).unwrap();
+    c.execute("UPDATE chat_tasks SET origin_id = NULL WHERE uid = 'T3'", []).unwrap();
+    done(&c, "T3", "旧的：己庚。");
+    tasks::post_ready(&c, &env.me, LATER).unwrap();
+    assert_eq!(store::get(&c, &env.me).unwrap().messages.last().unwrap().author, tasks::AUTHOR);
+    assert!(reports(&c).contains("己庚"));
+}
+
+/// migration 0031：升级前存下的后台的活没有 `origin_id`（NULL），读得出来，卡照旧接在看着的这一支后面
+#[test]
+fn tasks_saved_before_0031_upgrade_without_an_origin() {
+    use crate::db;
+    let mut c = rusqlite::Connection::open_in_memory().unwrap();
+    db::configure(&c).unwrap();
+    db::upgrade(&mut c, &db::MIGRATIONS[..30], None).unwrap();
+    let uid = store::create(&c, "老的", "pith", &[], None, None, NOW).unwrap();
+    store::add_message(&c, &uid, "you", &json!({ "text": "读一下", "sent": "读一下" }), NOW).unwrap();
+    store::add_message(&c, &uid, "pith", &json!({ "paragraphs": ["派出去了"] }), NOW).unwrap();
+    let conv = store::conv_id(&c, &uid).unwrap();
+    c.execute(
+        "INSERT INTO chat_tasks (uid, conversation_id, kind, title, task, status, report, started_at, finished_at) VALUES ('T0', ?1, 'read', '读', '读', 'done', '旧的报告。', ?2, ?3)",
+        rusqlite::params![conv, NOW, DONE_AT],
+    )
+    .unwrap();
+    db::upgrade(&mut c, db::MIGRATIONS, None).unwrap();
+    crate::search::attach_memory(&c).unwrap();
+    assert_eq!(tasks::list(&c, &uid).unwrap()[0].origin, None);
+    tasks::post_ready(&c, &uid, LATER).unwrap();
+    let conv = store::get(&c, &uid).unwrap();
+    assert_eq!(conv.messages.last().unwrap().author, tasks::AUTHOR);
+    assert!(run::history(&conv).last().unwrap().text().contains("旧的报告"));
+    // 新登记的记下派的那一刻看着的最后一条
+    tasks::insert(&c, &uid, "T1", &ask_of(Crewed::Read, "读"), NOW).unwrap();
+    assert_eq!(tasks::list(&c, &uid).unwrap()[1].origin, Some(conv.messages.last().unwrap().id));
 }

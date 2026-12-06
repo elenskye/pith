@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::store;
 use super::{compact, evidence, run};
 use crate::db::tests::memory_db;
-use crate::gateway::{Message, Part, Role as Who};
+use crate::gateway::{Message, Model, Part, Role as Who};
 use crate::kb::store::{self as kbs, Material};
 
 const NOW: &str = "2026-12-04T10:00:00.000Z";
@@ -182,10 +182,10 @@ fn passages(c: &Connection) -> Vec<i64> {
     c.prepare("SELECT id FROM passages ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
 }
 
-/// 一段长对话：四回，每回一个很长的工具结果；第二回问了一张 ASK 卡
-fn long_conv(c: &Connection, ps: &[i64]) -> String {
+/// 一段长对话：四回，每回一个很长的工具结果（`filler` 遍）；第二回问了一张 ASK 卡
+fn long_conv(c: &Connection, ps: &[i64], filler: usize) -> String {
     let uid = store::create(c, "长", "pith", &[], None, None, NOW).unwrap();
-    let filler = "很长的工具结果。".repeat(3000);
+    let filler = "很长的工具结果。".repeat(filler);
     for n in 0..4 {
         you(c, &uid, &format!("第{}问：原话要一字不差", n + 1));
         let p = ps[n % ps.len()];
@@ -213,7 +213,8 @@ fn writer_model(text: &str) -> crate::gateway::mock::MockModel {
 fn compaction_keeps_the_words_answers_and_ledger_and_shrinks_the_input() {
     let c = memory_db();
     let ps = passages(&c);
-    let uid = long_conv(&c, &ps);
+    // 四回加起来过了写摘要那个模型窗口的八成
+    let uid = long_conv(&c, &ps, 22_000);
     let rows_before: Vec<(i64, String)> = c.prepare("SELECT id, body FROM messages ORDER BY id").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
     let before = compact::estimate_messages(&run::history(&store::get(&c, &uid).unwrap()));
 
@@ -249,10 +250,12 @@ fn compaction_keeps_the_words_answers_and_ledger_and_shrinks_the_input() {
     assert!(h.last().unwrap().text().ends_with("第五问：这一问还没答"));
     assert!(h.iter().any(|m| m.parts.iter().any(|p| matches!(p, Part::ToolResult { output, .. } if output.contains("很长的工具结果")))), "第四回原样");
 
-    // 小于压之前、小于窗口（这里把压之前那么大当成窗口）
+    // 压之前过了窗口的八成，压完小于一半、不到八成
+    let window = model.spec().context;
+    assert!(compact::over(before, window), "{before} / {window}");
     assert!(done.after < done.before / 2, "{done:?}");
     assert_eq!(done.before, before);
-    assert!(!compact::over(compact::estimate_messages(&h), before), "压完不到窗口的八成");
+    assert!(!compact::over(compact::estimate_messages(&h), window), "压完不到窗口的八成");
     // 库里的原消息一字没动；引用照旧点得开
     let rows_after: Vec<(i64, String)> = c.prepare("SELECT id, body FROM messages ORDER BY id").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
     assert_eq!(rows_before, rows_after);
@@ -262,7 +265,7 @@ fn compaction_keeps_the_words_answers_and_ledger_and_shrinks_the_input() {
     // 小环：各块加起来、摘要那一块
     let mut conv2 = conv.clone();
     if let Some(m) = conv2.messages.iter_mut().rev().find(|m| m.author != "you") {
-        m.body["context"] = compact::context_note(200_000, 3000, 5000);
+        m.body["context"] = compact::context_note(200_000, 3000, 5000, true);
     }
     let me = compact::measure(&conv2).unwrap();
     assert_eq!((me.window, me.system, me.tools), (200_000, 3000, 5000));
@@ -294,7 +297,7 @@ fn compaction_keeps_the_words_answers_and_ledger_and_shrinks_the_input() {
 fn compaction_never_covers_a_waiting_card_and_follows_the_branch() {
     let c = memory_db();
     let ps = passages(&c);
-    let uid = long_conv(&c, &ps);
+    let uid = long_conv(&c, &ps, 3000);
     // 第二回停在 ASK 卡上（还等着）：盖不过去
     let conv = store::get(&c, &uid).unwrap();
     let mut waiting = conv.clone();
@@ -332,4 +335,164 @@ fn retain_drops_unknown_handles() {
     let keep = |h: Handle| matches!(h, Handle::P(1) | Handle::W(2));
     assert_eq!(retain("甲 [P1]，乙 [P9]，丙 [P1, P9, W2]。", keep), "甲 [P1]，乙 ，丙 [P1, W2]。");
     assert_eq!(retain("没有编号", keep), "没有编号");
+}
+
+// ---------- 第 18 期：审核 p10-11 ----------
+
+/// 一回回答：读了几张页图
+fn reply_with_pages(c: &Connection, uid: &str, from: usize, n: usize) {
+    let img = |i: usize| crate::gateway::images::Image { media_type: "image/png".into(), sha256: format!("{i:064}"), label: format!("第 {i} 页"), data: None };
+    let turns = vec![
+        call("r", "pdf_render", json!({ "pages": "1" })),
+        Message { role: Who::User, parts: vec![Part::ToolResult { call_id: "r".into(), output: "页图".into(), is_error: false, images: (from..from + n).map(img).collect() }] },
+        said("看过了。"),
+    ];
+    run::save_reply(c, uid, "pith", None, &json!({ "paragraphs": ["看过了。"], "transcript": turns, "steps": [] }), NOW).unwrap();
+}
+
+/// 审核 M3：小环、压缩前后的数和自动压的判断是同一种估法（页图照真发的算：能看图的只算最近 16 张，看不了的不算）
+#[test]
+fn the_ring_and_compaction_count_page_images_as_sent() {
+    let c = memory_db();
+    let uid = store::create(&c, "页图", "pith", &[], None, None, NOW).unwrap();
+    for n in 0..3 {
+        you(&c, &uid, &format!("第{}问", n + 1));
+        reply_with_pages(&c, &uid, n * 10, 10);
+    }
+    you(&c, &uid, "第四问");
+    let with = |vision: bool| {
+        let mut conv = store::get(&c, &uid).unwrap();
+        conv.messages.iter_mut().rev().find(|m| m.author != "you").unwrap().body["context"] = compact::context_note(1_000_000, 0, 0, vision);
+        conv
+    };
+    let pics = |ms: &[Message]| ms.iter().flat_map(|m| &m.parts).map(|p| if let Part::ToolResult { images, .. } = p { images.len() } else { 0 }).sum::<usize>();
+    let all = compact::estimate_messages(&run::history(&with(true)));
+    // 看得了图：30 张存着，算最近 16 张（和发请求时的 `run::sendable` 同一份）
+    let sent = compact::sendable_history(&with(true), true);
+    assert_eq!(pics(&sent), crate::gateway::images::MAX_PER_REQUEST);
+    let ring = compact::measure(&with(true)).unwrap();
+    assert_eq!(ring.chat, compact::estimate_messages(&sent));
+    assert!(ring.chat + 14 * crate::gateway::images::TOKENS_PER_IMAGE <= all + 200, "{} / {all}", ring.chat);
+    // 看不了图：一张都不算
+    let ring = compact::measure(&with(false)).unwrap();
+    assert_eq!(ring.chat, compact::estimate_messages(&run::sendable(&run::history(&with(false)), false)));
+    assert!(ring.chat + 30 * crate::gateway::images::TOKENS_PER_IMAGE <= all + 400);
+    // 压缩记下的前后：照写摘要的模型看不看得了图，和自动压比的是同一个数
+    let model = writer_model("## 目标\n看页图");
+    let meter = crate::gateway::meter::Meter::new(&crate::db::tests::temp_dir("compact-pages"), 30.0, Default::default());
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let w = compact::Writer { model: &model, meter: &meter, cancel: &cancel };
+    let before = compact::estimate_messages(&compact::sendable_history(&store::get(&c, &uid).unwrap(), model.spec().vision()));
+    let db = std::sync::Mutex::new(c);
+    let done = compact::compact(&db, &uid, &w, 1, &no_reads).unwrap().unwrap();
+    let c = db.into_inner().unwrap();
+    assert_eq!(done.before, before);
+    let conv = store::get(&c, &uid).unwrap();
+    assert_eq!(done.after, compact::estimate_messages(&compact::sendable_history(&conv, model.spec().vision())));
+    let s = conv.summaries.last().unwrap();
+    assert_eq!((s.tokens_before, s.tokens_after), (done.before as i64, done.after as i64));
+    // 存下的摘要不带没人读的编号表
+    let raw: String = c.query_row("SELECT summary FROM chat_summaries", [], |r| r.get(0)).unwrap();
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    assert!(v.get("handles").is_none() && v.get("text").is_some() && v.get("block").is_some(), "{raw}");
+    // 发给前端的摘要只有盖到哪、摘要
+    let ui = serde_json::to_value(s).unwrap();
+    assert_eq!(ui.as_object().unwrap().keys().collect::<Vec<_>>(), ["text", "upto"]);
+}
+
+/// 审核 M2：右栏、「审」、调研报告只认看着的这一支读过的；重答丢掉的那一支读的、引的不算，换回去又算
+#[test]
+fn only_the_branch_shown_counts_as_read() {
+    let c = memory_db();
+    let ps = passages(&c);
+    let p = ps[0];
+    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    let q = you(&c, &uid, "分工是什么");
+    reply(&c, &uid, "kb_search", &format!("[P{p}] 分工受市场范围的限制"), &format!("分工受限 [P{p}]。"));
+    let a = store::get(&c, &uid).unwrap().messages.iter().find(|m| m.id == q).unwrap().position;
+    let key = format!("P{p}");
+    let listed = |c: &Connection| evidence::sources(c, &uid).unwrap().iter().flat_map(|g| g.cites.clone()).any(|x| x.key.map(|k| k.to_string()) == Some(key.clone()));
+    let quoted = |c: &Connection| evidence::quotes(c, &uid, evidence::QUOTES_CHARS).unwrap().contains(&format!("[{key}]"));
+    let input = json!({ "action": "new", "title": "分工", "short": "分工", "blocks": [{ "type": "para", "text": format!("分工受市场范围的限制 [P{p}]。") }] });
+    let write = |c: &Connection| crate::report::write(c, &uid, &input, &crate::report::Seen::default(), &Default::default(), NOW);
+    assert!(listed(&c) && quoted(&c));
+
+    // 重答成 B 支：没读、没引
+    store::add_variant(&c, &uid, a, "分工是什么", &json!({ "text": "分工是什么", "role": "pith", "sent": "分工是什么" }), NOW).unwrap();
+    reply(&c, &uid, "calculate", "2", "不知道。");
+    assert!(!listed(&c), "右栏不列 A 支引的");
+    assert!(!quoted(&c), "「审」拿不到 A 支读的");
+    let e = write(&c).unwrap_err();
+    assert!(e.contains("不在这段对话读过的原文里"), "{e}");
+    assert!(evidence::on_branch(&c, &uid, &no_reads).unwrap().iter().all(|e| e.key != key));
+    // 库里的账（所有支）照旧在：换回去不用补
+    assert!(evidence::list(&c, &uid).unwrap().iter().any(|e| e.key == key && e.cited));
+
+    // 换回 A 支：又都算
+    store::show_variant(&c, &uid, a).unwrap();
+    assert!(listed(&c) && quoted(&c));
+    assert!(write(&c).is_ok());
+}
+
+/// 审核 M4：重答先加新的一版、成了才撤文件；加不成（那一句不在看着的这一支上）文件不撤、对话不动
+#[test]
+fn retry_adds_the_version_before_undoing_files() {
+    let db = std::sync::Mutex::new(memory_db());
+    let data = crate::db::tests::temp_dir("retry-order");
+    let (uid, first, reply_at) = {
+        let c = db.lock().unwrap();
+        let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+        you(&c, &uid, "第一问");
+        reply(&c, &uid, "kb_search", "无", "第一答");
+        let ms = store::get(&c, &uid).unwrap().messages;
+        (uid, ms[0].position, ms[1].position)
+    };
+    let ask = |position: i64| run::Retry { position, text: "第一问（改）".into(), role: "pith".into(), command: None, env: None, refs: Vec::new() };
+    let rows = |db: &std::sync::Mutex<Connection>| -> Vec<(i64, String)> { db.lock().unwrap().prepare("SELECT id, body FROM messages ORDER BY id").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect() };
+    let before = rows(&db);
+    let undone = std::cell::Cell::new(false);
+    // 加不成：撤文件那一下不调
+    let e = run::retry_in(&db, &data, &uid, &ask(reply_at), "2026-12-04", NOW, || undone.set(true)).unwrap_err();
+    assert!(e.contains("只能重答"), "{e}");
+    assert!(!undone.get());
+    assert_eq!(rows(&db), before);
+    // 加得成：撤的时候新的一版已经在了
+    let seen = std::cell::Cell::new(0);
+    run::retry_in(&db, &data, &uid, &ask(first), "2026-12-04", NOW, || {
+        let conv = store::get(&db.lock().unwrap(), &uid).unwrap();
+        seen.set(conv.messages.len());
+        assert_eq!(conv.messages[0].body["text"], "第一问（改）");
+    })
+    .unwrap();
+    assert_eq!(seen.get(), 1, "撤的时候看着的是新的一版");
+}
+
+/// 审核 H1：停在 ASK 卡上的那一支换走了，再答那张卡：不认、卡收掉；两支都不写坏
+#[test]
+fn a_waiting_card_cannot_be_answered_from_another_branch() {
+    let c = memory_db();
+    let (uid, _) = super::tests::waiting_conv(&c);
+    let p = store::pending_get(&c, &uid).unwrap().unwrap();
+    let a = store::get(&c, &uid).unwrap().messages[0].position;
+    // 停住的卡还在、站主看到另一版（旧的入口没先收卡）
+    store::add_variant(&c, &uid, a, "分工（另一版）", &json!({ "text": "分工（另一版）", "sent": "分工（另一版）" }), NOW).unwrap();
+    store::add_message(&c, &uid, "pith", &json!({ "paragraphs": ["B 支的回答"] }), NOW).unwrap();
+    let b_rows = |c: &Connection| -> Vec<(i64, String)> { c.prepare("SELECT id, body FROM messages WHERE id <> ?1 ORDER BY id").unwrap().query_map([p.message], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect() };
+    let others = b_rows(&c);
+    let pick = crate::harness::ask::Answer { skipped: false, items: vec![crate::harness::ask::Picked { picked: vec!["斯密".into()], ..Default::default() }], ..Default::default() };
+    let card = p.card.get("id").and_then(Value::as_str).map(str::to_string);
+    assert_eq!(run::take_pending(&c, &uid, pick, card.as_deref()).unwrap_err(), run::CARD_GONE);
+    assert!(store::pending_get(&c, &uid).unwrap().is_none(), "卡收掉了");
+    // B 支一字没动；A 支那一条补上了这一批结果（记成没回答），对话照样成立
+    assert_eq!(b_rows(&c), others);
+    let (_, body) = store::message_body(&c, p.message).unwrap();
+    assert_eq!(body["waiting"], false);
+    let turns: Vec<Message> = serde_json::from_value(body["transcript"].clone()).unwrap();
+    assert!(matches!(turns.last().unwrap().parts.first(), Some(Part::ToolResult { output, .. }) if output == crate::harness::ask::RETIRED));
+    // 换回 A 支：给模型的历史里每个工具调用后面都跟着它的结果
+    store::show_variant(&c, &uid, a).unwrap();
+    let h = run::history(&store::get(&c, &uid).unwrap());
+    let calls: Vec<String> = h.iter().flat_map(|m| &m.parts).filter_map(|p| if let Part::ToolCall { call_id, .. } = p { Some(call_id.clone()) } else { None }).collect();
+    let results: Vec<String> = h.iter().flat_map(|m| &m.parts).filter_map(|p| if let Part::ToolResult { call_id, .. } = p { Some(call_id.clone()) } else { None }).collect();
+    assert_eq!(calls, results);
 }

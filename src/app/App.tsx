@@ -3,7 +3,7 @@
 // 阅读 PDF 时阅读器占满窗口，各屏只是藏起来，返回就回到原样。
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { TriangleAlert } from "lucide-react";
+import { LoaderCircle, TriangleAlert } from "lucide-react";
 import { api } from "@/shared/ipc";
 import { INK_READY } from "@/shared/theme";
 import { UiProvider, useUi } from "@/shared/ui";
@@ -258,7 +258,7 @@ function Shell() {
             {reading !== null && (
               <div className="flex h-full flex-col">
                 <ReaderBoundary key={readFileId !== null ? `kb-${readFileId}` : reading} onClose={() => setReading(null)}>
-                  <Suspense fallback={<p className="m-auto p-10 text-muted-foreground">正在加载阅读器…</p>}>
+                  <Suspense fallback={<LoaderCircle size={18} className="st-spin m-auto text-muted-foreground" aria-label="加载" />}>
                     <Reader
                       attachmentId={reading}
                       file={readFileId ?? undefined}

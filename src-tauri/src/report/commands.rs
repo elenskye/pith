@@ -6,7 +6,8 @@ use research_engine::trust::{ProducerKind, Tier, TrustTable};
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tauri::{AppHandle, State};
+use crate::AppHandle;
+use tauri::State;
 
 use super::render;
 use crate::AppState;

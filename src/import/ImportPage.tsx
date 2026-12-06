@@ -85,7 +85,7 @@ function Choose({ onPick, error, onOpenRun }: { onPick: (w: "zotero" | "file") =
 
       <p className="set-h3">导入记录</p>
       {runs.data && runs.data.length === 0 ? (
-        <p className="st-empty">无</p>
+        <p className="empty-note py-3">没有</p>
       ) : (
         <div className="st-list">
           {runs.data?.map((r) => (

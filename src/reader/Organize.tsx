@@ -132,7 +132,6 @@ export function Organize({ viewer, info, onSave, onCancel }: Props) {
           <X size={16} />
         </button>
       </header>
-      {info.fields.length > 0 && <p className="rd-org-note">表单会变成字</p>}
       {tab === "pages" ? (
         <div className="rd-org-grid">
           {pages.map((p, i) => (

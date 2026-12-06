@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { IntakeRow } from "@/shared/ipc";
-import { DONE_HOLD, FADE, POLL_AHEAD, SKIP_HOLD, acceptName, dotOf, intakeText, markSeen, mergeOrder, needsPoll, nextTick, shownRows, walkEntries, type EntryLike } from "./intake.ts";
+import { DONE_HOLD, FADE, MAX_SHOWN, POLL_AHEAD, SKIP_HOLD, acceptName, capRows, dotOf, intakeText, markSeen, mergeOrder, needsPoll, nextTick, shownRows, stuck, walkEntries, type EntryLike } from "./intake.ts";
 
 test("only PDF, BibTeX and RIS; hidden files are skipped", () => {
   assert.equal(acceptName("Smith 2020.pdf"), true);
@@ -64,7 +64,7 @@ test("pasted text goes in only when every token looks like an identifier, a URL 
   assert.equal(intakeText("   "), null);
 });
 
-const row = (uid: string, status: IntakeRow["status"]): IntakeRow => ({ uid, label: `${uid}.pdf`, kind: "pdf", status, reason: null, error: null, itemId: null, title: null, updatedAt: "2026-12-06T08:00:00Z", nextTry: null });
+const row = (uid: string, status: IntakeRow["status"]): IntakeRow => ({ uid, label: `${uid}.pdf`, kind: "pdf", status, reason: null, error: null, note: null, itemId: null, title: null, updatedAt: "2026-12-06T08:00:00Z", nextTry: null });
 
 test("rows keep the order they first appeared in; new ones go below, gone ones drop out", () => {
   let order = mergeOrder([], [row("a", "queued"), row("b", "queued")]);
@@ -107,4 +107,35 @@ test("polls only while a working row may change soon", () => {
   assert.equal(needsPoll([waiting(POLL_AHEAD - 1000)], now), true);
   assert.equal(needsPoll([waiting(-1000)], now), true);
   assert.equal(needsPoll([waiting(60 * 60_000), row("a", "queued")], now), true);
+});
+
+test("Zotero and Pith data folders inside a dropped folder are skipped whole", async () => {
+  const dropped = entry("我的文档", {
+    "mine.pdf": "mine.pdf",
+    Zotero: { "zotero.sqlite": "z.sqlite", storage: { AB12CD34: { ".zotero-ft-cache": "c", "z.pdf": "Zotero/z.pdf" } } },
+    // 只拖了 Zotero 的附件文件夹（认它的全文索引）
+    AB12CD34: { ".zotero-ft-cache": "c", "y.pdf": "AB12CD34/y.pdf" },
+    "Old Pith": { "library.db": "db", attachments: { ab: { ["ab".padEnd(64, "0") + ".pdf"]: "Old Pith/stored.pdf" } } },
+    // 只拖了 Pith 文件库的一角（文件名是 sha256）
+    ab: { ["ab".padEnd(64, "1") + ".pdf"]: "ab/stored.pdf", "named.pdf": "ab/named.pdf" },
+  });
+  assert.deepEqual(await walkEntries([dropped]), ["ab/named.pdf", "mine.pdf"]);
+});
+
+test("at most a few rows show; the rest fold into one number", () => {
+  const rows = Array.from({ length: 12 }, (_, i) => row(`r${i}`, "queued"));
+  const { rows: shown, more } = capRows(rows);
+  assert.equal(shown.length, MAX_SHOWN);
+  assert.equal(more, 12 - MAX_SHOWN);
+  assert.deepEqual(capRows(rows.slice(0, 3)), { rows: rows.slice(0, 3), more: 0 });
+});
+
+test("a skipped row with an error stays like a failed one and does not fade", () => {
+  const bad: IntakeRow = { ...row("b", "skipped"), error: "不是 UTF-8 编码。" };
+  const same = row("s", "skipped");
+  assert.equal(stuck(bad), true);
+  assert.equal(stuck(same), false);
+  const seen = markSeen(new Map(), [bad, same], 1000);
+  assert.deepEqual([...seen.keys()], ["s"]);
+  assert.deepEqual(shownRows([bad, same], ["b", "s"], seen, new Set(), 1000 + SKIP_HOLD + FADE).map((r) => r.uid), ["b"]);
 });

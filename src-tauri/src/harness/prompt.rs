@@ -6,9 +6,9 @@
 //! 每次都变的（今天几号、这一问勾了哪几个知识库、`@` 请来的别的角色）不放系统提示，放进站主这一条消息的开头，
 //! 存下来原样重放（对话只往后追加，缓存不断）。程序不规定回答怎么写（`0030`），这里只说工具和边界。
 
-use crate::chat::store::Role;
 use crate::gateway::SystemBlock;
 
+use super::role::Role;
 use super::tools::Toolbox;
 
 /// 有 `pdf_read` 时才加进规矩里的一条（`engine` 没装好时不提，免得模型去叫不存在的工具）
@@ -25,7 +25,7 @@ const APP_RULES: &str = "你在 Pith 里工作。Pith 是站主电脑上的研�
 - 需要最新的、知识库和文献库里没有的事实，用 web_search 在网上搜，用 web_fetch 取回原文再说（长网页里找一句话用 web_find）；引用网页写段落编号，如 [W12]。只看搜索摘要不算核实过。只取站主给的、搜到的、读过的网页里出现过的网址，不自己拼网址。
 - 要读很多篇、整章、整本，或好几个网页时，派子代理去读（read 读和深想，find 查库，search 上网），别在这里一篇篇读：这段对话的上下文留给和站主说话。读知识库里的一整章就在 chapter 写那一章里一段的编号。拿回报告再整理给站主。长的用 background 放到后台，你接着和站主说话，做完报告会回到这段对话。要给站主一份重要的结论之前，可以派 review 带上 draft 对着读过的原文核一遍。
 - 要站主拍板（几个方向选一个、缺关键信息）时用 ask_user 给一张 ASK 卡，等他答了接着做；小事自己判断，不要事事都问。
-- 做出值得留下的成果时用 deliver 给一张交付卡。存不存由站主点，你不能自己存进知识库。
+- 回答写成的成果值得留下时用 deliver 给一张交付卡，存不存由站主点。
 - 三步以上的活（查几样、读几篇、再写）先用 update_plan 列一份任务清单，做一项勾一项；一两步的事、只是回答问题的不用列。
 - 站主用 @ 点名了以前的一段对话或一份调查报告（他的话里写着 uid）时，要用到就用 conversation_read 读；没点名的读不了。
 - 要另一种眼光（挑刺、看文字、换个角度）时，可以用 ask_role 请站主的另一个角色说一条（能请谁写在后面）；它的话站主看得到，你接着答，不用复述。
@@ -61,9 +61,17 @@ fn plugins_of(toolbox: &Toolbox) -> String {
 /// 起项目的那一条（工具箱里有 `project_init` 时才有：这段对话还不在项目里）
 const INIT_RULE: &str = "- 站主要起一个项目（在一个文件夹里摆好骨架和规矩），或者把一个已有的文件夹挂成项目时，用 project_init：先用 ask_user 一张卡问完名字、英文短名、类型、位置和这种类型要问的几句（写上你建议的），他答了再调。文件夹里有东西时 Pith 只挂上、一个文件不加，这由程序判断。";
 
-/// App 的规矩：读 PDF 的那一条跟在「说到文献库」后面，只在这台机器上现在有 `pdf_read` 时才有；起项目的那一条跟在「要站主拍板」前面
+/// 有 `kb_add` 时接在 deliver 那一条后面（被设成「不给」时不提）
+const KB_ADD_RULE: &str = "网页、项目里的文件要入库用 kb_add。";
+
+/// App 的规矩：读 PDF 的那一条跟在「说到文献库」后面，只在这台机器上现在有 `pdf_read` 时才有；起项目的那一条跟在「要站主拍板」前面；
+/// 入库的半句接在 deliver 那一条后面
 fn app_rules(toolbox: &Toolbox) -> String {
     let mut rules = APP_RULES.to_string();
+    if toolbox.has("kb_add") {
+        let at = "存不存由站主点。";
+        rules = rules.replacen(at, &format!("{at}{KB_ADD_RULE}"), 1);
+    }
     if crate::engines::has("pdf_read") {
         let at = "- 需要最新的、知识库和文献库里没有的事实";
         rules = rules.replacen(at, &format!("{PDF_RULE}\n{at}"), 1);
@@ -157,7 +165,7 @@ pub fn crew_system(kind: &str, toolbox: &Toolbox, layer: Option<&str>, draft: bo
         "review" => REVIEW_RULES,
         "find" => FIND_RULES,
         "search" => SEARCH_RULES,
-        _ => return subagent_system(),
+        _ => SUBAGENT_RULES,
     };
     let mut blocks = vec![SystemBlock { text: format!("{rules}\n\n{}", plugins_of(toolbox)), cache: true }];
     if let (Some(l), "work" | "review") = (layer, kind) {
@@ -188,15 +196,15 @@ pub fn roster(roles: &[Role], me: &str) -> Option<String> {
     (!rows.is_empty()).then(|| format!("能用 ask_role 请来说一条的角色（role 写名字）：\n{}", rows.join("\n")))
 }
 
+/// 写压缩摘要的指示开头那一句（`chat::compact` 用；mock 的脑子认它）
+pub const COMPACT_MARK: &str = "把较早的对话压缩成一份交接摘要";
+
 /// 报告追问时改这一份的提示（`decisions/0069`「追问」）：这段对话有报告时，对话层加这一句。mock 的脑子认它开头那一句
 pub const REPORT_MARK: &str = "这段对话有一份报告";
 
+/// 不写第几版：每出一版系统提示不变，缓存不断（report_read 读的就是最新一版）
 pub fn report_note(card: &crate::report::Card) -> String {
-    format!("{REPORT_MARK}（{}，第 {} 版）。站主追问时改这一份（report_read 再 report_write 的 edit：加一节、改一段、补一张图），不重跑整个调查。", card.uid, card.version)
-}
-
-pub fn subagent_system() -> Vec<SystemBlock> {
-    vec![SystemBlock { text: format!("{SUBAGENT_RULES}\n\n{}", plugins_of(&Toolbox::subagent())), cache: true }]
+    format!("{REPORT_MARK}（{}）。站主追问时改这一份（report_read 再 report_write 的 edit：加一节、改一段、补一张图），不重跑整个调查。", card.uid)
 }
 
 /// 站主这一条发给模型的样子：开头一行说今天几号、勾了哪几个知识库、项目的环境（项目里的对话），`@` 请了谁（不是对话的主角色时），
@@ -252,7 +260,19 @@ mod tests {
         let t = user_text("这样说对吗", "2026-11-26", &[], Some(&r), None, None);
         assert!(t.contains("这一回站主请「审稿人」来答") && t.ends_with("这样说对吗"));
         // 子代理的规矩里没有问题卡、交付卡的用法
-        let sub = &subagent_system()[0].text;
+        let sub = &crew_system("read", &Toolbox::subagent(), None, false)[0].text;
         assert!(sub.contains("不能问站主") && sub.contains("calculate") && sub.contains("kb_read") && !sub.contains("ask_user") && !sub.contains("delegate"));
+    }
+
+    #[test]
+    fn kb_add_line_only_when_the_tool_is_offered() {
+        let r = role("pith", "Pith", "", "");
+        let skills = crate::plugins::builtin_skills();
+        let with = &system_for(&r, &Toolbox::main(), &skills, None)[0].text;
+        assert!(with.contains("存不存由站主点。网页、项目里的文件要入库用 kb_add。"));
+        assert!(!with.contains("不能自己存进知识库"));
+        let saved = [("kb_add".to_string(), crate::harness::perms::Level::Never)].into_iter().collect();
+        let without = &system_for(&r, &Toolbox::main().with_perms(&saved), &skills, None)[0].text;
+        assert!(without.contains("存不存由站主点。") && !without.contains(KB_ADD_RULE));
     }
 }
