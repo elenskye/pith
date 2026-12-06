@@ -557,6 +557,8 @@ fn review_with_a_draft_checks_it_against_the_evidence_ledger() {
 fn summaries_drop_citation_marks() {
     assert_eq!(tasks::summary_of("斯密说分工受市场限制 [1]，Stigler 接着说 [2, 3]。后面 [P12] 还有 [W3, P4]。"), "斯密说分工受市场限制 ，Stigler 接着说 。后面 还有 。");
     assert_eq!(tasks::summary_of("数组 a[i] 和 [注] 留着"), "数组 a[i] 和 [注] 留着");
+    // 卡上不排 Markdown：记号去掉（真窗口验收里卡上露出了 `**结论**`）
+    assert_eq!(tasks::summary_of("## 结论\n\n- **结论：知识库里有这份说明**，即材料 `27`。"), "结论 结论：知识库里有这份说明，即材料 27。");
 }
 
 fn done_with(report: &str) -> tasks::Done {

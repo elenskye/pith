@@ -1181,6 +1181,9 @@ ol.pith-list { list-style: decimal; }
 .chg-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--color-line); }
 .chg-line { display: flex; align-items: center; gap: 8px; font-size: var(--text-ui); color: var(--color-text-2); animation: rise .4s var(--out) backwards; }
 .chg-icon { flex: none; color: var(--color-accent); }
+/* 文件多了那一句会折行：圆点、撤销、已撤销不让，不然被挤成一个字一行 */
+.chg-sum { min-width: 0; }
+.chg-line > :not(.chg-sum) { flex: none; white-space: nowrap; }
 .chg-dot { color: var(--color-text-4); }
 .chg-done { color: var(--color-text-4); }
 .chg-line.is-undone { color: var(--color-text-4); }

@@ -23,6 +23,9 @@ import { UndoRow } from "@/chat/cards/UndoRow";
 import { ChangeRows } from "@/chat/cards/ChangeRow";
 
 /** 你说的。onEdit：改了这一句再答（重答的一版，2.0.0 第 10 期）；回车发，Esc、点别处收起 */
+/** 首字下沉只给够长的第一段：一句短话（「派出去了」）下沉了像排错版 */
+const CAP_MIN = 60;
+
 export function YouLine({ body, roles, onEdit }: { body: ChatBody; roles: Role[]; onEdit?: (text: string) => void }) {
   const r = roles.find((x) => x.uid === body.role);
   const [draft, setDraft] = useState<string | null>(null);
@@ -172,7 +175,7 @@ export function Reply({ msg, conv, main, roles, first, retry }: { msg: ChatMessa
       <Board items={b.board} />
       {paragraphs.map((p, i) => (
         <div key={i} className="pith-block">
-          <Block text={p} open={open} onRef={onRefIn(i)} className={`pith-p selectable ${first && i === 0 ? "cap" : ""}`} />
+          <Block text={p} open={open} onRef={onRefIn(i)} className={`pith-p selectable ${first && i === 0 && p.length >= CAP_MIN ? "cap" : ""}`} />
           {b.cites
             ?.filter((c) => open === c.n && p.includes(`[${c.n}]`) && (noteAt ? noteAt.block === i : paragraphs.findIndex((x) => x.includes(`[${c.n}]`)) === i))
             .map((c) => <Sidenote key={c.n} cite={c} conv={conv} kb={b.delivery?.kb?.uid ?? null} top={noteAt?.top} />)}

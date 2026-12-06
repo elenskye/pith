@@ -175,9 +175,21 @@ fn post_left(c: &Connection, now: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 报告开头几句：编号（[1]、[1, 2]、[P12]）去掉，卡上那几句点不开
+/// 报告开头几句：编号（[1]、[1, 2]、[P12]）去掉，卡上那几句点不开；卡上不排 Markdown，行首的 `#`、`-`、`>` 和 `**`、反引号也去掉
 pub fn summary_of(report: &str) -> String {
-    let flat = unmarked(report).split_whitespace().collect::<Vec<_>>().join(" ");
+    let plain = unmarked(report)
+        .lines()
+        .map(|l| {
+            let t = l.trim_start();
+            let t = t.trim_start_matches('#').trim_start();
+            ["- ", "* ", "> "].iter().find_map(|m| t.strip_prefix(m)).unwrap_or(t)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("**", "")
+        .replace("__", "")
+        .replace('`', "");
+    let flat = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut out = String::new();
     for ch in flat.chars() {
         out.push(ch);
