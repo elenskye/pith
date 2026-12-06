@@ -36,7 +36,7 @@ use crate::gateway::{Part, Provider};
 use crate::harness::ask::{Answer, AskCard, Picked};
 use crate::harness::perms::Level;
 
-const SCENES: [&str; 11] = ["intake", "tools", "long", "background", "library", "roles", "survey", "code", "work", "research", "takeover"];
+const SCENES: [&str; 13] = ["intake", "tools", "long", "compact", "background", "library", "complete", "roles", "survey", "code", "work", "research", "takeover"];
 const SONNET: &str = "accept-sonnet-high";
 const HAIKU: &str = "accept-haiku-xhigh";
 /// 收文献、种进去的知识库
@@ -683,20 +683,34 @@ impl Driver {
         crate::harness::clear::TEST_STEP.store(step, Ordering::SeqCst);
         crate::harness::clear::TEST_WINDOW.store(window, Ordering::SeqCst);
         self.note(format!("门槛：一回之内过 {step} token 收起旧结果；跨回按 {window} token 的窗口算自动压"));
-        let uid = self.start("把文献库里每一篇 PDF 都用 pdf_read 读开头三页、kb_read 读知识库里相关的整节，再联网读两页统计局讲青年失业率口径的网页；读完列一张表：每篇的口径、分母、数据来源，每格带引用编号。", &kbs, None, None);
-        self.cleared(&uid);
-        self.say(&uid, "再把每一篇的方法部分读全（pdf_read 读到方法那一节为止），补进上一张表，标出哪几篇的分母不一样。", None);
-        self.cleared(&uid);
-        // 手动压一次
+        // `PITH_LONG_RESUME=<对话 uid>`：前两句已经真跑过的那段接着跑（省掉重读一遍的钱）
+        let uid = match std::env::var("PITH_LONG_RESUME").ok().filter(|v| !v.is_empty()) {
+            Some(u) => {
+                self.note(format!("接着跑 {u}"));
+                self.scene.borrow_mut().convs.push(u.clone());
+                u
+            }
+            None => {
+                let uid = self.start("把文献库里每一篇 PDF 都用 pdf_read 读开头三页、kb_read 读知识库里相关的整节，再联网读两页统计局讲青年失业率口径的网页；读完列一张表：每篇的口径、分母、数据来源，每格带引用编号。", &kbs, None, None);
+                self.cleared(&uid);
+                self.say(&uid, "再把每一篇的方法部分读全（pdf_read 读到方法那一节为止），补进上一张表，标出哪几篇的分母不一样。", None);
+                self.cleared(&uid);
+                uid
+            }
+        };
+        let auto = self.conv(&uid).summaries.len();
+        self.note(format!("到这里自动压过 {auto} 次"));
+        self.say(&uid, "日本的青年失业率口径和这几篇有什么不同？联网查一下日本总务省的说明，读原文。", None);
+        // 手动压一次：留着的最近几回之前没有新的可压（自动的刚压过）时照实记，不算失败
         match super::commands::chat_compact(self.h(), uid.clone()) {
             Ok(c) => self.note(format!("手动压缩：摘要 {} 份", c.summaries.len())),
+            Err(e) if e.contains("没有可以压的回合") => self.note(format!("手动压缩：{e}（自动的已经压到最近几回之前）")),
             Err(e) => self.expect(false, &format!("手动压缩没成：{e}")),
         }
-        self.say(&uid, "日本的青年失业率口径和这几篇有什么不同？联网查一下日本总务省的说明，读原文。", None);
         self.say(&uid, "把前面每一篇的分母原话再引一遍（带编号），和日本的放在一起比。", None);
         let conv = self.conv(&uid);
         self.note(format!("压缩摘要 {} 份", conv.summaries.len()));
-        self.expect(conv.summaries.len() >= 2, "手动压一次、自动压一次（chat_summaries 至少两份）");
+        self.expect(!conv.summaries.is_empty(), "压缩真的发生过（chat_summaries 至少一份）");
         let reply = self.last_reply(&uid);
         let cites = reply["cites"].as_array().map(|a| a.len()).unwrap_or(0);
         let paragraphs = reply["paragraphs"].to_string();
@@ -718,6 +732,44 @@ impl Driver {
         assert!(versions.is_some(), "重答以后这一句没有两版");
         crate::harness::clear::TEST_STEP.store(0, Ordering::SeqCst);
         crate::harness::clear::TEST_WINDOW.store(0, Ordering::SeqCst);
+    }
+
+    /// 手动压缩（长对话那个场景里总被自动的抢先）：几句短的，`chat_compact`，压完再问第一句里说过的
+    fn compact(&self) {
+        let uid = self.start("记住三件事：我的课程论文题目是「青年失业率的口径」，交稿是 12 月 20 日，导师姓周。回一句「记下了」。", &[], None, None);
+        if self.main != HAIKU {
+            ok("换预设", super::commands::chat_set_preset(self.state(), self.app.state(), uid.clone(), Some(HAIKU.into())));
+        }
+        for q in ["用两句话说说失业率的分母是什么。", "再用两句话说说劳动参与率。", "这两个指标一起看有什么好处？两句话。", "列三个容易混的近义指标，各一句。"] {
+            self.say(&uid, q, None);
+        }
+        match super::commands::chat_compact(self.h(), uid.clone()) {
+            Ok(c) => {
+                self.note(format!("手动压缩：摘要 {} 份", c.summaries.len()));
+                self.expect(!c.summaries.is_empty(), "手动压缩存下了摘要");
+            }
+            Err(e) => self.expect(false, &format!("手动压缩没成：{e}")),
+        }
+        self.say(&uid, "我的论文题目、交稿日和导师各是什么？", None);
+        let text = self.last_reply(&uid)["paragraphs"].to_string();
+        self.note(format!("压完再问：{}", text.chars().take(160).collect::<String>()));
+        self.expect(text.contains("12") && text.contains('周'), "压完以后还记得第一句里说的");
+        self.not_error(&uid);
+    }
+
+    /// 补全真的补上：一条只有 DOI 的条目（库里没有的一篇），让模型补全，看题名、作者、年份填上了没有
+    fn complete(&self) {
+        const DOI: &str = "10.1038/nature14539";
+        let id = ok("新建条目", crate::edit::commands::items_create(self.state(), "journalArticle".into(), None));
+        ok("填 DOI", crate::edit::commands::items_set_field(self.state(), vec![id], "DOI".into(), DOI.into()));
+        self.note(format!("造了一条只有 DOI 的 [{id}]：{DOI}"));
+        let uid = self.start(&format!("文献库里条目 {id} 只有一个 DOI，把它缺的字段补全（library_complete），补完说补了哪几项。"), &[], None, None);
+        let item = self.db("条目", |c| crate::library::item_get(c, id));
+        let title = item.title.clone().unwrap_or_default();
+        let rows: Vec<Value> = self.conv(&uid).messages.iter().flat_map(|m| m.body["changes"].as_array().cloned().unwrap_or_default()).collect();
+        self.note(format!("补完：题名「{title}」；改库的行 {}：{}", rows.len(), rows.iter().filter_map(|r| r["summary"].as_str()).collect::<Vec<_>>().join(" | ")));
+        self.expect(title.to_lowercase().contains("deep learning"), "补全把题名填上了（联网查 DOI）");
+        self.not_error(&uid);
     }
 
     /// 这一回收起过旧结果没有、收起以后的那一次请求成没成（开着思考的 Claude 5 系可能回 400，原样打印）
@@ -1009,6 +1061,8 @@ fn real_app_acceptance() {
             "long" => d.long(),
             "background" => d.background(),
             "library" => d.library(),
+            "complete" => d.complete(),
+            "compact" => d.compact(),
             "roles" => d.roles(),
             "survey" => d.survey(),
             "code" => d.code(),

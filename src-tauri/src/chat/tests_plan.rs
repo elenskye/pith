@@ -308,6 +308,9 @@ fn a_long_round_clears_old_tool_results_past_the_price_step_and_keeps_the_transc
     assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
     let cleared = o.steps.iter().filter(|s| s.text.starts_with("腾了地方")).count();
     assert!(cleared >= 1, "{:?}", o.steps);
+    // 每一行写的是那一次新收起的份数：没有「收起 0 份」，加起来不超过读过的段数
+    let each: Vec<usize> = o.steps.iter().filter_map(|s| s.text.strip_prefix("腾了地方：收起 ")?.split(' ').next()?.parse().ok()).collect();
+    assert!(each.iter().all(|n| *n > 0) && each.iter().sum::<usize>() <= 30, "{each:?}");
     let sent = sent.lock().unwrap();
     let last = sent.last().unwrap();
     assert!(last.contains("〔较早的这份 kb_read 结果已从上下文里收起") && last.contains("[P1]"), "清掉的带着编号");

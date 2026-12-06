@@ -304,7 +304,11 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
         let fixed = Request { system: system.to_vec(), tools: specs.clone(), messages: Vec::new(), max_output_tokens: 0, effort: None, no_tools: false, cache_key: None, json_schema: None }.input_estimate();
         let moved = clear::advance(&messages, mark, step_at.saturating_sub(fixed), &|m| Request { system: Vec::new(), tools: Vec::new(), messages: m.to_vec(), max_output_tokens: 0, effort: None, no_tools: false, cache_key: None, json_schema: None }.input_estimate());
         if moved.upto > mark.upto {
-            step(&mut out, Step::new("think", format!("腾了地方：收起 {} 份较早读过的原文", moved.cleared)));
+            // 状态行写这一次新收起的几份；水位挪了却没有可收的（占地方的是最近几次的结果）不写
+            let fresh = moved.cleared.saturating_sub(mark.cleared);
+            if fresh > 0 {
+                step(&mut out, Step::new("think", format!("腾了地方：收起 {fresh} 份较早读过的原文")));
+            }
             mark = moved;
         }
         clear::apply(&mut messages, mark.upto);
