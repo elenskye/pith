@@ -105,7 +105,7 @@ App 图标（`src-tauri/icons/`）从方案 `pith` 的图标生成（`scripts/ap
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| zip（features: deflate） | 9.4.1 | MIT | 读写 .docx 包，未改部件原样复制 | https://github.com/zip-rs/zip2 |
+| zip（features: deflate） | 9.9.0 | MIT | 读写 .docx 包，未改部件原样复制 | https://github.com/zip-rs/zip2 |
 | quick-xml | 0.42.0 | MIT | 可编辑 XML 树的底层（排版器） | https://github.com/tafia/quick-xml |
 | roxmltree | 0.21.2 | MIT OR Apache-2.0 | 独立校验器的 XML 解析 | https://github.com/RazrFalcon/roxmltree |
 | serde / serde_json | 1.0.229 / 1.0.154 | MIT OR Apache-2.0 | 排版规范 JSON | https://github.com/serde-rs |
@@ -153,11 +153,10 @@ App 图标（`src-tauri/icons/`）从方案 `pith` 的图标生成（`scripts/ap
 | --- | --- | --- | --- | --- |
 | research-engine（本仓库 `crates/research-engine`） | 0.3.0 | 本项目 | 旧事实调查留下的纯逻辑：认数、文字折叠、精确小数、可信度等级表、旧调查的数据和报告组装（迁旧调查、报告的来源等级用；只依赖 serde / serde_json） | — |
 | encoding_rs（开发） | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | 测试里造 GBK、Big5 的样本；编码识别在 engine-web、engine-txt（引擎里也用它） | https://github.com/hsivonen/encoding_rs |
-| calamine | 0.38.0 | MIT | 读 XLSX / XLS 统计表 | https://github.com/tafia/calamine |
 
 许可证评估：都是 MIT / ISC / Apache-2.0 一类的宽松许可证，没有 GPL / AGPL。
 
-间接依赖：calamine 带入 atoi_simd、debug_unsafe、fast-float2、codepage（MIT OR Apache-2.0）。
+间接依赖：表格取正文 2.0.1 起交给 engine-excel（见下「引擎」那一行），calamine 0.38 成了它带入的间接依赖，连同 atoi_simd、debug_unsafe、fast-float2、codepage（MIT OR Apache-2.0）。
 
 测试与假服务器只用标准库（`std::net::TcpListener`），没有新的开发依赖。
 
@@ -166,7 +165,7 @@ App 图标（`src-tauri/icons/`）从方案 `pith` 的图标生成（`scripts/ap
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
 | concept-engine（本仓库 `crates/concept-engine`） | 0.4.0 | 本项目 | 概念研究的纯逻辑：EPUB / Mathpix 文本层、段落号与页码、中英对齐、技能与工作流、核对与审计、关系图、渲染 | — |
-| zip（features: deflate） | 9.4.1 | MIT | concept-engine 现拼夹具 EPUB（`fixture.rs`，测试和生成 mock 数据都用，所以是正式依赖；读 EPUB 交给 engine-txt）；src-tauri 的测试里拼带图的 EPUB（开发）；和 docx-engine 同一个版本 | https://github.com/zip-rs/zip2 |
+| zip（features: deflate） | 9.9.0 | MIT | concept-engine 现拼夹具 EPUB（`fixture.rs`，测试和生成 mock 数据都用，所以是正式依赖；读 EPUB 交给 engine-txt）；src-tauri 的测试里拼带图的 EPUB（开发）；和 docx-engine 同一个版本 | https://github.com/zip-rs/zip2 |
 
 - 读 EPUB 用 engine-txt（见下「引擎」）。
 - 夹具的英文文字来自 Project Gutenberg #3300（公有领域，去掉了 PG 的商标和许可说明），见 `crates/concept-engine/fixtures/wealth/README.md`。
@@ -175,7 +174,7 @@ App 图标（`src-tauri/icons/`）从方案 `pith` 的图标生成（`scripts/ap
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| agent-engine 的 engine-core、engine-pdf（features: pdfium、fake；测试另开 samples）、engine-web（features: render）、engine-txt | 1.0.1（git tag `v1.0.1`，一个仓库一个 tag；concept-engine 也钉 engine-txt） | MIT（站主自己的，公开） | 程序自己调的：取字、扫描页本机识别、阅读器查找和导出、抓取、取正文、脚本页的离屏渲染、文字文件和 EPUB 的读法和切块、Mathpix 和 Tavily（报价、记账在引擎的共用账本）；`fake` 是模拟模式的 Mathpix；`engine-core` 的 `runtime` 起装好的 `engine` 命令给模型用工具 | https://github.com/elenskye/agent-engine |
+| agent-engine 的 engine-core、engine-pdf（features: pdfium、fake；测试另开 samples）、engine-web（features: render）、engine-txt、engine-excel | 1.1.0（git tag `v1.1.0`，一个仓库一个 tag；concept-engine 也钉 engine-txt） | MIT（站主自己的，公开） | 程序自己调的：取字、扫描页本机识别、阅读器查找和导出、抓取、取正文、脚本页的离屏渲染、文字文件和 EPUB 的读法和切块、下载到的表格（XLSX、XLS、CSV）取正文（engine-excel 的 `Book::text`）、Mathpix 和 Tavily（报价、记账在引擎的共用账本）；`fake` 是模拟模式的 Mathpix；`engine-core` 的 `runtime` 起装好的 `engine` 命令给模型用工具 | https://github.com/elenskye/agent-engine |
 | `@elenskye/engine-pdf-web`（阅读器套件，前端） | 1.0.1（源码在 `src/vendor/engine-pdf-web/source/`，源自 engine-pdf v1.0.3 的 `web/`；改了跑 `scripts/engine-web.sh --build`，编译用它自己的 typescript ^5.9.3） | 站主自己的 | 阅读器的 PDF.js 视图、查找高亮、标注画在页上、目录、缩略图；Pith 自己存的一份，不跟引擎同步；用 Pith 的 pdfjs-dist（同一份） | 本仓库 |
 | PDFium | chromium/8085（libviprs 的预编译静态库，`scripts/pdfium.sh` 从 agent-engine 的 `local/pdf/pdfium/` 克隆，不进 Git） | BSD-3-Clause | engine-pdf 的 `pdfium`：补回 PDFKit 取丢的连字、收紧中文行框（静态链接，约 +7 MiB） | https://github.com/libviprs/libviprs-dep/releases/tag/pdfium-8085 |
 

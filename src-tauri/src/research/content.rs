@@ -2,18 +2,15 @@
 //!
 //! - 网页交给 engine-web 的 `full` 模式（1.3.0，`decisions/0044`）：全部文字、跳过脚本样式表单和隐藏元素、表格一行一行，
 //!   和 Pith 以前自己走树的结果逐字一样（引擎的 `decisions/0003`）；编码（声明的、没声明的 GBK）也是引擎认的。
-//! - 纯文本、CSV 的编码交给 engine-txt（BOM、UTF-16、UTF-8、GBK、Big5……，认不出的照实说）。
+//! - 纯文本的编码交给 engine-txt（BOM、UTF-16、UTF-8、GBK、Big5……，认不出的照实说）。
 //!
 //! - 类型按内容判断，不信服务器说的 Content-Type 和网址的扩展名（它们只在内容看不出来时参考）。
-//! - 表格一行一行出，单元格用制表符隔开：模型摘录时整行照抄，核对时空白不计。
+//! - 表格（XLSX、XLS、CSV、TSV）交给 engine-excel 的 `Book::text`（2.0.1）：一行一行出，单元格用制表符隔开，格子是显示的样子；
+//!   模型摘录时整行照抄，核对时空白不计。
 //! - 取不出字的（本机也识别不出字的 PDF、空白的）返回错误，界面和报告标「取文字失败」，不静默。
 //! - PDF 交给 engine-pdf（1.2.0）：扫描页在本机识别；页和页之间一个换页符（`crate::pdf::PAGE_BREAK`）。
 //!
 //! 原件只是数据：这里只取文字，不执行其中的任何东西（脚本、宏、外链都不碰）。
-
-use std::io::Cursor;
-
-use calamine::Reader;
 
 /// 正文最多留这么多字（再长的文件后面截掉，并在正文末尾注明）
 pub const MAX_TEXT_CHARS: usize = 600_000;
@@ -172,79 +169,23 @@ fn html_text(bytes: &[u8], content_type: Option<&str>, url: &str) -> (Option<Str
     }
 }
 
-// ---------- CSV ----------
+// ---------- 表格（XLSX、XLS、CSV、TSV） ----------
 
-/// 解析 CSV（带引号的单元格里可以有分隔符、换行、两个引号表示一个引号）。分隔符按前几行猜：逗号、制表符或分号。
-pub fn csv_rows(text: &str) -> Vec<Vec<String>> {
-    // 看前几行（第一行可能是表题，里面没有分隔符）
-    let head: String = text.lines().take(6).collect::<Vec<_>>().join("\n");
-    let count = |d: char| head.matches(d).count();
-    let delimiter = [',', '\t', ';'].into_iter().max_by_key(|d| count(*d)).filter(|d| count(*d) > 0).unwrap_or(',');
-    let mut rows = Vec::new();
-    let (mut row, mut cell, mut quoted) = (Vec::new(), String::new(), false);
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if quoted {
-            match c {
-                '"' if chars.peek() == Some(&'"') => {
-                    cell.push('"');
-                    chars.next();
-                }
-                '"' => quoted = false,
-                _ => cell.push(c),
-            }
-        } else if c == '"' && cell.trim().is_empty() {
-            cell.clear();
-            quoted = true;
-        } else if c == delimiter {
-            row.push(std::mem::take(&mut cell));
-        } else if c == '\n' {
-            row.push(std::mem::take(&mut cell));
-            rows.push(std::mem::take(&mut row));
-        } else if c != '\r' {
-            cell.push(c);
-        }
+/// 表格取正文交给 engine-excel 的 `Book::text`（2.0.1）：每张有内容的表名字一行（CSV 不写），下面每行的格子用制表符隔开，
+/// 格子是显示的样子（日期、百分比照数字格式），行尾的空格子不写，表和表之间空一行。CSV 的分隔符、引号照原来的规矩，
+/// 编码交给引擎认；服务器写了编码就照它，写的名字引擎不认就自己认。
+fn sheet_text(bytes: &[u8], name: &str, encoding: Option<&str>) -> Result<String, String> {
+    let open = |encoding: Option<&str>| {
+        let mut o = engine_excel::Open::new(name);
+        o.encoding = encoding;
+        engine_excel::Book::open(bytes, &o).and_then(|b| b.text())
+    };
+    let text = match open(encoding) {
+        Err(engine_excel::Error::BadEncodingName(_) | engine_excel::Error::UnknownEncoding) if encoding.is_some() => open(None),
+        other => other,
     }
-    if !cell.is_empty() || !row.is_empty() {
-        row.push(cell);
-        rows.push(row);
-    }
-    rows
-}
-
-fn table_text(rows: &[Vec<String>]) -> String {
-    let mut out = String::new();
-    for row in rows {
-        let cells: Vec<String> = row.iter().map(|c| c.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
-        let end = cells.iter().rposition(|c| !c.is_empty()).map(|i| i + 1).unwrap_or(0);
-        if end > 0 {
-            out.push_str(&cells[..end].join("\t"));
-            out.push('\n');
-        }
-    }
-    out
-}
-
-// ---------- 表格文件 ----------
-
-fn sheet_text(bytes: &[u8]) -> Result<String, String> {
-    let mut book = calamine::open_workbook_auto_from_rs(Cursor::new(bytes)).map_err(|e| format!("表格文件读不了：{e}"))?;
-    let mut out = String::new();
-    for name in book.sheet_names().to_vec() {
-        let Ok(range) = book.worksheet_range(&name) else { continue };
-        let rows: Vec<Vec<String>> = range.rows().map(|r| r.iter().map(|c| if matches!(c, calamine::Data::Empty) { String::new() } else { c.to_string() }).collect()).collect();
-        let body = table_text(&rows);
-        if body.is_empty() {
-            continue;
-        }
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(&name);
-        out.push('\n');
-        out.push_str(&body);
-    }
-    if out.trim().is_empty() { Err("表格里没有内容".into()) } else { Ok(out) }
+    .map_err(|e| format!("表格文件读不了：{e}"))?;
+    if text.trim().is_empty() { Err("表格里没有内容".into()) } else { Ok(text) }
 }
 
 // ---------- PDF ----------
@@ -261,15 +202,19 @@ pub fn extract(bytes: &[u8], content_type: Option<&str>, url: &str) -> Result<Ex
     let kind = sniff(bytes, content_type, url)?;
     let (ext, title, text) = match kind {
         Kind::Pdf => ("pdf", None, crate::pdf::fetched_text(bytes)),
-        Kind::Sheet => (if bytes.starts_with(b"PK") { "xlsx" } else { "xls" }, None, sheet_text(bytes)),
+        Kind::Sheet => {
+            let ext = if bytes.starts_with(b"PK") { "xlsx" } else { "xls" };
+            (ext, None, sheet_text(bytes, &format!("download.{ext}"), None))
+        }
         Kind::Docx => ("docx", None, docx_text(bytes)),
         Kind::Html => {
             let (title, text) = html_text(bytes, content_type, url);
             ("html", title, text)
         }
         Kind::Csv => {
-            let text = decode(bytes, content_type).map(|t| table_text(&csv_rows(&t)));
-            ("csv", None, text.and_then(|t| if t.is_empty() { Err("表格里没有内容".to_string()) } else { Ok(t) }))
+            // 引擎按名字认 CSV、TSV：类型是按内容和 Content-Type 认的，名字照网址的扩展名编一个
+            let name = if ext_of(url) == "tsv" || content_type.is_some_and(|c| c.to_ascii_lowercase().contains("tab-separated")) { "download.tsv" } else { "download.csv" };
+            ("csv", None, sheet_text(bytes, name, declared_charset(content_type).as_deref()))
         }
         Kind::Text => {
             let text = decode(bytes, content_type).map(|t| tidy(&t));
@@ -353,12 +298,20 @@ mod tests {
 
     #[test]
     fn csv_handles_quotes_and_delimiters() {
-        let rows = csv_rows("年份,\"说明, 带逗号\",\"带\"\"引号\"\"\"\r\n2024,\"两行\n内容\",1.25\n");
-        assert_eq!(rows, vec![vec!["年份", "说明, 带逗号", "带\"引号\""], vec!["2024", "两行\n内容", "1.25"]]);
-        assert_eq!(csv_rows("a;b;c\n1;2;3"), vec![vec!["a", "b", "c"], vec!["1", "2", "3"]]);
-        assert_eq!(csv_rows("a\tb\n1\t2\n"), vec![vec!["a", "b"], vec!["1", "2"]]);
-        let ex = extract("年份,失业率（%）,\n2024,12.3,\n,,\n".as_bytes(), Some("text/csv"), "").unwrap();
-        assert_eq!(ex.text.unwrap(), "年份\t失业率（%）\n2024\t12.3\n");
+        // engine-excel 的 Book::text：引号里的分隔符、换行（压成一行）、两个引号；分号、制表符；行尾的空格子和空行不写
+        let text = |raw: &str, ct: &str, url: &str| extract(raw.as_bytes(), Some(ct), url).unwrap().text.unwrap();
+        assert_eq!(text("年份,\"说明, 带逗号\",\"带\"\"引号\"\"\"\r\n2024,\"两行\n内容\",1.25\n", "text/csv", ""), "年份\t说明, 带逗号\t带\"引号\"\n2024\t两行 内容\t1.25\n");
+        assert_eq!(text("a;b;c\n1;2;3", "text/csv", ""), "a\tb\tc\n1\t2\t3\n");
+        assert_eq!(text("a\tb\n1\t2\n", "text/csv", ""), "a\tb\n1\t2\n");
+        assert_eq!(text("年份,失业率（%）,\n2024,12.3,\n,,\n", "text/csv", ""), "年份\t失业率（%）\n2024\t12.3\n");
+        // 只用 \r 换行的也认；.tsv 按制表符
+        assert_eq!(text("a,b\r1,2\r", "text/csv", ""), "a\tb\n1\t2\n");
+        assert_eq!(text("a,b\tc\n1,2\t3\n", "text/plain", "https://a.example.invalid/t.tsv"), "a,b\tc\n1,2\t3\n");
+        // 服务器写的编码：照它；写了不认识的名字就自己认
+        let (gbk, _, _) = encoding_rs::GBK.encode("年份,人数\n2024,12\n");
+        assert_eq!(extract(&gbk, Some("text/csv; charset=gbk"), "").unwrap().text.unwrap(), "年份\t人数\n2024\t12\n");
+        assert_eq!(extract(&gbk, Some("text/csv; charset=klingon"), "").unwrap().text.unwrap(), "年份\t人数\n2024\t12\n");
+        assert!(extract(b",,\n,,\n", Some("text/csv"), "").unwrap().text.unwrap_err().contains("没有内容"));
     }
 
     #[test]
