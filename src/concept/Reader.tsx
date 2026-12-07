@@ -22,7 +22,7 @@ type Group = { en: ConceptPara[]; zh: ConceptPara[] };
 function TableText({ text }: { text: string }) {
   return (
     <div className="overflow-x-auto">
-      <table className="my-1 font-sans text-[12px] tabular-nums">
+      <table className="my-1 font-sans t-small tabular-nums">
         <tbody>
           {text.split("\n").map((row, i) => (
             <tr key={i} className="border-b border-border/40">
@@ -55,7 +55,7 @@ function Body({ p, focus, pages }: { p: ConceptPara; focus: Focus; pages: boolea
   for (let i = 0; i < points.length - 1; i++) {
     const [a, b] = [points[i], points[i + 1]];
     const brk = pages ? p.breaks.find((x) => x.at === a) : undefined;
-    if (brk) out.push(<span key={`b${a}`} className="mx-0.5 rounded bg-muted px-1 align-[1px] text-[10px] text-muted-foreground tabular-nums select-none" title={`第 ${brk.page} 页`}>{`p.${brk.page}`}</span>);
+    if (brk) out.push(<span key={`b${a}`} className="mx-0.5 rounded bg-muted px-1 align-[1px] t-tiny text-muted-foreground tabular-nums select-none" title={`第 ${brk.page} 页`}>{`p.${brk.page}`}</span>);
     const piece = chars.slice(a, b).join("");
     out.push(hl && a >= hl[0] && b <= hl[1] ? <mark key={a} className="hl-mark rounded px-0.5">{piece}</mark> : <span key={a}>{piece}</span>);
   }
@@ -65,9 +65,9 @@ function Body({ p, focus, pages }: { p: ConceptPara; focus: Focus; pages: boolea
 function Apparatus({ p }: { p: ConceptPara }) {
   const tone = p.role === "sidenote" ? "border-warn bg-warn" : "border-border bg-muted/50";
   return (
-    <div className={`mt-1 rounded border-l-2 px-2 py-1 text-[12px] leading-relaxed text-muted-foreground ${tone}`}>
-      <span className="mr-1 text-[10px] font-medium">{ROLE[p.role]}</span>
-      <span className="text-[10px] tabular-nums">{p.key}</span>
+    <div className={`mt-1 rounded border-l-2 px-2 py-1 t-small leading-relaxed text-muted-foreground ${tone}`}>
+      <span className="mr-1 t-tiny font-medium">{ROLE[p.role]}</span>
+      <span className="t-tiny tabular-nums">{p.key}</span>
       <p className="selectable">{p.text}</p>
     </div>
   );
@@ -161,7 +161,7 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
           {g.en.length === 0 && (
             <>
               <div />
-              {showEn && <div className="text-xs text-muted-foreground">—</div>}
+              {showEn && <div className="t-small text-muted-foreground">—</div>}
             </>
           )}
           {g.en.map((p) => {
@@ -170,13 +170,13 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
             return (
               <div key={p.seq} className={`col-span-full grid grid-cols-subgrid rounded ${picked ? "bg-accent/40" : ""} ${focus?.key === p.key ? "ring-1 ring-primary/50" : ""}`}>
                 <div className="pt-0.5 text-right">
-                  <button onClick={() => toggle(p.seq)} title={picked ? "不选" : "选"} className={`rounded px-1 text-[11px] font-medium tabular-nums ${picked ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"}`}>
+                  <button onClick={() => toggle(p.seq)} title={picked ? "不选" : "选"} className={`rounded px-1 t-tiny font-medium tabular-nums ${picked ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"}`}>
                     {p.key}
                   </button>
-                  {pages && p.page && <div className="mt-0.5 text-[10px] text-muted-foreground tabular-nums">p.{p.page}</div>}
+                  {pages && p.page && <div className="mt-0.5 t-tiny text-muted-foreground tabular-nums">p.{p.page}</div>}
                 </div>
                 {showEn && (
-                  <div data-seq={p.seq} data-side="en" data-key={p.key} className="selectable font-serif text-[14px] leading-relaxed">
+                  <div data-seq={p.seq} data-side="en" data-key={p.key} className="selectable font-serif t-item leading-relaxed">
                     <Body p={p} focus={focus} pages={pages} />
                     {ownNotes.map((n) => (
                       <Apparatus key={n.seq} p={n} />
@@ -188,13 +188,13 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
           })}
         </div>
         {showZh && (
-          <div className="space-y-2 text-[14px] leading-relaxed">
+          <div className="space-y-2 t-item leading-relaxed">
             {several && (
-              <div className="text-[10px] text-muted-foreground tabular-nums select-none">
+              <div className="t-tiny text-muted-foreground tabular-nums select-none">
                 {g.en.length} ↔ {g.zh.length}
               </div>
             )}
-            {g.zh.length === 0 && <span className="text-xs text-muted-foreground">—</span>}
+            {g.zh.length === 0 && <span className="t-small text-muted-foreground">—</span>}
             {g.zh.map((zh) => (
               <div key={zh.seq} data-key={`译:${zh.key}`} className="selectable">
                 <Body p={zh} focus={focus && focus.key === `译:${zh.key}` ? { ...focus, key: zh.key } : null} pages={false} />
@@ -217,7 +217,7 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
       actions={
         <>
           {hasZh && (
-            <div className="flex overflow-hidden rounded-md border text-xs">
+            <div className="flex overflow-hidden rounded-md border t-small">
               {(["both", "en", "zh"] as Mode[]).map((m) => (
                 <button key={m} onClick={() => setMode(m)} className={`px-2 py-1 ${mode === m ? "bg-accent text-accent-foreground" : "hover:bg-muted"}`}>
                   {m === "both" ? "中英并排" : m === "en" ? "原文" : "中译"}
@@ -228,7 +228,7 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
         </>
       }
     >
-      <div className="flex flex-wrap gap-2 text-xs">
+      <div className="flex flex-wrap gap-2 t-small">
         {has("chapter") && (
           <button onClick={() => onRequest(chapterRequest)} className="pith-button pith-button--s pith-sweep">
             <BookText size={13} />
@@ -257,7 +257,7 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
           模型和密钥
         </button>
       </div>
-      <p className="text-xs text-muted-foreground tabular-nums">
+      <p className="t-small text-muted-foreground tabular-nums">
         {body.length} 段{view.unit.sidenotes + view.unit.notes > 0 ? ` · 旁注 ${view.unit.sidenotes} · 注释 ${view.unit.notes}` : ""}
         {pages && view.unit.pages ? ` · p.${view.unit.pages[0]}–${view.unit.pages[1]}` : ""}
       </p>
@@ -268,21 +268,21 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
         />
       )}
       {hasZh && view.aligned && !view.unit.low && view.unit.method === "fitted" && (
-        <p className="text-xs text-muted-foreground tabular-nums">
+        <p className="t-small text-muted-foreground tabular-nums">
           自动对齐 · {body.length} / {view.unit.otherCount ?? "?"} 段
           {view.merged > 0 ? ` · 一对多 ${view.merged}` : ""}
           {view.unmatched > 0 ? ` · 无对应 ${view.unmatched}` : ""}
         </p>
       )}
       {showZh && guides.length > 0 && (
-        <details className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
+        <details className="rounded-md border border-border bg-muted/40 px-3 py-2 t-small">
           <summary className="cursor-pointer font-medium">
             导读（{guides.length} 段）
           </summary>
           <div className="selectable mt-2 space-y-1.5 leading-relaxed text-muted-foreground">
             {guides.map((g) => (
               <p key={g.seq}>
-                <span className="mr-1 text-[10px] tabular-nums">{g.key}</span>
+                <span className="mr-1 t-tiny tabular-nums">{g.key}</span>
                 {g.text}
               </p>
             ))}
@@ -296,8 +296,8 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
               .filter((p) => p.role === "body")
               .map((p) => (
                 <div key={p.seq} className="grid grid-cols-[64px_minmax(0,1fr)] gap-x-4 border-b border-border/50 py-2">
-                  <span className="pt-0.5 text-right text-[11px] text-muted-foreground tabular-nums">{p.key}</span>
-                  <div className="selectable text-[14px] leading-relaxed">
+                  <span className="pt-0.5 text-right t-tiny text-muted-foreground tabular-nums">{p.key}</span>
+                  <div className="selectable t-item leading-relaxed">
                     {p.text}
                     {view.translation
                       .filter((x) => x.attached === p.seq && (x.role === "sidenote" || x.role === "note"))
@@ -309,7 +309,7 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
               ))
           : view.paragraphs.map((p) =>
               p.role === "heading" ? (
-                <h2 key={p.seq} className="mt-4 mb-1 text-center text-sm font-semibold tracking-wide whitespace-pre-line">
+                <h2 key={p.seq} className="mt-4 mb-1 text-center t-ui font-semibold tracking-wide whitespace-pre-line">
                   {p.text}
                 </h2>
               ) : p.role === "body" ? (
@@ -324,7 +324,7 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
       </div>
 
       {chosen.length > 0 && (
-        <div className="sticky bottom-3 z-10 flex flex-wrap items-center gap-2 rounded-lg border bg-card px-3 py-2 text-xs shadow-lg">
+        <div className="sticky bottom-3 z-10 flex flex-wrap items-center gap-2 rounded-lg border bg-card px-3 py-2 t-small shadow-lg">
           <span>
             已选 {chosen.length} 段（{chosenKeys[0]}
             {chosenKeys.length > 1 ? ` – ${chosenKeys[chosenKeys.length - 1]}` : ""}）
@@ -374,7 +374,7 @@ export function Reader({ view, skills, focus, onRequest, onSettings }: { view: C
 /** 读一章（加载中、出错的外壳） */
 export function UnitScreen({ textUid, unit, skills, focus, onRequest, onSettings }: { textUid: string; unit: number; skills: ConceptSkill[]; focus: Focus; onRequest: (r: ConceptRunRequest) => void; onSettings: () => void }) {
   const q = useQuery({ queryKey: ["conceptUnit", textUid, unit], queryFn: () => api.conceptUnitGet(textUid, unit) });
-  if (q.error) return <p className="selectable m-6 text-xs text-destructive">{String(q.error)}</p>;
+  if (q.error) return <p className="selectable m-6 t-small text-destructive">{String(q.error)}</p>;
   if (!q.data) return <LoaderCircle size={16} className="m-6 st-spin text-muted-foreground" />;
   return <Reader view={q.data} skills={skills} focus={focus} onRequest={onRequest} onSettings={onSettings} />;
 }

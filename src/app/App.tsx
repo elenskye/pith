@@ -332,7 +332,7 @@ class ReaderBoundary extends Component<{ onClose: () => void; children: React.Re
     return (
       <div className="empty">
         <p>阅读器出错了</p>
-        <p className="selectable mt-1 text-xs">{this.state.error}</p>
+        <p className="selectable mt-1 t-small">{this.state.error}</p>
         <button onClick={this.props.onClose} className="pith-button pith-button--quiet">
           返回
         </button>

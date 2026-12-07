@@ -54,7 +54,7 @@ function RulesetList({ onOpen, onSettings }: { onOpen: (id: string) => void; onS
       }
     >
       {s && (
-        <div className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
+        <div className="flex items-center gap-2 t-small text-muted-foreground tabular-nums">
           {s.mock ? (
             <Badge tone="warn">模拟</Badge>
           ) : (
@@ -71,8 +71,8 @@ function RulesetList({ onOpen, onSettings }: { onOpen: (id: string) => void; onS
           </button>
         </Notice>
       )}
-      {error && <p className="selectable text-xs whitespace-pre-wrap text-destructive">{error}</p>}
-      {list.error && <p className="selectable text-xs text-destructive">{String(list.error)}</p>}
+      {error && <p className="selectable t-small whitespace-pre-wrap text-destructive">{error}</p>}
+      {list.error && <p className="selectable t-small text-destructive">{String(list.error)}</p>}
 
       {preview && (
         <ExtractSend

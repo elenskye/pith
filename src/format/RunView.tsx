@@ -63,7 +63,7 @@ export function RunView({ rulesetId, runId, onRoot, onBack }: { rulesetId: strin
   if (q.error) {
     return (
       <Page crumbs={crumbs}>
-        <p className="selectable text-xs text-destructive">{String(q.error)}</p>
+        <p className="selectable t-small text-destructive">{String(q.error)}</p>
       </Page>
     );
   }
@@ -89,11 +89,11 @@ export function RunView({ rulesetId, runId, onRoot, onBack }: { rulesetId: strin
     >
       <div>
         <div className="flex items-start gap-2">
-          <h2 className="selectable min-w-0 flex-1 text-base font-semibold break-all">{v.thesisName}</h2>
+          <h2 className="selectable min-w-0 flex-1 t-item font-semibold break-all">{v.thesisName}</h2>
           {v.mock && <Badge tone="warn">模拟</Badge>}
         </div>
-        <p className="selectable mt-1 text-xs break-all text-muted-foreground">{v.thesisPath}</p>
-        <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+        <p className="selectable mt-1 t-small break-all text-muted-foreground">{v.thesisPath}</p>
+        <p className="mt-1 t-small text-muted-foreground tabular-nums">
           {when(v.createdAt)} · {MODE[v.mode]} · {count(v.sentChars)} 字{!v.mock && v.call ? ` · ${usd(v.call.costUsd)}` : ""}
           {v.call?.note ? ` · ${v.call.note}` : ""}
         </p>
@@ -125,7 +125,7 @@ export function RunView({ rulesetId, runId, onRoot, onBack }: { rulesetId: strin
             {d.observations.map((o, i) => (
               <li key={i}>
                 {o.text}
-                {o.paragraphs.length > 0 && <span className="ml-1 text-xs text-muted-foreground tabular-nums">第 {o.paragraphs.join("、")} 段</span>}
+                {o.paragraphs.length > 0 && <span className="ml-1 t-small text-muted-foreground tabular-nums">第 {o.paragraphs.join("、")} 段</span>}
               </li>
             ))}
           </ul>
@@ -139,8 +139,8 @@ export function RunView({ rulesetId, runId, onRoot, onBack }: { rulesetId: strin
             {apply.isPending ? "排版中" : v.result ? "重新排版" : "开始排版"}
           </button>
         </div>
-        {apply.error && <p className="selectable mt-2 text-xs whitespace-pre-wrap text-destructive">{String(apply.error)}</p>}
-        {reveal.error && <p className="selectable mt-2 text-xs text-destructive">{String(reveal.error)}</p>}
+        {apply.error && <p className="selectable mt-2 t-small whitespace-pre-wrap text-destructive">{String(apply.error)}</p>}
+        {reveal.error && <p className="selectable mt-2 t-small text-destructive">{String(reveal.error)}</p>}
       </div>
 
       {v.result && <Result r={v.result} onReveal={(path) => reveal.mutate(path)} />}
@@ -168,9 +168,9 @@ function Hits({ enabled, hits }: { enabled: boolean; hits: FormatHit[] }) {
   if (!enabled) return null;
   const n = hits.reduce((sum, h) => sum + h.count, 0);
   const samples = hits.flatMap((h) => h.samples).slice(0, 5);
-  if (n === 0) return <p className="text-xs text-warn">命中 0 段</p>;
+  if (n === 0) return <p className="t-small text-warn">命中 0 段</p>;
   return (
-    <div className="text-xs">
+    <div className="t-small">
       <p className="tabular-nums">
         命中 <span className="font-medium">{count(n)}</span> 段
       </p>
@@ -224,15 +224,15 @@ function StyleMap({ v, rev, onSave }: { v: FormatRunView; rev: number; onSave: (
         {d.styleMap.map((m, i) => (
           <Row key={`${m.from}-${rev}`} enabled={m.enabled} onToggle={(enabled) => set(i, { enabled })} onRemove={() => onSave({ ...d, styleMap: d.styleMap.filter((_, j) => j !== i) })}>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="selectable rounded bg-muted px-1.5 py-0.5 font-mono text-xs break-all">{m.from}</span>
+              <span className="selectable rounded bg-muted px-1.5 py-0.5 font-mono t-small break-all">{m.from}</span>
               <span className="text-muted-foreground">→</span>
               <RoleSelect value={m.to} onChange={(next) => set(i, { to: next })} />
             </div>
-            {m.reason && <p className="selectable text-xs text-muted-foreground">{m.reason}</p>}
+            {m.reason && <p className="selectable t-small text-muted-foreground">{m.reason}</p>}
             <Hits enabled={m.enabled} hits={v.hits.filter((h) => h.how === "style" && h.from === m.from.toLowerCase())} />
           </Row>
         ))}
-        <li className="flex flex-wrap items-center gap-2 bg-muted/40 px-3 py-2 text-xs">
+        <li className="flex flex-wrap items-center gap-2 bg-muted/40 px-3 py-2 t-small">
           <span className="text-muted-foreground">加一条</span>
           {free.length === 0 ? (
             <span className="text-muted-foreground">{v.styles.length === 0 ? "读不到样式" : "全部已列"}</span>
@@ -296,19 +296,19 @@ function Rules({ v, rev, onSave }: { v: FormatRunView; rev: number; onSave: (d: 
       <ul className="divide-y rounded-md border">
         {d.paragraphRules.map((r, i) => (
           <Row key={`${i}-${rev}`} enabled={r.enabled} onToggle={(enabled) => set(i, { enabled })} onRemove={() => onSave({ ...d, paragraphRules: d.paragraphRules.filter((_, j) => j !== i) })}>
-            <CommitInput value={r.pattern} onCommit={(next) => set(i, { pattern: next })} className="w-full font-mono text-xs" />
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+            <CommitInput value={r.pattern} onCommit={(next) => set(i, { pattern: next })} className="w-full font-mono t-small" />
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 t-small">
               <span className="text-muted-foreground">≤</span>
               <CommitInput value={String(r.maxChars)} inputMode="numeric" onCommit={(next) => setMaxChars(i, next)} className="w-14 text-right tabular-nums" />
               <span className="text-muted-foreground">字{r.maxChars === 0 ? "（不限）" : ""} →</span>
               <RoleSelect value={r.style} onChange={(next) => set(i, { style: next })} />
             </div>
-            {r.reason && <p className="selectable text-xs text-muted-foreground">{r.reason}</p>}
+            {r.reason && <p className="selectable t-small text-muted-foreground">{r.reason}</p>}
             <Hits enabled={r.enabled} hits={v.hits.filter((h) => h.how === "rule" && h.to === r.style.toLowerCase())} />
-            {r.enabled && shared(r) && <p className="text-xs text-muted-foreground">合计</p>}
+            {r.enabled && shared(r) && <p className="t-small text-muted-foreground">合计</p>}
           </Row>
         ))}
-        <li className="flex flex-wrap items-center gap-2 bg-muted/40 px-3 py-2 text-xs">
+        <li className="flex flex-wrap items-center gap-2 bg-muted/40 px-3 py-2 t-small">
           <span className="text-muted-foreground">加一条</span>
           <input
             value={pattern}
@@ -350,7 +350,7 @@ function Protect({ v, onSave }: { v: FormatRunView; onSave: (d: FormatDraft) => 
     <div>
       <SectionTitle>受保护的分节</SectionTitle>
       {indexes.length === 0 ? (
-        <p className="text-xs text-muted-foreground">读不到</p>
+        <p className="t-small text-muted-foreground">读不到</p>
       ) : (
         <ul className="divide-y rounded-md border">
           {indexes.map((index) => {
@@ -362,15 +362,15 @@ function Protect({ v, onSave }: { v: FormatRunView; onSave: (d: FormatDraft) => 
                 <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span className="font-medium">第 {index} 节</span>
                   {s && (
-                    <span className="text-xs text-muted-foreground tabular-nums">
+                    <span className="t-small text-muted-foreground tabular-nums">
                       {count(s.paragraphs)} 段 · {count(s.chars)} 字
                     </span>
                   )}
                   {on && <Badge tone="accent">保持原样</Badge>}
                 </p>
-                {p?.reason && <p className="selectable text-xs text-muted-foreground">{p.reason}</p>}
+                {p?.reason && <p className="selectable t-small text-muted-foreground">{p.reason}</p>}
                 {s && s.opening.length > 0 && (
-                  <ul className="selectable space-y-0.5 text-xs text-muted-foreground">
+                  <ul className="selectable space-y-0.5 t-small text-muted-foreground">
                     {s.opening.map((line, i) => (
                       <li key={i} className="truncate" title={line}>
                         「{line}」
@@ -431,7 +431,7 @@ function Zones({ v, onSave }: { v: FormatRunView; onSave: (d: FormatDraft) => vo
         ))}
         <dt className="pt-0.5 text-muted-foreground">印制</dt>
         <dd>
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+          <div className="flex flex-wrap gap-x-4 gap-y-1 t-small">
             {[false, true].map((duplex) => (
               <label key={String(duplex)} className="flex cursor-default items-center gap-1.5">
                 <input type="radio" className="pith-radio" name="format-duplex" checked={l.duplex === duplex} onChange={() => set({ duplex })} />
@@ -439,10 +439,10 @@ function Zones({ v, onSave }: { v: FormatRunView; onSave: (d: FormatDraft) => vo
               </label>
             ))}
           </div>
-          {l.duplexNote && <p className="selectable mt-0.5 text-xs text-muted-foreground">{l.duplexNote}</p>}
+          {l.duplexNote && <p className="selectable mt-0.5 t-small text-muted-foreground">{l.duplexNote}</p>}
         </dd>
       </dl>
-      {l.reason && <p className="selectable mt-1.5 text-xs text-muted-foreground">依据：{l.reason}</p>}
+      {l.reason && <p className="selectable mt-1.5 t-small text-muted-foreground">依据：{l.reason}</p>}
     </div>
   );
 }
@@ -468,18 +468,18 @@ function Tables({ v, onSave }: { v: FormatRunView; onSave: (d: FormatDraft) => v
               <div className="min-w-0 flex-1 space-y-0.5">
                 <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span className="font-medium">表 {t.index}</span>
-                  <span className="text-xs text-muted-foreground tabular-nums">
+                  <span className="t-small text-muted-foreground tabular-nums">
                     {t.rows} × {t.cols} · ¶{t.paragraph}
                   </span>
                   {t.state === "three_line" && <Badge tone="accent">三线表</Badge>}
                 </p>
                 {t.firstRow && (
-                  <p className="selectable truncate text-xs text-muted-foreground" title={t.firstRow}>
+                  <p className="selectable truncate t-small text-muted-foreground" title={t.firstRow}>
                     首行：{t.firstRow}
                   </p>
                 )}
-                {t.state === "auto" && <p className="text-xs text-muted-foreground">不排：{t.why}</p>}
-                {t.state === "skipped" && <p className="selectable text-xs text-muted-foreground">不排：{skip?.reason || t.why}</p>}
+                {t.state === "auto" && <p className="t-small text-muted-foreground">不排：{t.why}</p>}
+                {t.state === "skipped" && <p className="selectable t-small text-muted-foreground">不排：{skip?.reason || t.why}</p>}
               </div>
             </li>
           );
@@ -495,7 +495,7 @@ function Result({ r, onReveal }: { r: FormatRunResult; onReveal: (path: string) 
   return (
     <div className="space-y-4">
       {r.delivered ? (
-        <div className="rounded-md border border-ok bg-ok px-3 py-2 text-xs">
+        <div className="rounded-md border border-ok bg-ok px-3 py-2 t-small">
           <div className="flex items-center gap-2">
             <CircleCheck size={14} className="shrink-0 text-ok" />
             <p className="min-w-0 flex-1">
@@ -517,7 +517,7 @@ function Result({ r, onReveal }: { r: FormatRunResult; onReveal: (path: string) 
         <Notice tone="danger" title={`保真校验没通过 · ${r.fidelityProblems} 处`} />
       )}
 
-      <p className="flex items-center gap-1.5 text-xs">
+      <p className="flex items-center gap-1.5 t-small">
         {r.specFailed === 0 ? <CircleCheck size={13} className="shrink-0 text-ok" /> : <CircleAlert size={13} className="shrink-0 text-warn" />}
         <span className="tabular-nums">规范：{r.specChecks === 0 ? "—" : r.specFailed === 0 ? `${r.specChecks} 项符合` : `${r.specFailed} / ${r.specChecks} 项不符`}</span>
       </p>
@@ -525,7 +525,7 @@ function Result({ r, onReveal }: { r: FormatRunResult; onReveal: (path: string) 
       {r.checks.length > 0 && (
         <div>
           <SectionTitle>只检查</SectionTitle>
-          <table className="w-full text-left text-xs">
+          <table className="w-full text-left t-small">
             <thead className="text-muted-foreground">
               <tr className="border-b">
                 <th className="py-1.5 pr-3 font-normal">要求</th>
@@ -554,7 +554,7 @@ function Result({ r, onReveal }: { r: FormatRunResult; onReveal: (path: string) 
       )}
 
       <details open className="rounded-md border px-3 py-2">
-        <summary className="cursor-default text-xs font-medium">报告全文</summary>
+        <summary className="cursor-default t-small font-medium">报告全文</summary>
         <div className="mt-3">
           <Markdown text={r.reportMd} />
         </div>

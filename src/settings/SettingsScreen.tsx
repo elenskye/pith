@@ -391,8 +391,8 @@ function SearchIndex() {
           <i style={{ width: `${pct}%` }} className={st.running ? "is-run" : ""} />
         </span>
       )}
-      {st.issue && <p className="mt-2 text-xs text-muted-foreground">{st.issue}</p>}
-      {st.error && !st.running && <p className="mt-2 text-xs text-destructive">{st.error}</p>}
+      {st.issue && <p className="mt-2 t-small text-muted-foreground">{st.issue}</p>}
+      {st.error && !st.running && <p className="mt-2 t-small text-destructive">{st.error}</p>}
       {st.model && st.done < st.total && (
         <button className="pith-button pith-sweep mt-4" onClick={start} disabled={st.running}>
           {st.running ? "在建" : st.done === 0 ? "建索引" : "补齐"}

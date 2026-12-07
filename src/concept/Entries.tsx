@@ -30,20 +30,20 @@ function Hits({ hits, chosen, onChosen, grouped }: { hits: Hit[]; chosen: Set<st
     <div className="max-h-[50vh] space-y-2 overflow-y-auto pr-1">
       {groups.map(([g, list]) => (
         <div key={g}>
-          {g && <p className="sticky top-0 bg-card py-0.5 text-[11px] font-medium text-muted-foreground">{g}（{list.length}）</p>}
+          {g && <p className="sticky top-0 bg-card py-0.5 t-tiny font-medium text-muted-foreground">{g}（{list.length}）</p>}
           {list.map((h) => (
-            <label key={h.key} className="flex cursor-pointer gap-2 rounded-md px-1 py-1 text-xs hover:bg-muted">
+            <label key={h.key} className="flex cursor-pointer gap-2 rounded-md px-1 py-1 t-small hover:bg-muted">
               <input type="checkbox" checked={chosen.has(h.key)} onChange={() => toggle(h.key)} className="pith-check mt-0.5" />
               <span className="min-w-0 flex-1">
                 <span className="font-medium tabular-nums">{h.key}</span>
                 {h.role !== "body" && <span className="ml-1 text-muted-foreground">（{ROLE[h.role]}）</span>}
                 {h.viaTranslation && <span className="ml-1 text-warn">中译</span>}
                 {typeof h.score === "number" && (
-                  <span className="ml-1 rounded bg-muted px-1 text-[10px] text-muted-foreground tabular-nums" title="相关度">
+                  <span className="ml-1 rounded bg-muted px-1 t-tiny text-muted-foreground tabular-nums" title="相关度">
                     {Math.round(h.score * 100)}
                   </span>
                 )}
-                {h.via === "keyword" && <span className="ml-1 text-[10px] text-muted-foreground">按词</span>}
+                {h.via === "keyword" && <span className="ml-1 t-tiny text-muted-foreground">按词</span>}
                 <span className="line-clamp-2 text-muted-foreground">{h.text}</span>
                 {h.viaTranslation && h.translationText && <span className="line-clamp-1 text-muted-foreground">中译：{h.translationText}</span>}
               </span>
@@ -132,7 +132,7 @@ export function AskDialog({ textUid, onRequest, onClose }: { textUid: string; on
   const s = useAsk(textUid);
   return (
     <Modal title="问这本书" onClose={onClose} width="w-[640px]">
-      <div className="space-y-3 text-xs">
+      <div className="space-y-3 t-small">
         <form
           className="flex gap-2"
           onSubmit={(e) => {
@@ -171,7 +171,7 @@ export function TraceDialog({ textUid, onRequest, onClose }: { textUid: string; 
   const terms = [en.trim(), zh.trim()].filter(Boolean);
   return (
     <Modal title="追踪概念" onClose={onClose} width="w-[640px]">
-      <div className="space-y-3 text-xs">
+      <div className="space-y-3 t-small">
         <form
           className="flex gap-2"
           onSubmit={(e) => {
@@ -203,7 +203,7 @@ export function FreeDialog({ base, label, onRequest, onClose }: { base: ConceptR
   const [instruction, setInstruction] = useState("");
   return (
     <Modal title="自由" onClose={onClose} width="w-[520px]">
-      <div className="space-y-3 text-xs">
+      <div className="space-y-3 t-small">
         <p className="text-muted-foreground">范围：{label}</p>
         <textarea value={instruction} onChange={(e) => setInstruction(e.target.value)} rows={3} placeholder="要求" className="pith-field selectable" />
         <div className="flex justify-end gap-2">

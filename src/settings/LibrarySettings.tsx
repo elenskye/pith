@@ -139,7 +139,7 @@ function PdfIndex() {
           <b>{cur.title || "无标题"}</b> <span className="num">{cur.page} / {cur.pages}</span>
         </p>
       )}
-      {st.error && <p className="mt-2 text-xs text-destructive">{st.error}</p>}
+      {st.error && <p className="mt-2 t-small text-destructive">{st.error}</p>}
       {finished < st.files && (
         <button className="pith-button pith-sweep mt-4" onClick={toggle}>
           {st.paused ? "接着读" : "暂停"}

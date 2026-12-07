@@ -31,11 +31,11 @@ export function RefMark({ kind }: { kind: ChatRef["kind"] }) {
 }
 
 /** 斜杠命令：`/init` 只在还没有项目的对话里；`/handoff`、`/takeover`、`/organize` 都有（不在项目里时 Pith 说一声） */
-const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string }[] = [
-  { id: "init", cmd: "/init", name: "起项目", text: "起一个项目" },
-  { id: "handoff", cmd: "/handoff", name: "交出去", text: "交给外面的 Agent" },
-  { id: "takeover", cmd: "/takeover", name: "接回来", text: "接回交接单" },
-  { id: "organize", cmd: "/organize", name: "整理暂存箱", text: "整理暂存箱" },
+const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string; mark: string }[] = [
+  { id: "init", cmd: "/init", name: "起项目", text: "起一个项目", mark: "plugins/project" },
+  { id: "handoff", cmd: "/handoff", name: "交出去", text: "交给外面的 Agent", mark: "symbols/mail" },
+  { id: "takeover", cmd: "/takeover", name: "接回来", text: "接回交接单", mark: "symbols/flag" },
+  { id: "organize", cmd: "/organize", name: "整理暂存箱", text: "整理暂存箱", mark: "icons/inbox" },
 ];
 
 /** `/` 单子的技能：/research 读进技能 research:survey（深度调研，0069 §1，技能文件里不再列它）；/concept、/format 跑原来的流程 */
@@ -432,6 +432,7 @@ export function Composer({
                   const i = heads.length + files.length + j;
                   return (
                     <button key={c.id} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
+                      <Mark path={c.mark} style={{ width: 18, height: 18 }} />
                       <span className="k">{c.cmd}</span>
                       {c.name}
                     </button>
@@ -442,21 +443,23 @@ export function Composer({
                   const i = fixed + j;
                   return (
                     <button key={p.uid} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)} title={p.body}>
+                      <span className="comp-ic" />
                       <span className="t">{p.name}</span>
                     </button>
                   );
                 })}
                 {canSave && (
                   <button className={fixed + promptList.length === active ? "is-active" : ""} onMouseEnter={() => setActive(fixed + promptList.length)} onClick={() => pick(fixed + promptList.length)}>
-                    <span className="k">
-                      <Plus size={12} strokeWidth={2} />
+                    <span className="comp-ic">
+                      <Plus size={14} strokeWidth={2} />
                     </span>
                     存成提示词
                   </button>
                 )}
+                <hr className="pith-menu-sep" />
                 <button className={`comp-lib ${libRow === active ? "is-active" : ""}`} onMouseEnter={() => setActive(libRow)} onClick={() => pick(libRow)}>
-                  <span className="k">
-                    <LayoutGrid size={13} strokeWidth={1.8} />
+                  <span className="comp-ic">
+                    <LayoutGrid size={15} strokeWidth={1.8} />
                   </span>
                   插件库…
                 </button>

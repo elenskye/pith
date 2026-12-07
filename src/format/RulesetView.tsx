@@ -86,7 +86,7 @@ export function RulesetView({ id, onBack, onRun, onSettings }: { id: string; onB
   if (q.error) {
     return (
       <Page crumbs={crumbs}>
-        <p className="selectable text-xs text-destructive">{String(q.error)}</p>
+        <p className="selectable t-small text-destructive">{String(q.error)}</p>
       </Page>
     );
   }
@@ -122,12 +122,12 @@ export function RulesetView({ id, onBack, onRun, onSettings }: { id: string; onB
     >
       <div>
         <div className="flex items-start gap-2">
-          <div className="min-w-0 flex-1 text-base font-semibold">
+          <div className="min-w-0 flex-1 t-item font-semibold">
             <EditableText value={v.name} onSave={rename} />
           </div>
           {v.mock && <Badge tone="warn">模拟</Badge>}
         </div>
-        <dl className="mt-2 grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+        <dl className="mt-2 grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3 gap-y-1 t-small">
           <dt className="text-muted-foreground">文档</dt>
           <dd>
             {v.docs.map((d) => (
@@ -157,7 +157,7 @@ export function RulesetView({ id, onBack, onRun, onSettings }: { id: string; onB
             <button
               key={t}
               onClick={() => setTab(t)}
-              className={`-mb-px border-b-2 px-3 py-1.5 text-xs tabular-nums ${tab === t ? "border-primary font-medium" : "border-transparent text-muted-foreground hover:text-foreground"}`}
+              className={`-mb-px border-b-2 px-3 py-1.5 t-small tabular-nums ${tab === t ? "border-primary font-medium" : "border-transparent text-muted-foreground hover:text-foreground"}`}
             >
               {label}
             </button>
@@ -212,7 +212,7 @@ function Requirements({ v, onChange }: { v: FormatRulesetView; onChange: (next: 
     <button
       key={label}
       onClick={() => setFilter(value)}
-      className={`rounded-full px-2.5 py-0.5 text-xs tabular-nums ${filter === value ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-accent"}`}
+      className={`rounded-full px-2.5 py-0.5 t-small tabular-nums ${filter === value ? "bg-primary text-primary-foreground" : "bg-muted hover:bg-accent"}`}
     >
       {label} {n}
     </button>
@@ -266,7 +266,7 @@ function RequirementRow({ rulesetId, r, onChange }: { rulesetId: string; r: Form
   return (
     <li className="flex gap-3 px-3 py-2.5">
       <div className="flex w-12 shrink-0 flex-col items-start gap-1.5 pt-0.5">
-        <span className="font-mono text-xs text-muted-foreground">{r.id}</span>
+        <span className="font-mono t-small text-muted-foreground">{r.id}</span>
         {auto && <Switch on={r.enabled} disabled={busy} onChange={(enabled) => save({ enabled })} />}
       </div>
       <div className="min-w-0 flex-1 space-y-1.5">
@@ -283,7 +283,7 @@ function RequirementRow({ rulesetId, r, onChange }: { rulesetId: string; r: Form
         </div>
 
         {r.sources.map((s, i) => (
-          <p key={i} className="selectable text-xs text-muted-foreground">
+          <p key={i} className="selectable t-small text-muted-foreground">
             <span className="font-mono">{s.doc}</span>
             {s.section && <span> · {s.section}</span>}
             <span className="text-foreground/80">「{s.quote}」</span>
@@ -300,12 +300,12 @@ function RequirementRow({ rulesetId, r, onChange }: { rulesetId: string; r: Form
             )}
           </p>
         ))}
-        {r.sources.length === 0 && (r.certainty === "explicit" || r.certainty === "template") && <p className="text-xs text-destructive">无出处</p>}
+        {r.sources.length === 0 && (r.certainty === "explicit" || r.certainty === "template") && <p className="t-small text-destructive">无出处</p>}
 
-        {r.note && <p className="selectable text-xs text-muted-foreground">注：{r.note}</p>}
+        {r.note && <p className="selectable t-small text-muted-foreground">注：{r.note}</p>}
 
         {r.handling === "check" && (
-          <p className="text-xs text-muted-foreground">
+          <p className="t-small text-muted-foreground">
             {r.check ? `统计：${CHECK_KIND[r.check.kind] ?? r.check.kind}${range(r.check.min, r.check.max)}` : "人工核对"}
           </p>
         )}
@@ -313,7 +313,7 @@ function RequirementRow({ rulesetId, r, onChange }: { rulesetId: string; r: Form
         {r.settings.length > 0 && (
           <ul className={`space-y-1 pt-0.5 ${off ? "opacity-50" : ""}`}>
             {r.settings.map((s, i) => (
-              <li key={`${i}-${rev}`} className="text-xs">
+              <li key={`${i}-${rev}`} className="t-small">
                 <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
                   <span className="text-muted-foreground">
                     {targetLabel(s.target)} · {propLabel(s.prop)} =
@@ -330,7 +330,7 @@ function RequirementRow({ rulesetId, r, onChange }: { rulesetId: string; r: Form
             ))}
           </ul>
         )}
-        {error && <p className="selectable text-xs text-destructive">{error}</p>}
+        {error && <p className="selectable t-small text-destructive">{error}</p>}
       </div>
     </li>
   );
@@ -367,12 +367,12 @@ function Assembled({ v, autoOn }: { v: FormatRulesetView; autoOn: number }) {
   const a = v.assembled;
   return (
     <div className="space-y-3">
-      <p className="text-xs text-muted-foreground tabular-nums">自动 {autoOn} 条</p>
+      <p className="t-small text-muted-foreground tabular-nums">自动 {autoOn} 条</p>
       {a.problems.length > 0 && <Notice title="问题" items={a.problems} />}
       {a.lines.length === 0 ? (
-        <p className="text-xs text-muted-foreground">无设置</p>
+        <p className="t-small text-muted-foreground">无设置</p>
       ) : (
-        <table className="w-full text-left text-xs">
+        <table className="w-full text-left t-small">
           <thead className="text-muted-foreground">
             <tr className="border-b">
               <th className="py-1.5 pr-3 font-normal">对象</th>
@@ -418,7 +418,7 @@ function Assembled({ v, autoOn }: { v: FormatRulesetView; autoOn: number }) {
 function Runs({ runs, onOpen, onRemove, onNew }: { runs: FormatRunSummary[]; onOpen: (id: string) => void; onRemove: (r: FormatRunSummary) => void; onNew: () => void }) {
   if (runs.length === 0) {
     return (
-      <div className="rounded-md border border-dashed px-4 py-6 text-center text-xs text-muted-foreground">
+      <div className="rounded-md border border-dashed px-4 py-6 text-center t-small text-muted-foreground">
         <button onClick={onNew} className="pith-button pith-button--quiet pith-button--s">
           <Plus size={13} />
           排一份论文…
@@ -434,7 +434,7 @@ function Runs({ runs, onOpen, onRemove, onNew }: { runs: FormatRunSummary[]; onO
             <p className="truncate hover:underline" title={r.thesisPath}>
               {r.thesisName}
             </p>
-            <p className="truncate text-xs text-muted-foreground tabular-nums">
+            <p className="truncate t-small text-muted-foreground tabular-nums">
               {when(r.createdAt)} · {MODE[r.mode]} · {r.mock ? "模拟" : usd(r.costUsd)}
             </p>
           </button>

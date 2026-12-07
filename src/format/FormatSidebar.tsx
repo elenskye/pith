@@ -14,7 +14,7 @@ export function FormatSidebar({ at, onAt }: { at: FormatAt; onAt: (at: FormatAt)
     <SideNav title="排版">
       <NavNew label="新建规范" active={at.rulesetId === null} onClick={() => onAt({ rulesetId: null, runId: null })} />
       <NavLabel>规范</NavLabel>
-      {list.error && <p className="selectable px-2 text-xs text-destructive">{String(list.error)}</p>}
+      {list.error && <p className="selectable px-2 t-small text-destructive">{String(list.error)}</p>}
       {rulesets.map((r) => (
         <div key={r.id}>
           <NavItem

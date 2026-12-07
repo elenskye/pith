@@ -32,7 +32,7 @@
 /* 最近的调用：一条两行（做什么、哪一刻用了什么），右边是钱 */
 .st .st-calls { display: grid; border-top: 1px solid var(--color-line); }
 .st .st-call { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 18px; padding: 10px 0; border-bottom: 1px solid var(--color-line); }
-.st .st-call b { font: 400 15px/1.45 var(--font-serif); color: var(--color-text); }
+.st .st-call b { font: 400 var(--text-item)/1.45 var(--font-serif); color: var(--color-text); }
 .st .st-call .st-sub { overflow-wrap: anywhere; }
 .st .st-call-cost { font-size: var(--text-ui); white-space: nowrap; color: var(--color-text-2); }
 .st .st-call.is-mock .st-call-cost { color: var(--color-text-4); }

@@ -31,7 +31,7 @@
 .st-fold td { padding: 7px 0; border-top: 1px solid var(--color-line); text-align: right; color: var(--color-text-2); }
 .st-fold :is(th, td):first-child { text-align: left; }
 .st-fold :is(th, td) + :is(th, td) { padding-left: 18px; }
-.st-fold td:first-child { font: 400 14px/1.4 var(--font-serif); color: var(--color-text); }
+.st-fold td:first-child { font: 400 var(--text-item)/1.4 var(--font-serif); color: var(--color-text); }
 .st-fold tr.is-bad td:last-child { color: var(--color-second); }
 .st-fold ul { display: grid; gap: 6px; max-width: 620px; margin-top: 10px; font-size: var(--text-ui); line-height: 1.6; color: var(--color-text-2); overflow-wrap: anywhere; }
 

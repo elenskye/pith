@@ -5,6 +5,10 @@ import type { ChatCite, ReportBlock, ReportView } from "@/shared/ipc";
 import { segments } from "../chat/markdown.ts";
 import { CHART_CSS, chartSvg, esc, type ChartPalette } from "./chart.ts";
 import { blockMarkdown, sortSources, sourceWhy, TIER_NAME, webUrl } from "./text.ts";
+import { tokens } from "../vendor/pith/tokens.ts";
+
+/** 字号：方案 pith 的字号阶（导出的页读不到 pith.css，取 tokens.ts 的值） */
+const T = tokens.scale.text;
 
 /** 页面的几种色（导出时量好的值） */
 export type PageColors = { page: string; surface: string; text: string; text2: string; muted: string; line: string; accent: string; second: string };
@@ -100,39 +104,39 @@ export function reportHtml(view: ReportView, palette: ChartPalette, colors: Page
   const c = colors;
   const css = `
 * { box-sizing: border-box; }
-body { margin: 0; background: ${c.page}; color: ${c.text}; font: 400 17px/1.9 "Newsreader", "Noto Serif SC", "Songti SC", Georgia, serif; }
+body { margin: 0; background: ${c.page}; color: ${c.text}; font: 400 ${T.body}/1.9 "Newsreader", "Noto Serif SC", "Songti SC", Georgia, serif; }
 article { max-width: 720px; margin: 0 auto; padding: 56px 28px 80px; }
-h1 { margin: 0; font-size: 34px; line-height: 1.22; font-weight: 600; letter-spacing: -.01em; }
-.ver { margin: 10px 0 0; font: 400 13px/1.5 "Lato", "Noto Sans SC", "PingFang SC", sans-serif; color: ${c.muted}; }
-.short { margin: 26px 0 8px; font-size: 21px; line-height: 1.75; color: ${c.text}; }
-h2 { margin: 34px 0 0; font-size: 20px; font-weight: 600; }
-h3 { margin: 26px 0 0; font-size: 17px; font-weight: 600; }
+h1 { margin: 0; font-size: ${T.title}; line-height: 1.22; font-weight: 600; letter-spacing: -.01em; }
+.ver { margin: 10px 0 0; font: 400 ${T.ui}/1.5 "Lato", "Noto Sans SC", "PingFang SC", sans-serif; color: ${c.muted}; }
+.short { margin: 26px 0 8px; font-size: ${T.head}; line-height: 1.75; color: ${c.text}; }
+h2 { margin: 34px 0 0; font-size: ${T.head}; font-weight: 600; }
+h3 { margin: 26px 0 0; font-size: ${T.body}; font-weight: 600; }
 p { margin: 14px 0 0; color: ${c.text}; }
 ul, ol { margin: 12px 0 0; padding-left: 1.4em; }
 blockquote { margin: 16px 0 0; padding-left: 14px; border-left: 1.5px solid ${c.accent}; font-style: italic; color: ${c.text2}; }
-sup.ref { font: 700 10.5px/1 "Lato", sans-serif; }
+sup.ref { font: 700 ${T.tiny}/1 "Lato", sans-serif; }
 sup.ref a, a { color: ${c.accent}; text-decoration: none; }
 a:hover { text-decoration: underline; }
-code { font: 13.5px/1.5 ui-monospace, Menlo, monospace; }
+code { font: ${T.ui}/1.5 ui-monospace, Menlo, monospace; }
 .tbl { margin-top: 14px; overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 14.5px; line-height: 1.6; color: ${c.text2}; }
-th { padding: 6px 10px; border-bottom: 1.5px solid ${c.line}; font: 700 12px/1.4 "Lato", "Noto Sans SC", sans-serif; letter-spacing: .04em; text-align: left; }
+table { width: 100%; border-collapse: collapse; font-size: ${T.item}; line-height: 1.6; color: ${c.text2}; }
+th { padding: 6px 10px; border-bottom: 1.5px solid ${c.line}; font: 700 ${T.small}/1.4 "Lato", "Noto Sans SC", sans-serif; letter-spacing: .04em; text-align: left; }
 td { padding: 8px 10px; border-bottom: 1px solid ${c.line}; vertical-align: top; }
 figure { margin: 26px 0 0; }
-figcaption { margin-bottom: 10px; font: 700 13px/1.4 "Lato", "Noto Sans SC", sans-serif; letter-spacing: .03em; color: ${c.text2}; }
+figcaption { margin-bottom: 10px; font: 700 ${T.ui}/1.4 "Lato", "Noto Sans SC", sans-serif; letter-spacing: .03em; color: ${c.text2}; }
 figcaption .unit { margin-left: 8px; font-weight: 400; color: ${c.muted}; }
-.fig-note { margin-top: 6px; font: 400 12.5px/1.6 "Lato", "Noto Sans SC", sans-serif; color: ${c.muted}; }
-.lbl { margin: 44px 0 0; padding-top: 14px; border-top: 1px solid ${c.line}; font: 700 11.5px/1 "Lato", "Noto Sans SC", sans-serif; letter-spacing: .12em; color: ${c.muted}; }
+.fig-note { margin-top: 6px; font: 400 ${T.small}/1.6 "Lato", "Noto Sans SC", sans-serif; color: ${c.muted}; }
+.lbl { margin: 44px 0 0; padding-top: 14px; border-top: 1px solid ${c.line}; font: 700 ${T.tiny}/1 "Lato", "Noto Sans SC", sans-serif; letter-spacing: .12em; color: ${c.muted}; }
 .src, .notes { margin: 10px 0 0; padding: 0; list-style: none; }
-.src li { display: grid; grid-template-columns: 44px 1fr; gap: 2px 10px; padding: 10px 0; border-bottom: 1px solid ${c.line}; font-size: 15px; line-height: 1.5; }
-.src .t { font: 400 11px/1.9 "Lato", sans-serif; letter-spacing: .08em; color: ${c.accent}; }
+.src li { display: grid; grid-template-columns: 44px 1fr; gap: 2px 10px; padding: 10px 0; border-bottom: 1px solid ${c.line}; font-size: ${T.item}; line-height: 1.5; }
+.src .t { font: 400 ${T.tiny}/1.9 "Lato", sans-serif; letter-spacing: .08em; color: ${c.accent}; }
 .src .t.low { color: ${c.second}; }
-.src .why { grid-column: 2; font: 400 13px/1.5 "Lato", "Noto Sans SC", sans-serif; color: ${c.muted}; }
+.src .why { grid-column: 2; font: 400 ${T.ui}/1.5 "Lato", "Noto Sans SC", sans-serif; color: ${c.muted}; }
 .gaps { color: ${c.text2}; }
-.notes li { padding: 8px 0; border-bottom: 1px solid ${c.line}; font: 400 13.5px/1.6 "Lato", "Noto Sans SC", sans-serif; color: ${c.text2}; }
+.notes li { padding: 8px 0; border-bottom: 1px solid ${c.line}; font: 400 ${T.ui}/1.6 "Lato", "Noto Sans SC", sans-serif; color: ${c.text2}; }
 .notes .k { display: inline-block; min-width: 2.4em; font-weight: 700; color: ${c.second}; }
 .notes .loc { color: ${c.muted}; }
-.notes q { display: block; margin-top: 4px; font: italic 400 14.5px/1.6 "Newsreader", "Noto Serif SC", serif; color: ${c.text2}; quotes: none; }
+.notes q { display: block; margin-top: 4px; font: italic 400 ${T.item}/1.6 "Newsreader", "Noto Serif SC", serif; color: ${c.text2}; quotes: none; }
 :target { background: ${c.surface}; }
 ${CHART_CSS}`;
   const body = [

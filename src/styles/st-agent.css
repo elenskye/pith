@@ -20,7 +20,7 @@
 
 .hb-node { position: absolute; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 5px; transform: translate(-50%, -50%); padding: 0; border: 0; background: none; cursor: pointer; transition: opacity .25s, transform .3s var(--out); animation: hb-pop .45s var(--spring) backwards; }
 .hb-node.is-dim { opacity: .4; }
-.hb-node > span { font: 400 clamp(var(--text-tiny), 1.8cqw, 13.5px)/1.2 var(--font-sans); color: var(--color-text-3); white-space: nowrap; transition: color .2s; }
+.hb-node > span { font: 400 clamp(var(--text-tiny), 1.8cqw, var(--text-ui))/1.2 var(--font-sans); color: var(--color-text-3); white-space: nowrap; transition: color .2s; }
 .hb-node:hover > span, .hb-node.is-on > span { color: var(--color-text); }
 .hb-node.is-on > span { font-weight: 700; }
 /* 头像：印章或头像字 */
@@ -41,12 +41,12 @@
 @keyframes hb-in { from { opacity: 0; transform: translateY(6px); } }
 .hb-head { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
 .hb-head h3 { font: 600 var(--text-lead)/1.2 var(--font-serif); color: var(--color-text); }
-.hb-head .hb-av { width: 48px; height: 48px; font-size: 20px; }
+.hb-head .hb-av { width: 48px; height: 48px; font-size: 20px; } /* 头像里的字跟着 48px 的圆走 */
 .hb-station-mark { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; background: var(--color-accent); color: var(--color-on-accent); font: 500 var(--text-lead)/1 var(--font-serif); }
 .hb-preset { display: block; margin-bottom: 12px; }
 button.hb-preset { font-size: var(--text-ui); }
 .hb-preset .pith-select { width: 100%; }
-.hb-text { display: block; width: 100%; padding: 8px 10px; margin: 0 -10px; border-radius: var(--radius-s); font: 400 15px/1.75 var(--font-serif); color: var(--color-text-2); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; box-sizing: content-box; }
+.hb-text { display: block; width: 100%; padding: 8px 10px; margin: 0 -10px; border-radius: var(--radius-s); font: 400 var(--text-item)/1.75 var(--font-serif); color: var(--color-text-2); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; box-sizing: content-box; }
 .hb-text.is-mono, .hb-area.is-mono { font: 400 var(--text-small)/1.65 var(--font-mono); }
 button.hb-text.is-edit { cursor: text; transition: background-color .2s; }
 button.hb-text.is-edit:hover { background: var(--color-tint); }
@@ -65,7 +65,7 @@ button.hb-text.is-edit:hover { background: var(--color-tint); }
 .hb-tool:hover { background: var(--color-tint); color: var(--color-text); }
 
 .hb-uses { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
-.hb-use { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 4px 8px; margin: 0 -8px; border-radius: var(--radius-s); font: 400 15px/1.4 var(--font-serif); color: var(--color-text-2); text-align: left; box-sizing: content-box; }
+.hb-use { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 4px 8px; margin: 0 -8px; border-radius: var(--radius-s); font: 400 var(--text-item)/1.4 var(--font-serif); color: var(--color-text-2); text-align: left; box-sizing: content-box; }
 .hb-use .av { width: 26px; height: 26px; font-size: var(--text-small); }
 .hb-use-ic { display: grid; place-items: center; width: 26px; height: 26px; color: var(--color-text-3); }
 .hb-use.is-go { cursor: pointer; transition: background-color .2s, color .2s; }

@@ -16,7 +16,7 @@ import type { Focus } from "@/concept/Reader";
 
 function Tag({ s }: { s: ConceptSentence }) {
   return (
-    <span className={`mr-1.5 inline-block rounded px-1 align-[1px] text-[10px] leading-relaxed ${CATEGORY_TONE[s.category]}`}>
+    <span className={`mr-1.5 inline-block rounded px-1 align-[1px] t-tiny leading-relaxed ${CATEGORY_TONE[s.category]}`}>
       {CATEGORY[s.category]}
     </span>
   );
@@ -42,7 +42,7 @@ function Sentence({ s, onAnchor }: { s: ConceptSentence; onAnchor: (s: ConceptSe
       <span className={s.category === "original" ? "font-serif" : ""}>{shown(s)}</span>
       {s.category === "speculation" && s.quote && <span className="text-muted-foreground not-italic">（前提：“{s.quote}”）</span>}
       {a && (
-        <button onClick={() => onAnchor(s)} className="ml-1 text-xs text-primary tabular-nums hover:underline" title="看原文">
+        <button onClick={() => onAnchor(s)} className="ml-1 t-small text-primary tabular-nums hover:underline" title="看原文">
           （{a}）
         </button>
       )}
@@ -51,9 +51,9 @@ function Sentence({ s, onAnchor }: { s: ConceptSentence; onAnchor: (s: ConceptSe
           没挂上原文
         </span>
       )}
-      {s.category === "original" && s.check.zhStatus === "verified" && <span className="block text-[13px] text-muted-foreground">中译：“{s.zh}”（{s.check.zhParagraph}）</span>}
-      {s.category === "original" && s.check.zhStatus === "paragraph_only" && <span className="block text-[11px] text-muted-foreground">中译句核不上（{s.check.zhParagraph}）</span>}
-      {s.category === "original" && s.check.zhStatus === "unaligned" && <span className="block text-[11px] text-muted-foreground">中译未对齐</span>}
+      {s.category === "original" && s.check.zhStatus === "verified" && <span className="block t-ui text-muted-foreground">中译：“{s.zh}”（{s.check.zhParagraph}）</span>}
+      {s.category === "original" && s.check.zhStatus === "paragraph_only" && <span className="block t-tiny text-muted-foreground">中译句核不上（{s.check.zhParagraph}）</span>}
+      {s.category === "original" && s.check.zhStatus === "unaligned" && <span className="block t-tiny text-muted-foreground">中译未对齐</span>}
     </li>
   );
 }
@@ -62,18 +62,18 @@ function CardBox({ card, active, onAnchor, onFollow }: { card: ConceptCard; acti
   return (
     <article id={`card-${card.id}`} className={`rounded-lg border bg-card px-4 py-3 ${active ? "ring-2 ring-primary/60" : ""}`}>
       <header className="mb-1.5 flex items-start gap-2">
-        <span className="pt-0.5 text-[11px] font-medium text-muted-foreground tabular-nums">{card.id}</span>
-        <h3 className="min-w-0 flex-1 text-sm font-semibold">{card.title}</h3>
+        <span className="pt-0.5 t-tiny font-medium text-muted-foreground tabular-nums">{card.id}</span>
+        <h3 className="min-w-0 flex-1 t-ui font-semibold">{card.title}</h3>
         <Badge>{CARD_KIND[card.kind]}</Badge>
       </header>
-      {card.about.length > 0 && <p className="mb-1 text-xs text-muted-foreground">针对：{card.about.join("、")}</p>}
-      <ul className="space-y-1 text-[13px]">
+      {card.about.length > 0 && <p className="mb-1 t-small text-muted-foreground">针对：{card.about.join("、")}</p>}
+      <ul className="space-y-1 t-ui">
         {card.sentences.map((s, i) => (
           <Sentence key={i} s={s} onAnchor={onAnchor} />
         ))}
       </ul>
       {onFollow && (card.kind === "concept" || card.kind === "argument") && (
-        <div className="mt-2 flex gap-2 text-xs">
+        <div className="mt-2 flex gap-2 t-small">
           <button onClick={() => onFollow("critics", card)} className="pith-button pith-button--quiet pith-button--s">
             反方与后世评论…
           </button>
@@ -149,7 +149,7 @@ export function RunPanel({ uid, card, onCard, onOpenText, onPrepare, onDeleted }
     if (card) document.getElementById(`card-${card}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [card, v?.run.cards.length]);
 
-  if (q.error) return <p className="selectable m-6 text-xs text-destructive">{String(q.error)}</p>;
+  if (q.error) return <p className="selectable m-6 t-small text-destructive">{String(q.error)}</p>;
   if (!v) return <LoaderCircle size={16} className="m-6 st-spin text-muted-foreground" />;
   const r = v.run;
   const cards = r.cards.filter((c) => filter === "all" || c.kind === filter);
@@ -240,14 +240,14 @@ export function RunPanel({ uid, card, onCard, onOpenText, onPrepare, onDeleted }
       {v.findings.length > 0 && <Notice tone="danger" title="审计不符" items={v.findings.map((f) => `${f.at}${f.sentence ? ` 第 ${f.sentence} 句` : ""}：${f.message}`)} />}
       {r.error && <Notice tone="danger" title={r.error} />}
       {running && (
-        <div className="flex items-center gap-2 rounded-md border px-3 py-2 text-xs">
+        <div className="flex items-center gap-2 rounded-md border px-3 py-2 t-small">
           <LoaderCircle size={14} className="st-spin text-muted-foreground" />
           <span>{progress?.message ?? "进行中"}</span>
           {progress && <span className="text-muted-foreground tabular-nums">{Math.min(progress.done + 1, progress.total)} / {progress.total}</span>}
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 t-small text-muted-foreground">
         <span>
           {r.cards.length} 张卡片 · {r.relations.length} 条关系{r.rejected.length > 0 && <span className="text-destructive"> · 拦下 {r.rejected.length} 句</span>}
         </span>
@@ -265,13 +265,13 @@ export function RunPanel({ uid, card, onCard, onOpenText, onPrepare, onDeleted }
 
       {v.svg && (
         <section>
-          <h2 className="mb-1 text-xs font-medium text-muted-foreground">关系图</h2>
+          <h2 className="mb-1 t-small font-medium text-muted-foreground">关系图</h2>
           <div ref={graph} className="overflow-x-auto rounded-lg border bg-card p-2 [&_svg]:h-auto [&_svg]:max-w-full [&_.node.active_rect]:stroke-[3]" dangerouslySetInnerHTML={{ __html: v.svg }} />
         </section>
       )}
 
       <section className="space-y-3">
-        <div className="flex flex-wrap gap-1 text-xs">
+        <div className="flex flex-wrap gap-1 t-small">
           {(["all", ...CARD_KINDS] as const).map((k) => {
             const n = k === "all" ? r.cards.length : r.cards.filter((c) => c.kind === k).length;
             if (n === 0 && k !== "all") return null;
@@ -281,7 +281,7 @@ export function RunPanel({ uid, card, onCard, onOpenText, onPrepare, onDeleted }
               </button>
             );
           })}
-          <span className="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground">
+          <span className="ml-auto flex items-center gap-1 t-tiny text-muted-foreground">
             {(["original", "others", "explanation", "speculation"] as const).map((c) => (
               <span key={c} className={`rounded px-1 ${CATEGORY_TONE[c]}`}>
                 {CATEGORY[c]}
@@ -290,7 +290,7 @@ export function RunPanel({ uid, card, onCard, onOpenText, onPrepare, onDeleted }
           </span>
         </div>
         {r.targets.length > 0 && (
-          <details className="rounded-md border px-3 py-2 text-xs">
+          <details className="rounded-md border px-3 py-2 t-small">
             <summary className="cursor-pointer text-muted-foreground">入口卡片（{r.targets.length}）</summary>
             <div className="mt-2 space-y-2">
               {r.targets.map((c) => (
@@ -306,8 +306,8 @@ export function RunPanel({ uid, card, onCard, onOpenText, onPrepare, onDeleted }
 
       {r.relations.length > 0 && (
         <section>
-          <h2 className="mb-1 text-xs font-medium text-muted-foreground">关系</h2>
-          <table className="w-full text-left text-xs">
+          <h2 className="mb-1 t-small font-medium text-muted-foreground">关系</h2>
+          <table className="w-full text-left t-small">
             <tbody>
               {r.relations.map((x) => (
                 <tr key={x.id} className="border-b border-border/60 align-top">
@@ -334,8 +334,8 @@ export function RunPanel({ uid, card, onCard, onOpenText, onPrepare, onDeleted }
 
       {sources.length > 0 && (
         <section>
-          <h2 className="mb-1 text-xs font-medium text-muted-foreground">来源</h2>
-          <ul className="space-y-1 text-xs">
+          <h2 className="mb-1 t-small font-medium text-muted-foreground">来源</h2>
+          <ul className="space-y-1 t-small">
             {sources.map((s) => (
               <li key={s.id} className="flex items-start gap-2">
                 {s.origin === "web" && !s.error && !s.addedItem ? (
@@ -362,7 +362,7 @@ export function RunPanel({ uid, card, onCard, onOpenText, onPrepare, onDeleted }
       )}
 
       {r.rejected.length > 0 && (
-        <details className="rounded-md border px-3 py-2 text-xs">
+        <details className="rounded-md border px-3 py-2 t-small">
           <summary className="cursor-pointer">拦下 {r.rejected.length} 句</summary>
           <table className="mt-2 w-full text-left">
             <tbody>
@@ -381,7 +381,7 @@ export function RunPanel({ uid, card, onCard, onOpenText, onPrepare, onDeleted }
         </details>
       )}
 
-      <details className="rounded-md border px-3 py-2 text-xs">
+      <details className="rounded-md border px-3 py-2 t-small">
         <summary className="cursor-pointer text-muted-foreground">步骤与费用（{r.steps.length}）</summary>
         <table className="mt-2 w-full text-left">
           <tbody>
@@ -400,29 +400,29 @@ export function RunPanel({ uid, card, onCard, onOpenText, onPrepare, onDeleted }
 
       {anchor && (
         <Modal title={`原文：${anchorLabel(anchor) ?? ""}`} onClose={() => setAnchor(null)} width="w-[640px]">
-          <div className="space-y-3 text-[13px] leading-relaxed">
+          <div className="space-y-3 t-ui leading-relaxed">
             {para ? (
               <p className="selectable font-serif">
                 <Highlighted p={para} start={anchor.check.span?.start} end={anchor.check.span?.end} />
               </p>
             ) : anchor.source ? (
-              <p className="text-xs text-muted-foreground">在快照里</p>
+              <p className="t-small text-muted-foreground">在快照里</p>
             ) : (
-              <p className="text-xs text-muted-foreground">找不到</p>
+              <p className="t-small text-muted-foreground">找不到</p>
             )}
             {zhParas.length > 0 && (
               <div className="space-y-1.5 border-t pt-2 text-muted-foreground">
                 {zhParas.map((z) => (
                   <p key={z.key} className="selectable">
-                    <span className="mr-1 text-[11px]">中译 {z.key.slice(2)}</span>
+                    <span className="mr-1 t-tiny">中译 {z.key.slice(2)}</span>
                     <Highlighted p={z} start={z.key === zhFound ? anchor.check.zhSpan?.start : undefined} end={z.key === zhFound ? anchor.check.zhSpan?.end : undefined} />
                   </p>
                 ))}
-                {zhParas.length > 1 && <p className="text-[11px] tabular-nums">1 ↔ {zhParas.length}</p>}
+                {zhParas.length > 1 && <p className="t-tiny tabular-nums">1 ↔ {zhParas.length}</p>}
               </div>
             )}
             {para && !para.translation && (
-              <div className="flex justify-end gap-2 text-xs">
+              <div className="flex justify-end gap-2 t-small">
                 <button
                   onClick={() => {
                     setAnchor(null);

@@ -56,7 +56,7 @@ export function RunConfirm({ pending, skill, onSent, onClose, onSettings }: { pe
   const optional = skill?.steps.filter((s) => s.optional) ?? [];
   return (
     <Modal title={`${pv.resume ? "接着做" : "发送"}：${pv.skillTitle}`} onClose={onClose} width="w-[640px]">
-      <div className="space-y-3 text-xs">
+      <div className="space-y-3 t-small">
         <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-x-3 gap-y-1">
           <span className="text-muted-foreground">范围</span>
           <span>

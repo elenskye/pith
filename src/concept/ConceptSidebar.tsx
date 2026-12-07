@@ -66,7 +66,7 @@ export function ConceptSidebar({ at, onAt }: { at: ConceptAt; onAt: (at: Concept
               <button
                 key={c.key}
                 onClick={() => onAt({ ...at, run: r.uid, card: c.key })}
-                className={`block w-full truncate rounded-md py-0.5 pr-2 pl-10 text-left text-[11px] ${at.card === c.key ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-muted"}`}
+                className={`block w-full truncate rounded-md py-0.5 pr-2 pl-10 text-left t-tiny ${at.card === c.key ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-muted"}`}
                 title={`${CARD_KIND[c.kind]}：${c.title}`}
               >
                 {c.key} {c.title}
@@ -79,7 +79,7 @@ export function ConceptSidebar({ at, onAt }: { at: ConceptAt; onAt: (at: Concept
   return (
     <SideNav title="概念">
       <NavItem icon={<BookOpenText size={14} />} label="书" active={!at.text} onClick={() => onAt({ text: null, unit: null, run: null, card: null })} />
-      {texts.error && <p className="selectable px-2 text-xs text-destructive">{String(texts.error)}</p>}
+      {texts.error && <p className="selectable px-2 t-small text-destructive">{String(texts.error)}</p>}
       {books.map((b) => (
         <div key={b.uid} className="mt-1">
           <NavItem

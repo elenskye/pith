@@ -20,7 +20,7 @@ function Quotes({ cite, quotes, onCite }: { cite: CiteRef; quotes: ConceptQuote[
   const pick = (i: number, m: LocatorMode) => onCite(i < 0 ? withoutQuote({ ...cite, locator: "", label: undefined }) : conceptCite(cite, quotes[i], m));
   return (
     <div className="mt-1 flex w-full basis-full flex-col gap-1 pl-5">
-      <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+      <div className="flex items-center gap-2 t-tiny text-muted-foreground">
         <span className="shrink-0">原文</span>
         <Select variant="field" className="pith-select--s min-w-0 flex-1" value={String(chosen)} onChange={(v) => pick(Number(v), mode)}>
           <option value={-1}>（不插）</option>
@@ -47,14 +47,14 @@ function Quotes({ cite, quotes, onCite }: { cite: CiteRef; quotes: ConceptQuote[
           ))}
         </span>
       </div>
-      {chosen >= 0 && <p className="line-clamp-2 text-[11px] text-muted-foreground">“{quotes[chosen].text}”</p>}
+      {chosen >= 0 && <p className="line-clamp-2 t-tiny text-muted-foreground">“{quotes[chosen].text}”</p>}
     </div>
   );
 }
 
 function Meta({ info }: { info: PickInfo }) {
   const bits = [info.creators, info.year ? String(info.year) : "", info.container ?? ""].filter(Boolean);
-  return <span className="truncate text-xs text-muted-foreground">{bits.join(" · ") || "（无作者、年份）"}</span>;
+  return <span className="truncate t-small text-muted-foreground">{bits.join(" · ") || "（无作者、年份）"}</span>;
 }
 
 export function PickerApp() {
@@ -170,7 +170,7 @@ export function PickerApp() {
 
   if (!session) {
     return (
-      <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+      <div className="flex h-full items-center justify-center t-small text-muted-foreground">
         {error ?? <LoaderCircle size={16} className="st-spin" />}
       </div>
     );
@@ -179,7 +179,7 @@ export function PickerApp() {
   const chosenIds = new Set(chosen.map((c) => c.cite.id));
 
   return (
-    <div className="flex h-full flex-col bg-background text-sm text-foreground" onKeyDown={(e) => e.key === "Escape" && (e.preventDefault(), cancel())}>
+    <div className="flex h-full flex-col bg-background t-ui text-foreground" onKeyDown={(e) => e.key === "Escape" && (e.preventDefault(), cancel())}>
       <div className="flex items-center gap-2 border-b px-3 py-2">
         <Search size={15} className="shrink-0 text-muted-foreground" />
         <input
@@ -188,14 +188,14 @@ export function PickerApp() {
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={onKey}
           placeholder="搜索"
-          className="selectable min-w-0 flex-1 bg-transparent py-1 text-sm outline-none placeholder:text-muted-foreground"
+          className="selectable min-w-0 flex-1 bg-transparent py-1 t-ui outline-none placeholder:text-muted-foreground"
         />
         {searching && <LoaderCircle size={14} className="shrink-0 st-spin text-muted-foreground" />}
       </div>
 
       <div ref={list} className="min-h-0 flex-1 overflow-y-auto py-1">
         {results.length === 0 && !searching && <p className="empty-note px-4 py-6 text-center">没有</p>}
-        {!q && results.length > 0 && <p className="px-3 pt-1 pb-0.5 text-[11px] text-muted-foreground">最近</p>}
+        {!q && results.length > 0 && <p className="px-3 pt-1 pb-0.5 t-tiny text-muted-foreground">最近</p>}
         {results.map((r, i) => (
           <button
             key={r.uid}
@@ -217,13 +217,13 @@ export function PickerApp() {
               <li key={c.cite.id} className="flex flex-wrap items-center gap-2 rounded-md border bg-background px-2 py-1">
                 <BookOpen size={13} className="shrink-0 text-muted-foreground" />
                 <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-xs">{c.info.title}</span>
-                  <span className="truncate text-[11px] text-muted-foreground">
+                  <span className="truncate t-small">{c.info.title}</span>
+                  <span className="truncate t-tiny text-muted-foreground">
                     {c.info.inTrash ? "回收站 · " : !c.info.inLibrary ? "不在库里 · " : ""}
                     {[c.info.creators, c.info.year].filter(Boolean).join(" · ")}
                   </span>
                 </div>
-                <label className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
+                <label className="flex shrink-0 items-center gap-1 t-tiny text-muted-foreground">
                   {c.cite.label === "paragraph" ? "段落" : "页码"}
                   <input
                     value={c.cite.locator ?? ""}
@@ -235,7 +235,7 @@ export function PickerApp() {
                       }
                     }}
                     placeholder="如 17"
-                    className="selectable w-20 rounded border bg-background px-1.5 py-0.5 text-xs text-foreground outline-none focus:border-ring"
+                    className="selectable w-20 rounded border bg-background px-1.5 py-0.5 t-small text-foreground outline-none focus:border-ring"
                   />
                 </label>
                 <button onClick={() => remove(i)} aria-label="去掉" className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted">
@@ -248,19 +248,19 @@ export function PickerApp() {
         )}
         <div className="flex items-center gap-2">
           {session.editing && (
-            <button onClick={() => finish({ kind: "remove" })} className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-destructive hover:bg-muted">
+            <button onClick={() => finish({ kind: "remove" })} className="flex items-center gap-1 rounded-md px-2 py-1 t-small text-destructive hover:bg-muted">
               <Trash2 size={13} />
               删除
             </button>
           )}
-          <span className="flex-1 truncate text-[11px] text-muted-foreground">{error}</span>
+          <span className="flex-1 truncate t-tiny text-muted-foreground">{error}</span>
           <button onClick={cancel} aria-label="取消" className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted">
             <X size={16} />
           </button>
           <button
             onClick={insert}
             disabled={!chosen.length}
-            className="flex items-center gap-1 rounded-md bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-50"
+            className="flex items-center gap-1 rounded-md bg-primary px-3 py-1 t-small text-primary-foreground disabled:opacity-50"
           >
             {session.editing ? "更新引文" : "插入引文"}
             <CornerDownLeft size={12} />

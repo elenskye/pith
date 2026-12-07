@@ -3,6 +3,11 @@
 // 导出 HTML 时传 resolvePalette 量好的色值，变量换成当时配色的值。不画模型给的图片：只有程序照数据画的线、柱、点和字。
 // 每个点带数和出处编号：悬停（或键盘聚焦）出一个小签，点上的 data-ref 给页面接「点编号跳旁注」。动效照「减弱动态效果」停在终态。
 import type { ReportFigure, ReportPoint, ReportSeries } from "@/shared/ipc";
+import { tokens } from "../vendor/pith/tokens.ts";
+
+/** 图里的字号：方案 pith 的字号阶（导出的 HTML 读不到 pith.css，所以取 tokens.ts 的数）；量字宽、折行也照这几个数 */
+const px = (v: string) => parseFloat(v);
+const FS = { tiny: px(tokens.scale.text.tiny), small: px(tokens.scale.text.small), ui: px(tokens.scale.text.ui) };
 
 export type ChartPalette = { series: string[]; grid: string; axis: string; ink: string; page: string };
 
@@ -41,12 +46,12 @@ export function resolvePalette(get: (name: string) => string, fallback = "#77777
 /** 动效和小签的样式：报告页挂一次，导出的 HTML 里也放一份（同一份） */
 export const CHART_CSS = `
 .ch { display: block; width: 100%; height: auto; overflow: visible; font-family: var(--font-sans, "Lato", "Noto Sans SC", "PingFang SC", sans-serif); }
-.ch text { font-size: 11px; }
-.ch .ch-head { font-size: 12px; font-weight: 700; letter-spacing: .04em; }
-.ch .ch-cell { font-size: 13px; }
+.ch text { font-size: ${FS.tiny}px; }
+.ch .ch-head { font-size: ${FS.small}px; font-weight: 700; letter-spacing: .04em; }
+.ch .ch-cell { font-size: ${FS.ui}px; }
 .ch-hit { cursor: pointer; outline: none; }
 .ch-tip { opacity: 0; transition: opacity .15s; pointer-events: none; }
-.ch-tip text { font-size: 11.5px; font-weight: 700; }
+.ch-tip text { font-size: ${FS.tiny}px; font-weight: 700; }
 .ch-mark { transform-box: fill-box; transform-origin: center; transition: transform .2s cubic-bezier(.34,1.45,.64,1); }
 .ch-draw { stroke-dasharray: 1; stroke-dashoffset: 1; animation: ch-draw 1.1s cubic-bezier(.2,.7,.2,1) .05s forwards; }
 .ch-grow { transform-box: fill-box; transform-origin: 50% 100%; animation: ch-grow .7s cubic-bezier(.2,.7,.2,1) both; animation-delay: calc(var(--i, 0) * 40ms); }
@@ -74,16 +79,6 @@ export function refOf(ref: ReportPoint["ref"]): string | null {
   if (typeof ref === "number") return Number.isFinite(ref) ? String(ref) : null;
   const t = ref.trim().replace(/^[[【]\s*/, "").replace(/\s*[\]】]$/, "");
   return t || null;
-}
-
-/** 一张图里所有点的出处（去重，照出现的先后） */
-export function chartRefs(fig: Pick<ReportFigure, "series">): string[] {
-  const out: string[] = [];
-  for (const s of fig.series ?? []) for (const p of s.points ?? []) {
-    const r = refOf(p.ref);
-    if (r && !out.includes(r)) out.push(r);
-  }
-  return out;
 }
 
 /** 数怎么写：整数部分带千分位；小数至少留两位、至少留三位有效数字（0.00333 不写成 0，和报告里补的计算结果同一个规矩），末尾的 0 去掉 */
@@ -186,7 +181,7 @@ const unitOf = (fig: ReportFigure) => (fig.unit ? (/^[%‰]$/.test(fig.unit) ? f
 function point(c: Ctx, x: number, y: number, label: string, ref: string | null, aria: string, hit = 10, shape?: { w: number; h: number }) {
   const i = c.n++;
   const tip = ref ? `${label} · ${ref}` : label;
-  const tw = textWidth(tip, 11.5) + 14;
+  const tw = textWidth(tip, FS.tiny) + 14;
   const tx = Math.min(Math.max(x, tw / 2 + 2), c.W - tw / 2 - 2);
   const ty = y - 14 < 14 ? y + 26 : y - 12;
   c.tips.push(
@@ -210,7 +205,7 @@ function legend(c: Ctx, series: ReportSeries[], y: number): string {
   return series
     .map((s, i) => {
       const g = `<g transform="translate(${r1(x)} ${y})"><rect y="-4" width="14" height="3" rx="1.5" fill="${colorOf(c.pal, i)}"/><text x="20" y="0" dominant-baseline="middle" fill="${c.pal.ink}">${esc(s.name)}</text></g>`;
-      x += textWidth(s.name, 11) + 40;
+      x += textWidth(s.name, FS.tiny) + 40;
       return g;
     })
     .join("");
@@ -233,7 +228,7 @@ function xyChart(fig: ReportFigure, c: Ctx): string {
   const ticks = niceTicks(lo, hi, 4);
   const [y0, y1] = [ticks[0], ticks[ticks.length - 1]];
   const unit = unitOf(fig);
-  const left = Math.max(...ticks.map((t) => textWidth(fmt(t), 11))) + 12;
+  const left = Math.max(...ticks.map((t) => textWidth(fmt(t), FS.tiny))) + 12;
   const top = series.length > 1 ? 34 : 14;
   const H = Math.round(Math.min(340, Math.max(220, c.W * 0.46)));
   const bottom = 30;
@@ -254,7 +249,7 @@ function xyChart(fig: ReportFigure, c: Ctx): string {
   parts.push(`<g class="ch-grid">${ticks.map((t) => `<line x1="${left}" x2="${c.W - 10}" y1="${r1(sy(t))}" y2="${r1(sy(t))}" stroke="${c.pal.grid}" stroke-width="${t === 0 && y0 < 0 ? 1.2 : 1}"/><text x="${left - 8}" y="${r1(sy(t))}" text-anchor="end" dominant-baseline="middle" fill="${c.pal.axis}">${esc(fmt(t))}</text>`).join("")}</g>`);
   // 横轴的字：从左往右放得下就放（按真的位置量），最后一个总在，挤了就让掉它前面那个
   const shown: string[] = [];
-  const gap = (a: string, b: string) => sx(b) - sx(a) >= (textWidth(a, 11) + textWidth(b, 11)) / 2 + 10;
+  const gap = (a: string, b: string) => sx(b) - sx(a) >= (textWidth(a, FS.tiny) + textWidth(b, FS.tiny)) / 2 + 10;
   for (const x of cats) if (!shown.length || gap(shown[shown.length - 1], x)) shown.push(x);
   const lastCat = cats[cats.length - 1];
   if (lastCat !== undefined && shown[shown.length - 1] !== lastCat) {
@@ -262,7 +257,7 @@ function xyChart(fig: ReportFigure, c: Ctx): string {
     shown.push(lastCat);
   }
   // 头尾的字不出图：按字宽收进来
-  const lx = (x: string) => Math.min(Math.max(sx(x), textWidth(x, 11) / 2), c.W - textWidth(x, 11) / 2);
+  const lx = (x: string) => Math.min(Math.max(sx(x), textWidth(x, FS.tiny) / 2), c.W - textWidth(x, FS.tiny) / 2);
   parts.push(`<g class="ch-x">${shown.map((x) => `<text x="${r1(lx(x))}" y="${H - 10}" text-anchor="middle" fill="${c.pal.axis}">${esc(x)}</text>`).join("")}</g>`);
   parts.push(`<g transform="translate(${left} 12)">${legend(c, series, 0)}</g>`);
   if (bar) {
@@ -314,7 +309,7 @@ function dotChart(fig: ReportFigure, c: Ctx): string {
   const ticks = niceTicks(lo, hi, 4);
   const [v0, v1] = [ticks[0], ticks[ticks.length - 1]];
   const unit = unitOf(fig);
-  const left = Math.min(c.W * 0.36, Math.max(...rows.map((x) => textWidth(x, 12))) + 16);
+  const left = Math.min(c.W * 0.36, Math.max(...rows.map((x) => textWidth(x, FS.small))) + 16);
   const top = series.length > 1 ? 34 : 12;
   const rowH = 30;
   const H = top + rows.length * rowH + 30;
@@ -345,9 +340,9 @@ function compareChart(fig: ReportFigure, c: Ctx): string {
   const series = fig.series ?? [];
   const rows = categories(series);
   const unit = unitOf(fig);
-  const labelW = Math.min(c.W * 0.28, Math.max(56, ...rows.map((x) => textWidth(x, 12))) + 14);
+  const labelW = Math.min(c.W * 0.28, Math.max(56, ...rows.map((x) => textWidth(x, FS.small))) + 14);
   const colW = (c.W - labelW) / Math.max(series.length, 1);
-  const size = 13;
+  const size = FS.ui;
   const lineH = 19;
   const headH = 30;
   const parts: string[] = [];
@@ -362,7 +357,7 @@ function compareChart(fig: ReportFigure, c: Ctx): string {
     const nums = cells.map((p) => (p ? numOf(p) : null));
     const max = Math.max(0, ...nums.filter((v): v is number => v !== null).map(Math.abs));
     const texts = cells.map((p) => (p ? wrap(cellText(p, unit), colW - 20, size) : [""]));
-    const labelLines = wrap(x, labelW - 12, 12);
+    const labelLines = wrap(x, labelW - 12, FS.small);
     const h = Math.max(labelLines.length, ...texts.map((t, k) => (nums[k] !== null ? 2 : t.length))) * lineH + 14;
     parts.push(`<text x="0" y="${y + 20}" class="ch-cell" fill="${c.pal.axis}">${labelLines.map((l, k) => `<tspan x="0" dy="${k ? lineH : 0}">${esc(l)}</tspan>`).join("")}</text>`);
     cells.forEach((p, si) => {
@@ -371,7 +366,7 @@ function compareChart(fig: ReportFigure, c: Ctx): string {
       const ref = refOf(p.ref);
       const v = nums[si];
       const shown = texts[si];
-      parts.push(`<text x="${r1(cx)}" y="${y + 20}" class="ch-cell" fill="${c.pal.ink}">${shown.map((l, k) => `<tspan x="${r1(cx)}" dy="${k ? lineH : 0}">${esc(l)}</tspan>`).join("")}${ref ? `<tspan dx="4" fill="${colorOf(c.pal, si)}" font-size="10" dy="-4">${esc(ref)}</tspan>` : ""}</text>`);
+      parts.push(`<text x="${r1(cx)}" y="${y + 20}" class="ch-cell" fill="${c.pal.ink}">${shown.map((l, k) => `<tspan x="${r1(cx)}" dy="${k ? lineH : 0}">${esc(l)}</tspan>`).join("")}${ref ? `<tspan dx="4" fill="${colorOf(c.pal, si)}" font-size="${FS.tiny}" dy="-4">${esc(ref)}</tspan>` : ""}</text>`);
       if (v !== null && max > 0) {
         const bw = Math.max(2, (Math.abs(v) / max) * (colW - 28));
         parts.push(`<rect class="${c.anim ? "ch-grow is-x" : ""}" style="--i:${c.n}" x="${r1(cx)}" y="${y + 30}" width="${r1(bw)}" height="4" rx="2" fill="${colorOf(c.pal, si)}" opacity=".85"/>`);

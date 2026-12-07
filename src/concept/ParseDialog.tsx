@@ -17,7 +17,7 @@ function Preview({ p, onNumbering, original, onOriginal }: { p: ConceptTextPrevi
   const pv = p.preview;
   const shown = pv.units.filter((u) => u.counts.body + u.counts.sidenote + u.counts.note + u.counts.guide > 0);
   return (
-    <div className="space-y-3 text-xs">
+    <div className="space-y-3 t-small">
       <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-x-3 gap-y-1">
         <span className="text-muted-foreground">书名</span>
         <span>{pv.title || "—"}</span>
@@ -57,7 +57,7 @@ function Preview({ p, onNumbering, original, onOriginal }: { p: ConceptTextPrevi
               <tr key={u.index} className="border-b border-border/60 align-top">
                 <td className="px-2 py-1" style={{ paddingLeft: `${(u.depth - 1) * 10 + 8}px` }}>
                   <span className="font-medium tabular-nums">{u.key}</span> <span className="text-muted-foreground">{u.label}</span> {KIND[u.kind] && <Badge>{KIND[u.kind]}</Badge>}
-                  {u.first && <span className="line-clamp-1 text-[11px] text-muted-foreground">{u.first}…</span>}
+                  {u.first && <span className="line-clamp-1 t-tiny text-muted-foreground">{u.first}…</span>}
                 </td>
                 <td className="px-2 py-1 text-right tabular-nums">{u.counts.body || ""}</td>
                 <td className="px-2 py-1 text-right tabular-nums">{u.counts.sidenote || ""}</td>
@@ -97,7 +97,7 @@ const anchorName = (k: string | null) => k ?? "—";
 function ReparseSummary({ r }: { r: ConceptReparseReport }) {
   const touched = r.runs.filter((x) => x.changes.length > 0 || x.findings.length > 0 || x.scopeDropped > 0);
   return (
-    <div className="space-y-3 text-xs">
+    <div className="space-y-3 t-small">
       <p className="tabular-nums">
         {r.paragraphs.toLocaleString()} 段{r.runs.length > 0 && ` · ${r.runs.length} 次研究 · ${r.cards} 张卡片`}
       </p>
@@ -224,7 +224,7 @@ export function ParseDialog({ attachmentId, title, onClose, onSaved }: { attachm
       <Modal title={`已重新解析：${done.summary.title || title}`} onClose={onClose} width="w-[680px]">
         <ReparseSummary r={done.report} />
         {onSaved && (
-          <div className="mt-3 flex justify-end gap-2 text-xs">
+          <div className="mt-3 flex justify-end gap-2 t-small">
             <button
               onClick={() => {
                 onSaved(done.summary.uid);
@@ -242,13 +242,13 @@ export function ParseDialog({ attachmentId, title, onClose, onSaved }: { attachm
   return (
     <Modal title={`${again ? "重新解析" : "解析成文本"}：${title}`} onClose={onClose} width="w-[680px]">
       {busy && !preview && !pdf && (
-        <p className="flex items-center gap-2 text-xs text-muted-foreground">
+        <p className="flex items-center gap-2 t-small text-muted-foreground">
           <LoaderCircle size={13} className="st-spin" />
           解析中
         </p>
       )}
       {pdf && !preview && (
-        <div className="space-y-3 text-xs">
+        <div className="space-y-3 t-small">
           <p className="flex items-center gap-2 tabular-nums">
             <span>
               <span className="font-medium">{pdf.pages}</span> 页
@@ -279,7 +279,7 @@ export function ParseDialog({ attachmentId, title, onClose, onSaved }: { attachm
       {preview && (
         <>
           <Preview p={preview} onNumbering={(n) => void renumber(n)} original={original} onOriginal={setOriginal} />
-          <div className="mt-3 flex justify-end gap-2 text-xs">
+          <div className="mt-3 flex justify-end gap-2 t-small">
             <button onClick={() => void (preview.existing ? reparse() : save())} disabled={busy} className="pith-button pith-button--s pith-sweep">
               {busy && <LoaderCircle size={13} className="st-spin" />}
               {preview.existing ? "重新解析" : "存好"}
@@ -287,7 +287,7 @@ export function ParseDialog({ attachmentId, title, onClose, onSaved }: { attachm
           </div>
         </>
       )}
-      {error && <p className="selectable mt-2 text-xs whitespace-pre-wrap text-destructive">{error}</p>}
+      {error && <p className="selectable mt-2 t-small whitespace-pre-wrap text-destructive">{error}</p>}
     </Modal>
   );
 }

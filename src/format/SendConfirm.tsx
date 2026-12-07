@@ -85,10 +85,10 @@ function SendDialog<T>({ purpose, estimate, mock, hasKey, children, run, onDone,
     <Modal title={title} onClose={phase === "sending" ? () => {} : onClose} width="w-[32rem]">
       {phase === "error" ? (
         <>
-          <p className="selectable text-xs leading-relaxed whitespace-pre-wrap text-destructive">{error}</p>
+          <p className="selectable t-small leading-relaxed whitespace-pre-wrap text-destructive">{error}</p>
         </>
       ) : (
-        <div className="space-y-3 text-xs">
+        <div className="space-y-3 t-small">
           {mock && <Badge tone="warn">模拟</Badge>}
 
           <div>

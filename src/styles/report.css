@@ -9,11 +9,11 @@
 .rp-more:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 
 .rp-short { margin-top: 22px; padding-bottom: 6px; border-bottom: 1px solid var(--color-line); }
-.rp-short .pith-p { font-size: 21px; line-height: 1.75; color: var(--color-text); }
+.rp-short .pith-p { font-size: var(--text-head); line-height: 1.75; color: var(--color-text); }
 .rp-short .pith-p:first-child { margin-top: 0; }
 .rp-short > .side-note { top: 6px; }
 
-.rp .pith-p.pith-h:not(.is-sub) { margin-top: 40px; font-size: 20px; }
+.rp .pith-p.pith-h:not(.is-sub) { margin-top: 40px; font-size: var(--text-head); }
 .rp .pith-p.pith-h.is-sub { font-size: var(--text-body); }
 .rp-fig { margin: 30px 0 0; }
 .rp-fig figcaption { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; font: 700 var(--text-ui)/1.4 var(--font-sans); letter-spacing: .03em; color: var(--color-text-2); }
@@ -32,7 +32,7 @@
 .rp-tier i { width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1.2px var(--color-line-2); }
 .rp-tier.is-high i, .rp-tier.is-medium i:nth-child(-n + 2), .rp-tier.is-low i:first-child { background: var(--color-accent); box-shadow: none; }
 .rp-tier.is-low i:first-child { background: var(--color-second); }
-.rp-src-t { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font: 400 16px/1.5 var(--font-serif); color: var(--color-text); }
+.rp-src-t { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font: 400 var(--text-item)/1.5 var(--font-serif); color: var(--color-text); }
 .rp-src-t .pith-ref { flex: none; }
 .rp-src-why { margin-top: 2px; font: 400 var(--text-ui)/1.5 var(--font-sans); color: var(--color-text-3); }
 .rp-gaps .pith-p { color: var(--color-text-2); }

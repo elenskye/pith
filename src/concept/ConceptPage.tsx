@@ -68,7 +68,7 @@ export function ConceptPage({ at, onAt, onSettings }: { at: ConceptAt; onAt: (at
     <>
       {body}
       {preparing && (
-        <div className="fixed right-4 bottom-4 z-40 flex items-center gap-2 rounded-md border bg-card px-3 py-2 text-xs shadow">
+        <div className="fixed right-4 bottom-4 z-40 flex items-center gap-2 rounded-md border bg-card px-3 py-2 t-small shadow">
           <LoaderCircle size={13} className="st-spin" />
           估算…
         </div>
@@ -87,7 +87,7 @@ function Shelf({ onOpen, onSettings }: { onOpen: (uid: string) => void; onSettin
   return (
     <Page crumbs={[{ label: "概念" }, { label: "书" }]}>
       {s && (
-        <div className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
+        <div className="flex items-center gap-2 t-small text-muted-foreground tabular-nums">
           {s.mock ? (
             <Badge tone="warn">模拟</Badge>
           ) : (
@@ -106,7 +106,7 @@ function Shelf({ onOpen, onSettings }: { onOpen: (uid: string) => void; onSettin
       )}
       <section>
         <SectionTitle>解析过的书</SectionTitle>
-        {texts.error && <p className="selectable text-xs text-destructive">{String(texts.error)}</p>}
+        {texts.error && <p className="selectable t-small text-destructive">{String(texts.error)}</p>}
         <ul className="space-y-2">
           {books.map((b) => {
             const tr = texts.data?.find((t) => t.uid === b.translationUid);
@@ -115,11 +115,11 @@ function Shelf({ onOpen, onSettings }: { onOpen: (uid: string) => void; onSettin
                 <button onClick={() => onOpen(b.uid)} className="flex w-full items-start gap-3 rounded-lg border bg-card px-3 py-2 text-left hover:bg-muted">
                   <BookOpenText size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
                   <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-medium">{b.title || b.itemTitle}</span>
-                    <span className="block text-xs text-muted-foreground">
+                    <span className="block t-ui font-medium">{b.title || b.itemTitle}</span>
+                    <span className="block t-small text-muted-foreground">
                       {[b.format.toUpperCase(), b.language === "zh" ? "中文" : "英文", b.hasPages ? "有页码" : null, b.numbering === "glasgow" ? "篇.章.段" : b.numbering === "chapter" ? "章.段" : "段"].filter(Boolean).join(" · ")}
                     </span>
-                    {tr && <span className="block text-xs text-muted-foreground">中译：{tr.title || tr.itemTitle}</span>}
+                    {tr && <span className="block t-small text-muted-foreground">中译：{tr.title || tr.itemTitle}</span>}
                   </span>
                 </button>
               </li>
@@ -138,7 +138,7 @@ function BookHome({ uid, onUnit }: { uid: string; onUnit: (unit: number) => void
   const v = useQuery({ queryKey: ["conceptText", uid], queryFn: () => api.conceptTextGet(uid) });
   const texts = useQuery({ queryKey: ["conceptTexts"], queryFn: api.conceptTextsList });
   const [reparsing, setReparsing] = useState(false);
-  if (v.error) return <p className="selectable m-6 text-xs text-destructive">{String(v.error)}</p>;
+  if (v.error) return <p className="selectable m-6 t-small text-destructive">{String(v.error)}</p>;
   if (!v.data) return <LoaderCircle size={16} className="m-6 st-spin text-muted-foreground" />;
   const d = v.data;
   const chapters = d.units.filter((u) => u.body > 0);
@@ -180,7 +180,7 @@ function BookHome({ uid, onUnit }: { uid: string; onUnit: (unit: number) => void
       }
     >
       {reparsing && attachment !== null && <ParseDialog attachmentId={attachment} title={d.summary.title || d.summary.itemTitle || "书"} onClose={() => setReparsing(false)} />}
-      <div className="text-xs text-muted-foreground">
+      <div className="t-small text-muted-foreground">
         <p>
           {d.summary.itemTitle && <>{d.summary.itemTitle} · </>}
           {d.summary.format.toUpperCase()} · {d.summary.hasPages ? `页码 · ${d.summary.pageSource}` : "无页码"}
@@ -208,7 +208,7 @@ function BookHome({ uid, onUnit }: { uid: string; onUnit: (unit: number) => void
       </div>
       <section>
         <SectionTitle>各章</SectionTitle>
-        <table className="w-full text-left text-xs">
+        <table className="w-full text-left t-small">
           <thead className="text-muted-foreground">
             <tr className="border-b">
               <th className="py-1 pr-2 font-normal">段落号</th>
