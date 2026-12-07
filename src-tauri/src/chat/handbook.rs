@@ -464,7 +464,11 @@ pub fn set_icon(data: &Path, name: &str, icon: &str) -> Result<(), String> {
     let file = data.join(&rel);
     let folder = file.parent().and_then(Path::file_name).map(|f| f.to_string_lossy().to_string()).ok_or("位置不对。")?;
     let old = std::fs::read_to_string(&file).map_err(|e| format!("读不了：{e}"))?;
+    // 没有 `---` 头（或头没闭合，读的时候整份都是正文）：拿掉图标就不用动；换图标在最前面补一个只有 icon 的头，原来的字原样留在后面
     let head = head_of(&old);
+    if head.is_empty() && icon.is_empty() {
+        return Ok(());
+    }
     let rest = &old.trim_start_matches('\u{feff}')[head.len()..];
     let mut lines: Vec<&str> = if head.is_empty() { vec!["---", "---"] } else { head.trim_end().lines().collect() };
     lines.retain(|l| !l.starts_with("icon:"));
@@ -487,13 +491,17 @@ pub fn delete_user(c: &Connection, data: &Path, name: &str) -> Result<(), String
     if dir.parent() != Some(class.as_path()) {
         return Err("位置不对。".into());
     }
-    if dir.is_symlink() {
-        std::fs::remove_file(&dir)
-    } else {
-        std::fs::remove_dir_all(&dir)
+    // 设置先拿掉（拿不掉就什么都不删）；文件删不了再把设置放回去，两边都和删之前一样
+    let manual = plugins::manual_in(c).contains(&s.name);
+    plugins::set_auto_in(c, plugins::AutoOf::Skill(&s.name), true)?;
+    let gone = if dir.is_symlink() { std::fs::remove_file(&dir) } else { std::fs::remove_dir_all(&dir) };
+    if let Err(e) = gone {
+        if manual {
+            let _ = plugins::set_auto_in(c, plugins::AutoOf::Skill(&s.name), false);
+        }
+        return Err(format!("删不了：{e}"));
     }
-    .map_err(|e| format!("删不了：{e}"))?;
-    plugins::set_auto_in(c, plugins::AutoOf::Skill(&s.name), true).map(|_| ())
+    Ok(())
 }
 
 /// 改项目的技能：只改项目里已经有的那一份（写在它原来的位置，照项目工具的规矩：不出主文件夹、不写软链接、像密钥的存不进）
@@ -554,6 +562,13 @@ pub fn skill_save(state: State<AppState>, origin: String, name: String, body: St
         "builtin" => Err("自带的技能改不了：先复制一份。".into()),
         o => Err(format!("不认识「{o}」这种技能。")),
     }
+}
+
+/// 换站主的一个技能的图标（通用的十六枚之一，空的拿掉）：只动 `---` 头里的 icon，正文照硬盘上的。交回整本说明书
+#[tauri::command]
+pub fn skill_icon(state: State<AppState>, name: String, icon: String) -> Result<Handbook, String> {
+    set_icon(&state.paths.root, &name, &icon)?;
+    build(&state)
 }
 
 /// 删站主的一个技能（自带的、项目的不在这里删）

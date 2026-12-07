@@ -246,7 +246,7 @@ impl Runs {
 /// 退出时没等到收尾的一回（[`Runs::abandon`]）：已经写出来的存成一条「停了」的回答，重开以后看得到。
 /// 这一回已经有存下的那条（停在 ASK 卡上存过、接着开的一回：最后一条不是站主的）不动它，什么都没写出来的也不存
 pub fn save_half(c: &rusqlite::Connection, half: &Half, now: &str) -> Result<bool, String> {
-    let conv = store::get(c, &half.conv)?;
+    let conv = super::numbers::numbered(c, &half.conv)?;
     // 后台的活做完、主角色自己接的一回：最后一条是任务卡（2.0.0 第 13 期）
     if conv.messages.last().is_none_or(|m| m.author != "you" && m.author != super::tasks::AUTHOR) || (half.view.text.trim().is_empty() && half.view.steps.is_empty()) {
         return Ok(false);

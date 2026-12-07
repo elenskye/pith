@@ -331,9 +331,11 @@ impl Numbers {
     }
 }
 
-/// 光秃秃的 `[3]`（只有数字）：（字节起止, 号）
+/// 光秃秃的 `[3]`（只有数字）：（字节起止, 号）。紧挨在字母、数字、`_`、`]` 后面的（`a[1]`、`x[0][1]`）不算，
+/// 行内代码和围栏代码块里的不算；中文后面的（`见[3]`）算
 fn bare_groups(text: &str) -> Vec<(usize, usize, usize)> {
     let b = text.as_bytes();
+    let code = code_spans(text);
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
@@ -343,7 +345,12 @@ fn bare_groups(text: &str) -> Vec<(usize, usize, usize)> {
                 j += 1;
             }
             if j > i + 1 && j < b.len() && b[j] == b']' && j - i <= 6 {
-                if let Ok(n) = text[i + 1..j].parse::<usize>() {
+                let glued = i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b']');
+                let in_code = code.iter().any(|&(s, e)| s <= i && i < e);
+                if !glued
+                    && !in_code
+                    && let Ok(n) = text[i + 1..j].parse::<usize>()
+                {
                     out.push((i, j + 1, n));
                 }
                 i = j + 1;
@@ -351,6 +358,78 @@ fn bare_groups(text: &str) -> Vec<(usize, usize, usize)> {
             }
         }
         i += 1;
+    }
+    out
+}
+
+/// 代码的字节范围：围栏代码块（行首 ``` 或 ~~~ 起、同样的收；没收的到文末）和行内代码（几个反引号起、同样多个收；没收的不算）
+fn code_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut fence: Option<(usize, &str)> = None;
+    let mut prose: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let t = line.trim_start_matches(' ');
+        let mark = ["```", "~~~"].into_iter().find(|m| line.len() - t.len() <= 3 && t.starts_with(m));
+        match (fence, mark) {
+            (None, Some(m)) => fence = Some((at, m)),
+            (Some((s, m)), Some(n)) if m == n => {
+                out.push((s, at + line.len()));
+                fence = None;
+            }
+            (Some(_), _) => {}
+            (None, None) => prose.push((at, at + line.len())),
+        }
+        at += line.len();
+    }
+    if let Some((s, _)) = fence {
+        out.push((s, text.len()));
+    }
+    // 行内代码只在围栏外面找（同一段里可以跨行）
+    let b = text.as_bytes();
+    let run = |i: usize| b[i..].iter().take_while(|&&x| x == b'`').count();
+    for (s, e) in merged(&prose) {
+        let mut i = s;
+        while i < e {
+            if b[i] != b'`' {
+                i += 1;
+                continue;
+            }
+            let n = run(i);
+            let mut k = i + n;
+            let mut close = None;
+            while k < e {
+                if b[k] == b'`' {
+                    let m = run(k).min(e - k);
+                    if m == n {
+                        close = Some(k + m);
+                        break;
+                    }
+                    k += m;
+                } else {
+                    k += 1;
+                }
+            }
+            match close {
+                Some(end) => {
+                    out.push((i, end));
+                    i = end;
+                }
+                None => i += n,
+            }
+        }
+    }
+    out
+}
+
+/// 挨着的几段并成一段
+fn merged(spans: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for &(s, e) in spans {
+        match out.last_mut() {
+            Some(last) if last.1 == s => last.1 = e,
+            _ => out.push((s, e)),
+        }
     }
     out
 }

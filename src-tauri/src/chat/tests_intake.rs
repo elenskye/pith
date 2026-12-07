@@ -149,3 +149,13 @@ fn the_mock_model_completes_the_last_batch_when_asked() {
     let (o, _) = go(&env, &toolbox(&[]), calls(vec![("library_complete", json!({}))]), "补全");
     assert!(results(&o).iter().any(|r| r.contains("items 写条目号")), "{:?}", results(&o));
 }
+
+#[test]
+fn nothing_to_add_says_when_it_stopped_and_when_there_was_no_pdf() {
+    use crate::import::complete::{Checked, Looked, nothing_to_add};
+    let one = |pdf| Checked { item: 7, title: "Trust".into(), looked: Looked::Off, proposed: 0, pdf };
+    assert!(one(true).line().ends_with("没联网，只对了 PDF 第一页"));
+    assert!(one(false).line().ends_with("没联网，也没有 PDF 可对"));
+    assert!(nothing_to_add(&[one(false)], false).starts_with("查了 1 条，没有能补的"));
+    assert!(nothing_to_add(&[one(false), one(true)], true).starts_with("停了，查了前 2 条，没有能补的"));
+}

@@ -612,6 +612,7 @@ pub fn run() {
             chat::handbook::plugin_auto,
             chat::handbook::skill_auto,
             chat::handbook::skill_delete,
+            chat::handbook::skill_icon,
             chat::perms::agent_permissions,
             chat::perms::agent_permission_set,
             chat::perms::chat_change_undo,

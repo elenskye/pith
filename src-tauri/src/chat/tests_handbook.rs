@@ -684,6 +684,16 @@ fn your_skill_keeps_the_icon_you_pick() {
     handbook::set_icon(&data, "bare", "flag").unwrap();
     let s = plugins::user_skills(&data).into_iter().find(|s| s.name == "bare").unwrap();
     assert_eq!((s.icon.as_str(), s.body.as_str()), ("flag", "# 光秃秃\n\n一段。"));
+    // 头没闭合的旧文件：读的时候整份是正文；换图标不丢字，拿掉图标不动文件
+    let open = file.parent().unwrap().with_file_name("open");
+    std::fs::create_dir_all(&open).unwrap();
+    let old = "---\nname: open\n# 忘了收头\n\n一段。";
+    std::fs::write(open.join("SKILL.md"), old).unwrap();
+    handbook::set_icon(&data, "open", "").unwrap();
+    assert_eq!(std::fs::read_to_string(open.join("SKILL.md")).unwrap(), old);
+    handbook::set_icon(&data, "open", "pen").unwrap();
+    let s = plugins::user_skills(&data).into_iter().find(|s| s.name == "open").unwrap();
+    assert_eq!((s.icon.as_str(), s.body.as_str()), ("pen", old));
 }
 
 #[test]

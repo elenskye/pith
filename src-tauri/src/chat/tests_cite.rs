@@ -289,3 +289,81 @@ fn the_ring_counts_only_system_and_tools_before_anything_is_said() {
     let m = super::compact::measure_with(None, super::compact::Fixed { window: 1_000_000, vision: true, system: 3000, tools: 9000 });
     assert_eq!((m.window, m.used, m.chat, m.can_compact), (1_000_000, 12_000, 0, false));
 }
+
+#[test]
+fn a_card_posted_before_the_old_conversation_is_opened_does_not_collide() {
+    let c = memory_db();
+    let p = passages(&c);
+    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    ask(&c, &uid, "一问");
+    store::add_message(&c, &uid, "pith", &old_body(&c, &format!("[P{}] [P{}]", p[0], p[1])), NOW).unwrap();
+    ask(&c, &uid, "二问");
+    store::add_message(&c, &uid, "pith", &old_body(&c, &format!("[P{}] 和 [P{}]", p[2], p[0])), NOW).unwrap();
+    // 升级后站主还没打开，后台的活先交回了
+    let ask_ = crate::harness::crew::TaskAsk { kind: crate::harness::crew::Crewed::Read, title: "读".into(), task: "读".into(), ask: "读".into(), given: Vec::new() };
+    tasks::insert(&c, &uid, "T-1", &ask_, NOW).unwrap();
+    tasks::land(&c, "T-1", &tasks::Done { status: "done", report: format!("读到 [P{}] 和 [P{}]。", p[4], p[1]), note: String::new(), cost_usd: 0.0, steps: Vec::new() }, NOW).unwrap();
+    tasks::post_ready(&c, &uid, NOW).unwrap();
+    // 再打开：已经补过，不再动
+    assert_eq!(numbers::backfill(&c, &uid).unwrap(), 0);
+    let ms: Vec<Value> = store::get(&c, &uid).unwrap().messages.into_iter().filter(|m| m.author != "you").map(|m| m.body).collect();
+    assert_eq!(text(&ms[0]), "[1] [2]");
+    assert_eq!(text(&ms[1]), "[3] 和 [1]", "老的照样重排");
+    assert_eq!(ms[2]["task"]["report"], "读到 [4] 和 [2]。", "卡接着编");
+    let t = numbers::table(&store::get(&c, &uid).unwrap().messages);
+    assert_eq!((t.handle_of(3), t.handle_of(4)), (Some(Handle::P(p[2])), Some(Handle::P(p[4]))), "号不撞");
+}
+
+/// 一页网页、一块
+fn web_block(c: &Connection, url: &str, body: &str) -> i64 {
+    let page = crate::web::store::NewPage { url, final_url: url, title: "网页", sha256: url, ext: "html", kind: "html", fetched_at: NOW, blocks: vec![crate::web::store::NewBlock { role: "body".into(), text: body.into(), ..Default::default() }], ..Default::default() };
+    let id = crate::web::store::save(c, &page, None).unwrap();
+    crate::web::store::blocks(c, id).unwrap()[0].id
+}
+
+#[test]
+fn old_web_cites_are_renumbered_only_when_the_block_checks_out() {
+    let c = memory_db();
+    let p = passages(&c);
+    let a = web_block(&c, "https://a.example.invalid/", "运河让市场变大。");
+    let b = web_block(&c, "https://b.example.invalid/", "港口城市先富起来。");
+    // 两块都在：重排
+    let ok = store::create(&c, "网页", "pith", &[], None, None, NOW).unwrap();
+    ask(&c, &ok, "一问");
+    store::add_message(&c, &ok, "pith", &old_body(&c, &format!("[P{}]，又见 [W{a}, W{b}]", p[0])), NOW).unwrap();
+    assert_eq!(numbers::backfill(&c, &ok).unwrap(), 1);
+    let m = store::get(&c, &ok).unwrap().messages.pop().unwrap().body;
+    assert_eq!(ns(&m), [(format!("P{}", p[0]), 1), (format!("W{a}"), 2), (format!("W{b}"), 3)]);
+    // 一处同时引两个网页、其中一块后来不在库里了：认不准是哪一块，整条不动
+    let odd = store::create(&c, "网页二", "pith", &[], None, None, NOW).unwrap();
+    ask(&c, &odd, "一问");
+    let body = old_body(&c, &format!("见 [W{a}, W{b}]"));
+    store::add_message(&c, &odd, "pith", &body, NOW).unwrap();
+    c.execute("DELETE FROM web_blocks WHERE id = ?1", [a]).unwrap();
+    assert_eq!(numbers::backfill(&c, &odd).unwrap(), 0);
+    assert_eq!(store::get(&c, &odd).unwrap().messages.pop().unwrap().body, body);
+}
+
+#[test]
+fn an_answered_line_lends_no_aliases_to_the_next_turn() {
+    let c = memory_db();
+    let p = passages(&c);
+    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    ask(&c, &uid, "一问");
+    answer(&c, &uid, &format!("[P{}] [P{}] [P{}]", p[0], p[1], p[2]));
+    ask(&c, &uid, "展开 [3]");
+    assert_eq!(Turn::of(&store::get(&c, &uid).unwrap().messages, None).aliases, [(3, Handle::P(p[2]))]);
+    answer(&c, &uid, "好。");
+    // 后台的活做完自己接的一回：站主那句已经答过，它的 [3] 不算
+    let ms = store::get(&c, &uid).unwrap().messages;
+    assert!(Turn::of(&ms, None).aliases.is_empty());
+    // 接着写回停在 ASK 卡上的那一条：那条不算，站主那句还没答完
+    assert_eq!(Turn::of(&ms, Some(ms.last().unwrap().id)).aliases, [(3, Handle::P(p[2]))]);
+}
+
+#[test]
+fn bare_numbers_skip_code_and_glued_brackets() {
+    assert_eq!(cite::bare("a[1]、x[0][2]、_[4] 不算；见[3] 算，[5] 算"), [3, 5]);
+    assert_eq!(cite::bare("行内 `v[6]` 和 ``[7]`` 不算，没收的 `[8] 算"), [8]);
+    assert_eq!(cite::bare("前 [9]\n```python\nx = [10]\n```\n后 [11]\n~~~\n[12]"), [9, 11]);
+}

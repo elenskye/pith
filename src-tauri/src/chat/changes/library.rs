@@ -108,9 +108,8 @@ fn complete_plan(d: &Doer, input: &Value) -> Result<Plan, String> {
     }
     if items.is_empty() {
         // 说清查了哪几条、各是什么结果：模型好照实告诉站主，不用猜（2.0.3）
-        let lines: Vec<String> = checked.iter().take(20).map(|c| format!("- {}", c.line())).collect();
-        let more = if checked.len() > 20 { format!("\n- ……还有 {} 条", checked.len() - 20) } else { String::new() };
-        return Err(format!("查了 {} 条，没有能补的（站主改过的字段不动）：\n{}{more}", checked.len(), lines.join("\n")));
+        let stopped = d.cancel.load(std::sync::atomic::Ordering::SeqCst);
+        return Err(crate::import::complete::nothing_to_add(&checked, stopped));
     }
     Ok(plan_of("library_complete", items, None))
 }

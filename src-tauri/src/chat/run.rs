@@ -84,9 +84,15 @@ pub fn fixed_estimate(state: &AppState, role: &str, project: Option<&str>, visio
     };
     let off = crate::plugins::off(state);
     let toolbox = Toolbox::for_chat(p.is_some()).with_perms(&super::perms::load(state)).without_plugins(&off);
-    let general: Vec<crate::plugins::Skill> = skills_on(&state.paths.root, p.as_ref(), &off).into_iter().filter(|s| s.origin != "project").collect();
+    let general = general_skills(state, &skills_on(&state.paths.root, p.as_ref(), &off));
     let system = prompt::system_for(&role, &toolbox, &general, None);
     Ok((compact::estimate(&system, &[], &[]), compact::estimate(&[], &toolbox.specs_for(vision), &[])))
+}
+
+/// 系统提示第一块的技能名录：项目的不算（进项目层）；「自己决定用」关掉的不列（设置 › 插件），`/` 点名、load_skill 照常读得到（env 拿的是全部）。
+/// 真跑和现估都走这里
+fn general_skills(state: &AppState, skills: &[crate::plugins::Skill]) -> Vec<crate::plugins::Skill> {
+    crate::plugins::listed(&skills.iter().filter(|s| s.origin != "project").cloned().collect::<Vec<_>>(), &crate::plugins::manual(state))
 }
 
 /// 重答之前（站主 2026-12-04 定）：那一版的回答是最近一回改了文件、还没撤的，先「撤销这一回」把文件还原；
@@ -130,7 +136,7 @@ pub struct Retry {
 pub fn retry_in(db: &impl crate::kb::Db, data: &std::path::Path, uid: &str, r: &Retry, today: &str, now: &str, undo: impl FnOnce()) -> Result<(), String> {
     db.with(|c| {
         // 新的一版接在原来那句的上一条后面：编号表只算到那里（后面那一版的回答不算）
-        let mut conv = store::get(c, uid)?;
+        let mut conv = super::numbers::numbered(c, uid)?;
         if let Some(i) = conv.messages.iter().position(|m| m.position == r.position) {
             conv.messages.truncate(i);
         }
@@ -426,7 +432,8 @@ pub fn file_scope(conv_kbs: &[String], project_kbs: Option<&[String]>) -> Vec<St
 fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveView>>, signal: &Slot, cancel: &AtomicBool, resume: Option<&Resume>, auto: bool) -> Result<(Value, Option<i64>), String> {
     let state: tauri::State<AppState> = app.state();
     let (conv, main_role, kbs, project, old, preset) = state.with_db(|c| {
-        let conv = store::get(c, conv_uid)?;
+        // 编号表从这里起算（`v.turn`）：老对话先补编号
+        let conv = super::numbers::numbered(c, conv_uid)?;
         let role = store::main_role(c, &conv.role)?;
         let old = match resume {
             Some(r) => Some(store::message_body(c, r.message)?.1),
@@ -532,8 +539,7 @@ fn chat_env<'a>(
         _ => None,
     };
     let skills = skills_on(&state.paths.root, project.as_ref(), off);
-    // 名录不列「自己决定用」关掉的（设置 › 插件）；`/` 点名、load_skill 照常读得到（env 拿的是全部）
-    let general = crate::plugins::listed(&skills.iter().filter(|s| s.origin != "project").cloned().collect::<Vec<_>>(), &crate::plugins::manual(state));
+    let general = general_skills(state, &skills);
     let layer = project.as_ref().map(|p| {
         let mut l = crate::project::context::system_block(p, &crate::project::init::Templates::builtin().kinds());
         let mine: Vec<crate::plugins::Skill> = skills.iter().filter(|s| s.origin == "project").cloned().collect();
@@ -783,7 +789,7 @@ fn save_answer(
     drop(env);
     // 请来的角色答的：先存，排在这一回的回答前面；号照这一支的表接着编（2.0.3），回答接在它们后面
     let cites = state.with_db(|c| {
-        let mut turn = super::numbers::Turn::of(&store::get(c, conv_uid)?.messages, message);
+        let mut turn = super::numbers::Turn::load(c, conv_uid, message)?;
         if outcome.guests.len() > skip {
             guest::save(c, conv_uid, author, &outcome.guests[skip..], &mut turn, &crate::text::now_iso())?;
         }

@@ -59,6 +59,13 @@ pub fn alias_note(text: &str, table: &Numbers) -> Option<String> {
     Some(format!("（站主说的 {}。）", parts.join("，")))
 }
 
+/// 往这段对话里写带编号的消息之前取这一支：没补过编号的老对话先补（补过的只查一次设置），
+/// 不然新写的号和之后重排的老号会撞。可以在别人的事务里调（`Tx` 是 SAVEPOINT，能套）
+pub fn numbered(c: &Connection, uid: &str) -> Result<store::Conversation, String> {
+    backfill(c, uid)?;
+    store::get(c, uid)
+}
+
 /// 一回要的：这一支到现在的表、站主这一回那句里光秃秃的号
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Turn {
@@ -67,13 +74,22 @@ pub struct Turn {
 }
 
 impl Turn {
-    /// `messages` 是这一支（`store::get`）；`skip` 那一条不算（停在 ASK 卡上先存过、这一回要写回去的那条）
+    /// `messages` 是这一支（`store::get`）；`skip` 那一条不算（停在 ASK 卡上先存过、这一回要写回去的那条）。
+    /// 站主写的号只在他最后那句还没被主角色答过时才认
     pub fn of(messages: &[Message], skip: Option<i64>) -> Turn {
         let ms: Vec<Message> = messages.iter().filter(|m| Some(m.id) != skip).cloned().collect();
         let table = table(&ms);
-        let said = ms.iter().rev().find(|m| m.author == "you").and_then(|m| m.body.get("text").and_then(Value::as_str)).unwrap_or("");
+        // 站主那一句后面主角色已经答过（后台的活做完自己接的一回）：那句里的号不算这一回的
+        let last = ms.iter().rposition(|m| m.author == "you");
+        let answered = last.is_some_and(|i| ms[i + 1..].iter().any(|m| m.author != super::tasks::AUTHOR && !super::guest::is_guest(&m.body)));
+        let said = last.filter(|_| !answered).and_then(|i| ms[i].body.get("text").and_then(Value::as_str)).unwrap_or("");
         let aliases = aliases_in(said, &table);
         Turn { table, aliases }
+    }
+
+    /// 从库里取这一支再算（先补老对话的编号，见 [`numbered`]）
+    pub fn load(c: &Connection, uid: &str, skip: Option<i64>) -> Result<Turn, String> {
+        Ok(Turn::of(&numbered(c, uid)?.messages, skip))
     }
 
     /// 一段回答里的编号：查库、照表给号（新的接着往下编，记进表）
@@ -115,7 +131,7 @@ pub fn backfill(c: &Connection, uid: &str) -> Result<usize, String> {
         let mut table = parent.and_then(|p| tables.get(&p)).cloned().unwrap_or_default();
         if author != "you" {
             let (_, body) = store::message_body(c, id)?;
-            if let Some(new) = renumber(&body, &mut table) {
+            if let Some(new) = renumber(c, &body, &mut table) {
                 c.execute("UPDATE messages SET body = ?2 WHERE id = ?1", params![id, new.to_string()]).map_err(err)?;
                 changed += 1;
             }
@@ -128,7 +144,7 @@ pub fn backfill(c: &Connection, uid: &str) -> Result<usize, String> {
 }
 
 /// 一条存下的：照表重排，交回新的 body（不用改、改不了的交回 None，号照样记进表）
-fn renumber(body: &Value, table: &mut Numbers) -> Option<Value> {
+fn renumber(c: &Connection, body: &Value, table: &mut Numbers) -> Option<Value> {
     let cites = body.get("cites").and_then(Value::as_array).filter(|cs| !cs.is_empty())?;
     let keep = |table: &mut Numbers| {
         for (h, n) in noted(body) {
@@ -165,7 +181,7 @@ fn renumber(body: &Value, table: &mut Numbers) -> Option<Value> {
         }
     };
     let Some((raw, order)) = raws.iter().find_map(|raw| {
-        let order = align(cites, &cite::handles(raw))?;
+        let order = align(c, cites, &cite::handles(raw))?;
         matches(raw, &order).then(|| (raw.clone(), order))
     }) else {
         keep(table);
@@ -192,8 +208,9 @@ fn renumber(body: &Value, table: &mut Numbers) -> Option<Value> {
     Some(out)
 }
 
-/// 存下的页边注（老的：按先后从 1 编）对上原文里的编号：库里那时就没有的编号跳过。对不上交回 None
-fn align(cites: &[Value], hs: &[Handle]) -> Option<Vec<Handle>> {
+/// 存下的页边注（老的：按先后从 1 编）对上原文里的编号：库里那时就没有的编号跳过。对不上交回 None。
+/// 网页的那一块要还在库里、在页边注记的那一页上、原文也一样，才算对上（老的页边注没记块号）
+fn align(c: &Connection, cites: &[Value], hs: &[Handle]) -> Option<Vec<Handle>> {
     let mut out = Vec::with_capacity(cites.len());
     let mut j = 0;
     for (i, x) in cites.iter().enumerate() {
@@ -201,13 +218,14 @@ fn align(cites: &[Value], hs: &[Handle]) -> Option<Vec<Handle>> {
             return None;
         }
         let passage = x.get("passage").and_then(Value::as_i64);
-        let web = x.get("webPage").and_then(Value::as_i64).is_some();
+        let web = x.get("webPage").and_then(Value::as_i64);
+        let text = x.get("text").and_then(Value::as_str);
         loop {
             let h = *hs.get(j)?;
             j += 1;
             let ok = match h {
                 Handle::P(p) => passage == Some(p),
-                Handle::W(_) => passage.is_none() && web,
+                Handle::W(b) => passage.is_none() && web.is_some_and(|page| same_block(c, b, page, text)),
             };
             if ok {
                 out.push(h);
@@ -216,4 +234,12 @@ fn align(cites: &[Value], hs: &[Handle]) -> Option<Vec<Handle>> {
         }
     }
     Some(out)
+}
+
+/// 网页的块 `b` 还在、在第 `page` 页上、原文是 `text`（没记原文的不比）。查不了库的算对不上
+fn same_block(c: &Connection, b: i64, page: i64, text: Option<&str>) -> bool {
+    match crate::web::store::block(c, b) {
+        Ok(Some((block, _))) => block.page_id == page && text.is_none_or(|t| t == block.text),
+        _ => false,
+    }
 }

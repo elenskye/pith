@@ -279,6 +279,8 @@ fn here(c: &Connection, r: &Row) -> Result<bool, String> {
 /// 存卡：对话里加一条任务卡，报告里的编号记进证据账、标成引过（站主在卡里看得见、点得开），标上存过了。
 /// 卡接在派它的那一支后面：就是看着的这一支的接在最后；站主换了一版、重答过的，接回它自己那一支，不换看着的。交回消息的行号
 pub fn post(c: &Connection, r: &Row, now: &str) -> Result<i64, String> {
+    // 老对话先补编号，卡的号才接得上
+    super::numbers::backfill(c, &r.conversation)?;
     // 接回别的那一支的：照那一支编号（那条不在了就照看着的这一支，和下面存卡一样退回去）
     let away = match r.origin {
         Some(o) if !here(c, r)? => Some(o),

@@ -304,6 +304,8 @@ pub struct Checked {
     pub looked: Looked,
     /// 这一条提了几项
     pub proposed: usize,
+    /// 有 PDF（第一页拿来对了）
+    pub pdf: bool,
 }
 
 /// 这一条联网查了没有
@@ -323,10 +325,19 @@ impl Checked {
         let looked = match self.looked {
             Looked::Hit => "联网查到了，和库里的一样或是站主改过的",
             Looked::Miss => "联网没查到",
-            Looked::Off => "没联网，只对了 PDF 第一页",
+            Looked::Off if self.pdf => "没联网，只对了 PDF 第一页",
+            Looked::Off => "没联网，也没有 PDF 可对",
         };
         format!("条目 {}《{}》：{looked}", self.item, text::short(&self.title, 40))
     }
+}
+
+/// 没有能补的：给模型的一段，说清查了哪几条、各是什么结果；点了停的说停在哪
+pub fn nothing_to_add(checked: &[Checked], stopped: bool) -> String {
+    let lines: Vec<String> = checked.iter().take(20).map(|c| format!("- {}", c.line())).collect();
+    let more = if checked.len() > 20 { format!("\n- ……还有 {} 条", checked.len() - 20) } else { String::new() };
+    let head = if stopped { format!("停了，查了前 {} 条", checked.len()) } else { format!("查了 {} 条", checked.len()) };
+    format!("{head}，没有能补的（站主改过的字段不动）：\n{}{more}", lines.join("\n"))
 }
 
 /// 只要提议的（测试用）
@@ -357,6 +368,7 @@ pub fn plan_checked(state: &AppState, items: &[i64], cancelled: &dyn Fn() -> boo
             }
             Ok((load(c, id)?, first_pdf(c, &state.paths.attachments, id)))
         })?;
+        let has_pdf = pdf.is_some();
         let (page, pdf_title) = first_page(pdf);
         let looked = match &http {
             Some(h) => {
@@ -384,6 +396,7 @@ pub fn plan_checked(state: &AppState, items: &[i64], cancelled: &dyn Fn() -> boo
                 (None, None) => Looked::Off,
             },
             proposed: proposals.len(),
+            pdf: has_pdf,
         });
         out.extend(proposals);
     }

@@ -264,11 +264,10 @@ impl ChatEnv<'_> {
             let tx = crate::common::Tx::begin(c)?;
             let mut message = g.message.lock().map_err(|_| "内部错误".to_string())?;
             // 号照这一支的表接着编（2.0.3）：先存过的那一条不算（整条重写）
-            let mut turn = super::numbers::Turn::of(&store::get(c, &g.conv)?.messages, *message);
+            let mut turn = super::numbers::Turn::load(c, &g.conv, *message)?;
             // 请来的角色先存（排在这一回的回答前面）
             let mut done = g.guests_saved.lock().map_err(|_| "内部错误".to_string())?;
             guest::save(c, &g.conv, &g.author, &o.guests[(*done).min(o.guests.len())..], &mut turn, &now)?;
-            *done = o.guests.len();
             let cites = turn.cites(c, &o.text)?;
             let mut body = reply_body(
                 &o,
@@ -282,6 +281,8 @@ impl ChatEnv<'_> {
             let id = save_reply(c, &g.conv, &g.author, *message, &body, &now)?;
             store::pending_put(c, &g.conv, &store::Pending { message: id, call_id: gate.call_id.into(), card, results }, &now)?;
             tx.commit()?;
+            // 提交成了才记：没存成的角色下回（`save_answer`）还要存
+            *done = o.guests.len();
             *message = Some(id);
             Ok((store::position_of(c, id)?, *done))
         })?;

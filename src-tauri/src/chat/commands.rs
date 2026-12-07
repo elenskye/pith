@@ -18,7 +18,7 @@ fn today() -> String {
 /// 存下站主这一句（带发给模型的样子；`command` 是 `/init` 这样的 Pith 自己的斜杠命令）
 #[allow(clippy::too_many_arguments)]
 fn say(c: &rusqlite::Connection, data: &std::path::Path, uid: &str, text: &str, role: &str, command: Option<&str>, env: Option<&str>, refs: &[crate::chat::refs::Ref]) -> Result<(), String> {
-    let conv = store::get(c, uid)?;
+    let conv = super::numbers::numbered(c, uid)?;
     let body = run::you_body_with(c, data, &conv, text, role, &today(), command, env, refs)?;
     store::add_message(c, uid, "you", &body, &now_iso())
 }
