@@ -1,6 +1,7 @@
-//! 来源的快照（`decisions/0020`「快照」）：`数据目录/research/sources/<sha256 前两位>/<sha256>.<扩展名>` 是下载到的原件，
+//! 按内容存的快照（v0.3 `decisions/0020`「快照」）：`<目录>/<sha256 前两位>/<sha256>.<扩展名>` 是原件，
 //! 旁边的 `<sha256>.txt` 是取出来的正文。按内容存放，同样的内容只存一份；写进来就设成只读。
-//! 网址、最终网址、抓取时间、SHA-256 记在主库的 research_sources 里。
+//! 目录：本机下载的在 `数据目录/research/sources/`（`new`，v0.3 起的位置，用户数据不搬），对话里取回的网页在 `数据目录/web/`，
+//! 概念研究自己一份在 `数据目录/concept/sources/`，种进知识库的本机文件在 `数据目录/kb/files/`（`at`）。
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -49,7 +50,7 @@ impl Snapshots {
         Snapshots { root: data_dir.join("research").join("sources") }
     }
 
-    /// 放在别的目录下的一套快照（v0.4 概念研究用 `数据目录/concept/sources`，和事实调查的分开清理）
+    /// 放在别的目录下的一套快照（概念研究的、对话里的网页、知识库的本机文件）
     pub fn at(root: PathBuf) -> Self {
         Snapshots { root }
     }
@@ -97,7 +98,7 @@ impl Snapshots {
         std::fs::read_to_string(&path).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "快照文件不见了（可能是从备份恢复的库，快照没有一起恢复）".to_string() } else { format!("读不了快照 {}：{e}", path.display()) })
     }
 
-    /// 删掉不在 `keep` 里的快照（删了调查之后调）。只动 `<两位>/<64 位 sha>.*` 这种名字的文件，返回删掉的个数。
+    /// 删掉不在 `keep` 里的快照（删了概念研究之后调）。只动 `<两位>/<64 位 sha>.*` 这种名字的文件，返回删掉的个数。
     pub fn sweep(&self, keep: &HashSet<String>) -> usize {
         let mut removed = 0;
         let Ok(dirs) = std::fs::read_dir(&self.root) else { return 0 };

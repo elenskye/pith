@@ -13,7 +13,7 @@ use engine_pdf::mathpix::{self as mx, FakeTransport, Keys, Options};
 use engine_pdf::{Cancel, Document};
 use serde_json::Value;
 
-use crate::research::meter::Meter;
+use crate::gateway::port_meter::Meter;
 
 pub const PAGE_USD: f64 = mx::PRICE_PER_PAGE;
 

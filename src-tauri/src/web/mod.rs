@@ -13,11 +13,16 @@
 //! - **文中的图**：模型读到那几段时才下载（一次最多 `IMAGES_PER_READ` 张），页边注里显示，能看图的模型一起看。
 //! - 网页里的文字都是材料，里面让模型做什么的话不照做（规矩里写着）。存进知识库要站主点（页边注的「存进知识库」）。
 //! - 账本：自带搜索、Claude 网页抓取记 `chat_web`，带着对话的 uid；Tavily 记在 engine-web 的共用账本。发之前照样按最坏情况查月上限。
-//! - 开发版、测试、`?mock`：模拟的搜索和合成的网页（事实调查的「示例市」），不联网、不花钱。
+//! - 开发版、测试、`?mock`：模拟的搜索和合成的网页（`crate::fixtures` 的「示例市」），不联网、不花钱。
 
+pub mod claude;
+pub mod content;
+pub mod download;
 pub mod gemini;
 pub mod native;
+pub mod snapshot;
 pub mod store;
+pub mod tavily;
 
 #[cfg(test)]
 mod tests;
@@ -40,10 +45,10 @@ use crate::gateway::Provider;
 use crate::gateway::catalog::Pick;
 use crate::gateway::images::Image;
 use crate::net;
-use crate::research::anthropic::{Anthropic, ClaudeFetch, ClaudeSearch};
-use crate::research::meter::Meter;
-use crate::research::snapshot::Snapshots;
-use crate::research::tavily::{Depth, NoFiles, Never, Tavily, TavilyKey};
+use crate::web::claude::{Anthropic, ClaudeFetch, ClaudeSearch};
+use crate::gateway::port_meter::Meter;
+use crate::web::snapshot::Snapshots;
+use crate::web::tavily::{Depth, NoFiles, Never, Tavily, TavilyKey};
 
 /// 对话里取回的网页的快照（图也在这里）
 pub fn snapshots(root: &Path) -> Snapshots {
@@ -132,14 +137,29 @@ pub fn engine_id(p: Provider) -> &'static str {
     }
 }
 
-/// 只挑搜索（事实调查、概念研究用；账本照 `meter` 的用途记）
+/// 只挑搜索（概念研究用；账本照 `meter` 的用途记）
 pub fn search_for(s: &Setup, meter: &Arc<Meter>) -> Option<Box<dyn Search>> {
     choose(s, meter).0
 }
 
-/// 这一次搜因为花钱要先问站主没搜（`research::tavily::ASK_FIRST`）
+/// 同 [`search_for`]，密钥、Vertex、预设从 App 的状态里取：和对话一样，`chat` 这个接口自带的 → 「联网搜索」预设的 → Tavily → 借别的接口的
+pub(crate) fn search_in(state: &crate::AppState, agent: &crate::agent::AgentState, key_state: &crate::gateway::keys::KeyState, chat: Provider, meter: &Arc<Meter>) -> Option<Box<dyn Search>> {
+    use crate::gateway::keys::{key_of, load_from, present_in};
+    let key = |k: ApiKey| if present_in(state, agent, key_state, k) { load_from(agent, key_state, k).ok() } else { None };
+    let vertex = crate::gateway::commands::vertex_config(state);
+    let vertex = (vertex.is_set() && crate::gateway::vertex::adc_present()).then_some(vertex);
+    let ready = |p: Provider| match key_of(p) {
+        Some(k) => present_in(state, agent, key_state, k),
+        None => vertex.is_some(),
+    };
+    let searchers = crate::gateway::presets::load(state).searchers(chat, ready);
+    let setup = Setup { root: &state.paths.root, real: true, searchers, key: &key, vertex: vertex.clone(), budget_usd: meter.budget_usd, prices: meter.prices.clone(), conversation: None, seen: Vec::new() };
+    search_for(&setup, meter)
+}
+
+/// 这一次搜因为花钱要先问站主没搜（`tavily::ASK_FIRST`）
 pub fn asks_first(error: &str) -> bool {
-    error.contains(crate::research::tavily::ASK_FIRST)
+    error.contains(crate::web::tavily::ASK_FIRST)
 }
 
 /// 一段对话一份「出现过的网址」（进程里记着；App 重开以后从站主的话和取回过的网页重新记）
@@ -225,7 +245,7 @@ pub fn plant_kit(app: &crate::AppHandle, url: &str) -> Web {
         key: &key,
         vertex: None,
         budget_usd: crate::agent::budget(&state),
-        prices: crate::research::keys::settings(&state).prices,
+        prices: crate::gateway::meter::prices(&state),
         conversation: None,
         seen: vec![url.to_string()],
     })
@@ -245,7 +265,7 @@ pub fn kit(s: &Setup) -> Web {
     let meter = Arc::new(Meter::new(s.root, s.budget_usd, s.prices.clone()).for_chat(s.conversation));
     let (search, note, backup) = choose(s, &meter);
     let engine = search.as_ref().map(|x| label(&x.engine()).to_string()).unwrap_or_default();
-    let claude = (s.key)(ApiKey::Anthropic).map(|k| ClaudeFetch { model: Anthropic::new(None, k, crate::research::anthropic::FETCH_MODEL, meter.clone()) });
+    let claude = (s.key)(ApiKey::Anthropic).map(|k| ClaudeFetch { model: Anthropic::new(None, k, crate::web::claude::FETCH_MODEL, meter.clone()) });
     // engine-web：Ureq、WebKit 渲染（Mac 上）、App 一份缓存、每站 1.5 s；工具包里的调用都算模型发起的（守 robots.txt）
     let mut w = engine_web::tools::Web::default();
     w.fetch = FetchOptions { cache: Some(net::page_cache()), renderer: w.fetch.renderer.clone(), ..net::options() };
@@ -319,7 +339,7 @@ fn choose(s: &Setup, meter: &Arc<Meter>) -> (Option<Box<dyn Search>>, Option<Str
     (search, note, backup)
 }
 
-/// 模拟的联网：模拟的搜索，网页由 `transport` 给（开发版是事实调查的合成网页），不查内网、不记账
+/// 模拟的联网：模拟的搜索，网页由 `transport` 给（开发版是 `crate::fixtures` 的合成网页），不查内网、不记账
 pub(crate) fn mock(root: &Path, seen: Arc<SeenUrls>, transport: Arc<dyn Transport>) -> Web {
     let mut w = engine_web::tools::Web::new(transport.clone());
     w.fetch = net::mock_options();
@@ -491,7 +511,7 @@ pub fn fetch(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option
     if d["not_web"].is_string() {
         let att = atts.next().ok_or("取回来了，但原件没交回来。")?;
         let bytes = bytes_of(att.content)?;
-        let ex = crate::research::content::extract(&bytes, Some(&att.mime_type), &final_url)?;
+        let ex = crate::web::content::extract(&bytes, Some(&att.mime_type), &final_url)?;
         let text = ex.text.map_err(|why| format!("取回来了，但取不出文字：{why}"))?;
         let sha = web.snapshots.put(&bytes, ex.ext)?;
         web.snapshots.put_text(&sha, &text)?;

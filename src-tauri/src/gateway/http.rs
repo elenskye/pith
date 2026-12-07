@@ -49,7 +49,7 @@ impl HttpModel {
             },
         };
         let quota_project = (spec.provider == Provider::Vertex).then(|| vertex.map(|v| v.project.trim().to_string()).unwrap_or_default());
-        Ok(HttpModel { spec, credential, url, quota_project, agent: crate::research::meter::agent(Duration::from_secs(BODY_SECS)), waits: WAITS.to_vec() })
+        Ok(HttpModel { spec, credential, url, quota_project, agent: crate::gateway::port_meter::agent(Duration::from_secs(BODY_SECS)), waits: WAITS.to_vec() })
     }
 
     /// 测试用：换成本机假服务的地址、不真等

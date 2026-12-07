@@ -28,10 +28,10 @@ use crate::agent::usage::{Ledger, Prices};
 use crate::db::tests::temp_dir;
 use crate::edit::{self, ItemPatch};
 use crate::paths::DataPaths;
-use crate::research::download::Downloader;
-use crate::research::meter::Meter;
-use crate::research::snapshot::Snapshots;
-use crate::research::testing::{FakeServer, Resp};
+use crate::web::download::Downloader;
+use crate::gateway::port_meter::Meter;
+use crate::web::snapshot::Snapshots;
+use crate::fixtures::server::{FakeServer, Resp};
 use crate::{AppState, db};
 
 const KEY: &str = "sk-proj-TESTKEY0123456789abcdefTESTKEY";

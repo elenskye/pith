@@ -1,5 +1,6 @@
-//! 模型网关用的密钥：Anthropic、OpenAI、DeepSeek 沿用以前的（排版 Agent、概念研究、事实调查各存的那一把，一家一把、几处共用），
+//! 模型网关用的密钥：Anthropic、OpenAI、DeepSeek、Tavily、Mathpix 沿用以前的（排版 Agent、概念研究、v0.3 事实调查各存的那一把，一家一把、几处共用），
 //! 1.1.0 加 Google 一把（Gemini 的 API Key），1.3.4 加 Meta、阿里云百炼、阶跃星辰、Kimi、OpenRouter 五把（`decisions/0051`）。
+//! DeepSeek、Tavily 两把活在 Tauri 管着的 `KeyState` 里，「填过没有」的设置键照旧是 `research.key_saved.*`。
 //! Vertex AI 不用密钥，用 gcloud 的 ADC（`vertex`）。存法照 `agent::secret`：正式版钥匙串，开发版、测试在内存或
 //! `PITH_API_KEY_FILE` 的文件里。
 
@@ -12,9 +13,47 @@ use super::Provider;
 use crate::AppState;
 use crate::agent::AgentState;
 use crate::agent::secret::{ApiKey, Secret};
-use crate::research::keys::{ResearchState, key_saved_setting, secret_of};
 
-/// 网关自己管的几把（别的几把在排版 Agent、事实调查、概念研究那里）
+/// DeepSeek、Tavily 的密钥（别的几把在 `agent`、`concept::keys` 和下面的 `gateway_secret`）
+pub struct KeyState {
+    deepseek: Secret,
+    tavily: Secret,
+}
+
+impl Default for KeyState {
+    fn default() -> Self {
+        let official = crate::agent::official();
+        KeyState { deepseek: Secret::for_key(ApiKey::Deepseek, official), tavily: Secret::for_key(ApiKey::Tavily, official) }
+    }
+}
+
+pub fn manage(app: &crate::App) {
+    app.manage(KeyState::default());
+}
+
+/// 「填过没有」记在哪个设置键
+pub(crate) fn key_saved_setting(which: ApiKey) -> &'static str {
+    match which {
+        ApiKey::Anthropic => crate::agent::KEY_SAVED,
+        ApiKey::Deepseek => "research.key_saved.deepseek",
+        ApiKey::Tavily => "research.key_saved.tavily",
+        // v0.4 概念研究的两把（`concept::keys`）
+        ApiKey::Openai | ApiKey::Mathpix => crate::concept::keys::saved_setting(which),
+        ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter => saved_setting(which),
+    }
+}
+
+pub(crate) fn secret_of<'a>(which: ApiKey, agent: &'a AgentState, key_state: &'a KeyState) -> &'a Secret {
+    match which {
+        ApiKey::Anthropic => agent.secret(),
+        ApiKey::Deepseek => &key_state.deepseek,
+        ApiKey::Tavily => &key_state.tavily,
+        ApiKey::Openai | ApiKey::Mathpix => crate::concept::keys::secret(which),
+        ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter => gateway_secret(which),
+    }
+}
+
+/// 网关自己管的几把（别的几把在排版 Agent、`KeyState`、概念研究那里）
 pub fn gateway_secret(which: ApiKey) -> &'static Secret {
     static GOOGLE: OnceLock<Secret> = OnceLock::new();
     static META: OnceLock<Secret> = OnceLock::new();
@@ -62,31 +101,31 @@ pub fn key_of(p: Provider) -> Option<ApiKey> {
 }
 
 pub fn secret<'a>(app: &'a AppHandle, which: ApiKey) -> &'a Secret {
-    // 几把密钥都活在 Tauri 管着的状态里（排版 Agent、事实调查各一份，概念研究、网关的在进程级的静态变量里）
+    // 几把密钥都活在 Tauri 管着的状态里（排版 Agent、`KeyState` 各一份，概念研究、网关的在进程级的静态变量里）
     let agent: tauri::State<'a, AgentState> = app.state();
-    let research: tauri::State<'a, ResearchState> = app.state();
-    secret_of(which, agent.inner(), research.inner())
+    let key_state: tauri::State<'a, KeyState> = app.state();
+    secret_of(which, agent.inner(), key_state.inner())
 }
 
 /// 填过没有（不读钥匙串）
 pub fn present(app: &AppHandle, which: ApiKey) -> bool {
-    let (state, agent, research) = (app.state::<AppState>(), app.state::<AgentState>(), app.state::<ResearchState>());
-    present_in(&state, &agent, &research, which)
+    let (state, agent, key_state) = (app.state::<AppState>(), app.state::<AgentState>(), app.state::<KeyState>());
+    present_in(&state, &agent, &key_state, which)
 }
 
 pub fn load(app: &AppHandle, which: ApiKey) -> Result<String, String> {
-    load_from(&app.state::<AgentState>(), &app.state::<ResearchState>(), which)
+    load_from(&app.state::<AgentState>(), &app.state::<KeyState>(), which)
 }
 
 /// 同 [`present`]，给手里只有这几份状态的（概念研究的命令和它的测试）：钥匙串里有、或设置里记着存过
-pub fn present_in(state: &AppState, agent: &AgentState, research: &ResearchState, which: ApiKey) -> bool {
+pub fn present_in(state: &AppState, agent: &AgentState, key_state: &KeyState, which: ApiKey) -> bool {
     let saved = crate::agent::setting(state, key_saved_setting(which)).as_deref() == Some("1");
-    secret_of(which, agent, research).known_present(saved)
+    secret_of(which, agent, key_state).known_present(saved)
 }
 
 /// 同 [`load`]
-pub fn load_from(agent: &AgentState, research: &ResearchState, which: ApiKey) -> Result<String, String> {
-    secret_of(which, agent, research).load()?.ok_or_else(|| format!("还没有填 {} 的 API 密钥。到「设置 › API 接口」填写后再试。", which.label()))
+pub fn load_from(agent: &AgentState, key_state: &KeyState, which: ApiKey) -> Result<String, String> {
+    secret_of(which, agent, key_state).load()?.ok_or_else(|| format!("还没有填 {} 的 API 密钥。到「设置 › API 接口」填写后再试。", which.label()))
 }
 
 pub fn save(app: &AppHandle, which: ApiKey, key: &str) -> Result<(), String> {

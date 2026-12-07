@@ -1,8 +1,10 @@
-//! 事实调查的记账与预算：每次调用模型或搜索之前按最坏情况估费用，加上本月已花的超过月度上限就不发；
-//! 调用之后按接口返回的用量记进账本（`agent/usage.jsonl`，和排版 Agent 共用一本账、一个月度上限，`decisions/0020`）。
+//! 走 `research_engine::ports` 那一套接口的记账与预算（原是 v0.3 事实调查的，`decisions/0020`）：各家的搜索、Claude 网页抓取、
+//! 概念研究的 OpenAI Responses、Mathpix。每次调用之前按最坏情况估费用，加上本月已花的超过月度上限就不发；
+//! 调用之后按接口返回的用量记进账本（`agent/usage.jsonl`，和网关 `gateway::meter`、排版 Agent 共用一本账、一个月度上限）。
+//! 和 `gateway::meter` 分开：那边查上限时占住这一笔（`Ledger::reserve`），这里只查不占（`Ledger::check`）。
 //!
-//! 真实接口（`anthropic`、`openai`、`tavily`）自己调 `Meter::check` / `Meter::record`；
-//! 模拟接口经 `Logged` 记一行「模拟」（不花钱，不计入上限），界面上的用量表照样看得到。
+//! 真实接口（`web::claude`、`web::tavily`、`web::native`、`concept::responses`……）自己调 `Meter::check` / `Meter::record`；
+//! 模拟接口经 `Logged` 记一行「模拟」（不花钱，不计入上限），界面上的用量表照样看得到。还有几样发 HTTP 的小工具（`agent`、`post_json`、重试）。
 
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};

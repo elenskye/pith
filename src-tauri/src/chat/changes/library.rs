@@ -94,7 +94,7 @@ fn collection_named(c: &Connection, name: &str) -> Result<Option<i64>, String> {
 /// 补全（2.0.0 第 17 期）：`import::complete` 算提议（联网在库锁外），每项一个勾
 fn complete_plan(d: &Doer, input: &Value) -> Result<Plan, String> {
     use crate::import::complete::Proposed;
-    let proposals = crate::import::complete::plan(d.state, &ints(input, "items"), &|| d.cancel.load(std::sync::atomic::Ordering::SeqCst))?;
+    let (proposals, checked) = crate::import::complete::plan_checked(d.state, &ints(input, "items"), &|| d.cancel.load(std::sync::atomic::Ordering::SeqCst))?;
     let mut items = Vec::new();
     for p in proposals {
         let target = d.state.with_db(|c| live_item(c, p.item))?;
@@ -107,7 +107,10 @@ fn complete_plan(d: &Doer, input: &Value) -> Result<Plan, String> {
         items.push(change(n, target, &label, p.before, p.after, &op));
     }
     if items.is_empty() {
-        return Err("这几条没有能补的（缺的字段查不到，站主改过的不动）。".into());
+        // 说清查了哪几条、各是什么结果：模型好照实告诉站主，不用猜（2.0.3）
+        let lines: Vec<String> = checked.iter().take(20).map(|c| format!("- {}", c.line())).collect();
+        let more = if checked.len() > 20 { format!("\n- ……还有 {} 条", checked.len() - 20) } else { String::new() };
+        return Err(format!("查了 {} 条，没有能补的（站主改过的字段不动）：\n{}{more}", checked.len(), lines.join("\n")));
     }
     Ok(plan_of("library_complete", items, None))
 }

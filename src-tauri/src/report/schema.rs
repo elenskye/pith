@@ -49,7 +49,7 @@ pub fn write() -> Value {
         "action": { "type": "string", "enum": ["new", "edit"] },
         "report": { "type": "string", "description": "edit：报告的 uid；不写是这段对话的那份" },
         "title": { "type": "string", "description": "标题：写这份报告回答的问题" },
-        "short": { "type": "string", "description": "短答：三到五句，先回答问题本身，带编号" },
+        "short": { "type": "string", "description": "短答：最多三句、两百字以内，先回答问题本身，带编号" },
         "blocks": { "type": "array", "items": block(), "description": "new：正文的块（程序给每块编号 b1、b2……）" },
         "ops": { "type": "array", "description": "edit：怎么改", "items": { "type": "object", "properties": {
             "op": { "type": "string", "enum": ["add", "replace", "remove"] },

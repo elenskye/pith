@@ -87,6 +87,26 @@ const colls: MColl[] = [
 ];
 const dismissed = new Set<string>();
 
+// 量大库用：?mock&items=20000 再合成这么多条（默认不加）。每 40 条带一份 PDF 和摘要（搜「合成摘要」出命中 PDF 的行），其中每 10 份文件缺失
+{
+  const n = Math.min(200_000, Math.max(0, Number(new URLSearchParams(location.search).get("items")) || 0));
+  const types = ["journalArticle", "book", "bookSection", "thesis", "report", "conferencePaper", "webpage"];
+  const fam = ["陈", "林", "周", "Smith", "Garcia", "Müller", "Tanaka", "Okafor"];
+  const base = Date.parse("2020-01-01T00:00:00Z");
+  for (let k = 0; k < n; k++) {
+    const id = 100_000 + k;
+    const at = new Date(base + k * 60_000).toISOString();
+    const pdf = k % 40 === 0;
+    items.push({
+      id, uid: `B${k}`, itemType: types[k % types.length],
+      fields: { title: k % 2 ? `合成文献 ${k}：制度变迁与地方治理` : `Synthetic study ${k} on survey measurement`, date: String(1950 + (k % 75)), ...(pdf ? { abstractNote: `合成摘要 ${k}：用来测命中 PDF 的行。` } : {}) },
+      creators: [k % 3 ? single(`${fam[k % fam.length]}${k % 100}`) : person(fam[k % fam.length], `A${k % 50}`), ...(k % 5 ? [] : [single("合作者")])],
+      tags: k % 13 ? [] : ["大库"], collectionIds: k % 7 ? [] : [1], source: "manual", createdAt: at, updatedAt: at, deletedAt: null,
+    });
+    if (pdf) atts.push({ id: 500_000 + k, itemId: id, kind: "stored", title: "Full Text PDF", originalName: `big-${k}.pdf`, contentType: "application/pdf", status: (k / 40) % 10 ? "ok" : "missing", size: 100_000, tags: [], collectionIds: [], createdAt: at, deletedAt: null });
+  }
+}
+
 // ---- 阅读：合成 PDF 与标注 ----
 /** 1.2.0 第 7 期：后台读字读到哪（模拟：第一份读完、别的在读） */
 function mockPdfText(a: MAtt): PdfText | null {
@@ -256,15 +276,31 @@ const named = (ids: number[]) => liveColls().filter((c) => ids.includes(c.id)).m
 const fail = (msg: string): never => {
   throw msg;
 };
-const findItem = (id: unknown) => items.find((i) => i.id === id) ?? fail("找不到这条文献，可能已被删除");
+// 按 id 找：记下标（items 只往后加，撤销时整份换掉，对不上就重建）；大库（?items=）下不用一条条扫
+let itemAt = new Map<unknown, number>();
+const findItem = (id: unknown): MItem => {
+  let k = itemAt.get(id);
+  if (k === undefined || items[k]?.id !== id) {
+    itemAt = new Map(items.map((x, i) => [x.id, i]));
+    k = itemAt.get(id);
+  }
+  return (k !== undefined ? items[k] : undefined) ?? fail("找不到这条文献，可能已被删除");
+};
 
 function dupGroups(): { ids: number[]; reason: string }[] {
   const alive = items.filter((i) => !i.deletedAt);
   const groups: { ids: number[]; reason: string }[] = [];
   const used = new Set<number>();
+  // 先按 DOI、题名 + 年份分桶，只在同桶里比（结果和两两比一样；大库下不卡）
+  const doiKey = (i: MItem) => (i.fields.DOI ? `d:${i.fields.DOI.toLowerCase()}` : null);
+  const tyKey = (i: MItem) => `t:${norm(i.fields.title ?? "")}|${year(i)}`;
+  const bucket = new Map<string, MItem[]>();
+  for (const i of alive) for (const k of [doiKey(i), tyKey(i)]) if (k) bucket.set(k, [...(bucket.get(k) ?? []), i]);
+  const order = new Map(alive.map((x, n) => [x, n]));
   for (const a of alive) {
     if (used.has(a.id)) continue;
-    const g = alive.filter((b) => b.id !== a.id && !dismissed.has([a.id, b.id].sort().join("-")) && ((a.fields.DOI && a.fields.DOI.toLowerCase() === b.fields.DOI?.toLowerCase()) || (norm(a.fields.title ?? "") === norm(b.fields.title ?? "") && year(a) === year(b))));
+    const near = [...new Set([...(bucket.get(doiKey(a) ?? "") ?? []), ...(bucket.get(tyKey(a)) ?? [])])].sort((x, y) => order.get(x)! - order.get(y)!);
+    const g = near.filter((b) => b.id !== a.id && !dismissed.has([a.id, b.id].sort().join("-")) && ((a.fields.DOI && a.fields.DOI.toLowerCase() === b.fields.DOI?.toLowerCase()) || (norm(a.fields.title ?? "") === norm(b.fields.title ?? "") && year(a) === year(b))));
     if (g.length) {
       const ids = [a.id, ...g.map((b) => b.id)];
       ids.forEach((i) => used.add(i));

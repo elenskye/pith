@@ -13,7 +13,7 @@ pnpm check
 
 ## 约定
 
-- **合成数据**：Zotero 合成夹具 `zotero_import::fixture`、各格式的合成样例、`transfer::tests::rich_library`（夹具导入 + App 里会产生的各种数据，连同证据账、压缩摘要、重答两版、两版的报告、提示词、盯着的文件夹、字段来源，`later_sample`）；旧事实调查用虚构的「示例市」（两次查完的样子冻在 `src-tauri/fixtures/research/runs/`，迁旧调查的测试用），概念研究的 EPUB 夹具现拼。
+- **合成数据**：Zotero 合成夹具 `zotero_import::fixture`、各格式的合成样例、`transfer::tests::rich_library`（夹具导入 + App 里会产生的各种数据，连同证据账、压缩摘要、重答两版、两版的报告、提示词、盯着的文件夹、字段来源，`later_sample`）；联网用虚构的「示例市」（`crate::fixtures`、`src-tauri/fixtures/web/`，原是旧事实调查的夹具），概念研究的 EPUB 夹具现拼。
 - **地方**：临时目录 `db::tests::temp_dir`（离开作用域删除）、内存库 `db::tests::memory_db`（带内存搜索索引）。Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类。
 - **不联网、不花钱**：测试、开发版、用 `PITH_DATA_DIR` 另指数据目录的打包版里，模型、搜索、网页、Mathpix、本机向量和重排都是模拟的，不碰钥匙串；HTTP 用本地假服务器回放。`PITH_REAL_MODEL=1` 加 `PITH_API_KEY_FILE`（每行 `名字=密钥`）才用真接口，测试代码从不读钥匙串。
 - **手动跑的**标 `#[ignore]`：读真实副本的、联网的、花钱的。真实验收在每版的上限内直接花（`CLAUDE.md` 规则 4），结果记进那一版的验收决策；真实数据只读副本、只打印聚合数字，绝不读写 `~/Zotero/`、`~/Pith/`。
@@ -58,7 +58,7 @@ pnpm check
 | 深度调研 | `chat/tests_report.rs`、`report/tests.rs`、`harness/gate.rs`、`kb/cite.rs`、`src/report/{chart,report}.test.ts` | 先问三题（几张卡答的加起来、跳过、问不了站主当问过）才放搜和读，被拦的同一调用反复调算打转；报告里每个编号都是工具真交回过原文的（子代理复述的、旧报告和知识库块里内嵌的不算），图上的数在原文里、对照表的数格也核，范围写法拒；同一批先读后写看得见；`report_read` 只读这段对话的；计算编号只看这一支；新一版不盖站主手改过的材料；删对话报告留着、版本不再挂着被删的消息；迁旧调查 |
 | 对话、角色 | `chat/tests.rs` | 内置角色改了不多出一个、删掉就是改回默认；给模型看的对话照存下的重放；回答 body 的段落、卡片、transcript；代码围栏留着空行；等着的卡重开后还在、接着开一回并进同一条；新消息收卡；旧问题卡还读得出；以前的概念研究在有对话前列一条，旧调查不列（迁成了报告） |
 | 知识库 | `kb/tests.rs`、`kb/folder_tests.rs` | 一份材料进几个库、同一来源只种一次；切块（改正文时同一位置的块 id 不变）；检索（没向量只按词并说明、中文问题从译本映射回原著、勾了空库找不到）；读原文不出这一章；引用编号 `[P12]` → `[1]` 和页边注；对齐用上相似度；本机文件各格式（Markdown、字幕、GBK 文本、Word、存下的网页、EPUB、图片）、再种是同一份；文件夹（跳过的、改过的、不在了的、停下接着种）；本机 PDF、扫描件亮段；导入文献库 |
-| 联网 | `web/tests.rs`、`web/gemini.rs`、`research/download.rs`、`research/content.rs` | 搜、取回存快照、分段带 `[W12]`、同样的内容只存一份、只取这段对话出现过的网址、重抓按编号对回同一段、`web_find`、文中的图读到才下载；各家用自己的搜索、没有的退到 Tavily 或借别家；账本记 `chat_web`；抓取走引擎（跳转、内网、大小、间隔、停）、编码（GBK、Big5、UTF-16） |
+| 联网 | `web/tests.rs`、`web/gemini.rs`、`web/download.rs`、`web/content.rs`、`web/claude.rs`、`web/tavily.rs` | 搜、取回存快照、分段带 `[W12]`、同样的内容只存一份、只取这段对话出现过的网址、重抓按编号对回同一段、`web_find`、文中的图读到才下载；各家用自己的搜索、没有的退到 Tavily 或借别家；账本记 `chat_web`；抓取走引擎（跳转、内网、大小、间隔、停）、编码（GBK、Big5、UTF-16） |
 | 项目、交接 | `project/tests.rs`、`project/read.rs`、`project/context.rs` | 三种骨架逐个文件核对、有东西的文件夹整棵树不变、文件夹的规矩、挪了地方按 `.pith` 认回；读工具走不出项目（`..`、绝对路径、软链接）；交接单编号、没读过 `HANDOFF.md` 就拒、挂上的项目只多 `tasks/`；接回（有 Git、没 Git）、报告只种一份；`FILE-n` 只认这段对话的库 |
 | 命令行 `pith`、暂存箱 | `cli/tests.rs`、`project/inbox.rs` | Pith 的连接一直开着：项目里、项目外（退出码 2）、挂上的、没引用库的项目；只看得到引用的库；`kb file` 是克隆、路径不露、再拿一次不多一份；向量建好才按意思找；`inbox add` 去重；跑完数据目录里 `-wal`、`-shm` 以外的文件没变。`0022` 重建 `passages`：编号和图挂的块不变、删了再加不重用（`transfer/tests.rs`） |
 | 技能、插件 | `plugins.rs`、`project/tests.rs` | 十个插件读得出、和工具表对得上、名录顺序固定；项目技能三处、软链接指同一份只算一次、指到项目外的不认；`propose_skill` 没点「存」不落盘、带密钥的拒；`/名字` 加上技能；站主的技能随整库导出恢复 |
@@ -70,13 +70,13 @@ pnpm check
 | 文档引擎 | `crates/docx-engine/tests/`（`w5_layout`、`structure`、`outline`、`cite`）、`crates/docx-engine/src/` | 结构类排版六类、单面 / 双面、重复执行不重复加；**把排好的文档逐项改坏，校验器都查得出**；计划预览的命中数 = 排版器实际改的段落数；引文刷新、独立核对查出手改、Zotero 域代码转换、VBA 和模板生成确定 |
 | 引文排版（前端） | `src/cite/*.test.ts` | citeproc-js：APA / GB/T / Chicago 的引文与书目、全部内置样式能排；GB/T 页码在方括号外「[2]17」；前后缀、中文全名；概念研究的页码 + 段落号写法 |
 | 轻量 Markdown（前端） | `src/chat/markdown.test.ts` | 小标题、列表、段落按顺序拆开；整行加粗算小标题；`>` 引文连成一段；表格 |
-| 旧事实调查留下的、迁成报告 | `crates/research-engine`（单元测试）、`research/*.rs`、`report/legacy.rs` | 认数、文字折叠、可信度、旧报告组装和对比；冻住的旧调查存取；迁移：一个问题一份报告、旧编号写成纯文字（没有会被当成编号的方括号）、旧引用和链接认到报告、知识库最早那份材料改指报告（正文和段落编号不动，别的几份原样留着、点开认到报告）、没种的进暂存箱、迁前备份一次、坏的一次跳过别的照迁、跑两次不多建、迁过来的接着改得了 |
+| 研究用的纯逻辑 | `crates/research-engine`（单元测试） | 认数、文字折叠、可信度、Markdown |
 | 概念研究 | `crates/concept-engine`（单元测试、`tests/text.rs`、`tests/flow.rs`、`tests/reanchor.rs`）、`concept/tests.rs`、`concept/reparse_tests.rs` | 单元、角色、段落号、页码（不一直往下带）；对齐（合并、拆分、多出一段，结果确定）；`SKILL.md` 格式检查；四种入口、反方、推演；**改坏**（引文改一个字、挂错段落、标成原文却没有锚点）都拦下；重新解析（uid、id、对齐、研究跟过去，中途出错整个回滚）；EPUB 经 engine-txt 读出 |
 | 本机模型、语义检索 | `local/*.rs`、`concept/semantic.rs`、`crates/concept-engine/src/excerpt.rs` | 清单取每类第一个、只停自己启动的；向量只建一次、文字变了只重算那一段；索引没建、重排用不了、向量服务用不了各有退路；长文挑片段都是原文里连续的文字 |
 
 ## 升级流程（每次加 migration 都靠它，`decisions/0013`）
 
-1. `migrations_only_add`：migration 只建表、加列、建索引。要改数据的是例外，为它单独写升级测试（现在只有 `0022`：`passage_ids_survive_the_rebuild`）。
+1. `migrations_only_add`：migration 只建表、加列、建索引。要改数据、删东西的是例外，为它单独写升级测试（`0022`：`passage_ids_survive_the_rebuild`；`0032` 删旧事实调查的表：`old_research_tables_are_dropped`，用冻结的 `library-v31.json`）。
 2. `every_old_version_upgrades_without_loss`：合成的完整库投影到第 1 … N-1 版 → 升到最新 → 旧数据逐表一致、App 的读取全部能用（`exercise`）。
 3. `frozen_fixtures_upgrade_to_latest`：`src-tauri/fixtures/library-vN.json`（当时的代码生成）恢复 → 升级 → 同样检查。**加新 migration 之前**先冻结当前版本（生成后提交，提交过的不改）：`cargo test -p pith --lib freeze_fixture -- --ignored`；忘了先冻、migration 已经加上的，`PITH_FREEZE_SCHEMA=<版本>` 把合成库投影到那一版再冻（还没提交的那一份可以重冻）。
 

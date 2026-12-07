@@ -144,15 +144,14 @@ export function reportV3(prev: ReportDoc): ReportDoc {
 
 // ---------- 存着的报告 ----------
 
-/** legacyRun：迁过来的旧调查 uid（report_get 也认它） */
-type Stored = { uid: string; conversation: string | null; title: string; legacyRun: string | null; versions: { version: number; createdAt: string; doc: ReportDoc }[] };
+type Stored = { uid: string; conversation: string | null; title: string; versions: { version: number; createdAt: string; doc: ReportDoc }[] };
 const reports = new Map<string, Stored>();
 let seq = 0;
 
 /** 写一版：没有就建（第 1 版），有了接着出一版；交回第几版 */
 export function writeReport(uid: string | null, conversation: string | null, doc: ReportDoc, at = now()): { uid: string; version: number } {
   const id = uid ?? `rp${++seq}`;
-  const r = reports.get(id) ?? (reports.set(id, { uid: id, conversation, title: doc.title, legacyRun: null, versions: [] }), reports.get(id)!);
+  const r = reports.get(id) ?? (reports.set(id, { uid: id, conversation, title: doc.title, versions: [] }), reports.get(id)!);
   const version = r.versions.length + 1;
   r.versions.push({ version, createdAt: at, doc: structuredClone(doc) });
   r.title = doc.title;
@@ -161,7 +160,7 @@ export function writeReport(uid: string | null, conversation: string | null, doc
 export const latestDoc = (uid: string) => reports.get(uid)?.versions.at(-1)?.doc ?? null;
 export const reportOfChat = (conv: string) => [...reports.values()].find((r) => r.conversation === conv) ?? null;
 
-// 一份从旧调查迁过来的（没有对话），知识库「随手存」里那张调查报告卡点开是它
+// 一份没有对话的报告，知识库「随手存」里那张调查报告卡点开是它
 export const SAMPLE_REPORT = "rp-sample";
 {
   const v1 = reportV1();
@@ -169,10 +168,8 @@ export const SAMPLE_REPORT = "rp-sample";
   writeReport(SAMPLE_REPORT, null, v1, ago(30));
   writeReport(SAMPLE_REPORT, null, v2, ago(29));
   writeReport(SAMPLE_REPORT, null, reportV3(v2), ago(5));
-  reports.get(SAMPLE_REPORT)!.legacyRun = "RUN2";
 }
-/** 报告 uid 或旧调查的 uid */
-const findReport = (uid: string) => reports.get(uid) ?? [...reports.values()].find((r) => r.legacyRun === uid);
+const findReport = (uid: string) => reports.get(uid);
 
 /** 原编号换成 [n]：照短答、块、来源、没查到的先后编号；几个挤在一起的 [W1, W2] 拆开 */
 function view(uid: string, version: number | null): ReportView {
@@ -225,7 +222,7 @@ const fileOf = (title: string) => title.replace(/[\\/:*?"<>|]+/g, " ").trim();
 export const reportHandlers: Record<string, (a: Args) => unknown> = {
   report_list: () =>
     [...reports.values()]
-      .map((r) => ({ uid: r.uid, title: r.title, conversation: r.conversation, legacyRun: r.legacyRun, updatedAt: r.versions.at(-1)?.createdAt ?? "" }))
+      .map((r) => ({ uid: r.uid, title: r.title, conversation: r.conversation, updatedAt: r.versions.at(-1)?.createdAt ?? "" }))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
   report_get: ({ uid, version }) => view(String(uid), typeof version === "number" ? version : null),
   report_export: ({ uid, version, format, dir }) => {

@@ -296,8 +296,47 @@ fn propose(id: i64, now: &Now, looked: Option<&Got>, page: &str, pdf_title: Opti
     out
 }
 
-/// 算这几条的提议（`items` 空 = 最近入库的那一批）。联网在库锁外面做；每条之前看 `cancelled`，点了停就交回已经算出来的
+/// 查过的一条：没有能补的时候照它说查了哪几条（2.0.3）
+#[derive(Clone, Debug, PartialEq)]
+pub struct Checked {
+    pub item: i64,
+    pub title: String,
+    pub looked: Looked,
+    /// 这一条提了几项
+    pub proposed: usize,
+}
+
+/// 这一条联网查了没有
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Looked {
+    /// 查到了
+    Hit,
+    /// 查了，没查到（或被限流）
+    Miss,
+    /// 没联网（设置关着、断网）
+    Off,
+}
+
+impl Checked {
+    /// 给模型的一行：「条目 12《题名》：联网查到了，核心字段都齐」
+    pub fn line(&self) -> String {
+        let looked = match self.looked {
+            Looked::Hit => "联网查到了，和库里的一样或是站主改过的",
+            Looked::Miss => "联网没查到",
+            Looked::Off => "没联网，只对了 PDF 第一页",
+        };
+        format!("条目 {}《{}》：{looked}", self.item, text::short(&self.title, 40))
+    }
+}
+
+/// 只要提议的（测试用）
+#[cfg(test)]
 pub fn plan(state: &AppState, items: &[i64], cancelled: &dyn Fn() -> bool) -> Result<Vec<Proposal>, String> {
+    plan_checked(state, items, cancelled).map(|(p, _)| p)
+}
+
+/// 算这几条的提议（`items` 空 = 最近入库的那一批），连同查过的每一条。联网在库锁外面做；每条之前看 `cancelled`，点了停就交回已经算出来的
+pub fn plan_checked(state: &AppState, items: &[i64], cancelled: &dyn Fn() -> bool) -> Result<(Vec<Proposal>, Vec<Checked>), String> {
     let ids = if items.is_empty() { state.with_db(|c| intake::last_batch_items(c))? } else { items.to_vec() };
     if ids.is_empty() {
         return Err("最近没有入库的一批；要补哪几条，items 写条目号（library_search 给的）。".into());
@@ -306,6 +345,7 @@ pub fn plan(state: &AppState, items: &[i64], cancelled: &dyn Fn() -> bool) -> Re
     let mut http = enabled.then(|| intake::http_for(state, &mut None));
     let mut pacer = Pacer::default();
     let mut out = Vec::new();
+    let mut checked = Vec::new();
     for id in ids.into_iter().take(50) {
         if cancelled() {
             break;
@@ -334,9 +374,20 @@ pub fn plan(state: &AppState, items: &[i64], cancelled: &dyn Fn() -> bool) -> Re
             }
             None => None,
         };
-        out.extend(propose(id, &now, looked.as_ref(), &page, pdf_title.as_deref()));
+        let proposals = propose(id, &now, looked.as_ref(), &page, pdf_title.as_deref());
+        checked.push(Checked {
+            item: id,
+            title: now.get("title").unwrap_or_else(|| "没有题名".into()),
+            looked: match (&http, &looked) {
+                (_, Some(_)) => Looked::Hit,
+                (Some(_), None) => Looked::Miss,
+                (None, None) => Looked::Off,
+            },
+            proposed: proposals.len(),
+        });
+        out.extend(proposals);
     }
-    Ok(out)
+    Ok((out, checked))
 }
 
 /// 拿这条现在的样子去查：DOI / arXiv / ISBN，没有就靠题名（Crossref 认）

@@ -2,7 +2,7 @@
 //!
 //! - 角色：内置五个写在这里（`BUILTIN`），改过的用同一个 uid 存进 roles 表；新建的也存进去。
 //! - 对话：消息的 body 是 JSON（前端照它画：你说的话、Pith 的状态行、段落、编号、反问、交付卡）。
-//!   概念研究没有对话，列表里照样列出来（`list`），点开、接着问时再建对话（`ensure_for_ref`）；以前的调查迁成了报告，不再列。
+//!   概念研究没有对话，列表里照样列出来（`list`），点开、接着问时再建对话（`ensure_for_ref`）。
 //! - 知识库在 `crate::kb`（1.1.0 第 3 期从这里挪出去：材料能进多个库、段落块、检索）。
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -662,7 +662,7 @@ pub fn delete(c: &Connection, uid: &str) -> Result<(), String> {
     tx.commit()
 }
 
-/// 对话历史：对话，加上还没有对话的概念研究；新的在前（旧事实调查迁成了报告，`report::legacy`，不再列）
+/// 对话历史：对话，加上还没有对话的概念研究；新的在前
 pub fn list(c: &Connection) -> Result<Vec<ConvSummary>, String> {
     let mut st = c.prepare("SELECT v.uid, v.title, v.role_uid, v.skill, v.ref_uid, v.stage, v.created_at, v.updated_at, p.uid FROM conversations v LEFT JOIN projects p ON p.id = v.project_id").map_err(err)?;
     let mut out = st

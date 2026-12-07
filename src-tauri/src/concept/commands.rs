@@ -36,12 +36,12 @@ use crate::agent::secret::{ApiKey, Place};
 use crate::agent::usage::{self, Ledger, Prices};
 use crate::agent::{self as format_agent, AgentState};
 use crate::common::new_uid;
-use crate::research::anthropic;
-use crate::research::keys::ResearchState;
-use crate::research::download::{Downloader, WithFallback};
-use crate::research::meter::{self, Logged, Meter};
-use crate::research::snapshot::Snapshots;
-use crate::research::tavily::{Depth, Tavily};
+use crate::gateway::keys::KeyState;
+use crate::gateway::port_meter::{self as meter, Logged, Meter};
+use crate::web::claude;
+use crate::web::download::{Downloader, WithFallback};
+use crate::web::snapshot::Snapshots;
+use crate::web::tavily::{Depth, Tavily};
 use crate::{AppState, text as apptext};
 
 const SETTINGS_KEY: &str = "concept.settings";
@@ -97,7 +97,7 @@ impl Settings {
     pub fn provider(&self) -> &'static str {
         match self.pick {
             Some(p) => p.model.provider.id(),
-            None if self.model.starts_with("claude") => anthropic::PROVIDER,
+            None if self.model.starts_with("claude") => claude::PROVIDER,
             None => responses::PROVIDER,
         }
     }
@@ -116,7 +116,7 @@ impl Settings {
     pub fn keys_needed(&self, with_web: bool) -> Vec<ApiKey> {
         let mut out: Vec<ApiKey> = match self.pick {
             Some(p) => crate::gateway::keys::key_of(p.model.provider).into_iter().collect(),
-            None => vec![if self.provider() == anthropic::PROVIDER { ApiKey::Anthropic } else { ApiKey::Openai }],
+            None => vec![if self.provider() == claude::PROVIDER { ApiKey::Anthropic } else { ApiKey::Openai }],
         };
         if with_web && self.search_engine() == TAVILY {
             out.push(ApiKey::Tavily);
@@ -234,19 +234,19 @@ pub fn on_startup(c: &rusqlite::Connection) {
 // ---------- 密钥 ----------
 // OpenAI、Mathpix 在 `concept::keys`；Anthropic、Tavily 和排版、调查共用（都经 `gateway::keys` 取）
 
-fn has_key(state: &AppState, agent: &AgentState, research: &ResearchState, which: ApiKey) -> bool {
-    crate::gateway::keys::present_in(state, agent, research, which)
+fn has_key(state: &AppState, agent: &AgentState, key_state: &KeyState, which: ApiKey) -> bool {
+    crate::gateway::keys::present_in(state, agent, key_state, which)
 }
 
-fn load_key(agent: &AgentState, research: &ResearchState, which: ApiKey) -> Result<String, String> {
-    crate::gateway::keys::load_from(agent, research, which)
+fn load_key(agent: &AgentState, key_state: &KeyState, which: ApiKey) -> Result<String, String> {
+    crate::gateway::keys::load_from(agent, key_state, which)
 }
 
-fn missing_keys(state: &AppState, agent: &AgentState, research: &ResearchState, s: &Settings, with_web: bool) -> Vec<String> {
+fn missing_keys(state: &AppState, agent: &AgentState, key_state: &KeyState, s: &Settings, with_web: bool) -> Vec<String> {
     if mock_mode() {
         return Vec::new();
     }
-    s.keys_needed(with_web).into_iter().filter(|k| !has_key(state, agent, research, *k)).map(|k| k.label().to_string()).collect()
+    s.keys_needed(with_web).into_iter().filter(|k| !has_key(state, agent, key_state, *k)).map(|k| k.label().to_string()).collect()
 }
 
 // ---------- 接口的组装 ----------
@@ -257,7 +257,7 @@ struct Kit {
     fetch: Box<dyn Fetch>,
 }
 
-fn kit(state: &AppState, agent: &AgentState, research: &ResearchState, s: &Settings) -> Result<Kit, String> {
+fn kit(state: &AppState, agent: &AgentState, key_state: &KeyState, s: &Settings) -> Result<Kit, String> {
     let root = &state.paths.root;
     let concept_snaps = shelf::snapshots(root);
     if mock_mode() {
@@ -271,13 +271,13 @@ fn kit(state: &AppState, agent: &AgentState, research: &ResearchState, s: &Setti
     let prices = s.prices.clone();
     let meter = Arc::new(Meter::new(root, format_agent::budget(state), prices));
     let pick = s.pick.ok_or("没读到概念研究的预设。")?;
-    let model: Box<dyn Model> = crate::research::keys::port_for(state, agent, research, pick)?;
+    let model: Box<dyn Model> = crate::gateway::port::port_for(state, agent, key_state, pick)?;
     // 上网找：开着「专用搜索」照对话的规矩挑（这个接口自带的 → 「联网搜索」预设的 → Tavily → 借别的接口的），关了只用 Tavily；
     // 都没有时真要上网才报错（没开「也上网找」不要求）
     let search: Box<dyn Search> = if s.dedicated_search {
-        crate::research::keys::search_for(state, agent, research, pick.model.provider, &meter).unwrap_or_else(|| Box::new(NoSearch))
+        crate::web::search_in(state, agent, key_state, pick.model.provider, &meter).unwrap_or_else(|| Box::new(NoSearch))
     } else {
-        match load_key(agent, research, ApiKey::Tavily) {
+        match load_key(agent, key_state, ApiKey::Tavily) {
             Ok(k) => Box::new(Tavily::new(None, k, Depth::Basic, meter.clone())),
             Err(_) => Box::new(NoSearch),
         }
@@ -369,7 +369,7 @@ pub struct ConceptStatus {
     running: Option<String>,
 }
 
-fn status(state: &AppState, agent: &AgentState, research: &ResearchState, concept: &ConceptState) -> ConceptStatus {
+fn status(state: &AppState, agent: &AgentState, key_state: &KeyState, concept: &ConceptState) -> ConceptStatus {
     let s = settings(state);
     let (skills, broken_skills) = catalog(state);
     let ledger = Ledger::new(&state.paths.root);
@@ -379,7 +379,7 @@ fn status(state: &AppState, agent: &AgentState, research: &ResearchState, concep
     // 这个预设的接口那一把、Mathpix
     let mut which: Vec<ApiKey> = s.pick.and_then(|p| crate::gateway::keys::key_of(p.model.provider)).into_iter().collect();
     which.push(ApiKey::Mathpix);
-    let keys = which.into_iter().map(|k| KeyStatus { which: k, label: k.label(), has: has_key(state, agent, research, k), place: crate::research::keys::secret_of(k, agent, research).place(), needed: needed.contains(&k) || k == ApiKey::Mathpix }).collect();
+    let keys = which.into_iter().map(|k| KeyStatus { which: k, label: k.label(), has: has_key(state, agent, key_state, k), place: crate::gateway::keys::secret_of(k, agent, key_state).place(), needed: needed.contains(&k) || k == ApiKey::Mathpix }).collect();
     let p = s.prices.model(&s.model);
     ConceptStatus {
         mock: mock_mode(),
@@ -594,16 +594,16 @@ fn unit_infos(t: &Text, alignment: Option<&Alignment>) -> Vec<UnitInfo> {
 // ---------- 命令：设置与密钥 ----------
 
 #[tauri::command(async)]
-pub fn concept_status(state: State<AppState>, agent: State<AgentState>, research: State<ResearchState>, concept: State<ConceptState>) -> ConceptStatus {
-    status(&state, &agent, &research, &concept)
+pub fn concept_status(state: State<AppState>, agent: State<AgentState>, key_state: State<KeyState>, concept: State<ConceptState>) -> ConceptStatus {
+    status(&state, &agent, &key_state, &concept)
 }
 
 #[tauri::command(async)]
-pub fn concept_settings_set(state: State<AppState>, agent: State<AgentState>, research: State<ResearchState>, concept: State<ConceptState>, settings: Settings) -> Result<ConceptStatus, String> {
+pub fn concept_settings_set(state: State<AppState>, agent: State<AgentState>, key_state: State<KeyState>, concept: State<ConceptState>, settings: Settings) -> Result<ConceptStatus, String> {
     settings.check()?;
     let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
     state.with_db(|c| crate::metadata::put_setting(c, SETTINGS_KEY, Some(&json)))?;
-    Ok(status(&state, &agent, &research, &concept))
+    Ok(status(&state, &agent, &key_state, &concept))
 }
 
 /// 在访达中打开技能文件夹（没有就建）
@@ -667,7 +667,7 @@ pub fn save_text_in(c: &rusqlite::Connection, text: &Text, meta: &store::Meta, a
 
 /// 文献库里的一个 EPUB / PDF 附件：EPUB 直接解析出结构预览；PDF 先算页数和费用
 #[tauri::command(async)]
-pub fn concept_text_prepare(state: State<AppState>, agent: State<AgentState>, research: State<ResearchState>, concept: State<ConceptState>, attachment_id: i64) -> Result<Prepared, String> {
+pub fn concept_text_prepare(state: State<AppState>, agent: State<AgentState>, key_state: State<KeyState>, concept: State<ConceptState>, attachment_id: i64) -> Result<Prepared, String> {
     let file = state.with_db(|c| shelf::attachment_file(c, &state.paths.attachments, attachment_id))?;
     let bytes = std::fs::read(&file.path).map_err(|e| format!("读不了附件文件：{e}"))?;
     if file.ext == "pdf" {
@@ -679,7 +679,7 @@ pub fn concept_text_prepare(state: State<AppState>, agent: State<AgentState>, re
         let spent = Ledger::new(&state.paths.root).month_total(apptext::now_iso().get(..7).unwrap_or("")).unwrap_or(0.0);
         let existing = state.with_db(|c| reparse::existing(c, attachment_id))?;
         let ticket = concept.ticket(Ticket::Pdf { attachment_id, pages });
-        return Ok(Prepared::Pdf { ticket, pages, limit: s.pdf_page_limit, over_limit: pages > s.pdf_page_limit, has_mathpix: mock_mode() || has_key(&state, &agent, &research, ApiKey::Mathpix), cost_usd: pages as f64 * crate::pdf::mathpix::PAGE_USD, budget_usd: format_agent::budget(&state), month_spent_usd: spent, mock: mock_mode(), existing });
+        return Ok(Prepared::Pdf { ticket, pages, limit: s.pdf_page_limit, over_limit: pages > s.pdf_page_limit, has_mathpix: mock_mode() || has_key(&state, &agent, &key_state, ApiKey::Mathpix), cost_usd: pages as f64 * crate::pdf::mathpix::PAGE_USD, budget_usd: format_agent::budget(&state), month_spent_usd: spent, mock: mock_mode(), existing });
     }
     let (mut t, meta) = parse_epub(&bytes)?;
     // 重新解析：默认沿用原来的段落号写法（预览里还可以换）
@@ -694,12 +694,12 @@ pub fn concept_text_prepare(state: State<AppState>, agent: State<AgentState>, re
 
 /// PDF：用户确认后转文字。有 Mathpix 密钥（或模拟模式）走 Mathpix；`local` 或没有密钥时用本机取文字（扫描页本机识别）
 #[tauri::command(async)]
-pub fn concept_pdf_convert(state: State<AppState>, agent: State<AgentState>, research: State<ResearchState>, concept: State<ConceptState>, ticket: u64, local: bool) -> Result<TextPreview, String> {
+pub fn concept_pdf_convert(state: State<AppState>, agent: State<AgentState>, key_state: State<KeyState>, concept: State<ConceptState>, ticket: u64, local: bool) -> Result<TextPreview, String> {
     let Ticket::Pdf { attachment_id, pages } = concept.take(ticket)? else { return Err("这次确认已经过期，请重新确认。".into()) };
     let file = state.with_db(|c| shelf::attachment_file(c, &state.paths.attachments, attachment_id))?;
     let bytes = std::fs::read(&file.path).map_err(|e| format!("读不了附件文件：{e}"))?;
     let title = file.name.trim_end_matches(".pdf").to_string();
-    let use_mathpix = !local && (mock_mode() || has_key(&state, &agent, &research, ApiKey::Mathpix));
+    let use_mathpix = !local && (mock_mode() || has_key(&state, &agent, &key_state, ApiKey::Mathpix));
     concept.claim("pdf")?;
     let _busy = Busy(&concept);
     let (t, converter, mut warnings) = if use_mathpix {
@@ -707,7 +707,7 @@ pub fn concept_pdf_convert(state: State<AppState>, agent: State<AgentState>, res
         let mock = mock_mode();
         let s = settings(&state);
         let opts = crate::pdf::mathpix::options(&state.paths.root, s.mathpix_base.as_deref(), mock);
-        let keys = if mock { engine_pdf::mathpix::Keys::new("mock", "mock") } else { crate::pdf::mathpix::keys(&load_key(&agent, &research, ApiKey::Mathpix)?)? };
+        let keys = if mock { engine_pdf::mathpix::Keys::new("mock", "mock") } else { crate::pdf::mathpix::keys(&load_key(&agent, &key_state, ApiKey::Mathpix)?)? };
         let meter = (!mock).then(|| Meter::new(&state.paths.root, format_agent::budget(&state), s.prices.clone()));
         let done = crate::pdf::mathpix::convert(&bytes, &keys, &opts, meter.as_ref(), &concept.cancel, &|_| {})?;
         let mut w = if mock {
@@ -1069,7 +1069,7 @@ fn worst_model(s: &Settings, prices: &Prices, input: u64, max_output: u64) -> (f
     }
 }
 
-fn preview_run(state: &AppState, agent: &AgentState, research: &ResearchState, concept: &ConceptState, skill: &Skill, run: &Run, ticket: Ticket) -> Result<RunPreview, String> {
+fn preview_run(state: &AppState, agent: &AgentState, key_state: &KeyState, concept: &ConceptState, skill: &Skill, run: &Run, ticket: Ticket) -> Result<RunPreview, String> {
     let s = settings(state);
     let prices = if s.prices.models.is_empty() { Prices::default() } else { s.prices.clone() };
     let scope = run.scope.clone().ok_or("内部错误：没有范围")?;
@@ -1148,18 +1148,18 @@ fn preview_run(state: &AppState, agent: &AgentState, research: &ResearchState, c
         budget_usd: budget,
         month_spent_usd: spent,
         within_budget: mock_mode() || spent + max <= budget,
-        missing_keys: missing_keys(state, agent, research, &s, with_web),
+        missing_keys: missing_keys(state, agent, key_state, &s, with_web),
         mock: mock_mode(),
     })
 }
 
 /// 新的一次研究（`resume` 为空）或接着做一次没做完的：算出每步发什么、最坏多少钱（不联网）
 #[tauri::command(async)]
-pub fn concept_run_prepare(state: State<AppState>, agent: State<AgentState>, research: State<ResearchState>, concept: State<ConceptState>, request: Option<RunRequest>, resume: Option<String>) -> Result<RunPreview, String> {
-    run_prepare(&state, &agent, &research, &concept, request, resume)
+pub fn concept_run_prepare(state: State<AppState>, agent: State<AgentState>, key_state: State<KeyState>, concept: State<ConceptState>, request: Option<RunRequest>, resume: Option<String>) -> Result<RunPreview, String> {
+    run_prepare(&state, &agent, &key_state, &concept, request, resume)
 }
 
-fn run_prepare(state: &AppState, agent: &AgentState, research: &ResearchState, concept: &ConceptState, request: Option<RunRequest>, resume: Option<String>) -> Result<RunPreview, String> {
+fn run_prepare(state: &AppState, agent: &AgentState, key_state: &KeyState, concept: &ConceptState, request: Option<RunRequest>, resume: Option<String>) -> Result<RunPreview, String> {
     if let Some(uid) = resume {
         let (text_uid, run) = state.with_db(|c| Ok((store::run_text(c, &uid)?, store::run_load(c, &uid)?)))?;
         if run.status == RunStatus::Done {
@@ -1168,7 +1168,7 @@ fn run_prepare(state: &AppState, agent: &AgentState, research: &ResearchState, c
         let sk = find_skill(state, &run.skill)?;
         let scope = run.scope.clone().ok_or("这次研究没有范围")?;
         let ticket = Ticket::Run { text_uid, skill: sk.name.clone(), scope: Box::new(scope), targets: run.targets.clone(), previous: run.previous.clone(), resume: Some(uid) };
-        return preview_run(state, agent, research, concept, &sk, &run, ticket);
+        return preview_run(state, agent, key_state, concept, &sk, &run, ticket);
     }
     let r = request.ok_or("没有给要研究的范围")?;
     let sk = find_skill(state, &r.skill)?;
@@ -1177,19 +1177,19 @@ fn run_prepare(state: &AppState, agent: &AgentState, research: &ResearchState, c
     let s = settings(state);
     let run = flow::new_run("preview", &sk, scope.clone(), targets.clone(), ModelRef { provider: s.provider().into(), model: s.model.clone() }, &s.effort, mock_mode(), apptext::now_iso())?;
     let ticket = Ticket::Run { text_uid: r.text_uid, skill: sk.name.clone(), scope: Box::new(scope), targets, previous: None, resume: None };
-    preview_run(state, agent, research, concept, &sk, &run, ticket)
+    preview_run(state, agent, key_state, concept, &sk, &run, ticket)
 }
 
 /// 用同一技能对同一范围重跑（旧结果保留）
 #[tauri::command(async)]
-pub fn concept_rerun_prepare(state: State<AppState>, agent: State<AgentState>, research: State<ResearchState>, concept: State<ConceptState>, uid: String) -> Result<RunPreview, String> {
+pub fn concept_rerun_prepare(state: State<AppState>, agent: State<AgentState>, key_state: State<KeyState>, concept: State<ConceptState>, uid: String) -> Result<RunPreview, String> {
     let (text_uid, old) = state.with_db(|c| Ok((store::run_text(c, &uid)?, store::run_load(c, &uid)?)))?;
     let sk = find_skill(&state, &old.skill)?;
     let scope = old.scope.clone().ok_or("这次研究没有范围")?;
     let s = settings(&state);
     let run = flow::new_run("preview", &sk, scope.clone(), old.targets.clone(), ModelRef { provider: s.provider().into(), model: s.model.clone() }, &s.effort, mock_mode(), apptext::now_iso())?;
     let ticket = Ticket::Run { text_uid, skill: sk.name.clone(), scope: Box::new(scope), targets: old.targets, previous: Some(uid), resume: None };
-    preview_run(&state, &agent, &research, &concept, &sk, &run, ticket)
+    preview_run(&state, &agent, &key_state, &concept, &sk, &run, ticket)
 }
 
 struct DbRecorder<'a> {
@@ -1212,11 +1212,11 @@ struct ProgressEvent {
 }
 
 /// 跑一次（后台线程里调；测试直接调）
-pub fn execute_now(state: &AppState, agent: &AgentState, research: &ResearchState, concept: &ConceptState, uid: &str, progress: &dyn Fn(Progress)) -> Result<RunStatus, String> {
+pub fn execute_now(state: &AppState, agent: &AgentState, key_state: &KeyState, concept: &ConceptState, uid: &str, progress: &dyn Fn(Progress)) -> Result<RunStatus, String> {
     let (text_uid, mut run) = state.with_db(|c| Ok((store::run_text(c, uid)?, store::run_load(c, uid)?)))?;
     let sk = find_skill(state, &run.skill)?;
     let s = settings(state);
-    let k = kit(state, agent, research, &s)?;
+    let k = kit(state, agent, key_state, &s)?;
     let l = state.with_db(|c| load_books(c, &text_uid))?;
     let exclude: Vec<i64> = state.with_db(|c| Ok(store::texts_list(c)?.into_iter().filter_map(|t| t.item_id).collect()))?;
     let db = DbShelf { state, snapshots: shelf::snapshots(&state.paths.root), exclude };
@@ -1229,17 +1229,17 @@ pub fn execute_now(state: &AppState, agent: &AgentState, research: &ResearchStat
 
 /// 用户确认后：建这次研究（或接着做），在后台跑。马上返回 uid；进度看 `concept-progress`，做完看 `concept-done`
 #[tauri::command(async)]
-pub fn concept_run_execute(app: AppHandle, state: State<AppState>, agent: State<AgentState>, research: State<ResearchState>, concept: State<ConceptState>, ticket: u64) -> Result<String, String> {
-    let uid = run_create(&state, &agent, &research, &concept, ticket)?;
+pub fn concept_run_execute(app: AppHandle, state: State<AppState>, agent: State<AgentState>, key_state: State<KeyState>, concept: State<ConceptState>, ticket: u64) -> Result<String, String> {
+    let uid = run_create(&state, &agent, &key_state, &concept, ticket)?;
     concept.claim(&uid)?;
     let app = app.clone();
     let id = uid.clone();
     std::thread::spawn(move || {
-        let (state, agent, research, concept) = (app.state::<AppState>(), app.state::<AgentState>(), app.state::<ResearchState>(), app.state::<ConceptState>());
+        let (state, agent, key_state, concept) = (app.state::<AppState>(), app.state::<AgentState>(), app.state::<KeyState>(), app.state::<ConceptState>());
         let progress = |p: Progress| {
             let _ = app.emit(PROGRESS_EVENT, ProgressEvent { uid: id.clone(), progress: p });
         };
-        let result = execute_now(&state, &agent, &research, &concept, &id, &progress);
+        let result = execute_now(&state, &agent, &key_state, &concept, &id, &progress);
         concept.release();
         let (status, error) = match result {
             Ok(s) => (Some(s), None),
@@ -1254,13 +1254,13 @@ pub fn concept_run_execute(app: AppHandle, state: State<AppState>, agent: State<
 }
 
 /// 确认后建这次研究（或接着做的那次），返回 uid；查密钥
-fn run_create(state: &AppState, agent: &AgentState, research: &ResearchState, concept: &ConceptState, ticket: u64) -> Result<String, String> {
+fn run_create(state: &AppState, agent: &AgentState, key_state: &KeyState, concept: &ConceptState, ticket: u64) -> Result<String, String> {
     let Ticket::Run { text_uid, skill, scope, targets, previous, resume } = concept.take(ticket)? else { return Err("这次确认已经过期，请重新确认。".into()) };
     let sk = find_skill(state, &skill)?;
     let s = settings(state);
     let probe = flow::new_run("probe", &sk, (*scope).clone(), targets.clone(), ModelRef::default(), &s.effort, mock_mode(), String::new())?;
     let with_web = flow::active_steps(&sk, &probe).iter().any(|i| sk.steps[*i].kind == StepKind::Web);
-    let missing = missing_keys(state, agent, research, &s, with_web);
+    let missing = missing_keys(state, agent, key_state, &s, with_web);
     if !missing.is_empty() {
         return Err(format!("还没有填 {} 的密钥。到「设置 › API 接口」填写后再试。", missing.join("、")));
     }
@@ -1407,8 +1407,8 @@ pub fn export_bytes(run: &Run, books: &Books, findings: &[Finding], format: Form
     Ok(match format {
         Format::Markdown => render::markdown(run, books, findings).into_bytes(),
         Format::Html => render::html(run, books, findings).into_bytes(),
-        // Word：和事实调查一样，用文档引擎拼最小的 .docx（`research/docx.rs`，同一份 Doc）
-        Format::Docx => crate::research::docx::write_with(&render::document(run, books, findings), "概要", None)?,
+        // Word：和报告一样，用文档引擎拼最小的 .docx（`report::docx`，同一份 Doc）
+        Format::Docx => crate::report::docx::write_with(&render::document(run, books, findings), "概要", None)?,
     })
 }
 
@@ -1625,7 +1625,7 @@ mod real_acceptance {
     fn real_concept_run() {
         let root = PathBuf::from(env("PITH_ACCEPT_DIR").expect("要设 PITH_ACCEPT_DIR（数据目录）"));
         let state = AppState::init(DataPaths::new(root.clone()));
-        let (agent, research, concept) = (AgentState::default(), ResearchState::default(), ConceptState::default());
+        let (agent, key_state, concept) = (AgentState::default(), KeyState::default(), ConceptState::default());
         if let Some(b) = env("PITH_BUDGET") {
             let b: f64 = b.parse().expect("PITH_BUDGET 要是数");
             state.with_db(|c| crate::metadata::put_setting(c, format_agent::BUDGET_KEY, Some(&b.to_string()))).unwrap();
@@ -1680,7 +1680,7 @@ mod real_acceptance {
                 println!("{pages} 页，预计 ${:.3}", pages as f64 * crate::pdf::mathpix::PAGE_USD);
                 let meter = Meter::new(&root, format_agent::budget(&state), s.prices.clone());
                 let opts = crate::pdf::mathpix::options(&root, s.mathpix_base.as_deref(), false);
-                let keys = crate::pdf::mathpix::keys(&load_key(&agent, &research, ApiKey::Mathpix).unwrap()).unwrap();
+                let keys = crate::pdf::mathpix::keys(&load_key(&agent, &key_state, ApiKey::Mathpix).unwrap()).unwrap();
                 let done = crate::pdf::mathpix::convert(&bytes, &keys, &opts, Some(&meter), &concept.cancel, &|p| println!("  … {p}")).unwrap();
                 println!("Mathpix {:?}：{} 页，${:.4}，删掉副本 {:?}", done.pdf_id, done.pages, done.usd, done.deleted);
                 if let Some(dir) = env("PITH_EXPORT_DIR") {
@@ -1741,7 +1741,7 @@ mod real_acceptance {
                     req["paragraphs"] = keys.into();
                 }
                 let request: RunRequest = serde_json::from_value(req).unwrap();
-                let preview = run_prepare(&state, &agent, &research, &concept, Some(request), None).unwrap();
+                let preview = run_prepare(&state, &agent, &key_state, &concept, Some(request), None).unwrap();
                 let mut shown = serde_json::to_value(&preview).unwrap();
                 shown.as_object_mut().unwrap().remove("ticket");
                 println!("确认框：{}", serde_json::to_string_pretty(&shown).unwrap());
@@ -1750,9 +1750,9 @@ mod real_acceptance {
                     return;
                 }
                 assert!(preview.within_budget && preview.missing_keys.is_empty(), "超上限或缺密钥");
-                let uid = run_create(&state, &agent, &research, &concept, preview.ticket).unwrap();
+                let uid = run_create(&state, &agent, &key_state, &concept, preview.ticket).unwrap();
                 let progress = |p: Progress| println!("  … {}", serde_json::to_string(&p).unwrap_or_default());
-                let status = execute_now(&state, &agent, &research, &concept, &uid, &progress);
+                let status = execute_now(&state, &agent, &key_state, &concept, &uid, &progress);
                 println!("结束：{status:?}；这次花了 ${:.4}", spent(&started));
                 summarize(&state, &concept, &uid);
             }

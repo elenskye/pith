@@ -202,7 +202,7 @@ pub fn engine_kit(app: &AppHandle, scope: crate::engines::Scope) -> crate::engin
     let mathpix = Box::new(move || -> Option<String> {
         keys::present(&b, crate::agent::secret::ApiKey::Mathpix).then(|| keys::load(&b, crate::agent::secret::ApiKey::Mathpix).ok()).flatten()
     });
-    let meter = real.then(|| crate::research::meter::Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::keys::settings(&state).prices));
+    let meter = real.then(|| crate::gateway::port_meter::Meter::new(&state.paths.root, crate::agent::budget(&state), crate::gateway::meter::prices(&state)));
     crate::engines::Caller { catalog: crate::engines::catalog(), resolve, mathpix, meter, images: state.paths.chat_images.clone(), ledger: crate::engines::ledger_of(&state.paths.root, real) }
 }
 
@@ -728,7 +728,7 @@ pub(super) fn web_kit(app: &AppHandle, provider: Provider, conversation: &str) -
         key: &key,
         vertex: (vertex.is_set() && crate::gateway::vertex::adc_present()).then_some(vertex),
         budget_usd: crate::agent::budget(&state),
-        prices: crate::research::keys::settings(&state).prices,
+        prices: crate::gateway::meter::prices(&state),
         conversation: Some(conversation),
         seen: state.with_db(|c| crate::web::seen_texts(c, conversation)).unwrap_or_default(),
     })

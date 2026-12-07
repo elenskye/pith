@@ -53,6 +53,7 @@ const LABELS: &[(&str, &str)] = &[
     ("duplicate_dismissals", "「不是重复」"),
     ("import_runs", "导入记录"),
     ("settings", "设置"),
+    // 旧事实调查的九张表 0032 删了；旧版本的导出里还有，恢复时的核对表用这些名字
     ("research_questions", "调查的问题"),
     ("research_runs", "调查"),
     ("research_searches", "调查的搜索"),

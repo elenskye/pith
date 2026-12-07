@@ -1,5 +1,5 @@
 //! PDF 的文本层（`decisions/0024`「PDF」）：Mathpix `v3/pdf` 的 `lines.json`（每页的行，带页号和位置）→ 段落，页码用 PDF 的页序。
-//! 没有 Mathpix 密钥时，App 用 v0.3 的本机取文字（`research/content.rs`）按页给文字，走 `from_pages`。
+//! 没有 Mathpix 密钥时，App 用 v0.3 的本机取文字（`web::content`）按页给文字，走 `from_pages`。
 //!
 //! 由行拼段落的规则（C4 用真实回复核对）：
 //! - 行按回复里的顺序（Mathpix 给的是阅读顺序）；`conversion_output: false` 的、页眉页脚页码（`page_info` 等）、图不要；

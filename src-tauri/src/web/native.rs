@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::agent::usage::{self, Tokens};
 use crate::gateway::Provider;
 use crate::gateway::catalog::{self, Pick};
-use crate::research::meter::{self, Meter};
+use crate::gateway::port_meter::{self as meter, Meter};
 
 const PURPOSE: &str = "research_search";
 /// 搜一次按这么多 token 的输入估最坏情况（搜到的内容算输入）

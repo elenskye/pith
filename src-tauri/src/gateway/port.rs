@@ -1,4 +1,4 @@
-//! 旧流程（事实调查、概念研究、Word 排版）经网关调预设（1.3.4，`decisions/0051`）。以前它们各带一个写死的客户端
+//! 旧流程（概念研究、Word 排版；v0.3 的事实调查已拿掉）经网关调预设（1.3.4，`decisions/0051`）。以前它们各带一个写死的客户端
 //! （Claude、OpenAI Responses、DeepSeek），只能用那几个模型；现在都走网关，十个接口的预设都能用。
 //!
 //! - 旧流程要的是一个 JSON 对象：能约束的接口（Anthropic、OpenAI、Meta、Gemini）照 JSON Schema 约束，别的靠系统提示里的要求；
@@ -66,14 +66,14 @@ fn port_error(e: &GateError) -> PortError {
     PortError::new(kind, e.message.clone())
 }
 
-/// 事实调查、概念研究用的模型（`research_engine::ports::Model`）
-pub struct ResearchPort {
+/// 概念研究用的模型（`research_engine::ports::Model`）
+pub struct PortModel {
     pub model: Box<dyn Model>,
     pub pick: Pick,
     pub meter: Meter,
 }
 
-impl research_engine::ports::Model for ResearchPort {
+impl research_engine::ports::Model for PortModel {
     fn info(&self) -> ModelRef {
         ModelRef { provider: self.pick.model.provider.id().into(), model: self.pick.model.api_model.into() }
     }
@@ -143,6 +143,20 @@ impl crate::agent::claude::Model for FormatPort {
     }
 }
 
+
+/// 一个预设经网关发（1.3.4）：密钥从 `keys` 的几把里取，Vertex 用 gcloud 的 ADC
+pub(crate) fn port_for(state: &crate::AppState, agent: &crate::agent::AgentState, key_state: &super::keys::KeyState, pick: Pick) -> Result<Box<dyn research_engine::ports::Model>, String> {
+    use super::http::{Credential, HttpModel};
+    let credential = match super::keys::key_of(pick.model.provider) {
+        Some(k) => Credential::Key(super::keys::load_from(agent, key_state, k)?),
+        None => Credential::Adc,
+    };
+    let vertex = super::commands::vertex_config(state);
+    let model = HttpModel::new(pick.model, credential, Some(&vertex)).map_err(|e| e.message)?;
+    let mut meter = Meter::new(&state.paths.root, crate::agent::budget(state), super::meter::prices(state));
+    meter.free = super::commands::free(state);
+    Ok(Box::new(PortModel { model: Box::new(model), pick, meter }))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

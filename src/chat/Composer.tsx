@@ -18,10 +18,10 @@ export function refOf(s: ChatSummary): ChatRef | null {
   return s.uid ? { kind: "chat", uid: s.uid, title: s.title } : null;
 }
 
-/** 点名的那一段还在不在（删了的小标签画成虚线）；调查报告认新 uid，也认旧调查的 uid（legacyRun） */
+/** 点名的那一段还在不在（删了的小标签画成虚线） */
 export function refAlive(r: ChatRef, list: ChatSummary[] | undefined, reports: ReportRow[] | undefined): boolean {
   if (r.kind === "chat") return !list || list.some((s) => s.uid === r.uid);
-  return !reports || reports.some((x) => x.uid === r.uid || x.legacyRun === r.uid);
+  return !reports || reports.some((x) => x.uid === r.uid);
 }
 
 /** 小标签上的图形：对话、调查报告 */

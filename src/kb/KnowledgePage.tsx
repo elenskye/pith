@@ -472,8 +472,8 @@ function Card({ m, i, on, picked, onClick }: { m: Material; i: number; on: boole
   );
 }
 
-/** 点开是报告页的：报告，和迁成报告以后原样留着的旧调查（`report_get` 认旧调查的 uid） */
-const isReport = (m: Material) => m.sourceKind === "report" || m.sourceKind === "research_run";
+/** 点开是报告页的 */
+const isReport = (m: Material) => m.sourceKind === "report";
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}……` : s);
 

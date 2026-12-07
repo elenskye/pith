@@ -67,7 +67,7 @@ const materials: Material[] = [
   m("kb-misc", "web", "What is a digital garden", "网页", "笔记不是写完就发，是一直照料着长。", 1, 24),
   m("kb-misc", "answer", "引文格式：APA 第 7 版", "编辑", "学校规范和 APA 第 7 版不一样的三处。", 2, 31),
   m("kb-misc", "web", "Zotero 的八种标注颜色", "网页", "黄、红、绿、蓝、紫、品红、橙、灰。", 0, 4),
-  // 2.0.0 第 16 期：调查报告（旧调查迁过来的，点开是报告页；mockReport 的 SAMPLE_REPORT）
+  // 2.0.0 第 16 期：调查报告（没有对话的那份，点开是报告页；mockReport 的 SAMPLE_REPORT）
   m("kb-misc", "report", "青年失业率怎么算", "调查 · 第 3 版", "现在公布的 16–24 岁失业率不含在校生，和 2023 年 6 月以前的 21.3% 不是一个数。", 1, 5, { sourceKind: "report", sourceRef: SAMPLE_REPORT }),
 ];
 

@@ -1,5 +1,5 @@
 //! Pith 后端：唯一读写 SQLite 的地方；v0.2 起还有 Word 集成（`word`：本机服务、引文排版桥、模板安装）
-//! 和排版 Agent（`agent`：调用 Claude 提炼要求、出文档计划，其余交给文档引擎）；v0.3 起有事实调查（`research`）。
+//! 和排版 Agent（`agent`：调用 Claude 提炼要求、出文档计划，其余交给文档引擎）。
 //! Tauri 命令是界面（以及以后的 Agent 工具）共用的应用服务层，命名「模块_动作」；
 //! 返回 `Result<T, String>`，错误信息是给用户看的中文。
 
@@ -14,6 +14,7 @@ mod dedup;
 mod edit;
 mod engines;
 mod fields;
+mod fixtures;
 mod gateway;
 mod harness;
 mod import;
@@ -31,7 +32,6 @@ mod prompts;
 mod protocol;
 mod reader;
 mod report;
-mod research;
 mod search;
 mod snapshot;
 mod store;
@@ -100,8 +100,6 @@ impl AppState {
             concept::commands::on_startup(&conn);
             // 1.1.0 知识库：家进 kb_members、解析好的书迁成全文材料、段落块和检索索引对上主库
             kb::on_startup(&conn);
-            // 2.0.0 第 16 期：旧调查迁成报告（一次，先做「导入前」备份）
-            report::legacy::on_startup(&conn, &paths.backups);
             gateway::presets::on_startup(&conn);
             // 上次关 App 时还在跑的后台的活：标「没做完」，不重跑（2.0.0 第 13 期）
             chat::tasks::on_startup(&conn);
@@ -204,7 +202,6 @@ impl AppState {
             eprintln!("重建搜索索引失败：{e}");
         }
         kb::on_startup(live);
-        report::legacy::on_startup(live, &p.backups);
         gateway::presets::on_startup(live);
         chat::tasks::on_startup(live);
         // 1.3.5 审查：知识库、概念研究的按词索引只比 id 对不对得上；恢复以后 id 一样、字可能不一样（重种过、重新解析过），整个重建
@@ -405,8 +402,8 @@ pub(crate) fn manage_backend(app: &App, root: &std::path::Path) {
     app.manage(word::WordState::default());
     // 排版 Agent：密钥、进行中的调用
     agent::manage(app);
-    // 旧事实调查留下的：DeepSeek、Tavily 的密钥
-    research::keys::manage(app);
+    // DeepSeek、Tavily 的密钥
+    gateway::keys::manage(app);
     // 概念研究：后台进行中的研究、待确认的解析
     concept::commands::manage(app);
     // 本机的向量和重排模型（语义检索）

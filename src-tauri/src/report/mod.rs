@@ -14,7 +14,7 @@
 
 pub mod check;
 pub mod commands;
-pub mod legacy;
+pub mod docx;
 pub mod refs;
 pub mod render;
 pub mod schema;
@@ -43,7 +43,7 @@ pub const PLUGIN: &str = "research";
 pub struct Doc {
     #[serde(default)]
     pub title: String,
-    /// 短答：三到五句，带编号
+    /// 短答：最多三句，带编号
     #[serde(default)]
     pub short: String,
     #[serde(default)]
@@ -631,8 +631,7 @@ fn kb_body(v: &store::Version) -> String {
     render::markdown_raw(&render::for_kb(&v.doc, &v.ledger), false)
 }
 
-/// 种进知识库（第一次）或换掉正文（之后每一版）。站主在知识库里手改过正文的（和哪一版种进去的样子都对不上）不盖掉；
-/// 迁过来的旧调查（正文是旧调查种的那一份）照旧换
+/// 种进知识库（第一次）或换掉正文（之后每一版）。站主在知识库里手改过正文的（和哪一版种进去的样子都对不上）不盖掉
 pub fn plant(c: &Connection, uid: &str, now: &str) -> Result<Planted, String> {
     use crate::kb::store as kbs;
     let last = store::version(c, uid, None)?;
@@ -641,9 +640,7 @@ pub fn plant(c: &Connection, uid: &str, now: &str) -> Result<Planted, String> {
     match kbs::by_source(c, SOURCE, uid)? {
         Some(m) => {
             let now_body = kbs::material_get(c, &m)?.body;
-            let legacy: Option<String> = c.query_row("SELECT legacy_run FROM reports WHERE uid = ?1", [uid], |r| r.get(0)).map_err(crate::common::err)?;
-            let ours = legacy.is_some()
-                || store::versions(c, uid)?.into_iter().any(|(v, _)| store::version(c, uid, Some(v)).is_ok_and(|x| kb_body(&x) == now_body || render::markdown_raw(&x.doc, false) == now_body));
+            let ours = store::versions(c, uid)?.into_iter().any(|(v, _)| store::version(c, uid, Some(v)).is_ok_and(|x| kb_body(&x) == now_body || render::markdown_raw(&x.doc, false) == now_body));
             if !ours {
                 return Ok(Planted { material: m, fresh: false, kept: true, said: format!("知识库里那份报告站主改过，第 {} 版没换进去。", last.version) });
             }

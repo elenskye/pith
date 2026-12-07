@@ -95,9 +95,9 @@ impl Pages {
     }
 }
 
-/// 每行去掉两头的空格，连续空行并成一个（和 `research/content.rs` 的整理一样）
+/// 每行去掉两头的空格，连续空行并成一个（和 `web::content` 的整理一样）
 pub fn tidy(text: &str) -> String {
-    crate::research::content::tidy(text)
+    crate::web::content::tidy(text)
 }
 
 pub fn open(bytes: &[u8]) -> Result<Document, String> {

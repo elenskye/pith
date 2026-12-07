@@ -25,7 +25,7 @@ use serde::Serialize;
 use super::store::{self, Meta};
 use super::search;
 use crate::common::Tx;
-use crate::research::snapshot::Snapshots;
+use crate::web::snapshot::Snapshots;
 
 /// 这个附件已经解析过的文本，和重新解析会动到的研究（解析对话框里说明用）
 #[derive(Clone, Debug, PartialEq, Serialize)]

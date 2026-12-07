@@ -70,7 +70,7 @@ pub fn conv_model(app: &AppHandle, conv_uid: &str) -> Result<(Box<dyn Model>, Me
     if !ready(app, &state, main.model.provider) {
         return Err(crate::gateway::commands::not_ready(main.model.provider));
     }
-    let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::keys::settings(&state).prices);
+    let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::gateway::meter::prices(&state));
     meter.free = crate::gateway::commands::free(&state);
     Ok((build(app, &state, main)?, meter))
 }
@@ -411,7 +411,7 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
     let strong_model = build(app, &state, strong)?;
     // 子代理的模型：「查和搜」在哪都有；「工」只在项目里派得出（`work_areas`），「审」不在项目里时核草稿（2.0.0 第 13 期）
     let crew = Some(CrewModels { worker: build(app, &state, pk.worker)?, worker_effort: pk.worker.effort, review: build(app, &state, pk.review)?, review_effort: pk.review.effort, find: build(app, &state, pk.find)?, find_effort: pk.find.effort });
-    let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::keys::settings(&state).prices);
+    let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::gateway::meter::prices(&state));
     meter.free = crate::gateway::commands::free(&state);
     let provider = main.model.provider;
     // 项目里的对话：项目的文件夹（读过的文件记在这里）；引擎工具的 FILE-n 只认这段对话勾的库和项目引用的库（`file_scope`）

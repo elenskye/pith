@@ -3,7 +3,7 @@ name = "research-engine"
 version = "0.3.0"
 edition.workspace = true
 publish.workspace = true
-description = "Pith 旧事实调查留下的纯逻辑：数值与计算、事实核对、可信度、旧报告的整理和渲染（不联网）"
+description = "Pith 研究用的纯逻辑：模型、搜索、下载的接口，可信度，认数和精确小数，与格式无关的文档（不联网）"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

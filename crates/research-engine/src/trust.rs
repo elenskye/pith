@@ -2,7 +2,7 @@
 //! 例外：来源是简体中文媒体的，不论转述谁，都算「简体中文媒体」（站主 2026-12-06 定）。
 //!
 //! 默认表按用户的意见：中国政府官方统计、简体中文媒体的数字 → 低。官方数字照样列出，只是降权并标明。
-//! 等级只决定排序和提示，不决定「真假」；报告里写明用的是哪张表。
+//! 等级只决定排序和提示，不决定「真假」。
 
 use std::collections::BTreeMap;
 
@@ -128,9 +128,6 @@ impl ProducerKind {
     }
 }
 
-pub const DEFAULT_TABLE_NAME: &str = "默认等级表";
-pub const CUSTOM_TABLE_NAME: &str = "自定义等级表";
-
 /// 等级表：每类数据生产者的可信度
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -176,28 +173,6 @@ impl TrustTable {
         self.changes().is_empty()
     }
 
-    pub fn name(&self) -> &'static str {
-        if self.is_default() { DEFAULT_TABLE_NAME } else { CUSTOM_TABLE_NAME }
-    }
-
-    /// 补全：每类都有等级（设置里存的可能只有改过的几项）
-    pub fn complete(mut self) -> TrustTable {
-        let default = TrustTable::default();
-        for k in ProducerKind::ALL {
-            self.tiers.entry(k).or_insert(default.tiers[&k]);
-        }
-        self
-    }
-
-    /// 这一等级有哪些类型（报告里列表用）
-    pub fn kinds_at(&self, tier: Tier) -> Vec<ProducerKind> {
-        ProducerKind::ALL.into_iter().filter(|k| self.tier(*k) == tier).collect()
-    }
-}
-
-/// 一串等级是不是从高到低排的（报告里来源、事实的顺序）。返回第一处排反的位置。
-pub fn first_out_of_order(tiers: &[Tier]) -> Option<usize> {
-    tiers.windows(2).position(|w| w[0] < w[1]).map(|i| i + 1)
 }
 
 #[cfg(test)]
@@ -215,7 +190,7 @@ mod tests {
         assert_eq!(t.tier(ProducerKind::CommercialMedia), Tier::Medium);
         assert_eq!(t.tier(ProducerKind::Academic), Tier::High);
         assert_eq!(t.tier(ProducerKind::PlatformData), Tier::Medium);
-        assert!(t.is_default() && t.name() == DEFAULT_TABLE_NAME);
+        assert!(t.is_default());
         assert_eq!(t.tiers.len(), ProducerKind::ALL.len());
         assert!(Tier::High > Tier::Medium && Tier::Medium > Tier::Low);
     }
@@ -226,12 +201,11 @@ mod tests {
         t.tiers.insert(ProducerKind::CnGovStats, Tier::High);
         assert_eq!(t.tier(ProducerKind::CnGovStats), Tier::High);
         assert_eq!(t.changes(), [(ProducerKind::CnGovStats, Tier::Low, Tier::High)]);
-        assert_eq!(t.name(), CUSTOM_TABLE_NAME);
+        assert!(!t.is_default());
         // 只存了改过的几项也行
         let partial: TrustTable = serde_json::from_str(r#"{"tiers":{"self_media":"medium"}}"#).unwrap();
         assert_eq!(partial.tier(ProducerKind::SelfMedia), Tier::Medium);
         assert_eq!(partial.tier(ProducerKind::IntlOrg), Tier::High);
-        assert_eq!(partial.complete().tiers.len(), ProducerKind::ALL.len());
     }
 
     #[test]
@@ -244,12 +218,4 @@ mod tests {
         assert_eq!(serde_json::from_str::<ProducerKind>("\"made_up\"").unwrap(), ProducerKind::Unknown);
     }
 
-    #[test]
-    fn order_check() {
-        use Tier::*;
-        assert_eq!(first_out_of_order(&[High, High, Medium, Low]), None);
-        assert_eq!(first_out_of_order(&[Low, High]), Some(1));
-        assert_eq!(first_out_of_order(&[High, Low, Medium]), Some(2));
-        assert_eq!(first_out_of_order(&[]), None);
-    }
 }

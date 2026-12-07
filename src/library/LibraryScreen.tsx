@@ -70,6 +70,8 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
   }, []);
   const [tags, setTags] = useState<string[]>([]);
   const [selection, setSelection] = useState<Selection[]>([]);
+  // 从别处跳来看的那一条：列表滚到它（每次跳来一个新对象，同一条再跳一次也滚）
+  const [reveal, setReveal] = useState<Selection | null>(null);
   const [input, setInput] = useState("");
   const [q, setQ] = useState("");
   const [itemType, setItemType] = useState("");
@@ -117,6 +119,7 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
       setScope({ kind: "all" });
       setTags([]);
       setSelection([{ kind: "item", id: request.id }]);
+      setReveal({ kind: "item", id: request.id });
     }
     onDone();
   }, [request, onDone]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -214,6 +217,7 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
           status={<LookupStatus />}
           intake={scope.kind === "trash" ? null : <IntakeRows intake={intake} />}
           intakeCount={scope.kind === "trash" ? 0 : intake.shown.length}
+          reveal={reveal}
         />
       </main>
       <aside className={`panel ${panel ? "is-open" : ""}`} aria-hidden={!panel}>

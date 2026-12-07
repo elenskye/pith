@@ -1,30 +1,24 @@
-//! 事实调查调用 Anthropic Messages API（`decisions/0020`「模型与搜索接口」）：
+//! Claude 网页搜索（`ClaudeSearch`，搜索接口）和 Claude 网页抓取（`ClaudeFetch`，本机取不到时的后备，`decisions/0023`）：
+//! 直接调 Anthropic Messages API（原是 v0.3 事实调查的客户端，`decisions/0020`），让便宜的模型调一次服务端工具，只要工具的结果。
 //!
-//! - 计划、结论用 `claude-opus-5-5`：思考关不掉，深度用 `output_config.effort`；不强制 `tool_choice`（这个模型不支持）。
-//! - 可以带 Claude 网页搜索（`web_search_20260209`）：计划时摸底，或者当执行模型的专用搜索（`ClaudeSearch`）。
-//! - 流式接收。每个内容块按原样重建（文字、思考和签名、`server_tool_use` 的输入、搜索结果的 `encrypted_content`、引用），
-//!   遇到 `pause_turn` 把这一轮的内容原样作为 assistant 消息发回去接着做。
-//! - `refusal`、`max_tokens` 照样记账、报错，不换模型（`decisions/0018`）。
-//!
-//! 接口细节以官方文档为准；本模块按 2026-11 的文档和录制的回复写，F4 用真实调用核对（见 HANDOFF-cloud.md）。
+//! - 流式接收，每个内容块按原样重建（文字、思考和签名、`server_tool_use` 的输入、搜索结果、引用）。
+//! - 发之前按最坏情况查月上限，收完照接口回报的用量记账（`gateway::port_meter`）；中途断了按估计记。
 
 use std::io::{BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use research_engine::model::{Hit, ModelRef};
-use research_engine::ports::{ErrorKind, Model, ModelReply, ModelRequest, PortError, Purpose, Search, SearchReply};
+use research_engine::model::Hit;
+use research_engine::ports::{ErrorKind, ModelRequest, PortError, Purpose, Search, SearchReply};
 use serde_json::{Value, json};
 
-use super::meter::{self, Meter};
 use crate::agent::usage::{self, Tokens};
+use crate::gateway::port_meter::{self as meter, Meter};
 
 pub const PROVIDER: &str = "anthropic";
 pub const DEFAULT_BASE: &str = "https://api.anthropic.com";
-pub const API_VERSION: &str = "2026-10-21";
+pub use crate::gateway::anthropic::API_VERSION;
 pub const WEB_SEARCH_TOOL: &str = "web_search_20260209";
-/// 一轮里 pause_turn 最多接着做几次
-pub const MAX_CONTINUATIONS: usize = 5;
 
 // ---------- 流（SSE）：按原样重建内容块 ----------
 
@@ -215,14 +209,6 @@ fn fatal(status: u16, kind: &str) -> bool {
 
 // ---------- 从内容块里取东西 ----------
 
-/// 最后的回答：最后一个工具结果之后的文字块（前面的是「我去搜一下」这类过程话）
-pub fn final_text(blocks: &[Value]) -> String {
-    let is_result = |b: &Value| b.get("type").and_then(Value::as_str).is_some_and(|t| t.ends_with("_tool_result") || t == "server_tool_use");
-    let start = blocks.iter().rposition(is_result).map(|i| i + 1).unwrap_or(0);
-    let text: String = blocks[start..].iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect();
-    if text.trim().is_empty() { blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect() } else { text }
-}
-
 /// 网页搜索看到的结果（包括动态过滤时代码里发起的搜索）和搜索词
 pub fn search_hits(blocks: &[Value]) -> (Vec<Hit>, Vec<String>, Option<String>) {
     let (mut hits, mut queries, mut error) = (Vec::new(), Vec::new(), None);
@@ -337,83 +323,10 @@ impl Anthropic {
         }
     }
 
-    /// 一整轮：pause_turn 时把内容原样发回去接着做。返回（全部内容块, 最后的停止原因, 合计用量, 搜索次数, 回答的模型, 请求编号）
-    pub fn run(&self, req: &ModelRequest, cancel: &AtomicBool) -> Result<ModelReply, PortError> {
-        let search_usd = self.meter.prices.claude_search();
-        let worst = meter::worst_case(&self.meter.prices, &self.model, req, search_usd);
-        self.meter.check(worst, "这次调用")?;
-        let estimate = meter::input_estimate(req);
-        let user = json!({ "role": "user", "content": req.user.iter().map(|t| json!({ "type": "text", "text": t })).collect::<Vec<_>>() });
-        let mut messages = vec![user];
-        let (mut tokens, mut searches, mut all_blocks, mut last) = (Tokens::default(), 0u64, Vec::new(), Stream::default());
-        let mut request_id = None;
-        for round in 0..=MAX_CONTINUATIONS {
-            let body = self.body(req, &messages);
-            let outcome = self.once(&body, if round == 0 { estimate } else { estimate * 2 }, cancel);
-            let (s, rid) = match outcome {
-                Ok(x) => x,
-                Err((e, spent)) => {
-                    let spent_tokens = spent.map(|t| Tokens { input: tokens.input + t.input, output: tokens.output + t.output, cache_read: tokens.cache_read + t.cache_read, cache_write: tokens.cache_write + t.cache_write });
-                    let charged = spent_tokens.or((round > 0).then_some(tokens));
-                    if let Some(t) = charged {
-                        let cost = self.cost(&self.model, &t, searches);
-                        let note = Some(if e.kind == ErrorKind::Cancelled { "中途停止，按估计记".to_string() } else { "中途出错，按估计记".to_string() });
-                        self.meter.record(self.meter.call(req.purpose.key(), PROVIDER, usage::KIND_MODEL, &self.model, t, searches, cost, spent.is_some(), note, request_id.clone()))?;
-                        return Err(PortError { usage: meter::usage_of(&t, searches, cost), ..e });
-                    }
-                    return Err(e);
-                }
-            };
-            request_id = rid.or(request_id);
-            tokens = Tokens { input: tokens.input + s.tokens.input, output: tokens.output + s.tokens.output, cache_read: tokens.cache_read + s.tokens.cache_read, cache_write: tokens.cache_write + s.tokens.cache_write };
-            searches += s.web_searches;
-            all_blocks.extend(s.content());
-            let paused = s.stop_reason == "pause_turn";
-            if paused {
-                messages.push(json!({ "role": "assistant", "content": s.content() }));
-            }
-            last = s;
-            if !paused {
-                break;
-            }
-            if round == MAX_CONTINUATIONS {
-                last.stop_reason = "pause_turn_limit".into();
-            }
-        }
-        let model = if last.model.is_empty() { self.model.clone() } else { last.model.clone() };
-        let cost = self.cost(&model, &tokens, searches);
-        let note = match last.stop_reason.as_str() {
-            "refusal" => Some("模型拒答".to_string()),
-            "max_tokens" => Some("回答写到上限被截断".to_string()),
-            _ => None,
-        };
-        self.meter.record(self.meter.call(req.purpose.key(), PROVIDER, usage::KIND_MODEL, &model, tokens, searches, cost, false, note, request_id))?;
-        let usage = meter::usage_of(&tokens, searches, cost);
-        match last.stop_reason.as_str() {
-            "refusal" => return Err(PortError { kind: ErrorKind::Failed, message: format!("模型拒绝了这次请求（被它的安全分类器拦下，多半是误判），没有结果。这次的 ${cost:.2} 已记进用量，可以点「继续」重试。"), usage }),
-            "max_tokens" => return Err(PortError { kind: ErrorKind::Failed, message: format!("回答太长，写到上限被截断了，这次的结果不能用。已经产生的 ${cost:.2} 记进了用量。"), usage }),
-            "pause_turn_limit" => return Err(PortError { kind: ErrorKind::Failed, message: format!("网页搜索接着做了 {MAX_CONTINUATIONS} 次还没完，停下了。已经产生的 ${cost:.2} 记进了用量。"), usage }),
-            _ => {}
-        }
-        let (hits, searched, _) = search_hits(&all_blocks);
-        let text = final_text(&last.content());
-        Ok(ModelReply { text, model, usage, hits, searched })
-    }
-
     fn cost(&self, model: &str, t: &Tokens, searches: u64) -> f64 {
         let p = self.meter.prices.model(model);
         // 缓存写入按输入价的 1.25 倍、读取按 5%（和排版 Agent 的记法一样）
         (t.input as f64 * p.input + t.cache_write as f64 * p.input * 1.25 + t.cache_read as f64 * p.input * 0.05 + t.output as f64 * p.output) / 1e6 + searches as f64 * self.meter.prices.claude_search()
-    }
-}
-
-impl Model for Anthropic {
-    fn info(&self) -> ModelRef {
-        ModelRef { provider: PROVIDER.into(), model: self.model.clone() }
-    }
-
-    fn complete(&self, req: &ModelRequest, cancel: &AtomicBool) -> Result<ModelReply, PortError> {
-        self.run(req, cancel)
     }
 }
 
@@ -622,30 +535,16 @@ pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::db::tests::temp_dir;
-    use crate::research::testing::{FakeServer, Resp};
+    use crate::fixtures::server::{FakeServer, Resp};
     use std::sync::Arc;
 
-    pub const PLAN_SSE: &str = include_str!("../../fixtures/research/recorded/anthropic-plan-search.sse");
-    const PAUSED_SSE: &str = include_str!("../../fixtures/research/recorded/anthropic-pause.sse");
-    const REFUSAL_SSE: &str = include_str!("../../fixtures/research/recorded/anthropic-refusal.sse");
-    const SEARCH_SSE: &str = include_str!("../../fixtures/research/recorded/anthropic-search.sse");
+    const PLAN_SSE: &str = include_str!("../../fixtures/web/recorded/anthropic-plan-search.sse");
+    const SEARCH_SSE: &str = include_str!("../../fixtures/web/recorded/anthropic-search.sse");
 
     fn meter(dir: &std::path::Path, budget: f64) -> Arc<Meter> {
         let mut m = Meter::new(dir, budget, Default::default());
         m.now = || "2026-11-12T09:00:00".into();
         Arc::new(m)
-    }
-
-    /// 录下来的回复是旧事实调查「拆子问题」那一步的：请求照它的样子造（第 16 期起提示词拿掉了）
-    fn plan_request(web_searches: u32) -> ModelRequest {
-        let schema = json!({ "type": "object", "properties": { "summary": { "type": "string" }, "sub_questions": { "type": "array" } }, "required": ["summary", "sub_questions"], "additionalProperties": false });
-        ModelRequest { purpose: research_engine::ports::Purpose::Plan, system: "把问题拆成子问题，只回 JSON。".into(), user: vec!["要调查的问题：\n示例市青年就业怎么样？".into()], schema, max_tokens: 16_000, typical_output_tokens: 2_000, web_searches, tag: "plan".into() }
-    }
-
-    /// 回复是一份计划：JSON，有 summary 和子问题
-    fn is_plan(text: &str) -> bool {
-        let t = text.trim().trim_start_matches("```json").trim_matches('`').trim();
-        serde_json::from_str::<serde_json::Value>(t).is_ok_and(|v| v.get("summary").is_some() && v.get("sub_questions").is_some_and(|s| s.is_array()))
     }
 
     #[test]
@@ -656,7 +555,7 @@ mod tests {
         let blocks = s.content();
         let types: Vec<&str> = blocks.iter().map(|b| b["type"].as_str().unwrap()).collect();
         assert_eq!(types, ["thinking", "text", "server_tool_use", "web_search_tool_result", "text", "text"]);
-        // 思考的签名、搜索的输入、加密内容、引用都原样留着（pause_turn 时要发回去）
+        // 思考的签名、搜索的输入、加密内容、引用都原样留着
         assert_eq!(blocks[0]["signature"], "EqQBCkYIBhgCKkA");
         assert_eq!(blocks[2]["input"], json!({ "query": "示例市 青年失业率 统计公报" }));
         assert_eq!(blocks[3]["content"][0]["encrypted_content"], "EqgfCioIARgBIiQ3YTAw");
@@ -664,101 +563,34 @@ mod tests {
         let (hits, queries, error) = search_hits(&blocks);
         assert_eq!(hits.iter().map(|h| h.url.as_str()).collect::<Vec<_>>(), ["https://stats.example.invalid/bulletin-2024", "https://news.example.invalid/relay"]);
         assert_eq!((queries, error), (vec!["示例市 青年失业率 统计公报".to_string()], None));
-        // 最后的回答是工具结果之后的文字，拼起来是计划的 JSON
-        let text = final_text(&blocks);
-        assert!(text.starts_with("{\"summary\"") && is_plan(&text), "{text}");
     }
 
     #[test]
-    fn request_shape_follows_the_plan() {
-        let dir = temp_dir("research-anthropic-body");
-        let a = Anthropic::new(None, "sk-ant-x".into(), "claude-opus-5-5", meter(&dir, 30.0));
-        let with_search = a.body(&plan_request(3), &[json!({ "role": "user", "content": "q" })]);
-        assert_eq!(with_search["model"], "claude-opus-5-5");
-        assert_eq!(with_search["stream"], true);
-        assert_eq!(with_search["thinking"], json!({ "type": "adaptive", "display": "summarized" }));
-        assert_eq!(with_search["output_config"], json!({ "effort": "high" }));
-        assert_eq!(with_search["tools"], json!([{ "type": "web_search_20260209", "name": "web_search", "max_uses": 3 }]));
-        let plain = a.body(&plan_request(0), &[]);
-        assert_eq!(plain["output_config"]["format"]["type"], "json_schema");
-        assert!(plain.get("tools").is_none());
+    fn request_shape() {
+        let dir = temp_dir("web-claude-body");
+        let a = Anthropic::new(None, "sk-ant-x".into(), "claude-haiku-5-5", meter(&dir, 30.0));
+        let search = ClaudeSearch { model: a }.body("示例市 青年失业率");
+        assert_eq!((search["model"].clone(), search["stream"].clone()), (json!("claude-haiku-5-5"), json!(true)));
+        assert_eq!(search["thinking"], json!({ "type": "adaptive", "display": "summarized" }));
+        assert_eq!(search["tools"], json!([{ "type": WEB_SEARCH_TOOL, "name": "web_search", "max_uses": 1, "allowed_callers": ["direct"] }]));
+        assert_eq!(search["output_config"], json!({ "effort": "low" }));
         // 不强制工具、不带采样参数、不带拒答后备
         for gone in ["tool_choice", "temperature", "top_p", "top_k", "fallbacks"] {
-            assert!(with_search.get(gone).is_none() && plain.get(gone).is_none(), "{gone}");
+            assert!(search.get(gone).is_none(), "{gone}");
         }
-        let search = ClaudeSearch { model: a }.body("示例市 青年失业率");
-        assert_eq!(search["tools"][0]["allowed_callers"], json!(["direct"]));
-        assert_eq!(search["tools"][0]["max_uses"], 1);
-        assert_eq!(search["output_config"], json!({ "effort": "low" }));
     }
 
     #[test]
-    fn plan_with_web_search_against_a_fake_server() {
-        let dir = temp_dir("research-anthropic-plan");
-        let server = FakeServer::start(|_| Resp::sse(PLAN_SSE).with("request-id", "req_123"));
-        let a = Anthropic::new(Some(&server.base), "sk-ant-fake".into(), "claude-opus-5-5", meter(&dir, 30.0));
-        let reply = a.complete(&plan_request(3), &AtomicBool::new(false)).unwrap();
-        assert!(is_plan(&reply.text));
-        assert_eq!(reply.hits.len(), 2);
-        // 费用：Opus 5.5 $4 / $20 每百万 token + 网页搜索每次 $0.01
-        let cost = (9100.0 * 4.0 + 1480.0 * 20.0) / 1e6 + 0.01;
-        assert!((reply.usage.cost_usd - cost).abs() < 1e-9);
-        assert_eq!((reply.usage.input_tokens, reply.usage.output_tokens, reply.usage.searches), (9100, 1480, 1));
-        let req = &server.requests()[0];
-        assert_eq!((req.path.as_str(), req.header("x-api-key"), req.header("anthropic-version")), ("/v1/messages", Some("sk-ant-fake"), Some(API_VERSION)));
-        assert_eq!(req.json()["tools"][0]["type"], "web_search_20260209");
-        // 记进账本：接口、种类、搜索次数、请求编号
-        let calls = crate::agent::usage::Ledger::new(&dir).all().unwrap();
-        assert_eq!(calls.len(), 1);
-        let c = &calls[0];
-        assert_eq!((c.purpose.as_str(), c.provider.as_str(), c.kind.as_str(), c.searches, c.request_id.as_deref(), c.mock), (research_engine::ports::Purpose::Plan.key(), "anthropic", "model", 1, Some("req_123"), false));
-        assert!((c.cost_usd - cost).abs() < 1e-9);
-    }
-
-    #[test]
-    fn pause_turn_sends_the_paused_content_back_unchanged() {
-        let dir = temp_dir("research-anthropic-pause");
-        let server = FakeServer::start(|req| if req.json()["messages"].as_array().map(|m| m.len()) == Some(1) { Resp::sse(PAUSED_SSE) } else { Resp::sse(PLAN_SSE) });
-        let a = Anthropic::new(Some(&server.base), "sk-ant-fake".into(), "claude-opus-5-5", meter(&dir, 30.0));
-        let reply = a.complete(&plan_request(3), &AtomicBool::new(false)).unwrap();
-        assert!(reply.text.starts_with("{\"summary\""));
-        let requests = server.requests();
-        assert_eq!(requests.len(), 2);
-        let second = requests[1].json();
-        let messages = second["messages"].as_array().unwrap();
-        // 第二次：原来的用户消息 + 暂停时的内容原样作为 assistant 消息，不加「继续」之类的话
-        assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0], requests[0].json()["messages"][0]);
-        assert_eq!(messages[1]["role"], "assistant");
-        let paused = read_stream(PAUSED_SSE.as_bytes(), 0, &AtomicBool::new(false)).map_err(|(e, _)| e).unwrap().content();
-        assert_eq!(messages[1]["content"], Value::Array(paused));
-        assert_eq!(second["tools"], requests[0].json()["tools"]);
-        // 两次的用量合起来记一行
-        assert_eq!((reply.usage.input_tokens, reply.usage.searches), (9100 + 4200, 2));
-        assert_eq!(crate::agent::usage::Ledger::new(&dir).all().unwrap().len(), 1);
-        // 搜索结果来自两次
-        assert_eq!(reply.hits.len(), 3);
-    }
-
-    #[test]
-    fn refusals_errors_and_budget() {
-        let dir = temp_dir("research-anthropic-errors");
+    fn errors_and_budget() {
+        let dir = temp_dir("web-claude-errors");
         let server = FakeServer::start(|req| match req.header("x-api-key") {
-            Some("refuse") => Resp::sse(REFUSAL_SSE),
             Some("bad") => Resp::json(401, r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key sk-ant-bad"}}"#),
             Some("busy") => Resp::json(529, r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#).with("retry-after", "0"),
             _ => Resp::json(400, r#"{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: too large"}}"#),
         });
         let m = meter(&dir, 30.0);
-        let call = |key: &str| Anthropic::new(Some(&server.base), key.into(), "claude-opus-5-5", m.clone()).complete(&plan_request(0), &AtomicBool::new(false)).unwrap_err();
-        // 拒答：照样记账，报错，不换模型
-        let e = call("refuse");
-        assert_eq!(e.kind, ErrorKind::Failed);
-        assert!(e.message.contains("拒绝") && e.usage.cost_usd > 0.0);
-        let ledger = crate::agent::usage::Ledger::new(&dir).all().unwrap();
-        assert_eq!(ledger.last().unwrap().note.as_deref(), Some("模型拒答"));
-        assert_eq!(server.requests().len(), 1);
-        // 密钥不对：整个调查停下，报错里不带密钥
+        let call = |key: &str| ClaudeSearch { model: Anthropic::new(Some(&server.base), key.into(), "claude-haiku-5-5", m.clone()) }.search("x", 5, &AtomicBool::new(false)).unwrap_err();
+        // 密钥不对：报错里不带密钥
         let e = call("bad");
         assert_eq!(e.kind, ErrorKind::Fatal);
         assert!(e.message.contains("密钥不对") && !e.message.contains("sk-ant"));
@@ -768,29 +600,29 @@ mod tests {
         assert!(e.message.contains("过载") && e.message.contains("没有产生费用"));
         assert_eq!(server.requests().len() - before, 4);
         assert!(call("other").message.contains("max_tokens"));
-        assert_eq!(crate::agent::usage::Ledger::new(&dir).all().unwrap().len(), 1);
+        assert!(crate::agent::usage::Ledger::new(&dir).all().unwrap().is_empty());
         // 超过月度上限：不发送
         let before = server.requests().len();
-        let e = Anthropic::new(Some(&server.base), "x".into(), "claude-opus-5-5", meter(&dir, 0.05)).complete(&plan_request(0), &AtomicBool::new(false)).unwrap_err();
+        let e = ClaudeSearch { model: Anthropic::new(Some(&server.base), "x".into(), "claude-opus-5-5", meter(&dir, 0.001)) }.search("x", 5, &AtomicBool::new(false)).unwrap_err();
         assert_eq!(e.kind, ErrorKind::Budget);
         assert_eq!(server.requests().len(), before);
     }
 
     #[test]
     fn a_stream_cut_off_is_charged_by_estimate() {
-        let dir = temp_dir("research-anthropic-cut");
-        let cut = PLAN_SSE.split("event: message_delta").next().unwrap().to_string();
+        let dir = temp_dir("web-claude-cut");
+        let cut = SEARCH_SSE.split("event: message_delta").next().unwrap().to_string();
         let server = FakeServer::start(move |_| Resp::sse(&cut));
-        let a = Anthropic::new(Some(&server.base), "k".into(), "claude-opus-5-5", meter(&dir, 30.0));
-        let e = a.complete(&plan_request(3), &AtomicBool::new(false)).unwrap_err();
-        assert!(e.message.contains("没有收完") && e.usage.cost_usd > 0.0);
+        let s = ClaudeSearch { model: Anthropic::new(Some(&server.base), "k".into(), "claude-haiku-5-5", meter(&dir, 30.0)) };
+        let e = s.search("x", 5, &AtomicBool::new(false)).unwrap_err();
+        assert!(e.message.contains("没有收完"), "{}", e.message);
         let c = &crate::agent::usage::Ledger::new(&dir).all().unwrap()[0];
         assert!(c.estimated && c.note.as_deref() == Some("中途出错，按估计记"));
     }
 
     #[test]
     fn claude_web_search_as_the_search_port() {
-        let dir = temp_dir("research-claude-search");
+        let dir = temp_dir("web-claude-search");
         let server = FakeServer::start(|_| Resp::sse(SEARCH_SSE));
         let s = ClaudeSearch { model: Anthropic::new(Some(&server.base), "k".into(), "claude-haiku-5-5", meter(&dir, 30.0)) };
         let reply = s.search("示例市 青年失业率", 5, &AtomicBool::new(false)).unwrap();
@@ -841,15 +673,15 @@ mod tests {
 
     #[test]
     fn a_blocked_page_is_fetched_by_claude_and_marked() {
-        use crate::research::download::{Downloader, WithFallback};
+        use crate::web::download::{Downloader, WithFallback};
         use research_engine::ports::Fetch;
-        let dir = temp_dir("research-claude-fetch");
+        let dir = temp_dir("web-claude-fetch");
         let site = FakeServer::start(|req| match req.path.as_str() {
             "/blocked" => Resp::new(403, "text/html", "<html>forbidden</html>"),
             _ => Resp::new(412, "text/html", "precondition"),
         });
         let page_text = "2024 年示例市城镇调查失业率为 5.1%。这是 Claude 抓到的网页正文，足够长，可以读出来。";
-        let pdf = crate::research::fixtures::text_pdf(&["2024 sample city youth survey", "unemployment 15.8%"]);
+        let pdf = crate::fixtures::text_pdf(&["2024 sample city youth survey", "unemployment 15.8%"]);
         let (pdf_b64, text_result) = (b64(&pdf), page_text.to_string());
         let claude = FakeServer::start(move |req| {
             let body = req.json();

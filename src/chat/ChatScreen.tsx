@@ -1,5 +1,5 @@
 // 对话屏：首页（叶子），或者一段对话。对话里点名的技能（概念研究、排版）跑的还是原来那套流程，
-// 那一页放进对话里；以前的研究没有对话，照样能打开，接着问时再建一段对话连上它。旧的事实调查对话只出那份报告的卡（0069 §6）。
+// 那一页放进对话里；以前的研究没有对话，照样能打开，接着问时再建一段对话连上它。
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type AskAnswer, type AskCard, type ChangeAnswer, type Chat, type ChatLive, type Role, type SkillId } from "@/shared/ipc";
@@ -17,7 +17,6 @@ import { SidePanel } from "@/chat/SidePanel";
 import { UsageLine } from "@/chat/Usage";
 import { homePick, presetShown } from "@/chat/preset";
 import { isChangeCard } from "@/chat/change";
-import { ReportCard } from "@/chat/cards/ReportCard";
 import { ConceptPage, type ConceptAt } from "@/concept/ConceptPage";
 import { ConceptSidebar } from "@/concept/ConceptSidebar";
 import { FormatPage, type FormatAt } from "@/format/FormatPage";
@@ -360,24 +359,14 @@ function Header({ kicker, stage, who, title, tags, planted, tended, actions }: {
 // ---------- 技能：开始（还没有那次运行）、跑着或跑完（原来那一页放进对话里） ----------
 
 function SkillStart({ chat, onLinked }: { chat: Chat; onLinked: (ref: string) => void }) {
-  if (chat.skill === "research") return null;
   if (chat.skill === "concept") return <ConceptHost initial={{ text: null, unit: null, run: null, card: null }} onRun={onLinked} />;
   return <FormatHost initial={{ rulesetId: null, runId: null }} onRun={(rs, run) => onLinked(`${rs}:${run}`)} />;
 }
 
 function SkillSurface({ skill, refUid }: { skill: SkillId; refUid: string }) {
-  if (skill === "research") return <LegacyReport uid={refUid} />;
   if (skill === "concept") return <ConceptRef run={refUid} />;
   const [rulesetId, runId] = refUid.split(":");
   return <FormatHost initial={{ rulesetId, runId: runId ?? null }} />;
-}
-
-/** 旧的事实调查对话：迁成的那份报告的卡，点开是报告页 */
-function LegacyReport({ uid }: { uid: string }) {
-  const q = useQuery({ queryKey: ["report", uid, null], queryFn: () => api.reportGet(uid) });
-  const v = q.data;
-  if (!v) return null;
-  return <ReportCard report={{ uid: v.uid, version: v.version, title: v.title, short: v.doc.short }} />;
 }
 
 /** 概念研究：书架 → 一本书 → 一章 → 研究；左边是这本书的目录（原来的侧栏）。第一次跑起来时把对话连上那次研究 */

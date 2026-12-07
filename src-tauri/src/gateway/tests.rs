@@ -12,7 +12,7 @@ use super::mock::{MockModel, Turn};
 use super::*;
 use crate::agent::usage::{Ledger, Prices};
 use crate::db::tests::temp_dir;
-use crate::research::testing::{FakeServer, Resp};
+use crate::fixtures::server::{FakeServer, Resp};
 
 fn spec(id: &str) -> &'static catalog::ModelSpec {
     catalog::model(id).unwrap()
@@ -716,7 +716,7 @@ fn live_presets() {
             }
         }
         // 旧流程的适配器：要一个 JSON
-        let port = super::port::ResearchPort { model: Box::new(HttpModel::new(spec, Credential::Key(which.find_in(&keys).unwrap()), None).unwrap()), pick, meter: Meter { ledger: crate::agent::usage::Ledger::new(&dir), budget_usd: 50.0, prices: Prices::default(), now: crate::text::now_iso, free: vec![] } };
+        let port = super::port::PortModel { model: Box::new(HttpModel::new(spec, Credential::Key(which.find_in(&keys).unwrap()), None).unwrap()), pick, meter: Meter { ledger: crate::agent::usage::Ledger::new(&dir), budget_usd: 50.0, prices: Prices::default(), now: crate::text::now_iso, free: vec![] } };
         let jr = research_engine::ports::ModelRequest {
             purpose: research_engine::ports::Purpose::Extract,
             system: "Extract facts.".into(),

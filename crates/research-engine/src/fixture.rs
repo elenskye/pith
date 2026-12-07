@@ -8,7 +8,6 @@ use std::time::Duration;
 use crate::model::Hit;
 use crate::ports::{PortError, Search, SearchReply, Usage};
 
-pub const QUESTION: &str = "2022–2024 年示例市 16–24 岁青年的就业情况怎么样？和样本市比呢？";
 /// 模拟来源的网址前缀（.invalid 是保留域名，永远解析不到）
 pub const BASE: &str = "https://fixture.example.invalid";
 

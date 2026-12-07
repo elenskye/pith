@@ -1,4 +1,4 @@
-//! Tavily 搜索（`decisions/0020`）：执行模型没有专用搜索时用它（DeepSeek 就是这样）。
+//! Tavily 搜索（v0.3 `decisions/0020`）：对话的接口没有自带搜索（DeepSeek）、又没有能用的「联网搜索」预设时用它（`web::choose`）。
 //!
 //! 1.3.0 起交给 engine-web 的 `web_search` 工具（`decisions/0044`）：报价、点数、出错、重试、花钱的规矩（一次超过 $0.5、
 //! 24 小时合计超过 $5 才问）和记账都在引擎；真花了钱记进共用账本 `engine-web/tavily-ledger.jsonl`（App 名「Pith」），
@@ -14,8 +14,8 @@ use research_engine::model::Hit;
 use research_engine::ports::{ErrorKind, PortError, Search, SearchReply};
 use serde_json::{Value, json};
 
-use super::meter::{self, Meter};
 use crate::agent::usage::Tokens;
+use crate::gateway::port_meter::{self as meter, Meter};
 use crate::net;
 
 pub const PROVIDER: &str = "tavily";
@@ -76,7 +76,7 @@ impl Approve for Never {
     }
 }
 
-/// 引擎的出错 → 事实调查的出错（密钥、额度是「停下来去改」，别的是「这一次没成」）
+/// 引擎的出错 → 搜索接口的出错（密钥、额度是「停下来去改」，别的是「这一次没成」）
 fn port_error(e: &ToolError) -> PortError {
     let message = match e.kind.as_str() {
         "auth" => "Tavily 的 API 密钥不对或已失效。到「设置 › API 接口」重新填写。".to_string(),
@@ -148,7 +148,7 @@ impl Search for Tavily {
     }
 }
 
-/// 引擎结果里的一条 → 事实调查的搜索结果（摘要截到 300 字）
+/// 引擎结果里的一条 → 搜索接口的结果（摘要截到 300 字）
 fn hit_of(r: &Value) -> Option<Hit> {
     Some(Hit { url: r["url"].as_str()?.trim().to_string(), title: r["title"].as_str().unwrap_or("").trim().to_string(), snippet: r["content"].as_str().unwrap_or("").chars().take(300).collect(), published: r["published"].as_str().map(str::to_string) })
 }
@@ -157,9 +157,9 @@ fn hit_of(r: &Value) -> Option<Hit> {
 mod tests {
     use super::*;
     use crate::db::tests::temp_dir;
-    use crate::research::testing::{FakeServer, Resp};
+    use crate::fixtures::server::{FakeServer, Resp};
 
-    const RESULTS: &str = include_str!("../../fixtures/research/recorded/tavily-search.json");
+    const RESULTS: &str = include_str!("../../fixtures/web/recorded/tavily-search.json");
 
     fn meter(dir: &std::path::Path) -> Arc<Meter> {
         let mut m = Meter::new(dir, 30.0, Default::default());

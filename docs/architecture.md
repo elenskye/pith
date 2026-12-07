@@ -10,9 +10,9 @@ pith/
 ├── src-tauri/           Rust 后端：src/（见下表）、migrations/（顺序编号，用过永不改）、
 │                        defaults/（编进 App 的：项目模板 init/、交接单模板和八条规矩 handoff/、十个自带插件 plugins/、`pith` 的用法 skills/pith/）、
 │                        word/（Word 一侧的源文件：宏、选项卡、图标、AppleScript、桥接脚本）、
-│                        fixtures/（冻结的样本库 library-vN.json，升级测试用，`decisions/0013`；排版的合成夹具；`research/runs/` 冻住的两次旧调查，迁旧调查的测试用）
+│                        fixtures/（冻结的样本库 library-vN.json，升级测试用，`decisions/0013`；排版的合成夹具；`web/` 合成的网页和录制的接口回复）
 ├── crates/              zotero-import（Zotero 只读读取、审计、合成夹具）、docx-engine（Word 文档：排版器、独立校验器、引文、VBA 工程和模板）、
-│                        research-engine（旧事实调查留下的：认数、文字折叠、十进制、可信度名单、旧调查的数据和报告的组装，迁旧调查和报告的来源等级用）、concept-engine（概念研究的纯逻辑）；都不碰数据库和网络，模块表在各自的 README
+│                        research-engine（研究用的纯逻辑，原是 v0.3 事实调查的：模型 / 搜索 / 下载的接口、认数、文字折叠、十进制、可信度名单、与格式无关的文档 `Doc`）、concept-engine（概念研究的纯逻辑）；都不碰数据库和网络，模块表在各自的 README
 ├── skills/              概念研究的内置技能（七个 SKILL.md，编进 App）
 ├── poc/word-addin/      早期的引文验证（独立 pnpm 包，保留）
 ├── scripts/             见下
@@ -41,11 +41,11 @@ pith/
 | `src-tauri/src/` | 管什么 |
 | --- | --- |
 | `lib.rs`、`paths.rs`、`db.rs`、`common.rs` | `AppState`（启动：建目录 → 打开 → 升级 → 当天自动备份 → 清没人用的附件文件）、`run()` 里注册命令（命令写在各模块的 `commands.rs`）；状态和后台线程在 `manage_backend`（`run()` 和验收驱动共用）；命令里的 `AppHandle`、`App`、`WebviewWindow` 用 `crate::` 的别名（App 里是 Wry，测试里是 Tauri 的模拟运行时，`docs/testing.md`）；数据目录（正式、开发、`PITH_DATA_DIR`）；打开（WAL、外键）、migration、数据库比 App 新就拒绝；`Tx`（SAVEPOINT 嵌套）、ULID |
-| `gateway/` | 模型网关：线协议 `anthropic` / `openai` / `chat` / `gemini`，`catalog`、`presets`、`http`、`vertex`、`port`（旧流程经它发）、`keys`（密钥在不在、取密钥只这一处）、`meter`、`images`、`mock`；`commands`（IPC，挑预设、造模型：`pick`、`build`、`default_model`、`usable`） |
+| `gateway/` | 模型网关：线协议 `anthropic` / `openai` / `chat` / `gemini`，`catalog`、`presets`、`http`、`vertex`、`port`（旧流程经它发，`port_for` 造一个）、`keys`（密钥在不在、取密钥只这一处，DeepSeek、Tavily 两把的 `KeyState`）、`meter`（网关的记账；搜索单价 `prices`）、`port_meter`（走 `research_engine::ports` 的那几家的记账，和发 HTTP 的小工具）、`images`、`mock`；`commands`（IPC，挑预设、造模型：`pick`、`build`、`default_model`、`usable`） |
 | `harness/` | Agent 循环：`mod`（一轮一轮、停的条件、防打转）、`prompt`（提示分层）、`tools/`（`table` 全部固定工具按插件分组、`env` 工具碰外面的 `Env`、`run` 一批调用怎么跑、`mod` 组工具箱）、`crew`（五种子代理、`delegate`、`ask_role`）、`perms`（写工具的档、花钱门槛）、`gate`（插件的「先问」）、`role`（角色的数据）、`ask`（ASK 卡）、`calc`、`plan`（任务清单）、`clear`（一回之内收起较早的工具结果）、`bind`（前文变了的思考块不再发）、`brain`（模拟模型） |
 | `chat/` | 对话和角色：`store`（含一支对话 `Tree`）、`run`（一回回答：开始、接着答、收尾）、`live`（在答的状态 `LiveView`、占位 `Runs` / `Claim`、退出时存半截）、`body`（给模型看的对话、存下的回答）、`env`（`ChatEnv`、闸门 `ChatGate`）、`evidence`（证据账）、`compact`（压缩）、`refs`（`@` 旧对话）、`guest`（请别的角色说一条）、`tasks`（后台的活）、`changes/`（写工具在 App 里怎么做、怎么撤）、`perms`（权限表）、`handbook`（说明书、插件开关、技能）、`commands` |
 | `kb/` | 知识库：`store`，进来的几条路 `files` / `folders` / `pdf` / `images` / `to_library`，`passages`（段落块）、`index`、`retrieve`、`read`、`cite`、`align` |
-| `web/`、`net.rs` | 联网；engine-web 的设置（`web::plant_kit` 给种网址拼工具包）、模拟模式的合成网页、共用账本 |
+| `web/`、`net.rs`、`fixtures/` | 联网底座：对话的联网工具（`mod`、`store`）、各家自带的搜索（`native`、`gemini`、`claude` 里的 Claude 网页搜索和抓取）、`tavily`、本机下载 `download`、取正文 `content`、按内容存的快照 `snapshot`；engine-web 的设置（`web::plant_kit` 给种网址拼工具包）、共用账本；`fixtures` 是模拟模式的合成网页和文件（测试的本地假服务器在 `fixtures::server`） |
 | `project/` | 项目（「项目」到「后台命令…」几节） |
 | `engines.rs`、`plugins.rs`、`prompts.rs`、`preview.rs`、`window.rs` | 引擎工具；插件和技能；提示词库；预览窗；关窗口不退出 |
 | `cli/`、`bin/pith.rs` | 命令行 `pith` |
@@ -56,8 +56,8 @@ pith/
 | `import/`、`metadata/` | 导入（Zotero 副本、BibTeX / RIS / CSL-JSON）；联网补全 |
 | `backup.rs`、`transfer.rs`（`transfer/stores`） | 快照备份和清理规则；整库导出、恢复 |
 | `word/`、`agent/` | Word 集成（本机服务、宏协议、搜索窗、排版桥、模板安装）；排版 Agent，另有全 App 共用的 `usage`（用量账本、月上限）和 `secret`（密钥） |
-| `report/` | 深度调研的报告：`store`（两张表）、`check`（`report_write` 的核对）、`render`（报告页、Markdown、知识库的块）、`refs`、`schema`、`commands`、`legacy`（旧调查迁成报告） |
-| `research/`、`concept/` | `research/`：名字是旧事实调查留下的，现在是全 App 的联网底座：`meter`（HTTP 客户端 `agent` / `post_json` / 重试，网关的 `http` 也用它；旧流程的记账）、快照、下载与取正文、Claude 和 Tavily 的接口、Word 导出、`keys`（搜索的单价）、冻住的旧调查表的读取；`concept/`：概念研究在 App 这一侧的接口和存库 |
+| `report/` | 深度调研的报告：`store`（两张表）、`check`（`report_write` 的核对）、`render`（报告页、Markdown、知识库的块）、`refs`、`schema`、`commands`、`docx`（报告和概念研究导出成 Word） |
+| `concept/` | 概念研究在 App 这一侧的接口和存库 |
 | `local/`、`snapshot.rs` | 本机的向量和重排模型；换配色用的网页截图（只在 macOS） |
 
 `scripts/`：`install-app.sh`（打包、签名、装进「应用程序」）、`install-cli.sh`（装 `pith`）、`app-icon.sh`、`clean-build.sh`、`pdfium.sh`（克隆 PDFium 静态库）、`engine-web.sh`（核对、编译阅读器套件）、`cloud-setup.sh`（云端开发环境的 Setup script，不在任何流程里）、`cite-render.ts`（Node 里排版）、`word-icons.mjs` / `.swift`、`word-pdf.sh` 和 `pdf-pages.swift`（Word 导出 PDF、逐页渲染，验收用）、`pdf-check.mjs`（PDF 兼容性自检）、`webkit-perf.swift`（量帧）。
@@ -90,7 +90,7 @@ pith/
 
 - **存**：`chat::store`，表见 `docs/schema.md`。消息的 body 是 JSON：你说的 `{text, role, sent}`（`sent` 是发给模型的样子）；Pith 的 `{steps, paragraphs, cites, ask, delivery, model, costUsd, tokens, ending, note, transcript}`，项目里还有 `task`、`skill`、`undo`、`board`（见「项目」「项目工具」「编码角色、『工』和『审』」），前端照它画状态行、正文（`[n]` 是编号）、页边注、问题卡、交付卡和怎么结束的；`sent`、`transcript` 只给模型看，`chat_get` 不给前端。以前的两种问题卡（带 `mock: true` 的演示回答、一句问话加选项的）照 ASK 卡「问过的」那一行画（`chat/cards/AskedLine.tsx` 的 `legacyAsked`），不进给模型看的对话。
 - **角色**：内置五个在 `chat::store::BUILTIN`（默认的 uid 是 `pith`，名字叫 Picky；角色的数据 `Role` 在 `harness::role`，`chat::store` 转出），改过的用同一个 uid 存一份，删掉就是改回默认；新建的 uid 是 ULID。头像见「Picky、请别的角色说一条、头像」。
-- **技能进对话**：`conversations.skill` + `ref_uid` 连到那次运行（concept：研究 uid；format：`规范 id:排版 id`；research：旧调查迁成的报告 uid，点开出那份报告的卡）。点名了技能的对话先只存你说的那句，技能跑起来以后 `chat_link`。以前的研究没有对话：`chat_list` 把每次研究也列出来（`uid` 是空的），接着问时 `chat_open_ref` 才建对话；旧调查不再列（迁成了报告，在知识库里）。
+- **技能进对话**：`conversations.skill` + `ref_uid` 连到那次运行（concept：研究 uid；format：`规范 id:排版 id`）。点名了技能的对话先只存你说的那句，技能跑起来以后 `chat_link`。以前的研究没有对话：`chat_list` 把每次研究也列出来（`uid` 是空的），接着问时 `chat_open_ref` 才建对话。
 - **知识库**（`crate::kb`，`0038`）：一份材料能进几个库（`kb_members`），同一来源 `(source_kind, source_ref)` 全库一份，再种进别的库只是多一个库、再种进同一个库只是照料；`kb_materials.kb_id` 是「家」。`kb_candidates` 列出能种的：解析好的书（`concept_text`）、做完的研究的卡片（`concept_card`，`研究 uid#卡片 key`）。`kb_material_add` 不给库时种进第一个，没有就建「随手存」；种好、改了正文就切段落块、后台补向量。`kb_material_delete(uid, kb)` 从一个库里拿掉，哪个库都没有了才删。
 - **回答**（`decisions/0037`）：`chat_start` / `chat_send` 存下站主这一句、在后台线程开始一回（`chat::run::start`），马上返回（`running: true`）；界面每 0.2 秒 `chat_live` 看状态行和正文到哪了，`chat_stop` 停；跑完存成一条消息、`chat_live` 变 null，界面刷新这段对话和用量。同一段对话同时只答一句。
 - **界面**：外框的状态在 `app/nav.tsx`（哪一屏、哪段对话、设置哪一页、文献库要看的）；配色和明暗在 `shared/theme.ts`（localStorage，跟随系统时听系统的变化）；图形只从 `shared/marks.tsx` 取（内联同步来的 SVG，类名留给 `bundle.css` 的动效零件）。
@@ -139,7 +139,7 @@ pith/
 ## 任务清单、`@` 旧对话、一回之内收起旧结果（`decisions/0061`、`0064`）
 
 - **任务清单**（`harness/plan.rs`，工具 `update_plan`，基础插件）：每次交回整份（1–20 项、每项 80 字、最多一项 `in_progress`）；结果只回一句「记下了：几项，做完几项」。`ToolOut.plan` → `Event::Plan` → `LiveView.plan` → `Outcome.plan` → body 的 `plan`（`[{content, status}]`）；前端 `chat/Status.tsx` 的 `Plan`，画在状态行上面。不进证据账，不算「查」（`answer_text` 不清跟着它写的字）；压缩时 `compact::render` 把最近一份清单里没做完的交给写摘要的，不原样留。前台的子代理没有；后台的长活有（见「长活的清单」）。
-- **`@` 旧对话**（`chat/refs.rs`，工具 `conversation_read(uid)`，基础插件，只读）：输入框 `@` 两组（角色、以前的：对话和调查报告（`report_list`），最近改过的在前，最多 30 条，当前这段不列），点名的存进你那句 body 的 `refs`（`[{kind = chat / research, uid, title}]`；research 的 uid 是报告的，旧的是迁过来的那次调查的，`report::legacy::resolve` 认），发给模型的那一份开头一句「引用了……（uid: …）」；重答照原来的 `refs`。工具只认这一支上点名过的（`refs::named`），别的、自己这段都拒；交回站主说过的、最后的回答（`harness::answer_text` 从 `transcript` 取，编号还是 `[P…]`）、交付卡、那段看着的那一支的证据账（`evidence::on_branch` + `evidence::ledger_text`；只读，不补账）；调查报告种进过知识库的给块，没种的给最新一版的 `report::render::markdown_raw`（报告里内嵌的编号都换成全角，不算读过）；最多 24000 字。删了的回一句；前端小标签虚线框、点不了。子代理没有。
+- **`@` 旧对话**（`chat/refs.rs`，工具 `conversation_read(uid)`，基础插件，只读）：输入框 `@` 两组（角色、以前的：对话和调查报告（`report_list`），最近改过的在前，最多 30 条，当前这段不列），点名的存进你那句 body 的 `refs`（`[{kind = chat / research, uid, title}]`；research 的 uid 是报告的），发给模型的那一份开头一句「引用了……（uid: …）」；重答照原来的 `refs`。工具只认这一支上点名过的（`refs::named`），别的、自己这段都拒；交回站主说过的、最后的回答（`harness::answer_text` 从 `transcript` 取，编号还是 `[P…]`）、交付卡、那段看着的那一支的证据账（`evidence::on_branch` + `evidence::ledger_text`；只读，不补账）；调查报告种进过知识库的给块，没种的给最新一版的 `report::render::markdown_raw`（报告里内嵌的编号都换成全角，不算读过）；最多 24000 字。删了的回一句；前端小标签虚线框、点不了。子代理没有。
 - **一回之内收起**（`harness/clear.rs`，站主 12-05 定）：台阶 = 价格台阶（`ModelSpec.price.above`）和窗口一半取小的；每次调模型前估一次（减去系统和工具），过了台阶的九成，水位往前挪到台阶的一半（`advance`），水位只往前走；水位前的工具结果换成一行（哪个工具、原来多少字、带过的编号），只改要发的那一份，`transcript` 原样。最近 3 次调工具的、`ask_user`、`delegate`、`load_skill`、`update_plan`、出错的、1200 字以下的不收。收了状态行一格「腾了地方：收起 N 份较早读过的原文」。子代理同一个循环，照收。
 
 ## Picky、请别的角色说一条、头像（`decisions/0061`、`0065`）
@@ -318,7 +318,7 @@ kb_read（工具）─▶ kb::read：上下文 / 整章（主对话约 9000 toke
 ## PDF（engine-pdf，`decisions/0042`）
 
 - **一处接线**：`src-tauri/src/pdf/`。`pdf::pages` 读整份（先取每页文字层，再把没字的页按顺序在本机 Vision 识别，有上限、能停）；`pdf::fetched_text` 给下载、取回的 PDF（最多现场识别 40 页扫描页，页和页之间放换页符 `\f`）；`pdf::mathpix` 是 Mathpix（报价、上传、等、下载、删副本、记账都在引擎）。页码一律是物理页码（从 1 起），页标签另给。引擎的 `Document` 不跨线程。
-- **谁用**：`research/content.rs`（对话的 `web_fetch`、概念研究的「查文献库」都经它）；联网取回的 PDF 按换页符分页切块，`web_blocks.page` 记页码，给模型看时换页说「（第 3 页）」，页边注写「第 3 页」；概念研究解析 PDF（Mathpix 或本机）。
+- **谁用**：`web::content`（对话的 `web_fetch`、概念研究的「查文献库」都经它）；联网取回的 PDF 按换页符分页切块，`web_blocks.page` 记页码，给模型看时换页说「（第 3 页）」，页边注写「第 3 页」；概念研究解析 PDF（Mathpix 或本机）。
 - **PDFium**：engine-pdf 开 `pdfium`（补连字、中文框），静态库由 `scripts/pdfium.sh` 从 agent-engine 的 `local/pdf/pdfium/` APFS 克隆到 `src-tauri/vendor/pdfium/`（不进 Git），`.cargo/config.toml` 的 `PDFIUM_STATIC_LIB_PATH` 指过去；`pnpm check`、`app:dev`、`app:build`、`app:install` 先跑它。
 - **文献库的 PDF 都能搜**：`pdf::store` 把每份 PDF 每页的字按文件的 SHA-256 存在 `数据目录/pdf-text.db`（以 `pdftext` 名 ATTACH 到主连接；派生但识别贵：不进备份、和 `search.db` 分开，表变了改 `VERSION` 整个重读；表见 `schema.md`）。`pdf::index` 起一条后台线程（`pith-pdf-index`），一份一份、一页一页读文献库里不在回收站的 PDF（文字页直接取，扫描页本机识别），读一页存一页，关了 App 再开从下一页接着读；没得读就每分钟看一次。暂停记在设置 `pdf.index.paused`。按词的索引 `search.pdf_fts(body)`（rowid = `pdftext.pages.id`，分词同文献库），`search.db` 重建了就从 `pdf-text.db` 重建它。
 - **文献库搜索**：`library::items_list` 把 PDF 里命中的页并进来（`ListRow.pdf_hit`：附件、物理页、页标签、那一页里的一句、一共几页），只在 PDF 里命中的排在标题、作者命中的后面；列表行下面一行「第 47 页 · …」点开阅读器到那一页（`Reader` 的 `page`、`ReadContext(id, page)`）。设置 › 知识库与检索「文献库的 PDF」看读到哪、暂停（`pdf_index_status`、`pdf_index_pause`）。
@@ -442,7 +442,7 @@ format_apply ─▶ 排版器改副本 ─▶ 校验器（另一套解析器）�
 - 核对（`report::check`，写进去之前）：每个编号都得在这段对话看着的这一支读过的账里（「什么算读过」见「证据账」），同一批里先跑完的只读调用也算（`run_all` 把 `done_before` 交给它）；编号逐个写，范围写法报错；图上每个数在原文里（对照表里写成数的格子也核；什么算数，Rust 的 `check::number_text` 和前端 `numOf` 同一个规矩：负号、千分位、小数、`%`）；单位是年、月、日的只在像日期时才排除，负数和原文前几个字里的「下降、减少……」配得上。`report_read` 只读这段对话的报告（`@` 点名的走 `conversation_read`）；计算编号 `[C..]` 只看这一支。算出的数小数至少两位、至少三位有效数字（去掉末尾的 0），不抹成 0（Rust 的 `refs::calc_value` 和前端图的 `fmt` 一样）。删对话在一个事务里，报告留着，`report_versions.message_id` 指着被删消息的置空。
 - 报告页（`src/report/`，`nav` 一屏 `report:<uid>`）：短答、块、页边的旁注、来源按等级排、没查到的；图由 `chart.ts` 画成 SVG（只用图表色变量），HTML 导出用同一个函数；Markdown、Word 里图写成数据表。
 - 编号换成 `[n]` 时（`render::view`，报告页和三种导出都走它）：正文只写了 `[C7]`、前面没写那个数的，补上算出的数（`refs::inline_calcs`）；来源只写了编号的，题目和网址取那段原文的。
-- 旧事实调查（`0020`）：流程和命令拿掉了；启动时一次把每个问题最新做完的那次迁成一份报告（`report::legacy`，设置 `reports.v1`，先做「导入前」备份；怎么转见 `0069` §6），种过的材料改指报告，没种的进暂存箱。research_* 几张表冻住、不删，迁完不再读。
+- 旧事实调查（`0020`）：流程和命令 2.0.0 第 16 期拿掉；迁成报告的读取和 research_* 九张表 2.0.3 删了（migration 0032，站主确认没有旧调查数据）。
 
 ## 概念研究（`decisions/0024`、`0025`）
 
@@ -451,7 +451,7 @@ format_apply ─▶ 排版器改副本 ─▶ 校验器（另一套解析器）�
    译本：连上原著，按章对齐（段数相同的一段对一段；不同的用章内单调对齐，允许一对多、多对一和落空）；段落进 search.db
    PDF：concept_text_prepare 算页数和费用 ─concept_pdf_convert─▶ engine-pdf 的 Mathpix（lines.json → 段落，页码 = 物理页码；用完 DELETE，账在引擎的共用账本）或本机取文字（扫描页本机识别）
 入口（一章 / 划选的段落 / 问题 → 本地检索勾选 / 概念 → 中英检索词勾选 / 已有卡片）+ 技能 ─concept_run_prepare（不联网）─▶ 确认框（每步发什么、最坏费用）
-   ─concept_run_execute（后台，事件 concept-progress / concept-done）─▶ 按技能的步骤：模型 / 查文献库 / 网页检索（`research::download` 的下载器）
+   ─concept_run_execute（后台，事件 concept-progress / concept-done）─▶ 按技能的步骤：模型 / 查文献库 / 网页检索（`web::download` 的下载器）
    ─▶ 每步的输出核对后才进研究（核不上的拦下）─▶ 卡片 + 关系 ─▶ 关系图、导出 Markdown / HTML / Word、Word 搜索窗里的「卡片里的原文」
 ```
 

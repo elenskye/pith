@@ -17,7 +17,7 @@ use super::catalog::{ModelSpec, Thinking};
 use super::{Delta, Message, Opaque, Origin, Part, Reply, Request, Role, Stop, Tokens, WireStream, parse_tool_input};
 
 pub const URL: &str = "https://api.anthropic.com/v1/messages";
-pub const API_VERSION: &str = crate::research::anthropic::API_VERSION;
+pub const API_VERSION: &str = "2026-10-21";
 pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 /// 思考块绑着前文：前文变了的旧思考块让 API 丢掉、不报 400（`block_binding`，只能和 adaptive 一起发）
 pub const BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";

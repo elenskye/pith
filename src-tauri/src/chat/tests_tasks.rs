@@ -73,7 +73,7 @@ impl Env for TaskEnv {
     }
     fn web_search(&self, query: &str, _limit: usize) -> Result<(String, usize), String> {
         if self.over {
-            return Err(format!("Tavily 这一次约 $0.80，{}：一次超过 $0.5。现在没有搜。", crate::research::tavily::ASK_FIRST));
+            return Err(format!("Tavily 这一次约 $0.80，{}：一次超过 $0.5。现在没有搜。", crate::web::tavily::ASK_FIRST));
         }
         Ok((format!("搜「{query}」：\n1. 示例 https://example.org/a"), 1))
     }

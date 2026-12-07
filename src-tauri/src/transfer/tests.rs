@@ -56,11 +56,6 @@ pub(crate) fn rich_library(name: &str) -> Lib {
          INSERT INTO tags (name) VALUES ('没人用的标签');"
     ))
     .unwrap();
-    // v0.3：两次调查（第二次是重查），第一个来源连到一条文献
-    let q = crate::research::store::question_create(&c, research_engine::fixture::QUESTION, "2026-11-12T08:59:00.000Z").unwrap();
-    let first = crate::research::store::tests::investigate(&c, q, "01JRESEARCHRUN000000000001", 1, None);
-    crate::research::store::tests::investigate(&c, q, "01JRESEARCHRUN000000000002", 2, Some(&first));
-    crate::research::store::source_set_item(&c, &first.uid, "S1", id).unwrap();
     // v0.4：两份文本（英文连到这本书、中文对齐）、一次整章分析、一次反方（有来源）
     crate::concept::tests::sample(&c, &paths.backups, id);
     // 1.0.2：对话、角色、知识库
@@ -193,13 +188,7 @@ fn exercise(c: &Connection) {
         assert!(!m.kbs.is_empty() && m.kbs.contains(&m.kb), "每份材料都在它的家里");
         crate::kb::read::view(c, m.id, None, None).unwrap();
     }
-    // 旧调查（冻住的表）读得出来、转得成报告；报告读得出来
-    for q in crate::research::store::questions_list(c).unwrap() {
-        for r in &q.runs {
-            let run = crate::research::store::run_load(c, &r.uid).unwrap();
-            research_engine::report::build(&run, None);
-        }
-    }
+    // 报告读得出来
     for r in crate::report::commands::list(c).unwrap() {
         crate::report::render::view(c, &r.uid, None).unwrap();
     }
@@ -403,8 +392,9 @@ fn project(full: &BTreeMap<String, Table>, v: usize) -> (Connection, BTreeMap<St
 #[test]
 fn migrations_only_add() {
     // 投影的前提：migration 只建表、加列、建索引，不改、不删已有的数据。
-    // 例外（各有自己的升级测试）：0022 重建 passages（编号不重用），见 `passage_ids_survive_the_rebuild`
-    for m in db::MIGRATIONS.iter().filter(|m| m.version != 22) {
+    // 例外（各有自己的升级测试）：0022 重建 passages（编号不重用），见 `passage_ids_survive_the_rebuild`；
+    // 0032 删旧事实调查的表和 `reports.legacy_run`，见 `old_research_tables_are_dropped`
+    for m in db::MIGRATIONS.iter().filter(|m| ![22, 32].contains(&m.version)) {
         let sql = m.sql.to_uppercase();
         for bad in ["UPDATE ", "DELETE ", "DROP ", "INSERT ", "RENAME "] {
             let hit = sql.lines().filter(|l| !l.trim_start().starts_with("--")).any(|l| l.contains(bad) && !l.contains("ON DELETE") && !l.contains("ON UPDATE"));
@@ -451,6 +441,36 @@ fn passage_ids_survive_the_rebuild() {
     assert!(newest > max, "删了 P{max} 再加，新的是 P{newest}，不重用");
 }
 
+/// 0032：冻结的第 31 版样本库（有两次旧调查、一份报告）升上去：九张旧表、`reports.legacy_run` 和它的索引、迁过的标记都没了，
+/// 别的表（报告去掉那一列）逐行一样
+#[test]
+fn old_research_tables_are_dropped() {
+    let dir = temp_dir("tr-drop-research");
+    std::fs::copy(fixtures_dir().join("library-v31.json"), dir.join(JSON_NAME)).unwrap();
+    let env = read_envelope(&dir).unwrap();
+    let mut c = Connection::open_in_memory().unwrap();
+    db::configure(&c).unwrap();
+    db::upgrade(&mut c, &db::MIGRATIONS[..31], None).unwrap();
+    let written = load(&mut c, &env.tables, true).unwrap();
+    assert!(one::<i64>(&c, "SELECT COUNT(*) FROM research_runs") > 0 && one::<i64>(&c, "SELECT COUNT(*) FROM research_facts") > 0, "样本库里有旧调查");
+    c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('reports.v1', '1')", []).unwrap();
+    let kept = |t: &str| !t.starts_with("research_") && t != "settings";
+    let cols = |t: &str, all: &[String]| -> Vec<String> { all.iter().filter(|c| !(t == "reports" && *c == "legacy_run")).cloned().collect() };
+    let before: BTreeMap<String, Digest> = written.iter().filter(|(t, _)| kept(t)).map(|(t, rows)| (t.clone(), dump_table(&c, t, &cols(t, &rows.columns)).unwrap().digest())).collect();
+    assert!(before.contains_key("reports"));
+
+    assert_eq!(db::upgrade(&mut c, db::MIGRATIONS, None).unwrap(), db::latest());
+    assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'research_%'"), 0, "表和索引都删了");
+    assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM pragma_table_info('reports') WHERE name = 'legacy_run'"), 0);
+    assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'reports_legacy_run'"), 0);
+    assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM settings WHERE key = 'reports.v1'"), 0);
+    for (t, d) in &before {
+        assert_eq!(&dump_table(&c, t, &cols(t, &written[t].columns)).unwrap().digest(), d, "「{}」升级后变了", label(t));
+    }
+    crate::search::attach_memory(&c).unwrap();
+    exercise(&c);
+}
+
 #[test]
 fn every_old_version_upgrades_without_loss() {
     let lib = rich_library("tr-upgrade");
@@ -458,10 +478,20 @@ fn every_old_version_upgrades_without_loss() {
     for v in 1..db::MIGRATIONS.len() {
         let (mut c, old) = project(&full, v);
         assert!(old.values().map(|t| t.rows.len()).sum::<usize>() > 0);
+        // 0032 删掉的表和列不比（`old_research_tables_are_dropped` 单独核）
+        let kept: BTreeMap<&String, (Vec<String>, Digest)> = old
+            .iter()
+            .filter(|(t, _)| !t.starts_with("research_"))
+            .map(|(t, rows)| {
+                let cols: Vec<String> = rows.columns.iter().filter(|col| !(t.as_str() == "reports" && col.as_str() == "legacy_run")).cloned().collect();
+                let d = dump_table(&c, t, &cols).unwrap().digest();
+                (t, (cols, d))
+            })
+            .collect();
         assert_eq!(db::upgrade(&mut c, db::MIGRATIONS, None).unwrap(), db::latest());
-        for (t, rows) in &old {
-            let now = dump_table(&c, t, &rows.columns).unwrap();
-            assert_eq!(now.digest(), rows.digest(), "第 {v} 版的「{}」升级后变了", label(t));
+        for (t, (cols, d)) in &kept {
+            let now = dump_table(&c, t, cols).unwrap();
+            assert_eq!(&now.digest(), d, "第 {v} 版的「{}」升级后变了", label(t));
         }
         crate::search::attach_memory(&c).unwrap();
         exercise(&c);

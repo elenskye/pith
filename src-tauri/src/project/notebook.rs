@@ -154,7 +154,7 @@ pub fn render(
                         .find_map(|t| data[t].as_str().map(|d| (t, d)));
                     match picture {
                         Some((media_type, raw)) if vision && images.len() < MAX_IMAGES => {
-                            match crate::research::anthropic::base64_decode(raw) {
+                            match crate::web::claude::base64_decode(raw) {
                                 Some(bytes) => {
                                     images.push((media_type.into(), bytes));
                                     block.push_str(&format!(

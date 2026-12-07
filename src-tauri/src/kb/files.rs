@@ -27,7 +27,7 @@ use super::images::NewImage;
 use super::passages::Block;
 use super::store::{self, Material};
 use crate::common::err;
-use crate::research::snapshot::Snapshots;
+use crate::web::snapshot::Snapshots;
 
 /// 材料的来源种类
 pub const SOURCE: &str = "file";

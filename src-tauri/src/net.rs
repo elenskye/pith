@@ -46,7 +46,7 @@ pub fn mock_options() -> FetchOptions {
     FetchOptions { user_agent: crate::metadata::net::APP_UA.into(), allow_private: true, follow_other_sites: true, ..Default::default() }
 }
 
-/// 模拟模式、开发版：按路径给合成网页（`research::fixtures`，原是事实调查的夹具），不联网。`round` = 第几轮的那一版
+/// 模拟模式、开发版：按路径给合成网页（`crate::fixtures`，原是事实调查的夹具），不联网。`round` = 第几轮的那一版
 pub struct Fixtures {
     pub round: u32,
 }
@@ -59,7 +59,7 @@ impl Transport for Fixtures {
     fn send(&self, req: &Request, cancel: &Cancel) -> Result<Response, Error> {
         cancel.check().map_err(|_| Error::Cancelled)?;
         let path = req.url.split_once("://").map(|(_, rest)| rest).and_then(|rest| rest.find('/').map(|i| &rest[i..])).unwrap_or("/");
-        let page = crate::research::fixtures::page(path, self.round);
+        let page = crate::fixtures::page(path, self.round);
         Ok(Response::with(page.status, page.content_type, page.body))
     }
 

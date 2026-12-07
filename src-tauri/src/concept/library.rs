@@ -1,7 +1,7 @@
 //! 概念研究和文献库之间（`decisions/0024`「书与文献」「反方与后世评论」）：
 //! - `DbShelf`：反方那一步「先查文献库」——用检索词搜标题、摘要、笔记、标注（沿用文献库的搜索索引），有 PDF 附件的取正文；
 //!   来源正文存一份快照（`数据目录/concept/sources/`），核对、审计都从快照读；
-//! - `Copying`：网页检索下载到的快照（v0.3 的下载器存在 `research/sources/`）复制一份到概念研究的快照目录，免得被事实调查的清理删掉；
+//! - `Copying`：网页检索下载到的快照（下载器 `web::download` 存在 `数据目录/research/sources/`）复制一份到概念研究的快照目录，清理时各管各的；
 //! - `add_sources`：网上的来源一键加入文献库（网页条目 + 原件附件，同一网址已有的连上不重建）。
 
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use zotero_import::util::sha256_hex;
 
 use crate::common::{Tx, err};
 use crate::edit::{self, ItemPatch, Target};
-use crate::research::snapshot::Snapshots;
+use crate::web::snapshot::Snapshots;
 use crate::search::{DocKind, DocRef};
 use crate::{AppState, library, text};
 
@@ -73,7 +73,7 @@ pub fn item_text(c: &Connection, attachments_dir: &Path, item_id: i64) -> Result
     } else if let Some(aid) = pdf
         && let Ok(library::Openable::File(path)) = library::attachment_target(c, attachments_dir, aid)
         && let Ok(bytes) = std::fs::read(&path)
-        && let Ok(ex) = crate::research::content::extract(&bytes, Some("application/pdf"), &path.to_string_lossy())
+        && let Ok(ex) = crate::web::content::extract(&bytes, Some("application/pdf"), &path.to_string_lossy())
         && let Ok(t) = ex.text
     {
         parts.push(format!("正文：{}", t.chars().take(ITEM_TEXT_CHARS).collect::<String>()));
@@ -222,7 +222,7 @@ pub fn add_sources(c: &Connection, attachments_dir: &Path, snaps: &Snapshots, ru
         }
         let url = s.final_url.clone().or_else(|| s.url.clone()).unwrap_or_default();
         let urls = [url.as_str(), s.url.as_deref().unwrap_or("")];
-        if let Some(id) = s.added_item.filter(|id| tx.query_row("SELECT 1 FROM items WHERE id = ?1 AND deleted_at IS NULL", [id], |_| Ok(())).optional().ok().flatten().is_some()).or(crate::research::library::item_with_url(&tx, &urls)?) {
+        if let Some(id) = s.added_item.filter(|id| tx.query_row("SELECT 1 FROM items WHERE id = ?1 AND deleted_at IS NULL", [id], |_| Ok(())).optional().ok().flatten().is_some()).or(item_with_url(&tx, &urls)?) {
             super::store::source_set_added(&tx, &run.uid, key, id)?;
             out.push(Added { key: key.clone(), item_id: id, created: false, attachment_error: None });
             continue;
@@ -280,4 +280,18 @@ pub fn attachment_file(c: &Connection, attachments_dir: &Path, attachment_id: i6
         return Err("只能解析 EPUB 和 PDF 附件。".into());
     }
     Ok(AttachmentFile { path, ext, item_id, sha256: sha.unwrap_or_default(), name: name.unwrap_or_default() })
+}
+
+/// 库里有没有这个网址的文献（不算回收站里的）
+fn item_with_url(c: &Connection, urls: &[&str]) -> Result<Option<i64>, String> {
+    for url in urls.iter().filter(|u| !u.trim().is_empty()) {
+        let found = c
+            .query_row("SELECT f.item_id FROM item_fields f JOIN items i ON i.id = f.item_id WHERE f.field = 'url' AND f.value = ?1 AND i.deleted_at IS NULL ORDER BY f.item_id LIMIT 1", [url.trim()], |r| r.get(0))
+            .optional()
+            .map_err(err)?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
 }

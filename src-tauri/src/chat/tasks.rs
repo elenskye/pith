@@ -560,7 +560,7 @@ fn run_in_app(app: &AppHandle, conv_uid: &str, ask: &TaskAsk, cancel: &AtomicBoo
         return Err(crate::gateway::commands::not_ready(pick.model.provider));
     }
     let model = run::build(app, &state, pick)?;
-    let mut meter = crate::gateway::meter::Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::keys::settings(&state).prices);
+    let mut meter = crate::gateway::meter::Meter::new(&state.paths.root, crate::agent::budget(&state), crate::gateway::meter::prices(&state));
     meter.free = crate::gateway::commands::free(&state);
     // 引擎工具只读：文件认这段对话勾的库和项目引用的库、项目里的文件（只读，不给写）
     let files = project.as_ref().and_then(|p| crate::project::read::Files::of(p).ok()).map(Arc::new);

@@ -38,7 +38,7 @@ fn a_material_lives_in_several_knowledge_bases() {
     assert!(store::kb_create(&c, " ", "", NOW).is_err());
     let a = store::kb_create(&c, "毕业论文", "政治效能感", NOW).unwrap();
     let b = store::kb_create(&c, "读《国富论》", "", NOW).unwrap();
-    let m = Material { kb: a.clone(), kind: "report".into(), title: "斯密怎么评价东印度公司".into(), source_kind: Some("research_run".into()), source_ref: Some("RUN1".into()), ..Default::default() };
+    let m = Material { kb: a.clone(), kind: "report".into(), title: "斯密怎么评价东印度公司".into(), source_kind: Some("item".into()), source_ref: Some("1".into()), ..Default::default() };
     let first = store::material_add(&c, &m, NOW).unwrap();
     assert_eq!((first.kb.as_str(), first.kbs.clone()), (a.as_str(), vec![a.clone()]));
     let again = store::material_add(&c, &m, "2026-11-26T11:00:00.000Z").unwrap();
@@ -145,7 +145,7 @@ fn upgrade_moves_parsed_books_in_and_merges_duplicates() {
             let b = store::kb_create(c, "论文", "", NOW)?;
             for (kb, stage) in [(&a, 0), (&b, 2)] {
                 c.execute(
-                    "INSERT INTO kb_materials (uid, kb_id, kind, title, stage, source_kind, source_ref, created_at, tended_at) VALUES (?1, (SELECT id FROM knowledge_bases WHERE uid = ?2), 'report', '调查', ?3, 'research_run', 'RUN1', ?4, ?4)",
+                    "INSERT INTO kb_materials (uid, kb_id, kind, title, stage, source_kind, source_ref, created_at, tended_at) VALUES (?1, (SELECT id FROM knowledge_bases WHERE uid = ?2), 'report', '调查', ?3, 'report', 'R1', ?4, ?4)",
                     rusqlite::params![crate::common::new_uid()?, kb, stage, NOW],
                 )
                 .map_err(err)?;

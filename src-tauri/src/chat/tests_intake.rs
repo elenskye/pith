@@ -121,7 +121,9 @@ fn nothing_to_complete_is_said_and_nothing_changes() {
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
     let (o, _) = go(&env, &toolbox(&[]), calls(vec![("library_complete", json!({ "items": [fx.item] }))]), "补全");
-    assert!(results(&o).iter().any(|r| r.contains("没有能补的")), "{:?}", results(&o));
+    // 说清查了哪几条（2.0.3）：条目号、题名、联网查了没有
+    let want = format!("条目 {}《Political efficacy revisited》", fx.item);
+    assert!(results(&o).iter().any(|r| r.contains("查了 1 条，没有能补的") && r.contains(&want)), "{:?}", results(&o));
     assert!(env.applied.lock().unwrap().is_empty());
 }
 

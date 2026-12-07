@@ -227,7 +227,7 @@ pub fn extract(bytes: &[u8], content_type: Option<&str>, url: &str) -> Result<Ex
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::research::fixtures;
+    use crate::fixtures;
 
     #[test]
     fn type_is_decided_by_content() {

@@ -1,8 +1,8 @@
-//! 本机下载（`decisions/0020`「下载」；1.3.0 起抓取交给 engine-web，`decisions/0044`）：Pith 逐个下载来源，存原件和取出来的正文。
+//! 本机下载（v0.3 `decisions/0020`「下载」；1.3.0 起抓取交给 engine-web，`decisions/0044`）：概念研究逐个下载网上的来源，存原件和取出来的正文。
 //!
 //! - 抓取的规矩在引擎里：只认 http / https、不认带用户名密码的；不抓本机和内网；跳转自己跟、每一跳都查；超时、大小上限；
 //!   同一个站点两次请求之间隔 1.5 s（整个 App 一份，`net::pacer`）。User-Agent 只有「Pith/版本号」，不带 Cookie、不带来源页。
-//! - 事实调查、概念研究的网址来自搜索结果，跳到别的网站也跟（DOI 会跳到出版社）；不用缓存（重查要看到变化）。
+//! - 概念研究的网址来自搜索结果，跳到别的网站也跟（DOI 会跳到出版社）；不用缓存（重查要看到变化）。
 //! - 只取这一个网址，不解析页面里的链接、不爬站。类型按内容判断（`content::sniff`）。下载失败、类型不认识的都返回原因，由调用方记下来。
 //!
 //! 发请求的那一层是引擎的 `Transport`：正式用 `engine_web::Ureq`，模拟模式用 `net::Fixtures`（不联网，给合成来源的原件）。
@@ -113,7 +113,7 @@ impl Fetch for Downloader {
 /// 本机文件、指向本机或内网的网址、已经停止的，不改用。费用由 `ClaudeFetch` 自己查上限、记账，并随结果交给流程记成一步。
 pub struct WithFallback {
     pub inner: Downloader,
-    pub claude: Option<super::anthropic::ClaudeFetch>,
+    pub claude: Option<super::claude::ClaudeFetch>,
 }
 
 impl Fetch for WithFallback {
@@ -131,7 +131,7 @@ impl Fetch for WithFallback {
                 if f.title.is_none() {
                     f.title = got.title;
                 }
-                f.via = Some(research_engine::ports::Via { how: "claude_web_fetch".into(), download_error: why.clone(), provider: super::anthropic::PROVIDER.into(), model: got.model, usage: got.usage });
+                f.via = Some(research_engine::ports::Via { how: "claude_web_fetch".into(), download_error: why.clone(), provider: super::claude::PROVIDER.into(), model: got.model, usage: got.usage });
                 Ok(f)
             }
             Err(e) => Err(format!("{why}；改用 Claude 网页抓取也没拿到：{e}")),
@@ -147,8 +147,8 @@ impl Fetch for WithFallback {
 mod tests {
     use super::*;
     use crate::db::tests::temp_dir;
-    use crate::research::fixtures;
-    use crate::research::testing::{FakeServer, Resp};
+    use crate::fixtures;
+    use crate::fixtures::server::{FakeServer, Resp};
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
     use zotero_import::util::sha256_hex;

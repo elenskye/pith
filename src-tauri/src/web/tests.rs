@@ -194,7 +194,7 @@ impl engine_web::Transport for Site {
         Ok(match req.url.as_str() {
             "https://news.example.invalid/metro" => Response::with(200, "text/html; charset=utf-8", article()),
             "https://news.example.invalid/fig/ridership.png" => Response::with(200, "image/png", PNG.to_vec()),
-            "https://news.example.invalid/report.pdf" => Response::with(200, "application/pdf", crate::research::fixtures::survey_pdf()),
+            "https://news.example.invalid/report.pdf" => Response::with(200, "application/pdf", crate::fixtures::survey_pdf()),
             _ => Response::with(404, "text/html", "<html><body>404</body></html>"),
         })
     }
@@ -289,7 +289,7 @@ fn each_provider_uses_its_own_search_then_tavily_then_borrows_one() {
 #[test]
 fn web_calls_are_booked_as_chat_web_on_the_conversation() {
     let dir = crate::db::tests::temp_dir("web-meter");
-    let m = crate::research::meter::Meter::new(&dir, 30.0, Prices::default()).for_chat(Some("conv-1"));
+    let m = crate::gateway::port_meter::Meter::new(&dir, 30.0, Prices::default()).for_chat(Some("conv-1"));
     m.record(m.call("research_search", "anthropic", crate::agent::usage::KIND_SEARCH, "claude-haiku-5-5", Default::default(), 1, 0.01, false, None, None)).unwrap();
     let rows = m.ledger.all().unwrap();
     assert_eq!((rows[0].purpose.as_str(), rows[0].conversation.as_deref()), ("chat_web", Some("conv-1")));

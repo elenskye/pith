@@ -112,7 +112,7 @@ struct Asked {
 #[allow(clippy::too_many_arguments)]
 fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], model_id: &str, name: &str, question: &str, earlier: Option<String>) -> Asked {
     let key = |k: ApiKey| k.find_in(keys);
-    let prices = crate::research::keys::settings(state).prices;
+    let prices = crate::gateway::meter::prices(state);
     // Vertex 的几轮：PITH_VERTEX_PROJECT（区域 PITH_VERTEX_LOCATION，空着是 global），认证用 gcloud 的 ADC
     let vertex = std::env::var("PITH_VERTEX_PROJECT").ok().filter(|p| !p.is_empty()).map(|project| crate::gateway::vertex::VertexConfig { project, location: std::env::var("PITH_VERTEX_LOCATION").unwrap_or_default() });
     let main = catalog::default_pick(model_id);
@@ -155,7 +155,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
                 catalog: crate::engines::catalog(),
                 resolve: Box::new(move |id: &str| state.with_db(|c| crate::engines::resolve(c, &att, &crate::engines::Scope::default(), id))),
                 mathpix: Box::new(|| key(crate::agent::secret::ApiKey::Mathpix)),
-                meter: Some(crate::research::meter::Meter::new(root, BUDGET, prices.clone())),
+                meter: Some(crate::gateway::port_meter::Meter::new(root, BUDGET, prices.clone())),
                 images: state.paths.chat_images.clone(),
                 ledger: crate::engines::ledger_of(root, true),
             }
@@ -472,7 +472,7 @@ fn kb_setup(state: &AppState, root: &std::path::Path, keys: &str) -> String {
     println!("PDF：{} 份，{} 页，本机识别 {} 页；这一次读了 {:.0} 秒", n.files, n.pages, n.ocr_pages, t.elapsed().as_secs_f32());
     // 网址：没种过的种进来（取不到的写明为什么）
     let key = |k: ApiKey| k.find_in(keys);
-    let prices = crate::research::keys::settings(state).prices;
+    let prices = crate::gateway::meter::prices(state);
     let have: Vec<String> = state.with_db(|c| crate::kb::store::materials(c, Some(&kb))).unwrap().into_iter().filter_map(|m| m.url).collect();
     for url in std::env::var("PITH_URLS").unwrap_or_default().split(',').map(str::trim).filter(|u| !u.is_empty()) {
         if have.iter().any(|h| h == url) {
@@ -514,7 +514,7 @@ fn kb_to_library(state: &AppState, root: &std::path::Path, keys: &str, kb: &str)
     let picked: Vec<String> = ms.iter().filter(|m| m.to_library.is_some() && wanted.iter().any(|w| m.title.contains(w.as_str()) || m.sub.contains(w.as_str()))).map(|m| m.uid.clone()).collect();
     println!("\n== 导入文献库：{} 份", picked.len());
     let key = |k: ApiKey| k.find_in(keys);
-    let prices = crate::research::keys::settings(state).prices;
+    let prices = crate::gateway::meter::prices(state);
     let model_id = std::env::var("PITH_LIB_MODEL").unwrap_or_else(|_| "anthropic/claude-sonnet-5-5".into());
     let make_model = || -> Result<(Box<dyn Model>, Meter), String> {
         let pick = catalog::default_pick(&model_id);

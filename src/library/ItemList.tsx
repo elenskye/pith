@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, FileText, Folder, Paperclip, StickyNote } from "lucide-react";
 import { api, type ListQuery, type ListRow, type PdfHit, type RowKind, type Target } from "@/shared/ipc";
@@ -8,6 +8,7 @@ import { useMetadata } from "@/metadata/MetadataProvider";
 import { scopeKey, type Scope } from "./scope";
 import { askPlant } from "./PlantPdfs";
 import { NEW_ITEM_TYPES, contentTypeLabel, creatorsSummary, formatTime, itemTypeLabel } from "./labels";
+import { offsetsOf, rangeOf, revealTop } from "./window";
 
 export type Selection = { kind: RowKind; id: number };
 
@@ -28,17 +29,23 @@ type Props = {
   /** 入库中的行（2.0.0 第 17 期）：画在表格最上面；有就算列表是空的也出表格 */
   intake?: React.ReactNode;
   intakeCount?: number;
+  /** 从别处跳来要看的那一条（LibraryScreen 给）：列表到了就滚到它 */
+  reveal?: Selection | null;
 };
 
 const same = (a: Selection, b: Selection) => a.kind === b.kind && a.id === b.id;
+const keyOf = (s: Selection) => `${s.kind}-${s.id}`;
+/** 视口上下多画的像素（约十行） */
+const OVERSCAN = 480;
 export const targetsOf = (s: Selection[]): Target[] => s.map(({ kind, id }) => ({ kind, id }));
 
 function toQueryScope(s: Scope, includeChildren: boolean): ListQuery["scope"] {
   return s.kind === "collection" ? { kind: "collection", id: s.id, includeChildren } : { kind: s.kind };
 }
 
-/** 中间的列表。切换范围时排序、Shift 选的起点清空，表格回到顶上；不整个重建（页头下面的两栏也在这里，重建会让集合的枝桠再长一遍）。 */
-export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubcollections, selection, onSelection, onImport, bars, status, intake, intakeCount = 0 }: Props) {
+/** 中间的列表。切换范围时排序、Shift 选的起点清空，表格回到顶上；不整个重建（页头下面的两栏也在这里，重建会让集合的枝桠再长一遍）。
+ *  几万条也不卡：表格只画看得见的行（上下各多画一点），上下用两行空白撑出总高（window.ts）。 */
+export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubcollections, selection, onSelection, onImport, bars, status, intake, intakeCount = 0, reveal = null }: Props) {
   const ui = useUi();
   const mutate = useMutate();
   const { read, openItem, openAttachment } = useRead();
@@ -52,7 +59,8 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
     setShownScope(sk);
     setSort(null);
   }
-  useEffect(() => {
+  // 布局阶段就回顶：要在下面「滚到要看的那一条」之前
+  useLayoutEffect(() => {
     anchor.current = null;
     tableRef.current?.scrollTo({ top: 0 });
   }, [sk]);
@@ -81,9 +89,122 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
   // 列表变了：去掉已经不在列表里的选择
   useEffect(() => {
     if (!items.data) return;
-    const kept = selection.filter((s) => items.data.some((r) => same(r, s)));
+    const have = new Set(items.data.map(keyOf));
+    const kept = selection.filter((s) => have.has(keyOf(s)));
     if (kept.length !== selection.length) onSelection(kept);
   }, [items.data]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const selected = useMemo(() => new Set(selection.map(keyOf)), [selection]);
+
+  // ---- 窗口化：每行多高（量过的记下来，没量过的按同类的估）、画哪几行 ----
+  const measured = useRef(new Map<string, number>());
+  const est = useRef({ row: 48, hit: 84, grp: 27 });
+  const [measureTick, setMeasureTick] = useState(0);
+  // 每行前面有没有「第几组」那一行、下面有没有 PDF 命中那一行：高不一样
+  const blocks = useMemo(() => rows.map((it, i) => ({ grp: it.group !== undefined && rows[i - 1]?.group !== it.group, hit: !!it.pdfHit })), [rows]);
+  const heightKey = (i: number) => `${keyOf(rows[i])}${blocks[i].grp ? "g" : ""}${blocks[i].hit ? "h" : ""}`;
+  const offsets = useMemo(() => {
+    const e = est.current;
+    const h = new Float64Array(rows.length);
+    for (let i = 0; i < rows.length; i++) h[i] = measured.current.get(heightKey(i)) ?? (blocks[i].grp ? e.grp : 0) + (blocks[i].hit ? e.hit : e.row);
+    return offsetsOf(h);
+  }, [rows, blocks, measureTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  // view：视口在列表里的位置（0 是第一行的上沿）；geo：第一行在滚动内容里的位置、吸顶表头的高
+  const [view, setView] = useState({ top: 0, height: 800 });
+  const geo = useRef({ base: 0, head: 38 });
+  const offsetsRef = useRef(offsets);
+  const range = rangeOf(offsets, view.top, view.height, OVERSCAN);
+  const rangeRef = useRef(range);
+  rangeRef.current = range;
+
+  /** 量第一行在哪、表头多高；读 PDF 时文献库藏着（量不到）交回 false */
+  const measureGeo = useCallback(() => {
+    const el = tableRef.current;
+    if (!el || el.clientHeight === 0) return false;
+    const pad = el.querySelector<HTMLElement>("tr[data-pad='top']");
+    if (!pad) return false;
+    geo.current = {
+      base: pad.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop,
+      head: el.querySelector("thead")?.getBoundingClientRect().height ?? 0,
+    };
+    return true;
+  }, []);
+  /** 滚了、尺寸变了：要画的行变了才重画 */
+  const sync = useCallback(() => {
+    const el = tableRef.current;
+    if (!el || !measureGeo()) return;
+    const top = el.scrollTop - geo.current.base;
+    const height = el.clientHeight;
+    const r = rangeOf(offsetsRef.current, top, height, OVERSCAN);
+    if (r.start !== rangeRef.current.start || r.end !== rangeRef.current.end) setView({ top, height });
+  }, [measureGeo]);
+  /** 让第 i 行露出来（center：放到中间） */
+  const revealRow = useCallback(
+    (i: number, center = false) => {
+      const el = tableRef.current;
+      if (!el || !measureGeo()) return;
+      const t = revealTop(offsetsRef.current, i, el.scrollTop, el.clientHeight, geo.current.base, geo.current.head, center);
+      if (t !== null) el.scrollTop = t;
+    },
+    [measureGeo],
+  );
+
+  // 每次画完：量画出来的行，和记的不一样就记下重算；再看要画的行对不对
+  useLayoutEffect(() => {
+    offsetsRef.current = offsets;
+    const el = tableRef.current;
+    if (!el || el.clientHeight === 0) return;
+    const e = est.current;
+    let changed = false;
+    const near = (a: number, b: number) => Math.abs(a - b) <= 0.5;
+    for (const tr of el.querySelectorAll<HTMLElement>("tbody tr[data-row]")) {
+      const i = Number(tr.dataset.row);
+      if (!rows[i]) continue;
+      let h = tr.getBoundingClientRect().height;
+      if (h <= 0) continue;
+      if (blocks[i].grp) {
+        const g = tr.previousElementSibling;
+        const gh = g?.classList.contains("grp") ? g.getBoundingClientRect().height : 0;
+        h += gh;
+        if (gh > 0 && !near(e.grp, gh)) e.grp = gh;
+      } else if (blocks[i].hit) {
+        if (!near(e.hit, h)) e.hit = h;
+      } else if (!near(e.row, h)) e.row = h;
+      const k = heightKey(i);
+      const old = measured.current.get(k);
+      if (old === undefined || !near(old, h)) {
+        measured.current.set(k, h);
+        if (!near(offsets[i + 1] - offsets[i], h)) changed = true;
+      }
+    }
+    if (changed) setMeasureTick((t) => t + 1);
+    else sync();
+  });
+  // 视口变高变矮、表格上面入库的行变了：重看要画哪几行
+  const hasTable = !!items.data && (rows.length > 0 || intakeCount > 0) && !items.error;
+  useEffect(() => {
+    const el = tableRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => sync());
+    ro.observe(el);
+    const table = el.querySelector("table");
+    if (table) ro.observe(table);
+    return () => ro.disconnect();
+  }, [sync, hasTable]);
+
+  // 要看的那一条（从别处跳来、刚新建的）：等这次的列表到了，滚到它；列表里没有就算了
+  const [pending, setPending] = useState<Selection | null>(null);
+  useEffect(() => {
+    if (reveal) setPending(reveal);
+  }, [reveal]);
+  useLayoutEffect(() => {
+    if (!pending || !items.data || items.isPlaceholderData) return;
+    const i = rows.findIndex((r) => same(r, pending));
+    if (i >= 0) {
+      revealRow(i, true);
+      setPending(null);
+    } else if (!items.isFetching) setPending(null);
+  }, [pending, rows, items.data, items.isPlaceholderData, items.isFetching, revealRow]);
 
   const click = (i: number, e: React.MouseEvent) => {
     const row = rows[i];
@@ -127,7 +248,7 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
       if (rows[next]) {
         onSelection([{ kind: rows[next].kind, id: rows[next].id }]);
         anchor.current = next;
-        tableRef.current?.querySelector(`[data-row="${next}"]`)?.scrollIntoView({ block: "nearest" });
+        revealRow(next);
       }
     } else if ((e.key === "Backspace" || e.key === "Delete") && selection.length > 0 && !trash) {
       e.preventDefault();
@@ -212,14 +333,20 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
         label: `新建${itemTypeLabel(t)}`,
         onClick: async () => {
           const id = await mutate(() => api.itemsCreate(t, cid));
-          if (id !== undefined) onSelection([{ kind: "item", id }]);
+          if (id !== undefined) {
+            onSelection([{ kind: "item", id }]);
+            setPending({ kind: "item", id });
+          }
         },
       })),
       {
         label: "按 DOI / ISBN 添加…",
         onClick: async () => {
           const ids = await metadata.addByIdentifier(cid);
-          if (ids?.length) onSelection(ids.map((id) => ({ kind: "item" as const, id })));
+          if (ids?.length) {
+            onSelection(ids.map((id) => ({ kind: "item" as const, id })));
+            setPending({ kind: "item", id: ids[0] });
+          }
         },
       },
       {
@@ -239,6 +366,7 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
           if (id !== undefined) {
             if (cid) await mutate(() => api.collectionsAdd(cid, [{ kind: "attachment", id }]));
             onSelection([{ kind: "attachment", id }]);
+            setPending({ kind: "attachment", id });
           }
         },
       },
@@ -293,7 +421,7 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
       </div>
       {bars}
 
-      <div ref={tableRef} tabIndex={0} onKeyDown={onKey} className="lib-table min-h-0 flex-1 overflow-y-auto outline-none">
+      <div ref={tableRef} tabIndex={0} onKeyDown={onKey} onScroll={sync} className="lib-table min-h-0 flex-1 overflow-y-auto outline-none">
         {items.error ? (
           <p className="selectable p-6 text-destructive">{String(items.error)}</p>
         ) : items.data && rows.length === 0 && intakeCount === 0 ? (
@@ -310,11 +438,13 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
             </thead>
             <tbody>
               {intake}
-              {rows.map((it, i) => {
-                const active = selection.some((s) => same(s, it));
-                const groupStart = it.group !== undefined && rows[i - 1]?.group !== it.group;
+              <Pad at="top" height={offsets[range.start]} />
+              {rows.slice(range.start, range.end).map((it, j) => {
+                const i = range.start + j;
+                const active = selected.has(keyOf(it));
+                const groupStart = blocks[i].grp;
                 return (
-                  <Fragment key={`${it.kind}-${it.id}`}>
+                  <Fragment key={keyOf(it)}>
                     {groupStart && (
                       <tr className="grp">
                         <td colSpan={4}>
@@ -349,11 +479,23 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
                   </Fragment>
                 );
               })}
+              <Pad at="bottom" height={offsets[rows.length] - offsets[range.end]} />
             </tbody>
           </table>
         )}
       </div>
     </section>
+  );
+}
+
+/** 撑出没画的行的高：不画线、不随悬停变色（行的样式在 app.css 的 .lib-table tbody tr 上，这里用行内样式盖掉） */
+function Pad({ at, height }: { at: "top" | "bottom"; height: number }) {
+  if (at === "bottom" && height <= 0) return null;
+  const h = Math.max(0, height);
+  return (
+    <tr data-pad={at} aria-hidden="true" style={{ height: h, border: "none", background: "none" }}>
+      <td colSpan={4} style={{ height: h, padding: 0 }} />
+    </tr>
   );
 }
 

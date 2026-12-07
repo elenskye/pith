@@ -11,7 +11,7 @@ use serde_json::json;
 use super::*;
 use crate::agent::usage::{Ledger, Prices};
 use crate::db::tests::temp_dir;
-use crate::research::meter::Meter;
+use crate::gateway::port_meter::Meter;
 
 fn never() -> AtomicBool {
     AtomicBool::new(false)
@@ -90,7 +90,7 @@ fn unreadable_pdfs_say_why() {
     assert!(fetched_text(&Sample::Locked.generate().unwrap()).unwrap_err().contains("密码"));
     assert!(fetched_text(b"%PDF-1.4\nthis is not really a pdf").is_err());
     // 只有一个灰方块的「扫描件」：本机也识别不出字
-    assert!(fetched_text(&crate::research::fixtures::scanned_pdf()).unwrap_err().contains("扫描件"));
+    assert!(fetched_text(&crate::fixtures::scanned_pdf()).unwrap_err().contains("扫描件"));
     assert_eq!(page_count(&Sample::Mixed.generate().unwrap()).unwrap(), 10);
 }
 

@@ -1,6 +1,6 @@
-//! 报告导出成 Word（`decisions/0020`「Word 导出：用 docx-engine 生成」）。
+//! 报告、概念研究导出成 Word（v0.3 `decisions/0020`「Word 导出：用 docx-engine 生成」）。
 //!
-//! 和 Markdown、HTML 用同一份 `render::Doc`，内容一致。用文档引擎的 `Package` 拼一个最小的 .docx：
+//! 和 Markdown、HTML 用同一份 `research_engine::render::Doc`，内容一致。用文档引擎的 `Package` 拼一个最小的 .docx：
 //! 正文、标题 1–3、表格（细线）、列表、超链接（外部来源）、书签和文档内的跳转（结论里的数字点回事实表那一行）。
 //! 不改 `docx-engine` 的任何东西；写完用它的 `outline::doc_text` 读回来核对（测试）。
 
@@ -289,23 +289,5 @@ mod tests {
         // 每个编号列表从 1 起
         let numbering = pkg.get_str("word/numbering.xml").unwrap();
         assert!(numbering.contains(r#"<w:num w:numId="2"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/>"#));
-    }
-
-    #[test]
-    fn a_whole_synthetic_report_exports() {
-        let c = crate::db::tests::memory_db();
-        let q = crate::research::store::question_create(&c, research_engine::fixture::QUESTION, "t").unwrap();
-        let run = crate::research::store::tests::investigate(&c, q, "01RUNWORDAAAAAAAAAAAAAAAAA", 1, None);
-        let doc = research_engine::render::document(&research_engine::report::build(&run, None));
-        let pkg = Package::read(&write_with(&doc, "短答", Some("全过程")).unwrap()).unwrap();
-        let text = docx_engine::outline::doc_text(&pkg).unwrap();
-        assert!(text.contains("比 2023 年的 13.4% 低 1.1 个百分点") && text.contains("默认等级表") && text.contains("未核实：摘录在保存的正文里找不到"));
-        // 每个被引用的事实都有书签
-        let xml = pkg.get_str("word/document.xml").unwrap();
-        for k in &run.conclusions {
-            for f in &k.facts {
-                assert!(xml.contains(&format!(r#"w:name="r_{f}""#)), "{f} 没有书签");
-            }
-        }
     }
 }

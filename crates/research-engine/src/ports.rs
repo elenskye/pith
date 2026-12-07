@@ -1,12 +1,12 @@
-//! 三类对外接口：模型、搜索、下载（`decisions/0020`「接口抽象」）。
-//! 这里只有 trait 和它们交换的数据；真实实现（Anthropic、OpenAI 兼容、Tavily、本机下载）在 `src-tauri`，
-//! 模拟实现在 `fixture`。预算检查和记账由真实实现自己做，把这次的费用放在回复里带回来。
+//! 三类对外接口：模型、搜索、下载（v0.3 `decisions/0020`「接口抽象」，概念研究、联网沿用）。
+//! 这里只有 trait 和它们交换的数据；真实实现（经网关的预设、各家的搜索、Tavily、Claude 网页搜索和抓取、本机下载）在 `src-tauri`，
+//! 模拟的搜索在 `fixture`。预算检查和记账由真实实现自己做，把这次的费用放在回复里带回来。
 
 use std::sync::atomic::AtomicBool;
 
 use serde_json::Value;
 
-use crate::model::{Hit, ModelRef, Run, Source, Stage};
+use crate::model::{Hit, ModelRef, Source};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
@@ -79,7 +79,7 @@ pub enum ErrorKind {
     Cancelled,
     /// 会超过月度上限，没有发送
     Budget,
-    /// 密钥不对、余额不足这类：重试也没用，整个调查停下
+    /// 密钥不对、余额不足这类：重试也没用，整个流程停下
     Fatal,
     /// 这一次失败了（限流、超时、模型拒答、输出被截断……）：别的调用可以照常
     Failed,
@@ -102,7 +102,7 @@ impl PortError {
         PortError::new(ErrorKind::Cancelled, "已停止。")
     }
 
-    /// 整个调查要不要停下
+    /// 整个流程要不要停下
     pub fn stops_the_run(&self) -> bool {
         matches!(self.kind, ErrorKind::Cancelled | ErrorKind::Budget | ErrorKind::Fatal)
     }
@@ -167,39 +167,4 @@ pub trait Fetch: Send + Sync {
     fn fetch(&self, url: &str, cancel: &AtomicBool) -> Result<Fetched, String>;
     /// 读回已经保存的正文（接着做、核对、重新审计时用）
     fn text(&self, source: &Source) -> Result<String, String>;
-}
-
-/// 每做完一步存一次
-pub trait Recorder {
-    fn save(&mut self, run: &Run) -> Result<(), String>;
-}
-
-/// 不存（测试、一次性运行）
-pub struct NoRecorder;
-
-impl Recorder for NoRecorder {
-    fn save(&mut self, _: &Run) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Progress {
-    pub stage: Stage,
-    pub done: usize,
-    pub total: usize,
-    pub message: String,
-}
-
-/// 一次调查要用到的全部接口
-pub struct Ports<'a> {
-    pub planner: &'a dyn Model,
-    pub worker: &'a dyn Model,
-    pub search: &'a dyn Search,
-    pub fetch: &'a dyn Fetch,
-    pub recorder: &'a mut dyn Recorder,
-    pub now: &'a dyn Fn() -> String,
-    pub progress: &'a dyn Fn(Progress),
-    pub cancel: &'a AtomicBool,
 }

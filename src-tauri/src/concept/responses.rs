@@ -23,7 +23,7 @@ use research_engine::ports::{ErrorKind, Model, ModelReply, ModelRequest, PortErr
 use serde_json::{Value, json};
 
 use crate::agent::usage::{self, Prices, Tokens};
-use crate::research::meter::{self, Meter};
+use crate::gateway::port_meter::{self as meter, Meter};
 
 pub const PROVIDER: &str = "openai";
 pub const DEFAULT_BASE: &str = "https://api.openai.com";

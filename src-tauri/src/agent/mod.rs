@@ -49,7 +49,7 @@ pub fn official() -> bool {
     !paths::is_dev() && std::env::var_os(paths::DATA_DIR_ENV).is_none_or(|v| v.is_empty())
 }
 
-/// 事实调查（`research`）也按这个决定用真接口还是模拟接口
+/// 联网、概念研究也按这个决定用真接口还是模拟接口
 pub(crate) fn use_real_model() -> bool {
     official() || std::env::var(REAL_MODEL_ENV).is_ok_and(|v| v == "1")
 }
@@ -310,7 +310,7 @@ fn status(state: &AppState, agent: &AgentState) -> AgentStatus {
         has_key: match crate::gateway::keys::key_of(pick.model.provider) {
             None => true,
             Some(secret::ApiKey::Anthropic) => agent.secret.known_present(setting(state, KEY_SAVED).as_deref() == Some("1")),
-            Some(k) => setting(state, crate::research::keys::key_saved_setting(k)).as_deref() == Some("1") || std::env::var_os(secret::KEY_FILE_ENV).is_some_and(|v| !v.is_empty()),
+            Some(k) => setting(state, crate::gateway::keys::key_saved_setting(k)).as_deref() == Some("1") || std::env::var_os(secret::KEY_FILE_ENV).is_some_and(|v| !v.is_empty()),
         },
         key_place: agent.secret.place(),
         model: preset.of(crate::gateway::presets::Slot::Format).map(|x| x.name.clone()).unwrap_or_else(|| pick.model.label.into()),

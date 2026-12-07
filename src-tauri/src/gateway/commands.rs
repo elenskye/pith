@@ -98,7 +98,7 @@ pub fn default_model(app: &AppHandle) -> Result<(Box<dyn super::Model>, super::m
         return Err(not_ready(main.model.provider));
     }
     let model = build(app, &state, main)?;
-    let mut meter = super::meter::Meter::new(&state.paths.root, crate::agent::budget(&state), crate::research::keys::settings(&state).prices);
+    let mut meter = super::meter::Meter::new(&state.paths.root, crate::agent::budget(&state), crate::gateway::meter::prices(&state));
     meter.free = free(&state);
     Ok((model, meter))
 }

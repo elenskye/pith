@@ -28,6 +28,12 @@ pub fn of_conversation(c: &Connection, conv: &str) -> Result<Option<String>, Str
     c.query_row("SELECT uid FROM reports WHERE conversation = ?1 ORDER BY created_at, uid LIMIT 1", [conv], |r| r.get(0)).optional().map_err(err)
 }
 
+/// 有这份报告就交回它的 uid（去掉首尾空白）
+pub fn find(c: &Connection, uid: &str) -> Result<Option<String>, String> {
+    let uid = uid.trim();
+    Ok(c.query_row("SELECT 1 FROM reports WHERE uid = ?1", [uid], |_| Ok(())).optional().map_err(err)?.map(|_| uid.to_string()))
+}
+
 pub fn head(c: &Connection, uid: &str) -> Result<Head, String> {
     c.query_row("SELECT uid, title, conversation, created_at, updated_at FROM reports WHERE uid = ?1", [uid], |r| Ok(Head { uid: r.get(0)?, title: r.get(1)?, conversation: r.get(2)?, created_at: r.get(3)?, updated_at: r.get(4)? }))
         .optional()

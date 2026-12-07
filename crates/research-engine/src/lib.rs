@@ -1,21 +1,17 @@
-//! Pith 旧的事实调查（v0.3，`decisions/0020`）留下的纯逻辑：不联网、不碰数据库、不依赖 Tauri 和 macOS。
-//! 2.0.0 第 16 期起调查的流程在插件 `research` 的技能里（`decisions/0069`），这里只留别处还在用的：
+//! Pith 的研究用的纯逻辑（原是 v0.3 事实调查的引擎，`decisions/0020`）：不联网、不碰数据库、不依赖 Tauri 和 macOS。
+//! 调查的流程 2.0.0 第 16 期拿掉了（`decisions/0069`），旧调查的读取 2.0.3 删了；留下的是别处在用的：
 //!
-//! - `fold` / `numbers` / `dec`：文字折叠、认数、精确小数
-//! - `trust`：按数据生产者分级的可信度等级表（报告的来源等级、`source_rank`）
-//! - `model` / `ports`：旧调查的数据（迁旧调查时读）、模型 / 搜索 / 下载的接口（概念研究、联网在用）
-//! - `report` / `render` / `diff`：一次旧调查整理成报告（迁旧调查、升级测试读）；`render::Doc` 也给 Word 导出用
-//! - `fixture`：合成夹具（虚构的「示例市」）和模拟搜索
+//! - `ports` / `model`：模型、搜索、下载的接口和它们交换的数据（概念研究、联网）
+//! - `trust`：按数据生产者分级的可信度等级表（报告的来源等级）
+//! - `numbers` / `dec` / `fold`：认数、精确小数、文字折叠（报告的核对、`calculate`、概念研究的找原文）
+//! - `render`：与格式无关的文档 `Doc` 和它的 Markdown（概念研究、报告的导出）
+//! - `fixture`：合成的来源（虚构的「示例市」）和模拟搜索
 
 pub mod dec;
+pub mod fixture;
 pub mod fold;
-pub mod numbers;
 pub mod model;
-pub mod trust;
-pub mod diff;
+pub mod numbers;
 pub mod ports;
 pub mod render;
-pub mod report;
-pub mod fixture;
-#[cfg(test)]
-mod testing;
+pub mod trust;

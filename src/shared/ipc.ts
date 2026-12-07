@@ -1288,8 +1288,8 @@ export type UsageSummary = {
 
 // ---------- 对话、角色、知识库（1.0.2，decisions/0030；1.1.0 起回答是 Agent 循环，src-tauri/src/harness/） ----------
 
-/** 技能：对话里点名用（/），跑的还是原来的那套流程。research 只标旧的事实调查对话（refUid 是迁成的报告 uid，0069 §6） */
-export type SkillId = "research" | "concept" | "format";
+/** 技能：对话里点名用（/），跑的还是原来的那套流程 */
+export type SkillId = "concept" | "format";
 
 export type ChatSummary = {
   /** 以前的研究还没有对话时是 null（点开接着问时再建） */
@@ -1454,7 +1454,7 @@ export type ChatBgTask = { uid: string; kind: TaskKind; title: string; status: E
 export type SourceGroup = { source: string; cites: ChatCite[] };
 /** 任务清单的一项（2.0.0 第 11 期，update_plan）：同时只有一项 in_progress */
 export type ChatPlanItem = { content: string; status: "pending" | "in_progress" | "completed" };
-/** @ 点名的以前的一段（2.0.0 第 11 期）：chat 对话（uid 是对话的）、research 调查报告（uid 是报告的；旧消息里存的是旧调查的 uid，后端照 legacy_run 认） */
+/** @ 点名的以前的一段（2.0.0 第 11 期）：chat 对话（uid 是对话的）、research 调查报告（uid 是报告的） */
 export type ChatRef = { kind: "chat" | "research"; uid: string; title: string };
 /** 正在回答的那一回（轮询 chat_live） */
 export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; board?: ChatBoardItem[]; plan?: ChatPlanItem[]; guests?: { author: string; body: ChatBody }[]; changes?: ChatChange[] };
@@ -1575,8 +1575,8 @@ export type ReportVersion = { version: number; createdAt: string };
 export type ReportView = { uid: string; title: string; conversation: string | null; versions: ReportVersion[]; version: number; createdAt?: string; doc: ReportDoc; cites: ChatCite[]; sources: ReportSource[] };
 /** 回答里的报告卡（body.report）：short 是存的原样（带原编号） */
 export type ReportCard = { uid: string; version: number; title: string; short: string };
-/** 报告单子的一行：legacyRun 是迁过来的旧调查 uid */
-export type ReportRow = { uid: string; title: string; conversation: string | null; legacyRun: string | null; updatedAt: string };
+/** 报告单子的一行 */
+export type ReportRow = { uid: string; title: string; conversation: string | null; updatedAt: string };
 export type ReportFormat = "markdown" | "docx";
 /** 设置 › Agent「调查」卡上的可信度名单：一行一类来源；default 是默认的档 */
 export type TrustRow = { producer: ResearchProducerKind; label: string; hint: string; tier: ReportTier; default: ReportTier };

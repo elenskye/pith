@@ -197,10 +197,6 @@ fn blocks_of(c: &Connection, id: i64) -> Result<Option<Vec<Block>>, String> {
     if source_kind.as_deref() == Some(super::files::SOURCE) || source_kind.as_deref() == Some(super::pdf::GONE) {
         return Ok(None);
     }
-    // 旧事实调查（`research_run`）启动时迁成了报告（`report::legacy`）；迁不了、正文又空着的留着原来的块
-    if source_kind.as_deref() == Some("research_run") && body.trim().is_empty() {
-        return Ok(None);
-    }
     let source = || -> Option<String> {
         match (source_kind.as_deref(), source_ref.as_deref()) {
             (Some("concept_card"), Some(r)) => from_card(c, r),

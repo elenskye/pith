@@ -530,7 +530,7 @@ impl Driver {
                 .map(|(i, t)| {
                     let p = dir.join(format!("paper-{i}.pdf"));
                     let body = format!("{t}：这一篇讨论 16 到 24 岁人口的失业率怎么算，分母是劳动力而不是全部人口。");
-                    std::fs::write(&p, crate::research::fixtures::text_pdf(&[t, &body, "第二节 数据来源与抽样", "调查每月一次，样本约四万户。"])).unwrap();
+                    std::fs::write(&p, crate::fixtures::text_pdf(&[t, &body, "第二节 数据来源与抽样", "调查每月一次，样本约四万户。"])).unwrap();
                     p
                 })
                 .collect()

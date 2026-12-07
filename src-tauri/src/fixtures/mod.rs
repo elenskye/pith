@@ -1,5 +1,9 @@
-//! 合成来源的原件（`src-tauri/fixtures/research/`）：模拟模式下「下载」到的就是它们，走真实的保存快照和取正文。
-//! 和 `research_engine::fixture` 是同一批虚构的来源（示例市）；HTML、CSV 是文件，XLSX 和 PDF 在这里用代码生成。
+//! 合成的网页和文件（原是 v0.3 事实调查的夹具，虚构的「示例市」）：模拟模式（开发版、测试）下取网页取到的就是它们
+//! （`net::Fixtures`），测试也用这里生成的 PDF、XLSX。和 `research_engine::fixture` 是同一批来源；HTML、CSV 是文件
+//! （`src-tauri/fixtures/web/`），XLSX 和 PDF 在这里用代码生成。`server` 是测试用的本地假服务器。
+
+#[cfg(test)]
+pub mod server;
 
 use docx_engine::package::Package;
 use research_engine::fixture::{self, MISSING, SCANNED};
@@ -20,7 +24,7 @@ fn not_found() -> Raw {
     Raw { status: 404, content_type: "text/html; charset=utf-8", body: "<html><body><h1>404 Not Found</h1></body></html>".into() }
 }
 
-/// 某个路径在第 `round` 轮（1 = 第一次调查，2 = 重查）的内容
+/// 某个路径在第 `round` 轮（1 = 第一版，2 = 更新以后）的内容
 pub fn page(path: &str, round: u32) -> Raw {
     let path = path.split(['?', '#']).next().unwrap_or(path);
     if path.ends_with(SCANNED) {
@@ -32,16 +36,16 @@ pub fn page(path: &str, round: u32) -> Raw {
     let Some(doc) = fixture::doc_for(path).filter(|d| d.exists_in(round)) else { return not_found() };
     let html = "text/html; charset=utf-8";
     match doc.path {
-        "/stats/bulletin-2024.html" if round >= 2 => ok(html, include_str!("../../fixtures/research/bulletin-2024-r2.html")),
-        "/stats/bulletin-2024.html" => ok(html, include_str!("../../fixtures/research/bulletin-2024.html")),
-        "/stats/labour-table.csv" => ok("text/csv", include_str!("../../fixtures/research/labour-table.csv")),
+        "/stats/bulletin-2024.html" if round >= 2 => ok(html, include_str!("../../fixtures/web/bulletin-2024-r2.html")),
+        "/stats/bulletin-2024.html" => ok(html, include_str!("../../fixtures/web/bulletin-2024.html")),
+        "/stats/labour-table.csv" => ok("text/csv", include_str!("../../fixtures/web/labour-table.csv")),
         "/survey/youth-survey-2024.pdf" => ok("application/pdf", survey_pdf()),
         // 故意给一个不对的类型：要按内容认出是表格
         "/platform/platform-2024q4.xlsx" => ok("application/octet-stream", platform_xlsx()),
-        "/news/daily-relay.html" => ok(html, include_str!("../../fixtures/research/daily-relay.html")),
-        "/blog/blog-rumor.html" => ok(html, include_str!("../../fixtures/research/blog-rumor.html")),
-        "/stats/sample-city-2024.html" => ok(html, include_str!("../../fixtures/research/sample-city-2024.html")),
-        "/stats/h1-2025.html" => ok(html, include_str!("../../fixtures/research/h1-2025.html")),
+        "/news/daily-relay.html" => ok(html, include_str!("../../fixtures/web/daily-relay.html")),
+        "/blog/blog-rumor.html" => ok(html, include_str!("../../fixtures/web/blog-rumor.html")),
+        "/stats/sample-city-2024.html" => ok(html, include_str!("../../fixtures/web/sample-city-2024.html")),
+        "/stats/h1-2025.html" => ok(html, include_str!("../../fixtures/web/h1-2025.html")),
         _ => not_found(),
     }
 }
@@ -181,7 +185,7 @@ pub fn scanned_pdf() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::research::content;
+    use crate::web::content;
     use research_engine::fold::fold;
 
     /// 原件取出来的正文，和引擎那边手写的正文是同一批文字

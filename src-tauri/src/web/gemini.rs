@@ -14,7 +14,7 @@ use research_engine::ports::{ErrorKind, PortError, Search, SearchReply, Usage};
 use serde_json::{Value, json};
 
 use crate::agent::usage::{self, Tokens};
-use crate::research::meter::{self, Meter};
+use crate::gateway::port_meter::{self as meter, Meter};
 
 /// 一次搜索记多少（见上）
 pub const SEARCH_USD: f64 = 0.035;

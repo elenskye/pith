@@ -157,7 +157,7 @@ fn build(p: Pick, keys: &str) -> Box<dyn Model> {
 #[allow(clippy::too_many_arguments)]
 fn survey(state: &AppState, root: &std::path::Path, keys: &str, inbox: &str, s: &Survey, earlier: Option<String>) -> (String, f64) {
     let key = |k: ApiKey| k.find_in(keys);
-    let prices = crate::research::keys::settings(state).prices;
+    let prices = crate::gateway::meter::prices(state);
     let main = pick(s.model, s.effort);
     // 站主定的：子代理 Haiku Extra，「审」另一家 Terra
     let haiku = pick("anthropic/claude-haiku-5-5", "xhigh");
@@ -196,7 +196,7 @@ fn survey(state: &AppState, root: &std::path::Path, keys: &str, inbox: &str, s: 
                 catalog: crate::engines::catalog(),
                 resolve: Box::new(move |id: &str| state.with_db(|c| crate::engines::resolve(c, &att, &crate::engines::Scope::default(), id))),
                 mathpix: Box::new(|| None),
-                meter: Some(crate::research::meter::Meter::new(root, BUDGET, prices.clone())),
+                meter: Some(crate::gateway::port_meter::Meter::new(root, BUDGET, prices.clone())),
                 images: state.paths.chat_images.clone(),
                 ledger: crate::engines::ledger_of(root, true),
             }

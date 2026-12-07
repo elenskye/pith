@@ -6,7 +6,7 @@
 //!    图上的位数可以比原文少、照四舍五入，不能多；原文写「下降 3.2%」的图上可以写 −3.2），计算的那次结果也一样。
 //!    对照表里写成字的格子不核数，写成字的数（「21.3%」）照数核。
 //! 3. 来源的 `producer` 认得（`research_engine::trust::ProducerKind` 的键）。
-//! 4. `edit`：上一版里原样留着的部分不再核（那时核过；迁过来的旧调查里有不合新规矩的），只核新的和改了的。
+//! 4. `edit`：上一版里原样留着的部分不再核（那时核过），只核新的和改了的。
 
 use research_engine::dec::Dec;
 use research_engine::numbers;
@@ -135,13 +135,12 @@ fn same_source(a: &Source, b: &Source) -> bool {
 }
 
 /// 核一份报告。`before` 是上一版（`edit`）：上一版里原样留着的块、来源、短答、没查到的那时已经核过，只核新的和改了的
-/// （迁过来的旧调查里有空着 ref 的引文和来源，不改它们就不再核）
 pub fn check(doc: &Doc, before: Option<&Doc>, known: &dyn Fn(Handle) -> Option<Miss>, calcs: &Calcs, text_of: &dyn Fn(Handle) -> Option<String>) -> Result<(), String> {
     if doc.title.trim().is_empty() {
         return Err(format!("报告要有标题（title）。{TAIL}"));
     }
     if doc.short.trim().is_empty() {
-        return Err(format!("报告要有短答（short）：三到五句，先回答问题本身。{TAIL}"));
+        return Err(format!("报告要有短答（short）：最多三句，先回答问题本身。{TAIL}"));
     }
     if doc.blocks.is_empty() {
         return Err(format!("报告要有正文：blocks 至少一块。{TAIL}"));

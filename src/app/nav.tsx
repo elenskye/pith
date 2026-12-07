@@ -86,8 +86,8 @@ export const SKILLS: { id: SkillId; cmd: string; name: string }[] = [
   { id: "format", cmd: "/format", name: "排版" },
 ];
 
-/** 对话头上的技能名；research 只剩旧的事实调查对话 */
-const SKILL_NAME: Record<SkillId, string> = { research: "调查", concept: "概念研究", format: "排版" };
+/** 对话头上的技能名 */
+const SKILL_NAME: Record<SkillId, string> = { concept: "概念研究", format: "排版" };
 export const skillName = (id: SkillId | null | undefined) => (id ? SKILL_NAME[id] : "对话");
 
 /** 四个轮着用的颜色：角色头像的底色（R1：Pith 海蓝、伴读金、审稿人绯红、编辑珊瑚）、项目类型的圆点（Code、Work、Research） */

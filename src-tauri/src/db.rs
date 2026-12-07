@@ -44,6 +44,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 29, name: "reports", sql: include_str!("../migrations/0029_reports.sql") },
     Migration { version: 30, name: "intake", sql: include_str!("../migrations/0030_intake.sql") },
     Migration { version: 31, name: "task_origin", sql: include_str!("../migrations/0031_task_origin.sql") },
+    Migration { version: 32, name: "drop_research", sql: include_str!("../migrations/0032_drop_research.sql") },
 ];
 
 pub fn latest() -> i64 {
@@ -166,8 +167,7 @@ pub mod tests {
         for t in [
             "items", "item_fields", "creators", "item_relations", "collections", "collection_items", "tags", "item_tags", "files", "attachments", "notes",
             "annotations", "import_runs", "settings", "attachment_tags", "note_tags", "annotation_tags", "collection_attachments", "collection_notes",
-            "duplicate_dismissals", "reader_states", "metadata_lookups", "research_questions", "research_runs", "research_searches", "research_sources", "research_facts",
-            "research_calcs", "research_conclusions", "research_conclusion_facts", "research_steps",
+            "duplicate_dismissals", "reader_states", "metadata_lookups",
             // v0.4 概念研究（0008）
             "concept_texts", "concept_units", "concept_paragraphs", "concept_alignments", "concept_aligned", "concept_runs", "concept_steps", "concept_cards",
             "concept_sentences", "concept_anchors", "concept_relations", "concept_sources", "concept_rejected",
@@ -204,7 +204,9 @@ pub mod tests {
         ] {
             assert!(names.contains(&t), "缺表 {t}");
         }
-        assert_eq!(names.len(), 72);
+        // 旧事实调查的九张表 0032 删了
+        assert!(!names.iter().any(|n| n.starts_with("research_")));
+        assert_eq!(names.len(), 63);
         assert!(tables.iter().all(|(_, sql)| sql.trim_end().ends_with("STRICT")), "全部是 STRICT 表");
         // 外键生效：不存在的条目不能挂作者
         let bad = c.execute("INSERT INTO creators (item_id, role, position) VALUES (999, 'author', 0)", []);

@@ -78,7 +78,7 @@ pub fn export_path(dir: &Path, title: &str, version: i64, ext: &str) -> PathBuf 
 pub fn export_bytes(v: &render::View, format: &str) -> Result<(Vec<u8>, &'static str), String> {
     match format {
         "markdown" | "md" => Ok((render::markdown(v).into_bytes(), "md")),
-        "docx" | "word" => Ok((crate::research::docx::write_with(&render::document(v), "短答", None)?, "docx")),
+        "docx" | "word" => Ok((crate::report::docx::write_with(&render::document(v), "短答", None)?, "docx")),
         other => Err(format!("不认识的格式：{other}（markdown、docx）。")),
     }
 }
@@ -96,9 +96,8 @@ fn write(path: &Path, bytes: &[u8]) -> Result<String, String> {
     Ok(path.display().to_string())
 }
 
-/// 旧链接里的 uid 可能是迁过来的那次调查（`legacy::resolve`）
 fn uid_of(c: &Connection, uid: &str) -> Result<String, String> {
-    super::legacy::resolve(c, uid)?.ok_or_else(|| "这份报告不存在了。".to_string())
+    super::store::find(c, uid)?.ok_or_else(|| "这份报告不存在了。".to_string())
 }
 
 /// `@` 里列的报告：新的在前
@@ -108,13 +107,12 @@ pub struct ReportRow {
     pub uid: String,
     pub title: String,
     pub conversation: Option<String>,
-    pub legacy_run: Option<String>,
     pub updated_at: String,
 }
 
 pub fn list(c: &Connection) -> Result<Vec<ReportRow>, String> {
-    let mut st = c.prepare("SELECT uid, title, conversation, legacy_run, updated_at FROM reports ORDER BY updated_at DESC, uid").map_err(crate::common::err)?;
-    st.query_map([], |r| Ok(ReportRow { uid: r.get(0)?, title: r.get(1)?, conversation: r.get(2)?, legacy_run: r.get(3)?, updated_at: r.get(4)? }))
+    let mut st = c.prepare("SELECT uid, title, conversation, updated_at FROM reports ORDER BY updated_at DESC, uid").map_err(crate::common::err)?;
+    st.query_map([], |r| Ok(ReportRow { uid: r.get(0)?, title: r.get(1)?, conversation: r.get(2)?, updated_at: r.get(3)? }))
         .map_err(crate::common::err)?
         .collect::<Result<_, _>>()
         .map_err(crate::common::err)

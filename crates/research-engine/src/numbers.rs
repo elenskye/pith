@@ -269,49 +269,6 @@ pub fn scan(text: &str) -> Vec<Found> {
     out
 }
 
-/// 模型给的单位（「%」「万人」「元/月」「万元/年」）→（量级, 规范单位）。
-/// 不认识的单位原样留着（去掉「/月」「每月」这样的后缀）。
-pub fn parse_unit(text: &str) -> (u32, String) {
-    let cs: Vec<char> = text.trim().chars().map(norm).filter(|c| !c.is_whitespace()).collect();
-    if cs.is_empty() {
-        return (0, String::new());
-    }
-    let (scale, unit, end) = scale_and_unit(&cs, 0);
-    if !unit.is_empty() {
-        return (scale, unit);
-    }
-    let rest: String = cs[end..].iter().take_while(|c| !matches!(c, '/' | '每')).collect();
-    (scale, rest)
-}
-
-/// 把模型给的「数值原文 + 单位」变成一个数或区间。数值原文里必须正好有一个数（或一个区间）。
-pub fn parse_value(value_text: &str, unit_text: &str) -> Result<Found, String> {
-    let mut found = scan(value_text);
-    match found.len() {
-        0 => return Err(format!("「{value_text}」里没有数")),
-        1 => {}
-        _ => return Err(format!("「{value_text}」里不止一个数")),
-    }
-    let mut one = found.remove(0);
-    let (scale, unit) = parse_unit(unit_text);
-    let apply = |q: &mut Quantity| {
-        if q.unit.is_empty() {
-            q.unit = unit.clone();
-            if q.scale == 0 {
-                q.scale = scale;
-            }
-        }
-    };
-    match &mut one {
-        Found::One(q) => apply(q),
-        Found::Range(a, b) => {
-            apply(a);
-            apply(b);
-        }
-    }
-    Ok(one)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,29 +353,4 @@ mod tests {
         assert_eq!(parts, ["2024 年", "12.3％", "1.1 个百分点"]);
     }
 
-    #[test]
-    fn model_units_and_values() {
-        assert_eq!(parse_unit("%"), (0, "%".into()));
-        assert_eq!(parse_unit("万人"), (4, "人".into()));
-        assert_eq!(parse_unit("元/月"), (0, "元".into()));
-        assert_eq!(parse_unit("万元/年"), (4, "元".into()));
-        assert_eq!(parse_unit(" 个百分点 "), (0, "pp".into()));
-        assert_eq!(parse_unit("岗位"), (0, "岗位".into()));
-        assert_eq!(parse_unit(""), (0, String::new()));
-
-        let v = |value: &str, unit: &str| match parse_value(value, unit).unwrap() {
-            Found::One(q) => show(&q),
-            Found::Range(a, b) => format!("{}..{}", show(&a), show(&b)),
-        };
-        assert_eq!(v("12.3", "%"), "12.3e0%");
-        assert_eq!(v("12.3%", "%"), "12.3e0%");
-        assert_eq!(v("1.2", "万人"), "1.2e4人");
-        assert_eq!(v("1.2万", "人"), "1.2e4人");
-        assert_eq!(v("1.2万", "万人"), "1.2e4人");
-        assert_eq!(v("8,520", "元/月"), "8520e0元");
-        assert_eq!(v("12.3–15.6", "%"), "12.3e0%..15.6e0%");
-        assert_eq!(v("1.25", ""), "1.25e0");
-        assert!(parse_value("很多", "%").is_err());
-        assert!(parse_value("12.3 和 15.6", "%").is_err());
-    }
 }

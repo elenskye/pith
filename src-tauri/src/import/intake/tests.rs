@@ -114,7 +114,7 @@ impl Env {
 
     fn pdf(&self, name: &str, lines: &[&str]) -> PathBuf {
         let p = self.home.join(name);
-        std::fs::write(&p, crate::research::fixtures::text_pdf(lines)).unwrap();
+        std::fs::write(&p, crate::fixtures::text_pdf(lines)).unwrap();
         p
     }
 
@@ -217,7 +217,7 @@ fn the_same_pdf_twice_goes_in_once() {
     assert_eq!(e.items().len(), 1);
     assert_eq!(e.item(e.items()[0]).attachments.len(), 1);
     // 原文件逐字节不变
-    assert_eq!(std::fs::read(&p).unwrap(), crate::research::fixtures::text_pdf(&["A Quiet Valley", "Jane Doe"]));
+    assert_eq!(std::fs::read(&p).unwrap(), crate::fixtures::text_pdf(&["A Quiet Valley", "Jane Doe"]));
 }
 
 #[test]
@@ -422,7 +422,7 @@ fn a_failure_is_visible_and_can_be_retried() {
     assert!(r.error.is_some());
     assert!(e.state.with_db(|c| list(c, now_secs())).unwrap().iter().any(|x| x.uid == uid[0]), "失败的列在表上");
     // 换成好的再试
-    std::fs::write(&p, crate::research::fixtures::text_pdf(&["A Quiet Valley"])).unwrap();
+    std::fs::write(&p, crate::fixtures::text_pdf(&["A Quiet Valley"])).unwrap();
     assert_eq!(e.state.with_db(|c| retry(c, &uid[0], &text::now_iso())).unwrap().status, QUEUED);
     e.drain();
     assert_eq!(e.row(&uid[0]).status, DONE);
@@ -518,7 +518,7 @@ fn the_watched_folder_takes_stable_new_pdfs_once() {
     // 加文件夹以前就有的不收
     let d0 = e.home.join("Downloads");
     std::fs::create_dir_all(&d0).unwrap();
-    std::fs::write(d0.join("old.pdf"), crate::research::fixtures::text_pdf(&["old"])).unwrap();
+    std::fs::write(d0.join("old.pdf"), crate::fixtures::text_pdf(&["old"])).unwrap();
     std::thread::sleep(Duration::from_millis(20));
     let (dir, _) = watched(&e, "Downloads");
     std::thread::sleep(Duration::from_millis(20));
@@ -529,7 +529,7 @@ fn the_watched_folder_takes_stable_new_pdfs_once() {
     std::fs::write(dir.join(".hidden.pdf"), b"%PDF").unwrap();
     std::fs::write(dir.join("notes.txt"), b"x").unwrap();
     std::fs::write(dir.join("growing.pdf"), b"%PDF-1.4 part one").unwrap();
-    let new_pdf = crate::research::fixtures::text_pdf(&["new"]);
+    let new_pdf = crate::fixtures::text_pdf(&["new"]);
     std::fs::write(dir.join("new.pdf"), &new_pdf).unwrap();
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::write(dir.join("sub").join("deep.pdf"), &new_pdf).unwrap();
@@ -805,7 +805,7 @@ fn an_annotated_pdf_in_the_watched_folder_is_not_taken_again() {
     let e = env("intake-watch-again");
     let (dir, _) = watched(&e, "Papers");
     std::thread::sleep(Duration::from_millis(20));
-    std::fs::write(dir.join("paper.pdf"), crate::research::fixtures::text_pdf(&["Paper"])).unwrap();
+    std::fs::write(dir.join("paper.pdf"), crate::fixtures::text_pdf(&["Paper"])).unwrap();
     let later = now_secs() + 60;
     let mut seen = HashMap::new();
     scan(&e, &mut seen, later);
@@ -903,7 +903,7 @@ fn a_new_file_with_the_same_name_in_the_watched_folder_comes_in() {
     let e = env("intake-watch-same-name");
     let (dir, _) = watched(&e, "Downloads");
     std::thread::sleep(Duration::from_millis(20));
-    std::fs::write(dir.join("fulltext.pdf"), crate::research::fixtures::text_pdf(&["First"])).unwrap();
+    std::fs::write(dir.join("fulltext.pdf"), crate::fixtures::text_pdf(&["First"])).unwrap();
     let later = now_secs() + 60;
     let mut seen = HashMap::new();
     scan(&e, &mut seen, later);
@@ -914,7 +914,7 @@ fn a_new_file_with_the_same_name_in_the_watched_folder_comes_in() {
     // 站主删了下载里的那份，下一篇又存成同一个名字：建立时间是新的
     std::fs::remove_file(dir.join("fulltext.pdf")).unwrap();
     std::thread::sleep(Duration::from_millis(50));
-    std::fs::write(dir.join("fulltext.pdf"), crate::research::fixtures::text_pdf(&["Second paper"])).unwrap();
+    std::fs::write(dir.join("fulltext.pdf"), crate::fixtures::text_pdf(&["Second paper"])).unwrap();
     scan(&e, &mut seen, later + 60);
     assert_eq!(scan(&e, &mut seen, later + 60), 1);
     assert_eq!(queued(&e), ["fulltext.pdf", "fulltext.pdf"]);
@@ -1031,7 +1031,7 @@ fn after_a_restore_intake_backs_up_again_and_the_watch_starts_from_now() {
     let snap = e.state.with_db(|c| crate::backup::snapshot(c, &backups, crate::backup::MANUAL)).unwrap();
     // 恢复前就在文件夹里的
     std::thread::sleep(Duration::from_millis(20));
-    std::fs::write(dir.join("before.pdf"), crate::research::fixtures::text_pdf(&["Before"])).unwrap();
+    std::fs::write(dir.join("before.pdf"), crate::fixtures::text_pdf(&["Before"])).unwrap();
     std::thread::sleep(Duration::from_millis(20));
     let t = text::now_iso();
     e.state.replace_library(crate::transfer::prepare_backup(&backups, &snap.file_name().unwrap().to_string_lossy()).unwrap()).unwrap();
