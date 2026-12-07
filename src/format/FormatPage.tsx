@@ -1,4 +1,4 @@
-// 排版 Agent（v0.2 W3，decisions/0018）：选学校的规范文档 → 模型提炼要求清单 → 逐条确认 → 选论文 → 模型出文档计划 → 确认 → 确定性排版 → 报告。
+// 排版 Agent：选学校的规范文档 → 模型提炼要求清单 → 逐条确认 → 选论文 → 模型出文档计划 → 确认 → 确定性排版 → 报告。
 // 联网只有「提炼」「出计划」两步，每次发送前都弹确认框（SendConfirm）。规则都在 Rust（src-tauri/src/agent/）。
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";

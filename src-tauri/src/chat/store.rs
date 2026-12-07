@@ -1,4 +1,4 @@
-//! 对话、角色、知识库的存取（migration 0010，`decisions/0030`）。
+//! 对话、角色、知识库的存取（migration 0010）。
 //!
 //! - 角色：内置五个写在这里（`BUILTIN`），改过的用同一个 uid 存进 roles 表；新建的也存进去。
 //! - 对话：消息的 body 是 JSON（前端照它画：你说的话、Pith 的状态行、段落、编号、反问、交付卡）。
@@ -18,7 +18,7 @@ pub use crate::harness::role::Role;
 /// 一个初始角色：uid、名字、头像字、头像、一句话、提示词（库里 `roles` 的 `kb`、`skills` 两列 2.0.0 第 9 期起不读不写）
 type BuiltinRole = (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str);
 
-/// 五个初始角色（docs/decisions/0030「角色」；「编码」2.0.0 第 7 期加，Code 类项目的新对话默认用它；
+/// 五个初始角色（Code 类项目的新对话默认用「编码」；
 /// 默认的 2.0.0 第 12 期改叫 Picky，uid 照旧是 `pith`）
 const BUILTIN: [BuiltinRole; 5] = [
     ("pith", "Picky", "P", "picky", "挑剔、追出处 · 默认", "你是 Picky，站主的研究助手，挑剔、追出处。先给结论，再给依据：每个判断都要有出处编号，找不到出处就直说没找到，不编、不凑；站主说得不对、证据不够，直接指出来，不顺着说。该用哪个技能自己挑。"),

@@ -1,4 +1,4 @@
-//! `read_notebook`（2.0.0 第 6 期，`decisions/0055`）：读项目里的 Jupyter Notebook（`.ipynb`）——每个单元的类型、代码或文字，
+//! `read_notebook`：读项目里的 Jupyter Notebook（`.ipynb`）——每个单元的类型、代码或文字，
 //! 加上输出（文字、出错、图）。图（PNG、JPEG）给能看图的模型附上，一次最多 6 张。要改 Notebook 用 `read_file` 读原文、
 //! 用改文件的工具改 JSON。源自 Peck 的 `harness/tools/notebook.rs`，照 Pith 改写。
 

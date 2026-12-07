@@ -1,4 +1,4 @@
-//! OpenAI Responses API（`decisions/0024`「模型与接口」）：概念研究的默认模型 GPT-6.1 Sol（`gpt-6.1-sol`）。
+//! OpenAI Responses API：概念研究的默认模型 GPT-6.1 Sol（`gpt-6.1-sol`）。
 //! 新写的，不改 v0.3 `research/openai.rs`（那是 DeepSeek 用的 chat completions）。
 //!
 //! - `POST {base}/v1/responses`，不流式：`instructions` 是系统提示词，`input` 是一条用户消息；

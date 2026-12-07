@@ -1,4 +1,4 @@
-//! 知识库里的图（1.3.0 第 4 期，`decisions/0044`）：
+//! 知识库里的图：
 //!
 //! - **图片文件**种进来是第十一种材料「图片」：图存一份，本机识别图里的字（engine-pdf：`compose::images` 拼成一页 PDF，
 //!   `Document::ocr`，系统的 Vision，免费），识别出的字切成段落块，能搜、能引用；`kb_images` 里那张图 `passage_id` 是空的。

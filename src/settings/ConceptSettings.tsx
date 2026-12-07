@@ -1,4 +1,4 @@
-// 设置 › 技能 › 概念研究（v0.4，decisions/0024；1.2.0 第 6 期照 R1 重画）：用的预设（1.3.4 起，decisions/0051）、专用搜索、PDF 页数上限，
+// 设置 › 技能 › 概念研究（1.2.0 第 6 期照 R1 重画）：用的预设、专用搜索、PDF 页数上限，
 // 技能列表（内置的、用户的、覆盖内置的；在访达里打开技能文件夹），本机模型，最近的调用。点了就存。1.3.5 规则 0：说明不上界面。
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";

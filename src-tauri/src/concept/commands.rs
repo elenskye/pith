@@ -1,4 +1,4 @@
-//! 概念研究的 Tauri 命令（`concept_*`）和它们用到的设置、密钥、后台执行（`decisions/0024`）。
+//! 概念研究的 Tauri 命令（`concept_*`）和它们用到的设置、密钥、后台执行。
 //!
 //! - 解析成文本：`concept_text_prepare`（EPUB 直接解析出结构预览；PDF 先算页数和费用）→（PDF：`concept_pdf_convert` 走 Mathpix 或本机取文字）
 //!   →（可选 `concept_text_renumber` 换段落号写法）→ `concept_text_save`（先做「导入前」备份；译本连上原著并对齐；段落进检索）。
@@ -68,7 +68,7 @@ pub struct Settings {
     pub mathpix_base: Option<String>,
     /// 单价覆盖（和事实调查一样）
     pub prices: Prices,
-    /// 1.3.4 起：模型和想多深照「概念研究」那一格的预设（`decisions/0051`）；读设置时填上，`model`、`effort` 跟着改写
+    /// 1.3.4 起：模型和想多深照「概念研究」那一格的预设；读设置时填上，`model`、`effort` 跟着改写
     #[serde(skip)]
     pub pick: Option<Pick>,
 }
@@ -703,7 +703,7 @@ pub fn concept_pdf_convert(state: State<AppState>, agent: State<AgentState>, key
     concept.claim("pdf")?;
     let _busy = Busy(&concept);
     let (t, converter, mut warnings) = if use_mathpix {
-        // 交给 engine-pdf（decisions/0042）：月上限照 Pith 的，账记在引擎的共用账本；模拟模式用引擎的假服务
+        // 交给 engine-pdf：月上限照 Pith 的，账记在引擎的共用账本；模拟模式用引擎的假服务
         let mock = mock_mode();
         let s = settings(&state);
         let opts = crate::pdf::mathpix::options(&state.paths.root, s.mathpix_base.as_deref(), mock);

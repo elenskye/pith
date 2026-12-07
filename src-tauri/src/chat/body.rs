@@ -204,6 +204,20 @@ pub fn paragraphs(text: &str) -> Vec<String> {
     out
 }
 
+/// 回答里计算的编号 `[C1]` 换成式子「（21.3 - 13.2 = 8.1）」（`[C1]` 站主点不开、看不懂）。
+/// 只改给站主看的段落；发给模型的历史（`transcript`）不动，这段对话里没算过的号原样留着
+pub fn show_calcs(body: &mut Value, calcs: &crate::report::Calcs) {
+    let calc = |n: u32| calcs.get(&n).map(|c| format!("（{} = {}）", c.expr, c.value));
+    let Some(ps) = body.get_mut("paragraphs").and_then(Value::as_array_mut) else { return };
+    for p in ps {
+        let Some(old) = p.as_str() else { continue };
+        let new = crate::report::refs::replace_calcs(old, &calc);
+        if new != old {
+            *p = json!(new.replace(" （", "（").replace("） ", "）"));
+        }
+    }
+}
+
 /// 一回的结果 → 消息的 body（前端照它画：状态行、段落、页边注、问题卡、交付卡；`transcript` 只给下一回用）。
 /// `cites` 是回答里的段落编号查出来的页边注（`numbers::Turn::cites`，号是整段对话连着编的）：正文里的 [P123] 换成 [n]；
 /// 交付卡存进知识库的正文也换好（那一份自己从 1 编），后面附上出处

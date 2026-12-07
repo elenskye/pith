@@ -1,5 +1,5 @@
 //! EPUB：拼好的书的样子（块、目录项、一份份正文）和 `text` 用的几个小工具。1.3.0 第 4 期起读 EPUB 交给 engine-txt
-//! （`epub_engine`，Pith `decisions/0044`；以前在这里的容器、目录、页码表、块的读法和 `markup` 删了，引擎就是从它们搬过去的，
+//! （`epub_engine`；以前在这里的容器、目录、页码表、块的读法和 `markup` 删了，引擎就是从它们搬过去的，
 //! 换之前三份夹具和十本真书解析出的文本逐段一样）。哪一块是正文、旁注、注释，段落号怎么编，在 `text` 里。
 
 use std::collections::BTreeMap;

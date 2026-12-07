@@ -1,4 +1,4 @@
-//! `apply_patch`（2.0.0 第 6 期，`decisions/0055`）：OpenAI 的 V4A 补丁格式，GPT 这一家（`Provider::Openai`）用它代替 `write_patch`。
+//! `apply_patch`：OpenAI 的 V4A 补丁格式，GPT 这一家（`Provider::Openai`）用它代替 `write_patch`。
 //! 源自 Peck 的 `harness/tools/v4a.rs`，照 Pith 改写。格式：
 //!
 //! ```text

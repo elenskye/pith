@@ -1,7 +1,7 @@
 //! 对话的一回（1.1.0 第 2 期）：站主说一句 → 后台线程跑 Agent 循环（`harness`）→ 存成一条消息。
 //!
 //! - 跑的时候的样子在 `super::live`；给模型看的对话、存下的回答在 `super::body`。
-//! - 模型：设置里选的对话模型和子代理模型，思考照设置里每个模型定的（`decisions/0041`）。开发版、测试用模拟模型（`harness::brain`）。
+//! - 模型：设置里选的对话模型和子代理模型，思考照设置里每个模型定的。开发版、测试用模拟模型（`harness::brain`）。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -788,14 +788,16 @@ fn save_answer(
     let skip = env.gate.as_ref().and_then(|g| g.guests_saved.lock().ok().map(|n| *n)).unwrap_or(0);
     drop(env);
     // 请来的角色答的：先存，排在这一回的回答前面；号照这一支的表接着编（2.0.3），回答接在它们后面
-    let cites = state.with_db(|c| {
+    let (cites, mut calcs) = state.with_db(|c| {
         let mut turn = super::numbers::Turn::load(c, conv_uid, message)?;
         if outcome.guests.len() > skip {
             guest::save(c, conv_uid, author, &outcome.guests[skip..], &mut turn, &crate::text::now_iso())?;
         }
-        turn.cites(c, &outcome.text)
+        Ok((turn.cites(c, &outcome.text)?, crate::report::saved_calcs(c, conv_uid)?))
     })?;
+    calcs.extend(crate::report::seen_in(&outcome.turns).calcs);
     let mut body = reply_body(&outcome, main.model.label, kb, &cites);
+    super::body::show_calcs(&mut body, &calcs);
     if let Some(r) = round {
         body["undo"] = json!(r);
     }

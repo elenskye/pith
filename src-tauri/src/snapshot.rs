@@ -1,4 +1,4 @@
-//! 网页当前样子的截图（换配色的水面扭曲用，`decisions/0033`）：macOS 上让 WKWebView 拍一张，原始像素交给前端的 WebGL，
+//! 网页当前样子的截图（换配色的水面扭曲用，`docs/decisions/visual.md`）：macOS 上让 WKWebView 拍一张，原始像素交给前端的 WebGL，
 //! 在 GPU 上逐像素扭（WebKit 的 SVG 滤镜在 CPU 上算，整页每帧约 100 毫秒）。
 //! 返回的字节：前 12 个是三个 u32（小端）：宽、高、像素的排法（0 = RGBA，1 = BGRA，2 = ARGB），后面是一行接一行、没有空隙的像素。
 

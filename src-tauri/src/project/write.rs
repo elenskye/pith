@@ -1,4 +1,4 @@
-//! 项目里改文件（2.0.0 第 6 期，`decisions/0055`）：`write_file`、`write_patch`。源自 Peck 的 `harness/tools/fs.rs`（写的那一半）、
+//! 项目里改文件：`write_file`、`write_patch`。源自 Peck 的 `harness/tools/fs.rs`（写的那一半）、
 //! `patch.rs`，照 Pith 改写。GPT 用 `apply_patch`（`v4a`）代替 `write_patch`。
 //!
 //! - 只写项目里**能改的**文件夹（主文件夹、挂成能改的）；不写 `.git` 里面；路径先走到真身，软链接指出去的不认。

@@ -1,4 +1,4 @@
-// 报告卡（2.0.0 第 16 期，decisions/0069 §5）：这一回写了、改了报告（body.report）。标题、短答前两句（去掉编号）、第几版；点开是报告页那一版。
+// 报告卡：这一回写了、改了报告（body.report）。标题、短答前两句（去掉编号）、第几版；点开是报告页那一版。
 import type { ReportCard as ReportCardData } from "@/shared/ipc";
 import { KindIcon } from "@/shared/marks";
 import { useNav } from "@/app/nav";

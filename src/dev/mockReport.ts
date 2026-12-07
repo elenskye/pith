@@ -1,4 +1,4 @@
-// 仅开发用：报告的假后端（?mock，2.0.0 第 16 期，decisions/0069 §3、§5、§7）。规则在 Rust（src-tauri/src/report/）：
+// 仅开发用：报告的假后端（?mock）。规则在 Rust（src-tauri/src/report/）：
 // 这里存的是原编号（[W3]、[P1]、[C1]），report_get 照出现的先后换成 [n] 和旁注；来源的等级、理由照可信度名单填（中国官方统计默认低一级）。
 // 内容是合成的：网址都在 example 域名下，数字只为看样子。对话那条路（先问三题、派查和搜、算、写、审、改；追问「和日本比呢」加一节）在 mockChat。
 import { TIER_NAME } from "@/report/text";

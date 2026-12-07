@@ -230,7 +230,7 @@ impl<'a> Writer<'a> {
             .map_err(err)?;
         let id = self.c.last_insert_rowid();
         let mut st = self.c.prepare_cached("INSERT INTO item_fields (item_id, field, value) VALUES (?1, ?2, ?3)").map_err(err)?;
-        // 导入的字段来源记 import（`decisions/0070`：入库、补全只填空的，不换掉它们）
+        // 导入的字段来源记 import（入库、补全只填空的，不换掉它们）
         let mut src = self.c.prepare_cached("INSERT OR REPLACE INTO field_sources (item_id, field, source, at) VALUES (?1, ?2, 'import', ?3)").map_err(err)?;
         for (k, v) in fields {
             st.execute(params![id, k, v]).map_err(err)?;

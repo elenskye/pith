@@ -1,4 +1,4 @@
-//! 模型清单和价格（1.3.4 起是预设制，`decisions/0051`；取代 `0041` 的「每家一份模型清单」）。
+//! 模型清单和价格。
 //!
 //! - 模型是站主在「设置 › 模型预设」里填的（`ModelDef`，存在设置 `model.defs`）；第一次打开时 Pith 先填好推荐的几个
 //!   （`recommended`，2026-12-01 对着官方文档核过）。别处不直接选模型，只选预设（`presets`）。
@@ -272,7 +272,7 @@ fn def(provider: Provider, api: &str, label: &str, context: u64, max_output: u32
     }
 }
 
-/// Pith 推荐的模型（站主 2026-12-01 定的几个，2026-12-01 对着各家官方文档核的上限和价，出处在 `decisions/0051`）。
+/// Pith 推荐的模型（站主定的几个，2026-12-01 对着各家官方文档核的上限和价）。
 /// 中国的几家是中国站的人民币价
 pub fn recommended() -> Vec<ModelDef> {
     use Provider::*;

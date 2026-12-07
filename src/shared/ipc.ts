@@ -169,7 +169,7 @@ export type CollectionNode = { id: number; parentId: number | null; name: string
 /** label：daily | manual | before-import | before-restore | before-v<N>。createdAt：本地时间 "YYYY-MM-DD HH:MM:SS"。 */
 export type BackupInfo = { fileName: string; label: string; createdAt: string; size: number };
 
-// ---- 整库导出与恢复（decisions/0013） ----
+// ---- 整库导出与恢复 ----
 
 /** 各表的行数（含回收站里的）；files / bytes：附件文件个数与总大小 */
 export type LibraryCounts = { items: number; attachments: number; notes: number; annotations: number; collections: number; tags: number; files: number; bytes: number };
@@ -419,7 +419,7 @@ export type AddReport = {
   failed: string | null;
 };
 
-// ---------- Word 集成（v0.2，decisions/0016、0017） ----------
+// ---------- Word 集成 ----------
 
 export type WordInstallRecord = { version: string; hash: string; template: string | null; installedAt: string };
 
@@ -515,7 +515,7 @@ export type WordStatus = {
 
 export type WordInstallReport = { status: WordInstallStatus; templateError: string | null };
 
-// ---------- 排版 Agent（v0.2 W3，decisions/0018；结构照 src-tauri/src/agent/） ----------
+// ---------- 排版 Agent（结构照 src-tauri/src/agent/） ----------
 
 export type AgentTokens = { input: number; output: number; cacheRead: number; cacheWrite: number };
 
@@ -771,7 +771,7 @@ export type ResearchProducerKind =
 /** 模型的单价（美元 / 百万 token）和搜索的单价 */
 export type ModelPrices = { models: Record<string, { input: number; output: number }>; tavilyCreditUsd: number | null; claudeSearchUsd: number | null };
 
-// ---------- 概念研究（v0.4，decisions/0024；Rust：src-tauri/src/concept/、crates/concept-engine） ----------
+// ---------- 概念研究（Rust：src-tauri/src/concept/、crates/concept-engine） ----------
 
 export type ConceptRole = "body" | "heading" | "sidenote" | "note" | "guide" | "matter";
 export type ConceptUnitKind = "book" | "chapter" | "section" | "part" | "container" | "guide" | "notes" | "matter";
@@ -1184,7 +1184,7 @@ export type ConceptQuote = {
 };
 
 
-// ---------- 接口、模型预设和用量（1.3.4 起预设制，decisions/0051；src-tauri/src/gateway/） ----------
+// ---------- 接口、模型预设和用量（1.3.4 起预设制，src-tauri/src/gateway/） ----------
 
 /** 十个接口。中国的几家（aliyun、stepfun、kimi、deepseek）走中国站、按人民币计价 */
 export type ModelProvider = "anthropic" | "openai" | "google" | "vertex" | "meta" | "aliyun" | "stepfun" | "kimi" | "deepseek" | "openrouter";
@@ -1285,7 +1285,7 @@ export type UsageSummary = {
   conversationUsd: number | null;
 };
 
-// ---------- 对话、角色、知识库（1.0.2，decisions/0030；1.1.0 起回答是 Agent 循环，src-tauri/src/harness/） ----------
+// ---------- 对话、角色、知识库（1.1.0 起回答是 Agent 循环，src-tauri/src/harness/） ----------
 
 /** 技能：对话里点名用（/），跑的还是原来的那套流程 */
 export type SkillId = "concept" | "format";
@@ -1464,7 +1464,7 @@ export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: s
 /** preset：输入框下面换过的预设（只这段，2.0.0 第 15 期）；null 跟着主角色。presetEffective：实际用的预设 id */
 export type Chat = Omit<ChatSummary, "uid"> & { uid: string; kbs: string[]; messages: ChatMessage[]; running: boolean; pending?: AskCard | null; summaries?: ChatSummaryMark[]; preset: string | null; presetEffective: string };
 
-// ---------- 项目（2.0.0 第 2 期，decisions/0053、0055；src-tauri/src/project/） ----------
+// ---------- 项目（src-tauri/src/project/） ----------
 
 export type ProjectFolder = { path: string; writable: boolean; missing: boolean };
 export type Project = {
@@ -1524,7 +1524,7 @@ export type Role = {
 
 // ---------- Agent 说明书（2.0.0 第 15 期，设置 › Agent）：都从真的清单取 ----------
 
-/** 研究的循环七站：问 拆 找 读 审 写 留（decisions/0060） */
+/** 研究的循环七站：问 拆 找 读 审 写 留 */
 export type LoopId = "ask" | "split" | "find" | "read" | "review" | "write" | "keep";
 /** 一站靠的一样：工具、子代理（id 是 kind）、角色（id 是 uid）、App 的功能（ASK 卡、任务清单、知识库……） */
 export type LoopUse = { kind: "tool" | "crew" | "role" | "feature"; id: string; label: string };
@@ -1552,7 +1552,7 @@ export type Handbook = {
   skills: HandbookSkill[];
 };
 
-// ---------- 报告（2.0.0 第 16 期，decisions/0069 §3、§5；src-tauri/src/report/） ----------
+// ---------- 报告（src-tauri/src/report/） ----------
 
 /** 可信度三档（沿用旧调查的 `ResearchTier`） */
 export type ReportTier = ResearchTier;
@@ -1702,7 +1702,7 @@ export type PdfIndexStatus = {
   current: { title: string; page: number; pages: number; ocr: boolean } | null;
 };
 
-/** 文献入库（2.0.0 第 17 期，decisions/0070）：队列里的一行。queued / reading 在认，completing 在补（断网的也是它），needs_you 要你看，done 好了，failed 出错，skipped 同一份文件 */
+/** 文献入库：队列里的一行。queued / reading 在认，completing 在补（断网的也是它），needs_you 要你看，done 好了，failed 出错，skipped 同一份文件 */
 export type IntakeStatus = "queued" | "reading" | "completing" | "needs_you" | "done" | "failed" | "skipped";
 /** label 是文件名或标识；认出了题名 title 就有；itemId：入了库的、或 skipped 指已有那条；error 一句中文（skipped 带 error 的是认不出的文件）；
  * note：做完了也想说的一句（模型没读成为什么）；nextTry：断网、限流时什么时候再试 */

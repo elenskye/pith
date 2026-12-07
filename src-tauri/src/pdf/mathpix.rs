@@ -1,4 +1,4 @@
-//! Mathpix 交给 engine-pdf（1.2.0，`decisions/0042`）：报价在本机（第几页、多少钱），上传、等、下载 `lines.json`、
+//! Mathpix 交给 engine-pdf：报价在本机（第几页、多少钱），上传、等、下载 `lines.json`、
 //! 删掉 Mathpix 上的副本、记账都在引擎。由行拼段落照旧在 `concept_engine::mathpix::from_lines`。
 //!
 //! - 花钱：月上限照 Pith 的（`Meter::check`，过了就不发）；要不要先问照引擎的（一次超过 $0.5、或所有 App 最近 24 小时

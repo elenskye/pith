@@ -1,4 +1,4 @@
-// 报告里的图（2.0.0 第 16 期，decisions/0069 §5）：一块 figure → 一段 SVG 字符串。纯函数，报告页和 HTML 导出用同一个，node --test 直接测。
+// 报告里的图：一块 figure → 一段 SVG 字符串。纯函数，报告页和 HTML 导出用同一个，node --test 直接测。
 // 单位写在图题旁（页面和导出的 figcaption），图里不再写一遍。照方案 pith 画：细线、圆点、淡格线，颜色只用 --color-chart-1…5、--color-chart-grid、--color-chart-axis（方案里没有时退到现有的色）；
 // 导出 HTML 时传 resolvePalette 量好的色值，变量换成当时配色的值。不画模型给的图片：只有程序照数据画的线、柱、点和字。
 // 每个点带数和出处编号：悬停（或键盘聚焦）出一个小签，点上的 data-ref 给页面接「点编号跳旁注」。动效照「减弱动态效果」停在终态。

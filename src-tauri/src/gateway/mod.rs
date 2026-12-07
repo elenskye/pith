@@ -1,10 +1,10 @@
-//! 模型网关（1.1.0 第 1 期，`decisions/0036`）：从 Peck 的网关抽出来、改成同步（ureq + 线程），对话 Agent 只经它调模型。
+//! 模型网关：从 Peck 的网关抽出来、改成同步（ureq + 线程），对话 Agent 只经它调模型。
 //!
 //! - 中立的消息和片段（`Message`、`Part`）：各家的编码器把它变成自己的 body，流解析把回答变回它。
 //!   思考、Gemini 的签名、各家私有的块挂在 `Opaque` 上，只回放给同一来源（换了模型整块丢掉）。
 //! - 四条线协议：Anthropic Messages（`anthropic`）、OpenAI Responses（`openai`）、DeepSeek Chat Completions（`deepseek`）、
 //!   Gemini（`gemini`，API Key 和 Vertex AI 共用）。地址、认证、重试在 `http`；Vertex 的项目和 ADC 令牌在 `vertex`。
-//! - 1.3.4 起是预设制（`decisions/0051`）：模型（站主手填，Pith 预先填好推荐的）在 `catalog`，预设和「用在哪」在 `presets`；
+//! - 1.3.4 起是预设制：模型（站主手填，Pith 预先填好推荐的）在 `catalog`，预设和「用在哪」在 `presets`；
 //!   别处只认预设。记账、月上限在 `meter`（接现有的账本 `agent/usage.jsonl`）。
 //! - 十个接口：Anthropic、OpenAI、Gemini、Vertex AI、Meta、阿里云百炼、阶跃星辰、Kimi、DeepSeek、OpenRouter。
 //!   Meta 走 Responses（和 OpenAI 同一套，几处方言），阿里云、阶跃、Kimi、OpenRouter 和 DeepSeek 走 Chat Completions（`chat`，各家方言）。
@@ -36,7 +36,7 @@ pub use crate::agent::usage::Tokens;
 
 // ---------- 供应商 ----------
 
-/// 接口（1.3.4 起十家，`decisions/0051`）。中国的几家（阿里云、阶跃星辰、Kimi、DeepSeek）走中国站、按人民币计价
+/// 接口（1.3.4 起十家）。中国的几家（阿里云、阶跃星辰、Kimi、DeepSeek）走中国站、按人民币计价
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {

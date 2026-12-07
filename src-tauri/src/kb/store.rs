@@ -408,7 +408,7 @@ pub fn candidates(c: &Connection) -> Result<Vec<Material>, String> {
 // ---------- 1.1.0 的升级（migration 0011 之后，启动时做） ----------
 
 const MIGRATED: &str = "kb.v11";
-/// 解析好的书迁过来时放进的库：暂存箱（1.1.0 第 3 期叫「书架」，验收时改名，`decisions/0041`）。
+/// 解析好的书迁过来时放进的库：暂存箱（1.1.0 第 3 期叫「书架」，验收时改名）。
 /// 放进别的知识库的材料自动从这里拿出来（`join`），留在这里的就是还没归好的
 pub const INBOX: &str = "暂存箱";
 const INBOX_KEY: &str = "kb.inbox";

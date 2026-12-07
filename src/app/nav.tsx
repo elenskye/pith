@@ -81,7 +81,7 @@ export function useNav(): Nav {
   return n;
 }
 
-// 技能各做什么写在 docs/requirements.md，不上界面（decisions/0052）。/research 是读进技能 research:survey（Composer 的 HEADS，0069 §1）
+// 技能各做什么写在 docs/requirements.md，不上界面。/research 是读进技能 research:survey（Composer 的 HEADS）
 export const SKILLS: { id: SkillId; cmd: string; name: string }[] = [
   { id: "concept", cmd: "/concept", name: "概念研究" },
   { id: "format", cmd: "/format", name: "排版" },

@@ -468,7 +468,7 @@ pub fn kb_candidates(state: State<AppState>) -> Result<Vec<Material>, String> {
     state.with_db(|c| store::candidates(c))
 }
 
-/// 种文献库的 PDF 进知识库（1.2.0 第 3 期）：几份附件、一条文献的 PDF、或一个集合里的 PDF（种的时候有的，`0042`）。
+/// 种文献库的 PDF 进知识库：几份附件、一条文献的 PDF、或一个集合里的 PDF（种的时候有的）。
 /// kb 空着：第一个知识库，没有就建「随手存」。后台还没读完的先种着，读完了切块；种进来的后台先读
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]

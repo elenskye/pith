@@ -1,4 +1,4 @@
-//! 提示词、结构化输出的 JSON Schema 和解析：所有技能共用一套（`decisions/0024`「产出统一成几种内容」）。
+//! 提示词、结构化输出的 JSON Schema 和解析：所有技能共用一套。
 //!
 //! 模型只出「卡片 + 关系」：每张卡由若干句组成，每句写类别和锚点；核对全在 `verify`。
 //! Schema 照 OpenAI 结构化输出的严格模式写（每个字段都 required，可空的写成 `["string", "null"]`，`additionalProperties: false`），

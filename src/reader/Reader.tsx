@@ -1,4 +1,4 @@
-// 阅读器（1.2.0 第 4 期，decisions/0042）：engine-pdf 的 Web 套件（EditorViewer 看 PDF，AppMarks 画库里的标注）。
+// 阅读器：engine-pdf 的 Web 套件（EditorViewer 看 PDF，AppMarks 画库里的标注）。
 // - 标注留在库里（Zotero 的格式），PDF 原文件不动；七种：高亮、下划线、删除线、便签、文本框、手绘、形状。
 //   工具画完交回草稿 → 存进库 → 列表刷新 → 交回给 AppMarks 画。PDF 文件自带的标注由 PDF.js 自己画，只在列表里出现（只读）。
 // - 查找走 engine-pdf 的 find（Rust 里：简繁、连字、断词、扫描页都能找）；目录、缩略图只看（点了跳页）。

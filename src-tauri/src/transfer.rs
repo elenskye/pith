@@ -1,4 +1,4 @@
-//! 整库导出与恢复（Phase 6，`decisions/0013`）。
+//! 整库导出与恢复。
 //!
 //! 导出 = 一个文件夹：`library.json`（全部表、逐行，格式版本 1）+ `attachments/`（文件库里的文件，布局相同）+ `skills/<类别>/`（站主的技能，2.0.0）
 //! + `data/`（知识库的本机文件和图、网页快照、调查和概念研究的来源、对话里的图，2.0.0 第 9 期，`stores`）+ `README.txt`。
@@ -22,7 +22,7 @@ use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// 导出格式的标识：定下就不改，不跟着 App 改名（decisions/0014）
+/// 导出格式的标识：定下就不改，不跟着 App 改名（`docs/decisions/data.md`）
 pub const FORMAT: &str = "research-lab-library";
 pub const FORMAT_VERSION: i64 = 1;
 pub const JSON_NAME: &str = "library.json";

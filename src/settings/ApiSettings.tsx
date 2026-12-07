@@ -1,6 +1,6 @@
-// 设置 › API 接口（1.3.4，decisions/0051）：只管密钥的存取和更新——十个接口（Vertex AI 是项目、区域和 gcloud 登录）、
+// 设置 › API 接口：只管密钥的存取和更新——十个接口（Vertex AI 是项目、区域和 gcloud 登录）、
 // Tavily 和 Mathpix 两把别的密钥；Gemini、Vertex 能标「用免费额度」。模型和预设在「模型预设」，用量在「用量与费用」。
-// 大留白、少按钮：填过的密钥只露「换」「清掉」。1.3.5 照规则 0（decisions/0052）：不写说明；存好就收起，Esc 或 × 退出。
+// 大留白、少按钮：填过的密钥只露「换」「清掉」。1.3.5 照规则 0：不写说明；存好就收起，Esc 或 × 退出。
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";

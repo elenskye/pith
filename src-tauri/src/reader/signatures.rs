@@ -1,4 +1,4 @@
-//! 签名（1.2.0 第 5 期，`decisions/0042`）：签过的存在 Pith 里，下次点一下就能再签。
+//! 签名：签过的存在 Pith 里，下次点一下就能再签。
 //! 三种：打的字（`text`）、手写（`draw`，几笔的点）、图片（`image`，data URL）。放进 PDF 时交给 engine-pdf
 //! 套件的 `insertSignature`，签好的另存成新附件（`reader::copy`）。
 

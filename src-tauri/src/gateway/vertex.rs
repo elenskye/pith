@@ -1,4 +1,4 @@
-//! Vertex AI（照 Peck）：项目 ID、区域存在设置里；认证用 gcloud 的应用默认凭据（ADC）。
+//! Vertex AI：项目 ID、区域存在设置里；认证用 gcloud 的应用默认凭据（ADC）。
 //! Pith 不读 ADC 文件的内容，只看它在不在；令牌由 `gcloud auth application-default print-access-token` 换来，
 //! 一小时过期，这里 45 分钟换一次，被拒（401）就扔掉、下次重换。
 

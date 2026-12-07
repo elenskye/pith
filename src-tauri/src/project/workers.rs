@@ -1,4 +1,4 @@
-//! 「工」划文件、同一个项目同时只让一回改文件（2.0.0 第 7 期，`decisions/0055`、`0057`）。
+//! 「工」划文件、同一个项目同时只让一回改文件。
 //! 划文件源自 Peck 的 `harness/agents.rs`（`covers`、`overlap`），照 Pith 改写：Pith 的「工」一批里并行跑、跑完主对话才接着走，
 //! 所以不排队，重叠的直接拒（`harness::tools::Toolbox::run_all`）。
 //!

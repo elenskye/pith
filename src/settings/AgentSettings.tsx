@@ -1,5 +1,5 @@
-// 设置 › 技能 › 排版（decisions/0018；1.2.0 第 6 期照 R1 重画）：用的预设（1.3.4 起，decisions/0051）、论文发送方式、最近的调用。
-// 密钥在「设置 › API 接口」，月上限在「用量与费用」，所有接口合计（decisions/0023、0036）。发送方式点了就存。
+// 设置 › 技能 › 排版（1.2.0 第 6 期照 R1 重画）：用的预设、论文发送方式、最近的调用。
+// 密钥在「设置 › API 接口」，月上限在「用量与费用」，所有接口合计。发送方式点了就存。
 // 1.3.5 规则 0：说明不上界面，两种发送方式发什么写在 docs/。
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";

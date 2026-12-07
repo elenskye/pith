@@ -1,5 +1,5 @@
 import { AFTER_CHANGE } from "@/shared/ui";
-// 文献入库（2.0.0 第 17 期，decisions/0070「界面」）：文献库整页接拖放、⌘V 贴标识；入库中的行在表格最上面，一个圆点 + 名字。
+// 文献入库：文献库整页接拖放、⌘V 贴标识；入库中的行在表格最上面，一个圆点 + 名字。
 // 圆点：在认、在补、好了（停 2 秒淡出，正式条目接上）、要你看（点开是改库卡，答了就收）、出错（悬停看那句错，点一下重试，× 收起）；
 // 同一份文件的闪一下就收，点它跳到已有那条。不写说明文字（规则 0）。
 // 原生拖放关着（tauri.conf.json dragDropEnabled false，阅读器里的 HTML5 拖动要用）：拖进来的文件没有路径，字节经原始字节 IPC 送进 Rust。
@@ -240,7 +240,7 @@ export function useIntakePaste({ upload, addText }: Intake) {
 }
 
 /** 表格最上面的几行（ItemList 的 tbody 里） */
-export function IntakeRows({ intake }: { intake: Intake }) {
+export function IntakeRows({ intake, cols = 4 }: { intake: Intake; cols?: number }) {
   const nav = useNav();
   const [open, setOpen] = useState<string | null>(null);
   const shown = intake.shown;
@@ -264,7 +264,7 @@ export function IntakeRows({ intake }: { intake: Intake }) {
         // 本机挡下的、带错跳过的点了也没有什么可做（不能重试）
         const live = (r.status === "failed" && !r.local) || r.status === "needs_you" || ((r.status === "done" || (r.status === "skipped" && !stuck(r))) && r.itemId !== null);
         return (
-          <IntakeLine key={r.uid} r={r} dot={dot} live={live} closable={closable} open={open === r.uid} onClick={() => click(r)} onDismiss={() => intake.dismiss(r)}>
+          <IntakeLine key={r.uid} r={r} dot={dot} live={live} closable={closable} open={open === r.uid} onClick={() => click(r)} onDismiss={() => intake.dismiss(r)} cols={cols}>
             {open === r.uid && (
               <IntakeCard
                 uid={r.uid}
@@ -280,7 +280,7 @@ export function IntakeRows({ intake }: { intake: Intake }) {
       })}
       {more > 0 && (
         <tr className="intake-row is-more">
-          <td colSpan={4} className="ti">
+          <td colSpan={cols} className="ti">
             <div className="intake-line">
               <i className="st-dot" aria-hidden="true" />
               <b>＋{more}</b>
@@ -295,11 +295,11 @@ export function IntakeRows({ intake }: { intake: Intake }) {
 /** 认、补、好了、要你看、出错、跳过 → 状态圆点 */
 const DOT: Record<string, string> = { read: "is-run", fill: "is-fill", done: "is-done", you: "is-you", fail: "is-fail", skip: "is-wait" };
 
-function IntakeLine({ r, dot, live, closable, open, onClick, onDismiss, children }: { r: ShownRow; dot: string; live: boolean; closable: boolean; open: boolean; onClick: () => void; onDismiss: () => void; children?: React.ReactNode }) {
+function IntakeLine({ r, dot, live, closable, open, onClick, onDismiss, cols, children }: { r: ShownRow; dot: string; live: boolean; closable: boolean; open: boolean; onClick: () => void; onDismiss: () => void; cols: number; children?: React.ReactNode }) {
   return (
     <>
       <tr className={`intake-row is-${dot} ${r.fading ? "is-fading" : ""} ${live ? "is-live" : ""} ${open ? "is-open" : ""}`} title={(stuck(r) ? r.error : r.note) ?? undefined} onClick={live ? onClick : undefined}>
-        <td colSpan={4} className="ti">
+        <td colSpan={cols} className="ti">
           <div className="intake-line">
             <i className={`st-dot ${DOT[dot] ?? ""}`} aria-hidden="true" />
             <b className="truncate">{r.title || r.label}</b>
@@ -320,7 +320,7 @@ function IntakeLine({ r, dot, live, closable, open, onClick, onDismiss, children
       </tr>
       {children && (
         <tr className="intake-card">
-          <td colSpan={4}>{children}</td>
+          <td colSpan={cols}>{children}</td>
         </tr>
       )}
     </>

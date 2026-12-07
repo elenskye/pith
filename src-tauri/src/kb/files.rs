@@ -1,4 +1,4 @@
-//! 本机文件种进知识库（1.3.0 第 3 期，`decisions/0044`）：txt、Markdown、RTF、字幕交 engine-txt，存下的网页（.html）交 engine-web
+//! 本机文件种进知识库：txt、Markdown、RTF、字幕交 engine-txt，存下的网页（.html）交 engine-web
 //! 取正文，Word 用 Pith 的 docx-engine 读段落（.doc 先用系统的 `textutil` 转成 .docx；engine-word 接进来时整块换）。
 //!
 //! - 文件按 SHA-256 存一份进 `数据目录/kb/files/`（只读，`Snapshots`），原文件不动；`kb_files` 记原路径、格式、元数据。

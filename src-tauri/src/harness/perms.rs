@@ -1,4 +1,4 @@
-//! 写的工具和它们的权限（2.0.0 第 14 期，`decisions/0061`「三」工具权限）：文献库、知识库、开概念研究、换预设这些会改东西的工具，
+//! 写的工具和它们的权限：文献库、知识库、开概念研究、换预设这些会改东西的工具，
 //! 每个一档——Never（模型看不到）、Ask（出改库卡，站主勾了才做）、Auto（直接做，回答里留一行、能撤）。
 //!
 //! **只在这一处查**：`Toolbox::run_one` 碰到有 `writes` 的工具（项目里的那几个除外，照旧）只交给 [`call`]；
@@ -118,6 +118,7 @@ pub fn label(name: &str) -> &'static str {
         "bash_background" => "后台命令",
         "undo_round" => "撤销这一回",
         "handoff_write" => "写交接单",
+        "takeover_read" => "接回来",
         "inbox_plant" => "整理暂存箱",
         "project_init" => "起项目",
         "propose_skill" => "提议技能",

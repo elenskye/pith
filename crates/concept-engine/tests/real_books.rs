@@ -77,7 +77,7 @@ fn real_epubs_first_three_chapters() {
         let first = en.body_of(chapters[0]).next().unwrap();
         assert!(first.text.split_whitespace().next().unwrap().chars().all(|c| c.is_uppercase()));
         println!("   I.i.1 跨页：{:?}；I.i.2 页码 {:?}", en.paragraph_pages(first.seq), en.paragraph("I.i.2").and_then(|p| en.paragraph_pages(p.seq)));
-        // 归类（`decisions/0025` 记的三处）：书名页和作者简介、第二册编者的 Introduction、第二册平铺的脚注目录都不是正文
+        // 归类（真书里的三处）：书名页和作者简介、第二册编者的 Introduction、第二册平铺的脚注目录都不是正文
         let body_units: Vec<&Unit> = en.chapters();
         println!("   有正文的单元 {} 个：{:?}", body_units.len(), body_units.iter().map(|u| u.key.as_str()).collect::<Vec<_>>());
         assert!(body_units.iter().all(|u| matches!(u.kind, UnitKind::Chapter | UnitKind::Book) || u.key.ends_with("Intro") || u.label == "Appendix"), "还有归错的正文单元");

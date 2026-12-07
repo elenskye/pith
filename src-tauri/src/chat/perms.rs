@@ -1,4 +1,4 @@
-//! 工具权限的设置和命令（2.0.0 第 14 期，`decisions/0061`「三」）：设置 `agent.permissions`（工具名 → 档），
+//! 工具权限的设置和命令：设置 `agent.permissions`（工具名 → 档），
 //! 权限表（`agent_permissions`）、改一档（`agent_permission_set`）、撤销回答里改库的那一行（`chat_change_undo`）。
 //! 档怎么用在 `harness::perms`（只那一处查）。
 

@@ -1,4 +1,4 @@
-//! Zotero 数据目录（副本）→ library.db。读取用 `crates/zotero-import`（只读、不加锁、不改任何字节），映射见 decisions/0009。
+//! Zotero 数据目录（副本）→ library.db。读取用 `crates/zotero-import`（只读、不加锁、不改任何字节），映射见 `docs/zotero-mapping.md`。
 //!
 //! 流程：读取 → 读取核对（Zotero 数据库 ↔ 读出的数据，独立 SQL）→ 是否导入过 → before-import 备份 → 附件复制进文件库
 //! → 一个事务写入 → 写入核对（读出的数据 ↔ 库，逐类逐条）→ 提交。任何一步失败：回滚，删掉这次新复制的文件。

@@ -38,7 +38,7 @@ const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string; mark
   { id: "organize", cmd: "/organize", name: "整理暂存箱", text: "整理暂存箱", mark: "icons/inbox" },
 ];
 
-/** `/` 单子的技能：/research 读进技能 research:survey（深度调研，0069 §1，技能文件里不再列它）；/concept、/format 跑原来的流程 */
+/** `/` 单子的技能：/research 读进技能 research:survey（深度调研，技能文件里不再列它）；/concept、/format 跑原来的流程 */
 const SURVEY = "research:survey";
 type Head = { key: string; cmd: string; name: string; skill: SkillId | null; command: ChatCommand | null };
 const HEADS: Head[] = [{ key: SURVEY, cmd: "/research", name: "深度调研", skill: null, command: SURVEY }, ...SKILLS.map((s) => ({ key: s.id, cmd: s.cmd, name: s.name, skill: s.id, command: null }))];
@@ -209,7 +209,8 @@ export function Composer({
     else if (menu === "#" && kbList.data) {
       const uid = kbList.data[i].uid;
       setKbs((k) => (k.includes(uid) ? k.filter((x) => x !== uid) : [...k, uid]));
-      return; // 知识库能勾几个，单子不收
+      ref.current?.focus(); // 知识库能勾几个，单子不收；光标回字段，接着打字、按 Esc 都行
+      return;
     }
     setMenu(null);
     ref.current?.focus();
@@ -226,6 +227,7 @@ export function Composer({
       cmd = SURVEY;
       t = t.slice(typed[0].length).trim();
     }
+    setMenu(null);
     setText("");
     setSkill(null);
     setRole(null);
@@ -281,6 +283,8 @@ export function Composer({
       setAtFrom(0);
       return;
     }
+    // `/`、`#` 的单子不按字筛：开着单子接着打字就是不选了，收起（不然回车勾的是单子里那一行，发不出去）
+    if (menu === "/" || menu === "#") setMenu(null);
     setText(v);
   };
 

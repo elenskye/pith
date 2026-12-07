@@ -1,4 +1,4 @@
-// 设置页的「联网补全」：开关、自动、联系邮箱，以及「补全全部文献」（1.3.5 规则 0：说明不上界面，发什么给谁见 decisions/0012）。1.2.0 第 6 期照 R1 重画（.st-* 一行一项，块的标题在 SettingsScreen）。
+// 设置页的「联网补全」：开关、自动、联系邮箱，以及「补全全部文献」（1.3.5 规则 0：说明不上界面，发什么给谁见 `docs/architecture.md`）。1.2.0 第 6 期照 R1 重画（.st-* 一行一项，块的标题在 SettingsScreen）。
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type MetadataSettingsPatch } from "@/shared/ipc";

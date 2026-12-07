@@ -1,4 +1,4 @@
-//! 附件文件库（decisions/0003）：`attachments/<sha256 前 2 位>/<sha256>.<ext>`，同样的内容只存一份。
+//! 附件文件库：`attachments/<sha256 前 2 位>/<sha256>.<ext>`，同样的内容只存一份。
 //! 写进来的文件设为只读：内容地址的文件被外部程序改了，哈希就对不上了。
 
 use sha2::{Digest, Sha256};

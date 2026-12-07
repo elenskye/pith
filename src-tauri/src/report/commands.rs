@@ -1,4 +1,4 @@
-//! 报告页、导出和可信度名单的命令（`decisions/0069`「IPC」）。
+//! 报告页、导出和可信度名单的命令。
 
 use std::path::{Path, PathBuf};
 

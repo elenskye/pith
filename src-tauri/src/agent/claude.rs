@@ -1,5 +1,5 @@
-//! 排版 Agent 调模型的接口（`decisions/0018`）。1.3.4 起正式版经模型网关发「Word 排版」那一格的预设
-//! （`gateway::port::FormatPort`，`decisions/0051`），以前只连 Claude 的那个客户端拿掉了。
+//! 排版 Agent 调模型的接口。1.3.4 起正式版经模型网关发「Word 排版」那一格的预设
+//! （`gateway::port::FormatPort`），以前只连 Claude 的那个客户端拿掉了。
 //!
 //! 模型只返回结构化数据；读回来以后还要过 Rust 这边的解析和核对（`extract`、`planner`），不直接执行。
 //! 开发版、测试和指定了数据目录的打包版用 `Mock`（不联网、不花钱）。

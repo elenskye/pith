@@ -1,4 +1,4 @@
-//! ASK 卡（2.0.0 第 5 期，`decisions/0047`「ASK 卡」）：参数照 Claude Code 的 AskUserQuestion，工具停在闸门上等站主，
+//! ASK 卡：参数照 Claude Code 的 AskUserQuestion，工具停在闸门上等站主，
 //! 答了作为工具结果回去、同一回接着写；等的时候不发请求。一回最多问 `MAX_ASKS` 次。
 //!
 //! 闸门在 `tools::Env::ask`：App 里（`chat::run`）把卡片存进库、等站主；退出、点停以后卡片还在，答了从这个工具结果接着开一回。

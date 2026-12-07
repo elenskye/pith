@@ -135,7 +135,7 @@ fn split_long(t: &str) -> Vec<String> {
     out
 }
 
-/// 一本解析好的书：一段一块。从 PDF 解析的书（页码是物理页码）：块记上附件和物理页码，页码显示成页标签（`0042`）
+/// 一本解析好的书：一段一块。从 PDF 解析的书（页码是物理页码）：块记上附件和物理页码，页码显示成页标签
 fn from_text(c: &Connection, text_uid: &str) -> Result<Option<Vec<Block>>, String> {
     if crate::concept::store::text_id(c, text_uid).is_err() {
         return Ok(None);

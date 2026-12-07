@@ -1,4 +1,4 @@
-// 设置 › 插件的流程图（2.0.0 之后补 0047「插件库」）：plugin.json 的 pith.flow 摆成一张从左往右的图。纯函数，单测在 flowLayout.test.ts。
+// 设置 › 插件的流程图：plugin.json 的 pith.flow 摆成一张从左往右的图。纯函数，单测在 flowLayout.test.ts。
 // 步骤一个圆（字多就是胶囊），判断一个菱形：「否」那支接着往右走，「是」那支抬到上面一道；一支以「回到」结尾的不汇合，
 // 从它那里拱一道弧回到那一步的头顶。每段线、每个节点按出现的先后编号（order），前端照它一段段长出来。
 import type { FlowNode } from "@/shared/ipc";

@@ -1,4 +1,4 @@
-//! 1.3.4 新加的四家自带搜索（`decisions/0051`，站主定：每个接口先用自己的原生搜索）。和以前三家（Claude 网页搜索、
+//! 1.3.4 新加的四家自带搜索（站主定：每个接口先用自己的原生搜索）。和以前三家（Claude 网页搜索、
 //! OpenAI 网页搜索、Google 搜索）一样：一次便宜的调用，交回标题和网址，不让主模型自己搜。
 //!
 //! - Meta、阿里云百炼：Responses 的 `web_search` 工具（`tool_choice` 只用 `auto`：两家都不认 `required`）；网址从 `url_citation`

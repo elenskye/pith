@@ -1,4 +1,4 @@
-//! 数据目录（decisions/0003）。正式版用 ~/Pith/；调试构建（tauri dev、cargo test）用 ~/Pith Dev/，
+//! 数据目录。正式版用 ~/Pith/；调试构建（tauri dev、cargo test）用 ~/Pith Dev/，
 //! 开发期间绝不碰正式目录。环境变量 PITH_DATA_DIR 可覆盖位置（临时运行、测量）。
 
 use std::path::{Path, PathBuf};

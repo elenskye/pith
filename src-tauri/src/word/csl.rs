@@ -1,4 +1,4 @@
-//! 文献库条目 → CSL-JSON（Word 引文用）。id 用条目 uid（`decisions/0006`）；类型、字段、作者角色按 Zotero 的 CSL 映射。
+//! 文献库条目 → CSL-JSON（Word 引文用）。id 用条目 uid；类型、字段、作者角色按 Zotero 的 CSL 映射。
 //! 库里存的是 Zotero 的字段名（导入与编辑都只认这一套），这里是唯一的换算处。
 
 use std::collections::{BTreeMap, BTreeSet};

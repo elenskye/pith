@@ -1,4 +1,4 @@
-//! 报告、概念研究导出成 Word（v0.3 `decisions/0020`「Word 导出：用 docx-engine 生成」）。
+//! 报告、概念研究导出成 Word。
 //!
 //! 和 Markdown、HTML 用同一份 `research_engine::render::Doc`，内容一致。用文档引擎的 `Package` 拼一个最小的 .docx：
 //! 正文、标题 1–3、表格（细线）、列表、超链接（外部来源）、书签和文档内的跳转（结论里的数字点回事实表那一行）。

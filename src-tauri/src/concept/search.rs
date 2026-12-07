@@ -1,4 +1,4 @@
-//! 段落检索（`decisions/0024`「检索」）：概念研究的段落也进 `search.db`（派生数据，删了能重建，不写 migration）。
+//! 段落检索：概念研究的段落也进 `search.db`（派生数据，删了能重建，不写 migration）。
 //!
 //! - 一张 FTS5 表 `search.concept_paras(body)`，rowid = `concept_paragraphs.id`；分词和查询的改写沿用文献库的
 //!   （`search::index_text` / `parse_query`：中文二元组、西文前缀）。

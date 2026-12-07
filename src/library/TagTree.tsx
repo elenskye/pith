@@ -1,7 +1,7 @@
 // 文献库的标签树：没有按钮，两指往右滑从左边长出来、往左滑收起（Esc 也收起）。和设置的导航是同一种枝桠：
 // 一根主枝，每个标签一根小枝；名字里有「/」的按前面那段分组（「政治/效能感」挂在「政治」下）。
 // 点一个筛选（可以多选，要同时带着这几个），选中的节点是珊瑚色；右键改名、删掉。
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type TagCount } from "@/shared/ipc";
 import { useMutate, useUi } from "@/shared/ui";
@@ -9,22 +9,19 @@ import { branch, labelDelay, type BranchNode } from "@/app/branch";
 
 type Row = BranchNode & { t: string; tag?: TagCount };
 
-const TOP = 112;
+const TOP = 88;
 const GAP = 40;
 
 export function TagTree({ open, tags, onTags }: { open: boolean; tags: string[]; onTags: (t: string[]) => void }) {
   const ui = useUi();
   const mutate = useMutate();
   const list = useQuery({ queryKey: ["tags"], queryFn: api.tagsList });
-  const [find, setFind] = useState("");
   const all = list.data ?? [];
 
   const rows = useMemo(() => {
-    const q = find.trim().toLowerCase();
-    const shown = all.filter((t) => !q || t.name.toLowerCase().includes(q));
-    const flat = shown.filter((t) => !t.name.includes("/")).sort((a, b) => a.name.localeCompare(b.name, "zh"));
+    const flat = all.filter((t) => !t.name.includes("/")).sort((a, b) => a.name.localeCompare(b.name, "zh"));
     const groups = new Map<string, TagCount[]>();
-    for (const t of shown.filter((x) => x.name.includes("/"))) {
+    for (const t of all.filter((x) => x.name.includes("/"))) {
       const g = t.name.slice(0, t.name.indexOf("/"));
       groups.set(g, [...(groups.get(g) ?? []), t]);
     }
@@ -44,7 +41,7 @@ export function TagTree({ open, tags, onTags }: { open: boolean; tags: string[];
       }
     }
     return out;
-  }, [all, find, tags]);
+  }, [all, tags]);
 
   const height = Math.max(TOP + 40, (rows[rows.length - 1]?.y ?? TOP) + 70);
   const { paths, dots } = branch(10, height - 30, rows, { lead: 0.05, step: Math.min(0.05, 1.2 / Math.max(1, rows.length)) });
@@ -89,15 +86,12 @@ export function TagTree({ open, tags, onTags }: { open: boolean; tags: string[];
         </svg>
         <p className="br-lbl tagtree-h" style={{ "--d": ".1s" } as React.CSSProperties}>
           标签<span className="num">{all.length || ""}</span>
-        </p>
-        <div className="br-lbl tagtree-tools" style={{ "--d": ".16s" } as React.CSSProperties}>
-          {all.length > 10 && <input className="pith-field tagtree-find" value={find} onChange={(e) => setFind(e.target.value)} placeholder="找标签" tabIndex={open ? 0 : -1} />}
           {tags.length > 0 && (
             <button className="pith-link" onClick={() => onTags([])} tabIndex={open ? 0 : -1}>
               清除 {tags.length} 个
             </button>
           )}
-        </div>
+        </p>
         {rows.map((r, k) => {
           const style = { "--d": `${labelDelay(k, 0.05, Math.min(0.05, 1.2 / Math.max(1, rows.length)))}s` } as React.CSSProperties;
           if (r.kind === "g")

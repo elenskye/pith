@@ -1,4 +1,4 @@
-//! 1.3.0 第 5 期：文件夹进知识库、本机 PDF、扫描页亮段、导入文献库（`decisions/0044`）
+//! 1.3.0 第 5 期：文件夹进知识库、本机 PDF、扫描页亮段、导入文献库
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;

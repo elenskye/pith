@@ -1,4 +1,4 @@
-// 排版的侧栏：新建规范、各套规范；选中的规范下面列它排过的论文（decisions/0023）。
+// 排版的侧栏：新建规范、各套规范；选中的规范下面列它排过的论文。
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/shared/ipc";
 import { NavItem, NavLabel, NavNew, SideNav } from "@/app/SideNav";

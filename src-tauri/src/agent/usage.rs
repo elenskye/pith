@@ -1,4 +1,4 @@
-//! 用量账本与月度预算（`decisions/0004`、`0015`、`0018`、`0020`）。
+//! 用量账本与月度预算。
 //!
 //! 每次调用模型或搜索记一行（`数据目录/agent/usage.jsonl`，只追加）：token 数取接口返回的 `usage`，费用按单价表算，
 //! 不由模型自己报。发送前按「估计的输入 + 输出上限」算最坏情况，加上本月已花的超过上限就拒绝调用。
@@ -16,9 +16,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// 排版 Agent 用的模型（`decisions/0015`）
+/// 排版 Agent 用的模型
 pub const MODEL: &str = "claude-opus-5-5";
-/// v0.3 起默认 $30（`decisions/0020`）；设置里存过的值不动
+/// v0.3 起默认 $30；设置里存过的值不动
 pub const DEFAULT_BUDGET_USD: f64 = 30.0;
 pub const MIN_BUDGET_USD: f64 = 1.0;
 pub const MAX_BUDGET_USD: f64 = 50.0;
@@ -52,7 +52,7 @@ pub const TAVILY_CREDIT_USD: f64 = 0.008;
 /// Claude 网页搜索：每次多少美元（每千次 $10）
 pub const CLAUDE_SEARCH_USD: f64 = 0.01;
 
-/// 设置里覆盖的单价（`decisions/0020`：模型名、接口地址、单价都可以改）。没写的用内置表。
+/// 设置里覆盖的单价（模型名、接口地址、单价都可以改）。没写的用内置表。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Prices {
@@ -337,7 +337,7 @@ impl Ledger {
 }
 
 /// 发送前估计 token 数（不联网：用接口数 token 就得先把内容发出去）。
-/// 系数由真实调用校准（`decisions/0018`）：汉字和全角标点每个约 1.3 个 token，其余字符约 2 个一个 token，取偏高的值。
+/// 系数由真实调用校准：汉字和全角标点每个约 1.3 个 token，其余字符约 2 个一个 token，取偏高的值。
 pub fn estimate_tokens(text: &str) -> u64 {
     let (mut wide, mut narrow) = (0u64, 0u64);
     for c in text.chars() {

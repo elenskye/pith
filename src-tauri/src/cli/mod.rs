@@ -1,4 +1,4 @@
-//! 命令行 `pith`（2.0.0 第 4 期，`decisions/0055`）：外面的 Agent（Claude Code 等）在项目文件夹里查站主的知识库。
+//! 命令行 `pith`：外面的 Agent（Claude Code 等）在项目文件夹里查站主的知识库。
 //!
 //! - **只读**：库用只读方式打开（`SQLITE_OPEN_READ_ONLY`，再加 `query_only`）；不写 Pith 的数据目录（WAL 的 `-shm` 除外，SQLite 读的时候要它）；
 //!   不带密钥、不联网、不花钱。本机向量服务开着才按意思找，不替它启动（`LocalModels::passive`）。能写的只有当前项目的 `inbox/` 和 `materials/`。

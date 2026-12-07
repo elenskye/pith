@@ -87,7 +87,7 @@ export function linked(edges: Edge[], key: NodeKey | null): Set<NodeKey> {
 }
 
 /** 新建技能时名字边打边整理（和后端一样：小写，空格、`_` 换成 `-`；别的照后端校验） */
-export const tidySkillName = (raw: string) => raw.toLowerCase().replace(/[\s_]/g, "-");
+export const tidySkillName = (raw: string) => raw.toLowerCase().replace(/[\s_]/g, "-").replace(/[^a-z0-9-]/g, "").replace(/-{2,}/g, "-").replace(/^-/, "").slice(0, 64);
 
 /** 一张技能卡的键（同名的技能在不同来源里各是各的） */
 export const skillKey = (s: Pick<HandbookSkill, "origin" | "name" | "project">) => `${s.origin}:${s.project ?? ""}:${s.name}`;

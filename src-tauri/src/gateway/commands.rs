@@ -1,4 +1,4 @@
-//! 设置 › API 接口、设置 › 模型预设、输入框下面的预设和用量圈用的命令（`model_*`、`usage_*`）。1.3.4 起是预设制（`decisions/0051`）。
+//! 设置 › API 接口、设置 › 模型预设、输入框下面的预设和用量圈用的命令（`model_*`、`usage_*`）。1.3.4 起是预设制。
 //!
 //! - API 接口：九个接口的密钥（Vertex AI 是项目、区域和 gcloud 登录），Tavily、Mathpix 两把别的密钥；Google、Vertex 能标「用免费额度」
 //!   （`model.free`：账本记 0、不占月上限）。只管存取和更新，不列模型。
@@ -19,7 +19,7 @@ use crate::AppState;
 use crate::agent::secret::{ApiKey, Place};
 use crate::agent::usage::{Call, Ledger};
 
-/// 一回最多几轮（1.3.2，`decisions/0048`）
+/// 一回最多几轮
 const ROUNDS_KEY: &str = "chat.rounds";
 pub const FREE_KEY: &str = "model.free";
 

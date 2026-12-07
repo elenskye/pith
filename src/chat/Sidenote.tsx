@@ -1,11 +1,12 @@
 // 页边注：点开一个编号，在右边展开那一段原文、段落号和页码、对照译文，一步到知识库里那一段、文献库里那本书；
 // 网页是那一块、网站和日子，能打开网页、存进知识库（存过了是「已种下」）。
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ChatCite } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
 import { Planted } from "@/shared/marks";
 import { useRead } from "@/reader/useRead";
+import { mdTable } from "@/kb/mdTable";
 
 // 开着几个页边注：右侧浮出栏（SidePanel）看它让开（2.0.0 第 13 期）
 let opened = 0;
@@ -26,15 +27,37 @@ export function Sidenote({ cite: c, conv, kb, top }: { cite: ChatCite; conv: str
       listeners.forEach((f) => f());
     };
   }, []);
+  // 编号在窗口很靠下时，页边注往上提到整张看得见（最多提到滚动区的顶）；图片晚到、变高了再算一次
+  const box = useRef<HTMLSpanElement>(null);
+  const lifted = useRef(0);
+  const [lift, setLift] = useState(0);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const fit = () => {
+      let port: HTMLElement | null = el.parentElement;
+      while (port && !/auto|scroll/.test(getComputedStyle(port).overflowY)) port = port.parentElement;
+      const frame = (port ?? document.documentElement).getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      const natural = r.top + lifted.current;
+      const next = Math.round(Math.max(0, Math.min(natural + r.height - (frame.bottom - 16), natural - (frame.top + 16))));
+      lifted.current = next;
+      setLift(next);
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [top, c.n]);
   return (
-    <span className="side-note pith-sidenote" style={top === undefined ? undefined : { top }}>
+    <span ref={box} className="side-note pith-sidenote" style={{ ...(top === undefined ? {} : { top }), ...(lift ? { marginTop: -lift } : {}) }}>
       <span className="pith-sidenote-head">
         <i>{c.n}</i>
         {c.kind}
       </span>
       <b>{c.src}</b>
       {c.loc && <span className="loc num">{c.loc}</span>}
-      <q className="selectable">{c.text}</q>
+      {mdTable(c.text, "side-note-table") ?? <q className="selectable">{c.text}</q>}
       {!!c.images?.length && (
         <span className="side-note-figs">
           {c.images.map((im) => (

@@ -1,4 +1,4 @@
-//! 语义检索（v0.5，修 `decisions/0025` 的已知问题「问这本书只能按词找」）：用本机的向量模型和重排模型（`crate::local`）按意思找段落。
+//! 语义检索（原来问这本书只能按词找）：用本机的向量模型和重排模型（`crate::local`）按意思找段落。
 //!
 //! - **向量**是派生数据，放 `search.db`（删了能重建，不写 migration）：`search.concept_vecs(para_id, model, sig, vec)`。
 //!   `para_id` = `concept_paragraphs.id`；`model` 是向量模型的 key（换了模型，旧向量不拿来比）；`sig` 是段落文字的散列，

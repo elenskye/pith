@@ -1,4 +1,4 @@
-// 签名（1.2.0 第 5 期，decisions/0042）：存过的点一下就签；新的三种：手写、打字、图片。
+// 签名：存过的点一下就签；新的三种：手写、打字、图片。
 // 选好交给 engine-pdf 套件的 insertSignature（PDF.js 的签名编辑器放在这一页上，能拖、能拉大小），
 // 存的时候连同填的表单一起另存成「签好的」新附件。签名存在 Pith 里（Rust 的 reader::signatures）。
 import { useEffect, useRef, useState } from "react";

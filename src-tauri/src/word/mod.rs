@@ -1,4 +1,4 @@
-//! v0.2 Word Studio 的 App 一侧（W1 入口 `decisions/0016`、W2 引用 `0017`）：
+//! Word 集成的 App 一侧：
 //! - `service`：本机服务（127.0.0.1 + 随机端口 + 令牌，写 service.json）
 //! - `bridge`：Word 宏的协议（ping / pick / refresh / styles / zotero / show）
 //! - `picker`：置顶搜索窗（插入 / 编辑引文）

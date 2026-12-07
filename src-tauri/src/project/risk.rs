@@ -1,4 +1,4 @@
-//! 高危命令（2.0.0 第 6 期，`decisions/0055`、`0056`）。源自 Peck 的 `harness/risk.rs`，照 Pith 改写：只留两类。
+//! 高危命令。源自 Peck 的 `harness/risk.rs`，照 Pith 改写：只留两类。
 //!
 //! - **改 Git 历史、推送、在沙箱外起进程**（`push`、`rebase`、`reset --hard`、`commit --amend`、强制的 `checkout`、`launchctl`……）：
 //!   直接拒，告诉模型由站主来做。
@@ -466,7 +466,7 @@ fn git_risk(args: &[String], xargs: bool) -> Option<Kind> {
         "stash" => rest.first().is_some_and(|w| w == "drop" || w == "clear"),
         "reflog" => rest.first().is_some_and(|w| w == "expire" || w == "delete"),
         "gc" => any(&|w| w.starts_with("--prune")),
-        // 强制的 checkout：没提交的改动直接丢（`0056`）
+        // 强制的 checkout：没提交的改动直接丢
         "checkout" => any(&|w| short(w, "fB") || long(w, "--force", 3)),
         "switch" => any(&|w| short(w, "fC") || long(w, "--force", 3) || long(w, "--discard-changes", 4) || w.starts_with("--force-create")),
         "restore" => {
@@ -1288,7 +1288,7 @@ mod tests {
             "sh -c 'git push'",
             "git -c alias.p=push p",
             "echo hi; git push --force",
-            // 强制的 checkout（0056）
+            // 强制的 checkout
             "git checkout -f main",
             "git checkout --force main",
             "git switch --discard-changes main",

@@ -15,7 +15,7 @@ type Stage =
 
 /** 导入：选来源 → 预览（不写库）→ 导入（先自动备份，一个事务写完并核对）→ 报告。
  *  1.2.0 第 6 期照 R1 重画：入口是两张卡，预览和报告是 .st-rows 的几行加几个大数字，导入记录是 .st-list（styles/st-import.css）。
- *  1.3.5（decisions/0052）：退出只有顶上的「返回」和 Esc，不另放「取消」「再导入一个」。 */
+ *  1.3.5：退出只有顶上的「返回」和 Esc，不另放「取消」「再导入一个」。 */
 export function ImportPage({ onDone }: { onDone: () => void }) {
   const [stage, setStage] = useState<Stage>({ kind: "choose" });
   const [pickError, setPickError] = useState<string | null>(null);

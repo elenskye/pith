@@ -1,4 +1,4 @@
-//! 快照和「撤销这一回」（2.0.0 第 6 期，`decisions/0055`）。源自 Peck 的 `snapshot.rs`、`harness/extras.rs`，照 Pith 改写。
+//! 快照和「撤销这一回」。源自 Peck 的 `snapshot.rs`、`harness/extras.rs`，照 Pith 改写。
 //!
 //! - **影子仓库**：每个能改的文件夹一份 bare 仓库，放在 `数据目录/snapshots/<项目 uid>/<文件夹的摘要>/`，用
 //!   `GIT_DIR=影子仓库`、`GIT_WORK_TREE=文件夹` 拍，项目自己的 `.git`（index、提交、stash）一样都不碰。

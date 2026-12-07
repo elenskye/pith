@@ -514,7 +514,7 @@ fn draft_turn(req: &Request) -> Option<Turn> {
     Some(Turn::text(format!("（模拟）对着证据账核了草稿：账上 {quoted} 段原文，草稿引了 {used} 处，都对得上。\n\n结论：通过")))
 }
 
-/// 深度调研（第 16 期，`decisions/0069`「模拟」）：读进了 `research:survey`（站主打了 /research，或模型 load_skill 了）以后——
+/// 深度调研：读进了 `research:survey`（站主打了 /research，或模型 load_skill 了）以后——
 /// 一张三题的 ASK 卡 → 答了 `update_plan`（三项）→ `delegate find` + `delegate search` → `calculate` 两次 →
 /// `report_write new`（短答、两段、一张图、来源）→ `delegate review report` → 照审的意见 `report_write edit` 换一段 → 说一句。
 /// 这段对话有报告、站主追问「和日本比」这类（话里有「比」「补」「加」）：`report_read` → `report_write edit`（加一节、一张对照图）→ 说一句

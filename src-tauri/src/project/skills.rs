@@ -1,4 +1,4 @@
-//! 项目里的 Skill（2.0.0 第 5 期，`decisions/0055`）：Claude Code、Codex 写进项目的，Pith 回到这个项目也会用。
+//! 项目里的 Skill：Claude Code、Codex 写进项目的，Pith 回到这个项目也会用。
 //!
 //! - **读哪**：主文件夹的 `skills/*/SKILL.md`、`.claude/skills/*/SKILL.md`、`.agents/skills/*/SKILL.md`。指到同一份的（软链接）
 //!   只算一次；真实路径不在主文件夹里的不认；一份最多 64 KB、一处最多 200 个（`plugins::read_dir`）。

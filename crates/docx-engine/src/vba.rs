@@ -3,7 +3,7 @@
 //! - 只写源码，不写性能缓存：规范要求写入时 `_VBA_PROJECT` 的版本为 0xFFFF、不带缓存，Word 打开时按源码重新编译
 //! - 不写任何引用（stdole、Office 库）：宏里 Office 库的类型一律用 `Object`（后期绑定）
 //! - 生成结果确定（同样的输入得到同样的字节），设置页据此判断已安装的模板是不是最新的
-//! - 源码只能是 ASCII（Mac 版 VBA 编辑器按旧代码页读，中文会乱码；Word 里的文字一律英文，`decisions/0006`）
+//! - 源码只能是 ASCII（Mac 版 VBA 编辑器按旧代码页读，中文会乱码；Word 里的文字一律英文）
 
 use std::io::{Cursor, Read, Write};
 
@@ -34,7 +34,7 @@ pub struct Project {
 /// Mac Roman（Word for Mac 自己存的工程用它；源码只用 ASCII，与 1252 无差别）
 const CODE_PAGE: u16 = 10000;
 const LCID: u32 = 0x0409;
-/// 64 位 Windows。Word for Mac 照样按源码编译（见 `decisions/0016`）
+/// 64 位 Windows。Word for Mac 照样按源码编译（见 `docs/decisions/word.md`）
 const SYS_KIND: u32 = 3;
 
 impl Project {

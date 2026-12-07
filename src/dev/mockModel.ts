@@ -1,4 +1,4 @@
-// ?mock 的接口、模型预设和用量（1.3.4 起预设制，decisions/0051）：推荐的模型、预设和默认和 src-tauri/src/gateway/catalog.rs、presets.rs
+// ?mock 的接口、模型预设和用量（1.3.4 起预设制）：推荐的模型、预设和默认和 src-tauri/src/gateway/catalog.rs、presets.rs
 // 同一份，一本合成的账。
 import type { ApiKeyWhich, ModelDef, ModelItemView, ModelProvider, ModelProviderView, ModelStatus, Preset, PresetSlot, PresetView, UsageCall, UsageSummary } from "@/shared/ipc";
 

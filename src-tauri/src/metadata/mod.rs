@@ -1,4 +1,4 @@
-//! 联网补全（v0.1 Phase 5，`decisions/0012`）：按 DOI / ISBN 联网查元数据，补到文献上。
+//! 联网补全：按 DOI / ISBN 联网查元数据，补到文献上。
 //! 规则：
 //! - 只有在设置里打开了才联网（第一次用之前界面先说明会发什么、发给谁，用户同意后才打开）；
 //! - 查到的只**自动填空着的**字段（作者整组为空时才填作者）；与现有不同的列为「待确认」，用户逐条采用或忽略；
@@ -457,7 +457,7 @@ fn write_changes(c: &Connection, item_id: i64, changes: &[&Change], found: &Foun
     if patch.fields.is_empty() && patch.creators.is_none() && patch.item_type.is_none() {
         return Ok(());
     }
-    // 联网查到的：字段记 lookup（`decisions/0070`）
+    // 联网查到的：字段记 lookup
     edit::item_update_by(c, item_id, &patch, &edit::By::of(edit::By::LOOKUP, Some(&found.source)))?;
     Ok(())
 }

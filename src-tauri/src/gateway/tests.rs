@@ -477,7 +477,7 @@ fn free_tier_message_without_a_count() {
     assert!(m.contains("gemini-4-argon 在免费层每天的次数用完了") && !m.contains('?'), "{m}");
 }
 
-/// 1.3.2：每个自带模型用官方的最大输出发一次（流式），接口收不收（`decisions/0048`）。花不到一分钱。
+/// 1.3.2：每个自带模型用官方的最大输出发一次（流式），接口收不收。花不到一分钱。
 /// `PITH_API_KEY_FILE=<名字=密钥 的文件> [PITH_ONLY=openai] cargo test --lib -- --ignored live_max_output --nocapture`
 #[test]
 #[ignore]
@@ -520,7 +520,7 @@ fn live_max_output() {
     assert!(failed.is_empty(), "这些不收：{failed:?}");
 }
 
-// ---------- 1.3.4 新接口的写法（decisions/0051） ----------
+// ---------- 1.3.4 新接口的写法 ----------
 
 #[test]
 fn chinese_chat_dialects_switch_thinking_their_own_way() {
@@ -641,7 +641,7 @@ fn kimi_usage_inside_the_last_choice_is_read() {
     assert_eq!((reply.tokens.input, reply.tokens.output), (1000, 10));
 }
 
-/// 1.3.4 真实验收（`decisions/0051`）：推荐的每个模型（密钥文件里有那个接口的）走一回工具调用来回——调 add、交回结果、再答，
+/// 1.3.4 真实验收：推荐的每个模型（密钥文件里有那个接口的）走一回工具调用来回——调 add、交回结果、再答，
 /// 核对工具调用和思考放回；再经旧流程的适配器要一个 JSON。另加 OpenRouter 上的一个模型核它的方言。花不到几美分。
 /// `PITH_API_KEY_FILE=<名字=密钥 的文件> [PITH_ONLY=aliyun] cargo test --lib -- --ignored live_presets --nocapture`
 #[test]

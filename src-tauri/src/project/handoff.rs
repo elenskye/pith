@@ -1,4 +1,4 @@
-//! 交接（2.0.0 第 3 期，`decisions/0055`）：`/handoff` 交给外面的 Agent（Claude Code、Codex……），做完 `/takeover` 接回来。
+//! 交接：`/handoff` 交给外面的 Agent（Claude Code、Codex……），做完 `/takeover` 接回来。
 //!
 //! - `handoff_write`：程序定编号、写 `tasks/<三位编号>-<短名>/TASK.md`（`defaults/handoff/TASK.md`），原子地换掉 `HANDOFF.md`
 //!   （这一回必须读过它、读过以后没变）。交接单只有模型填的五项，不写对话摘要。
@@ -18,7 +18,7 @@ use super::read::{Files, Mark};
 use super::store::Project;
 use crate::common::err;
 
-/// 给外面 Agent 的八条规矩（`decisions/0053`）：三种类型的 `CLAUDE.md` 模板（`{{rules}}`）和挂上项目的交接单都用这一份
+/// 给外面 Agent 的八条规矩：三种类型的 `CLAUDE.md` 模板（`{{rules}}`）和挂上项目的交接单都用这一份
 pub const RULES: &str = include_str!("../../defaults/handoff/RULES.md");
 const TASK: &str = include_str!("../../defaults/handoff/TASK.md");
 pub const HANDOFF: &str = "HANDOFF.md";

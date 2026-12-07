@@ -1,4 +1,4 @@
-//! 写的工具和权限（2.0.0 第 14 期，`decisions/0061`「三」）：Never 看不到、Ask 不点头库不变、勾一半做一半、Auto 能撤（⌘Z、
+//! 写的工具和权限：Never 看不到、Ask 不点头库不变、勾一半做一半、Auto 能撤（⌘Z、
 //! 回答里那一行）、试不过不出卡、回收站能撤、子代理拿不到、确认的卡是一步、不能撤的设不成 Auto、Auto 也过花钱的门槛、
 //! 卡上的就是做的、只有一处查权限。
 
@@ -591,7 +591,10 @@ fn every_write_goes_through_the_one_permission_check() {
     assert!(tools.contains("fn run_one("), "run_one 不在 harness/tools/run.rs 里了");
     for t in TOOLS.iter().filter(|t| harness::perms::managed(t)) {
         assert!(!tools.contains(&format!("\"{}\" =>", t.name)), "{} 在 run_one 里有自己的分支", t.name);
-        assert!(!harness::perms::label(t.name).is_empty());
+    }
+    // 权限表上的每一行（连项目里只看不改的那几个）都有名字
+    for t in TOOLS.iter().filter(|t| t.writes.is_some()) {
+        assert!(!harness::perms::label(t.name).is_empty(), "{} 在权限表上没有名字", t.name);
     }
 }
 

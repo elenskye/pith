@@ -1,5 +1,5 @@
 //! 模型网关用的密钥：Anthropic、OpenAI、DeepSeek、Tavily、Mathpix 沿用以前的（排版 Agent、概念研究、v0.3 事实调查各存的那一把，一家一把、几处共用），
-//! 1.1.0 加 Google 一把（Gemini 的 API Key），1.3.4 加 Meta、阿里云百炼、阶跃星辰、Kimi、OpenRouter 五把（`decisions/0051`）。
+//! 1.1.0 加 Google 一把（Gemini 的 API Key），1.3.4 加 Meta、阿里云百炼、阶跃星辰、Kimi、OpenRouter 五把。
 //! DeepSeek、Tavily 两把活在 Tauri 管着的 `KeyState` 里，「填过没有」的设置键照旧是 `research.key_saved.*`。
 //! Vertex AI 不用密钥，用 gcloud 的 ADC（`vertex`）。存法照 `agent::secret`：正式版钥匙串，开发版、测试在内存或
 //! `PITH_API_KEY_FILE` 的文件里。

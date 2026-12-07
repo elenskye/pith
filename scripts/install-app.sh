@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 # The certificate does not have to be trusted for this (hence no -v): signing works and the app's
 # designated requirement is "identifier + this certificate" either way.
 if ! security find-identity -p codesigning | grep -q "Pith Self-Signed"; then
-  echo "缺少签名证书 Pith Self-Signed（钥匙串访问 → 证书助理 → 创建证书：自签名根证书、代码签名，见 docs/architecture.md）" >&2
+  echo "缺少签名证书 Pith Self-Signed（钥匙串访问 → 证书助理 → 创建证书：自签名根证书、代码签名，见 docs/decisions/acceptance.md）" >&2
   exit 1
 fi
 

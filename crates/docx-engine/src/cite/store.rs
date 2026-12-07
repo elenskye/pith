@@ -62,7 +62,7 @@ impl StoreError {
         }
     }
 
-    /// Word 里的提示一律英文（`decisions/0006`）
+    /// Word 里的提示一律英文
     pub fn en(&self) -> String {
         match self {
             StoreError::NotStore => "This is not Pith citation data.".into(),

@@ -83,6 +83,7 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
   // 页面的内容有多宽（标签树、面板开着会挤）：m 藏类型列，s 再藏作者列
   const pageRef = useRef<HTMLElement>(null);
   const [w, setW] = useState<"l" | "m" | "s">("l");
+  const cols = w === "s" ? 2 : w === "m" ? 3 : 4;
   useEffect(() => {
     const el = pageRef.current;
     if (!el) return;
@@ -214,8 +215,9 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
           onSelection={setSelection}
           onImport={() => nav.openSettings("import")}
           bars={bars}
+          cols={cols}
           status={<LookupStatus />}
-          intake={scope.kind === "trash" ? null : <IntakeRows intake={intake} />}
+          intake={scope.kind === "trash" ? null : <IntakeRows intake={intake} cols={cols} />}
           intakeCount={scope.kind === "trash" ? 0 : intake.shown.length}
           reveal={reveal}
         />

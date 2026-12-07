@@ -1,4 +1,4 @@
-//! 本机服务（`decisions/0015`、`0016`）：Word 宏（经 AppleScript 与 curl）调用 Pith 的入口。
+//! 本机服务：Word 宏（经 AppleScript 与 curl）调用 Pith 的入口。
 //! - 只监听 127.0.0.1，端口由系统随机分配；每次启动生成新令牌
 //! - 端口与令牌写进数据目录的 `service.json`（只有本人可读），宏从那里读；退出时删掉
 //! - 请求必须带 `Authorization: Bearer <令牌>`；带 `Origin` 头的（浏览器发来的）一律拒绝

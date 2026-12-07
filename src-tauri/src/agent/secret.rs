@@ -1,4 +1,4 @@
-//! API 密钥放哪（`decisions/0004`、`0018`、`0020`）。
+//! API 密钥放哪。
 //!
 //! - 正式版（「应用程序」里的 Pith，正式数据目录）：存 macOS 钥匙串，每把密钥一个条目（`ApiKey::account`）。
 //!   钥匙串按 App 的签名认人，所以正式版用固定证书签名（`scripts/install-app.sh`）。

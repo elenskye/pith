@@ -1,4 +1,4 @@
-//! 排版 Agent（v0.2 W3，`decisions/0008`、`0015`、`0018`）：模型只出要求清单和文档计划，其余都是确定性的。
+//! 排版 Agent：模型只出要求清单和文档计划，其余都是确定性的。
 //!
 //! 1. 提炼要求（`extract`）：规范、模板、附件 → 要求清单（出处、确定度、处理方式）；摘录逐条回原文核对
 //! 2. 用户在 App 里逐条确认 → 由清单合成规范（Spec），每个值记得来自哪条要求
@@ -247,7 +247,7 @@ impl AgentState {
     }
 }
 
-// 整个 App 共用月度上限和 Anthropic 的密钥（`decisions/0020`）
+// 整个 App 共用月度上限和 Anthropic 的密钥
 pub(crate) const BUDGET_KEY: &str = "agent.budget_usd";
 pub(crate) const KEY_SAVED: &str = "agent.key_saved";
 const SEND_MODE: &str = "agent.send_mode";
@@ -260,7 +260,7 @@ pub(crate) fn budget(state: &AppState) -> f64 {
     setting(state, BUDGET_KEY).and_then(|v| v.parse::<f64>().ok()).filter(|v| (usage::MIN_BUDGET_USD..=usage::MAX_BUDGET_USD).contains(v)).unwrap_or(usage::DEFAULT_BUDGET_USD)
 }
 
-/// 论文发给模型的方式：默认「结构和片段」，设置里可以换成「全文」（用户 2026-11-11 定，对比见 `decisions/0018`）
+/// 论文发给模型的方式：默认「结构和片段」，设置里可以换成「全文」（站主定）
 fn send_mode(state: &AppState) -> Mode {
     match setting(state, SEND_MODE).as_deref() {
         Some("full") => Mode::Full,
@@ -618,7 +618,7 @@ fn with_model<T>(app: &AppHandle, state: &AppState, agent: &AgentState, f: impl 
     let _busy = Busy(&agent.busy);
     agent.cancel.store(false, Ordering::SeqCst);
     let real = use_real_model();
-    // 1.3.4：用「Word 排版」那一格的预设（`decisions/0051`），经网关发；开发版照旧是模拟的
+    // 1.3.4：用「Word 排版」那一格的预设，经网关发；开发版照旧是模拟的
     let key = String::new();
     let model: Box<dyn Model> = if real {
         let pick = crate::gateway::presets::load(state).pick(crate::gateway::presets::Slot::Format);

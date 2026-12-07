@@ -78,7 +78,7 @@ export function contentTypeLabel(t: string | null): string {
   return t;
 }
 
-const SOURCES: Record<string, string> = { zotero: "Zotero", bibtex: "BibTeX", ris: "RIS", "csl-json": "CSL JSON", manual: "手动", lookup: "DOI / ISBN 联网", kb: "知识库" };
+const SOURCES: Record<string, string> = { zotero: "Zotero", bibtex: "BibTeX", ris: "RIS", "csl-json": "CSL JSON", manual: "手动", lookup: "DOI / ISBN 联网", kb: "知识库", intake: "文件" };
 export const sourceLabel = (s: string | null) => (s ? (SOURCES[s] ?? s) : "");
 
 /** 库里的 UTC 时间 "YYYY-MM-DDTHH:MM:SS.000Z" → 本地 "YYYY-MM-DD HH:MM" */

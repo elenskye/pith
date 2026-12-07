@@ -1,4 +1,4 @@
-//! 预设（1.3.4，`decisions/0051`）：别处不直接选模型，只选预设。
+//! 预设：别处不直接选模型，只选预设。
 //!
 //! - 一个预设 = 名字 + 一个模型（`catalog` 里站主填的）+ 想不想、想多深 + 一句说明（这个预设适合干什么）。
 //! - 「用在哪」（`Slot`）：子代理（查和搜、读、工、审）、联网搜索、导入文献库、概念研究、Word 排版，各选一个预设。
@@ -7,7 +7,7 @@
 //!   拿掉了，第 16 期拿掉了事实调查的两格，旧设置里这几格的值读的时候跳过（`slots_of`）；原来靠它们的别处用这段对话主角色实际用的预设，没有对话的用「日常」。
 //! - 存在设置里：`model.defs`（模型）、`model.presets`、`model.slots`、`model.cny_per_usd`（人民币汇率）。
 //!   第一次读（升级上来、新装）时填好推荐的模型、预设和默认（都用「日常 · Flash Max」，子代理和联网搜索用「轻快 · Ember」，
-//!   站主 2026-12-01 定的）。以前的「默认模型」「每个模型的思考」「刷新拿到的模型」不再读（`0041` 的做法拿掉了）。
+//!   站主 2026-12-01 定的）。以前的「默认模型」「每个模型的思考」「刷新拿到的模型」不再读。
 //! - 某一格的预设所在的接口没填密钥：子代理退回主角色这一回用的预设，没有对话的（导入文献库）退回「日常」；
 //!   主角色自己的没填就照实报错，让站主去「API 接口」填。
 
@@ -148,7 +148,7 @@ fn preset(id: &str, name: &str, model: &str, effort: &str, note: &str) -> Preset
     Preset { id: id.into(), name: name.into(), model: model.into(), think: true, effort: Some(effort.into()), note: note.into() }
 }
 
-/// 推荐的预设（说明照站主 2026-12-01 写的，和联网查到的数对过，`decisions/0051`）
+/// 推荐的预设（说明照站主 2026-12-01 写的，和联网查到的数对过）
 pub fn recommended_presets() -> Vec<Preset> {
     vec![
         preset(DAILY, "日常 · Flash Max", "deepseek/deepseek-flash", "max", "常驻模型，性价比极高。Pith 的功能先用它测：它答得好，这个功能就算好用。闭卷问事实容易编，要让它查。"),
@@ -181,7 +181,7 @@ pub fn recommended_slots() -> BTreeMap<Slot, String> {
                 // 读整章、写分析比查资料强一档（站主 12-06 定）
                 Slot::Subagent => HAIKU,
                 Slot::Review => TERRA,
-                // 读 PDF 第一页认题录：「快读 · Haiku」（站主 12-06 定，`decisions/0070`）
+                // 读 PDF 第一页认题录：「快读 · Haiku」
                 Slot::Import => HAIKU,
                 _ => DAILY,
             };
@@ -508,7 +508,7 @@ mod tests {
         assert_eq!(load_in(&c).unwrap(), s);
     }
 
-    /// 「导入文献库」默认「快读 · Haiku」；还是旧默认「日常」的启动时改一次，站主改回去不再动（`decisions/0070`）
+    /// 「导入文献库」默认「快读 · Haiku」；还是旧默认「日常」的启动时改一次，站主改回去不再动
     #[test]
     fn the_import_slot_moves_from_daily_to_haiku_once() {
         let c = db();

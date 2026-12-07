@@ -1,4 +1,4 @@
-//! 沙箱（2.0.0 第 6 期，`decisions/0055`、`0056`）：项目里的命令在 macOS 的 `sandbox-exec` 里跑。
+//! 沙箱：项目里的命令在 macOS 的 `sandbox-exec` 里跑。
 //! 源自 Peck 的 `harness/tools/bash.rs`（规则、环境）、`process.rs`（进程组），照 Pith 改写：同步的（没有 tokio），没有三档权限。
 //!
 //! 规则（Apple 的 SBPL，后面的规则优先）：默认全放开（读、联网、起进程），只管写，另外挡几样：

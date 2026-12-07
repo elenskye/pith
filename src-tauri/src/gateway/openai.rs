@@ -4,7 +4,7 @@
 //! 回放时把 `reasoning` 项（摘要 + 密文）和 `function_call` 项原样放回 `input`，不带 `id`。
 //! 缓存是自动的；同一段对话带同一个 `prompt_cache_key`，命中更稳。
 //!
-//! Meta（1.3.4，api.meta.ai/v1/responses，`decisions/0051`）走同一套，几处方言：思考关不掉（没有 `none`）；`tool_choice` 只认 `auto`，
+//! Meta（api.meta.ai/v1/responses）走同一套，几处方言：思考关不掉（没有 `none`）；`tool_choice` 只认 `auto`，
 //! 所以收尾那一轮（不许调工具）不带工具定义；同一回里调工具之前的文字要标 `"phase": "commentary"`，不然 400。
 
 use std::collections::BTreeMap;

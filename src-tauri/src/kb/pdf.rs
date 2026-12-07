@@ -1,4 +1,4 @@
-//! 文献库的 PDF 种进知识库（1.2.0 第 3 期，`decisions/0042`）。
+//! 文献库的 PDF 种进知识库。
 //!
 //! - **一份材料**：`source_kind = attachment`、`source_ref` = 附件 id。种类是「全文」，一大半页是本机识别出来的算「扫描件」。
 //!   同一个附件全库一份（和别的来源一样，`store::material_add` 去重）。

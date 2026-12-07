@@ -1,4 +1,4 @@
-//! 2.0.0 第 10 期：证据账、上下文压缩、重答留旧版本（`decisions/0061` 第 10 期的测试清单）。
+//! 证据账、上下文压缩、重答留旧版本。
 
 use rusqlite::Connection;
 use serde_json::{Value, json};

@@ -1,4 +1,4 @@
-//! EPUB 交给 engine-txt 读（1.3.0 第 4 期，Pith `decisions/0044`）：引擎读出的单元一个对一个拼回 `epub::Book`
+//! EPUB 交给 engine-txt 读：引擎读出的单元一个对一个拼回 `epub::Book`
 //! （块、id、注释引用、段内分页、HTML 线索，位置从字节换成字），目录项指回引擎对好的那一个单元。
 //! 哪一块是正文、旁注、注释，段落号怎么编，照旧在 `text`。
 
@@ -115,7 +115,7 @@ pub fn from_document(doc: &Document) -> Book {
 mod tests {
     use crate::fixture::{Flavor, chinese_epub, english_epub};
 
-    /// 三份夹具读出来：目录项都指回了块，块和注释都在（逐段和旧读法一样，换的时候对过，`decisions/0044`）
+    /// 三份夹具读出来：目录项都指回了块，块和注释都在（逐段和旧读法一样，换的时候对过）
     #[test]
     fn fixtures_read_into_books() {
         for bytes in [english_epub(Flavor::Epub3), english_epub(Flavor::Epub2Split), chinese_epub()] {

@@ -1,4 +1,4 @@
-//! 联网查询（`decisions/0012`）：
+//! 联网查询：
 //! - DOI → `https://doi.org/<DOI>`，按内容协商要 CSL JSON（doi.org 转到 Crossref、DataCite 等登记机构）；
 //! - ISBN → Open Library 的 Books API；
 //! - arXiv 号 → arXiv 的 Atom 接口；
@@ -381,7 +381,7 @@ fn from_open_library(o: &serde_json::Map<String, Value>) -> Found {
     Found { source: "openlibrary".into(), item_type: "book".into(), fields, creators, date_alternatives: Vec::new() }
 }
 
-// ---------------- 入库用的两个查询（2.0.0 第 17 期，`decisions/0070`） ----------------
+// ---------------- 入库用的两个查询 ----------------
 
 /// 查询参数里的字：除了不保留字符都百分号编码
 pub fn query_escape(s: &str) -> String {
@@ -508,7 +508,7 @@ pub fn crossref_search(http: &dyn Http, pacer: &mut Pacer, title: &str) -> Resul
         .collect())
 }
 
-/// 搜到的几条里认出那一条：归一题名完全相同，且第一作者的姓或年份对得上（`decisions/0070`）。只认一条，认不出是 None
+/// 搜到的几条里认出那一条：归一题名完全相同，且第一作者的姓或年份对得上。只认一条，认不出是 None
 pub fn crossref_pick(cands: &[Candidate], title: &str, first_family: Option<&str>, year: Option<i64>) -> Option<String> {
     let want = text::title_norm(title);
     if want.is_empty() {

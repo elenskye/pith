@@ -187,7 +187,7 @@ fn set_creators(c: &Connection, id: i64, creators: &[CreatorInput]) -> Result<()
     Ok(())
 }
 
-// ---------------- 字段从哪来（2.0.0 第 17 期，`decisions/0070`） ----------------
+// ---------------- 字段从哪来 ----------------
 
 /// 字段的来源：`user`（站主在界面上改的）、`file`（PDF 属性）、`lookup`（联网查到的）、`model`（模型读第一页）、`import`（Zotero、文件导入）。
 /// 只在写字段的这一处（`set_field`、作者整组）记；`by` 是 None 的写法（以前的调用方）不动 `field_sources`

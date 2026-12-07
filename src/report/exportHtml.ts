@@ -1,4 +1,4 @@
-// 报告导出成一页 HTML（2.0.0 第 16 期，decisions/0069 §5）：前端拼，后端 report_save_html 只管存。
+// 报告导出成一页 HTML：前端拼，后端 report_save_html 只管存。
 // 图用报告页同一个 chartSvg，变量换成当时配色量好的值、不放动效（打印、截图时线和点都在）；字块照回答那一套 Markdown（chat/markdown 的 segments）写成 HTML；
 // 编号 [n] 链到页尾的注（旁注那几样：出处、位置、原话；计算是式子和结果）。整页自带样式，不连网、没有脚本。
 import type { ChatCite, ReportBlock, ReportView } from "@/shared/ipc";

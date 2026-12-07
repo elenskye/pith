@@ -1,5 +1,5 @@
-// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），十三页：角色、项目（2.0.0）、旧流程（第 15 期以前叫「技能」）、Agent（2.0.0 第 15 期：说明书，含第 14 期的权限表）、插件（插件和技能的卡片墙，0047「插件库」）、知识库与检索、API 接口、模型预设、用量与费用、Word 与引文、文献库（第 17 期以前叫「导入」）、数据、外观
-// （1.3.4 把「模型与费用」分成三页，decisions/0051）。
+// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），十三页：角色、项目（2.0.0）、旧流程（第 15 期以前叫「技能」）、Agent（2.0.0 第 15 期：说明书，含第 14 期的权限表）、插件（插件和技能的卡片墙）、知识库与检索、API 接口、模型预设、用量与费用、Word 与引文、文献库（第 17 期以前叫「导入」）、数据、外观
+// （1.3.4 把「模型与费用」分成三页）。
 // 原来八页的内容（SettingsPage 的各块）分进这几页；角色、外观、知识库的管理是 1.0.2 新的，导入 1.0.3 从文献库挪过来。
 import { useEffect, useRef, useState } from "react";
 import { Avatar, Leaf, ROLE_AVATARS } from "@/shared/marks";
@@ -108,7 +108,7 @@ function Roles() {
   const ui = useUi();
   const qc = useQueryClient();
   const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList });
-  // 角色指定的是预设（`model` 存预设的 id，1.3.4，decisions/0051）；2.0.0 第 15 期起每个角色都有，新建时必填（默认填好 Flash Max）
+  // 角色指定的是预设（`model` 存预设的 id）；2.0.0 第 15 期起每个角色都有，新建时必填（默认填好 Flash Max）
   const models = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 30_000 });
   const presetName = (id: string) => models.data?.presets.find((p) => p.id === id)?.name;
   const list = roles.data ?? [];

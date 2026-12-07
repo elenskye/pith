@@ -9,6 +9,14 @@ import { paragraphsOf, segments, type Seg } from "@/chat/markdown";
 function Inline({ text, open, onRef }: { text: string; open: number | null; onRef: (n: number, at?: HTMLElement) => void }) {
   const nav = useNav();
   const parts = text.split(/(`[^`]+`|\[\d+\]|\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|(?<![*\w])\*[^*\s][^*]*\*(?![*\w]))/g);
+  // 编号后面紧跟的句读（。，、」等）和编号拴在一起，不让标点单独掉到下一行
+  const tail: Record<number, string> = {};
+  parts.forEach((p, i) => {
+    const m = /^\[\d+\]$/.test(p) ? /^[。，、；：！？）」』》”’.,;:!?)]{1,2}/.exec(parts[i + 1] ?? "") : null;
+    if (!m) return;
+    tail[i] = m[0];
+    parts[i + 1] = parts[i + 1].slice(m[0].length);
+  });
   return (
     <>
       {parts.map((p, i) => {
@@ -26,10 +34,18 @@ function Inline({ text, open, onRef }: { text: string; open: number | null; onRe
         const ref = /^\[(\d+)\]$/.exec(p);
         if (ref) {
           const n = Number(ref[1]);
-          return (
+          const chip = (
             <b key={i} className={`pith-ref ${open === n ? "is-on" : ""}`} onClick={(e) => onRef(n, e.currentTarget)} role="button" aria-label={`引用 ${n}`}>
               {n}
             </b>
+          );
+          return tail[i] ? (
+            <span key={i} className="ref-keep">
+              {chip}
+              {tail[i]}
+            </span>
+          ) : (
+            chip
           );
         }
         const bold = /^\*\*([^*]+)\*\*$/.exec(p);

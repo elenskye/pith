@@ -19,6 +19,7 @@ import { KindIcon, KIND_NAMES, Mark, Stage, STAGE_NAMES } from "@/shared/marks";
 import { useNav, dateOf } from "@/app/nav";
 import { useRead } from "@/reader/useRead";
 import { splitRefs } from "./refs";
+import { mdTable } from "./mdTable";
 
 /** 书封的颜色：从方案的几种颜色里轮着取（不写死色值） */
 // 卡面的底色和字色：墨色的底明暗都深，字用纸色（暗色下 on-accent 是深的，第 7 期在真窗口里看到深底深字）
@@ -225,7 +226,8 @@ export function KnowledgePage() {
               <p className="empty-note">没有</p>
             </div>
           ) : (
-            <div className={`wall ${choosing ? "choosing" : ""}`} ref={wallRef}>
+            // key：和上面的空状态不共用一个节点（共用时砌墙的宽度、位置会留在空状态的按钮上）
+            <div key="wall" className={`wall ${choosing ? "choosing" : ""}`} ref={wallRef}>
               {shown.map((m, i) => (
                 <Card
                   key={m.uid}
@@ -795,7 +797,7 @@ function Original({ m, focus, file }: { m: Material; focus: number | null; file:
               ) : (
                 <span className="kb-read-loc num">{p.loc || [p.key, p.page && `第 ${p.page} 页`].filter(Boolean).join(" · ")}</span>
               ))}
-            {table(p.text) ?? (
+            {mdTable(p.text, "kb-read-table") ?? (
               <p className="selectable">
                 <Refs text={p.text} />
               </p>
@@ -811,39 +813,6 @@ function Original({ m, focus, file }: { m: Material; focus: number | null; file:
         ),
       )}
     </section>
-  );
-}
-
-/** 整块是一张 Markdown 表格的（种进来的表格按行切的块，2.0.3）画成表格：第一行表头、第二行分隔，「|」隔开格子 */
-function table(text: string) {
-  const lines = text.split("\n");
-  const row = (l: string) => /^\|.*\|$/.test(l.trim());
-  if (lines.length < 3 || !lines.every(row) || !/^\|(\s*:?-{3,}:?\s*\|)+$/.test(lines[1].trim())) return null;
-  const cells = (l: string) => l.trim().slice(1, -1).split("|").map((c) => c.trim());
-  const [head, ...body] = [lines[0], ...lines.slice(2)].map(cells);
-  return (
-    <div className="reply-table kb-read-table selectable">
-      <table>
-        <thead>
-          <tr>
-            {head.map((c, i) => (
-              <th key={i}>{c}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {body.map((r, i) => (
-            <tr key={i}>
-              {r.map((c, j) => (
-                <td key={j} className={j === 0 ? "num" : undefined}>
-                  {c}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
   );
 }
 

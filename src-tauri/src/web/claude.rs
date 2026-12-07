@@ -1,5 +1,5 @@
-//! Claude 网页搜索（`ClaudeSearch`，搜索接口）和 Claude 网页抓取（`ClaudeFetch`，本机取不到时的后备，`decisions/0023`）：
-//! 直接调 Anthropic Messages API（原是 v0.3 事实调查的客户端，`decisions/0020`），让便宜的模型调一次服务端工具，只要工具的结果。
+//! Claude 网页搜索（`ClaudeSearch`，搜索接口）和 Claude 网页抓取（`ClaudeFetch`，本机取不到时的后备）：
+//! 直接调 Anthropic Messages API（原是 v0.3 事实调查的客户端），让便宜的模型调一次服务端工具，只要工具的结果。
 //!
 //! - 流式接收，每个内容块按原样重建（文字、思考和签名、`server_tool_use` 的输入、搜索结果、引用）。
 //! - 发之前按最坏情况查月上限，收完照接口回报的用量记账（`gateway::port_meter`）；中途断了按估计记。
@@ -369,7 +369,7 @@ impl Search for ClaudeSearch {
     }
 }
 
-// ---------- Claude 网页抓取：本机下载失败时的后备（`decisions/0023`） ----------
+// ---------- Claude 网页抓取：本机下载失败时的后备 ----------
 
 /// 基础版网页抓取：不走动态过滤，拿到的是网页转成的文字或原 PDF
 pub const WEB_FETCH_TOOL: &str = "web_fetch_20250910";

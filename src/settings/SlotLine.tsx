@@ -1,4 +1,4 @@
-// 技能里「用的哪个预设」那一行（1.3.4，decisions/0051）：写预设名、它用的模型和想多深；换在「设置 › 模型预设 › 用在哪」。
+// 技能里「用的哪个预设」那一行：写预设名、它用的模型和想多深；换在「设置 › 模型预设 › 用在哪」。
 import { useQuery } from "@tanstack/react-query";
 import { api, type PresetSlot } from "@/shared/ipc";
 import { useNav } from "@/app/nav";

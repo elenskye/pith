@@ -1,4 +1,4 @@
-//! 截本机网页（2.0.0 第 8 期，`decisions/0055`、`0058`）：`page_screenshot`。源自 Peck 的 `harness/tools/page.rs`，照 Pith 改。
+//! 截本机网页：`page_screenshot`。源自 Peck 的 `harness/tools/page.rs`，照 Pith 改。
 //!
 //! 截 App 的窗口要屏幕录制权限、起无头 Chrome 会碰钥匙串：这里经 `osascript -l JavaScript`（不加依赖）开一个放在屏幕外的
 //! WKWebView 截图（`page.js`）。只开本机地址；页面里再连别处（外网、本机文件）都被 WebKit 的内容规则（[`RULES`]）挡掉，

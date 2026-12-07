@@ -1,4 +1,4 @@
-//! 导出带标注的 PDF（1.2.0 第 4 期，`decisions/0042`）：库里的标注换成 engine-pdf 的 `Plan.add`，
+//! 导出带标注的 PDF：库里的标注换成 engine-pdf 的 `Plan.add`，
 //! 交给引擎的 `edit::apply` 另存一份。PDF 原文件永远不动；来自 PDF 文件本身的标注（`is_external`）本来就在文件里，不重复加。
 //!
 //! 位置都是 Zotero 的格式（PDF 坐标）：文字标注一行一个框 → 一行一个四边形；便签、文本框、形状是一个框；手绘是几笔。

@@ -1,6 +1,6 @@
 // citeproc-js 封装：给定样式、语言文件、文献与按文档顺序排好的引文，
 // 一次性重建整篇文档的引文文字与参考文献表（消歧、编号都依赖全文上下文）。
-// 只排版、不做业务判断：哪些引文要排、缺数据怎么办、写回 Word 都在 Rust（decisions/0007）。
+// 只排版、不做业务判断：哪些引文要排、缺数据怎么办、写回 Word 都在 Rust。
 
 import CSL, { type CslCitation, type CslEngine } from "citeproc";
 import { htmlToRuns } from "./runs.ts";

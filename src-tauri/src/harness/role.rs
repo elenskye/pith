@@ -1,4 +1,4 @@
-//! 角色（`decisions/0030`「角色」）：循环拼系统提示（`prompt`）、请来别的角色（`crew`）要的那几样。存取在 `chat::store`。
+//! 角色：循环拼系统提示（`prompt`）、请来别的角色（`crew`）要的那几样。存取在 `chat::store`。
 
 use serde::{Deserialize, Serialize};
 

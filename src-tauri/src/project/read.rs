@@ -1,4 +1,4 @@
-//! 项目里的只读工具（2.0.0 第 3 期，`decisions/0055`）：`list_directory`、`read_file`、`find_files`、`search_text`。
+//! 项目里的只读工具：`list_directory`、`read_file`、`find_files`、`search_text`。
 //! 源自 Peck 的 `harness/tools/fs.rs`（读的那一半）和 `search.rs`，照 Pith 改写：没有落盘、没有图，范围是项目的文件夹。
 //!
 //! - 路径：主文件夹里的写相对路径，挂的文件夹写完整路径；一律先走到真身（`canonicalize`），不在项目的文件夹里的不认——

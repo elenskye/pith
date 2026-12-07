@@ -89,7 +89,7 @@ pub fn items_create(state: State<AppState>, item_type: String, collection_id: Op
 
 #[tauri::command(async)]
 pub fn items_update(app: crate::AppHandle, state: State<AppState>, id: i64, patch: edit::ItemPatch) -> Result<(), String> {
-    // 站主在界面上改的：字段记 user（入库、补全不再换掉，`decisions/0070`）
+    // 站主在界面上改的：字段记 user（入库、补全不再换掉）
     undoable(&state, "改条目", |c| Ok(((), edit::item_update_by(c, id, &patch, &edit::By::user())?)))?;
     // 填了 / 改了 DOI、ISBN（或 extra 里的「DOI: …」）：打开了自动补全就去查（标识没变的不会重复查）
     let touched = patch.fields.iter().any(|(k, v)| ["DOI", "ISBN", "extra"].contains(&k.as_str()) && !v.trim().is_empty());

@@ -1,4 +1,4 @@
-//! 对话的 Agent 循环（1.1.0 第 2 期，`decisions/0035`、`0037`）：一个 Rust 写的循环，模型自己决定查什么、算什么、问不问、交不交付。
+//! 对话的 Agent 循环：一个 Rust 写的循环，模型自己决定查什么、算什么、问不问、交不交付。
 //!
 //! 一轮：调模型（流式）→ 跑工具（只读的并行跑）→ 结果接回去 → 下一轮。停：
 //! - 没有工具调用（写完了）；
@@ -146,7 +146,7 @@ pub enum Ending {
     Error,
 }
 
-/// 循环的上限（1.3.2 放开，`decisions/0048`）。每次请求的输出上限不在这里：照模型的最大输出（`catalog::stream_max_output`）
+/// 循环的上限（1.3.2 放开）。每次请求的输出上限不在这里：照模型的最大输出（`catalog::stream_max_output`）
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// 最多几轮（到了再给一轮不许调工具的，让模型收尾）；设置 › 用量与费用里能改（`ROUNDS_MIN..=ROUNDS_MAX`）
@@ -335,7 +335,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             cache_key: ctx.conversation.map(str::to_string),
             json_schema: None,
         };
-        // 输出上限照这个模型官方的最大（思考算在里面）；输入长时让出位置，不超过上下文。上下文不截断（`decisions/0048`）
+        // 输出上限照这个模型官方的最大（思考算在里面）；输入长时让出位置，不超过上下文。上下文不截断
         req.max_output_tokens = crate::gateway::catalog::stream_max_output(ctx.model.spec(), req.input_estimate());
         let mut streamed = false;
         let sent = meter::send(

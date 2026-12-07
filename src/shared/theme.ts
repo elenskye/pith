@@ -2,9 +2,9 @@
 // 设置 › 外观、⌘K、对话里都能换；记在这台电脑上（localStorage），跟随系统时听系统的明暗变化。
 //
 // 换的时候整页像水面一样晃、新的颜色从点的地方像墨一样洇开（palette-lake）：
-// - App 里走 app/water.ts：原生截一张旧样子，WebGL 在 GPU 上逐像素扭（1.0.4，`decisions/0033`）；
+// - App 里走 app/water.ts：原生截一张旧样子，WebGL 在 GPU 上逐像素扭；
 // - 拍不到时（浏览器里预览）用 View Transitions 的洇开，不晃：浏览器先拍下旧的样子，样式只重算一次，洇开是遮罩。
-// 1.0.2 让十四个颜色变量各自过渡、加整页的 SVG 滤镜，WebKit 里每帧几十到一百多毫秒（`decisions/0032`）。
+// 1.0.2 让十四个颜色变量各自过渡、加整页的 SVG 滤镜，WebKit 里每帧几十到一百多毫秒。
 // 减弱动态效果时直接换。
 import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";

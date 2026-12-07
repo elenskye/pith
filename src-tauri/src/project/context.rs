@@ -1,4 +1,4 @@
-//! 项目层的提示（源自 Peck 的 `harness/context.rs`，照 Pith 的分层改写，`decisions/0055`「系统提示怎么分层」）。
+//! 项目层的提示（源自 Peck 的 `harness/context.rs`，照 Pith 的分层改写）。
 //!
 //! - 系统提示的第三块（App 规矩 + 插件、角色之后，也打缓存断点）：项目名、类型、文件夹、项目根的 `CLAUDE.md`
 //!   （没有读 `AGENTS.md`；最多 32 KB，超了截断并写明）。同一个项目的对话一样。

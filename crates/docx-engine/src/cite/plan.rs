@@ -63,7 +63,7 @@ pub trait Render {
     fn render(&self, req: &RenderRequest) -> Result<Rendered, String>;
 }
 
-/// 刷新时发现的问题。中文给 App，英文给 Word（`decisions/0006`）。
+/// 刷新时发现的问题。中文给 App，英文给 Word。
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Issue {

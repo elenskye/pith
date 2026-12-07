@@ -5,7 +5,7 @@ fn main() {
     tauri_build::build()
 }
 
-/// 初始化项目的模板（2.0.0 第 2 期，`decisions/0055`）：`defaults/init/<类型>/` 下的文件全部编进 App。
+/// 初始化项目的模板：`defaults/init/<类型>/` 下的文件全部编进 App。
 /// 加一种类型 = 加一个文件夹，不改 Rust（`project::init` 照这里列出的文件认类型）。
 fn embed_init_templates() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("defaults/init");

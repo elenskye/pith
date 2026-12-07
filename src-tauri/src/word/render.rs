@@ -1,4 +1,4 @@
-//! 引文排版在 WebView 里（citeproc-js，`decisions/0007`）：Rust 发事件请求，前端排完调用 `cite_render_done` 交回。
+//! 引文排版在 WebView 里（citeproc-js）：Rust 发事件请求，前端排完调用 `cite_render_done` 交回。
 //! 前端挂好监听后调用 `cite_renderer_ready`；Pith 刚被 Word 在后台拉起时，先等它就绪。
 
 use std::collections::HashMap;

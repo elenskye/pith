@@ -1,4 +1,4 @@
-//! 文献库里的 PDF 都能搜（1.2.0 第 2 期，`decisions/0042`）：
+//! 文献库里的 PDF 都能搜：
 //!
 //! - **后台读**（`start`）：一条线程，一份一份、一页一页读文献库里的 PDF（文字页直接取，扫描页本机识别，不联网、不花钱），
 //!   读一页存一页（`pdf::store`）；能停（设置里「暂停」，记在设置里，重开 App 也是停着的），关了 App 再开从下一页接着读；
@@ -414,7 +414,7 @@ pub fn start(app: &crate::AppHandle, ix: Arc<Indexer>) {
                     continue;
                 };
                 match read_one(&*state, &state.paths, &ix, &todo) {
-                    // 读完了一份种进知识库的：切好了块，后台补向量。没种过的不起向量模型（`0038`：用到时才起，1.2.0 第 7 期修）
+                    // 读完了一份种进知识库的：切好了块，后台补向量。没种过的不起向量模型（用到时才起）
                     Ok(true) => {
                         if state.with_db(|c| crate::kb::pdf::planted(c, &todo.sha256)).unwrap_or(false) {
                             crate::kb::index::start(&app);

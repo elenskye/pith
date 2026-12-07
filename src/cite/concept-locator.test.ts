@@ -1,5 +1,5 @@
 /// <reference types="node" />
-// v0.4：卡片原文的引文定位在 GB/T 7714 和 APA 7 下怎么显示（decisions/0024「Word 引文」：C3 各排一遍定下来）。
+// v0.4：卡片原文的引文定位在 GB/T 7714 和 APA 7 下怎么显示。
 // 英文版有页码：locator 是「页码 (段落号)」、label page；中文版没有页码：locator 是段落号、label paragraph。
 import { test } from "node:test";
 import assert from "node:assert/strict";

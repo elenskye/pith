@@ -1,4 +1,4 @@
-//! Word 外把 .docx 里的 Zotero 引文换成 Pith 引文（`decisions/0017`）。调用方写新文件，原文件不动。
+//! Word 外把 .docx 里的 Zotero 引文换成 Pith 引文。调用方写新文件，原文件不动。
 //!
 //! - 引文域（同一段里的 begin … end）→ 行内引文控件 `pith:cite:<新 ID>`；
 //! - 书目域（通常跨很多段）→ 块级书目控件 `pith:bibliography`；书目所在段落里域外面的内容（比如分页符）留在旁边的段落里；

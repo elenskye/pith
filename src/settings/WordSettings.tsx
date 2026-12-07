@@ -1,6 +1,6 @@
-// 设置 › Word：安装 / 卸载 Word 全局模板与桥接脚本，看本机服务和引文排版器的状态（decisions/0016）。
+// 设置 › Word：安装 / 卸载 Word 全局模板与桥接脚本，看本机服务和引文排版器的状态。
 // 1.2.0 第 6 期照 R1 重画：一行一项的状态（前面一个小圆点）、底下一个拍板的按钮。1.3.5 规则 0：说明不上界面
-// （Word 里五个按钮各做什么、macOS 不让写启动文件夹要点「打开」，见 decisions/0016 和用户验收清单）。
+// （Word 里五个按钮各做什么、macOS 不让写启动文件夹要点「打开」，见 `docs/decisions/word.md` 和用户验收清单）。
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { api, type WordInstallReport } from "@/shared/ipc";

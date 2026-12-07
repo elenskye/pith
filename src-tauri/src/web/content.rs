@@ -1,7 +1,7 @@
-//! 取正文：把下载到的原件变成纯文字（`decisions/0020`「下载」）。HTML、PDF、XLSX / XLS、CSV、DOCX、纯文本。
+//! 取正文：把下载到的原件变成纯文字。HTML、PDF、XLSX / XLS、CSV、DOCX、纯文本。
 //!
-//! - 网页交给 engine-web 的 `full` 模式（1.3.0，`decisions/0044`）：全部文字、跳过脚本样式表单和隐藏元素、表格一行一行，
-//!   和 Pith 以前自己走树的结果逐字一样（引擎的 `decisions/0003`）；编码（声明的、没声明的 GBK）也是引擎认的。
+//! - 网页交给 engine-web 的 `full` 模式：全部文字、跳过脚本样式表单和隐藏元素、表格一行一行，
+//!   和 Pith 以前自己走树的结果逐字一样（见 agent-engine 的 `engines/web/docs/decisions/0003-full-mode-walk.md`）；编码（声明的、没声明的 GBK）也是引擎认的。
 //! - 纯文本的编码交给 engine-txt（BOM、UTF-16、UTF-8、GBK、Big5……，认不出的照实说）。
 //!
 //! - 类型按内容判断，不信服务器说的 Content-Type 和网址的扩展名（它们只在内容看不出来时参考）。

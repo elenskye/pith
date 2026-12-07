@@ -19,6 +19,8 @@ type Props = {
   itemType: string;
   includeChildren: boolean;
   onShowSubcollections: () => void;
+  /** 现在画几列（窄了会藏类型、作者）：整行的格子照它跨，多跨一列表格会凭空多出一列 */
+  cols?: number;
   selection: Selection[];
   onSelection: (s: Selection[]) => void;
   onImport: () => void;
@@ -45,7 +47,7 @@ function toQueryScope(s: Scope, includeChildren: boolean): ListQuery["scope"] {
 
 /** 中间的列表。切换范围时排序、Shift 选的起点清空，表格回到顶上；不整个重建（页头下面的两栏也在这里，重建会让集合的枝桠再长一遍）。
  *  几万条也不卡：表格只画看得见的行（上下各多画一点），上下用两行空白撑出总高（window.ts）。 */
-export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubcollections, selection, onSelection, onImport, bars, status, intake, intakeCount = 0, reveal = null }: Props) {
+export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubcollections, selection, onSelection, onImport, bars, status, intake, intakeCount = 0, reveal = null, cols = 4 }: Props) {
   const ui = useUi();
   const mutate = useMutate();
   const { read, openItem, openAttachment } = useRead();
@@ -457,7 +459,7 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
             </thead>
             <tbody>
               {intake}
-              <Pad at="top" height={offsets[range.start]} />
+              <Pad at="top" height={offsets[range.start]} cols={cols} />
               {rows.slice(range.start, range.end).map((it, j) => {
                 const i = range.start + j;
                 const active = selected.has(keyOf(it));
@@ -466,7 +468,7 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
                   <Fragment key={keyOf(it)}>
                     {groupStart && (
                       <tr className="grp">
-                        <td colSpan={4}>
+                        <td colSpan={cols}>
                           第 {(it.group ?? 0) + 1} 组 · {it.groupReason}
                         </td>
                       </tr>
@@ -498,7 +500,7 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
                   </Fragment>
                 );
               })}
-              <Pad at="bottom" height={offsets[rows.length] - offsets[range.end]} />
+              <Pad at="bottom" height={offsets[rows.length] - offsets[range.end]} cols={cols} />
             </tbody>
           </table>
         )}
@@ -508,12 +510,12 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
 }
 
 /** 撑出没画的行的高：不画线、不随悬停变色（行的样式在 app.css 的 .lib-table tbody tr 上，这里用行内样式盖掉） */
-function Pad({ at, height }: { at: "top" | "bottom"; height: number }) {
+function Pad({ at, height, cols }: { at: "top" | "bottom"; height: number; cols: number }) {
   if (at === "bottom" && height <= 0) return null;
   const h = Math.max(0, height);
   return (
     <tr data-pad={at} aria-hidden="true" style={{ height: h, border: "none", background: "none" }}>
-      <td colSpan={4} style={{ height: h, padding: 0 }} />
+      <td colSpan={cols} style={{ height: h, padding: 0 }} />
     </tr>
   );
 }

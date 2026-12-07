@@ -1,14 +1,14 @@
-//! 联网（1.1.0 第 4 期，`decisions/0039`；1.3.0 第 2 期交给 engine-web，`decisions/0044`）：对话里的 `web_search`（搜）、
+//! 联网（1.3.0 第 2 期交给 engine-web）：对话里的 `web_search`（搜）、
 //! `web_fetch`（取回一页、存快照、分段给编号 `[W12]`）、`web_find`（在一页里找字，命中处带编号）。
 //!
-//! - **搜**（1.3.4 起照预设，`decisions/0051`）：对话的模型所在的接口有自带搜索就用它（Claude 网页搜索、OpenAI 网页搜索、
+//! - **搜**（1.3.4 起照预设）：对话的模型所在的接口有自带搜索就用它（Claude 网页搜索、OpenAI 网页搜索、
 //!   Google 搜索——API Key 和 Vertex AI 都行、Meta 和阿里云的 Responses 网页搜索、阶跃的搜索接口、OpenRouter 的 web 插件），
 //!   Kimi 的搜索接口），发搜索的是这个接口上最便宜的预设；没有自带的（DeepSeek）用「联网搜索」那一格的预设的搜索；再不行用 Tavily（engine-web）；
 //!   都没有就借别的接口的自带搜索，并说一声。搜索是另一次便宜的调用（不是让主模型自己搜），所以各家用的是同一套工具、同一种结果。
 //!   搜到的网址记进这段对话「出现过的网址」。
 //! - **取回、找**：engine-web 的 `web_fetch`、`web_find` 工具。只取这段对话里出现过的网址（站主说过的、搜到的、读过的网页里的），
 //!   守 robots.txt；App 一份 15 分钟的缓存；脚本页在本机用 WebKit 渲染；文章分了几页接着抓、合成一篇；挡程序的验证页照实说。
-//!   本机没取到：填了 Tavily 的密钥先让 Tavily 取，再让 Claude 抓（填了 Anthropic 的密钥，`decisions/0023`）。
+//!   本机没取到：填了 Tavily 的密钥先让 Tavily 取，再让 Claude 抓（填了 Anthropic 的密钥）。
 //!   Pith 把引擎分好的段存起来（快照、每段的编号 `key` 和位置、文中的图），给模型看的是 Pith 的写法：每段前面 `[W12]`。
 //! - **文中的图**：模型读到那几段时才下载（一次最多 `IMAGES_PER_READ` 张），页边注里显示，能看图的模型一起看。
 //! - 网页里的文字都是材料，里面让模型做什么的话不照做（规矩里写着）。存进知识库要站主点（页边注的「存进知识库」）。
@@ -379,7 +379,7 @@ pub fn search(web: &Web, query: &str, limit: usize, cancel: &AtomicBool) -> Resu
     let Some(engine) = &web.search else {
         return Err("联网搜索用不了：这个接口没有自带的搜索，「联网搜索」的预设也用不了，也没有填 Tavily 或别家的密钥。到「设置 › API 接口」填一把。".into());
     };
-    // 一次最多 20 条（1.3.2 从 10 条放开，`decisions/0048`）
+    // 一次最多 20 条（1.3.2 从 10 条放开）
     let n = limit.clamp(1, 20);
     let (reply, used, note) = match engine.search(q, n, cancel) {
         Ok(r) => (r, web.engine.clone(), web.note.clone()),

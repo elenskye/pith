@@ -31,7 +31,7 @@ serde_json = "1"
 rusqlite = { version = "0.41", features = ["bundled", "backup", "session"] }
 getrandom = "0.3"
 tauri-plugin-dialog = "2"
-# 等你回答 ASK 卡、一回做完时的系统通知（2.0.0 第 5 期，decisions/0047「通知」）
+# 等你回答 ASK 卡、一回做完时的系统通知
 tauri-plugin-notification = "^2.8.1"
 zotero-import = { path = "../crates/zotero-import" }
 docx-engine = { path = "../crates/docx-engine" }
@@ -47,13 +47,13 @@ grep-searcher = "^0.1.17"
 grep-regex = "^0.1.14"
 globset = "^0.4.21"
 ureq = { version = "3.5.1", default-features = false, features = ["native-tls", "gzip"] }
-# 引擎（2.0.0 起都在 agent-engine 一个仓库、一个 tag，decisions/0053）。模型用的工具不从这里来，走装好的 `engine` 命令
+# 引擎（2.0.0 起都在 agent-engine 一个仓库、一个 tag）。模型用的工具不从这里来，走装好的 `engine` 命令
 # （`engine-core` 的 runtime，src/engines.rs）；这里是程序自己调的：阅读器、入库、抓取。
 engine-core = { git = "https://github.com/elenskye/agent-engine", tag = "v1.1.1" }
-# PDF（1.2.0，decisions/0042）：engine-pdf。`pdfium` 补回取丢的连字（PDFium 静态链接，scripts/pdfium.sh），
+# PDF：engine-pdf。`pdfium` 补回取丢的连字（PDFium 静态链接，scripts/pdfium.sh），
 # `fake` 是开发版、模拟模式里的 Mathpix
 engine-pdf = { git = "https://github.com/elenskye/agent-engine", tag = "v1.1.1", features = ["pdfium", "fake"] }
-# 联网（1.3.0，decisions/0044）：共用的 engine-web（抓取、取正文、Tavily、渲染）；`render` 是脚本页的离屏 WebKit 渲染（只在 Mac 上）
+# 联网：共用的 engine-web（抓取、取正文、Tavily、渲染）；`render` 是脚本页的离屏 WebKit 渲染（只在 Mac 上）
 engine-web = { git = "https://github.com/elenskye/agent-engine", tag = "v1.1.1", features = ["render"] }
 # 文本（1.3.0）：共用的 engine-txt（txt、Markdown、RTF、字幕、EPUB 的编码、分段、切块）
 engine-txt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.1.1" }

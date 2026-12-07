@@ -1,4 +1,4 @@
-//! 补全（工具 `library_complete`，2.0.0 第 17 期，`decisions/0070` §4）：走第 14 期的权限和改库卡；站主改过的字段不提；
+//! 补全（工具 `library_complete`）：走第 14 期的权限和改库卡；站主改过的字段不提；
 //! 做了以后 `field_sources` 照来源记；模拟模型听到「补全」就调它。不联网（录好的合成响应）。
 
 use std::collections::{BTreeMap, HashMap};

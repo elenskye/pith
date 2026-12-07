@@ -1,4 +1,4 @@
-//! Agent 说明书（2.0.0 第 15 期，`decisions/0061` 第 15 期、`0060`「说明书」）：设置 ›「Agent」那一页的数据。
+//! Agent 说明书：设置 ›「Agent」那一页的数据。
 //!
 //! 都从真的清单取，不另抄一份：
 //! - 角色：`store::roles_list`（内置的 + 自建的），预设、提示词、能用的工具（主对话的工具箱照权限，`Toolbox::for_chat`）；
@@ -188,7 +188,7 @@ fn crew_kinds() -> [(Crewed, &'static str, &'static str, Slot); 5] {
 /// 一站：（id, 名字, [(种类, id)]）
 type Stop = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
 
-/// 研究的循环七站（`0060`「研究的循环」）：每站靠什么。tool 写 `TOOLS` 里的名字，crew 写 kind，role 写角色 uid，feature 是 App 的一块
+/// 研究的循环七站：每站靠什么。tool 写 `TOOLS` 里的名字，crew 写 kind，role 写角色 uid，feature 是 App 的一块
 /// （`kb` 知识库、`engine` 引擎的读工具）。「读」那一站另加装好的 `engine` 里读的工具（`*_read`）
 const LOOP: [Stop; 7] = [
     ("ask", "问", &[("tool", "ask_user")]),

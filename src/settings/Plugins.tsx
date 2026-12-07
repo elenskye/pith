@@ -1,4 +1,4 @@
-// 设置 › 插件（decisions/0047「插件库」）：两个页签「插件」「技能」，各一面卡片墙；点一张打开小窗。
+// 设置 › 插件：两个页签「插件」「技能」，各一面卡片墙；点一张打开小窗。
 // 插件的小窗：大图标、名字、/命令 → 流程图（有做法的才有）→ 带的技能（点了换到那张技能的小窗）→ 工具（只读 / 会写 / 花钱）
 // → 它自己的设置（调查：可信度名单）→ 开关（启用；带技能的多一个「自己用」，关了只在 /点名 时用）。
 // 技能的小窗：自带的看全文、复制一份；你的挑图标（点一下就存）、就地改、自己用、删；项目的就地改。「＋」新建在技能墙最后一张。
@@ -375,7 +375,20 @@ function NewSkillDialog({ onClose }: { onClose: () => void }) {
         <>
           <Mark path={`symbols/${icon || DEFAULT_SYMBOL}`} className="pl-big" />
           <div className="pl-title">
-            <input className="pith-field pl-name" value={name} autoFocus spellCheck={false} aria-label="名字" placeholder="名字" onChange={(e) => setName(tidySkillName(e.target.value))} />
+            {/* 名字就是 /命令：只收小写字母、数字、-；输入法拼字时先不动，拼完再收拾 */}
+            <label className="pl-name">
+              <i>/</i>
+              <input
+                className="pith-field"
+                value={name}
+                autoFocus
+                spellCheck={false}
+                aria-label="名字"
+                placeholder="name"
+                onChange={(e) => setName((e.nativeEvent as InputEvent).isComposing ? e.target.value : tidySkillName(e.target.value))}
+                onCompositionEnd={(e) => setName(tidySkillName(e.currentTarget.value))}
+              />
+            </label>
           </div>
         </>
       }
@@ -425,7 +438,7 @@ function SkillEditor({ body, onSave, ready = true, focus = true }: { body: strin
   );
 }
 
-// ---------- 「调查」的可信度名单（2.0.0 第 16 期，decisions/0069）：一类来源一行，三颗点选档（高 中 低），点一下就存；
+// ---------- 「调查」的可信度名单：一类来源一行，三颗点选档（高 中 低），点一下就存；
 // 改过的那行后面一个小钮改回默认。名单存在设置 research.settings 的 trust，source_rank、报告的来源照它排 ----------
 
 function TrustList() {

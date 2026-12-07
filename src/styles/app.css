@@ -11,6 +11,10 @@
   --gutter: clamp(28px, 7vw, 120px);
 }
 
+/* 滚动条一律细、浅（系统设成「始终显示」时默认是又粗又黑的一条）；要藏的地方各自写 none */
+html { scrollbar-color: color-mix(in srgb, var(--color-text-4) 45%, transparent) transparent; }
+* { scrollbar-width: thin; }
+
 /* ---------- 外框 ---------- */
 .app { position: relative; display: flex; flex-direction: column; height: 100%; background: var(--color-page); color: var(--color-text); font-family: var(--font-sans); }
 .screen { position: relative; flex: 1; min-height: 0; overflow: clip; }
@@ -106,6 +110,8 @@
 /* 1.3.0 第 6 期：窄窗口里正文让出页边注那一栏，输入框跟正文一样宽；背后一层纸色渐隐 */
 .thread:not(.is-wide) + .composer-wrap { width: max(420px, min(var(--width-content), calc(100% - var(--art-left) - var(--width-sidenote) - 32px - var(--gutter)))); }
 .thread-screen .composer-wrap::before { content: ""; position: absolute; z-index: -1; inset: -28px -16px -22px; background: linear-gradient(transparent, var(--color-page) 34px); pointer-events: none; }
+/* 铺满宽的页（概念研究、排版的表格）：底衬也铺满，不让表格行从输入框两边露出来 */
+.thread.is-wide + .composer-wrap::before { left: -100vw; right: -100vw; }
 .pith-composer { position: relative; height: auto; min-height: 56px; padding: 8px 10px 8px 18px; transition: box-shadow .2s; }
 .pith-composer:focus-within { box-shadow: var(--shadow-lg); }
 .pith-composer-field { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
@@ -198,6 +204,13 @@ p.mock-tag { margin-bottom: 20px; }
 .side-note .loc { display: block; margin-top: 2px; font-size: var(--text-small); color: var(--color-text-4); }
 /* 原文长的在页边注里自己滚；对照译文跟在下面，小一号 */
 .side-note > q { max-height: 15.5em; overflow-y: auto; scrollbar-width: thin; white-space: pre-line; }
+.ref-keep { white-space: nowrap; }
+/* 引的是表格的一块：画成小表格，放不下横着、竖着滚 */
+.side-note-table { display: block; max-height: 15.5em; margin-top: 8px; overflow: auto; }
+.side-note-table table { width: max-content; min-width: 100%; font-size: var(--text-small); line-height: 1.5; }
+.side-note-table th { position: sticky; top: 0; padding: 4px 8px; background: var(--color-page); }
+.side-note-table td { min-width: 0; padding: 4px 8px; white-space: nowrap; }
+.side-note-table td.num { color: var(--color-text-3); }
 .side-note-zh { display: block; margin-top: 10px; }
 /* 网页这一段后面的图（1.3.0）：页边注的宽度里，最高 220，说明照页边注的小字 */
 .side-note-figs { display: grid; gap: 10px; margin-top: 10px; }
@@ -401,6 +414,9 @@ p.mock-tag { margin-bottom: 20px; }
 .kb-read-p .kb-read-loc + p { margin-top: 6px; }
 /* 2.0.3：表格的块（照回答里的表格，行号一列淡一点） */
 .kb-read-table { margin-top: 6px; }
+/* 表格的块：列照内容宽（太长的在 24em 折行），放不下横着滚，不把「呼和浩特」挤成两行 */
+.kb-read-table table { width: max-content; min-width: 100%; }
+.kb-read-table td { max-width: 24em; }
 .kb-read-table td.num { min-width: 0; color: var(--color-text-3); white-space: nowrap; }
 /* 1.2.0 第 3 期：PDF 的段落，页码点开在阅读器里亮出这一段 */
 .kb-read-open { cursor: pointer; text-align: left; transition: color .2s var(--out); }
@@ -511,8 +527,7 @@ p.mock-tag { margin-bottom: 20px; }
 .lib.is-tags .tagtree .br-lbl { opacity: 1; transform: none; transition: opacity .5s var(--out) var(--d), transform .6s var(--out) var(--d); }
 .tagtree-h { left: 86px; top: 22px; display: flex; align-items: baseline; gap: 8px; font: 400 var(--text-lead)/1 var(--font-serif); color: var(--color-text); }
 .tagtree-h span { font: 400 var(--text-small)/1 var(--font-sans); color: var(--color-text-4); }
-.tagtree-tools { left: 88px; top: 60px; display: flex; align-items: center; gap: 12px; width: 176px; }
-.tagtree-find { height: 28px; font-size: var(--text-small); }
+.tagtree-h .pith-link { margin-left: 6px; font: 400 var(--text-small)/1 var(--font-sans); }
 .tagtree-g { left: 88px; }
 .tagtree-it { left: 100px; display: flex; align-items: baseline; gap: 7px; max-width: 172px; font: 400 var(--text-item)/22px var(--font-serif); color: var(--color-text-3); text-align: left; transition: color .2s; --dot-x: -10px; --dot-y: 11px; }
 .tagtree-it b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
@@ -778,7 +793,7 @@ textarea.pith-field.is-mono { min-height: 0; font: 400 var(--text-small)/1.65 va
 .pd-inline-select { padding-top: .14em; }
 
 
-/* ---------- 输入框下面：模型、用量圈（1.1.0，decisions/0036） ---------- */
+/* ---------- 输入框下面：模型、用量圈 ---------- */
 .use-line { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 28px; margin-top: 6px; padding: 0 4px; font-size: var(--text-small); color: var(--color-text-4); }
 .use-spend { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 10px; border-radius: var(--radius-pill); color: var(--color-text-4); transition: background .2s, color .2s; }
 .use-spend:hover, .use-spend.is-open { background: var(--color-tint); color: var(--color-text-2); }
@@ -891,7 +906,7 @@ textarea.pith-field.is-mono { min-height: 0; font: 400 var(--text-small)/1.65 va
   .mdl-def { grid-template-columns: 120px minmax(0, 1fr); }
 }
 
-/* ---------- 设置 › 模型预设（1.3.4，decisions/0051）：模型、预设一行一个，「改」在原地展开；用在哪一格一个选框 ---------- */
+/* ---------- 设置 › 模型预设：模型、预设一行一个，「改」在原地展开；用在哪一格一个选框 ---------- */
 .mdl.prs { max-width: 980px; }
 .prs-list { display: grid; }
 .prs-rate { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; padding: 0 0 12px; font-size: var(--text-ui); color: var(--color-text-3); }

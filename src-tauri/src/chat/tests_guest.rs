@@ -1,4 +1,4 @@
-//! 2.0.0 第 12 期：Picky、请别的角色说一条（`decisions/0061` 第 12 期的测试清单）。
+//! Picky、请别的角色说一条。
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};

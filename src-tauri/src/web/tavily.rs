@@ -1,6 +1,6 @@
-//! Tavily 搜索（v0.3 `decisions/0020`）：对话的接口没有自带搜索（DeepSeek）、又没有能用的「联网搜索」预设时用它（`web::choose`）。
+//! Tavily 搜索：对话的接口没有自带搜索（DeepSeek）、又没有能用的「联网搜索」预设时用它（`web::choose`）。
 //!
-//! 1.3.0 起交给 engine-web 的 `web_search` 工具（`decisions/0044`）：报价、点数、出错、重试、花钱的规矩（一次超过 $0.5、
+//! 1.3.0 起交给 engine-web 的 `web_search` 工具：报价、点数、出错、重试、花钱的规矩（一次超过 $0.5、
 //! 24 小时合计超过 $5 才问）和记账都在引擎；真花了钱记进共用账本 `engine-web/tavily-ledger.jsonl`（App 名「Pith」），
 //! Pith 的用量圈、月上限把那几行算进来（`agent::usage::Ledger`），自己不另记。发之前照旧按月上限查一次。
 

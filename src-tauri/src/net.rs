@@ -1,4 +1,4 @@
-//! 联网的底子（1.3.0，`decisions/0044`）：engine-web 的接线。
+//! 联网的底子：engine-web 的接线。
 //!
 //! 抓取的规矩（只认 http(s)、不抓本机和内网、自己跟跳转、每一跳都查、大小和超时的上限、同一站点的间隔）都在引擎里；
 //! Pith 只交设置：User-Agent 只有「Pith/版本」、同一站点隔 1.5 s（整个 App 一份）、模拟模式的合成网页（示例市）。
@@ -13,7 +13,7 @@ use engine_web::engine_core::spend::Ledger;
 use engine_web::transport::{Request, Response};
 use engine_web::{Error, FetchOptions, HostPacer, PageCache, Transport};
 
-/// 同一个站点两次请求之间至少隔多久（`decisions/0020`）
+/// 同一个站点两次请求之间至少隔多久
 pub const HOST_GAP: Duration = Duration::from_millis(1500);
 
 /// 整个 App 一份：概念研究、对话的抓取都排在一起

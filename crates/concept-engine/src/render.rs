@@ -1,4 +1,4 @@
-//! 渲染（`decisions/0024`「导出」）：
+//! 渲染：
 //! - `document`：一次研究排成与格式无关的 `research_engine::render::Doc`；Markdown 用 v0.3 的 `markdown`，Word 在 App 一侧交给
 //!   `report::docx`（同一份 Doc，内容一致）；
 //! - `html`：单文件 HTML（样式和脚本内联，不引外部资源）：卡片按种类筛、点关系图的节点跳到卡片、点锚点跳到原文段落并高亮引文。

@@ -28,7 +28,9 @@
 .pl-title { display: grid; gap: 2px; flex: 1; min-width: 0; }
 .pl-title h2 { font: 600 var(--text-lead)/1.2 var(--font-serif); color: var(--color-text); }
 .pl-title code { font: 400 var(--text-ui)/1.4 var(--font-mono); color: var(--color-text-4); }
-.pl-title .pl-name { width: 100%; font: 600 var(--text-item)/1.4 var(--font-mono); }
+.pl-name { display: flex; align-items: center; gap: var(--space-2); font: 600 var(--text-item)/1.4 var(--font-mono); }
+.pl-name i { font-style: normal; color: var(--color-text-4); }
+.pl-name input { flex: 1; min-width: 0; font: inherit; }
 .pl-dialog > * + * { margin-top: var(--space-5); }
 .pl-dialog > .pl-head + * { margin-top: 0; }
 
@@ -48,6 +50,8 @@
 .tl-fx.is-paid { color: var(--color-second); background: color-mix(in srgb, var(--color-second) 10%, transparent); }
 
 /* 开关：一排，旁边几个字 */
+/* 吸在小窗底下：内容长了也不用滚到底才找得到（吸附线不算小窗的内边距，所以往下让 20px） */
+.pl-dialog > .pl-switches { position: sticky; bottom: -20px; z-index: 1; margin-bottom: -20px; padding-bottom: 20px; background: var(--color-raised); }
 .pl-switches { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); padding-top: var(--space-4); border-top: 1px solid var(--color-line); }
 .pl-switches label { display: inline-flex; align-items: center; gap: var(--space-2); font: 400 var(--text-ui)/1 var(--font-sans); color: var(--color-text-2); cursor: pointer; }
 .pl-switches label.is-dim { color: var(--color-text-4); cursor: default; }

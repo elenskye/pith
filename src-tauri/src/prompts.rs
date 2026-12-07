@@ -1,4 +1,4 @@
-//! 提示词库（2.0.0 第 8 期，`decisions/0055`、`0058`；migration 0024）：从空的开始，不导入 Peck 的。
+//! 提示词库（migration 0024）：从空的开始，不导入 Peck 的。
 //! 输入框里写好的一段存成提示词；`/` 单子里、⌘K 里选了填进输入框；改名、改、删在 ⌘K 的条目上做。
 
 use rusqlite::{Connection, OptionalExtension, params};

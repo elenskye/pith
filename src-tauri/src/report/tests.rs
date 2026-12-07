@@ -1,4 +1,4 @@
-//! 报告的核对、版本、知识库、导出、可信度名单（`decisions/0069`「测试」）。一回里走一遍的在 `chat/tests_report.rs`。
+//! 报告的核对、版本、知识库、导出、可信度名单。一回里走一遍的在 `chat/tests_report.rs`。
 
 use rusqlite::Connection;
 use serde_json::{Value, json};

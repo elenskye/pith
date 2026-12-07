@@ -1,4 +1,4 @@
-//! 预览窗（2.0.0 第 8 期，`decisions/0055`、`0058`）：交付卡里的本机网址点开，是 Pith 里的一个窗口（`?window=preview`），
+//! 预览窗：交付卡里的本机网址点开，是 Pith 里的一个窗口（`?window=preview`），
 //! 顶上一条（地址、「在浏览器里打开」），下面一个 iframe 开那个地址。只开本机地址（`project::page::local_url`）。
 //!
 //! 这个窗口的 WKWebView 装上 WebKit 的内容规则（`project::page::RULES`，另外放开 Pith 自己的页面）：iframe 里的页面连外网、

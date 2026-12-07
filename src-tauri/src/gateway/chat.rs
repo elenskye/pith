@@ -1,5 +1,5 @@
 //! Chat Completions（流式 SSE）：DeepSeek、阿里云百炼、阶跃星辰、Kimi、OpenRouter 五家共用，照 Peck 的 `convert/chat.rs` 改的。
-//! 1.3.4 以前只有 DeepSeek（`deepseek.rs`），四家的写法差在几处（`decisions/0051`，2026-12-01 对着各家文档核的）：
+//! 1.3.4 以前只有 DeepSeek（`deepseek.rs`），四家的写法差在几处（2026-12-01 对着各家文档核的）：
 //!
 //! | | DeepSeek | 阿里云（北京） | 阶跃（中国站） | OpenRouter |
 //! | --- | --- | --- | --- | --- |

@@ -1,4 +1,4 @@
-//! 一次概念研究的数据（`decisions/0024`「一次概念研究」「内容的分类与核对」）。整份可以存成 JSON。
+//! 一次概念研究的数据。整份可以存成 JSON。
 
 use research_engine::fold::Span;
 use research_engine::model::ModelRef;

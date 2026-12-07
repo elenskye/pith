@@ -1,4 +1,4 @@
-//! 工具结果里的图（1.2.0 第 3 期，`decisions/0042`）：PDF 的页图给能看图的模型（Claude、GPT、Gemini；DeepSeek 不给）。
+//! 工具结果里的图：PDF 的页图给能看图的模型（Claude、GPT、Gemini；DeepSeek 不给）。
 //!
 //! - 图存成文件（`数据目录/chat-images/<sha256>.<扩展名>`，同一张只存一份），对话里存的只是 SHA-256 和类型，
 //!   数据库不放图。下一回拼对话时按 SHA-256 读回来（`hydrate`）；文件没了就换成一句说明。

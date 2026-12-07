@@ -1,4 +1,4 @@
-//! 引文样式：内置的（清单只写一份：`src/cite/styles.json`，CSL 文件打包进前端）+ 用户导入的 .csl（`数据目录/styles/`，`decisions/0017`）。
+//! 引文样式：内置的（清单只写一份：`src/cite/styles.json`，CSL 文件打包进前端）+ 用户导入的 .csl（`数据目录/styles/`）。
 //! 导入的样式 ID 就是 CSL 文件里的 `<id>`（URI），与 Zotero 文档设置里记的一致；内置样式用短 ID（`apa`）。
 
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use docx_engine::cite::csl_style::{self, StyleMeta};
 use serde::{Deserialize, Serialize};
 
-/// 新文档的默认样式：学校要求的 GB/T 7714-2015 顺序编码制（`decisions/0015`）
+/// 新文档的默认样式：学校要求的 GB/T 7714-2015 顺序编码制
 pub const DEFAULT: &str = "gbt7714-2015-numeric";
 /// 数据目录下放导入样式的文件夹
 pub const DIR: &str = "styles";

@@ -1,4 +1,4 @@
-//! Zotero 写进 Word 的引文：识别、解析、换成 Pith 引文数据（`decisions/0017`）。纯函数，不碰 Word。
+//! Zotero 写进 Word 的引文：识别、解析、换成 Pith 引文数据。纯函数，不碰 Word。
 //!
 //! - 引文域代码：` ADDIN ZOTERO_ITEM CSL_CITATION {json}`（Zotero 5 起）；更早的 ` ADDIN ZOTERO_ITEM {json}` 也认。
 //! - 书目域代码：` ADDIN ZOTERO_BIBL {json} CSL_BIBLIOGRAPHY`。

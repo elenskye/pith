@@ -21,12 +21,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::epub::{self, Block};
 
-/// 解析器版本：规则变了就改，存下的文本记着它（`decisions/0024`「存进主库」）
+/// 解析器版本：规则变了就改，存下的文本记着它
 pub const PARSER_VERSION: &str = "concept-text-3";
 
 /// 离上一个页码标记超过这么多字（中日韩一个字算 3 个），接着往下带的页码就不可信了，当作没有页码。
 /// 1.1.0 真实验收时发现：Penguin 版第一卷（第一至三篇）有页码，第二卷（第四、五篇）的 EPUB 里一个页码标记都没有，
-/// 以前一直把第一卷最后的「570」往下带，两篇书都成了第 570 页（`decisions/0040`）
+/// 以前一直把第一卷最后的「570」往下带，两篇书都成了第 570 页
 pub const STALE_PAGE: usize = 5_000;
 
 fn page_weight(text: &str) -> usize {
@@ -1096,7 +1096,7 @@ mod tests {
         t.chapters().iter().map(|u| (u.key.clone(), t.body_of(u.index).count())).collect()
     }
 
-    /// 两本真实 EPUB 的目录是这两种样子（`decisions/0025` 记的归类问题）；文字是合成的
+    /// 两本真实 EPUB 的目录是这两种样子（真书目录的归类问题）；文字是合成的
     #[test]
     fn omnibus_tables_of_contents() {
         // 平铺的目录（篇、章、注释的小目录都在同一层），书前有分册的书名页和编者的导读

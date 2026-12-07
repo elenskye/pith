@@ -2,9 +2,9 @@
 //! Pith 算好每处引文与书目应有的内容，宏照着写回 Word。业务规则（刷新计划、Zotero 对应）在 Rust，排版在 WebView。
 //!
 //! 请求：一段 JSON，`cmd` 为 ping / pick / refresh / styles / zotero / show。
-//! 回复：按行的制表符分隔文本（VBA 好解析）。第一行 `OK` 或 `ERR\t<原因>`。Word 里的文字一律英文（`decisions/0006`）。
+//! 回复：按行的制表符分隔文本（VBA 好解析）。第一行 `OK` 或 `ERR\t<原因>`。Word 里的文字一律英文。
 //!   P\t<文献 JSON>                      pick：选好的文献（[{id, locator?, label?, …}]）
-//!   Q\t<原文>                           pick：选的是概念研究卡片里的原文（`pithQuote`）时，宏在新引文前面插入这句（v0.4，`decisions/0024`）
+//!   Q\t<原文>                           pick：选的是概念研究卡片里的原文（`pithQuote`）时，宏在新引文前面插入这句
 //!   X                                   pick：取消了
 //!   D                                   pick：要删除正在编辑的这处引文
 //!   C\t<序号>\t<新tag或空>\t<文字>\t<格式>  refresh：每处引文

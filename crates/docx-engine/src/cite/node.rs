@@ -1,5 +1,5 @@
 //! 在 Node 里跑前端的引文排版器（`src/cite/engine.ts`，citeproc-js）：命令行与真实数据测试用，
-//! 不用开 App。App 里排版走 WebView（`decisions/0016`），两边是同一份代码。
+//! 不用开 App。App 里排版走 WebView，两边是同一份代码。
 //! 只认内置样式。要求本机有 Node 22.18+（直接跑 .ts）和仓库的 node_modules。
 
 use std::io::Write;

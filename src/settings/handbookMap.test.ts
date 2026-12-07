@@ -67,5 +67,6 @@ test("picking a node lights it and whatever it is linked to", () => {
 test("skill names are tidied as typed; the same name in two places is two cards", () => {
   const s = (name: string, origin: HandbookSkill["origin"], project?: string) => ({ name, origin, project });
   assert.equal(tidySkillName("Tidy notes_v2"), "tidy-notes-v2");
+  assert.equal(tidySkillName("验收 Brief!"), "brief");
   assert.notEqual(skillKey(s("x", "user")), skillKey(s("x", "project", "pj-a")));
 });

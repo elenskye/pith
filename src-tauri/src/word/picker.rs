@@ -1,4 +1,4 @@
-//! 置顶搜索窗（`decisions/0015`、`0017`）：Word 里点 Add/Edit Citation 时打开，用户选文献、填页码；
+//! 置顶搜索窗：Word 里点 Add/Edit Citation 时打开，用户选文献、填页码；
 //! Word 的请求一直等到选完或取消。窗口第一次用时才建，之后只是藏起来（关窗也只是藏起来、算取消）。
 //! 打开时经启动服务把 Pith 切到前台（后台 App 不能自己抢焦点），选完把 Word 切回前台（`open -b com.microsoft.Word`），
 //! 都不需要控制别的 App 的权限。

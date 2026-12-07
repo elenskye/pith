@@ -1,4 +1,4 @@
-//! 后台命令（2.0.0 第 8 期，`decisions/0055`、`0058`）：源自 Peck 的 `harness/background.rs`，照 Pith 改成同步、一条命令一个线程。
+//! 后台命令：源自 Peck 的 `harness/background.rs`，照 Pith 改成同步、一条命令一个线程。
 //!
 //! - **模型起的**（`bash_background` 的 `start`）：起了就回来，模型接着干活，回头 `read` 新输出、`stop`；这一回结束一起停。
 //!   同一段对话同时最多 [`PER_ROUND`] 个。

@@ -1,4 +1,4 @@
-// 换配色的招牌时刻（palette-lake 1.2，`decisions/0033`）：整页像水面一样扭，新颜色从点的地方像墨一样洇开。
+// 换配色的招牌时刻（`docs/decisions/visual.md`）：整页像水面一样扭，新颜色从点的地方像墨一样洇开。
 // WebKit 的 SVG 滤镜在 CPU 上算（整页每帧约 100 毫秒），所以这里换个做法：
 //   1. 让 App 拍一张网页当前的样子（Rust 的 app_snapshot，WKWebView 的 takeSnapshot，原始像素）；
 //   2. 盖一张 WebGL 画布在最上面，先原样画出旧样子；底下换配色（样式只重算一次，被画布挡着）；

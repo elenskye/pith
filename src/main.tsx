@@ -22,7 +22,7 @@ const preview = params.get("window") === "preview" ? (params.get("u") ?? "") : n
 if (import.meta.env.DEV && params.has("mock")) {
   await (await import("./dev/mockIpc")).installMockIpc();
 } else if (!isPicker && preview === null) {
-  // Word 引文的排版器（citeproc-js）：Rust 经事件请求、这里排好交回（decisions/0016）。只在主窗口
+  // Word 引文的排版器（citeproc-js）：Rust 经事件请求、这里排好交回。只在主窗口
   startRenderer().catch((e) => console.error("引文排版器没有启动", e));
 }
 

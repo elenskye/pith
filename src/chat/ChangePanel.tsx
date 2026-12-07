@@ -1,7 +1,7 @@
-// 改库卡（ASK 卡的一种，kind = change，2.0.0 第 14 期，decisions/0061「工具权限」）：权限是「先问」的写工具，后端先试写过了才出这张卡。
+// 改库卡（ASK 卡的一种，kind = change）：权限是「先问」的写工具，后端先试写过了才出这张卡。
 // 一项一行：勾（默认全勾）、改的是谁、改哪、前后对比（原来的删除线、改成的加粗；加的只有加粗、删的只有删除线），不写说明。
 // 一个按钮：勾了几项是「确认」，全不勾变成「不要」（库不变）；三项以上头上多一个总勾。
-// 改的是站主的库：照花钱卡、高危卡只认鼠标（数字、回车、空格都不管，勾和按钮不进 Tab 的顺序，decisions/0062）。确认后卡收起、输入框回来。
+// 改的是站主的库：照花钱卡、高危卡只认鼠标（数字、回车、空格都不管，勾和按钮不进 Tab 的顺序，`docs/decisions/agent.md`）。确认后卡收起、输入框回来。
 import { useEffect, useRef, useState } from "react";
 import type { AskCard, ChangeAnswer } from "@/shared/ipc";
 import { Agent } from "@/shared/marks";

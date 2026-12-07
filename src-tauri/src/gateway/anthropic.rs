@@ -1,8 +1,8 @@
 //! Anthropic Messages（流式 SSE），照 Peck 的 `convert/anthropic.rs` 改的。
 //!
 //! - 思考：`thinking: adaptive`、显示摘要；深浅用 `output_config.effort`（设置里每个模型定的）。Opus、Fable 关不掉；
-//!   Haiku 5.5 能关（`disabled`）、Sonnet 5.5 能关（`between_tools`），关的时候不带 effort（`decisions/0041`）。
-//! - 缓存断点（`decisions/0036`）：系统提示里标了 `cache` 的块、最后一条站主消息、它前一条站主消息，最多 4 个；
+//!   Haiku 5.5 能关（`disabled`）、Sonnet 5.5 能关（`between_tools`），关的时候不带 effort。
+//! - 缓存断点：系统提示里标了 `cache` 的块、最后一条站主消息、它前一条站主消息，最多 4 个；
 //!   顺序固定为 工具 → 系统 → 对话，对话只往后追加。
 //! - 工具开 `eager_input_streaming`（流式时参数边写边来）；参数读不成完整 JSON 的交给循环回一个出错的结果。
 //! - Opus 5.5、Sonnet 5.5 开服务端的拒答回退（`fallbacks: "default"` + beta 头）；回答里的 `fallback` 块和别的不认识的块

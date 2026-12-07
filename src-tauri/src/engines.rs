@@ -1,4 +1,4 @@
-//! 对话里模型用的引擎工具（2.0.0 第 1 期，`decisions/0053`）：不编译进 Pith，从装好的 `engine` 命令来
+//! 对话里模型用的引擎工具：不编译进 Pith，从装好的 `engine` 命令来
 //! （agent-engine，`engine-core` 的 runtime）。启动后第一次用到时读一次 `engine tools`，读成了这次启动就用它：重装 `engine` 以后
 //! 重开 Pith 就有新工具，Pith 不用改。没读成（没装、太旧、卡住）不记死，过 [`RETRY`] 再试，装好以后下一句话就有。
 //!
@@ -32,7 +32,7 @@ use crate::gateway::port_meter::Meter;
 
 /// 要的 `engine` 最低版本
 pub const MIN_VERSION: &str = "1.0.0";
-/// `pdf_read` 一次最多附几张页图（1.3.2 起 8 张，`decisions/0048`）
+/// `pdf_read` 一次最多附几张页图（1.3.2 起 8 张）
 pub const MAX_IMAGES: u64 = 8;
 /// 页图最长边（Claude 建议的上限）
 const MAX_SIDE: u64 = 1568;

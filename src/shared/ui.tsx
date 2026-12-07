@@ -1,5 +1,6 @@
 // 界面通用部件（不引入组件库）：弹窗（确认 / 输入 / 选集合）、右键菜单、提示条、就地编辑的文本、执行修改并刷新。
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, type Check, type CollectionNode } from "@/shared/ipc";
@@ -141,7 +142,8 @@ export function Modal({ title, children, onClose, width = "w-96" }: { title: str
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-  return (
+  // 挂到 body 上：从滑出的面板（带 transform，会把 fixed 圈在面板里）里打开时不被面板裁掉
+  return createPortal(
     <div className="pith-scrim" onMouseDown={onClose}>
       <div className={`pith-dialog ${width}`} role="dialog" aria-label={title} onMouseDown={(e) => e.stopPropagation()}>
         <header>
@@ -152,7 +154,8 @@ export function Modal({ title, children, onClose, width = "w-96" }: { title: str
         </header>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

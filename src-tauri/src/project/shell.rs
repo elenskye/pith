@@ -1,4 +1,4 @@
-//! `bash_run`（2.0.0 第 6 期，`decisions/0055`、`0056`）：项目里跑一条命令。源自 Peck 的 `harness/tools/bash.rs`，照 Pith 改写。
+//! `bash_run`：项目里跑一条命令。源自 Peck 的 `harness/tools/bash.rs`，照 Pith 改写。
 //!
 //! 一条命令先过 `risk`：改历史、推送、在沙箱外起进程的直接拒；删整个项目、删 `.git`、删快照不拍的文件、看不出删哪些的弹高危卡
 //! （允许 / 不要）。再进沙箱（`sandbox`）跑。被沙箱挡了（不是写 `.git`）弹卡问能不能出沙箱跑：

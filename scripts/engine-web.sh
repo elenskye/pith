@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# PDF 阅读器的 Web 套件（EditorViewer、AppMarks……）。2.0.0 起是 Pith 自己的一份（decisions/0053「阅读器套件 Pith、
-# Pomelo 各存各的，不留在引擎里」）：源码在 src/vendor/engine-pdf-web/source/（原 engine-pdf v1.0.3 的 web/），编译好的
+# PDF 阅读器的 Web 套件（EditorViewer、AppMarks……）。2.0.0 起是 Pith 自己的一份（阅读器套件 Pith、
+# Pomelo 各存各的，不留在引擎里）：源码在 src/vendor/engine-pdf-web/source/（原 engine-pdf v1.0.3 的 web/），编译好的
 # dist/ 和 package.json 在旁边，都进 Git，带 VERSION、SHA256SUMS。package.json 用 link: 指这里，pdfjs-dist 用 Pith 自己那份。
 #
 #   bash scripts/engine-web.sh           核对 dist 和源码没被单独改过（pnpm dev、build、check、app:* 先跑）

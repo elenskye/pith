@@ -1,4 +1,4 @@
-//! Pith 的概念研究引擎（v0.4，`decisions/0024`）。纯逻辑：不联网、不碰数据库、不依赖 Tauri 和 macOS。
+//! Pith 的概念研究引擎。纯逻辑：不联网、不碰数据库、不依赖 Tauri 和 macOS。
 //!
 //! - 文本层：`epub`（拼好的书：块、目录项；读 EPUB 交给 engine-txt，`epub_engine`，1.3.0）、`text`（单元、角色、段落号、页码、结构预览）、
 //!   `mathpix`（Mathpix 的 lines.json → 段落）、`align`（中英对齐）

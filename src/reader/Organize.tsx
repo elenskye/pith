@@ -1,4 +1,4 @@
-// 整理页面（1.2.0 第 5 期，decisions/0042）：engine-pdf 套件的 PageOrganizer（删页、转页、拖动排序、插入另一份 PDF）
+// 整理页面：engine-pdf 套件的 PageOrganizer（删页、转页、拖动排序、插入另一份 PDF）
 // 和 OutlineEditor（改目录）。改完「存成新附件」：同一条文献下多一份「…（整理过）」，原文件和它上面的标注不动，
 // 库里的标注跟着页复制过去（Rust 的 reader::copy）。
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";

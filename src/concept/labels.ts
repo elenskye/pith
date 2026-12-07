@@ -1,4 +1,4 @@
-// 概念研究页的中文名和小工具（v0.4，decisions/0024）。
+// 概念研究页的中文名和小工具。
 import type { ConceptCardKind, ConceptCategory, ConceptRelationKind, ConceptRole, ConceptRunStatus, ConceptSentence } from "@/shared/ipc";
 
 export const ROLE: Record<ConceptRole, string> = { body: "正文", heading: "标题", sidenote: "旁注", note: "注释", guide: "导读", matter: "前后附" };

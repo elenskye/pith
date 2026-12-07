@@ -367,3 +367,12 @@ fn bare_numbers_skip_code_and_glued_brackets() {
     assert_eq!(cite::bare("行内 `v[6]` 和 ``[7]`` 不算，没收的 `[8] 算"), [8]);
     assert_eq!(cite::bare("前 [9]\n```python\nx = [10]\n```\n后 [11]\n~~~\n[12]"), [9, 11]);
 }
+
+#[test]
+fn a_calc_number_in_the_reply_shows_the_formula() {
+    let mut body = serde_json::json!({ "paragraphs": ["相差的 8.1 个百分点 [C1] 不能直接比 [2]。", "没算过的 [C9] 留着"] });
+    let calcs = [(1u32, crate::report::Calc { expr: "21.3 - 13.2".into(), value: "8.1".into() })].into_iter().collect();
+    crate::chat::body::show_calcs(&mut body, &calcs);
+    assert_eq!(body["paragraphs"][0], "相差的 8.1 个百分点（21.3 - 13.2 = 8.1）不能直接比 [2]。");
+    assert_eq!(body["paragraphs"][1], "没算过的 [C9] 留着");
+}

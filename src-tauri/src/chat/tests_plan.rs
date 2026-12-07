@@ -1,4 +1,4 @@
-//! 2.0.0 第 11 期：任务清单、`@` 旧对话（`decisions/0061` 第 11 期的测试清单）。一回之内清旧工具结果的在 `harness::clear`。
+//! 任务清单、`@` 旧对话。一回之内清旧工具结果的在 `harness::clear`。
 
 use std::sync::{Arc, Mutex};
 

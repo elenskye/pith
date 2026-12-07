@@ -1,4 +1,4 @@
-// 系统通知（2.0.0 第 5 期，decisions/0047「通知」）：Pith 不在前台时，弹了 ASK 卡、一回做了一分钟以上做完，发一条；
+// 系统通知：Pith 不在前台时，弹了 ASK 卡、一回做了一分钟以上做完，发一条；
 // 回到 Pith 时打开那段对话。哪段对话在问、在答由外框一直看着（useChatNotices），不用那段对话正开着。浏览器预览（?mock）里不发。
 // 后台的活结束（第 13 期）的通知是 Rust 发的；前端听 pith:task-done 刷新，不在前台时记下那段，回来时打开（useTaskDone）。
 import { useEffect, useRef } from "react";

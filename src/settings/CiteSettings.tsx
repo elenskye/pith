@@ -1,6 +1,6 @@
-// 设置 › 引文样式（内置 + 导入 .csl）与 Zotero 文档转换（Word 外，写新文件）。decisions/0017
+// 设置 › 引文样式（内置 + 导入 .csl）与 Zotero 文档转换（Word 外，写新文件）。
 // 1.2.0 第 6 期照 R1 重画：样式是一列 .st-item（导入的悬停出「删除」）；转换先列出找到了什么，转完是一张 .st-done 小卡。
-// 1.3.5 规则 0：说明不上界面（默认样式、页码标法、转换怎么比对，见 decisions/0017）。
+// 1.3.5 规则 0：说明不上界面（默认样式、页码标法、转换怎么比对，见 `docs/decisions/word.md`）。
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type CiteStyle, type ZoteroConvertReport, type ZoteroDocPreview } from "@/shared/ipc";

@@ -1,4 +1,4 @@
-//! Word 集成的安装与卸载（`decisions/0015`、`0016`）：
+//! Word 集成的安装与卸载：
 //! - 全局模板 Pith.dotm（RibbonX「Pith」选项卡 + VBA）→ Word 启动文件夹，Word 每次启动自动加载
 //! - Pith.scpt（AppleScriptTask 调用的脚本）+ Pith-bridge.sh（连本机服务、没开就后台启动 Pith）
 //!   → `~/Library/Application Scripts/com.microsoft.Word/`
