@@ -1,5 +1,5 @@
 // 设置 › Agent 说明书（2.0.0 第 15 期）要的纯函数：图怎么摆（角色一排、七站一圈、子代理一排、站和它靠的角色或子代理之间的细线）、
-// 技能按来源分组。数据都是后端 agent_handbook 交回的，这里只照着摆。单测在 handbookMap.test.ts。
+// 技能卡的键。数据都是后端 agent_handbook 交回的，这里只照着摆。单测在 handbookMap.test.ts。
 import type { Handbook, HandbookSkill, LoopUse } from "@/shared/ipc";
 
 /** 图的坐标系（viewBox）：宽 720、高 440；HTML 的圆钮照百分比放在同一处 */
@@ -84,20 +84,6 @@ export function linked(edges: Edge[], key: NodeKey | null): Set<NodeKey> {
     if (e.to === key) out.add(e.from);
   }
   return out;
-}
-
-export type SkillGroup = { key: string; origin: HandbookSkill["origin"]; project?: string; skills: HandbookSkill[] };
-
-/** 技能卡片墙按来源分组：自带、你的、项目的（一个项目一组，照出现的先后）；空的组不出，「你的」总在（新建的「＋」在它最后） */
-export function groupSkills(skills: HandbookSkill[]): SkillGroup[] {
-  const groups: SkillGroup[] = [
-    { key: "builtin", origin: "builtin", skills: skills.filter((s) => s.origin === "builtin") },
-    { key: "user", origin: "user", skills: skills.filter((s) => s.origin === "user") },
-  ];
-  const projects: string[] = [];
-  for (const s of skills) if (s.origin === "project" && !projects.includes(s.project ?? "")) projects.push(s.project ?? "");
-  for (const p of projects) groups.push({ key: `project:${p}`, origin: "project", project: p || undefined, skills: skills.filter((s) => s.origin === "project" && (s.project ?? "") === p) });
-  return groups.filter((g) => g.skills.length > 0 || g.origin === "user");
 }
 
 /** 新建技能时名字边打边整理（和后端一样：小写，空格、`_` 换成 `-`；别的照后端校验） */

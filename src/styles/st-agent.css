@@ -1,4 +1,4 @@
-/* 设置 › Agent 说明书（2.0.0 第 15 期）：图 + 卡、技能卡片墙。颜色只从变量取 */
+/* 设置 › Agent 说明书（2.0.0 第 15 期）：图 + 卡（插件、技能的卡片墙在 st-plugins.css）。颜色只从变量取 */
 
 .set-main > .inner.is-wide { max-width: 1120px; }
 
@@ -73,48 +73,11 @@ button.hb-text.is-edit:hover { background: var(--color-tint); }
 .hb-use.is-go::after { content: "→"; margin-left: auto; color: var(--color-text-4); font-family: var(--font-sans); font-size: var(--text-ui); transition: transform .2s var(--out); }
 .hb-use.is-go:hover::after { transform: translateX(2px); color: var(--color-coral); }
 
-/* 技能卡片墙 */
-.hb-wall-g .perm-g { margin-top: 18px; }
-.hb-skills { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); grid-auto-flow: row dense; gap: 12px; }
-.hb-skill { min-width: 0; border-radius: var(--radius-m); background: var(--color-surface); box-shadow: 0 0 0 1px var(--color-line); transition: box-shadow .25s var(--out), transform .25s var(--out); }
-.hb-skill:not(.is-open):hover { transform: translateY(-2px); box-shadow: 0 0 0 1px var(--color-line-2), var(--shadow-sm); }
-.hb-skill.is-open { grid-column: 1 / -1; padding-bottom: 16px; box-shadow: 0 0 0 1px var(--color-line-2), var(--shadow-sm); animation: hb-in .3s var(--out); }
-.hb-skill-head { display: grid; gap: 4px; width: 100%; padding: 12px 14px; text-align: left; cursor: pointer; }
-.hb-skill-head b { display: inline-flex; align-items: center; gap: 6px; font: 600 var(--text-ui)/1.4 var(--font-mono); color: var(--color-text); }
-.hb-skill-head span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font: 400 14px/1.5 var(--font-serif); color: var(--color-text-3); }
-.hb-lock { color: var(--color-text-4); }
-.hb-skill .hb-editing, .hb-skill .hb-body, .hb-skill .hb-copy { margin: 0 14px; }
-.hb-skill .hb-editing textarea { width: 100%; min-height: 260px; }
-.hb-skill .hb-editing { justify-items: start; }
+/* 技能、插件的全文（设置 › 插件的小窗里也用） */
 .hb-body { max-height: 360px; overflow: auto; padding: 12px 14px; border-radius: var(--radius-s); background: var(--color-page); font: 400 var(--text-small)/1.65 var(--font-mono); color: var(--color-text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
-.hb-copy { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px !important; }
-
-/* 关着的插件、它带的技能：整张变淡 */
-.hb-skill.is-off > .hb-skill-head { opacity: .45; transition: opacity .2s; }
-/* 新建技能：「你的」最后一张只有「＋」；打开是空的编辑卡（名字一行） */
-.hb-skill-new { display: grid; place-items: center; min-height: 64px; background: none; box-shadow: none; border: 1px dashed var(--color-line-2); color: var(--color-text-4); cursor: pointer; }
-.hb-skill-new:hover { color: var(--color-text); border-color: var(--color-text-4); }
-.hb-skill-head .hb-skill-name { width: 100%; font: 600 var(--text-ui)/1.4 var(--font-mono); }
-
-/* 插件卡片墙：技能卡同一种壳 */
-.hb-plugins { margin-bottom: var(--space-2); }
-.hb-plugin-head { grid-template-columns: auto 1fr auto; align-items: center; gap: var(--space-3); }
-.hb-plugin-ic { display: grid; place-items: center; width: 26px; height: 26px; font-style: normal; color: var(--color-text-3); }
-.hb-plugin-head b { font: 600 var(--text-ui)/1.4 var(--font-sans); color: var(--color-text); }
-.hb-plugin-head code { font: 400 var(--text-small)/1 var(--font-mono); color: var(--color-text-4); }
-.hb-plugin-body { display: grid; gap: var(--space-3); padding: 0 14px; }
-.hb-plugin-body .hb-tools { margin: 0; }
-.hb-plugin-switch { display: inline-flex; align-items: center; gap: var(--space-2); justify-self: start; font: 400 var(--text-ui)/1 var(--font-sans); color: var(--color-text-2); cursor: pointer; }
 
 @media (prefers-reduced-motion: reduce) {
   .hb-ring, .hb-edge { animation: none; stroke-dashoffset: 0; }
   .hb-arrow { animation: none; opacity: 1; }
-  .hb-node, .hb-card, .hb-skill.is-open { animation: none; }
+  .hb-node, .hb-card { animation: none; }
 }
-/* 设置 › Agent「调查」卡上的可信度名单（Handbook.tsx 的 TrustList）：照权限表的三颗点 */
-.trust { margin: 18px 14px 0; }
-.trust .perm-head { background: none; }
-.trust .perm-row { min-height: 40px; }
-.trust .perm-label { font-size: 15px; }
-.trust-reset { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; color: var(--color-text-4); transition: background .2s, color .2s; }
-.trust-reset:hover { background: var(--color-tint); color: var(--color-text); }

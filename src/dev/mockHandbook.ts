@@ -1,7 +1,10 @@
 // 仅开发用：设置 › Agent 说明书的假数据（?mock，2.0.0 第 15 期）。真的在 Rust 里从清单取（角色、子代理、循环、技能、提示词），这里只照样子写一份。
 // 技能也在这里：说明书的卡片墙和输入框 / 单子（chat_skills）是同一份；自带的只看，复制一份成「你的」，你的和项目的能改，「＋」新建。
 // 插件照后端 defaults/plugins/*/plugin.json 写；关掉的（pluginsOff）工具、技能、权限表那一组都跟着没有（plugin_set）。
-import type { Handbook, HandbookCrew, HandbookPlugin, HandbookSkill, HandbookStation, PresetSlot, Role, SkillFile } from "@/shared/ipc";
+import type { FlowNode, Handbook, HandbookCrew, HandbookPlugin, HandbookSkill, HandbookStation, HandbookTool, PresetSlot, Role, SkillFile } from "@/shared/ipc";
+// 「调查」的流程图和技能照后端那两份文件（改了技能、图，mock 跟着变）
+import researchPlugin from "../../src-tauri/defaults/plugins/research/.claude-plugin/plugin.json";
+import surveyFile from "../../src-tauri/defaults/plugins/research/skills/survey/SKILL.md?raw";
 import { presetLabel, slotLabel, slotPreset } from "./mockModel";
 import { projects } from "./mockProject";
 
@@ -23,19 +26,34 @@ const MAIN_TOOLS = [
 const PROJECT_ONLY = ["list_directory", "read_file", "find_files", "search_text", "handoff_write", "takeover_read", "inbox_list", "inbox_plant", "propose_skill", "read_notebook", "write_file", "write_patch", "bash_run", "bash_background", "page_screenshot", "undo_round"];
 const PROJECT_TOOLS = [...MAIN_TOOLS.filter((n) => n !== "project_init"), ...PROJECT_ONLY, ...ENGINE_WRITES];
 
-/** 插件（照 plugin.json：name、pith.title、icon、required、command；固定的工具照 tools，引擎那几组照装好的 engine） */
-const PLUGINS: Omit<HandbookPlugin, "enabled">[] = [
-  { name: "basic", title: "基础", icon: "think", required: true, command: null, tools: [], skills: [] },
-  { name: "kb", title: "知识库", icon: "search", required: true, command: null, tools: [], skills: [] },
-  { name: "library", title: "文献库", icon: "lib", required: false, command: null, tools: [], skills: [] },
-  { name: "web", title: "联网", icon: "search", required: false, command: null, tools: [], skills: [] },
-  { name: "project", title: "项目", icon: "lib", required: true, command: null, tools: [], skills: ["project:write-skill"] },
-  { name: "pdf", title: "PDF", icon: "read", required: false, command: null, tools: [], skills: [] },
-  { name: "files", title: "文件", icon: "read", required: false, command: null, tools: [], skills: [] },
-  { name: "word", title: "Word", icon: "write", required: false, command: null, tools: [], skills: [] },
-  { name: "excel", title: "表格", icon: "lib", required: false, command: null, tools: [], skills: [] },
-  { name: "research", title: "调查", icon: "search", required: false, command: "/research", tools: [], skills: ["research:survey"] },
+/** plugin.json 的 pith.flow → 节点（和后端 plugins::parse_flow 一样：step 不写 skill 是第一个技能） */
+type RawFlow = { step?: string; skill?: string; branch?: string; yes?: RawFlow[]; no?: RawFlow[]; back?: string };
+const flowOf = (raw: RawFlow[] | undefined, plugin: string, first: string): FlowNode[] =>
+  (raw ?? []).map((n): FlowNode =>
+    n.step !== undefined
+      ? { kind: "step", skill: `${plugin}:${n.skill ?? first}`, heading: n.step }
+      : n.branch !== undefined
+        ? { kind: "branch", label: n.branch, yes: flowOf(n.yes, plugin, first), no: flowOf(n.no, plugin, first) }
+        : { kind: "back", to: n.back ?? "" },
+  );
+
+/** 插件（照 plugin.json：name、pith.title、icon（= 名字）、required、command、flow；固定的工具照 tools，引擎那几组照装好的 engine） */
+const PLUGINS: Omit<HandbookPlugin, "enabled" | "auto">[] = [
+  { name: "basic", title: "基础", icon: "basic", required: true, command: null, tools: [], skills: [], flow: [] },
+  { name: "kb", title: "知识库", icon: "kb", required: true, command: null, tools: [], skills: [], flow: [] },
+  { name: "library", title: "文献库", icon: "library", required: false, command: null, tools: [], skills: [], flow: [] },
+  { name: "web", title: "联网", icon: "web", required: false, command: null, tools: [], skills: [], flow: [] },
+  { name: "project", title: "项目", icon: "project", required: true, command: null, tools: [], skills: ["project:write-skill"], flow: [] },
+  { name: "pdf", title: "PDF", icon: "pdf", required: false, command: null, tools: [], skills: [], flow: [] },
+  { name: "files", title: "文件", icon: "files", required: false, command: null, tools: [], skills: [], flow: [] },
+  { name: "word", title: "Word", icon: "word", required: false, command: null, tools: [], skills: [], flow: [] },
+  { name: "excel", title: "表格", icon: "excel", required: false, command: null, tools: [], skills: [], flow: [] },
+  { name: "research", title: "调查", icon: "research", required: false, command: "/research", tools: [], skills: ["research:survey"], flow: flowOf(researchPlugin.pith.flow as RawFlow[], "research", "survey") },
 ];
+/** 花钱的、会写的（后端 handbook::effect_of：TOOLS 的 writes、PAID，引擎的照清单） */
+const PAID = ["web_search", "delegate", "ask_role", "concept_start"];
+const WRITES = ["kb_add", "kb_place", "kb_stage", "library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete", "report_write", "write_file", "write_patch", "apply_patch", "bash_run", "bash_background", "handoff_write", "inbox_plant", "undo_round", "chat_preset", "project_init"];
+const effectOf = (name: string): HandbookTool["effect"] => (PAID.includes(name) ? "paid" : WRITES.includes(name) || ENGINE_WRITES.includes(name) ? "write" : "read");
 /** 工具 → 插件（后端 TOOLS 的 plugin；引擎的照 engine 那一组） */
 const PLUGIN_OF: Record<string, string> = {
   pdf_read: "pdf", pdf_find: "pdf", txt_read: "files", word_read: "word", excel_read: "excel",
@@ -47,9 +65,11 @@ const PLUGIN_OF: Record<string, string> = {
 const pluginOf = (tool: string) => PLUGIN_OF[tool] ?? (tool.startsWith("library_") ? "library" : PROJECT_ONLY.includes(tool) ? "project" : "basic");
 /** 关掉的插件（设置 agent.plugins.off） */
 export const pluginsOff = new Set<string>();
+/** 「自己决定用」关掉的技能（设置 agent.skills.manual，调用名） */
+const manual = new Set<string>();
 const on = (tool: string) => !pluginsOff.has(pluginOf(tool));
 
-const t = (name: string, plugin: string) => ({ name, plugin });
+const t = (name: string, plugin: string): HandbookTool => ({ name, plugin, effect: effectOf(name) });
 /** 子代理（Toolbox::subagent）那一份：只读的，不派、不列清单、不上网搜，没有项目和调查的 */
 const SUB = [t("calculate", "basic"), t("kb_search", "kb"), t("kb_read", "kb"), t("library_search", "library"), t("library_item", "library"), t("web_fetch", "web"), t("web_find", "web"), t("pdf_read", "pdf"), t("pdf_find", "pdf"), t("txt_read", "files"), t("word_read", "word"), t("excel_read", "excel")];
 const READ_PROJECT = ["list_directory", "read_file", "find_files", "search_text", "read_notebook"].map((n) => t(n, "project"));
@@ -79,46 +99,16 @@ const PROMPTS: Handbook["prompts"] = [{ id: "pr-review", label: "审稿" }];
 /** 和后端一样：title 是 / 单子里写的，plugin 只有自带的有，projectName 交出去时照项目填；body 是正文（不带 `---` 头） */
 type Skill = Omit<HandbookSkill, "projectName">;
 const md = (_name: string, desc: string, steps: string[]) => `# ${desc}\n\n${steps.map((s, i) => `${i + 1}. ${s}`).join("\n")}\n`;
-/** 插件 research 的技能（照 decisions/0069 §1 的样子写；真的在 src-tauri/defaults/plugins/research/skills/survey/SKILL.md） */
-const SURVEY = `# 深度调研
-
-站主问的是一个要查证的问题。交出去的是一份报告：短答在前，正文是判断加出处，图由数据画，来源按可信度排。
-
-## 问
-先用 ASK 卡问三件事：范围、口径和时间、拿来做什么。没问过就搜，工具会拒。
-
-## 拆
-把问题拆成三五个子问题，写进任务清单。
-
-## 找
-先派「查」翻站主的知识库和文献库，再派「搜」上网。官方的、学术的、媒体的分头找。
-
-## 读
-长的交「读」。数字只认原话里的，抄下位置。
-
-## 审
-写完派「审」，带上报告的编号，对着证据账核。改不改你定，改了就是下一版。
-
-## 写
-用 report_write 写块：heading、para、quote、list、table、figure。每个数带编号；图的每个点带 ref（段落、网页或计算的 Cn）。来源交给 source_rank 定等级。
-
-不要的写法：「背景、现状、挑战、展望」；每段「综上所述」；没判断的罗列；编不出处。
-
-好的短答：现在公布的 16–24 岁失业率不含在校生[W3]，和 2023 年 6 月以前的 21.3%[W1] 不是一个数。
-
-好的正文：新口径把在找工作的在校生从分子和分母里一起拿掉[P1]，两条线中间的落差[C1]主要来自这一步。
-
-## 留
-报告自己种进知识库。站主追问时 report_read 再 report_write 的 edit：加一节、改一段、补一张图，不重跑。
-`;
+/** 插件 research 的技能：后端那一份去掉 `---` 头 */
+const SURVEY = surveyFile.replace(/^---\n[\s\S]*?\n---\n+/, "").trim();
 
 const skills: Skill[] = [
-  { name: "project:write-skill", title: "写项目技能", plugin: "project", origin: "builtin", editable: false, description: "把这个项目里摸出来的做法写成一份项目技能", body: md("write-skill", "把做法写成项目技能", ["说清什么时候用", "写方法，不写步骤表", "给一段好的示范"]) },
-  { name: "research:survey", title: "深度调研", plugin: "research", origin: "builtin", editable: false, description: "先问清楚，分头查和搜，算、写、审，交一份带出处的报告", body: SURVEY },
-  { name: "cite-style", title: "引文格式", origin: "user", editable: true, description: "按 APA 第 7 版写参考文献", body: md("cite-style", "按 APA 第 7 版写参考文献", ["作者姓在前、名缩写", "年份放括号", "期刊名斜体"]) },
-  { name: "weekly", title: "周记", origin: "user", editable: true, description: "把这一周读过的整理成一页", body: md("weekly", "一周读过的", ["列出这周种进知识库的", "每份一句话", "下周接着读什么"]) },
-  { name: "merge-tables", title: "merge-tables", origin: "project", project: "pj-pith", editable: true, description: "合并两张问卷表，按学号对齐", body: md("merge-tables", "合并两张问卷表", ["读两张表的表头", "按学号合并", "数一遍人数"]) },
-  { name: "club-notes", title: "读书会纪要", origin: "project", project: "pj-wn", editable: true, description: "读书会每次的纪要怎么写", body: md("club-notes", "读书会纪要", ["谁讲了哪一章", "争论的点和各自的出处", "下次读什么"]) },
+  { name: "project:write-skill", title: "写项目技能", plugin: "project", origin: "builtin", editable: false, icon: "", auto: true, description: "把这个项目里摸出来的做法写成一份项目技能", body: md("write-skill", "把做法写成项目技能", ["说清什么时候用", "写方法，不写步骤表", "给一段好的示范"]) },
+  { name: "research:survey", title: "深度调研", plugin: "research", origin: "builtin", editable: false, icon: "", auto: true, description: "先问清楚，分头查和搜，算、写、审，交一份带出处的报告", body: SURVEY },
+  { name: "cite-style", title: "引文格式", origin: "user", editable: true, icon: "bookmark", auto: true, description: "按 APA 第 7 版写参考文献", body: md("cite-style", "按 APA 第 7 版写参考文献", ["作者姓在前、名缩写", "年份放括号", "期刊名斜体"]) },
+  { name: "weekly", title: "周记", origin: "user", editable: true, icon: "clock", auto: true, description: "把这一周读过的整理成一页", body: md("weekly", "一周读过的", ["列出这周种进知识库的", "每份一句话", "下周接着读什么"]) },
+  { name: "merge-tables", title: "merge-tables", origin: "project", project: "pj-pith", editable: true, icon: "", auto: true, description: "合并两张问卷表，按学号对齐", body: md("merge-tables", "合并两张问卷表", ["读两张表的表头", "按学号合并", "数一遍人数"]) },
+  { name: "club-notes", title: "读书会纪要", origin: "project", project: "pj-wn", editable: true, icon: "", auto: true, description: "读书会每次的纪要怎么写", body: md("club-notes", "读书会纪要", ["谁讲了哪一章", "争论的点和各自的出处", "下次读什么"]) },
 ];
 
 const view = (s: Skill): HandbookSkill => {
@@ -145,8 +135,8 @@ export function handbook(roles: Role[]): Handbook {
       return { ...structuredClone(c), tools: c.tools.filter((x) => !pluginsOff.has(x.plugin)), slot: slotLabel(c.slot), preset, presetLabel: presetLabel(preset) };
     }),
     loop: structuredClone(LOOP),
-    plugins: PLUGINS.map((p) => ({ ...structuredClone(p), enabled: !pluginsOff.has(p.name), tools: [...MAIN_TOOLS, ...PROJECT_ONLY, ...ENGINE_WRITES].filter((n) => pluginOf(n) === p.name).map((n) => t(n, p.name)) })),
-    skills: skills.map(view),
+    plugins: PLUGINS.map((p) => ({ ...structuredClone(p), enabled: !pluginsOff.has(p.name), auto: p.skills.every((n) => !manual.has(n)), tools: [...MAIN_TOOLS, ...PROJECT_ONLY, ...ENGINE_WRITES].filter((n) => pluginOf(n) === p.name).map((n) => t(n, p.name)) })),
+    skills: skills.map((s) => ({ ...view(s), auto: s.origin === "project" || !manual.has(s.name) })),
     prompts: structuredClone(PROMPTS),
   };
 }
@@ -162,13 +152,14 @@ export function skillFiles(project: string | null): SkillFile[] {
       description: s.description,
       origin: s.origin === "builtin" ? `plugin:${s.plugin}` : s.origin,
       path: s.origin === "builtin" ? null : s.origin === "user" ? `skills/${s.name}/SKILL.md` : `.claude/skills/${s.name}/SKILL.md`,
+      icon: s.icon,
     }));
 }
 
 /** 对话里提议的项目技能点了「存」 */
 export function addProjectSkill(project: string | null, name: string, description: string, body: string) {
   if (!project || skills.some((s) => s.origin === "project" && s.project === project && s.name === name)) return;
-  skills.push({ name, title: name, origin: "project", project, editable: true, description, body });
+  skills.push({ name, title: name, origin: "project", project, editable: true, icon: "", auto: true, description, body });
 }
 
 export const handbookHandlers: Record<string, (a: Record<string, unknown>) => unknown> = {
@@ -179,7 +170,7 @@ export const handbookHandlers: Record<string, (a: Record<string, unknown>) => un
     let n = base;
     for (let i = 2; skills.some((s) => s.origin === "user" && s.name === n); i++) n = `${base}-${i}`;
     const { plugin: _p, ...rest } = structuredClone(src);
-    const made: Skill = { ...rest, name: n, origin: "user", editable: true };
+    const made: Skill = { ...rest, name: n, origin: "user", editable: true, icon: "", auto: true };
     skills.push(made);
     return view(made);
   },
@@ -191,7 +182,32 @@ export const handbookHandlers: Record<string, (a: Record<string, unknown>) => un
     else pluginsOff.add(p.name);
     return handbook(rolesNow());
   },
-  skill_save: ({ origin, name, body, project, create }) => {
+  plugin_auto: ({ name, auto }) => {
+    const p = PLUGINS.find((x) => x.name === name);
+    if (!p) throw `没有叫 ${String(name)} 的插件。`;
+    if (p.skills.length === 0) throw `「${p.title}」没有技能。`;
+    for (const n of p.skills) {
+      if (auto) manual.delete(n);
+      else manual.add(n);
+    }
+    return handbook(rolesNow());
+  },
+  skill_auto: ({ name, auto }) => {
+    if (String(name).includes(":")) throw `没有叫 ${String(name)} 的技能。`;
+    if (auto) manual.delete(String(name));
+    else manual.add(String(name));
+    return handbook(rolesNow());
+  },
+  skill_delete: ({ name }) => {
+    const i = skills.findIndex((s) => s.origin === "user" && s.name === name);
+    if (i < 0) throw "这份技能不在了。";
+    skills.splice(i, 1);
+    manual.delete(String(name));
+    return handbook(rolesNow());
+  },
+  skill_save: ({ origin, name, body, project, create, icon }) => {
+    const ICONS = ["lens", "scale", "pen", "chart", "bookmark", "bulb", "talk", "list", "clock", "map", "ruler", "scissors", "mail", "compass", "tube", "flag"];
+    if (icon && !ICONS.includes(String(icon))) throw `没有「${String(icon)}」这个图标。`;
     if (create) {
       // 和后端一样：名字小写、空格换成 -，校验；同名的已经有了报错
       const n = String(name).trim().toLowerCase().replace(/[\s_]/g, "-");
@@ -200,7 +216,7 @@ export const handbookHandlers: Record<string, (a: Record<string, unknown>) => un
       const text = String(body);
       if (!text.trim()) throw "技能是空的。";
       const description = text.split(/\n\s*\n/).map((x) => x.trim()).find((x) => x && !x.startsWith("#"))?.replace(/\s+/g, " ") ?? "";
-      skills.push({ name: n, title: n, origin: "user", editable: true, description, body: text.trim() });
+      skills.push({ name: n, title: n, origin: "user", editable: true, icon: icon ? String(icon) : "", auto: true, description, body: text.trim() });
       return;
     }
     const s = skills.find((x) => x.origin === origin && x.name === name && (origin !== "project" || x.project === project));
@@ -213,5 +229,6 @@ export const handbookHandlers: Record<string, (a: Record<string, unknown>) => un
     s.body = head ? text.slice(head[0].length).replace(/^\n+/, "") : text;
     const d = head && /^description: (.*)$/m.exec(head[1])?.[1]?.trim();
     if (d) s.description = d;
+    if (typeof icon === "string" && s.origin === "user") s.icon = icon;
   },
 };

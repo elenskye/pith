@@ -1,4 +1,4 @@
-// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），十二页：角色、项目（2.0.0）、旧流程（第 15 期以前叫「技能」）、Agent（2.0.0 第 15 期：说明书，含第 14 期的权限表）、知识库与检索、API 接口、模型预设、用量与费用、Word 与引文、文献库（第 17 期以前叫「导入」）、数据、外观
+// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），十三页：角色、项目（2.0.0）、旧流程（第 15 期以前叫「技能」）、Agent（2.0.0 第 15 期：说明书，含第 14 期的权限表）、插件（插件和技能的卡片墙，0047「插件库」）、知识库与检索、API 接口、模型预设、用量与费用、Word 与引文、文献库（第 17 期以前叫「导入」）、数据、外观
 // （1.3.4 把「模型与费用」分成三页，decisions/0051）。
 // 原来八页的内容（SettingsPage 的各块）分进这几页；角色、外观、知识库的管理是 1.0.2 新的，导入 1.0.3 从文献库挪过来。
 import { useEffect, useRef, useState } from "react";
@@ -17,6 +17,7 @@ import { PresetSettings } from "@/settings/PresetSettings";
 import { ProjectSettings } from "@/settings/ProjectSettings";
 import { UsageSettings } from "@/settings/UsageSettings";
 import { Handbook } from "@/settings/Handbook";
+import { Plugins } from "@/settings/Plugins";
 import { presetOptions } from "@/chat/PresetPicker";
 import { defaultRolePreset } from "@/chat/preset";
 import { Select } from "@/shared/controls";
@@ -73,12 +74,13 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
         ))}
       </nav>
       <div className="set-main" ref={main}>
-        <div className={`inner ${page.id === "agent" ? "is-wide" : ""}`} key={page.id}>
+        <div className={`inner ${page.id === "agent" || page.id === "plugins" ? "is-wide" : ""}`} key={page.id}>
           <p className="set-k">设置</p>
           <h2 className="set-h2 set-h2-page">{page.name}</h2>
           {page.id === "roles" && <Roles />}
           {page.id === "projects" && <ProjectSettings />}
           {page.id === "agent" && <Handbook />}
+          {page.id === "plugins" && <Plugins />}
           {page.id === "kb" && <KnowledgeBases />}
           {page.id === "look" && <Appearance />}
           {page.id === "keys" && <ApiSettings />}

@@ -2,5 +2,5 @@
   "name": "kb",
   "description": "Search and read the knowledge base, cite passages; plant, place and tend materials.",
   "version": "2.0.0",
-  "pith": { "title": "知识库", "icon": "search", "required": true, "tools": ["kb_search", "kb_read", "kb_add", "kb_place", "kb_stage"] }
+  "pith": { "title": "知识库", "icon": "kb", "required": true, "tools": ["kb_search", "kb_read", "kb_add", "kb_place", "kb_stage"] }
 }

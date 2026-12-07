@@ -11,6 +11,12 @@
 //!   各读各的。以前平铺在 `skills/<名字>/` 的，启动时 `sort_skills` 分进去一次。
 //! - **关掉插件**（设置 › Agent 的插件卡）：`required` 以外的能关，存在设置 `agent.plugins.off`（[`off_in`]）。关掉的对模型来说不存在：
 //!   工具从每一种工具箱里拿掉（`Toolbox::without_plugins`），技能不进名录、`load_skill` 读不到、`/命令` 不认，「先问」也跟着没有。
+//! - **自己决定用**（设置 › 插件，`0047`）：带技能的插件、站主的每个技能各一个开关，默认开。关了（[`MANUAL_KEY`]）技能不进系统提示的
+//!   名录（模型不会自己去读），站主 `/命令`、`/名字` 照常读进来；工具不受影响。
+//! - **图标**：插件的 `pith.icon` 就是插件名（方案 `pith` 的 `marks/plugins/<名字>`）；技能开头的 `icon` 是通用的十六枚之一（[`SYMBOLS`]）。
+//! - **流程图**（`pith.flow`，`0047`「插件库」）：手写的节点，三种：`{"step": "小标题", "skill": "技能"}`（指这个插件某个 SKILL.md 里的
+//!   一个小标题；`skill` 不写是第一个技能）、`{"branch": "问的字", "yes": [...], "no": [...]}`（两支，走完在后面汇合；一支以 `back` 结尾
+//!   就不汇合）、`{"back": "小标题"}`（回到图里的那一步）。[`flow_problems`] 核：首尾是步骤、回指的步骤在图里、小标题在技能里真有。
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -57,6 +63,97 @@ pub struct Plugin {
     pub command: Option<String>,
     /// 先问几题（`harness::gate`，2.0.0 第 16 期）：读进这个插件的技能以后，`before` 里的工具要先问过站主
     pub ask_first: Option<AskFirst>,
+    /// 流程图（有做法的才有）
+    pub flow: Vec<FlowNode>,
+}
+
+/// 流程图的一个节点
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FlowNode {
+    /// 一步：技能的调用名（`插件:技能`）和它 SKILL.md 里的一个小标题（节点上只写这几个字）
+    Step { skill: String, heading: String },
+    /// 判断：是、否两支，走完在后面汇合
+    Branch { label: String, yes: Vec<FlowNode>, no: Vec<FlowNode> },
+    /// 回到图里的某一步（小标题）
+    Back { to: String },
+}
+
+/// `pith.flow` 读成节点：认不出的节点报错（自带插件的写错了，启动时就知道）
+fn parse_flow(v: &Value, plugin: &str, first_skill: Option<&str>) -> Result<Vec<FlowNode>, String> {
+    let Some(list) = v.as_array() else { return if v.is_null() { Ok(Vec::new()) } else { Err("flow 要是一列节点".into()) } };
+    list.iter()
+        .map(|n| {
+            let s = |k: &str| n.get(k).and_then(Value::as_str).map(|x| x.trim().to_string());
+            if let Some(heading) = s("step") {
+                let skill = s("skill").or_else(|| first_skill.map(str::to_string)).ok_or_else(|| format!("步骤「{heading}」没有技能可指"))?;
+                return Ok(FlowNode::Step { skill: format!("{plugin}:{skill}"), heading });
+            }
+            if let Some(label) = s("branch") {
+                return Ok(FlowNode::Branch { label, yes: parse_flow(&n["yes"], plugin, first_skill)?, no: parse_flow(&n["no"], plugin, first_skill)? });
+            }
+            if let Some(to) = s("back") {
+                return Ok(FlowNode::Back { to });
+            }
+            Err(format!("认不出的节点：{n}"))
+        })
+        .collect()
+}
+
+/// 一段 Markdown 里有没有这个小标题（`#`…`######` 开头，字一样）
+pub fn has_heading(body: &str, heading: &str) -> bool {
+    body.lines().any(|l| {
+        let t = l.trim_start();
+        let hashes = t.chars().take_while(|c| *c == '#').count();
+        (1..=6).contains(&hashes) && t[hashes..].starts_with(' ') && t[hashes..].trim() == heading
+    })
+}
+
+/// 流程图的毛病（空的没有毛病）：首尾是步骤；每一支里 `back` 只能在最后；回指的步骤在图里；每个步骤指的技能是这个插件的、小标题在它的 SKILL.md 里
+pub fn flow_problems(p: &Plugin) -> Vec<String> {
+    let mut out = Vec::new();
+    if p.flow.is_empty() {
+        return out;
+    }
+    if !matches!(p.flow.first(), Some(FlowNode::Step { .. })) || !matches!(p.flow.last(), Some(FlowNode::Step { .. })) {
+        out.push("流程图要从一步开始、到一步结束".into());
+    }
+    let mut steps = Vec::new();
+    let mut backs = Vec::new();
+    fn walk<'a>(list: &'a [FlowNode], top: bool, steps: &mut Vec<&'a str>, backs: &mut Vec<&'a str>, out: &mut Vec<String>, p: &Plugin) {
+        for (i, n) in list.iter().enumerate() {
+            match n {
+                FlowNode::Step { skill, heading } => {
+                    steps.push(heading);
+                    match p.skills.iter().find(|s| &s.name == skill) {
+                        Some(s) if has_heading(&s.body, heading) => {}
+                        Some(_) => out.push(format!("「{heading}」不是 {skill} 里的小标题")),
+                        None => out.push(format!("步骤「{heading}」指的技能 {skill} 不是这个插件的")),
+                    }
+                }
+                FlowNode::Branch { label, yes, no } => {
+                    if label.is_empty() {
+                        out.push("判断没写字".into());
+                    }
+                    walk(yes, false, steps, backs, out, p);
+                    walk(no, false, steps, backs, out, p);
+                }
+                FlowNode::Back { to } => {
+                    backs.push(to);
+                    if top || i + 1 != list.len() {
+                        out.push(format!("回到「{to}」只能是判断里一支的最后一个"));
+                    }
+                }
+            }
+        }
+    }
+    walk(&p.flow, true, &mut steps, &mut backs, &mut out, p);
+    for b in backs {
+        if !steps.contains(&b) {
+            out.push(format!("回到的「{b}」不在图里"));
+        }
+    }
+    out
 }
 
 /// 插件声明的「先问」：读进技能以后，`before` 里的工具（`delegate:search` 指 `delegate` 且 `kind = search`）在站主答过一张
@@ -83,6 +180,8 @@ pub struct Skill {
     pub origin: String,
     /// 文件（站主的、项目的；项目的是相对项目根的路径）
     pub path: Option<String>,
+    /// 开头写的 `icon`（通用的十六枚之一，[`SYMBOLS`]；没写、认不得是空的）
+    pub icon: String,
     #[serde(skip)]
     pub body: String,
 }
@@ -94,31 +193,46 @@ pub fn builtin() -> &'static [Plugin] {
         BUILTIN
             .iter()
             .map(|(name, json, skills)| {
-                let v: Value = serde_json::from_str(json).unwrap_or_else(|e| panic!("自带插件 {name} 的 plugin.json 读不了：{e}"));
-                let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-                let p = &v["pith"];
-                Plugin {
-                    name: s(&v, "name"),
-                    description: s(&v, "description"),
-                    version: s(&v, "version"),
-                    title: s(p, "title"),
-                    icon: s(p, "icon"),
-                    required: p["required"].as_bool().unwrap_or(false),
-                    tools: p["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
-                    engine: p.get("engine").and_then(Value::as_str).map(str::to_string),
-                    command: p.get("command").and_then(Value::as_str).map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
-                    ask_first: p.get("ask_first").filter(|a| a.is_object()).map(|a| AskFirst {
-                        questions: a["questions"].as_u64().unwrap_or(1).max(1) as usize,
-                        hint: s(a, "hint"),
-                        before: a["before"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
-                    }),
-                    skills: skills.iter().filter_map(|(skill, text)| parse(text, skill, &format!("plugin:{name}"), None).map(|mut k| {
-                        k.name = format!("{name}:{}", k.name);
-                        k
-                    })).collect(),
-                }
+                let p = parse_plugin(name, json, skills).unwrap_or_else(|e| panic!("自带插件 {name} 的 plugin.json 读不了：{e}"));
+                debug_assert!(flow_problems(&p).is_empty(), "自带插件 {name} 的流程图：{:?}", flow_problems(&p));
+                p
             })
             .collect()
+    })
+}
+
+/// 读一个插件：`plugin.json` 和它带的技能（文件夹名, SKILL.md）
+pub fn parse_plugin(name: &str, json: &str, skills: &[(&str, &str)]) -> Result<Plugin, String> {
+    let v: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let p = &v["pith"];
+    let skills: Vec<Skill> = skills
+        .iter()
+        .filter_map(|(skill, text)| {
+            parse(text, skill, &format!("plugin:{name}"), None).map(|mut k| {
+                k.name = format!("{name}:{}", k.name);
+                k
+            })
+        })
+        .collect();
+    let first = skills.first().map(|k| k.name.split_once(':').map_or(k.name.as_str(), |(_, b)| b).to_string());
+    Ok(Plugin {
+        name: s(&v, "name"),
+        description: s(&v, "description"),
+        version: s(&v, "version"),
+        title: s(p, "title"),
+        icon: s(p, "icon"),
+        required: p["required"].as_bool().unwrap_or(false),
+        tools: p["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
+        engine: p.get("engine").and_then(Value::as_str).map(str::to_string),
+        command: p.get("command").and_then(Value::as_str).map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
+        ask_first: p.get("ask_first").filter(|a| a.is_object()).map(|a| AskFirst {
+            questions: a["questions"].as_u64().unwrap_or(1).max(1) as usize,
+            hint: s(a, "hint"),
+            before: a["before"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
+        }),
+        flow: parse_flow(&p["flow"], name, first.as_deref())?,
+        skills,
     })
 }
 
@@ -159,6 +273,78 @@ pub fn set_in(c: &rusqlite::Connection, name: &str, enabled: bool) -> Result<Vec
     crate::metadata::put_setting(c, OFF_KEY, value.as_deref())?;
     Ok(off)
 }
+
+// ---------- 自己决定用 ----------
+
+/// 设置里的键：「自己决定用」关掉的技能（调用名，JSON 数组，默认空）。插件的开关管它带的全部技能
+pub const MANUAL_KEY: &str = "agent.skills.manual";
+
+/// 开关对着谁：一个自带插件（它带的技能），或站主的一个技能
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoOf<'a> {
+    Plugin(&'a str),
+    Skill(&'a str),
+}
+
+/// 站主的技能能起的名字（和 [`parse`] 认的一样，不带 `:`）
+fn plain_name(n: &str) -> bool {
+    !n.is_empty() && !n.contains([':', '/', '\\', ' '])
+}
+
+/// 只留认得的：自带插件的技能要真有；站主的照技能名的规矩（文件不在了的也留着，删技能时一起拿掉）
+fn only_manual(names: &[String]) -> Vec<String> {
+    let builtin = builtin_skills();
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        let ok = if n.contains(':') { builtin.iter().any(|s| &s.name == n) } else { plain_name(n) };
+        if ok && !out.contains(n) {
+            out.push(n.clone());
+        }
+    }
+    out
+}
+
+/// 「自己决定用」关掉的技能（调用名）：不进系统提示的名录，`/` 点名照常
+pub fn manual_in(c: &rusqlite::Connection) -> Vec<String> {
+    let saved: Vec<String> = crate::metadata::setting(c, MANUAL_KEY).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    only_manual(&saved)
+}
+
+pub fn manual(state: &crate::AppState) -> Vec<String> {
+    state.with_db(|c| Ok(manual_in(c))).unwrap_or_default()
+}
+
+/// 开、关「自己决定用」：插件的管它带的全部技能（没带技能的报错）；站主的技能按名字
+pub fn set_auto_in(c: &rusqlite::Connection, of: AutoOf, auto: bool) -> Result<Vec<String>, String> {
+    let names: Vec<String> = match of {
+        AutoOf::Plugin(name) => {
+            let p = builtin().iter().find(|p| p.name == name).ok_or_else(|| format!("没有叫 {name} 的插件。"))?;
+            if p.skills.is_empty() {
+                return Err(format!("「{}」没有技能。", p.title));
+            }
+            p.skills.iter().map(|s| s.name.clone()).collect()
+        }
+        AutoOf::Skill(name) if plain_name(name) => vec![name.to_string()],
+        AutoOf::Skill(name) => return Err(format!("没有叫 {name} 的技能。")),
+    };
+    let mut manual = manual_in(c);
+    manual.retain(|n| !names.contains(n));
+    if !auto {
+        manual.extend(names);
+    }
+    let manual = only_manual(&manual);
+    let value = if manual.is_empty() { None } else { Some(serde_json::to_string(&manual).map_err(|e| e.to_string())?) };
+    crate::metadata::put_setting(c, MANUAL_KEY, value.as_deref())?;
+    Ok(manual)
+}
+
+/// 进名录的：去掉「自己决定用」关掉的
+pub fn listed(skills: &[Skill], manual: &[String]) -> Vec<Skill> {
+    skills.iter().filter(|s| !manual.contains(&s.name)).cloned().collect()
+}
+
+/// 给站主的技能挑的通用图标（方案 `pith` 的 `marks/symbols/<名字>`）
+pub const SYMBOLS: [&str; 16] = ["lens", "scale", "pen", "chart", "bookmark", "bulb", "talk", "list", "clock", "map", "ruler", "scissors", "mail", "compass", "tube", "flag"];
 
 /// 这个技能能用：不是关掉的插件带的
 pub fn skill_on(s: &Skill, off: &[String]) -> bool {
@@ -243,7 +429,8 @@ pub fn parse(text: &str, dir_name: &str, origin: &str, path: Option<String>) -> 
     let description = meta.get("description").map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).or_else(first).unwrap_or_default();
     let description: String = description.chars().take(300).collect();
     let title = meta.get("title").map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| name.clone());
-    Some(Skill { name, description, title, origin: origin.into(), path, body: body.trim().to_string() })
+    let icon = meta.get("icon").map(|i| i.trim()).filter(|i| SYMBOLS.contains(i)).unwrap_or("").to_string();
+    Some(Skill { name, description, title, origin: origin.into(), path, icon, body: body.trim().to_string() })
 }
 
 /// 一个放技能的文件夹（`<dir>/<名字>/SKILL.md`）：最多 `PER_PLACE` 个、一份最多 64 KB；
@@ -448,7 +635,16 @@ mod tests {
     fn builtin_plugins_read_and_match_the_tools() {
         let all = builtin();
         assert_eq!(all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["basic", "kb", "library", "web", "project", "pdf", "files", "word", "excel", "research"]);
-        assert!(all.iter().all(|p| !p.title.is_empty() && !p.icon.is_empty() && p.version == "2.0.0"));
+        assert!(all.iter().all(|p| !p.title.is_empty() && p.version == "2.0.0"));
+        // 图标就是插件名，方案 pith 同步进来的 marks/plugins/ 里有这一枚
+        let marks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/vendor/pith/marks");
+        for p in all {
+            assert_eq!(p.icon, p.name, "{} 的图标", p.name);
+            assert!(marks.join(format!("plugins/{}.svg", p.icon)).is_file(), "没有 plugins/{}.svg", p.icon);
+        }
+        for s in SYMBOLS {
+            assert!(marks.join(format!("symbols/{s}.svg")).is_file(), "没有 symbols/{s}.svg");
+        }
         // TOOLS 里的 plugin 对上插件的名字，插件写的工具都在 TOOLS 里、归它
         for t in crate::harness::tools::TOOLS {
             let p = all.iter().find(|p| p.name == t.plugin).unwrap_or_else(|| panic!("{} 的插件 {} 没有文件夹", t.name, t.plugin));
@@ -485,6 +681,44 @@ mod tests {
     }
 
     #[test]
+    fn flows_hold_together() {
+        // 自带插件的图都没毛病；只有「调查」有图，照技能的小标题
+        for p in builtin() {
+            assert_eq!(flow_problems(p), Vec::<String>::new(), "{} 的流程图", p.name);
+            assert_eq!(p.flow.is_empty(), p.name != "research", "{}", p.name);
+        }
+        let r = builtin().iter().find(|p| p.name == "research").unwrap();
+        let steps: Vec<&str> = r.flow.iter().filter_map(|n| if let FlowNode::Step { heading, skill } = n { assert_eq!(skill, "research:survey"); Some(heading.as_str()) } else { None }).collect();
+        assert_eq!(steps, ["问", "拆", "找", "读", "写", "审", "留"]);
+        assert!(r.flow.iter().any(|n| matches!(n, FlowNode::Branch { yes, no, .. } if yes == &[FlowNode::Back { to: "写".into() }] && no.is_empty())), "审出毛病回去改");
+        let v = serde_json::to_value(&r.flow[6]).unwrap();
+        assert_eq!(v, serde_json::json!({ "kind": "branch", "label": "要改", "yes": [{ "kind": "back", "to": "写" }], "no": [] }));
+        assert_eq!(serde_json::to_value(&r.flow[0]).unwrap(), serde_json::json!({ "kind": "step", "skill": "research:survey", "heading": "问" }));
+
+        // 写错的图：测试挂得住
+        let skill = [("way", "---\nname: way\n---\n# 做法\n\n## 甲\n\n先做。\n\n## 乙\n\n再做。\n")];
+        let with = |flow: &str| parse_plugin("demo", &format!(r#"{{"name":"demo","pith":{{"title":"演示","flow":{flow}}}}}"#), &skill).unwrap();
+        assert!(flow_problems(&with(r#"[{"step":"甲"},{"branch":"好了","yes":[],"no":[{"back":"甲"}]},{"step":"乙"}]"#)).is_empty());
+        assert!(flow_problems(&with(r#"[{"step":"甲"},{"step":"丙"}]"#)).iter().any(|e| e.contains("「丙」不是")), "改了技能忘了改图");
+        assert!(flow_problems(&with(r#"[{"step":"甲"},{"branch":"好了","yes":[{"back":"丁"}],"no":[]},{"step":"乙"}]"#)).iter().any(|e| e.contains("「丁」不在图里")));
+        assert!(!flow_problems(&with(r#"[{"branch":"好了","yes":[],"no":[]},{"step":"乙"}]"#)).is_empty(), "开头要是一步");
+        assert!(!flow_problems(&with(r#"[{"step":"甲"},{"back":"甲"}]"#)).is_empty(), "结尾要是一步");
+        assert!(!flow_problems(&with(r#"[{"step":"甲"},{"branch":"好了","yes":[{"back":"甲"},{"step":"乙"}],"no":[]},{"step":"乙"}]"#)).is_empty(), "back 在一支的最后");
+        assert!(flow_problems(&with(r#"[{"step":"甲","skill":"nope"}]"#)).iter().any(|e| e.contains("不是这个插件的")));
+        assert!(parse_plugin("demo", r#"{"pith":{"flow":[{"what":1}]}}"#, &skill).is_err());
+        assert!(has_heading("# 做法\n\n## 甲\n", "甲") && !has_heading("##甲\n", "甲") && !has_heading("正文 甲\n", "甲"));
+    }
+
+    #[test]
+    fn skill_icons_are_read_from_the_head() {
+        let s = parse("---\nname: tidy\nicon: scale\n---\n正文", "x", "user", None).unwrap();
+        assert_eq!(s.icon, "scale");
+        assert_eq!(parse("---\nname: tidy\nicon: rocket\n---\n正文", "x", "user", None).unwrap().icon, "", "认不得的当没写");
+        assert_eq!(parse("---\nname: tidy\n---\n正文", "x", "user", None).unwrap().icon, "");
+        assert_eq!(serde_json::to_value(&s).unwrap()["icon"], "scale", "/ 单子跟着拿到");
+    }
+
+    #[test]
     fn front_matter_and_fallbacks() {
         let s = parse("---\nname: tidy\ndescription: \"整理表格\"\ntitle: 整理\n---\n\n# 做法\n\n先看表头。\n", "x", "user", None).unwrap();
         assert_eq!((s.name.as_str(), s.description.as_str(), s.title.as_str(), s.body.as_str()), ("tidy", "整理表格", "整理", "# 做法\n\n先看表头。"));
@@ -502,7 +736,7 @@ mod tests {
 
     #[test]
     fn the_catalog_is_capped() {
-        let one = |i: usize, origin: &str| Skill { name: format!("s{i}"), description: "长".repeat(300), title: String::new(), origin: origin.into(), path: None, body: String::new() };
+        let one = |i: usize, origin: &str| Skill { name: format!("s{i}"), description: "长".repeat(300), title: String::new(), origin: origin.into(), path: None, icon: String::new(), body: String::new() };
         let many: Vec<Skill> = (0..150).map(|i| one(i, "project")).collect();
         let cat = catalog(&many, "技能：").unwrap();
         assert!(cat.len() <= CATALOG_BYTES + 64 && cat.ends_with("个没列。）"), "{}", cat.len());
@@ -525,7 +759,7 @@ mod tests {
         let mine = user_skills(&dir);
         assert_eq!(mine.len(), 1, "超过 64 KB 的不读，概念研究的不列");
         assert_eq!(mine[0].path.as_deref(), Some("skills/chat/tidy/SKILL.md"));
-        let project = vec![Skill { name: "tidy".into(), description: "项目里的".into(), title: "tidy".into(), origin: "project".into(), path: None, body: String::new() }];
+        let project = vec![Skill { name: "tidy".into(), description: "项目里的".into(), title: "tidy".into(), origin: "project".into(), path: None, icon: String::new(), body: String::new() }];
         let all = merge(&[builtin_skills(), mine, project]);
         assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["project:write-skill", "research:survey", "tidy"]);
         assert_eq!(all[2].origin, "project", "同名的项目技能盖过站主的");

@@ -5,11 +5,13 @@
 //! - 子代理：`harness::crew::Crewed` 五种各自的工具箱（`Crewed::toolbox`）和规矩（`prompt::crew_system`），「用在哪」那一格和它选的预设；
 //! - 循环七站（问 拆 找 读 审 写 留）：每站靠什么，写工具名、子代理的 kind、角色的 uid（`LOOP`），名字从清单取；
 //! - 技能三处：自带插件的（只看，`plugins::builtin_skills`）、站主的（`数据目录/skills/chat/`，能改）、各项目的（`project::skills::scan`，能改）；
-//! - 插件（`plugins::builtin`）：中文名、图标、能不能关、开着没有、斜杠命令、它的工具（引擎那几组照装好的 `engine`）、带的技能；
+//! - 插件（`plugins::builtin`）：中文名、图标、能不能关、开着没有、「自己决定用」、斜杠命令、它的工具（引擎那几组照装好的 `engine`，
+//!   每个标只读 / 会写 / 花钱）、带的技能、流程图；设置 › 插件那一页也用这一份；
 //! - 提示词库（`prompts`）。工具和权限照旧走 `agent_permissions`。
 //!
 //! 角色、子代理的工具都照关掉的插件收过（和真的工具箱是同一份）。
-//! 能改的：角色（`role_save`）、站主的和项目的技能（`skill_save`，新建也是它）、开关插件（`plugin_set`）、提示词库（`prompt_*`）、
+//! 能改的：角色（`role_save`）、站主的和项目的技能（`skill_save`，新建也是它；`skill_delete` 删站主的）、开关插件（`plugin_set`）、
+//! 「自己决定用」（`plugin_auto`、`skill_auto`）、提示词库（`prompt_*`）、
 //! 预设（设置 › 模型预设）。自带插件的技能只看，要改先 `skill_copy` 成站主的。
 
 use std::path::Path;
@@ -55,6 +57,10 @@ pub struct PluginCard {
     pub tools: Vec<ToolRef>,
     /// 带的技能（调用名，`插件:技能`）
     pub skills: Vec<String>,
+    /// 「自己决定用」开着（带的技能都没关；没带技能的是 true）
+    pub auto: bool,
+    /// 流程图（有做法的才有，`plugins::FlowNode`）
+    pub flow: Vec<plugins::FlowNode>,
 }
 
 /// 一个角色
@@ -80,6 +86,28 @@ pub struct RoleCard {
 pub struct ToolRef {
     pub name: String,
     pub plugin: String,
+    /// read（只读）、write（会写：改库、改文件、出新文件）、paid（花钱：另叫一次模型或付费的服务）
+    pub effect: &'static str,
+}
+
+/// 固定工具里花钱的：另叫一次模型（子代理、被请的角色、概念研究）或付费的搜索
+const PAID: [&str; 4] = ["web_search", "delegate", "ask_role", "concept_start"];
+
+/// 一个工具的影响：固定的照 `TOOLS`（`writes`）和 `PAID`，引擎的照装好的清单（`writes`、按次计费的）
+fn effect_of(name: &str, engine: &crate::engines::Catalog) -> &'static str {
+    if let Some(t) = TOOLS.iter().find(|t| t.name == name) {
+        return if PAID.contains(&t.name) { "paid" } else if t.writes.is_some() { "write" } else { "read" };
+    }
+    match engine.tools.iter().find(|t| t.name() == name) {
+        Some(t) if t.writes => "write",
+        Some(t) if !t.read_only => "paid",
+        _ => "read",
+    }
+}
+
+fn tool_ref(name: String, plugin: String, engine: &crate::engines::Catalog) -> ToolRef {
+    let effect = effect_of(&name, engine);
+    ToolRef { name, plugin, effect }
 }
 
 /// 一种子代理（提示词只看）
@@ -137,6 +165,10 @@ pub struct SkillCard {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
     pub editable: bool,
+    /// 开头写的图标（通用的十六枚之一；没写是空的，界面给默认的）
+    pub icon: String,
+    /// 「自己决定用」开着（自带的跟着它的插件）
+    pub auto: bool,
     /// 正文（不带 `---` 头）
     pub body: String,
 }
@@ -186,7 +218,7 @@ fn feature_label(id: &str) -> &'static str {
     }
 }
 
-fn crew_card(setup: &presets::Setup, kind: Crewed, name: &str, avatar: &str, slot: Slot, off: &[String]) -> CrewCard {
+fn crew_card(setup: &presets::Setup, kind: Crewed, name: &str, avatar: &str, slot: Slot, off: &[String], engine: &crate::engines::Catalog) -> CrewCard {
     let toolbox = kind.toolbox(false).without_plugins(off);
     let prompt = prompt::crew_system(kind.key(), &toolbox, None, false).into_iter().map(|b| b.text).collect::<Vec<_>>().join("\n\n");
     let preset = setup.of(slot);
@@ -197,12 +229,12 @@ fn crew_card(setup: &presets::Setup, kind: Crewed, name: &str, avatar: &str, slo
         slot: slot.label().into(),
         preset: preset.map(|p| p.id.clone()).unwrap_or_default(),
         preset_label: preset.map(|p| p.name.clone()).unwrap_or_default(),
-        tools: toolbox.tools().into_iter().map(|t| ToolRef { name: t.name, plugin: t.plugin }).collect(),
+        tools: toolbox.tools().into_iter().map(|t| tool_ref(t.name, t.plugin, engine)).collect(),
         prompt,
     }
 }
 
-fn skill_card(s: &Skill, origin: &str, project: Option<(&str, &str)>) -> SkillCard {
+fn skill_card(s: &Skill, origin: &str, project: Option<(&str, &str)>, manual: &[String]) -> SkillCard {
     SkillCard {
         name: s.name.clone(),
         title: s.title.clone(),
@@ -212,18 +244,20 @@ fn skill_card(s: &Skill, origin: &str, project: Option<(&str, &str)>) -> SkillCa
         project_name: project.map(|p| p.1.to_string()),
         plugin: s.origin.strip_prefix("plugin:").map(str::to_string),
         editable: origin != "builtin",
+        icon: s.icon.clone(),
+        auto: !manual.contains(&s.name),
         body: s.body.clone(),
     }
 }
 
 /// 自带的插件（顺序固定）：固定的工具照 `TOOLS`，引擎那几组照装好的 `engine` 清单
-fn plugin_cards(off: &[String]) -> Vec<PluginCard> {
+fn plugin_cards(off: &[String], manual: &[String]) -> Vec<PluginCard> {
     let engine = crate::engines::catalog();
     plugins::builtin()
         .iter()
         .map(|p| {
-            let fixed = TOOLS.iter().filter(|t| t.plugin == p.name).map(|t| ToolRef { name: t.name.into(), plugin: p.name.clone() });
-            let from_engine = engine.tools.iter().filter(|t| t.plugin == p.name && !TOOLS.iter().any(|f| f.name == t.name())).map(|t| ToolRef { name: t.name().into(), plugin: p.name.clone() });
+            let fixed = TOOLS.iter().filter(|t| t.plugin == p.name).map(|t| tool_ref(t.name.into(), p.name.clone(), &engine));
+            let from_engine = engine.tools.iter().filter(|t| t.plugin == p.name && !TOOLS.iter().any(|f| f.name == t.name())).map(|t| tool_ref(t.name().into(), p.name.clone(), &engine));
             PluginCard {
                 name: p.name.clone(),
                 title: p.title.clone(),
@@ -233,6 +267,8 @@ fn plugin_cards(off: &[String]) -> Vec<PluginCard> {
                 command: p.command.clone(),
                 tools: fixed.chain(from_engine).collect(),
                 skills: p.skills.iter().map(|s| s.name.clone()).collect(),
+                auto: p.skills.iter().all(|s| !manual.contains(&s.name)),
+                flow: p.flow.clone(),
             }
         })
         .collect()
@@ -246,6 +282,7 @@ fn from_db(c: &Connection, data: &Path) -> Result<(Handbook, Vec<crate::project:
     // 别的给不在项目里的那份。GPT 这一家把 `write_patch` 换成 `apply_patch` 不在这里体现
     let perms = super::perms::load_in(c);
     let off = plugins::off_in(c);
+    let manual = plugins::manual_in(c);
     let tools_of = |in_project: bool| -> Vec<String> { Toolbox::for_chat(in_project).with_perms(&perms).without_plugins(&off).tools().into_iter().map(|t| t.name).collect() };
     let (plain, in_project) = (tools_of(false), tools_of(true));
     let roles: Vec<RoleCard> = roles_all
@@ -262,8 +299,9 @@ fn from_db(c: &Connection, data: &Path) -> Result<(Handbook, Vec<crate::project:
         })
         .collect();
     let kinds = crew_kinds();
-    let crew: Vec<CrewCard> = kinds.iter().cloned().map(|(k, name, avatar, slot)| crew_card(&setup, k, name, avatar, slot, &off)).collect();
-    let engine_reads: Vec<String> = crate::engines::catalog().tools.iter().filter(|t| t.read_only && t.name().ends_with("_read")).map(|t| t.name().to_string()).collect();
+    let engine = crate::engines::catalog();
+    let crew: Vec<CrewCard> = kinds.iter().cloned().map(|(k, name, avatar, slot)| crew_card(&setup, k, name, avatar, slot, &off, &engine)).collect();
+    let engine_reads: Vec<String> = engine.tools.iter().filter(|t| t.read_only && t.name().ends_with("_read")).map(|t| t.name().to_string()).collect();
     let stations = LOOP
         .iter()
         .map(|(id, name, uses)| {
@@ -289,9 +327,9 @@ fn from_db(c: &Connection, data: &Path) -> Result<(Handbook, Vec<crate::project:
             Station { id: (*id).into(), name: (*name).into(), uses: out }
         })
         .collect();
-    let plugins = plugin_cards(&off);
-    let mut skills: Vec<SkillCard> = plugins::builtin_skills().iter().map(|s| skill_card(s, "builtin", None)).collect();
-    skills.extend(plugins::user_skills(data).iter().map(|s| skill_card(s, "user", None)));
+    let plugins = plugin_cards(&off, &manual);
+    let mut skills: Vec<SkillCard> = plugins::builtin_skills().iter().map(|s| skill_card(s, "builtin", None, &manual)).collect();
+    skills.extend(plugins::user_skills(data).iter().map(|s| skill_card(s, "user", None, &manual)));
     let prompts = crate::prompts::list(c)?.into_iter().map(|p| PromptRow { id: p.uid, label: p.name }).collect();
     let projects = crate::project::store::list(c)?;
     Ok((Handbook { roles, crew, stations, plugins, skills, prompts }, projects))
@@ -302,7 +340,7 @@ pub fn build(state: &AppState) -> Result<Handbook, String> {
     let (mut hb, projects) = state.with_db(|c| from_db(c, &state.paths.root))?;
     for p in projects.iter().filter(|p| !p.missing) {
         let found = crate::project::skills::scan(Path::new(&p.root));
-        hb.skills.extend(found.iter().map(|s| skill_card(s, "project", Some((&p.uid, &p.name)))));
+        hb.skills.extend(found.iter().map(|s| skill_card(s, "project", Some((&p.uid, &p.name)), &[])));
     }
     Ok(hb)
 }
@@ -379,7 +417,7 @@ pub fn copy_in(data: &Path, name: &str) -> Result<SkillCard, String> {
     let title = s.title.replace('\n', " ");
     let text = format!("---\nname: {new}\ndescription: \"{quoted}\"\ntitle: {title}\n---\n\n{}\n", s.body.trim());
     write_user(data, &new, &text)?;
-    plugins::user_skills(data).iter().find(|m| m.name == new).map(|m| skill_card(m, "user", None)).ok_or_else(|| "复制了，但读不回来。".into())
+    plugins::user_skills(data).iter().find(|m| m.name == new).map(|m| skill_card(m, "user", None, &[])).ok_or_else(|| "复制了，但读不回来。".into())
 }
 
 /// 新建的技能的 `---` 头：名字、一句话（正文第一段，和「复制一份」出来的一样写在头里）
@@ -423,7 +461,50 @@ pub fn create_user(data: &Path, name: &str, body: &str) -> Result<SkillCard, Str
         return Err(format!("已经有一份叫「{name}」的技能。"));
     }
     save_user(data, &name, body)?;
-    plugins::user_skills(data).iter().find(|s| s.name == name).map(|s| skill_card(s, "user", None)).ok_or_else(|| "存了，但读不回来。".into())
+    plugins::user_skills(data).iter().find(|s| s.name == name).map(|s| skill_card(s, "user", None, &[])).ok_or_else(|| "存了，但读不回来。".into())
+}
+
+/// 换站主的一个技能的图标（`---` 头里的 `icon`；空的拿掉，界面给默认的）。正文、别的头照旧
+pub fn set_icon(data: &Path, name: &str, icon: &str) -> Result<(), String> {
+    let icon = icon.trim();
+    if !icon.is_empty() && !plugins::SYMBOLS.contains(&icon) {
+        return Err(format!("没有「{icon}」这个图标。"));
+    }
+    let s = plugins::user_skills(data).into_iter().find(|s| s.name == name.trim()).ok_or("这份技能不在了。")?;
+    let rel = s.path.ok_or("找不到这份技能的文件。")?;
+    let file = data.join(&rel);
+    let folder = file.parent().and_then(Path::file_name).map(|f| f.to_string_lossy().to_string()).ok_or("位置不对。")?;
+    let old = std::fs::read_to_string(&file).map_err(|e| format!("读不了：{e}"))?;
+    let head = head_of(&old);
+    let rest = &old.trim_start_matches('\u{feff}')[head.len()..];
+    let mut lines: Vec<&str> = if head.is_empty() { vec!["---", "---"] } else { head.trim_end().lines().collect() };
+    lines.retain(|l| !l.starts_with("icon:"));
+    let line = format!("icon: {icon}");
+    if !icon.is_empty() {
+        let at = lines.len() - 1;
+        lines.insert(at, &line);
+    }
+    let text = format!("{}\n{}", lines.join("\n"), if head.is_empty() { format!("\n{rest}") } else { rest.to_string() });
+    check(&text, &s.name, "user")?;
+    write_user(data, &folder, &text)
+}
+
+/// 删站主的一个技能：整个文件夹（软链接只删链接）；「自己决定用」里记着的一起拿掉
+pub fn delete_user(c: &Connection, data: &Path, name: &str) -> Result<(), String> {
+    let s = plugins::user_skills(data).into_iter().find(|s| s.name == name.trim()).ok_or("这份技能不在了。")?;
+    let rel = s.path.ok_or("找不到这份技能的文件。")?;
+    let class = plugins::class_dir(data, plugins::CHAT);
+    let dir = data.join(&rel).parent().map(Path::to_path_buf).ok_or("位置不对。")?;
+    if dir.parent() != Some(class.as_path()) {
+        return Err("位置不对。".into());
+    }
+    if dir.is_symlink() {
+        std::fs::remove_file(&dir)
+    } else {
+        std::fs::remove_dir_all(&dir)
+    }
+    .map_err(|e| format!("删不了：{e}"))?;
+    plugins::set_auto_in(c, plugins::AutoOf::Skill(&s.name), true).map(|_| ())
 }
 
 /// 改项目的技能：只改项目里已经有的那一份（写在它原来的位置，照项目工具的规矩：不出主文件夹、不写软链接、像密钥的存不进）
@@ -462,12 +543,15 @@ pub fn skill_copy(state: State<AppState>, name: String) -> Result<SkillCard, Str
 }
 
 /// 改技能：`origin` 是 user（站主的）或 project（项目的，`project` 写项目的 uid）；自带的报错。
-/// `body` 是正文（不带 `---` 头；带了就当整份）。`create`：新建一份站主的（同名的已经有了报错，不改它）
+/// `body` 是正文（不带 `---` 头；带了就当整份）。`create`：新建一份站主的（同名的已经有了报错，不改它）。
+/// `icon`：站主的技能换图标（通用的十六枚之一，空的拿掉；不给不动）
 #[tauri::command]
-pub fn skill_save(state: State<AppState>, origin: String, name: String, body: String, project: Option<String>, create: Option<bool>) -> Result<(), String> {
+pub fn skill_save(state: State<AppState>, origin: String, name: String, body: String, project: Option<String>, create: Option<bool>, icon: Option<String>) -> Result<(), String> {
+    let data = &state.paths.root;
+    let icon_of = |name: &str| icon.as_deref().map_or(Ok(()), |i| set_icon(data, name, i));
     match origin.as_str() {
-        "user" if create == Some(true) => create_user(&state.paths.root, &name, &body).map(|_| ()),
-        "user" => save_user(&state.paths.root, &name, &body),
+        "user" if create == Some(true) => create_user(data, &name, &body).and_then(|made| icon_of(&made.name)),
+        "user" => save_user(data, &name, &body).and_then(|_| icon_of(&name)),
         "project" => {
             let uid = project.filter(|p| !p.is_empty()).ok_or("改项目的技能要说是哪个项目。")?;
             let p = state.with_db(|c| crate::project::store::get(c, &uid))?;
@@ -481,4 +565,25 @@ pub fn skill_save(state: State<AppState>, origin: String, name: String, body: St
         "builtin" => Err("自带的技能改不了：先复制一份。".into()),
         o => Err(format!("不认识「{o}」这种技能。")),
     }
+}
+
+/// 删站主的一个技能（自带的、项目的不在这里删）
+#[tauri::command]
+pub fn skill_delete(state: State<AppState>, name: String) -> Result<Handbook, String> {
+    state.with_db(|c| delete_user(c, &state.paths.root, &name))?;
+    build(&state)
+}
+
+/// 带技能的插件「自己决定用」开、关（关了它的技能不进名录，`/命令` 照常）：下一句就照新的来。交回整本说明书
+#[tauri::command]
+pub fn plugin_auto(state: State<AppState>, name: String, auto: bool) -> Result<Handbook, String> {
+    state.with_db(|c| plugins::set_auto_in(c, plugins::AutoOf::Plugin(&name), auto))?;
+    build(&state)
+}
+
+/// 站主的一个技能「自己决定用」开、关
+#[tauri::command]
+pub fn skill_auto(state: State<AppState>, name: String, auto: bool) -> Result<Handbook, String> {
+    state.with_db(|c| plugins::set_auto_in(c, plugins::AutoOf::Skill(&name), auto))?;
+    build(&state)
 }

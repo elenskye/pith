@@ -2,5 +2,5 @@
   "name": "excel",
   "description": "Tools of the installed engine command (excel): outline, read and find spreadsheets; in project chats also edit cells, rows and columns, create workbooks, format, manage sheets and charts (new files written into the project).",
   "version": "2.0.0",
-  "pith": { "title": "表格", "icon": "lib", "required": false, "engine": "excel" }
+  "pith": { "title": "表格", "icon": "excel", "required": false, "engine": "excel" }
 }

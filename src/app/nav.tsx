@@ -15,8 +15,8 @@ export type ChatTarget =
   /** 在这个项目里开新对话（对话历史组头的「＋」）：首页，发出去的第一句属于这个项目 */
   | { kind: "project"; project: string };
 
-/** 设置的十二页（2.0.0 第 2 期加「项目」，第 14 期加「Agent」，第 15 期「Agent」是说明书、「技能」改叫「旧流程」） */
-export type SetSection = "roles" | "projects" | "skills" | "agent" | "kb" | "keys" | "presets" | "usage" | "word" | "import" | "data" | "look";
+/** 设置的十三页（2.0.0 第 2 期加「项目」，第 14 期加「Agent」，第 15 期「Agent」是说明书、「技能」改叫「旧流程」；之后加「插件」） */
+export type SetSection = "roles" | "projects" | "skills" | "agent" | "plugins" | "kb" | "keys" | "presets" | "usage" | "word" | "import" | "data" | "look";
 
 /** 设置各页的名字，按枝桠上的顺序（设置页、⌘K 都从这里取） */
 export const SET_PAGES: [SetSection, string][] = [
@@ -24,6 +24,7 @@ export const SET_PAGES: [SetSection, string][] = [
   ["projects", "项目"],
   ["skills", "旧流程"],
   ["agent", "Agent"],
+  ["plugins", "插件"],
   ["kb", "知识库与检索"],
   ["keys", "API 接口"],
   ["presets", "模型预设"],

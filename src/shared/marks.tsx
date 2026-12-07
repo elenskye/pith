@@ -84,3 +84,17 @@ export function Planted({ onOpen, className = "pith-link" }: { onOpen: () => voi
     </button>
   );
 }
+
+/** 给站主的技能挑的通用图标（方案 pith 1.7.0 的 marks/symbols/，和后端 plugins::SYMBOLS 一样）；没挑的给 DEFAULT_SYMBOL */
+export const SYMBOLS = ["lens", "scale", "pen", "chart", "bookmark", "bulb", "talk", "list", "clock", "map", "ruler", "scissors", "mail", "compass", "tube", "flag"];
+export const DEFAULT_SYMBOL = "list";
+
+/** 插件的图标（marks/plugins/<名字>）；不认得的给默认的通用图标 */
+export const pluginMark = (name: string) => (FILES[`../vendor/pith/marks/plugins/${name}.svg`] ? `plugins/${name}` : `symbols/${DEFAULT_SYMBOL}`);
+
+/** 技能的图标：挑了的用它；自带插件带的用插件的；别的给默认的。origin 认说明书的 builtin（带 plugin）和 / 单子的 plugin:<名字> */
+export function skillMark(s: { icon?: string; origin: string; plugin?: string }): string {
+  if (s.icon && SYMBOLS.includes(s.icon)) return `symbols/${s.icon}`;
+  const plugin = s.plugin ?? (s.origin.startsWith("plugin:") ? s.origin.slice(7) : "");
+  return plugin ? pluginMark(plugin) : `symbols/${DEFAULT_SYMBOL}`;
+}

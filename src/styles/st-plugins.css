@@ -1,0 +1,102 @@
+/* 设置 › 插件（Plugins.tsx）：两个页签、卡片墙、小窗、流程图、挑图标。颜色、字号只从方案变量取。
+   方案里还没有的：卡片墙的卡（.pl-card）、流程图（.pl-flow）、影响的小记号（.tl-fx），以后回 Atelier 补进 Design System。 */
+
+.pl-tabs { margin-bottom: var(--space-5); }
+.pl-tabs .num { margin-left: 7px; font-size: var(--text-small); font-weight: 400; color: var(--color-text-4); }
+.pl-tabs button.is-on .num { color: var(--color-text-3); }
+
+/* 卡片墙：图标、名字、/命令；关着的整张变淡；悬停上墨（.pith-lift 上浮、.pith-ink 淡底滑进来，图标细线重写） */
+.pl-wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: var(--space-3); }
+.pl-card { position: relative; display: grid; grid-template-rows: auto auto 1fr; justify-items: start; align-content: start; gap: 3px; min-width: 0; min-height: 132px; padding: 18px 18px 16px; border-radius: var(--radius-l); background: var(--color-surface); box-shadow: 0 0 0 1px var(--color-line); text-align: left; cursor: pointer; animation: pl-in .4s var(--out) backwards; animation-delay: calc(var(--i, 0) * .03s); }
+.pl-card .pl-ic { width: 40px; height: 40px; margin-bottom: 10px; color: var(--color-text); }
+.pl-card b { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 var(--text-item)/1.35 var(--font-serif); color: var(--color-text); }
+.pl-card b.is-code { font: 600 var(--text-ui)/1.5 var(--font-mono); }
+.pl-card code { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--text-small)/1.4 var(--font-mono); color: var(--color-text-4); }
+.pl-card.is-off > :not(.pl-src) { opacity: .4; transition: opacity .2s; }
+.pl-card.is-off:hover > * { opacity: .7; }
+.pl-src { position: absolute; top: 14px; right: 14px; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px; border-radius: var(--radius-pill); background: var(--color-tint); font: 400 var(--text-tiny)/1.5 var(--font-sans); color: var(--color-text-3); }
+.pl-new { grid-template-rows: 1fr; place-items: center; justify-items: center; align-content: center; background: none; box-shadow: none; border: 1px dashed var(--color-line-2); color: var(--color-text-4); }
+.pl-new:hover { color: var(--color-text); border-color: var(--color-text-4); }
+@keyframes pl-in { from { opacity: 0; transform: translateY(6px); } }
+
+/* 小窗：方案的 Dialog，头上大图标、名字、/命令 */
+.pl-dialog { width: min(90vw, 560px); }
+.pl-dialog.is-wide { width: min(90vw, 660px); }
+.pl-dialog > .pl-head { align-items: center; gap: var(--space-4); margin-bottom: var(--space-5); }
+.pl-big { width: 56px; height: 56px; color: var(--color-text); }
+.pl-big.is-off { opacity: .4; }
+.pl-title { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.pl-title h2 { font: 600 var(--text-lead)/1.2 var(--font-serif); color: var(--color-text); }
+.pl-title code { font: 400 var(--text-ui)/1.4 var(--font-mono); color: var(--color-text-4); }
+.pl-title .pl-name { width: 100%; font: 600 var(--text-item)/1.4 var(--font-mono); }
+.pl-dialog > * + * { margin-top: var(--space-5); }
+.pl-dialog > .pl-head + * { margin-top: 0; }
+
+/* 带的技能、来自的插件：一枚小卡 */
+.pl-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.pl-chip { display: inline-flex; align-items: center; gap: var(--space-2); height: 36px; padding: 0 14px 0 8px; border-radius: var(--radius-pill); box-shadow: inset 0 0 0 1px var(--color-line-2); font: 500 var(--text-ui)/1 var(--font-sans); color: var(--color-text-2); cursor: pointer; }
+.pl-chip:hover { color: var(--color-text); }
+.pl-chip-ic { width: 24px; height: 24px; color: var(--color-text); }
+
+/* 工具：两栏，图标、名字、影响的记号 */
+.pl-tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 2px var(--space-4); margin: 0; padding: var(--space-3) 0 0; border-top: 1px solid var(--color-line); list-style: none; }
+.pl-tools li { display: flex; align-items: center; gap: var(--space-2); min-width: 0; height: 28px; color: var(--color-text-3); }
+.pl-tools li > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--text-small)/1 var(--font-mono); color: var(--color-text-2); }
+.tl-fx { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 50%; font-style: normal; }
+.tl-fx.is-read { color: var(--color-text-4); }
+.tl-fx.is-write { color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 10%, transparent); }
+.tl-fx.is-paid { color: var(--color-second); background: color-mix(in srgb, var(--color-second) 10%, transparent); }
+
+/* 开关：一排，旁边几个字 */
+.pl-switches { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); padding-top: var(--space-4); border-top: 1px solid var(--color-line); }
+.pl-switches label { display: inline-flex; align-items: center; gap: var(--space-2); font: 400 var(--text-ui)/1 var(--font-sans); color: var(--color-text-2); cursor: pointer; }
+.pl-switches label.is-dim { color: var(--color-text-4); cursor: default; }
+.pl-copy { display: inline-flex; align-items: center; gap: 6px; }
+.pl-del { display: grid; place-items: center; width: 30px; height: 30px; margin-left: auto; border-radius: var(--radius-s); color: var(--color-text-4); transition: background .2s, color .2s; }
+.pl-del:hover { background: var(--color-tint); color: var(--color-second); }
+
+/* 技能正文：看的、改的 */
+.pl-body { max-height: 46vh; margin: 0; }
+.pl-editing { display: grid; gap: var(--space-3); justify-items: start; }
+.pl-dialog .pl-editing textarea { width: 100%; height: 300px; max-height: 46vh; resize: vertical; }
+
+/* 挑图标：照设置 › 角色挑印章（.seal-pick）的做法，这里是方的、一排放下十六枚 */
+.pl-pick { display: flex; flex-wrap: wrap; gap: 2px; }
+.pl-pick button { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: var(--radius-s); color: var(--color-text); opacity: .5; cursor: pointer; transition: opacity .2s var(--out), box-shadow .2s var(--out); }
+.pl-pick button:hover { opacity: 1; }
+.pl-pick button .mark { width: 24px; height: 24px; }
+.pl-pick button.is-on { opacity: 1; box-shadow: inset 0 0 0 1.5px var(--color-text); }
+
+/* 流程图：线一段段长出来（照设置枝桠的 br-draw），节点跟着冒出来；回头的那道是强调色 */
+.pl-flow { display: grid; justify-items: center; gap: var(--space-4); }
+.pl-flow svg { display: block; height: auto; overflow: visible; }
+.pl-seg { fill: none; stroke: var(--color-line-2); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 1; animation: pl-draw .45s var(--out) forwards; animation-delay: var(--d); }
+.pl-seg.is-back { stroke: var(--color-accent); stroke-width: 1.5; animation-duration: .8s; }
+.pl-tag { font: 400 var(--text-tiny)/1 var(--font-sans); fill: var(--color-text-4); opacity: 0; animation: pl-fade .3s ease forwards; animation-delay: var(--d); }
+.pl-node { opacity: 0; transform-box: fill-box; transform-origin: center; animation: pl-pop .4s var(--spring) forwards; animation-delay: var(--d); }
+.pl-node text { font: 500 var(--text-item)/1 var(--font-serif); fill: var(--color-text); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+.pl-node.is-step rect { fill: var(--color-page); stroke: var(--color-line-2); stroke-width: 1.4; transition: fill .2s, stroke .2s; }
+.pl-node.is-step { cursor: pointer; outline: none; }
+.pl-node.is-step:hover rect, .pl-node.is-step:focus-visible rect { stroke: var(--color-coral); }
+.pl-node.is-step.is-on rect { fill: var(--color-accent); stroke: var(--color-accent); }
+.pl-node.is-step.is-on text { fill: var(--color-on-accent); }
+.pl-node.is-branch path { fill: var(--color-tint); stroke: var(--color-line-2); stroke-width: 1.4; }
+.pl-node.is-branch text { font: 400 var(--text-small)/1 var(--font-sans); fill: var(--color-text-2); }
+.pl-section { width: 100%; max-height: 260px; overflow: auto; padding: 12px 16px; border-radius: var(--radius-m); background: var(--color-page); font: 400 var(--text-ui)/1.75 var(--font-serif); color: var(--color-text-2); white-space: pre-wrap; overflow-wrap: anywhere; animation: pl-in .3s var(--out); }
+@keyframes pl-draw { to { stroke-dashoffset: 0; } }
+@keyframes pl-fade { to { opacity: 1; } }
+@keyframes pl-pop { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: none; } }
+
+/* 「调查」小窗里的可信度名单（TrustList）：照权限表的三颗点 */
+.trust { margin: 0; }
+.trust .perm-head { background: none; }
+.trust .perm-row { min-height: 40px; }
+.trust .perm-label { font-size: var(--text-item); }
+.trust-reset { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; color: var(--color-text-4); transition: background .2s, color .2s; }
+.trust-reset:hover { background: var(--color-tint); color: var(--color-text); }
+
+@media (prefers-reduced-motion: reduce) {
+  .pl-card, .pl-section { animation: none; }
+  .pl-seg { animation: none; stroke-dashoffset: 0; }
+  .pl-node, .pl-tag { animation: none; opacity: 1; }
+}

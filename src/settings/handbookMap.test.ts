@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Handbook, HandbookSkill } from "@/shared/ipc";
-import { RING, VIEW, edgeTarget, groupSkills, layout, linked, orderRoles, ringPoints, skillKey, tidySkillName } from "./handbookMap.ts";
+import { RING, VIEW, edgeTarget, layout, linked, orderRoles, ringPoints, skillKey, tidySkillName } from "./handbookMap.ts";
 
 const LOOP: Handbook["loop"] = [
   { id: "ask", name: "问", uses: [{ kind: "feature", id: "ask_card", label: "ASK 卡" }] },
@@ -64,13 +64,8 @@ test("picking a node lights it and whatever it is linked to", () => {
   assert.equal(linked(edges, null).size, 0);
 });
 
-test("skills are grouped builtin, user, then one group per project; empty groups drop out but yours stays", () => {
-  const s = (name: string, origin: HandbookSkill["origin"], project?: string): HandbookSkill => ({ name, title: name, description: "", origin, project, editable: origin !== "builtin", body: "" });
-  const g = groupSkills([s("p1", "project", "pj-a"), s("b1", "builtin"), s("u1", "user"), s("p2", "project", "pj-b"), s("p3", "project", "pj-a")]);
-  assert.deepEqual(g.map((x) => x.key), ["builtin", "user", "project:pj-a", "project:pj-b"]);
-  assert.deepEqual(g[2].skills.map((x) => x.name), ["p1", "p3"]);
-  assert.deepEqual(groupSkills([s("u1", "user")]).map((x) => x.key), ["user"]);
-  assert.deepEqual(groupSkills([s("b1", "builtin"), s("p1", "project", "pj-a")]).map((x) => x.key), ["builtin", "user", "project:pj-a"]);
+test("skill names are tidied as typed; the same name in two places is two cards", () => {
+  const s = (name: string, origin: HandbookSkill["origin"], project?: string) => ({ name, origin, project });
   assert.equal(tidySkillName("Tidy notes_v2"), "tidy-notes-v2");
   assert.notEqual(skillKey(s("x", "user")), skillKey(s("x", "project", "pj-a")));
 });
