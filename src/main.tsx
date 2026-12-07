@@ -2,7 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "@/app/App";
-import { installPlainInputs } from "@/shared/plainInputs";
+import { installContextMenuGuard, installPlainInputs } from "@/shared/plainInputs";
 import { startRenderer } from "@/cite/renderer";
 import { PickerApp } from "@/picker/Picker";
 import { PreviewApp } from "@/preview/Preview";
@@ -27,6 +27,7 @@ if (import.meta.env.DEV && params.has("mock")) {
 }
 
 installPlainInputs();
+if (!import.meta.env.DEV) installContextMenuGuard();
 
 // 开发构建里 ?perf：量换配色的帧（src/dev/perfProbe.ts）
 if (import.meta.env.DEV && (params.has("perf") || import.meta.env.VITE_PITH_PERF)) void import("./dev/perfProbe").then((m) => m.runPerfProbe(import.meta.env.VITE_PITH_PERF));

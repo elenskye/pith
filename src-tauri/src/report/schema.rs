@@ -59,7 +59,7 @@ pub fn write() -> Value {
             "block": block()
         }, "required": ["op"] } },
         "sources": sources(),
-        "gaps": { "type": "string", "description": "没查到的：哪些小问题没找到可靠的来源、哪些数对不上" }
+        "gaps": { "type": "string", "description": "没查到的：哪些小问题没找到可靠的来源、哪些数对不上；几条就写成列表，一条一行" }
     }, "required": ["action"] })
 }
 

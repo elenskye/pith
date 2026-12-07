@@ -32,3 +32,17 @@ export function installPlainInputs(root: HTMLElement = document.body) {
     for (const r of records) r.addedNodes.forEach(scan);
   }).observe(root, { childList: true, subtree: true });
 }
+
+/** 右键的系统菜单只在有用的地方留着：文本框里（剪切、粘贴）、选中了字（拷贝、查询）。别处 WKWebView 给的只有一条「Reload」，拦掉 */
+export function keepsSystemMenu(target: EventTarget | null, selected: string): boolean {
+  const el = target instanceof Element ? target : null;
+  if (el?.closest("input, textarea, [contenteditable]")) return true;
+  return selected.trim().length > 0;
+}
+
+/** 启动时调用一次（只在打包的 App 里：开发时留着系统菜单的「检查元素」）。自己画菜单的地方照旧，它们本来就拦了 */
+export function installContextMenuGuard() {
+  window.addEventListener("contextmenu", (e) => {
+    if (!keepsSystemMenu(e.target, window.getSelection()?.toString() ?? "")) e.preventDefault();
+  });
+}
