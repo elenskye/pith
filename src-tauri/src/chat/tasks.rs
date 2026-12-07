@@ -231,11 +231,11 @@ fn transcript_of(r: &Row) -> Vec<Message> {
     ]
 }
 
-/// 任务卡（消息的 body）：`task` 一块（报告、几句里的编号照回答那样换成 [n]，和 `cites` 的顺序一致）、页边注 `cites`；
-/// `said` 是报告原文（编号还是 `[P123]`，只给模型的历史用，界面上去掉）
-pub fn card_body(c: &Connection, r: &Row) -> Result<Value, String> {
-    let cites = cite::cites(c, &cite::handles(&r.report))?;
-    let report = cite::number(&r.report, &cite::order_of(&cites));
+/// 任务卡（消息的 body）：`task` 一块（报告、几句里的编号照回答那样换成 [n]：号照它接上的那一支的表连着编，2.0.3）、
+/// 页边注 `cites`；`said` 是报告原文（编号还是 `[P123]`，只给模型的历史用，界面上去掉）
+pub fn card_body(c: &Connection, r: &Row, table: &mut cite::Numbers) -> Result<Value, String> {
+    let cites = cite::cites_in(c, &cite::handles(&r.report), table)?;
+    let report = cite::number_cites(&r.report, &cites);
     Ok(json!({
         "task": {
             "uid": r.uid,
@@ -279,10 +279,19 @@ fn here(c: &Connection, r: &Row) -> Result<bool, String> {
 /// 存卡：对话里加一条任务卡，报告里的编号记进证据账、标成引过（站主在卡里看得见、点得开），标上存过了。
 /// 卡接在派它的那一支后面：就是看着的这一支的接在最后；站主换了一版、重答过的，接回它自己那一支，不换看着的。交回消息的行号
 pub fn post(c: &Connection, r: &Row, now: &str) -> Result<i64, String> {
-    let body = card_body(c, r)?;
-    let id = match r.origin {
-        Some(o) if !here(c, r)? => store::add_message_on(c, &r.conversation, o, AUTHOR, &body, now).or_else(|_| store::add_message_id(c, &r.conversation, AUTHOR, &body, now))?,
-        _ => store::add_message_id(c, &r.conversation, AUTHOR, &body, now)?,
+    // 接回别的那一支的：照那一支编号（那条不在了就照看着的这一支，和下面存卡一样退回去）
+    let away = match r.origin {
+        Some(o) if !here(c, r)? => Some(o),
+        _ => None,
+    };
+    let branch = match away {
+        Some(o) => store::branch_from(c, &r.conversation, o).or_else(|_| store::get(c, &r.conversation).map(|v| v.messages))?,
+        None => store::get(c, &r.conversation)?.messages,
+    };
+    let body = card_body(c, r, &mut super::numbers::table(&branch))?;
+    let id = match away {
+        Some(o) => store::add_message_on(c, &r.conversation, o, AUTHOR, &body, now).or_else(|_| store::add_message_id(c, &r.conversation, AUTHOR, &body, now))?,
+        None => store::add_message_id(c, &r.conversation, AUTHOR, &body, now)?,
     };
     let conv = store::conv_id(c, &r.conversation)?;
     evidence::record(c, conv, id, &evidence::turns_of(&body), &|_| false, now)?;

@@ -1,5 +1,5 @@
 // 右侧浮出栏（2.0.0 第 13 期）：页边注那一栏的位置和宽度。上半是这段对话在跑的后台的活（印章、标题、到哪一步、停），
-// 下半是这段用到的资料（按资料分组，点一条照页边注那样跳原文）。两块都没有就不出现。
+// 下半是这段用到的资料（按资料分组，前面是正文里的号（整段对话连着编，2.0.3），点一条照页边注那样跳原文）。两块都没有就不出现。
 // 放不下（窄窗口、整宽的技能页）或者有页边注开着时，收成输入框旁一个小圆点（有在跑的会呼吸），点开在圆点上面浮出，点别处、Esc、跳走了都收回。
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -148,6 +148,7 @@ function SideBody({ running, groups, onStop, onJump }: { running: TaskView[]; gr
                 {g.cites.map((c, i) => (
                   <li key={i}>
                     <button disabled={!jumpOf(c)} onClick={() => onJump(c)}>
+                      {c.n > 0 && <b className="pith-ref">{c.n}</b>}
                       {c.loc && <span className="num">{c.loc}</span>}
                       <q>{c.text}</q>
                     </button>

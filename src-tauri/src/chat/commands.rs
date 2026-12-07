@@ -41,6 +41,12 @@ pub fn chat_get(state: State<AppState>, runs: State<Runs>, uid: String) -> Resul
         if let Err(e) = super::evidence::backfill(c, &uid, &super::evidence::app_reads, &now_iso()) {
             eprintln!("补证据账失败：{e}");
         }
+        // 老对话：引用编号照整段对话连着编重排一遍（2.0.3）；正在答的等答完再补
+        if !runs.running(&uid)
+            && let Err(e) = super::numbers::backfill(c, &uid)
+        {
+            eprintln!("补编号失败：{e}");
+        }
         store::get(c, &uid)
     })?;
     Ok(run::for_ui(conv, runs.running(&uid)))
@@ -93,8 +99,25 @@ pub fn chat_variant(app: AppHandle, state: State<AppState>, runs: State<Runs>, u
 
 /// 小环：这段对话用了窗口的多少、各块多少（还没答过一回是 null）
 #[tauri::command]
-pub fn chat_context(state: State<AppState>, uid: String) -> Result<Option<super::compact::Measure>, String> {
-    state.with_db(|c| store::get(c, &uid)).map(|conv| super::compact::measure(&conv))
+///
+/// 窗口照现在挑的预设算（2.0.3：换了预设当下就变）：`preset` 给了用它（首页挑的），没给用这段对话实际用的。
+/// 没答过的（新对话、首页）系统提示和工具现估；`role` 是首页挑的角色
+pub fn chat_context(app: AppHandle, state: State<AppState>, uid: Option<String>, preset: Option<String>, role: Option<String>) -> Result<Option<super::compact::Measure>, String> {
+    let conv = match uid.as_deref().filter(|u| !u.is_empty()) {
+        Some(u) => Some(state.with_db(|c| store::get(c, u))?),
+        None => None,
+    };
+    let preset = preset.filter(|p| !p.is_empty()).or_else(|| conv.as_ref().map(|c| c.preset_effective.clone()));
+    let main = crate::gateway::commands::picks(&app, &state, preset.as_deref()).main;
+    let (window, vision) = (crate::harness::clear::window_for(main.model), main.model.vision());
+    let (system, tools) = match conv.as_ref().and_then(super::compact::stored_fixed) {
+        Some(st) => st,
+        None => {
+            let role = role.filter(|r| !r.is_empty()).or_else(|| conv.as_ref().map(|c| c.role.clone())).unwrap_or_else(|| "pith".into());
+            run::fixed_estimate(&state, &role, conv.as_ref().and_then(|c| c.project.as_deref()), vision)?
+        }
+    };
+    Ok(Some(super::compact::measure_with(conv.as_ref(), super::compact::Fixed { window, vision, system, tools })))
 }
 
 /// 站主点「压缩」：较早的回合现在就换成摘要（留最后一回完整）。要调模型：在线程池里跑。

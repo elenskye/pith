@@ -38,6 +38,25 @@ pub struct LiveView {
     /// 同上，带怎么撤：只给 Rust（退出时没答完、出错了，存进 body 还能撤），不给界面
     #[serde(skip)]
     pub kept: Vec<harness::perms::Row>,
+    /// 这一回接着写进的那条消息的位置（停在 ASK 卡上先存过的、答了卡接着开的一回）：界面不再单画那一条，只画这一回
+    pub into: Option<i64>,
+    /// 这一回请来的角色已经存进对话的有几条（停在 ASK 卡上时先存的）：对话刷新过（看得到 `into` 那一条）就不再画这几条
+    pub guests_saved: usize,
+    /// 编号表（2.0.3，这一支到这一回开始、加上这一回请来的角色引的）和站主这一回写的光秃秃的号：正在写的正文照它换号
+    #[serde(skip)]
+    pub turn: super::numbers::Turn,
+    /// 正在写的正文里查过库的编号、其中库里没有的
+    #[serde(skip)]
+    pub checked: Vec<cite::Handle>,
+    #[serde(skip)]
+    pub gone: Vec<cite::Handle>,
+}
+
+impl LiveView {
+    /// 正文里还没查过库的编号
+    pub(super) fn unchecked(&self) -> Vec<cite::Handle> {
+        cite::handles(&cite::with_aliases(&self.text, &self.turn.aliases)).into_iter().filter(|h| !self.checked.contains(h)).collect()
+    }
 }
 
 /// 交给等着的闸门的
@@ -164,10 +183,10 @@ impl Runs {
         Some(c)
     }
 
-    /// 正文里的段落编号（[P123]）已经换成 [1]
+    /// 正文里的段落编号（[P123]）已经照这段对话的表换成 [n]（新的接着往下编，和存下的一样）
     pub fn view(&self, conv: &str) -> Option<LiveView> {
         let mut v = held(&self.live).get(conv).map(|l| held(&l.view).clone())?;
-        v.text = cite::number_live(&v.text);
+        v.text = v.turn.live(&v.text, &v.gone);
         Some(v)
     }
 
@@ -232,8 +251,9 @@ pub fn save_half(c: &rusqlite::Connection, half: &Half, now: &str) -> Result<boo
     if conv.messages.last().is_none_or(|m| m.author != "you" && m.author != super::tasks::AUTHOR) || (half.view.text.trim().is_empty() && half.view.steps.is_empty()) {
         return Ok(false);
     }
-    let cites = cite::cites(c, &cite::handles(&half.view.text))?;
-    let text = cite::number(&half.view.text, &cite::order_of(&cites));
+    let mut turn = super::numbers::Turn::of(&conv.messages, None);
+    let cites = turn.cites(c, &half.view.text)?;
+    let text = cite::number_cites(&half.view.text, &cites);
     let body = json!({
         "steps": half.view.steps,
         "paragraphs": paragraphs(&text),

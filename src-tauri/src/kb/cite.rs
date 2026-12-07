@@ -6,6 +6,8 @@
 //! - 编号按第一次出现的顺序；一处写几个（`[P12, W34]`、`[P12][P34]`）就是几个编号；一段范围（`[P12–P15]`）换成 `[a]–[b]`。
 //! - 库里没有的编号原样留着（程序不改模型的话，`0030`）。
 //! - 存进知识库的回答：编号后面附上「出处」一节（换了地方 [1] 还看得懂）。
+//! - 对话里整段连着编（2.0.3）：一支对话一张「编号 → 第几号」的表（`Numbers`），同一段原文在这一支里永远是同一个号，
+//!   新引的接着往下编；表怎么从存下的回答里拼、老对话怎么补在 `chat::numbers`。调查报告、存进知识库的那一份照旧各自从 1 编。
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -18,6 +20,20 @@ use super::retrieve::{self, Partner};
 pub enum Handle {
     P(i64),
     W(i64),
+}
+
+impl Handle {
+    /// `P123` / `W45` → 编号；别的不认
+    pub fn parse(s: &str) -> Option<Handle> {
+        let s = s.trim();
+        let (k, n) = s.split_at_checked(1)?;
+        let n: i64 = n.parse().ok()?;
+        match k {
+            "P" | "p" => Some(Handle::P(n)),
+            "W" | "w" => Some(Handle::W(n)),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Display for Handle {
@@ -214,10 +230,15 @@ pub fn retain(text: &str, keep: impl Fn(Handle) -> bool) -> String {
 
 /// 换成 [1]、[2]：`order` 是编号的顺序（第几个就是几）；里面有不认识的那一处原样留着
 pub fn number(text: &str, order: &[Handle]) -> String {
+    number_by(text, |h| order.iter().position(|x| *x == h).map(|i| i + 1))
+}
+
+/// 换成 [n]：`n_of` 给每个编号的号；一处里有给不出号的，那一处原样留着
+pub fn number_by(text: &str, n_of: impl Fn(Handle) -> Option<usize>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     for g in groups_full(text) {
-        let ns: Option<Vec<usize>> = g.ids.iter().map(|id| order.iter().position(|x| x == id).map(|i| i + 1)).collect();
+        let ns: Option<Vec<usize>> = g.ids.iter().map(|id| n_of(*id)).collect();
         if let Some(ns) = ns {
             out.push_str(&text[last..g.start]);
             let mut seen = Vec::new();
@@ -238,9 +259,140 @@ pub fn number(text: &str, order: &[Handle]) -> String {
     out
 }
 
-/// 正在写的时候：所有编号都按出现的顺序换（还不查库）
-pub fn number_live(text: &str) -> String {
-    number(text, &handles(text))
+/// 给人看的摘要（2.0.3）：有号的换成 [n]，一个号都没有的那一处连同前面的空格去掉
+pub fn number_or_drop(text: &str, n_of: impl Fn(Handle) -> Option<usize>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for g in groups_full(text) {
+        let ns: Vec<usize> = g.ids.iter().filter_map(|id| n_of(*id)).fold(Vec::new(), |mut v, n| {
+            if !v.contains(&n) {
+                v.push(n);
+            }
+            v
+        });
+        let before = &text[last..g.start];
+        if ns.is_empty() {
+            out.push_str(before.trim_end_matches(' '));
+        } else {
+            out.push_str(before);
+            for n in ns {
+                out.push_str(&format!("[{n}]"));
+            }
+        }
+        last = g.end;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// 照页边注上的号换（`Cite.n`，2.0.3 起是整段对话连着编的号）
+pub fn number_cites(text: &str, cites: &[Cite]) -> String {
+    number_by(text, |h| cites.iter().find(|x| x.key == Some(h)).map(|x| x.n))
+}
+
+/// 一支对话的编号表（2.0.3）：编号 → 第几号，按这一支第一次被引的先后；新的接着往下编
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Numbers {
+    by: Vec<(Handle, usize)>,
+    /// 下一个新编号给几（表里号的最大值 + 1；老消息里认不出是哪一段的号也算进去，不撞）
+    next: usize,
+}
+
+impl Numbers {
+    pub fn get(&self, h: Handle) -> Option<usize> {
+        self.by.iter().find(|(x, _)| *x == h).map(|(_, n)| *n)
+    }
+
+    /// 第 n 号是哪一段
+    pub fn handle_of(&self, n: usize) -> Option<Handle> {
+        self.by.iter().find(|(_, m)| *m == n).map(|(h, _)| *h)
+    }
+
+    /// 给号：表里有就是那个号，没有就接着往下编
+    pub fn assign(&mut self, h: Handle) -> usize {
+        if let Some(n) = self.get(h) {
+            return n;
+        }
+        let n = self.next.max(1);
+        self.by.push((h, n));
+        self.next = n + 1;
+        n
+    }
+
+    /// 存下的一条：编号和号都没人占才记（老消息各自从 1 编，撞了的不记）。号照样算进「下一个」
+    pub fn note(&mut self, h: Option<Handle>, n: usize) {
+        self.next = self.next.max(n + 1).max(1);
+        if let Some(h) = h
+            && self.get(h).is_none()
+            && self.handle_of(n).is_none()
+        {
+            self.by.push((h, n));
+        }
+    }
+}
+
+/// 光秃秃的 `[3]`（只有数字）：（字节起止, 号）
+fn bare_groups(text: &str) -> Vec<(usize, usize, usize)> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'[' {
+            let mut j = i + 1;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > i + 1 && j < b.len() && b[j] == b']' && j - i <= 6 {
+                if let Ok(n) = text[i + 1..j].parse::<usize>() {
+                    out.push((i, j + 1, n));
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// 文字里光秃秃的 `[n]`（站主照界面上的号写的），按出现的顺序、不重复
+pub fn bare(text: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    for (_, _, n) in bare_groups(text) {
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// 认编号用的一份：光秃秃的 `[n]` 在 `aliases` 里的换成它对着的编号（`[P123]`），别的原样。只用来找编号，不存、不给人看
+pub fn with_aliases(text: &str, aliases: &[(usize, Handle)]) -> String {
+    if aliases.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut last = 0;
+    for (s, e, n) in bare_groups(text) {
+        if let Some((_, h)) = aliases.iter().find(|(m, _)| *m == n) {
+            out.push_str(&text[last..s]);
+            out.push_str(&format!("[{h}]"));
+            last = e;
+        }
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// 正在写的时候：照这支对话的表换，新出现的接着往下编；`gone` 是查过库里没有的（和存下时一样不给号）
+pub fn number_live(text: &str, table: &Numbers, aliases: &[(usize, Handle)], gone: &[Handle]) -> String {
+    let mut t = table.clone();
+    for h in handles(&with_aliases(text, aliases)) {
+        if !gone.contains(&h) {
+            t.assign(h);
+        }
+    }
+    number_by(text, |h| if gone.contains(&h) { None } else { t.get(h) })
 }
 
 /// 页边注的一条
@@ -277,8 +429,16 @@ pub struct Cite {
     pub images: Vec<CiteImage>,
     /// 出自种进知识库的本机文件（1.3.0）：页边注里「打开原文件」
     pub open_file: bool,
-    #[serde(skip)]
+    /// 是哪一段（`P123` / `W45`）：存下来，以后拼编号表、老对话补号都认它
+    #[serde(rename = "handle", skip_serializing_if = "Option::is_none", serialize_with = "handle_ser")]
     pub key: Option<Handle>,
+}
+
+fn handle_ser<S: serde::Serializer>(h: &Option<Handle>, s: S) -> Result<S::Ok, S::Error> {
+    match h {
+        Some(h) => s.serialize_str(&h.to_string()),
+        None => s.serialize_none(),
+    }
 }
 
 /// 页边注里的一张图
@@ -304,13 +464,35 @@ fn kind_of(src: &retrieve::Source, role: &str) -> String {
 
 /// 查出编号对着的段落，按 `ids` 的顺序编号；库里没有的跳过
 pub fn cites(c: &Connection, ids: &[Handle]) -> Result<Vec<Cite>, String> {
+    let mut k = 0;
+    cites_with(c, ids, |_| {
+        k += 1;
+        k
+    })
+}
+
+/// 同上，号照这支对话的表给（新的接着往下编，记进表里）
+pub fn cites_in(c: &Connection, ids: &[Handle], table: &mut Numbers) -> Result<Vec<Cite>, String> {
+    cites_with(c, ids, |h| table.assign(h))
+}
+
+/// 这个编号库里还有没有
+pub fn exists(c: &Connection, h: Handle) -> Result<bool, String> {
+    Ok(match h {
+        Handle::P(pid) => passages::get(c, pid)?.is_some(),
+        Handle::W(bid) => crate::web::store::block(c, bid)?.is_some(),
+    })
+}
+
+/// 查出编号对着的段落；`n_of` 只在查到了的时候调（库里没有的不占号）
+fn cites_with(c: &Connection, ids: &[Handle], mut n_of: impl FnMut(Handle) -> usize) -> Result<Vec<Cite>, String> {
     let mut partners: std::collections::HashMap<i64, Option<Partner>> = std::collections::HashMap::new();
     let mut out = Vec::new();
     for id in ids {
-        let n = out.len() + 1;
         match *id {
             Handle::P(pid) => {
                 let Some(p) = passages::get(c, pid)? else { continue };
+                let n = n_of(*id);
                 let src = retrieve::source(c, p.material_id)?;
                 let pair = retrieve::pair_of(c, &p, &mut partners)?;
                 let by = if src.sub.is_empty() { String::new() } else { format!(" {}", src.sub) };
@@ -339,6 +521,7 @@ pub fn cites(c: &Connection, ids: &[Handle]) -> Result<Vec<Cite>, String> {
             }
             Handle::W(bid) => {
                 let Some((b, page)) = crate::web::store::block(c, bid)? else { continue };
+                let n = n_of(*id);
                 let saved = match super::store::by_source(c, "web_page", &page.id.to_string())? {
                     Some(uid) => Some(super::store::material_get(c, &uid)?),
                     None => None,
@@ -396,16 +579,17 @@ pub fn resolve(c: &Connection, text: &str) -> Result<(String, Vec<Cite>), String
     Ok((number(text, &order_of(&cites)), cites))
 }
 
-/// 存进知识库的正文：编号换成 [n]，后面附上出处
+/// 存进知识库的正文：编号换成 [n]，后面附上出处。拿出去单独看的一份：照这一份里的先后从 1 编（不用对话里连着编的号）
 pub fn with_sources(text: &str, cites: &[Cite]) -> String {
-    let mut out = number(text, &order_of(cites));
-    let used: Vec<&Cite> = cites.iter().filter(|x| out.contains(&format!("[{}]", x.n))).collect();
+    let order = order_of(cites);
+    let mut out = number(text, &order);
+    let used: Vec<(usize, &Cite)> = cites.iter().filter_map(|x| Some((order.iter().position(|h| Some(*h) == x.key)? + 1, x))).filter(|(n, _)| out.contains(&format!("[{n}]"))).collect();
     if !used.is_empty() {
         out.push_str("\n\n出处：");
-        for x in used {
+        for (n, x) in used {
             let src = if x.kind == "网页" { format!("「{}」", x.src) } else { x.src.clone() };
             let url = x.url.as_ref().map(|u| format!(" {u}")).unwrap_or_default();
-            out.push_str(&format!("\n[{}] {src} {}{url}", x.n, x.loc));
+            out.push_str(&format!("\n[{n}] {src} {}{url}", x.loc));
         }
     }
     out
@@ -423,7 +607,7 @@ mod tests {
         assert_eq!(number(t, &[P(12), P(34), W(56), P(99)]), "分工靠交换 [1]，市场小就分不细[2]。又见 [1][3] 和 [3][4]。这里 [1] 和 [P] 不动，[P7 不完整。");
         // 不认识的那一处原样留着；P5 和 W5 是两个编号
         assert_eq!(number("甲 [P12] 乙 [P5, P12] 丙 [W12]", &[P(12)]), "甲 [1] 乙 [P5, P12] 丙 [W12]");
-        assert_eq!(number_live("还在写 [P8]，接着 [w3]"), "还在写 [1]，接着 [2]");
+        assert_eq!(number_live("还在写 [P8]，接着 [w3]", &Numbers::default(), &[], &[]), "还在写 [1]，接着 [2]");
         assert_eq!(handles("[p7]；[ P8 ]"), [P(7), P(8)]);
         assert_eq!(W(3).to_string(), "W3");
         // 范围：两头各一个编号，中间一条线

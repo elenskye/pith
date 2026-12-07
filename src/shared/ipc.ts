@@ -1333,6 +1333,8 @@ export type ChatCite = {
   images?: KbPicture[];
   /** 出自种进知识库的本机文件（1.3.0 第 3 期）：「打开原文件」 */
   openFile?: boolean;
+  /** 是哪一段（P123 / W45，2.0.3）：n 是整段对话连着编的号，同一段在这一支里同一个号 */
+  handle?: string;
 };
 /** kind=page（2.0.0 第 8 期）：url 是本机网址，点开是预览窗，不「存进」 */
 export type ChatDelivery = { kind: string; title: string; desc: string; meta: string; kb: { uid: string; name: string } | null; body?: string; url?: string | null };
@@ -1386,7 +1388,7 @@ export type PermRow = {
 /** 提议写的项目技能（propose_skill）：点「存」才写进 path；saved 是存进去的位置 */
 export type ChatSkillCard = { name: string; description: string; body: string; path: string; replaces: boolean; saved?: string };
 /** 技能（2.0.0 第 5 期，plugins.rs）：origin 是 plugin:<插件>、user、project */
-export type SkillFile = { name: string; description: string; title: string; origin: string; path: string | null };
+export type SkillFile = { name: string; description: string; title: string; origin: string; path: string | null; icon?: string };
 /** done 写完 / asked 问了你 / limit 轮数到了 / looping 打转 / stopped 停了 / budget 月上限 / refusal 拒答 / truncated 被截断 / error 出错 */
 export type ChatEnding = "done" | "asked" | "limit" | "looping" | "stopped" | "budget" | "refusal" | "truncated" | "error";
 /** 一条消息的内容：你说的只有 text；Pith 的是状态行、段落（[n] 是编号）、出处、问题卡、交付卡，和这一回用的模型、花的钱、怎么结束的 */
@@ -1431,7 +1433,7 @@ export type ChatBody = {
 };
 /** variants：站主这一句重答过（2.0.0 第 10 期），看着的是第几版（index 从 1 起）、每一版站主那一句的位置 */
 export type ChatMessage = { position: number; author: string; body: ChatBody; createdAt: string; variants?: { index: number; positions: number[] } | null };
-/** 压过的地方（2.0.0 第 10 期）：盖到 upto 那一条（含），后面画一条细线，点开看摘要 */
+/** 压过的地方（2.0.0 第 10 期）：盖到 upto 那一条（含），后面画一条细线，点开看摘要（编号是这一支连着编的 [n]，2.0.3） */
 export type ChatSummaryMark = { upto: number; text: string };
 /** 小环（2.0.0 第 10 期）：窗口多大、各块估多少；到 threshold（比例）下一回发之前自动压 */
 export type ChatContext = { window: number; system: number; tools: number; summary: number; chat: number; used: number; threshold: number; canCompact: boolean };
@@ -1457,7 +1459,8 @@ export type ChatPlanItem = { content: string; status: "pending" | "in_progress" 
 /** @ 点名的以前的一段（2.0.0 第 11 期）：chat 对话（uid 是对话的）、research 调查报告（uid 是报告的） */
 export type ChatRef = { kind: "chat" | "research"; uid: string; title: string };
 /** 正在回答的那一回（轮询 chat_live） */
-export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; board?: ChatBoardItem[]; plan?: ChatPlanItem[]; guests?: { author: string; body: ChatBody }[]; changes?: ChatChange[] };
+/** into：这一回接着写进的那条消息的位置（停在 ASK 卡上先存过的），对话里不再单画它；guestsSaved：这一回请来的角色已经存进对话的几条 */
+export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; board?: ChatBoardItem[]; plan?: ChatPlanItem[]; guests?: { author: string; body: ChatBody }[]; changes?: ChatChange[]; into?: number | null; guestsSaved?: number };
 /** pending：等着你回答的 ASK 卡（点过停、App 重开过；正在回答时看 chatLive 的 ask） */
 /** preset：输入框下面换过的预设（只这段，2.0.0 第 15 期）；null 跟着主角色。presetEffective：实际用的预设 id */
 export type Chat = Omit<ChatSummary, "uid"> & { uid: string; kbs: string[]; messages: ChatMessage[]; running: boolean; pending?: AskCard | null; summaries?: ChatSummaryMark[]; preset: string | null; presetEffective: string };
@@ -1529,13 +1532,18 @@ export type LoopUse = { kind: "tool" | "crew" | "role" | "feature"; id: string; 
 /** 角色：mark 是头像字（没选头像时用） */
 export type HandbookRole = { uid: string; name: string; mark: string; avatar: string | null; preset: string; presetLabel: string; prompt: string; tools: string[] };
 /** 子代理：slot 是它用的那一格的名字（preset 是那一格选的预设），提示词只看 */
-export type HandbookCrew = { kind: CrewKind; name: string; avatar: string; slot: string; preset: string; presetLabel: string; tools: { name: string; plugin: string }[]; prompt: string };
+export type HandbookCrew = { kind: CrewKind; name: string; avatar: string; slot: string; preset: string; presetLabel: string; tools: HandbookTool[]; prompt: string };
+/** 一个工具：effect 是只读 read、会写 write（改库、改文件、出新文件）、花钱 paid（另叫一次模型或付费的服务） */
+export type HandbookTool = { name: string; plugin: string; effect: "read" | "write" | "paid" };
+/** 流程图的一个节点（plugin.json 的 pith.flow）：一步（指技能里的一个小标题）、判断（是 / 否两支，走完汇合）、回到某一步 */
+export type FlowNode = { kind: "step"; skill: string; heading: string } | { kind: "branch"; label: string; yes: FlowNode[]; no: FlowNode[] } | { kind: "back"; to: string };
 export type HandbookStation = { id: LoopId; name: string; uses: LoopUse[] };
 /** 技能：builtin 自带插件的（只看，要改先复制一份；plugin 是哪个插件）、user 站主的、project 项目的（project 是项目的 uid、projectName 是名字）。
  *  name 是调用名（自带的是「插件:技能」），title 是 / 单子里写的；body 是正文（不带 `---` 头） */
-export type HandbookSkill = { name: string; title: string; description: string; origin: "builtin" | "user" | "project"; project?: string; projectName?: string; plugin?: string; editable: boolean; body: string };
-/** 插件：icon 是 plugin.json 的 pith.icon；required 的关不了；tools 是它的工具（引擎那几组照装好的 engine），skills 是它带的技能的调用名 */
-export type HandbookPlugin = { name: string; title: string; icon: string; required: boolean; enabled: boolean; command: string | null; tools: { name: string; plugin: string }[]; skills: string[] };
+export type HandbookSkill = { name: string; title: string; description: string; origin: "builtin" | "user" | "project"; project?: string; projectName?: string; plugin?: string; editable: boolean; icon: string; auto: boolean; body: string };
+/** 插件：icon 是 plugin.json 的 pith.icon（= 插件名，marks/plugins/<icon>）；required 的关不了；tools 是它的工具（引擎那几组照装好的 engine），
+ *  skills 是它带的技能的调用名；auto：「自己决定用」开着；flow：流程图（有做法的才有） */
+export type HandbookPlugin = { name: string; title: string; icon: string; required: boolean; enabled: boolean; auto: boolean; command: string | null; tools: HandbookTool[]; skills: string[]; flow: FlowNode[] };
 export type Handbook = {
   roles: HandbookRole[];
   crew: HandbookCrew[];
@@ -1642,8 +1650,8 @@ export type KbFile = { id: number; path: string; name: string; format: string; s
 /** 种一个本机文件的结果：new 新种的 / updated 文件改过了、更新了同一份 / same 已经有同样的一份 / library 是文献库里的那份 PDF（1.3.0 第 5 期）/
  *  kept 已经导入文献库的 PDF 改过了，文献库里那份没换 / failed 读不了（error 是为什么） */
 export type KbFilePlanted = { name: string; status: "new" | "updated" | "same" | "library" | "kept" | "failed"; material: Material | null; error: string | null };
-/** 「种进来 › 文件…」认的扩展名（1.3.0 第 5 期起有 PDF） */
-export const KB_FILE_EXTENSIONS = ["txt", "text", "md", "markdown", "rtf", "srt", "vtt", "html", "htm", "xhtml", "docx", "doc", "epub", "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff"];
+/** 「种进来 › 文件…」认的扩展名（1.3.0 第 5 期起有 PDF，2.0.3 起有表格；和 Rust 的 `kb::files::Format::of` 一致） */
+export const KB_FILE_EXTENSIONS = ["txt", "text", "md", "markdown", "rtf", "srt", "vtt", "html", "htm", "xhtml", "docx", "doc", "epub", "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "csv", "tsv", "xlsx", "xlsm", "xls", "xlsb", "ods"];
 /** 文件夹扫一遍的清单（1.3.0 第 5 期）：要读的（新的、改过的）、没改的几份、每种几份、原文件不在了的、跳过的和为什么 */
 export type KbFolderScan = {
   folder: string;
@@ -1751,7 +1759,8 @@ export const api = {
   /** 换着看重答过的几版：站主那一句的另一版的位置 */
   chatVariant: (uid: string, position: number) => invoke<Chat>("chat_variant", { uid, position }),
   /** 小环：这段对话用了窗口的多少（还没答过一回是 null） */
-  chatContext: (uid: string) => invoke<ChatContext | null>("chat_context", { uid }),
+  /** 小环：窗口照 preset（现在挑的）算；没对话（首页）给 role */
+  chatContext: (uid: string | null, preset: string | null = null, role: string | null = null) => invoke<ChatContext | null>("chat_context", { uid, preset, role }),
   /** 现在就压缩（留最后一回完整） */
   chatCompact: (uid: string) => invoke<Chat>("chat_compact", { uid }),
   /** 提议的项目技能点「存」 */
@@ -1845,7 +1854,7 @@ export const api = {
   kbFileOpen: (file: number) => invoke<void>("kb_file_open", { file }),
   kbFileUrl: (file: number) => convertFileSrc(`kb-file/${file}`, "rl-file"),
   pickKbFiles: async () => {
-    const got = await open({ directory: false, multiple: true, title: "选择要种进来的文件", filters: [{ name: "txt、Markdown、RTF、字幕、存下的网页、Word、EPUB、PDF、图片", extensions: KB_FILE_EXTENSIONS }] });
+    const got = await open({ directory: false, multiple: true, title: "选择要种进来的文件", filters: [{ name: "txt、Markdown、RTF、字幕、存下的网页、Word、EPUB、PDF、图片、表格", extensions: KB_FILE_EXTENSIONS }] });
     return got === null ? [] : Array.isArray(got) ? got : [got];
   },
   /** 在后台补齐向量 */
@@ -2012,10 +2021,16 @@ export const api = {
   skillCopy: (name: string) => invoke<HandbookSkill>("skill_copy", { name }),
   /** 开、关一个插件（required 的报错）：下一句就生效，交回整本说明书 */
   pluginSet: (name: string, enabled: boolean) => invoke<Handbook>("plugin_set", { name, enabled }),
-  /** 改站主的、项目的技能（自带的报错） */
-  skillSave: (origin: "user" | "project", name: string, body: string, project?: string) => invoke<void>("skill_save", { origin, name, body, project: project ?? null, create: null }),
+  /** 改站主的、项目的技能（自带的报错）；icon：站主的换图标（空串拿掉，不给不动） */
+  skillSave: (origin: "user" | "project", name: string, body: string, project?: string, icon?: string) => invoke<void>("skill_save", { origin, name, body, project: project ?? null, create: null, icon: icon ?? null }),
   /** 新建一份站主的技能（名字照规矩整理；同名的已经有了报错，不改它） */
-  skillCreate: (name: string, body: string) => invoke<void>("skill_save", { origin: "user", name, body, project: null, create: true }),
+  skillCreate: (name: string, body: string, icon?: string) => invoke<void>("skill_save", { origin: "user", name, body, project: null, create: true, icon: icon || null }),
+  /** 删站主的一个技能，交回整本说明书 */
+  skillDelete: (name: string) => invoke<Handbook>("skill_delete", { name }),
+  /** 带技能的插件「自己决定用」开、关（关了只在 /点名 时用），交回整本说明书 */
+  pluginAuto: (name: string, auto: boolean) => invoke<Handbook>("plugin_auto", { name, auto }),
+  /** 站主的一个技能「自己决定用」开、关 */
+  skillAuto: (name: string, auto: boolean) => invoke<Handbook>("skill_auto", { name, auto }),
   formatRulesetsList: () => invoke<FormatRulesetSummary[]>("format_rulesets_list"),
   formatRulesetGet: (id: string) => invoke<FormatRulesetView>("format_ruleset_get", { id }),
   formatRulesetDelete: (id: string) => invoke<void>("format_ruleset_delete", { id }),

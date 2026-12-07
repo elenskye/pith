@@ -5,10 +5,11 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileText, Inbox, MessageCircle, Plus, X } from "lucide-react";
+import { FileText, LayoutGrid, MessageCircle, Plus, X } from "lucide-react";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { api, type ChatCommand, type ChatRef, type ChatSummary, type Project, type ReportRow, type SkillId } from "@/shared/ipc";
-import { Agent, Avatar, Mark } from "@/shared/marks";
+import { Agent, Avatar, Mark, skillMark } from "@/shared/marks";
+import { openPlugins } from "@/settings/pluginTarget";
 import { SKILLS, roleTone, useNav } from "@/app/nav";
 
 export type Ask = { text: string; role: string; kbs: string[]; skill: SkillId | null; command: ChatCommand | null; refs: ChatRef[] };
@@ -139,8 +140,9 @@ export function Composer({
   const promptList = allowSkill ? (prompts.data ?? []) : [];
   const canSave = allowSkill && text.trim().length > 0;
   const kbList = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
-  // 项目的暂存箱有东西：输入框上一个小标记（图形加数字），点了填上 /organize
-  const inbox = useQuery({ queryKey: ["projectInbox", project?.uid], queryFn: () => api.projectInbox(project!.uid), enabled: !!project && !project.missing, refetchInterval: 5000 });
+  // 项目的暂存箱有东西：输入框上一个小标记（图形加数字），点了填上 /organize。Pith 自己动了暂存箱（撤销、种进来、
+  // 这一回走了一步、后台的活做完）当下刷新（invalidate ["projectInbox"]）；外面往 inbox/ 放文件的靠这个慢一点的兜底
+  const inbox = useQuery({ queryKey: ["projectInbox", project?.uid], queryFn: () => api.projectInbox(project!.uid), enabled: !!project && !project.missing, refetchInterval: 20_000 });
 
   useEffect(() => onTyping?.(text.length > 0 || !!skill || !!command), [text, skill, command, onTyping]);
   const pickRole = (uid: string | null) => {
@@ -167,8 +169,15 @@ export function Composer({
   }, [menu]);
 
   const fixed = heads.length + files.length + commands.length;
-  const options = menu === "/" ? fixed + promptList.length + (canSave ? 1 : 0) : menu === "@" ? roleOpts.length + pastOpts.length : menu === "#" ? (kbList.data?.length ?? 0) : 0;
+  // `/` 单子最下面一行「插件库…」：去设置 › 插件
+  const libRow = fixed + promptList.length + (canSave ? 1 : 0);
+  const options = menu === "/" ? libRow + 1 : menu === "@" ? roleOpts.length + pastOpts.length : menu === "#" ? (kbList.data?.length ?? 0) : 0;
   const pick = (i: number) => {
+    if (menu === "/" && i === libRow) {
+      setMenu(null);
+      openPlugins(nav);
+      return;
+    }
     if (menu === "/" && i >= fixed + promptList.length) {
       void api
         .promptSave("", text)
@@ -364,7 +373,7 @@ export function Composer({
               aria-label="/organize"
               title="/organize"
             >
-              <Inbox size={14} strokeWidth={1.8} />
+              <Mark path="icons/inbox" />
               <span className="num">{inbox.data}</span>
             </button>
           )}
@@ -403,6 +412,7 @@ export function Composer({
                 <p>技能</p>
                 {heads.map((s, i) => (
                   <button key={s.key} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
+                    <Mark path={s.key === SURVEY ? "plugins/research" : s.key === "concept" ? "symbols/bulb" : "symbols/ruler"} style={{ width: 18, height: 18 }} />
                     <span className="k">{s.cmd}</span>
                     {s.name}
                   </button>
@@ -411,6 +421,7 @@ export function Composer({
                   const i = heads.length + j;
                   return (
                     <button key={f.name} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
+                      <Mark path={skillMark(f)} style={{ width: 18, height: 18 }} />
                       <span className="k is-file">/{f.name}</span>
                       {f.title && f.title !== f.name && <span className="t">{f.title}</span>}
                     </button>
@@ -443,6 +454,12 @@ export function Composer({
                     存成提示词
                   </button>
                 )}
+                <button className={`comp-lib ${libRow === active ? "is-active" : ""}`} onMouseEnter={() => setActive(libRow)} onClick={() => pick(libRow)}>
+                  <span className="k">
+                    <LayoutGrid size={13} strokeWidth={1.8} />
+                  </span>
+                  插件库…
+                </button>
               </>
             )}
             {show === "@" && (

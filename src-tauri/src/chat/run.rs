@@ -75,6 +75,20 @@ pub fn conv_model(app: &AppHandle, conv_uid: &str) -> Result<(Box<dyn Model>, Me
     Ok((build(app, &state, main)?, meter))
 }
 
+/// 还没答过一回的小环（2.0.3）：系统提示和工具现估（这个角色、这些插件、在不在项目里；项目层不算）
+pub fn fixed_estimate(state: &AppState, role: &str, project: Option<&str>, vision: bool) -> Result<(u64, u64), String> {
+    let role = state.with_db(|c| store::main_role(c, role))?;
+    let p = match project {
+        Some(p) => state.with_db(|c| crate::project::store::find(c, p))?,
+        None => None,
+    };
+    let off = crate::plugins::off(state);
+    let toolbox = Toolbox::for_chat(p.is_some()).with_perms(&super::perms::load(state)).without_plugins(&off);
+    let general: Vec<crate::plugins::Skill> = skills_on(&state.paths.root, p.as_ref(), &off).into_iter().filter(|s| s.origin != "project").collect();
+    let system = prompt::system_for(&role, &toolbox, &general, None);
+    Ok((compact::estimate(&system, &[], &[]), compact::estimate(&[], &toolbox.specs_for(vision), &[])))
+}
+
 /// 重答之前（站主 2026-12-04 定）：那一版的回答是最近一回改了文件、还没撤的，先「撤销这一回」把文件还原；
 /// 撤不了（后来又改过、别的对话正在改这个项目、git 用不了）就不撤，照旧重答。交回撤了几个文件
 pub fn undo_before_retry(app: &AppHandle, conv: &str, replies: &[i64]) -> usize {
@@ -115,7 +129,11 @@ pub struct Retry {
 /// 加成了才调 `undo`（撤那一版改的文件）：加不成的，文件和对话都原样
 pub fn retry_in(db: &impl crate::kb::Db, data: &std::path::Path, uid: &str, r: &Retry, today: &str, now: &str, undo: impl FnOnce()) -> Result<(), String> {
     db.with(|c| {
-        let conv = store::get(c, uid)?;
+        // 新的一版接在原来那句的上一条后面：编号表只算到那里（后面那一版的回答不算）
+        let mut conv = store::get(c, uid)?;
+        if let Some(i) = conv.messages.iter().position(|m| m.position == r.position) {
+            conv.messages.truncate(i);
+        }
         let body = you_body_with(c, data, &conv, &r.text, &r.role, today, r.command.as_deref(), r.env.as_deref(), &r.refs)?;
         let tx = crate::common::Tx::begin(c)?;
         store::add_variant(c, uid, r.position, &r.text, &body, now)?;
@@ -192,6 +210,22 @@ pub fn resumed(old: &Value, r: &Resume, mut o: Outcome, toolbox: &Toolbox) -> Ou
     o.tokens = crate::gateway::Tokens { input: o.tokens.input + t.input, output: o.tokens.output + t.output, cache_read: o.tokens.cache_read + t.cache_read, cache_write: o.tokens.cache_write + t.cache_write };
     o.text = harness::answer_text(&o.turns, toolbox);
     o
+}
+
+/// 停下那一回写出来、留到最后的字（`harness::answer_text` 去掉「一个字没留就取最后一段」那一步）：接着开的一回先摆上
+fn kept_text(turns: &[Message], toolbox: &Toolbox) -> String {
+    let mut answer: Vec<String> = Vec::new();
+    for m in turns.iter().filter(|m| m.role == Who::Assistant) {
+        if m.tool_calls().iter().any(|(_, n, _)| toolbox.gathers(n)) {
+            answer.clear();
+            continue;
+        }
+        let t = m.text();
+        if !t.trim().is_empty() {
+            answer.push(t.trim().to_string());
+        }
+    }
+    answer.join("\n\n")
 }
 
 /// 并好的 body：停下那一回的交付卡、交接单、技能提议，新的一回没有就留着
@@ -425,6 +459,24 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
         .v4a(provider == crate::gateway::Provider::Openai)
         .with_perms(&super::perms::load(&state))
         .without_plugins(&off);
+    // 编号表（2.0.3）：这一支到现在的（接着写的那一条不算，它会整条重写）。接着开的一回：先把停下那一回的步骤、
+    // 写出来的字、改的库摆上，界面上从头到尾只有一条（不再和存下的那半条各显示一份）
+    if let Ok(mut v) = view.lock() {
+        v.turn = super::numbers::Turn::of(&conv.messages, resume.map(|r| r.message));
+        if let (Some(r), Some(old)) = (resume, old.as_ref()) {
+            v.into = conv.messages.iter().find(|m| m.id == r.message).map(|m| m.position);
+            let mut steps: Vec<Step> = field(old, "steps");
+            steps.append(&mut v.steps);
+            v.steps = steps;
+            let said = kept_text(&field::<Vec<Message>>(old, "transcript"), &toolbox);
+            if !said.trim().is_empty() {
+                v.text = format!("{said}\n\n{}", v.text);
+            }
+            let mut changes: Vec<harness::perms::Row> = field::<Vec<harness::perms::Row>>(old, "changes").iter().map(|c| c.shown()).collect();
+            changes.append(&mut v.changes);
+            v.changes = changes;
+        }
+    }
     let (env, general, layer, kb) = chat_env(app, &state, conv_uid, author, view, signal, cancel, resume, auto, &conv, &kbs, &project, &old, files, scope, &off, &toolbox, main, provider, crew);
     let (outcome, system, specs, window) = run_harness(&state, conv_uid, author, view, cancel, resume, &conv, &old, model.as_ref(), main, strong_model.as_ref(), strong, &meter, &env, &toolbox, &main_role, &general, &layer)?;
     save_answer(&state, conv_uid, author, env, outcome, kb, main, window, &system, &specs, &old)
@@ -480,7 +532,8 @@ fn chat_env<'a>(
         _ => None,
     };
     let skills = skills_on(&state.paths.root, project.as_ref(), off);
-    let general: Vec<crate::plugins::Skill> = skills.iter().filter(|s| s.origin != "project").cloned().collect();
+    // 名录不列「自己决定用」关掉的（设置 › 插件）；`/` 点名、load_skill 照常读得到（env 拿的是全部）
+    let general = crate::plugins::listed(&skills.iter().filter(|s| s.origin != "project").cloned().collect::<Vec<_>>(), &crate::plugins::manual(state));
     let layer = project.as_ref().map(|p| {
         let mut l = crate::project::context::system_block(p, &crate::project::init::Templates::builtin().kinds());
         let mine: Vec<crate::plugins::Skill> = skills.iter().filter(|s| s.origin == "project").cloned().collect();
@@ -556,13 +609,17 @@ fn run_harness(
     layer: &Option<String>,
 ) -> Result<(Outcome, Vec<SystemBlock>, Vec<crate::gateway::ToolSpec>, u64), String> {
     let sink = |e: Event| {
+        let mut new_handles: Vec<cite::Handle> = Vec::new();
         // 请来的角色那一条：页边注先在库里取好，再拿 view 的锁（不在 view 的锁里等库的锁：库 → Runs → view 会绕成环）
         let e = match e {
             Event::Guest(g) => {
-                let cites = state.with_db(|c| cite::cites(c, &cite::handles(&g.text))).unwrap_or_default();
+                // 号照这一回的表接着编（2.0.3）：先拿一份表，查完库再写回去
+                let mut turn = view.lock().map(|v| v.turn.clone()).unwrap_or_default();
+                let cites = state.with_db(|c| turn.cites(c, &g.text)).unwrap_or_default();
                 let mut b = guest::body(&g, author, &cites);
                 b.as_object_mut().map(|o| o.remove("transcript"));
                 if let Ok(mut v) = view.lock() {
+                    v.turn = turn;
                     v.guests.push(json!({ "author": g.role, "body": b }));
                 }
                 return;
@@ -572,7 +629,10 @@ fn run_harness(
         if let Ok(mut v) = view.lock() {
             match e {
                 Event::Step(s) => v.steps.push(s),
-                Event::Text(t) => v.text.push_str(&t),
+                Event::Text(t) => {
+                    v.text.push_str(&t);
+                    new_handles = v.unchecked();
+                }
                 Event::Reset => v.text.clear(),
                 // 同一格换状态：原地换，顺序照派的先后
                 Event::Board(b) => match v.board.iter_mut().find(|x| x.id == b.id) {
@@ -585,6 +645,14 @@ fn run_harness(
                     v.kept.push(c);
                 }
                 Event::Guest(_) => {}
+            }
+        }
+        // 新写出来的编号查一下库里有没有（库的锁在 view 的锁外面拿）：没有的正在写时也不给号，和存下的一样
+        if !new_handles.is_empty() {
+            let gone: Vec<cite::Handle> = state.with_db(|c| Ok(new_handles.iter().filter(|h| !cite::exists(c, **h).unwrap_or(true)).copied().collect())).unwrap_or_default();
+            if let Ok(mut v) = view.lock() {
+                v.checked.extend(new_handles);
+                v.gone.extend(gone);
             }
         }
     };
@@ -706,7 +774,6 @@ fn save_answer(
     old: &Option<Value>,
 ) -> Result<(Value, Option<i64>), String> {
     let kb = kb.as_ref().map(|(u, n)| (u.as_str(), n.as_str()));
-    let cites = state.with_db(|c| cite::cites(c, &cite::handles(&outcome.text)))?;
     let message = env
         .gate
         .as_ref()
@@ -714,11 +781,14 @@ fn save_answer(
     let round = env.undo.as_ref().and_then(|u| u.finish());
     let skip = env.gate.as_ref().and_then(|g| g.guests_saved.lock().ok().map(|n| *n)).unwrap_or(0);
     drop(env);
-    // 请来的角色答的：先存，排在这一回的回答前面
-    if outcome.guests.len() > skip {
-        let now = crate::text::now_iso();
-        state.with_db(|c| guest::save(c, conv_uid, author, &outcome.guests[skip..], &now))?;
-    }
+    // 请来的角色答的：先存，排在这一回的回答前面；号照这一支的表接着编（2.0.3），回答接在它们后面
+    let cites = state.with_db(|c| {
+        let mut turn = super::numbers::Turn::of(&store::get(c, conv_uid)?.messages, message);
+        if outcome.guests.len() > skip {
+            guest::save(c, conv_uid, author, &outcome.guests[skip..], &mut turn, &crate::text::now_iso())?;
+        }
+        turn.cites(c, &outcome.text)
+    })?;
     let mut body = reply_body(&outcome, main.model.label, kb, &cites);
     if let Some(r) = round {
         body["undo"] = json!(r);

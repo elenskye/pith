@@ -91,7 +91,7 @@ export type TaskDone = { conversation: string; task: string };
 export function refreshTaskDone(qc: ReturnType<typeof useQueryClient>, conversation: string) {
   // 接的那一回可能已经在答：先丢掉上一回留下的「答完了」（null），免得 useLive 一上来就当成答完（正在写的不动，免得闪）
   if (qc.getQueryData(["chatLive", conversation]) === null) qc.removeQueries({ queryKey: ["chatLive", conversation] });
-  for (const key of [["chat", conversation], ["chatTasks", conversation], ["chatSources", conversation], ["chatContext", conversation], ["usage"], ["chats"]]) void qc.invalidateQueries({ queryKey: key });
+  for (const key of [["chat", conversation], ["chatTasks", conversation], ["chatSources", conversation], ["chatContext", conversation], ["usage"], ["chats"], ["projectInbox"]]) void qc.invalidateQueries({ queryKey: key });
 }
 
 /** 听 pith:task-done：刷新；Pith 不在前台时记下这段，回到 Pith（点了系统通知、或者自己切回来）时打开它（只记最近一次）。

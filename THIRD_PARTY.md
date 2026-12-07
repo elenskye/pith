@@ -147,11 +147,11 @@ App 图标（`src-tauri/icons/`）从方案 `pith` 的图标生成（`scripts/ap
 | --- | --- | --- |
 | Office.js（`appsforoffice.microsoft.com`） | 微软服务条款 | Word 加载项 API，微软要求从官方 CDN 加载 |
 
-## Rust · 旧事实调查留下的（src-tauri 的 `research` 模块与 crates/research-engine）
+## Rust · 联网、报告的纯逻辑（crates/research-engine）
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| research-engine（本仓库 `crates/research-engine`） | 0.3.0 | 本项目 | 旧事实调查留下的纯逻辑：认数、文字折叠、精确小数、可信度等级表、旧调查的数据和报告组装（迁旧调查、报告的来源等级用；只依赖 serde / serde_json） | — |
+| research-engine（本仓库 `crates/research-engine`） | 0.3.0 | 本项目 | v0.3 旧事实调查留下的纯逻辑，2.0.3 瘦过身：认数、文字折叠、精确小数、可信度等级表、模型 / 搜索 / 下载的接口、报告的 `render::Doc`、合成夹具（概念研究、联网、报告的来源等级用；只依赖 serde） | — |
 | encoding_rs（开发） | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | 测试里造 GBK、Big5 的样本；编码识别在 engine-web、engine-txt（引擎里也用它） | https://github.com/hsivonen/encoding_rs |
 
 许可证评估：都是 MIT / ISC / Apache-2.0 一类的宽松许可证，没有 GPL / AGPL。
@@ -180,6 +180,12 @@ App 图标（`src-tauri/icons/`）从方案 `pith` 的图标生成（`scripts/ap
 
 - agent-engine 带入的第三方依赖（lopdf、pdfium-render、objc2-pdf-kit、objc2-vision、dom_smoothie、pulldown-cmark、chardetng 等，都是 MIT / Apache-2.0 / Zlib / BSD 一类）见它的 `THIRD_PARTY.md`。无 GPL / AGPL。
 - PDFium 静态库里还有 FreeType（采用 FTL）、Abseil、ICU、HarfBuzz、AGG、Little CMS、OpenJPEG、zlib、libjpeg-turbo 的代码；Pith 不分发二进制，分发前照 agent-engine 的 `THIRD_PARTY.md` 附上这些通知。
+
+## 本机工具（不进 Git、不随 App 分发）
+
+| 名称 | 版本 | 许可证 | 用途 | 链接 |
+| --- | --- | --- | --- | --- |
+| Google Cloud SDK（`gcloud/google-cloud-sdk/`，仓库根，`.gitignore` 忽略） | 593.0.0 | Apache-2.0（附带的组件各有许可，见它的 `LICENSE`） | Vertex AI 的令牌由 `gcloud auth application-default print-access-token` 换（`gateway/vertex.rs`）；站主自己装的，Pith 只调命令 | https://cloud.google.com/sdk |
 
 ## 参考但未引入
 

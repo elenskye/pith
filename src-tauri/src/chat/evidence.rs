@@ -328,12 +328,15 @@ pub struct SourceGroup {
     pub cites: Vec<cite::Cite>,
 }
 
-/// 账里引过的（`cited`，看着的这一支的），按资料分组；先引到的资料在前，组里照读到的先后
+/// 账里引过的（`cited`，看着的这一支的），按资料分组；先引到的资料在前，组里照读到的先后。
+/// 号是这一支对话里连着编的那个（2.0.3）；回答里没出现过的（只在过程话里引过）是 0
 pub fn sources(c: &Connection, uid: &str) -> Result<Vec<SourceGroup>, String> {
     let ledger = on_branch(c, uid, &|_| false)?;
     let hs: Vec<Handle> = ledger.iter().filter(|e| e.cited).filter_map(|e| e.handle.as_ref()).flat_map(|h| cite::handles(&format!("[{h}]"))).collect();
+    let table = super::numbers::of_conversation(&super::store::get(c, uid)?);
     let mut out: Vec<SourceGroup> = Vec::new();
-    for x in cite::cites(c, &hs)? {
+    for mut x in cite::cites(c, &hs)? {
+        x.n = x.key.and_then(|h| table.get(h)).unwrap_or(0);
         match out.iter_mut().find(|g| g.source == x.src) {
             Some(g) => g.cites.push(x),
             None => out.push(SourceGroup { source: x.src.clone(), cites: vec![x] }),

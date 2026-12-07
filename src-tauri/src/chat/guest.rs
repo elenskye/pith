@@ -78,10 +78,10 @@ pub fn context(c: &Connection, conv: &Conversation) -> Result<String, String> {
     Ok(if n > CONTEXT_CHARS { format!("（前面太长，只留后面的。）\n…{}", all.chars().skip(n - CONTEXT_CHARS).collect::<String>()) } else { all })
 }
 
-/// 存下的那一条：段落（编号换成 [n]）、页边注、步骤；`said` 是原话（编号还是 `[P123]`，给下一个被请的看）；
+/// 存下的那一条：段落（编号换成这段对话连着编的 [n]）、页边注、步骤；`said` 是原话（编号还是 `[P123]`，给下一个被请的看）；
 /// `transcript` 让证据账记得到它读过的。花的钱算在请它的那一回上，这里不记
 pub fn body(g: &GuestReply, asked_by: &str, cites: &[Cite]) -> Value {
-    let text = cite::number(&g.text, &cite::order_of(cites));
+    let text = cite::number_cites(&g.text, cites);
     json!({
         "guest": true,
         "askedBy": asked_by,
@@ -95,10 +95,10 @@ pub fn body(g: &GuestReply, asked_by: &str, cites: &[Cite]) -> Value {
     })
 }
 
-/// 存下这一回请来的几条（照请的先后），接在站主那句后面、这一回的回答前面
-pub fn save(c: &Connection, conv: &str, asked_by: &str, guests: &[GuestReply], now: &str) -> Result<(), String> {
+/// 存下这一回请来的几条（照请的先后），接在站主那句后面、这一回的回答前面。号照这一支的表接着编（2.0.3）
+pub fn save(c: &Connection, conv: &str, asked_by: &str, guests: &[GuestReply], turn: &mut super::numbers::Turn, now: &str) -> Result<(), String> {
     for g in guests {
-        let cites = cite::cites(c, &cite::handles(&g.text))?;
+        let cites = turn.cites(c, &g.text)?;
         store::add_message(c, conv, &g.role, &body(g, asked_by, &cites), now)?;
     }
     Ok(())

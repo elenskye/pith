@@ -4,7 +4,7 @@
 import { emit } from "@tauri-apps/api/event";
 import { KINDS, createProject, inbox, onRemoved, projects, tasks } from "./mockProject";
 import { DAILY, addProjectSkill, handbook, handbookHandlers, pluginsOff, setRolesSource, skillFiles } from "./mockHandbook";
-import { hasPreset } from "./mockModel";
+import { hasPreset, presetWindow } from "./mockModel";
 import { latestDoc, reportOfChat, reportV1, reportV2, reportV3, SAMPLE_REPORT, writeReport } from "./mockReport";
 import { firstSentences, stripRefs } from "@/report/text";
 import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, PermLevel, PermRow, BackgroundInfo, Prompt, Chat, ChatBgTask, ChatBoardItem, TaskView, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
@@ -56,6 +56,8 @@ const materials: Material[] = [
   m("kb-wn", "image", "白板：分工的三个原因", "图片 · 白板.heic", "", 0, 3, { sourceKind: "file", sourceRef: "3", picture: 1 }),
   // 1.3.0 第 5 期：种进来的本机 PDF（只看，能导入文献库）、网页文献页（能导入文献库）
   m("kb-wn", "full", "Market Extent and the Division of Labor", "PDF · market-extent.pdf", "", 1, 2, { sourceKind: "file", sourceRef: "4", toLibrary: "pdf" }),
+  // 2.0.3：种进来的表格（按表、按行切，块是带表头的 Markdown 表格）
+  m("kb-wn", "file", "岗位与薪资", "表格 · 岗位与薪资.xlsx", "", 0, 1, { sourceKind: "file", sourceRef: "6" }),
   m("kb-wn", "web", "Trust and Turnout", "example.org · 取于 2026-11-28", "We show that trust in local government raises turnout among young voters.", 0, 2, { sourceKind: "web_page", sourceRef: "77", url: "https://example.org/trust", passages: 3, toLibrary: "paper" }),
   m("kb-wn", "scan", "第一卷扉页", "1776 年初版影印本 · 已识别文字", "AN INQUIRY INTO THE NATURE AND CAUSES OF THE WEALTH OF NATIONS. IN TWO VOLUMES. VOL. I.", 1, 16),
   m("kb-wn", "report", "斯密怎么评价东印度公司", "事实调查 · 3 条证据", "批评它的垄断：IV.vii 讲殖民地，V.i.e 讲股份公司。", 1, 14),
@@ -108,6 +110,13 @@ const FILE_PASSAGES: Record<string, KbPassage[]> = {
     filePara(8004, 3, "body", "二、市场的范围", "〈二、市场的范围〉第 1 段", "第三章说分工受市场范围限制：苏格兰高地的农夫只能什么都自己做；水运打开了更大的市场，所以分工先在沿海和河边出现。"),
   ],
   "3": [filePara(8201, 0, "body", "", "第 1–3 行", "分工的三个原因\n1. 熟练\n2. 省下换工的时间")],
+  "6": [
+    filePara(8401, 0, "heading", "岗位与薪资", "", "岗位与薪资"),
+    filePara(8402, 1, "body", "岗位与薪资", "岗位与薪资 · 第 1 行", "| 行 | A |\n| --- | --- |\n| 1 | 示例招聘平台 2024 年第四季度岗位数据 |"),
+    filePara(8403, 2, "body", "岗位与薪资", "岗位与薪资 · 第 3–6 行", "| 行 | A 城市 | B 季度 | C 新发布岗位数（个） | D 平均招聘月薪（元） |\n| --- | --- | --- | --- | --- |\n| 3 | 示例市 | 2024Q4 | 48200 | 8520 |\n| 4 | 示例市 | 2024Q3 | 45100 | 8390 |\n| 5（隐藏） | 样本市 | 2024Q4 | 61500 | 9140 |\n| 6 | 样本市 | 2024Q3 | 59800 | 9020 |"),
+    filePara(8404, 3, "heading", "口径", "", "口径"),
+    filePara(8405, 4, "body", "口径", "口径 · 第 2–3 行", "| 行 | A 字段 | B 说明 |\n| --- | --- | --- |\n| 2 | 新发布岗位数 | 当季首次发布、去重后的岗位 |\n| 3 | 平均招聘月薪 | 岗位标的月薪区间取中值后平均 |"),
+  ],
   "5": [
     filePara(8301, 0, "heading", "分工的三条证据", "〈分工的三条证据〉", "分工的三条证据"),
     filePara(8302, 1, "body", "分工的三条证据", "〈分工的三条证据〉第 1 段", "扣针工场：十个人一天四万八千多枚 [P5003]。产量的增加归于三种情况 [P5004]。"),
@@ -128,6 +137,7 @@ const FILE_ROWS: Record<string, { name: string; format: string; path: string }> 
   "2": { name: "smith-lecture.srt", format: "subtitles", path: "~/Movies/课程/smith-lecture.srt" },
   "3": { name: "白板.heic", format: "image", path: "~/Pictures/白板.heic" },
   "4": { name: "market-extent.pdf", format: "pdf", path: "/Users/mock/Documents/读书/market-extent.pdf" },
+  "6": { name: "岗位与薪资.xlsx", format: "table", path: "/Users/mock/Documents/数据/岗位与薪资.xlsx" },
 };
 /** 种进来的文件里段落后面的图（模拟：读书报告第二节后面一张） */
 const FILE_IMAGES: Record<string, Record<string, { kind: "kb" | "web"; id: number; caption: string }[]>> = { "1": { "8004": [{ kind: "kb", id: 2, caption: "图 1 水运和市场的范围（合成）" }] } };
@@ -168,8 +178,8 @@ const folderScan = (folder: string): KbFolderScan => {
   };
 };
 let fileSeq = 10;
-const FILE_EXT = new Set(["txt", "text", "md", "markdown", "rtf", "srt", "vtt", "html", "htm", "xhtml", "docx", "doc", "epub", "png", "jpg", "jpeg", "heic", "gif", "webp"]);
-const FORMAT_OF: Record<string, [string, string]> = { txt: ["txt", "纯文本"], text: ["txt", "纯文本"], md: ["markdown", "Markdown"], markdown: ["markdown", "Markdown"], rtf: ["rtf", "RTF"], srt: ["subtitles", "字幕"], vtt: ["subtitles", "字幕"], html: ["html", "存下的网页"], htm: ["html", "存下的网页"], xhtml: ["html", "存下的网页"], docx: ["docx", "Word"], doc: ["doc", "Word"], epub: ["epub", "EPUB"], png: ["image", "图片"], jpg: ["image", "图片"], jpeg: ["image", "图片"], heic: ["image", "图片"], gif: ["image", "图片"], webp: ["image", "图片"] };
+const FILE_EXT = new Set(["txt", "text", "md", "markdown", "rtf", "srt", "vtt", "html", "htm", "xhtml", "docx", "doc", "epub", "png", "jpg", "jpeg", "heic", "gif", "webp", "csv", "tsv", "xlsx", "xls", "ods"]);
+const FORMAT_OF: Record<string, [string, string]> = { txt: ["txt", "纯文本"], text: ["txt", "纯文本"], md: ["markdown", "Markdown"], markdown: ["markdown", "Markdown"], rtf: ["rtf", "RTF"], srt: ["subtitles", "字幕"], vtt: ["subtitles", "字幕"], html: ["html", "存下的网页"], htm: ["html", "存下的网页"], xhtml: ["html", "存下的网页"], docx: ["docx", "Word"], doc: ["doc", "Word"], epub: ["epub", "EPUB"], png: ["image", "图片"], jpg: ["image", "图片"], jpeg: ["image", "图片"], heic: ["image", "图片"], gif: ["image", "图片"], webp: ["image", "图片"], csv: ["table", "表格"], tsv: ["table", "表格"], xlsx: ["table", "表格"], xls: ["table", "表格"], ods: ["table", "表格"] };
 // 1.2.0 第 3 期：种进来的文献库 PDF（附件 101，mockIpc 的合成三页 PDF）：每页切块，带物理页码和页标签
 const PDF_LINES = [
   "Political efficacy is the feeling that individual political action does have an impact. Scholars distinguish internal efficacy, the belief that one can understand politics, from external efficacy, the belief that the government responds to citizens.",
@@ -719,6 +729,58 @@ export function groupSources(cites: ChatCite[]): SourceGroup[] {
   return out;
 }
 
+// ---------- 引用编号整段对话连着编（2.0.3，正式的在 Rust 的 chat::numbers）：同一段在这一支里同一个号，新的接着往下编 ----------
+
+/** 一条引用是哪一段（和 Rust 的 handle 一样：P 知识库的块、W 网页） */
+const handleOf = (c: ChatCite) => c.handle ?? (typeof c.passage === "number" ? `P${c.passage}` : typeof c.webPage === "number" ? `W${c.webPage}` : `T${c.src}|${c.loc}`);
+
+/** 这一支的表（handle → 号）：从存下的 cites 拼；skip 那一条不算（接着写进的那条） */
+function tableOf(c: Chat, skip?: number): Map<string, number> {
+  const t = new Map<string, number>();
+  const used = new Set<number>();
+  for (const m of c.messages) {
+    if (m.author === "you" || m.position === skip) continue;
+    for (const x of m.body.cites ?? []) {
+      const h = handleOf(x);
+      if (!t.has(h) && !used.has(x.n)) t.set(h, x.n);
+      used.add(x.n);
+    }
+  }
+  return t;
+}
+
+/** 一条回答照表给号：cites 的 n 换成表里的（新的接着编，记进表），正文、任务卡报告里的 [旧号] 换成 [新号] */
+function seqOf(t: Map<string, number>, body: ChatBody): ChatBody {
+  if (!body.cites?.length) return body;
+  let next = Math.max(0, ...t.values()) + 1;
+  const map = new Map<number, number>();
+  const cites = body.cites.map((x) => {
+    const h = handleOf(x);
+    const n = t.get(h) ?? next++;
+    t.set(h, n);
+    map.set(x.n, n);
+    return { ...x, n, handle: h };
+  });
+  const re = (s: string) => s.replace(/\[(\d+)\]/g, (all, d) => (map.has(Number(d)) ? `[${map.get(Number(d))}]` : all));
+  const bg = body.task as ChatBgTask | null | undefined;
+  const task = bg && typeof bg.report === "string" ? { ...bg, report: re(bg.report) } : body.task;
+  return { ...body, cites, paragraphs: body.paragraphs?.map(re), task };
+}
+
+/** 站主写了 [n]（界面上的号）：答一句「你说的 [n] 是……」，再引一段新的（接着往下编）；表里没有这个号的不管 */
+function aliasReply(c: Chat, text: string): Turn | null {
+  const m = /\[(\d+)\]/.exec(text);
+  if (!m) return null;
+  const n = Number(m[1]);
+  const all = c.messages.flatMap((x) => (x.author === "you" ? [] : (x.body.cites ?? [])));
+  const hit = all.find((x) => x.n === n);
+  if (!hit) return null;
+  const more = bookCite(9999, byKey("I.iii.3"));
+  const steps: ChatStep[] = [{ agent: "think", text: "想了想" }, { agent: "read", text: `读了 [${n}] 的上下文` }, { agent: "write", text: "写好了" }];
+  const t = scripted(steps, [`你说的 [${n}] 是${hit.src}那一段：「${hit.text.slice(0, 30)}……」`, `接着往下读，斯密紧接着讲水运把市场扩大[9999]。`], {});
+  return { ...t, body: { ...t.body, cites: [hit, more] } };
+}
+
 // ---------- 后台的活（2.0.0 第 13 期）：说「去搜一下这三个问题、读完这五篇」派两个，这一回马上答完；几秒后一个个做完、出任务卡，
 // 主角色空着时自己接一回（正在答就等它答完再接）。chat_tasks、chat_task_stop、chat_sources 照 phase13 的约定 ----------
 
@@ -776,7 +838,7 @@ function closeBg(t: BgTask, status: ChatBgTask["status"]) {
   const c = chats.find((x) => x.uid === t.conv);
   if (!c) return;
   const task: ChatBgTask = { uid: t.view.uid, kind: t.view.kind, title: t.view.title, status, summary: status === "done" ? t.summary : "", report: status === "done" ? t.report : "", costUsd: status === "done" ? t.cost : t.cost / 3 };
-  c.messages.push({ position: nextPos(c), author: "task", body: { task, cites: status === "done" ? t.cites : [] }, createdAt: now() });
+  c.messages.push({ position: nextPos(c), author: "task", body: seqOf(tableOf(c), { task, cites: status === "done" ? t.cites : [] }), createdAt: now() });
   c.updatedAt = now();
   if (status === "done") {
     if (sims.has(c.uid)) autoNext.add(c.uid);
@@ -1125,6 +1187,17 @@ function liveOf(sim: Sim, t: number): ChatLive {
     if (b.board) board = board.some((x) => x.id === b.board!.id) ? board.map((x) => (x.id === b.board!.id ? b.board! : x)) : [...board, b.board];
   }
   const waiting = sim.ask && t >= sim.ask.at ? sim.ask.card : null;
+  // 正在写的也照这一支的表换号（和存下的一样）
+  const c = chats.find((x) => x.uid === sim.conv);
+  if (c) {
+    const table = tableOf(c, sim.into);
+    guests.splice(0, guests.length, ...guests.map((g) => ({ ...g, body: seqOf(table, g.body) })));
+    const numbered = seqOf(table, { cites: sim.reply.cites, paragraphs: [text] });
+    text = numbered.paragraphs?.[0] ?? text;
+  }
+  // 接着写进停住的那一条：先把那一条的步骤和字摆上，界面上只画这一回（不各显示一份）
+  const old = sim.into && c ? c.messages.find((m) => m.position === sim.into)?.body : undefined;
+  if (old) return { run: sim.run, author: sim.author, steps: [...(old.steps ?? []), ...steps], text: [...(old.paragraphs ?? []), text].filter((x) => x.trim()).join("\n\n"), startedAt: new Date(sim.started).toISOString(), ask: waiting, board, plan, guests, changes: [...(old.changes ?? []), ...changes], into: sim.into };
   return { run: sim.run, author: sim.author, steps, text, startedAt: new Date(sim.started).toISOString(), ask: waiting, board, plan, guests, changes };
 }
 
@@ -1161,7 +1234,10 @@ function finish(sim: Sim, stopped = false) {
   }
   // 请来的角色说的：各存一条，排在这一回前面（停了只存已经说完的）
   const said = sim.beats.filter((b) => b.guest && (!stopped || b.at <= elapsed(sim))).map((b) => b.guest!);
-  for (const g of said) c.messages.push({ position: nextPos(c), author: g.author, body: g.body, createdAt: now() });
+  // 号照这一支的表接着编（2.0.3）：请来的先编，回答接在后面
+  const table = tableOf(c, resumed);
+  for (const g of said) c.messages.push({ position: nextPos(c), author: g.author, body: seqOf(table, g.body), createdAt: now() });
+  body = seqOf(table, body);
   const last = c.messages[c.messages.length - 1];
   if (resumed && last?.position === resumed) {
     const old = last.body;
@@ -1209,18 +1285,16 @@ function markVariants(c: Chat, at: number) {
     m.variants = g && g.versions.length > 1 ? { index: g.shown + 1, positions: g.versions.map((v) => v[0].position) } : null;
   });
 }
-const MOCK_WINDOW = 200_000;
-/** 模拟的估法：每回答一回算 6000（查到的、工具结果），加上字数 */
-function contextOf(c: Chat): ChatContext | null {
-  if (!c.messages.some((m) => m.author !== "you" && m.body.model)) return null;
-  const last = c.summaries?.[c.summaries.length - 1];
-  const from = last ? c.messages.findIndex((m) => m.position === last.upto) + 1 : 0;
-  const rest = c.messages.slice(from);
+/** 模拟的估法：每回答一回算 6000（查到的、工具结果），加上字数。窗口照现在挑的预设（换了当下就变）；没对话（首页）只算系统和工具 */
+function contextOf(c: Chat | null, preset: string): ChatContext {
+  const last = c?.summaries?.[c.summaries.length - 1];
+  const from = c && last ? c.messages.findIndex((m) => m.position === last.upto) + 1 : 0;
+  const rest = c ? c.messages.slice(from) : [];
   const chat = rest.reduce((n, m) => n + (m.author === "you" ? 40 : 6000) + Math.round(JSON.stringify(m.body.paragraphs ?? m.body.text ?? "").length * 1.3), 0);
   const summary = last ? 900 + Math.round(last.text.length * 1.3) : 0;
   const system = 3400;
   const tools = 11_200;
-  return { window: MOCK_WINDOW, system, tools, summary, chat, used: system + tools + summary + chat, threshold: 0.8, canCompact: rest.filter((m) => m.author === "you").length >= 2 };
+  return { window: presetWindow(preset), system, tools, summary, chat, used: system + tools + summary + chat, threshold: 0.8, canCompact: rest.filter((m) => m.author === "you").length >= 2 };
 }
 
 const summary = (c: Chat): ChatSummary => ({ uid: c.uid, title: c.title, role: c.role, skill: c.skill, refUid: c.refUid, project: c.project ?? null, stage: c.stage, createdAt: c.createdAt, updatedAt: c.updatedAt });
@@ -1236,7 +1310,7 @@ const say = (c: Chat, text: string, role: string, command: string | null = null,
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
   c.messages.push({ position: nextPos(c), author: "you", body: { text, role, command: command || null, ...(refs.length ? { refs } : {}) }, createdAt: now() });
   autoNext.delete(c.uid);
-  const { beats, body, after, ask }: Turn = researchReply(c, text, command) ?? bgReply(c, text) ?? refReply(refs) ?? guestReply(text, role) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
+  const { beats, body, after, ask }: Turn = researchReply(c, text, command) ?? bgReply(c, text) ?? refReply(refs) ?? aliasReply(c, text) ?? guestReply(text, role) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
   sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask: stamp(ask) });
   c.running = true;
   c.updatedAt = now();
@@ -1352,15 +1426,18 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     }
     throw "那一版不在了。";
   },
-  chat_context: ({ uid: u }) => contextOf(find(u)),
+  chat_context: ({ uid: u, preset, role }) => {
+    const c = u ? find(u) : null;
+    return contextOf(c, String(preset || (c ? c.presetEffective : rolePreset(String(role || "pith")))));
+  },
   chat_compact: ({ uid: u }) => {
     const c = find(u);
     if (c.running) throw "正在回答，等它答完再压缩。";
-    const before = contextOf(c);
-    if (!before?.canCompact) throw "没有可以压的回合。";
+    const before = contextOf(c, c.presetEffective);
+    if (!before.canCompact) throw "没有可以压的回合。";
     const lastYou = c.messages.map((m) => m.author).lastIndexOf("you");
     const upto = c.messages[lastYou - 1].position;
-    const text = "## 目标\n弄清站主问的那件事，接着往下做（模拟）。\n## 定了什么\n照站主的原话和问过他的回答。\n## 查到什么\n读过的几段，编号照旧能引用。\n## 还没做的\n接着最后一问。";
+    const text = `## 目标\n弄清站主问的那件事，接着往下做（模拟）。\n## 定了什么\n照站主的原话和问过他的回答。\n## 查到什么\n读过的几段，编号照旧能引用${[...tableOf(c).values()].slice(0, 2).map((n) => `[${n}]`).join("")}。\n## 还没做的\n接着最后一问。`;
     c.summaries = [...(c.summaries ?? []), { upto, text }];
     return structuredClone(c);
   },

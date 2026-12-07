@@ -714,10 +714,11 @@ impl Driver {
         let reply = self.last_reply(&uid);
         let cites = reply["cites"].as_array().map(|a| a.len()).unwrap_or(0);
         let paragraphs = reply["paragraphs"].to_string();
-        let numbered = (1..=cites).all(|i| paragraphs.contains(&format!("[{i}")));
+        // 整段对话连着编（2.0.3）：页边注上的号都在正文里
+        let numbered = reply["cites"].as_array().is_some_and(|a| a.iter().all(|x| paragraphs.contains(&format!("[{}]", x["n"]))));
         self.note(format!("压完再问：引用 {cites} 处，编号{}对得上", if numbered { "" } else { "不全" }));
         self.expect(cites > 0 && numbered, "压完以后回答的引用编号还对得上");
-        if let Some(ctx) = ok("小环", super::commands::chat_context(self.state(), uid.clone())) {
+        if let Some(ctx) = ok("小环", super::commands::chat_context(self.h(), self.state(), Some(uid.clone()), None, None)) {
             self.note(format!("小环：用了 {} / {}，摘要 {}，对话 {}", ctx.used, ctx.window, ctx.summary, ctx.chat));
         }
         // 重答第二句，再换回第一版：两版都在

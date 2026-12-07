@@ -14,6 +14,7 @@ pub mod evidence;
 pub mod guest;
 pub mod handbook;
 mod live;
+pub mod numbers;
 pub mod perms;
 pub mod refs;
 pub mod run;
@@ -23,6 +24,8 @@ pub mod tasks;
 #[cfg(test)]
 pub(crate) mod tests;
 
+#[cfg(test)]
+mod tests_cite;
 #[cfg(test)]
 mod tests_loop;
 #[cfg(test)]

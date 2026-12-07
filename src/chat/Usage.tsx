@@ -57,7 +57,8 @@ const POP_W = 310;
 /** 输入框下面的预设：显示哪个、换过没有（chat/preset 的 presetShown）、换、跟回角色 */
 export type PresetLine = { value: string; overridden: boolean; onPick: (id: string) => void; onReset: () => void };
 
-export function UsageLine({ conversation, below, preset, running }: { conversation?: string | null; below?: boolean; preset: PresetLine; running?: boolean }) {
+/** role：首页挑的角色（还没有对话时小环照它和挑的预设估） */
+export function UsageLine({ conversation, below, preset, running, role }: { conversation?: string | null; below?: boolean; preset: PresetLine; running?: boolean; role?: string }) {
   const nav = useNav();
   const status = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 30_000 });
   const usage = useQuery({ queryKey: ["usage", conversation ?? null], queryFn: () => api.usageSummary(conversation), staleTime: 5_000 });
@@ -78,7 +79,7 @@ export function UsageLine({ conversation, below, preset, running }: { conversati
         {preset.overridden && <button className="prs-follow" onClick={preset.onReset} aria-label="跟回角色" title="跟回角色" />}
         <PresetPicker status={s} value={preset.value} onPick={(id) => id !== preset.value && preset.onPick(id)} variant="line" />
       </span>
-      {conversation && <ContextRing conversation={conversation} running={!!running} below={!!below} />}
+      {(conversation || role) && <ContextRing conversation={conversation ?? null} preset={preset.value || null} role={role ?? null} running={!!running} below={!!below} />}
       <button ref={spend} className={`use-spend ${open ? "is-open" : ""}`} onClick={() => setOpen(!open)} aria-label="本月用量" aria-expanded={open}>
         <UsageRing spent={u.spentUsd} budget={u.budgetUsd} />
         <span className="num">{money(u.spentUsd)}</span>
@@ -180,10 +181,11 @@ const tokens = (n: number) => (n >= 10_000 ? `${(n / 10_000).toFixed(n >= 1_000_
 
 const CTX_W = 260;
 
-function ContextRing({ conversation, running, below }: { conversation: string; running: boolean; below: boolean }) {
+/** 窗口照现在挑的预设（preset 换了当下就按新的算，2.0.3）；conversation 空着是首页（只算系统和工具） */
+function ContextRing({ conversation, preset, role, running, below }: { conversation: string | null; preset: string | null; role: string | null; running: boolean; below: boolean }) {
   const nav = useNav();
   const qc = useQueryClient();
-  const ctx = useQuery({ queryKey: ["chatContext", conversation], queryFn: () => api.chatContext(conversation), staleTime: 5_000 });
+  const ctx = useQuery({ queryKey: ["chatContext", conversation, preset, conversation ? null : role], queryFn: () => api.chatContext(conversation, preset, conversation ? null : role), staleTime: 5_000, placeholderData: (prev) => prev });
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
@@ -194,6 +196,7 @@ function ContextRing({ conversation, running, below }: { conversation: string; r
   const c = ctx.data;
   if (!c || c.window <= 0) return null;
   const compact = async () => {
+    if (!conversation) return;
     setBusy(true);
     try {
       qc.setQueryData(["chat", conversation], await api.chatCompact(conversation));

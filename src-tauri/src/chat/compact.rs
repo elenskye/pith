@@ -97,14 +97,45 @@ pub fn sendable_history(conv: &Conversation, vision: bool) -> Vec<Message> {
 
 /// 这段对话现在多大：系统提示和工具照最后一回记下的，对话照现在这一支（有摘要的话换成摘要）。
 /// 页图照真发的算（旧的记录没写看不看得了图：当看得了）
+#[cfg(test)]
 pub fn measure(conv: &Conversation) -> Option<Measure> {
-    let ctx = conv.messages.iter().rev().filter(|m| m.author != "you").find_map(|m| m.body.get("context").filter(|c| c.get("window").is_some()))?;
+    let ctx = last_context(conv)?;
     let n = |k: &str| ctx.get(k).and_then(Value::as_u64).unwrap_or(0);
-    let past = sendable_history(conv, ctx.get("vision").and_then(Value::as_bool).unwrap_or(true));
-    let summary = conv.summaries.last().map(|s| estimate_messages(&[Message::user(s.block.clone())])).unwrap_or(0);
-    let all = estimate_messages(&past);
-    let (system, tools, chat) = (n("system"), n("tools"), all.saturating_sub(summary));
-    Some(Measure { window: n("window"), system, tools, summary, chat, used: system + tools + summary + chat, threshold: THRESHOLD, can_compact: cut(conv, 1).is_some() })
+    Some(measure_with(Some(conv), Fixed { window: n("window"), vision: ctx.get("vision").and_then(Value::as_bool).unwrap_or(true), system: n("system"), tools: n("tools") }))
+}
+
+/// 最近一回回答存下的小环（窗口、系统、工具、看不看得了图）
+fn last_context(conv: &Conversation) -> Option<&Value> {
+    conv.messages.iter().rev().filter(|m| m.author != "you").find_map(|m| m.body.get("context").filter(|c| c.get("window").is_some()))
+}
+
+/// 最近一回存下的系统提示、工具各多大（没答过是 None）
+pub fn stored_fixed(conv: &Conversation) -> Option<(u64, u64)> {
+    let ctx = last_context(conv)?;
+    let n = |k: &str| ctx.get(k).and_then(Value::as_u64).unwrap_or(0);
+    Some((n("system"), n("tools")))
+}
+
+/// 小环要的「现在」的几样：窗口和看不看得了图照现在挑的预设（换了预设当下就变，2.0.3），系统提示和工具多大
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fixed {
+    pub window: u64,
+    pub vision: bool,
+    pub system: u64,
+    pub tools: u64,
+}
+
+/// 照给的窗口算：对话照现在这一支（有摘要的话换成摘要）；还没有对话（首页）只算系统和工具
+pub fn measure_with(conv: Option<&Conversation>, f: Fixed) -> Measure {
+    let (summary, chat, can_compact) = match conv {
+        Some(conv) => {
+            let past = sendable_history(conv, f.vision);
+            let summary = conv.summaries.last().map(|s| estimate_messages(&[Message::user(s.block.clone())])).unwrap_or(0);
+            (summary, estimate_messages(&past).saturating_sub(summary), cut(conv, 1).is_some())
+        }
+        None => (0, 0, false),
+    };
+    Measure { window: f.window, system: f.system, tools: f.tools, summary, chat, used: f.system + f.tools + summary + chat, threshold: THRESHOLD, can_compact }
 }
 
 /// 盖到哪：这一支上，上一份摘要之后、最后 `keep` 句站主的话之前的那一条（下标）。盖不了（回合不够、碰到等着的卡）是 None

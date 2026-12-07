@@ -17,6 +17,7 @@ import { SidePanel } from "@/chat/SidePanel";
 import { UsageLine } from "@/chat/Usage";
 import { homePick, presetShown } from "@/chat/preset";
 import { isChangeCard } from "@/chat/change";
+import { citesOf, liveShown } from "@/chat/numbers";
 import { ConceptPage, type ConceptAt } from "@/concept/ConceptPage";
 import { ConceptSidebar } from "@/concept/ConceptSidebar";
 import { FormatPage, type FormatAt } from "@/format/FormatPage";
@@ -74,6 +75,11 @@ function useLive(uid: string, running: boolean) {
   // 这一回改了文献库、知识库（Auto、改库卡确认，2.0.0 第 14 期）：答完照 ⌘Z 一样刷新全部查询
   const changed = useRef(false);
   if (live.data?.changes?.length) changed.current = true;
+  // 这一回每走一步（种进来、/organize 挪文件）暂存箱的数字跟着变，不等兜底的轮询
+  const stepCount = live.data?.steps.length ?? 0;
+  useEffect(() => {
+    if (stepCount > 0) void qc.invalidateQueries({ queryKey: ["projectInbox"] });
+  }, [stepCount, qc]);
   useEffect(() => {
     if (!done) return;
     if (changed.current) {
@@ -93,7 +99,11 @@ function useLive(uid: string, running: boolean) {
     void qc.invalidateQueries({ queryKey: ["materials"] });
     void qc.invalidateQueries({ queryKey: ["projectInbox"] });
   }, [done, uid, qc]);
-  return running ? (live.data ?? null) : null;
+  // 答完到对话刷新之间（chatLive 已经是 null、对话还标着在答）：接着画最后看到的那一回，不闪回「在想」、不和存下的各显示一份
+  const last = useRef<ChatLive | null>(null);
+  if (!running) last.current = null;
+  else if (live.data) last.current = live.data;
+  return running ? (live.data ?? (done ? last.current : null)) : null;
 }
 
 function ConvThread({ uid }: { uid: string }) {
@@ -212,6 +222,8 @@ function ConvThread({ uid }: { uid: string }) {
     }
   };
   const offset = c.messages.length - rest.length;
+  // 这一支里每个号对着的那一段（摘要里的 [n] 点开用；号整段对话连着编，2.0.3）
+  const cites = citesOf(c.messages);
   const locked = running || busy || answering;
   const remove = async () => {
     const ok = await ui.confirm({ title: "删掉这段对话？", message: "不能撤销", confirm: "删掉", danger: true });
@@ -247,6 +259,9 @@ function ConvThread({ uid }: { uid: string }) {
           />
           {c.skill && (c.refUid ? <SkillSurface skill={c.skill} refUid={c.refUid} /> : <SkillStart chat={c} onLinked={(r) => void relink(c.skill!, r)} />)}
           {rest.map((m, i) => {
+            // 正在接着写进这一条（ASK 卡答了以后；刚答、还没问到 chatLive 的那一拍，停在卡上的最后一条也算）：
+            // 只画下面正在答的那一回，不各显示一份
+            if (running && (live?.into === m.position || (!!m.body.waiting && i === rest.length - 1))) return null;
             // 重答挂在站主那句后面的回答上；中间请来说一条的角色跳过（2.0.0 第 12 期）
             // 后台的活交回的任务卡（作者是 task，第 13 期）也跳过
             let k = offset + i - 1;
@@ -266,11 +281,11 @@ function ConvThread({ uid }: { uid: string }) {
                 ) : (
                   <Reply msg={m} conv={uid} main={c.role} roles={rs} first={!c.skill && !m.body.guest && rest.slice(0, i).every((x) => x.body.guest)} retry={you ? { you, busy: locked, onRetry: (p) => void retry(p), onVariant: (p) => void variant(p) } : null} />
                 )}
-                {mark && <CompactMark mark={mark} />}
+                {mark && <CompactMark mark={mark} cites={cites} conv={uid} />}
               </Fragment>
             );
           })}
-          {running && <LiveReply live={live ?? { run: "", author: c.role, steps: [], text: "", startedAt: "" }} main={c.role} roles={rs} onStop={stop} />}
+          {running && <LiveReply live={liveShown(live, c.messages) ?? { run: "", author: c.role, steps: [], text: "", startedAt: "" }} main={c.role} roles={rs} onStop={stop} />}
         </div>
       </div>
       <div className="composer-wrap" ref={watchDock}>

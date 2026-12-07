@@ -285,6 +285,40 @@ pub fn add_message_on(c: &Connection, uid: &str, from: i64, author: &str, body: 
     Ok(message)
 }
 
+/// `from` 往下最新的那一条往上到开头的那一支（任务卡接回别的支时，照那一支编号，2.0.3）
+pub fn branch_from(c: &Connection, uid: &str, from: i64) -> Result<Vec<Message>, String> {
+    let id = conv_id(c, uid)?;
+    let t = tree(c, id)?;
+    let mut path = Vec::new();
+    let mut at = Some(t.deepest(from));
+    while let Some(x) = at {
+        if path.contains(&x) {
+            break;
+        }
+        path.push(x);
+        at = t.parent(x);
+    }
+    let all = get_all(c, id)?;
+    Ok(all.into_iter().filter(|m| path.contains(&m.id)).collect())
+}
+
+/// 一段对话的全部消息（所有支），按位置排
+fn get_all(c: &Connection, id: i64) -> Result<Vec<Message>, String> {
+    let mut st = c.prepare("SELECT id, position, author, body, created_at FROM messages WHERE conversation_id = ?1 ORDER BY position").map_err(err)?;
+    st.query_map([id], |r| {
+        let body: String = r.get(3)?;
+        Ok(Message { id: r.get(0)?, position: r.get(1)?, author: r.get(2)?, body: serde_json::from_str(&body).unwrap_or(Value::Null), created_at: r.get(4)?, variants: None })
+    })
+    .map_err(err)?
+    .collect::<Result<Vec<_>, _>>()
+    .map_err(err)
+}
+
+/// 一条消息的位置（行号 → position）
+pub fn position_of(c: &Connection, id: i64) -> Result<i64, String> {
+    c.query_row("SELECT position FROM messages WHERE id = ?1", [id], |r| r.get(0)).optional().map_err(err)?.ok_or_else(|| "那条消息不在了。".to_string())
+}
+
 /// 插一条、它成了看着的那一支的最后一条
 fn insert(c: &Connection, id: i64, parent: i64, variant: i64, author: &str, body: &Value, now: &str) -> Result<i64, String> {
     c.execute(
@@ -342,6 +376,11 @@ impl Tree {
         }
         out.reverse();
         out
+    }
+
+    /// 每一条（行号, 上一条, 作者），按位置排（老对话补编号用，2.0.3）
+    pub fn links(&self) -> impl Iterator<Item = (i64, Option<i64>, &str)> {
+        self.rows.iter().map(|r| (r.0, r.2, r.4.as_str()))
     }
 
     /// 一条往下走到底：每一步走最新的那一条
@@ -564,15 +603,7 @@ pub fn get(c: &Connection, uid: &str) -> Result<Conversation, String> {
     // 看着的那一支（重答过的只走看着的那一版）
     let t = tree(c, id)?;
     let path = t.path();
-    let mut st = c.prepare("SELECT id, position, author, body, created_at FROM messages WHERE conversation_id = ?1 ORDER BY position").map_err(err)?;
-    let all = st
-        .query_map([id], |r| {
-            let body: String = r.get(3)?;
-            Ok(Message { id: r.get(0)?, position: r.get(1)?, author: r.get(2)?, body: serde_json::from_str(&body).unwrap_or(Value::Null), created_at: r.get(4)?, variants: None })
-        })
-        .map_err(err)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(err)?;
+    let all = get_all(c, id)?;
     let mut messages: Vec<Message> = all.into_iter().filter(|m| path.contains(&m.id)).collect();
     for m in messages.iter_mut().filter(|m| m.author == "you") {
         let sibs = t.siblings(m.id);
@@ -659,6 +690,7 @@ pub fn delete(c: &Connection, uid: &str) -> Result<(), String> {
     tx.execute("UPDATE report_versions SET message_id = NULL WHERE message_id IN (SELECT m.id FROM messages m JOIN conversations v ON v.id = m.conversation_id WHERE v.uid = ?1)", [uid]).map_err(err)?;
     tx.execute("UPDATE reports SET conversation = NULL WHERE conversation = ?1", [uid]).map_err(err)?;
     tx.execute("DELETE FROM conversations WHERE uid = ?1", [uid]).map_err(err)?;
+    tx.execute("DELETE FROM settings WHERE key = ?1", [super::numbers::mark_key(uid)]).map_err(err)?;
     tx.commit()
 }
 

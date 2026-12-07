@@ -16,7 +16,6 @@ use crate::gateway::{Model, Provider, keys};
 use crate::harness::ask::{Answer, Gate, Reply};
 use crate::harness::tools::{Env, KbFound, KbRead, LibHit, Toolbox, WebAsk, WebRead};
 use crate::harness::{self, AskCard, Asked, Ending, Step};
-use crate::kb::cite;
 
 
 /// 文献库里搜条目（只要条目，不要独立附件、笔记）
@@ -260,8 +259,17 @@ impl ChatEnv<'_> {
         let card = serde_json::to_value(gate.card).map_err(crate::common::err)?;
         // 快照在库的锁外面拍（要跑 git）
         let undo = self.undo.as_ref().and_then(|u| u.finish());
-        self.state.with_db(|c| {
-            let cites = cite::cites(c, &cite::handles(&o.text))?;
+        let (at, saved) = self.state.with_db(|c| {
+            // 消息和卡一起存：只存下一半（有消息没卡）的话，站主看到一张答不了的卡
+            let tx = crate::common::Tx::begin(c)?;
+            let mut message = g.message.lock().map_err(|_| "内部错误".to_string())?;
+            // 号照这一支的表接着编（2.0.3）：先存过的那一条不算（整条重写）
+            let mut turn = super::numbers::Turn::of(&store::get(c, &g.conv)?.messages, *message);
+            // 请来的角色先存（排在这一回的回答前面）
+            let mut done = g.guests_saved.lock().map_err(|_| "内部错误".to_string())?;
+            guest::save(c, &g.conv, &g.author, &o.guests[(*done).min(o.guests.len())..], &mut turn, &now)?;
+            *done = o.guests.len();
+            let cites = turn.cites(c, &o.text)?;
             let mut body = reply_body(
                 &o,
                 &g.label,
@@ -271,19 +279,18 @@ impl ChatEnv<'_> {
             if let Some(r) = &undo {
                 body["undo"] = json!(r);
             }
-            // 消息和卡一起存：只存下一半（有消息没卡）的话，站主看到一张答不了的卡
-            let tx = crate::common::Tx::begin(c)?;
-            let mut message = g.message.lock().map_err(|_| "内部错误".to_string())?;
-            // 请来的角色先存（排在这一回的回答前面）
-            let mut done = g.guests_saved.lock().map_err(|_| "内部错误".to_string())?;
-            guest::save(c, &g.conv, &g.author, &o.guests[(*done).min(o.guests.len())..], &now)?;
-            *done = o.guests.len();
             let id = save_reply(c, &g.conv, &g.author, *message, &body, &now)?;
             store::pending_put(c, &g.conv, &store::Pending { message: id, call_id: gate.call_id.into(), card, results }, &now)?;
             tx.commit()?;
             *message = Some(id);
-            Ok(())
-        })
+            Ok((store::position_of(c, id)?, *done))
+        })?;
+        // 界面：这一回接着写进存下的那条，对话刷新以后不再单画它和先存的角色（库的锁外面拿 view 的锁）
+        if let Ok(mut v) = g.view.lock() {
+            v.into = Some(at);
+            v.guests_saved = saved;
+        }
+        Ok(())
     }
 
     /// 引擎说要先问的花钱：一张「允许 / 不要」的卡，只在这一回里等（不存：点停、关了 App 就当「不要」）

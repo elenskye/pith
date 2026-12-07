@@ -101,7 +101,11 @@ pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Co
         (Some(r), Some(n)) => Some(format!("{r}\n{n}")),
         (r, n) => r.or(n),
     };
-    let sent = prompt::user_text(text, today, &names, asked.as_ref(), env.as_deref(), note.as_deref());
+    let mut sent = prompt::user_text(text, today, &names, asked.as_ref(), env.as_deref(), note.as_deref());
+    // 站主照界面上的号写的 [3]（2.0.3）：附一句它是哪一段原文（表照这一支到现在的）
+    if let Some(a) = super::numbers::alias_note(text, &super::numbers::of_conversation(conv)) {
+        sent.push_str(&format!("\n\n{a}"));
+    }
     let mut body = json!({ "text": text, "role": role, "sent": sent });
     if !refs.is_empty() {
         body["refs"] = json!(refs);
@@ -201,10 +205,10 @@ pub fn paragraphs(text: &str) -> Vec<String> {
 }
 
 /// 一回的结果 → 消息的 body（前端照它画：状态行、段落、页边注、问题卡、交付卡；`transcript` 只给下一回用）。
-/// `cites` 是回答里的段落编号查出来的页边注（`kb::cite::cites`）：正文里的 [P123] 换成 [1]；
-/// 交付卡存进知识库的正文也换好，后面附上出处
+/// `cites` 是回答里的段落编号查出来的页边注（`numbers::Turn::cites`，号是整段对话连着编的）：正文里的 [P123] 换成 [n]；
+/// 交付卡存进知识库的正文也换好（那一份自己从 1 编），后面附上出处
 pub fn reply_body(o: &Outcome, model_label: &str, kb: Option<(&str, &str)>, cites: &[Cite]) -> Value {
-    let text = cite::number(&o.text, &cite::order_of(cites));
+    let text = cite::number_cites(&o.text, cites);
     let paragraphs = paragraphs(&text);
     let delivery = o.delivery.as_ref().map(|d| {
         let body = if d.body.trim().is_empty() { &o.text } else { &d.body };
@@ -240,8 +244,12 @@ pub fn reply_body(o: &Outcome, model_label: &str, kb: Option<(&str, &str)>, cite
     })
 }
 
-/// 给前端的对话：去掉只给模型看的（`sent`、`transcript`）
+/// 给前端的对话：去掉只给模型看的（`sent`、`transcript`）；摘要里的编号换成这一支的号（2.0.3）
 pub fn for_ui(mut conv: Conversation, running: bool) -> Conversation {
+    let table = super::numbers::of_conversation(&conv);
+    for s in &mut conv.summaries {
+        s.text = super::numbers::summary_for_ui(&s.text, &table);
+    }
     for m in &mut conv.messages {
         let task = m.author == super::tasks::AUTHOR;
         if let Some(o) = m.body.as_object_mut() {

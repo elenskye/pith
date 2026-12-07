@@ -5,7 +5,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { FoldVertical, Pencil, Square } from "lucide-react";
-import { api, type ChatBody, type ChatLive, type ChatMessage, type ChatRef, type ChatStep, type ChatSummaryMark, type Role } from "@/shared/ipc";
+import { api, type ChatBody, type ChatCite, type ChatLive, type ChatMessage, type ChatRef, type ChatStep, type ChatSummaryMark, type Role } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
 import { RefMark, refAlive } from "@/chat/Composer";
 import { money } from "@/shared/format";
@@ -91,10 +91,19 @@ function Refs({ refs }: { refs: ChatRef[] }) {
   );
 }
 
-/** 压过的地方：一条细线，点开看摘要（编号去掉，只给人看） */
-export function CompactMark({ mark }: { mark: ChatSummaryMark }) {
+/** 压过的地方：一条细线，点开看摘要。编号是这一支连着编的 [n]（Rust 换好的，2.0.3），点了照回答那样出页边注；
+ *  cites 是这一支每个号对着的那一段 */
+export function CompactMark({ mark, cites, conv }: { mark: ChatSummaryMark; cites: Map<number, ChatCite>; conv: string }) {
   const [open, setOpen] = useState(false);
+  const [note, setNote] = useState<{ n: number; block: number; top: number } | null>(null);
+  // 还没换成 [n] 的原文编号（老的、模拟的）去掉
   const text = mark.text.replace(/\s*[[【](?:[PW]\d+[\s,，、–-]*)+[\]】]/g, "");
+  const paras = paragraphsOf(text);
+  const onRefIn = (i: number) => (n: number, at?: HTMLElement) => {
+    if (!cites.has(n)) return;
+    const block = at?.closest(".pith-block");
+    setNote((o) => (o?.n === n && o.block === i ? null : { n, block: i, top: at && block ? Math.max(0, Math.round(at.getBoundingClientRect().top - block.getBoundingClientRect().top - 6)) : 0 }));
+  };
   return (
     <div className={`compact-mark ${open ? "is-open" : ""}`}>
       <button className="compact-line" onClick={() => setOpen(!open)} aria-expanded={open} aria-label="压缩的摘要">
@@ -104,8 +113,11 @@ export function CompactMark({ mark }: { mark: ChatSummaryMark }) {
       </button>
       {open && (
         <div className="compact-sum">
-          {paragraphsOf(text).map((p, i) => (
-            <Block key={i} text={p} open={null} onRef={() => {}} className="pith-p selectable" />
+          {paras.map((p, i) => (
+            <div key={i} className="pith-block">
+              <Block text={p} open={note?.block === i ? note.n : null} onRef={onRefIn(i)} className="pith-p selectable" />
+              {note?.block === i && cites.get(note.n) && <Sidenote cite={cites.get(note.n)!} conv={conv} kb={null} top={note.top} />}
+            </div>
           ))}
         </div>
       )}

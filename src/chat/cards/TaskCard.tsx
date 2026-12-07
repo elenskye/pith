@@ -35,6 +35,7 @@ export function TaskCard({ task }: { task: ChatTask }) {
       qc.setQueryData<Planted>(key, (p) => ({ ...p, [o.path]: { uid: got.material!.uid, kb: got.material!.kb } }));
       nav.seed(at);
       void qc.invalidateQueries({ queryKey: ["materials"] });
+      void qc.invalidateQueries({ queryKey: ["projectInbox"] });
     } catch (e) {
       nav.say(String(e));
     }

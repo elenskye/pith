@@ -100,7 +100,8 @@ fn answer(env: &GuestEnv, q: &str) -> (harness::Outcome, Vec<Event>, Request, Ve
     let ctx = Ctx { model: &model, effort: None, strong: None, meter: &meter, conversation: Some(&uid), env, cancel: &cancel, sink: &sink, limits: Limits::default() };
     let o = harness::run(&ctx, &system, &toolbox, run::history(&conv), "chat");
     let c = env.db.0.lock().unwrap();
-    guest::save(&c, &uid, &env.author, &o.guests, NOW).unwrap();
+    let mut turn = super::numbers::Turn::of(&store::get(&c, &uid).unwrap().messages, None);
+    guest::save(&c, &uid, &env.author, &o.guests, &mut turn, NOW).unwrap();
     let cites = crate::kb::cite::cites(&c, &crate::kb::cite::handles(&o.text)).unwrap();
     let body = run::reply_body(&o, spec.label, None, &cites);
     run::save_reply(&c, &uid, &env.author, None, &body, NOW).unwrap();

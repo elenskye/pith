@@ -20,6 +20,8 @@ export function UndoRow({ undo, conv, position }: { undo: ChatUndo; conv: string
       if (r.done) {
         setChanged(null);
         void qc.invalidateQueries({ queryKey: ["chat", conv] });
+        // 撤的可能是从暂存箱挪走的文件：输入框上的数字当下变
+        void qc.invalidateQueries({ queryKey: ["projectInbox"] });
       } else setChanged(r.changed);
     } catch (e) {
       nav.say(String(e));

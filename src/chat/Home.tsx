@@ -96,7 +96,7 @@ export function Home({ project }: { project?: string } = {}) {
       </div>
       <div className="composer-wrap">
         <Composer placeholder="问 Pith……" busy={busy} onSend={send} onTyping={setTyping} project={p} defaultKbs={p?.kbs} onLeaveProject={p ? () => nav.openChat(null) : undefined} baseRole={baseRole} onRole={(picked) => dispatch({ kind: "role", picked })} />
-        <UsageLine below preset={{ ...shown, onPick: (id) => dispatch({ kind: "preset", id, rolePreset }), onReset: () => dispatch({ kind: "reset" }) }} />
+        <UsageLine below role={homeRole(pre)} preset={{ ...shown, onPick: (id) => dispatch({ kind: "preset", id, rolePreset }), onReset: () => dispatch({ kind: "reset" }) }} />
       </div>
     </div>
   );

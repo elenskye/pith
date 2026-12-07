@@ -112,6 +112,7 @@
 /* 项目暂存箱的小标记（2.0.0 第 4 期）：图形加数字，点了填上 /organize */
 .pith-sig > .comp-inbox { display: inline-flex; align-items: center; gap: 3px; width: auto; padding: 0 7px; color: var(--color-accent); }
 .comp-inbox .num { font-size: var(--text-small); }
+.comp-inbox .mark { width: 15px; height: 15px; }
 .pith-send { flex: none; transition: transform .3s var(--spring), opacity .2s; }
 .pith-send:disabled { opacity: .35; }
 .pith-send .mark { width: 19px; height: 19px; }
@@ -394,6 +395,9 @@ p.mock-tag { margin-bottom: 20px; }
 @keyframes kb-focus { from { background: color-mix(in srgb, var(--color-accent) 34%, transparent); } }
 .kb-read-loc { display: block; font: 700 var(--text-tiny)/1 var(--font-sans); letter-spacing: .05em; color: var(--color-second); }
 .kb-read-p .kb-read-loc + p { margin-top: 6px; }
+/* 2.0.3：表格的块（照回答里的表格，行号一列淡一点） */
+.kb-read-table { margin-top: 6px; }
+.kb-read-table td.num { min-width: 0; color: var(--color-text-3); white-space: nowrap; }
 /* 1.2.0 第 3 期：PDF 的段落，页码点开在阅读器里亮出这一段 */
 .kb-read-open { cursor: pointer; text-align: left; transition: color .2s var(--out); }
 .kb-read-open .ar { font-weight: 400; opacity: 0; transition: opacity .2s var(--out); }
@@ -1302,6 +1306,7 @@ ol.pith-list { list-style: decimal; }
 .sp-src li button { display: flex; gap: 8px; width: 100%; padding: 3px 0; font-size: var(--text-small); line-height: 1.45; color: var(--color-text-3); text-align: left; cursor: pointer; transition: color .2s, transform .25s var(--out); }
 .sp-src li button:hover:not(:disabled) { color: var(--color-text); transform: translateX(3px); }
 .sp-src li button:disabled { cursor: default; }
+.sp-src li .pith-ref { flex: none; margin-left: 0; vertical-align: baseline; }
 .sp-src li .num { flex: none; max-width: 48%; overflow: hidden; color: var(--color-accent-text); text-overflow: ellipsis; white-space: nowrap; }
 .sp-src li q { min-width: 0; overflow: hidden; font-family: var(--font-serif); font-style: italic; text-overflow: ellipsis; white-space: nowrap; quotes: none; }
 .side-dot { position: absolute; left: calc(100% + 10px); top: 17px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; }
