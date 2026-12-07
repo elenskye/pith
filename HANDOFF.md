@@ -23,7 +23,7 @@
 
 ## 等你
 
-1. **推送**（Atelier 先推）：Atelier `main` 和 tag `pith-v1.7.0`、`pith-v1.8.0`、`v1.0.6`；Pith `main` 上没推的 5 笔。
+1. **推送**（Atelier 先推）：Atelier `main` 和 tag `pith-v1.7.0`、`pith-v1.8.0`、`v1.0.6`；Pith `main` 上没推的那几笔（`git log origin/main..main`）。
 2. **挑图标**：「调查」「联网」各三个方向（`local/icon-candidates/候选-调查和联网.png`，我推荐调查 A「分头」、联网 A「一个球」）。
 3. **验收清单**：`ROADMAP.md`「用户验收清单」剩下的都要你本人。
 4. **Word 两件**：见下面「已知的」第二条。
