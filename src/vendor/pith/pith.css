@@ -20,11 +20,15 @@
   --text-tiny: 11px;
   --text-small: 12.5px;
   --text-ui: 13.5px;
+  --text-item: 15px;
   --text-body: 17px;
+  --text-head: 19px;
   --text-lead: 24px;
   --text-title: 32px;
   --text-display: 60px;
   --leading-body: 1.9;
+  --leading-item: 1.6;
+  --leading-head: 1.3;
   --leading-ui: 1.5;
   --leading-title: 1.15;
 }

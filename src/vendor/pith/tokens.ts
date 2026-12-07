@@ -132,7 +132,9 @@ export const tokens = {
       "tiny": "11px",
       "small": "12.5px",
       "ui": "13.5px",
+      "item": "15px",
       "body": "17px",
+      "head": "19px",
       "lead": "24px",
       "title": "32px",
       "display": "60px"
