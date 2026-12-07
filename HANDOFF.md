@@ -23,7 +23,7 @@
 
 ## 等你
 
-1. **推送**（Atelier 先推）：Atelier `main` 和 tag `pith-v1.8.0`、`v1.0.6`；Pith `main` 上 2.0.3 的全部提交。
+1. **推送**（Atelier 先推）：Atelier `main` 和 tag `pith-v1.7.0`、`pith-v1.8.0`、`v1.0.6`；Pith `main` 上没推的 5 笔。
 2. **挑图标**：「调查」「联网」各三个方向（`local/icon-candidates/候选-调查和联网.png`，我推荐调查 A「分头」、联网 A「一个球」）。
 3. **验收清单**：`ROADMAP.md`「用户验收清单」剩下的都要你本人。
 4. **Word 两件**：见下面「已知的」第二条。
@@ -51,6 +51,6 @@
 
 ## 下一轮
 
-1. 站主挑了图标：在 Atelier 把挑中的从 `tooling/pith/glyphs.mjs` 的 `DRAFTS` 换进 `PLUGIN`、`drafts/plugin-drafts.css` 对应那段并进 `motion/hover/hover.css`，删草稿，出 `pith` 1.9.0、同步、装正式版（补丁号）。
+1. 站主挑了图标：在 Atelier 把挑中的从 `tooling/pith/glyphs.mjs` 的 `DRAFTS` 换进 `PLUGIN`、`drafts/plugin-drafts.css` 对应那段并进 `motion/hover/hover.css`，删草稿，出 `pith` 1.9.0、同步、装正式版（补丁号）；顺带把 Atelier `canvases/pith-explore` 的 `Pith-Icons` 板补上第十一种记录、头像、插件和通用图标（现在还是早先的样子）。
 2. 等站主定下一版（候选在 `ROADMAP.md`「接下来」），先问程度（规则 7）。
 3. agent-engine 出了短说明：改钉、重装 `engine`，量每次请求的工具说明小了多少。
