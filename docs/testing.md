@@ -103,7 +103,7 @@ pnpm check
 | `real_chat_acceptance`、`real_pdf_acceptance`、`real_kb_acceptance`（`chat/acceptance.rs`） | 见下 | 1.1.0、1.2.0、1.3.0 的真实验收（`0040`、`0043`、`0046`） |
 | `real_survey_acceptance`（`chat/acceptance_survey.rs`） | `PITH_API_KEY_FILE`、`PITH_ACCEPT_DIR`，命令在注释里 | 2.0.0 第 16 期深度调研的真跑（`0069`） |
 | `real_intake_acceptance`（`import/acceptance_intake.rs`） | `PITH_API_KEY_FILE`、`PITH_ACCEPT_DIR`、`PITH_INTAKE_FILES`（`local/import-1.3.0/资料`）；联网，Haiku 几美分 | 2.0.0 第 17 期入库的真跑：真 PDF、arXiv 号、DOI、ISBN 走同一条路，打印每条的字段和来源、补全的提议（`0070`） |
-| `real_app_acceptance`（`chat/acceptance_app.rs`） | `PITH_REAL_MODEL=1`、`PITH_API_KEY_FILE`（只放 Anthropic 一把）、`PITH_ACCEPT_DIR`、`PITH_SCENES=<场景,场景>`；可选 `PITH_MAIN`、`PITH_ACCEPT_BUDGET`（默认 18）、`PITH_TURN_SECS`、`PITH_INTAKE_FILES` | 2.0.0 第 18 期的真实验收（`0071`）：模拟运行时上一个真的 `AppHandle`，调真的命令函数走 App 那条路（占位、权限、压缩、ASK 卡停住再接着跑、后台的活）。场景：`intake`、`tools`、`long`、`background`、`library`、`roles`、`survey`、`code`、`work`、`research`、`takeover`；每个场景导出 `<数据目录的上一级>/out/<场景>.md`。不设 `PITH_REAL_MODEL` 就用模拟模型把驱动走一遍（不花钱） |
+| `real_app_acceptance`（`chat/acceptance_app.rs`） | `PITH_REAL_MODEL=1`、`PITH_API_KEY_FILE`（只放 Anthropic 一把）、`PITH_ACCEPT_DIR`、`PITH_SCENES=<场景,场景>`；可选 `PITH_MAIN`、`PITH_ACCEPT_BUDGET`（默认 18）、`PITH_TURN_SECS`、`PITH_INTAKE_FILES` | 2.0.0 第 18 期的真实验收（`0071`）：模拟运行时上一个真的 `AppHandle`，调真的命令函数走 App 那条路（占位、权限、压缩、ASK 卡停住再接着跑、后台的活）。场景：`intake`、`tools`、`long`、`compact`、`cite`（2.0.3：连着编号）、`background`、`library`、`complete`、`roles`、`survey`、`code`、`work`、`research`、`takeover`；每个场景导出 `<数据目录的上一级>/out/<场景>.md`。不设 `PITH_REAL_MODEL` 就用模拟模型把驱动走一遍（不花钱） |
 | `bench_rebuild_5000`；`RL_WORD_DOCX=<绝对路径> cargo test -p docx-engine --test format -- --ignored`；`node scripts/pdf-check.mjs <storage 目录>` | | 索引重建耗时；真实论文过文档引擎；PDF 兼容性 |
 
 ### 对话的真实验收（`chat/acceptance.rs`）
