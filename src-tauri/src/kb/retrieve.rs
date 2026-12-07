@@ -470,6 +470,9 @@ pub fn list_materials(c: &Connection, kbs: &[String]) -> Result<String, String> 
     if crate::engines::has("pdf_read") {
         ways.push("PDF 用 pdf_read、pdf_find");
     }
+    if crate::engines::has("excel_read") {
+        ways.push("表格用 excel_outline、excel_read、excel_find 按表名、物理行号读");
+    }
     if !ways.is_empty() {
         out.push_str(&format!("写着 FILE 编号的本机文件，也能读原文件：{}。", ways.join("；")));
     }

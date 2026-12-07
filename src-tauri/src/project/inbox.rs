@@ -245,7 +245,7 @@ pub fn add(c: &Connection, root: &Path, file: &Path, source: &str, note: Option<
     if name.starts_with('.') {
         return Err(format!("「{name}」是藏起来的文件（名字以 . 开头），放进暂存箱也看不到：先改个名。"));
     }
-    let format = Format::of(&name).ok_or_else(|| format!("Pith 的知识库收不了「{name}」这种文件：收 PDF、Word、EPUB、Markdown、txt、RTF、网页（.html）、字幕、图片。"))?;
+    let format = Format::of(&name).ok_or_else(|| format!("Pith 的知识库收不了「{name}」这种文件：收 PDF、Word、EPUB、Markdown、txt、RTF、网页（.html）、字幕、图片、表格（CSV、Excel）。"))?;
     if meta.len() > format.max_bytes() {
         return Err(format!("「{name}」太大了（{} MB），{}最大 {} MB。", meta.len() / 1_000_000, format.label(), format.max_bytes() / 1_000_000));
     }

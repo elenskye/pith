@@ -15,6 +15,7 @@
 //!   读完了按页切块（`kb::pdf::on_pdf_ready`，块没有附件、有物理页码）。和文献库里的哪份 PDF 内容一样：就种那一份（能标注），
 //!   本机文件记着是哪个附件（`attachment_id`）；「导入文献库」以后也这样记（`kb::to_library`）。同样的内容在另一条路径：
 //!   记一行指回那一份（`meta.alias`），再导文件夹时认得出。文件夹（`kb::folders`）一份一份调这里。
+//! - 2.0.3：表格（CSV、TSV、XLSX……）交 engine-excel，按表、按行切成 Markdown 表格的块（`kb::tables`），模型用 `FILE-3` 调 `excel_*`。
 
 use std::path::{Path, PathBuf};
 
@@ -52,13 +53,15 @@ pub enum Format {
     Epub,
     Image,
     Pdf,
+    /// 表格（2.0.3）：CSV、TSV、XLSX、XLS、ODS……交给 engine-excel（`kb::tables`）
+    Table,
 }
 
 /// 本机 PDF 最大多大（别的格式照 engine-txt 的上限）
 pub const MAX_PDF_BYTES: u64 = 512 * 1024 * 1024;
 
 impl Format {
-    pub const ALL: [Format; 10] = [Format::Text, Format::Markdown, Format::Rtf, Format::Subtitles, Format::Html, Format::Docx, Format::Doc, Format::Epub, Format::Image, Format::Pdf];
+    pub const ALL: [Format; 11] = [Format::Text, Format::Markdown, Format::Rtf, Format::Subtitles, Format::Html, Format::Docx, Format::Doc, Format::Epub, Format::Image, Format::Pdf, Format::Table];
 
     /// 按扩展名认（界面「种进来 › 本机文件…」的面板照这一份列，`ipc.ts` 的 `KB_FILE_EXTENSIONS`）
     pub fn of(name: &str) -> Option<Format> {
@@ -74,6 +77,7 @@ impl Format {
             "epub" => Format::Epub,
             "pdf" => Format::Pdf,
             e if super::images::EXTENSIONS.contains(&e) => Format::Image,
+            e if super::tables::EXTENSIONS.contains(&e) => Format::Table,
             _ => return None,
         })
     }
@@ -90,6 +94,7 @@ impl Format {
             Format::Epub => "epub",
             Format::Image => "image",
             Format::Pdf => "pdf",
+            Format::Table => "table",
         }
     }
 
@@ -108,12 +113,17 @@ impl Format {
             Format::Epub => "EPUB",
             Format::Image => "图片",
             Format::Pdf => "PDF",
+            Format::Table => "表格",
         }
     }
 
     /// 最大多大
     pub fn max_bytes(self) -> u64 {
-        if self == Format::Pdf { MAX_PDF_BYTES } else { engine_txt::DEFAULT_MAX_BYTES }
+        match self {
+            Format::Pdf => MAX_PDF_BYTES,
+            Format::Table => super::tables::MAX_BYTES,
+            _ => engine_txt::DEFAULT_MAX_BYTES,
+        }
     }
 
     /// 材料的种类：存下的网页是网页快照，EPUB 是全文（解析好的书），PDF 是全文（读完了一大半页是识别的改成扫描件），图片是图片，别的是本机文件
@@ -131,9 +141,9 @@ impl Format {
         matches!(self, Format::Text | Format::Markdown | Format::Rtf | Format::Subtitles | Format::Epub)
     }
 
-    /// 对话里的引擎工具读得了（2.0.0：txt_*、word_*，PDF 的 pdf_*）：只有这些给模型 `FILE-3` 编号、放行
+    /// 对话里的引擎工具读得了（2.0.0：txt_*、word_*，PDF 的 pdf_*；2.0.3：表格的 excel_*）：只有这些给模型 `FILE-3` 编号、放行
     pub fn engine(self) -> bool {
-        self.txt() || matches!(self, Format::Docx | Format::Pdf)
+        self.txt() || matches!(self, Format::Docx | Format::Pdf | Format::Table)
     }
 }
 
@@ -193,7 +203,7 @@ pub fn read_within(path: &Path, within: Option<&Path>) -> Result<Read, String> {
     let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let path = real.as_path();
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-    let format = Format::of(&name).ok_or_else(|| format!("「{name}」不是认得的格式（txt、Markdown、RTF、字幕、存下的网页、Word、EPUB、PDF、图片）。"))?;
+    let format = Format::of(&name).ok_or_else(|| format!("「{name}」不是认得的格式（txt、Markdown、RTF、字幕、存下的网页、Word、EPUB、PDF、图片、表格）。"))?;
     let meta = std::fs::metadata(path).map_err(|e| format!("「{name}」读不了：{e}"))?;
     if meta.is_dir() {
         return Err(format!("「{name}」是文件夹。"));
@@ -255,6 +265,7 @@ pub fn parse(format: Format, bytes: &[u8], name: &str, dir: Option<&Path>) -> Re
         Format::Epub => epub(bytes, name),
         Format::Image => image(bytes, name),
         Format::Pdf => pdf(bytes, name),
+        Format::Table => super::tables::parse(bytes, name, stem(name)).map(plain),
     }
 }
 
@@ -645,9 +656,12 @@ pub fn material_of(c: &Connection, f: &FileRow) -> Result<Option<String>, String
     }
 }
 
-/// 材料的副标题：「Markdown · 读书笔记.md」
+/// 材料的副标题：「Markdown · 读书笔记.md」；表格只收了前面一部分的加「前 N / M 行」
 fn sub_of(r: &Read) -> String {
-    format!("{} · {}", r.format.label(), r.name)
+    match super::tables::kept_note(&r.meta) {
+        Some(note) => format!("{} · {} · {note}", r.format.label(), r.name),
+        None => format!("{} · {}", r.format.label(), r.name),
+    }
 }
 
 /// 书的副标题（照「解析好的书」）：「作者 · 中文 · EPUB」

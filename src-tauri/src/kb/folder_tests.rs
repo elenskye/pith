@@ -42,7 +42,7 @@ fn folder(dir: &Path) -> std::path::PathBuf {
     write(&f.join("课/第一讲.srt"), "1\n00:00:01,000 --> 00:00:03,000\n大家好。\n\n2\n00:00:04,000 --> 00:00:06,000\n今天讲分工。\n");
     write(&f.join(".obsidian/app.md"), "隐藏的");
     write(&f.join("node_modules/x/readme.md"), "依赖");
-    write(&f.join("表.xlsx"), "不是表");
+    write(&f.join("幻灯片.key"), "不是表");
     write(&f.join("空.txt"), "");
     std::fs::write(f.join("论文.pdf"), Sample::TextEn.generate().unwrap()).unwrap();
     f.canonicalize().unwrap()
@@ -66,7 +66,7 @@ fn a_folder_is_listed_first_with_what_gets_skipped_and_why() {
     let why = |rel: &str| scan.skipped.iter().find(|s| s.rel == rel).map(|s| s.why.clone()).unwrap_or_else(|| panic!("没跳过 {rel}：{:?}", scan.skipped));
     assert_eq!(why(".obsidian"), "隐藏文件夹");
     assert!(why("node_modules").contains("依赖"));
-    assert!(why("表.xlsx").contains("不认得的格式（.xlsx）"));
+    assert!(why("幻灯片.key").contains("不认得的格式（.key）"));
     assert_eq!(why("空.txt"), "空文件");
     let kinds: Vec<(String, usize)> = scan.kinds.iter().map(|k| (k.label.clone(), k.count)).collect();
     assert!(kinds.contains(&("PDF".into(), 1)) && kinds.contains(&("字幕".into(), 1)) && kinds.contains(&("Markdown".into(), 1)));

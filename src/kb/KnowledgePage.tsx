@@ -3,7 +3,7 @@
 // 点一张卡，右边滑出面板：正文（书是原文：一章一章读，能对照译文）、从哪来、在哪几个库（一份材料能进几个库），
 // 能改、能照料（换阶段）、能打开原处。从对话的页边注点「知识库里」过来时，读到那一段、它亮着。
 // 「种进来」：解析好的书（全文）、文献库的 PDF（1.2.0，能搜标题）、概念研究的卡片（概念卡），
-// 或者自己写一条笔记、记一条摘抄；1.3.0 起还有本机文件（txt、Markdown、RTF、字幕、存下的网页、Word）和一个网址。
+// 或者自己写一条笔记、记一条摘抄；1.3.0 起还有本机文件（txt、Markdown、RTF、字幕、存下的网页、Word）和一个网址；2.0.3 起有表格（块画成表格）。
 // PDF 的段落带页码，点页码在阅读器里打开那一页、亮出这一段；本机文件、网页的段落带位置（「〈小标题〉第 3 段」「第 120 行」「00:12:30」）。
 // 1.3.0 第 5 期：「种进来 › 文件夹…」先列清单再一份一份种（能停），导过的文件夹一键再导；本机 PDF（只看）；卡片能多选，
 // 本机 PDF、网页文献页「导入文献库」；原文件不在了的卡片上标出来。
@@ -795,9 +795,11 @@ function Original({ m, focus, file }: { m: Material; focus: number | null; file:
               ) : (
                 <span className="kb-read-loc num">{p.loc || [p.key, p.page && `第 ${p.page} 页`].filter(Boolean).join(" · ")}</span>
               ))}
-            <p className="selectable">
-              <Refs text={p.text} />
-            </p>
+            {table(p.text) ?? (
+              <p className="selectable">
+                <Refs text={p.text} />
+              </p>
+            )}
             {pairs && v.pairs[String(p.id)] && <p className="kb-read-zh selectable">{v.pairs[String(p.id)]}</p>}
             {v.images?.[String(p.id)]?.map((im) => (
               <figure key={`${im.kind}-${im.id}`} className="kb-read-fig">
@@ -809,6 +811,39 @@ function Original({ m, focus, file }: { m: Material; focus: number | null; file:
         ),
       )}
     </section>
+  );
+}
+
+/** 整块是一张 Markdown 表格的（种进来的表格按行切的块，2.0.3）画成表格：第一行表头、第二行分隔，「|」隔开格子 */
+function table(text: string) {
+  const lines = text.split("\n");
+  const row = (l: string) => /^\|.*\|$/.test(l.trim());
+  if (lines.length < 3 || !lines.every(row) || !/^\|(\s*:?-{3,}:?\s*\|)+$/.test(lines[1].trim())) return null;
+  const cells = (l: string) => l.trim().slice(1, -1).split("|").map((c) => c.trim());
+  const [head, ...body] = [lines[0], ...lines.slice(2)].map(cells);
+  return (
+    <div className="reply-table kb-read-table selectable">
+      <table>
+        <thead>
+          <tr>
+            {head.map((c, i) => (
+              <th key={i}>{c}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {body.map((r, i) => (
+            <tr key={i}>
+              {r.map((c, j) => (
+                <td key={j} className={j === 0 ? "num" : undefined}>
+                  {c}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
