@@ -4,14 +4,15 @@
 
 use std::collections::BTreeMap;
 
-use roxmltree::{Document, Node, ParsingOptions};
+use roxmltree::{Document, Node};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::package::{relationships, story_parts, Package};
+use crate::outline::parse;
 use crate::plan::Plan;
 use crate::spec::{cm_to_twips, same_font, Spec, TextStyle, A4_TWIPS};
-use crate::{Error, Result, NS_A, NS_M, NS_V, NS_W};
+use crate::{Result, NS_A, NS_M, NS_V, NS_W};
 
 const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
@@ -73,11 +74,6 @@ pub struct Problem {
     pub part: String,
     pub kind: String,
     pub detail: String,
-}
-
-fn parse(s: &str) -> Result<Document<'_>> {
-    Document::parse_with_options(s, ParsingOptions { allow_dtd: true, ..ParsingOptions::default() })
-        .map_err(|e| Error::Xml(e.to_string()))
 }
 
 fn is(n: &Node, ns: &str, name: &str) -> bool {
@@ -181,7 +177,7 @@ pub fn snapshot(pkg: &Package) -> Result<Snapshot> {
     Ok(snap)
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 

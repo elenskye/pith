@@ -19,7 +19,8 @@ pub fn title_norm(s: &str) -> String {
     out
 }
 
-fn halfwidth(c: char) -> char {
+/// 全角 ASCII 转半角、全角空格转空格
+pub fn halfwidth(c: char) -> char {
     match c as u32 {
         0xFF01..=0xFF5E => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
         0x3000 => ' ',

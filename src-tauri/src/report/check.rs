@@ -14,6 +14,7 @@ use research_engine::trust::ProducerKind;
 use serde_json::Value;
 
 use super::refs::{self, Ref};
+use super::render::cell;
 use super::{Block, Calcs, Doc, FigureKind, Source, producer_keys};
 use crate::kb::cite::Handle;
 
@@ -101,14 +102,6 @@ pub fn y_number(y: &Value) -> Option<Dec> {
         Value::Number(n) => Dec::parse(&n.to_string()),
         Value::String(s) => number_text(s),
         _ => None,
-    }
-}
-
-fn shown(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Null => String::new(),
-        v => v.to_string(),
     }
 }
 
@@ -224,14 +217,14 @@ fn figure(id: &str, kind: FigureKind, series: &[super::Series], in_ledger: &dyn 
     for s in series {
         no_refs(&s.name, &format!("图 {id} 的系列名「{}」", s.name))?;
         for p in &s.points {
-            let at = format!("图 {id}「{}」{} 那一点", s.name, shown(&p.x));
-            no_refs(&shown(&p.x), &format!("{at}的 x "))?;
+            let at = format!("图 {id}「{}」{} 那一点", s.name, cell(&p.x));
+            no_refs(&cell(&p.x), &format!("{at}的 x "))?;
             let cite = p.cite.trim();
             let y = y_number(&p.y);
             // 对照表里写成字的格子（「16–24 岁」）：不核数（格子里也不写编号，写在 ref 里），写了编号就要在账里；
             // 写成字的数（「21.3%」「1,234」）页上照数画，和 line、bar 一样核
             if kind == FigureKind::Compare && y.is_none() {
-                no_refs(&shown(&p.y), &format!("{at}的格子"))?;
+                no_refs(&cell(&p.y), &format!("{at}的格子"))?;
                 if !cite.is_empty() {
                     let r = Ref::parse(cite).ok_or_else(|| format!("{at}的 ref「{cite}」认不出：写 P12、W3 或 C1。{TAIL}"))?;
                     in_ledger(r, &at)?;
@@ -239,7 +232,7 @@ fn figure(id: &str, kind: FigureKind, series: &[super::Series], in_ledger: &dyn 
                 continue;
             }
             let Some(y) = y else {
-                return Err(format!("{at}的 y「{}」不是数：line、bar、dot 的点只放数（要写字的用 compare）。{TAIL}", shown(&p.y)));
+                return Err(format!("{at}的 y「{}」不是数：line、bar、dot 的点只放数（要写字的用 compare）。{TAIL}", cell(&p.y)));
             };
             if cite.is_empty() {
                 return Err(format!("{at}没写 ref：每个数写出处（原文的编号，或计算的 C1、C2）。{TAIL}"));

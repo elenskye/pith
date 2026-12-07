@@ -223,7 +223,8 @@ fn encrypt(project_id: &str, seed: u8, data: &[u8]) -> String {
 }
 
 /// 解密（测试用）：返回 Data
-pub fn decrypt(hex: &str) -> Result<Vec<u8>, String> {
+#[cfg(test)]
+fn decrypt(hex: &str) -> Result<Vec<u8>, String> {
     let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
     let [seed, version_enc, key_enc, ..] = bytes[..] else { return Err("太短".into()) };
     if seed ^ version_enc != 2 {

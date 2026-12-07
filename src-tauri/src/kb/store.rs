@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use super::passages;
 use crate::common::{err, new_uid};
+use crate::metadata::setting;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -441,10 +442,6 @@ fn rename_shelf(c: &Connection) -> Result<(), String> {
         c.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![INBOX_KEY, uid]).map_err(err)?;
     }
     Ok(())
-}
-
-fn setting(c: &Connection, key: &str) -> Result<Option<String>, String> {
-    c.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional().map_err(err)
 }
 
 /// 启动时：家一定在 `kb_members` 里；第一次（0011 之后）把同一来源的几份并成一份、解析好的书迁成全文材料；

@@ -119,7 +119,8 @@ impl HttpModel {
     }
 }
 
-fn retryable(status: u16) -> bool {
+/// 限流、超时、冲突、服务端出错：值得重试
+pub fn retryable(status: u16) -> bool {
     matches!(status, 408 | 409 | 429) || status >= 500
 }
 

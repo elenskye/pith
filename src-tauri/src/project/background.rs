@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::notebook::strip_ansi;
 use super::read::Files;
 use super::risk::{self, Kind};
 use super::sandbox::{self, Fences, Mode};
@@ -123,26 +124,6 @@ fn changed(project: &str) {
     }
 }
 
-/// 去掉颜色码（dev server 爱给地址上色）
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut it = s.chars().peekable();
-    while let Some(c) = it.next() {
-        if c == '\u{1b}' {
-            if it.peek() == Some(&'[') {
-                it.next();
-                for d in it.by_ref() {
-                    if d.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            }
-            continue;
-        }
-        out.push(c);
-    }
-    out
-}
 
 /// 输出里头一个本机地址（localhost、127.0.0.1、0.0.0.0、[::1]、[::]，带端口）
 pub fn local_url(text: &str) -> Option<String> {

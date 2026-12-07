@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use engine_web::{FetchOptions, Transport, Ureq};
-use research_engine::model::Source;
 use research_engine::ports::{Fetch, Fetched};
 
 use super::content;
@@ -43,12 +42,6 @@ impl Downloader {
         Downloader::new(Arc::new(Ureq), data_dir, FetchOptions { follow_other_sites: true, ..net::options() })
     }
 
-    /// 模拟模式：合成来源，不联网、不等待
-    #[cfg(test)]
-    pub fn mock(data_dir: &Path, round: u32) -> Self {
-        Downloader::new(Arc::new(net::Fixtures { round }), data_dir, net::mock_options())
-    }
-
     /// 下载一个网址（引擎自己跟跳转）。返回（最终网址, 类型, 字节）
     fn get(&self, url: &str, cancel: &AtomicBool) -> Result<(String, Option<String>, Vec<u8>), String> {
         let f = net::linked(cancel, |c| engine_web::fetch(url, &self.opts, &*self.transport, c)).map_err(|e| net::message(&e))?;
@@ -68,12 +61,6 @@ impl Downloader {
             self.snapshots.put_text(&sha256, text)?;
         }
         Ok(Fetched { final_url, fetched_at: (self.now)(), sha256, kind: ex.kind.key().to_string(), content_type, ext: ex.ext.to_string(), bytes: body.len() as u64, title: ex.title, text: ex.text, via: None })
-    }
-
-    /// 快照文件在哪（测试用）
-    #[cfg(test)]
-    pub fn original_path(&self, source: &Source) -> Result<std::path::PathBuf, String> {
-        self.snapshots.original_of(source)
     }
 }
 
@@ -99,11 +86,6 @@ impl Fetch for Downloader {
             fetched.title = path.file_name().map(|n| n.to_string_lossy().into_owned());
         }
         Ok(fetched)
-    }
-
-    fn text(&self, source: &Source) -> Result<String, String> {
-        let sha = source.sha256.as_deref().ok_or_else(|| "这个来源没有下载到".to_string())?;
-        self.snapshots.text(sha)
     }
 }
 
@@ -136,10 +118,6 @@ impl Fetch for WithFallback {
             }
             Err(e) => Err(format!("{why}；改用 Claude 网页抓取也没拿到：{e}")),
         }
-    }
-
-    fn text(&self, source: &Source) -> Result<String, String> {
-        self.inner.text(source)
     }
 }
 
@@ -200,10 +178,6 @@ mod tests {
         let folder = dir.join("research/sources").join(&f.sha256[..2]);
         assert_eq!(std::fs::read(folder.join(format!("{}.html", f.sha256))).unwrap(), original);
         assert_eq!(std::fs::read_to_string(folder.join(format!("{}.txt", f.sha256))).unwrap(), text);
-        let source = Source { sha256: Some(f.sha256.clone()), ext: Some(f.ext.clone()), ..Default::default() };
-        assert_eq!(d.text(&source).unwrap(), text);
-        assert_eq!(d.original_path(&source).unwrap(), folder.join(format!("{}.html", f.sha256)));
-        assert!(d.text(&Source::default()).is_err());
 
         // 请求头：不带个人信息、不带 Cookie
         let req = &server.requests()[0];
@@ -305,7 +279,7 @@ mod tests {
     #[test]
     fn mock_mode_and_local_files_use_the_same_pipeline() {
         let dir = temp_dir("research-download-mock");
-        let d = Downloader::mock(&dir, 2);
+        let d = Downloader::new(Arc::new(net::Fixtures { round: 2 }), &dir, net::mock_options());
         let f = d.fetch("https://fixture.example.invalid/stats/bulletin-2024.html", &quiet()).unwrap();
         assert!(f.text.unwrap().contains("12.6%（修订数）"));
         assert!(d.fetch("https://fixture.example.invalid/blog/blog-rumor.html", &quiet()).unwrap_err().contains("404"));

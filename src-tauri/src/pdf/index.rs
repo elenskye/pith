@@ -18,7 +18,7 @@ use serde::Serialize;
 
 use super::store::{self, LIBRARY_PDFS};
 use super::{PageText, Source};
-use crate::common::{Tx, err};
+use crate::common::{Tx, err, ids};
 use crate::search::DocRef;
 
 const FTS: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS search.pdf_fts USING fts5(body, tokenize = 'unicode61 remove_diacritics 2')";
@@ -26,11 +26,6 @@ const FTS: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS search.pdf_fts USING fts5(
 pub const PAUSED_KEY: &str = "pdf.index.paused";
 /// 旧版引擎读碎的 PDF 标回重读（`store::reread_fragmented`）做过一次就记下，不每次启动都翻一遍
 const REREAD_KEY: &str = "pdf.index.reread_fragmented";
-
-fn ids(c: &Connection, sql: &str) -> Result<Vec<i64>, String> {
-    let mut st = c.prepare(sql).map_err(err)?;
-    st.query_map([], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
-}
 
 /// 有字的页才进索引
 const INDEXED: &str = "SELECT id FROM pdftext.pages WHERE text != '' ORDER BY id";

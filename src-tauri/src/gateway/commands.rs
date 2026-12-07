@@ -401,7 +401,6 @@ pub struct UsageSummary {
     pub mock: bool,
     pub ledger_error: Option<String>,
     pub by_provider: Vec<Slice>,
-    pub by_purpose: Vec<Slice>,
     /// 本月每天花了多少（1 号起）
     pub days: Vec<f64>,
     pub cache: CacheView,
@@ -428,23 +427,6 @@ pub fn provider_label(p: &str) -> String {
         other => other,
     }
     .to_string()
-}
-
-pub fn purpose_label(p: &str) -> &'static str {
-    match p {
-        "chat" => "对话",
-        "chat_subagent" => "子代理",
-        "chat_guest" => "请来的角色",
-        "chat_task" => "后台的活",
-        "chat_web" => "联网",
-        "model_probe" => "刷新模型清单",
-        "extract" | "plan" => "排版",
-        p if p.starts_with("research") => "事实调查",
-        "pdf_mathpix" => "PDF 识别",
-        "web_tavily" => "Tavily 搜索",
-        p if p.starts_with("concept") || p.starts_with("mathpix") => "概念研究",
-        _ => "其他",
-    }
 }
 
 fn slices(calls: &[&Call], key: impl Fn(&Call) -> (String, String)) -> Vec<Slice> {
@@ -493,7 +475,6 @@ pub fn summarize(ledger: &Ledger, month: &str, budget_usd: f64, mock: bool, conv
         mock,
         ledger_error,
         by_provider: slices(&this, |c| (c.provider.clone(), provider_label(&c.provider))),
-        by_purpose: slices(&this, |c| (purpose_label(&c.purpose).to_string(), purpose_label(&c.purpose).to_string())),
         days,
         cache: CacheView { input, read, write, hit_rate: if total > 0 { read as f64 / total as f64 } else { 0.0 } },
         recent,

@@ -9,9 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use roxmltree::{Document, Node, ParsingOptions};
+use roxmltree::{Document, Node};
 
-use crate::outline;
+use crate::outline::{self, child, is, parse};
 use crate::package::{relationships, Package};
 use crate::plan::{Anchor, Plan};
 use crate::spec::{page_format_ooxml, HeaderLine, Spec, CHAPTER, RULE_HEAVY, RULE_LIGHT};
@@ -22,18 +22,6 @@ use crate::{Error, Result, NS_R, NS_W};
 const DOC: &str = "word/document.xml";
 const RELS: &str = "word/_rels/document.xml.rels";
 const TYPES: &str = "[Content_Types].xml";
-
-fn parse(s: &str) -> Result<Document<'_>> {
-    Document::parse_with_options(s, ParsingOptions { allow_dtd: true, ..ParsingOptions::default() }).map_err(|e| Error::Xml(e.to_string()))
-}
-
-fn is(n: &Node, name: &str) -> bool {
-    n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
-}
-
-fn child<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
-    n.children().find(|c| is(c, name))
-}
 
 fn wattr<'a>(n: Node<'a, 'a>, name: &str) -> Option<&'a str> {
     n.attribute((NS_W, name))

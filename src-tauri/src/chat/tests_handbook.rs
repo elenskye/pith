@@ -101,10 +101,6 @@ fn the_handbook_comes_from_the_real_lists() {
     assert_eq!(at("review"), ["review", "source_rank"]);
     assert!(at("ask").contains(&"ask_user".to_string()) && at("split").contains(&"update_plan".to_string()));
 
-    // 提示词库：登记的都在，能改
-    let p = state.with_db(|c| crate::prompts::save(c, "审稿", "挑三个最大的问题", NOW)).unwrap();
-    let hb = book(&state);
-    assert_eq!(hb.prompts.iter().map(|x| (x.id.clone(), x.label.clone())).collect::<Vec<_>>(), [(p.uid, "审稿".to_string())]);
     // 给界面的样子：键名照约定
     let v = serde_json::to_value(&hb).unwrap();
     assert!(v["loop"].is_array() && v["roles"][0]["presetLabel"].is_string() && v["crew"][0]["presetLabel"].is_string());

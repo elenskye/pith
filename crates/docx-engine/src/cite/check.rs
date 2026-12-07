@@ -13,6 +13,7 @@ use super::plan::{plan_refresh, referenced_items, DocCitation, Library, Plan, Re
 use super::store::{DocStore, StoreError};
 use super::{citation_id, is_bibliography, is_ours, merge_runs, runs_signature, runs_text, zotero, Run, EMPTY_BIBLIOGRAPHY};
 use crate::package::Package;
+use crate::verify::hex;
 use crate::NS_W;
 
 const CUSTOM_XML: &str = "customXml/";
@@ -203,10 +204,6 @@ pub fn read_package(pkg: &Package) -> Result<Snapshot, String> {
 
 pub fn read(bytes: &[u8]) -> Result<Snapshot, String> {
     read_package(&Package::read(bytes).map_err(|e| e.to_string())?)
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 #[derive(Clone, Debug, Serialize)]

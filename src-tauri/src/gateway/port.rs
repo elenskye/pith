@@ -93,7 +93,7 @@ impl research_engine::ports::Model for PortModel {
         if text.trim().is_empty() {
             return Err(fail(format!("模型没有给出文字。费用 ${cost:.4} 已记进用量，可以重试。")));
         }
-        Ok(ModelReply { text, model: reply.model, usage, hits: Vec::new(), searched: Vec::new() })
+        Ok(ModelReply { text, model: reply.model, usage })
     }
 }
 

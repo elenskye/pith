@@ -6,13 +6,11 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::Value;
 
-use crate::model::{Hit, ModelRef, Source};
+use crate::model::{Hit, ModelRef};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
-    Plan,
     Extract,
-    Conclude,
     /// v0.4 概念研究的一步（哪个技能、哪一步在 `tag` 里：「chapter/concepts」）
     Concept,
 }
@@ -21,9 +19,7 @@ impl Purpose {
     /// 记进账本的用途名
     pub fn key(self) -> &'static str {
         match self {
-            Purpose::Plan => "research_plan",
             Purpose::Extract => "research_extract",
-            Purpose::Conclude => "research_conclude",
             Purpose::Concept => "concept",
         }
     }
@@ -68,9 +64,6 @@ pub struct ModelReply {
     /// 接口说实际回答的模型
     pub model: String,
     pub usage: Usage,
-    /// 模型自带的网页搜索看到的结果（计划时摸底）
-    pub hits: Vec<Hit>,
-    pub searched: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +158,4 @@ pub struct Via {
 pub trait Fetch: Send + Sync {
     /// 下载一个网址（或读入用户给的本机文件），存原件和正文。失败返回原因。
     fn fetch(&self, url: &str, cancel: &AtomicBool) -> Result<Fetched, String>;
-    /// 读回已经保存的正文（接着做、核对、重新审计时用）
-    fn text(&self, source: &Source) -> Result<String, String>;
 }

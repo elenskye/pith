@@ -95,9 +95,7 @@ pub fn agent(timeout_recv_body: Duration) -> ureq::Agent {
         .into()
 }
 
-pub fn retryable(status: u16) -> bool {
-    matches!(status, 408 | 409 | 429) || status >= 500
-}
+pub use super::http::retryable;
 
 /// 重试前等一会儿（可以被取消）
 pub fn wait(seconds: u64, cancel: &AtomicBool) -> Result<(), PortError> {
@@ -225,7 +223,7 @@ mod tests {
     use research_engine::ports::Purpose;
 
     fn req(max_tokens: u32, web_searches: u32) -> ModelRequest {
-        ModelRequest { purpose: Purpose::Plan, system: "系统".repeat(500), user: vec!["问题".into()], schema: serde_json::json!({}), max_tokens, typical_output_tokens: 1000, web_searches, tag: "plan".into() }
+        ModelRequest { purpose: Purpose::Extract, system: "系统".repeat(500), user: vec!["问题".into()], schema: serde_json::json!({}), max_tokens, typical_output_tokens: 1000, web_searches, tag: "plan".into() }
     }
 
     #[test]

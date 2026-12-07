@@ -209,17 +209,12 @@ fn fatal(status: u16, kind: &str) -> bool {
 
 // ---------- 从内容块里取东西 ----------
 
-/// 网页搜索看到的结果（包括动态过滤时代码里发起的搜索）和搜索词
-pub fn search_hits(blocks: &[Value]) -> (Vec<Hit>, Vec<String>, Option<String>) {
-    let (mut hits, mut queries, mut error) = (Vec::new(), Vec::new(), None);
+/// 网页搜索看到的结果（包括动态过滤时代码里发起的搜索）和搜索出的错
+pub fn search_hits(blocks: &[Value]) -> (Vec<Hit>, Option<String>) {
+    let (mut hits, mut error) = (Vec::new(), None);
     for b in blocks {
-        match b["type"].as_str() {
-            Some("server_tool_use") if b["name"] == "web_search" => {
-                if let Some(q) = b.pointer("/input/query").and_then(Value::as_str) {
-                    queries.push(q.to_string());
-                }
-            }
-            Some("web_search_tool_result") => match &b["content"] {
+        if b["type"] == "web_search_tool_result" {
+            match &b["content"] {
                 Value::Array(results) => {
                     for r in results.iter().filter(|r| r["type"] == "web_search_result") {
                         let url = r["url"].as_str().unwrap_or("").to_string();
@@ -231,11 +226,10 @@ pub fn search_hits(blocks: &[Value]) -> (Vec<Hit>, Vec<String>, Option<String>) 
                 }
                 Value::Object(e) => error = e.get("error_code").and_then(Value::as_str).map(search_error),
                 _ => {}
-            },
-            _ => {}
+            }
         }
     }
-    (hits, queries, error)
+    (hits, error)
 }
 
 fn search_error(code: &str) -> String {
@@ -265,35 +259,18 @@ impl Anthropic {
         Anthropic { agent: meter::agent(Duration::from_secs(1800)), base, key, model: model.to_string(), meter }
     }
 
-    fn effort(purpose: Purpose) -> &'static str {
-        match purpose {
-            // 计划和结论要准确；摘证据（用 Anthropic 当执行模型时）用 medium 省钱
-            Purpose::Plan | Purpose::Conclude => "high",
-            Purpose::Extract => "medium",
-            // v0.4 概念研究选了 Opus 5.5 时（推理深浅照概念研究的默认 medium）
-            Purpose::Concept => "medium",
-        }
-    }
-
-    pub fn body(&self, req: &ModelRequest, messages: &[Value]) -> Value {
-        let mut output = json!({ "effort": Self::effort(req.purpose) });
-        // 带网页搜索时不加结构化输出：搜索结果的引用和 JSON Schema 能不能一起用，文档没写清，F4 核对。靠提示词 + 宽容的解析
-        if req.web_searches == 0 {
-            output["format"] = json!({ "type": "json_schema", "schema": req.schema });
-        }
-        let mut b = json!({
+    /// 只调一次服务端工具的请求：推理放到 low，工具由调用方给
+    fn body(&self, req: &ModelRequest, tools: Value) -> Value {
+        json!({
             "model": self.model,
             "max_tokens": req.max_tokens,
             "stream": true,
             "thinking": { "type": "adaptive", "display": "summarized" },
-            "output_config": output,
+            "output_config": { "effort": "low" },
             "system": req.system,
-            "messages": messages,
-        });
-        if req.web_searches > 0 {
-            b["tools"] = json!([{ "type": WEB_SEARCH_TOOL, "name": "web_search", "max_uses": req.web_searches }]);
-        }
-        b
+            "messages": [{ "role": "user", "content": req.user[0] }],
+            "tools": tools,
+        })
     }
 
     /// 发一次请求、读完流（含重试）
@@ -353,11 +330,7 @@ impl ClaudeSearch {
     }
 
     pub fn body(&self, query: &str) -> Value {
-        let req = Self::request(query);
-        let mut b = self.model.body(&req, &[json!({ "role": "user", "content": req.user[0] })]);
-        b["output_config"] = json!({ "effort": "low" });
-        b["tools"] = json!([{ "type": WEB_SEARCH_TOOL, "name": "web_search", "max_uses": 1, "allowed_callers": ["direct"] }]);
-        b
+        self.model.body(&Self::request(query), json!([{ "type": WEB_SEARCH_TOOL, "name": "web_search", "max_uses": 1, "allowed_callers": ["direct"] }]))
     }
 }
 
@@ -386,7 +359,7 @@ impl Search for ClaudeSearch {
         let cost = m.cost(&model, &s.tokens, s.web_searches);
         m.meter.record(m.meter.call("research_search", PROVIDER, usage::KIND_SEARCH, &model, s.tokens, s.web_searches, cost, false, None, request_id))?;
         let usage = meter::usage_of(&s.tokens, s.web_searches, cost);
-        let (mut hits, _, error) = search_hits(&s.content());
+        let (mut hits, error) = search_hits(&s.content());
         if hits.is_empty() {
             let why = error.unwrap_or_else(|| if s.web_searches == 0 { "模型没有发起搜索".into() } else { "没有搜到结果".into() });
             return Err(PortError { kind: ErrorKind::Failed, message: why, usage });
@@ -436,11 +409,7 @@ impl ClaudeFetch {
     }
 
     pub fn body(&self, url: &str) -> Value {
-        let req = Self::request(url);
-        let mut b = self.model.body(&req, &[json!({ "role": "user", "content": req.user[0] })]);
-        b["output_config"] = json!({ "effort": "low" });
-        b["tools"] = json!([{ "type": WEB_FETCH_TOOL, "name": "web_fetch", "max_uses": 1, "max_content_tokens": FETCH_MAX_CONTENT_TOKENS }]);
-        b
+        self.model.body(&Self::request(url), json!([{ "type": WEB_FETCH_TOOL, "name": "web_fetch", "max_uses": 1, "max_content_tokens": FETCH_MAX_CONTENT_TOKENS }]))
     }
 
     /// 最坏情况：提示词、输出写满，加上抓到的正文按上限算两遍（进上下文后模型还要再读一次）
@@ -560,9 +529,9 @@ mod tests {
         assert_eq!(blocks[2]["input"], json!({ "query": "示例市 青年失业率 统计公报" }));
         assert_eq!(blocks[3]["content"][0]["encrypted_content"], "EqgfCioIARgBIiQ3YTAw");
         assert_eq!(blocks[4]["citations"][0]["cited_text"], "2024 年，全市 16–24 岁城镇青年调查失业率为 12.3%");
-        let (hits, queries, error) = search_hits(&blocks);
+        let (hits, error) = search_hits(&blocks);
         assert_eq!(hits.iter().map(|h| h.url.as_str()).collect::<Vec<_>>(), ["https://stats.example.invalid/bulletin-2024", "https://news.example.invalid/relay"]);
-        assert_eq!((queries, error), (vec!["示例市 青年失业率 统计公报".to_string()], None));
+        assert_eq!(error, None);
     }
 
     #[test]

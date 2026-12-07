@@ -23,7 +23,7 @@
 //! 已知不足：繁简不通；西文只做前缀（不找词中间）；Müller 与 Mueller 不等价；只有符号的词（emoji、`#`）按原文子串找、相关度都是 0。
 
 use crate::common::{Tx, err};
-use crate::text::{html_to_text, split_multipart, year_of};
+use crate::text::{halfwidth, html_to_text, split_multipart, year_of};
 use rusqlite::types::Value;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params, params_from_iter};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -633,15 +633,6 @@ fn is_cjk(c: char) -> bool {
         | 0x3005..=0x3007                                                          // 々 〆 〇
         | 0x3040..=0x309F | 0x30A0..=0x30FA | 0x30FC..=0x30FF | 0x31F0..=0x31FF    // 假名（不含中点 ・）
         | 0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x3130..=0x318F) // 谚文
-}
-
-/// 全角 ASCII 转半角、全角空格转空格（索引与查询两边都做）
-fn halfwidth(c: char) -> char {
-    match c as u32 {
-        0xFF01..=0xFF5E => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
-        0x3000 => ' ',
-        _ => c,
-    }
 }
 
 /// 西文词里的字符：字母、数字，以及组合附加符号（分解形式的重音）

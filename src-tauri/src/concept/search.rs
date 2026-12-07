@@ -8,15 +8,10 @@
 
 use rusqlite::{Connection, params};
 
-use crate::common::{Tx, err};
+use crate::common::{Tx, err, ids};
 
 const CREATE: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS search.concept_paras USING fts5(body, tokenize = 'unicode61 remove_diacritics 2')";
 const ROLES: &str = "('body', 'sidenote', 'note', 'guide')";
-
-fn ids(c: &Connection, sql: &str) -> Result<Vec<i64>, String> {
-    let mut st = c.prepare(sql).map_err(err)?;
-    st.query_map([], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
-}
 
 /// 表不在就建；和主库对不上就重建。返回是否重建了
 pub fn ensure(c: &Connection) -> Result<bool, String> {

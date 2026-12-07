@@ -16,7 +16,7 @@ use crate::AppHandle;
 use tauri::Manager;
 
 use crate::AppState;
-use crate::common::{Tx, err};
+use crate::common::{Tx, err, ids};
 use crate::local::{LocalModels, Mode, Svc, embed};
 
 const FTS: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS search.kb_fts USING fts5(body, tokenize = 'unicode61 remove_diacritics 2')";
@@ -27,11 +27,6 @@ pub const SEARCHABLE: &str = "('body', 'sidenote', 'note', 'guide')";
 /// 文字的散列（FNV-1a，和「问这本书」的一样，书的向量才能拿过来用）
 pub fn sig(text: &str) -> i64 {
     crate::concept::semantic::sig(text)
-}
-
-fn ids(c: &Connection, sql: &str) -> Result<Vec<i64>, String> {
-    let mut st = c.prepare(sql).map_err(err)?;
-    st.query_map([], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
 }
 
 /// 表不在就建；按词的索引和主库对不上就重建；主库里没有的块，向量一起删。返回是否重建了

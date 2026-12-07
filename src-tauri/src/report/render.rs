@@ -14,7 +14,8 @@ use super::{Block, Doc, Entry, refs_of, store};
 use crate::kb::cite::{self, Cite};
 use crate::kb::passages;
 
-fn cell(v: &Value) -> String {
+/// 图里一格的字：字符串原样，空是空，数照写
+pub(super) fn cell(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Null => String::new(),

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use research_engine::model::{Hit, ModelRef, Source};
+use research_engine::model::{Hit, ModelRef};
 use research_engine::ports::{ErrorKind, Fetch, Fetched, Model, ModelReply, ModelRequest, PortError, Search, SearchReply, Usage};
 use serde_json::{Value, json};
 
@@ -181,7 +181,7 @@ impl Model for MockModel {
             None => text,
         };
         let usage = Usage { input_tokens: req.sent_chars() as u64, output_tokens: text.chars().count() as u64, searches: 0, cost_usd: 0.0 };
-        Ok(ModelReply { text, model: "模拟模型".into(), usage, hits: Vec::new(), searched: Vec::new() })
+        Ok(ModelReply { text, model: "模拟模型".into(), usage })
     }
 }
 
@@ -284,10 +284,6 @@ impl Fetch for MockFetch {
         }
         let sha = self.store.put(WEB_PAGE);
         Ok(Fetched { final_url: url.into(), fetched_at: "2026-11-13T10:00:00".into(), sha256: sha, kind: "html".into(), content_type: Some("text/html".into()), ext: "html".into(), bytes: WEB_PAGE.len() as u64, title: Some(WEB_TITLE.into()), text: Ok(WEB_PAGE.into()), via: None })
-    }
-
-    fn text(&self, source: &Source) -> Result<String, String> {
-        source.sha256.as_deref().and_then(|s| self.store.get(s)).ok_or_else(|| "快照不见了".into())
     }
 }
 

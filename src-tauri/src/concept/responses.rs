@@ -240,7 +240,7 @@ impl Model for Responses {
             return Err(PortError { kind: ErrorKind::Failed, message: format!("模型没有给出文字。费用 ${c:.4} 已记进用量，可以重试。"), usage });
         }
         let model = v["model"].as_str().filter(|m| !m.is_empty()).unwrap_or(&self.model).to_string();
-        Ok(ModelReply { text: parsed.text, model, usage, hits: Vec::new(), searched: Vec::new() })
+        Ok(ModelReply { text: parsed.text, model, usage })
     }
 }
 

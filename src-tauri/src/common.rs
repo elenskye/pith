@@ -1,9 +1,15 @@
-//! 各模块共用的小工具：嵌套事务、对外稳定 ID（ULID）、错误转换。
+//! 各模块共用的小工具：嵌套事务、对外稳定 ID（ULID）、错误转换、只取一列整数的查询。
 
 use rusqlite::Connection;
 
 pub fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+/// 只取一列整数的查询（不带参数）
+pub fn ids(c: &Connection, sql: &str) -> Result<Vec<i64>, String> {
+    let mut st = c.prepare(sql).map_err(err)?;
+    st.query_map([], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
 }
 
 /// 可嵌套的事务（SAVEPOINT）：模块函数互相调用、在导入的大事务里运行时，普通 BEGIN 会失败。

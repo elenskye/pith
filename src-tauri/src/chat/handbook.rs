@@ -6,8 +6,7 @@
 //! - 循环七站（问 拆 找 读 审 写 留）：每站靠什么，写工具名、子代理的 kind、角色的 uid（`LOOP`），名字从清单取；
 //! - 技能三处：自带插件的（只看，`plugins::builtin_skills`）、站主的（`数据目录/skills/chat/`，能改）、各项目的（`project::skills::scan`，能改）；
 //! - 插件（`plugins::builtin`）：中文名、图标、能不能关、开着没有、「自己决定用」、斜杠命令、它的工具（引擎那几组照装好的 `engine`，
-//!   每个标只读 / 会写 / 花钱）、带的技能、流程图；设置 › 插件那一页也用这一份；
-//! - 提示词库（`prompts`）。工具和权限照旧走 `agent_permissions`。
+//!   每个标只读 / 会写 / 花钱）、带的技能、流程图；设置 › 插件那一页也用这一份。工具和权限照旧走 `agent_permissions`。
 //!
 //! 角色、子代理的工具都照关掉的插件收过（和真的工具箱是同一份）。
 //! 能改的：角色（`role_save`）、站主的和项目的技能（`skill_save`，新建也是它；`skill_delete` 删站主的）、开关插件（`plugin_set`）、
@@ -37,7 +36,6 @@ pub struct Handbook {
     pub stations: Vec<Station>,
     pub plugins: Vec<PluginCard>,
     pub skills: Vec<SkillCard>,
-    pub prompts: Vec<PromptRow>,
 }
 
 /// 一个插件
@@ -171,14 +169,6 @@ pub struct SkillCard {
     pub auto: bool,
     /// 正文（不带 `---` 头）
     pub body: String,
-}
-
-/// 提示词库的一条
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PromptRow {
-    pub id: String,
-    pub label: String,
 }
 
 /// 在项目里用的角色（工具给项目里的那份）
@@ -330,9 +320,8 @@ fn from_db(c: &Connection, data: &Path) -> Result<(Handbook, Vec<crate::project:
     let plugins = plugin_cards(&off, &manual);
     let mut skills: Vec<SkillCard> = plugins::builtin_skills().iter().map(|s| skill_card(s, "builtin", None, &manual)).collect();
     skills.extend(plugins::user_skills(data).iter().map(|s| skill_card(s, "user", None, &manual)));
-    let prompts = crate::prompts::list(c)?.into_iter().map(|p| PromptRow { id: p.uid, label: p.name }).collect();
     let projects = crate::project::store::list(c)?;
-    Ok((Handbook { roles, crew, stations, plugins, skills, prompts }, projects))
+    Ok((Handbook { roles, crew, stations, plugins, skills }, projects))
 }
 
 /// 整本说明书

@@ -293,7 +293,6 @@ fn web_calls_are_booked_as_chat_web_on_the_conversation() {
     m.record(m.call("research_search", "anthropic", crate::agent::usage::KIND_SEARCH, "claude-haiku-5-5", Default::default(), 1, 0.01, false, None, None)).unwrap();
     let rows = m.ledger.all().unwrap();
     assert_eq!((rows[0].purpose.as_str(), rows[0].conversation.as_deref()), ("chat_web", Some("conv-1")));
-    assert_eq!(crate::gateway::commands::purpose_label("chat_web"), "联网");
 }
 
 /// 自带的搜索这次搜不了（Google 免费层不给 Google 搜索）：借别家的再搜，说一声

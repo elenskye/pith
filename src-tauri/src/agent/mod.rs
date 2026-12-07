@@ -223,7 +223,7 @@ impl Default for AgentState {
 }
 
 impl AgentState {
-    /// Anthropic 的密钥（事实调查也用这一把）
+    /// Anthropic 的密钥（Claude 的网页搜索、抓取也用这一把）
     pub(crate) fn secret(&self) -> &secret::Secret {
         &self.secret
     }
@@ -247,7 +247,7 @@ impl AgentState {
     }
 }
 
-// 事实调查和排版 Agent 共用月度上限和 Anthropic 的密钥（`decisions/0020`）
+// 整个 App 共用月度上限和 Anthropic 的密钥（`decisions/0020`）
 pub(crate) const BUDGET_KEY: &str = "agent.budget_usd";
 pub(crate) const KEY_SAVED: &str = "agent.key_saved";
 const SEND_MODE: &str = "agent.send_mode";

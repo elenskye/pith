@@ -394,7 +394,6 @@ fn usage_summary_splits_by_provider_purpose_and_cache() {
     let s = commands::summarize(&l, "2026-11", 30.0, false, Some("c1"));
     assert!((s.spent_usd - 0.75).abs() < 1e-9);
     assert_eq!(s.by_provider.iter().map(|x| x.label.as_str()).collect::<Vec<_>>(), ["Anthropic", "DeepSeek"]);
-    assert_eq!(s.by_purpose.iter().map(|x| x.label.as_str()).collect::<Vec<_>>(), ["对话", "事实调查"]);
     assert_eq!((s.cache.read, s.cache.input), (900, 1100));
     assert!((s.cache.hit_rate - 0.45).abs() < 1e-9);
     assert!((s.days[1] - 0.5).abs() < 1e-9 && (s.days[2] - 0.25).abs() < 1e-9);

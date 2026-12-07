@@ -16,20 +16,20 @@ use engine_web::{Error, FetchOptions, HostPacer, PageCache, Transport};
 /// 同一个站点两次请求之间至少隔多久（`decisions/0020`）
 pub const HOST_GAP: Duration = Duration::from_millis(1500);
 
-/// 整个 App 一份：事实调查、概念研究、对话的抓取都排在一起
+/// 整个 App 一份：概念研究、对话的抓取都排在一起
 pub fn pacer() -> Arc<HostPacer> {
     static PACER: OnceLock<Arc<HostPacer>> = OnceLock::new();
     PACER.get_or_init(|| Arc::new(HostPacer::new(HOST_GAP))).clone()
 }
 
 /// 整个 App 一份网页缓存（对话用；15 分钟、200 页、64 MB）：接着读、`web_find` 跟在 `web_fetch` 后面都不重抓。
-/// 事实调查、概念研究不用（重查要看到变化）
+/// 概念研究不用（重查要看到变化）
 pub fn page_cache() -> Arc<PageCache> {
     static CACHE: OnceLock<Arc<PageCache>> = OnceLock::new();
     CACHE.get_or_init(|| Arc::new(PageCache::new())).clone()
 }
 
-/// 真的联网时的抓取设置（App 直接调引擎时用：事实调查、概念研究；对话的工具另加缓存和渲染）
+/// 真的联网时的抓取设置（App 直接调引擎时用：概念研究；对话的工具另加缓存和渲染）
 pub fn options() -> FetchOptions {
     FetchOptions {
         user_agent: crate::metadata::net::APP_UA.into(),
@@ -46,7 +46,7 @@ pub fn mock_options() -> FetchOptions {
     FetchOptions { user_agent: crate::metadata::net::APP_UA.into(), allow_private: true, follow_other_sites: true, ..Default::default() }
 }
 
-/// 模拟模式、开发版：按路径给合成网页（`crate::fixtures`，原是事实调查的夹具），不联网。`round` = 第几轮的那一版
+/// 模拟模式、开发版：按路径给合成网页（`crate::fixtures`），不联网。`round` = 第几轮的那一版
 pub struct Fixtures {
     pub round: u32,
 }
@@ -111,7 +111,7 @@ pub fn unlinked<R>(cancel: &Cancel, f: impl FnOnce(&AtomicBool) -> R) -> R {
     })
 }
 
-/// 网站回的状态码，说得具体一点（事实调查的来源清单、对话里取不到时给站主看）
+/// 网站回的状态码，说得具体一点（对话里取不到时给站主看）
 pub fn status_message(status: u16) -> String {
     match status {
         401 | 403 => format!("网站拒绝访问（{status}），可能要登录或挡住了程序"),

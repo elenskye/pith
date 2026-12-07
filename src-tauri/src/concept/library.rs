@@ -9,7 +9,6 @@ use std::sync::atomic::AtomicBool;
 
 use concept_engine::flow::{Shelf, ShelfHit};
 use concept_engine::model::{CommentSource, Run, SourceOrigin};
-use research_engine::model::Source;
 use research_engine::ports::{Fetch, Fetched};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -159,10 +158,6 @@ impl<F: Fetch> Fetch for Copying<F> {
         }
         Ok(f)
     }
-
-    fn text(&self, source: &Source) -> Result<String, String> {
-        self.to.text(source.sha256.as_deref().ok_or("没有快照")?)
-    }
 }
 
 /// 模拟的下载（开发版、测试）：给合成的评论网页，存进概念研究的快照目录
@@ -180,10 +175,6 @@ impl Fetch for MockWeb {
         let sha = self.to.put(html.as_bytes(), "html")?;
         self.to.put_text(&sha, page)?;
         Ok(Fetched { final_url: url.into(), fetched_at: text::now_iso(), sha256: sha, kind: "html".into(), content_type: Some("text/html".into()), ext: "html".into(), bytes: html.len() as u64, title: Some(concept_engine::mock::WEB_TITLE.into()), text: Ok(page.into()), via: None })
-    }
-
-    fn text(&self, source: &Source) -> Result<String, String> {
-        self.to.text(source.sha256.as_deref().ok_or("没有快照")?)
     }
 }
 

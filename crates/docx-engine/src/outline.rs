@@ -114,15 +114,17 @@ pub struct Outline {
     pub pages_hint: Option<usize>,
 }
 
-fn parse(s: &str) -> Result<Document<'_>> {
+/// 读一个部件的 XML（允许 DTD；Word 不写，个别工具写）
+pub(crate) fn parse(s: &str) -> Result<Document<'_>> {
     Document::parse_with_options(s, ParsingOptions { allow_dtd: true, ..ParsingOptions::default() }).map_err(|e| Error::Xml(e.to_string()))
 }
 
-fn is(n: &Node, name: &str) -> bool {
+/// `w:` 命名空间里的这个元素
+pub(crate) fn is(n: &Node, name: &str) -> bool {
     n.is_element() && n.tag_name().name() == name && n.tag_name().namespace() == Some(NS_W)
 }
 
-fn child<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
+pub(crate) fn child<'a>(n: Node<'a, 'a>, name: &str) -> Option<Node<'a, 'a>> {
     n.children().find(|c| is(c, name))
 }
 

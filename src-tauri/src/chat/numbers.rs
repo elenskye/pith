@@ -9,7 +9,7 @@
 //! - 老对话（2.0.3 以前，每条各自从 1 编）：第一次打开时照新规矩重排一遍（`backfill`），重排前先核对能原样还原出存下的
 //!   正文，核不上的那条不动、它的号照样占着，后面接着往下编（不撞）。设置里记一笔，只做一次。
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
 use super::store::{self, Message};
@@ -102,8 +102,7 @@ pub fn summary_for_ui(text: &str, table: &Numbers) -> String {
 /// 老对话第一次打开：每条照新规矩重排（所有支，每条沿着自己的祖先算）。交回改了几条
 pub fn backfill(c: &Connection, uid: &str) -> Result<usize, String> {
     let key = mark_key(uid);
-    let done: Option<String> = c.query_row("SELECT value FROM settings WHERE key = ?1", [&key], |r| r.get(0)).optional().map_err(err)?;
-    if done.is_some() {
+    if crate::metadata::setting(c, &key)?.is_some() {
         return Ok(0);
     }
     let conv = store::conv_id(c, uid)?;
