@@ -205,6 +205,8 @@ p.mock-tag { margin-bottom: 20px; }
 /* 原文长的在页边注里自己滚；对照译文跟在下面，小一号 */
 .side-note > q { max-height: 15.5em; overflow-y: auto; scrollbar-width: thin; white-space: pre-line; }
 .ref-keep { white-space: nowrap; }
+/* 弹窗底下那排按钮：内容比窗口高时吸在底边，不用滚到底（吸附线不算弹窗的内边距，往下让 20px） */
+.pith-dialog > :is(.dialog-foot, .pith-dialog-acts) { position: sticky; bottom: -20px; z-index: 1; margin: 10px 0 -20px; padding: 12px 0 20px; background: var(--color-raised); }
 /* 引的是表格的一块：画成小表格，放不下横着、竖着滚 */
 .side-note-table { display: block; max-height: 15.5em; margin-top: 8px; overflow: auto; }
 .side-note-table table { width: max-content; min-width: 100%; font-size: var(--text-small); line-height: 1.5; }

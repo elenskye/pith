@@ -224,7 +224,7 @@ export function ParseDialog({ attachmentId, title, onClose, onSaved }: { attachm
       <Modal title={`已重新解析：${done.summary.title || title}`} onClose={onClose} width="w-[680px]">
         <ReparseSummary r={done.report} />
         {onSaved && (
-          <div className="mt-3 flex justify-end gap-2 t-small">
+          <div className="dialog-foot flex justify-end gap-2 t-small">
             <button
               onClick={() => {
                 onSaved(done.summary.uid);
@@ -279,7 +279,7 @@ export function ParseDialog({ attachmentId, title, onClose, onSaved }: { attachm
       {preview && (
         <>
           <Preview p={preview} onNumbering={(n) => void renumber(n)} original={original} onOriginal={setOriginal} />
-          <div className="mt-3 flex justify-end gap-2 t-small">
+          <div className="dialog-foot flex justify-end gap-2 t-small">
             <button onClick={() => void (preview.existing ? reparse() : save())} disabled={busy} className="pith-button pith-button--s pith-sweep">
               {busy && <LoaderCircle size={13} className="st-spin" />}
               {preview.existing ? "重新解析" : "存好"}

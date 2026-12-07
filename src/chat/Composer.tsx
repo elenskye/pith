@@ -292,6 +292,8 @@ export function Composer({
     setMenu(menu === m ? null : m);
     setActive(0);
     setAtFrom(text.length);
+    // WKWebView 里点按钮不给焦点：光标放回输入框，方向键、回车、接着打字都从这里走
+    ref.current?.focus();
   };
   const roleObj = roles.data?.find((r) => r.uid === role);
   const show = menu ?? shown;
