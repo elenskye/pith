@@ -242,6 +242,15 @@ fn plain(s: &str) -> String {
 fn abstract_text(s: &str) -> String {
     // JATS 标签带命名空间（<jats:p>），去掉前缀才认得出段落；小标题后换行
     let s = s.replace("<jats:", "<").replace("</jats:", "</").replace("</title>", "</title><br>");
+    // 有段落标签的：源码里的换行只是排版（Nature 把上标的引用号各放一行），并成空格；上标、下标贴着前面的字和后面的标点
+    let s = if s.contains("<p") {
+        static BEFORE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\s+(<su[pb]>)").expect("固定的正则"));
+        static AFTER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(</su[pb]>)\s+([,.;:)，。；：）])").expect("固定的正则"));
+        let s = s.replace(['\n', '\r'], " ");
+        AFTER.replace_all(&BEFORE.replace_all(&s, "$1"), "$1$2").into_owned()
+    } else {
+        s
+    };
     let t = text::html_to_text(&s);
     let mut lines: Vec<String> = t.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).collect();
     if lines.first().is_some_and(|l| ["abstract", "summary", "摘要"].contains(&l.to_lowercase().trim_end_matches([':', '：', '.']))) {
@@ -522,4 +531,22 @@ pub fn crossref_pick(cands: &[Candidate], title: &str, first_family: Option<&str
                 && (fam.as_ref().is_some_and(|f| c.first_family.as_deref().map(text::title_norm).as_ref() == Some(f)) || (year.is_some() && c.year == year))
         })
         .map(|c| c.doi.clone())
+}
+
+#[cfg(test)]
+mod abstract_tests {
+    use super::abstract_text;
+
+    /// Nature 的 JATS 摘要把上标的引用号各放一行：并回一段，引用号贴着前面的字、后面的标点
+    #[test]
+    fn superscripts_on_their_own_lines_stay_in_the_paragraph() {
+        let jats = "<jats:title>Abstract</jats:title><jats:p>Through an enormous effort\n<jats:sup>1–4</jats:sup>\n, structures have been determined\n<jats:sup>5</jats:sup>\n. H<jats:sub>2</jats:sub>O stays.</jats:p><jats:p>Second paragraph.</jats:p>";
+        assert_eq!(abstract_text(jats), "Through an enormous effort1–4, structures have been determined5. H2O stays.\nSecond paragraph.");
+    }
+
+    /// 没有标签的摘要（DataCite）：换行就是分段，留着
+    #[test]
+    fn plain_text_keeps_its_line_breaks() {
+        assert_eq!(abstract_text("First line.\nSecond line."), "First line.\nSecond line.");
+    }
 }
