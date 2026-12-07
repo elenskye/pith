@@ -1,6 +1,6 @@
 # Phase 0-B：Word 动态引用 PoC
 
-验证「本地文献 → Word 里插入引文 → 生成书目 → 切换样式 → 保存重开再刷新」能否在本机 Word for Mac 跑通。结果与结论见 `docs/feasibility.md` 0-B 一节，路线决策见 `docs/decisions/0006`。
+验证「本地文献 → Word 里插入引文 → 生成书目 → 切换样式 → 保存重开再刷新」能否在本机 Word for Mac 跑通。结果与结论在当时的 `docs/feasibility.md` 0-B 一节（2026-11-25 删了，翻 Git 历史），路线决策见 `docs/decisions/0006`。现在只留作 Office.js 路线的备用，`pnpm check` 里跑它的检查。
 
 三条路共用同一套数据格式与刷新逻辑（`src/`）：
 

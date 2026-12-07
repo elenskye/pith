@@ -1,10 +1,10 @@
 # Pith
 
-站主自己的 macOS 研究工作台：本地优先，数据归自己。打开就是对话；知识库是文献库和对话之间的一层；读过的书、做完的调查、对话里的好回答都种进知识库，回答时带编号、点开是原文。Tauri 2 + React + TypeScript + Rust + SQLite。（开发名 Research Lab，`docs/decisions/0014`。）
+All in One 的研究软件兼研究助理（macOS，`docs/decisions/0060`）：文献管理、PDF 阅读和标注、知识库、Word 引文、论文排版、深度调研都在里面，理念是准、能核对、读得下去；本地优先，数据归自己。打开就是对话；读过的书、做完的调查、对话里的好回答都种进知识库，回答时带编号、点开是原文。Tauri 2 + React + TypeScript + Rust + SQLite。（开发名 Research Lab，`docs/decisions/0014`。）
 
 ## 有什么
 
-- 对话（Agent 循环、五种子代理和后台的活、联网、引擎工具、插件和技能、工具权限）、知识库（材料、段落块、按意思找、带编号的回答）、文献库（Zotero 导入、文献入库、阅读与标注、联网补全、⌘Z）、Word 里的引用和排版；深度调研（`/research`）、概念研究在对话里用 `/` 点名。
+- 对话（Agent 循环、五种子代理和后台的活、联网、引擎工具、插件和技能、工具权限）、知识库（材料、段落块、按意思找、带编号的回答；本机文件、表格、网址、文件夹都能种进来）、文献库（Zotero 导入、文献入库、阅读与标注、联网补全、⌘Z）、Word 里的引用和排版；深度调研（`/research`）、概念研究在对话里用 `/` 点名；设置 › 插件管插件和技能。
 - 项目（`docs/decisions/0053`）：一个项目 = 一个真文件夹 + 它的对话：在里面读写、跑命令、撤销这一回，分给几个「工」再「审」；重活交给外面的 Agent（`/handoff`、`/takeover`），它用命令行 `pith` 查知识库。引擎来自公开的 `../agent-engine`。
 - 正式版装的是哪一版、做到哪看 `HANDOFF.md`，分期看 `ROADMAP.md`。
 
@@ -51,7 +51,7 @@ pnpm check
 | `docs/diagrams/` | 架构图的源；发在 Artifact 上 | 改架构图时 |
 | `THIRD_PARTY.md` | 第三方依赖与许可证 | 加依赖时 |
 | `src/vendor/pith/DESIGN.md` | 视觉基线（同步来的，不手改） | 动界面前 |
-| `crates/*/README.md` | 本仓库自己的几个库（Word 文档、旧调查留下的、概念研究；Zotero 读取 `crates/zotero-import` 没有 README）；文件和网页引擎在 `../agent-engine` | 动这几个库时 |
+| `crates/*/README.md` | 本仓库自己的几个库（Word 文档、研究用的纯逻辑、概念研究；Zotero 读取 `crates/zotero-import` 没有 README）；文件和网页引擎在 `../agent-engine` | 动这几个库时 |
 
 ## 本机环境
 

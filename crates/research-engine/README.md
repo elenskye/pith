@@ -4,7 +4,7 @@
 
 | 模块 | 作用 | 谁在用 |
 | --- | --- | --- |
-| `ports` / `model` | 模型、搜索、下载的接口和它们交换的数据（`Hit`、`Source`、`ModelRef`） | 概念研究（`concept-engine`）、联网（`src-tauri` 的 `web`、`gateway::port`） |
+| `ports` / `model` | 模型、搜索、下载的接口和它们交换的数据（`Hit`、`ModelRef`） | 概念研究（`concept-engine`）、联网（`src-tauri` 的 `web`、`gateway::port`） |
 | `trust` | 可信度等级表：按数据生产者的类型分高 / 中 / 低；默认表把中国政府官方统计列为低，设置可以覆盖 | 报告的来源等级、`source_rank` |
 | `numbers` | 认数：千分位、小数、负数、万 / 亿、% / ‰ / 百分点、常见单位、区间；日期和编号不当成数 | 报告的核对 |
 | `dec` | 精确的十进制小数（不用浮点），除法保留 8 位、四舍五入 | 报告的核对、`calculate` |

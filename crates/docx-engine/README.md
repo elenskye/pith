@@ -1,6 +1,6 @@
 # docx-engine：Pith 的 Word 文档引擎
 
-v0.2 起由 `src-tauri` 引用（原 `poc/docx-format`，`decisions/0016`）。来历：Phase 0-C 验证「按一份论文规范改 .docx 的格式，正文一个字都不变」，结果见 `docs/feasibility.md` 0-C 一节，选型见 `decisions/0007`。
+v0.2 起由 `src-tauri` 引用（原 `poc/docx-format`，`decisions/0016`）。来历：Phase 0-C 验证「按一份论文规范改 .docx 的格式，正文一个字都不变」，结果在当时的 `docs/feasibility.md` 0-C 一节（2026-11-25 删了，翻 Git 历史），选型见 `decisions/0007`。
 
 v0.2 W1 新增：
 

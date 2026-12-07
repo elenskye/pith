@@ -27,6 +27,9 @@
 | zotero-import（本仓库 `crates/zotero-import`） | 0.0.1 | 本项目 | Zotero 只读读取与审计 | — |
 | docx-engine（本仓库 `crates/docx-engine`） | 0.2.0 | 本项目 | Word 文档引擎：排版与校验、引文写入与核对、VBA 工程与 Word 模板生成（`decisions/0016`） | — |
 | roxmltree（开发） | 0.21.2 | MIT OR Apache-2.0 | 测试里读回 Word 模板的选项卡 XML | https://github.com/RazrFalcon/roxmltree |
+| encoding_rs（开发） | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | 测试里造 GBK、Big5 的样本；编码识别在 engine-web、engine-txt（引擎里也用它） | https://github.com/hsivonen/encoding_rs |
+
+测试的假服务器只用标准库（`std::net::TcpListener`）。
 
 间接依赖：biblatex 带入 paste、unscanny、unicode-normalization（MIT OR Apache-2.0，后者另含 Unicode-3.0）、strum / strum_macros（MIT）、tinyvec（Zlib OR Apache-2.0 OR MIT）、roman-numerals-rs（0BSD OR CC0-1.0）；tauri-plugin-dialog 带入 tauri-plugin-fs（Apache-2.0 OR MIT）、rfd（MIT）。无 GPL / AGPL。
 
@@ -151,14 +154,7 @@ App 图标（`src-tauri/icons/`）从方案 `pith` 的图标生成（`scripts/ap
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| research-engine（本仓库 `crates/research-engine`） | 0.3.0 | 本项目 | v0.3 旧事实调查留下的纯逻辑，2.0.3 瘦过身：认数、文字折叠、精确小数、可信度等级表、模型 / 搜索 / 下载的接口、报告的 `render::Doc`、合成夹具（概念研究、联网、报告的来源等级用；只依赖 serde） | — |
-| encoding_rs（开发） | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | 测试里造 GBK、Big5 的样本；编码识别在 engine-web、engine-txt（引擎里也用它） | https://github.com/hsivonen/encoding_rs |
-
-许可证评估：都是 MIT / ISC / Apache-2.0 一类的宽松许可证，没有 GPL / AGPL。
-
-间接依赖：表格取正文 2.0.1 起交给 engine-excel（见下「引擎」那一行），calamine 0.38 成了它带入的间接依赖，连同 atoi_simd、debug_unsafe、fast-float2、codepage（MIT OR Apache-2.0）。
-
-测试与假服务器只用标准库（`std::net::TcpListener`），没有新的开发依赖。
+| research-engine（本仓库 `crates/research-engine`） | 0.3.0 | 本项目 | 认数、文字折叠、精确小数、可信度等级表、模型 / 搜索 / 下载的接口、报告的 `render::Doc`、合成夹具（概念研究、联网、报告的来源等级用；只依赖 serde、serde_json） | — |
 
 ## Rust · 概念研究（src-tauri 的 `concept` 模块与 crates/concept-engine）
 
@@ -178,7 +174,7 @@ App 图标（`src-tauri/icons/`）从方案 `pith` 的图标生成（`scripts/ap
 | `@elenskye/engine-pdf-web`（阅读器套件，前端） | 1.0.1（源码在 `src/vendor/engine-pdf-web/source/`，源自 engine-pdf v1.0.3 的 `web/`；改了跑 `scripts/engine-web.sh --build`，编译用它自己的 typescript ^5.9.3） | 站主自己的 | 阅读器的 PDF.js 视图、查找高亮、标注画在页上、目录、缩略图；Pith 自己存的一份，不跟引擎同步；用 Pith 的 pdfjs-dist（同一份） | 本仓库 |
 | PDFium | chromium/8085（libviprs 的预编译静态库，`scripts/pdfium.sh` 从 agent-engine 的 `local/pdf/pdfium/` 克隆，不进 Git） | BSD-3-Clause | engine-pdf 的 `pdfium`：补回 PDFKit 取丢的连字、收紧中文行框（静态链接，约 +7 MiB） | https://github.com/libviprs/libviprs-dep/releases/tag/pdfium-8085 |
 
-- agent-engine 带入的第三方依赖（lopdf、pdfium-render、objc2-pdf-kit、objc2-vision、dom_smoothie、pulldown-cmark、chardetng 等，都是 MIT / Apache-2.0 / Zlib / BSD 一类）见它的 `THIRD_PARTY.md`。无 GPL / AGPL。
+- agent-engine 带入的第三方依赖（lopdf、pdfium-render、objc2-pdf-kit、objc2-vision、dom_smoothie、pulldown-cmark、chardetng、engine-excel 的 calamine 等，都是 MIT / Apache-2.0 / Zlib / BSD 一类）见它的 `THIRD_PARTY.md`。无 GPL / AGPL。
 - PDFium 静态库里还有 FreeType（采用 FTL）、Abseil、ICU、HarfBuzz、AGG、Little CMS、OpenJPEG、zlib、libjpeg-turbo 的代码；Pith 不分发二进制，分发前照 agent-engine 的 `THIRD_PARTY.md` 附上这些通知。
 
 ## 本机工具（不进 Git、不随 App 分发）
