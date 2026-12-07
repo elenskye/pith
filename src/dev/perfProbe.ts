@@ -1,5 +1,5 @@
 // 量换配色的帧（只在开发构建里，?perf 打开）：设置 › 外观点两次色板，再到文献库用 ⌘K 换一次，每次记 2.4 秒里的帧。
-// ?perf=big 先把文献库的表格复制到 1500 行再量；默认 small、big 各一遍。结果 POST 给本机 7788（有的话），并交给 WKWebView 的 done 消息。
+// ?perf=water 只量外观页那两次。结果 POST 给本机 7788（有的话），并交给 WKWebView 的 done 消息。
 // 在真 WebKit 里量：scripts/webkit-perf.swift（docs/testing.md「换配色的帧」）。
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -28,7 +28,7 @@ function clickAt(el: Element) {
 const post = (body: string) => fetch("http://127.0.0.1:7788/", { method: "POST", body }).catch(() => {});
 
 export async function runPerfProbe(fromEnv?: string) {
-  const variants = (new URLSearchParams(location.search).get("perf") || fromEnv || "small,big").split(",");
+  const variants = (new URLSearchParams(location.search).get("perf") || fromEnv || "small").split(",");
   await wait(4000);
   const out: unknown[] = [{ viewTransitions: "startViewTransition" in document, w: innerWidth, h: innerHeight, dpr: devicePixelRatio }];
   for (const v of variants) {
@@ -50,12 +50,6 @@ export async function runPerfProbe(fromEnv?: string) {
     }
     (document.querySelector('[aria-label="文献库"]') as HTMLElement).click();
     await wait(2000);
-    if (v === "big") {
-      const tb = document.querySelector(".lib-table tbody")!;
-      const rows = [...tb.children];
-      while (tb.children.length < 1500) for (const r of rows) tb.append(r.cloneNode(true));
-      await wait(500);
-    }
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true }));
     await wait(500);
     const row = [...document.querySelectorAll(".palette-row")].find((b) => b.textContent?.includes("换成"))!;

@@ -276,11 +276,11 @@ function SkillDialog({ h, s, onClose, onPlugin, onOpen }: { h: HandbookData; s: 
   const setIcon = async (icon: string) => {
     qc.setQueryData<HandbookData>(["agentHandbook"], (x) => x && { ...x, skills: x.skills.map((y) => (y.origin === "user" && y.name === s.name ? { ...y, icon } : y)) });
     try {
-      await api.skillSave("user", s.name, s.body, undefined, icon);
+      await refresh(await api.skillIcon(s.name, icon));
     } catch (e) {
       fail(e);
+      await refresh();
     }
-    await refresh();
   };
   const setAuto = async (auto: boolean) => {
     qc.setQueryData<HandbookData>(["agentHandbook"], (x) => x && { ...x, skills: x.skills.map((y) => (y.origin === "user" && y.name === s.name ? { ...y, auto } : y)) });

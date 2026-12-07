@@ -170,7 +170,6 @@ function summary(conversation: string | null): UsageSummary {
     return [...m.entries()].map(([k, v]) => ({ key: k, label: label(k), ...v })).sort((a, b) => b.usd - a.usd);
   };
   const PL: Record<string, string> = Object.fromEntries([...PROVIDERS.map((p) => [p.id, p.label]), ["openai_compatible", "DeepSeek"]]);
-  const PU = (p: string) => (p === "chat" ? "对话" : p === "chat_subagent" ? "子代理" : p === "chat_web" ? "联网" : p.startsWith("research") ? "事实调查" : p.startsWith("concept") ? "概念研究" : "其他");
   const input = real.reduce((a, c) => a + c.tokens.input, 0);
   const read = real.reduce((a, c) => a + c.tokens.cacheRead, 0);
   return {
@@ -180,7 +179,6 @@ function summary(conversation: string | null): UsageSummary {
     mock: true,
     ledgerError: null,
     byProvider: slice((c) => PL[c.provider] ?? c.provider, (k) => k),
-    byPurpose: slice((c) => PU(c.purpose), (k) => k),
     days,
     cache: { input, read, write: 0, hitRate: read / Math.max(1, input + read) },
     recent: [...ledger].reverse().slice(0, 20),

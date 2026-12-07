@@ -5,6 +5,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type CiteStyle, type ZoteroConvertReport, type ZoteroDocPreview } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
+import { Light } from "@/settings/WordSettings";
 import "@/styles/st-word.css";
 
 function kindLabel(s: CiteStyle): string {
@@ -67,49 +68,35 @@ export function CiteStylesSection() {
   );
 }
 
-/** 转换前的一行：名、值（前面的小圆点：好的是强调色，要留意的是第二色）、小字的补充 */
-function Stat({ k, ok, children, sub }: { k: string; ok: boolean; children: React.ReactNode; sub?: React.ReactNode }) {
-  return (
-    <div className="st-row">
-      <span className="st-k">{k}</span>
-      <span className={`st-v st-light ${ok ? "" : "is-warn"}`}>
-        {children}
-        {sub && <small>{sub}</small>}
-      </span>
-      <span />
-    </div>
-  );
-}
-
 function Preview({ p }: { p: ZoteroDocPreview }) {
   const f = p.found;
   const odd = f.fields - f.codes.length - (f.bibliography ? 1 : 0);
   return (
     <>
-      <Stat k="找到" ok={f.codes.length > 0} sub={odd > 0 ? `${odd} 处原样留` : undefined}>
+      <Light k="找到" ok={f.codes.length > 0} sub={odd > 0 ? `${odd} 处原样留` : undefined}>
         <span className="num">
           {f.codes.length} 处引文{f.bibliography ? " · 书目" : ""}
         </span>
-      </Stat>
-      <Stat k="文献" ok={p.stats.fromDocument + p.stats.missing === 0}>
+      </Light>
+      <Light k="文献" ok={p.stats.fromDocument + p.stats.missing === 0}>
         <span className="num">
           库里 {p.stats.inLibrary} / {p.stats.items}
           {p.stats.fromDocument > 0 && ` · 文档自带 ${p.stats.fromDocument}`}
           {p.stats.missing > 0 && ` · 缺 ${p.stats.missing}`}
         </span>
-      </Stat>
-      <Stat k="样式" ok={!!p.style || !f.zoteroStyle}>
+      </Light>
+      <Light k="样式" ok={!!p.style || !f.zoteroStyle}>
         {p.style ?? "默认"}
-      </Stat>
+      </Light>
       {f.noteStyle && (
-        <Stat k="脚注" ok={false}>
+        <Light k="脚注" ok={false}>
           只转正文
-        </Stat>
+        </Light>
       )}
       {f.hasPith && (
-        <Stat k="Pith 引文" ok>
+        <Light k="Pith 引文" ok>
           沿用
-        </Stat>
+        </Light>
       )}
       <div className="st-row">
         <span className="st-k">写到</span>

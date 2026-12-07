@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ReportFigure } from "@/shared/ipc";
-import { CHART_CSS, categories, chartRefs, chartSvg, fmt, niceTicks, numOf, refOf, resolvePalette, timeOf, wrap } from "./chart.ts";
+import { CHART_CSS, categories, chartSvg, fmt, niceTicks, numOf, refOf, resolvePalette, timeOf, wrap } from "./chart.ts";
 
 const line: ReportFigure = {
   id: "b6",
@@ -71,7 +71,6 @@ test("compare: columns are series, rows are x, text and numbers both drawn", () 
   const svg = chartSvg(compare);
   for (const t of ["中国", "日本", "年龄段", "在校生", "16–24 岁", "15–24 岁", "在找工作的算", "16.1", "4"]) assert.ok(svg.includes(t), t);
   assert.equal(count(svg, /class="ch-hit /g), 6);
-  assert.deepEqual(chartRefs(compare), ["3", "C1", "5", "6"]);
 });
 
 test("colors only through chart variables with fallbacks; resolved palette inlines values", () => {

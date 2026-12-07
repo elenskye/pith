@@ -8,7 +8,7 @@ import { useUi } from "@/shared/ui";
 import "@/styles/st-word.css";
 
 /** 一行状态：名、值（前面的小圆点：好的是强调色，要留意的是第二色）、小字的补充 */
-function Light({ k, ok, children, sub }: { k: string; ok: boolean; children: React.ReactNode; sub?: React.ReactNode }) {
+export function Light({ k, ok, children, sub }: { k: string; ok: boolean; children: React.ReactNode; sub?: React.ReactNode }) {
   return (
     <div className="st-row">
       <span className="st-k">{k}</span>

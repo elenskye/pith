@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import type { ReportBlock, ReportSource, ReportView } from "@/shared/ipc";
 import { blockMarkdown, firstSentences, sortSources, sourceWhy, stripRefs, webUrl } from "./text.ts";
 import { inlineHtml, markdownHtml, reportHtml, resolvePage } from "./exportHtml.ts";
-import { chartRefs, refOf, resolvePalette } from "./chart.ts";
+import { refOf, resolvePalette } from "./chart.ts";
 
 /** 一段字里的旁注号（[3]、[3][5]） */
 function numsIn(text: string): number[] {
@@ -34,7 +34,10 @@ function blockRefs(b: ReportBlock): number[] {
       [...b.head, ...b.rows.flat()].forEach(add);
       break;
     case "figure":
-      chartRefs(b).forEach((r) => /^\d+$/.test(r) && out.add(Number(r)));
+      for (const s of b.series) for (const p of s.points) {
+        const r = refOf(p.ref);
+        if (r && /^\d+$/.test(r)) out.add(Number(r));
+      }
       break;
   }
   return [...out];

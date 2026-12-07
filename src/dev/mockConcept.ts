@@ -584,7 +584,6 @@ export const conceptHandlers: Record<string, (a: Args) => unknown> = {
     return { hits, mode: "semantic", reranked: true, note: null, index: indexStatus(uid as string) };
   },
   concept_index_start: ({ uid }) => indexStatus(uid as string),
-  concept_index_status: ({ uid }) => indexStatus(uid as string),
   local_status: (): LocalStatus => ({ mode: "mock", dir: "~/Documents/LLM", embedding: { key: "mock-embedding", name: "模拟向量模型", context: 8192, query: null }, rerank: { key: "mock-rerank", name: "模拟重排模型", context: 8192, query: null }, embeddingRunning: true, rerankRunning: true, issue: null }),
 };
 

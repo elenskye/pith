@@ -138,16 +138,19 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
     const r = rangeOf(offsetsRef.current, top, height, OVERSCAN);
     if (r.start !== rangeRef.current.start || r.end !== rangeRef.current.end) setView({ top, height });
   }, [measureGeo]);
-  /** 让第 i 行露出来（center：放到中间） */
+  /** 让第 i 行露出来（center：放到中间）；文献库藏着量不到时交回 false */
   const revealRow = useCallback(
     (i: number, center = false) => {
       const el = tableRef.current;
-      if (!el || !measureGeo()) return;
+      if (!el || !measureGeo()) return false;
       const t = revealTop(offsetsRef.current, i, el.scrollTop, el.clientHeight, geo.current.base, geo.current.head, center);
       if (t !== null) el.scrollTop = t;
+      return true;
     },
     [measureGeo],
   );
+  // 刚跳去的那一条：它上面的行是估的高，画出来量过以后再对一次位置。只在跳完的半秒里对（过后站主自己在滚，不拽回去）
+  const settle = useRef<{ sel: Selection; until: number } | null>(null);
 
   // 每次画完：量画出来的行，和记的不一样就记下重算；再看要画的行对不对
   useLayoutEffect(() => {
@@ -179,13 +182,26 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
     }
     if (changed) setMeasureTick((t) => t + 1);
     else sync();
+    const s = settle.current;
+    if (s) {
+      const i = rows.findIndex((r) => same(r, s.sel));
+      const drawn = i >= rangeRef.current.start && i < rangeRef.current.end;
+      if (i < 0 || performance.now() > s.until) settle.current = null;
+      else if (drawn && !changed) {
+        revealRow(i, true);
+        settle.current = null;
+      }
+    }
   });
   // 视口变高变矮、表格上面入库的行变了：重看要画哪几行
   const hasTable = !!items.data && (rows.length > 0 || intakeCount > 0) && !items.error;
   useEffect(() => {
     const el = tableRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => sync());
+    const ro = new ResizeObserver(() => {
+      setShown(el.clientHeight > 0);
+      sync();
+    });
     ro.observe(el);
     const table = el.querySelector("table");
     if (table) ro.observe(table);
@@ -197,14 +213,17 @@ export function ItemList({ scope, tags, q, itemType, includeChildren, onShowSubc
   useEffect(() => {
     if (reveal) setPending(reveal);
   }, [reveal]);
+  // 文献库藏着（在读 PDF）时滚不了：等它露出来再滚
+  const [shown, setShown] = useState(true);
   useLayoutEffect(() => {
     if (!pending || !items.data || items.isPlaceholderData) return;
     const i = rows.findIndex((r) => same(r, pending));
     if (i >= 0) {
-      revealRow(i, true);
+      if (!revealRow(i, true)) return;
+      settle.current = { sel: pending, until: performance.now() + 500 };
       setPending(null);
     } else if (!items.isFetching) setPending(null);
-  }, [pending, rows, items.data, items.isPlaceholderData, items.isFetching, revealRow]);
+  }, [pending, rows, items.data, items.isPlaceholderData, items.isFetching, revealRow, shown]);
 
   const click = (i: number, e: React.MouseEvent) => {
     const row = rows[i];

@@ -1278,7 +1278,6 @@ export type UsageSummary = {
   mock: boolean;
   ledgerError: string | null;
   byProvider: UsageSlice[];
-  byPurpose: UsageSlice[];
   /** 本月每天（1 号起） */
   days: number[];
   cache: { input: number; read: number; write: number; hitRate: number };
@@ -1551,8 +1550,6 @@ export type Handbook = {
   /** 自带的插件（顺序固定）；角色、子代理的工具已经照关掉的收过 */
   plugins: HandbookPlugin[];
   skills: HandbookSkill[];
-  /** prompts.rs 登记的。后端总给，第 15 期界面上不画（提示词库的改法照旧在 ⌘K）；类型照后端交回的写 */
-  prompts: { id: string; label: string }[];
 };
 
 // ---------- 报告（2.0.0 第 16 期，decisions/0069 §3、§5；src-tauri/src/report/） ----------
@@ -2027,6 +2024,8 @@ export const api = {
   skillCreate: (name: string, body: string, icon?: string) => invoke<void>("skill_save", { origin: "user", name, body, project: null, create: true, icon: icon || null }),
   /** 删站主的一个技能，交回整本说明书 */
   skillDelete: (name: string) => invoke<Handbook>("skill_delete", { name }),
+  /** 只换站主的一个技能的图标（空的拿掉），正文不动；交回整本说明书 */
+  skillIcon: (name: string, icon: string) => invoke<Handbook>("skill_icon", { name, icon }),
   /** 带技能的插件「自己决定用」开、关（关了只在 /点名 时用），交回整本说明书 */
   pluginAuto: (name: string, auto: boolean) => invoke<Handbook>("plugin_auto", { name, auto }),
   /** 站主的一个技能「自己决定用」开、关 */

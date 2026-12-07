@@ -93,9 +93,6 @@ const LOOP: HandbookStation[] = [
   { id: "keep", name: "留", uses: [{ kind: "feature", id: "kb", label: "知识库" }, { kind: "tool", id: "conversation_read", label: "conversation_read" }] },
 ];
 
-/** 提示词库（prompts.rs 登记的，站主自己存的） */
-const PROMPTS: Handbook["prompts"] = [{ id: "pr-review", label: "审稿" }];
-
 /** 和后端一样：title 是 / 单子里写的，plugin 只有自带的有，projectName 交出去时照项目填；body 是正文（不带 `---` 头） */
 type Skill = Omit<HandbookSkill, "projectName">;
 const md = (_name: string, desc: string, steps: string[]) => `# ${desc}\n\n${steps.map((s, i) => `${i + 1}. ${s}`).join("\n")}\n`;
@@ -137,7 +134,6 @@ export function handbook(roles: Role[]): Handbook {
     loop: structuredClone(LOOP),
     plugins: PLUGINS.map((p) => ({ ...structuredClone(p), enabled: !pluginsOff.has(p.name), auto: p.skills.every((n) => !manual.has(n)), tools: [...MAIN_TOOLS, ...PROJECT_ONLY, ...ENGINE_WRITES].filter((n) => pluginOf(n) === p.name).map((n) => t(n, p.name)) })),
     skills: skills.map((s) => ({ ...view(s), auto: s.origin === "project" || !manual.has(s.name) })),
-    prompts: structuredClone(PROMPTS),
   };
 }
 
@@ -196,6 +192,12 @@ export const handbookHandlers: Record<string, (a: Record<string, unknown>) => un
     if (String(name).includes(":")) throw `没有叫 ${String(name)} 的技能。`;
     if (auto) manual.delete(String(name));
     else manual.add(String(name));
+    return handbook(rolesNow());
+  },
+  skill_icon: ({ name, icon }) => {
+    const s = skills.find((x) => x.origin === "user" && x.name === name);
+    if (!s) throw "这份技能不在了。";
+    s.icon = String(icon ?? "");
     return handbook(rolesNow());
   },
   skill_delete: ({ name }) => {
