@@ -571,21 +571,39 @@ textarea.pith-field { height: auto; min-height: 140px; padding: 10px 12px; resiz
 @media (prefers-reduced-motion: reduce){.pith-agent:not(.is-frame),.pith-agent:not(.is-frame) *,.pith-shimmer{animation:none!important}.pith-agent--think .f2{opacity:1}.pith-agent--skill .uf,.pith-agent--cite .cl{stroke-dashoffset:0}.pith-agent--save:not(.is-frame) .sd{opacity:0}.pith-agent--bg .arc{stroke-dashoffset:.3}.pith-agent--read .hi{transform:none;opacity:.4}}
 
 /* ---------- 动效 · 悬停 · 上墨（hover，calm） ---------- */
-/* 悬停「上墨」（calm，≤ 520 毫秒；插件「知识库」自己的编排 600 毫秒，1.8.0）：借 Vermilion 的做法（纸片滑入、笔画写出、点抵达；链接下划线从两端收拢），数值和颜色是 Pith 自己的。
+/* 悬停「上墨」（calm，一般 520 毫秒；插件里知识库、联网、调查有自己的编排，文件、Word、表格放慢一档，都是 600 毫秒）：借 Vermilion 的做法（纸片滑入、笔画写出、点抵达；链接下划线从两端收拢），数值和颜色是 Pith 自己的。
    触发：:hover、:focus-visible，或 .is-hover（演示、导出用）。顶栏的知识库、文献库、设置和 Logo 有自己的生长（topbar-grow、logo-grow），生长阶段的三个图标有自己的（stage-grow，1.3.0），这里让开。 */
 /* 图标按钮：一片淡底从左下滑进来，细线重写一遍，实心的铅字像印上纸一样压一下，珊瑚色最后抵达 */
 .pith-ink { position: relative; isolation: isolate; }
 .pith-ink::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--color-tint); opacity: 0; transform: translate(-3px, 3px); transition: opacity .2s, transform .2s cubic-bezier(.3,.6,.2,1); }
 .pith-ink:is(:hover, :focus-visible, .is-hover)::before { opacity: 1; transform: none; }
-:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-glyph:not(.pith-icon--kb, .pith-icon--lib, .pith-icon--set, .pith-agent, .pith-stage, .pith-plugin--kb) > .t .st { stroke-dasharray: 1 2; animation: pith-write .3s cubic-bezier(.5,0,.2,1) both; }
-:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-glyph:not(.pith-icon--kb, .pith-icon--lib, .pith-icon--set, .pith-agent, .pith-stage, .pith-plugin--kb) > .t .so { transform-box: fill-box; transform-origin: center; animation: pith-press .32s cubic-bezier(.34,1.56,.64,1) both; }
-:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-glyph:not(.pith-icon--kb, .pith-icon--lib, .pith-icon--set, .pith-agent, .pith-stage, .pith-plugin--kb) > .t .co { transform-box: fill-box; transform-origin: center; animation: pith-arrive .52s linear both; }
+:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-glyph:not(.pith-icon--kb, .pith-icon--lib, .pith-icon--set, .pith-agent, .pith-stage, .pith-plugin--kb, .pith-plugin--web, .pith-plugin--research) > .t .st { stroke-dasharray: 1 2; animation: pith-write .3s cubic-bezier(.5,0,.2,1) both; }
+:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-glyph:not(.pith-icon--kb, .pith-icon--lib, .pith-icon--set, .pith-agent, .pith-stage, .pith-plugin--kb, .pith-plugin--web, .pith-plugin--research) > .t .so { transform-box: fill-box; transform-origin: center; animation: pith-press .32s cubic-bezier(.34,1.56,.64,1) both; }
+:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-glyph:not(.pith-icon--kb, .pith-icon--lib, .pith-icon--set, .pith-agent, .pith-stage, .pith-plugin--kb, .pith-plugin--web, .pith-plugin--research) > .t .co { transform-box: fill-box; transform-origin: center; animation: pith-arrive .52s linear both; }
 /* 插件「知识库」（1.8.0）：黑色的茎先长到叶柄，叶子被顶得一挺，接着叶中间那道白色的叶脉从叶柄往叶尖拉开（两段接着走），珊瑚色的芽最后抵达（0.6 秒）。
    叶脉是叶上的一道缝；上面盖着一块同色的塞子 .vp（平时 opacity 0），动画开头先盖上、再朝叶尖缩没。 */
 :is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-plugin--kb .stem { stroke-dasharray: 1 2; animation: pith-write .26s cubic-bezier(.3,.6,.3,1) both; }
 :is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-plugin--kb .lf { transform-box: view-box; transform-origin: var(--o); animation: pith-kb-lift .34s cubic-bezier(.34,1.56,.64,1) .16s both; }
 :is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-plugin--kb .vp { transform-box: fill-box; transform-origin: 100% 50%; animation: pith-kb-vein .3s cubic-bezier(.3,.6,.2,1) .26s both; }
 :is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-plugin--kb .co { transform-box: fill-box; transform-origin: center; animation: pith-arrive .6s linear both; }
+/* 插件「文件」「Word」「表格」（1.9.0，站主 12-07 说还是快了一点）：同样的上墨，放慢一档（细线 0.44 秒、实心 0.4 秒、珊瑚 0.6 秒） */
+:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-glyph:is(.pith-plugin--files, .pith-plugin--word, .pith-plugin--excel) > .t .st { animation-duration: .44s; }
+:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-glyph:is(.pith-plugin--files, .pith-plugin--word, .pith-plugin--excel) > .t .so { animation-duration: .4s; }
+:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-glyph:is(.pith-plugin--files, .pith-plugin--word, .pith-plugin--excel) > .t .co { animation-duration: .6s; }
+/* 插件「调查」（1.9.0 重画）：珊瑚色的问先跳一下，三路细线从它身上一前一后写出去，报告页最后压上纸（0.6 秒） */
+:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-plugin--research > .t .co { transform-box: fill-box; transform-origin: center; animation: pith-ask .36s cubic-bezier(.34,1.56,.64,1) both; }
+:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-plugin--research > .t .st { stroke-dasharray: 1 2; animation: pith-write .36s cubic-bezier(.3,.6,.3,1) both; }
+:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-plugin--research > .t .f1 { animation-delay: .1s; }
+:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-plugin--research > .t .f2 { animation-delay: .17s; }
+:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-plugin--research > .t .f3 { animation-delay: .24s; }
+:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-plugin--research > .t .pg { transform-box: fill-box; transform-origin: 0 50%; animation: pith-press .3s cubic-bezier(.34,1.56,.64,1) .3s both; }
+/* 插件「联网」（1.9.0 重画）：球从斜着 14° 被拨得转正、带一点回弹，珊瑚点最后抵达、漾开一圈细线（0.6 秒）。.rp 平时 opacity 0 */
+:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-plugin--web > .t .gb { transform-box: fill-box; transform-origin: center; animation: pith-web-turn .56s cubic-bezier(.34,1.56,.64,1) both; }
+:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-plugin--web > .t .co { transform-box: fill-box; transform-origin: center; animation: pith-arrive .6s linear both; }
+:is(.pith-ink, .pith-lift, .pith-row):is(:hover, :focus-visible, .is-hover) .pith-plugin--web > .t .rp { transform-box: fill-box; transform-origin: center; animation: pith-web-ripple .6s ease-out both; }
+@keyframes pith-ask { 0% { transform: scale(.4); } 55% { transform: scale(1.25); } 100% { transform: none; } }
+@keyframes pith-web-turn { from { transform: rotate(-14deg); } to { transform: none; } }
+@keyframes pith-web-ripple { 0%, 70% { transform: none; opacity: 0; } 78% { opacity: .7; } 100% { transform: scale(2.4); opacity: 0; } }
 @keyframes pith-kb-lift { from { transform: scale(.9); } to { transform: none; } }
 @keyframes pith-kb-vein { from { opacity: 1; transform: none; } to { opacity: 1; transform: scaleX(0); } }
 @keyframes pith-write { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
