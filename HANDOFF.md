@@ -4,7 +4,7 @@
 
 ## 现在（2026-12-09）
 
-- **2.0.4**（agent-engine 的会话改的补丁，规则 10）：给 agent-engine 1.2.0 的 Excel 新工具备好接线，没有在做的版本，等站主定下一版。
+- **2.0.4**（agent-engine 的会话改的补丁，规则 10）：给 agent-engine 1.2.0 的 Excel 新工具备好接线，没有在做的版本，等站主定下一版。正式版装的就是 2.0.4（命令行 `pith` 也是）。
   - `excel_calc`、`excel_pages` 各一句状态行（`harness/tools/run.rs` 的 `engine_step`）；`excel_chart` 只给 `file` 当「列出」的那一支删了（1.2.0 起列出归 `excel_outline`）。
   - `excel_pages` 和 `pdf_render` 一样，只给看得了图的模型（`engines.rs` 的 `PAGE_IMAGES`）。
   - `excel_image` 的 `add`、`replace` 每一项的 `path` 当项目里的文件解析，进允许读的清单（`engines.rs`）。
