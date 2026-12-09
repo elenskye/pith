@@ -83,7 +83,7 @@ CSL 样式 5 个、语言文件 2 个（CC BY-SA 3.0），来源见 `poc/word-ad
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| engine-core、engine-pdf（pdfium、fake；测试加 samples）、engine-web（render）、engine-txt、engine-excel | 1.1.1（git tag `v1.1.1`；concept-engine 也钉 engine-txt） | MIT（站主自己的，公开） | 取字、识别、抓取、文字和表格的读法；`engine-core` 的 `runtime` 起 `engine` 命令；Mathpix、Tavily 的报价和记账 | https://github.com/elenskye/agent-engine |
+| engine-core、engine-pdf（pdfium、fake；测试加 samples）、engine-web（render）、engine-txt、engine-excel、engine-word | 1.1.1（git tag `v1.1.1`；concept-engine 也钉 engine-txt）。2.0.5 开发中用根 `Cargo.toml` 的 `[patch]` 指本机 agent-engine（1.2.0 未发版） | MIT（站主自己的，公开） | 取字、识别、抓取、文字和表格的读法；报告导出 Word（engine-word 的 `create`）；`engine-core` 的 `runtime` 起 `engine` 命令；Mathpix、Tavily 的报价和记账 | https://github.com/elenskye/agent-engine |
 | `@elenskye/engine-pdf-web`（阅读器套件） | 1.0.1（源码在 `src/vendor/engine-pdf-web/source/`，自己的 typescript ^5.9.3 编译；改了跑 `scripts/engine-web.sh --build`） | 站主自己的 | 阅读器的 PDF.js 视图、查找高亮、标注、目录、缩略图 | 本仓库 |
 | PDFium | chromium/8085（`scripts/pdfium.sh` 从 agent-engine 的 `local/pdf/pdfium/` 克隆，不进 Git） | BSD-3-Clause | engine-pdf 的 `pdfium` 特性（静态链接） | https://github.com/libviprs/libviprs-dep/releases/tag/pdfium-8085 |
 

@@ -74,7 +74,8 @@
 ## 视觉和引擎怎么接
 
 - 视觉：`src/vendor/pith/` 是 Atelier 方案 `pith` 的已发版本（`VERSION`、`SHA256SUMS`），不手改；图形只从 `shared/marks.tsx` 取。同步照 `CLAUDE.md` 规则 9。
-- 程序自己调的引擎（阅读器查找和导出、入库读 PDF、抓取取正文、知识库读文件和表格、概念研究的 Mathpix）编译进来：`src-tauri/Cargo.toml` 里 `engine-*` 钉同一个 agent-engine tag，`crates/concept-engine` 也钉它。开哪些 feature 以 `Cargo.toml` 为准。
+- 程序自己调的引擎（阅读器查找和导出、入库读 PDF、抓取取正文、知识库读文件和表格、概念研究的 Mathpix、报告和概念研究导出 Word）编译进来：`src-tauri/Cargo.toml` 里 `engine-*` 钉同一个 agent-engine tag，`crates/concept-engine` 也钉它。用的包：engine-core、engine-pdf（`pdfium`、`fake`，测试加 `samples`）、engine-web（`render`）、engine-txt、engine-excel、engine-word（不开 feature，只用 `neutral` + `create`，`report/word.rs`）。
+- **现在指本机**（2.0.5）：engine-word 的 `create` 要 agent-engine 1.2.0，还没发版；根 `Cargo.toml` 的 `[patch."https://github.com/elenskye/agent-engine"]` 把全部 `engine-*` 指到 `../agent-engine`。1.2.0 推上去后删掉这段、改钉 `v1.2.0`。
 - 模型用的工具走装好的 `engine` 命令（`engines.rs`）：第一次用到时读 `engine tools`，挑出不改文件、不出新文件的；出新文件的只在项目里的主对话给；网页引擎不给（联网插件自己的 `web_*` 存快照）；花钱的只给 `pdf_mathpix`（只在正式版）。和固定工具重名的让给固定的。重装 `engine` 后重开 Pith 就有新工具。
 - 调用经 `engine call … --context -`：交 App 名、允许读的文件（模型写的 `PDF-12`、`FILE-3`、项目里的路径由 `engines::resolve` 换成真路径；哪些参数是文件只在 `engines::file_slots`：模板、对比的两份、要放进去的图片也算）、密钥、账本、覆盖（`word_edit`、`word_comment`、`word_compare` 写进文件的作者是 Pith）。附件放每次调用自己的临时夹，结果里的真路径换回编号。只出页图的（`pdf_render`、`excel_pages`、`word_pages`）只给看得了图的模型。
 - Word 正开着的那份（同目录有 `~$` 锁文件）：Word 的写工具先 `check_only` 预览，逐段对照做成改动卡（`chat/opened.rs`，在 `ChatEnv::engine` 里等），站主勾了、Word 里关了这份才真写，照旧拍快照能「撤销这一回」。
@@ -163,6 +164,7 @@
 - 报告（`crate::report`）：一段对话一份，每改一次多一版。`doc` 存原编号，`ledger` 存引到的原话，报告离开对话也能核。来源等级由程序照站主的可信度名单填，不收模型写的。
 - **写入前核对**（`report::check`）：每个编号都得在这一支读过的账里；图上每个数必须在原文里。计算结果小数至少两位、至少三位有效数字。Rust 的 `check::number_text` 和前端 `numOf` 的「什么算数」必须一致。
 - 报告页和三种导出都经 `render::view` 把编号换成 `[n]`。
+- **导出 Word**：前端用报告页同一个 `chartSvg` 把每张图画成 SVG（当前配色的亮色、白底、去掉悬停小签、四边留白），画到 canvas 上转成 3 倍的 PNG（`report/figurePng.ts`），随 `report_export` 交给 Rust；`report/word.rs` 把 `render::document` 换成 engine-word 的中性文档交 `create::docx`：图是居中的图片、图题在下、数据表跟在下面。没交图的（测试、没有前端的调用）只写图题和表。概念研究导出也走它（没有图）。
 
 ## 旧流程（还没改成插件）
 
