@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ReportFigure } from "@/shared/ipc";
-import { CHART_CSS, categories, chartSvg, fmt, niceTicks, numOf, refOf, resolvePalette, timeOf, wrap } from "./chart.ts";
+import { CHART_CSS, categories, chartSvg, fmt, niceTicks, numOf, refOf, resolvePalette, standaloneSvg, timeOf, wrap } from "./chart.ts";
 
 const line: ReportFigure = {
   id: "b6",
@@ -128,4 +128,19 @@ test("helpers: refs, numbers, ticks, wrapping", () => {
   const lines = wrap("不算在校生（2023 年 12 月起）", 60, 13);
   assert.ok(lines.length > 1);
   assert.equal(lines.join("").replace(/\s/g, ""), "不算在校生（2023年12月起）");
+});
+
+test("导出 Word 用的单张图：带样式、没有悬停小签和动效，宽高读得出", () => {
+  const pal = resolvePalette(() => "#123456");
+  for (const fig of [line, bar, dot, compare]) {
+    const { svg, width, height } = standaloneSvg(fig, pal);
+    assert.equal(width, 672, "四边各留 16");
+    assert.ok(svg.startsWith(`<svg class="ch ch-${fig.id}"`) && svg.includes(` viewBox="-16 -16 672 ${height}"`), svg.slice(0, 200));
+    assert.ok(height > 30, `${fig.kind} 高 ${height}`);
+    assert.ok(svg.startsWith("<svg") && svg.endsWith("</svg>") && svg.includes('xmlns="http://www.w3.org/2000/svg"'));
+    assert.ok(svg.includes(".ch-tip { opacity: 0;"), "样式在 SVG 里");
+    assert.ok(!svg.includes("ch-tips") && !svg.includes('class="ch-tip'), "小签去掉了");
+    const body = svg.slice(svg.indexOf("</style>"));
+    assert.ok(!body.includes("ch-draw") && !/(fill|stroke)="var\(/.test(body), "没有动效、颜色全是色值");
+  }
 });

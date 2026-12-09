@@ -225,9 +225,11 @@ export const reportHandlers: Record<string, (a: Args) => unknown> = {
       .map((r) => ({ uid: r.uid, title: r.title, conversation: r.conversation, updatedAt: r.versions.at(-1)?.createdAt ?? "" }))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
   report_get: ({ uid, version }) => view(String(uid), typeof version === "number" ? version : null),
-  report_export: ({ uid, version, format, dir }) => {
+  // Word 带前端画好的图：模拟的不写盘，图留在 window.__mockReportFigures 里看
+  report_export: ({ uid, version, format, dir, figures }) => {
     const r = findReport(String(uid));
     if (!r) throw "这份报告不在了。";
+    if (format === "docx") (globalThis as { __mockReportFigures?: unknown }).__mockReportFigures = figures ?? [];
     return `${dir}/${fileOf(r.title)}（第 ${version} 版）.${format === "docx" ? "docx" : "md"}`;
   },
   // 前端拼好的 HTML：模拟的不写盘，留在 window.__mockReportHtml 里看

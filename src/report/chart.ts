@@ -395,3 +395,14 @@ export function chartSvg(fig: ReportFigure, opt: ChartOptions = {}): string {
   if (fig.kind === "dot") return dotChart(f, c);
   return xyChart(f, c);
 }
+
+/** 单独成文件的一张图（导出 Word 时画成 PNG 用）：样式放进去、悬停的小签去掉、不放动效。页面上露在框外的字（最右边的横轴标签）
+ * 在图片里会被裁掉，四边各留 `pad`。交回 SVG 和它的宽高（CSS 像素） */
+export function standaloneSvg(fig: ReportFigure, palette: ChartPalette, width = 640, pad = 16): { svg: string; width: number; height: number } {
+  const raw = chartSvg(fig, { palette, width, animate: false }).replace(/<g class="ch-tips">[\s\S]*<\/g><\/svg>$/, "</svg>").replace("<style>", `<style>${CHART_CSS}`);
+  const head = /^<svg[^>]*>/.exec(raw)?.[0] ?? "";
+  const num = (k: string) => Number(new RegExp(` ${k}="([\\d.]+)"`).exec(head)?.[1] ?? 0);
+  const [W, H] = [(num("width") || width) + 2 * pad, (num("height") || width / 2) + 2 * pad];
+  const open = head.replace(/ viewBox="[^"]*"/, ` viewBox="${-pad} ${-pad} ${W} ${H}"`).replace(/ width="[^"]*"/, ` width="${W}"`).replace(/ height="[^"]*"/, ` height="${H}"`);
+  return { svg: open + raw.slice(head.length), width: W, height: H };
+}

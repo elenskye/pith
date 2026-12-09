@@ -1,7 +1,7 @@
 //! 报告的几种样子：
 //! - 带原编号的 Markdown（种进知识库、给「审」核；`markdown_raw`），知识库的块（`passages`）；
 //! - 报告页（`view`）：编号换成 `[n]`，旁注同回答的 `Cite`，计算是 `kind = calc` 的一条；来源按等级排；
-//! - 导出：Markdown、Word（图写成数据表加一行图题，后面附来源、没查到的、出处）。HTML 由前端拼（图和报告页同一个函数）。
+//! - 导出：Markdown（图写成图题加数据表）、Word（`document` 排好交 `word`：图是前端画好的图片加图题，下面跟着数据表），后面附来源、没查到的、出处。HTML 由前端拼（图和报告页同一个函数）。
 
 use research_engine::render as rr;
 use research_engine::trust::{ProducerKind, Tier};
@@ -395,7 +395,7 @@ fn para(t: &str) -> rr::Block {
     rr::Block::Para(vec![rr::text(t)])
 }
 
-/// Word：短答一节，正文按标题分节，图写成数据表加一行图题，最后来源、没查到的、出处
+/// Word：短答一节，正文按标题分节，图是一块 `Figure`（`report::word` 换成图片和图题）跟着它的数据表，最后来源、没查到的、出处
 pub fn document(v: &View) -> rr::Doc {
     let d = &v.doc;
     let mut lead = vec![para(&d.short)];
@@ -414,7 +414,7 @@ pub fn document(v: &View) -> rr::Doc {
             Block::Figure { title, unit, series, note, .. } => {
                 fig += 1;
                 let (head, rows) = figure_table(series, &as_is);
-                let mut bs = vec![rr::Block::Sub(caption(fig, title, unit)), rr::Block::Table { head, rows: rows.into_iter().map(|r| rr::Row { anchor: None, cells: r.into_iter().map(|c| vec![rr::text(c)]).collect() }).collect() }];
+                let mut bs = vec![rr::Block::Figure { id: b.id().to_string(), caption: caption(fig, title, unit) }, rr::Block::Table { head, rows: rows.into_iter().map(|r| rr::Row { anchor: None, cells: r.into_iter().map(|c| vec![rr::text(c)]).collect() }).collect() }];
                 if !note.trim().is_empty() {
                     bs.push(para(&format!("注：{}", note.trim())));
                 }

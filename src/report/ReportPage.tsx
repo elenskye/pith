@@ -13,6 +13,7 @@ import { Block } from "@/chat/MarkdownView";
 import { Sidenote } from "@/chat/Sidenote";
 import { CHART_CSS, chartSvg, resolvePalette } from "@/report/chart";
 import { reportHtml, resolvePage } from "@/report/exportHtml";
+import { figurePngs } from "@/report/figurePng";
 import { blockMarkdown, sortSources, sourceWhy, TIER_NAME, webUrl } from "@/report/text";
 import "@/styles/report.css";
 
@@ -75,7 +76,8 @@ function Report({ view: v, onVersion }: { view: ReportView; onVersion: (n: numbe
     const dir = await pick();
     if (!dir) return;
     try {
-      const path = await api.reportExport(v.uid, v.version, format, dir);
+      const figures = format === "docx" ? await figurePngs(d.blocks) : [];
+      const path = await api.reportExport(v.uid, v.version, format, dir, figures);
       void api.reportReveal(path).catch(() => {});
     } catch (e) {
       notify(String(e), "error");

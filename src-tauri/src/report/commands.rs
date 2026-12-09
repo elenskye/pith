@@ -1,15 +1,16 @@
 //! 报告页、导出和可信度名单的命令。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use research_engine::trust::{ProducerKind, Tier, TrustTable};
 use rusqlite::Connection;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use crate::AppHandle;
 use tauri::State;
 
-use super::render;
+use super::{render, word};
 use crate::AppState;
 
 /// 可信度名单存在这个设置里（沿用事实调查的键和 `TrustTable`；只存和默认不同的几项）
@@ -74,11 +75,35 @@ pub fn export_path(dir: &Path, title: &str, version: i64, ext: &str) -> PathBuf 
     dir.join(name(n))
 }
 
-/// 导出的字节：markdown、docx
-pub fn export_bytes(v: &render::View, format: &str) -> Result<(Vec<u8>, &'static str), String> {
+/// 前端画好的一张图（报告页同一个函数画的 SVG 转成的 PNG）：图那一块的 id、base64 的 PNG、在页面上的宽高（CSS 像素）
+#[derive(Clone, Debug, Deserialize)]
+pub struct FigurePng {
+    pub id: String,
+    pub png: String,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// 收下前端交来的图：只认 PNG、宽高是正数的，按 id 放好（像素 → 磅：× 0.75）
+pub fn pictures(list: &[FigurePng]) -> Result<BTreeMap<String, word::Picture>, String> {
+    let mut out = BTreeMap::new();
+    for f in list {
+        let b64 = f.png.trim();
+        let b64 = b64.strip_prefix("data:image/png;base64,").unwrap_or(b64);
+        let png = crate::web::claude::base64_decode(b64).filter(|b| b.starts_with(b"\x89PNG\r\n\x1a\n")).ok_or("图没有转成 PNG。")?;
+        if !(f.width.is_finite() && f.height.is_finite() && f.width > 0.0 && f.height > 0.0) {
+            return Err("图的大小不对。".into());
+        }
+        out.insert(f.id.clone(), word::Picture { png, width_pt: f.width * 0.75, height_pt: f.height * 0.75 });
+    }
+    Ok(out)
+}
+
+/// 导出的字节：markdown、docx（`pictures` 是 Word 里放的图，没有的只写图题）
+pub fn export_bytes(v: &render::View, format: &str, pictures: &BTreeMap<String, word::Picture>) -> Result<(Vec<u8>, &'static str), String> {
     match format {
         "markdown" | "md" => Ok((render::markdown(v).into_bytes(), "md")),
-        "docx" | "word" => Ok((crate::report::docx::write_with(&render::document(v), "短答", None)?, "docx")),
+        "docx" | "word" => Ok((word::docx(&render::document(v), "短答", None, pictures)?, "docx")),
         other => Err(format!("不认识的格式：{other}（markdown、docx）。")),
     }
 }
@@ -128,11 +153,13 @@ pub fn report_get(state: State<AppState>, uid: String, version: Option<i64>) -> 
     state.with_db(|c| render::view(c, &uid_of(c, &uid)?, version))
 }
 
+/// 导出 Markdown、Word；Word 带前端画好的图（`figures`，没交的只写图题）
 #[tauri::command(async)]
-pub fn report_export(state: State<AppState>, uid: String, version: Option<i64>, format: String, dir: String) -> Result<String, String> {
+pub fn report_export(state: State<AppState>, uid: String, version: Option<i64>, format: String, dir: String, figures: Option<Vec<FigurePng>>) -> Result<String, String> {
     let dir = folder(&dir)?;
+    let pictures = pictures(figures.as_deref().unwrap_or_default())?;
     let v = state.with_db(|c| render::view(c, &uid_of(c, &uid)?, version))?;
-    let (bytes, ext) = export_bytes(&v, format.trim())?;
+    let (bytes, ext) = export_bytes(&v, format.trim(), &pictures)?;
     write(&export_path(&dir, &v.title, v.version, ext), &bytes)
 }
 

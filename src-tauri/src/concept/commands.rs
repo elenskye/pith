@@ -1407,8 +1407,8 @@ pub fn export_bytes(run: &Run, books: &Books, findings: &[Finding], format: Form
     Ok(match format {
         Format::Markdown => render::markdown(run, books, findings).into_bytes(),
         Format::Html => render::html(run, books, findings).into_bytes(),
-        // Word：和报告一样，用文档引擎拼最小的 .docx（`report::docx`，同一份 Doc）
-        Format::Docx => crate::report::docx::write_with(&render::document(run, books, findings), "概要", None)?,
+        // Word：和报告一样交 engine-word（`report::word`，同一份 Doc；概念研究没有图）
+        Format::Docx => crate::report::word::docx(&render::document(run, books, findings), "概要", None, &Default::default())?,
     })
 }
 

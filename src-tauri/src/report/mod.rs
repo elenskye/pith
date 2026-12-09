@@ -14,11 +14,11 @@
 
 pub mod check;
 pub mod commands;
-pub mod docx;
 pub mod refs;
 pub mod render;
 pub mod schema;
 pub mod store;
+pub mod word;
 #[cfg(test)]
 mod tests;
 

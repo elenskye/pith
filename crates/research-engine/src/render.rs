@@ -1,5 +1,5 @@
 //! 与格式无关的文档（`Doc`）和它的 Markdown。概念研究（`concept_engine::render`）、报告（`src-tauri` 的 `report::render`）
-//! 先排成 `Doc`，再出 Markdown、HTML；Word 导出在 `src-tauri` 的 `report::docx` 里用同一份 `Doc` 交给文档引擎，几种导出的内容一致。
+//! 先排成 `Doc`，再出 Markdown、HTML；Word 导出在 `src-tauri` 的 `report::word` 里把同一份 `Doc` 换成 engine-word 的中性文档，几种导出的内容一致。
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inline {
@@ -34,6 +34,9 @@ pub enum Block {
     /// 原文摘录
     Quote(String),
     Sub(String),
+    /// 一张图的位置（`id` 是报告里那一块的 id）：Word 里放前端画好的图片、图题写在下面，没交图片的只写图题；
+    /// Markdown 写成加粗的图题。数据表另起一块跟在后面
+    Figure { id: String, caption: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,6 +102,7 @@ fn md_blocks(blocks: &[Block], out: &mut String) {
             }
             Block::Quote(q) => out.push_str(&format!("> {}\n\n", md_escape(q))),
             Block::Sub(t) => out.push_str(&format!("### {}\n\n", md_escape(t))),
+            Block::Figure { caption, .. } => out.push_str(&format!("**{}**\n\n", md_escape(caption))),
         }
     }
 }

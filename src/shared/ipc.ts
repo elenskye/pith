@@ -1564,6 +1564,8 @@ export type ReportSeries = { name: string; points: ReportPoint[] };
 /** line 折线、bar 柱、dot 点（一行一类，几列的点排在同一根轴上）、compare 对照（series 是列、x 是行，格子里是字或数） */
 export type ReportFigureKind = "line" | "bar" | "dot" | "compare";
 export type ReportFigure = { id: string; type: "figure"; kind: ReportFigureKind; title: string; unit?: string | null; series: ReportSeries[]; note?: string | null };
+/** 导出 Word 时交给 Rust 的一张图：图那一块的 id、PNG（data URL）、画的宽高（CSS 像素） */
+export type ReportFigurePng = { id: string; png: string; width: number; height: number };
 export type ReportBlock =
   | { id: string; type: "heading"; text: string }
   | { id: string; type: "para"; text: string }
@@ -2053,7 +2055,8 @@ export const api = {
   formatCancel: () => invoke<void>("format_cancel"),
   // 报告（2.0.0 第 16 期）：看一版、导出、存前端拼的 HTML、在访达里显示；可信度名单（null 改回默认）
   reportGet: (uid: string, version: number | null = null) => invoke<ReportView>("report_get", { uid, version }),
-  reportExport: (uid: string, version: number, format: ReportFormat, dir: string) => invoke<string>("report_export", { uid, version, format, dir }),
+  /** Word 带前端画好的图（figures）；Markdown 不用 */
+  reportExport: (uid: string, version: number, format: ReportFormat, dir: string, figures: ReportFigurePng[] = []) => invoke<string>("report_export", { uid, version, format, dir, figures }),
   reportSaveHtml: (uid: string, version: number, html: string, dir: string) => invoke<string>("report_save_html", { uid, version, html, dir }),
   reportReveal: (path: string) => invoke<void>("report_reveal", { path }),
   /** 全部报告，新的在前（@ 单子用） */

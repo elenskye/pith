@@ -923,7 +923,7 @@ impl Driver {
         let out = self.out.join(format!("survey-{}", card.uid));
         std::fs::create_dir_all(&out).unwrap();
         for v in 1..=card.version {
-            match crate::report::commands::report_export(self.state(), card.uid.clone(), Some(v), "markdown".into(), out.display().to_string()) {
+            match crate::report::commands::report_export(self.state(), card.uid.clone(), Some(v), "markdown".into(), out.display().to_string(), None) {
                 Ok(p) => self.note(format!("第 {v} 版 → {p}")),
                 Err(e) => self.note(format!("第 {v} 版没导出：{e}")),
             }
