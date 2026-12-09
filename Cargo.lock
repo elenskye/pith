@@ -3596,7 +3596,7 @@ checksum = "ad78bf43dcf80e8f950c92b84f938a0fc7590b7f6866fbcbeca781609c115590"
 
 [[package]]
 name = "pith"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "biblatex",
  "block2",

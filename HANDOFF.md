@@ -2,20 +2,20 @@
 
 > 每轮开发结束更新（`CLAUDE.md` 规则 1）。只写当前状态：做过什么看 `ROADMAP.md`「做完的」和 git，留下的规矩在 `docs/decisions/`，现在怎么做的在 `docs/architecture.md`。
 
-## 现在（2026-12-07）
+## 现在（2026-12-09）
 
-- **2.0.3 收尾了**，没有在做的版本，等站主定下一版。正式版装的就是这一轮的 2.0.3。
-- **这一轮**（2.0.3 的第三轮：图标定稿、已知问题、补走验收）：
-  - **图标**（方案 `pith` 1.9.0，已同步）：「调查」换成站主挑的「分头」，「联网」换成「一个球」；文件、Word、表格、调查、联网的悬停再慢一档（细线 0.44 秒、实心块 0.4 秒、珊瑚点 0.6 秒；calm 的上限就是 0.6 秒，再慢要改档位）。
-  - **修的**：正式版里右键出系统的「Reload」（`shared/plainInputs.ts` 的 `installContextMenuGuard`：文本框里、选中了字才留系统菜单，只在打包的 App 里装）；联网补全回来的摘要里上标的引用号各占一行（`metadata/net.rs` 的 `abstract_text`）；知识库里调研报告的卡片和侧栏露出 Markdown 的 `#`（`kb/KnowledgePage.tsx` 的 `shownBody`）；调研报告 `gaps` 的工具说明加了「几条就写成列表」（模型怎么写仍由它定）。
-  - **真窗口补走**（正式版开在测试数据目录上）：见「测试」。
-  - **Atelier**：`pith` 1.9.0、`peck` 1.0.1（方案文档里的云端说明和失效引用清掉）、`pith-explore` 的 `Pith-Icons` 板补到 1.9.0（十一种记录、十个插件、十六个通用图标、十八个头像），顺带修了画布里 `--ink` 被方案的湖面动效登记成长度、颜色失效的问题。
-- **引擎**：没动，仍钉 agent-engine `v1.1.1`，装着的 `engine` 也是 1.1.1。
+- **2.0.4**（agent-engine 的会话改的补丁，规则 10）：给 agent-engine 1.2.0 的 Excel 新工具备好接线，没有在做的版本，等站主定下一版。
+  - `excel_calc`、`excel_pages` 各一句状态行（`harness/tools/run.rs` 的 `engine_step`）；`excel_chart` 只给 `file` 当「列出」的那一支删了（1.2.0 起列出归 `excel_outline`）。
+  - `excel_pages` 和 `pdf_render` 一样，只给看得了图的模型（`engines.rs` 的 `PAGE_IMAGES`）。
+  - `excel_image` 的 `add`、`replace` 每一项的 `path` 当项目里的文件解析，进允许读的清单（`engines.rs`）。
+  - Excel 插件的说明补上图片、表格对象、透视表、算公式、页图。
+- **引擎**：仍钉 agent-engine `v1.1.1`，装着的 `engine` 也是 1.1.1（站主定等 1.2.0 发版再装）。上面几样要到重装 `engine` 以后才用得上，现在装着的没有这些新工具，行为和 2.0.3 一样。
 - **路径**：仓库 `~/Documents/Forge/pith`；`~/Documents/Studio/` 是正式版项目的默认位置；测试材料和 API Key 在 `~/Documents/Sandbox/`。
 
 ## 测试
 
-- `pnpm check` 全过（2026-12-07）：Rust 全工作区 969 个过、44 个默认忽略；前端类型检查、108 个前端测试、Word 插件 29 个。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。
+- `pnpm check` 全过（2026-12-09）：Rust 全工作区 969 个过、44 个默认忽略；前端类型检查、108 个前端测试、Word 插件 29 个。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。和别的大编译同时跑时，`pdf::tests::chat_tools_read_library_pdfs` 会少拿到页图（装着的 `engine` 本机识别超时）；单独跑就过。
+- 2.0.4 的新接线（`excel_calc`、`excel_pages`、`excel_image`）只有单元测试：装着的 `engine` 1.1.1 没有这些工具，真调要等重装。
 - migration 到 `0032_drop_research.sql`；冻结和升级的测试见 `docs/testing.md`「升级流程」。
 - **正式版真窗口、测试数据目录**（这一轮；整屏控制，`PITH_DATA_DIR` 指 `local/acceptance-2.0.3` 的副本，没花钱）：
   - 右键：空白处不出菜单，输入框里出剪切、粘贴那份。
@@ -56,4 +56,4 @@
 ## 下一轮
 
 1. 等站主定下一版（候选在 `ROADMAP.md`「接下来」），先问程度（规则 7）。
-2. agent-engine 出了短说明：改钉、重装 `engine`，量每次请求的工具说明小了多少。
+2. agent-engine 1.2.0 发版后：改钉、重装 `engine`，量每次请求的工具说明小了多少；在真窗口里试一次 `excel_pages`、`excel_image`（看状态行、图片路径）。

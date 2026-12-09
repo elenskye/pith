@@ -385,7 +385,7 @@ fn chat_tools_read_library_pdfs() {
     // 页图：能看图的模型 images=true 附上（最多 `MAX_IMAGES` 张），存成文件、标上第几页
     let seen = call("pdf_read", json!({ "file": file, "pages": [1, 2, 3, 4, 5, 6], "images": true }), true).unwrap();
     // 第 1–6 页里有一页是空白页，引擎不附图
-    assert_eq!(seen.images.len(), 5);
+    assert_eq!(seen.images.len(), 5, "{}", seen.text);
     let all = call("pdf_read", json!({ "file": file, "pages": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "images": true }), true).unwrap();
     assert!(all.images.len() > 5 && all.images.len() <= crate::engines::MAX_IMAGES as usize, "{}", all.images.len());
     let two = call("pdf_read", json!({ "file": file, "pages": [1, 2, 3, 4, 5, 6], "images": true, "max_images": 2 }), true).unwrap();

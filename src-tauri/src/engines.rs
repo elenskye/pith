@@ -10,8 +10,9 @@
 //!   先不给，免得绕过月上限。`engine` 没装、太旧、读不出清单：对话里没有引擎工具（`Catalog::problem` 说为什么），
 //!   提示词里也不提它们（`has`）。清单里 Pith 读不懂的工具、和清单对不上的覆盖，只丢那一个。
 //! - **Pith 改的**（交给引擎的覆盖，`overrides`）：有 `file` 参数的说明后面写 Pith 里怎么写文件（`PDF-12`、`FILE-3`）；
-//!   `pdf_read` 默认不附页图、扫描页本机识别、页图上限 `MAX_IMAGES` 张；看不了图的模型没有 `pdf_render`，`pdf_read` 只给字。
+//!   `pdf_read` 默认不附页图、扫描页本机识别、页图上限 `MAX_IMAGES` 张；看不了图的模型没有 `pdf_render`、`excel_pages`，`pdf_read` 只给字。
 //! - **文件**：模型写编号，Pith 换成真路径再交给引擎，只把这几个路径放进 `read`；结果里的路径换回编号。
+//!   `excel_image` 的 `add`、`replace` 里每一项的 `path`（要放进表里的图片）同样换。
 //! - **钱**：Mathpix 先免费报价（`pdf_mathpix_quote`）查 Pith 的月上限；引擎说要先问站主的，弹一张「允许 / 不要」的 ASK 卡
 //!   （2.0.0 第 5 期），「不要」一个请求都不发；子代理、问不了的地方照旧不调。
 //!   账记在引擎的共用账本，Pith 的用量从那里读（`agent::usage::Ledger`）。开发版、测试不记账。
@@ -71,6 +72,8 @@ pub struct Output {
 
 /// 出新文件的工具，Pith 在参数里多加的一项（交给引擎之前拿掉）
 pub const SAVE_AS: &str = "save_as";
+/// 只出页图的工具：看不了图的模型不给
+const PAGE_IMAGES: [&str; 2] = ["pdf_render", "excel_pages"];
 const WRITE_NOTE: &str = "交回的文件 Pith 直接写进项目：默认换掉原文件（file 写项目里的相对路径），save_as 写项目里的另一个相对路径就另存；原文件不在项目里（文献库、知识库的）的存进主文件夹。改了能撤销这一回。";
 
 /// 给模型的一个引擎工具
@@ -206,9 +209,9 @@ impl Catalog {
         (t.spec.description.clone(), params)
     }
 
-    /// 这个模型有没有这个工具（看不了图的没有 `pdf_render`）
+    /// 这个模型有没有这个工具（看不了图的没有只出页图的 `pdf_render`、`excel_pages`）
     pub fn offered(t: &Tool, vision: bool) -> bool {
-        vision || t.spec.name != "pdf_render"
+        vision || !PAGE_IMAGES.contains(&t.spec.name.as_str())
     }
 }
 
@@ -307,7 +310,7 @@ impl Caller<'_> {
         };
         let engine = self.catalog.engine.as_ref().ok_or("没有 engine。")?;
         if !Catalog::offered(tool, vision) {
-            return Err("这个模型看不了图，没有 pdf_render。用 pdf_read 读字。".into());
+            return Err(if name == "pdf_render" { "这个模型看不了图，没有 pdf_render。用 pdf_read 读字。".into() } else { format!("这个模型看不了图，没有 {name}。") });
         }
         let mut input = input.clone();
         let save_as = if tool.writes {
@@ -349,6 +352,17 @@ impl Caller<'_> {
                     let Some(s) = id.as_str().map(str::trim).map(str::to_string) else { continue };
                     let path = (self.resolve)(&s)?;
                     *id = json!(path.to_string_lossy());
+                    files.push((s, path));
+                }
+            }
+        }
+        // excel_image：add、replace 每一项的 path 是要放进表里的图片，也是文件
+        if name == "excel_image" {
+            for group in ["add", "replace"] {
+                for item in input.get_mut(group).and_then(Value::as_array_mut).into_iter().flatten() {
+                    let Some(s) = item.get("path").and_then(Value::as_str).map(str::trim).map(str::to_string) else { continue };
+                    let path = (self.resolve)(&s)?;
+                    item["path"] = json!(path.to_string_lossy());
                     files.push((s, path));
                 }
             }

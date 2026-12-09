@@ -487,14 +487,12 @@ fn format_hits(q: &str, hits: &[LibHit]) -> String {
     out
 }
 
-/// 状态行里引擎工具这一步怎么写。`writer`：会交回新文件的工具（2.0.1：只列出、只预览的照「看」写，改的写「改了」，没有 file 的写「建了」）
+/// 状态行里引擎工具这一步怎么写。`writer`：会交回新文件的工具（只预览的照「看」写，改的写「改了」，没有 file 的写「建了」）
 fn engine_step(n: &str, input: &Value, writer: bool) -> (&'static str, String) {
     let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
     let file = s("file");
     let pages = pdf_pages(input);
-    let given = |k: &str| input.get(k).is_some_and(|v| !v.is_null());
     match n {
-        "excel_chart" if !["add", "edit", "delete"].iter().any(|k| given(k)) => ("lib", format!("看了 {file} 里的图表")),
         _ if writer && input.get("check_only").and_then(Value::as_bool) == Some(true) => ("lib", format!("预览了对 {file} 的修改")),
         "pdf_split" => ("write", format!("从 {file}{pages}拆出了新文件")),
         _ if writer && file.is_empty() => {
@@ -504,6 +502,8 @@ fn engine_step(n: &str, input: &Value, writer: bool) -> (&'static str, String) {
         _ if writer => ("write", format!("改了 {file}")),
         "pdf_read" => ("read", format!("读了 {file}{pages}")),
         "pdf_render" => ("read", format!("看了 {file}{pages}的页图")),
+        "excel_pages" => ("read", format!("看了 {file} 打印出来的样子")),
+        "excel_calc" => ("read", format!("让 Excel 算了 {file} 的公式")),
         "pdf_find" | "txt_find" | "word_find" | "excel_find" => ("search", format!("在 {file} 里找「{}」", short(&s("query"), 20))),
         "pdf_mathpix" => ("read", format!("用 Mathpix 识别了 {file}{pages}")),
         "pdf_ocr" => ("read", format!("在本机识别了 {file}{pages}")),
@@ -563,11 +563,15 @@ mod tests {
         assert_eq!(step("excel_create", json!({ "name": "简报.xlsx", "sheets": [] }), true), ("write", "建了 简报.xlsx".into()));
         assert_eq!(step("word_create", json!({ "markdown": "# x", "save_as": "out/r.docx" }), true), ("write", "建了 out/r.docx".into()));
         assert_eq!(step("pdf_assemble", json!({ "files": ["a.pdf", "b.pdf"] }), true), ("write", "建了 新文件".into()));
-        assert_eq!(step("excel_chart", json!({ "file": "a.xlsx" }), true), ("lib", "看了 a.xlsx 里的图表".into()));
         assert_eq!(step("excel_chart", json!({ "file": "a.xlsx", "add": [{ "type": "line", "data": "A1:B5" }] }), true), ("write", "改了 a.xlsx".into()));
         assert_eq!(step("excel_chart", json!({ "file": "a.xlsx", "edit": [{ "chart": 1 }], "check_only": true }), true), ("lib", "预览了对 a.xlsx 的修改".into()));
         // 读的照旧
         assert_eq!(step("excel_read", json!({ "file": "a.xlsx" }), false), ("read", "读了 a.xlsx".into()));
         assert_eq!(step("excel_outline", json!({ "file": "a.xlsx" }), false), ("lib", "看了 a.xlsx 的目录".into()));
+        // 1.2.0 的 Excel 工具：表格对象、图片照「改了」写，借本机 Excel 的两个各有一句
+        assert_eq!(step("excel_table", json!({ "file": "a.xlsx", "add_tables": [{ "range": "A1:D9" }] }), true), ("write", "改了 a.xlsx".into()));
+        assert_eq!(step("excel_image", json!({ "file": "a.xlsx", "add": [{ "path": "logo.png", "at": "G2" }], "check_only": true }), true), ("lib", "预览了对 a.xlsx 的修改".into()));
+        assert_eq!(step("excel_calc", json!({ "file": "a.xlsx" }), false), ("read", "让 Excel 算了 a.xlsx 的公式".into()));
+        assert_eq!(step("excel_pages", json!({ "file": "a.xlsx", "sheet": "预算" }), false), ("read", "看了 a.xlsx 打印出来的样子".into()));
     }
 }
