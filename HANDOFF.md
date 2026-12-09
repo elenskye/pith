@@ -4,20 +4,20 @@
 
 ## 现在（2026-12-09）
 
-- **2.0.4**（agent-engine 的会话改的补丁，规则 10）：给 agent-engine 1.2.0 的 Excel 新工具备好接线，没有在做的版本，等站主定下一版。正式版装的就是 2.0.4（命令行 `pith` 也是）。
-  - `excel_calc`、`excel_pages` 各一句状态行（`harness/tools/run.rs` 的 `engine_step`）；`excel_chart` 只给 `file` 当「列出」的那一支删了（1.2.0 起列出归 `excel_outline`）。
-  - `excel_pages` 和 `pdf_render` 一样，只给看得了图的模型（`engines.rs` 的 `PAGE_IMAGES`）。
-  - `excel_image` 的 `add`、`replace` 每一项的 `path` 当项目里的文件解析，进允许读的清单（`engines.rs`）。
-  - Excel 插件的说明补上图片、表格对象、透视表、算公式、页图。
+- **2.0.5**（agent-engine 的会话改的补丁，规则 10；还有下一个代理接着做报告导出换引擎）：给 agent-engine 1.2.0 的 Word 新工具备好接线，规则 4 换成新做法。没装正式版（钉的 tag 没推）；正式版和命令行 `pith` 仍是 2.0.4。
+  - 接线：`word_compare` 的 `old`、`new`，`word_image` 每项的 `src`，`word_create` 的 `doc` 里图片的 `src` 都当项目里的文件解析、进允许读的（哪些参数是文件只在 `engines.rs` 的 `file_slots`）；`word_pages` 只给看得了图的模型；`word_edit`、`word_comment`、`word_compare` 写进文件的作者默认 Pith；十二个新工具各一句状态行（`harness/tools/run.rs` 的 `engine_step`，引擎改名的 `kind`/`in` 两个都认）；Word 插件说明、`mockHandbook` 补上。
+  - 规则 4：只有 Word 正开着的那份（同目录有 `~$` 锁文件）改之前给看：Word 写工具先 `check_only`，逐段对照做成改动卡（`chat/opened.rs`，在 `ChatEnv::engine` 里等，和改库卡同一个 `ChangePanel`，Word 的卡照字比、对比占整行）；勾了才真写，点的时候 Word 还开着卡换成「先关 Word」，关了再点才写；卡出来以后文件被存过就重新预览。真写照旧拍快照，回答下面「撤销这一回」；挂进来的文件夹也拍（测试里核过）。问不了站主的（后台的活）不写。
+  - 能逐项勾要引擎的 `items` 带 `op`、`index`（1.2.0 正在补）；现在编的引擎还没有，卡整张要或不要（`AskCard::whole`）。
 - **引擎**：仍钉 agent-engine `v1.1.1`，装着的 `engine` 也是 1.1.1（站主定等 1.2.0 发版再装）。上面几样要到重装 `engine` 以后才用得上，现在装着的没有这些新工具，行为和 2.0.3 一样。
 - **路径**：仓库 `~/Documents/Forge/pith`；`~/Documents/Studio/` 是正式版项目的默认位置；测试材料和 API Key 在 `~/Documents/Sandbox/`。
 
 ## 测试
 
-- `pnpm check` 全过（2026-12-09）：Rust 全工作区 969 个过、44 个默认忽略；前端类型检查、108 个前端测试、Word 插件 29 个。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。和别的大编译同时跑时，`pdf::tests::chat_tools_read_library_pdfs` 会少拿到页图（装着的 `engine` 本机识别超时）；单独跑就过。
-- 2.0.4 的新接线（`excel_calc`、`excel_pages`、`excel_image`）只有单元测试：装着的 `engine` 1.1.1 没有这些工具，真调要等重装。
+- `pnpm check` 全过（2026-12-09，2.0.5）：Rust 全工作区 975 个过、44 个默认忽略；前端类型检查、111 个前端测试、Word 插件 29 个。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。和别的大编译同时跑时，`pdf::tests::chat_tools_read_library_pdfs` 会少拿到页图（装着的 `engine` 本机识别超时）；单独跑就过。
+- 2.0.4、2.0.5 的新接线只有单元测试跟着 `pnpm check` 跑：装着的 `engine` 1.1.1 没有这些工具。`project::tests::a_document_open_in_word_is_shown_before_it_is_written`（锁文件、预览成卡、只交勾了的、挂进来的文件夹能撤、`word_compare` 的路径）用 agent-engine 主目录现编的 `engine` 真跑过：`ENGINE_BIN=../agent-engine/target/debug/engine cargo test --lib -- a_document_open_in_word`；装着 1.1.1 时它自己跳过。
+- `?mock`：项目对话里说「润色」，出 Word 开着的改动卡，点确认变「先关 Word」，再点写好、回答下有撤销（浏览器里点过）。
 - migration 到 `0032_drop_research.sql`；冻结和升级的测试见 `docs/testing.md`「升级流程」。
-- **正式版真窗口、测试数据目录**（这一轮；整屏控制，`PITH_DATA_DIR` 指 `local/acceptance-2.0.3` 的副本，没花钱）：
+- **正式版真窗口、测试数据目录**（2.0.3 那一轮；整屏控制，`PITH_DATA_DIR` 指 `local/acceptance-2.0.3` 的副本，没花钱）：
   - 右键：空白处不出菜单，输入框里出剪切、粘贴那份。
   - 重新解析弹窗：英文《国富论》副本种进去再点「重新解析…」，内容比窗口长，底下「重新解析」整颗在；窗口缩到最矮也在（截图 `local/realwin-2.0.3/`）。
   - 设置 › 插件：十个图标是 1.9.0 的，联网、调查的悬停在走。
@@ -30,7 +30,7 @@
 
 1. **推送**（Atelier 先推）：Atelier `main` 上新的两笔（画布，没有新 tag）；Pith `main` 上没推的那几笔（`git log origin/main..main`）。
 2. **验收清单**：`ROADMAP.md`「用户验收清单」剩下的都要你本人。
-3. **Word 两件**：见下面「已知的」第二条。
+3. **Word 排版放哪一版**：见下面「已知的」。
 4. **钥匙串**：正式版又重装过，下次打开会再问一次登录密码。
 5. **上一轮验收在正式数据里留下的**：三条验收文献在文献库回收站里（没清空，不要了点「清空」）；英文《国富论》重新解析的结果、联网抓过的网页快照、用量账本里的 $0.26、当天的几份自动备份留着。
 6. **留下的测试数据**：`local/acceptance-*`（约 1.3 GB）、`local/realwin-2.0.3/`、`~/Documents/Sandbox/pith-acceptance/`（这一轮多了 `验收-2.0.3-续/`：三份导出、三份合成 PDF），都不进 Git，不要就删。
@@ -39,7 +39,8 @@
 ## 已知的、没做的
 
 - **引擎工具的说明没瘦**：每次请求约 2.9 万 token，等 agent-engine 出短说明后改钉。
-- **Word 两件要站主定**：规则 4「Word 改之前给你看」和引擎 `word_edit` 没有预览的冲突；排版换成 engine-word 放哪一版。
+- **Word 排版**：换成 engine-word 放哪一版，等站主定。
+- **Word 开着的改动卡**：只在这一回里等（点停、关 App 当「不要」）；卡换成「先关 Word」时勾的状态回到全勾；锁文件只认 `~$`，Word 崩了留下的锁文件也算开着（删掉锁文件就好）；没在真窗口、真 Word 上走过。
 - **界面小事**：`.pl-card` 这些还没换成 Design System 的 `pith-tile`（四个组件待批）；本机转的 PDF 分段粗（16 页的一章只分出 6 段，页面上有提示）。
 - **引用编号**：请来的角色边写边占号，写到一半停了的号空着；紧挨在英文字母、数字后面的 `[3]`（`GDP[3]`）不当引用；表格文件变了重种，旧回答指着旧块的页边注显示「原文不在了」；表格超过 2 万行只种前面的。
 - **文献入库**：网址只认里面的 DOI、arXiv 号，不取网页；不读 XMP；补全默认直接改（能撤）；用「先写新文件再替换」存标注的软件，盯着的文件夹会再收一次；入库只收 PDF。
@@ -56,4 +57,4 @@
 ## 下一轮
 
 1. 等站主定下一版（候选在 `ROADMAP.md`「接下来」），先问程度（规则 7）。
-2. agent-engine 1.2.0 发版后：改钉、重装 `engine`，量每次请求的工具说明小了多少；在真窗口里试一次 `excel_pages`、`excel_image`（看状态行、图片路径）。
+2. agent-engine 1.2.0 发版后：改钉、重装 `engine`，量每次请求的工具说明小了多少；在真窗口里试一次 `excel_pages`、`excel_image`、Word 开着的改动卡（看状态行、图片路径、逐项勾）；再装正式版 2.0.5。
