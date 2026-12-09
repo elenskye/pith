@@ -7,7 +7,7 @@
 - **2.0.5**（agent-engine 的会话改的补丁，规则 10）：给 agent-engine 1.2.0 的 Word 新工具备好接线，规则 4 换成新做法，调研报告导出 Word 换成 engine-word、带图。没装正式版（钉的 tag 没推）；正式版和命令行 `pith` 仍是 2.0.4。
   - 接线：`word_compare` 的 `old`、`new`，`word_image` 每项的 `src`，`word_create` 的 `doc` 里图片的 `src` 都当项目里的文件解析、进允许读的（哪些参数是文件只在 `engines.rs` 的 `file_slots`）；`word_pages` 只给看得了图的模型；`word_edit`、`word_comment`、`word_compare` 写进文件的作者默认 Pith；十二个新工具各一句状态行（`harness/tools/run.rs` 的 `engine_step`，引擎改名的 `kind`/`in` 两个都认）；Word 插件说明、`mockHandbook` 补上。
   - 规则 4：只有 Word 正开着的那份（同目录有 `~$` 锁文件）改之前给看：Word 写工具先 `check_only`，逐段对照做成改动卡（`chat/opened.rs`，在 `ChatEnv::engine` 里等，和改库卡同一个 `ChangePanel`，Word 的卡照字比、对比占整行）；勾了才真写，点的时候 Word 还开着卡换成「先关 Word」，关了再点才写；卡出来以后文件被存过就重新预览。真写照旧拍快照，回答下面「撤销这一回」；挂进来的文件夹也拍（测试里核过）。问不了站主的（后台的活）不写。
-  - 能逐项勾要引擎的 `items` 带 `op`、`index`（1.2.0 正在补）；现在编的引擎还没有，卡整张要或不要（`AskCard::whole`）。
+  - 逐项勾：照引擎 `items` 的 `op`、`index` 对回请求里的哪一项（`word_edit` 是 `edits`、`word_revise` 是 `accept` / `reject`、别的是 `ops`），没勾的项从请求里拿掉再写；引擎标「几项共有」（`shared`）的一起去，跟着变的段（`follow`）单独去勾不算。整次一项的工具（排版、清稿、照模板填这类）、`word_revise` 的 `all`、没列全的（`items_more`）整张要或不要（`AskCard::whole`）。
   - 报告导出 Word：前端把每张图（报告页同一个 `chartSvg`，当前配色的亮色、白底、四边留白）画成 3 倍的 PNG，随 `report_export` 的 `figures` 交给 Rust；`report/word.rs` 把报告换成 engine-word 的中性文档交 `create::docx`：图是居中的图片、图题在下、原来的数据表跟在下面。概念研究导出 Word 也走它。旧的 `report/docx.rs` 删了（docx-engine 别处还在用，第 16 期迁排版）。和以前的差别：表格里的字和正文一样大（以前小一号）、表格内横线和外框同色（以前更浅）、表格后不再多一个空段、标红的原因和〔标签〕不再小一号；指不到表格行的编号只加粗（以前是断的跳转）。
 - **引擎**：`src-tauri/Cargo.toml` 仍写钉 agent-engine `v1.1.1`，但根 `Cargo.toml` 的 `[patch."https://github.com/elenskye/agent-engine"]` 把全部 `engine-*` 指到本机 `../agent-engine`（engine-word 的 `create` 要 1.2.0，还没发版）。**1.2.0 推上去后删掉 `[patch]`、两处改钉 `v1.2.0`**（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml`），再装正式版。装着的 `engine` 也是 1.1.1（站主定等 1.2.0 发版再装），上面的 Word 工具接线要到重装 `engine` 以后才用得上。
 - **路径**：仓库 `~/Documents/Forge/pith`；`~/Documents/Studio/` 是正式版项目的默认位置；测试材料和 API Key 在 `~/Documents/Sandbox/`。
@@ -15,7 +15,7 @@
 ## 测试
 
 - `pnpm check` 全过（2026-12-09，2.0.5 报告导出换引擎以后；引擎经 `[patch]` 是本机 agent-engine 的 main）：Rust 全工作区（各测试二进制合计）1320 个过、47 个默认忽略；前端类型检查、112 个前端测试、Word 插件 29 个。报告导出的读回核对：`report::word::tests`、`report::tests::the_view_numbers_handles_and_sorts_sources_by_tier`（用 engine-word 读回标题层级、表格数、图片数和图题、图下面是表、出处条数）。前端转 PNG 在 `?mock` 里跑过（两张图 1920 像素宽、不是空白、白底亮色）；从报告页「⋯ › Word」点一遍那步浏览器卡住没点成，代码路径是同一个函数。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。和别的大编译同时跑时，`pdf::tests::chat_tools_read_library_pdfs` 会少拿到页图（装着的 `engine` 本机识别超时）；单独跑就过。
-- 2.0.4、2.0.5 的新接线只有单元测试跟着 `pnpm check` 跑：装着的 `engine` 1.1.1 没有这些工具。`project::tests::a_document_open_in_word_is_shown_before_it_is_written`（锁文件、预览成卡、只交勾了的、挂进来的文件夹能撤、`word_compare` 的路径）用 agent-engine 主目录现编的 `engine` 真跑过：`ENGINE_BIN=../agent-engine/target/debug/engine cargo test --lib -- a_document_open_in_word`；装着 1.1.1 时它自己跳过。
+- 2.0.4、2.0.5 的新接线只有单元测试跟着 `pnpm check` 跑：装着的 `engine` 1.1.1 没有这些工具。`project::tests::a_document_open_in_word_is_shown_before_it_is_written`（锁文件、预览成卡、只交勾了的、挂进来的文件夹能撤、`word_compare` 的路径）用 agent-engine 主目录现编的 `engine`（收尾时的 main）真跑过，只勾一段时只写那一段：`ENGINE_BIN=../agent-engine/target/debug/engine cargo test --lib -- a_document_open_in_word`；装着 1.1.1 时它自己跳过。
 - `?mock`：项目对话里说「润色」，出 Word 开着的改动卡，点确认变「先关 Word」，再点写好、回答下有撤销（浏览器里点过）。
 - migration 到 `0032_drop_research.sql`；冻结和升级的测试见 `docs/testing.md`「升级流程」。
 - **正式版真窗口、测试数据目录**（2.0.3 那一轮；整屏控制，`PITH_DATA_DIR` 指 `local/acceptance-2.0.3` 的副本，没花钱）：

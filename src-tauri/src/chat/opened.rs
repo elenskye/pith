@@ -4,8 +4,9 @@
 //! - **哪份算开着**：[`open_in_word`]，只看锁文件（Word 开着一份就在同目录放一个 `~$` 开头、名字去掉前一两个字的隐藏文件）。
 //! - **给看**：Word 的写工具先带 `check_only: true` 调一次，引擎交回的逐段对照（`data.items`）做成改库卡（[`card`]，
 //!   和权限「先问」的那张同一个样子）；站主勾了才真写，真写照旧拍快照（回答下面「撤销这一回」）。
-//! - **能勾掉几项**：每段带着它属于请求里的哪一项（`op` 是参数里那一组的名字，`index` 从 0 数）时逐项勾，
-//!   只交勾了的项（[`narrow`]，一项里有一段没勾就整项不做）；对不回去的（旧的引擎、`items_more`、没有逐段对照的格式改动）整张要或不要。
+//! - **能勾掉几项**：每段带着它属于请求里的哪一项（`op`、`index`，引擎 `engines/word/docs/toolkit.md`「确认卡片」）时逐项勾，
+//!   只交勾了的项（[`narrow`]，一项里有一段没勾就整项不做；`shared` 的几项一起去；`follow` 的段跟着它那一项走、单独去勾不算）；
+//!   对不回去的（旧的引擎、`items_more`、整次一项的工具、没有逐段对照的格式改动）整张要或不要。
 //! - **点了确认 Word 还开着这份**：先不写，卡换成「先关 Word」再等；关了再点才写（`ChatEnv::engine`）。卡出来以后文件被存过的，
 //!   重新预览、重新出卡。
 
@@ -74,17 +75,43 @@ pub fn card(tool: &str, label: &str, data: &Value, said: &str) -> AskCard {
     }
     let n = items.len() + more;
     let title = if n > 0 { format!("{label} · {n} 段") } else { label.to_string() };
-    let whole = more > 0 || changes.iter().any(|c| unit(&c.op).is_none());
+    let whole = more > 0 || changes.iter().any(|c| unit(tool, &c.op).is_none());
     AskCard { kind: CHANGE.into(), tool: tool.into(), title, changes, whole, ..Default::default() }
 }
 
-/// 这一段属于请求里的哪一项：（参数里那一组的名字, 第几项，从 0 数）
-fn unit(op: &Value) -> Option<(String, usize)> {
-    Some((op["op"].as_str()?.to_string(), op["index"].as_u64()? as usize))
+/// 请求里的一项：（参数里放它的那个数组的名字, 第几个，从 0 数）
+type Unit = (&'static str, usize);
+
+/// 引擎说的 `op`、`index` → 请求里的哪一项。整次一项的工具（新建、排版、清稿这类）和 `word_revise` 的 `all` 没有能单独拿掉的项
+fn unit_of(tool: &str, op: &str, index: usize) -> Option<Unit> {
+    let list = match (tool, op) {
+        ("word_edit", "edit") => "edits",
+        ("word_revise", "accept") => "accept",
+        ("word_revise", "reject") => "reject",
+        ("word_comment" | "word_math_edit" | "word_image" | "word_note" | "word_ref" | "word_table", _) => "ops",
+        _ => return None,
+    };
+    Some((list, index))
 }
 
-/// 站主勾了的那几项 → 真写时交的参数。整张卡的：勾了就是原样；逐项的：没勾的项从它那一组里拿掉（一项里有一段没勾，整项不做）。
-/// 交回 `None`：什么都不做了
+/// 这一段属于请求里的哪一项
+fn unit(tool: &str, it: &Value) -> Option<Unit> {
+    unit_of(tool, it["op"].as_str()?, it["index"].as_u64()? as usize)
+}
+
+/// 这一段是哪几项改出来的：自己那一项，加上 `shared` 里一起的（分不开，去勾要一起去）
+fn units(tool: &str, it: &Value) -> Vec<Unit> {
+    let mut out: Vec<Unit> = unit(tool, it).into_iter().collect();
+    for s in it["shared"].as_array().into_iter().flatten() {
+        if let Some(u) = unit(tool, s).filter(|u| !out.contains(u)) {
+            out.push(u);
+        }
+    }
+    out
+}
+
+/// 站主勾了的那几项 → 真写时交的参数。整张卡的：勾了就是原样；逐项的：没勾的项从它那个数组里拿掉（一项里有一段没勾，整项不做；
+/// 和它分不开的项连带拿掉）。跟着变的段（`follow`）不能单独去掉：它那一项还在就照旧会变。交回 `None`：什么都不做了
 pub fn narrow(card: &AskCard, input: &Value, checked: &[String]) -> Option<Value> {
     if checked.is_empty() {
         return None;
@@ -92,16 +119,34 @@ pub fn narrow(card: &AskCard, input: &Value, checked: &[String]) -> Option<Value
     if card.whole || checked.len() >= card.changes.len() {
         return Some(input.clone());
     }
-    let units: std::collections::BTreeSet<(String, usize)> = card.changes.iter().filter_map(|c| unit(&c.op)).collect();
-    let drop: std::collections::BTreeSet<(String, usize)> = card.changes.iter().filter(|c| !checked.contains(&c.id)).filter_map(|c| unit(&c.op)).collect();
-    // 每一项都有没勾的段：什么都不做
-    if units.iter().all(|u| drop.contains(u)) {
+    let tool = card.tool.as_str();
+    let all: std::collections::BTreeSet<Unit> = card.changes.iter().flat_map(|c| units(tool, &c.op)).collect();
+    let mut drop: std::collections::BTreeSet<Unit> =
+        card.changes.iter().filter(|c| !checked.contains(&c.id) && c.op["follow"].as_bool() != Some(true)).flat_map(|c| units(tool, &c.op)).collect();
+    // 连带：拿掉的项和别的项共有一段，那几项也拿掉，到不再增加为止
+    loop {
+        let n = drop.len();
+        for c in &card.changes {
+            let us = units(tool, &c.op);
+            if us.iter().any(|u| drop.contains(u)) {
+                drop.extend(us);
+            }
+        }
+        if drop.len() == n {
+            break;
+        }
+    }
+    if drop.is_empty() {
+        return Some(input.clone());
+    }
+    // 每一项都拿掉了：什么都不做
+    if all.iter().all(|u| drop.contains(u)) {
         return None;
     }
     let mut out = input.clone();
-    // 同一组里从后往前拿（位置照改之前写，拿掉不挪别的项的位置）
-    for (group, i) in drop.iter().rev() {
-        let list = out.get_mut(group.as_str()).and_then(Value::as_array_mut)?;
+    // 同一个数组里从后往前拿（位置照改之前写，拿掉不挪别的项的位置）
+    for (list, i) in drop.iter().rev() {
+        let list = out.get_mut(*list).and_then(Value::as_array_mut)?;
         if *i < list.len() {
             list.remove(*i);
         }
@@ -151,7 +196,7 @@ mod tests {
             json!({ "kind": "deleted", "para": 3, "old_para": 3, "label": "第 3 段", "before": "删掉的一段" }),
             json!({ "kind": "changed", "para": 5, "old_para": 5, "label": "第 5 段", "before": "标题", "after": "标题", "note": "样式 正文 → 标题 2" }),
         ];
-        for (it, (op, i)) in items.iter_mut().zip([("edits", 0), ("edits", 1), ("edits", 2)]) {
+        for (it, (op, i)) in items.iter_mut().zip([("edit", 0), ("edit", 1), ("edit", 2)]) {
             for (k, v) in u(op, i).as_object().unwrap() {
                 it[k] = v.clone();
             }
@@ -191,5 +236,53 @@ mod tests {
         let w = card("word_edit", "论文.docx", &data(false), "");
         assert_eq!(narrow(&w, &input, &["1".into()]).unwrap(), input);
         assert!(said_of(&c, &["1".into()]).contains("只勾了 1 项"));
+    }
+
+    fn table_card(items: Value) -> AskCard {
+        card("word_table", "表.docx", &json!({ "items": items }), "")
+    }
+
+    #[test]
+    fn ops_tools_drop_from_ops_and_shared_units_go_together() {
+        let input = json!({ "file": "表.docx", "ops": [{ "op": "insert_rows" }, { "op": "set_cells" }, { "op": "delete_rows" }] });
+        // 三项各一段：去勾第二段只拿掉 ops[1]
+        let c = table_card(json!([
+            { "kind": "added", "label": "a", "after": "甲", "op": "insert_rows", "index": 0 },
+            { "kind": "changed", "label": "b", "before": "乙", "after": "丙", "op": "set_cells", "index": 1 },
+            { "kind": "deleted", "label": "c", "before": "丁", "op": "delete_rows", "index": 2 },
+        ]));
+        assert!(!c.whole);
+        assert_eq!(narrow(&c, &input, &["1".into(), "3".into()]).unwrap()["ops"], json!([{ "op": "insert_rows" }, { "op": "delete_rows" }]));
+        // 第一段是前两项一起改出来的：去勾它，两项都拿掉；去勾第二项自己的那段，连带第一项
+        let s = table_card(json!([
+            { "kind": "changed", "label": "a", "before": "甲", "after": "乙", "op": "insert_rows", "index": 0, "shared": [{ "op": "insert_rows", "index": 0 }, { "op": "set_cells", "index": 1 }] },
+            { "kind": "changed", "label": "b", "before": "乙", "after": "丙", "op": "set_cells", "index": 1 },
+            { "kind": "deleted", "label": "c", "before": "丁", "op": "delete_rows", "index": 2 },
+        ]));
+        assert_eq!(narrow(&s, &input, &["2".into(), "3".into()]).unwrap()["ops"], json!([{ "op": "delete_rows" }]));
+        assert_eq!(narrow(&s, &input, &["1".into(), "3".into()]).unwrap()["ops"], json!([{ "op": "delete_rows" }]));
+        // 跟着变的段单独去勾不算；它那一项去掉了它也就没了
+        let f = table_card(json!([
+            { "kind": "added", "label": "a", "after": "甲", "op": "insert_rows", "index": 0 },
+            { "kind": "changed", "label": "b", "before": "表 1", "after": "表 2", "op": "insert_rows", "index": 0, "follow": true },
+            { "kind": "deleted", "label": "c", "before": "丁", "op": "delete_rows", "index": 2 },
+        ]));
+        assert_eq!(narrow(&f, &input, &["1".into(), "3".into()]).unwrap(), input);
+        assert_eq!(narrow(&f, &input, &["2".into(), "3".into()]).unwrap()["ops"], json!([{ "op": "set_cells" }, { "op": "delete_rows" }]));
+    }
+
+    #[test]
+    fn revise_lists_and_whole_tools() {
+        let input = json!({ "file": "稿.docx", "accept": [3, 4], "reject": [7] });
+        let c = card("word_revise", "稿.docx", &json!({ "items": [
+            { "kind": "changed", "label": "a", "before": "甲", "after": "乙", "op": "accept", "index": 0 },
+            { "kind": "changed", "label": "b", "before": "丙", "after": "丁", "op": "accept", "index": 1 },
+            { "kind": "changed", "label": "c", "before": "戊", "after": "己", "op": "reject", "index": 0 },
+        ] }), "");
+        assert!(!c.whole);
+        assert_eq!(narrow(&c, &input, &["2".into()]).unwrap(), json!({ "file": "稿.docx", "accept": [4], "reject": [] }));
+        // 全部接受、整次一项的工具：整张要或不要
+        assert!(card("word_revise", "稿.docx", &json!({ "items": [{ "kind": "changed", "label": "a", "op": "all", "index": 0 }] }), "").whole);
+        assert!(card("word_clean", "稿.docx", &json!({ "items": [{ "kind": "changed", "label": "a", "op": "clean", "index": 0 }] }), "").whole);
     }
 }
