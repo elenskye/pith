@@ -59,6 +59,8 @@ engine-web = { git = "https://github.com/elenskye/agent-engine", tag = "v1.1.1",
 engine-txt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.1.1" }
 # 表格（2.0.1）：engine-excel 的 `Book::text`，下载到的 XLSX / XLS / CSV 取正文（research/content.rs）
 engine-excel = { git = "https://github.com/elenskye/agent-engine", tag = "v1.1.1" }
+# Word（2.0.5）：调研报告、概念研究导出 Word 用 engine-word 的 `create`（report/word.rs）
+engine-word = { git = "https://github.com/elenskye/agent-engine", tag = "v1.1.1" }
 # 交给 engine-pdf 工具的 Mathpix 密钥用完清零（和引擎同一个版本）
 zeroize = "1.9"
 

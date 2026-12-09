@@ -1338,10 +1338,10 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 [[package]]
 name = "engine-core"
 version = "1.1.1"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.1.1#051a4fc3ad836530a0c3ef9c4af91aea6a2925dd"
 dependencies = [
  "chardetng",
  "encoding_rs",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
@@ -1354,11 +1354,11 @@ dependencies = [
 [[package]]
 name = "engine-excel"
 version = "1.1.1"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.1.1#051a4fc3ad836530a0c3ef9c4af91aea6a2925dd"
 dependencies = [
  "calamine",
  "encoding_rs",
  "engine-core",
+ "engine-pdf",
  "memchr",
  "quick-xml 0.42.0",
  "serde",
@@ -1369,7 +1369,6 @@ dependencies = [
 [[package]]
 name = "engine-pdf"
 version = "1.1.1"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.1.1#051a4fc3ad836530a0c3ef9c4af91aea6a2925dd"
 dependencies = [
  "engine-core",
  "log",
@@ -1393,7 +1392,6 @@ dependencies = [
 [[package]]
 name = "engine-txt"
 version = "1.1.1"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.1.1#051a4fc3ad836530a0c3ef9c4af91aea6a2925dd"
 dependencies = [
  "encoding_rs",
  "engine-core",
@@ -1406,7 +1404,6 @@ dependencies = [
 [[package]]
 name = "engine-web"
 version = "1.1.1"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.1.1#051a4fc3ad836530a0c3ef9c4af91aea6a2925dd"
 dependencies = [
  "chardetng",
  "dom_query",
@@ -1420,6 +1417,22 @@ dependencies = [
  "serde_json",
  "ureq",
  "url",
+]
+
+[[package]]
+name = "engine-word"
+version = "1.1.1"
+dependencies = [
+ "engine-core",
+ "engine-pdf",
+ "pulldown-cmark",
+ "quick-xml 0.42.0",
+ "regex",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -3492,7 +3505,7 @@ dependencies = [
  "console_log",
  "itertools",
  "js-sys",
- "libloading 0.8.9",
+ "libloading 0.7.4",
  "log",
  "maybe-owned",
  "once_cell",
@@ -3608,6 +3621,7 @@ dependencies = [
  "engine-pdf",
  "engine-txt",
  "engine-web",
+ "engine-word",
  "getrandom 0.3.4",
  "globset",
  "grep-regex",
@@ -5117,7 +5131,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

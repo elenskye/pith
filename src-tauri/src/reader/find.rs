@@ -49,7 +49,7 @@ pub fn find(doc: &Document, pages: &[u32], query: &str, max_hits: usize) -> Resu
     {
         old.cancel();
     }
-    let q = Query { text: query.trim().to_string(), max_hits: max_hits.clamp(1, 500), context: 40 };
+    let q = Query { text: query.trim().to_string(), max_hits: max_hits.clamp(1, 500), context: 40, regex: false };
     let out = if pages.is_empty() {
         Ok(Found { hits: Vec::new(), total: 0, truncated: false })
     } else {

@@ -468,7 +468,7 @@ pub fn passage_marks_with(doc: &engine_pdf::Document, attachment: i64, page: i64
     }
     let cancel = engine_pdf::Cancel::new();
     let look = |q: &str| -> Vec<engine_pdf::edit::Rect> {
-        let query = Query { text: q.to_string(), max_hits: 2, context: 0 };
+        let query = Query { text: q.to_string(), max_hits: 2, context: 0, regex: false };
         match find(doc, &[page as u32], &query, &Options::default(), &cancel, &|_, _| {}) {
             Ok(f) => f.hits.into_iter().filter(|h| h.how == Match::Phrase).take(1).flat_map(|h| h.location.rects).collect(),
             Err(_) => Vec::new(),

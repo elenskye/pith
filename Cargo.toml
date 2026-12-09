@@ -10,3 +10,13 @@ publish = false
 debug = false
 
 # 开发期间要改用到的引擎、还没推 tag 时，在这里加 `[patch."<引擎的 git 地址>"]` 指本机的仓库；装正式版前拿掉、钉推上去的 tag（CLAUDE.md 规则 10）
+
+# 2.0.5：调研报告导出 Word 用 engine-word 的 `create`（agent-engine 1.2.0，还没发版）。发版、推了 tag 以后删掉这一段，
+# src-tauri/Cargo.toml、crates/concept-engine 改钉 v1.2.0
+[patch."https://github.com/elenskye/agent-engine"]
+engine-core = { path = "../agent-engine/core" }
+engine-pdf = { path = "../agent-engine/engines/pdf" }
+engine-web = { path = "../agent-engine/engines/web" }
+engine-txt = { path = "../agent-engine/engines/txt" }
+engine-excel = { path = "../agent-engine/engines/excel" }
+engine-word = { path = "../agent-engine/engines/word" }
