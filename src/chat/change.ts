@@ -23,6 +23,33 @@ export function diffParts(before: string | null, after: string | null): DiffPart
   return [...as.map((x) => ({ text: x, kind: bs.includes(x) ? ("same" as const) : ("add" as const) })), ...bs.filter((x) => !as.includes(x)).map((x) => ({ text: x, kind: "del" as const }))];
 }
 
+/** 不变的头尾各留几个字 */
+const KEEP = 24;
+
+/**
+ * 一段文字前后对比（Word 开着的那份的改动卡）：头尾一样的原样（太长的只留挨着改动的几个字，前后加「…」），中间原来的删除线、改成的加粗。
+ * 段里本来就有「、」，不按样比。
+ */
+export function diffProse(before: string | null, after: string | null): DiffPart[] {
+  const b = [...(before ?? "")];
+  const a = [...(after ?? "")];
+  if (before === null || after === null || b.join("") === a.join("")) return diffParts(before, after);
+  let head = 0;
+  while (head < b.length && head < a.length && b[head] === a[head]) head++;
+  let tail = 0;
+  while (tail < b.length - head && tail < a.length - head && b[b.length - 1 - tail] === a[a.length - 1 - tail]) tail++;
+  const pre = b.slice(0, head).join("");
+  const post = b.slice(b.length - tail).join("");
+  const del = b.slice(head, b.length - tail).join("");
+  const add = a.slice(head, a.length - tail).join("");
+  const out: DiffPart[] = [];
+  if (pre) out.push({ text: head > KEEP ? `…${[...pre].slice(-KEEP).join("")}` : pre, kind: "same" });
+  if (del) out.push({ text: del, kind: "del" });
+  if (add) out.push({ text: add, kind: "add" });
+  if (post) out.push({ text: tail > KEEP ? `${[...post].slice(0, KEEP).join("")}…` : post, kind: "same" });
+  return out;
+}
+
 export const isChangeCard = (card: AskCard | null | undefined): boolean => card?.kind === "change";
 
 export function isChangeAnswer(a: AskAnswer | ChangeAnswer | null | undefined): a is ChangeAnswer {

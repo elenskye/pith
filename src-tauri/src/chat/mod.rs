@@ -15,6 +15,7 @@ pub mod guest;
 pub mod handbook;
 mod live;
 pub mod numbers;
+pub mod opened;
 pub mod perms;
 pub mod refs;
 pub mod run;

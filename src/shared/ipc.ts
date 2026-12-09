@@ -1356,7 +1356,8 @@ export type ChatAsk = string | { question: string; options: string[] };
  *  id：这张卡的号（旧的卡没有），回答时带回去，后端核对答的是不是这一张 */
 export type AskChoice = { label: string; description?: string; preview?: string };
 export type AskQuestion = { question: string; header: string; multiSelect: boolean; options: AskChoice[] };
-export type AskCard = { questions: AskQuestion[]; kind?: string; id?: string; tool?: string; title?: string; changes?: ChangeItem[]; spend?: ChangeSpend | null };
+/** whole：改库卡只能整张要或不要（Word 开着的那份对不回请求里哪一项时） */
+export type AskCard = { questions: AskQuestion[]; kind?: string; id?: string; tool?: string; title?: string; changes?: ChangeItem[]; spend?: ChangeSpend | null; whole?: boolean };
 export type AskPicked = { picked: string[]; other: string; note: string };
 export type AskAnswer = { skipped: boolean; items: AskPicked[] };
 /** 改库卡（kind = change，2.0.0 第 14 期）的一项：改的是谁、改哪、原来的（删除线）、改成的（加粗）；null 是没有（新加的、删掉的） */

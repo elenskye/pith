@@ -492,9 +492,39 @@ fn engine_step(n: &str, input: &Value, writer: bool) -> (&'static str, String) {
     let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
     let file = s("file");
     let pages = pdf_pages(input);
+    let preview = writer && input.get("check_only").and_then(Value::as_bool) == Some(true);
+    // Word 的「第几页」是字（"2-4"）
+    let word_pages = Some(s("pages")).filter(|p| !p.is_empty()).map(|p| format!(" 第 {p} 页")).unwrap_or_else(|| " ".into());
     match n {
-        _ if writer && input.get("check_only").and_then(Value::as_bool) == Some(true) => ("lib", format!("预览了对 {file} 的修改")),
+        "word_compare" => (if preview { "lib" } else { "write" }, format!("对比了 {} 和 {}", s("old"), s("new"))),
+        // `what: []` 只数页数，不出文件
+        "word_update" if input.get("what").and_then(Value::as_array).is_some_and(|a| a.is_empty()) => ("lib", format!("数了 {file} 的页数")),
+        "word_fill" if preview => ("lib", format!("预览了照 {file} 填的样子")),
+        _ if preview => ("lib", format!("预览了对 {file} 的修改")),
         "pdf_split" => ("write", format!("从 {file}{pages}拆出了新文件")),
+        "word_edit" if input.get("track").and_then(Value::as_bool) == Some(true) => ("write", format!("改了 {file}（修订）")),
+        "word_update" => ("write", format!("让 Word 更新了 {file} 的目录和域")),
+        "word_revise" => {
+            let some = |k: &str| input.get(k).and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+            let how = match (s("all").as_str(), some("accept"), some("reject")) {
+                ("accept", _, false) | ("", true, false) => "接受了",
+                ("reject", false, _) | ("", false, true) => "拒绝了",
+                _ => "处理了",
+            };
+            ("write", format!("{how} {file} 的修订"))
+        }
+        "word_comment" => ("write", format!("改了 {file} 的批注")),
+        "word_clean" => ("write", format!("清了 {file}")),
+        "word_table" => ("write", format!("改了 {file} 的表格")),
+        "word_image" => ("write", format!("改了 {file} 的图片")),
+        "word_math_edit" => ("write", format!("改了 {file} 的公式")),
+        "word_note" => {
+            // 引擎 1.2.0 把 `kind` 改名 `in`：两个都认
+            let end = ["in", "kind"].iter().any(|k| input["ops"].as_array().into_iter().flatten().any(|o| o[*k] == "endnote"));
+            ("write", format!("改了 {file} 的{}", if end { "脚注尾注" } else { "脚注" }))
+        }
+        "word_ref" => ("write", format!("改了 {file} 的题注和引用")),
+        "word_fill" => ("write", format!("照 {file} 填了新文件")),
         _ if writer && file.is_empty() => {
             let name = [s("name"), s(crate::engines::SAVE_AS)].into_iter().find(|v| !v.is_empty()).unwrap_or_else(|| "新文件".into());
             ("write", format!("建了 {}", short(&name, 40)))
@@ -504,6 +534,9 @@ fn engine_step(n: &str, input: &Value, writer: bool) -> (&'static str, String) {
         "pdf_render" => ("read", format!("看了 {file}{pages}的页图")),
         "excel_pages" => ("read", format!("看了 {file} 打印出来的样子")),
         "excel_calc" => ("read", format!("让 Excel 算了 {file} 的公式")),
+        "word_pages" => ("read", format!("看了 {file}{word_pages}的页图")),
+        "word_math" => ("read", format!("读了 {file} 的公式")),
+        "word_check" => ("lib", format!("检查了 {file}")),
         "pdf_find" | "txt_find" | "word_find" | "excel_find" => ("search", format!("在 {file} 里找「{}」", short(&s("query"), 20))),
         "pdf_mathpix" => ("read", format!("用 Mathpix 识别了 {file}{pages}")),
         "pdf_ocr" => ("read", format!("在本机识别了 {file}{pages}")),
@@ -573,5 +606,26 @@ mod tests {
         assert_eq!(step("excel_image", json!({ "file": "a.xlsx", "add": [{ "path": "logo.png", "at": "G2" }], "check_only": true }), true), ("lib", "预览了对 a.xlsx 的修改".into()));
         assert_eq!(step("excel_calc", json!({ "file": "a.xlsx" }), false), ("read", "让 Excel 算了 a.xlsx 的公式".into()));
         assert_eq!(step("excel_pages", json!({ "file": "a.xlsx", "sheet": "预算" }), false), ("read", "看了 a.xlsx 打印出来的样子".into()));
+        // 1.2.0 的 Word 工具
+        assert_eq!(step("word_compare", json!({ "old": "初稿.docx", "new": "二稿.docx" }), true), ("write", "对比了 初稿.docx 和 二稿.docx".into()));
+        assert_eq!(step("word_compare", json!({ "old": "a.docx", "new": "b.docx", "check_only": true }), true), ("lib", "对比了 a.docx 和 b.docx".into()));
+        assert_eq!(step("word_pages", json!({ "file": "论文.docx", "pages": "2-4" }), false), ("read", "看了 论文.docx 第 2-4 页的页图".into()));
+        assert_eq!(step("word_pages", json!({ "file": "论文.docx" }), false), ("read", "看了 论文.docx 的页图".into()));
+        assert_eq!(step("word_update", json!({ "file": "论文.docx", "what": [] }), true), ("lib", "数了 论文.docx 的页数".into()));
+        assert_eq!(step("word_update", json!({ "file": "论文.docx" }), true), ("write", "让 Word 更新了 论文.docx 的目录和域".into()));
+        assert_eq!(step("word_edit", json!({ "file": "a.docx", "edits": [], "track": true }), true), ("write", "改了 a.docx（修订）".into()));
+        assert_eq!(step("word_revise", json!({ "file": "a.docx", "all": "accept" }), true), ("write", "接受了 a.docx 的修订".into()));
+        assert_eq!(step("word_revise", json!({ "file": "a.docx", "reject": [3] }), true), ("write", "拒绝了 a.docx 的修订".into()));
+        assert_eq!(step("word_revise", json!({ "file": "a.docx", "accept": [1], "reject": [2] }), true), ("write", "处理了 a.docx 的修订".into()));
+        assert_eq!(step("word_note", json!({ "file": "a.docx", "ops": [{ "op": "add", "in": "endnote" }] }), true), ("write", "改了 a.docx 的脚注尾注".into()));
+        assert_eq!(step("word_note", json!({ "file": "a.docx", "ops": [{ "op": "add", "kind": "footnote" }] }), true), ("write", "改了 a.docx 的脚注".into()));
+        assert_eq!(step("word_fill", json!({ "file": "模板.docx", "values": {} }), true), ("write", "照 模板.docx 填了新文件".into()));
+        assert_eq!(step("word_fill", json!({ "file": "模板.docx", "check_only": true }), true), ("lib", "预览了照 模板.docx 填的样子".into()));
+        assert_eq!(step("word_math", json!({ "file": "a.docx" }), false), ("read", "读了 a.docx 的公式".into()));
+        assert_eq!(step("word_check", json!({ "file": "a.docx" }), false), ("lib", "检查了 a.docx".into()));
+        for (n, what) in [("word_comment", "批注"), ("word_table", "表格"), ("word_image", "图片"), ("word_math_edit", "公式"), ("word_ref", "题注和引用")] {
+            assert_eq!(step(n, json!({ "file": "a.docx", "ops": [] }), true), ("write", format!("改了 a.docx 的{what}")));
+        }
+        assert_eq!(step("word_clean", json!({ "file": "a.docx" }), true), ("write", "清了 a.docx".into()));
     }
 }

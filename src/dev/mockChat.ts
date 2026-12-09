@@ -509,6 +509,30 @@ function workReply(c: Chat, text: string): Turn | null {
   );
 }
 
+/** Word 开着的那份（2.0.5，规则 4；项目里说「润色」「Word」）：先出逐段的改动卡；第一次点确认假装 Word 还开着，卡换成「先关 Word」，
+ *  再点才写（回答下面「撤销这一回」）。全不勾 = 不要 */
+function wordReply(c: Chat, text: string): Turn | null {
+  if (!c.project || !/润色|word/i.test(text)) return null;
+  const file = "论文终稿.docx";
+  const changes: ChangeItem[] = [
+    { id: "1", target: "第 12 段", field: "改", before: "斯密认为，分工受到市场范围的限制，市场越小、分工越不能充分展开，这一点在第三章里有更细的讨论。", after: "斯密认为，分工受市场范围的限制：市场越小，分工越难充分展开（第三章细谈）。" },
+    { id: "2", target: "第 13 段", field: "删", before: "（这一段重复了上文，可以删去。）", after: null },
+    { id: "3", target: "表格 1 第 2 行第 1 格（第 20 段）", field: "改", before: "交换能力", after: "交换的能力" },
+  ];
+  const card = (title: string): AskCard => ({ kind: "change", tool: "word_edit", title, questions: [], changes });
+  const head = scripted([{ agent: "think", text: "想了想" }, { agent: "lib", text: `预览了对 ${file} 的修改` }, { agent: "ask", text: `问你：${file}` }], [], {});
+  const no = () => scripted([{ agent: "write", text: "写好了" }], [`${file} 在 Word 里开着，你没要这次的修改，文件没改。（模拟）`], {});
+  const done = (n: number) =>
+    scripted([{ agent: "write", text: `改了 ${file}` }, { agent: "write", text: "写好了" }], [`${file} 改好了：${n} 段。（模拟）`], { undo: { project: c.project!, files: [{ path: file, kind: "modify" }] } });
+  const gate = (title: string, then: (n: number) => Turn): Gate => ({ card: card(title), at: head.beats[head.beats.length - 1].at + 200, then: (a) => ((a.checked ?? []).length ? then((a.checked ?? []).length) : no()) });
+  // 第一次确认：Word 还开着，卡换成「先关 Word」
+  const closeFirst = (): Turn => {
+    const t = scripted([{ agent: "ask", text: `问你：${file}` }], [], {});
+    return { ...t, body: { ...t.body, ending: "asked" }, ask: { ...gate("先关 Word", done), at: t.beats[t.beats.length - 1].at + 200 } };
+  };
+  return { ...head, body: { ...head.body, ending: "asked" }, ask: gate(`${file} · ${changes.length} 段`, closeFirst) };
+}
+
 /** 高危命令的卡（项目里说「清掉 / 删掉……」）：只有给的两项，没有「其他」「跳过」，回车不放行 */
 function riskReply(): Turn {
   const head = scripted([{ agent: "think", text: "想了想" }, { agent: "ask", text: "问你：删除" }], [], {});
@@ -1310,7 +1334,7 @@ const say = (c: Chat, text: string, role: string, command: string | null = null,
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
   c.messages.push({ position: nextPos(c), author: "you", body: { text, role, command: command || null, ...(refs.length ? { refs } : {}) }, createdAt: now() });
   autoNext.delete(c.uid);
-  const { beats, body, after, ask }: Turn = researchReply(c, text, command) ?? bgReply(c, text) ?? refReply(refs) ?? aliasReply(c, text) ?? guestReply(text, role) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
+  const { beats, body, after, ask }: Turn = researchReply(c, text, command) ?? bgReply(c, text) ?? refReply(refs) ?? aliasReply(c, text) ?? guestReply(text, role) ?? wordReply(c, text) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
   sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask: stamp(ask) });
   c.running = true;
   c.updatedAt = now();

@@ -10,9 +10,10 @@
 //!   先不给，免得绕过月上限。`engine` 没装、太旧、读不出清单：对话里没有引擎工具（`Catalog::problem` 说为什么），
 //!   提示词里也不提它们（`has`）。清单里 Pith 读不懂的工具、和清单对不上的覆盖，只丢那一个。
 //! - **Pith 改的**（交给引擎的覆盖，`overrides`）：有 `file` 参数的说明后面写 Pith 里怎么写文件（`PDF-12`、`FILE-3`）；
-//!   `pdf_read` 默认不附页图、扫描页本机识别、页图上限 `MAX_IMAGES` 张；看不了图的模型没有 `pdf_render`、`excel_pages`，`pdf_read` 只给字。
+//!   `pdf_read` 默认不附页图、扫描页本机识别、页图上限 `MAX_IMAGES` 张；看不了图的模型没有只出页图的（[`PAGE_IMAGES`]），`pdf_read` 只给字。
+//!   `word_edit`、`word_comment`、`word_compare` 写进文件的作者默认是 Pith（`pdf::app_name`；`word_revise` 的作者是筛选，不碰）。
 //! - **文件**：模型写编号，Pith 换成真路径再交给引擎，只把这几个路径放进 `read`；结果里的路径换回编号。
-//!   `excel_image` 的 `add`、`replace` 里每一项的 `path`（要放进表里的图片）同样换。
+//!   哪些参数是文件只在 [`file_slots`] 一处：`file`、`files`，各工具另外的（模板、对比的两份、要放进去的图片）。
 //! - **钱**：Mathpix 先免费报价（`pdf_mathpix_quote`）查 Pith 的月上限；引擎说要先问站主的，弹一张「允许 / 不要」的 ASK 卡
 //!   （2.0.0 第 5 期），「不要」一个请求都不发；子代理、问不了的地方照旧不调。
 //!   账记在引擎的共用账本，Pith 的用量从那里读（`agent::usage::Ledger`）。开发版、测试不记账。
@@ -60,6 +61,8 @@ pub struct Said {
     pub source: Option<PathBuf>,
     /// 模型写的另存路径（`save_as`）
     pub save_as: Option<String>,
+    /// 引擎交回的结构化数据（Word 写工具的逐段对照 `items` 在这里）
+    pub data: Value,
 }
 
 /// 出新文件的工具交回的一份
@@ -73,8 +76,8 @@ pub struct Output {
 /// 出新文件的工具，Pith 在参数里多加的一项（交给引擎之前拿掉）
 pub const SAVE_AS: &str = "save_as";
 /// 只出页图的工具：看不了图的模型不给
-const PAGE_IMAGES: [&str; 2] = ["pdf_render", "excel_pages"];
-const WRITE_NOTE: &str = "交回的文件 Pith 直接写进项目：默认换掉原文件（file 写项目里的相对路径），save_as 写项目里的另一个相对路径就另存；原文件不在项目里（文献库、知识库的）的存进主文件夹。改了能撤销这一回。";
+const PAGE_IMAGES: [&str; 3] = ["pdf_render", "excel_pages", "word_pages"];
+const WRITE_NOTE: &str = "交回的文件 Pith 直接写进项目：默认换掉原文件（file 写项目里的相对路径），save_as 写项目里的另一个相对路径就另存；原文件不在项目里（文献库、知识库的）的存进主文件夹。改了能撤销这一回。Word 里正开着的那份，Pith 先把逐段改动给站主看，他点头才写。";
 
 /// 给模型的一个引擎工具
 #[derive(Clone, Debug)]
@@ -157,6 +160,10 @@ impl Catalog {
                     change.defaults = Some(obj(json!({ "format": "jpeg", "max_side": MAX_SIDE })));
                     change.limits = Some(obj(json!({ "max_side": { "maximum": MAX_SIDE } })));
                 }
+                // 写进文件的作者（修订、批注、对比出的修订）：Pith
+                "word_edit" | "word_comment" | "word_compare" if s.params.pointer("/properties/author").is_some() => {
+                    change.defaults = Some(obj(json!({ "author": crate::pdf::app_name() })));
+                }
                 _ => {}
             }
             if change != Override::default() {
@@ -209,7 +216,7 @@ impl Catalog {
         (t.spec.description.clone(), params)
     }
 
-    /// 这个模型有没有这个工具（看不了图的没有只出页图的 `pdf_render`、`excel_pages`）
+    /// 这个模型有没有这个工具（看不了图的没有只出页图的 [`PAGE_IMAGES`]）
     pub fn offered(t: &Tool, vision: bool) -> bool {
         vision || !PAGE_IMAGES.contains(&t.spec.name.as_str())
     }
@@ -335,37 +342,11 @@ impl Caller<'_> {
         }
         // 编号换成真路径，只放行这几个
         let mut files: Vec<(String, PathBuf)> = Vec::new();
-        if let Some(o) = input.as_object_mut() {
-            // 文件参数：file、files；pdf_edit 的附加 PDF（sources）、word_create 的模板（template）
-            let keys: &[&str] = match name {
-                "pdf_edit" => &["file", "files", "sources"],
-                "word_create" => &["template"],
-                _ => &["file", "files"],
-            };
-            for key in keys {
-                let Some(v) = o.get_mut(*key) else { continue };
-                let ids: Vec<&mut Value> = match v {
-                    Value::Array(a) => a.iter_mut().collect(),
-                    one => vec![one],
-                };
-                for id in ids {
-                    let Some(s) = id.as_str().map(str::trim).map(str::to_string) else { continue };
-                    let path = (self.resolve)(&s)?;
-                    *id = json!(path.to_string_lossy());
-                    files.push((s, path));
-                }
-            }
-        }
-        // excel_image：add、replace 每一项的 path 是要放进表里的图片，也是文件
-        if name == "excel_image" {
-            for group in ["add", "replace"] {
-                for item in input.get_mut(group).and_then(Value::as_array_mut).into_iter().flatten() {
-                    let Some(s) = item.get("path").and_then(Value::as_str).map(str::trim).map(str::to_string) else { continue };
-                    let path = (self.resolve)(&s)?;
-                    item["path"] = json!(path.to_string_lossy());
-                    files.push((s, path));
-                }
-            }
+        for id in file_slots(name, &mut input) {
+            let Some(s) = id.as_str().map(str::trim).map(str::to_string) else { continue };
+            let path = (self.resolve)(&s)?;
+            *id = json!(path.to_string_lossy());
+            files.push((s, path));
         }
         let mut context = Context {
             app: Some(crate::pdf::app_name().into()),
@@ -478,7 +459,70 @@ impl Caller<'_> {
             outputs,
             source,
             save_as,
+            data: done.data,
         })
+    }
+}
+
+/// 参数里哪几处是文件（模型写编号或项目里的路径，Pith 换成真路径、放进允许读的）：`file`、`files`；`pdf_edit` 的附加 PDF
+/// （`sources`）、`word_create` 的模板（`template`）和 `doc` 里图片的 `src`、`word_compare` 的两份（`old`、`new`）、
+/// `word_image` 每项的 `src`、`excel_image` 的 `add`、`replace` 每项的 `path`。先列 `file` 这类（第一个当这次的「文件」）
+fn file_slots<'v>(name: &str, input: &'v mut Value) -> Vec<&'v mut Value> {
+    let keys: &[&str] = match name {
+        "pdf_edit" => &["file", "files", "sources"],
+        "word_create" => &["template"],
+        "word_compare" => &["old", "new"],
+        _ => &["file", "files"],
+    };
+    let (mut keyed, mut extra) = (Vec::new(), Vec::new());
+    let Some(o) = input.as_object_mut() else { return keyed };
+    for (k, v) in o.iter_mut() {
+        let k = k.as_str();
+        if keys.contains(&k) {
+            match v {
+                Value::Array(a) => keyed.extend(a.iter_mut()),
+                one => keyed.push(one),
+            }
+            continue;
+        }
+        let field = match (name, k) {
+            ("excel_image", "add" | "replace") => "path",
+            ("word_image", "ops") => "src",
+            ("word_create", "doc") => {
+                pictures(v, &mut extra);
+                continue;
+            }
+            _ => continue,
+        };
+        for item in v.as_array_mut().into_iter().flatten() {
+            if let Some(p) = item.get_mut(field) {
+                extra.push(p);
+            }
+        }
+    }
+    keyed.extend(extra);
+    keyed
+}
+
+/// 中性文档里每张图（块和行内的 `{"type": "picture", "src": …}`，表格、列表、链接里的也算）的 `src`
+fn pictures<'v>(v: &'v mut Value, out: &mut Vec<&'v mut Value>) {
+    match v {
+        Value::Object(o) => {
+            let picture = o.get("type").and_then(Value::as_str) == Some("picture");
+            for (k, x) in o.iter_mut() {
+                if picture && k == "src" {
+                    out.push(x);
+                } else {
+                    pictures(x, out);
+                }
+            }
+        }
+        Value::Array(a) => {
+            for x in a.iter_mut() {
+                pictures(x, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -642,6 +686,41 @@ mod tests {
                 .pointer("/properties/save_as")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn every_path_argument_is_a_file() {
+        let slots = |name: &str, mut v: Value| file_slots(name, &mut v).into_iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>();
+        assert_eq!(slots("word_compare", json!({ "old": "旧.docx", "new": "新.docx", "author": "x" })), ["新.docx", "旧.docx"]);
+        assert_eq!(slots("word_image", json!({ "file": "a.docx", "ops": [{ "op": "insert", "src": "图/1.png", "para": 3 }, { "op": "delete", "image": 2 }] })), ["a.docx", "图/1.png"]);
+        assert_eq!(slots("excel_image", json!({ "file": "a.xlsx", "add": [{ "path": "logo.png" }], "replace": [{ "path": "b.png" }] })), ["a.xlsx", "logo.png", "b.png"]);
+        assert_eq!(slots("word_fill", json!({ "file": "模板.docx", "values": { "src": "不是文件" } })), ["模板.docx"]);
+        let doc = json!({ "template": "t.docx", "doc": { "blocks": [{ "type": "picture", "src": "a.png", "width_pt": 1, "height_pt": 1 }, { "type": "paragraph", "inlines": [{ "type": "picture", "src": "b.png" }, { "type": "text", "src": "不是图" }] }] } });
+        assert_eq!(slots("word_create", doc), ["t.docx", "a.png", "b.png"]);
+    }
+
+    #[test]
+    fn word_writers_sign_as_pith_and_page_images_need_vision() {
+        let m = Manifest {
+            version: "9.9.9".into(),
+            features: Map::new(),
+            tools: ["word_edit", "word_comment", "word_compare", "word_revise", "word_pages"]
+                .iter()
+                .map(|n| {
+                    let mut s = spec(n, "word", json!({ "kind": "free" }), if *n == "word_pages" { "none" } else { "new_bytes" });
+                    s.spec.params = json!({ "type": "object", "properties": { "file": { "type": "string" }, "author": { "type": "string" } } });
+                    s
+                })
+                .collect(),
+            skipped: Vec::new(),
+        };
+        let c = Catalog::from_manifest(None, &m, true).unwrap();
+        for n in ["word_edit", "word_comment", "word_compare"] {
+            assert_eq!(c.overrides[n].defaults.as_ref().unwrap()["author"], crate::pdf::app_name(), "{n}");
+        }
+        assert!(c.overrides.get("word_revise").is_none_or(|o| o.defaults.is_none()));
+        let pages = c.get("word_pages").unwrap();
+        assert!(Catalog::offered(pages, true) && !Catalog::offered(pages, false));
     }
 
     #[test]

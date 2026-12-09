@@ -1,6 +1,6 @@
 {
   "name": "word",
-  "description": "Tools of the installed engine command (word): read, outline, find, check, read formulas; in project chats also create, polish, restyle and format documents (new files written into the project).",
+  "description": "Tools of the installed engine command (word): read, outline, find, check, read formulas, page images through the local Word; in project chats also create, polish, restyle and format documents, write formulas, comments, accept or reject revisions, compare two drafts into revisions, clean before submitting, edit tables, images, footnotes, captions, bookmarks, cross-references and links, fill templates, update tables of contents and fields through the local Word (new files written into the project; a document open in Word is shown before it is written).",
   "version": "2.0.0",
   "pith": { "title": "Word", "icon": "word", "required": false, "engine": "word" }
 }

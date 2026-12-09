@@ -360,6 +360,43 @@ impl ChatEnv<'_> {
         crate::project::act::call(&act, name, input, vision)
     }
 
+    /// Word 正开着 `open` 这份时的 Word 写工具（`super::opened`）：先预览出改动卡，站主勾了、Word 里关了这份才真写。
+    /// 问不了站主的（后台的活）不写；卡出来以后这份被存过的，重新预览、重新出卡
+    fn engine_shown(&self, caller: &crate::engines::Caller, f: &crate::project::read::Files, name: &str, input: &Value, vision: bool, open: &std::path::Path) -> Result<crate::engines::Said, String> {
+        use super::opened;
+        let stop = || self.cancel.load(Ordering::SeqCst);
+        let confirm = |card: &AskCard| self.confirm(card);
+        let label = open.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let no = || format!("{label} 在 Word 里开着，站主没要这次的修改，文件没改。别换个法子再改，要改先问清楚他要什么。");
+        let Some(g) = &self.gate else { return Err(format!("{label} 在 Word 里开着，改之前要给站主看，这里问不了站主，没改。")) };
+        let mut look = input.clone();
+        look["check_only"] = json!(true);
+        loop {
+            let was = std::fs::read(open).ok();
+            let seen = caller.call(name, &look, vision, &stop, &confirm)?;
+            let mut card = opened::card(name, &label, &seen.data, &seen.text);
+            loop {
+                let a = g.decide(&card, self.cancel).ok_or_else(no)?;
+                let checked: Vec<String> = if a.skipped { Vec::new() } else { card.changes.iter().filter(|c| a.checked.contains(&c.id)).map(|c| c.id.clone()).collect() };
+                let real = opened::narrow(&card, input, &checked).ok_or_else(no)?;
+                // Word 里还开着：先不写，等站主关了再点
+                if opened::open_in_word(open) {
+                    card.title = opened::CLOSE_FIRST.into();
+                    continue;
+                }
+                // 卡出来以后这份被存过：照现在的样子重新预览
+                if std::fs::read(open).ok() != was {
+                    break;
+                }
+                let mut said = caller.call(name, &real, vision, &stop, &confirm)?;
+                let placed = crate::project::write::place(f, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|| self.before_change())?;
+                said.text = format!("{}\n{}\n\n{placed}", opened::said_of(&card, &checked), said.text.trim_end());
+                said.outputs.clear();
+                return Ok(said);
+            }
+        }
+    }
+
     /// 改文件之前拍「之前」的快照
     fn before_change(&self) {
         if let Some(u) = &self.undo {
@@ -571,6 +608,16 @@ impl Env for ChatEnv<'_> {
         }
         if writes {
             self.hold()?;
+        }
+        // Word 正开着的那份（规则 4）：先给站主看改动卡，点头才写（`super::opened`）
+        let word = caller.catalog.get(name).is_some_and(|t| t.engine == "word");
+        let preview = input.get("check_only").and_then(Value::as_bool) == Some(true);
+        if let Some(f) = self.files.as_deref().filter(|_| writes && word && !preview) {
+            let source = input.get("file").and_then(Value::as_str).and_then(|id| (caller.resolve)(id.trim()).ok());
+            let save_as = input.get(crate::engines::SAVE_AS).and_then(Value::as_str);
+            if let Some(open) = super::opened::target(f, source.as_deref(), save_as).filter(|p| super::opened::open_in_word(p)) {
+                return self.engine_shown(caller, f, name, input, vision, &open);
+            }
         }
         let mut said = caller.call(name, input, vision, &stop, &confirm)?;
         if let Some(f) = self.files.as_deref().filter(|_| writes) {

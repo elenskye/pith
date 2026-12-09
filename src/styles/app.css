@@ -1194,6 +1194,8 @@ ol.pith-list { list-style: decimal; }
 .chg-diff { min-width: 0; font-size: var(--text-ui); line-height: 1.5; overflow-wrap: anywhere; color: var(--color-text-3); }
 .chg-diff del { text-decoration-thickness: 1px; color: var(--color-text-4); }
 .chg-diff b { font-weight: 700; color: var(--color-text); }
+/* Word 开着的那份的改动卡：一段一行，对比占整行、照原文的字 */
+.is-doc .chg-diff { grid-column: 2 / -1; font-family: var(--font-serif); }
 .chg-sep { color: var(--color-text-4); }
 .chg-acts { display: flex; justify-content: flex-end; margin-top: 12px; }
 .chg-acts > .pith-button { min-width: 76px; justify-content: center; transition: background .2s, color .2s, box-shadow .2s; }

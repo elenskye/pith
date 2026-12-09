@@ -43,4 +43,5 @@
 | PDF | 一份真申请表填、签、存；「整理页面…」›「插入 PDF…」 |
 | 概念研究 | 抽查 10 张卡；两本《国富论》看中英对照、「问这本书」 |
 | Word | 设置 › Word 与引文点「更新」后，Word 里 Add/Edit Citation 插入卡片原文；`local/real-thesis/out/agent-w5/终稿/brief/毕业论文_终稿（Pith 排版）.docx` 的原创性声明和授权书要不要同一页 |
+| Word 开着改 | 重装 agent-engine 1.2.0 的 `engine` 以后：项目里一份论文在 Word 里开着，让它润色两段，先出逐段的改动卡；勾掉一段点「确认」，Word 还开着时卡变「先关 Word」，关了再点才写，回答下面「撤销这一回」能撤；没开着的直接改。改动卡的样子在 `?mock` 的项目对话里说「润色」也看得到 |
 | Atelier | bench `http://127.0.0.1:4321/#/ds/pith` 里待批的：七个控件、两层选框、封面和 TopBar、插件页的四个组件（Tile、Effect、GlyphPick、Flow） |

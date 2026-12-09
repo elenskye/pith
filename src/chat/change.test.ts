@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { AskCard } from "@/shared/ipc";
-import { changeSaid, diffParts, isChangeAnswer, toggleAll } from "./change.ts";
+import { changeSaid, diffParts, diffProse, isChangeAnswer, toggleAll } from "./change.ts";
 
 test("lists joined by 、 diff item by item: kept plain, added bold, removed struck", () => {
   assert.deepEqual(diffParts("政治心理、测量", "政治心理、测量、就业"), [
@@ -47,4 +47,25 @@ test("the top box checks all, or clears all when all are checked", () => {
   assert.deepEqual(toggleAll(["a", "b"], ["a", "b"]), []);
   assert.deepEqual(toggleAll(["a", "b"], ["a"]), ["a", "b"]);
   assert.deepEqual(toggleAll(["a", "b"], []), ["a", "b"]);
+});
+
+test("a paragraph marks only the changed stretch and keeps its 、 as text", () => {
+  assert.deepEqual(diffProse("市场的大小、分工的程度。", "市场的大小、分工的深度。"), [
+    { text: "市场的大小、分工的", kind: "same" },
+    { text: "程", kind: "del" },
+    { text: "深", kind: "add" },
+    { text: "度。", kind: "same" },
+  ]);
+});
+
+test("long unchanged ends keep only the few characters next to the change", () => {
+  const head = "甲".repeat(40);
+  const parts = diffProse(`${head}旧`, `${head}新`);
+  assert.deepEqual(parts[0], { text: `…${"甲".repeat(24)}`, kind: "same" });
+  assert.deepEqual(parts.slice(1), [{ text: "旧", kind: "del" }, { text: "新", kind: "add" }]);
+});
+
+test("added and deleted paragraphs show whole", () => {
+  assert.deepEqual(diffProse(null, "新加的一段"), [{ text: "新加的一段", kind: "add" }]);
+  assert.deepEqual(diffProse("删掉的一段", null), [{ text: "删掉的一段", kind: "del" }]);
 });

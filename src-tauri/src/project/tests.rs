@@ -1352,6 +1352,77 @@ fn engine_word_writes_land_in_the_project_and_can_be_undone() {
     assert!(!proj.join("报告.docx").exists());
 }
 
+/// Word 正开着的那份（规则 4，2.0.5）：挂进来的文件夹里的 .docx，有锁文件就算开着；预览出的逐段对照做成改动卡，
+/// 只交勾了的项再真写；写进原处、能撤销（挂进来的文件夹也拍快照）。要装好的、有 1.2.0 Word 工具的 engine（`ENGINE_BIN` 可指别处编的）
+#[test]
+fn a_document_open_in_word_is_shown_before_it_is_written() {
+    use crate::chat::opened;
+    if !super::undo::git_for_tests() {
+        return;
+    }
+    let Some(catalog) = crate::engines::installed_for_tests(false) else {
+        return;
+    };
+    if catalog.get("word_comment").is_none() {
+        eprintln!("跳过：装着的 engine 没有 1.2.0 的 Word 工具");
+        return;
+    }
+    let dir = crate::db::tests::temp_dir("proj-word-open");
+    let root = dir.canonicalize().unwrap();
+    let data = root.join("data-dir");
+    let (proj, other) = (root.join("proj"), root.join("挂的"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let files = std::sync::Arc::new(Files::new(vec![(proj.clone(), true), (other.clone(), true)]));
+    let scope_files = files.clone();
+    let caller = crate::engines::Caller {
+        catalog: std::sync::Arc::new(catalog),
+        resolve: Box::new(move |id: &str| scope_files.resolve(id)),
+        mathpix: Box::new(|| None),
+        meter: None,
+        images: data.join("chat-images"),
+        ledger: Some("off".into()),
+    };
+    let never = |_: &crate::harness::AskCard| false;
+    let doc = other.join("论文终稿.docx");
+    let made = caller.call("word_create", &serde_json::json!({ "markdown": "# 题目\n\n第一段。\n\n第二段。", "name": "论文终稿.docx" }), false, &|| false, &never).unwrap();
+    super::write::place(&files, &made.outputs, None, Some(&doc.to_string_lossy()), &|| {}).unwrap();
+    let id = doc.to_string_lossy().into_owned();
+    // 没开着：不算
+    let source = (caller.resolve)(&id).unwrap();
+    let target = opened::target(&files, Some(&source), None).unwrap();
+    assert_eq!(target, doc);
+    assert!(!opened::open_in_word(&target));
+    std::fs::write(other.join("~$文终稿.docx"), b"lock").unwrap();
+    assert!(opened::open_in_word(&target));
+    let input = serde_json::json!({ "file": id, "edits": [{ "para": 2, "starts_with": "第一段", "text": "改过的第一段。" }, { "para": 3, "starts_with": "第二段", "text": "改过的第二段。" }] });
+    let mut look = input.clone();
+    look["check_only"] = serde_json::json!(true);
+    let before = std::fs::read(&doc).unwrap();
+    let seen = caller.call("word_edit", &look, false, &|| false, &never).unwrap();
+    assert!(seen.outputs.is_empty() && std::fs::read(&doc).unwrap() == before, "只预览不出文件");
+    let card = opened::card("word_edit", "论文终稿.docx", &seen.data, &seen.text);
+    assert_eq!(card.title, "论文终稿.docx · 2 段", "{:?}", seen.data);
+    assert_eq!(card.changes[0].before.as_deref(), Some("第一段。"));
+    assert_eq!(card.changes[0].after.as_deref(), Some("改过的第一段。"));
+    // 只勾第一段（逐项的卡）；对不回请求项的旧引擎整张做
+    let real = opened::narrow(&card, &input, &["1".into()]).unwrap();
+    let rec = super::undo::Recorder::new(&data, "pwo", vec![proj.clone(), other.clone()]);
+    let said = caller.call("word_edit", &real, false, &|| false, &never).unwrap();
+    let text = super::write::place(&files, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|| rec.ensure()).unwrap();
+    assert!(text.contains("换掉了原文件") && !text.contains("撤销不回来"), "{text}");
+    let read = caller.call("word_read", &serde_json::json!({ "file": id }), false, &|| false, &never).unwrap().text;
+    assert!(read.contains("改过的第一段"), "{read}");
+    assert_eq!(read.contains("改过的第二段"), card.whole, "{read}");
+    // 挂进来的文件夹里的也能撤
+    let r = rec.finish().unwrap();
+    assert_eq!(super::undo::undo(&data, &r, false).unwrap(), super::undo::Undone::Done(1));
+    assert_eq!(std::fs::read(&doc).unwrap(), before, "撤销回到改之前");
+    // 对比的两份也是文件：项目里的路径换成真路径、放行
+    let cmp = caller.call("word_compare", &serde_json::json!({ "old": id, "new": id, "check_only": true }), false, &|| false, &never);
+    assert!(cmp.is_ok(), "{cmp:?}");
+}
+
 /// 引擎改 Excel（agent-engine 1.1.0 的写表工具，2.0.1）：建的落在主文件夹，改一格换掉原文件，只预览的不出文件、不拍快照，
 /// 撤销回到改之前（要装好的 engine）
 #[test]
