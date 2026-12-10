@@ -441,9 +441,9 @@ mod tests {
             .map(|(id, items)| {
                 let x = fixture::zotero_citation(id, items, "[1]");
                 // 取出域代码（instrText 拼起来）
-                let xml = format!("<r xmlns:w=\"{}\">{x}</r>", docx_engine::NS_W);
+                let xml = format!("<r xmlns:w=\"{}\">{x}</r>", engine_word::NS_W);
                 let doc = roxmltree::Document::parse(&xml).unwrap();
-                doc.descendants().filter(|n| n.has_tag_name((docx_engine::NS_W, "instrText"))).filter_map(|n| n.text()).collect()
+                doc.descendants().filter(|n| n.has_tag_name((engine_word::NS_W, "instrText"))).filter_map(|n| n.text()).collect()
             })
             .chain(["ADDIN ZOTERO_ITEM CSL_CITATION {broken".to_string()])
             .collect();

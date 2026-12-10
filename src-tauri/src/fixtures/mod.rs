@@ -5,7 +5,7 @@
 #[cfg(test)]
 pub mod server;
 
-use docx_engine::package::Package;
+use engine_word::package::Package;
 use research_engine::fixture::{self, MISSING, SCANNED};
 
 /// 假服务器 / 模拟下载给出的一份回复

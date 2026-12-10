@@ -1,5 +1,5 @@
 //! 本机文件种进知识库：txt、Markdown、RTF、字幕交 engine-txt，存下的网页（.html）交 engine-web
-//! 取正文，Word 用 Pith 的 docx-engine 读段落（.doc 先用系统的 `textutil` 转成 .docx；engine-word 接进来时整块换）。
+//! 取正文，Word 用 engine-word 的 `outline` 读段落（.doc 先用系统的 `textutil` 转成 .docx）。
 //!
 //! - 文件按 SHA-256 存一份进 `数据目录/kb/files/`（只读，`Snapshots`），原文件不动；`kb_files` 记原路径、格式、元数据。
 //! - 一份文件一份材料（`source_kind = file`、`source_ref = kb_files.id`）。再种同一条路径、文件改过了：同一份材料更新，块按引擎的
@@ -505,10 +505,10 @@ fn html(bytes: &[u8], name: &str) -> Result<(String, Value, Vec<Block>), String>
     Ok((title, meta, blocks))
 }
 
-/// Word：docx-engine 的段落 → engine-txt 的单元（标题是大纲级别有的段落，位置是标题路径 + 这一节第几段），再用引擎切块
+/// Word：engine-word `outline` 的段落 → engine-txt 的单元（标题是大纲级别有的段落，位置是标题路径 + 这一节第几段），再用引擎切块
 fn docx(bytes: &[u8], name: &str) -> Result<(String, Value, Vec<Block>), String> {
-    let pkg = docx_engine::package::Package::read(bytes).map_err(|e| format!("「{name}」这份 Word 读不了：{e}"))?;
-    let outline = docx_engine::outline::read(&pkg).map_err(|e| format!("「{name}」这份 Word 读不了：{e}"))?;
+    let pkg = engine_word::package::Package::read(bytes).map_err(|e| format!("「{name}」这份 Word 读不了：{e}"))?;
+    let outline = engine_word::outline::read(&pkg).map_err(|e| format!("「{name}」这份 Word 读不了：{e}"))?;
     let mut path: Vec<(u8, String)> = Vec::new();
     let mut n = 0u32;
     let mut units = Vec::new();

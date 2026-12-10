@@ -10,9 +10,9 @@
 
 use std::collections::BTreeMap;
 
-use docx_engine::outline::{Outline, Para, snippet};
-use docx_engine::plan::{Anchor, Layout, ParagraphRule, Plan};
-use docx_engine::spec::Structure;
+use engine_word::outline::{Outline, Para, snippet};
+use engine_word::plan::{Anchor, Layout, ParagraphRule, Plan};
+use engine_word::spec::Structure;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -568,6 +568,8 @@ impl Draft {
             back_start: self.layout.back_start.clone(),
             duplex: self.layout.duplex,
             skip_tables: self.skip_tables.iter().filter(|t| t.enabled).map(|t| t.table).collect(),
+            // 引擎后来补的目录位置、公式编号、合计行这期不开（排版 Agent 只迁移）
+            ..Default::default()
         };
         plan.compile().map_err(|e| e.to_string())?;
         Ok(plan)
@@ -576,8 +578,8 @@ impl Draft {
 
 /// 计划会改到哪些段落（确定性的预览；测试与验收用，界面的在 `mod.rs` 的 `run_view`）
 #[cfg(test)]
-pub fn preview(o: &Outline, draft: &Draft) -> Result<Vec<docx_engine::outline::Hit>, String> {
-    Ok(docx_engine::outline::preview(o, &draft.to_plan("预览")?))
+pub fn preview(o: &Outline, draft: &Draft) -> Result<Vec<engine_word::outline::Hit>, String> {
+    Ok(engine_word::outline::preview(o, &draft.to_plan("预览")?))
 }
 
 // ---------- 模拟模型的回答 ----------
@@ -626,8 +628,8 @@ pub fn mock_reply(o: &Outline) -> String {
 pub(crate) mod tests {
     use super::*;
     use crate::agent::extract;
-    use docx_engine::package::Package;
-    use docx_engine::{fixture, outline};
+    use engine_word::package::Package;
+    use engine_word::{outline, samples as fixture};
 
     pub fn real_like() -> Package {
         Package::read(&fixture::build_real_like().write().unwrap()).unwrap()

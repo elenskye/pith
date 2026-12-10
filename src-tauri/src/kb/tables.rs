@@ -201,7 +201,7 @@ fn clean(s: &str) -> String {
 
 #[cfg(test)]
 pub mod tests {
-    use docx_engine::package::Package;
+    use engine_word::package::Package;
 
     /// 一张表：名字、行（空字符串是空格子；能当数的写成数）、合并的范围、隐藏的行号
     pub type Sheet<'a> = (&'a str, &'a [&'a [&'a str]], &'a [&'a str], &'a [u32]);

@@ -10,10 +10,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
-use docx_engine::checks;
-use docx_engine::outline;
-use docx_engine::package::Package;
-use docx_engine::spec::{HeadingStyle, Spec, TextStyle};
+use engine_word::checks;
+use engine_word::outline;
+use engine_word::package::Package;
+use engine_word::spec::{HeadingStyle, Spec, TextStyle, TocStyle};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -541,8 +541,9 @@ pub fn parse(reply: &str, docs: &[SourceDoc]) -> Result<Extracted, String> {
         let check = match r.check.kind.as_str() {
             "none" | "" => None,
             k if handling == Handling::Check => match serde_json::from_value::<checks::Kind>(Value::String(k.to_string())) {
+                // 全文字数是引擎后来补的，排版 Agent 这期不开（只迁移）
+                Ok(checks::Kind::WordCount) | Err(_) => None,
                 Ok(kind) => Some(CheckSpec { kind, min: number(&r.check.min), max: number(&r.check.max) }),
-                Err(_) => None,
             },
             _ => None,
         };
@@ -762,6 +763,16 @@ fn text_style<'a>(spec: &'a mut Spec, target: &str) -> &'a mut TextStyle {
     fn opt(o: &mut Option<TextStyle>) -> &mut TextStyle {
         o.get_or_insert_with(TextStyle::default)
     }
+    /// 目录：Pith 只写 toc 1–3 一个样子（`Same`），不分级
+    fn toc(o: &mut Option<TocStyle>) -> &mut TextStyle {
+        if !matches!(o, Some(TocStyle::Same(_))) {
+            *o = Some(TocStyle::Same(TextStyle::default()));
+        }
+        match o {
+            Some(TocStyle::Same(s)) => s,
+            _ => unreachable!("刚写成 Same"),
+        }
+    }
     match target {
         "body" => &mut spec.body,
         "caption" => opt(&mut spec.caption),
@@ -770,7 +781,7 @@ fn text_style<'a>(spec: &'a mut Spec, target: &str) -> &'a mut TextStyle {
         "footnote" => opt(&mut spec.footnote),
         "bibliography" => opt(&mut spec.bibliography),
         "header_footer" => opt(&mut spec.header_footer),
-        "toc" => opt(&mut spec.toc),
+        "toc" => toc(&mut spec.toc),
         heading => {
             let level = heading.trim_start_matches("heading").parse::<u8>().unwrap_or(1);
             if !spec.headings.iter().any(|h| h.level == level) {
@@ -995,9 +1006,11 @@ pub fn assemble(name: &str, requirements: &[Requirement]) -> Assembled {
         header_footer: None,
         toc: None,
         code: None,
+        table_note: None,
         direct_formatting: Default::default(),
         update_fields_on_open: false,
         structure: Default::default(),
+        abstract_zh_chars_method: None,
     };
     let mut chosen: BTreeMap<(String, String), (Parsed, String, Certainty, String)> = BTreeMap::new();
     let mut problems = Vec::new();
@@ -1187,7 +1200,7 @@ pub(crate) mod tests {
         // 规范没提表内文字的对齐、目录：正文有首行缩进，所以它们必须不缩进；行距、西文字体随正文
         let table = s.table_text.as_ref().unwrap();
         assert_eq!((table.first_line_indent_chars, table.align.as_deref(), table.line_spacing_exact_pt), (Some(0.0), Some("center"), Some(20.0)));
-        assert_eq!(s.toc.as_ref().unwrap().first_line_indent_chars, Some(0.0));
+        assert!(matches!(&s.toc, Some(TocStyle::Same(t)) if t.first_line_indent_chars == Some(0.0)));
         assert_eq!((s.body.align.as_deref(), s.body.space_before_pt, s.body.space_after_pt), (Some("both"), Some(0.0), Some(0.0)));
         // 二级标题规范只说了段前：段后按 0；西文字体随正文
         let h2 = &s.headings[1].style;

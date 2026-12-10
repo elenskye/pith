@@ -4,8 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use docx_engine::package::Package;
-use docx_engine::{checks, format, outline, report, verify};
+use engine_word::package::Package;
+use engine_word::{checks, format, outline, report, verify};
 
 use super::extract::{self, Certainty, Handling, Requirement};
 use super::planner::Draft;

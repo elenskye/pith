@@ -3,7 +3,7 @@
 //! 1. 提炼要求（`extract`）：规范、模板、附件 → 要求清单（出处、确定度、处理方式）；摘录逐条回原文核对
 //! 2. 用户在 App 里逐条确认 → 由清单合成规范（Spec），每个值记得来自哪条要求
 //! 3. 文档计划（`planner`）：论文按「结构和片段」或「全文」发给模型 → 计划草稿 → 核对、预览会改到哪些段落
-//! 4. 用户确认计划 → 排版器改副本、校验器核对、只检查项由代码统计、出报告（`apply`）
+//! 4. 用户确认计划 → engine-word 的排版器改副本、校验器核对、只检查项由代码统计、出报告（`apply`）
 //!
 //! 联网只有 1、3 两步，每次发送前界面列出要发的内容和预计费用（`*_prepare`），用户确认后才调用（`*_run`）。
 //! 费用记进账本，超过月度上限拒绝调用（`usage`）。
@@ -25,9 +25,9 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use docx_engine::outline::{self, Hit, Outline};
-use docx_engine::package::Package;
-use docx_engine::plan::Anchor;
+use engine_word::outline::{self, Hit, Outline};
+use engine_word::package::Package;
+use engine_word::plan::Anchor;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use crate::AppHandle;
@@ -482,7 +482,7 @@ fn run_view(store: &Store, run: Run) -> RunView {
             match run.draft.to_plan("预览") {
                 Ok(plan) => {
                     hits = outline::preview(&t.outline, &plan);
-                    let (_, skipped) = docx_engine::structure::three_line_targets(&t.outline, &plan);
+                    let (_, skipped) = engine_word::structure::three_line_targets(&t.outline, &plan);
                     tables = t
                         .outline
                         .table_list
@@ -748,7 +748,7 @@ pub fn format_plan_update(state: State<AppState>, ruleset_id: String, run_id: St
     let thesis = read_thesis(Path::new(&run.thesis_path))?;
     for (a, what) in [(&draft.layout.front_start, "前置部分的起点"), (&draft.layout.body_start, "正文的起点"), (&draft.layout.back_start, "正文之后的起点")] {
         if let Some(a) = a {
-            docx_engine::structure::check_anchor(&thesis.outline, a, what).map_err(|e| e.to_string())?;
+            engine_word::structure::check_anchor(&thesis.outline, a, what).map_err(|e| e.to_string())?;
         }
     }
     if let Some(t) = draft.skip_tables.iter().find(|t| t.table == 0 || t.table > thesis.outline.table_list.len()) {

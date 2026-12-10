@@ -533,7 +533,7 @@ fn subtitles_lines_word_and_saved_pages_say_where_a_passage_is() {
     assert_eq!(txt.blocks[0].loc, "第 1–2 行");
     assert_eq!(txt.meta["encoding"], "GBK（猜的）");
     // Word：大纲级别有的段落是小标题，位置是「〈小标题〉第几段」
-    let docx = read("报告.docx", &docx_engine::fixture::build().write().unwrap());
+    let docx = read("报告.docx", &engine_word::samples::build().write().unwrap());
     assert!(docx.blocks.iter().any(|b| b.role == "heading"));
     assert!(docx.blocks.iter().filter(|b| b.role == "body").all(|b| b.loc.contains("段")), "{:?}", docx.blocks.iter().map(|b| &b.loc).collect::<Vec<_>>());
     assert_eq!((docx.format.kind(), docx.format.txt()), ("file", false));

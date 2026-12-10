@@ -192,8 +192,8 @@ fn sheet_text(bytes: &[u8], name: &str, encoding: Option<&str>) -> Result<String
 // 1.2.0 起交给 engine-pdf（`crate::pdf`）：每页的文字层，扫描页在本机识别；页和页之间一个换页符。
 
 fn docx_text(bytes: &[u8]) -> Result<String, String> {
-    let pkg = docx_engine::package::Package::read(bytes).map_err(|e| format!("Word 文档读不了：{e}"))?;
-    let text = docx_engine::outline::doc_text(&pkg).map_err(|e| format!("Word 文档读不了：{e}"))?;
+    let pkg = engine_word::package::Package::read(bytes).map_err(|e| format!("Word 文档读不了：{e}"))?;
+    let text = engine_word::outline::doc_text(&pkg).map_err(|e| format!("Word 文档读不了：{e}"))?;
     if text.trim().is_empty() { Err("Word 文档里没有文字".into()) } else { Ok(tidy(&text)) }
 }
 
@@ -334,7 +334,7 @@ mod tests {
         // 坏文件不崩溃
         assert!(extract(b"%PDF-1.4\nthis is not really a pdf", None, "").unwrap().text.is_err());
 
-        let docx = docx_engine::fixture::build().write().unwrap();
+        let docx = engine_word::samples::build().write().unwrap();
         let ex = extract(&docx, None, "").unwrap();
         assert_eq!((ex.kind, ex.ext), (Kind::Docx, "docx"));
         assert!(ex.text.unwrap().chars().count() > 200);

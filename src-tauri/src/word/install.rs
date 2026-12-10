@@ -280,7 +280,7 @@ mod tests {
     fn template_is_deterministic_and_has_the_macros() {
         let a = template_bytes().unwrap();
         assert_eq!(a, template_bytes().unwrap());
-        let pkg = docx_engine::package::Package::read(&a).unwrap();
+        let pkg = engine_word::package::Package::read(&a).unwrap();
         let rb = docx_engine::vba::read_back(pkg.get("word/vbaProject.bin").unwrap()).unwrap();
         let main = &rb.modules.iter().find(|m| m.0 == "PithMain").unwrap().2;
         assert!(main.starts_with("Attribute VB_Name = \"PithMain\"\r\n"));

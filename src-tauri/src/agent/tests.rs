@@ -4,7 +4,7 @@
 use super::*;
 use crate::db::tests::temp_dir;
 use claude::{Failure, Mock};
-use docx_engine::fixture;
+use engine_word::samples as fixture;
 
 fn quiet(_: Progress) {}
 
@@ -296,8 +296,8 @@ fn real_agent_extract() {
     }
 }
 
-use docx_engine::plan::Anchor;
-use docx_engine::spec::Spec;
+use engine_word::plan::Anchor;
+use engine_word::spec::Spec;
 
 fn flat(v: &serde_json::Value, prefix: &str, out: &mut std::collections::BTreeMap<String, String>) {
     match v {
@@ -386,11 +386,11 @@ fn real_agent_plan() {
 
     // 与人工计划对比：同一份规范，两份计划各排一遍，逐段比较最后用的样式
     if let Ok(h) = std::env::var("PITH_HUMAN_PLAN") {
-        let human = docx_engine::plan::Plan::from_json(&std::fs::read_to_string(h).unwrap()).unwrap();
+        let human = engine_word::plan::Plan::from_json(&std::fs::read_to_string(h).unwrap()).unwrap();
         let original = Package::read(&std::fs::read(&thesis).unwrap()).unwrap();
-        let styles_after = |plan: &docx_engine::plan::Plan| {
+        let styles_after = |plan: &engine_word::plan::Plan| {
             let mut pkg = original.clone();
-            docx_engine::format::apply_with_plan(&mut pkg, &assembled.spec, plan).unwrap();
+            engine_word::format::apply_with_plan(&mut pkg, &assembled.spec, plan).unwrap();
             let o = outline::read(&Package::read(&pkg.write().unwrap()).unwrap()).unwrap();
             o.paragraphs.into_iter().map(|p| (p.index, p.style, outline::snippet(&p.text, 24))).collect::<Vec<_>>()
         };
