@@ -1,6 +1,6 @@
 //! XML 树用 engine-word 的（没改的标签按原字节写回）。只多一件：引文、模板写进去的字先去掉 XML 1.0 不允许的字符
-//! （制表、换行、回车以外的控制字符，U+FFFE、U+FFFF）。字来自 citeproc、Zotero 的 itemData，夹着它们 Word 打不开；
-//! 引擎的转义不去（它的写工具在参数自查时拦）。
+//! （制表、换行、回车以外的控制字符，U+FFFE、U+FFFF）。字来自 citeproc、Zotero 的 itemData，夹着它们 Word 打不开。
+//! agent-engine 1.2.0 起引擎的转义也去（同一个口径），这里再过一遍不改结果，留着是让这条不靠引擎的版本。
 
 use std::borrow::Cow;
 

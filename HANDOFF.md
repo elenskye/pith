@@ -10,14 +10,14 @@
   - 逐项勾：照引擎 `items` 的 `op`、`index` 对回请求里的哪一项（`word_edit` 是 `edits`、`word_revise` 是 `accept` / `reject`、别的是 `ops`），没勾的项从请求里拿掉再写；引擎标「几项共有」（`shared`）的一起去，跟着变的段（`follow`）单独去勾不算。整次一项的工具（排版、清稿、照模板填这类）、`word_revise` 的 `all`、没列全的（`items_more`）整张要或不要（`AskCard::whole`）。
   - 排版换成 engine-word（agent-engine 1.2.0 第 16 期）：排版 Agent 的排版、核对、只检查、报告，知识库和抓取读 Word，都用编进来的 engine-word；Pith 自己的 docx-engine 删了，引文、宏、模板挪进 `crates/pith-word`（包和 XML 树用引擎的，写进去的字先去掉 XML 不允许的控制字符）。新旧两份对 39 份输入（合成样本 × 三套规范、两份真实论文副本 × 人工计划、9 份排版 Agent 存档）排出来逐字节一样，报告、核对、只检查也一样；存档按 App 的路重排（`real_agent_reapply`）前后 18 个文件逐字节一样。排版 Agent 只迁移，引擎新补的目录、公式编号、四线表、合计线、表注、脚注分隔线、全文字数都没开。站主看得见的变化只有三处：「只检查」里参考文献条数按引擎修过的数（表格、文本框里用参考文献样式的段落不算；这次的真实存档数字没变）；规范、锚点出错的提示从「排版规范有误：」变成「排版设置有误：」；Word 文件坏了时提示不再带解析器的原话。
   - 报告导出 Word：前端把每张图（报告页同一个 `chartSvg`，当前配色的亮色、白底、四边留白）画成 3 倍的 PNG，随 `report_export` 的 `figures` 交给 Rust；`report/word.rs` 把报告换成 engine-word 的中性文档交 `create::docx`：图是居中的图片、图题在下、原来的数据表跟在下面。概念研究导出 Word 也走它。旧的 `report/docx.rs` 删了。和以前的差别：表格里的字和正文一样大（以前小一号）、表格内横线和外框同色（以前更浅）、表格后不再多一个空段、标红的原因和〔标签〕不再小一号；指不到表格行的编号只加粗（以前是断的跳转）。
-- **引擎**：`src-tauri/Cargo.toml` 仍写钉 agent-engine `v1.1.1`，但根 `Cargo.toml` 的 `[patch."https://github.com/elenskye/agent-engine"]` 把全部 `engine-*` 指到本机 `../agent-engine`（engine-word 的 `create` 要 1.2.0，还没发版）。**1.2.0 推上去后删掉 `[patch]`、三处改钉 `v1.2.0`**（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml`、`crates/pith-word/Cargo.toml`），再装正式版。装着的 `engine` 也是 1.1.1（站主定等 1.2.0 发版再装），上面的 Word 工具接线要到重装 `engine` 以后才用得上。
+- **引擎**：`src-tauri/Cargo.toml` 仍写钉 agent-engine `v1.1.1`，但根 `Cargo.toml` 的 `[patch."https://github.com/elenskye/agent-engine"]` 把全部 `engine-*` 指到本机 `../agent-engine`（agent-engine 12-10 在本机发了 `v1.2.0`，tag 还没推）。**站主推了 tag 以后删掉 `[patch]`、三处改钉 `v1.2.0`**（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml`、`crates/pith-word/Cargo.toml`），再装正式版。装着的 `engine` 已经是 1.2.0（12-10 重装），重开 Pith 就有新的 Excel、Word 工具（正式版还是 2.0.4，新工具的状态行、Word 开着的改动卡要装了 2.0.5 才有）。
 - **路径**：仓库 `~/Documents/Forge/pith`；`~/Documents/Studio/` 是正式版项目的默认位置；测试材料和 API Key 在 `~/Documents/Sandbox/`。
 
 ## 测试
 
 - **第 16 期排版换成 engine-word**（2026-12-10）：`pnpm check` 全过（Rust 全工作区 933 个过、43 个默认忽略；前端 112 个、Word 插件 29 个；docx-engine 的 45 个排版测试随旧代码删了，engine-word 里有原样搬去的）。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。迁前、迁后各跑一遍 `real_agent_reapply`（9 份存档、两份论文副本，驱动脚本 `local/tmp/phase16/reapply.sh before|after`），18 个输出逐字节一样。并排比（临时测试，已删；结果在 `local/tmp/phase16/side-by-side.txt`）39 份输入字节、报告、核对、只检查全一样。引文的真实论文测试 `real_thesis_zotero` 迁前迁后各跑一遍，两份论文、两种样式的输出除了每次导入新生成的文献编号以外一样，核对都过。
 - `pnpm check` 全过（2026-12-09 夜重跑，引擎经 `[patch]` 是本机 agent-engine 收尾时的 main，`ENGINE_BIN` 指那时现编的 `engine`；下面的数字是报告导出换引擎那一次的）：Rust 全工作区（各测试二进制合计）1320 个过、47 个默认忽略；前端类型检查、112 个前端测试、Word 插件 29 个。报告导出的读回核对：`report::word::tests`、`report::tests::the_view_numbers_handles_and_sorts_sources_by_tier`（用 engine-word 读回标题层级、表格数、图片数和图题、图下面是表、出处条数）。前端转 PNG 在 `?mock` 里跑过（两张图 1920 像素宽、不是空白、白底亮色）；从报告页「⋯ › Word」点一遍那步浏览器卡住没点成，代码路径是同一个函数。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。和别的大编译同时跑时，`pdf::tests::chat_tools_read_library_pdfs` 会少拿到页图（装着的 `engine` 本机识别超时）；单独跑就过。
-- 2.0.4、2.0.5 的新接线只有单元测试跟着 `pnpm check` 跑：装着的 `engine` 1.1.1 没有这些工具。`project::tests::a_document_open_in_word_is_shown_before_it_is_written`（锁文件、预览成卡、只交勾了的、挂进来的文件夹能撤、`word_compare` 的路径）用 agent-engine 主目录现编的 `engine`（收尾时的 main）真跑过，只勾一段时只写那一段：`ENGINE_BIN=../agent-engine/target/debug/engine cargo test --lib -- a_document_open_in_word`；装着 1.1.1 时它自己跳过。
+- 2.0.4、2.0.5 的新接线只有单元测试跟着 `pnpm check` 跑：12-10 起装着的 `engine` 是 1.2.0，`pnpm check` 里这些会真调引擎。`project::tests::a_document_open_in_word_is_shown_before_it_is_written`（锁文件、预览成卡、只交勾了的、挂进来的文件夹能撤、`word_compare` 的路径）用 agent-engine 主目录现编的 `engine`（收尾时的 main）真跑过，只勾一段时只写那一段：`ENGINE_BIN=../agent-engine/target/debug/engine cargo test --lib -- a_document_open_in_word`；装着 1.1.1 时它自己跳过。
 - `?mock`：项目对话里说「润色」，出 Word 开着的改动卡，点确认变「先关 Word」，再点写好、回答下有撤销（浏览器里点过）。
 - migration 到 `0032_drop_research.sql`；冻结和升级的测试见 `docs/testing.md`「升级流程」。
 - **正式版真窗口、测试数据目录**（2.0.3 那一轮；整屏控制，`PITH_DATA_DIR` 指 `local/acceptance-2.0.3` 的副本，没花钱）：
@@ -59,4 +59,4 @@
 ## 下一轮
 
 1. 等站主定下一版（候选在 `ROADMAP.md`「接下来」），先问程度（规则 7）。
-2. agent-engine 1.2.0 发版后：改钉、重装 `engine`，量每次请求的工具说明小了多少；在真窗口里试一次 `excel_pages`、`excel_image`、Word 开着的改动卡（看状态行、图片路径、逐项勾）；再装正式版 2.0.5。
+2. 站主推了 agent-engine 的 `v1.2.0` 以后：删 `[patch]`、改钉，量每次请求的工具说明小了多少；在真窗口里试一次 `excel_pages`、`excel_image`、Word 开着的改动卡（看状态行、图片路径、逐项勾）；再装正式版 2.0.5。
