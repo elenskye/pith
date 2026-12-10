@@ -9,7 +9,7 @@ use super::plan::{Render, RenderRequest, Rendered, RenderedBibliography};
 use super::store::{self, DocStore, LEGACY_STORE_NS, STORE_NS};
 use super::{CitationData, CiteItemRef, Run, BIB_TAG, CITE_PREFIX, LEGACY_BIB_TAG, LEGACY_CITE_PREFIX};
 use super::zotero::ItemKey;
-use crate::package::Package;
+use engine_word::package::Package;
 use crate::xml::escape_text;
 
 pub const NOW: &str = "2026-11-10T00:00:00Z";

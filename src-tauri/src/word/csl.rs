@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
-use docx_engine::cite::zotero::{ItemKey, Library as ZoteroLibrary};
+use pith_word::cite::zotero::{ItemKey, Library as ZoteroLibrary};
 
 use crate::common::err;
 

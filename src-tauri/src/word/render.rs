@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, mpsc};
 use std::time::Duration;
 
-use docx_engine::cite::plan::{Render, RenderRequest, Rendered};
+use pith_word::cite::plan::{Render, RenderRequest, Rendered};
 use serde::Serialize;
 use crate::AppHandle;
 use tauri::Emitter;

@@ -15,8 +15,8 @@ export const styleSource = (id: string): StyleSource => ({ xml: styleXml(id), lo
 export const locales = () =>
   Object.fromEntries(Object.entries(LOCALE_FILES).map(([k, f]) => [k, readFileSync(new URL(`locales/${f}`, here), "utf8")]));
 
-/** 与 Rust 测试同一份合成文献（crates/docx-engine/src/cite/refs.json） */
+/** 与 Rust 测试同一份合成文献（crates/pith-word/src/cite/refs.json） */
 export function library(): Record<string, CslItem> {
-  const list = JSON.parse(readFileSync(new URL("../../crates/docx-engine/src/cite/refs.json", here), "utf8")) as CslItem[];
+  const list = JSON.parse(readFileSync(new URL("../../crates/pith-word/src/cite/refs.json", here), "utf8")) as CslItem[];
   return Object.fromEntries(list.map((i) => [i.id, i]));
 }

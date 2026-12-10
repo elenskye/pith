@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 use super::plan::{plan_refresh, referenced_items, DocCitation, Library, Plan, Render};
 use super::store::{DocStore, StoreError};
 use super::{citation_id, is_bibliography, is_ours, merge_runs, runs_signature, runs_text, zotero, Run, EMPTY_BIBLIOGRAPHY};
-use crate::package::Package;
-use crate::verify::hex;
+use engine_word::package::Package;
+use crate::hex;
 use crate::NS_W;
 
 const CUSTOM_XML: &str = "customXml/";

@@ -26,9 +26,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use docx_engine::cite::plan::{Render, RenderCitation, RenderRequest, Rendered};
-use docx_engine::cite::zotero::ItemKey;
-use docx_engine::cite::{CiteItemRef, check, convert, docx, fixture};
+use pith_word::cite::plan::{Render, RenderCitation, RenderRequest, Rendered};
+use pith_word::cite::zotero::ItemKey;
+use pith_word::cite::{CiteItemRef, check, convert, docx, fixture};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use crate::AppHandle;
@@ -331,14 +331,14 @@ pub fn cite_style_import(app: AppHandle, state: State<AppState>, word: State<Wor
     }
     let xml = std::fs::read_to_string(&path).map_err(|e| format!("读不了 {path}：{e}"))?;
     let dir = state.paths.root.clone();
-    let previous = styles::imported(&dir).into_iter().find(|s| docx_engine::cite::csl_style::read_meta(&xml).is_ok_and(|m| m.id == s.id));
+    let previous = styles::imported(&dir).into_iter().find(|s| pith_word::cite::csl_style::read_meta(&xml).is_ok_and(|m| m.id == s.id));
     let old_xml = previous.as_ref().and_then(|s| std::fs::read_to_string(styles::dir(&dir).join(&s.file)).ok());
     let imported = styles::import(&dir, &xml)?;
     let lib = fixture::library();
     let ids = ["rl-item-0001", "rl-item-0003"];
     let req = RenderRequest {
         style: imported.style.id.clone(),
-        items: ids.iter().map(|i| (i.to_string(), docx_engine::cite::plan::for_render(&lib[*i]))).collect(),
+        items: ids.iter().map(|i| (i.to_string(), pith_word::cite::plan::for_render(&lib[*i]))).collect(),
         citations: vec![RenderCitation { id: "test".into(), items: ids.iter().map(|i| CiteItemRef::new(*i)).collect() }],
     };
     if let Err(e) = (render::WebRender { app: &app, hub: &word.hub }).render(&req) {
@@ -374,7 +374,7 @@ pub fn cite_style_source(state: State<AppState>, id: String) -> Result<styles::S
 pub struct ZoteroPreview {
     found: convert::Found,
     /// 对应文献库的情况（还没排版）
-    stats: docx_engine::cite::zotero::Stats,
+    stats: pith_word::cite::zotero::Stats,
     /// Zotero 的样式在 Pith 里对应的样式（中文名）；None：没有对应的
     style: Option<String>,
     /// 转换后写到哪里
@@ -401,7 +401,7 @@ pub fn word_zotero_inspect(state: State<AppState>, path: String) -> Result<Zoter
     let p = Path::new(&path);
     let bytes = std::fs::read(p).map_err(|e| format!("读不了 {path}：{e}"))?;
     let found = convert::inspect(&bytes)?;
-    let m = state.with_db(|c| Ok(docx_engine::cite::zotero::convert(&found.codes, &|k| csl::resolve_zotero(c, k).ok().flatten(), "")))?;
+    let m = state.with_db(|c| Ok(pith_word::cite::zotero::convert(&found.codes, &|k| csl::resolve_zotero(c, k).ok().flatten(), "")))?;
     let dir = &state.paths.root;
     let style = found.zotero_style.as_deref().and_then(|u| styles::for_uri(dir, u)).and_then(|id| styles::find(dir, &id)).map(|s| s.label);
     Ok(ZoteroPreview { stats: m.stats, style, out: output_path(p).display().to_string(), found })
@@ -499,7 +499,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_thesis_zotero() {
-        use docx_engine::cite::node::NodeRender;
+        use pith_word::cite::node::NodeRender;
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let thesis = std::env::var("PITH_THESIS").map(PathBuf::from).unwrap_or_else(|_| repo.join("local/real-thesis/src/毕业论文_终稿.docx"));
         let dir = db::tests::temp_dir("word-real-thesis");
@@ -535,7 +535,7 @@ mod tests {
         let mut diff: BTreeMap<String, usize> = BTreeMap::new();
         let mut seen = BTreeSet::new();
         for code in &found.codes {
-            for it in docx_engine::cite::zotero::parse_citation(code).unwrap().items {
+            for it in pith_word::cite::zotero::parse_citation(code).unwrap().items {
                 let (Some(k), Some(z)) = (it.key, it.data) else { continue };
                 if !seen.insert(k.key.clone()) {
                     continue;

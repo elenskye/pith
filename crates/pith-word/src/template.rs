@@ -1,7 +1,7 @@
 //! Word 全局模板（.dotm）：RibbonX 选项卡 + VBA 工程，放进 Word 启动文件夹后每次启动 Word 自动加载。
 //! 文档内容只有一段说明（模板作为加载项时不显示）。生成结果确定：同样的输入得到同样的字节。
 
-use crate::package::Package;
+use engine_word::package::Package;
 use crate::vba::{self, Project};
 
 const NS_W: &str = crate::NS_W;

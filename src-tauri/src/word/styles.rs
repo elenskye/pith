@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use docx_engine::cite::csl_style::{self, StyleMeta};
+use pith_word::cite::csl_style::{self, StyleMeta};
 use serde::{Deserialize, Serialize};
 
 /// 新文档的默认样式：学校要求的 GB/T 7714-2015 顺序编码制

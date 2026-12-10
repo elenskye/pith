@@ -10,7 +10,7 @@ use super::check;
 use super::plan::{plan_refresh, referenced_items, DocCitation, Library, Plan, Render};
 use super::store::{self, DocStore, StoreError, LEGACY_STORE_NS, STORE_NS};
 use super::{citation_id, is_bibliography, is_ours, merge_runs, runs_signature, Run};
-use crate::package::Package;
+use engine_word::package::Package;
 use crate::xml::{self, escape_text, unescape, El, Node, XmlDoc};
 use crate::NS_W;
 
@@ -133,7 +133,7 @@ fn build_rpr(w: &str, base: Option<&El>, run: &Run) -> El {
     let mut mk = |name: &'static str, val: Option<&str>| {
         let mut e = El::new(q(w, name));
         if let Some(v) = val {
-            e.set_attr(&q(w, "val"), v);
+            e.set_attr(&q(w, "val"), &xml::clean(v));
         }
         parts.insert(name, e);
     };
@@ -199,7 +199,7 @@ pub(crate) fn build_run(w: &str, base: Option<&El>, run: &Run) -> El {
 
 fn set_tag(sdt: &mut El, w: &str, tag: &str) {
     if let Some(t) = sdt.child_mut(&q(w, "sdtPr")).and_then(|p| p.child_mut(&q(w, "tag"))) {
-        t.set_attr(&q(w, "val"), tag);
+        t.set_attr(&q(w, "val"), &xml::clean(tag));
     }
 }
 

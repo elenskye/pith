@@ -12,8 +12,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use docx_engine::template::{self, Template};
-use docx_engine::vba::{Module, ModuleKind, Project};
+use pith_word::template::{self, Template};
+use pith_word::vba::{Module, ModuleKind, Project};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -281,7 +281,7 @@ mod tests {
         let a = template_bytes().unwrap();
         assert_eq!(a, template_bytes().unwrap());
         let pkg = engine_word::package::Package::read(&a).unwrap();
-        let rb = docx_engine::vba::read_back(pkg.get("word/vbaProject.bin").unwrap()).unwrap();
+        let rb = pith_word::vba::read_back(pkg.get("word/vbaProject.bin").unwrap()).unwrap();
         let main = &rb.modules.iter().find(|m| m.0 == "PithMain").unwrap().2;
         assert!(main.starts_with("Attribute VB_Name = \"PithMain\"\r\n"));
         for sub in ["PithRibbonAction", "PithAddEditCitation", "PithAddBibliography", "PithRefresh", "PithOpen", "PithFromZotero", "PithStyleMenu", "PithStyleChosen"] {

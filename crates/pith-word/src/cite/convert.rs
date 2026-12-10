@@ -17,7 +17,7 @@ use super::plan::{plan_refresh, referenced_items, Library, Plan, Render};
 use super::store::DocStore;
 use super::zotero::{self, FieldKind, ItemKey, Stats};
 use super::{is_ours, Run, BIB_TAG, CITE_PREFIX};
-use crate::xml::{unescape, El, Node};
+use crate::xml::{El, Node, unescape};
 
 const CUSTOM_PROPS: &str = "docProps/custom.xml";
 const PLACEHOLDER: &str = "[…]";

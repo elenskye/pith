@@ -34,7 +34,7 @@ tauri-plugin-dialog = "2"
 # 等你回答 ASK 卡、一回做完时的系统通知
 tauri-plugin-notification = "^2.8.1"
 zotero-import = { path = "../crates/zotero-import" }
-docx-engine = { path = "../crates/docx-engine" }
+pith-word = { path = "../crates/pith-word" }
 research-engine = { path = "../crates/research-engine" }
 concept-engine = { path = "../crates/concept-engine" }
 sha2 = "0.11"

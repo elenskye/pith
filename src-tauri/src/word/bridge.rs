@@ -19,10 +19,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use docx_engine::cite::plan::{DocCitation, Render, plan_refresh, referenced_items};
-use docx_engine::cite::store::{self, DocStore};
-use docx_engine::cite::zotero::{self, ItemKey};
-use docx_engine::cite::{CitationData, CiteItemRef, Run};
+use pith_word::cite::plan::{DocCitation, Render, plan_refresh, referenced_items};
+use pith_word::cite::store::{self, DocStore};
+use pith_word::cite::zotero::{self, ItemKey};
+use pith_word::cite::{CitationData, CiteItemRef, Run};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -227,7 +227,7 @@ fn refresh(host: &dyn Host, style: &str, store_xml: &str, tags: Vec<String>, add
     let paragraphs = plan.bibliography.paragraphs();
     out.push(format!("B\t{}\t{}", plan.bibliography.hanging_indent_pt, paragraphs.len()));
     for p in &paragraphs {
-        out.push(format!("E\t{}\t{}", esc(&docx_engine::cite::runs_text(p)), fmt(p)));
+        out.push(format!("E\t{}\t{}", esc(&pith_word::cite::runs_text(p)), fmt(p)));
     }
     for i in &plan.issues {
         out.push(format!("N\t{}", esc(&i.en())));
@@ -291,7 +291,7 @@ fn from_zotero(host: &dyn Host, codes: &[String], prefs: &str, store_xml: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use docx_engine::cite::fixture::{self, NumberedRender};
+    use pith_word::cite::fixture::{self, NumberedRender};
     use std::cell::Cell;
 
     struct Fake {

@@ -4,13 +4,13 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use docx_engine::cite::check::{self, Snapshot};
-use docx_engine::cite::docx::{self, refresh};
-use docx_engine::cite::fixture::{self, NumberedRender, NOW};
-use docx_engine::cite::plan::{plan_refresh, DocCitation, Issue, Render, RenderRequest, Rendered};
-use docx_engine::cite::store::{self, DocStore, STORE_NS};
-use docx_engine::cite::{runs_text, BIB_TAG, CITE_PREFIX, EMPTY_BIBLIOGRAPHY};
-use docx_engine::package::Package;
+use pith_word::cite::check::{self, Snapshot};
+use pith_word::cite::docx::{self, refresh};
+use pith_word::cite::fixture::{self, NumberedRender, NOW};
+use pith_word::cite::plan::{plan_refresh, DocCitation, Issue, Render, RenderRequest, Rendered};
+use pith_word::cite::store::{self, DocStore, STORE_NS};
+use pith_word::cite::{runs_text, BIB_TAG, CITE_PREFIX, EMPTY_BIBLIOGRAPHY};
+use engine_word::package::Package;
 use serde_json::Value;
 
 const LATER: &str = "2026-11-11T08:00:00Z";
@@ -23,7 +23,7 @@ fn ids() -> impl FnMut() -> String {
     }
 }
 
-fn refreshed(bytes: &[u8]) -> (Vec<u8>, docx_engine::cite::plan::Plan) {
+fn refreshed(bytes: &[u8]) -> (Vec<u8>, pith_word::cite::plan::Plan) {
     let r = refresh(bytes, None, &fixture::lookup, &NumberedRender, &mut ids(), LATER).unwrap();
     (r.bytes, r.plan)
 }
@@ -196,7 +196,7 @@ fn creates_the_data_part_when_missing() {
     let mut d = docx::open(&bytes).unwrap();
     assert!(d.store().is_none());
     let mut s = DocStore::new("apa", NOW);
-    s.citations.insert("seed-a".into(), docx_engine::cite::CitationData::new(vec![docx_engine::cite::CiteItemRef::new("rl-item-0001")], NOW));
+    s.citations.insert("seed-a".into(), pith_word::cite::CitationData::new(vec![pith_word::cite::CiteItemRef::new("rl-item-0001")], NOW));
     let lib = fixture::library();
     let plan = plan_refresh(&d.citations(), &s, &lib, &NumberedRender, &mut ids(), LATER).unwrap();
     d.apply(&plan).unwrap();
@@ -214,7 +214,7 @@ fn creates_the_data_part_when_missing() {
 /// 0-C 的合成论文（脚注、页眉、图片、修订、域……，带 0-B 旧格式引文）：刷新只动正文与数据部件
 #[test]
 fn refresh_on_a_rich_document_touches_only_citations() {
-    let bytes = docx_engine::fixture::build().write().unwrap();
+    let bytes = engine_word::samples::build().write().unwrap();
     let (out, plan) = refreshed(&bytes);
     assert_eq!(plan.citations.len(), 2);
     let (a, b) = (check::read(&bytes).unwrap(), check::read(&out).unwrap());
@@ -222,7 +222,7 @@ fn refresh_on_a_rich_document_touches_only_citations() {
     let changed: Vec<&String> = b.parts.iter().filter(|(k, v)| a.parts.get(*k) != Some(v)).map(|(k, _)| k).collect();
     assert_eq!(changed, ["customXml/item1.xml", "customXml/itemProps1.xml", "word/document.xml"]);
     // 排版器的保真校验也认：除引文控件内的文字外一切不变
-    let snap = |b: &[u8]| docx_engine::verify::snapshot(&Package::read(b).unwrap()).unwrap();
+    let snap = |b: &[u8]| engine_word::verify::snapshot(&Package::read(b).unwrap()).unwrap();
     let (sa, sb) = (snap(&bytes), snap(&out));
     for part in sa.stories.keys().filter(|p| *p != "word/document.xml") {
         assert_eq!(sa.stories[part], sb.stories[part], "{part}");
@@ -257,8 +257,8 @@ fn empty_documents_get_the_placeholder_bibliography() {
 
 // ---------- Zotero 转换（Word 外） ----------
 
-use docx_engine::cite::convert::{self, Options};
-use docx_engine::cite::zotero::ItemKey;
+use pith_word::cite::convert::{self, Options};
+use pith_word::cite::zotero::ItemKey;
 
 fn style_for_uri(uri: &str) -> Option<String> {
     match uri {
