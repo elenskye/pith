@@ -2,15 +2,15 @@
 
 > 每轮开发结束更新（`CLAUDE.md` 规则 1）。只写当前状态：做过什么看 `ROADMAP.md`「做完的」和 git，留下的规矩在 `docs/decisions/`，现在怎么做的在 `docs/architecture.md`。
 
-## 现在（2026-12-09）
+## 现在（2026-12-10）
 
-- **2.0.5**（agent-engine 的会话改的补丁，规则 10）：给 agent-engine 1.2.0 的 Word 新工具备好接线，规则 4 换成新做法，调研报告导出 Word 换成 engine-word、带图。没装正式版（钉的 tag 没推）；正式版和命令行 `pith` 仍是 2.0.4。
+- **2.0.5**（agent-engine 的会话改的补丁，规则 10）：给 agent-engine 1.2.0 的 Word 新工具备好接线，规则 4 换成新做法，调研报告导出 Word 换成 engine-word、带图。**正式版和命令行 `pith` 12-10 装成 2.0.5**（钉 agent-engine `v1.2.0`；装完没开过正式数据）。
   - 接线：`word_compare` 的 `old`、`new`，`word_image` 每项的 `src`，`word_create` 的 `doc` 里图片的 `src` 都当项目里的文件解析、进允许读的（哪些参数是文件只在 `engines.rs` 的 `file_slots`）；`word_pages` 只给看得了图的模型；`word_edit`、`word_comment`、`word_compare` 写进文件的作者默认 Pith；十二个新工具各一句状态行（`harness/tools/run.rs` 的 `engine_step`，引擎改名的 `kind`/`in` 两个都认）；Word 插件说明、`mockHandbook` 补上。
   - 规则 4：只有 Word 正开着的那份（同目录有 `~$` 锁文件）改之前给看：Word 写工具先 `check_only`，逐段对照做成改动卡（`chat/opened.rs`，在 `ChatEnv::engine` 里等，和改库卡同一个 `ChangePanel`，Word 的卡照字比、对比占整行）；勾了才真写，点的时候 Word 还开着卡换成「先关 Word」，关了再点才写；卡出来以后文件被存过就重新预览。真写照旧拍快照，回答下面「撤销这一回」；挂进来的文件夹也拍（测试里核过）。问不了站主的（后台的活）不写。
   - 逐项勾：照引擎 `items` 的 `op`、`index` 对回请求里的哪一项（`word_edit` 是 `edits`、`word_revise` 是 `accept` / `reject`、别的是 `ops`），没勾的项从请求里拿掉再写；引擎标「几项共有」（`shared`）的一起去，跟着变的段（`follow`）单独去勾不算。整次一项的工具（排版、清稿、照模板填这类）、`word_revise` 的 `all`、没列全的（`items_more`）整张要或不要（`AskCard::whole`）。
   - 排版换成 engine-word（agent-engine 1.2.0 第 16 期）：排版 Agent 的排版、核对、只检查、报告，知识库和抓取读 Word，都用编进来的 engine-word；Pith 自己的 docx-engine 删了，引文、宏、模板挪进 `crates/pith-word`（包和 XML 树用引擎的，写进去的字先去掉 XML 不允许的控制字符）。新旧两份对 39 份输入（合成样本 × 三套规范、两份真实论文副本 × 人工计划、9 份排版 Agent 存档）排出来逐字节一样，报告、核对、只检查也一样；存档按 App 的路重排（`real_agent_reapply`）前后 18 个文件逐字节一样。排版 Agent 只迁移，引擎新补的目录、公式编号、四线表、合计线、表注、脚注分隔线、全文字数都没开。站主看得见的变化只有三处：「只检查」里参考文献条数按引擎修过的数（表格、文本框里用参考文献样式的段落不算；这次的真实存档数字没变）；规范、锚点出错的提示从「排版规范有误：」变成「排版设置有误：」；Word 文件坏了时提示不再带解析器的原话。
   - 报告导出 Word：前端把每张图（报告页同一个 `chartSvg`，当前配色的亮色、白底、四边留白）画成 3 倍的 PNG，随 `report_export` 的 `figures` 交给 Rust；`report/word.rs` 把报告换成 engine-word 的中性文档交 `create::docx`：图是居中的图片、图题在下、原来的数据表跟在下面。概念研究导出 Word 也走它。旧的 `report/docx.rs` 删了。和以前的差别：表格里的字和正文一样大（以前小一号）、表格内横线和外框同色（以前更浅）、表格后不再多一个空段、标红的原因和〔标签〕不再小一号；指不到表格行的编号只加粗（以前是断的跳转）。
-- **引擎**：`src-tauri/Cargo.toml` 仍写钉 agent-engine `v1.1.1`，但根 `Cargo.toml` 的 `[patch."https://github.com/elenskye/agent-engine"]` 把全部 `engine-*` 指到本机 `../agent-engine`（agent-engine 12-10 在本机发了 `v1.2.0`，tag 还没推）。**站主推了 tag 以后删掉 `[patch]`、三处改钉 `v1.2.0`**（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml`、`crates/pith-word/Cargo.toml`），再装正式版。装着的 `engine` 已经是 1.2.0（12-10 重装），重开 Pith 就有新的 Excel、Word 工具（正式版还是 2.0.4，新工具的状态行、Word 开着的改动卡要装了 2.0.5 才有）。
+- **引擎**：钉 agent-engine `v1.2.0`（12-10 站主推了 tag；三处 `Cargo.toml`，根上的 `[patch]` 拿掉了）。装着的 `engine` 也是 1.2.0。
 - **路径**：仓库 `~/Documents/Forge/pith`；`~/Documents/Studio/` 是正式版项目的默认位置；测试材料和 API Key 在 `~/Documents/Sandbox/`。
 
 ## 测试
@@ -33,15 +33,15 @@
 
 1. **推送**（Atelier 先推）：Atelier `main` 上新的两笔（画布，没有新 tag）；Pith `main` 上没推的那几笔（`git log origin/main..main`）。
 2. **验收清单**：`ROADMAP.md`「用户验收清单」剩下的都要你本人。
-3. **钥匙串**：正式版又重装过，下次打开会再问一次登录密码。
+3. **钥匙串和 Word 桥接**：正式版 12-10 又重装过（2.0.5），下次打开会再问一次登录密码；到 设置 › Word 与引文 点一次「更新」。
 4. **上一轮验收在正式数据里留下的**：三条验收文献在文献库回收站里（没清空，不要了点「清空」）；英文《国富论》重新解析的结果、联网抓过的网页快照、用量账本里的 $0.26、当天的几份自动备份留着。
 5. **留下的测试数据**：`local/acceptance-*`（约 1.3 GB）、`local/realwin-2.0.3/`、`local/tmp/phase16/`（第 16 期迁排版前后的对照、并排比的结果）、`~/Documents/Sandbox/pith-acceptance/`（这一轮多了 `验收-2.0.3-续/`：三份导出、三份合成 PDF），都不进 Git，不要就删。
 6. **以前留下、还没做的**：废纸篓里 `personal-engine-studio-2026-12-02`、`peck-cleanup-2026-12-02`、四个 Peck 残留文件夹、`personal-cli-studio-2026-12-03`（含 4 笔没推的提交）看一眼再清空；钥匙串里的「Peck API」；`~/.codex/config.toml` 里 26 处 Peck 项目的信任记录；GitHub 上的旧引擎仓库。
 
 ## 已知的、没做的
 
-- **引擎工具的说明没瘦**：每次请求约 2.9 万 token，等 agent-engine 出短说明后改钉。
-- **Word 排版**：排版 Agent 没开引擎新补的几样（见 `docs/decisions/engine.md`），放到 2.1.0「排版旧流程改成插件」；`pith_word::xml` 去控制字符那几行，等 engine-word 的转义也去了以后可以删。
+- **引擎工具的说明没瘦**：agent-engine 1.2.0 没出短说明，Excel、Word 的工具还多了（每次请求的工具说明比 2.9 万 token 更长，没重新量）；要瘦得引擎那边出短说明，或 Pith 按组延后给。
+- **Word 排版**：排版 Agent 没开引擎新补的几样（见 `docs/decisions/engine.md`），放到 2.1.0「排版旧流程改成插件」；`pith_word::xml` 去控制字符那几行，引擎 1.2.0 的转义已经也去，留着不改结果，可以删。
 - **Word 开着的改动卡**：只在这一回里等（点停、关 App 当「不要」）；卡换成「先关 Word」时勾的状态回到全勾；锁文件只认 `~$`，Word 崩了留下的锁文件也算开着（删掉锁文件就好）；没在真窗口、真 Word 上走过。
 - **界面小事**：`.pl-card` 这些还没换成 Design System 的 `pith-tile`（四个组件待批）；本机转的 PDF 分段粗（16 页的一章只分出 6 段，页面上有提示）。
 - **引用编号**：请来的角色边写边占号，写到一半停了的号空着；紧挨在英文字母、数字后面的 `[3]`（`GDP[3]`）不当引用；表格文件变了重种，旧回答指着旧块的页边注显示「原文不在了」；表格超过 2 万行只种前面的。
@@ -59,4 +59,4 @@
 ## 下一轮
 
 1. 等站主定下一版（候选在 `ROADMAP.md`「接下来」），先问程度（规则 7）。
-2. 站主推了 agent-engine 的 `v1.2.0` 以后：删 `[patch]`、改钉，量每次请求的工具说明小了多少；在真窗口里试一次 `excel_pages`、`excel_image`、Word 开着的改动卡（看状态行、图片路径、逐项勾）；再装正式版 2.0.5。
+2. 没在真窗口走过的（要站主本人，见「等你」）：`excel_pages`、`excel_image`、Word 开着的改动卡（看状态行、图片路径、逐项勾）、照学校规范排一份论文副本。
