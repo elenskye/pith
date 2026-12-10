@@ -75,7 +75,7 @@
 
 - 视觉：`src/vendor/pith/` 是 Atelier 方案 `pith` 的已发版本（`VERSION`、`SHA256SUMS`），不手改；图形只从 `shared/marks.tsx` 取。同步照 `CLAUDE.md` 规则 9。
 - 程序自己调的引擎（阅读器查找和导出、入库读 PDF、抓取取正文、知识库读文件和表格、概念研究的 Mathpix、报告和概念研究导出 Word、排版 Agent 的排版和核对）编译进来：`src-tauri/Cargo.toml` 里 `engine-*` 钉同一个 agent-engine tag，`crates/concept-engine` 也钉它。用的包：engine-core、engine-pdf（`pdfium`、`fake`，测试加 `samples`）、engine-web（`render`）、engine-txt、engine-excel、engine-word（不开 feature，测试加 `samples`：报告导出用 `neutral` + `create`（`report/word.rs`）；排版 Agent 用 `spec`、`plan`、`format`、`verify`、`checks`、`report`、`structure`（`agent/`）；知识库、抓取读 Word 用 `package` + `outline`；`crates/pith-word` 用 `package`、`xml`）。
-- **现在指本机**（2.0.5）：engine-word 的 `create` 要 agent-engine 1.2.0，还没发版；根 `Cargo.toml` 的 `[patch."https://github.com/elenskye/agent-engine"]` 把全部 `engine-*` 指到 `../agent-engine`。1.2.0 推上去后删掉这段、改钉 `v1.2.0`。
+- **现在钉 `v1.2.0`**（2.0.5）：三处写同一个 tag（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml`、`crates/pith-word/Cargo.toml`）。要改引擎、tag 还没推时，在根 `Cargo.toml` 加 `[patch."https://github.com/elenskye/agent-engine"]` 指 `../agent-engine`，装正式版前拿掉。
 - 模型用的工具走装好的 `engine` 命令（`engines.rs`）：第一次用到时读 `engine tools`，挑出不改文件、不出新文件的；出新文件的只在项目里的主对话给；网页引擎不给（联网插件自己的 `web_*` 存快照）；花钱的只给 `pdf_mathpix`（只在正式版）。和固定工具重名的让给固定的。重装 `engine` 后重开 Pith 就有新工具。
 - 调用经 `engine call … --context -`：交 App 名、允许读的文件（模型写的 `PDF-12`、`FILE-3`、项目里的路径由 `engines::resolve` 换成真路径；哪些参数是文件只在 `engines::file_slots`：模板、对比的两份、要放进去的图片也算）、密钥、账本、覆盖（`word_edit`、`word_comment`、`word_compare` 写进文件的作者是 Pith）。附件放每次调用自己的临时夹，结果里的真路径换回编号。只出页图的（`pdf_render`、`excel_pages`、`word_pages`）只给看得了图的模型。
 - Word 正开着的那份（同目录有 `~$` 锁文件）：Word 的写工具先 `check_only` 预览，逐段对照做成改动卡（`chat/opened.rs`，在 `ChatEnv::engine` 里等），站主勾了、Word 里关了这份才真写，照旧拍快照能「撤销这一回」。
