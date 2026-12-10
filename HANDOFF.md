@@ -8,12 +8,14 @@
   - 接线：`word_compare` 的 `old`、`new`，`word_image` 每项的 `src`，`word_create` 的 `doc` 里图片的 `src` 都当项目里的文件解析、进允许读的（哪些参数是文件只在 `engines.rs` 的 `file_slots`）；`word_pages` 只给看得了图的模型；`word_edit`、`word_comment`、`word_compare` 写进文件的作者默认 Pith；十二个新工具各一句状态行（`harness/tools/run.rs` 的 `engine_step`，引擎改名的 `kind`/`in` 两个都认）；Word 插件说明、`mockHandbook` 补上。
   - 规则 4：只有 Word 正开着的那份（同目录有 `~$` 锁文件）改之前给看：Word 写工具先 `check_only`，逐段对照做成改动卡（`chat/opened.rs`，在 `ChatEnv::engine` 里等，和改库卡同一个 `ChangePanel`，Word 的卡照字比、对比占整行）；勾了才真写，点的时候 Word 还开着卡换成「先关 Word」，关了再点才写；卡出来以后文件被存过就重新预览。真写照旧拍快照，回答下面「撤销这一回」；挂进来的文件夹也拍（测试里核过）。问不了站主的（后台的活）不写。
   - 逐项勾：照引擎 `items` 的 `op`、`index` 对回请求里的哪一项（`word_edit` 是 `edits`、`word_revise` 是 `accept` / `reject`、别的是 `ops`），没勾的项从请求里拿掉再写；引擎标「几项共有」（`shared`）的一起去，跟着变的段（`follow`）单独去勾不算。整次一项的工具（排版、清稿、照模板填这类）、`word_revise` 的 `all`、没列全的（`items_more`）整张要或不要（`AskCard::whole`）。
-  - 报告导出 Word：前端把每张图（报告页同一个 `chartSvg`，当前配色的亮色、白底、四边留白）画成 3 倍的 PNG，随 `report_export` 的 `figures` 交给 Rust；`report/word.rs` 把报告换成 engine-word 的中性文档交 `create::docx`：图是居中的图片、图题在下、原来的数据表跟在下面。概念研究导出 Word 也走它。旧的 `report/docx.rs` 删了（docx-engine 别处还在用，第 16 期迁排版）。和以前的差别：表格里的字和正文一样大（以前小一号）、表格内横线和外框同色（以前更浅）、表格后不再多一个空段、标红的原因和〔标签〕不再小一号；指不到表格行的编号只加粗（以前是断的跳转）。
-- **引擎**：`src-tauri/Cargo.toml` 仍写钉 agent-engine `v1.1.1`，但根 `Cargo.toml` 的 `[patch."https://github.com/elenskye/agent-engine"]` 把全部 `engine-*` 指到本机 `../agent-engine`（engine-word 的 `create` 要 1.2.0，还没发版）。**1.2.0 推上去后删掉 `[patch]`、两处改钉 `v1.2.0`**（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml`），再装正式版。装着的 `engine` 也是 1.1.1（站主定等 1.2.0 发版再装），上面的 Word 工具接线要到重装 `engine` 以后才用得上。
+  - 排版换成 engine-word（agent-engine 1.2.0 第 16 期）：排版 Agent 的排版、核对、只检查、报告，知识库和抓取读 Word，都用编进来的 engine-word；Pith 自己的 docx-engine 删了，引文、宏、模板挪进 `crates/pith-word`（包和 XML 树用引擎的，写进去的字先去掉 XML 不允许的控制字符）。新旧两份对 39 份输入（合成样本 × 三套规范、两份真实论文副本 × 人工计划、9 份排版 Agent 存档）排出来逐字节一样，报告、核对、只检查也一样；存档按 App 的路重排（`real_agent_reapply`）前后 18 个文件逐字节一样。排版 Agent 只迁移，引擎新补的目录、公式编号、四线表、合计线、表注、脚注分隔线、全文字数都没开。站主看得见的变化只有三处：「只检查」里参考文献条数按引擎修过的数（表格、文本框里用参考文献样式的段落不算；这次的真实存档数字没变）；规范、锚点出错的提示从「排版规范有误：」变成「排版设置有误：」；Word 文件坏了时提示不再带解析器的原话。
+  - 报告导出 Word：前端把每张图（报告页同一个 `chartSvg`，当前配色的亮色、白底、四边留白）画成 3 倍的 PNG，随 `report_export` 的 `figures` 交给 Rust；`report/word.rs` 把报告换成 engine-word 的中性文档交 `create::docx`：图是居中的图片、图题在下、原来的数据表跟在下面。概念研究导出 Word 也走它。旧的 `report/docx.rs` 删了。和以前的差别：表格里的字和正文一样大（以前小一号）、表格内横线和外框同色（以前更浅）、表格后不再多一个空段、标红的原因和〔标签〕不再小一号；指不到表格行的编号只加粗（以前是断的跳转）。
+- **引擎**：`src-tauri/Cargo.toml` 仍写钉 agent-engine `v1.1.1`，但根 `Cargo.toml` 的 `[patch."https://github.com/elenskye/agent-engine"]` 把全部 `engine-*` 指到本机 `../agent-engine`（engine-word 的 `create` 要 1.2.0，还没发版）。**1.2.0 推上去后删掉 `[patch]`、三处改钉 `v1.2.0`**（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml`、`crates/pith-word/Cargo.toml`），再装正式版。装着的 `engine` 也是 1.1.1（站主定等 1.2.0 发版再装），上面的 Word 工具接线要到重装 `engine` 以后才用得上。
 - **路径**：仓库 `~/Documents/Forge/pith`；`~/Documents/Studio/` 是正式版项目的默认位置；测试材料和 API Key 在 `~/Documents/Sandbox/`。
 
 ## 测试
 
+- **第 16 期排版换成 engine-word**（2026-12-10）：`pnpm check` 全过（Rust 全工作区 933 个过、43 个默认忽略；前端 112 个、Word 插件 29 个；docx-engine 的 45 个排版测试随旧代码删了，engine-word 里有原样搬去的）。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。迁前、迁后各跑一遍 `real_agent_reapply`（9 份存档、两份论文副本，驱动脚本 `local/tmp/phase16/reapply.sh before|after`），18 个输出逐字节一样。并排比（临时测试，已删；结果在 `local/tmp/phase16/side-by-side.txt`）39 份输入字节、报告、核对、只检查全一样。引文的真实论文测试 `real_thesis_zotero` 迁前迁后各跑一遍，两份论文、两种样式的输出除了每次导入新生成的文献编号以外一样，核对都过。
 - `pnpm check` 全过（2026-12-09 夜重跑，引擎经 `[patch]` 是本机 agent-engine 收尾时的 main，`ENGINE_BIN` 指那时现编的 `engine`；下面的数字是报告导出换引擎那一次的）：Rust 全工作区（各测试二进制合计）1320 个过、47 个默认忽略；前端类型检查、112 个前端测试、Word 插件 29 个。报告导出的读回核对：`report::word::tests`、`report::tests::the_view_numbers_handles_and_sorts_sources_by_tier`（用 engine-word 读回标题层级、表格数、图片数和图题、图下面是表、出处条数）。前端转 PNG 在 `?mock` 里跑过（两张图 1920 像素宽、不是空白、白底亮色）；从报告页「⋯ › Word」点一遍那步浏览器卡住没点成，代码路径是同一个函数。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。和别的大编译同时跑时，`pdf::tests::chat_tools_read_library_pdfs` 会少拿到页图（装着的 `engine` 本机识别超时）；单独跑就过。
 - 2.0.4、2.0.5 的新接线只有单元测试跟着 `pnpm check` 跑：装着的 `engine` 1.1.1 没有这些工具。`project::tests::a_document_open_in_word_is_shown_before_it_is_written`（锁文件、预览成卡、只交勾了的、挂进来的文件夹能撤、`word_compare` 的路径）用 agent-engine 主目录现编的 `engine`（收尾时的 main）真跑过，只勾一段时只写那一段：`ENGINE_BIN=../agent-engine/target/debug/engine cargo test --lib -- a_document_open_in_word`；装着 1.1.1 时它自己跳过。
 - `?mock`：项目对话里说「润色」，出 Word 开着的改动卡，点确认变「先关 Word」，再点写好、回答下有撤销（浏览器里点过）。
@@ -31,16 +33,15 @@
 
 1. **推送**（Atelier 先推）：Atelier `main` 上新的两笔（画布，没有新 tag）；Pith `main` 上没推的那几笔（`git log origin/main..main`）。
 2. **验收清单**：`ROADMAP.md`「用户验收清单」剩下的都要你本人。
-3. **Word 排版放哪一版**：见下面「已知的」。
-4. **钥匙串**：正式版又重装过，下次打开会再问一次登录密码。
-5. **上一轮验收在正式数据里留下的**：三条验收文献在文献库回收站里（没清空，不要了点「清空」）；英文《国富论》重新解析的结果、联网抓过的网页快照、用量账本里的 $0.26、当天的几份自动备份留着。
-6. **留下的测试数据**：`local/acceptance-*`（约 1.3 GB）、`local/realwin-2.0.3/`、`~/Documents/Sandbox/pith-acceptance/`（这一轮多了 `验收-2.0.3-续/`：三份导出、三份合成 PDF），都不进 Git，不要就删。
-7. **以前留下、还没做的**：废纸篓里 `personal-engine-studio-2026-12-02`、`peck-cleanup-2026-12-02`、四个 Peck 残留文件夹、`personal-cli-studio-2026-12-03`（含 4 笔没推的提交）看一眼再清空；钥匙串里的「Peck API」；`~/.codex/config.toml` 里 26 处 Peck 项目的信任记录；GitHub 上的旧引擎仓库。
+3. **钥匙串**：正式版又重装过，下次打开会再问一次登录密码。
+4. **上一轮验收在正式数据里留下的**：三条验收文献在文献库回收站里（没清空，不要了点「清空」）；英文《国富论》重新解析的结果、联网抓过的网页快照、用量账本里的 $0.26、当天的几份自动备份留着。
+5. **留下的测试数据**：`local/acceptance-*`（约 1.3 GB）、`local/realwin-2.0.3/`、`local/tmp/phase16/`（第 16 期迁排版前后的对照、并排比的结果）、`~/Documents/Sandbox/pith-acceptance/`（这一轮多了 `验收-2.0.3-续/`：三份导出、三份合成 PDF），都不进 Git，不要就删。
+6. **以前留下、还没做的**：废纸篓里 `personal-engine-studio-2026-12-02`、`peck-cleanup-2026-12-02`、四个 Peck 残留文件夹、`personal-cli-studio-2026-12-03`（含 4 笔没推的提交）看一眼再清空；钥匙串里的「Peck API」；`~/.codex/config.toml` 里 26 处 Peck 项目的信任记录；GitHub 上的旧引擎仓库。
 
 ## 已知的、没做的
 
 - **引擎工具的说明没瘦**：每次请求约 2.9 万 token，等 agent-engine 出短说明后改钉。
-- **Word 排版**：换成 engine-word 放哪一版，等站主定。
+- **Word 排版**：排版 Agent 没开引擎新补的几样（见 `docs/decisions/engine.md`），放到 2.1.0「排版旧流程改成插件」；`pith_word::xml` 去控制字符那几行，等 engine-word 的转义也去了以后可以删。
 - **Word 开着的改动卡**：只在这一回里等（点停、关 App 当「不要」）；卡换成「先关 Word」时勾的状态回到全勾；锁文件只认 `~$`，Word 崩了留下的锁文件也算开着（删掉锁文件就好）；没在真窗口、真 Word 上走过。
 - **界面小事**：`.pl-card` 这些还没换成 Design System 的 `pith-tile`（四个组件待批）；本机转的 PDF 分段粗（16 页的一章只分出 6 段，页面上有提示）。
 - **引用编号**：请来的角色边写边占号，写到一半停了的号空着；紧挨在英文字母、数字后面的 `[3]`（`GDP[3]`）不当引用；表格文件变了重种，旧回答指着旧块的页边注显示「原文不在了」；表格超过 2 万行只种前面的。

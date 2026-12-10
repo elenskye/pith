@@ -25,7 +25,7 @@
 | encoding_rs（开发） | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | 测试造 GBK、Big5 样本 | https://github.com/hsivonen/encoding_rs |
 | zip（开发） | 9.9.0 | MIT | 测试拼带图的 EPUB | https://github.com/zip-rs/zip2 |
 
-本仓库的库（`crates/`，本项目自己的）：`zotero-import` 0.0.1、`docx-engine` 0.2.0、`research-engine` 0.3.0、`concept-engine` 0.4.0。
+本仓库的库（`crates/`，本项目自己的）：`zotero-import` 0.0.1、`pith-word` 0.3.0、`research-engine` 0.3.0、`concept-engine` 0.4.0。
 
 ## Rust · crates
 
@@ -33,13 +33,10 @@
 | --- | --- | --- | --- | --- |
 | rusqlite（bundled） | 0.41.1 | MIT | zotero-import：只读打开 Zotero 数据库（内置 SQLite 3.54.1，Public Domain） | https://github.com/rusqlite/rusqlite |
 | serde / serde_json | 1.0.229 / 1.0.154 | MIT OR Apache-2.0 | 四个包都用 | https://github.com/serde-rs |
-| sha2 / md-5 | 0.11.1 / 0.11.0 | MIT OR Apache-2.0 | zotero-import 文件校验；docx-engine 只用 sha2（部件指纹） | https://github.com/RustCrypto/hashes |
-| zip（deflate） | 9.9.0 | MIT | docx-engine 读写 .docx；concept-engine 现拼夹具 EPUB（正式依赖） | https://github.com/zip-rs/zip2 |
-| quick-xml | 0.42.0 | MIT | docx-engine 可编辑 XML 树 | https://github.com/tafia/quick-xml |
-| roxmltree | 0.21.2 | MIT OR Apache-2.0 | docx-engine 独立校验器 | https://github.com/RazrFalcon/roxmltree |
-| regex | 1.13.2 | MIT OR Apache-2.0 | docx-engine 按文字识别段落 | https://github.com/rust-lang/regex |
-| cfb | 0.16.0 | MIT | docx-engine 写 / 读 vbaProject.bin | https://github.com/mdsteele/rust-cfb |
-| docx-rs / docx-rust（开发，仅评估） | 0.4.22 / 0.1.11 | MIT | docx-engine 的往返评估 | https://github.com/bokuweb/docx-rs 、https://github.com/cstkingkey/docx-rs |
+| sha2 / md-5 | 0.11.1 / 0.11.0 | MIT OR Apache-2.0 | zotero-import 文件校验；pith-word 只用 sha2（引文部件指纹） | https://github.com/RustCrypto/hashes |
+| zip（deflate） | 9.9.0 | MIT | concept-engine 现拼夹具 EPUB（正式依赖） | https://github.com/zip-rs/zip2 |
+| roxmltree | 0.21.2 | MIT OR Apache-2.0 | pith-word 引文的独立核对 | https://github.com/RazrFalcon/roxmltree |
+| cfb | 0.16.0 | MIT | pith-word 写 / 读 vbaProject.bin | https://github.com/mdsteele/rust-cfb |
 
 间接依赖：宽松许可证为主（MIT / Apache-2.0 / Zlib / BSD / Unicode-3.0 / CC0 / 0BSD）；MPL-2.0 的有 cssparser、selectors、dtoa-short、option-ext（Tauri 带入，文件级著佐权，个人使用无影响）；webpki-root-certs（CDLA-Permissive-2.0，不用）。无 GPL / AGPL。
 

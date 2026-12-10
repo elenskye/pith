@@ -1,6 +1,6 @@
 # poc/word-addin
 
-Word 动态引用的早期原型（Phase 0-B，Office.js + citeproc-js），正式的 Word 引文在 `crates/docx-engine` 和 `src-tauri`。现在只作 Office.js 路线的备用，`pnpm check` 里跑它的检查。
+Word 动态引用的早期原型（Phase 0-B，Office.js + citeproc-js），正式的 Word 引文在 `crates/pith-word` 和 `src-tauri`。现在只作 Office.js 路线的备用，`pnpm check` 里跑它的检查。
 
 三条路共用 `src/` 的数据格式与刷新逻辑：docx 直写（`docx/rl-docx.ts`，实测通过）、Word 宏（`vba/`，实测通过）、Office.js 任务窗格（`src/taskpane.ts`、`manifest.xml`，**本机 Word 16.114 侧载被忽略，没实测过**，只过了类型检查和构建）。
 

@@ -2,7 +2,7 @@
 
 > 现在 → 接下来 → 做完的 → 用户验收清单。版本和开发程度照 `CLAUDE.md` 规则 7；定位和做与不做在 `docs/decisions/product.md`。
 
-## 现在：正式版是 2.0.4；2.0.5（agent-engine 的会话做的补丁：Word 新工具的接线、Word 开着时的改动卡、调研报告导出 Word 换成 engine-word 带图）做完了，等 agent-engine 1.2.0 发版、改钉后装；下一版等你定
+## 现在：正式版是 2.0.4；2.0.5（agent-engine 的会话做的补丁：Word 新工具的接线、Word 开着时的改动卡、调研报告导出 Word 换成 engine-word 带图、排版 Agent 和读 Word 换成 engine-word、删掉自己的 docx-engine）做完了，等 agent-engine 1.2.0 发版、改钉后装；下一版等你定
 
 ## 接下来
 

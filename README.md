@@ -19,7 +19,7 @@ pnpm app:install  # 装正式版，数据在 ~/Pith/，密钥在钥匙串
 | --- | --- |
 | `src/` | 前端（React）；`src/vendor/pith/` 是从 Visual Atelier 同步来的视觉方案，不手改 |
 | `src-tauri/` | Rust 后端：命令、数据库、Agent 循环、引擎接线；`defaults/` 是自带的插件、技能、项目骨架 |
-| `crates/` | 本仓库的库：`zotero-import`、`docx-engine`、`research-engine`、`concept-engine` |
+| `crates/` | 本仓库的库：`zotero-import`、`pith-word`、`research-engine`、`concept-engine` |
 | `poc/word-addin/` | Word 引文的早期原型，现只在 `pnpm check` 里跑检查 |
 | `scripts/` | 构建、装机、清理脚本 |
 | `docs/` | 见下 |
