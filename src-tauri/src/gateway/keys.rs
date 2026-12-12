@@ -1,4 +1,4 @@
-//! 模型网关用的密钥：Anthropic、OpenAI、DeepSeek、Tavily、Mathpix 沿用以前的（排版 Agent、概念研究、v0.3 事实调查各存的那一把，一家一把、几处共用），
+//! 模型网关用的密钥：Anthropic、OpenAI、DeepSeek、Tavily、Mathpix 沿用以前的（排版 Agent、v0.4 概念研究、v0.3 事实调查当初各存的那一把，一家一把、几处共用），
 //! 1.1.0 加 Google 一把（Gemini 的 API Key），1.3.4 加 Meta、阿里云百炼、阶跃星辰、Kimi、OpenRouter 五把。
 //! DeepSeek、Tavily 两把活在 Tauri 管着的 `KeyState` 里，「填过没有」的设置键照旧是 `research.key_saved.*`。
 //! Vertex AI 不用密钥，用 gcloud 的 ADC（`vertex`）。存法照 `agent::secret`：正式版钥匙串，开发版、测试在内存或
@@ -14,7 +14,7 @@ use crate::AppState;
 use crate::agent::AgentState;
 use crate::agent::secret::{ApiKey, Secret};
 
-/// DeepSeek、Tavily 的密钥（别的几把在 `agent`、`concept::keys` 和下面的 `gateway_secret`）
+/// DeepSeek、Tavily 的密钥（别的几把在 `agent` 和下面的 `gateway_secret`、`openai_or_mathpix`）
 pub struct KeyState {
     deepseek: Secret,
     tavily: Secret,
@@ -37,8 +37,9 @@ pub(crate) fn key_saved_setting(which: ApiKey) -> &'static str {
         ApiKey::Anthropic => crate::agent::KEY_SAVED,
         ApiKey::Deepseek => "research.key_saved.deepseek",
         ApiKey::Tavily => "research.key_saved.tavily",
-        // v0.4 概念研究的两把（`concept::keys`）
-        ApiKey::Openai | ApiKey::Mathpix => crate::concept::keys::saved_setting(which),
+        // v0.4 概念研究存的两把，设置键沿用
+        ApiKey::Openai => "concept.key_saved.openai",
+        ApiKey::Mathpix => "concept.key_saved.mathpix",
         ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter => saved_setting(which),
     }
 }
@@ -48,12 +49,25 @@ pub(crate) fn secret_of<'a>(which: ApiKey, agent: &'a AgentState, key_state: &'a
         ApiKey::Anthropic => agent.secret(),
         ApiKey::Deepseek => &key_state.deepseek,
         ApiKey::Tavily => &key_state.tavily,
-        ApiKey::Openai | ApiKey::Mathpix => crate::concept::keys::secret(which),
+        ApiKey::Openai | ApiKey::Mathpix => openai_or_mathpix(which),
         ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter => gateway_secret(which),
     }
 }
 
-/// 网关自己管的几把（别的几把在排版 Agent、`KeyState`、概念研究那里）
+/// OpenAI、Mathpix（`app_id:app_key` 一对存在一个条目里）
+fn openai_or_mathpix(which: ApiKey) -> &'static Secret {
+    static OPENAI: OnceLock<Secret> = OnceLock::new();
+    static MATHPIX: OnceLock<Secret> = OnceLock::new();
+    let cell = if which == ApiKey::Mathpix { &MATHPIX } else { &OPENAI };
+    cell.get_or_init(|| Secret::for_key(which, crate::agent::official()))
+}
+
+/// 界面上分两个框填的 Mathpix：拼成一个条目
+pub fn mathpix_pair(app_id: &str, app_key: &str) -> String {
+    format!("{}:{}", app_id.trim(), app_key.trim())
+}
+
+/// 网关自己管的几把（别的几把在排版 Agent、`KeyState` 和上面的 `openai_or_mathpix`）
 pub fn gateway_secret(which: ApiKey) -> &'static Secret {
     static GOOGLE: OnceLock<Secret> = OnceLock::new();
     static META: OnceLock<Secret> = OnceLock::new();
@@ -101,7 +115,7 @@ pub fn key_of(p: Provider) -> Option<ApiKey> {
 }
 
 pub fn secret<'a>(app: &'a AppHandle, which: ApiKey) -> &'a Secret {
-    // 几把密钥都活在 Tauri 管着的状态里（排版 Agent、`KeyState` 各一份，概念研究、网关的在进程级的静态变量里）
+    // 几把密钥都活在 Tauri 管着的状态里（排版 Agent、`KeyState` 各一份，OpenAI、Mathpix 和网关的在进程级的静态变量里）
     let agent: tauri::State<'a, AgentState> = app.state();
     let key_state: tauri::State<'a, KeyState> = app.state();
     secret_of(which, agent.inner(), key_state.inner())
@@ -117,7 +131,7 @@ pub fn load(app: &AppHandle, which: ApiKey) -> Result<String, String> {
     load_from(&app.state::<AgentState>(), &app.state::<KeyState>(), which)
 }
 
-/// 同 [`present`]，给手里只有这几份状态的（概念研究的命令和它的测试）：钥匙串里有、或设置里记着存过
+/// 同 [`present`]，给手里只有这几份状态的（解析成文本的命令）：钥匙串里有、或设置里记着存过
 pub fn present_in(state: &AppState, agent: &AgentState, key_state: &KeyState, which: ApiKey) -> bool {
     let saved = crate::agent::setting(state, key_saved_setting(which)).as_deref() == Some("1");
     secret_of(which, agent, key_state).known_present(saved)

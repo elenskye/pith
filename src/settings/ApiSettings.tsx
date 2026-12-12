@@ -17,7 +17,6 @@ export function useModelStatus() {
   const put = (s: ModelStatus) => {
     qc.setQueryData(["modelStatus"], s);
     void qc.invalidateQueries({ queryKey: ["agentStatus"] });
-    void qc.invalidateQueries({ queryKey: ["conceptStatus"] });
   };
   return { status, put };
 }

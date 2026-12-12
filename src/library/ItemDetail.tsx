@@ -146,7 +146,7 @@ function ParentLink({ parent, onSelect }: { parent: Parent | null; onSelect: (s:
   );
 }
 
-/** EPUB / PDF 附件：解析成文本（v0.4 概念研究）；解析过的显示「概念页」和「重新解析」 */
+/** EPUB / PDF 附件：解析成文本；解析过的显示「打开书」和「重新解析」 */
 function ParseButton({ id, title, contentType, status }: { id: number; title: string; contentType: string | null; status: string }) {
   const [open, setOpen] = useState(false);
   const ok = status !== "missing" && (contentType === "application/epub+zip" || contentType === "application/pdf");
@@ -158,7 +158,7 @@ function ParseButton({ id, title, contentType, status }: { id: number; title: st
       {parsed.data ? (
         <>
           <button onClick={() => go(parsed.data!)} className="pd-btn">
-            概念页
+            打开书
           </button>
           <button onClick={() => setOpen(true)} className="pd-btn">
             重新解析

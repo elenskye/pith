@@ -768,27 +768,14 @@ export type ResearchProducerKind =
   | "cn_media"
   | "self_media"
   | "unknown";
-/** 模型的单价（美元 / 百万 token）和搜索的单价 */
-export type ModelPrices = { models: Record<string, { input: number; output: number }>; tavilyCreditUsd: number | null; claudeSearchUsd: number | null };
 
-// ---------- 概念研究（Rust：src-tauri/src/concept/、crates/concept-engine） ----------
+// ---------- 文本层：解析好的书（Rust：src-tauri/src/concept/、crates/concept-engine） ----------
 
 export type ConceptRole = "body" | "heading" | "sidenote" | "note" | "guide" | "matter";
 export type ConceptUnitKind = "book" | "chapter" | "section" | "part" | "container" | "guide" | "notes" | "matter";
 export type ConceptNumbering = "glasgow" | "chapter" | "plain";
-export type ConceptEntry = "chapter" | "selection" | "question" | "concept" | "card";
-export type ConceptProduce = "concept" | "argument" | "comment" | "counterfactual" | "note" | "relation";
-export type ConceptCardKind = "concept" | "argument" | "comment" | "counterfactual" | "note";
-export type ConceptCategory = "original" | "others" | "explanation" | "speculation";
-export type ConceptCheckStatus = "pending" | "verified" | "unanchored" | "speculative";
-export type ConceptZhStatus = "verified" | "paragraph_only" | "unaligned";
 /** 一章是怎么对上的：exact 段数相同、按顺序对；fitted 段数不同、算法对的（可能有偏差）；none 没对上 */
 export type ConceptAlignMethod = "exact" | "fitted" | "none";
-export type ConceptRelationKind = "cause" | "contains" | "opposes" | "example" | "premise" | "revises";
-export type ConceptRunStatus = "ready" | "running" | "cancelled" | "failed" | "done";
-export type ConceptStepKind = "model" | "library" | "web";
-/** 1.3.4 起概念研究的模型是预设：哪个接口的密钥都可能要 */
-export type ConceptKeyWhich = ApiKeyWhich;
 
 export type ConceptRoleCounts = { body: number; heading: number; sidenote: number; note: number; guide: number; matter: number };
 export type ConceptUnitPreview = { index: number; key: string; label: string; kind: ConceptUnitKind; depth: number; counts: ConceptRoleCounts; pages: [string, string] | null; first: string };
@@ -824,33 +811,17 @@ export type ConceptTextSummary = {
   warnings: string[];
 };
 
-/** 这个附件已经解析过的文本，和重新解析会动到的研究、卡片（译本还算上原著上的研究） */
-export type ConceptExisting = { uid: string; runs: number; cards: number };
-/** `existing` 不为空：确认后走 conceptTextReparse（就地替换），不再存第二份 */
-export type ConceptTextPreview = { ticket: number; preview: ConceptPreview; candidates: ConceptTextSummary[]; existing: ConceptExisting | null; converter: string | null; mock: boolean };
+/** `existing`（这个附件已经解析过的文本 uid）不为空：确认后走 conceptTextReparse（就地替换），不再存第二份 */
+export type ConceptTextPreview = { ticket: number; preview: ConceptPreview; candidates: ConceptTextSummary[]; existing: string | null; converter: string | null; mock: boolean };
 export type ConceptPrepared =
   | ({ kind: "epub" } & ConceptTextPreview)
-  | { kind: "pdf"; ticket: number; pages: number; limit: number; overLimit: boolean; hasMathpix: boolean; costUsd: number; budgetUsd: number; monthSpentUsd: number; mock: boolean; existing: ConceptExisting | null };
-/** 重新解析后一句的结果：原位跟过去 / 位置变了 / 没挂上原文 */
-export type ConceptReanchorOutcome = "kept" | "moved" | "lost";
-/** 有变化的一句：`at` 是卡片编号（K3）或关系编号（R2），`sentence` 从 1 起（关系的说明是 null） */
-export type ConceptReanchorChange = { at: string; title: string; sentence: number | null; outcome: ConceptReanchorOutcome; from: string | null; to: string | null; zhLost: boolean; note: string | null };
-export type ConceptReparseRun = {
-  uid: string;
-  textUid: string;
-  skillTitle: string;
-  label: string;
-  cards: number;
-  kept: number;
-  moved: number;
-  lost: number;
-  zhLost: number;
-  scopeDropped: number;
-  changes: ConceptReanchorChange[];
-  findings: ConceptFinding[];
-};
-export type ConceptReparseReport = { uid: string; backup: string; paragraphs: number; cards: number; kept: number; moved: number; lost: number; zhLost: number; findings: number; runs: ConceptReparseRun[] };
+  | { kind: "pdf"; ticket: number; pages: number; limit: number; overLimit: boolean; hasMathpix: boolean; costUsd: number; budgetUsd: number; monthSpentUsd: number; mock: boolean; existing: string | null };
+export type ConceptReparseReport = { uid: string; backup: string; paragraphs: number };
 export type ConceptReparseResult = { summary: ConceptTextSummary; report: ConceptReparseReport };
+
+/** 解析成文本的设置：PDF 超过多少页提示改用 EPUB、Mathpix 的接口地址 */
+export type ConceptTextSettings = { pdfPageLimit: number; mathpixBase: string | null };
+export type ConceptTextSettingsView = { settings: ConceptTextSettings; mathpixPageUsd: number };
 
 export type ConceptUnitInfo = {
   index: number;
@@ -915,47 +886,6 @@ export type ConceptUnitView = {
   language: string;
 };
 
-export type ConceptSearchHit = {
-  seq: number;
-  key: string;
-  role: ConceptRole;
-  unit: number;
-  unitKey: string;
-  unitLabel: string;
-  text: string;
-  viaTranslation: boolean;
-  translationKey: string | null;
-  translationText: string | null;
-};
-
-/** 「问这本书」按意思找到的一段：比按词检索多了相关度和找到的方式 */
-export type ConceptAskHit = ConceptSearchHit & {
-  /** 相关度 0…1（重排的分数；重排用不了时是向量的相似度；按词检索时是 null） */
-  score: number | null;
-  via: "semantic" | "keyword" | "both";
-};
-
-/** 一份文本的语义索引建到哪了（向量在 search.db，本机模型算的） */
-export type ConceptIndexStatus = {
-  textUid: string;
-  total: number;
-  done: number;
-  running: boolean;
-  error: string | null;
-  /** 向量模型的名字；本机模型用不了时是 null，issue 说原因 */
-  model: string | null;
-  issue: string | null;
-};
-
-export type ConceptAskResult = {
-  hits: ConceptAskHit[];
-  /** semantic：按意思找的；keyword：退回了按词检索 */
-  mode: "semantic" | "keyword";
-  reranked: boolean;
-  note: string | null;
-  index: ConceptIndexStatus;
-};
-
 export type LocalServiceModel = { key: string; name: string; context: number; query: string | null };
 
 /** 本机模型（~/Documents/LLM 里的向量和重排模型）的状态 */
@@ -968,221 +898,6 @@ export type LocalStatus = {
   rerankRunning: boolean;
   issue: string | null;
 };
-
-export type ConceptSkillStep = {
-  id: string;
-  kind: ConceptStepKind;
-  title: string;
-  produces: ConceptProduce[];
-  input: string[];
-  maxOutputTokens: number;
-  optional: boolean;
-  offByDefault: boolean;
-  maxResults: number;
-  instructions: string;
-};
-export type ConceptSkill = {
-  name: string;
-  title: string;
-  version: number;
-  description: string;
-  entries: ConceptEntry[];
-  produces: ConceptProduce[];
-  steps: ConceptSkillStep[];
-  general: string;
-  origin: "builtin" | "user";
-  overridesBuiltin: boolean;
-  needsInstruction: boolean;
-};
-
-export type ConceptSettings = {
-  model: string;
-  effort: string;
-  dedicatedSearch: boolean;
-  pdfPageLimit: number;
-  openaiBase: string | null;
-  mathpixBase: string | null;
-  prices: ModelPrices;
-};
-
-export type ConceptStatus = {
-  mock: boolean;
-  settings: ConceptSettings;
-  keys: { which: ConceptKeyWhich; label: string; has: boolean; place: AgentKeyPlace; needed: boolean }[];
-  provider: string;
-  searchEngine: string;
-  skills: ConceptSkill[];
-  brokenSkills: { folder: string; error: string }[];
-  skillsDir: string;
-  priceInput: number;
-  priceCached: number;
-  priceOutput: number;
-  longContextTokens: number;
-  webSearchUsd: number;
-  mathpixPageUsd: number;
-  budgetUsd: number;
-  monthSpentUsd: number;
-  calls: (AgentCall & { provider: string; kind: string; searches: number })[];
-  running: string | null;
-};
-
-export type ConceptSpan = { start: number; end: number };
-export type ConceptCheck = {
-  status: ConceptCheckStatus;
-  span: ConceptSpan | null;
-  pages: string | null;
-  zhParagraph: string | null;
-  zhStatus: ConceptZhStatus | null;
-  zhSpan: ConceptSpan | null;
-  note: string | null;
-};
-export type ConceptSentence = { category: ConceptCategory; text: string; paragraph: string | null; quote: string | null; zh: string | null; source: string | null; check: ConceptCheck };
-export type ConceptCard = { id: string; kind: ConceptCardKind; title: string; sentences: ConceptSentence[]; step: string; about: string[] };
-export type ConceptRelation = { id: string; from: string; to: string; kind: ConceptRelationKind; note: ConceptSentence; step: string };
-export type ConceptSource = {
-  id: string;
-  origin: "library" | "web";
-  title: string;
-  itemId: number | null;
-  attachmentId: number | null;
-  url: string | null;
-  finalUrl: string | null;
-  sha256: string | null;
-  ext: string | null;
-  fetchedAt: string | null;
-  textChars: number;
-  error: string | null;
-  addedItem: number | null;
-};
-export type ConceptScope = {
-  entry: ConceptEntry;
-  text: string;
-  translation: string | null;
-  paragraphs: string[];
-  unit: string | null;
-  question: string | null;
-  terms: string[];
-  cards: [string, string][];
-  instruction: string | null;
-  skip: string[];
-  with: string[];
-};
-export type ConceptStepRecord = {
-  id: string;
-  label: string;
-  at: string;
-  provider: string;
-  model: string;
-  inputTokens: number;
-  outputTokens: number;
-  searches: number;
-  costUsd: number;
-  mock: boolean;
-  ok: boolean;
-  note: string | null;
-  raw: string | null;
-};
-export type ConceptRun = {
-  uid: string;
-  skill: string;
-  skillTitle: string;
-  skillVersion: number;
-  scope: ConceptScope | null;
-  status: ConceptRunStatus;
-  nextStep: number;
-  error: string | null;
-  model: { provider: string; model: string };
-  effort: string;
-  mock: boolean;
-  createdAt: string;
-  updatedAt: string;
-  finishedAt: string | null;
-  steps: ConceptStepRecord[];
-  cards: ConceptCard[];
-  relations: ConceptRelation[];
-  sources: ConceptSource[];
-  rejected: { step: string; card: string; sentence: ConceptSentence; reason: string }[];
-  targets: ConceptCard[];
-  previous: string | null;
-};
-export type ConceptFinding = { at: string; sentence: number | null; message: string };
-/** aligned：原著的段落对齐的中译段落（「译:」开头的引用名，一段可能对着几段，都在 paragraphs 里） */
-export type ConceptAnchoredParagraph = { key: string; text: string; role: ConceptRole; pages: string | null; unit: number; seq: number; translation: boolean; aligned: string[] };
-export type ConceptRunView = {
-  textUid: string;
-  translationUid: string | null;
-  run: ConceptRun;
-  findings: ConceptFinding[];
-  svg: string;
-  running: boolean;
-  costUsd: number;
-  paragraphs: ConceptAnchoredParagraph[];
-};
-export type ConceptRunSummary = {
-  uid: string;
-  textUid: string;
-  skill: string;
-  skillTitle: string;
-  status: ConceptRunStatus;
-  mock: boolean;
-  unit: string | null;
-  firstParagraph: string | null;
-  label: string;
-  createdAt: string;
-  cards: { key: string; kind: ConceptCardKind; title: string }[];
-};
-export type ConceptRunRequest = {
-  textUid: string;
-  skill: string;
-  entry: ConceptEntry;
-  paragraphs?: string[];
-  unit?: string | null;
-  question?: string | null;
-  terms?: string[];
-  cards?: [string, string][];
-  instruction?: string | null;
-  skip?: string[];
-  with?: string[];
-};
-export type ConceptStepLine = { id: string; title: string; kind: ConceptStepKind; sends: string; maxOutputTokens: number; inputTokens: number; typicalUsd: number; maxUsd: number };
-export type ConceptRunPreview = {
-  ticket: number;
-  skill: string;
-  skillTitle: string;
-  resume: string | null;
-  paragraphs: number;
-  chars: number;
-  languages: string[];
-  first: string | null;
-  last: string | null;
-  targets: string[];
-  steps: ConceptStepLine[];
-  provider: string;
-  model: string;
-  effort: string;
-  searchEngine: string;
-  typicalUsd: number;
-  maxUsd: number;
-  budgetUsd: number;
-  monthSpentUsd: number;
-  withinBudget: boolean;
-  missingKeys: string[];
-  mock: boolean;
-};
-export type ConceptProgress = { uid: string; step: string; done: number; total: number; message: string };
-export type ConceptExportFormat = "markdown" | "html" | "docx";
-export type ConceptQuote = {
-  runUid: string;
-  card: string;
-  cardTitle: string;
-  text: string;
-  language: string;
-  paragraph: string;
-  pages: string | null;
-  zh: string | null;
-  zhParagraph: string | null;
-};
-
 
 // ---------- 接口、模型预设和用量（1.3.4 起预设制，src-tauri/src/gateway/） ----------
 
@@ -1220,7 +935,7 @@ export type ModelDef = {
 };
 export type ModelItemView = { id: string; label: string; def: ModelDef; ready: boolean; presets: string[] };
 /** find：查和搜（2.0.0 第 13 期加）；subagent：读（第 13 期起叫「读」，键不变）。第 15 期起没有「对话」「编码」两格：主角色用自己的预设 */
-export type PresetSlot = "find" | "subagent" | "worker" | "review" | "web" | "import" | "concept" | "format";
+export type PresetSlot = "find" | "subagent" | "worker" | "review" | "web" | "import" | "format";
 export type Preset = { id: string; name: string; model: string; think: boolean; effort: string | null; note: string };
 export type PresetView = Preset & {
   modelLabel: string;
@@ -1288,11 +1003,10 @@ export type UsageSummary = {
 // ---------- 对话、角色、知识库（1.1.0 起回答是 Agent 循环，src-tauri/src/harness/） ----------
 
 /** 技能：对话里点名用（/），跑的还是原来的那套流程 */
-export type SkillId = "concept" | "format";
+export type SkillId = "format";
 
 export type ChatSummary = {
-  /** 以前的研究还没有对话时是 null（点开接着问时再建） */
-  uid: string | null;
+  uid: string;
   title: string;
   role: string;
   skill: SkillId | null;
@@ -1368,8 +1082,8 @@ export type ChangeSpend = { usd: number | null; overBudget: boolean; what: strin
 export type ChangeAnswer = { kind: "change"; checked: string[] };
 /** 一回里问过的一张：答了带回答；retired：没回答、直接说了别的 */
 export type ChatAsked = { card: AskCard; callId: string; answer?: AskAnswer | ChangeAnswer | null; retired?: boolean };
-/** 回答里的改动行（2.0.0 第 14 期）：Auto 做的、改库卡确认后做的，一次调用一行；summary 是整句（「加减标签 · 改了 3 条」「开概念研究 · 开始了」）；
- *  undoable：能不能撤（开概念研究不能，不画「撤销」）；undone：撤过了 */
+/** 回答里的改动行（2.0.0 第 14 期）：Auto 做的、改库卡确认后做的，一次调用一行；summary 是整句（「加减标签 · 改了 3 条」「种进知识库 · 已经在了」）；
+ *  undoable：能不能撤（没改成什么的不能，不画「撤销」）；undone：撤过了 */
 export type ChatChange = { id: string; tool: string; summary: string; undoable: boolean; undone: boolean };
 /** 写的工具的权限（2.0.0 第 14 期）：never 模型看不到、ask 出改库卡、auto 直接做 */
 export type PermLevel = "never" | "ask" | "auto";
@@ -1380,7 +1094,7 @@ export type PermRow = {
   /** 插件的中文名（plugin.json 的 pith.title） */
   pluginTitle: string;
   label: string;
-  writes: "library" | "kb" | "research" | "chat" | "project";
+  writes: "library" | "kb" | "chat" | "project";
   undo: "library" | "kb" | "chat" | "round" | "none";
   level: PermLevel;
   fixed: boolean;
@@ -1605,7 +1319,7 @@ export type Material = {
   sub: string;
   body: string;
   stage: number;
-  /** concept_text / report / concept_card（研究 uid#卡片 key）/ web_page / attachment（文献库的 PDF，1.2.0）/ conversation */
+  /** concept_text / report / web_page / attachment（文献库的 PDF，1.2.0）/ conversation */
   sourceKind: string | null;
   sourceRef: string | null;
   conversation: string | null;
@@ -1767,7 +1481,6 @@ export const api = {
   chatSkillSave: (uid: string, position: number) => invoke<Chat>("chat_skill_save", { uid, position }),
   /** 输入框 / 里列的技能：自带插件的、站主的、这个项目的 */
   chatSkills: (project: string | null) => invoke<SkillFile[]>("chat_skills", { project }),
-  chatOpenRef: (skill: SkillId, refUid: string, title: string) => invoke<string>("chat_open_ref", { skill, refUid, title }),
   chatLink: (uid: string, skill: SkillId, refUid: string) => invoke<void>("chat_link", { uid, skill, refUid }),
   chatRename: (uid: string, title: string) => invoke<void>("chat_rename", { uid, title }),
   chatDelete: (uid: string) => invoke<void>("chat_delete", { uid }),
@@ -1859,7 +1572,7 @@ export const api = {
   },
   /** 在后台补齐向量 */
   kbIndexStart: () => invoke<KbIndexStatus>("kb_index_start"),
-  /** 能种进知识库的：解析好的书、做完的调查、概念研究的卡片、文献库的 PDF */
+  /** 能种进知识库的：解析好的书、做完的调查、文献库的 PDF */
   kbCandidates: () => invoke<Material[]>("kb_candidates"),
   /** 种文献库的 PDF 进知识库：几份附件、一条文献的 PDF、或一个集合里现在有的 PDF（1.2.0 第 3 期）；kb 空着：第一个知识库 */
   kbPlantPdfs: (kb: string | null, what: { attachments?: number[]; item?: number; collection?: number; includeChildren?: boolean }) =>
@@ -2064,16 +1777,15 @@ export const api = {
   researchTrust: () => invoke<TrustRow[]>("research_trust"),
   /** 改一类的等级（null = 改回默认），交回整张名单 */
   researchTrustSet: (producer: ResearchProducerKind, tier: ReportTier | null) => invoke<TrustRow[]>("research_trust_set", { producer, tier }),
-  /** 概念研究：设置、密钥（OpenAI 一个框；Mathpix 两个框：appId、appKey） */
-  conceptStatus: () => invoke<ConceptStatus>("concept_status"),
-  conceptSettingsSet: (settings: ConceptSettings) => invoke<ConceptStatus>("concept_settings_set", { settings }),
-  conceptSkillsReveal: () => invoke<void>("concept_skills_reveal"),
+  /** 解析成文本的设置（PDF 页数上限、Mathpix 的接口地址） */
+  conceptTextSettings: () => invoke<ConceptTextSettingsView>("concept_text_settings"),
+  conceptTextSettingsSet: (settings: ConceptTextSettings) => invoke<ConceptTextSettingsView>("concept_text_settings_set", { settings }),
   /** 解析成文本：EPUB 直接出结构预览；PDF 先算页数和费用，确认后 conceptPdfConvert（联网或本机） */
   conceptTextPrepare: (attachmentId: number) => invoke<ConceptPrepared>("concept_text_prepare", { attachmentId }),
   conceptPdfConvert: (ticket: number, local: boolean) => invoke<ConceptTextPreview>("concept_pdf_convert", { ticket, local }),
   conceptTextRenumber: (ticket: number, numbering: ConceptNumbering) => invoke<ConceptTextPreview>("concept_text_renumber", { ticket, numbering }),
   conceptTextSave: (ticket: number, originalUid: string | null) => invoke<ConceptTextSummary>("concept_text_save", { ticket, originalUid }),
-  /** 附件已经解析过：就地换掉文本（uid、研究、译本关联都在），重新对齐，旧卡片按引文重新找锚点；先做「导入前」备份 */
+  /** 附件已经解析过：就地换掉文本（uid、译本关联都在），重新对齐；先做「导入前」备份 */
   conceptTextReparse: (ticket: number) => invoke<ConceptReparseResult>("concept_text_reparse", { ticket }),
   conceptTextLink: (uid: string, originalUid: string | null) => invoke<ConceptTextSummary>("concept_text_link", { uid, originalUid }),
   conceptTextDelete: (uid: string) => invoke<void>("concept_text_delete", { uid }),
@@ -2081,27 +1793,7 @@ export const api = {
   conceptAttachmentText: (attachmentId: number) => invoke<string | null>("concept_attachment_text", { attachmentId }),
   conceptTextGet: (uid: string) => invoke<ConceptTextView>("concept_text_get", { uid }),
   conceptUnitGet: (uid: string, unit: number) => invoke<ConceptUnitView>("concept_unit_get", { uid, unit }),
-  /** 段落检索：原著里搜不到的词先搜对齐的中译、再映射回原著；「；」分开的几个词各搜一遍 */
-  conceptSearch: (uid: string, query: string, limit?: number) => invoke<ConceptSearchHit[]>("concept_search", { uid, query, limit: limit ?? null }),
-  /** 「问这本书」：用本机的向量和重排模型按意思找段落；用不了时退回按词（result.mode、result.note 说明）。会在后台把没建完的索引建完 */
-  conceptAskSearch: (uid: string, question: string, limit?: number) => invoke<ConceptAskResult>("concept_ask_search", { uid, question, limit: limit ?? null }),
-  /** 在后台给一份文本（和它连着的译本）建语义索引；进度发事件 concept-index */
-  conceptIndexStart: (uid: string) => invoke<ConceptIndexStatus>("concept_index_start", { uid }),
   localStatus: () => invoke<LocalStatus>("local_status"),
-  /** prepare 不联网：算出每步发什么、最坏多少钱；用户确认后拿 ticket 调 execute（后台跑，事件 concept-progress / concept-done） */
-  conceptRunPrepare: (request: ConceptRunRequest) => invoke<ConceptRunPreview>("concept_run_prepare", { request, resume: null }),
-  conceptRunResumePrepare: (uid: string) => invoke<ConceptRunPreview>("concept_run_prepare", { request: null, resume: uid }),
-  conceptRerunPrepare: (uid: string) => invoke<ConceptRunPreview>("concept_rerun_prepare", { uid }),
-  conceptRunExecute: (ticket: number) => invoke<string>("concept_run_execute", { ticket }),
-  conceptCancel: () => invoke<void>("concept_cancel"),
-  conceptRunsList: (textUid: string) => invoke<ConceptRunSummary[]>("concept_runs_list", { textUid }),
-  conceptRunGet: (uid: string) => invoke<ConceptRunView>("concept_run_get", { uid }),
-  conceptRunDelete: (uid: string) => invoke<void>("concept_run_delete", { uid }),
-  /** 写到 dir 下的新文件（不覆盖），返回路径；在访达中显示用 reportReveal */
-  conceptExport: (uid: string, format: ConceptExportFormat, dir: string) => invoke<string>("concept_export", { uid, format, dir }),
-  conceptAddToLibrary: (uid: string, keys: string[]) => invoke<{ added: { key: string; itemId: number; created: boolean; attachmentError: string | null }[]; view: ConceptRunView }>("concept_add_to_library", { uid, keys }),
-  /** Word 搜索窗：一条文献解析过的书里，卡片上核对通过的原文 */
-  conceptQuotes: (itemUid: string) => invoke<ConceptQuote[]>("concept_quotes", { itemUid }),
   /** 置顶搜索窗 */
   pickerSession: () => invoke<PickerSession | null>("picker_session"),
   pickerSearch: (q: string) => invoke<PickInfo[]>("picker_search", { q }),

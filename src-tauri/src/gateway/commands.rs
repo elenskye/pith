@@ -346,7 +346,7 @@ pub fn model_free_set(app: AppHandle, state: State<AppState>, provider: Provider
 /// 填一把密钥。Mathpix 要两项：`key` 是 app_id，`app_key` 是 app_key
 #[tauri::command(async)]
 pub fn model_key_set(app: AppHandle, state: State<AppState>, which: ApiKey, key: String, app_key: Option<String>) -> Result<ModelStatus, String> {
-    let value = if which == ApiKey::Mathpix { crate::concept::keys::mathpix_pair(&key, app_key.as_deref().unwrap_or("")) } else { key };
+    let value = if which == ApiKey::Mathpix { keys::mathpix_pair(&key, app_key.as_deref().unwrap_or("")) } else { key };
     keys::save(&app, which, &value)?;
     Ok(status(&app, &state))
 }

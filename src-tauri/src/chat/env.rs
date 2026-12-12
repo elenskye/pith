@@ -94,8 +94,6 @@ pub struct ChatEnv<'a> {
     pub layer: Option<String>,
     /// 派到后台（2.0.0 第 13 期，`super::tasks`）：主对话才有；后台的活、子代理、测试没有
     pub spawn: Option<Box<Spawn<'a>>>,
-    /// 开概念研究（2.0.0 第 14 期，`super::changes`）：App 里的主对话才有
-    pub starter: Option<Box<super::changes::Starter<'a>>>,
 }
 
 /// 派一件后台的活：交回给模型看的一句
@@ -179,7 +177,6 @@ impl ChatEnv<'_> {
             conversation: self.conversation.as_deref(),
             files: self.files.as_deref(),
             fetch: &fetch,
-            starter: self.starter.as_deref(),
             planted: &*self.backfill,
             cancel: self.cancel,
         };

@@ -16,20 +16,19 @@ use engine_web::{Error, FetchOptions, HostPacer, PageCache, Transport};
 /// 同一个站点两次请求之间至少隔多久
 pub const HOST_GAP: Duration = Duration::from_millis(1500);
 
-/// 整个 App 一份：概念研究、对话的抓取都排在一起
+/// 整个 App 一份：所有抓取都排在一起
 pub fn pacer() -> Arc<HostPacer> {
     static PACER: OnceLock<Arc<HostPacer>> = OnceLock::new();
     PACER.get_or_init(|| Arc::new(HostPacer::new(HOST_GAP))).clone()
 }
 
 /// 整个 App 一份网页缓存（对话用；15 分钟、200 页、64 MB）：接着读、`web_find` 跟在 `web_fetch` 后面都不重抓。
-/// 概念研究不用（重查要看到变化）
 pub fn page_cache() -> Arc<PageCache> {
     static CACHE: OnceLock<Arc<PageCache>> = OnceLock::new();
     CACHE.get_or_init(|| Arc::new(PageCache::new())).clone()
 }
 
-/// 真的联网时的抓取设置（App 直接调引擎时用：概念研究；对话的工具另加缓存和渲染）
+/// 真的联网时的抓取设置（对话的工具在这上面另加缓存和渲染）
 pub fn options() -> FetchOptions {
     FetchOptions {
         user_agent: crate::metadata::net::APP_UA.into(),

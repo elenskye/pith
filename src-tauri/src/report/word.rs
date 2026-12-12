@@ -1,7 +1,7 @@
-//! 报告、概念研究导出成 Word：同一份 `research_engine::render::Doc` 换成 engine-word 的中性文档，交 `create::docx` 生成
+//! 报告导出成 Word：同一份 `research_engine::render::Doc` 换成 engine-word 的中性文档，交 `create::docx` 生成
 //! （引擎写出前自己读回核对）。和 Markdown、HTML 内容一致。
 //!
-//! - 标题、署名（副标题）；开头一段一个一级标题（深度调研「短答」，概念研究「概要」）；`rest` 给了就在后面各节前加一个一级标题、
+//! - 标题、署名（副标题）；开头一段一个一级标题（深度调研是「短答」）；`rest` 给了就在后面各节前加一个一级标题、
 //!   各节用二级，不然各节直接一级。
 //! - 行内：`Strong` 加粗；`Ref` 是加粗的文档内跳转（指到表格那一行的书签，指不到的只加粗）；`Flag` 红字黄底加粗、后面小一号写原因；
 //!   `Tag` 写成「〔标签〕」，深黄。
@@ -198,9 +198,9 @@ pub(crate) mod tests {
         assert_eq!(pkg.get(media).unwrap(), tiny_png().as_slice(), "PNG 原样放进去");
     }
 
-    /// 概念研究用自己的标题：「概要」，各节直接是一级标题
+    /// 开头一段换个标题（「概要」）、不给 `rest`：各节直接是一级标题
     #[test]
-    fn concept_headings() {
+    fn own_lead_heading() {
         let bytes = docx(&sample(), "概要", None, &BTreeMap::new()).unwrap();
         let doc = Document::open(&bytes).unwrap();
         let o = doc.outline().unwrap();

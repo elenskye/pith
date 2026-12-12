@@ -1,4 +1,4 @@
-//! 写的工具和它们的权限：文献库、知识库、开概念研究、换预设这些会改东西的工具，
+//! 写的工具和它们的权限：文献库、知识库、换预设这些会改东西的工具，
 //! 每个一档——Never（模型看不到）、Ask（出改库卡，站主勾了才做）、Auto（直接做，回答里留一行、能撤）。
 //!
 //! **只在这一处查**：`Toolbox::run_one` 碰到有 `writes` 的工具（项目里的那几个除外，照旧）只交给 [`call`]；
@@ -38,7 +38,6 @@ pub enum Level {
 pub enum Writes {
     Library,
     Kb,
-    Research,
     Chat,
     Project,
 }
@@ -109,7 +108,6 @@ pub fn label(name: &str) -> &'static str {
         "report_write" => "报告进知识库",
         "kb_place" => "放进另一个库",
         "kb_stage" => "改生长阶段",
-        "concept_start" => "开概念研究",
         "chat_preset" => "换预设",
         "write_file" => "写文件",
         "write_patch" => "改文件",
@@ -154,7 +152,7 @@ pub struct Spend {
     /// 会超过这个月的上限
     #[serde(default)]
     pub over_budget: bool,
-    /// 这一类活最近 24 小时已花的（Pith 的账里按用途取，`Ledger::day_total`）
+    /// 这一类活最近 24 小时已花的（调用的一方从账里取）
     #[serde(default)]
     pub day_usd: f64,
     /// 花在哪（几个字）
@@ -169,17 +167,6 @@ pub const SPEND_DAY_USD: f64 = 5.0;
 impl Spend {
     pub fn asks(&self) -> bool {
         self.over_budget || self.usd.is_none_or(|u| u > SPEND_ASK_USD || self.day_usd + u > SPEND_DAY_USD)
-    }
-
-    /// 确认时拿到的新报价（`self`）要不要重新问：卡上那份不用问、新的要问，新的会超月上限而卡上那份不会，
-    /// 或比卡上的贵出 $0.5（算不出也算）
-    pub fn changed_from(&self, card: &Spend) -> bool {
-        let dearer = match (self.usd, card.usd) {
-            (Some(n), Some(o)) => n > o + SPEND_ASK_USD,
-            (None, Some(_)) => true,
-            _ => false,
-        };
-        dearer || (self.asks() && !card.asks()) || (self.over_budget && !card.over_budget)
     }
 
     fn card(&self, title: &str) -> AskCard {
@@ -231,7 +218,7 @@ pub struct Row {
     pub summary: String,
     #[serde(default)]
     pub undone: bool,
-    /// 能不能撤（开概念研究不能；界面上没有「撤销」）
+    /// 能不能撤（种进知识库时已经在了、报告没换的不能；界面上没有「撤销」）
     #[serde(default = "yes")]
     pub undoable: bool,
     /// 怎么撤（程序自己的写法，给界面前去掉）

@@ -1,22 +1,17 @@
-//! 旧流程（概念研究、Word 排版；v0.3 的事实调查已拿掉）经网关调预设。以前它们各带一个写死的客户端
-//! （Claude、OpenAI Responses、DeepSeek），只能用那几个模型；现在都走网关，十个接口的预设都能用。
+//! Word 排版经网关调预设（`FormatPort`）。以前它带一个写死的 Claude 客户端，只能用那一家；现在走网关，十个接口的预设都能用。
 //!
-//! - 旧流程要的是一个 JSON 对象：能约束的接口（Anthropic、OpenAI、Meta、Gemini）照 JSON Schema 约束，别的靠系统提示里的要求；
+//! - 排版要的是一个 JSON 对象：能约束的接口（Anthropic、OpenAI、Meta、Gemini）照 JSON Schema 约束，别的靠系统提示里的要求；
 //!   读回来先把 JSON 抠出来（去掉 ```json 围栏、前后的话），再交给原来的解析和核对，程序照旧不信模型的话。
 //! - 输出上限照模型的最大（思考算在里面），和对话一样；想多深照预设。
-//! - 概念研究：发之前查月上限、收完记账都由网关做（`meter::send`，用途照旧：concept……）。
-//!   Word 排版 1.3.5 起也由网关查上限、记账（以前在 `agent::call` 里按写死的 Claude 价和 48K 输出查，实际发的是预设模型的最大输出）。
-//! - 计划时让模型自己上网摸底（以前只有 Claude 能）不做了：搜索交给检索那一步。
+//! - 发之前查月上限、收完记账都由网关做（`meter::send`；1.3.5 以前在 `agent::call` 里按写死的 Claude 价和 48K 输出查，实际发的是预设模型的最大输出）。
 
 use std::sync::atomic::AtomicBool;
 
-use research_engine::model::ModelRef;
-use research_engine::ports::{ErrorKind as PortKind, ModelReply, ModelRequest, PortError, Usage};
 use serde_json::Value;
 
 use super::catalog::{self, Pick};
 use super::meter::{Meter, Use};
-use super::{Delta, ErrorKind, GateError, Message, Model, Request, Stop, SystemBlock};
+use super::{Delta, ErrorKind, Message, Model, Request, Stop, SystemBlock};
 
 /// 系统提示后面加的一段：只输出合这个 Schema 的 JSON
 pub fn json_instruction(schema: &Value) -> String {
@@ -54,47 +49,6 @@ pub fn request(pick: &Pick, system: &str, user: &[String], schema: &Value) -> Re
     };
     req.max_output_tokens = catalog::stream_max_output(pick.model, req.input_estimate());
     req
-}
-
-fn port_error(e: &GateError) -> PortError {
-    let kind = match e.kind {
-        ErrorKind::Cancelled => PortKind::Cancelled,
-        ErrorKind::Budget => PortKind::Budget,
-        ErrorKind::Auth => PortKind::Fatal,
-        _ => PortKind::Failed,
-    };
-    PortError::new(kind, e.message.clone())
-}
-
-/// 概念研究用的模型（`research_engine::ports::Model`）
-pub struct PortModel {
-    pub model: Box<dyn Model>,
-    pub pick: Pick,
-    pub meter: Meter,
-}
-
-impl research_engine::ports::Model for PortModel {
-    fn info(&self) -> ModelRef {
-        ModelRef { provider: self.pick.model.provider.id().into(), model: self.pick.model.api_model.into() }
-    }
-
-    fn complete(&self, req: &ModelRequest, cancel: &AtomicBool) -> Result<ModelReply, PortError> {
-        let r = request(&self.pick, &req.system, &req.user, &req.schema);
-        let (reply, cost) = super::meter::send(self.model.as_ref(), &self.meter, &Use { purpose: req.purpose.key(), conversation: None }, &r, &mut |_| {}, cancel).map_err(|e| port_error(&e))?;
-        let t = reply.tokens;
-        let usage = Usage { input_tokens: t.input + t.cache_read + t.cache_write, output_tokens: t.output, searches: 0, cost_usd: cost };
-        let fail = |message: String| PortError { kind: PortKind::Failed, message, usage };
-        match reply.stop {
-            Stop::MaxTokens => return Err(fail(format!("回答写到上限被截断了（思考也算在内），这一步的结果不能用。已经产生的 ${cost:.4} 记进了用量。可以换一个思考浅一点的预设再试。"))),
-            Stop::Refusal => return Err(fail(format!("模型拒绝回答{}。费用 ${cost:.4} 已记进用量。", reply.refusal.as_deref().map(|r| format!("（{r}）")).unwrap_or_default()))),
-            _ => {}
-        }
-        let text = json_text(&reply.message.text());
-        if text.trim().is_empty() {
-            return Err(fail(format!("模型没有给出文字。费用 ${cost:.4} 已记进用量，可以重试。")));
-        }
-        Ok(ModelReply { text, model: reply.model, usage })
-    }
 }
 
 /// Word 排版用的模型（`agent::claude::Model`）：经网关查上限、发、记账（`metered`）
@@ -144,19 +98,6 @@ impl crate::agent::claude::Model for FormatPort {
 }
 
 
-/// 一个预设经网关发（1.3.4）：密钥从 `keys` 的几把里取，Vertex 用 gcloud 的 ADC
-pub(crate) fn port_for(state: &crate::AppState, agent: &crate::agent::AgentState, key_state: &super::keys::KeyState, pick: Pick) -> Result<Box<dyn research_engine::ports::Model>, String> {
-    use super::http::{Credential, HttpModel};
-    let credential = match super::keys::key_of(pick.model.provider) {
-        Some(k) => Credential::Key(super::keys::load_from(agent, key_state, k)?),
-        None => Credential::Adc,
-    };
-    let vertex = super::commands::vertex_config(state);
-    let model = HttpModel::new(pick.model, credential, Some(&vertex)).map_err(|e| e.message)?;
-    let mut meter = Meter::new(&state.paths.root, crate::agent::budget(state), super::meter::prices(state));
-    meter.free = super::commands::free(state);
-    Ok(Box::new(PortModel { model: Box::new(model), pick, meter }))
-}
 #[cfg(test)]
 mod tests {
     use super::*;

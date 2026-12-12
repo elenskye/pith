@@ -665,7 +665,7 @@ fn an_epub_is_planted_as_a_parsed_book_with_its_pictures() {
     let got = plant(&c, &root, &path, &kb);
     assert_eq!(got.status, "new");
     let m = got.material.unwrap();
-    // 先解析成书（概念研究也能打开），材料是全文，块从书来
+    // 先解析成书（读书的页也能打开），材料是全文，块从书来
     assert_eq!((m.kind.as_str(), m.source_kind.as_deref(), m.title.as_str()), ("full", Some("concept_text"), "别针工厂"));
     assert!(m.sub.contains("EPUB"));
     let text_uid = m.source_ref.clone().unwrap();

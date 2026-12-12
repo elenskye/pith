@@ -174,7 +174,7 @@ pub fn pages_of(doc: &Document, ocr_limit: usize, stop: &AtomicBool, progress: &
 /// 下载、取回的 PDF 最多现场识别这么多页扫描页（第一次加载识别模型要十几秒，之后每页约半秒）
 pub const FETCH_OCR_PAGES: usize = 40;
 
-/// 下载来的 PDF 的正文（事实调查、联网、概念研究的「查文献库」）：页和页之间换页符；
+/// 下载来的 PDF 的正文（事实调查、联网）：页和页之间换页符；
 /// 一个字都没有返回原因；扫描页太多没识别完的在末尾说一声。
 pub fn fetched_text(bytes: &[u8]) -> Result<String, String> {
     let never = AtomicBool::new(false);

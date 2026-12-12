@@ -1,17 +1,15 @@
-//! 走 `research_engine::ports` 那一套接口的记账与预算（原是 v0.3 事实调查的）：各家的搜索、Claude 网页抓取、
-//! 概念研究的 OpenAI Responses、Mathpix。每次调用之前按最坏情况估费用，加上本月已花的超过月度上限就不发；
+//! 走 `research_engine::ports` 那一套接口的记账与预算（原是 v0.3 事实调查的）：各家的搜索、Claude 网页抓取、Mathpix。每次调用之前按最坏情况估费用，加上本月已花的超过月度上限就不发；
 //! 调用之后按接口返回的用量记进账本（`agent/usage.jsonl`，和网关 `gateway::meter`、排版 Agent 共用一本账、一个月度上限）。
 //! 和 `gateway::meter` 分开：那边查上限时占住这一笔（`Ledger::reserve`），这里只查不占（`Ledger::check`）。
 //!
-//! 真实接口（`web::claude`、`web::tavily`、`web::native`、`concept::responses`……）自己调 `Meter::check` / `Meter::record`；
-//! 模拟接口经 `Logged` 记一行「模拟」（不花钱，不计入上限），界面上的用量表照样看得到。还有几样发 HTTP 的小工具（`agent`、`post_json`、重试）。
+//! 真实接口（`web::claude`、`web::tavily`、`web::native`、`web::responses`……）自己调 `Meter::check` / `Meter::record`。
+//! 还有几样发 HTTP 的小工具（`agent`、`post_json`、重试）。
 
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use research_engine::model::ModelRef;
-use research_engine::ports::{ErrorKind, Model, ModelReply, ModelRequest, PortError, Search, SearchReply, Usage};
+use research_engine::ports::{ErrorKind, ModelRequest, PortError, Usage};
 
 use crate::agent::usage::{self, Call, Ledger, Prices, Tokens};
 
@@ -137,78 +135,6 @@ pub fn retry_after(resp: &ureq::http::Response<ureq::Body>) -> Option<u64> {
 pub fn detail(message: &str) -> String {
     let cleaned: String = message.split_whitespace().filter(|w| !(w.starts_with("sk-") || w.starts_with("tvly-"))).collect::<Vec<_>>().join(" ");
     if cleaned.is_empty() { String::new() } else { format!("（{}）", cleaned.chars().take(200).collect::<String>()) }
-}
-
-// ---------- 模拟接口的记账 ----------
-
-/// 模拟的模型：调用照常记一行账，标「模拟」、不算钱
-pub struct Logged<T> {
-    pub inner: T,
-    pub ledger: Ledger,
-    pub now: fn() -> String,
-}
-
-impl<T: Model> Model for Logged<T> {
-    fn info(&self) -> ModelRef {
-        self.inner.info()
-    }
-
-    fn is_mock(&self) -> bool {
-        self.inner.is_mock()
-    }
-
-    fn complete(&self, req: &ModelRequest, cancel: &AtomicBool) -> Result<ModelReply, PortError> {
-        let reply = self.inner.complete(req, cancel)?;
-        let info = self.inner.info();
-        let call = Call {
-            at: (self.now)(),
-            purpose: req.purpose.key().into(),
-            provider: info.provider,
-            kind: usage::KIND_MODEL.into(),
-            searches: reply.usage.searches,
-            model: reply.model.clone(),
-            tokens: Tokens { input: reply.usage.input_tokens, output: reply.usage.output_tokens, cache_read: 0, cache_write: 0 },
-            cost_usd: 0.0,
-            estimated: false,
-            mock: true,
-            note: None,
-            request_id: None,
-            conversation: None,
-        };
-        self.ledger.append(&call).map_err(|e| PortError::new(ErrorKind::Fatal, e))?;
-        Ok(reply)
-    }
-}
-
-impl<T: Search> Search for Logged<T> {
-    fn engine(&self) -> String {
-        self.inner.engine()
-    }
-
-    fn is_mock(&self) -> bool {
-        self.inner.is_mock()
-    }
-
-    fn search(&self, query: &str, max_results: usize, cancel: &AtomicBool) -> Result<SearchReply, PortError> {
-        let reply = self.inner.search(query, max_results, cancel)?;
-        let call = Call {
-            at: (self.now)(),
-            purpose: "research_search".into(),
-            provider: self.inner.engine(),
-            kind: usage::KIND_SEARCH.into(),
-            searches: reply.usage.searches,
-            model: self.inner.engine(),
-            tokens: Tokens::default(),
-            cost_usd: 0.0,
-            estimated: false,
-            mock: true,
-            note: None,
-            request_id: None,
-            conversation: None,
-        };
-        self.ledger.append(&call).map_err(|e| PortError::new(ErrorKind::Fatal, e))?;
-        Ok(reply)
-    }
 }
 
 /// 把接口里的用量换成引擎的 `Usage`

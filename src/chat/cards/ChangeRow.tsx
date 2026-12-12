@@ -1,11 +1,11 @@
 // 回答里的改动行（2.0.0 第 14 期）：Auto 做的、改库卡确认后做的，一次调用一行「图标 改了 3 条 · 撤销」。
-// 正在答的那一回（LiveReply，conv 空）只画图标和几个字，答完才能撤；undoable 是 false 的（开概念研究）不画撤销。
+// 正在答的那一回（LiveReply，conv 空）只画图标和几个字，答完才能撤；undoable 是 false 的（没改成什么，如「已经在了」）不画撤销。
 // summary 是后端给的整句，不再拼工具名。在文献库 ⌘Z 撤过的，后端当成已撤、照成功交回，这一行跟着变灰。
 // 点撤销 → chat_change_undo；撤了这一行变灰、不能再点；撤不了（之后别处又改过）一句短错（nav.say，和别处的错一样）。
 // 撤了以后照文献库的 ⌘Z 刷新全部查询（文献库、知识库那边看得到）。改文件的那一行（UndoRow）也是这一种行，放在最前面。
 import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { BookOpen, FolderInput, FolderPlus, Leaf, Merge, PencilLine, SlidersHorizontal, Sprout, Tag, Trash2, Undo2, WandSparkles, type LucideIcon } from "lucide-react";
+import { FolderInput, FolderPlus, Leaf, Merge, PencilLine, SlidersHorizontal, Sprout, Tag, Trash2, Undo2, WandSparkles, type LucideIcon } from "lucide-react";
 import { api, type ChatChange } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
 
@@ -19,7 +19,6 @@ const ICON: Record<string, LucideIcon> = {
   kb_add: Sprout,
   kb_place: FolderInput,
   kb_stage: Leaf,
-  concept_start: BookOpen,
   chat_preset: SlidersHorizontal,
   report_write: Sprout,
 };

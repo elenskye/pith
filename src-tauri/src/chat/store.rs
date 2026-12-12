@@ -2,7 +2,7 @@
 //!
 //! - 角色：内置五个写在这里（`BUILTIN`），改过的用同一个 uid 存进 roles 表；新建的也存进去。
 //! - 对话：消息的 body 是 JSON（前端照它画：你说的话、Pith 的状态行、段落、编号、反问、交付卡）。
-//!   概念研究没有对话，列表里照样列出来（`list`），点开、接着问时再建对话（`ensure_for_ref`）。
+//!   点名了技能的对话连着技能的那一次（`link`）。
 //! - 知识库在 `crate::kb`（1.1.0 第 3 期从这里挪出去：材料能进多个库、段落块、检索）。
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -140,8 +140,7 @@ pub fn role_delete(c: &Connection, uid: &str) -> Result<(), String> {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvSummary {
-    /// 以前的调查、研究还没有对话时是空的
-    pub uid: Option<String>,
+    pub uid: String,
     /// 属于哪个项目（2.0.0，项目的 uid）
     pub project: Option<String>,
     pub title: String,
@@ -659,19 +658,6 @@ pub fn preset_of(c: &Connection, uid: &str) -> Result<Option<String>, String> {
     c.query_row("SELECT preset FROM conversations WHERE uid = ?1", [uid], |r| r.get(0)).optional().map_err(err)?.ok_or_else(|| "这段对话不存在了。".to_string())
 }
 
-/// 技能的那次运行有没有对话
-pub fn by_ref(c: &Connection, skill: &str, ref_uid: &str) -> Result<Option<String>, String> {
-    c.query_row("SELECT uid FROM conversations WHERE skill = ?1 AND ref_uid = ?2 ORDER BY id LIMIT 1", [skill, ref_uid], |r| r.get(0)).optional().map_err(err)
-}
-
-/// 以前的调查、研究：点开接着问时建一段对话连上它
-pub fn ensure_for_ref(c: &Connection, skill: &str, ref_uid: &str, title: &str, now: &str) -> Result<String, String> {
-    match by_ref(c, skill, ref_uid)? {
-        Some(uid) => Ok(uid),
-        None => create(c, title, "pith", &[], Some(skill), Some(ref_uid), now),
-    }
-}
-
 /// 对话开始时还没跑技能（先确认计划），跑起来以后连上
 pub fn link(c: &Connection, uid: &str, skill: &str, ref_uid: &str, now: &str) -> Result<(), String> {
     let n = c.execute("UPDATE conversations SET skill = ?2, ref_uid = ?3, updated_at = ?4 WHERE uid = ?1", params![uid, skill, ref_uid, now]).map_err(err)?;
@@ -694,32 +680,16 @@ pub fn delete(c: &Connection, uid: &str) -> Result<(), String> {
     tx.commit()
 }
 
-/// 对话历史：对话，加上还没有对话的概念研究；新的在前
+/// 对话历史：新的在前
 pub fn list(c: &Connection) -> Result<Vec<ConvSummary>, String> {
     let mut st = c.prepare("SELECT v.uid, v.title, v.role_uid, v.skill, v.ref_uid, v.stage, v.created_at, v.updated_at, p.uid FROM conversations v LEFT JOIN projects p ON p.id = v.project_id").map_err(err)?;
     let mut out = st
         .query_map([], |r| {
-            Ok(ConvSummary { uid: Some(r.get(0)?), title: r.get(1)?, role: r.get(2)?, skill: r.get(3)?, ref_uid: r.get(4)?, stage: r.get(5)?, created_at: r.get(6)?, updated_at: r.get(7)?, project: r.get(8)? })
+            Ok(ConvSummary { uid: r.get(0)?, title: r.get(1)?, role: r.get(2)?, skill: r.get(3)?, ref_uid: r.get(4)?, stage: r.get(5)?, created_at: r.get(6)?, updated_at: r.get(7)?, project: r.get(8)? })
         })
         .map_err(err)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(err)?;
-    let linked = |out: &[ConvSummary], skill: &str, r: &str| out.iter().any(|s| s.skill.as_deref() == Some(skill) && s.ref_uid.as_deref() == Some(r));
-    let mut st = c
-        .prepare("SELECT r.uid, r.skill_title, t.title, r.created_at, r.updated_at FROM concept_runs r LEFT JOIN concept_texts t ON t.id = r.text_id")
-        .map_err(err)?;
-    let runs = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))).map_err(err)?;
-    for row in runs {
-        let (uid, skill_title, text_title, created_at, updated_at) = row.map_err(err)?;
-        if linked(&out, "concept", &uid) {
-            continue;
-        }
-        let title = match text_title.filter(|t| !t.is_empty()) {
-            Some(t) => format!("{skill_title} · {t}"),
-            None => skill_title,
-        };
-        out.push(ConvSummary { uid: None, title: title_of(&title), role: "companion".into(), skill: Some("concept".into()), ref_uid: Some(uid), project: None, stage: 1, created_at, updated_at });
-    }
     out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     Ok(out)
 }

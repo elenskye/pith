@@ -394,3 +394,17 @@ mod tests {
         assert_eq!(m.idle(now + IDLE + Duration::from_secs(5)), vec![Svc::Embedding]);
     }
 }
+
+/// 本机模型的状态（设置 › 知识库与检索）
+#[tauri::command(async)]
+pub fn local_status(state: tauri::State<crate::AppState>) -> LocalStatus {
+    state.local.status()
+}
+
+/// 启动时：盯着闲置的服务
+pub fn manage(app: &crate::App) {
+    use tauri::Manager;
+    if let Some(state) = app.try_state::<crate::AppState>() {
+        watch(&state.local);
+    }
+}

@@ -285,12 +285,6 @@ pub fn chat_sources(state: State<AppState>, uid: String) -> Result<Vec<super::ev
     state.with_db(|c| super::evidence::sources(c, &uid))
 }
 
-/// 以前的调查、研究：接着问之前建一段对话连上它，返回对话的 uid
-#[tauri::command]
-pub fn chat_open_ref(state: State<AppState>, skill: String, ref_uid: String, title: String) -> Result<String, String> {
-    state.with_db(|c| store::ensure_for_ref(c, &skill, &ref_uid, &title, &now_iso()))
-}
-
 #[tauri::command]
 pub fn chat_link(state: State<AppState>, uid: String, skill: String, ref_uid: String) -> Result<(), String> {
     state.with_db(|c| store::link(c, &uid, &skill, &ref_uid, &now_iso()))

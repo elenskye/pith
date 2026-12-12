@@ -40,12 +40,6 @@ html { scrollbar-color: color-mix(in srgb, var(--color-text-4) 45%, transparent)
 .bg-ok { background: color-mix(in srgb, var(--color-accent) 14%, var(--color-page)); }
 .text-ok { color: var(--color-accent-text); }
 .border-ok { border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-line-2)); }
-.hl-mark { background: color-mix(in srgb, var(--color-gold) 60%, transparent); color: inherit; }
-/* 概念研究的四类句子：原文、他人、解释、推演（原来是 Tailwind 的蓝、琥珀、翠绿、紫） */
-.cat-original { background: var(--color-accent); color: var(--color-on-accent); }
-.cat-others { background: var(--color-second); color: var(--color-page); }
-.cat-explanation { background: var(--color-accent-text); color: var(--color-page); }
-.cat-speculation { background: color-mix(in srgb, var(--color-gold) 75%, var(--color-text-3)); color: var(--color-text); }
 .page-enter { animation: page-in .42s var(--out) both; }
 @keyframes page-in { from { opacity: 0; transform: translateY(8px); } }
 
@@ -110,7 +104,7 @@ html { scrollbar-color: color-mix(in srgb, var(--color-text-4) 45%, transparent)
 /* 1.3.0 第 6 期：窄窗口里正文让出页边注那一栏，输入框跟正文一样宽；背后一层纸色渐隐 */
 .thread:not(.is-wide) + .composer-wrap { width: max(420px, min(var(--width-content), calc(100% - var(--art-left) - var(--width-sidenote) - 32px - var(--gutter)))); }
 .thread-screen .composer-wrap::before { content: ""; position: absolute; z-index: -1; inset: -28px -16px -22px; background: linear-gradient(transparent, var(--color-page) 34px); pointer-events: none; }
-/* 铺满宽的页（概念研究、排版的表格）：底衬也铺满，不让表格行从输入框两边露出来 */
+/* 铺满宽的页（读书、排版的表格）：底衬也铺满，不让表格行从输入框两边露出来 */
 .thread.is-wide + .composer-wrap::before { left: -100vw; right: -100vw; }
 .pith-composer { position: relative; height: auto; min-height: 56px; padding: 8px 10px 8px 18px; transition: box-shadow .2s; }
 .pith-composer:focus-within { box-shadow: var(--shadow-lg); }
@@ -1296,7 +1290,7 @@ ol.pith-list { list-style: decimal; }
 .palette-row .pr.pith-link { color: var(--color-text-4); }
 .palette-row:hover .pr.pith-link, .palette-row.is-active .pr.pith-link { color: var(--color-accent); }
 
-/* 开关（shared/controls 的 Switch；设置、排版、概念研究共用） */
+/* 开关（shared/controls 的 Switch；设置、排版共用） */
 .sk-switch { position: relative; flex-shrink: 0; width: 30px; height: 18px; border-radius: var(--radius-pill); background: var(--color-line-2); transition: background-color .25s var(--out), opacity .2s; }
 .sk-switch.is-on { background: var(--color-accent); }
 .sk-switch > span { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--color-raised); box-shadow: var(--shadow-sm); transition: transform .32s var(--spring); }

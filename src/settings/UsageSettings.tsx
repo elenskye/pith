@@ -10,8 +10,9 @@ import { money } from "@/shared/format";
 import { UsageRing, DayBars } from "@/chat/Usage";
 import { useModelStatus, useSet } from "@/settings/ApiSettings";
 
-// research_search、research_fetch 是 Claude 的网页搜索、抓取（账本里的名字没改）；别的 research* 是 2.0.0 以前事实调查留下的账
-const PURPOSE: Record<string, string> = { chat: "对话", chat_subagent: "子代理", chat_web: "联网", extract: "排版", plan: "排版", kb_import: "导入文献库", research_search: "网页搜索", research_fetch: "网页抓取" };
+// research_search、research_fetch 是 Claude 的网页搜索、抓取，concept_search 是 OpenAI 的网页搜索（账本里的名字没改）；
+// 别的 research* 是 2.0.0 以前事实调查留下的账，别的 concept* 是 3.0.0 以前概念研究留下的账
+const PURPOSE: Record<string, string> = { chat: "对话", chat_subagent: "子代理", chat_web: "联网", extract: "排版", plan: "排版", kb_import: "导入文献库", research_search: "网页搜索", research_fetch: "网页抓取", concept_search: "网页搜索" };
 const purpose = (p: string) => PURPOSE[p] ?? (p.startsWith("research") ? "事实调查" : p.startsWith("concept") ? "概念研究" : p);
 
 export function UsageSettings() {

@@ -16,7 +16,7 @@ const ENGINE_READS = ["pdf_read", "pdf_find", "txt_read", "word_read", "excel_re
 /** 装好的 engine 里会交回新文件的几个（只在项目里的主对话，交回的文件写进项目，engines.rs） */
 const ENGINE_WRITES = ["pdf_edit", "word_create", "word_edit", "excel_edit", "excel_create", "excel_format", "excel_sheet", "excel_chart", "excel_image", "excel_table", "word_math_edit", "word_comment", "word_revise", "word_compare", "word_clean", "word_table", "word_image", "word_fill", "word_note", "word_ref", "word_update"];
 const MAIN_TOOLS = [
-  "calculate", "ask_user", "deliver", "delegate", "update_plan", "conversation_read", "ask_role", "load_skill", "concept_start", "chat_preset", "project_init",
+  "calculate", "ask_user", "deliver", "delegate", "update_plan", "conversation_read", "ask_role", "load_skill", "chat_preset", "project_init",
   "kb_search", "kb_read", "kb_add", "kb_place", "kb_stage",
   "library_search", "library_item", "library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete",
   "web_search", "web_fetch", "web_find", "report_write", "report_read", "source_rank",
@@ -51,7 +51,7 @@ const PLUGINS: Omit<HandbookPlugin, "enabled" | "auto">[] = [
   { name: "research", title: "调查", icon: "research", required: false, command: "/research", tools: [], skills: ["research:survey"], flow: flowOf(researchPlugin.pith.flow as RawFlow[], "research", "survey") },
 ];
 /** 花钱的、会写的（后端 handbook::effect_of：TOOLS 的 writes、PAID，引擎的照清单） */
-const PAID = ["web_search", "delegate", "ask_role", "concept_start"];
+const PAID = ["web_search", "delegate", "ask_role"];
 const WRITES = ["kb_add", "kb_place", "kb_stage", "library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete", "report_write", "write_file", "write_patch", "apply_patch", "bash_run", "bash_background", "handoff_write", "inbox_plant", "undo_round", "chat_preset", "project_init"];
 const effectOf = (name: string): HandbookTool["effect"] => (PAID.includes(name) ? "paid" : WRITES.includes(name) || ENGINE_WRITES.includes(name) ? "write" : "read");
 /** 工具 → 插件（后端 TOOLS 的 plugin；引擎的照 engine 那一组） */

@@ -21,7 +21,7 @@ const TOOL_ICONS: [RegExp, LucideIcon][] = [
   [/cite|quote/, Quote],
   [/calc|compute/, Calculator],
   [/skill/, Sparkles],
-  [/research|concept/, Telescope],
+  [/research/, Telescope],
   [/preset/, SlidersHorizontal],
 ];
 export const toolIcon = (name: string): LucideIcon => TOOL_ICONS.find(([re]) => re.test(name))?.[1] ?? Wrench;

@@ -384,9 +384,6 @@ pub struct ClaudeFetched {
     pub url: String,
     pub body: Vec<u8>,
     pub content_type: String,
-    pub title: Option<String>,
-    pub model: String,
-    pub usage: research_engine::ports::Usage,
 }
 
 pub struct ClaudeFetch {
@@ -437,15 +434,14 @@ impl ClaudeFetch {
         let cost = m.cost(&model, &s.tokens, 0);
         let note = (s.stop_reason == "refusal").then(|| "模型拒答".to_string());
         m.meter.record(m.meter.call(FETCH_PURPOSE, PROVIDER, usage::KIND_MODEL, &model, s.tokens, 0, cost, false, note, request_id)).map_err(|e| e.message)?;
-        let usage = meter::usage_of(&s.tokens, 0, cost);
         let spent = if cost > 0.0 { format!("（这次花的 ${cost:.4} 已记进用量）") } else { String::new() };
-        let (got_url, bytes, content_type, title) = fetch_result(&s.content()).map_err(|e| format!("{e}{spent}"))?;
-        Ok(ClaudeFetched { url: got_url.unwrap_or_else(|| url.trim().to_string()), body: bytes, content_type, title, model, usage })
+        let (got_url, bytes, content_type) = fetch_result(&s.content()).map_err(|e| format!("{e}{spent}"))?;
+        Ok(ClaudeFetched { url: got_url.unwrap_or_else(|| url.trim().to_string()), body: bytes, content_type })
     }
 }
 
-/// 网页抓取的结果：（最终网址, 内容, 类型, 标题）
-type FetchParts = (Option<String>, Vec<u8>, String, Option<String>);
+/// 网页抓取的结果：（最终网址, 内容, 类型）
+type FetchParts = (Option<String>, Vec<u8>, String);
 
 /// 从回答里取网页抓取的结果
 pub fn fetch_result(blocks: &[Value]) -> Result<FetchParts, String> {
@@ -460,7 +456,7 @@ pub fn fetch_result(blocks: &[Value]) -> Result<FetchParts, String> {
     let media = src["media_type"].as_str().unwrap_or("text/plain");
     let bytes = if src["type"] == "base64" { base64_decode(data).ok_or_else(|| "抓到的文件解不开（base64）".to_string())? } else { data.as_bytes().to_vec() };
     let content_type = if media.starts_with("text/") && !media.contains("charset") { format!("{media}; charset=utf-8") } else { media.to_string() };
-    Ok((c["url"].as_str().map(str::to_string), bytes, content_type, doc["title"].as_str().filter(|t| !t.trim().is_empty()).map(str::to_string)))
+    Ok((c["url"].as_str().map(str::to_string), bytes, content_type))
 }
 
 fn fetch_error_message(code: &str) -> String {
@@ -641,14 +637,8 @@ mod tests {
     }
 
     #[test]
-    fn a_blocked_page_is_fetched_by_claude_and_marked() {
-        use crate::web::download::{Downloader, WithFallback};
-        use research_engine::ports::Fetch;
+    fn claude_fetches_a_page_and_charges_it() {
         let dir = temp_dir("web-claude-fetch");
-        let site = FakeServer::start(|req| match req.path.as_str() {
-            "/blocked" => Resp::new(403, "text/html", "<html>forbidden</html>"),
-            _ => Resp::new(412, "text/html", "precondition"),
-        });
         let page_text = "2024 年示例市城镇调查失业率为 5.1%。这是 Claude 抓到的网页正文，足够长，可以读出来。";
         let pdf = crate::fixtures::text_pdf(&["2024 sample city youth survey", "unemployment 15.8%"]);
         let (pdf_b64, text_result) = (b64(&pdf), page_text.to_string());
@@ -665,22 +655,13 @@ mod tests {
             };
             Resp::sse(&fetch_sse(&url, result))
         });
-        let opts = engine_web::FetchOptions { timeout: Duration::from_secs(5), max_bytes: 200_000, max_redirects: 3, ..Default::default() };
-        let m = meter(&dir, 30.0);
-        let fetcher = |claude_on: bool, allow_private: bool| WithFallback {
-            inner: Downloader::new(std::sync::Arc::new(engine_web::Ureq), &dir, engine_web::FetchOptions { allow_private, ..opts.clone() }),
-            claude: claude_on.then(|| ClaudeFetch { model: Anthropic::new(Some(&claude.base), "sk-ant-fake".into(), FETCH_MODEL, m.clone()) }),
-        };
+        let fetch = ClaudeFetch { model: Anthropic::new(Some(&claude.base), "sk-ant-fake".into(), FETCH_MODEL, meter(&dir, 30.0)) };
         let quiet = AtomicBool::new(false);
 
-        // 网页：本机 403 → Claude 抓到文字
-        let f = fetcher(true, true).fetch(&format!("{}/blocked", site.base), &quiet).unwrap();
-        let via = f.via.clone().expect("标着改用了 Claude 网页抓取");
-        assert_eq!((via.how.as_str(), via.provider.as_str(), via.model.as_str()), ("claude_web_fetch", "anthropic", "claude-haiku-5-5"));
-        assert!(via.download_error.contains("403"), "{}", via.download_error);
-        assert!(via.usage.cost_usd > 0.0 && via.usage.input_tokens == 4200);
-        assert_eq!((f.kind.as_str(), f.title.as_deref()), ("text", Some("被挡住的页面")));
-        assert!(f.text.as_ref().unwrap().contains("5.1%"));
+        // 网页：文字原样交回
+        let f = fetch.fetch("https://example.invalid/blocked", &quiet).unwrap();
+        assert_eq!((f.url.as_str(), f.content_type.as_str()), ("https://example.invalid/blocked", "text/plain; charset=utf-8"));
+        assert_eq!(String::from_utf8(f.body).unwrap(), page_text);
         // 请求：基础版网页抓取、只抓一次、网址写在用户消息里、不带结构化输出
         let req = claude.requests()[0].json();
         assert_eq!(req["tools"], json!([{ "type": WEB_FETCH_TOOL, "name": "web_fetch", "max_uses": 1, "max_content_tokens": FETCH_MAX_CONTENT_TOKENS }]));
@@ -689,23 +670,15 @@ mod tests {
         assert!(req["messages"][0]["content"].as_str().unwrap().ends_with("/blocked"));
         let ledger = crate::agent::usage::Ledger::new(&dir).all().unwrap();
         assert_eq!((ledger[0].purpose.as_str(), ledger[0].provider.as_str(), ledger[0].model.as_str()), (FETCH_PURPOSE, "anthropic", "claude-haiku-5-5"));
+        assert!(ledger[0].cost_usd > 0.0 && ledger[0].tokens.input == 4200);
 
-        // PDF：base64 解开后照常取文字
-        let f = fetcher(true, true).fetch(&format!("{}/report.pdf", site.base), &quiet).unwrap();
-        assert_eq!(f.kind, "pdf");
-        assert!(f.text.as_ref().unwrap().contains("15.8%"), "{:?}", f.text);
+        // PDF：base64 解开
+        let f = fetch.fetch("https://example.invalid/report.pdf", &quiet).unwrap();
+        assert_eq!((f.content_type.as_str(), f.body), ("application/pdf", pdf));
 
-        // Claude 也打不开：两个原因都写上，费用照记
-        let e = fetcher(true, true).fetch(&format!("{}/gone", site.base), &quiet).unwrap_err();
-        assert!(e.contains("412") && e.contains("改用 Claude 网页抓取也没拿到") && e.contains("Claude 也打不开") && e.contains("已记进用量"), "{e}");
-
-        // 不改用：内网地址、设置里关掉
-        let before = claude.requests().len();
-        let e = fetcher(true, false).fetch(&format!("{}/blocked", site.base), &quiet).unwrap_err();
-        assert!(e.contains("本机或内网") && !e.contains("Claude"), "{e}");
-        let e = fetcher(false, true).fetch(&format!("{}/blocked", site.base), &quiet).unwrap_err();
-        assert!(e.contains("403") && !e.contains("Claude"), "{e}");
-        assert_eq!(claude.requests().len(), before);
+        // Claude 也打不开：说原因，费用照记
+        let Err(e) = fetch.fetch("https://example.invalid/gone", &quiet) else { panic!("Claude 也打不开的不该成功") };
+        assert!(e.contains("Claude 也打不开") && e.contains("已记进用量"), "{e}");
         assert_eq!(crate::agent::usage::Ledger::new(&dir).all().unwrap().len(), 3);
     }
 

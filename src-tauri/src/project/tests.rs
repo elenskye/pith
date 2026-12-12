@@ -250,7 +250,7 @@ fn removing_a_project_keeps_its_conversations_and_files() {
     assert_eq!(crate::chat::store::get(&w.c, &conv).unwrap().project.as_deref(), Some(made.project.uid.as_str()));
     assert_eq!(store::of_conversation(&w.c, &conv).unwrap().unwrap().uid, made.project.uid);
     let listed = crate::chat::store::list(&w.c).unwrap();
-    assert_eq!(listed.iter().find(|s| s.uid.as_deref() == Some(conv.as_str())).unwrap().project.as_deref(), Some(made.project.uid.as_str()));
+    assert_eq!(listed.iter().find(|s| s.uid == conv).unwrap().project.as_deref(), Some(made.project.uid.as_str()));
     let before = tree(&root);
     store::remove(&w.c, &made.project.uid).unwrap();
     assert!(store::list(&w.c).unwrap().is_empty());

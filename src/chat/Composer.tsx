@@ -14,9 +14,9 @@ import { SKILLS, roleTone, useNav } from "@/app/nav";
 
 export type Ask = { text: string; role: string; kbs: string[]; skill: SkillId | null; command: ChatCommand | null; refs: ChatRef[] };
 
-/** @ 单子「以前的」里的一条：对话（有 uid 的）；调查报告另从 report_list 来 */
-export function refOf(s: ChatSummary): ChatRef | null {
-  return s.uid ? { kind: "chat", uid: s.uid, title: s.title } : null;
+/** @ 单子「以前的」里的一条：对话；调查报告另从 report_list 来 */
+export function refOf(s: ChatSummary): ChatRef {
+  return { kind: "chat", uid: s.uid, title: s.title };
 }
 
 /** 点名的那一段还在不在（删了的小标签画成虚线） */
@@ -38,7 +38,7 @@ const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string; mark
   { id: "organize", cmd: "/organize", name: "整理暂存箱", text: "整理暂存箱", mark: "icons/inbox" },
 ];
 
-/** `/` 单子的技能：/research 读进技能 research:survey（深度调研，技能文件里不再列它）；/concept、/format 跑原来的流程 */
+/** `/` 单子的技能：/research 读进技能 research:survey（深度调研，技能文件里不再列它）；/format 跑原来的流程 */
 const SURVEY = "research:survey";
 type Head = { key: string; cmd: string; name: string; skill: SkillId | null; command: ChatCommand | null };
 const HEADS: Head[] = [{ key: SURVEY, cmd: "/research", name: "深度调研", skill: null, command: SURVEY }, ...SKILLS.map((s) => ({ key: s.id, cmd: s.cmd, name: s.name, skill: s.id, command: null }))];
@@ -130,7 +130,7 @@ export function Composer({
     ...(chats.data ?? []).map((s) => ({ r: refOf(s), at: s.updatedAt })),
     ...(reports.data ?? []).filter((x) => !current || x.conversation !== current).map((x) => ({ r: { kind: "research", uid: x.uid, title: x.title } as ChatRef, at: x.updatedAt })),
   ]
-    .filter((x): x is { r: ChatRef; at: string } => !!x.r && x.r.uid !== current && !refs.some((y) => y.uid === x.r!.uid))
+    .filter((x) => x.r.uid !== current && !refs.some((y) => y.uid === x.r.uid))
     .filter((x) => !query || x.r.title.toLowerCase().includes(query))
     .sort((a, b) => b.at.localeCompare(a.at))
     .slice(0, 30);
@@ -418,7 +418,7 @@ export function Composer({
                 <p>技能</p>
                 {heads.map((s, i) => (
                   <button key={s.key} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
-                    <Mark path={s.key === SURVEY ? "plugins/research" : s.key === "concept" ? "symbols/bulb" : "symbols/ruler"} style={{ width: 18, height: 18 }} />
+                    <Mark path={s.key === SURVEY ? "plugins/research" : "symbols/ruler"} style={{ width: 18, height: 18 }} />
                     <span className="k">{s.cmd}</span>
                     {s.name}
                   </button>

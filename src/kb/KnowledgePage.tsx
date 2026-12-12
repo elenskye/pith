@@ -2,7 +2,7 @@
 // 下面是卡片墙（瀑布流，shared/masonry），十种记录各一种样子；标题的字重跟着生长阶段（字会长）。
 // 点一张卡，右边滑出面板：正文（书是原文：一章一章读，能对照译文）、从哪来、在哪几个库（一份材料能进几个库），
 // 能改、能照料（换阶段）、能打开原处。从对话的页边注点「知识库里」过来时，读到那一段、它亮着。
-// 「种进来」：解析好的书（全文）、文献库的 PDF（1.2.0，能搜标题）、概念研究的卡片（概念卡），
+// 「种进来」：解析好的书（全文）、文献库的 PDF（1.2.0，能搜标题），
 // 或者自己写一条笔记、记一条摘抄；1.3.0 起还有本机文件（txt、Markdown、RTF、字幕、存下的网页、Word）和一个网址；2.0.3 起有表格（块画成表格）。
 // PDF 的段落带页码，点页码在阅读器里打开那一页、亮出这一段；本机文件、网页的段落带位置（「〈小标题〉第 3 段」「第 120 行」「00:12:30」）。
 // 1.3.0 第 5 期：「种进来 › 文件夹…」先列清单再一份一份种（能停），导过的文件夹一键再导；本机 PDF（只看）；卡片能多选，
@@ -822,7 +822,6 @@ function Original({ m, focus, file }: { m: Material; focus: number | null; file:
 function originOf(m: Material): { label: string; target: Parameters<ReturnType<typeof useNav>["openChat"]>[0] } | null {
   const r = m.sourceRef;
   if (m.sourceKind === "concept_text" && r) return { label: "打开书", target: { kind: "book", text: r, title: `读《${m.title}》` } };
-  if (m.sourceKind === "concept_card" && r) return { label: "看研究", target: { kind: "ref", skill: "concept", ref: r.split("#")[0], title: m.title } };
   if (m.conversation) return { label: "回对话", target: { kind: "chat", uid: m.conversation } };
   return null;
 }
@@ -939,7 +938,6 @@ function Plant({ kb, onClose }: { kb: KnowledgeBase; onClose: () => void }) {
   const groups: [string, string][] = [
     ["concept_text", "解析好的书"],
     ["attachment", "文献库的 PDF"],
-    ["concept_card", "概念研究的卡片"],
   ];
   const needle = pdfQuery.trim().toLowerCase();
   return (

@@ -41,8 +41,6 @@ const SONNET: &str = "accept-sonnet-high";
 const HAIKU: &str = "accept-haiku-xhigh";
 /// 收文献、种进去的知识库
 const KB_NAME: &str = "验收文献";
-/// 这几个工具在 `tools` 场景里不点名：开概念研究是长活、花钱多
-const NOT_PROMPTED: [&str; 1] = ["concept_start"];
 
 fn ok<T>(what: &str, r: Result<T, String>) -> T {
     r.unwrap_or_else(|e| panic!("{what}：{e}"))
@@ -631,9 +629,6 @@ impl Driver {
         println!("  工具箱（不在项目里）一共 {} 个", listed.len());
         let mut groups: Vec<(String, Vec<String>)> = Vec::new();
         for t in &listed {
-            if NOT_PROMPTED.contains(&t.name.as_str()) {
-                continue;
-            }
             match groups.iter_mut().find(|(p, _)| *p == t.plugin) {
                 Some((_, v)) => v.push(t.name.clone()),
                 None => groups.push((t.plugin.clone(), vec![t.name.clone()])),
@@ -664,12 +659,11 @@ impl Driver {
         for uid in self.scene.borrow().convs.clone() {
             export(&self.conv(&uid), &mut called);
         }
-        let missing: Vec<&str> = listed.iter().map(|t| t.name.as_str()).filter(|n| !called.contains(*n) && !NOT_PROMPTED.contains(n)).collect();
+        let missing: Vec<&str> = listed.iter().map(|t| t.name.as_str()).filter(|n| !called.contains(*n)).collect();
         self.note(format!(
-            "工具箱一共 {} 个，调过 {} 个；没点名的：{}；没调到的：{}",
+            "工具箱一共 {} 个，调过 {} 个；没调到的：{}",
             listed.len(),
             listed.iter().filter(|t| called.contains(&t.name)).count(),
-            NOT_PROMPTED.join("、"),
             if missing.is_empty() { "无".into() } else { missing.join("、") }
         ));
     }
@@ -1033,7 +1027,7 @@ impl Driver {
             self.expect(false, "先跑 research");
             return;
         };
-        let conv = self.db("对话", |c| store::list(c)).into_iter().filter(|s| s.project.as_deref() == Some(p.uid.as_str())).filter_map(|s| s.uid).next();
+        let conv = self.db("对话", |c| store::list(c)).into_iter().filter(|s| s.project.as_deref() == Some(p.uid.as_str())).map(|s| s.uid).next();
         let Some(uid) = conv else {
             self.expect(false, "Research 项目里有对话");
             return;

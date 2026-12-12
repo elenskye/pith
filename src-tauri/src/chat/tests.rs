@@ -224,38 +224,26 @@ fn conversation_messages_stage_and_link() {
     assert_eq!(conv.stage, 1, "照料多了就长");
     assert_eq!(conv.updated_at, "2026-11-25T10:00:05.000Z");
 
-    store::link(&c, &uid, "concept", "RUN1", NOW).unwrap();
-    assert_eq!(store::by_ref(&c, "concept", "RUN1").unwrap(), Some(uid.clone()));
-    assert_eq!(store::ensure_for_ref(&c, "concept", "RUN1", "x", NOW).unwrap(), uid);
+    store::link(&c, &uid, "format", "RUN1", NOW).unwrap();
+    let linked = store::get(&c, &uid).unwrap();
+    assert_eq!((linked.skill.as_deref(), linked.ref_uid.as_deref()), (Some("format"), Some("RUN1")));
     store::rename(&c, &uid, "改个名").unwrap();
     assert_eq!(store::get(&c, &uid).unwrap().title, "改个名");
     store::delete(&c, &uid).unwrap();
     assert!(store::get(&c, &uid).is_err());
-    assert!(store::link(&c, &uid, "concept", "RUN1", NOW).is_err());
+    assert!(store::link(&c, &uid, "format", "RUN1", NOW).is_err());
 }
 
 #[test]
-fn history_lists_concept_runs() {
+fn books_are_knowledge_base_candidates() {
     let dir = crate::db::tests::temp_dir("chat-history");
     let c = memory_db();
     let item = crate::edit::item_create(&c, "book", None).unwrap();
     crate::concept::tests::sample(&c, &dir, item);
-
-    let list = store::list(&c).unwrap();
-    let concept: Vec<_> = list.iter().filter(|s| s.skill.as_deref() == Some("concept")).collect();
-    assert!(!concept.is_empty() && concept[0].uid.is_none());
-    let run = concept[0].ref_uid.clone().unwrap();
-    let uid = store::ensure_for_ref(&c, "concept", &run, &concept[0].title, NOW).unwrap();
-    let list = store::list(&c).unwrap();
-    let same: Vec<_> = list.iter().filter(|s| s.skill.as_deref() == Some("concept") && s.ref_uid.as_deref() == Some(run.as_str())).collect();
-    assert_eq!(same.len(), 1, "有了对话就不再重复列");
-    assert_eq!(same[0].uid.as_deref(), Some(uid.as_str()));
-
-    // 能种进知识库的：两份文本、研究的卡片
+    // 能种进知识库的：两份文本
     let cand = kbs::candidates(&c).unwrap();
     assert_eq!(cand.iter().filter(|m| m.kind == "full").count(), 2);
     assert_eq!(cand.iter().filter(|m| m.kind == "report").count(), 0);
-    assert!(cand.iter().any(|m| m.kind == "concept" && m.source_ref.as_deref().is_some_and(|r| r.contains('#'))));
 }
 
 #[test]
@@ -510,7 +498,6 @@ fn a_card_that_cannot_be_kept_is_not_shown() {
         crew: None,
         layer: None,
         spawn: None,
-        starter: None,
     };
     let mut card = AskCard::parse(&json!({ "questions": [{ "question": "先看哪一个？", "header": "方向", "multiSelect": false, "options": [{ "label": "斯密", "description": "" }, { "label": "Stigler", "description": "" }] }] })).unwrap();
     card.stamp();

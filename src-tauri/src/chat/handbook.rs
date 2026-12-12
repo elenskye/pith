@@ -88,8 +88,8 @@ pub struct ToolRef {
     pub effect: &'static str,
 }
 
-/// 固定工具里花钱的：另叫一次模型（子代理、被请的角色、概念研究）或付费的搜索
-const PAID: [&str; 4] = ["web_search", "delegate", "ask_role", "concept_start"];
+/// 固定工具里花钱的：另叫一次模型（子代理、被请的角色）或付费的搜索
+const PAID: [&str; 3] = ["web_search", "delegate", "ask_role"];
 
 /// 一个工具的影响：固定的照 `TOOLS`（`writes`）和 `PAID`，引擎的照装好的清单（`writes`、按次计费的）
 fn effect_of(name: &str, engine: &crate::engines::Catalog) -> &'static str {

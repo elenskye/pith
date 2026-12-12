@@ -49,7 +49,7 @@ export function History() {
   const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList, enabled: nav.side });
   const roleName = (uid: string) => roles.data?.find((r) => r.uid === uid)?.name ?? "";
   const busy = new Set(running.data ?? []);
-  const current = nav.chat?.kind === "chat" ? nav.chat.uid : nav.chat?.kind === "ref" ? nav.chat.ref : null;
+  const current = nav.chat?.kind === "chat" ? nav.chat.uid : null;
 
   const rows = useMemo(() => {
     const out: Row[] = [{ kind: "new", y: 54 }];
@@ -68,7 +68,7 @@ export function History() {
       const shown = g.chats.slice(0, grouped ? MAX : left);
       for (const c of shown) {
         y += prev === "g" ? 34 : 56;
-        out.push({ kind: "i", y, c, on: (c.uid ?? c.refUid) === current });
+        out.push({ kind: "i", y, c, on: c.uid === current });
         prev = "i";
       }
       left = Math.max(0, left - shown.length);
@@ -117,13 +117,13 @@ export function History() {
             const c = r.c!;
             return (
               <button
-                key={c.uid ?? `${c.skill}-${c.refUid}`}
+                key={c.uid}
                 className={`br-lbl br-it pith-row ${r.on ? "is-on" : ""}`}
                 style={{ ...style, top: r.y - 11 }}
-                onClick={() => nav.openChat(c.uid ? { kind: "chat", uid: c.uid } : { kind: "ref", skill: c.skill!, ref: c.refUid!, title: c.title })}
+                onClick={() => nav.openChat({ kind: "chat", uid: c.uid })}
               >
                 <b className={`w${Math.max(0, Math.min(2, c.stage))}`}>
-                  {c.uid && busy.has(c.uid) && <i className="br-run" aria-label="在回答" />}
+                  {busy.has(c.uid) && <i className="br-run" aria-label="在回答" />}
                   {c.title}
                 </b>
                 <span>

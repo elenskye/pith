@@ -586,7 +586,6 @@ fn chat_env<'a>(
         layer: layer.clone(),
         // 派到后台（2.0.0 第 13 期）；自己接的那一回不再派（不然一件接一件停不下来）
         spawn: (!auto).then(|| Box::new(move |ask: &harness::crew::TaskAsk| super::tasks::spawn(app, conv_uid, ask)) as Box<super::env::Spawn>),
-        starter: Some(Box::new(move |s: &super::changes::Start, go: bool| super::changes::start_in_app(app, s, go))),
     };
     (env, general, layer, kb)
 }

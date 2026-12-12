@@ -1,4 +1,4 @@
-// 技能放进对话以后，概念研究（书的目录）、排版（规范和排过的）左边那一列的外框和条目（app.css 的 .side-*）。
+// 技能放进对话以后，读书（书和各章）、排版（规范和排过的）左边那一列的外框和条目（app.css 的 .side-*）。
 import { Plus } from "lucide-react";
 
 export function SideNav({ title, children, footer }: { title: string; children: React.ReactNode; footer?: React.ReactNode }) {

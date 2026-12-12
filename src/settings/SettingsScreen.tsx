@@ -18,6 +18,7 @@ import { ProjectSettings } from "@/settings/ProjectSettings";
 import { UsageSettings } from "@/settings/UsageSettings";
 import { Handbook } from "@/settings/Handbook";
 import { Plugins } from "@/settings/Plugins";
+import { LocalModels } from "@/settings/LocalModels";
 import { presetOptions } from "@/chat/PresetPicker";
 import { defaultRolePreset } from "@/chat/preset";
 import { Select } from "@/shared/controls";
@@ -25,7 +26,7 @@ import { warmWater } from "@/app/water";
 
 /** 哪几页是旧设置页的块拼的（页的名字和顺序在 nav 的 SET_PAGES） */
 const BLOCKS: Partial<Record<SetSection, [SettingsSection, string][]>> = {
-  skills: [["concept", "概念研究"], ["format", "排版"]],
+  skills: [["format", "排版"]],
   word: [["word", ""]],
   data: [["general", ""], ["backup", "备份与导出"]],
 };
@@ -81,7 +82,12 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
           {page.id === "projects" && <ProjectSettings />}
           {page.id === "agent" && <Handbook />}
           {page.id === "plugins" && <Plugins />}
-          {page.id === "kb" && <KnowledgeBases />}
+          {page.id === "kb" && (
+            <>
+              <KnowledgeBases />
+              <LocalModels />
+            </>
+          )}
           {page.id === "look" && <Appearance />}
           {page.id === "keys" && <ApiSettings />}
           {page.id === "presets" && <PresetSettings />}

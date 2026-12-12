@@ -156,9 +156,6 @@ fn exercise(c: &Connection) {
     crate::metadata::settings_get(c).unwrap();
     for t in crate::concept::store::texts_list(c).unwrap() {
         let text = crate::concept::store::text_load(c, &t.uid).unwrap();
-        for r in crate::concept::store::runs_list(c, &t.uid).unwrap() {
-            crate::concept::store::run_load(c, &r.uid).unwrap();
-        }
         // 原著和译本的对齐：旧版本存的（0008，算法 1）读到时按现在的算法重算、存回去，每一章都有结果
         if let Some((other, true)) = crate::concept::store::partner(c, &t.uid).unwrap() {
             let translation = crate::concept::store::text_load(c, &other).unwrap();
@@ -171,10 +168,8 @@ fn exercise(c: &Connection) {
     }
     crate::chat::store::roles_list(c).unwrap();
     for s in crate::chat::store::list(c).unwrap() {
-        if let Some(uid) = s.uid {
-            crate::chat::store::get(c, &uid).unwrap();
-            crate::project::store::of_conversation(c, &uid).unwrap();
-        }
+        crate::chat::store::get(c, &s.uid).unwrap();
+        crate::project::store::of_conversation(c, &s.uid).unwrap();
     }
     for p in crate::project::store::list(c).unwrap() {
         crate::project::store::get(c, &p.uid).unwrap();

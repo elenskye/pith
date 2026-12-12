@@ -45,10 +45,6 @@ impl Resp {
         Resp::new(200, "text/event-stream", body)
     }
 
-    pub fn redirect(status: u16, to: &str) -> Resp {
-        Resp { status, headers: vec![("Location".into(), to.into())], body: Vec::new() }
-    }
-
     pub fn with(mut self, name: &str, value: &str) -> Resp {
         self.headers.push((name.into(), value.into()));
         self

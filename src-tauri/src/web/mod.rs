@@ -17,9 +17,9 @@
 
 pub mod claude;
 pub mod content;
-pub mod download;
 pub mod gemini;
 pub mod native;
+pub mod responses;
 pub mod snapshot;
 pub mod store;
 pub mod tavily;
@@ -122,41 +122,6 @@ pub fn has_native(p: Provider) -> bool {
     p != Provider::Deepseek
 }
 
-/// 这个接口自带搜索的名字（记进调查的设置、给站主看）；没有自带的是 Tavily
-pub fn engine_id(p: Provider) -> &'static str {
-    match p {
-        Provider::Anthropic => "claude_web_search",
-        Provider::Openai => "openai_web_search",
-        Provider::Google | Provider::Vertex => "google_search",
-        Provider::Meta => "meta_web_search",
-        Provider::Aliyun => "aliyun_web_search",
-        Provider::Stepfun => "stepfun_search",
-        Provider::Openrouter => "openrouter_web_search",
-        Provider::Kimi => "kimi_search",
-        Provider::Deepseek => "tavily",
-    }
-}
-
-/// 只挑搜索（概念研究用；账本照 `meter` 的用途记）
-pub fn search_for(s: &Setup, meter: &Arc<Meter>) -> Option<Box<dyn Search>> {
-    choose(s, meter).0
-}
-
-/// 同 [`search_for`]，密钥、Vertex、预设从 App 的状态里取：和对话一样，`chat` 这个接口自带的 → 「联网搜索」预设的 → Tavily → 借别的接口的
-pub(crate) fn search_in(state: &crate::AppState, agent: &crate::agent::AgentState, key_state: &crate::gateway::keys::KeyState, chat: Provider, meter: &Arc<Meter>) -> Option<Box<dyn Search>> {
-    use crate::gateway::keys::{key_of, load_from, present_in};
-    let key = |k: ApiKey| if present_in(state, agent, key_state, k) { load_from(agent, key_state, k).ok() } else { None };
-    let vertex = crate::gateway::commands::vertex_config(state);
-    let vertex = (vertex.is_set() && crate::gateway::vertex::adc_present()).then_some(vertex);
-    let ready = |p: Provider| match key_of(p) {
-        Some(k) => present_in(state, agent, key_state, k),
-        None => vertex.is_some(),
-    };
-    let searchers = crate::gateway::presets::load(state).searchers(chat, ready);
-    let setup = Setup { root: &state.paths.root, real: true, searchers, key: &key, vertex: vertex.clone(), budget_usd: meter.budget_usd, prices: meter.prices.clone(), conversation: None, seen: Vec::new() };
-    search_for(&setup, meter)
-}
-
 /// 这一次搜因为花钱要先问站主没搜（`tavily::ASK_FIRST`）
 pub fn asks_first(error: &str) -> bool {
     error.contains(crate::web::tavily::ASK_FIRST)
@@ -220,7 +185,7 @@ fn native(pick: &Pick, s: &Setup, meter: &Arc<Meter>) -> Option<Box<dyn Search>>
     let key = |k: ApiKey| (s.key)(k);
     match pick.model.provider {
         Provider::Anthropic => Some(Box::new(ClaudeSearch { model: Anthropic::new(None, key(ApiKey::Anthropic)?, api, meter.clone()) })),
-        Provider::Openai => Some(Box::new(crate::concept::responses::OpenAiSearch { model: crate::concept::responses::Responses::new(None, key(ApiKey::Openai)?, api, "low", meter.clone()) })),
+        Provider::Openai => Some(Box::new(responses::OpenAiSearch { model: responses::Responses::new(None, key(ApiKey::Openai)?, api, meter.clone()) })),
         Provider::Google => Some(Box::new(gemini::GeminiSearch::with_key(key(ApiKey::Google)?, api, meter.clone()))),
         Provider::Vertex => s.vertex.as_ref().map(|v| Box::new(gemini::GeminiSearch::vertex(v, api, meter.clone())) as Box<dyn Search>),
         Provider::Meta => Some(Box::new(native::ResponsesSearch { pick: *pick, key: key(ApiKey::Meta)?, meter: meter.clone() })),

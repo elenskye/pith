@@ -2,7 +2,7 @@
 //! OpenAI 网页搜索、Google 搜索）一样：一次便宜的调用，交回标题和网址，不让主模型自己搜。
 //!
 //! - Meta、阿里云百炼：Responses 的 `web_search` 工具（`tool_choice` 只用 `auto`：两家都不认 `required`）；网址从 `url_citation`
-//!   注释和 `web_search_call.action.sources` 里取（`concept::responses::parse_output`）。每次搜索另收钱：Meta $2.5 / 千次，
+//!   注释和 `web_search_call.action.sources` 里取（`web::responses::parse_output`）。每次搜索另收钱：Meta $2.5 / 千次，
 //!   阿里云（北京）约 ¥4 / 千次。
 //! - 阶跃星辰：单独的搜索接口 `POST /v1/search`（step-5 不认对话里的 `web_search` 工具），一次 ¥0.04，不经模型。
 //! - Kimi（中国站）：单独的搜索接口 `POST /v1/tools/search_pro`（`text_query`、`limit`，结果在 `search_results`），一次 ¥0.015，
@@ -152,7 +152,7 @@ impl Search for ResponsesSearch {
         let get = |p: &str| v.pointer(p).and_then(Value::as_u64).unwrap_or(0);
         let cached = get("/usage/input_tokens_details/cached_tokens");
         let tokens = Tokens { input: get("/usage/input_tokens").saturating_sub(cached), output: get("/usage/output_tokens"), cache_read: cached, cache_write: 0 };
-        let parsed = crate::concept::responses::parse_output(&v);
+        let parsed = super::responses::parse_output(&v);
         let searches = parsed.searches.max(1);
         let cost = spec.price.usd(&tokens) + searches as f64 * fee;
         record(&self.meter, spec.provider, v["model"].as_str().unwrap_or(spec.api_model), tokens, searches, cost, query, v["id"].as_str().map(str::to_string))?;

@@ -3,7 +3,7 @@
 //! - **按词**：`search.kb_fts(body)`，rowid = `passages.id`；分词和查询改写沿用文献库的（中文二元组、西文前缀）。只收能读的块（正文、旁注、注释、导读）。
 //!   启动时和主库的块对一遍，对不上就整张重建；切块时随手改。
 //! - **按意思**：`search.kb_vecs(passage_id, model, sig, vec)`，本机向量模型（`crate::local`）算的、归一化的 f32；`sig` 是文字的散列，
-//!   文字变了就当没有。书的段落以前「问这本书」算过向量的（`search.concept_vecs`，同一个模型、同样的文字）直接拿来，不重算。
+//!   文字变了就当没有。
 //! - **建索引**在后台线程（`start`），一批 16 块，读库、写库各拿一次锁，算向量时不拿锁；种进来、改了正文、检索时发现缺就开始。
 //!   建完一批书，有原著和译本都齐了的就用向量重新对齐一遍（`super::align`）。
 
@@ -24,9 +24,13 @@ const VECS: &str = "CREATE TABLE IF NOT EXISTS search.kb_vecs (passage_id INTEGE
 /// 能读的块（进检索）
 pub const SEARCHABLE: &str = "('body', 'sidenote', 'note', 'guide')";
 
-/// 文字的散列（FNV-1a，和「问这本书」的一样，书的向量才能拿过来用）
+/// 文字的散列（FNV-1a）
 pub fn sig(text: &str) -> i64 {
-    crate::concept::semantic::sig(text)
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.as_bytes() {
+        h = (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h as i64
 }
 
 /// 表不在就建；按词的索引和主库对不上就重建；主库里没有的块，向量一起删。返回是否重建了
@@ -169,37 +173,6 @@ pub fn vectors(c: &Connection, model: &str, material: i64) -> Result<std::collec
     Ok(out)
 }
 
-/// 书的段落以前「问这本书」算过向量的：同一个模型、同样的文字，抄过来。返回抄了几块
-fn reuse_concept_vectors(c: &Connection, model: &str) -> Result<usize, String> {
-    c.execute_batch("CREATE TABLE IF NOT EXISTS search.concept_vecs (para_id INTEGER PRIMARY KEY, model TEXT NOT NULL, sig INTEGER NOT NULL, vec BLOB NOT NULL)").map_err(err)?;
-    let sql = format!(
-        "SELECT p.id, p.text, v.sig, v.vec FROM passages p
-         JOIN kb_materials m ON m.id = p.material_id AND m.source_kind = 'concept_text'
-         JOIN concept_texts t ON t.uid = m.source_ref
-         JOIN concept_paragraphs cp ON cp.text_id = t.id AND cp.seq = p.seq
-         JOIN search.concept_vecs v ON v.para_id = cp.id AND v.model = ?1
-         LEFT JOIN search.kb_vecs k ON k.passage_id = p.id AND k.model = ?1
-         WHERE p.role IN {SEARCHABLE} AND k.passage_id IS NULL"
-    );
-    let rows: Vec<(i64, String, i64, Vec<u8>)> = {
-        let mut st = c.prepare(&sql).map_err(err)?;
-        st.query_map([model], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?
-    };
-    let tx = Tx::begin(c)?;
-    let mut n = 0;
-    {
-        let mut ins = tx.prepare("INSERT OR REPLACE INTO search.kb_vecs (passage_id, model, sig, vec) VALUES (?1, ?2, ?3, ?4)").map_err(err)?;
-        for (id, text, s, vec) in rows {
-            if s == sig(&text) {
-                ins.execute(params![id, model, s, vec]).map_err(err)?;
-                n += 1;
-            }
-        }
-    }
-    tx.commit()?;
-    Ok(n)
-}
-
 /// 还没有向量的块（id, 文字）和该有向量的总数
 pub fn missing(c: &Connection, model: &str) -> Result<(Vec<(i64, String)>, usize), String> {
     c.execute_batch(VECS).map_err(err)?;
@@ -224,10 +197,7 @@ fn store(c: &Connection, model: &str, rows: &[(i64, String)], vecs: &[Vec<f32>])
 /// 补齐向量（同步；后台线程和测试都走它）。`progress(已有, 总数)`。返回新算了几块
 pub fn index_all(db: &impl super::Db, local: &LocalModels, cancel: &AtomicBool, progress: &dyn Fn(usize, usize)) -> Result<usize, String> {
     let model = local.ensure(Svc::Embedding)?;
-    let (todo, total) = db.with(|c| {
-        reuse_concept_vectors(c, &model.key)?;
-        missing(c, &model.key)
-    })?;
+    let (todo, total) = db.with(|c| missing(c, &model.key))?;
     let mut done = total - todo.len();
     progress(done, total);
     let mut made = 0;

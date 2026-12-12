@@ -8,7 +8,7 @@
 //!   和 Pith 写法的位置（`label`：「〈小标题〉第 3 段」「第 120–135 行」「00:12:03–00:12:30」）。
 //! - 读文件、切块在锁外面做（`read`），存在锁里做（`plant`）。材料的块只由种进来、再种一次写；别处重切时留着原来的块。
 //! - 给模型的「文件」一组工具（engine-txt 的 `txt_*`）读的也是存进来的那一份：`FILE-3`（3 是 `kb_files.id`），只放行 engine-txt 认的格式。
-//! - 1.3.0 第 4 期：EPUB 先解析成书（`concept_texts`，概念研究也能打开），材料是「全文」（`source_kind = concept_text`），
+//! - 1.3.0 第 4 期：EPUB 先解析成书（`concept_texts`，读书的页也能打开），材料是「全文」（`source_kind = concept_text`），
 //!   `kb_files.meta.text` 记那份书；再种一次同一条路径就重新解析那一份（`concept::reparse`）。图片是第十一种材料「图片」
 //!   （`kb::images`：本机识别图里的字）；EPUB 的插图、Markdown 里插的本机图记在它所在的那一块后面。
 //! - 1.3.0 第 5 期：本机 PDF（只进知识库、只看不标注）：存一份、后台读字（扫描页本机识别，`pdf::index` 也读 `kb_files` 里的 PDF），
@@ -318,7 +318,7 @@ fn markdown_images(doc: &engine_txt::Document, anchors: &[Option<String>], dir: 
     out
 }
 
-/// EPUB：先解析成书（概念研究的读法，读 EPUB 交给 engine-txt），书的块从解析好的书来；插图记在它所在的那一段后面
+/// EPUB：先解析成书（文本层的读法，读 EPUB 交给 engine-txt），书的块从解析好的书来；插图记在它所在的那一段后面
 fn epub(bytes: &[u8], name: &str) -> Result<Parsed, String> {
     let (text, meta) = crate::concept::commands::parse_epub(bytes).map_err(|e| format!("「{name}」读不了：{e}"))?;
     let title = if text.title.trim().is_empty() { stem(name) } else { text.title.clone() };
@@ -675,7 +675,7 @@ fn book_sub(t: &concept_engine::text::Text) -> String {
 }
 
 /// 存进知识库（在锁里、一个事务里调）。`root` 是数据目录：文件、图存在 `store_at(root)`（文件的那一份要先 `put` 进去），
-/// EPUB 解析成的书存进 `concept_texts`（先做「导入前」备份，照概念研究）
+/// EPUB 解析成的书存进 `concept_texts`（先做「导入前」备份，和文献库附件上的「解析成文本」一样）
 pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Result<Planted, String> {
     store::kb_id(c, kb)?;
     let path = r.path.to_string_lossy().to_string();
@@ -758,7 +758,7 @@ pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Resu
         match (&r.book, f.meta["text"].as_str()) {
             (Some(book), Some(text_uid)) => {
                 let (t, m) = &**book;
-                crate::concept::reparse::apply_in(c, &crate::concept::library::snapshots(root), text_uid, t, m, &r.sha256, String::new())?;
+                crate::concept::reparse::apply_in(c, text_uid, t, m, &r.sha256, String::new())?;
             }
             _ if r.format == Format::Pdf => {
                 // 新的内容后台读完了才切（`on_pdf_ready`），旧的块先留着；已经读过的（别处种过同样的）现在就切
@@ -775,7 +775,7 @@ pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Resu
     }
     let mut meta = r.meta.clone();
     let m = match &r.book {
-        // 书：先存成解析好的书（概念研究也能打开），材料是全文，块从书来
+        // 书：先存成解析好的书（读书的页也能打开），材料是全文，块从书来
         Some(book) => {
             let (t, bm) = &**book;
             let text_uid = crate::concept::commands::save_text_in(c, t, bm, None, None, &r.sha256, None)?;

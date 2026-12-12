@@ -47,7 +47,7 @@ let presets: Preset[] = [
   P("neon", "英文研究 · Neon", "google/gemini-4-neon", "high", "Qwen 的英文平替，也是这里第二强的（AA 62）、幻觉率低（14%）。价格是 Hydrogen 的两倍。"),
   P("fable", "深查 · Fable", "anthropic/claude-fable-5-2", "high", "最强，知识准确率最高。贵：一次带缓存的提问约 $0.6，难题、要深查一次时用。"),
   P("haiku", "快读 · Haiku", "anthropic/claude-haiku-5-5", "high", "Flash 级里最聪明、最快（AA 36.5，每秒约 246 token），长文读得好：子代理读章节、快问。提示超过 10 万 token 整条按五倍价。"),
-  P("kimi", "长书 · Kimi", "kimi/kimi-k3.1-pro", "high", "长文阅读最强（AA 长文推理 86.3），猜得比 GPT-6.2 Sol 少。慢、输出贵：整本书的概念研究、中文材料。"),
+  P("kimi", "长书 · Kimi", "kimi/kimi-k3.1-pro", "high", "长文阅读最强（AA 长文推理 86.3），猜得比 GPT-6.2 Sol 少。慢、输出贵：整本书、中文材料。"),
 ];
 const SLOTS: { id: PresetSlot; label: string }[] = [
   { id: "find", label: "查和搜" },
@@ -56,7 +56,6 @@ const SLOTS: { id: PresetSlot; label: string }[] = [
   { id: "review", label: "审" },
   { id: "web", label: "联网搜索" },
   { id: "import", label: "导入文献库" },
-  { id: "concept", label: "概念研究" },
   { id: "format", label: "Word 排版" },
 ];
 const slots: Record<PresetSlot, string> = Object.fromEntries(SLOTS.map((x) => [x.id, x.id === "find" || x.id === "web" ? "ember" : x.id === "subagent" || x.id === "import" ? "haiku" : x.id === "review" ? "terra" : "daily"])) as Record<PresetSlot, string>;
@@ -148,7 +147,7 @@ export const presetWindow = (id: string) => defs.find((d) => idOf(d) === presets
 export const ledger: UsageCall[] = [
   call(day(3, 9), "research_conclude", "anthropic", "claude-opus-5-5", 9_000, 3_000, 0, 0.096),
   call(day(3, 9), "research_extract", "openai_compatible", "deepseek-flash", 60_000, 9_000, 0, 0.029),
-  call(day(9, 14), "concept", "openai", "gpt-6.1-sol", 40_000, 6_000, 12_000, 0.14),
+  call(day(9, 14), "concept_search", "openai", "gpt-6.1-sol", 4_000, 600, 0, 0.02),
   call(day(14, 20), "chat", "anthropic", "claude-sonnet-5-5", 2_400, 900, 18_000, 0.0156, "c-wn"),
   call(day(21, 10), "chat", "anthropic", "claude-sonnet-5-5", 1_800, 1_100, 26_000, 0.0172, "c-wn"),
   call(day(25, 16), "chat_subagent", "anthropic", "claude-opus-5-5", 30_000, 4_000, 0, 0.2, "c-wn"),

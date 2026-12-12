@@ -6,9 +6,6 @@
 .st-light::before { content: ""; position: absolute; left: 1px; top: calc(.75em - 3.5px); width: 7px; height: 7px; border-radius: 50%; background: var(--color-accent); }
 .st-light.is-warn::before { background: var(--color-second); }
 
-/* 勾选框和它的字一行 */
-.st-check { display: inline-flex; align-items: center; gap: 9px; }
-
 /* 等着的一行（正在导出…） */
 .st-wait { display: flex; align-items: center; gap: 8px; margin: 10px 0; font-size: var(--text-ui); color: var(--color-text-3); }
 

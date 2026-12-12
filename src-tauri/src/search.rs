@@ -642,7 +642,6 @@ fn is_word_char(c: char) -> bool {
 
 /// 建索引前的文本变换：全角转半角；中日韩连续文字改写成「重叠二元组 + 末字单字」，前后用空格与别的文字隔开。
 /// 其余文字原样交给 unicode61（它负责西文分词、大小写与重音）。
-/// （v0.4 概念研究的段落检索也用：`concept::search`）
 pub(crate) fn index_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 2);
     let mut run: Vec<char> = Vec::new();

@@ -1,109 +1,95 @@
-// 概念研究：读一本书 → 选入口（整章 / 划选 / 问题 / 追踪 / 卡片）和技能 → 确认要发什么、多少钱 →
-// 后台按技能的步骤跑（模型 / 查文献库 / 网页检索）→ 代码逐字核对每句引文 → 卡片、关系图、导出。
-// 规则都在 Rust（crates/concept-engine、src-tauri/src/concept/）；这里只管界面。
-import { useState } from "react";
+// 读书：解析过的书 → 一本书（各章、译本）→ 一章（原文，中英并排）。左边是书和它的各章。
+// 文本层的规则都在 Rust（crates/concept-engine、src-tauri/src/concept/）；这里只管界面。
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpenText, LoaderCircle } from "lucide-react";
-import { api, type ConceptRunRequest } from "@/shared/ipc";
+import { api } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
+import { NavItem, NavLabel, SideNav } from "@/app/SideNav";
 import { Badge, Notice, Page, SectionTitle } from "@/format/parts";
-import { money } from "@/shared/format";
-import { MODEL_NAME } from "@/concept/labels";
-import { RunConfirm, prepare, type Pending } from "@/concept/Confirm";
 import { ParseDialog } from "@/concept/ParseDialog";
-import { UnitScreen, type Focus } from "@/concept/Reader";
-import { RunPanel } from "@/concept/RunView";
+import { UnitScreen } from "@/concept/Reader";
 
-/** 概念页看到哪：哪本书、哪一章、哪次研究、哪张卡片 */
-export type ConceptAt = { text: string | null; unit: number | null; run: string | null; card: string | null; focus?: Focus };
+/** 看到哪：哪本书、哪一章 */
+export type BookAt = { text: string | null; unit: number | null };
 
-export function ConceptPage({ at, onAt, onSettings }: { at: ConceptAt; onAt: (at: ConceptAt) => void; onSettings: () => void }) {
-  const qc = useQueryClient();
-  const ui = useUi();
-  const status = useQuery({ queryKey: ["conceptStatus"], queryFn: api.conceptStatus, staleTime: 0 });
-  const [pending, setPending] = useState<Pending | null>(null);
-  const [preparing, setPreparing] = useState(false);
-  const skills = status.data?.skills ?? [];
+const SHELF = { label: "书" };
 
-  const ask = async (p: Promise<Pending>) => {
-    setPreparing(true);
-    try {
-      setPending(await p);
-    } catch (e) {
-      ui.notify(String(e), "error");
-    } finally {
-      setPreparing(false);
-    }
-  };
-  const request = (r: ConceptRunRequest) => void ask(prepare(r));
-  const sent = (uid: string) => {
-    setPending(null);
-    qc.invalidateQueries({ queryKey: ["conceptRuns"] });
-    qc.invalidateQueries({ queryKey: ["conceptRun", uid] });
-    qc.invalidateQueries({ queryKey: ["conceptStatus"] });
-    onAt({ ...at, run: uid, card: null });
-  };
-
+/** 书和侧栏；删掉一本书回到书架 */
+export function BookHost({ initial }: { initial: BookAt }) {
+  const [at, setAt] = useState<BookAt>(initial);
+  useEffect(() => {
+    const home = () => setAt({ text: null, unit: null });
+    window.addEventListener("pith:concept-home", home);
+    return () => window.removeEventListener("pith:concept-home", home);
+  }, []);
+  const shelf = { ...SHELF, onClick: () => setAt({ text: null, unit: null }) };
   let body: React.ReactNode;
-  if (at.run) {
-    body = (
-      <RunPanel
-        key={at.run}
-        uid={at.run}
-        card={at.card}
-        onCard={(card) => onAt({ ...at, card })}
-        onOpenText={(unit, focus) => onAt({ ...at, unit, run: null, card: null, focus })}
-        onPrepare={(p) => void ask(p)}
-        onDeleted={() => onAt({ ...at, run: null, card: null })}
-      />
-    );
-  } else if (at.text && at.unit !== null) {
-    body = <UnitScreen key={`${at.text}-${at.unit}`} textUid={at.text} unit={at.unit} skills={skills} focus={at.focus ?? null} onRequest={request} onSettings={onSettings} />;
+  if (at.text && at.unit !== null) {
+    body = <UnitScreen key={`${at.text}-${at.unit}`} textUid={at.text} unit={at.unit} crumbs={[shelf]} />;
   } else if (at.text) {
-    body = <BookHome uid={at.text} onUnit={(unit) => onAt({ ...at, unit, run: null, card: null })} />;
+    body = <BookHome uid={at.text} shelf={shelf} onUnit={(unit) => setAt({ text: at.text, unit })} />;
   } else {
-    body = <Shelf onOpen={(uid) => onAt({ text: uid, unit: null, run: null, card: null })} onSettings={onSettings} />;
+    body = <Shelf onOpen={(uid) => setAt({ text: uid, unit: null })} />;
   }
   return (
-    <>
-      {body}
-      {preparing && (
-        <div className="fixed right-4 bottom-4 z-40 flex items-center gap-2 rounded-md border bg-card px-3 py-2 t-small shadow">
-          <LoaderCircle size={13} className="st-spin" />
-          估算…
+    <div className={`skill-surface ${at.text ? "has-nav" : ""}`}>
+      {at.text && (
+        <div className="skill-nav no-swipe">
+          <BookSidebar at={at} onAt={setAt} />
         </div>
       )}
-      {pending && <RunConfirm pending={pending} skill={skills.find((s) => s.name === pending.preview.skill)} onSent={sent} onClose={() => setPending(null)} onSettings={onSettings} />}
-    </>
+      <div className="min-w-0">{body}</div>
+    </div>
+  );
+}
+
+/** 侧栏：书 → 章。书是解析过的原著（译本挂在原著下面，不单列） */
+function BookSidebar({ at, onAt }: { at: BookAt; onAt: (at: BookAt) => void }) {
+  const texts = useQuery({ queryKey: ["conceptTexts"], queryFn: api.conceptTextsList, staleTime: 0 });
+  const books = (texts.data ?? []).filter((t) => !t.originalUid);
+  const view = useQuery({ queryKey: ["conceptText", at.text], queryFn: () => api.conceptTextGet(at.text!), enabled: !!at.text });
+  const chapters = (view.data?.units ?? []).filter((u) => u.body > 0);
+  return (
+    <SideNav title="书">
+      <NavItem icon={<BookOpenText size={14} />} label="书" active={!at.text} onClick={() => onAt({ text: null, unit: null })} />
+      {texts.error && <p className="selectable px-2 t-small text-destructive">{String(texts.error)}</p>}
+      {books.map((b) => (
+        <div key={b.uid} className="mt-1">
+          <NavItem
+            label={b.title || b.itemTitle || "（无标题）"}
+            sub={[b.language === "zh" ? "中文" : "英文", b.translationUid ? "有中译" : null, b.hasPages ? "有页码" : null].filter(Boolean).join(" · ")}
+            active={at.text === b.uid && at.unit === null}
+            onClick={() => onAt({ text: b.uid, unit: null })}
+          />
+          {at.text === b.uid && (
+            <>
+              <NavLabel>章</NavLabel>
+              {chapters.map((u) => (
+                <NavItem
+                  key={u.index}
+                  indent
+                  label={`${u.key} ${u.label}`}
+                  title={u.label}
+                  right={u.aligned === false ? <Badge tone="warn">未对齐</Badge> : u.low ? <Badge tone="warn">对齐存疑</Badge> : undefined}
+                  active={at.unit === u.index}
+                  onClick={() => onAt({ text: b.uid, unit: u.index })}
+                />
+              ))}
+            </>
+          )}
+        </div>
+      ))}
+    </SideNav>
   );
 }
 
 /** 没选书：解析过的书 */
-function Shelf({ onOpen, onSettings }: { onOpen: (uid: string) => void; onSettings: () => void }) {
+function Shelf({ onOpen }: { onOpen: (uid: string) => void }) {
   const texts = useQuery({ queryKey: ["conceptTexts"], queryFn: api.conceptTextsList, staleTime: 0 });
-  const status = useQuery({ queryKey: ["conceptStatus"], queryFn: api.conceptStatus, staleTime: 0 });
-  const s = status.data;
   const books = (texts.data ?? []).filter((t) => !t.originalUid);
   return (
-    <Page crumbs={[{ label: "概念" }, { label: "书" }]}>
-      {s && (
-        <div className="flex items-center gap-2 t-small text-muted-foreground tabular-nums">
-          {s.mock ? (
-            <Badge tone="warn">模拟</Badge>
-          ) : (
-            <span>
-              {MODEL_NAME[s.settings.model] ?? s.settings.model} · {money(s.monthSpentUsd)} / {money(s.budgetUsd)}
-            </span>
-          )}
-        </div>
-      )}
-      {s && !s.mock && s.keys.some((k) => k.needed && !k.has) && (
-        <Notice title={`缺 ${s.keys.filter((k) => k.needed && !k.has).map((k) => k.label).join("、")} 密钥`}>
-          <button onClick={onSettings} className="pith-link">
-            设置
-          </button>
-        </Notice>
-      )}
+    <Page crumbs={[SHELF]}>
       <section>
         <SectionTitle>解析过的书</SectionTitle>
         {texts.error && <p className="selectable t-small text-destructive">{String(texts.error)}</p>}
@@ -132,7 +118,7 @@ function Shelf({ onOpen, onSettings }: { onOpen: (uid: string) => void; onSettin
 }
 
 /** 一本书：各章（段数、页码、对没对齐）、译本 */
-function BookHome({ uid, onUnit }: { uid: string; onUnit: (unit: number) => void }) {
+function BookHome({ uid, shelf, onUnit }: { uid: string; shelf: { label: string; onClick: () => void }; onUnit: (unit: number) => void }) {
   const qc = useQueryClient();
   const ui = useUi();
   const v = useQuery({ queryKey: ["conceptText", uid], queryFn: () => api.conceptTextGet(uid) });
@@ -165,7 +151,7 @@ function BookHome({ uid, onUnit }: { uid: string; onUnit: (unit: number) => void
   const attachment = d.summary.attachmentId;
   return (
     <Page
-      crumbs={[{ label: "概念" }, { label: d.summary.title || d.summary.itemTitle || "书" }]}
+      crumbs={[shelf, { label: d.summary.title || d.summary.itemTitle || "书" }]}
       actions={
         <span className="flex gap-2">
           {attachment !== null && (

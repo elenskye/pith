@@ -4,7 +4,7 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { agentHandlers } from "./mockAgent";
 import { reportHandlers } from "./mockReport";
-import { conceptHandlers } from "./mockConcept";
+import { bookHandlers } from "./mockBook";
 import { chatHandlers, lib } from "./mockChat";
 import { projectHandlers } from "./mockProject";
 import { modelHandlers } from "./mockModel";
@@ -63,7 +63,7 @@ const items: MItem[] = [
   { id: 3, uid: "U3", itemType: "thesis", fields: { title: "示例学位论文：城市就业结构的变化", date: "2019-06", university: "合成大学" }, creators: [single("王芳")], tags: [], collectionIds: [], source: "manual", createdAt: t("2026-11-03"), updatedAt: t("2026-11-03"), deletedAt: null },
   { id: 4, uid: "U4", itemType: "webpage", fields: { title: "已删除的示例网页" }, creators: [], tags: [], collectionIds: [], source: "manual", createdAt: t("2026-11-04"), updatedAt: t("2026-11-05"), deletedAt: t("2026-11-05") },
   { id: 5, uid: "U5", itemType: "journalArticle", fields: { title: "公民政治效能感的测量与比较", date: "2021", DOI: "10.0000/EXAMPLE.2021.001", publicationTitle: "示例社会科学学报" }, creators: [single("张明")], tags: [], collectionIds: [], source: "bibtex", createdAt: t("2026-11-06"), updatedAt: t("2026-11-06"), deletedAt: null },
-  // v0.4 概念研究的两本书（mockConcept.ts）：英文夹具、合成中文，各带一个 EPUB 附件
+  // 两本解析过的书（mockBook.ts）：英文夹具、合成中文，各带一个 EPUB 附件
   { id: 6, uid: "U6", itemType: "book", fields: { title: "The Wealth of Nations (fixture)", date: "1776", language: "en", publisher: "Project Gutenberg #3300（公有领域，测试夹具）" }, creators: [person("Smith", "Adam")], tags: ["国富论"], collectionIds: [], source: "manual", createdAt: t("2026-11-13"), updatedAt: t("2026-11-13"), deletedAt: null },
   { id: 7, uid: "U7", itemType: "book", fields: { title: "国富论（合成）", date: "2011", language: "zh" }, creators: [single("亚当·斯密")], tags: ["国富论"], collectionIds: [], source: "manual", createdAt: t("2026-11-13"), updatedAt: t("2026-11-13"), deletedAt: null },
 ];
@@ -919,7 +919,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
   ...agentHandlers,
   // 报告、可信度名单（mockReport.ts）
   ...reportHandlers,
-  ...conceptHandlers,
+  // 解析成文本、读书（mockBook.ts）
+  ...bookHandlers,
   // 对话、角色、知识库（mockChat.ts）
   ...chatHandlers,
   // 项目（mockProject.ts）

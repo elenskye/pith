@@ -367,7 +367,7 @@ pub fn material_remove(c: &Connection, uid: &str, kb: Option<&str>) -> Result<()
     Ok(())
 }
 
-/// 能种进知识库的东西：解析好的书（全文）、概念研究的卡片（概念卡）、文献库的 PDF（报告写好就自己种进去，不在这里）
+/// 能种进知识库的东西：解析好的书（全文）、文献库的 PDF（报告写好就自己种进去，不在这里）
 pub fn candidates(c: &Connection) -> Result<Vec<Material>, String> {
     let mut out = Vec::new();
     let mut st = c.prepare("SELECT uid, title, language, meta FROM concept_texts ORDER BY created_at, id").map_err(err)?;
@@ -384,21 +384,6 @@ pub fn candidates(c: &Connection) -> Result<Vec<Material>, String> {
         };
         let sub = [by, lang, "带段落号"].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
         out.push(Material { kind: "full".into(), title: if title.is_empty() { "（没有书名）".into() } else { title }, sub, stage: 2, source_kind: Some("concept_text".into()), source_ref: Some(uid), ..Default::default() });
-    }
-    let mut st = c
-        .prepare("SELECT r.uid, k.key, k.kind, k.title, t.title FROM concept_cards k JOIN concept_runs r ON r.id = k.run_id LEFT JOIN concept_texts t ON t.id = r.text_id WHERE r.status = 'done' ORDER BY r.created_at, k.position")
-        .map_err(err)?;
-    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?))).map_err(err)?;
-    for row in rows {
-        let (run, key, kind, title, text) = row.map_err(err)?;
-        let what = match kind.as_str() {
-            "argument" => "论证卡",
-            "comment" => "评论",
-            "counterfactual" => "推演",
-            "note" => "笔记",
-            _ => "概念卡",
-        };
-        out.push(Material { kind: "concept".into(), title, sub: [what, text.as_deref().unwrap_or("")].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · "), stage: 1, source_kind: Some("concept_card".into()), source_ref: Some(format!("{run}#{key}")), ..Default::default() });
     }
     // 文献库的 PDF（1.2.0 第 3 期）：还没种进来的
     out.extend(super::pdf::candidates(c)?);

@@ -1,11 +1,11 @@
 // 文献库附件上的「解析成文本」：先显示结构预览（各章段数、各角色数量、有没有页码），用户确认后才存。
 // EPUB 直接解析；PDF 先确认页数和费用（Mathpix 每页 $0.005；超过页数上限标出页数；没有 Mathpix 密钥时只有「本机转」）。
 // 存之前做「导入前」备份；是译本的话选它对应的原著，两份文本按段落对齐。
-// 附件已经解析过的：同一个对话框走「重新解析」（就地替换文本，旧卡片按引文重新找锚点），做完给结果摘要（数字）。
+// 附件已经解析过的：同一个对话框走「重新解析」（就地替换文本、重新对齐），做完给结果摘要（数字）。
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
-import { api, type ConceptExisting, type ConceptNumbering, type ConceptPrepared, type ConceptReparseReport, type ConceptReparseResult, type ConceptTextPreview } from "@/shared/ipc";
+import { api, type ConceptNumbering, type ConceptPrepared, type ConceptReparseReport, type ConceptReparseResult, type ConceptTextPreview } from "@/shared/ipc";
 import { Modal } from "@/shared/ui";
 import { Badge, Notice } from "@/format/parts";
 import { money } from "@/shared/format";
@@ -39,7 +39,6 @@ function Preview({ p, onNumbering, original, onOriginal }: { p: ConceptTextPrevi
         </span>
       </div>
       {pv.warnings.length > 0 && <Notice title="提示" items={pv.warnings} />}
-      {p.existing && <ReparseNotice existing={p.existing} />}
       <div className="max-h-[40vh] overflow-y-auto rounded-md border">
         <table className="w-full text-left">
           <thead className="sticky top-0 bg-card text-muted-foreground">
@@ -86,80 +85,12 @@ function Preview({ p, onNumbering, original, onOriginal }: { p: ConceptTextPrevi
   );
 }
 
-/** 附件已经解析过：重新解析要重找锚点的研究、卡片数 */
-function ReparseNotice({ existing }: { existing: ConceptExisting }) {
-  return <Notice title={`重找锚点：${existing.runs} 次研究 · ${existing.cards} 张卡片`} />;
-}
-
-const anchorName = (k: string | null) => k ?? "—";
-
-/** 重新解析做完：多少句跟过去了、位置变了、没挂上，点开看是哪些卡片 */
+/** 重新解析做完：多少段、备份在哪 */
 function ReparseSummary({ r }: { r: ConceptReparseReport }) {
-  const touched = r.runs.filter((x) => x.changes.length > 0 || x.findings.length > 0 || x.scopeDropped > 0);
   return (
-    <div className="space-y-3 t-small">
-      <p className="tabular-nums">
-        {r.paragraphs.toLocaleString()} 段{r.runs.length > 0 && ` · ${r.runs.length} 次研究 · ${r.cards} 张卡片`}
-      </p>
-      {r.runs.length > 0 && (
-        <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 tabular-nums">
-          <span className="text-right font-medium">{r.kept}</span>
-          <span>原位</span>
-          <span className="text-right font-medium">{r.moved}</span>
-          <span>移位</span>
-          <span className={`text-right font-medium ${r.lost > 0 ? "text-destructive" : ""}`}>{r.lost}</span>
-          <span>没挂上</span>
-          {r.zhLost > 0 && (
-            <>
-              <span className="text-right font-medium text-warn">{r.zhLost}</span>
-              <span>中译核不上</span>
-            </>
-          )}
-        </div>
-      )}
-      {r.runs.length > 0 && r.findings > 0 && <Notice tone="danger" title={`审计 ${r.findings} 个问题`} />}
-      {touched.length > 0 && (
-        <div className="max-h-[40vh] space-y-1 overflow-y-auto rounded-md border p-2">
-          {touched.map((x) => (
-            <details key={x.uid}>
-              <summary className="cursor-pointer">
-                <span className="font-medium">{x.skillTitle}</span>
-                {x.label && <span className="text-muted-foreground"> · {x.label}</span>}
-                <span className="text-muted-foreground tabular-nums">
-                  {" "}· {x.cards} 张 · 移位 {x.moved} · 没挂上 {x.lost}
-                  {x.zhLost > 0 && ` · 中译核不上 ${x.zhLost}`}
-                  {x.scopeDropped > 0 && ` · 范围缺 ${x.scopeDropped} 段`}
-                </span>
-              </summary>
-              <ul className="mt-1 space-y-0.5 pl-4">
-                {x.changes.map((c, i) => (
-                  <li key={i} className="selectable">
-                    <span className="font-medium tabular-nums">{c.at}</span> <span className="text-muted-foreground">{c.title}</span>
-                    {c.sentence !== null && <span className="text-muted-foreground tabular-nums"> · 第 {c.sentence} 句</span>}：
-                    {c.outcome === "lost" ? (
-                      <span className="text-destructive" title={c.note ?? ""}>
-                        没挂上{c.from && `（原 ${c.from}）`}
-                      </span>
-                    ) : c.outcome === "moved" ? (
-                      <span className="tabular-nums">{c.from === c.to ? `${anchorName(c.to)} · 移位` : `${anchorName(c.from)} → ${anchorName(c.to)}`}</span>
-                    ) : (
-                      <span className="tabular-nums">{anchorName(c.to)}</span>
-                    )}
-                    {c.zhLost && <span className="text-warn"> · 中译核不上</span>}
-                  </li>
-                ))}
-                {x.findings.map((f, i) => (
-                  <li key={`f${i}`} className="selectable text-destructive">
-                    审计：{f.at}
-                    {f.sentence !== null && ` 第 ${f.sentence} 句`}，{f.message}
-                  </li>
-                ))}
-              </ul>
-            </details>
-          ))}
-        </div>
-      )}
-    </div>
+    <p className="selectable t-small tabular-nums">
+      {r.paragraphs.toLocaleString()} 段 · <span className="text-muted-foreground">{r.backup}</span>
+    </p>
   );
 }
 
@@ -213,7 +144,7 @@ export function ParseDialog({ attachmentId, title, onClose, onSaved }: { attachm
     preview &&
     run(async () => {
       const r = await api.conceptTextReparse(preview.ticket);
-      for (const key of ["conceptTexts", "conceptText", "conceptUnit", "conceptRuns", "conceptRun"]) qc.invalidateQueries({ queryKey: [key] });
+      for (const key of ["conceptTexts", "conceptText", "conceptUnit"]) qc.invalidateQueries({ queryKey: [key] });
       qc.invalidateQueries({ queryKey: ["conceptAttachment", attachmentId] });
       setDone(r);
     });
@@ -261,7 +192,6 @@ export function ParseDialog({ attachmentId, title, onClose, onSaved }: { attachm
             )}
             {pdf.mock && <Badge tone="warn">模拟</Badge>}
           </p>
-          {pdf.existing && <ReparseNotice existing={pdf.existing} />}
           {pdf.overLimit && <Notice title={`超过 ${pdf.limit} 页`} />}
           <div className="flex justify-end gap-2">
             <button onClick={() => void convert(true)} disabled={busy} className="pith-button pith-button--quiet pith-button--s">

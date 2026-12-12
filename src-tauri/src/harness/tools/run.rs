@@ -112,7 +112,7 @@ impl Toolbox {
         if let Some(raw) = input.get(BAD_INPUT_KEY) {
             return ToolOut::error(format!("参数不是完整的 JSON（可能被截断）：{}。重新调用一次。", raw.as_str().unwrap_or("")));
         }
-        // 写的工具（文献库、知识库、开概念研究、换预设）：权限只在这一处查，真改库只经它（2.0.0 第 14 期）
+        // 写的工具（文献库、知识库、换预设）：权限只在这一处查，真改库只经它（2.0.0 第 14 期）
         if TOOLS.iter().any(|t| t.name == name && perms::managed(t) && !perms::partial(name)) {
             return perms::call(ctx, self, name, input);
         }

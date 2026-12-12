@@ -129,19 +129,6 @@ pub static TOOLS: &[Tool] = &[
     // 写的工具（2.0.0 第 14 期）：权限只在 `perms::call` 查（Never 的不给、Ask 出改库卡、Auto 直接做）
     Tool {
         plugin: "basic",
-        name: "concept_start",
-        description: "开一次概念研究（读书里的一整章，做概念卡、论证卡）：text 写书（概念研究里解析好的书的 uid 或书名），skill 写技能名，chapter 写章的编号。程序先估要花多少钱，给站主一张改库卡，他点头才开始（花钱超过门槛还会再问一次）；做完在那本书的概念研究里看。开了不能撤销。",
-        schema: || json!({ "type": "object", "properties": {
-            "text": { "type": "string", "description": "书的 uid 或书名" },
-            "skill": { "type": "string", "description": "概念研究的技能名" },
-            "chapter": { "type": "string", "description": "章的编号" }
-        }, "required": ["text", "skill", "chapter"] }),
-        read_only: false,
-        writes: Some(Writes::Research),
-        undo: Undo::None,
-    },
-    Tool {
-        plugin: "basic",
         name: "chat_preset",
         description: "换这段对话下一回起用的模型预设（和输入框下面那个预设按钮一样）：preset 写预设的名字（站主设置里的那些）。只换这段对话主角色用的，别的对话、角色自己的预设、@ 点名和请来的角色都不跟着变。站主说「换成 xx」「用便宜点的」时用。能撤销（换回原来的）。",
         schema: || json!({ "type": "object", "properties": { "preset": { "type": "string", "description": "预设的名字" } }, "required": ["preset"] }),

@@ -1,4 +1,4 @@
-//! 三类对外接口：模型、搜索、下载（概念研究、联网沿用）。
+//! 三类对外接口：模型、搜索、下载（联网沿用）。
 //! 这里只有 trait 和它们交换的数据；真实实现（经网关的预设、各家的搜索、Tavily、Claude 网页搜索和抓取、本机下载）在 `src-tauri`，
 //! 模拟的搜索在 `fixture`。预算检查和记账由真实实现自己做，把这次的费用放在回复里带回来。
 
@@ -11,8 +11,6 @@ use crate::model::{Hit, ModelRef};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
     Extract,
-    /// v0.4 概念研究的一步（哪个技能、哪一步在 `tag` 里：「chapter/concepts」）
-    Concept,
 }
 
 impl Purpose {
@@ -20,7 +18,6 @@ impl Purpose {
     pub fn key(self) -> &'static str {
         match self {
             Purpose::Extract => "research_extract",
-            Purpose::Concept => "concept",
         }
     }
 }

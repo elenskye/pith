@@ -39,7 +39,7 @@ pub fn price(model: &str) -> Price {
     match model {
         "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" => Price { input: 5.0, output: 25.0 },
         "claude-sonnet-5" => Price { input: 2.0, output: 10.0 },
-        // v0.4 概念研究（缓存命中 $0.10、单次输入超 272K 的加价在 `concept::responses` 里算）
+        // OpenAI 网页搜索用的模型（缓存命中 $0.10、单次输入超 272K 的加价在 `web::responses` 里算）
         "gpt-6.1-sol" => Price { input: 2.0, output: 10.0 },
         _ => UNKNOWN_PRICE,
     }
@@ -87,19 +87,6 @@ impl Prices {
         (input as f64 * p.input + output as f64 * p.output) / 1e6
     }
 
-    /// 设置里填的单价要是正常的数
-    pub fn check(&self) -> Result<(), String> {
-        let ok = |v: f64| v.is_finite() && (0.0..=1000.0).contains(&v);
-        for (name, p) in &self.models {
-            if name.trim().is_empty() || !ok(p.input) || !ok(p.output) {
-                return Err(format!("「{name}」的单价不对：要是 0 到 1000 之间的数（美元 / 百万 token）。"));
-            }
-        }
-        if self.tavily_credit_usd.is_some_and(|v| !ok(v)) || self.claude_search_usd.is_some_and(|v| !ok(v)) {
-            return Err("搜索的单价不对：要是 0 到 1000 之间的数。".into());
-        }
-        Ok(())
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -124,7 +111,7 @@ pub fn cost_usd(model: &str, t: &Tokens) -> f64 {
 pub struct Call {
     /// 本地时间 2026-11-10T16:20:31
     pub at: String,
-    /// extract 提炼要求 / plan 文档计划；概念研究的是 concept；旧事实调查记的是 research_ 开头的几种（第 16 期起不再记）
+    /// extract 提炼要求 / plan 文档计划；以前概念研究记的是 concept、concept_search；旧事实调查记的是 research_ 开头的几种（第 16 期起不再记）
     pub purpose: String,
     /// 哪个接口：anthropic / openai_compatible / tavily。v0.2 写的行没有这一项，都是 anthropic
     #[serde(default = "anthropic")]
@@ -203,7 +190,7 @@ pub fn fits(spent: f64, held: f64, worst_usd: f64, budget: f64) -> bool {
 }
 
 impl Ledger {
-    /// 只查不占（发完才记账、不和别的请求抢的那几处：概念研究的联网、排版）：超了交回（已花, 别的请求占着的）
+    /// 只查不占（发完才记账、不和别的请求抢的那几处：联网、排版）：超了交回（已花, 别的请求占着的）
     pub fn check(&self, month: &str, worst_usd: f64, budget: f64) -> Result<Result<(), (f64, f64)>, String> {
         let spent = self.month_total(month)?;
         let held = self.in_flight();
@@ -324,16 +311,6 @@ impl Ledger {
         Ok(self.all()?.iter().filter(|c| !c.mock && c.at.starts_with(month)).map(|c| c.cost_usd).sum())
     }
 
-    /// `since`（同 `at` 的写法）以后、用途以 `purpose` 开头的真实调用合计
-    pub fn total_since(&self, since: &str, purpose: &str) -> Result<f64, String> {
-        Ok(self.all()?.iter().filter(|c| !c.mock && c.purpose.starts_with(purpose) && c.at.as_str() >= since).map(|c| c.cost_usd).sum())
-    }
-
-    /// 最近 24 小时（往回滚动）这一类活的合计：花钱的门槛按它算（`harness::perms::Spend`）
-    pub fn day_total(&self, purpose: &str) -> Result<f64, String> {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-        self.total_since(&crate::text::iso_from_unix(now - 86_400, 0), purpose)
-    }
 }
 
 /// 发送前估计 token 数（不联网：用接口数 token 就得先把内容发出去）。
@@ -477,9 +454,6 @@ mod tests {
         assert!(custom.knows("some-new-model"));
         assert_eq!(custom.model("deepseek-flash"), Price { input: 0.15, output: 0.6 });
         assert_eq!((custom.tavily_credit(), custom.claude_search()), (0.005, 0.01));
-        assert!(custom.check().is_ok());
-        let bad: Prices = serde_json::from_str(r#"{"models":{"x":{"input":-1,"output":0.2}}}"#).unwrap();
-        assert!(bad.check().unwrap_err().contains("单价不对"));
     }
 
     #[test]

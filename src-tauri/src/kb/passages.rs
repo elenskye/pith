@@ -7,7 +7,6 @@
 //! - **本机文件**（1.3.0 第 3 期，`kb::files`）：引擎的单元和切块，块记引擎的编号（`anchor`）和位置（`loc`）；块只由种进来写。
 //! - **别的材料**：1.3.0 起种进来、改了正文的（`chunking = 1`）用 engine-txt 当 Markdown 切（标题单独一块，块记编号和位置）；
 //!   以前种的照旧按空行切，太短的并在一起、太长的在句末拆开，单独一行的 `#` 小标题是标题块，后面的块记在它名下。
-//!   调查报告、概念卡没有正文时用原来的东西（报告的 Markdown、卡片的句子）。
 //! - 重切时对上的块留着原来的 id（编号 `[P123]` 不变），只改变了的字；多出来的删、少的补。块都有引擎的编号时按编号对，
 //!   不然按位置（seq）对。
 
@@ -170,16 +169,6 @@ fn from_text(c: &Connection, text_uid: &str) -> Result<Option<Vec<Block>>, Strin
     ))
 }
 
-/// 概念研究的一张卡：一句一行
-fn from_card(c: &Connection, reference: &str) -> Option<String> {
-    let (run, key) = reference.split_once('#')?;
-    let mut st = c
-        .prepare("SELECT s.body FROM concept_sentences s JOIN concept_cards k ON k.id = s.card_id JOIN concept_runs r ON r.id = k.run_id WHERE r.uid = ?1 AND k.key = ?2 ORDER BY s.position")
-        .ok()?;
-    let lines: Vec<String> = st.query_map(params![run, key], |r| r.get(0)).ok()?.filter_map(Result::ok).collect();
-    (!lines.is_empty()).then(|| lines.join("\n\n"))
-}
-
 /// 正文用 engine-txt 切（1.3.0 起种进来、改了正文的材料，`kb_materials.chunking = 1`）：当 Markdown 读，标题单独一块；读不了照旧按空行切
 pub fn chunk_markdown(body: &str) -> Vec<Block> {
     match engine_txt::from_bytes(body.as_bytes(), Some("材料.md"), &engine_txt::Options::default()) {
@@ -197,12 +186,6 @@ fn blocks_of(c: &Connection, id: i64) -> Result<Option<Vec<Block>>, String> {
     if source_kind.as_deref() == Some(super::files::SOURCE) || source_kind.as_deref() == Some(super::pdf::GONE) {
         return Ok(None);
     }
-    let source = || -> Option<String> {
-        match (source_kind.as_deref(), source_ref.as_deref()) {
-            (Some("concept_card"), Some(r)) => from_card(c, r),
-            _ => None,
-        }
-    };
     if let (Some("concept_text"), Some(r)) = (source_kind.as_deref(), source_ref.as_deref()) {
         return from_text(c, r);
     }
@@ -225,10 +208,7 @@ fn blocks_of(c: &Connection, id: i64) -> Result<Option<Vec<Block>>, String> {
         let Ok(a) = r.parse::<i64>() else { return Ok(None) };
         return super::pdf::blocks(c, a);
     }
-    if !body.trim().is_empty() {
-        return Ok(Some(chunk(&body)));
-    }
-    Ok(Some(source().map(|s| chunk(&s)).unwrap_or_default()))
+    Ok(Some(if body.trim().is_empty() { Vec::new() } else { chunk(&body) }))
 }
 
 /// 重切一份材料（块见 `write`）。来源没了（书的文本删了）、本机文件：留着原来的块。返回块数

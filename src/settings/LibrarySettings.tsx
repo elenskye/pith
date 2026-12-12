@@ -1,13 +1,15 @@
 // 设置 › 文献库（以前叫「导入」，页的 id 还是 import）。从上往下：
 // 盯着的文件夹（每个一行：路径、开关、不在了的圆点、移除；「＋」开文件夹对话框）、联网补全（从「数据」挪来）、
-// 文献库 PDF（从「知识库与检索」挪来）、原来的导入（Zotero、文件）。不写说明文字（规则 0）。
+// 文献库 PDF（从「知识库与检索」挪来）、解析成文本（PDF 页数上限）、原来的导入（Zotero、文件）。不写说明文字（规则 0）。
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileX, Lock, X } from "lucide-react";
 import { api } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { Switch } from "@/shared/controls";
+import { money } from "@/shared/format";
 import { MetadataSettingsSection } from "@/metadata/MetadataSettings";
 import { ImportPage } from "@/import/ImportPage";
+import "@/styles/st-skills.css";
 
 export function LibrarySettings({ onDone }: { onDone: () => void }) {
   return (
@@ -25,6 +27,10 @@ export function LibrarySettings({ onDone }: { onDone: () => void }) {
       <section className="set-block">
         <h3 className="set-block-title">文献库 PDF</h3>
         <PdfIndex />
+      </section>
+      <section className="set-block">
+        <h3 className="set-block-title">解析成文本</h3>
+        <TextSettings />
       </section>
       <section className="set-block">
         <h3 className="set-block-title">导入</h3>
@@ -145,6 +151,48 @@ function PdfIndex() {
           {st.paused ? "接着读" : "暂停"}
         </button>
       )}
+    </div>
+  );
+}
+
+/** 解析成文本：PDF 超过多少页提示改用 EPUB；Mathpix 每页的价 */
+function TextSettings() {
+  const qc = useQueryClient();
+  const ui = useUi();
+  const q = useQuery({ queryKey: ["conceptTextSettings"], queryFn: api.conceptTextSettings });
+  const v = q.data;
+  if (!v) return null;
+  const save = async (pdfPageLimit: number) => {
+    try {
+      qc.setQueryData(["conceptTextSettings"], await api.conceptTextSettingsSet({ ...v.settings, pdfPageLimit }));
+    } catch (e) {
+      ui.notify(String(e), "error");
+    }
+  };
+  return (
+    <div className="st">
+      <div className="st-rows">
+        <div className="st-row">
+          <span className="st-k">PDF 上限</span>
+          <div className="st-v">
+            <form
+              className="st-inline"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const n = Number(new FormData(e.currentTarget).get("limit"));
+                if (Number.isFinite(n)) void save(Math.round(n));
+              }}
+            >
+              <input name="limit" type="number" min={1} max={2000} defaultValue={v.settings.pdfPageLimit} className="pith-field pith-field--s st-num" aria-label="PDF 页数上限" />
+              <span className="st-sm">页</span>
+              <button type="submit" className="pith-link">
+                存好
+              </button>
+            </form>
+            <small className="num">Mathpix {money(v.mathpixPageUsd)} / 页</small>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

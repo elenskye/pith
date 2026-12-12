@@ -1012,7 +1012,6 @@ const perms: PermRow[] = [
   perm("kb_add", "kb", "种进知识库", "kb", "kb"),
   perm("kb_place", "kb", "放进另一个库", "kb", "kb"),
   perm("kb_stage", "kb", "改生长阶段", "kb", "kb"),
-  perm("concept_start", "basic", "开概念研究", "research", "none"),
   perm("chat_preset", "basic", "换预设", "chat", "chat"),
   perm("report_write", "research", "报告进知识库", "kb", "kb"),
   perm("write_file", "project", "写文件", "project", "round", true, "auto"),
@@ -1562,13 +1561,6 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     if (preset && !hasPreset(String(preset))) throw "没有这个预设。";
     c.preset = preset ? String(preset) : null;
     return structuredClone(effective(c));
-  },
-  chat_open_ref: ({ skill, refUid, title }) => {
-    const had = chats.find((c) => c.skill === skill && c.refUid === refUid);
-    if (had) return had.uid;
-    const c: Chat = { uid: uid("c"), title: String(title), role: "pith", kbs: [], skill: skill as Chat["skill"], refUid: String(refUid), stage: 0, createdAt: now(), updatedAt: now(), running: false, preset: null, presetEffective: DAILY, messages: [] };
-    chats.push(c);
-    return c.uid;
   },
   chat_link: ({ uid: u, skill, refUid }) => {
     const c = find(u);

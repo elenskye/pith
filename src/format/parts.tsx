@@ -1,5 +1,5 @@
 // 排版页几处共用的小部件：页面外框、标签、提示框、改完再提交的输入框、很小的 Markdown 渲染。
-// 样子在 styles/skill-parts.css（1.2.0 第 6 期照 R1 重画：淡底、衬线、不描边），排版、事实调查、概念研究几页一起用。
+// 样子在 styles/skill-parts.css（1.2.0 第 6 期照 R1 重画：淡底、衬线、不描边），排版、事实调查、读书几页一起用。
 import { useEffect, useState } from "react";
 import { ChevronRight, TriangleAlert } from "lucide-react";
 import "@/styles/skill-parts.css";

@@ -229,7 +229,7 @@ fn kb_add_plants_a_project_csv() {
     std::fs::write(root.join("岗位.tsv"), "城市\t岗位数\n示例市\t48200\n").unwrap();
     let files = crate::project::read::Files::new(vec![(root.clone(), true)]);
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let d = crate::chat::changes::Doer { state: &state, conversation: None, files: Some(&files), fetch: &|_| Err("不取网页".into()), starter: None, planted: &|| {}, cancel: &cancel };
+    let d = crate::chat::changes::Doer { state: &state, conversation: None, files: Some(&files), fetch: &|_| Err("不取网页".into()), planted: &|| {}, cancel: &cancel };
     let plan = crate::chat::changes::plan(&d, "kb_add", &serde_json::json!({ "kb": "就业", "path": "岗位.tsv" })).unwrap();
     crate::chat::changes::apply(&d, &plan, &[]).unwrap();
     let (sub, text): (String, String) = state

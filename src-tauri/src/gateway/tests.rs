@@ -714,32 +714,6 @@ fn live_presets() {
                 failed.push(spec.id);
             }
         }
-        // 旧流程的适配器：要一个 JSON
-        let port = super::port::PortModel { model: Box::new(HttpModel::new(spec, Credential::Key(which.find_in(&keys).unwrap()), None).unwrap()), pick, meter: Meter { ledger: crate::agent::usage::Ledger::new(&dir), budget_usd: 50.0, prices: Prices::default(), now: crate::text::now_iso, free: vec![] } };
-        let jr = research_engine::ports::ModelRequest {
-            purpose: research_engine::ports::Purpose::Extract,
-            system: "Extract facts.".into(),
-            user: vec!["The unemployment rate in Example City was 12.3% in 2024.".into()],
-            schema: json!({ "type": "object", "properties": { "rate": { "type": "number" }, "year": { "type": "integer" } }, "required": ["rate", "year"] }),
-            max_tokens: 2000,
-            typical_output_tokens: 100,
-            web_searches: 0,
-            tag: "live".into(),
-        };
-        match research_engine::ports::Model::complete(&port, &jr, &cancel) {
-            Ok(r) => {
-                total += r.usage.cost_usd;
-                let v: Result<Value, _> = serde_json::from_str(&r.text);
-                println!("    JSON：{} ${:.5}", r.text.chars().take(60).collect::<String>(), r.usage.cost_usd);
-                if !v.as_ref().is_ok_and(|v| v["year"] == 2024) {
-                    failed.push(spec.id);
-                }
-            }
-            Err(e) => {
-                println!("    JSON 没成：{}", e.message);
-                failed.push(spec.id);
-            }
-        }
     }
     println!("合计 ${total:.4}");
     assert!(failed.is_empty(), "这些没过：{failed:?}");

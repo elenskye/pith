@@ -1,7 +1,7 @@
 //! 预设：别处不直接选模型，只选预设。
 //!
 //! - 一个预设 = 名字 + 一个模型（`catalog` 里站主填的）+ 想不想、想多深 + 一句说明（这个预设适合干什么）。
-//! - 「用在哪」（`Slot`）：子代理（查和搜、读、工、审）、联网搜索、导入文献库、概念研究、Word 排版，各选一个预设。
+//! - 「用在哪」（`Slot`）：子代理（查和搜、读、工、审）、联网搜索、导入文献库、Word 排版，各选一个预设。
 //! - 和站主说话的（2.0.0 第 15 期，站主 12-05 定）：每个角色都有预设（没设的是「日常 · Flash Max」）；输入框下面换的只是这段对话
 //!   主角色的（`conversations.preset`，空的跟着角色）。`@` 点名答一句的、`ask_role` 请来的用各自角色的。以前的「对话」「编码」两格
 //!   拿掉了，第 16 期拿掉了事实调查的两格，旧设置里这几格的值读的时候跳过（`slots_of`）；原来靠它们的别处用这段对话主角色实际用的预设，没有对话的用「日常」。
@@ -103,8 +103,6 @@ pub enum Slot {
     Web,
     /// 导入文献库时读 PDF 第一页、认题名作者年份
     Import,
-    /// 概念研究：读整章、做概念卡和论证卡
-    Concept,
     /// Word 排版：从学校规范里提要求、出排版计划
     Format,
     /// 「审」子代理：对着这一回的改动或草稿挑毛病，默认另一家
@@ -114,7 +112,7 @@ pub enum Slot {
 }
 
 impl Slot {
-    pub const ALL: [Slot; 8] = [Slot::Find, Slot::Subagent, Slot::Worker, Slot::Review, Slot::Web, Slot::Import, Slot::Concept, Slot::Format];
+    pub const ALL: [Slot; 7] = [Slot::Find, Slot::Subagent, Slot::Worker, Slot::Review, Slot::Web, Slot::Import, Slot::Format];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -122,7 +120,6 @@ impl Slot {
             Slot::Find => "查和搜",
             Slot::Web => "联网搜索",
             Slot::Import => "导入文献库",
-            Slot::Concept => "概念研究",
             Slot::Format => "Word 排版",
             Slot::Review => "审",
             Slot::Worker => "工",
@@ -160,7 +157,7 @@ pub fn recommended_presets() -> Vec<Preset> {
         preset("neon", "英文研究 · Neon", "google/gemini-4-neon", "high", "Qwen 的英文平替，也是这里第二强的（AA 62）、幻觉率低（14%）。价格是 Hydrogen 的两倍。"),
         preset("fable", "深查 · Fable", "anthropic/claude-fable-5-2", "high", "最强，知识准确率最高。贵：一次带缓存的提问约 $0.6，难题、要深查一次时用。"),
         preset("haiku", "快读 · Haiku", "anthropic/claude-haiku-5-5", "high", "Flash 级里最聪明、最快（AA 36.5，每秒约 246 token），长文读得好：子代理读章节、快问。提示超过 10 万 token 整条按五倍价。"),
-        preset("kimi", "长书 · Kimi", "kimi/kimi-k3.1-pro", "high", "长文阅读最强（AA 长文推理 86.3），猜得比 GPT-6.2 Sol 少。慢、输出贵：整本书的概念研究、中文材料。"),
+        preset("kimi", "长书 · Kimi", "kimi/kimi-k3.1-pro", "high", "长文阅读最强（AA 长文推理 86.3），猜得比 GPT-6.2 Sol 少。慢、输出贵：整本书、中文材料。"),
     ]
 }
 
@@ -236,7 +233,8 @@ fn to_haiku_once(c: &Connection, done_key: &str, slot: &str, from: &str) -> Resu
     tx.commit()
 }
 
-/// 存着的「用在哪」：认得的格子照读；2.0.0 第 15 期拿掉的「对话」「编码」两格（`chat`、`coding`）和别的不认得的键跳过，不报错
+/// 存着的「用在哪」：认得的格子照读；2.0.0 第 15 期拿掉的「对话」「编码」两格（`chat`、`coding`）、3.0.0 拿掉的「概念研究」（`concept`）
+/// 和别的不认得的键跳过，不报错，下次存时不再写回去
 fn slots_of(json: &str) -> BTreeMap<Slot, String> {
     let raw: BTreeMap<String, String> = serde_json::from_str(json).unwrap_or_default();
     raw.into_iter().filter_map(|(k, v)| serde_json::from_value::<Slot>(serde_json::Value::String(k)).ok().map(|s| (s, v))).collect()
@@ -597,10 +595,10 @@ mod tests {
         let p2 = s.preset(&p.id).unwrap();
         assert_eq!((p2.model.as_str(), p2.effort.as_deref()), ("openrouter/moonshotai/kimi-k3.2-pro", None), "不认的强度回到默认");
         // 用在哪
-        let s = set_slot(&c, Slot::Concept, &p.id).unwrap();
-        assert_eq!(s.pick(Slot::Concept).model.api_model, "moonshotai/kimi-k3.2-pro");
-        assert!(delete_preset(&c, &p.id).unwrap_err().contains("概念研究"));
-        set_slot(&c, Slot::Concept, DAILY).unwrap();
+        let s = set_slot(&c, Slot::Format, &p.id).unwrap();
+        assert_eq!(s.pick(Slot::Format).model.api_model, "moonshotai/kimi-k3.2-pro");
+        assert!(delete_preset(&c, &p.id).unwrap_err().contains("Word 排版"));
+        set_slot(&c, Slot::Format, DAILY).unwrap();
         let s = delete_preset(&c, &p.id).unwrap();
         assert!(s.preset(&p.id).is_none());
         // 关不掉的不能关
@@ -667,15 +665,15 @@ mod tests {
         assert_eq!(s.slots.len(), Slot::ALL.len());
         assert_eq!(s.of(Slot::Subagent).unwrap().id, "haiku", "别的格子照读");
         assert_eq!(s.of(Slot::Import).unwrap().id, "step");
-        assert_eq!(s.of(Slot::Concept).unwrap().id, "kimi");
         assert_eq!(s.picks(None, |_| true).main.model.api_model, "deepseek-flash", "「对话」那一格的 qwen 不再用");
-        // 再存一格：旧的两格不再写回去
+        // 再存一格：旧的几格不再写回去
         let s = set_slot(&c, Slot::Format, "step").unwrap();
         assert_eq!(s.of(Slot::Format).unwrap().id, "step");
         let saved = crate::metadata::setting(&c, SLOTS_KEY).unwrap().unwrap();
-        assert!(!saved.contains("\"chat\"") && !saved.contains("\"coding\"") && !saved.contains("research_"), "{saved}");
+        assert!(!saved.contains("\"chat\"") && !saved.contains("\"coding\"") && !saved.contains("research_") && !saved.contains("\"concept\""), "{saved}");
         assert!(serde_json::from_value::<Slot>(serde_json::json!("chat")).is_err(), "界面再传「对话」那一格：认不得");
         assert!(serde_json::from_value::<Slot>(serde_json::json!("research_work")).is_err(), "事实调查的格子：认不得");
+        assert!(serde_json::from_value::<Slot>(serde_json::json!("concept")).is_err(), "概念研究的格子：认不得");
     }
 
     #[test]

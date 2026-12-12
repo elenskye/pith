@@ -1,5 +1,5 @@
 //! 整库导出带上数据目录里按内容存的原件：知识库的本机文件和图、网页快照、
-//! 调查和概念研究的来源文件、对话里的图。导出时原样抄进 `data/`（目录结构不变），`data/files.json` 记每份的
+//! 调查的来源文件、对话里的图。导出时原样抄进 `data/`（目录结构不变），`data/files.json` 记每份的
 //! SHA-256 和大小；导出的自检把它们重算一遍。恢复时放回数据目录：已经有的不换，哈希对不上的不放。
 //!
 //! 以前的导出没有 `data/`，照样能恢复（只是没有这些文件）。不跟着导出的（派生的、这台机器才有意义的）列在
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Component, Path};
 
 /// 跟着导出的文件夹（相对数据目录）
-pub const DIRS: [&str; 5] = ["kb/files", "web", "research/sources", "concept/sources", "chat-images"];
+pub const DIRS: [&str; 4] = ["kb/files", "web", "research/sources", "chat-images"];
 /// 导出里放它们的文件夹
 pub const ROOT: &str = "data";
 const MANIFEST: &str = "files.json";
@@ -157,20 +157,19 @@ mod tests {
         put(&data, "kb/files/ab/abcd.pdf", "pdf");
         put(&data, "web/cd/cdef.html", "<p>网页</p>");
         put(&data, "research/sources/ef/ef01.html", "来源");
-        put(&data, "concept/sources/12/1234.txt", "书");
         put(&data, "chat-images/x.png", "图");
         put(&data, "kb/files/ab/.incoming-x", "写到一半");
         put(&data, "snapshots/p/HEAD", "项目的撤销不跟着走");
         let out = tmp("out");
-        assert_eq!(export(&data, &out).unwrap(), 5);
-        assert_eq!(verify(&out).unwrap(), 5);
+        assert_eq!(export(&data, &out).unwrap(), 4);
+        assert_eq!(verify(&out).unwrap(), 4);
         assert!(!out.join("data/kb/files/ab/.incoming-x").exists());
         assert!(!out.join("data/snapshots").exists());
 
         let other = tmp("other");
         put(&other, "web/cd/cdef.html", "本来就有的");
         let r = restore(&out, &other).unwrap();
-        assert_eq!(r, Restored { copied: 4, bad: 0 });
+        assert_eq!(r, Restored { copied: 3, bad: 0 });
         assert_eq!(std::fs::read_to_string(other.join("kb/files/ab/abcd.pdf")).unwrap(), "pdf");
         assert_eq!(std::fs::read_to_string(other.join("web/cd/cdef.html")).unwrap(), "本来就有的", "已经有的不换");
 
@@ -178,7 +177,7 @@ mod tests {
         std::fs::write(out.join("data/chat-images/x.png"), "别的").unwrap();
         assert!(verify(&out).is_err());
         let third = tmp("third");
-        assert_eq!(restore(&out, &third).unwrap(), Restored { copied: 4, bad: 1 });
+        assert_eq!(restore(&out, &third).unwrap(), Restored { copied: 3, bad: 1 });
         // 以前没有 data/ 的导出：什么都不放
         assert_eq!(restore(&tmp("old"), &third).unwrap(), Restored::default());
     }

@@ -57,7 +57,7 @@ pub(super) fn shelve(state: &AppState) -> String {
         }
         let file = if t.language == "en" { "PITH_BOOK_EN" } else { "PITH_BOOK_ZH" };
         let (text, meta) = crate::concept::commands::parse_epub(&std::fs::read(path_of(file)).unwrap()).unwrap();
-        let r = state.with_db(|c| crate::concept::reparse::apply(c, &state.paths.backups, &crate::concept::library::snapshots(&state.paths.root), &t.uid, &text, &meta, &t.source_sha256)).unwrap();
+        let r = state.with_db(|c| crate::concept::reparse::apply(c, &state.paths.backups, &t.uid, &text, &meta, &t.source_sha256)).unwrap();
         println!("重新解析 {}（{} → {}）：{} 段", t.language, t.parser, concept_engine::text::PARSER_VERSION, r.paragraphs);
     }
     let started = std::time::Instant::now();
@@ -172,7 +172,6 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
         crew: None,
         layer: None,
         spawn: None,
-        starter: None,
     };
     let sink = |e: Event| {
         if let Event::Step(s) = e {
@@ -229,7 +228,7 @@ fn real_chat_acceptance() {
         let earlier = r.after.and_then(|a| {
             convs.iter().find(|(n, _)| *n == a).map(|(_, u)| u.clone()).or_else(|| {
                 let q = ROUNDS.iter().find(|x| x.name == a)?.question;
-                state.with_db(|c| store::list(c)).ok()?.into_iter().find(|s| s.title == store::title_of(q)).and_then(|s| s.uid)
+                state.with_db(|c| store::list(c)).ok()?.into_iter().find(|s| s.title == store::title_of(q)).map(|s| s.uid)
             })
         });
         let a = ask(&state, &root, &keys, std::slice::from_ref(&shelf), r.model, r.name, r.question, earlier);
@@ -390,7 +389,7 @@ fn real_pdf_acceptance() {
         let earlier = r.after.and_then(|a| {
             convs.iter().find(|(n, _)| *n == a).map(|(_, u)| u.clone()).or_else(|| {
                 let q = PDF_ROUNDS.iter().find(|x| x.name == a)?.question;
-                state.with_db(|c| store::list(c)).ok()?.into_iter().find(|s| s.title == store::title_of(q)).and_then(|s| s.uid)
+                state.with_db(|c| store::list(c)).ok()?.into_iter().find(|s| s.title == store::title_of(q)).map(|s| s.uid)
             })
         });
         let a = ask(&state, &root, &keys, std::slice::from_ref(&kb), r.model, r.name, r.question, earlier);
@@ -573,7 +572,7 @@ fn real_kb_acceptance() {
         let earlier = r.after.and_then(|a| {
             convs.iter().find(|(n, _)| *n == a).map(|(_, u)| u.clone()).or_else(|| {
                 let q = KB_ROUNDS.iter().find(|x| x.name == a)?.question;
-                state.with_db(|c| store::list(c)).ok()?.into_iter().find(|s| s.title == store::title_of(q)).and_then(|s| s.uid)
+                state.with_db(|c| store::list(c)).ok()?.into_iter().find(|s| s.title == store::title_of(q)).map(|s| s.uid)
             })
         });
         let a = ask(&state, &root, &keys, std::slice::from_ref(&kb), r.model, r.name, r.question, earlier);

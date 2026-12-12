@@ -306,7 +306,7 @@ pub fn plant(c: &Connection, data: &crate::paths::DataPaths, root: &Path, prep: 
     let Prepared { name, path, read } = prep;
     let dir = inbox(root);
     let kb_name: String = c.query_row("SELECT name FROM knowledge_bases WHERE uid = ?1", [kb], |r| r.get(0)).optional().map_err(err)?.ok_or("这个知识库不存在了。")?;
-    // 书（EPUB）照概念研究的规矩先做一份「导入前」备份（要在事务外面）
+    // 书（EPUB）照解析成文本的规矩先做一份「导入前」备份（要在事务外面）
     if read.book.is_some() {
         crate::import::backup_before(c, &data.backups)?;
     }

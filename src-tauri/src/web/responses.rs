@@ -1,25 +1,18 @@
-//! OpenAI Responses API：概念研究的默认模型 GPT-6.1 Sol（`gpt-6.1-sol`）。
-//! 新写的，不改 v0.3 `research/openai.rs`（那是 DeepSeek 用的 chat completions）。
+//! OpenAI Responses API 的 `web_search` 工具，当成联网搜索（`OpenAiSearch`），和 Meta 的同款接口共用回复的解析（`parse_output`）。
 //!
-//! - `POST {base}/v1/responses`，不流式：`instructions` 是系统提示词，`input` 是一条用户消息；
-//!   结构化输出 `text.format = {type: json_schema, name, schema, strict: true}`；`reasoning.effort`（默认 medium）；
-//!   `store: false`（不让 OpenAI 存对话）；`max_output_tokens`（推理 token 也算在内，最坏费用按它算）。
+//! - `POST {base}/v1/responses`，不流式；`store: false`（不让 OpenAI 存对话）。
 //! - 用量：`usage.input_tokens`（含缓存命中 `input_tokens_details.cached_tokens`）、`usage.output_tokens`（含推理 `output_tokens_details.reasoning_tokens`）。
-//! - 单价（2026-11-13）：输入 $2、缓存输入 $0.10、输出 $10（每百万 token）；单次输入超过 272K 时整次按输入 2 倍、输出 1.5 倍；
-//!   网页搜索每千次 $10（搜到的内容按输入 token 计）。设置里覆盖了单价的按设置。
-//! - 专用搜索：Responses 的 `web_search` 工具（`OpenAiSearch`），没开就用 Tavily。
-//! - 截断（`status: incomplete`）、拒答（`refusal`）照样记账、不交结果；401 / 403 / 404 / 余额不足整个停下；
-//!   408 / 409 / 429 / 5xx 重试三次；报错里不带密钥。
-//!
-//! 官方文档访问不了的细节照录制样例写，C4 用真实调用核对（列在 `HANDOFF-cloud.md`）。
+//! - 单价（2026-11-13）：GPT-6.1 Sol 输入 $2、缓存输入 $0.10、输出 $10（每百万 token）；单次输入超过 272K 时整次按输入 2 倍、输出 1.5 倍；
+//!   网页搜索每千次 $10（搜到的内容按输入 token 计）。
+//! - 401 / 403 / 404 / 余额不足整个停下；408 / 409 / 429 / 5xx 重试三次；报错里不带密钥。
 
 use std::io::Read;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use research_engine::model::{Hit, ModelRef};
-use research_engine::ports::{ErrorKind, Model, ModelReply, ModelRequest, PortError, Search, SearchReply};
+use research_engine::model::Hit;
+use research_engine::ports::{ErrorKind, PortError, Search, SearchReply};
 use serde_json::{Value, json};
 
 use crate::agent::usage::{self, Prices, Tokens};
@@ -34,7 +27,8 @@ pub const SOL_CACHED_INPUT: f64 = 0.10;
 pub const LONG_CONTEXT: u64 = 272_000;
 /// OpenAI 网页搜索：每次多少美元（每千次 $10）
 pub const WEB_SEARCH_USD: f64 = 0.01;
-pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// 账本里的用途（v0.4 概念研究起的名字，沿用）
+const PURPOSE: &str = "concept_search";
 
 /// 一次调用的费用。`input` 含缓存命中的 `cached`
 pub fn cost(prices: &Prices, model: &str, input: u64, cached: u64, output: u64) -> f64 {
@@ -45,23 +39,11 @@ pub fn cost(prices: &Prices, model: &str, input: u64, cached: u64, output: u64) 
     (((input - cached) as f64 * p.input + cached as f64 * cached_price) * mi + output as f64 * p.output * mo) / 1e6
 }
 
-/// 发送前的最坏情况：输入估计 ×1.1（超过 272K 就按加价算）+ 输出写满
-pub fn worst_case(prices: &Prices, model: &str, input_estimate: u64, max_output: u64) -> f64 {
-    let input = (input_estimate as f64 * 1.1).ceil() as u64;
-    cost(prices, model, input, 0, max_output)
-}
-
-/// 一般情况（确认框里的「预计约」）
-pub fn typical_case(prices: &Prices, model: &str, input_estimate: u64, typical_output: u64) -> f64 {
-    cost(prices, model, input_estimate, 0, typical_output)
-}
-
 pub struct Responses {
     agent: ureq::Agent,
     base: String,
     key: String,
     pub model: String,
-    pub effort: String,
     meter: Arc<Meter>,
 }
 
@@ -123,22 +105,9 @@ pub fn parse_output(v: &Value) -> Parsed {
 }
 
 impl Responses {
-    pub fn new(base: Option<&str>, key: String, model: &str, effort: &str, meter: Arc<Meter>) -> Self {
+    pub fn new(base: Option<&str>, key: String, model: &str, meter: Arc<Meter>) -> Self {
         let base = base.map(str::trim).filter(|b| !b.is_empty()).unwrap_or(DEFAULT_BASE).trim_end_matches('/').to_string();
-        let effort = if EFFORTS.contains(&effort) { effort } else { "medium" };
-        Responses { agent: meter::agent(Duration::from_secs(1200)), base, key, model: model.to_string(), effort: effort.to_string(), meter }
-    }
-
-    pub fn body(&self, req: &ModelRequest) -> Value {
-        json!({
-            "model": self.model,
-            "instructions": req.system,
-            "input": [ { "role": "user", "content": [ { "type": "input_text", "text": req.user.join("\n\n") } ] } ],
-            "text": { "format": { "type": "json_schema", "name": "concept_cards", "schema": req.schema, "strict": true } },
-            "reasoning": { "effort": self.effort },
-            "store": false,
-            "max_output_tokens": req.max_tokens,
-        })
+        Responses { agent: meter::agent(Duration::from_secs(1200)), base, key, model: model.to_string(), meter }
     }
 
     fn endpoint(&self) -> String {
@@ -150,10 +119,10 @@ impl Responses {
         if served.starts_with(&self.model) || self.meter.prices.models.contains_key(served) || !self.meter.prices.knows(served) { &self.model } else { served }
     }
 
-    /// 发一次（含重试），读回整份 JSON。`purpose` 记进账本
-    fn send(&self, body: &Value, input_estimate: u64, max_output: u64, kind: &str, note: Option<String>, cancel: &AtomicBool) -> Result<(Value, Tokens, f64, u64), PortError> {
+    /// 发一次（含重试），读回整份 JSON，记进账本
+    fn send(&self, body: &Value, input_estimate: u64, max_output: u64, note: Option<String>, cancel: &AtomicBool) -> Result<(Value, Tokens, f64, u64), PortError> {
         let auth = format!("Bearer {}", self.key);
-        let purpose = if kind == usage::KIND_SEARCH { "concept_search" } else { "concept" };
+        let (purpose, kind) = (PURPOSE, usage::KIND_SEARCH);
         let mut attempt = 0;
         let mut resp = loop {
             if cancel.load(Ordering::SeqCst) {
@@ -207,43 +176,6 @@ impl Responses {
     }
 }
 
-impl Model for Responses {
-    fn info(&self) -> ModelRef {
-        ModelRef { provider: PROVIDER.into(), model: self.model.clone() }
-    }
-
-    fn complete(&self, req: &ModelRequest, cancel: &AtomicBool) -> Result<ModelReply, PortError> {
-        let input_estimate = meter::input_estimate(req);
-        let worst = worst_case(&self.meter.prices, &self.model, input_estimate, req.max_tokens as u64);
-        self.meter.check(worst, "这一步")?;
-        let body = self.body(req);
-        let (v, t, c, _) = self.send(&body, input_estimate, req.max_tokens as u64, usage::KIND_MODEL, Some(req.tag.clone()), cancel)?;
-        let usage = research_engine::ports::Usage { input_tokens: t.input, output_tokens: t.output, searches: 0, cost_usd: c };
-        let parsed = parse_output(&v);
-        let status = v["status"].as_str().unwrap_or("completed");
-        if status == "incomplete" {
-            let why = v.pointer("/incomplete_details/reason").and_then(Value::as_str).unwrap_or("");
-            let message = if why == "max_output_tokens" {
-                format!("回答写到上限（{} token，推理也算在内）被截断了，这一步的结果不能用。已经产生的 ${c:.4} 记进了用量。可以在技能里调高 max_output_tokens 或调低推理深浅后重试。", req.max_tokens)
-            } else {
-                format!("回答没写完（{why}），这一步的结果不能用。已经产生的 ${c:.4} 记进了用量。")
-            };
-            return Err(PortError { kind: ErrorKind::Failed, message, usage });
-        }
-        if status == "failed" {
-            return Err(PortError { kind: ErrorKind::Failed, message: format!("OpenAI 说这次失败了{}。费用 ${c:.4} 已记进用量。", meter::detail(v.pointer("/error/message").and_then(Value::as_str).unwrap_or(""))), usage });
-        }
-        if let Some(r) = parsed.refusal {
-            return Err(PortError { kind: ErrorKind::Failed, message: format!("模型拒绝回答{}。费用 ${c:.4} 已记进用量。", meter::detail(&r)), usage });
-        }
-        if parsed.text.trim().is_empty() {
-            return Err(PortError { kind: ErrorKind::Failed, message: format!("模型没有给出文字。费用 ${c:.4} 已记进用量，可以重试。"), usage });
-        }
-        let model = v["model"].as_str().filter(|m| !m.is_empty()).unwrap_or(&self.model).to_string();
-        Ok(ModelReply { text: parsed.text, model, usage })
-    }
-}
-
 /// Responses 的 `web_search` 工具当成专用搜索：让模型搜一次，取它引用和看过的网址
 pub struct OpenAiSearch {
     pub model: Responses,
@@ -278,7 +210,7 @@ impl Search for OpenAiSearch {
     fn search(&self, query: &str, max_results: usize, cancel: &AtomicBool) -> Result<SearchReply, PortError> {
         let worst = search_worst(&self.model.meter.prices, &self.model.model);
         self.model.meter.check(worst, "这次网页搜索")?;
-        let (v, t, c, searches) = self.model.send(&self.body(query, max_results), 20_000, 2000, usage::KIND_SEARCH, Some(format!("搜索「{query}」")), cancel)?;
+        let (v, t, c, searches) = self.model.send(&self.body(query, max_results), 20_000, 2000, Some(format!("搜索「{query}」")), cancel)?;
         let mut hits: Vec<Hit> = Vec::new();
         for h in parse_output(&v).citations {
             if !hits.iter().any(|x| x.url == h.url) {
@@ -287,5 +219,92 @@ impl Search for OpenAiSearch {
         }
         hits.truncate(max_results);
         Ok(SearchReply { hits, usage: research_engine::ports::Usage { input_tokens: t.input, output_tokens: t.output, searches: searches.max(1), cost_usd: c } })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::usage::Ledger;
+    use crate::db::tests::temp_dir;
+    use crate::fixtures::server::{FakeServer, Resp};
+
+    const KEY: &str = "sk-proj-TESTKEY0123456789abcdefTESTKEY";
+
+    fn meter(dir: &std::path::Path, budget: f64) -> Arc<Meter> {
+        let mut m = Meter::new(dir, budget, Prices::default());
+        m.now = || "2026-11-13T10:00:00".into();
+        Arc::new(m)
+    }
+
+    fn search(base: &str, dir: &std::path::Path, budget: f64) -> OpenAiSearch {
+        OpenAiSearch { model: Responses::new(Some(base), KEY.into(), DEFAULT_MODEL, meter(dir, budget)) }
+    }
+
+    #[test]
+    fn long_context_pricing() {
+        let p = Prices::default();
+        let normal = cost(&p, "gpt-6.1-sol", 200_000, 0, 10_000);
+        assert!((normal - (0.4 + 0.1)).abs() < 1e-9);
+        // 超过 272K：整次按输入 2 倍、输出 1.5 倍
+        let long = cost(&p, "gpt-6.1-sol", 300_000, 0, 10_000);
+        assert!((long - (300_000.0 * 2.0 * 2.0 + 10_000.0 * 10.0 * 1.5) / 1e6).abs() < 1e-9);
+        // 缓存命中的输入 $0.10
+        let cached = cost(&p, "gpt-6.1-sol", 10_000, 4_000, 2_000);
+        assert!((cached - (6_000.0 * 2.0 + 4_000.0 * 0.10 + 2_000.0 * 10.0) / 1e6).abs() < 1e-12);
+    }
+
+    #[test]
+    fn openai_web_search_tool() {
+        let dir = temp_dir("openai-web-search");
+        let reply = json!({
+            "id": "r", "status": "completed", "model": "gpt-6.1-sol",
+            "output": [
+                { "type": "web_search_call", "id": "ws_1", "status": "completed", "action": { "type": "search", "query": "q", "sources": [ { "type": "url", "url": "https://example.org/a" } ] } },
+                { "type": "message", "content": [ { "type": "output_text", "text": "Sources: a, b", "annotations": [ { "type": "url_citation", "url": "https://example.org/b", "title": "B" }, { "type": "url_citation", "url": "https://example.org/a", "title": "A" } ] } ] }
+            ],
+            "usage": { "input_tokens": 3000, "output_tokens": 200, "output_tokens_details": { "reasoning_tokens": 50 } }
+        })
+        .to_string();
+        let s = FakeServer::start(move |_| Resp::json(200, &reply));
+        let r = search(&s.base, &dir, 30.0).search("division of labour Adam Smith criticism", 3, &AtomicBool::new(false)).unwrap();
+        // 搜索看过的网址在前，再是回答里引用的（去重）
+        assert_eq!(r.hits.iter().map(|h| h.url.as_str()).collect::<Vec<_>>(), ["https://example.org/a", "https://example.org/b"]);
+        assert_eq!(r.usage.searches, 1);
+        assert!((r.usage.cost_usd - (0.01 + (3000.0 * 2.0 + 200.0 * 10.0) / 1e6)).abs() < 1e-12);
+        let req = &s.requests()[0];
+        assert_eq!((req.method.as_str(), req.path.as_str()), ("POST", "/v1/responses"));
+        assert_eq!(req.header("authorization"), Some(format!("Bearer {KEY}").as_str()));
+        let b = req.json();
+        assert_eq!(b["tools"][0]["type"], "web_search");
+        assert_eq!(b["store"], false);
+        let calls = Ledger::new(&dir).all().unwrap();
+        assert_eq!((calls[0].kind.as_str(), calls[0].purpose.as_str(), calls[0].provider.as_str(), calls[0].searches), ("search", "concept_search", "openai", 1));
+        assert!(calls[0].note.as_deref().unwrap().contains("推理 50 token"));
+    }
+
+    #[test]
+    fn failures_are_reported_and_charged_correctly() {
+        let dir = temp_dir("openai-web-search-fail");
+        let stop = AtomicBool::new(false);
+        // 密钥不对：整个停下，报错里没有密钥
+        let s = FakeServer::start(|_| Resp::json(401, &json!({ "error": { "message": format!("Incorrect API key provided: {KEY}"), "code": "invalid_api_key" } }).to_string()));
+        let e = search(&s.base, &dir, 30.0).search("q", 3, &stop).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Fatal);
+        assert!(!e.message.contains("sk-"));
+        // 余额不足（429 insufficient_quota）不重试，整个停下
+        let s = FakeServer::start(|_| Resp::json(429, r#"{"error":{"message":"quota","code":"insufficient_quota"}}"#));
+        let e = search(&s.base, &dir, 30.0).search("q", 3, &stop).unwrap_err();
+        assert_eq!((e.kind, s.requests().len()), (ErrorKind::Fatal, 1));
+        // 服务出错：重试一次后成功
+        let n = std::sync::atomic::AtomicU32::new(0);
+        let ok = json!({ "id": "r", "status": "completed", "model": "gpt-6.1-sol", "output": [], "usage": { "input_tokens": 10, "output_tokens": 5 } }).to_string();
+        let s = FakeServer::start(move |_| if n.fetch_add(1, Ordering::SeqCst) == 0 { Resp::json(503, "{}").with("retry-after", "0") } else { Resp::json(200, &ok) });
+        search(&s.base, &dir, 30.0).search("q", 3, &stop).unwrap();
+        assert_eq!(s.requests().len(), 2);
+        // 超预算：不发
+        let s = FakeServer::start(|_| Resp::json(200, "{}"));
+        let e = search(&s.base, &dir, 0.0001).search("q", 3, &stop).unwrap_err();
+        assert_eq!((e.kind, s.requests().len()), (ErrorKind::Budget, 0));
     }
 }

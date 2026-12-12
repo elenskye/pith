@@ -5,12 +5,11 @@ import type { SkillId } from "@/shared/ipc";
 /** report：一份调查报告（2.0.0 第 16 期，`nav.report` 是哪一份、哪一版） */
 export type Screen = "chat" | "kb" | "lib" | "set" | "report";
 
-/** 对话屏看的是什么：首页（null）、一段对话、还没有对话的一次调查或研究、一本书 */
+/** 对话屏看的是什么：首页（null）、一段对话、一本书 */
 export type ChatTarget =
   | null
   | { kind: "chat"; uid: string }
-  | { kind: "ref"; skill: SkillId; ref: string; title: string }
-  /** 打开一本解析好的书（概念研究）；在书里跑起一次研究时才建对话 */
+  /** 打开一本解析好的书；问这本书时才建对话 */
   | { kind: "book"; text: string; title: string }
   /** 在这个项目里开新对话（对话历史组头的「＋」）：首页，发出去的第一句属于这个项目 */
   | { kind: "project"; project: string };
@@ -83,12 +82,11 @@ export function useNav(): Nav {
 
 // 技能各做什么写在 docs/requirements.md，不上界面。/research 是读进技能 research:survey（Composer 的 HEADS）
 export const SKILLS: { id: SkillId; cmd: string; name: string }[] = [
-  { id: "concept", cmd: "/concept", name: "概念研究" },
   { id: "format", cmd: "/format", name: "排版" },
 ];
 
 /** 对话头上的技能名 */
-const SKILL_NAME: Record<SkillId, string> = { concept: "概念研究", format: "排版" };
+const SKILL_NAME: Record<SkillId, string> = { format: "排版" };
 export const skillName = (id: SkillId | null | undefined) => (id ? SKILL_NAME[id] : "对话");
 
 /** 四个轮着用的颜色：角色头像的底色（R1：Pith 海蓝、伴读金、审稿人绯红、编辑珊瑚）、项目类型的圆点（Code、Work、Research） */

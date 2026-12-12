@@ -49,7 +49,7 @@ pub fn official() -> bool {
     !paths::is_dev() && std::env::var_os(paths::DATA_DIR_ENV).is_none_or(|v| v.is_empty())
 }
 
-/// 联网、概念研究也按这个决定用真接口还是模拟接口
+/// 联网、PDF 转文字也按这个决定用真接口还是模拟接口
 pub(crate) fn use_real_model() -> bool {
     official() || std::env::var(REAL_MODEL_ENV).is_ok_and(|v| v == "1")
 }

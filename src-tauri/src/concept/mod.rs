@@ -1,13 +1,8 @@
-//! 概念研究。文本层、技能与工作流、核对、关系图、渲染在 `concept-engine`（纯逻辑）；
-//! 这里是 App 这一侧：主库存取、段落检索、OpenAI Responses 与网页搜索、Mathpix、文献库接线、密钥、命令、Word 导出。
+//! 文本层：书解析成章、段落号、页码，中英按段对齐。纯逻辑在 `concept-engine`；
+//! 这里是 App 这一侧：主库存取、重新解析、文献库附件的接线、命令。包名、表名、命令名沿用以前的 `concept`。
 
 pub mod commands;
-pub mod keys;
-pub mod library;
 pub mod reparse;
-pub mod responses;
-pub mod search;
-pub mod semantic;
 pub mod store;
 #[cfg(test)]
 mod reparse_tests;

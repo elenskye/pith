@@ -96,8 +96,6 @@ impl AppState {
             attach_search(&conn, &paths);
             // 1.2.0：每份 PDF 每页的字（pdf-text.db）和它的搜索索引
             pdf::attach(&conn, &paths);
-            // v0.4 概念研究：进行中的标成已停止；段落检索对上主库（要在搜索索引挂上之后）
-            concept::commands::on_startup(&conn);
             // 1.1.0 知识库：家进 kb_members、解析好的书迁成全文材料、段落块和检索索引对上主库
             kb::on_startup(&conn);
             gateway::presets::on_startup(&conn);
@@ -204,12 +202,9 @@ impl AppState {
         kb::on_startup(live);
         gateway::presets::on_startup(live);
         chat::tasks::on_startup(live);
-        // 1.3.5 审查：知识库、概念研究的按词索引只比 id 对不对得上；恢复以后 id 一样、字可能不一样（重种过、重新解析过），整个重建
+        // 1.3.5 审查：知识库的按词索引只比 id 对不对得上；恢复以后 id 一样、字可能不一样（重种过、重新解析过），整个重建
         if let Err(e) = kb::index::rebuild(live) {
             eprintln!("重建知识库的搜索索引失败：{e}");
-        }
-        if let Err(e) = concept::search::rebuild(live) {
-            eprintln!("重建概念研究的搜索索引失败：{e}");
         }
         if let Err(e) = pdf::index::ensure(live) {
             eprintln!("重建 PDF 的搜索索引失败：{e}");
@@ -396,7 +391,7 @@ fn collections_get(state: State<AppState>, id: i64) -> Result<library::Collectio
 /// PDF 的字、文献入库
 pub(crate) fn manage_backend(app: &App, root: &std::path::Path) {
     app.manage(AppState::init(DataPaths::new(root.to_path_buf())));
-    // 站主的技能：以前平铺在 skills/<名字>/ 的分进类别（skills/chat、skills/concept），读技能之前做一次
+    // 站主的技能：以前平铺在 skills/<名字>/ 的分进 skills/chat，读技能之前做一次
     plugins::sort_skills(root);
     // Word 集成：本机服务（Word 宏经它调用 Pith）
     app.manage(word::WordState::default());
@@ -404,10 +399,10 @@ pub(crate) fn manage_backend(app: &App, root: &std::path::Path) {
     agent::manage(app);
     // DeepSeek、Tavily 的密钥
     gateway::keys::manage(app);
-    // 概念研究：后台进行中的研究、待确认的解析
+    // 文本层：待确认的解析
     concept::commands::manage(app);
-    // 本机的向量和重排模型（语义检索）
-    concept::semantic::manage(app);
+    // 本机的向量和重排模型（语义检索）：闲置的停掉
+    local::manage(app);
     // 对话：后台正在回答的几回（1.1.0 的 Agent 循环）
     chat::run::manage(app);
     chat::tasks::manage(app);
@@ -622,7 +617,6 @@ pub fn run() {
             chat::commands::chat_tasks,
             chat::commands::chat_task_stop,
             chat::commands::chat_sources,
-            chat::commands::chat_open_ref,
             chat::commands::chat_link,
             chat::commands::chat_rename,
             chat::commands::chat_delete,
@@ -687,9 +681,8 @@ pub fn run() {
             report::commands::report_reveal,
             report::commands::research_trust,
             report::commands::research_trust_set,
-            concept::commands::concept_status,
-            concept::commands::concept_settings_set,
-            concept::commands::concept_skills_reveal,
+            concept::commands::concept_text_settings,
+            concept::commands::concept_text_settings_set,
             concept::commands::concept_text_prepare,
             concept::commands::concept_pdf_convert,
             concept::commands::concept_text_renumber,
@@ -701,20 +694,7 @@ pub fn run() {
             concept::commands::concept_attachment_text,
             concept::commands::concept_text_get,
             concept::commands::concept_unit_get,
-            concept::commands::concept_search,
-            concept::semantic::concept_ask_search,
-            concept::semantic::concept_index_start,
-            concept::semantic::local_status,
-            concept::commands::concept_run_prepare,
-            concept::commands::concept_rerun_prepare,
-            concept::commands::concept_run_execute,
-            concept::commands::concept_cancel,
-            concept::commands::concept_runs_list,
-            concept::commands::concept_run_get,
-            concept::commands::concept_run_delete,
-            concept::commands::concept_export,
-            concept::commands::concept_add_to_library,
-            concept::commands::concept_quotes
+            local::local_status
         ])
         .build(tauri::generate_context!())
         .expect("Pith 启动失败")

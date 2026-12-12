@@ -213,7 +213,6 @@ fn survey(state: &AppState, root: &std::path::Path, keys: &str, inbox: &str, s: 
         crew: Some(CrewModels { worker: build(haiku, keys), worker_effort: haiku.effort, review: build(terra, keys), review_effort: terra.effort, find: build(haiku, keys), find_effort: haiku.effort }),
         layer: None,
         spawn: None,
-        starter: None,
     };
     let env = Auto { inner };
     let sink = |e: Event| match e {
@@ -266,7 +265,7 @@ fn real_survey_acceptance() {
         let earlier = s.after.and_then(|a| {
             done.iter().find(|(n, _)| *n == a).map(|(_, u)| u.clone()).or_else(|| {
                 let q = SURVEYS.iter().find(|x| x.name == a)?.question;
-                state.with_db(|c| store::list(c)).ok()?.into_iter().find(|x| x.title == store::title_of(q)).and_then(|x| x.uid)
+                state.with_db(|c| store::list(c)).ok()?.into_iter().find(|x| x.title == store::title_of(q)).map(|x| x.uid)
             })
         });
         let (uid, cost) = survey(&state, &root, &keys, &inbox, s, earlier);

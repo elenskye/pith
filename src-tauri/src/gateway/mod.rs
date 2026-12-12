@@ -236,7 +236,7 @@ pub struct Request {
     pub no_tools: bool,
     /// OpenAI 的 `prompt_cache_key`：同一段对话的请求落在同一台机器上，缓存命中高
     pub cache_key: Option<String>,
-    /// 要模型只输出一个合这个 JSON Schema 的对象（旧流程：事实调查、概念研究、排版）。各家能约束的就约束，
+    /// 要模型只输出一个合这个 JSON Schema 的对象（旧流程：排版）。各家能约束的就约束，
     /// 不能的靠提示词（调用方把要求写进系统提示），读回来照旧由 Rust 解析、核对
     pub json_schema: Option<Value>,
 }

@@ -1,8 +1,8 @@
-// 对话屏：首页（叶子），或者一段对话。对话里点名的技能（概念研究、排版）跑的还是原来那套流程，
-// 那一页放进对话里；以前的研究没有对话，照样能打开，接着问时再建一段对话连上它。
+// 对话屏：首页（叶子），或者一段对话，或者读一本书。对话里点名的技能（排版）跑的还是原来那套流程，
+// 那一页放进对话里。
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type AskAnswer, type AskCard, type ChangeAnswer, type Chat, type ChatLive, type Role, type SkillId } from "@/shared/ipc";
+import { api, type AskAnswer, type AskCard, type ChangeAnswer, type ChatLive, type Role, type SkillId } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { Stage } from "@/shared/marks";
 import { useNav, skillName, dateOf, when } from "@/app/nav";
@@ -18,8 +18,7 @@ import { UsageLine } from "@/chat/Usage";
 import { homePick, presetShown } from "@/chat/preset";
 import { isChangeCard } from "@/chat/change";
 import { citesOf, liveShown } from "@/chat/numbers";
-import { ConceptPage, type ConceptAt } from "@/concept/ConceptPage";
-import { ConceptSidebar } from "@/concept/ConceptSidebar";
+import { BookHost } from "@/concept/Book";
 import { FormatPage, type FormatAt } from "@/format/FormatPage";
 import { FormatSidebar } from "@/format/FormatSidebar";
 
@@ -28,7 +27,6 @@ export function ChatScreen() {
   const t = nav.chat;
   // 首页和「在这个项目里开新对话」是同一个（同一个 key）：去掉项目的小标签不重来，打了的字还在
   if (!t || t.kind === "project") return <Home key="home" project={t?.project} />;
-  if (t.kind === "ref") return <RefThread key={`${t.skill}-${t.ref}`} skill={t.skill} refUid={t.ref} title={t.title} />;
   if (t.kind === "book") return <BookThread key={t.text} text={t.text} title={t.title} />;
   return <ConvThread key={t.uid} uid={t.uid} />;
 }
@@ -257,7 +255,7 @@ function ConvThread({ uid }: { uid: string }) {
               </>
             }
           />
-          {c.skill && (c.refUid ? <SkillSurface skill={c.skill} refUid={c.refUid} /> : <SkillStart chat={c} onLinked={(r) => void relink(c.skill!, r)} />)}
+          {c.skill && (c.refUid ? <SkillSurface refUid={c.refUid} /> : <SkillStart onLinked={(r) => void relink(c.skill!, r)} />)}
           {rest.map((m, i) => {
             // 正在接着写进这一条（ASK 卡答了以后；刚答、还没问到 chatLive 的那一拍，停在卡上的最后一条也算）：
             // 只画下面正在答的那一回，不各显示一份
@@ -299,41 +297,15 @@ function ConvThread({ uid }: { uid: string }) {
   );
 }
 
-/** 以前的调查、研究（还没有对话）：照样打开；接着问时建一段对话连上它 */
-function RefThread({ skill, refUid, title }: { skill: SkillId; refUid: string; title: string }) {
-  const { busy, send } = useFollowUp(() => api.chatOpenRef(skill, refUid, title));
-  return (
-    <div className="thread-screen">
-      <div className="thread is-wide">
-        <div className="art">
-          <Header kicker={skillName(skill)} stage={1} who="以前的" title={title} tags={[]} />
-          <SkillSurface skill={skill} refUid={refUid} />
-        </div>
-      </div>
-      <div className="composer-wrap">
-        <Composer placeholder="接着问……" busy={busy} onSend={send} />
-      </div>
-    </div>
-  );
-}
-
-/** 一本书：书的首页、目录、一章；在书里跑起一次研究时建一段对话连上它 */
+/** 一本书：书的首页、目录、一章；问这本书时拿这一句开一段伴读的对话 */
 function BookThread({ text, title }: { text: string; title: string }) {
-  const nav = useNav();
-  const qc = useQueryClient();
   const { busy, send } = useFollowUp(null, "companion");
-  const onRun = async (run: string) => {
-    const chat = await api.chatStart(title, "companion", [], "concept");
-    await api.chatLink(chat.uid, "concept", run);
-    void qc.invalidateQueries({ queryKey: ["chats"] });
-    nav.openChat({ kind: "chat", uid: chat.uid });
-  };
   return (
     <div className="thread-screen">
       <div className="thread is-wide">
         <div className="art">
-          <Header kicker="概念研究" stage={2} who="伴读" title={title} tags={[]} />
-          <ConceptHost initial={{ text, unit: null, run: null, card: null }} onRun={(r) => void onRun(r)} />
+          <Header kicker="读书" stage={2} who="伴读" title={title} tags={[]} />
+          <BookHost initial={{ text, unit: null }} />
         </div>
       </div>
       <div className="composer-wrap">
@@ -373,59 +345,13 @@ function Header({ kicker, stage, who, title, tags, planted, tended, actions }: {
 
 // ---------- 技能：开始（还没有那次运行）、跑着或跑完（原来那一页放进对话里） ----------
 
-function SkillStart({ chat, onLinked }: { chat: Chat; onLinked: (ref: string) => void }) {
-  if (chat.skill === "concept") return <ConceptHost initial={{ text: null, unit: null, run: null, card: null }} onRun={onLinked} />;
+function SkillStart({ onLinked }: { onLinked: (ref: string) => void }) {
   return <FormatHost initial={{ rulesetId: null, runId: null }} onRun={(rs, run) => onLinked(`${rs}:${run}`)} />;
 }
 
-function SkillSurface({ skill, refUid }: { skill: SkillId; refUid: string }) {
-  if (skill === "concept") return <ConceptRef run={refUid} />;
+function SkillSurface({ refUid }: { refUid: string }) {
   const [rulesetId, runId] = refUid.split(":");
   return <FormatHost initial={{ rulesetId, runId: runId ?? null }} />;
-}
-
-/** 概念研究：书架 → 一本书 → 一章 → 研究；左边是这本书的目录（原来的侧栏）。第一次跑起来时把对话连上那次研究 */
-function ConceptHost({ initial, onRun }: { initial: ConceptAt; onRun?: (run: string) => void }) {
-  const nav = useNav();
-  const [at, setAt] = useState<ConceptAt>(initial);
-  const linked = useRef(!!initial.run);
-  useEffect(() => {
-    if (at.run && !linked.current && onRun) {
-      linked.current = true;
-      onRun(at.run);
-    }
-  }, [at.run, onRun]);
-  // 删掉一本书：回到书架
-  useEffect(() => {
-    const home = () => setAt({ text: null, unit: null, run: null, card: null });
-    window.addEventListener("pith:concept-home", home);
-    return () => window.removeEventListener("pith:concept-home", home);
-  }, []);
-  return (
-    <div className={`skill-surface ${at.text ? "has-nav" : ""}`}>
-      {at.text && (
-        <div className="skill-nav no-swipe">
-          <ConceptSidebar at={at} onAt={setAt} />
-        </div>
-      )}
-      <div className="min-w-0">
-        <ConceptPage at={at} onAt={setAt} onSettings={() => nav.openSettings("keys")} />
-      </div>
-    </div>
-  );
-}
-
-/** 以前的概念研究：先找到它是哪本书的，再打开 */
-function ConceptRef({ run }: { run: string }) {
-  const view = useQuery({
-    queryKey: ["conceptRun", run],
-    queryFn: () => api.conceptRunGet(run),
-    staleTime: 0,
-    refetchInterval: (x) => (x.state.data?.running || x.state.data?.run.status === "running" ? 3000 : false),
-  });
-  if (view.error) return <p className="selectable mt-6 text-destructive">{String(view.error)}</p>;
-  if (!view.data) return null;
-  return <ConceptHost initial={{ text: view.data.textUid, unit: null, run, card: null }} />;
 }
 
 /** 排版：规范清单 → 一份规范 → 一次排版；左边是规范和排过的（原来的侧栏） */

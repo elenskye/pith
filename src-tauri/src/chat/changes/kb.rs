@@ -210,7 +210,7 @@ fn prepare_kb(d: &Doer, ops: &[Op], real: bool) -> Result<Vec<Ready>, String> {
                 let r = crate::kb::files::read(std::path::Path::new(path))?;
                 if real {
                     crate::kb::files::store_at(&d.state.paths.root).put(&r.bytes, &r.ext)?;
-                    // 书（EPUB）照概念研究的规矩先做一份「导入前」备份（要在事务外面）
+                    // 书（EPUB）照解析成文本的规矩先做一份「导入前」备份（要在事务外面）
                     if r.book.is_some() && !backed {
                         d.state.with_db(|c| crate::import::backup_before(c, &d.state.paths.backups))?;
                         backed = true;

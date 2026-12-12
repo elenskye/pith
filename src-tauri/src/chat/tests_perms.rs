@@ -13,7 +13,7 @@ use crate::db::tests::{TempDir, temp_dir};
 use crate::gateway::mock::{Brain, MockModel, Turn};
 use crate::gateway::{Message, Request, Role, SystemBlock, catalog, meter::Meter};
 use crate::harness::ask::{Answer, Gate, Reply};
-use crate::harness::perms::{Applied, Level, Plan, Saved, Spend};
+use crate::harness::perms::{Applied, Level, Plan, Saved, Spend, Undo};
 use crate::harness::tools::{Env, Toolbox, TOOLS};
 use crate::harness::{self, AskCard, Ctx, Event, Limits, Outcome};
 use crate::kb::store::{self as kbs, Material};
@@ -76,7 +76,6 @@ pub(super) fn chat_env<'a>(state: &'a AppState, conv: &str, cancel: &'a AtomicBo
         crew: None,
         layer: None,
         spawn: None,
-        starter: None,
     }
 }
 
@@ -210,7 +209,6 @@ fn never_tools_are_not_shown_to_the_model() {
     assert_eq!(tb.level("library_collect"), Some(Level::Auto));
     assert_eq!(tb.level("kb_stage"), Some(Level::Auto));
     assert_eq!(tb.level("chat_preset"), Some(Level::Auto));
-    assert_eq!(tb.level("concept_start"), Some(Level::Ask));
     // 模型硬调也调不到
     let fx = fixture("perms-never");
     let cancel = AtomicBool::new(false);
@@ -341,7 +339,7 @@ fn trash_can_be_undone_and_there_is_no_tool_to_empty_it() {
     // 由权限管的就这 12 个（报告只有种进知识库那一步归它管）：没有永久删除、清空回收站、删知识库、密钥、导入导出、备份
     let mut managed: Vec<&str> = TOOLS.iter().filter(|t| harness::perms::managed(t)).map(|t| t.name).collect();
     managed.sort();
-    assert_eq!(managed, ["chat_preset", "concept_start", "kb_add", "kb_place", "kb_stage", "library_collect", "library_complete", "library_merge", "library_tag", "library_trash", "library_update", "report_write"]);
+    assert_eq!(managed, ["chat_preset", "kb_add", "kb_place", "kb_stage", "library_collect", "library_complete", "library_merge", "library_tag", "library_trash", "library_update", "report_write"]);
     for bad in ["empty", "purge", "delete", "backup", "import", "export", "key", "secret"] {
         assert!(!TOOLS.iter().any(|t| t.writes.is_some() && t.name.contains(bad)), "{bad}");
     }
@@ -404,15 +402,13 @@ fn a_tool_that_cannot_be_undone_cannot_be_set_to_auto() {
     let fx = fixture("perms-set");
     fx.state
         .with_db(|c| {
-            assert!(perms::set_in(c, "concept_start", Level::Auto).unwrap_err().contains("不能设成直接做"));
             assert!(perms::set_in(c, "write_file", Level::Ask).unwrap_err().contains("项目"), "项目里的规矩只看不改");
             assert!(perms::set_in(c, "nope", Level::Ask).is_err());
             let rows = perms::set_in(c, "library_tag", Level::Never)?;
             assert_eq!(rows.iter().find(|r| r.tool == "library_tag").unwrap().level, Level::Never);
-            perms::set_in(c, "concept_start", Level::Never)?;
             let rows = perms::rows(&perms::load_in(c));
             let row = |n: &str| rows.iter().find(|r| r.tool == n).unwrap().clone();
-            assert_eq!(row("concept_start").level, Level::Never);
+            assert_eq!(row("library_tag").level, Level::Never);
             assert_eq!(row("library_collect").level, Level::Auto);
             assert!(row("write_file").fixed && row("write_file").level == Level::Auto);
             assert!(row("project_init").fixed && row("project_init").level == Level::Ask);
@@ -423,8 +419,9 @@ fn a_tool_that_cannot_be_undone_cannot_be_set_to_auto() {
         })
         .unwrap();
     // 设置被改坏了（不能撤的写成 auto）：不认，照默认问
-    let saved: Saved = [("concept_start".to_string(), Level::Auto)].into_iter().collect();
-    assert_eq!(Toolbox::for_chat(false).with_perms(&saved).level("concept_start"), Some(Level::Ask));
+    let saved: Saved = [("x".to_string(), Level::Auto)].into_iter().collect();
+    assert!(!harness::perms::allowed(Undo::None, Level::Auto));
+    assert_eq!(harness::perms::level_of(&saved, "x", Undo::None), Level::Ask);
 }
 
 /// 花钱的门槛：假的环境，计划里带一笔钱
@@ -458,8 +455,8 @@ impl Env for Costly {
         Err("无".into())
     }
     fn change_plan(&self, tool: &str, _input: &Value) -> Result<Plan, String> {
-        let item = harness::perms::ChangeItem { id: "1".into(), target: "一章".into(), field: "概念研究".into(), before: None, after: Some("开始".into()), op: json!({}) };
-        Ok(Plan { tool: tool.into(), title: "开概念研究 · 1 项".into(), items: vec![item], spend: Some(Spend { usd: self.usd, what: "开概念研究".into(), ..Default::default() }) })
+        let item = harness::perms::ChangeItem { id: "1".into(), target: "一篇".into(), field: "标签".into(), before: None, after: Some("就业".into()), op: json!({}) };
+        Ok(Plan { tool: tool.into(), title: "加减标签 · 1 项".into(), items: vec![item], spend: Some(Spend { usd: self.usd, what: "加减标签".into(), ..Default::default() }) })
     }
     fn change_apply(&self, plan: &Plan, _checked: &[String]) -> Result<Applied, String> {
         self.applied.fetch_add(1, Ordering::SeqCst);
@@ -497,12 +494,6 @@ fn auto_still_passes_the_spend_threshold() {
     let env = costly(Some(0.1), false);
     go(&env, &tb, calls(vec![("library_tag", json!({}))]), "开");
     assert_eq!((env.spend_cards.lock().unwrap().len(), env.applied.load(Ordering::SeqCst)), (0, 1));
-    // 开概念研究（不能撤，默认 Ask）：改库卡确认了，花钱的卡再问一次
-    let env = costly(Some(2.0), false);
-    let (o, _) = go(&env, &tb, calls(vec![("concept_start", json!({ "text": "t", "skill": "s", "chapter": "1" }))]), "开概念研究");
-    assert_eq!(env.spend_cards.lock().unwrap().len(), 1);
-    assert_eq!(env.applied.load(Ordering::SeqCst), 0);
-    assert!(results(&o)[0].contains("没做成") || results(&o)[0].contains("没答应"), "{:?}", results(&o));
 }
 
 #[test]
@@ -902,50 +893,6 @@ fn spend_threshold_counts_the_last_day() {
     assert!(s(Some(0.4), 4.8, false).asks(), "24 小时里已花 $4.8，再来 $0.4");
     assert!(!s(Some(0.4), 4.5, false).asks());
     assert!(s(Some(0.6), 0.0, false).asks() && s(None, 0.0, false).asks() && s(Some(0.1), 0.0, true).asks());
-    // 确认时的新报价：卡上不问、新的要问，或贵出 $0.5 才重新问；卡上问过、站主答应过的照旧
-    assert!(s(Some(0.3), 0.0, true).changed_from(&s(Some(0.3), 0.0, false)));
-    assert!(s(Some(1.4), 0.0, false).changed_from(&s(Some(0.8), 0.0, false)));
-    assert!(!s(Some(0.8), 0.0, false).changed_from(&s(Some(0.8), 0.0, false)));
-    assert!(s(None, 0.0, false).changed_from(&s(Some(0.3), 0.0, false)));
-}
-
-/// 开概念研究：24 小时合计从账本里按用途取；确认时拿新报价再过一次，要重新问的不开
-#[test]
-fn concept_start_requotes_when_confirmed() {
-    use std::sync::atomic::AtomicBool as Flag;
-    let fx = fixture("perms-concept-requote");
-    // 账本：24 小时内概念研究花了 $4.8，别的活和两天前的不算
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
-    let line = |at: i64, purpose: &str, usd: f64| format!("{{\"at\":\"{}\",\"purpose\":\"{purpose}\",\"model\":\"m\",\"tokens\":{{\"input\":1,\"output\":1}},\"costUsd\":{usd}}}\n", crate::text::iso_from_unix(at, 0));
-    std::fs::create_dir_all(fx.state.paths.root.join("agent")).unwrap();
-    std::fs::write(fx.state.paths.root.join("agent/usage.jsonl"), line(now - 3600, "concept", 4.0) + &line(now - 600, "concept_search", 0.8) + &line(now - 600, "chat_web", 9.0) + &line(now - 2 * 86_400, "concept", 9.0)).unwrap();
-    let over = Flag::new(false);
-    let went = AtomicUsize::new(0);
-    let starter = |_s: &super::changes::Start, go: bool| {
-        if go {
-            went.fetch_add(1, Ordering::SeqCst);
-        }
-        Ok(super::changes::Started { usd: Some(0.4), over_budget: over.load(Ordering::SeqCst), said: "开了".into() })
-    };
-    let cancel = AtomicBool::new(false);
-    let mut env = chat_env(&fx.state, &fx.conv, &cancel);
-    env.starter = Some(Box::new(starter));
-    let input = json!({ "text": "t", "skill": "s", "chapter": "1" });
-    let plan = env.change_plan("concept_start", &input).unwrap();
-    let spend = plan.spend.clone().unwrap();
-    assert!((spend.day_usd - 4.8).abs() < 1e-9 && spend.asks(), "{spend:?}");
-    // 卡出来时不用问，确认前这个月花到了上限：不开，让模型重新提
-    std::fs::write(fx.state.paths.root.join("agent/usage.jsonl"), "").unwrap();
-    let plan = env.change_plan("concept_start", &input).unwrap();
-    assert!(!plan.spend.as_ref().unwrap().asks());
-    over.store(true, Ordering::SeqCst);
-    let e = env.change_apply(&plan, &[]).unwrap_err();
-    assert!(e.contains("重新调一次 concept_start"), "{e}");
-    assert_eq!(went.load(Ordering::SeqCst), 0);
-    // 报价没变：开
-    over.store(false, Ordering::SeqCst);
-    env.change_apply(&plan, &[]).unwrap();
-    assert_eq!(went.load(Ordering::SeqCst), 1);
 }
 
 /// 卡出来以后条目进了回收站、集合删了：那几项不做（不在回收站里的条目上加标签、不放进删了的集合）

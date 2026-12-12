@@ -106,7 +106,7 @@ fn load(c: &Connection, id: i64) -> Result<Now, String> {
 /// 第一份 PDF：文件在哪、后台读好的第一页的字（只读库，库锁里调）
 fn first_pdf(c: &Connection, attachments: &Path, id: i64) -> Option<(PathBuf, Option<String>)> {
     let aid = crate::kb::pdf::item_pdfs(c, id).ok().and_then(|v| v.first().copied())?;
-    let f = crate::concept::library::attachment_file(c, attachments, aid).ok()?;
+    let f = crate::concept::commands::attachment_file(c, attachments, aid).ok()?;
     let stored = crate::pdf::store::pages(c, &f.sha256, false).ok().flatten().and_then(|p| p.into_iter().find(|p| p.index == 1)).map(|p| p.text).filter(|t| !t.trim().is_empty());
     Some((f.path, stored))
 }

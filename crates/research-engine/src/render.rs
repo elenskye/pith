@@ -1,4 +1,4 @@
-//! 与格式无关的文档（`Doc`）和它的 Markdown。概念研究（`concept_engine::render`）、报告（`src-tauri` 的 `report::render`）
+//! 与格式无关的文档（`Doc`）和它的 Markdown。报告（`src-tauri` 的 `report::render`）
 //! 先排成 `Doc`，再出 Markdown、HTML；Word 导出在 `src-tauri` 的 `report::word` 里把同一份 `Doc` 换成 engine-word 的中性文档，几种导出的内容一致。
 
 #[derive(Clone, Debug, PartialEq)]

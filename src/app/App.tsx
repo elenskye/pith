@@ -220,7 +220,7 @@ function Shell() {
     return () => window.removeEventListener("wheel", onWheel);
   }, [reading]);
 
-  // 文献库附件上「解析成文本」存好后、或点「概念页」：打开那本书
+  // 文献库附件上「解析成文本」存好后、点「打开书」、⌘K 里点一本书：打开那本书
   useEffect(() => {
     const open = async (e: Event) => {
       const uid = (e as CustomEvent<string>).detail;

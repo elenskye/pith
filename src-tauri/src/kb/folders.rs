@@ -371,7 +371,7 @@ pub fn plant_one_with(state: &crate::AppState, kb: &str, p: &str, backed: &std::
     let done = files::read(&path).and_then(|r| {
         files::store_at(&state.paths.root).put(&r.bytes, &r.ext)?;
         state.with_db(|c| {
-            // 书（EPUB）照概念研究的规矩先做一份「导入前」备份：要在事务外面（`VACUUM INTO` 不能在事务里跑）
+            // 书（EPUB）照解析成文本的规矩先做一份「导入前」备份：要在事务外面（`VACUUM INTO` 不能在事务里跑）
             if r.book.is_some() && !backed.get() {
                 crate::import::backup_before(c, &state.paths.backups)?;
                 backed.set(true);

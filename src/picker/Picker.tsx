@@ -1,56 +1,12 @@
 // 置顶搜索窗：Word 里点 Add/Edit Citation 时 Pith 打开它；选文献、填页码，回车插入。
 // 窗口由 Rust 创建、显示、藏起；每次打开 Rust 发 picker-open 事件带上这一次（新插入 / 编辑已有引文的预填）。
 // 键盘：输入即搜；↑↓ 选、回车加入；搜索框空着时回车 = 插入；⌘回车 = 插入；Esc（或右下的 ×）= 取消。
-// v0.4：选中一本解析过的书时多一栏「卡片里的原文」，定位可选「页 / 段」（conceptLocator.ts）。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { BookOpen, CornerDownLeft, LoaderCircle, Search, Trash2, X } from "lucide-react";
-import { api, type CiteRef, type ConceptQuote, type PickerSession, type PickInfo } from "@/shared/ipc";
-import { conceptCite, withoutQuote, type LocatorMode, type PithQuote } from "@/picker/conceptLocator";
-import { Select } from "@/shared/controls";
+import { api, type CiteRef, type PickerSession, type PickInfo } from "@/shared/ipc";
 
 type Chosen = { cite: CiteRef; info: PickInfo };
-
-/** 卡片里的原文：选一句，定位自动填成「页 (段)」或「段」 */
-function Quotes({ cite, quotes, onCite }: { cite: CiteRef; quotes: ConceptQuote[]; onCite: (c: CiteRef) => void }) {
-  const current = cite.pithQuote as PithQuote | undefined;
-  const [mode, setMode] = useState<LocatorMode>(cite.label === "paragraph" ? "paragraph" : "page");
-  const chosen = current ? quotes.findIndex((q) => q.text === current.text && q.paragraph === current.paragraph) : -1;
-  const hasPages = quotes.some((q) => q.pages);
-  const pick = (i: number, m: LocatorMode) => onCite(i < 0 ? withoutQuote({ ...cite, locator: "", label: undefined }) : conceptCite(cite, quotes[i], m));
-  return (
-    <div className="mt-1 flex w-full basis-full flex-col gap-1 pl-5">
-      <div className="flex items-center gap-2 t-tiny text-muted-foreground">
-        <span className="shrink-0">原文</span>
-        <Select variant="field" className="pith-select--s min-w-0 flex-1" value={String(chosen)} onChange={(v) => pick(Number(v), mode)}>
-          <option value={-1}>（不插）</option>
-          {quotes.map((q, i) => (
-            <option key={i} value={i}>
-              {q.paragraph}
-              {q.pages ? `，第 ${q.pages} 页` : ""} · {q.text.slice(0, 60)}
-            </option>
-          ))}
-        </Select>
-        <span className="flex shrink-0 overflow-hidden rounded border">
-          {(["page", "paragraph"] as LocatorMode[]).map((m) => (
-            <button
-              key={m}
-              disabled={m === "page" && !hasPages}
-              onClick={() => {
-                setMode(m);
-                if (chosen >= 0) pick(chosen, m);
-              }}
-              className={`px-1.5 py-0.5 disabled:opacity-40 ${mode === m ? "bg-accent text-accent-foreground" : ""}`}
-            >
-              {m === "page" ? "页" : "段"}
-            </button>
-          ))}
-        </span>
-      </div>
-      {chosen >= 0 && <p className="line-clamp-2 t-tiny text-muted-foreground">“{quotes[chosen].text}”</p>}
-    </div>
-  );
-}
 
 function Meta({ info }: { info: PickInfo }) {
   const bits = [info.creators, info.year ? String(info.year) : "", info.container ?? ""].filter(Boolean);
@@ -68,18 +24,6 @@ export function PickerApp() {
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const seq = useRef(0);
-  // 解析过的书：卡片里核对通过的原文（按文献 uid）
-  const [quotes, setQuotes] = useState<Record<string, ConceptQuote[]>>({});
-  useEffect(() => {
-    for (const c of chosen) {
-      if (!c.info.inLibrary || quotes[c.cite.id]) continue;
-      api.conceptQuotes(c.cite.id).then(
-        (q) => setQuotes((m) => ({ ...m, [c.cite.id]: q })),
-        () => setQuotes((m) => ({ ...m, [c.cite.id]: [] })),
-      );
-    }
-  }, [chosen]);
-  const setCite = (i: number, cite: CiteRef) => setChosen((cs) => cs.map((c, k) => (k === i ? { ...c, cite } : c)));
 
   const start = useCallback((s: PickerSession | null) => {
     setSession(s);
@@ -241,7 +185,6 @@ export function PickerApp() {
                 <button onClick={() => remove(i)} aria-label="去掉" className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted">
                   <X size={13} />
                 </button>
-                {(quotes[c.cite.id]?.length ?? 0) > 0 && <Quotes cite={c.cite} quotes={quotes[c.cite.id]} onCite={(cite) => setCite(i, cite)} />}
               </li>
             ))}
           </ul>
