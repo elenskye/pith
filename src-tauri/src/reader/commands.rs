@@ -43,7 +43,7 @@ pub fn annotations_restore(state: State<AppState>, ids: Vec<i64>) -> Result<(), 
 /// 阅读器里的 PDF 文件、后台存下的每页（查找挑页用；没读完是 None）
 fn reader_file(state: &AppState, id: i64) -> Result<(std::path::PathBuf, Option<Vec<pdf::PageText>>), String> {
     state.with_db(|c| {
-        let path = match library::attachment_target(c, &state.paths.attachments, id)? {
+        let path = match library::attachment_target(c, &crate::studio::resolve(c, &state.paths.root), id)? {
             library::Openable::File(p) => p,
             _ => return Err("这个附件不是文件。".into()),
         };
@@ -114,7 +114,7 @@ pub fn reader_save_copy(state: State<AppState>, ix: State<std::sync::Arc<pdf::in
     let bytes = std::fs::read(&src).map_err(|e| format!("读不了 PDF 文件：{e}"))?;
     let (out, flattened, total) = reader::copy::make(&bytes, pdf_password(password).as_ref(), &request)?;
     let map = reader::copy::page_map(request.plan.pages.as_deref(), total);
-    let copied = mutate(&state, |c| reader::copy::save_as_attachment(c, &state.paths.attachments, id, &out, request.made, &map, flattened))?;
+    let copied = mutate(&state, |c| reader::copy::save_as_attachment(c, &crate::studio::resolve(c, &state.paths.root), id, &out, request.made, &map, flattened))?;
     // 新附件也在后台读字、能搜
     ix.nudge();
     Ok(copied)

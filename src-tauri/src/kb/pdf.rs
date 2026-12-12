@@ -143,7 +143,7 @@ pub fn library_by_sha(c: &Connection, sha256: &str) -> Result<Option<i64>, Strin
 /// 一块出自哪份 PDF 文件（文献库的附件、种进知识库的本机 PDF）：文件在哪、内容的 SHA-256
 pub fn passage_pdf(c: &Connection, paths: &crate::paths::DataPaths, p: &super::passages::Passage) -> Result<(std::path::PathBuf, String), String> {
     if let Some(a) = p.attachment {
-        let path = match crate::library::attachment_target(c, &paths.attachments, a)? {
+        let path = match crate::library::attachment_target(c, &crate::studio::resolve(c, &paths.root), a)? {
             crate::library::Openable::File(f) => f,
             _ => return Err("这份 PDF 的文件不在了。".into()),
         };
@@ -423,13 +423,13 @@ pub fn candidates(c: &Connection) -> Result<Vec<Material>, String> {
 }
 
 /// 1.2.0 第 3 期以前后台读完的 PDF 没存目录：种进来之前补上（要读文件，命令层调，拿着锁也只是几毫秒）
-pub fn fill_outlines(c: &Connection, attachments_dir: &std::path::Path, ids: &[i64]) -> Result<(), String> {
+pub fn fill_outlines(c: &Connection, studio: &crate::studio::Studio, ids: &[i64]) -> Result<(), String> {
     for &a in ids {
         let Some(sha): Option<String> = c.query_row("SELECT sha256 FROM attachments WHERE id = ?1", [a], |r| r.get(0)).optional().map_err(err)?.flatten() else { continue };
         if crate::pdf::store::outline(c, &sha)?.is_some() || crate::pdf::store::status(c, &sha)?.map(|s| s.0) != Some("done".into()) {
             continue;
         }
-        let Ok(crate::library::Openable::File(path)) = crate::library::attachment_target(c, attachments_dir, a) else { continue };
+        let Ok(crate::library::Openable::File(path)) = crate::library::attachment_target(c, studio, a) else { continue };
         if let Ok(doc) = engine_pdf::Document::open(&path) {
             crate::pdf::store::put_outline(c, &sha, &chapters(&doc.outline()))?;
         }

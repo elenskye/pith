@@ -16,7 +16,7 @@
 | ureq（native-tls、gzip） | 3.5.2 | MIT OR Apache-2.0 | 联网补全、各家模型接口 | https://github.com/algesten/ureq |
 | security-framework | 3.7.0 | MIT OR Apache-2.0 | 密钥存 macOS 钥匙串 | https://github.com/kornelski/rust-security-framework |
 | libc | 0.2.191 | MIT OR Apache-2.0 | 后台读 PDF 的线程降优先级 | https://github.com/rust-lang/libc |
-| objc2 / block2 / objc2-foundation | 0.6.5 / 0.6.2 / 0.3.2 | MIT | WKWebView 截图（换配色水面）；仅 macOS | https://github.com/madsmtm/objc2 |
+| objc2 / block2 / objc2-foundation | 0.6.5 / 0.6.2 / 0.3.2 | MIT | WKWebView 截图（换配色水面）；永久删除的原件放进系统废纸篓（NSFileManager）；仅 macOS | https://github.com/madsmtm/objc2 |
 | objc2-app-kit / objc2-web-kit / objc2-core-graphics | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 同上 | https://github.com/madsmtm/objc2 |
 | regex | 1.13.2 | MIT OR Apache-2.0 | 文字规则核对 | https://github.com/rust-lang/regex |
 | ignore / grep-searcher / grep-regex / globset | 0.4.35 / 0.1.18 / 0.1.15 / 0.4.22 | MIT OR Unlicense | 项目只读工具：遍历、搜字、glob | https://github.com/BurntSushi/ripgrep |

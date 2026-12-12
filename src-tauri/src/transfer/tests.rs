@@ -120,7 +120,7 @@ fn digests(t: &BTreeMap<String, Table>) -> BTreeMap<String, Digest> {
 
 fn export_of(lib: &Lib, to: &Path) -> ExportReport {
     std::fs::create_dir_all(to).unwrap();
-    export(&snapshot(&lib.c).unwrap(), &lib.paths.attachments, to, "0.1.0-test").unwrap()
+    export(&snapshot(&lib.c).unwrap(), &lib.paths.studio(), &lib.paths.root, to, "0.1.0-test").unwrap()
 }
 
 /// App 的读取在这个库上全部能用（升级、恢复之后跑）
@@ -222,13 +222,16 @@ fn export_writes_folder_and_passes_self_check() {
     assert_eq!((r.counts.items, r.checks[0].source, r.checks[0].stored), (items, items, items));
     assert!(r.missing_files.is_empty());
 
-    // 附件文件：与 files 表一一对应，内容一致
-    let files = file_rows(&lib.c).unwrap();
-    assert_eq!(r.counts.files, files.len());
-    for (sha, ext, size) in &files {
-        let p = dir.join(FILES_DIR).join(store::rel_path(sha, ext));
-        assert_eq!(std::fs::metadata(&p).unwrap().len(), *size);
-        assert_eq!(&zotero_import::util::hash_file(&p).unwrap().0, sha);
+    // 原件：照相对 Studio 的路径放，与 files.json、库里记着的一一对应，内容一致
+    let files = studio_files(&lib.c).unwrap();
+    assert!(files.iter().any(|f| f.path.ends_with("images/fig1.png")), "快照旁边的资源文件也在");
+    let listed: Vec<StudioFile> = serde_json::from_slice(&std::fs::read(dir.join(FILES_JSON)).unwrap()).unwrap();
+    assert_eq!(listed, files);
+    for f in &files {
+        assert!(f.path.starts_with("Library/"), "{}", f.path);
+        let p = dir.join(FILES_DIR).join(&f.path);
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), f.size);
+        assert_eq!(zotero_import::util::hash_file(&p).unwrap().0, f.sha256);
         assert!(!std::fs::metadata(&p).unwrap().permissions().readonly(), "导出里的文件可以随意删");
     }
 
@@ -249,14 +252,28 @@ fn export_writes_folder_and_passes_self_check() {
     assert_ne!(again.path, r.path);
 }
 
+fn take_out(p: &Path) {
+    let mut perm = std::fs::metadata(p).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    std::fs::set_permissions(p, perm).unwrap();
+    std::fs::remove_file(p).unwrap();
+}
+
 #[test]
-fn export_reports_files_missing_from_the_store() {
+fn export_reports_files_missing_from_the_studio_and_finds_moved_ones() {
     let lib = rich_library("tr-export-missing");
-    let (sha, ext, _) = file_rows(&lib.c).unwrap().into_iter().next().unwrap();
-    let p = lib.paths.attachments.join(store::rel_path(&sha, &ext));
-    store::remove_created(&lib.paths.attachments, std::slice::from_ref(&p));
+    let studio = lib.paths.studio();
+    let files = studio_files(&lib.c).unwrap();
+    take_out(&studio.abs(&files[0].path).unwrap());
+    // 站主在 Finder 里挪过、还没认回来的：按内容找到，照记着的路径导出
+    let moved = studio.abs(&files[1].path).unwrap();
+    let elsewhere = studio.library().join("挪过").join(moved.file_name().unwrap());
+    std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    std::fs::rename(&moved, &elsewhere).unwrap();
     let r = export_of(&lib, &lib._dir.join("out"));
-    assert_eq!(r.missing_files.len(), 1);
+    assert_eq!(r.missing_files, vec![files[0].path.clone()]);
+    assert!(Path::new(&r.path).join(FILES_DIR).join(&files[1].path).is_file());
     assert!(r.checks.iter().all(|c| c.ok), "数据照常导出");
 }
 
@@ -272,15 +289,18 @@ fn export_then_restore_reproduces_every_table() {
     let other = temp_dir("tr-roundtrip-target");
     let (paths, mut live) = new_lib(&other.join("data"));
     edit::item_create(&live, "book", None).unwrap();
-    let preview = inspect(Path::new(&r.path), &paths.attachments).unwrap();
+    let studio = Studio::new(other.join("Studio elsewhere"));
+    let preview = inspect(Path::new(&r.path), &studio).unwrap();
     assert_eq!((preview.schema_version, preview.app_version.as_str(), preview.missing_files), (db::latest(), "0.1.0-test", 0));
     assert_eq!(preview.counts, r.counts);
 
-    let p = prepare_export(Path::new(&r.path), Some(&paths.attachments), false).unwrap();
-    let report = apply(&mut live, &paths.attachments, p, Some("x".into())).unwrap();
+    let _ = &paths;
+    let p = prepare_export(Path::new(&r.path), Some(&studio), false).unwrap();
+    let report = apply(&mut live, &studio, p, Some("x".into())).unwrap();
     assert!(report.checks.iter().all(|c| c.ok) && report.checks.len() == before.len());
     assert_eq!((report.from_schema, report.to_schema, report.missing_files), (db::latest(), db::latest(), 0));
-    assert_eq!(report.files_copied, r.counts.files);
+    let files = studio_files(&lib.c).unwrap();
+    assert_eq!((report.files_copied, report.files_kept), (files.len(), 0));
     assert_eq!(report.counts, r.counts);
 
     // 每张表逐行一模一样（含编号、时间、来源的原始数据）
@@ -290,15 +310,21 @@ fn export_then_restore_reproduces_every_table() {
         assert_eq!(&after[t].rows, &rows.rows, "{t}");
     }
     exercise(&live);
-    // 附件：文件库里都有，只读
-    for (sha, ext, _) in file_rows(&live).unwrap() {
-        let p = paths.attachments.join(store::rel_path(&sha, &ext));
+    // 原件：放回 Studio 的同一个相对位置，只读，内容一样
+    for f in &files {
+        let p = studio.abs(&f.path).unwrap();
         assert!(std::fs::metadata(&p).unwrap().permissions().readonly());
+        assert_eq!(zotero_import::util::hash_file(&p).unwrap().0, f.sha256);
     }
 
-    // 再恢复一次同一份：文件已经在文件库里，不再复制
-    let p = prepare_export(Path::new(&r.path), Some(&paths.attachments), false).unwrap();
-    assert_eq!(apply(&mut live, &paths.attachments, p, None).unwrap().files_copied, 0);
+    // 再恢复一次同一份：一样的跳过；那里换成了内容不同的：不覆盖、记一笔
+    let changed = studio.abs(&files[0].path).unwrap();
+    take_out(&changed);
+    std::fs::write(&changed, "站主自己放的").unwrap();
+    let p = prepare_export(Path::new(&r.path), Some(&studio), false).unwrap();
+    let again = apply(&mut live, &studio, p, None).unwrap();
+    assert_eq!((again.files_copied, again.files_kept), (0, 1));
+    assert_eq!(std::fs::read_to_string(&changed).unwrap(), "站主自己放的");
 }
 
 #[test]
@@ -308,7 +334,7 @@ fn edited_or_foreign_exports_are_refused() {
     let dir = PathBuf::from(&r.path);
     let json = dir.join(JSON_NAME);
     let original = std::fs::read_to_string(&json).unwrap();
-    let store = &lib.paths.attachments;
+    let store = &lib.paths.studio();
     let refuse = |text: &str| -> String {
         std::fs::write(&json, text).unwrap();
         let e = inspect(&dir, store).unwrap_err();
@@ -348,25 +374,28 @@ fn missing_or_damaged_files_are_reported_not_fatal() {
     let lib = rich_library("tr-files");
     let r = export_of(&lib, &lib._dir.join("out"));
     let dir = PathBuf::from(&r.path);
-    let files = file_rows(&lib.c).unwrap();
+    let files = studio_files(&lib.c).unwrap();
     // 删掉一个、改坏一个（大小不变）
-    let (s0, e0, _) = &files[0];
-    std::fs::remove_file(dir.join(FILES_DIR).join(store::rel_path(s0, e0))).unwrap();
-    let (s1, e1, _) = &files[1];
-    let p1 = dir.join(FILES_DIR).join(store::rel_path(s1, e1));
+    std::fs::remove_file(dir.join(FILES_DIR).join(&files[0].path)).unwrap();
+    let p1 = dir.join(FILES_DIR).join(&files[1].path);
     let mut bytes = std::fs::read(&p1).unwrap();
     bytes[0] ^= 0xff;
     std::fs::write(&p1, bytes).unwrap();
 
     let other = temp_dir("tr-files-target");
     let (paths, mut live) = new_lib(&other.join("data"));
-    assert_eq!(inspect(&dir, &paths.attachments).unwrap().missing_files, 1, "预览只看大小");
-    let p = prepare_export(&dir, Some(&paths.attachments), false).unwrap();
-    let report = apply(&mut live, &paths.attachments, p, None).unwrap();
-    assert_eq!((report.files_copied, report.missing_files), (files.len() - 2, 2), "坏文件不进文件库");
-    assert!(!paths.attachments.join(store::rel_path(s1, e1)).exists());
-    // 文件库里本来就有的（恢复到原来的库）：导出里缺也不算缺
-    assert_eq!(inspect(&dir, &lib.paths.attachments).unwrap().missing_files, 0);
+    let studio = paths.studio();
+    assert_eq!(inspect(&dir, &studio).unwrap().missing_files, 1, "预览只看大小");
+    let p = prepare_export(&dir, Some(&studio), false).unwrap();
+    let report = apply(&mut live, &studio, p, None).unwrap();
+    assert_eq!((report.files_copied, report.missing_files), (files.len() - 2, 2), "坏文件不放回去");
+    assert!(!studio.abs(&files[1].path).unwrap().exists());
+    assert_eq!(std::fs::read_dir(studio.library()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".incoming")).count(), 0, "没留临时文件");
+    // Studio 里本来就有的（恢复到原来的库）：导出里缺也不算缺
+    assert_eq!(inspect(&dir, &lib.paths.studio()).unwrap().missing_files, 0);
+    // 清单里的路径想写到 Studio 外面：整份不认
+    std::fs::write(dir.join(FILES_JSON), format!(r#"[{{"path":"../evil.pdf","sha256":"{}","size":1}}]"#, files[2].sha256)).unwrap();
+    assert!(inspect(&dir, &studio).is_err());
 }
 
 // ---------------- 升级 ----------------
@@ -580,7 +609,7 @@ fn old_libraries_are_reset_keeping_settings() {
         p.execute_batch("CREATE TABLE pages (sha256 TEXT, page INTEGER, text TEXT); INSERT INTO pages VALUES ('s', 1, '旧的字'); PRAGMA user_version = 1;").unwrap();
         drop(p);
         // 数据目录里的旧文件（库、索引、备份以外的）：附件之外，各处再放一份
-        for d in ["kb/files/ab", "web/ab", "research/sources", "concept/sources", "chat-images", "snapshots/SW000000000000000000000000/trash/1", "runs", "skills/写作"] {
+        for d in ["attachments/ab", "kb/files/ab", "web/ab", "research/sources", "concept/sources", "chat-images", "snapshots/SW000000000000000000000000/trash/1", "runs", "skills/写作"] {
             std::fs::create_dir_all(paths.root.join(d)).unwrap();
             std::fs::write(paths.root.join(d).join("old.txt"), "旧的").unwrap();
         }
@@ -598,7 +627,8 @@ fn old_libraries_are_reset_keeping_settings() {
                 }
             }
         }
-        assert!(old_files.iter().filter(|p| p.starts_with(&paths.attachments)).count() > 1, "{old_files:?}");
+        assert!(old_files.iter().filter(|p| p.starts_with(paths.studio().library())).count() > 1, "{old_files:?}");
+        assert!(old_files.iter().any(|p| p.starts_with(paths.root.join("attachments"))), "以前的文件库不读也不删");
 
         let state = crate::AppState::init(paths.clone());
         assert_eq!(state.startup_error(), None);
@@ -675,14 +705,14 @@ fn every_old_version_upgrades_to_latest() {
 fn exports_from_before_the_reset_are_refused() {
     let dir = temp_dir("tr-old-export");
     std::fs::copy(fixtures_dir().join(format!("library-v{}.json", db::RESET_VERSION - 1)), dir.join(JSON_NAME)).unwrap();
-    assert!(inspect(&dir, &dir).unwrap_err().contains("旧版本"));
+    assert!(inspect(&dir, &Studio::new(dir.join("Studio"))).unwrap_err().contains("旧版本"));
     assert!(prepare_export(&dir, None, false).err().unwrap().contains("旧版本"));
 
     let lib = rich_library("tr-old-export-schema");
     let (old, _) = project(&dump(&lib.c).unwrap(), 3);
     let out = lib._dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
-    let e = export(&snapshot(&old).unwrap(), &lib.paths.attachments, &out, "0.1.0-old").err().unwrap();
+    let e = export(&snapshot(&old).unwrap(), &lib.paths.studio(), &lib.paths.root, &out, "0.1.0-old").err().unwrap();
     assert!(e.contains("旧版本"), "{e}");
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "没有留下半成品");
 }
@@ -725,7 +755,7 @@ fn frozen_fixtures_upgrade_to_latest() {
         assert_eq!(p.from_schema, v);
         assert!(p.checks.iter().all(|c| c.ok));
         let (paths, mut live) = new_lib(&dir.join("data"));
-        apply(&mut live, &paths.attachments, p, None).unwrap();
+        apply(&mut live, &paths.studio(), p, None).unwrap();
         assert_eq!(db::user_version(&live).unwrap(), db::latest());
         exercise(&live);
     }
@@ -745,7 +775,7 @@ fn freeze_fixture() {
     let (at, _) = project(&dump(&lib.c).unwrap(), v);
     let out = lib._dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
-    let r = export(&snapshot(&at).unwrap(), &lib.paths.attachments, &out, env!("CARGO_PKG_VERSION")).unwrap();
+    let r = export(&snapshot(&at).unwrap(), &lib.paths.studio(), &lib.paths.root, &out, env!("CARGO_PKG_VERSION")).unwrap();
     // 临时目录的路径换成固定的占位（不把本机路径写进仓库），摘要随之重算
     // （真身、写法两种都换：macOS 的临时目录真身在 /private 下面）
     let base = lib._dir.to_string_lossy().into_owned();
@@ -814,14 +844,14 @@ fn real_copy_export() {
     let out = dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
     let t = std::time::Instant::now();
-    let r = export(&snapshot(&c).unwrap(), &paths.attachments, &out, "real").unwrap();
+    let r = export(&snapshot(&c).unwrap(), &paths.studio(), &paths.root, &out, "real").unwrap();
     let export_secs = t.elapsed().as_secs_f64();
     let json_kb = std::fs::metadata(Path::new(&r.path).join(JSON_NAME)).unwrap().len() / 1024;
 
     let (paths2, mut live) = new_lib(&dir.join("data2"));
     let t = std::time::Instant::now();
-    let p = prepare_export(Path::new(&r.path), Some(&paths2.attachments), false).unwrap();
-    let report = apply(&mut live, &paths2.attachments, p, None).unwrap();
+    let p = prepare_export(Path::new(&r.path), Some(&paths2.studio()), false).unwrap();
+    let report = apply(&mut live, &paths2.studio(), p, None).unwrap();
     let restore_secs = t.elapsed().as_secs_f64();
     let after = dump(&live).unwrap();
     let same = before.iter().filter(|(t, rows)| after.get(*t).is_some_and(|a| a.rows == rows.rows)).count();

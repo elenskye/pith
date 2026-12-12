@@ -6,10 +6,15 @@ use tauri::State;
 use crate::{AppState, enqueue_lookups, metadata, search};
 use crate::edit;
 
-/// 改完库之后更新搜索索引。索引是派生数据：失败只记日志（下次启动会检查重建），不让已经成功的修改报错。
-fn reindex(c: &Connection, refs: &[search::DocRef]) {
+/// 改完库之后：更新搜索索引，涉及的条目的原件照新题名改名（`originals::sync`，在撤销记录之外做）。
+/// 索引是派生数据：失败只记日志（下次启动会检查重建），不让已经成功的修改报错；改名不成下次再试。
+pub(crate) fn after_change(state: &AppState, c: &Connection, refs: &[search::DocRef]) {
     if let Err(e) = search::update(c, refs) {
         eprintln!("更新搜索索引失败：{e}");
+    }
+    let items = crate::originals::items_of(c, refs);
+    if !items.is_empty() {
+        crate::originals::sync(c, &crate::studio::resolve(c, &state.paths.root), &items);
     }
 }
 
@@ -17,7 +22,7 @@ fn reindex(c: &Connection, refs: &[search::DocRef]) {
 pub(crate) fn mutate<T>(state: &AppState, f: impl FnOnce(&Connection) -> Result<(T, Vec<search::DocRef>), String>) -> Result<T, String> {
     state.with_db(|c| {
         let (out, refs) = f(c)?;
-        reindex(c, &refs);
+        after_change(state, c, &refs);
         Ok(out)
     })
 }
@@ -29,7 +34,7 @@ pub(crate) fn undoable<T>(state: &AppState, label: &str, f: impl FnOnce(&Connect
         if let Some(bytes) = cs {
             state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?.push(label, bytes, refs.clone());
         }
-        reindex(c, &refs);
+        after_change(state, c, &refs);
         Ok(out)
     })
 }
@@ -45,7 +50,7 @@ pub(crate) fn undoable_kept<T>(state: &AppState, label: &str, f: impl FnOnce(&Co
             Some(bytes) => Some((state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?.push(label, bytes.clone(), refs.clone()), bytes)),
             None => None,
         };
-        reindex(c, &refs);
+        after_change(state, c, &refs);
         Ok((out, kept))
     })
 }
@@ -56,7 +61,7 @@ pub(crate) fn revert_step(state: &AppState, id: &str, forward: &[u8], refs: Vec<
         let mut h = state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?;
         let r = edit::undo::revert(c, &mut h, id, forward, refs)?;
         if let edit::undo::Reverted::Done(refs) = &r {
-            reindex(c, refs);
+            after_change(state, c, refs);
         }
         Ok(r)
     })
@@ -67,7 +72,7 @@ pub(crate) fn step_back(state: &AppState, redo: bool) -> Result<edit::undo::Done
     state.with_db(|c| {
         let mut h = state.history.lock().map_err(|_| "撤销记录异常，请重启 App".to_string())?;
         let done = if redo { edit::undo::redo(c, &mut h)? } else { edit::undo::undo(c, &mut h)? };
-        reindex(c, &done.refs);
+        after_change(state, c, &done.refs);
         Ok(done)
     })
 }
@@ -166,10 +171,12 @@ pub fn trash_restore(state: State<AppState>, targets: Vec<edit::Target>) -> Resu
 
 #[tauri::command(async)]
 pub fn trash_delete(state: State<AppState>, targets: Vec<edit::Target>) -> Result<edit::DeleteReport, String> {
-    mutate(&state, |c| edit::delete_forever(c, &state.paths.backups, &state.paths.attachments, &targets))
+    let trash = crate::originals::Trash::for_data(&state.paths.root);
+    mutate(&state, |c| edit::delete_forever(c, &state.paths.backups, &crate::studio::resolve(c, &state.paths.root), &trash, &targets))
 }
 
 #[tauri::command(async)]
 pub fn trash_empty(state: State<AppState>) -> Result<edit::DeleteReport, String> {
-    mutate(&state, |c| edit::empty_trash(c, &state.paths.backups, &state.paths.attachments))
+    let trash = crate::originals::Trash::for_data(&state.paths.root);
+    mutate(&state, |c| edit::empty_trash(c, &state.paths.backups, &crate::studio::resolve(c, &state.paths.root), &trash))
 }

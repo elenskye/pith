@@ -414,17 +414,6 @@ fn symlink(_to: &Path, _at: &Path) -> std::io::Result<()> {
     Err(std::io::Error::other("这台机器上做不了软链接"))
 }
 
-/// 项目默认建在哪：设置里的 `project.home`；没设过：正式版 `~/Documents/Studio`，开发版、测试、换了数据目录的 `<数据目录>/Studio`
-pub fn default_home(setting: Option<String>, home: &Path, data: &Path) -> PathBuf {
-    if let Some(s) = setting.filter(|s| !s.trim().is_empty())
-        && let Ok(p) = roots::normalize(&s, home)
-    {
-        return p;
-    }
-    if !crate::paths::is_dev() && data == home.join("Pith") { home.join("Documents/Studio") } else { data.join("Studio") }
-}
-
-pub const HOME_KEY: &str = "project.home";
 
 #[cfg(test)]
 mod tests {
@@ -444,7 +433,7 @@ mod tests {
         let home = dir.canonicalize().unwrap();
         let data = home.join("Pith Dev");
         std::fs::create_dir_all(&data).unwrap();
-        let (c, fence, t) = (memory_db(), Fence::new(&home, &data), Templates::builtin());
+        let (c, fence, t) = (memory_db(), Fence::new(&home, &data, &data.join("Studio")), Templates::builtin());
         let base = home.join("Studio");
         let a = create(&c, &fence, &base, &t, &req(None, "a", Some("work")), NOW).unwrap();
         assert_eq!(read_marker(Path::new(&a.project.root)).as_deref(), Some(a.project.uid.as_str()));
@@ -476,7 +465,7 @@ mod tests {
         let home = dir.canonicalize().unwrap();
         let data = home.join("Pith Dev");
         std::fs::create_dir_all(&data).unwrap();
-        let (c, fence) = (memory_db(), Fence::new(&home, &data));
+        let (c, fence) = (memory_db(), Fence::new(&home, &data, &data.join("Studio")));
         let base = home.join("Studio");
         let plain = |r: &Request| target(&c, &fence, &base, r).map(|t| t.plain);
         assert_eq!(plain(&req(None, "new-one", Some("work"))), Ok(true));

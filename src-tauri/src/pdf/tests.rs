@@ -229,7 +229,7 @@ fn library_with_bytes(name: &str, title: &str, file: &str, bytes: &[u8]) -> (cra
             edit::item_update(c, id, &ItemPatch { fields, ..Default::default() })?;
             let path = dir.join(file);
             std::fs::write(&path, bytes).unwrap();
-            let (aid, _) = edit::attachment_add(c, &state.paths.attachments, Some(id), &path)?;
+            let (aid, _) = edit::attachment_add(c, &state.paths.studio(), Some(id), &path)?;
             Ok((id, aid))
         })
         .unwrap();

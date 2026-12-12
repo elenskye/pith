@@ -73,11 +73,11 @@ const STORED = /^[0-9a-f]{64}\.[a-z0-9]+$/;
 const ZOTERO_ITEM = [".zotero-ft-cache", ".zotero-ft-info", ".zotero-reader-state"];
 
 /** 拖进来的文件夹拿不到路径，按里面的东西认数据目录（CLAUDE.md 规则 4，和 Rust 的 `forbidden` 同样的标志）：
- * 有 zotero.sqlite 的是 Zotero 数据目录，有 Zotero 全文索引的是它的附件文件夹；有 library.db 加 attachments/ 的是 Pith 的数据目录。整棵跳过 */
+ * 有 zotero.sqlite 的是 Zotero 数据目录，有 Zotero 全文索引的是它的附件文件夹；有 library.db 加 backups/ 或 attachments/ 的是 Pith 的数据目录。整棵跳过 */
 export function dataDirOf(kids: { name: string; isFile: boolean; isDirectory: boolean }[]): "zotero" | "pith" | null {
   const file = (n: string) => kids.some((k) => k.isFile && k.name === n);
   if (file("zotero.sqlite") || ZOTERO_ITEM.some(file)) return "zotero";
-  if (file("library.db") && kids.some((k) => k.isDirectory && k.name === "attachments")) return "pith";
+  if (file("library.db") && kids.some((k) => k.isDirectory && (k.name === "backups" || k.name === "attachments"))) return "pith";
   return null;
 }
 

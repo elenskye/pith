@@ -1,12 +1,14 @@
 //! Zotero 数据目录（副本）→ library.db。读取用 `crates/zotero-import`（只读、不加锁、不改任何字节），映射见 `docs/zotero-mapping.md`。
 //!
-//! 流程：读取 → 读取核对（Zotero 数据库 ↔ 读出的数据，独立 SQL）→ 是否导入过 → before-import 备份 → 附件复制进文件库
-//! → 一个事务写入 → 写入核对（读出的数据 ↔ 库，逐类逐条）→ 提交。任何一步失败：回滚，删掉这次新复制的文件。
+//! 流程：读取 → 读取核对（Zotero 数据库 ↔ 读出的数据，独立 SQL）→ 是否导入过 → before-import 备份 → 附件复制进 Studio 的 `Library/`（临时文件）
+//! → 一个事务写入（每个附件写好行就起名字放好，`originals`）→ 写入核对（读出的数据 ↔ 库，逐类逐条）→ 提交。任何一步失败：回滚，删掉这次放进去的文件。
 
 use super::{Check, Count, FileIssue, NewItem, Report, RunDetail, Stats, Writer, backup_before, compare, runs_get};
 use crate::common::{Tx, err, new_uid};
 use crate::paths::DataPaths;
+use crate::originals::{self, Staged};
 use crate::store;
+use crate::studio::Studio;
 use crate::text::{iso_to_zotero_time as back, zotero_time_to_iso as iso};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -220,13 +222,13 @@ fn file_issue(a: &Attachment, titles: &Titles) -> Option<FileIssue> {
     })
 }
 
-/// 复制进文件库的结果
+/// 复制进 `Library/` 的一份（主文件的临时文件另放在 `Staged` 里；资源文件写库时从 `src` 复制到主文件旁边）
 struct Copied {
     sha256: String,
     md5: String,
     size: u64,
     ext: String,
-    created: bool,
+    src: PathBuf,
 }
 
 type Key = (i64, String);
@@ -253,36 +255,26 @@ fn original_name(path: Option<&str>) -> Option<String> {
     Some(name).filter(|n| !n.is_empty())
 }
 
-/// 主文件与快照资源文件复制进文件库。返回 (主文件, 资源文件)。
+/// 主文件复制进 `Library/` 的临时文件（核对过哈希），快照资源文件先算好哈希。返回 (主文件, 主文件的临时文件, 资源文件)。
 #[allow(clippy::type_complexity)]
-fn copy_files(
+fn stage_files(
     c: &Connection,
-    root: &Path,
+    studio: &Studio,
     storage: &Path,
     lib: &ZoteroLibrary,
-    created: &mut Vec<PathBuf>,
-) -> Result<(HashMap<Key, Copied>, HashMap<Key, Vec<(String, Copied)>>), String> {
+) -> Result<(HashMap<Key, Copied>, HashMap<Key, Staged>, HashMap<Key, Vec<(String, Copied)>>), String> {
     let mut main = HashMap::new();
+    let mut staged = HashMap::new();
     let mut extras: HashMap<Key, Vec<(String, Copied)>> = HashMap::new();
-    // 同样的内容只存一份：扩展名以库里已有的、或这次第一次见到的为准
+    // 同样的内容一个扩展名：以库里已有的、或这次第一次见到的为准
     let mut seen_ext: HashMap<String, String> = HashMap::new();
-    let mut put = |src: &Path, sha: &str, name: Option<&str>, ctype: Option<&str>| -> Result<Copied, String> {
+    let mut ext_of = |sha: &str, name: Option<&str>, ctype: Option<&str>| -> Result<String, String> {
         let ext = match seen_ext.get(sha).cloned().map(Some).map_or_else(|| known_ext(c, sha), Ok)? {
             Some(e) => e,
             None => store::ext_for(name, ctype),
         };
         seen_ext.insert(sha.to_string(), ext.clone());
-        let p = store::put(root, src, sha, &ext)?;
-        if p.created {
-            created.push(p.path.clone());
-        }
-        Ok(Copied {
-            sha256: p.sha256,
-            md5: p.md5,
-            size: p.size,
-            ext,
-            created: p.created,
-        })
+        Ok(ext)
     };
     for a in &lib.attachments {
         let Some(f) = a.file.as_ref().filter(|f| f.exists) else { continue };
@@ -290,15 +282,19 @@ fn copy_files(
             continue;
         };
         let name = original_name(a.path.as_deref());
-        main.insert(key_of(&a.base), put(Path::new(src), sha, name.as_deref(), a.content_type.as_deref())?);
+        let ext = ext_of(sha, name.as_deref(), a.content_type.as_deref())?;
+        let st = originals::stage(studio, Path::new(src), sha)?;
+        main.insert(key_of(&a.base), Copied { sha256: st.sha256.clone(), md5: st.md5.clone(), size: st.size, ext, src: PathBuf::from(src) });
+        staged.insert(key_of(&a.base), st);
         for rel in &a.extra_files {
             let src = storage.join(&a.base.key).join(rel);
-            let (sha, _) = util::hash_file(&src).map_err(|e| format!("读不了附件资源文件 {}：{e}", src.display()))?;
-            let copied = put(&src, &sha, Some(rel), None)?;
-            extras.entry(key_of(&a.base)).or_default().push((rel.clone(), copied));
+            let (sha, md5) = util::hash_file(&src).map_err(|e| format!("读不了附件资源文件 {}：{e}", src.display()))?;
+            let size = std::fs::metadata(&src).map_err(|e| format!("读不了附件资源文件 {}：{e}", src.display()))?.len();
+            let ext = ext_of(&sha, Some(rel), None)?;
+            extras.entry(key_of(&a.base)).or_default().push((rel.clone(), Copied { sha256: sha, md5, size, ext, src }));
         }
     }
-    Ok((main, extras))
+    Ok((main, staged, extras))
 }
 
 pub fn run(c: &Connection, paths: &DataPaths, dir: &Path, opts: &Options) -> Result<RunDetail, String> {
@@ -322,15 +318,17 @@ pub fn run(c: &Connection, paths: &DataPaths, dir: &Path, opts: &Options) -> Res
     }
     // 3. 备份 → 4. 复制文件 → 5. 写入与核对
     let backup_file = backup_before(c, &paths.backups)?;
-    let mut created = Vec::new();
-    let result = copy_files(c, &paths.attachments, &storage, &lib, &mut created).and_then(|(main, extras)| {
+    let studio = crate::studio::resolve(c, &paths.root);
+    let mut placed = Vec::new();
+    let result = stage_files(c, &studio, &storage, &lib).and_then(|(main, mut staged, extras)| {
         let tx = Tx::begin(c)?;
-        let detail = write(&tx, &paths.attachments, dir, &backup_file, &lib, &audited, &main, &extras)?;
+        let mut files = Files { studio: &studio, main: &main, staged: &mut staged, extras: &extras, placed: &mut placed };
+        let detail = write(&tx, dir, &backup_file, &lib, &audited, &mut files)?;
         tx.commit()?;
         Ok(detail)
     });
     if result.is_err() {
-        store::remove_created(&paths.attachments, &created);
+        originals::undo_all(&studio, &placed);
     }
     result
 }
@@ -395,17 +393,17 @@ pub(crate) fn rewrite_keys(html: &str, f: impl Fn(&str) -> Option<String>) -> St
     out
 }
 
-#[allow(clippy::too_many_arguments)]
-fn write(
-    c: &Connection,
-    root: &Path,
-    dir: &Path,
-    backup_file: &str,
-    lib: &ZoteroLibrary,
-    audited: &audit::Report,
-    files: &HashMap<Key, Copied>,
-    extras: &HashMap<Key, Vec<(String, Copied)>>,
-) -> Result<RunDetail, String> {
+/// 写库时要放的文件，和这次放好了的（失败时撤掉）
+struct Files<'a> {
+    studio: &'a Studio,
+    main: &'a HashMap<Key, Copied>,
+    staged: &'a mut HashMap<Key, Staged>,
+    extras: &'a HashMap<Key, Vec<(String, Copied)>>,
+    placed: &'a mut Vec<PathBuf>,
+}
+
+fn write(c: &Connection, dir: &Path, backup_file: &str, lib: &ZoteroLibrary, audited: &audit::Report, fs: &mut Files) -> Result<RunDetail, String> {
+    let (files, extras) = (fs.main, fs.extras);
     let mut w = Writer::begin(c, SOURCE, dir, backup_file)?;
     let mut stats = Stats::default();
     let mut report = Report {
@@ -674,23 +672,11 @@ fn write(
             .map_err(err)?;
             Ok(())
         };
-        if let Some(f) = copied {
+        // 每个附件各自一份（同样的内容挂在两条上也各一份，APFS 上是克隆）
+        for f in copied.into_iter().chain(extras.get(&k).into_iter().flatten().map(|(_, f)| f)) {
             record_file(f)?;
-            if f.created {
-                stats.files_copied += 1;
-                stats.bytes_copied += f.size;
-            } else {
-                stats.files_reused += 1;
-            }
-        }
-        for (_, f) in extras.get(&k).into_iter().flatten() {
-            record_file(f)?;
-            if f.created {
-                stats.files_copied += 1;
-                stats.bytes_copied += f.size;
-            } else {
-                stats.files_reused += 1;
-            }
+            stats.files_copied += 1;
+            stats.bytes_copied += f.size;
         }
         let issue = file_issue(a, &titles);
         let status = if copied.is_some() || issue.is_none() { "ok" } else { "missing" };
@@ -738,6 +724,13 @@ fn write(
         )
         .map_err(err)?;
         let id = c.last_insert_rowid();
+        if let Some(st) = fs.staged.remove(&k) {
+            let p = originals::place(c, fs.studio, id, st)?;
+            fs.placed.push(p.abs.clone());
+            for (rel, f) in extras.get(&k).into_iter().flatten() {
+                fs.placed.extend(originals::place_beside(&p.abs, rel, &f.src, &f.sha256)?);
+            }
+        }
         att_ids.insert(k, id);
         tag_all(&mut w, &a.base, "attachment_tags", "attachment_id", id, &mut report)?;
         member(&a.base, "collection_attachments", "attachment_id", id, &mut skip, &mut report)?;
@@ -802,7 +795,7 @@ fn write(
 
     // ---- 写入核对 ----
     let mut source = model_lines(lib, files, extras, &skip);
-    let mut stored = stored_lines(c, root, w.run_id)?;
+    let mut stored = stored_lines(c, fs.studio, w.run_id)?;
     for (cat, label) in CATEGORIES {
         report.checks.push(compare(
             cat,
@@ -1014,7 +1007,7 @@ fn meta_of(raw: Option<String>) -> Map<String, J> {
 }
 
 /// 库里这次导入的记录 → 与 `model_lines` 同样格式的记录行（只读列与 source_meta，不看导入时的中间变量）
-fn stored_lines(c: &Connection, root: &Path, run: i64) -> Result<Lines, String> {
+fn stored_lines(c: &Connection, studio: &Studio, run: i64) -> Result<Lines, String> {
     let mut m: Lines = HashMap::new();
     let push = |m: &mut Lines, cat: &'static str, v: Vec<J>| m.entry(cat).or_default().push(line(v));
     let rows = |sql: &str, n: usize| -> Result<Vec<Vec<Option<String>>>, String> {
@@ -1059,9 +1052,9 @@ fn stored_lines(c: &Connection, root: &Path, run: i64) -> Result<Lines, String> 
     }
     let atts = rows(
         "SELECT a.id, a.source_key, a.item_id, a.note_id, a.content_type, a.note, a.sha256, a.created_at, a.updated_at, a.deleted_at, a.source_meta, a.uid,
-                f.size, f.ext
+                f.size, f.ext, a.path
            FROM attachments a LEFT JOIN files f ON f.sha256 = a.sha256 WHERE a.import_run_id = ?1",
-        14,
+        15,
     )?;
     let mut uid_key: HashMap<String, String> = HashMap::new();
     for r in &atts {
@@ -1159,20 +1152,22 @@ fn stored_lines(c: &Connection, root: &Path, run: i64) -> Result<Lines, String> 
                 txt(&r[6]),
             ],
         );
-        // 文件：看文件库里实际的文件大小
-        let on_disk = |sha: &str, ext: &str| -> J {
-            match std::fs::metadata(root.join(store::rel_path(sha, ext))) {
-                Ok(md) => s(md.len()),
-                Err(_) => s("文件库里没有"),
+        // 文件：看 Studio 里实际放好的文件大小（资源文件在主文件旁边）
+        let on_disk = |p: Option<PathBuf>| -> J {
+            match p.map(std::fs::metadata) {
+                Some(Ok(md)) => s(md.len()),
+                _ => s("Studio 里没有"),
             }
         };
-        let ext_of = |sha: &str| -> Option<String> { c.query_row("SELECT ext FROM files WHERE sha256 = ?1", [sha], |x| x.get(0)).ok() };
-        if let (Some(sha), Some(ext)) = (&r[6], &r[13]) {
-            push(&mut m, "files", vec![txt(&r[1]), s(""), s(sha), on_disk(sha, ext)]);
+        let main = r[14].as_deref().and_then(|p| studio.abs(p));
+        if let (Some(sha), Some(_)) = (&r[6], &r[13]) {
+            push(&mut m, "files", vec![txt(&r[1]), s(""), s(sha), on_disk(main.clone())]);
         }
         for ex in meta.get("extraFiles").and_then(J::as_array).into_iter().flatten() {
             let sha = ex.get(1).and_then(J::as_str).unwrap_or("");
-            let size = ext_of(sha).map(|e| on_disk(sha, &e)).unwrap_or_else(|| s("没有文件记录"));
+            let rel = ex.get(0).and_then(J::as_str).unwrap_or("");
+            let known: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM files WHERE sha256 = ?1)", [sha], |x| x.get(0)).unwrap_or(false);
+            let size = if known { on_disk(main.as_ref().and_then(|m| m.parent()).map(|d| d.join(rel))) } else { s("没有文件记录") };
             push(&mut m, "files", vec![txt(&r[1]), mv(ex.get(0)), s(sha), size]);
         }
     }

@@ -14,9 +14,8 @@ use crate::text::now_iso;
 #[serde(rename_all = "camelCase")]
 pub struct Setup {
     pub kinds: Vec<Kind>,
+    /// 新建项目默认放在哪：`<Studio>/Projects`
     pub home: String,
-    /// 设置里改过默认位置
-    pub home_set: bool,
     /// 机器上的 git 能用（不能用就没有快照、回答下面没有「撤销」，2.0.0 第 6 期）
     pub snapshots: bool,
 }
@@ -40,28 +39,11 @@ pub fn project_list(state: State<AppState>) -> Result<Vec<Project>, String> {
 #[tauri::command]
 pub fn project_setup(state: State<AppState>) -> Result<Setup, String> {
     state.with_db(|c| {
-        let home_set =
-            crate::metadata::setting(c, init::HOME_KEY)?.is_some_and(|s| !s.trim().is_empty());
         Ok(Setup {
             kinds: Templates::builtin().kinds(),
-            home: super::default_home(c, &state.paths.root)
-                .to_string_lossy()
-                .into_owned(),
-            home_set,
+            home: super::default_home(c, &state.paths.root).to_string_lossy().into_owned(),
             snapshots: super::undo::available(),
         })
-    })
-}
-
-/// 默认建在哪（空：回到默认）
-#[tauri::command]
-pub fn project_home_set(state: State<AppState>, path: Option<String>) -> Result<(), String> {
-    state.with_db(|c| {
-        let path = match path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-            Some(p) => Some(roots::normalize(p, &super::home())?.to_string_lossy().into_owned()),
-            None => None,
-        };
-        crate::metadata::put_setting(c, init::HOME_KEY, path.as_deref())
     })
 }
 
@@ -71,7 +53,7 @@ pub fn project_create(state: State<AppState>, path: Option<String>, name: String
     state.with_db(|c| {
         let home_default = super::default_home(c, &state.paths.root);
         let req = Request { path, name, slug: slug.unwrap_or_default(), kind, answers: Default::default() };
-        init::create(c, &fence(&state.paths.root), &home_default, &Templates::builtin(), &req, &now_iso())
+        init::create(c, &fence(c, &state.paths.root), &home_default, &Templates::builtin(), &req, &now_iso())
     })
 }
 
@@ -89,7 +71,7 @@ pub fn project_update(state: State<AppState>, uid: String, patch: Patch, root: O
 /// 换主文件夹：照规矩查过（不和别的项目、自己挂的文件夹套着）
 fn move_root(c: &rusqlite::Connection, data: &std::path::Path, uid: &str, raw: &str, now: &str) -> Result<(), String> {
     let p = store::get(c, uid)?;
-    let f = fence(data);
+    let f = fence(c, data);
     let root = roots::normalize(raw, &f.home)?;
     if !root.is_dir() {
         return Err("这个文件夹不在。".into());
@@ -108,7 +90,7 @@ pub fn project_remove(state: State<AppState>, uid: String) -> Result<(), String>
 #[tauri::command]
 pub fn project_folder_add(state: State<AppState>, uid: String, path: String, writable: bool) -> Result<Project, String> {
     state.with_db(|c| {
-        let f = fence(&state.paths.root);
+        let f = fence(c, &state.paths.root);
         let p = roots::normalize(&path, &f.home)?;
         if !p.is_dir() {
             return Err("这个文件夹不在。".into());

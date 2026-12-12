@@ -103,7 +103,7 @@ fn imports_fixture_without_loss() {
     assert_eq!((st.items, st.attachments, st.notes, st.annotations, st.collections), (21, 13, 4, 4, 8));
     assert_eq!(st.missing_files, 2);
     assert_eq!(st.trash, 4, "直接删除的 3 条记录 + 1 个集合");
-    assert!(st.files_reused >= 1, "同样的 PNG（内嵌图片与快照资源）只存一份");
+    assert_eq!(st.files_reused, 0, "同样的 PNG（内嵌图片与快照资源）各一份");
     assert!(r.summary.backup_file.as_deref().is_some_and(|f| f.ends_with("-before-import.db")));
     assert!(r.report.file_warnings.iter().any(|i| i.key.as_deref() == Some(Expected::MD5_MISMATCH)));
     assert!(r.report.not_migrated.iter().any(|n| n.label.contains("全文索引")));
@@ -251,14 +251,17 @@ fn imports_fixture_without_loss() {
         None
     );
 
-    // 附件：文件按哈希入库、只读；缺失的标记 missing；链接文件也复制进来并记下原路径
-    let (sha, status, name): (String, String, String) = c
-        .query_row("SELECT sha256, status, original_name FROM attachments WHERE source_key = 'ATT00001'", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    // 附件：文件放进 Studio 的 Library/<条目号>/，照作者、年份、题名起名字，只读；缺失的标记 missing；链接文件也复制进来并记下原路径
+    let studio = e.paths.studio();
+    let (sha, status, name, rel, item): (String, String, String, String, i64) = c
+        .query_row("SELECT sha256, status, original_name, path, item_id FROM attachments WHERE source_key = 'ATT00001'", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })
         .unwrap();
     assert_eq!((status.as_str(), name.as_str()), ("ok", "Smith and Jones - 2019 - Synthetic Panel Study.pdf"));
-    let stored = e.paths.attachments.join(&sha[..2]).join(format!("{sha}.pdf"));
+    assert!(rel.starts_with(&format!("Library/{item}/Smith & Jones 2019 ")) && rel.ends_with(".pdf"), "{rel}");
+    assert_eq!(one::<Option<String>>(c, "SELECT auto_name FROM attachments WHERE source_key = 'ATT00001'").as_deref(), rel.rsplit('/').next());
+    let stored = studio.abs(&rel).unwrap();
     assert_eq!(util::hash_file(&stored).unwrap().0, sha);
     assert!(std::fs::metadata(&stored).unwrap().permissions().readonly());
     for k in [Expected::STORED_MISSING, Expected::LINKED_MISSING] {
@@ -290,10 +293,11 @@ fn imports_fixture_without_loss() {
         "ok",
         "相对路径用根目录找到"
     );
-    // 快照的资源文件也进了文件库
-    let meta: String = one(c, "SELECT source_meta FROM attachments WHERE source_key = 'ATT00002'");
+    // 快照的资源文件也复制进来，放在主文件旁边
+    let (meta, snap): (String, String) = c.query_row("SELECT source_meta, path FROM attachments WHERE source_key = 'ATT00002'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     let meta: J = serde_json::from_str(&meta).unwrap();
     assert_eq!(meta["extraFiles"][0][0], "images/fig1.png");
+    assert!(studio.abs(&snap).unwrap().parent().unwrap().join("images/fig1.png").is_file());
     assert_eq!(meta["linkMode"], 1);
     assert_eq!(meta["fields"]["accessDate"], "2026-01-02 10:00:00");
     // 笔记内嵌图片：上级是笔记，HTML 里的 key 换成了附件 uid
@@ -311,15 +315,15 @@ fn imports_fixture_without_loss() {
         "{html}"
     );
     assert_eq!(one::<Option<i64>>(c, "SELECT item_id FROM attachments WHERE source_key = 'ATT00011'"), None);
-    // 文件库：同样的内容只有一份
+    // 同样的内容只记一条 files，但每个附件各有一份文件
     let rows: i64 = one(c, "SELECT COUNT(*) FROM files");
-    let on_disk = files_in(&e.paths.attachments).len() as i64;
-    assert_eq!(rows, on_disk);
     assert_eq!(
         one::<i64>(c, "SELECT COUNT(DISTINCT sha256) FROM attachments WHERE sha256 IS NOT NULL"),
         rows,
-        "快照资源 fig1.png 与内嵌图片 image.png 同内容，只存一份"
+        "快照资源 fig1.png 与内嵌图片 image.png 同内容，只记一条"
     );
+    let with_path: i64 = one(c, "SELECT COUNT(*) FROM attachments WHERE path IS NOT NULL");
+    assert_eq!(files_in(&studio.library()).len() as i64, with_path + 1, "主文件各一份，再加快照旁边的 fig1.png");
     // 标注：位置原样、页码
     let (pos, page, sort): (String, i64, String) = c
         .query_row(
@@ -365,11 +369,9 @@ fn failure_rolls_back_everything_including_copied_files() {
     for t in ["items", "attachments", "notes", "collections", "tags", "files", "import_runs"] {
         assert_eq!(one::<i64>(&e.c, &format!("SELECT COUNT(*) FROM {t}")), 0, "{t} 已回滚");
     }
-    assert!(
-        files_in(&e.paths.attachments).is_empty(),
-        "这次复制的附件已删除：{:?}",
-        files_in(&e.paths.attachments)
-    );
+    let lib = e.paths.studio().library();
+    assert!(files_in(&lib).is_empty(), "这次复制的附件已删除：{:?}", files_in(&lib));
+    assert!(std::fs::read_dir(&lib).map(|rd| rd.count()).unwrap_or(0) == 0, "空了的条目文件夹也删掉");
     assert_eq!(backup_list(&e.paths).len(), 1, "导入前备份还在");
     // 修好之后可以正常导入
     e.c.execute_batch("DROP TRIGGER boom").unwrap();
@@ -377,17 +379,14 @@ fn failure_rolls_back_everything_including_copied_files() {
 }
 
 #[test]
-fn files_already_in_store_are_reused() {
-    let e = env("zimp-reuse");
-    // 先手动放一份同内容的文件进文件库（模拟另一次导入带来的）
-    let pdf = fixture::tiny_pdf("Synthetic panel study");
-    let sha = util::sha256_hex(&pdf);
-    let src = e.fx.root.join("same.pdf");
-    std::fs::write(&src, &pdf).unwrap();
-    store::put(&e.paths.attachments, &src, &sha, "pdf").unwrap();
+fn every_attachment_gets_its_own_copy_and_the_check_reads_the_studio() {
+    let e = env("zimp-copies");
     let r = run(&e.c, &e.paths, &e.fx.zotero_dir, &opts(&e)).unwrap();
-    assert!(r.summary.stats.files_reused >= 2);
-    assert_eq!(files_in(&e.paths.attachments).len() as i64, one::<i64>(&e.c, "SELECT COUNT(*) FROM files"));
+    assert_eq!(r.summary.stats.files_reused, 0, "不再按内容共用一份");
+    let files = r.summary.stats.files_copied;
+    assert_eq!(files_in(&e.paths.studio().library()).len(), files);
+    // 写入核对看的是 Studio 里实际放好的文件：每个附件的那一份都在、大小对
+    assert!(r.report.checks.iter().any(|c| c.category == "files" && c.ok && c.stored > 0));
 }
 
 #[test]

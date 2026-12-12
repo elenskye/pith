@@ -34,7 +34,7 @@ fn world(name: &str) -> World {
     let home = dir.canonicalize().unwrap();
     let data = home.join("Pith Dev");
     std::fs::create_dir_all(&data).unwrap();
-    World { fence: Fence::new(&home, &data), home, data, c: memory_db(), _dir: dir }
+    World { fence: Fence::new(&home, &data, &data.join("Studio")), home, data, c: memory_db(), _dir: dir }
 }
 
 fn req(path: &Path, name: &str, slug: &str, kind: Option<&str>) -> Request {
@@ -150,14 +150,12 @@ fn rules_refuse_nesting_home_data_and_taken_folders() {
     assert!(make(Path::new("/"), "root").is_err());
     assert_eq!(store::list(&w.c).unwrap().len(), 1, "被拒的一个都没记");
     assert!(!w.home.join("Zotero").exists() && !w.data.join("backups").exists(), "被拒的一个文件没写");
-    // 开发版的默认位置：数据目录下的 Studio
-    let home_default = init::default_home(None, &w.home, &w.data);
-    assert_eq!(home_default, w.data.join("Studio"));
+    // 开发版的默认位置：数据目录下的 Studio/Projects
+    let home_default = crate::project::default_home(&w.c, &w.data);
+    assert_eq!(home_default, w.data.join("Studio/Projects"));
     let r = Request { path: None, name: "默认位置".into(), slug: "here".into(), kind: Some("work".into()), answers: Default::default() };
     let made = init::create(&w.c, &w.fence, &home_default, &t, &r, NOW).unwrap();
-    assert_eq!(Path::new(&made.project.root), w.data.join("Studio/here"));
-    // 设置里改过默认位置
-    assert_eq!(init::default_home(Some("~/Elsewhere".into()), &w.home, &w.data), w.home.join("Elsewhere"));
+    assert_eq!(Path::new(&made.project.root), w.data.join("Studio/Projects/here"));
     // 挂的文件夹也算占着
     store::folder_add(&w.c, &made.project.uid, &w.home.join("shared").to_string_lossy(), false, NOW).unwrap();
     assert!(make(&w.home.join("shared/sub"), "sub").unwrap_err().contains("套在一起"));
@@ -337,8 +335,8 @@ fn init_command_runs_through_the_loop() {
     let w = world("proj-init-loop");
     let conv = chats::create(&w.c, "/init", &[], None, None, NOW).unwrap();
     let role = chats::picky(&w.c).unwrap();
-    let home_default = init::default_home(None, &w.home, &w.data);
-    assert_eq!(home_default, w.data.join("Studio"), "测试的默认位置在数据目录下，不碰 ~/Documents/Studio");
+    let home_default = crate::project::default_home(&w.c, &w.data);
+    assert_eq!(home_default, w.data.join("Studio/Projects"), "测试的默认位置在数据目录下，不碰 ~/Documents/Studio");
     let World { _dir, home, data, fence, c } = w;
     let env = InitEnv { c: std::sync::Mutex::new(c), fence, home_default: home_default.clone(), conv: conv.clone() };
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();

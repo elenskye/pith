@@ -279,7 +279,7 @@ impl Indexer {
 pub fn read_one(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &Indexer, todo: &store::Todo) -> Result<bool, String> {
     let now = crate::text::now_iso;
     let path = match (todo.attachment_id, todo.file) {
-        (Some(a), _) => db.with(|c| match crate::library::attachment_target(c, &paths.attachments, a)? {
+        (Some(a), _) => db.with(|c| match crate::library::attachment_target(c, &crate::studio::resolve(c, &paths.root), a)? {
             crate::library::Openable::File(p) => Ok(p),
             _ => Err("不是文件".into()),
         }),

@@ -1,6 +1,7 @@
-//! 整库导出带上数据目录里按内容存的原件：知识库的本机文件和图、网页快照、
-//! 调查的来源文件、对话里的图。导出时原样抄进 `data/`（目录结构不变），`data/files.json` 记每份的
+//! 整库导出带上数据目录里按内容存的原件：知识库的本机文件和图、网页快照（3.0.0 第 3 步的后半段搬进 Studio 的
+//! `Sources/` 以后这一块拿掉，跟着 `files/` 走）。导出时原样抄进 `data/`（目录结构不变），`data/files.json` 记每份的
 //! SHA-256 和大小；导出的自检把它们重算一遍。恢复时放回数据目录：已经有的不换，哈希对不上的不放。
+//! 对话里的图（`chat-images/`）能从 PDF 重画，不导出。
 //!
 //! 以前的导出没有 `data/`，照样能恢复（只是没有这些文件）。不跟着导出的（派生的、这台机器才有意义的）列在
 //! `docs/architecture.md`「整库导出」。
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Component, Path};
 
 /// 跟着导出的文件夹（相对数据目录）
-pub const DIRS: [&str; 4] = ["kb/files", "web", "research/sources", "chat-images"];
+pub const DIRS: [&str; 2] = ["kb/files", "web"];
 /// 导出里放它们的文件夹
 pub const ROOT: &str = "data";
 const MANIFEST: &str = "files.json";
@@ -156,40 +157,40 @@ mod tests {
         let data = tmp("data");
         put(&data, "kb/files/ab/abcd.pdf", "pdf");
         put(&data, "web/cd/cdef.html", "<p>网页</p>");
-        put(&data, "research/sources/ef/ef01.html", "来源");
-        put(&data, "chat-images/x.png", "图");
+        put(&data, "web/ef/img.png", "图");
+        put(&data, "chat-images/x.png", "对话里的图不跟着走");
         put(&data, "kb/files/ab/.incoming-x", "写到一半");
         put(&data, "snapshots/p/HEAD", "项目的撤销不跟着走");
         let out = tmp("out");
-        assert_eq!(export(&data, &out).unwrap(), 4);
-        assert_eq!(verify(&out).unwrap(), 4);
+        assert_eq!(export(&data, &out).unwrap(), 3);
+        assert_eq!(verify(&out).unwrap(), 3);
         assert!(!out.join("data/kb/files/ab/.incoming-x").exists());
-        assert!(!out.join("data/snapshots").exists());
+        assert!(!out.join("data/snapshots").exists() && !out.join("data/chat-images").exists());
 
         let other = tmp("other");
         put(&other, "web/cd/cdef.html", "本来就有的");
         let r = restore(&out, &other).unwrap();
-        assert_eq!(r, Restored { copied: 3, bad: 0 });
+        assert_eq!(r, Restored { copied: 2, bad: 0 });
         assert_eq!(std::fs::read_to_string(other.join("kb/files/ab/abcd.pdf")).unwrap(), "pdf");
         assert_eq!(std::fs::read_to_string(other.join("web/cd/cdef.html")).unwrap(), "本来就有的", "已经有的不换");
 
         // 导出里的文件被改过：自检不过，恢复时不放
-        std::fs::write(out.join("data/chat-images/x.png"), "别的").unwrap();
+        std::fs::write(out.join("data/web/ef/img.png"), "别的").unwrap();
         assert!(verify(&out).is_err());
         let third = tmp("third");
-        assert_eq!(restore(&out, &third).unwrap(), Restored { copied: 3, bad: 1 });
+        assert_eq!(restore(&out, &third).unwrap(), Restored { copied: 2, bad: 1 });
         // 以前没有 data/ 的导出：什么都不放
         assert_eq!(restore(&tmp("old"), &third).unwrap(), Restored::default());
     }
 
     #[test]
     fn a_crafted_manifest_cannot_write_outside_the_data_folders() {
-        for bad in ["../x", "/etc/x", "kb/../../x", "snapshots/x", "kbx/files/a"] {
+        for bad in ["../x", "/etc/x", "kb/../../x", "snapshots/x", "kbx/files/a", "chat-images/a.png"] {
             assert!(!safe(bad), "{bad}");
         }
-        assert!(safe("kb/files/ab/abcd.pdf") && safe("chat-images/a.png"));
-        // 正好是那个文件夹本身：不认（不然一个文件会被放成 `chat-images`）
-        for whole in ["chat-images", "kb/files", "web", "research/sources"] {
+        assert!(safe("kb/files/ab/abcd.pdf") && safe("web/a.png"));
+        // 正好是那个文件夹本身：不认（不然一个文件会被放成 `web`）
+        for whole in ["kb/files", "web"] {
             assert!(!safe(whole), "{whole}");
         }
         let out = tmp("crafted");
@@ -198,12 +199,12 @@ mod tests {
         let data = tmp("crafted-data");
         assert_eq!(restore(&out, &data).unwrap().bad, 1);
         assert!(!data.parent().unwrap().join("evil").exists());
-        // 清单写 `chat-images`，文件也在：不放成数据目录里的 `chat-images` 文件
-        std::fs::write(out.join("data/chat-images"), "x").unwrap();
-        let sha = zotero_import::util::hash_file(&out.join("data/chat-images")).unwrap().0;
-        std::fs::write(out.join("data/files.json"), format!(r#"[{{"path":"chat-images","sha256":"{sha}","size":1}}]"#)).unwrap();
+        // 清单写 `web`，文件也在：不放成数据目录里的 `web` 文件
+        std::fs::write(out.join("data/web"), "x").unwrap();
+        let sha = zotero_import::util::hash_file(&out.join("data/web")).unwrap().0;
+        std::fs::write(out.join("data/files.json"), format!(r#"[{{"path":"web","sha256":"{sha}","size":1}}]"#)).unwrap();
         assert_eq!(restore(&out, &data).unwrap(), Restored { copied: 0, bad: 1 });
-        assert!(!data.join("chat-images").exists());
+        assert!(!data.join("web").exists());
     }
 
     /// 一份放不回去（那里被一个同名的文件夹占着）：不挡别的，算进坏了的

@@ -7,6 +7,8 @@ export type AppInfo = {
   appVersion: string;
   isDev: boolean;
   dataDir: string;
+  /** Studio：站主的文件（文献原件在它的 Library/） */
+  studioDir: string;
   schemaVersion: number | null;
   latestSchema: number;
   startupError: string | null;
@@ -175,14 +177,15 @@ export type BackupInfo = { fileName: string; label: string; createdAt: string; s
 export type LibraryCounts = { items: number; attachments: number; notes: number; annotations: number; collections: number; tags: number; files: number; bytes: number };
 
 /** checks：自检，库里（source）↔ 按导出重建的库（stored），逐表 */
-/** dataFiles：跟着导出的本机文件（知识库的文件和图、网页快照、来源、对话里的图，2.0.0 第 9 期） */
+/** missingFiles：Studio 里找不到、没导出的原件（相对 Studio 的路径）；dataFiles：跟着导出的数据目录里的文件（知识库的文件、网页快照） */
 export type ExportReport = { path: string; counts: LibraryCounts; checks: Check[]; missingFiles: string[]; dataFiles: number };
 
-/** exportedAt：UTC ISO；missingFiles：导出里没有、文件库里也没有的附件文件个数 */
+/** exportedAt：UTC ISO；missingFiles：导出里没有、Studio 里也没有的原件个数 */
 export type ExportPreview = { path: string; exportedAt: string; appVersion: string; schemaVersion: number; counts: LibraryCounts; missingFiles: number };
 
 /** checks：从导出恢复时逐表核对，导出（source）↔ 库里（stored）；从备份恢复为空。
- *  safetyBackup：恢复前自动做的备份；missingFiles：恢复后库里记着、文件库里没有的附件文件 */
+ *  safetyBackup：恢复前自动做的备份；filesCopied：放回 Studio 的原件；filesKept：Studio 里那个位置已有内容不同的文件，没覆盖；
+ *  missingFiles：恢复后库里记着、Studio 里没有的原件 */
 export type RestoreReport = {
   source: string;
   safetyBackup: string | null;
@@ -191,6 +194,7 @@ export type RestoreReport = {
   counts: LibraryCounts;
   checks: Check[];
   filesCopied: number;
+  filesKept: number;
   missingFiles: number;
   /** 放回数据目录的本机文件；dataFilesBad：没放回去的（导出里的那一份坏了、写不进） */
   dataFiles: number;
@@ -1149,7 +1153,8 @@ export type Project = {
 };
 export type ProjectKind = { id: string; name: string; line: string; questions: { key: string; ask: string; default: string }[] };
 /** snapshots：这台机器上 git 能用（不能用就没有快照、不能撤销） */
-export type ProjectSetup = { kinds: ProjectKind[]; home: string; homeSet: boolean; snapshots: boolean };
+/** home：新项目默认建在哪（`<Studio>/Projects`） */
+export type ProjectSetup = { kinds: ProjectKind[]; home: string; snapshots: boolean };
 export type ProjectCreated = { project: Project; how: "initialized" | "attached" | "relinked"; wrote: string[] };
 export type ProjectPatch = Partial<{ name: string; slug: string; kind: string; kbs: string[] }>;
 /** 提示词（2.0.0 第 8 期，prompts.rs） */
@@ -1377,7 +1382,6 @@ export const api = {
   /** 回答下面的「撤销」：position 是那条回答的位置；后来又改过的先交回来（changed），force 照样撤销 */
   projectUndo: (conversation: string, position: number, force: boolean) => invoke<UndoReply>("project_undo", { conversation, position, force }),
   /** null：回到默认位置 */
-  projectHomeSet: (path: string | null) => invoke<void>("project_home_set", { path }),
   /** 空文件夹写骨架（用模板的默认回答），有东西的只挂上；path 是 null：默认位置/短名 */
   projectCreate: (path: string | null, name: string, slug: string | null, kind: string | null) => invoke<ProjectCreated>("project_create", { path, name, slug, kind }),
   /** root：换主文件夹（照规矩查过） */
@@ -1458,6 +1462,9 @@ export const api = {
   /** 网页当前样子的截图（换配色的水面扭曲用）：前 12 字节是宽、高、像素排法（u32 小端），后面是像素；只在 macOS 的 App 里有 */
   appSnapshot: () => invoke<ArrayBuffer>("app_snapshot"),
   revealDataDir: () => invoke<void>("app_reveal_data_dir"),
+  /** 换 Studio 的位置（null：回到默认），交回新位置；原件不搬，换之前站主自己挪 */
+  studioHomeSet: (path: string | null) => invoke<string>("studio_home_set", { path }),
+  studioReveal: () => invoke<void>("studio_reveal"),
   overview: () => invoke<Overview>("library_overview"),
   itemsList: (query: ListQuery) => invoke<ListRow[]>("items_list", { query }),
   tagsList: () => invoke<TagCount[]>("tags_list"),

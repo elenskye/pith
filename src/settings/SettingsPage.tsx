@@ -20,6 +20,14 @@ export function SettingsPage({ section, onKeys, onRestored }: { section: Setting
   const backups = useQuery({ queryKey: ["backups"], queryFn: api.backupsList });
   const backupNow = useMutation({ mutationFn: api.backupsCreate, onSuccess: () => qc.invalidateQueries({ queryKey: ["backups"] }) });
   const reveal = useMutation({ mutationFn: api.revealDataDir });
+  const revealStudio = useMutation({ mutationFn: api.studioReveal });
+  const moveStudio = useMutation({
+    mutationFn: async () => {
+      const dir = await api.pickFolder("Studio", info.data?.studioDir);
+      if (dir) await api.studioHomeSet(dir);
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["appInfo"] }),
+  });
   const rebuild = useMutation({ mutationFn: api.searchRebuild });
   const [restoring, setRestoring] = useState<string | null>(null);
   const [restored, setRestored] = useState<{ b: BackupInfo; r: RestoreReport } | null>(null);
@@ -64,6 +72,20 @@ export function SettingsPage({ section, onKeys, onRestored }: { section: Setting
               </span>
             </div>
             <div className="st-row">
+              <span className="st-k">Studio</span>
+              <span className="st-v">
+                <span className="st-path selectable">{i?.studioDir}</span>
+              </span>
+              <span className="st-act">
+                <button className="pith-link" onClick={() => revealStudio.mutate()}>
+                  访达
+                </button>
+                <button className="pith-link" onClick={() => moveStudio.mutate()} disabled={moveStudio.isPending}>
+                  换
+                </button>
+              </span>
+            </div>
+            <div className="st-row">
               <span className="st-k">数据库</span>
               <span className="st-v num">{i ? (i.schemaVersion === null ? "没打开" : `${i.schemaVersion} / ${i.latestSchema}`) : ""}</span>
               <span />
@@ -87,6 +109,7 @@ export function SettingsPage({ section, onKeys, onRestored }: { section: Setting
             </div>
           </div>
           {reveal.error && <p className="st-err">{String(reveal.error)}</p>}
+          {(revealStudio.error ?? moveStudio.error) && <p className="st-err">{String(revealStudio.error ?? moveStudio.error)}</p>}
           {rebuild.error && <p className="st-err">{String(rebuild.error)}</p>}
         </>
       )}

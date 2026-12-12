@@ -314,9 +314,9 @@ pub fn switch_to_attachment(c: &Connection, material: i64, file: i64, attachment
 }
 
 /// 存一份附件（文件库）挂到条目下，交回附件号
-pub fn add_pdf(c: &Connection, attachments: &Path, item: i64, path: &Path, name: &str) -> Result<(i64, Vec<DocRef>), String> {
+pub fn add_pdf(c: &Connection, studio: &crate::studio::Studio, item: i64, path: &Path, name: &str) -> Result<(i64, Vec<DocRef>), String> {
     let title = Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or("PDF").to_string();
-    edit::attachment_add_as(c, attachments, Some(item), path, name, &title)
+    edit::attachment_add_as(c, studio, Some(item), path, name, &title)
 }
 
 /// 网页那份材料记着条目

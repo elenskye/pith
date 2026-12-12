@@ -34,7 +34,8 @@ pub fn intake_add(app: AppHandle, state: State<AppState>, paths: Option<Vec<Stri
     let mut uids = Vec::new();
     if let Some(p) = paths.filter(|p| !p.is_empty()) {
         // 往下走、读 BibTeX / RIS 在库锁外面
-        let jobs = intake::jobs_of_paths(&p, &home, &state.paths.root)?;
+        let studio = state.with_db(|c| Ok(crate::studio::resolve(c, &state.paths.root)))?;
+        let jobs = intake::jobs_of_paths(&p, &home, &state.paths.root, &studio)?;
         uids.extend(state.with_db(|c| intake::enqueue_all(c, jobs, &now))?);
     }
     if let Some(t) = text.filter(|t| !t.trim().is_empty()) {

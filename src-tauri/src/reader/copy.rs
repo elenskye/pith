@@ -16,7 +16,6 @@ use engine_pdf::edit::{Lock, Permissions, Pick, Plan, Save};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::Path;
 use zeroize::Zeroizing;
 
 /// 改出来的是哪种（新附件标题后面的字）
@@ -262,7 +261,7 @@ pub fn copy_annotations(c: &Connection, from: i64, to: i64, map: &[(u32, u32)], 
 }
 
 /// 新文件存成 from 那条文献下的新附件：附件的标签、（独立附件的）集合也带上；库里的标注照 map 复制过去
-pub fn save_as_attachment(c: &Connection, attachments_dir: &Path, from: i64, out: &[u8], made: Made, map: &[(u32, u32)], flattened: bool) -> Result<(Copied, Vec<DocRef>), String> {
+pub fn save_as_attachment(c: &Connection, studio: &crate::studio::Studio, from: i64, out: &[u8], made: Made, map: &[(u32, u32)], flattened: bool) -> Result<(Copied, Vec<DocRef>), String> {
     if let Some(why) = trash_reason(c, from)? {
         return Err(why.replace("只能阅读；恢复后才能加标注", "恢复后才能另存"));
     }
@@ -281,7 +280,7 @@ pub fn save_as_attachment(c: &Connection, attachments_dir: &Path, from: i64, out
     let result = (|| {
         std::fs::write(&tmp, out).map_err(|e| format!("存不了临时文件：{e}"))?;
         let tx = Tx::begin(c)?;
-        let (id, mut refs) = edit::attachment_add_as(&tx, attachments_dir, item, &tmp, &name, &title)?;
+        let (id, mut refs) = edit::attachment_add_as(&tx, studio, item, &tmp, &name, &title)?;
         tx.execute("INSERT INTO attachment_tags (attachment_id, tag_id, kind) SELECT ?1, tag_id, kind FROM attachment_tags WHERE attachment_id = ?2", params![id, from])
             .map_err(err)?;
         if item.is_none() {

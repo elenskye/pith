@@ -8,7 +8,7 @@
 //! 每项带来源（`lookup:<哪家>`、`pdf`、`rule`），真做时照它记 `field_sources`（`chat::changes::library::run_library`）。
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use rusqlite::Connection;
 
@@ -104,9 +104,9 @@ fn load(c: &Connection, id: i64) -> Result<Now, String> {
 }
 
 /// 第一份 PDF：文件在哪、后台读好的第一页的字（只读库，库锁里调）
-fn first_pdf(c: &Connection, attachments: &Path, id: i64) -> Option<(PathBuf, Option<String>)> {
+fn first_pdf(c: &Connection, studio: &crate::studio::Studio, id: i64) -> Option<(PathBuf, Option<String>)> {
     let aid = crate::kb::pdf::item_pdfs(c, id).ok().and_then(|v| v.first().copied())?;
-    let f = crate::concept::commands::attachment_file(c, attachments, aid).ok()?;
+    let f = crate::concept::commands::attachment_file(c, studio, aid).ok()?;
     let stored = crate::pdf::store::pages(c, &f.sha256, false).ok().flatten().and_then(|p| p.into_iter().find(|p| p.index == 1)).map(|p| p.text).filter(|t| !t.trim().is_empty());
     Some((f.path, stored))
 }
@@ -366,7 +366,7 @@ pub fn plan_checked(state: &AppState, items: &[i64], cancelled: &dyn Fn() -> boo
             if deleted.is_some() {
                 return Err(format!("条目 {id} 在回收站里，先请站主拿回来再补。"));
             }
-            Ok((load(c, id)?, first_pdf(c, &state.paths.attachments, id)))
+            Ok((load(c, id)?, first_pdf(c, &crate::studio::resolve(c, &state.paths.root), id)))
         })?;
         let has_pdf = pdf.is_some();
         let (page, pdf_title) = first_page(pdf);

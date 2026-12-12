@@ -485,9 +485,12 @@ fn unsupported_files_are_skipped_with_a_reason_and_zotero_is_refused() {
     assert!(r.error.is_some());
     // ~/Zotero 和它里面的、Pith 的数据目录不收（只比路径，不读）
     let z = e.home.join("Zotero").join("storage").join("a.pdf");
-    assert!(forbidden(&z, &e.home, &e.state.paths.root).is_some());
-    assert!(forbidden(&e.state.paths.root.join("x.pdf"), &e.home, &e.state.paths.root).is_some());
-    assert!(forbidden(&p, &e.home, &e.state.paths.root).is_none());
+    let st = e.state.paths.studio();
+    assert!(forbidden(&z, &e.home, &e.state.paths.root, &st).is_some());
+    assert!(forbidden(&e.state.paths.root.join("x.pdf"), &e.home, &e.state.paths.root, &st).is_some());
+    assert!(forbidden(&p, &e.home, &e.state.paths.root, &st).is_none());
+    assert!(forbidden(&st.library().join("1/a.pdf"), &e.home, &e.state.paths.root, &st).is_some());
+    assert!(forbidden(&st.root.join("Notes/a.pdf"), &e.home, &e.state.paths.root, &st).is_none());
     // 盯 ~/Zotero 也不让
     let zdir = e.home.join("Zotero");
     std::fs::create_dir_all(&zdir).unwrap();
@@ -621,26 +624,30 @@ fn a_failed_write_leaves_no_item_and_no_stored_file_behind() {
     let r = e.row(&uid[0]);
     assert_eq!((r.status.as_str(), r.item_id), (FAILED, None), "{r:?}");
     assert_eq!(all_items(&e), 0, "撤掉的条目不留");
-    // 复制进文件库以后才没成：那份也删掉
+    // 复制进 Library 以后才没成：放好的那份也删掉
     let p = e.pdf("hill.pdf", &["A Hill"]);
     let uid = e.add(&[&p]);
     e.steps_at(now_secs(), 1);
     let mut j = job_of_uid(&e, &uid[0]);
-    let stored = e.state.paths.attachments.join(crate::store::rel_path(j.sha256.as_deref().unwrap(), "pdf"));
+    let lib = e.state.paths.studio().library();
+    fn everything(d: &Path) -> usize {
+        std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| if e.path().is_dir() { everything(&e.path()) } else { 1 }).sum()).unwrap_or(0)
+    }
     let g = Guard::new(&e.state);
-    let put = before_write(&g, &j).unwrap();
-    assert!(stored.exists(), "锁外先复制进文件库");
-    let r: Result<(), String> = write_tx(&g, &mut j, put.as_ref(), |c, j| {
+    let mut pdf = before_write(&g, &j).unwrap();
+    assert_eq!(everything(&lib), 1, "锁外先复制进 Library 的临时文件");
+    let r: Result<(), String> = write_tx(&g, &mut j, &mut pdf, |c, j, pdf| {
         let item = edit::item_create(c, "journalArticle", None)?;
-        attach_pdf(c, j, item, put.as_ref())?;
-        assert!(stored.exists());
+        attach_pdf(c, j, item, pdf)?;
+        assert!(lib.join(item.to_string()).join("hill.pdf").is_file(), "写库时起名字放好");
         j.item_id = Some(item);
         j.found.wrote = true;
         Err("后面出错了".into())
     });
     assert!(r.is_err());
+    drop(pdf);
     assert_eq!((j.item_id, j.found.wrote), (None, false));
-    assert!(!stored.exists());
+    assert_eq!(everything(&lib), 0, "放好的、临时的都删掉，空文件夹也删掉");
     assert_eq!(all_items(&e), 0);
 }
 
@@ -657,8 +664,8 @@ fn the_catch_up_does_not_bring_back_a_deleted_item() {
     // 一条进了回收站，一条进回收站后清空
     e.state.with_db(|c| edit::trash(c, &[edit::Target::item(a)]).map(|_| ())).unwrap();
     e.state.with_db(|c| edit::trash(c, &[edit::Target::item(b)]).map(|_| ())).unwrap();
-    let (backups, attachments) = (e.state.paths.backups.clone(), e.state.paths.attachments.clone());
-    e.state.with_db(|c| edit::delete_forever(c, &backups, &attachments, &[edit::Target::item(b)]).map(|_| ())).unwrap();
+    let (backups, studio, bin) = (e.state.paths.backups.clone(), e.state.paths.studio(), e.state.paths.trash());
+    e.state.with_db(|c| edit::delete_forever(c, &backups, &studio, &bin, &[edit::Target::item(b)]).map(|_| ())).unwrap();
     // 网回来了：不再查（假的网没录这两个地址，查了会报），也不再建
     e.fake.offline.store(false, Ordering::SeqCst);
     let calls = e.fake.calls().len();
@@ -736,11 +743,11 @@ fn links_inside_a_dropped_folder_are_not_followed() {
     std::os::unix::fs::symlink(z.join("z.pdf"), drop.join("link.pdf")).unwrap();
     std::os::unix::fs::symlink(e.home.join("Zotero"), drop.join("zotero")).unwrap();
     let data = e.state.paths.root.clone();
-    let jobs = jobs_of_paths(&[drop.display().to_string()], &e.home, &data).unwrap();
+    let jobs = jobs_of_paths(&[drop.display().to_string()], &e.home, &data, &e.state.paths.studio()).unwrap();
     assert_eq!(jobs.iter().map(|j| j.label.as_str()).collect::<Vec<_>>(), ["real.pdf"]);
     // 选的本身是链到 ~/Zotero 的：照解开的路径拒
     std::os::unix::fs::symlink(e.home.join("Zotero"), e.home.join("zlink")).unwrap();
-    assert!(jobs_of_paths(&[e.home.join("zlink").display().to_string()], &e.home, &data).is_err());
+    assert!(jobs_of_paths(&[e.home.join("zlink").display().to_string()], &e.home, &data, &e.state.paths.studio()).is_err());
 }
 
 #[test]
@@ -867,14 +874,25 @@ fn zotero_and_pith_data_folders_are_never_walked_into() {
     }
     std::fs::write(drop.join("mine.pdf"), b"%PDF").unwrap();
     let data = e.state.paths.root.clone();
-    let labels = |p: &Path| jobs_of_paths(&[p.display().to_string()], &e.home, &data).unwrap().into_iter().map(|j| j.label).collect::<Vec<_>>();
+    let st = e.state.paths.studio();
+    let labels = |p: &Path| jobs_of_paths(&[p.display().to_string()], &e.home, &data, &st).unwrap().into_iter().map(|j| j.label).collect::<Vec<_>>();
     assert_eq!(labels(&drop), ["mine.pdf"]);
     // 往上一层（整个主目录）也一样
     assert_eq!(labels(&e.home), ["mine.pdf"]);
     // 直接选里面的、选链接、选 ~/Pith：拒
     for p in [z.join("storage"), drop.join("zlink"), old.join("attachments"), e.home.join("Pith"), e.home.join("Pith Dev").join("exports").join("x.pdf")] {
-        assert!(jobs_of_paths(&[p.display().to_string()], &e.home, &data).is_err(), "{}", p.display());
+        assert!(jobs_of_paths(&[p.display().to_string()], &e.home, &data, &st).is_err(), "{}", p.display());
     }
+    // Studio 里：放原件、模型、命令行工具的不收，别的能收（开发版的 Studio 在数据目录里面）
+    for d in ["Library/12", "Sources/Web", "LLM", "CLI", "Notes"] {
+        std::fs::create_dir_all(st.root.join(d)).unwrap();
+        std::fs::write(st.root.join(d).join(format!("{}.pdf", d.replace('/', "-"))), b"%PDF").unwrap();
+    }
+    for d in ["Library", "Library/12", "Sources", "LLM", "CLI"] {
+        assert!(jobs_of_paths(&[st.root.join(d).display().to_string()], &e.home, &data, &st).is_err(), "{d}");
+    }
+    assert_eq!(labels(&st.root.join("Notes")), ["Notes.pdf"]);
+    assert_eq!(labels(&st.root), ["Notes.pdf"], "整个 Studio：只收能收的那几处");
 }
 
 #[test]

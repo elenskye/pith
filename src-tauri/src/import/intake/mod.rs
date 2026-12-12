@@ -402,13 +402,17 @@ fn ext_of(name: &str) -> String {
 }
 
 /// 不让收的地方（CLAUDE.md 规则 4）：`~/Zotero` 和它里面的、`~/Pith`（正式数据目录，不管现在用哪个）、`~/Pith Dev`、
-/// 现在的数据目录；挪到别处的也认：往上哪一层里有 `zotero.sqlite`（Zotero 数据目录）、有 `library.db` 加 `attachments/`（Pith 数据目录）。
+/// 现在的数据目录；挪到别处的也认：往上哪一层里有 `zotero.sqlite`（Zotero 数据目录）、有 `library.db` 加 `backups/` 或 `attachments/`（Pith 数据目录）。
+/// Studio 里面的照 Studio 的规矩：`Library/`、`Sources/`、`LLM/`、`CLI/` 不收，别的能收（开发版的 Studio 在数据目录里面）。
 /// 符号链接解开以后再判
-pub fn forbidden(path: &Path, home: &Path, data: &Path) -> Option<String> {
+pub fn forbidden(path: &Path, home: &Path, data: &Path, studio: &crate::studio::Studio) -> Option<String> {
     use crate::project::roots;
     let real = roots::real(path);
     const ZOTERO: &str = "Zotero 的文献库不收。";
     const PITH: &str = "Pith 自己的数据文件夹不收。";
+    if real.starts_with(roots::real(&studio.root)) {
+        return studio.sealed().iter().any(|s| real.starts_with(roots::real(s))).then(|| "Studio 里放原件、模型、命令行工具的文件夹不收。".into());
+    }
     for (what, base) in roots::off_limits(home) {
         if real.starts_with(&base) {
             return Some(if what == roots::ZOTERO { ZOTERO } else { PITH }.into());
@@ -436,7 +440,7 @@ enum DataDir {
 fn data_dir_kind(dir: &Path) -> Option<DataDir> {
     if dir.join("zotero.sqlite").is_file() {
         Some(DataDir::Zotero)
-    } else if dir.join("library.db").is_file() && dir.join("attachments").is_dir() {
+    } else if dir.join("library.db").is_file() && (dir.join("backups").is_dir() || dir.join("attachments").is_dir()) {
         Some(DataDir::Pith)
     } else {
         None
@@ -509,8 +513,8 @@ fn file_jobs(path: &Path) -> Vec<NewJob> {
 }
 
 /// 文件夹里（往下走）的 PDF、BibTeX、RIS：跳过隐藏的、符号链接（链出去可能到 ~/Zotero）、不让收的（每进一层都查），最多 2000 个、8 层
-fn walk(dir: &Path, home: &Path, data: &Path, out: &mut Vec<PathBuf>, depth: usize) {
-    if depth > 8 || out.len() >= 2000 || forbidden(dir, home, data).is_some() {
+fn walk(dir: &Path, home: &Path, data: &Path, studio: &crate::studio::Studio, out: &mut Vec<PathBuf>, depth: usize) {
+    if depth > 8 || out.len() >= 2000 || forbidden(dir, home, data, studio).is_some() {
         return;
     }
     let Ok(rd) = std::fs::read_dir(dir) else { return };
@@ -523,7 +527,7 @@ fn walk(dir: &Path, home: &Path, data: &Path, out: &mut Vec<PathBuf>, depth: usi
             continue;
         }
         if ft.is_dir() {
-            walk(&p, home, data, out, depth + 1);
+            walk(&p, home, data, studio, out, depth + 1);
         } else if ft.is_file() && EXTENSIONS.contains(&ext_of(&name).as_str()) {
             out.push(p);
         }
@@ -535,15 +539,15 @@ fn walk(dir: &Path, home: &Path, data: &Path, out: &mut Vec<PathBuf>, depth: usi
 
 /// 文件对话框选的文件、文件夹 → 要进队列的几行。往下走、读 BibTeX / RIS 都在这里（不拿库锁）；
 /// 选的本身是链接的照解开以后的路径查 `forbidden`
-pub fn jobs_of_paths(paths: &[String], home: &Path, data: &Path) -> Result<Vec<NewJob>, String> {
+pub fn jobs_of_paths(paths: &[String], home: &Path, data: &Path, studio: &crate::studio::Studio) -> Result<Vec<NewJob>, String> {
     let mut files = Vec::new();
     for p in paths {
         let path = PathBuf::from(p);
-        if let Some(why) = forbidden(&path, home, data) {
+        if let Some(why) = forbidden(&path, home, data, studio) {
             return Err(why);
         }
         if path.is_dir() {
-            walk(&path, home, data, &mut files, 0);
+            walk(&path, home, data, studio, &mut files, 0);
         } else if path.is_file() {
             files.push(path);
         } else {
@@ -567,7 +571,7 @@ pub fn enqueue_all(c: &Connection, jobs: Vec<NewJob>, now: &str) -> Result<Vec<S
 /// 文件对话框选的文件、文件夹 → 几行（交回它们的 uid）。App 里分两段：先 `jobs_of_paths`（锁外），再 `enqueue_all`
 #[cfg(test)]
 pub fn add_paths(c: &Connection, paths: &[String], home: &Path, data: &Path, now: &str) -> Result<Vec<String>, String> {
-    enqueue_all(c, jobs_of_paths(paths, home, data)?, now)
+    enqueue_all(c, jobs_of_paths(paths, home, data, &crate::studio::resolve(c, data))?, now)
 }
 
 /// 贴的字：BibTeX / RIS 原文一条一行；不然一个个认 DOI、arXiv、ISBN、网址
@@ -916,10 +920,10 @@ fn dedup(g: &Guard, j: &mut Job, stamp: &str) -> Result<bool, String> {
 
 /// 同一个标识的条目已在：PDF 挂上（已有同一份的不挂）、空的字段补上，这一行做完
 fn attach_to(g: &Guard, j: &mut Job, item: i64, stamp: &str) -> Result<bool, String> {
-    let put = before_write(g, j)?;
-    let refs = write_tx(g, j, put.as_ref(), |c, j| {
+    let mut put = before_write(g, j)?;
+    let refs = write_tx(g, j, &mut put, |c, j, put| {
         let mut refs = merge_into(c, item, j, true, None)?;
-        refs.extend(attach_pdf(c, j, item, put.as_ref())?);
+        refs.extend(attach_pdf(c, j, item, put)?);
         j.item_id = Some(item);
         j.found.wrote = true;
         save(c, j, &Next::go(DONE, "done"), stamp)?;
@@ -929,13 +933,23 @@ fn attach_to(g: &Guard, j: &mut Job, item: i64, stamp: &str) -> Result<bool, Str
     Ok(true)
 }
 
-/// 写库前、库锁外面做的：备份（一次打开一次），PDF 先复制进文件库（最大 200 MB，不占着库锁复制）
-fn before_write(g: &Guard, j: &Job) -> Result<Option<crate::store::Put>, String> {
+/// 要挂的 PDF：库锁外面先复制进 Studio 的 `Library/`（临时文件，`originals::stage`），写库时起名字放好；
+/// 放好的记着，事务没成时撤掉
+pub(crate) struct Pdf {
+    studio: crate::studio::Studio,
+    staged: Option<crate::originals::Staged>,
+    placed: Option<crate::originals::Placed>,
+}
+
+/// 写库前、库锁外面做的：备份（一次打开一次），PDF 先复制进 `Library/`（最大 200 MB，不占着库锁复制）
+fn before_write(g: &Guard, j: &Job) -> Result<Pdf, String> {
     ensure_backup(g)?;
-    match (j.kind.as_str(), &j.sha256) {
-        ("pdf", Some(sha)) => crate::store::put(&g.state.paths.attachments, &j.path(), sha, &pdf_ext(j)).map(Some),
-        _ => Ok(None),
-    }
+    let studio = g.with(|c| Ok(crate::studio::resolve(c, &g.state.paths.root)))?;
+    let staged = match (j.kind.as_str(), &j.sha256) {
+        ("pdf", Some(sha)) => Some(crate::originals::stage(&studio, &j.path(), sha)?),
+        _ => None,
+    };
+    Ok(Pdf { studio, staged, placed: None })
 }
 
 fn pdf_ext(j: &Job) -> String {
@@ -943,25 +957,23 @@ fn pdf_ext(j: &Job) -> String {
 }
 
 /// 写库的一步（一个事务）。没成：事务撤了，这一行的条目号、`wrote` 退回原样（不留指向撤掉的条目的号），
-/// 这一步新复制进文件库的 PDF 没有谁用（`files` 里没有它）就删掉
-fn write_tx<T>(g: &Guard, j: &mut Job, put: Option<&crate::store::Put>, f: impl FnOnce(&Connection, &mut Job) -> Result<T, String>) -> Result<T, String> {
+/// 这一步放进 `Library/` 的 PDF 撤掉（没放的临时文件丢掉时自己删）
+fn write_tx<T>(g: &Guard, j: &mut Job, pdf: &mut Pdf, f: impl FnOnce(&Connection, &mut Job, &mut Pdf) -> Result<T, String>) -> Result<T, String> {
     let before = (j.item_id, j.found.wrote);
     let r = g.with(|c| {
         let r = (|| {
             let tx = Tx::begin(c)?;
-            let out = f(&tx, j)?;
+            let out = f(&tx, j, pdf)?;
             tx.commit()?;
             Ok(out)
         })();
         if r.is_err()
-            && let Some(p) = put.filter(|p| p.created)
-            && !c.query_row("SELECT EXISTS (SELECT 1 FROM files WHERE sha256 = ?1)", [&p.sha256], |r| r.get::<_, bool>(0)).unwrap_or(true)
+            && let Some(p) = pdf.placed.take()
         {
-            crate::store::remove_created(&g.state.paths.attachments, std::slice::from_ref(&p.path));
+            p.undo(&pdf.studio);
         }
         r
     });
-    // 库被换掉了（`g.with` 没进去）：新复制的那份没删成，留在文件库里（3.0.0 起启动时不再清，附件的规矩重想时一起处理）
     if r.is_err() {
         (j.item_id, j.found.wrote) = before;
     }
@@ -979,6 +991,8 @@ fn after_write(g: &Guard, j: &Job, refs: &[DocRef]) {
         if let Err(e) = crate::search::update(c, refs) {
             eprintln!("更新搜索索引失败：{e}");
         }
+        // 并进已有条目时题名、作者可能补上了：原件跟着改名
+        crate::originals::sync(c, &crate::studio::resolve(c, &g.state.paths.root), &crate::originals::items_of(c, refs));
         Ok(())
     });
     drop_staged(j);
@@ -1280,16 +1294,16 @@ fn write(g: &Guard, j: &mut Job, now: i64) -> Result<bool, String> {
     // 一个题名都没有：用文件名（或标识）。只写进条目（来源 `file`，查到的、模型读的换得掉），不记进 `found`：
     // 回头补时不拿文件名当题名去 Crossref 搜，也还算缺题名（还能读第一页）
     let fallback = best_title(&j.found).is_none().then(|| j.stem());
-    let put = before_write(g, j)?;
+    let mut put = before_write(g, j)?;
     let offline = j.found.offline;
-    let refs = write_tx(g, j, put.as_ref(), |c, j| {
+    let refs = write_tx(g, j, &mut put, |c, j, put| {
         let (item, fresh) = match j.item_id {
             Some(i) if c.query_row("SELECT 1 FROM items WHERE id = ?1", [i], |_| Ok(())).optional().map_err(err)?.is_some() => (i, false),
             _ => (create(c, j, &stamp)?, true),
         };
         let mut refs = merge_into(c, item, j, false, fallback.as_deref())?;
         if fresh {
-            refs.extend(attach_pdf(c, j, item, put.as_ref())?);
+            refs.extend(attach_pdf(c, j, item, put)?);
             add_tags(c, item, &j.found.tags)?;
         }
         refs.push(DocRef::item(item));
@@ -1342,16 +1356,20 @@ fn alive(c: &Connection, item: i64) -> Result<bool, String> {
     Ok(c.query_row("SELECT 1 FROM items WHERE id = ?1 AND deleted_at IS NULL", [item], |_| Ok(())).optional().map_err(err)?.is_some())
 }
 
-/// 已经复制进文件库的 PDF（`before_write`）挂在条目下（这条已经有同一份的不挂）
-fn attach_pdf(c: &Connection, j: &Job, item: i64, put: Option<&crate::store::Put>) -> Result<Vec<DocRef>, String> {
-    let Some(put) = put.filter(|_| j.kind == "pdf") else { return Ok(Vec::new()) };
-    let has: bool =
-        c.query_row("SELECT EXISTS (SELECT 1 FROM attachments WHERE item_id = ?1 AND sha256 = ?2 AND deleted_at IS NULL)", params![item, put.sha256], |r| r.get(0)).map_err(err)?;
+/// 已经复制进 `Library/` 的 PDF（`before_write`）挂在条目下、起名字放好（这条已经有同一份的不挂）
+fn attach_pdf(c: &Connection, j: &Job, item: i64, pdf: &mut Pdf) -> Result<Vec<DocRef>, String> {
+    if j.kind != "pdf" {
+        return Ok(Vec::new());
+    }
+    let Some(sha) = pdf.staged.as_ref().map(|s| s.sha256.clone()) else { return Ok(Vec::new()) };
+    let has: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM attachments WHERE item_id = ?1 AND sha256 = ?2 AND deleted_at IS NULL)", params![item, sha], |r| r.get(0)).map_err(err)?;
     if has {
         return Ok(Vec::new());
     }
-    let ext: Option<String> = c.query_row("SELECT ext FROM files WHERE sha256 = ?1", [&put.sha256], |r| r.get(0)).optional().map_err(err)?;
-    let (_, refs) = edit::attachment_add_stored(c, Some(item), put, &ext.unwrap_or_else(|| pdf_ext(j)), &j.label, &j.stem())?;
+    let Some(staged) = pdf.staged.take() else { return Ok(Vec::new()) };
+    let ext: Option<String> = c.query_row("SELECT ext FROM files WHERE sha256 = ?1", [&sha], |r| r.get(0)).optional().map_err(err)?;
+    let (_, refs, placed) = edit::attachment_add_stored(c, &pdf.studio, Some(item), staged, &ext.unwrap_or_else(|| pdf_ext(j)), &j.label, &j.stem())?;
+    pdf.placed = Some(placed);
     Ok(refs)
 }
 

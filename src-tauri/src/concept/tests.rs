@@ -11,7 +11,7 @@ use crate::edit::{self, ItemPatch};
 use crate::paths::DataPaths;
 use crate::{AppState, db};
 
-fn item_with_file(c: &Connection, attachments: &std::path::Path, dir: &std::path::Path, title: &str, name: &str, bytes: &[u8]) -> (i64, i64) {
+fn item_with_file(c: &Connection, attachments: &crate::studio::Studio, dir: &std::path::Path, title: &str, name: &str, bytes: &[u8]) -> (i64, i64) {
     let id = edit::item_create(c, "book", None).unwrap();
     let mut fields = std::collections::BTreeMap::new();
     fields.insert("title".to_string(), title.to_string());
@@ -28,7 +28,7 @@ pub(crate) fn library_with_books(name: &str) -> (crate::db::tests::TempDir, AppS
     let state = AppState::init(DataPaths::new(dir.join("data")));
     let (en, zh, en_item) = state
         .with_db(|c| {
-            let attachments = state.paths.attachments.clone();
+            let attachments = state.paths.studio();
             let (en_item, en_att) = item_with_file(c, &attachments, &dir, "The Wealth of Nations (fixture)", "wealth.epub", &fixture::english_epub(Flavor::Epub3));
             let (zh_item, zh_att) = item_with_file(c, &attachments, &dir, "国富论（合成）", "guofu.epub", &fixture::chinese_epub());
             let f = commands::attachment_file(c, &attachments, en_att)?;

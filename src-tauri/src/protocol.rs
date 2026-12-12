@@ -52,9 +52,9 @@ pub fn decoded(path: &str) -> String {
 }
 
 /// 一个地址是什么：网页的图、知识库的图、知识库的本机文件，都不是就当附件 id
-pub fn locate_any(c: &Connection, root: &Path, attachments: &Path, uri_path: &str) -> Result<Located, Reply> {
+pub fn locate_any(c: &Connection, root: &Path, studio: &crate::studio::Studio, uri_path: &str) -> Result<Located, Reply> {
     let p = decoded(uri_path);
-    locate_web_image(c, root, &p).or_else(|| locate_kb_image(c, root, &p)).or_else(|| locate_kb_file(c, root, &p)).unwrap_or_else(|| locate(c, attachments, &p))
+    locate_web_image(c, root, &p).or_else(|| locate_kb_image(c, root, &p)).or_else(|| locate_kb_file(c, root, &p)).unwrap_or_else(|| locate(c, studio, &p))
 }
 
 fn mime_of(ext: &str) -> Option<&'static str> {
@@ -111,8 +111,8 @@ pub fn locate_kb_file(c: &Connection, data_dir: &Path, uri_path: &str) -> Option
     })
 }
 
-/// URI 路径 `/123`（Windows 上是 `http://rl-file.localhost/123`，路径相同）→ 附件 id → 文件。
-pub fn locate(c: &Connection, attachments_dir: &Path, uri_path: &str) -> Result<Located, Reply> {
+/// URI 路径 `/123`（Windows 上是 `http://rl-file.localhost/123`，路径相同）→ 附件 id → Studio 的 `Library/` 里的文件（挪了的认回来）。
+pub fn locate(c: &Connection, studio: &crate::studio::Studio, uri_path: &str) -> Result<Located, Reply> {
     let id: i64 = uri_path
         .trim_start_matches('/')
         .split(['/', '?', '#'])
@@ -120,22 +120,20 @@ pub fn locate(c: &Connection, attachments_dir: &Path, uri_path: &str) -> Result<
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| Reply::error(400, "地址不对：应为 rl-file://localhost/<附件 id>"))?;
     let row: Option<(Option<String>, Option<String>)> = c
-        .query_row("SELECT a.sha256, f.ext FROM attachments a LEFT JOIN files f ON f.sha256 = a.sha256 WHERE a.id = ?1", [id], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+        .query_row("SELECT a.path, f.ext FROM attachments a LEFT JOIN files f ON f.sha256 = a.sha256 WHERE a.id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()
         .map_err(|e| Reply::error(500, &err(e)))?;
-    let (sha, ext) = match row {
+    let ext = match row {
         None => return Err(Reply::error(404, "找不到这个附件")),
-        Some((Some(sha), Some(ext))) => (sha, ext),
+        Some((Some(_), Some(ext))) => ext,
         Some(_) => return Err(Reply::error(404, "这个附件没有文件")),
     };
     let mime = mime_of(&ext).ok_or_else(|| Reply::error(415, "这种文件不能在 App 里显示，请用系统程序打开"))?;
-    let path = attachments_dir.join(crate::store::rel_path(&sha, &ext));
-    if !path.is_file() {
-        return Err(Reply::error(404, "文件库里找不到这个文件（可能被手动删除了）"));
+    match crate::originals::file(c, studio, id) {
+        Ok(Some(path)) => Ok(Located { path, mime }),
+        Ok(None) => Err(Reply::error(404, crate::originals::MISSING)),
+        Err(e) => Err(Reply::error(500, &e)),
     }
-    Ok(Located { path, mime })
 }
 
 /// `bytes=a-b` / `bytes=a-` / `bytes=-n` → [start, end]（含两端）。多段、格式不对返回 None（按整个文件回）；越界返回 Err。
@@ -211,27 +209,28 @@ mod tests {
     use super::*;
     use crate::db::tests::{TempDir, memory_db, temp_dir};
 
-    fn setup(name: &str) -> (Connection, TempDir) {
+    fn setup(name: &str) -> (Connection, TempDir, crate::studio::Studio) {
         let c = memory_db();
         let dir = temp_dir(name);
+        let studio = crate::studio::Studio::new(dir.join("Studio"));
         let pdf = b"%PDF-1.4 0123456789";
-        let sha = "ab".repeat(32);
-        let p = dir.join(crate::store::rel_path(&sha, "pdf"));
+        let sha = zotero_import::util::sha256_hex(pdf);
+        let p = studio.library().join("a1/文.pdf");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, pdf).unwrap();
         let html_sha = "cd".repeat(32);
         c.execute_batch(&format!(
             "INSERT INTO files (sha256, size, ext, created_at) VALUES ('{sha}', 19, 'pdf', 't'), ('{html_sha}', 5, 'html', 't'), ('{}', 3, 'png', 't');
-             INSERT INTO attachments (id, uid, kind, sha256, status, created_at, updated_at) VALUES
-               (1, 'A1', 'stored', '{sha}', 'ok', 't', 't'),
-               (2, 'A2', 'stored', '{html_sha}', 'ok', 't', 't'),
-               (3, 'A3', 'stored', NULL, 'missing', 't', 't'),
-               (4, 'A4', 'stored', '{}', 'ok', 't', 't');",
+             INSERT INTO attachments (id, uid, kind, sha256, status, path, created_at, updated_at) VALUES
+               (1, 'A1', 'stored', '{sha}', 'ok', 'Library/a1/文.pdf', 't', 't'),
+               (2, 'A2', 'stored', '{html_sha}', 'ok', 'Library/a2/x.html', 't', 't'),
+               (3, 'A3', 'stored', NULL, 'missing', NULL, 't', 't'),
+               (4, 'A4', 'stored', '{}', 'ok', 'Library/a4/x.png', 't', 't');",
             "ef".repeat(32),
             "ef".repeat(32)
         ))
         .unwrap();
-        (c, dir)
+        (c, dir, studio)
     }
 
     fn header<'a>(r: &'a Reply, k: &str) -> Option<&'a str> {
@@ -240,10 +239,10 @@ mod tests {
 
     #[test]
     fn serves_pdf_by_attachment_id() {
-        let (c, dir) = setup("protocol-serve");
-        let found = locate(&c, &dir, "/1").unwrap();
+        let (c, _dir, st) = setup("protocol-serve");
+        let found = locate(&c, &st, "/1").unwrap();
         assert_eq!(found.mime, "application/pdf");
-        assert!(found.path.starts_with(&*dir));
+        assert!(found.path.starts_with(st.library()));
         let r = read(&found, None, false);
         assert_eq!((r.status, r.body.as_slice()), (200, b"%PDF-1.4 0123456789".as_slice()));
         assert_eq!(header(&r, "Content-Length"), Some("19"));
@@ -251,13 +250,13 @@ mod tests {
         let h = read(&found, None, true);
         assert!(h.body.is_empty() && h.status == 200 && header(&h, "Content-Length") == Some("19"));
         // 查询串、尾斜杠不影响
-        assert_eq!(locate(&c, &dir, "/1?x=1").unwrap(), found);
+        assert_eq!(locate(&c, &st, "/1?x=1").unwrap(), found);
     }
 
     #[test]
     fn ranges() {
-        let (c, dir) = setup("protocol-range");
-        let found = locate(&c, &dir, "/1").unwrap();
+        let (c, _dir, st) = setup("protocol-range");
+        let found = locate(&c, &st, "/1").unwrap();
         let r = read(&found, Some("bytes=0-3"), false);
         assert_eq!((r.status, r.body.as_slice()), (206, b"%PDF".as_slice()));
         assert_eq!(header(&r, "Content-Range"), Some("bytes 0-3/19"));
@@ -276,11 +275,12 @@ mod tests {
 
     #[test]
     fn refuses_what_it_should_not_serve() {
-        let (c, dir) = setup("protocol-refuse");
-        let status = |p: &str| locate(&c, &dir, p).unwrap_err().status;
+        let (c, _dir, st) = setup("protocol-refuse");
+        let status = |p: &str| locate(&c, &st, p).unwrap_err().status;
         assert_eq!(status("/2"), 415, "HTML 快照不在 App 里显示");
         assert_eq!(status("/3"), 404, "文件缺失");
         assert_eq!(status("/4"), 404, "库里有记录但文件被删了");
+        assert_eq!(c.query_row("SELECT status FROM attachments WHERE id = 4", [], |r| r.get::<_, String>(0)).unwrap(), "missing", "找不到的记成缺失");
         assert_eq!(status("/999"), 404);
         assert_eq!(status("/abc"), 400);
         assert_eq!(status("/../../etc/passwd"), 400, "路径只认附件 id");
@@ -294,11 +294,11 @@ mod tests {
         assert_eq!(decoded("/web-image%2f3?x=%E5%9B%BE"), "/web-image/3?x=图");
         assert_eq!(decoded("/1"), "/1");
         assert_eq!(decoded("/50%"), "/50%", "不完整的不动");
-        let (c, dir) = setup("protocol-decode");
-        assert_eq!(locate_any(&c, &dir, &dir, "/1").unwrap().mime, "application/pdf");
+        let (c, dir, st) = setup("protocol-decode");
+        assert_eq!(locate_any(&c, &dir, &st, "/1").unwrap().mime, "application/pdf");
         // 编过码的知识库图走到知识库那一支（这张库里没有知识库的表：不是把它当附件 id 报 400）
-        assert_ne!(locate_any(&c, &dir, &dir, "/kb-image%2F11").unwrap_err().status, 400);
-        assert_ne!(locate_any(&c, &dir, &dir, "/kb-file%2F2").unwrap_err().status, 400);
+        assert_ne!(locate_any(&c, &dir, &st, "/kb-image%2F11").unwrap_err().status, 400);
+        assert_ne!(locate_any(&c, &dir, &st, "/kb-file%2F2").unwrap_err().status, 400);
     }
 
     #[test]

@@ -3,8 +3,7 @@
 //! `manual`（手动，永不自动删）、`before-vN`（升级前）、`before-import`（导入前）、`before-intake`（入库前，一次打开一份）、`before-restore`（恢复前）、
 //! `before-delete`（永久删除前）、`before-metadata`（联网补全前）；
 //! 各类安全副本各保留最近 3 份；3.0.0 清库前的那份（`before-v33`，[`reset_label`]）永不自动删，是反悔的唯一依据。
-//! 备份只有数据库，附件文件在文件库里共用：还有备份用到的文件不删（`sweep_files`），恢复任何一份备份附件都在。
-//! 3.0.0 起启动时不再清附件文件（数据目录里的旧文件不碰），只剩永久删除那一处会清。
+//! 备份只有数据库（3.0.0 起原件在 Studio，靠 Time Machine）：恢复旧备份以后文件已不在的附件显示缺失。
 
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
@@ -137,24 +136,6 @@ pub fn copy_into(src: &Connection, dst: &mut Connection) -> Result<(), String> {
         rusqlite::backup::StepResult::Done => Ok(()),
         _ => Err("恢复失败：数据库正忙，请稍后再试".into()),
     }
-}
-
-/// 还要留着的附件文件：现在的库与每一份备份的 `files` 表。有备份读不了就报错（宁可不删）。
-pub fn files_in_use(conn: &Connection, dir: &Path) -> Result<HashSet<String>, String> {
-    let read = |c: &Connection| -> rusqlite::Result<Vec<String>> { c.prepare("SELECT sha256 FROM files")?.query_map([], |r| r.get(0))?.collect() };
-    let mut keep: HashSet<String> = read(conn).map_err(|e| e.to_string())?.into_iter().collect();
-    for (_, path) in scan(dir)? {
-        let c = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
-            .map_err(|e| format!("读不了备份 {}：{e}", path.display()))?;
-        keep.extend(read(&c).map_err(|e| format!("读不了备份 {}：{e}", path.display()))?);
-    }
-    Ok(keep)
-}
-
-/// 清理文件库里谁都不用的文件（现在的库和所有备份都没有记录）。返回删掉的个数。
-pub fn sweep_files(conn: &Connection, dir: &Path, attachments: &Path) -> Result<usize, String> {
-    let keep = files_in_use(conn, dir)?;
-    Ok(crate::store::sweep(attachments, &keep))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

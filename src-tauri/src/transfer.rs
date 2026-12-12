@@ -1,7 +1,10 @@
 //! 整库导出与恢复。
 //!
-//! 导出 = 一个文件夹：`library.json`（全部表、逐行，格式版本 2；3.0.0 清库以前的版本 1 不再收）+ `attachments/`（文件库里的文件，布局相同）+ `skills/<类别>/`（站主的技能，2.0.0）
-//! + `data/`（知识库的本机文件和图、网页快照、调查的来源、对话里的图，2.0.0 第 9 期，`stores`）+ `README.txt`。
+//! 导出 = 一个文件夹：`library.json`（全部表、逐行，格式版本 2；3.0.0 清库以前的版本 1 不再收），
+//! `files/`（库里记着的 Studio 里的原件，照相对 Studio 的路径放，APFS 上是克隆）和 `files.json`（相对路径、SHA-256、大小），
+//! `skills/<类别>/`（站主的技能，2.0.0），`data/`（数据目录里按内容存的知识库文件、网页快照，`stores`），`README.txt`。
+//!
+//! 恢复时 `files/` 里的放回 Studio：那里没有的放回去，有且内容相同的跳过，有但内容不同的不覆盖、记进结果。
 //!
 //! `library.json` 是通用的表转储：所有表、所有列，以后 migration 新加的列自动包括；每张表记下行数与摘要（SHA-256）。
 //! 导出写完马上自检：按导出重建一个临时库，逐表核对，全部文件重算哈希，都对才算导出成功。
@@ -13,7 +16,7 @@ use crate::backup;
 use crate::common::{err, new_uid};
 use crate::db;
 use crate::import::Check;
-use crate::store;
+use crate::studio::Studio;
 use rusqlite::Connection;
 use rusqlite::types::{Value, ValueRef};
 use serde::{Deserialize, Serialize};
@@ -27,7 +30,10 @@ pub const FORMAT: &str = "research-lab-library";
 /// 2：3.0.0 清库以后的导出。版本 1 是清库以前的，表里全是不再要的旧数据，恢复时拒绝（`read_envelope`）
 pub const FORMAT_VERSION: i64 = 2;
 pub const JSON_NAME: &str = "library.json";
-pub const FILES_DIR: &str = "attachments";
+/// 导出里放 Studio 原件的文件夹（里面照相对 Studio 的路径）
+pub const FILES_DIR: &str = "files";
+/// 原件的清单
+pub const FILES_JSON: &str = "files.json";
 
 /// 界面上的中文名，也是核对表的顺序；不认识的表（以后的 migration）排在后面，用表名
 const LABELS: &[(&str, &str)] = &[
@@ -319,10 +325,52 @@ fn library_counts(c: &Connection) -> Result<Counts, String> {
     Ok(counts(n, bytes as u64))
 }
 
-/// 文件库里的文件：sha256、扩展名、大小（`files` 表）
-fn file_rows(c: &Connection) -> Result<Vec<(String, String, u64)>, String> {
-    let mut st = c.prepare("SELECT sha256, ext, size FROM files ORDER BY rowid").map_err(err)?;
-    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64))).map_err(err)?.collect::<Result<_, _>>().map_err(err)
+/// Studio 里的一份原件：相对 Studio 的路径、SHA-256、大小
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StudioFile {
+    pub path: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// 库里记着的 Studio 原件：附件的文件（`attachments.path`），和 Zotero 网页快照旁边的资源文件（相对主文件所在的文件夹）
+fn recorded_files(rows: impl Iterator<Item = (Option<String>, Option<String>, Option<String>)>, size_of: impl Fn(&str) -> Option<u64>) -> Vec<StudioFile> {
+    let mut out: Vec<StudioFile> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |path: String, sha: String| {
+        if let Some(size) = size_of(&sha)
+            && seen.insert(path.clone())
+        {
+            out.push(StudioFile { path, sha256: sha, size });
+        }
+    };
+    for (path, sha, meta) in rows {
+        let (Some(path), Some(sha)) = (path, sha) else { continue };
+        let dir = path.rsplit_once('/').map(|(d, _)| d.to_string());
+        push(path, sha);
+        let extras = meta.and_then(|m| serde_json::from_str::<J>(&m).ok()).and_then(|m| m.get("extraFiles").and_then(J::as_array).cloned()).unwrap_or_default();
+        for e in extras {
+            if let (Some(dir), Some(rel), Some(sha)) = (&dir, e.get(0).and_then(J::as_str), e.get(1).and_then(J::as_str)) {
+                push(format!("{dir}/{rel}"), sha.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn studio_files(c: &Connection) -> Result<Vec<StudioFile>, String> {
+    // 0034 以前的库（导出自检会拒的旧版本）没有 path 列
+    let has_path: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('attachments') WHERE name = 'path')", [], |r| r.get(0)).map_err(err)?;
+    if !has_path {
+        return Ok(vec![]);
+    }
+    let mut st = c.prepare("SELECT path, sha256, source_meta FROM attachments WHERE path IS NOT NULL ORDER BY id").map_err(err)?;
+    let rows: Vec<(Option<String>, Option<String>, Option<String>)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    let sizes: std::collections::HashMap<String, u64> = c
+        .prepare("SELECT sha256, size FROM files")
+        .and_then(|mut st| st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?.collect())
+        .map_err(err)?;
+    Ok(recorded_files(rows.into_iter(), |sha| sizes.get(sha).copied()))
 }
 
 // ---------------- 导出 ----------------
@@ -331,18 +379,14 @@ fn file_rows(c: &Connection) -> Result<Vec<(String, String, u64)>, String> {
 pub struct Snapshot {
     schema: i64,
     tables: BTreeMap<String, Table>,
-    files: Vec<(String, String, u64)>,
-    /// sha256 → 原文件名（报告缺失文件用）
-    names: std::collections::HashMap<String, String>,
+    files: Vec<StudioFile>,
     counts: Counts,
     /// 文件夹名用的本地时间
     stamp: String,
 }
 
 pub fn snapshot(c: &Connection) -> Result<Snapshot, String> {
-    let mut st = c.prepare("SELECT sha256, COALESCE(original_name, title, sha256) FROM attachments WHERE sha256 IS NOT NULL").map_err(err)?;
-    let names = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
-    Ok(Snapshot { schema: db::user_version(c)?, tables: dump(c)?, files: file_rows(c)?, names, counts: library_counts(c)?, stamp: backup::local_stamp()? })
+    Ok(Snapshot { schema: db::user_version(c)?, tables: dump(c)?, files: studio_files(c)?, counts: library_counts(c)?, stamp: backup::local_stamp()? })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -353,7 +397,7 @@ pub struct ExportReport {
     pub counts: Counts,
     /// 自检：库里 ↔ 按导出重建的临时库，逐表
     pub checks: Vec<Check>,
-    /// 文件库里本来就找不到、没能导出的文件（原文件名或 sha256 开头）
+    /// Studio 里本来就找不到、没能导出的原件（相对 Studio 的路径）
     pub missing_files: Vec<String>,
     /// 跟着导出的本机文件（`data/`）
     pub data_files: usize,
@@ -391,10 +435,11 @@ fn readme(s: &Snapshot, app_version: &str) -> String {
          内容：文献 {} 条、附件 {} 个、笔记 {} 条、标注 {} 条、集合 {} 个、附件文件 {} 个（{:.1} MB）。\n\n\
          - library.json：整个文献库。tables 下每张表一个列表、一行一条记录，列的含义见项目文档 docs/schema.md；\n  \
          digests 是每张表的行数与摘要，恢复时用来核对。\n\
-         - attachments/：附件文件，按内容的 SHA-256 存放（attachments/<前两位>/<sha256>.<扩展名>），\n  \
-         与 library.json 里的 files 表一一对应；原文件名在 attachments 表的 original_name 列。\n\
+         - files/：Studio 里的原件，照相对 Studio 的路径放（files/Library/<条目号>/<文件名>），\n  \
+         与 attachments 表的 path 列对应；files.json 记着每份的路径、SHA-256 和大小。恢复时放回 Studio 的同一个位置\n  \
+         （那里已有内容不同的文件不覆盖）。\n\
          - skills/：站主自己的技能，按类别分（skills/chat/<名字>/SKILL.md 对话用），恢复时放回数据目录（同名的已经有了不换）。\n\
-         - data/：知识库的本机文件和图、网页快照、调查的来源、对话里的图，目录结构和数据目录里一样；\n  \
+         - data/：知识库的本机文件和图、网页快照，目录结构和数据目录里一样；\n  \
          data/files.json 记着每份的 SHA-256，恢复时放回数据目录（已经有的不换）。\n\n\
          恢复：Pith → 设置 → 整库导出 →「从导出恢复…」，选这个文件夹。\n\
          恢复会替换当时的整个库，替换前自动备份。\n",
@@ -410,8 +455,26 @@ fn readme(s: &Snapshot, app_version: &str) -> String {
     )
 }
 
+/// 一份原件复制进导出（APFS 上是克隆），核对哈希。不对就删掉、交回 false
+fn copy_checked(src: &Path, dst: &Path, sha: &str) -> Result<bool, String> {
+    std::fs::create_dir_all(dst.parent().ok_or("原件的路径不对")?).map_err(|e| format!("无法创建导出文件夹：{e}"))?;
+    std::fs::copy(src, dst).map_err(|e| format!("复制不了 {}：{e}", src.display()))?;
+    // 复制会带上只读；导出里的可以随意删
+    if let Ok(meta) = std::fs::metadata(dst) {
+        let mut perm = meta.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        let _ = std::fs::set_permissions(dst, perm);
+    }
+    let ok = zotero_import::util::hash_file(dst).is_ok_and(|(h, _)| h == sha);
+    if !ok {
+        let _ = std::fs::remove_file(dst);
+    }
+    Ok(ok)
+}
+
 /// 写出导出文件夹（在 `parent` 下新建 `Pith 导出 <时间>`），写完自检。自检不过就删掉，报错。
-pub fn export(s: &Snapshot, attachments: &Path, parent: &Path, app_version: &str) -> Result<ExportReport, String> {
+pub fn export(s: &Snapshot, studio: &Studio, data: &Path, parent: &Path, app_version: &str) -> Result<ExportReport, String> {
     if !parent.is_dir() {
         return Err("选的位置不是文件夹".into());
     }
@@ -426,32 +489,35 @@ pub fn export(s: &Snapshot, attachments: &Path, parent: &Path, app_version: &str
     let result = (|| {
         std::fs::create_dir_all(partial.join(FILES_DIR)).map_err(|e| format!("无法创建导出文件夹：{e}"))?;
         let mut missing = Vec::new();
-        for (sha, ext, _) in &s.files {
-            let rel = store::rel_path(sha, ext);
-            let src = attachments.join(&rel);
-            if !src.is_file() {
-                missing.push(sha.clone());
+        let mut listed = Vec::new();
+        let taken: HashSet<PathBuf> = s.files.iter().filter_map(|f| studio.abs(&f.path)).collect();
+        for f in &s.files {
+            let at = studio.abs(&f.path);
+            // 不在记着的位置（站主在 Finder 里挪过、还没认回来）：在 Library 里按内容找
+            let src = at.clone().filter(|p| file_size(p) == Some(f.size)).or_else(|| {
+                let mut others = taken.clone();
+                if let Some(p) = &at {
+                    others.remove(p);
+                }
+                crate::originals::find(studio, at.as_ref().and_then(|p| p.parent()), &f.sha256, f.size, &others)
+            });
+            let (Some(src), Some(_)) = (src, studio.abs(&f.path)) else {
+                missing.push(f.path.clone());
                 continue;
-            }
-            let dst = partial.join(FILES_DIR).join(&rel);
-            std::fs::create_dir_all(dst.parent().ok_or("附件路径不对")?).map_err(|e| format!("无法创建导出文件夹：{e}"))?;
-            let (got, _, _) = store::copy_hashing(&src, &dst)?;
-            if &got != sha {
-                let _ = std::fs::remove_file(&dst);
-                missing.push(sha.clone());
+            };
+            if copy_checked(&src, &partial.join(FILES_DIR).join(&f.path), &f.sha256)? {
+                listed.push(f.clone());
+            } else {
+                missing.push(f.path.clone());
             }
         }
+        std::fs::write(partial.join(FILES_JSON), serde_json::to_vec_pretty(&listed).map_err(err)?).map_err(|e| format!("写不了 {FILES_JSON}：{e}"))?;
         write_json(&partial.join(JSON_NAME), s, app_version)?;
         // 站主的技能（2.0.0 第 5 期）：文件，跟着导出
-        let data_files = match attachments.parent() {
-            Some(data) => {
-                crate::plugins::export_user_skills(data, &partial)?;
-                stores::export(data, &partial)?
-            }
-            None => 0,
-        };
+        crate::plugins::export_user_skills(data, &partial)?;
+        let data_files = stores::export(data, &partial)?;
         std::fs::write(partial.join("README.txt"), readme(s, app_version)).map_err(|e| format!("写不了说明文件：{e}"))?;
-        // 自检：按导出完整地准备一次恢复（读、核对摘要、重建临时库、逐表核对、重算全部文件的哈希），
+        // 自检：按导出完整地准备一次恢复（读、核对摘要、重建临时库、逐表核对、重算全部原件的哈希），
         // 重建出来的每张表都要与库里的一模一样
         let p = prepare_export(&partial, None, true)?;
         let live: BTreeMap<String, Digest> = s.tables.iter().map(|(k, t)| (k.clone(), t.digest())).collect();
@@ -460,16 +526,15 @@ pub fn export(s: &Snapshot, attachments: &Path, parent: &Path, app_version: &str
             return Err(format!("导出自检没通过（{}），已删除这次导出", bad.label));
         }
         let missing_after: HashSet<&String> = p.missing.iter().collect();
-        if missing_after.len() != missing.len() || missing.iter().any(|m| !missing_after.contains(m)) {
-            return Err("导出自检没通过：附件文件对不上，已删除这次导出".into());
+        if p.files.len() != listed.len() || missing.iter().any(|m| !missing_after.contains(m)) {
+            return Err("导出自检没通过：原件对不上，已删除这次导出".into());
         }
         stores::verify(&partial)?;
         Ok((checks, missing, data_files))
     })();
     match result {
-        Ok((checks, missing, data_files)) => {
+        Ok((checks, missing_files, data_files)) => {
             std::fs::rename(&partial, &target).map_err(|e| format!("导出写完了，但改不了文件夹名：{e}（在 {}）", partial.display()))?;
-            let missing_files = missing.iter().map(|m| s.names.get(m).cloned().unwrap_or_else(|| m[..12].to_string())).collect();
             Ok(ExportReport { path: target.display().to_string(), counts: s.counts.clone(), checks, missing_files, data_files })
         }
         Err(e) => {
@@ -533,38 +598,43 @@ fn file_size(p: &Path) -> Option<u64> {
     std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len())
 }
 
-/// 一个文件在导出里（大小对）、在文件库里已有，还是都没有
-enum FileAt {
-    Export(PathBuf),
-    Store,
-    Missing,
+/// 导出里的原件清单（`files.json`）。路径只认相对 Studio、每段都是普通名字的（导出文件夹是外来的，别让它写到 Studio 外面）
+fn manifest(dir: &Path) -> Result<Vec<StudioFile>, String> {
+    let at = dir.join(FILES_JSON);
+    if !at.exists() {
+        return Ok(vec![]);
+    }
+    let bytes = std::fs::read(&at).map_err(|e| format!("读不了 {FILES_JSON}：{e}"))?;
+    let list: Vec<StudioFile> = serde_json::from_slice(&bytes).map_err(|e| format!("{FILES_JSON} 读不懂：{e}"))?;
+    let probe = Studio::new(PathBuf::from("/"));
+    if list.iter().any(|f| probe.abs(&f.path).is_none() || f.sha256.len() != 64 || !f.sha256.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(format!("{FILES_JSON} 里的路径不对"));
+    }
+    Ok(list)
 }
 
-fn locate(dir: &Path, store_root: Option<&Path>, sha: &str, ext: &str, size: u64) -> FileAt {
-    let rel = store::rel_path(sha, ext);
-    let p = dir.join(FILES_DIR).join(&rel);
-    if file_size(&p) == Some(size) {
-        return FileAt::Export(p);
-    }
-    if store_root.is_some_and(|r| file_size(&r.join(&rel)) == Some(size)) {
-        return FileAt::Store;
-    }
-    FileAt::Missing
+/// 导出里记着的原件（library.json 的 attachments 表）
+fn envelope_files(env: &Envelope) -> Vec<StudioFile> {
+    let sizes: std::collections::HashMap<String, u64> = env
+        .tables
+        .get("files")
+        .into_iter()
+        .flatten()
+        .filter_map(|r| Some((r.get("sha256")?.as_str()?.to_string(), r.get("size")?.as_u64()?)))
+        .collect();
+    let s = |r: &serde_json::Map<String, J>, k: &str| r.get(k).and_then(J::as_str).map(str::to_string);
+    let rows = env.tables.get("attachments").into_iter().flatten().map(|r| (s(r, "path"), s(r, "sha256"), s(r, "source_meta")));
+    recorded_files(rows, |sha| sizes.get(sha).copied())
 }
 
-fn envelope_files(env: &Envelope) -> Result<Vec<(String, String, u64)>, String> {
-    let mut out = Vec::new();
-    for row in env.tables.get("files").into_iter().flatten() {
-        let s = |k: &str| row.get(k).and_then(J::as_str).map(str::to_string);
-        let (Some(sha), Some(ext), Some(size)) = (s("sha256"), s("ext"), row.get("size").and_then(J::as_u64)) else {
-            return Err(format!("{JSON_NAME} 里的附件文件记录不对"));
-        };
-        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) || ext.contains(['/', '\\']) || ext.starts_with('.') {
-            return Err(format!("{JSON_NAME} 里的附件文件记录不对"));
-        }
-        out.push((sha, ext, size));
-    }
-    Ok(out)
+/// 记着的原件里，导出里没有（`listed` 以外）、Studio 里那个位置也没有的
+fn missing_of(recorded: &[StudioFile], listed: &HashSet<&str>, studio: Option<&Studio>) -> Vec<String> {
+    recorded
+        .iter()
+        .filter(|f| !listed.contains(f.path.as_str()))
+        .filter(|f| studio.and_then(|s| s.abs(&f.path)).is_none_or(|p| file_size(&p) != Some(f.size)))
+        .map(|f| f.path.clone())
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -575,17 +645,18 @@ pub struct ExportPreview {
     pub app_version: String,
     pub schema_version: i64,
     pub counts: Counts,
-    /// 导出里没有（或大小不对）、文件库里也没有的附件文件个数
+    /// 导出里没有（或大小不对）、Studio 里也没有的原件个数
     pub missing_files: usize,
 }
 
-/// 恢复前的预览：读 library.json、核对每张表的摘要、看附件文件在不在（只看大小，恢复时再算哈希）。
-pub fn inspect(dir: &Path, store_root: &Path) -> Result<ExportPreview, String> {
+/// 恢复前的预览：读 library.json、核对每张表的摘要、看原件在不在（只看大小，恢复时再算哈希）。
+pub fn inspect(dir: &Path, studio: &Studio) -> Result<ExportPreview, String> {
     let env = read_envelope(dir)?;
     verify_envelope(&env)?;
-    let files = envelope_files(&env)?;
-    let missing = files.iter().filter(|(sha, ext, size)| matches!(locate(dir, Some(store_root), sha, ext, *size), FileAt::Missing)).count();
-    let bytes = files.iter().map(|f| f.2).sum();
+    let listed = manifest(dir)?;
+    let present: HashSet<&str> = listed.iter().filter(|f| file_size(&dir.join(FILES_DIR).join(&f.path)) == Some(f.size)).map(|f| f.path.as_str()).collect();
+    let missing = missing_of(&envelope_files(&env), &present, Some(studio)).len();
+    let bytes = env.tables.get("files").into_iter().flatten().filter_map(|r| r.get("size").and_then(J::as_u64)).sum();
     Ok(ExportPreview {
         path: dir.display().to_string(),
         exported_at: env.exported_at.clone(),
@@ -639,9 +710,9 @@ pub struct Prepared {
     pub checks: Vec<Check>,
     /// 从导出恢复：按导出时的版本重建出来的各表（升级之前）
     rebuilt: BTreeMap<String, Table>,
-    /// 导出里要放进文件库的文件：(导出里的路径, sha256, 扩展名)
-    files: Vec<(PathBuf, String, String)>,
-    /// 导出里没有、文件库里也没有的文件（sha256）
+    /// 导出里要放回 Studio 的原件：(导出里的位置, 清单里的一条)
+    files: Vec<(PathBuf, StudioFile)>,
+    /// 导出里没有、Studio 里也没有的原件（相对 Studio 的路径）
     missing: Vec<String>,
 }
 
@@ -664,8 +735,8 @@ pub fn prepare_backup(backups: &Path, file_name: &str) -> Result<Prepared, Strin
 }
 
 /// 准备从导出恢复：读 → 核对摘要 → 按导出时的版本建临时库并写入 → 逐表核对 → 升到最新版本。
-/// `store_root`：文件库（导出里缺的文件，文件库里有也行）。`hash_all`：现在就重算导出里全部文件的哈希（导出自检用；恢复时放进文件库那一步会算）。
-pub fn prepare_export(dir: &Path, store_root: Option<&Path>, hash_all: bool) -> Result<Prepared, String> {
+/// `studio`：导出里缺的原件，Studio 里那个位置有也行。`hash_all`：现在就重算导出里全部原件的哈希（导出自检用；恢复时放回那一步会算）。
+pub fn prepare_export(dir: &Path, studio: Option<&Studio>, hash_all: bool) -> Result<Prepared, String> {
     let env = read_envelope(dir)?;
     let (conn, tmp) = open_temp()?;
     let mut p = Prepared {
@@ -690,22 +761,15 @@ pub fn prepare_export(dir: &Path, store_root: Option<&Path>, hash_all: bool) -> 
     if let Some(bad) = p.checks.iter().find(|c| !c.ok) {
         return Err(format!("按导出重建的库与导出对不上（{}），没有恢复", bad.label));
     }
-    for (sha, ext, size) in envelope_files(&env)? {
-        match locate(dir, store_root, &sha, &ext, size) {
-            FileAt::Export(path) => {
-                if hash_all {
-                    let (got, _) = zotero_import::util::hash_file(&path).map_err(|e| format!("读不了 {}：{e}", path.display()))?;
-                    if got != sha {
-                        p.missing.push(sha);
-                        continue;
-                    }
-                }
-                p.files.push((path, sha, ext));
-            }
-            FileAt::Store => {}
-            FileAt::Missing => p.missing.push(sha),
+    for f in manifest(dir)? {
+        let path = dir.join(FILES_DIR).join(&f.path);
+        if file_size(&path) != Some(f.size) || (hash_all && !zotero_import::util::hash_file(&path).is_ok_and(|(h, _)| h == f.sha256)) {
+            continue;
         }
+        p.files.push((path, f));
     }
+    let listed: HashSet<&str> = p.files.iter().map(|(_, f)| f.path.as_str()).collect();
+    p.missing = missing_of(&envelope_files(&env), &listed, studio);
     db::upgrade(&mut p.conn, db::MIGRATIONS, None).map_err(|e| format!("这份导出升级到新版本时出错：{e}"))?;
     Ok(p)
 }
@@ -723,7 +787,9 @@ pub struct RestoreReport {
     /// 从导出恢复：逐表核对（导出 ↔ 库里）
     pub checks: Vec<Check>,
     pub files_copied: usize,
-    /// 恢复后库里记着、文件库里没有的附件文件
+    /// Studio 里那个位置已有内容不同的文件，没覆盖
+    pub files_kept: usize,
+    /// 恢复后库里记着、Studio 里没有的原件
     pub missing_files: usize,
     /// 从导出放回数据目录的本机文件（`data/`）
     pub data_files: usize,
@@ -731,17 +797,45 @@ pub struct RestoreReport {
     pub data_files_bad: usize,
 }
 
-/// 在主库的锁里执行：附件放进文件库 → 整库复制进主库。调用前已做好「恢复前」备份。
-pub fn apply(live: &mut Connection, attachments: &Path, p: Prepared, safety_backup: Option<String>) -> Result<RestoreReport, String> {
-    let mut copied = 0;
-    for (src, sha, ext) in &p.files {
-        // 哈希不符（导出里的文件坏了）：不放进文件库，算作缺失
-        if let Ok(put) = store::put(attachments, src, sha, ext) {
-            copied += usize::from(put.created);
+/// 一份原件放回 Studio：那里没有的放回去（交回 Some(true)），有且内容相同的跳过（Some(false)），有但内容不同的不覆盖（None）
+fn put_back(studio: &Studio, src: &Path, f: &StudioFile) -> Result<Option<bool>, String> {
+    let dst = studio.abs(&f.path).ok_or("原件的路径不对")?;
+    if std::fs::symlink_metadata(&dst).is_ok() {
+        let same = file_size(&dst) == Some(f.size) && zotero_import::util::hash_file(&dst).is_ok_and(|(h, _)| h == f.sha256);
+        return Ok(same.then_some(false));
+    }
+    let dir = dst.parent().ok_or("原件的路径不对")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("建不了文件夹：{e}"))?;
+    let tmp = dir.join(format!(".incoming-{}", new_uid()?));
+    let done = std::fs::copy(src, &tmp).map_err(|e| e.to_string()).and_then(|_| {
+        if !zotero_import::util::hash_file(&tmp).is_ok_and(|(h, _)| h == f.sha256) {
+            return Err("导出里的文件坏了".to_string());
+        }
+        let mut perm = std::fs::metadata(&tmp).map_err(|e| e.to_string())?.permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&tmp, perm).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &dst).map_err(|e| e.to_string())
+    });
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(Some(true))
+}
+
+/// 在主库的锁里执行：原件放回 Studio → 整库复制进主库。调用前已做好「恢复前」备份。
+pub fn apply(live: &mut Connection, studio: &Studio, p: Prepared, safety_backup: Option<String>) -> Result<RestoreReport, String> {
+    let (mut copied, mut kept) = (0, 0);
+    for (src, f) in &p.files {
+        // 放不回去的（导出里的文件坏了、盘满）：算作缺失
+        match put_back(studio, src, f) {
+            Ok(Some(true)) => copied += 1,
+            Ok(Some(false)) | Err(_) => {}
+            Ok(None) => kept += 1,
         }
     }
     backup::copy_into(&p.conn, live)?;
-    let missing = file_rows(live)?.iter().filter(|(sha, ext, size)| file_size(&attachments.join(store::rel_path(sha, ext))) != Some(*size)).count();
+    let missing = studio_files(live)?.iter().filter(|f| studio.abs(&f.path).is_none_or(|a| file_size(&a) != Some(f.size))).count();
     Ok(RestoreReport {
         source: p.source.clone(),
         safety_backup,
@@ -750,6 +844,7 @@ pub fn apply(live: &mut Connection, attachments: &Path, p: Prepared, safety_back
         counts: library_counts(live)?,
         checks: p.checks.clone(),
         files_copied: copied,
+        files_kept: kept,
         missing_files: missing,
         data_files: 0,
         data_files_bad: 0,

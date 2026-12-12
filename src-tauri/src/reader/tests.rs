@@ -356,6 +356,7 @@ fn organized_copy_is_a_new_attachment_with_marks_following_pages() {
     use engine_pdf::samples::Sample;
     let c = setup();
     let dir = temp_store("organize");
+    let studio = crate::studio::Studio::new(dir.clone());
     // 第 1 页一张便签（带标签），第 3 页一条高亮，第 2 页一条手绘
     let mut note = other(10, "note", vec![[500.0, 700.0, 522.0, 722.0]]);
     note.comment = Some("看这里".into());
@@ -375,7 +376,7 @@ fn organized_copy_is_a_new_attachment_with_marks_following_pages() {
     let doc = engine_pdf::Document::from_bytes(&out).unwrap();
     assert_eq!(doc.page_count(), 2);
     let map = copy::page_map(r.plan.pages.as_deref(), total);
-    let (made, refs) = copy::save_as_attachment(&c, &dir, 10, &out, r.made, &map, flattened).unwrap();
+    let (made, refs) = copy::save_as_attachment(&c, &studio, 10, &out, r.made, &map, flattened).unwrap();
     assert_eq!((made.title.as_str(), made.annotations), ("Full Text PDF（整理过）", 2), "手绘在删掉的第 2 页上，不带");
     assert!(refs.contains(&DocRef::attachment(made.id)) && refs.contains(&DocRef::item(1)));
     let parent: Option<i64> = c.query_row("SELECT item_id FROM attachments WHERE id = ?1", [made.id], |r| r.get(0)).unwrap();
@@ -387,10 +388,12 @@ fn organized_copy_is_a_new_attachment_with_marks_following_pages() {
     assert_eq!((n1.page_index, n1.comment.as_deref(), n1.tags.clone()), (1, Some("看这里"), vec!["要紧".to_string()]));
     assert_eq!(annotations_list(&c, 10).unwrap().len(), 3, "原附件的标注不动");
     // 这份是真的 PDF，能读回
-    let file: String = c.query_row("SELECT f.sha256 || '.' || f.ext FROM attachments a JOIN files f ON f.sha256 = a.sha256 WHERE a.id = ?1", [made.id], |r| r.get(0)).unwrap();
-    assert!(dir.join(&file[..2]).join(&file).is_file());
+    // 放在同一条文献的文件夹里，从 Studio 能读回
+    let rel: String = c.query_row("SELECT path FROM attachments WHERE id = ?1", [made.id], |r| r.get(0)).unwrap();
+    assert!(rel.starts_with("Library/1/") && rel.ends_with(".pdf"), "{rel}");
+    assert_eq!(std::fs::read(studio.abs(&rel).unwrap()).unwrap(), out);
     // 回收站里的不能另存；没有改动的不存
-    assert!(copy::save_as_attachment(&c, &dir, 20, &out, r.made, &map, false).unwrap_err().contains("回收站"));
+    assert!(copy::save_as_attachment(&c, &studio, 20, &out, r.made, &map, false).unwrap_err().contains("回收站"));
     assert!(copy::make(&src, None, &req(copy::Made::Organized, json!({}))).unwrap_err().contains("没有改动"));
     let _ = std::fs::remove_dir_all(&dir);
 }

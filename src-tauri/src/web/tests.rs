@@ -207,7 +207,7 @@ fn pictures_in_an_article_are_kept_downloaded_when_read_and_shown_beside_the_cit
     assert_eq!(cites[0].images.iter().map(|i| (i.id, i.caption.as_str())).collect::<Vec<_>>(), [(im.id, "图 1 示例市地铁日均客流（万人次）")]);
     let found = state.with_db(|c| Ok(crate::protocol::locate_web_image(c, &state.paths.root, &format!("/web-image/{}", im.id)))).unwrap().unwrap().unwrap();
     assert_eq!((std::fs::read(&found.path).unwrap(), found.mime), (PNG.to_vec(), "image/png"));
-    assert!(state.with_db(|c| Ok(crate::protocol::locate(c, &state.paths.attachments, "/1").is_ok() || crate::protocol::locate_web_image(c, &state.paths.root, "/1").is_none())).unwrap());
+    assert!(state.with_db(|c| Ok(crate::protocol::locate(c, &state.paths.studio(), "/1").is_ok() || crate::protocol::locate_web_image(c, &state.paths.root, "/1").is_none())).unwrap());
     // PDF：引擎交回原件，按页分块
     let pdf = fetch(&web, &state, "https://news.example.invalid/report.pdf", None, FetchArgs::default(), &never).unwrap();
     let (p, blocks) = state.with_db(|c| Ok((store::page(c, pdf)?.unwrap(), store::blocks(c, pdf)?))).unwrap();

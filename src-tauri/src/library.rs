@@ -879,30 +879,21 @@ pub fn collection_get(c: &Connection, id: i64) -> Result<CollectionDetail, Strin
     .ok_or_else(|| "找不到这个集合".to_string())
 }
 
-/// 打开附件要用的位置：文件库里的文件，或网址。
+/// 打开附件要用的位置：Studio 的 `Library/` 里的文件（`originals::file`，挪了的认回来），或网址。
 #[derive(Debug, PartialEq)]
 pub enum Openable {
     File(std::path::PathBuf),
     Url(String),
 }
 
-pub fn attachment_target(c: &Connection, attachments_dir: &std::path::Path, id: i64) -> Result<Openable, String> {
-    let (status, sha, ext, url): (String, Option<String>, Option<String>, Option<String>) = c
-        .query_row(
-            "SELECT a.status, a.sha256, f.ext, a.url FROM attachments a LEFT JOIN files f ON f.sha256 = a.sha256 WHERE a.id = ?1",
-            params![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
+pub fn attachment_target(c: &Connection, studio: &crate::studio::Studio, id: i64) -> Result<Openable, String> {
+    let (status, path, url): (String, Option<String>, Option<String>) = c
+        .query_row("SELECT status, path, url FROM attachments WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()
         .map_err(err)?
         .ok_or("找不到这个附件")?;
-    if let (Some(sha), Some(ext)) = (sha, ext) {
-        let p = attachments_dir.join(crate::store::rel_path(&sha, &ext));
-        return if p.is_file() {
-            Ok(Openable::File(p))
-        } else {
-            Err("文件库里找不到这个文件（可能被手动删除了）".into())
-        };
+    if path.is_some() {
+        return crate::originals::file(c, studio, id)?.map(Openable::File).ok_or_else(|| crate::originals::MISSING.to_string());
     }
     match url.filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
         Some(u) => Ok(Openable::Url(u)),
@@ -1088,6 +1079,7 @@ mod tests {
             },
         )
         .unwrap();
+        let studio = crate::studio::resolve(&c, &paths.root);
         let id_of = |table: &str, key: &str| -> i64 {
             c.query_row(&format!("SELECT id FROM {table} WHERE source_key = ?1"), [key], |r| r.get(0))
                 .unwrap()
@@ -1150,7 +1142,7 @@ mod tests {
             (missing.status.as_str(), missing.parent.as_ref().map(|p| p.kind.as_str())),
             ("missing", Some("item"))
         );
-        assert!(attachment_target(&c, &paths.attachments, missing.id).unwrap_err().contains("缺失"));
+        assert!(attachment_target(&c, &studio, missing.id).unwrap_err().contains("缺失"));
         let img = attachment_get(&c, id_of("attachments", "ATT00011")).unwrap();
         assert_eq!(img.parent.map(|p| p.kind), Some("note".into()));
         let old = attachment_get(&c, id_of("attachments", "ATT00003")).unwrap();
@@ -1164,12 +1156,12 @@ mod tests {
         assert_eq!(anns.len(), 3);
         assert!(anns.iter().all(|a| a.position.is_object() && a.position["pageIndex"] == a.page_index));
         assert!(anns.windows(2).all(|w| w[0].sort_key <= w[1].sort_key));
-        match attachment_target(&c, &paths.attachments, pdf.id).unwrap() {
-            Openable::File(p) => assert!(p.starts_with(&paths.attachments) && p.extension().unwrap() == "pdf"),
+        match attachment_target(&c, &studio, pdf.id).unwrap() {
+            Openable::File(p) => assert!(p.starts_with(studio.library().join(pdf.parent.as_ref().unwrap().id.to_string())) && p.extension().unwrap() == "pdf"),
             other => panic!("{other:?}"),
         }
         assert_eq!(
-            attachment_target(&c, &paths.attachments, id_of("attachments", "ATT00005")).unwrap(),
+            attachment_target(&c, &studio, id_of("attachments", "ATT00005")).unwrap(),
             Openable::Url("https://example.org/policy".into())
         );
         // ---- 范围、筛选、排序 ----

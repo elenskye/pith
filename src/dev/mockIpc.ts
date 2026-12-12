@@ -180,7 +180,7 @@ const tagId = (name: string) => {
   return tagIds.get(name)!;
 };
 const backups: BackupInfo[] = [{ fileName: "library-20261108-090000-daily.db", label: "daily", createdAt: "2026-11-08 09:00:00", size: 286720 }];
-const info: AppInfo = { appVersion: "0.3.0", isDev: true, dataDir: "/Users/mock/Pith Dev", schemaVersion: 7, latestSchema: 7, startupError: null };
+const info: AppInfo = { appVersion: "0.3.0", isDev: true, dataDir: "/Users/mock/Pith Dev", studioDir: "/Users/mock/Pith Dev/Studio", schemaVersion: 7, latestSchema: 7, startupError: null };
 
 // ---- 联网补全（模拟：不联网，按条目编一份「查到的记录」；规则的来源是 Rust） ----
 const mSettings: MetadataSettings = { enabled: null, auto: true, email: null };
@@ -501,6 +501,8 @@ const tableChecks = (): Check[] =>
 const handlers: Record<string, (a: Args) => unknown> = {
   app_info: () => info,
   app_reveal_data_dir: () => null,
+  studio_home_set: ({ path }) => (info.studioDir = path ? String(path) : `${info.dataDir}/Studio`),
+  studio_reveal: () => null,
   library_overview: () => ({
     items: items.filter((i) => !i.deletedAt).length,
     trash: [...items, ...atts, ...notes, ...colls].filter((x) => x.deletedAt).length,
@@ -892,7 +894,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   backups_restore: ({ fileName }) => {
     const b = backups.find((x) => x.fileName === fileName) ?? fail("找不到这份备份，可能已经被清理了");
     const safety = addBackup("before-restore");
-    return { source: b.fileName, safetyBackup: safety.fileName, fromSchema: 5, toSchema: 5, counts: counts(), checks: [], filesCopied: 0, missingFiles: 0, dataFiles: 0, dataFilesBad: 0 } satisfies RestoreReport;
+    return { source: b.fileName, safetyBackup: safety.fileName, fromSchema: 5, toSchema: 5, counts: counts(), checks: [], filesCopied: 0, filesKept: 0, missingFiles: 0, dataFiles: 0, dataFilesBad: 0 } satisfies RestoreReport;
   },
   export_create: ({ dir }) => ({ path: `${dir}/Pith 导出 ${stampOf(new Date())}`, counts: counts(), checks: tableChecks(), missingFiles: [], dataFiles: 3 }),
   export_reveal: () => null,
@@ -902,7 +904,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
   export_restore: ({ dir }) => {
     const safety = addBackup("before-restore");
-    return { source: String(dir), safetyBackup: safety.fileName, fromSchema: 5, toSchema: 5, counts: counts(), checks: tableChecks(), filesCopied: 2, missingFiles: 1, dataFiles: 3, dataFilesBad: 0 } satisfies RestoreReport;
+    return { source: String(dir), safetyBackup: safety.fileName, fromSchema: 5, toSchema: 5, counts: counts(), checks: tableChecks(), filesCopied: 2, filesKept: 1, missingFiles: 1, dataFiles: 3, dataFilesBad: 0 } satisfies RestoreReport;
   },
   import_zotero_preview: ({ dir, baseDir }) => zoteroPreview(dir as string, (baseDir as string | null) ?? null),
   import_zotero_run: ({ dir }) => {

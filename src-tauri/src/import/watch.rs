@@ -52,7 +52,7 @@ pub fn add(c: &Connection, path: &str, home: &Path, data: &Path, now: &str) -> R
     if !p.is_dir() {
         return Err("这不是一个文件夹。".into());
     }
-    if let Some(why) = intake::forbidden(p, home, data) {
+    if let Some(why) = intake::forbidden(p, home, data, &crate::studio::resolve(c, data)) {
         return Err(why);
     }
     let real = p.canonicalize().map_err(|e| format!("读不了这个文件夹：{e}"))?.display().to_string();

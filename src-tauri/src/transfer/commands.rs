@@ -26,8 +26,8 @@ pub fn backups_restore(state: State<AppState>, file_name: String) -> Result<tran
 /// 整库导出到 `dir` 下的新文件夹：在锁里读出全部表，写文件与自检不占锁。
 #[tauri::command(async)]
 pub fn export_create(app: crate::AppHandle, state: State<AppState>, dir: String) -> Result<transfer::ExportReport, String> {
-    let snap = state.with_db(|c| transfer::snapshot(c))?;
-    transfer::export(&snap, &state.paths.attachments, std::path::Path::new(&dir), &app.package_info().version.to_string())
+    let (snap, studio) = state.with_db(|c| Ok((transfer::snapshot(c)?, crate::studio::resolve(c, &state.paths.root))))?;
+    transfer::export(&snap, &studio, &state.paths.root, std::path::Path::new(&dir), &app.package_info().version.to_string())
 }
 
 /// 在访达中显示一个整库导出（只认里面有 library.json 的文件夹）
@@ -42,18 +42,20 @@ pub fn export_reveal(app: crate::AppHandle, path: String) -> Result<(), String> 
 
 #[tauri::command(async)]
 pub fn export_inspect(state: State<AppState>, dir: String) -> Result<transfer::ExportPreview, String> {
-    transfer::inspect(std::path::Path::new(&dir), &state.paths.attachments)
+    let studio = state.with_db(|c| Ok(crate::studio::resolve(c, &state.paths.root)))?;
+    transfer::inspect(std::path::Path::new(&dir), &studio)
 }
 
 /// 从整库导出恢复（替换整个库）。读、核对、重建临时库不占锁。
 #[tauri::command(async)]
 pub fn export_restore(state: State<AppState>, dir: String) -> Result<transfer::RestoreReport, String> {
-    let prepared = transfer::prepare_export(std::path::Path::new(&dir), Some(&state.paths.attachments), false)?;
+    let studio = state.with_db(|c| Ok(crate::studio::resolve(c, &state.paths.root)))?;
+    let prepared = transfer::prepare_export(std::path::Path::new(&dir), Some(&studio), false)?;
     let mut report = state.replace_library(prepared)?;
     if let Err(e) = plugins::restore_user_skills(std::path::Path::new(&dir), &state.paths.root) {
         eprintln!("技能没放回去：{e}");
     }
-    // 2.0.0 第 9 期：知识库的本机文件、网页快照、来源文件、对话里的图（`transfer::stores`）
+    // 2.0.0 第 9 期：数据目录里的知识库文件、网页快照（`transfer::stores`）
     match transfer::stores::restore(std::path::Path::new(&dir), &state.paths.root) {
         Ok(r) => {
             report.data_files = r.copied;

@@ -200,9 +200,10 @@ impl Driver {
         ok("存 Picky", super::commands::role_save(self.state(), picky.prompt, self.main.clone()));
         let budget: f64 = std::env::var("PITH_ACCEPT_BUDGET").ok().and_then(|v| v.parse().ok()).unwrap_or(18.0);
         ok("月上限", crate::agent::agent_budget_set(self.state(), self.app.state(), budget));
-        let projects = self.base.join("projects");
-        std::fs::create_dir_all(&projects).unwrap();
-        ok("项目的默认位置", crate::project::commands::project_home_set(self.state(), Some(projects.display().to_string())));
+        let studio = self.base.join("studio");
+        std::fs::create_dir_all(&studio).unwrap();
+        let state = self.state();
+        ok("Studio", state.with_db(|c| crate::studio::set_home(c, &state.paths.root, Some(&studio.display().to_string()))).map(|_| ()));
         self.check_models(budget);
     }
 

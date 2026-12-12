@@ -1,13 +1,15 @@
 //! 文献库的写操作（Phase 3）：新建与编辑文献、作者、标签、集合、批量改字段、添加附件、回收站（移入 / 恢复 / 永久删除）、合并重复。
 //! 规则：
 //! - 字段改动只写 `item_fields`，再由 `fields::refresh_columns` 重算常用列（列永远由字段推出）；
-//! - 一个操作一个事务；永久删除前做 `before-delete` 备份，删完清理没有人引用的附件文件；
+//! - 一个操作一个事务；永久删除前做 `before-delete` 备份，删完没了的附件的原件挪进废纸篓；
 //! - 返回受影响的文档（`search::DocRef`），命令层据此更新搜索索引。
 
 use crate::common::{Tx, err, new_uid};
 use crate::fields;
 use crate::search::DocRef;
+use crate::originals;
 use crate::store;
+use crate::studio::Studio;
 use crate::text;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -369,14 +371,14 @@ fn content_type_of(ext: &str) -> Option<&'static str> {
     })
 }
 
-/// 把本机的一个文件作为附件加进来（复制进文件库，原文件不动）。`item` 为空 = 独立附件。返回附件 id。
-pub fn attachment_add(c: &Connection, attachments_dir: &Path, item: Option<i64>, path: &Path) -> Result<(i64, Vec<DocRef>), String> {
+/// 把本机的一个文件作为附件加进来（复制进 Studio 的 `Library/`，原文件不动）。`item` 为空 = 独立附件。返回附件 id。
+pub fn attachment_add(c: &Connection, studio: &Studio, item: Option<i64>, path: &Path) -> Result<(i64, Vec<DocRef>), String> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    attachment_add_as(c, attachments_dir, item, path, &name, &name)
+    attachment_add_as(c, studio, item, path, &name, &name)
 }
 
 /// 同上，另给原文件名和标题（阅读器另存的新附件：标题后面写「整理过」之类）
-pub fn attachment_add_as(c: &Connection, attachments_dir: &Path, item: Option<i64>, path: &Path, name: &str, title: &str) -> Result<(i64, Vec<DocRef>), String> {
+pub fn attachment_add_as(c: &Connection, studio: &Studio, item: Option<i64>, path: &Path, name: &str, title: &str) -> Result<(i64, Vec<DocRef>), String> {
     if !path.is_file() {
         return Err(format!("找不到这个文件：{}", path.display()));
     }
@@ -386,46 +388,39 @@ pub fn attachment_add_as(c: &Connection, attachments_dir: &Path, item: Option<i6
     let (sha, _) = zotero_import::util::hash_file(path).map_err(|e| format!("读不了这个文件：{e}"))?;
     let known: Option<String> = c.query_row("SELECT ext FROM files WHERE sha256 = ?1", [&sha], |r| r.get(0)).optional().map_err(err)?;
     let ext = known.unwrap_or_else(|| store::ext_for(Some(name), None));
-    let put = store::put(attachments_dir, path, &sha, &ext)?;
-    match attachment_add_stored(c, item, &put, &ext, name, title) {
-        Ok(r) => Ok(r),
-        Err(e) => {
-            if put.created {
-                store::remove_created(attachments_dir, &[put.path]);
-            }
-            Err(e)
-        }
-    }
+    let staged = originals::stage(studio, path, &sha)?;
+    attachment_add_stored(c, studio, item, staged, &ext, name, title).map(|(id, refs, _)| (id, refs))
 }
 
-/// 已经复制进文件库的文件（`store::put` 交回的）挂成附件：只写行。复制大文件可以在库锁外先做完（文献入库）；
-/// 没成时新复制的那份由调用方删
-pub fn attachment_add_stored(c: &Connection, item: Option<i64>, put: &store::Put, ext: &str, name: &str, title: &str) -> Result<(i64, Vec<DocRef>), String> {
+/// 已经复制进 `Library/` 的临时文件（`originals::stage` 交回的）挂成附件：写行、起名字放好。复制大文件可以在库锁外先做完（文献入库）；
+/// 没成时临时文件自己删掉，放好的也撤掉。另交回放好的文件：外面还套着事务的，外面没成时由调用方撤（`Placed::undo`）
+pub fn attachment_add_stored(c: &Connection, studio: &Studio, item: Option<i64>, staged: originals::Staged, ext: &str, name: &str, title: &str) -> Result<(i64, Vec<DocRef>, originals::Placed), String> {
     if let Some(i) = item {
         must_exist(c, Target::item(i))?;
     }
-    let id = (|| {
-        let tx = Tx::begin(c)?;
-        let now = text::now_iso();
-        tx.execute(
-            "INSERT OR IGNORE INTO files (sha256, size, ext, md5, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![put.sha256, put.size as i64, ext, put.md5, now],
-        )
-        .map_err(err)?;
-        tx.execute(
-            "INSERT INTO attachments (uid, item_id, kind, sha256, status, title, original_name, content_type, created_at, updated_at)
-             VALUES (?1, ?2, 'stored', ?3, 'ok', ?4, ?5, ?6, ?7, ?7)",
-            params![new_uid()?, item, put.sha256, title, name, content_type_of(ext), now],
-        )
-        .map_err(err)?;
-        let id = tx.last_insert_rowid();
-        if let Some(i) = item {
-            touch(&tx, Target::item(i), &now)?;
-        }
-        tx.commit()?;
-        Ok::<_, String>(id)
-    })()?;
-    Ok((id, vec![DocRef::attachment(id)]))
+    let tx = Tx::begin(c)?;
+    let now = text::now_iso();
+    tx.execute(
+        "INSERT OR IGNORE INTO files (sha256, size, ext, md5, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![staged.sha256, staged.size as i64, ext, staged.md5, now],
+    )
+    .map_err(err)?;
+    tx.execute(
+        "INSERT INTO attachments (uid, item_id, kind, sha256, status, title, original_name, content_type, created_at, updated_at)
+         VALUES (?1, ?2, 'stored', ?3, 'ok', ?4, ?5, ?6, ?7, ?7)",
+        params![new_uid()?, item, staged.sha256, title, name, content_type_of(ext), now],
+    )
+    .map_err(err)?;
+    let id = tx.last_insert_rowid();
+    if let Some(i) = item {
+        touch(&tx, Target::item(i), &now)?;
+    }
+    let placed = originals::place(&tx, studio, id, staged)?;
+    if let Err(e) = tx.commit() {
+        placed.undo(studio);
+        return Err(e);
+    }
+    Ok((id, vec![DocRef::attachment(id)], placed))
 }
 
 pub fn attachment_rename(c: &Connection, id: i64, title: &str) -> Result<Vec<DocRef>, String> {
@@ -714,7 +709,7 @@ pub fn restore(c: &Connection, targets: &[Target]) -> Result<Vec<DocRef>, String
 pub struct DeleteReport {
     /// 删掉的记录（不含随之删除的子附件、子笔记）
     pub records: usize,
-    /// 从文件库删掉的文件（库里和所有备份里都没人用的）
+    /// 挪进废纸篓的原件
     pub files_removed: usize,
     pub backup_file: Option<String>,
 }
@@ -731,9 +726,9 @@ pub fn trashed(c: &Connection) -> Result<Vec<Target>, String> {
     Ok(out)
 }
 
-/// 永久删除回收站里的记录（只接受直接删除的那些）。先备份；子附件、子笔记、标注、下级集合随之删除；
-/// 删掉没人引用的文件记录；文件本身等到没有备份用到时再删（`backup::sweep_files`）。
-pub fn delete_forever(c: &Connection, backups: &Path, attachments_dir: &Path, targets: &[Target]) -> Result<(DeleteReport, Vec<DocRef>), String> {
+/// 永久删除回收站里的记录（只接受直接删除的那些）。先备份数据库；子附件、子笔记、标注、下级集合随之删除；
+/// 删掉没人引用的文件记录；没了的附件的原件挪进废纸篓（`originals::trash_gone`，能找回），空了的条目文件夹删掉。
+pub fn delete_forever(c: &Connection, backups: &Path, studio: &Studio, trash: &originals::Trash, targets: &[Target]) -> Result<(DeleteReport, Vec<DocRef>), String> {
     if targets.is_empty() {
         return Ok((DeleteReport::default(), vec![]));
     }
@@ -746,6 +741,7 @@ pub fn delete_forever(c: &Connection, backups: &Path, attachments_dir: &Path, ta
     }
     let backup = crate::backup::snapshot(c, backups, "before-delete")?;
     crate::backup::prune_safety(backups, crate::backup::KEEP_SAFETY)?;
+    let owned = originals::owned(c)?;
     let tx = Tx::begin(c)?;
     let mut refs = docs(targets);
     // 1.3.5：要删的附件（直接删的、随文献一起删的）先从知识库摘开。附件的 id 会被下一个新附件重用，
@@ -781,15 +777,8 @@ pub fn delete_forever(c: &Connection, backups: &Path, attachments_dir: &Path, ta
         tx.execute("DELETE FROM files WHERE sha256 = ?1", [sha]).map_err(err)?;
     }
     tx.commit()?;
-    // 数据库提交之后再删文件：就算删文件失败，库也是一致的（多出的文件无害）。
-    // 还有备份用到的文件留着（刚做的「永久删除前」备份就用到），恢复备份时附件还在；备份清理掉之后再删。
-    let files_removed = match crate::backup::sweep_files(c, backups, attachments_dir) {
-        Ok(n) => n,
-        Err(e) => {
-            eprintln!("清理附件文件失败：{e}");
-            0
-        }
-    };
+    // 数据库提交之后再挪文件：挪不成也不要紧（库是一致的，多出的文件无害）
+    let files_removed = originals::trash_gone(c, studio, trash, &owned);
     let report = DeleteReport {
         records: targets.len(),
         files_removed,
@@ -799,9 +788,9 @@ pub fn delete_forever(c: &Connection, backups: &Path, attachments_dir: &Path, ta
 }
 
 /// 清空回收站。
-pub fn empty_trash(c: &Connection, backups: &Path, attachments_dir: &Path) -> Result<(DeleteReport, Vec<DocRef>), String> {
+pub fn empty_trash(c: &Connection, backups: &Path, studio: &Studio, trash: &originals::Trash) -> Result<(DeleteReport, Vec<DocRef>), String> {
     let all = trashed(c)?;
-    delete_forever(c, backups, attachments_dir, &all)
+    delete_forever(c, backups, studio, trash, &all)
 }
 
 /// 文件库里没有任何附件引用的文件（主文件看 attachments.sha256，快照资源看 source_meta.extraFiles）

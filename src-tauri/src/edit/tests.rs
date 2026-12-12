@@ -209,19 +209,25 @@ fn id_of(c: &Connection, table: &str, key: &str) -> i64 {
     c.query_row(&format!("SELECT id FROM {table} WHERE source_key = ?1"), [key], |r| r.get(0)).unwrap()
 }
 
-fn store_files(p: &DataPaths) -> usize {
-    fn walk(d: &Path) -> usize {
-        std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| if e.path().is_dir() { walk(&e.path()) } else { 1 }).sum()).unwrap_or(0)
-    }
-    walk(&p.attachments)
+fn count_files(d: &Path) -> usize {
+    std::fs::read_dir(d).map(|rd| rd.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')).map(|e| if e.path().is_dir() { count_files(&e.path()) } else { 1 }).sum()).unwrap_or(0)
+}
+
+/// 库里记着的原件都在 Studio 里
+fn all_present(c: &Connection, studio: &crate::studio::Studio) -> bool {
+    let mut st = c.prepare("SELECT path FROM attachments WHERE path IS NOT NULL").unwrap();
+    let paths: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    !paths.is_empty() && paths.iter().all(|p| studio.abs(p).unwrap().is_file())
 }
 
 #[test]
-fn trash_restore_and_delete_forever_with_file_cleanup() {
+fn trash_restore_and_delete_forever_moves_files_to_the_trash() {
     let e = zotero_env("edit-trash");
     let c = &e.c;
-    let files_before = store_files(&e.paths);
-    assert_eq!(files_before as i64, one::<i64>(c, "SELECT COUNT(*) FROM files"));
+    let (studio, bin) = (e.paths.studio(), e.paths.trash());
+    assert_eq!(bin, crate::originals::Trash::Folder(e.paths.root.join("Trash")), "测试不往系统废纸篓里放");
+    assert!(all_present(c, &studio));
+    let files_before = count_files(&studio.library());
 
     // 恢复子附件：父条目一起回来
     let att12 = id_of(c, "attachments", "ATT00012");
@@ -230,51 +236,54 @@ fn trash_restore_and_delete_forever_with_file_cleanup() {
     let refs = restore(c, &[Target { kind: Kind::Attachment, id: att12 }]).unwrap();
     assert!(refs.contains(&DocRef::item(j5)));
     assert_eq!(one::<Option<String>>(c, &format!("SELECT deleted_at FROM items WHERE id = {j5}")), None);
+    assert_eq!(count_files(&studio.library()), files_before, "进回收站、拿回来，文件都不动");
 
     // 只能永久删除回收站里的
-    assert!(delete_forever(c, &e.paths.backups, &e.paths.attachments, &[Target::item(j5)]).unwrap_err().contains("回收站"));
+    assert!(delete_forever(c, &e.paths.backups, &studio, &bin, &[Target::item(j5)]).unwrap_err().contains("回收站"));
 
-    // 删 JRNL0005：它的 PDF（trashed.pdf）没人再用，文件记录删掉；文件本身还被「永久删除前」的备份用到，先留着
+    // 删 JRNL0005：它的 PDF（trashed.pdf）挪进废纸篓，空了的条目文件夹删掉，文件记录也删掉
     trash(c, &[Target::item(j5)]).unwrap();
     let sha12: String = one(c, &format!("SELECT sha256 FROM attachments WHERE id = {att12}"));
-    let (report, refs) = delete_forever(c, &e.paths.backups, &e.paths.attachments, &[Target::item(j5)]).unwrap();
-    assert_eq!((report.records, report.files_removed), (1, 0));
+    let rel12: String = one(c, &format!("SELECT path FROM attachments WHERE id = {att12}"));
+    assert!(rel12.starts_with(&format!("Library/{j5}/")), "{rel12}");
+    let (report, refs) = delete_forever(c, &e.paths.backups, &studio, &bin, &[Target::item(j5)]).unwrap();
+    assert_eq!((report.records, report.files_removed), (1, 1));
     assert!(report.backup_file.as_deref().is_some_and(|f| f.ends_with("-before-delete.db")));
     assert_eq!(refs, vec![DocRef::item(j5)]);
     assert_eq!(one::<i64>(c, &format!("SELECT COUNT(*) FROM attachments WHERE id = {att12}")), 0, "子附件随之删除");
     assert_eq!(one::<i64>(c, "SELECT COUNT(*) FROM notes WHERE source_key = 'NOTE0003'"), 0, "子笔记随之删除");
     assert_eq!(one::<i64>(c, &format!("SELECT COUNT(*) FROM files WHERE sha256 = '{sha12}'")), 0);
-    assert_eq!(store_files(&e.paths), files_before, "备份还用到，文件留着");
+    assert!(!studio.library().join(j5.to_string()).exists(), "空了的条目文件夹删掉");
+    let name = std::path::Path::new(&rel12).file_name().unwrap();
+    assert!(e.paths.root.join("Trash").join(name).is_file(), "在废纸篓里能找回");
+    assert_eq!(count_files(&studio.library()), files_before - 1);
 
-    // 删带内嵌图片的笔记：图片随笔记删除，但同样内容还被快照（ATT00002 的资源文件）引用，文件保留
+    // 删带内嵌图片的笔记：图片随笔记删除，它那一份挪进废纸篓；同样内容还被快照（ATT00002 的资源文件）引用，文件记录和快照旁边那份都留着
     let note2 = id_of(c, "notes", "NOTE0002");
     let png: String = one(c, "SELECT sha256 FROM attachments WHERE source_key = 'ATT00011'");
     trash(c, &[Target { kind: Kind::Note, id: note2 }]).unwrap();
-    let (report, _) = delete_forever(c, &e.paths.backups, &e.paths.attachments, &[Target { kind: Kind::Note, id: note2 }]).unwrap();
-    assert_eq!(report.files_removed, 0);
+    let (report, _) = delete_forever(c, &e.paths.backups, &studio, &bin, &[Target { kind: Kind::Note, id: note2 }]).unwrap();
+    assert_eq!(report.files_removed, 1);
     assert_eq!(one::<i64>(c, "SELECT COUNT(*) FROM attachments WHERE source_key = 'ATT00011'"), 0);
     assert_eq!(one::<i64>(c, &format!("SELECT COUNT(*) FROM files WHERE sha256 = '{png}'")), 1, "快照资源还在用");
+    assert!(all_present(c, &studio));
 
     // 子附件直接删除后永久删除：所属文献的索引要重写
     let j1 = id_of(c, "items", "JRNL0001");
     let att13 = id_of(c, "attachments", "ATT00013");
-    let (_, refs) = delete_forever(c, &e.paths.backups, &e.paths.attachments, &[Target { kind: Kind::Attachment, id: att13 }]).unwrap();
+    let (_, refs) = delete_forever(c, &e.paths.backups, &studio, &bin, &[Target { kind: Kind::Attachment, id: att13 }]).unwrap();
     assert!(refs.contains(&DocRef::item(j1)));
 
     // 清空回收站
-    let (report, _) = empty_trash(c, &e.paths.backups, &e.paths.attachments).unwrap();
+    let (report, _) = empty_trash(c, &e.paths.backups, &studio, &bin).unwrap();
     assert_eq!(report.records, 2, "NOTE0004 与集合 COLL0006（还有随它的 COLL0007）");
     assert_eq!(library::overview(c).unwrap().trash, 0);
     assert_eq!(one::<i64>(c, "SELECT COUNT(*) FROM collections WHERE source_key IN ('COLL0006', 'COLL0007')"), 0);
-    assert_eq!(empty_trash(c, &e.paths.backups, &e.paths.attachments).unwrap().0.records, 0);
+    assert_eq!(empty_trash(c, &e.paths.backups, &studio, &bin).unwrap().0.records, 0);
     let deletes = crate::backup::list(&e.paths.backups).unwrap().into_iter().filter(|b| b.label == "before-delete").count();
     assert!((1..=crate::backup::KEEP_SAFETY).contains(&deletes), "永久删除前的备份只留最近几份");
-
-    // 备份都清理掉之后，没人用的文件才删；文件库与记录一致
-    std::fs::remove_dir_all(&e.paths.backups).unwrap();
-    assert!(crate::backup::sweep_files(c, &e.paths.backups, &e.paths.attachments).unwrap() >= 1);
-    assert!(!e.paths.attachments.join(store::rel_path(&sha12, "pdf")).exists());
-    assert_eq!(store_files(&e.paths) as i64, one::<i64>(c, "SELECT COUNT(*) FROM files"), "文件库与记录一致");
+    assert!(all_present(c, &studio), "留下的附件的原件都还在");
+    assert_eq!(count_files(&studio.library()) + count_files(&e.paths.root.join("Trash")), files_before, "删掉的都在废纸篓里");
 }
 
 #[test]
@@ -328,7 +337,7 @@ fn merge_carries_field_sources_and_keeps_what_the_owner_cleared() {
 fn add_and_rename_attachments() {
     let dir = temp_dir("edit-attach");
     let c = memory_db();
-    let root = dir.join("attachments");
+    let root = crate::studio::Studio::new(dir.join("Studio"));
     let src = dir.join("Smith 2019.PDF");
     std::fs::write(&src, b"%PDF-1.4 synthetic").unwrap();
     let item = item_create(&c, "journalArticle", None).unwrap();
@@ -337,10 +346,14 @@ fn add_and_rename_attachments() {
     let (title, ctype, status, sha): (String, String, String, String) =
         c.query_row("SELECT title, content_type, status, sha256 FROM attachments WHERE id = ?1", [a], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
     assert_eq!((title.as_str(), ctype.as_str(), status.as_str()), ("Smith 2019.PDF", "application/pdf", "ok"));
-    assert!(root.join(&sha[..2]).join(format!("{sha}.pdf")).is_file());
+    let rel: String = one(&c, &format!("SELECT path FROM attachments WHERE id = {a}"));
+    assert_eq!(rel, format!("Library/{item}/Smith 2019.pdf"), "没有作者、年份、题名：用原文件名");
+    assert_eq!(zotero_import::util::hash_file(&root.abs(&rel).unwrap()).unwrap().0, sha);
+    assert!(std::fs::metadata(root.abs(&rel).unwrap()).unwrap().permissions().readonly(), "写入后只读");
     assert!(src.is_file(), "原文件不动");
     let (b, _) = attachment_add(&c, &root, None, &src).unwrap();
-    assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM files"), 1, "同样内容只存一份");
+    assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM files"), 1, "同样内容只记一条");
+    assert_eq!(one::<String>(&c, &format!("SELECT path FROM attachments WHERE id = {b}")), format!("Library/a{b}/Smith 2019.pdf"), "独立附件各有一份");
     assert_eq!(list(&c, Scope::All).iter().filter(|r| r.kind == "attachment").count(), 1, "独立附件出现在列表里");
     attachment_rename(&c, b, "新名字.pdf").unwrap();
     assert_eq!(one::<String>(&c, &format!("SELECT title FROM attachments WHERE id = {b}")), "新名字.pdf");
@@ -367,7 +380,7 @@ fn emptying_trash_with_a_trashed_child_and_its_parent_and_kb_detach() {
     c.execute("INSERT INTO passages (material_id, seq, text, attachment_id, pdf_page) SELECT id, 1, '第一页', ?1, 1 FROM kb_materials WHERE uid = 'm-att12'", params![att12]).unwrap();
     trash(c, &[Target { kind: Kind::Attachment, id: att12 }]).unwrap();
     trash(c, &[Target::item(j5)]).unwrap();
-    let (report, refs) = empty_trash(c, &e.paths.backups, &e.paths.attachments).unwrap();
+    let (report, refs) = empty_trash(c, &e.paths.backups, &e.paths.studio(), &e.paths.trash()).unwrap();
     assert!(report.records >= 2);
     assert!(refs.contains(&DocRef::item(j5)));
     assert_eq!(one::<i64>(c, &format!("SELECT COUNT(*) FROM attachments WHERE id = {att12}")), 0);

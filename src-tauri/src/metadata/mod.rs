@@ -766,6 +766,8 @@ impl Queue {
 /// 后台线程借用数据库的方式（App 里是 AppState，测试里是一个连接）
 pub trait Db {
     fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String>;
+    /// 补全改了这几份文档以后（在同一把锁里）：App 里照新题名给原件改名（`originals::sync`）
+    fn changed(&self, _c: &Connection, _refs: &[crate::search::DocRef]) {}
 }
 
 /// 跑完队列。开始前做一份 `before-metadata` 备份（`backups` 为 None 时不做）；连续 3 次连不上网络就停。
@@ -833,6 +835,7 @@ pub fn work<D: Db>(db: &D, http: &dyn Http, pacer: &mut Pacer, queue: &Queue, ba
             if let Err(e) = crate::search::update(c, &refs) {
                 eprintln!("更新搜索索引失败：{e}");
             }
+            db.changed(c, &refs);
             Ok(res)
         });
         queue.update(|p| {

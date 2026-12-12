@@ -67,14 +67,13 @@ impl Approve for Never {
 
 /// 文献库里这个附件能不能给模型读：不在回收站、是 PDF、文件在
 pub fn library_pdf(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, id: i64) -> Result<PathBuf, String> {
-    let attachments = &paths.attachments;
     let ok: bool = c
         .query_row(&format!("SELECT EXISTS (SELECT 1 FROM ({}) x WHERE x.attachment_id = ?1)", super::store::LIBRARY_PDFS), [id], |r| r.get(0))
         .map_err(crate::common::err)?;
     if !ok {
         return Err(format!("文献库里没有 PDF-{id}（不是 PDF、在回收站里，或者文件丢了）。"));
     }
-    match crate::library::attachment_target(c, attachments, id)? {
+    match crate::library::attachment_target(c, &crate::studio::resolve(c, &paths.root), id)? {
         crate::library::Openable::File(p) => Ok(p),
         _ => Err(format!("PDF-{id} 不是文件。")),
     }

@@ -1,0 +1,295 @@
+//! Studio：站主的文件都在这里（3.0.0，`docs/brief-3.x.md` 第一节）。数据目录只放库、派生数据和缓存。
+//!
+//! - 位置：设置 `studio.home`（绝对路径）。没设时正式版（发布构建、数据目录是 `~/Pith`）是 `~/Documents/Studio`，
+//!   别的（调试构建、测试、换了数据目录的打包版）是 `<数据目录>/Studio`。
+//! - **非正式版任何时候都不解析到 `~/Documents/Studio`**：设置里写着它（或它里面）也当没设。
+//! - 库里记的路径一律相对 Studio（`rel`、`abs`），整个文件夹挪走再指过去以后照常。
+//! - 骨架：启动时、换位置时只建没有的文件夹，Studio 里别的东西一律不动。
+//! - 所有模块只从这里取 Studio 下的位置，不自己拼。
+
+use rusqlite::Connection;
+use std::path::{Component, Path, PathBuf};
+
+/// 设置里的 Studio 位置
+pub const HOME_KEY: &str = "studio.home";
+/// 不再读的旧设置：项目的默认位置（3.0.0 起固定是 `<Studio>/Projects`）
+const RETIRED: [&str; 1] = ["project.home"];
+
+/// 骨架：启动时、换位置时确保在
+pub const SKELETON: [&str; 16] =
+    ["Library", "Sources", "Notes", "Reports", "Maps", "Chats", "Chats/Claude", "Chats/ChatGPT", "Chats/Gemini", "Chats/Muse", "Chats/Pith", "Skills", "Scripts", "CLI", "Projects", "LLM"];
+
+/// 原件、本机模型、命令行工具：不能当项目文件夹，也不能当入库来源盯着
+pub const SEALED: [&str; 4] = ["Library", "Sources", "LLM", "CLI"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Studio {
+    pub root: PathBuf,
+}
+
+impl Studio {
+    pub fn new(root: PathBuf) -> Self {
+        Studio { root }
+    }
+
+    /// 文献原件：`Library/<条目号>/<文件名>`（`originals`）
+    pub fn library(&self) -> PathBuf {
+        self.root.join("Library")
+    }
+    /// 非学术的原件（网页快照、本机文件）
+    #[allow(dead_code)] // 第 3 步的后半段（Sources、Skills、Chats/Pith）接上
+    pub fn sources(&self) -> PathBuf {
+        self.root.join("Sources")
+    }
+    /// 站主的技能
+    #[allow(dead_code)] // 第 3 步的后半段（Sources、Skills、Chats/Pith）接上
+    pub fn skills(&self) -> PathBuf {
+        self.root.join("Skills")
+    }
+    /// 新建项目默认放这里
+    pub fn projects(&self) -> PathBuf {
+        self.root.join("Projects")
+    }
+    /// 各家的对话：`Chats/<Claude|ChatGPT|Gemini|Muse|Pith>`
+    #[allow(dead_code)] // 第 3 步的后半段（Sources、Skills、Chats/Pith）接上
+    pub fn chats(&self, client: &str) -> PathBuf {
+        self.root.join("Chats").join(client)
+    }
+    /// 不能当项目、不能当入库来源的那几个文件夹
+    pub fn sealed(&self) -> Vec<PathBuf> {
+        SEALED.iter().map(|d| self.root.join(d)).collect()
+    }
+
+    /// 库里记的相对路径 → 绝对路径。只认 `/` 分隔、每段都是普通名字的（库可能是从外面恢复来的，别让它指到 Studio 外面）
+    pub fn abs(&self, rel: &str) -> Option<PathBuf> {
+        // 逐段看原文（`Path::components` 会把 `.` 吃掉）：每段都是普通名字
+        let ok = rel.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != ".." && !seg.contains('\\'));
+        ok.then(|| self.root.join(rel))
+    }
+
+    /// Studio 里的绝对路径 → 库里记的相对路径（`/` 分隔）。不在 Studio 里的交回 None
+    pub fn rel(&self, abs: &Path) -> Option<String> {
+        let r = abs.strip_prefix(&self.root).ok()?;
+        let parts: Vec<String> = r.components().map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        }).collect::<Option<_>>()?;
+        (!parts.is_empty()).then(|| parts.join("/"))
+    }
+
+    /// 骨架里没有的文件夹建出来；已有的、别的文件和文件夹一律不动
+    pub fn ensure(&self) -> Result<(), String> {
+        for d in SKELETON {
+            let p = self.root.join(d);
+            if !p.is_dir() {
+                std::fs::create_dir_all(&p).map_err(|e| format!("建不了 Studio 的文件夹 {d}：{e}"))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 正式的 Studio（`~/Documents/Studio`）。非正式版永远不解析到它
+fn real_studio() -> PathBuf {
+    crate::project::home().join("Documents").join("Studio")
+}
+
+/// `p` 是正式的 Studio 或在它里面（按路径比，也按真身比：符号链接、/private 这类）
+fn touches_real(p: &Path) -> bool {
+    let real = real_studio();
+    if p.starts_with(&real) {
+        return true;
+    }
+    let (rp, rr) = (crate::project::roots::real(p), crate::project::roots::real(&real));
+    rp.starts_with(&rr)
+}
+
+/// 这是正式版：发布构建，数据目录是 `~/Pith`（没用 `PITH_DATA_DIR` 换到别处）
+pub fn official(data: &Path) -> bool {
+    !crate::paths::is_dev() && data == crate::project::home().join(crate::paths::data_dir_name())
+}
+
+/// 没设位置时的 Studio
+pub fn default_root(data: &Path) -> PathBuf {
+    if official(data) { real_studio() } else { data.join("Studio") }
+}
+
+/// 现在的 Studio：设置里的位置，没设（或非正式版指到正式的 Studio）时用默认
+pub fn resolve(c: &Connection, data: &Path) -> Studio {
+    let set = crate::metadata::setting(c, HOME_KEY).ok().flatten().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute());
+    let official = official(data);
+    let root = match set {
+        Some(p) if official || !touches_real(&p) => p,
+        _ => default_root(data),
+    };
+    // 数据目录本身放在正式的 Studio 里（没人这么放）：非正式版也不落进去
+    if !official && touches_real(&root) {
+        return Studio::new(std::env::temp_dir().join("Pith Dev Studio"));
+    }
+    Studio::new(root)
+}
+
+/// 启动时（数据库打开以后）、整库恢复以后：删掉旧设置，补骨架。尽力而为
+pub fn on_startup(c: &Connection, data: &Path) {
+    for k in RETIRED {
+        if let Err(e) = crate::metadata::put_setting(c, k, None) {
+            eprintln!("删不掉旧设置 {k}：{e}");
+        }
+    }
+    if let Err(e) = resolve(c, data).ensure() {
+        eprintln!("{e}");
+    }
+}
+
+/// 换位置（空：回到默认）：只换指向、在新位置补骨架，不搬文件（站主自己在 Finder 里挪整个文件夹，再来这里指一下）
+pub fn set_home(c: &Connection, data: &Path, raw: Option<&str>) -> Result<Studio, String> {
+    let home = crate::project::home();
+    let path = match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(r) => Some(crate::project::roots::normalize(r, &home)?),
+        None => None,
+    };
+    if let Some(p) = &path {
+        if p.parent().is_none() || *p == crate::project::roots::real(&home) {
+            return Err("不能把整个磁盘或家目录当 Studio。".into());
+        }
+        for (what, base) in crate::project::roots::off_limits(&home) {
+            if p.starts_with(&base) || base.starts_with(p) {
+                return Err(format!("{what}不能当 Studio，也不能和它套在一起。"));
+            }
+        }
+        let real_data = crate::project::roots::real(data);
+        if p.starts_with(&real_data) && !p.starts_with(real_data.join("Studio")) {
+            return Err("Pith 的数据目录不能当 Studio。".into());
+        }
+        if !official(data) && touches_real(p) {
+            return Err("开发版不用正式的 Studio。".into());
+        }
+    }
+    let value = path.as_ref().map(|p| p.to_string_lossy().into_owned());
+    crate::metadata::put_setting(c, HOME_KEY, value.as_deref())?;
+    let s = resolve(c, data);
+    s.ensure()?;
+    Ok(s)
+}
+
+/// 库里记着有文件的附件个数（测试、核对用）
+#[cfg(test)]
+pub fn recorded(c: &Connection) -> Result<i64, String> {
+    c.query_row("SELECT COUNT(*) FROM attachments WHERE path IS NOT NULL", [], |r| r.get(0)).map_err(crate::common::err)
+}
+
+// ---------------- 命令 ----------------
+
+#[tauri::command(async)]
+pub fn studio_home_set(app: crate::AppHandle, state: tauri::State<crate::AppState>, path: Option<String>) -> Result<String, String> {
+    let s = state.with_db(|c| set_home(c, &state.paths.root, path.as_deref()))?;
+    // 换了位置：后台把记着的原件在新位置上过一遍（找不到的标缺失，回来的变回正常）
+    crate::originals::start_scan(&app);
+    Ok(s.root.display().to_string())
+}
+
+#[tauri::command]
+pub fn studio_reveal(app: crate::AppHandle, state: tauri::State<crate::AppState>) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let s = state.with_db(|c| Ok(resolve(c, &state.paths.root)))?;
+    s.ensure()?;
+    app.opener().open_path(s.root.display().to_string(), None::<&str>).map_err(|e| format!("打不开 Studio：{e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::tests::{memory_db, temp_dir};
+
+    /// 调试构建、测试解析不到正式的 Studio：没设、设成它、设成它里面、经符号链接指过去，都落回 `<数据目录>/Studio`
+    #[test]
+    fn debug_builds_never_resolve_to_the_real_studio() {
+        let dir = temp_dir("studio-guard");
+        let data = dir.join("data");
+        let c = memory_db();
+        assert!(!official(&data) && !official(&crate::project::home().join("Pith")), "调试构建不是正式版");
+        assert_eq!(resolve(&c, &data).root, data.join("Studio"));
+        let real = real_studio();
+        for p in [real.clone(), real.join("Library"), real.join("x/y")] {
+            crate::metadata::put_setting(&c, HOME_KEY, Some(&p.to_string_lossy())).unwrap();
+            assert_eq!(resolve(&c, &data).root, data.join("Studio"), "{}", p.display());
+        }
+        #[cfg(unix)]
+        {
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            crate::metadata::put_setting(&c, HOME_KEY, Some(&link.to_string_lossy())).unwrap();
+            assert_eq!(resolve(&c, &data).root, data.join("Studio"), "经符号链接指过去的也不认");
+        }
+        // 数据目录放在正式的 Studio 里：也不落进去
+        assert!(!touches_real(&resolve(&c, &real.join("data")).root));
+        // 换位置时就拒绝
+        crate::metadata::put_setting(&c, HOME_KEY, None).unwrap();
+        assert!(set_home(&c, &data, Some(&real.to_string_lossy())).unwrap_err().contains("开发版"));
+        assert!(set_home(&c, &data, Some("~/Documents/Studio/sub")).is_err());
+        assert_eq!(resolve(&c, &data).root, data.join("Studio"));
+    }
+
+    #[test]
+    fn skeleton_fills_in_only_what_is_missing() {
+        let dir = temp_dir("studio-skeleton");
+        let s = Studio::new(dir.join("Studio"));
+        std::fs::create_dir_all(s.root.join("LLM/models")).unwrap();
+        std::fs::write(s.root.join("LLM/models/m.bin"), b"model").unwrap();
+        std::fs::create_dir_all(s.root.join("站主自己的")).unwrap();
+        std::fs::write(s.root.join("站主自己的/a.txt"), b"a").unwrap();
+        s.ensure().unwrap();
+        for d in SKELETON {
+            assert!(s.root.join(d).is_dir(), "{d}");
+        }
+        assert_eq!(std::fs::read(s.root.join("LLM/models/m.bin")).unwrap(), b"model");
+        assert_eq!(std::fs::read(s.root.join("站主自己的/a.txt")).unwrap(), b"a");
+        s.ensure().unwrap();
+    }
+
+    #[test]
+    fn moving_the_studio_keeps_relative_paths_working() {
+        let dir = temp_dir("studio-move");
+        let data = dir.join("data");
+        let c = memory_db();
+        let a = resolve(&c, &data);
+        a.ensure().unwrap();
+        let rel = "Library/1/Smith 2020 Title.pdf";
+        std::fs::create_dir_all(a.root.join("Library/1")).unwrap();
+        std::fs::write(a.abs(rel).unwrap(), b"%PDF").unwrap();
+        assert_eq!(a.rel(&a.abs(rel).unwrap()).as_deref(), Some(rel));
+        // 站主在 Finder 里把整个文件夹挪走，再来设置里指一下
+        let moved = dir.join("elsewhere").join("My Studio");
+        std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        std::fs::rename(&a.root, &moved).unwrap();
+        let b = set_home(&c, &data, Some(&moved.to_string_lossy())).unwrap();
+        assert_eq!(b.root, crate::project::roots::real(&moved));
+        assert_eq!(std::fs::read(b.abs(rel).unwrap()).unwrap(), b"%PDF");
+        assert!(b.projects().is_dir() && b.chats("Pith").is_dir());
+        // 回到默认
+        assert_eq!(set_home(&c, &data, None).unwrap().root, data.join("Studio"));
+    }
+
+    #[test]
+    fn relative_paths_stay_inside() {
+        let s = Studio::new("/S".into());
+        for bad in ["", "../x", "/etc/x", "Library/../../x", "Library/./x", "a\\b"] {
+            assert!(s.abs(bad).is_none(), "{bad}");
+        }
+        assert_eq!(s.abs("Library/1/a b.pdf"), Some(PathBuf::from("/S/Library/1/a b.pdf")));
+        assert_eq!(s.rel(Path::new("/S/Library/1/a.pdf")).as_deref(), Some("Library/1/a.pdf"));
+        assert_eq!(s.rel(Path::new("/T/a.pdf")), None);
+        assert_eq!(s.rel(Path::new("/S")), None);
+    }
+
+    #[test]
+    fn the_old_project_home_setting_is_retired() {
+        let dir = temp_dir("studio-retired");
+        let c = memory_db();
+        crate::metadata::put_setting(&c, "project.home", Some("/x")).unwrap();
+        on_startup(&c, &dir.join("data"));
+        assert_eq!(crate::metadata::setting(&c, "project.home").unwrap(), None);
+        assert!(dir.join("data/Studio/Library").is_dir());
+        assert_eq!(recorded(&c).unwrap(), 0);
+    }
+}

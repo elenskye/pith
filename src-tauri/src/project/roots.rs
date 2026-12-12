@@ -3,7 +3,8 @@
 //! （`.ssh`、`.config` 这些）和它们里面，`~/Documents`、`~/Desktop`、`~/Downloads` 本身）。
 //! 路径都先规范化（`normalize`：展开 `~`、跟着符号链接走到真身），再比。
 //!
-//! 唯一的例外：开发版、测试默认把项目建在数据目录下的 `Studio/`（`~/Pith Dev/Studio/`），那一层里面可以。
+//! Studio（`studio`）里面照 Studio 的规矩：Studio 本身、`Projects/` 本身不行，放原件、模型、命令行工具的
+//! `Library/`、`Sources/`、`LLM/`、`CLI/` 和它们里面不行，别的都可以（开发版、测试的 Studio 在数据目录下：`~/Pith Dev/Studio/`）。
 
 use std::path::{Component, Path, PathBuf};
 
@@ -81,18 +82,22 @@ pub struct Fence {
     pub home: PathBuf,
     /// 这个 Pith 的数据目录
     pub data: PathBuf,
-    /// 数据目录下可以放项目的那一层（`<数据目录>/Studio`）
+    /// Studio（里面可以放项目，`sealed` 除外）
     pub studio: PathBuf,
+    /// Studio 里不能当项目的：`Library/`、`Sources/`、`LLM/`、`CLI/`
+    pub sealed: Vec<PathBuf>,
     /// 别的不能碰的：Zotero、正式版和开发版的数据目录（名字, 路径）
     pub off_limits: Vec<(&'static str, PathBuf)>,
 }
 
 impl Fence {
-    pub fn new(home: &Path, data: &Path) -> Fence {
+    pub fn new(home: &Path, data: &Path, studio: &Path) -> Fence {
         let home = real(home);
         let data = real(data);
+        let studio = real(studio);
         Fence {
-            studio: data.join("Studio"),
+            sealed: crate::studio::SEALED.iter().map(|d| studio.join(d)).collect(),
+            studio,
             off_limits: off_limits(&home),
             home,
             data,
@@ -110,9 +115,19 @@ impl Fence {
         if inside(path, &self.home) {
             return Err("这个文件夹包着家目录，不能当项目。".into());
         }
+        if let Some(s) = self.sealed.iter().find(|s| inside(s, path)) {
+            let name = s.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            return Err(format!("Studio 的 {name} 放原件、模型或命令行工具，不能当项目。"));
+        }
+        if path == self.studio.join("Projects") {
+            return Err("Studio 的 Projects 是放项目的地方：在里面建一个文件夹。".into());
+        }
         let in_studio = inside(&self.studio, path) && path != self.studio;
         if !in_studio && (inside(&self.data, path) || inside(path, &self.data)) {
             return Err("Pith 的数据目录不能当项目，也不能和它套在一起。".into());
+        }
+        if inside(path, &self.studio) {
+            return Err("Studio 和包着它的文件夹不能当项目：在 Studio 里面选一个文件夹。".into());
         }
         if !in_studio && let Ok(rel) = path.strip_prefix(&self.home) {
             let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
@@ -130,8 +145,8 @@ impl Fence {
             }
         }
         for (what, p) in &self.off_limits {
-            // 开发版的数据目录下的 Studio 是项目默认的位置
-            if in_studio && p == &self.data {
+            // Studio 在开发版的数据目录下
+            if in_studio && inside(p, &self.studio) {
                 continue;
             }
             if inside(p, path) || inside(path, p) {
@@ -179,7 +194,7 @@ mod tests {
         let home = real(&dir);
         let data = home.join("Pith Dev");
         std::fs::create_dir_all(&data).unwrap();
-        let f = Fence::new(&home, &data);
+        let f = Fence::new(&home, &data, &data.join("Studio"));
         let none: Vec<(String, String)> = vec![];
         assert!(f.check(Path::new("/"), &none).is_err());
         assert!(f.check(&home, &none).is_err());
@@ -188,6 +203,17 @@ mod tests {
         assert!(f.check(&data.join("backups"), &none).is_err(), "数据目录里面");
         assert!(f.check(&data.join("Studio"), &none).is_err(), "Studio 本身不行");
         assert!(f.check(&data.join("Studio/demo"), &none).is_ok(), "Studio 里面可以");
+        assert!(f.check(&data.join("Studio/Projects/demo"), &none).is_ok(), "Studio/Projects 里面可以");
+        assert!(f.check(&data.join("Studio/Projects"), &none).is_err(), "Projects 本身不行");
+        for sealed in ["Library", "Library/12", "Sources/Web", "LLM", "CLI/gcloud"] {
+            assert!(f.check(&data.join("Studio").join(sealed), &none).unwrap_err().contains("Studio 的"), "{sealed}");
+        }
+        // 正式版的 Studio 在 ~/Documents 下：同样的规矩
+        let official = Fence::new(&home, &home.join("Pith"), &home.join("Documents/Studio"));
+        assert!(official.check(&home.join("Documents/Studio/Projects/a"), &none).is_ok());
+        assert!(official.check(&home.join("Documents/Studio/Library"), &none).is_err());
+        assert!(official.check(&home.join("Documents/Studio"), &none).is_err(), "Studio 本身不行");
+        assert!(official.check(&home.join("Documents"), &none).is_err(), "包着 Studio 的也不行");
         assert!(f.check(&home.join("Zotero"), &none).is_err());
         assert!(f.check(&home.join("Zotero/storage"), &none).is_err());
         assert!(f.check(&home.join("Pith"), &none).is_err(), "正式版的数据目录");
@@ -205,7 +231,7 @@ mod tests {
         let home = real(&dir);
         let data = home.join("Pith Dev");
         std::fs::create_dir_all(&data).unwrap();
-        let f = Fence::new(&home, &data);
+        let f = Fence::new(&home, &data, &data.join("Studio"));
         let none: Vec<(String, String)> = vec![];
         for no in ["Library", "Library/Application Support/Some App", "Library/Keychains", "Library/Mobile Documents", "Library/CloudStorage", ".ssh", ".config/gh", ".claude/projects/x", "Documents", "Desktop", "Downloads"] {
             assert!(f.check(&home.join(no), &none).is_err(), "{no}");
@@ -214,7 +240,7 @@ mod tests {
             assert!(f.check(&home.join(yes), &none).is_ok(), "{yes}");
         }
         // 数据目录在藏起来的文件夹里时（没人这么放，但规矩不该自己打架）：Studio 里面照样可以
-        let odd = Fence::new(&home, &home.join(".pith-data"));
+        let odd = Fence::new(&home, &home.join(".pith-data"), &home.join(".pith-data/Studio"));
         assert!(odd.check(&home.join(".pith-data/Studio/demo"), &none).is_ok());
     }
 }

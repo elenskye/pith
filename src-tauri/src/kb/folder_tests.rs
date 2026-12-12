@@ -184,7 +184,7 @@ fn a_pdf_already_in_the_library_is_planted_as_that_attachment() {
     let att = state
         .with_db(|c| {
             let item = crate::edit::item_create(c, "journalArticle", None)?;
-            crate::edit::attachment_add(c, &state.paths.attachments, Some(item), &path).map(|(a, _)| a)
+            crate::edit::attachment_add(c, &state.paths.studio(), Some(item), &path).map(|(a, _)| a)
         })
         .unwrap();
     let copy = dir.join("别处/副本.pdf");
@@ -290,7 +290,7 @@ fn a_local_pdf_goes_into_the_library_with_what_the_model_read_and_keeps_its_pass
         .with_db(|c| {
             let tx = crate::common::Tx::begin(c)?;
             let (item, mut refs) = to_library::create_item(c, &meta, None, &m.uid, "model")?;
-            let (att, more) = to_library::add_pdf(c, &state.paths.attachments, item, &stored, &file.name)?;
+            let (att, more) = to_library::add_pdf(c, &state.paths.studio(), item, &stored, &file.name)?;
             refs.extend(more);
             to_library::switch_to_attachment(c, material, file.id, att)?;
             tx.commit()?;

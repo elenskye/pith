@@ -280,7 +280,7 @@ fn library(state: &AppState) -> String {
                     let mut fields = std::collections::BTreeMap::new();
                     fields.insert("title".to_string(), title.clone());
                     crate::edit::item_update(c, item, &crate::edit::ItemPatch { fields, ..Default::default() })?;
-                    crate::edit::attachment_add(c, &state.paths.attachments, Some(item), &path).map(|_| ())
+                    crate::edit::attachment_add(c, &crate::studio::resolve(c, &state.paths.root), Some(item), &path).map(|_| ())
                 })
                 .unwrap();
             println!("加了 {title}");
@@ -337,7 +337,7 @@ fn check_marks(state: &AppState, cites: &[cite::Cite]) -> (usize, usize) {
     for x in cites {
         let (Some(passage), Some(a), Some(page)) = (x.passage, x.attachment, x.pdf_page) else { continue };
         pdf += 1;
-        let path = state.with_db(|c| crate::library::attachment_target(c, &state.paths.attachments, a)).unwrap();
+        let path = state.with_db(|c| crate::library::attachment_target(c, &crate::studio::resolve(c, &state.paths.root), a)).unwrap();
         let crate::library::Openable::File(path) = path else { continue };
         let text = state.with_db(|c| crate::kb::passages::get(c, passage)).unwrap().map(|p| p.text).unwrap_or_default();
         let doc = engine_pdf::Document::open(&path).unwrap();

@@ -38,14 +38,14 @@ pub fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
 }
 
-/// 这个 Pith 的规矩（数据目录来自 `DataPaths`）
-pub fn fence(data: &Path) -> roots::Fence {
-    roots::Fence::new(&home(), data)
+/// 这个 Pith 的规矩（数据目录来自 `DataPaths`，Studio 照设置）
+pub fn fence(c: &rusqlite::Connection, data: &Path) -> roots::Fence {
+    roots::Fence::new(&home(), data, &crate::studio::resolve(c, data).root)
 }
 
-/// 项目默认建在哪（设置里能改）
+/// 项目默认建在哪：`<Studio>/Projects`
 pub fn default_home(c: &rusqlite::Connection, data: &Path) -> PathBuf {
-    init::default_home(crate::metadata::setting(c, init::HOME_KEY).ok().flatten(), &home(), data)
+    crate::studio::resolve(c, data).projects()
 }
 
 /// 项目文件夹里的一个路径走到真身：真身还在 `root` 里才交回（软链接指到项目外的不认；不存在的也是 None）。

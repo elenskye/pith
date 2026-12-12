@@ -1,5 +1,6 @@
 //! 数据目录。正式版用 ~/Pith/；调试构建（tauri dev、cargo test）用 ~/Pith Dev/，
 //! 开发期间绝不碰正式目录。环境变量 PITH_DATA_DIR 可覆盖位置（临时运行、测量）。
+//! 3.0.0 起只放库、派生数据、备份、导出和缓存；站主的文件（文献原件等）在 Studio（`studio`）。
 
 use std::path::{Path, PathBuf};
 
@@ -26,8 +27,6 @@ pub struct DataPaths {
     pub search_db: PathBuf,
     /// 每份 PDF 每页的字（1.2.0）：派生数据，不进备份，和搜索索引分开（识别很贵，重建索引不删它）
     pub pdf_text_db: PathBuf,
-    /// 附件按 SHA-256 存放：attachments/<前 2 位>/<sha256>.<ext>
-    pub attachments: PathBuf,
     pub backups: PathBuf,
     pub exports: PathBuf,
     /// 对话里给模型看的页图（1.2.0 第 3 期，`gateway::images`）：按 SHA-256 存一份，不进备份（能从 PDF 重画）
@@ -40,7 +39,6 @@ impl DataPaths {
             library_db: root.join("library.db"),
             search_db: root.join("search.db"),
             pdf_text_db: root.join("pdf-text.db"),
-            attachments: root.join("attachments"),
             backups: root.join("backups"),
             exports: root.join("exports"),
             chat_images: root.join("chat-images"),
@@ -49,10 +47,21 @@ impl DataPaths {
     }
 
     pub fn ensure(&self) -> Result<(), String> {
-        for d in [&self.root, &self.attachments, &self.backups, &self.exports] {
+        for d in [&self.root, &self.backups, &self.exports] {
             std::fs::create_dir_all(d).map_err(|e| format!("无法创建数据目录 {}：{e}", d.display()))?;
         }
         Ok(())
+    }
+}
+
+/// 测试用：没设位置时的 Studio（`<数据目录>/Studio`）、永久删除放的废纸篓（`<数据目录>/Trash`）
+#[cfg(test)]
+impl DataPaths {
+    pub fn studio(&self) -> crate::studio::Studio {
+        crate::studio::Studio::new(self.root.join("Studio"))
+    }
+    pub fn trash(&self) -> crate::originals::Trash {
+        crate::originals::Trash::for_data(&self.root)
     }
 }
 
@@ -74,7 +83,6 @@ mod tests {
         let p = DataPaths::new("/r".into());
         assert_eq!(p.library_db, PathBuf::from("/r/library.db"));
         assert_eq!(p.search_db, PathBuf::from("/r/search.db"));
-        assert_eq!(p.attachments, PathBuf::from("/r/attachments"));
         assert_eq!(p.backups, PathBuf::from("/r/backups"));
         assert_eq!(p.exports, PathBuf::from("/r/exports"));
     }

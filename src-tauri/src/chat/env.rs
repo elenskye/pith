@@ -439,7 +439,7 @@ impl Env for ChatEnv<'_> {
             if let Some(p) = crate::project::store::of_conversation(c, conv)? {
                 return Err(format!("这段对话已经属于项目「{}」了。", p.name));
             }
-            crate::project::init::target(c, &crate::project::fence(data), &crate::project::default_home(c, data), req)
+            crate::project::init::target(c, &crate::project::fence(c, data), &crate::project::default_home(c, data), req)
         })?;
         if !target.plain {
             let card = AskCard::confirm("挂文件夹", &format!("把 {} 挂成项目「{}」？", target.root.display(), req.name.trim()), &[(ATTACH, "Pith 能读、能改里面的文件"), ("不要", "什么都不动")]);
@@ -452,7 +452,7 @@ impl Env for ChatEnv<'_> {
                 return Err(format!("这段对话已经属于项目「{}」了。", p.name));
             }
             let home = crate::project::default_home(c, data);
-            let made = crate::project::init::create(c, &crate::project::fence(data), &home, &crate::project::init::Templates::builtin(), req, &crate::text::now_iso())?;
+            let made = crate::project::init::create(c, &crate::project::fence(c, data), &home, &crate::project::init::Templates::builtin(), req, &crate::text::now_iso())?;
             crate::project::store::set_conversation(c, conv, Some(&made.project.uid))?;
             Ok(made.describe())
         })

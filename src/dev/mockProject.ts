@@ -10,8 +10,7 @@ let seq = 0;
 const uid = () => `pj${++seq}`;
 
 const HOME = "/Users/mock";
-const DEFAULT_HOME = `${HOME}/Pith Dev/Studio`;
-let homeSet: string | null = null;
+const DEFAULT_HOME = `${HOME}/Pith Dev/Studio/Projects`;
 
 export const KINDS: ProjectKind[] = [
   { id: "work", name: "Work", line: "出文档", questions: [{ key: "stack", ask: "交什么", default: "Word 或 PDF" }, { key: "check", ask: "谁看、怎么算好", default: "站主看过" }, { key: "boundaries", ask: "有什么不能碰", default: "没有" }] },
@@ -65,7 +64,7 @@ function check(path: string, except?: string) {
 export function createProject(path: string | null, name: string, slug: string, kind: string | null): ProjectCreated {
   if (!name.trim()) throw "要一个名字。";
   if (slug && !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(slug)) throw "英文短名只能用小写字母、数字、横线、点、下划线。";
-  const root = normalize(path ?? `${homeSet ?? DEFAULT_HOME}/${slug}`);
+  const root = normalize(path ?? `${DEFAULT_HOME}/${slug}`);
   const back = projects.find((p) => p.missing && p.slug === slug && path);
   if (back) {
     Object.assign(back, { root, missing: false, updatedAt: now() });
@@ -83,8 +82,7 @@ export function createProject(path: string | null, name: string, slug: string, k
 export const projectHandlers: Record<string, (a: Args) => unknown> = {
   project_list: () => structuredClone(projects),
   // 地址带 nogit：这台机器上没有 git（设置 › 项目里的「没有 git」）
-  project_setup: () => ({ kinds: KINDS, home: homeSet ?? DEFAULT_HOME, homeSet: !!homeSet, snapshots: !new URLSearchParams(location.search).has("nogit") }),
-  project_home_set: ({ path }) => void (homeSet = path ? normalize(String(path)) : null),
+  project_setup: () => ({ kinds: KINDS, home: DEFAULT_HOME, snapshots: !new URLSearchParams(location.search).has("nogit") }),
   project_create: ({ path, name, slug, kind }) => createProject((path as string | null) ?? null, String(name), String(slug ?? ""), (kind as string | null) ?? null),
   project_update: ({ uid: u, patch, root }) => {
     const p = find(u);

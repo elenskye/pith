@@ -64,7 +64,7 @@ fn reparsing_the_same_content_changes_nothing() {
         .unwrap();
     // 原著、译本：和对话框走同一条路，从附件文件重新解析
     for (uid, att) in [(&en, en_att), (&zh, zh_att)] {
-        let (text, _) = state.with_db(|c| commands::parse_epub(&std::fs::read(commands::attachment_file(c, &state.paths.attachments, att)?.path).unwrap())).unwrap();
+        let (text, _) = state.with_db(|c| commands::parse_epub(&std::fs::read(commands::attachment_file(c, &state.paths.studio(), att)?.path).unwrap())).unwrap();
         let done = reparse_with(&state, uid, &text).unwrap();
         assert_eq!((done.uid.as_str(), done.paragraphs), (uid.as_str(), text.paragraphs.len()));
         assert!(dir.join("data/backups").join(&done.backup).is_file() && done.backup.contains("before-import"));

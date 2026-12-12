@@ -359,13 +359,13 @@ pub struct AttachmentFile {
 }
 
 /// 附件文件在哪、是什么格式（解析成文本用）
-pub fn attachment_file(c: &Connection, attachments_dir: &Path, attachment_id: i64) -> Result<AttachmentFile, String> {
+pub fn attachment_file(c: &Connection, studio: &crate::studio::Studio, attachment_id: i64) -> Result<AttachmentFile, String> {
     let (item_id, sha, ext, name): (Option<i64>, Option<String>, Option<String>, Option<String>) = c
         .query_row("SELECT a.item_id, a.sha256, f.ext, COALESCE(a.title, a.original_name) FROM attachments a LEFT JOIN files f ON f.sha256 = a.sha256 WHERE a.id = ?1 AND a.deleted_at IS NULL", [attachment_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
         .optional()
         .map_err(err)?
         .ok_or("找不到这个附件（可能在回收站里）")?;
-    let library::Openable::File(path) = library::attachment_target(c, attachments_dir, attachment_id)? else { return Err("这个附件是网址，不是文件，解析不了。".into()) };
+    let library::Openable::File(path) = library::attachment_target(c, studio, attachment_id)? else { return Err("这个附件是网址，不是文件，解析不了。".into()) };
     let ext = ext.unwrap_or_default().to_ascii_lowercase();
     if ext != "epub" && ext != "pdf" {
         return Err("只能解析 EPUB 和 PDF 附件。".into());
@@ -421,7 +421,7 @@ pub fn save_text_in(c: &Connection, text: &Text, meta: &store::Meta, attachment_
 /// 文献库里的一个 EPUB / PDF 附件：EPUB 直接解析出结构预览；PDF 先算页数和费用
 #[tauri::command(async)]
 pub fn concept_text_prepare(state: State<AppState>, agent: State<AgentState>, key_state: State<KeyState>, concept: State<ConceptState>, attachment_id: i64) -> Result<Prepared, String> {
-    let file = state.with_db(|c| attachment_file(c, &state.paths.attachments, attachment_id))?;
+    let file = state.with_db(|c| attachment_file(c, &crate::studio::resolve(c, &state.paths.root), attachment_id))?;
     let bytes = std::fs::read(&file.path).map_err(|e| format!("读不了附件文件：{e}"))?;
     if file.ext == "pdf" {
         let s = settings(&state);
@@ -450,7 +450,7 @@ pub fn concept_text_prepare(state: State<AppState>, agent: State<AgentState>, ke
 #[tauri::command(async)]
 pub fn concept_pdf_convert(state: State<AppState>, agent: State<AgentState>, key_state: State<KeyState>, concept: State<ConceptState>, ticket: u64, local: bool) -> Result<TextPreview, String> {
     let Ticket::Pdf { attachment_id, pages } = concept.take(ticket)? else { return Err("这次确认已经过期，请重新确认。".into()) };
-    let file = state.with_db(|c| attachment_file(c, &state.paths.attachments, attachment_id))?;
+    let file = state.with_db(|c| attachment_file(c, &crate::studio::resolve(c, &state.paths.root), attachment_id))?;
     let bytes = std::fs::read(&file.path).map_err(|e| format!("读不了附件文件：{e}"))?;
     let title = file.name.trim_end_matches(".pdf").to_string();
     let use_mathpix = !local && (mock_mode() || crate::gateway::keys::present_in(&state, &agent, &key_state, ApiKey::Mathpix));

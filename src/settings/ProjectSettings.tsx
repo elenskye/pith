@@ -98,8 +98,6 @@ export function ProjectSettings() {
       ) : (
         p && <ProjectDetail key={p.uid} p={p} kinds={kinds} onChanged={refresh} onRemoved={() => (setSel(null), refresh())} />
       )}
-      <p className="set-h3">默认位置</p>
-      <DefaultHome />
       {setup.data && !setup.data.snapshots && (
         <p className="prj-nosnap">
           <TriangleAlert size={14} />
@@ -210,39 +208,5 @@ function ProjectDetail({ p, kinds, onChanged, onRemoved }: { p: Project; kinds: 
         </button>
       </div>
     </section>
-  );
-}
-
-function DefaultHome() {
-  const ui = useUi();
-  const qc = useQueryClient();
-  const setup = useQuery({ queryKey: ["projectSetup"], queryFn: api.projectSetup });
-  if (!setup.data) return null;
-  const set = async (path: string | null) => {
-    try {
-      await api.projectHomeSet(path);
-      void qc.invalidateQueries({ queryKey: ["projectSetup"] });
-    } catch (e) {
-      ui.notify(String(e), "error");
-    }
-  };
-  return (
-    <div className="flex items-center gap-4">
-      <span className="num selectable">{tilde(setup.data.home)}</span>
-      <button
-        className="pith-link"
-        onClick={async () => {
-          const dir = await api.pickFolder("项目默认建在哪", setup.data.home);
-          if (dir) await set(dir);
-        }}
-      >
-        换
-      </button>
-      {setup.data.homeSet && (
-        <button className="pith-link" onClick={() => void set(null)}>
-          回到默认
-        </button>
-      )}
-    </div>
   );
 }

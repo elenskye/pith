@@ -67,7 +67,7 @@ pub fn kb_material_add(app: AppHandle, state: State<AppState>, material: Materia
         if m.source_kind.as_deref() == Some(pdfkb::SOURCE)
             && let Some(a) = m.source_ref.as_deref().and_then(|r| r.parse::<i64>().ok())
         {
-            pdfkb::fill_outlines(c, &state.paths.attachments, &[a])?;
+            pdfkb::fill_outlines(c, &crate::studio::resolve(c, &state.paths.root), &[a])?;
         }
         let saved = store::material_add(c, &m, &now)?;
         if let (Some(pdfkb::SOURCE), Some(a)) = (saved.source_kind.as_deref(), saved.source_ref.as_deref())
@@ -283,7 +283,7 @@ fn import_pdf(
     {
         state.with_db(|c| {
             let tx = Tx::begin(c)?;
-            let (att, refs) = to_library::add_pdf(c, &state.paths.attachments, item, path, &file.name)?;
+            let (att, refs) = to_library::add_pdf(c, &crate::studio::resolve(c, &state.paths.root), item, path, &file.name)?;
             to_library::switch_to_attachment(c, material, file.id, att)?;
             tx.commit()?;
             let _ = crate::search::update(c, &refs);
@@ -329,7 +329,7 @@ fn import_pdf(
     let item = state.with_db(|c| {
         let tx = Tx::begin(c)?;
         let (item, mut refs) = to_library::create_item(c, &meta, collection, uid, via)?;
-        let (att, more) = to_library::add_pdf(c, &state.paths.attachments, item, path, &file.name)?;
+        let (att, more) = to_library::add_pdf(c, &crate::studio::resolve(c, &state.paths.root), item, path, &file.name)?;
         refs.extend(more);
         to_library::switch_to_attachment(c, material, file.id, att)?;
         tx.commit()?;
@@ -391,7 +391,7 @@ fn import_paper(
         let r = state.with_db(|c| {
             let now = now_iso();
             let tx = Tx::begin(c)?;
-            let (att, refs) = to_library::add_pdf(c, &state.paths.attachments, item, &tmp, &name)?;
+            let (att, refs) = to_library::add_pdf(c, &crate::studio::resolve(c, &state.paths.root), item, &tmp, &name)?;
             let home = match kb.filter(|k| !k.is_empty()) {
                 Some(k) => k.to_string(),
                 None => store::material_get(c, uid)?.kb,
@@ -493,7 +493,7 @@ pub fn kb_plant_pdfs(
         if ids.is_empty() {
             return Err("这里没有能种进知识库的 PDF。".into());
         }
-        pdfkb::fill_outlines(c, &state.paths.attachments, &ids)?;
+        pdfkb::fill_outlines(c, &crate::studio::resolve(c, &state.paths.root), &ids)?;
         let tx = Tx::begin(c)?;
         let now = now_iso();
         let kb = match kb.filter(|k| !k.is_empty()) {

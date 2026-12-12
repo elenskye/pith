@@ -22,6 +22,7 @@ mod library;
 mod local;
 mod metadata;
 mod net;
+mod originals;
 mod paths;
 mod pdf;
 mod plugins;
@@ -32,6 +33,7 @@ mod reader;
 mod search;
 mod snapshot;
 mod store;
+mod studio;
 mod text;
 mod transfer;
 mod web;
@@ -97,6 +99,8 @@ impl AppState {
             kb::on_startup(&conn);
             gateway::presets::on_startup(&conn);
             chat::store::ensure_picky(&conn);
+            // 3.0.0：Studio 的骨架（站主的文件都在那里）
+            studio::on_startup(&conn, &paths.root);
             if existed {
                 // 尽力而为：自动备份失败不挡启动，设置页能看到备份列表。
                 // 3.0.0 起备份之后不再清附件文件：清库以后数据目录里的旧文件原地不动（附件的规矩重想之前）
@@ -148,14 +152,16 @@ impl AppState {
         let report = match guard.as_mut() {
             Ok(live) => {
                 let safety = backup::snapshot(live, &p.backups, backup::BEFORE_RESTORE)?;
-                transfer::apply(live, &p.attachments, prepared, safety.file_name().map(|f| f.to_string_lossy().into_owned()))?
+                let studio = studio::resolve(live, &p.root);
+                transfer::apply(live, &studio, prepared, safety.file_name().map(|f| f.to_string_lossy().into_owned()))?
             }
             Err(_) => {
                 p.ensure()?;
                 let aside = backup::set_aside(&p.library_db, &p.backups)?;
                 let restored = db::open(&p.library_db).and_then(|mut live| {
                     let name = aside.as_ref().and_then(|a| a.file_name()).map(|f| f.to_string_lossy().into_owned());
-                    let r = transfer::apply(&mut live, &p.attachments, prepared, name)?;
+                    let studio = studio::resolve(&live, &p.root);
+                    let r = transfer::apply(&mut live, &studio, prepared, name)?;
                     Ok((live, r))
                 });
                 match restored {
@@ -192,6 +198,7 @@ impl AppState {
         kb::on_startup(live);
         gateway::presets::on_startup(live);
         chat::store::ensure_picky(live);
+        studio::on_startup(live, &p.root);
         // 1.3.5 审查：知识库的按词索引只比 id 对不对得上；恢复以后 id 一样、字可能不一样（重种过、重新解析过），整个重建
         if let Err(e) = kb::index::rebuild(live) {
             eprintln!("重建知识库的搜索索引失败：{e}");
@@ -212,6 +219,9 @@ struct WorkerDb<'a> {
 impl metadata::Db for WorkerDb<'_> {
     fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
         self.state.with_db(|c| if self.state.epoch.load(Ordering::SeqCst) == self.epoch { f(c) } else { Err("文献库已恢复成别的版本，补全停止".into()) })
+    }
+    fn changed(&self, c: &Connection, refs: &[search::DocRef]) {
+        originals::sync(c, &studio::resolve(c, &self.state.paths.root), &originals::items_of(c, refs));
     }
 }
 
@@ -245,6 +255,8 @@ struct AppInfo {
     app_version: String,
     is_dev: bool,
     data_dir: String,
+    /// Studio（站主的文件都在这里，设置里能换）
+    studio_dir: String,
     schema_version: Option<i64>,
     latest_schema: i64,
     startup_error: Option<String>,
@@ -258,6 +270,7 @@ fn app_info(app: AppHandle, state: State<AppState>) -> AppInfo {
         app_version: app.package_info().version.to_string(),
         is_dev: paths::is_dev(),
         data_dir: state.paths.root.display().to_string(),
+        studio_dir: state.with_db(|c| Ok(studio::resolve(c, &state.paths.root))).map(|s| s.root).unwrap_or_else(|_| studio::default_root(&state.paths.root)).display().to_string(),
         schema_version: state.with_db(|c| db::user_version(c)).ok(),
         latest_schema: db::latest(),
         startup_error: state.startup_error(),
@@ -291,7 +304,7 @@ fn duplicates_dismiss(state: State<AppState>, ids: Vec<i64>) -> Result<(), Strin
 
 #[tauri::command(async)]
 fn attachments_add(state: State<AppState>, item_id: Option<i64>, path: String) -> Result<i64, String> {
-    mutate(&state, |c| edit::attachment_add(c, &state.paths.attachments, item_id, std::path::Path::new(&path)))
+    mutate(&state, |c| edit::attachment_add(c, &studio::resolve(c, &state.paths.root), item_id, std::path::Path::new(&path)))
 }
 
 #[tauri::command(async)]
@@ -317,7 +330,7 @@ fn attachments_get(state: State<AppState>, id: i64) -> Result<library::Attachmen
 /// 用系统默认程序打开附件（文件库里的文件只读）；网址链接在浏览器里打开。
 #[tauri::command(async)]
 fn attachments_open(app: AppHandle, state: State<AppState>, id: i64) -> Result<(), String> {
-    match state.with_db(|c| library::attachment_target(c, &state.paths.attachments, id))? {
+    match state.with_db(|c| library::attachment_target(c, &studio::resolve(c, &state.paths.root), id))? {
         library::Openable::File(p) => app.opener().open_path(p.display().to_string(), None::<&str>),
         library::Openable::Url(u) => app.opener().open_url(u, None::<&str>),
     }
@@ -345,7 +358,7 @@ fn serve_file(app: &AppHandle, req: &tauri::http::Request<Vec<u8>>) -> tauri::ht
             headers: vec![("Access-Control-Allow-Methods", "GET, HEAD".into()), ("Access-Control-Allow-Headers", "Range".into())],
             body: Vec::new(),
         },
-        Method::GET | Method::HEAD => match state.with_db(|c| Ok(protocol::locate_any(c, &state.paths.root, &state.paths.attachments, req.uri().path()))) {
+        Method::GET | Method::HEAD => match state.with_db(|c| Ok(protocol::locate_any(c, &state.paths.root, &studio::resolve(c, &state.paths.root), req.uri().path()))) {
             Err(e) => protocol::Reply::error(503, &e),
             Ok(Err(r)) => r,
             Ok(Ok(found)) => protocol::read(&found, header("Range"), req.method() == Method::HEAD),
@@ -400,6 +413,8 @@ pub(crate) fn manage_backend(app: &App, root: &std::path::Path) {
     pdf::manage(app);
     // 2.0.0 第 17 期：文献入库的后台（队列、盯着的文件夹）
     import::intake::start(app.handle());
+    // 3.0.0：Library/ 里的原件过一遍（挪了的认回来、找不到的标缺失、照题名改名），不挡启动
+    originals::start_scan(app.handle());
 }
 
 pub fn run() {
@@ -448,6 +463,8 @@ pub fn run() {
             pdf::pdf_index_pause,
             snapshot::app_snapshot,
             app_reveal_data_dir,
+            studio::studio_home_set,
+            studio::studio_reveal,
             library_overview,
             items_list,
             tags_list,
@@ -604,7 +621,6 @@ pub fn run() {
             chat::commands::role_save,
             project::commands::project_list,
             project::commands::project_setup,
-            project::commands::project_home_set,
             project::commands::project_create,
             project::commands::project_update,
             project::commands::project_remove,
@@ -692,7 +708,8 @@ mod tests {
         let dir = temp_dir("init-fresh");
         let state = AppState::init(DataPaths::new(dir.join("data")));
         assert!(state.startup_error().is_none(), "{:?}", state.startup_error());
-        assert!(dir.join("data/library.db").exists() && dir.join("data/attachments").is_dir());
+        assert!(dir.join("data/library.db").exists() && !dir.join("data/attachments").exists());
+        assert!(dir.join("data/Studio/Library").is_dir() && dir.join("data/Studio/Chats/Pith").is_dir(), "开发版的 Studio 在数据目录里，骨架建好");
         assert_eq!(state.with_db(|c| db::user_version(c)).unwrap(), db::latest());
         assert!(backup::list(&dir.join("data/backups")).unwrap().is_empty(), "新库不用备份");
     }
@@ -738,7 +755,7 @@ mod tests {
         state.replace_library(transfer::prepare_backup(&state.paths.backups, file_name)?)
     }
 
-    /// 合成库 → 手动备份 → 改动（新建、永久删除带 PDF 的文献）→ 恢复备份：数据回到备份时，附件文件还在，搜索跟着变；
+    /// 合成库 → 手动备份 → 改动（新建、永久删除带 PDF 的文献）→ 恢复备份：数据回到备份时，PDF 在废纸篓里（显示缺失，拿回来就认），搜索跟着变；
     /// 「恢复前」备份能把改动找回来。
     #[test]
     fn close_leaves_a_self_contained_library_db() {
@@ -784,18 +801,26 @@ mod tests {
             })
             .unwrap();
         state.with_db(|c| edit::trash(c, &[edit::Target::item(j1)])).unwrap();
-        state.with_db(|c| edit::delete_forever(c, &paths.backups, &paths.attachments, &[edit::Target::item(j1)])).unwrap();
+        let rel: String = state.with_db(|c| c.query_row("SELECT path FROM attachments WHERE sha256 = ?1", [&sha], |r| r.get(0)).map_err(|e| e.to_string())).unwrap();
+        state.with_db(|c| edit::delete_forever(c, &paths.backups, &paths.studio(), &paths.trash(), &[edit::Target::item(j1)])).unwrap();
         assert_eq!(count(&state, "SELECT COUNT(*) FROM items"), items);
         let hits = |q: &str| state.with_db(|c| search::query(c, q)).unwrap().map_or(0, |m| m.len());
         let title: String = state.with_db(|c| c.query_row("SELECT title FROM items WHERE id = 1", [], |r| r.get(0)).map_err(|e| e.to_string())).unwrap();
 
         let r = restore(&state, &manual).unwrap();
-        assert_eq!((r.from_schema, r.to_schema, r.missing_files), (db::latest(), db::latest(), 0), "删掉的 PDF 还在文件库里");
+        assert_eq!((r.from_schema, r.to_schema), (db::latest(), db::latest()));
+        assert!(r.missing_files >= 1, "删掉的 PDF 在废纸篓里");
         assert_eq!(count(&state, "SELECT COUNT(*) FROM items"), items);
         assert_eq!(count(&state, &format!("SELECT COUNT(*) FROM items WHERE id = {new_id}")), 0, "备份之后新建的没了");
         assert_eq!(count(&state, &format!("SELECT COUNT(*) FROM items WHERE id = {j1} AND deleted_at IS NULL")), 1, "永久删除的回来了");
         let att = count(&state, &format!("SELECT id FROM attachments WHERE sha256 = '{sha}'"));
-        assert!(state.with_db(|c| Ok(protocol::locate(c, &paths.attachments, &format!("/{att}")))).unwrap().is_ok(), "阅读器能打开它的 PDF");
+        let studio = paths.studio();
+        assert!(state.with_db(|c| Ok(protocol::locate(c, &studio, &format!("/{att}")))).unwrap().is_err());
+        // 站主从废纸篓里拿回来，放回原处：阅读器又能打开
+        let back = studio.abs(&rel).unwrap();
+        std::fs::create_dir_all(back.parent().unwrap()).unwrap();
+        std::fs::rename(paths.root.join("Trash").join(back.file_name().unwrap()), &back).unwrap();
+        assert!(state.with_db(|c| Ok(protocol::locate(c, &studio, &format!("/{att}")))).unwrap().is_ok(), "阅读器能打开它的 PDF");
         assert!(hits(&title) >= 1, "搜索索引重建了");
         let safety = r.safety_backup.clone().unwrap();
         assert!(safety.ends_with("-before-restore.db"));
@@ -871,16 +896,20 @@ mod tests {
         std::fs::write(paths.root.join("skills/chat/mine/SKILL.md"), "---\nname: mine\ndescription: 我的\n---\n正文").unwrap();
         std::fs::create_dir_all(paths.root.join("kb/files/ab")).unwrap();
         std::fs::write(paths.root.join("kb/files/ab/abcd.pdf"), "知识库里的本机文件").unwrap();
-        let r = transfer::export(&snap, &paths.attachments, &out, "0.1.0").unwrap();
+        let r = transfer::export(&snap, &paths.studio(), &paths.root, &out, "0.1.0").unwrap();
         assert!(std::path::Path::new(&r.path).join("skills/chat/mine/SKILL.md").is_file(), "站主的技能跟着导出");
         assert_eq!(r.data_files, 1, "知识库的本机文件跟着导出");
 
         let target = temp_dir("lib-export-target");
         let other = AppState::init(DataPaths::new(target.join("data")));
-        let p = transfer::prepare_export(std::path::Path::new(&r.path), Some(&other.paths.attachments), false).unwrap();
+        let p = transfer::prepare_export(std::path::Path::new(&r.path), Some(&other.paths.studio()), false).unwrap();
         let report = other.replace_library(p).unwrap();
         assert!(report.checks.iter().all(|c| c.ok));
         assert_eq!(report.counts, r.counts);
+        assert!(report.files_copied > 0 && report.missing_files == 0, "{report:?}");
+        // 原件放回另一个 Studio 的同一个相对位置
+        let rels: Vec<String> = other.with_db(|c| c.prepare("SELECT path FROM attachments WHERE path IS NOT NULL").and_then(|mut st| st.query_map([], |r| r.get(0))?.collect()).map_err(|e| e.to_string())).unwrap();
+        assert!(!rels.is_empty() && rels.iter().all(|p| other.paths.studio().abs(p).unwrap().is_file()));
         assert_eq!(count(&other, "SELECT COUNT(*) FROM items"), count(&state, "SELECT COUNT(*) FROM items"));
         assert!(report.safety_backup.is_some_and(|b| b.ends_with("-before-restore.db")));
         assert_eq!(plugins::restore_user_skills(std::path::Path::new(&r.path), &other.paths.root).unwrap(), 1);
