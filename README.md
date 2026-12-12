@@ -37,6 +37,7 @@ pnpm app:install  # 装正式版，数据在 ~/Pith/，密钥在钥匙串
 | `HANDOFF.md` | 现在的状态：上一轮做了什么、测试、等站主的、下一步 |
 | `ROADMAP.md` | 版本计划、用户验收清单 |
 | `docs/requirements.md` | 站主定的需求：要什么、不要什么 |
+| `docs/brief-3.x.md` | 3.x 的开发简报（站主给的范围和验收）；做完一版并进上下两行，全做完删掉 |
 | `docs/decisions/<主题>.md` | 仍然管用的规则和取舍，按主题分 |
 | `docs/architecture.md` | 代码怎么分、模块之间怎么接 |
 | `docs/schema.md` | 数据库表 |

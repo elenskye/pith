@@ -2,8 +2,12 @@
 
 > 每轮开发结束更新（`CLAUDE.md` 规则 1）。只写当前状态：做过什么看 `ROADMAP.md`「做完的」和 git，留下的规矩在 `docs/decisions/`，现在怎么做的在 `docs/architecture.md`。
 
-## 现在（2026-12-10）
+## 现在（2026-12-12）
 
+- **3.x 的计划排好了**（12-12，只动文档、没改代码）：站主给了两份简报，Pith 改做中枢，分 3.0.0–3.4.0 五版，引擎跟着出 1.3.0–1.5.0。
+  - 简报收在 `docs/brief-3.x.md`（开头写着 12-12 用 ASK 定的四条：3.0.0 不分 Phase；升级时只留设置和密钥、其余清空；联网搜索和命令行 `pith` 都在 3.0.0 去掉）；分期在 `ROADMAP.md`「接下来」；引擎的在 `../agent-engine/docs/plans/1.3-1.5.md` 和它的 `ROADMAP.md`。`README.md` 文档分工加了一行。
+  - 盘点的数（两个 Haiku 子代理查的，没逐条复核）：3.0.0 整块删约 2.3 万行（Rust 约 1.9 万、前端约 0.4 万），约 90 个文件跟着改；`concept/` 没有一个文件能整删（文本层和概念研究混在 `commands.rs`、`store.rs`）；`web/claude.rs` 的 `base64_decode` 被 `project/notebook.rs`、`report/` 用，`concept/responses.rs` 被 `web/native.rs` 用，删之前先搬；`project/undo.rs`、`sweep.rs`、`git.rs`、`workers.rs` 的「笔」要留给 Studio 的快照。
+  - 现状里和简报对不上的：本机向量和重排现在实际没在用（`local/mod.rs` 默认指 `~/Documents/LLM`，那里已经没有；清单要第 2 版，`~/Documents/Studio/LLM` 是第 3 版）；`~/Documents/Studio` 里已有站主的 `boc-rpa/`、`intern-report/`、`shuyu-homework/` 和 `LLM/`，建文件夹时不动它们；没有菜单栏图标、没有文件监听的依赖（盯文件夹是 20 秒轮询）。
 - **2.0.5**（agent-engine 的会话改的补丁，规则 10）：给 agent-engine 1.2.0 的 Word 新工具备好接线，规则 4 换成新做法，调研报告导出 Word 换成 engine-word、带图。**正式版和命令行 `pith` 12-10 装成 2.0.5**（钉 agent-engine `v1.2.0`；装完没开过正式数据）。
   - 接线：`word_compare` 的 `old`、`new`，`word_image` 每项的 `src`，`word_create` 的 `doc` 里图片的 `src` 都当项目里的文件解析、进允许读的（哪些参数是文件只在 `engines.rs` 的 `file_slots`）；`word_pages` 只给看得了图的模型；`word_edit`、`word_comment`、`word_compare` 写进文件的作者默认 Pith；十二个新工具各一句状态行（`harness/tools/run.rs` 的 `engine_step`，引擎改名的 `kind`/`in` 两个都认）；Word 插件说明、`mockHandbook` 补上。
   - 规则 4：只有 Word 正开着的那份（同目录有 `~$` 锁文件）改之前给看：Word 写工具先 `check_only`，逐段对照做成改动卡（`chat/opened.rs`，在 `ChatEnv::engine` 里等，和改库卡同一个 `ChangePanel`，Word 的卡照字比、对比占整行）；勾了才真写，点的时候 Word 还开着卡换成「先关 Word」，关了再点才写；卡出来以后文件被存过就重新预览。真写照旧拍快照，回答下面「撤销这一回」；挂进来的文件夹也拍（测试里核过）。问不了站主的（后台的活）不写。
@@ -32,6 +36,7 @@
 
 ## 等你
 
+0. **看一眼 `ROADMAP.md`「接下来」的分期**，没问题说「开工」；**推 agent-engine 的 `main` 和 `v1.2.1`**（3.0.0 装正式版要用）。
 1. **推送**（Atelier 先推）：Atelier `main` 上新的两笔（画布，没有新 tag）；Pith `main` 上没推的那几笔（`git log origin/main..main`）。
 2. **验收清单**：`ROADMAP.md`「用户验收清单」剩下的都要你本人。
 3. **钥匙串和 Word 桥接**：正式版 12-10 又重装过（2.0.5），下次打开会再问一次登录密码；到 设置 › Word 与引文 点一次「更新」。
@@ -59,5 +64,6 @@
 
 ## 下一轮
 
-1. 等站主定下一版（候选在 `ROADMAP.md`「接下来」），先问程度（规则 7）。
-2. 没在真窗口走过的（要站主本人，见「等你」）：`excel_pages`、`excel_image`、Word 开着的改动卡（看状态行、图片路径、逐项勾）、照学校规范排一份论文副本。
+1. 等站主说开工做 **3.0.0**（不分 Phase，照 `ROADMAP.md` 的六步，一步一笔提交）。开工先读 `docs/brief-3.x.md` 开头和第〇、一、四、十二节。
+2. 3.0.0 钉 agent-engine `v1.2.1`：tag 还没推，先用 `[patch]` 指本机路径做，装正式版前要站主推了再换回钉 tag。
+3. 下面「用户验收清单」里已删功能的行，3.0.0 收尾时去掉。
