@@ -4,6 +4,12 @@
 
 ## 现在（2026-12-12）
 
+- **3.0.0 在做（一轮做完、六步各一笔，简报 `docs/brief-3.x.md`）**。进度：
+  - **第 1 步「删功能」做完**（12-12，五笔 `8a6a6dc`…`d336d1f`）：概念研究（留文本层和读书的页）、深度调研、联网搜索（留取网址、快照、`[W]`）、子代理和后台的活、多角色（只留 Picky）、项目里直接写文件 / 跑命令 / 沙箱 / 截图预览 / 交接 / 收件箱 / Code 类项目、命令行 `pith`。相对改钉那一笔净减约 3.8 万行（310 个文件）。表还没删（第 2 步）。
+  - 现在给模型的自带工具 30 个：basic 8（`calculate`、`ask_user`、`deliver`、`update_plan`、`conversation_read`、`load_skill`、`chat_preset`、`project_init`）、kb 5、library 8、web 2（`web_fetch`、`web_find`）、project 7（`list_directory`、`read_file`、`find_files`、`search_text`、`propose_skill`、`read_notebook`、`undo_round`）；引擎工具另算。项目里改文件只剩一条路：引擎工具交回新文件，Pith 写回并拍快照（Word 开着的那份照旧先给看）。
+  - 读书的页不靠概念研究了：文献库附件上「打开书」、知识库「打开书」、⌘K 新的一组「书」。本机模型状态挪到 设置 › 知识库与检索，PDF 页数上限挪到 设置 › 文献库。设置 › 角色 只剩 Picky 的说明和预设；模型预设只剩入库、排版两格。
+  - 下面几条里讲到这些已删功能的（2.0.5 的报告导出、已知问题里的深度调研、请角色、沙箱等）是旧状态，收尾那一步统一清。
+  - 还没做：第 2 步删表和清库、第 3 步 Studio、第 4 步本机服务、第 5 步命令行工具页、第 6 步收尾（文档、真窗口、装正式版）。
 - **3.x 的计划排好了**（12-12，只动文档、没改代码）：站主给了两份简报，Pith 改做中枢，分 3.0.0–3.4.0 五版，引擎跟着出 1.3.0–1.5.0。
   - 简报收在 `docs/brief-3.x.md`（开头写着 12-12 用 ASK 定的四条：3.0.0 不分 Phase；升级时只留设置和密钥、其余清空；联网搜索和命令行 `pith` 都在 3.0.0 去掉）；分期在 `ROADMAP.md`「接下来」；引擎的在 `../agent-engine/docs/plans/1.3-1.5.md` 和它的 `ROADMAP.md`。`README.md` 文档分工加了一行。
   - 盘点的数（两个 Haiku 子代理查的，没逐条复核）：3.0.0 整块删约 2.3 万行（Rust 约 1.9 万、前端约 0.4 万），约 90 个文件跟着改；`concept/` 没有一个文件能整删（文本层和概念研究混在 `commands.rs`、`store.rs`）；`web/claude.rs` 的 `base64_decode` 被 `project/notebook.rs`、`report/` 用，`concept/responses.rs` 被 `web/native.rs` 用，删之前先搬；`project/undo.rs`、`sweep.rs`、`git.rs`、`workers.rs` 的「笔」要留给 Studio 的快照。
@@ -19,6 +25,7 @@
 
 ## 测试
 
+- **3.0.0 第 1 步删完功能以后**（2026-12-12）：`pnpm check` 全过（Rust 全工作区 710 个过、36 个默认忽略；前端 84 个；Word 插件 29 个）；`cargo clippy --workspace --all-targets -- -D warnings` 0 警告（子代理每个删除任务做完各跑过）。没起 dev server、没在 `?mock` 和真窗口里看界面（留到收尾那一步）。
 - **改钉 `v1.2.0` 以后**（2026-12-10）：`pnpm check` 和 clippy 重跑全过（数字同下一条，`ENGINE_BIN` 指装好的 1.2.0 的 `engine`）；正式版打包、签名、装好，没打开过。
 - **第 16 期排版换成 engine-word**（2026-12-10）：`pnpm check` 全过（Rust 全工作区 933 个过、43 个默认忽略；前端 112 个、Word 插件 29 个；docx-engine 的 45 个排版测试随旧代码删了，engine-word 里有原样搬去的）。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。迁前、迁后各跑一遍 `real_agent_reapply`（9 份存档、两份论文副本，驱动脚本 `local/tmp/phase16/reapply.sh before|after`），18 个输出逐字节一样。并排比（临时测试，已删；结果在 `local/tmp/phase16/side-by-side.txt`）39 份输入字节、报告、核对、只检查全一样。引文的真实论文测试 `real_thesis_zotero` 迁前迁后各跑一遍，两份论文、两种样式的输出除了每次导入新生成的文献编号以外一样，核对都过。
 - `pnpm check` 全过（2026-12-09 夜重跑，引擎经 `[patch]` 是本机 agent-engine 收尾时的 main，`ENGINE_BIN` 指那时现编的 `engine`；下面的数字是报告导出换引擎那一次的）：Rust 全工作区（各测试二进制合计）1320 个过、47 个默认忽略；前端类型检查、112 个前端测试、Word 插件 29 个。报告导出的读回核对：`report::word::tests`、`report::tests::the_view_numbers_handles_and_sorts_sources_by_tier`（用 engine-word 读回标题层级、表格数、图片数和图题、图下面是表、出处条数）。前端转 PNG 在 `?mock` 里跑过（两张图 1920 像素宽、不是空白、白底亮色）；从报告页「⋯ › Word」点一遍那步浏览器卡住没点成，代码路径是同一个函数。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。和别的大编译同时跑时，`pdf::tests::chat_tools_read_library_pdfs` 会少拿到页图（装着的 `engine` 本机识别超时）；单独跑就过。
