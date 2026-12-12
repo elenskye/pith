@@ -170,7 +170,9 @@ fn conversations_upgraded_to_0028_follow_picky() {
     crate::db::upgrade(&mut c, &crate::db::MIGRATIONS[..27], None).unwrap();
     c.execute("INSERT INTO conversations (uid, title, role_uid, kbs, created_at, updated_at) VALUES ('C1', '旧对话', 'editor', '[]', ?1, ?1)", [NOW]).unwrap();
     c.execute("INSERT INTO roles (uid, name, mark, line, prompt, model, position, created_at, updated_at) VALUES ('editor', '编辑', '编', '', '', 'step', 1, ?1, ?1)", [NOW]).unwrap();
-    assert_eq!(crate::db::upgrade(&mut c, crate::db::MIGRATIONS, None).unwrap(), crate::db::latest());
+    // 升到清库之前那一版（再往上对话清空了）
+    let before_reset = crate::db::RESET_VERSION as usize - 1;
+    assert_eq!(crate::db::upgrade(&mut c, &crate::db::MIGRATIONS[..before_reset], None).unwrap(), before_reset as i64);
     crate::search::attach_memory(&c).unwrap();
     let v = store::get(&c, "C1").unwrap();
     assert_eq!((v.preset, v.preset_effective), (None, store::picky(&c).unwrap().model));

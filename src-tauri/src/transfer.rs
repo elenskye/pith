@@ -1,6 +1,6 @@
 //! 整库导出与恢复。
 //!
-//! 导出 = 一个文件夹：`library.json`（全部表、逐行，格式版本 1）+ `attachments/`（文件库里的文件，布局相同）+ `skills/<类别>/`（站主的技能，2.0.0）
+//! 导出 = 一个文件夹：`library.json`（全部表、逐行，格式版本 2；3.0.0 清库以前的版本 1 不再收）+ `attachments/`（文件库里的文件，布局相同）+ `skills/<类别>/`（站主的技能，2.0.0）
 //! + `data/`（知识库的本机文件和图、网页快照、调查的来源、对话里的图，2.0.0 第 9 期，`stores`）+ `README.txt`。
 //!
 //! `library.json` 是通用的表转储：所有表、所有列，以后 migration 新加的列自动包括；每张表记下行数与摘要（SHA-256）。
@@ -24,7 +24,8 @@ use std::path::{Path, PathBuf};
 
 /// 导出格式的标识：定下就不改，不跟着 App 改名（`docs/decisions/data.md`）
 pub const FORMAT: &str = "research-lab-library";
-pub const FORMAT_VERSION: i64 = 1;
+/// 2：3.0.0 清库以后的导出。版本 1 是清库以前的，表里全是不再要的旧数据，恢复时拒绝（`read_envelope`）
+pub const FORMAT_VERSION: i64 = 2;
 pub const JSON_NAME: &str = "library.json";
 pub const FILES_DIR: &str = "attachments";
 
@@ -53,30 +54,11 @@ const LABELS: &[(&str, &str)] = &[
     ("duplicate_dismissals", "「不是重复」"),
     ("import_runs", "导入记录"),
     ("settings", "设置"),
-    // 旧事实调查的九张表 0032 删了；旧版本的导出里还有，恢复时的核对表用这些名字
-    ("research_questions", "调查的问题"),
-    ("research_runs", "调查"),
-    ("research_searches", "调查的搜索"),
-    ("research_sources", "调查的来源"),
-    ("research_facts", "调查的事实"),
-    ("research_calcs", "调查的计算"),
-    ("research_conclusions", "调查的结论"),
-    ("research_conclusion_facts", "结论与事实的对应"),
-    ("research_steps", "调查的步骤与费用"),
     ("concept_texts", "概念研究的文本"),
     ("concept_units", "文本的单元"),
     ("concept_paragraphs", "文本的段落"),
     ("concept_alignments", "中英对齐"),
-    ("concept_aligned", "对齐的段落（v0.4，不再用）"),
     ("concept_aligned_pairs", "对齐的段落"),
-    ("concept_runs", "概念研究"),
-    ("concept_steps", "概念研究的步骤与费用"),
-    ("concept_cards", "卡片"),
-    ("concept_sentences", "卡片的句"),
-    ("concept_anchors", "句的锚点"),
-    ("concept_relations", "卡片的关系"),
-    ("concept_sources", "评论的来源"),
-    ("concept_rejected", "核对拦下的句子"),
     ("conversations", "对话"),
     ("messages", "对话的消息"),
     ("roles", "角色"),
@@ -92,14 +74,10 @@ const LABELS: &[(&str, &str)] = &[
     ("kb_folders", "导进知识库的文件夹"),
     ("projects", "项目"),
     ("project_folders", "项目挂的文件夹"),
-    ("project_tasks", "项目的交接单"),
     ("chat_asks", "等着的 ASK 卡"),
     ("prompts", "提示词"),
     ("chat_evidence", "对话的证据账"),
     ("chat_summaries", "对话的压缩摘要"),
-    ("chat_tasks", "对话的后台的活"),
-    ("reports", "调查报告"),
-    ("report_versions", "调查报告的版本"),
     ("field_sources", "字段的来源"),
     ("library_watch", "盯着的文件夹"),
 ];
@@ -166,7 +144,7 @@ fn cell(table: &str, col: &str, v: ValueRef) -> Result<String, String> {
         ValueRef::Real(f) if f.is_finite() => serde_json::to_string(&f).map_err(err)?,
         ValueRef::Real(_) => return Err(format!("{table}.{col} 里有不是有限数的值，导不出来")),
         ValueRef::Text(t) => serde_json::to_string(std::str::from_utf8(t).map_err(|_| format!("{table}.{col} 里有不是 UTF-8 的文字"))?).map_err(err)?,
-        ValueRef::Blob(_) => return Err(format!("{table}.{col} 是二进制数据，格式版本 1 不支持")),
+        ValueRef::Blob(_) => return Err(format!("{table}.{col} 是二进制数据，导出格式不支持")),
     })
 }
 
@@ -525,8 +503,22 @@ fn read_envelope(dir: &Path) -> Result<Envelope, String> {
     match v.get("formatVersion").and_then(J::as_i64) {
         Some(FORMAT_VERSION) => {}
         Some(n) if n > FORMAT_VERSION => return Err(format!("这份导出的格式版本（{n}）比这个 App 新，请用新版 App 恢复")),
+        Some(n) if n >= 1 => return Err(OLD_EXPORT.into()),
         _ => return Err(format!("{JSON_NAME} 的格式版本不对")),
     }
+    let env = parse_envelope(v)?;
+    // 格式版本 2 都是清库以后写的；万一有更早的数据库版本，也当旧版本的导出
+    if env.schema_version < db::RESET_VERSION {
+        return Err(OLD_EXPORT.into());
+    }
+    Ok(env)
+}
+
+/// 3.0.0 以前的导出：里面的旧数据 3.0.0 清掉了，不恢复
+const OLD_EXPORT: &str = "这是 3.0.0 以前的旧版本导出，3.0.0 不再恢复它";
+
+/// 读出导出里的表和摘要，不看格式版本（`read_envelope` 先看过；升级测试读冻结的旧样本库也用它）
+fn parse_envelope(v: J) -> Result<Envelope, String> {
     let env: Envelope = serde_json::from_value(v).map_err(|e| format!("{JSON_NAME} 的内容不对：{e}"))?;
     if env.schema_version < 1 || env.schema_version > db::latest() {
         return Err(format!("这份导出的数据库版本（第 {} 版）比这个 App 新（支持到第 {} 版），请用新版 App 恢复", env.schema_version, db::latest()));

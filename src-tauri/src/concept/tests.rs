@@ -44,7 +44,7 @@ pub(crate) fn library_with_books(name: &str) -> (crate::db::tests::TempDir, AppS
     (dir, state, en, zh, en_item)
 }
 
-/// 把存下的对齐改回 v0.4 的样子：算法版本 1，段落在旧表 `concept_aligned` 里，段数不同的章没对
+/// 把存下的对齐改回 v0.4 的样子：算法版本 1、旧的 units，段落不在 `concept_aligned_pairs` 里（v0.4 写在旧表 `concept_aligned`，3.0.0 删了）
 pub(crate) fn downgrade_alignment(c: &Connection, original: &str, translation: &str) {
     let al = store::alignment_load(c, original, translation).unwrap().unwrap();
     let (o, t) = (store::text_id(c, original).unwrap(), store::text_id(c, translation).unwrap());
@@ -56,12 +56,6 @@ pub(crate) fn downgrade_alignment(c: &Connection, original: &str, translation: &
         .collect();
     c.execute("UPDATE concept_alignments SET algorithm = 1, units = ?2 WHERE id = ?1", rusqlite::params![id, Value::Array(old_units).to_string()]).unwrap();
     c.execute("DELETE FROM concept_aligned_pairs WHERE alignment_id = ?1", [id]).unwrap();
-    c.execute("DELETE FROM concept_aligned WHERE alignment_id = ?1", [id]).unwrap();
-    let text = store::text_load(c, original).unwrap();
-    let exact: Vec<usize> = al.units.iter().filter(|u| u.method == align::Method::Exact).map(|u| u.unit).collect();
-    for (a, b) in al.pairs.iter().filter(|(a, _)| exact.contains(&text.paragraphs[*a].unit)) {
-        c.execute("INSERT INTO concept_aligned (alignment_id, original_seq, translation_seq) VALUES (?1, ?2, ?3)", rusqlite::params![id, *a as i64, *b as i64]).unwrap();
-    }
 }
 
 /// 升级：v0.4 存的对齐（旧算法）读到时按新算法重算、存回去
@@ -73,7 +67,7 @@ fn old_alignments_are_recomputed_on_load() {
             let fresh = store::alignment_load(c, &en, &zh)?.unwrap();
             downgrade_alignment(c, &en, &zh);
             let rows = |table: &str| -> i64 { c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap() };
-            assert_eq!((rows("concept_aligned_pairs"), rows("concept_aligned")), (0, 16));
+            assert_eq!(rows("concept_aligned_pairs"), 0);
             assert_eq!(store::alignment_meta(c, &en, &zh)?, Some((1, None)));
             // 旧算法算的当作没有
             assert_eq!(store::alignment_load(c, &en, &zh)?, None);
@@ -82,8 +76,7 @@ fn old_alignments_are_recomputed_on_load() {
             store::alignment_ensure(c, &en, &et, &zh, &zt, "2026-11-15T10:00:00.000Z")?;
             assert_eq!(store::alignment_meta(c, &en, &zh)?, Some((align::VERSION, None)));
             assert_eq!(store::alignment_load(c, &en, &zh)?, Some(fresh.clone()));
-            // 旧表里那份对齐的行跟着旧的那一行一起删掉了（级联）；表留着，不再写
-            assert_eq!((rows("concept_aligned_pairs"), rows("concept_aligned")), (fresh.pairs.len() as i64, 0));
+            assert_eq!(rows("concept_aligned_pairs"), fresh.pairs.len() as i64);
             // 从译本那一边读也一样
             downgrade_alignment(c, &en, &zh);
             assert_eq!(store::alignment_ensure(c, &en, &et, &zh, &zt, "2026-11-15T10:00:00.000Z")?, fresh);
@@ -116,7 +109,7 @@ fn texts_are_saved_linked_and_aligned() {
             assert_eq!((third.method, third.count, third.other_count), (align::Method::Fitted, 8, 7));
             assert!(al.pairs.iter().any(|(a, _)| al.other_of(*a).len() > 1) && al.pairs.iter().any(|(_, b)| al.original_of(*b).len() > 1));
             let rows = |table: &str| -> i64 { c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap() };
-            assert_eq!((rows("concept_aligned_pairs"), rows("concept_aligned")), (al.pairs.len() as i64, 0));
+            assert_eq!(rows("concept_aligned_pairs"), al.pairs.len() as i64);
             assert_eq!(store::alignment_meta(c, &en, &zh)?, Some((align::VERSION, None)));
             // 删掉译本：不再关联
             store::text_delete(c, &zh)?;
@@ -128,13 +121,14 @@ fn texts_are_saved_linked_and_aligned() {
 
 #[test]
 fn concept_tables_upgrade_from_v7() {
-    // v7 的库（有文献）升到最新，文本的表能用，外键连得上原来的文献
+    // v7 的库（有文献）升到清库之前那一版，文本的表能用，外键连得上原来的文献（再往上升文献清空了，见 transfer 的升级测试）
     let mut c = Connection::open_in_memory().unwrap();
     db::configure(&c).unwrap();
     db::upgrade(&mut c, &db::MIGRATIONS[..7], None).unwrap();
     assert_eq!(db::user_version(&c).unwrap(), 7);
     let item = edit::item_create(&c, "book", None).unwrap();
-    assert_eq!(db::upgrade(&mut c, db::MIGRATIONS, None).unwrap(), db::latest());
+    let before_reset = db::RESET_VERSION as usize - 1;
+    assert_eq!(db::upgrade(&mut c, &db::MIGRATIONS[..before_reset], None).unwrap(), before_reset as i64);
     crate::search::attach_memory(&c).unwrap();
     let t = fixture::chinese();
     let uid = "TEXT-V7";

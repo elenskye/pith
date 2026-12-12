@@ -1,8 +1,11 @@
 //! 整库导出 / 恢复与升级流程的测试（合成数据）。
 //!
 //! 升级流程（`docs/testing.md`）：
-//! 1. 每个旧版本：把合成的完整库「投影」到那个版本（只留那时有的表和列）→ 升到最新 → 旧数据逐表一致、App 的读取全部能用；
-//! 2. 冻结的样本库 `src-tauri/fixtures/library-v*.json`（当时的代码生成的整库导出）→ 恢复 → 升到最新 → 同样的检查。
+//! 1. 每个旧版本：把合成的完整库「投影」到那个版本（只留那时有的表和列）→ 升到最新 → App 的读取全部能用；
+//! 2. 冻结的样本库 `src-tauri/fixtures/library-v*.json`（当时的代码生成的整库导出）→ 升到最新 → 同样的检查。
+//!
+//! 3.0.0 清库（0033，`db::RESET_VERSION`）：比它旧的库升上来只留设置、提示词、签名和 Picky，别的表都空（`assert_reset`）；
+//! 它以后的版本照旧逐表一致。3.0.0 以前的导出不再恢复。
 
 use super::*;
 use crate::db::tests::{TempDir, temp_dir};
@@ -52,7 +55,7 @@ pub(crate) fn rich_library(name: &str) -> Lib {
                    '[{{\"field\":\"title\",\"current\":\"国富论（合成）\",\"found\":\"The Wealth of Nations\",\"kind\":\"conflict\",\"state\":\"pending\"}}]',
                    '2026-11-09T01:00:00.000Z', '2026-11-09T01:00:00.000Z');
          INSERT INTO duplicate_dismissals (item_a, item_b, created_at) VALUES ({a}, {b}, '2026-11-09T01:00:00.000Z');
-         INSERT INTO settings (key, value) VALUES ('metadata.enabled', '1'), ('metadata.email', 'someone@example.org');
+         INSERT INTO settings (key, value) VALUES ('metadata.enabled', '1'), ('metadata.email', 'someone@example.org'), ('chat_numbers:CONV-GONE', '{{}}');
          INSERT INTO tags (name) VALUES ('没人用的标签');"
     ))
     .unwrap();
@@ -76,7 +79,7 @@ pub(crate) fn rich_library(name: &str) -> Lib {
 }
 
 /// 2.0.0 第 10–17 期的表：一段对话（读过一段、回答里引过，进证据账；站主那一句重答过、两版；压过一次），
-/// 这段对话写的两版报告（第 2 版连着回答），一条提示词，一个盯着的文件夹，一本书几个字段的来源
+/// 一条提示词，一个盯着的文件夹，一本书几个字段的来源；另有一个签名、一个 Picky 以外的旧角色（清库时留签名、删角色）
 fn later_sample(c: &Connection, paths: &DataPaths, dir: &Path, item: i64) {
     use crate::chat::{run, store as chats};
     use crate::gateway::{Message, Part, Role as Who};
@@ -98,13 +101,8 @@ fn later_sample(c: &Connection, paths: &DataPaths, dir: &Path, item: i64) {
     run::save_reply(c, &conv, "pith", None, &reply("熟练靠分工。"), NOW).unwrap();
     let position: i64 = one(c, &format!("SELECT position FROM messages WHERE id = {asked}"));
     let again = chats::add_variant(c, &conv, position, "分工和市场的关系", &json!({ "text": "分工和市场的关系", "sent": "分工和市场的关系" }), LATER).unwrap();
-    let answered = run::save_reply(c, &conv, "pith", None, &reply("分工受市场范围限制。"), LATER).unwrap();
+    run::save_reply(c, &conv, "pith", None, &reply("分工受市场范围限制。"), LATER).unwrap();
     chats::summary_add(c, &conv, again, &json!({ "text": "问过分工和市场。", "block": "（前情）问过分工和市场。", "handles": [format!("P{p}")] }), 1200, 300, 0.002, "claude-haiku-5-5", LATER).unwrap();
-    // reports、report_versions 表里留着的报告：两版，第 2 版连着那条回答
-    let doc = |title: &str, short: &str| json!({ "title": title, "short": short, "blocks": [{ "type": "heading", "text": "结论" }, { "type": "para", "text": short }] }).to_string();
-    c.execute("INSERT INTO reports (uid, conversation, title, created_at, updated_at) VALUES ('R1', ?1, '分工和市场', ?2, ?3)", rusqlite::params![conv, NOW, LATER]).unwrap();
-    c.execute("INSERT INTO report_versions (report, version, doc, ledger, created_at) VALUES ('R1', 1, ?1, '[]', ?2)", rusqlite::params![doc("分工", "熟练靠分工。"), NOW]).unwrap();
-    c.execute("INSERT INTO report_versions (report, version, doc, ledger, message_id, created_at) VALUES ('R1', 2, ?1, '[]', ?2, ?3)", rusqlite::params![doc("分工和市场", "分工受市场范围限制。"), answered, LATER]).unwrap();
     crate::prompts::save(c, "精读", "逐段读，标出论证和例子。", NOW).unwrap();
     let watched = dir.join("watched");
     std::fs::create_dir_all(&watched).unwrap();
@@ -112,6 +110,8 @@ fn later_sample(c: &Connection, paths: &DataPaths, dir: &Path, item: i64) {
     for (field, by) in [("title", edit::By::user()), ("date", edit::By::of(edit::By::LOOKUP, Some("openlibrary"))), (edit::CREATORS, edit::By::of(edit::By::IMPORT, None))] {
         edit::set_source(c, item, field, &by, true, NOW).unwrap();
     }
+    c.execute("INSERT INTO signatures (kind, data, created_at) VALUES ('text', ?1, ?2)", rusqlite::params![json!({ "text": "亚当", "fontFamily": "serif" }).to_string(), NOW]).unwrap();
+    c.execute("INSERT INTO roles (uid, name, mark, position, created_at, updated_at) VALUES ('editor', '编辑', '编', 1, ?1, ?1)", [NOW]).unwrap();
 }
 
 fn digests(t: &BTreeMap<String, Table>) -> BTreeMap<String, Digest> {
@@ -193,12 +193,12 @@ fn exercise(c: &Connection) {
 #[test]
 fn the_sample_fills_the_newer_tables() {
     let lib = rich_library("tr-sample-rows");
-    for t in ["chat_evidence", "chat_summaries", "chat_tasks", "reports", "report_versions", "prompts", "library_watch", "field_sources"] {
+    for t in ["chat_evidence", "chat_summaries", "prompts", "signatures", "library_watch", "field_sources", "projects", "kb_files", "concept_texts"] {
         assert!(one::<i64>(&lib.c, &format!("SELECT COUNT(*) FROM {t}")) > 0, "{t} 是空的");
     }
+    assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM roles WHERE uid <> 'pith'") > 0, "有 Picky 以外的角色");
     assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM messages WHERE variant > 1 AND parent_id IS NOT NULL") > 0, "重答过的两版");
     assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM conversations WHERE leaf_id IS NOT NULL") > 0);
-    assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM report_versions WHERE message_id IS NOT NULL") > 0, "报告的一版连着回答");
     assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM chat_evidence WHERE cited = 1") > 0, "回答里引过");
 }
 
@@ -318,8 +318,11 @@ fn edited_or_foreign_exports_are_refused() {
 
     let e = refuse(&original.replacen("国富论（合成）", "国富论（被改过）", 1));
     assert!(e.contains("文献") && e.contains("校验值对不上"), "{e}");
-    let e = refuse(&original.replacen("\"formatVersion\": 1,", "\"formatVersion\": 2,", 1));
+    let e = refuse(&original.replacen(&format!("\"formatVersion\": {FORMAT_VERSION},"), &format!("\"formatVersion\": {},", FORMAT_VERSION + 1), 1));
     assert!(e.contains("比这个 App 新"), "{e}");
+    // 3.0.0 以前的导出（格式版本 1）：旧版本，不恢复
+    let e = refuse(&original.replacen(&format!("\"formatVersion\": {FORMAT_VERSION},"), "\"formatVersion\": 1,", 1));
+    assert!(e.contains("旧版本"), "{e}");
     let e = refuse(&original.replacen(&format!("\"schemaVersion\": {},", db::latest()), &format!("\"schemaVersion\": {},", db::latest() + 1), 1));
     assert!(e.contains("比这个 App 新"), "{e}");
     let e = refuse(&original.replacen("\"research-lab-library\"", "\"pomelo-export\"", 1));
@@ -385,8 +388,9 @@ fn project(full: &BTreeMap<String, Table>, v: usize) -> (Connection, BTreeMap<St
 fn migrations_only_add() {
     // 投影的前提：migration 只建表、加列、建索引，不改、不删已有的数据。
     // 例外（各有自己的升级测试）：0022 重建 passages（编号不重用），见 `passage_ids_survive_the_rebuild`；
-    // 0032 删旧事实调查的表和 `reports.legacy_run`，见 `old_research_tables_are_dropped`
-    for m in db::MIGRATIONS.iter().filter(|m| ![22, 32].contains(&m.version)) {
+    // 0032 删旧事实调查的表和 `reports.legacy_run`，见 `old_research_tables_are_dropped`；
+    // 0033 是 3.0.0 清库，见 `old_libraries_are_reset_keeping_settings` 和 `assert_reset`
+    for m in db::MIGRATIONS.iter().filter(|m| ![22, 32, db::RESET_VERSION].contains(&m.version)) {
         let sql = m.sql.to_uppercase();
         for bad in ["UPDATE ", "DELETE ", "DROP ", "INSERT ", "RENAME "] {
             let hit = sql.lines().filter(|l| !l.trim_start().starts_with("--")).any(|l| l.contains(bad) && !l.contains("ON DELETE") && !l.contains("ON UPDATE"));
@@ -411,7 +415,8 @@ fn passage_ids_survive_the_rebuild() {
     let cite_before = crate::kb::cite::cites(&c, &[crate::kb::cite::Handle::P(top)]).unwrap();
     assert_eq!(cite_before.len(), 1);
 
-    db::upgrade(&mut c, db::MIGRATIONS, None).unwrap();
+    // 升到清库之前那一版（再往上块都清空了）
+    db::upgrade(&mut c, &db::MIGRATIONS[..db::RESET_VERSION as usize - 1], None).unwrap();
     assert_eq!(rows(&c), before, "编号和内容原样");
     assert_eq!(one::<i64>(&c, "SELECT passage_id FROM kb_images WHERE seq = 900"), top, "图还挂在原来的块上");
     let sql: String = one(&c, "SELECT sql FROM sqlite_master WHERE name = 'passages'");
@@ -433,13 +438,11 @@ fn passage_ids_survive_the_rebuild() {
     assert!(newest > max, "删了 P{max} 再加，新的是 P{newest}，不重用");
 }
 
-/// 0032：冻结的第 31 版样本库（有两次旧调查、一份报告）升上去：九张旧表、`reports.legacy_run` 和它的索引、迁过的标记都没了，
-/// 别的表（报告去掉那一列）逐行一样
+/// 0032：冻结的第 31 版样本库（有两次旧调查、一份报告）升到第 32 版：九张旧表、`reports.legacy_run` 和它的索引、迁过的标记都没了，
+/// 别的表（报告去掉那一列）逐行一样（再往上的清库见 `old_libraries_are_reset_keeping_settings`）
 #[test]
 fn old_research_tables_are_dropped() {
-    let dir = temp_dir("tr-drop-research");
-    std::fs::copy(fixtures_dir().join("library-v31.json"), dir.join(JSON_NAME)).unwrap();
-    let env = read_envelope(&dir).unwrap();
+    let env = frozen(&fixtures_dir().join("library-v31.json"));
     let mut c = Connection::open_in_memory().unwrap();
     db::configure(&c).unwrap();
     db::upgrade(&mut c, &db::MIGRATIONS[..31], None).unwrap();
@@ -451,7 +454,7 @@ fn old_research_tables_are_dropped() {
     let before: BTreeMap<String, Digest> = written.iter().filter(|(t, _)| kept(t)).map(|(t, rows)| (t.clone(), dump_table(&c, t, &cols(t, &rows.columns)).unwrap().digest())).collect();
     assert!(before.contains_key("reports"));
 
-    assert_eq!(db::upgrade(&mut c, db::MIGRATIONS, None).unwrap(), db::latest());
+    assert_eq!(db::upgrade(&mut c, &db::MIGRATIONS[..32], None).unwrap(), 32);
     assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'research_%'"), 0, "表和索引都删了");
     assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM pragma_table_info('reports') WHERE name = 'legacy_run'"), 0);
     assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'reports_legacy_run'"), 0);
@@ -459,54 +462,229 @@ fn old_research_tables_are_dropped() {
     for (t, d) in &before {
         assert_eq!(&dump_table(&c, t, &cols(t, &written[t].columns)).unwrap().digest(), d, "「{}」升级后变了", label(t));
     }
-    crate::search::attach_memory(&c).unwrap();
-    exercise(&c);
+}
+
+/// 冻结的样本库里的表（不看格式版本：3.0.0 以前的是格式版本 1，`read_envelope` 不收）
+fn frozen(path: &Path) -> Envelope {
+    parse_envelope(serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()).unwrap()
+}
+
+/// 清库时整张留着的表
+const KEPT: [&str; 3] = ["settings", "prompts", "signatures"];
+/// 0033 删掉的表
+const DROPPED: [&str; 13] =
+    ["concept_runs", "concept_steps", "concept_cards", "concept_sentences", "concept_anchors", "concept_relations", "concept_sources", "concept_rejected", "concept_aligned", "reports", "report_versions", "chat_tasks", "project_tasks"];
+
+/// 升级前记下的：留着的表（这一版有的、这一版的列）和 Picky 那一行
+struct Before {
+    kept: BTreeMap<String, (Vec<String>, Digest)>,
+    rows: BTreeMap<String, Table>,
+    picky: Option<(String, String, String, String, String)>,
+}
+
+fn picky_row(c: &Connection) -> Option<(String, String, String, String, String)> {
+    if columns(c, "roles").unwrap().is_empty() {
+        return None;
+    }
+    use rusqlite::OptionalExtension as _;
+    c.query_row("SELECT name, mark, line, prompt, model FROM roles WHERE uid = 'pith'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional().unwrap()
+}
+
+fn before_reset(c: &Connection) -> Before {
+    let (mut kept, mut rows) = (BTreeMap::new(), BTreeMap::new());
+    for t in KEPT {
+        let cols = columns(c, t).unwrap();
+        if !cols.is_empty() {
+            let mut table = dump_table(c, t, &cols).unwrap();
+            // 按对话记的编号账跟着对话清掉，不算留着的设置
+            table.rows.retain(|r| !r.contains("\"chat_numbers:"));
+            kept.insert(t.to_string(), (cols, table.digest()));
+            rows.insert(t.to_string(), table);
+        }
+    }
+    Before { kept, rows, picky: picky_row(c) }
+}
+
+/// 表结构（主库）：建表、索引的 SQL
+fn schema(c: &Connection) -> Vec<(String, String, Option<String>)> {
+    c.prepare("SELECT type, name, sql FROM main.sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect()
+}
+
+/// 清库以后：留着的逐行一样，角色只剩 Picky，别的表都空，删掉的表不在，表结构和新库一样。
+/// `started`：App 已经照常启动过（启动时会补几条设置，比如默认的模型）：旧的那些行都还在、一字不差就行
+fn assert_reset(c: &Connection, b: &Before, what: &str, started: bool) {
+    for (t, (cols, d)) in &b.kept {
+        let now = dump_table(c, t, cols).unwrap();
+        if started {
+            let missing: Vec<&String> = b.rows[t].rows.iter().filter(|r| !now.rows.contains(r)).collect();
+            assert!(missing.is_empty(), "{what}：「{}」少了或改了 {missing:?}", label(t));
+        } else {
+            assert_eq!(&now.digest(), d, "{what}：「{}」变了", label(t));
+        }
+    }
+    assert_eq!(one::<i64>(c, "SELECT COUNT(*) FROM settings WHERE key LIKE 'chat_numbers:%'"), 0, "{what}：对话的编号账没清");
+    assert_eq!(picky_row(c), b.picky, "{what}：Picky 那一行变了");
+    assert_eq!(one::<i64>(c, "SELECT COUNT(*) FROM roles WHERE uid <> 'pith'"), 0, "{what}：别的角色没删");
+    for t in table_names(c).unwrap().into_iter().chain(NOT_EXPORTED.iter().map(|t| t.to_string())) {
+        if KEPT.contains(&t.as_str()) || t == "roles" {
+            continue;
+        }
+        assert_eq!(one::<i64>(c, &format!("SELECT COUNT(*) FROM {}", quote(&t))), 0, "{what}：「{}」没清空", label(&t));
+    }
+    for t in DROPPED {
+        assert_eq!(one::<i64>(c, &format!("SELECT COUNT(*) FROM sqlite_master WHERE tbl_name = '{t}'")), 0, "{what}：{t} 和它的索引应该删了");
+    }
+    assert_eq!(schema(c), schema(&db::tests::memory_db()), "{what}：表结构和新库不一样");
+}
+
+/// 清库以后照常用：新建一条文献、建一个知识库放一份材料、开一段对话（连接上已挂好搜索索引）
+fn use_after_reset(c: &Connection) {
+    use crate::kb::store::{self as kbs, Material};
+    const NOW: &str = "2026-12-12T10:00:00.000Z";
+    let id = edit::item_create(c, "book", None).unwrap();
+    edit::item_update(c, id, &ItemPatch { fields: [("title".to_string(), "清库以后的第一本".to_string())].into(), ..Default::default() }).unwrap();
+    let kb = kbs::kb_create(c, "清库以后", "", NOW).unwrap();
+    kbs::material_add(c, &Material { kb: kb.clone(), kind: "excerpt".into(), title: "一段摘抄".into(), body: "分工受市场范围限制。".into(), ..Default::default() }, NOW).unwrap();
+    let conv = crate::chat::store::create(c, "清库以后问一句", std::slice::from_ref(&kb), None, None, NOW).unwrap();
+    crate::chat::store::add_message(c, &conv, "you", &serde_json::json!({ "text": "分工和市场" }), NOW).unwrap();
+    exercise(c);
+    assert_eq!(crate::search::query(c, "清库以后的第一本").unwrap().map_or(0, |m| m.len()), 1, "新文献搜得到");
+    for (t, n) in [("items", 1), ("knowledge_bases", 1), ("kb_materials", 1), ("conversations", 1), ("messages", 1)] {
+        assert_eq!(one::<i64>(c, &format!("SELECT COUNT(*) FROM {t}")), n, "{t}");
+    }
+}
+
+/// 3.0.0 清库（0033）：合成库投影到第 20、32 版放进数据目录，照正式版那样打开（`AppState::init`）——
+/// 先做「清库前」备份（`before-v33`，里面是旧数据）；设置、提示词、签名、Picky 逐行一样，别的都清空；
+/// 搜索索引、PDF 的字跟着清掉；数据目录里的旧文件一个不少；之后照常入库、建知识库、开对话。
+#[test]
+fn old_libraries_are_reset_keeping_settings() {
+    for v in [20, db::RESET_VERSION as usize - 1] {
+        let Lib { _dir: dir, paths, c } = rich_library(&format!("tr-reset-{v}"));
+        let full = dump(&c).unwrap();
+        drop(c);
+        // 库换成第 v 版的样子（编号不变，search.db 里还是这些文献）
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", paths.library_db.display()));
+        }
+        let mut c = db::open(&paths.library_db).unwrap();
+        db::upgrade(&mut c, &db::MIGRATIONS[..v], None).unwrap();
+        load(&mut c, &maps(&full), false).unwrap();
+        let before = before_reset(&c);
+        let items = one::<i64>(&c, "SELECT COUNT(*) FROM items");
+        let convs = one::<i64>(&c, "SELECT COUNT(*) FROM conversations");
+        assert!(items > 0 && convs > 0 && before.kept["settings"].1.rows > 0);
+        drop(c);
+        // 旧的 pdf-text.db（第 1 版，有一页字）
+        let p = Connection::open(&paths.pdf_text_db).unwrap();
+        p.execute_batch("CREATE TABLE pages (sha256 TEXT, page INTEGER, text TEXT); INSERT INTO pages VALUES ('s', 1, '旧的字'); PRAGMA user_version = 1;").unwrap();
+        drop(p);
+        // 数据目录里的旧文件（库、索引、备份以外的）：附件之外，各处再放一份
+        for d in ["kb/files/ab", "web/ab", "research/sources", "concept/sources", "chat-images", "snapshots/SW000000000000000000000000/trash/1", "runs", "skills/写作"] {
+            std::fs::create_dir_all(paths.root.join(d)).unwrap();
+            std::fs::write(paths.root.join(d).join("old.txt"), "旧的").unwrap();
+        }
+        let mut old_files = Vec::new();
+        let mut walk = vec![paths.root.clone()];
+        while let Some(d) = walk.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if p != paths.backups {
+                        walk.push(p);
+                    }
+                } else if !p.file_name().unwrap().to_string_lossy().ends_with(".db") && !p.to_string_lossy().contains(".db-") {
+                    old_files.push(p);
+                }
+            }
+        }
+        assert!(old_files.iter().filter(|p| p.starts_with(&paths.attachments)).count() > 1, "{old_files:?}");
+
+        let state = crate::AppState::init(paths.clone());
+        assert_eq!(state.startup_error(), None);
+        let what = format!("第 {v} 版");
+
+        // 清库前的备份：在、能打开、里面是旧数据
+        let resets: Vec<_> = backup::list(&paths.backups).unwrap().into_iter().filter(|b| b.label == backup::reset_label()).collect();
+        assert_eq!(resets.len(), 1, "{what}：{resets:?}");
+        let (snap, from) = backup::open_checked(&backup::resolve(&paths.backups, &resets[0].file_name).unwrap(), db::latest()).unwrap();
+        assert_eq!(from, v as i64);
+        assert_eq!((one::<i64>(&snap, "SELECT COUNT(*) FROM items"), one::<i64>(&snap, "SELECT COUNT(*) FROM conversations")), (items, convs));
+        drop(snap);
+        // 在 3.0.0 里恢复它，升上来一样是清过的（反悔要装回 3.0.0 以前的版本再恢复）
+        let p = prepare_backup(&paths.backups, &resets[0].file_name).unwrap();
+        assert_eq!((p.from_schema, one::<i64>(&p.conn, "SELECT COUNT(*) FROM items")), (v as i64, 0));
+        drop(p);
+
+        state
+            .with_db(|c| {
+                assert_reset(c, &before, &what, true);
+                // 派生的：搜索索引重建成空的，PDF 的字整个清掉
+                for t in ["search.docs", "search.kb_fts", "search.pdf_fts", "pdftext.pages", "pdftext.files"] {
+                    assert_eq!(one::<i64>(c, &format!("SELECT COUNT(*) FROM {t}")), 0, "{what}：{t}");
+                }
+                assert_eq!(one::<i64>(c, "PRAGMA pdftext.user_version"), 2);
+                exercise(c);
+                use_after_reset(c);
+                Ok(())
+            })
+            .unwrap();
+        let gone: Vec<_> = old_files.iter().filter(|p| !p.exists()).collect();
+        assert!(gone.is_empty(), "{what}：旧文件被删了 {gone:?}");
+        // 再开一次：不再升级、不再备份
+        drop(state);
+        let state = crate::AppState::init(paths.clone());
+        assert_eq!(state.startup_error(), None);
+        assert_eq!(backup::list(&paths.backups).unwrap().iter().filter(|b| b.label.starts_with("before-v")).count(), 1);
+        assert_eq!(state.with_db(|c| Ok(one::<i64>(c, "SELECT COUNT(*) FROM items"))).unwrap(), 1, "清库以后入的那一条还在");
+        drop(state);
+        drop(dir);
+    }
 }
 
 #[test]
-fn every_old_version_upgrades_without_loss() {
+fn every_old_version_upgrades_to_latest() {
     let lib = rich_library("tr-upgrade");
     let full = dump(&lib.c).unwrap();
     for v in 1..db::MIGRATIONS.len() {
         let (mut c, old) = project(&full, v);
         assert!(old.values().map(|t| t.rows.len()).sum::<usize>() > 0);
-        // 0032 删掉的表和列不比（`old_research_tables_are_dropped` 单独核）
-        let kept: BTreeMap<&String, (Vec<String>, Digest)> = old
-            .iter()
-            .filter(|(t, _)| !t.starts_with("research_"))
-            .map(|(t, rows)| {
-                let cols: Vec<String> = rows.columns.iter().filter(|col| !(t.as_str() == "reports" && col.as_str() == "legacy_run")).cloned().collect();
-                let d = dump_table(&c, t, &cols).unwrap().digest();
-                (t, (cols, d))
-            })
-            .collect();
+        if (v as i64) < db::RESET_VERSION {
+            // 清库以前的版本：只留设置、提示词、签名和 Picky
+            let b = before_reset(&c);
+            assert_eq!(db::upgrade(&mut c, db::MIGRATIONS, None).unwrap(), db::latest());
+            assert_reset(&c, &b, &format!("第 {v} 版"), false);
+            crate::search::attach_memory(&c).unwrap();
+            exercise(&c);
+            use_after_reset(&c);
+            continue;
+        }
+        // 清库以后的版本：旧数据逐表一致
+        let kept: BTreeMap<&String, (Vec<String>, Digest)> = old.iter().map(|(t, rows)| (t, (rows.columns.clone(), dump_table(&c, t, &rows.columns).unwrap().digest()))).collect();
         assert_eq!(db::upgrade(&mut c, db::MIGRATIONS, None).unwrap(), db::latest());
         for (t, (cols, d)) in &kept {
-            let now = dump_table(&c, t, cols).unwrap();
-            assert_eq!(&now.digest(), d, "第 {v} 版的「{}」升级后变了", label(t));
+            assert_eq!(&dump_table(&c, t, cols).unwrap().digest(), d, "第 {v} 版的「{}」升级后变了", label(t));
         }
         crate::search::attach_memory(&c).unwrap();
         exercise(&c);
     }
 }
 
+/// 3.0.0 以前的导出不恢复：冻结的第 32 版（格式版本 1）；格式版本对、数据库版本却在清库以前的也一样（导出自检就过不了）
 #[test]
-fn old_version_export_restores_into_latest() {
-    let lib = rich_library("tr-old-export");
-    let (old, written) = project(&dump(&lib.c).unwrap(), 3);
+fn exports_from_before_the_reset_are_refused() {
+    let dir = temp_dir("tr-old-export");
+    std::fs::copy(fixtures_dir().join(format!("library-v{}.json", db::RESET_VERSION - 1)), dir.join(JSON_NAME)).unwrap();
+    assert!(inspect(&dir, &dir).unwrap_err().contains("旧版本"));
+    assert!(prepare_export(&dir, None, false).err().unwrap().contains("旧版本"));
+
+    let lib = rich_library("tr-old-export-schema");
+    let (old, _) = project(&dump(&lib.c).unwrap(), 3);
     let out = lib._dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
-    let r = export(&snapshot(&old).unwrap(), &lib.paths.attachments, &out, "0.1.0-old").unwrap();
-    assert!(r.checks.iter().all(|c| c.ok));
-    let other = temp_dir("tr-old-export-target");
-    let (paths, mut live) = new_lib(&other.join("data"));
-    let p = prepare_export(Path::new(&r.path), Some(&paths.attachments), false).unwrap();
-    let report = apply(&mut live, &paths.attachments, p, None).unwrap();
-    assert_eq!((report.from_schema, report.to_schema), (3, db::latest()));
-    for (t, rows) in &written {
-        assert_eq!(dump_table(&live, t, &rows.columns).unwrap().digest(), rows.digest(), "{t}");
-    }
-    exercise(&live);
+    let e = export(&snapshot(&old).unwrap(), &lib.paths.attachments, &out, "0.1.0-old").err().unwrap();
+    assert!(e.contains("旧版本"), "{e}");
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "没有留下半成品");
 }
 
 fn fixtures_dir() -> PathBuf {
@@ -514,6 +692,7 @@ fn fixtures_dir() -> PathBuf {
 }
 
 /// 冻结的样本库：每个版本结束时用当时的代码生成（`freeze_fixture`），以后的版本都要能升级它。
+/// 清库以前的（3.0.0 以前的导出）不恢复，当作那一版的库升上来：清库；清库以后的照常恢复、升级。
 #[test]
 fn frozen_fixtures_upgrade_to_latest() {
     let mut seen = 0;
@@ -521,16 +700,34 @@ fn frozen_fixtures_upgrade_to_latest() {
         let path = e.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let Some(v) = name.strip_prefix("library-v").and_then(|n| n.strip_suffix(".json")) else { continue };
+        let v: i64 = v.parse().unwrap();
         let dir = temp_dir(&format!("tr-frozen-{v}"));
         std::fs::copy(&path, dir.join(JSON_NAME)).unwrap();
+        seen += 1;
+        if v < db::RESET_VERSION {
+            let e = prepare_export(&dir, None, false).err().unwrap();
+            assert!(e.contains("旧版本"), "{name}：{e}");
+            let env = frozen(&path);
+            assert_eq!(env.schema_version, v);
+            let mut c = Connection::open_in_memory().unwrap();
+            db::configure(&c).unwrap();
+            db::upgrade(&mut c, &db::MIGRATIONS[..v as usize], None).unwrap();
+            load(&mut c, &env.tables, true).unwrap();
+            let b = before_reset(&c);
+            assert_eq!(db::upgrade(&mut c, db::MIGRATIONS, None).unwrap(), db::latest());
+            assert_reset(&c, &b, &name, false);
+            crate::search::attach_memory(&c).unwrap();
+            exercise(&c);
+            use_after_reset(&c);
+            continue;
+        }
         let p = prepare_export(&dir, None, false).unwrap_or_else(|e| panic!("{name}：{e}"));
-        assert_eq!(p.from_schema.to_string(), v);
+        assert_eq!(p.from_schema, v);
         assert!(p.checks.iter().all(|c| c.ok));
         let (paths, mut live) = new_lib(&dir.join("data"));
         apply(&mut live, &paths.attachments, p, None).unwrap();
         assert_eq!(db::user_version(&live).unwrap(), db::latest());
         exercise(&live);
-        seen += 1;
     }
     assert!(seen >= 1, "fixtures/ 里至少要有一份样本库");
 }

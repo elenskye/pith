@@ -2,8 +2,9 @@
 //! 文件名就是全部元数据。标签：`daily`（每天第一次打开自动做，保留最近 30 份 + 每月最新一份）、
 //! `manual`（手动，永不自动删）、`before-vN`（升级前）、`before-import`（导入前）、`before-intake`（入库前，一次打开一份）、`before-restore`（恢复前）、
 //! `before-delete`（永久删除前）、`before-metadata`（联网补全前）；
-//! 各类安全副本各保留最近 3 份。
+//! 各类安全副本各保留最近 3 份；3.0.0 清库前的那份（`before-v33`，[`reset_label`]）永不自动删，是反悔的唯一依据。
 //! 备份只有数据库，附件文件在文件库里共用：还有备份用到的文件不删（`sweep_files`），恢复任何一份备份附件都在。
+//! 3.0.0 起启动时不再清附件文件（数据目录里的旧文件不碰），只剩永久删除那一处会清。
 
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
@@ -238,7 +239,16 @@ pub fn prune_daily(dir: &Path, keep: usize) -> Result<Vec<PathBuf>, String> {
     Ok(deleted)
 }
 
+/// 3.0.0 清库前的升级备份的标签（`before-v33`）
+pub fn reset_label() -> String {
+    format!("before-v{}", crate::db::RESET_VERSION)
+}
+
 fn safety_kind(label: &str) -> Option<&'static str> {
+    // 清库前的那份不算安全副本：不按份数清
+    if label == reset_label() {
+        return None;
+    }
     match label {
         "before-import" => Some("import"),
         BEFORE_INTAKE => Some("intake"),
@@ -359,5 +369,18 @@ mod tests {
         assert_eq!(left.iter().filter(|i| i.label == "before-import").count(), 3);
         assert_eq!(left.iter().filter(|i| i.label.starts_with("before-v")).count(), 3);
         assert_eq!(left[0].created_at, "2026-11-05 09:00:00", "新的在前");
+    }
+
+    /// 3.0.0 清库前的那份：后面再升级几次、再做多少份安全副本也不删
+    #[test]
+    fn the_reset_backup_is_never_pruned() {
+        let dir = temp_dir("backup-reset");
+        let b = dir.join("b");
+        touch(&b, &format!("library-20261201-080000-{}.db", reset_label()));
+        for d in 2..=9 {
+            touch(&b, &format!("library-202612{d:02}-080000-before-v{}.db", 33 + d));
+        }
+        assert_eq!(prune_safety(&b, KEEP_SAFETY).unwrap().len(), 8 - KEEP_SAFETY);
+        assert!(list(&b).unwrap().iter().any(|i| i.label == "before-v33"));
     }
 }

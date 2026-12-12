@@ -4,7 +4,8 @@
 //!   比名字里的时刻稳：名字是那一回拍「之前」的时刻，撤销可能晚很多天）。
 //! - `snapshots/<项目>/<影子仓库>/pre/<时刻>.json`：看修改时间。
 //! - 影子仓库的 `refs/pith/*`：看名字里的时刻（拍的时候写的，见 `undo::pinned`）；删了以后 `git gc` 清掉没人指着的对象。
-//! - 项目已经不在库里的 `snapshots/<项目>/`：里面最新的东西也超过保留天数才整份删。
+//!
+//! 项目已经不在库里的 `snapshots/<项目>/` 不碰（3.0.0 清库时项目都清了，旧文件原地不动；文件夹挂回来、认回同一个项目以后照常清）。
 //!
 //! 一个项目的影子仓库、`trash/`、`pre/` 只在拿到这个项目的「笔」（`workers::try_take`）时清：有一回正在改文件、正在撤销，
 //! 这次跳过、下次再清。只在 `数据目录/snapshots` 里面删，删之前确认上一层的真路径还在里面；
@@ -33,8 +34,6 @@ pub struct Report {
     pub pre: usize,
     /// 删掉的快照引用
     pub refs: usize,
-    /// 整份删掉的（不在库里的）项目快照
-    pub projects: usize,
     /// 腾出来的字节
     pub bytes: u64,
     /// 有一回正在改文件、这次跳过的项目
@@ -43,7 +42,7 @@ pub struct Report {
 
 impl Report {
     pub fn is_empty(&self) -> bool {
-        self.trash + self.pre + self.refs + self.projects == 0
+        self.trash + self.pre + self.refs == 0
     }
 }
 
@@ -148,21 +147,14 @@ fn children(p: &Path) -> Vec<PathBuf> {
 fn snapshots(base: &Path, live: &[String], now: SystemTime, cutoff: SystemTime, r: &mut Report) {
     for project in children(base) {
         let Some(uid) = project.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
-        // 只认项目 uid 起名的文件夹：别的不是这里写的，不碰
-        if !real_dir(&project) || !crate::common::is_uid(&uid) {
+        // 只认项目 uid 起名的文件夹：别的不是这里写的，不碰；不在库里的项目也不碰
+        if !real_dir(&project) || !crate::common::is_uid(&uid) || !live.contains(&uid) {
             continue;
         }
         let Ok(_pen) = super::workers::try_take(&uid, SWEEPER, SWEEPER_TITLE) else {
             r.skipped.push(uid);
             continue;
         };
-        if !live.contains(&uid) && old(&project, cutoff) {
-            if let Some(n) = remove(base, &project) {
-                r.projects += 1;
-                r.bytes += n;
-            }
-            continue;
-        }
         one_project(base, &project, now, cutoff, r);
     }
 }
@@ -311,7 +303,7 @@ mod tests {
         assert!(exists(&shadow, &first_before));
 
         let r = sweep(&data, &live, SystemTime::now());
-        assert_eq!((r.trash, r.projects), (1, 0), "{r:?}");
+        assert_eq!(r.trash, 1, "{r:?}");
         assert!(r.pre >= 1 && r.refs >= 2 && r.bytes > 0 && r.skipped.is_empty(), "{r:?}");
         assert!(!trash.join("100").exists() && trash.join("200/abc/young.md").exists());
         assert!(shadow.join("pre/5.json").exists());
@@ -332,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn projects_gone_from_the_library_go_only_when_all_old_and_busy_ones_wait() {
+    fn projects_gone_from_the_library_are_left_alone_and_busy_ones_wait() {
         let data = crate::db::tests::temp_dir("sweep-gone");
         let snaps = data.join("snapshots");
         write(&snaps.join("GA000000000000000000000000/abcd/HEAD"), "ref: refs/heads/main\n");
@@ -352,11 +344,11 @@ mod tests {
         let pen = crate::project::workers::take("BZ000000000000000000000000", "conv-busy", "甲", &cancel, &|_| ()).unwrap();
         let live = vec!["BZ000000000000000000000000".to_string()];
         let r = sweep(&data, &live, SystemTime::now());
-        assert_eq!(r.projects, 1, "{r:?}");
-        assert!(!snaps.join("GA000000000000000000000000").exists());
+        // 不在库里的项目（3.0.0 清库后的旧项目）：再旧也一样不动
+        assert!(snaps.join("GA000000000000000000000000/trash/1/x/f.md").exists());
         assert!(snaps.join("notes/x.txt").exists());
-        assert!(snaps.join("GB000000000000000000000000/trash/2/x/f.md").exists(), "没全过期的留着");
-        assert!(!snaps.join("GB000000000000000000000000/abcd/pre/9.json").exists(), "留着的项目里旧的 pre 照样清");
+        assert!(snaps.join("GB000000000000000000000000/trash/2/x/f.md").exists());
+        assert!(snaps.join("GB000000000000000000000000/abcd/pre/9.json").exists());
         assert_eq!(r.skipped, vec!["BZ000000000000000000000000".to_string()]);
         assert!(snaps.join("BZ000000000000000000000000/trash/3/x/f.md").exists());
         drop(pen);

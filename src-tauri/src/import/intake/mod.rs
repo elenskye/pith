@@ -961,7 +961,7 @@ fn write_tx<T>(g: &Guard, j: &mut Job, put: Option<&crate::store::Put>, f: impl 
         }
         r
     });
-    // 库被换掉了（`g.with` 没进去）：新复制的那份没删成，没有谁用的文件每天清一次（`backup::sweep_files`）
+    // 库被换掉了（`g.with` 没进去）：新复制的那份没删成，留在文件库里（3.0.0 起启动时不再清，附件的规矩重想时一起处理）
     if r.is_err() {
         (j.item_id, j.found.wrote) = before;
     }

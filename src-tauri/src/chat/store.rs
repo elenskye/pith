@@ -588,10 +588,6 @@ pub fn rename(c: &Connection, uid: &str, title: &str) -> Result<(), String> {
 
 pub fn delete(c: &Connection, uid: &str) -> Result<(), String> {
     let tx = crate::common::Tx::begin(c)?;
-    // 这段对话的报告留着（知识库里、报告页都打得开），只是不再连着对话（`reports.conversation`、
-    // `report_versions.message_id` 不挂外键：指着的消息跟着对话删了，一起置空）
-    tx.execute("UPDATE report_versions SET message_id = NULL WHERE message_id IN (SELECT m.id FROM messages m JOIN conversations v ON v.id = m.conversation_id WHERE v.uid = ?1)", [uid]).map_err(err)?;
-    tx.execute("UPDATE reports SET conversation = NULL WHERE conversation = ?1", [uid]).map_err(err)?;
     tx.execute("DELETE FROM conversations WHERE uid = ?1", [uid]).map_err(err)?;
     tx.execute("DELETE FROM settings WHERE key = ?1", [super::numbers::mark_key(uid)]).map_err(err)?;
     tx.commit()

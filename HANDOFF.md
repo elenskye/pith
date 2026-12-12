@@ -9,7 +9,11 @@
   - 现在给模型的自带工具 30 个：basic 8（`calculate`、`ask_user`、`deliver`、`update_plan`、`conversation_read`、`load_skill`、`chat_preset`、`project_init`）、kb 5、library 8、web 2（`web_fetch`、`web_find`）、project 7（`list_directory`、`read_file`、`find_files`、`search_text`、`propose_skill`、`read_notebook`、`undo_round`）；引擎工具另算。项目里改文件只剩一条路：引擎工具交回新文件，Pith 写回并拍快照（Word 开着的那份照旧先给看）。
   - 读书的页不靠概念研究了：文献库附件上「打开书」、知识库「打开书」、⌘K 新的一组「书」。本机模型状态挪到 设置 › 知识库与检索，PDF 页数上限挪到 设置 › 文献库。设置 › 角色 只剩 Picky 的说明和预设；模型预设只剩入库、排版两格。
   - 下面几条里讲到这些已删功能的（2.0.5 的报告导出、已知问题里的深度调研、请角色、沙箱等）是旧状态，收尾那一步统一清。
-  - 还没做：第 2 步删表和清库、第 3 步 Studio、第 4 步本机服务、第 5 步命令行工具页、第 6 步收尾（文档、真窗口、装正式版）。
+  - **第 2 步「删表和清库」做完**（12-12）：migration `0033_reset.sql`。删 13 张表（概念研究 8 张、`concept_aligned`、`reports`、`report_versions`、`chat_tasks`、`project_tasks`）；文献库、知识库、对话、文本层、项目、导入的记录全部清空，角色只留 Picky；留 `settings`（按对话记的编号账 `chat_numbers:*` 除外）、`prompts`、`signatures`。新库 50 张表。
+    - 升级前的备份记成 `before-v33`（跨过第 33 版的升级都记这个名字），永不自动删，界面上叫「升级到第 33 版前」。**反悔的办法：装回 2.x，再恢复这份备份**；在 3.0.0 里恢复它，升上来照样被清空。
+    - `pdf-text.db` 版本 2（旧的识别结果整个清掉）；`search.db` 启动时对不上就重建。数据目录里的旧文件一个不动：启动时每天一次的附件清理停了，不在库里的项目的快照不再清。
+    - 整库导出格式版本 2；3.0.0 以前的导出拒绝恢复。冻结样本 `fixtures/library-v32.json`。
+  - 还没做：第 3 步 Studio、第 4 步本机服务、第 5 步命令行工具页、第 6 步收尾（文档、真窗口、装正式版）。
 - **3.x 的计划排好了**（12-12，只动文档、没改代码）：站主给了两份简报，Pith 改做中枢，分 3.0.0–3.4.0 五版，引擎跟着出 1.3.0–1.5.0。
   - 简报收在 `docs/brief-3.x.md`（开头写着 12-12 用 ASK 定的四条：3.0.0 不分 Phase；升级时只留设置和密钥、其余清空；联网搜索和命令行 `pith` 都在 3.0.0 去掉）；分期在 `ROADMAP.md`「接下来」；引擎的在 `../agent-engine/docs/plans/1.3-1.5.md` 和它的 `ROADMAP.md`。`README.md` 文档分工加了一行。
   - 盘点的数（两个 Haiku 子代理查的，没逐条复核）：3.0.0 整块删约 2.3 万行（Rust 约 1.9 万、前端约 0.4 万），约 90 个文件跟着改；`concept/` 没有一个文件能整删（文本层和概念研究混在 `commands.rs`、`store.rs`）；`web/claude.rs` 的 `base64_decode` 被 `project/notebook.rs`、`report/` 用，`concept/responses.rs` 被 `web/native.rs` 用，删之前先搬；`project/undo.rs`、`sweep.rs`、`git.rs`、`workers.rs` 的「笔」要留给 Studio 的快照。
@@ -25,6 +29,7 @@
 
 ## 测试
 
+- **3.0.0 第 2 步清库以后**（2026-12-12）：子代理跑的五条命令全过（Rust 713 过、36 忽略，clippy 0 警告，前端 84）；之后主会话在 0033 里加了清 `chat_numbers:*`，重跑 `cargo test -p pith --lib` 和 clippy 过。新测试 `old_libraries_are_reset_keeping_settings`（第 20、32 版的合成库照正式版那样打开：备份在且是旧数据、留的逐行一样、别的清空、旧文件一个不少、之后照常入库建库开对话）。
 - **3.0.0 第 1 步删完功能以后**（2026-12-12）：`pnpm check` 全过（Rust 全工作区 710 个过、36 个默认忽略；前端 84 个；Word 插件 29 个）；`cargo clippy --workspace --all-targets -- -D warnings` 0 警告（子代理每个删除任务做完各跑过）。没起 dev server、没在 `?mock` 和真窗口里看界面（留到收尾那一步）。
 - **改钉 `v1.2.0` 以后**（2026-12-10）：`pnpm check` 和 clippy 重跑全过（数字同下一条，`ENGINE_BIN` 指装好的 1.2.0 的 `engine`）；正式版打包、签名、装好，没打开过。
 - **第 16 期排版换成 engine-word**（2026-12-10）：`pnpm check` 全过（Rust 全工作区 933 个过、43 个默认忽略；前端 112 个、Word 插件 29 个；docx-engine 的 45 个排版测试随旧代码删了，engine-word 里有原样搬去的）。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。迁前、迁后各跑一遍 `real_agent_reapply`（9 份存档、两份论文副本，驱动脚本 `local/tmp/phase16/reapply.sh before|after`），18 个输出逐字节一样。并排比（临时测试，已删；结果在 `local/tmp/phase16/side-by-side.txt`）39 份输入字节、报告、核对、只检查全一样。引文的真实论文测试 `real_thesis_zotero` 迁前迁后各跑一遍，两份论文、两种样式的输出除了每次导入新生成的文献编号以外一样，核对都过。

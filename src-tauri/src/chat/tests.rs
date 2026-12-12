@@ -18,12 +18,6 @@ pub(crate) fn sample(c: &Connection) {
     store::add_message(c, &conv, "you", &json!({ "text": "斯密为什么说分工受市场范围限制？" }), NOW).unwrap();
     let reply = json!({ "steps": [{ "agent": "think", "text": "想了想" }, { "agent": "write", "text": "写好了" }], "paragraphs": ["因为分工靠交换。"], "cites": [], "transcript": [{ "role": "assistant", "parts": [{ "type": "text", "text": "因为分工靠交换。" }] }] });
     store::add_message(c, &conv, store::PICKY, &reply, NOW).unwrap();
-    // chat_tasks 那张表（表还在，导出恢复照样带上）
-    c.execute(
-        "INSERT INTO chat_tasks (uid, conversation_id, kind, title, task, status, report, started_at) VALUES ('T-sample', (SELECT id FROM conversations WHERE uid = ?1), 'read', '读 Stigler', '读 Stigler 1951', 'done', '行业年轻时企业什么都自己做。', ?2)",
-        rusqlite::params![conv, NOW],
-    )
-    .unwrap();
     kbs::material_add(c, &Material { kb, kind: "answer".into(), title: "分工受市场范围限制".into(), body: "演示".into(), conversation: Some(conv.clone()), ..Default::default() }, NOW).unwrap();
     store::picky_save(c, "只挑最要紧的。", "step", NOW).unwrap();
     // 2.0.0 第 15 期：这段对话换过的预设

@@ -45,7 +45,11 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 30, name: "intake", sql: include_str!("../migrations/0030_intake.sql") },
     Migration { version: 31, name: "task_origin", sql: include_str!("../migrations/0031_task_origin.sql") },
     Migration { version: 32, name: "drop_research", sql: include_str!("../migrations/0032_drop_research.sql") },
+    Migration { version: 33, name: "reset", sql: include_str!("../migrations/0033_reset.sql") },
 ];
+
+/// 3.0.0 清库的那一版（0033）：比它旧的库升上来只留设置、提示词、签名和 Picky；它的升级前备份永不自动删（`backup`）
+pub const RESET_VERSION: i64 = 33;
 
 pub fn latest() -> i64 {
     MIGRATIONS.last().map_or(0, |m| m.version)
@@ -88,7 +92,9 @@ pub fn upgrade(conn: &mut Connection, migrations: &[Migration], backups_dir: Opt
         return Ok(current);
     };
     if let Some(dir) = backups_dir.filter(|_| current > 0) {
-        backup::snapshot(conn, dir, &format!("before-v{}", first.version))?;
+        // 这次要跨过清库那一版：备份记成「清库前」（`before-v33`，永不自动删），从哪一版升上来都一样
+        let label = if pending.iter().any(|m| m.version == RESET_VERSION) { backup::reset_label() } else { format!("before-v{}", first.version) };
+        backup::snapshot(conn, dir, &label)?;
     }
     for m in pending {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
@@ -168,9 +174,8 @@ pub mod tests {
             "items", "item_fields", "creators", "item_relations", "collections", "collection_items", "tags", "item_tags", "files", "attachments", "notes",
             "annotations", "import_runs", "settings", "attachment_tags", "note_tags", "annotation_tags", "collection_attachments", "collection_notes",
             "duplicate_dismissals", "reader_states", "metadata_lookups",
-            // v0.4 概念研究（0008）
-            "concept_texts", "concept_units", "concept_paragraphs", "concept_alignments", "concept_aligned", "concept_runs", "concept_steps", "concept_cards",
-            "concept_sentences", "concept_anchors", "concept_relations", "concept_sources", "concept_rejected",
+            // v0.4 文本层（0008）
+            "concept_texts", "concept_units", "concept_paragraphs", "concept_alignments",
             // v0.5 全书对齐（0009）
             "concept_aligned_pairs",
             // 1.0.2 对话、角色、知识库（0010）
@@ -188,25 +193,24 @@ pub mod tests {
             // 1.3.0 导过的文件夹（0019）
             "kb_folders",
             // 2.0.0 项目（0020）
-            "projects", "project_folders", "project_tasks",
+            "projects", "project_folders",
             // 2.0.0 等着的 ASK 卡（0023）
             "chat_asks",
             // 2.0.0 提示词库（0024）
             "prompts",
             // 2.0.0 证据账、压缩（0025）
             "chat_evidence", "chat_summaries",
-            // 2.0.0 后台的活（0027）
-            "chat_tasks",
-            // 2.0.0 调查报告（0029）
-            "reports", "report_versions",
             // 2.0.0 文献入库（0030）
             "library_watch", "import_queue", "field_sources",
         ] {
             assert!(names.contains(&t), "缺表 {t}");
         }
-        // 旧事实调查的九张表 0032 删了
+        // 旧事实调查的九张表 0032 删了；概念研究、v0.4 的对齐段落、报告、后台的活、交接单 0033 删了
         assert!(!names.iter().any(|n| n.starts_with("research_")));
-        assert_eq!(names.len(), 63);
+        for gone in ["concept_runs", "concept_steps", "concept_cards", "concept_sentences", "concept_anchors", "concept_relations", "concept_sources", "concept_rejected", "concept_aligned", "reports", "report_versions", "chat_tasks", "project_tasks"] {
+            assert!(!names.contains(&gone), "{gone} 应该删了");
+        }
+        assert_eq!(names.len(), 50);
         assert!(tables.iter().all(|(_, sql)| sql.trim_end().ends_with("STRICT")), "全部是 STRICT 表");
         // 外键生效：不存在的条目不能挂作者
         let bad = c.execute("INSERT INTO creators (item_id, role, position) VALUES (999, 'author', 0)", []);
@@ -234,9 +238,10 @@ pub mod tests {
         assert_eq!(x, 7);
     }
 
-    /// 真实的升级路径：第 1 版库里已有数据 → 升到最新，数据不丢、先做 before-v2 备份、新列为空。
+    /// 真实的升级路径：第 1 版库里已有数据 → 升到清库之前那一版，数据不丢、先做 before-v2 备份、新列为空。
+    /// 再升过清库那一版的在 `transfer/tests.rs` 的 `old_libraries_are_reset_keeping_settings`
     #[test]
-    fn version_1_with_data_upgrades_to_latest() {
+    fn version_1_with_data_upgrades_up_to_the_reset() {
         let dir = temp_dir("upgrade-real");
         let backups = dir.join("backups");
         let mut c = open(&dir.join("library.db")).unwrap();
@@ -247,7 +252,8 @@ pub mod tests {
         )
         .unwrap();
         c.execute("INSERT INTO attachments (uid, item_id, kind, created_at, updated_at) VALUES ('A1', 1, 'linked_url', 't', 't')", []).unwrap();
-        assert_eq!(migrate(&mut c, MIGRATIONS, &backups).unwrap(), latest());
+        let before_reset = &MIGRATIONS[..RESET_VERSION as usize - 1];
+        assert_eq!(migrate(&mut c, before_reset, &backups).unwrap(), RESET_VERSION - 1);
         let (title, meta): (String, Option<String>) = c.query_row("SELECT title, source_meta FROM items WHERE uid = 'U1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((title.as_str(), meta), ("旧数据", None));
         let note_id: Option<i64> = c.query_row("SELECT note_id FROM attachments WHERE uid = 'A1'", [], |r| r.get(0)).unwrap();

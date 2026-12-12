@@ -84,7 +84,7 @@ fn attach_search(conn: &Connection, paths: &DataPaths) {
 }
 
 impl AppState {
-    /// 打开（必要时新建）library.db，执行升级；已有数据库时做当天的自动备份，并清理谁都不用的附件文件。
+    /// 打开（必要时新建）library.db，执行升级；已有数据库时做当天的自动备份。
     pub fn init(paths: DataPaths) -> Self {
         let existed = paths.library_db.exists();
         let opened = paths.ensure().and_then(|_| {
@@ -98,16 +98,10 @@ impl AppState {
             gateway::presets::on_startup(&conn);
             chat::store::ensure_picky(&conn);
             if existed {
-                // 尽力而为：自动备份失败不挡启动，设置页能看到备份列表
-                match backup::daily(&conn, &paths.backups) {
-                    // 每天一次：旧备份清理之后，只有它们用到的附件文件才删
-                    Ok(Some(_)) => {
-                        if let Err(e) = backup::sweep_files(&conn, &paths.backups, &paths.attachments) {
-                            eprintln!("清理附件文件失败：{e}");
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(e) => eprintln!("自动备份失败：{e}"),
+                // 尽力而为：自动备份失败不挡启动，设置页能看到备份列表。
+                // 3.0.0 起备份之后不再清附件文件：清库以后数据目录里的旧文件原地不动（附件的规矩重想之前）
+                if let Err(e) = backup::daily(&conn, &paths.backups) {
+                    eprintln!("自动备份失败：{e}");
                 }
             }
             Ok(conn)

@@ -12,8 +12,8 @@ use serde::Serialize;
 use super::{PageText, Source};
 use crate::common::err;
 
-/// 表结构变了就加 1：打开时版本不对，清空重读
-const VERSION: i64 = 1;
+/// 表结构变了就加 1：打开时版本不对，清空重读。2：3.0.0 清库，旧文件的字整个不要
+const VERSION: i64 = 2;
 
 const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS pdftext.files (
@@ -62,7 +62,7 @@ pub fn attach(c: &Connection, path: &std::path::Path) -> Result<(), String> {
     c.execute_batch("PRAGMA pdftext.journal_mode = WAL; PRAGMA pdftext.synchronous = NORMAL;").map_err(err)?;
     let version: i64 = c.query_row("PRAGMA pdftext.user_version", [], |r| r.get(0)).map_err(err)?;
     if version != VERSION {
-        c.execute_batch(&format!("DROP TABLE IF EXISTS pdftext.pages; DROP TABLE IF EXISTS pdftext.files; {TABLES} PRAGMA pdftext.user_version = {VERSION};")).map_err(err)?;
+        c.execute_batch(&format!("DROP TABLE IF EXISTS pdftext.pages; DROP TABLE IF EXISTS pdftext.files; DROP TABLE IF EXISTS pdftext.outlines; DROP TABLE IF EXISTS pdftext.ocr_lines; {TABLES} PRAGMA pdftext.user_version = {VERSION};")).map_err(err)?;
     }
     c.execute_batch(TABLES).map_err(err)
 }
@@ -291,4 +291,33 @@ pub fn lines(c: &Connection, sha256: &str, page: u32) -> Result<Option<Vec<LineB
     let Some(json) = json else { return Ok(None) };
     let rows: Vec<(String, f64, f64, f64, f64)> = serde_json::from_str(&json).map_err(|e| e.to_string())?;
     Ok(Some(rows.into_iter().map(|(text, x, y, width, height)| LineBox { text, rect: engine_pdf::edit::Rect { x, y, width, height } }).collect()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 3.0.0：旧版本（1）的 pdf-text.db 打开时四张表整个清掉，换成新版本
+    #[test]
+    fn an_older_store_is_emptied_on_attach() {
+        let dir = crate::db::tests::temp_dir("pdftext-reset");
+        let path = dir.join("pdf-text.db");
+        let c = Connection::open_in_memory().unwrap();
+        attach(&c, &path).unwrap();
+        c.execute_batch(
+            "INSERT INTO pdftext.files (sha256, pages, status, engine, updated_at) VALUES ('s', 1, 'done', '1', 't');
+             INSERT INTO pdftext.pages (sha256, page, source, text) VALUES ('s', 1, 'text', '旧的字');
+             INSERT INTO pdftext.outlines (sha256, items) VALUES ('s', '[]');
+             INSERT INTO pdftext.ocr_lines (sha256, page, lines) VALUES ('s', 1, '[]');
+             PRAGMA pdftext.user_version = 1;",
+        )
+        .unwrap();
+        attach(&c, &path).unwrap();
+        for t in ["files", "pages", "outlines", "ocr_lines"] {
+            let n: i64 = c.query_row(&format!("SELECT COUNT(*) FROM pdftext.{t}"), [], |r| r.get(0)).unwrap();
+            assert_eq!(n, 0, "{t}");
+        }
+        let v: i64 = c.query_row("PRAGMA pdftext.user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, VERSION);
+    }
 }
