@@ -154,7 +154,12 @@ fn group_at(text: &str, start: usize, open: usize) -> Option<Group> {
     let mut j = start + open;
     loop {
         j = skip(j);
-        let letter = (*b.get(j)? as char).to_ascii_uppercase();
+        // 不是英文字母就不是编号（「[条目]」「【注】」这样的）；先看这一个字节，下面按字节切才不会切在汉字中间
+        let first = *b.get(j)?;
+        if !first.is_ascii_alphabetic() {
+            return None;
+        }
+        let letter = (first as char).to_ascii_uppercase();
         let e = digits(j + 1);
         refs.push(make(letter, &text[j + 1..e])?);
         j = skip(e);
@@ -213,6 +218,15 @@ pub fn replace_calcs(text: &str, calc: &dyn Fn(u32) -> Option<String>) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 括号里是汉字、符号的不是编号，也不能让程序崩（真窗口里模型答「[1 条]」「【条目】」时崩过）
+    #[test]
+    fn brackets_with_other_text_are_left_alone() {
+        for t in ["文献库里现在有 [条目] 一条", "【条】", "[ 条 1]", "[é1]", "[P1、条]", "[P1–条]", "【", "[", "[P", "[P1", "数组 a[一]"] {
+            assert_eq!(replace_calcs(t, &|_| Some("（算）".to_string())), t, "{t}");
+        }
+        assert_eq!(replace_calcs("一共 [C1] 条【条目】", &|_| Some("3".to_string())), "一共 3 条【条目】");
+    }
 
     #[test]
     fn calcs_are_replaced_and_other_numbers_stay() {
