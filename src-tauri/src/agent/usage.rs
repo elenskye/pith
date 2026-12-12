@@ -39,7 +39,6 @@ pub fn price(model: &str) -> Price {
     match model {
         "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" => Price { input: 5.0, output: 25.0 },
         "claude-sonnet-5" => Price { input: 2.0, output: 10.0 },
-        // OpenAI 网页搜索用的模型（缓存命中 $0.10、单次输入超 272K 的加价在 `web::responses` 里算）
         "gpt-6.1-sol" => Price { input: 2.0, output: 10.0 },
         _ => UNKNOWN_PRICE,
     }
@@ -47,10 +46,6 @@ pub fn price(model: &str) -> Price {
 
 /// 不认识的模型按这个价记
 pub const UNKNOWN_PRICE: Price = Price { input: 10.0, output: 50.0 };
-/// Tavily：每点多少美元（基础搜索 1 点、高级 2 点；免费额度也照价记）
-pub const TAVILY_CREDIT_USD: f64 = 0.008;
-/// Claude 网页搜索：每次多少美元（每千次 $10）
-pub const CLAUDE_SEARCH_USD: f64 = 0.01;
 
 /// 设置里覆盖的单价（模型名、接口地址、单价都可以改）。没写的用内置表。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -58,30 +53,15 @@ pub const CLAUDE_SEARCH_USD: f64 = 0.01;
 pub struct Prices {
     /// 模型名 → 美元 / 百万 token
     pub models: BTreeMap<String, Price>,
-    pub tavily_credit_usd: Option<f64>,
-    pub claude_search_usd: Option<f64>,
 }
 
+#[cfg(test)]
 impl Prices {
     pub fn model(&self, model: &str) -> Price {
         self.models.get(model).copied().unwrap_or_else(|| price(model))
     }
 
-    /// 这个模型有没有单价（内置表或设置里）；没有的按最贵的记，界面上提醒去填
-    pub fn knows(&self, model: &str) -> bool {
-        self.models.contains_key(model) || price(model) != UNKNOWN_PRICE
-    }
-
-    pub fn tavily_credit(&self) -> f64 {
-        self.tavily_credit_usd.unwrap_or(TAVILY_CREDIT_USD)
-    }
-
-    pub fn claude_search(&self) -> f64 {
-        self.claude_search_usd.unwrap_or(CLAUDE_SEARCH_USD)
-    }
-
     /// 一次模型调用的费用。缓存命中的 token 已经算在输入里的接口（OpenAI 兼容）不另算，等于按原价记，宁可多记。
-    #[cfg(test)]
     pub fn tokens_usd(&self, model: &str, input: u64, output: u64) -> f64 {
         let p = self.model(model);
         (input as f64 * p.input + output as f64 * p.output) / 1e6
@@ -154,17 +134,16 @@ pub const KIND_SEARCH: &str = "search";
 
 pub struct Ledger {
     path: PathBuf,
-    root: PathBuf,
     /// engine-pdf 的 Mathpix 账（共用账本里 Pith 的那几行）
     engine: engine_pdf::mathpix::spend::Book,
-    /// engine-web 的 Tavily 账（1.3.0）
+    /// engine-web 的 Tavily 账（以前的对话搜索记的；不再新记，用量和本月合计照旧算上）
     web: engine_web::engine_core::spend::Book,
     app: &'static str,
 }
 
 /// engine 账本里 Mathpix 的那一行记成 Pith 账本的样子
 pub const PURPOSE_PDF_MATHPIX: &str = "pdf_mathpix";
-/// engine-web 账本里 Tavily 的那一行（事实调查、对话的搜索都在里面，引擎的账不分是谁搜的）
+/// engine-web 账本里 Tavily 的那一行（以前事实调查、对话的搜索记的）
 pub const PURPOSE_WEB_TAVILY: &str = "web_tavily";
 
 /// 正在路上的请求按最坏情况先占着的钱（1.3.5 审查）：同一个数据目录一份，进程里共用。
@@ -222,16 +201,10 @@ impl Ledger {
         // 引擎和服务的名字照 engine-pdf 的 `mathpix::Options::book`（pdf/tests.rs 核对两边一样）
         Ledger {
             path: data_dir.join("agent").join("usage.jsonl"),
-            root: data_dir.to_path_buf(),
             engine: crate::net::ledger(data_dir).book("pdf", "Mathpix"),
             web: crate::net::ledger(data_dir).book("web", "tavily"),
             app: crate::pdf::app_name(),
         }
-    }
-
-    /// 数据目录（engine 的账本在测试里放这下面）
-    pub fn root(&self) -> &Path {
-        &self.root
     }
 
     /// engine 账本里这个 App 的行
@@ -447,13 +420,9 @@ mod tests {
         let r = crate::gateway::catalog::cny_per_usd();
         assert_eq!(p.model("deepseek-flash"), Price { input: 2.0 / r, output: 8.0 / r });
         assert!((p.tokens_usd("deepseek-flash", 1_000_000, 500_000) - 6.0 / r).abs() < 1e-9);
-        assert_eq!((p.tavily_credit(), p.claude_search()), (0.008, 0.01));
-        assert!(p.knows("deepseek-flash") && !p.knows("some-new-model"));
         assert_eq!(p.model("some-new-model"), UNKNOWN_PRICE);
         let custom: Prices = serde_json::from_str(r#"{"models":{"some-new-model":{"input":0.1,"output":0.2},"deepseek-flash":{"input":0.15,"output":0.6}},"tavilyCreditUsd":0.005}"#).unwrap();
-        assert!(custom.knows("some-new-model"));
         assert_eq!(custom.model("deepseek-flash"), Price { input: 0.15, output: 0.6 });
-        assert_eq!((custom.tavily_credit(), custom.claude_search()), (0.005, 0.01));
     }
 
     #[test]

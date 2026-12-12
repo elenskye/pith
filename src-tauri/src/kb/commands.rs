@@ -421,7 +421,7 @@ fn pdf_name(url: &str, title: &str) -> String {
     format!("{}.pdf", if t.trim().is_empty() { "paper" } else { t.trim() })
 }
 
-/// 种一个网址进知识库（1.3.0 第 3 期）：取回（engine-web，脚本页渲染、本机没取到让 Tavily、Claude 取），存成网页快照材料。
+/// 种一个网址进知识库（1.3.0 第 3 期）：在本机取回（engine-web，脚本页渲染），存成网页快照材料。
 /// 以前种过、存过同一个网址：重抓、同一份材料换成新的一版，块按段落编号对回。返回（材料, 是不是更新了以前的）
 #[tauri::command(async)]
 pub fn kb_plant_url(app: AppHandle, state: State<AppState>, kb: Option<String>, url: String) -> Result<(Material, bool), String> {

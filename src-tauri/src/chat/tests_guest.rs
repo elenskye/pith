@@ -53,9 +53,6 @@ impl crate::harness::tools::Env for GuestEnv {
     fn kb_chapter(&self, passage: i64) -> Result<(String, String), String> {
         self.db.kb_chapter(passage)
     }
-    fn web_search(&self, query: &str, limit: usize) -> Result<(String, usize), String> {
-        self.db.web_search(query, limit)
-    }
     fn web_fetch(&self, ask: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
         self.db.web_fetch(ask)
     }
@@ -128,7 +125,7 @@ fn the_editor_answers_its_own_message_before_picky_and_is_skipped_next_round() {
     let g = &seen[0];
     assert!(g.messages[0].text().contains("分工受市场范围的限制") && g.messages[0].text().contains("Picky 请你说一条"), "{}", g.messages[0].text());
     let tools: Vec<&str> = g.tools.iter().map(|t| t.name.as_str()).collect();
-    for no in ["ask_role", "delegate", "write_file", "bash_run", "web_search", "ask_user", "update_plan"] {
+    for no in ["ask_role", "delegate", "write_file", "bash_run", "ask_user", "update_plan"] {
         assert!(!tools.contains(&no), "{no} 不该给被请的：{tools:?}");
     }
     // 存成两条：编辑的在前（它自己的作者、标了请来的），Picky 的回答在后

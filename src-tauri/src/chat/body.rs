@@ -79,15 +79,8 @@ pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Co
     };
     let env = project.as_ref().map(|p| env.map(str::to_string).unwrap_or_else(|| crate::project::context::env_note(p)));
     let typed = command.map(str::trim).map(|c| c.trim_start_matches('/')).filter(|c| !c.is_empty());
-    // 关掉的插件的斜杠命令不认，也不当普通的话发
     let off = crate::plugins::off_in(c);
-    if let Some(title) = typed.and_then(|t| crate::plugins::command_off(t, &off)) {
-        return Err(format!("「{title}」关着。"));
-    }
     let command = typed.filter(|c| crate::project::context::COMMANDS.contains(c));
-    // 插件的斜杠命令（`/research` → `research:survey`，2.0.0 第 16 期）
-    let by_command = typed.and_then(crate::plugins::by_command);
-    let typed = by_command.as_deref().or(typed);
     let mut note = command.and_then(|cmd| crate::project::context::command_note(cmd, project.as_ref(), &crate::project::init::Templates::builtin(), &crate::project::default_home(c, data)));
     // 技能（2.0.0 第 5 期）：`/名字` 在这一回开头先读进来
     let skill = typed.filter(|_| command.is_none()).and_then(|name| skills_on(data, project.as_ref(), &off).into_iter().find(|s| s.name == name));
@@ -95,7 +88,7 @@ pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Co
         note = Some(format!("（站主用了 /{}：这一回先照下面这份技能做。）\n{}", s.name, crate::plugins::render(s)));
     }
     let command = command.or(skill.as_ref().map(|s| s.name.as_str()));
-    // `@` 点名的以前的对话、调查报告（2.0.0 第 11 期）
+    // `@` 点名的以前的对话（2.0.0 第 11 期）
     let refs = refs::clean(refs);
     let note = match (refs::note(&refs), note) {
         (Some(r), Some(n)) => Some(format!("{r}\n{n}")),
@@ -153,10 +146,6 @@ pub fn save_reply(c: &rusqlite::Connection, conv: &str, author: &str, id: Option
     if let Err(e) = evidence::record_message(c, conv, id, &evidence::app_reads, now) {
         eprintln!("证据账没记上：{e}");
     }
-    // 报告卡（2.0.0 第 16 期）：这一版（和同一回里的前几版）记在这条回答上
-    if let (Some(uid), Some(v)) = (body["report"]["uid"].as_str(), body["report"]["version"].as_i64()) {
-        crate::report::store::link_message(c, uid, v, id)?;
-    }
     Ok(id)
 }
 
@@ -206,12 +195,12 @@ pub fn paragraphs(text: &str) -> Vec<String> {
 
 /// 回答里计算的编号 `[C1]` 换成式子「（21.3 - 13.2 = 8.1）」（`[C1]` 站主点不开、看不懂）。
 /// 只改给站主看的段落；发给模型的历史（`transcript`）不动，这段对话里没算过的号原样留着
-pub fn show_calcs(body: &mut Value, calcs: &crate::report::Calcs) {
+pub fn show_calcs(body: &mut Value, calcs: &super::calcs::Calcs) {
     let calc = |n: u32| calcs.get(&n).map(|c| format!("（{} = {}）", c.expr, c.value));
     let Some(ps) = body.get_mut("paragraphs").and_then(Value::as_array_mut) else { return };
     for p in ps {
         let Some(old) = p.as_str() else { continue };
-        let new = crate::report::refs::replace_calcs(old, &calc);
+        let new = super::calcs::replace_calcs(old, &calc);
         if new != old {
             *p = json!(new.replace(" （", "（").replace("） ", "）"));
         }
@@ -254,7 +243,6 @@ pub fn reply_body(o: &Outcome, model_label: &str, kb: Option<(&str, &str)>, cite
         "board": o.board,
         "plan": o.plan,
         "changes": o.changes,
-        "report": o.report,
     })
 }
 

@@ -1,7 +1,7 @@
 //! 记账和月上限：每次调模型之前按最坏情况（输入估计留一成 + 输出写满）查一次，加上本月已花的超过月上限就不发；
 //! 收完按接口回报的用量 × 价格表（`catalog`，带缓存读写价）记进账本 `agent/usage.jsonl`——和排版 Agent、
-//! 联网（`port_meter`）共用一本账、一个月上限（只看月上限，不逐次确认）。中途断了、停了按估计记（宁多勿少）。
-//! 搜索的单价在设置 `research.settings` 的 `prices` 里（v0.3 事实调查留下的键名，`prices`）。
+//! 按量计费的工具（`port_meter`）共用一本账、一个月上限（只看月上限，不逐次确认）。中途断了、停了按估计记（宁多勿少）。
+//! 单价覆盖在设置 `research.settings` 的 `prices` 里（v0.3 事实调查留下的键名）。
 
 use std::sync::atomic::AtomicBool;
 
@@ -11,15 +11,15 @@ use crate::agent::usage::{self, Call, Ledger, Prices};
 
 const PRICES_KEY: &str = "research.settings";
 
-/// 设置 `research.settings` 里还读的那一项（同一个键里还有可信度名单，`report::commands::trust_in`）
+/// 设置 `research.settings` 里还读的那一项（别的项不管）
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct PriceSettings {
-    /// 单价覆盖：模型的价只在「模型预设」里填（读的时候清掉），搜索的单价照旧
+    /// 单价覆盖：模型的价只在「模型预设」里填（读的时候清掉）
     prices: Prices,
 }
 
-/// 搜索的单价（模型的价清掉，照「模型预设」）
+/// 设置里的单价覆盖（模型的价清掉，照「模型预设」）
 pub(crate) fn prices(state: &crate::AppState) -> Prices {
     prices_of(crate::agent::setting(state, PRICES_KEY).as_deref())
 }
@@ -164,10 +164,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn old_settings_still_give_the_search_prices() {
-        // 旧事实调查存的整份设置：别的键不管，单价照读，模型的价清掉
+    fn old_settings_are_read_without_errors() {
+        // 旧事实调查存的整份设置：别的键不管，模型的价清掉
         let p = prices_of(Some(r#"{"planner":{"provider":"anthropic","model":"x"},"tavilyDepth":"basic","prices":{"tavilyCreditUsd":0.01,"models":{"x":{"input":1,"output":2}}},"trust":{"tiers":{}}}"#));
-        assert!((p.tavily_credit() - 0.01).abs() < 1e-12);
         assert!(p.models.is_empty());
         assert_eq!(prices_of(Some("{}")), Prices::default());
         assert_eq!(prices_of(None), Prices::default());

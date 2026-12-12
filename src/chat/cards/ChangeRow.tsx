@@ -20,7 +20,6 @@ const ICON: Record<string, LucideIcon> = {
   kb_place: FolderInput,
   kb_stage: Leaf,
   chat_preset: SlidersHorizontal,
-  report_write: Sprout,
 };
 
 /** 一行改动：图标、一句、撤销（撤了变灰、写「已撤销」） */

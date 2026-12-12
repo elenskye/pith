@@ -90,11 +90,6 @@ pub fn managed(t: &super::tools::Tool) -> bool {
     t.writes.is_some_and(|w| w != Writes::Project)
 }
 
-/// 只有一步归权限管的工具：`report_write` 报告照写，种进知识库那一步照档（[`plant_report`]）。Never 也留给模型
-pub fn partial(name: &str) -> bool {
-    name == "report_write"
-}
-
 /// 几个字的中文名（权限表、改库卡用）
 pub fn label(name: &str) -> &'static str {
     match name {
@@ -105,7 +100,6 @@ pub fn label(name: &str) -> &'static str {
         "library_trash" => "移进回收站",
         "library_complete" => "补全条目",
         "kb_add" => "种进知识库",
-        "report_write" => "报告进知识库",
         "kb_place" => "放进另一个库",
         "kb_stage" => "改生长阶段",
         "chat_preset" => "换预设",
@@ -275,37 +269,6 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
     }
 }
 
-/// 报告写好以后种进知识库（第一次）或换正文（之后每一版）：照 `report_write` 的档。Never 不种、报告照写；Ask 出改库卡；
-/// Auto 直接种，回答里留一行，撤销 = 移出知识库（报告不删）。种不成不算报告没写成
-pub fn plant_report(ctx: &Ctx, toolbox: &Toolbox, saved: &crate::report::Saved) -> ToolOut {
-    let step = Step::new("write", format!("写了报告「{}」第 {} 版", short(&saved.card.title, 20), saved.card.version));
-    let said = &saved.said;
-    let level = toolbox.level("report_write").unwrap_or(default_level(Undo::Kb));
-    if level == Level::Never {
-        return ToolOut::ok(format!("{said}\n站主设了报告不进知识库，没种。"), step);
-    }
-    let plan = match ctx.env.change_plan("report_write", &serde_json::json!({ "report": saved.card.uid })) {
-        Ok(p) if !p.items.is_empty() => p,
-        Ok(_) => return ToolOut::ok(said.clone(), step),
-        Err(e) => return ToolOut::ok(format!("{said}\n没种进知识库：{e}"), step),
-    };
-    match level {
-        Level::Ask => {
-            let mut r = ToolOut::ok(super::ask::PLACEHOLDER, step);
-            r.ask = Some(plan.card());
-            r
-        }
-        _ => match execute(ctx, &plan, &[]) {
-            Ok(a) => {
-                let mut r = ToolOut::ok(format!("{said}\n{}（站主看得到这一行，能撤销。）", a.said), step);
-                r.change = Some(a.row);
-                r
-            }
-            Err(e) => ToolOut::ok(format!("{said}\n没种进知识库：{e}"), step),
-        },
-    }
-}
-
 /// 照计划做（`checked` 空 = 全部）：先过花钱的门槛（和档无关，Auto 也要过），再交给 `Env::change_apply`。
 /// 真改库只有这一处
 pub fn execute(ctx: &Ctx, plan: &Plan, checked: &[String]) -> Result<Applied, String> {
@@ -322,8 +285,7 @@ pub fn settle(ctx: &Ctx, card: &AskCard, a: &Answer) -> (String, bool, Option<Ro
     let plan = Plan::of_card(card);
     let checked: Vec<String> = if a.skipped { Vec::new() } else { plan.items.iter().filter(|i| a.checked.contains(&i.id)).map(|i| i.id.clone()).collect() };
     if checked.is_empty() {
-        let text = if plan.tool == "report_write" { "报告写好了；站主没让它进知识库，没种。" } else { "站主没要这张改库卡上的改动，库没改。别换个法子再改，要改先问清楚他要什么。" };
-        return (text.into(), false, None);
+        return ("站主没要这张改库卡上的改动，库没改。别换个法子再改，要改先问清楚他要什么。".into(), false, None);
     }
     match execute(ctx, &plan, &checked) {
         Ok(applied) => {

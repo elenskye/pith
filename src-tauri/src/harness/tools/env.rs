@@ -17,17 +17,11 @@ pub trait Env: Send + Sync {
     fn kb_read(&self, req: &KbRead) -> Result<String, String>;
     /// 子代理读整章：（章名, 带编号的全文）
     fn kb_chapter(&self, passage: i64) -> Result<(String, String), String>;
-    /// 联网搜（写成给模型看的文字、几条）
-    fn web_search(&self, query: &str, limit: usize) -> Result<(String, usize), String>;
     /// 取回一页（`from`：从这一块接着读）：给模型看的文字、网站、文中的图（`vision` 才给）
     fn web_fetch(&self, ask: &WebAsk) -> Result<WebRead, String>;
     /// 在一页里找字（1.3.0）：（给模型看的文字, 网站）
     fn web_find(&self, _url: &str, _query: &str, _under: Option<&str>, _max_hits: usize) -> Result<(String, String), String> {
         Err("这里用不了 web_find。".into())
-    }
-    /// 同上，这一页没取回过、要先取时只在本机取（子代理用）
-    fn web_find_local(&self, url: &str, query: &str, under: Option<&str>, max_hits: usize) -> Result<(String, String), String> {
-        self.web_find(url, query, under, max_hits)
     }
     /// 引擎工具（2.0.0 起走 `engine` 命令）：交回给模型看的文字和页图（`vision` 才给图）
     fn engine(&self, name: &str, _input: &Value, _vision: bool) -> Result<Said, String> {
@@ -86,23 +80,19 @@ pub trait Env: Send + Sync {
     fn crew(&self) -> Option<Crew<'_>> {
         None
     }
-    /// 读站主 `@` 点名的一段以前的对话或调查报告（2.0.0 第 11 期）：（标题, 给模型看的文字）。只认点名了的
     /// 请一个角色来说一条（2.0.0 第 12 期，`ask_role`）：它是谁、用的模型、给它看的这段对话。子代理、被请的角色都没有
     fn guest(&self, _role: &str) -> Result<Guest, String> {
         Err("这里请不了别的角色。".into())
     }
+    /// 读站主 `@` 点名的一段以前的对话（2.0.0 第 11 期）：（标题, 给模型看的文字）。只认点名了的
     fn conversation_read(&self, _uid: &str) -> Result<(String, String), String> {
         Err("这里读不了以前的对话。".into())
-    }
-    /// 联网搜，花钱要先问站主的不问、直接交回出错（子代理「搜」用，2.0.0 第 13 期）
-    fn web_search_quiet(&self, query: &str, limit: usize) -> Result<(String, usize), String> {
-        self.web_search(query, limit)
     }
     /// 这段对话的证据账，写成给「审」看的文字：编号、出处、原话（2.0.0 第 13 期）
     fn evidence(&self) -> Result<String, String> {
         Err("这里拿不到这段对话的证据账。".into())
     }
-    /// 派一件活到后台（查、搜、读，2.0.0 第 13 期，`chat::tasks`）：交回给模型看的一句
+    /// 派一件活到后台（查、读，2.0.0 第 13 期，`chat::tasks`）：交回给模型看的一句
     fn background(&self, _ask: &crate::harness::crew::TaskAsk) -> Result<String, String> {
         Err("这里派不了后台的活：在这一回里做（不写 background）。".into())
     }
@@ -118,29 +108,9 @@ pub trait Env: Send + Sync {
     fn spend_ok(&self, _card: &AskCard) -> bool {
         false
     }
-    /// 深度调研的报告（2.0.0 第 16 期，`crate::report`）：核过了写新报告或下一版。`seen`：这一回到现在读过的、算过的
-    fn report_write(&self, _input: &Value, _seen: &crate::report::Seen) -> Result<crate::report::Saved, String> {
-        Err("这里写不了报告。".into())
-    }
-    /// 报告最新一版的 doc（不给 uid 是这段对话的那份）
-    fn report_read(&self, _uid: Option<&str>) -> Result<String, String> {
-        Err("这里读不了报告。".into())
-    }
-    /// 给「审」核的报告：带原编号、块的 id 和这一版引到的原文
-    fn report_draft(&self, _uid: &str) -> Result<String, String> {
-        Err("这里拿不到报告。".into())
-    }
-    /// 这段对话的报告（有的话）
-    fn report(&self) -> Option<crate::report::Card> {
-        None
-    }
-    /// 站主的可信度名单（`source_rank`、报告的来源）
-    fn trust(&self) -> research_engine::trust::TrustTable {
-        research_engine::trust::TrustTable::default()
-    }
     /// 库里存下的这段对话算过的（`calculate` 接着编号；压缩掉的早先几回也算）
-    fn saved_calcs(&self) -> crate::report::Calcs {
-        crate::report::Calcs::new()
+    fn saved_calcs(&self) -> crate::chat::calcs::Calcs {
+        crate::chat::calcs::Calcs::new()
     }
 }
 
@@ -171,8 +141,6 @@ pub struct WebAsk {
     pub render: bool,
     /// 能看图的模型：附上读到的那几段旁边的图
     pub vision: bool,
-    /// 只在本机取，不让付费的服务代取（子代理）
-    pub local: bool,
 }
 
 /// `web_fetch` 交回的

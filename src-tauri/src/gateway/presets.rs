@@ -1,12 +1,12 @@
 //! 预设：别处不直接选模型，只选预设。
 //!
 //! - 一个预设 = 名字 + 一个模型（`catalog` 里站主填的）+ 想不想、想多深 + 一句说明（这个预设适合干什么）。
-//! - 「用在哪」（`Slot`）：子代理（查和搜、读、工、审）、联网搜索、导入文献库、Word 排版，各选一个预设。
+//! - 「用在哪」（`Slot`）：子代理（查、读、工、审）、导入文献库、Word 排版，各选一个预设。
 //! - 和站主说话的（2.0.0 第 15 期，站主 12-05 定）：每个角色都有预设（没设的是「日常 · Flash Max」）；输入框下面换的只是这段对话
 //!   主角色的（`conversations.preset`，空的跟着角色）。`@` 点名答一句的、`ask_role` 请来的用各自角色的。以前的「对话」「编码」两格
-//!   拿掉了，第 16 期拿掉了事实调查的两格，旧设置里这几格的值读的时候跳过（`slots_of`）；原来靠它们的别处用这段对话主角色实际用的预设，没有对话的用「日常」。
+//!   拿掉了，第 16 期拿掉了事实调查的两格，3.0.0 拿掉了「概念研究」「联网搜索」，旧设置里这几格的值读的时候跳过（`slots_of`）；原来靠它们的别处用这段对话主角色实际用的预设，没有对话的用「日常」。
 //! - 存在设置里：`model.defs`（模型）、`model.presets`、`model.slots`、`model.cny_per_usd`（人民币汇率）。
-//!   第一次读（升级上来、新装）时填好推荐的模型、预设和默认（都用「日常 · Flash Max」，子代理和联网搜索用「轻快 · Ember」，
+//!   第一次读（升级上来、新装）时填好推荐的模型、预设和默认（都用「日常 · Flash Max」，「查」用「轻快 · Ember」，
 //!   站主 2026-12-01 定的）。以前的「默认模型」「每个模型的思考」「刷新拿到的模型」不再读。
 //! - 某一格的预设所在的接口没填密钥：子代理退回主角色这一回用的预设，没有对话的（导入文献库）退回「日常」；
 //!   主角色自己的没填就照实报错，让站主去「API 接口」填。
@@ -79,12 +79,12 @@ impl Preset {
     }
 }
 
-/// 一回用到的几个模型：主对话、读的子代理、查和搜的子代理、「工」、「审」
+/// 一回用到的几个模型：主对话、读的子代理、查的子代理、「工」、「审」
 #[derive(Clone, Copy, Debug)]
 pub struct Picks {
     pub main: Pick,
     pub sub: Pick,
-    /// 「查」「搜」（2.0.0 第 13 期）
+    /// 「查」（2.0.0 第 13 期）
     pub find: Pick,
     pub worker: Pick,
     pub review: Pick,
@@ -97,10 +97,8 @@ pub enum Slot {
     /// 「读」子代理：派去读整章、读很长的东西、写要深想的分析（强一档）。
     /// 2.0.0 第 13 期以前叫「子代理」；存的键照旧是 `subagent`，旧设置照读
     Subagent,
-    /// 「查」「搜」子代理（2.0.0 第 13 期）：派去查知识库和文献库、上网搜，默认最便宜的那一档
+    /// 「查」子代理（2.0.0 第 13 期）：派去查知识库和文献库，默认最便宜的那一档
     Find,
-    /// 联网搜索：主角色的模型所在的接口自带搜索就用它（挑那个接口上最便宜的预设来搜）；没有的（DeepSeek）用这个预设的搜索
-    Web,
     /// 导入文献库时读 PDF 第一页、认题名作者年份
     Import,
     /// Word 排版：从学校规范里提要求、出排版计划
@@ -112,13 +110,12 @@ pub enum Slot {
 }
 
 impl Slot {
-    pub const ALL: [Slot; 7] = [Slot::Find, Slot::Subagent, Slot::Worker, Slot::Review, Slot::Web, Slot::Import, Slot::Format];
+    pub const ALL: [Slot; 6] = [Slot::Find, Slot::Subagent, Slot::Worker, Slot::Review, Slot::Import, Slot::Format];
 
     pub fn label(self) -> &'static str {
         match self {
             Slot::Subagent => "读",
-            Slot::Find => "查和搜",
-            Slot::Web => "联网搜索",
+            Slot::Find => "查",
             Slot::Import => "导入文献库",
             Slot::Format => "Word 排版",
             Slot::Review => "审",
@@ -149,7 +146,7 @@ fn preset(id: &str, name: &str, model: &str, effort: &str, note: &str) -> Preset
 pub fn recommended_presets() -> Vec<Preset> {
     vec![
         preset(DAILY, "日常 · Flash Max", "deepseek/deepseek-flash", "max", "常驻模型，性价比极高。Pith 的功能先用它测：它答得好，这个功能就算好用。闭卷问事实容易编，要让它查。"),
-        preset(EMBER, "轻快 · Ember", "meta/muse-ember-1.0", "low", "极低成本：快速问答、子代理、联网搜索。偏英文；不会的常说不知道（幻觉低是因为常拒答），知识面窄。"),
+        preset(EMBER, "轻快 · Ember", "meta/muse-ember-1.0", "low", "极低成本：快速问答、子代理。偏英文；不会的常说不知道（幻觉低是因为常拒答），知识面窄。"),
         preset("terra", "英文 · Terra", "openai/gpt-6.1-terra", "medium", "性价比高的常用模型，偏英文。长于看图、表格表单和自然的写作。"),
         preset("qwen", "研究主力 · Qwen4-Max", "aliyun/qwen4-max", "high", "研究主力，中文强、编程弱：长周期文档审计、可溯源的引文整理、财法和学术；对同一批文献反复追问时缓存读便宜九成五。"),
         preset("step", "长文阅读 · Step-5", "stepfun/step-5", "medium", "便宜的长文阅读。知识准确率比 Qwen4-Max 高，但不会时更爱猜（AA 幻觉率 36%，Qwen 28%）；一次最多写 64K。"),
@@ -168,13 +165,13 @@ const IMPORT_HAIKU_KEY: &str = "model.slots.import_haiku";
 /// 「读」那一格从旧默认「轻快 · Ember」改成「快读 · Haiku」做过了（同上）
 const SUBAGENT_HAIKU_KEY: &str = "model.slots.subagent_haiku";
 
-/// 默认：都用「日常 · Flash Max」，「查和搜」和联网搜索用「轻快 · Ember」（站主 2026-12-01 定）；「审」用另一家的「英文 · Terra」（站主 2026-12-03 定）
+/// 默认：都用「日常 · Flash Max」，「查」用「轻快 · Ember」（站主 2026-12-01 定）；「审」用另一家的「英文 · Terra」（站主 2026-12-03 定）
 pub fn recommended_slots() -> BTreeMap<Slot, String> {
     Slot::ALL
         .into_iter()
         .map(|s| {
             let id = match s {
-                Slot::Find | Slot::Web => EMBER,
+                Slot::Find => EMBER,
                 // 读整章、写分析比查资料强一档（站主 12-06 定）
                 Slot::Subagent => HAIKU,
                 Slot::Review => TERRA,
@@ -233,7 +230,7 @@ fn to_haiku_once(c: &Connection, done_key: &str, slot: &str, from: &str) -> Resu
     tx.commit()
 }
 
-/// 存着的「用在哪」：认得的格子照读；2.0.0 第 15 期拿掉的「对话」「编码」两格（`chat`、`coding`）、3.0.0 拿掉的「概念研究」（`concept`）
+/// 存着的「用在哪」：认得的格子照读；2.0.0 第 15 期拿掉的「对话」「编码」两格（`chat`、`coding`）、3.0.0 拿掉的「概念研究」「联网搜索」（`concept`、`web`）
 /// 和别的不认得的键跳过，不报错，下次存时不再写回去
 fn slots_of(json: &str) -> BTreeMap<Slot, String> {
     let raw: BTreeMap<String, String> = serde_json::from_str(json).unwrap_or_default();
@@ -342,7 +339,7 @@ impl Setup {
     }
 
     /// 一回用到的几个模型（2.0.0 第 7 期；第 15 期去掉项目和「编码」）：`preset` 是主角色这一回用的预设（`main_preset`，空的用「日常」）；
-    /// 「读」「查和搜」「工」「审」那一格没填密钥都退回主模型
+    /// 「读」「查」「工」「审」那一格没填密钥都退回主模型
     pub fn picks(&self, preset: Option<&str>, ready: impl Fn(Provider) -> bool) -> Picks {
         let main = preset.map(|id| self.pick_of(id)).unwrap_or_else(|| self.daily());
         let sub = self.pick_ready(Slot::Subagent, main, &ready);
@@ -352,23 +349,6 @@ impl Setup {
         Picks { main, sub, find, worker, review }
     }
 
-    /// 某个接口上能用的预设，最便宜的在前（按输入 + 输出单价）：自带搜索挑它
-    pub fn cheapest_on(&self, p: Provider) -> Option<Pick> {
-        let mut on: Vec<Pick> = self.presets.iter().filter_map(Preset::pick).filter(|x| x.model.provider == p).collect();
-        on.sort_by(|a, b| (a.model.price.base.input + a.model.price.base.output).total_cmp(&(b.model.price.base.input + b.model.price.base.output)));
-        on.into_iter().next().map(|x| Pick { effort: x.model.efforts.iter().find(|e| **e != "none").copied().filter(|_| x.effort.is_some()), ..x })
-    }
-
-    /// 联网搜索用谁：`chat` 这个接口上最便宜的预设、「联网搜索」那一格的预设、别的能用的接口上最便宜的预设
-    pub fn searchers(&self, chat: Provider, ready: impl Fn(Provider) -> bool) -> crate::web::Searchers {
-        let slot = self.pick(Slot::Web);
-        crate::web::Searchers {
-            chat: Some(chat),
-            own: self.cheapest_on(chat),
-            slot: ready(slot.model.provider).then_some(slot),
-            others: Provider::ALL.into_iter().filter(|p| *p != chat && crate::web::has_native(*p) && ready(*p)).filter_map(|p| self.cheapest_on(p)).collect(),
-        }
-    }
 }
 
 /// 存模型（`old` 是改之前的 id；改了接口或名字，用它的预设跟着改）
@@ -530,12 +510,12 @@ mod tests {
         assert_eq!(load_in(&c).unwrap().slots[&Slot::Import], "qwen");
     }
 
-    /// 「读」比「查和搜」强一档：新装默认「快读 · Haiku」；还是旧默认「轻快 · Ember」的启动时改一次，站主改回去不再动
+    /// 「读」比「查」强一档：新装默认「快读 · Haiku」；还是旧默认「轻快 · Ember」的启动时改一次，站主改回去不再动
     #[test]
     fn the_read_slot_moves_from_ember_to_haiku_once() {
         let c = db();
         let s = load_in(&c).unwrap();
-        assert_eq!((s.slots[&Slot::Subagent].as_str(), s.slots[&Slot::Find].as_str(), s.slots[&Slot::Web].as_str()), (HAIKU, EMBER, EMBER));
+        assert_eq!((s.slots[&Slot::Subagent].as_str(), s.slots[&Slot::Find].as_str()), (HAIKU, EMBER));
         assert_ne!(s.pick(Slot::Subagent).model.api_model, s.pick(Slot::Find).model.api_model);
         let mut old = recommended_slots();
         old.insert(Slot::Subagent, EMBER.into());
@@ -560,8 +540,8 @@ mod tests {
     fn the_find_slot_defaults_to_the_cheapest_and_old_subagent_keys_still_read() {
         let c = db();
         let s = load_in(&c).unwrap();
-        assert_eq!(s.pick(Slot::Find).model.api_model, "muse-ember-1.0", "「查和搜」默认最便宜的那一档");
-        assert_eq!((Slot::Subagent.label(), Slot::Find.label()), ("读", "查和搜"));
+        assert_eq!(s.pick(Slot::Find).model.api_model, "muse-ember-1.0", "「查」默认最便宜的那一档");
+        assert_eq!((Slot::Subagent.label(), Slot::Find.label()), ("读", "查"));
         // 第 13 期以前存的：只有 subagent（站主换成了 haiku），没有 find
         let mut old = recommended_slots();
         old.remove(&Slot::Find);
@@ -624,9 +604,6 @@ mod tests {
         assert_eq!(choose(&["ember".into(), "terra".into()], Some("x"), Some("")), "ember");
         assert_eq!(choose(&[], None, None), DAILY);
         assert_eq!(label_in(&c, "neon"), "英文研究 · Neon");
-        // Gemini 上两个预设：搜索挑便宜的 Hydrogen
-        assert_eq!(s.cheapest_on(Provider::Google).unwrap().model.api_model, "gemini-4-hydrogen");
-        assert!(s.cheapest_on(Provider::Vertex).is_none());
         // 汇率：出界的存不进（存得进的会换掉全局的汇率，别的测试在算人民币的钱，这里不存）
         assert!(set_rate(&c, 0.0).is_err() && set_rate(&c, 25.0).is_err());
     }
@@ -654,7 +631,7 @@ mod tests {
         assert_eq!(s.of(Slot::Review).unwrap().id, TERRA);
     }
 
-    /// 第 15 期以前存的设置里有「对话」「编码」两格，第 16 期以前有事实调查的两格：读得进来、不报错，别的格子照读，这几格的值不再用
+    /// 第 15 期以前存的设置里有「对话」「编码」两格，第 16 期以前有事实调查的两格，3.0.0 以前有「概念研究」「联网搜索」：读得进来、不报错，别的格子照读，这几格的值不再用
     #[test]
     fn old_chat_and_coding_slots_are_read_and_ignored() {
         let c = db();
@@ -670,10 +647,11 @@ mod tests {
         let s = set_slot(&c, Slot::Format, "step").unwrap();
         assert_eq!(s.of(Slot::Format).unwrap().id, "step");
         let saved = crate::metadata::setting(&c, SLOTS_KEY).unwrap().unwrap();
-        assert!(!saved.contains("\"chat\"") && !saved.contains("\"coding\"") && !saved.contains("research_") && !saved.contains("\"concept\""), "{saved}");
+        assert!(!saved.contains("\"chat\"") && !saved.contains("\"coding\"") && !saved.contains("research_") && !saved.contains("\"concept\"") && !saved.contains("\"web\""), "{saved}");
         assert!(serde_json::from_value::<Slot>(serde_json::json!("chat")).is_err(), "界面再传「对话」那一格：认不得");
         assert!(serde_json::from_value::<Slot>(serde_json::json!("research_work")).is_err(), "事实调查的格子：认不得");
         assert!(serde_json::from_value::<Slot>(serde_json::json!("concept")).is_err(), "概念研究的格子：认不得");
+        assert!(serde_json::from_value::<Slot>(serde_json::json!("web")).is_err(), "联网搜索的格子：认不得");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 /// <reference types="node" />
-// 字号只从方案 pith 的字号阶取（--text-*，tsx 里用 .t-*，导出的 HTML 从 vendor/pith/tokens.ts 取）：扫 src/ 下的 css、tsx 和拼样式的两个 ts，
+// 字号只从方案 pith 的字号阶取（--text-*，tsx 里用 .t-*）：扫 src/ 下的 css、tsx，
 // 不许写死 font-size: Npx、font: … Npx、text-[Npx]、Tailwind 自带的 text-xs 这类、fontSize: N。clamp() 写的大字不算。
 // 该不动的登记在 EXCEPTIONS（文件 + 那一行里的一段），那一行自己也写一句为什么。
 import { test } from "node:test";
@@ -9,7 +9,6 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
-const EXTRA = ["report/exportHtml.ts", "report/chart.ts"];
 
 const EXCEPTIONS: [string, string][] = [
   ["styles/app.css", ".top .pith-wordmark"],
@@ -37,7 +36,7 @@ function files(dir: string): string[] {
 }
 
 test("字号只用方案的字号阶", () => {
-  const all = [...files(SRC), ...EXTRA.map((f) => join(SRC, f))];
+  const all = files(SRC);
   const bad: string[] = [];
   for (const path of all) {
     const rel = relative(SRC, path);

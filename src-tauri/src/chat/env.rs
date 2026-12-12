@@ -12,7 +12,7 @@ use tauri::Manager;
 use super::run::{ATTACH, LiveView, Signal, Slot, held, reply_body, save_reply};
 use super::{guest, refs, store};
 use crate::AppState;
-use crate::gateway::{Model, Provider, keys};
+use crate::gateway::{Model, keys};
 use crate::harness::ask::{Answer, Gate, Reply};
 use crate::harness::tools::{Env, KbFound, KbRead, LibHit, Toolbox, WebAsk, WebRead};
 use crate::harness::{self, AskCard, Asked, Ending, Step};
@@ -67,7 +67,7 @@ pub struct ChatEnv<'a> {
     pub cancel: &'a AtomicBool,
     /// 检索时发现缺向量：在后台补
     pub backfill: Box<dyn Fn() + Send + Sync + 'a>,
-    /// 联网工具第一次用到时才造（才去读密钥）
+    /// 联网工具第一次用到时才造
     pub make_web: Box<dyn Fn() -> crate::web::Web + Send + Sync + 'a>,
     pub web: std::sync::OnceLock<crate::web::Web>,
     /// 引擎工具（2.0.0 起走装好的 `engine`，`crate::engines`）第一次用到时才造
@@ -99,7 +99,7 @@ pub struct ChatEnv<'a> {
 /// 派一件后台的活：交回给模型看的一句
 pub type Spawn<'a> = dyn Fn(&crate::harness::crew::TaskAsk) -> Result<String, String> + Send + Sync + 'a;
 
-/// 子代理用的模型（预设「用在哪」的「工」「审」「查和搜」三格）
+/// 子代理用的模型（预设「用在哪」的「工」「审」「查」三格）
 pub struct CrewModels {
     pub worker: Box<dyn Model>,
     pub worker_effort: Option<&'static str>,
@@ -198,7 +198,7 @@ pub fn engine_kit(app: &AppHandle, scope: crate::engines::Scope) -> crate::engin
     let mathpix = Box::new(move || -> Option<String> {
         keys::present(&b, crate::agent::secret::ApiKey::Mathpix).then(|| keys::load(&b, crate::agent::secret::ApiKey::Mathpix).ok()).flatten()
     });
-    let meter = real.then(|| crate::gateway::port_meter::Meter::new(&state.paths.root, crate::agent::budget(&state), crate::gateway::meter::prices(&state)));
+    let meter = real.then(|| crate::gateway::port_meter::Meter::new(&state.paths.root, crate::agent::budget(&state)));
     crate::engines::Caller { catalog: crate::engines::catalog(), resolve, mathpix, meter, images: state.paths.chat_images.clone(), ledger: crate::engines::ledger_of(&state.paths.root, real) }
 }
 
@@ -433,7 +433,7 @@ impl Env for ChatEnv<'_> {
         }
     }
 
-    /// `@` 点名的以前的对话、调查报告：只认这段对话上点名过的（`refs::read` 先查）
+    /// `@` 点名的以前的对话：只认这段对话上点名过的（`refs::read` 先查）
     fn conversation_read(&self, uid: &str) -> Result<(String, String), String> {
         let Some(me) = &self.conversation else { return Err("这里读不了以前的对话。".into()) };
         self.state.with_db(|c| refs::read(c, &store::get(c, me)?, uid))
@@ -674,64 +674,14 @@ impl Env for ChatEnv<'_> {
         self.state.with_db(|c| crate::kb::read::chapter_for_subagent(c, passage, false))
     }
 
-    /// 花钱要先问站主的（Tavily 超门槛、算不出价）：给站主一张花钱的卡，允许了再搜这一次（2.0.0 第 13 期）
-    fn web_search(&self, query: &str, limit: usize) -> Result<(String, usize), String> {
-        match self.web_search_quiet(query, limit) {
-            Err(e) if crate::web::asks_first(&e) && self.gate.is_some() => {
-                let card = AskCard::spend("花钱", &format!("搜「{}」要先问你", query.trim().chars().take(30).collect::<String>()), &e);
-                if !self.confirm(&card) {
-                    return Err("站主没答应这一次搜索，没有搜、没花钱。".into());
-                }
-                // 放行只给这一次调用（不经过共用的开关）
-                let f = crate::web::search_approved(self.web(), query, limit, self.cancel)?;
-                Ok((f.text, f.hits))
-            }
-            r => r,
-        }
-    }
-
-    fn web_search_quiet(&self, query: &str, limit: usize) -> Result<(String, usize), String> {
-        let f = crate::web::search(self.web(), query, limit, self.cancel)?;
-        Ok((f.text, f.hits))
-    }
-
     fn evidence(&self) -> Result<String, String> {
         let uid = self.conversation.as_deref().ok_or("这里拿不到这段对话的证据账。")?;
         self.state.with_db(|c| super::evidence::quotes(c, uid, super::evidence::QUOTES_CHARS))
     }
 
-    fn report_write(&self, input: &Value, seen: &crate::report::Seen) -> Result<crate::report::Saved, String> {
-        let uid = self.conversation.as_deref().ok_or("这里写不了报告。")?;
-        let now = crate::text::now_iso();
-        // 种进知识库那一步照权限另走（`harness::perms::plant_report`）
-        self.state.with_db(|c| {
-            let trust = crate::report::commands::trust_in(c);
-            crate::report::save(c, uid, input, seen, &trust, &now)
-        })
-    }
-
-    fn report_read(&self, report: Option<&str>) -> Result<String, String> {
-        let uid = self.conversation.as_deref().ok_or("这里读不了报告。")?;
-        self.state.with_db(|c| crate::report::read(c, uid, report))
-    }
-
-    fn report_draft(&self, report: &str) -> Result<String, String> {
-        let uid = self.conversation.as_deref().ok_or("这里拿不到报告。")?;
-        self.state.with_db(|c| crate::report::draft(c, uid, report))
-    }
-
-    fn report(&self) -> Option<crate::report::Card> {
-        let uid = self.conversation.as_deref()?;
-        self.state.with_db(|c| crate::report::card_of(c, uid)).ok().flatten()
-    }
-
-    fn trust(&self) -> research_engine::trust::TrustTable {
-        self.state.with_db(|c| Ok(crate::report::commands::trust_in(c))).unwrap_or_default()
-    }
-
-    fn saved_calcs(&self) -> crate::report::Calcs {
+    fn saved_calcs(&self) -> crate::chat::calcs::Calcs {
         let Some(uid) = self.conversation.as_deref() else { return Default::default() };
-        self.state.with_db(|c| crate::report::saved_calcs(c, uid)).unwrap_or_default()
+        self.state.with_db(|c| crate::chat::calcs::saved_calcs(c, uid)).unwrap_or_default()
     }
 
     fn background(&self, ask: &crate::harness::crew::TaskAsk) -> Result<String, String> {
@@ -747,7 +697,7 @@ impl Env for ChatEnv<'_> {
         let (page, from) = match ask.from {
             Some(b) if !ask.fresh => (self.state.with_db(|c| crate::web::store::block(c, b))?.map(|(_, p)| p.id).ok_or_else(|| format!("没有编号 W{b} 的段落。"))?, Some(b)),
             _ => {
-                let how = crate::web::FetchArgs { fresh: ask.fresh, render: ask.render, local: ask.local };
+                let how = crate::web::FetchArgs { fresh: ask.fresh, render: ask.render };
                 let id = crate::web::fetch(web, self.state, &ask.url, self.conversation.as_deref(), how, self.cancel)?;
                 (id, self.state.with_db(|c| crate::web::resume(c, id, ask.from))?)
             }
@@ -760,27 +710,16 @@ impl Env for ChatEnv<'_> {
     }
 
     fn web_find(&self, url: &str, query: &str, under: Option<&str>, max_hits: usize) -> Result<(String, String), String> {
-        crate::web::find(self.web(), self.state, url, query, under, max_hits, self.conversation.as_deref(), false, self.cancel)
-    }
-
-    fn web_find_local(&self, url: &str, query: &str, under: Option<&str>, max_hits: usize) -> Result<(String, String), String> {
-        crate::web::find(self.web(), self.state, url, query, under, max_hits, self.conversation.as_deref(), true, self.cancel)
+        crate::web::find(self.web(), self.state, url, query, under, max_hits, self.conversation.as_deref(), self.cancel)
     }
 }
 
-/// App 里造联网工具：密钥从钥匙串（正式版）或内存、文件来；Vertex 要项目填了、gcloud 登录过；搜索照预设挑
-pub(super) fn web_kit(app: &AppHandle, provider: Provider, conversation: &str) -> crate::web::Web {
+/// App 里造联网工具：这段对话里出现过的网址从库里重新记
+pub(super) fn web_kit(app: &AppHandle, conversation: &str) -> crate::web::Web {
     let state: tauri::State<AppState> = app.state();
-    let vertex = crate::gateway::commands::vertex_config(&state);
-    let key = |k: crate::agent::secret::ApiKey| -> Option<String> { if keys::present(app, k) { keys::load(app, k).ok() } else { None } };
     crate::web::kit(&crate::web::Setup {
         root: &state.paths.root,
         real: crate::agent::use_real_model(),
-        searchers: crate::gateway::commands::searchers(app, &state, provider),
-        key: &key,
-        vertex: (vertex.is_set() && crate::gateway::vertex::adc_present()).then_some(vertex),
-        budget_usd: crate::agent::budget(&state),
-        prices: crate::gateway::meter::prices(&state),
         conversation: Some(conversation),
         seen: state.with_db(|c| crate::web::seen_texts(c, conversation)).unwrap_or_default(),
     })

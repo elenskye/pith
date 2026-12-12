@@ -36,7 +36,7 @@ use crate::gateway::{Part, Provider};
 use crate::harness::ask::{Answer, AskCard, Picked};
 use crate::harness::perms::Level;
 
-const SCENES: [&str; 14] = ["intake", "tools", "long", "compact", "cite", "background", "library", "complete", "roles", "survey", "code", "work", "research", "takeover"];
+const SCENES: [&str; 13] = ["intake", "tools", "long", "compact", "cite", "background", "library", "complete", "roles", "code", "work", "research", "takeover"];
 const SONNET: &str = "accept-sonnet-high";
 const HAIKU: &str = "accept-haiku-xhigh";
 /// 收文献、种进去的知识库
@@ -209,7 +209,7 @@ impl Driver {
         self.check_models(budget);
     }
 
-    /// 每一格、每个角色、联网搜索实际落到哪个模型；有一处不是 Anthropic 的就失败
+    /// 每一格、每个角色实际落到哪个模型；有一处不是 Anthropic 的就失败
     fn check_models(&self, budget: f64) {
         let s = presets::load(&self.state());
         let mut bad = Vec::new();
@@ -225,15 +225,11 @@ impl Driver {
         for r in ok("角色", super::commands::role_list(self.state())) {
             line(format!("角色「{}」", r.name), s.pick_of(&r.model));
         }
-        let w = crate::gateway::commands::searchers(&self.h(), &self.state(), Provider::Anthropic);
-        if let Some(p) = w.own {
-            line("联网搜索".into(), p);
-        }
-        // 密钥文件里有别家的：借别家的搜索、退回别家的格子都有可能（只看载不载得到，不打印）
+        // 密钥文件里有别家的：退回别家的格子有可能（只看载不载得到，不打印）
         if self.real {
             use crate::agent::secret::ApiKey;
             assert!(crate::gateway::keys::load(&self.h(), ApiKey::Anthropic).is_ok(), "PITH_API_KEY_FILE 里没有 Anthropic 的密钥");
-            for k in [ApiKey::Openai, ApiKey::Deepseek, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Stepfun, ApiKey::Kimi, ApiKey::Openrouter, ApiKey::Tavily, ApiKey::Mathpix] {
+            for k in [ApiKey::Openai, ApiKey::Deepseek, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Stepfun, ApiKey::Kimi, ApiKey::Openrouter, ApiKey::Mathpix] {
                 if crate::gateway::keys::load(&self.h(), k).is_ok() {
                     bad.push(format!("密钥文件里有 {} 的", k.label()));
                 }
@@ -456,7 +452,7 @@ fn export(conv: &store::Conversation, tools: &mut BTreeSet<String>) -> String {
         for c in b["changes"].as_array().into_iter().flatten() {
             md.push_str(&format!("- 改库：{}{}\n", c["summary"].as_str().unwrap_or(""), if c["undone"].as_bool() == Some(true) { "（撤了）" } else { "" }));
         }
-        for k in ["delivery", "report", "task", "skill"] {
+        for k in ["delivery", "task", "skill"] {
             if !b[k].is_null() {
                 md.push_str(&format!("- {k}：{}\n", b[k]["title"].as_str().unwrap_or(&b[k].to_string().chars().take(200).collect::<String>())));
             }
@@ -685,7 +681,7 @@ impl Driver {
                 u
             }
             None => {
-                let uid = self.start("把文献库里每一篇 PDF 都用 pdf_read 读开头三页、kb_read 读知识库里相关的整节，再联网读两页统计局讲青年失业率口径的网页；读完列一张表：每篇的口径、分母、数据来源，每格带引用编号。", &kbs, None, None);
+                let uid = self.start("把文献库里每一篇 PDF 都用 pdf_read 读开头三页、kb_read 读知识库里相关的整节；读完列一张表：每篇的口径、分母、数据来源，每格带引用编号。", &kbs, None, None);
                 self.cleared(&uid);
                 self.say(&uid, "再把每一篇的方法部分读全（pdf_read 读到方法那一节为止），补进上一张表，标出哪几篇的分母不一样。", None);
                 self.cleared(&uid);
@@ -694,7 +690,7 @@ impl Driver {
         };
         let auto = self.conv(&uid).summaries.len();
         self.note(format!("到这里自动压过 {auto} 次"));
-        self.say(&uid, "日本的青年失业率口径和这几篇有什么不同？联网查一下日本总务省的说明，读原文。", None);
+        self.say(&uid, "日本的青年失业率口径和这几篇有什么不同？读一下日本总务省统计局劳动力调查的说明 https://www.stat.go.jp/english/data/roudou/index.html ，引原文。", None);
         // 手动压一次：留着的最近几回之前没有新的可压（自动的刚压过）时照实记，不算失败
         match super::commands::chat_compact(self.h(), uid.clone()) {
             Ok(c) => self.note(format!("手动压缩：摘要 {} 份", c.summaries.len())),
@@ -904,38 +900,6 @@ impl Driver {
         self.not_error(&uid);
     }
 
-    /// 深度调研两问：先问三题的卡、报告两版、报告进知识库（照权限）、导出 Markdown
-    fn survey(&self) {
-        let uid = self.start("这几年青年失业率到底怎么算的", &[], None, Some("research:survey"));
-        self.say(&uid, "和日本比呢", None);
-        let card = self.db("报告", |c| crate::report::card_of(c, &uid));
-        let Some(card) = card else {
-            self.expect(false, "写出了报告");
-            return;
-        };
-        self.note(format!("报告 {} 到第 {} 版：{}", card.uid, card.version, card.title));
-        let out = self.out.join(format!("survey-{}", card.uid));
-        std::fs::create_dir_all(&out).unwrap();
-        for v in 1..=card.version {
-            match crate::report::commands::report_export(self.state(), card.uid.clone(), Some(v), "markdown".into(), out.display().to_string(), None) {
-                Ok(p) => self.note(format!("第 {v} 版 → {p}")),
-                Err(e) => self.note(format!("第 {v} 版没导出：{e}")),
-            }
-        }
-        self.expect(card.version >= 2, "追问以后报告有第 2 版");
-        // 短答的长度（2.0.3：最多三句、两百字以内）；报告写好以后只说一次要点，不说「报告写好了」
-        for v in 1..=card.version {
-            let ver = self.db("报告的一版", |c| crate::report::store::version(c, &card.uid, Some(v)));
-            self.note(format!("第 {v} 版短答 {} 字", ver.doc.short.chars().count()));
-        }
-        let said = self.conv(&uid).messages.iter().filter(|m| m.author != "you" && m.author != super::tasks::AUTHOR).map(|m| m.body["paragraphs"].to_string().matches("报告写好了").count()).sum::<usize>();
-        self.note(format!("回答里「报告写好了」出现 {said} 次"));
-        let perm = ok("权限表", super::perms::agent_permissions(self.state())).into_iter().filter(|r| r.tool.contains("report") || r.label.contains("报告")).map(|r| format!("{} {:?}", r.label, r.level)).collect::<Vec<_>>();
-        let planted = self.count(&format!("SELECT COUNT(*) FROM kb_materials WHERE source_kind = 'report' AND source_ref = '{}'", card.uid.replace('\'', "")));
-        self.note(format!("报告进知识库：权限 {perm:?}；种了 {planted} 份"));
-        self.not_error(&uid);
-    }
-
     /// Code 项目：一句话的需求做到测试通过、提交；驱动在沙箱外再跑一遍它的测试
     fn code(&self) {
         let p = self.project("code", "验收 Code");
@@ -1123,7 +1087,6 @@ fn real_app_acceptance() {
             "compact" => d.compact(),
             "cite" => d.cite(),
             "roles" => d.roles(),
-            "survey" => d.survey(),
             "code" => d.code(),
             "work" => d.work(),
             "research" => d.research(),

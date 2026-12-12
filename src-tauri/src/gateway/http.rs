@@ -18,6 +18,19 @@ use super::{Delta, ErrorKind, GateError, Model, Origin, Provider, Reply, Request
 
 pub const WAITS: [u64; 5] = [2, 5, 15, 30, 60];
 
+fn agent(timeout_recv_body: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(Duration::from_secs(300)))
+        .timeout_recv_body(Some(timeout_recv_body))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .user_agent(crate::metadata::net::APP_UA)
+        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+        .build()
+        .into()
+}
+
 pub enum Credential {
     Key(String),
     /// Vertex：gcloud 的 ADC 换来的令牌
@@ -49,7 +62,7 @@ impl HttpModel {
             },
         };
         let quota_project = (spec.provider == Provider::Vertex).then(|| vertex.map(|v| v.project.trim().to_string()).unwrap_or_default());
-        Ok(HttpModel { spec, credential, url, quota_project, agent: crate::gateway::port_meter::agent(Duration::from_secs(BODY_SECS)), waits: WAITS.to_vec() })
+        Ok(HttpModel { spec, credential, url, quota_project, agent: agent(Duration::from_secs(BODY_SECS)), waits: WAITS.to_vec() })
     }
 
     /// 测试用：换成本机假服务的地址、不真等

@@ -236,7 +236,7 @@ fn kept_text(turns: &[Message], toolbox: &Toolbox) -> String {
 
 /// 并好的 body：停下那一回的交付卡、交接单、技能提议，新的一回没有就留着
 fn keep_cards(mut body: Value, old: &Value) -> Value {
-    for k in ["delivery", "task", "skill", "report"] {
+    for k in ["delivery", "task", "skill"] {
         if body[k].is_null() && !old[k].is_null() {
             body[k] = old[k].clone();
         }
@@ -484,7 +484,7 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
             v.changes = changes;
         }
     }
-    let (env, general, layer, kb) = chat_env(app, &state, conv_uid, author, view, signal, cancel, resume, auto, &conv, &kbs, &project, &old, files, scope, &off, &toolbox, main, provider, crew);
+    let (env, general, layer, kb) = chat_env(app, &state, conv_uid, author, view, signal, cancel, resume, auto, &conv, &kbs, &project, &old, files, scope, &off, &toolbox, main, crew);
     let (outcome, system, specs, window) = run_harness(&state, conv_uid, author, view, cancel, resume, &conv, &old, model.as_ref(), main, strong_model.as_ref(), strong, &meter, &env, &toolbox, &main_role, &general, &layer)?;
     save_answer(&state, conv_uid, author, env, outcome, kb, main, window, &system, &specs, &old)
 }
@@ -514,7 +514,6 @@ fn chat_env<'a>(
     off: &[String],
     toolbox: &'a Toolbox,
     main: Pick,
-    provider: crate::gateway::Provider,
     crew: Option<CrewModels>,
 ) -> EnvParts<'a> {
     // 快照（2.0.0 第 6 期）：项目里能改的文件夹；接着开的一回「之前」照停下那一回的
@@ -555,7 +554,7 @@ fn chat_env<'a>(
         conversation: Some(conv_uid.to_string()),
         cancel,
         backfill: Box::new(|| crate::kb::index::start(app)),
-        make_web: Box::new(move || web_kit(app, provider, conv_uid)),
+        make_web: Box::new(move || web_kit(app, conv_uid)),
         web: std::sync::OnceLock::new(),
         make_engine: Box::new(move || engine_kit(app, scope.clone())),
         engine: std::sync::OnceLock::new(),
@@ -702,10 +701,6 @@ fn run_harness(
     {
         system.push(SystemBlock { text: r, cache: true });
     }
-    // 这段对话有报告（2.0.0 第 16 期）：追问改这一份
-    if let Some(card) = state.with_db(|c| crate::report::card_of(c, conv_uid)).ok().flatten() {
-        system.push(SystemBlock { text: prompt::report_note(&card), cache: true });
-    }
     let specs = toolbox.specs_for(main.model.vision());
     let window = crate::harness::clear::window_for(main.model);
     // 以前几回的页图从文件读回来（对话里只记了 SHA-256）；接着开的一回先补上那一批结果
@@ -792,9 +787,9 @@ fn save_answer(
         if outcome.guests.len() > skip {
             guest::save(c, conv_uid, author, &outcome.guests[skip..], &mut turn, &crate::text::now_iso())?;
         }
-        Ok((turn.cites(c, &outcome.text)?, crate::report::saved_calcs(c, conv_uid)?))
+        Ok((turn.cites(c, &outcome.text)?, super::calcs::saved_calcs(c, conv_uid)?))
     })?;
-    calcs.extend(crate::report::seen_in(&outcome.turns).calcs);
+    calcs.extend(super::calcs::seen_in(&outcome.turns).calcs);
     let mut body = reply_body(&outcome, main.model.label, kb, &cites);
     super::body::show_calcs(&mut body, &calcs);
     if let Some(r) = round {

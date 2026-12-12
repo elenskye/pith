@@ -1,13 +1,12 @@
 //! 写的工具在 App 里怎么做：算计划（每一项改的是谁、改哪、原来的、改成的，
 //! 在回滚的事务里试一遍）、照计划做（只做勾了的，一次算撤销的一步）、撤销回答里的那一行。
-//! 这里是三个分派和共用的；每个领域自带算计划、照做、撤销：`library`、`kb`、`preset`、`report`。
+//! 这里是三个分派和共用的；每个领域自带算计划、照做、撤销：`library`、`kb`、`preset`。
 //!
 //! 权限、花钱的门槛不在这里：`harness::perms` 只那一处查，这里的 [`apply`] 只由它（经 `Env::change_apply`）调。
 
 mod kb;
 mod library;
 mod preset;
-mod report;
 
 use std::collections::BTreeSet;
 
@@ -50,8 +49,6 @@ pub enum Op {
     KbFile { kb: String, path: String },
     KbPlace { material: String, kb: String },
     KbStage { material: String, from: i64, to: i64 },
-    /// 报告种进知识库（第一次）或换成最新一版的正文（`report::plant`）
-    Report { report: String },
     /// 换这段对话的预设（2.0.0 第 15 期）：`from` 是原来这段对话换过的（空的 = 跟着角色）。
     /// 第 14 期卡上的 `project`、`slot` 不再认（读得进来，做的时候换的照旧是这段对话的）
     Preset {
@@ -115,7 +112,6 @@ pub fn plan(d: &Doer, tool: &str, input: &Value) -> Result<Plan, String> {
     let p = match tool {
         "library_update" | "library_tag" | "library_collect" | "library_merge" | "library_trash" | "library_complete" => library::plan(d, tool, input)?,
         "kb_add" | "kb_place" | "kb_stage" => kb::plan(d, tool, input)?,
-        "report_write" => report::plan(d, input)?,
         "chat_preset" => preset::plan(d, input)?,
         _ => return Err(format!("{tool} 不是改库的工具。")),
     };
@@ -183,14 +179,12 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
     let (undo, said): (Value, String) = match plan.tool.as_str() {
         "library_update" | "library_tag" | "library_collect" | "library_merge" | "library_trash" | "library_complete" => library::apply(d, plan, &ops)?,
         "kb_add" | "kb_place" | "kb_stage" => kb::apply(d, &ops)?,
-        "report_write" => report::apply(d, &ops)?,
         "chat_preset" => preset::apply(d, &ops)?,
         t => return Err(format!("{t} 不是改库的工具。")),
     };
     let undoable = !undo.is_null();
     let summary = match plan.tool.as_str() {
         t if !undoable && t.starts_with("kb_") => format!("{} · 已经在了", perms::label(t)),
-        "report_write" if !undoable => format!("{} · 没换", perms::label(&plan.tool)),
         t => perms::summary(t, chosen.len()),
     };
     let row = Row { id: row_id, tool: plan.tool.clone(), summary, undone: false, undoable, undo };

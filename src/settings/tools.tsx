@@ -1,13 +1,10 @@
 // 工具的小图标（说明书、插件小窗共用）：照名字的前缀挑一个 Lucide；影响（只读 / 会写 / 花钱）一个小记号。
-import { Calculator, Coins, Eye, FilePen, FileText, FileType, FolderSearch, Globe, Library, ListChecks, MessageCircleQuestionMark, PenLine, Quote, Sheet, SlidersHorizontal, Sparkles, Sprout, Telescope, Terminal, Users, Wrench, type LucideIcon } from "lucide-react";
+import { Calculator, Coins, Eye, FilePen, FileText, FileType, FolderSearch, Globe, Library, ListChecks, MessageCircleQuestionMark, PenLine, Quote, Sheet, SlidersHorizontal, Sparkles, Sprout, Terminal, Users, Wrench, type LucideIcon } from "lucide-react";
 import type { HandbookTool } from "@/shared/ipc";
 
 const TOOL_ICONS: [RegExp, LucideIcon][] = [
   [/^library_|zotero/, Library],
   [/^kb_/, Sprout],
-  [/^report_read/, FileText],
-  [/^report_/, FilePen],
-  [/^source_/, Quote],
   [/^web_|search/, Globe],
   [/^pdf_|^txt_/, FileText],
   [/^word_/, FileType],
@@ -21,7 +18,6 @@ const TOOL_ICONS: [RegExp, LucideIcon][] = [
   [/cite|quote/, Quote],
   [/calc|compute/, Calculator],
   [/skill/, Sparkles],
-  [/research/, Telescope],
   [/preset/, SlidersHorizontal],
 ];
 export const toolIcon = (name: string): LucideIcon => TOOL_ICONS.find(([re]) => re.test(name))?.[1] ?? Wrench;

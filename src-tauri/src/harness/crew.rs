@@ -21,21 +21,19 @@ pub struct Guest {
 /// 一回最多请几次别的角色
 pub const MAX_GUESTS: usize = 2;
 
-/// 子代理用的模型和思考多深（预设「用在哪」的「工」「审」「查和搜」三格，2.0.0 第 7、13 期）
+/// 子代理用的模型和思考多深（预设「用在哪」的「工」「审」「查」三格，2.0.0 第 7、13 期）
 pub struct Crew<'a> {
     pub worker: (&'a dyn crate::gateway::Model, Option<&'a str>),
     pub review: (&'a dyn crate::gateway::Model, Option<&'a str>),
-    /// 「查」「搜」
+    /// 「查」
     pub find: (&'a dyn crate::gateway::Model, Option<&'a str>),
 }
 
-/// 子代理是哪一种（2.0.0 第 13 期长全：查、搜、读、审、工）
+/// 子代理是哪一种：查、读、审、工
 #[derive(Clone, Debug, PartialEq)]
 pub enum Crewed {
     /// 「查」：只查知识库、文献库
     Find,
-    /// 「搜」：联网搜、取回、存快照；花钱要问站主的不搜
-    Search,
     /// 「读」：读、想、写报告，不碰项目
     Read,
     /// 「审」：项目里只读（对着这一回的改动），或对着证据账核一份草稿
@@ -49,7 +47,6 @@ impl Crewed {
     pub fn key(&self) -> &'static str {
         match self {
             Crewed::Find => "find",
-            Crewed::Search => "search",
             Crewed::Read => "read",
             Crewed::Review => "review",
             Crewed::Work(_) => "work",
@@ -60,18 +57,16 @@ impl Crewed {
     pub fn verb(&self) -> &'static str {
         match self {
             Crewed::Find => "查",
-            Crewed::Search => "搜",
             Crewed::Read => "读",
             Crewed::Review => "审",
             Crewed::Work(_) => "改",
         }
     }
 
-    /// 能放到后台的（查、搜、读）
+    /// 能放到后台的（查、读）
     pub fn of_background(kind: &str) -> Option<Crewed> {
         match kind {
             "find" => Some(Crewed::Find),
-            "search" => Some(Crewed::Search),
             "read" => Some(Crewed::Read),
             _ => None,
         }
@@ -81,7 +76,6 @@ impl Crewed {
     pub fn toolbox(&self, v4a: bool) -> Toolbox {
         match self {
             Crewed::Find => Toolbox::finder(),
-            Crewed::Search => Toolbox::searcher(),
             Crewed::Read => Toolbox::subagent(),
             Crewed::Review => Toolbox::reviewer(),
             Crewed::Work(_) => Toolbox::worker(v4a),
@@ -89,18 +83,14 @@ impl Crewed {
     }
 }
 
-/// 「搜」碰到花钱要先问站主的（超门槛、算不出价）：不搜，交回这一句开头的话，主对话去问
-pub const OVER_THRESHOLD: &str = "超门槛，没搜";
-
 /// 子代理看到的环境（几种都包这一层，工具箱之外再把一道关）：不问站主、不起项目、不再派。
-/// 只有「搜」上网搜、让付费的服务代取网页（花钱要先问站主的不搜，交回一句让主对话问）；别的不上网搜，取网页只在本机取。
 /// 项目工具照它是哪一种：「工」只能写划给它的几块、不弹卡，「审」只有读的五个，别的没有。别的照主对话的
 pub struct Scoped<'a> {
     pub inner: &'a dyn Env,
     pub kind: Crewed,
 }
 
-/// 只转发子代理用得着的。`spend_ok`、`change_*`、`ask`、`guest`、`background`、`crew`、`report_write` 这些故意不转发：
+/// 只转发子代理用得着的。`spend_ok`、`change_*`、`ask`、`guest`、`background`、`crew` 这些故意不转发：
 /// 走 `Env` 的默认值（不放行、报错、没有），子代理花不了钱、改不了库、问不了站主、请不了角色、派不了活。别「补全」它们
 impl Env for Scoped<'_> {
     fn plugins_off(&self) -> Vec<String> {
@@ -121,31 +111,15 @@ impl Env for Scoped<'_> {
     fn kb_chapter(&self, passage: i64) -> Result<(String, String), String> {
         self.inner.kb_chapter(passage)
     }
-    fn web_search(&self, query: &str, limit: usize) -> Result<(String, usize), String> {
-        if self.kind != Crewed::Search {
-            return Err("这个子代理不上网搜：要搜什么写进报告，让主对话去搜。".into());
-        }
-        self.inner.web_search_quiet(query, limit).map_err(|e| if crate::web::asks_first(&e) { format!("{OVER_THRESHOLD}：「{}」。{e} 把这一句原样写进报告，主对话会问站主。", query.trim()) } else { e })
-    }
-    fn web_search_quiet(&self, query: &str, limit: usize) -> Result<(String, usize), String> {
-        self.web_search(query, limit)
-    }
     fn web_fetch(&self, ask: &WebAsk) -> Result<WebRead, String> {
-        let local = ask.local || self.kind != Crewed::Search;
-        self.inner.web_fetch(&WebAsk { local, ..ask.clone() })
+        self.inner.web_fetch(ask)
     }
     fn web_find(&self, url: &str, query: &str, under: Option<&str>, max_hits: usize) -> Result<(String, String), String> {
-        if self.kind == Crewed::Search {
-            return self.inner.web_find(url, query, under, max_hits);
-        }
-        self.inner.web_find_local(url, query, under, max_hits)
-    }
-    fn web_find_local(&self, url: &str, query: &str, under: Option<&str>, max_hits: usize) -> Result<(String, String), String> {
-        self.inner.web_find_local(url, query, under, max_hits)
+        self.inner.web_find(url, query, under, max_hits)
     }
     fn engine(&self, name: &str, input: &Value, vision: bool) -> Result<Said, String> {
         match self.kind {
-            Crewed::Find | Crewed::Search => Err(format!("这里用不了 {name}。")),
+            Crewed::Find => Err(format!("这里用不了 {name}。")),
             _ => self.inner.engine(name, input, vision),
         }
     }
@@ -182,7 +156,7 @@ pub(super) struct Brief<'a> {
     pub paths: &'a [String],
     /// 「审」：一份草稿（对着证据账核）
     pub draft: &'a str,
-    /// 查、搜、读：放到后台
+    /// 查、读：放到后台
     pub background: bool,
     /// 程序交给它的原文（`chapter` 的整章）里的编号
     pub given: &'a [crate::kb::cite::Handle],
@@ -229,7 +203,7 @@ pub const DRAFT_MARK: &str = "要核的草稿：";
 
 /// 子代理交回的报告：它这一回没真读到的编号去掉（复述的、记错的、编的，都不能当读过带回主对话；`given` 是程序交给它的整章里的）；太长截掉
 pub fn report_of(o: &super::Outcome, given: &[crate::kb::cite::Handle]) -> String {
-    let mut read: std::collections::HashSet<crate::kb::cite::Handle> = crate::report::seen_in(&o.turns).handles;
+    let mut read: std::collections::HashSet<crate::kb::cite::Handle> = crate::chat::calcs::seen_in(&o.turns).handles;
     read.extend(given.iter().copied());
     let report = crate::kb::cite::retain(o.text.trim(), |h| read.contains(&h)).trim().to_string();
     if report.chars().count() > REPORT_CHARS {
@@ -240,12 +214,12 @@ pub fn report_of(o: &super::Outcome, given: &[crate::kb::cite::Handle]) -> Strin
 }
 
 /// 派一个子代理，看不到主对话；它的步骤收在派它的这一格下面，花的钱算进这一回。
-/// - `find`（查）、`search`（搜）：「查和搜」那一格的模型（2.0.0 第 13 期）；查只有知识库、文献库，搜只有联网的；
+/// - `find`（查）：「查」那一格的模型（2.0.0 第 13 期），只有知识库、文献库；
 /// - `read`：强一档的模型、只读的工具；
 /// - `work`（「工」，2.0.0 第 7 期）：「工」那一格的模型，项目里读、写、跑命令，只能写划给它的几块；
 /// - `review`（「审」）：「审」那一格的模型，只读，拿到这一回到现在的改动；给了 `draft` 就对着这段对话的证据账核这份草稿。
 ///
-/// 查、搜、读可以 `background`：交给 `Env::background`，这一格马上交回一句
+/// 查、读可以 `background`：交给 `Env::background`，这一格马上交回一句
 pub(super) fn delegate(ctx: &Ctx, b: &Brief, seq: usize) -> ToolOut {
     let (kind, task) = (b.kind, b.task);
     if task.is_empty() {
@@ -262,7 +236,7 @@ pub(super) fn delegate(ctx: &Ctx, b: &Brief, seq: usize) -> ToolOut {
     }
     if b.background {
         let Some(k) = Crewed::of_background(kind) else {
-            return ToolOut::error("只有 find、search、read 能放到后台；「审」「工」要在这一回里做完。");
+            return ToolOut::error("只有 find、read 能放到后台；「审」「工」要在这一回里做完。");
         };
         let verb = k.verb();
         return match ctx.env.background(&TaskAsk { kind: k, title: title.clone(), task: task.to_string(), ask, given: b.given.to_vec() }) {
@@ -276,9 +250,9 @@ pub(super) fn delegate(ctx: &Ctx, b: &Brief, seq: usize) -> ToolOut {
     let (model, effort) = match (kind, crew.as_ref()) {
         ("work", Some(c)) => c.worker,
         ("review", Some(c)) => c.review,
-        ("find" | "search", Some(c)) => c.find,
+        ("find", Some(c)) => c.find,
         ("work", None) => return ToolOut::error("「工」只在项目里的对话能派。"),
-        ("review" | "find" | "search", None) => (ctx.model, ctx.effort),
+        ("review" | "find", None) => (ctx.model, ctx.effort),
         _ => fallback,
     };
     // 「工」：划给它的几块（真身）；「审」：这一回到现在的改动，或者一份草稿和证据账
@@ -308,9 +282,8 @@ pub(super) fn delegate(ctx: &Ctx, b: &Brief, seq: usize) -> ToolOut {
             Crewed::Review
         }
         "find" => Crewed::Find,
-        "search" => Crewed::Search,
         "read" => Crewed::Read,
-        other => return ToolOut::error(format!("没有 kind={other} 的子代理：find、search、read、review、work 里挑一个。")),
+        other => return ToolOut::error(format!("没有 kind={other} 的子代理：find、read、review、work 里挑一个。")),
     };
     let verb = crewed.verb();
     let parent = ctx.sink;
@@ -358,7 +331,7 @@ pub(super) fn delegate(ctx: &Ctx, b: &Brief, seq: usize) -> ToolOut {
 }
 
 /// 请一个角色说一条（2.0.0 第 12 期）：它看这段对话（写成文字），用自己的提示词和模型答 `question`；工具和子代理「读」的一样
-/// （只读、不上网搜、取网页只在本机、没有项目工具、不能再请别人、不派子代理），花的钱算进这一回。
+/// （只读、没有项目工具、不能再请别人、不派子代理），花的钱算进这一回。
 /// 它答的存成它自己的一条（`ToolOut::guest`），给模型的结果是它的原话
 pub(super) fn guest(ctx: &Ctx, role: &str, question: &str, seq: usize) -> ToolOut {
     if question.is_empty() {

@@ -2,7 +2,7 @@
 //!
 //! 抓取的规矩（只认 http(s)、不抓本机和内网、自己跟跳转、每一跳都查、大小和超时的上限、同一站点的间隔）都在引擎里；
 //! Pith 只交设置：User-Agent 只有「Pith/版本」、同一站点隔 1.5 s（整个 App 一份）、模拟模式的合成网页（示例市）。
-//! Tavily 的账也由引擎记（共用账本 `engine-web/tavily-ledger.jsonl`，App 名和 engine-pdf 的 Mathpix 一样）。
+//! 引擎的账本在共用的地方（`engine-web/`，App 名和 engine-pdf 的 Mathpix 一样）；用量页照旧读里面 Pith 的行。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -85,26 +85,6 @@ pub fn linked<R>(stop: &AtomicBool, f: impl FnOnce(&Cancel) -> R) -> R {
             }
         });
         let out = f(&cancel);
-        done.store(true, Ordering::SeqCst);
-        out
-    })
-}
-
-/// 反过来：引擎交给 App 的取消（后备 `Fallback` 里）→ Pith 的停止标记（Claude 网页抓取认它）
-pub fn unlinked<R>(cancel: &Cancel, f: impl FnOnce(&AtomicBool) -> R) -> R {
-    let stop = AtomicBool::new(cancel.is_cancelled());
-    let done = AtomicBool::new(false);
-    std::thread::scope(|s| {
-        s.spawn(|| {
-            while !done.load(Ordering::SeqCst) {
-                if cancel.is_cancelled() {
-                    stop.store(true, Ordering::SeqCst);
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(30));
-            }
-        });
-        let out = f(&stop);
         done.store(true, Ordering::SeqCst);
         out
     })

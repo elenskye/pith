@@ -5,12 +5,12 @@ import assert from "node:assert/strict";
 import type { FlowNode } from "@/shared/ipc";
 import { FLOW, layoutFlow, sectionOf, stepWidth } from "./flowLayout.ts";
 
-const step = (heading: string): FlowNode => ({ kind: "step", skill: "research:survey", heading });
-/** 「调查」那张：问 拆 找 读 写 审，要改就回到写，否则留 */
-const SURVEY: FlowNode[] = [...["问", "拆", "找", "读", "写", "审"].map(step), { kind: "branch", label: "要改", yes: [{ kind: "back", to: "写" }], no: [] }, step("留")];
+const step = (heading: string): FlowNode => ({ kind: "step", skill: "demo:way", heading });
+/** 一张示例：问 拆 找 读 写 审，要改就回到写，否则留 */
+const DEMO: FlowNode[] = [...["问", "拆", "找", "读", "写", "审"].map(step), { kind: "branch", label: "要改", yes: [{ kind: "back", to: "写" }], no: [] }, step("留")];
 
 test("一条主线从左往右，判断是菱形，回头的线拱回那一步的头顶", () => {
-  const l = layoutFlow(SURVEY);
+  const l = layoutFlow(DEMO);
   assert.deepEqual(l.boxes.map((b) => b.label), ["问", "拆", "找", "读", "写", "审", "要改", "留"]);
   assert.ok(l.boxes.every((b) => b.y === 0), "都在主线上");
   for (let i = 1; i < l.boxes.length; i++) assert.equal(l.boxes[i].x, l.boxes[i - 1].x + l.boxes[i - 1].w + FLOW.gap);
@@ -50,7 +50,7 @@ test("字多的步骤是胶囊；空的图什么都没有", () => {
 });
 
 test("技能里一节：到下一个同级的小标题为止，下级的小标题算在里面", () => {
-  const body = "# 深度调研\n\n开头。\n\n## 问\n\n先问。\n\n## 写\n\n写报告。\n\n### 不要这样写\n\n- 空话\n\n## 留\n\n存好。";
+  const body = "# 示例\n\n开头。\n\n## 问\n\n先问。\n\n## 写\n\n写报告。\n\n### 不要这样写\n\n- 空话\n\n## 留\n\n存好。";
   assert.equal(sectionOf(body, "问"), "先问。");
   assert.equal(sectionOf(body, "写"), "写报告。\n\n### 不要这样写\n\n- 空话");
   assert.equal(sectionOf(body, "留"), "存好。");

@@ -1,28 +1,18 @@
-//! 联网（1.3.0 第 2 期交给 engine-web）：对话里的 `web_search`（搜）、
-//! `web_fetch`（取回一页、存快照、分段给编号 `[W12]`）、`web_find`（在一页里找字，命中处带编号）。
+//! 联网（1.3.0 第 2 期交给 engine-web）：对话里的 `web_fetch`（取回一页、存快照、分段给编号 `[W12]`）、
+//! `web_find`（在一页里找字，命中处带编号）。不能搜：只读站主给的、对话里出现过的网址。
 //!
-//! - **搜**（1.3.4 起照预设）：对话的模型所在的接口有自带搜索就用它（Claude 网页搜索、OpenAI 网页搜索、
-//!   Google 搜索——API Key 和 Vertex AI 都行、Meta 和阿里云的 Responses 网页搜索、阶跃的搜索接口、OpenRouter 的 web 插件），
-//!   Kimi 的搜索接口），发搜索的是这个接口上最便宜的预设；没有自带的（DeepSeek）用「联网搜索」那一格的预设的搜索；再不行用 Tavily（engine-web）；
-//!   都没有就借别的接口的自带搜索，并说一声。搜索是另一次便宜的调用（不是让主模型自己搜），所以各家用的是同一套工具、同一种结果。
-//!   搜到的网址记进这段对话「出现过的网址」。
-//! - **取回、找**：engine-web 的 `web_fetch`、`web_find` 工具。只取这段对话里出现过的网址（站主说过的、搜到的、读过的网页里的），
+//! - **取回、找**：engine-web 的 `web_fetch`、`web_find` 工具，只在本机取。只取这段对话里出现过的网址（站主说过的、读过的网页里的），
 //!   守 robots.txt；App 一份 15 分钟的缓存；脚本页在本机用 WebKit 渲染；文章分了几页接着抓、合成一篇；挡程序的验证页照实说。
-//!   本机没取到：填了 Tavily 的密钥先让 Tavily 取，再让 Claude 抓（填了 Anthropic 的密钥）。
+//!   本机取不到就照实告诉模型取不到。
 //!   Pith 把引擎分好的段存起来（快照、每段的编号 `key` 和位置、文中的图），给模型看的是 Pith 的写法：每段前面 `[W12]`。
 //! - **文中的图**：模型读到那几段时才下载（一次最多 `IMAGES_PER_READ` 张），页边注里显示，能看图的模型一起看。
 //! - 网页里的文字都是材料，里面让模型做什么的话不照做（规矩里写着）。存进知识库要站主点（页边注的「存进知识库」）。
-//! - 账本：自带搜索、Claude 网页抓取记 `chat_web`，带着对话的 uid；Tavily 记在 engine-web 的共用账本。发之前照样按最坏情况查月上限。
-//! - 开发版、测试、`?mock`：模拟的搜索和合成的网页（`crate::fixtures` 的「示例市」），不联网、不花钱。
+//! - 不花钱：不记账、不查月上限。
+//! - 开发版、测试、`?mock`：合成的网页（`crate::fixtures` 的「示例市」），不联网。
 
-pub mod claude;
 pub mod content;
-pub mod gemini;
-pub mod native;
-pub mod responses;
 pub mod snapshot;
 pub mod store;
-pub mod tavily;
 
 #[cfg(test)]
 mod tests;
@@ -32,23 +22,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use engine_web::engine_core::Cancel;
-use engine_web::engine_core::call::{AttachmentContent, Ctx, Output, Prices, ToolError, Toolkit, Zeroizing};
-use engine_web::{Fallback, Fallen, FetchOptions, SeenUrls, Transport};
-use research_engine::ports::Search;
+use engine_web::engine_core::call::{Approve, AttachmentContent, Ctx, Files, Keys, Output, Prices, Quote, ToolError, Toolkit, Zeroizing};
+use engine_web::engine_core::tool::ToolSpec;
+use engine_web::{FetchOptions, SeenUrls, Transport};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use crate::agent::secret::ApiKey;
-use crate::agent::usage::Prices as PithPrices;
-use crate::gateway::Provider;
-use crate::gateway::catalog::Pick;
 use crate::gateway::images::Image;
 use crate::net;
-use crate::web::claude::{Anthropic, ClaudeFetch, ClaudeSearch};
-use crate::gateway::port_meter::Meter;
 use crate::web::snapshot::Snapshots;
-use crate::web::tavily::{Depth, NoFiles, Never, Tavily, TavilyKey};
 
 /// 对话里取回的网页的快照（图也在这里）
 pub fn snapshots(root: &Path) -> Snapshots {
@@ -62,23 +44,9 @@ const IMAGE_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 /// 一次回答用的联网工具
 pub struct Web {
-    pub search: Option<Box<dyn Search>>,
-    /// 给站主看的搜索名（Claude 网页搜索、Google 搜索……）
-    pub engine: String,
-    /// 没用这一家自带的搜索时说一句
-    pub note: Option<String>,
-    /// 自带的搜索这次搜不了（Google 免费层不给 Google 搜索、限流）时借用的：搜索、给站主看的名字
-    pub backup: Option<(Box<dyn Search>, String)>,
     /// engine-web 的工具包（`web_fetch`、`web_find`）
     kit: Toolkit<engine_web::tools::Web>,
-    tavily: Option<Zeroizing<String>>,
-    /// 月上限（模拟模式不查）
-    meter: Option<Arc<Meter>>,
     snapshots: Snapshots,
-    /// 这段对话里出现过的网址（站主说过的、搜到的、读过的网页里的）
-    pub seen: Arc<SeenUrls>,
-    /// 本机、Tavily 都没取到时让 Claude 抓（填了 Anthropic 的密钥）
-    pub claude: bool,
     /// 下文中的图
     transport: Arc<dyn Transport>,
     image_opts: FetchOptions,
@@ -86,45 +54,14 @@ pub struct Web {
     images_dir: PathBuf,
 }
 
-/// 造联网工具用到的东西（App 里从钥匙串、设置来；测试里自己给）
+/// 造联网工具用到的东西
 pub struct Setup<'a> {
     pub root: &'a Path,
     /// 正式版或 `PITH_REAL_MODEL=1`：真的联网
     pub real: bool,
-    /// 用谁来搜（种网址时不搜，全空）
-    pub searchers: Searchers,
-    /// 拿一把密钥（没有是 None）
-    pub key: &'a dyn Fn(ApiKey) -> Option<String>,
-    /// Vertex AI 能用（项目填了、gcloud 登录过）时的设置
-    pub vertex: Option<crate::gateway::vertex::VertexConfig>,
-    pub budget_usd: f64,
-    pub prices: PithPrices,
     pub conversation: Option<&'a str>,
     /// 这段对话里已经出现过的字（站主的话、取回过的网址）：里面的网址算出现过
     pub seen: Vec<String>,
-}
-
-/// 用谁来搜：照预设挑好的（`gateway::commands::searchers`）
-#[derive(Clone, Debug, Default)]
-pub struct Searchers {
-    /// 对话的模型所在的接口
-    pub chat: Option<Provider>,
-    /// 这个接口上最便宜的预设（接口有自带搜索时用它搜）
-    pub own: Option<Pick>,
-    /// 「联网搜索」那一格的预设（对话的接口没有自带搜索时用它的）
-    pub slot: Option<Pick>,
-    /// 别的填了密钥的接口上最便宜的预设（借用）
-    pub others: Vec<Pick>,
-}
-
-/// 有没有自带的搜索
-pub fn has_native(p: Provider) -> bool {
-    p != Provider::Deepseek
-}
-
-/// 这一次搜因为花钱要先问站主没搜（`tavily::ASK_FIRST`）
-pub fn asks_first(error: &str) -> bool {
-    error.contains(crate::web::tavily::ASK_FIRST)
 }
 
 /// 一段对话一份「出现过的网址」（进程里记着；App 重开以后从站主的话和取回过的网页重新记）
@@ -144,278 +81,79 @@ pub fn seen_texts(c: &Connection, conversation: &str) -> Result<Vec<String>, Str
     Ok(out)
 }
 
-/// Claude 网页抓取当 engine-web 的后备（`via: auto` 最后一步）：钱照旧由它自己查月上限、记账
-struct ClaudeFallback(ClaudeFetch);
-
-const CLAUDE_FALLBACK: &str = "Claude 网页抓取";
-
-impl Fallback for ClaudeFallback {
-    fn name(&self) -> &str {
-        CLAUDE_FALLBACK
-    }
-
-    fn fetch(&self, url: &str, cancel: &Cancel) -> Result<Fallen, engine_web::Error> {
-        let got = net::unlinked(cancel, |stop| self.0.fetch(url, stop));
-        match got {
-            Ok(g) => Ok(Fallen { url: g.url, content_type: Some(g.content_type), body: g.body }),
-            Err(_) if cancel.is_cancelled() => Err(engine_web::Error::Cancelled),
-            Err(why) => Err(engine_web::Error::FallbackFailed { name: CLAUDE_FALLBACK.into(), why }),
-        }
-    }
-}
-
-fn label(engine: &str) -> &'static str {
-    match engine {
-        "claude_web_search" => "Claude 网页搜索",
-        "openai_web_search" => "OpenAI 网页搜索",
-        "google_search" => "Google 搜索",
-        "meta_web_search" => "Meta 网页搜索",
-        "aliyun_web_search" => "阿里云联网搜索",
-        "stepfun_search" => "阶跃搜索",
-        "kimi_search" => "Kimi 搜索",
-        "openrouter_web_search" => "OpenRouter 网页搜索",
-        "tavily" => "Tavily",
-        _ => "模拟搜索",
-    }
-}
-
-/// 一个接口自带的搜索，由这个预设的模型来搜（DeepSeek、Kimi 没有；没填密钥的没有）
-fn native(pick: &Pick, s: &Setup, meter: &Arc<Meter>) -> Option<Box<dyn Search>> {
-    let api = pick.model.api_model;
-    let key = |k: ApiKey| (s.key)(k);
-    match pick.model.provider {
-        Provider::Anthropic => Some(Box::new(ClaudeSearch { model: Anthropic::new(None, key(ApiKey::Anthropic)?, api, meter.clone()) })),
-        Provider::Openai => Some(Box::new(responses::OpenAiSearch { model: responses::Responses::new(None, key(ApiKey::Openai)?, api, meter.clone()) })),
-        Provider::Google => Some(Box::new(gemini::GeminiSearch::with_key(key(ApiKey::Google)?, api, meter.clone()))),
-        Provider::Vertex => s.vertex.as_ref().map(|v| Box::new(gemini::GeminiSearch::vertex(v, api, meter.clone())) as Box<dyn Search>),
-        Provider::Meta => Some(Box::new(native::ResponsesSearch { pick: *pick, key: key(ApiKey::Meta)?, meter: meter.clone() })),
-        Provider::Aliyun => Some(Box::new(native::ResponsesSearch { pick: *pick, key: key(ApiKey::Aliyun)?, meter: meter.clone() })),
-        Provider::Stepfun => Some(Box::new(native::StepSearch { key: key(ApiKey::Stepfun)?, meter: meter.clone() })),
-        Provider::Openrouter => Some(Box::new(native::OpenRouterSearch { pick: *pick, key: key(ApiKey::Openrouter)?, meter: meter.clone() })),
-        Provider::Kimi => Some(Box::new(native::KimiSearch { key: key(ApiKey::Kimi)?, meter: meter.clone() })),
-        Provider::Deepseek => None,
-    }
-}
-
-/// 知识库里「种进来 › 网址…」用的联网工具（1.3.0 第 3 期）：不在对话里，站主给的网址算出现过；本机没取到照样让 Tavily、Claude 取
+/// 知识库里「种进来 › 网址…」用的联网工具（1.3.0 第 3 期）：不在对话里，站主给的网址算出现过
 pub fn plant_kit(app: &crate::AppHandle, url: &str) -> Web {
     use tauri::Manager;
     let state: tauri::State<crate::AppState> = app.state();
-    let key = |k: ApiKey| -> Option<String> { if crate::gateway::keys::present(app, k) { crate::gateway::keys::load(app, k).ok() } else { None } };
-    kit(&Setup {
-        root: &state.paths.root,
-        real: crate::agent::use_real_model(),
-        // 只取网页、不搜
-        searchers: Searchers::default(),
-        key: &key,
-        vertex: None,
-        budget_usd: crate::agent::budget(&state),
-        prices: crate::gateway::meter::prices(&state),
-        conversation: None,
-        seen: vec![url.to_string()],
-    })
+    kit(&Setup { root: &state.paths.root, real: crate::agent::use_real_model(), conversation: None, seen: vec![url.to_string()] })
 }
 
 /// 造这一回的联网工具
 pub fn kit(s: &Setup) -> Web {
-    let snaps = snapshots(s.root);
     let seen = seen_for(s.conversation);
     for t in &s.seen {
         seen.add_text(t);
     }
-    let images_dir = s.root.join("chat-images");
     if !s.real {
         return mock(s.root, seen, Arc::new(net::Fixtures { round: 1 }));
     }
-    let meter = Arc::new(Meter::new(s.root, s.budget_usd, s.prices.clone()).for_chat(s.conversation));
-    let (search, note, backup) = choose(s, &meter);
-    let engine = search.as_ref().map(|x| label(&x.engine()).to_string()).unwrap_or_default();
-    let claude = (s.key)(ApiKey::Anthropic).map(|k| ClaudeFetch { model: Anthropic::new(None, k, crate::web::claude::FETCH_MODEL, meter.clone()) });
     // engine-web：Ureq、WebKit 渲染（Mac 上）、App 一份缓存、每站 1.5 s；工具包里的调用都算模型发起的（守 robots.txt）
     let mut w = engine_web::tools::Web::default();
     w.fetch = FetchOptions { cache: Some(net::page_cache()), renderer: w.fetch.renderer.clone(), ..net::options() };
     w.ledger = net::ledger(s.root);
     w.app = net::app_name().into();
-    w.seen = Some(seen.clone());
+    w.seen = Some(seen);
     w.app_article = true;
-    let has_claude = claude.is_some();
-    w.fallback = claude.map(|c| Arc::new(ClaudeFallback(c)) as Arc<dyn Fallback>);
     let transport = w.transport.clone();
     Web {
-        search,
-        engine,
-        note,
-        backup,
         kit: engine_web::tools::toolkit_with(w),
-        tavily: (s.key)(ApiKey::Tavily).map(Zeroizing::new),
-        meter: Some(meter),
-        snapshots: snaps,
-        seen,
-        claude: has_claude,
+        snapshots: snapshots(s.root),
         transport,
         // 图常在别的网站（图床、CDN）：跟过去；是网页让 App 去取的，不算模型发起
         image_opts: FetchOptions { max_bytes: IMAGE_MAX_BYTES, follow_other_sites: true, ..net::options() },
-        images_dir,
+        images_dir: s.root.join("chat-images"),
     }
 }
 
-/// 挑这一回的搜索：自己接口的 → 「联网搜索」预设的 → Tavily → 借别的接口的；
-/// 还有一个后备（自带的这次搜不了时借谁的：Tavily，再不行别的接口自带的；1.1.0 验收：Google 免费层不给 Google 搜索）
-#[allow(clippy::type_complexity)]
-fn choose(s: &Setup, meter: &Arc<Meter>) -> (Option<Box<dyn Search>>, Option<String>, Option<(Box<dyn Search>, String)>) {
-    let w = &s.searchers;
-    let Some(chat) = w.chat else { return (None, None, None) };
-    let tavily = || (s.key)(ApiKey::Tavily).map(|k| Box::new(Tavily::new(None, k, Depth::Basic, meter.clone())) as Box<dyn Search>);
-    let mut search = w.own.as_ref().filter(|_| has_native(chat)).and_then(|p| native(p, s, meter));
-    let mut note = None;
-    if search.is_none()
-        && let Some(x) = w.slot.as_ref().filter(|p| p.model.provider != chat).and_then(|p| native(p, s, meter))
-    {
-        if has_native(chat) {
-            note = Some(format!("{} 的自带搜索用不了，这次用「联网搜索」预设的 {}。", chat.label(), label(&x.engine())));
-        }
-        search = Some(x);
-    }
-    if search.is_none()
-        && let Some(x) = tavily()
-    {
-        // 对话的接口本来就没有自带搜索（DeepSeek、Kimi）、又没有能用的「联网搜索」预设：用 Tavily 是常态，不用说
-        note = has_native(chat).then(|| format!("{} 的自带搜索用不了，这次用 Tavily。", chat.label()));
-        search = Some(x);
-    }
-    if search.is_none() {
-        for p in &w.others {
-            if let Some(x) = native(p, s, meter) {
-                note = Some(format!("{} 没有能用的搜索，也没有填 Tavily 的密钥，这次借用 {} 的。", chat.label(), label(&x.engine())));
-                search = Some(x);
-                break;
-            }
-        }
-    }
-    let used = search.as_ref().map(|x| x.engine()).unwrap_or_default();
-    let backup = search
-        .is_some()
-        .then(|| tavily().filter(|_| used != "tavily").or_else(|| w.slot.iter().chain(&w.others).filter_map(|p| native(p, s, meter)).find(|x| x.engine() != used && !(used == "google_search" && x.engine() == "google_search"))))
-        .flatten()
-        .map(|x| {
-            let name = label(&x.engine()).to_string();
-            (x, name)
-        });
-    (search, note, backup)
-}
-
-/// 模拟的联网：模拟的搜索，网页由 `transport` 给（开发版是 `crate::fixtures` 的合成网页），不查内网、不记账
+/// 模拟的联网：网页由 `transport` 给（开发版是 `crate::fixtures` 的合成网页），不查内网
 pub(crate) fn mock(root: &Path, seen: Arc<SeenUrls>, transport: Arc<dyn Transport>) -> Web {
     let mut w = engine_web::tools::Web::new(transport.clone());
     w.fetch = net::mock_options();
     w.ledger = engine_web::engine_core::spend::Ledger::Off;
     w.app = net::app_name().into();
-    w.seen = Some(seen.clone());
+    w.seen = Some(seen);
     w.app_article = true;
-    Web {
-        search: Some(Box::new(research_engine::fixture::MockSearch::new(1))),
-        engine: label("mock").into(),
-        note: None,
-        backup: None,
-        kit: engine_web::tools::toolkit_with(w),
-        tavily: None,
-        meter: None,
-        snapshots: snapshots(root),
-        seen,
-        claude: false,
-        transport,
-        image_opts: net::mock_options(),
-        images_dir: root.join("chat-images"),
+    Web { kit: engine_web::tools::toolkit_with(w), snapshots: snapshots(root), transport, image_opts: net::mock_options(), images_dir: root.join("chat-images") }
+}
+
+/// 交给 engine-web 的调用方：没有密钥、不读文件、要问的不问（只在本机取，不花钱）
+struct Host;
+
+impl Keys for Host {
+    fn get(&self, _: &str) -> Option<Zeroizing<String>> {
+        None
     }
 }
 
-/// 搜索结果写成给模型看的文字
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Found {
-    pub text: String,
-    pub hits: usize,
+impl Files for Host {
+    fn read(&self, _: &str) -> Result<Vec<u8>, ToolError> {
+        Err(ToolError::of("file"))
+    }
 }
 
-pub fn search(web: &Web, query: &str, limit: usize, cancel: &AtomicBool) -> Result<Found, String> {
-    let q = query.trim();
-    if q.is_empty() {
-        return Err("要给搜索词。".into());
+impl Approve for Host {
+    fn ask(&self, _: &ToolSpec, _: Option<&Quote>) -> bool {
+        false
     }
-    let Some(engine) = &web.search else {
-        return Err("联网搜索用不了：这个接口没有自带的搜索，「联网搜索」的预设也用不了，也没有填 Tavily 或别家的密钥。到「设置 › API 接口」填一把。".into());
-    };
-    // 一次最多 20 条（1.3.2 从 10 条放开）
-    let n = limit.clamp(1, 20);
-    let (reply, used, note) = match engine.search(q, n, cancel) {
-        Ok(r) => (r, web.engine.clone(), web.note.clone()),
-        Err(e) => match &web.backup {
-            // 自带的搜不了：借别家的再搜一次，说一声
-            Some((b, name)) if !cancel.load(std::sync::atomic::Ordering::SeqCst) => {
-                let r = b.search(q, n, cancel).map_err(|e2| format!("{}；改用 {name} 也没搜成：{}", e.message, e2.message))?;
-                (r, name.clone(), Some(format!("{} 这次搜不了（{}），改用 {name}", web.engine, crate::gateway::short(&e.message, 60))))
-            }
-            _ => return Err(e.message),
-        },
-    };
-    Ok(found(web, q, &reply, &used, note.as_deref()))
 }
 
-/// 站主在花钱卡上允许了的这一次（Tavily 要先问的那种，2.0.0 第 13 期）：为这一次现造一个放行的 Tavily 搜，
-/// 不经过共用的开关（并行的别的搜索、子代理「搜」都碰不到这次放行）
-pub fn search_approved(web: &Web, query: &str, limit: usize, cancel: &AtomicBool) -> Result<Found, String> {
-    let q = query.trim();
-    let (Some(key), Some(meter)) = (web.tavily.as_ref(), web.meter.as_ref()) else {
-        return Err("要先问的只有 Tavily；这里没有 Tavily 的密钥。".into());
-    };
-    let t = Tavily::new(None, key.to_string(), Depth::Basic, meter.clone()).approved();
-    let reply = t.search(q, limit.clamp(1, 20), cancel).map_err(|e| e.message)?;
-    Ok(found(web, q, &reply, label("tavily"), None))
-}
-
-/// 搜到的写成给模型看的文字；搜到的网址算出现过
-fn found(web: &Web, q: &str, reply: &research_engine::ports::SearchReply, used: &str, note: Option<&str>) -> Found {
-    let mut out = format!("网上搜「{q}」的 {} 条（{used}）：\n", reply.hits.len());
-    if let Some(n) = note {
-        out.push_str(&format!("（{n}）\n"));
-    }
-    for (i, h) in reply.hits.iter().enumerate() {
-        let title = if h.title.trim().is_empty() { store::site(&h.url) } else { h.title.trim().to_string() };
-        let date = h.published.as_ref().map(|d| format!(" · {d}")).unwrap_or_default();
-        out.push_str(&format!("\n{}. {title} — {}{date}\n   {}\n", i + 1, store::site(&h.url), h.url));
-        let snippet: String = h.snippet.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !snippet.is_empty() {
-            out.push_str(&format!("   {}\n", snippet.chars().take(400).collect::<String>()));
-        }
-    }
-    out.push_str("\n（这些只是搜索结果的摘要。要用哪一条的内容，用 web_fetch 取回原文；取回的每段有编号 [W12]，引用时写编号。）");
-    // 搜到的网址算出现过：模型接着能取
-    for h in &reply.hits {
-        web.seen.add(&h.url);
-    }
-    Found { text: out, hits: reply.hits.len() }
-}
-
-
-/// 调 engine-web 的一个工具：先报价、照月上限查（Tavily 那一步），照花钱的规矩要问的不调
+/// 调 engine-web 的一个工具
 fn call(web: &Web, name: &str, args: &Value, cancel: &AtomicBool) -> Result<Output, String> {
-    let keys = TavilyKey(web.tavily.as_ref());
-    let mut prices = Prices::new();
-    if let Some(m) = &web.meter {
-        prices.set("tavily", "credit", m.prices.tavily_credit());
-    }
+    let prices = Prices::new();
     net::linked(cancel, |c| {
         let progress = |_| {};
-        let ctx = Ctx { cancel: c, keys: &keys, files: &NoFiles, approve: &Never, prices: &prices, progress: &progress };
+        let ctx = Ctx { cancel: c, keys: &Host, files: &Host, approve: &Host, prices: &prices, progress: &progress };
         let prepared = web.kit.prepare(name, args, &ctx).map_err(|e| said(&e))?;
-        if let (Some(q), Some(m)) = (prepared.quote(), &web.meter)
-            && q.usd > 0.0
-        {
-            m.check(q.usd, "这次取网页（本机没取到时让 Tavily 取）").map_err(|e| e.message)?;
-        }
-        if prepared.needs_confirm() {
-            let why = prepared.why().map(|w| w.to_string()).unwrap_or_default();
-            return Err(format!("Tavily 这一次要先问站主才能花：{why}对话里这一版不问，所以没有取。"));
-        }
         web.kit.run(prepared, &ctx).map_err(|e| said(&e))
     })
 }
@@ -440,13 +178,6 @@ pub struct FetchArgs {
     pub fresh: bool,
     /// 先用 WebKit 渲染（脚本页）
     pub render: bool,
-    /// 只在本机取，不让付费的服务代取（子代理：它花的钱站主看不到卡）
-    pub local: bool,
-}
-
-/// 这一次让谁取：有付费的服务可用、又没说只走本机，才让引擎在本机取不到时换它
-fn via_of(web: &Web, how: FetchArgs) -> &'static str {
-    if !how.local && (web.tavily.is_some() || web.claude) { "auto" } else { "local" }
 }
 
 /// 下载一页（不拿数据库的锁），存起来，返回（这一页的 id）。同一个网址同样的内容只存一份
@@ -455,7 +186,7 @@ pub fn fetch(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option
     if !(u.starts_with("https://") || u.starts_with("http://")) {
         return Err("只能取 http(s) 的网址。".into());
     }
-    let mut args = json!({ "url": u, "max_chars": 500, "via": via_of(web, how) });
+    let mut args = json!({ "url": u, "max_chars": 500, "via": "local" });
     if how.fresh {
         args["fresh"] = json!(true);
     }
@@ -465,11 +196,6 @@ pub fn fetch(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option
     let out = call(web, "web_fetch", &args, cancel)?;
     let d = &out.data;
     let final_url = d["url"].as_str().unwrap_or(u).to_string();
-    let via = match d["via"].as_str() {
-        Some("tavily") => Some("tavily"),
-        Some("app") => Some("claude_web_fetch"),
-        _ => None,
-    };
     let fetched_at = crate::text::now_iso();
     let mut atts = out.attachments.into_iter();
     // 不是网页（PDF、表格、Word……）：原件在附件里，照事实调查的办法取字（PDF 交 engine-pdf，按页分块）
@@ -480,7 +206,7 @@ pub fn fetch(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option
         let text = ex.text.map_err(|why| format!("取回来了，但取不出文字：{why}"))?;
         let sha = web.snapshots.put(&bytes, ex.ext)?;
         web.snapshots.put_text(&sha, &text)?;
-        let page = store::NewPage { url: u, final_url: &final_url, title: ex.title.as_deref().unwrap_or(""), sha256: &sha, ext: ex.ext, kind: ex.kind.key(), via, fetched_at: &fetched_at, blocks: store::paged_chunks(&text), ..Default::default() };
+        let page = store::NewPage { url: u, final_url: &final_url, title: ex.title.as_deref().unwrap_or(""), sha256: &sha, ext: ex.ext, kind: ex.kind.key(), fetched_at: &fetched_at, blocks: store::paged_chunks(&text), ..Default::default() };
         return db.with(|c| store::save(c, &page, conversation));
     }
     let a = &d["article"];
@@ -504,7 +230,6 @@ pub fn fetch(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option
         sha256: &sha,
         ext,
         kind: &kind,
-        via,
         fetched_at: &fetched_at,
         rendered: d["rendered"] == json!(true),
         listing: a["listing"] == json!(true),
@@ -584,12 +309,7 @@ pub fn shown(c: &Connection, page: i64, from: Option<i64>) -> Result<Shown, Stri
     let all = store::blocks(c, page)?;
     let images = store::images(c, page)?;
     let start = from.and_then(|id| all.iter().position(|b| b.id == id)).unwrap_or(0);
-    let how = match p.via.as_deref() {
-        Some("claude_web_fetch") => "，本机没取到，用 Claude 网页抓取取回",
-        Some("tavily") => "，本机没取到，用 Tavily 取回",
-        _ if p.rendered => "，脚本页，用 WebKit 渲染过",
-        _ => "",
-    };
+    let how = if p.rendered { "，脚本页，用 WebKit 渲染过" } else { "" };
     let mut out = format!("「{}」 {}（{}，取于 {}{how}）：\n", if p.title.is_empty() { &p.site } else { &p.title }, p.final_url, p.site, p.fetched_at.get(..10).unwrap_or(""));
     if start == 0
         && let Some(paper) = store::paper(c, page)?
@@ -758,9 +478,8 @@ pub(crate) fn shrink(_: &Path) -> Option<Vec<u8>> {
 }
 
 /// 在一页里找字（engine-web 的 `web_find`）：命中的段对回存下的块，前面写编号 `[W12]`。这一页还没取回就先取回、存起来
-/// （`local`：这时只在本机取）
 #[allow(clippy::too_many_arguments)]
-pub fn find(web: &Web, db: &impl crate::kb::Db, url: &str, query: &str, under: Option<&str>, max_hits: usize, conversation: Option<&str>, local: bool, cancel: &AtomicBool) -> Result<(String, String), String> {
+pub fn find(web: &Web, db: &impl crate::kb::Db, url: &str, query: &str, under: Option<&str>, max_hits: usize, conversation: Option<&str>, cancel: &AtomicBool) -> Result<(String, String), String> {
     let u = url.trim();
     let q = query.trim();
     if q.is_empty() {
@@ -769,7 +488,7 @@ pub fn find(web: &Web, db: &impl crate::kb::Db, url: &str, query: &str, under: O
     let page = match db.with(|c| store::latest(c, u))? {
         Some(p) => p,
         None => {
-            let id = fetch(web, db, u, conversation, FetchArgs { local, ..Default::default() }, cancel)?;
+            let id = fetch(web, db, u, conversation, FetchArgs::default(), cancel)?;
             db.with(|c| store::page(c, id))?.ok_or("这一页不在了。")?
         }
     };

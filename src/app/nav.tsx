@@ -2,8 +2,7 @@
 import { createContext, useContext } from "react";
 import type { SkillId } from "@/shared/ipc";
 
-/** report：一份调查报告（2.0.0 第 16 期，`nav.report` 是哪一份、哪一版） */
-export type Screen = "chat" | "kb" | "lib" | "set" | "report";
+export type Screen = "chat" | "kb" | "lib" | "set";
 
 /** 对话屏看的是什么：首页（null）、一段对话、一本书 */
 export type ChatTarget =
@@ -50,9 +49,6 @@ export type Nav = {
   /** 知识库：哪个库、哪份材料、读到哪一段（空串：照旧） */
   kb: { uid: string | null; material: string | null; passage: number | null };
   openKb: (uid: string | null, material?: string | null, passage?: number | null) => void;
-  /** 报告页：哪一份、看第几版（null 是最新的） */
-  report: { uid: string; version: number | null } | null;
-  openReport: (uid: string, version?: number | null) => void;
   /** 文献库：选中一条、看待确认的补全 */
   openLibrary: (r: LibRequest) => void;
   openItem: (id: number) => void;
@@ -80,7 +76,7 @@ export function useNav(): Nav {
   return n;
 }
 
-// 技能各做什么写在 docs/requirements.md，不上界面。/research 是读进技能 research:survey（Composer 的 HEADS）
+// 技能各做什么写在 docs/requirements.md，不上界面
 export const SKILLS: { id: SkillId; cmd: string; name: string }[] = [
   { id: "format", cmd: "/format", name: "排版" },
 ];

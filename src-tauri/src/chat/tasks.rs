@@ -1,4 +1,4 @@
-//! 后台的活：`delegate background=true` 派出去的查、搜、读。
+//! 后台的活：`delegate background=true` 派出去的查、读。
 //!
 //! - 派：主对话那一格马上交回一句，这一回照常结束、站主能接着发。一件一个线程（不起常驻进程、不开线程池，做完线程就没了），
 //!   自己造模型（「查和搜」或「读」那一格）、账本、环境（`ChatEnv`：没有闸门、不能问站主、不能再派、不改文件），
@@ -553,7 +553,7 @@ pub fn spawn(app: &AppHandle, conv: &str, ask: &TaskAsk) -> Result<String, Strin
     Ok(said)
 }
 
-/// 在 App 里跑一件：照 `run::answer` 的挑法造它的模型（查、搜用「查和搜」那一格，读用「读」那一格）、账本、环境
+/// 在 App 里跑一件：照 `run::answer` 的挑法造它的模型（查用「查」那一格，读用「读」那一格）、账本、环境
 fn run_in_app(app: &AppHandle, conv_uid: &str, ask: &TaskAsk, cancel: &AtomicBool, step: &Arc<Mutex<String>>, quitting: &AtomicBool) -> Result<Done, String> {
     let state: tauri::State<AppState> = app.state();
     let (conv, project, preset) = state.with_db(|c| {
@@ -564,7 +564,7 @@ fn run_in_app(app: &AppHandle, conv_uid: &str, ask: &TaskAsk, cancel: &AtomicBoo
     })?;
     let pk = crate::gateway::commands::picks(app, &state, Some(&preset));
     let pick = match ask.kind {
-        Crewed::Find | Crewed::Search => pk.find,
+        Crewed::Find => pk.find,
         _ => pk.sub,
     };
     if !run::ready(app, &state, pick.model.provider) {
@@ -576,14 +576,13 @@ fn run_in_app(app: &AppHandle, conv_uid: &str, ask: &TaskAsk, cancel: &AtomicBoo
     // 引擎工具只读：文件认这段对话勾的库和项目引用的库、项目里的文件（只读，不给写）
     let files = project.as_ref().and_then(|p| crate::project::read::Files::of(p).ok()).map(Arc::new);
     let scope = crate::engines::Scope { kbs: run::file_scope(&conv.kbs, project.as_ref().map(|p| p.kbs.as_slice())), files };
-    let provider = pk.main.model.provider;
     let env = super::env::ChatEnv {
         state: &state,
         kbs: conv.kbs.clone(),
         conversation: Some(conv_uid.to_string()),
         cancel,
         backfill: Box::new(|| crate::kb::index::start(app)),
-        make_web: Box::new(move || super::env::web_kit(app, provider, conv_uid)),
+        make_web: Box::new(move || super::env::web_kit(app, conv_uid)),
         web: std::sync::OnceLock::new(),
         make_engine: Box::new(move || super::env::engine_kit(app, scope.clone())),
         engine: std::sync::OnceLock::new(),

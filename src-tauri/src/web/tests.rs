@@ -1,6 +1,6 @@
-//! 联网（fresh，不联网：模拟的搜索和合成的网页「示例市」，或测试里自己给的网页）：搜、取回（engine-web 的 web_fetch）存快照分段、
+//! 联网（fresh，不联网：合成的网页「示例市」，或测试里自己给的网页）：取回（engine-web 的 web_fetch）存快照分段、
 //! 同一页不存两份、只取出现过的网址、接着读、重抓以后对回同一段、web_find 的命中带编号、文中的图、PDF、
-//! 引用编号 [W12] 的页边注、存进知识库、选哪家的搜索、账本记成「联网」。
+//! 引用编号 [W12] 的页边注、存进知识库。
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -9,32 +9,11 @@ use engine_web::engine_core::Cancel;
 use engine_web::transport::{Request, Response};
 
 use super::*;
-use crate::agent::secret::ApiKey;
-use crate::agent::usage::Prices;
 use crate::concept::tests::library_with_books;
-use crate::gateway::Provider;
-use crate::gateway::catalog;
 use crate::kb::cite::{self, Handle};
 
-/// 测试里各接口上「最便宜的预设」（旧的几家用以前的小模型）
-fn cheap(p: Provider) -> Option<catalog::Pick> {
-    let id = match p {
-        Provider::Anthropic => "anthropic/claude-haiku-5-5",
-        Provider::Openai => "openai/gpt-6-luna",
-        Provider::Google => "google/gemini-3.5-flash-lite",
-        Provider::Vertex => "vertex/gemini-3.8-flash",
-        Provider::Meta => "meta/muse-ember-1.0",
-        _ => return None,
-    };
-    catalog::model(id).map(|m| m.settle(true, None))
-}
-
-fn searchers(p: Provider) -> Searchers {
-    Searchers { chat: Some(p), own: cheap(p), slot: None, others: [Provider::Anthropic, Provider::Openai, Provider::Google, Provider::Vertex].into_iter().filter(|x| *x != p).filter_map(cheap).collect() }
-}
-
-fn setup<'a>(root: &'a Path, real: bool, provider: Provider, key: &'a dyn Fn(ApiKey) -> Option<String>) -> Setup<'a> {
-    Setup { root, real, searchers: searchers(provider), key, vertex: None, budget_usd: 30.0, prices: Prices::default(), conversation: None, seen: Vec::new() }
+fn setup(root: &Path, real: bool) -> Setup<'_> {
+    Setup { root, real, conversation: None, seen: Vec::new() }
 }
 
 const BULLETIN: &str = "https://fixture.example.invalid/stats/bulletin-2024.html";
@@ -42,14 +21,11 @@ const BULLETIN: &str = "https://fixture.example.invalid/stats/bulletin-2024.html
 #[test]
 fn a_fetched_page_is_kept_cut_into_numbered_blocks_and_can_be_saved() {
     let (_dir, state, ..) = library_with_books("web-fetch");
-    let none = |_: ApiKey| None;
-    let web = kit(&setup(&state.paths.root, false, Provider::Anthropic, &none));
+    let url = BULLETIN.to_string();
+    let mut s = setup(&state.paths.root, false);
+    s.seen = vec![url.clone()];
+    let web = kit(&s);
     let never = AtomicBool::new(false);
-    let found = search(&web, "示例市 2024 年 失业率", 3, &never).unwrap();
-    assert!(found.hits > 0 && found.text.contains("（模拟搜索）") && found.text.contains("web_fetch"), "{}", found.text);
-    let url = found.text.split_whitespace().find(|w| w.starts_with("https://")).unwrap().to_string();
-    // 搜到的网址算出现过
-    assert!(web.seen.contains(&url));
     let page = fetch(&web, &state, &url, None, FetchArgs::default(), &never).unwrap();
     assert_eq!(fetch(&web, &state, &url, None, FetchArgs::default(), &never).unwrap(), page, "同样的内容只存一份");
     let (text, blocks) = state.with_db(|c| Ok((render(c, page, None)?, store::blocks(c, page)?))).unwrap();
@@ -91,14 +67,13 @@ fn a_fetched_page_is_kept_cut_into_numbered_blocks_and_can_be_saved() {
 #[test]
 fn only_urls_that_came_up_in_the_conversation_are_fetched() {
     let (_dir, state, ..) = library_with_books("web-seen");
-    let none = |_: ApiKey| None;
     let never = AtomicBool::new(false);
-    let web = kit(&setup(&state.paths.root, false, Provider::Anthropic, &none));
-    // 模型自己拼的网址：不取，说先搜或请站主贴
+    let web = kit(&setup(&state.paths.root, false));
+    // 模型自己拼的网址：不取
     let e = fetch(&web, &state, BULLETIN, None, FetchArgs::default(), &never).unwrap_err();
-    assert!(e.contains("出现过") || e.contains("web_search"), "{e}");
+    assert!(e.contains("出现过"), "{e}");
     // 站主在对话里说过的：取
-    let mut s = setup(&state.paths.root, false, Provider::Anthropic, &none);
+    let mut s = setup(&state.paths.root, false);
     s.seen = vec![format!("看看这一页 {BULLETIN} 里说的失业率")];
     let web = kit(&s);
     assert!(fetch(&web, &state, BULLETIN, None, FetchArgs::default(), &never).is_ok());
@@ -107,13 +82,12 @@ fn only_urls_that_came_up_in_the_conversation_are_fetched() {
     state.with_db(|c| crate::chat::store::add_message(c, &conv, "you", &json!({ "text": format!("{BULLETIN} 这里的数对吗") }), "2026-11-30T10:00:00.000Z")).unwrap();
     let texts = state.with_db(|c| seen_texts(c, &conv)).unwrap();
     assert!(texts.iter().any(|t| t.contains(BULLETIN)));
-    let mut s = setup(&state.paths.root, false, Provider::Anthropic, &none);
+    let mut s = setup(&state.paths.root, false);
     s.conversation = Some(&conv);
     s.seen = texts;
     let web = kit(&s);
     assert!(fetch(&web, &state, BULLETIN, Some(&conv), FetchArgs::default(), &never).is_ok());
-    let again = kit(&Setup { seen: Vec::new(), ..s });
-    assert!(again.seen.contains(BULLETIN), "一段对话一份，进程里记着");
+    assert!(seen_for(Some(&conv)).contains(BULLETIN), "一段对话一份，进程里记着");
 }
 
 #[test]
@@ -151,16 +125,16 @@ fn finding_in_a_page_gives_numbered_hits() {
     s.add(BULLETIN);
     let web = mock(&state.paths.root, s, Arc::new(net::Fixtures { round: 1 }));
     // 没取回过：先取回、存起来，再找
-    let (text, site) = find(&web, &state, BULLETIN, "调查失业率", None, 5, None, false, &never).unwrap();
+    let (text, site) = find(&web, &state, BULLETIN, "调查失业率", None, 5, None, &never).unwrap();
     assert_eq!(site, "fixture.example.invalid");
     let page = state.with_db(|c| store::latest(c, BULLETIN)).unwrap().unwrap();
     let blocks = state.with_db(|c| store::blocks(c, page.id)).unwrap();
     let hit = blocks.iter().find(|b| b.text.contains("调查失业率")).unwrap();
     assert!(text.contains("找到") && text.contains(&format!("[W{}]", hit.id)) && text.contains("**调查失业率**"), "{text}");
     // 简繁、全角也认
-    let (text, _) = find(&web, &state, BULLETIN, "調查失業率", None, 5, None, false, &never).unwrap();
+    let (text, _) = find(&web, &state, BULLETIN, "調查失業率", None, 5, None, &never).unwrap();
     assert!(text.contains(&format!("[W{}]", hit.id)), "{text}");
-    let (text, _) = find(&web, &state, BULLETIN, "这一句网页里没有啊", None, 5, None, false, &never).unwrap();
+    let (text, _) = find(&web, &state, BULLETIN, "这一句网页里没有啊", None, 5, None, &never).unwrap();
     assert!(text.contains("没找到"), "{text}");
 }
 
@@ -242,92 +216,13 @@ fn pictures_in_an_article_are_kept_downloaded_when_read_and_shown_beside_the_cit
     assert!(blocks.iter().any(|b| b.text.split_whitespace().collect::<String>().contains("15.8%")), "{:?}", blocks.iter().map(|b| &b.text).collect::<Vec<_>>());
 }
 
-#[test]
-fn each_provider_uses_its_own_search_then_tavily_then_borrows_one() {
-    let dir = crate::db::tests::temp_dir("web-kit");
-    let all = |k: ApiKey| Some(format!("test-{}", k.label()));
-    for (p, engine) in [(Provider::Anthropic, "Claude 网页搜索"), (Provider::Openai, "OpenAI 网页搜索"), (Provider::Google, "Google 搜索")] {
-        let w = kit(&setup(&dir, true, p, &all));
-        assert_eq!((w.engine.as_str(), w.note.is_none()), (engine, true), "{p:?}");
-        assert!(w.claude, "有 Anthropic 的密钥：本机、Tavily 都没取到可以改用 Claude 网页抓取");
-    }
-    // DeepSeek 没有自带的：用 Tavily，不用说
-    let w = kit(&setup(&dir, true, Provider::Deepseek, &all));
-    assert_eq!((w.engine.as_str(), w.note.is_none()), ("Tavily", true));
-    // 也没有 Tavily：借别家的，说一声
-    let no_tavily = |k: ApiKey| (k == ApiKey::Openai).then(|| "test".to_string());
-    let w = kit(&setup(&dir, true, Provider::Deepseek, &no_tavily));
-    assert_eq!(w.engine, "OpenAI 网页搜索");
-    assert!(w.note.as_deref().unwrap().contains("借用") && !w.claude);
-    // Vertex 没登录：没有自带的；什么密钥都没有：搜不了，说去哪填
-    let none = |_: ApiKey| None;
-    let w = kit(&setup(&dir, true, Provider::Vertex, &none));
-    assert!(w.search.is_none());
-    let e = search(&w, "x", 3, &AtomicBool::new(false)).unwrap_err();
-    assert!(e.contains("设置 › API 接口"), "{e}");
-    // 1.3.4：新接口用自己的；DeepSeek 先用「联网搜索」预设的（Ember → Meta），说不用说
-    let w = kit(&setup(&dir, true, Provider::Meta, &all));
-    assert_eq!((w.engine.as_str(), w.note.is_none()), ("Meta 网页搜索", true));
-    let mut s = setup(&dir, true, Provider::Deepseek, &all);
-    s.searchers.slot = cheap(Provider::Meta);
-    let w = kit(&s);
-    assert_eq!((w.engine.as_str(), w.note.is_none()), ("Meta 网页搜索", true));
-    assert_eq!(w.backup.as_ref().map(|b| b.1.as_str()), Some("Tavily"));
-    // 阿里云、阶跃
-    for (id, engine) in [("aliyun/qwen4-max", "阿里云联网搜索"), ("stepfun/step-5", "阶跃搜索")] {
-        let m = catalog::model(id).unwrap();
-        let mut s = setup(&dir, true, m.provider, &all);
-        s.searchers.own = Some(m.settle(true, None));
-        assert_eq!(kit(&s).engine, engine, "{id}");
-    }
-    // 种网址：不搜
-    let mut s = setup(&dir, true, Provider::Anthropic, &all);
-    s.searchers = Searchers::default();
-    assert!(kit(&s).search.is_none());
-}
-
-#[test]
-fn web_calls_are_booked_as_chat_web_on_the_conversation() {
-    let dir = crate::db::tests::temp_dir("web-meter");
-    let m = crate::gateway::port_meter::Meter::new(&dir, 30.0, Prices::default()).for_chat(Some("conv-1"));
-    m.record(m.call("research_search", "anthropic", crate::agent::usage::KIND_SEARCH, "claude-haiku-5-5", Default::default(), 1, 0.01, false, None, None)).unwrap();
-    let rows = m.ledger.all().unwrap();
-    assert_eq!((rows[0].purpose.as_str(), rows[0].conversation.as_deref()), ("chat_web", Some("conv-1")));
-}
-
-/// 自带的搜索这次搜不了（Google 免费层不给 Google 搜索）：借别家的再搜，说一声
-#[test]
-fn a_refused_native_search_falls_back_and_says_so() {
-    struct Refused;
-    impl research_engine::ports::Search for Refused {
-        fn engine(&self) -> String {
-            "google_search".into()
-        }
-        fn search(&self, _: &str, _: usize, _: &AtomicBool) -> Result<research_engine::ports::SearchReply, research_engine::ports::PortError> {
-            Err(research_engine::ports::PortError::new(research_engine::ports::ErrorKind::Failed, "Gemini 调用太频繁或额度用完了"))
-        }
-    }
-    let (_dir, state, ..) = library_with_books("web-backup");
-    let none = |_: ApiKey| None;
-    let mut web = kit(&setup(&state.paths.root, false, Provider::Google, &none));
-    let mock = web.search.take().unwrap();
-    web.search = Some(Box::new(Refused));
-    web.engine = "Google 搜索".into();
-    let never = AtomicBool::new(false);
-    assert!(search(&web, "示例市", 3, &never).unwrap_err().contains("额度"), "没有可借的就照实报错");
-    web.backup = Some((mock, "Claude 网页搜索".into()));
-    let found = search(&web, "示例市", 3, &never).unwrap();
-    assert!(found.hits > 0 && found.text.contains("（Claude 网页搜索）") && found.text.contains("Google 搜索 这次搜不了"), "{}", found.text);
-}
-
-/// 真的联网（不花钱：只本机抓、渲染，不用 Tavily、Claude）：`cargo test -p pith --lib real_pages -- --ignored --nocapture`
+/// 真的联网（不花钱：只本机抓、渲染）：`cargo test -p pith --lib real_pages -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn real_pages_fetch_render_and_find() {
     let (_dir, state, ..) = library_with_books("web-real");
-    let none = |_: ApiKey| None;
     let never = AtomicBool::new(false);
-    let mut s = setup(&state.paths.root, true, Provider::Deepseek, &none);
+    let mut s = setup(&state.paths.root, true);
     s.seen = vec!["https://en.wikipedia.org/wiki/World_Bank https://crates.io/crates/serde".into()];
     let web = kit(&s);
     let page = fetch(&web, &state, "https://en.wikipedia.org/wiki/World_Bank", None, FetchArgs::default(), &never).unwrap();
@@ -336,7 +231,7 @@ fn real_pages_fetch_render_and_find() {
     assert!(blocks.len() > 50 && blocks.iter().all(|b| b.key.is_some()));
     let got = fetch_images(&web, &state, &shown.blocks, &never).unwrap();
     println!("读到的这一段旁边下了 {} 张图：{:?}", got.len(), got.iter().map(|i| (&i.ext, i.words())).collect::<Vec<_>>());
-    let (found, _) = find(&web, &state, "https://en.wikipedia.org/wiki/World_Bank", "Bretton Woods", None, 3, None, false, &never).unwrap();
+    let (found, _) = find(&web, &state, "https://en.wikipedia.org/wiki/World_Bank", "Bretton Woods", None, 3, None, &never).unwrap();
     println!("{found}");
     assert!(found.contains("[W"));
     // 只有脚本外壳的页：渲染后有正文
@@ -345,7 +240,7 @@ fn real_pages_fetch_render_and_find() {
     println!("crates.io：渲染过 {}，{} 块：{:?}", p.rendered, blocks.len(), blocks.iter().take(3).map(|b| b.text.chars().take(40).collect::<String>()).collect::<Vec<_>>());
     assert!(p.rendered && blocks.iter().any(|b| b.text.to_lowercase().contains("serializ")));
     // 读过的网页里的链接算出现过（维基百科这一页链到 IMF）；哪里都没出现过的不取
-    assert!(web.seen.contains("https://en.wikipedia.org/wiki/International_Monetary_Fund"));
+    assert!(fetch(&web, &state, "https://en.wikipedia.org/wiki/International_Monetary_Fund", None, FetchArgs::default(), &never).is_ok());
     let e = fetch(&web, &state, "https://en.wikipedia.org/wiki/Pith_made_up_page", None, FetchArgs::default(), &never).unwrap_err();
     println!("没出现过的网址：{e}");
 }
@@ -389,17 +284,4 @@ fn listing_pages_are_told_to_the_model() {
         .unwrap();
     let text = state.with_db(|c| render(c, page, None)).unwrap();
     assert!(text.contains("看着是列表页"), "{text}");
-}
-
-/// 子代理取网页只走本机：有付费的代取可用也不让引擎换它
-#[test]
-fn a_local_only_fetch_never_asks_a_paid_service() {
-    let (_dir, state, ..) = library_with_books("web-local-only");
-    let none = |_: ApiKey| None;
-    let mut web = kit(&setup(&state.paths.root, false, Provider::Anthropic, &none));
-    assert_eq!(via_of(&web, FetchArgs::default()), "local", "没有付费的服务：本来就只走本机");
-    web.claude = true;
-    assert_eq!(via_of(&web, FetchArgs::default()), "auto");
-    assert_eq!(via_of(&web, FetchArgs { local: true, ..Default::default() }), "local");
-    assert_eq!(via_of(&web, FetchArgs { local: true, fresh: true, render: true }), "local");
 }

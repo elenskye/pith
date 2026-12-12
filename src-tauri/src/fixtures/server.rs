@@ -7,9 +7,6 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug, Default)]
 pub struct Req {
-    pub method: String,
-    /// 路径和查询串
-    pub path: String,
     /// 头的名字都是小写
     pub headers: Vec<(String, String)>,
     pub body: String,
@@ -44,11 +41,6 @@ impl Resp {
     pub fn sse(body: &str) -> Resp {
         Resp::new(200, "text/event-stream", body)
     }
-
-    pub fn with(mut self, name: &str, value: &str) -> Resp {
-        self.headers.push((name.into(), value.into()));
-        self
-    }
 }
 
 pub struct FakeServer {
@@ -69,8 +61,7 @@ fn serve(mut stream: TcpStream, handler: &(dyn Fn(&Req) -> Resp + Send + Sync), 
     if reader.read_line(&mut first).is_err() || first.trim().is_empty() {
         return;
     }
-    let mut parts = first.split_whitespace();
-    let mut req = Req { method: parts.next().unwrap_or("").to_string(), path: parts.next().unwrap_or("").to_string(), ..Default::default() };
+    let mut req = Req::default();
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).is_err() || line.trim().is_empty() {

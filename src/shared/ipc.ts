@@ -753,22 +753,6 @@ export type FormatPlanPreview = {
   hasKey: boolean;
 };
 
-// ---------- 可信度（`research_engine::trust`；报告的来源、Agent 页「调查」卡的名单用） ----------
-
-export type ResearchTier = "high" | "medium" | "low";
-export type ResearchProducerKind =
-  | "intl_org"
-  | "foreign_gov_stats"
-  | "academic"
-  | "independent_survey"
-  | "platform_data"
-  | "industry_report"
-  | "commercial_media"
-  | "cn_gov_stats"
-  | "cn_media"
-  | "self_media"
-  | "unknown";
-
 // ---------- 文本层：解析好的书（Rust：src-tauri/src/concept/、crates/concept-engine） ----------
 
 export type ConceptRole = "body" | "heading" | "sidenote" | "note" | "guide" | "matter";
@@ -903,7 +887,7 @@ export type LocalStatus = {
 
 /** 十个接口。中国的几家（aliyun、stepfun、kimi、deepseek）走中国站、按人民币计价 */
 export type ModelProvider = "anthropic" | "openai" | "google" | "vertex" | "meta" | "aliyun" | "stepfun" | "kimi" | "deepseek" | "openrouter";
-export type ApiKeyWhich = "anthropic" | "deepseek" | "tavily" | "openai" | "mathpix" | "google" | "meta" | "aliyun" | "stepfun" | "kimi" | "openrouter";
+export type ApiKeyWhich = "anthropic" | "deepseek" | "openai" | "mathpix" | "google" | "meta" | "aliyun" | "stepfun" | "kimi" | "openrouter";
 /** always 一直想（只能调强度）；switch 能关；never 不想 */
 export type ModelThinking = "always" | "switch" | "never";
 export type ModelCurrency = "usd" | "cny";
@@ -935,7 +919,7 @@ export type ModelDef = {
 };
 export type ModelItemView = { id: string; label: string; def: ModelDef; ready: boolean; presets: string[] };
 /** find：查和搜（2.0.0 第 13 期加）；subagent：读（第 13 期起叫「读」，键不变）。第 15 期起没有「对话」「编码」两格：主角色用自己的预设 */
-export type PresetSlot = "find" | "subagent" | "worker" | "review" | "web" | "import" | "format";
+export type PresetSlot = "find" | "subagent" | "worker" | "review" | "import" | "format";
 export type Preset = { id: string; name: string; model: string; think: boolean; effort: string | null; note: string };
 export type PresetView = Preset & {
   modelLabel: string;
@@ -1114,7 +1098,7 @@ export type ChatBody = {
   role?: string;
   /** 站主这一句用了斜杠命令（/init） */
   command?: ChatCommand | null;
-  /** 站主这一句 @ 点名的以前的对话、调查报告（2.0.0 第 11 期） */
+  /** 站主这一句 @ 点名的以前的对话（2.0.0 第 11 期） */
   refs?: ChatRef[];
   mock?: boolean;
   steps?: ChatStep[];
@@ -1142,8 +1126,6 @@ export type ChatBody = {
   costUsd?: number;
   ending?: ChatEnding;
   note?: string | null;
-  /** 这一回写了、改了报告（2.0.0 第 16 期，`report_write`）：报告卡 */
-  report?: ReportCard | null;
 };
 /** variants：站主这一句重答过（2.0.0 第 10 期），看着的是第几版（index 从 1 起）、每一版站主那一句的位置 */
 export type ChatMessage = { position: number; author: string; body: ChatBody; createdAt: string; variants?: { index: number; positions: number[] } | null };
@@ -1155,12 +1137,12 @@ export type ChatContext = { window: number; system: number; tools: number; summa
 export type ChatUndo = { project: string; files: { path: string; kind: "create" | "modify" | "delete" }[]; undone?: boolean };
 /** 撤销的结果：done；没做是因为这些文件后来又改过（changed），问过站主带 force 再调 */
 export type UndoReply = { done: boolean; count: number; changed: string[] };
-/** 子代理五种（delegate 的 kind，2.0.0 第 13 期长全）：find 查、search 搜、read 读、review 审、work 工 */
-export type CrewKind = "find" | "search" | "read" | "review" | "work";
-/** 任务板的一项：「工」（work，paths 是划给它的）、「审」（review），第 13 期起也有查、搜、读；status：waiting 排着 / running 在做 / done 做完 / failed 没做成 */
+/** 子代理四种（delegate 的 kind）：find 查、read 读、review 审、work 工 */
+export type CrewKind = "find" | "read" | "review" | "work";
+/** 任务板的一项：「工」（work，paths 是划给它的）、「审」（review），第 13 期起也有查、读；status：waiting 排着 / running 在做 / done 做完 / failed 没做成 */
 export type ChatBoardItem = { id: string; kind: CrewKind; title: string; paths?: string[]; status: "waiting" | "running" | "done" | "failed" };
-/** 后台的活（2.0.0 第 13 期，chat_tasks 表）：只有查、搜、读能放后台。unfinished：关了 App 没做完 */
-export type TaskKind = "find" | "search" | "read";
+/** 后台的活（2.0.0 第 13 期，chat_tasks 表）：只有查、读能放后台。unfinished：关了 App 没做完 */
+export type TaskKind = "find" | "read";
 export type TaskStatus = "running" | "done" | "unfinished" | "stopped" | "failed";
 /** 一段对话的后台的活（chat_tasks）：step 是到哪一步（最近一步的文字），summary 是报告开头几句（做完才有） */
 export type TaskView = { uid: string; kind: TaskKind; title: string; status: TaskStatus; step: string };
@@ -1170,8 +1152,8 @@ export type ChatBgTask = { uid: string; kind: TaskKind; title: string; status: E
 export type SourceGroup = { source: string; cites: ChatCite[] };
 /** 任务清单的一项（2.0.0 第 11 期，update_plan）：同时只有一项 in_progress */
 export type ChatPlanItem = { content: string; status: "pending" | "in_progress" | "completed" };
-/** @ 点名的以前的一段（2.0.0 第 11 期）：chat 对话（uid 是对话的）、research 调查报告（uid 是报告的） */
-export type ChatRef = { kind: "chat" | "research"; uid: string; title: string };
+/** @ 点名的以前的一段对话（2.0.0 第 11 期） */
+export type ChatRef = { kind: "chat"; uid: string; title: string };
 /** 正在回答的那一回（轮询 chat_live） */
 /** into：这一回接着写进的那条消息的位置（停在 ASK 卡上先存过的），对话里不再单画它；guestsSaved：这一回请来的角色已经存进对话的几条 */
 export type ChatLive = { run: string; author: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; board?: ChatBoardItem[]; plan?: ChatPlanItem[]; guests?: { author: string; body: ChatBody }[]; changes?: ChatChange[]; into?: number | null; guestsSaved?: number };
@@ -1257,7 +1239,7 @@ export type HandbookStation = { id: LoopId; name: string; uses: LoopUse[] };
 export type HandbookSkill = { name: string; title: string; description: string; origin: "builtin" | "user" | "project"; project?: string; projectName?: string; plugin?: string; editable: boolean; icon: string; auto: boolean; body: string };
 /** 插件：icon 是 plugin.json 的 pith.icon（= 插件名，marks/plugins/<icon>）；required 的关不了；tools 是它的工具（引擎那几组照装好的 engine），
  *  skills 是它带的技能的调用名；auto：「自己决定用」开着；flow：流程图（有做法的才有） */
-export type HandbookPlugin = { name: string; title: string; icon: string; required: boolean; enabled: boolean; auto: boolean; command: string | null; tools: HandbookTool[]; skills: string[]; flow: FlowNode[] };
+export type HandbookPlugin = { name: string; title: string; icon: string; required: boolean; enabled: boolean; auto: boolean; tools: HandbookTool[]; skills: string[]; flow: FlowNode[] };
 export type Handbook = {
   roles: HandbookRole[];
   crew: HandbookCrew[];
@@ -1266,42 +1248,6 @@ export type Handbook = {
   plugins: HandbookPlugin[];
   skills: HandbookSkill[];
 };
-
-// ---------- 报告（src-tauri/src/report/） ----------
-
-/** 可信度三档（沿用旧调查的 `ResearchTier`） */
-export type ReportTier = ResearchTier;
-/** 图上的一个点：x 是横轴（日期、类别；compare 里是行），y 是数（compare 里也可以是字）；ref 是出处：
- *  存的是原编号（`W3`、`P12`、`C1`），`report_get` 交回的换成了旁注的号（`"3"`；也认 `"[3]"`、数字） */
-export type ReportPoint = { x: string; y?: number | string | null; ref?: string | number | null };
-export type ReportSeries = { name: string; points: ReportPoint[] };
-/** line 折线、bar 柱、dot 点（一行一类，几列的点排在同一根轴上）、compare 对照（series 是列、x 是行，格子里是字或数） */
-export type ReportFigureKind = "line" | "bar" | "dot" | "compare";
-export type ReportFigure = { id: string; type: "figure"; kind: ReportFigureKind; title: string; unit?: string | null; series: ReportSeries[]; note?: string | null };
-/** 导出 Word 时交给 Rust 的一张图：图那一块的 id、PNG（data URL）、画的宽高（CSS 像素） */
-export type ReportFigurePng = { id: string; png: string; width: number; height: number };
-export type ReportBlock =
-  | { id: string; type: "heading"; text: string }
-  | { id: string; type: "para"; text: string }
-  | { id: string; type: "quote"; text: string; ref?: string | number | null }
-  | { id: string; type: "list"; items: string[] }
-  | { id: string; type: "table"; head: string[]; rows: string[][] }
-  | ReportFigure;
-/** 一条来源：producer 是 `research_engine::trust::ProducerKind`，等级和理由由程序照名单填；n 是旁注的号（`report_get` 给） */
-/** report_get 的 sources（Rust `render::SourceRow`）：没有原编号，n 是旁注的号；label 是生产者的中文名。ref 只在存的 doc.sources 里 */
-export type ReportSource = { ref?: string; n?: number | null; title: string; url?: string | null; producer: string; label?: string; tier: ReportTier; tierLabel?: string; reason: string };
-/** 报告的内容（Rust `report::Doc`） */
-export type ReportDoc = { title: string; short: string; blocks: ReportBlock[]; sources: ReportSource[]; gaps?: string | null };
-export type ReportVersion = { version: number; createdAt: string };
-/** report_get：doc 里的编号换成了 [n]，cites 是旁注（同回答的；`Cn` 的 kind 是 calc），sources 照等级排好的那份 */
-export type ReportView = { uid: string; title: string; conversation: string | null; versions: ReportVersion[]; version: number; createdAt?: string; doc: ReportDoc; cites: ChatCite[]; sources: ReportSource[] };
-/** 回答里的报告卡（body.report）：short 是存的原样（带原编号） */
-export type ReportCard = { uid: string; version: number; title: string; short: string };
-/** 报告单子的一行 */
-export type ReportRow = { uid: string; title: string; conversation: string | null; updatedAt: string };
-export type ReportFormat = "markdown" | "docx";
-/** 设置 › Agent「调查」卡上的可信度名单：一行一类来源；default 是默认的档 */
-export type TrustRow = { producer: ResearchProducerKind; label: string; hint: string; tier: ReportTier; default: ReportTier };
 
 export type KnowledgeBase = { uid: string; name: string; note: string; count: number; createdAt: string };
 
@@ -1319,7 +1265,7 @@ export type Material = {
   sub: string;
   body: string;
   stage: number;
-  /** concept_text / report / web_page / attachment（文献库的 PDF，1.2.0）/ conversation */
+  /** concept_text / web_page / attachment（文献库的 PDF，1.2.0）/ conversation */
   sourceKind: string | null;
   sourceRef: string | null;
   conversation: string | null;
@@ -1572,7 +1518,7 @@ export const api = {
   },
   /** 在后台补齐向量 */
   kbIndexStart: () => invoke<KbIndexStatus>("kb_index_start"),
-  /** 能种进知识库的：解析好的书、做完的调查、文献库的 PDF */
+  /** 能种进知识库的：解析好的书、文献库的 PDF */
   kbCandidates: () => invoke<Material[]>("kb_candidates"),
   /** 种文献库的 PDF 进知识库：几份附件、一条文献的 PDF、或一个集合里现在有的 PDF（1.2.0 第 3 期）；kb 空着：第一个知识库 */
   kbPlantPdfs: (kb: string | null, what: { attachments?: number[]; item?: number; collection?: number; includeChildren?: boolean }) =>
@@ -1766,17 +1712,6 @@ export const api = {
   formatApply: (rulesetId: string, runId: string) => invoke<FormatRunView>("format_apply", { rulesetId, runId }),
   /** 停止进行中的模型调用 */
   formatCancel: () => invoke<void>("format_cancel"),
-  // 报告（2.0.0 第 16 期）：看一版、导出、存前端拼的 HTML、在访达里显示；可信度名单（null 改回默认）
-  reportGet: (uid: string, version: number | null = null) => invoke<ReportView>("report_get", { uid, version }),
-  /** Word 带前端画好的图（figures）；Markdown 不用 */
-  reportExport: (uid: string, version: number, format: ReportFormat, dir: string, figures: ReportFigurePng[] = []) => invoke<string>("report_export", { uid, version, format, dir, figures }),
-  reportSaveHtml: (uid: string, version: number, html: string, dir: string) => invoke<string>("report_save_html", { uid, version, html, dir }),
-  reportReveal: (path: string) => invoke<void>("report_reveal", { path }),
-  /** 全部报告，新的在前（@ 单子用） */
-  reportList: () => invoke<ReportRow[]>("report_list"),
-  researchTrust: () => invoke<TrustRow[]>("research_trust"),
-  /** 改一类的等级（null = 改回默认），交回整张名单 */
-  researchTrustSet: (producer: ResearchProducerKind, tier: ReportTier | null) => invoke<TrustRow[]>("research_trust_set", { producer, tier }),
   /** 解析成文本的设置（PDF 页数上限、Mathpix 的接口地址） */
   conceptTextSettings: () => invoke<ConceptTextSettingsView>("concept_text_settings"),
   conceptTextSettingsSet: (settings: ConceptTextSettings) => invoke<ConceptTextSettingsView>("concept_text_settings_set", { settings }),

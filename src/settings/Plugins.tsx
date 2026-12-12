@@ -1,12 +1,12 @@
 // 设置 › 插件：两个页签「插件」「技能」，各一面卡片墙；点一张打开小窗。
-// 插件的小窗：大图标、名字、/命令 → 流程图（有做法的才有）→ 带的技能（点了换到那张技能的小窗）→ 工具（只读 / 会写 / 花钱）
-// → 它自己的设置（调查：可信度名单）→ 开关（启用；带技能的多一个「自己用」，关了只在 /点名 时用）。
+// 插件的小窗：大图标、名字 → 流程图（有做法的才有）→ 带的技能（点了换到那张技能的小窗）→ 工具（只读 / 会写 / 花钱）
+// → 开关（启用；带技能的多一个「自己用」，关了只在 /点名 时用）。
 // 技能的小窗：自带的看全文、复制一份；你的挑图标（点一下就存）、就地改、自己用、删；项目的就地改。「＋」新建在技能墙最后一张。
 // 数据都是 agent_handbook 交回的（和设置 › Agent 的说明书同一份），改的走 plugin_set、plugin_auto、skill_auto、skill_copy、skill_save、skill_delete。
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, LoaderCircle, Plus, RotateCcw, Trash2, X } from "lucide-react";
-import { api, type Handbook as HandbookData, type HandbookPlugin, type HandbookSkill, type ReportTier, type TrustRow } from "@/shared/ipc";
+import { Copy, LoaderCircle, Plus, Trash2, X } from "lucide-react";
+import { api, type Handbook as HandbookData, type HandbookPlugin, type HandbookSkill } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { Switch } from "@/shared/controls";
 import { DEFAULT_SYMBOL, Mark, SYMBOLS, pluginMark, skillMark } from "@/shared/marks";
@@ -14,7 +14,6 @@ import { skillKey, tidySkillName } from "@/settings/handbookMap";
 import { onTarget, takeTarget } from "@/settings/pluginTarget";
 import { PluginFlow } from "@/settings/PluginFlow";
 import { Effect, toolIcon } from "@/settings/tools";
-import { TIER_NAME, TIERS } from "@/report/text";
 import "@/styles/st-agent.css";
 import "@/styles/st-plugins.css";
 
@@ -91,7 +90,6 @@ export function Plugins() {
               <button key={p.name} className={`pl-card pith-lift pith-ink ${p.enabled ? "" : "is-off"}`} style={{ "--i": i } as React.CSSProperties} onClick={() => setOpen({ kind: "plugin", name: p.name })}>
                 <Mark path={pluginMark(p.icon || p.name)} className="pl-ic" />
                 <b>{p.title}</b>
-                {p.command && <code>{p.command}</code>}
               </button>
             ))
           : [
@@ -192,7 +190,6 @@ function PluginDialog({ h, p, onClose, onSkill }: { h: HandbookData; p: Handbook
           <Mark path={pluginMark(p.icon || p.name)} className={`pl-big ${p.enabled ? "" : "is-off"}`} />
           <div className="pl-title">
             <h2>{p.title}</h2>
-            {p.command && <code>{p.command}</code>}
           </div>
         </>
       }
@@ -222,7 +219,6 @@ function PluginDialog({ h, p, onClose, onSkill }: { h: HandbookData; p: Handbook
           })}
         </ul>
       )}
-      {p.name === "research" && <TrustList />}
       {(!p.required || p.skills.length > 0) && (
         <footer className="pl-switches">
           {!p.required && (
@@ -434,62 +430,6 @@ function SkillEditor({ body, onSave, ready = true, focus = true }: { body: strin
       <button className="pith-button pith-sweep" onClick={() => void save()} disabled={blocked}>
         存好
       </button>
-    </div>
-  );
-}
-
-// ---------- 「调查」的可信度名单：一类来源一行，三颗点选档（高 中 低），点一下就存；
-// 改过的那行后面一个小钮改回默认。名单存在设置 research.settings 的 trust，source_rank、报告的来源照它排 ----------
-
-function TrustList() {
-  const qc = useQueryClient();
-  const { notify } = useUi();
-  const rows = useQuery({ queryKey: ["researchTrust"], queryFn: api.researchTrust, staleTime: 0 });
-  const set = async (r: TrustRow, tier: ReportTier | null) => {
-    const next = tier ?? r.default;
-    if (next === r.tier) return;
-    qc.setQueryData<TrustRow[]>(["researchTrust"], (all) => all?.map((x) => (x.producer === r.producer ? { ...x, tier: next } : x)));
-    try {
-      const got = await api.researchTrustSet(r.producer, tier === r.default ? null : tier);
-      if (Array.isArray(got)) qc.setQueryData(["researchTrust"], got);
-      else void qc.invalidateQueries({ queryKey: ["researchTrust"] });
-    } catch (e) {
-      notify(String(e), "error");
-      void qc.invalidateQueries({ queryKey: ["researchTrust"] });
-    }
-  };
-  if (rows.isLoading)
-    return (
-      <p className="st-empty trust">
-        <LoaderCircle size={14} className="st-spin" />
-      </p>
-    );
-  if (rows.error) return <p className="st-err trust selectable">{String(rows.error)}</p>;
-  return (
-    <div className="perm trust" role="group" aria-label="可信度">
-      <div className="perm-head" aria-hidden="true">
-        <span />
-        {TIERS.map((t) => (
-          <span key={t}>{TIER_NAME[t]}</span>
-        ))}
-      </div>
-      {(rows.data ?? []).map((r) => (
-        <div key={r.producer} className="perm-row" role="radiogroup" aria-label={r.label}>
-          <span className="perm-label">
-            {r.label}
-            {r.tier !== r.default && (
-              <button className="trust-reset" aria-label="改回默认" title={`默认 ${TIER_NAME[r.default]}`} onClick={() => void set(r, null)}>
-                <RotateCcw size={12} />
-              </button>
-            )}
-          </span>
-          {TIERS.map((t) => (
-            <span key={t} className="perm-cell">
-              <button role="radio" aria-checked={r.tier === t} aria-label={TIER_NAME[t]} title={TIER_NAME[t]} className={`perm-dot ${r.tier === t ? "is-on" : ""}`} onClick={() => void set(r, t)} />
-            </span>
-          ))}
-        </div>
-      ))}
     </div>
   );
 }

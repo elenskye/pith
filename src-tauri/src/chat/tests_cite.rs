@@ -371,7 +371,7 @@ fn bare_numbers_skip_code_and_glued_brackets() {
 #[test]
 fn a_calc_number_in_the_reply_shows_the_formula() {
     let mut body = serde_json::json!({ "paragraphs": ["相差的 8.1 个百分点 [C1] 不能直接比 [2]。", "没算过的 [C9] 留着"] });
-    let calcs = [(1u32, crate::report::Calc { expr: "21.3 - 13.2".into(), value: "8.1".into() })].into_iter().collect();
+    let calcs = [(1u32, crate::chat::calcs::Calc { expr: "21.3 - 13.2".into(), value: "8.1".into() })].into_iter().collect();
     crate::chat::body::show_calcs(&mut body, &calcs);
     assert_eq!(body["paragraphs"][0], "相差的 8.1 个百分点（21.3 - 13.2 = 8.1）不能直接比 [2]。");
     assert_eq!(body["paragraphs"][1], "没算过的 [C9] 留着");

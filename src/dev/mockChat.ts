@@ -5,8 +5,6 @@ import { emit } from "@tauri-apps/api/event";
 import { KINDS, createProject, inbox, onRemoved, projects, tasks } from "./mockProject";
 import { DAILY, addProjectSkill, handbook, handbookHandlers, pluginsOff, setRolesSource, skillFiles } from "./mockHandbook";
 import { hasPreset, presetWindow } from "./mockModel";
-import { latestDoc, reportOfChat, reportV1, reportV2, reportV3, SAMPLE_REPORT, writeReport } from "./mockReport";
-import { firstSentences, stripRefs } from "@/report/text";
 import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, PermLevel, PermRow, BackgroundInfo, Prompt, Chat, ChatBgTask, ChatBoardItem, TaskView, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
@@ -69,8 +67,6 @@ const materials: Material[] = [
   m("kb-misc", "web", "What is a digital garden", "网页", "笔记不是写完就发，是一直照料着长。", 1, 24),
   m("kb-misc", "answer", "引文格式：APA 第 7 版", "编辑", "学校规范和 APA 第 7 版不一样的三处。", 2, 31),
   m("kb-misc", "web", "Zotero 的八种标注颜色", "网页", "黄、红、绿、蓝、紫、品红、橙、灰。", 0, 4),
-  // 2.0.0 第 16 期：调查报告（没有对话的那份，点开是报告页；mockReport 的 SAMPLE_REPORT）
-  m("kb-misc", "report", "青年失业率怎么算", "调查 · 第 3 版", "现在公布的 16–24 岁失业率不含在校生，和 2023 年 6 月以前的 21.3% 不是一个数。", 1, 5, { sourceKind: "report", sourceRef: SAMPLE_REPORT }),
 ];
 
 const Q = "斯密为什么说分工受市场范围限制？";
@@ -610,131 +606,6 @@ function crewReply(c: Chat): Turn {
   };
 }
 
-// ---------- 深度调研：/research 或读进技能 research:survey 以后先出三题的 ASK 卡；
-// 答了（或跳过）：任务清单三项 → 派「查」「搜」→ 算 → 写报告第 1 版 → 派「审」核报告 → 照审的意见改出第 2 版 → 回答一句，带报告卡。
-// 这段对话有报告以后追问「和日本比呢」：读报告 → 搜一下 → 算 → 改出新的一版（加一节、一张对照图）。报告存在 mockReport，自动种进知识库 ----------
-
-/** 报告种进知识库（这段对话勾的第一个库，没勾进暂存箱）；出新的一版换掉卡上的字 */
-function plantReport(c: Chat, uid: string, version: number) {
-  const doc = latestDoc(uid);
-  if (!doc) return;
-  const body = firstSentences(stripRefs(doc.short), 2);
-  const had = materials.find((x) => x.sourceKind === "report" && x.sourceRef === uid);
-  if (had) return void Object.assign(had, { title: doc.title, sub: `调查 · 第 ${version} 版`, body, tendedAt: now() });
-  const kb = c.kbs[0] ?? (kbs.find((k) => k.name === "暂存箱") ?? (kbs.push({ uid: "kb-inbox", name: "暂存箱", note: "", createdAt: now() }), kbs[kbs.length - 1])).uid;
-  materials.push(m(kb, "report", doc.title, `调查 · 第 ${version} 版`, body, 1, 0, { sourceKind: "report", sourceRef: uid, conversation: c.uid }));
-}
-
-/** 照几格、几段排出一回（每格隔 dt；text 一次三个字写出来） */
-function beatsOf(items: (Omit<Beat, "at"> & { dt?: number })[], text: string, from = 0): Beat[] {
-  const beats: Beat[] = [];
-  let at = from;
-  for (const { dt, ...b } of items) beats.push({ at: (at += dt ?? 380), ...b });
-  for (let i = 0; i < text.length; i += 3) beats.push({ at: (at += 40), text: text.slice(i, i + 3) });
-  return beats;
-}
-
-function researchReply(c: Chat, text: string, command: string | null): Turn | null {
-  const had = reportOfChat(c.uid);
-  if (had && /日本|比呢|对比/.test(text)) return japanReply(c, had.uid);
-  if (command !== "research:survey" && !/^\s*\/(调查|深度调研)/.test(text)) return null;
-  const head = scripted([{ agent: "think", text: "想了想" }, { agent: "skill", text: "读进技能：深度调研" }, { agent: "ask", text: "问你：范围、口径、用途" }], [], {});
-  const card: AskCard = {
-    questions: [
-      { question: "看哪里的青年？", header: "范围", multiSelect: false, options: [{ label: "全国城镇（推荐）", description: "统计局按月发布的就是这一个" }, { label: "几个大城市", description: "要找地方统计" }, { label: "某一个省", description: "新口径的分省数可能没有" }] },
-      { question: "哪段时间、什么口径？", header: "口径", multiSelect: false, options: [{ label: "2023 年至今，新旧口径都看（推荐）", description: "能看出换口径前后的落差" }, { label: "只看新口径", description: "2023 年 12 月起" }, { label: "连同各家的估算", description: "学者、媒体的另算" }] },
-      { question: "拿来做什么？", header: "用途", multiSelect: false, options: [{ label: "写论文的一节", description: "要出处齐、口径写清" }, { label: "自己弄明白", description: "短一点" }, { label: "给别人讲", description: "要一张图" }] },
-    ],
-  };
-  return {
-    ...head,
-    body: { ...head.body, ending: "asked" },
-    ask: { card, at: head.beats[head.beats.length - 1].at + 200, then: () => surveyTurn(c) },
-  };
-}
-
-function surveyTurn(c: Chat): Turn {
-  const items = ["查口径怎么改的", "找各月的数", "写报告"];
-  const plan = (doing: number): ChatPlanItem[] => items.map((content, i) => ({ content, status: i < doing ? "completed" : i === doing ? "in_progress" : "pending" }));
-  const find: ChatBoardItem = { id: "f1", kind: "find", title: "知识库里的失业率定义", status: "waiting" };
-  const search: ChatBoardItem = { id: "s1", kind: "search", title: "统计局的发布和停发说明", status: "waiting" };
-  const review: ChatBoardItem = { id: "r1", kind: "review", title: "对着证据账核报告", status: "waiting" };
-  const steps: ChatStep[] = [
-    { agent: "bg", text: "请「查」：知识库里的失业率定义" },
-    { agent: "search", text: "在知识库里找「失业率 分母 在校生」：1 段", sub: "f1" },
-    { agent: "bg", text: "请「搜」：统计局的发布和停发说明" },
-    { agent: "web", text: "在网上搜「16-24 岁 失业率 不含在校生」：6 条", sub: "s1" },
-    { agent: "web", text: "取回了 stats.example.gov 的 3 页、ilostat.example.org 的 1 页", sub: "s1" },
-    { agent: "compute", text: "算了 C1 = 14.9 − 21.3" },
-    { agent: "compute", text: "算了 C2 = 18.8 − 14.9" },
-    { agent: "write", text: "写了报告「青年失业率怎么算」· 第 1 版" },
-    { agent: "bg", text: "请「审」：对着证据账核报告" },
-    { agent: "read", text: "核了 8 个编号、1 张图：第二节把落差全算给口径，说过头了", sub: "r1" },
-    { agent: "web", text: "取回了 news.example.com 的 1 页" },
-    { agent: "write", text: "改了报告：第二节 · 第 2 版" },
-    { agent: "write", text: "写好了" },
-  ];
-  const v1 = reportV1();
-  const v2 = reportV2(v1);
-  const uid = `rp-${c.uid}`;
-  const reply = "报告写好了，「审」核过一遍，改了第二节：两个口径之间的落差里有口径的原因，也有季节的原因。点下面的卡看全文。";
-  const beats = beatsOf(
-    [
-      { plan: plan(0), dt: 0 },
-      { board: find },
-      { board: search, dt: 60 },
-      { step: steps[0], board: { ...find, status: "running" } },
-      { step: steps[2], board: { ...search, status: "running" }, dt: 120 },
-      { step: steps[1] },
-      { step: steps[3] },
-      { board: { ...find, status: "done" } },
-      { step: steps[4] },
-      { board: { ...search, status: "done" }, plan: plan(1) },
-      { step: steps[5] },
-      { step: steps[6] },
-      { step: steps[7], plan: plan(2), dt: 500 },
-      { board: review },
-      { step: steps[8], board: { ...review, status: "running" } },
-      { step: steps[9], dt: 700 },
-      { board: { ...review, status: "done" } },
-      { step: steps[10] },
-      { step: steps[11], dt: 500 },
-    ],
-    reply,
-  );
-  const done = [find, search, review].map((b) => ({ ...b, status: "done" as const }));
-  return {
-    beats,
-    body: { steps, plan: plan(3), board: done, paragraphs: [reply], cites: [], ask: null, delivery: null, model: "Claude Sonnet 5.5", costUsd: 0.214, ending: "done", note: null, report: { uid, version: 2, title: v2.title, short: v2.short } },
-    after: () => {
-      writeReport(uid, c.uid, v1);
-      const { version } = writeReport(uid, c.uid, v2);
-      plantReport(c, uid, version);
-    },
-  };
-}
-
-/** 追问「和日本比呢」：改这一份，不重跑整个调查 */
-function japanReply(c: Chat, uid: string): Turn {
-  const prev = latestDoc(uid)!;
-  const next = reportV3(prev);
-  const version = (reportOfChat(c.uid)?.versions.length ?? 0) + 1;
-  const reply = "加了一节「和日本比」和一张对照：日本 2024 年平均 4.0%，口径比中国宽（在找工作的学生也算），差距不是口径造成的。";
-  const r = scripted(
-    [
-      { agent: "think", text: "想了想" },
-      { agent: "read", text: `读了报告「${prev.title}」· 第 ${version - 1} 版` },
-      { agent: "web", text: "在网上搜「15～24 歳 完全失業率 2024 年平均」：4 条" },
-      { agent: "compute", text: "算了 C3 = 16.1 − 4.0" },
-      { agent: "write", text: `改了报告：加一节「和日本比」· 第 ${version} 版` },
-      { agent: "write", text: "写好了" },
-    ],
-    [reply],
-    { costUsd: 0.046, report: { uid, version, title: next.title, short: next.short } },
-  );
-  return { ...r, after: () => (writeReport(uid, c.uid, next), plantReport(c, uid, version)) };
-}
-
 /** 一条引用的身份（同一段只算一次）：知识库的块、网页、或者出处加原话 */
 const citeKey = (c: ChatCite) => (typeof c.passage === "number" ? `p${c.passage}` : typeof c.webPage === "number" ? `w${c.webPage}` : `t${c.src}|${c.loc}|${c.text}`);
 
@@ -805,7 +676,7 @@ function aliasReply(c: Chat, text: string): Turn | null {
   return { ...t, body: { ...t.body, cites: [hit, more] } };
 }
 
-// ---------- 后台的活（2.0.0 第 13 期）：说「去搜一下这三个问题、读完这五篇」派两个，这一回马上答完；几秒后一个个做完、出任务卡，
+// ---------- 后台的活（2.0.0 第 13 期）：说「去查一下这三个问题、读完这五篇」派两个，这一回马上答完；几秒后一个个做完、出任务卡，
 // 主角色空着时自己接一回（正在答就等它答完再接）。chat_tasks、chat_task_stop、chat_sources 照 phase13 的约定 ----------
 
 type BgTask = { conv: string; view: TaskView; started: number; steps: { at: number; text: string }[]; end: number; report: string; summary: string; cites: ChatCite[]; cost: number };
@@ -821,22 +692,22 @@ function bgTask(conv: string, kind: TaskView["kind"], title: string, steps: [num
   return t;
 }
 
-/** 「去搜一下……读完……」：派两个后台的活（一个搜、一个读），这一回说一句就结束 */
+/** 「去查一下……读完……」：派两个后台的活（一个查、一个读），这一回说一句就结束 */
 function bgReply(c: Chat, text: string): Turn | null {
-  if (!/后台|去搜一下|读完这/.test(text)) return null;
+  if (!/后台|去查一下|读完这/.test(text)) return null;
   const running = bgTasks.filter((t) => t.conv === c.uid && t.view.status === "running").length;
   if (running + 2 > BG_MAX) return plain(`后台已经有 ${running} 个在跑了，一段对话最多 ${BG_MAX} 个。等它们做完再派。`);
   const [a, b, d] = [byKey("I.iii.1"), byKey("I.iii.2"), byKey("I.iii.3")];
   const pdf = pdfCite(4);
   const files = fileCites(6);
-  const search = bgTask(
+  const find = bgTask(
     c.uid,
-    "search",
-    "搜三个问题",
-    [[0, "在网上搜「网购 市场范围 分工」：5 条"], [1600, `取回了 ${webPage.site} 的网页`], [3000, "在网上搜「Stigler 1951 vertical disintegration」：3 条"], [4400, "在知识库里找「市场范围」：2 段"], [5200, "写报告"]],
-    `三个问题都有答案。网购确实把市场又扩大了一次：城市的统计公报里，网上零售额占社零的比重还在涨 [1]。\n\n斯密的原话是「分工受市场范围的限制」[2]；Stigler 1951 把它用在行业的一生上，网上搜到的二手介绍都指向同一篇。\n\n第三个问题（今天还成立吗）没有直接的实证，只有零散的讨论，没写进结论。`,
-    [webCite(1), bookCite(2, a)],
-    0.021,
+    "find",
+    "查三个问题",
+    [[0, "在知识库里找「网购 市场范围 分工」：3 段"], [1600, "在文献库里找「Stigler 1951」：1 条"], [3000, "在知识库里找「市场范围」：2 段"], [4400, "写报告"]],
+    `两个问题有答案。斯密的原话是「分工受市场范围的限制」[1]；文献库里有 Stigler 1951，把它用在行业的一生上。\n\n第三个问题（今天还成立吗）库里没有直接的实证，没写进结论。`,
+    [bookCite(1, a)],
+    0.008,
   );
   const read = bgTask(
     c.uid,
@@ -849,11 +720,11 @@ function bgReply(c: Chat, text: string): Turn | null {
   );
   const steps: ChatStep[] = [
     { agent: "think", text: "想了想" },
-    { agent: "bg", text: `派到后台：${search.view.title}` },
+    { agent: "bg", text: `派到后台：${find.view.title}` },
     { agent: "bg", text: `派到后台：${read.view.title}` },
     { agent: "write", text: "写好了" },
   ];
-  return scripted(steps, [`派了两个到后台：「${search.view.title}」「${read.view.title}」。做完会回到这段对话，你接着说别的就行。`], {});
+  return scripted(steps, [`派了两个到后台：「${find.view.title}」「${read.view.title}」。做完会回到这段对话，你接着说别的就行。`], {});
 }
 
 /** 一个后台的活结束：存一条任务卡（作者是 task）；做完的主角色空着就接一回，正在答就等它答完 */
@@ -906,18 +777,14 @@ function reply(q: string, picked: string[]): Turn {
   const query = q.replace(/[？?。，,！!]/g, "").slice(0, 16);
   // 知识库里找：《国富论》在范围里就挑两段讲分工和市场的
   const found = picked.length === 0 || wnFull.kbs.some((k) => picked.includes(k)) ? [byKey("I.iii.1"), byKey("I.i.3")] : [];
-  const online = /网上|最新|联网|查一下|新闻/.test(q);
+  // 问题里有网址：取回那一页
+  const online = /https?:\/\//.test(q);
   const efficacy = /效能|PDF|pdf/.test(q);
   const files = /文件|字幕|白板|截图|读书报告/.test(q);
   const fileN = found.length + (online ? 1 : 0) + (efficacy ? 1 : 0) + 1;
   const steps: ChatStep[] = [
     { agent: "think", text: "想了想" },
-    ...(online
-      ? [
-          { agent: "web", text: `在网上搜「${query}」：3 条` },
-          { agent: "web", text: `取回了 ${webPage.site} 的网页` },
-        ]
-      : []),
+    ...(online ? [{ agent: "web", text: `取回了 ${webPage.site} 的网页` }] : []),
     { agent: "search", text: `在知识库里找「${query}」：${found.length} 段` },
     { agent: "lib", text: `在文献库里找「${query}」：${hits.length} 条` },
   ];
@@ -927,7 +794,7 @@ function reply(q: string, picked: string[]): Turn {
     ? {
         questions: [
           { question: "你想先从哪一边看？", header: "方向", multiSelect: false, options: sides.map((x, i) => ({ label: `${x}${i === 0 ? "（推荐）" : ""}`, description: i === 0 ? "知识库里这一边的段落多" : "要多查几处", preview: i === 0 ? `**${x}**\n\n- 斯密讲市场范围[1]\n- 别针厂的例子[2]` : undefined })) },
-          { question: "在哪些地方找？", header: "范围", multiSelect: true, options: [{ label: "知识库", description: "读过的书、摘抄" }, { label: "文献库", description: "条目和 PDF" }, { label: "网上", description: "最新的、库里没有的" }] },
+          { question: "在哪些地方找？", header: "范围", multiSelect: true, options: [{ label: "知识库", description: "读过的书、摘抄" }, { label: "文献库", description: "条目和 PDF" }] },
         ],
       }
     : null;
@@ -938,7 +805,7 @@ function reply(q: string, picked: string[]): Turn {
     ? ["这个问题两头都能讲，先问你一句：你更想先看哪一边？选一个，我接着往下查。"]
     : [
         "这是 ?mock 里的模拟回答：照 Agent 循环的样子走一遍——想、查、做交付卡、写——问题本身没有被回答。",
-        ...(online ? [`网上取回了 ${webPage.site} 的一页：${webPage.text.slice(0, 26)}……[${found.length + 1}]。页边注能打开网页、存进知识库。`] : []),
+        ...(online ? [`取回了 ${webPage.site} 的一页：${webPage.text.slice(0, 26)}……[${found.length + 1}]。页边注能打开网页、存进知识库。`] : []),
         found.length ? "知识库里最相关的是斯密讲市场范围的那一段[1]，和别针厂的例子[2]，点编号看原文和中译。" : "知识库里没有找到相关的段落。",
         ...(efficacy ? [`种进来的 PDF 里也有一段：内在效能和外在效能是分开的[${found.length + (online ? 2 : 1)}]。页边注点「在阅读器里打开」，跳到那一页、那一段亮着。`] : []),
         ...(files ? [`种进来的文件里：读书报告第二节讲水运和市场[${fileN}]，公开课在 42 秒处讲到同一句[${fileN + 1}]，白板上记了三个原因[${fileN + 2}]。`, `| 材料 | 位置 | 讲了什么 |\n| --- | --- | --- |\n| 读书报告 | 〈二、市场的范围〉第 1 段 | 水运打开了更大的市场[${fileN}] |\n| 公开课字幕 | 00:00:42 | 市场小，就养不起只干一件事的人[${fileN + 1}] |\n| 白板 | 第 1–3 行 | 熟练、省下换工的时间[${fileN + 2}] |`] : []),
@@ -998,7 +865,7 @@ export const lib = {
 };
 
 /** 插件的中文名（照 defaults/plugins/<名>/.claude-plugin/plugin.json 的 pith.title） */
-const PLUGIN_TITLE: Record<string, string> = { library: "文献库", kb: "知识库", basic: "基础", research: "调查", project: "项目" };
+const PLUGIN_TITLE: Record<string, string> = { library: "文献库", kb: "知识库", basic: "基础", project: "项目" };
 const perm = (tool: string, plugin: string, label: string, writes: PermRow["writes"], undo: PermRow["undo"], fixed = false, level?: PermLevel): PermRow => ({ tool, plugin, pluginTitle: PLUGIN_TITLE[plugin] ?? plugin, label, writes, undo, level: level ?? (undo === "none" ? "ask" : "auto"), fixed });
 /** 站主 12-05：能撤的默认直接做，不能撤的默认先问 */
 const perms: PermRow[] = [
@@ -1013,7 +880,6 @@ const perms: PermRow[] = [
   perm("kb_place", "kb", "放进另一个库", "kb", "kb"),
   perm("kb_stage", "kb", "改生长阶段", "kb", "kb"),
   perm("chat_preset", "basic", "换预设", "chat", "chat"),
-  perm("report_write", "research", "报告进知识库", "kb", "kb"),
   perm("write_file", "project", "写文件", "project", "round", true, "auto"),
   perm("write_patch", "project", "改文件", "project", "round", true, "auto"),
   perm("bash_run", "project", "跑命令", "project", "round", true, "auto"),
@@ -1232,7 +1098,7 @@ function goOn(sim: Sim, a: AskAnswer & Partial<ChangeAnswer>) {
   const shift = g.at;
   sim.beats = [...sim.beats.filter((b) => b.at <= shift), ...next.beats.map((b) => ({ ...b, at: b.at + shift + 100 }))];
   sim.end = sim.beats[sim.beats.length - 1].at + 300;
-  const carried: Partial<ChatBody> = { ...(next.body.report ? { report: next.body.report } : {}), ...(next.body.board ? { board: next.body.board } : {}), ...(next.body.plan ? { plan: next.body.plan } : {}), ...(next.body.model ? { model: next.body.model, costUsd: next.body.costUsd } : {}) };
+  const carried: Partial<ChatBody> = { ...(next.body.board ? { board: next.body.board } : {}), ...(next.body.plan ? { plan: next.body.plan } : {}), ...(next.body.model ? { model: next.body.model, costUsd: next.body.costUsd } : {}) };
   sim.reply = { ...sim.reply, ...carried, steps: [...(sim.reply.steps ?? []), ...(next.body.steps ?? [])], paragraphs: [...(sim.reply.paragraphs ?? []), ...(next.body.paragraphs ?? [])], asks: [...(sim.reply.asks ?? []), asked], changes: [...(sim.reply.changes ?? []), ...(next.body.changes ?? [])], ending: "done", waiting: false };
   if (next.after) sim.after = next.after;
   sim.ask = stamp(next.ask);
@@ -1333,7 +1199,7 @@ const say = (c: Chat, text: string, role: string, command: string | null = null,
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
   c.messages.push({ position: nextPos(c), author: "you", body: { text, role, command: command || null, ...(refs.length ? { refs } : {}) }, createdAt: now() });
   autoNext.delete(c.uid);
-  const { beats, body, after, ask }: Turn = researchReply(c, text, command) ?? bgReply(c, text) ?? refReply(refs) ?? aliasReply(c, text) ?? guestReply(text, role) ?? wordReply(c, text) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
+  const { beats, body, after, ask }: Turn = bgReply(c, text) ?? refReply(refs) ?? aliasReply(c, text) ?? guestReply(text, role) ?? wordReply(c, text) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
   sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask: stamp(ask) });
   c.running = true;
   c.updatedAt = now();

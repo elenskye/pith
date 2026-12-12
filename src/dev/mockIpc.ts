@@ -3,7 +3,6 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { agentHandlers } from "./mockAgent";
-import { reportHandlers } from "./mockReport";
 import { bookHandlers } from "./mockBook";
 import { chatHandlers, lib } from "./mockChat";
 import { projectHandlers } from "./mockProject";
@@ -917,8 +916,6 @@ const handlers: Record<string, (a: Args) => unknown> = {
   import_runs_get: ({ id }) => runs.find((r) => r.id === id) ?? fail("找不到这次导入的记录"),
   // 排版 Agent（模拟实现和示例数据在 mockAgent.ts）
   ...agentHandlers,
-  // 报告、可信度名单（mockReport.ts）
-  ...reportHandlers,
   // 解析成文本、读书（mockBook.ts）
   ...bookHandlers,
   // 对话、角色、知识库（mockChat.ts）
@@ -940,9 +937,6 @@ const handlers: Record<string, (a: Args) => unknown> = {
     // 排版：规范文档（多选）、要排的论文
     if (o.multiple) return ["/Users/mock/Documents/学校规范/某某大学本科毕业论文撰写规范（示例）.docx", "/Users/mock/Documents/学校规范/论文模板.docx"];
     if (o.title?.includes("要排版的论文")) return "/Users/mock/Documents/毕业论文/论文二稿.docx";
-    // 调查：手动加的来源文件、导出报告的文件夹
-    if (o.title?.includes("要加进来的文件")) return "/Users/mock/Downloads/示例市统计年鉴2024.xlsx";
-    if (o.title?.includes("导出到哪个文件夹")) return "/Users/mock/Documents/调查报告";
     if (o.directory) {
       // 知识库「种进来 › 文件夹…」（1.3.0 第 5 期）
       if (o.title?.includes("种进来的文件夹")) return "/Users/mock/Documents/读书";

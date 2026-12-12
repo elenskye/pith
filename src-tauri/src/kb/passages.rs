@@ -189,10 +189,6 @@ fn blocks_of(c: &Connection, id: i64) -> Result<Option<Vec<Block>>, String> {
     if let (Some("concept_text"), Some(r)) = (source_kind.as_deref(), source_ref.as_deref()) {
         return from_text(c, r);
     }
-    // 深度调研的报告（2.0.0 第 16 期）：最新一版，每块用块的 id 对回，出新版时段落编号不变
-    if let (Some(crate::report::SOURCE), Some(r)) = (source_kind.as_deref(), source_ref.as_deref()) {
-        return crate::report::kb_blocks(c, r);
-    }
     // 对话里取回的网页：块就是那一页的块（小标题记在名下）
     if let (Some("web_page"), Some(r)) = (source_kind.as_deref(), source_ref.as_deref()) {
         let Ok(page) = r.parse::<i64>() else { return Ok(None) };

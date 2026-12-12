@@ -100,10 +100,11 @@ fn later_sample(c: &Connection, paths: &DataPaths, dir: &Path, item: i64) {
     let again = chats::add_variant(c, &conv, position, "分工和市场的关系", &json!({ "text": "分工和市场的关系", "sent": "分工和市场的关系" }), LATER).unwrap();
     let answered = run::save_reply(c, &conv, "pith", None, &reply("分工受市场范围限制。"), LATER).unwrap();
     chats::summary_add(c, &conv, again, &json!({ "text": "问过分工和市场。", "block": "（前情）问过分工和市场。", "handles": [format!("P{p}")] }), 1200, 300, 0.002, "claude-haiku-5-5", LATER).unwrap();
-    let doc = |title: &str, short: &str| -> crate::report::Doc { serde_json::from_value(json!({ "title": title, "short": short, "blocks": [{ "type": "heading", "text": "结论" }, { "type": "para", "text": short }] })).unwrap() };
-    let report = crate::report::store::create(c, Some(&conv), &doc("分工", "熟练靠分工。"), &[], NOW).unwrap();
-    let v = crate::report::store::add_version(c, &report, &doc("分工和市场", "分工受市场范围限制。"), &[], LATER).unwrap();
-    crate::report::store::link_message(c, &report, v, answered).unwrap();
+    // reports、report_versions 表里留着的报告：两版，第 2 版连着那条回答
+    let doc = |title: &str, short: &str| json!({ "title": title, "short": short, "blocks": [{ "type": "heading", "text": "结论" }, { "type": "para", "text": short }] }).to_string();
+    c.execute("INSERT INTO reports (uid, conversation, title, created_at, updated_at) VALUES ('R1', ?1, '分工和市场', ?2, ?3)", rusqlite::params![conv, NOW, LATER]).unwrap();
+    c.execute("INSERT INTO report_versions (report, version, doc, ledger, created_at) VALUES ('R1', 1, ?1, '[]', ?2)", rusqlite::params![doc("分工", "熟练靠分工。"), NOW]).unwrap();
+    c.execute("INSERT INTO report_versions (report, version, doc, ledger, message_id, created_at) VALUES ('R1', 2, ?1, '[]', ?2, ?3)", rusqlite::params![doc("分工和市场", "分工受市场范围限制。"), answered, LATER]).unwrap();
     crate::prompts::save(c, "精读", "逐段读，标出论证和例子。", NOW).unwrap();
     let watched = dir.join("watched");
     std::fs::create_dir_all(&watched).unwrap();
@@ -182,10 +183,6 @@ fn exercise(c: &Connection) {
     for m in crate::kb::store::materials(c, None).unwrap() {
         assert!(!m.kbs.is_empty() && m.kbs.contains(&m.kb), "每份材料都在它的家里");
         crate::kb::read::view(c, m.id, None, None).unwrap();
-    }
-    // 报告读得出来
-    for r in crate::report::commands::list(c).unwrap() {
-        crate::report::render::view(c, &r.uid, None).unwrap();
     }
     crate::search::rebuild(c).unwrap();
 }

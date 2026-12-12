@@ -400,7 +400,7 @@ fn the_ring_and_compaction_count_page_images_as_sent() {
     assert_eq!(ui.as_object().unwrap().keys().collect::<Vec<_>>(), ["text", "upto"]);
 }
 
-/// 审核 M2：右栏、「审」、调研报告只认看着的这一支读过的；重答丢掉的那一支读的、引的不算，换回去又算
+/// 审核 M2：右栏、「审」只认看着的这一支读过的；重答丢掉的那一支读的、引的不算，换回去又算
 #[test]
 fn only_the_branch_shown_counts_as_read() {
     let c = memory_db();
@@ -413,8 +413,6 @@ fn only_the_branch_shown_counts_as_read() {
     let key = format!("P{p}");
     let listed = |c: &Connection| evidence::sources(c, &uid).unwrap().iter().flat_map(|g| g.cites.clone()).any(|x| x.key.map(|k| k.to_string()) == Some(key.clone()));
     let quoted = |c: &Connection| evidence::quotes(c, &uid, evidence::QUOTES_CHARS).unwrap().contains(&format!("[{key}]"));
-    let input = json!({ "action": "new", "title": "分工", "short": "分工", "blocks": [{ "type": "para", "text": format!("分工受市场范围的限制 [P{p}]。") }] });
-    let write = |c: &Connection| crate::report::write(c, &uid, &input, &crate::report::Seen::default(), &Default::default(), NOW);
     assert!(listed(&c) && quoted(&c));
 
     // 重答成 B 支：没读、没引
@@ -422,8 +420,6 @@ fn only_the_branch_shown_counts_as_read() {
     reply(&c, &uid, "calculate", "2", "不知道。");
     assert!(!listed(&c), "右栏不列 A 支引的");
     assert!(!quoted(&c), "「审」拿不到 A 支读的");
-    let e = write(&c).unwrap_err();
-    assert!(e.contains("不在这段对话读过的原文里"), "{e}");
     assert!(evidence::on_branch(&c, &uid, &no_reads).unwrap().iter().all(|e| e.key != key));
     // 库里的账（所有支）照旧在：换回去不用补
     assert!(evidence::list(&c, &uid).unwrap().iter().any(|e| e.key == key && e.cited));
@@ -431,7 +427,6 @@ fn only_the_branch_shown_counts_as_read() {
     // 换回 A 支：又都算
     store::show_variant(&c, &uid, a).unwrap();
     assert!(listed(&c) && quoted(&c));
-    assert!(write(&c).is_ok());
 }
 
 /// 审核 M4：重答先加新的一版、成了才撤文件；加不成（那一句不在看着的这一支上）文件不撤、对话不动

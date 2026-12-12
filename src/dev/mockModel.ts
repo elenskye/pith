@@ -50,15 +50,14 @@ let presets: Preset[] = [
   P("kimi", "长书 · Kimi", "kimi/kimi-k3.1-pro", "high", "长文阅读最强（AA 长文推理 86.3），猜得比 GPT-6.2 Sol 少。慢、输出贵：整本书、中文材料。"),
 ];
 const SLOTS: { id: PresetSlot; label: string }[] = [
-  { id: "find", label: "查和搜" },
+  { id: "find", label: "查" },
   { id: "subagent", label: "读" },
   { id: "worker", label: "工" },
   { id: "review", label: "审" },
-  { id: "web", label: "联网搜索" },
   { id: "import", label: "导入文献库" },
   { id: "format", label: "Word 排版" },
 ];
-const slots: Record<PresetSlot, string> = Object.fromEntries(SLOTS.map((x) => [x.id, x.id === "find" || x.id === "web" ? "ember" : x.id === "subagent" || x.id === "import" ? "haiku" : x.id === "review" ? "terra" : "daily"])) as Record<PresetSlot, string>;
+const slots: Record<PresetSlot, string> = Object.fromEntries(SLOTS.map((x) => [x.id, x.id === "find" ? "ember" : x.id === "subagent" || x.id === "import" ? "haiku" : x.id === "review" ? "terra" : "daily"])) as Record<PresetSlot, string>;
 
 const PROVIDERS: { id: ModelProvider; label: string; key: ApiKeyWhich | null; cny?: boolean }[] = [
   { id: "anthropic", label: "Anthropic", key: "anthropic" },
@@ -90,7 +89,6 @@ const status = (): ModelStatus => ({
     (p): ModelProviderView => ({ id: p.id, label: p.label, ready: ready(p.id), key: p.key, keyPlace: p.key ? "memory" : null, cny: !!p.cny, free: p.id === "google" || p.id === "vertex" ? free.has(p.id) : null, models: defs.filter((d) => d.provider === p.id).length }),
   ),
   otherKeys: [
-    { which: "tavily", label: "Tavily", has: keys.has("tavily"), place: "memory" },
     { which: "mathpix", label: "Mathpix", has: keys.has("mathpix"), place: "memory" },
   ],
   vertex,

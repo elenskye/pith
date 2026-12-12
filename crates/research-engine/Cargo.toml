@@ -3,8 +3,10 @@ name = "research-engine"
 version = "0.3.0"
 edition.workspace = true
 publish.workspace = true
-description = "Pith 研究用的纯逻辑：模型、搜索、下载的接口，可信度，认数和精确小数，与格式无关的文档（不联网）"
+description = "Pith 研究用的纯逻辑：按量计费的接口的出错、精确小数、文字折叠、合成夹具（不联网）"
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
+serde = "1"
+
+[dev-dependencies]
 serde_json = "1"

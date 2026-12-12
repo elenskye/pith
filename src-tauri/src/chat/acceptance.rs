@@ -1,13 +1,13 @@
 //! 1.1.0 第 5 期的真实验收（默认忽略；联网、花钱，上限 $20）。
 //!
-//! 和 App 走同一条路：真模型（网关）、真的本机检索（两本真《国富论》在知识库的「暂存箱」里）、真的联网，
+//! 和 App 走同一条路：真模型（网关）、真的本机检索（两本真《国富论》在知识库的「暂存箱」里），
 //! 工具环境是 App 用的 `ChatEnv`，回答照 App 的样子存进对话。数据目录用 `PITH_ACCEPT_DIR`（一个测试目录，不是正式的），
 //! 打包版设 `PITH_DATA_DIR` 指过去就能在 App 里看这些对话。
 //!
 //! ```bash
 //! PITH_LOCAL_MODELS=real PITH_API_KEY_FILE=<名字=密钥 的文件> PITH_ACCEPT_DIR=local/acceptance-1.1.0/data \
 //! PITH_BOOK_EN=local/wealth-of-nations/en-penguin-skinner.epub PITH_BOOK_ZH=local/wealth-of-nations/zh-yang-jingnian-2011.epub \
-//! PITH_ROUNDS=anthropic,openai,deepseek,google,chapter,web,followup [PITH_VERTEX_PROJECT=<项目 ID>] cargo test -p pith real_chat_acceptance -- --ignored --nocapture
+//! PITH_ROUNDS=anthropic,openai,deepseek,google,chapter,followup [PITH_VERTEX_PROJECT=<项目 ID>] cargo test -p pith real_chat_acceptance -- --ignored --nocapture
 //! ```
 //! 每一轮打印：模型、怎么结束的、状态行、花了多少（含缓存命中）、引用编号对上了几个、回答。整个目录的账本超过 $20 就不发（网关的月上限）。
 
@@ -89,16 +89,10 @@ const ROUNDS: &[Round] = &[
     Round { name: "deepseek", model: "deepseek/deepseek-flash", question: "「看不见的手」在《国富论》里出现在哪里？原话怎么说，上下文在讲什么？", after: None },
     Round { name: "google", model: "google/gemini-3.8-flash", question: "斯密怎么区分生产性劳动和非生产性劳动？举书里的例子，标出处。", after: None },
     Round { name: "chapter", model: "anthropic/claude-sonnet-5-5", question: "把第一篇第三章整章读一遍，告诉我这一章的论证是怎么一步步展开的，每一步标出处。", after: None },
-    Round { name: "web", model: "anthropic/claude-sonnet-5-5", question: "《国富论》第一版是哪一年、在哪里出版的？上网查一下，给出处。再说说它和书里斯密自己讲市场范围的那段有没有关系（不用勉强联系）。", after: None },
     Round { name: "longchapter", model: "anthropic/claude-sonnet-5-5", question: "把第四篇第二章整章读一遍，概括斯密反对限制进口的论证是怎么展开的，每一步标出处。", after: None },
-    Round { name: "web_openai", model: "openai/gpt-6.2-sol", question: "亚当·斯密是哪一年去世的、葬在哪里？上网查一下，给出处。", after: None },
-    Round { name: "web_google", model: "google/gemini-3.8-flash", question: "格拉斯哥大学现在有没有以亚当·斯密命名的学院或商学院？上网查一下，给出处。", after: None },
     Round { name: "google_lite", model: "google/gemini-3.5-flash-lite", question: "斯密怎么区分生产性劳动和非生产性劳动？举书里的例子，标出处。", after: None },
-    Round { name: "web_google_lite", model: "google/gemini-3.5-flash-lite", question: "格拉斯哥大学现在有没有以亚当·斯密命名的学院或商学院？上网查一下，给出处。", after: None },
     Round { name: "vertex", model: "vertex/gemini-3.8-flash", question: "斯密怎么区分生产性劳动和非生产性劳动？举书里的例子，标出处。", after: None },
     Round { name: "vertex_lite", model: "vertex/gemini-3.5-flash-lite", question: "斯密怎么区分生产性劳动和非生产性劳动？举书里的例子，标出处。", after: None },
-    Round { name: "web_vertex", model: "vertex/gemini-3.5-flash-lite", question: "格拉斯哥大学现在有没有以亚当·斯密命名的学院或商学院？上网查一下，给出处。", after: None },
-    Round { name: "web_deepseek", model: "deepseek/deepseek-flash", question: "斯密的《道德情操论》第一版是哪一年出版的？上网查一下，给出处。", after: None },
 ];
 
 /// 一回的结果
@@ -146,7 +140,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
         cancel: &cancel,
         backfill: Box::new(|| {}),
         make_web: Box::new(|| {
-            crate::web::kit(&crate::web::Setup { root, real: true, searchers: crate::web::Searchers { chat: Some(provider), own: Some(main), ..Default::default() }, key: &key, vertex: vertex.clone(), budget_usd: BUDGET, prices: prices.clone(), conversation: Some(&uid), seen: state.with_db(|c| crate::web::seen_texts(c, &uid)).unwrap_or_default() })
+            crate::web::kit(&crate::web::Setup { root, real: true, conversation: Some(&uid), seen: state.with_db(|c| crate::web::seen_texts(c, &uid)).unwrap_or_default() })
         }),
         web: std::sync::OnceLock::new(),
         make_engine: Box::new(|| {
@@ -155,7 +149,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
                 catalog: crate::engines::catalog(),
                 resolve: Box::new(move |id: &str| state.with_db(|c| crate::engines::resolve(c, &att, &crate::engines::Scope::default(), id))),
                 mathpix: Box::new(|| key(crate::agent::secret::ApiKey::Mathpix)),
-                meter: Some(crate::gateway::port_meter::Meter::new(root, BUDGET, prices.clone())),
+                meter: Some(crate::gateway::port_meter::Meter::new(root, BUDGET)),
                 images: state.paths.chat_images.clone(),
                 ledger: crate::engines::ledger_of(root, true),
             }
@@ -427,12 +421,10 @@ const KB_ROUNDS: &[Round] = &[
     Round { name: "screenshot_argon", model: "google/gemini-4-argon", question: "知识库里那几张截图（《经济学人》的 The World This Week、The sorcerer of silicon，还有繁体的《美國去工業化的迷思》）各讲了什么？各引一句图里的原话，标出处。", after: None },
     Round { name: "web_pages_lite", model: "google/gemini-3.5-flash-lite", question: "知识库里种进来的网页：AlphaFold 那篇 Nature 论文的主要结论是什么？世界银行那一页是什么指标？各引原文、标出处。", after: None },
     Round { name: "notes", model: "deepseek/deepseek-flash", question: "知识库里 Rust 中文书那份 Markdown 讲了哪几种标量类型？RTF 那份 LibreOffice 的样例里有什么中文？引原文、标出处。", after: None },
-    Round { name: "tavily", model: "deepseek/deepseek-flash", question: "AlphaFold 的论文作者后来得了什么奖？上网查一下，给出处。", after: None },
-    Round { name: "web_claude", model: "anthropic/claude-sonnet-5-5", question: "Attention Is All You Need 这篇论文发表在哪个会议、哪一年？上网查一下，给出处；再看知识库里种进来的那份 PDF，引它摘要里的一句。", after: None },
 ];
 
 /// 文件夹副本种进「资料」（和 App 一样：先列清单、再一份一份种）、本机 PDF 后台读完、种几个网址、补向量。做过的跳过（再导只读改过的）
-fn kb_setup(state: &AppState, root: &std::path::Path, keys: &str) -> String {
+fn kb_setup(state: &AppState, root: &std::path::Path) -> String {
     use crate::pdf::{index, store as pdfstore};
     let now = crate::text::now_iso;
     let kbs = state.with_db(|c| crate::kb::store::kbs_list(c)).unwrap();
@@ -470,14 +462,12 @@ fn kb_setup(state: &AppState, root: &std::path::Path, keys: &str) -> String {
     let n = state.with_db(|c| pdfstore::counts(c)).unwrap();
     println!("PDF：{} 份，{} 页，本机识别 {} 页；这一次读了 {:.0} 秒", n.files, n.pages, n.ocr_pages, t.elapsed().as_secs_f32());
     // 网址：没种过的种进来（取不到的写明为什么）
-    let key = |k: ApiKey| k.find_in(keys);
-    let prices = crate::gateway::meter::prices(state);
     let have: Vec<String> = state.with_db(|c| crate::kb::store::materials(c, Some(&kb))).unwrap().into_iter().filter_map(|m| m.url).collect();
     for url in std::env::var("PITH_URLS").unwrap_or_default().split(',').map(str::trim).filter(|u| !u.is_empty()) {
         if have.iter().any(|h| h == url) {
             continue;
         }
-        let web = crate::web::kit(&crate::web::Setup { root, real: true, searchers: crate::web::Searchers::default(), key: &key, vertex: None, budget_usd: KB_BUDGET, prices: prices.clone(), conversation: None, seen: vec![url.to_string()] });
+        let web = crate::web::kit(&crate::web::Setup { root, real: true, conversation: None, seen: vec![url.to_string()] });
         let t = std::time::Instant::now();
         match crate::kb::commands::plant_url_with(state, &web, Some(&kb), url) {
             Ok((m, _)) => {
@@ -521,7 +511,7 @@ fn kb_to_library(state: &AppState, root: &std::path::Path, keys: &str, kb: &str)
         let m = HttpModel::new(pick.model, Credential::Key(key(which).ok_or("密钥文件里没有")?), None).map_err(|e| format!("{e:?}"))?;
         Ok((Box::new(m) as Box<dyn Model>, Meter::new(root, KB_BUDGET, prices.clone())))
     };
-    let web_for = |u: &str| crate::web::kit(&crate::web::Setup { root, real: true, searchers: crate::web::Searchers::default(), key: &key, vertex: None, budget_usd: KB_BUDGET, prices: prices.clone(), conversation: None, seen: vec![u.to_string()] });
+    let web_for = |u: &str| crate::web::kit(&crate::web::Setup { root, real: true, conversation: None, seen: vec![u.to_string()] });
     let (got, lookups, _) = crate::kb::commands::to_library_with(state, &make_model, &web_for, Some(kb), &picked, None).unwrap();
     for g in &got {
         println!("  {} 「{}」via {:?}{}{}；${:.4}", g.status, g.title, g.via, if g.pdf { "，取回了 PDF" } else { "" }, g.note.as_ref().map(|n| format!("（{n}）")).unwrap_or_default(), g.cost_usd);
@@ -562,7 +552,7 @@ fn real_kb_acceptance() {
     assert_eq!(state.local.mode(), crate::local::Mode::Real, "先设 PITH_LOCAL_MODELS=real");
     let keys = std::fs::read_to_string(path_of("PITH_API_KEY_FILE")).expect("要设 PITH_API_KEY_FILE");
     let spent = || crate::agent::usage::Ledger::new(&root).all().unwrap().iter().filter(|c| !c.mock).map(|c| c.cost_usd).sum::<f64>();
-    let kb = kb_setup(&state, &root, &keys);
+    let kb = kb_setup(&state, &root);
     kb_to_library(&state, &root, &keys, &kb);
     let wanted: Vec<String> = std::env::var("PITH_ROUNDS").unwrap_or_default().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     let mut convs: Vec<(&str, String)> = Vec::new();

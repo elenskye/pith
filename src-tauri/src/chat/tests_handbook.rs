@@ -43,9 +43,9 @@ fn role(name: &str, preset: &str) -> store::Role {
 fn the_handbook_comes_from_the_real_lists() {
     let (_dir, state) = app("hb-lists");
     let hb = book(&state);
-    // 子代理五种：工具、提示词就是 crew.rs、prompt.rs 里真用的那一份
-    assert_eq!(hb.crew.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(), ["find", "search", "read", "review", "work"]);
-    for (card, kind) in hb.crew.iter().zip([Crewed::Find, Crewed::Search, Crewed::Read, Crewed::Review, Crewed::Work(Vec::new())]) {
+    // 子代理四种：工具、提示词就是 crew.rs、prompt.rs 里真用的那一份
+    assert_eq!(hb.crew.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(), ["find", "read", "review", "work"]);
+    for (card, kind) in hb.crew.iter().zip(KINDS()) {
         let tb = kind.toolbox(false);
         let want: Vec<(String, String)> = tb.tools().into_iter().map(|t| (t.name, t.plugin)).collect();
         let got: Vec<(String, String)> = card.tools.iter().map(|t| (t.name.clone(), t.plugin.clone())).collect();
@@ -54,8 +54,8 @@ fn the_handbook_comes_from_the_real_lists() {
         assert_eq!(card.prompt, prompt, "{} 的提示词", card.kind);
     }
     let find = &hb.crew[0];
-    assert_eq!((find.slot.as_str(), find.preset.as_str()), ("查和搜", presets::EMBER));
-    assert_eq!(hb.crew[3].preset, presets::TERRA, "「审」那一格");
+    assert_eq!((find.slot.as_str(), find.preset.as_str()), ("查", presets::EMBER));
+    assert_eq!(hb.crew[2].preset, presets::TERRA, "「审」那一格");
     // 「查」只有知识库、文献库的读工具
     assert!(find.tools.iter().all(|t| crate::harness::tools::FIND_TOOLS.contains(&t.name.as_str())));
 
@@ -97,8 +97,8 @@ fn the_handbook_comes_from_the_real_lists() {
         }
     }
     let at = |id: &str| hb.stations.iter().find(|s| s.id == id).unwrap().uses.iter().map(|u| u.id.clone()).collect::<Vec<_>>();
-    assert_eq!(at("find"), ["find", "search"]);
-    assert_eq!(at("review"), ["review", "source_rank"]);
+    assert_eq!(at("find"), ["find"]);
+    assert_eq!(at("review"), ["review"]);
     assert!(at("ask").contains(&"ask_user".to_string()) && at("split").contains(&"update_plan".to_string()));
 
     // 给界面的样子：键名照约定
@@ -416,7 +416,7 @@ fn main_tools(state: &AppState) -> Vec<String> {
     Toolbox::for_chat(false).with_perms(&super::perms::load(state)).without_plugins(&plugins::off(state)).tools().into_iter().map(|t| t.name).collect()
 }
 
-const KINDS: fn() -> [Crewed; 5] = || [Crewed::Find, Crewed::Search, Crewed::Read, Crewed::Review, Crewed::Work(Vec::new())];
+const KINDS: fn() -> [Crewed; 4] = || [Crewed::Find, Crewed::Read, Crewed::Review, Crewed::Work(Vec::new())];
 
 #[test]
 fn a_plugin_switched_off_is_gone_from_every_toolbox() {
@@ -424,7 +424,7 @@ fn a_plugin_switched_off_is_gone_from_every_toolbox() {
     let conv = state.with_db(|c| store::create(c, "问", "pith", &[], None, None, NOW)).unwrap();
     let web = |names: &[String]| names.iter().filter(|n| n.starts_with("web_")).cloned().collect::<Vec<_>>();
     assert!(!web(&main_tools(&state)).is_empty());
-    assert!(!web(&crew_tools(&state, &conv, Crewed::Search)).is_empty());
+    assert!(!web(&crew_tools(&state, &conv, Crewed::Read)).is_empty());
     state.with_db(|c| plugins::set_in(c, "web", false).map(|_| ())).unwrap();
     assert_eq!(plugins::off(&state), ["web"]);
     assert!(web(&main_tools(&state)).is_empty(), "主对话");
@@ -453,69 +453,7 @@ fn a_plugin_switched_off_is_gone_from_every_toolbox() {
     // 开回来又有（下一句就照新的）
     state.with_db(|c| plugins::set_in(c, "web", true).map(|_| ())).unwrap();
     assert!(plugins::off(&state).is_empty());
-    assert!(!web(&main_tools(&state)).is_empty() && !web(&crew_tools(&state, &conv, Crewed::Search)).is_empty());
-}
-
-#[test]
-fn switching_off_research_takes_its_command_skill_and_tools() {
-    let (_dir, state) = app("hb-plugin-research");
-    let data = state.paths.root.clone();
-    // 先写一份报告：关了以后旧报告照样读得出来
-    let (conv, report) = state
-        .with_db(|c| {
-            let kb = crate::kb::store::kb_create(c, "调查", "", NOW)?;
-            crate::kb::store::material_add(c, &crate::kb::store::Material { kb: kb.clone(), kind: "note".into(), title: "公报".into(), body: "2023 年 6 月是 21.3%。".into(), ..Default::default() }, NOW)?;
-            let p: i64 = c.query_row("SELECT MIN(id) FROM passages", [], |r| r.get(0)).map_err(crate::common::err)?;
-            let conv = store::create(c, "失业率", "pith", std::slice::from_ref(&kb), None, None, NOW)?;
-            let turns = vec![
-                crate::gateway::Message { role: crate::gateway::Role::Assistant, parts: vec![crate::gateway::Part::ToolCall { call_id: "k".into(), name: "kb_search".into(), input: json!({ "query": "失业率" }), signature: None }] },
-                crate::gateway::Message { role: crate::gateway::Role::User, parts: vec![crate::gateway::Part::ToolResult { call_id: "k".into(), output: format!("[P{p}] 2023 年 6 月是 21.3%"), is_error: false, images: vec![] }] },
-            ];
-            run::save_reply(c, &conv, "pith", None, &json!({ "paragraphs": ["21.3%"], "transcript": turns }), NOW)?;
-            let input = json!({ "action": "new", "title": "失业率", "short": format!("21.3% [P{p}]。"), "blocks": [{ "type": "para", "text": format!("21.3% [P{p}]。") }], "sources": [{ "ref": format!("P{p}"), "title": "公报", "producer": "cn_gov_stats" }] });
-            let seen = crate::report::Seen { handles: Default::default(), calcs: crate::report::saved_calcs(c, &conv)? };
-            let saved = crate::report::write(c, &conv, &input, &seen, &Default::default(), NOW)?;
-            Ok((conv, saved.card.uid))
-        })
-        .unwrap();
-    state.with_db(|c| plugins::set_in(c, "research", false).map(|_| ())).unwrap();
-    let off = plugins::off(&state);
-    // `/research` 不认：一句短错，不当普通的话发
-    let e = state.with_db(|c| run::you_body(c, &data, &store::get(c, &conv)?, "查一下", "pith", "2026-12-05", Some("/research"))).unwrap_err();
-    assert_eq!(e, "「调查」关着。");
-    // 技能不进名录、load_skill 读不到
-    assert!(!run::skills_on(&data, None, &off).iter().any(|s| s.name == "research:survey"));
-    assert!(run::skills_on(&data, None, &[]).iter().any(|s| s.name == "research:survey"));
-    let cancel = AtomicBool::new(false);
-    let mut env = super::tests_perms::chat_env(&state, &conv, &cancel);
-    env.skills = run::skills_for(&data, None);
-    assert!(env.skill("research:survey").is_err(), "这一回开头之后才关的也读不到");
-    assert!(env.skill("project:write-skill").is_ok());
-    // 工具：报告的三个都没有（入库那一行权限也不列）
-    let tools = main_tools(&state);
-    for t in ["report_write", "report_read", "source_rank"] {
-        assert!(!tools.iter().any(|n| n == t), "{t}");
-    }
-    assert!(!state.with_db(|c| Ok(super::perms::table_in(c))).unwrap().iter().any(|r| r.plugin == "research"));
-    assert!(state.with_db(|c| Ok(super::perms::table_in(c))).unwrap().iter().any(|r| r.plugin == "library"));
-    // 旧报告照样读得出来
-    let v = state.with_db(|c| crate::report::render::view(c, &report, None)).unwrap();
-    assert_eq!(v.title, "失业率");
-    // 「先问」跟着没有：读进过调查技能的旧对话，上网搜不拦
-    let loaded = "（站主用了 /research:survey：这一回先照下面这份技能做。）\n查失业率";
-    // 另一段还没有报告的对话（有报告的本来就不拦）；不拦的搜一下（测试里不联网，交回出错）
-    let fresh = state.with_db(|c| store::create(c, "另一段", "pith", &[], None, None, NOW)).unwrap();
-    let plain = super::tests_perms::scripted(&state, &fresh, &cancel, super::tests_perms::nobody());
-    let gated = |tb: &Toolbox| {
-        let (o, _) = super::tests_perms::go(&plain, tb, super::tests_perms::calls(vec![("web_search", json!({ "query": "失业率" }))]), loaded);
-        super::tests_perms::results(&o).iter().any(|r| r.starts_with("先用 ASK 卡问站主"))
-    };
-    assert!(gated(&Toolbox::for_chat(false)), "开着时拦");
-    assert!(!gated(&Toolbox::for_chat(false).without_plugins(&off)), "关了不拦");
-    // 开回来：命令又认
-    state.with_db(|c| plugins::set_in(c, "research", true).map(|_| ())).unwrap();
-    let body = state.with_db(|c| run::you_body(c, &data, &store::get(c, &conv)?, "查一下", "pith", "2026-12-05", Some("/research"))).unwrap();
-    assert_eq!(body["command"], "research:survey");
+    assert!(!web(&main_tools(&state)).is_empty() && !web(&crew_tools(&state, &conv, Crewed::Read)).is_empty());
 }
 
 #[test]
@@ -542,7 +480,7 @@ fn an_engine_group_can_be_switched_off_and_required_ones_cannot() {
     assert_eq!(hb.plugins.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), plugins::builtin().iter().map(|p| p.name.as_str()).collect::<Vec<_>>());
     for p in &hb.plugins {
         let b = plugins::builtin().iter().find(|b| b.name == p.name).unwrap();
-        assert_eq!((p.title.as_str(), p.icon.as_str(), p.required, p.command.as_ref()), (b.title.as_str(), b.icon.as_str(), b.required, b.command.as_ref()));
+        assert_eq!((p.title.as_str(), p.icon.as_str(), p.required), (b.title.as_str(), b.icon.as_str(), b.required));
         assert_eq!(p.enabled, p.name != "excel", "{}", p.name);
         assert_eq!(p.skills, b.skills.iter().map(|s| s.name.clone()).collect::<Vec<_>>());
         assert!(p.tools.iter().all(|t| t.plugin == p.name));
@@ -550,22 +488,22 @@ fn an_engine_group_can_be_switched_off_and_required_ones_cannot() {
             assert!(p.tools.iter().any(|x| &x.name == t), "{} 少了 {t}", p.name);
         }
     }
-    let research = hb.plugins.iter().find(|p| p.name == "research").unwrap();
-    assert_eq!((research.command.as_deref(), research.skills.as_slice()), (Some("/research"), ["research:survey".to_string()].as_slice()));
+    let project = hb.plugins.iter().find(|p| p.name == "project").unwrap();
+    assert_eq!(project.skills, ["project:write-skill"]);
     let v = serde_json::to_value(&hb).unwrap();
     assert!(v["plugins"][0].get("required").is_some() && v["plugins"][0].get("enabled").is_some());
 }
 
 #[test]
-fn the_simulated_model_survives_a_missing_tool() {
+fn the_simulated_model_skips_a_tool_that_is_off() {
     let (_dir, state) = app("hb-plugin-brain");
     let conv = state.with_db(|c| store::create(c, "问", "pith", &[], None, None, NOW)).unwrap();
     state.with_db(|c| plugins::set_in(c, "web", false).map(|_| ())).unwrap();
     let cancel = AtomicBool::new(false);
     let env = super::tests_perms::chat_env(&state, &conv, &cancel);
     let tb = Toolbox::for_chat(false).without_plugins(&plugins::off(&state));
-    let (o, _) = super::tests_perms::go(&env, &tb, harness::brain::brain(), "网上最新的说法是什么");
-    assert!(super::tests_perms::results(&o).iter().any(|r| r.contains("没有叫 web_search 的工具")), "{:?}", super::tests_perms::results(&o));
+    let (o, _) = super::tests_perms::go(&env, &tb, harness::brain::brain(), "https://stats.example.gov/2024 这一页说了什么");
+    assert!(!o.text.is_empty() && super::tests_perms::results(&o).iter().all(|r| !r.contains("没有叫")), "{:?}", super::tests_perms::results(&o));
 }
 
 #[test]
@@ -611,27 +549,28 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
         prompt::system_for(&state.with_db(|c| store::main_role(c, "pith")).unwrap(), &Toolbox::for_chat(false), &listed, None)[0].text.clone()
     };
     let text = catalog(&state);
-    assert!(text.contains("- research:survey：") && text.contains("- tidy："), "默认开着");
+    assert!(text.contains("- project:write-skill：") && text.contains("- tidy："), "默认开着");
     let hb = book(&state);
     assert!(hb.plugins.iter().all(|p| p.auto) && hb.skills.iter().all(|s| s.auto));
 
-    // 关掉「调查」的：名录里没有，/research 照常读进来，工具照旧
-    let hb = state.with_db(|c| plugins::set_auto_in(c, plugins::AutoOf::Plugin("research"), false)).unwrap();
-    assert_eq!(hb, ["research:survey"]);
-    assert_eq!(plugins::manual(&state), ["research:survey"]);
+    // 关掉「项目」的：名录里没有，/project:write-skill 照常读进来，工具照旧
+    let before = main_tools(&state);
+    let hb = state.with_db(|c| plugins::set_auto_in(c, plugins::AutoOf::Plugin("project"), false)).unwrap();
+    assert_eq!(hb, ["project:write-skill"]);
+    assert_eq!(plugins::manual(&state), ["project:write-skill"]);
     let text = catalog(&state);
-    assert!(!text.contains("research:survey") && text.contains("- tidy："), "{text}");
-    let body = state.with_db(|c| run::you_body(c, &data, &store::get(c, &conv)?, "查一下", "pith", "2026-12-05", Some("/research"))).unwrap();
-    assert_eq!(body["command"], "research:survey");
-    assert!(body["sent"].as_str().unwrap().contains("## 审"), "全文读进来了");
+    assert!(!text.contains("project:write-skill") && text.contains("- tidy："), "{text}");
+    let body = state.with_db(|c| run::you_body(c, &data, &store::get(c, &conv)?, "写一个", "pith", "2026-12-05", Some("/project:write-skill"))).unwrap();
+    assert_eq!(body["command"], "project:write-skill");
+    assert!(body["sent"].as_str().unwrap().contains("# 写项目技能"), "全文读进来了");
     let cancel = AtomicBool::new(false);
     let mut env = super::tests_perms::chat_env(&state, &conv, &cancel);
     env.skills = run::skills_on(&data, None, &[]);
-    assert!(env.skill("research:survey").is_ok(), "load_skill 照常");
-    assert!(main_tools(&state).iter().any(|t| t == "report_write"), "工具不受影响");
+    assert!(env.skill("project:write-skill").is_ok(), "load_skill 照常");
+    assert_eq!(main_tools(&state), before, "工具不受影响");
     let hb = book(&state);
-    assert!(!hb.plugins.iter().find(|p| p.name == "research").unwrap().auto && hb.plugins.iter().find(|p| p.name == "project").unwrap().auto);
-    assert!(!hb.skills.iter().find(|s| s.name == "research:survey").unwrap().auto);
+    assert!(!hb.plugins.iter().find(|p| p.name == "project").unwrap().auto && hb.plugins.iter().find(|p| p.name == "basic").unwrap().auto);
+    assert!(!hb.skills.iter().find(|s| s.name == "project:write-skill").unwrap().auto);
 
     // 站主的技能一条一个；/名字 照常
     state.with_db(|c| plugins::set_auto_in(c, plugins::AutoOf::Skill("tidy"), false)).unwrap();
@@ -643,8 +582,8 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
     // 只有工具的插件、不认得的：拒；存了不认得的读的时候丢掉
     assert!(state.with_db(|c| plugins::set_auto_in(c, plugins::AutoOf::Plugin("web"), false)).unwrap_err().contains("没有技能"));
     assert!(state.with_db(|c| plugins::set_auto_in(c, plugins::AutoOf::Plugin("nope"), false)).is_err());
-    assert!(state.with_db(|c| plugins::set_auto_in(c, plugins::AutoOf::Skill("research:survey"), false)).is_err(), "自带的跟着插件");
-    state.with_db(|c| crate::metadata::put_setting(c, plugins::MANUAL_KEY, Some(r#"["research:nope","tidy","tidy","a b"]"#))).unwrap();
+    assert!(state.with_db(|c| plugins::set_auto_in(c, plugins::AutoOf::Skill("project:write-skill"), false)).is_err(), "自带的跟着插件");
+    state.with_db(|c| crate::metadata::put_setting(c, plugins::MANUAL_KEY, Some(r#"["project:nope","tidy","tidy","a b"]"#))).unwrap();
     assert_eq!(plugins::manual(&state), ["tidy"]);
 
     // 删掉的技能：开关一起拿掉；开回来名录又有
@@ -652,8 +591,8 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
     assert!(plugins::manual(&state).is_empty() && !plugins::user_skills(&data).iter().any(|s| s.name == "tidy"));
     assert!(!crate::plugins::class_dir(&data, crate::plugins::CHAT).join("tidy").exists());
     assert!(state.with_db(|c| handbook::delete_user(c, &data, "tidy")).is_err());
-    state.with_db(|c| plugins::set_auto_in(c, plugins::AutoOf::Plugin("research"), true)).unwrap();
-    assert!(catalog(&state).contains("- research:survey："));
+    state.with_db(|c| plugins::set_auto_in(c, plugins::AutoOf::Plugin("project"), true)).unwrap();
+    assert!(catalog(&state).contains("- project:write-skill："));
 }
 
 #[test]
@@ -700,13 +639,11 @@ fn your_skill_keeps_the_icon_you_pick() {
 fn plugin_cards_carry_the_flow_and_tool_effects() {
     let (_dir, state) = app("hb-plugin-flow");
     let hb = book(&state);
-    let r = hb.plugins.iter().find(|p| p.name == "research").unwrap();
-    assert_eq!((r.icon.as_str(), r.flow.len()), ("research", 8));
-    assert_eq!(r.flow, plugins::builtin().iter().find(|p| p.name == "research").unwrap().flow);
-    assert!(hb.plugins.iter().filter(|p| p.name != "research").all(|p| p.flow.is_empty()));
+    for p in &hb.plugins {
+        assert_eq!(p.flow, plugins::builtin().iter().find(|b| b.name == p.name).unwrap().flow);
+    }
     let effect = |name: &str| hb.plugins.iter().flat_map(|p| &p.tools).find(|t| t.name == name).map(|t| t.effect).unwrap();
-    assert_eq!((effect("kb_search"), effect("library_update"), effect("web_search"), effect("delegate")), ("read", "write", "paid", "paid"));
+    assert_eq!((effect("kb_search"), effect("library_update"), effect("delegate")), ("read", "write", "paid"));
     let v = serde_json::to_value(&hb).unwrap();
-    assert_eq!(v["plugins"][9]["flow"][0], json!({ "kind": "step", "skill": "research:survey", "heading": "问" }));
     assert!(v["plugins"][0]["tools"][0]["effect"].is_string() && v["skills"][0].get("icon").is_some() && v["skills"][0].get("auto").is_some());
 }

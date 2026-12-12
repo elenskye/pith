@@ -397,6 +397,7 @@ pub fn by_api_name(provider: Option<Provider>, name: &str) -> Option<&'static Mo
     })
 }
 
+#[cfg(test)]
 pub fn cny_per_usd() -> f64 {
     registry().read().map(|r| r.cny_per_usd).unwrap_or(CNY_PER_USD)
 }

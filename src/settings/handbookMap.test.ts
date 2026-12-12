@@ -8,15 +8,15 @@ import { RING, VIEW, edgeTarget, layout, linked, orderRoles, ringPoints, skillKe
 const LOOP: Handbook["loop"] = [
   { id: "ask", name: "问", uses: [{ kind: "feature", id: "ask_card", label: "ASK 卡" }] },
   { id: "split", name: "拆", uses: [{ kind: "tool", id: "update_plan", label: "任务清单" }] },
-  { id: "find", name: "找", uses: [{ kind: "crew", id: "find", label: "查" }, { kind: "crew", id: "search", label: "搜" }] },
+  { id: "find", name: "找", uses: [{ kind: "crew", id: "find", label: "查" }] },
   { id: "read", name: "读", uses: [{ kind: "crew", id: "read", label: "读" }, { kind: "tool", id: "pdf_read", label: "读 PDF" }] },
   { id: "review", name: "审", uses: [{ kind: "crew", id: "review", label: "审" }, { kind: "crew", id: "review", label: "审" }] },
   { id: "write", name: "写", uses: [{ kind: "role", id: "pith", label: "Picky" }, { kind: "role", id: "gone", label: "不在了" }] },
   { id: "keep", name: "留", uses: [{ kind: "feature", id: "kb", label: "知识库" }] },
 ];
 const role = (uid: string) => ({ uid, name: uid, mark: uid.slice(0, 1), avatar: null, preset: "daily", presetLabel: "Flash Max", prompt: "", tools: [] });
-const crew = (kind: Handbook["crew"][number]["kind"]) => ({ kind, name: kind, avatar: kind, slot: "查和搜", preset: "ember", presetLabel: "Ember", tools: [], prompt: "" });
-const H = { roles: ["companion", "pith", "reviewer"].map(role), crew: (["find", "search", "read", "review", "work"] as const).map(crew), loop: LOOP };
+const crew = (kind: Handbook["crew"][number]["kind"]) => ({ kind, name: kind, avatar: kind, slot: "查", preset: "ember", presetLabel: "Ember", tools: [], prompt: "" });
+const H = { roles: ["companion", "pith", "reviewer"].map(role), crew: (["find", "read", "review", "work"] as const).map(crew), loop: LOOP };
 
 test("Picky comes first in the role row, the rest keep their order", () => {
   assert.deepEqual(orderRoles(H.roles).map((r) => r.uid), ["pith", "companion", "reviewer"]);
@@ -49,7 +49,7 @@ test("roles on top, crew at the bottom, all inside the view", () => {
 test("lines go only to crew and roles that are on the diagram, once each", () => {
   const l = layout(H);
   const pairs = l.edges.map((e) => `${e.from}>${e.to}`);
-  assert.deepEqual(pairs, ["loop:find>crew:find", "loop:find>crew:search", "loop:read>crew:read", "loop:review>crew:review", "loop:write>role:pith"]);
+  assert.deepEqual(pairs, ["loop:find>crew:find", "loop:read>crew:read", "loop:review>crew:review", "loop:write>role:pith"]);
   assert.ok(l.edges.every((e) => e.d.startsWith("M")));
   // 站卡里能点过去的和图上的细线是同一份：说明书里没有的角色、工具、功能不连
   assert.equal(edgeTarget({ kind: "role", id: "gone", label: "" }, H), null);
@@ -59,7 +59,7 @@ test("lines go only to crew and roles that are on the diagram, once each", () =>
 
 test("picking a node lights it and whatever it is linked to", () => {
   const { edges } = layout(H);
-  assert.deepEqual([...linked(edges, "loop:find")].sort(), ["crew:find", "crew:search", "loop:find"]);
+  assert.deepEqual([...linked(edges, "loop:find")].sort(), ["crew:find", "loop:find"]);
   assert.deepEqual([...linked(edges, "crew:read")].sort(), ["crew:read", "loop:read"]);
   assert.equal(linked(edges, null).size, 0);
 });

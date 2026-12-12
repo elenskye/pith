@@ -36,9 +36,6 @@ impl crate::harness::tools::Env for RefEnv {
     fn kb_chapter(&self, passage: i64) -> Result<(String, String), String> {
         self.db.kb_chapter(passage)
     }
-    fn web_search(&self, query: &str, limit: usize) -> Result<(String, usize), String> {
-        self.db.web_search(query, limit)
-    }
     fn web_fetch(&self, ask: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
         self.db.web_fetch(ask)
     }
@@ -272,9 +269,6 @@ impl crate::harness::tools::Env for FatEnv {
         Ok(format!("[P{}] {}", req.passage.unwrap_or(0), "长".repeat(8_000)))
     }
     fn kb_chapter(&self, _: i64) -> Result<(String, String), String> {
-        Err("没有".into())
-    }
-    fn web_search(&self, _: &str, _: usize) -> Result<(String, usize), String> {
         Err("没有".into())
     }
     fn web_fetch(&self, _: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {

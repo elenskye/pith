@@ -58,9 +58,6 @@ impl Env for FakeEnv {
         if passage == 7 { Ok(("第三章".into(), "《国富论》「第三章」：\n\n[P7] I.iii.1\nAs it is the power of exchanging…".into())) } else { Err("没有这一段。".into()) }
     }
 
-    fn web_search(&self, query: &str, _limit: usize) -> Result<(String, usize), String> {
-        Ok((format!("网上搜「{query}」的 1 条（模拟搜索）：\n\n1. 示例市统计局 — stats.example.gov\n   https://stats.example.gov/2024\n"), 1))
-    }
 
     fn web_fetch(&self, ask: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
         let read = |text: &str| Ok(crate::harness::tools::WebRead { text: text.into(), site: "stats.example.gov".into(), images: Vec::new() });
@@ -193,9 +190,6 @@ impl Env for AskEnv<'_> {
     }
     fn kb_chapter(&self, p: i64) -> Result<(String, String), String> {
         FakeEnv.kb_chapter(p)
-    }
-    fn web_search(&self, q: &str, l: usize) -> Result<(String, usize), String> {
-        FakeEnv.web_search(q, l)
     }
     fn web_fetch(&self, a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
         FakeEnv.web_fetch(a)
@@ -511,11 +505,10 @@ fn knowledge_base_tools_and_a_whole_chapter_for_a_subagent() {
 }
 
 #[test]
-fn web_tools_search_fetch_and_continue() {
+fn web_tools_fetch_and_continue() {
     let main = MockModel::scripted(
         spec(),
         vec![
-            Turn::call("web_search", json!({ "query": "2024 青年失业率" })),
             Turn::calls(vec![("web_fetch", json!({ "url": "https://stats.example.gov/2024" })), ("web_fetch", json!({ "url": "https://stats.example.gov/2024", "from": "W9" })), ("web_fetch", json!({ "url": "https://nowhere.example" }))]),
             Turn::text("15.7% [W8]。"),
         ],
@@ -523,18 +516,17 @@ fn web_tools_search_fetch_and_continue() {
     let r = go(&main, None, &meter("harness-web"), Limits::default(), false, "查一下 2024 年青年失业率");
     let o = &r.out;
     let texts: Vec<(&str, &str)> = o.steps.iter().map(|s| (s.agent.as_str(), s.text.as_str())).collect();
-    assert!(texts.contains(&("web", "在网上搜「2024 青年失业率」：1 条")), "{texts:?}");
     assert!(texts.contains(&("web", "取回了 stats.example.gov 的网页")) && texts.contains(&("web", "接着读 stats.example.gov 的网页")), "{texts:?}");
-    let results = &o.turns[3].parts;
+    let results = &o.turns[1].parts;
     assert!(matches!(&results[0], Part::ToolResult { output, is_error: false, .. } if output.contains("[W8]")));
     assert!(matches!(&results[1], Part::ToolResult { output, is_error: false, .. } if output == "[W9] 后半页"));
     assert!(matches!(&results[2], Part::ToolResult { output, is_error: true, .. } if output.contains("没取到")));
-    // 联网工具在「联网」插件里；子代理能取、能找，不能搜（搜索按次计费）
+    // 联网工具在「联网」插件里；子代理能取、能找
     let names: Vec<String> = Toolbox::subagent().specs().into_iter().map(|t| t.name).collect();
-    assert!(!names.contains(&"web_search".to_string()) && names.contains(&"web_fetch".to_string()) && names.contains(&"web_find".to_string()));
+    assert!(names.contains(&"web_fetch".to_string()) && names.contains(&"web_find".to_string()));
 }
 
-/// 记下工具碰外面的先后、取网页时带没带「只走本机」；给了模型就能派「工」「审」
+/// 记下工具碰外面的先后；给了模型就能派「工」「审」
 #[derive(Default)]
 struct Rec<'a> {
     log: std::sync::Arc<Mutex<Vec<String>>>,
@@ -567,20 +559,12 @@ impl Env for Rec<'_> {
     fn kb_chapter(&self, p: i64) -> Result<(String, String), String> {
         FakeEnv.kb_chapter(p)
     }
-    fn web_search(&self, q: &str, l: usize) -> Result<(String, usize), String> {
-        self.note("search");
-        FakeEnv.web_search(q, l)
-    }
     fn web_fetch(&self, a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
-        self.note(format!("fetch local={}", a.local));
+        self.note("fetch");
         FakeEnv.web_fetch(a)
     }
     fn web_find(&self, _u: &str, _q: &str, _h: Option<&str>, _m: usize) -> Result<(String, String), String> {
         self.note("find");
-        Ok(("找到 1 处".into(), "stats.example.gov".into()))
-    }
-    fn web_find_local(&self, _u: &str, _q: &str, _h: Option<&str>, _m: usize) -> Result<(String, String), String> {
-        self.note("find local");
         Ok(("找到 1 处".into(), "stats.example.gov".into()))
     }
     fn project_init(&self, _r: &crate::project::init::Request) -> Result<String, String> {
@@ -625,30 +609,26 @@ fn a_batch_runs_in_the_order_written_around_a_changing_call() {
     assert!(matches!(&o.turns[1].parts[1], Part::ToolResult { output, .. } if output.contains("起好了")));
 }
 
-/// 子代理取网页只在本机取、不能搜；主对话的照旧
+/// 子代理和主对话一样能取网页、在网页里找；子代理不能问站主
 #[test]
-fn subagents_fetch_pages_locally_and_cannot_search() {
+fn subagents_fetch_and_find_pages() {
     let env = Rec::default();
     let url = "https://stats.example.gov/2024";
     let main = MockModel::scripted(spec(), vec![Turn::calls(vec![("web_fetch", json!({ "url": url })), ("web_find", json!({ "url": url, "query": "失业率" })), ("delegate", json!({ "kind": "read", "title": "读公报", "task": "读这一页" }))]), Turn::text("好")]);
     let strong = MockModel::with_brain(
         strong_spec(),
-        Box::new(move |req| if req.messages.len() == 1 { Turn::calls(vec![("web_fetch", json!({ "url": url })), ("web_find", json!({ "url": url, "query": "失业率" })), ("web_search", json!({ "query": "失业率" }))]) } else { Turn::text("报告") }),
+        Box::new(move |req| if req.messages.len() == 1 { Turn::calls(vec![("web_fetch", json!({ "url": url })), ("web_find", json!({ "url": url, "query": "失业率" }))]) } else { Turn::text("报告") }),
     );
     go_in(&env, &main, Some(&strong), &meter("harness-sub-web"), "读公报");
     let mut seen = env.seen();
     seen.sort();
-    assert_eq!(seen, ["fetch local=false", "fetch local=true", "find", "find local"], "子代理没有搜");
-    // 工具箱里没有 web_search：模型硬调也只拿到一句「没有这个工具」
-    let back = &strong.requests()[1].messages[2].parts;
-    assert!(matches!(&back[2], Part::ToolResult { output, is_error: true, .. } if output.contains("没有叫 web_search 的工具")), "{back:?}");
-    // 环境这一层也把着：三种子代理都搜不了，「审」只有读的五个，读报告的碰不到项目
+    assert_eq!(seen, ["fetch", "fetch", "find", "find"]);
+    // 环境这一层也把着：三种子代理都问不了站主，「审」只有读的五个，读报告的碰不到项目
     use crate::harness::crew::{Crewed, Scoped};
     let read = Scoped { inner: &env, kind: Crewed::Read };
     let review = Scoped { inner: &env, kind: Crewed::Review };
     let work = Scoped { inner: &env, kind: Crewed::Work(vec!["src".into()]) };
     for e in [&read, &review, &work] {
-        assert!(e.web_search("x", 3).is_err());
         assert!(matches!(e.ask(&crate::harness::ask::Gate { card: &AskCard::default(), call_id: "c", out: &Outcome::default(), results: &[] }), crate::harness::ask::Reply::Unavailable(_)));
     }
     let empty = json!({});
@@ -754,9 +734,6 @@ fn live_page_images() {
         fn kb_chapter(&self, _p: i64) -> Result<(String, String), String> {
             Err("没有".into())
         }
-        fn web_search(&self, _q: &str, _l: usize) -> Result<(String, usize), String> {
-            Err("没有".into())
-        }
         fn web_fetch(&self, _a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
             Err("没有".into())
         }
@@ -797,13 +774,13 @@ fn live_page_images() {
     }
 }
 
-/// 「工」「审」（2.0.0 第 7 期）：没有问题卡、不能再派、不能交付、没有按次计费的搜索；「审」只读、不能跑命令
+/// 「工」「审」（2.0.0 第 7 期）：没有问题卡、不能再派、不能交付；「审」只读、不能跑命令
 #[test]
 fn workers_and_reviewers_cannot_ask_delegate_or_spend() {
     let worker = Toolbox::worker(false);
     let reviewer = Toolbox::reviewer();
     for t in [&worker, &reviewer] {
-        for name in ["ask_user", "delegate", "deliver", "load_skill", "web_search", "undo_round", "handoff_write", "takeover_read", "inbox_plant", "propose_skill", "project_init"] {
+        for name in ["ask_user", "delegate", "deliver", "load_skill", "undo_round", "handoff_write", "takeover_read", "inbox_plant", "propose_skill", "project_init"] {
             assert!(!t.has(name), "{name}");
         }
         assert!(t.has("read_file") && t.has("search_text"));

@@ -20,7 +20,6 @@ pub struct Page {
     pub sha256: String,
     pub ext: String,
     pub kind: String,
-    pub via: Option<String>,
     pub fetched_at: String,
     /// 用 WebKit 渲染过（脚本页）
     pub rendered: bool,
@@ -107,7 +106,6 @@ pub struct NewPage<'a> {
     pub sha256: &'a str,
     pub ext: &'a str,
     pub kind: &'a str,
-    pub via: Option<&'a str>,
     pub fetched_at: &'a str,
     pub rendered: bool,
     pub listing: bool,
@@ -137,8 +135,8 @@ pub fn save(c: &Connection, p: &NewPage, conversation: Option<&str>) -> Result<i
     };
     let tx = crate::common::Tx::begin(c)?;
     tx.execute(
-        "INSERT INTO web_pages (url, final_url, title, sha256, ext, kind, via, conversation_id, fetched_at, rendered, paper, listing) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        params![p.url, p.final_url, p.title.trim(), p.sha256, p.ext, p.kind, p.via, conv, p.fetched_at, p.rendered as i64, p.paper, p.listing as i64],
+        "INSERT INTO web_pages (url, final_url, title, sha256, ext, kind, conversation_id, fetched_at, rendered, paper, listing) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![p.url, p.final_url, p.title.trim(), p.sha256, p.ext, p.kind, conv, p.fetched_at, p.rendered as i64, p.paper, p.listing as i64],
     )
     .map_err(err)?;
     let id = tx.last_insert_rowid();
@@ -160,10 +158,10 @@ pub fn save(c: &Connection, p: &NewPage, conversation: Option<&str>) -> Result<i
 
 fn page_row(r: &rusqlite::Row) -> rusqlite::Result<Page> {
     let final_url: String = r.get(2)?;
-    Ok(Page { id: r.get(0)?, url: r.get(1)?, site: site(&final_url), final_url, title: r.get(3)?, sha256: r.get(4)?, ext: r.get(5)?, kind: r.get(6)?, via: r.get(7)?, fetched_at: r.get(8)?, rendered: r.get::<_, i64>(9)? != 0, listing: r.get::<_, i64>(10)? != 0 })
+    Ok(Page { id: r.get(0)?, url: r.get(1)?, site: site(&final_url), final_url, title: r.get(3)?, sha256: r.get(4)?, ext: r.get(5)?, kind: r.get(6)?, fetched_at: r.get(7)?, rendered: r.get::<_, i64>(8)? != 0, listing: r.get::<_, i64>(9)? != 0 })
 }
 
-const PAGE: &str = "SELECT id, url, final_url, title, sha256, ext, kind, via, fetched_at, rendered, listing FROM web_pages";
+const PAGE: &str = "SELECT id, url, final_url, title, sha256, ext, kind, fetched_at, rendered, listing FROM web_pages";
 
 /// 这一页的文献信息（engine-web 的 JSON；没有是 None）
 pub fn paper(c: &Connection, page: i64) -> Result<Option<serde_json::Value>, String> {

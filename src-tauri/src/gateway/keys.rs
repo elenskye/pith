@@ -1,6 +1,6 @@
-//! 模型网关用的密钥：Anthropic、OpenAI、DeepSeek、Tavily、Mathpix 沿用以前的（排版 Agent、v0.4 概念研究、v0.3 事实调查当初各存的那一把，一家一把、几处共用），
+//! 模型网关用的密钥：Anthropic、OpenAI、DeepSeek、Mathpix 沿用以前的（排版 Agent、v0.4 概念研究、v0.3 事实调查当初各存的那一把，一家一把、几处共用），
 //! 1.1.0 加 Google 一把（Gemini 的 API Key），1.3.4 加 Meta、阿里云百炼、阶跃星辰、Kimi、OpenRouter 五把。
-//! DeepSeek、Tavily 两把活在 Tauri 管着的 `KeyState` 里，「填过没有」的设置键照旧是 `research.key_saved.*`。
+//! DeepSeek 那一把活在 Tauri 管着的 `KeyState` 里，「填过没有」的设置键照旧是 `research.key_saved.deepseek`。
 //! Vertex AI 不用密钥，用 gcloud 的 ADC（`vertex`）。存法照 `agent::secret`：正式版钥匙串，开发版、测试在内存或
 //! `PITH_API_KEY_FILE` 的文件里。
 
@@ -14,16 +14,15 @@ use crate::AppState;
 use crate::agent::AgentState;
 use crate::agent::secret::{ApiKey, Secret};
 
-/// DeepSeek、Tavily 的密钥（别的几把在 `agent` 和下面的 `gateway_secret`、`openai_or_mathpix`）
+/// DeepSeek 的密钥（别的几把在 `agent` 和下面的 `gateway_secret`、`openai_or_mathpix`）
 pub struct KeyState {
     deepseek: Secret,
-    tavily: Secret,
 }
 
 impl Default for KeyState {
     fn default() -> Self {
         let official = crate::agent::official();
-        KeyState { deepseek: Secret::for_key(ApiKey::Deepseek, official), tavily: Secret::for_key(ApiKey::Tavily, official) }
+        KeyState { deepseek: Secret::for_key(ApiKey::Deepseek, official) }
     }
 }
 
@@ -36,7 +35,6 @@ pub(crate) fn key_saved_setting(which: ApiKey) -> &'static str {
     match which {
         ApiKey::Anthropic => crate::agent::KEY_SAVED,
         ApiKey::Deepseek => "research.key_saved.deepseek",
-        ApiKey::Tavily => "research.key_saved.tavily",
         // v0.4 概念研究存的两把，设置键沿用
         ApiKey::Openai => "concept.key_saved.openai",
         ApiKey::Mathpix => "concept.key_saved.mathpix",
@@ -48,7 +46,6 @@ pub(crate) fn secret_of<'a>(which: ApiKey, agent: &'a AgentState, key_state: &'a
     match which {
         ApiKey::Anthropic => agent.secret(),
         ApiKey::Deepseek => &key_state.deepseek,
-        ApiKey::Tavily => &key_state.tavily,
         ApiKey::Openai | ApiKey::Mathpix => openai_or_mathpix(which),
         ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter => gateway_secret(which),
     }

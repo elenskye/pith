@@ -46,19 +46,15 @@ pub struct ToolOut {
     pub guest: Option<super::GuestReply>,
     /// 写的工具直接做了（Auto，2.0.0 第 14 期）：回答里的那一行
     pub change: Option<perms::Row>,
-    /// 写好的报告（`report_write`，2.0.0 第 16 期）：回答下面的报告卡
-    pub report: Option<crate::report::Card>,
-    /// 插件的「先问」拦下的（`super::gate`）：不算打转
-    pub gated: bool,
 }
 
 impl ToolOut {
     pub(super) fn ok(output: impl Into<String>, step: Step) -> ToolOut {
-        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None, guest: None, change: None, report: None, gated: false }
+        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None, guest: None, change: None }
     }
 
     pub fn error(output: impl Into<String>) -> ToolOut {
-        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None, guest: None, change: None, report: None, gated: false }
+        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, cost_usd: 0.0, tokens: Tokens::default(), sub_steps: Vec::new(), announced: false, images: Vec::new(), task: None, skill: None, board: None, plan: None, guest: None, change: None }
     }
 
     fn with_images(mut self, images: Vec<Image>) -> ToolOut {
@@ -80,7 +76,7 @@ pub struct Toolbox {
     sub: bool,
     /// 项目里的主对话：才有出新文件的引擎工具
     project: bool,
-    /// 不要引擎工具（「查」「搜」，2.0.0 第 13 期）
+    /// 不要引擎工具（「查」，2.0.0 第 13 期）
     bare: bool,
     /// 写的工具的档（2.0.0 第 14 期）：没写的取默认；Never 的已经从 `names` 里拿掉
     saved: perms::Saved,
@@ -90,8 +86,6 @@ pub struct Toolbox {
 
 /// 「查」能用的：知识库、文献库的读工具（加精确计算）
 pub const FIND_TOOLS: [&str; 5] = ["calculate", "kb_search", "kb_read", "library_search", "library_item"];
-/// 「搜」能用的：联网搜、取回（存快照）、在一页里找（加精确计算）
-pub const SEARCH_TOOLS: [&str; 4] = ["calculate", "web_search", "web_fetch", "web_find"];
 
 impl Toolbox {
     /// 不在项目里的一段对话的工具箱（测试用；App 里照对话在不在项目里取 `for_chat`）
@@ -143,10 +137,10 @@ impl Toolbox {
         }
     }
 
-    /// 照设置里的权限（2.0.0 第 14 期）：Never 的从清单里拿掉（模型看不到；只有一步归权限管的留着，`perms::partial`），
+    /// 照设置里的权限（2.0.0 第 14 期）：Never 的从清单里拿掉（模型看不到），
     /// 别的记下档，`perms::call` 照它走
     pub fn with_perms(mut self, saved: &perms::Saved) -> Toolbox {
-        self.names.retain(|n| TOOLS.iter().find(|t| t.name == *n).is_none_or(|t| !perms::managed(t) || perms::partial(n) || perms::level_of(saved, n, t.undo) != Level::Never));
+        self.names.retain(|n| TOOLS.iter().find(|t| t.name == *n).is_none_or(|t| !perms::managed(t) || perms::level_of(saved, n, t.undo) != Level::Never));
         self.saved = saved.clone();
         self
     }
@@ -208,9 +202,7 @@ impl Toolbox {
                         && t.name != "conversation_read"
                         && t.name != "ask_role"
                         && t.name != "load_skill"
-                        && t.name != "web_search"
                         && t.plugin != PROJECT
-                        && t.plugin != crate::report::PLUGIN
                 })
                 .map(|t| t.name)
                 .collect(),
@@ -226,11 +218,6 @@ impl Toolbox {
     /// 「查」（2.0.0 第 13 期）：只有知识库、文献库的读工具，没有引擎工具
     pub fn finder() -> Toolbox {
         Toolbox::only(&FIND_TOOLS)
-    }
-
-    /// 「搜」（2.0.0 第 13 期）：只有联网的，没有引擎工具、不碰项目
-    pub fn searcher() -> Toolbox {
-        Toolbox::only(&SEARCH_TOOLS)
     }
 
     fn only(names: &[&str]) -> Toolbox {

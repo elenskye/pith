@@ -5,7 +5,7 @@
 //! - 子代理：`harness::crew::Crewed` 五种各自的工具箱（`Crewed::toolbox`）和规矩（`prompt::crew_system`），「用在哪」那一格和它选的预设；
 //! - 循环七站（问 拆 找 读 审 写 留）：每站靠什么，写工具名、子代理的 kind、角色的 uid（`LOOP`），名字从清单取；
 //! - 技能三处：自带插件的（只看，`plugins::builtin_skills`）、站主的（`数据目录/skills/chat/`，能改）、各项目的（`project::skills::scan`，能改）；
-//! - 插件（`plugins::builtin`）：中文名、图标、能不能关、开着没有、「自己决定用」、斜杠命令、它的工具（引擎那几组照装好的 `engine`，
+//! - 插件（`plugins::builtin`）：中文名、图标、能不能关、开着没有、「自己决定用」、它的工具（引擎那几组照装好的 `engine`，
 //!   每个标只读 / 会写 / 花钱）、带的技能、流程图；设置 › 插件那一页也用这一份。工具和权限照旧走 `agent_permissions`。
 //!
 //! 角色、子代理的工具都照关掉的插件收过（和真的工具箱是同一份）。
@@ -49,8 +49,6 @@ pub struct PluginCard {
     /// 关不了
     pub required: bool,
     pub enabled: bool,
-    /// 输入框的斜杠命令（`/research`）
-    pub command: Option<String>,
     /// 它的工具（引擎那几组：装好的 `engine` 清单里给模型的）
     pub tools: Vec<ToolRef>,
     /// 带的技能（调用名，`插件:技能`）
@@ -88,8 +86,8 @@ pub struct ToolRef {
     pub effect: &'static str,
 }
 
-/// 固定工具里花钱的：另叫一次模型（子代理、被请的角色）或付费的搜索
-const PAID: [&str; 3] = ["web_search", "delegate", "ask_role"];
+/// 固定工具里花钱的：另叫一次模型（子代理、被请的角色）
+const PAID: [&str; 2] = ["delegate", "ask_role"];
 
 /// 一个工具的影响：固定的照 `TOOLS`（`writes`）和 `PAID`，引擎的照装好的清单（`writes`、按次计费的）
 fn effect_of(name: &str, engine: &crate::engines::Catalog) -> &'static str {
@@ -112,11 +110,11 @@ fn tool_ref(name: String, plugin: String, engine: &crate::engines::Catalog) -> T
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CrewCard {
-    /// `delegate` 的 kind：find、search、read、review、work
+    /// `delegate` 的 kind：find、read、review、work
     pub kind: String,
     pub name: String,
     pub avatar: String,
-    /// 用「用在哪」的哪一格（名字，如「查和搜」）
+    /// 用「用在哪」的哪一格（名字，如「查」）
     pub slot: String,
     /// 那一格选的预设
     pub preset: String,
@@ -174,11 +172,10 @@ pub struct SkillCard {
 /// 在项目里用的角色（工具给项目里的那份）
 const CODING: &str = "coding";
 
-/// 五种子代理：（种类, 名字, 头像, 用哪一格）。头像照前端 `CREW_AVATAR`
-fn crew_kinds() -> [(Crewed, &'static str, &'static str, Slot); 5] {
+/// 四种子代理：（种类, 名字, 头像, 用哪一格）。头像照前端 `CREW_AVATAR`
+fn crew_kinds() -> [(Crewed, &'static str, &'static str, Slot); 4] {
     [
         (Crewed::Find, "查", "look", Slot::Find),
-        (Crewed::Search, "搜", "seek", Slot::Find),
         (Crewed::Read, "读", "read", Slot::Subagent),
         (Crewed::Review, "审", "check", Slot::Review),
         (Crewed::Work(Vec::new()), "工", "work", Slot::Worker),
@@ -193,10 +190,10 @@ type Stop = (&'static str, &'static str, &'static [(&'static str, &'static str)]
 const LOOP: [Stop; 7] = [
     ("ask", "问", &[("tool", "ask_user")]),
     ("split", "拆", &[("tool", "update_plan")]),
-    ("find", "找", &[("crew", "find"), ("crew", "search")]),
+    ("find", "找", &[("crew", "find")]),
     ("read", "读", &[("crew", "read"), ("tool", "kb_read"), ("feature", "engine")]),
-    ("review", "审", &[("crew", "review"), ("tool", "source_rank")]),
-    ("write", "写", &[("role", "pith"), ("tool", "deliver"), ("tool", "report_write")]),
+    ("review", "审", &[("crew", "review")]),
+    ("write", "写", &[("role", "pith"), ("tool", "deliver")]),
     ("keep", "留", &[("feature", "kb"), ("tool", "conversation_read")]),
 ];
 
@@ -254,7 +251,6 @@ fn plugin_cards(off: &[String], manual: &[String]) -> Vec<PluginCard> {
                 icon: p.icon.clone(),
                 required: p.required,
                 enabled: !off.contains(&p.name),
-                command: p.command.clone(),
                 tools: fixed.chain(from_engine).collect(),
                 skills: p.skills.iter().map(|s| s.name.clone()).collect(),
                 auto: p.skills.iter().all(|s| !manual.contains(&s.name)),

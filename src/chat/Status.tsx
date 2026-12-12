@@ -1,4 +1,4 @@
-// 回答顶上的几行：谁在答（点名的角色）、任务清单（update_plan）、状态行（每一步一个 Agent 图标）、任务板（这一回派的「工」「审」，第 13 期起也有查、搜、读）。
+// 回答顶上的几行：谁在答（点名的角色）、任务清单（update_plan）、状态行（每一步一个 Agent 图标）、任务板（这一回派的「工」「审」，第 13 期起也有查、读）。
 import type { ChatBoardItem, ChatPlanItem, ChatStep, Role } from "@/shared/ipc";
 import { Check } from "lucide-react";
 import { Agent, Avatar, CrewAvatar } from "@/shared/marks";

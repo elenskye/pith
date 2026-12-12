@@ -105,9 +105,6 @@ impl Env for Scripted<'_> {
     fn kb_chapter(&self, _p: i64) -> Result<(String, String), String> {
         Err("测试里不读".into())
     }
-    fn web_search(&self, _q: &str, _limit: usize) -> Result<(String, usize), String> {
-        Err("测试里不联网".into())
-    }
     fn web_fetch(&self, _a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
         Err("测试里不联网".into())
     }
@@ -121,9 +118,6 @@ impl Env for Scripted<'_> {
     fn ask(&self, gate: &Gate) -> Reply {
         self.cards.lock().unwrap().push(gate.card.clone());
         (self.answer)(gate.card)
-    }
-    fn report_write(&self, input: &Value, seen: &crate::report::Seen) -> Result<crate::report::Saved, String> {
-        self.inner.report_write(input, seen)
     }
 }
 
@@ -336,10 +330,10 @@ fn trash_can_be_undone_and_there_is_no_tool_to_empty_it() {
     save(&fx, &o);
     perms::undo_change(&fx.state, &fx.conv, &o.changes[0].id).unwrap();
     assert!(!deleted(&fx.state));
-    // 由权限管的就这 12 个（报告只有种进知识库那一步归它管）：没有永久删除、清空回收站、删知识库、密钥、导入导出、备份
+    // 由权限管的就这 10 个：没有永久删除、清空回收站、删知识库、密钥、导入导出、备份
     let mut managed: Vec<&str> = TOOLS.iter().filter(|t| harness::perms::managed(t)).map(|t| t.name).collect();
     managed.sort();
-    assert_eq!(managed, ["chat_preset", "kb_add", "kb_place", "kb_stage", "library_collect", "library_complete", "library_merge", "library_tag", "library_trash", "library_update", "report_write"]);
+    assert_eq!(managed, ["chat_preset", "kb_add", "kb_place", "kb_stage", "library_collect", "library_complete", "library_merge", "library_tag", "library_trash", "library_update"]);
     for bad in ["empty", "purge", "delete", "backup", "import", "export", "key", "secret"] {
         assert!(!TOOLS.iter().any(|t| t.writes.is_some() && t.name.contains(bad)), "{bad}");
     }
@@ -347,7 +341,7 @@ fn trash_can_be_undone_and_there_is_no_tool_to_empty_it() {
 
 #[test]
 fn subagents_get_no_write_tools() {
-    let boxes = [("读", Toolbox::subagent()), ("查", Toolbox::finder()), ("搜", Toolbox::searcher()), ("审", Toolbox::reviewer()), ("工", Toolbox::worker(false)), ("工 V4A", Toolbox::worker(true))];
+    let boxes = [("读", Toolbox::subagent()), ("查", Toolbox::finder()), ("审", Toolbox::reviewer()), ("工", Toolbox::worker(false)), ("工 V4A", Toolbox::worker(true))];
     for (who, tb) in boxes {
         for t in TOOLS.iter().filter(|t| harness::perms::managed(t)) {
             assert!(!tb.has(t.name), "{who} 拿到了 {}", t.name);
@@ -446,9 +440,6 @@ impl Env for Costly {
         Err("无".into())
     }
     fn kb_chapter(&self, _p: i64) -> Result<(String, String), String> {
-        Err("无".into())
-    }
-    fn web_search(&self, _q: &str, _l: usize) -> Result<(String, usize), String> {
         Err("无".into())
     }
     fn web_fetch(&self, _a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
@@ -575,8 +566,6 @@ fn every_write_goes_through_the_one_permission_check() {
     assert_eq!(users(".change_apply("), ["src/harness/perms.rs"]);
     assert_eq!(users("perms::call("), ["src/harness/tools/run.rs"]);
     assert_eq!(users("changes::apply("), ["src/chat/env.rs"]);
-    // 报告种进知识库只在照计划做的那一处（`report_write` 写报告本身不种）
-    assert_eq!(users("report::plant("), ["src/chat/changes/report.rs"]);
     // 每个由权限管的工具在 `run_one` 里都没有自己的分支（只能走 `perms::call`）
     let tools = &files.iter().find(|(n, _)| n == "src/harness/tools/run.rs").unwrap().1;
     assert!(tools.contains("fn run_one("), "run_one 不在 harness/tools/run.rs 里了");
@@ -587,52 +576,6 @@ fn every_write_goes_through_the_one_permission_check() {
     for t in TOOLS.iter().filter(|t| t.writes.is_some()) {
         assert!(!harness::perms::label(t.name).is_empty(), "{} 在权限表上没有名字", t.name);
     }
-}
-
-/// 报告种进知识库照 `report_write` 的档：Never 报告照写、不进库；Ask 出改库卡，勾了才种；Auto（默认）直接种、回答里一行，
-/// 撤销 = 移出知识库（报告留着）
-#[test]
-fn planting_a_report_follows_its_permission() {
-    let report = json!({ "action": "new", "title": "分工", "short": "分工受市场限制。", "blocks": [{ "type": "para", "text": "一段。" }] });
-    let planted = |fx: &Fx| {
-        fx.state
-            .with_db(|c| {
-                let uid = crate::report::store::of_conversation(c, &fx.conv)?.ok_or("报告没写")?;
-                kbs::by_source(c, crate::report::SOURCE, &uid)
-            })
-            .unwrap()
-    };
-    let cancel = AtomicBool::new(false);
-    // Never：工具还在，报告照写，不进知识库
-    let fx = fixture("perms-report-never");
-    let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
-    let tb = toolbox(&[("report_write", Level::Never)]);
-    assert!(tb.specs_for(true).iter().any(|s| s.name == "report_write"));
-    let (o, rows) = go(&env, &tb, calls(vec![("report_write", report.clone())]), "写报告");
-    assert!(o.report.is_some() && rows.is_empty() && planted(&fx).is_none(), "{:?}", results(&o));
-    assert!(results(&o)[0].contains("不进知识库"));
-    // Ask：出改库卡，勾了才种
-    let fx = fixture("perms-report-ask");
-    let env = scripted(&fx.state, &fx.conv, &cancel, check(None));
-    let (o, rows) = go(&env, &toolbox(&[("report_write", Level::Ask)]), calls(vec![("report_write", report.clone())]), "写报告");
-    assert_eq!(env.cards.lock().unwrap()[0].tool, "report_write");
-    assert!(o.report.is_some() && rows.len() == 1 && planted(&fx).is_some());
-    // Ask、一项都没勾：报告写了，没种
-    let fx = fixture("perms-report-ask-no");
-    let env = scripted(&fx.state, &fx.conv, &cancel, check(Some(0)));
-    let (o, _) = go(&env, &toolbox(&[("report_write", Level::Ask)]), calls(vec![("report_write", report.clone())]), "写报告");
-    assert!(o.report.is_some() && planted(&fx).is_none());
-    assert!(results(&o)[0].contains("没让它进知识库"), "{:?}", results(&o));
-    // Auto：直接种；撤销那一行 = 移出知识库，报告还在
-    let fx = fixture("perms-report-auto");
-    let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
-    let (o, rows) = go(&env, &toolbox(&[]), calls(vec![("report_write", report)]), "写报告");
-    assert_eq!(rows.len(), 1);
-    assert!(planted(&fx).is_some());
-    save(&fx, &o);
-    perms::undo_change(&fx.state, &fx.conv, &o.changes[0].id).unwrap();
-    assert!(planted(&fx).is_none());
-    assert!(fx.state.with_db(|c| crate::report::store::of_conversation(c, &fx.conv)).unwrap().is_some(), "报告本身不删");
 }
 
 /// 停在改库卡上（点了停、App 退了）：卡和这一批结果存下，库没改；以后答了，照存下的那张卡做，结果换掉占位的那一句，那一行并进回答

@@ -70,9 +70,43 @@ fn encode_ulid(ms: u64, rand: [u8; 10]) -> String {
     (0..26).rev().map(|i| CROCKFORD[((v >> (5 * i)) & 31) as usize] as char).collect()
 }
 
+/// 标准 base64（也认 URL 安全的 `-`、`_`）；忽略空白
+pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let body = clean.strip_suffix(b"==").or_else(|| clean.strip_suffix(b"=")).unwrap_or(&clean);
+    let mut out = Vec::with_capacity(body.len() * 3 / 4);
+    for chunk in body.chunks(4) {
+        let mut n = 0u32;
+        for (i, b) in chunk.iter().enumerate() {
+            n |= val(*b)? << (18 - 6 * i);
+        }
+        let bytes = n.to_be_bytes();
+        out.extend_from_slice(&bytes[1..chunk.len()]);
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_round_trips() {
+        for sample in [&b""[..], b"a", b"ab", b"abc", b"\x00\xff\x10PDF-1.7 \xe4\xb8\xad"] {
+            assert_eq!(base64_decode(&crate::gateway::images::encode(sample)).unwrap(), sample);
+        }
+        assert!(base64_decode("not*base64").is_none());
+    }
 
     #[test]
     fn ulid_shape_and_order() {

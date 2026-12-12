@@ -9,7 +9,7 @@ use engine_pdf::samples::Sample;
 use serde_json::json;
 
 use super::*;
-use crate::agent::usage::{Ledger, Prices};
+use crate::agent::usage::Ledger;
 use crate::db::tests::temp_dir;
 use crate::gateway::port_meter::Meter;
 
@@ -113,7 +113,7 @@ fn mathpix_over_the_monthly_cap_sends_nothing() {
     let fake = std::sync::Arc::new(FakeTransport::scripted([]));
     let mut opts = mathpix::options(&dir, None, false);
     opts.transport = fake.clone();
-    let mut m = Meter::new(&dir, 0.001, Prices::default());
+    let mut m = Meter::new(&dir, 0.001);
     m.now = || "2026-11-29T10:00:00.000Z".into();
     let e = mathpix::convert(&bytes, &Keys::new("id", "key"), &opts, Some(&m), &never(), &|_| {}).unwrap_err();
     assert!(e.contains("月度上限"), "{e}");
@@ -413,7 +413,7 @@ fn chat_tools_read_library_pdfs() {
 #[test]
 fn chat_tool_mathpix_checks_the_monthly_cap_first() {
     let (_d, state, _item, att) = library_with("pdf-tools-cap", "钱", Sample::Mixed);
-    let mut m = Meter::new(&state.paths.root, 0.001, Prices::default());
+    let mut m = Meter::new(&state.paths.root, 0.001);
     m.now = || "2026-11-29T10:00:00.000Z".into();
     let Some(kit) = kit_for(&state, true, Some(m)) else { return };
     // 先免费报价，超了月上限就不调（假的密钥，真调会报错而不是「月度上限」）

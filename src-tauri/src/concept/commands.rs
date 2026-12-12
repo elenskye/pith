@@ -21,7 +21,7 @@ use tauri::{Manager, State};
 
 use super::{reparse, store};
 use crate::agent::secret::ApiKey;
-use crate::agent::usage::{Ledger, Prices};
+use crate::agent::usage::Ledger;
 use crate::agent::{self as format_agent, AgentState};
 use crate::common::{err, new_uid};
 use crate::gateway::keys::KeyState;
@@ -462,7 +462,7 @@ pub fn concept_pdf_convert(state: State<AppState>, agent: State<AgentState>, key
         let s = settings(&state);
         let opts = crate::pdf::mathpix::options(&state.paths.root, s.mathpix_base.as_deref(), mock);
         let keys = if mock { engine_pdf::mathpix::Keys::new("mock", "mock") } else { crate::pdf::mathpix::keys(&crate::gateway::keys::load_from(&agent, &key_state, ApiKey::Mathpix)?)? };
-        let meter = (!mock).then(|| Meter::new(&state.paths.root, format_agent::budget(&state), Prices::default()));
+        let meter = (!mock).then(|| Meter::new(&state.paths.root, format_agent::budget(&state)));
         let done = crate::pdf::mathpix::convert(&bytes, &keys, &opts, meter.as_ref(), &stop, &|_| {})?;
         let mut w = if mock {
             vec!["模拟模式：没有真的调用 Mathpix，用 PDF 的文字层拼成识别结果。".to_string()]

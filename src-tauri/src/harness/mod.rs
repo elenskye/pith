@@ -17,7 +17,6 @@ pub mod brain;
 pub mod calc;
 pub mod clear;
 pub mod crew;
-pub mod gate;
 pub mod perms;
 pub mod plan;
 pub mod prompt;
@@ -200,8 +199,6 @@ pub struct Outcome {
     /// 提议写的项目技能（2.0.0 第 5 期，`project::skills`）：一回里最后一份
     pub skill: Option<serde_json::Value>,
     pub delivery: Option<Delivery>,
-    /// 这一回写的报告（2.0.0 第 16 期，`report`）：最后一版的卡
-    pub report: Option<crate::report::Card>,
     /// 交出去、接回来的那张卡（2.0.0 第 3 期，`project::handoff`）：一回里最后一张
     pub task: Option<serde_json::Value>,
     pub ending: Ending,
@@ -440,12 +437,9 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             if let Some(d) = r.delivery.take() {
                 out.delivery = Some(d);
             }
-            if let Some(rp) = r.report.take() {
-                out.report = Some(rp);
-            }
             out.cost_usd += r.cost_usd;
             out.add_tokens(&r.tokens);
-            // 打转：同一个调用、同一个结果（问站主的不算：答案在后面才有）。插件的「先问」拒的照算：拒了还原样再调的是在打转
+            // 打转：同一个调用、同一个结果（问站主的不算：答案在后面才有）
             let entry = seen.entry(format!("{name}:{input}")).or_insert((String::new(), 0));
             if entry.0 == r.output && !asking {
                 entry.1 += 1;

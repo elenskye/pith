@@ -15,7 +15,6 @@ import { Sidenote } from "@/chat/Sidenote";
 import { Board, Plan, Status, Who } from "@/chat/Status";
 import { AskedLine, legacyAsked } from "@/chat/cards/AskedLine";
 import { DeliverCard } from "@/chat/cards/DeliverCard";
-import { ReportCard } from "@/chat/cards/ReportCard";
 import { SkillCard } from "@/chat/cards/SkillCard";
 import { TaskCard } from "@/chat/cards/TaskCard";
 import { isBgTask } from "@/chat/cards/BgTaskCard";
@@ -68,21 +67,20 @@ export function YouLine({ body, roles, onEdit }: { body: ChatBody; roles: Role[]
 /** 站主那句 @ 点名的以前的（2.0.0 第 11 期）：小标签，点了打开那一段；删了的画成虚线、点不了 */
 function Refs({ refs }: { refs: ChatRef[] }) {
   const nav = useNav();
-  const chats = useQuery({ queryKey: ["chats"], queryFn: api.chatList, enabled: refs.some((x) => x.kind === "chat") });
-  const reports = useQuery({ queryKey: ["reports"], queryFn: api.reportList, enabled: refs.some((x) => x.kind === "research") });
+  const chats = useQuery({ queryKey: ["chats"], queryFn: api.chatList, enabled: refs.length > 0 });
   return (
     <>
       {refs.map((x) => {
-        const alive = refAlive(x, chats.data, reports.data);
+        const alive = refAlive(x, chats.data);
         return (
           <button
             key={x.uid}
             className={`pith-chip is-ref ${alive ? "" : "is-missing"}`}
             disabled={!alive}
             title={x.title}
-            onClick={() => (x.kind === "chat" ? nav.openChat({ kind: "chat", uid: x.uid }) : nav.openReport(x.uid))}
+            onClick={() => nav.openChat({ kind: "chat", uid: x.uid })}
           >
-            <RefMark kind={x.kind} />
+            <RefMark />
             <span className="ref-t">{x.title}</span>
           </button>
         );
@@ -205,7 +203,6 @@ export function Reply({ msg, conv, main, roles, first, retry }: { msg: ChatMessa
       )}
       {b.mock && <span className="mock-tag">模拟</span>}
       <DeliverCard msg={msg} conv={conv} by={role ? role.name : "Picky"} />
-      {b.report && <ReportCard report={b.report} />}
       {b.task && !isBgTask(b.task) && <TaskCard task={b.task} />}
       {b.skill && <SkillCard skill={b.skill} conv={conv} position={msg.position} />}
       <ChangeRows changes={b.changes} conv={conv}>

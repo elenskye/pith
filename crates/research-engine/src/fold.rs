@@ -12,7 +12,7 @@ pub fn fold_char(c: char) -> Option<char> {
 }
 
 /// 全角形式换成半角（不去空白）
-pub fn half_width(c: char) -> char {
+fn half_width(c: char) -> char {
     match c {
         '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
         '\u{3000}' => ' ',
@@ -22,18 +22,6 @@ pub fn half_width(c: char) -> char {
 
 pub fn fold(text: &str) -> String {
     text.chars().filter_map(fold_char).collect()
-}
-
-/// 在原文里的位置，按字符数，`start..end`
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Span {
-    pub start: usize,
-    pub end: usize,
-}
-
-/// 按字符位置切原文
-pub fn slice_chars(text: &str, start: usize, end: usize) -> String {
-    text.chars().skip(start).take(end.saturating_sub(start)).collect()
 }
 
 #[cfg(test)]
@@ -49,5 +37,4 @@ mod tests {
         assert_eq!(fold("“弯”和\"直\""), "“弯”和\"直\"");
         assert_eq!(fold("零宽\u{200B}空格"), "零宽空格");
     }
-
 }

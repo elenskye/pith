@@ -14,8 +14,8 @@ use super::{evidence, run, store};
 use crate::db::tests::memory_db;
 use crate::gateway::mock::{MockModel, Turn};
 use crate::gateway::{Delta, GateError, Message, Model, Part, Reply, Request, catalog, meter::Meter};
-use crate::harness::crew::{Crew, Crewed, DRAFT_MARK, OVER_THRESHOLD, Scoped, TaskAsk};
-use crate::harness::tools::{Env, FIND_TOOLS, SEARCH_TOOLS, Toolbox};
+use crate::harness::crew::{Crew, Crewed, DRAFT_MARK, Scoped, TaskAsk};
+use crate::harness::tools::{Env, FIND_TOOLS, Toolbox};
 use crate::harness::{self, Ctx, Ending, Event, Limits, prompt};
 use crate::kb::store::{self as kbs, Material};
 
@@ -50,8 +50,6 @@ struct TaskEnv {
     me: String,
     tasks: Tasks,
     sent: Mutex<Vec<(String, TaskAsk)>>,
-    /// 联网搜要先问站主（超门槛、算不出价）
-    over: bool,
     crew: MockModel,
 }
 
@@ -70,12 +68,6 @@ impl Env for TaskEnv {
     }
     fn kb_chapter(&self, passage: i64) -> Result<(String, String), String> {
         self.db.kb_chapter(passage)
-    }
-    fn web_search(&self, query: &str, _limit: usize) -> Result<(String, usize), String> {
-        if self.over {
-            return Err(format!("Tavily 这一次约 $0.80，{}：一次超过 $0.5。现在没有搜。", crate::web::tavily::ASK_FIRST));
-        }
-        Ok((format!("搜「{query}」：\n1. 示例 https://example.org/a"), 1))
     }
     fn web_fetch(&self, _ask: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
         Err("测试里不联网".into())
@@ -96,7 +88,7 @@ impl Env for TaskEnv {
 }
 
 /// 一个知识库（一条笔记、一条摘抄）、文献库一本书、一段对话
-fn env_with(over: bool) -> TaskEnv {
+fn env_with() -> TaskEnv {
     let c = memory_db();
     let item = crate::edit::item_create(&c, "book", None).unwrap();
     crate::edit::items_set_field(&c, &[item], "title", "An Inquiry into the Nature and Causes of the Wealth of Nations").unwrap();
@@ -105,7 +97,7 @@ fn env_with(over: bool) -> TaskEnv {
     kbs::material_add(&c, &Material { kb: kb.clone(), kind: "note".into(), title: "读书笔记".into(), body: "斯密说分工受市场范围的限制：市场小，分工就细不下去。".into(), ..Default::default() }, NOW).unwrap();
     kbs::material_add(&c, &Material { kb, kind: "excerpt".into(), title: "Stigler 1951 的摘抄".into(), body: "斯密的分工定理：行业年轻时，企业什么都自己做。".into(), ..Default::default() }, NOW).unwrap();
     let me = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
-    TaskEnv { db: DbEnv(Mutex::new(c)), me, tasks: Tasks::default(), sent: Mutex::new(Vec::new()), over, crew: MockModel::with_brain(spec(), harness::brain::brain()) }
+    TaskEnv { db: DbEnv(Mutex::new(c)), me, tasks: Tasks::default(), sent: Mutex::new(Vec::new()), crew: MockModel::with_brain(spec(), harness::brain::brain()) }
 }
 
 fn meter(name: &str, budget: f64) -> Meter {
@@ -186,17 +178,15 @@ fn the_five_kinds_get_the_tools_in_the_table() {
         v
     };
     assert_eq!(names(Crewed::Find.toolbox(false)), sorted(&FIND_TOOLS), "「查」：知识库、文献库，没有引擎、不联网");
-    assert_eq!(names(Crewed::Search.toolbox(false)), sorted(&SEARCH_TOOLS), "「搜」：联网的几样");
     let read = names(Crewed::Read.toolbox(false));
     let engine = crate::engines::catalog();
     assert!(read.iter().any(|n| n == "kb_read") && read.iter().any(|n| engine.tools.iter().any(|t| t.name() == n)), "「读」：知识库、文献库、引擎的读工具：{read:?}");
-    assert!(!read.iter().any(|n| n == "web_search"), "「读」不上网搜");
     let review = names(Crewed::Review.toolbox(false));
     assert!(review.iter().any(|n| n == "read_file") && !review.iter().any(|n| n == "write_file" || n == "bash_run"), "「审」只读：{review:?}");
     let work = names(Crewed::Work(Vec::new()).toolbox(false));
     assert!(work.iter().any(|n| n == "write_file") && work.iter().any(|n| n == "bash_run"), "「工」能改：{work:?}");
-    // 能放到后台的三种：没有改文件、跑命令、问站主、再派、交付的，引擎工具都是只读的
-    for kind in [Crewed::Find, Crewed::Search, Crewed::Read] {
+    // 能放到后台的两种：没有改文件、跑命令、问站主、再派、交付的，引擎工具都是只读的
+    for kind in [Crewed::Find, Crewed::Read] {
         let tools = names(kind.toolbox(false));
         for no in ["write_file", "write_patch", "apply_patch", "bash_run", "bash_background", "ask_user", "delegate", "deliver", "ask_role", "update_plan", "project_init"] {
             assert!(!tools.iter().any(|n| n == no), "{} 不该有 {no}：{tools:?}", kind.key());
@@ -208,18 +198,16 @@ fn the_five_kinds_get_the_tools_in_the_table() {
     // 系统提示各有各的
     let head = |k: &str, draft: bool| prompt::crew_system(k, &Crewed::Find.toolbox(false), None, draft)[0].text.clone();
     assert!(head("find", false).starts_with("你是 Pith 派出去的「查」"));
-    assert!(head("search", false).starts_with("你是 Pith 派出去的「搜」"));
     assert!(head("read", false).starts_with("你是 Pith 派出去的子代理"));
     assert!(head("review", true).contains("证据账"));
-    // 工具箱之外的一道关：「查」「搜」碰不到引擎和项目；只有「搜」上网搜
-    let env = env_with(false);
-    for kind in [Crewed::Find, Crewed::Search, Crewed::Read] {
+    // 工具箱之外的一道关：「查」碰不到引擎和项目，「读」碰不到项目
+    let env = env_with();
+    for kind in [Crewed::Find, Crewed::Read] {
         let s = Scoped { inner: &env, kind: kind.clone() };
         assert!(s.project("write_file", &json!({}), false).is_err());
         if kind != Crewed::Read {
             assert!(s.engine("pdf_read", &json!({}), false).is_err());
         }
-        assert_eq!(s.web_search("斯密", 3).is_ok(), kind == Crewed::Search, "{}", kind.key());
         assert!(s.background(&ask_of(Crewed::Read, "再派")).is_err(), "子代理不能再派");
     }
 }
@@ -262,7 +250,7 @@ fn the_background_env_has_no_gate_cannot_spawn_and_cannot_write() {
 
 #[test]
 fn background_returns_at_once_then_the_card_lands_and_the_next_round_reads_it() {
-    let env = env_with(false);
+    let env = env_with();
     let m = meter("chat-task-flow", 30.0);
     // 主对话：派到后台，这一回照常结束
     let o = say(&env, Some("后台读一下斯密的分工"), &m);
@@ -337,7 +325,7 @@ fn background_returns_at_once_then_the_card_lands_and_the_next_round_reads_it() 
 
 #[test]
 fn whether_to_continue_depends_on_who_spoke_and_whether_a_card_is_waiting() {
-    let env = env_with(false);
+    let env = env_with();
     let c = env.db.0.lock().unwrap();
     store::add_message(&c, &env.me, "you", &json!({ "text": "读一下" }), NOW).unwrap();
     store::add_message(&c, &env.me, "pith", &json!({ "paragraphs": ["派出去了"] }), NOW).unwrap();
@@ -372,9 +360,9 @@ fn whether_to_continue_depends_on_who_spoke_and_whether_a_card_is_waiting() {
 
 #[test]
 fn quitting_marks_running_tasks_unfinished_and_they_never_rerun() {
-    let env = env_with(false);
+    let env = env_with();
     let c = env.db.0.lock().unwrap();
-    tasks::insert(&c, &env.me, "T1", &ask_of(Crewed::Search, "搜一下"), NOW).unwrap();
+    tasks::insert(&c, &env.me, "T1", &ask_of(Crewed::Read, "读一下"), NOW).unwrap();
     tasks::insert(&c, &env.me, "T2", &ask_of(Crewed::Find, "查一下"), NOW).unwrap();
     tasks::land(&c, "T2", &tasks::Done { status: "done", report: "查到了。".into(), note: String::new(), cost_usd: 0.0, steps: Vec::new() }, DONE_AT).unwrap();
     // 下次打开：还标着在跑的改成没做完，做完的不动
@@ -418,27 +406,8 @@ fn quitting_marks_running_tasks_unfinished_and_they_never_rerun() {
 }
 
 #[test]
-fn search_over_the_threshold_does_not_search_and_says_so() {
-    let env = env_with(true);
-    let e = Scoped { inner: &env, kind: Crewed::Search }.web_search("斯密 分工 最新研究", 3).unwrap_err();
-    assert!(e.starts_with(OVER_THRESHOLD) && e.contains("斯密 分工 最新研究"), "{e}");
-    // 跑一件「搜」：报告里原样带着这一句，主对话拿到它去问站主；不换着法子再搜
-    let model = MockModel::with_brain(spec(), harness::brain::brain());
-    let m = meter("chat-task-over", 30.0);
-    env.db.0.lock().unwrap().execute("INSERT INTO chat_tasks (uid, conversation_id, kind, title, task, started_at) SELECT 'T0', id, 'search', '搜', '搜', ?1 FROM conversations", [NOW]).unwrap();
-    let d = run_task(&env, &model, &m, "T0", &ask_of(Crewed::Search, "斯密 分工 最新研究"));
-    assert_eq!(d.status, "done");
-    assert!(d.report.contains(OVER_THRESHOLD), "{}", d.report);
-    let searched = model.requests().last().unwrap().messages.iter().flat_map(|m| m.parts.iter()).filter(|p| matches!(p, Part::ToolCall { name, .. } if name == "web_search")).count();
-    assert_eq!(searched, 1);
-    // 门槛以下的照搜
-    let env = env_with(false);
-    assert!(Scoped { inner: &env, kind: Crewed::Search }.web_search("斯密", 3).unwrap().0.contains("example.org"));
-}
-
-#[test]
 fn background_cost_lands_on_the_conversation_and_the_month_cap_stops_it() {
-    let env = env_with(false);
+    let env = env_with();
     let model = Billed(MockModel::with_brain(spec(), harness::brain::brain()));
     let m = meter("chat-task-cost", 30.0);
     let d = run_task(&env, &model, &m, "T1", &ask_of(Crewed::Find, "斯密的分工"));
@@ -459,7 +428,7 @@ fn background_cost_lands_on_the_conversation_and_the_month_cap_stops_it() {
 
 #[test]
 fn two_background_tasks_write_the_ledger_at_the_same_time_without_losing_any() {
-    let env = Arc::new(env_with(false));
+    let env = Arc::new(env_with());
     let m = Arc::new(meter("chat-task-two", 30.0));
     let asks = [ask_of(Crewed::Find, "斯密 分工"), ask_of(Crewed::Read, "Stigler 分工定理")];
     {
@@ -500,7 +469,7 @@ fn two_background_tasks_write_the_ledger_at_the_same_time_without_losing_any() {
 
 #[test]
 fn a_fifth_background_task_in_one_conversation_is_refused() {
-    let env = env_with(false);
+    let env = env_with();
     let m = meter("chat-task-five", 30.0);
     // 主对话一回派五件：前四件马上交回，第五件回错误
     let calls: Vec<(&str, serde_json::Value)> = (0..5).map(|i| ("delegate", json!({ "kind": "read", "title": format!("第 {i} 件"), "task": "读", "background": true }))).collect();
@@ -520,13 +489,13 @@ fn a_fifth_background_task_in_one_conversation_is_refused() {
     // 「审」「工」放不到后台；draft 只给「审」
     let model = MockModel::scripted(spec(), vec![Turn::calls(vec![("delegate", json!({ "kind": "review", "title": "审", "task": "审", "background": true })), ("delegate", json!({ "kind": "read", "title": "读", "task": "读", "draft": "一句" }))]), Turn::text("好")]);
     let errors: Vec<String> = results(&main_round(&env, &model, &m, vec![Message::user("审")])).into_iter().filter(|(_, e)| *e).map(|(r, _)| r).collect();
-    assert!(errors.iter().any(|e| e.contains("只有 find、search、read 能放到后台")), "{errors:?}");
+    assert!(errors.iter().any(|e| e.contains("只有 find、read 能放到后台")), "{errors:?}");
     assert!(errors.iter().any(|e| e.contains("draft 只给 kind=review")), "{errors:?}");
 }
 
 #[test]
 fn review_with_a_draft_checks_it_against_the_evidence_ledger() {
-    let env = env_with(false);
+    let env = env_with();
     let m = meter("chat-task-draft", 30.0);
     // 先读过原文：账上有
     say(&env, Some("斯密说分工受什么限制？"), &m);
@@ -581,7 +550,7 @@ fn authors(env: &TaskEnv) -> Vec<String> {
 /// 审核第 2、10 条、第 12/13 期中 1：落库以后先占位再存卡，占到了、要接就交回这个位置；对话删了停下的只落库，不存卡
 #[test]
 fn finishing_lands_then_claims_the_slot_before_posting() {
-    let env = env_with(false);
+    let env = env_with();
     let runs = run::Runs::default();
     sent(&env, &["T1", "T2", "T3"]);
     let claim = tasks::finish(&env.db.0, &runs, "T1", &env.me, &done_with("读完了。"), false, DONE_AT).unwrap().expect("空着：占到、要接");
@@ -603,7 +572,7 @@ fn finishing_lands_then_claims_the_slot_before_posting() {
 /// 审核第 6 条：上一回是站主点停的，只存卡、不接（占的位置让出来）
 #[test]
 fn a_round_the_user_stopped_is_not_continued() {
-    let env = env_with(false);
+    let env = env_with();
     let runs = run::Runs::default();
     {
         let c = env.db.0.lock().unwrap();
@@ -621,7 +590,7 @@ fn a_round_the_user_stopped_is_not_continued() {
 #[test]
 fn two_tasks_finishing_together_start_one_round_and_never_post_into_it() {
     for _ in 0..20 {
-        let env = Arc::new(env_with(false));
+        let env = Arc::new(env_with());
         let runs = Arc::new(run::Runs::default());
         sent(&env, &["T1", "T2"]);
         let go = Arc::new(std::sync::Barrier::new(2));
@@ -663,7 +632,7 @@ fn two_tasks_finishing_together_start_one_round_and_never_post_into_it() {
 /// 第 12/13 期中 1：做完时站主那一回正在答：卡不插进它中间，它答完收尾时存、接上
 #[test]
 fn a_task_finishing_while_the_user_is_answered_waits_for_that_round() {
-    let env = env_with(false);
+    let env = env_with();
     let runs = run::Runs::default();
     sent(&env, &["T1"]);
     // 站主说了一句：先占位、再存这一句（`chat_send`）
@@ -681,7 +650,7 @@ fn a_task_finishing_while_the_user_is_answered_waits_for_that_round() {
 /// 第 12/13 期低 3：存卡出错不连带丢掉落库（不会一直「在跑」），占的位置让出来；收尾时崩了也让出后台的位置
 #[test]
 fn a_failed_post_still_lands_and_a_panic_still_frees_the_seat() {
-    let env = env_with(false);
+    let env = env_with();
     let runs = run::Runs::default();
     sent(&env, &["T1"]);
     env.db.0.lock().unwrap().execute_batch("CREATE TEMP TRIGGER no_cards BEFORE INSERT ON messages BEGIN SELECT RAISE(FAIL, '写不进'); END;").unwrap();
@@ -705,7 +674,7 @@ fn a_failed_post_still_lands_and_a_panic_still_frees_the_seat() {
 /// 审核第 5 条：退出那一刻刚做完、卡还没存的，下次启动补存卡（不接一回）；停在 ASK 卡上的照旧等
 #[test]
 fn cards_left_unposted_at_quit_are_posted_on_startup() {
-    let env = env_with(false);
+    let env = env_with();
     let other = store::create(&env.db.0.lock().unwrap(), "另一段", "pith", &[], None, None, NOW).unwrap();
     let c = env.db.0.lock().unwrap();
     let d = tasks::Done { status: "done", report: "读完了。".into(), note: String::new(), cost_usd: 0.0, steps: Vec::new() };
@@ -725,7 +694,7 @@ fn cards_left_unposted_at_quit_are_posted_on_startup() {
 /// 审核第 4 条：任务卡存着对话（delegate 和它的结果）：压缩以后编号照样认得、列在读过的原文里；账空了补得回来（引过）
 #[test]
 fn compaction_and_backfill_keep_the_task_reports_handles() {
-    let env = env_with(false);
+    let env = env_with();
     let m = meter("chat-task-compact", 30.0);
     say(&env, Some("后台读一下斯密的分工"), &m);
     let (uid, ask) = env.sent.lock().unwrap()[0].clone();
@@ -782,21 +751,10 @@ fn the_answering_slot_is_claimed_atomically_and_handed_over_without_a_gap() {
     assert_eq!(got.iter().filter(|x| **x).count(), 1);
 }
 
-/// 审核第 7 条：放行只给那一次调用（现造一个放行的 Tavily），没有共用的开关；没有 Tavily 的密钥就没得放行
-#[test]
-fn approving_a_search_is_per_call() {
-    let dir = crate::db::tests::temp_dir("chat-task-approve");
-    let web = crate::web::mock(&dir, Arc::default(), Arc::new(crate::net::Fixtures { round: 1 }));
-    let cancel = AtomicBool::new(false);
-    assert!(crate::web::search_approved(&web, "斯密", 3, &cancel).unwrap_err().contains("Tavily"));
-    // 不放行的入口照常搜（子代理「搜」只走这一个）
-    assert!(crate::web::search(&web, "斯密", 3, &cancel).is_ok());
-}
-
 /// 第 13 期（压缩研究）：主对话的规矩说清楚大批阅读交给子代理、长的放到后台
 #[test]
 fn the_main_rules_hand_big_reading_to_subagents() {
-    let rules = pith(&env_with(false)).iter().map(|b| b.text.clone()).collect::<Vec<_>>().join("\n");
+    let rules = pith(&env_with()).iter().map(|b| b.text.clone()).collect::<Vec<_>>().join("\n");
     assert!(rules.contains("别在这里一篇篇读") && rules.contains("background"), "{rules}");
 }
 
@@ -832,7 +790,7 @@ fn compaction_does_not_repeat_every_round() {
 /// 第 13 期（压缩研究）：后台的长活有 update_plan，每一轮发出去的最后附着它的清单；存下的对话不带，前台的子代理不这样
 #[test]
 fn background_work_recites_its_plan_at_the_end_of_each_request() {
-    let env = env_with(false);
+    let env = env_with();
     let m = meter("chat-task-recite", 30.0);
     let script = || {
         vec![
@@ -881,7 +839,7 @@ fn background_work_recites_its_plan_at_the_end_of_each_request() {
 /// 换回 A 支看得到。旧数据（不知道在哪一支派的）照旧接在看着的这一支
 #[test]
 fn a_card_goes_back_to_the_branch_that_sent_it() {
-    let env = env_with(false);
+    let env = env_with();
     let data = crate::db::tests::temp_dir("task-branch");
     let done = |c: &rusqlite::Connection, uid: &str, report: &str| {
         tasks::land(c, uid, &tasks::Done { status: "done", report: report.into(), note: String::new(), cost_usd: 0.0, steps: Vec::new() }, DONE_AT).unwrap();

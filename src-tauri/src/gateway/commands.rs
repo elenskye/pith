@@ -1,6 +1,6 @@
 //! 设置 › API 接口、设置 › 模型预设、输入框下面的预设和用量圈用的命令（`model_*`、`usage_*`）。1.3.4 起是预设制。
 //!
-//! - API 接口：九个接口的密钥（Vertex AI 是项目、区域和 gcloud 登录），Tavily、Mathpix 两把别的密钥；Google、Vertex 能标「用免费额度」
+//! - API 接口：九个接口的密钥（Vertex AI 是项目、区域和 gcloud 登录），Mathpix 一把别的密钥；Google、Vertex 能标「用免费额度」
 //!   （`model.free`：账本记 0、不占月上限）。只管存取和更新，不列模型。
 //! - 模型预设：模型（站主手填，Pith 先填好推荐的）、预设、用在哪、人民币汇率（`presets`）。
 //! - 一回最多几轮（`chat.rounds`）。
@@ -57,11 +57,6 @@ pub fn pick(app: &AppHandle, state: &AppState, slot: Slot) -> Pick {
 pub fn picks(app: &AppHandle, state: &AppState, preset: Option<&str>) -> presets::Picks {
     let real = crate::agent::use_real_model();
     presets::load(state).picks(preset, |p| !real || ready(app, state, p))
-}
-
-/// 联网搜索用谁：主角色的接口上最便宜的预设、「联网搜索」那一格的预设、别的填了密钥的接口上最便宜的预设
-pub fn searchers(app: &AppHandle, state: &AppState, chat: Provider) -> crate::web::Searchers {
-    presets::load(state).searchers(chat, |p| ready(app, state, p))
 }
 
 /// 这个预设能发请求的模型（真接口）。开发版、测试别处各有模拟的
@@ -203,7 +198,7 @@ pub struct ModelStatus {
     /// 开发版、测试：模拟模型，不联网、不花钱
     mock: bool,
     providers: Vec<ProviderView>,
-    /// 不是模型接口、但在「API 接口」填的密钥（Tavily、Mathpix）
+    /// 不是模型接口、但在「API 接口」填的密钥（Mathpix）
     other_keys: Vec<KeyView>,
     vertex: VertexView,
     engine: EngineView,
@@ -239,7 +234,7 @@ pub fn status(app: &AppHandle, state: &AppState) -> ModelStatus {
     ModelStatus {
         mock,
         providers,
-        other_keys: vec![other(ApiKey::Tavily), other(ApiKey::Mathpix)],
+        other_keys: vec![other(ApiKey::Mathpix)],
         vertex: VertexView { project: v.project, location: v.location, adc: vertex::adc_present(), gcloud: vertex::find_gcloud().is_some() },
         engine: {
             let c = crate::engines::catalog();

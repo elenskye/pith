@@ -19,14 +19,13 @@ pub enum Place {
     File,
 }
 
-/// 哪一把密钥。v0.2 排版 Agent 只用 Anthropic；v0.3 事实调查加 DeepSeek（便宜的执行模型）和 Tavily（搜索）；
+/// 哪一把密钥。v0.2 排版 Agent 只用 Anthropic；v0.3 事实调查加 DeepSeek（便宜的执行模型）；
 /// v0.4 概念研究加 OpenAI（GPT-6.1 Sol）和 Mathpix（PDF 转文字，`app_id:app_key` 一对存在一个条目里）
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApiKey {
     Anthropic,
     Deepseek,
-    Tavily,
     Openai,
     Mathpix,
     /// 1.1.0：Gemini 的 API Key（Vertex AI 不用密钥，用 gcloud 的 ADC）
@@ -45,7 +44,6 @@ impl ApiKey {
         match self {
             ApiKey::Anthropic => "anthropic-api-key",
             ApiKey::Deepseek => "deepseek-api-key",
-            ApiKey::Tavily => "tavily-api-key",
             ApiKey::Openai => "openai-api-key",
             ApiKey::Mathpix => "mathpix-api-key",
             ApiKey::Google => "google-api-key",
@@ -61,7 +59,6 @@ impl ApiKey {
         match self {
             ApiKey::Anthropic => "Anthropic",
             ApiKey::Deepseek => "DeepSeek",
-            ApiKey::Tavily => "Tavily",
             ApiKey::Openai => "OpenAI",
             ApiKey::Mathpix => "Mathpix",
             ApiKey::Google => "Google",
@@ -78,7 +75,6 @@ impl ApiKey {
         match self {
             ApiKey::Anthropic => &["anthropic", "claude"],
             ApiKey::Deepseek => &["deepseek"],
-            ApiKey::Tavily => &["tavily"],
             ApiKey::Openai => &["openai"],
             ApiKey::Mathpix => &["mathpix"],
             ApiKey::Google => &["google", "gemini"],
@@ -90,7 +86,7 @@ impl ApiKey {
         }
     }
 
-    pub const ALL: [ApiKey; 11] = [ApiKey::Anthropic, ApiKey::Deepseek, ApiKey::Tavily, ApiKey::Openai, ApiKey::Mathpix, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Stepfun, ApiKey::Kimi, ApiKey::Openrouter];
+    pub const ALL: [ApiKey; 10] = [ApiKey::Anthropic, ApiKey::Deepseek, ApiKey::Openai, ApiKey::Mathpix, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Stepfun, ApiKey::Kimi, ApiKey::Openrouter];
 
     /// 1.3.4 新加的四把：形状不固定（或和 DeepSeek 一样是 sk- 开头），密钥文件里必须写名字
     fn named_only(self) -> bool {
@@ -120,7 +116,6 @@ impl ApiKey {
             && match self {
                 ApiKey::Anthropic => k.starts_with("sk-ant-") && (40..=300).contains(&len),
                 ApiKey::Deepseek => k.starts_with("sk-") && !k.starts_with("sk-ant-") && (20..=200).contains(&len),
-                ApiKey::Tavily => k.starts_with("tvly-") && (20..=200).contains(&len),
                 ApiKey::Openai => k.starts_with("sk-") && !k.starts_with("sk-ant-") && (20..=400).contains(&len),
                 ApiKey::Openrouter => k.starts_with("sk-or-") && (20..=400).contains(&len),
                 // 阿里云百炼是 sk- 开头；Meta、阶跃没有固定的开头
@@ -140,7 +135,6 @@ impl ApiKey {
         Err(match self {
             ApiKey::Anthropic => "这看起来不是 Anthropic 的 API 密钥（应以 sk-ant- 开头）。到 console.anthropic.com 的 API Keys 里复制完整的一串。",
             ApiKey::Deepseek => "这看起来不是 DeepSeek 的 API 密钥（应以 sk- 开头）。到 platform.deepseek.com 的 API keys 里复制完整的一串。",
-            ApiKey::Tavily => "这看起来不是 Tavily 的 API 密钥（应以 tvly- 开头）。到 app.tavily.com 复制完整的一串。",
             ApiKey::Openai => "这看起来不是 OpenAI 的 API 密钥（应以 sk- 开头）。到 platform.openai.com 的 API keys 里复制完整的一串。",
             ApiKey::Mathpix => "这看起来不是 Mathpix 的 app_id 和 app_key。到 console.mathpix.com 复制两项，分别填进两个框。",
             ApiKey::Google => "这看起来不是 Google 的 API Key（应以 AIza 或 AQ. 开头）。到 aistudio.google.com 的 API keys 里复制完整的一串。",
@@ -525,30 +519,26 @@ mod tests {
     }
 
     const DEEPSEEK: &str = "sk-0123456789abcdef0123456789abcdef";
-    const TAVILY: &str = "tvly-dev-AAAAAAAAAAAAAAAAAAAAAAAA";
 
     #[test]
     fn each_key_has_its_own_shape_and_entry() {
         assert_eq!(ApiKey::Deepseek.check(&format!(" {DEEPSEEK} ")).unwrap(), DEEPSEEK);
-        assert_eq!(ApiKey::Tavily.check(TAVILY).unwrap(), TAVILY);
         // 互相认不错：Anthropic 的 sk-ant- 不当成 DeepSeek 的
         assert!(ApiKey::Deepseek.check(FAKE).is_err());
         assert!(ApiKey::Anthropic.check(DEEPSEEK).is_err());
-        assert!(ApiKey::Tavily.check(DEEPSEEK).is_err());
-        assert!(!ApiKey::Tavily.check("tvly-secret value").unwrap_err().contains("secret"));
+        assert!(!ApiKey::Deepseek.check("sk-secret value").unwrap_err().contains("secret"));
         // 钥匙串条目各不相同；Anthropic 的沿用 v0.2 的名字
         assert_eq!(ApiKey::Anthropic.account(), "anthropic-api-key");
-        let all = [ApiKey::Anthropic, ApiKey::Deepseek, ApiKey::Tavily];
+        let all = [ApiKey::Anthropic, ApiKey::Deepseek];
         let accounts: std::collections::HashSet<_> = all.iter().map(|k| k.account()).collect();
         assert_eq!(accounts.len(), all.len());
     }
 
     #[test]
     fn one_key_file_can_hold_several_keys() {
-        let text = format!("ANTHROPIC_API_KEY={FAKE}\nDEEPSEEK_API_KEY=\"{DEEPSEEK}\"\n{TAVILY}\n");
+        let text = format!("ANTHROPIC_API_KEY={FAKE}\nDEEPSEEK_API_KEY=\"{DEEPSEEK}\"\n");
         assert_eq!(ApiKey::Anthropic.find_in(&text).as_deref(), Some(FAKE));
         assert_eq!(ApiKey::Deepseek.find_in(&text).as_deref(), Some(DEEPSEEK));
-        assert_eq!(ApiKey::Tavily.find_in(&text).as_deref(), Some(TAVILY));
         assert_eq!(ApiKey::Deepseek.find_in(&format!("x={FAKE}")), None);
     }
 
@@ -558,17 +548,16 @@ mod tests {
     #[test]
     fn named_lines_tell_openai_and_deepseek_apart() {
         // 新写法：每行「名字=密钥」
-        let text = format!("anthropic={FAKE}\nopenai={OPENAI}\ndeepseek={DEEPSEEK}\nTAVILY_API_KEY=\"{TAVILY}\"\nmathpix={MATHPIX}\n");
+        let text = format!("anthropic={FAKE}\nopenai={OPENAI}\ndeepseek={DEEPSEEK}\nmathpix={MATHPIX}\n");
         assert_eq!(ApiKey::Openai.find_in(&text).as_deref(), Some(OPENAI));
         assert_eq!(ApiKey::Deepseek.find_in(&text).as_deref(), Some(DEEPSEEK));
         assert_eq!(ApiKey::Anthropic.find_in(&text).as_deref(), Some(FAKE));
-        assert_eq!(ApiKey::Tavily.find_in(&text).as_deref(), Some(TAVILY));
         assert_eq!(ApiKey::Mathpix.find_in(&text).as_deref(), Some(MATHPIX));
         // 名字是 openai 的那一行不会被当成 DeepSeek 的
         let only_openai = format!("OPENAI_API_KEY={OPENAI}\n");
         assert_eq!(ApiKey::Deepseek.find_in(&only_openai), None);
         // 旧写法照认；没写名字的 sk- 不当成 OpenAI 的
-        let old = format!("{FAKE}\n{DEEPSEEK}\n{TAVILY}\n");
+        let old = format!("{FAKE}\n{DEEPSEEK}\n");
         assert_eq!(ApiKey::Deepseek.find_in(&old).as_deref(), Some(DEEPSEEK));
         assert_eq!(ApiKey::Openai.find_in(&old), None);
         assert_eq!(ApiKey::Openai.find_in(&format!("export OPENAI_API_KEY='{OPENAI}'")).as_deref(), Some(OPENAI));
@@ -605,10 +594,10 @@ mod tests {
 
     #[test]
     fn memory_place_per_key() {
-        let s = Secret { kind: ApiKey::Tavily, place: Place::Memory, memory: Mutex::new(None) };
+        let s = Secret { kind: ApiKey::Mathpix, place: Place::Memory, memory: Mutex::new(None) };
         assert!(s.save(FAKE).is_err());
-        s.save(TAVILY).unwrap();
-        assert_eq!(s.load().unwrap().as_deref(), Some(TAVILY));
+        s.save(MATHPIX).unwrap();
+        assert_eq!(s.load().unwrap().as_deref(), Some(MATHPIX));
     }
 
     use vault::Raw as _;
@@ -644,14 +633,14 @@ mod tests {
         let fake = Fake::default();
         fake.write("anthropic-api-key", FAKE.as_bytes()).unwrap();
         fake.write("deepseek-api-key", format!(" {DEEPSEEK}\n").as_bytes()).unwrap();
-        fake.write("tavily-api-key", TAVILY.as_bytes()).unwrap();
-        // Tavily 那一条这次被拒：留着旧条目，下次再搬
-        fake.denied.lock().unwrap().push("tavily-api-key".into());
+        fake.write("mathpix-api-key", MATHPIX.as_bytes()).unwrap();
+        // Mathpix 那一条这次被拒：留着旧条目，下次再搬
+        fake.denied.lock().unwrap().push("mathpix-api-key".into());
         let v = vault::Vault::new(fake);
         v.warm();
         assert_eq!(v.load("anthropic-api-key").unwrap().as_deref(), Some(FAKE));
         assert_eq!(v.load("deepseek-api-key").unwrap().as_deref(), Some(DEEPSEEK));
-        assert_eq!(v.load("tavily-api-key").unwrap(), None);
+        assert_eq!(v.load("mathpix-api-key").unwrap(), None);
         // 读过一次就放在内存里：再取、再取都不再碰钥匙串
         let reads = *v_reads(&v);
         assert_eq!(v.load("anthropic-api-key").unwrap().as_deref(), Some(FAKE));
@@ -659,7 +648,7 @@ mod tests {
         // 下次打开（新的 Vault，同一个钥匙串）：上次拒了的那条这次允许了，补搬进来；搬过的旧条目不再读（每读一次可能问一次）
         let fake = std::mem::take(&mut *v.raw_for_test().items.lock().unwrap());
         let again = vault::Vault::new(Fake { items: Mutex::new(fake), ..Fake::default() });
-        assert_eq!(again.load("tavily-api-key").unwrap().as_deref(), Some(TAVILY));
+        assert_eq!(again.load("mathpix-api-key").unwrap().as_deref(), Some(MATHPIX));
         assert_eq!(again.load("anthropic-api-key").unwrap().as_deref(), Some(FAKE));
         assert_eq!(*again.raw_for_test().reads.lock().unwrap(), 2, "只读了新条目和上次没搬成的那一条");
         // 再下次：只读新条目一次

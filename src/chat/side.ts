@@ -2,8 +2,8 @@
 // 不碰界面和 IPC，单测在 side.test.ts。
 import type { ChatCite, CrewKind, TaskStatus, TaskView } from "@/shared/ipc";
 
-/** 子代理五种的一个字 */
-export const CREW_NAME: Record<CrewKind, string> = { find: "查", search: "搜", read: "读", review: "审", work: "工" };
+/** 子代理四种的一个字 */
+export const CREW_NAME: Record<CrewKind, string> = { find: "查", read: "读", review: "审", work: "工" };
 
 /** 任务卡上的状态（卡在结束以后才存）：做完不标，别的几个字 */
 export const TASK_BADGE: Record<Exclude<TaskStatus, "running">, string | null> = { done: null, unfinished: "没做完", stopped: "停了", failed: "没做成" };

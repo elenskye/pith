@@ -31,7 +31,6 @@ mod project;
 mod prompts;
 mod protocol;
 mod reader;
-mod report;
 mod search;
 mod snapshot;
 mod store;
@@ -397,7 +396,7 @@ pub(crate) fn manage_backend(app: &App, root: &std::path::Path) {
     app.manage(word::WordState::default());
     // 排版 Agent：密钥、进行中的调用
     agent::manage(app);
-    // DeepSeek、Tavily 的密钥
+    // DeepSeek 的密钥
     gateway::keys::manage(app);
     // 文本层：待确认的解析
     concept::commands::manage(app);
@@ -674,13 +673,6 @@ pub fn run() {
             kb::commands::kb_passage_where,
             kb::commands::kb_index_status,
             kb::commands::kb_index_start,
-            report::commands::report_get,
-            report::commands::report_list,
-            report::commands::report_export,
-            report::commands::report_save_html,
-            report::commands::report_reveal,
-            report::commands::research_trust,
-            report::commands::research_trust_set,
             concept::commands::concept_text_settings,
             concept::commands::concept_text_settings_set,
             concept::commands::concept_text_prepare,

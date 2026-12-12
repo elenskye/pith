@@ -4,8 +4,8 @@
 //! - 知识库：`kb_search`（按意思和词找段落）、`kb_read`（上下文、整章、目录、对照译文），只读；回答里写段落的编号 `[P123]`，
 //!   程序换成 [1] 和页边注（`crate::kb::cite`）；
 //! - 文献库：`library_search`、`library_item`（只读）；
-//! - 联网：`web_search`（搜）、`web_fetch`（取回一页、存快照，每段一个编号 `[W12]`），1.1.0 第 4 期；1.3.0 第 2 期起取回和
-//!   `web_find`（在一页里找字）交给 engine-web，文中的图给能看图的模型；
+//! - 联网：`web_fetch`（取回站主给的或对话里出现过的网址、存快照，每段一个编号 `[W12]`）、`web_find`（在一页里找字），
+//!   交给 engine-web，只在本机取，文中的图给能看图的模型；
 //! - 引擎工具（2.0.0 起，`crate::engines`）：装好的 `engine` 命令的清单里不改文件的那些，按引擎分组（PDF、文件、Word、表格），
 //!   排在上面这些后面；说明和参数照引擎的清单，文件写文献库里的 `PDF-12`、知识库里的 `FILE-3`。页图只给能看图的模型：
 //!   `pdf_render`、`pdf_read` 的 images；`kb_search` 命中 PDF 的段落自动附那几页（最多 8 张，程序自己画）。
@@ -69,18 +69,17 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "basic",
         name: "delegate",
-        description: "派一个子代理做一件独立的事：它看不到这段对话、不能问站主、不能再派，做完交回一份报告（用到的原文带编号，如 [P123]、[W12]）。可以一次派几个，并行做。五种：\n- kind=find（查）：只在知识库、文献库里找，便宜的模型；要翻很多处时派它。\n- kind=search（搜）：只上网，搜、取回原文、在网页里找。要先问站主才能花的钱它不花，报告里写「超门槛，没搜」，那时你自己调 web_search。\n- kind=read（读）：读整章、长材料，写要深想的分析，强一档的模型。读知识库的一整章：chapter 写那一章里任意一段的编号；别的原文放 materials。\n- kind=review（审）：另一家的模型挑毛病，只读。项目里不写 draft：看这一回到现在的改动。写 draft：对着这段对话读过的原文逐句核这份草稿。写 report（报告的 uid）：核那份调查报告的最新一版。\n- kind=work（工，只在项目里）：照写清楚的子任务改代码，只能改 paths 划给它的；同一批几个「工」划的不能重叠；它不提交。\nbackground=true（只给 find、search、read）：放后台，这一格马上交回一句，做完对话里出一张卡、报告接进下一回。一段对话同时最多 4 件；马上要用结果的别放。",
+        description: "派一个子代理做一件独立的事：它看不到这段对话、不能问站主、不能再派，做完交回一份报告（用到的原文带编号，如 [P123]、[W12]）。可以一次派几个，并行做。四种：\n- kind=find（查）：只在知识库、文献库里找，便宜的模型；要翻很多处时派它。\n- kind=read（读）：读整章、长材料，写要深想的分析，强一档的模型。读知识库的一整章：chapter 写那一章里任意一段的编号；别的原文放 materials。\n- kind=review（审）：另一家的模型挑毛病，只读。项目里不写 draft：看这一回到现在的改动。写 draft：对着这段对话读过的原文逐句核这份草稿。\n- kind=work（工，只在项目里）：照写清楚的子任务改代码，只能改 paths 划给它的；同一批几个「工」划的不能重叠；它不提交。\nbackground=true（只给 find、read）：放后台，这一格马上交回一句，做完对话里出一张卡、报告接进下一回。一段对话同时最多 4 件；马上要用结果的别放。",
         schema: || {
             json!({ "type": "object", "properties": {
-                "kind": { "type": "string", "enum": ["find", "search", "read", "review", "work"] },
+                "kind": { "type": "string", "enum": ["find", "read", "review", "work"] },
                 "paths": { "type": "array", "items": { "type": "string" }, "description": "kind=work 时必填：划给它能改的文件或文件夹，相对主文件夹（如 src/parse.rs、tests/）" },
                 "title": { "type": "string", "description": "几个字的标题，给站主看" },
                 "task": { "type": "string" },
                 "chapter": { "type": "string", "description": "要它读的整章：这一章里任意一段的编号，如 P123" },
                 "materials": { "type": "string" },
-                "background": { "type": "boolean", "description": "放到后台做（只给 find、search、read）" },
-                "draft": { "type": "string", "description": "kind=review：要核的草稿全文（编号照原样写，如 [P123]）" },
-                "report": { "type": "string", "description": "kind=review：要核的调查报告的 uid（report_write 给的）；程序把最新一版交给「审」" }
+                "background": { "type": "boolean", "description": "放到后台做（只给 find、read）" },
+                "draft": { "type": "string", "description": "kind=review：要核的草稿全文（编号照原样写，如 [P123]）" }
             }, "required": ["kind", "title", "task"] })
         },
         read_only: true,
@@ -314,17 +313,8 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         plugin: "web",
-        name: "web_search",
-        description: "在网上搜（需要最新的、知识库和文献库里没有的事实时用）。返回几条结果的标题、网址和摘要；摘要不能当原文引用，要用哪一条就用 web_fetch 取回。",
-        schema: || json!({ "type": "object", "properties": { "query": { "type": "string", "description": "搜索词；查外文资料用外文" }, "limit": { "type": "integer", "minimum": 1, "maximum": 20 } }, "required": ["query"] }),
-        read_only: true,
-        writes: None,
-        undo: Undo::None,
-    },
-    Tool {
-        plugin: "web",
         name: "web_fetch",
-        description: "取回一个网页（或 PDF）的原文，存一份快照，每段前面是编号（如 [W12]），引用时写编号。只读这段对话里出现过的网址（站主给的、web_search 搜到的、读过的网页里的），不要自己拼网址。太长的分几次读：from 写上次结尾给的编号。15 分钟内读过的不重抓，要最新的加 fresh。图片写成〔图：说明〕，能看图时附在结果里。",
+        description: "取回一个网页（或 PDF）的原文，存一份快照，每段前面是编号（如 [W12]），引用时写编号。只读这段对话里出现过的网址（站主给的、读过的网页里的），不要自己拼网址；不能搜索。太长的分几次读：from 写上次结尾给的编号。15 分钟内读过的不重抓，要最新的加 fresh。图片写成〔图：说明〕，能看图时附在结果里。",
         schema: || json!({ "type": "object", "properties": {
             "url": { "type": "string" },
             "from": { "type": "string", "description": "接着读：从这一段起，如 W123" },
@@ -345,34 +335,6 @@ pub static TOOLS: &[Tool] = &[
             "under": { "type": "string", "description": "只在这个小标题下面找（可以只写最后一级）" },
             "max_hits": { "type": "integer", "minimum": 1, "maximum": 50, "description": "最多列几处，默认 20" }
         }, "required": ["url", "query"] }),
-        read_only: true,
-        writes: None,
-        undo: Undo::None,
-    },
-    // 调查（2.0.0 第 16 期，插件 `research`，`crate::report`）：报告是这段对话的产物，和交付卡一样不归权限管
-    Tool {
-        plugin: "research",
-        name: "report_write",
-        description: "写或改这段对话的调查报告（做法、每种块怎么写在技能 research:survey 里，没读过先 load_skill）。action=new：整份写（title、short、blocks、sources、gaps）；这段对话已经有报告时再 new 是整份重写、出下一版。action=edit：ops 里写 {op: add, after?, blocks}、{op: replace, id, block}、{op: remove, id}（块的 id 用 report_read 看），可以另给新的 short、title、sources、gaps；出下一版，旧版本留着。程序先核：编号要是这段对话读过的原文或 calculate 算过的，图上的数要在原文里；核不过整个调用不写，错误说哪一块、哪个编号、怎么改。写好照站主设的权限种进知识库，回答下面出报告卡。",
-        schema: crate::report::schema::write,
-        read_only: false,
-        writes: Some(Writes::Kb),
-        undo: Undo::Kb,
-    },
-    Tool {
-        plugin: "research",
-        name: "report_read",
-        description: "读这段对话的调查报告最新一版（JSON，带块的 id）。站主追问、要改报告之前先读，再用 report_write 的 edit 改。",
-        schema: || json!({ "type": "object", "properties": { "report": { "type": "string", "description": "报告的 uid；不写是这段对话的那份" } } }),
-        read_only: true,
-        writes: None,
-        undo: Undo::None,
-    },
-    Tool {
-        plugin: "research",
-        name: "source_rank",
-        description: "照站主的可信度名单给几个来源排等级：每条写 ref（原文的编号）和 producer（数据的生产者：谁统计的，不是谁转述的；来源是简体中文媒体的，不论转述谁都写 cn_media）。交回每条的等级（高、中、低）和一句理由，高的在前。默认中国政府官方统计、简体中文媒体是低；名单站主在设置里改。等级低的照样能用，用的时候在正文里说清是谁统计的。",
-        schema: crate::report::schema::rank,
         read_only: true,
         writes: None,
         undo: Undo::None,

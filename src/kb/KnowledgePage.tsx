@@ -235,7 +235,7 @@ export function KnowledgePage() {
                   i={i}
                   on={m.uid === open}
                   picked={picked.includes(m.uid)}
-                  onClick={(e) => (choosing || e.metaKey || e.shiftKey ? pick(m.uid) : isReport(m) && m.sourceRef ? nav.openReport(m.sourceRef) : setOpen(m.uid === open ? null : m.uid))}
+                  onClick={(e) => (choosing || e.metaKey || e.shiftKey ? pick(m.uid) : setOpen(m.uid === open ? null : m.uid))}
                 />
               ))}
             </div>
@@ -292,7 +292,7 @@ function Card({ m, i, on, picked, onClick }: { m: Material; i: number; on: boole
       {dateOf(m.tendedAt)}
     </span>
   );
-  const tx = m.body ? <span className="tx">{clip(shownBody(m), 120)}</span> : null;
+  const tx = m.body ? <span className="tx">{clip(m.body, 120)}</span> : null;
   let inner: React.ReactNode;
   switch (m.kind) {
     case "full":
@@ -474,11 +474,6 @@ function Card({ m, i, on, picked, onClick }: { m: Material; i: number; on: boole
   );
 }
 
-/** 点开是报告页的 */
-const isReport = (m: Material) => m.sourceKind === "report";
-/** 卡片和侧栏里显示的正文。调研报告种进来的是 Markdown：开头那行「# 标题」和标题重复，小标题带 #，都不露出来 */
-const shownBody = (m: Material) => (isReport(m) ? m.body.replace(/^#\s[^\n]*\n+/, "").replace(/^#{1,6}\s+/gm, "") : m.body);
-
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}……` : s);
 
 /** 右边的面板：一份材料 */
@@ -570,7 +565,7 @@ function MaterialPanel({ m, kb, kbs, focus, onClose, onImport }: { m: Material |
           {m.sub && <p className="s">{m.sub}</p>}
           {edit ? <textarea className="pith-field" value={body} onChange={(e) => setBody(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setEdit(false)} /> : reads ? <Original m={m} focus={focus} file={localPdf} /> : m.body && (
             <p className="t selectable">
-              <Refs text={shownBody(m)} />
+              <Refs text={m.body} />
             </p>
           )}
           {!edit && (pdf !== null || localPdf !== null) && m.passages === 0 && <p className="t kb-waiting">在读</p>}
@@ -597,14 +592,9 @@ function MaterialPanel({ m, kb, kbs, focus, onClose, onImport }: { m: Material |
                     阅读 <i className="ar not-italic">→</i>
                   </button>
                 )}
-                {isReport(m) && m.sourceRef && (
-                  <button className="pith-button pith-sweep" onClick={() => nav.openReport(m.sourceRef!)}>
-                    看报告 <i className="ar not-italic">→</i>
-                  </button>
-                )}
                 {origin && (
                   <button
-                    className={`pith-button ${pdf !== null || localPdf !== null || isReport(m) ? "pith-button--quiet" : "pith-sweep"}`}
+                    className={`pith-button ${pdf !== null || localPdf !== null ? "pith-button--quiet" : "pith-sweep"}`}
                     onClick={() => {
                       const { target } = origin;
                       nav.openChat(target);

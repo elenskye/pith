@@ -1,4 +1,4 @@
-//! 跑一批工具调用：只读的（计算、查知识库、查文献库、联网、子代理）一批里并行跑，最多 `Limits::parallel` 个一起；
+//! 跑一批工具调用：只读的（计算、查知识库、查文献库、取网页、子代理）一批里并行跑，最多 `Limits::parallel` 个一起；
 //! 问题卡、交付卡、改东西的按顺序。`run_one` 照工具名分派。
 
 use serde_json::Value;
@@ -14,8 +14,7 @@ impl Toolbox {
     /// 再单独跑它（「先读再改」「先改再读」都照写的来）。同一批里既派了「工」又派了「审」：「审」等「工」做完再开始
     /// （它要审的是改完的样子）。结果按原来的顺序
     ///
-    /// 主对话（不是子代理）多两件：读进了插件的技能、还没问过站主的调用先拦下（`crate::harness::gate`）；`calculate` 接着这段对话编号
-    /// （C1、C2……，报告里引 `[C1]`），`report_write` 拿这一回到现在读过的、算过的去核（`msgs` 是这一回到现在的整段对话）
+    /// 主对话（不是子代理）的 `calculate` 接着这段对话编号（C1、C2……，回答里引 `[C1]`；`msgs` 是这一回到现在的整段对话）
     pub fn run_all(&self, ctx: &Ctx, calls: &[(String, String, Value)], msgs: &[crate::gateway::Message], out: &mut Outcome) -> Vec<ToolOut> {
         let mut results: Vec<Option<ToolOut>> = (0..calls.len()).map(|_| None).collect();
         // 攒着的只读批：（第几个调用, 子代理的序号：这一回里第几个子代理）
@@ -41,23 +40,14 @@ impl Toolbox {
         // 下一个计算的编号（用到才数）
         let mut calc_next: Option<u32> = None;
         for (i, (_, name, input)) in calls.iter().enumerate() {
-            if !self.sub && self.has(name) {
-                // 关掉的插件的「先问」跟着没有（旧对话里读进过它的技能也不拦）
-                if let Some(why) = crate::harness::gate::ask_first(name, input, msgs, &|p| self.plugin_off(p) || (p == crate::report::PLUGIN && ctx.env.report().is_some())) {
-                    let mut r = ToolOut::error(why);
-                    r.gated = true;
-                    results[i] = Some(r);
-                    continue;
-                }
-                if name == "calculate" && input.get(BAD_INPUT_KEY).is_none() {
-                    let next = calc_next.get_or_insert_with(|| {
-                        let mut all = ctx.env.saved_calcs();
-                        all.extend(crate::report::seen_in(msgs).calcs);
-                        all.keys().max().copied().unwrap_or(0) + 1
-                    });
-                    results[i] = Some(numbered_calc(input, next));
-                    continue;
-                }
+            if !self.sub && self.has(name) && name == "calculate" && input.get(BAD_INPUT_KEY).is_none() {
+                let next = calc_next.get_or_insert_with(|| {
+                    let mut all = ctx.env.saved_calcs();
+                    all.extend(crate::chat::calcs::seen_in(msgs).calcs);
+                    all.keys().max().copied().unwrap_or(0) + 1
+                });
+                results[i] = Some(numbered_calc(input, next));
+                continue;
             }
             match self.read_only(name) {
                 Some(true) => {
@@ -99,7 +89,7 @@ impl Toolbox {
                 Some(_) => {
                     flush(&mut batch, &mut results);
                     claimed.clear();
-                    results[i] = Some(if name == "report_write" && !self.sub { self.report_write(ctx, input, msgs, &done_before(calls, &results[..i])) } else { self.run_one(ctx, name, input, out.subagents) });
+                    results[i] = Some(self.run_one(ctx, name, input, out.subagents));
                 }
                 None => results[i] = Some(ToolOut::error(format!("没有叫 {name} 的工具。"))),
             }
@@ -113,7 +103,7 @@ impl Toolbox {
             return ToolOut::error(format!("参数不是完整的 JSON（可能被截断）：{}。重新调用一次。", raw.as_str().unwrap_or("")));
         }
         // 写的工具（文献库、知识库、换预设）：权限只在这一处查，真改库只经它（2.0.0 第 14 期）
-        if TOOLS.iter().any(|t| t.name == name && perms::managed(t) && !perms::partial(name)) {
+        if TOOLS.iter().any(|t| t.name == name && perms::managed(t)) {
             return perms::call(ctx, self, name, input);
         }
         let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
@@ -148,14 +138,6 @@ impl Toolbox {
                 Err(e) => ToolOut::error(e),
             },
             "ask_role" => guest(ctx, &s("role"), &s("question"), seq),
-            "report_read" => match ctx.env.report_read(input.get("report").and_then(Value::as_str)) {
-                Ok(text) => ToolOut::ok(text, Step::new("read", "读了报告")),
-                Err(e) => ToolOut::error(e),
-            },
-            "source_rank" => match crate::report::rank_sources(input, &ctx.env.trust()) {
-                Ok(text) => ToolOut::ok(text, Step::new("lib", format!("给 {} 个来源排了等级", input["sources"].as_array().map_or(0, Vec::len)))),
-                Err(e) => ToolOut::error(e),
-            },
             "load_skill" => {
                 let name = s("name");
                 match ctx.env.skill(&name) {
@@ -338,14 +320,6 @@ impl Toolbox {
                     Err(e) => ToolOut::error(e),
                 }
             }
-            "web_search" => {
-                let q = s("query");
-                let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(6).clamp(1, 20) as usize;
-                match ctx.env.web_search(&q, limit) {
-                    Ok((text, n)) => ToolOut::ok(text, Step::new("web", format!("在网上搜「{}」：{n} 条", short(&q, 20)))),
-                    Err(e) => ToolOut::error(format!("搜不了：{e}")),
-                }
-            }
             n if self.engine_tools().any(|t| t.name() == n) => {
                 let writer = self.engine_tools().any(|t| t.name() == n && t.writes);
                 let (kind, what) = engine_step(n, input, writer);
@@ -357,7 +331,7 @@ impl Toolbox {
             "web_fetch" => {
                 let from = input.get("from").and_then(Value::as_str).and_then(|h| h.trim().trim_start_matches(['W', 'w']).parse().ok());
                 let flag = |k: &str| input.get(k).and_then(Value::as_bool).unwrap_or(false);
-                let ask = WebAsk { url: s("url"), from, fresh: flag("fresh"), render: flag("render"), vision: ctx.model.spec().vision(), local: false };
+                let ask = WebAsk { url: s("url"), from, fresh: flag("fresh"), render: flag("render"), vision: ctx.model.spec().vision() };
                 match ctx.env.web_fetch(&ask) {
                     Ok(r) => ToolOut::ok(r.text, Step::new("web", if from.is_some() { format!("接着读 {} 的网页", r.site) } else { format!("取回了 {} 的网页", r.site) })).with_images(r.images),
                     Err(e) => ToolOut::error(format!("这个网页没取到：{e}")),
@@ -389,18 +363,7 @@ impl Toolbox {
                         Err(e) => return ToolOut::error(format!("整章拿不到：{e}")),
                     }
                 }
-                let (task, mut draft, paths) = (s("task"), s("draft"), paths_of(input));
-                // 「审」核报告（2.0.0 第 16 期）：最新一版写成带原编号、块 id 的草稿
-                let report = s("report");
-                if !report.is_empty() {
-                    if input["kind"].as_str() != Some("review") {
-                        return ToolOut::error("report 只给 kind=review：让「审」对着这段对话读过的原文核这份报告。");
-                    }
-                    match ctx.env.report_draft(&report) {
-                        Ok(d) => draft = d,
-                        Err(e) => return ToolOut::error(e),
-                    }
-                }
+                let (task, draft, paths) = (s("task"), s("draft"), paths_of(input));
                 let brief = Brief { kind: input["kind"].as_str().unwrap_or("read"), title: &title, task: &task, materials: &materials, paths: &paths, draft: &draft, background: input.get("background").and_then(Value::as_bool).unwrap_or(false), given: &given };
                 delegate(ctx, &brief, seq)
             }
@@ -419,44 +382,6 @@ fn numbered_calc(input: &Value, next: &mut u32) -> ToolOut {
             ToolOut::ok(format!("C{n} = {e} = {v}"), Step::new("compute", format!("算了 {} = {v}", short(&e, 40))))
         }
         Err(why) => ToolOut::error(format!("算不了：{why}")),
-    }
-}
-
-/// 同一批里排在前面、已经跑完的调用和结果（还没并进对话）：`report_write` 看得到同一批里刚读的
-fn done_before(calls: &[(String, String, Value)], results: &[Option<ToolOut>]) -> [crate::gateway::Message; 2] {
-    use crate::gateway::{Message, Part, Role};
-    let (mut asked, mut said) = (Vec::new(), Vec::new());
-    for ((id, name, input), r) in calls.iter().zip(results) {
-        if let Some(r) = r.as_ref().filter(|r| !r.is_error) {
-            asked.push(Part::ToolCall { call_id: id.clone(), name: name.clone(), input: input.clone(), signature: None });
-            said.push(Part::ToolResult { call_id: id.clone(), output: r.output.clone(), is_error: false, images: Vec::new() });
-        }
-    }
-    [Message { role: Role::Assistant, parts: asked }, Message { role: Role::User, parts: said }]
-}
-
-impl Toolbox {
-    /// `report_write`：这一回到现在读过的、算过的（`msgs` 是到这一批之前的整段，`batch` 是同一批里已经跑完的），加上库里存下的计算，
-    /// 交给环境去核、去写；写好了，种进知识库那一步照权限走（`perms::plant_report`）
-    fn report_write(&self, ctx: &Ctx, input: &Value, msgs: &[crate::gateway::Message], batch: &[crate::gateway::Message]) -> ToolOut {
-        if let Some(raw) = input.get(BAD_INPUT_KEY) {
-            return ToolOut::error(format!("参数不是完整的 JSON（可能被截断）：{}。重新调用一次。", raw.as_str().unwrap_or("")));
-        }
-        let mut seen = crate::report::seen_in(msgs);
-        let more = crate::report::seen_in(batch);
-        seen.handles.extend(more.handles);
-        seen.calcs.extend(more.calcs);
-        for (n, c) in ctx.env.saved_calcs() {
-            seen.calcs.entry(n).or_insert(c);
-        }
-        match ctx.env.report_write(input, &seen) {
-            Ok(saved) => {
-                let mut r = perms::plant_report(ctx, self, &saved);
-                r.report = Some(saved.card);
-                r
-            }
-            Err(e) => ToolOut::error(e),
-        }
     }
 }
 

@@ -42,7 +42,6 @@ static BUILTIN: &[Builtin] = &[
     ("files", include_str!("../defaults/plugins/files/.claude-plugin/plugin.json"), &[]),
     ("word", include_str!("../defaults/plugins/word/.claude-plugin/plugin.json"), &[]),
     ("excel", include_str!("../defaults/plugins/excel/.claude-plugin/plugin.json"), &[]),
-    ("research", include_str!("../defaults/plugins/research/.claude-plugin/plugin.json"), &[("survey", include_str!("../defaults/plugins/research/skills/survey/SKILL.md"))]),
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -59,10 +58,6 @@ pub struct Plugin {
     /// 引擎那几组：哪个引擎
     pub engine: Option<String>,
     pub skills: Vec<Skill>,
-    /// 输入框里的斜杠命令（`/research`）：这一句前面先读进这个插件的第一个技能（2.0.0 第 16 期）
-    pub command: Option<String>,
-    /// 先问几题（`harness::gate`，2.0.0 第 16 期）：读进这个插件的技能以后，`before` 里的工具要先问过站主
-    pub ask_first: Option<AskFirst>,
     /// 流程图（有做法的才有）
     pub flow: Vec<FlowNode>,
 }
@@ -156,17 +151,6 @@ pub fn flow_problems(p: &Plugin) -> Vec<String> {
     out
 }
 
-/// 插件声明的「先问」：读进技能以后，`before` 里的工具（`delegate:search` 指 `delegate` 且 `kind = search`）在站主答过一张
-/// 至少 `questions` 题的 ASK 卡（或点了「跳过」）之前调不了
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AskFirst {
-    pub questions: usize,
-    /// 问什么（写进拒的那一句，如「范围、口径和时间、拿来做什么」）
-    pub hint: String,
-    pub before: Vec<String>,
-}
-
 /// 一个技能
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -225,12 +209,6 @@ pub fn parse_plugin(name: &str, json: &str, skills: &[(&str, &str)]) -> Result<P
         required: p["required"].as_bool().unwrap_or(false),
         tools: p["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
         engine: p.get("engine").and_then(Value::as_str).map(str::to_string),
-        command: p.get("command").and_then(Value::as_str).map(|c| c.trim().to_string()).filter(|c| !c.is_empty()),
-        ask_first: p.get("ask_first").filter(|a| a.is_object()).map(|a| AskFirst {
-            questions: a["questions"].as_u64().unwrap_or(1).max(1) as usize,
-            hint: s(a, "hint"),
-            before: a["before"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
-        }),
         flow: parse_flow(&p["flow"], name, first.as_deref())?,
         skills,
     })
@@ -351,21 +329,9 @@ pub fn skill_on(s: &Skill, off: &[String]) -> bool {
     s.origin.strip_prefix("plugin:").is_none_or(|p| !off.iter().any(|o| o == p))
 }
 
-/// 斜杠命令对着的是一个关掉的插件：交回它的中文名
-pub fn command_off(typed: &str, off: &[String]) -> Option<String> {
-    let typed = typed.trim().trim_start_matches('/');
-    builtin().iter().find(|p| off.contains(&p.name) && p.command.as_deref().is_some_and(|c| c.trim_start_matches('/') == typed)).map(|p| p.title.clone())
-}
-
 /// 插件的中文名（不认得的原样）
 pub fn title(name: &str) -> String {
     builtin().iter().find(|p| p.name == name).map(|p| p.title.clone()).unwrap_or_else(|| name.to_string())
-}
-
-/// 斜杠命令（`/research`、`research`）对着的技能：那个插件的第一个技能
-pub fn by_command(typed: &str) -> Option<String> {
-    let typed = typed.trim().trim_start_matches('/');
-    builtin().iter().find(|p| p.command.as_deref().is_some_and(|c| c.trim_start_matches('/') == typed)).and_then(|p| p.skills.first()).map(|s| s.name.clone())
 }
 
 /// 引擎那一组的插件名（`pdf` → `pdf`、`txt` → `files`）
@@ -618,7 +584,7 @@ mod tests {
     #[test]
     fn builtin_plugins_read_and_match_the_tools() {
         let all = builtin();
-        assert_eq!(all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["basic", "kb", "library", "web", "project", "pdf", "files", "word", "excel", "research"]);
+        assert_eq!(all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["basic", "kb", "library", "web", "project", "pdf", "files", "word", "excel"]);
         assert!(all.iter().all(|p| !p.title.is_empty() && p.version == "2.0.0"));
         // 图标就是插件名，方案 pith 同步进来的 marks/plugins/ 里有这一枚
         let marks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/vendor/pith/marks");
@@ -644,40 +610,14 @@ mod tests {
         let skills = builtin_skills();
         assert_eq!(skills[0].name, "project:write-skill");
         assert!(skills[0].title == "写项目技能" && skills[0].description.contains("propose_skill") && skills[0].body.starts_with("# 写项目技能"));
-        // 调查（2.0.0 第 16 期）：斜杠命令、先问三题、技能
-        let r = all.iter().find(|p| p.name == "research").unwrap();
-        assert_eq!((r.title.as_str(), r.command.as_deref()), ("调查", Some("/research")));
-        let a = r.ask_first.as_ref().unwrap();
-        assert_eq!((a.questions, a.before.as_slice()), (3, ["web_search".to_string(), "web_fetch".into(), "web_find".into(), "delegate:search".into(), "delegate:find".into(), "delegate:read".into()].as_slice()));
-        assert!(all.iter().filter(|p| p.name != "research").all(|p| p.command.is_none() && p.ask_first.is_none()));
-        assert_eq!(by_command("/research").as_deref(), Some("research:survey"));
-        assert_eq!(by_command("research").as_deref(), Some("research:survey"));
-        assert_eq!(by_command("调查"), None);
-        assert_eq!(by_command("format"), None);
-        let survey = skills.iter().find(|s| s.name == "research:survey").unwrap();
-        assert_eq!(survey.title, "深度调研");
-        for station in ["## 问", "## 拆", "## 找", "## 读", "## 审", "## 写", "## 留"] {
-            assert!(survey.body.contains(station), "技能里没有「{station}」");
-        }
-        for tool in ["report_write", "report_read", "source_rank", "ask_user"] {
-            assert!(survey.body.contains(tool), "技能里没写 {tool}");
-        }
     }
 
     #[test]
     fn flows_hold_together() {
-        // 自带插件的图都没毛病；只有「调查」有图，照技能的小标题
+        // 自带插件的图都没毛病
         for p in builtin() {
             assert_eq!(flow_problems(p), Vec::<String>::new(), "{} 的流程图", p.name);
-            assert_eq!(p.flow.is_empty(), p.name != "research", "{}", p.name);
         }
-        let r = builtin().iter().find(|p| p.name == "research").unwrap();
-        let steps: Vec<&str> = r.flow.iter().filter_map(|n| if let FlowNode::Step { heading, skill } = n { assert_eq!(skill, "research:survey"); Some(heading.as_str()) } else { None }).collect();
-        assert_eq!(steps, ["问", "拆", "找", "读", "写", "审", "留"]);
-        assert!(r.flow.iter().any(|n| matches!(n, FlowNode::Branch { yes, no, .. } if yes == &[FlowNode::Back { to: "写".into() }] && no.is_empty())), "审出毛病回去改");
-        let v = serde_json::to_value(&r.flow[6]).unwrap();
-        assert_eq!(v, serde_json::json!({ "kind": "branch", "label": "要改", "yes": [{ "kind": "back", "to": "写" }], "no": [] }));
-        assert_eq!(serde_json::to_value(&r.flow[0]).unwrap(), serde_json::json!({ "kind": "step", "skill": "research:survey", "heading": "问" }));
 
         // 写错的图：测试挂得住
         let skill = [("way", "---\nname: way\n---\n# 做法\n\n## 甲\n\n先做。\n\n## 乙\n\n再做。\n")];
@@ -742,10 +682,10 @@ mod tests {
         assert_eq!(mine[0].path.as_deref(), Some("skills/chat/tidy/SKILL.md"));
         let project = vec![Skill { name: "tidy".into(), description: "项目里的".into(), title: "tidy".into(), origin: "project".into(), path: None, icon: String::new(), body: String::new() }];
         let all = merge(&[builtin_skills(), mine, project]);
-        assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["project:write-skill", "research:survey", "tidy"]);
-        assert_eq!(all[2].origin, "project", "同名的项目技能盖过站主的");
-        assert_eq!(merge(&[builtin_skills(), user_skills(&dir), vec![]])[2].origin, "user");
-        assert_eq!(catalog(&all, "技能：").unwrap(), format!("技能：\n- project:write-skill：{}\n- research:survey：{}\n- tidy：项目里的", all[0].description, all[1].description));
+        assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["project:write-skill", "tidy"]);
+        assert_eq!(all[1].origin, "project", "同名的项目技能盖过站主的");
+        assert_eq!(merge(&[builtin_skills(), user_skills(&dir), vec![]])[1].origin, "user");
+        assert_eq!(catalog(&all, "技能：").unwrap(), format!("技能：\n- project:write-skill：{}\n- tidy：项目里的", all[0].description));
         let _ = std::fs::remove_dir_all(dir);
     }
 

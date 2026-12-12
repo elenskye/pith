@@ -1,5 +1,5 @@
 // 设置 › 用量与费用（1.3.4 从「模型与费用」分出来）：本月花了多少（大圈、每天的细柱、各家、缓存命中、月上限）、
-// 两个上限（月上限、一回最多查几轮）、最近的几笔。所有模型、搜索、转换接口合计一个月上限；
+// 两个上限（月上限、一回最多查几轮）、最近的几笔。所有模型、转换接口合计一个月上限；
 // 发之前按最坏情况估、超了不发，人民币按「模型预设」里的汇率折美元。1.3.5 规则 0：这些说明不上界面。
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
@@ -10,7 +10,7 @@ import { money } from "@/shared/format";
 import { UsageRing, DayBars } from "@/chat/Usage";
 import { useModelStatus, useSet } from "@/settings/ApiSettings";
 
-// research_search、research_fetch 是 Claude 的网页搜索、抓取，concept_search 是 OpenAI 的网页搜索（账本里的名字没改）；
+// 以前的账照旧显示：chat_web 是 3.0.0 以前对话里的联网搜索，research_search、research_fetch 是 Claude 的网页搜索、抓取，concept_search 是 OpenAI 的网页搜索；
 // 别的 research* 是 2.0.0 以前事实调查留下的账，别的 concept* 是 3.0.0 以前概念研究留下的账
 const PURPOSE: Record<string, string> = { chat: "对话", chat_subagent: "子代理", chat_web: "联网", extract: "排版", plan: "排版", kb_import: "导入文献库", research_search: "网页搜索", research_fetch: "网页抓取", concept_search: "网页搜索" };
 const purpose = (p: string) => PURPOSE[p] ?? (p.startsWith("research") ? "事实调查" : p.startsWith("concept") ? "概念研究" : p);
