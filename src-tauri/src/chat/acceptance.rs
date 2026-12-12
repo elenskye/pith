@@ -5,7 +5,7 @@
 //! 打包版设 `PITH_DATA_DIR` 指过去就能在 App 里看这些对话。
 //!
 //! ```bash
-//! PITH_LOCAL_MODELS=real PITH_API_KEY_FILE=<名字=密钥 的文件> PITH_ACCEPT_DIR=local/acceptance-1.1.0/data \
+//! PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹> PITH_API_KEY_FILE=<名字=密钥 的文件> PITH_ACCEPT_DIR=local/acceptance-1.1.0/data \
 //! PITH_BOOK_EN=local/wealth-of-nations/en-penguin-skinner.epub PITH_BOOK_ZH=local/wealth-of-nations/zh-yang-jingnian-2011.epub \
 //! PITH_ROUNDS=anthropic,openai,deepseek,google,chapter,followup [PITH_VERTEX_PROJECT=<项目 ID>] cargo test -p pith real_chat_acceptance -- --ignored --nocapture
 //! ```
@@ -65,7 +65,7 @@ pub(super) fn shelve(state: &AppState) -> String {
     if made > 0 {
         println!("补向量 {made} 块，{:.0} 秒", started.elapsed().as_secs_f32());
     }
-    let m = state.local.model(crate::local::Svc::Embedding).unwrap().key;
+    let m = state.local.model(crate::local::Svc::Embedding).unwrap().vec_tag();
     let n = state.with_db(|c| crate::kb::align::refine_all(c, &m, &crate::text::now_iso())).unwrap();
     if n > 0 {
         println!("用向量重新对齐：{n} 对");
@@ -221,7 +221,6 @@ fn real_chat_acceptance() {
         total += a.cost;
         convs.push((r.name, a.uid));
     }
-    state.local.stop_ours_on_exit();
     let ledger = crate::agent::usage::Ledger::new(&root).all().unwrap();
     let month: f64 = ledger.iter().filter(|c| !c.mock).map(|c| c.cost_usd).sum();
     println!("这一次 ${total:.4}；这个目录的账本一共 ${month:.4}（{} 行）", ledger.len());
@@ -351,7 +350,7 @@ fn check_marks(state: &AppState, cites: &[cite::Cite]) -> (usize, usize) {
 }
 
 /// ```bash
-/// PITH_LOCAL_MODELS=real PITH_API_KEY_FILE=<名字=密钥 的文件> PITH_ACCEPT_DIR=local/acceptance-1.2.0/data \
+/// PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹> PITH_API_KEY_FILE=<名字=密钥 的文件> PITH_ACCEPT_DIR=local/acceptance-1.2.0/data \
 /// ZOTERO_COPY_DIR=~/ResearchLab-test/zotero-copy PITH_EXTRA_PDFS=<扫描件,扫描件> \
 /// PITH_ROUNDS=zh_trust,zh_follow,… cargo test -p pith real_pdf_acceptance -- --ignored --nocapture
 /// ```
@@ -384,7 +383,6 @@ fn real_pdf_acceptance() {
         total += a.cost;
         convs.push((r.name, a.uid));
     }
-    state.local.stop_ours_on_exit();
     println!("这一次 ${total:.4}；这个目录的账本一共 ${:.4}", spent());
     for (n, u) in &convs {
         println!("对话 {n}：{u}");
@@ -529,7 +527,7 @@ fn kb_to_library(state: &AppState, root: &std::path::Path, keys: &str, kb: &str)
 }
 
 /// ```bash
-/// PITH_LOCAL_MODELS=real PITH_API_KEY_FILE=<名字=密钥 的文件> PITH_ACCEPT_DIR=$PWD/local/acceptance-1.3.0/data \
+/// PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹> PITH_API_KEY_FILE=<名字=密钥 的文件> PITH_ACCEPT_DIR=$PWD/local/acceptance-1.3.0/data \
 /// PITH_FOLDER=$PWD/local/import-1.3.0/资料 PITH_URLS=<网址,网址> [PITH_TO_LIBRARY=<题名里的字,…>] \
 /// PITH_ROUNDS=thesis,novel,… cargo test -p pith real_kb_acceptance -- --ignored --nocapture
 /// ```
@@ -565,7 +563,6 @@ fn real_kb_acceptance() {
         total += a.cost;
         convs.push((r.name, a.uid));
     }
-    state.local.stop_ours_on_exit();
     println!("这一次 ${total:.4}；这个目录的账本一共 ${:.4}", spent());
     for (n, u) in &convs {
         println!("对话 {n}：{u}");

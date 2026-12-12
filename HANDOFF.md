@@ -27,7 +27,8 @@
     - 快照放宽：`undo::before_write(数据目录, studio, 文件夹)`，Studio 下除了 `Library/`、`Sources/`、`LLM/`、`CLI/`、`Chats/Pith/` 和根以外的文件夹都能拍；3.1.0 的 `Notes/` 直接调。
     - 库：`0035_studio_sources.sql` 加 `web_pages.path/size`、`web_images.path/size`、`kb_files.copy_path`、`kb_images.path/size`、`conversations.path`。整库导出格式版本 3：`library.json` + `files/`（`Library/` 和 `Sources/` 里库里记着的）+ `files.json` + `skills/`；没有 `data/` 了；格式 1、2 都拒收。
     - 数据目录现在只剩：库和两个派生库、`backups/`、`exports/`、`snapshots/`、`cache/text/`、`chat-images/`（对话里贴的图）、`agent/usage.jsonl`、`Trash/`（只在非正式版，代替系统废纸篓）。
-  - 还没做：第 4 步本机服务（在做）、第 5 步命令行工具页、第 6 步收尾（文档、真窗口、装正式版）。
+  - **第 4 步「本机服务」做完**（12-13，`local/`）：位置 `<Studio>/LLM`（`PITH_LLM_DIR` 能覆盖），只认第 3 版清单；启动后在后台起向量（8081）和重排（8082），先看 `/health`，已起好的直接用；退出、闲置都不停，没有任何代码调 `stop`。端口上跑着清单里同一类的哪一项就用哪一项（柚儿园换过模型也照用，不在清单里的才报错、退回按词）；没人起时起第一项（`llmctl.sh start <键> --by pith`）。向量的签名是「键/维数」（如 `qwen3-embedding-0.6b/1024`），模型或维数变了旧向量重算。重排：分数是余弦，门槛 0.05（和柚儿园一样，依据 `LLM/INSTALLATION.md` 的实测），每批条数和长度上限照清单。开发版的 Studio 里 `LLM/` 是空的，所以开发版默认关；要接真服务设 `PITH_LLM_DIR` 加 `PITH_LOCAL_MODELS=real`。换了 Studio 位置要重开 Pith 才指过去。候选池 `POOL` 还是 64（分 3 批送重排），没照清单的 25 降。
+  - 还没做：第 5 步命令行工具页（在做）、第 6 步收尾（文档、真窗口、装正式版）。
 - **3.x 的计划排好了**（12-12，只动文档、没改代码）：站主给了两份简报，Pith 改做中枢，分 3.0.0–3.4.0 五版，引擎跟着出 1.3.0–1.5.0。
   - 简报收在 `docs/brief-3.x.md`（开头写着 12-12 用 ASK 定的四条：3.0.0 不分 Phase；升级时只留设置和密钥、其余清空；联网搜索和命令行 `pith` 都在 3.0.0 去掉）；分期在 `ROADMAP.md`「接下来」；引擎的在 `../agent-engine/docs/plans/1.3-1.5.md` 和它的 `ROADMAP.md`。`README.md` 文档分工加了一行。
   - 盘点的数（两个 Haiku 子代理查的，没逐条复核）：3.0.0 整块删约 2.3 万行（Rust 约 1.9 万、前端约 0.4 万），约 90 个文件跟着改；`concept/` 没有一个文件能整删（文本层和概念研究混在 `commands.rs`、`store.rs`）；`web/claude.rs` 的 `base64_decode` 被 `project/notebook.rs`、`report/` 用，`concept/responses.rs` 被 `web/native.rs` 用，删之前先搬；`project/undo.rs`、`sweep.rs`、`git.rs`、`workers.rs` 的「笔」要留给 Studio 的快照。
@@ -43,6 +44,7 @@
 
 ## 测试
 
+- **3.0.0 第 4 步以后**（2026-12-13）：子代理跑的五条命令全过（Rust 731 过、36 忽略，clippy 0 警告，前端 84）。启停只在假的 `llmctl.sh` 和假的 `/health` 上测过，真服务没碰（留到正式版验收）。
 - **3.0.0 第 3 步后半段以后**（2026-12-12）：子代理跑的五条命令全过（Rust 727 过、36 忽略，clippy 0 警告，前端 84）。
 - **3.0.0 第 3 步前半段以后**（2026-12-12）：子代理跑的五条命令全过（Rust 725 过、36 忽略，clippy 0 警告，前端 84）；另 `cargo check --release -p pith --lib` 过（系统废纸篓那段只在发布构建里编）。Word 插件的 29 个没重跑。
 - **3.0.0 第 2 步清库以后**（2026-12-12）：子代理跑的五条命令全过（Rust 713 过、36 忽略，clippy 0 警告，前端 84）；之后主会话在 0033 里加了清 `chat_numbers:*`，重跑 `cargo test -p pith --lib` 和 clippy 过。新测试 `old_libraries_are_reset_keeping_settings`（第 20、32 版的合成库照正式版那样打开：备份在且是旧数据、留的逐行一样、别的清空、旧文件一个不少、之后照常入库建库开对话）。

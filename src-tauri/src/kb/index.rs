@@ -2,8 +2,8 @@
 //!
 //! - **按词**：`search.kb_fts(body)`，rowid = `passages.id`；分词和查询改写沿用文献库的（中文二元组、西文前缀）。只收能读的块（正文、旁注、注释、导读）。
 //!   启动时和主库的块对一遍，对不上就整张重建；切块时随手改。
-//! - **按意思**：`search.kb_vecs(passage_id, model, sig, vec)`，本机向量模型（`crate::local`）算的、归一化的 f32；`sig` 是文字的散列，
-//!   文字变了就当没有。
+//! - **按意思**：`search.kb_vecs(passage_id, model, sig, vec)`，本机向量模型（`crate::local`）算的、归一化的 f32；`model` 是模型的 key 加维数
+//!   （`ServiceModel::vec_tag`），换了模型或维数就当没有、重算；`sig` 是文字的散列，文字变了就当没有。
 //! - **建索引**在后台线程（`start`），一批 16 块，读库、写库各拿一次锁，算向量时不拿锁；种进来、改了正文、检索时发现缺就开始。
 //!   建完一批书，有原著和译本都齐了的就用向量重新对齐一遍（`super::align`）。
 
@@ -197,7 +197,8 @@ fn store(c: &Connection, model: &str, rows: &[(i64, String)], vecs: &[Vec<f32>])
 /// 补齐向量（同步；后台线程和测试都走它）。`progress(已有, 总数)`。返回新算了几块
 pub fn index_all(db: &impl super::Db, local: &LocalModels, cancel: &AtomicBool, progress: &dyn Fn(usize, usize)) -> Result<usize, String> {
     let model = local.ensure(Svc::Embedding)?;
-    let (todo, total) = db.with(|c| missing(c, &model.key))?;
+    let tag = model.vec_tag();
+    let (todo, total) = db.with(|c| missing(c, &tag))?;
     let mut done = total - todo.len();
     progress(done, total);
     let mut made = 0;
@@ -207,7 +208,7 @@ pub fn index_all(db: &impl super::Db, local: &LocalModels, cancel: &AtomicBool, 
         }
         let texts: Vec<String> = batch.iter().map(|(_, t)| t.clone()).collect();
         let vecs = embed::embed(local, &model, &texts, None)?;
-        db.with(|c| store(c, &model.key, batch, &vecs))?;
+        db.with(|c| store(c, &tag, batch, &vecs))?;
         made += batch.len();
         done += batch.len();
         progress(done, total);
@@ -249,7 +250,7 @@ pub fn status(state: &AppState, local: &LocalModels, ix: &Indexer) -> Result<Ind
             if running && let Ok(p) = ix.progress.lock() {
                 (st.done, st.total) = *p;
             } else {
-                let (todo, total) = state.with_db(|c| missing(c, &m.key))?;
+                let (todo, total) = state.with_db(|c| missing(c, &m.vec_tag()))?;
                 st.total = total;
                 st.done = total - todo.len();
             }
@@ -288,7 +289,7 @@ pub fn start(app: &AppHandle) {
         match r {
             Ok(_) => {
                 if let Ok(m) = local.model(Svc::Embedding)
-                    && let Err(e) = state.with_db(|c| super::align::refine_all(c, &m.key, &crate::text::now_iso()))
+                    && let Err(e) = state.with_db(|c| super::align::refine_all(c, &m.vec_tag(), &crate::text::now_iso()))
                 {
                     eprintln!("用向量重新对齐失败：{e}");
                 }

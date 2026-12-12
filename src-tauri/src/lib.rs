@@ -111,7 +111,9 @@ impl AppState {
             }
             Ok(conn)
         });
-        Self { paths, db: Mutex::new(opened), epoch: AtomicU64::new(0), lookups: metadata::Queue::default(), local: std::sync::Arc::new(local::LocalModels::detect()), history: Mutex::default(), intake: import::intake::Runtime::default() }
+        // 本机模型在 Studio 的 LLM/（开发版的 Studio 在数据目录里，那里的 LLM/ 是空的：除非 PITH_LLM_DIR 另指，就是 Off）
+        let llm = opened.as_ref().map(|c| studio::resolve(c, &paths.root)).unwrap_or_else(|_| studio::Studio::new(studio::default_root(&paths.root))).llm();
+        Self { paths, db: Mutex::new(opened), epoch: AtomicU64::new(0), lookups: metadata::Queue::default(), local: std::sync::Arc::new(local::LocalModels::detect(llm)), history: Mutex::default(), intake: import::intake::Runtime::default() }
     }
 
     fn with_db<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T, String>) -> Result<T, String> {
@@ -408,7 +410,7 @@ pub(crate) fn manage_backend(app: &App, root: &std::path::Path) {
     gateway::keys::manage(app);
     // 文本层：待确认的解析
     concept::commands::manage(app);
-    // 本机的向量和重排模型（语义检索）：闲置的停掉
+    // 本机的向量和重排模型（语义检索）：后台起好，已经在跑的直接用；退出不停
     local::manage(app);
     // 对话：后台正在回答的几回（1.1.0 的 Agent 循环）
     chat::run::manage(app);
@@ -696,7 +698,6 @@ pub fn run() {
                 window::drain(app);
                 word::stop_service(app);
                 if let Some(state) = app.try_state::<AppState>() {
-                    state.local.stop_ours_on_exit();
                     state.close();
                 }
             }

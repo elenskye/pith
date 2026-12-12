@@ -1,5 +1,6 @@
 //! 把文字变成向量（本机 8081，`/v1/embeddings`）。问题按模型的模板写，存进索引的段落原样送。
 //! 一批 16 条；服务嫌某条太长时，把这一批逐条减半重试（书里偶尔有特别长的段落）。
+//! 回来的向量维数要和清单里的一样（不一样的不存，免得和别的向量混着比）。
 //! 模拟：按字和相邻两字散列成 256 维，有共同字词的更像；含「向量失败测试」的当作服务不可用。
 
 use std::time::Duration;
@@ -10,6 +11,8 @@ use super::{LocalModels, ServiceModel, Svc};
 
 pub const MOCK_FAILURE: &str = "向量失败测试";
 pub const BATCH: usize = 16;
+/// 模拟向量的维数
+pub const MOCK_DIMENSION: usize = 256;
 /// 一段最多送这么多字（8K 上下文的模型放得下；更长的只取开头）
 pub const MAX_CHARS: usize = 6000;
 
@@ -17,9 +20,9 @@ pub fn clip(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
-fn request(agent: &ureq::Agent, model: &ServiceModel, inputs: &[String]) -> Result<Vec<Vec<f32>>, Option<String>> {
+fn request(rt: &LocalModels, agent: &ureq::Agent, model: &ServiceModel, inputs: &[String]) -> Result<Vec<Vec<f32>>, Option<String>> {
     let body = json!({ "model": model.key, "input": inputs }).to_string();
-    let mut resp = agent.post(format!("{}/v1/embeddings", Svc::Embedding.root())).header("content-type", "application/json").send(body).map_err(|_| Some("连不上本机的向量服务（127.0.0.1:8081）。".to_string()))?;
+    let mut resp = agent.post(format!("{}/v1/embeddings", rt.url(Svc::Embedding))).header("content-type", "application/json").send(body).map_err(|_| Some("连不上本机的向量服务（127.0.0.1:8081）。".to_string()))?;
     let status = resp.status().as_u16();
     let text = resp.body_mut().with_config().limit(256 * 1024 * 1024).read_to_string().unwrap_or_default();
     if status != 200 {
@@ -39,6 +42,9 @@ fn request(agent: &ureq::Agent, model: &ServiceModel, inputs: &[String]) -> Resu
         if vec.is_empty() {
             return Err(Some("本机的向量服务返回了空向量。".to_string()));
         }
+        if model.dimension.is_some_and(|d| d != vec.len() as i64) {
+            return Err(Some(format!("本机的向量服务返回的是 {} 维，清单里是 {} 维。", vec.len(), model.dimension.unwrap_or_default())));
+        }
         out.push(normalized(vec));
     }
     Ok(out)
@@ -46,7 +52,6 @@ fn request(agent: &ureq::Agent, model: &ServiceModel, inputs: &[String]) -> Resu
 
 /// 每条文字一个向量（归一化过，余弦就是点积），顺序不变
 pub fn embed(rt: &LocalModels, model: &ServiceModel, texts: &[String], question_task: Option<&str>) -> Result<Vec<Vec<f32>>, String> {
-    rt.touch(Svc::Embedding);
     if rt.is_mock() {
         if texts.iter().any(|t| t.contains(MOCK_FAILURE)) {
             return Err("模拟：本机的向量服务没有就绪。".into());
@@ -61,7 +66,7 @@ pub fn embed(rt: &LocalModels, model: &ServiceModel, texts: &[String], question_
             question_task.map_or(t.clone(), |task| model.question(task, &t))
         };
         let inputs: Vec<String> = batch.iter().map(|t| prep(t, MAX_CHARS)).collect();
-        match request(&agent, model, &inputs) {
+        match request(rt, &agent, model, &inputs) {
             Ok(v) => out.extend(v),
             Err(Some(e)) => return Err(e),
             Err(None) => {
@@ -69,7 +74,7 @@ pub fn embed(rt: &LocalModels, model: &ServiceModel, texts: &[String], question_
                 for t in batch {
                     let mut max = MAX_CHARS;
                     loop {
-                        match request(&agent, model, &[prep(t, max)]) {
+                        match request(rt, &agent, model, &[prep(t, max)]) {
                             Ok(mut v) => {
                                 out.append(&mut v);
                                 break;
@@ -82,7 +87,6 @@ pub fn embed(rt: &LocalModels, model: &ServiceModel, texts: &[String], question_
                 }
             }
         }
-        rt.touch(Svc::Embedding);
     }
     Ok(out)
 }
@@ -98,14 +102,14 @@ pub fn normalized(mut v: Vec<f32>) -> Vec<f32> {
 }
 
 pub fn mock_vector(text: &str) -> Vec<f32> {
-    let mut v = vec![0f32; 256];
+    let mut v = vec![0f32; MOCK_DIMENSION];
     let chars: Vec<char> = text.to_lowercase().chars().filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation() && !"，。！？；：、（）《》「」“”".contains(*c)).collect();
     let mut add = |piece: &[char]| {
         let mut h: u32 = 2_166_136_261;
         for c in piece {
             h = (h ^ *c as u32).wrapping_mul(16_777_619);
         }
-        v[(h % 256) as usize] += 1.0;
+        v[h as usize % MOCK_DIMENSION] += 1.0;
     };
     for i in 0..chars.len() {
         add(&chars[i..=i]);
@@ -157,13 +161,13 @@ mod tests {
         assert_eq!(clip("一二三四", 2), "一二");
     }
 
-    /// 连真实的 8081（会经 llmctl.sh 启动向量服务；测完不停，等它闲置自己停或手动 `llmctl.sh stop embedding`）：
-    /// `PITH_LOCAL_MODELS=real cargo test -p pith real_embedding -- --ignored --nocapture`
+    /// 连真实的 8081（没在跑会经 llmctl.sh 启动向量服务；测完不停，要停手动 `llmctl.sh stop embedding`）：
+    /// `PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹> cargo test -p pith real_embedding -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn real_embedding() {
-        let rt = LocalModels::detect();
-        assert_eq!(rt.mode(), Mode::Real, "先设 PITH_LOCAL_MODELS=real，并确认 ~/Documents/LLM 在");
+        let rt = LocalModels::detect(PathBuf::new());
+        assert_eq!(rt.mode(), Mode::Real, "先设 PITH_LOCAL_MODELS=real 和 PITH_LLM_DIR");
         let m = rt.ensure(Svc::Embedding).unwrap();
         let q = embed(&rt, &m, &["为什么分工受市场范围的限制？".to_string()], Some("Given a question about a book, retrieve passages from the book that help answer it")).unwrap().remove(0);
         let docs = embed(&rt, &m, &["As it is the power of exchanging that gives occasion to the division of labour, so the extent of this division must always be limited by the extent of that power, or, in other words, by the extent of the market.".to_string(), "午饭 35 元，和同事吃了牛肉面。".to_string()], None).unwrap();

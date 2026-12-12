@@ -1,7 +1,11 @@
-//! 重排（本机 8082，`/v1/rerank`）：给每段文字打一个「能不能回答这个问题」的分（0…1），用来给检索结果重新排序。
-//! 模型文件自带判断的提示（Qwen3-Reranker：分数是回答「是」的概率），只送问题和段落。
-//! 一次最多送 24 段，每段只取前 1500 字（这台机器上约每秒 3600 token，30 段 200 token 的约 1.7 秒）。
-//! 模拟：模拟向量的余弦；问题里含「重排失败测试」的当作服务不可用。
+//! 重排（本机 8082，`/v1/rerank`）：给每段文字打一个「能不能回答这个问题」的分，用来给检索结果重新排序。
+//! 用哪个模型照清单（`super::models`），只送问题和段落。
+//! - 每批：清单那一项的 `candidates` 段（listwise，一批里的段落放在一起比），每段最多 `documentTokens` 个字、
+//!   问题最多 `queryTokens` 个字（按一字至少一个 token 估，宁短勿长；服务自己也会截断超长的）；清单里读不到用 24 段、1500 字。
+//! - 分数：LLM 文件夹的说明里，jina-reranker-v3.5 的分数是余弦（约 −0.2…0.8），不是概率：实测相关的 ≥ 0.19，
+//!   无关的中位 −0.13、最高 0.08；柚儿园低于 0.05 的当无关。Pith 照柚儿园用同一个门槛 `FLOOR`。
+//!   余弦和批次无关，几批的分数放在一起排。
+//! - 模拟：模拟向量的余弦（0…1，有共同字词的高），同一个门槛；问题里含「重排失败测试」的当作服务不可用。
 
 use std::time::Duration;
 
@@ -11,14 +15,19 @@ use super::embed::{clip, dot, mock_vector, normalized};
 use super::{LocalModels, ServiceModel, Svc};
 
 pub const MOCK_FAILURE: &str = "重排失败测试";
-/// 低于这个分数的和问题无关（无关的大约 0.0001）
-pub const FLOOR: f32 = 0.01;
+/// 低于这个分数的和问题无关（jina-reranker-v3.5 的余弦：相关的 ≥ 0.19，无关的最高 0.08；和柚儿园同一个数）
+pub const FLOOR: f32 = 0.05;
+/// 清单里没写 `candidates` 时一批几段
 pub const BATCH: usize = 24;
+/// 清单里没写 `documentTokens` / `queryTokens` 时每段、问题最多几个字
 pub const MAX_CHARS: usize = 1500;
+
+fn limit(v: Option<i64>, default: usize) -> usize {
+    v.and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0).unwrap_or(default)
+}
 
 /// 每段一个分数，顺序和 `passages` 一样
 pub fn scores(rt: &LocalModels, model: &ServiceModel, question: &str, passages: &[String]) -> Result<Vec<f32>, String> {
-    rt.touch(Svc::Rerank);
     if passages.is_empty() {
         return Ok(Vec::new());
     }
@@ -31,13 +40,13 @@ pub fn scores(rt: &LocalModels, model: &ServiceModel, question: &str, passages: 
     }
     let agent = LocalModels::agent(Duration::from_secs(120));
     let mut out = Vec::with_capacity(passages.len());
-    for batch in passages.chunks(BATCH) {
-        let docs: Vec<String> = batch.iter().map(|p| clip(p, MAX_CHARS)).collect();
-        let body = json!({ "model": model.key, "query": clip(question, MAX_CHARS), "documents": docs, "top_n": docs.len() }).to_string();
-        let mut resp = agent.post(format!("{}/v1/rerank", Svc::Rerank.root())).header("content-type", "application/json").send(body).map_err(|_| "连不上本机的重排服务（127.0.0.1:8082）。".to_string())?;
+    let (batch_size, doc_chars, query_chars) = (limit(model.candidates, BATCH), limit(model.document_tokens, MAX_CHARS), limit(model.query_tokens, MAX_CHARS));
+    for batch in passages.chunks(batch_size) {
+        let docs: Vec<String> = batch.iter().map(|p| clip(p, doc_chars)).collect();
+        let body = json!({ "model": model.key, "query": clip(question, query_chars), "documents": docs, "top_n": docs.len() }).to_string();
+        let mut resp = agent.post(format!("{}/v1/rerank", rt.url(Svc::Rerank))).header("content-type", "application/json").send(body).map_err(|_| "连不上本机的重排服务（127.0.0.1:8082）。".to_string())?;
         let status = resp.status().as_u16();
         let text = resp.body_mut().read_to_string().unwrap_or_default();
-        rt.touch(Svc::Rerank);
         if status != 200 {
             return Err("本机的重排服务返回了错误。".into());
         }
@@ -74,7 +83,10 @@ mod tests {
     #[test]
     fn order_keeps_the_best_above_the_floor() {
         assert_eq!(order(&[0.2, 0.9, 0.001, 0.2], 2), [1, 0]);
-        assert!(order(&[0.005, 0.0], 6).is_empty());
+        // 余弦：负的、接近 0 的都是无关
+        assert_eq!(order(&[-0.13, 0.02, 0.19], 6), [2]);
+        assert!(order(&[0.049, -0.2], 6).is_empty());
+        assert_eq!((limit(Some(25), BATCH), limit(None, BATCH), limit(Some(0), MAX_CHARS)), (25, 24, 1500));
     }
 
     #[test]
@@ -88,17 +100,17 @@ mod tests {
         assert!(scores(&rt, &m, MOCK_FAILURE, &docs).is_err());
     }
 
-    /// 连真实的 8082（会经 llmctl.sh 启动重排服务）：
-    /// `PITH_LOCAL_MODELS=real cargo test -p pith real_rerank -- --ignored --nocapture`
+    /// 连真实的 8082（没在跑会经 llmctl.sh 启动重排服务）：
+    /// `PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹> cargo test -p pith real_rerank -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn real_rerank() {
-        let rt = LocalModels::detect();
-        assert_eq!(rt.mode(), Mode::Real, "先设 PITH_LOCAL_MODELS=real，并确认 ~/Documents/LLM 在");
+        let rt = LocalModels::detect(PathBuf::new());
+        assert_eq!(rt.mode(), Mode::Real, "先设 PITH_LOCAL_MODELS=real 和 PITH_LLM_DIR");
         let m = rt.ensure(Svc::Rerank).unwrap();
         let docs = ["The division of labour is limited by the extent of the market.", "今天读完了一本小说，结尾很震撼。", "在偏僻的乡村，农民必须自己兼做屠夫、面包师和酿酒师，因为市场太小。"].map(String::from);
         let s = scores(&rt, &m, "为什么分工受市场范围的限制？", &docs).unwrap();
         println!("{s:?}");
-        assert!(s[0] > s[1] && s[2] > s[1] && s[0] > 0.3);
+        assert!(s[0] > s[1] && s[2] > s[1] && s[0] > 0.15 && s[1] < FLOOR);
     }
 }

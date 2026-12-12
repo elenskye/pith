@@ -223,13 +223,14 @@ pub fn search(db: &impl Db, local: &LocalModels, query: &str, kbs: &[String], li
     match local.model(Svc::Embedding) {
         Err(e) => note = Some(format!("{e}这次只按词找。")),
         Ok(m) => {
-            let (have, (todo, total)) = db.with(|c| Ok((vector_count(c, &m.key, &scope)?, index::missing(c, &m.key)?)))?;
+            let tag = m.vec_tag();
+            let (have, (todo, total)) = db.with(|c| Ok((vector_count(c, &tag, &scope)?, index::missing(c, &tag)?)))?;
             if have == 0 {
                 note = Some("知识库的语义索引还没建好，这次只按词找；建好以后就是按意思找。".into());
             } else {
                 match local.ensure(Svc::Embedding).and_then(|m| embed::embed(local, &m, &[q.to_string()], Some(QUERY_TASK)).map(|mut v| (m, v.remove(0)))) {
                     Ok((m, qv)) => {
-                        semantic = db.with(|c| index::nearest(c, &m.key, &qv, &scope, TOP_SEMANTIC))?;
+                        semantic = db.with(|c| index::nearest(c, &m.vec_tag(), &qv, &scope, TOP_SEMANTIC))?;
                         mode = "semantic";
                         if !todo.is_empty() {
                             note = Some(format!("语义索引还在建（{} / {} 段），没建到的这次只能按词找到。", total - todo.len(), total));

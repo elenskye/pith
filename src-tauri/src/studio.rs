@@ -52,6 +52,10 @@ impl Studio {
     pub fn chats(&self, client: &str) -> PathBuf {
         self.root.join("Chats").join(client)
     }
+    /// 本机模型（向量、重排）：清单 `config/models.json`、启停脚本 `scripts/llmctl.sh`（`crate::local`）
+    pub fn llm(&self) -> PathBuf {
+        self.root.join("LLM")
+    }
     /// 不能当项目、不能当入库来源的那几个文件夹
     pub fn sealed(&self) -> Vec<PathBuf> {
         SEALED.iter().map(|d| self.root.join(d)).collect()

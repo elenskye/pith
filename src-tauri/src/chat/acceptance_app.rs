@@ -956,7 +956,6 @@ fn real_app_acceptance() {
     }
     // 收尾：并回 WAL
     let state = d.state();
-    state.local.stop_ours_on_exit();
     state.close();
     let spent: f64 = crate::agent::usage::Ledger::new(&root).all().unwrap_or_default().iter().filter(|c| !c.mock).map(|c| c.cost_usd).sum::<f64>().max(0.0);
     println!("\n这个数据目录的账本一共 ${spent:.4}；导出在 {}", base.join("out").display());

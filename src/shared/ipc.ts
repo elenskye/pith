@@ -871,9 +871,9 @@ export type ConceptUnitView = {
   language: string;
 };
 
-export type LocalServiceModel = { key: string; name: string; context: number; query: string | null };
+export type LocalServiceModel = { key: string; id: string; name: string; context: number; dimension: number | null; query: string | null; task: string | null; candidates: number | null; documentTokens: number | null; queryTokens: number | null };
 
-/** 本机模型（~/Documents/LLM 里的向量和重排模型）的状态 */
+/** 本机模型（Studio/LLM 里的向量和重排模型）的状态 */
 export type LocalStatus = {
   mode: "real" | "mock" | "off";
   dir: string;

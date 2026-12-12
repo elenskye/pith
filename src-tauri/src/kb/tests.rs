@@ -334,7 +334,7 @@ fn alignment_uses_vectors_once_both_books_have_them() {
     let (_dir, state, en, zh, _) = library_with_books("kb-align");
     shelve(&state, &en, &zh);
     let local = mock();
-    let model = local.model(crate::local::Svc::Embedding).unwrap().key;
+    let model = local.model(crate::local::Svc::Embedding).unwrap().vec_tag();
     // 没有向量：不动
     assert_eq!(state.with_db(|c| align::refine_all(c, &model, NOW)).unwrap(), 0);
     let never = AtomicBool::new(false);
@@ -360,9 +360,9 @@ fn a_mutex_connection_is_a_db_too() {
     assert_eq!(f.hits[0].source.kind, "note");
 }
 
-/// 真实的两本《国富论》、真实的本机向量模型，走 App 自己的路（默认忽略；不联网、不花钱，会经 llmctl.sh 启动向量服务，跑完停掉）：
+/// 真实的两本《国富论》、真实的本机向量模型，走 App 自己的路（默认忽略；不联网、不花钱，没在跑会经 llmctl.sh 启动向量服务，跑完不停）：
 /// 解析两本 EPUB → 迁进知识库成段落块 → 补向量 → 只用长度和锚点对齐 vs 加上语义相似度对齐，打印聚合数字（不打印书里的文字）。
-/// `PITH_LOCAL_MODELS=real PITH_BOOK_EN=local/wealth-of-nations/en-penguin-skinner.epub PITH_BOOK_ZH=local/wealth-of-nations/zh-yang-jingnian-2011.epub cargo test -p pith real_alignment -- --ignored --nocapture`
+/// `PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹> PITH_BOOK_EN=local/wealth-of-nations/en-penguin-skinner.epub PITH_BOOK_ZH=local/wealth-of-nations/zh-yang-jingnian-2011.epub cargo test -p pith real_alignment -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn real_alignment() {
@@ -375,8 +375,8 @@ fn real_alignment() {
     };
     let dir = crate::db::tests::temp_dir("kb-real-alignment");
     let state = crate::AppState::init(crate::paths::DataPaths::new(dir.join("data")));
-    let local = LocalModels::detect();
-    assert_eq!(local.mode(), Mode::Real, "先设 PITH_LOCAL_MODELS=real，并确认 ~/Documents/LLM 在");
+    let local = LocalModels::detect(PathBuf::new());
+    assert_eq!(local.mode(), Mode::Real, "先设 PITH_LOCAL_MODELS=real 和 PITH_LLM_DIR");
     let (en, zh) = state
         .with_db(|c| {
             let (et, em) = crate::concept::commands::parse_epub(&book("PITH_BOOK_EN"))?;
@@ -394,10 +394,9 @@ fn real_alignment() {
             println!("  向量 {done} / {total}");
         }
     });
-    local.stop_ours_on_exit();
     let made = made.unwrap();
     println!("补向量：新算 {made} 块，用时 {:.0} 秒", started.elapsed().as_secs_f32());
-    let model = local.model(crate::local::Svc::Embedding).unwrap().key;
+    let model = local.model(crate::local::Svc::Embedding).unwrap().vec_tag();
     let (et, zt, a, b) = state
         .with_db(|c| {
             let id = |u: &str| -> Result<i64, String> { store::material_id(c, &store::by_source(c, "concept_text", u)?.unwrap()) };

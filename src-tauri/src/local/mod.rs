@@ -1,20 +1,23 @@
-//! 本机模型（v0.5）：`~/Documents/LLM` 里的向量模型和重排模型，给语义检索用（以后的内部知识库也用这一套）。
+//! 本机模型（3.0.0）：`<Studio>/LLM` 里的向量模型和重排模型，给语义检索用。
 //!
-//! - 那个文件夹归用户（和柚儿园共用），Pith **只读**清单 `config/models.json`、只经 `scripts/llmctl.sh` 启停，不改里面任何文件。
-//! - 每类用清单里的第一个模型：向量在 `127.0.0.1:8081`（OpenAI 兼容的 `/v1/embeddings`），重排在 `127.0.0.1:8082`（`/v1/rerank`）。
+//! - 那个文件夹归站主（和柚儿园共用），Pith **只读**清单 `config/models.json`（第 3 版）、只经 `scripts/llmctl.sh` 启动，不改里面任何文件。
+//! - 每类用清单里的第一个模型（`llmctl.sh` 把类名当作它的第一个模型，柚儿园也这样认）：向量在 `127.0.0.1:8081`
+//!   （OpenAI 兼容的 `/v1/embeddings`），重排在 `127.0.0.1:8082`（`/v1/rerank`）；端口是 `llmctl.sh` 定的，清单里没有。
 //!   只连本机，不走代理，不花钱。
-//! - 用到时才启动（`ensure`）：先看 `/health`，没开就 `llmctl.sh start <key> --by pith`，最多等 45 秒。
-//!   只停自己启动的（`llmctl.sh status` 里有一行 `By: pith`）：闲置 15 分钟停，退出 Pith 时停；别人（柚儿园、终端）启动的不碰。
+//! - **启动时起**（`warm`，后台、不挡启动）：先看 `/health`，已经起好的（柚儿园起的、上次留下的）直接用；没起就
+//!   `llmctl.sh start <key> --by pith`，最多等 45 秒。用到时（`ensure`）没在跑也照这样起一次。
+//!   **退出不停、闲置不停**：两个 App 共用，柚儿园也是退出不停。
 //! - 三种模式：`Real`；`Mock`（测试和 `PITH_LOCAL_MODELS=mock`：按字和相邻两字散列出向量，不起进程、不连网络）；
-//!   `Off`（找不到那个文件夹，或 `PITH_LOCAL_MODELS=off`）：语义检索退回按词检索。
-//!   文件夹的位置默认 `~/Documents/LLM`，`PITH_LLM_DIR` 可以另指。
+//!   `Off`（找不到那个文件夹、清单不是第 3 版或读不懂，或 `PITH_LOCAL_MODELS=off`）：语义检索退回按词检索。
+//!   文件夹的位置默认 `<Studio>/LLM`（`studio::Studio::llm`），`PITH_LLM_DIR` 可以另指。
 
 pub mod embed;
 pub mod rerank;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -22,12 +25,11 @@ use serde_json::Value;
 
 pub const LLM_DIR_ENV: &str = "PITH_LLM_DIR";
 pub const MODE_ENV: &str = "PITH_LOCAL_MODELS";
-/// `llmctl.sh start … --by pith`：标出哪些是 Pith 启动的
+/// `llmctl.sh start … --by pith`：记下是谁起的（`status` 里的 `By: pith`）
 const OWNER: &str = "pith";
 const SCRIPT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 const READY_TIMEOUT: Duration = Duration::from_secs(45);
-pub const IDLE: Duration = Duration::from_secs(15 * 60);
-const MANIFEST_VERSION: i64 = 2;
+const MANIFEST_VERSION: i64 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -54,15 +56,12 @@ impl Svc {
         }
     }
 
+    /// `llmctl.sh` 定的端口
     pub fn port(self) -> u16 {
         match self {
             Svc::Embedding => 8081,
             Svc::Rerank => 8082,
         }
-    }
-
-    pub fn root(self) -> String {
-        format!("http://127.0.0.1:{}", self.port())
     }
 
     pub fn label(self) -> &'static str {
@@ -81,59 +80,121 @@ impl Svc {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceModel {
-    /// llmctl.sh 的 key，也是接口里的模型名；向量按它分开存（换了模型，旧向量不拿来比）
+    /// llmctl.sh 的 key，也是接口里的模型名
     pub key: String,
+    /// Hugging Face 上的模型 id
+    pub id: String,
     pub name: String,
     pub context: i64,
+    /// 向量模型：向量的维数
+    pub dimension: Option<i64>,
     /// 向量模型：问题怎么写（`{task}` 任务说明、`{text}` 问题）
     pub query: Option<String>,
+    /// 向量模型：清单里默认的任务说明
+    pub task: Option<String>,
+    /// 重排模型：一次请求送几条（清单的 `candidates`）
+    pub candidates: Option<i64>,
+    /// 重排模型：单条候选、问题最长多少 token（清单的 `documentTokens`、`queryTokens`）
+    pub document_tokens: Option<i64>,
+    pub query_tokens: Option<i64>,
 }
 
 impl ServiceModel {
-    /// 检索用的问题按模型的模板写；存进索引的段落原样送
+    /// 检索用的问题按模型的模板写（`task` 空时用清单里的）；存进索引的段落原样送
     pub fn question(&self, task: &str, text: &str) -> String {
+        let task = if task.trim().is_empty() { self.task.as_deref().unwrap_or_default() } else { task };
         match &self.query {
             Some(q) => q.replace("{task}", task).replace("{text}", text),
             None => text.into(),
         }
     }
 
+    /// 向量按它分开存（`search.kb_vecs.model`、对齐记下的模型）：key 加维数，换了模型或维数，旧向量不拿来比、重算
+    pub fn vec_tag(&self) -> String {
+        match self.dimension {
+            Some(d) => format!("{}/{d}", self.key),
+            None => self.key.clone(),
+        }
+    }
+
     fn mock(svc: Svc) -> Self {
-        ServiceModel { key: format!("mock-{}", svc.arg()), name: format!("模拟{}", svc.label()), context: 8192, query: None }
+        let embedding = svc == Svc::Embedding;
+        ServiceModel {
+            key: format!("mock-{}", svc.arg()),
+            id: format!("mock/{}", svc.arg()),
+            name: format!("模拟{}", svc.label()),
+            context: 8192,
+            dimension: embedding.then_some(embed::MOCK_DIMENSION as i64),
+            query: None,
+            task: None,
+            candidates: None,
+            document_tokens: None,
+            query_tokens: None,
+        }
     }
 }
 
+/// 和 llmctl.sh 一样：字母、数字、`._-`，不以 `-`、`.` 开头，不和类名重
 fn key_ok(key: &str) -> bool {
-    !key.is_empty() && key.len() <= 80 && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) && !["chat", "embedding", "rerank"].contains(&key)
+    !key.is_empty()
+        && key.len() <= 80
+        && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && !key.starts_with(['-', '.'])
+        && !["embedding", "rerank"].contains(&key)
 }
 
-/// 读清单里某一类的第一个模型
-pub fn first_model(manifest: &str, svc: Svc) -> Result<ServiceModel, String> {
+/// 读清单里某一类的全部模型（清单的顺序；第一项是没人起时 Pith 起的那个）。哪一项写得不对整份都不认，和 llmctl.sh 一样
+pub fn models(manifest: &str, svc: Svc) -> Result<Vec<ServiceModel>, String> {
     let v: Value = serde_json::from_str(manifest).map_err(|_| "本机模型的清单（config/models.json）读不懂。".to_string())?;
     if v["version"].as_i64() != Some(MANIFEST_VERSION) {
         return Err(format!("本机模型的清单不是第 {MANIFEST_VERSION} 版，Pith 不认识。"));
     }
-    let m = v[svc.arg()].as_array().and_then(|a| a.first()).ok_or_else(|| format!("本机模型的清单里没有{}。", svc.label()))?;
-    let key = m["key"].as_str().unwrap_or_default();
-    if !key_ok(key) {
-        return Err(format!("本机模型的清单里，{}的 key 写得不对。", svc.label()));
+    let list = v[svc.arg()].as_array().filter(|a| !a.is_empty()).ok_or_else(|| format!("本机模型的清单里没有{}。", svc.label()))?;
+    let bad = || format!("本机模型的清单里，{}写得不对。", svc.label());
+    let mut out: Vec<ServiceModel> = Vec::with_capacity(list.len());
+    for m in list {
+        let key = m["key"].as_str().unwrap_or_default();
+        if !key_ok(key) || out.iter().any(|x| x.key == key) {
+            return Err(bad());
+        }
+        let text = |f: &str| m[f].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let (Some(id), Some(name), Some(context)) = (text("id"), text("name"), m["context"].as_i64()) else { return Err(bad()) };
+        let mut model = ServiceModel { key: key.into(), id, name, context, dimension: None, query: None, task: None, candidates: None, document_tokens: None, query_tokens: None };
+        match svc {
+            Svc::Embedding => {
+                let dimension = m["dimension"].as_i64().filter(|d| (1..=65536).contains(d));
+                let query = m["query"].as_str().filter(|q| q.contains("{text}"));
+                let (Some(dimension), Some(query), Some(task)) = (dimension, query, text("task")) else { return Err(bad()) };
+                (model.dimension, model.query, model.task) = (Some(dimension), Some(query.into()), Some(task));
+            }
+            Svc::Rerank => {
+                // 读不到的用 rerank.rs 的默认
+                let limit = |f: &str| m[f].as_i64().filter(|n| (1..=1_048_576).contains(n));
+                (model.candidates, model.document_tokens, model.query_tokens) = (limit("candidates"), limit("documentTokens"), limit("queryTokens"));
+            }
+        }
+        out.push(model);
     }
-    Ok(ServiceModel { key: key.into(), name: m["name"].as_str().unwrap_or(key).into(), context: m["context"].as_i64().unwrap_or(0), query: m["query"].as_str().map(str::to_string) })
+    Ok(out)
 }
 
-#[derive(Default)]
-struct SvcState {
-    last_used: Option<Instant>,
-    /// 这个服务现在是 Pith 启动的
-    ours: bool,
+/// 某一类的第一个模型（测试用）
+#[cfg(test)]
+fn first_model(manifest: &str, svc: Svc) -> Result<ServiceModel, String> {
+    models(manifest, svc).map(|mut v| v.remove(0))
 }
 
 pub struct LocalModels {
     mode: Mode,
     root: PathBuf,
-    svcs: Mutex<[SvcState; 2]>,
+    /// `Off` 的原因（找不到文件夹、清单有误）
+    off: Option<String>,
+    /// 两个服务的端口（测试换成假服务的）
+    ports: [u16; 2],
     /// 同一类同时只做一次启动
     starting: [Mutex<()>; 2],
+    /// 端口上最近一次看到在跑的模型（清单里的 key）：别人起了清单里别的一项，就用那一项
+    active: Mutex<[Option<String>; 2]>,
 }
 
 /// 给界面看的状态（设置页、提问框）
@@ -157,22 +218,40 @@ struct ScriptOut {
 
 impl LocalModels {
     pub fn new(mode: Mode, root: PathBuf) -> Self {
-        LocalModels { mode, root, svcs: Mutex::new([SvcState::default(), SvcState::default()]), starting: [Mutex::new(()), Mutex::new(())] }
+        LocalModels { mode, root, off: None, ports: [Svc::Embedding.port(), Svc::Rerank.port()], starting: [Mutex::new(()), Mutex::new(())], active: Mutex::new([None, None]) }
     }
 
-    /// 测试默认模拟；别的时候找到 `llmctl.sh` 就用真的
-    pub fn detect() -> Self {
-        let root = std::env::var_os(LLM_DIR_ENV).filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join("Documents/LLM"))).unwrap_or_default();
-        let wanted = std::env::var(MODE_ENV).unwrap_or_default();
-        let mode = match wanted.as_str() {
+    /// 按环境变量：`PITH_LLM_DIR` 另指文件夹（没指就用 `default_root`，一般是 `<Studio>/LLM`），`PITH_LOCAL_MODELS` 选模式
+    pub fn detect(default_root: PathBuf) -> Self {
+        let root = std::env::var_os(LLM_DIR_ENV).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or(default_root);
+        Self::resolve(&std::env::var(MODE_ENV).unwrap_or_default(), root)
+    }
+
+    /// 测试默认模拟；别的时候 `llmctl.sh` 在、清单两类都读得懂才用真的，不然是 `Off`
+    pub fn resolve(wanted: &str, root: PathBuf) -> Self {
+        let mode = match wanted {
             "mock" => Mode::Mock,
             "off" => Mode::Off,
             "real" => Mode::Real,
             _ if cfg!(test) => Mode::Mock,
             _ => Mode::Real,
         };
-        let mode = if mode == Mode::Real && !root.join("scripts/llmctl.sh").is_file() { Mode::Off } else { mode };
-        LocalModels::new(mode, root)
+        let mut m = LocalModels::new(mode, root);
+        if mode == Mode::Real {
+            let problem = if m.llmctl().is_file() { Svc::ALL.into_iter().find_map(|svc| m.read_model(svc).err()) } else { Some(m.not_found()) };
+            if let Some(p) = problem {
+                m.mode = Mode::Off;
+                m.off = Some(p);
+            }
+        }
+        m
+    }
+
+    /// 测试：两个服务换成假服务的端口
+    #[cfg(test)]
+    fn with_ports(mut self, ports: [u16; 2]) -> Self {
+        self.ports = ports;
+        self
     }
 
     pub fn mode(&self) -> Mode {
@@ -183,31 +262,46 @@ impl LocalModels {
         self.mode == Mode::Mock
     }
 
+    /// `http://127.0.0.1:<端口>`
+    pub fn url(&self, svc: Svc) -> String {
+        format!("http://127.0.0.1:{}", self.ports[svc.idx()])
+    }
+
     fn llmctl(&self) -> PathBuf {
         self.root.join("scripts/llmctl.sh")
     }
 
-    /// 清单里这一类用哪个模型（不启动）
+    fn not_found(&self) -> String {
+        format!("没有找到本机模型（{}）。", self.root.display())
+    }
+
+    fn read_models(&self, svc: Svc) -> Result<Vec<ServiceModel>, String> {
+        let text = std::fs::read_to_string(self.root.join("config/models.json")).map_err(|_| "读不了本机模型的清单（config/models.json）。".to_string())?;
+        models(&text, svc)
+    }
+
+    fn read_model(&self, svc: Svc) -> Result<ServiceModel, String> {
+        self.read_models(svc).map(|mut v| v.remove(0))
+    }
+
+    fn active(&self, svc: Svc) -> Option<String> {
+        self.active.lock().unwrap_or_else(|e| e.into_inner())[svc.idx()].clone()
+    }
+
+    fn set_active(&self, svc: Svc, key: Option<String>) {
+        self.active.lock().unwrap_or_else(|e| e.into_inner())[svc.idx()] = key;
+    }
+
+    /// 这一类用哪个模型（不启动、不连服务）：端口上最近看到在跑的那一项，没看到过就是清单的第一项
     pub fn model(&self, svc: Svc) -> Result<ServiceModel, String> {
         match self.mode {
             Mode::Mock => Ok(ServiceModel::mock(svc)),
-            Mode::Off => Err(format!("没有找到本机模型（{}）。", self.root.display())),
+            Mode::Off => Err(self.off.clone().unwrap_or_else(|| self.not_found())),
             Mode::Real => {
-                let text = std::fs::read_to_string(self.root.join("config/models.json")).map_err(|_| "读不了本机模型的清单（config/models.json）。".to_string())?;
-                first_model(&text, svc)
+                let mut list = self.read_models(svc)?;
+                let i = self.active(svc).and_then(|k| list.iter().position(|m| m.key == k)).unwrap_or(0);
+                Ok(list.swap_remove(i))
             }
-        }
-    }
-
-    pub fn touch(&self, svc: Svc) {
-        if let Ok(mut s) = self.svcs.lock() {
-            s[svc.idx()].last_used = Some(Instant::now());
-        }
-    }
-
-    fn set_ours(&self, svc: Svc, ours: bool) {
-        if let Ok(mut s) = self.svcs.lock() {
-            s[svc.idx()].ours = ours;
         }
     }
 
@@ -215,18 +309,26 @@ impl LocalModels {
         ureq::Agent::config_builder().proxy(None).timeout_global(Some(timeout)).http_status_as_error(false).max_redirects(0).build().into()
     }
 
-    /// `/health` 是 200，并且（读得到时）`/v1/models` 的第一个就是清单里的模型
-    fn serves(&self, svc: Svc, model: &ServiceModel) -> Option<Result<(), String>> {
+    /// 端口上在跑的模型：`/health` 不是 200 → None；`/v1/models` 的第一个是清单里这一类的哪一项就用哪一项
+    /// （读不到时当作 `list` 的第一项），不在清单里的报错
+    fn serves(&self, svc: Svc, list: &[ServiceModel]) -> Option<Result<ServiceModel, String>> {
         let a = Self::agent(Duration::from_secs(2));
-        let ok = a.get(format!("{}/health", svc.root())).call().map(|r| r.status().as_u16() == 200).unwrap_or(false);
+        let ok = a.get(format!("{}/health", self.url(svc))).call().map(|r| r.status().as_u16() == 200).unwrap_or(false);
         if !ok {
             return None;
         }
-        let alias = a.get(format!("{}/v1/models", svc.root())).call().ok().and_then(|mut r| r.body_mut().read_to_string().ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["data"][0]["id"].as_str().map(str::to_string));
-        match alias {
-            Some(a) if a != model.key => Some(Err(format!("{}（127.0.0.1:{}）现在运行的是 {a}，不是清单里的 {}。", svc.label(), svc.port(), model.key))),
-            _ => Some(Ok(())),
-        }
+        let alias = a.get(format!("{}/v1/models", self.url(svc))).call().ok().and_then(|mut r| r.body_mut().read_to_string().ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["data"][0]["id"].as_str().map(str::to_string));
+        let found = match &alias {
+            Some(a) => list.iter().find(|m| &m.key == a),
+            None => list.first(),
+        };
+        Some(match found {
+            Some(m) => {
+                self.set_active(svc, Some(m.key.clone()));
+                Ok(m.clone())
+            }
+            None => Err(format!("{}（127.0.0.1:{}）现在运行的是 {}，清单里没有它。", svc.label(), self.ports[svc.idx()], alias.unwrap_or_default())),
+        })
     }
 
     fn script(&self, args: &[&str]) -> Result<ScriptOut, String> {
@@ -242,122 +344,114 @@ impl LocalModels {
         Ok(ScriptOut { code: out.status.code().unwrap_or(-1), text })
     }
 
-    /// 让这个服务能回答（没开就启动，最多等 45 秒）。返回用的模型
+    /// 让这个服务能回答：已经起好的直接用（清单里哪一项都行），没起就起清单的第一项（最多等 45 秒）。返回用的模型
     pub fn ensure(&self, svc: Svc) -> Result<ServiceModel, String> {
-        let model = self.model(svc)?;
-        self.touch(svc);
-        if self.mode == Mode::Mock {
-            return Ok(model);
+        if self.mode != Mode::Real {
+            return self.model(svc);
         }
-        if let Some(r) = self.serves(svc, &model) {
-            return r.map(|_| model);
+        let list = self.read_models(svc)?;
+        if let Some(r) = self.serves(svc, &list) {
+            return r;
         }
         let _one = self.starting[svc.idx()].lock().map_err(|_| "内部错误".to_string())?;
-        if let Some(r) = self.serves(svc, &model) {
-            return r.map(|_| model);
+        if let Some(r) = self.serves(svc, &list) {
+            return r;
         }
-        let out = self.script(&["start", &model.key, "--by", OWNER])?;
+        let first = &list[0];
+        let out = self.script(&["start", &first.key, "--by", OWNER])?;
         if out.code != 0 {
             let head: String = out.text.chars().take(300).collect();
             return Err(format!("{}没能启动：{head}", svc.label()));
         }
         let deadline = Instant::now() + READY_TIMEOUT;
         while Instant::now() < deadline {
-            if let Some(r) = self.serves(svc, &model) {
-                let ours = self.script(&["status", svc.arg()]).map(|s| s.text.lines().any(|l| l.trim() == format!("By: {OWNER}"))).unwrap_or(false);
-                self.set_ours(svc, ours);
-                self.touch(svc);
-                return r.map(|_| model);
+            if let Some(r) = self.serves(svc, &list) {
+                return r;
             }
             std::thread::sleep(Duration::from_millis(500));
         }
-        Err(format!("{}（127.0.0.1:{}）没有在 45 秒内就绪。", svc.label(), svc.port()))
-    }
-
-    /// Pith 启动的、闲置够久的服务
-    fn idle(&self, now: Instant) -> Vec<Svc> {
-        let Ok(s) = self.svcs.lock() else { return Vec::new() };
-        Svc::ALL.into_iter().filter(|svc| s[svc.idx()].ours && s[svc.idx()].last_used.is_none_or(|t| now.saturating_duration_since(t) >= IDLE)).collect()
-    }
-
-    pub fn stop_idle(&self) {
-        if self.mode != Mode::Real {
-            return;
-        }
-        for svc in self.idle(Instant::now()) {
-            if self.script(&["stop", svc.arg()]).is_ok() {
-                self.set_ours(svc, false);
-            }
-        }
-    }
-
-    /// 退出 Pith：停掉自己启动的，不等它们结束
-    pub fn stop_ours_on_exit(&self) {
-        if self.mode != Mode::Real {
-            return;
-        }
-        let ours: Vec<Svc> = self.svcs.lock().map(|s| Svc::ALL.into_iter().filter(|svc| s[svc.idx()].ours).collect()).unwrap_or_default();
-        for svc in ours {
-            let _ = Command::new("/bin/sh").arg(self.llmctl()).args(["stop", svc.arg()]).current_dir(&self.root).env("PATH", SCRIPT_PATH).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-        }
+        Err(format!("{}（127.0.0.1:{}）没有在 45 秒内就绪。", svc.label(), self.ports[svc.idx()]))
     }
 
     pub fn status(&self) -> LocalStatus {
-        let (e, r) = (self.model(Svc::Embedding), self.model(Svc::Rerank));
-        let running = |svc: Svc, m: &Result<ServiceModel, String>| match (self.mode, m) {
-            (Mode::Real, Ok(m)) => matches!(self.serves(svc, m), Some(Ok(()))),
-            (Mode::Mock, _) => true,
-            _ => false,
+        // 先看端口上在跑哪一项，再按它报模型
+        let running = |svc: Svc| match self.mode {
+            Mode::Real => self.read_models(svc).ok().is_some_and(|list| matches!(self.serves(svc, &list), Some(Ok(_)))),
+            Mode::Mock => true,
+            Mode::Off => false,
         };
+        let (er, rr) = (running(Svc::Embedding), running(Svc::Rerank));
+        let (e, r) = (self.model(Svc::Embedding), self.model(Svc::Rerank));
         let issue = match self.mode {
-            Mode::Off => Some(format!("没有找到本机模型（{}）。语义检索用不了，按词检索照常。", self.root.display())),
+            Mode::Off => Some(format!("{}语义检索用不了，按词检索照常。", self.off.clone().unwrap_or_else(|| self.not_found()))),
             _ => e.as_ref().err().or(r.as_ref().err()).cloned(),
         };
-        LocalStatus { mode: self.mode, dir: self.root.display().to_string(), embedding_running: running(Svc::Embedding, &e), rerank_running: running(Svc::Rerank, &r), embedding: e.ok(), rerank: r.ok(), issue }
+        LocalStatus { mode: self.mode, dir: self.root.display().to_string(), embedding_running: er, rerank_running: rr, embedding: e.ok(), rerank: r.ok(), issue }
     }
 }
 
-/// 每分钟看一次有没有闲置够久的服务；`LocalModels` 没了就结束
-pub fn watch(models: &Arc<LocalModels>) {
+/// 启动时在后台把两个服务都起好（已经起好的不动）；不是 `Real` 什么都不做。交回各自的线程（测试等它们）
+pub fn warm(models: &Arc<LocalModels>) -> Vec<JoinHandle<()>> {
     if models.mode != Mode::Real {
-        return;
+        return Vec::new();
     }
-    let weak: Weak<LocalModels> = Arc::downgrade(models);
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_secs(60));
-            match weak.upgrade() {
-                Some(m) => m.stop_idle(),
-                None => break,
-            }
-        }
-    });
+    Svc::ALL
+        .into_iter()
+        .map(|svc| {
+            let m = models.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = m.ensure(svc) {
+                    eprintln!("{e}");
+                }
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::server::{FakeServer, Resp};
+    use std::path::Path;
 
-    const MANIFEST: &str = r#"{"version":2,"runtime":"runtimes/x","chat":[],
-        "embedding":[{"key":"emb-a","name":"Emb A","context":8192,"pooling":"last","query":"Instruct: {task}\nQuery:{text}"},{"key":"emb-b","name":"B","context":512}],
-        "rerank":[{"key":"rr-a","name":"RR A","context":8192}]}"#;
+    /// 和正式清单同样的写法（第 3 版）
+    const MANIFEST: &str = r#"{"version":3,"python":"runtimes/venv/bin/python",
+        "embedding":[{"key":"emb-a","id":"org/Emb-A","name":"Emb A","title":"Emb A","quant":"BF16","path":"models/embedding/emb-a","dimension":1024,"context":8192,"query":"Instruct: {task}\nQuery:{text}","task":"Given a web search query, retrieve relevant passages"},
+                     {"key":"emb-b","id":"org/Emb-B","name":"B","title":"B","quant":"BF16","path":"models/embedding/emb-b","dimension":768,"context":512,"query":"{text}","task":"t"}],
+        "rerank":[{"key":"rr-a","id":"org/RR-A","name":"RR A","title":"RR A","quant":"BF16","path":"models/rerank/rr-a","context":12288,"documentTokens":2048,"queryTokens":2048,"blockSize":125,"candidates":25}]}"#;
 
     #[test]
     fn manifest_gives_the_first_model_of_a_kind() {
         let e = first_model(MANIFEST, Svc::Embedding).unwrap();
-        assert_eq!((e.key.as_str(), e.name.as_str(), e.context), ("emb-a", "Emb A", 8192));
+        assert_eq!((e.key.as_str(), e.id.as_str(), e.name.as_str(), e.context, e.dimension), ("emb-a", "org/Emb-A", "Emb A", 8192, Some(1024)));
         assert_eq!(e.question("找段落", "分工"), "Instruct: 找段落\nQuery:分工");
+        assert_eq!(e.question("", "分工"), "Instruct: Given a web search query, retrieve relevant passages\nQuery:分工", "没给任务用清单里的");
+        assert_eq!(e.vec_tag(), "emb-a/1024");
         let r = first_model(MANIFEST, Svc::Rerank).unwrap();
-        assert_eq!((r.key.as_str(), r.question("x", "分工").as_str()), ("rr-a", "分工"));
+        assert_eq!((r.key.as_str(), r.dimension, r.question("x", "分工").as_str(), r.vec_tag().as_str()), ("rr-a", None, "分工", "rr-a"));
+        assert_eq!((r.candidates, r.document_tokens, r.query_tokens), (Some(25), Some(2048), Some(2048)));
+        let all = models(MANIFEST, Svc::Embedding).unwrap();
+        assert_eq!(all.iter().map(|m| m.vec_tag()).collect::<Vec<_>>(), ["emb-a/1024", "emb-b/768"], "每一类的全部项都读进来");
+        assert_eq!(all[1].question("t2", "分工"), "分工");
     }
 
     #[test]
     fn broken_manifests_are_refused() {
         assert!(first_model("{", Svc::Embedding).is_err());
-        assert!(first_model(r#"{"version":1,"embedding":[{"key":"a"}]}"#, Svc::Embedding).unwrap_err().contains("第 2 版"));
-        assert!(first_model(r#"{"version":2,"embedding":[]}"#, Svc::Embedding).unwrap_err().contains("没有向量模型"));
-        assert!(first_model(r#"{"version":2,"embedding":[{"key":"a b; rm"}]}"#, Svc::Embedding).is_err());
-        assert!(first_model(r#"{"version":2,"rerank":[{"key":"rerank"}]}"#, Svc::Rerank).is_err());
+        let v2 = r#"{"version":2,"embedding":[{"key":"a","name":"A","context":8192,"query":"{text}"}],"rerank":[{"key":"r","name":"R","context":8192}]}"#;
+        assert!(first_model(v2, Svc::Embedding).unwrap_err().contains("第 3 版"));
+        assert!(first_model(r#"{"version":3,"embedding":[]}"#, Svc::Embedding).unwrap_err().contains("没有向量模型"));
+        let emb = |extra: &str| format!(r#"{{"version":3,"embedding":[{{"id":"o/a","name":"A","context":8192,{extra}}}]}}"#);
+        assert!(first_model(&emb(r#""key":"a","dimension":1024,"query":"{text}","task":"t""#), Svc::Embedding).is_ok());
+        assert!(first_model(&emb(r#""key":"a b; rm","dimension":1024,"query":"{text}","task":"t""#), Svc::Embedding).is_err());
+        assert!(first_model(&emb(r#""key":"-a","dimension":1024,"query":"{text}","task":"t""#), Svc::Embedding).is_err());
+        assert!(first_model(&emb(r#""key":"a","query":"{text}","task":"t""#), Svc::Embedding).is_err(), "没有维数");
+        assert!(first_model(&emb(r#""key":"a","dimension":1024,"query":"Query:","task":"t""#), Svc::Embedding).is_err(), "模板里没有 {{text}}");
+        assert!(first_model(&emb(r#""key":"a","dimension":1024,"query":"{text}","task":"""#), Svc::Embedding).is_err(), "任务说明空");
+        assert!(first_model(r#"{"version":3,"rerank":[{"key":"rerank","id":"o/r","name":"R","context":8192}]}"#, Svc::Rerank).is_err());
+        let two = |second: &str| format!(r#"{{"version":3,"rerank":[{{"key":"r","id":"o/r","name":"R","context":8192}},{second}]}}"#);
+        assert!(first_model(&two(r#"{"key":"r","id":"o/r2","name":"R2","context":8192}"#), Svc::Rerank).is_err(), "key 重了");
+        assert!(first_model(&two(r#"{"key":"r2","name":"R2","context":8192}"#), Svc::Rerank).is_err(), "后面的项写错了也不认");
     }
 
     #[test]
@@ -369,19 +463,116 @@ mod tests {
         assert!(off.ensure(Svc::Rerank).is_err());
         let st = off.status();
         assert!(!st.embedding_running && st.issue.unwrap().contains("没有找到本机模型"));
-        off.stop_idle();
-        off.stop_ours_on_exit();
+        assert!(warm(&Arc::new(mock)).is_empty() && warm(&Arc::new(off)).is_empty());
+    }
+
+    /// 临时目录里的假 `LLM/`：`llmctl.sh` 把每次调用记进 `calls.log`，`start <key>` 留下 `up-<key>`
+    fn fake_llm(name: &str, manifest: Option<&str>) -> crate::db::tests::TempDir {
+        let dir = crate::db::tests::temp_dir(name);
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        std::fs::write(dir.join("scripts/llmctl.sh"), "echo \"$*\" >> calls.log\nif [ \"$1\" = start ]; then : > \"up-$2\"; fi\n").unwrap();
+        if let Some(m) = manifest {
+            std::fs::write(dir.join("config/models.json"), m).unwrap();
+        }
+        dir
+    }
+
+    fn calls(root: &Path) -> Vec<String> {
+        std::fs::read_to_string(root.join("calls.log")).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+
+    /// 假的服务：`up-<key>` 在就 200（`/health` 和 `/v1/models` 同一份回答，后者的第一个模型是 key），不在就 503
+    fn fake_service(root: &Path, key: &str) -> (FakeServer, u16) {
+        let (up, body) = (root.join(format!("up-{key}")), format!(r#"{{"data":[{{"id":"{key}"}}]}}"#));
+        let s = FakeServer::start(move |_| if up.exists() { Resp::json(200, &body) } else { Resp::json(503, "{}") });
+        let port = s.base.rsplit(':').next().unwrap().parse().unwrap();
+        (s, port)
     }
 
     #[test]
-    fn only_idle_services_pith_started_are_stopped() {
-        let m = LocalModels::new(Mode::Mock, PathBuf::from("/nonexistent"));
-        let now = Instant::now();
-        assert!(m.idle(now + IDLE * 2).is_empty(), "不是 Pith 启动的不停");
-        m.set_ours(Svc::Embedding, true);
-        m.touch(Svc::Embedding);
-        assert!(m.idle(now + Duration::from_secs(60)).is_empty(), "刚用过的不停");
-        assert_eq!(m.idle(now + IDLE + Duration::from_secs(5)), vec![Svc::Embedding]);
+    fn the_folder_and_manifest_decide_the_mode() {
+        let ok = fake_llm("local-mode-ok", Some(MANIFEST));
+        let m = LocalModels::resolve("real", ok.to_path_buf());
+        assert_eq!(m.mode(), Mode::Real);
+        assert_eq!((m.model(Svc::Embedding).unwrap().key, m.model(Svc::Rerank).unwrap().key), ("emb-a".to_string(), "rr-a".to_string()));
+        assert_eq!(m.url(Svc::Embedding), "http://127.0.0.1:8081");
+        assert_eq!(m.url(Svc::Rerank), "http://127.0.0.1:8082");
+        for (name, manifest) in [("local-mode-v2", Some(r#"{"version":2,"embedding":[{"key":"a","name":"A","context":8192}],"rerank":[{"key":"r","name":"R","context":8192}]}"#)), ("local-mode-broken", Some("{")), ("local-mode-none", None)] {
+            let dir = fake_llm(name, manifest);
+            let m = LocalModels::resolve("real", dir.to_path_buf());
+            assert_eq!(m.mode(), Mode::Off, "{name}");
+            assert!(m.model(Svc::Embedding).is_err() && m.status().issue.is_some(), "{name}");
+        }
+        let empty = crate::db::tests::temp_dir("local-mode-empty");
+        let m = LocalModels::resolve("real", empty.to_path_buf());
+        assert_eq!(m.mode(), Mode::Off);
+        assert!(m.status().issue.unwrap().contains("没有找到本机模型"));
+        assert!(calls(&ok).is_empty(), "看模式不运行脚本");
+    }
+
+    #[test]
+    fn a_service_not_running_is_started_once() {
+        let dir = fake_llm("local-start-once", Some(MANIFEST));
+        let (_e, ep) = fake_service(&dir, "emb-a");
+        let (_r, rp) = fake_service(&dir, "rr-a");
+        let m = LocalModels::resolve("real", dir.to_path_buf()).with_ports([ep, rp]);
+        assert_eq!(m.ensure(Svc::Embedding).unwrap().key, "emb-a");
+        assert_eq!(calls(&dir), ["start emb-a --by pith"]);
+        assert_eq!(m.ensure(Svc::Embedding).unwrap().key, "emb-a");
+        assert_eq!(calls(&dir), ["start emb-a --by pith"], "起好了不再起");
+        let st = m.status();
+        assert!(st.embedding_running && !st.rerank_running);
+    }
+
+    #[test]
+    fn startup_starts_only_what_is_missing_and_quitting_stops_nothing() {
+        let dir = fake_llm("local-warm", Some(MANIFEST));
+        // 重排已经起好了（柚儿园起的、上次留下的）
+        std::fs::write(dir.join("up-rr-a"), "").unwrap();
+        let (_e, ep) = fake_service(&dir, "emb-a");
+        let (_r, rp) = fake_service(&dir, "rr-a");
+        let m = Arc::new(LocalModels::resolve("real", dir.to_path_buf()).with_ports([ep, rp]));
+        for t in warm(&m) {
+            t.join().unwrap();
+        }
+        assert_eq!(calls(&dir), ["start emb-a --by pith"]);
+        let st = m.status();
+        assert!(st.embedding_running && st.rerank_running);
+        // 再开一次 Pith：两个都在跑，什么都不起
+        let again = Arc::new(LocalModels::resolve("real", dir.to_path_buf()).with_ports([ep, rp]));
+        for t in warm(&again) {
+            t.join().unwrap();
+        }
+        drop((m, again));
+        assert_eq!(calls(&dir), ["start emb-a --by pith"], "已起的不再起；退出、闲置都不调 stop");
+    }
+
+    #[test]
+    fn another_manifest_model_on_the_port_is_used() {
+        let dir = fake_llm("local-second-model", Some(MANIFEST));
+        // 柚儿园在设置里选了第二项，已经起好
+        std::fs::write(dir.join("up-emb-b"), "").unwrap();
+        let (_e, ep) = fake_service(&dir, "emb-b");
+        let m = LocalModels::resolve("real", dir.to_path_buf()).with_ports([ep, 9]);
+        assert_eq!(m.model(Svc::Embedding).unwrap().key, "emb-a", "没看过端口时是第一项");
+        let got = m.ensure(Svc::Embedding).unwrap();
+        assert_eq!((got.key.as_str(), got.vec_tag().as_str(), got.question("t", "分工").as_str()), ("emb-b", "emb-b/768", "分工"), "维数、模板都取第二项的");
+        assert_eq!(m.model(Svc::Embedding).unwrap().key, "emb-b");
+        assert!(m.status().embedding_running);
+        assert!(calls(&dir).is_empty(), "不调脚本");
+    }
+
+    #[test]
+    fn a_model_not_in_the_manifest_is_reported_not_restarted() {
+        let dir = fake_llm("local-other-model", Some(MANIFEST));
+        std::fs::write(dir.join("up-zzz"), "").unwrap();
+        let (_e, ep) = fake_service(&dir, "zzz");
+        let m = LocalModels::resolve("real", dir.to_path_buf()).with_ports([ep, 9]);
+        assert!(m.ensure(Svc::Embedding).unwrap_err().contains("zzz"));
+        assert!(!m.status().embedding_running);
+        assert_eq!(m.model(Svc::Embedding).unwrap().key, "emb-a");
+        assert!(calls(&dir).is_empty());
     }
 }
 
@@ -391,10 +582,10 @@ pub fn local_status(state: tauri::State<crate::AppState>) -> LocalStatus {
     state.local.status()
 }
 
-/// 启动时：盯着闲置的服务
+/// 启动时：在后台把两个服务起好，不挡启动
 pub fn manage(app: &crate::App) {
     use tauri::Manager;
     if let Some(state) = app.try_state::<crate::AppState>() {
-        watch(&state.local);
+        warm(&state.local);
     }
 }
