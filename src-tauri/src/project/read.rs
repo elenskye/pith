@@ -2,19 +2,15 @@
 //! 源自 Peck 的 `harness/tools/fs.rs`（读的那一半）和 `search.rs`，照 Pith 改写：没有落盘、没有图，范围是项目的文件夹。
 //!
 //! - 路径：主文件夹里的写相对路径，挂的文件夹写完整路径；一律先走到真身（`canonicalize`），不在项目的文件夹里的不认——
-//!   `..`、绝对路径、跟着软链接走出去的都读不了。唯一的例外是这段对话落盘的命令输出（`Files::with_spill`：`数据目录/runs/<对话>/` 里的文件），只读。
+//!   `..`、绝对路径、跟着软链接走出去的都读不了。
 //!   遍历不跟软链接（`ignore` 的默认），守项目里的 `.gitignore`（不看项目上面那几层的），不进 `.git`。
-//! - 读过的文件记一笔（大小、修改时间、SHA-256），`handoff_write` 换 `HANDOFF.md` 前看这一回读过没有、读过以后变没变。
 
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkContextKind, SinkMatch};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::store::Project;
 
@@ -25,43 +21,14 @@ pub const LINE_CHARS: usize = 2000;
 pub const FIND_LIMIT: usize = 100;
 pub const SEARCH_MAX: usize = 100;
 const SEARCH_LINE_CHARS: usize = 400;
-/// 超过这么大的不整个读进内存：边读边数行，只留要的那一段（「读过」按大小和修改时间记）
+/// 超过这么大的不整个读进内存：边读边数行，只留要的那一段
 pub const WHOLE_FILE: u64 = 8 * 1024 * 1024;
 
-/// 读过的一份：读的时候它的样子
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Mark {
-    pub size: u64,
-    pub sha256: String,
-}
-
-impl Mark {
-    pub fn of_bytes(bytes: &[u8]) -> Mark {
-        Mark { size: bytes.len() as u64, sha256: Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect() }
-    }
-
-    /// 磁盘上现在的样子（读不了是 None）。超过 [`WHOLE_FILE`] 的不整份算：按大小和修改时间认
-    pub fn now(path: &Path) -> Option<Mark> {
-        let meta = std::fs::metadata(path).ok()?;
-        if !meta.is_file() {
-            return None;
-        }
-        if meta.len() > WHOLE_FILE {
-            let at = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-            return Some(Mark { size: meta.len(), sha256: format!("mtime:{at}") });
-        }
-        std::fs::read(path).ok().map(|b| Mark::of_bytes(&b))
-    }
-}
-
-/// 一段对话能碰的项目文件夹：主文件夹（第一个）和挂的文件夹，都是真身；外加这一回读过的
+/// 一段对话能碰的项目文件夹：主文件夹（第一个）和挂的文件夹，都是真身
 pub struct Files {
     pub root: PathBuf,
     /// （真身, 能不能改）；第一个是主文件夹
     pub folders: Vec<(PathBuf, bool)>,
-    reads: Arc<Mutex<HashMap<PathBuf, Mark>>>,
-    /// 这段对话落盘的命令输出（`spill::dir`）：项目外唯一读得到的地方，只读
-    spill: Option<PathBuf>,
 }
 
 impl Files {
@@ -81,23 +48,7 @@ impl Files {
     /// 已经是真身的文件夹（第一个是主文件夹）
     pub fn new(folders: Vec<(PathBuf, bool)>) -> Files {
         let root = folders.first().map(|f| f.0.clone()).unwrap_or_default();
-        Files {
-            root,
-            folders,
-            reads: Arc::new(Mutex::new(HashMap::new())),
-            spill: None,
-        }
-    }
-
-    /// 带上这段对话落盘的地方：`read_file` 读得回结果里给的那个路径，别的对话的读不到
-    pub fn with_spill(mut self, dir: PathBuf) -> Files {
-        self.spill = Some(dir);
-        self
-    }
-
-    /// 是这段对话落盘的输出里的文件（真身）
-    fn spilled(&self, real: &Path) -> bool {
-        self.spill.as_ref().and_then(|d| d.canonicalize().ok()).is_some_and(|d| real != d && real.starts_with(&d))
+        Files { root, folders }
     }
 
     /// 在项目的哪个文件夹里（真身）
@@ -117,8 +68,7 @@ impl Files {
             if p.is_absolute() { p.to_path_buf() } else { self.root.join(p) }
         };
         let real = given.canonicalize().map_err(|_| format!("{raw} 不存在。"))?;
-        // 落盘的命令输出（`数据目录/runs/<对话>/…`）也读得到：结果里给的就是这个路径
-        if !self.inside(&real) && !self.spilled(&real) {
+        if !self.inside(&real) {
             return Err(format!("{raw} 不在这个项目的文件夹里，读不了。"));
         }
         Ok(real)
@@ -141,24 +91,6 @@ impl Files {
             Ok(r) => r.to_string_lossy().into_owned(),
             Err(_) => p.to_string_lossy().into_owned(),
         }
-    }
-
-    pub fn remember(&self, real: &Path, bytes: &[u8]) {
-        if let Ok(mut r) = self.reads.lock() {
-            r.insert(real.to_path_buf(), Mark::of_bytes(bytes));
-        }
-    }
-
-    /// 记下它现在的样子（没整份读进来的大文件）
-    pub fn remember_now(&self, real: &Path) {
-        if let (Some(m), Ok(mut r)) = (Mark::now(real), self.reads.lock()) {
-            r.insert(real.to_path_buf(), m);
-        }
-    }
-
-    /// 这一回读过它时的样子
-    pub fn read_mark(&self, real: &Path) -> Option<Mark> {
-        self.reads.lock().ok().and_then(|r| r.get(real).cloned())
     }
 }
 
@@ -252,8 +184,6 @@ pub fn read_file(f: &Files, input: &Value) -> Result<String, String> {
         return read_large(f, &file, size, start, count);
     }
     let bytes = std::fs::read(&file).map_err(|_| format!("读不到 {}（没权限）。", f.rel(&file)))?;
-    // 二进制的也算读过（看过它是什么了）：之后 write_file 能换掉它
-    f.remember(&file, &bytes);
     if bytes.iter().take(8192).any(|b| *b == 0) {
         return Ok(binary_note(f, &file, bytes.len() as u64));
     }
@@ -288,7 +218,6 @@ fn read_large(f: &Files, file: &Path, size: u64, start: usize, count: usize) -> 
     use std::io::{BufRead, BufReader};
     let cant = || format!("读不到 {}（没权限）。", f.rel(file));
     let mut reader = BufReader::with_capacity(64 * 1024, std::fs::File::open(file).map_err(|_| cant())?);
-    f.remember_now(file);
     if reader.fill_buf().map_err(|_| cant())?.iter().take(8192).any(|b| *b == 0) {
         return Ok(binary_note(f, file, size));
     }
@@ -525,7 +454,6 @@ mod tests {
             root: root.to_string_lossy().into(),
             initialized: false,
             kbs: vec![],
-            suggest_handoff: true,
             folders: vec![],
             missing: false,
             created_at: String::new(),
@@ -555,13 +483,10 @@ mod tests {
     }
 
     #[test]
-    fn read_pages_lines_and_remembers_what_it_read() {
+    fn read_pages_lines() {
         let (_d, f, _) = project("read-file");
-        let handoff = f.root.join("HANDOFF.md");
-        assert_eq!(f.read_mark(&handoff), None);
         let t = read_file(&f, &json!({ "path": "HANDOFF.md" })).unwrap();
         assert_eq!(t, "     1\t# 交接\n     2\t\n     3\t下一步：做首页。\n");
-        assert_eq!(f.read_mark(&handoff), Mark::now(&handoff), "记下读过的样子");
         let t = read_file(&f, &json!({ "path": "src/App.tsx", "start_line": 2, "line_count": 1 })).unwrap();
         assert!(t.starts_with("     2\t<h1>Todo</h1>") && t.contains("下次从第 3 行读"), "{t}");
         assert!(read_file(&f, &json!({ "path": "src/App.tsx", "start_line": 9 })).unwrap_err().contains("只有 3 行"));
@@ -580,9 +505,9 @@ mod tests {
         assert!(find_files(&f, &json!({ "pattern": "[" })).unwrap_err().contains("glob"));
     }
 
-    /// 第 2–4 期审核：项目上面一层的 `.gitignore` 不算数（B5）；管道不读（不卡死）；大数不溢出；第 5–6 期 A2：落盘的输出读得到
+    /// 第 2–4 期审核：项目上面一层的 `.gitignore` 不算数（B5）；管道不读（不卡死）；大数不溢出；数据目录读不到
     #[test]
-    fn parent_ignores_fifos_huge_numbers_and_spilled_output() {
+    fn parent_ignores_fifos_huge_numbers_and_the_data_dir() {
         let (d, f, _) = project("read-edges");
         std::fs::write(d.canonicalize().unwrap().join(".gitignore"), "*\n").unwrap();
         assert!(find_files(&f, &json!({ "pattern": "*.tsx" })).unwrap().contains("src/App.tsx"), "上面一层写了 * 也照样找得到");
@@ -599,24 +524,11 @@ mod tests {
         let _ = read_file(&f, &json!({ "path": "big.log", "start_line": 3, "line_count": u64::MAX }));
         let _ = read_file(&f, &json!({ "path": "HANDOFF.md", "start_line": u64::MAX }));
         let _ = search_text(&f, &json!({ "pattern": "Todo", "offset": u64::MAX, "max": u64::MAX }));
-        // 落盘的输出：结果里给的路径 read_file 读得到；数据目录别处读不到
         let data = temp_dir("read-edges-data");
         let data = data.canonicalize().unwrap();
-        let runs = crate::project::spill::dir(&data, "conv-1");
-        std::fs::create_dir_all(&runs).unwrap();
-        std::fs::write(runs.join("bash-1.log"), "spilled line\n").unwrap();
         std::fs::write(data.join("pith.db"), "db").unwrap();
-        // 别的对话落盘的读不到
-        let other = crate::project::spill::dir(&data, "conv-2");
-        std::fs::create_dir_all(&other).unwrap();
-        std::fs::write(other.join("bash-1.log"), "theirs\n").unwrap();
-        assert!(read_file(&f, &json!({ "path": runs.join("bash-1.log").to_string_lossy() })).is_err(), "没带上落盘的地方就读不到");
-        let f = f.with_spill(runs.clone());
-        let t = read_file(&f, &json!({ "path": runs.join("bash-1.log").to_string_lossy() })).unwrap();
-        assert!(t.contains("spilled line"), "{t}");
-        assert!(read_file(&f, &json!({ "path": other.join("bash-1.log").to_string_lossy() })).unwrap_err().contains("不在这个项目"));
         assert!(read_file(&f, &json!({ "path": data.join("pith.db").to_string_lossy() })).unwrap_err().contains("不在这个项目"));
-        assert!(list_directory(&f, &json!({ "path": runs.to_string_lossy() })).is_err(), "落盘的文件夹不列");
+        assert!(list_directory(&f, &json!({ "path": data.to_string_lossy() })).is_err());
     }
 
     #[test]

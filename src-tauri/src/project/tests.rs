@@ -1,6 +1,6 @@
-//! 项目（fresh）：三种类型的骨架、有东西的只挂上、`.pith` 认回来、加一种类型只加文件夹、删项目对话还在；
-//! 交接（第 3 期）：编号、读过才换 HANDOFF.md、挂上的项目只多 tasks/、接回来种报告、模拟模型走一遍。
-//! 升级、导出恢复带上这三张表：`transfer/tests.rs` 的 rich_library 调 `sample`。
+//! 项目（fresh）：两种类型的骨架、有东西的只挂上、`.pith` 认回来、加一种类型只加文件夹、删项目对话还在；
+//! 项目里的只读工具、技能、引擎改文件写进项目和撤销，模拟模型走一遍。
+//! 升级、导出恢复带上项目的表：`transfer/tests.rs` 的 rich_library 调 `sample`。
 
 use std::path::{Path, PathBuf};
 
@@ -19,12 +19,6 @@ pub(crate) fn sample(c: &Connection) {
     store::folder_add(c, &uid, "/fixture/data/wn", false, NOW).unwrap();
     let conv: String = c.query_row("SELECT uid FROM conversations ORDER BY id LIMIT 1", [], |r| r.get(0)).unwrap();
     store::set_conversation(c, &conv, Some(&uid)).unwrap();
-    // 交出去过一张、接回来了（2.0.0 第 3 期）
-    c.execute(
-        "INSERT INTO project_tasks (project_id, number, title, dir, base_commit, handed_at, taken_at) SELECT id, 1, '文献综述', 'tasks/001-lit-review', NULL, ?1, ?1 FROM projects WHERE uid = ?2",
-        rusqlite::params![NOW, uid],
-    )
-    .unwrap();
 }
 
 struct World {
@@ -75,11 +69,10 @@ fn tree(root: &Path) -> Vec<String> {
 }
 
 #[test]
-fn templates_have_three_kinds_with_their_files() {
+fn templates_have_two_kinds_with_their_files() {
     let t = Templates::builtin();
     let kinds = t.kinds();
-    assert_eq!(kinds.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(), ["code", "work", "research"]);
-    assert_eq!(kinds.iter().map(|k| k.git).collect::<Vec<_>>(), [true, false, false], "只有 Code 类用 Git");
+    assert_eq!(kinds.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(), ["work", "research"]);
     for k in &kinds {
         assert!(k.questions.len() >= 3, "{} 要问站主两三句", k.id);
         for q in &k.questions {
@@ -92,7 +85,7 @@ fn templates_have_three_kinds_with_their_files() {
 fn empty_folders_get_the_whole_skeleton_per_kind() {
     let w = world("proj-skeleton");
     let base = w.home.join("Documents/Studio");
-    for kind in ["code", "work", "research"] {
+    for kind in ["work", "research"] {
         let root = base.join(format!("demo-{kind}"));
         let mut r = req(&root, &format!("演示 {kind}"), &format!("demo-{kind}"), Some(kind));
         r.answers.insert("stack".into(), "Rust 和 TypeScript".into());
@@ -100,12 +93,9 @@ fn empty_folders_get_the_whole_skeleton_per_kind() {
         assert_eq!(made.how, How::Initialized);
         assert!(made.project.initialized && made.project.kind.as_deref() == Some(kind));
         let mut want = vec![
-            ".agents/", ".agents/skills → ../skills", ".claude/", ".claude/skills → ../skills", ".pith/", ".pith/project.json", "AGENTS.md → CLAUDE.md", "CLAUDE.md", "HANDOFF.md", "ROADMAP.md", "docs/", "docs/decisions/", "inbox/",
-            "scripts/", "skills/", "skills/pith/", "skills/pith/SKILL.md", "tasks/",
+            ".agents/", ".agents/skills → ../skills", ".claude/", ".claude/skills → ../skills", ".pith/", ".pith/project.json", "AGENTS.md → CLAUDE.md", "CLAUDE.md", "HANDOFF.md", "ROADMAP.md", "docs/", "docs/decisions/",
+            "scripts/", "skills/",
         ];
-        if kind == "code" {
-            want.extend([".git/", ".gitignore"]);
-        }
         want.sort();
         assert_eq!(tree(&root), want, "{kind} 的骨架");
         assert!(!root.join("README.md").exists(), "不带 README.md");
@@ -115,15 +105,7 @@ fn empty_folders_get_the_whole_skeleton_per_kind() {
         assert!(claude.contains("Rust 和 TypeScript"), "站主的回答写进去了");
         assert_eq!(std::fs::read_to_string(root.join("AGENTS.md")).unwrap(), claude, "AGENTS.md 指向 CLAUDE.md");
         assert_eq!(init::read_marker(&root).as_deref(), Some(made.project.uid.as_str()), ".pith 记着 uid");
-        if kind == "code" {
-            assert!(claude.contains("不 push") && claude.contains("不往系统的 Python"), "Git Plan 和运行环境");
-            let ignore = std::fs::read_to_string(root.join(".gitignore")).unwrap();
-            assert!(ignore.contains(".pith/") && ignore.contains("materials/"));
-            let log = std::process::Command::new("git").args(["rev-list", "--all", "--count"]).current_dir(&root).output().unwrap();
-            assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "0", "git init 了、没有提交");
-        } else {
-            assert!(claude.contains("不用 Git"));
-        }
+        assert!(claude.contains("不用 Git") && claude.contains("## 规矩") && claude.contains("不往系统的 Python"), "规矩和运行环境");
     }
 }
 
@@ -135,9 +117,9 @@ fn folders_with_things_are_only_attached() {
     std::fs::write(root.join("README.md"), "原来的").unwrap();
     std::fs::write(root.join("src/main.rs"), "fn main() {}").unwrap();
     let before = tree(&root);
-    let made = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "Pith", "pith", Some("code")), NOW).unwrap();
+    let made = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "Pith", "pith", Some("work")), NOW).unwrap();
     assert_eq!(made.how, How::Attached);
-    assert!(!made.project.initialized && made.wrote.is_empty() && made.git.is_none());
+    assert!(!made.project.initialized && made.wrote.is_empty());
     assert_eq!(tree(&root), before, "一个文件没加（含 .pith/）");
     assert!(made.describe().contains("一个文件没加"));
     // 只有 .DS_Store 的算空：写骨架
@@ -171,7 +153,7 @@ fn rules_refuse_nesting_home_data_and_taken_folders() {
     // 开发版的默认位置：数据目录下的 Studio
     let home_default = init::default_home(None, &w.home, &w.data);
     assert_eq!(home_default, w.data.join("Studio"));
-    let r = Request { path: None, name: "默认位置".into(), slug: "here".into(), kind: Some("code".into()), answers: Default::default() };
+    let r = Request { path: None, name: "默认位置".into(), slug: "here".into(), kind: Some("work".into()), answers: Default::default() };
     let made = init::create(&w.c, &w.fence, &home_default, &t, &r, NOW).unwrap();
     assert_eq!(Path::new(&made.project.root), w.data.join("Studio/here"));
     // 设置里改过默认位置
@@ -231,7 +213,7 @@ fn a_fourth_kind_is_just_a_folder() {
     std::fs::write(src.join("broken/kind.json"), r#"{ "name": "Broken" }"#).unwrap();
     std::fs::write(src.join("broken/CLAUDE.md"), "x").unwrap();
     let t = Templates::from_dir(&src);
-    assert_eq!(t.kinds().iter().map(|k| k.id.as_str()).collect::<Vec<_>>(), ["code", "work", "research", "design"]);
+    assert_eq!(t.kinds().iter().map(|k| k.id.as_str()).collect::<Vec<_>>(), ["work", "research", "design"]);
     let root = w.home.join("Documents/Studio/poster");
     let made = init::create(&w.c, &w.fence, &w.home, &t, &req(&root, "海报", "poster", Some("design")), NOW).unwrap();
     assert_eq!(made.how, How::Initialized);
@@ -263,10 +245,10 @@ fn removing_a_project_keeps_its_conversations_and_files() {
 fn updates_and_folders() {
     let w = world("proj-update");
     let root = w.home.join("Documents/Studio/y");
-    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "y", "y", Some("code")), NOW).unwrap().project;
-    let patch = store::Patch { name: Some("  新名字 ".into()), kbs: Some(vec!["kb1".into()]), suggest_handoff: Some(false), kind: Some(String::new()), ..Default::default() };
+    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "y", "y", Some("work")), NOW).unwrap().project;
+    let patch = store::Patch { name: Some("  新名字 ".into()), kbs: Some(vec!["kb1".into()]), kind: Some(String::new()), ..Default::default() };
     let p2 = store::update(&w.c, &p.uid, &patch, NOW).unwrap();
-    assert_eq!((p2.name.as_str(), p2.kbs.clone(), p2.suggest_handoff, p2.kind.clone()), ("新名字", vec!["kb1".to_string()], false, None));
+    assert_eq!((p2.name.as_str(), p2.kbs.clone(), p2.kind.clone()), ("新名字", vec!["kb1".to_string()], None));
     assert!(store::update(&w.c, &p.uid, &store::Patch { slug: Some("Bad Slug".into()), ..Default::default() }, NOW).is_err());
     assert!(store::update(&w.c, &p.uid, &store::Patch { kind: Some("nope".into()), ..Default::default() }, NOW).is_err());
     let data = w.home.join("data");
@@ -285,19 +267,18 @@ fn updates_and_folders() {
 fn context_layers_for_a_project() {
     let w = world("proj-context");
     let root = w.home.join("Documents/Studio/z");
-    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "小工具", "z", Some("code")), NOW).unwrap().project;
+    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "小工具", "z", Some("work")), NOW).unwrap().project;
     let block = super::context::system_block(&p, &Templates::builtin().kinds());
-    assert!(block.starts_with("这段对话属于项目「小工具」（Code，出软件；英文短名 z）。"));
+    assert!(block.starts_with("这段对话属于项目「小工具」（Work，出文档和表格；英文短名 z）。"), "{block}");
     assert!(block.contains("主文件夹里的 CLAUDE.md") && block.contains("# CLAUDE.md — 小工具"));
+    assert!(!super::context::env_note(&p).contains("git"), "没有 .git 不提 git");
+    git_in(&root, &["init", "-q", "-b", "main"]);
     let env = super::context::env_note(&p);
     assert!(env.contains("主文件夹") && env.contains("git 在 main"), "{env}");
-    std::fs::write(root.join("inbox/资料.pdf"), "x").unwrap();
-    std::fs::write(root.join("inbox/资料.pdf.md"), "来源").unwrap();
-    assert!(super::context::env_note(&p).contains("暂存箱（inbox/）里有 1 份"));
     // /init 的指示：不在项目里列出三种类型和要问的；在项目里说不用再起
     let t = Templates::builtin();
     let note = super::context::command_note("init", None, &t, &w.data.join("Studio")).unwrap();
-    assert!(note.contains("ask_user") && note.contains("project_init") && note.contains("code（Code，出软件）") && note.contains("research"));
+    assert!(note.contains("ask_user") && note.contains("project_init") && note.contains("work（Work，出文档和表格）") && note.contains("research"));
     assert!(super::context::command_note("init", Some(&p), &t, &w.data).unwrap().contains("已经属于项目「小工具」"));
     assert!(super::context::command_note("nope", None, &t, &w.data).is_none());
     // 文件夹不在了
@@ -390,9 +371,9 @@ fn init_command_runs_through_the_loop() {
     assert!(second.text.contains("起好了"), "{}", second.text);
     let c = env.c.lock().unwrap();
     let p = store::of_conversation(&c, &conv).unwrap().expect("这段对话属于新项目");
-    assert_eq!((p.name.as_str(), p.kind.as_deref(), p.initialized), ("演示", Some("code"), true));
+    assert_eq!((p.name.as_str(), p.kind.as_deref(), p.initialized), ("演示", Some("work"), true));
     let root = Path::new(&p.root);
-    assert!(root.starts_with(&home_default) && root.join("CLAUDE.md").is_file() && root.join(".git").is_dir());
+    assert!(root.starts_with(&home_default) && root.join("CLAUDE.md").is_file());
     assert!(!home.join("Documents/Studio").exists(), "没有在 ~/Documents/Studio 里写东西");
     // 项目里再用 /init：指示说已经属于项目
     let conv_now = chats::get(&c, &conv).unwrap();
@@ -400,190 +381,15 @@ fn init_command_runs_through_the_loop() {
     assert!(you["sent"].as_str().unwrap().contains("已经属于项目「演示」") && you["command"] == "init");
 }
 
-// ---------- 交接（2.0.0 第 3 期） ----------
+// ---------- 项目里的工具 ----------
 
-use super::handoff;
-use super::read::{self as pread, Files};
+use super::read::Files;
 use serde_json::json;
 
 /// 只在测试里跑的 git（身份用 -c 传，不改任何 git 配置）
 fn git_in(root: &Path, args: &[&str]) {
     let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]).args(args).current_dir(root).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-}
-
-fn ticket(title: &str, handoff: &str) -> serde_json::Value {
-    json!({ "title": title, "goal": "把首页做出来", "inputs": ["HANDOFF.md", "docs/设计.md"], "deliverables": ["src/ 里的首页"], "done": ["首页能打开", "检查全过"], "constraints": ["不改 docs/"], "handoff": handoff })
-}
-
-fn read_handoff(f: &Files) -> String {
-    let t = pread::read_file(f, &json!({ "path": "HANDOFF.md" })).unwrap();
-    t.lines().filter_map(|l| l.split_once('\t').map(|(_, x)| x)).collect::<Vec<_>>().join("\n")
-}
-
-#[test]
-fn rules_are_in_every_template() {
-    let w = world("proj-rules-all");
-    let rules: Vec<&str> = handoff::RULES.lines().filter(|l| !l.trim().is_empty()).collect();
-    assert_eq!(rules.len(), 8, "八条");
-    for kind in ["code", "work", "research"] {
-        let root = w.home.join(format!("Documents/Studio/{kind}"));
-        init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, kind, kind, Some(kind)), NOW).unwrap();
-        let md = std::fs::read_to_string(root.join("CLAUDE.md")).unwrap();
-        assert!(rules.iter().all(|r| md.contains(r)) && !md.contains("{{"), "{kind}: {md}");
-    }
-}
-
-#[test]
-fn handoff_numbers_continue_and_need_a_fresh_read() {
-    let w = world("proj-handoff");
-    let root = w.home.join("Documents/Studio/z");
-    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "小工具", "z", Some("code")), NOW).unwrap().project;
-    let f = Files::of(&p).unwrap();
-    // 没读过 HANDOFF.md 就写：拒
-    let e = handoff::write(&w.c, &p, &f, &ticket("首页", "新的"), NOW).unwrap_err();
-    assert!(e.contains("还没读过 HANDOFF.md"), "{e}");
-    assert!(!root.join("tasks").read_dir().unwrap().any(|_| true), "被拒时一个文件都没写");
-    let old = read_handoff(&f);
-    // 缺项
-    assert!(handoff::write(&w.c, &p, &f, &json!({ "title": "x", "handoff": "y" }), NOW).unwrap_err().contains("goal、deliverables、done"));
-    // 抄了行号
-    assert!(handoff::write(&w.c, &p, &f, &ticket("首页", "     1\t# 交接\n     2\t下一步"), NOW).unwrap_err().contains("行号"));
-    let said = handoff::write(&w.c, &p, &f, &ticket("Make the home page", &format!("{old}\n\n- 交出去了 001")), NOW).unwrap();
-    let card = said.card.unwrap();
-    assert_eq!((card["kind"].as_str(), card["number"].as_i64(), card["dir"].as_str()), (Some("handoff"), Some(1), Some("tasks/001-make-the-home-page")));
-    let task = std::fs::read_to_string(root.join("tasks/001-make-the-home-page/TASK.md")).unwrap();
-    for h in ["## 目标", "## 用哪些文件和材料", "## 要交回什么", "## 怎样算做完", "## 约束"] {
-        assert!(task.contains(h), "{h}");
-    }
-    assert!(task.contains("1. 首页能打开\n2. 检查全过") && task.contains("- docs/设计.md") && task.contains("REPORT.md") && task.contains("不 push"));
-    assert!(task.contains("`CLAUDE.md`") && !task.contains("## 规矩"), "初始化的项目：规矩在 CLAUDE.md 里，不重复");
-    assert!(!task.contains("{{") && !task.contains("对话"), "{task}");
-    assert!(std::fs::read_to_string(root.join("HANDOFF.md")).unwrap().ends_with("- 交出去了 001\n"));
-    assert!(task.contains("`skills/pith/SKILL.md`") && task.contains("[P123]") && !said.text.contains("补上了"), "{task}");
-    assert_eq!(std::fs::read_to_string(root.join("skills/pith/SKILL.md")).unwrap(), crate::cli::SKILL, "骨架里带着 pith 的用法");
-    // 第 4 期以前起的项目没有这一份：下次交接补上
-    std::fs::remove_dir_all(root.join("skills/pith")).unwrap();
-    // 刚写过的算读过：接着再交一张；中文标题猜不出短名用 task
-    let now = std::fs::read_to_string(root.join("HANDOFF.md")).unwrap();
-    let again = handoff::write(&w.c, &p, &f, &ticket("做首页", &now), NOW).unwrap();
-    assert_eq!(again.card.unwrap()["dir"], "tasks/002-task");
-    assert!(again.text.contains("补上了 skills/pith/SKILL.md") && root.join("skills/pith/SKILL.md").is_file(), "{}", again.text);
-    // 手建的 tasks/007-…：接着排 008
-    std::fs::create_dir_all(root.join("tasks/007-by-hand")).unwrap();
-    assert_eq!(handoff::write(&w.c, &p, &f, &json!({ "title": "x", "slug": "Next Step", "goal": "g", "deliverables": "d", "done": "c", "handoff": now }), NOW).unwrap().card.unwrap()["dir"], "tasks/008-next-step");
-    // 读过以后别人改了：拒
-    std::fs::write(root.join("HANDOFF.md"), "别人改的\n").unwrap();
-    assert!(handoff::write(&w.c, &p, &f, &ticket("再交", "x"), NOW).unwrap_err().contains("变了"));
-    // 新的一回（新的 Files）：没读过
-    let f2 = Files::of(&p).unwrap();
-    assert!(handoff::write(&w.c, &p, &f2, &ticket("再交", "x"), NOW).unwrap_err().contains("还没读过"));
-    let numbers: Vec<i64> = handoff::tasks(&w.c, &p.uid).unwrap().iter().map(|t| t.number).collect();
-    assert_eq!(numbers, vec![1, 2, 8]);
-}
-
-#[test]
-fn attached_projects_only_gain_tasks() {
-    let w = world("proj-handoff-attached");
-    let root = w.home.join("code/old-repo");
-    std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(root.join("README.md"), "旧的").unwrap();
-    std::fs::write(root.join("src/main.rs"), "fn main() {}").unwrap();
-    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "旧仓库", "old", None), NOW).unwrap().project;
-    assert!(!p.initialized);
-    let before = tree(&root);
-    let f = Files::of(&p).unwrap();
-    let said = handoff::write(&w.c, &p, &f, &ticket("Fix it", "想建一个 HANDOFF.md"), NOW).unwrap();
-    assert!(said.text.contains("没有 HANDOFF.md，没建"), "{}", said.text);
-    let after = tree(&root);
-    let added: Vec<&String> = after.iter().filter(|x| !before.contains(x)).collect();
-    assert_eq!(added, vec!["tasks/", "tasks/001-fix-it/", "tasks/001-fix-it/TASK.md"]);
-    let task = std::fs::read_to_string(root.join("tasks/001-fix-it/TASK.md")).unwrap();
-    assert!(task.contains("## 规矩") && handoff::RULES.lines().all(|r| task.contains(r)), "挂上的项目：八条写进交接单");
-    assert!(task.contains("不用建"), "{task}");
-    assert!(task.contains("pith kb find") && task.contains("跑 `pith skill` 看全部用法") && !root.join("skills").exists(), "挂上的项目：pith 的用法写在交接单里，不建 skills/");
-    // 已经有 HANDOFF.md：读过才更新，不加别的
-    std::fs::write(root.join("HANDOFF.md"), "# 旧交接\n").unwrap();
-    assert!(handoff::write(&w.c, &p, &f, &ticket("Again", "新的"), NOW).unwrap_err().contains("还没读过"));
-    read_handoff(&f);
-    handoff::write(&w.c, &p, &f, &ticket("Again", "# 新交接\n"), NOW).unwrap();
-    assert_eq!(std::fs::read_to_string(root.join("HANDOFF.md")).unwrap(), "# 新交接\n");
-    let added: Vec<String> = tree(&root).into_iter().filter(|x| !before.contains(x)).collect();
-    assert_eq!(added, vec!["HANDOFF.md", "tasks/", "tasks/001-fix-it/", "tasks/001-fix-it/TASK.md", "tasks/002-again/", "tasks/002-again/TASK.md"]);
-    let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
-    assert_eq!(readme, "旧的");
-}
-
-#[test]
-fn takeover_with_git_plants_the_report_once() {
-    let w = world("proj-takeover-git");
-    let root = w.home.join("Documents/Studio/z");
-    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "小工具", "z", Some("code")), NOW).unwrap().project;
-    git_in(&root, &["add", "-A"]);
-    git_in(&root, &["commit", "-qm", "init"]);
-    let f = Files::of(&p).unwrap();
-    // 还没交过
-    assert!(handoff::take(&w.c, &w.data, &p, &f, &json!({}), NOW).unwrap_err().contains("还没有交出去过"));
-    let old = read_handoff(&f);
-    handoff::write(&w.c, &p, &f, &ticket("Home page", &old), NOW).unwrap();
-    let t = &handoff::tasks(&w.c, &p.uid).unwrap()[0];
-    assert_eq!(t.base_commit.as_ref().map(String::len), Some(40), "记下交出去时的 HEAD");
-    // 外面的 Agent 干活：改代码、写报告、交一个文件、提交；还留一处没提交的
-    let dir = root.join("tasks/001-home-page");
-    std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(root.join("src/home.ts"), "export const home = 1\n").unwrap();
-    std::fs::write(dir.join("REPORT.md"), "# 报告\n\n1. 首页能打开：做到了。\n2. 检查全过：做到了。\n").unwrap();
-    std::fs::write(dir.join("screenshot.txt"), "截图").unwrap();
-    git_in(&root, &["add", "-A"]);
-    git_in(&root, &["commit", "-qm", "home page"]);
-    std::fs::write(root.join("scratch.txt"), "没提交").unwrap();
-    let (said, planted) = handoff::take(&w.c, &w.data, &p, &f, &json!({}), NOW).unwrap();
-    assert!(planted);
-    let text = &said.text;
-    for want in ["交接单原文", "1. 首页能打开", "## REPORT.md", "检查全过：做到了", "home page", "src/home.ts", "?? scratch.txt", "做到了 / 没做到 / 看不出", "种进了知识库「暂存箱」"] {
-        assert!(text.contains(want), "{want}\n{text}");
-    }
-    let card = said.card.unwrap();
-    assert_eq!(card["report"]["status"], "new");
-    assert_eq!(card["outputs"], json!([{ "name": "tasks/001-home-page/screenshot.txt", "path": dir.join("screenshot.txt").canonicalize().unwrap().to_string_lossy() }]));
-    let material = card["report"]["material"].as_str().unwrap().to_string();
-    let t = &handoff::tasks(&w.c, &p.uid).unwrap()[0];
-    assert_eq!((t.taken_at.as_deref(), t.report_material.as_deref()), (Some(NOW), Some(material.as_str())));
-    // 都接回了：不写编号说一声；写编号再接一次，同一份材料
-    assert!(handoff::take(&w.c, &w.data, &p, &f, &json!({}), NOW).unwrap_err().contains("没有还没接回的"));
-    let again = handoff::take(&w.c, &w.data, &p, &f, &json!({ "number": 1 }), NOW).unwrap().0.card.unwrap();
-    assert_eq!((again["report"]["status"].as_str(), again["report"]["material"].as_str()), (Some("same"), Some(material.as_str())));
-    std::fs::write(dir.join("REPORT.md"), "# 报告（改过）\n\n都做到了。\n").unwrap();
-    let changed = handoff::take(&w.c, &w.data, &p, &f, &json!({ "number": "001" }), NOW).unwrap().0.card.unwrap();
-    assert_eq!((changed["report"]["status"].as_str(), changed["report"]["material"].as_str()), (Some("updated"), Some(material.as_str())));
-    let inbox = crate::kb::store::inbox_ensure(&w.c, NOW).unwrap();
-    let n: i64 = w.c.query_row("SELECT COUNT(*) FROM kb_members m JOIN knowledge_bases k ON k.id = m.kb_id WHERE k.uid = ?1", [&inbox], |r| r.get(0)).unwrap();
-    assert_eq!(n, 1, "再接几次也只有一份");
-    assert!(handoff::take(&w.c, &w.data, &p, &f, &json!({ "number": 9 }), NOW).unwrap_err().contains("没有交接单 009"));
-}
-
-#[test]
-fn takeover_without_git_lists_changed_files_and_uses_the_project_kb() {
-    let w = world("proj-takeover-plain");
-    let root = w.home.join("Documents/Studio/paper");
-    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "论文", "paper", Some("research")), NOW).unwrap().project;
-    let kb = crate::kb::store::kb_create(&w.c, "论文的库", "", NOW).unwrap();
-    let p = store::update(&w.c, &p.uid, &store::Patch { kbs: Some(vec!["gone-kb".into(), kb.clone()]), ..Default::default() }, NOW).unwrap();
-    let f = Files::of(&p).unwrap();
-    let old = read_handoff(&f);
-    let now = crate::text::now_iso();
-    handoff::write(&w.c, &p, &f, &ticket("Lit review", &old), &now).unwrap();
-    assert_eq!(handoff::tasks(&w.c, &p.uid).unwrap()[0].base_commit, None);
-    // 没有报告：说一声，不算接回
-    let (said, planted) = handoff::take(&w.c, &w.data, &p, &f, &json!({}), &now).unwrap();
-    assert!(!planted && said.text.contains("还没有 REPORT.md") && said.card.unwrap()["report"].is_null());
-    assert_eq!(handoff::tasks(&w.c, &p.uid).unwrap()[0].taken_at, None);
-    std::fs::write(root.join("docs/综述.md"), "综述").unwrap();
-    std::fs::write(root.join("tasks/001-lit-review/REPORT.md"), "# 报告\n").unwrap();
-    let (said, planted) = handoff::take(&w.c, &w.data, &p, &f, &json!({}), &now).unwrap();
-    assert!(planted);
-    assert!(said.text.contains("这个项目不用 Git") && said.text.contains("- docs/综述.md") && said.text.contains("「论文的库」"), "{}", said.text);
-    assert_eq!(said.card.unwrap()["report"]["kbUid"], kb.as_str(), "进项目引用的第一个还在的库");
 }
 
 #[test]
@@ -633,87 +439,29 @@ fn project_tools_only_in_projects() {
         .filter(|(p, _)| p == "project")
         .map(|(_, n)| n.as_str())
         .collect();
-    assert_eq!(
-        project,
-        [
-            "list_directory",
-            "read_file",
-            "find_files",
-            "search_text",
-            "handoff_write",
-            "takeover_read",
-            "inbox_list",
-            "inbox_plant",
-            "propose_skill",
-            "read_notebook",
-            "write_file",
-            "write_patch",
-            "bash_run",
-            "bash_background",
-            "page_screenshot",
-            "undo_round"
-        ]
-    );
-    // GPT 这一家改几处用 V4A 补丁：同一个位置换成 apply_patch
-    let gpt: Vec<String> = Toolbox::for_chat(true)
-        .v4a(true)
-        .tools()
-        .into_iter()
-        .filter(|l| l.plugin == "project")
-        .map(|l| l.name)
-        .collect();
-    assert_eq!(
-        gpt,
-        [
-            "list_directory",
-            "read_file",
-            "find_files",
-            "search_text",
-            "handoff_write",
-            "takeover_read",
-            "inbox_list",
-            "inbox_plant",
-            "propose_skill",
-            "read_notebook",
-            "write_file",
-            "apply_patch",
-            "bash_run",
-            "bash_background",
-            "page_screenshot",
-            "undo_round"
-        ]
-    );
-    assert!(
-        !Toolbox::for_chat(false).v4a(true).has("apply_patch"),
-        "不在项目里的没有改文件的工具"
-    );
-    // 改文件、跑命令的工具跟着写的文字是过程话
-    assert!(
-        Toolbox::for_chat(true).gathers("bash_run")
-            && Toolbox::for_chat(true).gathers("write_patch")
-            && !Toolbox::for_chat(true).gathers("ask_user")
-    );
+    assert_eq!(project, ["list_directory", "read_file", "find_files", "search_text", "propose_skill", "read_notebook", "undo_round"]);
+    // 撤销跟着写的文字是过程话
+    assert!(Toolbox::for_chat(true).gathers("undo_round") && !Toolbox::for_chat(true).gathers("ask_user"));
     assert!(!outside.iter().any(|(p, _)| p == "project"));
     // 顺序：固定工具 → 项目 → 引擎
     let last_fixed = inside.iter().rposition(|(p, _)| ["basic", "kb", "library", "web"].contains(&p.as_str())).unwrap();
     let first_project = inside.iter().position(|(p, _)| p == "project").unwrap();
     let last_project = inside.iter().rposition(|(p, _)| p == "project").unwrap();
     assert!(last_fixed < first_project && inside[last_project + 1..].iter().all(|(p, _)| p != "project" && !["basic", "kb", "library", "web"].contains(&p.as_str())));
-    // 提议交接开着：系统提示里有这一句
-    let w = world("proj-suggest");
+    // 系统提示的项目层：只读的工具、引擎改文件、撤销；不提写文件、跑命令
+    let w = world("proj-layer");
     let root = w.home.join("Documents/Studio/z");
-    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "小工具", "z", Some("code")), NOW).unwrap().project;
-    let kinds = Templates::builtin().kinds();
-    assert!(super::context::system_block(&p, &kinds).contains("先用 ask_user 一张卡提议交给外面的 Agent"));
-    let off = store::update(&w.c, &p.uid, &store::Patch { suggest_handoff: Some(false), ..Default::default() }, NOW).unwrap();
-    assert!(!super::context::system_block(&off, &kinds).contains("提议交给外面"));
-    // 不在项目里打 /handoff、/takeover：说不在项目里、提议 /init
+    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "小工具", "z", Some("work")), NOW).unwrap().project;
+    let block = super::context::system_block(&p, &Templates::builtin().kinds());
+    assert!(block.contains("read_file") && block.contains("undo_round") && block.contains("引擎工具"), "{block}");
+    for gone in ["write_file", "bash_run", "handoff_write", "inbox_"] {
+        assert!(!block.contains(gone), "{gone}");
+    }
+    // 斜杠命令只剩 /init
     let t = Templates::builtin();
-    assert!(super::context::command_note("organize", None, &t, &w.data).unwrap().contains("项目的对话里"));
-    assert!(super::context::command_note("organize", Some(&p), &t, &w.data).unwrap().contains("inbox_plant"));
-    for cmd in ["handoff", "takeover"] {
-        assert!(super::context::command_note(cmd, None, &t, &w.data).unwrap().contains("/init"));
-        assert!(super::context::command_note(cmd, Some(&p), &t, &w.data).unwrap().contains(if cmd == "handoff" { "handoff_write" } else { "takeover_read" }));
+    assert_eq!(super::context::COMMANDS, ["init"]);
+    for cmd in ["handoff", "takeover", "organize"] {
+        assert!(super::context::command_note(cmd, Some(&p), &t, &w.data).is_none(), "{cmd}");
     }
 }
 
@@ -742,24 +490,18 @@ impl ProjEnv {
         }
     }
 
-    /// 改文件、跑命令（`ChatEnv::act` 的做法，不弹卡）
-    fn act(&self, name: &str, input: &serde_json::Value, vision: bool, files: &Files) -> Result<handoff::Said, String> {
+    /// `read_notebook`、撤销（`ChatEnv::act` 的做法，不弹卡）
+    fn act(&self, name: &str, input: &serde_json::Value, vision: bool, files: &Files) -> Result<super::act::Said, String> {
         let rec = self.undo.lock().unwrap().clone();
-        let cancel = std::sync::atomic::AtomicBool::new(false);
         let choose = |_: &crate::harness::AskCard| None;
-        let others = Vec::new;
         let last = || crate::chat::store::last_round(&self.c.lock().unwrap(), &self.conv);
         let mark = |id: i64| crate::chat::store::mark_undone(&self.c.lock().unwrap(), id, NOW);
         let images = self.data.join("chat-images");
         let act = super::act::Act {
             files,
             data: &self.data,
-            project: &self.project.uid,
-            conversation: &self.conv,
             recorder: &rec,
-            cancel: &cancel,
             choose: &choose,
-            others: &others,
             images: &images,
             last_round: &last,
             mark_undone: &mark,
@@ -786,32 +528,13 @@ impl crate::harness::tools::Env for ProjEnv {
         name: &str,
         input: &serde_json::Value,
         vision: bool,
-    ) -> Result<handoff::Said, String> {
+    ) -> Result<super::act::Said, String> {
         if super::act::NAMES.contains(&name) {
             return self.act(name, input, vision, &self.files);
         }
-        let c = self.c.lock().unwrap();
-        let now = crate::text::now_iso();
         match name {
-            "handoff_write" => handoff::write(&c, &self.project, &self.files, input, &now),
-            "takeover_read" => {
-                handoff::take(&c, &self.data, &self.project, &self.files, input, &now)
-                    .map(|(s, _)| s)
-            }
-            "inbox_list" | "inbox_plant" => super::inbox::call(
-                &c,
-                &crate::paths::DataPaths::new(self.data.clone()),
-                &self.project,
-                name,
-                input,
-                &now,
-            )
-            .map(|text| handoff::Said {
-                text,
-                card: None,
-                ..Default::default()
-            }),
-            _ => pread::call(&self.files, name, input).map(|text| handoff::Said {
+            "propose_skill" => super::skills::propose(&self.files.root, &self.data, input),
+            _ => super::read::call(&self.files, name, input).map(|text| super::act::Said {
                 text,
                 card: None,
                 ..Default::default()
@@ -833,134 +556,6 @@ impl crate::harness::tools::Env for ProjEnv {
     fn web_fetch(&self, _ask: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
         Err("没有".into())
     }
-}
-
-/// 模拟模型走一遍：/handoff（读 HANDOFF.md → handoff_write → 卡）→ 外面写报告 → /takeover（takeover_read → 一条条写）
-#[test]
-fn handoff_and_takeover_run_through_the_loop() {
-    use crate::chat::{run, store as chats};
-    use crate::gateway::{catalog, meter::Meter, mock::MockModel};
-    use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::Toolbox};
-    let w = world("proj-handoff-loop");
-    let root = w.home.join("Documents/Studio/z");
-    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "小工具", "z", Some("work")), NOW).unwrap().project;
-    let conv = chats::create(&w.c, "/handoff", &[], None, None, NOW).unwrap();
-    store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
-    let role = chats::picky(&w.c).unwrap();
-    let World { _dir, data, c, .. } = w;
-    let env = ProjEnv::new(c, &data, &p, &conv);
-    let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
-    let model = MockModel::with_brain(spec, harness::brain::brain());
-    let mut meter = Meter::new(&_dir.join("meter"), 30.0, Default::default());
-    meter.now = || NOW.into();
-    let cancel = std::sync::atomic::AtomicBool::new(false);
-    let sink = |_e: harness::Event| {};
-    let toolbox = Toolbox::for_chat(true);
-    let layer = super::context::system_block(&p, &Templates::builtin().kinds());
-    let ask = |text: &str, command: Option<&str>| {
-        let history = {
-            let c = env.c.lock().unwrap();
-            let you = run::you_body(&c, &data, &chats::get(&c, &conv).unwrap(), text, "2026-12-03", command).unwrap();
-            chats::add_message(&c, &conv, "you", &you, NOW).unwrap();
-            run::history(&chats::get(&c, &conv).unwrap())
-        };
-        let ctx = Ctx { model: &model, effort: Some("medium"), meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
-        let o = harness::run(&ctx, &prompt::system_for(&role, &toolbox, &[], Some(&layer)), &toolbox, history, "chat");
-        let body = run::reply_body(&o, spec.label, None, &[]);
-        chats::add_message(&env.c.lock().unwrap(), &conv, "pith", &body, NOW).unwrap();
-        (o, body)
-    };
-    let (o, body) = ask("把文献综述交给 Claude Code", Some("handoff"));
-    assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
-    let tools: Vec<(&str, &str)> = o.steps.iter().filter(|s| s.agent == "read" || s.text.starts_with("写了交接单")).map(|s| (s.agent.as_str(), s.text.as_str())).collect();
-    assert_eq!(tools, [("read", "读了 HANDOFF.md"), ("write", "写了交接单 001：把文献综述交给 Claude Code")], "{:?}", o.steps);
-    assert_eq!(body["task"]["kind"], "handoff");
-    assert!(o.text.contains("交接单 001 写好了"), "{}", o.text);
-    let dir = Path::new(body["task"]["path"].as_str().unwrap()).to_path_buf();
-    assert!(dir.join("TASK.md").is_file() && std::fs::read_to_string(root.join("HANDOFF.md")).unwrap().contains("交出去了：把文献综述交给 Claude Code（模拟）"));
-    std::fs::write(dir.join("REPORT.md"), "# 报告\n\n都做了。\n").unwrap();
-    std::fs::write(dir.join("综述.docx"), "x").unwrap();
-    let (o, body) = ask("", Some("takeover"));
-    assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
-    assert_eq!(body["task"]["kind"], "takeover");
-    assert_eq!(body["task"]["report"]["status"], "new");
-    assert!(body["task"]["outputs"][0]["name"].as_str().unwrap().ends_with("综述.docx"));
-    assert!(o.text.contains("1. 改动提交了（用 Git 的项目） —— 看不出") && o.text.contains("2. REPORT.md"), "{}", o.text);
-}
-
-/// 模拟模型走一遍 /organize：列 → 一份一份种（来源写着项目引用的库名的进那个库，别的进暂存箱；已经在库里的只放进去）→ 挪走
-#[test]
-fn organize_runs_through_the_loop() {
-    use crate::chat::{run, store as chats};
-    use crate::gateway::{catalog, meter::Meter, mock::MockModel};
-    use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::Toolbox};
-    let w = world("proj-organize");
-    let root = w.home.join("Documents/Studio/r");
-    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "读书会", "r", Some("research")), NOW).unwrap().project;
-    let kb = crate::kb::store::kb_create(&w.c, "国富论", "", NOW).unwrap();
-    let p = store::update(&w.c, &p.uid, &store::Patch { kbs: Some(vec![kb.clone()]), ..Default::default() }, NOW).unwrap();
-    let inbox = root.join("inbox");
-    std::fs::write(inbox.join("分工.md"), "# 分工\n\n扣针工场。\n").unwrap();
-    std::fs::write(inbox.join("分工.md.md"), super::inbox::side_text("国富论 第一篇", Some("讲分工"), NOW)).unwrap();
-    std::fs::write(inbox.join("杂记.md"), "# 杂记\n\n不知道放哪。\n").unwrap();
-    std::fs::write(inbox.join("程序.exe"), "x").unwrap();
-    std::fs::create_dir_all(inbox.join("organized/2026-01-01")).unwrap();
-    std::fs::write(inbox.join("organized/2026-01-01/旧.md"), "旧的").unwrap();
-    // 和已经种进「国富论」的那份一样的
-    std::fs::write(w.home.join("同一份.md"), "# 同一份\n\n已经有了。\n").unwrap();
-    let r = crate::kb::files::read(&w.home.join("同一份.md")).unwrap();
-    crate::kb::files::store_at(&w.data).put(&r.bytes, &r.ext).unwrap();
-    crate::kb::files::plant(&w.c, &w.data, &r, &kb, NOW).unwrap();
-    std::fs::copy(w.home.join("同一份.md"), inbox.join("又一份.md")).unwrap();
-    assert_eq!(super::context::inbox_count(&root), 4);
-
-    let conv = chats::create(&w.c, "/organize", &[], None, None, NOW).unwrap();
-    store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
-    let role = chats::picky(&w.c).unwrap();
-    let World {
-        _dir, data: dd, c, ..
-    } = w;
-    let env = ProjEnv::new(c, &dd, &p, &conv);
-    let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
-    let model = MockModel::with_brain(spec, harness::brain::brain());
-    let mut meter = Meter::new(&_dir.join("meter"), 30.0, Default::default());
-    meter.now = || NOW.into();
-    let cancel = std::sync::atomic::AtomicBool::new(false);
-    let sink = |_e: harness::Event| {};
-    let toolbox = Toolbox::for_chat(true);
-    let layer = super::context::system_block(&p, &Templates::builtin().kinds());
-    let history = {
-        let c = env.c.lock().unwrap();
-        let you = run::you_body(&c, &dd, &chats::get(&c, &conv).unwrap(), "", "2026-12-03", Some("organize")).unwrap();
-        chats::add_message(&c, &conv, "you", &you, NOW).unwrap();
-        run::history(&chats::get(&c, &conv).unwrap())
-    };
-    let ctx = Ctx { model: &model, effort: Some("medium"), meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
-    let o = harness::run(&ctx, &prompt::system_for(&role, &toolbox, &[], Some(&layer)), &toolbox, history, "chat");
-    assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
-    let steps: Vec<&str> = o.steps.iter().filter(|s| s.text.contains("暂存箱") || s.text.contains("种进")).map(|s| s.text.as_str()).collect();
-    assert_eq!(steps, ["看了暂存箱", "把 分工.md 种进「国富论」", "把 又一份.md 种进「国富论」", "把 杂记.md 种进「暂存箱」"], "{:?}", o.steps);
-    assert!(o.text.contains("整理完了，3 份"), "{}", o.text);
-
-    let c = env.c.lock().unwrap();
-    let in_kb = |name: &str, title: &str| -> i64 {
-        c.query_row("SELECT COUNT(*) FROM kb_members m JOIN knowledge_bases k ON k.id = m.kb_id JOIN kb_materials x ON x.id = m.material_id WHERE k.name = ?1 AND x.title = ?2", [name, title], |r| r.get(0)).unwrap()
-    };
-    assert_eq!(in_kb("国富论", "分工"), 1, "来源写着库名的进了那个库");
-    assert_eq!(in_kb("暂存箱", "杂记"), 1, "拿不准的进暂存箱");
-    let same: i64 = c.query_row("SELECT COUNT(*) FROM kb_materials WHERE title = '同一份'", [], |r| r.get(0)).unwrap();
-    assert_eq!(same, 1, "一样的内容不重复存");
-    // 种了的连来源挪到 organized/今天/；收不了的留着
-    let day = &crate::text::now_iso()[..10];
-    let moved = inbox.join("organized").join(day);
-    for f in ["分工.md", "分工.md.md", "杂记.md", "又一份.md"] {
-        assert!(moved.join(f).is_file(), "{f}");
-    }
-    assert_eq!(super::inbox::names(&root), ["程序.exe"]);
-    assert!(inbox.join("organized/2026-01-01/旧.md").is_file());
-    // 记的原文件路径跟着挪
-    let path: String = c.query_row("SELECT path FROM kb_files WHERE name = '杂记.md'", [], |r| r.get(0)).unwrap();
-    assert!(path.ends_with(&format!("inbox/organized/{day}/杂记.md")), "{path}");
 }
 
 // ---------- 项目里的 Skill（第 5 期）----------
@@ -1008,7 +603,7 @@ fn proposed_skills_land_on_disk_only_when_saved() {
     use super::skills::{self, Draft};
     let w = world("proj-skill-propose");
     let root = w.home.join("Documents/Studio/z");
-    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "小工具", "z", Some("code")), NOW).unwrap().project;
+    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "小工具", "z", Some("work")), NOW).unwrap().project;
     std::fs::create_dir_all(root.join("skills/merge")).unwrap();
     std::fs::write(root.join("skills/merge/SKILL.md"), "---\nname: merge\ndescription: 旧的\n---\n旧").unwrap();
     // 提议：一张卡，没点「存」不落盘
@@ -1083,7 +678,7 @@ fn slash_skill_reads_the_skill_in_front_and_load_skill_is_listed() {
     assert!(you.get("command").is_none() && !you["sent"].as_str().unwrap().contains("技能"));
     // 名录：自带的、站主的在第一块，项目的在项目层
     let all = chat_run::skills_for(&w.data, Some(&p));
-    assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["project:write-skill", "mine", "merge", "pith"], "模板摆的 skills/pith 也算");
+    assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["project:write-skill", "mine", "merge"]);
     let role = chat_store::picky(&w.c).unwrap();
     let general: Vec<_> = all.iter().filter(|s| s.origin != "project").cloned().collect();
     let sys = crate::harness::prompt::system_for(&role, &crate::harness::tools::Toolbox::for_chat(true), &general, Some("项目层"));
@@ -1091,31 +686,20 @@ fn slash_skill_reads_the_skill_in_front_and_load_skill_is_listed() {
     assert!(sys[0].text.contains("- 基础：calculate、ask_user、deliver、update_plan、conversation_read、load_skill") && sys[0].text.contains("- 项目：list_directory"));
 }
 
-/// 模拟模型走一遍第 6 期的用例：「写个脚本把 data/ 里的表合并」→ 写、跑、给结果；「撤销这一回」→ 回到写之前；撤销本身也能撤销
+/// 引擎交回的文件写进项目（`write::place`，像 `word_*` 那样）记成这一回的改动；模拟模型走「撤销这一回」→ 回到写之前；撤销本身也能撤销
 #[test]
-fn a_script_is_written_run_and_undone_through_the_loop() {
+fn an_engine_write_is_undone_through_the_loop() {
     use crate::chat::{run, store as chats};
     use crate::gateway::{catalog, meter::Meter, mock::MockModel};
     use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::Toolbox};
-    if !super::undo::git_for_tests() || !cfg!(target_os = "macos") {
+    if !super::undo::git_for_tests() {
         return;
     }
-    let w = world("proj-script");
+    let w = world("proj-undo-loop");
     let root = w.home.join("Documents/Studio/d");
-    let p = init::create(
-        &w.c,
-        &w.fence,
-        &w.home,
-        &Templates::builtin(),
-        &req(&root, "数据", "d", Some("work")),
-        NOW,
-    )
-    .unwrap()
-    .project;
-    std::fs::create_dir_all(root.join("data")).unwrap();
-    std::fs::write(root.join("data/a.csv"), "name,n\nx,1\n").unwrap();
-    std::fs::write(root.join("data/b.csv"), "name,n\ny,2\n").unwrap();
-    let conv = chats::create(&w.c, "合并", &[], None, None, NOW).unwrap();
+    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "数据", "d", Some("work")), NOW).unwrap().project;
+    std::fs::write(root.join("报告.docx"), "old").unwrap();
+    let conv = chats::create(&w.c, "改报告", &[], None, None, NOW).unwrap();
     store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
     let role = chats::picky(&w.c).unwrap();
     let World { _dir, data, c, .. } = w;
@@ -1128,110 +712,45 @@ fn a_script_is_written_run_and_undone_through_the_loop() {
     let sink = |_e: harness::Event| {};
     let toolbox = Toolbox::for_chat(true);
     let layer = super::context::system_block(&p, &Templates::builtin().kinds());
-    let ask = |text: &str| {
-        let history = {
-            let c = env.c.lock().unwrap();
-            let you = run::you_body(
-                &c,
-                &data,
-                &chats::get(&c, &conv).unwrap(),
-                text,
-                "2026-12-03",
-                None,
-            )
-            .unwrap();
-            chats::add_message(&c, &conv, "you", &you, NOW).unwrap();
-            run::history(&chats::get(&c, &conv).unwrap())
-        };
-        let ctx = Ctx {
-            model: &model,
-            effort: Some("medium"),
-            meter: &meter,
-            conversation: Some(&conv),
-            env: &env,
-            cancel: &cancel,
-            sink: &sink,
-            limits: Limits::default(),
-        };
-        let o = harness::run(
-            &ctx,
-            &prompt::system_for(&role, &toolbox, &[], Some(&layer)),
-            &toolbox,
-            history,
-            "chat",
-        );
-        let mut body = run::reply_body(&o, spec.label, None, &[]);
-        if let Some(r) = env.fresh_round() {
-            body["undo"] = serde_json::json!(r);
-        }
-        chats::add_message(&env.c.lock().unwrap(), &conv, "pith", &body, NOW).unwrap();
-        (o, body)
-    };
-    let (o, body) = ask("写个脚本把 data/ 里的表合并");
-    assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
-    let steps: Vec<(&str, &str)> = o
-        .steps
-        .iter()
-        .filter(|s| ["write", "compute"].contains(&s.agent.as_str()))
-        .map(|s| (s.agent.as_str(), s.text.as_str()))
-        .collect();
-    assert_eq!(
-        steps[..2],
-        [("write", "写了 merge.sh"), ("compute", "跑了 sh merge.sh")],
-        "{:?}",
-        o.steps
-    );
-    assert_eq!(
-        std::fs::read_to_string(root.join("merged.csv")).unwrap(),
-        "name,n\nx,1\ny,2\n"
-    );
-    assert!(
-        o.text.contains("合并了 2 张表，3 行") && !o.text.contains("写一个合并的脚本"),
-        "过程话不进回答：{}",
-        o.text
-    );
-    let mut files: Vec<String> = body["undo"]["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| {
-            format!(
-                "{} {}",
-                f["kind"].as_str().unwrap(),
-                f["path"].as_str().unwrap()
-            )
-        })
-        .collect();
+    // 一回：引擎交回改好的 报告.docx 和一份新的 附录.pdf
+    {
+        let c = env.c.lock().unwrap();
+        let you = run::you_body(&c, &data, &chats::get(&c, &conv).unwrap(), "把报告改一下", "2026-12-03", None).unwrap();
+        chats::add_message(&c, &conv, "you", &you, NOW).unwrap();
+    }
+    let out = |name: &str, bytes: &[u8]| crate::engines::Output { filename: name.into(), mime_type: "application/octet-stream".into(), bytes: bytes.to_vec() };
+    let rec = env.undo.lock().unwrap().clone();
+    let said = super::write::place(&env.files, &[out("报告.docx", b"new")], Some(&env.files.root.join("报告.docx")), None, &|| rec.ensure()).unwrap();
+    assert!(said.contains("换掉了原文件"), "{said}");
+    super::write::place(&env.files, &[out("附录.pdf", b"pdf")], None, None, &|| rec.ensure()).unwrap();
+    let round = env.fresh_round().expect("改了文件");
+    let mut files: Vec<String> = round.files.iter().map(|f| format!("{} {}", f.kind, f.path)).collect();
     files.sort();
-    assert_eq!(files, ["create merge.sh", "create merged.csv"]);
-    // 「撤销这一回」：回到写之前，data/ 不动
-    let (o, body) = ask("撤销这一回");
+    assert_eq!(files, ["create 附录.pdf", "modify 报告.docx"]);
+    chats::add_message(&env.c.lock().unwrap(), &conv, "pith", &serde_json::json!({ "paragraphs": ["改好了。"], "undo": round }), NOW).unwrap();
+    // 「撤销这一回」：回到写之前
+    let history = {
+        let c = env.c.lock().unwrap();
+        let you = run::you_body(&c, &data, &chats::get(&c, &conv).unwrap(), "撤销这一回", "2026-12-03", None).unwrap();
+        chats::add_message(&c, &conv, "you", &you, NOW).unwrap();
+        run::history(&chats::get(&c, &conv).unwrap())
+    };
+    let ctx = Ctx { model: &model, effort: Some("medium"), meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    let o = harness::run(&ctx, &prompt::system_for(&role, &toolbox, &[], Some(&layer)), &toolbox, history, "chat");
     assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
-    assert!(
-        !root.join("merge.sh").exists()
-            && !root.join("merged.csv").exists()
-            && root.join("data/a.csv").is_file(),
-        "{}",
-        o.text
-    );
     assert!(o.text.contains("撤销了那一回改的 2 个文件"), "{}", o.text);
+    assert_eq!(std::fs::read(root.join("报告.docx")).unwrap(), b"old");
+    assert!(!root.join("附录.pdf").exists());
+    let mut body = run::reply_body(&o, spec.label, None, &[]);
+    let undone = env.fresh_round().expect("撤销本身记成这一回的改动");
+    body["undo"] = serde_json::json!(undone);
+    chats::add_message(&env.c.lock().unwrap(), &conv, "pith", &body, NOW).unwrap();
+    // 撤销那一次撤销（界面上的「撤销」）：改好的回来
+    assert_eq!(super::undo::undo(&data, &undone, false).unwrap(), super::undo::Undone::Done(2));
+    assert_eq!(std::fs::read(root.join("报告.docx")).unwrap(), b"new");
+    assert!(root.join("附录.pdf").is_file());
     assert!(
-        chats::last_round(&env.c.lock().unwrap(), &conv)
-            .unwrap()
-            .is_some_and(|(_, r)| r.files.iter().all(|f| f.kind == "delete")),
-        "撤销本身记成这一回的改动"
-    );
-    // 撤销那一次撤销（界面上的「撤销」）：脚本和结果回来
-    let round: super::undo::Round = serde_json::from_value(body["undo"].clone()).unwrap();
-    assert_eq!(
-        super::undo::undo(&data, &round, false).unwrap(),
-        super::undo::Undone::Done(2)
-    );
-    assert!(root.join("merge.sh").is_file() && root.join("merged.csv").is_file());
-    assert!(
-        data.join("snapshots").join(&p.uid).is_dir()
-            && !data.starts_with(&root)
-            && !root.join("snapshots").exists(),
+        data.join("snapshots").join(&p.uid).is_dir() && !data.starts_with(&root) && !root.join("snapshots").exists(),
         "快照在数据目录里，不在项目文件夹里"
     );
 }
@@ -1447,105 +966,4 @@ fn engine_excel_writes_land_in_the_project_and_can_be_undone() {
     assert_eq!(std::fs::read(proj.join("失业率.xlsx")).unwrap(), before, "撤销回到改之前");
     assert_eq!(super::undo::undo(&data, &first, false).unwrap(), super::undo::Undone::Done(1));
     assert!(!proj.join("失业率.xlsx").exists());
-}
-
-/// 第 8 期：做个网页（模拟的脑子）：写页面、留着起 dev server、截一张、预览的交付卡；模型起的后台命令这一回结束就停，
-/// 留着的跨回合还在、退出 Pith 时停；一个项目最多留 4 个。后台命令的表是进程里一张，停全部的都在这一个测试里做
-#[test]
-fn background_commands_stop_with_the_round_and_kept_servers_with_pith() {
-    use super::background as bg;
-    use crate::chat::{run, store as chats};
-    use crate::gateway::{catalog, meter::Meter, mock::MockModel};
-    use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::Toolbox};
-    if !cfg!(target_os = "macos") || !super::undo::git_for_tests() {
-        return;
-    }
-    let w = world("proj-page");
-    let root = w.home.join("Documents/Studio/web");
-    let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "网页", "web", Some("code")), NOW).unwrap().project;
-    let conv = chats::create(&w.c, "网页", &[], None, None, NOW).unwrap();
-    store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
-    let role = chats::picky(&w.c).unwrap();
-    let World { _dir, data, c, .. } = w;
-    let env = ProjEnv::new(c, &data, &p, &conv);
-    let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
-    let model = MockModel::with_brain(spec, harness::brain::brain());
-    let mut meter = Meter::new(&_dir.join("meter"), 30.0, Default::default());
-    meter.now = || NOW.into();
-    let cancel = std::sync::atomic::AtomicBool::new(false);
-    let sink = |_e: harness::Event| {};
-    let toolbox = Toolbox::for_chat(true);
-    assert!(toolbox.has("bash_background") && toolbox.has("page_screenshot") && toolbox.gathers("bash_background"));
-    let layer = super::context::system_block(&p, &Templates::builtin().kinds());
-    let ask = |text: &str| {
-        let history = {
-            let c = env.c.lock().unwrap();
-            let you = run::you_body(&c, &data, &chats::get(&c, &conv).unwrap(), text, "2026-12-03", None).unwrap();
-            chats::add_message(&c, &conv, "you", &you, NOW).unwrap();
-            run::history(&chats::get(&c, &conv).unwrap())
-        };
-        let ctx = Ctx { model: &model, effort: Some("medium"), meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
-        let o = harness::run(&ctx, &prompt::system_for(&role, &toolbox, &[], Some(&layer)), &toolbox, history, "chat");
-        // 这一回结束（`chat::run::answer` 里同一句）
-        bg::stop_owned(&conv);
-        let body = run::reply_body(&o, spec.label, None, &[]);
-        chats::add_message(&env.c.lock().unwrap(), &conv, "pith", &body, NOW).unwrap();
-        (o, body)
-    };
-    let wait_until = |what: &dyn Fn() -> bool| {
-        let start = std::time::Instant::now();
-        while !what() && start.elapsed() < std::time::Duration::from_secs(5) {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        what()
-    };
-    let get = |url: &str| -> Option<String> {
-        use std::io::{Read, Write};
-        let port = bg::port_of(url)?;
-        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
-        write!(s, "GET / HTTP/1.0\r\nHost: localhost\r\n\r\n").ok()?;
-        let mut out = String::new();
-        s.read_to_string(&mut out).ok()?;
-        Some(out)
-    };
-
-    let (o, body) = ask("做个网页");
-    assert_eq!(o.ending, Ending::Done, "{:?} {:?}", o.note, o.steps);
-    let steps: Vec<&str> = o.steps.iter().map(|s| s.text.as_str()).collect();
-    assert!(steps.iter().any(|s| s.starts_with("写了 index.html")) && steps.iter().any(|s| s.starts_with("在后台起了 python3")), "{steps:?}");
-    assert!(steps.iter().any(|s| s.starts_with("截了 http://127.0.0.1:")), "能看图的模型截了一张：{steps:?}");
-    assert_eq!(body["delivery"]["kind"], "page");
-    let url = body["delivery"]["url"].as_str().unwrap().to_string();
-    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
-    // 留着的跨回合还在
-    let kept: Vec<bg::Info> = bg::list(&p.uid).iter().map(|b| b.info()).collect();
-    assert!(kept.len() == 1 && kept[0].keep && kept[0].status == bg::Status::Running && kept[0].port == bg::port_of(&url), "{kept:?}");
-    assert!(get(&url).is_some_and(|r| r.contains("index.html") || r.contains("小网页")), "dev server 在");
-
-    // 模型起的：这一回结束一起停
-    let started = env.act("bash_background", &serde_json::json!({ "action": "start", "command": "sleep 600", "name": "slow" }), false, &env.files).unwrap().text;
-    assert!(started.contains("这一回结束时一起停"), "{started}");
-    let read = env.act("bash_background", &serde_json::json!({ "action": "list" }), false, &env.files).unwrap().text;
-    assert!(read.contains("「slow」在跑") && read.contains("留着的 dev server 「dev」在跑"), "{read}");
-    let slow = bg::list(&p.uid).into_iter().find(|b| b.name == "slow").unwrap();
-    bg::stop_owned(&conv);
-    assert!(wait_until(&|| !slow.running()), "这一回起的停了");
-    assert!(bg::list(&p.uid).iter().any(|b| b.name == "dev" && b.running()), "留着的不停");
-    // 推送、改历史的不让放后台
-    assert!(env.act("bash_background", &serde_json::json!({ "action": "start", "command": "git push" }), false, &env.files).is_err());
-    // 一个项目最多留 4 个
-    for i in 0..3 {
-        env.act("bash_background", &serde_json::json!({ "action": "start", "command": "sleep 600", "name": format!("k{i}"), "keep": true }), false, &env.files).unwrap();
-    }
-    let fifth = env.act("bash_background", &serde_json::json!({ "action": "start", "command": "sleep 600", "keep": true }), false, &env.files);
-    assert!(fifth.is_err_and(|e| e.contains("4 个")));
-    // 说「停掉」：模拟的脑子 list 再一个个 stop
-    let (o, _) = ask("把后台的都停掉");
-    assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
-    assert!(wait_until(&|| bg::list(&p.uid).iter().all(|b| !b.running())), "都停了");
-    assert!(get(&url).is_none(), "dev server 没了");
-    // 退出 Pith：留着的全停
-    env.act("bash_background", &serde_json::json!({ "action": "start", "command": "sleep 600", "name": "late", "keep": true }), false, &env.files).unwrap();
-    bg::stop_all();
-    assert!(bg::list(&p.uid).iter().all(|b| !b.running()), "退出时一个不留");
 }

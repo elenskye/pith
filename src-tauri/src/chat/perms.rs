@@ -64,7 +64,7 @@ pub fn table_in(c: &Connection) -> Vec<PermRow> {
 pub fn set_in(c: &Connection, tool: &str, level: Level) -> Result<Vec<PermRow>, String> {
     let t = TOOLS.iter().find(|t| t.name == tool && t.writes.is_some()).ok_or_else(|| format!("没有叫 {tool} 的写的工具。"))?;
     if !perms::managed(t) {
-        return Err("项目里改文件、跑命令照项目的规矩，这里不能改。".into());
+        return Err("项目里的工具照项目的规矩，这里不能改。".into());
     }
     if !perms::allowed(t.undo, level) {
         return Err(format!("「{}」做了不能撤销，不能设成直接做。", perms::label(tool)));

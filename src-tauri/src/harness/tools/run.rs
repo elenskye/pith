@@ -106,20 +106,11 @@ impl Toolbox {
                     return ToolOut::error("交付卡要有标题。");
                 }
                 let kind = match s("kind").as_str() {
-                    k @ ("answer" | "note" | "concept" | "excerpt" | "page") => k.to_string(),
+                    k @ ("answer" | "note" | "concept" | "excerpt") => k.to_string(),
                     _ => "answer".into(),
                 };
-                let url = if kind == "page" {
-                    match crate::project::page::local_url(&s("url")) {
-                        Ok(u) => u,
-                        Err(e) => return ToolOut::error(format!("预览的交付卡：{e}")),
-                    }
-                } else {
-                    String::new()
-                };
-                let said = if kind == "page" { "交付卡已经放在回答下面了。站主点开是 Pith 里的预览窗。" } else { "交付卡已经放在回答下面了。站主点「存进」才会种进知识库。" };
-                let mut r = ToolOut::ok(said, Step::new("save", format!("做了一张交付卡：{}", short(&title, 24))));
-                r.delivery = Some(Delivery { kind, title, desc: summary, body: input.get("body").and_then(Value::as_str).unwrap_or("").to_string(), url });
+                let mut r = ToolOut::ok("交付卡已经放在回答下面了。站主点「存进」才会种进知识库。", Step::new("save", format!("做了一张交付卡：{}", short(&title, 24))));
+                r.delivery = Some(Delivery { kind, title, desc: summary, body: input.get("body").and_then(Value::as_str).unwrap_or("").to_string() });
                 r
             }
             "project_init" => {
@@ -135,10 +126,8 @@ impl Toolbox {
                     Err(e) => ToolOut::error(format!("项目没起成：{e}")),
                 }
             }
-            "list_directory" | "read_file" | "find_files" | "search_text" | "handoff_write"
-            | "takeover_read" | "inbox_list" | "inbox_plant" | "propose_skill"
-            | "read_notebook" | "write_file" | "write_patch" | "apply_patch" | "bash_run"
-            | "bash_background" | "page_screenshot" | "undo_round" => {
+            "list_directory" | "read_file" | "find_files" | "search_text" | "propose_skill"
+            | "read_notebook" | "undo_round" => {
                 let path = || {
                     if s("path").is_empty() {
                         "主文件夹".to_string()
@@ -151,75 +140,15 @@ impl Toolbox {
                     "read_file" => ("read", format!("读了 {}{}", path(), input.get("start_line").and_then(Value::as_u64).filter(|n| *n > 1).map(|n| format!(" 第 {n} 行起")).unwrap_or_default())),
                     "find_files" => ("search", format!("找了文件 {}", short(&s("pattern"), 30))),
                     "search_text" => ("search", format!("在项目里搜「{}」", short(&s("pattern"), 20))),
-                    "handoff_write" => ("write", format!("写了交接单：{}", short(&s("title"), 24))),
-                    "inbox_list" => ("lib", "看了暂存箱".to_string()),
-                    "inbox_plant" => ("save", format!("把 {} 种进「{}」", short(&s("name"), 24), short(&s("kb"), 12))),
                     "propose_skill" => ("write", format!("提议写技能 {}", short(&s("name"), 30))),
                     "read_notebook" => ("read", format!("读了 Notebook {}", path())),
-                    "write_file" => ("write", format!("写了 {}", path())),
-                    "write_patch" => {
-                        let mut paths: Vec<String> = input["edits"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|e| e["path"].as_str())
-                            .map(|p| short(p, 30))
-                            .collect();
-                        paths.dedup();
-                        (
-                            "write",
-                            format!(
-                                "改了 {}",
-                                if paths.len() > 2 {
-                                    format!("{} 等 {} 个文件", paths[..2].join("、"), paths.len())
-                                } else {
-                                    paths.join("、")
-                                }
-                            ),
-                        )
-                    }
-                    "apply_patch" => {
-                        let n = crate::project::v4a::targets(input).len();
-                        (
-                            "write",
-                            if n == 1 {
-                                format!(
-                                    "改了 {}",
-                                    short(&crate::project::v4a::targets(input)[0], 30)
-                                )
-                            } else {
-                                format!("改了 {n} 个文件")
-                            },
-                        )
-                    }
-                    "bash_run" => ("compute", format!("跑了 {}", short(&s("command"), 40))),
-                    "bash_background" => match s("action").as_str() {
-                        "read" => ("compute", format!("看了后台命令 {} 的输出", short(&s("id"), 20))),
-                        "stop" => ("compute", format!("停了后台命令 {}", short(&s("id"), 20))),
-                        "list" => ("compute", "看了后台命令".to_string()),
-                        _ => ("compute", format!("在后台起了 {}", short(&s("command"), 40))),
-                    },
-                    "page_screenshot" => ("web", format!("截了 {}", short(&s("url"), 40))),
-                    "undo_round" => ("save", "撤销了上一回改的文件".to_string()),
-                    _ => ("read", "接回了交接单".to_string()),
+                    _ => ("save", "撤销了上一回改的文件".to_string()),
                 };
                 match ctx.env.project(name, input, ctx.model.spec().vision()) {
                     Ok(said) => {
-                        let what =
-                            match (name, said.card.as_ref().and_then(|c| c["number"].as_i64())) {
-                                ("handoff_write", Some(n)) => {
-                                    format!("写了交接单 {n:03}：{}", short(&s("title"), 24))
-                                }
-                                ("takeover_read", Some(n)) => format!("接回了交接单 {n:03}"),
-                                _ => what,
-                            };
                         let mut r =
                             ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images);
-                        if name == "propose_skill" {
-                            r.skill = said.card;
-                        } else {
-                            r.task = said.card;
-                        }
+                        r.skill = said.card;
                         r
                     }
                     Err(e) => ToolOut::error(e),

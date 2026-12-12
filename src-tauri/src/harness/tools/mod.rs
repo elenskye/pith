@@ -14,7 +14,7 @@ use crate::gateway::images::Image;
 use crate::gateway::ToolSpec;
 pub use crate::engines::Said;
 pub use env::{Env, KbFound, KbRead, LibHit, WebAsk, WebRead};
-pub use table::{ACTIONS, TOOLS, Tool};
+pub use table::{TOOLS, Tool};
 use table::PROJECT;
 use serde_json::Value;
 
@@ -26,8 +26,6 @@ pub struct ToolOut {
     pub delivery: Option<Delivery>,
     /// 页图（能看图的模型才有）
     pub images: Vec<Image>,
-    /// 交出去、接回来的卡（项目的 handoff_write、takeover_read）
-    pub task: Option<Value>,
     /// 提议写的项目技能（propose_skill）
     pub skill: Option<Value>,
     /// 任务清单的新样子（`update_plan`，2.0.0 第 11 期）
@@ -38,11 +36,11 @@ pub struct ToolOut {
 
 impl ToolOut {
     pub(super) fn ok(output: impl Into<String>, step: Step) -> ToolOut {
-        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, images: Vec::new(), task: None, skill: None, plan: None, change: None }
+        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, images: Vec::new(), skill: None, plan: None, change: None }
     }
 
     pub fn error(output: impl Into<String>) -> ToolOut {
-        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, images: Vec::new(), task: None, skill: None, plan: None, change: None }
+        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, images: Vec::new(), skill: None, plan: None, change: None }
     }
 
     fn with_images(mut self, images: Vec<Image>) -> ToolOut {
@@ -87,14 +85,13 @@ impl Toolbox {
     }
 
     /// 项目里的：没有 `project_init`，多「项目」一组（排在固定工具最后、引擎工具前面）、多出新文件的引擎工具；
-    /// 不在项目里的没有「项目」。改几处默认 `write_patch`，GPT 这一家换成 `apply_patch`（[`Toolbox::v4a`]）
+    /// 不在项目里的没有「项目」
     pub fn for_chat_with(
         engine: std::sync::Arc<crate::engines::Catalog>,
         in_project: bool,
     ) -> Toolbox {
         let names = TOOLS
             .iter()
-            .filter(|t| t.name != "apply_patch")
             .filter(|t| {
                 if in_project {
                     t.name != "project_init"
@@ -138,21 +135,6 @@ impl Toolbox {
         self.fixed().find(|t| t.name == name && perms::managed(t)).map(|t| perms::level_of(&self.saved, name, t.undo))
     }
 
-    /// GPT 这一家（OpenAI 的线协议）改几处用 V4A 补丁：`write_patch` 换成 `apply_patch`
-    pub fn v4a(mut self, on: bool) -> Toolbox {
-        if on && self.names.contains(&"write_patch") {
-            self.names = TOOLS
-                .iter()
-                .filter(|t| {
-                    t.name != "write_patch"
-                        && (self.names.contains(&t.name) || t.name == "apply_patch")
-                })
-                .map(|t| t.name)
-                .collect();
-        }
-        self
-    }
-
     /// 有这个工具
     pub fn has(&self, name: &str) -> bool {
         self.read_only(name).is_some()
@@ -194,14 +176,13 @@ impl Toolbox {
         fixed.chain(engine).collect()
     }
 
-    /// 查、读、算这类（只读的）工具，和改文件、跑命令的：跟着它写的文字是过程话
+    /// 查、读、算这类（只读的）工具，和改文件的：跟着它写的文字是过程话
     pub fn gathers(&self, name: &str) -> bool {
         // 列清单不算查：跟着它写的字留着（有的模型把回答和最后一次勾清单写在同一轮）
         (name != "update_plan" && self.read_only(name).unwrap_or(false))
             || self.level(name).is_some()
             || (self.has(name)
-                && (ACTIONS.contains(&name)
-                    || self.engine_tools().any(|t| t.writes && t.name() == name)))
+                && (name == "undo_round" || self.engine_tools().any(|t| t.writes && t.name() == name)))
     }
 
     /// 有这个工具时：它是不是只读的

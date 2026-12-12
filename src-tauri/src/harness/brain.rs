@@ -1,11 +1,7 @@
 //! 开发版的模拟模型的「脑子」：不联网、不花钱，照真模型的样子走一遍循环——先查（问题里有算式先算，再查知识库、文献库）、
 //! 再做一张交付卡、最后写回答，回答里引用知识库找到的前两段（`[P123]`，程序换成 [1]），说清楚这是模拟的。
 //! 站主用了 `/init`（2.0.0 第 2 期）：先一张 ASK 卡问类型（第 5 期起两题、带预览，答了同一回接着做），答了调 `project_init`（默认位置、短名带时刻），再说一句起好了。
-//! `/handoff`（第 3 期）：读 `HANDOFF.md` → `handoff_write`（原样加一行）→ 说一句；`/takeover`：`takeover_read` → 每条「看不出（模拟）」。
-//! 项目里说「写个脚本……」（第 6 期）：看 `data/` → `write_file` 写 `merge.sh`（把 data/ 里的 CSV 合成 `merged.csv`）→ `bash_run` 跑一遍 → 说一句；
-//! 说「撤销……」：`undo_round` → 说一句。
-//! 项目里说「做个网页」（第 8 期）：写 `index.html` → `bash_background` 留着起一个本机的 `http.server` → `page_screenshot`
-//! 截一张（模型看不了图就跳过）→ 预览的交付卡（`page`）→ 说一句；说「停掉」：`list` → 一个个 `stop`。
+//! 项目里说「撤销……」：`undo_round` → 说一句。
 //! 「把这几篇打上『就业』放进新集合」（第 14 期）：翻文献库取头三条 → `library_tag` → `library_collect`（集合名就是那个标签）→ 说一句；
 //! 照站主设的权限，直接做的回答里留一行，要问的出改库卡。
 //! 话里有「补全」（第 17 期）：`library_complete`（不写条目号 = 最近入库的那一批）→ 说一句。
@@ -50,7 +46,7 @@ fn arithmetic(q: &str) -> Option<String> {
 
 /// `/init` 那一句前面的指示（`project::context::command_note`）
 const INIT_MARK: &str = "站主用了 /init：要起一个项目";
-const INIT_KINDS: [(&str, &str); 3] = [("code", "Code"), ("work", "Work"), ("research", "Research")];
+const INIT_KINDS: [(&str, &str); 2] = [("work", "Work"), ("research", "Research")];
 
 /// `/init`：这一句带着指示 → 问题卡；上一句带着、这一句是回答 → project_init；调过了 → 说一句
 fn init_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
@@ -71,7 +67,7 @@ fn init_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
             calls: vec![("ask_user".into(), json!({ "questions": [
                 { "question": "起一个什么样的项目？（模拟：名字是「演示」）", "header": "类型", "multiSelect": false, "options": options },
                 { "question": "要不要先放一份 README？（模拟，不影响结果）", "header": "README", "multiSelect": false, "options": [
-                    { "label": "要（推荐）", "description": "写一段说明", "preview": "# 演示\n\n- 类型：Code\n- 位置：默认" },
+                    { "label": "要（推荐）", "description": "写一段说明", "preview": "# 演示\n\n- 类型：Work\n- 位置：默认" },
                     { "label": "不要", "description": "只摆骨架" }
                 ] }
             ] }))],
@@ -89,198 +85,15 @@ fn init_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     Some(Turn::call("project_init", json!({ "name": "演示", "slug": format!("demo-{kind}-{stamp}"), "kind": kind })))
 }
 
-/// `/handoff`、`/takeover` 那一句前面的指示（`project::context::command_note`）
-const HANDOFF_MARK: &str = "站主用了 /handoff：";
-const TAKEOVER_MARK: &str = "站主用了 /takeover：";
-const OUTSIDE_MARK: &str = "但这段对话不在项目里";
-const ORGANIZE_MARK: &str = "站主用了 /organize：";
-
-/// read_file 的结果去掉行号和末尾的分页提示 → 原文
-fn unnumbered(read: &str) -> String {
-    read.lines().filter_map(|l| l.split_once('\t').filter(|(n, _)| n.trim().chars().all(|c| c.is_ascii_digit()) && !n.trim().is_empty()).map(|(_, t)| t)).collect::<Vec<_>>().join("\n")
-}
-
-fn handoff_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
-    let last = req.messages.iter().rev().filter(|m| m.role == Role::User).map(Message::text).find(|t| !t.trim().is_empty())?;
-    if (last.contains("站主用了 /handoff") || last.contains("站主用了 /takeover")) && last.contains(OUTSIDE_MARK) {
-        return Some(Turn::text("（模拟）这段对话不在项目里，交接要在项目里做。打 /init 起一个项目，或者把已有的文件夹挂成项目，再在那个项目里交。"));
-    }
-    if last.contains("站主用了 /organize") && last.contains(OUTSIDE_MARK) {
-        return Some(Turn::text("（模拟）暂存箱在项目文件夹里（inbox/），到项目的对话里再打 /organize。"));
-    }
-    if last.contains(ORGANIZE_MARK) && req.tools.iter().any(|t| t.name == "inbox_plant") {
-        return Some(organize_turn(done));
-    }
-    let got = |name: &str| done.iter().find(|(n, _)| n == name).map(|(_, r)| r.clone());
-    if last.contains(HANDOFF_MARK) && req.tools.iter().any(|t| t.name == "handoff_write") {
-        if let Some(out) = got("handoff_write") {
-            return Some(Turn::text(match out.split_once('：') {
-                Some((head, _)) if out.starts_with("交接单") => format!("（模拟）{head}。在 Claude Code 里打开项目的文件夹，让它照这张单子做；做完回来打 /takeover。"),
-                _ => format!("（模拟）没交成：{out}"),
-            }));
-        }
-        let Some(read) = got("read_file") else {
-            return Some(Turn { text: "我先看看现在的 HANDOFF.md。".into(), calls: vec![("read_file".into(), json!({ "path": "HANDOFF.md" }))], ..Default::default() });
-        };
-        let q = question(req);
-        let title: String = if q.is_empty() { "模拟的交接".into() } else { q.chars().filter(|c| !"？?。！!".contains(*c)).take(24).collect() };
-        let now = unnumbered(&read);
-        let handoff = if now.is_empty() { String::new() } else { format!("{}\n\n- 交出去了：{title}（模拟）。\n", now.trim_end()) };
-        return Some(Turn::call(
-            "handoff_write",
-            json!({
-                "title": title,
-                "goal": format!("（模拟）{}", if q.is_empty() { "照这段对话谈定的做" } else { &q }),
-                "inputs": ["HANDOFF.md"],
-                "deliverables": ["改好的文件", "REPORT.md"],
-                "done": ["改动提交了（用 Git 的项目）", "REPORT.md 写了每一条做到没有"],
-                "constraints": ["只改这件事要改的文件"],
-                "handoff": handoff,
-            }),
-        ));
-    }
-    if last.contains(TAKEOVER_MARK) && req.tools.iter().any(|t| t.name == "takeover_read") {
-        let Some(out) = got("takeover_read") else {
-            return Some(Turn::call("takeover_read", json!({})));
-        };
-        if !out.starts_with("# 交接单") {
-            return Some(Turn::text(format!("（模拟）没接回来：{out}")));
-        }
-        // 交接单原文里「怎样算做完」那几条
-        let items: Vec<String> = out.split("## 怎样算做完").nth(1).unwrap_or("").lines().map(str::trim).take_while(|l| !l.starts_with("##")).filter(|l| l.chars().next().is_some_and(|c| c.is_ascii_digit())).map(|l| format!("{l} —— 看不出（模拟：没有真的去对照）")).collect();
-        let head = out.lines().next().unwrap_or("").trim_start_matches("# ").to_string();
-        return Some(Turn::text(format!("（模拟）{head}。\n\n{}\n\n下一步：照 HANDOFF.md 接着做。", if items.is_empty() { "交接单里没写「怎样算做完」。".to_string() } else { items.join("\n") })));
-    }
-    None
-}
-
-/// /organize：先列，再一份一份种（来源或名字里带着项目引用的库名就进那个库，别的进「暂存箱」），种完说几份进了哪
-fn organize_turn(done: &[(String, String)]) -> Turn {
-    let Some(list) = done.iter().find(|(n, _)| n == "inbox_list").map(|(_, r)| r.clone()) else {
-        return Turn { text: "我先看看暂存箱里有什么。".into(), calls: vec![("inbox_list".into(), json!({}))], ..Default::default() };
-    };
-    let planted: Vec<&String> = done.iter().filter(|(n, _)| n == "inbox_plant").map(|(_, r)| r).collect();
-    // 能种进的库：「项目引用的 「a」「b」；」那一段
-    let mine: Vec<String> = list.split("项目引用的 ").nth(1).and_then(|t| t.split('；').next()).map(|t| t.split('「').filter_map(|x| x.split_once('」').map(|(n, _)| n.to_string())).collect()).unwrap_or_default();
-    let files: Vec<(String, String)> = list
-        .lines()
-        .filter_map(|l| l.strip_prefix("- "))
-        .filter(|l| !l.contains("Pith 收不了"))
-        .filter_map(|l| l.split(" · ").next().map(|n| (n.to_string(), l.to_string())))
-        .collect();
-    let tried = planted.len();
-    if let Some((name, line)) = files.get(tried) {
-        let kb = mine.iter().find(|k| line.contains(k.as_str())).cloned().unwrap_or_else(|| crate::kb::store::INBOX.to_string());
-        return Turn::call("inbox_plant", json!({ "name": name, "kb": kb }));
-    }
-    if files.is_empty() {
-        return Turn::text("（模拟）暂存箱里没有能种的文件。");
-    }
-    let lines: Vec<String> = planted.iter().map(|r| format!("- {}", r.lines().next().unwrap_or(""))).collect();
-    Turn::text(format!("（模拟）整理完了，{} 份：\n{}", lines.len(), lines.join("\n")))
-}
-
-/// 模拟写的脚本：data/ 里的 CSV 合成 merged.csv，表头只留一份
-pub const MERGE_SCRIPT: &str = "#!/bin/sh\n# 模拟：把 data/ 里的 CSV 合成 merged.csv（表头只留第一份的）\nset -e\nout=merged.csv\n: > \"$out\"\nfirst=1\nfor f in data/*.csv; do\n  [ -e \"$f\" ] || continue\n  if [ \"$first\" = 1 ]; then cat \"$f\" >> \"$out\"; first=0; else tail -n +2 \"$f\" >> \"$out\"; fi\ndone\necho \"合并了 $(ls data/*.csv 2>/dev/null | wc -l | tr -d ' ') 张表，$(wc -l < \"$out\" | tr -d ' ') 行\"\n";
-
-/// 项目里改文件、跑命令、撤销（第 6 期）
-fn work_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
-    let q = question(req);
-    let can = |name: &str| req.tools.iter().any(|t| t.name == name);
-    let got = |name: &str| {
-        done.iter()
-            .rev()
-            .find(|(n, _)| n == name)
-            .map(|(_, r)| r.clone())
-    };
-    if q.contains("撤销") && can("undo_round") {
-        return Some(match got("undo_round") {
-            None => Turn::call("undo_round", json!({})),
-            Some(r) => Turn::text(format!("（模拟）{r}")),
-        });
-    }
-    if !(q.contains("脚本") && can("bash_run") && can("write_file")) {
+/// 站主说「撤销……」：`undo_round` → 说一句
+fn undo_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
+    if !(question(req).contains("撤销") && req.tools.iter().any(|t| t.name == "undo_round")) {
         return None;
     }
-    if got("list_directory").is_none() {
-        return Some(Turn {
-            text: "我先看看 data/ 里有什么。".into(),
-            calls: vec![("list_directory".into(), json!({ "path": "data" }))],
-            ..Default::default()
-        });
-    }
-    if got("write_file").is_none() {
-        return Some(Turn {
-            text: "写一个合并的脚本。".into(),
-            calls: vec![(
-                "write_file".into(),
-                json!({ "path": "merge.sh", "content": MERGE_SCRIPT }),
-            )],
-            ..Default::default()
-        });
-    }
-    let Some(ran) = got("bash_run") else {
-        return Some(Turn::call("bash_run", json!({ "command": "sh merge.sh" })));
-    };
-    let last = ran
-        .lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    Some(Turn::text(format!(
-        "（模拟）写了 merge.sh，跑了一遍：{last}。结果在 merged.csv；回答下面点「撤销」能回到写之前。"
-    )))
-}
-
-/// 模拟做的网页
-pub const PAGE_HTML: &str = "<!doctype html>\n<meta charset=\"utf-8\">\n<title>演示</title>\n<body style=\"font-family: -apple-system; padding: 48px\">\n<h1>（模拟）一个小网页</h1>\n<p>Pith 在预览窗里打开它。</p>\n</body>\n";
-
-/// 项目里做网页、看、交出预览；停掉后台命令（第 8 期）
-fn page_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
-    let q = question(req);
-    let can = |name: &str| req.tools.iter().any(|t| t.name == name);
-    let got = |name: &str| done.iter().rev().find(|(n, _)| n == name).map(|(_, r)| r.clone());
-    if !can("bash_background") {
-        return None;
-    }
-    if q.contains("停掉") {
-        let Some(list) = got("bash_background") else {
-            return Some(Turn::call("bash_background", json!({ "action": "list" })));
-        };
-        if done.iter().filter(|(n, _)| n == "bash_background").count() == 1 {
-            let ids: Vec<String> = list
-                .lines()
-                .filter(|l| l.contains("在跑"))
-                .filter_map(|l| l.split_once("id ").map(|(_, r)| r.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect()))
-                .collect();
-            let calls: Vec<(String, serde_json::Value)> = ids.into_iter().map(|id| ("bash_background".to_string(), json!({ "action": "stop", "id": id }))).collect();
-            if !calls.is_empty() {
-                return Some(Turn { text: "停掉在跑的。".into(), calls, ..Default::default() });
-            }
-        }
-        return Some(Turn::text("（模拟）在跑的后台命令都停了。"));
-    }
-    if !(q.contains("网页") && can("write_file")) {
-        return None;
-    }
-    if got("write_file").is_none() {
-        return Some(Turn { text: "先写一页。".into(), calls: vec![("write_file".into(), json!({ "path": "index.html", "content": PAGE_HTML }))], ..Default::default() });
-    }
-    let Some(started) = got("bash_background") else {
-        return Some(Turn::call("bash_background", json!({ "action": "start", "name": "dev", "keep": true, "command": "python3 -m http.server 0 --bind 127.0.0.1" })));
-    };
-    let Some(url) = crate::project::background::local_url(&started) else {
-        return Some(Turn::text(format!("（模拟）dev server 没给出地址：{}", started.lines().next().unwrap_or(""))));
-    };
-    if can("page_screenshot") && got("page_screenshot").is_none() {
-        return Some(Turn::call("page_screenshot", json!({ "url": url, "width": 800, "height": 500 })));
-    }
-    if got("deliver").is_none() {
-        return Some(Turn::call("deliver", json!({ "kind": "page", "title": "（模拟）一个小网页", "summary": "index.html，本机的 dev server 留着", "url": url })));
-    }
-    Some(Turn::text(format!("（模拟）做了 index.html，dev server 留在 {url}；点下面的卡在预览窗里看。不要了就说「停掉」，或者点对话顶上的停。")))
+    Some(match done.iter().rev().find(|(n, _)| n == "undo_round") {
+        None => Turn::call("undo_round", json!({})),
+        Some((_, r)) => Turn::text(format!("（模拟）{r}")),
+    })
 }
 
 /// 站主说「清单」「分几步」「五步」（第 11 期）：列三项的清单，查知识库、查文献库、做交付卡，一项一项勾掉，最后全勾上再写回答
@@ -399,9 +212,7 @@ pub fn brain() -> Brain {
         if let Some(t) = init_turn(req, &done)
             .or_else(|| ref_turn(req, &done))
             .or_else(|| plan_turn(req, &done))
-            .or_else(|| handoff_turn(req, &done))
-            .or_else(|| work_turn(req, &done))
-            .or_else(|| page_turn(req, &done))
+            .or_else(|| undo_turn(req, &done))
             .or_else(|| tidy_turn(req, &done))
             .or_else(|| complete_turn(req, &done))
         {

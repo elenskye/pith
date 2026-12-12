@@ -180,7 +180,7 @@ fn reply_body_has_paragraphs_cards_and_the_transcript() {
         steps: vec![Step::new("think", "想了想")],
         asks: vec![Asked { card: AskCard::parse(&json!({ "question": "先看哪一个？", "options": ["斯密"] })).unwrap(), call_id: "c1".into(), answer: None, retired: false }],
         waiting: true,
-        delivery: Some(Delivery { kind: "concept".into(), title: "分工".into(), desc: "一句话".into(), body: String::new(), url: String::new() }),
+        delivery: Some(Delivery { kind: "concept".into(), title: "分工".into(), desc: "一句话".into(), body: String::new() }),
         ending: Ending::Asked,
         cost_usd: 0.012,
         ..Default::default()
@@ -401,7 +401,7 @@ fn an_answer_only_reaches_the_card_it_was_given_for() {
     assert_eq!(runs.signal("c1", run::Signal::Answer(pick("早了")), None), Ok(false));
     // 上一张卡迟到的回答还在槽里：新卡进门先清掉，不算到它头上
     *slot.lock().unwrap() = Some(run::Signal::Answer(pick("上一张的")));
-    let card = AskCard::confirm("出沙箱", "让它联网吗？", &[("允许", ""), ("不要", "")]);
+    let card = AskCard::confirm("撤销", "文件又被改过，照样撤吗？", &[("允许", ""), ("不要", "")]);
     std::thread::scope(|s| {
         let waiting = s.spawn(|| gate.wait(&card, &cancel));
         let id = shown(&runs, "c1");

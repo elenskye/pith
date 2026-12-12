@@ -206,9 +206,9 @@ fn kept_text(turns: &[Message], toolbox: &Toolbox) -> String {
     answer.join("\n\n")
 }
 
-/// 并好的 body：停下那一回的交付卡、交接单、技能提议，新的一回没有就留着
+/// 并好的 body：停下那一回的交付卡、技能提议，新的一回没有就留着
 fn keep_cards(mut body: Value, old: &Value) -> Value {
-    for k in ["delivery", "task", "skill"] {
+    for k in ["delivery", "skill"] {
         if body[k].is_null() && !old[k].is_null() {
             body[k] = old[k].clone();
         }
@@ -404,16 +404,13 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
     let model = build(app, &state, main)?;
     let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::gateway::meter::prices(&state));
     meter.free = crate::gateway::commands::free(&state);
-    let provider = main.model.provider;
     // 项目里的对话：项目的文件夹（读过的文件记在这里）；引擎工具的 FILE-n 只认这段对话勾的库和项目引用的库（`file_scope`）
-    let files = project.as_ref().and_then(|p| crate::project::read::Files::of(p).ok()).map(|f| Arc::new(f.with_spill(crate::project::spill::dir(&state.paths.root, conv_uid))));
+    let files = project.as_ref().and_then(|p| crate::project::read::Files::of(p).ok()).map(Arc::new);
     let scope = crate::engines::Scope { kbs: file_scope(&conv.kbs, project.as_ref().map(|p| p.kbs.as_slice())), files: files.clone() };
     // 项目里的对话：工具箱里没有 project_init，系统提示多一块项目层（2.0.0）；技能：自带的、站主的进第一块，项目的进项目层
-    // GPT 这一家改几处用 V4A 补丁（`apply_patch`），别家用 `write_patch`（2.0.0 第 6 期）
     // 关掉的插件：它的工具、技能都不给（设置 › Agent）
     let off = crate::plugins::off(&state);
     let toolbox = Toolbox::for_chat(project.is_some())
-        .v4a(provider == crate::gateway::Provider::Openai)
         .with_perms(&super::perms::load(&state))
         .without_plugins(&off);
     // 编号表（2.0.3）：这一支到现在的（接着写的那一条不算，它会整条重写）。接着开的一回：先把停下那一回的步骤、
@@ -653,8 +650,6 @@ fn run_harness(
         early.append(&mut outcome.steps);
         outcome.steps = early;
     }
-    // 这一回起的后台命令一起停（留着的 dev server 不动，2.0.0 第 8 期）
-    crate::project::background::stop_owned(conv_uid);
     if let (Some(r), Some(old)) = (resume, old.as_ref()) {
         outcome = resumed(old, r, outcome, toolbox);
     }

@@ -1,43 +1,32 @@
-//! 项目里改文件、跑命令、撤销的工具按名字调（2.0.0 第 6 期）：App 的对话（`chat::env::ChatEnv`）和测试用同一份。
-//! 要改文件的先拍「之前」的快照（`undo::Recorder::ensure`）；要问站主的弹「只在这一回里等」的卡（`choose`）。
+//! 项目里 `read_notebook`、`undo_round` 按名字调：App 的对话（`chat::env::ChatEnv`）和测试用同一份。
+//! 撤销要问站主的弹「只在这一回里等」的卡（`choose`）。
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::path::Path;
 
 use serde_json::Value;
 
-use super::handoff::Said;
 use super::read::Files;
 use super::undo::{Recorder, Round, Undone};
 use crate::harness::AskCard;
 
 /// 这几个名字归这里
-pub const NAMES: [&str; 8] = [
-    "read_notebook",
-    "write_file",
-    "write_patch",
-    "apply_patch",
-    "bash_run",
-    "bash_background",
-    "page_screenshot",
-    "undo_round",
-];
+pub const NAMES: [&str; 2] = ["read_notebook", "undo_round"];
 
-/// 不改文件的（不用拿项目的笔、不拍快照）
-pub const READS: [&str; 2] = ["read_notebook", "page_screenshot"];
+/// 项目里的工具交回的：给模型看的文字、回答下面的卡、给能看图的模型的图（`read_notebook` 的输出图）
+#[derive(Debug, Default)]
+pub struct Said {
+    pub text: String,
+    pub card: Option<Value>,
+    pub images: Vec<crate::gateway::images::Image>,
+}
 
 pub struct Act<'a> {
     pub files: &'a Files,
-    /// 数据目录（快照、落盘的输出在这里）
+    /// 数据目录（快照在这里）
     pub data: &'a Path,
-    pub project: &'a str,
-    pub conversation: &'a str,
     pub recorder: &'a Recorder,
-    pub cancel: &'a AtomicBool,
     /// 弹卡等站主：交回点的那一项
     pub choose: &'a dyn Fn(&AskCard) -> Option<String>,
-    /// 别的项目的文件夹（沙箱挡写）
-    pub others: &'a dyn Fn() -> Vec<PathBuf>,
     /// 对话里的图存在哪（`数据目录/chat-images`）
     pub images: &'a Path,
     /// 这段对话里最近一回还没撤销的改动：（消息的行号, 那一回）
@@ -47,15 +36,9 @@ pub struct Act<'a> {
 }
 
 pub fn call(a: &Act, name: &str, input: &Value, vision: bool) -> Result<Said, String> {
-    let before = || a.recorder.ensure();
     let text = |t: String| Said {
         text: t,
         ..Default::default()
-    };
-    // 拍快照时出的状况（哪个文件夹没拍成、哪些嵌套仓库不在快照里）接在结果后面，只说一次
-    let noted = |t: String| {
-        let notes = a.recorder.take_notes();
-        text(if notes.is_empty() { t } else { format!("{t}\n（快照：{}）", notes.join("")) })
     };
     match name {
         "read_notebook" => {
@@ -79,60 +62,9 @@ pub fn call(a: &Act, name: &str, input: &Value, vision: bool) -> Result<Said, St
                 ..Default::default()
             })
         }
-        "write_file" => super::write::write_file(a.files, input, &before).map(noted),
-        "write_patch" => super::write::write_patch(a.files, input, &before).map(noted),
-        "apply_patch" => super::v4a::apply_patch(a.files, input, &before).map(noted),
-        "bash_run" => {
-            let fences = fences(a);
-            let sh = super::shell::Shell {
-                files: a.files,
-                fences: &fences,
-                spill: super::spill::dir(a.data, a.conversation),
-                conversation: a.conversation,
-                cancel: a.cancel,
-                choose: a.choose,
-                before_change: &before,
-                round: Some(a.recorder),
-            };
-            super::shell::bash_run(&sh, input).map(noted)
-        }
-        "bash_background" => {
-            let fences = fences(a);
-            let c = super::background::Ctx {
-                files: a.files,
-                fences: &fences,
-                project: a.project,
-                conversation: a.conversation,
-                outside: super::shell::session_allowed(a.conversation),
-                log_dir: super::spill::dir(a.data, a.conversation),
-                cancel: a.cancel,
-                before_change: &before,
-            };
-            super::background::call(&c, input).map(noted)
-        }
-        "page_screenshot" => {
-            if !vision {
-                return Err("这个模型看不了图，截了也看不到：换一个能看图的预设再截，或者让站主自己在预览窗里看。".into());
-            }
-            let shot = super::page::screenshot(input, &super::spill::dir(a.data, a.conversation))?;
-            let image = crate::gateway::images::save(a.images, shot.png, "image/png", &format!("{} 的截图", shot.url))?;
-            Ok(Said {
-                text: format!("截了 {}（{}×{}），图在下面。", shot.url, shot.width, shot.height),
-                images: vec![image],
-                ..Default::default()
-            })
-        }
         "undo_round" => undo_round(a).map(text),
         _ => Err(format!("没有叫 {name} 的工具。")),
     }
-}
-
-/// 这个项目的沙箱边界；这段对话落盘的输出命令也读得到（`cat`、`grep` 那份日志）
-fn fences(a: &Act) -> super::sandbox::Fences {
-    let mut f = super::shell::fences(a.files, a.data, super::shell::sandbox_home(a.project), (a.others)());
-    let runs = super::spill::dir(a.data, a.conversation);
-    f.readable.push(runs.canonicalize().unwrap_or(runs));
-    f
 }
 
 fn list(files: &[String]) -> String {

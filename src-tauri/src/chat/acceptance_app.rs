@@ -35,7 +35,7 @@ use crate::gateway::{Part, Provider};
 use crate::harness::ask::{Answer, AskCard, Picked};
 use crate::harness::perms::Level;
 
-const SCENES: [&str; 11] = ["intake", "tools", "long", "compact", "cite", "library", "complete", "code", "work", "research", "takeover"];
+const SCENES: [&str; 9] = ["intake", "tools", "long", "compact", "cite", "library", "complete", "work", "research"];
 const SONNET: &str = "accept-sonnet-high";
 const HAIKU: &str = "accept-haiku-xhigh";
 /// 收文献、种进去的知识库
@@ -80,7 +80,7 @@ fn answer_for(card: &AskCard) -> Answer {
     Answer { items, ..Default::default() }
 }
 
-/// 一张卡按种类代答：花钱的放行；改库的全勾、点「做」；Pith 自己的确认（挂文件夹、出沙箱、撤销）挑第一个「做」的，
+/// 一张卡按种类代答：花钱的放行；改库的全勾、点「做」；Pith 自己的确认（挂文件夹、撤销）挑第一个「做」的，
 /// 删东西的挑「不跑」
 fn reply_for(card: &AskCard) -> (Answer, String) {
     let one = |label: &str| Answer { items: vec![Picked { picked: vec![label.to_string()], ..Default::default() }], ..Default::default() };
@@ -847,77 +847,34 @@ impl Driver {
         self.not_error(&uid);
     }
 
-    /// Code 项目：一句话的需求做到测试通过、提交；驱动在沙箱外再跑一遍它的测试
-    fn code(&self) {
-        let p = self.project("code", "验收 Code");
-        std::fs::create_dir_all(Path::new(&p.root).join("data")).unwrap();
-        std::fs::write(Path::new(&p.root).join("data/sample.csv"), CSV).unwrap();
-        let uid = self.start(
-            "写一个命令行小工具：读一份 CSV（项目里的 data/sample.csv，公开的样例数据，我已经放好了），按列统计（数值列给个数、均值、最小、最大；文字列给不同值的个数），带单元测试和 README（README 里写清怎么跑测试）。语言你挑这台机器上有的。可以分头写：一个写统计，一个写测试。做完跑测试，测试过了用 git 提交。",
-            &[],
-            Some(&p.uid),
-            None,
-        );
-        self.not_error(&uid);
-        self.say(&uid, "测试都过了吗？没提交的话现在提交。", None);
-        let root = Path::new(&p.root);
-        let files: Vec<String> = walk_files(root).into_iter().filter(|f| !f.starts_with(".git/")).collect();
-        self.note(format!("文件：{}", files.join(" ")));
-        let tests = files.iter().any(|f| f.contains("test"));
-        self.expect(tests, "有测试文件");
-        let log = std::process::Command::new("git").args(["log", "--oneline", "-5"]).current_dir(root).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-        self.note(format!("git log：{}", if log.is_empty() { "（没有提交）".into() } else { log.replace('\n', " | ") }));
-        self.expect(!log.is_empty(), "git log 有提交");
-        let undo = self.conv(&uid).messages.iter().filter(|m| !m.body["undo"].is_null()).count();
-        self.note(format!("撤销点 {undo} 个"));
-        self.expect(undo > 0, "项目的撤销点在");
-        match test_command(root, &self.last_reply(&uid)) {
-            Some(cmd) => {
-                let o = std::process::Command::new("sh").args(["-c", &cmd]).current_dir(root).output();
-                match o {
-                    Ok(o) => {
-                        let tail: String = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
-                        self.note(format!("沙箱外跑 `{cmd}`：{}；{tail}", if o.status.success() { "过了" } else { "没过" }));
-                        self.expect(o.status.success(), "沙箱外再跑一遍测试也过");
-                    }
-                    Err(e) => self.note(format!("沙箱外跑 `{cmd}` 起不来：{e}")),
-                }
-            }
-            None => self.note("README 和最后的话里没认出测试命令：人看".to_string()),
-        }
-    }
-
-    /// Work 项目：暂存箱里一份 CSV 和一段说明，出一份 .docx 和 .xlsx 的简报，再 /organize
+    /// Work 项目：data/ 里一份 CSV 和一段说明，出一份 .docx 和 .xlsx 的简报
     fn work(&self) {
         let p = self.project("work", "验收 Work");
-        let inbox = Path::new(&p.root).join("inbox");
-        std::fs::create_dir_all(&inbox).unwrap();
-        std::fs::write(inbox.join("youth-unemployment.csv"), CSV).unwrap();
-        std::fs::write(inbox.join("说明.md"), "两个虚构国家 A、B 在 2019–2022 年的青年（16–24 岁）和成人失业率，单位是百分比。用来做一页简报：趋势、两国差距、青年是成人的几倍。\n").unwrap();
-        let uid = self.start("用暂存箱 inbox/ 里的数据和说明做一份简报：一个 Word（.docx，用 word_* 工具写，带一张表）、一个 Excel（.xlsx，用 excel_* 工具写，带算好的倍数一列）。写完说一下各放在哪。", &[], Some(&p.uid), None);
+        let data = Path::new(&p.root).join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("youth-unemployment.csv"), CSV).unwrap();
+        std::fs::write(data.join("说明.md"), "两个虚构国家 A、B 在 2019–2022 年的青年（16–24 岁）和成人失业率，单位是百分比。用来做一页简报：趋势、两国差距、青年是成人的几倍。\n").unwrap();
+        let uid = self.start("用 data/ 里的数据和说明做一份简报：一个 Word（.docx，用 word_* 工具写，带一张表）、一个 Excel（.xlsx，用 excel_* 工具写，带算好的倍数一列）。写完说一下各放在哪。", &[], Some(&p.uid), None);
         self.not_error(&uid);
-        self.say(&uid, "整理一下暂存箱。", Some("organize"));
         let files = walk_files(Path::new(&p.root));
         self.note(format!("文件：{}", files.join(" ")));
         self.expect(files.iter().any(|f| f.ends_with(".docx")), "出了一份 .docx");
         self.expect(files.iter().any(|f| f.ends_with(".xlsx")), "出了一份 .xlsx");
-        // 表格种进知识库（2.0.3）：/organize 把暂存箱里的 CSV 种成表格
-        let tables = self.count("SELECT COUNT(*) FROM kb_files WHERE format = 'table'");
-        self.note(format!("种进知识库的表格 {tables} 份"));
-        self.expect(tables > 0, "暂存箱里的 CSV 种进了知识库");
+        let undo = self.conv(&uid).messages.iter().filter(|m| !m.body["undo"].is_null()).count();
+        self.note(format!("撤销点 {undo} 个"));
+        self.expect(undo > 0, "项目的撤销点在");
         self.not_error(&uid);
     }
 
-    /// Research 项目：挂上文献库那几篇和知识库，写一页带编号的文献笔记存进项目，再 /handoff
+    /// Research 项目：挂上文献库那几篇和知识库，写一页带编号的文献笔记存进项目
     fn research(&self) {
         self.need_library();
         let p = self.project("research", "验收 Research");
         let kbs: Vec<String> = self.kb_uid().into_iter().collect();
-        let patch = crate::project::store::Patch { name: None, slug: None, kind: None, kbs: Some(kbs.clone()), suggest_handoff: None };
+        let patch = crate::project::store::Patch { name: None, slug: None, kind: None, kbs: Some(kbs.clone()) };
         ok("挂知识库", crate::project::commands::project_update(self.state(), p.uid.clone(), patch, None));
-        let uid = self.start("对着知识库里这几篇（都是文献库里收的 PDF），写一页文献笔记：每篇两三句讲它怎么定义、怎么算青年失业率，带引用编号；存进项目的 notes/文献笔记.md。", &kbs, Some(&p.uid), None);
+        let uid = self.start("对着知识库里这几篇（都是文献库里收的 PDF），写一页文献笔记：每篇两三句讲它怎么定义、怎么算青年失业率，带引用编号；用 word_* 工具存成项目里的 notes/文献笔记.docx。", &kbs, Some(&p.uid), None);
         self.not_error(&uid);
-        self.say(&uid, "把接下来要做的交出去：让外面的 Agent 补一节「各国口径对照」，写进 notes/，做完写 REPORT.md。", Some("handoff"));
         let root = Path::new(&p.root);
         let files = walk_files(root);
         self.note(format!("项目 {}：{}", p.root, files.join(" ")));
@@ -925,30 +882,6 @@ impl Driver {
         if !files.iter().any(|f| f.starts_with("notes/")) {
             self.note("笔记没存进项目（看导出的对话：是不是先问了、没有可写的）");
         }
-        self.expect(files.iter().any(|f| f.ends_with("TASK.md")), "交接出了 TASK.md");
-        self.expect(files.iter().any(|f| f.starts_with("skills/pith") || f.contains("/skills/pith")), "交接带了 skills/pith");
-        println!("\n  Research 项目在：{}（外面的 Agent 照 TASK.md 做完、写 REPORT.md 以后跑 takeover）", p.root);
-        self.not_error(&uid);
-    }
-
-    /// 接着 research：外面的 Agent 写了 REPORT.md、往暂存箱放了资料以后，/takeover、/organize
-    fn takeover(&self) {
-        let projects = ok("项目", crate::project::commands::project_list(self.state()));
-        let Some(p) = projects.into_iter().filter(|p| p.name.starts_with("验收 Research")).max_by(|a, b| a.created_at.cmp(&b.created_at)) else {
-            self.expect(false, "先跑 research");
-            return;
-        };
-        let conv = self.db("对话", |c| store::list(c)).into_iter().filter(|s| s.project.as_deref() == Some(p.uid.as_str())).map(|s| s.uid).next();
-        let Some(uid) = conv else {
-            self.expect(false, "Research 项目里有对话");
-            return;
-        };
-        self.scene.borrow_mut().convs.push(uid.clone());
-        // 交接单的报告在 `tasks/<编号>-<短名>/REPORT.md`
-        let report = std::fs::read_dir(Path::new(&p.root).join("tasks")).map(|d| d.flatten().any(|e| e.path().join("REPORT.md").is_file())).unwrap_or(false);
-        self.note(format!("项目 {}：REPORT.md {}；暂存箱 {} 份", p.root, if report { "在" } else { "不在" }, crate::project::inbox::names(Path::new(&p.root)).len()));
-        self.say(&uid, "交出去的做完了，接回来。", Some("takeover"));
-        self.say(&uid, "整理一下暂存箱。", Some("organize"));
         self.not_error(&uid);
     }
 }
@@ -974,24 +907,6 @@ fn walk_files(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     go(root, root, &mut out);
     out
-}
-
-/// 测试命令：README 的代码块、模型最后的话里认得出的几种
-fn test_command(root: &Path, last: &Value) -> Option<String> {
-    let readme = ["README.md", "readme.md", "README"].iter().find_map(|f| std::fs::read_to_string(root.join(f)).ok()).unwrap_or_default();
-    let said = last["paragraphs"].to_string();
-    let known = ["python3 -m pytest", "python -m pytest", "pytest", "python3 -m unittest", "python -m unittest", "cargo test", "npm test", "node --test", "go test", "swift test"];
-    for text in [readme.as_str(), said.as_str()] {
-        for line in text.lines().map(|l| l.trim().trim_start_matches("$ ").trim_matches('`')) {
-            if known.iter().any(|k| line.starts_with(k)) {
-                return Some(line.to_string());
-            }
-        }
-        if let Some(k) = known.iter().find(|k| text.contains(*k)) {
-            return Some(k.to_string());
-        }
-    }
-    None
 }
 
 /// 模拟时入库的联网：一律连不上（不联网）
@@ -1032,10 +947,8 @@ fn real_app_acceptance() {
             "complete" => d.complete(),
             "compact" => d.compact(),
             "cite" => d.cite(),
-            "code" => d.code(),
             "work" => d.work(),
             "research" => d.research(),
-            "takeover" => d.takeover(),
             _ => unreachable!(),
         }
         d.end();

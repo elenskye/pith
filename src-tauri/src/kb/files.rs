@@ -175,30 +175,8 @@ pub struct Parsed {
     pub book: Option<Box<(concept_engine::text::Text, crate::concept::store::Meta)>>,
 }
 
-/// 一个文件的 SHA-256：边读边算，不整份读进内存（暂存箱、`pith` 命令认「是不是同一份」都用它）
-pub fn sha_file(path: &Path) -> std::io::Result<String> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read as _;
-    let mut f = std::fs::File::open(path)?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 256 * 1024];
-    loop {
-        match f.read(&mut buf)? {
-            0 => break,
-            n => h.update(&buf[..n]),
-        }
-    }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
-}
-
 /// 读一个本机文件：认格式、读、切块
 pub fn read(path: &Path) -> Result<Read, String> {
-    read_within(path, None)
-}
-
-/// 同上；`within` 给了：Markdown 里插的本机图，真身要在这个文件夹里才带进来。
-/// 项目里自动种的（接回的 `REPORT.md`、暂存箱里的）用它：外面的 Agent 写的 Markdown 不能把项目外面的图带进知识库
-pub fn read_within(path: &Path, within: Option<&Path>) -> Result<Read, String> {
     // 记的是真实路径（/var 和 /private/var 这类）：再导文件夹时按路径认得出
     let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let path = real.as_path();
@@ -213,15 +191,7 @@ pub fn read_within(path: &Path, within: Option<&Path>) -> Result<Read, String> {
     }
     let bytes = std::fs::read(path).map_err(|e| format!("「{name}」读不了：{e}"))?;
     let modified = meta.modified().ok().map(iso);
-    let mut p = parse(format, &bytes, &name, path.parent())?;
-    if let (Format::Markdown, Some(within), Some(dir)) = (format, within.and_then(|w| w.canonicalize().ok()), path.parent()) {
-        for im in p.images.iter_mut().filter(|im| im.bytes.is_some()) {
-            if !image_path(dir, &im.src).canonicalize().is_ok_and(|real| real.starts_with(&within)) {
-                im.bytes = None;
-                im.error = Some("图在项目外面，没带进来".into());
-            }
-        }
-    }
+    let p = parse(format, &bytes, &name, path.parent())?;
     // 书、图片、PDF 可以没有块（书的块从解析好的书来；图里可能没认出字；PDF 后台读完了才切）
     if !matches!(format, Format::Epub | Format::Image | Format::Pdf) && p.blocks.iter().all(|b| b.text.trim().is_empty()) {
         return Err(format!("「{name}」里没有读出文字。"));

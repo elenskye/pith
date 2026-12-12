@@ -14,7 +14,7 @@ import { Markdown } from "@/chat/MarkdownView";
 const empty = (): AskPicked => ({ picked: [], other: "", note: "" });
 
 export function AskPanel({ card, onAnswer, busy }: { card: AskCard; onAnswer: (a: AskAnswer) => void; busy?: boolean }) {
-  // spend（花钱）、confirm（出沙箱、高危命令）：只有给的几项，没有「其他」「跳过」
+  // spend（花钱）、confirm（Pith 自己要问的）：只有给的几项，没有「其他」「跳过」
   const spend = card.kind === "spend" || card.kind === "confirm";
   const qs = card.questions;
   // 一题：没有「核对」页签（单选点了就交，多选在选项下提交）；几题的有

@@ -59,7 +59,7 @@ pub fn you_body(c: &rusqlite::Connection, data: &std::path::Path, conv: &Convers
     you_body_with(c, data, conv, text, today, command, None, &[])
 }
 
-/// 同上；`env` 是在库的锁外面拼好的项目环境（要跑 git、数暂存箱，`project::context::env_note`）。没给就在这里拼（测试）
+/// 同上；`env` 是在库的锁外面拼好的项目环境（要跑 git，`project::context::env_note`）。没给就在这里拼（测试）
 #[allow(clippy::too_many_arguments)]
 pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Conversation, text: &str, today: &str, command: Option<&str>, env: Option<&str>, refs: &[refs::Ref]) -> Result<Value, String> {
     let kbs = crate::kb::store::kbs_list(c)?;
@@ -147,7 +147,6 @@ fn kind_label(kind: &str) -> &'static str {
         "note" => "笔记",
         "concept" => "概念卡",
         "excerpt" => "摘抄",
-        "page" => "网页",
         _ => "存下的回答",
     }
 }
@@ -213,7 +212,6 @@ pub fn reply_body(o: &Outcome, model_label: &str, kb: Option<(&str, &str)>, cite
             "meta": format!("{} • {model_label}", kind_label(&d.kind)),
             "kb": kb.map(|(uid, name)| json!({ "uid": uid, "name": name })),
             "body": cite::with_sources(body, cites),
-            "url": (!d.url.is_empty()).then_some(&d.url),
         })
     });
     json!({
@@ -229,7 +227,6 @@ pub fn reply_body(o: &Outcome, model_label: &str, kb: Option<(&str, &str)>, cite
         "ending": o.ending,
         "note": o.note,
         "transcript": o.turns,
-        "task": o.task,
         "skill": o.skill,
         "plan": o.plan,
         "changes": o.changes,

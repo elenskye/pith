@@ -45,7 +45,7 @@ pub trait Env: Send + Sync {
         _name: &str,
         _input: &Value,
         _vision: bool,
-    ) -> Result<crate::project::handoff::Said, String> {
+    ) -> Result<crate::project::act::Said, String> {
         Err("这段对话不在项目里。".into())
     }
     /// 读站主 `@` 点名的一段以前的对话（2.0.0 第 11 期）：（标题, 给模型看的文字）。只认点名了的

@@ -56,9 +56,6 @@ pub struct Delivery {
     /// 存进去的正文（空着就存这一回的回答）
     #[serde(default)]
     pub body: String,
-    /// `page`：本机网址（点开是预览窗，2.0.0 第 8 期）
-    #[serde(default)]
-    pub url: String,
 }
 
 /// 实时的事件（界面轮询 `chat_live` 看到的就是这些攒起来的样子）
@@ -150,8 +147,6 @@ pub struct Outcome {
     /// 提议写的项目技能（2.0.0 第 5 期，`project::skills`）：一回里最后一份
     pub skill: Option<serde_json::Value>,
     pub delivery: Option<Delivery>,
-    /// 交出去、接回来的那张卡（2.0.0 第 3 期，`project::handoff`）：一回里最后一张
-    pub task: Option<serde_json::Value>,
     pub ending: Ending,
     /// 界面上跟在结束词后面的：出错、超了月上限的原因，拒答时模型给的原因；别的结束只有结束词（`why` 给模型看的另算）
     pub note: Option<String>,
@@ -181,10 +176,6 @@ fn ending_of(kind: ErrorKind) -> Ending {
 
 /// 打转的提醒：同一个调用、同一个结果第几次
 pub const LOOP_WARN: u32 = 3;
-/// 轮数上限小于这个的不提醒
-pub const NUDGE_MIN_ROUNDS: usize = 10;
-/// 离上限还剩几轮时提醒收尾
-pub const WRAP_ROUNDS: usize = 2;
 pub const LOOP_STOP: u32 = 5;
 
 /// 跑一回。`history` 是给模型看的整段对话（最后一条是站主这一问）。
@@ -205,9 +196,6 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
     let mut carry = false;
     let u = Use { purpose, conversation: ctx.conversation };
     let mut round = 0;
-    // 提醒（2.0.0 第 7 期，源自 Peck 的 `loop.rs`（nudge），照 Pith 改写）：能改文件的一回，轮数过半还一处没改提醒一次动手，离上限还剩 2 轮提醒一次收尾
-    let can_act = toolbox.has("write_file") && ctx.limits.rounds >= NUDGE_MIN_ROUNDS;
-    let (mut acted, mut idle_told, mut wrap_told) = (false, false, false);
     // 一回之内清掉较早的工具结果（2.0.0 第 11 期，`clear`）：水位只往前走
     let step_at = clear::step_for(ctx.model.spec());
     let mut mark = clear::Mark::default();
@@ -339,9 +327,6 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             if let Some(a) = r.ask.take() {
                 cards.push((parts.len(), a));
             }
-            if let Some(t) = r.task.take() {
-                out.task = Some(t);
-            }
             if let Some(k) = r.skill.take() {
                 out.skill = Some(k);
             }
@@ -368,26 +353,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
                 (ctx.sink)(Event::Change(c.clone()));
                 out.changes.push(c);
             }
-            if !r.is_error && tools::ACTIONS.contains(&name.as_str()) {
-                acted = true;
-            }
             parts.push(Part::ToolResult { call_id, output: r.output, is_error: r.is_error, images: std::mem::take(&mut r.images) });
-        }
-        // 提醒接在这一批最后一个结果后面（只往后追加，缓存不断）
-        if can_act && out.ending == Ending::Done && !wrap_up {
-            let note = if !wrap_told && round + WRAP_ROUNDS >= ctx.limits.rounds {
-                wrap_told = true;
-                idle_told = true;
-                Some(format!("（提醒：离这一回的轮数上限还剩 {} 轮。别开新的活：让改过的能编过、原来的测试照样过（改了一半的宁可改回去），然后写回答：做完了什么、还剩什么。）", ctx.limits.rounds.saturating_sub(round)))
-            } else if !idle_told && !acted && round >= ctx.limits.rounds / 2 {
-                idle_told = true;
-                Some(format!("（提醒：已经 {round} 轮了，一个文件还没改。要改、也已经知道得够了，现在就动手；有什么挡着，停下来说清楚。别为了查而查。）"))
-            } else {
-                None
-            };
-            if let (Some(n), Some(Part::ToolResult { output, .. })) = (note, parts.iter_mut().rev().find(|p| matches!(p, Part::ToolResult { .. }))) {
-                output.push_str(&format!("\n\n{n}"));
-            }
         }
         // 闸门：等站主回答，等的时候不发请求
         let mut retired = false;

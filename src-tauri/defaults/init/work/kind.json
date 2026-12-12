@@ -2,7 +2,6 @@
   "name": "Work",
   "line": "出文档和表格",
   "order": 2,
-  "git": false,
   "questions": [
     {
       "key": "stack",

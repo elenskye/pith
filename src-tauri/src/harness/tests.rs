@@ -304,7 +304,7 @@ fn the_count_carries_over_when_a_turn_resumes_and_others_cannot_ask() {
     let o = go_env(&m, &env, history);
     assert!(env.seen.lock().unwrap().is_empty());
     assert!(result_of(&o.turns[1], 0).0.contains("已经问了 5 次"));
-    // 问不了的地方（FakeEnv、命令行）：工具报错，让模型自己判断
+    // 问不了的地方（FakeEnv）：工具报错，让模型自己判断
     let m = MockModel::scripted(spec(), vec![Turn { text: String::new(), calls: vec![("ask_user".into(), card_input())], ..Default::default() }, Turn::text("好。")]);
     let o = go_env(&m, &FakeEnv, vec![Message::user("分工")]);
     assert!(result_of(&o.turns[1], 0).1 && result_of(&o.turns[1], 0).0.contains("问不了站主"));
@@ -495,9 +495,9 @@ impl Env for Rec {
         self.note("init");
         Ok("起好了。".into())
     }
-    fn project(&self, name: &str, _i: &serde_json::Value, _v: bool) -> Result<crate::project::handoff::Said, String> {
+    fn project(&self, name: &str, _i: &serde_json::Value, _v: bool) -> Result<crate::project::act::Said, String> {
         self.note(format!("project:{name}"));
-        Ok(crate::project::handoff::Said { text: "好".into(), ..Default::default() })
+        Ok(crate::project::act::Said { text: "好".into(), ..Default::default() })
     }
 }
 
@@ -626,30 +626,3 @@ fn live_page_images() {
     }
 }
 
-/// 提醒（2.0.0 第 7 期，源自 Peck 的 `loop.rs` 的 nudge）：能改文件的一回，过半还没改提醒一次、快到上限提醒收尾一次；只读的一回不提醒
-#[test]
-fn nudges_once_at_half_without_changes_and_once_near_the_limit() {
-    let notes = |toolbox: Toolbox| {
-        let n = std::sync::atomic::AtomicUsize::new(0);
-        let m = MockModel::with_brain(
-            spec(),
-            Box::new(move |req| {
-                if req.no_tools {
-                    return Turn::text("先写到这里。");
-                }
-                let i = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Turn::call("calculate", json!({ "expression": format!("{i}+1") }))
-            }),
-        );
-        let meter = meter("harness-nudge");
-        let cancel = AtomicBool::new(false);
-        let ctx = Ctx { model: &m, effort: None, meter: &meter, conversation: Some("conv-1"), env: &FakeEnv, cancel: &cancel, sink: &|_| {}, limits: Limits { rounds: 10, ..Limits::default() } };
-        let o = run(&ctx, &system(), &toolbox, vec![Message::user("改一下")], "chat");
-        o.turns.iter().flat_map(|t| t.parts.iter()).filter_map(|p| match p {
-            Part::ToolResult { output, .. } => output.split_once("（提醒：").map(|(_, n)| n.chars().take(13).collect::<String>()),
-            _ => None,
-        }).collect::<Vec<_>>()
-    };
-    assert_eq!(notes(Toolbox::for_chat(true)), ["已经 5 轮了，一个文件还", "离这一回的轮数上限还剩 2"]);
-    assert!(notes(Toolbox::main()).is_empty());
-}

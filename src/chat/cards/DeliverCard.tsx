@@ -1,4 +1,4 @@
-// 交付卡：一页网页（点开是预览窗）；别的「存进……」把它种进知识库，种子落到顶栏的知识库图标，存过了是「已种下 · 去看」。
+// 交付卡：「存进……」把它种进知识库，种子落到顶栏的知识库图标，存过了是「已种下 · 去看」。
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ChatMessage } from "@/shared/ipc";
@@ -12,22 +12,9 @@ export function DeliverCard({ msg, conv }: { msg: ChatMessage; conv: string }) {
   const d = b.delivery;
   const ref = useRef<HTMLButtonElement>(null);
   const sourceRef = `${conv}#${msg.position}`;
-  const saved = useQuery({ queryKey: ["materials", null], queryFn: () => api.kbMaterials(null), enabled: !!d && d.kind !== "page", select: (ms) => ms.find((m) => m.sourceKind === "conversation" && m.sourceRef === sourceRef) ?? null });
+  const saved = useQuery({ queryKey: ["materials", null], queryFn: () => api.kbMaterials(null), enabled: !!d, select: (ms) => ms.find((m) => m.sourceKind === "conversation" && m.sourceRef === sourceRef) ?? null });
   const [saving, setSaving] = useState(false);
   if (!d) return null;
-  if (d.kind === "page")
-    return d.url ? (
-      <article className="pith-deliver is-page">
-        <div>
-          <b className="pith-deliver-title">{d.title}</b>
-          <p className="pith-deliver-desc">{d.desc}</p>
-          <p className="pith-deliver-meta num">{d.url}</p>
-        </div>
-        <button className="pith-link act" onClick={() => void api.previewOpen(d.url!).catch((e) => nav.say(String(e)))}>
-          预览 →
-        </button>
-      </article>
-    ) : null;
 
   const save = async () => {
     if (saving) return;

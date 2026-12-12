@@ -4,11 +4,10 @@
 //!   比名字里的时刻稳：名字是那一回拍「之前」的时刻，撤销可能晚很多天）。
 //! - `snapshots/<项目>/<影子仓库>/pre/<时刻>.json`：看修改时间。
 //! - 影子仓库的 `refs/pith/*`：看名字里的时刻（拍的时候写的，见 `undo::pinned`）；删了以后 `git gc` 清掉没人指着的对象。
-//! - `runs/<对话>/` 落盘的命令输出：看修改时间；文件删光、自己也旧了的文件夹删掉（刚建、还没写进文件的不删）。
 //! - 项目已经不在库里的 `snapshots/<项目>/`：里面最新的东西也超过保留天数才整份删。
 //!
 //! 一个项目的影子仓库、`trash/`、`pre/` 只在拿到这个项目的「笔」（`workers::try_take`）时清：有一回正在改文件、正在撤销，
-//! 这次跳过、下次再清。只在 `数据目录/snapshots`、`数据目录/runs` 里面删，删之前确认上一层的真路径还在里面；
+//! 这次跳过、下次再清。只在 `数据目录/snapshots` 里面删，删之前确认上一层的真路径还在里面；
 //! 软链接只删链接本身，不进去。App 启动后在后台跑一次，开着的话每 24 小时再跑一次（[`start`]）。
 
 use std::path::{Path, PathBuf};
@@ -34,8 +33,6 @@ pub struct Report {
     pub pre: usize,
     /// 删掉的快照引用
     pub refs: usize,
-    /// 删掉的 `runs/` 里的文件
-    pub runs: usize,
     /// 整份删掉的（不在库里的）项目快照
     pub projects: usize,
     /// 腾出来的字节
@@ -46,7 +43,7 @@ pub struct Report {
 
 impl Report {
     pub fn is_empty(&self) -> bool {
-        self.trash + self.pre + self.refs + self.runs + self.projects == 0
+        self.trash + self.pre + self.refs + self.projects == 0
     }
 }
 
@@ -58,7 +55,7 @@ pub fn start(data: PathBuf, live: impl Fn() -> Result<Vec<String>, String> + Sen
                 Ok(uids) => {
                     let r = sweep(&data, &uids, SystemTime::now());
                     if !r.is_empty() || !r.skipped.is_empty() {
-                        eprintln!("清理旧快照和输出：{r:?}");
+                        eprintln!("清理旧快照：{r:?}");
                     }
                 }
                 Err(e) => eprintln!("清理旧快照：读不到项目（{e}），这次不清。"),
@@ -74,9 +71,6 @@ pub fn sweep(data: &Path, live: &[String], now: SystemTime) -> Report {
     let cutoff = now.checked_sub(Duration::from_millis(KEEP_DAYS * DAY_MS)).unwrap_or(UNIX_EPOCH);
     if let Some(base) = inside(data, "snapshots") {
         snapshots(&base, live, now, cutoff, &mut r);
-    }
-    if let Some(base) = inside(data, "runs") {
-        runs(&base, cutoff, &mut r);
     }
     r
 }
@@ -94,11 +88,6 @@ fn inside(data: &Path, name: &str) -> Option<PathBuf> {
 
 fn ms(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
-
-/// 自己（不跟软链接）的修改时间
-fn mtime(p: &Path) -> Option<SystemTime> {
-    std::fs::symlink_metadata(p).ok()?.modified().ok()
 }
 
 /// 这里面最新的东西的修改时间（文件夹往里走，软链接只看链接本身）
@@ -229,32 +218,6 @@ fn one_project(base: &Path, project: &Path, now: SystemTime, cutoff: SystemTime,
     }
 }
 
-/// `runs/`：旧的文件删掉；文件夹删光了、自己也旧了（清之前的修改时间）就删掉
-fn runs(base: &Path, cutoff: SystemTime, r: &mut Report) {
-    for p in children(base) {
-        runs_entry(base, &p, cutoff, r);
-    }
-}
-
-fn runs_entry(base: &Path, p: &Path, cutoff: SystemTime, r: &mut Report) {
-    if real_dir(p) {
-        let was_old = mtime(p).is_some_and(|t| t < cutoff);
-        for c in children(p) {
-            runs_entry(base, &c, cutoff, r);
-        }
-        if was_old && children(p).is_empty() {
-            let _ = remove(base, p);
-        }
-        return;
-    }
-    if mtime(p).is_some_and(|t| t < cutoff)
-        && let Some(n) = remove(base, p)
-    {
-        r.runs += 1;
-        r.bytes += n;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn old_snapshots_trash_pre_and_runs_go_new_ones_stay() {
+    fn old_snapshots_trash_and_pre_go_new_ones_stay() {
         if !undo::git_for_tests() {
             return;
         }
@@ -343,25 +306,15 @@ mod tests {
         age(&trash.join("200"), 29);
         write(&shadow.join("pre/5.json"), "{}");
         age(&shadow.join("pre/5.json"), 29);
-        // runs：31 天的、29 天的；一个只有旧文件的对话文件夹
-        let runs = data.join("runs");
-        write(&runs.join("c1/old.log"), "o");
-        write(&runs.join("c1/young.log"), "y");
-        write(&runs.join("c2/old.log"), "o");
-        age(&runs.join("c1/old.log"), 31);
-        age(&runs.join("c1/young.log"), 29);
-        age(&runs.join("c2"), 31);
         let refs_before = undo::pinned(&shadow).unwrap().len();
         let first_before = old_round.folders[0].before.clone();
         assert!(exists(&shadow, &first_before));
 
         let r = sweep(&data, &live, SystemTime::now());
-        assert_eq!((r.trash, r.runs, r.projects), (1, 2, 0), "{r:?}");
+        assert_eq!((r.trash, r.projects), (1, 0), "{r:?}");
         assert!(r.pre >= 1 && r.refs >= 2 && r.bytes > 0 && r.skipped.is_empty(), "{r:?}");
         assert!(!trash.join("100").exists() && trash.join("200/abc/young.md").exists());
         assert!(shadow.join("pre/5.json").exists());
-        assert!(!runs.join("c1/old.log").exists() && runs.join("c1/young.log").exists());
-        assert!(!runs.join("c2").exists(), "删光了的旧文件夹删掉");
         assert_eq!(undo::pinned(&shadow).unwrap().len(), refs_before - r.refs);
         assert!(!exists(&shadow, &first_before), "被清的引用指着的对象没了");
 
@@ -375,7 +328,7 @@ mod tests {
         // 跑两次结果一样
         let again = sweep(&data, &live, SystemTime::now());
         assert!(again.is_empty() && again.bytes == 0, "{again:?}");
-        assert!(trash.join("200/abc/young.md").exists() && runs.join("c1/young.log").exists());
+        assert!(trash.join("200/abc/young.md").exists());
     }
 
     #[test]
@@ -417,35 +370,26 @@ mod tests {
         let data = crate::db::tests::temp_dir("sweep-link");
         let outside = crate::db::tests::temp_dir("sweep-link-outside");
         write(&outside.join("keep/a.txt"), "keep");
-        write(&outside.join("b.txt"), "keep");
         age(&outside, 31);
         let trash = data.join("snapshots/SK000000000000000000000000/trash/1");
         std::fs::create_dir_all(&trash).unwrap();
         std::os::unix::fs::symlink(outside.join("keep"), trash.join("link")).unwrap();
         age(&data.join("snapshots/SK000000000000000000000000"), 31);
-        let runs = data.join("runs");
-        std::fs::create_dir_all(runs.join("c")).unwrap();
-        std::os::unix::fs::symlink(outside.join("b.txt"), runs.join("c/link.log")).unwrap();
-        std::os::unix::fs::symlink(outside.join("keep"), runs.join("whole")).unwrap();
-        age(&runs, 31);
         let r = sweep(&data, &["SK000000000000000000000000".to_string()], SystemTime::now());
-        assert_eq!((r.trash, r.runs), (1, 2), "{r:?}");
-        assert!(!trash.exists() && !runs.join("c/link.log").is_symlink() && !runs.join("whole").is_symlink());
+        assert_eq!(r.trash, 1, "{r:?}");
+        assert!(!trash.exists());
         assert_eq!(std::fs::read_to_string(outside.join("keep/a.txt")).unwrap(), "keep", "外面的没动");
-        assert_eq!(std::fs::read_to_string(outside.join("b.txt")).unwrap(), "keep");
     }
 
     #[test]
-    fn a_symlinked_runs_or_snapshots_folder_is_left_alone() {
+    fn a_symlinked_snapshots_folder_is_left_alone() {
         let data = crate::db::tests::temp_dir("sweep-linkbase");
         let outside = crate::db::tests::temp_dir("sweep-linkbase-out");
-        write(&outside.join("c/old.log"), "o");
         write(&outside.join("p/trash/1/f"), "o");
         age(&outside, 31);
-        std::os::unix::fs::symlink(&*outside, data.join("runs")).unwrap();
         std::os::unix::fs::symlink(&*outside, data.join("snapshots")).unwrap();
         let r = sweep(&data, &[], SystemTime::now());
         assert!(r.is_empty(), "{r:?}");
-        assert!(outside.join("c/old.log").exists() && outside.join("p/trash/1/f").exists());
+        assert!(outside.join("p/trash/1/f").exists());
     }
 }

@@ -134,8 +134,6 @@ pub struct LocalModels {
     svcs: Mutex<[SvcState; 2]>,
     /// 同一类同时只做一次启动
     starting: [Mutex<()>; 2],
-    /// 没开着的服务替它启动（命令行 `pith` 不启动，`passive`）
-    may_start: bool,
 }
 
 /// 给界面看的状态（设置页、提问框）
@@ -159,12 +157,7 @@ struct ScriptOut {
 
 impl LocalModels {
     pub fn new(mode: Mode, root: PathBuf) -> Self {
-        LocalModels { mode, root, svcs: Mutex::new([SvcState::default(), SvcState::default()]), starting: [Mutex::new(()), Mutex::new(())], may_start: true }
-    }
-
-    /// 只用已经开着的服务，不替它启动（命令行 `pith`，2.0.0 第 4 期）
-    pub fn passive(self) -> Self {
-        LocalModels { may_start: false, ..self }
+        LocalModels { mode, root, svcs: Mutex::new([SvcState::default(), SvcState::default()]), starting: [Mutex::new(()), Mutex::new(())] }
     }
 
     /// 测试默认模拟；别的时候找到 `llmctl.sh` 就用真的
@@ -258,9 +251,6 @@ impl LocalModels {
         }
         if let Some(r) = self.serves(svc, &model) {
             return r.map(|_| model);
-        }
-        if !self.may_start {
-            return Err(format!("{}没开着。", svc.label()));
         }
         let _one = self.starting[svc.idx()].lock().map_err(|_| "内部错误".to_string())?;
         if let Some(r) = self.serves(svc, &model) {

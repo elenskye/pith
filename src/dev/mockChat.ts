@@ -2,10 +2,10 @@
 // 四个知识库、十种记录、读《国富论》那段对话。规则在 Rust（src-tauri/src/chat/、src-tauri/src/kb/），这里只大致模仿：
 // 一份材料能进几个库；《国富论》切成段落块（三章、带段落号和页码、中译对照）；回答在知识库里找、引用编号点开是那一段。
 import { emit } from "@tauri-apps/api/event";
-import { KINDS, createProject, inbox, onRemoved, projects, tasks } from "./mockProject";
+import { KINDS, createProject, onRemoved, projects } from "./mockProject";
 import { DAILY, addProjectSkill, handbook, handbookHandlers, pluginsOff, skillFiles } from "./mockHandbook";
 import { hasPreset, presetWindow } from "./mockModel";
-import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, PermLevel, PermRow, BackgroundInfo, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
+import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, PermLevel, PermRow, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -41,8 +41,6 @@ const materials: Material[] = [
   // 1.3.0 第 3 期：种进来的本机文件（kb_files 1、2，块带引擎给的位置）
   m("kb-wn", "file", "读书报告：分工与市场", "Word · 读书报告：分工与市场.docx", "", 0, 7, { sourceKind: "file", sourceRef: "1" }),
   m("kb-wn", "file", "斯密与市场：一节公开课", "字幕 · smith-lecture.srt", "", 1, 5, { sourceKind: "file", sourceRef: "2" }),
-  // 2.0.0 第 4 期：Claude Code 交回的报告（带段落编号，面板里点得开）
-  m("kb-wn", "file", "REPORT：分工的三条证据", "Markdown · REPORT.md", "", 0, 1, { sourceKind: "file", sourceRef: "5" }),
   // 1.3.0 第 4 期：图片（卡片上是那张图，识别出的字成块）
   m("kb-wn", "image", "白板：分工的三个原因", "图片 · 白板.heic", "", 0, 3, { sourceKind: "file", sourceRef: "3", picture: 1 }),
   // 1.3.0 第 5 期：种进来的本机 PDF（只看，能导入文献库）、网页文献页（能导入文献库）
@@ -276,7 +274,7 @@ function initReply(c: Chat, text: string, command: string | null): Turn | null {
     const card: AskCard = {
       questions: [
         { question: "起一个什么样的项目？", header: "类型", multiSelect: false, options: INIT_KINDS.map(([, n], i) => ({ label: `${n} 项目「演示」${i === 0 ? "（推荐）" : ""}`, description: "放在默认位置，英文短名带上现在的时刻" })) },
-        { question: "要不要先放一份 README？", header: "README", multiSelect: false, options: [{ label: "要（推荐）", description: "写一段说明", preview: "# 演示\n\n- 类型：**Code**\n- 位置：默认\n\n| 文件 | 写什么 |\n| --- | --- |\n| README.md | 一段说明 |" }, { label: "不要", description: "只摆骨架" }] },
+        { question: "要不要先放一份 README？", header: "README", multiSelect: false, options: [{ label: "要（推荐）", description: "写一段说明", preview: "# 演示\n\n- 类型：**Work**\n- 位置：默认\n\n| 文件 | 写什么 |\n| --- | --- |\n| README.md | 一段说明 |" }, { label: "不要", description: "只摆骨架" }] },
       ],
     };
     const at = head.beats[head.beats.length - 1].at + 200;
@@ -296,67 +294,12 @@ function made(c: Chat, text: string): Turn {
   return {
     ...scripted(
       [{ agent: "think", text: "想了想" }, { agent: "save", text: "起了项目「演示」" }, { agent: "write", text: "写好了" }],
-      [`起好了：${made.project.root.replace("/Users/mock", "~")} 里摆好了 CLAUDE.md、HANDOFF.md、ROADMAP.md 和几个文件夹${kind === "code" ? "，git init 了" : ""}。`, "以后在左栏这个项目的组里开新对话，就是在这个项目里问。"],
+      [`起好了：${made.project.root.replace("/Users/mock", "~")} 里摆好了 CLAUDE.md、HANDOFF.md、ROADMAP.md 和几个文件夹。`, "以后在左栏这个项目的组里开新对话，就是在这个项目里问。"],
       {},
     ),
     after: () => (c.project = made.project.uid),
   };
 }
-/** /handoff、/takeover（2.0.0 第 3 期）：不在项目里说一声；交出去一张卡；接回最近一张、列交回的文件 */
-function handoffReply(c: Chat, text: string, command: string | null): Turn | null {
-  if (command !== "handoff" && command !== "takeover") return null;
-  const p = projects.find((x) => x.uid === c.project);
-  if (!p) return plain("这段对话不在项目里，交接要在项目里做。打 /init 起一个项目，或者把已有的文件夹挂成项目。");
-  const list = (tasks[p.uid] ??= []);
-  if (command === "handoff") {
-    const number = Math.max(0, ...list.map((t) => t.number)) + 1;
-    const title = text.trim() && text !== "交给外面的 Agent" ? text.trim().slice(0, 24) : "把首页做出来";
-    const dir = `tasks/${String(number).padStart(3, "0")}-${number === 1 ? "home-page" : "task"}`;
-    list.push({ number, title, dir, taken: false });
-    return scripted(
-      [{ agent: "think", text: "想了想" }, { agent: "read", text: "读了 HANDOFF.md" }, { agent: "write", text: `写了交接单 ${String(number).padStart(3, "0")}：${title}` }, { agent: "write", text: "写好了" }],
-      [`交接单 ${String(number).padStart(3, "0")} 写好了，HANDOFF.md 也换好了。在 Claude Code 里打开项目的文件夹，让它照 ${dir}/TASK.md 做；做完回来打 /takeover。`],
-      { task: { kind: "handoff", project: p.uid, number, title, dir, path: `${p.root}/${dir}` } },
-    );
-  }
-  const t = [...list].reverse().find((x) => !x.taken);
-  if (!t) return plain(list.length ? "没有还没接回的交接单。要再看一张就说它的编号。" : "这个项目还没有交出去过交接单，先打 /handoff。");
-  t.taken = true;
-  const no = String(t.number).padStart(3, "0");
-  const kb = p.kbs[0] ?? "kb-inbox";
-  const report = m(kb, "file", `REPORT：${t.title}`, "Markdown · REPORT.md", "", 0, 0, { sourceKind: "file", sourceRef: "5" });
-  materials.push(report);
-  return scripted(
-    [{ agent: "think", text: "想了想" }, { agent: "read", text: `接回了交接单 ${no}` }, { agent: "write", text: "写好了" }],
-    [`交接单 ${no}「${t.title}」接回来了，REPORT.md 种进了知识库。`, "1. 首页能打开 —— 做到了（报告第 1 条，提交 a1b2c3d 改了 src/home.tsx）\n2. 检查全过 —— 看不出（报告说跑过，改动里没有检查的输出）", "下一步：请站主自己跑一遍检查。"],
-    { task: { kind: "takeover", project: p.uid, number: t.number, title: t.title, dir: t.dir, path: `${p.root}/${t.dir}`, report: { status: "new", kb: kbs.find((k) => k.uid === kb)?.name ?? "暂存箱", kbUid: kb, material: report.uid }, outputs: [{ name: `${t.dir}/首页截图.png`, path: `${p.root}/${t.dir}/首页截图.png` }, { name: `${t.dir}/改动说明.md`, path: `${p.root}/${t.dir}/改动说明.md` }] } },
-  );
-}
-
-/** /organize（2.0.0 第 4 期）：列暂存箱、一份一份种（来源像文献的进项目引用的第一个库，别的进「暂存箱」），种完清空 */
-function organizeReply(c: Chat, command: string | null): Turn | null {
-  if (command !== "organize") return null;
-  const p = projects.find((x) => x.uid === c.project);
-  if (!p) return plain("暂存箱在项目文件夹里（inbox/），到项目的对话里再打 /organize。");
-  const items = inbox[p.uid] ?? [];
-  if (!items.length) return scripted([{ agent: "think", text: "想了想" }, { agent: "lib", text: "看了暂存箱" }, { agent: "write", text: "写好了" }], ["暂存箱是空的。"], {});
-  const home = kbs.find((k) => k.uid === p.kbs[0]);
-  const inboxKb = kbs.find((k) => k.name === "暂存箱") ?? (kbs.push({ uid: "kb-inbox", name: "暂存箱", note: "", createdAt: now() }), kbs[kbs.length - 1]);
-  const went = items.map((f) => {
-    const k = home && /https?:|知网|jstor/i.test(f.source) ? home : inboxKb;
-    const ext = f.name.split(".").pop() ?? "";
-    materials.push(m(k.uid, "file", f.name.replace(/\.[^.]+$/, ""), `${ext.toUpperCase()} · ${f.name}`, "", 0, 0, { sourceKind: "file", sourceRef: `inbox-${f.name}` }));
-    return { f, k };
-  });
-  inbox[p.uid] = [];
-  const day = now().slice(0, 10);
-  return scripted(
-    [{ agent: "think", text: "想了想" }, { agent: "lib", text: "看了暂存箱" }, ...went.map(({ f, k }) => ({ agent: "save" as const, text: `把 ${f.name} 种进「${k.name}」` })), { agent: "write", text: "写好了" }],
-    [`整理完了，${went.length} 份：`, went.map(({ f, k }) => `- ${f.name} → 「${k.name}」（来源：${f.source}）`).join("\n"), `文件都挪到了 inbox/organized/${day}/。`],
-    {},
-  );
-}
-
 const sims = new Map<string, Sim>();
 
 /** 技能（2.0.0 第 5 期）在 mockHandbook：说明书的卡片墙和输入框 / 单子是同一份；提议存了的也算 */
@@ -371,44 +314,9 @@ function skillReply(c: Chat, text: string): Turn | null {
   );
 }
 
-/** 项目的后台命令、提示词（2.0.0 第 8 期）：只在内存里 */
-const background = new Map<string, BackgroundInfo[]>();
+/** 提示词（2.0.0 第 8 期）：只在内存里 */
 const prompts: Prompt[] = [];
-const bgChanged = (project: string) => void emit("pith:background", project);
 
-/** 项目里说「做个网页」（2.0.0 第 8 期）：写 index.html、留着起 dev server、截一张、预览的交付卡；说「停掉」：后台的都停 */
-function pageReply(c: Chat, text: string): Turn | null {
-  if (!c.project) return null;
-  const project = c.project;
-  if (/停掉/.test(text)) {
-    const list = background.get(project) ?? [];
-    const running = list.filter((b) => b.status === "running");
-    return {
-      ...scripted([{ agent: "think", text: "想了想" }, { agent: "compute", text: "看了后台命令" }, ...running.map((b) => ({ agent: "compute", text: `停了后台命令 ${b.id}` })), { agent: "write", text: "写好了" }], [`停了 ${running.length} 个后台命令。`], {}),
-      after: () => {
-        for (const b of running) b.status = "stopped";
-        bgChanged(project);
-      },
-    };
-  }
-  if (!/网页/.test(text)) return null;
-  const url = "http://localhost:5173/";
-  return {
-    ...scripted(
-      [{ agent: "think", text: "想了想" }, { agent: "write", text: "写了 index.html" }, { agent: "compute", text: "在后台起了 npm run dev" }, { agent: "web", text: `截了 ${url}` }, { agent: "save", text: "做了一张交付卡：一个小网页" }, { agent: "write", text: "写好了" }],
-      ["做了 index.html，dev server 留在 5173；截了一张看过，标题和按钮都在。点下面的卡在预览窗里看。"],
-      { delivery: { kind: "page", title: "一个小网页", desc: "index.html，本机的 dev server 留着", meta: "网页 • 模拟", kb: null, url }, undo: { project, files: [{ path: "index.html", kind: "create" }] } },
-    ),
-    after: () => {
-      const list = background.get(project) ?? [];
-      list.unshift({ id: uid("srv"), name: "dev", command: "npm run dev", keep: true, status: "running", exitCode: null, url, port: 5173, startedAt: Date.now() });
-      background.set(project, list);
-      bgChanged(project);
-    },
-  };
-}
-
-/** 项目里说「写个脚本……」（2.0.0 第 6 期）：看 data/、写 merge.sh、跑一遍，回答下面能撤销；说「撤销」：撤销上一回改的 */
 /** 「清单」「分几步」（2.0.0 第 11 期）：列三项，一项项勾掉，最后写回答 */
 function planReply(text: string): Turn | null {
   if (!/清单|分几步|五步|一步步/.test(text)) return null;
@@ -460,14 +368,13 @@ function workReply(c: Chat, text: string): Turn | null {
       after: () => last.body.undo && (last.body.undo = { ...last.body.undo, undone: true }),
     };
   }
-  if (/清掉|删掉/.test(text)) return riskReply();
-  if (!/脚本/.test(text)) return null;
+  if (!/合并|表格/.test(text)) return null;
   // 同一个项目里另一段对话正改着文件：这一回排着，状态行写明在等谁
   const other = chats.find((x) => x.uid !== c.uid && x.project === c.project && sims.has(x.uid));
   return scripted(
-    [{ agent: "think", text: "想了想" }, { agent: "lib", text: "看了 data 里有什么" }, ...(other ? [{ agent: "bg", text: `等「${other.title}」改完这个项目的文件` }] : []), { agent: "write", text: "写了 merge.sh" }, { agent: "compute", text: "跑了 sh merge.sh" }, { agent: "write", text: "写好了" }],
-    ["写了 merge.sh，跑了一遍：合并了 3 张表，412 行。结果在 merged.csv，表头只留了第一张的。"],
-    { undo: { project: c.project, files: [{ path: "merge.sh", kind: "create" }, { path: "merged.csv", kind: "create" }] } },
+    [{ agent: "think", text: "想了想" }, { agent: "lib", text: "看了 data 里有什么" }, ...(other ? [{ agent: "bg", text: `等「${other.title}」改完这个项目的文件` }] : []), { agent: "write", text: "建了 merged.xlsx" }, { agent: "write", text: "写好了" }],
+    ["把 data/ 里的 3 张表合进了 merged.xlsx，412 行，表头只留了第一张的。"],
+    { undo: { project: c.project, files: [{ path: "merged.xlsx", kind: "create" }] } },
   );
 }
 
@@ -493,21 +400,6 @@ function wordReply(c: Chat, text: string): Turn | null {
     return { ...t, body: { ...t.body, ending: "asked" }, ask: { ...gate("先关 Word", done), at: t.beats[t.beats.length - 1].at + 200 } };
   };
   return { ...head, body: { ...head.body, ending: "asked" }, ask: gate(`${file} · ${changes.length} 段`, closeFirst) };
-}
-
-/** 高危命令的卡（项目里说「清掉 / 删掉……」）：只有给的两项，没有「其他」「跳过」，回车不放行 */
-function riskReply(): Turn {
-  const head = scripted([{ agent: "think", text: "想了想" }, { agent: "ask", text: "问你：删除" }], [], {});
-  const card: AskCard = { kind: "confirm", questions: [{ question: "要跑 rm -rf build/：删了找不回（快照不拍 build/）。", header: "删除", multiSelect: false, options: [{ label: "允许", description: "照这条命令删" }, { label: "不要", description: "不跑这条命令" }] }] };
-  return {
-    ...head,
-    body: { ...head.body, ending: "asked" },
-    ask: {
-      card,
-      at: head.beats[head.beats.length - 1].at + 200,
-      then: (a) => (a.items[0]?.picked[0] === "允许" ? scripted([{ agent: "compute", text: "跑了 rm -rf build/" }, { agent: "write", text: "写好了" }], ["build/ 清掉了。"], {}) : scripted([{ agent: "write", text: "写好了" }], ["没有跑那条命令，build/ 还在。"], {})),
-    },
-  };
 }
 
 /** 花钱的卡（说「公式」「Mathpix」）：允许 / 不要，默认哪一项都不选 */
@@ -705,9 +597,8 @@ const perms: PermRow[] = [
   perm("kb_place", "kb", "放进另一个库", "kb", "kb"),
   perm("kb_stage", "kb", "改生长阶段", "kb", "kb"),
   perm("chat_preset", "basic", "换预设", "chat", "chat"),
-  perm("write_file", "project", "写文件", "project", "round", true, "auto"),
-  perm("write_patch", "project", "改文件", "project", "round", true, "auto"),
-  perm("bash_run", "project", "跑命令", "project", "round", true, "auto"),
+  perm("propose_skill", "project", "提议技能", "project", "none", true, "ask"),
+  perm("undo_round", "project", "撤销这一回", "project", "round", true, "auto"),
 ];
 const levelOf = (tool: string) => perms.find((p) => p.tool === tool)?.level ?? "ask";
 
@@ -1009,7 +900,7 @@ const find = (u: unknown) => effective(chats.find((c) => c.uid === u) ?? (() => 
 const say = (c: Chat, text: string, command: string | null = null, refs: ChatRef[] = []) => {
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
   c.messages.push({ position: nextPos(c), author: "you", body: { text, command: command || null, ...(refs.length ? { refs } : {}) }, createdAt: now() });
-  const { beats, body, after, ask }: Turn = refReply(refs) ?? aliasReply(c, text) ?? wordReply(c, text) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
+  const { beats, body, after, ask }: Turn = refReply(refs) ?? aliasReply(c, text) ?? wordReply(c, text) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? skillReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
   sims.set(c.uid, { conv: c.uid, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask: stamp(ask) });
   c.running = true;
   c.updatedAt = now();
@@ -1140,25 +1031,6 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     return structuredClone(c);
   },
   chat_skills: ({ project }) => skillFiles(project ? String(project) : null),
-  project_background: ({ project }) => structuredClone(background.get(String(project)) ?? []),
-  project_background_stop: ({ id }) => {
-    for (const [p, list] of background) {
-      const b = list.find((x) => x.id === id);
-      if (b) {
-        b.status = "stopped";
-        bgChanged(p);
-        return;
-      }
-    }
-    throw "这个后台命令不在了。";
-  },
-  // 浏览器里没有预览窗：另开一页（只认本机地址）
-  preview_open: ({ url }) => {
-    if (!/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(String(url))) throw "只开本机的网页（http://localhost:端口/…）。";
-    window.open(`${location.pathname}?mock&window=preview&u=${encodeURIComponent(String(url))}`, "pith-preview");
-  },
-  preview_browser: ({ url }) => void window.open(String(url), "_blank"),
-  preview_guard: () => undefined,
   prompt_list: () => structuredClone([...prompts].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))),
   prompt_save: ({ name, body }) => {
     const text = String(body).trimEnd();

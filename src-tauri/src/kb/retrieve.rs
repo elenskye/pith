@@ -115,8 +115,6 @@ pub fn partner(c: &Connection, material: i64) -> Result<Option<Partner>, String>
     let (o, t) = if other_is_translation { (uid.clone(), other.clone()) } else { (other.clone(), uid.clone()) };
     let alignment = match crate::concept::store::alignment_load(c, &o, &t)? {
         Some(a) => a,
-        // 只读打开的库（命令行 `pith`）：只用存下的对齐，没有就不带对照，不算、不写
-        None if c.is_readonly(rusqlite::MAIN_DB).unwrap_or(false) => return Ok(None),
         None => {
             let (ot, tt) = (crate::concept::store::text_load(c, &o)?, crate::concept::store::text_load(c, &t)?);
             crate::concept::store::alignment_ensure(c, &o, &ot, &t, &tt, &crate::text::now_iso())?

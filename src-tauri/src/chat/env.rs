@@ -123,7 +123,7 @@ impl ChatGate<'_> {
         }
     }
 
-    /// Pith 自己出的确认卡（花钱、出沙箱、高危命令）不存库，只在这一回里等。站主没答、直接说了别的：
+    /// Pith 自己出的确认卡（花钱、Word 开着的那份的改动、撤销冲突）不存库，只在这一回里等。站主没答、直接说了别的：
     /// 这一回跟着停（不然它当成「不要」接着往下做，站主的新一句却在等它收尾）
     pub(crate) fn decide(&self, card: &AskCard, cancel: &AtomicBool) -> Option<Answer> {
         match self.wait(card, cancel) {
@@ -264,7 +264,7 @@ impl ChatEnv<'_> {
         g.decide(card, self.cancel).is_some_and(|a| harness::ask::allowed(&a))
     }
 
-    /// Pith 自己要先问的（出沙箱、高危命令、撤销冲突）：同样只在这一回里等，交回点的那一项
+    /// Pith 自己要先问的（撤销冲突）：同样只在这一回里等，交回点的那一项
     fn choose(&self, card: &AskCard) -> Option<String> {
         let g = self.gate.as_ref()?;
         g.decide(card, self.cancel).and_then(|a| harness::ask::picked(&a))
@@ -288,36 +288,22 @@ impl ChatEnv<'_> {
         Ok(())
     }
 
-    /// 改文件、跑命令、撤销（`project::act`）；要问站主的弹卡（`choose`）
-    fn act(&self, name: &str, input: &Value, vision: bool, files: &crate::project::read::Files) -> Result<crate::project::handoff::Said, String> {
+    /// `read_notebook`、撤销（`project::act`）；撤销要问站主的弹卡（`choose`）
+    fn act(&self, name: &str, input: &Value, vision: bool, files: &crate::project::read::Files) -> Result<crate::project::act::Said, String> {
         let p = self.project.as_ref().ok_or("这段对话不在项目里。")?;
         let conv = self.conversation.as_deref().ok_or("这段对话不在项目里。")?;
-        if !crate::project::act::READS.contains(&name) {
+        if name == "undo_round" {
             self.hold()?;
         }
         let none = crate::project::undo::Recorder::new(&self.state.paths.root, &p.uid, Vec::new());
-        let others = || {
-            self.state
-                .with_db(|c| crate::project::store::list(c))
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|o| o.uid != p.uid)
-                .flat_map(|o| std::iter::once(o.root.clone()).chain(o.folders.into_iter().map(|x| x.path)).collect::<Vec<_>>())
-                .filter_map(|r| std::path::Path::new(&r).canonicalize().ok())
-                .collect()
-        };
         let last = || self.state.with_db(|c| store::last_round(c, conv));
         let mark = |id: i64| self.state.with_db(|c| store::mark_undone(c, id, &crate::text::now_iso()));
         let choose = |card: &AskCard| self.choose(card);
         let act = crate::project::act::Act {
             files,
             data: &self.state.paths.root,
-            project: &p.uid,
-            conversation: conv,
             recorder: self.undo.as_ref().unwrap_or(&none),
-            cancel: self.cancel,
             choose: &choose,
-            others: &others,
             images: &self.state.paths.chat_images,
             last_round: &last,
             mark_undone: &mark,
@@ -355,11 +341,17 @@ impl ChatEnv<'_> {
                 }
                 let mut said = caller.call(name, &real, vision, &stop, &confirm)?;
                 let placed = crate::project::write::place(f, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|| self.before_change())?;
-                said.text = format!("{}\n{}\n\n{placed}", opened::said_of(&card, &checked), said.text.trim_end());
+                said.text = format!("{}\n{}\n\n{}", opened::said_of(&card, &checked), said.text.trim_end(), self.noted(placed));
                 said.outputs.clear();
                 return Ok(said);
             }
         }
+    }
+
+    /// 拍快照时出的状况（哪个文件夹没拍成、哪些嵌套仓库不在快照里）接在写进项目的那句后面，只说一次
+    fn noted(&self, placed: String) -> String {
+        let notes = self.undo.as_ref().map(|u| u.take_notes()).unwrap_or_default();
+        if notes.is_empty() { placed } else { format!("{placed}\n（快照：{}）", notes.join("")) }
     }
 
     /// 改文件之前拍「之前」的快照
@@ -415,48 +407,22 @@ impl Env for ChatEnv<'_> {
         usable.iter().find(|s| s.name == name).map(|s| crate::plugins::render(s)).ok_or_else(|| format!("没有叫 {name} 的技能。能用的有：{}", usable.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join("、")))
     }
 
-    /// 项目里的工具：读的四个不碰库；交出去、接回来要记一笔（接回来种了报告就在后台补向量）
+    /// 项目里的工具：读的几个不碰库；撤销、`read_notebook` 走 `project::act`
     fn project(
         &self,
         name: &str,
         input: &Value,
         vision: bool,
-    ) -> Result<crate::project::handoff::Said, String> {
-        use crate::project::handoff;
+    ) -> Result<crate::project::act::Said, String> {
+        use crate::project::act::Said;
         let p = self.project.as_ref().ok_or("这段对话不在项目里。")?;
         let f = self.files.as_deref().ok_or_else(|| format!("项目「{}」的主文件夹 {} 不在了。", p.name, p.root))?;
-        let now = crate::text::now_iso();
         if crate::project::act::NAMES.contains(&name) {
             return self.act(name, input, vision, f);
         }
         match name {
-            "handoff_write" => {
-                self.hold()?;
-                self.state.with_db(|c| handoff::write(c, p, f, input, &now))
-            }
-            // 接回、暂存箱：读文件、跑 git、算摘要、解析都在库的锁外面，锁里只查和写
-            "takeover_read" => {
-                let picked = self.state.with_db(|c| handoff::pick(c, p, input))?;
-                let got = handoff::gather(&self.state.paths.root, f, &picked)?;
-                let (said, planted) = self.state.with_db(|c| handoff::finish(c, &self.state.paths.root, p, &picked, got, &now))?;
-                if planted {
-                    (self.backfill)();
-                }
-                Ok(said)
-            }
             "propose_skill" => crate::project::skills::propose(&f.root, &self.state.paths.root, input),
-            "inbox_list" | "inbox_plant" => {
-                // 种进去要把文件挪出暂存箱：也是改项目的文件
-                if name == "inbox_plant" {
-                    self.hold()?;
-                }
-                let text = crate::project::inbox::run(self.state, &self.state.paths, p, name, input, &now)?;
-                if name == "inbox_plant" {
-                    (self.backfill)();
-                }
-                Ok(handoff::Said { text, card: None, ..Default::default() })
-            }
-            _ => crate::project::read::call(f, name, input).map(|text| handoff::Said {
+            _ => crate::project::read::call(f, name, input).map(|text| Said {
                 text,
                 card: None,
                 ..Default::default()
@@ -540,7 +506,7 @@ impl Env for ChatEnv<'_> {
                 &|| self.before_change(),
             )?;
             if !placed.is_empty() {
-                said.text = format!("{}\n\n{placed}", said.text.trim_end());
+                said.text = format!("{}\n\n{}", said.text.trim_end(), self.noted(placed));
             }
             said.outputs.clear();
         }

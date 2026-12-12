@@ -2,11 +2,11 @@
 //!
 //! - **影子仓库**：每个能改的文件夹一份 bare 仓库，放在 `数据目录/snapshots/<项目 uid>/<文件夹的摘要>/`，用
 //!   `GIT_DIR=影子仓库`、`GIT_WORK_TREE=文件夹` 拍，项目自己的 `.git`（index、提交、stash）一样都不碰。
-//!   守项目的 `.gitignore`（每一层的）；另外不拍不可能是成果的缓存目录（[`CACHE_DIRS`]）、根上的 `materials/`、`inbox/`、
+//!   守项目的 `.gitignore`（每一层的）；另外不拍不可能是成果的缓存目录（[`CACHE_DIRS`]）、
 //!   自带 `.git` 的子文件夹（嵌套仓库：git 只肯记一个指针，里面的文件拍不到）。什么算「不拍」只有 [`ignored`] 一处说了算。
 //!   不读站主的全局 gitignore、不认项目的 `.gitattributes`（换行、filter 都不转，写回的字节和原来一样）。
 //!   这一处不进每天的备份和整库导出。
-//! - **一回**：这一回第一次要改文件（写、补丁、命令、引擎改文件、撤销）之前拍「之前」（[`Recorder::ensure`]），
+//! - **一回**：这一回第一次要改文件（引擎改文件、撤销）之前拍「之前」（[`Recorder::ensure`]），
 //!   这一回结束时拍「之后」（[`Recorder::finish`]），改了什么记进回答的 body（`undo`）。
 //! - **撤销**：改过的文件回到「之前」：改的和删的写回原样；这一回新建的**不删**，挪进 `数据目录/snapshots/<项目>/trash/<回>/`
 //!   （从不拍的地方挪过来的认得出就挪回原处）；别的文件不动。撤销绝不删掉这一回开始之前就在盘上的东西：拍「之前」时把当时不拍的
@@ -51,7 +51,7 @@ pub const CACHE_DIRS: [&str; 19] = [
 /// 快照不拍的（除了项目的 .gitignore）：影子仓库的 `info/exclude`
 pub fn excluded() -> Vec<String> {
     let mut v: Vec<String> = CACHE_DIRS.iter().map(|d| format!("{d}/")).collect();
-    v.extend(["/materials/".into(), "/inbox/".into(), ".DS_Store".into(), "*.pith-*.tmp".into()]);
+    v.extend([".DS_Store".into(), "*.pith-*.tmp".into()]);
     v
 }
 
@@ -82,7 +82,7 @@ pub fn git_for_tests() -> bool {
 }
 
 /// 一个路径（绝对、在 `root` 里）快照不拍：被哪一层的 `.gitignore` 忽略着、在 [`excluded`] 里、或在自带 `.git` 的子文件夹里。
-/// 高危卡（`risk`）、写文件的提示（`write`、`v4a`）都问这一处；规则和影子仓库拍的时候用的一样
+/// 引擎写回的提示（`write`）问这一处；规则和影子仓库拍的时候用的一样
 pub fn ignored(root: &Path, path: &Path) -> bool {
     use ignore::Match;
     use ignore::gitignore::GitignoreBuilder;
@@ -725,8 +725,6 @@ pub struct Recorder {
     before: Mutex<Option<Vec<(Shadow, String, u64)>>>,
     /// 没拍成的、没拍进去的（给模型看一次，它会告诉站主）
     notes: Mutex<Vec<String>>,
-    /// 这一回里站主拒过的（`shell`：同一条命令不再弹卡）
-    refused: Mutex<Vec<String>>,
 }
 
 impl Recorder {
@@ -737,18 +735,6 @@ impl Recorder {
             roots,
             before: Mutex::new(None),
             notes: Mutex::new(Vec::new()),
-            refused: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// 站主这一回拒过这一条
-    pub fn refused(&self, key: &str) -> bool {
-        self.refused.lock().is_ok_and(|r| r.iter().any(|k| k == key))
-    }
-
-    pub fn refuse(&self, key: &str) {
-        if let Ok(mut r) = self.refused.lock() {
-            r.push(key.to_string());
         }
     }
 
@@ -1002,7 +988,7 @@ mod tests {
         );
     }
 
-    /// 审核 D1 例一：从不拍的 `inbox/` 挪进来的文件，撤销时挪回原处，不删；这一回真新建的挪进 trash，也不删
+    /// 审核 D1 例一：从不拍的地方（`.gitignore` 里的 `raw/`）挪进来的文件，撤销时挪回原处，不删；这一回真新建的挪进 trash，也不删
     #[test]
     fn undo_moves_a_file_back_to_the_unsnapped_place_it_came_from() {
         if !git_for_tests() {
@@ -1011,11 +997,12 @@ mod tests {
         let data = crate::db::tests::temp_dir("undo-d1a-data");
         let dir = crate::db::tests::temp_dir("undo-d1a-proj");
         let root = dir.canonicalize().unwrap();
-        write(&root, "inbox/a.pdf", "%PDF-1.7 bytes");
+        write(&root, ".gitignore", "raw/\n");
+        write(&root, "raw/a.pdf", "%PDF-1.7 bytes");
         write(&root, "papers/keep.md", "k");
         let rec = Recorder::new(&data, "p-d1a", vec![root.clone()]);
         rec.ensure();
-        std::fs::rename(root.join("inbox/a.pdf"), root.join("papers/a.pdf")).unwrap();
+        std::fs::rename(root.join("raw/a.pdf"), root.join("papers/a.pdf")).unwrap();
         write(&root, "notes.md", "new");
         let round = rec.finish().unwrap();
         let mut files: Vec<(String, String)> = round.files.iter().map(|c| (c.path.clone(), c.kind.clone())).collect();
@@ -1023,7 +1010,7 @@ mod tests {
         assert_eq!(files, vec![("notes.md".into(), "create".into()), ("papers/a.pdf".into(), "create".into())]);
         let (done, notes) = undo_noting(&data, &round, false).unwrap();
         assert_eq!(done, Undone::Done(2));
-        assert_eq!(std::fs::read_to_string(root.join("inbox/a.pdf")).unwrap(), "%PDF-1.7 bytes", "挪回了原处");
+        assert_eq!(std::fs::read_to_string(root.join("raw/a.pdf")).unwrap(), "%PDF-1.7 bytes", "挪回了原处");
         assert!(!root.join("papers/a.pdf").exists() && root.join("papers/keep.md").exists());
         assert!(!root.join("notes.md").exists());
         let trashed: Vec<PathBuf> = ignore::WalkBuilder::new(data.join("snapshots/p-d1a/trash"))
@@ -1035,7 +1022,7 @@ mod tests {
             .collect();
         assert_eq!(trashed.len(), 1, "新建的挪进了 trash，没删");
         assert_eq!(std::fs::read_to_string(&trashed[0]).unwrap(), "new");
-        assert!(notes.iter().any(|n| n.contains("inbox/a.pdf")) && notes.iter().any(|n| n.contains("trash")), "{notes:?}");
+        assert!(notes.iter().any(|n| n.contains("raw/a.pdf")) && notes.iter().any(|n| n.contains("trash")), "{notes:?}");
     }
 
     /// 审核 D1 例二：这一回从 `.gitignore` 里删掉 `data/`，`data/` 里本来就在的文件不算这一回新建的，撤销不碰它们
@@ -1161,7 +1148,7 @@ mod tests {
         assert!(
             ignored(&root, &root.join("x.db"))
                 && ignored(&root, &root.join("out"))
-                && ignored(&root, &root.join("materials/a.pdf"))
+                && ignored(&root, &root.join("node_modules/a.js"))
         );
         assert!(!ignored(&root, &root.join("a.txt")));
     }

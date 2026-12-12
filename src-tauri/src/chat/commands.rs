@@ -22,7 +22,7 @@ fn say(c: &rusqlite::Connection, data: &std::path::Path, uid: &str, text: &str, 
     store::add_message(c, uid, "you", &body, &now_iso())
 }
 
-/// 项目的环境（主文件夹、git 分支、暂存箱有几份）：要跑 git、读文件夹，在库的锁外面拼
+/// 项目的环境（主文件夹、git 分支）：要跑 git、读文件夹，在库的锁外面拼
 fn env_of(project: Option<crate::project::store::Project>) -> Option<String> {
     project.as_ref().map(crate::project::context::env_note)
 }

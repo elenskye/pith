@@ -11,14 +11,9 @@ autobins = false
 name = "pith_lib"
 crate-type = ["rlib"]
 
-# 命令行 `pith`（2.0.0 第 4 期，src/cli/mod.rs）：App 的可执行文件已经叫 pith，这个先叫 pith-cli，装的时候改名成 ~/.local/bin/pith
 [[bin]]
 name = "pith"
 path = "src/main.rs"
-
-[[bin]]
-name = "pith-cli"
-path = "src/bin/pith.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -64,7 +59,7 @@ engine-word = { git = "https://github.com/elenskye/agent-engine", tag = "v1.2.1"
 # 交给 engine-pdf 工具的 Mathpix 密钥用完清零（和引擎同一个版本）
 zeroize = "1.9"
 
-# 只有 Mac 用得上的依赖（钥匙串、页面快照、预览窗）。放在 macOS 段里，别的系统上不编译它们（`scripts/cloud-setup.sh` 的 Linux 环境照样编得过）
+# 只有 Mac 用得上的依赖（钥匙串、页面快照）。放在 macOS 段里，别的系统上不编译它们（`scripts/cloud-setup.sh` 的 Linux 环境照样编得过）
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
 # 后台读 PDF 的线程降到 utility 档（pdf/index.rs；已经是间接依赖）
@@ -74,8 +69,7 @@ objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSGraphicsContext", "NSView", "NSResponder", "objc2-core-graphics"] }
-# 预览窗挡外网（src/preview.rs，2.0.0 第 8 期）：同一个依赖多开内容规则的几项
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebViewConfiguration"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGDataProvider"] }
 
 [dev-dependencies]

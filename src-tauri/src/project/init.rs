@@ -3,9 +3,9 @@
 //! **程序判断**：文件夹不存在或是空的（只有 `.DS_Store` 也算空）才写骨架；有东西就只挂上、一个文件不加（连 `.pith/` 也不加）。
 //! 模型不能硬让它在有东西的文件夹里写。文件夹里有 `.pith/project.json`、uid 对得上一个项目：认回来（换那个项目的主文件夹）。
 //!
-//! 模板是文件：`src-tauri/defaults/init/<类型>/`（`build.rs` 编进 App）。每种带 `kind.json`（名字、一句话、用不用 Git、要问站主的几句和
-//! 默认回答）和骨架里每个文件的模板，占位符 `{{name}}`、`{{slug}}`、`{{date}}`、`{{rules}}`（给外面 Agent 的八条规矩，`defaults/handoff/RULES.md`）和 `kind.json` 里问的那几句（`{{stack}}` 等）。
-//! 加一种类型 = 加一个文件夹。骨架里不随类型变的（几个空文件夹、三个软链接、`skills/pith/SKILL.md`、`.pith/project.json`）由这里写。
+//! 模板是文件：`src-tauri/defaults/init/<类型>/`（`build.rs` 编进 App）。每种带 `kind.json`（名字、一句话、要问站主的几句和
+//! 默认回答）和骨架里每个文件的模板，占位符 `{{name}}`、`{{slug}}`、`{{date}}` 和 `kind.json` 里问的那几句（`{{stack}}` 等）。
+//! 加一种类型 = 加一个文件夹。骨架里不随类型变的（几个空文件夹、三个软链接、`.pith/project.json`）由这里写。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ mod embedded {
 }
 
 /// 每种类型都有的空文件夹
-const DIRS: &[&str] = &["docs/decisions", "skills", "scripts", "tasks", "inbox", ".pith", ".claude", ".agents"];
+const DIRS: &[&str] = &["docs/decisions", "skills", "scripts", ".pith", ".claude", ".agents"];
 /// 每种类型都有的软链接：（链接, 指向）
 const LINKS: &[(&str, &str)] = &[("AGENTS.md", "CLAUDE.md"), (".claude/skills", "../skills"), (".agents/skills", "../skills")];
 /// 模板里必须有的
@@ -42,7 +42,6 @@ pub struct Kind {
     pub id: String,
     pub name: String,
     pub line: String,
-    pub git: bool,
     pub questions: Vec<Question>,
 }
 
@@ -51,8 +50,6 @@ struct KindFile {
     name: String,
     #[serde(default)]
     line: String,
-    #[serde(default)]
-    git: bool,
     #[serde(default)]
     questions: Vec<Question>,
     /// 排在第几（没写排在后面，再按名字）
@@ -102,7 +99,7 @@ impl Templates {
             if !REQUIRED.iter().all(|f| self.files.iter().any(|(p, _)| p == &format!("{id}/{f}"))) {
                 continue;
             }
-            out.push((k.order.unwrap_or(i64::MAX), Kind { id: id.into(), name: k.name, line: k.line, git: k.git, questions: k.questions }));
+            out.push((k.order.unwrap_or(i64::MAX), Kind { id: id.into(), name: k.name, line: k.line, questions: k.questions }));
         }
         out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
         out.into_iter().map(|(_, k)| k).collect()
@@ -217,8 +214,6 @@ pub struct Created {
     pub how: How,
     /// 写了什么（相对主文件夹，顶层的）
     pub wrote: Vec<String>,
-    /// Code 类：git init 了没有（没装 git 是 false）
-    pub git: Option<bool>,
 }
 
 impl Created {
@@ -227,14 +222,7 @@ impl Created {
         let p = &self.project;
         let kind = p.kind.as_deref().map(|k| format!("，{k}")).unwrap_or_default();
         match self.how {
-            How::Initialized => {
-                let git = match self.git {
-                    Some(true) => "；git init 了（没有提交）",
-                    Some(false) => "；这台机器没有 git，没有 git init",
-                    None => "",
-                };
-                format!("起好了项目「{}」（{}{kind}）：{}\n写了：{}{git}。\n这段对话现在属于这个项目。", p.name, p.slug, p.root, self.wrote.join("、"))
-            }
+            How::Initialized => format!("起好了项目「{}」（{}{kind}）：{}\n写了：{}。\n这段对话现在属于这个项目。", p.name, p.slug, p.root, self.wrote.join("、")),
             How::Attached => format!("文件夹里已经有东西：只把它挂成了项目「{}」（{}{kind}）：{}，一个文件没加。\n这段对话现在属于这个项目。", p.name, p.slug, p.root),
             How::Relinked => format!("这个文件夹是项目「{}」挪了地方：认回来了，主文件夹换成 {}。\n这段对话现在属于这个项目。", p.name, p.root),
         }
@@ -308,7 +296,7 @@ pub fn create(c: &Connection, fence: &Fence, home_default: &Path, t: &Templates,
             taken.extend(p.folders.iter().map(|f| (p.name.clone(), f.path.clone())));
             fence.check(&root, &taken)?;
             store::set_root(c, uid, &root_s, now)?;
-            return Ok(Created { project: store::get(c, uid)?, how: How::Relinked, wrote: vec![], git: None });
+            return Ok(Created { project: store::get(c, uid)?, how: How::Relinked, wrote: vec![] });
         }
         marker = None;
         copied = true;
@@ -319,7 +307,7 @@ pub fn create(c: &Connection, fence: &Fence, home_default: &Path, t: &Templates,
     if empty && kind.is_none() {
         return Err(format!("空文件夹要选一种类型：{}。", t.kinds().iter().map(|k| format!("{}（{}）", k.id, k.line)).collect::<Vec<_>>().join("、")));
     }
-    let (wrote, git) = match (&kind, empty) {
+    let wrote = match (&kind, empty) {
         (Some(k), true) => {
             let mut vars: BTreeMap<String, String> = k.questions.iter().map(|q| (q.key.clone(), q.default.clone())).collect();
             for (key, v) in &req.answers {
@@ -330,15 +318,13 @@ pub fn create(c: &Connection, fence: &Fence, home_default: &Path, t: &Templates,
             vars.insert("name".into(), name.clone());
             vars.insert("slug".into(), slug.clone());
             vars.insert("date".into(), now.get(..10).unwrap_or(now).to_string());
-            vars.insert("rules".into(), super::handoff::RULES.trim_end().to_string());
             let uid = crate::common::new_uid()?;
             let wrote = write_skeleton(&root, k, t, &vars, &uid, now)?;
-            let git = k.git.then(|| git_init(&root));
-            (Some((uid, wrote)), git)
+            Some((uid, wrote))
         }
-        _ => (None, None),
+        _ => None,
     };
-    // 副本：`.pith/project.json` 换成它自己的 uid（不然 `pith` 命令在这个文件夹里认不出是哪个项目）
+    // 副本：`.pith/project.json` 换成它自己的 uid（不然挪走原来那个以后，这个文件夹会被认成它）
     let fresh = if copied && wrote.is_none() {
         let uid = crate::common::new_uid()?;
         write_marker(&root, &uid, now)?;
@@ -358,7 +344,7 @@ pub fn create(c: &Connection, fence: &Fence, home_default: &Path, t: &Templates,
     };
     let uid = store::insert(c, &new, now)?;
     let how = if wrote.is_some() { How::Initialized } else { How::Attached };
-    Ok(Created { project: store::get(c, &uid)?, how, wrote: wrote.map(|(_, w)| w).unwrap_or_default(), git })
+    Ok(Created { project: store::get(c, &uid)?, how, wrote: wrote.map(|(_, w)| w).unwrap_or_default() })
 }
 
 /// 文件夹里 `.pith/project.json` 记的 uid。这个文件是外面来的（解压的、克隆的、别人给的）：不像 uid 的当没有
@@ -412,10 +398,6 @@ fn write_skeleton(root: &Path, kind: &Kind, t: &Templates, vars: &BTreeMap<Strin
             note(link, false);
         }
     }
-    // 外面的 Agent 查知识库的用法（第 4 期，`pith skill` 打出来的就是这一份）
-    let skill = root.join("skills/pith/SKILL.md");
-    std::fs::create_dir_all(root.join("skills/pith")).map_err(io(&skill))?;
-    std::fs::write(&skill, crate::cli::SKILL).map_err(io(&skill))?;
     write_marker(root, uid, now)?;
     // 顺序：规矩在前，文件夹在后
     top.sort_by_key(|n| (n.ends_with('/'), n.starts_with('.'), n.clone()));
@@ -430,12 +412,6 @@ fn symlink(to: &Path, at: &Path) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn symlink(_to: &Path, _at: &Path) -> std::io::Result<()> {
     Err(std::io::Error::other("这台机器上做不了软链接"))
-}
-
-/// Code 类：`git init`（程序只做这一步，不提交）。没装 git 是 false
-fn git_init(root: &Path) -> bool {
-    let run = |args: &[&str]| super::git::run(root, args, super::git::TIMEOUT).is_some();
-    run(&["init", "-q", "-b", "main"]) || run(&["init", "-q"])
 }
 
 /// 项目默认建在哪：设置里的 `project.home`；没设过：正式版 `~/Documents/Studio`，开发版、测试、换了数据目录的 `<数据目录>/Studio`

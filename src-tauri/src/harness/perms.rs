@@ -80,7 +80,7 @@ pub fn level_of(saved: &Saved, name: &str, undo: Undo) -> Level {
 }
 
 /// 项目里那几个（权限表上 `fixed`，只看不改）真实的样子：起项目、提议技能要站主点头（起项目先出 ask_user 卡，技能卡点「存」才写），
-/// 别的直接做（改文件、跑命令出沙箱、高危命令照旧另弹确认卡）
+/// 撤销这一回直接做
 pub fn fixed_level(name: &str) -> Level {
     if matches!(name, "project_init" | "propose_skill") { Level::Ask } else { Level::Auto }
 }
@@ -103,15 +103,7 @@ pub fn label(name: &str) -> &'static str {
         "kb_place" => "放进另一个库",
         "kb_stage" => "改生长阶段",
         "chat_preset" => "换预设",
-        "write_file" => "写文件",
-        "write_patch" => "改文件",
-        "apply_patch" => "改文件（补丁）",
-        "bash_run" => "跑命令",
-        "bash_background" => "后台命令",
         "undo_round" => "撤销这一回",
-        "handoff_write" => "写交接单",
-        "takeover_read" => "接回来",
-        "inbox_plant" => "整理暂存箱",
         "project_init" => "起项目",
         "propose_skill" => "提议技能",
         _ => "",

@@ -19,7 +19,7 @@ const MAIN_TOOLS = [
   ...ENGINE_READS,
 ];
 /** 项目里才有的工具 */
-const PROJECT_ONLY = ["list_directory", "read_file", "find_files", "search_text", "handoff_write", "takeover_read", "inbox_list", "inbox_plant", "propose_skill", "read_notebook", "write_file", "write_patch", "bash_run", "bash_background", "page_screenshot", "undo_round"];
+const PROJECT_ONLY = ["list_directory", "read_file", "find_files", "search_text", "propose_skill", "read_notebook", "undo_round"];
 
 /** 插件（照 plugin.json：name、pith.title、icon（= 名字）、required、flow；固定的工具照 tools，引擎那几组照装好的 engine） */
 const PLUGINS: Omit<HandbookPlugin, "enabled" | "auto">[] = [
@@ -34,7 +34,7 @@ const PLUGINS: Omit<HandbookPlugin, "enabled" | "auto">[] = [
   { name: "excel", title: "表格", icon: "excel", required: false, tools: [], skills: [], flow: [] },
 ];
 /** 会写的（后端 handbook::effect_of：TOOLS 的 writes，引擎的照清单） */
-const WRITES = ["kb_add", "kb_place", "kb_stage", "library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete", "write_file", "write_patch", "apply_patch", "bash_run", "bash_background", "handoff_write", "inbox_plant", "undo_round", "chat_preset", "project_init"];
+const WRITES = ["kb_add", "kb_place", "kb_stage", "library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete", "propose_skill", "undo_round", "chat_preset", "project_init"];
 const effectOf = (name: string): HandbookTool["effect"] => (WRITES.includes(name) || ENGINE_WRITES.includes(name) ? "write" : "read");
 /** 工具 → 插件（后端 TOOLS 的 plugin；引擎的照 engine 那一组） */
 const PLUGIN_OF: Record<string, string> = {

@@ -1,5 +1,5 @@
 //! 表格种进知识库（2.0.3，`kb::tables`）：CSV（UTF-8、GBK）、TSV、多表 XLSX 的块、位置、表头；检索、`kb_read`；再种；上限；
-//! 模型用 `FILE-n` 调 `excel_*`。暂存箱、`kb_add` 的在 `project/tests.rs`。
+//! 模型用 `FILE-n` 调 `excel_*`。`kb_add` 的也在这里。
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -192,29 +192,6 @@ fn planted_tables_are_found_read_and_replanted_like_other_files() {
     assert!(got.contains("区里的选举"), "{got}");
     let hit = call("excel_find", serde_json::json!({ "file": file, "query": "样本市" })).unwrap();
     assert!(hit.contains("B3"), "{hit}");
-}
-
-/// `/organize`：暂存箱里的 CSV 不再跳过，照别的文件种进去、挪到 organized/
-#[test]
-fn the_inbox_plants_a_csv_instead_of_skipping_it() {
-    use crate::project::inbox;
-    let (project, data) = (tmp("inbox-proj"), tmp("inbox-data"));
-    let paths = crate::paths::DataPaths::new(data);
-    std::fs::create_dir_all(project.join(inbox::DIR)).unwrap();
-    std::fs::write(project.join(inbox::DIR).join("就业统计.csv"), "城市,失业率\n示例市,4.1%\n").unwrap();
-    std::fs::write(project.join(inbox::DIR).join("就业统计.csv.md"), "来源：https://example.org/stats\n").unwrap();
-    let scanned = inbox::scan(&project);
-    assert_eq!((scanned[0].format, scanned[0].sha.is_some()), (Some(files::Format::Table), true));
-    let c = memory_db();
-    let kb = store::kb_create(&c, "就业", "", NOW).unwrap();
-    let listed = inbox::list(&c, scanned).unwrap();
-    assert_eq!(listed[0].format.as_deref(), Some("表格"));
-    let prep = inbox::prepare(&paths.root, &project, "就业统计.csv").unwrap();
-    let got = inbox::plant(&c, &paths, &project, prep, &kb, NOW).unwrap();
-    assert_eq!((got.status.as_str(), got.title.as_str()), ("new", "就业统计"));
-    assert!(inbox::names(&project).is_empty(), "挪进了 organized/");
-    let text: String = c.query_row("SELECT text FROM passages WHERE role = 'body'", [], |r| r.get(0)).unwrap();
-    assert_eq!(text, "| 行 | A 城市 | B 失业率 |\n| --- | --- | --- |\n| 2 | 示例市 | 4.1% |");
 }
 
 /// `kb_add` 给项目里的 CSV：和别的文件一样算计划、照做

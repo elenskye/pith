@@ -8,7 +8,6 @@ import { Stage } from "@/shared/marks";
 import { useNav, skillName, dateOf, when } from "@/app/nav";
 import { Home } from "@/chat/Home";
 import { Composer, type Ask } from "@/chat/Composer";
-import { BackgroundBar } from "@/chat/Background";
 import { AskPanel } from "@/chat/AskPanel";
 import { ChangePanel } from "@/chat/ChangePanel";
 import { CompactMark, LiveReply, Reply, YouLine } from "@/chat/Reply";
@@ -71,11 +70,6 @@ function useLive(uid: string, running: boolean) {
   // 这一回改了文献库、知识库（Auto、改库卡确认，2.0.0 第 14 期）：答完照 ⌘Z 一样刷新全部查询
   const changed = useRef(false);
   if (live.data?.changes?.length) changed.current = true;
-  // 这一回每走一步（种进来、/organize 挪文件）暂存箱的数字跟着变，不等兜底的轮询
-  const stepCount = live.data?.steps.length ?? 0;
-  useEffect(() => {
-    if (stepCount > 0) void qc.invalidateQueries({ queryKey: ["projectInbox"] });
-  }, [stepCount, qc]);
   useEffect(() => {
     if (!done) return;
     if (changed.current) {
@@ -88,11 +82,10 @@ function useLive(uid: string, running: boolean) {
     void qc.invalidateQueries({ queryKey: ["chatContext", uid] });
     void qc.invalidateQueries({ queryKey: ["chats"] });
     void qc.invalidateQueries({ queryKey: ["chatSources", uid] });
-    // 这一回可能起了项目（/init）、往知识库里种了东西（/takeover、/organize、存进）、收了暂存箱
+    // 这一回可能起了项目（/init）、往知识库里种了东西（存进）
     void qc.invalidateQueries({ queryKey: ["projects"] });
     void qc.invalidateQueries({ queryKey: ["kbs"] });
     void qc.invalidateQueries({ queryKey: ["materials"] });
-    void qc.invalidateQueries({ queryKey: ["projectInbox"] });
   }, [done, uid, qc]);
   // 答完到对话刷新之间（chatLive 已经是 null、对话还标着在答）：接着画最后看到的那一回，不闪回「在想」、不和存下的各显示一份
   const last = useRef<ChatLive | null>(null);
@@ -228,7 +221,6 @@ function ConvThread({ uid }: { uid: string }) {
 
   return (
     <div className="thread-screen" ref={setScreenEl} style={{ "--dock-h": `${dock}px` } as React.CSSProperties}>
-      {project && <BackgroundBar project={project.uid} />}
       <div className={`thread ${c.skill ? "is-wide" : ""}`} ref={scroller}>
         <div className="art">
           <Header

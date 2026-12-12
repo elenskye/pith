@@ -52,7 +52,7 @@ fn clip(text: &str) -> String {
     }
     format!(
         "{}\n…（输出太长，截断了，共 {} KB）",
-        super::spill::head(t, OUTPUT_BYTES),
+        crate::text::head_bytes(t, OUTPUT_BYTES),
         t.len() / 1024
     )
 }
@@ -236,7 +236,6 @@ pub fn read_notebook(
     let bytes = std::fs::read(&file).map_err(|_| format!("读不到 {rel}（不是文件或没权限）。"))?;
     let nb: Value = serde_json::from_slice(&bytes)
         .map_err(|_| format!("{rel} 不是 JSON，不像 Jupyter Notebook。"))?;
-    f.remember(&file, &bytes);
     render(
         &rel,
         &nb,

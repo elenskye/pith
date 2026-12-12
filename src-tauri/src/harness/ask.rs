@@ -126,7 +126,7 @@ pub enum Reply {
     Interrupted,
     /// 站主没回答、直接发了新消息
     Retired,
-    /// 这里问不了（测试、命令行）
+    /// 这里问不了（测试）
     Unavailable(String),
 }
 
@@ -228,7 +228,7 @@ impl AskCard {
 }
 
 impl AskCard {
-    /// Pith 自己要先问的事（出沙箱、高危命令、撤销时文件又被改过）：只有给的这几项，没有「其他」「跳过」
+    /// Pith 自己要先问的事（挂文件夹、撤销时文件又被改过、引擎每次要问的）：只有给的这几项，没有「其他」「跳过」
     pub fn confirm(header: &str, question: &str, options: &[(&str, &str)]) -> AskCard {
         AskCard {
             questions: vec![Question {

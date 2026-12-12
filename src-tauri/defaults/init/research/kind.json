@@ -2,7 +2,6 @@
   "name": "Research",
   "line": "出论文和调查",
   "order": 3,
-  "git": false,
   "questions": [
     {
       "key": "stack",

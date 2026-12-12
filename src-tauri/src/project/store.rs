@@ -29,7 +29,6 @@ pub struct Project {
     pub initialized: bool,
     /// 引用的知识库
     pub kbs: Vec<String>,
-    pub suggest_handoff: bool,
     /// 挂的其他文件夹
     pub folders: Vec<Folder>,
     /// 主文件夹不在了
@@ -60,10 +59,9 @@ pub struct Patch {
     /// 空字符串：清掉
     pub kind: Option<String>,
     pub kbs: Option<Vec<String>>,
-    pub suggest_handoff: Option<bool>,
 }
 
-const COLS: &str = "id, uid, name, slug, kind, root, initialized, kbs, suggest_handoff, created_at, updated_at";
+const COLS: &str = "id, uid, name, slug, kind, root, initialized, kbs, created_at, updated_at";
 
 fn row(c: &Connection, r: &rusqlite::Row) -> rusqlite::Result<Project> {
     let id: i64 = r.get(0)?;
@@ -85,10 +83,9 @@ fn row(c: &Connection, r: &rusqlite::Row) -> rusqlite::Result<Project> {
         root,
         initialized: r.get::<_, i64>(6)? != 0,
         kbs: serde_json::from_str(&kbs).unwrap_or_default(),
-        suggest_handoff: r.get::<_, i64>(8)? != 0,
         folders,
-        created_at: r.get(9)?,
-        updated_at: r.get(10)?,
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
     })
 }
 
@@ -144,9 +141,6 @@ pub fn update(c: &Connection, uid: &str, p: &Patch, now: &str) -> Result<Project
     }
     if let Some(kbs) = &p.kbs {
         c.execute("UPDATE projects SET kbs = ?2 WHERE id = ?1", params![id, serde_json::to_string(kbs).map_err(err)?]).map_err(err)?;
-    }
-    if let Some(on) = p.suggest_handoff {
-        c.execute("UPDATE projects SET suggest_handoff = ?2 WHERE id = ?1", params![id, on as i64]).map_err(err)?;
     }
     c.execute("UPDATE projects SET updated_at = ?2 WHERE id = ?1", params![id, now]).map_err(err)?;
     tx.commit()?;

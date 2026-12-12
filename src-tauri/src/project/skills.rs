@@ -189,7 +189,7 @@ fn line_list(lines: &[usize]) -> String {
 }
 
 /// `propose_skill`：整理、查密钥，交回给模型的一句和回答下面那张卡（站主点「存」才写）
-pub fn propose(root: &Path, data: &Path, input: &Value) -> Result<super::handoff::Said, String> {
+pub fn propose(root: &Path, data: &Path, input: &Value) -> Result<super::act::Said, String> {
     let d = normalize(Draft::from_input(input))?;
     clash(root, data, &d.name)?;
     let (path, replaces) = target(root, &d.name);
@@ -198,7 +198,7 @@ pub fn propose(root: &Path, data: &Path, input: &Value) -> Result<super::handoff
         if replaces { "换掉现有的那一份" } else { "新的一份" }
     );
     let card = serde_json::json!({ "name": d.name, "description": d.description, "body": d.body, "path": path, "replaces": replaces });
-    Ok(super::handoff::Said {
+    Ok(super::act::Said {
         text,
         card: Some(card),
         ..Default::default()

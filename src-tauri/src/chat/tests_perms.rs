@@ -371,7 +371,7 @@ fn a_tool_that_cannot_be_undone_cannot_be_set_to_auto() {
     let fx = fixture("perms-set");
     fx.state
         .with_db(|c| {
-            assert!(perms::set_in(c, "write_file", Level::Ask).unwrap_err().contains("项目"), "项目里的规矩只看不改");
+            assert!(perms::set_in(c, "undo_round", Level::Ask).unwrap_err().contains("项目"), "项目里的规矩只看不改");
             assert!(perms::set_in(c, "nope", Level::Ask).is_err());
             let rows = perms::set_in(c, "library_tag", Level::Never)?;
             assert_eq!(rows.iter().find(|r| r.tool == "library_tag").unwrap().level, Level::Never);
@@ -379,7 +379,7 @@ fn a_tool_that_cannot_be_undone_cannot_be_set_to_auto() {
             let row = |n: &str| rows.iter().find(|r| r.tool == n).unwrap().clone();
             assert_eq!(row("library_tag").level, Level::Never);
             assert_eq!(row("library_collect").level, Level::Auto);
-            assert!(row("write_file").fixed && row("write_file").level == Level::Auto);
+            assert!(row("undo_round").fixed && row("undo_round").level == Level::Auto);
             assert!(row("project_init").fixed && row("project_init").level == Level::Ask);
             assert!(!row("library_tag").fixed);
             assert_eq!(row("kb_place").plugin, "kb");
@@ -792,10 +792,6 @@ fn a_resumed_run_that_fails_before_the_card_says_nothing_was_done() {
 fn project_rows_show_what_they_really_do() {
     let rows = perms::rows(&Saved::new());
     let row = |n: &str| rows.iter().find(|r| r.tool == n).unwrap().clone();
-    assert_eq!(row("takeover_read").level, Level::Auto, "接回交接单不问站主");
-    assert_eq!(row("takeover_read").undo, harness::perms::Undo::None, "种进知识库那部分撤销这一回撤不了");
-    assert_eq!(row("inbox_plant").undo, harness::perms::Undo::None);
-    assert_eq!(row("inbox_plant").level, Level::Auto);
     assert_eq!(row("undo_round").undo, harness::perms::Undo::Round);
     assert_eq!(row("propose_skill").level, Level::Ask);
 }

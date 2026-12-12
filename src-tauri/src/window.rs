@@ -2,7 +2,7 @@
 //! ⌘Q（菜单里的「退出 Pith」）才退出，有回答在跑时先问。不加菜单栏图标。
 //!
 //! 菜单照 Tauri 的默认菜单，只把「退出」换成 Pith 自己的（默认的那个直接结束进程，问不了）。
-//! 退出时停掉所有在跑的回答（项目里的命令跟着结束整个进程组），最多等几秒让它们存下来。
+//! 退出时停掉所有在跑的回答，最多等几秒让它们存下来。
 
 use std::time::{Duration, Instant};
 
@@ -135,9 +135,7 @@ pub fn quit(app: &crate::AppHandle) {
         });
 }
 
-/// 真退出之前：停掉在跑的回答，等它们存下来（最多 `DRAIN`）；没等到的，已经写出来的替它存成一条「停了」的回答。
-/// 回答都收了尾（各自停了这一回起的后台命令、拍了快照）以后，才停留着的 dev server（2.0.0 第 8 期）：
-/// 先停后台命令，还在跑的那一回会读到它们「停了」，白走几步
+/// 真退出之前：停掉在跑的回答，等它们存下来（最多 `DRAIN`）；没等到的，已经写出来的替它存成一条「停了」的回答
 pub fn drain(app: &crate::AppHandle) {
     if let Some(runs) = app.try_state::<Runs>() {
         runs.stop_all();
@@ -154,7 +152,6 @@ pub fn drain(app: &crate::AppHandle) {
             }
         }
     }
-    crate::project::background::stop_all();
 }
 
 #[cfg(test)]

@@ -1032,24 +1032,10 @@ export type ChatCite = {
   /** 是哪一段（P123 / W45，2.0.3）：n 是整段对话连着编的号，同一段在这一支里同一个号 */
   handle?: string;
 };
-/** kind=page（2.0.0 第 8 期）：url 是本机网址，点开是预览窗，不「存进」 */
-export type ChatDelivery = { kind: string; title: string; desc: string; meta: string; kb: { uid: string; name: string } | null; body?: string; url?: string | null };
-/** 交接单的卡（2.0.0 第 3 期，project/handoff.rs）：handoff 交出去了（编号、标题、文件夹）；takeover 接回来（报告种进了哪个库、交回的文件） */
-export type ChatTask = {
-  kind: "handoff" | "takeover";
-  project: string;
-  number: number;
-  title: string;
-  /** tasks/007-short-name */
-  dir: string;
-  /** 文件夹的完整路径 */
-  path: string;
-  report?: { status: string; kb: string; kbUid: string; material: string | null } | null;
-  outputs?: { name: string; path: string }[];
-};
+export type ChatDelivery = { kind: string; title: string; desc: string; meta: string; kb: { uid: string; name: string } | null; body?: string };
 /** 旧的问题卡（1.1.0–1.3.x）：一句问话、几个选项；1.0.x 的演示回答是一句话。2.0.0 起是 `asks` */
 export type ChatAsk = string | { question: string; options: string[] };
-/** ASK 卡（2.0.0 第 5 期，照 Claude Code 的 AskUserQuestion）：1–4 题；kind 是 spend：花钱的确认，只有「允许 / 不要」；confirm（第 6 期）：出沙箱、高危命令，只有给的几项。
+/** ASK 卡（2.0.0 第 5 期，照 Claude Code 的 AskUserQuestion）：1–4 题；kind 是 spend：花钱的确认，只有「允许 / 不要」；confirm（第 6 期）：挂文件夹、撤销时文件又被改过这类 Pith 自己要问的，只有给的几项。
  *  id：这张卡的号（旧的卡没有），回答时带回去，后端核对答的是不是这一张 */
 export type AskChoice = { label: string; description?: string; preview?: string };
 export type AskQuestion = { question: string; header: string; multiSelect: boolean; options: AskChoice[] };
@@ -1107,8 +1093,6 @@ export type ChatBody = {
   /** 提议写的项目技能 */
   skill?: ChatSkillCard | null;
   delivery?: ChatDelivery | null;
-  /** 交出去、接回来的卡（2.0.0 第 3 期） */
-  task?: ChatTask | null;
   /** 这一回改了项目里的哪些文件（2.0.0 第 6 期）：回答下面「撤销」 */
   undo?: ChatUndo | null;
   /** 这一回改了文献库、知识库的哪几次（2.0.0 第 14 期）：一行「改了 3 条 · 撤销」 */
@@ -1150,41 +1134,28 @@ export type Project = {
   uid: string;
   name: string;
   slug: string;
-  /** code / work / research；挂上的可以没有 */
+  /** work / research；挂上的可以没有 */
   kind: string | null;
   /** 主文件夹（能改） */
   root: string;
   /** Pith 在空文件夹里写了骨架；false：只挂上 */
   initialized: boolean;
   kbs: string[];
-  suggestHandoff: boolean;
   folders: ProjectFolder[];
   /** 主文件夹不在了 */
   missing: boolean;
   createdAt: string;
   updatedAt: string;
 };
-export type ProjectKind = { id: string; name: string; line: string; git: boolean; questions: { key: string; ask: string; default: string }[] };
+export type ProjectKind = { id: string; name: string; line: string; questions: { key: string; ask: string; default: string }[] };
 /** snapshots：这台机器上 git 能用（不能用就没有快照、不能撤销） */
 export type ProjectSetup = { kinds: ProjectKind[]; home: string; homeSet: boolean; snapshots: boolean };
-export type ProjectCreated = { project: Project; how: "initialized" | "attached" | "relinked"; wrote: string[]; git: boolean | null };
-export type ProjectPatch = Partial<{ name: string; slug: string; kind: string; kbs: string[]; suggestHandoff: boolean }>;
-/** 项目的后台命令（2.0.0 第 8 期，project/background.rs）：keep 是留着的 dev server（退出 Pith 才停） */
-export type BackgroundInfo = {
-  id: string;
-  name: string;
-  command: string;
-  keep: boolean;
-  status: "running" | "exited" | "stopped";
-  exitCode: number | null;
-  url: string | null;
-  port: number | null;
-  startedAt: number;
-};
+export type ProjectCreated = { project: Project; how: "initialized" | "attached" | "relinked"; wrote: string[] };
+export type ProjectPatch = Partial<{ name: string; slug: string; kind: string; kbs: string[] }>;
 /** 提示词（2.0.0 第 8 期，prompts.rs） */
 export type Prompt = { uid: string; name: string; body: string; updatedAt: string };
 /** 斜杠命令（Pith 自己的）：这一句前面加一段固定的指示 */
-export type ChatCommand = "init" | "handoff" | "takeover" | "organize" | (string & {});
+export type ChatCommand = "init" | (string & {});
 
 /** Picky（唯一的角色） */
 export type Role = {
@@ -1440,18 +1411,6 @@ export const api = {
   pdfIndexPause: (paused: boolean) => invoke<PdfIndexStatus>("pdf_index_pause", { paused }),
   /** 对话里取回的一页存进知识库（网页快照）；kb 空着：第一个知识库 */
   kbSaveWeb: (page: number, kb: string | null, conversation: string | null) => invoke<Material>("kb_save_web", { page, kb, conversation }),
-  /** 项目里的文件夹、文件在访达里显示（只认这个项目的文件夹里的） */
-  projectReveal: (uid: string, path: string) => invoke<void>("project_reveal", { uid, path }),
-  /** 暂存箱（inbox/）里有几份 */
-  projectInbox: (uid: string) => invoke<number>("project_inbox", { uid }),
-  /** 项目的后台命令（对话顶上的小标记）；变了发 `pith:background`（项目的 uid） */
-  projectBackground: (project: string) => invoke<BackgroundInfo[]>("project_background", { project }),
-  projectBackgroundStop: (id: string) => invoke<void>("project_background_stop", { id }),
-  /** 预览窗（只开本机地址） */
-  previewOpen: (url: string) => invoke<void>("preview_open", { url }),
-  previewBrowser: (url: string) => invoke<void>("preview_browser", { url }),
-  /** 预览窗里：挡外网的规则装好了才放 iframe */
-  previewGuard: () => invoke<void>("preview_guard"),
   promptList: () => invoke<Prompt[]>("prompt_list"),
   /** name 空着：取正文第一行 */
   promptSave: (name: string, body: string) => invoke<Prompt>("prompt_save", { name, body }),

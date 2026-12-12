@@ -1,14 +1,13 @@
 // 设置 › 项目：列表（名字、类型的圆点、路径）；新建（选文件夹、类型、名字，用模板的默认回答，不经模型）；
-// 每个项目：挂的文件夹和只读 / 能改、引用的知识库、「提议交接」开关、移除。规矩（套着、家目录、数据目录）在 Rust 里查，这里只显示它说的。
+// 每个项目：挂的文件夹和只读 / 能改、引用的知识库、移除。规矩（套着、家目录、数据目录）在 Rust 里查，这里只显示它说的。
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { TriangleAlert, X } from "lucide-react";
 import { api, type Project, type ProjectKind } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
-import { Switch } from "@/shared/controls";
 import { useNav, tilde, TONES } from "@/app/nav";
 
-/** 类型的圆点颜色：Code 海蓝、Work 金、Research 绯红，往后的轮着用；没定类型是空心 */
+/** 类型的圆点颜色：Work 金、Research 绯红，往后的轮着用；没定类型是空心 */
 const kindTone = (kinds: ProjectKind[], id: string | null) => {
   const i = kinds.findIndex((k) => k.id === id);
   return i < 0 ? null : TONES[i % TONES.length];
@@ -200,10 +199,6 @@ function ProjectDetail({ p, kinds, onChanged, onRemoved }: { p: Project; kinds: 
               # {k.name}
             </button>
           ))}
-        </dd>
-        <dt>提议交接</dt>
-        <dd>
-          <Switch on={p.suggestHandoff} onChange={(v) => void run(() => api.projectUpdate(p.uid, { suggestHandoff: v }))} />
         </dd>
       </dl>
       <div className="mt-5 flex gap-2">

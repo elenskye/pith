@@ -85,8 +85,8 @@ export const SKILLS: { id: SkillId; cmd: string; name: string }[] = [
 const SKILL_NAME: Record<SkillId, string> = { format: "排版" };
 export const skillName = (id: SkillId | null | undefined) => (id ? SKILL_NAME[id] : "对话");
 
-/** 四个轮着用的颜色：项目类型的圆点（Code、Work、Research） */
-export const TONES = ["var(--color-accent)", "var(--color-gold)", "var(--color-second)", "var(--color-coral)"];
+/** 四个轮着用的颜色：项目类型的圆点（Work、Research） */
+export const TONES = ["var(--color-gold)", "var(--color-second)", "var(--color-coral)", "var(--color-accent)"];
 
 /** 路径里的家目录写成 ~ */
 export const tilde = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");

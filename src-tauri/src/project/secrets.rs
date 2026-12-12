@@ -1,8 +1,7 @@
-//! 「像不像密钥」只写这一处（2.0.0 第 6 期收尾）：命令的环境（`sandbox`）、命令的输出（`spill`）、提议的技能（`skills`）都用。
-//! 源自 Peck 的 `skill_propose.rs` 和 `harness/spill.rs`。规则是「常见的写法」，认不全：挡得住的照样靠沙箱挡读凭据文件。
+//! 「像不像密钥」只写这一处：模型接口的报错（`gateway`）、提议的技能（`skills`）、站主的技能（`chat::handbook`）都用。
+//! 源自 Peck 的 `skill_propose.rs` 和 `harness/spill.rs`。规则是「常见的写法」，认不全。
 //!
-//! - [`name_is_secret`]：变量名像 Key、令牌、密码（不带进命令的环境）；
-//! - [`redact`]：一段输出里像密钥的值换成 `***`（进上下文、落盘之前）；
+//! - [`redact`]：一段文字里像密钥的值换成 `***`；
 //! - [`secret_lines`]：哪几行像带着密钥（技能存不进去）。
 
 use std::sync::OnceLock;
@@ -13,23 +12,6 @@ use regex::{Captures, Regex};
 const PREFIXES: [&str; 19] = [
     "sk-", "sk_live_", "sk_test_", "rk_live_", "pk_live_", "ghp_", "gho_", "ghs_", "ghu_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "xoxa-", "AKIA", "ASIA", "AIza", "hf_", "tvly-",
 ];
-
-/// 名字像 Key、令牌、密码的环境变量；`SSH_AUTH_SOCK` 和 `PITH_` 开头的也算
-pub fn name_is_secret(name: &str) -> bool {
-    let n = name.to_ascii_uppercase();
-    if n == "SSH_AUTH_SOCK" || n == "SSH_AGENT_PID" || n.starts_with("PITH_") {
-        return true;
-    }
-    ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "_AUTH", "AUTH_", "COOKIE", "SESSION", "PRIVATE", "DATABASE_URL", "REDIS_URL", "MONGODB_URI", "MONGO_URL", "AMQP_URL"]
-        .iter()
-        .any(|w| n.contains(w))
-        || ["_PASS", "_PAT", "_DSN", "_PWD"].iter().any(|w| n.ends_with(w))
-}
-
-/// 值本身像密钥（名字看不出的：`postgres://user:pass@host`、`sk-…`）
-pub fn value_is_secret(value: &str) -> bool {
-    redact(value) != value
-}
 
 struct Rules {
     pem: Regex,
@@ -147,17 +129,6 @@ pub fn secret_lines(text: &str) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn names_that_look_like_secrets() {
-        for k in ["OPENAI_API_KEY", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "DB_PASSWORD", "NPM_AUTH_TOKEN", "SMTP_PASS", "GH_PAT", "SENTRY_DSN", "DATABASE_URL", "REDIS_URL", "MYSQL_PWD", "SSH_AUTH_SOCK", "PITH_DATA_DIR"] {
-            assert!(name_is_secret(k), "{k}");
-        }
-        for k in ["PATH", "HOME", "LANG", "NVM_DIR", "CONDA_PREFIX", "MANPATH"] {
-            assert!(!name_is_secret(k), "{k}");
-        }
-        assert!(value_is_secret("postgres://app:hunter2secret@db.internal/x") && !value_is_secret("/usr/local/bin:/usr/bin"));
-    }
 
     #[test]
     fn values_are_masked_in_every_common_spelling() {

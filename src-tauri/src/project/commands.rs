@@ -102,10 +102,7 @@ fn move_root(c: &rusqlite::Connection, data: &std::path::Path, uid: &str, raw: &
 
 #[tauri::command]
 pub fn project_remove(state: State<AppState>, uid: String) -> Result<(), String> {
-    state.with_db(|c| store::remove(c, &uid))?;
-    // 它的后台命令（连留着的 dev server）一起停：项目不在了，界面上再也停不到它们
-    super::background::stop_project(&uid);
-    Ok(())
+    state.with_db(|c| store::remove(c, &uid))
 }
 
 #[tauri::command]
@@ -136,22 +133,6 @@ pub fn project_folder_set(state: State<AppState>, uid: String, path: String, wri
         store::folder_set(c, &uid, &path, writable, &now_iso())?;
         store::get(c, &uid)
     })
-}
-
-/// 交接单的文件夹、交回的文件在访达里显示（只认这个项目的文件夹里的）
-#[tauri::command]
-pub fn project_reveal(app: crate::AppHandle, state: State<AppState>, uid: String, path: String) -> Result<(), String> {
-    use tauri_plugin_opener::OpenerExt;
-    let p = state.with_db(|c| store::get(c, &uid))?;
-    let real = super::read::Files::of(&p)?.resolve(&path)?;
-    app.opener().reveal_item_in_dir(real).map_err(|e| format!("无法打开访达：{e}"))
-}
-
-/// 暂存箱里有几份（输入框上的小标记，2.0.0 第 4 期）；主文件夹不在了是 0
-#[tauri::command]
-pub fn project_inbox(state: State<AppState>, uid: String) -> Result<usize, String> {
-    let p = state.with_db(|c| store::get(c, &uid))?;
-    Ok(super::inbox::names(std::path::Path::new(&p.root)).len())
 }
 
 /// 回答下面的「撤销这一回」（2.0.0 第 6 期）：`position` 是那条回答在对话里的位置。后来又改过的先交回来问站主，`force` 才照样撤销
@@ -197,18 +178,4 @@ pub fn project_undo(
             })
         }
     }
-}
-
-/// 一个项目的后台命令（项目对话顶上的小标记：留着的 dev server、这一回起的，2.0.0 第 8 期）
-#[tauri::command]
-pub fn project_background(project: String) -> Vec<super::background::Info> {
-    super::background::list(&project).iter().map(|b| b.info()).collect()
-}
-
-/// 点了停。等它真停最多 3 秒：在线程池里跑，不占主线程
-#[tauri::command(async)]
-pub fn project_background_stop(id: String) -> Result<(), String> {
-    let b = super::background::get(&id).ok_or("这个后台命令不在了。")?;
-    super::background::stop_and_wait(&b);
-    Ok(())
 }

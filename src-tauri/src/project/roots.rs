@@ -64,7 +64,7 @@ pub(crate) fn real(p: &Path) -> PathBuf {
 /// [`off_limits`] 里 Zotero 那一处的名字
 pub const ZOTERO: &str = "Zotero 的文献库";
 
-/// 谁都不能碰的地方（规则 4；项目的文件夹、沙箱、入库都从这一份取）：Zotero、正式版和开发版的数据目录（名字, 真身）。
+/// 谁都不能碰的地方（规则 4；项目的文件夹、入库都从这一份取）：Zotero、正式版和开发版的数据目录（名字, 真身）。
 /// 现在用的数据目录各处另算（开发版的项目默认就建在它下面的 `Studio/`）
 pub fn off_limits(home: &Path) -> Vec<(&'static str, PathBuf)> {
     vec![(ZOTERO, real(&home.join("Zotero"))), ("Pith 的数据目录", real(&home.join("Pith"))), ("Pith 开发版的数据目录", real(&home.join("Pith Dev")))]

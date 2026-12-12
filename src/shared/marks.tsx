@@ -54,7 +54,7 @@ export function Leaf({ className }: { className?: string }) {
   return <Mark path="garden/leaf" className={className} />;
 }
 
-/** 种进知识库了：「已种下」，点了去知识库看它（交付卡、页边注、交接卡、附件同一个样子） */
+/** 种进知识库了：「已种下」，点了去知识库看它（交付卡、页边注、附件同一个样子） */
 export function Planted({ onOpen, className = "pith-link" }: { onOpen: () => void; className?: string }) {
   return (
     <button className={`planted ${className}`} onClick={onOpen}>

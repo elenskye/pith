@@ -6,7 +6,6 @@
 mod agent;
 mod backup;
 mod chat;
-pub mod cli;
 mod common;
 mod concept;
 mod db;
@@ -26,7 +25,6 @@ mod net;
 mod paths;
 mod pdf;
 mod plugins;
-mod preview;
 mod project;
 mod prompts;
 mod protocol;
@@ -45,7 +43,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tauri::{Emitter, Manager, State};
+use tauri::{Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 pub(crate) use edit::commands::{mutate, revert_step, undoable, undoable_kept};
@@ -427,17 +425,10 @@ pub fn run() {
             if agent::official() {
                 std::thread::spawn(agent::secret::warm);
             }
-            // 项目里的命令用站主登录 shell 的环境：先在后台读一次（2.0.0 第 6 期）
-            project::sandbox::warm();
-            // 快照、撤销挪走的、落盘的输出：超过 30 天的在后台清，开着的话每天一次（项目列表在库锁里取完就放开）
+            // 快照、撤销挪走的：超过 30 天的在后台清，开着的话每天一次（项目列表在库锁里取完就放开）
             let handle = app.handle().clone();
             project::sweep::start(root.clone(), move || {
                 handle.state::<AppState>().with_db(|c| project::store::list(c)).map(|v| v.into_iter().map(|p| p.uid).collect())
-            });
-            // 后台命令起了、停了、出了地址：告诉界面（项目对话顶上的小标记，2.0.0 第 8 期）
-            let handle = app.handle().clone();
-            project::background::on_change(move |project| {
-                let _ = handle.emit("pith:background", project);
             });
             word::start_service(app.handle());
             // 关窗口不退出：「退出」换成自己的，有回答在跑先问（2.0.0 第 7 期）
@@ -626,14 +617,7 @@ pub fn run() {
             project::commands::project_folder_add,
             project::commands::project_folder_remove,
             project::commands::project_folder_set,
-            project::commands::project_reveal,
-            project::commands::project_inbox,
             project::commands::project_undo,
-            project::commands::project_background,
-            project::commands::project_background_stop,
-            preview::preview_open,
-            preview::preview_browser,
-            preview::preview_guard,
             prompts::prompt_list,
             prompts::prompt_save,
             prompts::prompt_update,

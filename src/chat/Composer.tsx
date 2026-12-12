@@ -29,12 +29,9 @@ export function RefMark() {
   return <MessageCircle size={12} strokeWidth={1.8} />;
 }
 
-/** 斜杠命令：`/init` 只在还没有项目的对话里；`/handoff`、`/takeover`、`/organize` 都有（不在项目里时 Pith 说一声） */
+/** 斜杠命令：`/init` 只在还没有项目的对话里 */
 const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string; mark: string }[] = [
   { id: "init", cmd: "/init", name: "起项目", text: "起一个项目", mark: "plugins/project" },
-  { id: "handoff", cmd: "/handoff", name: "交出去", text: "交给外面的 Agent", mark: "symbols/mail" },
-  { id: "takeover", cmd: "/takeover", name: "接回来", text: "接回交接单", mark: "symbols/flag" },
-  { id: "organize", cmd: "/organize", name: "整理暂存箱", text: "整理暂存箱", mark: "icons/inbox" },
 ];
 
 /** `/` 单子的技能：/format 跑原来的流程 */
@@ -121,9 +118,6 @@ export function Composer({
   const promptList = allowSkill ? (prompts.data ?? []) : [];
   const canSave = allowSkill && text.trim().length > 0;
   const kbList = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
-  // 项目的暂存箱有东西：输入框上一个小标记（图形加数字），点了填上 /organize。Pith 自己动了暂存箱（撤销、种进来、
-  // 这一回走了一步）当下刷新（invalidate ["projectInbox"]）；外面往 inbox/ 放文件的靠这个慢一点的兜底
-  const inbox = useQuery({ queryKey: ["projectInbox", project?.uid], queryFn: () => api.projectInbox(project!.uid), enabled: !!project && !project.missing, refetchInterval: 20_000 });
 
   useEffect(() => onTyping?.(text.length > 0 || !!skill || !!command), [text, skill, command, onTyping]);
   // 待填的（nav.draft）：⌘K 里选了提示词（2.0.0 第 8 期）。拿走就清掉
@@ -322,21 +316,6 @@ export function Composer({
       </div>
       {!busy && (
         <div className="pith-sig">
-          {project && (inbox.data ?? 0) > 0 && (
-            <button
-              className={`pith-ink comp-inbox ${command === "organize" ? "is-open" : ""}`}
-              onClick={() => {
-                setCommand("organize");
-                setSkill(null);
-                ref.current?.focus();
-              }}
-              aria-label="/organize"
-              title="/organize"
-            >
-              <Mark path="icons/inbox" />
-              <span className="num">{inbox.data}</span>
-            </button>
-          )}
           {allowSkill && (
             <button className={`pith-ink ${menu === "/" ? "is-open" : ""}`} onClick={() => open("/")} aria-label="技能">
               /
