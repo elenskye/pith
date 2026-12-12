@@ -23,7 +23,7 @@ export function LocalModels() {
     </div>
   );
   return (
-    <section className="set-block">
+    <section className="set-block is-next">
       <h3 className="set-block-title">本机模型</h3>
       <div className="st">
         {st.mode === "mock" && <p className="mock-tag">模拟</p>}

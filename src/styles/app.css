@@ -671,6 +671,8 @@ textarea.pith-field.is-mono { min-height: 0; font: 400 var(--text-small)/1.65 va
 .set-h3 { margin: 34px 0 12px; font: 700 var(--text-tiny)/1 var(--font-sans); letter-spacing: .12em; color: var(--color-text-4); }
 .set-block { padding-top: 26px; margin-top: 30px; border-top: 1px solid var(--color-line); }
 .set-block:first-of-type { margin-top: 0; padding-top: 0; border-top: 0; }
+/* 前面还有别的内容（不是 section）的那一块：照常留间距和分隔线 */
+.set-block.is-next { padding-top: 26px; margin-top: 30px; border-top: 1px solid var(--color-line); }
 .set-block-title { margin-bottom: 14px; font: 600 var(--text-lead)/1.2 var(--font-serif); }
 .role-k { display: flex; align-items: center; justify-content: space-between; margin-top: 34px; }
 .role-desc { margin-top: 18px; font: 400 var(--text-body)/1.85 var(--font-serif); }

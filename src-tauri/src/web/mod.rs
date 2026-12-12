@@ -156,7 +156,16 @@ fn call(web: &Web, name: &str, args: &Value, cancel: &AtomicBool) -> Result<Outp
 /// 引擎的出错：一句原因，加给模型的下一步
 fn said(e: &ToolError) -> String {
     let m = e.message.trim();
-    if e.hint.trim().is_empty() { m.to_string() } else { format!("{m}（{}）", e.hint.trim()) }
+    let hint = no_search(e.hint.trim());
+    if hint.is_empty() { m.to_string() } else { format!("{m}（{hint}）") }
+}
+
+/// 引擎的提示里会叫模型「先用 web_search 搜」。Pith 现在没有搜索工具（新搜索 3.4.0 来），这几句拿掉，
+/// 免得模型去找一个不存在的工具
+fn no_search(hint: &str) -> String {
+    hint.replace("或搜索结果、读过的网页里出现过的网址", "或读过的网页里出现过的网址")
+        .replace("先用 web_search 搜到它，或请用户把网址贴给你", "请用户把网址贴给你")
+        .replace("，或先用 web_search 找", "")
 }
 
 fn bytes_of(c: AttachmentContent) -> Result<Vec<u8>, String> {

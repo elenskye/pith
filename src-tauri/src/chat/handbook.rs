@@ -2,7 +2,7 @@
 //!
 //! 都从真的清单取，不另抄一份：
 //! - 研究的循环六站（问 拆 找 读 写 留）：每站靠什么，写工具名（`LOOP`），名字从清单取；
-//! - 技能三处：自带插件的（只看，`plugins::builtin_skills`）、站主的（`数据目录/skills/chat/`，能改）、各项目的（`project::skills::scan`，能改）；
+//! - 技能三处：自带插件的（只看，`plugins::builtin_skills`）、站主的（`Studio/Skills/`，能改，存和删之前拍快照）、各项目的（`project::skills::scan`，能改）；
 //! - 插件（`plugins::builtin`）：中文名、图标、能不能关、开着没有、「自己决定用」、它的工具（引擎那几组照装好的 `engine`，
 //!   每个标只读 / 会写 / 花钱）、带的技能、流程图；设置 › 插件那一页也用这一份。工具和权限照旧走 `agent_permissions`。
 //!
