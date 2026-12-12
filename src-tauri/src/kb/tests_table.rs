@@ -27,7 +27,6 @@ fn read_file(dir: &Path, name: &str, bytes: &[u8]) -> files::Read {
 
 fn plant(c: &Connection, root: &Path, path: &Path, kb: &str) -> files::Planted {
     let r = files::read(path).unwrap();
-    files::store_at(root).put(&r.bytes, &r.ext).unwrap();
     files::plant(c, root, &r, kb, NOW).unwrap()
 }
 

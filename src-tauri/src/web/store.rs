@@ -25,6 +25,9 @@ pub struct Page {
     pub rendered: bool,
     /// 引擎说看着是列表页（搜索结果、新闻列表这类，没有合并下一页；1.3.0 第 3 期起记）
     pub listing: bool,
+    /// 原件在 Studio 里的位置（相对 Studio，`Sources/Web/<主机名>/<标题>.html`；3.0.0 以前取回的没有）
+    pub path: Option<String>,
+    pub size: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -58,6 +61,12 @@ pub struct Image {
     pub sha256: Option<String>,
     pub ext: Option<String>,
     pub error: Option<String>,
+    /// 下好的图在 Studio 里的位置（相对 Studio，网页旁边的 `<标题>.assets/`）
+    pub path: Option<String>,
+    pub size: Option<i64>,
+    /// 下好的图在盘上的位置（取的时候找好，不存）
+    #[serde(skip)]
+    pub file: Option<std::path::PathBuf>,
 }
 
 impl Image {
@@ -111,6 +120,9 @@ pub struct NewPage<'a> {
     pub listing: bool,
     /// 文献信息（engine-web 的 JSON）
     pub paper: Option<String>,
+    /// 原件在 Studio 里的位置（相对 Studio）和大小
+    pub path: Option<&'a str>,
+    pub size: Option<i64>,
     pub blocks: Vec<NewBlock>,
     pub images: Vec<NewImage>,
 }
@@ -135,8 +147,8 @@ pub fn save(c: &Connection, p: &NewPage, conversation: Option<&str>) -> Result<i
     };
     let tx = crate::common::Tx::begin(c)?;
     tx.execute(
-        "INSERT INTO web_pages (url, final_url, title, sha256, ext, kind, conversation_id, fetched_at, rendered, paper, listing) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        params![p.url, p.final_url, p.title.trim(), p.sha256, p.ext, p.kind, conv, p.fetched_at, p.rendered as i64, p.paper, p.listing as i64],
+        "INSERT INTO web_pages (url, final_url, title, sha256, ext, kind, conversation_id, fetched_at, rendered, paper, listing, path, size) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![p.url, p.final_url, p.title.trim(), p.sha256, p.ext, p.kind, conv, p.fetched_at, p.rendered as i64, p.paper, p.listing as i64, p.path, p.size],
     )
     .map_err(err)?;
     let id = tx.last_insert_rowid();
@@ -158,10 +170,31 @@ pub fn save(c: &Connection, p: &NewPage, conversation: Option<&str>) -> Result<i
 
 fn page_row(r: &rusqlite::Row) -> rusqlite::Result<Page> {
     let final_url: String = r.get(2)?;
-    Ok(Page { id: r.get(0)?, url: r.get(1)?, site: site(&final_url), final_url, title: r.get(3)?, sha256: r.get(4)?, ext: r.get(5)?, kind: r.get(6)?, fetched_at: r.get(7)?, rendered: r.get::<_, i64>(8)? != 0, listing: r.get::<_, i64>(9)? != 0 })
+    Ok(Page { id: r.get(0)?, url: r.get(1)?, site: site(&final_url), final_url, title: r.get(3)?, sha256: r.get(4)?, ext: r.get(5)?, kind: r.get(6)?, fetched_at: r.get(7)?, rendered: r.get::<_, i64>(8)? != 0, listing: r.get::<_, i64>(9)? != 0, path: r.get(10)?, size: r.get(11)? })
 }
 
-const PAGE: &str = "SELECT id, url, final_url, title, sha256, ext, kind, fetched_at, rendered, listing FROM web_pages";
+const PAGE: &str = "SELECT id, url, final_url, title, sha256, ext, kind, fetched_at, rendered, listing, path, size FROM web_pages";
+
+/// 同一个网址、同样内容的那一页已经存过了（存原件之前先看一眼，不重复放进 Studio）
+pub fn existing(c: &Connection, final_url: &str, sha256: &str) -> Result<Option<i64>, String> {
+    c.query_row("SELECT id FROM web_pages WHERE final_url = ?1 AND sha256 = ?2 ORDER BY id LIMIT 1", params![final_url, sha256], |r| r.get(0)).optional().map_err(err)
+}
+
+/// 图挪了地方、认回来了：记新位置
+pub fn set_image_path(c: &Connection, image: i64, rel: &str) -> Result<(), String> {
+    c.execute("UPDATE web_images SET path = ?2 WHERE id = ?1", params![image, rel]).map_err(err)?;
+    Ok(())
+}
+
+/// 一张图在盘上的位置（挪了的认回来、记新位置；没下载、找不到是 None）
+pub fn image_file(c: &Connection, studio: &crate::studio::Studio, im: &Image) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(rel) = im.path.as_deref() else { return Ok(None) };
+    let found = crate::sources::locate(studio, rel, im.sha256.as_deref(), im.size.map(|s| s as u64), &std::collections::HashSet::new());
+    if let crate::sources::Found::Moved(_, new) = &found {
+        set_image_path(c, im.id, new)?;
+    }
+    Ok(found.path().map(std::path::Path::to_path_buf))
+}
 
 /// 这一页的文献信息（engine-web 的 JSON；没有是 None）
 pub fn paper(c: &Connection, page: i64) -> Result<Option<serde_json::Value>, String> {
@@ -201,10 +234,10 @@ pub fn block_by_key(c: &Connection, page: i64, key: &str) -> Result<Option<Block
 }
 
 fn image_row(r: &rusqlite::Row) -> rusqlite::Result<Image> {
-    Ok(Image { id: r.get(0)?, page_id: r.get(1)?, url: r.get(2)?, alt: r.get(3)?, caption: r.get(4)?, block_id: r.get(5)?, sha256: r.get(6)?, ext: r.get(7)?, error: r.get(8)? })
+    Ok(Image { id: r.get(0)?, page_id: r.get(1)?, url: r.get(2)?, alt: r.get(3)?, caption: r.get(4)?, block_id: r.get(5)?, sha256: r.get(6)?, ext: r.get(7)?, error: r.get(8)?, path: r.get(9)?, size: r.get(10)?, file: None })
 }
 
-const IMAGE: &str = "SELECT id, page_id, url, alt, caption, block_id, sha256, ext, error FROM web_images";
+const IMAGE: &str = "SELECT id, page_id, url, alt, caption, block_id, sha256, ext, error, path, size FROM web_images";
 
 /// 一页的图（照文中的顺序）
 pub fn images(c: &Connection, page: i64) -> Result<Vec<Image>, String> {
@@ -226,10 +259,18 @@ pub fn image(c: &Connection, id: i64) -> Result<Option<Image>, String> {
     c.query_row(&format!("{IMAGE} WHERE id = ?1"), [id], image_row).optional().map_err(err)
 }
 
+/// 下好的一张：SHA-256、扩展名、在 Studio 里的位置、大小
+pub struct Got<'a> {
+    pub sha256: &'a str,
+    pub ext: &'a str,
+    pub path: &'a str,
+    pub size: i64,
+}
+
 /// 下载完一张（或没成）记下来
-pub fn image_done(c: &Connection, id: i64, got: Result<(&str, &str), &str>) -> Result<(), String> {
+pub fn image_done(c: &Connection, id: i64, got: Result<Got, &str>) -> Result<(), String> {
     match got {
-        Ok((sha, ext)) => c.execute("UPDATE web_images SET sha256 = ?2, ext = ?3, error = NULL WHERE id = ?1", params![id, sha, ext]),
+        Ok(g) => c.execute("UPDATE web_images SET sha256 = ?2, ext = ?3, path = ?4, size = ?5, error = NULL WHERE id = ?1", params![id, g.sha256, g.ext, g.path, g.size]),
         Err(why) => c.execute("UPDATE web_images SET error = ?2 WHERE id = ?1", params![id, why]),
     }
     .map_err(err)?;

@@ -29,8 +29,13 @@ pub fn clean(s: &str) -> String {
 
 /// 截到 120 个字符、200 字节（截在字符边界）
 fn cap(stem: &str) -> String {
+    cap_to(stem, MAX_CHARS)
+}
+
+/// 截到 `chars` 个字符、200 字节（截在字符边界），去掉尾巴上的空格和句点（`Sources/` 的名字截到 100 个字符）
+pub(crate) fn cap_to(stem: &str, chars: usize) -> String {
     let mut out = String::new();
-    for ch in stem.chars().take(MAX_CHARS) {
+    for ch in stem.chars().take(chars) {
         if out.len() + ch.len_utf8() > MAX_BYTES {
             break;
         }
@@ -170,7 +175,7 @@ fn same_file(_a: &std::fs::Metadata, _b: &Path) -> bool {
 }
 
 /// 文件夹里不重名的名字：`主干.扩展名`、`主干 2.扩展名`……；`current`（要改名的那份自己）占着的不算重名
-fn unique(dir: &Path, stem: &str, ext: &str, current: Option<&Path>) -> String {
+pub(crate) fn unique(dir: &Path, stem: &str, ext: &str, current: Option<&Path>) -> String {
     let dot = if ext.is_empty() { String::new() } else { format!(".{ext}") };
     for n in 1u32.. {
         let name = if n == 1 { format!("{stem}{dot}") } else { format!("{stem} {n}{dot}") };
@@ -183,7 +188,7 @@ fn unique(dir: &Path, stem: &str, ext: &str, current: Option<&Path>) -> String {
     unreachable!()
 }
 
-fn split_name(name: &str) -> (String, String) {
+pub(crate) fn split_name(name: &str) -> (String, String) {
     let p = Path::new(name);
     match (p.file_stem(), p.extension()) {
         (Some(s), Some(e)) => (s.to_string_lossy().into_owned(), e.to_string_lossy().into_owned()),
@@ -193,7 +198,7 @@ fn split_name(name: &str) -> (String, String) {
 
 // ---------------- 放文件 ----------------
 
-fn set_read_only(p: &Path, on: bool) {
+pub(crate) fn set_read_only(p: &Path, on: bool) {
     if let Ok(meta) = std::fs::metadata(p) {
         let mut perm = meta.permissions();
         #[allow(clippy::permissions_set_readonly_false)]
@@ -202,13 +207,13 @@ fn set_read_only(p: &Path, on: bool) {
     }
 }
 
-fn remove_read_only(p: &Path) -> bool {
+pub(crate) fn remove_read_only(p: &Path) -> bool {
     set_read_only(p, false);
     std::fs::remove_file(p).is_ok()
 }
 
 /// `dir` 空了（只剩 Finder 的 `.DS_Store` 也算）就删掉，往上直到 `stop`（不含）
-fn remove_empty(dir: &Path, stop: &Path) {
+pub(crate) fn remove_empty(dir: &Path, stop: &Path) {
     let mut d = dir.to_path_buf();
     while d != stop && d.starts_with(stop) {
         let Ok(rd) = std::fs::read_dir(&d) else { return };
@@ -331,7 +336,7 @@ pub fn undo_all(studio: &Studio, placed: &[PathBuf]) {
 
 // ---------------- 取文件、认回来 ----------------
 
-fn fits(p: &Path, size: Option<u64>) -> bool {
+pub(crate) fn fits(p: &Path, size: Option<u64>) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && size.is_none_or(|s| m.len() == s))
 }
 
@@ -339,8 +344,8 @@ fn hidden(name: &std::ffi::OsStr) -> bool {
     name.to_string_lossy().starts_with('.')
 }
 
-/// `Library/` 里全部的文件（藏起来的、写到一半的不要；不跟着符号链接走）
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+/// 一个文件夹（`Library/`、`Sources/`）里全部的文件（藏起来的、写到一半的不要；不跟着符号链接走）
+pub(crate) fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         if hidden(&e.file_name()) {
@@ -354,14 +359,19 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn hash_is(p: &Path, sha: &str) -> bool {
+pub(crate) fn hash_is(p: &Path, sha: &str) -> bool {
     zotero_import::util::hash_file(p).is_ok_and(|(h, _)| h == sha)
 }
 
 /// 按内容找一份：先在 `hint` 文件夹里，再在整个 `Library/` 里；先比大小，大小对的才算哈希。别的附件记着的（`taken`）不认
 pub fn find(studio: &Studio, hint: Option<&Path>, sha: &str, size: u64, taken: &HashSet<PathBuf>) -> Option<PathBuf> {
-    let lib = studio.library();
-    let ok = |p: &Path| !taken.contains(p) && fits(p, Some(size)) && hash_is(p, sha);
+    find_in(&studio.library(), hint, sha, Some(size), taken)
+}
+
+/// 同 `find`，在 `base` 里找（`Library/`、`Sources/`）。不知道大小的（老的行）每份都算哈希
+pub(crate) fn find_in(base: &Path, hint: Option<&Path>, sha: &str, size: Option<u64>, taken: &HashSet<PathBuf>) -> Option<PathBuf> {
+    let lib = base.to_path_buf();
+    let ok = |p: &Path| !taken.contains(p) && fits(p, size) && hash_is(p, sha);
     if let Some(h) = hint.filter(|h| h.starts_with(&lib))
         && let Ok(rd) = std::fs::read_dir(h)
     {
@@ -705,6 +715,10 @@ pub fn start_scan(app: &crate::AppHandle) {
         let state = app.state::<crate::AppState>();
         if let Err(e) = scan(&*state, &state.paths.root) {
             eprintln!("原件没扫完：{e}");
+        }
+        // Sources/ 里的原件（网页、本机文件和它们的图）一样过一遍
+        if let Err(e) = crate::sources::scan(&*state, &state.paths.root) {
+            eprintln!("Sources 里的原件没扫完：{e}");
         }
     });
 }

@@ -150,6 +150,7 @@ export const handbookHandlers: Record<string, (a: Record<string, unknown>) => un
     s.icon = String(icon ?? "");
     return handbook();
   },
+  skills_undo: () => ({ done: true, count: 1, changed: [] }),
   skill_delete: ({ name }) => {
     const i = skills.findIndex((s) => s.origin === "user" && s.name === name);
     if (i < 0) throw "这份技能不在了。";

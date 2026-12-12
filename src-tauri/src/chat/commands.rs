@@ -90,6 +90,8 @@ pub fn chat_variant(app: AppHandle, state: State<AppState>, runs: State<Runs>, u
     }
     run::retire(&app, &uid)?;
     state.with_db(|c| store::show_variant(c, &uid, position))?;
+    // 换了支：Chats/Pith/ 里那份照看着的这一支重写
+    super::export::start(&app, &uid);
     let conv = state.with_db(|c| store::get(c, &uid))?;
     Ok(run::for_ui(conv, false))
 }
@@ -238,7 +240,7 @@ pub fn chat_skills(state: State<AppState>, project: Option<String>) -> Result<Ve
         Some(uid) => state.with_db(|c| crate::project::store::find(c, uid))?,
         None => None,
     };
-    Ok(run::skills_on(&state.paths.root, p.as_ref(), &crate::plugins::off(&state)))
+    Ok(run::skills_on(&state.studio().skills(), p.as_ref(), &crate::plugins::off(&state)))
 }
 
 /// 正在回答的那一回到哪了（没在回答是 null）
@@ -265,8 +267,16 @@ pub fn chat_link(state: State<AppState>, uid: String, skill: String, ref_uid: St
 }
 
 #[tauri::command]
-pub fn chat_rename(state: State<AppState>, uid: String, title: String) -> Result<(), String> {
-    state.with_db(|c| store::rename(c, &uid, &title))
+pub fn chat_rename(app: AppHandle, state: State<AppState>, uid: String, title: String) -> Result<(), String> {
+    let written = state.with_db(|c| {
+        store::rename(c, &uid, &title)?;
+        Ok(c.query_row("SELECT path IS NOT NULL FROM conversations WHERE uid = ?1", [&uid], |r| r.get::<_, bool>(0)).unwrap_or(false))
+    })?;
+    // 已经写过 Markdown 的：跟着改名
+    if written {
+        super::export::start(&app, &uid);
+    }
+    Ok(())
 }
 
 #[tauri::command]

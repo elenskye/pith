@@ -447,7 +447,6 @@ fn tmp(name: &str) -> PathBuf {
 
 fn plant(c: &Connection, root: &std::path::Path, path: &std::path::Path, kb: &str) -> super::files::Planted {
     let r = super::files::read(path).unwrap();
-    super::files::store_at(root).put(&r.bytes, &r.ext).unwrap();
     super::files::plant(c, root, &r, kb, NOW).unwrap()
 }
 
@@ -475,9 +474,12 @@ fn local_files_are_planted_with_engine_chunks_and_replanting_updates_the_same_ma
             ("body", "〈分工的三个原因 › 机器〉第 1 段", "第三是发明了机器，一个人能做许多人的活。"),
         ]
     );
-    // 存了一份进 Pith（只读）；给模型的编号、检索结果里的位置
+    // 抄了一份进 Studio 的 Sources/Files/（只读，名字照原文件）；给模型的编号、检索结果里的位置
     let f = super::files::of_material(&c, &m.uid).unwrap().unwrap();
-    let kept = super::files::store_at(&root).original(&f.sha256, &f.ext).unwrap();
+    let studio = crate::studio::Studio::new(root.join("Studio"));
+    assert_eq!(f.copy_path.as_deref(), Some("Sources/Files/分工的三个原因.md"));
+    let kept = studio.abs(f.copy_path.as_deref().unwrap()).unwrap();
+    assert_eq!(super::files::stored(&c, &studio, &f).unwrap(), kept);
     assert!(std::fs::metadata(&kept).unwrap().permissions().readonly());
     assert_eq!(f.path, md.canonicalize().unwrap().to_string_lossy());
     let src = retrieve::source(&c, m.id).unwrap();
@@ -495,6 +497,9 @@ fn local_files_are_planted_with_engine_chunks_and_replanting_updates_the_same_ma
     assert_ne!(after[3].id, ps[3].id);
     assert!(after[3].text.contains("有了机器"));
     assert_eq!(count(&c, "SELECT COUNT(*) FROM kb_files"), 1);
+    // 抄进来的那份换成新的内容，名字不变，旧的不留
+    assert!(std::fs::read_to_string(&kept).unwrap().contains("有了机器"));
+    assert_eq!(std::fs::read_dir(studio.root.join("Sources/Files")).unwrap().count(), 1);
     // 同样的内容换个地方、种进别的库：就是那一份，多一个库
     let copy = dir.join("副本.md");
     std::fs::copy(&md, &copy).unwrap();
@@ -502,10 +507,17 @@ fn local_files_are_planted_with_engine_chunks_and_replanting_updates_the_same_ma
     assert_eq!(same.status, "same");
     assert_eq!(same.material.unwrap().kbs, [kb.clone(), other.clone()]);
     assert_eq!(count(&c, "SELECT COUNT(*) FROM kb_materials"), 1);
+    assert_eq!(std::fs::read_dir(studio.root.join("Sources/Files")).unwrap().count(), 1, "同样的内容不再抄一份");
     // 打开原文件：原来的在就开原来的，没了开存进来的那一份
     assert_eq!(super::files::open_target(&c, &root, &m.uid).unwrap(), md.canonicalize().unwrap());
     std::fs::remove_file(&md).unwrap();
-    assert_eq!(super::files::open_target(&c, &root, &m.uid).unwrap(), super::files::store_at(&root).original(&super::files::of_material(&c, &m.uid).unwrap().unwrap().sha256, "md").unwrap());
+    assert_eq!(super::files::open_target(&c, &root, &m.uid).unwrap(), kept);
+    // 站主在 Finder 里把抄进来的那份挪了：按内容认回来
+    std::fs::create_dir_all(studio.root.join("Sources/整理过")).unwrap();
+    let moved = studio.root.join("Sources/整理过/分工.md");
+    std::fs::rename(&kept, &moved).unwrap();
+    assert_eq!(super::files::open_target(&c, &root, &m.uid).unwrap(), moved);
+    assert_eq!(super::files::of_material(&c, &m.uid).unwrap().unwrap().copy_path.as_deref(), Some("Sources/整理过/分工.md"));
     // 不认得的、空的
     std::fs::write(dir.join("a.xyz"), "x").unwrap();
     assert!(super::files::read(&dir.join("a.xyz")).unwrap_err().contains("不是认得的格式"));
@@ -682,7 +694,7 @@ fn an_epub_is_planted_as_a_parsed_book_with_its_pictures() {
     let caption = ps.iter().find(|p| Some(p.id) == *at).expect("图跟在一段后面");
     assert!(caption.text.starts_with("图 1"), "{}", caption.text);
     assert_eq!(pic.caption, "别针工厂的示意图");
-    let (file, ext, _) = super::images::file(&c, &root, pic.id).unwrap().unwrap();
+    let (file, ext, _) = super::images::file(&c, &crate::studio::Studio::new(root.join("Studio")), pic.id).unwrap().unwrap();
     assert_eq!((ext.as_str(), std::fs::read(&file).unwrap() == png), ("png", true));
     assert_eq!(super::images::for_passages(&c, &[caption.id]).unwrap(), vec![pic.clone()]);
     assert_eq!(cite::cites(&c, &[cite::Handle::P(caption.id)]).unwrap()[0].images.iter().map(|i| (i.kind, i.id)).collect::<Vec<_>>(), [("kb", pic.id)]);

@@ -177,8 +177,8 @@ export type BackupInfo = { fileName: string; label: string; createdAt: string; s
 export type LibraryCounts = { items: number; attachments: number; notes: number; annotations: number; collections: number; tags: number; files: number; bytes: number };
 
 /** checks：自检，库里（source）↔ 按导出重建的库（stored），逐表 */
-/** missingFiles：Studio 里找不到、没导出的原件（相对 Studio 的路径）；dataFiles：跟着导出的数据目录里的文件（知识库的文件、网页快照） */
-export type ExportReport = { path: string; counts: LibraryCounts; checks: Check[]; missingFiles: string[]; dataFiles: number };
+/** missingFiles：Studio 里找不到、没导出的原件（Library/、Sources/ 里的，相对 Studio 的路径） */
+export type ExportReport = { path: string; counts: LibraryCounts; checks: Check[]; missingFiles: string[] };
 
 /** exportedAt：UTC ISO；missingFiles：导出里没有、Studio 里也没有的原件个数 */
 export type ExportPreview = { path: string; exportedAt: string; appVersion: string; schemaVersion: number; counts: LibraryCounts; missingFiles: number };
@@ -196,9 +196,6 @@ export type RestoreReport = {
   filesCopied: number;
   filesKept: number;
   missingFiles: number;
-  /** 放回数据目录的本机文件；dataFilesBad：没放回去的（导出里的那一份坏了、写不进） */
-  dataFiles: number;
-  dataFilesBad: number;
 };
 
 // ---- 导入 ----
@@ -1622,6 +1619,8 @@ export const api = {
   skillCreate: (name: string, body: string, icon?: string) => invoke<void>("skill_save", { origin: "user", name, body, project: null, create: true, icon: icon || null }),
   /** 删站主的一个技能，交回整本说明书 */
   skillDelete: (name: string) => invoke<Handbook>("skill_delete", { name }),
+  /** 撤销 Studio 的 Skills/ 里最近一回存、删（之后又被改过的先交回来，force 才照样撤销） */
+  skillsUndo: (force: boolean) => invoke<UndoReply>("skills_undo", { force }),
   /** 只换站主的一个技能的图标（空的拿掉），正文不动；交回整本说明书 */
   skillIcon: (name: string, icon: string) => invoke<Handbook>("skill_icon", { name, icon }),
   /** 带技能的插件「自己决定用」开、关（关了只在 /点名 时用），交回整本说明书 */

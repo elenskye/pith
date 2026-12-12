@@ -61,7 +61,7 @@ pub fn fixed_estimate(state: &AppState, project: Option<&str>, vision: bool) -> 
     };
     let off = crate::plugins::off(state);
     let toolbox = Toolbox::for_chat(p.is_some()).with_perms(&super::perms::load(state)).without_plugins(&off);
-    let general = general_skills(state, &skills_on(&state.paths.root, p.as_ref(), &off));
+    let general = general_skills(state, &skills_on(&state.studio().skills(), p.as_ref(), &off));
     let system = prompt::system_for(&role, &toolbox, &general, None);
     Ok((compact::estimate(&system, &[], &[]), compact::estimate(&[], &toolbox.specs_for(vision), &[])))
 }
@@ -334,8 +334,10 @@ pub fn launch(app: &AppHandle, conv: &str, claim: Claim, resume: Option<Resume>)
                 None => state.with_db(|c| store::add_message(c, &conv, store::PICKY, &json!({ "steps": [], "paragraphs": [], "ending": Ending::Error, "note": e, "changes": kept }), &now)),
             },
         };
-        if let Err(e) = saved {
-            eprintln!("存不进回答：{e}");
+        match saved {
+            // 存好了：后台把这段对话写进 Studio 的 Chats/Pith/
+            Ok(()) => super::export::start(&app, &conv),
+            Err(e) => eprintln!("存不进回答：{e}"),
         }
     });
 }
@@ -481,7 +483,7 @@ fn chat_env<'a>(
         }
         _ => None,
     };
-    let skills = skills_on(&state.paths.root, project.as_ref(), off);
+    let skills = skills_on(&state.studio().skills(), project.as_ref(), off);
     let general = general_skills(state, &skills);
     let layer = project.as_ref().map(|p| {
         let mut l = crate::project::context::system_block(p, &crate::project::init::Templates::builtin().kinds());

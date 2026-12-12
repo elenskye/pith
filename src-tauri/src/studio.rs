@@ -37,12 +37,10 @@ impl Studio {
         self.root.join("Library")
     }
     /// 非学术的原件（网页快照、本机文件）
-    #[allow(dead_code)] // 第 3 步的后半段（Sources、Skills、Chats/Pith）接上
     pub fn sources(&self) -> PathBuf {
         self.root.join("Sources")
     }
     /// 站主的技能
-    #[allow(dead_code)] // 第 3 步的后半段（Sources、Skills、Chats/Pith）接上
     pub fn skills(&self) -> PathBuf {
         self.root.join("Skills")
     }
@@ -51,7 +49,6 @@ impl Studio {
         self.root.join("Projects")
     }
     /// 各家的对话：`Chats/<Claude|ChatGPT|Gemini|Muse|Pith>`
-    #[allow(dead_code)] // 第 3 步的后半段（Sources、Skills、Chats/Pith）接上
     pub fn chats(&self, client: &str) -> PathBuf {
         self.root.join("Chats").join(client)
     }
@@ -129,15 +126,25 @@ pub fn resolve(c: &Connection, data: &Path) -> Studio {
     Studio::new(root)
 }
 
-/// 启动时（数据库打开以后）、整库恢复以后：删掉旧设置，补骨架。尽力而为
+/// 启动时（数据库打开以后）、整库恢复以后：删掉旧设置，补骨架，把 Studio 里的项目认回来（`project::init::adopt`）。尽力而为
 pub fn on_startup(c: &Connection, data: &Path) {
     for k in RETIRED {
         if let Err(e) = crate::metadata::put_setting(c, k, None) {
             eprintln!("删不掉旧设置 {k}：{e}");
         }
     }
-    if let Err(e) = resolve(c, data).ensure() {
+    let s = resolve(c, data);
+    if let Err(e) = s.ensure() {
         eprintln!("{e}");
+    }
+    adopt_projects(c, data, &s);
+}
+
+/// Studio 里库里没有的项目挂回来
+fn adopt_projects(c: &Connection, data: &Path, s: &Studio) {
+    let fence = crate::project::roots::Fence::new(&crate::project::home(), data, &s.root);
+    if let Err(e) = crate::project::init::adopt(c, &fence, s, &crate::text::now_iso()) {
+        eprintln!("Studio 里的项目没认回来：{e}");
     }
 }
 
@@ -169,6 +176,7 @@ pub fn set_home(c: &Connection, data: &Path, raw: Option<&str>) -> Result<Studio
     crate::metadata::put_setting(c, HOME_KEY, value.as_deref())?;
     let s = resolve(c, data);
     s.ensure()?;
+    adopt_projects(c, data, &s);
     Ok(s)
 }
 

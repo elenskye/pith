@@ -47,6 +47,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 32, name: "drop_research", sql: include_str!("../migrations/0032_drop_research.sql") },
     Migration { version: 33, name: "reset", sql: include_str!("../migrations/0033_reset.sql") },
     Migration { version: 34, name: "studio_library", sql: include_str!("../migrations/0034_studio_library.sql") },
+    Migration { version: 35, name: "studio_sources", sql: include_str!("../migrations/0035_studio_sources.sql") },
 ];
 
 /// 3.0.0 清库的那一版（0033）：比它旧的库升上来只留设置、提示词、签名和 Picky；它的升级前备份永不自动删（`backup`）

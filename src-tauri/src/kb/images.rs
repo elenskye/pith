@@ -5,7 +5,7 @@
 //!   HEIC 这类 PDF 拼不了的，先用系统的 `sips` 转成 JPEG。
 //! - **材料里带的图**：EPUB 的插图（engine-txt 的 `Unit::images`）、Markdown 里插的本机图（相对原文件的路径），
 //!   记在它所在的那一块后面（`passage_id`）；种进来的网页照旧在 `web_images`，按段落编号对回块。
-//! - 图的文件和本机文件存在一起（`files::store_at`，按 SHA-256、只读）；界面按编号取（`rl-file://localhost/kb-image/<id>`）。
+//! - 图的文件放在本机文件抄进 Studio 的那一份旁边（`Sources/Files/…/<主干>.assets/`，只读）；界面按编号取（`rl-file://localhost/kb-image/<id>`）。
 //! - 检索命中带图的块（或图片材料）时，能看图的模型一起看：和 PDF 的页图合起来一次最多 8 张（`chat::env::PAGE_IMAGES`，1.3.2 从 4 张放开）。
 //!   不让模型写图的描述（站主 2026-11-30 定）。
 
@@ -82,10 +82,17 @@ pub fn ocr(bytes: &[u8]) -> Result<String, String> {
     Ok(got.text.trim().to_string())
 }
 
-/// 换掉一份材料的图（种进来、再种一次时）。图的文件存进 `root` 的本机文件库；块按引擎编号或第几块对上
-pub fn replace(c: &Connection, root: &Path, material: i64, images: &[NewImage]) -> Result<usize, String> {
+/// 换掉一份材料的图（种进来、再种一次时）。图的文件放进 Studio 的 `assets`（相对 Studio，本机文件旁边的 `<主干>.assets/`），
+/// 原来的那几张删掉；块按引擎编号或第几块对上
+pub fn replace(c: &Connection, studio: &crate::studio::Studio, material: i64, images: &[NewImage], assets: &str) -> Result<usize, String> {
+    let old: Vec<String> = {
+        let mut st = c.prepare("SELECT path FROM kb_images WHERE material_id = ?1 AND path IS NOT NULL").map_err(err)?;
+        st.query_map([material], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)?
+    };
     c.execute("DELETE FROM kb_images WHERE material_id = ?1", [material]).map_err(err)?;
-    let store = super::files::store_at(root);
+    for rel in old.iter().filter(|r| r.contains(".assets/")) {
+        crate::sources::remove(studio, rel);
+    }
     let mut n = 0;
     for (seq, im) in images.iter().enumerate() {
         let passage: Option<i64> = match (&im.anchor, im.seq) {
@@ -93,28 +100,35 @@ pub fn replace(c: &Connection, root: &Path, material: i64, images: &[NewImage]) 
             (None, Some(s)) => c.query_row("SELECT id FROM passages WHERE material_id = ?1 AND seq = ?2", params![material, s], |r| r.get(0)).optional().map_err(err)?,
             _ => None,
         };
-        let (sha, ext, error) = match &im.bytes {
-            Some(b) => match usable(b).and_then(|(bytes, ext)| Ok((store.put(&bytes, ext)?, ext))) {
-                Ok((sha, ext)) => (Some(sha), Some(ext.to_string()), None),
-                Err(e) => (None, None, Some(e)),
+        let stem = Path::new(im.src.rsplit('/').next().unwrap_or("")).file_stem().map(|s| crate::originals::cap_to(&crate::originals::clean(&s.to_string_lossy()), 60)).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("图 {}", seq + 1));
+        let (sha, ext, path, size, error) = match &im.bytes {
+            Some(b) => match usable(b).and_then(|(bytes, ext)| Ok((zotero_import::util::sha256_hex(&bytes), crate::sources::write_new(studio, assets, &stem, ext, &bytes)?, bytes.len() as i64, ext))) {
+                Ok((sha, rel, size, ext)) => (Some(sha), Some(ext.to_string()), Some(rel), Some(size), None),
+                Err(e) => (None, None, None, None, Some(e)),
             },
-            None => (None, None, im.error.clone()),
+            None => (None, None, None, None, im.error.clone()),
         };
         n += usize::from(sha.is_some());
         c.execute(
-            "INSERT INTO kb_images (material_id, passage_id, seq, src, caption, sha256, ext, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![material, passage, seq as i64, im.src, im.caption.trim(), sha, ext, error],
+            "INSERT INTO kb_images (material_id, passage_id, seq, src, caption, sha256, ext, error, path, size) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![material, passage, seq as i64, im.src, im.caption.trim(), sha, ext, error, path, size],
         )
         .map_err(err)?;
     }
     Ok(n)
 }
 
-/// 一张存下的图：（文件, 扩展名, 说明）
-pub fn file(c: &Connection, root: &Path, id: i64) -> Result<Option<(std::path::PathBuf, String, String)>, String> {
-    let row: Option<(Option<String>, Option<String>, String)> = c.query_row("SELECT sha256, ext, caption FROM kb_images WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().map_err(err)?;
-    let Some((Some(sha), Some(ext), caption)) = row else { return Ok(None) };
-    Ok(Some((super::files::store_at(root).original(&sha, &ext)?, ext, caption)))
+/// 一张存下的图：（文件, 扩展名, 说明）。挪了的按内容认回来（记新位置），找不到的是 None
+pub fn file(c: &Connection, studio: &crate::studio::Studio, id: i64) -> Result<Option<(std::path::PathBuf, String, String)>, String> {
+    #[allow(clippy::type_complexity)]
+    let row: Option<(Option<String>, Option<String>, Option<String>, Option<i64>, String)> =
+        c.query_row("SELECT sha256, ext, path, size, caption FROM kb_images WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional().map_err(err)?;
+    let Some((sha, Some(ext), Some(rel), size, caption)) = row else { return Ok(None) };
+    let found = crate::sources::locate(studio, &rel, sha.as_deref(), size.map(|s| s as u64), &std::collections::HashSet::new());
+    if let crate::sources::Found::Moved(_, new) = &found {
+        c.execute("UPDATE kb_images SET path = ?2 WHERE id = ?1", params![id, new]).map_err(err)?;
+    }
+    Ok(found.path().map(|p| (p.to_path_buf(), ext, caption)))
 }
 
 /// 一份材料的图，按块：（块的 id 或 None = 材料自己那张, 图）。种进来的网页的图从 `web_images` 按段落编号对回
@@ -146,14 +160,15 @@ pub fn of_material(c: &Connection, material: i64) -> Result<Vec<(Option<i64>, Pi
 
 /// 一张图给能看图的模型（照对话里网页的图）：长边超过 1568 像素或太大的先用 sips 缩成 JPEG，缩不了又太大的不给
 pub fn for_model(c: &Connection, root: &Path, images_dir: &Path, pic: &Picture, label: &str) -> Option<crate::gateway::images::Image> {
+    let studio = crate::studio::resolve(c, root);
     let (path, ext) = match pic.kind {
         "web" => {
             let im = crate::web::store::image(c, pic.id).ok()??;
-            let (sha, ext) = (im.sha256?, im.ext?);
-            (crate::web::snapshots(root).original(&sha, &ext).ok()?, ext)
+            let path = crate::web::store::image_file(c, &studio, &im).ok()??;
+            (path, im.ext?)
         }
         _ => {
-            let (path, ext, _) = file(c, root, pic.id).ok()??;
+            let (path, ext, _) = file(c, &studio, pic.id).ok()??;
             (path, ext)
         }
     };

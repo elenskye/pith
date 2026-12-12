@@ -74,7 +74,7 @@ pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Co
     let command = typed.filter(|c| crate::project::context::COMMANDS.contains(c));
     let mut note = command.and_then(|cmd| crate::project::context::command_note(cmd, project.as_ref(), &crate::project::init::Templates::builtin(), &crate::project::default_home(c, data)));
     // 技能（2.0.0 第 5 期）：`/名字` 在这一回开头先读进来
-    let skill = typed.filter(|_| command.is_none()).and_then(|name| skills_on(data, project.as_ref(), &off).into_iter().find(|s| s.name == name));
+    let skill = typed.filter(|_| command.is_none()).and_then(|name| skills_on(&crate::studio::resolve(c, data).skills(), project.as_ref(), &off).into_iter().find(|s| s.name == name));
     if let Some(s) = &skill {
         note = Some(format!("（站主用了 /{}：这一回先照下面这份技能做。）\n{}", s.name, crate::plugins::render(s)));
     }
@@ -100,17 +100,17 @@ pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Co
     Ok(body)
 }
 
-/// 这段对话能用的技能：自带插件的 → 站主的 → 项目的（同名的后面的盖前面的）。插件都开着时的那份（测试用）
+/// 这段对话能用的技能：自带插件的 → 站主的（`skills` 是 Studio 的 `Skills/`）→ 项目的（同名的后面的盖前面的）。插件都开着时的那份（测试用）
 #[cfg(test)]
-pub fn skills_for(data: &std::path::Path, project: Option<&crate::project::store::Project>) -> Vec<crate::plugins::Skill> {
-    skills_on(data, project, &[])
+pub fn skills_for(skills: &std::path::Path, project: Option<&crate::project::store::Project>) -> Vec<crate::plugins::Skill> {
+    skills_on(skills, project, &[])
 }
 
 /// 同上，关掉的插件带的不算（`plugins::off_in`）
-pub fn skills_on(data: &std::path::Path, project: Option<&crate::project::store::Project>, off: &[String]) -> Vec<crate::plugins::Skill> {
+pub fn skills_on(skills: &std::path::Path, project: Option<&crate::project::store::Project>, off: &[String]) -> Vec<crate::plugins::Skill> {
     let mine = project.filter(|p| !p.missing).map(|p| crate::project::skills::scan(std::path::Path::new(&p.root))).unwrap_or_default();
     let builtin: Vec<crate::plugins::Skill> = crate::plugins::builtin_skills().into_iter().filter(|s| crate::plugins::skill_on(s, off)).collect();
-    crate::plugins::merge(&[builtin, crate::plugins::user_skills(data), mine])
+    crate::plugins::merge(&[builtin, crate::plugins::user_skills(skills), mine])
 }
 
 /// 这一回真要发出去的样子（页图：能看图的只带最近几张，看不了图的去掉；和 `harness::run` 一样），估输入用

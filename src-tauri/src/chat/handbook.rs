@@ -19,6 +19,8 @@ use tauri::State;
 use crate::AppState;
 use crate::harness::tools::TOOLS;
 use crate::plugins::{self, Skill};
+use crate::project::undo;
+use crate::studio::Studio;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -215,7 +217,7 @@ fn from_db(c: &Connection, data: &Path) -> Result<(Handbook, Vec<crate::project:
         .collect();
     let plugins = plugin_cards(&off, &manual);
     let mut skills: Vec<SkillCard> = plugins::builtin_skills().iter().map(|s| skill_card(s, "builtin", None, &manual)).collect();
-    skills.extend(plugins::user_skills(data).iter().map(|s| skill_card(s, "user", None, &manual)));
+    skills.extend(plugins::user_skills(&crate::studio::resolve(c, data).skills()).iter().map(|s| skill_card(s, "user", None, &manual)));
     let projects = crate::project::store::list(c)?;
     Ok((Handbook { stations, plugins, skills }, projects))
 }
@@ -253,12 +255,25 @@ fn compose(old: &str, name: &str, body: &str) -> String {
     format!("{head}\n{}\n", b.trim())
 }
 
-/// 写一份站主的技能（`数据目录/skills/chat/<文件夹>/SKILL.md`）：不写软链接，不写到文件夹外面；先写临时文件再改名
-fn write_user(data: &Path, folder: &str, text: &str) -> Result<(), String> {
+/// 改站主的技能之前拍一份 `Skills/`（能撤，`undo::before_write`），改完记下这一回。拍不成不挡着改
+fn snapped<T>(data: &Path, studio: &Studio, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let shot = undo::before_write(data, studio, &studio.skills()).unwrap_or_else(|e| {
+        eprintln!("技能没拍成快照：{e}");
+        None
+    });
+    let out = f();
+    if let Some(s) = shot {
+        s.finish();
+    }
+    out
+}
+
+/// 写一份站主的技能（Studio 的 `Skills/<文件夹>/SKILL.md`）：不写软链接，不写到文件夹外面；先写临时文件再改名
+fn write_user(studio: &Studio, folder: &str, text: &str) -> Result<(), String> {
     if folder.is_empty() || folder.contains(['/', '\\']) || folder == "." || folder == ".." {
         return Err("位置不对。".into());
     }
-    let class = plugins::class_dir(data, plugins::CHAT);
+    let class = studio.skills();
     std::fs::create_dir_all(&class).map_err(|e| format!("建不了文件夹：{e}"))?;
     let real_class = class.canonicalize().map_err(|e| format!("建不了文件夹：{e}"))?;
     let dir = real_class.join(folder);
@@ -290,19 +305,19 @@ fn check(text: &str, name: &str, origin: &str) -> Result<(), String> {
 }
 
 /// 自带插件的技能复制一份成站主的对话技能：名字去掉插件前缀，重名的加 -2、-3……；交回复制出来的那一份
-pub fn copy_in(data: &Path, name: &str) -> Result<SkillCard, String> {
+pub fn copy_in(data: &Path, studio: &Studio, name: &str) -> Result<SkillCard, String> {
     let all = plugins::builtin_skills();
     let s = all.iter().find(|s| s.name == name.trim()).ok_or("没有这个自带的技能。")?;
     let base = s.name.rsplit(':').next().unwrap_or(&s.name).to_string();
-    let mine = plugins::user_skills(data);
-    let class = plugins::class_dir(data, plugins::CHAT);
+    let class = studio.skills();
+    let mine = plugins::user_skills(&class);
     let taken = |n: &str| mine.iter().any(|m| m.name == n) || class.join(n).symlink_metadata().is_ok();
     let new = std::iter::once(base.clone()).chain((2..1000).map(|i| format!("{base}-{i}"))).find(|n| !taken(n)).ok_or("重名的太多了。")?;
     let quoted = s.description.replace('\\', "\\\\").replace('"', "\\\"");
     let title = s.title.replace('\n', " ");
     let text = format!("---\nname: {new}\ndescription: \"{quoted}\"\ntitle: {title}\n---\n\n{}\n", s.body.trim());
-    write_user(data, &new, &text)?;
-    plugins::user_skills(data).iter().find(|m| m.name == new).map(|m| skill_card(m, "user", None, &[])).ok_or_else(|| "复制了，但读不回来。".into())
+    snapped(data, studio, || write_user(studio, &new, &text))?;
+    plugins::user_skills(&class).iter().find(|m| m.name == new).map(|m| skill_card(m, "user", None, &[])).ok_or_else(|| "复制了，但读不回来。".into())
 }
 
 /// 新建的技能的 `---` 头：名字、一句话（正文第一段，和「复制一份」出来的一样写在头里）
@@ -313,20 +328,21 @@ fn new_head(name: &str, body: &str) -> String {
 }
 
 /// 改站主的技能：有就换正文（`---` 头照旧），没有就新建一份（名字照项目技能的规矩；同名的文件夹已经在了不盖）
-pub fn save_user(data: &Path, name: &str, body: &str) -> Result<(), String> {
+pub fn save_user(data: &Path, studio: &Studio, name: &str, body: &str) -> Result<(), String> {
     let name = name.trim();
     if plugins::builtin_skills().iter().any(|s| s.name == name) || name.contains(':') {
         return Err("自带的技能改不了：先复制一份。".into());
     }
-    let (folder, old) = match plugins::user_skills(data).into_iter().find(|s| s.name == name) {
+    let class = studio.skills();
+    let (folder, old) = match plugins::user_skills(&class).into_iter().find(|s| s.name == name) {
         Some(s) => {
             let rel = s.path.ok_or("找不到这份技能的文件。")?;
-            let file = data.join(&rel);
+            let file = class.join(&rel);
             let folder = file.parent().and_then(Path::file_name).map(|f| f.to_string_lossy().to_string()).ok_or("位置不对。")?;
             (folder, std::fs::read_to_string(&file).map_err(|e| format!("读不了：{e}"))?)
         }
         None if crate::project::skills::valid_name(name) => {
-            if plugins::class_dir(data, plugins::CHAT).join(name).symlink_metadata().is_ok() {
+            if class.join(name).symlink_metadata().is_ok() {
                 return Err(format!("已经有一份叫「{name}」的技能。"));
             }
             (name.to_string(), new_head(name, body))
@@ -335,29 +351,29 @@ pub fn save_user(data: &Path, name: &str, body: &str) -> Result<(), String> {
     };
     let text = compose(&old, name, body);
     check(&text, name, "user")?;
-    write_user(data, &folder, &text)
+    snapped(data, studio, || write_user(studio, &folder, &text))
 }
 
 /// 新建一份站主的技能（说明书里的「＋」）：名字照项目技能的规矩整理（小写、空格和 `_` 换成 `-`）再校验；
 /// 已经有同名的报错（不当成改那一份）。交回新的那一张
-pub fn create_user(data: &Path, name: &str, body: &str) -> Result<SkillCard, String> {
+pub fn create_user(data: &Path, studio: &Studio, name: &str, body: &str) -> Result<SkillCard, String> {
     let name: String = name.trim().to_lowercase().chars().map(|c| if c == ' ' || c == '_' { '-' } else { c }).collect();
-    if plugins::user_skills(data).iter().any(|s| s.name == name) {
+    if plugins::user_skills(&studio.skills()).iter().any(|s| s.name == name) {
         return Err(format!("已经有一份叫「{name}」的技能。"));
     }
-    save_user(data, &name, body)?;
-    plugins::user_skills(data).iter().find(|s| s.name == name).map(|s| skill_card(s, "user", None, &[])).ok_or_else(|| "存了，但读不回来。".into())
+    save_user(data, studio, &name, body)?;
+    plugins::user_skills(&studio.skills()).iter().find(|s| s.name == name).map(|s| skill_card(s, "user", None, &[])).ok_or_else(|| "存了，但读不回来。".into())
 }
 
 /// 换站主的一个技能的图标（`---` 头里的 `icon`；空的拿掉，界面给默认的）。正文、别的头照旧
-pub fn set_icon(data: &Path, name: &str, icon: &str) -> Result<(), String> {
+pub fn set_icon(data: &Path, studio: &Studio, name: &str, icon: &str) -> Result<(), String> {
     let icon = icon.trim();
     if !icon.is_empty() && !plugins::SYMBOLS.contains(&icon) {
         return Err(format!("没有「{icon}」这个图标。"));
     }
-    let s = plugins::user_skills(data).into_iter().find(|s| s.name == name.trim()).ok_or("这份技能不在了。")?;
+    let s = plugins::user_skills(&studio.skills()).into_iter().find(|s| s.name == name.trim()).ok_or("这份技能不在了。")?;
     let rel = s.path.ok_or("找不到这份技能的文件。")?;
-    let file = data.join(&rel);
+    let file = studio.skills().join(&rel);
     let folder = file.parent().and_then(Path::file_name).map(|f| f.to_string_lossy().to_string()).ok_or("位置不对。")?;
     let old = std::fs::read_to_string(&file).map_err(|e| format!("读不了：{e}"))?;
     // 没有 `---` 头（或头没闭合，读的时候整份都是正文）：拿掉图标就不用动；换图标在最前面补一个只有 icon 的头，原来的字原样留在后面
@@ -375,22 +391,22 @@ pub fn set_icon(data: &Path, name: &str, icon: &str) -> Result<(), String> {
     }
     let text = format!("{}\n{}", lines.join("\n"), if head.is_empty() { format!("\n{rest}") } else { rest.to_string() });
     check(&text, &s.name, "user")?;
-    write_user(data, &folder, &text)
+    snapped(data, studio, || write_user(studio, &folder, &text))
 }
 
 /// 删站主的一个技能：整个文件夹（软链接只删链接）；「自己决定用」里记着的一起拿掉
-pub fn delete_user(c: &Connection, data: &Path, name: &str) -> Result<(), String> {
-    let s = plugins::user_skills(data).into_iter().find(|s| s.name == name.trim()).ok_or("这份技能不在了。")?;
+pub fn delete_user(c: &Connection, data: &Path, studio: &Studio, name: &str) -> Result<(), String> {
+    let class = studio.skills();
+    let s = plugins::user_skills(&class).into_iter().find(|s| s.name == name.trim()).ok_or("这份技能不在了。")?;
     let rel = s.path.ok_or("找不到这份技能的文件。")?;
-    let class = plugins::class_dir(data, plugins::CHAT);
-    let dir = data.join(&rel).parent().map(Path::to_path_buf).ok_or("位置不对。")?;
+    let dir = class.join(&rel).parent().map(Path::to_path_buf).ok_or("位置不对。")?;
     if dir.parent() != Some(class.as_path()) {
         return Err("位置不对。".into());
     }
     // 设置先拿掉（拿不掉就什么都不删）；文件删不了再把设置放回去，两边都和删之前一样
     let manual = plugins::manual_in(c).contains(&s.name);
     plugins::set_auto_in(c, plugins::AutoOf::Skill(&s.name), true)?;
-    let gone = if dir.is_symlink() { std::fs::remove_file(&dir) } else { std::fs::remove_dir_all(&dir) };
+    let gone = snapped(data, studio, || (if dir.is_symlink() { std::fs::remove_file(&dir) } else { std::fs::remove_dir_all(&dir) }).map_err(|e| e.to_string()));
     if let Err(e) = gone {
         if manual {
             let _ = plugins::set_auto_in(c, plugins::AutoOf::Skill(&s.name), false);
@@ -432,7 +448,7 @@ pub fn plugin_set(state: State<AppState>, name: String, enabled: bool) -> Result
 /// 自带的技能复制一份成站主的（对话技能）
 #[tauri::command]
 pub fn skill_copy(state: State<AppState>, name: String) -> Result<SkillCard, String> {
-    copy_in(&state.paths.root, &name)
+    copy_in(&state.paths.root, &state.studio(), &name)
 }
 
 /// 改技能：`origin` 是 user（站主的）或 project（项目的，`project` 写项目的 uid）；自带的报错。
@@ -440,11 +456,11 @@ pub fn skill_copy(state: State<AppState>, name: String) -> Result<SkillCard, Str
 /// `icon`：站主的技能换图标（通用的十六枚之一，空的拿掉；不给不动）
 #[tauri::command]
 pub fn skill_save(state: State<AppState>, origin: String, name: String, body: String, project: Option<String>, create: Option<bool>, icon: Option<String>) -> Result<(), String> {
-    let data = &state.paths.root;
-    let icon_of = |name: &str| icon.as_deref().map_or(Ok(()), |i| set_icon(data, name, i));
+    let (data, studio) = (&state.paths.root, state.studio());
+    let icon_of = |name: &str| icon.as_deref().map_or(Ok(()), |i| set_icon(data, &studio, name, i));
     match origin.as_str() {
-        "user" if create == Some(true) => create_user(data, &name, &body).and_then(|made| icon_of(&made.name)),
-        "user" => save_user(data, &name, &body).and_then(|_| icon_of(&name)),
+        "user" if create == Some(true) => create_user(data, &studio, &name, &body).and_then(|made| icon_of(&made.name)),
+        "user" => save_user(data, &studio, &name, &body).and_then(|_| icon_of(&name)),
         "project" => {
             let uid = project.filter(|p| !p.is_empty()).ok_or("改项目的技能要说是哪个项目。")?;
             let p = state.with_db(|c| crate::project::store::get(c, &uid))?;
@@ -463,15 +479,26 @@ pub fn skill_save(state: State<AppState>, origin: String, name: String, body: St
 /// 换站主的一个技能的图标（通用的十六枚之一，空的拿掉）：只动 `---` 头里的 icon，正文照硬盘上的。交回整本说明书
 #[tauri::command]
 pub fn skill_icon(state: State<AppState>, name: String, icon: String) -> Result<Handbook, String> {
-    set_icon(&state.paths.root, &name, &icon)?;
+    set_icon(&state.paths.root, &state.studio(), &name, &icon)?;
     build(&state)
 }
 
 /// 删站主的一个技能（自带的、项目的不在这里删）
 #[tauri::command]
 pub fn skill_delete(state: State<AppState>, name: String) -> Result<Handbook, String> {
-    state.with_db(|c| delete_user(c, &state.paths.root, &name))?;
+    let studio = state.studio();
+    state.with_db(|c| delete_user(c, &state.paths.root, &studio, &name))?;
     build(&state)
+}
+
+/// 撤销最近一回站主的技能的改动（存、删、换图标；Studio 的 `Skills/` 改之前拍过快照）。之后又被改过的交回来问站主，`force` 才照样撤销
+#[tauri::command]
+pub fn skills_undo(state: State<AppState>, force: bool) -> Result<crate::project::commands::UndoReply, String> {
+    let studio = state.studio();
+    Ok(match undo::undo_last(&state.paths.root, &studio.skills(), force)? {
+        undo::Undone::Conflict(changed) => crate::project::commands::UndoReply { done: false, count: 0, changed },
+        undo::Undone::Done(count) => crate::project::commands::UndoReply { done: true, count, changed: Vec::new() },
+    })
 }
 
 /// 带技能的插件「自己决定用」开、关（关了它的技能不进名录，`/命令` 照常）：下一句就照新的来。交回整本说明书

@@ -115,8 +115,8 @@ pub fn target(root: &Path, name: &str) -> (String, bool) {
 }
 
 /// 项目里还没有、站主的对话技能里已经有这个名字：不许（项目里已经有的是换那一份，照旧）
-pub fn clash(root: &Path, data: &Path, name: &str) -> Result<(), String> {
-    if scan(root).iter().any(|s| s.name == name) || !plugins::user_skills(data).iter().any(|s| s.name == name) {
+pub fn clash(root: &Path, skills: &Path, name: &str) -> Result<(), String> {
+    if scan(root).iter().any(|s| s.name == name) || !plugins::user_skills(skills).iter().any(|s| s.name == name) {
         return Ok(());
     }
     Err(format!("和你自己的技能「{name}」同名，换个名字。"))
@@ -133,10 +133,10 @@ fn card_path(rel: &str) -> bool {
 }
 
 /// 存（站主点了「存」）：再查一遍，写进主文件夹（不跟着软链接写到外面）。交回相对路径。
-/// `shown` 是卡上给站主看过的位置：能用就写在那（站主点的是那一处），不然现找。`data` 是数据目录（查站主的技能同名）
-pub fn save_at(root: &Path, data: &Path, d: &Draft, shown: Option<&str>) -> Result<String, String> {
+/// `shown` 是卡上给站主看过的位置：能用就写在那（站主点的是那一处），不然现找。`skills` 是 Studio 的 `Skills/`（查站主的技能同名）
+pub fn save_at(root: &Path, skills: &Path, d: &Draft, shown: Option<&str>) -> Result<String, String> {
     let d = normalize(d.clone())?;
-    clash(root, data, &d.name)?;
+    clash(root, skills, &d.name)?;
     if !root.is_dir() {
         return Err("项目的主文件夹不在了。".into());
     }
@@ -189,9 +189,9 @@ fn line_list(lines: &[usize]) -> String {
 }
 
 /// `propose_skill`：整理、查密钥，交回给模型的一句和回答下面那张卡（站主点「存」才写）
-pub fn propose(root: &Path, data: &Path, input: &Value) -> Result<super::act::Said, String> {
+pub fn propose(root: &Path, skills: &Path, input: &Value) -> Result<super::act::Said, String> {
     let d = normalize(Draft::from_input(input))?;
-    clash(root, data, &d.name)?;
+    clash(root, skills, &d.name)?;
     let (path, replaces) = target(root, &d.name);
     let text = format!(
         "提议放在回答下面了：{path}（{}）。站主点「存」才写进去；照常回答，不用等他点。",
@@ -215,7 +215,7 @@ pub fn save_from_chat(c: &rusqlite::Connection, data: &Path, conv: &str, positio
     let card = body.get("skill").filter(|v| v.is_object()).cloned().ok_or("那条消息里没有技能的提议。")?;
     let shown = card.get("path").and_then(Value::as_str).map(str::to_string);
     let d: Draft = serde_json::from_value(card).map_err(|_| "提议的卡读不了。".to_string())?;
-    let rel = save_at(Path::new(&p.root), data, &d, shown.as_deref())?;
+    let rel = save_at(Path::new(&p.root), &crate::studio::resolve(c, data).skills(), &d, shown.as_deref())?;
     body["skill"]["saved"] = Value::String(rel.clone());
     crate::chat::store::set_body(c, id, &body, now)?;
     Ok(rel)

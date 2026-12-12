@@ -1,83 +1,33 @@
-//! 按内容存的快照：`<目录>/<sha256 前两位>/<sha256>.<扩展名>` 是原件，
-//! 旁边的 `<sha256>.txt` 是取出来的正文。按内容存放，同样的内容只存一份；写进来就设成只读。
-//! 目录（`at`）：对话里取回的网页在 `数据目录/web/`，种进知识库的本机文件在 `数据目录/kb/files/`。
+//! 从原件里抽出来的正文（派生的，能从原件重抽）：数据目录的 `cache/text/<sha256 前两位>/<sha256>.txt`，按原件的 SHA-256 存一份。
+//! 原件本身在 Studio 的 `Sources/`（`sources`）。
 
 use std::path::{Path, PathBuf};
-
-use zotero_import::util::sha256_hex;
-
-pub struct Snapshots {
-    root: PathBuf,
-}
 
 fn is_sha(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn write_read_only(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let dir = path.parent().ok_or("快照路径不对")?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建快照目录 {}：{e}", dir.display()))?;
-    if std::fs::metadata(path).is_ok_and(|m| m.len() == bytes.len() as u64) {
-        return Ok(());
+/// 一份原件的正文放在哪
+pub fn text_file(data: &Path, sha: &str) -> Result<PathBuf, String> {
+    if !is_sha(sha) {
+        return Err("原件的编号不对".into());
     }
-    let tmp = dir.join(format!(".incoming-{}", crate::common::new_uid()?));
-    let done = std::fs::write(&tmp, bytes).and_then(|_| {
-        // 同名旧文件（大小不对 = 上次没写完）：先解除只读再换掉
-        if let Ok(meta) = std::fs::metadata(path) {
-            let mut perm = meta.permissions();
-            #[allow(clippy::permissions_set_readonly_false)]
-            perm.set_readonly(false);
-            let _ = std::fs::set_permissions(path, perm);
-        }
-        std::fs::rename(&tmp, path)
-    });
-    if let Err(e) = done {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("写不了快照 {}：{e}", path.display()));
-    }
-    if let Ok(meta) = std::fs::metadata(path) {
-        let mut perm = meta.permissions();
-        perm.set_readonly(true);
-        let _ = std::fs::set_permissions(path, perm);
-    }
-    Ok(())
+    Ok(data.join("cache").join("text").join(&sha[..2]).join(format!("{sha}.txt")))
 }
 
-impl Snapshots {
-    /// 放在某个目录下的一套快照（对话里的网页、知识库的本机文件）
-    pub fn at(root: PathBuf) -> Self {
-        Snapshots { root }
+/// 存正文（同样的原件已经存过就不再写）。先写临时文件再改名
+pub fn put_text(data: &Path, sha: &str, text: &str) -> Result<(), String> {
+    let path = text_file(data, sha)?;
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() == text.len() as u64) {
+        return Ok(());
     }
-
-    fn dir(&self, sha: &str) -> Result<PathBuf, String> {
-        if !is_sha(sha) {
-            return Err("快照的编号不对".into());
-        }
-        Ok(self.root.join(&sha[..2]))
-    }
-
-    /// 原件的路径（扩展名只留字母数字，防止拼出别的路径）
-    pub fn original(&self, sha: &str, ext: &str) -> Result<PathBuf, String> {
-        let ext: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).take(10).collect();
-        // 正文固定叫 .txt：原件不能占这个名字
-        let ext = if ext.is_empty() || ext == "txt" { "text".to_string() } else { ext };
-        Ok(self.dir(sha)?.join(format!("{sha}.{ext}")))
-    }
-
-    pub fn text_file(&self, sha: &str) -> Result<PathBuf, String> {
-        Ok(self.dir(sha)?.join(format!("{sha}.txt")))
-    }
-
-    /// 存原件，返回它的 SHA-256
-    pub fn put(&self, bytes: &[u8], ext: &str) -> Result<String, String> {
-        let sha = sha256_hex(bytes);
-        write_read_only(&self.original(&sha, ext)?, bytes)?;
-        Ok(sha)
-    }
-
-    pub fn put_text(&self, sha: &str, text: &str) -> Result<(), String> {
-        write_read_only(&self.text_file(sha)?, text.as_bytes())
-    }
+    let dir = path.parent().ok_or("位置不对")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("建不了缓存的文件夹：{e}"))?;
+    let tmp = dir.join(format!(".incoming-{}", crate::common::new_uid()?));
+    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("写不了正文的缓存：{e}")
+    })
 }
 
 #[cfg(test)]
@@ -86,27 +36,15 @@ mod tests {
     use crate::db::tests::temp_dir;
 
     #[test]
-    fn original_and_text_are_stored_once_by_content() {
-        let dir = temp_dir("research-snapshots");
-        let s = Snapshots::at(dir.join("web"));
-        let sha = s.put(b"<html>page</html>", "html").unwrap();
-        assert_eq!(sha, sha256_hex(b"<html>page</html>"));
-        let original = dir.join("web").join(&sha[..2]).join(format!("{sha}.html"));
-        assert_eq!(s.original(&sha, "html").unwrap(), original);
-        assert_eq!(std::fs::read(&original).unwrap(), b"<html>page</html>");
-        assert!(std::fs::metadata(&original).unwrap().permissions().readonly());
-        s.put_text(&sha, "page\n").unwrap();
-        assert_eq!(std::fs::read_to_string(s.text_file(&sha).unwrap()).unwrap(), "page\n");
-        assert_eq!(s.text_file(&sha).unwrap(), original.with_extension("txt"));
-        // 同样的内容再存一次：还是那一份
-        assert_eq!(s.put(b"<html>page</html>", "html").unwrap(), sha);
-        s.put_text(&sha, "page\n").unwrap();
-        assert_eq!(std::fs::read_dir(original.parent().unwrap()).unwrap().count(), 2);
-        // 纯文本的原件不占 .txt 这个名字
-        let plain = s.put("只是文字".as_bytes(), "txt").unwrap();
-        assert!(s.original(&plain, "txt").unwrap().to_string_lossy().ends_with(".text"));
-        // 编号和扩展名拼不出别的路径
-        assert!(s.text_file("../../etc/passwd").is_err());
-        assert!(s.original(&sha, "../x").unwrap().to_string_lossy().ends_with(&format!("{sha}.x")));
+    fn texts_are_cached_by_the_original_hash() {
+        let dir = temp_dir("text-cache");
+        let sha = zotero_import::util::sha256_hex(b"<html>page</html>");
+        put_text(&dir, &sha, "page\n").unwrap();
+        let at = text_file(&dir, &sha).unwrap();
+        assert_eq!(at, dir.join("cache/text").join(&sha[..2]).join(format!("{sha}.txt")));
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), "page\n");
+        put_text(&dir, &sha, "page\n").unwrap();
+        assert_eq!(std::fs::read_dir(at.parent().unwrap()).unwrap().count(), 1);
+        assert!(text_file(&dir, "../../etc/passwd").is_err());
     }
 }

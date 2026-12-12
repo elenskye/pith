@@ -558,10 +558,7 @@ fn kb_pdf(state: &AppState, file: i64) -> Result<(files::FileRow, std::path::Pat
         let f = files::file(c, file)?.filter(|f| f.format == "pdf").ok_or("知识库里没有这份 PDF。")?;
         let uid = files::material_of(c, &f)?.ok_or("这份 PDF 已经不在知识库里了。")?;
         let title = store::material_get(c, &uid).map(|m| m.title).ok();
-        let path = files::store_at(&state.paths.root).original(&f.sha256, &f.ext)?;
-        if !path.is_file() {
-            return Err("这份 PDF 存进来的那一份不在了。".into());
-        }
+        let path = files::stored_in(c, &state.paths.root, &f)?;
         Ok((f, path, title))
     })
 }

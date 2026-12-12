@@ -32,6 +32,7 @@ mod protocol;
 mod reader;
 mod search;
 mod snapshot;
+mod sources;
 mod store;
 mod studio;
 mod text;
@@ -121,6 +122,11 @@ impl AppState {
             Ok(conn) => f(conn),
             Err(e) => Err(format!("数据库没有打开：{e}")),
         }
+    }
+
+    /// 现在的 Studio（照库里的设置；库没打开时用默认的位置）
+    fn studio(&self) -> studio::Studio {
+        self.with_db(|c| Ok(studio::resolve(c, &self.paths.root))).unwrap_or_else(|_| studio::Studio::new(studio::default_root(&self.paths.root)))
     }
 
     fn startup_error(&self) -> Option<String> {
@@ -358,7 +364,7 @@ fn serve_file(app: &AppHandle, req: &tauri::http::Request<Vec<u8>>) -> tauri::ht
             headers: vec![("Access-Control-Allow-Methods", "GET, HEAD".into()), ("Access-Control-Allow-Headers", "Range".into())],
             body: Vec::new(),
         },
-        Method::GET | Method::HEAD => match state.with_db(|c| Ok(protocol::locate_any(c, &state.paths.root, &studio::resolve(c, &state.paths.root), req.uri().path()))) {
+        Method::GET | Method::HEAD => match state.with_db(|c| Ok(protocol::locate_any(c, &studio::resolve(c, &state.paths.root), req.uri().path()))) {
             Err(e) => protocol::Reply::error(503, &e),
             Ok(Err(r)) => r,
             Ok(Ok(found)) => protocol::read(&found, header("Range"), req.method() == Method::HEAD),
@@ -394,8 +400,6 @@ fn collections_get(state: State<AppState>, id: i64) -> Result<library::Collectio
 /// PDF 的字、文献入库
 pub(crate) fn manage_backend(app: &App, root: &std::path::Path) {
     app.manage(AppState::init(DataPaths::new(root.to_path_buf())));
-    // 站主的技能：以前平铺在 skills/<名字>/ 的分进 skills/chat，读技能之前做一次
-    plugins::sort_skills(root);
     // Word 集成：本机服务（Word 宏经它调用 Pith）
     app.manage(word::WordState::default());
     // 排版 Agent：密钥、进行中的调用
@@ -606,6 +610,7 @@ pub fn run() {
             chat::handbook::plugin_auto,
             chat::handbook::skill_auto,
             chat::handbook::skill_delete,
+            chat::handbook::skills_undo,
             chat::handbook::skill_icon,
             chat::perms::agent_permissions,
             chat::perms::agent_permission_set,
@@ -892,13 +897,15 @@ mod tests {
         let snap = state.with_db(|c| transfer::snapshot(c)).unwrap();
         let out = dir_of(&paths).join("exports-test");
         std::fs::create_dir_all(&out).unwrap();
-        std::fs::create_dir_all(paths.root.join("skills/chat/mine")).unwrap();
-        std::fs::write(paths.root.join("skills/chat/mine/SKILL.md"), "---\nname: mine\ndescription: 我的\n---\n正文").unwrap();
-        std::fs::create_dir_all(paths.root.join("kb/files/ab")).unwrap();
-        std::fs::write(paths.root.join("kb/files/ab/abcd.pdf"), "知识库里的本机文件").unwrap();
-        let r = transfer::export(&snap, &paths.studio(), &paths.root, &out, "0.1.0").unwrap();
-        assert!(std::path::Path::new(&r.path).join("skills/chat/mine/SKILL.md").is_file(), "站主的技能跟着导出");
-        assert_eq!(r.data_files, 1, "知识库的本机文件跟着导出");
+        let skills = paths.studio().skills();
+        std::fs::create_dir_all(skills.join("mine")).unwrap();
+        std::fs::write(skills.join("mine/SKILL.md"), "---\nname: mine\ndescription: 我的\n---\n正文").unwrap();
+        let r = transfer::export(&snap, &paths.studio(), &out, "0.1.0").unwrap();
+        assert!(std::path::Path::new(&r.path).join("skills/mine/SKILL.md").is_file(), "站主的技能跟着导出");
+        // 种进知识库的本机文件抄在 Sources/Files/ 里，跟着 files/ 导出
+        let kept: String = state.with_db(|c| c.query_row("SELECT copy_path FROM kb_files WHERE copy_path IS NOT NULL LIMIT 1", [], |r| r.get(0)).map_err(|e| e.to_string())).unwrap();
+        assert!(kept.starts_with("Sources/Files/") && std::path::Path::new(&r.path).join("files").join(&kept).is_file(), "{kept}");
+        assert!(!std::path::Path::new(&r.path).join("data").exists());
 
         let target = temp_dir("lib-export-target");
         let other = AppState::init(DataPaths::new(target.join("data")));
@@ -912,11 +919,11 @@ mod tests {
         assert!(!rels.is_empty() && rels.iter().all(|p| other.paths.studio().abs(p).unwrap().is_file()));
         assert_eq!(count(&other, "SELECT COUNT(*) FROM items"), count(&state, "SELECT COUNT(*) FROM items"));
         assert!(report.safety_backup.is_some_and(|b| b.ends_with("-before-restore.db")));
-        assert_eq!(plugins::restore_user_skills(std::path::Path::new(&r.path), &other.paths.root).unwrap(), 1);
-        assert_eq!(plugins::user_skills(&other.paths.root)[0].name, "mine");
-        assert_eq!(plugins::restore_user_skills(std::path::Path::new(&r.path), &other.paths.root).unwrap(), 0, "同名的已经有了不换");
-        assert_eq!(transfer::stores::restore(std::path::Path::new(&r.path), &other.paths.root).unwrap().copied, 1);
-        assert!(other.paths.root.join("kb/files/ab/abcd.pdf").is_file());
+        assert!(other.paths.studio().abs(&kept).unwrap().is_file(), "本机文件放回另一个 Studio 的 Sources/Files/");
+        let other_skills = other.paths.studio().skills();
+        assert_eq!(plugins::restore_user_skills(std::path::Path::new(&r.path), &other_skills).unwrap(), 1);
+        assert_eq!(plugins::user_skills(&other_skills)[0].name, "mine");
+        assert_eq!(plugins::restore_user_skills(std::path::Path::new(&r.path), &other_skills).unwrap(), 0, "同名的已经有了不换");
     }
 
     fn dir_of(p: &DataPaths) -> std::path::PathBuf {

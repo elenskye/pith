@@ -1,0 +1,189 @@
+//! Pith 的对话写成 Markdown（3.0.0）：Studio 的 `Chats/Pith/<开始日期> <标题> <uid 后 6 位>.md`，是脉上的点。
+//!
+//! - 每回答完一回（存好以后）、换支、改标题以后在后台写（`start`），不挡回答；写不成只记日志。
+//! - 同一段对话始终是同一个文件：库里记着它的相对路径（`conversations.path`），标题变了就改名（新名字被占着就留原名）。
+//!   文件不在了（站主挪走、删了）就照现在的名字新写一份。
+//! - 内容：头部 YAML（`id`、`client: pith`、`model`、`created`、`updated`、`title`）；正文是看着的这一支，站主和回答交替
+//!   （`## 你` / `## Pith`），回答里的 `[n]` 照原样；文末「出处」列这一支引过的（编号 → 题名、位置、网址）。工具过程不写。
+//! - 删对话只删库里的，这份文件留着。
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+use super::store::{self, Conversation};
+use crate::common::err;
+use crate::studio::Studio;
+
+/// YAML 里的一个值：一律写成双引号字符串
+fn quoted(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
+/// 文件名：`<开始日期> <标题> <uid 后 6 位>.md`
+pub fn file_name(conv: &Conversation) -> String {
+    let date = conv.created_at.get(..10).unwrap_or("");
+    let title = crate::originals::cap_to(&crate::originals::clean(&conv.title), 100);
+    let tail: String = conv.uid.chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
+    [date, title.as_str(), tail.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ") + ".md"
+}
+
+/// 一条回答的正文：段落连起来
+fn answer_text(body: &Value) -> String {
+    body.get("paragraphs").and_then(Value::as_array).map(|ps| ps.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n\n")).unwrap_or_default()
+}
+
+/// 整段对话的 Markdown
+pub fn render(conv: &Conversation) -> String {
+    let model = conv.messages.iter().rev().filter(|m| m.author != "you").find_map(|m| m.body.get("model").and_then(Value::as_str).filter(|s| !s.is_empty())).unwrap_or("");
+    let mut out = String::from("---\n");
+    for (k, v) in [("id", conv.uid.as_str()), ("client", "pith"), ("model", model), ("created", conv.created_at.as_str()), ("updated", conv.updated_at.as_str()), ("title", conv.title.as_str())] {
+        out.push_str(&format!("{k}: {}\n", quoted(v)));
+    }
+    out.push_str("---\n");
+    let mut sources: BTreeMap<usize, String> = BTreeMap::new();
+    for m in &conv.messages {
+        if m.author == "you" {
+            let text = m.body.get("text").and_then(Value::as_str).unwrap_or("").trim();
+            if !text.is_empty() {
+                out.push_str(&format!("\n## 你\n\n{text}\n"));
+            }
+            continue;
+        }
+        let text = answer_text(&m.body);
+        if text.trim().is_empty() {
+            continue;
+        }
+        out.push_str(&format!("\n## Pith\n\n{}\n", text.trim()));
+        for c in m.body.get("cites").and_then(Value::as_array).into_iter().flatten() {
+            let Some(n) = c.get("n").and_then(Value::as_u64) else { continue };
+            let s = |k: &str| c.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let src = if s("kind") == "网页" { format!("「{}」", s("src")) } else { s("src") };
+            let line = [src, s("loc"), s("url")].into_iter().filter(|x| !x.is_empty() && x != "「」").collect::<Vec<_>>().join(" ");
+            sources.entry(n as usize).or_insert(line);
+        }
+    }
+    if !sources.is_empty() {
+        out.push_str("\n## 出处\n\n");
+        for (n, line) in sources {
+            out.push_str(&format!("[{n}] {line}\n"));
+        }
+    }
+    out
+}
+
+/// 写一段对话（存好回答以后、换支、改名以后）。交回写在哪（相对 Studio）
+pub fn write(c: &Connection, studio: &Studio, uid: &str) -> Result<String, String> {
+    let conv = store::get(c, uid)?;
+    let dir = studio.chats("Pith");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("建不了 Chats/Pith：{e}"))?;
+    let want = dir.join(file_name(&conv));
+    let had: Option<String> = c.query_row("SELECT path FROM conversations WHERE uid = ?1", [uid], |r| r.get(0)).optional().map_err(err)?.flatten();
+    let old = had.as_deref().and_then(|r| studio.abs(r)).filter(|p| p.is_file());
+    // 标题变了：改名（新名字被别的文件占着就留原名）
+    let target = match old {
+        Some(p) if p != want && std::fs::symlink_metadata(&want).is_err() && std::fs::rename(&p, &want).is_ok() => want,
+        Some(p) => p,
+        None => {
+            let (stem, ext) = crate::originals::split_name(&want.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            dir.join(crate::originals::unique(&dir, &stem, &ext, None))
+        }
+    };
+    let tmp = dir.join(format!(".incoming-{}", crate::common::new_uid()?));
+    std::fs::write(&tmp, render(&conv)).and_then(|_| std::fs::rename(&tmp, &target)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("写不进 Chats/Pith：{e}")
+    })?;
+    let rel = studio.rel(&target).ok_or("位置不对")?;
+    if had.as_deref() != Some(rel.as_str()) {
+        c.execute("UPDATE conversations SET path = ?2 WHERE uid = ?1", params![uid, rel]).map_err(err)?;
+    }
+    Ok(rel)
+}
+
+/// 后台写（不挡回答、不挡界面）；写不成只记日志
+pub fn start(app: &crate::AppHandle, uid: &str) {
+    use tauri::Manager;
+    let (app, uid) = (app.clone(), uid.to_string());
+    std::thread::spawn(move || {
+        let state = app.state::<crate::AppState>();
+        let done = state.with_db(|c| write(c, &crate::studio::resolve(c, &state.paths.root), &uid));
+        if let Err(e) = done {
+            eprintln!("对话没写成 Markdown：{e}");
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::tests::{memory_db, temp_dir};
+    use serde_json::json;
+
+    const NOW: &str = "2026-11-25T10:00:00.000Z";
+
+    fn reply(text: &str, cites: Value) -> Value {
+        json!({ "steps": [{ "agent": "think", "text": "工具过程" }], "paragraphs": text.split("\n\n").collect::<Vec<_>>(), "cites": cites, "model": "DeepSeek V3", "transcript": [] })
+    }
+
+    fn files(s: &Studio) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(s.chats("Pith")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    /// 回答完写一份：你和 Pith 交替、[n] 保留、文末出处；同一段对话只有一份，改标题跟着改名，换支写看着的那一支，删对话文件还在
+    #[test]
+    fn answered_conversations_are_written_as_markdown() {
+        let c = memory_db();
+        let s = Studio::new(temp_dir("chat-export").join("Studio"));
+        let uid = store::create(&c, "分工为什么受市场范围限制", &[], None, None, NOW).unwrap();
+        let tail: String = uid.chars().skip(uid.chars().count() - 6).collect();
+        store::add_message(&c, &uid, "you", &json!({ "text": "斯密怎么说？" }), NOW).unwrap();
+        let cite = json!([{ "n": 1, "kind": "原文", "src": "《国富论》 斯密", "loc": "第 1 篇第 3 章 · 第 17 页", "text": "分工受市场范围限制" }]);
+        store::add_message(&c, &uid, store::PICKY, &reply("因为分工靠交换 [1]。\n\n市场小就分不细。", cite), NOW).unwrap();
+        let rel = write(&c, &s, &uid).unwrap();
+        assert_eq!(rel, format!("Chats/Pith/2026-11-25 分工为什么受市场范围限制 {tail}.md"));
+        let text = std::fs::read_to_string(s.abs(&rel).unwrap()).unwrap();
+        assert!(text.starts_with(&format!("---\nid: \"{uid}\"\nclient: \"pith\"\nmodel: \"DeepSeek V3\"\ncreated: \"{NOW}\"\n")), "{text}");
+        assert!(text.contains("title: \"分工为什么受市场范围限制\"\n---\n"));
+        assert!(text.contains("\n## 你\n\n斯密怎么说？\n\n## Pith\n\n因为分工靠交换 [1]。\n\n市场小就分不细。\n"), "{text}");
+        assert!(text.ends_with("\n## 出处\n\n[1] 《国富论》 斯密 第 1 篇第 3 章 · 第 17 页\n"), "{text}");
+        assert!(!text.contains("工具过程"), "工具过程不写");
+
+        // 再答一回：还是那一份
+        store::add_message(&c, &uid, "you", &json!({ "text": "网上怎么说？" }), NOW).unwrap();
+        let web = json!([{ "n": 2, "kind": "网页", "src": "示例市统计公报", "loc": "example.org · 取于 2026-11-25", "url": "https://example.org/a" }]);
+        store::add_message(&c, &uid, store::PICKY, &reply("公报里也这么写 [2]。", web), NOW).unwrap();
+        assert_eq!(write(&c, &s, &uid).unwrap(), rel);
+        let text = std::fs::read_to_string(s.abs(&rel).unwrap()).unwrap();
+        assert!(text.contains("[2] 「示例市统计公报」 example.org · 取于 2026-11-25 https://example.org/a\n"), "{text}");
+        assert_eq!(files(&s).len(), 1);
+
+        // 改标题：跟着改名，只有一份
+        store::rename(&c, &uid, "市场范围").unwrap();
+        let renamed = write(&c, &s, &uid).unwrap();
+        assert_eq!(renamed, format!("Chats/Pith/2026-11-25 市场范围 {tail}.md"));
+        assert_eq!(files(&s), [format!("2026-11-25 市场范围 {tail}.md")]);
+
+        // 重答：写的是看着的这一支；换回去照那一支重写
+        store::add_variant(&c, &uid, 3, "换个问法：网上的说法？", &json!({ "text": "换个问法：网上的说法？" }), NOW).unwrap();
+        store::add_message(&c, &uid, store::PICKY, &reply("另一支的回答。", json!([])), NOW).unwrap();
+        write(&c, &s, &uid).unwrap();
+        let text = std::fs::read_to_string(s.abs(&renamed).unwrap()).unwrap();
+        assert!(text.contains("换个问法") && text.contains("另一支的回答。") && !text.contains("公报里也这么写"), "{text}");
+        store::show_variant(&c, &uid, 3).unwrap();
+        write(&c, &s, &uid).unwrap();
+        let text = std::fs::read_to_string(s.abs(&renamed).unwrap()).unwrap();
+        assert!(text.contains("公报里也这么写") && !text.contains("另一支的回答。"), "{text}");
+        assert_eq!(files(&s).len(), 1);
+
+        // 站主把文件挪走了：照现在的名字新写一份
+        std::fs::remove_file(s.abs(&renamed).unwrap()).unwrap();
+        assert_eq!(write(&c, &s, &uid).unwrap(), renamed);
+
+        // 删对话：文件留着
+        store::delete(&c, &uid).unwrap();
+        assert!(s.abs(&renamed).unwrap().is_file());
+    }
+}

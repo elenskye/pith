@@ -27,7 +27,7 @@ pub fn backups_restore(state: State<AppState>, file_name: String) -> Result<tran
 #[tauri::command(async)]
 pub fn export_create(app: crate::AppHandle, state: State<AppState>, dir: String) -> Result<transfer::ExportReport, String> {
     let (snap, studio) = state.with_db(|c| Ok((transfer::snapshot(c)?, crate::studio::resolve(c, &state.paths.root))))?;
-    transfer::export(&snap, &studio, &state.paths.root, std::path::Path::new(&dir), &app.package_info().version.to_string())
+    transfer::export(&snap, &studio, std::path::Path::new(&dir), &app.package_info().version.to_string())
 }
 
 /// 在访达中显示一个整库导出（只认里面有 library.json 的文件夹）
@@ -51,17 +51,10 @@ pub fn export_inspect(state: State<AppState>, dir: String) -> Result<transfer::E
 pub fn export_restore(state: State<AppState>, dir: String) -> Result<transfer::RestoreReport, String> {
     let studio = state.with_db(|c| Ok(crate::studio::resolve(c, &state.paths.root)))?;
     let prepared = transfer::prepare_export(std::path::Path::new(&dir), Some(&studio), false)?;
-    let mut report = state.replace_library(prepared)?;
-    if let Err(e) = plugins::restore_user_skills(std::path::Path::new(&dir), &state.paths.root) {
+    let report = state.replace_library(prepared)?;
+    // 站主的技能放回 Studio 的 Skills/（恢复以后 Studio 照恢复来的设置取）
+    if let Err(e) = plugins::restore_user_skills(std::path::Path::new(&dir), &state.studio().skills()) {
         eprintln!("技能没放回去：{e}");
-    }
-    // 2.0.0 第 9 期：数据目录里的知识库文件、网页快照（`transfer::stores`）
-    match transfer::stores::restore(std::path::Path::new(&dir), &state.paths.root) {
-        Ok(r) => {
-            report.data_files = r.copied;
-            report.data_files_bad = r.bad;
-        }
-        Err(e) => eprintln!("本机文件没放回去：{e}"),
     }
     Ok(report)
 }

@@ -858,6 +858,101 @@ impl Recorder {
     }
 }
 
+// ---------- Studio 下别的文件夹（3.0.0：`Skills/`；3.1.0 的 `Notes/` 接着用） ----------
+
+/// 项目以外的 Studio 文件夹拍快照用的钥匙（影子仓库在 `数据目录/snapshots/studio/<文件夹的摘要>/`）。项目照旧用项目 uid
+pub const STUDIO: &str = "studio";
+/// 这几处的改动记在哪（一行一回，新的在后面），最多留几回
+const STUDIO_LOG: &str = "rounds.json";
+const STUDIO_KEEP: usize = 200;
+
+/// 改之前拍好的一份：改完调 [`StudioWrite::finish`] 拍「之后」、记下这一回
+pub struct StudioWrite {
+    data: PathBuf,
+    shadow: Shadow,
+    before: String,
+    at: u64,
+}
+
+/// 这个文件夹能不能拍：在 Studio 里，不是原件、本机模型、命令行工具（`studio::SEALED`），也不是从库里写出来的 `Chats/Pith/`
+fn snappable(studio: &crate::studio::Studio, folder: &Path) -> bool {
+    let off = studio.sealed().into_iter().chain([studio.chats("Pith")]);
+    folder.starts_with(&studio.root) && folder != studio.root && !off.into_iter().any(|o| folder.starts_with(&o))
+}
+
+/// Pith 改 Studio 下一个文件夹里的文件之前拍一份（不挡着写：机器上没有 git 交回 None，拍不成交回错，调用方记一句照样写）
+pub fn before_write(data: &Path, studio: &crate::studio::Studio, folder: &Path) -> Result<Option<StudioWrite>, String> {
+    if !snappable(studio, folder) {
+        return Err(format!("{} 不拍快照。", folder.display()));
+    }
+    if !available() {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(folder).map_err(|e| format!("建不了文件夹：{e}"))?;
+    let shadow = Shadow::open(data, STUDIO, folder)?;
+    let at = now_ms();
+    let before = shadow.tree("before")?;
+    shadow.record_pre(at);
+    Ok(Some(StudioWrite { data: data.to_path_buf(), shadow, before, at }))
+}
+
+fn studio_log(data: &Path) -> PathBuf {
+    data.join("snapshots").join(STUDIO).join(STUDIO_LOG)
+}
+
+fn read_log(data: &Path) -> Vec<Round> {
+    std::fs::read(studio_log(data)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn write_log(data: &Path, rounds: &[Round]) -> Result<(), String> {
+    let at = studio_log(data);
+    let tmp = at.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::create_dir_all(at.parent().ok_or("位置不对")?).map_err(|e| format!("记不下这一回：{e}"))?;
+    let body = serde_json::to_vec(rounds).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, &at)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("记不下这一回：{e}")
+    })
+}
+
+impl StudioWrite {
+    /// 写完了：拍「之后」，改了东西就记下这一回（交回它；什么都没改交回 None）
+    pub fn finish(self) -> Option<Round> {
+        let after = self.shadow.tree("after").ok()?;
+        let changes = self.shadow.round_changes(&self.before, &after, self.at).unwrap_or_default();
+        if changes.is_empty() {
+            return None;
+        }
+        let round = Round {
+            project: STUDIO.into(),
+            folders: vec![Folder { root: self.shadow.root.to_string_lossy().into_owned(), before: self.before, after, at: self.at }],
+            files: changes,
+            undone: false,
+        };
+        let mut log = read_log(&self.data);
+        log.push(round.clone());
+        let extra = log.len().saturating_sub(STUDIO_KEEP);
+        log.drain(..extra);
+        if let Err(e) = write_log(&self.data, &log) {
+            eprintln!("{e}");
+        }
+        Some(round)
+    }
+}
+
+/// 撤销这个文件夹最近一回 Pith 的改动（`Skills/` 里存、删技能）。之后又被改过的先交回来问站主，`force` 才照样撤销
+pub fn undo_last(data: &Path, folder: &Path, force: bool) -> Result<Undone, String> {
+    let mut log = read_log(data);
+    let root = folder.to_string_lossy();
+    let i = log.iter().rposition(|r| !r.undone && r.folders.iter().any(|f| f.root == root)).ok_or("这里没有能撤销的改动。")?;
+    let done = undo(data, &log[i], force)?;
+    if matches!(done, Undone::Done(_)) {
+        log[i].undone = true;
+        write_log(data, &log)?;
+    }
+    Ok(done)
+}
+
 /// 撤销的结果
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Undone {

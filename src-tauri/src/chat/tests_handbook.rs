@@ -56,41 +56,43 @@ fn the_handbook_comes_from_the_real_lists() {
 fn builtin_skills_are_read_only_and_a_copy_can_be_edited() {
     let (_dir, state) = app("hb-skills");
     let data = state.paths.root.clone();
+    let st = state.paths.studio();
+    let skills = st.skills();
     let hb = book(&state);
     let builtin = hb.skills.iter().find(|s| s.origin == "builtin").expect("自带插件有技能").clone();
     assert_eq!((builtin.name.as_str(), builtin.editable, builtin.plugin.as_deref()), ("project:write-skill", false, Some("project")));
     assert!(!builtin.body.is_empty());
     // 自带的改不了
-    assert!(handbook::save_user(&data, &builtin.name, "改").unwrap_err().contains("改不了"));
+    assert!(handbook::save_user(&data, &st, &builtin.name, "改").unwrap_err().contains("改不了"));
     // 复制一份：成了站主的，名字去掉插件前缀；再复制加后缀
-    let copy = handbook::copy_in(&data, &builtin.name).unwrap();
+    let copy = handbook::copy_in(&data, &st, &builtin.name).unwrap();
     assert_eq!((copy.name.as_str(), copy.origin.as_str(), copy.editable), ("write-skill", "user", true));
     assert_eq!((copy.description.as_str(), copy.body.as_str()), (builtin.description.as_str(), builtin.body.as_str()));
-    assert_eq!(handbook::copy_in(&data, &builtin.name).unwrap().name, "write-skill-2");
-    assert!(handbook::copy_in(&data, "没有的").is_err());
+    assert_eq!(handbook::copy_in(&data, &st, &builtin.name).unwrap().name, "write-skill-2");
+    assert!(handbook::copy_in(&data, &st, "没有的").is_err());
     // 复制的能改：一句话照旧，正文换了；对话里用的就是改过的
-    handbook::save_user(&data, "write-skill", "我自己的做法：先列提纲。").unwrap();
+    handbook::save_user(&data, &st, "write-skill", "我自己的做法：先列提纲。").unwrap();
     let hb = book(&state);
     let mine = hb.skills.iter().find(|s| s.name == "write-skill").unwrap();
     assert_eq!((mine.body.as_str(), mine.description.as_str()), ("我自己的做法：先列提纲。", builtin.description.as_str()));
     assert_eq!(hb.skills.iter().filter(|s| s.origin == "user").count(), 2);
-    let used = run::skills_for(&data, None);
+    let used = run::skills_for(&skills, None);
     assert!(used.iter().any(|s| s.name == "write-skill" && s.body == "我自己的做法：先列提纲。"));
     // 不能借着改换名字；带 --- 头的整份写
-    assert!(handbook::save_user(&data, "write-skill", "---\nname: other\n---\n\n正文").unwrap_err().contains("名字不能改"));
-    handbook::save_user(&data, "write-skill", "---\nname: write-skill\ndescription: 新的一句话\n---\n\n新正文").unwrap();
-    let s = crate::plugins::user_skills(&data).into_iter().find(|s| s.name == "write-skill").unwrap();
+    assert!(handbook::save_user(&data, &st, "write-skill", "---\nname: other\n---\n\n正文").unwrap_err().contains("名字不能改"));
+    handbook::save_user(&data, &st, "write-skill", "---\nname: write-skill\ndescription: 新的一句话\n---\n\n新正文").unwrap();
+    let s = crate::plugins::user_skills(&skills).into_iter().find(|s| s.name == "write-skill").unwrap();
     assert_eq!((s.description.as_str(), s.body.as_str()), ("新的一句话", "新正文"));
     // 空正文不存（只有头的整份也一样）
-    assert_eq!(handbook::save_user(&data, "write-skill", "  \n").unwrap_err(), "技能是空的。");
-    assert_eq!(handbook::save_user(&data, "write-skill", "---\nname: write-skill\ndescription: x\n---\n").unwrap_err(), "技能是空的。");
+    assert_eq!(handbook::save_user(&data, &st, "write-skill", "  \n").unwrap_err(), "技能是空的。");
+    assert_eq!(handbook::save_user(&data, &st, "write-skill", "---\nname: write-skill\ndescription: x\n---\n").unwrap_err(), "技能是空的。");
     // 新建一份：名字照规矩；同名的文件夹已经在了（里面那份读不出名字）不盖
-    handbook::save_user(&data, "fresh-one", "新的做法").unwrap();
-    assert!(crate::plugins::user_skills(&data).iter().any(|s| s.name == "fresh-one" && s.body == "新的做法"));
-    let class = crate::plugins::class_dir(&data, crate::plugins::CHAT);
+    handbook::save_user(&data, &st, "fresh-one", "新的做法").unwrap();
+    assert!(crate::plugins::user_skills(&skills).iter().any(|s| s.name == "fresh-one" && s.body == "新的做法"));
+    let class = skills.clone();
     std::fs::create_dir_all(class.join("odd")).unwrap();
     std::fs::write(class.join("odd/SKILL.md"), "---\nname: someone-else\n---\n\n别人的\n").unwrap();
-    assert!(handbook::save_user(&data, "odd", "盖掉").unwrap_err().contains("已经有"));
+    assert!(handbook::save_user(&data, &st, "odd", "盖掉").unwrap_err().contains("已经有"));
     assert_eq!(std::fs::read_to_string(class.join("odd/SKILL.md")).unwrap(), "---\nname: someone-else\n---\n\n别人的\n");
 }
 
@@ -310,41 +312,45 @@ fn the_simulated_model_skips_a_tool_that_is_off() {
 fn a_new_skill_of_your_own() {
     let (_dir, state) = app("hb-new-skill");
     let data = state.paths.root.clone();
-    let made = handbook::create_user(&data, " Tidy notes ", "# 整理笔记\n\n把这周的笔记按主题分好。\n\n1. 先列主题").unwrap();
+    let st = state.paths.studio();
+    let skills = st.skills();
+    let made = handbook::create_user(&data, &st, " Tidy notes ", "# 整理笔记\n\n把这周的笔记按主题分好。\n\n1. 先列主题").unwrap();
     assert_eq!((made.name.as_str(), made.origin.as_str()), ("tidy-notes", "user"), "名字照规矩整理");
     // 文件头自动带名字和一句话（和「复制一份」的写法一样）
-    let file = crate::plugins::class_dir(&data, crate::plugins::CHAT).join("tidy-notes/SKILL.md");
+    let file = skills.join("tidy-notes/SKILL.md");
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.starts_with("---\nname: tidy-notes\ndescription: \"把这周的笔记按主题分好。\"\n---\n\n# 整理笔记"), "{text}");
     // 列得出来：说明书「你的」、/ 单子、对话里 /名字 能用
     let hb = book(&state);
     let card = hb.skills.iter().find(|s| s.name == "tidy-notes").expect("说明书里有");
     assert_eq!((card.origin.as_str(), card.editable, card.description.as_str()), ("user", true, "把这周的笔记按主题分好。"));
-    assert!(run::skills_on(&data, None, &[]).iter().any(|s| s.name == "tidy-notes"));
+    assert!(run::skills_on(&skills, None, &[]).iter().any(|s| s.name == "tidy-notes"));
     let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
     let body = state.with_db(|c| run::you_body(c, &data, &store::get(c, &conv)?, "整理一下", "2026-12-05", Some("/tidy-notes"))).unwrap();
     assert_eq!(body["command"], "tidy-notes");
     assert!(body["sent"].as_str().unwrap().contains("先列主题"));
     // 重名的拒（不盖）；名字不合规矩的拒；空正文拒
-    assert!(handbook::create_user(&data, "tidy-notes", "换掉").unwrap_err().contains("已经有"));
+    assert!(handbook::create_user(&data, &st, "tidy-notes", "换掉").unwrap_err().contains("已经有"));
     assert!(std::fs::read_to_string(&file).unwrap().contains("先列主题"), "没盖掉");
     for bad in ["两个字", "x/y", "-a", "", "project:write-skill"] {
-        assert!(handbook::create_user(&data, bad, "正文").is_err(), "{bad}");
+        assert!(handbook::create_user(&data, &st, bad, "正文").is_err(), "{bad}");
     }
-    assert!(handbook::create_user(&data, "write-skill", "正文").is_ok(), "和自带的同名（去掉插件前缀）能建");
-    assert_eq!(handbook::create_user(&data, "empty-one", " \n ").unwrap_err(), "技能是空的。");
-    assert!(!crate::plugins::class_dir(&data, crate::plugins::CHAT).join("empty-one/SKILL.md").exists());
+    assert!(handbook::create_user(&data, &st, "write-skill", "正文").is_ok(), "和自带的同名（去掉插件前缀）能建");
+    assert_eq!(handbook::create_user(&data, &st, "empty-one", " \n ").unwrap_err(), "技能是空的。");
+    assert!(!skills.join("empty-one/SKILL.md").exists());
 }
 
 #[test]
 fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
     let (_dir, state) = app("hb-skill-manual");
     let data = state.paths.root.clone();
-    handbook::create_user(&data, "tidy", "# 整理\n\n把笔记按主题分好。").unwrap();
+    let st = state.paths.studio();
+    let skills = st.skills();
+    handbook::create_user(&data, &st, "tidy", "# 整理\n\n把笔记按主题分好。").unwrap();
     let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
     // 名录：和 App 里一样（chat::run 组系统提示）从能用的技能里去掉「自己决定用」关掉的
     let catalog = |state: &AppState| {
-        let general: Vec<plugins::Skill> = run::skills_on(&data, None, &plugins::off(state)).into_iter().filter(|s| s.origin != "project").collect();
+        let general: Vec<plugins::Skill> = run::skills_on(&skills, None, &plugins::off(state)).into_iter().filter(|s| s.origin != "project").collect();
         let listed = plugins::listed(&general, &plugins::manual(state));
         prompt::system_for(&state.with_db(|c| store::picky(c)).unwrap(), &Toolbox::for_chat(false), &listed, None)[0].text.clone()
     };
@@ -365,7 +371,7 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
     assert!(body["sent"].as_str().unwrap().contains("# 写项目技能"), "全文读进来了");
     let cancel = AtomicBool::new(false);
     let mut env = super::tests_perms::chat_env(&state, &conv, &cancel);
-    env.skills = run::skills_on(&data, None, &[]);
+    env.skills = run::skills_on(&skills, None, &[]);
     assert!(env.skill("project:write-skill").is_ok(), "load_skill 照常");
     assert_eq!(main_tools(&state), before, "工具不受影响");
     let hb = book(&state);
@@ -387,10 +393,10 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
     assert_eq!(plugins::manual(&state), ["tidy"]);
 
     // 删掉的技能：开关一起拿掉；开回来名录又有
-    state.with_db(|c| handbook::delete_user(c, &data, "tidy")).unwrap();
-    assert!(plugins::manual(&state).is_empty() && !plugins::user_skills(&data).iter().any(|s| s.name == "tidy"));
-    assert!(!crate::plugins::class_dir(&data, crate::plugins::CHAT).join("tidy").exists());
-    assert!(state.with_db(|c| handbook::delete_user(c, &data, "tidy")).is_err());
+    state.with_db(|c| handbook::delete_user(c, &data, &st, "tidy")).unwrap();
+    assert!(plugins::manual(&state).is_empty() && !plugins::user_skills(&skills).iter().any(|s| s.name == "tidy"));
+    assert!(!skills.join("tidy").exists());
+    assert!(state.with_db(|c| handbook::delete_user(c, &data, &st, "tidy")).is_err());
     state.with_db(|c| plugins::set_auto_in(c, plugins::AutoOf::Plugin("project"), true)).unwrap();
     assert!(catalog(&state).contains("- project:write-skill："));
 }
@@ -399,39 +405,41 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
 fn your_skill_keeps_the_icon_you_pick() {
     let (_dir, state) = app("hb-skill-icon");
     let data = state.paths.root.clone();
-    handbook::create_user(&data, "tidy", "# 整理\n\n把笔记按主题分好。").unwrap();
+    let st = state.paths.studio();
+    let skills = st.skills();
+    handbook::create_user(&data, &st, "tidy", "# 整理\n\n把笔记按主题分好。").unwrap();
     assert_eq!(book(&state).skills.iter().find(|s| s.name == "tidy").unwrap().icon, "", "没挑是空的");
-    handbook::set_icon(&data, "tidy", "scale").unwrap();
-    let file = crate::plugins::class_dir(&data, crate::plugins::CHAT).join("tidy/SKILL.md");
+    handbook::set_icon(&data, &st, "tidy", "scale").unwrap();
+    let file = skills.join("tidy/SKILL.md");
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.starts_with("---\nname: tidy\ndescription: \"把笔记按主题分好。\"\nicon: scale\n---\n\n# 整理"), "{text}");
     assert_eq!(book(&state).skills.iter().find(|s| s.name == "tidy").unwrap().icon, "scale");
     // 换一个：只一行 icon；改正文图标留着；拿掉
-    handbook::set_icon(&data, "tidy", "pen").unwrap();
-    handbook::save_user(&data, "tidy", "# 整理\n\n新的做法。").unwrap();
+    handbook::set_icon(&data, &st, "tidy", "pen").unwrap();
+    handbook::save_user(&data, &st, "tidy", "# 整理\n\n新的做法。").unwrap();
     let text = std::fs::read_to_string(&file).unwrap();
     assert_eq!(text.matches("icon:").count(), 1);
     assert!(text.contains("icon: pen") && text.contains("新的做法"), "{text}");
-    assert_eq!(run::skills_on(&data, None, &[]).iter().find(|s| s.name == "tidy").unwrap().icon, "pen", "/ 单子");
-    handbook::set_icon(&data, "tidy", "").unwrap();
+    assert_eq!(run::skills_on(&skills, None, &[]).iter().find(|s| s.name == "tidy").unwrap().icon, "pen", "/ 单子");
+    handbook::set_icon(&data, &st, "tidy", "").unwrap();
     assert!(!std::fs::read_to_string(&file).unwrap().contains("icon:"));
-    assert!(handbook::set_icon(&data, "tidy", "rocket").unwrap_err().contains("没有"));
-    assert!(handbook::set_icon(&data, "nope", "pen").is_err());
+    assert!(handbook::set_icon(&data, &st, "tidy", "rocket").unwrap_err().contains("没有"));
+    assert!(handbook::set_icon(&data, &st, "nope", "pen").is_err());
     // 没有 --- 头的旧文件：补一个头
     std::fs::create_dir_all(file.parent().unwrap().with_file_name("bare")).unwrap();
     std::fs::write(file.parent().unwrap().with_file_name("bare").join("SKILL.md"), "# 光秃秃\n\n一段。").unwrap();
-    handbook::set_icon(&data, "bare", "flag").unwrap();
-    let s = plugins::user_skills(&data).into_iter().find(|s| s.name == "bare").unwrap();
+    handbook::set_icon(&data, &st, "bare", "flag").unwrap();
+    let s = plugins::user_skills(&skills).into_iter().find(|s| s.name == "bare").unwrap();
     assert_eq!((s.icon.as_str(), s.body.as_str()), ("flag", "# 光秃秃\n\n一段。"));
     // 头没闭合的旧文件：读的时候整份是正文；换图标不丢字，拿掉图标不动文件
     let open = file.parent().unwrap().with_file_name("open");
     std::fs::create_dir_all(&open).unwrap();
     let old = "---\nname: open\n# 忘了收头\n\n一段。";
     std::fs::write(open.join("SKILL.md"), old).unwrap();
-    handbook::set_icon(&data, "open", "").unwrap();
+    handbook::set_icon(&data, &st, "open", "").unwrap();
     assert_eq!(std::fs::read_to_string(open.join("SKILL.md")).unwrap(), old);
-    handbook::set_icon(&data, "open", "pen").unwrap();
-    let s = plugins::user_skills(&data).into_iter().find(|s| s.name == "open").unwrap();
+    handbook::set_icon(&data, &st, "open", "pen").unwrap();
+    let s = plugins::user_skills(&skills).into_iter().find(|s| s.name == "open").unwrap();
     assert_eq!((s.icon.as_str(), s.body.as_str()), ("pen", old));
 }
 
@@ -446,4 +454,36 @@ fn plugin_cards_carry_the_flow_and_tool_effects() {
     assert_eq!((effect("kb_search"), effect("library_update")), ("read", "write"));
     let v = serde_json::to_value(&hb).unwrap();
     assert!(v["plugins"][0]["tools"][0]["effect"].is_string() && v["skills"][0].get("icon").is_some() && v["skills"][0].get("auto").is_some());
+}
+
+/// Studio 的 Skills/：存、删技能之前拍快照，能撤销（3.0.0）；放原件的、Chats/Pith/ 不拍
+#[test]
+fn skill_saves_and_deletes_can_be_undone() {
+    use crate::project::undo::{self, Undone};
+    if !crate::project::undo::available() {
+        return;
+    }
+    let (_dir, state) = app("hb-skill-undo");
+    let data = state.paths.root.clone();
+    let st = state.paths.studio();
+    let skills = st.skills();
+    handbook::create_user(&data, &st, "tidy", "# 整理\n\n第一版。").unwrap();
+    handbook::save_user(&data, &st, "tidy", "# 整理\n\n第二版。").unwrap();
+    let file = skills.join("tidy/SKILL.md");
+    // 撤销改的那一回：回到第一版
+    assert_eq!(undo::undo_last(&data, &skills, false).unwrap(), Undone::Done(1));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("第一版"));
+    // 删了再撤销：回来了
+    state.with_db(|c| handbook::delete_user(c, &data, &st, "tidy")).unwrap();
+    assert!(!file.exists());
+    assert_eq!(undo::undo_last(&data, &skills, false).unwrap(), Undone::Done(1));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("第一版"));
+    // 撤销新建的那一回：文件挪进数据目录里的 trash，不进废纸篓
+    assert_eq!(undo::undo_last(&data, &skills, false).unwrap(), Undone::Done(1));
+    assert!(!file.exists());
+    assert!(undo::undo_last(&data, &skills, false).is_err(), "没有能撤销的了");
+    // 不拍的地方
+    for off in [st.library(), st.sources(), st.chats("Pith"), st.root.clone()] {
+        assert!(undo::before_write(&data, &st, &off).is_err(), "{}", off.display());
+    }
 }

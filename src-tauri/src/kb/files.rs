@@ -1,7 +1,8 @@
 //! 本机文件种进知识库：txt、Markdown、RTF、字幕交 engine-txt，存下的网页（.html）交 engine-web
 //! 取正文，Word 用 engine-word 的 `outline` 读段落（.doc 先用系统的 `textutil` 转成 .docx）。
 //!
-//! - 文件按 SHA-256 存一份进 `数据目录/kb/files/`（只读，`Snapshots`），原文件不动；`kb_files` 记原路径、格式、元数据。
+//! - 文件抄一份进 Studio 的 `Sources/Files/`（只读，`sources`；整个文件夹种进来的保持里面的结构），原文件不动；
+//!   `kb_files` 记原路径（`path`）、那一份的位置（`copy_path`，相对 Studio）、格式、元数据。同样的内容只抄一份（指回那一行的也记那一份）。
 //! - 一份文件一份材料（`source_kind = file`、`source_ref = kb_files.id`）。再种同一条路径、文件改过了：同一份材料更新，块按引擎的
 //!   编号（`anchor`）对回，没改的块 id 不变；同样的内容（哪条路径都一样）：就是那一份，放进这个库。
 //! - 块：文本类用 engine-txt 的单元和切块（标题单独一块，正文每块不超过 `CHUNK_CHARS` 字），存下的网页一段一块；每块记引擎的编号
@@ -28,17 +29,13 @@ use super::images::NewImage;
 use super::passages::Block;
 use super::store::{self, Material};
 use crate::common::err;
-use crate::web::snapshot::Snapshots;
+use crate::studio::Studio;
 
 /// 材料的来源种类
 pub const SOURCE: &str = "file";
 /// 文本类每块最多几个字（不算空白）
 pub const CHUNK_CHARS: usize = 600;
 
-/// 存进来的文件放在哪
-pub fn store_at(root: &Path) -> Snapshots {
-    Snapshots::at(root.join("kb").join("files"))
-}
 
 /// 认得的格式（按扩展名）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -557,6 +554,8 @@ pub struct FileRow {
     pub missing_at: Option<String>,
     /// 它是文献库里的哪个附件（本机 PDF 导入文献库以后、或者和文献库里的某份内容一样）
     pub attachment_id: Option<i64>,
+    /// 抄进 Studio 的那一份（相对 Studio，`Sources/Files/…`）；和文献库里的 PDF 内容一样的没有（用那个附件的原件）
+    pub copy_path: Option<String>,
 }
 
 fn file_row(r: &rusqlite::Row) -> rusqlite::Result<FileRow> {
@@ -573,10 +572,61 @@ fn file_row(r: &rusqlite::Row) -> rusqlite::Result<FileRow> {
         meta: serde_json::from_str(&meta).unwrap_or(Value::Null),
         missing_at: r.get(9)?,
         attachment_id: r.get(10)?,
+        copy_path: r.get(11)?,
     })
 }
 
-const FILE_COLUMNS: &str = "id, path, name, format, sha256, ext, bytes, modified, meta, missing_at, attachment_id";
+const FILE_COLUMNS: &str = "id, path, name, format, sha256, ext, bytes, modified, meta, missing_at, attachment_id, copy_path";
+
+/// 存进来的那一份在盘上的位置：抄进 Studio 的（挪了的按内容认回来，记新位置）；和文献库里的 PDF 一样的用那个附件的原件
+pub fn stored(c: &Connection, studio: &Studio, f: &FileRow) -> Result<PathBuf, String> {
+    if let Some(rel) = f.copy_path.as_deref() {
+        let mut taken = std::collections::HashSet::new();
+        // 别的行（内容不同的）记着的不认
+        let mut st = c.prepare("SELECT DISTINCT copy_path FROM kb_files WHERE copy_path IS NOT NULL AND sha256 <> ?1").map_err(err)?;
+        for r in st.query_map([&f.sha256], |r| r.get::<_, String>(0)).map_err(err)? {
+            if let Some(p) = studio.abs(&r.map_err(err)?) {
+                taken.insert(p);
+            }
+        }
+        return match crate::sources::locate(studio, rel, Some(&f.sha256), Some(f.bytes as u64), &taken) {
+            crate::sources::Found::Here(p) => Ok(p),
+            crate::sources::Found::Moved(p, new) => {
+                c.execute("UPDATE kb_files SET copy_path = ?2 WHERE copy_path = ?1", params![rel, new]).map_err(err)?;
+                Ok(p)
+            }
+            crate::sources::Found::Missing => Err(format!("Studio 的 Sources 里找不到「{}」存进来的那一份（可能被挪出去或删了）。", f.name)),
+        };
+    }
+    if let Some(att) = f.attachment_id {
+        return crate::originals::file(c, studio, att)?.ok_or_else(|| crate::originals::MISSING.to_string());
+    }
+    Err(format!("「{}」存进来的那一份不在了。", f.name))
+}
+
+/// 同 `stored`，Studio 照设置取（`root` 是数据目录）
+pub fn stored_in(c: &Connection, root: &Path, f: &FileRow) -> Result<PathBuf, String> {
+    stored(c, &crate::studio::resolve(c, root), f)
+}
+
+/// 这份文件抄进 Studio：整个文件夹种进来的（`kb_folders` 里记着、是它的上级）照文件夹里的结构放，单个的放 `Sources/Files/` 下。
+/// 同一个位置已经是同样的内容就是它。交回相对 Studio 的路径
+fn copy_in(c: &Connection, studio: &Studio, r: &Read) -> Result<String, String> {
+    let mut st = c.prepare("SELECT path FROM kb_folders").map_err(err)?;
+    let folders: Vec<String> = st.query_map([], |x| x.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+    let folder = folders.iter().map(PathBuf::from).filter(|f| r.path.starts_with(f) && r.path != *f).max_by_key(|f| f.components().count());
+    crate::sources::put_at(studio, &crate::sources::file_rel(&r.path, folder.as_deref()), &r.bytes)
+}
+
+/// 抄进来的一份别的行都不记了：删掉
+fn drop_copy(c: &Connection, studio: &Studio, rel: Option<&str>) -> Result<(), String> {
+    let Some(rel) = rel else { return Ok(()) };
+    let n: i64 = c.query_row("SELECT COUNT(*) FROM kb_files WHERE copy_path = ?1", [rel], |r| r.get(0)).map_err(err)?;
+    if n == 0 {
+        crate::sources::remove(studio, rel);
+    }
+    Ok(())
+}
 
 pub fn file(c: &Connection, id: i64) -> Result<Option<FileRow>, String> {
     c.query_row(&format!("SELECT {FILE_COLUMNS} FROM kb_files WHERE id = ?1"), [id], file_row).optional().map_err(err)
@@ -644,10 +694,11 @@ fn book_sub(t: &concept_engine::text::Text) -> String {
     [t.creators.first().map(String::as_str).unwrap_or(""), lang, "EPUB"].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ")
 }
 
-/// 存进知识库（在锁里、一个事务里调）。`root` 是数据目录：文件、图存在 `store_at(root)`（文件的那一份要先 `put` 进去），
-/// EPUB 解析成的书存进 `concept_texts`（先做「导入前」备份，和文献库附件上的「解析成文本」一样）
+/// 存进知识库（在锁里、一个事务里调）。`root` 是数据目录（Studio 照设置取）：文件抄一份进 Studio 的 `Sources/Files/`，
+/// 图放在它旁边的 `<主干>.assets/`；EPUB 解析成的书存进 `concept_texts`（先做「导入前」备份，和文献库附件上的「解析成文本」一样）
 pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Result<Planted, String> {
     store::kb_id(c, kb)?;
+    let studio = crate::studio::resolve(c, root);
     let path = r.path.to_string_lossy().to_string();
     let row = |sql: &str, v: &str| -> Result<Option<FileRow>, String> { c.query_row(&format!("SELECT {FILE_COLUMNS} FROM kb_files WHERE {sql} ORDER BY id LIMIT 1"), [v], file_row).optional().map_err(err) };
     // 原文件又在了：不再标「不在了」
@@ -661,6 +712,11 @@ pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Resu
     {
         match by_path.as_ref() {
             None => add_alias(c, &path, r, f, now)?,
+            // 指回的那一份（以前存的）还没抄进 Studio：现在抄
+            Some(b) if b.id == f.id && f.copy_path.is_none() && f.attachment_id.is_none() => {
+                let rel = copy_in(c, &studio, r)?;
+                c.execute("UPDATE kb_files SET copy_path = ?2, bytes = ?3, modified = ?4 WHERE id = ?1", params![b.id, rel, r.bytes.len() as i64, r.modified]).map_err(err)?;
+            }
             // 内容没变、只是动过（修改时间变了）：记下现在的，再导文件夹时不再算「改过」
             Some(b) if b.sha256 == r.sha256 => {
                 c.execute("UPDATE kb_files SET bytes = ?2, modified = ?3 WHERE id = ?1", params![b.id, r.bytes.len() as i64, r.modified]).map_err(err)?;
@@ -668,10 +724,11 @@ pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Resu
             // 这条路径以前是别的内容，现在和另一份一样了：这一行改成指回那一份
             Some(b) => {
                 c.execute(
-                    "UPDATE kb_files SET sha256 = ?2, bytes = ?3, modified = ?4, meta = json_set(meta, '$.alias', ?5), attachment_id = ?6, updated_at = ?7 WHERE id = ?1",
-                    params![b.id, r.sha256, r.bytes.len() as i64, r.modified, f.id, f.attachment_id, now],
+                    "UPDATE kb_files SET sha256 = ?2, bytes = ?3, modified = ?4, meta = json_set(meta, '$.alias', ?5), attachment_id = ?6, updated_at = ?7, copy_path = ?8 WHERE id = ?1",
+                    params![b.id, r.sha256, r.bytes.len() as i64, r.modified, f.id, f.attachment_id, now, f.copy_path],
                 )
                 .map_err(err)?;
+                drop_copy(c, &studio, b.copy_path.as_deref())?;
             }
         }
         return done("same", &uid);
@@ -719,11 +776,28 @@ pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Resu
         if let Some(t) = f.meta.get("text") {
             meta["text"] = t.clone();
         }
+        // 改过的内容抄一份；旧的那一份没人记了就删掉，新的那份接过它的名字
+        let mut rel = copy_in(c, &studio, r)?;
+        if let Some(old) = f.copy_path.as_deref().filter(|o| *o != rel) {
+            let others: i64 = c.query_row("SELECT COUNT(*) FROM kb_files WHERE copy_path = ?1 AND id <> ?2", params![old, f.id], |x| x.get(0)).map_err(err)?;
+            if others == 0 && old.rsplit_once('/').map(|(d, _)| d) == rel.rsplit_once('/').map(|(d, _)| d) {
+                crate::sources::remove(&studio, old);
+                if let (Some(from), Some(to)) = (studio.abs(&rel), studio.abs(old))
+                    && std::fs::symlink_metadata(&to).is_err()
+                    && std::fs::rename(&from, &to).is_ok()
+                {
+                    rel = old.to_string();
+                }
+            }
+        }
         c.execute(
-            "UPDATE kb_files SET name = ?2, format = ?3, sha256 = ?4, ext = ?5, bytes = ?6, modified = ?7, meta = ?8, updated_at = ?9 WHERE id = ?1",
-            params![f.id, r.name, r.format.key(), r.sha256, r.ext, r.bytes.len() as i64, r.modified, meta.to_string(), now],
+            "UPDATE kb_files SET name = ?2, format = ?3, sha256 = ?4, ext = ?5, bytes = ?6, modified = ?7, meta = ?8, updated_at = ?9, copy_path = ?10 WHERE id = ?1",
+            params![f.id, r.name, r.format.key(), r.sha256, r.ext, r.bytes.len() as i64, r.modified, meta.to_string(), now, rel],
         )
         .map_err(err)?;
+        if f.copy_path.as_deref() != Some(rel.as_str()) {
+            drop_copy(c, &studio, f.copy_path.as_deref())?;
+        }
         let mid = store::material_id(c, &uid)?;
         match (&r.book, f.meta["text"].as_str()) {
             (Some(book), Some(text_uid)) => {
@@ -740,7 +814,7 @@ pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Resu
                 super::passages::write(c, mid, &r.blocks)?;
             }
         }
-        super::images::replace(c, root, mid, &r.images)?;
+        super::images::replace(c, &studio, mid, &r.images, &crate::sources::assets_dir(&rel))?;
         return done("updated", &uid);
     }
     let mut meta = r.meta.clone();
@@ -754,9 +828,10 @@ pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Resu
         }
         None => Material { kb: kb.into(), kind: r.format.kind().into(), title: r.title.clone(), sub: sub_of(r), stage: 0, ..Default::default() },
     };
+    let rel = copy_in(c, &studio, r)?;
     c.execute(
-        "INSERT INTO kb_files (path, name, format, sha256, ext, bytes, modified, meta, added_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-        params![path, r.name, r.format.key(), r.sha256, r.ext, r.bytes.len() as i64, r.modified, meta.to_string(), now],
+        "INSERT INTO kb_files (path, name, format, sha256, ext, bytes, modified, meta, added_at, updated_at, copy_path) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
+        params![path, r.name, r.format.key(), r.sha256, r.ext, r.bytes.len() as i64, r.modified, meta.to_string(), now, rel],
     )
     .map_err(err)?;
     let id = c.last_insert_rowid();
@@ -767,7 +842,7 @@ pub fn plant(c: &Connection, root: &Path, r: &Read, kb: &str, now: &str) -> Resu
     } else if r.book.is_none() {
         super::passages::write(c, saved.id, &r.blocks)?;
     }
-    super::images::replace(c, root, saved.id, &r.images)?;
+    super::images::replace(c, &studio, saved.id, &r.images, &crate::sources::assets_dir(&rel))?;
     let saved = store::material_get(c, &saved.uid)?;
     Ok(Planted { name: r.name.clone(), status: "new".into(), material: Some(saved), error: None })
 }
@@ -780,8 +855,8 @@ fn add_alias(c: &Connection, path: &str, r: &Read, to: &FileRow, now: &str) -> R
     }
     meta["alias"] = json!(to.id);
     c.execute(
-        "INSERT INTO kb_files (path, name, format, sha256, ext, bytes, modified, meta, added_at, updated_at, attachment_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
-        params![path, r.name, r.format.key(), r.sha256, r.ext, r.bytes.len() as i64, r.modified, meta.to_string(), now, to.attachment_id],
+        "INSERT INTO kb_files (path, name, format, sha256, ext, bytes, modified, meta, added_at, updated_at, attachment_id, copy_path) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)",
+        params![path, r.name, r.format.key(), r.sha256, r.ext, r.bytes.len() as i64, r.modified, meta.to_string(), now, to.attachment_id, to.copy_path],
     )
     .map_err(err)?;
     Ok(())
@@ -796,14 +871,14 @@ fn pdf_blocks_now(c: &Connection, material: i64, sha: &str) -> Result<(), String
     Ok(())
 }
 
-/// 「打开原文件」：原来的路径还在就开它，不在了开存进来的那一份（只读）
+/// 「打开原文件」：原来的路径还在就开它，不在了开存进来的那一份（Studio 的 `Sources/Files/` 里，只读）
 pub fn open_target(c: &Connection, root: &Path, material_uid: &str) -> Result<PathBuf, String> {
     let f = of_material(c, material_uid)?.ok_or("这份材料不是本机文件。")?;
     let original = PathBuf::from(&f.path);
     if original.is_file() {
         return Ok(original);
     }
-    store_at(root).original(&f.sha256, &f.ext)
+    stored_in(c, root, &f)
 }
 
 // ---------- 给模型的「文件」一组工具（engine-txt 的 txt_*） ----------
@@ -839,5 +914,5 @@ pub fn tool_file(c: &Connection, root: &Path, id: i64, kbs: &[String]) -> Result
             return Err(format!("{} 不在这段对话用的知识库里。", file_id(id)));
         }
     }
-    store_at(root).original(&f.sha256, &f.ext)
+    stored_in(c, root, &f)
 }

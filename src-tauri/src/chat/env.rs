@@ -421,7 +421,7 @@ impl Env for ChatEnv<'_> {
             return self.act(name, input, vision, f);
         }
         match name {
-            "propose_skill" => crate::project::skills::propose(&f.root, &self.state.paths.root, input),
+            "propose_skill" => crate::project::skills::propose(&f.root, &self.state.studio().skills(), input),
             _ => crate::project::read::call(f, name, input).map(|text| Said {
                 text,
                 card: None,

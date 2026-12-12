@@ -30,12 +30,6 @@ use serde_json::{Value, json};
 
 use crate::gateway::images::Image;
 use crate::net;
-use crate::web::snapshot::Snapshots;
-
-/// 对话里取回的网页的快照（图也在这里）
-pub fn snapshots(root: &Path) -> Snapshots {
-    Snapshots::at(root.join("web"))
-}
 
 /// 模型读一次网页最多附几张图（下载、页边注、能看图的模型）
 pub const IMAGES_PER_READ: usize = 8;
@@ -46,7 +40,8 @@ const IMAGE_MAX_BYTES: u64 = 8 * 1024 * 1024;
 pub struct Web {
     /// engine-web 的工具包（`web_fetch`、`web_find`）
     kit: Toolkit<engine_web::tools::Web>,
-    snapshots: Snapshots,
+    /// 数据目录：Studio 的位置从库里的设置取（原件放进 `Sources/Web/`），正文放缓存（`snapshot`）
+    data: PathBuf,
     /// 下文中的图
     transport: Arc<dyn Transport>,
     image_opts: FetchOptions,
@@ -107,7 +102,7 @@ pub fn kit(s: &Setup) -> Web {
     let transport = w.transport.clone();
     Web {
         kit: engine_web::tools::toolkit_with(w),
-        snapshots: snapshots(s.root),
+        data: s.root.to_path_buf(),
         transport,
         // 图常在别的网站（图床、CDN）：跟过去；是网页让 App 去取的，不算模型发起
         image_opts: FetchOptions { max_bytes: IMAGE_MAX_BYTES, follow_other_sites: true, ..net::options() },
@@ -123,7 +118,7 @@ pub(crate) fn mock(root: &Path, seen: Arc<SeenUrls>, transport: Arc<dyn Transpor
     w.app = net::app_name().into();
     w.seen = Some(seen);
     w.app_article = true;
-    Web { kit: engine_web::tools::toolkit_with(w), snapshots: snapshots(root), transport, image_opts: net::mock_options(), images_dir: root.join("chat-images") }
+    Web { kit: engine_web::tools::toolkit_with(w), data: root.to_path_buf(), transport, image_opts: net::mock_options(), images_dir: root.join("chat-images") }
 }
 
 /// 交给 engine-web 的调用方：没有密钥、不读文件、要问的不问（只在本机取，不花钱）
@@ -204,10 +199,9 @@ pub fn fetch(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option
         let bytes = bytes_of(att.content)?;
         let ex = crate::web::content::extract(&bytes, Some(&att.mime_type), &final_url)?;
         let text = ex.text.map_err(|why| format!("取回来了，但取不出文字：{why}"))?;
-        let sha = web.snapshots.put(&bytes, ex.ext)?;
-        web.snapshots.put_text(&sha, &text)?;
+        let sha = zotero_import::util::sha256_hex(&bytes);
         let page = store::NewPage { url: u, final_url: &final_url, title: ex.title.as_deref().unwrap_or(""), sha256: &sha, ext: ex.ext, kind: ex.kind.key(), fetched_at: &fetched_at, blocks: store::paged_chunks(&text), ..Default::default() };
-        return db.with(|c| store::save(c, &page, conversation));
+        return save_page(web, db, page, &bytes, &text, conversation);
     }
     let a = &d["article"];
     let att = atts.next().ok_or("取回来了，但原件没交回来。")?;
@@ -219,8 +213,7 @@ pub fn fetch(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option
         return Err("取回来了，但这一页没有文字（可能是图片或要登录）。".into());
     }
     let text: String = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n\n") + "\n";
-    let sha = web.snapshots.put(&original, ext)?;
-    web.snapshots.put_text(&sha, &text)?;
+    let sha = zotero_import::util::sha256_hex(&original);
     let title = a["title"].as_str().or(d["title"].as_str()).unwrap_or("").to_string();
     let kind = a["kind"].as_str().unwrap_or("html").to_string();
     let page = store::NewPage {
@@ -236,8 +229,37 @@ pub fn fetch(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option
         paper: a.get("paper").filter(|p| p.is_object()).map(Value::to_string),
         blocks,
         images,
+        ..Default::default()
     };
-    db.with(|c| store::save(c, &page, conversation))
+    save_page(web, db, page, &original, &text, conversation)
+}
+
+/// 存一页：正文进缓存；原件放进 Studio 的 `Sources/Web/<主机名>/<标题>.<扩展名>`（同一个网址同样的内容已经存过就是那一页，不再放）
+fn save_page(web: &Web, db: &impl crate::kb::Db, page: store::NewPage<'_>, bytes: &[u8], text: &str, conversation: Option<&str>) -> Result<i64, String> {
+    snapshot::put_text(&web.data, page.sha256, text)?;
+    if let Some(id) = db.with(|c| store::existing(c, page.final_url, page.sha256))? {
+        return Ok(id);
+    }
+    let studio = db.with(|c| Ok(crate::studio::resolve(c, &web.data)))?;
+    let rel = crate::sources::write_new(&studio, &crate::sources::web_dir(page.final_url), &crate::sources::web_stem(page.title, page.final_url), page.ext, bytes)?;
+    let page = store::NewPage { path: Some(&rel), size: Some(bytes.len() as i64), ..page };
+    let saved = db.with(|c| {
+        let id = store::save(c, &page, conversation)?;
+        // 中间别处存了同一页（那一页记着别的位置）：这一份不要
+        Ok((id, store::page(c, id)?.and_then(|p| p.path)))
+    });
+    match saved {
+        Ok((id, kept)) => {
+            if kept.as_deref() != Some(rel.as_str()) {
+                crate::sources::remove(&studio, &rel);
+            }
+            Ok(id)
+        }
+        Err(e) => {
+            crate::sources::remove(&studio, &rel);
+            Err(e)
+        }
+    }
 }
 
 /// 引擎分好的段 → 要存的块（标题、表格一行、列表一项、代码块各算一块）和图（记在前面那一块后面）
@@ -379,11 +401,15 @@ pub const IMAGES_PER_PLANT: usize = 24;
 
 /// 同 `fetch_images`，最多 `limit` 张
 pub fn fetch_images_up_to(web: &Web, db: &impl crate::kb::Db, blocks: &[i64], limit: usize, cancel: &AtomicBool) -> Result<Vec<store::Image>, String> {
-    let all = db.with(|c| store::images_after(c, blocks))?;
+    let (studio, all) = db.with(|c| Ok((crate::studio::resolve(c, &web.data), store::images_after(c, blocks)?)))?;
     let mut out = Vec::new();
-    for im in all.into_iter().filter(|im| im.error.is_none()).take(limit) {
+    for mut im in all.into_iter().filter(|im| im.error.is_none()).take(limit) {
         if im.sha256.is_some() {
-            out.push(im);
+            // 下过的：在 Studio 里找到它（挪了的认回来）；找不到的不给
+            im.file = db.with(|c| store::image_file(c, &studio, &im))?;
+            if im.file.is_some() {
+                out.push(im);
+            }
             continue;
         }
         let got = net::linked(cancel, |c| engine_web::fetch(&im.url, &web.image_opts, web.transport.as_ref(), c)).map_err(|e| net::message(&e));
@@ -392,18 +418,36 @@ pub fn fetch_images_up_to(web: &Web, db: &impl crate::kb::Db, blocks: &[i64], li
             if f.truncated {
                 return Err("图太大，没下载".into());
             }
-            Ok((web.snapshots.put(&f.bytes, ext)?, ext))
+            let dir = db.with(|c| image_dir(c, im.page_id))?;
+            let rel = crate::sources::write_new(&studio, &dir, &image_stem(&im), ext, &f.bytes)?;
+            Ok((zotero_import::util::sha256_hex(&f.bytes), ext, rel, f.bytes.len() as i64))
         });
         match saved {
-            Ok((sha, ext)) => {
-                db.with(|c| store::image_done(c, im.id, Ok((&sha, ext))))?;
-                out.push(store::Image { sha256: Some(sha), ext: Some(ext.into()), ..im });
+            Ok((sha, ext, rel, size)) => {
+                db.with(|c| store::image_done(c, im.id, Ok(store::Got { sha256: &sha, ext, path: &rel, size })))?;
+                let file = studio.abs(&rel);
+                out.push(store::Image { sha256: Some(sha), ext: Some(ext.into()), path: Some(rel), size: Some(size), file, ..im });
             }
             Err(why) if why == "已停止" => return Err(why),
             Err(why) => db.with(|c| store::image_done(c, im.id, Err(&why)))?,
         }
     }
     Ok(out)
+}
+
+/// 一页的图放在哪（相对 Studio）：网页原件旁边的 `<标题>.assets/`（3.0.0 以前存的页没有位置：照网址和标题算）
+fn image_dir(c: &Connection, page: i64) -> Result<String, String> {
+    let p = store::page(c, page)?.ok_or("这一页不在了。")?;
+    let main = p.path.clone().unwrap_or_else(|| format!("{}/{}.{}", crate::sources::web_dir(&p.final_url), crate::sources::web_stem(&p.title, &p.final_url), p.ext));
+    Ok(crate::sources::assets_dir(&main))
+}
+
+/// 图的文件名：网址最后一段的主干；没有用「图 <第几张>」
+fn image_stem(im: &store::Image) -> String {
+    let last = im.url.split(['?', '#']).next().unwrap_or("").trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let last = crate::originals::cap_to(&crate::originals::clean(&crate::protocol::decoded(last)), 60);
+    let stem = std::path::Path::new(&last).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    if stem.is_empty() || im.url.ends_with('/') { format!("图 {}", im.id) } else { stem }
 }
 
 /// 文献页给的 PDF 网址取回原件（1.3.0 第 5 期「导入文献库」）：经引擎抓（同一套每站限速、跟跳转），最多 `max_mb` MB，
@@ -439,8 +483,8 @@ pub fn image_ext(b: &[u8]) -> Option<&'static str> {
 
 /// 下好的图给能看图的模型：长边超过 1568 像素或太大的先用系统的 sips 缩成 JPEG（Mac 上），缩不了又太大的不给
 pub fn for_model(web: &Web, im: &store::Image, label: &str) -> Option<Image> {
-    let (sha, ext) = (im.sha256.as_deref()?, im.ext.as_deref()?);
-    let path = web.snapshots.original(sha, ext).ok()?;
+    let ext = im.ext.as_deref()?;
+    let path = im.file.clone()?;
     let bytes = std::fs::read(&path).ok()?;
     let media = |e: &str| match e {
         "png" => "image/png",

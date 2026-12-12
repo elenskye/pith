@@ -152,10 +152,7 @@ pub fn passage_pdf(c: &Connection, paths: &crate::paths::DataPaths, p: &super::p
     }
     let (kind, r): (Option<String>, Option<String>) = c.query_row("SELECT source_kind, source_ref FROM kb_materials WHERE id = ?1", [p.material_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
     let f = super::files::of_source(c, kind.as_deref(), r.as_deref())?.filter(|f| f.format == "pdf").ok_or("这一段不是从 PDF 来的。")?;
-    let path = super::files::store_at(&paths.root).original(&f.sha256, &f.ext)?;
-    if !path.is_file() {
-        return Err("这份 PDF 存进来的那一份不在了。".into());
-    }
+    let path = super::files::stored_in(c, &paths.root, &f)?;
     Ok((path, f.sha256))
 }
 

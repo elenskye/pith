@@ -347,6 +347,43 @@ pub fn create(c: &Connection, fence: &Fence, home_default: &Path, t: &Templates,
     Ok(Created { project: store::get(c, &uid)?, how, wrote: wrote.map(|(_, w)| w).unwrap_or_default() })
 }
 
+/// 启动时把 Studio 里的项目认回来（3.0.0：清库以后、换了 Studio 以后靠它）：只看 `Studio/*/` 和 `Studio/Projects/*/` 两层的
+/// `.pith/project.json`（不往深里找、不读别的文件；`Library/` 这些放原件的跳过），库里没有这个 uid 的照它挂回来（名字用文件夹名）。
+/// 交回挂回来的项目 uid
+pub fn adopt(c: &Connection, fence: &Fence, studio: &crate::studio::Studio, now: &str) -> Result<Vec<String>, String> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for base in [studio.root.clone(), studio.projects()] {
+        let Ok(rd) = std::fs::read_dir(&base) else { continue };
+        let mut found: Vec<PathBuf> = rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect();
+        found.sort();
+        dirs.extend(found.into_iter().filter(|d| !d.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))));
+    }
+    let mut out = Vec::new();
+    for dir in dirs {
+        if studio.sealed().iter().any(|s| dir.starts_with(s)) {
+            continue;
+        }
+        let Some(uid) = read_marker(&dir) else { continue };
+        if store::find(c, &uid)?.is_some() {
+            continue;
+        }
+        let root = roots::real(&dir);
+        let root_s = root.to_string_lossy().into_owned();
+        if fence.check(&root, &store::taken(c, None)?).is_err() {
+            continue;
+        }
+        let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let Ok(name) = check_name(&folder) else { continue };
+        let slug = check_slug(&guess_slug(&folder)).unwrap_or_else(|_| "project".into());
+        let new = New { uid: Some(uid.clone()), name, slug, kind: None, root: root_s, initialized: true, kbs: vec![] };
+        match store::insert(c, &new, now) {
+            Ok(_) => out.push(uid),
+            Err(e) => eprintln!("项目「{folder}」没认回来：{e}"),
+        }
+    }
+    Ok(out)
+}
+
 /// 文件夹里 `.pith/project.json` 记的 uid。这个文件是外面来的（解压的、克隆的、别人给的）：不像 uid 的当没有
 pub fn read_marker(root: &Path) -> Option<String> {
     let text = std::fs::read_to_string(root.join(MARKER)).ok()?;

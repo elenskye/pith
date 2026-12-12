@@ -894,9 +894,9 @@ const handlers: Record<string, (a: Args) => unknown> = {
   backups_restore: ({ fileName }) => {
     const b = backups.find((x) => x.fileName === fileName) ?? fail("找不到这份备份，可能已经被清理了");
     const safety = addBackup("before-restore");
-    return { source: b.fileName, safetyBackup: safety.fileName, fromSchema: 5, toSchema: 5, counts: counts(), checks: [], filesCopied: 0, filesKept: 0, missingFiles: 0, dataFiles: 0, dataFilesBad: 0 } satisfies RestoreReport;
+    return { source: b.fileName, safetyBackup: safety.fileName, fromSchema: 5, toSchema: 5, counts: counts(), checks: [], filesCopied: 0, filesKept: 0, missingFiles: 0 } satisfies RestoreReport;
   },
-  export_create: ({ dir }) => ({ path: `${dir}/Pith 导出 ${stampOf(new Date())}`, counts: counts(), checks: tableChecks(), missingFiles: [], dataFiles: 3 }),
+  export_create: ({ dir }) => ({ path: `${dir}/Pith 导出 ${stampOf(new Date())}`, counts: counts(), checks: tableChecks(), missingFiles: [] }),
   export_reveal: () => null,
   export_inspect: ({ dir }) => {
     if (!String(dir).includes("导出")) fail("这个文件夹里没有 library.json，不是 Pith 的整库导出");
@@ -904,7 +904,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
   export_restore: ({ dir }) => {
     const safety = addBackup("before-restore");
-    return { source: String(dir), safetyBackup: safety.fileName, fromSchema: 5, toSchema: 5, counts: counts(), checks: tableChecks(), filesCopied: 2, filesKept: 1, missingFiles: 1, dataFiles: 3, dataFilesBad: 0 } satisfies RestoreReport;
+    return { source: String(dir), safetyBackup: safety.fileName, fromSchema: 5, toSchema: 5, counts: counts(), checks: tableChecks(), filesCopied: 2, filesKept: 1, missingFiles: 1 } satisfies RestoreReport;
   },
   import_zotero_preview: ({ dir, baseDir }) => zoteroPreview(dir as string, (baseDir as string | null) ?? null),
   import_zotero_run: ({ dir }) => {

@@ -5,7 +5,7 @@
 use crate::common::err;
 use rusqlite::{Connection, OptionalExtension};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const SCHEME: &str = "rl-file";
 
@@ -52,9 +52,9 @@ pub fn decoded(path: &str) -> String {
 }
 
 /// 一个地址是什么：网页的图、知识库的图、知识库的本机文件，都不是就当附件 id
-pub fn locate_any(c: &Connection, root: &Path, studio: &crate::studio::Studio, uri_path: &str) -> Result<Located, Reply> {
+pub fn locate_any(c: &Connection, studio: &crate::studio::Studio, uri_path: &str) -> Result<Located, Reply> {
     let p = decoded(uri_path);
-    locate_web_image(c, root, &p).or_else(|| locate_kb_image(c, root, &p)).or_else(|| locate_kb_file(c, root, &p)).unwrap_or_else(|| locate(c, studio, &p))
+    locate_web_image(c, studio, &p).or_else(|| locate_kb_image(c, studio, &p)).or_else(|| locate_kb_file(c, studio, &p)).unwrap_or_else(|| locate(c, studio, &p))
 }
 
 fn mime_of(ext: &str) -> Option<&'static str> {
@@ -68,25 +68,29 @@ fn mime_of(ext: &str) -> Option<&'static str> {
     })
 }
 
-/// 对话里取回的网页的图（1.3.0）：`/web-image/<id>` → 下载好了的那张（在网页快照的目录里）。没下载的 404
-pub fn locate_web_image(c: &Connection, data_dir: &Path, uri_path: &str) -> Option<Result<Located, Reply>> {
+/// 对话里取回的网页的图（1.3.0）：`/web-image/<id>` → 下载好了的那张（Studio 的 `Sources/Web/…/<标题>.assets/`，挪了的认回来）。没下载的 404
+pub fn locate_web_image(c: &Connection, studio: &crate::studio::Studio, uri_path: &str) -> Option<Result<Located, Reply>> {
     let rest = uri_path.trim_start_matches('/').strip_prefix("web-image/")?;
     let Some(id) = rest.split(['/', '?', '#']).next().and_then(|s| s.parse::<i64>().ok()) else { return Some(Err(Reply::error(400, "地址不对：应为 rl-file://localhost/web-image/<id>"))) };
     Some(match crate::web::store::image(c, id) {
         Err(e) => Err(Reply::error(500, &e)),
         Ok(None) => Err(Reply::error(404, "找不到这张图")),
-        Ok(Some(im)) => match (im.sha256, im.ext.as_deref().and_then(mime_of)) {
-            (Some(sha), Some(mime)) => crate::web::snapshots(data_dir).original(&sha, im.ext.as_deref().unwrap_or("")).map(|path| Located { path, mime }).map_err(|e| Reply::error(404, &e)),
+        Ok(Some(im)) => match (im.path.is_some(), im.ext.as_deref().and_then(mime_of)) {
+            (true, Some(mime)) => match crate::web::store::image_file(c, studio, &im) {
+                Ok(Some(path)) => Ok(Located { path, mime }),
+                Ok(None) => Err(Reply::error(404, "这张图的文件不在了")),
+                Err(e) => Err(Reply::error(500, &e)),
+            },
             _ => Err(Reply::error(404, "这张图还没下载")),
         },
     })
 }
 
 /// 知识库里的图（1.3.0 第 4 期）：`/kb-image/<id>` → 存进来的那张（`kb::images`，PNG、JPEG、GIF、WebP）
-pub fn locate_kb_image(c: &Connection, data_dir: &Path, uri_path: &str) -> Option<Result<Located, Reply>> {
+pub fn locate_kb_image(c: &Connection, studio: &crate::studio::Studio, uri_path: &str) -> Option<Result<Located, Reply>> {
     let rest = uri_path.trim_start_matches('/').strip_prefix("kb-image/")?;
     let Some(id) = rest.split(['/', '?', '#']).next().and_then(|s| s.parse::<i64>().ok()) else { return Some(Err(Reply::error(400, "地址不对：应为 rl-file://localhost/kb-image/<id>"))) };
-    Some(match crate::kb::images::file(c, data_dir, id) {
+    Some(match crate::kb::images::file(c, studio, id) {
         Err(e) => Err(Reply::error(500, &e)),
         Ok(None) => Err(Reply::error(404, "找不到这张图")),
         Ok(Some((path, ext, _))) => match mime_of(&ext) {
@@ -97,16 +101,16 @@ pub fn locate_kb_image(c: &Connection, data_dir: &Path, uri_path: &str) -> Optio
 }
 
 /// `rl-file://localhost/kb-file/<kb_files.id>`：种进知识库的本机 PDF 存进来的那一份（1.3.0 第 5 期，阅读器只看）
-pub fn locate_kb_file(c: &Connection, data_dir: &Path, uri_path: &str) -> Option<Result<Located, Reply>> {
+pub fn locate_kb_file(c: &Connection, studio: &crate::studio::Studio, uri_path: &str) -> Option<Result<Located, Reply>> {
     let rest = uri_path.trim_start_matches('/').strip_prefix("kb-file/")?;
     let Some(id) = rest.split(['/', '?', '#']).next().and_then(|s| s.parse::<i64>().ok()) else { return Some(Err(Reply::error(400, "地址不对：应为 rl-file://localhost/kb-file/<id>"))) };
     Some(match crate::kb::files::file(c, id) {
         Err(e) => Err(Reply::error(500, &e)),
         Ok(None) => Err(Reply::error(404, "知识库里没有这份文件")),
         Ok(Some(f)) if f.format != "pdf" => Err(Reply::error(415, "这份不是 PDF")),
-        Ok(Some(f)) => match crate::kb::files::store_at(data_dir).original(&f.sha256, &f.ext) {
-            Ok(path) if path.is_file() => Ok(Located { path, mime: "application/pdf" }),
-            _ => Err(Reply::error(404, "存进来的那一份不在了")),
+        Ok(Some(f)) => match crate::kb::files::stored(c, studio, &f) {
+            Ok(path) => Ok(Located { path, mime: "application/pdf" }),
+            Err(e) => Err(Reply::error(404, &e)),
         },
     })
 }
@@ -294,11 +298,11 @@ mod tests {
         assert_eq!(decoded("/web-image%2f3?x=%E5%9B%BE"), "/web-image/3?x=图");
         assert_eq!(decoded("/1"), "/1");
         assert_eq!(decoded("/50%"), "/50%", "不完整的不动");
-        let (c, dir, st) = setup("protocol-decode");
-        assert_eq!(locate_any(&c, &dir, &st, "/1").unwrap().mime, "application/pdf");
+        let (c, _dir, st) = setup("protocol-decode");
+        assert_eq!(locate_any(&c, &st, "/1").unwrap().mime, "application/pdf");
         // 编过码的知识库图走到知识库那一支（这张库里没有知识库的表：不是把它当附件 id 报 400）
-        assert_ne!(locate_any(&c, &dir, &st, "/kb-image%2F11").unwrap_err().status, 400);
-        assert_ne!(locate_any(&c, &dir, &st, "/kb-file%2F2").unwrap_err().status, 400);
+        assert_ne!(locate_any(&c, &st, "/kb-image%2F11").unwrap_err().status, 400);
+        assert_ne!(locate_any(&c, &st, "/kb-file%2F2").unwrap_err().status, 400);
     }
 
     #[test]

@@ -369,7 +369,6 @@ pub fn plant_one_with(state: &crate::AppState, kb: &str, p: &str, backed: &std::
     let path = PathBuf::from(p);
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(p).to_string();
     let done = files::read(&path).and_then(|r| {
-        files::store_at(&state.paths.root).put(&r.bytes, &r.ext)?;
         state.with_db(|c| {
             // 书（EPUB）照解析成文本的规矩先做一份「导入前」备份：要在事务外面（`VACUUM INTO` 不能在事务里跑）
             if r.book.is_some() && !backed.get() {

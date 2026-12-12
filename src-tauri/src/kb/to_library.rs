@@ -36,7 +36,7 @@ pub const PAPER_PDF_MB: u64 = 100;
 #[derive(Clone, Debug)]
 pub enum Plan {
     /// 种进来的本机 PDF：本机文件那一行、存进来的那一份
-    Pdf { material: i64, uid: String, title: String, file: FileRow, path: PathBuf },
+    Pdf { material: i64, uid: String, title: String, file: Box<FileRow>, path: PathBuf },
     /// 网页文献页：引擎读出的文献信息、网页的网址
     Paper { material: i64, uid: String, title: String, paper: Value, url: Option<String> },
 }
@@ -70,11 +70,8 @@ pub fn plan(c: &Connection, root: &Path, uid: &str) -> Result<Plan, String> {
             let f = files::file(c, r.parse().map_err(|_| "这份材料的来源不对。".to_string())?)?.ok_or("这份本机文件的记录不在了。")?;
             match f.format.as_str() {
                 "pdf" => {
-                    let path = files::store_at(root).original(&f.sha256, &f.ext)?;
-                    if !path.is_file() {
-                        return Err(format!("「{title}」存进来的那一份不在了。"));
-                    }
-                    Ok(Plan::Pdf { material: m.id, uid: m.uid, title, file: f, path })
+                    let path = files::stored_in(c, root, &f)?;
+                    Ok(Plan::Pdf { material: m.id, uid: m.uid, title, file: Box::new(f), path })
                 }
                 "html" if f.meta["paper"].is_object() && m.item.is_none() => Ok(Plan::Paper { material: m.id, uid: m.uid, title, paper: f.meta["paper"].clone(), url: f.meta["pageUrl"].as_str().map(str::to_string) }),
                 _ => Err(format!("「{title}」不是 PDF，也不是文献页。")),

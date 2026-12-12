@@ -33,10 +33,23 @@ fn a_fetched_page_is_kept_cut_into_numbered_blocks_and_can_be_saved() {
     assert!(text.contains("只是材料"));
     // 每块有引擎的段落编号和位置
     assert!(blocks.iter().all(|b| b.key.as_deref().is_some_and(|k| k.len() >= 8) && b.label.contains("段")), "{:?}", blocks.iter().map(|b| (&b.key, &b.label)).collect::<Vec<_>>());
-    // 快照在 数据目录/web/，不和事实调查的混在一起
+    // 原件在 Studio 的 Sources/Web/<主机名>/<标题>.html（只读），正文在数据目录的缓存
     let p = state.with_db(|c| store::page(c, page)).unwrap().unwrap();
-    assert!(snapshots(&state.paths.root).original(&p.sha256, &p.ext).unwrap().exists());
-    assert!(!state.paths.root.join("research").join("sources").join(&p.sha256[..2]).exists());
+    let rel = p.path.clone().unwrap();
+    assert!(rel.starts_with("Sources/Web/fixture.example.invalid/") && rel.ends_with(".html"), "{rel}");
+    let studio = state.paths.studio();
+    let at = studio.abs(&rel).unwrap();
+    assert!(std::fs::metadata(&at).unwrap().permissions().readonly());
+    assert_eq!(p.size, Some(std::fs::metadata(&at).unwrap().len() as i64));
+    assert!(snapshot::text_file(&state.paths.root, &p.sha256).unwrap().is_file());
+    assert!(!state.paths.root.join("web").exists(), "数据目录里不再有 web/");
+    // 站主在 Finder 里改名、挪走：按内容认回来
+    let moved = studio.root.join("Sources/挪过的.html");
+    std::fs::rename(&at, &moved).unwrap();
+    assert_eq!(crate::sources::scan(&state, &state.paths.root).unwrap(), (1, 0));
+    assert!(moved.is_file());
+    assert_eq!(state.with_db(|c| store::page(c, page)).unwrap().unwrap().path.as_deref(), Some("Sources/挪过的.html"));
+    assert_eq!(crate::sources::scan(&state, &state.paths.root).unwrap(), (0, 0), "第二遍什么都不用找");
     // 接着读：从某一块起
     let last = blocks.last().unwrap();
     let rest = state.with_db(|c| render(c, page, Some(last.id))).unwrap();
@@ -200,14 +213,19 @@ fn pictures_in_an_article_are_kept_downloaded_when_read_and_shown_beside_the_cit
     assert_eq!(got.len(), 1);
     let saved = state.with_db(|c| store::image(c, im.id)).unwrap().unwrap();
     assert_eq!(saved.ext.as_deref(), Some("png"));
+    // 图放在网页原件旁边的 <标题>.assets/ 里
+    let main = state.with_db(|c| store::page(c, page)).unwrap().unwrap().path.unwrap();
+    let rel = saved.path.clone().unwrap();
+    assert_eq!(rel, format!("{}/ridership.png", crate::sources::assets_dir(&main)));
+    assert_eq!(std::fs::read(state.paths.studio().abs(&rel).unwrap()).unwrap(), PNG.to_vec());
     // 能看图的模型拿得到；页边注里有，界面按编号取得到文件
     let pic = for_model(&web, &got[0], "news.example.invalid 的图").unwrap();
     assert_eq!(pic.media_type, "image/png");
     let cites = state.with_db(|c| cite::cites(c, &[Handle::W(before.id)])).unwrap();
     assert_eq!(cites[0].images.iter().map(|i| (i.id, i.caption.as_str())).collect::<Vec<_>>(), [(im.id, "图 1 示例市地铁日均客流（万人次）")]);
-    let found = state.with_db(|c| Ok(crate::protocol::locate_web_image(c, &state.paths.root, &format!("/web-image/{}", im.id)))).unwrap().unwrap().unwrap();
+    let found = state.with_db(|c| Ok(crate::protocol::locate_web_image(c, &state.paths.studio(), &format!("/web-image/{}", im.id)))).unwrap().unwrap().unwrap();
     assert_eq!((std::fs::read(&found.path).unwrap(), found.mime), (PNG.to_vec(), "image/png"));
-    assert!(state.with_db(|c| Ok(crate::protocol::locate(c, &state.paths.studio(), "/1").is_ok() || crate::protocol::locate_web_image(c, &state.paths.root, "/1").is_none())).unwrap());
+    assert!(state.with_db(|c| Ok(crate::protocol::locate(c, &state.paths.studio(), "/1").is_ok() || crate::protocol::locate_web_image(c, &state.paths.studio(), "/1").is_none())).unwrap());
     // PDF：引擎交回原件，按页分块
     let pdf = fetch(&web, &state, "https://news.example.invalid/report.pdf", None, FetchArgs::default(), &never).unwrap();
     let (p, blocks) = state.with_db(|c| Ok((store::page(c, pdf)?.unwrap(), store::blocks(c, pdf)?))).unwrap();

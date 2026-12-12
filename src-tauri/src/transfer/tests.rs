@@ -120,7 +120,7 @@ fn digests(t: &BTreeMap<String, Table>) -> BTreeMap<String, Digest> {
 
 fn export_of(lib: &Lib, to: &Path) -> ExportReport {
     std::fs::create_dir_all(to).unwrap();
-    export(&snapshot(&lib.c).unwrap(), &lib.paths.studio(), &lib.paths.root, to, "0.1.0-test").unwrap()
+    export(&snapshot(&lib.c).unwrap(), &lib.paths.studio(), to, "0.1.0-test").unwrap()
 }
 
 /// App 的读取在这个库上全部能用（升级、恢复之后跑）
@@ -227,8 +227,9 @@ fn export_writes_folder_and_passes_self_check() {
     assert!(files.iter().any(|f| f.path.ends_with("images/fig1.png")), "快照旁边的资源文件也在");
     let listed: Vec<StudioFile> = serde_json::from_slice(&std::fs::read(dir.join(FILES_JSON)).unwrap()).unwrap();
     assert_eq!(listed, files);
+    assert!(files.iter().any(|f| f.path.starts_with("Sources/Files/")), "种进知识库的本机文件抄在 Sources/Files/，跟着导出");
     for f in &files {
-        assert!(f.path.starts_with("Library/"), "{}", f.path);
+        assert!(f.path.starts_with("Library/") || f.path.starts_with("Sources/"), "{}", f.path);
         let p = dir.join(FILES_DIR).join(&f.path);
         assert_eq!(std::fs::metadata(&p).unwrap().len(), f.size);
         assert_eq!(zotero_import::util::hash_file(&p).unwrap().0, f.sha256);
@@ -428,6 +429,14 @@ fn migrations_only_add() {
     }
 }
 
+/// 现在的代码读 `kb_files.copy_path`（0035）：在旧版的库上调它之前补上这一列（App 里的库总在最新版）
+fn with_copy_path(c: &Connection) {
+    let has: bool = one::<i64>(c, "SELECT COUNT(*) FROM pragma_table_info('kb_files') WHERE name = 'copy_path'") > 0;
+    if !has {
+        c.execute_batch("ALTER TABLE kb_files ADD COLUMN copy_path TEXT").unwrap();
+    }
+}
+
 /// 0022 重建 passages（AUTOINCREMENT）：编号、图挂的块原样留着，旧的 [P123] 还打得开；删了编号最大的再加，不会重用
 #[test]
 fn passage_ids_survive_the_rebuild() {
@@ -441,6 +450,7 @@ fn passage_ids_survive_the_rebuild() {
     };
     let before = rows(&c);
     assert!(before.len() > 3);
+    with_copy_path(&c);
     let cite_before = crate::kb::cite::cites(&c, &[crate::kb::cite::Handle::P(top)]).unwrap();
     assert_eq!(cite_before.len(), 1);
 
@@ -452,6 +462,7 @@ fn passage_ids_survive_the_rebuild() {
     assert!(sql.contains("AUTOINCREMENT") && sql.contains("STRICT"), "{sql}");
     assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'passages_anchor'"), 1);
     assert_eq!(one::<i64>(&c, "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%keep%' OR name = 'passages_v22'"), 0);
+    with_copy_path(&c);
     let cite_after = crate::kb::cite::cites(&c, &[crate::kb::cite::Handle::P(top)]).unwrap();
     assert_eq!(cite_after, cite_before, "旧的引用打开还是同一段");
     let at = crate::kb::commands::passage_where(&c, top).unwrap().unwrap();
@@ -712,7 +723,7 @@ fn exports_from_before_the_reset_are_refused() {
     let (old, _) = project(&dump(&lib.c).unwrap(), 3);
     let out = lib._dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
-    let e = export(&snapshot(&old).unwrap(), &lib.paths.studio(), &lib.paths.root, &out, "0.1.0-old").err().unwrap();
+    let e = export(&snapshot(&old).unwrap(), &lib.paths.studio(), &out, "0.1.0-old").err().unwrap();
     assert!(e.contains("旧版本"), "{e}");
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "没有留下半成品");
 }
@@ -751,6 +762,13 @@ fn frozen_fixtures_upgrade_to_latest() {
             use_after_reset(&c);
             continue;
         }
+        // 3.0.0 开发中冻的样本是格式版本 2（还带 data/）：照旧拒收；库的表和现在一样，换成现在的格式版本再试升级
+        let text = std::fs::read_to_string(dir.join(JSON_NAME)).unwrap();
+        let old = format!("\"formatVersion\": {},", FORMAT_VERSION - 1);
+        if text.contains(&old) {
+            assert!(prepare_export(&dir, None, false).err().unwrap().contains("旧版本"), "{name}");
+            std::fs::write(dir.join(JSON_NAME), text.replacen(&old, &format!("\"formatVersion\": {FORMAT_VERSION},"), 1)).unwrap();
+        }
         let p = prepare_export(&dir, None, false).unwrap_or_else(|e| panic!("{name}：{e}"));
         assert_eq!(p.from_schema, v);
         assert!(p.checks.iter().all(|c| c.ok));
@@ -775,7 +793,7 @@ fn freeze_fixture() {
     let (at, _) = project(&dump(&lib.c).unwrap(), v);
     let out = lib._dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
-    let r = export(&snapshot(&at).unwrap(), &lib.paths.studio(), &lib.paths.root, &out, env!("CARGO_PKG_VERSION")).unwrap();
+    let r = export(&snapshot(&at).unwrap(), &lib.paths.studio(), &out, env!("CARGO_PKG_VERSION")).unwrap();
     // 临时目录的路径换成固定的占位（不把本机路径写进仓库），摘要随之重算
     // （真身、写法两种都换：macOS 的临时目录真身在 /private 下面）
     let base = lib._dir.to_string_lossy().into_owned();
@@ -844,7 +862,7 @@ fn real_copy_export() {
     let out = dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
     let t = std::time::Instant::now();
-    let r = export(&snapshot(&c).unwrap(), &paths.studio(), &paths.root, &out, "real").unwrap();
+    let r = export(&snapshot(&c).unwrap(), &paths.studio(), &out, "real").unwrap();
     let export_secs = t.elapsed().as_secs_f64();
     let json_kb = std::fs::metadata(Path::new(&r.path).join(JSON_NAME)).unwrap().len() / 1024;
 

@@ -284,7 +284,10 @@ pub fn read_one(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &I
             _ => Err("不是文件".into()),
         }),
         // 种进知识库的本机 PDF：存进来的那一份
-        (None, Some(_)) => crate::kb::files::store_at(&paths.root).original(&todo.sha256, "pdf"),
+        (None, Some(id)) => db.with(|c| match crate::kb::files::file(c, id)? {
+            Some(f) => crate::kb::files::stored_in(c, &paths.root, &f),
+            None => Err("知识库里没有这份 PDF".into()),
+        }),
         (None, None) => Err("不知道读哪一份".into()),
     };
     let path = match path {
