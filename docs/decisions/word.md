@@ -1,6 +1,6 @@
 # Word
 
-管 Word 引文、排版 Agent、Word 的底子。做法见 `docs/architecture.md`「旧流程」，Word 端到端怎么测见 `docs/testing.md`「真窗口」。Word 里的字一律英文（`CLAUDE.md` 规则 5）。
+管 Word 引文、排版 Agent、Word 的底子。做法见 `docs/architecture.md`「Word」，Word 端到端怎么测见 `docs/testing.md`「真窗口」。Word 里的字一律英文（`CLAUDE.md` 规则 5）。
 
 ## 接入路线
 
@@ -10,7 +10,7 @@
 
 ## 底子（engine-word）
 
-- OOXML 局部编辑：zip 里没改的部件、XML 里没改的节点原字节写回；写出前用另一套解析器（roxmltree）独立核对，不过不交付。只处理副本，原文件不动。2.0.5 起排版器、校验器、包和 XML 树都用 engine-word 的（原来的 docx-engine 原样搬去的）；引文、宏、模板在 `crates/pith-word`，写进去的字先去掉 XML 不允许的控制字符（`pith_word::xml`）。
+- OOXML 局部编辑：zip 里没改的部件、XML 里没改的节点原字节写回；写出前用另一套解析器（roxmltree）独立核对，不过不交付。只处理副本，原文件不动。排版器、校验器、包和 XML 树都用 engine-word 的；引文、宏、模板在 `crates/pith-word`，写进去的字先去掉 XML 不允许的控制字符（`pith_word::xml`）。
 - 不要换成 docx-rs（读真实文档内部崩溃）、docx-rust（往返丢目录域、公式、修订、批注）、python-docx（要绕 API 直改 XML、不支持 .docm、要带 Python）。docx-rs 只可作从零生成新文档的候选。
 - 受保护区域（如封面）不清理、不映射；样式改动会波及它时把原外观写成直接格式，校验器逐段核对外观前后一致。
 

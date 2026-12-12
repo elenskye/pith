@@ -14,7 +14,7 @@
     - `pdf-text.db` 版本 2（旧的识别结果整个清掉）；`search.db` 启动时对不上就重建。数据目录里的旧文件一个不动：启动时每天一次的附件清理停了，不在库里的项目的快照不再清。
     - 整库导出格式版本 2；3.0.0 以前的导出拒绝恢复。冻结样本 `fixtures/library-v32.json`。
   - **第 3 步「Studio」前半段做完**（12-12）：Studio 的位置和骨架、文献原件进 `Library/`、整库导出和恢复、禁区。
-    - 位置：设置键 `studio.home`；正式版（发布构建且数据目录是 `~/Pith`）默认 `~/Documents/Studio`，别的一律 `<数据目录>/Studio`（开发版 `~/Pith Dev/Studio/`）；**非正式版就算设置里写着正式的 Studio 也不解析过去**（`studio.rs`，有测试）。启动时只补骨架里缺的文件夹。设置 › 通用有一行 Studio（路径、访达、换）；换位置只换指向、不搬文件（在 Finder 里整个挪过去，后台扫描认回来）。旧设置 `project.home` 退役，项目默认位置固定 `<Studio>/Projects`。
+    - 位置：设置键 `studio.home`；正式版（发布构建且数据目录是 `~/Pith`）默认 `~/Documents/Studio`，别的一律 `<数据目录>/Studio`（开发版 `~/Pith Dev/Studio/`）；**非正式版就算设置里写着正式的 Studio 也不解析过去**（`studio.rs`，有测试）。启动时只补骨架里缺的文件夹。设置 › 数据有一行 Studio（路径、访达、换）；换位置只换指向、不搬文件（在 Finder 里整个挪过去，后台扫描认回来）。旧设置 `project.home` 退役，项目默认位置固定 `<Studio>/Projects`。
     - 原件：`Library/<条目号>/<作者 年份 题名>.<扩展名>`（`originals.rs`）；`attachments` 加 `path`（相对 Studio）、`auto_name` 两列（`0034_studio_library.sql`）。改题名跟着改名（站主自己改过名的不动）；Finder 里改名、挪动按大小和 SHA-256 认回来，找不到标缺失、回来了恢复；同内容挂两条各一份（APFS 克隆）；永久删除进系统废纸篓（调试构建和测试进 `<数据目录>/Trash/`）；写入后只读。旧的 `<数据目录>/attachments/` 不读不删；「备份还用到的文件不删」那套拿掉了（恢复旧备份后已删的原件显示缺失，从废纸篓拿回来就认）。
     - 整库导出（格式版本 2）：`library.json` + `files/<相对 Studio 的路径>` + `files.json` + `skills/`；恢复时 Studio 里没有的放回去、一样的跳过、不同的不覆盖并报「N 个同名文件没覆盖」。
     - Studio 的 `Library/`、`Sources/`、`LLM/`、`CLI/` 不能当项目、不能当入库来源；Studio 本身和包着它的文件夹（如 `~/Documents`）也不能当项目。

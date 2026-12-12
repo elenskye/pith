@@ -1,42 +1,37 @@
 # 项目
 
-管项目、交接、沙箱和撤销、后台命令、命令行 `pith`、不调 Coding CLI。做法见 `docs/architecture.md`「项目、沙箱」，交接单的模板在 `src-tauri/defaults/handoff/`。
+管项目、项目里改文件和撤销、Studio 的快照、挂文件夹、项目技能、不调 Coding CLI 和命令行工具页。做法见 `docs/architecture.md`「项目和快照」「命令行工具」。
 
-## 项目和交接
+## 项目
 
-- Pith 不启动、不编排、不替任何 Coding CLI 登录，不读它们的会话记录（`CLAUDE.md` 规则 4）；重活只靠项目文件交接，站主自己在外面打开。
-- 外面的 Agent 经 `pith` 只读、只看这个项目引用的库；要原件就克隆进项目 `materials/`（不露数据目录路径），找来的资料只能放项目 `inbox/`，由站主 `/organize` 收；不能用花钱的工具、不能写知识库。
-- 项目类型（Code / Work / Research）只是初步预设：模板是文件，加类型只加文件夹、不改 Rust；只有 Code 类 `git init`。提交由模型照项目 `CLAUDE.md` 自己做，程序里不写提交逻辑。
-- Pith 不带 Python、uv：命令用站主登录 shell 的环境，模板里写明环境建在项目里、不往系统 Python 和 conda base 装包。
-- Pith 的对话留在 Pith 的库里，不落进项目文件夹；快照、命令长输出不进备份和整库导出。项目记忆不做成功能，要记的写进项目文档。
+- 项目 = 一个真文件夹 + 它的对话；删项目只删记录，文件夹一个字不动。新项目默认放 `<Studio>/Projects`。
+- 类型只有 Work、Research，只是初步预设：模板是文件（`src-tauri/defaults/init/<类型>/`），加类型只加文件夹、不改 Rust。唯一的斜杠命令是 `/init`，规矩写在工具里由程序把关，不靠提示词。
+- **认回来**：`<项目根>/.pith/project.json` 记着项目 `uid`（只认 26 位 Crockford）。启动时、换 Studio 时扫 `Studio/*/` 和 `Studio/Projects/*/` 两层，库里没有的挂回来；挪了地方的文件夹重新挂上时也按它认。
+- Pith 的对话留在 Pith 的库里（写一份 Markdown 到 `Chats/Pith/`），不落进项目文件夹；快照不进备份和整库导出。项目记忆不做成功能，要记的写进项目文档。
 - 项目里的文件模型写相对主文件夹的路径，挂的其他文件夹写绝对路径。
-- 斜杠命令（`/init`、`/handoff`、`/takeover`、`/organize`）的规矩写在工具里由程序把关，不靠提示词；`/takeover` 只在站主说了才读，不自己盯。
 
-## 沙箱
+## 改文件和撤销
 
-- 站主定：项目里的命令读不到推送用的凭据（`SECRETS`）、连不上 ssh-agent、钥匙串挡掉，推送从根上走不通；代价是要登录的私有仓库和私有包模型装不了，站主自己装。用 `PITH_API_KEY_FILE` 给密钥时那个文件也读不到（否则能拿明文密钥绕过月上限）。
-- 家目录不默认挡读，按名单挡凭据就够；加新的凭据位置要进 `SECRETS`，不靠模型自觉。
-- 写到项目外被挡时弹卡「不要 / 允许 / 本次会话允许」，「本次会话允许」只记在内存。出了沙箱硬边界照旧（数据目录、`~/Pith`、`~/Pith Dev`、`~/Zotero`、`.git`、凭据、钥匙串、`GUARDED`）。
-- 命令的 HOME 换成 `$TMPDIR/pith-sandbox/<项目>/home`，所以 `~` 不是站主的家目录，要写站主的文件用绝对路径。
-- 高危卡是黑名单、不是安全边界，安全边界是沙箱：推送、改历史直接拒不问；删整个项目、`.git`、`.gitignore` 忽略着的文件（快照里没有）才问。
-- 提交只认朴素写法（`risk::commit_plan` 直接起 git、不跑钩子），带管道、变量、`git -c` 的照普通命令进沙箱；所以项目的钩子（husky）在 Pith 里提交时不跑。
-- Coding CLI 在沙箱里连读带起都挡（名单以 `sandbox.rs` 的 `ESCAPES` 为准）；换个名字拷到别处的拦不住。
-- 硬链接绕不过沙箱（Seatbelt 对链接的源按写来查），实测过，别再论证。
-
-## 撤销
-
+- **不写代码**（简报「〇」）：模型没有写文件、打补丁、跑命令的工具。项目里改文件只有一条路：引擎工具交回新文件的字节，Pith 写回（`project/write.rs`），写前拍快照，回答下面「撤销这一回」。Word 开着的那份先给站主看（`decisions/agent.md`「权限和卡」）。
+- 只写项目里能改的文件夹；不写 `.git` 里面；一批要么全写、要么一份都不写。同一项目同一时刻只一段对话能改文件（「笔」，拿不到就排队）。
 - 撤销永远不删文件：新长出来的挪进 `snapshots/<项目>/trash/<回>/`，多占地方换「撤销丢不了东西」；只删这一回里新长出来的空文件夹。
 - 不拍的只有不可能是成果的缓存目录（固定）和项目自己 `.gitignore` 忽略的；影子仓库路径照字面认、不做换行和过滤转换，撤销回来逐字节一样。
-- 改动后又被别人改过的先问；git 用不了就不拍。
+- 改动后又被别人改过的先问；git 用不了就不拍。超过 30 天的快照清掉，撤不了会明说。
 
-## 挂文件夹、技能、后台命令、预览
+## Studio 的快照
 
-- 挂已有内容的、默认位置以外的文件夹先出确认卡；禁区只有 `roots::off_limits` 一份（含 `~/Library`、点文件夹、`~/Documents`、`~/Desktop`、`~/Downloads` 本身）。项目主文件夹不能互相嵌套。`.pith/project.json` 的 uid 只认 26 位 Crockford；认回项目只在旧文件夹不在了时做。
+- Pith 改 Studio 里任何文件前拍快照、能撤（简报第一节）：`undo::before_write(数据目录, studio, 文件夹)`，改完 `StudioWrite::finish()`，撤销 `undo_last`；记录在 `snapshots/studio/rounds.json`，留最近 200 回。
+- 不拍：`Library/`、`Sources/`、`LLM/`、`CLI/`（原件只读、模型和工具不归 Pith 改）、`Chats/Pith/`（随对话重写）和 Studio 的根。
+
+## 挂文件夹、技能
+
+- 挂已有内容的、默认位置以外的文件夹先出确认卡；禁区只有 `roots::off_limits` 一份（含 `~/Library`、点文件夹、`~/Documents`、`~/Desktop`、`~/Downloads` 本身，加 Studio 的规矩，`decisions/data.md`「两个根」）。项目主文件夹不能互相嵌套。
 - 项目里的技能优先于站主的、不许同名（存的时候发现同名就让换名）；项目和站主的技能名不许带 `:`（自带的才有 `插件:名字`）。
-- 后台命令：一回结束一起停、同一段对话最多 4 个；`keep:true` 的 dev server 跨回合、退出 Pith 才停、一个项目最多 4 个；推送、改历史、整片删的不能放后台；放后台算改文件，要拿项目的「笔」。
-- 截网页和预览窗只认本机地址（带 `@` 的、`*.localhost` 拒，开发版拒 App 自己的 1430 端口）；截图用屏幕外 WKWebView，不要屏幕录制权限。预览窗的隔离靠 Tauri 不收非本机页面的命令、iframe 跨源和 `sandbox`，不靠 `capabilities/preview.json`。
 
-## 没做的、已知的
+## 不调 Coding CLI、命令行工具页
 
-- 沙箱已知缺口：检查到写之间目录被换成软链接（TOCTOU）、`setsid` 双 fork 逃出进程组、`run_jxa` 不看取消、退出或关机时不问。
-- Code 项目脚手架模型只 `git add` 自己写的文件，`CLAUDE.md`、`HANDOFF.md` 留在工作区。
+- Pith 不启动、不编排、不替任何 Coding CLI 登录，不拿站主的密钥启动它们，不读它们的会话记录（`CLAUDE.md` 规则 4）。
+- 设置 › 命令行工具统一管站主用的命令行工具，现在两个：gcloud（Vertex AI 用）、Codex CLI。都装在 `Studio/CLI/`，`CLI/bin/` 放指向它们的软链接，加进命令路径的只有这一个文件夹。
+- 版本**不靠运行工具**：gcloud 读 `google-cloud-sdk/VERSION`，Codex 读它的 `package.json`；登录只看凭据文件在不在（`~/.config/gcloud/application_default_credentials.json`、`~/.codex/auth.json`），不读内容、不搬、不替站主登录。
+- 装和更新只在站主点了才做：gcloud 下载官方 macOS arm64 包、已装的跑它自己的 `components update`；Codex 用站主登录 shell 里的 `npm` 装进 `CLI/codex/`。
+- 加进命令路径：在 `~/.zshenv` 里维护一段有头尾标记的块（`# >>> Pith CLI >>>` … `# <<< Pith CLI <<<`），别的内容一个字不动；Studio 换了位置跟着改。**只有正式版写真的 `~/.zshenv`**，调试构建、测试、`PITH_DATA_DIR` 另指的包不碰站主的家目录。

@@ -1,14 +1,14 @@
 # Pith
 
-All in One 的研究软件兼研究助理（macOS）：文献管理、PDF 阅读和标注、知识库、Word 引文、论文排版、深度调研都在里面，理念是准、能核对、读得下去；本地优先，数据归自己。打开就是对话，回答带编号、点开是原文。Tauri 2 + React + TypeScript + Rust + SQLite。（开发名 Research Lab。）
+站主所有 AI 客户端的中枢，也是研究软件（macOS）：各家的产出存回本地 Studio（`~/Documents/Studio`），文献库、PDF 阅读和标注、知识库、Word 引文和排版都在里面，理念是准、能核对、读得下去；本地优先，数据归自己。打开就是对话，回答带编号、点开是原文。Tauri 2 + React + TypeScript + Rust + SQLite。（开发名 Research Lab。）
 
 ## 运行
 
 ```bash
 pnpm install
-pnpm app:dev      # 开发版，数据在 ~/Pith Dev/，模拟接口
+pnpm app:dev      # 开发版，数据在 ~/Pith Dev/，Studio 在 ~/Pith Dev/Studio/，模拟接口
 pnpm check        # 每轮必过：tsc、前端测试、cargo test、poc 检查
-pnpm app:install  # 装正式版，数据在 ~/Pith/，密钥在钥匙串
+pnpm app:install  # 装正式版，数据在 ~/Pith/，Studio 在 ~/Documents/Studio/，密钥在钥匙串
 ```
 
 只看界面（不启动 Rust）：`pnpm dev`，打开 http://localhost:1430/?mock 。
@@ -18,7 +18,7 @@ pnpm app:install  # 装正式版，数据在 ~/Pith/，密钥在钥匙串
 | 路径 | 内容 |
 | --- | --- |
 | `src/` | 前端（React）；`src/vendor/pith/` 是从 Visual Atelier 同步来的视觉方案，不手改 |
-| `src-tauri/` | Rust 后端：命令、数据库、Agent 循环、引擎接线；`defaults/` 是自带的插件、技能、项目骨架 |
+| `src-tauri/` | Rust 后端：命令、数据库、Agent 循环、引擎接线；`defaults/` 是自带的插件（带技能）和项目模板 |
 | `crates/` | 本仓库的库：`zotero-import`、`pith-word`、`research-engine`、`concept-engine` |
 | `poc/word-addin/` | Word 引文的早期原型，现只在 `pnpm check` 里跑检查 |
 | `scripts/` | 构建、装机、清理脚本 |

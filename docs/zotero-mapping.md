@@ -29,7 +29,7 @@ Agent 不碰 `~/Zotero/`，只用副本（放 `~/ResearchLab-test/zotero-copy/`�
 ## 附件
 
 - linkMode 0 / 1（导入的文件、网页快照）在 `storage/<附件 key>/<文件名>`；2（链接文件）是绝对路径或 `attachments:相对路径`，相对路径的根在 Zotero 首选项里、不在数据库，要用 `--base-dir` 给；3（链接网址）无文件；4（笔记内嵌图片）父条目是笔记。
-- 每个存在的文件同时算 SHA-256（附件库的内容地址）和 MD5（对照 Zotero 的 `storageHash`）；内容相同的按 SHA-256 存一份。
+- 每个存在的文件同时算 SHA-256（去重、认回来用）和 MD5（对照 Zotero 的 `storageHash`）；原件放进 Studio 的 `Library/<条目号>/`（`docs/decisions/data.md`「原件」）。
 - `.zotero-ft-cache`、`.zotero-ft-info`、`.zotero-reader-state` 不算附件内容；其余文件进 `extra_files`。
 - 文件缺失是一种状态，不能因为缺文件就拒绝整条记录。
 

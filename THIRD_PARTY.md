@@ -80,7 +80,7 @@ CSL 样式 5 个、语言文件 2 个（CC BY-SA 3.0），来源见 `poc/word-ad
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| engine-core、engine-pdf（pdfium、fake；测试加 samples）、engine-web（render）、engine-txt、engine-excel、engine-word | 1.2.0（git tag `v1.2.0`；concept-engine 钉 engine-txt，pith-word 钉 engine-word） | MIT（站主自己的，公开） | 取字、识别、抓取、文字和表格的读法；报告导出 Word（engine-word 的 `create`）；`engine-core` 的 `runtime` 起 `engine` 命令；Mathpix、Tavily 的报价和记账 | https://github.com/elenskye/agent-engine |
+| engine-core、engine-pdf（pdfium、fake；测试加 samples）、engine-web（render）、engine-txt、engine-excel、engine-word | 1.2.1（git tag `v1.2.1`；concept-engine 钉 engine-txt，pith-word 钉 engine-word） | MIT（站主自己的，公开） | 取字、识别、抓取、文字和表格的读法；Word 排版和读 Word（engine-word）；`engine-core` 的 `runtime` 起 `engine` 命令；Mathpix 的报价和记账 | https://github.com/elenskye/agent-engine |
 | `@elenskye/engine-pdf-web`（阅读器套件） | 1.0.1（源码在 `src/vendor/engine-pdf-web/source/`，自己的 typescript ^5.9.3 编译；改了跑 `scripts/engine-web.sh --build`） | 站主自己的 | 阅读器的 PDF.js 视图、查找高亮、标注、目录、缩略图 | 本仓库 |
 | PDFium | chromium/8085（`scripts/pdfium.sh` 从 agent-engine 的 `local/pdf/pdfium/` 克隆，不进 Git） | BSD-3-Clause | engine-pdf 的 `pdfium` 特性（静态链接） | https://github.com/libviprs/libviprs-dep/releases/tag/pdfium-8085 |
 
@@ -90,7 +90,8 @@ agent-engine 带入的第三方依赖见它的 `THIRD_PARTY.md`。PDFium 静态�
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| Google Cloud SDK（仓库根 `gcloud/`） | 593.0.0 | Apache-2.0 | Vertex AI 令牌；站主自己装，Pith 只调命令 | https://cloud.google.com/sdk |
+| Google Cloud SDK（`Studio/CLI/gcloud/`；开发时仓库根 `gcloud/`） | 设置 › 命令行工具装的是官方最新包；仓库根那份 593.0.0 | Apache-2.0 | Vertex AI 令牌；Pith 只调 `gcloud`，不随 App 分发 | https://cloud.google.com/sdk |
+| Codex CLI（`Studio/CLI/codex/`） | 设置 › 命令行工具用 `npm` 装 `@openai/codex` 最新版 | Apache-2.0 | 站主自己在终端里用；Pith 只装和更新，不运行、不随 App 分发 | https://github.com/openai/codex |
 
 ## 参考但未引入
 
