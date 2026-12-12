@@ -1,14 +1,14 @@
-// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），十三页：角色、项目（2.0.0）、旧流程（第 15 期以前叫「技能」）、Agent（2.0.0 第 15 期：说明书，含第 14 期的权限表）、插件（插件和技能的卡片墙）、知识库与检索、API 接口、模型预设、用量与费用、Word 与引文、文献库（第 17 期以前叫「导入」）、数据、外观
+// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），十三页：角色（Picky 的提示词和预设）、项目（2.0.0）、旧流程（第 15 期以前叫「技能」）、Agent（2.0.0 第 15 期：说明书，含第 14 期的权限表）、插件（插件和技能的卡片墙）、知识库与检索、API 接口、模型预设、用量与费用、Word 与引文、文献库（第 17 期以前叫「导入」）、数据、外观
 // （1.3.4 把「模型与费用」分成三页）。
 // 原来八页的内容（SettingsPage 的各块）分进这几页；角色、外观、知识库的管理是 1.0.2 新的，导入 1.0.3 从文献库挪过来。
 import { useEffect, useRef, useState } from "react";
-import { Avatar, Leaf, ROLE_AVATARS } from "@/shared/marks";
+import { Leaf } from "@/shared/marks";
 import { X } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type Role } from "@/shared/ipc";
+import { api } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { PALETTES, paletteVars, useLook, type ThemePref } from "@/shared/theme";
-import { useNav, roleTone, SET_PAGES, type SetSection } from "@/app/nav";
+import { useNav, SET_PAGES, type SetSection } from "@/app/nav";
 import { branch, labelDelay } from "@/app/branch";
 import { SettingsPage, type SettingsSection } from "@/settings/SettingsPage";
 import { LibrarySettings } from "@/settings/LibrarySettings";
@@ -20,7 +20,6 @@ import { Handbook } from "@/settings/Handbook";
 import { Plugins } from "@/settings/Plugins";
 import { LocalModels } from "@/settings/LocalModels";
 import { presetOptions } from "@/chat/PresetPicker";
-import { defaultRolePreset } from "@/chat/preset";
 import { Select } from "@/shared/controls";
 import { warmWater } from "@/app/water";
 
@@ -105,78 +104,35 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
   );
 }
 
-// ---------- 角色 ----------
-
-const EMPTY: Role = { uid: "", name: "", mark: "", line: "", prompt: "", model: "", avatar: "", builtin: false, edited: false };
+// ---------- 角色（只有 Picky：提示词和预设） ----------
 
 function Roles() {
-  const nav = useNav();
   const ui = useUi();
   const qc = useQueryClient();
-  const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList });
-  // 角色指定的是预设（`model` 存预设的 id）；2.0.0 第 15 期起每个角色都有，新建时必填（默认填好 Flash Max）
+  const picky = useQuery({ queryKey: ["picky"], queryFn: api.roleGet });
+  // 指定的是预设（`model` 存预设的 id；2.0.0 第 15 期）
   const models = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 30_000 });
   const presetName = (id: string) => models.data?.presets.find((p) => p.id === id)?.name;
-  const list = roles.data ?? [];
-  const [sel, setSel] = useState<string>("pith");
-  const [draft, setDraft] = useState<Role | null>(null);
-  const r = list.find((x) => x.uid === sel) ?? list[0];
+  const [draft, setDraft] = useState<{ prompt: string; model: string } | null>(null);
+  const r = picky.data;
+  if (!r) return null;
 
   const save = async () => {
     if (!draft) return;
     try {
-      const saved = await api.roleSave(draft);
-      await qc.invalidateQueries({ queryKey: ["roles"] });
-      void qc.invalidateQueries({ queryKey: ["agentHandbook"] });
-      setSel(saved.uid);
+      qc.setQueryData(["picky"], await api.roleSave(draft.prompt, draft.model));
+      void qc.invalidateQueries({ queryKey: ["chatContext"] });
       setDraft(null);
     } catch (e) {
       ui.notify(String(e), "error");
     }
   };
-  const remove = async () => {
-    if (!r) return;
-    const ok = await ui.confirm(
-      r.builtin
-        ? { title: `把「${r.name}」改回默认？`, confirm: "改回默认" }
-        : { title: `删掉「${r.name}」？`, confirm: "删掉", danger: true },
-    );
-    if (!ok) return;
-    await api.roleDelete(r.uid);
-    await qc.invalidateQueries({ queryKey: ["roles"] });
-    void qc.invalidateQueries({ queryKey: ["agentHandbook"] });
-    if (!r.builtin) setSel("pith");
-  };
 
   return (
-    <>
-      <div className="people">
-        {list.map((x, i) => (
-          <button key={x.uid} className={`person ${x.uid === r?.uid && !draft ? "is-on" : ""}`} onClick={() => (setSel(x.uid), setDraft(null))} style={{ "--tone": roleTone(i) } as React.CSSProperties}>
-            <i className={x.avatar ? "has-seal" : ""}>{x.avatar ? <Avatar role={x} /> : x.mark}</i>
-            {x.name}
-          </button>
-        ))}
-        <button className={`person add ${draft && !draft.uid ? "is-on" : ""}`} onClick={() => setDraft({ ...EMPTY, model: defaultRolePreset(models.data?.presets ?? []) })}>
-          <i>＋</i>
-          新角色
-        </button>
-      </div>
+    <section className="max-w-[760px]">
+      <h3 className="set-h2">{r.name}</h3>
       {draft ? (
-        <section className="mt-8 max-w-[720px] space-y-3" onKeyDown={(e) => e.key === "Escape" && setDraft(null)}>
-          <p className="set-k">{draft.uid ? "改这个角色" : "新角色"}</p>
-          <div className="grid grid-cols-[1fr_90px] gap-3">
-            <input className="pith-field" placeholder="名字" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
-            <input className="pith-field" placeholder="字" value={draft.mark} maxLength={2} onChange={(e) => setDraft({ ...draft, mark: e.target.value })} />
-          </div>
-          <div className="seal-pick" role="radiogroup">
-            {ROLE_AVATARS.map((k) => (
-              <button key={k} role="radio" aria-checked={draft.avatar === k} aria-label={k} className={draft.avatar === k ? "is-on" : ""} onClick={() => setDraft({ ...draft, avatar: draft.avatar === k ? "" : k })}>
-                <Avatar role={{ mark: "", avatar: k }} />
-              </button>
-            ))}
-          </div>
-          <input className="pith-field" placeholder="一句话" value={draft.line} onChange={(e) => setDraft({ ...draft, line: e.target.value })} />
+        <div className="mt-6 space-y-3" onKeyDown={(e) => e.key === "Escape" && setDraft(null)}>
           <textarea className="pith-field" placeholder="怎么做事" value={draft.prompt} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} />
           <div className="grid grid-cols-2 gap-3">
             {models.data ? (
@@ -193,50 +149,29 @@ function Roles() {
             )}
           </div>
           <div className="flex gap-2 pt-2">
-            <button className="pith-button pith-sweep" onClick={save} disabled={!draft.name.trim() || !presetName(draft.model)}>
+            <button className="pith-button pith-sweep" onClick={save} disabled={!presetName(draft.model)}>
               存好
             </button>
             <button className="mdl-x" onClick={() => setDraft(null)} aria-label="不改">
               <X size={16} />
             </button>
           </div>
-        </section>
+        </div>
       ) : (
-        r && (
-          <section className="max-w-[760px]">
-            <p className="role-k">
-              <span className="set-k">角色{r.edited ? " · 改过" : ""}</span>
-              <button
-                className="pith-link"
-                onClick={() => {
-                  nav.compose({ role: r.uid });
-                  nav.openChat(null);
-                }}
-              >
-                对话 →
-              </button>
-            </p>
-            <h3 className="set-h2">{r.name}</h3>
-            <p className="set-line !mb-0">{r.line}</p>
-            <p className="role-desc selectable">{r.prompt}</p>
-            <dl className="kv">
-              <dt>预设</dt>
-              <dd>{presetName(r.model) ?? r.model}</dd>
-            </dl>
-            <div className="mt-5 flex gap-2">
-              <button className="pith-button pith-button--quiet" onClick={() => setDraft({ ...r })}>
-                改
-              </button>
-              {(!r.builtin || r.edited) && (
-                <button className="pith-button pith-button--quiet" onClick={remove}>
-                  {r.builtin ? "改回默认" : "删掉"}
-                </button>
-              )}
-            </div>
-          </section>
-        )
+        <>
+          <p className="role-desc selectable">{r.prompt}</p>
+          <dl className="kv">
+            <dt>预设</dt>
+            <dd>{presetName(r.model) ?? r.model}</dd>
+          </dl>
+          <div className="mt-5 flex gap-2">
+            <button className="pith-button pith-button--quiet" onClick={() => setDraft({ prompt: r.prompt, model: r.model })}>
+              改
+            </button>
+          </div>
+        </>
       )}
-    </>
+    </section>
   );
 }
 

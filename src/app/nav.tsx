@@ -33,8 +33,8 @@ export const SET_PAGES: [SetSection, string][] = [
   ["look", "外观"],
 ];
 
-/** 等着填进输入框的（⌘K 选的提示词、设置 › 角色的「对话」）：下一个输入框拿走 */
-export type Draft = { text?: string; role?: string };
+/** 等着填进输入框的（⌘K 选的提示词）：下一个输入框拿走 */
+export type Draft = { text?: string };
 
 /** 从别处跳进文献库：看某一条、待确认的补全 */
 export type LibRequest = { kind: "item"; id: number } | { kind: "review" };
@@ -85,9 +85,8 @@ export const SKILLS: { id: SkillId; cmd: string; name: string }[] = [
 const SKILL_NAME: Record<SkillId, string> = { format: "排版" };
 export const skillName = (id: SkillId | null | undefined) => (id ? SKILL_NAME[id] : "对话");
 
-/** 四个轮着用的颜色：角色头像的底色（R1：Pith 海蓝、伴读金、审稿人绯红、编辑珊瑚）、项目类型的圆点（Code、Work、Research） */
+/** 四个轮着用的颜色：项目类型的圆点（Code、Work、Research） */
 export const TONES = ["var(--color-accent)", "var(--color-gold)", "var(--color-second)", "var(--color-coral)"];
-export const roleTone = (i: number) => TONES[i % TONES.length];
 
 /** 路径里的家目录写成 ~ */
 export const tilde = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");

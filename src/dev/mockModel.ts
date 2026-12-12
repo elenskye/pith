@@ -39,25 +39,21 @@ let defs: ModelDef[] = [
 const P = (id: string, name: string, model: string, effort: string, note: string): Preset => ({ id, name, model, think: true, effort, note });
 let presets: Preset[] = [
   P("daily", "日常 · Flash Max", "deepseek/deepseek-flash", "max", "常驻模型，性价比极高。Pith 的功能先用它测：它答得好，这个功能就算好用。闭卷问事实容易编，要让它查。"),
-  P("ember", "轻快 · Ember", "meta/muse-ember-1.0", "low", "极低成本：快速问答、子代理、联网搜索。偏英文；不会的常说不知道（幻觉低是因为常拒答），知识面窄。"),
+  P("ember", "轻快 · Ember", "meta/muse-ember-1.0", "low", "极低成本：快速问答。偏英文；不会的常说不知道（幻觉低是因为常拒答），知识面窄。"),
   P("terra", "英文 · Terra", "openai/gpt-6.1-terra", "medium", "性价比高的常用模型，偏英文。长于看图、表格表单和自然的写作。"),
   P("qwen", "研究主力 · Qwen4-Max", "aliyun/qwen4-max", "high", "研究主力，中文强、编程弱：长周期文档审计、可溯源的引文整理、财法和学术；对同一批文献反复追问时缓存读便宜九成五。"),
   P("step", "长文阅读 · Step-5", "stepfun/step-5", "medium", "便宜的长文阅读。知识准确率比 Qwen4-Max 高，但不会时更爱猜（AA 幻觉率 36%，Qwen 28%）；一次最多写 64K。"),
   P("hydrogen", "长文献比对 · Hydrogen", "google/gemini-4-hydrogen", "high", "1M 窗口没有长文本加价，表格、扫描件、密集图表和视频很强，幻觉率最低（AA 8.5%）。专吃超长的跨文献比对；短问答别用，话多、烧思考。"),
   P("neon", "英文研究 · Neon", "google/gemini-4-neon", "high", "Qwen 的英文平替，也是这里第二强的（AA 62）、幻觉率低（14%）。价格是 Hydrogen 的两倍。"),
   P("fable", "深查 · Fable", "anthropic/claude-fable-5-2", "high", "最强，知识准确率最高。贵：一次带缓存的提问约 $0.6，难题、要深查一次时用。"),
-  P("haiku", "快读 · Haiku", "anthropic/claude-haiku-5-5", "high", "Flash 级里最聪明、最快（AA 36.5，每秒约 246 token），长文读得好：子代理读章节、快问。提示超过 10 万 token 整条按五倍价。"),
+  P("haiku", "快读 · Haiku", "anthropic/claude-haiku-5-5", "high", "Flash 级里最聪明、最快（AA 36.5，每秒约 246 token），长文读得好：读章节、快问。提示超过 10 万 token 整条按五倍价。"),
   P("kimi", "长书 · Kimi", "kimi/kimi-k3.1-pro", "high", "长文阅读最强（AA 长文推理 86.3），猜得比 GPT-6.2 Sol 少。慢、输出贵：整本书、中文材料。"),
 ];
 const SLOTS: { id: PresetSlot; label: string }[] = [
-  { id: "find", label: "查" },
-  { id: "subagent", label: "读" },
-  { id: "worker", label: "工" },
-  { id: "review", label: "审" },
   { id: "import", label: "导入文献库" },
   { id: "format", label: "Word 排版" },
 ];
-const slots: Record<PresetSlot, string> = Object.fromEntries(SLOTS.map((x) => [x.id, x.id === "find" ? "ember" : x.id === "subagent" || x.id === "import" ? "haiku" : x.id === "review" ? "terra" : "daily"])) as Record<PresetSlot, string>;
+const slots: Record<PresetSlot, string> = Object.fromEntries(SLOTS.map((x) => [x.id, x.id === "import" ? "haiku" : "daily"])) as Record<PresetSlot, string>;
 
 const PROVIDERS: { id: ModelProvider; label: string; key: ApiKeyWhich | null; cny?: boolean }[] = [
   { id: "anthropic", label: "Anthropic", key: "anthropic" },
@@ -134,10 +130,7 @@ const call = (at: string, purpose: string, provider: string, model: string, inpu
   conversation: conversation ?? null,
 });
 
-/** 说明书、对话（mockChat）要的：预设的名字、某一格用的预设（2.0.0 第 15 期） */
-export const presetLabel = (id: string) => presets.find((p) => p.id === id)?.name ?? id;
-export const slotPreset = (slot: PresetSlot) => slots[slot] ?? "daily";
-export const slotLabel = (slot: PresetSlot) => SLOTS.find((x) => x.id === slot)?.label ?? slot;
+/** 对话（mockChat）要的：有没有这个预设、它的窗口（2.0.0 第 15 期） */
 export const hasPreset = (id: string) => presets.some((p) => p.id === id);
 /** 预设的模型窗口多大（小环照现在挑的预设算，2.0.3） */
 export const presetWindow = (id: string) => defs.find((d) => idOf(d) === presets.find((p) => p.id === id)?.model)?.context ?? 200_000;

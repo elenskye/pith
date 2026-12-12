@@ -121,7 +121,6 @@ html { scrollbar-color: color-mix(in srgb, var(--color-text-4) 45%, transparent)
 .pith-send .mark { width: 19px; height: 19px; }
 .chip-x { display: inline-grid; place-items: center; margin-left: 4px; color: var(--color-text-4); }
 .chip-x:hover { color: var(--color-text); }
-.pith-chip.is-role { color: var(--color-second); }
 .pith-chip.is-skill { background: var(--color-accent); color: var(--color-on-accent); }
 .pith-chip.is-project { background: transparent; box-shadow: inset 0 0 0 1.2px var(--color-line-2); color: var(--color-text-2); }
 /* 不在了的（文件夹、项目、知识库）：淡、划掉 */
@@ -153,7 +152,6 @@ html { scrollbar-color: color-mix(in srgb, var(--color-text-4) 45%, transparent)
 .comp-menu .comp-ic { display: inline-grid; place-items: center; width: 18px; height: 18px; flex: none; color: var(--color-text-3); }
 .comp-menu .ck { width: 14px; height: 14px; flex: none; border: 1px solid var(--color-line-2); border-radius: 3px; background: var(--color-surface); }
 .comp-menu .is-on .ck { background: var(--color-accent); border-color: var(--color-accent); }
-.av { display: grid; place-items: center; width: 22px; height: 22px; flex: none; border-radius: 50%; font: 600 var(--text-small)/1 var(--font-serif); font-style: normal; background: var(--color-tint); color: var(--color-second); }
 
 /* ---------- 一段对话：正文 640，右边是页边注 ---------- */
 .thread-screen { position: absolute; inset: 0; --art-left: max(var(--gutter), calc(50% - (var(--width-content) + var(--width-sidenote) + 32px) / 2)); transition: transform .6s var(--out), opacity .4s; }
@@ -175,16 +173,6 @@ html { scrollbar-color: color-mix(in srgb, var(--color-text-4) 45%, transparent)
 .msg { position: relative; }
 .msg .pith-status { margin: 16px 0 4px; }
 .msg .pith-status .is-run .pith-shimmer { color: transparent; }
-.av.is-seal { background: none; border-radius: 50%; color: var(--color-second); }
-.av.is-seal > svg { width: 100%; height: 100%; }
-.who { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
-.who-pick { display: inline-flex; padding: 0; border: 0; border-radius: 50%; background: none; cursor: pointer; transition: transform .25s var(--out), box-shadow .25s var(--out); }
-.who-pick:hover { transform: translateY(-1px); box-shadow: 0 0 0 2px var(--color-page), 0 0 0 3.5px var(--color-coral); }
-.board-av { width: 18px; height: 18px; vertical-align: -4px; }
-.msg.is-guest { padding-left: 14px; border-left: 1.5px solid color-mix(in srgb, var(--color-second) 30%, transparent); }
-.who .av { width: 28px; height: 28px; font-size: var(--text-ui); }
-.who b { font: 700 var(--text-ui)/1 var(--font-sans); }
-.who span { font-size: var(--text-ui); color: var(--color-text-4); }
 .msg .pith-p.cap::first-letter { float: left; margin: 8px 10px 0 0; font: 600 var(--text-display)/.9 var(--font-serif); }
 /* 「模拟」小标：回答下、设置各页、用量弹层同一个 */
 .mock-tag { display: inline-block; padding: 2px 9px; border-radius: var(--radius-pill); background: var(--color-tint); font-size: var(--text-tiny); line-height: 1.6; color: var(--color-text-3); }
@@ -242,10 +230,10 @@ p.mock-tag { margin-bottom: 20px; }
 .task-acts, .task-out { display: flex; align-items: center; gap: 14px; font-size: var(--text-ui); color: var(--color-text-3); }
 .task-body .task-acts { margin-top: 8px; }
 .task-out { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--color-line-2); }
-/* 状态圆点（任务板、后台的活、导入的行）：在跑、做完、没做成、等着；补全是空心在跳，要你看是金色 */
+/* 状态圆点（导入的行）：在跑、做完、没做成、等着；补全是空心在跳，要你看是金色 */
 .st-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--color-line-2); }
-.st-dot.is-run { background: var(--color-accent); animation: board-pulse 1.2s ease-in-out infinite; }
-.st-dot.is-fill { background: transparent; box-shadow: inset 0 0 0 1.5px var(--color-accent); animation: board-pulse 1.6s ease-in-out infinite; }
+.st-dot.is-run { background: var(--color-accent); animation: dot-pulse 1.2s ease-in-out infinite; }
+.st-dot.is-fill { background: transparent; box-shadow: inset 0 0 0 1.5px var(--color-accent); animation: dot-pulse 1.6s ease-in-out infinite; }
 .st-dot.is-done { background: var(--color-accent); }
 .st-dot.is-you { background: var(--color-gold); }
 .st-dot.is-fail { background: var(--color-second); }
@@ -695,20 +683,6 @@ textarea.pith-field.is-mono { min-height: 0; font: 400 var(--text-small)/1.65 va
 .set-block { padding-top: 26px; margin-top: 30px; border-top: 1px solid var(--color-line); }
 .set-block:first-of-type { margin-top: 0; padding-top: 0; border-top: 0; }
 .set-block-title { margin-bottom: 14px; font: 600 var(--text-lead)/1.2 var(--font-serif); }
-.people { display: flex; flex-wrap: wrap; gap: 30px; }
-.person { display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: var(--text-ui); color: var(--color-text-2); }
-.person i { display: grid; place-items: center; width: 62px; height: 62px; border-radius: 50%; font: 600 var(--text-lead)/1 var(--font-serif); font-style: normal; color: var(--color-text); background: color-mix(in srgb, var(--tone, var(--color-accent)) 26%, var(--color-page)); transition: box-shadow .25s var(--out), transform .25s var(--out); }
-.person:hover i { transform: translateY(-2px); box-shadow: 0 0 0 2px var(--color-page), 0 0 0 3.5px var(--color-coral); }
-.person.is-on i { box-shadow: 0 0 0 2px var(--color-page), 0 0 0 3.5px var(--color-text); }
-.person.is-on { color: var(--color-text); font-weight: 700; }
-.person i.has-seal { background: none; }
-.person i.has-seal .av { width: 100%; height: 100%; }
-.seal-pick { display: flex; flex-wrap: wrap; gap: 6px; }
-.seal-pick button { display: inline-flex; padding: 3px; border: 0; border-radius: 50%; background: none; cursor: pointer; opacity: .55; transition: opacity .2s var(--out), box-shadow .2s var(--out), transform .2s var(--out); }
-.seal-pick button:hover { opacity: 1; transform: translateY(-1px); }
-.seal-pick button.is-on { opacity: 1; box-shadow: 0 0 0 1.5px var(--color-text); }
-.seal-pick .av { width: 30px; height: 30px; }
-.person.add i { background: transparent; box-shadow: inset 0 0 0 1.5px var(--color-line-2); color: var(--color-text-4); }
 .role-k { display: flex; align-items: center; justify-content: space-between; margin-top: 34px; }
 .role-desc { margin-top: 18px; font: 400 var(--text-body)/1.85 var(--font-serif); }
 .kv { display: grid; grid-template-columns: 120px 1fr; row-gap: 10px; margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--color-line-2); font-size: var(--text-ui); }
@@ -964,7 +938,7 @@ textarea.pith-field.is-mono { min-height: 0; font: 400 var(--text-small)/1.65 va
 .prs-cur { display: inline-flex; align-items: baseline; gap: 8px; }
 .prs-cur em.is-mock { font-style: normal; font-size: var(--text-tiny); color: var(--color-text-4); }
 .prs-pick.is-line { font-size: var(--text-ui); }
-/* 输入框下面的预设：换过的（只这段对话）前面一颗点，点了跟回角色 */
+/* 输入框下面的预设：换过的（只这段对话）前面一颗点，点了跟回 Picky */
 .prs-follow { position: absolute; top: 50%; left: -20px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; cursor: pointer; transform: translateY(-50%); }
 .prs-follow::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--color-coral); transition: transform .25s var(--spring), box-shadow .2s; }
 .prs-follow:hover::after { transform: scale(1.35); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-coral) 22%, transparent); }
@@ -978,7 +952,7 @@ textarea.pith-field.is-mono { min-height: 0; font: 400 var(--text-small)/1.65 va
 }
 @media (prefers-reduced-motion: reduce) { .prs-edit { animation: none; } .prs-chip:hover, .prs-add:hover { transform: none; } }
 
-/* ---------- 真回答（1.1.0 第 2 期）：轻量 Markdown、子代理的步骤、问题卡、结束的说明、正在写 ---------- */
+/* ---------- 真回答（1.1.0 第 2 期）：轻量 Markdown、问题卡、结束的说明、正在写 ---------- */
 .pith-block { position: relative; }
 .pith-block > .side-note { top: 18px; }
 .pith-list { margin-top: 14px; padding-left: 1.4em; font: 400 var(--text-body)/var(--leading-body) var(--font-serif); color: var(--color-text); }
@@ -997,9 +971,6 @@ ol.pith-list { list-style: decimal; }
 .pith-pre { margin-top: 14px; padding: 12px 16px; border-radius: var(--radius-m); background: var(--color-tint); overflow-x: auto; }
 .pith-pre code { font: 400 var(--text-small)/1.6 var(--font-mono); color: var(--color-text); white-space: pre; }
 .pith-inline-link { color: var(--color-accent-text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; cursor: pointer; }
-.pith-status-step.is-sub { font-size: var(--text-ui); }
-.pith-status-step.is-sub > .pith-agent { width: 14px; height: 14px; }
-.pith-status-step.is-sub::before { content: "└"; margin-right: -2px; color: var(--color-line-2); }
 .reply-note { margin-top: 16px; font-size: var(--text-ui); line-height: 1.6; color: var(--color-text-3); }
 .reply-note b { margin-right: 8px; color: var(--color-text-2); }
 .reply-note:is(.is-error, .is-budget, .is-refusal) b { color: var(--color-coral); }
@@ -1237,7 +1208,6 @@ ol.pith-list { list-style: decimal; }
 /* 「建好」还按不了时，缺的那一格 */
 .pith-field[aria-invalid="true"]:not(:focus) { box-shadow: inset 0 0 0 1.5px var(--color-second); }
 
-/* 任务板：这一回派的「工」「审」（2.0.0 第 7 期） */
 /* 任务清单（2.0.0 第 11 期）：状态行上面，一项一行；空圈 → 呼吸的实心点 → 勾，做完的字淡下去 */
 .plan { display: flex; flex-direction: column; gap: 5px; margin: 4px 0 12px; padding: 0; list-style: none; font-size: var(--text-ui); color: var(--color-text-2); }
 .plan-item { display: flex; align-items: baseline; gap: 9px; min-width: 0; transition: color .3s; }
@@ -1245,24 +1215,17 @@ ol.pith-list { list-style: decimal; }
 .plan-mark { position: relative; flex: none; display: inline-grid; place-items: center; width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 1.3px var(--color-line-2); transform: translateY(1px); transition: background .3s, box-shadow .3s; }
 .plan-item.is-in_progress .plan-mark { box-shadow: inset 0 0 0 1.3px var(--color-accent); }
 .plan-item.is-in_progress .plan-mark::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--color-accent); }
-.plan.is-live .plan-item.is-in_progress .plan-mark::after { animation: board-pulse 1.2s ease-in-out infinite; }
+.plan.is-live .plan-item.is-in_progress .plan-mark::after { animation: dot-pulse 1.2s ease-in-out infinite; }
 .plan-item.is-in_progress > span { color: var(--color-text); }
 .plan-item.is-completed { color: var(--color-text-4); }
 .plan-item.is-completed .plan-mark { background: var(--color-accent); box-shadow: none; color: var(--color-on-accent); animation: plan-tick .35s var(--spring) both; }
 @keyframes plan-tick { from { transform: translateY(1px) scale(.4); } to { transform: translateY(1px) scale(1); } }
 @media (prefers-reduced-motion: reduce) { .plan-item.is-completed .plan-mark, .plan.is-live .plan-item.is-in_progress .plan-mark::after { animation: none; } }
-.board { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 12px; padding: 0; list-style: none; font-size: var(--text-small); color: var(--color-text-3); }
-.board-item { display: flex; align-items: baseline; gap: 8px; min-width: 0; animation: rise .3s ease both; }
-.board-item > b { font-weight: 500; color: var(--color-text-2); }
-.board-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.board-paths { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: var(--text-tiny)/1.4 var(--font-mono); color: var(--color-text-4); }
 .br-run { width: 6px; height: 6px; border-radius: 50%; }
-.board-item > .st-dot { transform: translateY(-1px); }
-.board-item.is-done, .board-item.is-failed { color: var(--color-text-4); }
-@keyframes board-pulse { 50% { opacity: .35; } }
+@keyframes dot-pulse { 50% { opacity: .35; } }
 /* 对话历史里在回答的那几段 */
-.br-run { display: inline-block; margin-right: 7px; background: var(--color-accent); vertical-align: .18em; animation: board-pulse 1.2s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .board-item, .br-run, .skill-card { animation: none; } }
+.br-run { display: inline-block; margin-right: 7px; background: var(--color-accent); vertical-align: .18em; animation: dot-pulse 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .br-run, .skill-card { animation: none; } }
 
 /* 2.0.0 第 8 期：项目对话顶上的后台命令（实心点：留着的 dev server；空心：这一回起的） */
 .bg-bar { position: absolute; z-index: 3; top: 14px; right: var(--gutter); display: flex; gap: 8px; }
@@ -1308,14 +1271,7 @@ ol.pith-list { list-style: decimal; }
 .sp-h { display: flex; align-items: center; gap: 6px; font: 700 var(--text-tiny)/1 var(--font-sans); letter-spacing: .06em; color: var(--color-text-4); }
 .sp-h .pith-agent { width: 15px; height: 15px; color: var(--color-text-3); }
 .sp-h .pith-agent, .sp-h .pith-agent * { animation-play-state: paused !important; }
-.sp-h.is-run .pith-agent { color: var(--color-accent); }
-.sp-h.is-run .pith-agent, .sp-h.is-run .pith-agent * { animation-play-state: running !important; }
-.sp-tasks, .sp-src ul { margin: 0; padding: 0; list-style: none; }
-.sp-task { display: grid; grid-template-columns: 20px 1fr auto; gap: 8px; align-items: start; margin-top: 10px; animation: rise .3s ease both; }
-.sp-av { width: 20px; height: 20px; }
-.sp-t { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.sp-t b { overflow: hidden; font: 400 var(--text-item)/1.35 var(--font-serif); color: var(--color-text); text-overflow: ellipsis; white-space: nowrap; }
-.sp-step { overflow: hidden; font-size: var(--text-small); line-height: 1.4; color: var(--color-text-4); text-overflow: ellipsis; white-space: nowrap; }
+.sp-src ul { margin: 0; padding: 0; list-style: none; }
 .stop-btn { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: var(--color-text-4); transition: background .2s, color .2s; }
 .stop-btn:hover { background: var(--color-tint); color: var(--color-second); }
 .sp-src { margin-top: 10px; }
@@ -1329,35 +1285,11 @@ ol.pith-list { list-style: decimal; }
 .side-dot { position: absolute; left: calc(100% + 10px); top: 17px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; }
 .side-dot > i { width: 8px; height: 8px; border-radius: 50%; background: var(--color-accent); transition: transform .3s var(--spring); }
 .side-dot:hover > i, .side-dot.is-open > i { transform: scale(1.3); }
-.side-dot.is-run > i { animation: side-ring 1.6s ease-out infinite; }
-@keyframes side-ring { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-accent) 50%, transparent); } to { box-shadow: 0 0 0 8px transparent; } }
 .side-pop { position: absolute; z-index: 20; right: -26px; bottom: calc(100% + 10px); width: var(--width-sidenote); max-height: min(60vh, 520px); overflow-y: auto; padding: 14px 16px 16px; border: 1px solid var(--color-line); border-radius: var(--radius-m); background: var(--color-raised); box-shadow: var(--shadow-lg); scrollbar-width: thin; animation: rise .25s var(--out) both; }
 
-/* 任务卡（2.0.0 第 13 期）：结果卡的壳；点开从上往下展开全文，收起不跳（行高从 0fr 过渡）；展开停稳以后页边注才露得出卡外 */
-.thread .pith-deliver.bg-card { display: block; padding: 0; animation: kc-up .5s var(--out) both; }
-.bg-card-top { display: grid; grid-template-columns: 30px 1fr auto; column-gap: 14px; align-items: center; width: 100%; padding: 18px 22px; text-align: left; cursor: pointer; }
-.bg-card-av { width: 30px; height: 30px; }
-.bg-card-text { display: flex; flex-direction: column; min-width: 0; }
-.bg-card-text .pith-deliver-desc { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
-.bg-card:not(.is-done) .pith-deliver-title { color: var(--color-text-3); }
-.bg-card-side { display: flex; align-items: center; gap: 10px; font-size: var(--text-small); color: var(--color-text-4); }
-.bg-badge { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-.bg-badge > .st-dot:not([class*="is-"]) { background: var(--color-text-4); }
-.bg-chev { transition: transform .35s var(--out); }
-.bg-card-top:hover .bg-chev { color: var(--color-text); }
-.bg-card.is-open .bg-chev { transform: rotate(180deg); }
-.bg-report { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .42s var(--out); }
-.bg-card.is-open .bg-report { grid-template-rows: 1fr; }
-.bg-report > div { min-height: 0; overflow: hidden; }
-.bg-card.is-settled .bg-report > div { overflow: visible; }
-.bg-report-in { padding: 2px 22px 16px 66px; }
-.bg-report-in .pith-p { font-size: var(--text-item); }
-.bg-report-in .reply-meta { margin-top: 10px; }
-.bg-card .pith-block > .side-note { left: calc(100% + 32px + 23px); }
 @media (prefers-reduced-motion: reduce) {
-  .side-panel, .sp-task, .side-pop, .thread .pith-deliver.bg-card, .side-dot.is-run > i { animation: none; }
-  .side-panel, .bg-report, .bg-chev { transition: none; }
+  .side-panel, .side-pop { animation: none; }
+  .side-panel { transition: none; }
 }
-.bg-card-top:disabled { cursor: default; }
 .planted { display: inline-flex; align-items: center; gap: 5px; }
 .planted > .pith-agent { width: 15px; height: 15px; }

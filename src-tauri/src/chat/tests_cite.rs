@@ -1,14 +1,14 @@
 //! 引用编号整段对话连着编（2.0.3）：两条回答引同一段是同一个号、新的接着编；重答的另一支各算各的；正在写的和存下的一样；
-//! 站主写的 [3]；光秃秃的 [3]；老对话补编号；任务卡、请来的角色。
+//! 站主写的 [3]；光秃秃的 [3]；老对话补编号。
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::numbers::{self, Turn};
-use super::{guest, run, store, tasks};
+use super::{run, store};
 use crate::db::tests::memory_db;
 use crate::gateway::{Message, Part, Role as Who};
-use crate::harness::{GuestReply, Outcome};
+use crate::harness::Outcome;
 use crate::kb::cite::{self, Handle};
 use crate::kb::store::{self as kbs, Material};
 
@@ -58,7 +58,7 @@ fn text(body: &Value) -> String {
 fn one_passage_keeps_one_number_and_new_ones_continue() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
     ask(&c, &uid, "分工为什么受市场限制");
     let a = answer(&c, &uid, &format!("靠交换 [P{}]，市场小分不细 [P{}]。", p[0], p[1]));
     assert_eq!(text(&a), "靠交换 [1]，市场小分不细 [2]。");
@@ -81,7 +81,7 @@ fn one_passage_keeps_one_number_and_new_ones_continue() {
 fn a_retried_branch_numbers_along_its_own_ancestors() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
     ask(&c, &uid, "第一问");
     answer(&c, &uid, &format!("[P{}] [P{}]", p[0], p[1]));
     ask(&c, &uid, "第二问");
@@ -102,7 +102,7 @@ fn a_retried_branch_numbers_along_its_own_ancestors() {
 fn what_is_shown_while_writing_matches_what_is_saved() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
     ask(&c, &uid, "一问");
     answer(&c, &uid, &format!("[P{}]", p[0]));
     ask(&c, &uid, "二问");
@@ -122,17 +122,17 @@ fn what_is_shown_while_writing_matches_what_is_saved() {
 fn the_number_the_user_writes_is_spelled_out_for_the_model() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
     ask(&c, &uid, "一问");
     answer(&c, &uid, &format!("[P{}] [P{}] [P{}]", p[0], p[1], p[2]));
     let data = std::env::temp_dir().join("pith-tests-cite-alias");
     let conv = store::get(&c, &uid).unwrap();
-    let body = run::you_body(&c, &data, &conv, "展开 [3]，还有 [9] 和 [3]", "pith", "2026-12-07", None).unwrap();
+    let body = run::you_body(&c, &data, &conv, "展开 [3]，还有 [9] 和 [3]", "2026-12-07", None).unwrap();
     let sent = body["sent"].as_str().unwrap();
     assert!(sent.ends_with(&format!("（站主说的 [3] 是 [P{}]。）", p[2])), "{sent}");
     assert!(!sent.contains("[9] 是"), "表里没有的号不管");
     assert_eq!(body["text"], "展开 [3]，还有 [9] 和 [3]", "站主看到的原样");
-    let plain = run::you_body(&c, &data, &conv, "接着说", "pith", "2026-12-07", None).unwrap();
+    let plain = run::you_body(&c, &data, &conv, "接着说", "2026-12-07", None).unwrap();
     assert!(!plain["sent"].as_str().unwrap().contains("站主说的"));
 }
 
@@ -140,7 +140,7 @@ fn the_number_the_user_writes_is_spelled_out_for_the_model() {
 fn a_bare_number_is_drawn_only_when_the_user_just_used_it() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
     ask(&c, &uid, "一问");
     answer(&c, &uid, &format!("[P{}] [P{}] [P{}]", p[0], p[1], p[2]));
     // 站主这一句写了 [3]：模型照写的 [3] 画成那一段，新的接着编
@@ -153,34 +153,6 @@ fn a_bare_number_is_drawn_only_when_the_user_just_used_it() {
     let d = answer(&c, &uid, "文献 [2] 说过。");
     assert_eq!(text(&d), "文献 [2] 说过。");
     assert!(ns(&d).is_empty());
-}
-
-#[test]
-fn guests_and_task_cards_share_the_table() {
-    let c = memory_db();
-    let p = passages(&c);
-    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
-    ask(&c, &uid, "一问");
-    answer(&c, &uid, &format!("[P{}] [P{}]", p[0], p[1]));
-    ask(&c, &uid, "请审稿人看看");
-    let mut turn = Turn::of(&store::get(&c, &uid).unwrap().messages, None);
-    let g = GuestReply { role: "reviewer".into(), name: "审稿人".into(), text: format!("最弱的是 [P{}]，[P{}] 站得住。", p[2], p[0]), ..Default::default() };
-    guest::save(&c, &uid, "pith", &[g], &mut turn, NOW).unwrap();
-    let cites = turn.cites(&c, &format!("审稿人说 [P{}]，我补 [P{}]。", p[2], p[3])).unwrap();
-    let o = Outcome { text: format!("审稿人说 [P{}]，我补 [P{}]。", p[2], p[3]), ..Default::default() };
-    run::save_reply(&c, &uid, "pith", None, &run::reply_body(&o, "模拟", None, &cites), NOW).unwrap();
-    let conv = store::get(&c, &uid).unwrap();
-    let guest = conv.messages.iter().find(|m| guest::is_guest(&m.body)).unwrap();
-    assert_eq!(text(&guest.body), "最弱的是 [3]，[1] 站得住。");
-    assert_eq!(text(&conv.messages.last().unwrap().body), "审稿人说 [3]，我补 [4]。");
-    // 后台的活交回的报告：接着这一支编
-    let ask_ = crate::harness::crew::TaskAsk { kind: crate::harness::crew::Crewed::Read, title: "读".into(), task: "读".into(), ask: "读".into(), given: Vec::new() };
-    tasks::insert(&c, &uid, "T-1", &ask_, NOW).unwrap();
-    tasks::land(&c, "T-1", &tasks::Done { status: "done", report: format!("读到 [P{}] 和 [P{}]。", p[4], p[1]), note: String::new(), cost_usd: 0.0, steps: Vec::new() }, NOW).unwrap();
-    tasks::post_ready(&c, &uid, NOW).unwrap();
-    let card = store::get(&c, &uid).unwrap().messages.into_iter().rfind(|m| m.author == tasks::AUTHOR).unwrap();
-    assert_eq!(card.body["task"]["report"], "读到 [5] 和 [2]。");
-    assert_eq!(ns(&card.body), [(format!("P{}", p[4]), 5), (format!("P{}", p[1]), 2)]);
 }
 
 #[test]
@@ -206,25 +178,13 @@ fn old_body(c: &Connection, raw: &str) -> Value {
 fn old_conversations_are_renumbered_once_and_odd_ones_are_left_alone() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
     ask(&c, &uid, "一问");
     store::add_message(&c, &uid, "pith", &old_body(&c, &format!("[P{}] [P{}]", p[0], p[1])), NOW).unwrap();
     ask(&c, &uid, "二问");
     let second = old_body(&c, &format!("[P{}] 和 [P{}]", p[2], p[0]));
     assert_eq!(text(&second), "[1] 和 [2]");
     store::add_message(&c, &uid, "pith", &second, NOW).unwrap();
-    // 请来的角色（said）、任务卡（said + task.report）
-    let mut g = old_body(&c, &format!("[P{}]", p[3]));
-    g["guest"] = json!(true);
-    g["said"] = json!(format!("[P{}]", p[3]));
-    store::add_message(&c, &uid, "reviewer", &g, NOW).unwrap();
-    let report = format!("报告 [P{}][P{}]", p[1], p[4]);
-    let rc = cite::cites(&c, &cite::handles(&report)).unwrap();
-    let mut card = json!({ "task": { "report": cite::number(&report, &cite::order_of(&rc)), "status": "done" }, "cites": rc, "said": report });
-    for x in card["cites"].as_array_mut().unwrap() {
-        x.as_object_mut().unwrap().remove("handle");
-    }
-    store::add_message(&c, &uid, tasks::AUTHOR, &card, NOW).unwrap();
     // 存下的正文和原文对不上的（改过、拼法不明）：不动，号照样占着
     let mut odd = old_body(&c, &format!("[P{}]", p[2]));
     odd["paragraphs"] = json!(["别处改过的 [1]"]);
@@ -232,21 +192,19 @@ fn old_conversations_are_renumbered_once_and_odd_ones_are_left_alone() {
     ask(&c, &uid, "三问");
     store::add_message(&c, &uid, "pith", &old_body(&c, &format!("[P{}]", p[1])), NOW).unwrap();
 
-    assert_eq!(numbers::backfill(&c, &uid).unwrap(), 5);
+    assert_eq!(numbers::backfill(&c, &uid).unwrap(), 3);
     let ms: Vec<Value> = store::get(&c, &uid).unwrap().messages.into_iter().filter(|m| m.author != "you").map(|m| m.body).collect();
     assert_eq!(text(&ms[0]), "[1] [2]");
     assert_eq!(text(&ms[1]), "[3] 和 [1]");
     assert_eq!(ns(&ms[1]), [(format!("P{}", p[2]), 3), (format!("P{}", p[0]), 1)]);
-    assert_eq!(text(&ms[2]), "[4]", "请来的角色");
-    assert_eq!(ms[3]["task"]["report"], "报告 [2][5]", "任务卡");
-    assert_eq!(text(&ms[4]), "别处改过的 [1]", "对不上的不动");
-    assert!(ms[4]["cites"][0].get("handle").is_none());
-    assert_eq!(text(&ms[5]), "[2]");
+    assert_eq!(text(&ms[2]), "别处改过的 [1]", "对不上的不动");
+    assert!(ms[2]["cites"][0].get("handle").is_none());
+    assert_eq!(text(&ms[3]), "[2]");
     // 只做一次；之后新的接着编（不撞老的号）
     assert_eq!(numbers::backfill(&c, &uid).unwrap(), 0);
     ask(&c, &uid, "四问");
     let next = answer(&c, &uid, &format!("[P{}] [P{}]", p[2], p[4]));
-    assert_eq!(text(&next), "[3] [5]");
+    assert_eq!(text(&next), "[3] [4]");
     // 删对话连带删记号
     store::delete(&c, &uid).unwrap();
     let left: i64 = c.query_row("SELECT COUNT(*) FROM settings WHERE key = ?1", [numbers::mark_key(&uid)], |r| r.get(0)).unwrap();
@@ -273,7 +231,7 @@ fn the_live_view_numbers_with_the_branch_table() {
     use std::sync::{Arc, Mutex};
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
     ask(&c, &uid, "一问");
     answer(&c, &uid, &format!("[P{}] [P{}]", p[0], p[1]));
     ask(&c, &uid, "二问");
@@ -290,30 +248,6 @@ fn the_ring_counts_only_system_and_tools_before_anything_is_said() {
     assert_eq!((m.window, m.used, m.chat, m.can_compact), (1_000_000, 12_000, 0, false));
 }
 
-#[test]
-fn a_card_posted_before_the_old_conversation_is_opened_does_not_collide() {
-    let c = memory_db();
-    let p = passages(&c);
-    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
-    ask(&c, &uid, "一问");
-    store::add_message(&c, &uid, "pith", &old_body(&c, &format!("[P{}] [P{}]", p[0], p[1])), NOW).unwrap();
-    ask(&c, &uid, "二问");
-    store::add_message(&c, &uid, "pith", &old_body(&c, &format!("[P{}] 和 [P{}]", p[2], p[0])), NOW).unwrap();
-    // 升级后站主还没打开，后台的活先交回了
-    let ask_ = crate::harness::crew::TaskAsk { kind: crate::harness::crew::Crewed::Read, title: "读".into(), task: "读".into(), ask: "读".into(), given: Vec::new() };
-    tasks::insert(&c, &uid, "T-1", &ask_, NOW).unwrap();
-    tasks::land(&c, "T-1", &tasks::Done { status: "done", report: format!("读到 [P{}] 和 [P{}]。", p[4], p[1]), note: String::new(), cost_usd: 0.0, steps: Vec::new() }, NOW).unwrap();
-    tasks::post_ready(&c, &uid, NOW).unwrap();
-    // 再打开：已经补过，不再动
-    assert_eq!(numbers::backfill(&c, &uid).unwrap(), 0);
-    let ms: Vec<Value> = store::get(&c, &uid).unwrap().messages.into_iter().filter(|m| m.author != "you").map(|m| m.body).collect();
-    assert_eq!(text(&ms[0]), "[1] [2]");
-    assert_eq!(text(&ms[1]), "[3] 和 [1]", "老的照样重排");
-    assert_eq!(ms[2]["task"]["report"], "读到 [4] 和 [2]。", "卡接着编");
-    let t = numbers::table(&store::get(&c, &uid).unwrap().messages);
-    assert_eq!((t.handle_of(3), t.handle_of(4)), (Some(Handle::P(p[2])), Some(Handle::P(p[4]))), "号不撞");
-}
-
 /// 一页网页、一块
 fn web_block(c: &Connection, url: &str, body: &str) -> i64 {
     let page = crate::web::store::NewPage { url, final_url: url, title: "网页", sha256: url, ext: "html", kind: "html", fetched_at: NOW, blocks: vec![crate::web::store::NewBlock { role: "body".into(), text: body.into(), ..Default::default() }], ..Default::default() };
@@ -328,14 +262,14 @@ fn old_web_cites_are_renumbered_only_when_the_block_checks_out() {
     let a = web_block(&c, "https://a.example.invalid/", "运河让市场变大。");
     let b = web_block(&c, "https://b.example.invalid/", "港口城市先富起来。");
     // 两块都在：重排
-    let ok = store::create(&c, "网页", "pith", &[], None, None, NOW).unwrap();
+    let ok = store::create(&c, "网页", &[], None, None, NOW).unwrap();
     ask(&c, &ok, "一问");
     store::add_message(&c, &ok, "pith", &old_body(&c, &format!("[P{}]，又见 [W{a}, W{b}]", p[0])), NOW).unwrap();
     assert_eq!(numbers::backfill(&c, &ok).unwrap(), 1);
     let m = store::get(&c, &ok).unwrap().messages.pop().unwrap().body;
     assert_eq!(ns(&m), [(format!("P{}", p[0]), 1), (format!("W{a}"), 2), (format!("W{b}"), 3)]);
     // 一处同时引两个网页、其中一块后来不在库里了：认不准是哪一块，整条不动
-    let odd = store::create(&c, "网页二", "pith", &[], None, None, NOW).unwrap();
+    let odd = store::create(&c, "网页二", &[], None, None, NOW).unwrap();
     ask(&c, &odd, "一问");
     let body = old_body(&c, &format!("见 [W{a}, W{b}]"));
     store::add_message(&c, &odd, "pith", &body, NOW).unwrap();
@@ -348,13 +282,13 @@ fn old_web_cites_are_renumbered_only_when_the_block_checks_out() {
 fn an_answered_line_lends_no_aliases_to_the_next_turn() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
     ask(&c, &uid, "一问");
     answer(&c, &uid, &format!("[P{}] [P{}] [P{}]", p[0], p[1], p[2]));
     ask(&c, &uid, "展开 [3]");
     assert_eq!(Turn::of(&store::get(&c, &uid).unwrap().messages, None).aliases, [(3, Handle::P(p[2]))]);
     answer(&c, &uid, "好。");
-    // 后台的活做完自己接的一回：站主那句已经答过，它的 [3] 不算
+    // 站主那句已经答过：它的 [3] 不算
     let ms = store::get(&c, &uid).unwrap().messages;
     assert!(Turn::of(&ms, None).aliases.is_empty());
     // 接着写回停在 ASK 卡上的那一条：那条不算，站主那句还没答完

@@ -1,4 +1,4 @@
-//! Agent 循环的测试：脚本化的模拟模型，不联网。查、算、问、交付、并行、轮数上限、打转、月上限、拒答、停、子代理。
+//! Agent 循环的测试：脚本化的模拟模型，不联网。查、算、问、交付、并行、轮数上限、打转、月上限、拒答、停。
 
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -54,11 +54,6 @@ impl Env for FakeEnv {
         }
     }
 
-    fn kb_chapter(&self, passage: i64) -> Result<(String, String), String> {
-        if passage == 7 { Ok(("第三章".into(), "《国富论》「第三章」：\n\n[P7] I.iii.1\nAs it is the power of exchanging…".into())) } else { Err("没有这一段。".into()) }
-    }
-
-
     fn web_fetch(&self, ask: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
         let read = |text: &str| Ok(crate::harness::tools::WebRead { text: text.into(), site: "stats.example.gov".into(), images: Vec::new() });
         match (ask.url.as_str(), ask.from) {
@@ -71,10 +66,6 @@ impl Env for FakeEnv {
 
 fn spec() -> &'static catalog::ModelSpec {
     catalog::model("anthropic/claude-sonnet-5-5").unwrap()
-}
-
-fn strong_spec() -> &'static catalog::ModelSpec {
-    catalog::model("anthropic/claude-opus-5-5").unwrap()
 }
 
 fn meter(name: &str) -> Meter {
@@ -95,14 +86,13 @@ struct Run {
     events: Vec<Event>,
 }
 
-fn go(model: &MockModel, strong: Option<&MockModel>, meter: &Meter, limits: Limits, cancel: bool, question: &str) -> Run {
+fn go(model: &MockModel, meter: &Meter, limits: Limits, cancel: bool, question: &str) -> Run {
     let events = Mutex::new(Vec::new());
     let sink = |e: Event| events.lock().unwrap().push(e);
     let cancel = AtomicBool::new(cancel);
     let ctx = Ctx {
         model,
         effort: Some("medium"),
-        strong: strong.map(|s| (s as &dyn crate::gateway::Model, Some("high"))),
         meter,
         conversation: Some("conv-1"),
         env: &FakeEnv,
@@ -122,7 +112,7 @@ fn agents(steps: &[Step]) -> Vec<&str> {
 fn searches_then_answers_and_keeps_the_transcript() {
     let m = MockModel::scripted(spec(), vec![Turn { text: "我查一下。".into(), calls: vec![("library_search".into(), json!({ "query": "division" }))], ..Default::default() }, Turn::text("Stigler 1951 讲过这件事。")]);
     let meter = meter("harness-basic");
-    let r = go(&m, None, &meter, Limits::default(), false, "分工受什么限制？");
+    let r = go(&m, &meter, Limits::default(), false, "分工受什么限制？");
     let o = &r.out;
     assert_eq!(o.ending, Ending::Done);
     assert_eq!(o.text, "Stigler 1951 讲过这件事。");
@@ -154,7 +144,7 @@ fn searches_then_answers_and_keeps_the_transcript() {
 #[test]
 fn read_only_tools_run_together_and_keep_their_order() {
     let m = MockModel::scripted(spec(), vec![Turn::calls(vec![("calculate", json!({ "expression": "1+1" })), ("calculate", json!({ "expression": "2*3" })), ("library_item", json!({ "id": 2 })), ("calculate", json!({ "expression": "1/0" }))]), Turn::text("好了")]);
-    let r = go(&m, None, &meter("harness-parallel"), Limits::default(), false, "算");
+    let r = go(&m, &meter("harness-parallel"), Limits::default(), false, "算");
     let results: Vec<(String, bool)> = r.out.turns[1].parts.iter().map(|p| match p {
         Part::ToolResult { output, is_error, .. } => (output.clone(), *is_error),
         _ => panic!(),
@@ -188,9 +178,6 @@ impl Env for AskEnv<'_> {
     fn kb_read(&self, r: &KbRead) -> Result<String, String> {
         FakeEnv.kb_read(r)
     }
-    fn kb_chapter(&self, p: i64) -> Result<(String, String), String> {
-        FakeEnv.kb_chapter(p)
-    }
     fn web_fetch(&self, a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
         FakeEnv.web_fetch(a)
     }
@@ -209,7 +196,7 @@ fn go_env(model: &MockModel, env: &dyn Env, history: Vec<Message>) -> Outcome {
     let sink = |_: Event| {};
     let cancel = AtomicBool::new(false);
     let meter = meter("harness-ask");
-    let ctx = Ctx { model, effort: None, strong: None, meter: &meter, conversation: Some("conv-1"), env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    let ctx = Ctx { model, effort: None, meter: &meter, conversation: Some("conv-1"), env, cancel: &cancel, sink: &sink, limits: Limits::default() };
     run(&ctx, &system(), &Toolbox::main(), history, "chat")
 }
 
@@ -302,7 +289,7 @@ fn at_most_five_asks_a_turn() {
 }
 
 #[test]
-fn the_count_carries_over_when_a_turn_resumes_and_subagents_and_others_cannot_ask() {
+fn the_count_carries_over_when_a_turn_resumes_and_others_cannot_ask() {
     // 接着开的一回：对话里站主那句以后已经问了 5 次
     let call = |i: usize| Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: format!("a{i}"), name: "ask_user".into(), input: card_input(), signature: None }] };
     let res = |i: usize| Message { role: Role::User, parts: vec![Part::ToolResult { call_id: format!("a{i}"), output: "站主回答了：…".into(), is_error: false, images: vec![] }] };
@@ -321,8 +308,6 @@ fn the_count_carries_over_when_a_turn_resumes_and_subagents_and_others_cannot_as
     let m = MockModel::scripted(spec(), vec![Turn { text: String::new(), calls: vec![("ask_user".into(), card_input())], ..Default::default() }, Turn::text("好。")]);
     let o = go_env(&m, &FakeEnv, vec![Message::user("分工")]);
     assert!(result_of(&o.turns[1], 0).1 && result_of(&o.turns[1], 0).0.contains("问不了站主"));
-    // 子代理没有 ask_user
-    assert!(!Toolbox::subagent().has("ask_user") && !Toolbox::subagent().has("load_skill"));
 }
 
 #[test]
@@ -355,7 +340,7 @@ fn ask_card_parsing_and_answers() {
 #[test]
 fn a_delivery_card_is_kept_and_the_model_goes_on() {
     let m = MockModel::scripted(spec(), vec![Turn::call("deliver", json!({ "kind": "concept", "title": "分工受市场范围限制", "summary": "斯密的推理", "body": "正文" })), Turn::text("卡片在下面。")]);
-    let r = go(&m, None, &meter("harness-deliver"), Limits::default(), false, "做张卡");
+    let r = go(&m, &meter("harness-deliver"), Limits::default(), false, "做张卡");
     assert_eq!(r.out.delivery.as_ref().map(|d| (d.kind.as_str(), d.title.as_str(), d.body.as_str())), Some(("concept", "分工受市场范围限制", "正文")));
     assert_eq!(r.out.text, "卡片在下面。");
     assert_eq!(agents(&r.out.steps), ["think", "save", "write"]);
@@ -374,20 +359,19 @@ fn round_limit_gives_one_last_round_without_tools() {
             Turn::call("calculate", json!({ "expression": format!("{i}+1") }))
         }),
     );
-    let r = go(&m, None, &meter("harness-limit"), Limits { rounds: 3, ..Limits::default() }, false, "一直算");
+    let r = go(&m, &meter("harness-limit"), Limits { rounds: 3, ..Limits::default() }, false, "一直算");
     let reqs = m.requests();
     assert_eq!(reqs.len(), 4);
     assert_eq!(reqs.iter().map(|r| r.no_tools).collect::<Vec<_>>(), [false, false, false, true]);
     assert_eq!(r.out.ending, Ending::Limit);
     assert_eq!(r.out.text, "先写到这里。");
     assert_eq!(r.out.note, None, "界面只画结束词");
-    assert!(r.out.why().contains("上限"), "子代理没交回东西时，主模型看得到原因");
 }
 
 #[test]
 fn the_same_call_with_the_same_result_is_flagged_then_wrapped_up() {
     let m = MockModel::with_brain(spec(), Box::new(|req| if req.no_tools { Turn::text("就这样吧。") } else { Turn::call("library_search", json!({ "query": "smith" })) }));
-    let r = go(&m, None, &meter("harness-loop"), Limits::default(), false, "打转");
+    let r = go(&m, &meter("harness-loop"), Limits::default(), false, "打转");
     let outputs: Vec<String> = r.out.turns.iter().filter(|t| t.role == crate::gateway::Role::User).map(|t| match &t.parts[0] {
         Part::ToolResult { output, .. } => output.clone(),
         _ => String::new(),
@@ -402,105 +386,49 @@ fn the_same_call_with_the_same_result_is_flagged_then_wrapped_up() {
 #[test]
 fn refusal_cancel_and_errors_end_with_a_note() {
     let m = MockModel::scripted(spec(), vec![Turn { text: String::new(), stop: Some(crate::gateway::Stop::Refusal), ..Default::default() }]);
-    let r = go(&m, None, &meter("harness-refusal"), Limits::default(), false, "x");
+    let r = go(&m, &meter("harness-refusal"), Limits::default(), false, "x");
     assert_eq!(r.out.ending, Ending::Refusal);
     assert_eq!(r.out.note, None, "没给原因就只有结束词");
-    assert!(r.out.why().contains("拒绝"));
 
     let m = MockModel::scripted(spec(), vec![Turn::text("不该发出去")]);
-    let r = go(&m, None, &meter("harness-cancel"), Limits::default(), true, "x");
+    let r = go(&m, &meter("harness-cancel"), Limits::default(), true, "x");
     assert_eq!(r.out.ending, Ending::Stopped);
     assert_eq!(r.out.note, None);
     assert!(m.requests().is_empty());
 
     let m = MockModel::scripted(spec(), vec![Turn { error: Some(GateError::new(crate::gateway::ErrorKind::Budget, "超过月上限")), ..Default::default() }]);
-    let r = go(&m, None, &meter("harness-budget"), Limits::default(), false, "x");
+    let r = go(&m, &meter("harness-budget"), Limits::default(), false, "x");
     assert_eq!(r.out.ending, Ending::Budget);
     assert_eq!(r.out.note.as_deref(), Some("超过月上限"));
 
     // 参数被截断的、不认识的工具：回一个出错的结果，模型接着做
     let m = MockModel::scripted(spec(), vec![Turn::calls(vec![("calculate", json!({ crate::gateway::BAD_INPUT_KEY: "{\"expr" })), ("rm_rf", json!({}))]), Turn::text("好")]);
-    let r = go(&m, None, &meter("harness-bad"), Limits::default(), false, "x");
+    let r = go(&m, &meter("harness-bad"), Limits::default(), false, "x");
     let errs: Vec<String> = r.out.turns[1].parts.iter().map(|p| if let Part::ToolResult { output, is_error: true, .. } = p { output.clone() } else { String::new() }).collect();
     assert!(errs[0].contains("不是完整的 JSON") && errs[1].contains("没有叫 rm_rf"));
     assert_eq!(r.out.ending, Ending::Done);
 }
 
 #[test]
-fn a_subagent_reads_with_the_stronger_model_and_reports_back() {
-    let main = MockModel::scripted(spec(), vec![Turn::calls(vec![("delegate", json!({ "kind": "read", "title": "读斯密", "task": "读第一篇第三章，交回要点", "materials": "I.iii.1 ……" })), ("delegate", json!({ "kind": "read", "title": "读 Stigler", "task": "读 Stigler 1951" }))]), Turn::text("两份报告都回来了。")]);
-    let strong = MockModel::with_brain(strong_spec(), Box::new(|req| {
-        let task = req.messages[0].text();
-        if req.messages.len() == 1 { Turn::call("calculate", json!({ "expression": "1776-1951" })) } else { Turn::text(format!("报告：{}", task.chars().take(10).collect::<String>())) }
-    }));
-    let meter = meter("harness-sub");
-    let r = go(&main, Some(&strong), &meter, Limits::default(), false, "斯密和 Stigler 怎么说");
-    let o = &r.out;
-    assert_eq!(o.subagents, 2);
-    assert_eq!(o.text, "两份报告都回来了。");
-    // 报告交回主对话
-    let results = &o.turns[1].parts;
-    assert!(matches!(&results[0], Part::ToolResult { output, is_error: false, .. } if output.contains("子代理「读斯密」交回的报告") && output.contains("任务：读第一篇第三章")));
-    // 子代理：强一档、子代理的规矩、只有只读的工具、看不到主对话
-    let sub_reqs = strong.requests();
-    assert_eq!(sub_reqs.len(), 4);
-    assert!(sub_reqs[0].system[0].text.contains("规矩") || sub_reqs[0].system[0].text.contains("子代理"));
-    let names: Vec<&str> = sub_reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
-    // 1.2.0 起有只读的 PDF 工具（第 3 期起有页图）；Mathpix 花钱，子代理不给；1.3.0 起有读本机文件的 txt_*、本机识别的 pdf_ocr；
-    // 2.0.0 起照引擎的清单（顺序也照它），不改文件的都给
-    assert_eq!(
-        names,
-        ["calculate", "kb_search", "kb_read", "library_search", "library_item", "web_fetch", "web_find", "pdf_info", "pdf_read", "pdf_render", "pdf_ocr", "pdf_outline", "pdf_annotations", "pdf_fields", "pdf_objects", "pdf_find", "pdf_mathpix_quote", "txt_info", "txt_outline", "txt_read", "txt_find"]
-    );
-    assert_eq!(sub_reqs[0].effort.as_deref(), Some("high"));
-    assert!(sub_reqs[0].messages[0].text().starts_with("任务："));
-    // 状态行：派的那一格，下面是它的步骤（带它的 id）
-    let bg: Vec<&Step> = o.steps.iter().filter(|s| s.agent == "bg").collect();
-    assert_eq!(bg.len(), 2);
-    assert!(bg[0].text.contains("Claude Opus 5.5"));
-    let subs: std::collections::HashSet<&str> = o.steps.iter().filter_map(|s| s.sub.as_deref()).collect();
-    assert_eq!(subs, ["s1", "s2"].into_iter().collect());
-    assert!(r.events.iter().any(|e| matches!(e, Event::Step(s) if s.sub.is_some() && s.agent == "compute")));
-    // 账本：主对话两次、子代理各两次，都记着这段对话
-    let calls = meter.ledger.all().unwrap();
-    assert_eq!(calls.iter().filter(|c| c.purpose == "chat_subagent").count(), 4);
-    assert_eq!(calls.iter().filter(|c| c.purpose == "chat").count(), 2);
-}
-
-#[test]
-fn subagents_are_capped_per_answer() {
-    let calls: Vec<(&str, serde_json::Value)> = (0..3).map(|i| ("delegate", json!({ "kind": "read", "title": format!("第 {i} 份"), "task": "读" }))).collect();
-    let main = MockModel::scripted(spec(), vec![Turn::calls(calls), Turn::text("好")]);
-    let strong = MockModel::with_brain(strong_spec(), Box::new(|_| Turn::text("报告")));
-    let r = go(&main, Some(&strong), &meter("harness-sub-cap"), Limits { subagents: 2, ..Limits::default() }, false, "读三份");
-    assert_eq!(r.out.subagents, 2);
-    assert!(matches!(&r.out.turns[1].parts[2], Part::ToolResult { output, is_error: true, .. } if output.contains("到上限")));
-}
-
-#[test]
-fn knowledge_base_tools_and_a_whole_chapter_for_a_subagent() {
+fn knowledge_base_tools_read_a_whole_chapter() {
     let main = MockModel::scripted(
         spec(),
         vec![
             Turn::call("kb_search", json!({ "query": "分工 市场" })),
-            Turn::calls(vec![("kb_read", json!({ "passage": "P7", "scope": "chapter" })), ("delegate", json!({ "kind": "read", "title": "", "task": "读这一章，交回要点", "chapter": "[P7]" })), ("kb_read", json!({ "passage": "P99" }))]),
+            Turn::calls(vec![("kb_read", json!({ "passage": "P7", "scope": "chapter" })), ("kb_read", json!({ "passage": "P99" }))]),
             Turn::text("分工受市场范围限制 [P7]。"),
         ],
     );
-    let strong = MockModel::with_brain(strong_spec(), Box::new(|req| Turn::text(if req.messages[0].text().contains("[P7] I.iii.1") { "报告：拿到了整章 [P7]" } else { "报告：没有整章" })));
-    let r = go(&main, Some(&strong), &meter("harness-kb"), Limits::default(), false, "分工受什么限制");
+    let r = go(&main, &meter("harness-kb"), Limits::default(), false, "分工受什么限制");
     let o = &r.out;
     assert_eq!(o.ending, Ending::Done);
-    let texts: Vec<(&str, &str)> = o.steps.iter().filter(|s| s.sub.is_none()).map(|s| (s.agent.as_str(), s.text.as_str())).collect();
+    let texts: Vec<(&str, &str)> = o.steps.iter().map(|s| (s.agent.as_str(), s.text.as_str())).collect();
     assert!(texts.contains(&("search", "在知识库里找「分工 市场」：1 段")), "{texts:?}");
     assert!(texts.contains(&("read", "读了 P7 所在的整章")), "{texts:?}");
-    // 子代理拿到整章原文（不经主对话的上下文），标题用章名，报告里照样带编号
-    assert!(texts.iter().any(|(a, t)| *a == "bg" && t.contains("第三章")), "{texts:?}");
     let results = &o.turns[3].parts;
     assert!(matches!(&results[0], Part::ToolResult { output, is_error: false, .. } if output.contains("（chapter）")));
-    assert!(matches!(&results[1], Part::ToolResult { output, is_error: false, .. } if output.contains("子代理「第三章」交回的报告") && output.contains("拿到了整章 [P7]")));
     // 没有的段落：出错的结果，模型接着做
-    assert!(matches!(&results[2], Part::ToolResult { is_error: true, .. }));
+    assert!(matches!(&results[1], Part::ToolResult { is_error: true, .. }));
     assert_eq!(o.text, "分工受市场范围限制 [P7]。");
 }
 
@@ -513,7 +441,7 @@ fn web_tools_fetch_and_continue() {
             Turn::text("15.7% [W8]。"),
         ],
     );
-    let r = go(&main, None, &meter("harness-web"), Limits::default(), false, "查一下 2024 年青年失业率");
+    let r = go(&main, &meter("harness-web"), Limits::default(), false, "查一下 2024 年青年失业率");
     let o = &r.out;
     let texts: Vec<(&str, &str)> = o.steps.iter().map(|s| (s.agent.as_str(), s.text.as_str())).collect();
     assert!(texts.contains(&("web", "取回了 stats.example.gov 的网页")) && texts.contains(&("web", "接着读 stats.example.gov 的网页")), "{texts:?}");
@@ -521,19 +449,18 @@ fn web_tools_fetch_and_continue() {
     assert!(matches!(&results[0], Part::ToolResult { output, is_error: false, .. } if output.contains("[W8]")));
     assert!(matches!(&results[1], Part::ToolResult { output, is_error: false, .. } if output == "[W9] 后半页"));
     assert!(matches!(&results[2], Part::ToolResult { output, is_error: true, .. } if output.contains("没取到")));
-    // 联网工具在「联网」插件里；子代理能取、能找
-    let names: Vec<String> = Toolbox::subagent().specs().into_iter().map(|t| t.name).collect();
+    // 联网工具在「联网」插件里：能取、能找
+    let names: Vec<String> = Toolbox::main().specs().into_iter().map(|t| t.name).collect();
     assert!(names.contains(&"web_fetch".to_string()) && names.contains(&"web_find".to_string()));
 }
 
-/// 记下工具碰外面的先后；给了模型就能派「工」「审」
+/// 记下工具碰外面的先后
 #[derive(Default)]
-struct Rec<'a> {
+struct Rec {
     log: std::sync::Arc<Mutex<Vec<String>>>,
-    crew: Option<(&'a MockModel, &'a MockModel)>,
 }
 
-impl Rec<'_> {
+impl Rec {
     fn note(&self, what: impl Into<String>) {
         self.log.lock().unwrap().push(what.into());
     }
@@ -542,7 +469,7 @@ impl Rec<'_> {
     }
 }
 
-impl Env for Rec<'_> {
+impl Env for Rec {
     fn library_search(&self, q: &str, l: usize) -> Result<Vec<LibHit>, String> {
         FakeEnv.library_search(q, l)
     }
@@ -555,9 +482,6 @@ impl Env for Rec<'_> {
     }
     fn kb_read(&self, r: &KbRead) -> Result<String, String> {
         FakeEnv.kb_read(r)
-    }
-    fn kb_chapter(&self, p: i64) -> Result<(String, String), String> {
-        FakeEnv.kb_chapter(p)
     }
     fn web_fetch(&self, a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
         self.note("fetch");
@@ -575,25 +499,12 @@ impl Env for Rec<'_> {
         self.note(format!("project:{name}"));
         Ok(crate::project::handoff::Said { text: "好".into(), ..Default::default() })
     }
-    fn project_scoped(&self, name: &str, _i: &serde_json::Value, _v: bool, _only: &[std::path::PathBuf]) -> Result<crate::project::handoff::Said, String> {
-        self.note(format!("scoped:{name}"));
-        Ok(crate::project::handoff::Said { text: "好".into(), ..Default::default() })
-    }
-    fn work_areas(&self, paths: &[String]) -> Result<Vec<std::path::PathBuf>, String> {
-        Ok(paths.iter().map(std::path::PathBuf::from).collect())
-    }
-    fn round_diff(&self) -> Result<String, String> {
-        Ok("+ 一行".into())
-    }
-    fn crew(&self) -> Option<crate::harness::tools::Crew<'_>> {
-        self.crew.map(|(w, r)| crate::harness::tools::Crew { worker: (w as &dyn crate::gateway::Model, None), review: (r as &dyn crate::gateway::Model, None), find: (r as &dyn crate::gateway::Model, None) })
-    }
 }
 
-fn go_in(env: &dyn Env, model: &MockModel, strong: Option<&MockModel>, meter: &Meter, question: &str) -> Outcome {
+fn go_in(env: &dyn Env, model: &MockModel, meter: &Meter, question: &str) -> Outcome {
     let sink = |_e: Event| {};
     let cancel = AtomicBool::new(false);
-    let ctx = Ctx { model, effort: None, strong: strong.map(|s| (s as &dyn crate::gateway::Model, None)), meter, conversation: None, env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    let ctx = Ctx { model, effort: None, meter, conversation: None, env, cancel: &cancel, sink: &sink, limits: Limits::default() };
     run(&ctx, &system(), &Toolbox::main(), vec![Message::user(question)], "chat")
 }
 
@@ -602,67 +513,11 @@ fn go_in(env: &dyn Env, model: &MockModel, strong: Option<&MockModel>, meter: &M
 fn a_batch_runs_in_the_order_written_around_a_changing_call() {
     let env = Rec::default();
     let main = MockModel::scripted(spec(), vec![Turn::calls(vec![("kb_search", json!({ "query": "前" })), ("project_init", json!({ "name": "新项目" })), ("kb_search", json!({ "query": "后" }))]), Turn::text("好")]);
-    let o = go_in(&env, &main, None, &meter("harness-order"), "先查再起项目再查");
+    let o = go_in(&env, &main, &meter("harness-order"), "先查再起项目再查");
     assert_eq!(o.ending, Ending::Done);
     assert_eq!(env.seen(), ["kb:前", "init", "kb:后"]);
     // 结果还是按调用的顺序
     assert!(matches!(&o.turns[1].parts[1], Part::ToolResult { output, .. } if output.contains("起好了")));
-}
-
-/// 子代理和主对话一样能取网页、在网页里找；子代理不能问站主
-#[test]
-fn subagents_fetch_and_find_pages() {
-    let env = Rec::default();
-    let url = "https://stats.example.gov/2024";
-    let main = MockModel::scripted(spec(), vec![Turn::calls(vec![("web_fetch", json!({ "url": url })), ("web_find", json!({ "url": url, "query": "失业率" })), ("delegate", json!({ "kind": "read", "title": "读公报", "task": "读这一页" }))]), Turn::text("好")]);
-    let strong = MockModel::with_brain(
-        strong_spec(),
-        Box::new(move |req| if req.messages.len() == 1 { Turn::calls(vec![("web_fetch", json!({ "url": url })), ("web_find", json!({ "url": url, "query": "失业率" }))]) } else { Turn::text("报告") }),
-    );
-    go_in(&env, &main, Some(&strong), &meter("harness-sub-web"), "读公报");
-    let mut seen = env.seen();
-    seen.sort();
-    assert_eq!(seen, ["fetch", "fetch", "find", "find"]);
-    // 环境这一层也把着：三种子代理都问不了站主，「审」只有读的五个，读报告的碰不到项目
-    use crate::harness::crew::{Crewed, Scoped};
-    let read = Scoped { inner: &env, kind: Crewed::Read };
-    let review = Scoped { inner: &env, kind: Crewed::Review };
-    let work = Scoped { inner: &env, kind: Crewed::Work(vec!["src".into()]) };
-    for e in [&read, &review, &work] {
-        assert!(matches!(e.ask(&crate::harness::ask::Gate { card: &AskCard::default(), call_id: "c", out: &Outcome::default(), results: &[] }), crate::harness::ask::Reply::Unavailable(_)));
-    }
-    let empty = json!({});
-    assert!(read.project("read_file", &empty, false).is_err());
-    assert!(review.project("read_file", &empty, false).is_ok() && review.project("write_file", &empty, false).is_err() && review.project("bash_run", &empty, false).is_err() && review.project("undo_round", &empty, false).is_err());
-    assert!(work.project("write_file", &empty, false).is_ok());
-    assert_eq!(env.seen()[4..], ["project:read_file", "scoped:write_file"]);
-}
-
-/// 同一批里又派「工」又派「审」：「审」等「工」做完再开始，写在前面也一样
-#[test]
-fn a_reviewer_in_the_same_batch_waits_for_the_workers() {
-    let log = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
-    let (a, b) = (log.clone(), log.clone());
-    let worker = MockModel::with_brain(
-        spec(),
-        Box::new(move |_| {
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            a.lock().unwrap().push("工做完".into());
-            Turn::text("改好了")
-        }),
-    );
-    let reviewer = MockModel::with_brain(
-        strong_spec(),
-        Box::new(move |_| {
-            b.lock().unwrap().push("审开始".into());
-            Turn::text("没毛病")
-        }),
-    );
-    let env = Rec { crew: Some((&worker, &reviewer)), ..Default::default() };
-    let main = MockModel::scripted(spec(), vec![Turn::calls(vec![("delegate", json!({ "kind": "review", "title": "审一遍", "task": "看改动" })), ("delegate", json!({ "kind": "work", "title": "改", "task": "改 src", "paths": ["src"] }))]), Turn::text("好")]);
-    let o = go_in(&env, &main, None, &meter("harness-review-after-work"), "改完审一遍");
-    assert_eq!(*log.lock().unwrap(), ["工做完", "审开始"]);
-    assert!(matches!(&o.turns[1].parts[0], Part::ToolResult { output, .. } if output.contains("「审」「审一遍」交回的报告")), "结果还是按调用的顺序");
 }
 
 #[test]
@@ -676,7 +531,7 @@ fn an_answer_written_alongside_the_delivery_card_is_kept() {
             Turn::text("上面放了一张交付卡。"),
         ],
     );
-    let r = go(&main, None, &meter("harness-answer-with-card"), Limits::default(), false, "看不见的手在哪");
+    let r = go(&main, &meter("harness-answer-with-card"), Limits::default(), false, "看不见的手在哪");
     assert_eq!(r.out.text, "「看不见的手」只出现在 IV.ii.9。\n\n上下文在讲对外贸易。\n\n上面放了一张交付卡。");
     // 过程话（跟着查的）清掉了，跟着交付卡写的没清
     let resets = r.events.iter().filter(|e| matches!(e, Event::Reset)).count();
@@ -688,7 +543,7 @@ fn page_images_reach_vision_models_only() {
     let script = || vec![Turn { calls: vec![("pdf_render".into(), json!({ "file": "PDF-3", "page": 5 }))], ..Default::default() }, Turn::text("图 3 是一条向下的曲线。")];
     let meter = meter("harness-images");
     let m = MockModel::scripted(spec(), script());
-    let r = go(&m, None, &meter, Limits::default(), false, "图 3 画的是什么？");
+    let r = go(&m, &meter, Limits::default(), false, "图 3 画的是什么？");
     let Part::ToolResult { images, .. } = &r.out.turns[1].parts[0] else { panic!() };
     assert_eq!(images.len(), 1, "存下的结果带着页图");
     let sent = m.requests();
@@ -701,7 +556,7 @@ fn page_images_reach_vision_models_only() {
     let events = Mutex::new(Vec::new());
     let sink = |e: Event| events.lock().unwrap().push(e);
     let cancel = AtomicBool::new(false);
-    let ctx = Ctx { model: &ds, effort: None, strong: None, meter: &meter, conversation: None, env: &FakeEnv, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    let ctx = Ctx { model: &ds, effort: None, meter: &meter, conversation: None, env: &FakeEnv, cancel: &cancel, sink: &sink, limits: Limits::default() };
     run(&ctx, &system(), &Toolbox::main(), ctx_hist, "chat");
     let req = &ds.requests()[0];
     assert!(!req.tools.iter().any(|t| t.name == "pdf_render"));
@@ -729,9 +584,6 @@ fn live_page_images() {
             Ok(KbFound::default())
         }
         fn kb_read(&self, _r: &KbRead) -> Result<String, String> {
-            Err("没有".into())
-        }
-        fn kb_chapter(&self, _p: i64) -> Result<(String, String), String> {
             Err("没有".into())
         }
         fn web_fetch(&self, _a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
@@ -764,7 +616,7 @@ fn live_page_images() {
         let model = HttpModel::new(spec, Credential::Key(which.find_in(&keys).expect("密钥文件里缺这一家")), None).unwrap();
         let sink = |_e: Event| {};
         let cancel = AtomicBool::new(false);
-        let ctx = Ctx { model: &model, effort: spec.default_effort, strong: None, meter: &meter, conversation: None, env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+        let ctx = Ctx { model: &model, effort: spec.default_effort, meter: &meter, conversation: None, env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
         let q = "调 pdf_render 看 PDF-1 的第 1 页，把那一页正文的前六个英文词原样抄给我。只能从页图里看。";
         let out = run(&ctx, &system(), &Toolbox::main(), vec![Message::user(q)], "chat");
         let said = out.text.to_lowercase();
@@ -772,22 +624,6 @@ fn live_page_images() {
         println!("{id}：{:?}{}，${:.4}，对上 {seen}/{} 个词：{}", out.ending, out.note.as_deref().map(|n| format!("（{n}）")).unwrap_or_default(), out.cost_usd, words.len(), out.text.chars().take(160).collect::<String>());
         assert!(seen * 2 >= words.len(), "{id} 没看到图：{}", out.text);
     }
-}
-
-/// 「工」「审」（2.0.0 第 7 期）：没有问题卡、不能再派、不能交付；「审」只读、不能跑命令
-#[test]
-fn workers_and_reviewers_cannot_ask_delegate_or_spend() {
-    let worker = Toolbox::worker(false);
-    let reviewer = Toolbox::reviewer();
-    for t in [&worker, &reviewer] {
-        for name in ["ask_user", "delegate", "deliver", "load_skill", "undo_round", "handoff_write", "takeover_read", "inbox_plant", "propose_skill", "project_init"] {
-            assert!(!t.has(name), "{name}");
-        }
-        assert!(t.has("read_file") && t.has("search_text"));
-    }
-    assert!(worker.has("write_file") && worker.has("write_patch") && worker.has("bash_run"));
-    assert!(!reviewer.has("write_file") && !reviewer.has("write_patch") && !reviewer.has("bash_run") && !reviewer.has("apply_patch"));
-    assert!(Toolbox::worker(true).has("apply_patch") && !Toolbox::worker(true).has("write_patch"));
 }
 
 /// 提醒（2.0.0 第 7 期，源自 Peck 的 `loop.rs` 的 nudge）：能改文件的一回，过半还没改提醒一次、快到上限提醒收尾一次；只读的一回不提醒
@@ -807,7 +643,7 @@ fn nudges_once_at_half_without_changes_and_once_near_the_limit() {
         );
         let meter = meter("harness-nudge");
         let cancel = AtomicBool::new(false);
-        let ctx = Ctx { model: &m, effort: None, strong: None, meter: &meter, conversation: Some("conv-1"), env: &FakeEnv, cancel: &cancel, sink: &|_| {}, limits: Limits { rounds: 10, ..Limits::default() } };
+        let ctx = Ctx { model: &m, effort: None, meter: &meter, conversation: Some("conv-1"), env: &FakeEnv, cancel: &cancel, sink: &|_| {}, limits: Limits { rounds: 10, ..Limits::default() } };
         let o = run(&ctx, &system(), &toolbox, vec![Message::user("改一下")], "chat");
         o.turns.iter().flat_map(|t| t.parts.iter()).filter_map(|p| match p {
             Part::ToolResult { output, .. } => output.split_once("（提醒：").map(|(_, n)| n.chars().take(13).collect::<String>()),

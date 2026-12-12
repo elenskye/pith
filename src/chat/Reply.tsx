@@ -1,23 +1,22 @@
-// 一条消息：你说的；Pith（或点名的角色）的——状态行和任务板（Status.tsx）、正文（MarkdownView.tsx；[n] 点开在右边展开页边注，
+// 一条消息：你说的；Picky 的——任务清单和状态行（Status.tsx）、正文（MarkdownView.tsx；[n] 点开在右边展开页边注，
 // Sidenote.tsx）、问过的 ASK 卡（一行淡字，点开看全部；2.0.0 以前的问题卡也画成这一行）、交付卡、交接单的卡、提议写的项目技能、
 // 这一回改的文件和「撤销」（都在 cards/），和这一回怎么结束的（停了、月上限、拒答……）。
 // 正在回答的那一回（LiveReply）：状态行一格格长出来，正文一边写一边出来。
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { FoldVertical, Pencil, Square } from "lucide-react";
-import { api, type ChatBody, type ChatCite, type ChatLive, type ChatMessage, type ChatRef, type ChatStep, type ChatSummaryMark, type Role } from "@/shared/ipc";
+import { api, type ChatBody, type ChatCite, type ChatLive, type ChatMessage, type ChatRef, type ChatStep, type ChatSummaryMark } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
 import { RefMark, refAlive } from "@/chat/Composer";
 import { money } from "@/shared/format";
 import { paragraphsOf } from "@/chat/markdown";
 import { Block } from "@/chat/MarkdownView";
 import { Sidenote } from "@/chat/Sidenote";
-import { Board, Plan, Status, Who } from "@/chat/Status";
+import { Plan, Status } from "@/chat/Status";
 import { AskedLine, legacyAsked } from "@/chat/cards/AskedLine";
 import { DeliverCard } from "@/chat/cards/DeliverCard";
 import { SkillCard } from "@/chat/cards/SkillCard";
 import { TaskCard } from "@/chat/cards/TaskCard";
-import { isBgTask } from "@/chat/cards/BgTaskCard";
 import { UndoRow } from "@/chat/cards/UndoRow";
 import { ChangeRows } from "@/chat/cards/ChangeRow";
 
@@ -25,8 +24,7 @@ import { ChangeRows } from "@/chat/cards/ChangeRow";
 /** 首字下沉只给够长的第一段：一句短话（「派出去了」）下沉了像排错版 */
 const CAP_MIN = 60;
 
-export function YouLine({ body, roles, onEdit }: { body: ChatBody; roles: Role[]; onEdit?: (text: string) => void }) {
-  const r = roles.find((x) => x.uid === body.role);
+export function YouLine({ body, onEdit }: { body: ChatBody; onEdit?: (text: string) => void }) {
   const [draft, setDraft] = useState<string | null>(null);
   if (draft !== null && onEdit)
     return (
@@ -52,7 +50,7 @@ export function YouLine({ body, roles, onEdit }: { body: ChatBody; roles: Role[]
     );
   return (
     <p className="you selectable">
-      你：{r && r.uid !== "pith" && <b>@{r.name} </b>}
+      你：
       {!!body.refs?.length && <Refs refs={body.refs} />}
       {body.text}
       {onEdit && (
@@ -161,10 +159,9 @@ const ENDING: Partial<Record<NonNullable<ChatBody["ending"]>, string>> = {
 
 const WORD_ONLY = new Set<string>(["stopped", "truncated", "limit", "looping"]);
 
-export function Reply({ msg, conv, main, roles, first, retry }: { msg: ChatMessage; conv: string; main: string; roles: Role[]; first: boolean; retry?: Retry | null }) {
+export function Reply({ msg, conv, first, retry }: { msg: ChatMessage; conv: string; first: boolean; retry?: Retry | null }) {
   const b = msg.body;
   const [open, setOpen] = useState<number | null>(null);
-  const role = roles.find((r) => r.uid === msg.author);
   // 页边注对齐点的那个编号所在的行（以前总在这一截的顶上：长的一截、表格里点下面的编号，页边注在屏幕外面）
   // 同一个编号在几段里都有时，只在点的那一段旁边出（以前每一段都出一份）
   const [noteAt, setNoteAt] = useState<{ block: number; top: number } | null>(null);
@@ -178,11 +175,9 @@ export function Reply({ msg, conv, main, roles, first, retry }: { msg: ChatMessa
   // 结束词后面只跟原因（出错、月上限、拒答）；停了、截断、先停只有结束词（旧消息里存着的说明句也不画）
   const why = b.ending && WORD_ONLY.has(b.ending) ? null : b.note;
   return (
-    <div className={`msg ${b.guest ? "is-guest" : ""}`}>
-      <Who author={msg.author} main={main} roles={roles} guest={!!b.guest} />
+    <div className="msg">
       <Plan items={b.plan} />
       <Status steps={b.steps ?? []} />
-      <Board items={b.board} />
       {paragraphs.map((p, i) => (
         <div key={i} className="pith-block">
           <Block text={p} open={open} onRef={onRefIn(i)} className={`pith-p selectable ${first && i === 0 && p.length >= CAP_MIN ? "cap" : ""}`} />
@@ -202,8 +197,8 @@ export function Reply({ msg, conv, main, roles, first, retry }: { msg: ChatMessa
         </p>
       )}
       {b.mock && <span className="mock-tag">模拟</span>}
-      <DeliverCard msg={msg} conv={conv} by={role ? role.name : "Picky"} />
-      {b.task && !isBgTask(b.task) && <TaskCard task={b.task} />}
+      <DeliverCard msg={msg} conv={conv} />
+      {b.task && <TaskCard task={b.task} />}
       {b.skill && <SkillCard skill={b.skill} conv={conv} position={msg.position} />}
       <ChangeRows changes={b.changes} conv={conv}>
         {b.undo && b.undo.files.length > 0 && <UndoRow undo={b.undo} conv={conv} position={msg.position} />}
@@ -220,21 +215,15 @@ export function Reply({ msg, conv, main, roles, first, retry }: { msg: ChatMessa
 }
 
 /** 正在回答的那一回 */
-export function LiveReply({ live, main, roles, onStop }: { live: ChatLive; main: string; roles: Role[]; onStop: () => void }) {
+export function LiveReply({ live, onStop }: { live: ChatLive; onStop: () => void }) {
   const steps: ChatStep[] = live.steps.length ? live.steps : [{ agent: "think", text: "在想" }];
   const paragraphs = paragraphsOf(live.text);
   const writing = paragraphs.length > 0;
   const shown: ChatStep[] = writing ? [...steps, { agent: "write", text: "在写" }] : steps;
   return (
-    <>
-      {(live.guests ?? []).map((g, i) => (
-        <Reply key={`g${i}`} msg={{ position: -1 - i, author: g.author, body: g.body, createdAt: "" }} conv="" main={main} roles={roles} first={false} />
-      ))}
     <div className="msg is-live">
-      <Who author={live.author} main={main} roles={roles} live />
       <Plan items={live.plan} live />
       <Status steps={shown} live />
-      <Board items={live.board} />
       {paragraphs.map((p, i) => (
         <div key={i} className="pith-block">
           <Block text={p} open={null} onRef={() => {}} className={`pith-p selectable ${i === paragraphs.length - 1 ? "is-writing" : ""}`} />
@@ -245,6 +234,5 @@ export function LiveReply({ live, main, roles, onStop }: { live: ChatLive; main:
         <Square size={8} fill="currentColor" strokeWidth={0} />
       </button>
     </div>
-    </>
   );
 }

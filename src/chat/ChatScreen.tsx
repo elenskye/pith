@@ -2,7 +2,7 @@
 // 那一页放进对话里。
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type AskAnswer, type AskCard, type ChangeAnswer, type ChatLive, type Role, type SkillId } from "@/shared/ipc";
+import { api, type AskAnswer, type AskCard, type ChangeAnswer, type ChatLive, type SkillId } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { Stage } from "@/shared/marks";
 import { useNav, skillName, dateOf, when } from "@/app/nav";
@@ -12,12 +12,11 @@ import { BackgroundBar } from "@/chat/Background";
 import { AskPanel } from "@/chat/AskPanel";
 import { ChangePanel } from "@/chat/ChangePanel";
 import { CompactMark, LiveReply, Reply, YouLine } from "@/chat/Reply";
-import { BgTaskCard } from "@/chat/cards/BgTaskCard";
 import { SidePanel } from "@/chat/SidePanel";
 import { UsageLine } from "@/chat/Usage";
 import { homePick, presetShown } from "@/chat/preset";
 import { isChangeCard } from "@/chat/change";
-import { citesOf, liveShown } from "@/chat/numbers";
+import { citesOf } from "@/chat/numbers";
 import { BookHost } from "@/concept/Book";
 import { FormatPage, type FormatAt } from "@/format/FormatPage";
 import { FormatSidebar } from "@/format/FormatSidebar";
@@ -34,8 +33,7 @@ export function ChatScreen() {
 /** 接着问：点名了技能就开一段新对话，否则在这段里问（回答在后台跑，ConvThread 轮询 chatLive）。
  *  uid 是 null（一本书的页面，还没有对话）：拿这一句开一段新对话（1.3.5 审查：以前先拿书名开一段、书名被当成问题回答，
  *  这一句再发时被「上一句还在回答」拒掉、字也没了）。返回是否发出去了（没发出去输入框留着字） */
-/** main：这段对话的主角色（对话开始以后不换，2.0.0 第 15 期）；@ 点的是它就等于没点 */
-function useFollowUp(uid: (() => Promise<string>) | null, startRole = "pith", project: string | null = null, main = "pith") {
+function useFollowUp(uid: (() => Promise<string>) | null, project: string | null = null) {
   const nav = useNav();
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -43,13 +41,13 @@ function useFollowUp(uid: (() => Promise<string>) | null, startRole = "pith", pr
     setBusy(true);
     try {
       if (a.skill || !uid) {
-        const chat = await api.chatStart(a.text, a.skill || a.role !== main ? a.role : startRole, a.kbs, a.skill, project, a.command, a.refs);
+        const chat = await api.chatStart(a.text, a.kbs, a.skill, project, a.command, a.refs);
         qc.setQueryData(["chat", chat.uid], chat);
         nav.openChat({ kind: "chat", uid: chat.uid });
       } else {
         const id = await uid();
         qc.removeQueries({ queryKey: ["chatLive", id] });
-        const chat = await api.chatSend(id, a.text, a.role === main ? null : a.role, a.kbs, a.command, a.refs);
+        const chat = await api.chatSend(id, a.text, a.kbs, a.command, a.refs);
         qc.setQueryData(["chat", chat.uid], chat);
         if (nav.chat?.kind !== "chat" || nav.chat.uid !== chat.uid) nav.openChat({ kind: "chat", uid: chat.uid });
       }
@@ -65,7 +63,7 @@ function useFollowUp(uid: (() => Promise<string>) | null, startRole = "pith", pr
   return { busy, send };
 }
 
-/** 正在回答：每 0.2 秒问一次到哪了；答完（chatLive 是 null）刷新这段对话、用量、知识库、后台的活和用到的资料 */
+/** 正在回答：每 0.2 秒问一次到哪了；答完（chatLive 是 null）刷新这段对话、用量、知识库和用到的资料 */
 function useLive(uid: string, running: boolean) {
   const qc = useQueryClient();
   const live = useQuery({ queryKey: ["chatLive", uid], queryFn: () => api.chatLive(uid), enabled: running, refetchInterval: running ? 200 : false, gcTime: 0 });
@@ -89,7 +87,6 @@ function useLive(uid: string, running: boolean) {
     void qc.invalidateQueries({ queryKey: ["usage"] });
     void qc.invalidateQueries({ queryKey: ["chatContext", uid] });
     void qc.invalidateQueries({ queryKey: ["chats"] });
-    void qc.invalidateQueries({ queryKey: ["chatTasks", uid] });
     void qc.invalidateQueries({ queryKey: ["chatSources", uid] });
     // 这一回可能起了项目（/init）、往知识库里种了东西（/takeover、/organize、存进）、收了暂存箱
     void qc.invalidateQueries({ queryKey: ["projects"] });
@@ -109,12 +106,12 @@ function ConvThread({ uid }: { uid: string }) {
   const ui = useUi();
   const qc = useQueryClient();
   const chat = useQuery({ queryKey: ["chat", uid], queryFn: () => api.chatGet(uid) });
-  const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList });
+  const picky = useQuery({ queryKey: ["picky"], queryFn: api.roleGet }).data;
   const kbs = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projectList });
   const projectUid = chat.data?.project ?? null;
   const project = projects.data?.find((p) => p.uid === projectUid) ?? null;
-  const { busy, send } = useFollowUp(async () => uid, "pith", projectUid, chat.data?.role ?? "pith");
+  const { busy, send } = useFollowUp(async () => uid, projectUid);
   const running = !!chat.data?.running;
   const live = useLive(uid, running);
   const scroller = useRef<HTMLDivElement>(null);
@@ -175,8 +172,6 @@ function ConvThread({ uid }: { uid: string }) {
   if (chat.error) return <p className="empty selectable">{String(chat.error)}</p>;
   const c = chat.data;
   if (!c) return null;
-  const rs = roles.data ?? [];
-  const role = rs.find((r) => r.uid === c.role);
   // 第一句就是标题（技能拿它当问题），不再重复
   const rest = c.messages.slice(c.messages[0]?.author === "you" ? 1 : 0);
   const relink = async (skill: SkillId, ref: string) => {
@@ -209,8 +204,8 @@ function ConvThread({ uid }: { uid: string }) {
       nav.say(String(e));
     }
   };
-  // 输入框下面的预设（2.0.0 第 15 期）：只这段对话；null 跟回主角色（挑回主角色自己的也是 null）
-  const shown = presetShown({ override: c.preset ?? null, role: role?.model, effective: c.presetEffective });
+  // 输入框下面的预设（2.0.0 第 15 期）：只这段对话；null 跟回 Picky（挑回 Picky 自己的也是 null）
+  const shown = presetShown({ override: c.preset ?? null, picky: picky?.model, effective: c.presetEffective });
   const setPreset = async (preset: string | null) => {
     try {
       qc.setQueryData(["chat", uid], await api.chatSetPreset(uid, preset));
@@ -239,7 +234,7 @@ function ConvThread({ uid }: { uid: string }) {
           <Header
             kicker={c.skill ? skillName(c.skill) : "对话"}
             stage={c.stage}
-            who={`${role?.name ?? "Picky"} · ${when(c.updatedAt)}`}
+            who={`${picky?.name ?? "Picky"} · ${when(c.updatedAt)}`}
             title={c.title}
             tags={c.kbs.map((k) => kbs.data?.find((x) => x.uid === k)?.name).filter((x): x is string => !!x)}
             planted={c.createdAt}
@@ -260,51 +255,46 @@ function ConvThread({ uid }: { uid: string }) {
             // 正在接着写进这一条（ASK 卡答了以后；刚答、还没问到 chatLive 的那一拍，停在卡上的最后一条也算）：
             // 只画下面正在答的那一回，不各显示一份
             if (running && (live?.into === m.position || (!!m.body.waiting && i === rest.length - 1))) return null;
-            // 重答挂在站主那句后面的回答上；中间请来说一条的角色跳过（2.0.0 第 12 期）
-            // 后台的活交回的任务卡（作者是 task，第 13 期）也跳过
-            let k = offset + i - 1;
-            while (k >= 0 && (c.messages[k].body.guest || c.messages[k].author === "task")) k--;
-            const prev = c.messages[k];
-            const you = m.author !== "you" && !m.body.guest && prev?.author === "you" ? prev : null;
+            // 重答挂在站主那句后面的回答上
+            const prev = c.messages[offset + i - 1];
+            const you = m.author !== "you" && prev?.author === "you" ? prev : null;
             const mark = c.summaries?.find((s) => s.upto === m.position);
             // 点笔改字：技能对话里没有（改了走的是普通的一回），这一句后面得有回答
-            const next = m.author === "you" ? c.messages.slice(offset + i + 1).find((x) => !x.body.guest && x.author !== "task") : undefined;
+            const next = m.author === "you" ? c.messages[offset + i + 1] : undefined;
             const editable = !locked && !c.skill && !!next && next.author !== "you";
             return (
               <Fragment key={m.position}>
                 {m.author === "you" ? (
-                  <YouLine body={m.body} roles={rs} onEdit={editable ? (t) => void retry(m.position, t) : undefined} />
-                ) : m.author === "task" ? (
-                  <BgTaskCard msg={m} conv={uid} />
+                  <YouLine body={m.body} onEdit={editable ? (t) => void retry(m.position, t) : undefined} />
                 ) : (
-                  <Reply msg={m} conv={uid} main={c.role} roles={rs} first={!c.skill && !m.body.guest && rest.slice(0, i).every((x) => x.body.guest)} retry={you ? { you, busy: locked, onRetry: (p) => void retry(p), onVariant: (p) => void variant(p) } : null} />
+                  <Reply msg={m} conv={uid} first={!c.skill && i === 0} retry={you ? { you, busy: locked, onRetry: (p) => void retry(p), onVariant: (p) => void variant(p) } : null} />
                 )}
                 {mark && <CompactMark mark={mark} cites={cites} conv={uid} />}
               </Fragment>
             );
           })}
-          {running && <LiveReply live={liveShown(live, c.messages) ?? { run: "", author: c.role, steps: [], text: "", startedAt: "" }} main={c.role} roles={rs} onStop={stop} />}
+          {running && <LiveReply live={live ?? { run: "", steps: [], text: "", startedAt: "" }} onStop={stop} />}
         </div>
       </div>
       <div className="composer-wrap" ref={watchDock}>
         {card && (isChangeCard(card) ? <ChangePanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} /> : <AskPanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} />)}
         {/* 正等着的卡替掉输入框；停住的卡（这一回不在跑了）下面照常有输入框：直接发新消息，旧卡收掉 */}
-        {(!card || !running) && <Composer placeholder="接着问……" busy={busy || running || answering} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} project={project} current={uid} baseRole={c.role} />}
-        <UsageLine conversation={uid} preset={{ ...shown, onPick: (id) => void setPreset(homePick(id, role?.model)), onReset: () => void setPreset(null) }} running={running} />
+        {(!card || !running) && <Composer placeholder="接着问……" busy={busy || running || answering} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} project={project} current={uid} />}
+        <UsageLine conversation={uid} preset={{ ...shown, onPick: (id) => void setPreset(homePick(id, picky?.model)), onReset: () => void setPreset(null) }} running={running} />
       </div>
-      <SidePanel uid={uid} answering={running} wide={!!c.skill} screen={screenEl} dock={dockEl} />
+      <SidePanel uid={uid} wide={!!c.skill} screen={screenEl} dock={dockEl} />
     </div>
   );
 }
 
-/** 一本书：书的首页、目录、一章；问这本书时拿这一句开一段伴读的对话 */
+/** 一本书：书的首页、目录、一章；问这本书时拿这一句开一段对话 */
 function BookThread({ text, title }: { text: string; title: string }) {
-  const { busy, send } = useFollowUp(null, "companion");
+  const { busy, send } = useFollowUp(null);
   return (
     <div className="thread-screen">
       <div className="thread is-wide">
         <div className="art">
-          <Header kicker="读书" stage={2} who="伴读" title={title} tags={[]} />
+          <Header kicker="读书" stage={2} who="Picky" title={title} tags={[]} />
           <BookHost initial={{ text, unit: null }} />
         </div>
       </div>
@@ -377,4 +367,3 @@ function FormatHost({ initial, onRun }: { initial: FormatAt; onRun?: (ruleset: s
   );
 }
 
-export type { Role };

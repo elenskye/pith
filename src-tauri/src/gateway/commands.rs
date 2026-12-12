@@ -53,10 +53,10 @@ pub fn pick(app: &AppHandle, state: &AppState, slot: Slot) -> Pick {
     s.pick_ready(slot, s.daily(), |p| !real || ready(app, state, p))
 }
 
-/// 一回用到的几个模型：`preset` 是主角色这一回用的预设（`run::speaker_preset`；空的用「日常」），子代理照它们那几格
-pub fn picks(app: &AppHandle, state: &AppState, preset: Option<&str>) -> presets::Picks {
-    let real = crate::agent::use_real_model();
-    presets::load(state).picks(preset, |p| !real || ready(app, state, p))
+/// 对话这一回用的模型：`preset` 是这段对话实际用的预设（`Conversation::preset_effective`；空的、删掉了的用「日常」）
+pub fn chat_pick(state: &AppState, preset: Option<&str>) -> Pick {
+    let s = presets::load(state);
+    preset.map(|id| s.pick_of(id)).unwrap_or_else(|| s.daily())
 }
 
 /// 这个预设能发请求的模型（真接口）。开发版、测试别处各有模拟的

@@ -60,8 +60,6 @@ pub struct Files {
     /// （真身, 能不能改）；第一个是主文件夹
     pub folders: Vec<(PathBuf, bool)>,
     reads: Arc<Mutex<HashMap<PathBuf, Mark>>>,
-    /// 划给「工」的几块（2.0.0 第 7 期，真身）：不是空的就只能写这几块里面
-    pub only: Vec<PathBuf>,
     /// 这段对话落盘的命令输出（`spill::dir`）：项目外唯一读得到的地方，只读
     spill: Option<PathBuf>,
 }
@@ -87,7 +85,6 @@ impl Files {
             root,
             folders,
             reads: Arc::new(Mutex::new(HashMap::new())),
-            only: Vec::new(),
             spill: None,
         }
     }
@@ -101,11 +98,6 @@ impl Files {
     /// 是这段对话落盘的输出里的文件（真身）
     fn spilled(&self, real: &Path) -> bool {
         self.spill.as_ref().and_then(|d| d.canonicalize().ok()).is_some_and(|d| real != d && real.starts_with(&d))
-    }
-
-    /// 只能写这几块的一份（「工」用）：读过的记录和主对话共用
-    pub fn with_only(&self, only: Vec<PathBuf>) -> Files {
-        Files { root: self.root.clone(), folders: self.folders.clone(), reads: self.reads.clone(), only, spill: self.spill.clone() }
     }
 
     /// 在项目的哪个文件夹里（真身）

@@ -1,15 +1,12 @@
 //! Agent 说明书：设置 ›「Agent」那一页的数据。
 //!
 //! 都从真的清单取，不另抄一份：
-//! - 角色：`store::roles_list`（内置的 + 自建的），预设、提示词、能用的工具（主对话的工具箱照权限，`Toolbox::for_chat`）；
-//! - 子代理：`harness::crew::Crewed` 五种各自的工具箱（`Crewed::toolbox`）和规矩（`prompt::crew_system`），「用在哪」那一格和它选的预设；
-//! - 循环七站（问 拆 找 读 审 写 留）：每站靠什么，写工具名、子代理的 kind、角色的 uid（`LOOP`），名字从清单取；
+//! - 研究的循环六站（问 拆 找 读 写 留）：每站靠什么，写工具名（`LOOP`），名字从清单取；
 //! - 技能三处：自带插件的（只看，`plugins::builtin_skills`）、站主的（`数据目录/skills/chat/`，能改）、各项目的（`project::skills::scan`，能改）；
 //! - 插件（`plugins::builtin`）：中文名、图标、能不能关、开着没有、「自己决定用」、它的工具（引擎那几组照装好的 `engine`，
 //!   每个标只读 / 会写 / 花钱）、带的技能、流程图；设置 › 插件那一页也用这一份。工具和权限照旧走 `agent_permissions`。
 //!
-//! 角色、子代理的工具都照关掉的插件收过（和真的工具箱是同一份）。
-//! 能改的：角色（`role_save`）、站主的和项目的技能（`skill_save`，新建也是它；`skill_delete` 删站主的）、开关插件（`plugin_set`）、
+//! 能改的：站主的和项目的技能（`skill_save`，新建也是它；`skill_delete` 删站主的）、开关插件（`plugin_set`）、
 //! 「自己决定用」（`plugin_auto`、`skill_auto`）、提示词库（`prompt_*`）、
 //! 预设（设置 › 模型预设）。自带插件的技能只看，要改先 `skill_copy` 成站主的。
 
@@ -19,19 +16,13 @@ use rusqlite::Connection;
 use serde::Serialize;
 use tauri::State;
 
-use super::store;
 use crate::AppState;
-use crate::gateway::presets::{self, Slot};
-use crate::harness::crew::Crewed;
-use crate::harness::prompt;
-use crate::harness::tools::{TOOLS, Toolbox};
+use crate::harness::tools::TOOLS;
 use crate::plugins::{self, Skill};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Handbook {
-    pub roles: Vec<RoleCard>,
-    pub crew: Vec<CrewCard>,
     #[serde(rename = "loop")]
     pub stations: Vec<Station>,
     pub plugins: Vec<PluginCard>,
@@ -59,40 +50,20 @@ pub struct PluginCard {
     pub flow: Vec<plugins::FlowNode>,
 }
 
-/// 一个角色
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoleCard {
-    pub uid: String,
-    pub name: String,
-    /// 头像字（没选头像时用它）
-    pub mark: String,
-    pub avatar: Option<String>,
-    /// 角色的预设 id（没设的是「日常」）
-    pub preset: String,
-    pub preset_label: String,
-    pub prompt: String,
-    /// 能用的工具（主对话的工具箱，照权限：Never 的不在）
-    pub tools: Vec<String>,
-}
-
-/// 子代理的一个工具
+/// 插件的一个工具
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolRef {
     pub name: String,
     pub plugin: String,
-    /// read（只读）、write（会写：改库、改文件、出新文件）、paid（花钱：另叫一次模型或付费的服务）
+    /// read（只读）、write（会写：改库、改文件、出新文件）、paid（花钱：付费的服务）
     pub effect: &'static str,
 }
 
-/// 固定工具里花钱的：另叫一次模型（子代理、被请的角色）
-const PAID: [&str; 2] = ["delegate", "ask_role"];
-
-/// 一个工具的影响：固定的照 `TOOLS`（`writes`）和 `PAID`，引擎的照装好的清单（`writes`、按次计费的）
+/// 一个工具的影响：固定的照 `TOOLS`（`writes`），引擎的照装好的清单（`writes`、按次计费的）
 fn effect_of(name: &str, engine: &crate::engines::Catalog) -> &'static str {
     if let Some(t) = TOOLS.iter().find(|t| t.name == name) {
-        return if PAID.contains(&t.name) { "paid" } else if t.writes.is_some() { "write" } else { "read" };
+        return if t.writes.is_some() { "write" } else { "read" };
     }
     match engine.tools.iter().find(|t| t.name() == name) {
         Some(t) if t.writes => "write",
@@ -106,28 +77,11 @@ fn tool_ref(name: String, plugin: String, engine: &crate::engines::Catalog) -> T
     ToolRef { name, plugin, effect }
 }
 
-/// 一种子代理（提示词只看）
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CrewCard {
-    /// `delegate` 的 kind：find、read、review、work
-    pub kind: String,
-    pub name: String,
-    pub avatar: String,
-    /// 用「用在哪」的哪一格（名字，如「查」）
-    pub slot: String,
-    /// 那一格选的预设
-    pub preset: String,
-    pub preset_label: String,
-    pub tools: Vec<ToolRef>,
-    pub prompt: String,
-}
-
 /// 一站靠的一样东西
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Use {
-    /// tool / crew / role / feature
+    /// tool / feature
     pub kind: String,
     pub id: String,
     pub label: String,
@@ -169,31 +123,17 @@ pub struct SkillCard {
     pub body: String,
 }
 
-/// 在项目里用的角色（工具给项目里的那份）
-const CODING: &str = "coding";
-
-/// 四种子代理：（种类, 名字, 头像, 用哪一格）。头像照前端 `CREW_AVATAR`
-fn crew_kinds() -> [(Crewed, &'static str, &'static str, Slot); 4] {
-    [
-        (Crewed::Find, "查", "look", Slot::Find),
-        (Crewed::Read, "读", "read", Slot::Subagent),
-        (Crewed::Review, "审", "check", Slot::Review),
-        (Crewed::Work(Vec::new()), "工", "work", Slot::Worker),
-    ]
-}
-
 /// 一站：（id, 名字, [(种类, id)]）
 type Stop = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
 
-/// 研究的循环七站：每站靠什么。tool 写 `TOOLS` 里的名字，crew 写 kind，role 写角色 uid，feature 是 App 的一块
+/// 研究的循环六站：每站靠什么。tool 写 `TOOLS` 里的名字，feature 是 App 的一块
 /// （`kb` 知识库、`engine` 引擎的读工具）。「读」那一站另加装好的 `engine` 里读的工具（`*_read`）
-const LOOP: [Stop; 7] = [
+const LOOP: [Stop; 6] = [
     ("ask", "问", &[("tool", "ask_user")]),
     ("split", "拆", &[("tool", "update_plan")]),
-    ("find", "找", &[("crew", "find")]),
-    ("read", "读", &[("crew", "read"), ("tool", "kb_read"), ("feature", "engine")]),
-    ("review", "审", &[("crew", "review")]),
-    ("write", "写", &[("role", "pith"), ("tool", "deliver")]),
+    ("find", "找", &[("tool", "kb_search"), ("tool", "library_search")]),
+    ("read", "读", &[("tool", "kb_read"), ("feature", "engine")]),
+    ("write", "写", &[("tool", "deliver")]),
     ("keep", "留", &[("feature", "kb"), ("tool", "conversation_read")]),
 ];
 
@@ -202,22 +142,6 @@ fn feature_label(id: &str) -> &'static str {
         "kb" => "知识库",
         "engine" => "engine",
         _ => "",
-    }
-}
-
-fn crew_card(setup: &presets::Setup, kind: Crewed, name: &str, avatar: &str, slot: Slot, off: &[String], engine: &crate::engines::Catalog) -> CrewCard {
-    let toolbox = kind.toolbox(false).without_plugins(off);
-    let prompt = prompt::crew_system(kind.key(), &toolbox, None, false).into_iter().map(|b| b.text).collect::<Vec<_>>().join("\n\n");
-    let preset = setup.of(slot);
-    CrewCard {
-        kind: kind.key().into(),
-        name: name.into(),
-        avatar: avatar.into(),
-        slot: slot.label().into(),
-        preset: preset.map(|p| p.id.clone()).unwrap_or_default(),
-        preset_label: preset.map(|p| p.name.clone()).unwrap_or_default(),
-        tools: toolbox.tools().into_iter().map(|t| tool_ref(t.name, t.plugin, engine)).collect(),
-        prompt,
     }
 }
 
@@ -260,33 +184,11 @@ fn plugin_cards(off: &[String], manual: &[String]) -> Vec<PluginCard> {
         .collect()
 }
 
-/// 库里的那几样（在库的锁里取）：角色、子代理、七站、自带的和站主的技能、提示词；项目（扫项目的文件夹在锁外面）
+/// 库里的那几样（在库的锁里取）：六站、自带的和站主的技能；项目（扫项目的文件夹在锁外面）
 fn from_db(c: &Connection, data: &Path) -> Result<(Handbook, Vec<crate::project::store::Project>), String> {
-    let setup = presets::load_in(c)?;
-    let roles_all = store::roles_list(c)?;
-    // 角色能用的工具：照它实际会拿到的那份（照权限）。「编码」角色在项目里用（Code 类项目的新对话默认它），给项目里的那份；
-    // 别的给不在项目里的那份。GPT 这一家把 `write_patch` 换成 `apply_patch` 不在这里体现
-    let perms = super::perms::load_in(c);
     let off = plugins::off_in(c);
     let manual = plugins::manual_in(c);
-    let tools_of = |in_project: bool| -> Vec<String> { Toolbox::for_chat(in_project).with_perms(&perms).without_plugins(&off).tools().into_iter().map(|t| t.name).collect() };
-    let (plain, in_project) = (tools_of(false), tools_of(true));
-    let roles: Vec<RoleCard> = roles_all
-        .iter()
-        .map(|r| RoleCard {
-            uid: r.uid.clone(),
-            name: r.name.clone(),
-            mark: r.mark.clone(),
-            avatar: Some(r.avatar.clone()).filter(|a| !a.is_empty()),
-            preset: r.model.clone(),
-            preset_label: setup.preset(&r.model).map(|p| p.name.clone()).unwrap_or_else(|| r.model.clone()),
-            prompt: r.prompt.clone(),
-            tools: if r.uid == CODING { in_project.clone() } else { plain.clone() },
-        })
-        .collect();
-    let kinds = crew_kinds();
     let engine = crate::engines::catalog();
-    let crew: Vec<CrewCard> = kinds.iter().cloned().map(|(k, name, avatar, slot)| crew_card(&setup, k, name, avatar, slot, &off, &engine)).collect();
     let engine_reads: Vec<String> = engine.tools.iter().filter(|t| t.read_only && t.name().ends_with("_read")).map(|t| t.name().to_string()).collect();
     let stations = LOOP
         .iter()
@@ -295,8 +197,6 @@ fn from_db(c: &Connection, data: &Path) -> Result<(Handbook, Vec<crate::project:
             for (kind, what) in uses.iter() {
                 let label = match *kind {
                     "tool" => TOOLS.iter().find(|t| t.name == *what).map(|t| t.name.to_string()),
-                    "crew" => kinds.iter().find(|k| k.0.key() == *what).map(|k| k.1.to_string()),
-                    "role" => roles_all.iter().find(|r| r.uid == *what).map(|r| r.name.clone()),
                     _ => Some(feature_label(what).to_string()),
                 };
                 // 清单里没有了的不列（说明书和实际用的是同一份）
@@ -317,7 +217,7 @@ fn from_db(c: &Connection, data: &Path) -> Result<(Handbook, Vec<crate::project:
     let mut skills: Vec<SkillCard> = plugins::builtin_skills().iter().map(|s| skill_card(s, "builtin", None, &manual)).collect();
     skills.extend(plugins::user_skills(data).iter().map(|s| skill_card(s, "user", None, &manual)));
     let projects = crate::project::store::list(c)?;
-    Ok((Handbook { roles, crew, stations, plugins, skills }, projects))
+    Ok((Handbook { stations, plugins, skills }, projects))
 }
 
 /// 整本说明书

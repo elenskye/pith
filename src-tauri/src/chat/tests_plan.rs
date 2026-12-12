@@ -33,9 +33,6 @@ impl crate::harness::tools::Env for RefEnv {
     fn kb_read(&self, req: &crate::harness::tools::KbRead) -> Result<String, String> {
         self.db.kb_read(req)
     }
-    fn kb_chapter(&self, passage: i64) -> Result<(String, String), String> {
-        self.db.kb_chapter(passage)
-    }
     fn web_fetch(&self, ask: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
         self.db.web_fetch(ask)
     }
@@ -56,7 +53,7 @@ fn answer(env: &RefEnv, uid: &str, q: &str, refs: &[refs::Ref]) -> (harness::Out
     {
         let c = env.db.0.lock().unwrap();
         let conv = store::get(&c, uid).unwrap();
-        let you = run::you_body_with(&c, &std::env::temp_dir(), &conv, q, "pith", "2026-12-05", None, None, refs).unwrap();
+        let you = run::you_body_with(&c, &std::env::temp_dir(), &conv, q, "2026-12-05", None, None, refs).unwrap();
         store::add_message(&c, uid, "you", &you, NOW).unwrap();
     }
     let conv = store::get(&env.db.0.lock().unwrap(), uid).unwrap();
@@ -67,8 +64,8 @@ fn answer(env: &RefEnv, uid: &str, q: &str, refs: &[refs::Ref]) -> (harness::Out
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let events = Mutex::new(Vec::new());
     let sink = |e: Event| events.lock().unwrap().push(e);
-    let role = store::role_get(&env.db.0.lock().unwrap(), "pith").unwrap();
-    let ctx = Ctx { model: &model, effort: None, strong: None, meter: &meter, conversation: Some(uid), env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    let role = store::picky(&env.db.0.lock().unwrap()).unwrap();
+    let ctx = Ctx { model: &model, effort: None, meter: &meter, conversation: Some(uid), env, cancel: &cancel, sink: &sink, limits: Limits::default() };
     let o = harness::run(&ctx, &prompt::system(&role), &Toolbox::main(), run::history(&conv), "chat");
     let cites = crate::kb::cite::cites(&env.db.0.lock().unwrap(), &crate::kb::cite::handles(&o.text)).unwrap();
     let body = run::reply_body(&o, spec.label, None, &cites);
@@ -80,7 +77,7 @@ fn answer(env: &RefEnv, uid: &str, q: &str, refs: &[refs::Ref]) -> (harness::Out
 fn the_plan_ticks_one_item_at_a_time_and_stays_out_of_the_ledger() {
     let c = memory_db();
     kb_with_note(&c);
-    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
     let env = RefEnv { db: DbEnv(Mutex::new(c)), me: uid.clone() };
     let (o, events) = answer(&env, &uid, "分几步找一找分工受什么限制", &[]);
     assert_eq!(o.ending, Ending::Done);
@@ -105,8 +102,8 @@ fn the_plan_ticks_one_item_at_a_time_and_stays_out_of_the_ledger() {
 
 /// 一段以前的对话：问了一句、读了一段、引了它、做了一张交付卡
 fn old_conversation(c: &Connection, p: i64) -> String {
-    let uid = store::create(c, "斯密为什么说分工受市场范围限制", "pith", &[], None, None, NOW).unwrap();
-    store::add_message(c, &uid, "you", &json!({ "text": "斯密为什么说分工受市场范围限制？", "role": "pith", "sent": "x" }), NOW).unwrap();
+    let uid = store::create(c, "斯密为什么说分工受市场范围限制", &[], None, None, NOW).unwrap();
+    store::add_message(c, &uid, "you", &json!({ "text": "斯密为什么说分工受市场范围限制？", "sent": "x" }), NOW).unwrap();
     let turns = vec![
         Message { role: Who::Assistant, parts: vec![Part::ToolCall { call_id: "k".into(), name: "kb_search".into(), input: json!({ "query": "分工" }), signature: None }] },
         Message { role: Who::User, parts: vec![Part::ToolResult { call_id: "k".into(), output: format!("[P{p}] 分工受市场范围的限制"), is_error: false, images: vec![] }] },
@@ -123,7 +120,7 @@ fn only_named_conversations_can_be_read_and_their_citations_still_open() {
     let p = kb_with_note(&c);
     let old = old_conversation(&c, p);
     let other = old_conversation(&c, p);
-    let me = store::create(&c, "接着聊", "pith", &[], None, None, NOW).unwrap();
+    let me = store::create(&c, "接着聊", &[], None, None, NOW).unwrap();
     let before: Vec<(i64, String)> = c.prepare("SELECT id, body FROM messages ORDER BY id").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
 
     // 没点名：读不了（不是翻全部历史的口子）
@@ -133,7 +130,7 @@ fn only_named_conversations_can_be_read_and_their_citations_still_open() {
     // 点名了：站主的原话、最后的回答（原来的编号）、交付卡、证据账
     let named = refs::Ref { kind: "chat".into(), uid: old.clone(), title: "斯密为什么说分工受市场范围限制".into() };
     let conv = store::get(&c, &me).unwrap();
-    let you = run::you_body_with(&c, &std::env::temp_dir(), &conv, "接着上次的说", "pith", "2026-12-05", None, None, std::slice::from_ref(&named)).unwrap();
+    let you = run::you_body_with(&c, &std::env::temp_dir(), &conv, "接着上次的说", "2026-12-05", None, None, std::slice::from_ref(&named)).unwrap();
     assert!(you["sent"].as_str().unwrap().contains(&format!("uid: {old}")) && you["refs"][0]["uid"] == old.as_str());
     store::add_message(&c, &me, "you", &you, NOW).unwrap();
     let (title, text) = refs::read(&c, &store::get(&c, &me).unwrap(), &old).unwrap();
@@ -160,13 +157,13 @@ fn a_named_conversation_lists_only_the_evidence_of_the_branch_it_shows() {
     let p = kb_with_note(&c);
     let old = old_conversation(&c, p);
     let first = store::get(&c, &old).unwrap().messages[0].position;
-    store::add_variant(&c, &old, first, "换个问法", &json!({ "text": "换个问法", "role": "pith", "sent": "换个问法" }), NOW).unwrap();
+    store::add_variant(&c, &old, first, "换个问法", &json!({ "text": "换个问法", "sent": "换个问法" }), NOW).unwrap();
     run::save_reply(&c, &old, "pith", None, &json!({ "paragraphs": ["没读原文的回答"] }), NOW).unwrap();
     assert!(evidence::list(&c, &old).unwrap().iter().any(|e| e.key == format!("P{p}")), "库里的账还记着那一支读的");
-    let me = store::create(&c, "接着聊", "pith", &[], None, None, NOW).unwrap();
+    let me = store::create(&c, "接着聊", &[], None, None, NOW).unwrap();
     let named = refs::Ref { kind: "chat".into(), uid: old.clone(), title: "斯密为什么说分工受市场范围限制".into() };
     let conv = store::get(&c, &me).unwrap();
-    let you = run::you_body_with(&c, &std::env::temp_dir(), &conv, "接着上次的说", "pith", "2026-12-05", None, None, std::slice::from_ref(&named)).unwrap();
+    let you = run::you_body_with(&c, &std::env::temp_dir(), &conv, "接着上次的说", "2026-12-05", None, None, std::slice::from_ref(&named)).unwrap();
     store::add_message(&c, &me, "you", &you, NOW).unwrap();
     let read = || refs::read(&c, &store::get(&c, &me).unwrap(), &old).unwrap().1;
     let text = read();
@@ -187,7 +184,7 @@ fn a_project_conversation_reads_another_projects_conversation_read_only() {
     let (a, b) = (made("论文", "thesis"), made("读书会", "wn-club"));
     let old = old_conversation(&c, p);
     projects::set_conversation(&c, &old, Some(&b)).unwrap();
-    let me = store::create(&c, "写论文", "pith", &[], None, None, NOW).unwrap();
+    let me = store::create(&c, "写论文", &[], None, None, NOW).unwrap();
     projects::set_conversation(&c, &me, Some(&a)).unwrap();
     let rows = |c: &Connection| -> Vec<(i64, String)> { c.prepare("SELECT id, body FROM messages WHERE conversation_id = (SELECT id FROM conversations WHERE uid = ?1) ORDER BY id").unwrap().query_map([&old], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect() };
     let projects_of = |c: &Connection| (projects::of_conversation(c, &old).unwrap().map(|p| p.uid), projects::of_conversation(c, &me).unwrap().map(|p| p.uid), projects::list(c).unwrap().len());
@@ -195,7 +192,7 @@ fn a_project_conversation_reads_another_projects_conversation_read_only() {
 
     let named = refs::Ref { kind: "chat".into(), uid: old.clone(), title: "斯密为什么说分工受市场范围限制".into() };
     let conv = store::get(&c, &me).unwrap();
-    let you = run::you_body_with(&c, &std::env::temp_dir(), &conv, "接着那边的说", "pith", "2026-12-05", None, Some("（项目的环境）"), std::slice::from_ref(&named)).unwrap();
+    let you = run::you_body_with(&c, &std::env::temp_dir(), &conv, "接着那边的说", "2026-12-05", None, Some("（项目的环境）"), std::slice::from_ref(&named)).unwrap();
     store::add_message(&c, &me, "you", &you, NOW).unwrap();
     let (_, text) = refs::read(&c, &store::get(&c, &me).unwrap(), &old).unwrap();
     assert!(text.contains(&format!("养不起专做一行的人 [P{p}]")) && text.contains("证据账"), "{text}");
@@ -209,7 +206,7 @@ fn the_dev_brain_reads_the_named_conversation_with_the_tool() {
     let c = memory_db();
     let p = kb_with_note(&c);
     let old = old_conversation(&c, p);
-    let me = store::create(&c, "接着聊", "pith", &[], None, None, NOW).unwrap();
+    let me = store::create(&c, "接着聊", &[], None, None, NOW).unwrap();
     let env = RefEnv { db: DbEnv(Mutex::new(c)), me: me.clone() };
     let named = refs::Ref { kind: "chat".into(), uid: old, title: "斯密为什么说分工受市场范围限制".into() };
     let (o, _) = answer(&env, &me, "接着上次的说", &[named]);
@@ -220,7 +217,7 @@ fn the_dev_brain_reads_the_named_conversation_with_the_tool() {
 #[test]
 fn compaction_hands_open_plan_items_to_the_writer_but_does_not_keep_the_plan_verbatim() {
     let c = memory_db();
-    let uid = store::create(&c, "长", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "长", &[], None, None, NOW).unwrap();
     for n in 0..3 {
         store::add_message(&c, &uid, "you", &json!({ "text": format!("第{n}问"), "sent": format!("第{n}问") }), NOW).unwrap();
         let plan = json!([{ "content": "读第二篇综述", "status": if n == 2 { "in_progress" } else { "completed" } }, { "content": "写对照表", "status": "pending" }]);
@@ -268,9 +265,6 @@ impl crate::harness::tools::Env for FatEnv {
     fn kb_read(&self, req: &crate::harness::tools::KbRead) -> Result<String, String> {
         Ok(format!("[P{}] {}", req.passage.unwrap_or(0), "长".repeat(8_000)))
     }
-    fn kb_chapter(&self, _: i64) -> Result<(String, String), String> {
-        Err("没有".into())
-    }
     fn web_fetch(&self, _: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
         Err("没有".into())
     }
@@ -296,9 +290,9 @@ fn a_long_round_clears_old_tool_results_past_the_price_step_and_keeps_the_transc
     meter.now = || NOW.into();
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let sink = |_e: Event| {};
-    let ctx = Ctx { model: &model, effort: None, strong: None, meter: &meter, conversation: None, env: &FatEnv, cancel: &cancel, sink: &sink, limits: Limits::default() };
-    let role = store::role_get(&memory_db(), "pith").unwrap();
-    let o = harness::run(&ctx, &prompt::system(&role), &Toolbox::subagent(), vec![Message::user("把这三十段都读一遍")], "chat");
+    let ctx = Ctx { model: &model, effort: None, meter: &meter, conversation: None, env: &FatEnv, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    let role = store::picky(&memory_db()).unwrap();
+    let o = harness::run(&ctx, &prompt::system(&role), &Toolbox::main(), vec![Message::user("把这三十段都读一遍")], "chat");
     assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
     let cleared = o.steps.iter().filter(|s| s.text.starts_with("腾了地方")).count();
     assert!(cleared >= 1, "{:?}", o.steps);

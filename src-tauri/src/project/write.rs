@@ -20,21 +20,18 @@ pub const MAX_EDITS: usize = 50;
 pub const MAX_WRITE: usize = 4 * 1024 * 1024;
 
 impl Files {
-    /// 模型要写的路径 → 真身（文件可以还没有）。必须在能改的文件夹里、不在 `.git` 里；划了范围的（「工」）还要在范围里
+    /// 模型要写的路径 → 真身（文件可以还没有）。必须在能改的文件夹里、不在 `.git` 里
     pub fn resolve_write(&self, raw: &str) -> Result<PathBuf, String> {
         let full = self.writable_area(raw)?;
         let raw = raw.trim();
         if self.folders.iter().any(|(f, _)| *f == full) || full.is_dir() {
             return Err(format!("{raw} 是文件夹，不是文件。"));
         }
-        if !self.only.is_empty() && !self.only.iter().any(|o| full.starts_with(o)) {
-            return Err(format!("{raw} 不在划给你的范围里，不能改。要改别处，在报告里说。"));
-        }
         Ok(full)
     }
 
-    /// 能改的一块（文件或文件夹，可以还没有；`.` 是主文件夹）→ 真身。划给「工」的范围先走这里
-    pub fn writable_area(&self, raw: &str) -> Result<PathBuf, String> {
+    /// 能改的一块（文件或文件夹，可以还没有；`.` 是主文件夹）→ 真身
+    fn writable_area(&self, raw: &str) -> Result<PathBuf, String> {
         let raw = raw.trim();
         if raw.is_empty() {
             return Err("path 是空的。".into());
@@ -515,7 +512,7 @@ pub fn place(
             n
         }
     };
-    // 换原文件也要过写的检查（能改的文件夹、不在 .git 里、「工」划的范围）：过不了的另存
+    // 换原文件也要过写的检查（能改的文件夹、不在 .git 里）：过不了的另存
     let own = source.filter(|s| s.is_file() && f.resolve_write(&s.to_string_lossy()).is_ok_and(|p| p == **s));
     let mut targets: Vec<(PathBuf, bool)> = Vec::new();
     // 不重名：这一批里已经有了（`disk`：或者盘上已经有了）就加「 (2)」
@@ -866,16 +863,11 @@ mod tests {
         crate::project::read::read_file(&f, &json!({ "path": "big.log", "line_count": 2 })).unwrap();
         write_file(&f, &json!({ "path": "big.log", "content": "small\n" }), &none).unwrap();
         assert_eq!(std::fs::read_to_string(&big).unwrap(), "small\n");
-        // C4：一次交回几份同名的不互相盖掉；「工」不能经引擎换掉划给它以外的原文件
+        // C4：一次交回几份同名的不互相盖掉
         let out = |name: &str, bytes: &[u8]| crate::engines::Output { filename: name.into(), mime_type: "application/pdf".into(), bytes: bytes.to_vec() };
         place(&f, &[out("p.pdf", b"1"), out("p.pdf", b"2")], None, Some("parts"), &none).unwrap();
         assert_eq!(std::fs::read(f.root.join("parts/p.pdf")).unwrap(), b"1");
         assert_eq!(std::fs::read(f.root.join("parts/p (2).pdf")).unwrap(), b"2");
-        std::fs::create_dir_all(f.root.join("mine")).unwrap();
-        std::fs::write(f.root.join("src.docx"), "orig").unwrap();
-        let crew = f.with_only(vec![f.root.join("mine")]);
-        let _ = place(&crew, &[out("src.docx", b"new")], Some(&f.root.join("src.docx")), None, &none);
-        assert_eq!(std::fs::read(f.root.join("src.docx")).unwrap(), b"orig");
     }
 
     #[test]

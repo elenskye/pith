@@ -4,12 +4,8 @@
 //! `/handoff`（第 3 期）：读 `HANDOFF.md` → `handoff_write`（原样加一行）→ 说一句；`/takeover`：`takeover_read` → 每条「看不出（模拟）」。
 //! 项目里说「写个脚本……」（第 6 期）：看 `data/` → `write_file` 写 `merge.sh`（把 data/ 里的 CSV 合成 `merged.csv`）→ `bash_run` 跑一遍 → 说一句；
 //! 说「撤销……」：`undo_round` → 说一句。
-//! 编码项目里说「小工具」「分头」（第 7 期）：一批派两个「工」（各划一个文件）→ 跑测试 → 派「审」→ 自己 `git commit` → 说一句；
-//! 「工」照划给它的第一块写文件，「审」看改动交「结论：通过」。
 //! 项目里说「做个网页」（第 8 期）：写 `index.html` → `bash_background` 留着起一个本机的 `http.server` → `page_screenshot`
 //! 截一张（模型看不了图就跳过）→ 预览的交付卡（`page`）→ 说一句；说「停掉」：`list` → 一个个 `stop`。
-//! 后台的活（第 13 期）：说「后台读一下……」「后台查一下……」→ `delegate background=true`（一句里两样都有就派两件）→
-//! 说一句派出去了；「查」：`kb_search` → `library_search` → 报告；「读」：`kb_search` → 报告；任务卡回来、主角色自己接的那一回：说一句收到了，引卡里的头两个编号；「审」核草稿：数一数账上的原文，交「结论：通过」。
 //! 「把这几篇打上『就业』放进新集合」（第 14 期）：翻文献库取头三条 → `library_tag` → `library_collect`（集合名就是那个标签）→ 说一句；
 //! 照站主设的权限，直接做的回答里留一行，要问的出改库卡。
 //! 话里有「补全」（第 17 期）：`library_complete`（不写条目号 = 最近入库的那一批）→ 说一句。
@@ -287,69 +283,6 @@ fn page_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     Some(Turn::text(format!("（模拟）做了 index.html，dev server 留在 {url}；点下面的卡在预览窗里看。不要了就说「停掉」，或者点对话顶上的停。")))
 }
 
-/// 模拟的「工」写的：数一段话有几个词
-pub const COUNT_PY: &str = "\"\"\"（模拟）数一段话有几个词。\"\"\"\n\n\ndef count(text):\n    return len(text.split())\n";
-/// 模拟的「工」写的测试：直接跑
-pub const TEST_PY: &str = "import os\nimport sys\n\nsys.path.insert(0, os.path.join(os.path.dirname(__file__), \"..\", \"tools\"))\nfrom count import count\n\nassert count(\"a b  c\") == 3\nassert count(\"\") == 0\nprint(\"2 个测试都过了\")\n";
-
-/// 最后一条站主消息（整条：「工」「审」的任务写在后半）
-fn last_ask(req: &Request) -> String {
-    req.messages.iter().rev().filter(|m| m.role == Role::User).map(Message::text).find(|t| !t.trim().is_empty()).unwrap_or_default()
-}
-
-/// 编码项目里分给「工」、派「审」、自己提交（第 7 期）
-fn crew_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
-    let can = |name: &str| req.tools.iter().any(|t| t.name == name);
-    let got = |name: &str| done.iter().rev().find(|(n, _)| n == name).map(|(_, r)| r.clone());
-    let ask = last_ask(req);
-    // 「工」：写划给它的第一块
-    if let Some((_, list)) = ask.split_once("你能改的（别处改不了）：") {
-        let path = list.lines().find_map(|l| l.trim().strip_prefix("- ")).unwrap_or("").trim().to_string();
-        if let Some(r) = got("write_file") {
-            return Some(Turn::text(format!("（模拟）{r}。只动了 {path}。")));
-        }
-        if path.is_empty() || !can("write_file") {
-            return Some(Turn::text("（模拟）没划到能改的文件。"));
-        }
-        let content = if path.ends_with("test_count.py") { TEST_PY } else if path.ends_with(".py") { COUNT_PY } else { "（模拟）\n" };
-        return Some(Turn::call("write_file", json!({ "path": path, "content": content })));
-    }
-    // 「审」：数一数改了几个文件，交结论
-    if ask.contains("这一回到现在的改动：") && ask.contains("```diff") {
-        let files = ask.matches("diff --git").count();
-        return Some(Turn::text(format!("（模拟）看了这一回改的 {files} 个文件，没看出要紧的毛病。\n\n结论：通过")));
-    }
-    let q = question(req);
-    if !((q.contains("小工具") || q.contains("分头")) && can("delegate") && can("bash_run")) {
-        return None;
-    }
-    let delegated = done.iter().filter(|(n, _)| n == "delegate").count();
-    let ran = done.iter().filter(|(n, _)| n == "bash_run").count();
-    if delegated == 0 {
-        return Some(Turn {
-            text: "分给两个「工」：一个写工具，一个写测试。".into(),
-            calls: vec![
-                ("delegate".into(), json!({ "kind": "work", "title": "写数词的工具", "task": "在 tools/count.py 写 count(text)：数一段话有几个词。", "paths": ["tools/count.py"] })),
-                ("delegate".into(), json!({ "kind": "work", "title": "写测试", "task": "在 tests/test_count.py 写测试，python3 直接跑。", "paths": ["tests/test_count.py"] })),
-            ],
-            ..Default::default()
-        });
-    }
-    if ran == 0 {
-        return Some(Turn::call("bash_run", json!({ "command": "python3 -B tests/test_count.py" })));
-    }
-    if delegated < 3 {
-        return Some(Turn::call("delegate", json!({ "kind": "review", "title": "审这一回", "task": "看这一回的改动，挑要紧的毛病。" })));
-    }
-    if ran < 2 {
-        return Some(Turn::call("bash_run", json!({ "command": "git add -A && git commit -q -m \"加一个数词的小工具\"" })));
-    }
-    // 「审」的报告（去掉「交回的报告」那一行）
-    let review = got("delegate").unwrap_or_default();
-    let said: Vec<&str> = review.lines().skip(1).map(str::trim).filter(|l| !l.is_empty()).map(|l| l.trim_start_matches("（模拟）")).collect();
-    Some(Turn::text(format!("（模拟）两个「工」写了 tools/count.py 和 tests/test_count.py，测试跑过了；「审」说：{}；提交了。", said.join(" "))))
-}
-
 /// 站主说「清单」「分几步」「五步」（第 11 期）：列三项的清单，查知识库、查文献库、做交付卡，一项一项勾掉，最后全勾上再写回答
 fn plan_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     let q = question(req);
@@ -392,116 +325,6 @@ fn ref_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
             Turn::text(format!("（模拟）读了那一段：你当时问的是「{first}」{}。接着这个往下说。", if cited.is_empty() { String::new() } else { format!("，引过的原文还在 {}", cited.join("")) }))
         }
     })
-}
-
-/// 请别的角色说一条（第 12 期）：站主说「请编辑看看」→ `ask_role`，拿到它的话再接一句；
-/// 被请来的那一个（系统提示里写着被请来）：照自己的名字说一条，不调工具
-fn guest_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
-    if req.system.iter().any(|b| b.text.starts_with("你被请来")) {
-        let me = req.system.iter().find_map(|b| b.text.split_once("现在由「").and_then(|(_, r)| r.split_once("」")).map(|(n, _)| n.to_string())).unwrap_or_default();
-        let ask = req.messages.last().map(Message::text).unwrap_or_default();
-        let q = ask.rsplit_once("请你说一条：").map(|(_, q)| q.trim().to_string()).unwrap_or_default();
-        return Some(Turn::text(format!("（模拟）我是{me}。看了「{}」：最要紧的一处先改，别的不急。", q.chars().take(20).collect::<String>())));
-    }
-    if !req.tools.iter().any(|t| t.name == "ask_role") {
-        return None;
-    }
-    let last = req.messages.iter().rev().filter(|m| m.role == Role::User).map(Message::text).find(|t| !t.trim().is_empty()).unwrap_or_default();
-    // 「请编辑看看这段」「请审稿人、编辑都说说」：请到的名字照写的先后
-    let (_, rest) = last.split_once("请")?;
-    let wanted: Vec<String> = req.system.iter().filter_map(|b| b.text.split_once("请来说一条的角色")).flat_map(|(_, list)| list.lines().filter_map(|l| l.strip_prefix("- ")).map(|l| l.split_once("：").map_or(l, |(n, _)| n).to_string()).collect::<Vec<_>>()).filter(|n| rest.contains(n.as_str())).collect();
-    let mut wanted = wanted;
-    wanted.sort_by_key(|n| rest.find(n.as_str()));
-    if wanted.is_empty() {
-        return None;
-    }
-    let asked: Vec<&String> = done.iter().filter(|(n, _)| n == "ask_role").map(|(_, r)| r).collect();
-    if let Some(next) = wanted.get(asked.len()).filter(|_| asked.len() < 3) {
-        return Some(Turn { text: format!("我请{next}看看。"), calls: vec![("ask_role".into(), json!({ "role": next, "question": rest.trim() }))], ..Default::default() });
-    }
-    let said = if asked.iter().all(|r| r.contains("到上限")) { "请不到了" } else { "它们说的我都看了" };
-    Some(Turn::text(format!("（模拟）{said}：我补一句，改之前先把原文对一遍。")))
-}
-
-/// 主对话里说「后台读一下」「后台查一下」：派到后台（第 13 期）
-fn background_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
-    let q = question(req);
-    if !req.tools.iter().any(|t| t.name == "delegate") {
-        return None;
-    }
-    let kinds: Vec<&str> = [("find", ["后台查", "去查"]), ("read", ["后台读", "去读"])].iter().filter(|(_, ws)| ws.iter().any(|w| q.contains(w))).map(|(k, _)| *k).collect();
-    if kinds.is_empty() {
-        return None;
-    }
-    let sent: Vec<&String> = done.iter().filter(|(n, _)| n == "delegate").map(|(_, r)| r).collect();
-    if sent.is_empty() {
-        let title: String = q.chars().filter(|c| !"？?。，,！!".contains(*c)).take(16).collect();
-        let verb = |k: &str| if k == "find" { "查" } else { "读" };
-        let calls = kinds.iter().map(|k| ("delegate".to_string(), json!({ "kind": k, "title": format!("{}：{title}", verb(k)), "task": q, "background": true }))).collect();
-        return Some(Turn { text: "这件放到后台做。".into(), calls, ..Default::default() });
-    }
-    let said: Vec<String> = sent.iter().map(|r| r.lines().next().unwrap_or("").trim().to_string()).collect();
-    Some(Turn::text(format!("（模拟）{}你可以接着问别的，做完会回到这段对话。", said.join(""))))
-}
-
-/// 派出去的「查」「读」那一边（第 13 期）
-fn errand_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
-    let head = |p: &str| req.system.iter().any(|b| b.text.starts_with(p));
-    let kind = if head("你是 Pith 派出去的「查」") {
-        "find"
-    } else if head("你是 Pith 派出去的子代理") {
-        "read"
-    } else {
-        return None;
-    };
-    let ask = last_ask(req);
-    let task = ask.split_once("任务：").map(|(_, t)| t.lines().next().unwrap_or("").trim().to_string()).unwrap_or_default();
-    let got = |name: &str| done.iter().find(|(n, _)| n == name).map(|(_, r)| r.clone());
-    let cite = |r: &str, n: usize| crate::kb::cite::handles(r).into_iter().take(n).map(|h| format!("[{h}]")).collect::<Vec<_>>().join("");
-    match kind {
-        "find" => {
-            let Some(kb) = got("kb_search") else {
-                return Some(Turn::call("kb_search", json!({ "query": task, "limit": 4 })));
-            };
-            let Some(lib) = got("library_search") else {
-                return Some(Turn::call("library_search", json!({ "query": task.chars().take(24).collect::<String>() })));
-            };
-            let cited = cite(&kb, 2);
-            Some(Turn::text(format!("（模拟）查了知识库和文献库。{}文献库：{}", if cited.is_empty() { "知识库里没找到相关的段落。".to_string() } else { format!("知识库里最相关的是这几段{cited}。") }, lib.lines().next().unwrap_or("").trim())))
-        }
-        _ => {
-            let Some(kb) = got("kb_search") else {
-                return Some(Turn::call("kb_search", json!({ "query": task, "limit": 4 })));
-            };
-            let cited = cite(&kb, 2);
-            Some(Turn::text(format!("（模拟）读了「{task}」相关的原文。{}", if cited.is_empty() { "知识库里没找到相关的段落。".to_string() } else { format!("要点在这几段{cited}。") })))
-        }
-    }
-}
-
-/// 「审」核草稿（第 13 期）：数账上的原文，交结论
-fn draft_turn(req: &Request) -> Option<Turn> {
-    let ask = last_ask(req);
-    let body = ask.split_once(crate::harness::crew::DRAFT_MARK)?.1;
-    let (draft, ledger) = body.split_once("证据账")?;
-    let quoted = crate::kb::cite::handles(ledger).len();
-    let used = crate::kb::cite::handles(draft).len();
-    Some(Turn::text(format!("（模拟）对着证据账核了草稿：账上 {quoted} 段原文，草稿引了 {used} 处，都对得上。\n\n结论：通过")))
-}
-
-/// 后台的活交回、主角色自己接的那一回：最后一条站主那一侧的是任务卡（第 13 期）
-fn task_back_turn(req: &Request) -> Option<Turn> {
-    let last = req.messages.last().filter(|m| m.role == Role::User)?;
-    let text = last.parts.iter().rev().find_map(|p| match p {
-        Part::Text { text } => Some(text.clone()),
-        _ => None,
-    })?;
-    if !text.starts_with("（这一条是后台的活交回的") {
-        return None;
-    }
-    let title = text.split_once("后台的「").and_then(|(_, r)| r.split_once("」")).map(|(t, _)| t.to_string()).unwrap_or_default();
-    let cited: Vec<String> = crate::kb::cite::handles(&text).into_iter().take(2).map(|h| format!("[{h}]")).collect();
-    Some(Turn::text(format!("（模拟）后台的「{title}」交回来了{}。接着刚才的往下说。", if cited.is_empty() { String::new() } else { format!("，要紧的是这几段{}", cited.join("")) })))
 }
 
 /// 引号里的那个词：『就业』「就业」“就业”
@@ -573,16 +396,10 @@ pub fn brain() -> Brain {
         if req.no_tools {
             return Turn::text("（模拟）先写到这里。");
         }
-        if let Some(t) = errand_turn(req, &done)
-            .or_else(|| draft_turn(req))
-            .or_else(|| task_back_turn(req))
-            .or_else(|| background_turn(req, &done))
-            .or_else(|| init_turn(req, &done))
-            .or_else(|| guest_turn(req, &done))
+        if let Some(t) = init_turn(req, &done)
             .or_else(|| ref_turn(req, &done))
             .or_else(|| plan_turn(req, &done))
             .or_else(|| handoff_turn(req, &done))
-            .or_else(|| crew_turn(req, &done))
             .or_else(|| work_turn(req, &done))
             .or_else(|| page_turn(req, &done))
             .or_else(|| tidy_turn(req, &done))

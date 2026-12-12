@@ -1,7 +1,7 @@
 //! 对话的一回（1.1.0 第 2 期）：站主说一句 → 后台线程跑 Agent 循环（`harness`）→ 存成一条消息。
 //!
 //! - 跑的时候的样子在 `super::live`；给模型看的对话、存下的回答在 `super::body`。
-//! - 模型：设置里选的对话模型和子代理模型，思考照设置里每个模型定的。开发版、测试用模拟模型（`harness::brain`）。
+//! - 模型：这段对话用的预设（换过的 → Picky 的 → 「日常」），思考照设置里每个模型定的。开发版、测试用模拟模型（`harness::brain`）。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,16 +13,16 @@ use tauri::Manager;
 
 use super::store::{self, Conversation};
 // 跑的时候的样子、拼对话和存回答的在 `live`、`body`；别处经这里用
-pub use super::body::{for_ui, history, paragraphs, reply_body, save_reply, skills_on, you_body_with};
+pub use super::body::{for_ui, history, reply_body, save_reply, skills_on, you_body_with};
 pub(super) use super::body::sendable;
 pub use super::live::{CARD_GONE, Claim, LiveView, Runs, Signal, Slot, save_half};
 pub(super) use super::live::{ATTACH, held};
 #[cfg(test)]
-pub use super::{body::{skills_for, you_body}, live::BUSY};
-use super::{compact, evidence, guest, refs};
+pub use super::{body::{paragraphs, skills_for, you_body}, live::BUSY};
+use super::{compact, evidence, refs};
 use crate::AppState;
-// 挑模型、造模型在网关（`chat::tasks` 经这里用）
-pub(super) use crate::gateway::commands::{build, usable as ready};
+// 挑模型、造模型在网关
+use crate::gateway::commands::{build, usable as ready};
 use crate::gateway::catalog::Pick;
 use crate::gateway::meter::Meter;
 use crate::gateway::{Message, Model, Part, Role as Who, SystemBlock};
@@ -35,38 +35,15 @@ pub fn manage(app: &crate::App) {
     app.manage(Runs::default());
 }
 
-use super::env::{ChatEnv, ChatGate, CrewModels, engine_kit, web_kit};
+use super::env::{ChatEnv, ChatGate, engine_kit, web_kit};
 
 // ---------- 模型 ----------
 
-/// 这一回答话的是谁（2.0.0 第 15 期）：`main` 是不是这段对话的主角色——这一句没点名（空的）、点名的就是对话的角色、
-/// 点名的角色找不到了，都算主角色（对话的角色删了的照 Picky，但照样是主角色，对话换过的预设照样管用）
-pub struct Speaker {
-    pub role: store::Role,
-    pub main: bool,
-}
-
-/// 这一回答话的角色：`author` 是 `@` 点名的（空的、等于对话的角色、认不得的就是主角色）
-pub fn speaker(c: &rusqlite::Connection, conv: &Conversation, author: &str) -> Result<Speaker, String> {
-    if !author.is_empty() && author != conv.role
-        && let Ok(role) = store::role_get(c, author)
-    {
-        return Ok(Speaker { role, main: false });
-    }
-    Ok(Speaker { role: store::main_role(c, &conv.role)?, main: true })
-}
-
-/// 这一回答话的用哪个预设（站主 12-05 定）：主角色 → `conv.preset_effective`（和界面上显示的是同一个，`store::get` 算的：
-/// 这段对话换过的 → 角色的 → 「日常」）；`@` 点名答一句的（别的角色）→ 它自己角色的 → 「日常」，不看这段对话换过的
-pub fn speaker_preset(setup: &crate::gateway::presets::Setup, conv: &Conversation, who: &Speaker) -> String {
-    if who.main { conv.preset_effective.clone() } else { setup.main_preset(None, Some(&who.role.model)) }
-}
-
-/// 这段对话回答用的模型和账本（站主点「压缩」时写摘要用；以前用「对话」那一格的地方）：主角色这一回用的预设
+/// 这段对话回答用的模型和账本（站主点「压缩」时写摘要用）：这一回用的预设
 pub fn conv_model(app: &AppHandle, conv_uid: &str) -> Result<(Box<dyn Model>, Meter), String> {
     let state: tauri::State<AppState> = app.state();
     let preset = state.with_db(|c| store::get(c, conv_uid).map(|v| v.preset_effective))?;
-    let main = crate::gateway::commands::picks(app, &state, Some(&preset)).main;
+    let main = crate::gateway::commands::chat_pick(&state, Some(&preset));
     if !ready(app, &state, main.model.provider) {
         return Err(crate::gateway::commands::not_ready(main.model.provider));
     }
@@ -75,9 +52,9 @@ pub fn conv_model(app: &AppHandle, conv_uid: &str) -> Result<(Box<dyn Model>, Me
     Ok((build(app, &state, main)?, meter))
 }
 
-/// 还没答过一回的小环（2.0.3）：系统提示和工具现估（这个角色、这些插件、在不在项目里；项目层不算）
-pub fn fixed_estimate(state: &AppState, role: &str, project: Option<&str>, vision: bool) -> Result<(u64, u64), String> {
-    let role = state.with_db(|c| store::main_role(c, role))?;
+/// 还没答过一回的小环（2.0.3）：系统提示和工具现估（Picky、这些插件、在不在项目里；项目层不算）
+pub fn fixed_estimate(state: &AppState, project: Option<&str>, vision: bool) -> Result<(u64, u64), String> {
+    let role = state.with_db(|c| store::picky(c))?;
     let p = match project {
         Some(p) => state.with_db(|c| crate::project::store::find(c, p))?,
         None => None,
@@ -121,18 +98,16 @@ pub fn undo_before_retry(app: &AppHandle, conv: &str, replies: &[i64]) -> usize 
     }
 }
 
-/// 重答的那一句：第几条、改成的字、谁答、斜杠命令、项目的环境、`@` 点名的
+/// 重答的那一句：第几条、改成的字、斜杠命令、项目的环境、`@` 点名的
 pub struct Retry {
     pub position: i64,
     pub text: String,
-    pub role: String,
     pub command: Option<String>,
     pub env: Option<String>,
     pub refs: Vec<refs::Ref>,
 }
 
-/// 重答：站主那一句另起一版（同一个事务里，做完了、卡还没存的后台的活接在新的这一句后面，这一回看得到），
-/// 加成了才调 `undo`（撤那一版改的文件）：加不成的，文件和对话都原样
+/// 重答：站主那一句另起一版，加成了才调 `undo`（撤那一版改的文件）：加不成的，文件和对话都原样
 pub fn retry_in(db: &impl crate::kb::Db, data: &std::path::Path, uid: &str, r: &Retry, today: &str, now: &str, undo: impl FnOnce()) -> Result<(), String> {
     db.with(|c| {
         // 新的一版接在原来那句的上一条后面：编号表只算到那里（后面那一版的回答不算）
@@ -140,11 +115,8 @@ pub fn retry_in(db: &impl crate::kb::Db, data: &std::path::Path, uid: &str, r: &
         if let Some(i) = conv.messages.iter().position(|m| m.position == r.position) {
             conv.messages.truncate(i);
         }
-        let body = you_body_with(c, data, &conv, &r.text, &r.role, today, r.command.as_deref(), r.env.as_deref(), &r.refs)?;
-        let tx = crate::common::Tx::begin(c)?;
-        store::add_variant(c, uid, r.position, &r.text, &body, now)?;
-        super::tasks::post_ready(c, uid, now)?;
-        tx.commit()
+        let body = you_body_with(c, data, &conv, &r.text, today, r.command.as_deref(), r.env.as_deref(), &r.refs)?;
+        store::add_variant(c, uid, r.position, &r.text, &body, now).map(|_| ())
     })?;
     undo();
     Ok(())
@@ -284,16 +256,11 @@ pub fn answer_card(app: &AppHandle, conv: &str, answer: Answer, card: Option<&st
         return Ok(());
     }
     let state: tauri::State<AppState> = app.state();
-    // 先占位（和后台的活做完自己接的那一回抢的是同一个位置），占到了再收卡；收不成让出来
-    let author = state.with_db(|c| match store::pending_get(c, conv)? {
-        Some(p) => Ok(store::message_body(c, p.message)?.0),
-        None => Ok(String::new()),
-    })?;
-    // 在跑、没在等：给了卡号的是答给一张已经收起来的卡
-    let claim = runs.claim(conv, &author).map_err(|e| if card.is_some() { CARD_GONE.to_string() } else { e })?;
+    // 先占位，占到了再收卡；收不成让出来。在跑、没在等：给了卡号的是答给一张已经收起来的卡
+    let claim = runs.claim(conv).map_err(|e| if card.is_some() { CARD_GONE.to_string() } else { e })?;
     match state.with_db(|c| take_pending(c, conv, answer, card)) {
-        Ok((resume, _)) => {
-            launch(app, conv, claim, Some(resume), false);
+        Ok(resume) => {
+            launch(app, conv, claim, Some(resume));
             Ok(())
         }
         Err(e) => {
@@ -303,9 +270,9 @@ pub fn answer_card(app: &AppHandle, conv: &str, answer: Answer, card: Option<&st
     }
 }
 
-/// 存着的那张卡答了：核对卡号、收掉，交回接着开一回要的东西和那条消息是谁答的。
+/// 存着的那张卡答了：核对卡号、收掉，交回接着开一回要的东西。
 /// 卡停在的那条消息不在看着的那一支上（换过一版）：那一批工具结果接不到这一支上，卡收掉（记成没回答）、不认
-pub fn take_pending(c: &rusqlite::Connection, conv: &str, answer: Answer, card: Option<&str>) -> Result<(Resume, String), String> {
+pub fn take_pending(c: &rusqlite::Connection, conv: &str, answer: Answer, card: Option<&str>) -> Result<Resume, String> {
     let p = store::pending_get(c, conv)?.ok_or(CARD_GONE)?;
     let kept = p.card.get("id").and_then(Value::as_str).unwrap_or("");
     if card.is_some_and(|id| id != kept) {
@@ -315,30 +282,29 @@ pub fn take_pending(c: &rusqlite::Connection, conv: &str, answer: Answer, card: 
         retire_in(c, conv, &crate::text::now_iso())?;
         return Err(CARD_GONE.into());
     }
-    let (author, _) = store::message_body(c, p.message)?;
     let r = resume_of(&p, Some(answer))?;
     store::pending_drop(c, conv)?;
-    Ok((r, author))
+    Ok(r)
 }
 
-/// 在后台开始回答（占位 + 起线程）。`author` 是这一句请的角色（`@`），空的就是对话的角色
-pub fn start(app: &AppHandle, conv: &str, author: &str) -> Result<(), String> {
+/// 在后台开始回答（占位 + 起线程）
+pub fn start(app: &AppHandle, conv: &str) -> Result<(), String> {
     let runs: tauri::State<Runs> = app.state();
-    let claim = runs.claim(conv, author)?;
-    launch(app, conv, claim, None, false);
+    let claim = runs.claim(conv)?;
+    launch(app, conv, claim, None);
     Ok(())
 }
 
-/// 占好位置以后起那一回的线程。`auto`：后台的活做完、主角色自己接的一回（不能再派后台的活，2.0.0 第 13 期）
-pub fn launch(app: &AppHandle, conv: &str, claim: Claim, resume: Option<Resume>, auto: bool) {
-    let Claim { view, cancel, signal, saved, author } = claim;
+/// 占好位置以后起那一回的线程
+pub fn launch(app: &AppHandle, conv: &str, claim: Claim, resume: Option<Resume>) {
+    let Claim { view, cancel, signal, saved } = claim;
     let (app, conv) = (app.clone(), conv.to_string());
     std::thread::spawn(move || {
-        // 这一回怎么结束（连崩了）都把自己从「在回答」里拿掉（要接的交给下一回）
+        // 这一回怎么结束（连崩了）都把自己从「在回答」里拿掉
         let _leave = Leave { app: app.clone(), conv: conv.clone(), view: view.clone() };
         let state: tauri::State<AppState> = app.state();
         // 崩了当成一回出错的回答存下来：站主看得到一句话，对话接着能用
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(&app, &conv, &author, &view, &signal, &cancel, resume.as_ref(), auto))).unwrap_or_else(|_| Err("这一回出了内部错误，停了。再说一遍试试。".into()));
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(&app, &conv, &view, &signal, &cancel, resume.as_ref()))).unwrap_or_else(|_| Err("这一回出了内部错误，停了。再说一遍试试。".into()));
         // 退出时没等到这里、已经替它存了半截的：不再存一遍
         if saved.swap(true, Ordering::SeqCst) {
             return;
@@ -347,7 +313,7 @@ pub fn launch(app: &AppHandle, conv: &str, claim: Claim, resume: Option<Resume>,
         // 这一回已经改了的库（出错了也存进那一条，那几行还能撤）
         let kept = view.lock().map(|v| v.kept.clone()).unwrap_or_default();
         let saved = match ran {
-            Ok((body, id)) => state.with_db(|c| save_reply(c, &conv, &author, id, &body, &now).map(|_| ())),
+            Ok((body, id)) => state.with_db(|c| save_reply(c, &conv, store::PICKY, id, &body, &now).map(|_| ())),
             // 接着开的一回起不来：那一条补上这一批结果、记一句错（对话还成立）
             Err(e) => match &resume {
                 Some(r) => state.with_db(|c| {
@@ -365,7 +331,7 @@ pub fn launch(app: &AppHandle, conv: &str, claim: Claim, resume: Option<Resume>,
                     body["note"] = json!(e);
                     store::set_body(c, r.message, &body, &now)
                 }),
-                None => state.with_db(|c| store::add_message(c, &conv, &author, &json!({ "steps": [], "paragraphs": [], "ending": Ending::Error, "note": e, "changes": kept }), &now)),
+                None => state.with_db(|c| store::add_message(c, &conv, store::PICKY, &json!({ "steps": [], "paragraphs": [], "ending": Ending::Error, "note": e, "changes": kept }), &now)),
             },
         };
         if let Err(e) = saved {
@@ -405,17 +371,7 @@ struct Leave {
 impl Drop for Leave {
     fn drop(&mut self) {
         let runs: tauri::State<Runs> = self.app.state();
-        // 这一回答的时候做完的后台的活（2.0.0 第 13 期）：回答已经存下了，先存卡；要接就把「在回答」的位置原地交给下一回
-        // （界面上没有「不在答」的空档），再拿掉自己
-        if let Some(role) = super::tasks::settle(&self.app, &self.conv)
-            && let Some(claim) = runs.hand_over(&self.conv, &self.view, &role)
-        {
-            launch(&self.app, &self.conv, claim, None, true);
-            return;
-        }
         runs.leave(&self.conv, &self.view);
-        // 拿掉以后再看一次：收尾这一会儿刚做完的
-        super::tasks::deliver(&self.app, &self.conv);
     }
 }
 
@@ -429,29 +385,23 @@ pub fn file_scope(conv_kbs: &[String], project_kbs: Option<&[String]>) -> Vec<St
 
 /// 跑一回，交回存下的 body 和它该写进的那条消息（停在 ASK 卡上存过、或者接着开的一回）
 #[allow(clippy::too_many_arguments)]
-fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveView>>, signal: &Slot, cancel: &AtomicBool, resume: Option<&Resume>, auto: bool) -> Result<(Value, Option<i64>), String> {
+fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: &Slot, cancel: &AtomicBool, resume: Option<&Resume>) -> Result<(Value, Option<i64>), String> {
     let state: tauri::State<AppState> = app.state();
-    let (conv, main_role, kbs, project, old, preset) = state.with_db(|c| {
+    let (conv, picky, kbs, project, old) = state.with_db(|c| {
         // 编号表从这里起算（`v.turn`）：老对话先补编号
         let conv = super::numbers::numbered(c, conv_uid)?;
-        let role = store::main_role(c, &conv.role)?;
         let old = match resume {
             Some(r) => Some(store::message_body(c, r.message)?.1),
             None => None,
         };
-        // 主模型（2.0.0 第 15 期）：主角色答 → 这段对话换过的 → 角色的；`@` 点名的答 → 它自己的
-        let preset = speaker_preset(&crate::gateway::presets::load_in(c)?, &conv, &speaker(c, &conv, author)?);
-        Ok((conv, role, crate::kb::store::kbs_list(c)?, crate::project::store::of_conversation(c, conv_uid)?, old, preset))
+        Ok((conv, store::picky(c)?, crate::kb::store::kbs_list(c)?, crate::project::store::of_conversation(c, conv_uid)?, old))
     })?;
-    let pk = crate::gateway::commands::picks(app, &state, Some(&preset));
-    let (main, strong) = (pk.main, pk.sub);
+    // 模型（2.0.0 第 15 期）：这段对话换过的 → Picky 的 → 「日常」（`conv.preset_effective`）
+    let main = crate::gateway::commands::chat_pick(&state, Some(&conv.preset_effective));
     if !ready(app, &state, main.model.provider) {
         return Err(crate::gateway::commands::not_ready(main.model.provider));
     }
     let model = build(app, &state, main)?;
-    let strong_model = build(app, &state, strong)?;
-    // 子代理的模型：「查和搜」在哪都有；「工」只在项目里派得出（`work_areas`），「审」不在项目里时核草稿（2.0.0 第 13 期）
-    let crew = Some(CrewModels { worker: build(app, &state, pk.worker)?, worker_effort: pk.worker.effort, review: build(app, &state, pk.review)?, review_effort: pk.review.effort, find: build(app, &state, pk.find)?, find_effort: pk.find.effort });
     let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::gateway::meter::prices(&state));
     meter.free = crate::gateway::commands::free(&state);
     let provider = main.model.provider;
@@ -484,9 +434,9 @@ fn answer(app: &AppHandle, conv_uid: &str, author: &str, view: &Arc<Mutex<LiveVi
             v.changes = changes;
         }
     }
-    let (env, general, layer, kb) = chat_env(app, &state, conv_uid, author, view, signal, cancel, resume, auto, &conv, &kbs, &project, &old, files, scope, &off, &toolbox, main, crew);
-    let (outcome, system, specs, window) = run_harness(&state, conv_uid, author, view, cancel, resume, &conv, &old, model.as_ref(), main, strong_model.as_ref(), strong, &meter, &env, &toolbox, &main_role, &general, &layer)?;
-    save_answer(&state, conv_uid, author, env, outcome, kb, main, window, &system, &specs, &old)
+    let (env, general, layer, kb) = chat_env(app, &state, conv_uid, view, signal, cancel, resume, &conv, &kbs, &project, &old, files, scope, &off, &toolbox, main);
+    let (outcome, system, specs, window) = run_harness(&state, conv_uid, view, cancel, resume, &conv, &old, model.as_ref(), main, &meter, &env, &toolbox, &picky, &general, &layer)?;
+    save_answer(&state, conv_uid, env, outcome, kb, main, window, &system, &specs, &old)
 }
 
 /// `chat_env` 交回的：env、自带和站主的技能、项目层、勾的头一个知识库
@@ -499,12 +449,10 @@ fn chat_env<'a>(
     app: &'a AppHandle,
     state: &'a AppState,
     conv_uid: &'a str,
-    author: &str,
     view: &Arc<Mutex<LiveView>>,
     signal: &Slot,
     cancel: &'a AtomicBool,
     resume: Option<&Resume>,
-    auto: bool,
     conv: &Conversation,
     kbs: &[crate::kb::store::KnowledgeBase],
     project: &Option<crate::project::store::Project>,
@@ -514,7 +462,6 @@ fn chat_env<'a>(
     off: &[String],
     toolbox: &'a Toolbox,
     main: Pick,
-    crew: Option<CrewModels>,
 ) -> EnvParts<'a> {
     // 快照（2.0.0 第 6 期）：项目里能改的文件夹；接着开的一回「之前」照停下那一回的
     let undo = match (project.as_ref(), files.as_ref()) {
@@ -563,28 +510,16 @@ fn chat_env<'a>(
         skills: skills.clone(),
         gate: Some(ChatGate {
             conv: conv_uid.into(),
-            author: author.into(),
             view: view.clone(),
             signal: signal.clone(),
             message: Mutex::new(resume.map(|r| r.message)),
             label: main.model.label.to_string(),
             kb: kb.clone(),
             toolbox,
-            guests_saved: Mutex::new(0),
         }),
-        make_guest: Some(Box::new(move |preset: &str| {
-            let state: tauri::State<AppState> = app.state();
-            let pk = crate::gateway::commands::picks(app, &state, Some(preset).filter(|p| !p.is_empty()));
-            let model = build(app, &state, pk.main)?;
-            Ok((model, pk.main.effort))
-        })),
         undo,
         pen: Mutex::new(None),
         title: conv.title.clone(),
-        crew,
-        layer: layer.clone(),
-        // 派到后台（2.0.0 第 13 期）；自己接的那一回不再派（不然一件接一件停不下来）
-        spawn: (!auto).then(|| Box::new(move |ask: &harness::crew::TaskAsk| super::tasks::spawn(app, conv_uid, ask)) as Box<super::env::Spawn>),
     };
     (env, general, layer, kb)
 }
@@ -595,7 +530,6 @@ fn chat_env<'a>(
 fn run_harness(
     state: &AppState,
     conv_uid: &str,
-    author: &str,
     view: &Arc<Mutex<LiveView>>,
     cancel: &AtomicBool,
     resume: Option<&Resume>,
@@ -603,33 +537,15 @@ fn run_harness(
     old: &Option<Value>,
     model: &dyn Model,
     main: Pick,
-    strong_model: &dyn Model,
-    strong: Pick,
     meter: &Meter,
     env: &ChatEnv,
     toolbox: &Toolbox,
-    main_role: &store::Role,
+    picky: &store::Role,
     general: &[crate::plugins::Skill],
     layer: &Option<String>,
 ) -> Result<(Outcome, Vec<SystemBlock>, Vec<crate::gateway::ToolSpec>, u64), String> {
     let sink = |e: Event| {
         let mut new_handles: Vec<cite::Handle> = Vec::new();
-        // 请来的角色那一条：页边注先在库里取好，再拿 view 的锁（不在 view 的锁里等库的锁：库 → Runs → view 会绕成环）
-        let e = match e {
-            Event::Guest(g) => {
-                // 号照这一回的表接着编（2.0.3）：先拿一份表，查完库再写回去
-                let mut turn = view.lock().map(|v| v.turn.clone()).unwrap_or_default();
-                let cites = state.with_db(|c| turn.cites(c, &g.text)).unwrap_or_default();
-                let mut b = guest::body(&g, author, &cites);
-                b.as_object_mut().map(|o| o.remove("transcript"));
-                if let Ok(mut v) = view.lock() {
-                    v.turn = turn;
-                    v.guests.push(json!({ "author": g.role, "body": b }));
-                }
-                return;
-            }
-            e => e,
-        };
         if let Ok(mut v) = view.lock() {
             match e {
                 Event::Step(s) => v.steps.push(s),
@@ -638,17 +554,11 @@ fn run_harness(
                     new_handles = v.unchecked();
                 }
                 Event::Reset => v.text.clear(),
-                // 同一格换状态：原地换，顺序照派的先后
-                Event::Board(b) => match v.board.iter_mut().find(|x| x.id == b.id) {
-                    Some(x) => *x = b,
-                    None => v.board.push(b),
-                },
                 Event::Plan(p) => v.plan = p,
                 Event::Change(c) => {
                     v.changes.push(c.shown());
                     v.kept.push(c);
                 }
-                Event::Guest(_) => {}
             }
         }
         // 新写出来的编号查一下库里有没有（库的锁在 view 的锁外面拿）：没有的正在写时也不给号，和存下的一样
@@ -663,7 +573,6 @@ fn run_harness(
     let ctx = Ctx {
         model,
         effort: main.effort,
-        strong: Some((strong_model, strong.effort)),
         meter,
         conversation: Some(conv_uid),
         env,
@@ -694,13 +603,7 @@ fn run_harness(
         _ => None,
     };
     let resume = patched.as_ref().or(resume);
-    let mut system = prompt::system_for(main_role, toolbox, general, layer.as_deref());
-    // 能请的角色（2.0.0 第 12 期）：从库里取，去掉这一回在答的（`@` 点名的就是它，和 `ask_role` 拒的是同一个）
-    if toolbox.has("ask_role")
-        && let Some(r) = state.with_db(|c| Ok((store::roles_list(c)?, guest::asker(c, &conv.role, author)?.uid))).ok().and_then(|(rs, me)| prompt::roster(&rs, &me))
-    {
-        system.push(SystemBlock { text: r, cache: true });
-    }
+    let system = prompt::system_for(picky, toolbox, general, layer.as_deref());
     let specs = toolbox.specs_for(main.model.vision());
     let window = crate::harness::clear::window_for(main.model);
     // 以前几回的页图从文件读回来（对话里只记了 SHA-256）；接着开的一回先补上那一批结果
@@ -758,12 +661,11 @@ fn run_harness(
     Ok((outcome, system, specs, window))
 }
 
-/// `answer` 的第三段：请来的角色先存，再写这一回的 body（快照、小环；接着开的一回留下原来的卡）
+/// `answer` 的第三段：写这一回的 body（快照、小环；接着开的一回留下原来的卡）
 #[allow(clippy::too_many_arguments)]
 fn save_answer(
     state: &AppState,
     conv_uid: &str,
-    author: &str,
     env: ChatEnv,
     outcome: Outcome,
     kb: Option<(String, String)>,
@@ -779,14 +681,10 @@ fn save_answer(
         .as_ref()
         .and_then(|g| g.message.lock().ok().and_then(|m| *m));
     let round = env.undo.as_ref().and_then(|u| u.finish());
-    let skip = env.gate.as_ref().and_then(|g| g.guests_saved.lock().ok().map(|n| *n)).unwrap_or(0);
     drop(env);
-    // 请来的角色答的：先存，排在这一回的回答前面；号照这一支的表接着编（2.0.3），回答接在它们后面
+    // 号照这一支的表接着编（2.0.3）
     let (cites, mut calcs) = state.with_db(|c| {
         let mut turn = super::numbers::Turn::load(c, conv_uid, message)?;
-        if outcome.guests.len() > skip {
-            guest::save(c, conv_uid, author, &outcome.guests[skip..], &mut turn, &crate::text::now_iso())?;
-        }
         Ok((turn.cites(c, &outcome.text)?, super::calcs::saved_calcs(c, conv_uid)?))
     })?;
     calcs.extend(super::calcs::seen_in(&outcome.turns).calcs);

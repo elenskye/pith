@@ -1,25 +1,16 @@
 //! Agent 说明书和预设的新规则：说明书的数据从清单来、
-//! 自带技能改不了、复制的能改、改角色提示词下一句就生效；对话换的预设只管主角色、`@` 和 `ask_role` 用自己的、子代理用格子、
-//! 改角色的预设只影响没换过的对话、新对话从角色起步、主角色第一句以后不变；0028 升级。
+//! 自带技能改不了、复制的能改、改 Picky 的提示词下一句就生效；
+//! 改 Picky 的预设只影响没换过的对话；0028 升级。
 
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
-
-use serde_json::json;
 
 use super::handbook::{self, Handbook};
 use super::{run, store};
 use crate::AppState;
 use crate::db::tests::{TempDir, temp_dir};
-use crate::gateway::catalog;
-use crate::gateway::meter::Meter;
-use crate::gateway::mock::{MockModel, Turn};
-use crate::gateway::Request;
 use crate::gateway::presets::{self, DAILY};
-use crate::harness::crew::Crewed;
-use crate::harness::perms::Level;
 use crate::harness::tools::{Env, TOOLS, Toolbox};
-use crate::harness::{self, Ctx, Event, Limits, prompt};
+use crate::harness::{self, prompt};
 use crate::plugins;
 use crate::paths::DataPaths;
 
@@ -35,75 +26,30 @@ fn book(state: &AppState) -> Handbook {
     handbook::build(state).unwrap()
 }
 
-fn role(name: &str, preset: &str) -> store::Role {
-    store::Role { uid: String::new(), name: name.into(), mark: String::new(), line: String::new(), prompt: format!("你是{name}。"), model: preset.into(), avatar: String::new(), builtin: false, edited: false }
-}
-
 #[test]
 fn the_handbook_comes_from_the_real_lists() {
     let (_dir, state) = app("hb-lists");
     let hb = book(&state);
-    // 子代理四种：工具、提示词就是 crew.rs、prompt.rs 里真用的那一份
-    assert_eq!(hb.crew.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(), ["find", "read", "review", "work"]);
-    for (card, kind) in hb.crew.iter().zip(KINDS()) {
-        let tb = kind.toolbox(false);
-        let want: Vec<(String, String)> = tb.tools().into_iter().map(|t| (t.name, t.plugin)).collect();
-        let got: Vec<(String, String)> = card.tools.iter().map(|t| (t.name.clone(), t.plugin.clone())).collect();
-        assert_eq!(got, want, "{} 的工具", card.kind);
-        let prompt = prompt::crew_system(kind.key(), &tb, None, false).into_iter().map(|b| b.text).collect::<Vec<_>>().join("\n\n");
-        assert_eq!(card.prompt, prompt, "{} 的提示词", card.kind);
-    }
-    let find = &hb.crew[0];
-    assert_eq!((find.slot.as_str(), find.preset.as_str()), ("查", presets::EMBER));
-    assert_eq!(hb.crew[2].preset, presets::TERRA, "「审」那一格");
-    // 「查」只有知识库、文献库的读工具
-    assert!(find.tools.iter().all(|t| crate::harness::tools::FIND_TOOLS.contains(&t.name.as_str())));
-
-    // 加一个角色：说明书里自己出现，预设、提示词照存的
-    let mine = state.with_db(|c| store::role_save(c, &role("导师", "step"), NOW)).unwrap();
-    let hb = book(&state);
-    let r = hb.roles.iter().find(|r| r.uid == mine.uid).expect("新建的角色在说明书里");
-    assert_eq!((r.preset.as_str(), r.preset_label.as_str(), r.prompt.as_str(), r.mark.as_str()), ("step", "长文阅读 · Step-5", "你是导师。", mine.mark.as_str()));
-    assert_eq!(hb.roles.len(), 6);
-    let picky = &hb.roles[0];
-    assert_eq!((picky.uid.as_str(), picky.preset.as_str(), picky.avatar.as_deref()), ("pith", DAILY, Some("picky")), "内置角色没设预设：「日常」");
-    assert!(!picky.mark.is_empty(), "头像字跟着角色交回");
-    // 角色能用的工具 = 主对话的工具箱（照权限）：设成 Never 的就不在
-    let all: Vec<String> = Toolbox::for_chat(false).tools().into_iter().map(|t| t.name).collect();
-    assert_eq!(picky.tools, all);
-    // 「编码」角色在项目里用：给项目里的那份（有项目工具、没有 project_init）
-    let coding = hb.roles.iter().find(|r| r.uid == "coding").unwrap();
-    let in_project: Vec<String> = Toolbox::for_chat(true).tools().into_iter().map(|t| t.name).collect();
-    assert_eq!(coding.tools, in_project);
-    assert!(coding.tools.iter().any(|t| t == "read_file") && !coding.tools.iter().any(|t| t == "project_init"));
-    assert!(!picky.tools.iter().any(|t| t == "read_file"));
-    state.with_db(|c| super::perms::set_in(c, "library_tag", Level::Never).map(|_| ())).unwrap();
-    let hb = book(&state);
-    assert!(!hb.roles[0].tools.iter().any(|t| t == "library_tag") && all.iter().any(|t| t == "library_tag"));
-
-    // 七站：顺序照「问 拆 找 读 审 写 留」，靠的都是清单里真有的
-    assert_eq!(hb.stations.iter().map(|s| s.name.as_str()).collect::<String>(), "问拆找读审写留");
+    // 六站：顺序照「问 拆 找 读 写 留」，靠的都是清单里真有的
+    assert_eq!(hb.stations.iter().map(|s| s.name.as_str()).collect::<String>(), "问拆找读写留");
     let engine = crate::engines::catalog();
     for s in &hb.stations {
         assert!(!s.uses.is_empty(), "{} 一站什么都不靠", s.name);
         for u in &s.uses {
             match u.kind.as_str() {
                 "tool" => assert!(TOOLS.iter().any(|t| t.name == u.id) || engine.tools.iter().any(|t| t.name() == u.id), "{} 不是工具", u.id),
-                "crew" => assert!(hb.crew.iter().any(|c| c.kind == u.id), "{} 不是子代理", u.id),
-                "role" => assert!(hb.roles.iter().any(|r| r.uid == u.id), "{} 不是角色", u.id),
                 "feature" => assert!(["kb", "engine"].contains(&u.id.as_str())),
                 k => panic!("不认识 {k}"),
             }
         }
     }
     let at = |id: &str| hb.stations.iter().find(|s| s.id == id).unwrap().uses.iter().map(|u| u.id.clone()).collect::<Vec<_>>();
-    assert_eq!(at("find"), ["find"]);
-    assert_eq!(at("review"), ["review"]);
+    assert_eq!(at("find"), ["kb_search", "library_search"]);
     assert!(at("ask").contains(&"ask_user".to_string()) && at("split").contains(&"update_plan".to_string()));
 
     // 给界面的样子：键名照约定
     let v = serde_json::to_value(&hb).unwrap();
-    assert!(v["loop"].is_array() && v["roles"][0]["presetLabel"].is_string() && v["crew"][0]["presetLabel"].is_string());
+    assert!(v["loop"].is_array());
 }
 
 #[test]
@@ -177,117 +123,48 @@ fn project_skills_are_edited_in_their_own_folder_only() {
 }
 
 #[test]
-fn a_new_role_prompt_is_used_from_the_next_turn() {
+fn a_new_picky_prompt_is_used_from_the_next_turn() {
     let (_dir, state) = app("hb-prompt");
-    let conv = state.with_db(|c| store::create(c, "问", "pith", &[], None, None, NOW)).unwrap();
-    let system = || {
-        state
-            .with_db(|c| {
-                let v = store::get(c, &conv)?;
-                Ok(prompt::system_for(&store::main_role(c, &v.role)?, &Toolbox::for_chat(false), &[], None))
-            })
-            .unwrap()
-    };
+    let system = || state.with_db(|c| Ok(prompt::system_for(&store::picky(c)?, &Toolbox::for_chat(false), &[], None))).unwrap();
     assert!(system()[1].text.contains("挑剔、追出处"));
-    // 说明书里就地改（同一个 role_save）：下一回的系统提示就是新的
-    state.with_db(|c| store::role_save(c, &store::Role { prompt: "只用三句话答。".into(), ..store::role_get(c, "pith")? }, NOW).map(|_| ())).unwrap();
+    // 设置里就地改：下一回的系统提示就是新的
+    state.with_db(|c| store::picky_save(c, "只用三句话答。", DAILY, NOW).map(|_| ())).unwrap();
     assert!(system()[1].text.ends_with("只用三句话答。"));
-    assert_eq!(book(&state).roles[0].prompt, "只用三句话答。");
 }
 
 #[test]
-fn the_conversation_preset_only_moves_the_main_role() {
+fn the_conversation_preset_overrides_pickys_own() {
     let (_dir, state) = app("hb-presets");
-    let setup = state.with_db(|c| presets::load_in(c)).unwrap();
-    let conv = state.with_db(|c| store::create(c, "问", "pith", &[], None, None, NOW)).unwrap();
+    let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
     let get = || state.with_db(|c| store::get(c, &conv)).unwrap();
-    // 新对话：没换过，跟着角色
+    // 新对话：没换过，跟着 Picky
     assert_eq!((get().preset, get().preset_effective.as_str()), (None, DAILY));
-    let speaking = |author: &str| state.with_db(|c| Ok(run::speaker_preset(&presets::load_in(c)?, &store::get(c, &conv)?, &run::speaker(c, &store::get(c, &conv)?, author)?))).unwrap();
-    state.with_db(|c| store::role_save(c, &store::Role { model: "neon".into(), ..store::role_get(c, "editor")? }, NOW).map(|_| ())).unwrap();
-    // 换这段对话的：只管主角色
     state.with_db(|c| store::set_preset(c, &conv, Some("qwen"))).unwrap();
     assert_eq!((get().preset.as_deref(), get().preset_effective.as_str()), (Some("qwen"), "qwen"));
-    assert_eq!(speaking("pith"), "qwen");
-    assert_eq!(speaking(""), "qwen", "没点名的是主角色");
-    assert_eq!(speaking("editor"), "neon", "@ 点名的用它自己角色的");
-    assert_eq!(speaking("reviewer"), DAILY, "@ 点名的没设过：「日常」，不看对话换的");
-    // 子代理用格子，不跟主角色
-    let pk = setup.picks(Some(&speaking("pith")), |_| true);
-    assert_eq!((pk.main.model.api_model, pk.sub.model.api_model, pk.find.model.api_model, pk.review.model.api_model), ("qwen4-max", "claude-haiku-5-5", "muse-ember-1.0", "gpt-6.1-terra"));
-    // ask_role 请来的：用它自己角色的预设
-    let cancel = AtomicBool::new(false);
-    let asked: Mutex<Vec<String>> = Mutex::default();
-    let mut env = super::tests_perms::chat_env(&state, &conv, &cancel);
-    let spec = catalog::model("anthropic/claude-haiku-5-5").unwrap();
-    env.make_guest = Some(Box::new(|p: &str| {
-        asked.lock().unwrap().push(p.to_string());
-        Ok((Box::new(MockModel::with_brain(spec, harness::brain::brain())) as Box<dyn crate::gateway::Model>, None))
-    }));
-    assert_eq!(env.guest("编辑").unwrap().role.uid, "editor");
-    assert_eq!(env.guest("审稿人").unwrap().role.uid, "reviewer");
-    assert_eq!(asked.lock().unwrap().as_slice(), ["neon", DAILY]);
-    drop(env);
 
-    // 改角色的预设：没换过的对话跟着变，换过的照旧
-    let other = state.with_db(|c| store::create(c, "另一段", "pith", &[], None, None, NOW)).unwrap();
-    state.with_db(|c| store::role_save(c, &store::Role { model: "kimi".into(), ..store::role_get(c, "pith")? }, NOW).map(|_| ())).unwrap();
+    // 改 Picky 的预设：没换过的对话跟着变，换过的照旧
+    let other = state.with_db(|c| store::create(c, "另一段", &[], None, None, NOW)).unwrap();
+    state.with_db(|c| store::picky_save(c, "", "kimi", NOW).map(|_| ())).unwrap();
     assert_eq!(state.with_db(|c| store::get(c, &other)).unwrap().preset_effective, "kimi");
     assert_eq!(get().preset_effective, "qwen");
-    // 换回跟着角色（null）；换成没有的预设不行
+    // 换回跟着 Picky（null）；换成没有的预设不行
     state.with_db(|c| store::set_preset(c, &conv, None)).unwrap();
     assert_eq!((get().preset, get().preset_effective.as_str()), (None, "kimi"));
     assert_eq!(state.with_db(|c| store::set_preset(c, &conv, Some("没有的"))).unwrap_err(), "没有这个预设。");
-    // 对话换的预设被删了：跟回角色的
+    // 对话换的预设被删了：跟回 Picky 的
     state.with_db(|c| store::set_preset(c, &conv, Some("hydrogen"))).unwrap();
     state.with_db(|c| presets::delete_preset(c, "hydrogen").map(|_| ())).unwrap();
     assert_eq!((get().preset.as_deref(), get().preset_effective.as_str()), (Some("hydrogen"), "kimi"));
+    // Picky 正用着的预设删不了
+    assert!(state.with_db(|c| presets::delete_preset(c, "kimi")).is_err());
     // 给界面的样子
     let v = serde_json::to_value(get()).unwrap();
     assert!(v.get("presetEffective").is_some() && v.get("preset").is_some());
 }
 
-/// 主角色第一句以后不变：`@` 点名只答一句（存在站主那一句里），对话的角色不动；整个后端只有新建对话时写 `role_uid`
+/// 0028：以前的对话升上来 preset 是 NULL，跟着 Picky（以前别的角色那一行不读）
 #[test]
-fn the_main_role_never_changes_after_the_first_message() {
-    let (_dir, state) = app("hb-role-fixed");
-    let conv = state.with_db(|c| store::create(c, "问", "pith", &[], None, None, NOW)).unwrap();
-    state
-        .with_db(|c| {
-            let v = store::get(c, &conv)?;
-            let body = run::you_body(c, &state.paths.root, &v, "请编辑看一下", "editor", "2026-12-05", None)?;
-            store::add_message(c, &conv, "you", &body, NOW)?;
-            run::save_reply(c, &conv, "editor", None, &serde_json::json!({ "paragraphs": ["好"] }), NOW).map(|_| ())
-        })
-        .unwrap();
-    let v = state.with_db(|c| store::get(c, &conv)).unwrap();
-    assert_eq!((v.role.as_str(), v.messages[0].body["role"].as_str(), v.messages[1].author.as_str()), ("pith", Some("editor"), "editor"));
-    // 扫源码：写 role_uid 的 SQL 只有 store::create 那一条 INSERT
-    fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                walk(&p, out);
-            } else if p.extension().is_some_and(|x| x == "rs") {
-                out.push((p.to_string_lossy().into_owned(), std::fs::read_to_string(&p).unwrap()));
-            }
-        }
-    }
-    let mut files = Vec::new();
-    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-    let me = file!().rsplit('/').next().unwrap();
-    let writes: Vec<String> = files
-        .iter()
-        .filter(|(p, _)| !p.ends_with(me))
-        .flat_map(|(p, text)| text.lines().filter(|l| l.contains("role_uid") && (l.contains("UPDATE") || l.contains("INSERT") || l.contains("SET "))).map(move |l| format!("{p}: {}", l.trim())))
-        .collect();
-    assert_eq!(writes.len(), 1, "{writes:#?}");
-    assert!(writes[0].contains("chat/store.rs") && writes[0].contains("INSERT INTO conversations"), "{writes:?}");
-}
-
-/// 0028：以前的对话升上来 preset 是 NULL（跟着角色），读得出来
-#[test]
-fn conversations_upgraded_to_0028_follow_their_role() {
+fn conversations_upgraded_to_0028_follow_picky() {
     let mut c = rusqlite::Connection::open_in_memory().unwrap();
     crate::db::configure(&c).unwrap();
     crate::db::upgrade(&mut c, &crate::db::MIGRATIONS[..27], None).unwrap();
@@ -296,53 +173,22 @@ fn conversations_upgraded_to_0028_follow_their_role() {
     assert_eq!(crate::db::upgrade(&mut c, crate::db::MIGRATIONS, None).unwrap(), crate::db::latest());
     crate::search::attach_memory(&c).unwrap();
     let v = store::get(&c, "C1").unwrap();
-    assert_eq!((v.preset, v.preset_effective.as_str(), v.role.as_str()), (None, "step", "editor"));
+    assert_eq!((v.preset, v.preset_effective), (None, store::picky(&c).unwrap().model));
     store::set_preset(&c, "C1", Some("qwen")).unwrap();
     assert_eq!(store::get(&c, "C1").unwrap().preset_effective, "qwen");
 }
 
-/// 审核第 1 条：主角色是删掉了的自建角色（照 Picky 答）时，这段对话换过的预设照样管用，界面上显示的和真用的是同一个
+/// 审核第 2、3 条：换成的就是 Picky 自己的预设存 NULL；撤销时原来那个预设删掉了，跟回 Picky、不报错
 #[test]
-fn a_deleted_main_role_still_honours_the_conversation_preset() {
-    let (_dir, state) = app("hb-deleted-role");
-    let mine = state.with_db(|c| store::role_save(c, &role("导师", "step"), NOW)).unwrap();
-    let conv = state.with_db(|c| store::create(c, "问", &mine.uid, &[], None, None, NOW)).unwrap();
-    let get = || state.with_db(|c| store::get(c, &conv)).unwrap();
-    let speaking = |author: &str| {
-        state
-            .with_db(|c| {
-                let v = store::get(c, &conv)?;
-                let who = run::speaker(c, &v, author)?;
-                Ok((run::speaker_preset(&presets::load_in(c)?, &v, &who), who.main, who.role.uid))
-            })
-            .unwrap()
-    };
-    assert_eq!(get().preset_effective, "step");
-    state.with_db(|c| store::set_preset(c, &conv, Some("qwen"))).unwrap();
-    state.with_db(|c| store::role_delete(c, &mine.uid)).unwrap();
-    // 角色删了：照 Picky 答，但还是主角色，换过的 qwen 照样用
-    assert_eq!(get().preset_effective, "qwen");
-    for author in ["", mine.uid.as_str()] {
-        assert_eq!(speaking(author), ("qwen".to_string(), true, "pith".to_string()), "author={author:?}");
-    }
-    // 点名 Picky（别的角色）答一句：用 Picky 自己的
-    assert_eq!(speaking("pith"), (DAILY.to_string(), false, "pith".to_string()));
-    // 跟回角色：角色没了照 Picky 的
-    state.with_db(|c| store::set_preset(c, &conv, None)).unwrap();
-    assert_eq!((get().preset_effective.clone(), speaking("").0), (DAILY.to_string(), DAILY.to_string()));
-}
-
-/// 审核第 2、3 条：换成的就是主角色自己的预设存 NULL；撤销时原来那个预设删掉了，跟回角色、不报错
-#[test]
-fn switching_to_the_roles_own_preset_stores_null_and_undo_survives_a_deleted_preset() {
+fn switching_to_pickys_own_preset_stores_null_and_undo_survives_a_deleted_preset() {
     let (_dir, state) = app("hb-preset-null");
-    let conv = state.with_db(|c| store::create(c, "问", "pith", &[], None, None, NOW)).unwrap();
+    let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
     let raw = || state.with_db(|c| store::preset_of(c, &conv)).unwrap();
     state.with_db(|c| store::set_preset(c, &conv, Some("qwen"))).unwrap();
     assert_eq!(raw().as_deref(), Some("qwen"));
     state.with_db(|c| store::set_preset(c, &conv, Some(DAILY))).unwrap();
-    assert_eq!(raw(), None, "chat_set_preset 换成角色自己的：NULL");
-    // chat_preset 工具：换成角色自己的，卡上存空的，做了是 NULL；撤销回到原来换过的
+    assert_eq!(raw(), None, "chat_set_preset 换成 Picky 自己的：NULL");
+    // chat_preset 工具：换成 Picky 自己的，卡上存空的，做了是 NULL；撤销回到原来换过的
     state.with_db(|c| store::set_preset(c, &conv, Some("qwen"))).unwrap();
     let cancel = AtomicBool::new(false);
     let env = super::tests_perms::chat_env(&state, &conv, &cancel);
@@ -353,7 +199,7 @@ fn switching_to_the_roles_own_preset_stores_null_and_undo_survives_a_deleted_pre
     assert_eq!(raw(), None);
     super::changes::undo(&state, &done.row.undo).unwrap();
     assert_eq!(raw().as_deref(), Some("qwen"));
-    // 再换一次，撤销前把原来的 qwen 删掉：撤销跟回角色（NULL），不报错
+    // 再换一次，撤销前把原来的 qwen 删掉：撤销跟回 Picky（NULL），不报错
     let plan = env.change_plan("chat_preset", &serde_json::json!({ "preset": "英文 · Terra" })).unwrap();
     let done = env.change_apply(&plan, &[]).unwrap();
     assert_eq!(raw().as_deref(), Some("terra"));
@@ -362,9 +208,9 @@ fn switching_to_the_roles_own_preset_stores_null_and_undo_survives_a_deleted_pre
     assert_eq!(raw(), None);
 }
 
-/// 审核第 4 条：升级前「日常」就被删了的库：角色填第一个认得的预设，就地改提示词存得进去
+/// 审核第 4 条：升级前「日常」就被删了的库：Picky 填第一个认得的预设，就地改提示词存得进去
 #[test]
-fn without_the_daily_preset_roles_fall_back_to_the_first_one() {
+fn without_the_daily_preset_picky_falls_back_to_the_first_one() {
     let (_dir, state) = app("hb-no-daily");
     state
         .with_db(|c| {
@@ -374,86 +220,39 @@ fn without_the_daily_preset_roles_fall_back_to_the_first_one() {
         })
         .unwrap();
     let first = presets::recommended_presets()[1].id.clone();
-    let roles = state.with_db(|c| store::roles_list(c)).unwrap();
-    assert!(roles.iter().all(|r| r.model == first), "{:?}", roles.iter().map(|r| r.model.clone()).collect::<Vec<_>>());
-    let picky = state.with_db(|c| store::role_save(c, &store::Role { prompt: "新的".into(), ..store::role_get(c, "pith")? }, NOW)).unwrap();
-    assert_eq!((picky.prompt.as_str(), picky.model.as_str()), ("新的", first.as_str()));
-    let conv = state.with_db(|c| store::create(c, "问", "companion", &[], None, None, NOW)).unwrap();
+    let p = state.with_db(|c| store::picky(c)).unwrap();
+    assert_eq!(p.model, first);
+    let saved = state.with_db(|c| store::picky_save(c, "新的", &p.model, NOW)).unwrap();
+    assert_eq!((saved.prompt.as_str(), saved.model.as_str()), ("新的", first.as_str()));
+    let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
     assert_eq!(state.with_db(|c| store::get(c, &conv)).unwrap().preset_effective, first);
-    assert_eq!(book(&state).roles[1].preset, first);
 }
 
 // ---------- 插件的开关、新建站主的技能 ----------
-
-/// 一个只说一句话的模型：记下每次给它的工具名
-fn recorder(seen: Arc<Mutex<Vec<Vec<String>>>>) -> MockModel {
-    let spec = catalog::model("anthropic/claude-haiku-5-5").unwrap();
-    MockModel::with_brain(
-        spec,
-        Box::new(move |req: &Request| {
-            seen.lock().unwrap().push(req.tools.iter().map(|t| t.name.clone()).collect());
-            Turn::text("好了。")
-        }),
-    )
-}
-
-/// 子代理（照 App 里的 `run_crew`，环境是 App 的）拿到的工具名
-fn crew_tools(state: &AppState, conv: &str, kind: Crewed) -> Vec<String> {
-    let seen: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
-    let model = recorder(Arc::clone(&seen));
-    let cancel = AtomicBool::new(false);
-    let env = super::tests_perms::chat_env(state, conv, &cancel);
-    let dir = temp_dir("hb-plugins-meter");
-    let meter = Meter::new(&dir, 30.0, Default::default());
-    let sink = |_: Event| {};
-    let ctx = Ctx { model: &model, effort: None, strong: None, meter: &meter, conversation: None, env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
-    harness::crew::run_crew(&ctx, kind, "看看".into(), None, "chat_sub");
-    seen.lock().unwrap().first().cloned().unwrap_or_default()
-}
 
 /// 主对话的工具箱：和 App 里一样照权限、照关掉的插件
 fn main_tools(state: &AppState) -> Vec<String> {
     Toolbox::for_chat(false).with_perms(&super::perms::load(state)).without_plugins(&plugins::off(state)).tools().into_iter().map(|t| t.name).collect()
 }
 
-const KINDS: fn() -> [Crewed; 4] = || [Crewed::Find, Crewed::Read, Crewed::Review, Crewed::Work(Vec::new())];
-
 #[test]
-fn a_plugin_switched_off_is_gone_from_every_toolbox() {
+fn a_plugin_switched_off_is_gone_from_the_toolbox() {
     let (_dir, state) = app("hb-plugin-web");
-    let conv = state.with_db(|c| store::create(c, "问", "pith", &[], None, None, NOW)).unwrap();
     let web = |names: &[String]| names.iter().filter(|n| n.starts_with("web_")).cloned().collect::<Vec<_>>();
     assert!(!web(&main_tools(&state)).is_empty());
-    assert!(!web(&crew_tools(&state, &conv, Crewed::Read)).is_empty());
     state.with_db(|c| plugins::set_in(c, "web", false).map(|_| ())).unwrap();
     assert_eq!(plugins::off(&state), ["web"]);
     assert!(web(&main_tools(&state)).is_empty(), "主对话");
-    for kind in KINDS() {
-        let key = kind.key();
-        let tools = crew_tools(&state, &conv, kind);
-        assert!(web(&tools).is_empty(), "子代理 {key}：{tools:?}");
-    }
     // 系统提示的插件清单从工具箱出：没有「联网」那一行
-    let tb = Crewed::Read.toolbox(false).without_plugins(&plugins::off(&state));
-    assert!(!prompt::crew_system("read", &tb, None, false)[0].text.contains("- 联网："));
-    // 说明书：角色、子代理的工具跟着没有；插件卡标着关了
-    let hb = book(&state);
-    assert!(web(&hb.roles[0].tools).is_empty() && hb.crew.iter().all(|c| c.tools.iter().all(|t| t.plugin != "web")));
-    assert!(!hb.plugins.iter().find(|p| p.name == "web").unwrap().enabled);
-    // 被请的角色：照 App 里的 ask_role 走一遍，它拿到的工具里也没有
-    let seen: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
-    let cancel = AtomicBool::new(false);
-    let mut env = super::tests_perms::chat_env(&state, &conv, &cancel);
-    let guest_seen = Arc::clone(&seen);
-    env.make_guest = Some(Box::new(move |_: &str| Ok((Box::new(recorder(Arc::clone(&guest_seen))) as Box<dyn crate::gateway::Model>, None))));
-    let (o, _) = super::tests_perms::go(&env, &Toolbox::for_chat(false).without_plugins(&plugins::off(&state)), super::tests_perms::calls(vec![("ask_role", json!({ "role": "编辑", "question": "看看" }))]), "请编辑看看");
-    assert!(super::tests_perms::results(&o).iter().all(|r| !r.contains("请不了")), "{:?}", super::tests_perms::results(&o));
-    let guest = seen.lock().unwrap().first().cloned().expect("请到了");
-    assert!(!guest.is_empty() && web(&guest).is_empty(), "被请的角色：{guest:?}");
+    let tb = Toolbox::for_chat(false).without_plugins(&plugins::off(&state));
+    let picky = state.with_db(|c| store::picky(c)).unwrap();
+    assert!(!prompt::system_for(&picky, &tb, &[], None)[0].text.contains("- 联网："));
+    // 说明书：插件卡标着关了
+    assert!(!book(&state).plugins.iter().find(|p| p.name == "web").unwrap().enabled);
     // 开回来又有（下一句就照新的）
     state.with_db(|c| plugins::set_in(c, "web", true).map(|_| ())).unwrap();
     assert!(plugins::off(&state).is_empty());
-    assert!(!web(&main_tools(&state)).is_empty() && !web(&crew_tools(&state, &conv, Crewed::Read)).is_empty());
+    assert!(!web(&main_tools(&state)).is_empty());
 }
 
 #[test]
@@ -462,7 +261,6 @@ fn an_engine_group_can_be_switched_off_and_required_ones_cannot() {
     state.with_db(|c| plugins::set_in(c, "pdf", false).map(|_| ())).unwrap();
     let tb = Toolbox::for_chat(true).without_plugins(&plugins::off(&state));
     assert!(tb.tools().iter().all(|t| t.plugin != "pdf" && !t.name.starts_with("pdf_")));
-    assert!(Crewed::Read.toolbox(false).without_plugins(&plugins::off(&state)).tools().iter().all(|t| !t.name.starts_with("pdf_")));
     // 关不了的、不认得的：后端拒
     for name in ["kb", "basic", "project"] {
         assert!(state.with_db(|c| plugins::set_in(c, name, false)).unwrap_err().contains("关不了"), "{name}");
@@ -497,7 +295,7 @@ fn an_engine_group_can_be_switched_off_and_required_ones_cannot() {
 #[test]
 fn the_simulated_model_skips_a_tool_that_is_off() {
     let (_dir, state) = app("hb-plugin-brain");
-    let conv = state.with_db(|c| store::create(c, "问", "pith", &[], None, None, NOW)).unwrap();
+    let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
     state.with_db(|c| plugins::set_in(c, "web", false).map(|_| ())).unwrap();
     let cancel = AtomicBool::new(false);
     let env = super::tests_perms::chat_env(&state, &conv, &cancel);
@@ -521,8 +319,8 @@ fn a_new_skill_of_your_own() {
     let card = hb.skills.iter().find(|s| s.name == "tidy-notes").expect("说明书里有");
     assert_eq!((card.origin.as_str(), card.editable, card.description.as_str()), ("user", true, "把这周的笔记按主题分好。"));
     assert!(run::skills_on(&data, None, &[]).iter().any(|s| s.name == "tidy-notes"));
-    let conv = state.with_db(|c| store::create(c, "问", "pith", &[], None, None, NOW)).unwrap();
-    let body = state.with_db(|c| run::you_body(c, &data, &store::get(c, &conv)?, "整理一下", "pith", "2026-12-05", Some("/tidy-notes"))).unwrap();
+    let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
+    let body = state.with_db(|c| run::you_body(c, &data, &store::get(c, &conv)?, "整理一下", "2026-12-05", Some("/tidy-notes"))).unwrap();
     assert_eq!(body["command"], "tidy-notes");
     assert!(body["sent"].as_str().unwrap().contains("先列主题"));
     // 重名的拒（不盖）；名字不合规矩的拒；空正文拒
@@ -541,12 +339,12 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
     let (_dir, state) = app("hb-skill-manual");
     let data = state.paths.root.clone();
     handbook::create_user(&data, "tidy", "# 整理\n\n把笔记按主题分好。").unwrap();
-    let conv = state.with_db(|c| store::create(c, "问", "pith", &[], None, None, NOW)).unwrap();
+    let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
     // 名录：和 App 里一样（chat::run 组系统提示）从能用的技能里去掉「自己决定用」关掉的
     let catalog = |state: &AppState| {
         let general: Vec<plugins::Skill> = run::skills_on(&data, None, &plugins::off(state)).into_iter().filter(|s| s.origin != "project").collect();
         let listed = plugins::listed(&general, &plugins::manual(state));
-        prompt::system_for(&state.with_db(|c| store::main_role(c, "pith")).unwrap(), &Toolbox::for_chat(false), &listed, None)[0].text.clone()
+        prompt::system_for(&state.with_db(|c| store::picky(c)).unwrap(), &Toolbox::for_chat(false), &listed, None)[0].text.clone()
     };
     let text = catalog(&state);
     assert!(text.contains("- project:write-skill：") && text.contains("- tidy："), "默认开着");
@@ -560,7 +358,7 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
     assert_eq!(plugins::manual(&state), ["project:write-skill"]);
     let text = catalog(&state);
     assert!(!text.contains("project:write-skill") && text.contains("- tidy："), "{text}");
-    let body = state.with_db(|c| run::you_body(c, &data, &store::get(c, &conv)?, "写一个", "pith", "2026-12-05", Some("/project:write-skill"))).unwrap();
+    let body = state.with_db(|c| run::you_body(c, &data, &store::get(c, &conv)?, "写一个", "2026-12-05", Some("/project:write-skill"))).unwrap();
     assert_eq!(body["command"], "project:write-skill");
     assert!(body["sent"].as_str().unwrap().contains("# 写项目技能"), "全文读进来了");
     let cancel = AtomicBool::new(false);
@@ -575,7 +373,7 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
     // 站主的技能一条一个；/名字 照常
     state.with_db(|c| plugins::set_auto_in(c, plugins::AutoOf::Skill("tidy"), false)).unwrap();
     assert!(!catalog(&state).contains("- tidy："));
-    let body = state.with_db(|c| run::you_body(c, &data, &store::get(c, &conv)?, "整理", "pith", "2026-12-05", Some("/tidy"))).unwrap();
+    let body = state.with_db(|c| run::you_body(c, &data, &store::get(c, &conv)?, "整理", "2026-12-05", Some("/tidy"))).unwrap();
     assert_eq!(body["command"], "tidy");
     assert!(!book(&state).skills.iter().find(|s| s.name == "tidy").unwrap().auto);
 
@@ -643,7 +441,7 @@ fn plugin_cards_carry_the_flow_and_tool_effects() {
         assert_eq!(p.flow, plugins::builtin().iter().find(|b| b.name == p.name).unwrap().flow);
     }
     let effect = |name: &str| hb.plugins.iter().flat_map(|p| &p.tools).find(|t| t.name == name).map(|t| t.effect).unwrap();
-    assert_eq!((effect("kb_search"), effect("library_update"), effect("delegate")), ("read", "write", "paid"));
+    assert_eq!((effect("kb_search"), effect("library_update")), ("read", "write"));
     let v = serde_json::to_value(&hb).unwrap();
     assert!(v["plugins"][0]["tools"][0]["effect"].is_string() && v["skills"][0].get("icon").is_some() && v["skills"][0].get("auto").is_some());
 }

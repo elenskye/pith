@@ -147,7 +147,7 @@ pub const PURPOSE_PDF_MATHPIX: &str = "pdf_mathpix";
 pub const PURPOSE_WEB_TAVILY: &str = "web_tavily";
 
 /// 正在路上的请求按最坏情况先占着的钱（1.3.5 审查）：同一个数据目录一份，进程里共用。
-/// 以前子代理几路并行时，每一路都拿「本月已花」查一次、谁也看不见别人正在花，月上限能被冲过好几倍
+/// 几段对话同时在答时，各自拿「本月已花」查一次、谁也看不见别人正在花，月上限能被冲过好几倍
 static IN_FLIGHT: std::sync::Mutex<Vec<(PathBuf, u64, f64)>> = std::sync::Mutex::new(Vec::new());
 
 /// 占着的一笔：请求结束（记完账）时丢掉就放回
@@ -246,7 +246,7 @@ impl Ledger {
             .collect()
     }
 
-    /// 一行一次写完；1.1.0 起子代理会并行记账，进程里再加一把锁，行不会交错
+    /// 一行一次写完；几段对话会同时记账，进程里再加一把锁，行不会交错
     pub fn append(&self, call: &Call) -> Result<(), String> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());

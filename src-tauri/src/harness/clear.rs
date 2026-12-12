@@ -6,7 +6,7 @@
 //!
 //! - 只改要发的那一份（和页图的 `images::cap` 一样）；存下的 `transcript` 原样，证据账照它记。
 //! - 水位只往前走：清过的下一次照样清着，前缀不变、缓存只断一次；一次清够一批（清到台阶的一半），不每轮清一点。
-//! - 最近 [`KEEP`] 次调工具的结果原样；问站主的、子代理的报告、技能全文、出错的、短的不清（再要一次代价大，或者本来就小）。
+//! - 最近 [`KEEP`] 次调工具的结果原样；问站主的、技能全文、出错的、短的不清（再要一次代价大，或者本来就小）。
 //! - 换成的那一行写清是哪个工具、带过哪些编号（证据账里都有，回答里照样能引），要再看就再调一次。
 
 use crate::gateway::catalog::ModelSpec;
@@ -21,7 +21,7 @@ pub const AT: f64 = 0.9;
 /// 一次清到台阶的几成
 pub const DOWN_TO: f64 = 0.5;
 /// 这几个工具的结果不清
-const KEEP_TOOLS: [&str; 4] = ["ask_user", "delegate", "load_skill", "update_plan"];
+const KEEP_TOOLS: [&str; 3] = ["ask_user", "load_skill", "update_plan"];
 
 /// 测试里压低的台阶、窗口（真实验收的长对话要让「收起」「压缩」真的发生，`chat::acceptance_app`）：0 = 照模型的
 #[cfg(test)]
@@ -90,7 +90,7 @@ const PREFIX: &str = "〔较早的这份";
 
 /// 换成的那一行
 pub fn placeholder(name: &str, output: &str) -> String {
-    let hs = crate::chat::evidence::delivered(name, &serde_json::Value::Null, output);
+    let hs = crate::chat::evidence::delivered(name, output);
     let n = output.chars().count();
     if hs.is_empty() {
         format!("{PREFIX} {name} 结果已从上下文里收起（原来约 {n} 字）。要再看就再调一次 {name}。〕")

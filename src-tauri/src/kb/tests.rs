@@ -71,7 +71,7 @@ fn a_material_lives_in_several_knowledge_bases() {
     assert_eq!(count(&c, "SELECT COUNT(*) FROM passages"), 1, "只剩那份报告的一块");
 
     // 对话删了，材料还在
-    let conv = crate::chat::store::create(&c, "问", "pith", &[], None, None, NOW).unwrap();
+    let conv = crate::chat::store::create(&c, "问", &[], None, None, NOW).unwrap();
     let saved = store::material_add(&c, &Material { kb: a.clone(), kind: "answer".into(), title: "回答".into(), conversation: Some(conv.clone()), ..Default::default() }, NOW).unwrap();
     crate::chat::store::delete(&c, &conv).unwrap();
     assert_eq!(store::material_get(&c, &saved.uid).unwrap().conversation, None);
@@ -281,9 +281,6 @@ fn reading_context_chapters_outlines_and_translations() {
             assert_eq!(by_key, ch);
             assert!(read::read(c, &read::Req { passage: Some(999_999), ..Default::default() }).is_err());
             assert!(read::read(c, &read::Req::default()).is_err());
-            // 整章太长：只给前一部分，说怎么接着读
-            let (name, sub) = read::chapter_for_subagent(c, p.id, false)?;
-            assert!(!name.is_empty() && sub.contains(&format!("[P{}]", p.id)));
             // 面板：读到那一章，焦点在那一段，带对照
             let v = read::view(c, en_m, None, Some(p.id))?;
             assert_eq!(v.focus, Some(p.id));
@@ -301,7 +298,7 @@ fn reading_context_chapters_outlines_and_translations() {
     let m = store::material_add(&c, &note(&kb, "长笔记", &body), NOW).unwrap();
     let first = passages::all(&c, m.id).unwrap()[0].id;
     let ch = read::read(&c, &read::Req { passage: Some(first), scope: "chapter".into(), ..Default::default() }).unwrap();
-    assert!(ch.contains("没给出") && ch.contains("delegate") && read::weight(&ch) < read::CHAPTER_BUDGET + 400, "{}", read::weight(&ch));
+    assert!(ch.contains("没给出") && ch.contains("接着读") && read::weight(&ch) < read::CHAPTER_BUDGET + 400, "{}", read::weight(&ch));
 }
 
 #[test]

@@ -8,7 +8,7 @@
 //! - 打转：同一个调用、同一个结果第 3 次提醒、第 5 次让它收尾；
 //! - 月上限、模型拒答、写到上限被截断、点了停、出错。
 //!
-//! 每一步一条事件（状态行的一格：Agent 图标 + 一句话），子代理的步骤带它的 id；正文一边写一边流出来。
+//! 每一步一条事件（状态行的一格：Agent 图标 + 一句话）；正文一边写一边流出来。
 //! 给模型看的对话只往后追加（缓存才命中）：这一回新加的消息（模型的、工具结果）原样存进回答的 body（`transcript`）。
 
 pub mod ask;
@@ -16,11 +16,9 @@ pub mod bind;
 pub mod brain;
 pub mod calc;
 pub mod clear;
-pub mod crew;
 pub mod perms;
 pub mod plan;
 pub mod prompt;
-pub mod role;
 pub mod tools;
 
 use std::collections::HashMap;
@@ -38,14 +36,11 @@ pub struct Step {
     /// Agent 图标（marks/agents/<id>）：think、search、read、write、lib、compute、ask、save、bg……
     pub agent: String,
     pub text: String,
-    /// 子代理的步骤：它的 id（收在派它的那一格下面）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sub: Option<String>,
 }
 
 impl Step {
     pub fn new(agent: &str, text: impl Into<String>) -> Step {
-        Step { agent: agent.into(), text: text.into(), sub: None }
+        Step { agent: agent.into(), text: text.into() }
     }
 }
 
@@ -66,22 +61,6 @@ pub struct Delivery {
     pub url: String,
 }
 
-/// 任务板的一项（2.0.0 第 7 期）：这一回派出去的「工」「审」，谁在做什么。进度由程序填，模型不改
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardItem {
-    /// 和它的步骤的 `sub` 一样（`s3`）
-    pub id: String,
-    /// `work` / `review`
-    pub kind: String,
-    pub title: String,
-    /// 划给「工」的几块（相对主文件夹）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub paths: Vec<String>,
-    /// `waiting` 排着 / `running` 在做 / `done` 做完 / `failed` 没做成
-    pub status: String,
-}
-
 /// 实时的事件（界面轮询 `chat_live` 看到的就是这些攒起来的样子）
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -90,30 +69,10 @@ pub enum Event {
     Text(String),
     /// 这一轮写的是「我查一下」这类过程话、接着调了工具：正文清掉重来
     Reset,
-    /// 任务板的一项变了（同一个 id 换掉）
-    Board(BoardItem),
     /// 任务清单（2.0.0 第 11 期，`update_plan`）：整份换掉
     Plan(Vec<PlanItem>),
-    /// 请来的角色答了一条（2.0.0 第 12 期，`ask_role`）
-    Guest(GuestReply),
     /// 写的工具改了库（2.0.0 第 14 期）：回答里多一行「改了 3 条 · 撤销」
     Change(perms::Row),
-}
-
-/// 请来的角色答的一条（2.0.0 第 12 期）：存成那个角色的消息，排在这一回的回答前面
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GuestReply {
-    /// 角色的 uid
-    pub role: String,
-    pub name: String,
-    /// 用的模型（给人看的名字）
-    pub model: String,
-    pub text: String,
-    pub steps: Vec<Step>,
-    /// 它那一回的消息（证据账照它记）
-    pub turns: Vec<Message>,
-    pub ending: Ending,
 }
 
 /// 任务清单的一项（2.0.0 第 11 期）：照 Claude Code 的 TodoWrite，一次只一项在做
@@ -150,19 +109,13 @@ pub enum Ending {
 pub struct Limits {
     /// 最多几轮（到了再给一轮不许调工具的，让模型收尾）；设置 › 用量与费用里能改（`ROUNDS_MIN..=ROUNDS_MAX`）
     pub rounds: usize,
-    /// 一次回答最多派几个子代理
-    pub subagents: usize,
-    /// 同时跑几个
+    /// 一批里只读的调用同时跑几个
     pub parallel: usize,
-    /// 子代理自己的轮数
-    pub sub_rounds: usize,
-    /// 每一轮发出去之前，把现在的清单附在最后一条消息的末尾（后台的长活，2.0.0 第 13 期；只改要发的那一份）
-    pub recite: bool,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { rounds: ROUNDS_DEFAULT, subagents: 12, parallel: 8, sub_rounds: 16, recite: false }
+        Limits { rounds: ROUNDS_DEFAULT, parallel: 8 }
     }
 }
 
@@ -175,8 +128,6 @@ pub const ROUNDS_MAX: usize = 200;
 pub struct Ctx<'a> {
     pub model: &'a dyn Model,
     pub effort: Option<&'a str>,
-    /// 强一档（子代理用）；没有就用同一个
-    pub strong: Option<(&'a dyn Model, Option<&'a str>)>,
     pub meter: &'a Meter,
     pub conversation: Option<&'a str>,
     pub env: &'a dyn tools::Env,
@@ -208,35 +159,13 @@ pub struct Outcome {
     pub tokens: Tokens,
     /// 实际回答的模型
     pub model: String,
-    /// 派了几个子代理
-    pub subagents: usize,
-    /// 任务板（2.0.0 第 7 期）：这一回派的「工」「审」，最后的样子
-    pub board: Vec<BoardItem>,
     /// 任务清单（2.0.0 第 11 期）：最后的样子；没列过是空的
     pub plan: Vec<PlanItem>,
-    /// 请来的角色答的（2.0.0 第 12 期），照请的先后
-    pub guests: Vec<GuestReply>,
-    /// 请过几次（被拒的不算）
-    pub invited: usize,
     /// 写的工具改了库的（2.0.0 第 14 期）：Auto 做的、改库卡确认后做的，照先后
     pub changes: Vec<perms::Row>,
 }
 
 impl Outcome {
-    /// 给模型看的结束原因：子代理、请来的角色没交回东西时，主模型要知道为什么
-    pub fn why(&self) -> String {
-        let note = self.note.as_deref().unwrap_or("");
-        match self.ending {
-            Ending::Stopped => "停了。".into(),
-            Ending::Refusal if note.is_empty() => "模型拒绝回答。".into(),
-            Ending::Refusal => format!("模型拒绝回答（{note}）。"),
-            Ending::Truncated => "回答太长，写到输出上限被截断了。".into(),
-            Ending::Limit => "轮数到了上限还没查完。".into(),
-            Ending::Looping => "同样的查法反复了几次，停下了。".into(),
-            _ => note.to_string(),
-        }
-    }
-
     fn add_tokens(&mut self, t: &Tokens) {
         self.tokens = Tokens { input: self.tokens.input + t.input, output: self.tokens.output + t.output, cache_read: self.tokens.cache_read + t.cache_read, cache_write: self.tokens.cache_write + t.cache_write };
     }
@@ -282,9 +211,8 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
     // 一回之内清掉较早的工具结果（2.0.0 第 11 期，`clear`）：水位只往前走
     let step_at = clear::step_for(ctx.model.spec());
     let mut mark = clear::Mark::default();
-    // 思考块绑着前文（`bind`）；清单复述附过的位置都记着、以后照样附，发出去的前文只往后长
+    // 思考块绑着前文（`bind`）：发出去的前文只往后长
     let mut bound = bind::Bind::default();
-    let mut recited: Vec<(usize, String)> = Vec::new();
     loop {
         if ctx.cancel.load(Ordering::SeqCst) {
             out.ending = Ending::Stopped;
@@ -309,18 +237,6 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             mark = moved;
         }
         clear::apply(&mut messages, mark.upto);
-        // 长活：清单复述在上下文的尾巴上，不跑偏（存下的对话不带它）
-        if ctx.limits.recite && !out.plan.is_empty() && messages.last().is_some_and(|m| m.role == crate::gateway::Role::User) {
-            let at = messages.len() - 1;
-            if recited.last().is_none_or(|(i, _)| *i != at) {
-                recited.push((at, plan::recite(&out.plan)));
-            }
-        }
-        for (i, text) in &recited {
-            if let Some(m) = messages.get_mut(*i) {
-                m.parts.push(Part::Text { text: text.clone() });
-            }
-        }
         bound.fix(&mut messages);
         let mut req = Request {
             system: system.to_vec(),
@@ -410,20 +326,15 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
         };
         let results: Vec<ToolOut> = match refuse {
             Some(why) => calls.iter().map(|_| ToolOut::error(why)).collect(),
-            None => toolbox.run_all(ctx, &calls, &msgs, &mut out),
+            None => toolbox.run_all(ctx, &calls, &msgs),
         };
         let mut parts = Vec::new();
         // 这一批里的 ASK 卡：（第几格, 卡）。别的工具都跑完了再一张一张问
         let mut cards: Vec<(usize, AskCard)> = Vec::new();
         for ((call_id, name, input), mut r) in calls.into_iter().zip(results) {
             if let Some(s) = r.step.take() {
-                if r.announced {
-                    out.steps.push(s);
-                } else {
-                    step(&mut out, s);
-                }
+                step(&mut out, s);
             }
-            out.steps.append(&mut r.sub_steps);
             let asking = r.ask.is_some();
             if let Some(a) = r.ask.take() {
                 cards.push((parts.len(), a));
@@ -437,8 +348,6 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             if let Some(d) = r.delivery.take() {
                 out.delivery = Some(d);
             }
-            out.cost_usd += r.cost_usd;
-            out.add_tokens(&r.tokens);
             // 打转：同一个调用、同一个结果（问站主的不算：答案在后面才有）
             let entry = seen.entry(format!("{name}:{input}")).or_insert((String::new(), 0));
             if entry.0 == r.output && !asking {
@@ -451,23 +360,15 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             } else if entry.1 >= LOOP_WARN {
                 r.output.push_str(&format!("\n\n（提醒：这个调用和结果已经重复 {} 次了。换个办法，或者直接回答。）", entry.1));
             }
-            if let Some(b) = r.board.take() {
-                out.board.retain(|x| x.id != b.id);
-                out.board.push(b);
-            }
             if let Some(p) = r.plan.take() {
                 (ctx.sink)(Event::Plan(p.clone()));
                 out.plan = p;
-            }
-            if let Some(g) = r.guest.take() {
-                (ctx.sink)(Event::Guest(g.clone()));
-                out.guests.push(g);
             }
             if let Some(c) = r.change.take() {
                 (ctx.sink)(Event::Change(c.clone()));
                 out.changes.push(c);
             }
-            if !r.is_error && (tools::ACTIONS.contains(&name.as_str()) || (name == "delegate" && input["kind"] == "work")) {
+            if !r.is_error && tools::ACTIONS.contains(&name.as_str()) {
                 acted = true;
             }
             parts.push(Part::ToolResult { call_id, output: r.output, is_error: r.is_error, images: std::mem::take(&mut r.images) });

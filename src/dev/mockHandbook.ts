@@ -1,11 +1,10 @@
-// 仅开发用：设置 › Agent 说明书的假数据（?mock，2.0.0 第 15 期）。真的在 Rust 里从清单取（角色、子代理、循环、技能、提示词），这里只照样子写一份。
+// 仅开发用：设置 › Agent 说明书的假数据（?mock，2.0.0 第 15 期）。真的在 Rust 里从清单取（循环、插件、技能），这里只照样子写一份。
 // 技能也在这里：说明书的卡片墙和输入框 / 单子（chat_skills）是同一份；自带的只看，复制一份成「你的」，你的和项目的能改，「＋」新建。
 // 插件照后端 defaults/plugins/*/plugin.json 写；关掉的（pluginsOff）工具、技能、权限表那一组都跟着没有（plugin_set）。
-import type { Handbook, HandbookCrew, HandbookPlugin, HandbookSkill, HandbookStation, HandbookTool, PresetSlot, Role, SkillFile } from "@/shared/ipc";
-import { presetLabel, slotLabel, slotPreset } from "./mockModel";
+import type { Handbook, HandbookPlugin, HandbookSkill, HandbookStation, HandbookTool, SkillFile } from "@/shared/ipc";
 import { projects } from "./mockProject";
 
-/** 没设预设的角色用的（后端 presets::DAILY） */
+/** Picky 没设预设时用的（后端 presets::DAILY） */
 export const DAILY = "daily";
 
 /** 主对话的工具箱（照后端 TOOLS 的名字，Toolbox::for_chat；不在项目里的那份），加装好的 engine 里读的几个（写的几个只在项目那份） */
@@ -13,15 +12,14 @@ const ENGINE_READS = ["pdf_read", "pdf_find", "txt_read", "word_read", "excel_re
 /** 装好的 engine 里会交回新文件的几个（只在项目里的主对话，交回的文件写进项目，engines.rs） */
 const ENGINE_WRITES = ["pdf_edit", "word_create", "word_edit", "excel_edit", "excel_create", "excel_format", "excel_sheet", "excel_chart", "excel_image", "excel_table", "word_math_edit", "word_comment", "word_revise", "word_compare", "word_clean", "word_table", "word_image", "word_fill", "word_note", "word_ref", "word_update"];
 const MAIN_TOOLS = [
-  "calculate", "ask_user", "deliver", "delegate", "update_plan", "conversation_read", "ask_role", "load_skill", "chat_preset", "project_init",
+  "calculate", "ask_user", "deliver", "update_plan", "conversation_read", "load_skill", "chat_preset", "project_init",
   "kb_search", "kb_read", "kb_add", "kb_place", "kb_stage",
   "library_search", "library_item", "library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete",
   "web_fetch", "web_find",
   ...ENGINE_READS,
 ];
-/** 项目里的那份（「编码」角色用）：没有 project_init，多项目的工具 */
+/** 项目里才有的工具 */
 const PROJECT_ONLY = ["list_directory", "read_file", "find_files", "search_text", "handoff_write", "takeover_read", "inbox_list", "inbox_plant", "propose_skill", "read_notebook", "write_file", "write_patch", "bash_run", "bash_background", "page_screenshot", "undo_round"];
-const PROJECT_TOOLS = [...MAIN_TOOLS.filter((n) => n !== "project_init"), ...PROJECT_ONLY, ...ENGINE_WRITES];
 
 /** 插件（照 plugin.json：name、pith.title、icon（= 名字）、required、flow；固定的工具照 tools，引擎那几组照装好的 engine） */
 const PLUGINS: Omit<HandbookPlugin, "enabled" | "auto">[] = [
@@ -35,10 +33,9 @@ const PLUGINS: Omit<HandbookPlugin, "enabled" | "auto">[] = [
   { name: "word", title: "Word", icon: "word", required: false, tools: [], skills: [], flow: [] },
   { name: "excel", title: "表格", icon: "excel", required: false, tools: [], skills: [], flow: [] },
 ];
-/** 花钱的、会写的（后端 handbook::effect_of：TOOLS 的 writes、PAID，引擎的照清单） */
-const PAID = ["delegate", "ask_role"];
+/** 会写的（后端 handbook::effect_of：TOOLS 的 writes，引擎的照清单） */
 const WRITES = ["kb_add", "kb_place", "kb_stage", "library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete", "write_file", "write_patch", "apply_patch", "bash_run", "bash_background", "handoff_write", "inbox_plant", "undo_round", "chat_preset", "project_init"];
-const effectOf = (name: string): HandbookTool["effect"] => (PAID.includes(name) ? "paid" : WRITES.includes(name) || ENGINE_WRITES.includes(name) ? "write" : "read");
+const effectOf = (name: string): HandbookTool["effect"] => (WRITES.includes(name) || ENGINE_WRITES.includes(name) ? "write" : "read");
 /** 工具 → 插件（后端 TOOLS 的 plugin；引擎的照 engine 那一组） */
 const PLUGIN_OF: Record<string, string> = {
   pdf_read: "pdf", pdf_find: "pdf", txt_read: "files", word_read: "word", excel_read: "excel",
@@ -51,28 +48,15 @@ const pluginOf = (tool: string) => PLUGIN_OF[tool] ?? (tool.startsWith("library_
 export const pluginsOff = new Set<string>();
 /** 「自己决定用」关掉的技能（设置 agent.skills.manual，调用名） */
 const manual = new Set<string>();
-const on = (tool: string) => !pluginsOff.has(pluginOf(tool));
 
 const t = (name: string, plugin: string): HandbookTool => ({ name, plugin, effect: effectOf(name) });
-/** 子代理（Toolbox::subagent）那一份：只读的，不派、不列清单，没有项目的 */
-const SUB = [t("calculate", "basic"), t("kb_search", "kb"), t("kb_read", "kb"), t("library_search", "library"), t("library_item", "library"), t("web_fetch", "web"), t("web_find", "web"), t("pdf_read", "pdf"), t("pdf_find", "pdf"), t("txt_read", "files"), t("word_read", "word"), t("excel_read", "excel")];
-const READ_PROJECT = ["list_directory", "read_file", "find_files", "search_text", "read_notebook"].map((n) => t(n, "project"));
-/** slot 先写格子的键，交出去时照后端换成：slot 中文格名、preset 那一格选的预设 */
-const CREW: (Omit<HandbookCrew, "slot" | "preset" | "presetLabel"> & { slot: PresetSlot })[] = [
-  { kind: "find", name: "查", avatar: "look", slot: "find", tools: [t("calculate", "basic"), t("kb_search", "kb"), t("kb_read", "kb"), t("library_search", "library"), t("library_item", "library")], prompt: "你是「查」：只在站主自己的知识库和文献库里找。找到的每一段都带出处（哪份资料、哪一页哪一段、原话），找不到就说没找到。交一份短报告就走，不下结论。" },
-  { kind: "read", name: "读", avatar: "read", slot: "subagent", tools: SUB, prompt: "你是「读」：读整章、整本或几篇文献。按段落读原文，页码和段落号用工具给的，不背、不猜。交回要点和每个要点的原文位置。" },
-  { kind: "review", name: "审", avatar: "check", slot: "review", tools: [...SUB, ...READ_PROJECT], prompt: "你是「审」：拿另一家模型的眼睛，对着原文或改动挑毛病。每条意见指到原文那一段或那一行；只给意见，改不改由派你来的角色定。" },
-  { kind: "work", name: "工", avatar: "work", slot: "worker", tools: [...SUB, ...READ_PROJECT, t("write_file", "project"), t("write_patch", "project"), t("bash_run", "project")], prompt: "你是「工」：只改划给你的那几个文件。改之前先读，改完自己跑一遍检查，交回改了什么、跑的结果。" },
-];
-
-/** 七站照后端 chat/handbook.rs 的 LOOP：工具的 label 是工具名；engine 装好时「读」那一站列它读的几个 */
+/** 六站照后端 chat/handbook.rs 的 LOOP：工具的 label 是工具名；engine 装好时「读」那一站列它读的几个 */
 const LOOP: HandbookStation[] = [
   { id: "ask", name: "问", uses: [{ kind: "tool", id: "ask_user", label: "ask_user" }] },
   { id: "split", name: "拆", uses: [{ kind: "tool", id: "update_plan", label: "update_plan" }] },
-  { id: "find", name: "找", uses: [{ kind: "crew", id: "find", label: "查" }] },
-  { id: "read", name: "读", uses: [{ kind: "crew", id: "read", label: "读" }, { kind: "tool", id: "kb_read", label: "kb_read" }, ...ENGINE_READS.filter((n) => n.endsWith("_read")).map((n) => ({ kind: "tool" as const, id: n, label: n }))] },
-  { id: "review", name: "审", uses: [{ kind: "crew", id: "review", label: "审" }] },
-  { id: "write", name: "写", uses: [{ kind: "role", id: "pith", label: "Picky" }, { kind: "tool", id: "deliver", label: "deliver" }] },
+  { id: "find", name: "找", uses: [{ kind: "tool", id: "kb_search", label: "kb_search" }, { kind: "tool", id: "library_search", label: "library_search" }] },
+  { id: "read", name: "读", uses: [{ kind: "tool", id: "kb_read", label: "kb_read" }, ...ENGINE_READS.filter((n) => n.endsWith("_read")).map((n) => ({ kind: "tool" as const, id: n, label: n }))] },
+  { id: "write", name: "写", uses: [{ kind: "tool", id: "deliver", label: "deliver" }] },
   { id: "keep", name: "留", uses: [{ kind: "feature", id: "kb", label: "知识库" }, { kind: "tool", id: "conversation_read", label: "conversation_read" }] },
 ];
 
@@ -95,22 +79,8 @@ const view = (s: Skill): HandbookSkill => {
   return out;
 };
 
-/** plugin_set 交回整本说明书时用的角色（mockChat 注册它的那一份） */
-let rolesNow: () => Role[] = () => [];
-export function setRolesSource(get: () => Role[]) {
-  rolesNow = get;
-}
-
-export function handbook(roles: Role[]): Handbook {
+export function handbook(): Handbook {
   return {
-    roles: roles.map((r) => {
-      const preset = r.model || DAILY;
-      return { uid: r.uid, name: r.name, mark: r.mark, avatar: r.avatar || null, preset, presetLabel: presetLabel(preset), prompt: r.prompt, tools: (r.uid === "coding" ? PROJECT_TOOLS : MAIN_TOOLS).filter(on) };
-    }),
-    crew: CREW.map((c) => {
-      const preset = slotPreset(c.slot);
-      return { ...structuredClone(c), tools: c.tools.filter((x) => !pluginsOff.has(x.plugin)), slot: slotLabel(c.slot), preset, presetLabel: presetLabel(preset) };
-    }),
     loop: structuredClone(LOOP),
     plugins: PLUGINS.map((p) => ({ ...structuredClone(p), enabled: !pluginsOff.has(p.name), auto: p.skills.every((n) => !manual.has(n)), tools: [...MAIN_TOOLS, ...PROJECT_ONLY, ...ENGINE_WRITES].filter((n) => pluginOf(n) === p.name).map((n) => t(n, p.name)) })),
     skills: skills.map((s) => ({ ...view(s), auto: s.origin === "project" || !manual.has(s.name) })),
@@ -156,7 +126,7 @@ export const handbookHandlers: Record<string, (a: Record<string, unknown>) => un
     if (p.required && !enabled) throw `「${p.title}」关不了。`;
     if (enabled) pluginsOff.delete(p.name);
     else pluginsOff.add(p.name);
-    return handbook(rolesNow());
+    return handbook();
   },
   plugin_auto: ({ name, auto }) => {
     const p = PLUGINS.find((x) => x.name === name);
@@ -166,26 +136,26 @@ export const handbookHandlers: Record<string, (a: Record<string, unknown>) => un
       if (auto) manual.delete(n);
       else manual.add(n);
     }
-    return handbook(rolesNow());
+    return handbook();
   },
   skill_auto: ({ name, auto }) => {
     if (String(name).includes(":")) throw `没有叫 ${String(name)} 的技能。`;
     if (auto) manual.delete(String(name));
     else manual.add(String(name));
-    return handbook(rolesNow());
+    return handbook();
   },
   skill_icon: ({ name, icon }) => {
     const s = skills.find((x) => x.origin === "user" && x.name === name);
     if (!s) throw "这份技能不在了。";
     s.icon = String(icon ?? "");
-    return handbook(rolesNow());
+    return handbook();
   },
   skill_delete: ({ name }) => {
     const i = skills.findIndex((s) => s.origin === "user" && s.name === name);
     if (i < 0) throw "这份技能不在了。";
     skills.splice(i, 1);
     manual.delete(String(name));
-    return handbook(rolesNow());
+    return handbook();
   },
   skill_save: ({ origin, name, body, project, create, icon }) => {
     const ICONS = ["lens", "scale", "pen", "chart", "bookmark", "bulb", "talk", "list", "clock", "map", "ruler", "scissors", "mail", "compass", "tube", "flag"];

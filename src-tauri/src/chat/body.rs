@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use super::store::{self, Conversation};
-use super::{evidence, guest, refs};
+use super::{evidence, refs};
 use crate::gateway::{Message, Part, Role as Who};
 use crate::harness::{Outcome, prompt};
 use crate::kb::cite::{self, Cite};
@@ -21,16 +21,8 @@ pub fn history(conv: &Conversation) -> Vec<Message> {
         from = i + 1;
     }
     for m in &conv.messages[from..] {
-        if guest::is_guest(&m.body) {
-            continue;
-        }
-        if m.author == "you" || m.author == super::tasks::AUTHOR {
-            // 后台的活交回的（2.0.0 第 13 期）：算站主那一侧
-            let task = (m.author == super::tasks::AUTHOR).then(|| super::tasks::history_text(&m.body));
-            let text = match &task {
-                Some(t) => t.as_str(),
-                None => m.body.get("sent").or_else(|| m.body.get("text")).and_then(Value::as_str).unwrap_or("").trim(),
-            };
+        if m.author == "you" {
+            let text = m.body.get("sent").or_else(|| m.body.get("text")).and_then(Value::as_str).unwrap_or("").trim();
             if text.is_empty() {
                 continue;
             }
@@ -60,19 +52,18 @@ pub fn history(conv: &Conversation) -> Vec<Message> {
     out
 }
 
-/// 站主这一句存成什么样：`text` 给人看，`sent` 是发给模型的（带今天几号、勾了哪些知识库、`@` 请了谁；项目里的对话带项目的环境；
+/// 站主这一句存成什么样：`text` 给人看，`sent` 是发给模型的（带今天几号、勾了哪些知识库；项目里的对话带项目的环境；
 /// 用了斜杠命令的，前面加一段固定的指示）。`data` 是数据目录（项目默认建在哪要用）
 #[cfg(test)]
-pub fn you_body(c: &rusqlite::Connection, data: &std::path::Path, conv: &Conversation, text: &str, role: &str, today: &str, command: Option<&str>) -> Result<Value, String> {
-    you_body_with(c, data, conv, text, role, today, command, None, &[])
+pub fn you_body(c: &rusqlite::Connection, data: &std::path::Path, conv: &Conversation, text: &str, today: &str, command: Option<&str>) -> Result<Value, String> {
+    you_body_with(c, data, conv, text, today, command, None, &[])
 }
 
 /// 同上；`env` 是在库的锁外面拼好的项目环境（要跑 git、数暂存箱，`project::context::env_note`）。没给就在这里拼（测试）
 #[allow(clippy::too_many_arguments)]
-pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Conversation, text: &str, role: &str, today: &str, command: Option<&str>, env: Option<&str>, refs: &[refs::Ref]) -> Result<Value, String> {
+pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Conversation, text: &str, today: &str, command: Option<&str>, env: Option<&str>, refs: &[refs::Ref]) -> Result<Value, String> {
     let kbs = crate::kb::store::kbs_list(c)?;
     let names: Vec<String> = conv.kbs.iter().filter_map(|u| kbs.iter().find(|k| &k.uid == u).map(|k| k.name.clone())).collect();
-    let asked = (role != conv.role).then(|| store::role_get(c, role).ok()).flatten();
     let project = match &conv.project {
         Some(p) => crate::project::store::find(c, p)?,
         None => None,
@@ -94,12 +85,12 @@ pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Co
         (Some(r), Some(n)) => Some(format!("{r}\n{n}")),
         (r, n) => r.or(n),
     };
-    let mut sent = prompt::user_text(text, today, &names, asked.as_ref(), env.as_deref(), note.as_deref());
+    let mut sent = prompt::user_text(text, today, &names, env.as_deref(), note.as_deref());
     // 站主照界面上的号写的 [3]（2.0.3）：附一句它是哪一段原文（表照这一支到现在的）
     if let Some(a) = super::numbers::alias_note(text, &super::numbers::of_conversation(conv)) {
         sent.push_str(&format!("\n\n{a}"));
     }
-    let mut body = json!({ "text": text, "role": role, "sent": sent });
+    let mut body = json!({ "text": text, "sent": sent });
     if !refs.is_empty() {
         body["refs"] = json!(refs);
     }
@@ -240,7 +231,6 @@ pub fn reply_body(o: &Outcome, model_label: &str, kb: Option<(&str, &str)>, cite
         "transcript": o.turns,
         "task": o.task,
         "skill": o.skill,
-        "board": o.board,
         "plan": o.plan,
         "changes": o.changes,
     })
@@ -253,7 +243,6 @@ pub fn for_ui(mut conv: Conversation, running: bool) -> Conversation {
         s.text = super::numbers::summary_for_ui(&s.text, &table);
     }
     for m in &mut conv.messages {
-        let task = m.author == super::tasks::AUTHOR;
         if let Some(o) = m.body.as_object_mut() {
             o.remove("sent");
             o.remove("transcript");
@@ -262,9 +251,6 @@ pub fn for_ui(mut conv: Conversation, running: bool) -> Conversation {
                 for c in cs.iter_mut().filter_map(Value::as_object_mut) {
                     c.remove("undo");
                 }
-            }
-            if task {
-                o.remove("said");
             }
         }
     }

@@ -1,25 +1,11 @@
 /// <reference types="node" />
-// 右侧浮出栏、任务卡的纯函数（2.0.0 第 13 期）
+// 右侧浮出栏的纯函数（2.0.0 第 13 期）
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { ChatCite, TaskView } from "@/shared/ipc";
-import { finishedTasks, jumpOf, sideMode, taskPoll, TASK_POLL_MS } from "./side.ts";
+import type { ChatCite } from "@/shared/ipc";
+import { jumpOf, sideMode } from "./side.ts";
 
-const task = (uid: string, status: TaskView["status"]): TaskView => ({ uid, kind: "read", title: uid, status, step: "" });
 const cite = (n: number, x: Partial<ChatCite>): ChatCite => ({ n, kind: "原文", src: "《书》", loc: "", text: `第 ${n} 段`, ...x });
-
-test("polls while a task runs or the turn is answering, stops otherwise", () => {
-  assert.equal(taskPoll(undefined, false), false);
-  assert.equal(taskPoll([task("a", "done"), task("b", "stopped")], false), false);
-  assert.equal(taskPoll([task("a", "done"), task("b", "running")], false), TASK_POLL_MS);
-  assert.equal(taskPoll([], true), TASK_POLL_MS);
-});
-
-test("finished are the ones that were running and are not now", () => {
-  const now = [task("a", "done"), task("b", "running"), task("c", "failed"), task("d", "done")];
-  assert.deepEqual(finishedTasks(["a", "b", "c"], now).map((t) => t.uid), ["a", "c"]);
-  assert.deepEqual(finishedTasks([], now), []);
-});
 
 test("a source jumps like the sidenote: reader first, then the kb passage, the web page, the library", () => {
   assert.deepEqual(jumpOf(cite(1, { attachment: 101, pdfPage: 3, passage: 9, material: "m1" })), { kind: "read", attachment: 101, page: 3, passage: 9 });

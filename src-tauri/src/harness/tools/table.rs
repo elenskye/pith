@@ -1,6 +1,6 @@
 //! 全部固定的工具，按插件分组。
 //!
-//! - 基础：`calculate`（精确计算）、`ask_user`（问题卡）、`deliver`（交付卡，站主点「存进」才存）、`delegate`（派子代理）；
+//! - 基础：`calculate`（精确计算）、`ask_user`（问题卡）、`deliver`（交付卡，站主点「存进」才存）；
 //! - 知识库：`kb_search`（按意思和词找段落）、`kb_read`（上下文、整章、目录、对照译文），只读；回答里写段落的编号 `[P123]`，
 //!   程序换成 [1] 和页边注（`crate::kb::cite`）；
 //! - 文献库：`library_search`、`library_item`（只读）；
@@ -34,7 +34,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "basic",
         name: "calculate",
-        description: "精确计算一个算式（加减乘除、括号、百分数如 12%、整数次方 ^）。凡是要算的数都用它，不要心算。主对话里结果开头是这次计算的编号（C1、C2……，这段对话里接着编），报告里引这个数写 [C1]。",
+        description: "精确计算一个算式（加减乘除、括号、百分数如 12%、整数次方 ^）。凡是要算的数都用它，不要心算。结果开头是这次计算的编号（C1、C2……，这段对话里接着编），报告里引这个数写 [C1]。",
         schema: || json!({ "type": "object", "properties": { "expression": { "type": "string", "description": "算式，例如 (1234 - 1000) / 1000 * 100" } }, "required": ["expression"] }),
         read_only: true,
         writes: None,
@@ -68,26 +68,6 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         plugin: "basic",
-        name: "delegate",
-        description: "派一个子代理做一件独立的事：它看不到这段对话、不能问站主、不能再派，做完交回一份报告（用到的原文带编号，如 [P123]、[W12]）。可以一次派几个，并行做。四种：\n- kind=find（查）：只在知识库、文献库里找，便宜的模型；要翻很多处时派它。\n- kind=read（读）：读整章、长材料，写要深想的分析，强一档的模型。读知识库的一整章：chapter 写那一章里任意一段的编号；别的原文放 materials。\n- kind=review（审）：另一家的模型挑毛病，只读。项目里不写 draft：看这一回到现在的改动。写 draft：对着这段对话读过的原文逐句核这份草稿。\n- kind=work（工，只在项目里）：照写清楚的子任务改代码，只能改 paths 划给它的；同一批几个「工」划的不能重叠；它不提交。\nbackground=true（只给 find、read）：放后台，这一格马上交回一句，做完对话里出一张卡、报告接进下一回。一段对话同时最多 4 件；马上要用结果的别放。",
-        schema: || {
-            json!({ "type": "object", "properties": {
-                "kind": { "type": "string", "enum": ["find", "read", "review", "work"] },
-                "paths": { "type": "array", "items": { "type": "string" }, "description": "kind=work 时必填：划给它能改的文件或文件夹，相对主文件夹（如 src/parse.rs、tests/）" },
-                "title": { "type": "string", "description": "几个字的标题，给站主看" },
-                "task": { "type": "string" },
-                "chapter": { "type": "string", "description": "要它读的整章：这一章里任意一段的编号，如 P123" },
-                "materials": { "type": "string" },
-                "background": { "type": "boolean", "description": "放到后台做（只给 find、read）" },
-                "draft": { "type": "string", "description": "kind=review：要核的草稿全文（编号照原样写，如 [P123]）" }
-            }, "required": ["kind", "title", "task"] })
-        },
-        read_only: true,
-        writes: None,
-        undo: Undo::None,
-    },
-    Tool {
-        plugin: "basic",
         name: "update_plan",
         description: crate::harness::plan::DESCRIPTION,
         schema: crate::harness::plan::schema,
@@ -106,18 +86,6 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         plugin: "basic",
-        name: "ask_role",
-        description: "请站主的另一个角色在这段对话里说一条（系统提示里列了能请谁）：它看得到站主说过的话和前面的回答，用自己的提示词和模型答你这一问，站主看到它单独的一条。要另一种眼光时用（挑刺、看文字、换个角度）；它只读、不再请别人。question 写清要它看什么、答什么，这一回刚查到的原文要它看就抄进去（它看不到你这一回的工具结果）。一回最多请两次；拿到它的话接着答站主，不复述。",
-        schema: || json!({ "type": "object", "properties": {
-            "role": { "type": "string", "description": "角色的名字，照系统提示里的写" },
-            "question": { "type": "string", "description": "要它看什么、答什么" }
-        }, "required": ["role", "question"] }),
-        read_only: true,
-        writes: None,
-        undo: Undo::None,
-    },
-    Tool {
-        plugin: "basic",
         name: "load_skill",
         description: "读一个技能的全文（系统提示里列了名字和一句话的那些：自带插件的、站主的、这个项目的）。站主的要求对上了某个技能就先读它，再照着做。",
         schema: || json!({ "type": "object", "properties": { "name": { "type": "string", "description": "技能的名字，照名录写" } }, "required": ["name"] }),
@@ -129,7 +97,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "basic",
         name: "chat_preset",
-        description: "换这段对话下一回起用的模型预设（和输入框下面那个预设按钮一样）：preset 写预设的名字（站主设置里的那些）。只换这段对话主角色用的，别的对话、角色自己的预设、@ 点名和请来的角色都不跟着变。站主说「换成 xx」「用便宜点的」时用。能撤销（换回原来的）。",
+        description: "换这段对话下一回起用的模型预设（和输入框下面那个预设按钮一样）：preset 写预设的名字（站主设置里的那些）。只换这段对话用的，别的对话和 Picky 自己的预设都不跟着变。站主说「换成 xx」「用便宜点的」时用。能撤销（换回原来的）。",
         schema: || json!({ "type": "object", "properties": { "preset": { "type": "string", "description": "预设的名字" } }, "required": ["preset"] }),
         read_only: false,
         writes: Some(Writes::Chat),
@@ -165,7 +133,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "kb",
         name: "kb_read",
-        description: "读知识库里的原文。passage 给一段的编号（如 P123）：scope=context 读它前后各 around 段（默认 2），scope=chapter 读它所在的整章（太长只给前一部分，整章交给 delegate）。material 给材料号（kb_search 结果里 [材料 12] 的数）：读这份材料的目录，短的直接给全文；再加 chapter（目录里的章号，如 I.iii）读那一章。translation=true 每段带上对照译文。",
+        description: "读知识库里的原文。passage 给一段的编号（如 P123）：scope=context 读它前后各 around 段（默认 2），scope=chapter 读它所在的整章（太长只给前一部分）。material 给材料号（kb_search 结果里 [材料 12] 的数）：读这份材料的目录，短的直接给全文；再加 chapter（目录里的章号，如 I.iii）读那一章。translation=true 每段带上对照译文。",
         schema: || {
             json!({ "type": "object", "properties": {
                 "passage": { "type": "string", "description": "段落编号，如 P123" },

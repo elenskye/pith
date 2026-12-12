@@ -5,7 +5,7 @@ import { api, type ChatMessage } from "@/shared/ipc";
 import { Agent, Stage } from "@/shared/marks";
 import { useNav } from "@/app/nav";
 
-export function DeliverCard({ msg, conv, by }: { msg: ChatMessage; conv: string; by: string }) {
+export function DeliverCard({ msg, conv }: { msg: ChatMessage; conv: string }) {
   const nav = useNav();
   const qc = useQueryClient();
   const b = msg.body;
@@ -34,7 +34,7 @@ export function DeliverCard({ msg, conv, by }: { msg: ChatMessage; conv: string;
     setSaving(true);
     try {
       const kind = (["answer", "note", "concept", "excerpt"].includes(d.kind) ? d.kind : "answer") as "answer";
-      await api.kbMaterialAdd({ kb: d.kb?.uid ?? "", kind, title: d.title, sub: by, body: d.body?.trim() ? d.body : (b.paragraphs ?? []).join("\n\n"), sourceKind: "conversation", sourceRef, conversation: conv });
+      await api.kbMaterialAdd({ kb: d.kb?.uid ?? "", kind, title: d.title, sub: "Picky", body: d.body?.trim() ? d.body : (b.paragraphs ?? []).join("\n\n"), sourceKind: "conversation", sourceRef, conversation: conv });
       nav.seed(ref.current);
       await qc.invalidateQueries({ queryKey: ["materials"] });
     } catch (e) {

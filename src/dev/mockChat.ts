@@ -1,11 +1,11 @@
-// 仅开发用：对话、角色、知识库的假后端（?mock）。内容照 Explore R1（visual-atelier canvases/pith-explore/src/content.mjs）：
+// 仅开发用：对话、Picky、知识库的假后端（?mock）。内容照 Explore R1（visual-atelier canvases/pith-explore/src/content.mjs）：
 // 四个知识库、十种记录、读《国富论》那段对话。规则在 Rust（src-tauri/src/chat/、src-tauri/src/kb/），这里只大致模仿：
 // 一份材料能进几个库；《国富论》切成段落块（三章、带段落号和页码、中译对照）；回答在知识库里找、引用编号点开是那一段。
 import { emit } from "@tauri-apps/api/event";
 import { KINDS, createProject, inbox, onRemoved, projects, tasks } from "./mockProject";
-import { DAILY, addProjectSkill, handbook, handbookHandlers, pluginsOff, setRolesSource, skillFiles } from "./mockHandbook";
+import { DAILY, addProjectSkill, handbook, handbookHandlers, pluginsOff, skillFiles } from "./mockHandbook";
 import { hasPreset, presetWindow } from "./mockModel";
-import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, PermLevel, PermRow, BackgroundInfo, Prompt, Chat, ChatBgTask, ChatBoardItem, TaskView, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
+import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, PermLevel, PermRow, BackgroundInfo, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -14,14 +14,7 @@ let seq = 100;
 const uid = (p: string) => `${p}${++seq}`;
 
 
-const roles: Role[] = [
-  { uid: "pith", name: "Picky", mark: "P", line: "挑剔、追出处 · 默认", prompt: "你是 Picky，站主的研究助手，挑剔、追出处。先给结论，再给依据：每个判断都要有出处编号，找不到出处就直说没找到，不编、不凑；站主说得不对、证据不够，直接指出来，不顺着说。该用哪个技能自己挑。", model: "daily", avatar: "picky", builtin: true, edited: false },
-  { uid: "companion", name: "伴读", mark: "伴", line: "读一本书的时候", prompt: "你陪站主读书：讲清一个概念的来龙去脉，反过来问他，帮他整理摘抄、做概念卡。不急着替他下结论。", model: "kimi", avatar: "companion", builtin: true, edited: false },
-  { uid: "reviewer", name: "审稿人", mark: "审", line: "专挑刺", prompt: "你是站主的审稿人。先找这个判断最弱的地方，再找反例和后世的批评；有出处就给编号。", model: "terra", avatar: "reviewer", builtin: true, edited: false },
-  { uid: "editor", name: "编辑", mark: "编", line: "写论文的时候", prompt: "你是站主的编辑：守学校的规范和引文格式，润色时保留他的语气；改 Word 之前先把修订给他看。", model: "daily", avatar: "editor", builtin: true, edited: false },
-  { uid: "coding", name: "编码", mark: "码", line: "写代码、脚本的时候", prompt: "你是站主的编码助手，在项目的文件夹里写代码、算法和脚本。先读项目的 CLAUDE.md 和要改的文件，再动手；改完自己跑检查和测试，跑过了才说做好了。活大就分给几个「工」，改完派一个「审」挑毛病，再照项目的规矩自己 git add、git commit。", model: "qwen", avatar: "coding", builtin: true, edited: false },
-];
-setRolesSource(() => roles);
+let picky: Role = { uid: "pith", name: "Picky", mark: "P", line: "挑剔、追出处 · 默认", prompt: "你是 Picky，站主的研究助手，挑剔、追出处。先给结论，再给依据：每个判断都要有出处编号，找不到出处就直说没找到，不编、不凑；站主说得不对、证据不够，直接指出来，不顺着说。该用哪个技能自己挑。", model: "daily", avatar: "picky" };
 
 const kbs: (Omit<KnowledgeBase, "count">)[] = [
   { uid: "kb-thesis", name: "毕业论文", note: "政治效能感：概念、量表、测量", createdAt: ago(40) },
@@ -60,10 +53,10 @@ const materials: Material[] = [
   m("kb-wn", "scan", "第一卷扉页", "1776 年初版影印本 · 已识别文字", "AN INQUIRY INTO THE NATURE AND CAUSES OF THE WEALTH OF NATIONS. IN TWO VOLUMES. VOL. I.", 1, 16),
   m("kb-wn", "report", "斯密怎么评价东印度公司", "事实调查 · 3 条证据", "批评它的垄断：IV.vii 讲殖民地，V.i.e 讲股份公司。", 1, 14),
   m("kb-wn", "wonder", "别针工厂：分工让产量翻几倍", "能拖动的图解 · 三幕", "十个人分十八道工序，一天四万八千枚（I.i.3）。拖动人数，看产量怎么变。", 0, 9),
-  m("kb-wn", "answer", "为什么搬运工只在大城市有活干", "伴读 · 2 处原文", "小村子里交换的机会太少，一个人没法只靠搬运过活（I.iii.2）。", 1, 12),
+  m("kb-wn", "answer", "为什么搬运工只在大城市有活干", "Picky · 2 处原文", "小村子里交换的机会太少，一个人没法只靠搬运过活（I.iii.2）。", 1, 12),
   m("kb-gh", "full", "A Global History", "Stavrianos · 中译本", "第一编：人类在史前的世界。", 1, 15),
   m("kb-gh", "excerpt", "四大古文明的地理条件", "我的摘抄 · 5 条", "大河流域，土地肥，也要治水。", 0, 9),
-  m("kb-gh", "answer", "越丰裕越好吗", "伴读", "太丰裕的地方反而不急着组织起来。", 0, 8),
+  m("kb-gh", "answer", "越丰裕越好吗", "Picky", "太丰裕的地方反而不急着组织起来。", 0, 8),
   m("kb-misc", "web", "What is a digital garden", "网页", "笔记不是写完就发，是一直照料着长。", 1, 24),
   m("kb-misc", "answer", "引文格式：APA 第 7 版", "编辑", "学校规范和 APA 第 7 版不一样的三处。", 2, 31),
   m("kb-misc", "web", "Zotero 的八种标注颜色", "网页", "黄、红、绿、蓝、紫、品红、橙、灰。", 0, 4),
@@ -227,29 +220,28 @@ const firstReply: ChatBody = {
 };
 
 const chats: Chat[] = [
-  { uid: "c-wn", title: Q, role: "companion", kbs: ["kb-wn"], skill: null, refUid: null, project: "pj-wn", stage: 0, createdAt: ago(2), updatedAt: ago(0.01), running: false, preset: null, presetEffective: "", messages: [
-    { position: 1, author: "you", body: { text: Q, role: "companion" }, createdAt: ago(0.02) },
-    { position: 2, author: "companion", body: firstReply, createdAt: ago(0.01) },
+  { uid: "c-wn", title: Q, kbs: ["kb-wn"], skill: null, refUid: null, project: "pj-wn", stage: 0, createdAt: ago(2), updatedAt: ago(0.01), running: false, preset: null, presetEffective: "", messages: [
+    { position: 1, author: "you", body: { text: Q }, createdAt: ago(0.02) },
+    { position: 2, author: "pith", body: firstReply, createdAt: ago(0.01) },
   ] },
   ...[
-    { t: "Stigler 的生命周期论站得住吗", role: "reviewer", days: 2, stage: 1, kbs: ["kb-wn"] },
-    { t: "四大古文明发源的地理条件", role: "companion", days: 5, stage: 0, kbs: ["kb-gh"] },
-    { t: "第 2 章的引文格式", role: "editor", days: 8, stage: 2, kbs: ["kb-thesis"] },
-    { t: "政治效能感最早怎么定义", role: "pith", days: 30, stage: 2, kbs: ["kb-thesis"] },
-  ].map((c, i) => ({ uid: `c-old${i}`, title: c.t, role: c.role, kbs: c.kbs, skill: null, refUid: null, project: [null, null, "pj-thesis", null][i], stage: c.stage, createdAt: ago(c.days + 1), updatedAt: ago(c.days), running: false, preset: i === 0 ? "fable" : null, presetEffective: "", messages: [{ position: 1, author: "you", body: { text: c.t }, createdAt: ago(c.days) }, { position: 2, author: c.role, body: reply(c.t, c.kbs).body, createdAt: ago(c.days) }] })),
+    { t: "Stigler 的生命周期论站得住吗", days: 2, stage: 1, kbs: ["kb-wn"] },
+    { t: "四大古文明发源的地理条件", days: 5, stage: 0, kbs: ["kb-gh"] },
+    { t: "第 2 章的引文格式", days: 8, stage: 2, kbs: ["kb-thesis"] },
+    { t: "政治效能感最早怎么定义", days: 30, stage: 2, kbs: ["kb-thesis"] },
+  ].map((c, i) => ({ uid: `c-old${i}`, title: c.t, kbs: c.kbs, skill: null, refUid: null, project: [null, null, "pj-thesis", null][i], stage: c.stage, createdAt: ago(c.days + 1), updatedAt: ago(c.days), running: false, preset: i === 0 ? "fable" : null, presetEffective: "", messages: [{ position: 1, author: "you", body: { text: c.t }, createdAt: ago(c.days) }, { position: 2, author: "pith", body: reply(c.t, c.kbs).body, createdAt: ago(c.days) }] })),
 ];
 
 // ---------- 一回回答（1.1.0）：照 Agent 循环的样子，几秒里一格格出来、一个字一个字写；能停 ----------
 
-/** guest：请来的角色说完的那一条（2.0.0 第 12 期），到点出现在这一回前面 */
 /** change：这一刻做完的一次写（2.0.0 第 14 期，回答里的改动行） */
-type Beat = { at: number; step?: ChatStep; text?: string; reset?: true; board?: ChatBoardItem; plan?: ChatPlanItem[]; guest?: { author: string; body: ChatBody }; change?: ChatChange };
+type Beat = { at: number; step?: ChatStep; text?: string; reset?: true; plan?: ChatPlanItem[]; change?: ChatChange };
 type Turn = { beats: Beat[]; body: ChatBody; after?: () => void; ask?: Gate };
 /** ASK 卡（2.0.0 第 5 期）：走到 at 停在闸门上等你；答了接着写 then 给的 */
 /** 改库卡（kind = change）的回答是 { kind, checked }：那几张卡的 then 读 checked */
 type Gate = { card: AskCard; at: number; then: (a: AskAnswer & Partial<ChangeAnswer>) => Turn };
 /** into：接着写进哪一条（停住的卡答了以后） */
-type Sim = { conv: string; author: string; run: string; started: number; beats: Beat[]; end: number; reply: ChatBody; after?: () => void; ask?: Gate; into?: number };
+type Sim = { conv: string; run: string; started: number; beats: Beat[]; end: number; reply: ChatBody; after?: () => void; ask?: Gate; into?: number };
 /** 点过停、还在等的卡：答了接着写进最后一条 */
 const parked = new Map<string, Gate>();
 
@@ -416,31 +408,6 @@ function pageReply(c: Chat, text: string): Turn | null {
   };
 }
 
-/** 「请编辑看看」（2.0.0 第 12 期）：照话里的先后请一两个角色各说一条（一回最多 2 个），再接着答 */
-function guestReply(text: string, me: string): Turn | null {
-  if (!/请/.test(text)) return null;
-  const rest = text.slice(text.indexOf("请"));
-  const wanted = roles.filter((r) => r.uid !== me && rest.toLowerCase().includes(r.name.toLowerCase())).sort((a, b) => rest.toLowerCase().indexOf(a.name.toLowerCase()) - rest.toLowerCase().indexOf(b.name.toLowerCase()));
-  if (!wanted.length) return null;
-  const asked = wanted.slice(0, 2);
-  const asker = roles.find((r) => r.uid === me)?.name ?? "Picky";
-  const steps: ChatStep[] = [{ agent: "think", text: "想了想" }];
-  const beats: Beat[] = [{ at: 0, step: steps[0] }];
-  let at = 300;
-  for (const r of asked) {
-    const st: ChatStep = { agent: "bg", text: `请${r.name}说一条` };
-    steps.push(st);
-    beats.push({ at: (at += 400), step: st });
-    const said = r.uid === "editor" ? "第二段的主语换了三次，读着累；「效能感」前后写法不一，统一成一种。别的先不动。" : `（模拟）我是${r.name}。看了这段：最要紧的一处先改，别的不急。`;
-    beats.push({ at: (at += 900), guest: { author: r.uid, body: { guest: true, askedBy: me, steps: [{ agent: "think", text: "看了这段对话" }, { agent: "write", text: "写好了" }], paragraphs: [said], cites: [], model: "Claude Sonnet 5.5", ending: "done" } } });
-  }
-  const last: ChatStep = { agent: "write", text: "写好了" };
-  steps.push(last);
-  const full = wanted.length > 2 ? `${asked.map((r) => r.name).join("、")}说的我都看了；一回最多请两个，${wanted.slice(2).map((r) => r.name).join("、")}这回没请。照它们说的，先改最要紧的那一处。` : `${asked.map((r) => r.name).join("、")}说的我看了，照它说的先改最要紧的那一处；${asker}这边没别的要补。`;
-  for (let i = 0; i < full.length; i += 3) beats.push({ at: (at += 40), text: full.slice(i, i + 3) });
-  return { beats, body: { steps, paragraphs: [full], cites: [], ask: null, delivery: null, model: "Claude Sonnet 5.5", costUsd: 0.012, ending: "done", note: null } };
-}
-
 /** 项目里说「写个脚本……」（2.0.0 第 6 期）：看 data/、写 merge.sh、跑一遍，回答下面能撤销；说「撤销」：撤销上一回改的 */
 /** 「清单」「分几步」（2.0.0 第 11 期）：列三项，一项项勾掉，最后写回答 */
 function planReply(text: string): Turn | null {
@@ -493,7 +460,6 @@ function workReply(c: Chat, text: string): Turn | null {
       after: () => last.body.undo && (last.body.undo = { ...last.body.undo, undone: true }),
     };
   }
-  if (/小工具|分头/.test(text)) return crewReply(c);
   if (/清掉|删掉/.test(text)) return riskReply();
   if (!/脚本/.test(text)) return null;
   // 同一个项目里另一段对话正改着文件：这一回排着，状态行写明在等谁
@@ -560,52 +526,6 @@ function spendReply(text: string): Turn | null {
   };
 }
 
-/** 编码角色做一个小工具（2.0.0 第 7 期）：两个「工」分头改、跑测试、一个「审」、提交；任务板跟着走 */
-function crewReply(c: Chat): Turn {
-  const w1: ChatBoardItem = { id: "s1", kind: "work", title: "解析 CSV", paths: ["src/parse.py"], status: "waiting" };
-  const w2: ChatBoardItem = { id: "s2", kind: "work", title: "测试", paths: ["tests/"], status: "waiting" };
-  const rv: ChatBoardItem = { id: "s3", kind: "review", title: "看一遍改动", status: "waiting" };
-  const steps: ChatStep[] = [
-    { agent: "think", text: "想了想" },
-    { agent: "read", text: "读了 CLAUDE.md" },
-    { agent: "bg", text: "请DeepSeek V4.1 Flash改：解析 CSV" },
-    { agent: "write", text: "写了 src/parse.py", sub: "s1" },
-    { agent: "bg", text: "请DeepSeek V4.1 Flash改：测试" },
-    { agent: "write", text: "写了 tests/test_parse.py", sub: "s2" },
-    { agent: "compute", text: "跑了 python -m pytest -q" },
-    { agent: "bg", text: "请GPT-6.1 Terra审：看一遍改动" },
-    { agent: "read", text: "读了 src/parse.py", sub: "s3" },
-    { agent: "compute", text: "跑了 git add -A && git commit -m \"csv tool\"" },
-    { agent: "write", text: "写好了" },
-  ];
-  const full = "做好了：`src/parse.py` 读 data/ 里的表，`tests/test_parse.py` 两个测试都过了。「审」挑出空表会报错，改掉了；提交了一笔「csv tool」。";
-  const beats: Beat[] = [
-    { at: 0, step: steps[0] },
-    { at: 300, step: steps[1] },
-    { at: 600, board: w1 },
-    { at: 600, board: w2 },
-    { at: 700, step: steps[2], board: { ...w1, status: "running" } },
-    { at: 800, step: steps[4], board: { ...w2, status: "running" } },
-    { at: 1400, step: steps[3] },
-    { at: 1600, step: steps[5] },
-    { at: 2000, board: { ...w1, status: "done" } },
-    { at: 2100, board: { ...w2, status: "done" } },
-    { at: 2400, step: steps[6] },
-    { at: 2800, board: rv },
-    { at: 2900, step: steps[7], board: { ...rv, status: "running" } },
-    { at: 3400, step: steps[8] },
-    { at: 4000, board: { ...rv, status: "done" } },
-    { at: 4300, step: steps[9] },
-  ];
-  let at = 4500;
-  for (let i = 0; i < full.length; i += 3) beats.push({ at: (at += 40), text: full.slice(i, i + 3) });
-  const board = [w1, w2, rv].map((b) => ({ ...b, status: "done" as const }));
-  return {
-    beats,
-    body: { steps, paragraphs: [full], cites: [], ask: null, delivery: null, model: "DeepSeek V4.1 Flash", costUsd: 0.012, ending: "done", note: null, board, undo: { project: c.project!, files: [{ path: "src/parse.py", kind: "create" }, { path: "tests/test_parse.py", kind: "create" }] } },
-  };
-}
-
 /** 一条引用的身份（同一段只算一次）：知识库的块、网页、或者出处加原话 */
 const citeKey = (c: ChatCite) => (typeof c.passage === "number" ? `p${c.passage}` : typeof c.webPage === "number" ? `w${c.webPage}` : `t${c.src}|${c.loc}|${c.text}`);
 
@@ -644,7 +564,7 @@ function tableOf(c: Chat, skip?: number): Map<string, number> {
   return t;
 }
 
-/** 一条回答照表给号：cites 的 n 换成表里的（新的接着编，记进表），正文、任务卡报告里的 [旧号] 换成 [新号] */
+/** 一条回答照表给号：cites 的 n 换成表里的（新的接着编，记进表），正文里的 [旧号] 换成 [新号] */
 function seqOf(t: Map<string, number>, body: ChatBody): ChatBody {
   if (!body.cites?.length) return body;
   let next = Math.max(0, ...t.values()) + 1;
@@ -657,9 +577,7 @@ function seqOf(t: Map<string, number>, body: ChatBody): ChatBody {
     return { ...x, n, handle: h };
   });
   const re = (s: string) => s.replace(/\[(\d+)\]/g, (all, d) => (map.has(Number(d)) ? `[${map.get(Number(d))}]` : all));
-  const bg = body.task as ChatBgTask | null | undefined;
-  const task = bg && typeof bg.report === "string" ? { ...bg, report: re(bg.report) } : body.task;
-  return { ...body, cites, paragraphs: body.paragraphs?.map(re), task };
+  return { ...body, cites, paragraphs: body.paragraphs?.map(re) };
 }
 
 /** 站主写了 [n]（界面上的号）：答一句「你说的 [n] 是……」，再引一段新的（接着往下编）；表里没有这个号的不管 */
@@ -674,99 +592,6 @@ function aliasReply(c: Chat, text: string): Turn | null {
   const steps: ChatStep[] = [{ agent: "think", text: "想了想" }, { agent: "read", text: `读了 [${n}] 的上下文` }, { agent: "write", text: "写好了" }];
   const t = scripted(steps, [`你说的 [${n}] 是${hit.src}那一段：「${hit.text.slice(0, 30)}……」`, `接着往下读，斯密紧接着讲水运把市场扩大[9999]。`], {});
   return { ...t, body: { ...t.body, cites: [hit, more] } };
-}
-
-// ---------- 后台的活（2.0.0 第 13 期）：说「去查一下这三个问题、读完这五篇」派两个，这一回马上答完；几秒后一个个做完、出任务卡，
-// 主角色空着时自己接一回（正在答就等它答完再接）。chat_tasks、chat_task_stop、chat_sources 照 phase13 的约定 ----------
-
-type BgTask = { conv: string; view: TaskView; started: number; steps: { at: number; text: string }[]; end: number; report: string; summary: string; cites: ChatCite[]; cost: number };
-const bgTasks: BgTask[] = [];
-/** 做完时主角色正在答：等它答完再接一回 */
-const autoNext = new Set<string>();
-const BG_MAX = 4;
-
-function bgTask(conv: string, kind: TaskView["kind"], title: string, steps: [number, string][], report: string, cites: ChatCite[], cost: number): BgTask {
-  const started = Date.now() + 700;
-  const t: BgTask = { conv, started, steps: steps.map(([at, text]) => ({ at, text })), end: steps[steps.length - 1][0] + 1400, report, summary: report.split(/\n{2,}/)[0].replace(/\s*\[\d+\]/g, ""), cites, cost, view: { uid: uid("task"), kind, title, status: "running", step: "" } };
-  bgTasks.push(t);
-  return t;
-}
-
-/** 「去查一下……读完……」：派两个后台的活（一个查、一个读），这一回说一句就结束 */
-function bgReply(c: Chat, text: string): Turn | null {
-  if (!/后台|去查一下|读完这/.test(text)) return null;
-  const running = bgTasks.filter((t) => t.conv === c.uid && t.view.status === "running").length;
-  if (running + 2 > BG_MAX) return plain(`后台已经有 ${running} 个在跑了，一段对话最多 ${BG_MAX} 个。等它们做完再派。`);
-  const [a, b, d] = [byKey("I.iii.1"), byKey("I.iii.2"), byKey("I.iii.3")];
-  const pdf = pdfCite(4);
-  const files = fileCites(6);
-  const find = bgTask(
-    c.uid,
-    "find",
-    "查三个问题",
-    [[0, "在知识库里找「网购 市场范围 分工」：3 段"], [1600, "在文献库里找「Stigler 1951」：1 条"], [3000, "在知识库里找「市场范围」：2 段"], [4400, "写报告"]],
-    `两个问题有答案。斯密的原话是「分工受市场范围的限制」[1]；文献库里有 Stigler 1951，把它用在行业的一生上。\n\n第三个问题（今天还成立吗）库里没有直接的实证，没写进结论。`,
-    [bookCite(1, a)],
-    0.008,
-  );
-  const read = bgTask(
-    c.uid,
-    "read",
-    "读完五篇",
-    [[0, "读了《The Wealth of Nations》I.iii"], [2200, "读了 Stigler 1951 的摘抄"], [4400, "读了《示例：公民政治效能感的测量与比较》第 2 页"], [6600, "读了读书报告〈二、市场的范围〉"], [8400, "读了公开课字幕"], [9800, "写报告"]],
-    `五篇里有四篇直接讲到市场范围。斯密先讲高地的散村 [1]，再讲水运把市场打开 [2]；读书报告把这两段串成了一条线 [3]，公开课在 42 秒处讲了同一句 [4]。\n\n效能感那篇和分工无关，只在第 2 页借了「范围」这个词 [5]，可以不看。\n\nStigler 的摘抄只有 8 条，没有原文，结论靠的是二手转述，要用的话最好补原文。`,
-    [bookCite(1, b), bookCite(2, d), { ...files[0], n: 3 }, { ...files[1], n: 4 }, { ...pdf, n: 5 }],
-    0.034,
-  );
-  const steps: ChatStep[] = [
-    { agent: "think", text: "想了想" },
-    { agent: "bg", text: `派到后台：${find.view.title}` },
-    { agent: "bg", text: `派到后台：${read.view.title}` },
-    { agent: "write", text: "写好了" },
-  ];
-  return scripted(steps, [`派了两个到后台：「${find.view.title}」「${read.view.title}」。做完会回到这段对话，你接着说别的就行。`], {});
-}
-
-/** 一个后台的活结束：存一条任务卡（作者是 task）；做完的主角色空着就接一回，正在答就等它答完 */
-function closeBg(t: BgTask, status: ChatBgTask["status"]) {
-  t.view = { ...t.view, status };
-  const c = chats.find((x) => x.uid === t.conv);
-  if (!c) return;
-  const task: ChatBgTask = { uid: t.view.uid, kind: t.view.kind, title: t.view.title, status, summary: status === "done" ? t.summary : "", report: status === "done" ? t.report : "", costUsd: status === "done" ? t.cost : t.cost / 3 };
-  c.messages.push({ position: nextPos(c), author: "task", body: seqOf(tableOf(c), { task, cites: status === "done" ? t.cites : [] }), createdAt: now() });
-  c.updatedAt = now();
-  if (status === "done") {
-    if (sims.has(c.uid)) autoNext.add(c.uid);
-    else autoTurn(c);
-  }
-  // 和 Rust 一样：任务卡存好、要接的那一回开好以后才发
-  void emit("pith:task-done", { conversation: c.uid, task: t.view.uid });
-}
-
-/** 主角色自己接一回：只看历史，不加站主的话 */
-function autoTurn(c: Chat) {
-  const done = c.messages.flatMap((m) => (m.author === "task" && m.body.task && "status" in m.body.task && m.body.task.status === "done" ? [m.body.task] : []));
-  const last = done[done.length - 1];
-  if (!last) return;
-  const left = bgTasks.filter((t) => t.conv === c.uid && t.view.status === "running").length;
-  const { beats, body } = scripted(
-    [{ agent: "think", text: "想了想" }, { agent: "read", text: `读了后台交回的「${last.title}」` }, { agent: "write", text: "写好了" }],
-    [`「${last.title}」交回来了：${last.summary}${left ? `还有 ${left} 个在后台。` : ""}`],
-    {},
-  );
-  sims.set(c.uid, { conv: c.uid, author: c.role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body });
-  c.running = true;
-}
-
-/** 走一下所有在跑的后台的活：到哪一步、做完没 */
-function tickBg() {
-  const at = Date.now();
-  for (const t of bgTasks) {
-    if (t.view.status !== "running" || at < t.started) continue;
-    const e = at - t.started;
-    t.view.step = [...t.steps].reverse().find((s) => s.at <= e)?.text ?? "";
-    if (e >= t.end) closeBg(t, "done");
-  }
 }
 
 /** 这一问的回答：先查、再做交付卡、再写；问题里有「还是」就给一张问题卡 */
@@ -1060,34 +885,29 @@ const elapsed = (sim: Sim) => (sim.ask ? Math.min(Date.now() - sim.started, sim.
 
 function liveOf(sim: Sim, t: number): ChatLive {
   let text = "";
-  let board: ChatBoardItem[] = [];
   let plan: ChatPlanItem[] = [];
   const steps: ChatStep[] = [];
-  const guests: { author: string; body: ChatBody }[] = [];
   const changes: ChatChange[] = [];
   for (const b of sim.beats) {
     if (b.at > t) break;
     if (b.change) changes.push(b.change);
-    if (b.guest) guests.push(b.guest);
     if (b.plan) plan = b.plan;
     if (b.step) steps.push(b.step);
     if (b.text) text += b.text;
     if (b.reset) text = "";
-    if (b.board) board = board.some((x) => x.id === b.board!.id) ? board.map((x) => (x.id === b.board!.id ? b.board! : x)) : [...board, b.board];
   }
   const waiting = sim.ask && t >= sim.ask.at ? sim.ask.card : null;
   // 正在写的也照这一支的表换号（和存下的一样）
   const c = chats.find((x) => x.uid === sim.conv);
   if (c) {
     const table = tableOf(c, sim.into);
-    guests.splice(0, guests.length, ...guests.map((g) => ({ ...g, body: seqOf(table, g.body) })));
     const numbered = seqOf(table, { cites: sim.reply.cites, paragraphs: [text] });
     text = numbered.paragraphs?.[0] ?? text;
   }
   // 接着写进停住的那一条：先把那一条的步骤和字摆上，界面上只画这一回（不各显示一份）
   const old = sim.into && c ? c.messages.find((m) => m.position === sim.into)?.body : undefined;
-  if (old) return { run: sim.run, author: sim.author, steps: [...(old.steps ?? []), ...steps], text: [...(old.paragraphs ?? []), text].filter((x) => x.trim()).join("\n\n"), startedAt: new Date(sim.started).toISOString(), ask: waiting, board, plan, guests, changes: [...(old.changes ?? []), ...changes], into: sim.into };
-  return { run: sim.run, author: sim.author, steps, text, startedAt: new Date(sim.started).toISOString(), ask: waiting, board, plan, guests, changes };
+  if (old) return { run: sim.run, steps: [...(old.steps ?? []), ...steps], text: [...(old.paragraphs ?? []), text].filter((x) => x.trim()).join("\n\n"), startedAt: new Date(sim.started).toISOString(), ask: waiting, plan, changes: [...(old.changes ?? []), ...changes], into: sim.into };
+  return { run: sim.run, steps, text, startedAt: new Date(sim.started).toISOString(), ask: waiting, plan, changes };
 }
 
 /** 答了：接着写的几格接在后面，这一回接着走 */
@@ -1098,7 +918,7 @@ function goOn(sim: Sim, a: AskAnswer & Partial<ChangeAnswer>) {
   const shift = g.at;
   sim.beats = [...sim.beats.filter((b) => b.at <= shift), ...next.beats.map((b) => ({ ...b, at: b.at + shift + 100 }))];
   sim.end = sim.beats[sim.beats.length - 1].at + 300;
-  const carried: Partial<ChatBody> = { ...(next.body.board ? { board: next.body.board } : {}), ...(next.body.plan ? { plan: next.body.plan } : {}), ...(next.body.model ? { model: next.body.model, costUsd: next.body.costUsd } : {}) };
+  const carried: Partial<ChatBody> = { ...(next.body.plan ? { plan: next.body.plan } : {}), ...(next.body.model ? { model: next.body.model, costUsd: next.body.costUsd } : {}) };
   sim.reply = { ...sim.reply, ...carried, steps: [...(sim.reply.steps ?? []), ...(next.body.steps ?? [])], paragraphs: [...(sim.reply.paragraphs ?? []), ...(next.body.paragraphs ?? [])], asks: [...(sim.reply.asks ?? []), asked], changes: [...(sim.reply.changes ?? []), ...(next.body.changes ?? [])], ending: "done", waiting: false };
   if (next.after) sim.after = next.after;
   sim.ask = stamp(next.ask);
@@ -1121,22 +941,16 @@ function finish(sim: Sim, stopped = false) {
       c.pending = sim.ask.card;
     }
   }
-  // 请来的角色说的：各存一条，排在这一回前面（停了只存已经说完的）
-  const said = sim.beats.filter((b) => b.guest && (!stopped || b.at <= elapsed(sim))).map((b) => b.guest!);
-  // 号照这一支的表接着编（2.0.3）：请来的先编，回答接在后面
-  const table = tableOf(c, resumed);
-  for (const g of said) c.messages.push({ position: nextPos(c), author: g.author, body: seqOf(table, g.body), createdAt: now() });
-  body = seqOf(table, body);
+  // 号照这一支的表接着编（2.0.3）
+  body = seqOf(tableOf(c, resumed), body);
   const last = c.messages[c.messages.length - 1];
   if (resumed && last?.position === resumed) {
     const old = last.body;
     last.body = { ...body, steps: [...(old.steps ?? []), ...(body.steps ?? [])], paragraphs: [...(old.paragraphs ?? []), ...(body.paragraphs ?? [])], asks: [...(old.asks ?? []).map((x, i, all) => (i === all.length - 1 && !x.answer ? { ...x, answer: body.asks?.[0]?.answer ?? null } : x)), ...(body.asks ?? []).slice(1)], changes: [...(old.changes ?? []), ...(body.changes ?? [])], waiting: body.waiting ?? false };
-  } else c.messages.push({ position: nextPos(c), author: sim.author, body, createdAt: now() });
+  } else c.messages.push({ position: nextPos(c), author: "pith", body, createdAt: now() });
   if (!stopped) sim.after?.();
   c.running = false;
   c.updatedAt = now();
-  // 后台做完时它正在答：答完接一回
-  if (autoNext.delete(c.uid)) autoTurn(c);
 }
 
 function tick(conv: unknown) {
@@ -1186,21 +1000,17 @@ function contextOf(c: Chat | null, preset: string): ChatContext {
   return { window: presetWindow(preset), system, tools, summary, chat, used: system + tools + summary + chat, threshold: 0.8, canCompact: rest.filter((m) => m.author === "you").length >= 2 };
 }
 
-const summary = (c: Chat): ChatSummary => ({ uid: c.uid, title: c.title, role: c.role, skill: c.skill, refUid: c.refUid, project: c.project ?? null, stage: c.stage, createdAt: c.createdAt, updatedAt: c.updatedAt });
-/** 实际用的预设（2.0.0 第 15 期）：这段换过的，没换过跟着主角色的（角色的改了，没换过的对话跟着变） */
-/** 覆盖的预设、角色的预设被删了：跟回角色的，再不在就用 Flash Max（和后端一样） */
-const rolePreset = (r: string) => {
-  const m = roles.find((x) => x.uid === r)?.model;
-  return m && hasPreset(m) ? m : DAILY;
-};
-const effective = (c: Chat) => ((c.presetEffective = c.preset && hasPreset(c.preset) ? c.preset : rolePreset(c.role)), c);
+const summary = (c: Chat): ChatSummary => ({ uid: c.uid, title: c.title, skill: c.skill, refUid: c.refUid, project: c.project ?? null, stage: c.stage, createdAt: c.createdAt, updatedAt: c.updatedAt });
+/** 实际用的预设（2.0.0 第 15 期）：这段换过的，没换过跟着 Picky 的（Picky 的改了，没换过的对话跟着变） */
+/** 覆盖的预设、Picky 的预设被删了：跟回 Picky 的，再不在就用 Flash Max（和后端一样） */
+const pickyPreset = () => (picky.model && hasPreset(picky.model) ? picky.model : DAILY);
+const effective = (c: Chat) => ((c.presetEffective = c.preset && hasPreset(c.preset) ? c.preset : pickyPreset()), c);
 const find = (u: unknown) => effective(chats.find((c) => c.uid === u) ?? (() => { throw "这段对话不存在了。"; })());
-const say = (c: Chat, text: string, role: string, command: string | null = null, refs: ChatRef[] = []) => {
+const say = (c: Chat, text: string, command: string | null = null, refs: ChatRef[] = []) => {
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
-  c.messages.push({ position: nextPos(c), author: "you", body: { text, role, command: command || null, ...(refs.length ? { refs } : {}) }, createdAt: now() });
-  autoNext.delete(c.uid);
-  const { beats, body, after, ask }: Turn = bgReply(c, text) ?? refReply(refs) ?? aliasReply(c, text) ?? guestReply(text, role) ?? wordReply(c, text) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
-  sims.set(c.uid, { conv: c.uid, author: role, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask: stamp(ask) });
+  c.messages.push({ position: nextPos(c), author: "you", body: { text, command: command || null, ...(refs.length ? { refs } : {}) }, createdAt: now() });
+  const { beats, body, after, ask }: Turn = refReply(refs) ?? aliasReply(c, text) ?? wordReply(c, text) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? handoffReply(c, text, command) ?? organizeReply(c, command) ?? skillReply(c, text) ?? pageReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
+  sims.set(c.uid, { conv: c.uid, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask: stamp(ask) });
   c.running = true;
   c.updatedAt = now();
 };
@@ -1226,10 +1036,9 @@ function pdfIndex() {
 
 export const chatHandlers: Record<string, (a: Args) => unknown> = {
   chat_list: () => [...chats].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(summary),
-  chat_get: ({ uid: u }) => (tickBg(), tick(u), structuredClone(find(u))),
-  chat_running: () => (tickBg(), [...sims.keys()]),
+  chat_get: ({ uid: u }) => (tick(u), structuredClone(find(u))),
+  chat_running: () => [...sims.keys()],
   chat_live: ({ uid: u }) => {
-    tickBg();
     tick(u);
     const sim = sims.get(String(u));
     return sim ? liveOf(sim, elapsed(sim)) : null;
@@ -1249,7 +1058,7 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
       parked.delete(c.uid);
       c.pending = null;
       const next = g.then(a);
-      const s2: Sim = { conv: c.uid, author: c.messages[c.messages.length - 1].author, run: uid("run"), started: Date.now(), beats: next.beats, end: next.beats[next.beats.length - 1].at + 300, reply: { ...next.body, asks: [{ card: g.card, callId: uid("call"), answer: a }] }, after: next.after, ask: stamp(next.ask), into: c.messages[c.messages.length - 1].position };
+      const s2: Sim = { conv: c.uid, run: uid("run"), started: Date.now(), beats: next.beats, end: next.beats[next.beats.length - 1].at + 300, reply: { ...next.body, asks: [{ card: g.card, callId: uid("call"), answer: a }] }, after: next.after, ask: stamp(next.ask), into: c.messages[c.messages.length - 1].position };
       sims.set(c.uid, s2);
       c.running = true;
     }
@@ -1257,8 +1066,8 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   },
   // 2.0.0 第 14 期：权限表、撤销回答里那一行改动
   agent_permissions: () => structuredClone(perms.filter((p) => !pluginsOff.has(p.plugin))),
-  // 2.0.0 第 15 期：说明书（角色是这里的同一份）、技能的复制和改
-  agent_handbook: () => handbook(roles),
+  // 2.0.0 第 15 期：说明书、技能的复制和改
+  agent_handbook: () => handbook(),
   ...handbookHandlers,
   agent_permission_set: ({ tool, level }) => {
     const p = perms.find((x) => x.tool === tool) ?? (() => { throw "没有这个工具。"; })();
@@ -1292,7 +1101,7 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     g.versions[g.shown] = c.messages.slice(k);
     const old = c.messages[k];
     c.messages = c.messages.slice(0, k);
-    say(c, String(text ?? "").trim() || old.body.text || "", old.body.role ?? c.role, old.body.command ?? null);
+    say(c, String(text ?? "").trim() || old.body.text || "", old.body.command ?? null);
     g.versions.push(c.messages.slice(k));
     g.shown = g.versions.length - 1;
     fs.set(k, g);
@@ -1315,9 +1124,9 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     }
     throw "那一版不在了。";
   },
-  chat_context: ({ uid: u, preset, role }) => {
+  chat_context: ({ uid: u, preset }) => {
     const c = u ? find(u) : null;
-    return contextOf(c, String(preset || (c ? c.presetEffective : rolePreset(String(role || "pith")))));
+    return contextOf(c, String(preset || (c ? c.presetEffective : pickyPreset())));
   },
   chat_compact: ({ uid: u }) => {
     const c = find(u);
@@ -1392,36 +1201,30 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     addProjectSkill(c.project ?? null, sk.name, sk.description, sk.body);
     return structuredClone(c);
   },
-  chat_tasks: ({ uid: u }) => (tickBg(), bgTasks.filter((t) => t.conv === u).map((t) => structuredClone(t.view))),
-  chat_task_stop: ({ task }) => {
-    const t = bgTasks.find((x) => x.view.uid === task);
-    if (!t) throw "这个后台的活不在了。";
-    if (t.view.status === "running") closeBg(t, "stopped");
-  },
-  // 证据账里 cited 的：模拟的拿这段对话里出现过的编号（回答的、任务卡的），按资料分组
-  chat_sources: ({ uid: u }) => (tickBg(), groupSources(find(u).messages.flatMap((m) => (m.author === "you" ? [] : (m.body.cites ?? []))))),
+  // 证据账里 cited 的：模拟的拿这段对话里出现过的编号，按资料分组
+  chat_sources: ({ uid: u }) => (groupSources(find(u).messages.flatMap((m) => (m.author === "you" ? [] : (m.body.cites ?? []))))),
   chat_stop: ({ uid: u }) => {
     const sim = sims.get(String(u));
     if (sim) finish(sim, true);
   },
-  chat_start: ({ text, role, kbs: picked, skill, project, command, refs, preset }) => {
+  chat_start: ({ text, kbs: picked, skill, project, command, refs, preset }) => {
     if (preset && !hasPreset(String(preset))) throw "没有这个预设。";
-    const c: Chat = effective({ uid: uid("c"), title: String(text).slice(0, 40), role: String(role), kbs: picked as string[], skill: (skill as Chat["skill"]) ?? null, refUid: null, project: projects.some((p) => p.uid === project) ? String(project) : null, stage: 0, createdAt: now(), updatedAt: now(), running: false, preset: preset ? String(preset) : null, presetEffective: "", messages: [] });
+    const c: Chat = effective({ uid: uid("c"), title: String(text).slice(0, 40), kbs: picked as string[], skill: (skill as Chat["skill"]) ?? null, refUid: null, project: projects.some((p) => p.uid === project) ? String(project) : null, stage: 0, createdAt: now(), updatedAt: now(), running: false, preset: preset ? String(preset) : null, presetEffective: "", messages: [] });
     chats.push(c);
-    if (skill) c.messages.push({ position: 1, author: "you", body: { text: String(text), role: String(role) }, createdAt: now() });
-    else say(c, String(text), String(role), (command as string | null) ?? null, (refs as ChatRef[] | undefined) ?? []);
+    if (skill) c.messages.push({ position: 1, author: "you", body: { text: String(text) }, createdAt: now() });
+    else say(c, String(text), (command as string | null) ?? null, (refs as ChatRef[] | undefined) ?? []);
     return structuredClone(c);
   },
-  chat_send: ({ uid: u, text, role, kbs, command, refs }) => {
+  chat_send: ({ uid: u, text, kbs, command, refs }) => {
     const c = find(u);
     // 和 Rust 一样：还在回答时不收（以前模拟的不拦，藏住了书页提问丢字的问题）
     retire(c);
     if (c.running) throw "上一句还在回答。等它答完，或者先点停。";
     if (Array.isArray(kbs)) c.kbs = kbs as string[];
-    say(c, String(text), (role as string | null) ?? c.role, (command as string | null) ?? null, (refs as ChatRef[] | undefined) ?? []);
+    say(c, String(text), (command as string | null) ?? null, (refs as ChatRef[] | undefined) ?? []);
     return structuredClone(c);
   },
-  // 输入框下面换预设（2.0.0 第 15 期）：只这段；null 跟回主角色
+  // 输入框下面换预设（2.0.0 第 15 期）：只这段；null 跟回 Picky
   chat_set_preset: ({ uid: u, preset }) => {
     const c = find(u);
     if (preset && !hasPreset(String(preset))) throw "没有这个预设。";
@@ -1435,22 +1238,14 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   },
   chat_rename: ({ uid: u, title }) => void (find(u).title = String(title)),
   chat_delete: ({ uid: u }) => void chats.splice(chats.indexOf(find(u)), 1),
-  // 每个角色都有预设：没设的填 Flash Max；新建、改都得挑一个（2.0.0 第 15 期）
-  role_list: () => roles.map((r) => ({ ...r, model: r.model || DAILY })),
-  role_save: ({ role }) => {
-    const r = role as Role;
-    if (!r.model) throw "角色要挑一个预设。";
-    if (!hasPreset(r.model)) throw "没有这个预设。";
-    const i = roles.findIndex((x) => x.uid === r.uid);
-    const saved = { ...r, uid: r.uid || uid("r"), mark: r.mark || r.name.slice(0, 1), edited: r.builtin };
-    if (i >= 0) roles[i] = saved;
-    else roles.push(saved);
-    return saved;
-  },
-  role_delete: ({ uid: u }) => {
-    const i = roles.findIndex((x) => x.uid === u);
-    if (i >= 0 && !roles[i].builtin) roles.splice(i, 1);
-    else if (i >= 0) roles[i] = { ...roles[i], edited: false };
+  // Picky 一定有预设：没设的填 Flash Max；改的时候得挑一个（2.0.0 第 15 期）
+  role_get: () => ({ ...picky, model: picky.model || DAILY }),
+  role_save: ({ prompt, model }) => {
+    const m = String(model ?? "").trim();
+    if (!m) throw "要挑一个预设。";
+    if (!hasPreset(m)) throw "没有这个预设。";
+    picky = { ...picky, prompt: String(prompt ?? "").trim(), model: m };
+    return { ...picky };
   },
   kb_list: () => kbs.map((k) => ({ ...k, count: materials.filter((x) => x.kbs.includes(k.uid)).length })),
   kb_create: ({ name, note }) => {

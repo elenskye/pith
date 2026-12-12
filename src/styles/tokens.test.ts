@@ -14,7 +14,6 @@ const EXCEPTIONS: [string, string][] = [
   ["styles/app.css", ".top .pith-wordmark"],
   ["reader/reader.css", ".rd-sig-card > button:first-child {"],
   ["reader/reader.css", ".rd-sig-type p {"],
-  ["styles/st-agent.css", ".hb-head .hb-av"],
 ];
 
 const CLAMP = /clamp\((?:[^()]|\([^()]*\))*\)/g;

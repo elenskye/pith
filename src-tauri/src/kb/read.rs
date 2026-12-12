@@ -1,7 +1,7 @@
-//! 读原文（`kb_read` 工具、知识库面板里的「原文」、子代理读整章）。
+//! 读原文（`kb_read` 工具、知识库面板里的「原文」）。
 //!
 //! - 一段的上下文：同一章里前后各几段；
-//! - 整章：太长的只给前一部分（按「大约多少 token」算，中文一个字算一个），说还剩多少、整章交给子代理；
+//! - 整章：太长的只给前一部分（按「大约多少 token」算，中文一个字算一个），说还剩多少、怎么接着读；
 //! - 一份材料：目录（每章第一段的编号）；短的直接给全文；
 //! - 对照译文：书有对齐的译本（或原著）时每段带上对面的那几段。
 
@@ -13,9 +13,8 @@ use serde::Serialize;
 use super::passages::{self, Passage, UnitInfo};
 use super::retrieve::{self, Partner};
 
-/// 给主对话的整章最多这么多（约 token）；子代理读整章最多这么多
+/// 给对话的整章最多这么多（约 token）
 pub const CHAPTER_BUDGET: usize = 9_000;
-pub const SUB_BUDGET: usize = 60_000;
 /// 短的材料不给目录，直接给全文
 const WHOLE_BUDGET: usize = 3_000;
 
@@ -117,7 +116,7 @@ pub fn read(c: &Connection, r: &Req) -> Result<String, String> {
             let name = if p.unit_label.is_empty() { "这一份".to_string() } else { format!("「{}」", p.unit_label) };
             let mut out = format!("{head} 的{name}（{} 段）：\n\n{text}", all.iter().filter(|p| passages::searchable(&p.role)).count());
             if let Some(n) = next {
-                out.push_str(&format!("\n\n（这一章还有 {left} 段、约 {tokens} token 没给出。要整章读，用 delegate 派子代理，chapter 写 P{id}；或者 kb_read 从 P{n} 接着读上下文。）"));
+                out.push_str(&format!("\n\n（这一章还有 {left} 段、约 {tokens} token 没给出。kb_read 从 P{n} 接着读上下文。）"));
             }
             return Ok(out);
         }
@@ -153,20 +152,6 @@ pub fn read(c: &Connection, r: &Req) -> Result<String, String> {
         return Ok(out);
     }
     Ok(format!("{head} 的目录（{} 章；读一章用 kb_read 加 material 和 chapter，或者 passage 加 scope=chapter）：\n{}", units.len(), outline_text(&units)))
-}
-
-/// 子代理读整章：这一章的文字（带编号），到 `SUB_BUDGET` 为止
-pub fn chapter_for_subagent(c: &Connection, id: i64, translation: bool) -> Result<(String, String), String> {
-    let p = passages::get(c, id)?.ok_or_else(|| format!("没有编号 P{id} 的段落。"))?;
-    let src = retrieve::source(c, p.material_id)?;
-    let all = whole_unit(c, &p)?;
-    let (text, left, _, _) = render(c, &all, translation, SUB_BUDGET)?;
-    let name = if p.unit_label.is_empty() { src.title.clone() } else { p.unit_label.clone() };
-    let mut out = format!("{}「{name}」（每段前面是编号，报告里引用原文时照样写上编号，如 [P{id}]）：\n\n{text}", retrieve::title_line(&src));
-    if left > 0 {
-        out.push_str(&format!("\n\n（这一章太长，后面还有 {left} 段没给出。）"));
-    }
-    Ok((name, out))
 }
 
 // ---------- 知识库面板 ----------

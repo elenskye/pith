@@ -1,42 +1,27 @@
-// 右侧浮出栏（2.0.0 第 13 期）：页边注那一栏的位置和宽度。上半是这段对话在跑的后台的活（印章、标题、到哪一步、停），
-// 下半是这段用到的资料（按资料分组，前面是正文里的号（整段对话连着编，2.0.3），点一条照页边注那样跳原文）。两块都没有就不出现。
-// 放不下（窄窗口、整宽的技能页）或者有页边注开着时，收成输入框旁一个小圆点（有在跑的会呼吸），点开在圆点上面浮出，点别处、Esc、跳走了都收回。
+// 右侧浮出栏（2.0.0 第 13 期）：页边注那一栏的位置和宽度。放这段用到的资料（按资料分组，前面是正文里的号（整段对话连着编，2.0.3），
+// 点一条照页边注那样跳原文）。没有就不出现。
+// 放不下（窄窗口、整宽的技能页）或者有页边注开着时，收成输入框旁一个小圆点，点开在圆点上面浮出，点别处、Esc、跳走了都收回。
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Square } from "lucide-react";
-import { api, type ChatCite, type SourceGroup, type TaskView } from "@/shared/ipc";
-import { Agent, CrewAvatar } from "@/shared/marks";
+import { useQuery } from "@tanstack/react-query";
+import { api, type ChatCite, type SourceGroup } from "@/shared/ipc";
+import { Agent } from "@/shared/marks";
 import { useNav } from "@/app/nav";
 import { useRead } from "@/reader/useRead";
 import { useNoteOpen } from "@/chat/Sidenote";
-import { refreshTaskDone } from "@/chat/notify";
-import { SIDE_GAP, finishedTasks, jumpOf, sideMode, taskPoll } from "@/chat/side";
+import { SIDE_GAP, jumpOf, sideMode } from "@/chat/side";
 
-/** answering：这一回正在答（可能正派出去，先问着）；wide：整宽的页（技能）；screen：.thread-screen；dock：输入框那一块（圆点放它旁边） */
-export function SidePanel({ uid, answering, wide, screen, dock }: { uid: string; answering: boolean; wide: boolean; screen: HTMLElement | null; dock: HTMLElement | null }) {
-  const nav = useNav();
-  const qc = useQueryClient();
-  const tasks = useQuery({ queryKey: ["chatTasks", uid], queryFn: () => api.chatTasks(uid), refetchInterval: (q) => taskPoll(q.state.data, answering) });
+/** wide：整宽的页（技能）；screen：.thread-screen；dock：输入框那一块（圆点放它旁边） */
+export function SidePanel({ uid, wide, screen, dock }: { uid: string; wide: boolean; screen: HTMLElement | null; dock: HTMLElement | null }) {
   const sources = useQuery({ queryKey: ["chatSources", uid], queryFn: () => api.chatSources(uid) });
-  // 刚做完的（在跑 → 不在跑）：对话里多了一张任务卡、主角色可能接着开了一回，资料也多了
-  const before = useRef<string[]>([]);
-  useEffect(() => {
-    const now = tasks.data;
-    if (!now) return;
-    const done = finishedTasks(before.current, now);
-    before.current = now.filter((t) => t.status === "running").map((t) => t.uid);
-    if (done.length > 0) refreshTaskDone(qc, uid);
-  }, [tasks.data, uid, qc]);
 
   const room = useRoom(screen);
   const noteOpen = useNoteOpen();
   const [pop, setPop] = useState(false);
   const popRef = useRef<HTMLDivElement>(null);
   const dotRef = useRef<HTMLButtonElement>(null);
-  const running = (tasks.data ?? []).filter((t) => t.status === "running");
   const groups = sources.data ?? [];
-  const empty = running.length === 0 && groups.length === 0;
+  const empty = groups.length === 0;
   const mode = sideMode(room.room, wide, noteOpen);
   // 点别处、Esc 收回；栏能放下了（窗口拉宽、页边注收了）也收回
   useEffect(() => {
@@ -59,19 +44,9 @@ export function SidePanel({ uid, answering, wide, screen, dock }: { uid: string;
   const jump = useJump();
   if (empty) return null;
 
-  const stop = async (task: string) => {
-    try {
-      await api.chatTaskStop(task);
-    } catch (e) {
-      nav.say(String(e));
-    }
-    void qc.invalidateQueries({ queryKey: ["chatTasks", uid] });
-  };
   const body = (
     <SideBody
-      running={running}
       groups={groups}
-      onStop={(t) => void stop(t)}
       onJump={(c) => {
         setPop(false);
         jump(c);
@@ -94,7 +69,7 @@ export function SidePanel({ uid, answering, wide, screen, dock }: { uid: string;
         dock &&
         createPortal(
           <>
-            <button ref={dotRef} className={`side-dot ${running.length ? "is-run" : ""} ${pop ? "is-open" : ""}`} aria-label="在干的和资料" aria-expanded={pop} onClick={() => setPop(!pop)}>
+            <button ref={dotRef} className={`side-dot ${pop ? "is-open" : ""}`} aria-label="资料" aria-expanded={pop} onClick={() => setPop(!pop)}>
               <i />
             </button>
             {pop && (
@@ -109,32 +84,10 @@ export function SidePanel({ uid, answering, wide, screen, dock }: { uid: string;
   );
 }
 
-function SideBody({ running, groups, onStop, onJump }: { running: TaskView[]; groups: SourceGroup[]; onStop: (task: string) => void; onJump: (c: ChatCite) => void }) {
+function SideBody({ groups, onJump }: { groups: SourceGroup[]; onJump: (c: ChatCite) => void }) {
   const count = groups.reduce((n, g) => n + g.cites.length, 0);
   return (
     <>
-      {running.length > 0 && (
-        <section className="sp-sec">
-          <p className="sp-h is-run">
-            <Agent id="bg" className="pith-agent" />
-            <span className="num">{running.length}</span>
-          </p>
-          <ul className="sp-tasks">
-            {running.map((t) => (
-              <li key={t.uid} className="sp-task">
-                <CrewAvatar kind={t.kind} className="sp-av" />
-                <span className="sp-t">
-                  <b>{t.title}</b>
-                  {t.step && <span className="sp-step">{t.step}</span>}
-                </span>
-                <button className="stop-btn" aria-label="停" onClick={() => onStop(t.uid)}>
-                  <Square size={8} fill="currentColor" strokeWidth={0} />
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
       {groups.length > 0 && (
         <section className="sp-sec">
           <p className="sp-h">

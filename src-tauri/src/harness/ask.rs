@@ -2,7 +2,6 @@
 //! 答了作为工具结果回去、同一回接着写；等的时候不发请求。一回最多问 `MAX_ASKS` 次。
 //!
 //! 闸门在 `tools::Env::ask`：App 里（`chat::run`）把卡片存进库、等站主；退出、点停以后卡片还在，答了从这个工具结果接着开一回。
-//! 子代理没有 `ask_user`。
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

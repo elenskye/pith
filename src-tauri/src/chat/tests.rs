@@ -1,66 +1,56 @@
-//! 对话、角色、知识库（fresh）。升级、导出恢复带上这几张表：`transfer/tests.rs` 的 rich_library 调 `sample`。
+//! 对话、Picky、知识库（fresh）。升级、导出恢复带上这几张表：`transfer/tests.rs` 的 rich_library 调 `sample`。
 
 use rusqlite::Connection;
 use serde_json::json;
 
 use super::{env, run};
-use super::store::{self, Role};
+use super::store;
 use crate::kb::store::{self as kbs, Material};
 use crate::db::tests::memory_db;
 
 const NOW: &str = "2026-11-25T10:00:00.000Z";
 
-/// 样本：一个知识库、两份材料（一份指回调查）、一段对话（问了一句、存了回答）、一个改过的内置角色、一个新建的角色
+/// 样本：一个知识库、两份材料（一份指回调查）、一段对话（问了一句、存了回答）、改过的 Picky
 pub(crate) fn sample(c: &Connection) {
     let kb = kbs::kb_create(c, "读《国富论》", "斯密 1776", NOW).unwrap();
     kbs::material_add(c, &Material { kb: kb.clone(), kind: "excerpt".into(), title: "Stigler 1951 的摘抄".into(), body: "行业年轻时，企业什么都自己做；分工受市场范围限制。".into(), stage: 1, ..Default::default() }, NOW).unwrap();
-    let conv = store::create(c, "斯密为什么说分工受市场范围限制？", "companion", std::slice::from_ref(&kb), None, None, NOW).unwrap();
+    let conv = store::create(c, "斯密为什么说分工受市场范围限制？", std::slice::from_ref(&kb), None, None, NOW).unwrap();
     store::add_message(c, &conv, "you", &json!({ "text": "斯密为什么说分工受市场范围限制？" }), NOW).unwrap();
     let reply = json!({ "steps": [{ "agent": "think", "text": "想了想" }, { "agent": "write", "text": "写好了" }], "paragraphs": ["因为分工靠交换。"], "cites": [], "transcript": [{ "role": "assistant", "parts": [{ "type": "text", "text": "因为分工靠交换。" }] }] });
-    store::add_message(c, &conv, "companion", &reply, NOW).unwrap();
-    // 2.0.0 第 13 期：一件做完的后台的活
-    let ask = crate::harness::crew::TaskAsk { kind: crate::harness::crew::Crewed::Read, title: "读 Stigler".into(), task: "读 Stigler 1951".into(), ask: "任务：读 Stigler 1951".into(), given: Vec::new() };
-    super::tasks::insert(c, &conv, "T-sample", &ask, NOW).unwrap();
-    super::tasks::land(c, "T-sample", &super::tasks::Done { status: "done", report: "行业年轻时企业什么都自己做。".into(), note: String::new(), cost_usd: 0.01, steps: Vec::new() }, NOW).unwrap();
-    kbs::material_add(c, &Material { kb, kind: "answer".into(), title: "分工受市场范围限制".into(), body: "演示".into(), conversation: Some(conv), ..Default::default() }, NOW).unwrap();
-    store::role_save(c, &Role { name: "审稿人".into(), mark: "审".into(), line: "只挑最要紧的".into(), ..store::role_get(c, "reviewer").unwrap() }, NOW).unwrap();
-    store::role_save(c, &Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: "看大方向".into(), prompt: String::new(), model: "step".into(), avatar: String::new(), builtin: false, edited: false }, NOW).unwrap();
+    store::add_message(c, &conv, store::PICKY, &reply, NOW).unwrap();
+    // chat_tasks 那张表（表还在，导出恢复照样带上）
+    c.execute(
+        "INSERT INTO chat_tasks (uid, conversation_id, kind, title, task, status, report, started_at) VALUES ('T-sample', (SELECT id FROM conversations WHERE uid = ?1), 'read', '读 Stigler', '读 Stigler 1951', 'done', '行业年轻时企业什么都自己做。', ?2)",
+        rusqlite::params![conv, NOW],
+    )
+    .unwrap();
+    kbs::material_add(c, &Material { kb, kind: "answer".into(), title: "分工受市场范围限制".into(), body: "演示".into(), conversation: Some(conv.clone()), ..Default::default() }, NOW).unwrap();
+    store::picky_save(c, "只挑最要紧的。", "step", NOW).unwrap();
     // 2.0.0 第 15 期：这段对话换过的预设
-    store::set_preset(c, &conv_of(c, "companion"), Some("qwen")).unwrap();
-}
-
-fn conv_of(c: &Connection, role: &str) -> String {
-    c.query_row("SELECT uid FROM conversations WHERE role_uid = ?1 ORDER BY id LIMIT 1", [role], |r| r.get(0)).unwrap()
+    store::set_preset(c, &conv, Some("qwen")).unwrap();
 }
 
 #[test]
-fn roles_builtin_edit_reset_and_custom() {
+fn picky_is_the_only_role_and_saves_prompt_and_preset() {
     let c = memory_db();
-    let names: Vec<String> = store::roles_list(&c).unwrap().into_iter().map(|r| r.name).collect();
-    assert_eq!(names, ["Picky", "伴读", "审稿人", "编辑", "编码"]);
-
-    let edited = store::role_save(&c, &Role { line: "说话再短一点".into(), ..store::role_get(&c, "reviewer").unwrap() }, NOW).unwrap();
-    assert!(edited.builtin && edited.edited);
-    assert_eq!(store::roles_list(&c).unwrap().len(), 5, "改内置的不多出一个");
-
-    // 预设必填（第 15 期）：空的、没有的存不了；内置的没设过的是「日常」
-    let blank = Role { uid: String::new(), name: "导师".into(), mark: String::new(), line: String::new(), prompt: String::new(), model: String::new(), avatar: String::new(), builtin: false, edited: false };
-    assert_eq!(store::role_save(&c, &blank, NOW).unwrap_err(), "角色要挑一个预设。");
-    assert_eq!(store::role_save(&c, &Role { model: "没有的".into(), ..blank.clone() }, NOW).unwrap_err(), "没有这个预设。");
-    assert_eq!(store::roles_list(&c).unwrap().len(), 5, "存不了的没存进去");
-    assert!(store::roles_list(&c).unwrap().iter().all(|r| r.model == crate::gateway::presets::DAILY));
-    let mine = store::role_save(&c, &Role { model: "step".into(), ..blank }, NOW).unwrap();
-    assert_eq!(mine.model, "step");
-    assert_eq!(mine.mark, "导", "没给头像字就用名字的第一个字");
-    assert!(!mine.builtin);
-    assert_eq!(store::roles_list(&c).unwrap().last().unwrap().uid, mine.uid);
-    assert!(store::role_save(&c, &Role { name: " ".into(), ..mine.clone() }, NOW).is_err());
-
-    store::role_delete(&c, "reviewer").unwrap();
-    let back = store::role_get(&c, "reviewer").unwrap();
-    assert!(!back.edited && back.line == "专挑刺", "内置的删掉就是改回默认");
-    store::role_delete(&c, &mine.uid).unwrap();
-    assert!(store::role_get(&c, &mine.uid).is_err());
+    // 库里还没有那一行：照默认
+    let p = store::picky(&c).unwrap();
+    assert_eq!((p.uid.as_str(), p.name.as_str(), p.model.as_str()), ("pith", "Picky", crate::gateway::presets::DAILY));
+    store::ensure_picky(&c);
+    store::ensure_picky(&c);
+    assert_eq!(c.query_row("SELECT COUNT(*) FROM roles", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "补一次就够");
+    // 预设必填（第 15 期）：空的、没有的存不了
+    assert_eq!(store::picky_save(&c, "x", "", NOW).unwrap_err(), "要挑一个预设。");
+    assert_eq!(store::picky_save(&c, "x", "没有的", NOW).unwrap_err(), "没有这个预设。");
+    let saved = store::picky_save(&c, " 说话再短一点 ", "step", NOW).unwrap();
+    assert_eq!((saved.prompt.as_str(), saved.model.as_str(), saved.name.as_str()), ("说话再短一点", "step", "Picky"));
+    // 库里别的行（以前的角色）不读
+    c.execute("INSERT INTO roles (uid, name, mark, created_at, updated_at) VALUES ('reviewer', '审稿人', '审', ?1, ?1)", [NOW]).unwrap();
+    assert_eq!(store::picky(&c).unwrap(), saved);
+    // 12 期以前的默认提示词换成 Picky 的
+    c.execute("UPDATE roles SET name = 'Pith', prompt = '你是站主的研究助手。什么都能问：先给结论，再给依据和编号；该用哪个技能自己挑。' WHERE uid = 'pith'", []).unwrap();
+    let p = store::picky(&c).unwrap();
+    assert!(p.name == "Picky" && p.prompt.starts_with("你是 Picky"));
 }
 
 #[test]
@@ -68,20 +58,21 @@ fn history_replays_what_was_sent_and_the_transcripts() {
     use crate::gateway::{Message, Part, Role as Who};
     let c = memory_db();
     let kb = kbs::kb_create(&c, "读《国富论》", "", NOW).unwrap();
-    let uid = store::create(&c, "分工", "pith", std::slice::from_ref(&kb), None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", std::slice::from_ref(&kb), None, None, NOW).unwrap();
     let conv = store::get(&c, &uid).unwrap();
-    // 站主这一句：给人看的和发给模型的分开存；@ 请了别的角色就在开头说
-    let you = run::you_body(&c, &std::env::temp_dir(), &conv, "分工受什么限制？", "reviewer", "2026-11-26", None).unwrap();
+    // 站主这一句：给人看的和发给模型的分开存
+    let you = run::you_body(&c, &std::env::temp_dir(), &conv, "分工受什么限制？", "2026-11-26", None).unwrap();
     assert_eq!(you["text"], "分工受什么限制？");
+    assert!(you.get("role").is_none());
     let sent = you["sent"].as_str().unwrap();
-    assert!(sent.starts_with("（今天是 2026-11-26；这一问勾了知识库：读《国富论》。）") && sent.contains("「审稿人」") && sent.ends_with("分工受什么限制？"));
+    assert!(sent.starts_with("（今天是 2026-11-26；这一问勾了知识库：读《国富论》。）") && sent.ends_with("分工受什么限制？"));
     store::add_message(&c, &uid, "you", &you, NOW).unwrap();
     // Pith 的一回：问了一张问题卡（停在工具结果上）
     let turns = vec![
         Message { role: Who::Assistant, parts: vec![Part::ToolCall { call_id: "c1".into(), name: "ask_user".into(), input: json!({ "question": "哪一个？" }), signature: None }] },
         Message { role: Who::User, parts: vec![Part::ToolResult { call_id: "c1".into(), output: "问题卡已经给站主了。".into(), is_error: false, images: vec![] }] },
     ];
-    store::add_message(&c, &uid, "reviewer", &json!({ "paragraphs": [], "transcript": turns }), NOW).unwrap();
+    store::add_message(&c, &uid, "pith", &json!({ "paragraphs": [], "transcript": turns }), NOW).unwrap();
     // 1.0.x 的演示回答不进
     store::add_message(&c, &uid, "pith", &json!({ "mock": true, "paragraphs": ["演示"] }), NOW).unwrap();
     store::add_message(&c, &uid, "you", &json!({ "text": "斯密", "sent": "（今天是 2026-11-26。）\n\n斯密" }), NOW).unwrap();
@@ -116,9 +107,6 @@ impl crate::harness::tools::Env for DbEnv {
     fn kb_read(&self, req: &crate::harness::tools::KbRead) -> Result<String, String> {
         crate::kb::read::read(&self.0.lock().unwrap(), req)
     }
-    fn kb_chapter(&self, passage: i64) -> Result<(String, String), String> {
-        crate::kb::read::chapter_for_subagent(&self.0.lock().unwrap(), passage, false)
-    }
     fn web_fetch(&self, _ask: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
         Err("测试里不联网".into())
     }
@@ -134,7 +122,7 @@ fn two_turns_with_the_dev_brain_replay_cleanly() {
     crate::search::rebuild(&c).ok();
     let kb = kbs::kb_create(&c, "读书", "", NOW).unwrap();
     kbs::material_add(&c, &Material { kb, kind: "note".into(), title: "读书笔记".into(), body: "Wealth of Nations 讲什么：分工、交换和市场。".into(), ..Default::default() }, NOW).unwrap();
-    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
     let env = DbEnv(std::sync::Mutex::new(c));
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
     let model = MockModel::with_brain(spec, harness::brain::brain());
@@ -142,20 +130,20 @@ fn two_turns_with_the_dev_brain_replay_cleanly() {
     meter.now = || NOW.into();
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let sink = |_e: harness::Event| {};
-    let role = store::role_get(&env.0.lock().unwrap(), "pith").unwrap();
+    let role = store::picky(&env.0.lock().unwrap()).unwrap();
     let mut histories = Vec::new();
     let mut turns = Vec::new();
     for (n, q) in ["Wealth of Nations 讲什么？", "(120-100)/100 是多少"].iter().enumerate() {
         {
             let c = env.0.lock().unwrap();
             let conv = store::get(&c, &uid).unwrap();
-            let you = run::you_body(&c, &std::env::temp_dir(), &conv, q, "pith", "2026-11-26", None).unwrap();
+            let you = run::you_body(&c, &std::env::temp_dir(), &conv, q, "2026-11-26", None).unwrap();
             store::add_message(&c, &uid, "you", &you, NOW).unwrap();
         }
         let conv = store::get(&env.0.lock().unwrap(), &uid).unwrap();
         let history = run::history(&conv);
         histories.push(history.clone());
-        let ctx = Ctx { model: &model, effort: Some("medium"), strong: None, meter: &meter, conversation: Some(&uid), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+        let ctx = Ctx { model: &model, effort: Some("medium"), meter: &meter, conversation: Some(&uid), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
         let o = harness::run(&ctx, &prompt::system(&role), &Toolbox::main(), history, "chat");
         assert_eq!(o.ending, Ending::Done, "第 {} 句", n + 1);
         assert!(o.text.contains("模拟回答"));
@@ -210,7 +198,7 @@ fn reply_body_has_paragraphs_cards_and_the_transcript() {
 #[test]
 fn conversation_messages_stage_and_link() {
     let c = memory_db();
-    let uid = store::create(&c, "  一个很长很长的问题，  超过四十个字的话标题要截短，不然对话历史里放不下，所以要截短一点才好看  ", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "  一个很长很长的问题，  超过四十个字的话标题要截短，不然对话历史里放不下，所以要截短一点才好看  ", &[], None, None, NOW).unwrap();
     let conv = store::get(&c, &uid).unwrap();
     assert!(conv.title.ends_with("……") && conv.title.chars().count() == 42);
     for i in 0..6 {
@@ -249,7 +237,7 @@ fn sample_round_trips() {
     sample(&c);
     assert_eq!(store::list(&c).unwrap().len(), 1);
     assert_eq!(kbs::materials(&c, None).unwrap().len(), 2);
-    assert_eq!(store::roles_list(&c).unwrap().len(), 6, "自带的五个加样本里的一个");
+    assert_eq!(store::picky(&c).unwrap().model, "step", "样本里改过 Picky");
 }
 
 #[test]
@@ -280,7 +268,7 @@ pub(super) fn waiting_conv(c: &Connection) -> (String, crate::gateway::Message) 
         Part::ToolResult { call_id: "a1".into(), output: crate::harness::ask::PLACEHOLDER.into(), is_error: false, images: vec![] },
         Part::ToolResult { call_id: "c1".into(), output: "1+1 = 2".into(), is_error: false, images: vec![] },
     ];
-    let uid = store::create(c, "分工", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(c, "分工", &[], None, None, NOW).unwrap();
     store::add_message(c, &uid, "you", &json!({ "text": "分工", "sent": "（今天是 2026-12-03。）\n\n分工" }), NOW).unwrap();
     let o = Outcome {
         turns: vec![call.clone()],
@@ -372,7 +360,7 @@ fn a_new_message_retires_the_waiting_card() {
 fn old_question_cards_still_come_back() {
     // 2.0.0 以前存的问题卡（question + options）原样留在 body 里给界面画
     let c = memory_db();
-    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
     store::add_message(&c, &uid, "pith", &json!({ "paragraphs": ["你想从哪个方向看？"], "ask": { "question": "先看哪一个？", "options": ["斯密", "Stigler"] }, "ending": "asked" }), NOW).unwrap();
     let conv = run::for_ui(store::get(&c, &uid).unwrap(), false);
     assert_eq!(conv.messages[0].body["ask"]["options"][1], "Stigler");
@@ -384,7 +372,7 @@ fn old_question_cards_still_come_back() {
 fn gate_of<'a>(conv: &str, toolbox: &'a crate::harness::tools::Toolbox) -> (env::ChatGate<'a>, std::sync::Arc<std::sync::Mutex<run::LiveView>>, run::Slot) {
     let view = std::sync::Arc::new(std::sync::Mutex::new(run::LiveView::default()));
     let slot: run::Slot = std::sync::Arc::new(std::sync::Mutex::new(None));
-    (env::ChatGate { conv: conv.into(), author: "pith".into(), view: view.clone(), signal: slot.clone(), message: std::sync::Mutex::new(None), label: "模拟".into(), kb: None, toolbox, guests_saved: std::sync::Mutex::new(0) }, view, slot)
+    (env::ChatGate { conv: conv.into(), view: view.clone(), signal: slot.clone(), message: std::sync::Mutex::new(None), label: "模拟".into(), kb: None, toolbox }, view, slot)
 }
 
 /// 等到闸门挂出卡，交回卡的号
@@ -488,13 +476,9 @@ fn a_card_that_cannot_be_kept_is_not_shown() {
         files: None,
         skills: Vec::new(),
         gate: Some(gate),
-        make_guest: None,
         undo: None,
         pen: std::sync::Mutex::new(None),
         title: String::new(),
-        crew: None,
-        layer: None,
-        spawn: None,
     };
     let mut card = AskCard::parse(&json!({ "questions": [{ "question": "先看哪一个？", "header": "方向", "multiSelect": false, "options": [{ "label": "斯密", "description": "" }, { "label": "Stigler", "description": "" }] }] })).unwrap();
     card.stamp();
@@ -519,7 +503,7 @@ fn a_run_cut_off_by_quitting_keeps_what_it_had_written() {
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};
     let c = memory_db();
-    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
     store::add_message(&c, &uid, "you", &json!({ "text": "分工是什么" }), NOW).unwrap();
     let runs = run::Runs::default();
     let view = Arc::new(Mutex::new(run::LiveView { text: "分工是把一件活拆开。\n\n第二段写到一半".into(), ..Default::default() }));
@@ -539,7 +523,7 @@ fn a_run_cut_off_by_quitting_keeps_what_it_had_written() {
     left[0].give_back();
     assert_eq!(runs.abandon().len(), 1);
     // 什么都没写出来的不存
-    let empty = store::create(&c, "空", "pith", &[], None, None, NOW).unwrap();
+    let empty = store::create(&c, "空", &[], None, None, NOW).unwrap();
     store::add_message(&c, &empty, "you", &json!({ "text": "在吗" }), NOW).unwrap();
     let runs = run::Runs::default();
     runs.watch(&empty, Arc::default(), Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)));

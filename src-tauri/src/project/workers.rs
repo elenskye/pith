@@ -1,25 +1,12 @@
-//! 「工」划文件、同一个项目同时只让一回改文件。
-//! 划文件源自 Peck 的 `harness/agents.rs`（`covers`、`overlap`），照 Pith 改写：Pith 的「工」一批里并行跑、跑完主对话才接着走，
-//! 所以不排队，重叠的直接拒（`harness::tools::Toolbox::run_all`）。
+//! 同一个项目同时只让一回改文件。
 //!
 //! 几个项目的对话各跑各的；同一个项目里，一回第一次要改文件（写、补丁、跑命令、引擎出文件、撤销）时先拿到这个项目的「笔」，
 //! 拿不到就等（状态行写明在等哪段对话），这一回结束才放下。只读的一回不用等。
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
-
-/// `outer` 盖住 `path`（同一个，或者在它下面）
-pub fn covers(outer: &Path, path: &Path) -> bool {
-    path.starts_with(outer)
-}
-
-/// 两组有没有重叠（谁盖住谁都算）
-pub fn overlap(a: &[PathBuf], b: &[PathBuf]) -> bool {
-    a.iter().any(|x| b.iter().any(|y| covers(x, y) || covers(y, x)))
-}
 
 /// 每个项目的笔在谁手里：项目 uid → （对话 uid, 对话标题, 同一段对话拿了几次）
 type Holders = HashMap<String, (String, String, usize)>;
@@ -114,16 +101,6 @@ pub fn holder(project: &str) -> Option<String> {
 mod tests {
     use super::*;
     use std::sync::Arc;
-
-    #[test]
-    fn areas_overlap_when_one_covers_the_other() {
-        let p = |s: &str| PathBuf::from(s);
-        assert!(overlap(&[p("/r/src")], &[p("/r/src/a.rs")]));
-        assert!(overlap(&[p("/r/src/a.rs")], &[p("/r/src")]));
-        assert!(overlap(&[p("/r")], &[p("/r/tests")]));
-        assert!(!overlap(&[p("/r/src/a.rs")], &[p("/r/src/ab.rs")]));
-        assert!(!overlap(&[p("/r/src")], &[p("/r/tests"), p("/r/README.md")]));
-    }
 
     #[test]
     fn one_round_per_project_holds_the_pen_and_others_wait() {

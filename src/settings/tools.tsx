@@ -1,5 +1,5 @@
 // 工具的小图标（说明书、插件小窗共用）：照名字的前缀挑一个 Lucide；影响（只读 / 会写 / 花钱）一个小记号。
-import { Calculator, Coins, Eye, FilePen, FileText, FileType, FolderSearch, Globe, Library, ListChecks, MessageCircleQuestionMark, PenLine, Quote, Sheet, SlidersHorizontal, Sparkles, Sprout, Terminal, Users, Wrench, type LucideIcon } from "lucide-react";
+import { Calculator, Coins, Eye, FilePen, FileText, FileType, FolderSearch, Globe, Library, ListChecks, MessageCircleQuestionMark, PenLine, Quote, Sheet, SlidersHorizontal, Sparkles, Sprout, Terminal, Wrench, type LucideIcon } from "lucide-react";
 import type { HandbookTool } from "@/shared/ipc";
 
 const TOOL_ICONS: [RegExp, LucideIcon][] = [
@@ -14,7 +14,6 @@ const TOOL_ICONS: [RegExp, LucideIcon][] = [
   [/^read_file|^list_|glob|grep/, FolderSearch],
   [/ask/, MessageCircleQuestionMark],
   [/plan/, ListChecks],
-  [/delegate|crew|role/, Users],
   [/cite|quote/, Quote],
   [/calc|compute/, Calculator],
   [/skill/, Sparkles],
@@ -30,36 +29,5 @@ export function Effect({ effect }: { effect: HandbookTool["effect"] }) {
     <i className={`tl-fx is-${effect}`} title={name} aria-label={name} role="img">
       <I size={12} strokeWidth={2} />
     </i>
-  );
-}
-
-/** 一排工具的小图标（按插件分小组），悬停出工具名；给了 onTool 就能点（跳到它的插件） */
-export function ToolRow({ tools, onTool }: { tools: { name: string; plugin?: string }[]; onTool?: (t: { name: string; plugin?: string }) => void }) {
-  if (tools.length === 0) return null;
-  const groups: { plugin: string; items: { name: string; plugin?: string }[] }[] = [];
-  for (const t of tools) {
-    const p = t.plugin ?? "";
-    const g = groups.find((x) => x.plugin === p) ?? (groups.push({ plugin: p, items: [] }), groups[groups.length - 1]);
-    g.items.push(t);
-  }
-  return (
-    <div className="hb-tools">
-      {groups.map((g) => (
-        <span key={g.plugin} className="hb-tool-g">
-          {g.items.map((t) => {
-            const I = toolIcon(t.name);
-            return onTool ? (
-              <button key={t.name} className="hb-tool" title={t.name} aria-label={t.name} onClick={() => onTool(t)}>
-                <I size={15} strokeWidth={1.7} />
-              </button>
-            ) : (
-              <span key={t.name} className="hb-tool" title={t.name} aria-label={t.name} role="img">
-                <I size={15} strokeWidth={1.7} />
-              </span>
-            );
-          })}
-        </span>
-      ))}
-    </div>
   );
 }

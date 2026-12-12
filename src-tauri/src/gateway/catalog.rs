@@ -8,7 +8,7 @@
 //!   （`model.cny_per_usd`，默认 `CNY_PER_USD`）折算。缓存写不用填：Anthropic、OpenAI 按输入的 1.25 倍，别家和输入一样。
 //! - 登记：设置里的模型启动时、改了以后登记成 `&'static ModelSpec`（同样的内容不再造一份，活到 App 退出），
 //!   推荐的模型总能按 id 找到（测试、删掉以后账本里的旧名字也查得到价）。
-//! - 输出上限：对话、子代理这些流式请求照模型的最大输出发（`stream_max_output`，输入太长时让位），不流式的小调用各自写小上限。
+//! - 输出上限：对话这些流式请求照模型的最大输出发（`stream_max_output`，输入太长时让位），不流式的小调用各自写小上限。
 
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
@@ -278,7 +278,7 @@ pub fn recommended() -> Vec<ModelDef> {
     use Provider::*;
     use Thinking::*;
     vec![
-        // 极低成本，快速问答、子代理；偏英文。思考关不掉，默认 max；超过 20 万 token 的请求整条换价
+        // 极低成本，快速问答；偏英文。思考关不掉，默认 max；超过 20 万 token 的请求整条换价
         ModelDef { above: Some(Tier { tokens: 200_000, input: 0.30, output: 1.50, cache_read: 0.012 }), ..def(Meta, "muse-ember-1.0", "Muse Ember", 1_048_576, 524_288, Always, &["minimal", "low", "medium", "high", "xhigh", "max"], "max", true, (0.10, 0.50, 0.004)) },
         // 性价比高，偏英文。最大输入 922,000；超过 27.2 万 token 整条换价
         ModelDef { above: Some(Tier { tokens: 272_000, input: 2.0, output: 7.50, cache_read: 0.10 }), ..def(Openai, "gpt-6.1-terra", "GPT-6.1 Terra", 922_000, 128_000, Switch, &["low", "medium", "high", "xhigh", "max"], "medium", true, (1.0, 5.0, 0.05)) },
@@ -450,7 +450,7 @@ pub fn price_of(api_name: &str) -> Option<PriceRow> {
     by_api_name(None, api_name).map(|m| m.price)
 }
 
-/// 流式请求（对话、子代理）的输出上限：这个模型的最大输出；输入太长时让出位置，加起来不超过上下文。最少 1024
+/// 流式请求（对话）的输出上限：这个模型的最大输出；输入太长时让出位置，加起来不超过上下文。最少 1024
 pub fn stream_max_output(m: &ModelSpec, input_estimate: u64) -> u32 {
     let room = m.context.saturating_sub(input_estimate);
     (m.max_output as u64).min(room).max(1024) as u32

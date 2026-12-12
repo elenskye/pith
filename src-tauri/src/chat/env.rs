@@ -10,9 +10,9 @@ use crate::AppHandle;
 use tauri::Manager;
 
 use super::run::{ATTACH, LiveView, Signal, Slot, held, reply_body, save_reply};
-use super::{guest, refs, store};
+use super::{refs, store};
 use crate::AppState;
-use crate::gateway::{Model, keys};
+use crate::gateway::keys;
 use crate::harness::ask::{Answer, Gate, Reply};
 use crate::harness::tools::{Env, KbFound, KbRead, LibHit, Toolbox, WebAsk, WebRead};
 use crate::harness::{self, AskCard, Asked, Ending, Step};
@@ -55,9 +55,6 @@ pub fn describe_item(c: &rusqlite::Connection, id: i64) -> Result<String, String
     Ok(lines.join("\n"))
 }
 
-/// 被请来的角色用哪个模型：交它的预设，回模型和想多深（2.0.0 第 12 期）
-pub type MakeGuest<'a> = dyn Fn(&str) -> Result<(Box<dyn Model>, Option<&'static str>), String> + Send + Sync + 'a;
-
 /// Agent 的工具碰到的外面：数据库、本机模型、联网（不碰 Tauri：App 和真实验收共用这一套）
 pub struct ChatEnv<'a> {
     pub state: &'a AppState,
@@ -80,39 +77,17 @@ pub struct ChatEnv<'a> {
     pub skills: Vec<crate::plugins::Skill>,
     /// ASK 卡的闸门（App 里的对话才有；没有的问不了）
     pub gate: Option<ChatGate<'a>>,
-    /// 请来的角色用的模型（2.0.0 第 12 期）：它自己角色的预设（不看这段对话换过的，第 15 期）→ 模型、想多深。没有的请不了
-    pub make_guest: Option<Box<MakeGuest<'a>>>,
     /// 这一回的快照（项目里的对话、机器上 git 能用才有；2.0.0 第 6 期）
     pub undo: Option<crate::project::undo::Recorder>,
     /// 这个项目的笔（2.0.0 第 7 期）：第一次改文件时拿，这一回结束放下
     pub pen: Mutex<Option<crate::project::workers::Pen>>,
     /// 这段对话的标题（别的对话等笔时写在状态行上）
     pub title: String,
-    /// 「工」「审」的模型（项目里的对话才有）
-    pub crew: Option<CrewModels>,
-    /// 项目层的系统提示（「工」「审」也带）
-    pub layer: Option<String>,
-    /// 派到后台（2.0.0 第 13 期，`super::tasks`）：主对话才有；后台的活、子代理、测试没有
-    pub spawn: Option<Box<Spawn<'a>>>,
-}
-
-/// 派一件后台的活：交回给模型看的一句
-pub type Spawn<'a> = dyn Fn(&crate::harness::crew::TaskAsk) -> Result<String, String> + Send + Sync + 'a;
-
-/// 子代理用的模型（预设「用在哪」的「工」「审」「查」三格）
-pub struct CrewModels {
-    pub worker: Box<dyn Model>,
-    pub worker_effort: Option<&'static str>,
-    pub review: Box<dyn Model>,
-    pub review_effort: Option<&'static str>,
-    pub find: Box<dyn Model>,
-    pub find_effort: Option<&'static str>,
 }
 
 /// App 里的闸门：卡片给界面（`LiveView::ask`）、存进库，等站主
 pub struct ChatGate<'a> {
     pub conv: String,
-    pub author: String,
     pub view: Arc<Mutex<LiveView>>,
     pub signal: Slot,
     /// 这一回存成的那条消息（接着开的一回一开始就有）
@@ -120,8 +95,6 @@ pub struct ChatGate<'a> {
     pub label: String,
     pub kb: Option<(String, String)>,
     pub toolbox: &'a Toolbox,
-    /// 停在 ASK 卡上先存那一条时，已经替它存下的请来的角色（几条）
-    pub guests_saved: Mutex<usize>,
 }
 
 impl ChatGate<'_> {
@@ -256,15 +229,12 @@ impl ChatEnv<'_> {
         let card = serde_json::to_value(gate.card).map_err(crate::common::err)?;
         // 快照在库的锁外面拍（要跑 git）
         let undo = self.undo.as_ref().and_then(|u| u.finish());
-        let (at, saved) = self.state.with_db(|c| {
+        let at = self.state.with_db(|c| {
             // 消息和卡一起存：只存下一半（有消息没卡）的话，站主看到一张答不了的卡
             let tx = crate::common::Tx::begin(c)?;
             let mut message = g.message.lock().map_err(|_| "内部错误".to_string())?;
             // 号照这一支的表接着编（2.0.3）：先存过的那一条不算（整条重写）
             let mut turn = super::numbers::Turn::load(c, &g.conv, *message)?;
-            // 请来的角色先存（排在这一回的回答前面）
-            let mut done = g.guests_saved.lock().map_err(|_| "内部错误".to_string())?;
-            guest::save(c, &g.conv, &g.author, &o.guests[(*done).min(o.guests.len())..], &mut turn, &now)?;
             let cites = turn.cites(c, &o.text)?;
             let mut body = reply_body(
                 &o,
@@ -275,18 +245,15 @@ impl ChatEnv<'_> {
             if let Some(r) = &undo {
                 body["undo"] = json!(r);
             }
-            let id = save_reply(c, &g.conv, &g.author, *message, &body, &now)?;
+            let id = save_reply(c, &g.conv, store::PICKY, *message, &body, &now)?;
             store::pending_put(c, &g.conv, &store::Pending { message: id, call_id: gate.call_id.into(), card, results }, &now)?;
             tx.commit()?;
-            // 提交成了才记：没存成的角色下回（`save_answer`）还要存
-            *done = o.guests.len();
             *message = Some(id);
-            Ok((store::position_of(c, id)?, *done))
+            store::position_of(c, id)
         })?;
-        // 界面：这一回接着写进存下的那条，对话刷新以后不再单画它和先存的角色（库的锁外面拿 view 的锁）
+        // 界面：这一回接着写进存下的那条，对话刷新以后不再单画它（库的锁外面拿 view 的锁）
         if let Ok(mut v) = g.view.lock() {
             v.into = Some(at);
-            v.guests_saved = saved;
         }
         Ok(())
     }
@@ -321,8 +288,8 @@ impl ChatEnv<'_> {
         Ok(())
     }
 
-    /// 改文件、跑命令、撤销（`project::act`）。`files` 是「工」时只能写划给它的几块；`choose` 弹卡（「工」不弹）
-    fn act(&self, name: &str, input: &Value, vision: bool, files: &crate::project::read::Files, choose: &dyn Fn(&AskCard) -> Option<String>) -> Result<crate::project::handoff::Said, String> {
+    /// 改文件、跑命令、撤销（`project::act`）；要问站主的弹卡（`choose`）
+    fn act(&self, name: &str, input: &Value, vision: bool, files: &crate::project::read::Files) -> Result<crate::project::handoff::Said, String> {
         let p = self.project.as_ref().ok_or("这段对话不在项目里。")?;
         let conv = self.conversation.as_deref().ok_or("这段对话不在项目里。")?;
         if !crate::project::act::READS.contains(&name) {
@@ -341,6 +308,7 @@ impl ChatEnv<'_> {
         };
         let last = || self.state.with_db(|c| store::last_round(c, conv));
         let mark = |id: i64| self.state.with_db(|c| store::mark_undone(c, id, &crate::text::now_iso()));
+        let choose = |card: &AskCard| self.choose(card);
         let act = crate::project::act::Act {
             files,
             data: &self.state.paths.root,
@@ -348,7 +316,7 @@ impl ChatEnv<'_> {
             conversation: conv,
             recorder: self.undo.as_ref().unwrap_or(&none),
             cancel: self.cancel,
-            choose,
+            choose: &choose,
             others: &others,
             images: &self.state.paths.chat_images,
             last_round: &last,
@@ -358,7 +326,7 @@ impl ChatEnv<'_> {
     }
 
     /// Word 正开着 `open` 这份时的 Word 写工具（`super::opened`）：先预览出改动卡，站主勾了、Word 里关了这份才真写。
-    /// 问不了站主的（后台的活）不写；卡出来以后这份被存过的，重新预览、重新出卡
+    /// 问不了站主的不写；卡出来以后这份被存过的，重新预览、重新出卡
     fn engine_shown(&self, caller: &crate::engines::Caller, f: &crate::project::read::Files, name: &str, input: &Value, vision: bool, open: &std::path::Path) -> Result<crate::engines::Said, String> {
         use super::opened;
         let stop = || self.cancel.load(Ordering::SeqCst);
@@ -439,28 +407,10 @@ impl Env for ChatEnv<'_> {
         self.state.with_db(|c| refs::read(c, &store::get(c, me)?, uid))
     }
 
-    /// 请一个角色（2.0.0 第 12 期）：按名字找，在答的这个请不了自己；用它自己角色的预设（第 15 期：不看这段对话换过的），
-    /// 看这段对话写成的文字
-    fn guest(&self, role: &str) -> Result<harness::tools::Guest, String> {
-        let (Some(me), Some(make)) = (&self.conversation, &self.make_guest) else { return Err("这里请不了别的角色。".into()) };
-        let author = self.gate.as_ref().map(|g| g.author.clone()).unwrap_or_default();
-        let (role, asker, context) = self.state.with_db(|c| {
-            let conv = store::get(c, me)?;
-            let asker = guest::asker(c, &conv.role, &author)?;
-            Ok((guest::find(c, role, &asker.uid)?, asker.name, guest::context(c, &conv)?))
-        })?;
-        let (model, effort) = make(role.model.trim())?;
-        Ok(harness::tools::Guest { role, model, effort, context, asker })
-    }
-
-    fn plugins_off(&self) -> Vec<String> {
-        crate::plugins::off(self.state)
-    }
-
     /// 关掉的插件带的技能读不到（这一回开头之后才关的也一样）
     fn skill(&self, name: &str) -> Result<String, String> {
         let name = name.trim().trim_start_matches('/');
-        let off = self.plugins_off();
+        let off = crate::plugins::off(self.state);
         let usable: Vec<&crate::plugins::Skill> = self.skills.iter().filter(|s| crate::plugins::skill_on(s, &off)).collect();
         usable.iter().find(|s| s.name == name).map(|s| crate::plugins::render(s)).ok_or_else(|| format!("没有叫 {name} 的技能。能用的有：{}", usable.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join("、")))
     }
@@ -477,7 +427,7 @@ impl Env for ChatEnv<'_> {
         let f = self.files.as_deref().ok_or_else(|| format!("项目「{}」的主文件夹 {} 不在了。", p.name, p.root))?;
         let now = crate::text::now_iso();
         if crate::project::act::NAMES.contains(&name) {
-            return self.act(name, input, vision, f, &|card: &AskCard| self.choose(card));
+            return self.act(name, input, vision, f);
         }
         match name {
             "handoff_write" => {
@@ -512,42 +462,6 @@ impl Env for ChatEnv<'_> {
                 ..Default::default()
             }),
         }
-    }
-
-    /// 「工」的项目工具：读的照旧，写、跑命令只能碰划给它的几块，不弹卡
-    fn project_scoped(&self, name: &str, input: &Value, vision: bool, only: &[std::path::PathBuf]) -> Result<crate::project::handoff::Said, String> {
-        if !crate::harness::tools::WORKER_PROJECT.contains(&name) && name != "apply_patch" {
-            return Err(format!("「工」用不了 {name}。"));
-        }
-        let p = self.project.as_ref().ok_or("这段对话不在项目里。")?;
-        let f = self.files.as_deref().ok_or_else(|| format!("项目「{}」的主文件夹 {} 不在了。", p.name, p.root))?;
-        if crate::project::act::NAMES.contains(&name) {
-            return self.act(name, input, vision, &f.with_only(only.to_vec()), &|_| None);
-        }
-        crate::project::read::call(f, name, input).map(|text| crate::project::handoff::Said { text, ..Default::default() })
-    }
-
-    fn work_areas(&self, paths: &[String]) -> Result<Vec<std::path::PathBuf>, String> {
-        let f = self.files.as_deref().ok_or("「工」只在项目里的对话能派。")?;
-        if paths.is_empty() {
-            return Err("派「工」要写 paths：划给它能改的文件或文件夹（相对主文件夹）。".into());
-        }
-        paths.iter().map(|p| f.writable_area(p).map_err(|e| format!("划给「工」的 {p}：{e}"))).collect()
-    }
-
-    fn round_diff(&self) -> Result<String, String> {
-        if self.project.is_none() {
-            return Err("这段对话不在项目里，没有改动可审：要核一份草稿就写 draft。".into());
-        }
-        self.undo.as_ref().map(|u| u.diff()).ok_or_else(|| "这台机器上 git 用不了，拿不到这一回的改动。".into())
-    }
-
-    fn project_layer(&self) -> Option<String> {
-        self.layer.clone()
-    }
-
-    fn crew(&self) -> Option<harness::tools::Crew<'_>> {
-        self.crew.as_ref().map(|c| harness::tools::Crew { worker: (c.worker.as_ref(), c.worker_effort), review: (c.review.as_ref(), c.review_effort), find: (c.find.as_ref(), c.find_effort) })
     }
 
     /// 起项目（`project_init`）：这段对话从此属于它
@@ -670,25 +584,9 @@ impl Env for ChatEnv<'_> {
         self.state.with_db(|c| crate::kb::read::read(c, req))
     }
 
-    fn kb_chapter(&self, passage: i64) -> Result<(String, String), String> {
-        self.state.with_db(|c| crate::kb::read::chapter_for_subagent(c, passage, false))
-    }
-
-    fn evidence(&self) -> Result<String, String> {
-        let uid = self.conversation.as_deref().ok_or("这里拿不到这段对话的证据账。")?;
-        self.state.with_db(|c| super::evidence::quotes(c, uid, super::evidence::QUOTES_CHARS))
-    }
-
     fn saved_calcs(&self) -> crate::chat::calcs::Calcs {
         let Some(uid) = self.conversation.as_deref() else { return Default::default() };
         self.state.with_db(|c| crate::chat::calcs::saved_calcs(c, uid)).unwrap_or_default()
-    }
-
-    fn background(&self, ask: &crate::harness::crew::TaskAsk) -> Result<String, String> {
-        match &self.spawn {
-            Some(s) => s(ask),
-            None => Err("这里派不了后台的活：在这一回里做（不写 background）。".into()),
-        }
     }
 
     fn web_fetch(&self, ask: &WebAsk) -> Result<WebRead, String> {

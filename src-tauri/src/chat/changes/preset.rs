@@ -1,4 +1,4 @@
-//! 换预设（2.0.0 第 15 期起只换这段对话的，`conversations.preset`）：撤销 = 换回原来的（原来没换过就跟回角色的；之后又换过就不撤）。
+//! 换预设（2.0.0 第 15 期起只换这段对话的，`conversations.preset`）：撤销 = 换回原来的（原来没换过就跟回 Picky 的；之后又换过就不撤）。
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -30,15 +30,15 @@ pub(super) fn preset_conv(d: &Doer, on_card: Option<&str>) -> Result<String, Str
     on_card.filter(|u| !u.is_empty()).or(d.conversation).map(str::to_string).ok_or_else(|| "这里换不了预设：只在对话里能换。".to_string())
 }
 
-/// 这段对话的主角色这一回实际用的预设（id、名字）和这段对话换过的（没换过是 None）
+/// 这段对话这一回实际用的预设（id、名字）和这段对话换过的（没换过是 None）
 pub(super) fn preset_now(c: &Connection, conv: &str) -> Result<(String, String, Option<String>), String> {
     let v = crate::chat::store::get(c, conv)?;
     let name = crate::gateway::presets::label_in(c, &v.preset_effective);
     Ok((v.preset_effective, name, v.preset))
 }
 
-/// 换预设（2.0.0 第 15 期，站主 12-05 定）：和输入框下面那个预设按钮一样，只换这段对话主角色的（`conversations.preset`），
-/// 别的对话、角色自己的都不动
+/// 换预设（2.0.0 第 15 期，站主 12-05 定）：和输入框下面那个预设按钮一样，只换这段对话的（`conversations.preset`），
+/// 别的对话、Picky 自己的都不动
 fn preset_plan(d: &Doer, c: &Connection, input: &Value) -> Result<Plan, String> {
     let want = text(input, "preset");
     if want.is_empty() {
@@ -54,9 +54,9 @@ fn preset_plan(d: &Doer, c: &Connection, input: &Value) -> Result<Plan, String> 
     if using == p.id {
         return Ok(plan_of("chat_preset", Vec::new(), None));
     }
-    // 换成的就是主角色自己的预设：存空的（跟回角色，`store::set_preset` 也这么存；撤销时比的是存下的）
-    let to = if crate::chat::store::role_preset(c, &conv)? == p.id { String::new() } else { p.id.clone() };
-    // 撤销时写回去的：这段对话原来换过的（没换过是空的，撤销时跟回角色的）
+    // 换成的就是 Picky 自己的预设：存空的（跟回 Picky，`store::set_preset` 也这么存；撤销时比的是存下的）
+    let to = if crate::chat::store::picky(c)?.model == p.id { String::new() } else { p.id.clone() };
+    // 撤销时写回去的：这段对话原来换过的（没换过是空的，撤销时跟回 Picky 的）
     let op = Op::Preset { preset: to, from: raw.unwrap_or_default(), conversation: Some(conv) };
     Ok(plan_of("chat_preset", vec![change(0, "这段对话".into(), "预设", Some(before), Some(p.name.clone()), &op)], None))
 }
@@ -78,7 +78,7 @@ pub(super) fn undo(state: &AppState, undo: &Value) -> Result<(), String> {
         if crate::chat::store::preset_of(c, conv)?.unwrap_or_default() != to {
             return Err("之后又换过预设，这一步撤不回了。".into());
         }
-        // 原来那个预设后来删掉了：跟回角色的（不报错）
+        // 原来那个预设后来删掉了：跟回 Picky 的（不报错）
         let from = Some(from).filter(|f| crate::gateway::presets::known_ids(c).iter().any(|k| k == f));
         crate::chat::store::set_preset(c, conv, from)
     })

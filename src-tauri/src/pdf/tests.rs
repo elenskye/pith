@@ -441,8 +441,6 @@ fn pdf_tools_are_listed_with_the_engines_descriptions() {
     assert!(!text_only.iter().any(|t| t.name == "pdf_render"));
     let read = text_only.iter().find(|t| t.name == "pdf_read").unwrap();
     assert!(read.input_schema["properties"].get("images").is_none() && read.description.contains("看不了图"));
-    let sub: Vec<String> = crate::harness::tools::Toolbox::subagent().specs().into_iter().map(|t| t.name).collect();
-    assert!(sub.contains(&"pdf_read".to_string()) && !sub.contains(&"pdf_mathpix".to_string()), "子代理不花钱");
     // txt_* 的说明写 FILE-3
     assert!(main.iter().find(|t| t.name == "txt_read").unwrap().description.contains("FILE-3"));
 }

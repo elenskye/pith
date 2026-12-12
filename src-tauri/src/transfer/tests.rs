@@ -85,7 +85,7 @@ fn later_sample(c: &Connection, paths: &DataPaths, dir: &Path, item: i64) {
     const LATER: &str = "2026-12-05T11:00:00.000Z";
     let kb: String = one(c, "SELECT uid FROM knowledge_bases ORDER BY id LIMIT 1");
     let p: i64 = one(c, "SELECT MIN(id) FROM passages");
-    let conv = chats::create(c, "分工和市场", "pith", std::slice::from_ref(&kb), None, None, NOW).unwrap();
+    let conv = chats::create(c, "分工和市场", std::slice::from_ref(&kb), None, None, NOW).unwrap();
     let asked = chats::add_message_id(c, &conv, "you", &json!({ "text": "分工和市场", "sent": "分工和市场" }), NOW).unwrap();
     let reply = |text: &str| {
         let turns = vec![
@@ -167,7 +167,7 @@ fn exercise(c: &Connection) {
             assert_eq!(crate::concept::store::alignment_load(c, &t.uid, &other).unwrap(), Some(al));
         }
     }
-    crate::chat::store::roles_list(c).unwrap();
+    crate::chat::store::picky(c).unwrap();
     for s in crate::chat::store::list(c).unwrap() {
         crate::chat::store::get(c, &s.uid).unwrap();
         crate::project::store::of_conversation(c, &s.uid).unwrap();

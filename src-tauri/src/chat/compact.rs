@@ -168,15 +168,6 @@ fn render(ms: &[store::Message], prior: Option<&SummaryMark>, budget_chars: usiz
             }
             continue;
         }
-        // 后台的活交回的（2.0.0 第 13 期）：照给模型的历史那样写
-        if m.author == super::tasks::AUTHOR {
-            out.push_str(&format!("\n{}\n", super::tasks::history_text(&m.body)));
-            continue;
-        }
-        // 请来的角色那一条：请它的那一回的工具结果里有它的原话
-        if super::guest::is_guest(&m.body) {
-            continue;
-        }
         let turns = evidence::turns_of(&m.body);
         if turns.is_empty() {
             let text = m.body.get("paragraphs").and_then(Value::as_array).map(|ps| ps.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n\n")).unwrap_or_default();

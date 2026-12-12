@@ -5,7 +5,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::Connection;
-use serde_json::Value;
 
 use crate::gateway::{Message, Part};
 use crate::kb::cite::Handle;
@@ -38,22 +37,22 @@ pub fn parse_calc(output: &str) -> Option<(u32, Calc)> {
 /// 一段对话（或这一回）的工具结果里：读到的编号、算过的。只认工具真交回了原文的（`chat::evidence::delivered`）：
 /// 模型自己写的字带回来的、材料和网页正文里本来就有的编号写法都不算
 pub fn seen_in(msgs: &[Message]) -> Seen {
-    let mut names: HashMap<&str, (&str, &Value)> = HashMap::new();
+    let mut names: HashMap<&str, &str> = HashMap::new();
     let mut out = Seen::default();
     for m in msgs {
         for p in &m.parts {
             match p {
-                Part::ToolCall { call_id, name, input, .. } => {
-                    names.insert(call_id, (name, input));
+                Part::ToolCall { call_id, name, .. } => {
+                    names.insert(call_id, name);
                 }
                 Part::ToolResult { call_id, output, is_error: false, .. } => match names.get(call_id.as_str()).copied() {
-                    Some((name, input)) if crate::chat::evidence::echoes(name, input) => {}
-                    Some(("calculate", _)) => {
+                    Some(name) if crate::chat::evidence::echoes(name) => {}
+                    Some("calculate") => {
                         if let Some((n, c)) = parse_calc(output) {
                             out.calcs.insert(n, c);
                         }
                     }
-                    Some((name, input)) => out.handles.extend(crate::chat::evidence::delivered(name, input, output)),
+                    Some(name) => out.handles.extend(crate::chat::evidence::delivered(name, output)),
                     None => {}
                 },
                 _ => {}

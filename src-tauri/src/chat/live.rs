@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::body::paragraphs;
 use super::store;
@@ -19,20 +19,14 @@ use crate::kb::cite;
 #[serde(rename_all = "camelCase")]
 pub struct LiveView {
     pub run: String,
-    /// 谁在答（角色 uid）
-    pub author: String,
     pub steps: Vec<Step>,
     /// 正在写的正文
     pub text: String,
     pub started_at: String,
     /// 停在闸门上等站主的 ASK 卡（2.0.0 第 5 期）
     pub ask: Option<AskCard>,
-    /// 任务板：这一回派的「工」「审」（2.0.0 第 7 期）
-    pub board: Vec<harness::BoardItem>,
     /// 任务清单（2.0.0 第 11 期）
     pub plan: Vec<harness::PlanItem>,
-    /// 这一回请来的角色答的（2.0.0 第 12 期）：和存下的那一条同一个样子（`guest::body`）
-    pub guests: Vec<Value>,
     /// 这一回改的库（2.0.0 第 14 期）：「改了 3 条 · 撤销」，不带怎么撤
     pub changes: Vec<harness::perms::Row>,
     /// 同上，带怎么撤：只给 Rust（退出时没答完、出错了，存进 body 还能撤），不给界面
@@ -40,9 +34,7 @@ pub struct LiveView {
     pub kept: Vec<harness::perms::Row>,
     /// 这一回接着写进的那条消息的位置（停在 ASK 卡上先存过的、答了卡接着开的一回）：界面不再单画那一条，只画这一回
     pub into: Option<i64>,
-    /// 这一回请来的角色已经存进对话的有几条（停在 ASK 卡上时先存的）：对话刷新过（看得到 `into` 那一条）就不再画这几条
-    pub guests_saved: usize,
-    /// 编号表（2.0.3，这一支到这一回开始、加上这一回请来的角色引的）和站主这一回写的光秃秃的号：正在写的正文照它换号
+    /// 编号表（2.0.3，这一支到这一回开始）和站主这一回写的光秃秃的号：正在写的正文照它换号
     #[serde(skip)]
     pub turn: super::numbers::Turn,
     /// 正在写的正文里查过库的编号、其中库里没有的
@@ -73,7 +65,6 @@ struct Live {
     view: Arc<Mutex<LiveView>>,
     cancel: Arc<AtomicBool>,
     signal: Slot,
-    author: String,
     /// 这一回的结果有人存了（平时是它自己的线程；退出时没等到它收尾，`window::drain` 替它存已经写出来的）
     saved: Arc<AtomicBool>,
 }
@@ -81,7 +72,6 @@ struct Live {
 /// 退出时还没收尾的一回：已经写出来的
 pub struct Half {
     pub conv: String,
-    pub author: String,
     pub view: LiveView,
     saved: Arc<AtomicBool>,
 }
@@ -104,17 +94,15 @@ pub struct Claim {
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) signal: Slot,
     pub(super) saved: Arc<AtomicBool>,
-    pub(super) author: String,
 }
 
 impl Claim {
-    fn new(author: &str) -> Result<Claim, String> {
+    fn new() -> Result<Claim, String> {
         Ok(Claim {
-            view: Arc::new(Mutex::new(LiveView { run: crate::common::new_uid()?, author: author.into(), started_at: crate::text::now_iso(), ..Default::default() })),
+            view: Arc::new(Mutex::new(LiveView { run: crate::common::new_uid()?, started_at: crate::text::now_iso(), ..Default::default() })),
             cancel: Arc::new(AtomicBool::new(false)),
             signal: Arc::new(Mutex::new(None)),
             saved: Arc::new(AtomicBool::new(false)),
-            author: author.into(),
         })
     }
 
@@ -124,7 +112,7 @@ impl Claim {
     }
 
     fn live(&self) -> Live {
-        Live { view: self.view.clone(), cancel: self.cancel.clone(), signal: self.signal.clone(), author: self.author.clone(), saved: self.saved.clone() }
+        Live { view: self.view.clone(), cancel: self.cancel.clone(), signal: self.signal.clone(), saved: self.saved.clone() }
     }
 }
 
@@ -148,8 +136,8 @@ impl Runs {
     }
 
     /// 占位：这段对话没在回答才占得到（查和占在同一把锁里，两处同时来只有一处占到）
-    pub fn claim(&self, conv: &str, author: &str) -> Result<Claim, String> {
-        let c = Claim::new(author)?;
+    pub fn claim(&self, conv: &str) -> Result<Claim, String> {
+        let c = Claim::new()?;
         let mut live = held(&self.live);
         if live.contains_key(conv) {
             return Err(BUSY.into());
@@ -163,24 +151,12 @@ impl Runs {
         self.leave(conv, &c.view);
     }
 
-    /// 一回收尾：拿掉自己（已经交给下一回的不动）
+    /// 一回收尾：拿掉自己
     pub(super) fn leave(&self, conv: &str, view: &Arc<Mutex<LiveView>>) {
         let mut live = held(&self.live);
         if live.get(conv).is_some_and(|l| Arc::ptr_eq(&l.view, view)) {
             live.remove(conv);
         }
-    }
-
-    /// 一回收尾、下一回直接接上（后台的活做完、主角色自己接）：位置原地换给新的那一回，中间没有「不在答」的空档
-    pub(super) fn hand_over(&self, conv: &str, view: &Arc<Mutex<LiveView>>, author: &str) -> Option<Claim> {
-        let c = Claim::new(author).ok()?;
-        let mut live = held(&self.live);
-        let mine = live.get(conv).is_some_and(|l| Arc::ptr_eq(&l.view, view));
-        if !mine {
-            return None;
-        }
-        live.insert(conv.to_string(), c.live());
-        Some(c)
     }
 
     /// 正文里的段落编号（[P123]）已经照这段对话的表换成 [n]（新的接着往下编，和存下的一样）
@@ -207,7 +183,7 @@ impl Runs {
     /// 测试：登记一段「在回答」的对话（App 里是 `start_with`）
     #[cfg(test)]
     pub fn watch(&self, conv: &str, view: Arc<Mutex<LiveView>>, signal: Slot, cancel: Arc<AtomicBool>) {
-        held(&self.live).insert(conv.into(), Live { view, cancel, signal, author: "pith".into(), saved: Arc::default() });
+        held(&self.live).insert(conv.into(), Live { view, cancel, signal, saved: Arc::default() });
     }
 
     /// 在跑的有几段（退出前问）
@@ -225,7 +201,7 @@ impl Runs {
         held(&self.live)
             .iter()
             .filter(|(_, l)| !l.saved.swap(true, Ordering::SeqCst))
-            .map(|(c, l)| Half { conv: c.clone(), author: l.author.clone(), view: held(&l.view).clone(), saved: l.saved.clone() })
+            .map(|(c, l)| Half { conv: c.clone(), view: held(&l.view).clone(), saved: l.saved.clone() })
             .collect()
     }
 
@@ -247,8 +223,7 @@ impl Runs {
 /// 这一回已经有存下的那条（停在 ASK 卡上存过、接着开的一回：最后一条不是站主的）不动它，什么都没写出来的也不存
 pub fn save_half(c: &rusqlite::Connection, half: &Half, now: &str) -> Result<bool, String> {
     let conv = super::numbers::numbered(c, &half.conv)?;
-    // 后台的活做完、主角色自己接的一回：最后一条是任务卡（2.0.0 第 13 期）
-    if conv.messages.last().is_none_or(|m| m.author != "you" && m.author != super::tasks::AUTHOR) || (half.view.text.trim().is_empty() && half.view.steps.is_empty()) {
+    if conv.messages.last().is_none_or(|m| m.author != "you") || (half.view.text.trim().is_empty() && half.view.steps.is_empty()) {
         return Ok(false);
     }
     let mut turn = super::numbers::Turn::of(&conv.messages, None);
@@ -258,11 +233,10 @@ pub fn save_half(c: &rusqlite::Connection, half: &Half, now: &str) -> Result<boo
         "steps": half.view.steps,
         "paragraphs": paragraphs(&text),
         "cites": cites,
-        "board": half.view.board,
         "plan": half.view.plan,
         "ending": Ending::Stopped,
         "changes": half.view.kept,
     });
-    store::add_message(c, &half.conv, &half.author, &body, now)?;
+    store::add_message(c, &half.conv, store::PICKY, &body, now)?;
     Ok(true)
 }

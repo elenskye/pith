@@ -70,14 +70,12 @@ pub fn fences(files: &Files, data: &Path, sandbox_home: PathBuf, others: Vec<Pat
     let mut f = Fences::new(data, &super::home(), sandbox_home);
     for (p, writable) in &files.folders {
         f.readable.push(p.clone());
-        // 「工」（2.0.0 第 7 期）：只能写划给它的几块，项目别处都只读
-        if *writable && files.only.is_empty() {
+        if *writable {
             f.writable.push(p.clone())
         } else {
             f.read_only.push(p.clone())
         }
     }
-    f.writable.extend(files.only.iter().cloned());
     f.others = others
         .into_iter()
         .filter(|o| {
@@ -165,9 +163,7 @@ pub fn bash_run(sh: &Shell, input: &Value) -> Result<String, String> {
         folders: &roots,
         ignored: &ignored,
     };
-    // 「工」（划了范围的）不提交、不出沙箱
-    let crew = !sh.files.only.is_empty();
-    let outside = !crew && session_allowed(sh.conversation);
+    let outside = session_allowed(sh.conversation);
     let refused = |key: &str| sh.round.is_some_and(|r| r.refused(&format!("{key}\n{command}")));
     let refuse = |key: &str| {
         if let Some(r) = sh.round {
@@ -191,7 +187,7 @@ pub fn bash_run(sh: &Shell, input: &Value) -> Result<String, String> {
         }
         asked_wipe = true;
     }
-    if !crew && let Some(plan) = risk::commit_plan(command) {
+    if let Some(plan) = risk::commit_plan(command) {
         (sh.before_change)();
         let ran = run_plan(sh, &plan, &cwd, timeout)?;
         let note = if ran.denied() { "（沙箱挡了：提交这一条只能写项目的 .git。）\n" } else { "" };
@@ -206,9 +202,7 @@ pub fn bash_run(sh: &Shell, input: &Value) -> Result<String, String> {
         String::new()
     };
     if mode != Mode::Outside && ran.denied() {
-        if crew {
-            note.push_str("（沙箱挡了：「工」的命令只能写划给你的几块。要写别处、要提交，在报告里说。）\n");
-        } else if ran.denied_git() {
+        if ran.denied_git() {
             note.push_str("（沙箱挡了写 .git：项目里只能 `git add` 加 `git commit`，单独成一条命令，只用 `&&`、`;` 连着，不带管道、变量和别的命令。）\n");
         } else if refused("outside") {
             note.push_str("（站主这一回已经说过不出沙箱：别再试同样的写法，换个只写项目文件夹的办法。）\n");

@@ -3,7 +3,7 @@
 //! - 一支对话一张表（`cite::Numbers`）：按这一支从头到尾第一次被引的先后，同一段原文在这一支里永远是同一个号，
 //!   后一条回答里新引的接着往下编。重答分出来的另一支沿着自己的祖先算（表只从这一支存下的消息里拼）。
 //! - 号在存的时候写死在 body 里（`cites[].n`、`cites[].handle` 和换好的正文），以后打开不重算；表就从存下的 `cites` 拼。
-//!   回答、请来的角色那一条、后台任务卡都进表；交付卡存进知识库的正文、调查报告各自从 1 编（拿出去单独看）。
+//!   回答都进表；交付卡存进知识库的正文、调查报告各自从 1 编（拿出去单独看）。
 //! - 站主照界面上的号写 `[3]`：发给模型的那一句末尾附一句它是哪一段（`alias_note`）；模型回答里光秃秃的 `[3]`
 //!   只有站主这一回那句写过、且在表里时才当成那一段画（`Turn::aliases`），别的原样留着（可能是论文自己的参考文献号）。
 //! - 老对话（2.0.3 以前，每条各自从 1 编）：第一次打开时照新规矩重排一遍（`backfill`），重排前先核对能原样还原出存下的
@@ -75,13 +75,13 @@ pub struct Turn {
 
 impl Turn {
     /// `messages` 是这一支（`store::get`）；`skip` 那一条不算（停在 ASK 卡上先存过、这一回要写回去的那条）。
-    /// 站主写的号只在他最后那句还没被主角色答过时才认
+    /// 站主写的号只在他最后那句还没被答过时才认
     pub fn of(messages: &[Message], skip: Option<i64>) -> Turn {
         let ms: Vec<Message> = messages.iter().filter(|m| Some(m.id) != skip).cloned().collect();
         let table = table(&ms);
-        // 站主那一句后面主角色已经答过（后台的活做完自己接的一回）：那句里的号不算这一回的
+        // 站主那一句后面已经答过：那句里的号不算这一回的
         let last = ms.iter().rposition(|m| m.author == "you");
-        let answered = last.is_some_and(|i| ms[i + 1..].iter().any(|m| m.author != super::tasks::AUTHOR && !super::guest::is_guest(&m.body)));
+        let answered = last.is_some_and(|i| i + 1 < ms.len());
         let said = last.filter(|_| !answered).and_then(|i| ms[i].body.get("text").and_then(Value::as_str)).unwrap_or("");
         let aliases = aliases_in(said, &table);
         Turn { table, aliases }
@@ -156,30 +156,11 @@ fn renumber(c: &Connection, body: &Value, table: &mut Numbers) -> Option<Value> 
         keep(table);
         return None;
     }
-    let guest = super::guest::is_guest(body);
-    let task = body.get("task").and_then(|t| t.get("report")).and_then(Value::as_str);
-    let said = body.get("said").and_then(Value::as_str);
     // 原样的文字（编号还是 [P123]）和存下的样子；回答从 transcript 取，项目里外的工具箱各试一次
-    let raws: Vec<String> = match (guest, task, said) {
-        (true, _, Some(s)) | (false, Some(_), Some(s)) => vec![s.to_string()],
-        (false, None, _) => {
-            let turns = super::evidence::turns_of(body);
-            if turns.is_empty() {
-                vec![]
-            } else {
-                [false, true].iter().map(|p| crate::harness::answer_text(&turns, &crate::harness::tools::Toolbox::for_chat(*p))).collect()
-            }
-        }
-        _ => vec![],
-    };
+    let turns = super::evidence::turns_of(body);
+    let raws: Vec<String> = if turns.is_empty() { vec![] } else { [false, true].iter().map(|p| crate::harness::answer_text(&turns, &crate::harness::tools::Toolbox::for_chat(*p))).collect() };
     let shown_paras: Vec<String> = body.get("paragraphs").and_then(Value::as_array).map(|ps| ps.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-    let matches = |raw: &str, order: &[Handle]| {
-        let old = cite::number(raw, order);
-        match task {
-            Some(r) if !guest => old == r,
-            _ => super::body::paragraphs(&old) == shown_paras,
-        }
-    };
+    let matches = |raw: &str, order: &[Handle]| super::body::paragraphs(&cite::number(raw, order)) == shown_paras;
     let Some((raw, order)) = raws.iter().find_map(|raw| {
         let order = align(c, cites, &cite::handles(raw))?;
         matches(raw, &order).then(|| (raw.clone(), order))
@@ -200,11 +181,7 @@ fn renumber(c: &Connection, body: &Value, table: &mut Numbers) -> Option<Value> 
     let text = cite::number_by(&raw, |h| map.iter().find(|(x, _)| *x == h).map(|(_, n)| *n));
     let mut out = body.clone();
     out["cites"] = Value::Array(new_cites);
-    if task.is_some() && !guest {
-        out["task"]["report"] = json!(text);
-    } else {
-        out["paragraphs"] = json!(super::body::paragraphs(&text));
-    }
+    out["paragraphs"] = json!(super::body::paragraphs(&text));
     Some(out)
 }
 

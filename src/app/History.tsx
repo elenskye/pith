@@ -46,8 +46,6 @@ export function History() {
   const list = useQuery({ queryKey: ["chats"], queryFn: api.chatList, enabled: nav.side, staleTime: 0 });
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projectList, enabled: nav.side, staleTime: 0 });
   const running = useQuery({ queryKey: ["chatRunning"], queryFn: api.chatRunning, enabled: nav.side, refetchInterval: nav.side ? 1500 : false });
-  const roles = useQuery({ queryKey: ["roles"], queryFn: api.roleList, enabled: nav.side });
-  const roleName = (uid: string) => roles.data?.find((r) => r.uid === uid)?.name ?? "";
   const busy = new Set(running.data ?? []);
   const current = nav.chat?.kind === "chat" ? nav.chat.uid : null;
 
@@ -127,7 +125,7 @@ export function History() {
                   {c.title}
                 </b>
                 <span>
-                  {[c.skill ? skillName(c.skill) : roleName(c.role), when(c.updatedAt)].filter(Boolean).join(" · ")}
+                  {[c.skill ? skillName(c.skill) : "", when(c.updatedAt)].filter(Boolean).join(" · ")}
                 </span>
               </button>
             );

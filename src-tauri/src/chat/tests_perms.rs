@@ -1,5 +1,5 @@
 //! 写的工具和权限：Never 看不到、Ask 不点头库不变、勾一半做一半、Auto 能撤（⌘Z、
-//! 回答里那一行）、试不过不出卡、回收站能撤、子代理拿不到、确认的卡是一步、不能撤的设不成 Auto、Auto 也过花钱的门槛、
+//! 回答里那一行）、试不过不出卡、回收站能撤、确认的卡是一步、不能撤的设不成 Auto、Auto 也过花钱的门槛、
 //! 卡上的就是做的、只有一处查权限。
 
 use std::sync::Mutex;
@@ -47,7 +47,7 @@ fn fixture(name: &str) -> Fx {
             let other = kbs::kb_create(c, "就业", "", NOW)?;
             let m = kbs::material_add(c, &Material { kb: kb.clone(), kind: "note".into(), title: "读书笔记".into(), body: "分工受市场范围限制。".into(), ..Default::default() }, NOW)?;
             let id: i64 = c.query_row("SELECT id FROM kb_materials WHERE uid = ?1", [&m.uid], |r| r.get(0)).map_err(crate::common::err)?;
-            let conv = store::create(c, "整理", "pith", &[], None, None, NOW)?;
+            let conv = store::create(c, "整理", &[], None, None, NOW)?;
             Ok((conv, items, kb, other, id))
         })
         .unwrap();
@@ -69,13 +69,9 @@ pub(super) fn chat_env<'a>(state: &'a AppState, conv: &str, cancel: &'a AtomicBo
         files: None,
         skills: Vec::new(),
         gate: None,
-        make_guest: None,
         undo: None,
         pen: Mutex::new(None),
         title: String::new(),
-        crew: None,
-        layer: None,
-        spawn: None,
     }
 }
 
@@ -100,9 +96,6 @@ impl Env for Scripted<'_> {
         Err("测试里不搜".into())
     }
     fn kb_read(&self, _req: &crate::harness::tools::KbRead) -> Result<String, String> {
-        Err("测试里不读".into())
-    }
-    fn kb_chapter(&self, _p: i64) -> Result<(String, String), String> {
         Err("测试里不读".into())
     }
     fn web_fetch(&self, _a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
@@ -160,7 +153,7 @@ pub(super) fn go(env: &dyn Env, toolbox: &Toolbox, brain: Brain, q: &str) -> (Ou
             seen.lock().unwrap().push(r);
         }
     };
-    let ctx = Ctx { model: &model, effort: None, strong: None, meter: &meter, conversation: None, env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    let ctx = Ctx { model: &model, effort: None, meter: &meter, conversation: None, env, cancel: &cancel, sink: &sink, limits: Limits::default() };
     let o = harness::run(&ctx, &[SystemBlock { text: "测试".into(), cache: false }], toolbox, vec![Message::user(q)], "chat");
     (o, seen.into_inner().unwrap())
 }
@@ -340,24 +333,6 @@ fn trash_can_be_undone_and_there_is_no_tool_to_empty_it() {
 }
 
 #[test]
-fn subagents_get_no_write_tools() {
-    let boxes = [("读", Toolbox::subagent()), ("查", Toolbox::finder()), ("审", Toolbox::reviewer()), ("工", Toolbox::worker(false)), ("工 V4A", Toolbox::worker(true))];
-    for (who, tb) in boxes {
-        for t in TOOLS.iter().filter(|t| harness::perms::managed(t)) {
-            assert!(!tb.has(t.name), "{who} 拿到了 {}", t.name);
-            assert_eq!(tb.level(t.name), None);
-        }
-    }
-    // 子代理硬调：没有这个工具（不走到改库）
-    let fx = fixture("perms-sub");
-    let cancel = AtomicBool::new(false);
-    let env = scripted(&fx.state, &fx.conv, &cancel, check(None));
-    let (o, _) = go(&env, &Toolbox::subagent(), calls(vec![("library_tag", json!({ "items": [fx.items[0]], "add": ["x"] }))]), "打标签");
-    assert!(results(&o)[0].contains("没有叫 library_tag"), "{:?}", results(&o));
-    assert!(env.applied.lock().unwrap().is_empty());
-}
-
-#[test]
 fn a_confirmed_card_is_one_undo_step() {
     let fx = fixture("perms-one-step");
     let cancel = AtomicBool::new(false);
@@ -439,9 +414,6 @@ impl Env for Costly {
     fn kb_read(&self, _r: &crate::harness::tools::KbRead) -> Result<String, String> {
         Err("无".into())
     }
-    fn kb_chapter(&self, _p: i64) -> Result<(String, String), String> {
-        Err("无".into())
-    }
     fn web_fetch(&self, _a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
         Err("无".into())
     }
@@ -511,16 +483,16 @@ fn knowledge_base_steps_undo_without_deleting_the_original() {
     assert!(results(&o)[0].contains("只在项目里"), "{:?}", results(&o));
 }
 
-/// 换预设（第 15 期）：换的是这段对话的（`conversations.preset`），撤销换回原来的——没换过就回到 NULL（跟着角色）
+/// 换预设（第 15 期）：换的是这段对话的（`conversations.preset`），撤销换回原来的——没换过就回到 NULL（跟着 Picky）
 #[test]
 fn switching_the_preset_can_be_switched_back() {
     let fx = fixture("perms-preset");
     let setup = fx.state.with_db(|c| crate::gateway::presets::load_in(c)).unwrap();
     let conv = || fx.state.with_db(|c| store::get(c, &fx.conv)).unwrap();
     let now = conv().preset_effective;
-    assert_eq!((conv().preset, now.as_str()), (None, crate::gateway::presets::DAILY), "新对话跟着角色");
+    assert_eq!((conv().preset, now.as_str()), (None, crate::gateway::presets::DAILY), "新对话跟着 Picky");
     let other = setup.presets.iter().find(|p| p.id != now).unwrap().clone();
-    let other_conv = fx.state.with_db(|c| store::create(c, "别的", "pith", &[], None, None, NOW)).unwrap();
+    let other_conv = fx.state.with_db(|c| store::create(c, "别的", &[], None, None, NOW)).unwrap();
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
     let (o, _) = go(&env, &toolbox(&[]), calls(vec![("chat_preset", json!({ "preset": other.name }))]), "换便宜点的");
@@ -528,7 +500,7 @@ fn switching_the_preset_can_be_switched_back() {
     assert_eq!((conv().preset.as_deref(), conv().preset_effective.as_str()), (Some(other.id.as_str()), other.id.as_str()));
     let untouched = fx.state.with_db(|c| store::get(c, &other_conv)).unwrap();
     assert_eq!((untouched.preset, untouched.preset_effective.as_str()), (None, now.as_str()), "别的对话不跟着换");
-    assert_eq!(fx.state.with_db(|c| store::role_get(c, "pith")).unwrap().model, now, "角色自己的不动");
+    assert_eq!(fx.state.with_db(|c| store::picky(c)).unwrap().model, now, "Picky 自己的不动");
     save(&fx, &o);
     perms::undo_change(&fx.state, &fx.conv, &o.changes[0].id).unwrap();
     assert_eq!((conv().preset, conv().preset_effective), (None, now.clone()), "撤销回到 NULL");
@@ -605,7 +577,7 @@ fn a_change_card_answered_after_a_restart_is_done_from_the_saved_card() {
     meter.now = || NOW.into();
     let sink = |_e: Event| {};
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
-    let ctx = Ctx { model: &model, effort: None, strong: None, meter: &meter, conversation: None, env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    let ctx = Ctx { model: &model, effort: None, meter: &meter, conversation: None, env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
     let (text, error, row) = harness::perms::settle(&ctx, &r.asked.card, &a);
     assert!(!error && text.starts_with("站主只勾了 2 项（共 3 项）"), "{text}");
     assert_eq!(env.applied.lock().unwrap()[0].0, Plan::of_card(&asked.card));
@@ -732,7 +704,7 @@ fn a_kb_batch_is_all_or_nothing() {
     let mut meter = Meter::new(&temp_dir("perms-kb-batch-meter"), 30.0, Default::default());
     meter.now = || NOW.into();
     let sink = |_e: Event| {};
-    let ctx = Ctx { model: &model, effort: None, strong: None, meter: &meter, conversation: None, env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    let ctx = Ctx { model: &model, effort: None, meter: &meter, conversation: None, env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
     let a = Answer { kind: "change".into(), checked: vec!["1".into(), "2".into()], ..Default::default() };
     let (text, error, row) = harness::perms::settle(&ctx, &plan.card(), &a);
     assert!(error && row.is_none(), "{text}");
@@ -760,16 +732,16 @@ fn an_item_changed_after_the_card_is_not_done() {
     assert!(env.change_apply(&plan, &[]).unwrap_err().contains("都没做"));
 }
 
-/// 角色自带预设也能换（第 14 期的「拒绝」去掉了）：卡上写「这段对话」，原来的是这段对话真在用的
+/// Picky 自带预设也能换（第 14 期的「拒绝」去掉了）：卡上写「这段对话」，原来的是这段对话真在用的
 #[test]
-fn a_role_with_its_own_preset_can_still_switch_this_conversation() {
+fn picky_with_its_own_preset_can_still_switch_this_conversation() {
     let fx = fixture("perms-role-preset");
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
-    fx.state.with_db(|c| store::role_save(c, &crate::chat::store::Role { model: "neon".into(), ..store::role_get(c, "pith")? }, NOW).map(|_| ())).unwrap();
+    fx.state.with_db(|c| store::picky_save(c, "", "neon", NOW).map(|_| ())).unwrap();
     let plan = env.change_plan("chat_preset", &json!({ "preset": "英文 · Terra" })).unwrap();
     assert_eq!(plan.items[0].target, "这段对话");
-    assert_eq!(plan.items[0].before.as_deref(), Some("英文研究 · Neon"), "原来的是这段对话真在用的（角色的）");
+    assert_eq!(plan.items[0].before.as_deref(), Some("英文研究 · Neon"), "原来的是这段对话真在用的（Picky 的）");
     assert_eq!(plan.items[0].after.as_deref(), Some("英文 · Terra"));
     env.change_apply(&plan, &[]).unwrap();
     let conv = fx.state.with_db(|c| store::get(c, &fx.conv)).unwrap();

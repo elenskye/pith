@@ -1,46 +1,38 @@
-//! 跑一批工具调用：只读的（计算、查知识库、查文献库、取网页、子代理）一批里并行跑，最多 `Limits::parallel` 个一起；
+//! 跑一批工具调用：只读的（计算、查知识库、查文献库、取网页）一批里并行跑，最多 `Limits::parallel` 个一起；
 //! 问题卡、交付卡、改东西的按顺序。`run_one` 照工具名分派。
 
 use serde_json::Value;
 
 use super::{KbRead, LibHit, TOOLS, ToolOut, Toolbox, WebAsk, short};
-use crate::harness::{AskCard, BoardItem, Ctx, Delivery, Event, Outcome, Step, calc};
+use crate::harness::{AskCard, Ctx, Delivery, Step, calc};
 use crate::harness::perms;
-use crate::harness::crew::{Brief, MAX_GUESTS, delegate, guest, paths_of};
 use crate::gateway::BAD_INPUT_KEY;
 
 impl Toolbox {
     /// 一批调用，照模型写的顺序：连着的只读调用并行（每次最多 `parallel` 个），碰到改东西的先把前面攒的只读批跑完、
-    /// 再单独跑它（「先读再改」「先改再读」都照写的来）。同一批里既派了「工」又派了「审」：「审」等「工」做完再开始
-    /// （它要审的是改完的样子）。结果按原来的顺序
+    /// 再单独跑它（「先读再改」「先改再读」都照写的来）。结果按原来的顺序
     ///
-    /// 主对话（不是子代理）的 `calculate` 接着这段对话编号（C1、C2……，回答里引 `[C1]`；`msgs` 是这一回到现在的整段对话）
-    pub fn run_all(&self, ctx: &Ctx, calls: &[(String, String, Value)], msgs: &[crate::gateway::Message], out: &mut Outcome) -> Vec<ToolOut> {
+    /// `calculate` 接着这段对话编号（C1、C2……，回答里引 `[C1]`；`msgs` 是这一回到现在的整段对话）
+    pub fn run_all(&self, ctx: &Ctx, calls: &[(String, String, Value)], msgs: &[crate::gateway::Message]) -> Vec<ToolOut> {
         let mut results: Vec<Option<ToolOut>> = (0..calls.len()).map(|_| None).collect();
-        // 攒着的只读批：（第几个调用, 子代理的序号：这一回里第几个子代理）
-        let mut batch: Vec<(usize, usize)> = Vec::new();
-        // 攒着的这一批里「工」划走的几块：（标题, 真身）。几个「工」同时跑，划的不能重叠（2.0.0 第 7 期）
-        let mut claimed: Vec<(String, Vec<std::path::PathBuf>)> = Vec::new();
-        let crew = |i: usize| (calls[i].1 == "delegate").then(|| calls[i].2["kind"].as_str().unwrap_or("read"));
-        let flush = |batch: &mut Vec<(usize, usize)>, results: &mut Vec<Option<ToolOut>>| {
-            let works = batch.iter().any(|&(i, _)| crew(i) == Some("work"));
-            let (late, first): (Vec<_>, Vec<_>) = batch.drain(..).partition(|&(i, _)| works && crew(i) == Some("review"));
-            for wave in [first, late] {
-                for chunk in wave.chunks(ctx.limits.parallel.max(1)) {
-                    let done: Vec<(usize, ToolOut)> = std::thread::scope(|s| {
-                        let handles: Vec<_> = chunk.iter().map(|&(i, seq)| (i, s.spawn(move || self.run_one(ctx, &calls[i].1, &calls[i].2, seq)))).collect();
-                        handles.into_iter().map(|(i, h)| (i, h.join().unwrap_or_else(|_| ToolOut::error("工具出了内部错误。")))).collect()
-                    });
-                    for (i, r) in done {
-                        results[i] = Some(r);
-                    }
+        // 攒着的只读批：第几个调用
+        let mut batch: Vec<usize> = Vec::new();
+        let flush = |batch: &mut Vec<usize>, results: &mut Vec<Option<ToolOut>>| {
+            for chunk in batch.chunks(ctx.limits.parallel.max(1)) {
+                let done: Vec<(usize, ToolOut)> = std::thread::scope(|s| {
+                    let handles: Vec<_> = chunk.iter().map(|&i| (i, s.spawn(move || self.run_one(ctx, &calls[i].1, &calls[i].2)))).collect();
+                    handles.into_iter().map(|(i, h)| (i, h.join().unwrap_or_else(|_| ToolOut::error("工具出了内部错误。")))).collect()
+                });
+                for (i, r) in done {
+                    results[i] = Some(r);
                 }
             }
+            batch.clear();
         };
         // 下一个计算的编号（用到才数）
         let mut calc_next: Option<u32> = None;
         for (i, (_, name, input)) in calls.iter().enumerate() {
-            if !self.sub && self.has(name) && name == "calculate" && input.get(BAD_INPUT_KEY).is_none() {
+            if self.has(name) && name == "calculate" && input.get(BAD_INPUT_KEY).is_none() {
                 let next = calc_next.get_or_insert_with(|| {
                     let mut all = ctx.env.saved_calcs();
                     all.extend(crate::chat::calcs::seen_in(msgs).calcs);
@@ -50,46 +42,10 @@ impl Toolbox {
                 continue;
             }
             match self.read_only(name) {
-                Some(true) => {
-                    if name == "ask_role" {
-                        if out.invited >= MAX_GUESTS {
-                            results[i] = Some(ToolOut::error(format!("这一回已经请过 {MAX_GUESTS} 次别的角色了，到上限了。用已经有的回答接着答站主。")));
-                            continue;
-                        }
-                        out.invited += 1;
-                    }
-                    if name == "delegate" {
-                        if out.subagents >= ctx.limits.subagents {
-                            results[i] = Some(ToolOut::error(format!("这一回已经派了 {} 个子代理，到上限了。用已经有的结果回答。", ctx.limits.subagents)));
-                            continue;
-                        }
-                        let kind = input["kind"].as_str().unwrap_or("read");
-                        let title = input["title"].as_str().unwrap_or("").trim().to_string();
-                        if kind == "work" {
-                            let areas = match ctx.env.work_areas(&paths_of(input)) {
-                                Ok(a) => a,
-                                Err(e) => {
-                                    results[i] = Some(ToolOut::error(e));
-                                    continue;
-                                }
-                            };
-                            if let Some((other, _)) = claimed.iter().find(|(_, a)| crate::project::workers::overlap(a, &areas)) {
-                                results[i] = Some(ToolOut::error(format!("和同一批的「{other}」划的文件重叠了：几个「工」不能同时改同一块。重新划开，或者合成一个「工」。")));
-                                continue;
-                            }
-                            claimed.push((title.clone(), areas));
-                        }
-                        out.subagents += 1;
-                        if kind == "work" || kind == "review" {
-                            (ctx.sink)(Event::Board(BoardItem { id: format!("s{}", out.subagents), kind: kind.into(), title: if title.is_empty() { short(input["task"].as_str().unwrap_or(""), 16) } else { title }, paths: paths_of(input), status: "waiting".into() }));
-                        }
-                    }
-                    batch.push((i, out.subagents));
-                }
+                Some(true) => batch.push(i),
                 Some(_) => {
                     flush(&mut batch, &mut results);
-                    claimed.clear();
-                    results[i] = Some(self.run_one(ctx, name, input, out.subagents));
+                    results[i] = Some(self.run_one(ctx, name, input));
                 }
                 None => results[i] = Some(ToolOut::error(format!("没有叫 {name} 的工具。"))),
             }
@@ -98,7 +54,7 @@ impl Toolbox {
         results.into_iter().map(|r| r.unwrap_or_else(|| ToolOut::error("工具没有执行。"))).collect()
     }
 
-    fn run_one(&self, ctx: &Ctx, name: &str, input: &Value, seq: usize) -> ToolOut {
+    fn run_one(&self, ctx: &Ctx, name: &str, input: &Value) -> ToolOut {
         if let Some(raw) = input.get(BAD_INPUT_KEY) {
             return ToolOut::error(format!("参数不是完整的 JSON（可能被截断）：{}。重新调用一次。", raw.as_str().unwrap_or("")));
         }
@@ -137,7 +93,6 @@ impl Toolbox {
                 Ok((title, text)) => ToolOut::ok(text, Step::new("read", format!("读了以前的「{}」", short(&title, 24)))),
                 Err(e) => ToolOut::error(e),
             },
-            "ask_role" => guest(ctx, &s("role"), &s("question"), seq),
             "load_skill" => {
                 let name = s("name");
                 match ctx.env.skill(&name) {
@@ -345,27 +300,6 @@ impl Toolbox {
                     Ok((text, site)) => ToolOut::ok(text, Step::new("search", format!("在 {site} 的网页里找「{}」", short(&q, 20)))),
                     Err(e) => ToolOut::error(format!("没找成：{e}")),
                 }
-            }
-            "delegate" => {
-                let mut materials = s("materials");
-                let chapter = input.get("chapter").and_then(Value::as_str).and_then(crate::kb::read::handle);
-                let mut title = s("title");
-                let mut given = Vec::new();
-                if let Some(p) = chapter {
-                    match ctx.env.kb_chapter(p) {
-                        Ok((name, text)) => {
-                            if title.is_empty() {
-                                title = name;
-                            }
-                            given = crate::kb::cite::leading(&text);
-                            materials = if materials.is_empty() { text } else { format!("{text}\n\n{materials}") };
-                        }
-                        Err(e) => return ToolOut::error(format!("整章拿不到：{e}")),
-                    }
-                }
-                let (task, draft, paths) = (s("task"), s("draft"), paths_of(input));
-                let brief = Brief { kind: input["kind"].as_str().unwrap_or("read"), title: &title, task: &task, materials: &materials, paths: &paths, draft: &draft, background: input.get("background").and_then(Value::as_bool).unwrap_or(false), given: &given };
-                delegate(ctx, &brief, seq)
             }
             other => ToolOut::error(format!("没有叫 {other} 的工具。")),
         }

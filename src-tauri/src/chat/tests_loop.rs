@@ -12,7 +12,7 @@ use crate::kb::store::{self as kbs, Material};
 const NOW: &str = "2026-12-04T10:00:00.000Z";
 
 fn you(c: &Connection, uid: &str, text: &str) -> i64 {
-    store::add_message_id(c, uid, "you", &json!({ "text": text, "role": "pith", "sent": text }), NOW).unwrap()
+    store::add_message_id(c, uid, "you", &json!({ "text": text, "sent": text }), NOW).unwrap()
 }
 
 fn call(id: &str, name: &str, input: Value) -> Message {
@@ -47,7 +47,7 @@ fn no_reads(_: &str) -> bool {
 #[test]
 fn retry_keeps_the_old_versions_and_follows_the_one_shown() {
     let c = memory_db();
-    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
     you(&c, &uid, "第一问");
     reply(&c, &uid, "kb_search", "无", "第一答");
     let q2 = you(&c, &uid, "第二问");
@@ -55,7 +55,7 @@ fn retry_keeps_the_old_versions_and_follows_the_one_shown() {
     let p2 = store::message_body(&c, q2).map(|_| ()).and_then(|_| store::get(&c, &uid)).unwrap().messages[2].position;
 
     // 重答两次：第二次改了那一句
-    let body = |t: &str| json!({ "text": t, "role": "pith", "sent": t });
+    let body = |t: &str| json!({ "text": t, "sent": t });
     let b = store::add_variant(&c, &uid, p2, "第二问", &body("第二问"), NOW).unwrap();
     reply(&c, &uid, "kb_search", "[W2] 乙支读到的", "第二答 B");
     let pb = store::get(&c, &uid).unwrap().messages[2].position;
@@ -101,7 +101,7 @@ fn retry_keeps_the_old_versions_and_follows_the_one_shown() {
 #[test]
 fn old_messages_without_parents_read_as_one_line() {
     let c = memory_db();
-    let uid = store::create(&c, "老对话", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "老对话", &[], None, None, NOW).unwrap();
     let id = store::conv_id(&c, &uid).unwrap();
     // 第 10 期以前存的：parent_id 空着、对话没有 leaf
     for (i, (a, t)) in [("you", "问"), ("pith", "答"), ("you", "再问"), ("pith", "再答")].iter().enumerate() {
@@ -124,7 +124,7 @@ fn old_messages_without_parents_read_as_one_line() {
 #[test]
 fn the_ledger_records_reads_and_cites_once_and_backfills_old_conversations() {
     let c = memory_db();
-    let uid = store::create(&c, "账", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "账", &[], None, None, NOW).unwrap();
     you(&c, &uid, "问");
     let turns = vec![
         call("a", "kb_search", json!({ "query": "分工" })),
@@ -156,7 +156,7 @@ fn the_ledger_records_reads_and_cites_once_and_backfills_old_conversations() {
     assert!(e[1].cited);
 
     // 老对话：账是空的，打开时从存下的工具结果补
-    let old = store::create(&c, "老", "pith", &[], None, None, NOW).unwrap();
+    let old = store::create(&c, "老", &[], None, None, NOW).unwrap();
     you(&c, &old, "问");
     let turns = vec![call("a", "kb_search", json!({})), result("a", "[P9] 一段"), said("答 [P9]")];
     store::add_message(&c, &old, "pith", &json!({ "transcript": turns }), NOW).unwrap();
@@ -184,7 +184,7 @@ fn passages(c: &Connection) -> Vec<i64> {
 
 /// 一段长对话：四回，每回一个很长的工具结果（`filler` 遍）；第二回问了一张 ASK 卡
 fn long_conv(c: &Connection, ps: &[i64], filler: usize) -> String {
-    let uid = store::create(c, "长", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(c, "长", &[], None, None, NOW).unwrap();
     let filler = "很长的工具结果。".repeat(filler);
     for n in 0..4 {
         you(c, &uid, &format!("第{}问：原话要一字不差", n + 1));
@@ -354,7 +354,7 @@ fn reply_with_pages(c: &Connection, uid: &str, from: usize, n: usize) {
 #[test]
 fn the_ring_and_compaction_count_page_images_as_sent() {
     let c = memory_db();
-    let uid = store::create(&c, "页图", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "页图", &[], None, None, NOW).unwrap();
     for n in 0..3 {
         you(&c, &uid, &format!("第{}问", n + 1));
         reply_with_pages(&c, &uid, n * 10, 10);
@@ -400,33 +400,31 @@ fn the_ring_and_compaction_count_page_images_as_sent() {
     assert_eq!(ui.as_object().unwrap().keys().collect::<Vec<_>>(), ["text", "upto"]);
 }
 
-/// 审核 M2：右栏、「审」只认看着的这一支读过的；重答丢掉的那一支读的、引的不算，换回去又算
+/// 审核 M2：右栏只认看着的这一支读过的；重答丢掉的那一支读的、引的不算，换回去又算
 #[test]
 fn only_the_branch_shown_counts_as_read() {
     let c = memory_db();
     let ps = passages(&c);
     let p = ps[0];
-    let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
     let q = you(&c, &uid, "分工是什么");
     reply(&c, &uid, "kb_search", &format!("[P{p}] 分工受市场范围的限制"), &format!("分工受限 [P{p}]。"));
     let a = store::get(&c, &uid).unwrap().messages.iter().find(|m| m.id == q).unwrap().position;
     let key = format!("P{p}");
     let listed = |c: &Connection| evidence::sources(c, &uid).unwrap().iter().flat_map(|g| g.cites.clone()).any(|x| x.key.map(|k| k.to_string()) == Some(key.clone()));
-    let quoted = |c: &Connection| evidence::quotes(c, &uid, evidence::QUOTES_CHARS).unwrap().contains(&format!("[{key}]"));
-    assert!(listed(&c) && quoted(&c));
+    assert!(listed(&c));
 
     // 重答成 B 支：没读、没引
-    store::add_variant(&c, &uid, a, "分工是什么", &json!({ "text": "分工是什么", "role": "pith", "sent": "分工是什么" }), NOW).unwrap();
+    store::add_variant(&c, &uid, a, "分工是什么", &json!({ "text": "分工是什么", "sent": "分工是什么" }), NOW).unwrap();
     reply(&c, &uid, "calculate", "2", "不知道。");
     assert!(!listed(&c), "右栏不列 A 支引的");
-    assert!(!quoted(&c), "「审」拿不到 A 支读的");
     assert!(evidence::on_branch(&c, &uid, &no_reads).unwrap().iter().all(|e| e.key != key));
     // 库里的账（所有支）照旧在：换回去不用补
     assert!(evidence::list(&c, &uid).unwrap().iter().any(|e| e.key == key && e.cited));
 
     // 换回 A 支：又都算
     store::show_variant(&c, &uid, a).unwrap();
-    assert!(listed(&c) && quoted(&c));
+    assert!(listed(&c));
 }
 
 /// 审核 M4：重答先加新的一版、成了才撤文件；加不成（那一句不在看着的这一支上）文件不撤、对话不动
@@ -436,13 +434,13 @@ fn retry_adds_the_version_before_undoing_files() {
     let data = crate::db::tests::temp_dir("retry-order");
     let (uid, first, reply_at) = {
         let c = db.lock().unwrap();
-        let uid = store::create(&c, "分工", "pith", &[], None, None, NOW).unwrap();
+        let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
         you(&c, &uid, "第一问");
         reply(&c, &uid, "kb_search", "无", "第一答");
         let ms = store::get(&c, &uid).unwrap().messages;
         (uid, ms[0].position, ms[1].position)
     };
-    let ask = |position: i64| run::Retry { position, text: "第一问（改）".into(), role: "pith".into(), command: None, env: None, refs: Vec::new() };
+    let ask = |position: i64| run::Retry { position, text: "第一问（改）".into(), command: None, env: None, refs: Vec::new() };
     let rows = |db: &std::sync::Mutex<Connection>| -> Vec<(i64, String)> { db.lock().unwrap().prepare("SELECT id, body FROM messages ORDER BY id").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect() };
     let before = rows(&db);
     let undone = std::cell::Cell::new(false);

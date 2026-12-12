@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{Crew, Guest, Said};
+use super::Said;
 use crate::harness::AskCard;
 use crate::harness::ask::{Gate, Reply};
 use crate::harness::perms;
@@ -15,8 +15,6 @@ pub trait Env: Send + Sync {
     /// 在这段对话勾的知识库里找（空的搜索词：列出有哪些材料）。`vision`：能看图的模型，命中 PDF 的段落附那几页的页图
     fn kb_search(&self, query: &str, limit: usize, vision: bool) -> Result<KbFound, String>;
     fn kb_read(&self, req: &KbRead) -> Result<String, String>;
-    /// 子代理读整章：（章名, 带编号的全文）
-    fn kb_chapter(&self, passage: i64) -> Result<(String, String), String>;
     /// 取回一页（`from`：从这一块接着读）：给模型看的文字、网站、文中的图（`vision` 才给）
     fn web_fetch(&self, ask: &WebAsk) -> Result<WebRead, String>;
     /// 在一页里找字（1.3.0）：（给模型看的文字, 网站）
@@ -35,10 +33,6 @@ pub trait Env: Send + Sync {
     fn ask(&self, _gate: &Gate) -> Reply {
         Reply::Unavailable(format!("这里问不了站主：{}", crate::harness::ask::ON_YOUR_OWN))
     }
-    /// 关掉的插件（`plugins::off_in`）：子代理、被请的角色、后台的活照它收工具箱。默认都开着
-    fn plugins_off(&self) -> Vec<String> {
-        Vec::new()
-    }
     /// 技能的全文（`load_skill`）：默认只认自带插件的
     fn skill(&self, name: &str) -> Result<String, String> {
         let all = crate::plugins::builtin_skills();
@@ -54,47 +48,9 @@ pub trait Env: Send + Sync {
     ) -> Result<crate::project::handoff::Said, String> {
         Err("这段对话不在项目里。".into())
     }
-    /// 划给「工」的几块 → 真身（2.0.0 第 7 期）：要在项目能改的文件夹里
-    fn work_areas(&self, _paths: &[String]) -> Result<Vec<std::path::PathBuf>, String> {
-        Err("「工」只在项目里的对话能派。".into())
-    }
-    /// 「工」用的项目工具：只能写 `only` 这几块，不弹卡问站主
-    fn project_scoped(
-        &self,
-        name: &str,
-        _input: &Value,
-        _vision: bool,
-        _only: &[std::path::PathBuf],
-    ) -> Result<crate::project::handoff::Said, String> {
-        Err(format!("这里用不了 {name}。"))
-    }
-    /// 这一回到现在改了什么（影子仓库的 diff），给「审」
-    fn round_diff(&self) -> Result<String, String> {
-        Err("「审」只在项目里的对话能派。".into())
-    }
-    /// 项目层的系统提示（「工」「审」也照项目的规矩）
-    fn project_layer(&self) -> Option<String> {
-        None
-    }
-    /// 「工」「审」用的模型（项目里的对话才有）
-    fn crew(&self) -> Option<Crew<'_>> {
-        None
-    }
-    /// 请一个角色来说一条（2.0.0 第 12 期，`ask_role`）：它是谁、用的模型、给它看的这段对话。子代理、被请的角色都没有
-    fn guest(&self, _role: &str) -> Result<Guest, String> {
-        Err("这里请不了别的角色。".into())
-    }
     /// 读站主 `@` 点名的一段以前的对话（2.0.0 第 11 期）：（标题, 给模型看的文字）。只认点名了的
     fn conversation_read(&self, _uid: &str) -> Result<(String, String), String> {
         Err("这里读不了以前的对话。".into())
-    }
-    /// 这段对话的证据账，写成给「审」看的文字：编号、出处、原话（2.0.0 第 13 期）
-    fn evidence(&self) -> Result<String, String> {
-        Err("这里拿不到这段对话的证据账。".into())
-    }
-    /// 派一件活到后台（查、读，2.0.0 第 13 期，`chat::tasks`）：交回给模型看的一句
-    fn background(&self, _ask: &crate::harness::crew::TaskAsk) -> Result<String, String> {
-        Err("这里派不了后台的活：在这一回里做（不写 background）。".into())
     }
     /// 写的工具（2.0.0 第 14 期）：算出要改的每一项，在回滚的事务里试一遍；试不过交回原因。只由 `perms::call` 调
     fn change_plan(&self, _tool: &str, _input: &Value) -> Result<perms::Plan, String> {

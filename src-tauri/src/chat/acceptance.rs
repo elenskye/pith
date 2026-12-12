@@ -21,8 +21,8 @@ use crate::AppState;
 use crate::agent::secret::ApiKey;
 use crate::gateway::catalog;
 use crate::gateway::http::{Credential, HttpModel};
-use crate::gateway::meter::Meter;
 use crate::gateway::Model;
+use crate::gateway::meter::Meter;
 use crate::harness::{self, Ctx, Event, Limits, prompt, tools::Toolbox};
 use crate::kb::cite;
 
@@ -75,7 +75,7 @@ pub(super) fn shelve(state: &AppState) -> String {
 
 struct Round {
     name: &'static str,
-    /// 对话用的模型（清单 id；子代理用这一家最强的，思考照清单的默认）
+    /// 对话用的模型（清单 id，思考照清单的默认）
     model: &'static str,
     question: &'static str,
     /// 接着哪一轮的对话问
@@ -111,24 +111,21 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
     let vertex = std::env::var("PITH_VERTEX_PROJECT").ok().filter(|p| !p.is_empty()).map(|project| crate::gateway::vertex::VertexConfig { project, location: std::env::var("PITH_VERTEX_LOCATION").unwrap_or_default() });
     let main = catalog::default_pick(model_id);
     let provider = main.model.provider;
-    // 子代理用同一个模型（1.3.4 起没有「这一家最强的」了；子代理的预设在设置里另选）
-    let strong = main;
     let credential = || match crate::gateway::keys::key_of(provider) {
         Some(which) => Credential::Key(key(which).unwrap_or_else(|| panic!("密钥文件里没有 {} 的", provider.label()))),
         None => Credential::Adc,
     };
     let model = HttpModel::new(main.model, credential(), vertex.as_ref()).unwrap();
-    let strong_model = HttpModel::new(strong.model, credential(), vertex.as_ref()).unwrap();
     let uid = match earlier {
         Some(u) => u,
-        None => state.with_db(|c| store::create(c, question, "pith", kbs, None, None, &crate::text::now_iso())).unwrap(),
+        None => state.with_db(|c| store::create(c, question, kbs, None, None, &crate::text::now_iso())).unwrap(),
     };
     let (conv, role) = state
         .with_db(|c| {
             let conv = store::get(c, &uid)?;
-            let body = run::you_body(c, &state.paths.root, &conv, question, "pith", &crate::text::now_iso()[..10], None)?;
+            let body = run::you_body(c, &state.paths.root, &conv, question, &crate::text::now_iso()[..10], None)?;
             store::add_message(c, &uid, "you", &body, &crate::text::now_iso())?;
-            Ok((store::get(c, &uid)?, store::role_get(c, "pith")?))
+            Ok((store::get(c, &uid)?, store::picky(c)?))
         })
         .unwrap();
     let meter = Meter::new(root, BUDGET, prices.clone());
@@ -159,22 +156,18 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
         files: None,
         skills: Vec::new(),
         gate: None,
-        make_guest: None,
         undo: None,
         pen: std::sync::Mutex::new(None),
         title: String::new(),
-        crew: None,
-        layer: None,
-        spawn: None,
     };
     let sink = |e: Event| {
         if let Event::Step(s) = e {
-            println!("    {}{} {}", if s.sub.is_some() { "  └ " } else { "" }, s.agent, s.text);
+            println!("    {} {}", s.agent, s.text);
         }
     };
     println!("\n== {name}（{}）：{question}", main.model.label);
     let started = std::time::Instant::now();
-    let ctx = Ctx { model: &model, effort: main.effort, strong: Some((&strong_model as &dyn Model, strong.effort)), meter: &meter, conversation: Some(&uid), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    let ctx = Ctx { model: &model, effort: main.effort, meter: &meter, conversation: Some(&uid), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
     let mut past = run::history(&conv);
     crate::gateway::images::hydrate(&mut past, &state.paths.chat_images);
     let o = harness::run(&ctx, &prompt::system(&role), &Toolbox::main(), past, "chat");
@@ -183,7 +176,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
     let body = run::reply_body(&o, main.model.label, None, &cites);
     state.with_db(|c| store::add_message(c, &uid, "pith", &body, &crate::text::now_iso())).unwrap();
     println!(
-        "  结束：{:?}{}；{:.0} 秒；${:.4}（输入 {}，输出 {}，缓存读 {}，缓存写 {}）；子代理 {}；实际模型 {}",
+        "  结束：{:?}{}；{:.0} 秒；${:.4}（输入 {}，输出 {}，缓存读 {}，缓存写 {}）；实际模型 {}",
         o.ending,
         o.note.as_ref().map(|n| format!("（{n}）")).unwrap_or_default(),
         started.elapsed().as_secs_f32(),
@@ -192,7 +185,6 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
         o.tokens.output,
         o.tokens.cache_read,
         o.tokens.cache_write,
-        o.subagents,
         o.model
     );
     println!("  引用：{} 个编号对上 {} 个，没对上 {unresolved} 个", cites.len() + unresolved, cites.len());

@@ -7,7 +7,7 @@
 //!   不读站主的全局 gitignore、不认项目的 `.gitattributes`（换行、filter 都不转，写回的字节和原来一样）。
 //!   这一处不进每天的备份和整库导出。
 //! - **一回**：这一回第一次要改文件（写、补丁、命令、引擎改文件、撤销）之前拍「之前」（[`Recorder::ensure`]），
-//!   这一回结束时拍「之后」（[`Recorder::finish`]），改了什么记进回答的 body（`undo`）。子代理只读，改不了文件。
+//!   这一回结束时拍「之后」（[`Recorder::finish`]），改了什么记进回答的 body（`undo`）。
 //! - **撤销**：改过的文件回到「之前」：改的和删的写回原样；这一回新建的**不删**，挪进 `数据目录/snapshots/<项目>/trash/<回>/`
 //!   （从不拍的地方挪过来的认得出就挪回原处）；别的文件不动。撤销绝不删掉这一回开始之前就在盘上的东西：拍「之前」时把当时不拍的
 //!   路径记一份（[`Pre`]），「之后」里落在这些路径上的「新文件」（这一回改了 `.gitignore` 才冒出来的）不算这一回新建的。
@@ -716,9 +716,6 @@ pub struct Round {
     pub undone: bool,
 }
 
-/// 给「审」的改动最多这么长
-pub const DIFF_BYTES: usize = 60_000;
-
 /// 一回的快照：第一次要改文件之前拍「之前」，结束时拍「之后」
 pub struct Recorder {
     data: PathBuf,
@@ -836,33 +833,6 @@ impl Recorder {
             return;
         }
         *b = Some(self.roots.iter().filter_map(|r| self.shoot(r)).collect());
-    }
-
-    /// 这一回到现在的改动，写成 diff（给「审」，2.0.0 第 7 期）：太长截到 `DIFF_BYTES`
-    pub fn diff(&self) -> String {
-        let Ok(b) = self.before.lock() else { return String::new() };
-        let Some(shots) = b.as_ref() else { return "（这一回还没改过文件。）".into() };
-        let main = self.roots.first();
-        let mut out = String::new();
-        for (s, before, _) in shots {
-            let Ok(now) = s.tree("review") else { continue };
-            let Ok(d) = s.run(&["diff", "--no-renames", "--no-color", before, &now]) else { continue };
-            if d.trim().is_empty() {
-                continue;
-            }
-            if Some(&s.root) != main {
-                out.push_str(&format!("# 挂的文件夹 {}\n", s.root.display()));
-            }
-            out.push_str(&d);
-        }
-        if out.trim().is_empty() {
-            return "（这一回还没改过文件。）".into();
-        }
-        if out.len() > DIFF_BYTES {
-            out.truncate(super::spill::head(&out, DIFF_BYTES).len());
-            out.push_str("\n……（改动太长，后面截掉了：要看的文件用 read_file 读）");
-        }
-        out
     }
 
     /// 这一回到现在改了什么（没拍过「之前」、什么都没改：None）

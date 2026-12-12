@@ -395,7 +395,7 @@ function NewSkillDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** 挑图标：十六枚通用的（照设置 › 角色挑印章）；再点一下挑中的就是不要（用默认的） */
+/** 挑图标：十六枚通用的；再点一下挑中的就是不要（用默认的） */
 function IconPick({ value, onPick }: { value: string; onPick: (icon: string) => void }) {
   return (
     <div className="pl-pick" role="radiogroup" aria-label="图标">

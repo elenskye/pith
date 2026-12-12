@@ -1,9 +1,9 @@
 //! 2.0.0 第 18 期的真实验收驱动（默认忽略）：经真的 `AppHandle`（Tauri 的模拟运行时，`crate::Rt`）和真的命令函数
 //! （`chat_start`、`chat_send`、`chat_answer`、`chat_retry`、`chat_variant`、`chat_compact`、`chat_change_undo`、项目、入库……）
 //! 把 App 的对话那条路走一遍：占位、组工具箱和权限、插件开关、压缩、收起旧结果、证据账、ASK 卡停住再接着跑、改库卡、
-//! 后台的活做完自己接一回、存回答。站主由这里代答（每张卡打印一行）。
+//! 存回答。站主由这里代答（每张卡打印一行）。
 //!
-//! 模型走 App 自己的预设和格子：主角色 `PITH_MAIN`（默认「验收 · Sonnet High」），别的格子、别的角色都指「验收 · Haiku Extra」，
+//! 模型走 App 自己的预设和格子：Picky `PITH_MAIN`（默认「验收 · Sonnet High」），格子都指「验收 · Haiku Extra」，
 //! 只用 Anthropic 一家；跑之前打印每一格落到哪个模型，有一格不是 Anthropic 的直接失败。
 //! 不设 `PITH_REAL_MODEL` 时全用模拟模型（`harness::brain`）：不联网、不花钱。
 //!
@@ -29,14 +29,13 @@ use tauri::Manager;
 
 use super::run::Runs;
 use super::store;
-use super::tasks::Tasks;
 use crate::AppState;
 use crate::gateway::presets::{self, Preset, Slot};
 use crate::gateway::{Part, Provider};
 use crate::harness::ask::{Answer, AskCard, Picked};
 use crate::harness::perms::Level;
 
-const SCENES: [&str; 13] = ["intake", "tools", "long", "compact", "cite", "background", "library", "complete", "roles", "code", "work", "research", "takeover"];
+const SCENES: [&str; 11] = ["intake", "tools", "long", "compact", "cite", "library", "complete", "code", "work", "research", "takeover"];
 const SONNET: &str = "accept-sonnet-high";
 const HAIKU: &str = "accept-haiku-xhigh";
 /// 收文献、种进去的知识库
@@ -163,7 +162,7 @@ impl Driver {
 
     // ---------- 设置 ----------
 
-    /// 预设、格子、角色、月上限、项目的默认位置：都经真的命令写进这个数据目录的设置
+    /// 预设、格子、Picky、月上限、项目的默认位置：都经真的命令写进这个数据目录的设置
     fn configure(&self) {
         // Sonnet 不在推荐的清单里：照站主在「模型预设」里手填的那样加上（上限、价照 16 期真跑用的那一份）
         let defs = presets::load(&self.state()).defs;
@@ -197,10 +196,8 @@ impl Driver {
         for s in Slot::ALL {
             ok("换格子", crate::gateway::commands::model_slot_set(self.h(), self.state(), s, HAIKU.into()));
         }
-        for mut r in ok("角色", super::commands::role_list(self.state())) {
-            r.model = if r.uid == "pith" { self.main.clone() } else { HAIKU.into() };
-            ok("存角色", super::commands::role_save(self.state(), r));
-        }
+        let picky = ok("Picky", super::commands::role_get(self.state()));
+        ok("存 Picky", super::commands::role_save(self.state(), picky.prompt, self.main.clone()));
         let budget: f64 = std::env::var("PITH_ACCEPT_BUDGET").ok().and_then(|v| v.parse().ok()).unwrap_or(18.0);
         ok("月上限", crate::agent::agent_budget_set(self.state(), self.app.state(), budget));
         let projects = self.base.join("projects");
@@ -209,7 +206,7 @@ impl Driver {
         self.check_models(budget);
     }
 
-    /// 每一格、每个角色实际落到哪个模型；有一处不是 Anthropic 的就失败
+    /// 每一格、Picky 实际落到哪个模型；有一处不是 Anthropic 的就失败
     fn check_models(&self, budget: f64) {
         let s = presets::load(&self.state());
         let mut bad = Vec::new();
@@ -222,9 +219,8 @@ impl Driver {
         for slot in Slot::ALL {
             line(format!("格子「{}」", slot.label()), s.pick(slot));
         }
-        for r in ok("角色", super::commands::role_list(self.state())) {
-            line(format!("角色「{}」", r.name), s.pick_of(&r.model));
-        }
+        let picky = ok("Picky", super::commands::role_get(self.state()));
+        line(picky.name.clone(), s.pick_of(&picky.model));
         // 密钥文件里有别家的：退回别家的格子有可能（只看载不载得到，不打印）
         if self.real {
             use crate::agent::secret::ApiKey;
@@ -243,37 +239,29 @@ impl Driver {
 
     fn start(&self, text: &str, kbs: &[String], project: Option<&str>, command: Option<&str>) -> String {
         println!("\n  > {}{text}", command.map(|c| format!("/{c} ")).unwrap_or_default());
-        let conv = ok("开对话", super::commands::chat_start(self.h(), self.state(), self.app.state(), text.into(), "pith".into(), kbs.to_vec(), None, project.map(str::to_string), command.map(str::to_string), None, None));
+        let conv = ok("开对话", super::commands::chat_start(self.h(), self.state(), self.app.state(), text.into(), kbs.to_vec(), None, project.map(str::to_string), command.map(str::to_string), None, None));
         self.scene.borrow_mut().convs.push(conv.uid.clone());
-        self.settle(&conv.uid, false);
+        self.settle(&conv.uid);
         conv.uid
     }
 
+    /// 发一句、等这一回结束
     fn say(&self, conv: &str, text: &str, command: Option<&str>) {
-        self.say_with(conv, text, command, false);
-    }
-
-    /// 发一句、等这一回结束（`tasks`：连后台的活和主角色自己接的那一回一起等）
-    fn say_with(&self, conv: &str, text: &str, command: Option<&str>, tasks: bool) {
-        self.settle(conv, false);
+        self.settle(conv);
         println!("\n  > {}{text}", command.map(|c| format!("/{c} ")).unwrap_or_default());
-        // 后台的活刚做完、主角色自己接的那一回可能正好占了位置：等它答完再发
+        // 上一回刚收尾、位置还没放开：等一下再发
         let mut tries = 0;
         loop {
-            match super::commands::chat_send(self.h(), self.state(), self.app.state(), conv.into(), text.into(), None, None, command.map(str::to_string), None) {
+            match super::commands::chat_send(self.h(), self.state(), self.app.state(), conv.into(), text.into(), None, command.map(str::to_string), None) {
                 Ok(_) => break,
                 Err(e) if e == super::run::BUSY && tries < 20 => {
                     tries += 1;
-                    self.settle(conv, false);
+                    self.settle(conv);
                 }
                 Err(e) => panic!("发一句：{e}"),
             }
         }
-        self.settle(conv, tasks);
-    }
-
-    fn running_tasks(&self, conv: &str) -> usize {
-        self.db("任务表", |c| Ok(super::tasks::list(c, conv)?.iter().filter(|r| r.status == "running").count() + super::tasks::unposted(c, conv)?.len()))
+        self.settle(conv);
     }
 
     fn answer(&self, conv: &str, card: &AskCard) {
@@ -288,7 +276,7 @@ impl Driver {
     }
 
     /// 等到这一回真的结束：停在卡上的照种类代答；超时打印现场后失败
-    fn settle(&self, conv: &str, tasks: bool) {
+    fn settle(&self, conv: &str) {
         let runs = self.app.state::<Runs>();
         let start = Instant::now();
         let mut quiet = 0;
@@ -299,8 +287,7 @@ impl Driver {
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
-            let busy = runs.running(conv) || (tasks && self.running_tasks(conv) > 0);
-            if !busy {
+            if !runs.running(conv) {
                 // 停在存着的卡上（这一回已经停了）：答了接着开一回
                 let pending = self.db("对话", |c| store::get(c, conv)).pending;
                 if let Some(p) = pending {
@@ -310,8 +297,8 @@ impl Driver {
                     continue;
                 }
                 quiet += 1;
-                // 后台的活落库到占位之间有一点空档：连着几次都不忙才算完
-                if quiet >= if tasks { 10 } else { 2 } {
+                // 连着两次都不忙才算完
+                if quiet >= 2 {
                     return;
                 }
             } else {
@@ -319,7 +306,7 @@ impl Driver {
             }
             if start.elapsed() > self.timeout {
                 let v = runs.view(conv);
-                println!("  超时：在回答 {}；后台的活 {}；状态行：", runs.running(conv), self.running_tasks(conv));
+                println!("  超时：在回答 {}；状态行：", runs.running(conv));
                 for s in v.map(|v| v.steps).unwrap_or_default() {
                     println!("    {} {}", s.agent, s.text);
                 }
@@ -333,9 +320,9 @@ impl Driver {
         self.db("读对话", |c| store::get(c, uid))
     }
 
-    /// 最后一条回答（不是站主、不是任务卡的）
+    /// 最后一条回答（不是站主的）
     fn last_reply(&self, uid: &str) -> Value {
-        self.conv(uid).messages.iter().rev().find(|m| m.author != "you" && m.author != super::tasks::AUTHOR).map(|m| m.body.clone()).unwrap_or(Value::Null)
+        self.conv(uid).messages.iter().rev().find(|m| m.author != "you").map(|m| m.body.clone()).unwrap_or(Value::Null)
     }
 
     /// 硬事：最后一回没以出错结束
@@ -364,7 +351,7 @@ impl Driver {
         for uid in &sc.convs {
             let conv = self.conv(uid);
             md.push_str(&export(&conv, &mut tools));
-            if let Some(e) = conv.messages.iter().rev().find(|m| m.author != "you" && m.author != super::tasks::AUTHOR).and_then(|m| m.body["ending"].as_str()) {
+            if let Some(e) = conv.messages.iter().rev().find(|m| m.author != "you").and_then(|m| m.body["ending"].as_str()) {
                 endings.push(e.to_string());
             }
         }
@@ -644,7 +631,7 @@ impl Driver {
                 names.join("、")
             );
             let uid = self.start(&text, &kbs, None, None);
-            // 主角色这一次换成 Haiku Extra（输入框下面换预设）
+            // 这一次换成 Haiku Extra（输入框下面换预设）
             if self.main != HAIKU {
                 ok("换预设", super::commands::chat_set_preset(self.state(), self.app.state(), uid.clone(), Some(HAIKU.into())));
                 self.say(&uid, "接着把上面没调成的再试一次；都调过了就说一句「都调过了」。", None);
@@ -708,14 +695,14 @@ impl Driver {
         let numbered = reply["cites"].as_array().is_some_and(|a| a.iter().all(|x| paragraphs.contains(&format!("[{}]", x["n"]))));
         self.note(format!("压完再问：引用 {cites} 处，编号{}对得上", if numbered { "" } else { "不全" }));
         self.expect(cites > 0 && numbered, "压完以后回答的引用编号还对得上");
-        if let Some(ctx) = ok("小环", super::commands::chat_context(self.h(), self.state(), Some(uid.clone()), None, None)) {
+        if let Some(ctx) = ok("小环", super::commands::chat_context(self.state(), Some(uid.clone()), None)) {
             self.note(format!("小环：用了 {} / {}，摘要 {}，对话 {}", ctx.used, ctx.window, ctx.summary, ctx.chat));
         }
         // 重答第二句，再换回第一版：两版都在
         let pos = conv.messages.iter().filter(|m| m.author == "you").nth(1).map(|m| m.position).unwrap_or(1);
         let before = self.db("证据账", |c| super::evidence::sources(c, &uid)).len();
         ok("重答", super::commands::chat_retry(self.h(), self.state(), self.app.state(), uid.clone(), pos, None));
-        self.settle(&uid, false);
+        self.settle(&uid);
         let after = self.db("证据账", |c| super::evidence::sources(c, &uid)).len();
         let conv = ok("换版", super::commands::chat_variant(self.h(), self.state(), self.app.state(), uid.clone(), pos));
         let versions = conv.messages.iter().find(|m| m.position == pos).and_then(|m| m.variants.as_ref()).map(|v| serde_json::to_value(v).unwrap_or_default());
@@ -760,7 +747,7 @@ impl Driver {
         let mut by_handle: std::collections::BTreeMap<String, i64> = Default::default();
         let mut by_n: std::collections::BTreeMap<i64, String> = Default::default();
         let (mut clash, mut reused, mut per_reply) = (Vec::new(), 0, Vec::new());
-        for m in conv.messages.iter().filter(|m| m.author != "you" && m.author != super::tasks::AUTHOR) {
+        for m in conv.messages.iter().filter(|m| m.author != "you") {
             let cites = m.body["cites"].as_array().cloned().unwrap_or_default();
             let mut seen = Vec::new();
             for c in &cites {
@@ -829,27 +816,6 @@ impl Driver {
         }
     }
 
-    /// 派一件要读几篇的活到后台，马上再问一句别的；等它做完、卡回来、主角色自己接一回
-    fn background(&self) {
-        self.need_library();
-        let kbs: Vec<String> = self.kb_uid().into_iter().collect();
-        let uid = self.start("放到后台读一下：把知识库里讲青年失业率口径的几篇都读一遍，各写三句要点（用 delegate，background=true，后台读）。", &kbs, None, None);
-        self.say(&uid, "趁它在读，先简单说说：青年失业率为什么常比整体失业率高一倍以上？", None);
-        self.settle(&uid, true);
-        let tasks = ok("任务表", super::commands::chat_tasks(self.state(), self.app.state(), uid.clone()));
-        let rows = self.db("任务表", |c| super::tasks::list(c, &uid));
-        for (t, r) in tasks.iter().zip(&rows) {
-            self.note(format!("后台 {} {}：{}；接回 {:?}；${:.4}", t.kind, t.title, t.status, r.origin, r.cost_usd));
-        }
-        self.expect(!rows.is_empty(), "派出了后台的活");
-        let conv = self.conv(&uid);
-        let cards = conv.messages.iter().filter(|m| m.author == super::tasks::AUTHOR).count();
-        let last = conv.messages.last().map(|m| m.author.clone()).unwrap_or_default();
-        self.note(format!("任务卡 {cards} 张；最后一条是 {last}"));
-        self.expect(cards > 0 && last != super::tasks::AUTHOR && last != "you", "卡回来以后主角色自己接了一回");
-        self.not_error(&uid);
-    }
-
     /// 整理库：补全、打标签、分集合、合并重复的；直接做的撤一条；一个工具调成「先问」再做一次
     fn library(&self) {
         self.need_library();
@@ -878,25 +844,6 @@ impl Driver {
         self.expect(asked, "设成「先问」以后出了改库卡");
         ok("改回权限", super::perms::agent_permission_set(self.state(), "library_tag".into(), Level::Auto));
         self.note(format!("集合 {} 个，标签 {} 个，回收站 {} 条", self.count("SELECT COUNT(*) FROM collections"), self.count("SELECT COUNT(DISTINCT tag_id) FROM item_tags"), self.count("SELECT COUNT(*) FROM items WHERE deleted_at IS NOT NULL")));
-        self.not_error(&uid);
-    }
-
-    /// 清单、请角色、派「读」「找」
-    fn roles(&self) {
-        self.need_library();
-        let kbs: Vec<String> = self.kb_uid().into_iter().collect();
-        let uid = self.start("分几步做：先列清单（update_plan，三项），一项项做完再勾：1）在知识库里找青年失业率的定义；2）在文献库里找讲口径的条目；3）写成一段两百字的说明。", &kbs, None, None);
-        let plan = self.last_reply(&uid)["plan"].clone();
-        self.note(format!("清单：{plan}"));
-        self.expect(plan.as_array().is_some_and(|p| p.len() >= 3), "列了三项的清单");
-        self.say(&uid, "请审稿人看看上面那段说明，挑最要紧的一处毛病。", None);
-        let guests = self.conv(&uid).messages.iter().filter(|m| m.author != "you" && m.author != "pith" && m.author != super::tasks::AUTHOR).count();
-        self.note(format!("请来的角色答了 {guests} 条"));
-        self.expect(guests > 0, "请来了一个角色");
-        self.say(&uid, "用 delegate 派两件：一件 kind=read，读知识库里讲口径的那一节写摘要；一件 kind=find，在文献库里找讲抽样的条目。都在这一回里做，不放后台。", None);
-        let subs = self.last_reply(&uid)["transcript"].to_string().matches("\"delegate\"").count();
-        self.note(format!("这一回调了 delegate {subs} 次"));
-        self.expect(subs >= 2, "派了「读」「找」各一件");
         self.not_error(&uid);
     }
 
@@ -1081,12 +1028,10 @@ fn real_app_acceptance() {
             "intake" => d.intake(),
             "tools" => d.tools(),
             "long" => d.long(),
-            "background" => d.background(),
             "library" => d.library(),
             "complete" => d.complete(),
             "compact" => d.compact(),
             "cite" => d.cite(),
-            "roles" => d.roles(),
             "code" => d.code(),
             "work" => d.work(),
             "research" => d.research(),
@@ -1095,8 +1040,7 @@ fn real_app_acceptance() {
         }
         d.end();
     }
-    // 收尾：停后台的线程、并回 WAL
-    d.app.state::<Tasks>().quit_all();
+    // 收尾：并回 WAL
     let state = d.state();
     state.local.stop_ours_on_exit();
     state.close();
