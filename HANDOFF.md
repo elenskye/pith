@@ -19,7 +19,15 @@
     - 整库导出（格式版本 2）：`library.json` + `files/<相对 Studio 的路径>` + `files.json` + `skills/`；恢复时 Studio 里没有的放回去、一样的跳过、不同的不覆盖并报「N 个同名文件没覆盖」。
     - Studio 的 `Library/`、`Sources/`、`LLM/`、`CLI/` 不能当项目、不能当入库来源；Studio 本身和包着它的文件夹（如 `~/Documents`）也不能当项目。
     - 已知小问题：阅读器另存副本、知识库转进文献库时外层事务失败会留一个没人认的文件（只有文献入库会撤掉放好的文件）。
-  - 还没做：第 3 步后半段（`Sources/`、`Skills/`、项目认回来、`Chats/Pith/`、快照放宽）、第 4 步本机服务、第 5 步命令行工具页、第 6 步收尾（文档、真窗口、装正式版）。
+  - **第 3 步后半段做完**（12-12）：
+    - `Sources/`（`sources.rs`）：取回的网页存 `Sources/Web/<主机名>/<标题>.html`，图在同名 `.assets/`；种进知识库的本机文件抄到 `Sources/Files/`（整个文件夹种的保持里面的结构）；同内容不存第二份，写入后只读，挪了按内容认回来（启动时也扫一遍）。抽出来的文字是缓存，在 `<数据目录>/cache/text/`。
+    - `Skills/`：你的技能在 `Studio/Skills/<名字>/SKILL.md`，不分类别；设置里存、建、删之前拍快照（`snapshots/studio`，命令 `skills_undo`；界面上的撤销入口第 5 步接）。`propose_skill` 照旧写项目里的 `skills/`（走项目的快照）。
+    - 项目认回来：启动时看 `Studio/*/.pith/project.json` 和 `Studio/Projects/*/.pith/project.json` 两层，库里没有的挂回来（清库以后项目靠它回来）。
+    - `Chats/Pith/`（`chat/export.rs`）：每回答完、换支、改标题后在后台写 `<日期> <标题> <uid 后 6 位>.md`（头部 YAML，`## 你` / `## Pith` 交替，`[n]` 保留，文末出处）；删对话不删文件。
+    - 快照放宽：`undo::before_write(数据目录, studio, 文件夹)`，Studio 下除了 `Library/`、`Sources/`、`LLM/`、`CLI/`、`Chats/Pith/` 和根以外的文件夹都能拍；3.1.0 的 `Notes/` 直接调。
+    - 库：`0035_studio_sources.sql` 加 `web_pages.path/size`、`web_images.path/size`、`kb_files.copy_path`、`kb_images.path/size`、`conversations.path`。整库导出格式版本 3：`library.json` + `files/`（`Library/` 和 `Sources/` 里库里记着的）+ `files.json` + `skills/`；没有 `data/` 了；格式 1、2 都拒收。
+    - 数据目录现在只剩：库和两个派生库、`backups/`、`exports/`、`snapshots/`、`cache/text/`、`chat-images/`（对话里贴的图）、`agent/usage.jsonl`、`Trash/`（只在非正式版，代替系统废纸篓）。
+  - 还没做：第 4 步本机服务（在做）、第 5 步命令行工具页、第 6 步收尾（文档、真窗口、装正式版）。
 - **3.x 的计划排好了**（12-12，只动文档、没改代码）：站主给了两份简报，Pith 改做中枢，分 3.0.0–3.4.0 五版，引擎跟着出 1.3.0–1.5.0。
   - 简报收在 `docs/brief-3.x.md`（开头写着 12-12 用 ASK 定的四条：3.0.0 不分 Phase；升级时只留设置和密钥、其余清空；联网搜索和命令行 `pith` 都在 3.0.0 去掉）；分期在 `ROADMAP.md`「接下来」；引擎的在 `../agent-engine/docs/plans/1.3-1.5.md` 和它的 `ROADMAP.md`。`README.md` 文档分工加了一行。
   - 盘点的数（两个 Haiku 子代理查的，没逐条复核）：3.0.0 整块删约 2.3 万行（Rust 约 1.9 万、前端约 0.4 万），约 90 个文件跟着改；`concept/` 没有一个文件能整删（文本层和概念研究混在 `commands.rs`、`store.rs`）；`web/claude.rs` 的 `base64_decode` 被 `project/notebook.rs`、`report/` 用，`concept/responses.rs` 被 `web/native.rs` 用，删之前先搬；`project/undo.rs`、`sweep.rs`、`git.rs`、`workers.rs` 的「笔」要留给 Studio 的快照。
@@ -35,6 +43,7 @@
 
 ## 测试
 
+- **3.0.0 第 3 步后半段以后**（2026-12-12）：子代理跑的五条命令全过（Rust 727 过、36 忽略，clippy 0 警告，前端 84）。
 - **3.0.0 第 3 步前半段以后**（2026-12-12）：子代理跑的五条命令全过（Rust 725 过、36 忽略，clippy 0 警告，前端 84）；另 `cargo check --release -p pith --lib` 过（系统废纸篓那段只在发布构建里编）。Word 插件的 29 个没重跑。
 - **3.0.0 第 2 步清库以后**（2026-12-12）：子代理跑的五条命令全过（Rust 713 过、36 忽略，clippy 0 警告，前端 84）；之后主会话在 0033 里加了清 `chat_numbers:*`，重跑 `cargo test -p pith --lib` 和 clippy 过。新测试 `old_libraries_are_reset_keeping_settings`（第 20、32 版的合成库照正式版那样打开：备份在且是旧数据、留的逐行一样、别的清空、旧文件一个不少、之后照常入库建库开对话）。
 - **3.0.0 第 1 步删完功能以后**（2026-12-12）：`pnpm check` 全过（Rust 全工作区 710 个过、36 个默认忽略；前端 84 个；Word 插件 29 个）；`cargo clippy --workspace --all-targets -- -D warnings` 0 警告（子代理每个删除任务做完各跑过）。没起 dev server、没在 `?mock` 和真窗口里看界面（留到收尾那一步）。
