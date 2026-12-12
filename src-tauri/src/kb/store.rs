@@ -292,7 +292,7 @@ pub fn save_web(c: &Connection, page: i64, kb: &str, conversation: Option<&str>,
         kb: kb.into(),
         kind: "web".into(),
         title: if p.title.trim().is_empty() { p.site.clone() } else { p.title.clone() },
-        sub: format!("{} · 取于 {}", p.site, p.fetched_at.get(..10).unwrap_or("")),
+        sub: format!("{} · 取于 {}", p.site, crate::text::local_day(&p.fetched_at)),
         body: excerpt,
         stage: 0,
         source_kind: Some("web_page".into()),
@@ -318,7 +318,7 @@ pub fn plant_web(c: &Connection, page: i64, kb: &str, now: &str) -> Result<(Mate
         .map_err(err)?;
     let Some(uid) = old else { return Ok((save_web(c, page, kb, None, now)?, false)) };
     let id = material_id(c, &uid)?;
-    let sub = format!("{} · 取于 {}", p.site, p.fetched_at.get(..10).unwrap_or(""));
+    let sub = format!("{} · 取于 {}", p.site, crate::text::local_day(&p.fetched_at));
     c.execute("UPDATE kb_materials SET source_ref = ?2, sub = ?3 WHERE id = ?1", params![id, page.to_string(), sub]).map_err(err)?;
     passages::sync(c, id)?;
     Ok((material_link(c, &uid, kb, now)?, true))

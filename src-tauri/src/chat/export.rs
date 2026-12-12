@@ -20,9 +20,10 @@ fn quoted(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
 }
 
-/// 文件名：`<开始日期> <标题> <uid 后 6 位>.md`
+/// 文件名：`<开始日期（本地）> <标题> <uid 后 6 位>.md`
 pub fn file_name(conv: &Conversation) -> String {
-    let date = conv.created_at.get(..10).unwrap_or("");
+    let date = crate::text::local_day(&conv.created_at);
+    let date = date.as_str();
     let title = crate::originals::cap_to(&crate::originals::clean(&conv.title), 100);
     let tail: String = conv.uid.chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect();
     [date, title.as_str(), tail.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ") + ".md"
@@ -117,6 +118,23 @@ pub fn start(app: &crate::AppHandle, uid: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 文件名上的日期是本地的那一天，不是 UTC 的（真窗口里半夜开的对话写成了前一天）
+    #[test]
+    fn the_file_name_uses_the_local_day() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        let (utc, local): (String, String) = c.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), date('now', 'localtime')", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(crate::text::local_day(&utc), local);
+        // 东八区：UTC 的 16:31 已经是第二天
+        let offset: i64 = c.query_row("SELECT CAST(round((julianday('2026-06-01 12:00:00', 'localtime') - julianday('2026-06-01 12:00:00')) * 24) AS INTEGER)", [], |r| r.get(0)).unwrap();
+        if offset == 8 {
+            assert_eq!(crate::text::local_day("2026-12-12T16:31:56.336Z"), "2026-12-13");
+            assert_eq!(crate::text::local_day("2026-12-12T15:59:59.000Z"), "2026-12-12");
+        }
+        // 认不出的时间不崩，日期留空
+        assert_eq!(crate::text::local_day("不是时间的字"), "");
+        assert_eq!(crate::text::local_day(""), "");
+    }
     use crate::db::tests::{memory_db, temp_dir};
     use serde_json::json;
 

@@ -341,7 +341,7 @@ pub fn shown(c: &Connection, page: i64, from: Option<i64>) -> Result<Shown, Stri
     let images = store::images(c, page)?;
     let start = from.and_then(|id| all.iter().position(|b| b.id == id)).unwrap_or(0);
     let how = if p.rendered { "，脚本页，用 WebKit 渲染过" } else { "" };
-    let mut out = format!("「{}」 {}（{}，取于 {}{how}）：\n", if p.title.is_empty() { &p.site } else { &p.title }, p.final_url, p.site, p.fetched_at.get(..10).unwrap_or(""));
+    let mut out = format!("「{}」 {}（{}，取于 {}{how}）：\n", if p.title.is_empty() { &p.site } else { &p.title }, p.final_url, p.site, crate::text::local_day(&p.fetched_at));
     if start == 0
         && let Some(paper) = store::paper(c, page)?
     {

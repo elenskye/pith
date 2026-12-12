@@ -618,7 +618,7 @@ fn cites_with(c: &Connection, ids: &[Handle], mut n_of: impl FnMut(Handle) -> us
                     }
                 }
                 let images = crate::web::store::images_after(c, &[b.id])?.into_iter().filter(|im| im.sha256.is_some()).map(|im| CiteImage { kind: "web", caption: im.words(), id: im.id }).collect();
-                loc.push(format!("取于 {}", page.fetched_at.get(..10).unwrap_or("")));
+                loc.push(format!("取于 {}", crate::text::local_day(&page.fetched_at)));
                 out.push(Cite {
                     n,
                     kind: "网页".into(),

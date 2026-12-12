@@ -236,6 +236,16 @@ pub fn iso_to_zotero_time(s: &str) -> String {
     }
 }
 
+/// 库里记的时间（UTC 的 ISO 字符串）换成本地的那一天 `YYYY-MM-DD`：给人看的日期（文件名、「取于」）要和站主的日历对得上。
+/// SQLite 算，不引入时间库；认不出的留空
+pub fn local_day(iso: &str) -> String {
+    rusqlite::Connection::open_in_memory()
+        .and_then(|c| c.query_row("SELECT date(?1, 'localtime')", [iso], |r| r.get::<_, Option<String>>(0)))
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| iso.get(..10).unwrap_or("").to_string())
+}
+
 /// 现在的 UTC 时间，库里的格式「YYYY-MM-DDTHH:MM:SS.mmmZ」（毫秒，与 schema 约定的 strftime('%Y-%m-%dT%H:%M:%fZ') 一致）。
 pub fn now_iso() -> String {
     iso_of(std::time::SystemTime::now())
