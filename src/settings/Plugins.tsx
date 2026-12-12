@@ -2,6 +2,7 @@
 // 插件的小窗：大图标、名字 → 流程图（有做法的才有）→ 带的技能（点了换到那张技能的小窗）→ 工具（只读 / 会写 / 花钱）
 // → 开关（启用；带技能的多一个「自己用」，关了只在 /点名 时用）。
 // 技能的小窗：自带的看全文、复制一份；你的挑图标（点一下就存）、就地改、自己用、删；项目的就地改。「＋」新建在技能墙最后一张。
+// 存、建、删了站主的技能以后，页签旁边出一个「撤销」（skills_undo，撤回上一回）；打开别的、换页签、换页就收起。
 // 数据都是 agent_handbook 交回的（和设置 › Agent 的说明书同一份），改的走 plugin_set、plugin_auto、skill_auto、skill_copy、skill_save、skill_delete。
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -35,14 +36,22 @@ function useRefresh() {
 export function Plugins() {
   const hb = useQuery({ queryKey: ["agentHandbook"], queryFn: api.agentHandbook, staleTime: 0 });
   const [tab, setTab] = useState<Tab>("plugins");
-  const [open, setOpen] = useState<Open | null>(null);
+  const [open, setOpenRaw] = useState<Open | null>(null);
+  // 刚存、建、删过站主的技能：能撤回上一回；做别的就收起
+  const [undo, setUndo] = useState(false);
+  const setOpen = (o: Open | null) => {
+    if (o) setUndo(false);
+    setOpenRaw(o);
+  };
+  const changed = () => setUndo(true);
   // 从别处跳过来（说明书里点工具、/ 单子的「插件库…」）
   useEffect(() => {
     const apply = () => {
       const t = takeTarget();
       if (!t) return;
       setTab(t.tab);
-      setOpen(t.open ? (t.tab === "plugins" ? { kind: "plugin", name: t.open } : { kind: "skill", key: t.open }) : null);
+      setUndo(false);
+      setOpenRaw(t.open ? (t.tab === "plugins" ? { kind: "plugin", name: t.open } : { kind: "skill", key: t.open }) : null);
     };
     apply();
     return onTarget(apply);
@@ -71,18 +80,30 @@ export function Plugins() {
 
   return (
     <>
-      <div className="seg pl-tabs" role="tablist">
-        {(
-          [
-            ["plugins", "插件", h.plugins.length],
-            ["skills", "技能", skills.length],
-          ] as const
-        ).map(([k, name, n]) => (
-          <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "is-on" : ""} onClick={() => setTab(k)}>
-            {name}
-            <span className="num">{n}</span>
-          </button>
-        ))}
+      <div className="pl-bar">
+        <div className="seg pl-tabs" role="tablist">
+          {(
+            [
+              ["plugins", "插件", h.plugins.length],
+              ["skills", "技能", skills.length],
+            ] as const
+          ).map(([k, name, n]) => (
+            <button
+              key={k}
+              role="tab"
+              aria-selected={tab === k}
+              className={tab === k ? "is-on" : ""}
+              onClick={() => {
+                setUndo(false);
+                setTab(k);
+              }}
+            >
+              {name}
+              <span className="num">{n}</span>
+            </button>
+          ))}
+        </div>
+        {undo && <SkillsUndo onDone={() => setUndo(false)} />}
       </div>
       <div className="pl-wall" key={tab}>
         {tab === "plugins"
@@ -110,9 +131,9 @@ export function Plugins() {
       </div>
       {open?.kind === "plugin" && h.plugins.some((p) => p.name === open.name) && <PluginDialog h={h} p={h.plugins.find((p) => p.name === open.name)!} onClose={() => setOpen(null)} onSkill={goSkill} />}
       {open?.kind === "skill" && skills.some((s) => skillKey(s) === open.key) && (
-        <SkillDialog h={h} s={skills.find((s) => skillKey(s) === open.key)!} onClose={() => setOpen(null)} onPlugin={goPlugin} onOpen={(k) => setOpen({ kind: "skill", key: k })} />
+        <SkillDialog h={h} s={skills.find((s) => skillKey(s) === open.key)!} onClose={() => setOpen(null)} onPlugin={goPlugin} onOpen={(k) => setOpen({ kind: "skill", key: k })} onChanged={changed} />
       )}
-      {open?.kind === "new" && <NewSkillDialog onClose={() => setOpen(null)} />}
+      {open?.kind === "new" && <NewSkillDialog onClose={() => setOpen(null)} onChanged={changed} />}
     </>
   );
 }
@@ -134,6 +155,46 @@ function Source({ s }: { s: HandbookSkill }) {
   if (s.origin === "builtin") return null;
   const name = s.origin === "user" ? "你的" : (s.projectName ?? projects.data?.find((p) => p.uid === s.project)?.name ?? "项目");
   return <span className="pl-src">{name}</span>;
+}
+
+/** 撤回上一回站主的技能的改动；之后又被改过的先列出来，再点一次才照样撤销（和对话里改文件的那一行一样） */
+function SkillsUndo({ onDone }: { onDone: () => void }) {
+  const { notify } = useUi();
+  const refresh = useRefresh();
+  const [changed, setChanged] = useState<string[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const go = async (force: boolean) => {
+    setBusy(true);
+    try {
+      const r = await api.skillsUndo(force);
+      if (r.done) {
+        await refresh();
+        onDone();
+      } else setChanged(r.changed);
+    } catch (e) {
+      notify(String(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return changed ? (
+    <span className="undo-ask pl-undo" onKeyDown={(e) => e.key === "Escape" && setChanged(null)}>
+      <span className="num">
+        {changed.slice(0, 4).join("、")}
+        {changed.length > 4 ? ` … ${changed.length}` : ""} 改过
+      </span>
+      <button autoFocus className="pith-link act" onClick={() => void go(true)} disabled={busy}>
+        照样撤销
+      </button>
+      <button className="pith-link icon-link" onClick={() => setChanged(null)} disabled={busy} aria-label="不撤销">
+        <X size={13} />
+      </button>
+    </span>
+  ) : (
+    <button className="pith-link pl-undo" onClick={() => void go(false)} disabled={busy}>
+      撤销
+    </button>
+  );
 }
 
 // ---------- 小窗 ----------
@@ -239,7 +300,7 @@ function PluginDialog({ h, p, onClose, onSkill }: { h: HandbookData; p: Handbook
   );
 }
 
-function SkillDialog({ h, s, onClose, onPlugin, onOpen }: { h: HandbookData; s: HandbookSkill; onClose: () => void; onPlugin: (name: string) => void; onOpen: (key: string) => void }) {
+function SkillDialog({ h, s, onClose, onPlugin, onOpen, onChanged }: { h: HandbookData; s: HandbookSkill; onClose: () => void; onPlugin: (name: string) => void; onOpen: (key: string) => void; onChanged: () => void }) {
   const qc = useQueryClient();
   const ui = useUi();
   const refresh = useRefresh();
@@ -263,6 +324,8 @@ function SkillDialog({ h, s, onClose, onPlugin, onOpen }: { h: HandbookData; s: 
       await api.skillSave(s.origin === "project" ? "project" : "user", s.name, body, s.project);
       await refresh();
       onClose();
+      // 项目的技能在项目文件夹里，不归 skills_undo 管
+      if (s.origin === "user") onChanged();
       return true;
     } catch (e) {
       fail(e);
@@ -292,6 +355,7 @@ function SkillDialog({ h, s, onClose, onPlugin, onOpen }: { h: HandbookData; s: 
     try {
       await refresh(await api.skillDelete(s.name));
       onClose();
+      onChanged();
     } catch (e) {
       fail(e);
     }
@@ -347,7 +411,7 @@ function SkillDialog({ h, s, onClose, onPlugin, onOpen }: { h: HandbookData; s: 
 }
 
 /** 「＋」：名字、图标、正文；存好就关，新卡出现在墙上 */
-function NewSkillDialog({ onClose }: { onClose: () => void }) {
+function NewSkillDialog({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
   const { notify } = useUi();
   const refresh = useRefresh();
   const [name, setName] = useState("");
@@ -357,6 +421,7 @@ function NewSkillDialog({ onClose }: { onClose: () => void }) {
       await api.skillCreate(name, body, icon);
       await refresh();
       onClose();
+      onChanged();
       return true;
     } catch (e) {
       notify(String(e), "error");

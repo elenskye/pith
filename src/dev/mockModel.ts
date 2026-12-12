@@ -1,6 +1,7 @@
 // ?mock 的接口、模型预设和用量（1.3.4 起预设制）：推荐的模型、预设和默认和 src-tauri/src/gateway/catalog.rs、presets.rs
 // 同一份，一本合成的账。
-import type { ApiKeyWhich, ModelDef, ModelItemView, ModelProvider, ModelProviderView, ModelStatus, Preset, PresetSlot, PresetView, UsageCall, UsageSummary } from "@/shared/ipc";
+import { emit } from "@tauri-apps/api/event";
+import type { ApiKeyWhich, CliStatus, CliToolView, ModelDef, ModelItemView, ModelProvider, ModelProviderView, ModelStatus, Preset, PresetSlot, PresetView, UsageCall, UsageSummary } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 
@@ -258,4 +259,42 @@ export const modelHandlers: Record<string, (a: Args) => unknown> = {
     budget = Number(usd);
     return null;
   },
+  ...cliHandlers(),
 };
+
+/** 设置 › 命令行工具：gcloud 装好并登录了，Codex 没装；点「安装」「更新」走一段假进度再装好 */
+function cliHandlers(): Record<string, (a: Args) => unknown> {
+  const cli = "~/Pith Dev/Studio/CLI";
+  const tools: CliToolView[] = [
+    { id: "gcloud", name: "gcloud", installed: true, version: "551.0.0", dir: `${cli}/gcloud`, login: true, running: false, progress: null, error: null },
+    { id: "codex", name: "Codex", installed: false, version: null, dir: `${cli}/codex`, login: false, running: false, progress: null, error: null },
+  ];
+  let path = true;
+  const view = (): CliStatus => ({ tools: tools.map((t) => ({ ...t })), path, bin: `${cli}/bin` });
+  return {
+    cli_status: () => view(),
+    cli_install: ({ tool }) => {
+      const t = tools.find((x) => x.id === tool);
+      if (!t) throw `没有 ${String(tool)}。`;
+      if (t.running) throw `${t.name} 正在装。`;
+      Object.assign(t, { running: true, progress: t.installed ? null : 0, error: null });
+      const steps = t.installed ? [null, null, null] : [0.2, 0.45, 0.7, 0.95, null];
+      steps.forEach((p, i) =>
+        setTimeout(() => {
+          t.progress = p;
+          void emit("cli-changed", view());
+        }, (i + 1) * 600),
+      );
+      setTimeout(() => {
+        Object.assign(t, { running: false, progress: null, installed: true, version: t.id === "codex" ? "0.98.0" : "552.0.0" });
+        void emit("cli-changed", view());
+      }, (steps.length + 1) * 600);
+      return view();
+    },
+    cli_path_set: ({ on }) => {
+      path = Boolean(on);
+      return view();
+    },
+    cli_reveal: () => null,
+  };
+}

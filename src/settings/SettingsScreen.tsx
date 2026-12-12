@@ -1,4 +1,4 @@
-// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），十三页：角色（Picky 的提示词和预设）、项目（2.0.0）、旧流程（第 15 期以前叫「技能」）、Agent（2.0.0 第 15 期：说明书，含第 14 期的权限表）、插件（插件和技能的卡片墙）、知识库与检索、API 接口、模型预设、用量与费用、Word 与引文、文献库（第 17 期以前叫「导入」）、数据、外观
+// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），十四页（3.0.0 加「命令行工具」）：角色（Picky 的提示词和预设）、项目（2.0.0）、旧流程（第 15 期以前叫「技能」）、Agent（2.0.0 第 15 期：说明书，含第 14 期的权限表）、插件（插件和技能的卡片墙）、知识库与检索、API 接口、模型预设、用量与费用、Word 与引文、文献库（第 17 期以前叫「导入」）、数据、外观
 // （1.3.4 把「模型与费用」分成三页）。
 // 原来八页的内容（SettingsPage 的各块）分进这几页；角色、外观、知识库的管理是 1.0.2 新的，导入 1.0.3 从文献库挪过来。
 import { useEffect, useRef, useState } from "react";
@@ -19,6 +19,7 @@ import { UsageSettings } from "@/settings/UsageSettings";
 import { Handbook } from "@/settings/Handbook";
 import { Plugins } from "@/settings/Plugins";
 import { LocalModels } from "@/settings/LocalModels";
+import { CliSettings } from "@/settings/CliSettings";
 import { presetOptions } from "@/chat/PresetPicker";
 import { Select } from "@/shared/controls";
 import { warmWater } from "@/app/water";
@@ -89,6 +90,7 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
           )}
           {page.id === "look" && <Appearance />}
           {page.id === "keys" && <ApiSettings />}
+          {page.id === "cli" && <CliSettings />}
           {page.id === "presets" && <PresetSettings />}
           {page.id === "usage" && <UsageSettings />}
           {page.id === "import" && <LibrarySettings onDone={() => nav.go("lib")} />}

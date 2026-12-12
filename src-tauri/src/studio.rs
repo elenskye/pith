@@ -56,6 +56,10 @@ impl Studio {
     pub fn llm(&self) -> PathBuf {
         self.root.join("LLM")
     }
+    /// 命令行工具：`CLI/<工具>/`，命令路径只加 `CLI/bin`（`crate::cli_tools`）
+    pub fn cli(&self) -> PathBuf {
+        self.root.join("CLI")
+    }
     /// 不能当项目、不能当入库来源的那几个文件夹
     pub fn sealed(&self) -> Vec<PathBuf> {
         SEALED.iter().map(|d| self.root.join(d)).collect()
@@ -142,6 +146,7 @@ pub fn on_startup(c: &Connection, data: &Path) {
         eprintln!("{e}");
     }
     adopt_projects(c, data, &s);
+    crate::cli_tools::on_studio(c, data, &s);
 }
 
 /// Studio 里库里没有的项目挂回来
@@ -181,6 +186,8 @@ pub fn set_home(c: &Connection, data: &Path, raw: Option<&str>) -> Result<Studio
     let s = resolve(c, data);
     s.ensure()?;
     adopt_projects(c, data, &s);
+    // 命令路径里的 `CLI/bin` 跟着换
+    crate::cli_tools::on_studio(c, data, &s);
     Ok(s)
 }
 

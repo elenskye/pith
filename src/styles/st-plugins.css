@@ -2,6 +2,10 @@
    方案里还没有的：卡片墙的卡（.pl-card）、流程图（.pl-flow）、影响的小记号（.tl-fx），以后回 Atelier 补进 Design System。 */
 
 .pl-tabs { margin-bottom: var(--space-5); }
+/* 页签和「撤销」（刚存、建、删过站主的技能时才有）一行 */
+.pl-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); margin-bottom: var(--space-5); }
+.pl-bar > .pl-tabs { margin-bottom: 0; }
+.pl-undo { font-size: var(--text-ui); animation: pl-in .3s var(--out) backwards; }
 .pl-tabs .num { margin-left: 7px; font-size: var(--text-small); font-weight: 400; color: var(--color-text-4); }
 .pl-tabs button.is-on .num { color: var(--color-text-3); }
 

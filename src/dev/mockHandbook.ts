@@ -108,6 +108,10 @@ export function addProjectSkill(project: string | null, name: string, descriptio
   skills.push({ name, title: name, origin: "project", project, editable: true, icon: "", auto: true, description, body });
 }
 
+/** 站主的技能改之前拍的快照（和后端一样只管站主的；skills_undo 撤回上一回） */
+const shots: Skill[][] = [];
+const shoot = () => shots.push(structuredClone(skills.filter((s) => s.origin === "user")));
+
 export const handbookHandlers: Record<string, (a: Record<string, unknown>) => unknown> = {
   skill_copy: ({ name }) => {
     const src = skills.find((s) => s.origin === "builtin" && s.name === name);
@@ -150,10 +154,17 @@ export const handbookHandlers: Record<string, (a: Record<string, unknown>) => un
     s.icon = String(icon ?? "");
     return handbook();
   },
-  skills_undo: () => ({ done: true, count: 1, changed: [] }),
+  skills_undo: () => {
+    const last = shots.pop();
+    if (!last) throw "没有能撤销的。";
+    const others = skills.filter((s) => s.origin !== "user");
+    skills.splice(0, skills.length, ...others, ...last);
+    return { done: true, count: 1, changed: [] };
+  },
   skill_delete: ({ name }) => {
     const i = skills.findIndex((s) => s.origin === "user" && s.name === name);
     if (i < 0) throw "这份技能不在了。";
+    shoot();
     skills.splice(i, 1);
     manual.delete(String(name));
     return handbook();
@@ -168,6 +179,7 @@ export const handbookHandlers: Record<string, (a: Record<string, unknown>) => un
       if (skills.some((s) => s.origin === "user" && s.name === n)) throw `已经有一份叫「${n}」的技能。`;
       const text = String(body);
       if (!text.trim()) throw "技能是空的。";
+      shoot();
       const description = text.split(/\n\s*\n/).map((x) => x.trim()).find((x) => x && !x.startsWith("#"))?.replace(/\s+/g, " ") ?? "";
       skills.push({ name: n, title: n, origin: "user", editable: true, icon: icon ? String(icon) : "", auto: true, description, body: text.trim() });
       return;
@@ -176,6 +188,7 @@ export const handbookHandlers: Record<string, (a: Record<string, unknown>) => un
     if (origin === "builtin" || !s) throw origin === "builtin" ? "自带的技能改不了，先复制一份。" : "这份技能不在了。";
     if (!s.editable) throw "自带的技能改不了，先复制一份。";
     if (!String(body).trim()) throw "技能是空的。";
+    if (s.origin === "user") shoot();
     // 和后端一样：正文不带头；带了 `---` 头就当整份，描述照头里的
     const text = String(body);
     const head = /^---\n([\s\S]*?)\n---\n?/.exec(text);

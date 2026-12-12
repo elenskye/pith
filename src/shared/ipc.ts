@@ -874,6 +874,25 @@ export type ConceptUnitView = {
 export type LocalServiceModel = { key: string; id: string; name: string; context: number; dimension: number | null; query: string | null; task: string | null; candidates: number | null; documentTokens: number | null; queryTokens: number | null };
 
 /** 本机模型（Studio/LLM 里的向量和重排模型）的状态 */
+/** 设置 › 命令行工具（3.0.0）：Studio/CLI/ 里的一个工具。版本、登录只看文件 */
+export type CliTool = "gcloud" | "codex";
+export type CliToolView = {
+  id: CliTool;
+  name: string;
+  installed: boolean;
+  version: string | null;
+  /** CLI/<工具>/ */
+  dir: string;
+  login: boolean;
+  running: boolean;
+  /** 下载的进度 0–1；跑命令时 null */
+  progress: number | null;
+  /** 上一回没成的原因 */
+  error: string | null;
+};
+/** `cli-changed` 事件也带这一份 */
+export type CliStatus = { tools: CliToolView[]; path: boolean; bin: string };
+
 export type LocalStatus = {
   mode: "real" | "mock" | "off";
   dir: string;
@@ -1664,6 +1683,12 @@ export const api = {
   conceptTextGet: (uid: string) => invoke<ConceptTextView>("concept_text_get", { uid }),
   conceptUnitGet: (uid: string, unit: number) => invoke<ConceptUnitView>("concept_unit_get", { uid, unit }),
   localStatus: () => invoke<LocalStatus>("local_status"),
+  cliStatus: () => invoke<CliStatus>("cli_status"),
+  /** 没装就装、装了就更新：后台做，进度听 `cli-changed` */
+  cliInstall: (tool: CliTool) => invoke<CliStatus>("cli_install", { tool }),
+  /** 加进命令路径（正式版改 ~/.zshenv 里那一段） */
+  cliPathSet: (on: boolean) => invoke<CliStatus>("cli_path_set", { on }),
+  cliReveal: (tool: CliTool) => invoke<void>("cli_reveal", { tool }),
   /** 置顶搜索窗 */
   pickerSession: () => invoke<PickerSession | null>("picker_session"),
   pickerSearch: (q: string) => invoke<PickInfo[]>("picker_search", { q }),

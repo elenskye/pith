@@ -6,6 +6,7 @@
 mod agent;
 mod backup;
 mod chat;
+mod cli_tools;
 mod common;
 mod concept;
 mod db;
@@ -419,6 +420,8 @@ pub(crate) fn manage_backend(app: &App, root: &std::path::Path) {
     pdf::manage(app);
     // 2.0.0 第 17 期：文献入库的后台（队列、盯着的文件夹）
     import::intake::start(app.handle());
+    // 3.0.0：命令行工具的安装、更新（站主点了才做）
+    cli_tools::manage(app);
     // 3.0.0：Library/ 里的原件过一遍（挪了的认回来、找不到的标缺失、照题名改名），不挡启动
     originals::start_scan(app.handle());
 }
@@ -471,6 +474,10 @@ pub fn run() {
             app_reveal_data_dir,
             studio::studio_home_set,
             studio::studio_reveal,
+            cli_tools::cli_status,
+            cli_tools::cli_install,
+            cli_tools::cli_path_set,
+            cli_tools::cli_reveal,
             library_overview,
             items_list,
             tags_list,

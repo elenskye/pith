@@ -28,7 +28,13 @@
     - 库：`0035_studio_sources.sql` 加 `web_pages.path/size`、`web_images.path/size`、`kb_files.copy_path`、`kb_images.path/size`、`conversations.path`。整库导出格式版本 3：`library.json` + `files/`（`Library/` 和 `Sources/` 里库里记着的）+ `files.json` + `skills/`；没有 `data/` 了；格式 1、2 都拒收。
     - 数据目录现在只剩：库和两个派生库、`backups/`、`exports/`、`snapshots/`、`cache/text/`、`chat-images/`（对话里贴的图）、`agent/usage.jsonl`、`Trash/`（只在非正式版，代替系统废纸篓）。
   - **第 4 步「本机服务」做完**（12-13，`local/`）：位置 `<Studio>/LLM`（`PITH_LLM_DIR` 能覆盖），只认第 3 版清单；启动后在后台起向量（8081）和重排（8082），先看 `/health`，已起好的直接用；退出、闲置都不停，没有任何代码调 `stop`。端口上跑着清单里同一类的哪一项就用哪一项（柚儿园换过模型也照用，不在清单里的才报错、退回按词）；没人起时起第一项（`llmctl.sh start <键> --by pith`）。向量的签名是「键/维数」（如 `qwen3-embedding-0.6b/1024`），模型或维数变了旧向量重算。重排：分数是余弦，门槛 0.05（和柚儿园一样，依据 `LLM/INSTALLATION.md` 的实测），每批条数和长度上限照清单。开发版的 Studio 里 `LLM/` 是空的，所以开发版默认关；要接真服务设 `PITH_LLM_DIR` 加 `PITH_LOCAL_MODELS=real`。换了 Studio 位置要重开 Pith 才指过去。候选池 `POOL` 还是 64（分 3 批送重排），没照清单的 25 降。
-  - 还没做：第 5 步命令行工具页（在做）、第 6 步收尾（文档、真窗口、装正式版）。
+  - **第 5 步「命令行工具」做完**（12-13，`cli_tools.rs`、`src/settings/CliSettings.tsx`）：设置多了「命令行工具」一页（API 接口后面），gcloud、Codex 各一行：装没装的圆点、版本、位置（点了开访达）、登录圆点、一个按钮（没装「安装」、装了「更新」，进行中是细进度条）；页尾开关「加进命令路径」。
+    - 布局：`CLI/gcloud/google-cloud-sdk/`、`CLI/codex/`（`npm install --prefix`）、`CLI/bin/` 里是相对软链接。版本只读文件（`VERSION`、`package.json`），登录只看文件在不在（`~/.config/gcloud/application_default_credentials.json`、`~/.codex/auth.json`），**不运行 `codex`**。
+    - 安装：gcloud 下官方不带版本号的最新包（`dl.google.com/…/google-cloud-cli-darwin-arm.tar.gz`）解开，没跑官方的 `install.sh`；已装的跑 `gcloud components update --quiet`。Codex 用登录 shell 的 PATH 找 `npm` 装 `@openai/codex@latest`。先装到 `CLI/.pith-*-new/`，成了才换进去，失败不留半截。只在点按钮时联网。
+    - 命令路径：开关默认开（设置键 `cli.path`）。**正式版**在 `~/.zshenv` 里维护一段 `# >>> Pith CLI >>>` … `# <<< Pith CLI <<<` 的块，把 `<Studio>/CLI/bin` 放到 PATH 前面；别的内容不动，关掉就删这段。开发版、测试、换了数据目录的包不写。**正式版第一次打开 3.0.0 就会写这一段**。
+    - `find_gcloud` 先找 `<Studio>/CLI/bin/gcloud`；仓库根 `gcloud/` 只在调试构建里认。
+    - 技能的撤销入口：设置 › 插件，刚存、建、删过你的技能，页签那一行右边出现「撤销」。
+  - 还没做：第 6 步收尾（文档在改、界面排查、真窗口、装正式版）。
 - **3.x 的计划排好了**（12-12，只动文档、没改代码）：站主给了两份简报，Pith 改做中枢，分 3.0.0–3.4.0 五版，引擎跟着出 1.3.0–1.5.0。
   - 简报收在 `docs/brief-3.x.md`（开头写着 12-12 用 ASK 定的四条：3.0.0 不分 Phase；升级时只留设置和密钥、其余清空；联网搜索和命令行 `pith` 都在 3.0.0 去掉）；分期在 `ROADMAP.md`「接下来」；引擎的在 `../agent-engine/docs/plans/1.3-1.5.md` 和它的 `ROADMAP.md`。`README.md` 文档分工加了一行。
   - 盘点的数（两个 Haiku 子代理查的，没逐条复核）：3.0.0 整块删约 2.3 万行（Rust 约 1.9 万、前端约 0.4 万），约 90 个文件跟着改；`concept/` 没有一个文件能整删（文本层和概念研究混在 `commands.rs`、`store.rs`）；`web/claude.rs` 的 `base64_decode` 被 `project/notebook.rs`、`report/` 用，`concept/responses.rs` 被 `web/native.rs` 用，删之前先搬；`project/undo.rs`、`sweep.rs`、`git.rs`、`workers.rs` 的「笔」要留给 Studio 的快照。
@@ -44,6 +50,7 @@
 
 ## 测试
 
+- **3.0.0 第 5 步以后**（2026-12-13）：子代理跑的五条命令全过（Rust 739 过、36 忽略，clippy 0 警告，前端 84）。安装、更新、写 `.zshenv` 只在假的执行器和临时家目录上测过，没联网、没真装。
 - **3.0.0 第 4 步以后**（2026-12-13）：子代理跑的五条命令全过（Rust 731 过、36 忽略，clippy 0 警告，前端 84）。启停只在假的 `llmctl.sh` 和假的 `/health` 上测过，真服务没碰（留到正式版验收）。
 - **3.0.0 第 3 步后半段以后**（2026-12-12）：子代理跑的五条命令全过（Rust 727 过、36 忽略，clippy 0 警告，前端 84）。
 - **3.0.0 第 3 步前半段以后**（2026-12-12）：子代理跑的五条命令全过（Rust 725 过、36 忽略，clippy 0 警告，前端 84）；另 `cargo check --release -p pith --lib` 过（系统废纸篓那段只在发布构建里编）。Word 插件的 29 个没重跑。

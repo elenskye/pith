@@ -865,6 +865,14 @@ textarea.pith-field.is-mono { min-height: 0; font: 400 var(--text-small)/1.65 va
   .mdl-def { grid-template-columns: 120px minmax(0, 1fr); }
 }
 
+/* 设置 › 命令行工具（3.0.0）：和密钥同一种行；位置点了在 Finder 里显示，登录是一个小圆点，进行中是细进度条 */
+.cli-row .mdl-key-name { align-items: center; }
+.cli-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--text-small)/1.4 var(--font-mono); color: var(--color-text-4); }
+.cli-dir:hover { color: var(--color-text-2); }
+.cli-login { gap: 0; }
+.cli-prog { width: 96px; margin-top: 0; }
+.cli-path { display: inline-flex; align-items: center; gap: var(--space-2); margin-top: var(--space-5); font: 400 var(--text-ui)/1 var(--font-sans); color: var(--color-text-2); cursor: pointer; }
+
 /* ---------- 设置 › 模型预设：模型、预设一行一个，「改」在原地展开；用在哪一格一个选框 ---------- */
 .mdl.prs { max-width: 980px; }
 .prs-list { display: grid; }
