@@ -74,15 +74,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
-name = "arbitrary"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
-dependencies = [
- "derive_arbitrary",
-]
-
-[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -502,7 +493,7 @@ dependencies = [
  "log",
  "quick-xml",
  "serde",
- "zip 9.9.0",
+ "zip",
 ]
 
 [[package]]
@@ -710,7 +701,7 @@ dependencies = [
  "research-engine",
  "serde",
  "serde_json",
- "zip 9.9.0",
+ "zip",
 ]
 
 [[package]]
@@ -993,17 +984,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "derive_arbitrary"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.9",
-]
-
-[[package]]
 name = "derive_more"
 version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1248,8 +1228,8 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine-core"
-version = "1.2.0"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.2.0#3ef938b5177e47b00607cb916e554c6206cdaeb8"
+version = "1.2.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.2.1#fc686729a969cce0ac1050a2aac79af37184f2a5"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -1265,8 +1245,8 @@ dependencies = [
 
 [[package]]
 name = "engine-excel"
-version = "1.2.0"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.2.0#3ef938b5177e47b00607cb916e554c6206cdaeb8"
+version = "1.2.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.2.1#fc686729a969cce0ac1050a2aac79af37184f2a5"
 dependencies = [
  "calamine",
  "encoding_rs",
@@ -1276,13 +1256,13 @@ dependencies = [
  "quick-xml",
  "serde",
  "serde_json",
- "zip 9.9.0",
+ "zip",
 ]
 
 [[package]]
 name = "engine-pdf"
-version = "1.2.0"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.2.0#3ef938b5177e47b00607cb916e554c6206cdaeb8"
+version = "1.2.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.2.1#fc686729a969cce0ac1050a2aac79af37184f2a5"
 dependencies = [
  "engine-core",
  "log",
@@ -1300,26 +1280,26 @@ dependencies = [
  "serde_json",
  "ureq",
  "zeroize",
- "zip 4.6.1",
+ "zip",
 ]
 
 [[package]]
 name = "engine-txt"
-version = "1.2.0"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.2.0#3ef938b5177e47b00607cb916e554c6206cdaeb8"
+version = "1.2.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.2.1#fc686729a969cce0ac1050a2aac79af37184f2a5"
 dependencies = [
  "encoding_rs",
  "engine-core",
  "pulldown-cmark",
  "serde",
  "serde_json",
- "zip 9.9.0",
+ "zip",
 ]
 
 [[package]]
 name = "engine-web"
-version = "1.2.0"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.2.0#3ef938b5177e47b00607cb916e554c6206cdaeb8"
+version = "1.2.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.2.1#fc686729a969cce0ac1050a2aac79af37184f2a5"
 dependencies = [
  "chardetng",
  "dom_query",
@@ -1337,8 +1317,8 @@ dependencies = [
 
 [[package]]
 name = "engine-word"
-version = "1.2.0"
-source = "git+https://github.com/elenskye/agent-engine?tag=v1.2.0#3ef938b5177e47b00607cb916e554c6206cdaeb8"
+version = "1.2.1"
+source = "git+https://github.com/elenskye/agent-engine?tag=v1.2.1#fc686729a969cce0ac1050a2aac79af37184f2a5"
 dependencies = [
  "engine-core",
  "engine-pdf",
@@ -1349,7 +1329,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "zip 9.9.0",
+ "zip",
 ]
 
 [[package]]
@@ -3434,7 +3414,7 @@ checksum = "ad78bf43dcf80e8f950c92b84f938a0fc7590b7f6866fbcbeca781609c115590"
 
 [[package]]
 name = "pith"
-version = "2.0.5"
+version = "3.0.0"
 dependencies = [
  "biblatex",
  "block2",
@@ -3474,7 +3454,7 @@ dependencies = [
  "tauri-plugin-opener",
  "ureq",
  "zeroize",
- "zip 9.9.0",
+ "zip",
  "zotero-import",
 ]
 
@@ -6390,18 +6370,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
-]
-
-[[package]]
-name = "zip"
-version = "4.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "caa8cd6af31c3b31c6631b8f483848b91589021b28fffe50adada48d4f4d2ed1"
-dependencies = [
- "arbitrary",
- "crc32fast",
- "indexmap 2.14.2",
- "memchr",
 ]
 
 [[package]]
