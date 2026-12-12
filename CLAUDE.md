@@ -54,7 +54,7 @@
 ## 规则 4：硬边界（无需再问，直接遵守）
 
 - **绝不读写 `~/Zotero/`**（真实文献库）。测试数据只用代码生成的合成样例，或用户提供的副本：Zotero 库副本在 `~/ResearchLab-test/`，真实论文与学校规范在 `local/real-thesis/`（只读原件副本、不进 Git）。
-- **绝不读写 `~/Pith/`**（正式数据目录）**和 `~/Documents/Studio/`**（正式 Studio，里面还有站主自己的项目）。开发用 `~/Pith Dev/`（Studio 是 `~/Pith Dev/Studio/`），测试用临时目录。装正式版（`pnpm app:install`）照规则 7；往正式数据里导入由 Agent 定（2026-11-26 问卷）：只经 App 自己的导入功能、先自动备份，导了什么写进 HANDOFF；除此之外不直接读写。
+- **绝不读写 `~/Pith/`**（正式数据目录）。开发用 `~/Pith Dev/`（Studio 是 `~/Pith Dev/Studio/`），测试用临时目录；**开发版和测试不碰正式 Studio `~/Documents/Studio/`**（代码里拦着，`studio.rs`）。开发会话自己可以直接编辑正式 Studio（2026-12-13 用户定），照它根目录 `CLAUDE.md` 的规矩；里面站主自己的项目不动。装正式版（`pnpm app:install`）照规则 7；往正式数据里导入由 Agent 定（2026-11-26 问卷）：只经 App 自己的导入功能、先自动备份，导了什么写进 HANDOFF；除此之外不直接读写。
 - 不部署、不发布、不购买服务、不发起有实质费用的云调用、不改系统全局设置。例外：真实验收（用真实的书、文件、模型和接口跑一遍，做法和坑记进 `docs/decisions/acceptance.md`）在每个版本的上限内直接花，默认 $5，超了才问；仍受 App 的月上限约束，只用测试数据目录。
 - Git 照规则 8。
 - **不调用 Coding CLI**（2026-12-02 用户定，`docs/decisions/project.md`）：Pith 不启动、不编排 Claude Code、Codex、Muse、Grok，不拿站主的密钥启动它们，不读它们的会话记录。设置 › 命令行工具只装和更新 `Studio/CLI/` 里的 gcloud、Codex（版本读文件、登录只看文件在不在），不运行 Codex。开发时用的 gcloud 在本仓库根的 `gcloud/`（不进 Git，Vertex 用，只有调试构建找它）。

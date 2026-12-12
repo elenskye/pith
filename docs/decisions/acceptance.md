@@ -10,7 +10,7 @@
 - 驱动里不当失败的：自动压缩过后手动压缩报「没有可以压的回合」。
 - 正式数据和正式 Studio 只看不改：升库、后台读 PDF、搜索、阅读器、换配色再换回；不存东西、不问模型。站主让在正式版里走完整验收时（2.0.3 走过一回）：只经 App 自己的界面，建的东西都用「验收」开头，走完删掉自己建的（文献进回收站不清空），改过的设置换回去，给站主一张删了什么、留了什么的清单。
 - 每段新对话要重新挑预设。
-- 开发和测试只在临时目录和 `~/Pith Dev/Studio/` 里建，不碰 `~/Documents/Studio/`（正式 Studio，`CLAUDE.md` 规则 4）；测试和调试构建不碰系统废纸篓。`~/Documents` 下 Forge 是仓库、Studio 是正式 Studio、Sandbox 是测试材料和 API Key。
+- 开发版和测试只在临时目录和 `~/Pith Dev/Studio/` 里建，不碰 `~/Documents/Studio/`（正式 Studio）；开发会话自己可以直接编辑它（`CLAUDE.md` 规则 4），验收时不拿它当测试场地。测试和调试构建不碰系统废纸篓。`~/Documents` 下 Forge 是仓库、Studio 是正式 Studio、Sandbox 是测试材料和 API Key。
 
 ## 正式版
 
