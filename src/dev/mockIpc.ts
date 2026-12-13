@@ -26,6 +26,7 @@ import type {
   ListQuery,
   ListRow,
   PdfHit,
+  PithToolsMatrix,
   LookupChange,
   LookupProgress,
   LookupView,
@@ -502,6 +503,36 @@ const tableChecks = (): Check[] =>
 
 let autostart = false;
 
+const pithToolFamilies: PithToolsMatrix["families"] = [
+  { slug: "claude", label: "Claude", seen: true, client: "Claude-AI" },
+  { slug: "chatgpt", label: "ChatGPT", seen: false, client: null },
+  { slug: "gemini", label: "Gemini", seen: false, client: null },
+  { slug: "agy", label: "AGY", seen: false, client: null },
+  { slug: "muse", label: "Muse", seen: false, client: null },
+  { slug: "other", label: "其他", seen: false, client: null },
+];
+const pithToolRows: PithToolsMatrix["tools"] = ([
+  ["pith_save_note", "存笔记", true, 12],
+  ["pith_save_skill", "存技能", true, 0],
+  ["pith_save_chat", "存对话", true, 3],
+  ["pith_search", "搜 Studio 和原文", false, 28],
+  ["pith_read", "读一个点", false, 9],
+  ["pith_read_source", "读原文", false, 4],
+  ["pith_library_search", "搜文献库", false, 0],
+  ["pith_citation", "拿题录", false, 0],
+  ["pith_merge_notes", "合并笔记", true, 0],
+  ["pith_supersede", "标记取代", true, 0],
+  ["pith_unsorted_chats", "列未整理的旧对话", false, 0],
+] as const).map(([name, title, write, calls]) => ({
+  name, title, write, paid: false,
+  cells: pithToolFamilies.map(({ slug }) => ({ family: slug, enabled: true, calls: slug === "claude" ? calls : 0 })),
+}));
+const pithToolsMatrix = (): PithToolsMatrix => ({
+  families: pithToolFamilies,
+  tools: pithToolRows.map((tool) => ({ ...tool, cells: tool.cells.map((cell) => ({ ...cell })) })),
+  command: `${info.studioDir}/CLI/bin/pith-mcp`,
+});
+
 const savedNote: NotesLogRow = {
   id: "log-1", at: "2026-12-13T15:30+08:00", action: "save", kind: "note",
   title: "青年失业率的口径变化", path: "Notes/青年失业率的口径变化.md", note: "n-20261213-0001",
@@ -532,6 +563,13 @@ const handlers: Record<string, (a: Args) => unknown> = {
   app_reveal_data_dir: () => null,
   autostart_status: () => autostart,
   autostart_set: ({ on }) => (autostart = on as boolean),
+  pith_tools_matrix: pithToolsMatrix,
+  pith_tools_set: ({ family, tool, enabled }) => {
+    const cell = pithToolRows.find((row) => row.name === tool)?.cells.find((cell) => cell.family === family);
+    if (!cell || typeof enabled !== "boolean") throw new Error("找不到这个客户端或工具。");
+    cell.enabled = enabled;
+    return pithToolsMatrix();
+  },
   studio_home_set: ({ path }) => (info.studioDir = path ? String(path) : `${info.dataDir}/Studio`),
   studio_reveal: () => null,
   studio_search: ({ q, limit }) => {

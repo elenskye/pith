@@ -180,7 +180,7 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                 root = real;
                 pending.clear();
                 let result = (|| {
-                    let _guard = notes::WRITING.lock().map_err(|_| "Studio 索引暂不可用。")?;
+                    let _guard = notes::WriteGuard::take(&studio)?;
                     if state.studio() != studio {
                         return Ok(());
                     }
@@ -218,7 +218,7 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                 _ => {
                     let paths: Vec<_> = work.paths.into_iter().collect();
                     let result = (|| {
-                        let _guard = notes::WRITING.lock().map_err(|_| "Studio 索引暂不可用。")?;
+                        let _guard = notes::WriteGuard::take(&studio)?;
                         if state.studio() != studio {
                             return Ok(());
                         }

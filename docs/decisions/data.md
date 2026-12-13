@@ -7,7 +7,7 @@
 - 数据库只放文献库、知识库的记录、设置、对话进行时的过程数据（分支、引用账、压缩摘要）；能重建的（搜索索引、PDF 的字、向量、抽出来的正文）当缓存。站主的文件都在 Studio（`docs/brief-3.x.md` 第一节）。
 - 数据目录不放 iCloud 或同步盘（SQLite 和同步盘冲突），代码里没有守卫，是约定。Studio 靠 Time Machine，Pith 只备数据库。
 - Studio 的位置存设置 `studio.home`；换位置只换指向、不搬文件（站主在 Finder 里整个挪过去，后台扫描认回来）。库里记的 Studio 路径一律相对 Studio。
-- **Studio 根目录的 `CLAUDE.md`**（`AGENTS.md` 是它的软链接；站主 2026-12-13 定，手写的，Pith 不建不改）：给在 Studio 里干活的各家 Agent 的规矩。新活进 `Projects/`；`SKILL.md` 只放 `Skills/`；会复用的脚本放 `Scripts/`；原始资料放 `Sources/`；笔记、导图、报告成稿走 MCP（报告的章节 Markdown 可以直接写）；`Library/`、`Chats/`、`LLM/`、`CLI/` 和各处的 `.pith/` 只读或只调用。Pith 以后的功能要和它对得上，改规矩两处一起改。
+- **Studio 根目录的 `CLAUDE.md`**（`AGENTS.md` 是它的软链接；站主 2026-12-13 定，手写的，Pith 不建不改）：给在 Studio 里干活的各家 Agent 的规矩。新活进 `Projects/`；`SKILL.md` 只放 `Skills/`；会复用的脚本放 `Scripts/`；原始资料放 `Sources/`；笔记、对话、导图、报告成稿走 MCP（`pith_save_note`、`pith_save_chat`；报告的章节 Markdown 可以直接写）；`Library/`、`Chats/`、`LLM/`、`CLI/` 和各处的 `.pith/` 只读或只调用。Pith 以后的功能要和它对得上，改规矩两处一起改。
 - **`Projects/` 不建索引**（站主 2026-12-13 定）：过程文件、一次性脚本都在里面，不进搜索、不进脉。
 - **非正式版永不解析到 `~/Documents/Studio`**（设置里写着也当没设，`studio.rs` 有测试）：开发版、测试、`PITH_DATA_DIR` 另指的打包版都用 `<数据目录>/Studio`，永久删除进 `<数据目录>/Trash/`，不碰系统废纸篓。
 - `Library/`、`Sources/`、`LLM/`、`CLI/`（`studio::SEALED`）不能当项目、不能当入库来源；Studio 本身、`Projects/` 本身、包着 Studio 的文件夹也不能当项目。

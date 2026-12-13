@@ -55,6 +55,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
+pub use pith_tools::mcp::mcp_main;
 pub use studio::Studio;
 pub(crate) use edit::commands::{mutate, revert_step, undoable, undoable_kept};
 
@@ -119,6 +120,32 @@ impl AppState {
             }
             Ok(conn)
         });
+        Self::with_connection(paths, opened)
+    }
+
+    pub(crate) fn open_for_tools(paths: DataPaths) -> Result<Self, String> {
+        use rusqlite::OpenFlags;
+
+        let conn = Connection::open_with_flags(&paths.library_db, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|e| match e.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::CannotOpen) if !paths.library_db.exists() => "先打开一次 Pith。".into(),
+                _ => format!("无法打开数据库：{e}"),
+            })?;
+        let version = db::user_version(&conn)?;
+        let latest = db::latest();
+        if version < latest {
+            return Err("先打开一次 Pith。".into());
+        }
+        if version > latest {
+            return Err(db::newer_version(version, latest));
+        }
+        db::configure(&conn)?;
+        attach_search(&conn, &paths);
+        pdf::attach(&conn, &paths);
+        Ok(Self::with_connection(paths, Ok(conn)))
+    }
+
+    fn with_connection(paths: DataPaths, opened: Result<Connection, String>) -> Self {
         // 本机模型在 Studio 的 LLM/（开发版的 Studio 在数据目录里，那里的 LLM/ 是空的：除非 PITH_LLM_DIR 另指，就是 Off）
         let llm = opened.as_ref().map(|c| studio::resolve(c, &paths.root)).unwrap_or_else(|_| studio::Studio::new(studio::default_root(&paths.root))).llm();
         Self { paths, db: Mutex::new(opened), epoch: AtomicU64::new(0), lookups: metadata::Queue::default(), local: std::sync::Arc::new(local::LocalModels::detect(llm)), history: Mutex::default(), intake: import::intake::Runtime::default(), studio_watch: studio_watch::Runtime::default() }
@@ -447,6 +474,9 @@ pub fn run() {
             let home = app.path().home_dir()?;
             let root = paths::resolve_root(&home, std::env::var_os(paths::DATA_DIR_ENV).map(Into::into));
             manage_backend(app, &root);
+            if let Ok(studio) = app.state::<AppState>().with_db(|c| Ok(studio::resolve(c, &root))) {
+                pith_tools::mcp::install_wrapper(&studio);
+            }
             // 正式版：钥匙串里放密钥的那一个条目现在读一次（装了新版，系统的授权框在打开时弹一次，不在回答到一半时）
             if agent::official() {
                 std::thread::spawn(agent::secret::warm);
@@ -498,6 +528,8 @@ pub fn run() {
             app_reveal_data_dir,
             studio::studio_home_set,
             studio::studio_reveal,
+            pith_tools::access::pith_tools_matrix,
+            pith_tools::access::pith_tools_set,
             notes::notes_log,
             notes::notes_log_undo,
             studio_index::studio_search,

@@ -283,6 +283,11 @@ fn export_reports_files_missing_from_the_studio_and_finds_moved_ones() {
 #[test]
 fn export_then_restore_reproduces_every_table() {
     let lib = rich_library("tr-roundtrip");
+    lib.c.execute_batch(
+        "INSERT INTO tool_access VALUES ('claude', 'pith_save_note', 0);
+         INSERT INTO tool_calls VALUES ('claude', 'pith_save_note', 2, '2026-12-13T00:00:00.000Z');
+         INSERT INTO tool_clients VALUES ('claude', 'Claude-AI', '2026-12-13T00:00:00.000Z', '2026-12-13T00:00:00.000Z');",
+    ).unwrap();
     let r = export_of(&lib, &lib._dir.join("out"));
     let before = dump(&lib.c).unwrap();
 

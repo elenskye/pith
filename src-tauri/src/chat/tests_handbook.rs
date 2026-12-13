@@ -393,10 +393,10 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
     assert_eq!(plugins::manual(&state), ["tidy"]);
 
     // 删掉的技能：开关一起拿掉；开回来名录又有
-    state.with_db(|c| handbook::delete_user(c, &data, &st, "tidy")).unwrap();
+    handbook::delete_user(&state, "tidy").unwrap();
     assert!(plugins::manual(&state).is_empty() && !plugins::user_skills(&skills).iter().any(|s| s.name == "tidy"));
     assert!(!skills.join("tidy").exists());
-    assert!(state.with_db(|c| handbook::delete_user(c, &data, &st, "tidy")).is_err());
+    assert!(handbook::delete_user(&state, "tidy").is_err());
     state.with_db(|c| plugins::set_auto_in(c, plugins::AutoOf::Plugin("project"), true)).unwrap();
     assert!(catalog(&state).contains("- project:write-skill："));
 }
@@ -474,7 +474,7 @@ fn skill_saves_and_deletes_can_be_undone() {
     assert_eq!(undo::undo_last(&data, &skills, false).unwrap(), Undone::Done(1));
     assert!(std::fs::read_to_string(&file).unwrap().contains("第一版"));
     // 删了再撤销：回来了
-    state.with_db(|c| handbook::delete_user(c, &data, &st, "tidy")).unwrap();
+    handbook::delete_user(&state, "tidy").unwrap();
     assert!(!file.exists());
     assert_eq!(undo::undo_last(&data, &skills, false).unwrap(), Undone::Done(1));
     assert!(std::fs::read_to_string(&file).unwrap().contains("第一版"));

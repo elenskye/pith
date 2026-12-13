@@ -4,11 +4,13 @@ pub(crate) mod markdown;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
-use std::fs::{self, File};
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use serde::Serialize;
 use serde_json::json;
@@ -26,6 +28,40 @@ use markdown::{model_name, split_head, validate, yaml};
 /// 串行分配编号、拍快照和记日志。
 pub(crate) static WRITING: Mutex<()> = Mutex::new(());
 const SCAN_BYTES: u64 = 8 * 1024;
+
+/// 先拿进程内的写锁，再拿 Studio 的文件锁。需要主库时，最后才拿库锁。
+pub(crate) struct WriteGuard {
+    _file: File,
+    _local: MutexGuard<'static, ()>,
+}
+
+impl WriteGuard {
+    pub(crate) fn take(studio: &Studio) -> Result<Self, String> {
+        let local = WRITING.lock().map_err(|_| "Studio 暂不能写，请重开 Pith。")?;
+        let dir = studio.root.join(".pith");
+        fs::create_dir_all(&dir).map_err(crate::common::err)?;
+        if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            return Err("Studio 的 .pith 请用实际文件夹。".into());
+        }
+        let file = OpenOptions::new().create(true).truncate(false).write(true)
+            .custom_flags(libc::O_NOFOLLOW).open(dir.join("write.lock")).map_err(crate::common::err)?;
+        flock(&file, libc::LOCK_EX).map_err(|e| format!("Studio 写锁拿不到：{e}"))?;
+        Ok(Self { _file: file, _local: local })
+    }
+}
+
+fn flock(file: &File, operation: libc::c_int) -> std::io::Result<()> {
+    loop {
+        // File 在调用期间保持 fd 有效，关闭 fd 时 flock 自动释放。
+        if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct Draft {
@@ -225,7 +261,7 @@ fn write(data: &Path, studio: &Studio, edit: Edit<'_>, draft: Draft, client: &st
     let as_of = draft.as_of.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let mut supersedes = draft.supersedes.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
-    let guard = WRITING.lock().map_err(|_| "笔记暂不能写，请重开 Pith。")?;
+    let guard = WriteGuard::take(studio)?;
     let dir = studio.notes();
     fs::create_dir_all(&dir).map_err(crate::common::err)?;
     if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
@@ -313,7 +349,7 @@ fn write(data: &Path, studio: &Studio, edit: Edit<'_>, draft: Draft, client: &st
 
     let path = studio.rel(&target).ok_or("笔记位置不在 Studio。")?;
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: action.into(), kind: "note".into(),
-        path: path.clone(), note: Some(id.clone()), title: claim.into(), client: client.into(), model, deleted: false, round: None, undoes: None };
+        path: path.clone(), note: Some(id.clone()), title: claim.into(), client: client.into(), model, deleted: false, round: None, undoes: None, hashes: Default::default() };
     let indexed = commit_files(data, studio, &dir, &writes, entry, local.is_some())?;
     drop(guard);
     let similar = indexed.map(|c| {
@@ -338,7 +374,7 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
     if new == old {
         return Err(EditError::Rejected("笔记不能取代自己。".into()));
     }
-    let _guard = WRITING.lock().map_err(|_| "笔记暂不能写，请重开 Pith。")?;
+    let _guard = WriteGuard::take(studio)?;
     let notes = scan(studio)?;
     let note = notes.iter().find(|n| n.id.as_deref() == Some(new)).ok_or(EditError::Missing)?;
     if !notes.iter().any(|n| n.id.as_deref() == Some(old)) {
@@ -357,7 +393,7 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
     hash.insert(Yaml::String("updated".into()), Yaml::String(local_minute(&at)?));
     let path = studio.rel(&note.path).ok_or("笔记位置不在 Studio。")?;
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: "supersede".into(), kind: "note".into(),
-        path: path.clone(), note: Some(new.into()), title, client: client.into(), model, deleted: false, round: None, undoes: None };
+        path: path.clone(), note: Some(new.into()), title, client: client.into(), model, deleted: false, round: None, undoes: None, hashes: Default::default() };
     let writes = [Write { old: Some(note.path.clone()), target: note.path.clone(), text: Some(markdown::replace_head(&fields, body)?) }];
     let _ = commit_files(data, studio, &studio.notes(), &writes, entry, true)?;
     Ok(path)
@@ -365,6 +401,16 @@ pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, clie
 
 /// 调用方持有写锁。一回内写文件、记日志、同步索引；写或记日志失败时恢复原文件。
 pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[Write], mut entry: LogEntry, require_undo: bool) -> Result<Option<rusqlite::Connection>, String> {
+    let mut hashes = BTreeMap::new();
+    for change in writes {
+        if let Some(old) = change.old.as_ref().filter(|p| **p != change.target).and_then(|p| studio.rel(p)) {
+            hashes.insert(old, None);
+        }
+        if let Some(rel) = studio.rel(&change.target) {
+            hashes.insert(rel, change.text.as_deref().map(crate::kb::index::sig));
+        }
+    }
+    entry.hashes = hashes;
     let mut journal = log::open(studio)?;
     let shot = match undo::before_write(data, studio, dir) {
         Ok(Some(shot)) => Some(shot),
@@ -429,17 +475,10 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
         eprintln!("文件暂存目录没清掉 {}：{e}", stage.display());
     }
     done?;
-    let mut paths = Vec::new();
-    for change in writes {
-        if let Some(old) = change.old.as_ref().filter(|p| **p != change.target).and_then(|p| studio.rel(p)) {
-            studio_watch::wrote(studio, &old, None);
-            paths.push(old);
-        }
-        if let Some(rel) = studio.rel(&change.target) {
-            studio_watch::wrote(studio, &rel, change.text.as_deref().map(crate::kb::index::sig));
-            paths.push(rel);
-        }
+    for (path, hash) in &entry.hashes {
+        studio_watch::wrote(studio, path, *hash);
     }
+    let paths: Vec<_> = entry.hashes.into_keys().collect();
     let indexed = studio_index::open(data).and_then(|c| {
         studio_index::sync(&c, studio, &paths, false, false)?;
         Ok(c)

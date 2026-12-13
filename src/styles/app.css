@@ -876,6 +876,23 @@ textarea.pith-field.is-mono { min-height: 0; font: 400 var(--text-small)/1.65 va
 .cli-prog { width: 96px; margin-top: 0; }
 .cli-path { display: inline-flex; align-items: center; gap: var(--space-2); margin-top: var(--space-5); font: 400 var(--text-ui)/1 var(--font-sans); color: var(--color-text-2); cursor: pointer; }
 
+/* 设置 › Pith 工具 */
+.st-row.pith-mcp-row { align-items: center; grid-template-columns: calc(var(--space-7) * 2) minmax(0, 1fr) auto; gap: var(--space-2); padding: var(--space-2) 0; }
+.pith-mcp-row .st-path { overflow-wrap: anywhere; }
+.pith-mcp-copy { width: var(--space-6); height: var(--space-6); }
+.pith-mcp-copy svg, .pith-tool-coins { width: var(--space-4); height: var(--space-4); }
+.pith-tool-coins { color: var(--color-gold); }
+.pith-tool-matrix { margin-top: var(--space-6); overflow-x: auto; }
+.pith-tool-matrix table { width: 100%; border-collapse: collapse; }
+.pith-tool-matrix :is(th, td) { padding: var(--space-2); border-bottom: 1px solid var(--color-line); white-space: nowrap; text-align: center; }
+.pith-tool-matrix th:first-child { padding-left: 0; text-align: left; }
+.pith-tool-matrix thead th { font: 500 var(--text-small)/1.5 var(--font-sans); color: var(--color-text-3); }
+.pith-tool-matrix tbody th { font: 400 var(--text-item)/1.4 var(--font-serif); }
+.pith-tool-label { display: inline-flex; align-items: center; gap: var(--space-1); }
+.pith-tool-name, .pith-tool-calls { display: block; color: var(--color-text-4); font: 400 var(--text-tiny)/1.5 var(--font-mono); }
+.pith-tool-cell { display: grid; justify-items: center; gap: var(--space-1); }
+.pith-tool-calls { min-height: 1.5em; }
+
 /* ---------- 设置 › 模型预设：模型、预设一行一个，「改」在原地展开；用在哪一格一个选框 ---------- */
 .mdl.prs { max-width: 980px; }
 .prs-list { display: grid; }

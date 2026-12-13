@@ -44,6 +44,16 @@
 - Vertex：项目要先打开 Vertex AI API（否则 403 `SERVICE_DISABLED`），一般还要开计费。gcloud 先找 `Studio/CLI/bin/gcloud`（设置 › 命令行工具装的），再找登录 shell 的 PATH（从「应用程序」打开的 App 看不到 `.zshrc` 里的 PATH，所以问一次登录 shell）；开发版自己的 Studio 里一般没装，靠登录 shell 的 PATH 找到正式 Studio 里那份。
 - 中国的模型按人民币计价、走中国站；Kimi 走自己的接口，不走阿里云。
 
+## Pith 的工具和本机 MCP（3.1.0）
+
+- 工具清单用 agent-engine 的 `ToolSpec` 格式，不另起一套：第 6 期引擎工具经 Pith 转出时两边是同一种清单，校验也是同一份代码。
+- 本机 MCP 不另打一个可执行文件，是同一个程序加 `--mcp`：不用改打包（`externalBin` 要按平台三元组另备一份），版本永远和 App 一致；外面看到的「小程序」是 `Studio/CLI/bin/pith-mcp` 那个一行的脚本。
+- MCP 模式不升级数据库：升级前要备份，交给 App 自己做；装了新版没开过 Pith 时，MCP 答「先打开一次 Pith。」。
+- 认家只看 `clientInfo.name`，按名字里的词（claude / chatgpt、openai、codex / antigravity、agy / gemini / muse），认不出归「其他」。各家实际报什么名字没有官方文档，接上以后看 设置 › Pith 工具 里那家的圆点核对。
+- 「Pith 工具」页先不显示 Pith 自己 Agent 那一列（站主 12-13 定：3.4.0 Pith 的 Agent 换成这套工具时再加）；列按家分（站主定）：Claude、ChatGPT、Gemini、AGY、Muse、其他。
+- 接入只给命令和各家放配置的位置、可复制的配置（站主 12-13 定），Pith 不改别的 App 的配置文件；要接的是 Claude、ChatGPT、Gemini 的桌面客户端（能 Cowork），不是 Claude Code、Codex、Gemini CLI。
+- 次数按「接受的调用」计，工具执行失败也算一次；关着的、不认识的工具不计。
+
 ## 没做的、已知的
 
 - Meta、阶跃、Kimi 只在本机假服务上测过，没在真接口上跑过。

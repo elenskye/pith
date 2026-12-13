@@ -163,3 +163,58 @@ fn indexing_only_uses_local_embeddings() {
         assert!(!include_str!("../studio_watch.rs").contains(forbidden), "{forbidden}");
     }
 }
+
+#[test]
+fn studio_watcher_indexes_recent_logged_writes_from_another_process_without_duplicates() {
+    use crate::kb::index::sig;
+    use crate::notes::log;
+    use std::time::SystemTime;
+
+    let data = temp_dir("studio-watch-cross-process");
+    let studio = Studio::new(data.join("Studio"));
+    fs::create_dir_all(studio.notes()).unwrap();
+    let c = studio_index::open(&data).unwrap();
+    let scopes = ["Notes".into()];
+    let kept = "Notes/kept.md";
+    let renamed = "Notes/renamed.md";
+    let dropped = "Notes/dropped.md";
+    let changed = "Notes/externally-changed.md";
+    let stale = "Notes/stale.md";
+    for path in [kept, dropped, changed, stale] {
+        fs::write(studio.root.join(path), "原来的词").unwrap();
+    }
+    studio_index::sync(&c, &studio, &scopes, false, false).unwrap();
+
+    // 模拟另一个进程留下的文件和日志；GUI 的 wrote() 缓存与搜索索引还没更新。
+    let entry = |path: &str, at, hashes| log::LogEntry {
+        id: crate::common::new_uid().unwrap(), at, action: "merge".into(), kind: "note".into(), path: path.into(),
+        note: None, title: String::new(), client: "claude".into(), model: String::new(), deleted: false, round: None, undoes: None, hashes,
+    };
+    {
+        let _guard = notes::WriteGuard::take(&studio).unwrap();
+        fs::remove_file(studio.root.join(kept)).unwrap();
+        fs::remove_file(studio.root.join(dropped)).unwrap();
+        fs::write(studio.root.join(renamed), "合并内容").unwrap();
+        fs::write(studio.root.join(changed), "后来外部写入").unwrap();
+        fs::write(studio.root.join(stale), "过期内容").unwrap();
+        let mut journal = log::open(&studio).unwrap();
+        let old = crate::text::iso_of(SystemTime::now() - Duration::from_secs(61));
+        log::append(&mut journal, &entry(stale, old, BTreeMap::from([(stale.into(), Some(sig("过期内容")))]))).unwrap();
+        log::append(&mut journal, &entry(renamed, crate::text::now_iso(), BTreeMap::from([
+            (kept.into(), None),
+            (dropped.into(), None),
+            (renamed.into(), Some(sig("合并内容"))),
+            (changed.into(), Some(sig("合并时的内容"))),
+        ]))).unwrap();
+    }
+    assert!(!self_write(&studio, renamed, Some(sig("合并内容"))));
+    {
+        let _guard = notes::WriteGuard::take(&studio).unwrap();
+        studio_index::sync(&c, &studio, &scopes, true, false).unwrap();
+    }
+    let rows = notes::log_list(&studio, 10).unwrap();
+    let external: HashSet<_> = rows.iter().filter(|row| row.entry.action == "external").map(|row| row.entry.path.as_str()).collect();
+    assert_eq!(external, HashSet::from([changed, stale]));
+    assert_eq!(studio_index::query(&c, &studio, "合并内容", 10).unwrap()[0].path, renamed);
+    assert!(studio_index::query(&c, &studio, "原来的词", 10).unwrap().is_empty());
+}

@@ -893,6 +893,19 @@ export type CliToolView = {
 /** `cli-changed` 事件也带这一份 */
 export type CliStatus = { tools: CliToolView[]; path: boolean; bin: string };
 
+export type PithToolFamily = "claude" | "chatgpt" | "gemini" | "agy" | "muse" | "other";
+export type PithToolsMatrix = {
+  families: { slug: PithToolFamily; label: string; seen: boolean; client: string | null }[];
+  tools: {
+    name: string;
+    title: string;
+    paid: boolean;
+    write: boolean;
+    cells: { family: PithToolFamily; enabled: boolean; calls: number }[];
+  }[];
+  command: string;
+};
+
 export type LocalStatus = {
   mode: "real" | "mock" | "off";
   dir: string;
@@ -1712,6 +1725,9 @@ export const api = {
   /** 加进命令路径（正式版改 ~/.zshenv 里那一段） */
   cliPathSet: (on: boolean) => invoke<CliStatus>("cli_path_set", { on }),
   cliReveal: (tool: CliTool) => invoke<void>("cli_reveal", { tool }),
+  pithToolsMatrix: () => invoke<PithToolsMatrix>("pith_tools_matrix"),
+  pithToolsSet: (family: PithToolFamily, tool: string, enabled: boolean) =>
+    invoke<PithToolsMatrix>("pith_tools_set", { family, tool, enabled }),
   autostartStatus: () => invoke<boolean>("autostart_status"),
   autostartSet: (on: boolean) => invoke<boolean>("autostart_set", { on }),
   /** 置顶搜索窗 */

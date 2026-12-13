@@ -1,8 +1,7 @@
 //! Pith 自有工具，供各入口共用。
-// 第 5 期接入本机入口。
-#![cfg_attr(not(test), allow(dead_code))]
-
+pub(crate) mod access;
 mod library;
+pub(crate) mod mcp;
 mod studio;
 #[cfg(test)]
 mod tests;
@@ -118,6 +117,7 @@ pub(crate) enum Family {
     Agy,
     Muse,
     Other,
+    #[allow(dead_code)] // Pith 自己的 Agent 在 3.4.0 接入。
     Pith,
 }
 

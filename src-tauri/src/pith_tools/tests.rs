@@ -16,7 +16,7 @@ const FIRST: &str = "n-20261201-0001";
 const SECOND: &str = "n-20261201-0002";
 const NOW: &str = "2026-12-01T00:00:00.000Z";
 
-fn fixture(name: &str, mode: Mode) -> (TempDir, AppState) {
+pub(super) fn fixture(name: &str, mode: Mode) -> (TempDir, AppState) {
     let dir = temp_dir(name);
     let mut state = AppState::init(DataPaths::new(dir.join("data")));
     state.local = Arc::new(LocalModels::new(mode, state.studio().llm()));
@@ -70,15 +70,7 @@ fn family_names_and_slugs() {
     );
 }
 
-#[test]
-fn specs_and_examples() {
-    if !crate::project::undo::git_for_tests() {
-        return;
-    }
-    let implemented: Vec<_> = IMPLEMENTED.iter().map(|entry| entry.0).collect();
-    engine_core::tool::check_all(manifest(), &implemented).unwrap();
-    let (_dir, state) = fixture("pith-tools-examples", Mode::Off);
-    let ctx = context(&state);
+pub(super) fn example_data(state: &AppState) {
     let studio = state.studio();
     for (id, claim) in [(FIRST, "分层抽样"), (SECOND, "简单抽样")] {
         fs::write(studio.notes().join(format!("{claim}.md")), format!(
@@ -136,6 +128,19 @@ fn specs_and_examples() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn specs_and_examples() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let implemented: Vec<_> = IMPLEMENTED.iter().map(|entry| entry.0).collect();
+    engine_core::tool::check_all(manifest(), &implemented).unwrap();
+    let (_dir, state) = fixture("pith-tools-examples", Mode::Off);
+    example_data(&state);
+    let ctx = context(&state);
+    let studio = state.studio();
 
     // 每个工具都从同一套样例文件起步，避免合并示例影响其他工具。
     for spec in manifest() {

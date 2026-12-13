@@ -73,8 +73,8 @@ pub fn render(conv: &Conversation) -> String {
     out
 }
 
-/// 写一段对话（存好回答以后、换支、改名以后）。交回写在哪（相对 Studio）
-pub fn write(c: &Connection, studio: &Studio, uid: &str) -> Result<String, String> {
+/// 写一段对话（存好回答以后、换支、改名以后）。调用方持有 Studio 写锁。
+fn write(c: &Connection, studio: &Studio, uid: &str) -> Result<String, String> {
     let conv = store::get(c, uid)?;
     let dir = studio.chats("Pith");
     std::fs::create_dir_all(&dir).map_err(|e| format!("建不了 Chats/Pith：{e}"))?;
@@ -108,7 +108,10 @@ pub fn start(app: &crate::AppHandle, uid: &str) {
     let (app, uid) = (app.clone(), uid.to_string());
     std::thread::spawn(move || {
         let state = app.state::<crate::AppState>();
-        let done = state.with_db(|c| write(c, &crate::studio::resolve(c, &state.paths.root), &uid));
+        let studio = state.studio();
+        let done = crate::notes::WriteGuard::take(&studio).and_then(|_guard| {
+            state.with_db(|c| write(c, &studio, &uid))
+        });
         if let Err(e) = done {
             eprintln!("对话没写成 Markdown：{e}");
         }
@@ -154,7 +157,9 @@ mod tests {
     #[test]
     fn answered_conversations_are_written_as_markdown() {
         let c = memory_db();
-        let s = Studio::new(temp_dir("chat-export").join("Studio"));
+        let dir = temp_dir("chat-export");
+        let s = Studio::new(dir.join("Studio"));
+        let _guard = crate::notes::WriteGuard::take(&s).unwrap();
         let uid = store::create(&c, "分工为什么受市场范围限制", &[], None, None, NOW).unwrap();
         let tail: String = uid.chars().skip(uid.chars().count() - 6).collect();
         store::add_message(&c, &uid, "you", &json!({ "text": "斯密怎么说？" }), NOW).unwrap();

@@ -1,6 +1,6 @@
 # 数据库结构
 
-列、类型、索引、外键以 `src-tauri/migrations/*.sql` 为准（现在到 `0035`），本文只写 SQL 里看不出来的：数据放哪、表的地图、约定和不变量。migration 的规矩见 `CLAUDE.md` 规则 5，为什么这样存见 `docs/decisions/data.md`。
+列、类型、索引、外键以 `src-tauri/migrations/*.sql` 为准（现在到 `0036`），本文只写 SQL 里看不出来的：数据放哪、表的地图、约定和不变量。migration 的规矩见 `CLAUDE.md` 规则 5，为什么这样存见 `docs/decisions/data.md`。
 
 ## 数据放哪
 
@@ -37,15 +37,17 @@
 | `Skills/<名字>/SKILL.md` | 站主的技能，平铺 |
 | `Projects/` | 新建项目的默认位置；项目根的 `.pith/project.json` 记着项目 `uid` |
 | `LLM/` | 本机服务（向量、重排）的模型、清单、`llmctl.sh`，归站主，Pith 只读 |
-| `CLI/` | 命令行工具：`gcloud/`、`codex/`、`bin/`（加进命令路径的软链接） |
+| `CLI/` | 命令行工具：`gcloud/`、`codex/`、`bin/`（工具软链接和本机 MCP 的 `pith-mcp` 脚本） |
 | `Notes/`、`Reports/`、`Maps/`、`Scripts/` | 骨架里先建好，3.1.0 起用 |
+| `.pith/write.lock`、`.pith/log.jsonl` | GUI 和本机 MCP 共用的 Studio 写锁和日志。日志记录每个改动路径的内容哈希，删除用 `null` |
 
 整库导出带 `Library/`、`Sources/` 里库里记着的文件和 `Skills/`（`docs/decisions/data.md`「整库导出和恢复」）。
 
-## 表的地图（50 张）
+## 表的地图（53 张）
 
 - 文献库：`items`、`item_fields`、`creators`、`item_relations`、`collections`、`collection_items`、`collection_attachments`、`collection_notes`、`tags`、`item_tags`、`attachment_tags`、`note_tags`、`annotation_tags`、`files`、`attachments`、`notes`、`annotations`、`reader_states`、`duplicate_dismissals`、`signatures`
 - 导入、补全、入库、设置：`import_runs`、`metadata_lookups`、`library_watch`、`import_queue`、`field_sources`、`settings`
+- Pith 工具（`0036`）：`tool_access` 按家族和工具保存开关，缺行时免费工具开、计费工具关。`tool_calls` 保存同一维度的累计调用次数和最近调用时间。`tool_clients` 按家族保存客户端最近自报的原名、首次和最近连接时间。三表都随库导出和恢复。
 - 对话：`conversations`、`messages`、`chat_asks`、`chat_evidence`、`chat_summaries`、`roles`、`prompts`
 - 知识库：`knowledge_bases`、`kb_members`、`kb_materials`、`passages`、`kb_files`、`kb_folders`、`kb_images`、`web_pages`、`web_blocks`、`web_images`
 - 文本层（书）：`concept_texts`、`concept_units`、`concept_paragraphs`、`concept_alignments`、`concept_aligned_pairs`

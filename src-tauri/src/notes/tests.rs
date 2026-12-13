@@ -1,6 +1,18 @@
 use super::*;
 use crate::db::tests::temp_dir;
 
+#[test]
+fn studio_write_lock_serializes_independent_file_descriptors() {
+    let dir = temp_dir("studio-flock");
+    let studio = Studio::new(dir.join("Studio"));
+    let first = WriteGuard::take(&studio).unwrap();
+    let second = OpenOptions::new().write(true).open(studio.root.join(".pith/write.lock")).unwrap();
+    let error = flock(&second, libc::LOCK_EX | libc::LOCK_NB).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::WouldBlock);
+    drop(first);
+    flock(&second, libc::LOCK_EX | libc::LOCK_NB).unwrap();
+}
+
 fn draft(claim: &str, body: &str) -> Draft {
     Draft { claim: claim.into(), confidence: "中".into(), body: body.into(), ..Default::default() }
 }

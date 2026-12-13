@@ -1,11 +1,12 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use super::WRITING;
+use super::WriteGuard;
 use crate::Studio;
 use crate::project::undo::{self, Round, Undone};
 
@@ -27,6 +28,9 @@ pub struct LogEntry {
     pub round: Option<Round>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub undoes: Option<String>,
+    /// 本回落盘后各路径的内容散列；null 表示删除。旧日志没有这一列。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hashes: BTreeMap<String, Option<i64>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -48,6 +52,17 @@ fn read(studio: &Studio) -> Result<Vec<LogEntry>, String> {
         let line = line.map_err(|e| format!("读不了 Studio 日志：{e}"))?;
         serde_json::from_str(&line).map_err(|e| format!("Studio 日志格式有误：{e}"))
     }).collect()
+}
+
+pub(crate) fn recent_hashes(studio: &Studio) -> Result<BTreeMap<String, Option<i64>>, String> {
+    let now = SystemTime::now();
+    let start = crate::text::iso_of(now - Duration::from_secs(60));
+    let end = crate::text::iso_of(now);
+    let mut hashes = BTreeMap::new();
+    for entry in read(studio)?.into_iter().filter(|entry| entry.at >= start && entry.at <= end) {
+        hashes.extend(entry.hashes);
+    }
+    Ok(hashes)
 }
 
 pub(crate) fn open(studio: &Studio) -> Result<File, String> {
@@ -75,7 +90,7 @@ pub(crate) fn append(file: &mut File, entry: &LogEntry) -> Result<(), String> {
 }
 
 pub fn log_list(studio: &Studio, limit: usize) -> Result<Vec<LogRow>, String> {
-    let _guard = WRITING.lock().map_err(|_| "Studio 日志暂不可用，请重开 Pith。")?;
+    let _guard = WriteGuard::take(studio)?;
     let entries = read(studio)?;
     let mut undone = HashSet::new();
     let mut rows = Vec::new();
@@ -90,7 +105,7 @@ pub fn log_list(studio: &Studio, limit: usize) -> Result<Vec<LogRow>, String> {
 }
 
 pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<(), String> {
-    let _guard = WRITING.lock().map_err(|_| "Studio 日志暂不可用，请重开 Pith。")?;
+    let _guard = WriteGuard::take(studio)?;
     let entries = read(studio)?;
     let mut later = entries.iter().rev();
     let entry = loop {
@@ -123,9 +138,9 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<(), Stri
     }
 
     let mut log = open(studio)?;
-    let reverted = LogEntry {
+    let mut reverted = LogEntry {
         id: crate::common::new_uid()?, at: crate::text::now_iso(), action: "undo".into(),
-        round: None, undoes: Some(entry.id.clone()),
+        round: None, undoes: Some(entry.id.clone()), hashes: BTreeMap::new(),
         ..entry.clone()
     };
     match undo::undo(data, round, false)? {
@@ -133,7 +148,12 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<(), Stri
             let paths: Vec<_> = round.files.iter().map(|f| format!("{tree}/{}", f.path)).collect();
             for rel in &paths {
                 if let Some(p) = studio.abs(rel) {
-                    let hash = fs::read_to_string(p).ok().map(|text| crate::kb::index::sig(&text));
+                    let hash = match fs::read_to_string(p) {
+                        Ok(text) => Some(crate::kb::index::sig(&text)),
+                        Err(e) if e.kind() == ErrorKind::NotFound => None,
+                        Err(_) => continue,
+                    };
+                    reverted.hashes.insert(rel.clone(), hash);
                     crate::studio_watch::wrote(studio, rel, hash);
                 }
             }

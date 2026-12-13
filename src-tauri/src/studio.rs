@@ -205,8 +205,9 @@ pub fn recorded(c: &Connection) -> Result<i64, String> {
 
 #[tauri::command(async)]
 pub fn studio_home_set(state: tauri::State<crate::AppState>, path: Option<String>) -> Result<String, String> {
-    let _guard = crate::notes::WRITING.lock().map_err(|_| "Studio 暂不能换位置，请重开 Pith。")?;
+    let _guard = crate::notes::WriteGuard::take(&state.studio())?;
     let s = state.with_db(|c| set_home(c, &state.paths.root, path.as_deref()))?;
+    crate::pith_tools::mcp::install_wrapper(&s);
     state.studio_watch.refresh();
     Ok(s.root.display().to_string())
 }

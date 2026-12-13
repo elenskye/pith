@@ -48,6 +48,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 33, name: "reset", sql: include_str!("../migrations/0033_reset.sql") },
     Migration { version: 34, name: "studio_library", sql: include_str!("../migrations/0034_studio_library.sql") },
     Migration { version: 35, name: "studio_sources", sql: include_str!("../migrations/0035_studio_sources.sql") },
+    Migration { version: 36, name: "pith_tools", sql: include_str!("../migrations/0036_pith_tools.sql") },
 ];
 
 /// 3.0.0 清库的那一版（0033）：比它旧的库升上来只留设置、提示词、签名和 Picky；它的升级前备份永不自动删（`backup`）
@@ -65,16 +66,20 @@ pub fn open(path: &Path) -> Result<Connection, String> {
 
 pub fn configure(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
-         PRAGMA foreign_keys = ON;
-         PRAGMA busy_timeout = 5000;",
+         PRAGMA foreign_keys = ON;",
     )
     .map_err(|e| e.to_string())
 }
 
 pub fn user_version(conn: &Connection) -> Result<i64, String> {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(|e| e.to_string())
+}
+
+pub(crate) fn newer_version(current: i64, latest: i64) -> String {
+    format!("数据库版本（{current}）比这个 App 支持的版本（{latest}）新。请用新版 App 打开，不要用旧版覆盖数据。")
 }
 
 /// 执行未应用的 migration，返回升级后的版本。已有数据（版本 > 0）时先备份到 `backups_dir`。
@@ -87,7 +92,7 @@ pub fn upgrade(conn: &mut Connection, migrations: &[Migration], backups_dir: Opt
     let current = user_version(conn)?;
     let latest = migrations.last().map_or(0, |m| m.version);
     if current > latest {
-        return Err(format!("数据库版本（{current}）比这个 App 支持的版本（{latest}）新。请用新版 App 打开，不要用旧版覆盖数据。"));
+        return Err(newer_version(current, latest));
     }
     let pending: Vec<&Migration> = migrations.iter().filter(|m| m.version > current).collect();
     let Some(first) = pending.first() else {
@@ -204,6 +209,8 @@ pub mod tests {
             "chat_evidence", "chat_summaries",
             // 2.0.0 文献入库（0030）
             "library_watch", "import_queue", "field_sources",
+            // 3.1.0 本机 MCP（0036）
+            "tool_access", "tool_calls", "tool_clients",
         ] {
             assert!(names.contains(&t), "缺表 {t}");
         }
@@ -212,7 +219,7 @@ pub mod tests {
         for gone in ["concept_runs", "concept_steps", "concept_cards", "concept_sentences", "concept_anchors", "concept_relations", "concept_sources", "concept_rejected", "concept_aligned", "reports", "report_versions", "chat_tasks", "project_tasks"] {
             assert!(!names.contains(&gone), "{gone} 应该删了");
         }
-        assert_eq!(names.len(), 50);
+        assert_eq!(names.len(), 53);
         assert!(tables.iter().all(|(_, sql)| sql.trim_end().ends_with("STRICT")), "全部是 STRICT 表");
         // 外键生效：不存在的条目不能挂作者
         let bad = c.execute("INSERT INTO creators (item_id, role, position) VALUES (999, 'author', 0)", []);
@@ -238,6 +245,25 @@ pub mod tests {
         assert_eq!(user_version(&snap).unwrap(), 1);
         let x: i64 = snap.query_row("SELECT x FROM a", [], |r| r.get(0)).unwrap();
         assert_eq!(x, 7);
+    }
+
+    #[test]
+    fn upgrade_to_pith_tools_preserves_settings_and_backs_up_v35() {
+        let dir = temp_dir("pith-tools-upgrade");
+        let backups = dir.join("backups");
+        let mut c = open(&dir.join("library.db")).unwrap();
+        migrate(&mut c, &MIGRATIONS[..35], &backups).unwrap();
+        crate::metadata::put_setting(&c, "test", Some("旧设置")).unwrap();
+        assert_eq!(migrate(&mut c, MIGRATIONS, &backups).unwrap(), latest());
+        assert_eq!(crate::metadata::setting(&c, "test").unwrap().as_deref(), Some("旧设置"));
+        for table in ["tool_access", "tool_calls", "tool_clients"] {
+            assert_eq!(c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        }
+        let files: Vec<_> = std::fs::read_dir(&backups).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(files.len(), 1);
+        let snap = Connection::open(&files[0]).unwrap();
+        assert_eq!(user_version(&snap).unwrap(), 35);
+        assert!(!crate::transfer::table_names(&snap).unwrap().iter().any(|name| name.starts_with("tool_")));
     }
 
     /// 真实的升级路径：第 1 版库里已有数据 → 升到清库之前那一版，数据不丢、先做 before-v2 备份、新列为空。

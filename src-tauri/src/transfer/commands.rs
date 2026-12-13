@@ -53,7 +53,10 @@ pub fn export_restore(state: State<AppState>, dir: String) -> Result<transfer::R
     let prepared = transfer::prepare_export(std::path::Path::new(&dir), Some(&studio), false)?;
     let report = state.replace_library(prepared)?;
     // 站主的技能放回 Studio 的 Skills/（恢复以后 Studio 照恢复来的设置取）
-    if let Err(e) = plugins::restore_user_skills(std::path::Path::new(&dir), &state.studio().skills()) {
+    let studio = state.studio();
+    if let Err(e) = crate::notes::WriteGuard::take(&studio).and_then(|_guard| {
+        plugins::restore_user_skills(std::path::Path::new(&dir), &studio.skills())
+    }) {
         eprintln!("技能没放回去：{e}");
     }
     Ok(report)

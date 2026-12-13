@@ -98,9 +98,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let family = ctx.client.family.folder();
     let folder = format!("Chats/{family}");
     let dir = studio.chats(family);
-    let _guard = notes::WRITING
-        .lock()
-        .map_err(|_| "对话暂不能写，请重开 Pith。".to_string())?;
+    let _guard = notes::WriteGuard::take(&studio)?;
     for (rel, abs) in [
         ("Chats", studio.root.join("Chats")),
         (folder.as_str(), dir.clone()),
@@ -166,6 +164,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         deleted: false,
         round: None,
         undoes: None,
+        hashes: Default::default(),
     };
     let _ = notes::commit_files(
         &ctx.state.paths.root,

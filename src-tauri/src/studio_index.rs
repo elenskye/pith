@@ -221,7 +221,7 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         }
         if external && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, Some(hash)) {
             let title = title.to_string();
-            entries.push((kind.to_string(), rel, title, note.map(str::to_string), false));
+            entries.push((kind.to_string(), rel, title, note.map(str::to_string), Some(hash)));
         }
     }
     for (rel, before) in old {
@@ -229,16 +229,23 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         tx.execute("DELETE FROM search.studio_fts WHERE rowid = ?1", [before.rowid]).map_err(err)?;
         tx.execute("DELETE FROM search.studio_files WHERE rowid = ?1", [before.rowid]).map_err(err)?;
         if external && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, None) {
-            entries.push((before.kind, rel, before.title, before.note, true));
+            entries.push((before.kind, rel, before.title, before.note, None));
         }
     }
     tx.commit()?;
     if !entries.is_empty() {
+        match log::recent_hashes(studio) {
+            Ok(hashes) => entries.retain(|(_, path, _, _, hash)| hashes.get(path) != Some(hash)),
+            Err(e) => eprintln!("Studio 日志没法核对近期写入：{e}"),
+        }
+    }
+    if !entries.is_empty() {
         let mut journal = log::open(studio)?;
-        for (kind, path, title, note, deleted) in entries {
+        for (kind, path, title, note, hash) in entries {
+            let hashes = BTreeMap::from([(path.clone(), hash)]);
             log::append(&mut journal, &log::LogEntry {
-                id: crate::common::new_uid()?, at: crate::text::now_iso(), kind, path, title, note, deleted,
-                action: "external".into(), client: "外部".into(), model: String::new(), round: None, undoes: None,
+                id: crate::common::new_uid()?, at: crate::text::now_iso(), kind, path, title, note, deleted: hash.is_none(),
+                action: "external".into(), client: "外部".into(), model: String::new(), round: None, undoes: None, hashes,
             })?;
         }
     }
