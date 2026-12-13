@@ -1689,6 +1689,8 @@ export const api = {
   /** 加进命令路径（正式版改 ~/.zshenv 里那一段） */
   cliPathSet: (on: boolean) => invoke<CliStatus>("cli_path_set", { on }),
   cliReveal: (tool: CliTool) => invoke<void>("cli_reveal", { tool }),
+  autostartStatus: () => invoke<boolean>("autostart_status"),
+  autostartSet: (on: boolean) => invoke<boolean>("autostart_set", { on }),
   /** 置顶搜索窗 */
   pickerSession: () => invoke<PickerSession | null>("picker_session"),
   pickerSearch: (q: string) => invoke<PickInfo[]>("picker_search", { q }),

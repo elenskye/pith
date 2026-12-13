@@ -4,53 +4,49 @@
 
 ## 现在（2026-12-13）
 
-- **3.0.0 做完了，正式版装成 3.0.0**（「搬家和瘦身」，不分 Phase 一轮做完；钉 agent-engine `v1.2.1`，装着的 `engine` 也是 1.2.1）。装完没开过正式数据：第一次打开会做的事见「等你」第 2 条。
-- **删掉的**（约 3.8 万行）：深度调研、概念研究（文本层和读书的页留下）、联网搜索（取网址、快照、`[W]` 留下）、子代理和后台的活、多角色（只留 Picky）、项目里直接写文件 / 跑命令 / 沙箱 / 截图预览 / 交接 / 收件箱 / Code 类项目、命令行 `pith`。
-  - 给模型的自带工具 30 个：basic 8、kb 5、library 8、web 2（`web_fetch`、`web_find`）、project 7（都是只读，加 `propose_skill`、`undo_round`）；引擎工具另算。项目里改文件只剩一条路：引擎工具交回新文件，Pith 写回并拍快照（Word 开着的那份照旧先给看）。
-  - 读书的页的入口：文献库附件上「打开书」、知识库「打开书」、⌘K 的「书」。本机模型状态在 设置 › 知识库与检索，PDF 页数上限在 设置 › 文献库。设置 › 角色只剩 Picky；模型预设的格子只剩入库、排版。
-- **升级清库**（`0033_reset.sql`）：先备份成 `before-v33`（界面上叫「升级到第 33 版前」，永不自动删），删 13 张表，文献库、知识库、对话、文本层、项目、导入记录清空，留 `settings`（`chat_numbers:*` 除外）、`prompts`、`signatures`、Picky。数据目录里的旧文件一个不动。**反悔的办法：装回 2.x，再恢复那份备份**（在 3.0.0 里恢复，升上来照样被清）。新库 50 张表，migration 到 `0035`。
-- **Studio**（`studio.rs`、`originals.rs`、`sources.rs`、`chat/export.rs`；规矩在 `docs/decisions/data.md`）：
-  - 位置：正式版默认 `~/Documents/Studio`，别的一律 `<数据目录>/Studio`；非正式版就算设置里写着正式的也不解析过去。启动时只补骨架里缺的文件夹。设置 › 数据有一行 Studio（路径、访达、换）；换位置只换指向、不搬文件。
-  - 原件 `Library/<条目号>/<作者 年份 题名>.<扩展名>`：改题名跟着改名（站主自己改过名的不动），Finder 里改名、挪动按大小和 SHA-256 认回来；永久删除进系统废纸篓（非正式版进 `<数据目录>/Trash/`）。
-  - 取回的网页进 `Sources/Web/<主机名>/`，种进知识库的本机文件抄到 `Sources/Files/`；技能在 `Skills/<名字>/SKILL.md`（存、建、删之前拍快照，设置 › 插件里「撤销」）；新项目进 `Projects/`，启动时靠 `.pith/project.json` 认回来；每回答完写一份 Markdown 到 `Chats/Pith/`。
-  - 整库导出格式版本 3，旧格式拒收。`Library/`、`Sources/`、`LLM/`、`CLI/`、Studio 本身和包着它的文件夹不能当项目、不能当入库来源。
-- **本机服务**（`local/`）：`<Studio>/LLM`，清单第 3 版；启动后在后台起向量（8081）和重排（8082），已起好的直接用，退出、闲置都不停。端口上跑着清单里同一类的哪一项就用哪一项。
-- **命令行工具**（`cli_tools.rs`，设置 › 命令行工具）：gcloud、Codex 装在 `Studio/CLI/`，版本和登录只读文件，不运行 `codex`；开关「加进命令路径」默认开，**正式版在 `~/.zshenv` 里维护一段 `# >>> Pith CLI >>>` 的块**。
-- **Studio 根目录的 `CLAUDE.md`**（12-13 站主让写的，`AGENTS.md` 是软链接，在正式 Studio 里）：给各家 Agent 的六条规矩，内容记在 `docs/decisions/data.md`「两个根」。同一天站主定：`Projects/` 不建索引；开发会话可以直接编辑正式 Studio（`CLAUDE.md` 规则 4 改了，开发版和测试照旧不碰）。
-- **3.1.0 之后的计划**在 `ROADMAP.md`「接下来」：每版分 Phase，Opus 会话一期一个，每版最后一期「审核和收尾」交 Fable 会话（`CLAUDE.md` 规则 3）；「3.0.0 留给后面的」列了哪件事在哪一期接。引擎那边同一套（`../agent-engine/ROADMAP.md`）。
+- **3.1.0 第 1 期「常驻」做完**（Opus 会话；版本号三处改成 3.1.0；没装正式版，正式版还是 3.0.0）。等站主说进第 2 期「笔记」。
+- **常驻**（`window.rs`、新 `autostart.rs`；规矩在 `docs/decisions/product.md`「常驻」，做法在 `docs/architecture.md`）：
+  - 菜单栏图标（蕨芽 Logo 渲染成模板图 `src-tauri/icons/tray.png`，脚本 `scripts/tray-icon.swift`），菜单「打开 Pith」「退出 Pith」；「退出」和 ⌘Q 同一条路（有回答在跑先问）。
+  - 关主窗口：有菜单栏图标、又没别的可见窗口时，程序坞图标一起藏；窗口拿回来时回来。主窗口在 `tauri.conf.json` 里默认不显示，setup 末尾才显示。
+  - 开机自启：设置 › 外观「开机自启」（默认关），开 = 写 LaunchAgent（带 `--hidden`，登录时不开窗口），关 = 删；正式版写 `~/Library/LaunchAgents/com.elenskye.pith.autostart.plist`，开发版、测试目录写进自己数据目录。
+  - 开发版默认不建菜单栏图标（`PITH_TRAY=1` 才建），不和正式版抢。
+  - `CLAUDE.md` 规则 4 的资源约束改成「可以常驻菜单栏，常驻时不开本机语言模型、不起别的重型服务」；`docs/requirements.md`、`docs/architecture.md` 跟着改。
+- **修了正式版装 gcloud 进度一直 0**（站主 12-13 报的）：`cli_tools.rs` 下载用的 ureq 没指 TLS，默认 rustls 没编进来，连 https 时 ureq 直接 panic，后台线程死了，任务一直「在装」、进度停在 0（Codex 走 npm 不经这条路，所以装成了）。改成显式 native-tls（和 `gateway/http.rs` 一样）、加了收回应的超时；后台线程出 panic 也收尾成失败。测试 `downloads_use_the_tls_that_is_compiled_in` 守着。**正式版 3.0.0 里还有这个毛病**，装 3.1.0 前别在里面点 gcloud 的安装；现在那个卡住的任务退出 Pith 再开就没了。
+- **gcloud 挪进 Studio**（站主 12-13 让做的）：仓库根的 `gcloud/google-cloud-sdk`（593.0.0）挪到 `~/Documents/Studio/CLI/gcloud/`，`CLI/bin/gcloud` 软链接照 Pith 装出来的样子建好，Pith 认得出（版本读 `VERSION`）。删了正式版留下的空 `.pith-gcloud-new/`。站主 `~/.zshrc` 第 66 行（指旧位置的 PATH）照站主选的删了；命令路径现在只靠 `~/.zshenv` 里 Pith 那段。开发版找 gcloud 不再认仓库根那份（`vertex.rs`），靠登录 shell 的 PATH 找到正式 Studio 里那份；`.gitignore`、`README.md`、`CLAUDE.md` 规则 4、`docs/architecture.md`、`docs/decisions/agent.md` 里的旧说法都改了。
+- **Codex CLI**：`~/Documents/Studio/CLI/bin/codex` 0.177.4，已用 ChatGPT 登录，`codex exec -m gpt-6.2-sol` 跑通。这一期的实现交给它写（站主让重活先给 Codex），我审过、跑的检查。
 
-### 这一轮自己定的
+### 这一期自己定的
 
-- Studio 本身和包着它的文件夹（如 `~/Documents`）不能当项目；换 Studio 位置不搬文件；恢复旧备份后已删的原件显示缺失（从废纸篓拿回来就认）。
-- `propose_skill` 照旧写项目里的 `skills/`（走项目的快照），不写 `Studio/Skills/`。
-- gcloud 只下官方最新包解开，没跑它的 `install.sh`；Codex 用登录 shell 的 `npm` 装。命令路径写 `~/.zshenv`（简报只说「加进命令路径」）。
-- 重排的门槛 0.05（余弦分，和柚儿园同数）；检索候选池还是 64 条。
-- 引擎取网页的提示里叫模型「先用 web_search」的几句，Pith 交给模型前换掉（`web/mod.rs` 的 `no_search`）。
-- 对话文件名和「取于」的日期用本地日期（库里记的是 UTC）。
-- `docs/decisions/research.md` 删了，还成立的并进 `kb-chat.md`、`library.md`；`docs/requirements.md`、`docs/architecture.md` 照现在的功能重写。
+- 开机自启用 LaunchAgent 文件（不加依赖、不用 `launchctl`），不用 SMAppService：要带 `--hidden` 参数才知道是登录时起来的。plist 里加 `AssociatedBundleIdentifiers`，登录项里显示成 Pith。开关的真值看文件在不在，不存数据库；正式版启动时 App 挪过位置就重写路径。
+- 开关放 设置 › 外观（「明暗」下面一行），字只有「开机自启」。
+- 菜单栏图标直接用已批的 `pith.svg` 渲染（黑色模板图，果子和蕨芽同色），没在 Atelier 新画、没同步方案。
+- 开发版带了 `--hidden` 却没菜单栏图标时照样开窗口（不然找不回来）；菜单栏图标建不出来时也开窗口。
+- 引文选择窗收起后也查一次「还有没有可见窗口」，没有就藏程序坞图标（`word/picker.rs`）。
+
+### 留给审核看的
+
+- **菜单栏、程序坞、自启都没在真窗口里点过**：打了 `Pith Check` 调试包（`PITH_TRAY=1`、测试数据目录）起得来、没崩，但请求窗口控制的卡站主不在、超时了，没点成菜单栏。审核那期真窗口要走：关窗口 → 程序坞图标没了、菜单栏图标在 → 「打开 Pith」回来 → 「退出 Pith」真退；有回答在跑时点「退出」先问。注销再登录的那条只能站主做（验收清单）。
+- `hide_dock_if_no_windows` 的判断：所有窗口都看不见、主窗口没最小化才藏程序坞。主窗口最小化在程序坞里时不藏；没在真机上看最小化以后再关的情形。
+- 藏程序坞（`Accessory`）以后，从 Finder 双击 Pith 能不能把窗口叫回来（靠 `Reopen` 事件）没验。
+- gcloud 的真下载没在正式版里重跑（要装 3.1.0）；只确认了 `dl.google.com` 这个包从本机能下、带 `content-length`。
 
 ## 测试
 
-- `pnpm check`（2026-12-13，最后几处修正之后）：全过（Rust 全工作区 742 过、0 失败、36 忽略；前端 84 个；Word 插件 29 个）。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。
-- 升级：第 20、32 版的合成库照正式版那样打开（`old_libraries_are_reset_keeping_settings`），各旧版本逐个升到最新，冻结样本到 v34。
-- 本机服务真跑（`PITH_LOCAL_MODELS=real PITH_LLM_DIR=~/Documents/Studio/LLM`，服务是柚儿园起着的）：`real_embedding` 1024 维、近义 0.70 对无关 0.30；`real_rerank` 分数正常。启停四种先后没真跑（验收清单）。
-- `?mock`（Browser 面板）：设置十四页、首页对话、文献库、知识库、⌘K 的「书」、读书页中英对照都看过；修了知识库设置页一处间距。
-- **正式版真窗口、测试数据目录**（整屏控制；`PITH_DATA_DIR` 指 `local/acceptance-2.0.3/data` 的副本，第 32 版、11 条文献、5 段对话；只用 Anthropic，花了约 $0.07）：
-  - 升级：备份里多了「升级到第 33 版前」，库到第 35 版，文献、对话清空，设置键只少了 `chat_numbers:*`、`project.home`、`model.slots.subagent_haiku`，旧的 11 份原件还在 `attachments/`；Studio 十一个文件夹建在数据目录里；家目录的 `~/.zshenv` 没被动。
-  - ⌘V 贴一份 PDF 入库：`Library/1/<题名>.pdf`；手工改名后点开，阅读器照常，库里的路径跟着变。
-  - 真对话三句：查文献库、取 `https://example.com`（快照进 `Sources/Web/example.com/`、带 `[1]`、右栏出处）；`Chats/Pith/` 里各一份 Markdown，文末有出处。
-  - **真窗口抓到两个问题，都修了**：回答里方括号后面跟汉字（「[条目 1]」）时按字节切到字中间、这一回报内部错误（`chat/calcs.rs`，2.0.0 就有，`?mock` 和单测看不出）；对话文件名和「取于」的日期是 UTC 的（半夜写成前一天）。
-- 没测的：gcloud、Codex 真装和真写 `~/.zshenv`（只在假的执行器和临时家目录上测过）；正式数据上的第一次打开；永久删除进系统废纸篓；Word 相关的没重新在真窗口走。
+- `pnpm check`（2026-12-13，这一期全部改动之后）：全过（Rust 全工作区 747 过、0 失败、34 忽略；前端 84 个；Word 插件 29 个）。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。
+- 新测试：`window` 的菜单栏和 `--hidden` 两个判断、`autostart` 的写删和挪位置后重写（临时目录）、`cli_tools` 的 TLS。
+- `?mock`（Browser 面板）：设置 › 外观 最下面「开机自启」开关在、点了能切。
+- 真窗口：只起了 `Pith Check`、没点（见上）。
 
 ## 等你
 
-1. **推送**：agent-engine `main`（一笔文档）、Pith `main`（`git log origin/main..main`）。先后随意，Pith 钉的 `v1.2.1` 已经在 GitHub 上。
-2. **第一次打开正式版 3.0.0**：问一次钥匙串的登录密码；自动备份后文献库、知识库、对话清空（设置、密钥、预设留着）；在 `~/Documents/Studio` 里补齐十一个文件夹（你原有的不动）；往 `~/.zshenv` 写命令路径那一段（不要就在 设置 › 命令行工具 关掉开关）；起本机的向量和重排服务。之后到 设置 › Word 与引文 点一次「更新」，重新导入 Zotero 副本。
-3. **验收清单**：`ROADMAP.md`「用户验收清单」，前四行是 3.0.0 新的（升级、Studio、本机服务四种先后、命令行工具真装）。
-4. **旧的 `~/.local/bin/pith`**（2.0.5 的命令行，这个功能 3.0.0 删了）还在你机器上，我没动；不要了删掉这一个文件。
-5. **3.1.0 开工前要的**（`ROADMAP.md` 3.1.0「开工前」）：ChatGPT、Claude、Gemini 的官方导出包各一份放 `~/Documents/Sandbox/`（第 8 期前）。
-6. **留下的测试数据**：`local/acceptance-*`（约 1.3 GB）、`local/realwin-2.0.3/`、`local/tmp/phase16/`、`~/Documents/Sandbox/pith-acceptance/`，都不进 Git，不要就删。
-7. **以前留下、还没做的**：废纸篓里 `personal-engine-studio-2026-12-02`、`peck-cleanup-2026-12-02`、四个 Peck 残留文件夹、`personal-cli-studio-2026-12-03`（含 4 笔没推的提交）看一眼再清空；钥匙串里的「Peck API」；`~/.codex/config.toml` 里 26 处 Peck 项目的信任记录；GitHub 上的旧引擎仓库。
+1. **推送**：Pith `main`（`git log origin/main..main`）。
+2. **第一次打开正式版 3.0.0**（还没开过的话）：问一次钥匙串的登录密码；自动备份后文献库、知识库、对话清空（设置、密钥、预设留着）；补齐 Studio 的文件夹；往 `~/.zshenv` 写命令路径那一段；起本机的向量和重排服务；之后到 设置 › Word 与引文 点一次「更新」，重新导入 Zotero 副本。但**先别在 3.0.0 的 设置 › 命令行工具 里点 gcloud 的「安装」**（会卡在 0，3.1.0 修了）。gcloud 已经在 Studio 里，页上应该直接显示装好了。正开着的那个 Pith 里卡住的任务，退出再开就好。
+3. **验收清单**：`ROADMAP.md`「用户验收清单」，新加了「常驻」一行（注销再登录要你本人），「命令行工具」一行改了。
+4. **你 `~/.zshrc` 删了一行**（第 66 行，指仓库里旧 gcloud 的 PATH）；改前的副本这次会话临时目录里有，会话结束就没了；要恢复就把 `export PATH="$HOME/Documents/Forge/pith/gcloud/google-cloud-sdk/bin:$PATH"` 加回去（但那个文件夹已经不在了）。
+5. **旧的 `~/.local/bin/pith`**（2.0.5 的命令行，3.0.0 删了这个功能）还在，不要就删这一个文件。
+6. **3.1.0 第 8 期前要的**：ChatGPT、Claude、Gemini 的官方导出包各一份放 `~/Documents/Sandbox/`。
+7. **留下的测试数据**：`local/acceptance-*`（约 1.3 GB）、`local/realwin-2.0.3/`、`local/tmp/phase16/`、`~/Documents/Sandbox/pith-acceptance/`，都不进 Git，不要就删。
+8. **以前留下、还没做的**：废纸篓里 `personal-engine-studio-2026-12-02`、`peck-cleanup-2026-12-02`、四个 Peck 残留文件夹、`personal-cli-studio-2026-12-03`（含 4 笔没推的提交）看一眼再清空；钥匙串里的「Peck API」；`~/.codex/config.toml` 里 26 处 Peck 项目的信任记录；GitHub 上的旧引擎仓库。
 
 ## 已知的、没做的
 
@@ -68,5 +64,5 @@
 
 ## 下一轮
 
-1. 等站主说开工：**3.1.0 第 1 期「常驻」**，由 Opus 会话做。先读 `CLAUDE.md`、本文件、`ROADMAP.md`「3.1.0 起怎么做」「3.0.0 留给后面的」和 3.1.0 那张表的第 1 行、简报第三节。
-2. 开工照规则 7 把版本号改成 3.1.0（三处）；每期做完停下，不装正式版。
+1. 等站主说「进入下一期」：**3.1.0 第 2 期「笔记」**，由 Opus 会话做。先读 `CLAUDE.md`、本文件、`ROADMAP.md`「3.1.0 起怎么做」「3.0.0 留给后面的」（`Notes/` 的快照已经能拍）和 3.1.0 那张表的第 2 行、简报第六节和第二节第 4 条。
+2. 版本号已经是 3.1.0；每期做完停下，不装正式版。

@@ -4,6 +4,7 @@
 //! 返回 `Result<T, String>`，错误信息是给用户看的中文。
 
 mod agent;
+mod autostart;
 mod backup;
 mod chat;
 mod cli_tools;
@@ -442,6 +443,11 @@ pub fn run() {
             // 正式版：钥匙串里放密钥的那一个条目现在读一次（装了新版，系统的授权框在打开时弹一次，不在回答到一半时）
             if agent::official() {
                 std::thread::spawn(agent::secret::warm);
+                let updated = std::env::current_exe()
+                    .and_then(|exe| autostart::refresh(&home.join("Library"), &app.config().identifier, &exe));
+                if let Err(e) = updated {
+                    eprintln!("无法更新开机自启：{e}");
+                }
             }
             // 快照、撤销挪走的：超过 30 天的在后台清，开着的话每天一次（项目列表在库锁里取完就放开）
             let handle = app.handle().clone();
@@ -451,6 +457,17 @@ pub fn run() {
             word::start_service(app.handle());
             // 关窗口不退出：「退出」换成自己的，有回答在跑先问（2.0.0 第 7 期）
             app.set_menu(window::menu(app.handle())?)?;
+            let has_tray = window::create_tray(app.handle()).unwrap_or_else(|e| {
+                eprintln!("无法创建菜单栏图标：{e}");
+                false
+            });
+            let hidden_requested = std::env::args_os().any(|arg| arg == "--hidden");
+            if window::starts_hidden(hidden_requested, has_tray) {
+                #[cfg(target_os = "macos")]
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            } else {
+                window::show(app.handle());
+            }
             Ok(())
         })
         .on_menu_event(|app, e| window::handle_menu(app, e.id().as_ref()))
@@ -478,6 +495,8 @@ pub fn run() {
             cli_tools::cli_install,
             cli_tools::cli_path_set,
             cli_tools::cli_reveal,
+            autostart::autostart_status,
+            autostart::autostart_set,
             library_overview,
             items_list,
             tags_list,

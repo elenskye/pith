@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Leaf } from "@/shared/marks";
 import { X } from "lucide-react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { PALETTES, paletteVars, useLook, type ThemePref } from "@/shared/theme";
@@ -21,7 +21,7 @@ import { Plugins } from "@/settings/Plugins";
 import { LocalModels } from "@/settings/LocalModels";
 import { CliSettings } from "@/settings/CliSettings";
 import { presetOptions } from "@/chat/PresetPicker";
-import { Select } from "@/shared/controls";
+import { Select, Switch } from "@/shared/controls";
 import { warmWater } from "@/app/water";
 
 /** 哪几页是旧设置页的块拼的（页的名字和顺序在 nav 的 SET_PAGES） */
@@ -242,6 +242,18 @@ function KnowledgeBases() {
 function Appearance() {
   const nav = useNav();
   const [look, setLook] = useLook();
+  const qc = useQueryClient();
+  const { notify } = useUi();
+  const autostartKey = ["autostartStatus"];
+  const autostart = useQuery({ queryKey: autostartKey, queryFn: api.autostartStatus });
+  const setAutostart = useMutation({
+    mutationFn: api.autostartSet,
+    onSuccess: async (on) => {
+      await qc.cancelQueries({ queryKey: autostartKey });
+      qc.setQueryData(autostartKey, on);
+    },
+    onError: (e) => notify(String(e), "error"),
+  });
   useEffect(warmWater, []);
   const [theme, setTheme] = useState(document.documentElement.dataset.theme ?? "light");
   useEffect(() => setTheme(document.documentElement.dataset.theme ?? "light"), [look]);
@@ -295,6 +307,16 @@ function Appearance() {
             {n}
           </button>
         ))}
+      </div>
+      <div>
+        <label className="cli-path">
+          <Switch
+            on={autostart.data ?? false}
+            onChange={(on) => setAutostart.mutate(on)}
+            disabled={autostart.data === undefined || setAutostart.isPending}
+          />
+          开机自启
+        </label>
       </div>
     </>
   );

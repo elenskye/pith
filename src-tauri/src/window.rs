@@ -1,18 +1,24 @@
-//! 关窗口不退出：关主窗口只是藏起来，回答在后台接着跑；点程序坞的图标回来；
-//! ⌘Q（菜单里的「退出 Pith」）才退出，有回答在跑时先问。不加菜单栏图标。
+//! 关主窗口只藏起来，回答在后台接着跑。菜单栏可以重新打开 Pith；开发版默认从程序坞回来。
+//! ⌘Q 和菜单栏的「退出 Pith」都会退出，有回答在跑时先问。
 //!
 //! 菜单照 Tauri 的默认菜单，只把「退出」换成 Pith 自己的（默认的那个直接结束进程，问不了）。
 //! 退出时停掉所有在跑的回答，最多等几秒让它们存下来。
 
+use std::ffi::OsStr;
 use std::time::{Duration, Instant};
 
+use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow, WindowEvent};
 
 use crate::chat::run::Runs;
 
 pub const MAIN: &str = "main";
 const QUIT: &str = "pith-quit";
+const TRAY: &str = "pith-tray";
+const TRAY_OPEN: &str = "pith-tray-open";
+const TRAY_QUIT: &str = "pith-tray-quit";
 /// 退出时等在跑的回答存下来，最多这么久
 const DRAIN: Duration = Duration::from_secs(4);
 
@@ -29,17 +35,57 @@ pub fn on_close(label: &str) -> OnClose {
     if label == MAIN { OnClose::Hide } else { OnClose::Close }
 }
 
+fn should_create_tray(is_dev: bool, tray_env: Option<&OsStr>) -> bool {
+    !is_dev || tray_env == Some(OsStr::new("1"))
+}
+
+pub fn create_tray(app: &crate::AppHandle) -> tauri::Result<bool> {
+    if !should_create_tray(crate::paths::is_dev(), std::env::var_os("PITH_TRAY").as_deref()) {
+        return Ok(false);
+    }
+    let open = MenuItem::with_id(app, TRAY_OPEN, "打开 Pith", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, TRAY_QUIT, "退出 Pith", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    TrayIconBuilder::with_id(TRAY)
+        .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+        .icon_as_template(true)
+        .tooltip("Pith")
+        .menu(&menu)
+        .build(app)?;
+    Ok(true)
+}
+
+pub fn starts_hidden(hidden_requested: bool, has_tray: bool) -> bool {
+    hidden_requested && has_tray
+}
+
 /// 窗口事件：关主窗口只藏起来
 pub fn handle_window<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
-    if let WindowEvent::CloseRequested { api, .. } = event
-        && on_close(window.label()) == OnClose::Hide
+    match event {
+        WindowEvent::CloseRequested { api, .. } if on_close(window.label()) == OnClose::Hide => {
+            api.prevent_close();
+            let _ = window.hide();
+        }
+        #[cfg(target_os = "macos")]
+        WindowEvent::Destroyed => {}
+        _ => return,
+    }
+    #[cfg(target_os = "macos")]
+    hide_dock_if_no_windows(window.app_handle());
+}
+
+#[cfg(target_os = "macos")]
+pub fn hide_dock_if_no_windows<R: Runtime>(app: &AppHandle<R>) {
+    if app.tray_by_id(TRAY).is_some()
+        && app.webview_windows().values().all(|w| {
+            matches!(w.is_visible(), Ok(false)) && (w.label() != MAIN || matches!(w.is_minimized(), Ok(false)))
+        })
     {
-        api.prevent_close();
-        let _ = window.hide();
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     }
 }
 
-/// 主窗口拿回来（点程序坞的图标、退出前问的时候）
+/// 主窗口拿回来（点菜单栏或程序坞的图标、退出前问的时候）
 pub fn show<R: Runtime>(app: &AppHandle<R>) {
     if let Some(w) = app.get_webview_window(MAIN) {
         reveal(&w);
@@ -47,6 +93,10 @@ pub fn show<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn reveal<R: Runtime>(w: &WebviewWindow<R>) {
+    #[cfg(target_os = "macos")]
+    if w.app_handle().tray_by_id(TRAY).is_some() {
+        let _ = w.app_handle().set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
     let _ = w.show();
     let _ = w.unminimize();
     let _ = w.set_focus();
@@ -104,8 +154,10 @@ pub fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 
 /// 菜单里点的
 pub fn handle_menu(app: &crate::AppHandle, id: &str) {
-    if id == QUIT {
-        quit(app);
+    match id {
+        TRAY_OPEN => show(app),
+        QUIT | TRAY_QUIT => quit(app),
+        _ => {}
     }
 }
 
@@ -164,5 +216,22 @@ mod tests {
         assert_eq!(on_close("reader-12"), OnClose::Close);
         assert!(quit_question(0).is_none(), "没在回答的直接退出");
         assert!(quit_question(2).unwrap().contains("2 段对话"));
+    }
+
+    #[test]
+    fn tray_is_default_in_release_and_opt_in_for_dev() {
+        assert!(should_create_tray(false, None));
+        assert!(should_create_tray(false, Some(OsStr::new("0"))));
+        assert!(!should_create_tray(true, None));
+        assert!(!should_create_tray(true, Some(OsStr::new("true"))));
+        assert!(should_create_tray(true, Some(OsStr::new("1"))));
+    }
+
+    #[test]
+    fn hidden_start_requires_a_request_and_a_tray() {
+        assert!(starts_hidden(true, true));
+        assert!(!starts_hidden(true, false));
+        assert!(!starts_hidden(false, true));
+        assert!(!starts_hidden(false, false));
     }
 }

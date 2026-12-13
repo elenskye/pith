@@ -498,9 +498,13 @@ const tableChecks = (): Check[] =>
     ] as const
   ).map(([category, label, n]) => ({ category, label, source: n, stored: n, ok: true }));
 
+let autostart = false;
+
 const handlers: Record<string, (a: Args) => unknown> = {
   app_info: () => info,
   app_reveal_data_dir: () => null,
+  autostart_status: () => autostart,
+  autostart_set: ({ on }) => (autostart = on as boolean),
   studio_home_set: ({ path }) => (info.studioDir = path ? String(path) : `${info.dataDir}/Studio`),
   studio_reveal: () => null,
   library_overview: () => ({

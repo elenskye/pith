@@ -10,7 +10,7 @@
 - `crates/`：`zotero-import`（只读读 Zotero 副本）、`pith-word`（Word 插件这一侧：引文、VBA 工程和模板；包和 XML 树用 engine-word）、`research-engine`（按量计费接口的出错、精确小数、文字折叠、合成夹具）、`concept-engine`（文本层：书解析成章、段落号、页码，中英对齐）。都不碰数据库和网络，模块表在各自 README。
 - `poc/word-addin/`：早期引文验证，独立 pnpm 包，`pnpm check` 会跑它。
 - `scripts/`：`install-app.sh`、`pdfium.sh`、`engine-web.sh`、`clean-build.sh`、`app-icon.sh`、`cite-render.ts`、`word-icons.*`、`word-pdf.sh`、`pdf-pages.swift`、`pdf-check.mjs`、`webkit-perf.swift`、`cloud-setup.sh`（不在任何流程里）。
-- `local/`、`gcloud/`：本机私有，不进 Git。
+- `local/`：本机私有，不进 Git。
 
 ## 前端 `src/`
 
@@ -52,7 +52,7 @@
 | `concept/` | 文本层的 App 一侧：存取、重新解析、命令（名字沿用 `concept`） |
 | `word/`、`agent/` | Word 集成；排版 Agent，另有全 App 共用的 `usage`（用量账本、月上限）和 `secret`（钥匙串） |
 | `cli_tools.rs` | 命令行工具页：`Studio/CLI/` 里的 gcloud、Codex |
-| `snapshot.rs`、`window.rs`、`fixtures/` | 换配色的网页截图；关窗口不退出；模拟模式的合成网页 |
+| `snapshot.rs`、`window.rs`、`autostart.rs`、`fixtures/` | 换配色的网页截图；关窗口不退出和菜单栏图标；开机自启；模拟模式的合成网页 |
 
 ## 通用规矩
 
@@ -70,7 +70,8 @@
 - 正式版用固定自签名证书签名：系统认成同一个 App，钥匙串里的密钥更新后还能读（第一次读问一次密码，点「始终允许」）。
 - pdf.js 视图里一律 `content-box`（`reader.css`），否则画布比文字层小一圈、高亮错位；App 的 `.page` 会套到 PDF.js 的 `.page` 上，`reader.css` 里还原。pdf.js 资源由 `vite.config.ts` 的 `pdfjsAssets` 提供，`dedupe` 让 pdfjs-dist 只用 Pith 这一份。
 - 阅读器套件改源码后跑 `scripts/engine-web.sh --build` 换掉 `dist/`、重写 `SHA256SUMS`；`dev`、`check`、`app:*` 先核对没被单独改过。
-- 关窗口不退出（`window.rs`）：⌘Q 才退，有回答在跑时先问；退出时先停回答（没写完的存成「停了」）。
+- 关窗口不退出（`window.rs`）：⌘Q 和菜单栏的「退出 Pith」才退，有回答在跑时先问；退出时先停回答（没写完的存成「停了」）。菜单栏图标（`icons/tray.png`，从 `pith.svg` 用 `scripts/tray-icon.swift` 渲染的模板图）只在非开发版建，开发版设 `PITH_TRAY=1` 才建；有它时主窗口藏起来、又没别的可见窗口，程序坞图标跟着藏（`Accessory`），窗口拿回来时切回 `Regular`。主窗口在 `tauri.conf.json` 里默认不显示，setup 末尾才 `show`，带 `--hidden` 且有菜单栏图标时不开窗口。
+- 开机自启（`autostart.rs`）：开 = 写 LaunchAgent `<identifier>.autostart.plist`（启动参数 `--hidden`、`AssociatedBundleIdentifiers` 让登录项里显示成 Pith），关 = 删掉；开关的真值看文件在不在。正式版写 `~/Library/LaunchAgents/`，启动时 App 挪过位置就重写路径；开发版和测试目录写 `<数据目录>/LaunchAgents/`（launchd 不读）。命令 `autostart_status`、`autostart_set`。
 
 ## Studio 和原件
 
@@ -142,7 +143,7 @@
 
 - `cli_tools.rs` 管 `Studio/CLI/`：`gcloud/google-cloud-sdk/`（官方包解开的样子）、`codex/`（`npm install --prefix`）、`bin/` 里指向两者的相对软链接（Studio 整个挪走照样指得对）。命令 `cli_status`、`cli_install`、`cli_path_set`、`cli_reveal`；开关存设置 `cli.path`。
 - 版本、登录状态只看文件，不运行工具、不读凭据内容（`decisions/project.md`）。
-- 安装、更新在后台线程里做，进度经 `cli-changed` 事件给界面；先装进临时文件夹，成了再换进 `CLI/<工具>/`，失败不留半截。找 `npm` 起一次登录的交互 shell 拿绝对路径（站主的 `npm` 是 nvm 装的，图形界面的 PATH 里没有）。执行器（`Runner`）可替换，测试里全是假的、不联网。
+- 安装、更新在后台线程里做（出 panic 也收尾成失败），进度经 `cli-changed` 事件给界面；下载的连接要显式指 native-tls（Pith 只编进了它，ureq 默认的 rustls 碰到 https 会 panic）；先装进临时文件夹，成了再换进 `CLI/<工具>/`，失败不留半截。找 `npm` 起一次登录的交互 shell 拿绝对路径（站主的 `npm` 是 nvm 装的，图形界面的 PATH 里没有）。执行器（`Runner`）可替换，测试里全是假的、不联网。
 - 命令路径：正式版在 `~/.zshenv` 里维护带头尾标记的一段，把 `<Studio>/CLI/bin` 加到 `PATH` 前面。
 - Vertex 找 gcloud（`gateway/vertex.rs` 的 `find_gcloud`）先找 `<Studio>/CLI/bin/gcloud`。
 
@@ -191,4 +192,4 @@
 
 - `convertFileSrc` 会把斜杠编成 `%2F`，自定义协议先解码再认（`protocol::locate_any`）。
 - `VACUUM INTO` 不能在事务里跑：「导入前」备份要在事务外做。
-- 资源约束：M3 Pro / 18 GB，不常驻大模型或重型服务；PDF 文本提取按需、可取消。
+- 资源约束：M3 Pro / 18 GB，菜单栏常驻时不开本机语言模型、不起别的重型服务（`CLAUDE.md` 规则 4）；PDF 文本提取按需、可取消。

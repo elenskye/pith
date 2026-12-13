@@ -255,6 +255,11 @@ pub fn pick(app: &AppHandle, picker: &Picker, req: PickRequest, entries: Vec<Pic
     let out = rx.recv_timeout(WAIT).unwrap_or(PickOutcome::Cancel);
     picker.finish(session.id, PickOutcome::Cancel);
     let _ = w.hide();
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || crate::window::hide_dock_if_no_windows(&handle));
+    }
     activate_word();
     Ok(out)
 }
