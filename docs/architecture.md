@@ -80,6 +80,9 @@
 - **文献原件**（`originals.rs`）：取附件的文件一律经 `originals::file`（文献库、`rl-file://`、阅读器、知识库……），放文件一律经 `stage` + `place`（先写到同一个文件夹的临时名、设只读、再改名）。改题名后 `sync` 改名、把并掉的条目的原件挪进留下的那条；启动后 `scan` 后台把全部附件过一遍（先 `stat`，不在的才按大小和 SHA-256 在 `Library/` 里找，找、算哈希不占库锁）。永久删除经 `Trash`：正式版 NSFileManager 放进系统废纸篓，别的放 `<数据目录>/Trash/`。
 - **Sources**（`sources.rs`）：网页（`Sources/Web/<主机名>/`）和种进知识库的本机文件（`Sources/Files/`）的原件，规矩和 `Library/` 一样（只读、按内容认回来、同内容不存第二份）；抽出来的正文是缓存（`web::snapshot`，`cache/text/`）。
 - **对话写成 Markdown**（`chat/export.rs`）：存好回答、换支、改标题以后 `export::start` 在后台写，不挡回答，写不成只记日志。
+- **笔记**（`notes/`，3.1.0）：`save` / `update`（Markdown 入口和结构化入口走同一条路）先校验（`markdown.rs`：小标题、长度、`confidence`、模型编号表），在 `WRITING` 锁里分配编号、拍 `Notes/` 的快照、经 `.pith/.notes-<日志号>/` 暂存后一次换进去（失败换回），记日志，当场建进索引并算相似笔记。日志 `notes/log.rs`：`<Studio>/.pith/log.jsonl`，命令 `notes_log`、`notes_log_undo`。双链解析 `wiki_links`、小标题中英对应 `section_key` 给 3.2.0 连线用。
+- **盯 Studio**（`studio_watch.rs`，3.1.0）：一个后台线程用 `notify`（macOS FSEvents）递归盯 Studio 根，外加入库「盯着的文件夹」（非递归）；事件按类攒 1.25 秒：`Notes/`、`Chats/`、`Skills/` → 建索引和记日志；`Library/` → `originals::scan`；`Sources/` → `sources::scan`；盯着的文件夹 → 叫醒入库线程（`nudge_scan`；没放稳的 6 秒后再看，十分钟兜底扫一遍，原来的 20 秒轮询拿掉了）。`Projects/` 和 `.` 开头的、`LLM/`、`CLI/` 这些不管。Studio 换位置、整库恢复时换成盯新的根。Pith 自己刚写的（路径 + 内容哈希，30 秒内）不记成外面写的。
+- **Studio 索引**（`studio_index.rs`，派生数据在 `search.db`：`studio_files`、`studio_fts`、`studio_vecs`）：收 `Notes/**/*.md`、`Chats/**/*.md`、`Skills/**/SKILL.md`；按词和 `search.rs` 同一个 tokenizer；只给笔记的 `claim`、`answers` 各存一个本机向量，服务没起时先只建按词的、30 秒后补。整条路不拿模型网关（测试读源码守着）。找相似：向量余弦 ≥ 0.75 取前 5，向量用不了退回按词取前 3。命令 `studio_search`（⌘K 的笔记、对话、技能）、`studio_open_file`（默认程序打开）。
 - **快照**：项目的照旧；Studio 的走 `project::undo::before_write` / `StudioWrite::finish` / `undo_last`（`decisions/project.md`「Studio 的快照」）。设置里存、建、删技能之前拍，`skills_undo` 撤。
 
 ## 视觉和引擎怎么接
@@ -171,7 +174,7 @@
 
 - 文献库 ⌘Z（`edit/undo.rs`）：改数据的命令走 `edit/commands.rs` 的 `undoable`，在 SQLite session 里跑，changeset 压进 `AppState.history`（最多 100 步，只在本次打开期间）。任何冲突整步不做并清空这一摞；放完查外键，多出悬空行也整步回滚。不记 `settings`、`field_sources`、`reader_states` 等；永久删除、导入、整库恢复不可撤。
 - 字段来源高低：站主 > 查到的 = 导入的 > 模型 > PDF 属性；站主改过或清空过的谁都不换（`field_sources`、`edit::By`）。
-- 文献入库（`import/intake/`）：队列加后台线程，每步写回状态，重开能接着做。命令只写队列；线程每步拿一次库锁，联网和读模型在锁外。一次打开第一次写库前备一份 `before-intake`。
+- 文献入库（`import/intake/`）：队列加后台线程，每步写回状态，重开能接着做；盯着的文件夹由 `studio_watch` 的文件事件叫醒扫描（`WATCH_FALLBACK` 十分钟兜底）。命令只写队列；线程每步拿一次库锁，联网和读模型在锁外。一次打开第一次写库前备一份 `before-intake`。
 - 不收的地方（`intake::forbidden`）：`roots::off_limits`、当前数据目录、Studio 的 `SEALED` 那几个，挪了地方的数据目录按里面的标志认。这些地方不让收也不让盯。
 - 导入：先预览不写库；导入时先 `before-import` 备份，一个事务写入并核对，失败回滚并撤掉这次放进 `Library/` 的文件。
 - 升级：跨过第 33 版的升级前备份记 `before-v33`（`backup::reset_label`），永不自动删；`0033` 清库（`decisions/data.md`）。

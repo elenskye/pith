@@ -1,0 +1,414 @@
+//! Studio 的派生索引：按词找 Markdown，只给笔记存本机向量。
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+use crate::Studio;
+use crate::common::{Tx, err};
+use crate::kb::index::sig;
+use crate::local::{LocalModels, ServiceModel, Svc, embed};
+use crate::notes::{log, markdown};
+use crate::search::{self, index_text};
+
+pub(crate) const CREATE: &str = "
+CREATE TABLE search.studio_files (
+    path TEXT PRIMARY KEY, root TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+    size INTEGER NOT NULL, mtime TEXT NOT NULL, hash INTEGER NOT NULL,
+    note TEXT, claim TEXT NOT NULL, answers TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE search.studio_fts USING fts5(
+    title, body, raw UNINDEXED, tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TABLE search.studio_vecs (
+    path TEXT NOT NULL, slot TEXT NOT NULL, model TEXT NOT NULL, sig INTEGER NOT NULL, vec BLOB NOT NULL,
+    PRIMARY KEY (path, slot)
+);";
+
+pub(crate) const TREES: [&str; 3] = ["Notes", "Chats", "Skills"];
+/// 3.2.0 做激活时重新量。
+const SIMILAR_MIN: f32 = 0.75;
+
+pub(crate) fn open(data: &Path) -> Result<Connection, String> {
+    let c = Connection::open_in_memory().map_err(err)?;
+    c.busy_timeout(Duration::from_secs(5)).map_err(err)?;
+    search::attach(&c, &crate::paths::DataPaths::new(data.to_path_buf()).search_db)?;
+    Ok(c)
+}
+
+pub(crate) fn visible(rel: &str) -> bool {
+    rel.split('/').all(|s| !s.starts_with('.') && !s.contains('\\'))
+}
+
+fn kind(rel: &str) -> Option<&'static str> {
+    let (tree, _) = rel.split_once('/')?;
+    let path = Path::new(rel);
+    match tree {
+        "Notes" | "Chats" if path.extension()?.eq_ignore_ascii_case("md") => Some(if tree == "Notes" { "note" } else { "chat" }),
+        "Skills" if path.file_name()?.eq("SKILL.md") => Some("skill"),
+        _ => None,
+    }
+}
+
+fn heading(body: &str) -> Option<&str> {
+    let mut fence = None;
+    let mut previous = "";
+    for raw in body.lines() {
+        let line = raw.trim_start_matches(' ');
+        if raw.len() - line.len() > 3 {
+            previous = "";
+            continue;
+        }
+        let ch = line.as_bytes().first().copied().unwrap_or_default();
+        let run = line.bytes().take_while(|&b| b == ch).count();
+        if let Some((open, width)) = fence {
+            if ch == open && run >= width && line[run..].trim().is_empty() {
+                fence = None;
+            }
+        } else if matches!(ch, b'`' | b'~') && run >= 3 {
+            fence = Some((ch, run));
+        } else if ch == b'#' && (1..=6).contains(&run) && line[run..].starts_with([' ', '\t']) {
+            let title = line[run..].trim_end();
+            let stripped = title.trim_end_matches('#');
+            let title = if stripped.ends_with([' ', '\t']) { stripped.trim() } else { title.trim() };
+            if !title.is_empty() {
+                return Some(title);
+            }
+        } else if matches!(ch, b'=' | b'-') && line[run..].trim().is_empty() && !previous.is_empty() {
+            return Some(previous);
+        }
+        previous = if fence.is_none() && !matches!(ch, b'`' | b'~') { line.trim() } else { "" };
+    }
+    None
+}
+
+/// 不沿软链接读文件，也不把不可读的目录误当成已删除。
+fn current(studio: &Studio, rel: &str) -> io::Result<Option<(PathBuf, fs::Metadata)>> {
+    let mut path = studio.root.clone();
+    let mut meta = None;
+    for part in rel.split('/') {
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(m) if !m.is_symlink() => meta = Some(m),
+            Ok(_) => return Ok(None),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(meta.map(|m| (path, m)))
+}
+
+fn collect(studio: &Studio, rel: &str, files: &mut BTreeMap<String, (PathBuf, fs::Metadata)>) -> io::Result<()> {
+    if !visible(rel) || files.contains_key(rel) {
+        return Ok(());
+    }
+    let Some((path, meta)) = current(studio, rel)? else { return Ok(()) };
+    if meta.is_dir() {
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            if let Some(name) = entry.file_name().to_str() {
+                collect(studio, &format!("{rel}/{name}"), files)?;
+            }
+        }
+    } else if meta.is_file() && kind(rel).is_some() {
+        files.insert(rel.into(), (path, meta));
+    }
+    Ok(())
+}
+
+struct Indexed {
+    rowid: i64,
+    kind: String,
+    title: String,
+    note: Option<String>,
+    size: i64,
+    mtime: String,
+    hash: i64,
+}
+
+/// 调用方持有笔记写锁。范围可以是文件，也可以是目录（含已经删掉的）。
+pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external: bool, reset: bool) -> Result<(), String> {
+    let root = studio.root.to_string_lossy();
+    let mut files = BTreeMap::new();
+    // 去掉已经包含在上一级里的事件路径。
+    let mut scopes = scopes.to_vec();
+    scopes.sort_unstable();
+    let mut parents: Vec<String> = Vec::new();
+    for scope in scopes {
+        if !parents.iter().any(|p| Path::new(&scope).starts_with(p)) {
+            collect(studio, &scope, &mut files).map_err(err)?;
+            parents.push(scope);
+        }
+    }
+    let mut old = BTreeMap::new();
+    {
+        let mut st = c.prepare(
+            "SELECT rowid, kind, title, note, size, mtime, hash, path FROM search.studio_files
+              WHERE root = ?1 AND (path = ?2 OR (path >= ?2 || '/' AND path < ?2 || '0'))",
+        ).map_err(err)?;
+        for scope in &parents {
+            for row in st.query_map(params![root, scope], |r| Ok((r.get::<_, String>(7)?, Indexed {
+                rowid: r.get(0)?, kind: r.get(1)?, title: r.get(2)?, note: r.get(3)?, size: r.get(4)?, mtime: r.get(5)?, hash: r.get(6)?,
+            }))).map_err(err)? {
+                let (path, row) = row.map_err(err)?;
+                old.insert(path, row);
+            }
+        }
+    }
+
+    // 写锁已经串行了文件表的读写，避免从旧的 SQLite 读快照升级成写事务。
+    let tx = Tx::begin(c)?;
+    if reset {
+        tx.execute("DELETE FROM search.studio_vecs WHERE path IN (SELECT path FROM search.studio_files WHERE root <> ?1)", [&root]).map_err(err)?;
+        tx.execute("DELETE FROM search.studio_fts WHERE rowid IN (SELECT rowid FROM search.studio_files WHERE root <> ?1)", [&root]).map_err(err)?;
+        tx.execute("DELETE FROM search.studio_files WHERE root <> ?1", [&root]).map_err(err)?;
+    }
+    let mut entries = Vec::new();
+    for (rel, (path, meta)) in files {
+        // 原地保存到一半、或刚改名的文件，交给下一次事件。
+        let Ok(text) = fs::read_to_string(path) else {
+            old.remove(&rel);
+            continue;
+        };
+        let hash = sig(&text);
+        let size = meta.len() as i64;
+        let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|t| t.as_nanos().to_string()).unwrap_or_default();
+        if let Some(before) = old.remove(&rel).filter(|row| row.hash == hash) {
+            if (before.size, before.mtime) != (size, mtime.clone()) {
+                tx.execute("UPDATE search.studio_files SET size = ?2, mtime = ?3 WHERE rowid = ?1", params![before.rowid, size, mtime]).map_err(err)?;
+            }
+            continue;
+        }
+
+        let kind = kind(&rel).unwrap_or_default();
+        let (head, body) = markdown::split_head(&text).unwrap_or(("", &text));
+        let fields = markdown::yaml(head).unwrap_or(yaml_rust2::Yaml::Null);
+        let field = |key: &str| fields[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let path = Path::new(&rel);
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        let title = match kind {
+            "note" => field("claim"),
+            "chat" => field("title").or_else(|| heading(body)),
+            _ => field("name").or_else(|| path.parent()?.file_name()?.to_str()),
+        }.unwrap_or(stem);
+        let note = (kind == "note").then(|| field("id")).flatten();
+        let claim = if kind == "note" { field("claim").unwrap_or_default() } else { "" };
+        let answers = if kind == "note" {
+            fields["answers"].as_vec().into_iter().flatten().filter_map(|y| y.as_str()).map(str::trim)
+                .filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")
+        } else {
+            String::new()
+        };
+        let rowid: i64 = tx.query_row(
+            "INSERT INTO search.studio_files (path, root, kind, title, size, mtime, hash, note, claim, answers)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(path) DO UPDATE SET root = excluded.root, kind = excluded.kind, title = excluded.title,
+                 size = excluded.size, mtime = excluded.mtime, hash = excluded.hash, note = excluded.note,
+                 claim = excluded.claim, answers = excluded.answers RETURNING rowid",
+            params![rel, root, kind, title, size, mtime, hash, note, claim, answers], |r| r.get(0),
+        ).map_err(err)?;
+        tx.execute("DELETE FROM search.studio_fts WHERE rowid = ?1", [rowid]).map_err(err)?;
+        tx.execute("INSERT INTO search.studio_fts (rowid, title, body, raw) VALUES (?1, ?2, ?3, ?4)",
+            params![rowid, index_text(title), index_text(body), body]).map_err(err)?;
+        if kind == "note" {
+            tx.execute("DELETE FROM search.studio_vecs WHERE path = ?1 AND ((slot = 'claim' AND sig <> ?2) OR (slot = 'answers' AND sig <> ?3))",
+                params![rel, sig(claim), sig(&answers)]).map_err(err)?;
+        }
+        if external && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, Some(hash)) {
+            let title = title.to_string();
+            entries.push((kind.to_string(), rel, title, note.map(str::to_string), false));
+        }
+    }
+    for (rel, before) in old {
+        tx.execute("DELETE FROM search.studio_vecs WHERE path = ?1", [&rel]).map_err(err)?;
+        tx.execute("DELETE FROM search.studio_fts WHERE rowid = ?1", [before.rowid]).map_err(err)?;
+        tx.execute("DELETE FROM search.studio_files WHERE rowid = ?1", [before.rowid]).map_err(err)?;
+        if external && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, None) {
+            entries.push((before.kind, rel, before.title, before.note, true));
+        }
+    }
+    tx.commit()?;
+    if !entries.is_empty() {
+        let mut journal = log::open(studio)?;
+        for (kind, path, title, note, deleted) in entries {
+            log::append(&mut journal, &log::LogEntry {
+                id: crate::common::new_uid()?, at: crate::text::now_iso(), kind, path, title, note, deleted,
+                action: "external".into(), client: "外部".into(), model: String::new(), round: None, undoes: None,
+            })?;
+        }
+    }
+    Ok(())
+}
+
+type Slot = (String, String, String);
+
+fn missing(c: &Connection, studio: &Studio, model: &str, only: Option<&str>) -> Result<Vec<Slot>, String> {
+    let mut st = c.prepare(
+        "WITH slots AS (
+            SELECT path, 'claim' AS slot, claim AS text FROM search.studio_files WHERE root = ?1 AND claim <> ''
+            UNION ALL
+            SELECT path, 'answers', answers FROM search.studio_files WHERE root = ?1 AND answers <> ''
+         )
+         SELECT s.path, s.slot, s.text FROM slots s LEFT JOIN search.studio_vecs v
+         ON v.path = s.path AND v.slot = s.slot AND v.model = ?2
+         WHERE v.path IS NULL AND (?3 IS NULL OR s.path = ?3) ORDER BY s.path, s.slot",
+    ).map_err(err)?;
+    st.query_map(params![studio.root.to_string_lossy(), model, only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(err)?.collect::<Result<_, _>>().map_err(err)
+}
+
+/// 返回是否已经补齐。等本机服务时不占库锁；写回时检查这一栏的文字还在。
+pub(crate) fn fill(c: &Connection, studio: &Studio, local: &LocalModels, path: Option<&str>, background: bool) -> Result<bool, String> {
+    let model = if background { local.model(Svc::Embedding).ok() } else { local.running_model(Svc::Embedding) };
+    let Some(mut model) = model else { return Ok(missing(c, studio, "", path)?.is_empty()) };
+    let mut tag = model.vec_tag();
+    let mut slots = missing(c, studio, &tag, path)?;
+    if background && !slots.is_empty() {
+        let Ok(active) = local.ensure(Svc::Embedding) else { return Ok(false) };
+        model = active;
+        if tag != model.vec_tag() {
+            tag = model.vec_tag();
+            slots = missing(c, studio, &tag, path)?;
+        }
+    }
+    let mut complete = true;
+    for batch in slots.chunks(embed::BATCH) {
+        let texts: Vec<_> = batch.iter().map(|(_, _, text)| text.clone()).collect();
+        match embed::embed(local, &model, &texts, None) {
+            Ok(vectors) => store_vectors(c, studio, &model, batch, vectors)?,
+            Err(_) if local.is_mock() && batch.len() > 1 => {
+                for (slot, text) in batch.iter().zip(texts) {
+                    match embed::embed(local, &model, &[text], None) {
+                        Ok(vectors) => store_vectors(c, studio, &model, std::slice::from_ref(slot), vectors)?,
+                        Err(_) => complete = false,
+                    }
+                }
+            }
+            Err(_) => return Ok(false),
+        }
+    }
+    Ok(complete)
+}
+
+fn store_vectors(c: &Connection, studio: &Studio, model: &ServiceModel, slots: &[Slot], vectors: Vec<Vec<f32>>) -> Result<(), String> {
+    let tx = Tx::begin(c)?;
+    for ((path, slot, text), vector) in slots.iter().zip(vectors) {
+        tx.execute(
+            "INSERT OR REPLACE INTO search.studio_vecs (path, slot, model, sig, vec)
+             SELECT path, ?2, ?3, ?4, ?5 FROM search.studio_files WHERE path = ?1 AND root = ?6
+             AND CASE ?2 WHEN 'claim' THEN claim ELSE answers END = ?7",
+            params![path, slot, model.vec_tag(), sig(text), embed::to_blob(&vector), studio.root.to_string_lossy(), text],
+        ).map_err(err)?;
+    }
+    tx.commit()
+}
+
+#[derive(Serialize)]
+pub(crate) struct Hit {
+    pub(crate) kind: String,
+    pub(crate) path: String,
+    pub(crate) title: String,
+    pub(crate) snippet: String,
+}
+
+fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Option<(&str, &str)>) -> Result<Vec<(Hit, Option<String>)>, String> {
+    let mut st = c.prepare(
+        "SELECT f.kind, f.path, f.title, snippet(studio_fts, 1, char(1), char(2), '…', 16), s.raw, f.note
+           FROM search.studio_fts s JOIN search.studio_files f ON f.rowid = s.rowid
+          WHERE f.root = ?1 AND studio_fts MATCH ?2 AND
+                (?4 IS NULL OR (f.note IS NOT NULL AND f.path <> ?4 AND f.note <> ?5))
+          ORDER BY CASE WHEN f.kind = 'note' AND f.rowid IN
+                (SELECT rowid FROM search.studio_fts WHERE studio_fts MATCH 'title : (' || ?2 || ')')
+                THEN 0 ELSE 1 END, bm25(studio_fts, 8, 1), f.path LIMIT ?3",
+    ).map_err(err)?;
+    let (exclude, id) = note.unzip();
+    st.query_map(params![studio.root.to_string_lossy(), query, limit as i64, exclude, id], |r| {
+        let raw: String = r.get(4)?;
+        let excerpt: String = r.get(3)?;
+        let title: String = r.get(2)?;
+        let matched = excerpt.split_once('\x01').and_then(|(_, tail)| tail.split_once('\x02'))
+            .and_then(|(hit, _)| hit.split_whitespace().next());
+        let snippet = if let Some(term) = matched {
+            let offset = raw.find(term).or_else(|| {
+                let half: String = raw.chars().map(crate::text::halfwidth).collect();
+                let index = half[..half.find(term)?].chars().count();
+                raw.char_indices().nth(index).map(|(i, _)| i)
+            }).unwrap_or(0);
+            let start = raw[..offset].char_indices().rev().nth(14).map_or(0, |(i, _)| i);
+            let snippet: String = raw[start..].chars().take(90).collect();
+            format!("{}{}{}", if start > 0 { "…" } else { "" }, snippet.split_whitespace().collect::<Vec<_>>().join(" "),
+                if start + snippet.len() < raw.len() { "…" } else { "" })
+        } else {
+            title.clone()
+        };
+        Ok((Hit { kind: r.get(0)?, path: r.get(1)?, title, snippet }, r.get(5)?))
+    }).map_err(err)?.collect::<Result<_, _>>().map_err(err)
+}
+
+pub(crate) fn query(c: &Connection, studio: &Studio, q: &str, limit: usize) -> Result<Vec<Hit>, String> {
+    let parsed = search::parse_query(q);
+    if parsed.fts.is_empty() || limit == 0 {
+        return Ok(Vec::new());
+    }
+    Ok(keyword(c, studio, &parsed.fts.join(" "), limit.min(100), None)?.into_iter().map(|(hit, _)| hit).collect())
+}
+
+pub(crate) fn similar(c: &Connection, studio: &Studio, path: &str, use_vectors: bool) -> Result<Vec<String>, String> {
+    let Some((id, claim)): Option<(String, String)> = c.query_row(
+        "SELECT note, claim FROM search.studio_files WHERE root = ?1 AND path = ?2 AND note IS NOT NULL",
+        params![studio.root.to_string_lossy(), path], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional().map_err(err)? else { return Ok(Vec::new()) };
+    if use_vectors {
+        let mut own = c.prepare("SELECT model, vec FROM search.studio_vecs WHERE path = ?1 ORDER BY slot DESC").map_err(err)?;
+        let own: Vec<(String, Vec<f32>)> = own.query_map([path], |r| Ok((r.get(0)?, embed::from_blob(r.get_ref(1)?.as_blob()?))))
+            .map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
+        if let Some((tag, _)) = own.first() {
+            let mut st = c.prepare(
+                "SELECT f.note, v.vec FROM search.studio_vecs v JOIN search.studio_files f ON f.path = v.path
+                 WHERE f.root = ?1 AND f.path <> ?2 AND f.note <> ?3 AND v.model = ?4",
+            ).map_err(err)?;
+            let mut rows = st.query(params![studio.root.to_string_lossy(), path, id, tag]).map_err(err)?;
+            let mut scores: HashMap<String, f32> = HashMap::new();
+            let mut comparable = false;
+            while let Some(row) = rows.next().map_err(err)? {
+                comparable = true;
+                let candidate = embed::from_blob(row.get_ref(1).map_err(err)?.as_blob().map_err(err)?);
+                let score = own.iter().filter(|(model, _)| model == tag).map(|(_, v)| embed::dot(v, &candidate)).fold(0.0, f32::max);
+                if score >= SIMILAR_MIN {
+                    scores.entry(row.get(0).map_err(err)?).and_modify(|s| *s = s.max(score)).or_insert(score);
+                }
+            }
+            if comparable {
+                let mut scores: Vec<_> = scores.into_iter().collect();
+                scores.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+                return Ok(scores.into_iter().take(5).map(|(id, _)| id).collect());
+            }
+        }
+    }
+    let fts = search::loose_query(&claim).unwrap_or_else(|| search::parse_query(&claim).fts.join(" "));
+    if fts.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(keyword(c, studio, &fts, 3, Some((path, &id)))?.into_iter().filter_map(|(_, id)| id).collect())
+}
+
+#[tauri::command(async)]
+pub fn studio_search(state: tauri::State<crate::AppState>, q: String, limit: Option<usize>) -> Result<Vec<Hit>, String> {
+    state.with_db(|c| query(c, &crate::studio::resolve(c, &state.paths.root), &q, limit.unwrap_or(18)))
+}
+
+#[tauri::command(async)]
+pub fn studio_open_file(app: crate::AppHandle, state: tauri::State<crate::AppState>, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let studio = state.studio();
+    if !visible(&path) || studio.abs(&path).is_none() || kind(&path).is_none() {
+        return Err("文件位置不对。".into());
+    }
+    let (file, _) = current(&studio, &path).map_err(err)?.filter(|(_, m)| m.is_file()).ok_or("找不到文件。")?;
+    app.opener().open_path(file.to_string_lossy().into_owned(), None::<&str>).map_err(|e| format!("打不开文件：{e}"))
+}

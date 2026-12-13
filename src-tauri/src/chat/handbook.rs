@@ -285,10 +285,13 @@ fn write_user(studio: &Studio, folder: &str, text: &str) -> Result<(), String> {
         return Err("那个位置指到外面了，不写。".into());
     }
     let tmp = dir.join(format!(".SKILL.md.pith-{}.tmp", std::process::id()));
+    let _guard = crate::notes::WRITING.lock().map_err(|_| "技能暂不能写，请重开 Pith。")?;
     std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, dir.join("SKILL.md"))).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("写不进去：{e}")
-    })
+    })?;
+    crate::studio_watch::wrote(studio, &format!("Skills/{folder}/SKILL.md"), Some(crate::kb::index::sig(text)));
+    Ok(())
 }
 
 /// 改过的全文先读一遍：读得出、名字没变、正文不空、不超长

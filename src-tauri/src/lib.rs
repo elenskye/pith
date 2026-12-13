@@ -38,6 +38,8 @@ mod snapshot;
 mod sources;
 mod store;
 mod studio;
+mod studio_index;
+mod studio_watch;
 mod text;
 mod transfer;
 mod web;
@@ -79,6 +81,7 @@ pub struct AppState {
     history: Mutex<edit::undo::History>,
     /// 文献入库的后台（2.0.0 第 17 期，`import::intake`）
     intake: import::intake::Runtime,
+    studio_watch: studio_watch::Runtime,
 }
 
 /// 搜索索引是派生数据：挂不上或重建失败都不挡启动，搜索时再报错
@@ -117,7 +120,7 @@ impl AppState {
         });
         // 本机模型在 Studio 的 LLM/（开发版的 Studio 在数据目录里，那里的 LLM/ 是空的：除非 PITH_LLM_DIR 另指，就是 Off）
         let llm = opened.as_ref().map(|c| studio::resolve(c, &paths.root)).unwrap_or_else(|_| studio::Studio::new(studio::default_root(&paths.root))).llm();
-        Self { paths, db: Mutex::new(opened), epoch: AtomicU64::new(0), lookups: metadata::Queue::default(), local: std::sync::Arc::new(local::LocalModels::detect(llm)), history: Mutex::default(), intake: import::intake::Runtime::default() }
+        Self { paths, db: Mutex::new(opened), epoch: AtomicU64::new(0), lookups: metadata::Queue::default(), local: std::sync::Arc::new(local::LocalModels::detect(llm)), history: Mutex::default(), intake: import::intake::Runtime::default(), studio_watch: studio_watch::Runtime::default() }
     }
 
     fn with_db<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T, String>) -> Result<T, String> {
@@ -145,6 +148,7 @@ impl AppState {
     /// 否则退出后的内容可能还在 -wal 文件里，只拷走 library.db 会丢数据（正式版实测发现）。
     fn close(&self) {
         self.lookups.cancel();
+        self.studio_watch.stop();
         self.intake.stop();
         if let Ok(c) = self.db.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
@@ -218,6 +222,7 @@ impl AppState {
         if let Err(e) = pdf::index::ensure(live) {
             eprintln!("重建 PDF 的搜索索引失败：{e}");
         }
+        self.studio_watch.refresh();
         Ok(report)
     }
 }
@@ -425,8 +430,7 @@ pub(crate) fn manage_backend(app: &App, root: &std::path::Path) {
     import::intake::start(app.handle());
     // 3.0.0：命令行工具的安装、更新（站主点了才做）
     cli_tools::manage(app);
-    // 3.0.0：Library/ 里的原件过一遍（挪了的认回来、找不到的标缺失、照题名改名），不挡启动
-    originals::start_scan(app.handle());
+    studio_watch::start(app.handle());
 }
 
 pub fn run() {
@@ -495,6 +499,8 @@ pub fn run() {
             studio::studio_reveal,
             notes::notes_log,
             notes::notes_log_undo,
+            studio_index::studio_search,
+            studio_index::studio_open_file,
             cli_tools::cli_status,
             cli_tools::cli_install,
             cli_tools::cli_path_set,

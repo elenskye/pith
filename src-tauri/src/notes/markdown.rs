@@ -7,7 +7,7 @@ use yaml_rust2::{Yaml, YamlLoader};
 use super::Draft;
 use crate::gateway::catalog;
 
-pub(super) fn split_head(text: &str) -> Result<(&str, &str), String> {
+pub(crate) fn split_head(text: &str) -> Result<(&str, &str), String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.split_inclusive('\n');
     let Some(first) = lines.next().filter(|line| line.trim_end() == "---") else {
@@ -23,7 +23,7 @@ pub(super) fn split_head(text: &str) -> Result<(&str, &str), String> {
     Err("YAML 头部缺结束线，请补一行 ---。".into())
 }
 
-pub(super) fn yaml(head: &str) -> Result<Yaml, String> {
+pub(crate) fn yaml(head: &str) -> Result<Yaml, String> {
     let mut docs = YamlLoader::load_from_str(head).map_err(|_| "YAML 头部格式有误，请检查缩进和引号。")?;
     if docs.is_empty() {
         return Ok(Yaml::Null);

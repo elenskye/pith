@@ -737,6 +737,7 @@ textarea.pith-field.is-mono { min-height: 0; font: 400 var(--text-small)/1.65 va
 .palette-list { max-height: min(500px, 60vh); overflow-y: auto; padding: 6px 8px 10px; }
 .palette-g { margin: 10px 10px 4px; font: 700 var(--text-tiny)/1 var(--font-sans); letter-spacing: .08em; color: var(--color-text-4); }
 .palette-row { display: grid; grid-template-columns: 64px 1fr auto; column-gap: 10px; align-items: baseline; width: 100%; padding: 8px 10px; border-radius: var(--radius-s); text-align: left; }
+.palette-row.has-snippet { grid-template-columns: 64px minmax(0, 1fr) minmax(0, 40%); }
 .palette-row.is-active { background: var(--color-tint); }
 .palette-row .pk { font-size: var(--text-small); color: var(--color-second); }
 .palette-row .pn { font: 400 var(--text-item)/1.3 var(--font-serif); color: var(--color-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

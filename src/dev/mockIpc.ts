@@ -34,6 +34,7 @@ import type {
   NewAnnotation,
   NoteDetail,
   NotesLogRow,
+  StudioHit,
   ReadingState,
   CopyRequest,
   SavedSignature,
@@ -520,6 +521,12 @@ const notesLog: NotesLogRow[] = [
   savedNote,
 ];
 
+const studioHits: StudioHit[] = [
+  { kind: "note", path: "Notes/抽样误差的估计.md", title: "抽样误差的估计", snippet: "抽样分布的标准差可以估计抽样误差。" },
+  { kind: "chat", path: "Chats/Claude/抽样设计讨论.md", title: "抽样设计讨论", snippet: "怎样比较分层抽样和简单随机抽样？" },
+  { kind: "skill", path: "Skills/抽样分析/SKILL.md", title: "抽样分析", snippet: "先核对样本覆盖率，再算置信区间。" },
+];
+
 const handlers: Record<string, (a: Args) => unknown> = {
   app_info: () => info,
   app_reveal_data_dir: () => null,
@@ -527,6 +534,11 @@ const handlers: Record<string, (a: Args) => unknown> = {
   autostart_set: ({ on }) => (autostart = on as boolean),
   studio_home_set: ({ path }) => (info.studioDir = path ? String(path) : `${info.dataDir}/Studio`),
   studio_reveal: () => null,
+  studio_search: ({ q, limit }) => {
+    const words = String(q ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return words.length ? studioHits.filter((r) => words.every((w) => `${r.title} ${r.snippet}`.toLowerCase().includes(w))).slice(0, Number(limit ?? 18)) : [];
+  },
+  studio_open_file: () => null,
   notes_log: ({ limit }) => notesLog.slice(0, Number(limit ?? 100)),
   notes_log_undo: ({ entry }) => {
     const row = notesLog.find((row) => row.id === entry);

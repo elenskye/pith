@@ -6,12 +6,15 @@ import { usePresence } from "@/shared/controls";
 import { warmWater } from "@/app/water";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
 import { api, type Prompt } from "@/shared/ipc";
 import { PALETTES, useLook } from "@/shared/theme";
 import { useUi } from "@/shared/ui";
 import { useNav, skillName, when, SET_PAGES } from "@/app/nav";
 
-type Row = { g: string; k: string; n: string; r?: string; s?: string; run: (e?: { x: number; y: number }) => void; edit?: () => void };
+type Row = { g: string; k: string; n: string; r?: string; s?: string; found?: boolean; run: (e?: { x: number; y: number }) => void; edit?: () => void };
+
+const STUDIO_GROUPS = { note: "笔记", chat: "对话", skill: "技能" } as const;
 
 export function Palette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { mounted, leaving } = usePresence(open, 180);
@@ -21,6 +24,11 @@ export function Palette({ open, onClose }: { open: boolean; onClose: () => void 
 
 function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => void }) {
   useEffect(warmWater, []);
+  const qc = useQueryClient();
+  useEffect(() => {
+    const off = listen("studio-changed", () => void qc.invalidateQueries({ queryKey: ["palette-studio"] }));
+    return () => { void off.then((unlisten) => unlisten()).catch(() => {}); };
+  }, [qc]);
   const nav = useNav();
   const [look, setLook] = useLook();
   const [q, setQ] = useState("");
@@ -38,13 +46,24 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
     queryFn: () => api.itemsList({ scope: { kind: "all" }, q: term, tags: [], itemType: null, sort: null, desc: false }),
     enabled: term.length >= 2,
   });
+  const studio = useQuery({ queryKey: ["palette-studio", term], queryFn: () => api.studioSearch(term), enabled: !!term });
 
   const rows = useMemo(() => {
     const close = (f: () => void) => () => {
       onClose();
       f();
     };
+    const files: Row[] = (studio.data ?? []).map((r) => ({
+      g: STUDIO_GROUPS[r.kind],
+      k: STUDIO_GROUPS[r.kind],
+      n: r.title,
+      r: r.snippet === r.title ? undefined : r.snippet,
+      s: r.path,
+      found: true,
+      run: close(() => { void api.studioOpenFile(r.path).catch((e) => nav.say(String(e))); }),
+    }));
     const all: Row[] = [
+      ...files.filter((r) => r.g === STUDIO_GROUPS.note),
       { g: "对话", k: "对话", n: "新对话", r: "⌘N", run: close(() => nav.openChat(null)) },
       { g: "对话", k: "对话", n: "以前的对话", r: "⌘\\", run: close(() => (nav.go("chat"), nav.setSide(true))) },
       ...(chats.data ?? []).slice(0, 8).map((c) => ({
@@ -54,6 +73,8 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
         r: when(c.updatedAt),
         run: close(() => nav.openChat({ kind: "chat", uid: c.uid })),
       })),
+      ...files.filter((r) => r.g === STUDIO_GROUPS.chat),
+      ...files.filter((r) => r.g === STUDIO_GROUPS.skill),
       ...(prompts.data ?? []).map((p) => ({
         g: "提示词",
         k: "提示词",
@@ -110,8 +131,8 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
     ];
     if (!term) return all;
     const t = term.toLowerCase();
-    return all.filter((r) => r.g === "文献" || `${r.k} ${r.n} ${r.r ?? ""} ${r.s ?? ""}`.toLowerCase().includes(t));
-  }, [chats.data, kbs.data, texts.data, prompts.data, items.data, look, term, nav, onClose, setLook]);
+    return all.filter((r) => r.found || r.g === "文献" || `${r.k} ${r.n} ${r.r ?? ""} ${r.s ?? ""}`.toLowerCase().includes(t));
+  }, [chats.data, kbs.data, texts.data, prompts.data, items.data, studio.data, look, term, nav, onClose, setLook]);
 
   useEffect(() => setActive(0), [term]);
   useEffect(() => {
@@ -131,7 +152,7 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
     }
     else if (e.key === "ArrowDown") {
       e.preventDefault();
-      setActive((a) => Math.min(rows.length - 1, a + 1));
+      setActive((a) => Math.min(Math.max(0, rows.length - 1), a + 1));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setActive((a) => Math.max(0, a - 1));
@@ -167,7 +188,7 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
             return (
               <div key={`${r.g}-${i}`}>
                 {head}
-                <button className={`palette-row ${i === active ? "is-active" : ""}`} onMouseEnter={() => setActive(i)} onClick={(e) => r.run({ x: e.clientX, y: e.clientY })}>
+                <button className={`palette-row ${i === active ? "is-active" : ""}${r.found && r.r ? " has-snippet" : ""}`} title={r.found ? r.s : undefined} onMouseEnter={() => setActive(i)} onClick={(e) => r.run({ x: e.clientX, y: e.clientY })}>
                   <span className="pk">{r.k}</span>
                   <span className="pn">{r.n}</span>
                   {r.edit ? (
@@ -182,7 +203,7 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
                       改
                     </span>
                   ) : (
-                    <span className="pr">{r.r}</span>
+                    <span className={r.found ? "pr truncate" : "pr"}>{r.r}</span>
                   )}
                 </button>
               </div>

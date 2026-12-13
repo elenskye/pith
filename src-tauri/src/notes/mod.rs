@@ -1,6 +1,6 @@
 //! Studio 笔记的 Markdown、改名和撤回。
-mod log;
-mod markdown;
+pub(crate) mod log;
+pub(crate) mod markdown;
 #[cfg(test)]
 mod tests;
 
@@ -14,14 +14,16 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::Studio;
+use crate::local::LocalModels;
 use crate::project::undo;
+use crate::{studio_index, studio_watch};
 
 pub use log::{LogEntry, LogRow, log_list, log_undo};
 pub use markdown::{LinkTarget, WikiLink, section_key, wiki_links};
 use markdown::{model_name, split_head, validate, yaml};
 
 /// 串行分配编号、拍快照和记日志。
-static WRITING: Mutex<()> = Mutex::new(());
+pub(crate) static WRITING: Mutex<()> = Mutex::new(());
 const SCAN_BYTES: u64 = 8 * 1024;
 
 #[derive(Debug, Default)]
@@ -191,7 +193,7 @@ fn write(data: &Path, studio: &Studio, id: Option<&str>, draft: Draft, client: &
     let as_of = draft.as_of.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let supersedes = draft.supersedes.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
-    let _guard = WRITING.lock().map_err(|_| "笔记暂不能写，请重开 Pith。")?;
+    let guard = WRITING.lock().map_err(|_| "笔记暂不能写，请重开 Pith。")?;
     let dir = studio.notes();
     fs::create_dir_all(&dir).map_err(|e| format!("建不了笔记目录：{e}"))?;
     if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
@@ -249,7 +251,7 @@ fn write(data: &Path, studio: &Studio, id: Option<&str>, draft: Draft, client: &
 
     let path = studio.rel(&target).ok_or("笔记位置不在 Studio。")?;
     let mut entry = LogEntry { id: crate::common::new_uid()?, at, action: action.into(), kind: "note".into(),
-        path: path.clone(), note: Some(id.clone()), title: claim.into(), client: client.into(), model, round: None, undoes: None };
+        path: path.clone(), note: Some(id.clone()), title: claim.into(), client: client.into(), model, deleted: false, round: None, undoes: None };
     let mut journal = log::open(studio)?;
     let shot = undo::before_write(data, studio, &dir).unwrap_or_else(|e| {
         eprintln!("笔记没拍成快照：{e}");
@@ -304,7 +306,37 @@ fn write(data: &Path, studio: &Studio, id: Option<&str>, draft: Draft, client: &
         eprintln!("笔记暂存目录没清掉 {}：{e}", stage.display());
     }
     done?;
-    Ok(Saved { id, path, warnings, similar: Vec::new() })
+    let mut paths = Vec::new();
+    for change in &writes {
+        if let Some(old) = change.old.as_ref().filter(|p| **p != change.target).and_then(|p| studio.rel(p)) {
+            studio_watch::wrote(studio, &old, None);
+            paths.push(old);
+        }
+        if let Some(rel) = studio.rel(&change.target) {
+            studio_watch::wrote(studio, &rel, Some(crate::kb::index::sig(&change.text)));
+            paths.push(rel);
+        }
+    }
+    let indexed = studio_index::open(data).and_then(|c| {
+        studio_index::sync(&c, studio, &paths, false, false)?;
+        Ok(c)
+    });
+    drop(guard);
+    let similar = indexed.and_then(|c| {
+        let local = LocalModels::detect(studio.llm());
+        let vectors = studio_index::fill(&c, studio, &local, Some(&path), false)?;
+        studio_index::similar(&c, studio, &path, vectors)
+    }).unwrap_or_else(|e| {
+        eprintln!("笔记没建好索引：{e}");
+        Vec::new()
+    });
+    Ok(Saved { id, path, warnings, similar })
+}
+
+/// 查已经建好索引的笔记，交回相近笔记的编号。
+pub fn similar(data: &Path, studio: &Studio, path: &str) -> Result<Vec<String>, String> {
+    let c = studio_index::open(data)?;
+    studio_index::similar(&c, studio, path, true)
 }
 
 #[tauri::command(async)]

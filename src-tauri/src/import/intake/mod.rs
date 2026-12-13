@@ -52,8 +52,10 @@ const PAGE_CHARS: usize = 4000;
 const BACKOFF_MIN: [i64; 4] = [1, 5, 15, 60];
 /// 补了这么多次还连不上：就这样了（条目已经在库里）
 const MAX_ATTEMPTS: i64 = 10;
-/// 盯着的文件夹多久看一遍
-pub const SCAN_EVERY: Duration = Duration::from_secs(20);
+/// 文件事件偶尔会丢，十分钟兜底扫一遍。
+pub(crate) const WATCH_FALLBACK: Duration = Duration::from_secs(10 * 60);
+/// 看到没放稳的 PDF，六秒后再核对大小和修改时间。
+const WATCH_SETTLE: Duration = Duration::from_secs(6);
 
 pub const QUEUED: &str = "queued";
 pub const READING: &str = "reading";
@@ -246,11 +248,17 @@ pub struct Runtime {
     pub(crate) net: Mutex<Option<Arc<dyn Http>>>,
     /// 这次打开做过「入库前」备份了
     backed: AtomicBool,
+    pub(crate) scan_requested: AtomicBool,
     /// 盯文件夹：路径 → 上次看到的（大小, 修改时间）
     pub(crate) seen: Mutex<HashMap<String, (u64, String)>>,
 }
 
 impl Runtime {
+    pub(crate) fn nudge_scan(&self) {
+        self.scan_requested.store(true, Ordering::SeqCst);
+        self.nudge();
+    }
+
     /// 有新的一行了、站主答了：别等
     pub fn nudge(&self) {
         let (m, cv) = &self.wake;

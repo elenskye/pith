@@ -1,0 +1,293 @@
+//! 盯 Studio 和入库文件夹。按类别攒一小会儿，处理保存、改名和整批移动。
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use notify::{Event, RecursiveMode, Watcher};
+use tauri::{Emitter, Manager};
+
+use crate::import::intake::WATCH_FALLBACK;
+use crate::{AppState, Studio, notes, studio_index};
+
+const DEBOUNCE: Duration = Duration::from_millis(1250);
+const SELF_WRITE_TTL: Duration = Duration::from_secs(30);
+/// 词索引先可用，向量服务恢复后再补。
+const VECTOR_RETRY: Duration = Duration::from_secs(30);
+
+type Writes = HashMap<PathBuf, (Option<i64>, Instant)>;
+static WRITES: LazyLock<Mutex<Writes>> = LazyLock::new(Mutex::default);
+
+/// 调用方持有笔记写锁。删掉的路径用 None。
+pub(crate) fn wrote(studio: &Studio, path: &str, hash: Option<i64>) {
+    let mut writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    writes.retain(|_, (_, at)| at.elapsed() < SELF_WRITE_TTL);
+    writes.insert(studio.root.join(path), (hash, Instant::now()));
+}
+
+pub(crate) fn self_write(studio: &Studio, path: &str, hash: Option<i64>) -> bool {
+    let mut writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    writes.retain(|_, (_, at)| at.elapsed() < SELF_WRITE_TTL);
+    let path = studio.root.join(path);
+    if writes.get(&path).is_some_and(|(ours, _)| *ours == hash) {
+        return true;
+    }
+    writes.remove(&path);
+    false
+}
+
+enum Message {
+    Event(notify::Result<Event>),
+    Refresh,
+    VectorsDone { root: PathBuf, complete: bool },
+    Stop,
+}
+
+#[derive(Default)]
+pub(crate) struct Runtime {
+    worker: Mutex<Option<(mpsc::Sender<Message>, JoinHandle<()>)>>,
+}
+
+impl Runtime {
+    pub(crate) fn refresh(&self) {
+        if let Some((send, _)) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            let _ = send.send(Message::Refresh);
+        }
+    }
+
+    pub(crate) fn stop(&self) {
+        let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((send, worker)) = worker {
+            let _ = send.send(Message::Stop);
+            let _ = worker.join();
+        }
+    }
+}
+
+struct Pending {
+    at: Instant,
+    paths: HashSet<String>,
+}
+
+fn queue(pending: &mut BTreeMap<&'static str, Pending>, class: &'static str, path: &str, at: Instant) {
+    let next = pending.entry(class).or_insert_with(|| Pending { at, paths: HashSet::new() });
+    next.at = at;
+    next.paths.insert(path.into());
+}
+
+fn dispatch(event: Event, root: &Path, intake: &HashSet<PathBuf>, pending: &mut BTreeMap<&'static str, Pending>) -> bool {
+    let at = Instant::now() + DEBOUNCE;
+    if event.need_rescan() {
+        for tree in studio_index::TREES.into_iter().chain(["Library", "Sources", "intake"]) {
+            queue(pending, tree, tree, at);
+        }
+        return true;
+    }
+    if event.kind.is_access() {
+        return false;
+    }
+    for path in event.paths {
+        if intake.contains(&path) || path.parent().is_some_and(|p| intake.contains(p)) {
+            queue(pending, "intake", "", at);
+        }
+        if path == root {
+            for tree in studio_index::TREES.into_iter().chain(["Library", "Sources"]) {
+                queue(pending, tree, tree, at);
+            }
+        }
+        let Ok(rel) = path.strip_prefix(root) else { continue };
+        let Some(rel) = rel.to_str().filter(|p| studio_index::visible(p)) else { continue };
+        let head = rel.split('/').next().unwrap_or_default();
+        if let Some(class) = ["Notes", "Chats", "Skills", "Library", "Sources"].into_iter().find(|p| *p == head) {
+            queue(pending, class, rel, at);
+        }
+    }
+    false
+}
+
+/// 原件扫描会放开库锁。中途换位置或恢复库，旧一遍的结果就不写了。
+struct ScanDb<'a> {
+    state: &'a AppState,
+    studio: &'a Studio,
+    epoch: u64,
+}
+
+impl crate::kb::Db for ScanDb<'_> {
+    fn with<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> Result<T, String>) -> Result<T, String> {
+        use std::sync::atomic::Ordering;
+        self.state.with_db(|c| {
+            if self.state.epoch.load(Ordering::SeqCst) != self.epoch || crate::studio::resolve(c, &self.state.paths.root) != *self.studio {
+                return Err("Studio 或文献库已换位置，这一遍停止。".into());
+            }
+            f(c)
+        })
+    }
+}
+
+fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Receiver<Message>, config: notify::Config, changed: impl Fn(&str)) {
+    let data = &state.paths.root;
+    let mut watcher = None;
+    let mut studio = state.studio();
+    let mut local = state.local.clone();
+    let mut root = PathBuf::new();
+    let mut root_watched = false;
+    let mut intake = HashSet::new();
+    let mut registered = HashSet::new();
+    let mut pending = BTreeMap::new();
+    let mut refresh = Instant::now();
+    let mut vector_due = None;
+    let mut vector_running = false;
+    loop {
+        let now = Instant::now();
+        if refresh <= now {
+            let next = state.studio();
+            let real = crate::project::roots::real(&next.root);
+            let watches: HashSet<PathBuf> = state.with_db(|c| crate::import::watch::list(c)).unwrap_or_default()
+                .into_iter().filter(|w| w.enabled).map(|w| PathBuf::from(w.path)).collect();
+            let dirs: HashSet<_> = watches.iter().filter(|p| !p.starts_with(&real) && p.is_dir()).cloned().collect();
+            let new_root = studio != next || root != real;
+            let intake_changed = intake != watches;
+            if watcher.is_none() || !root_watched || new_root || registered != dirs {
+                watcher = W::new({
+                    let send = send.clone();
+                    move |event| { let _ = send.send(Message::Event(event)); }
+                }, config.clone()).map_err(|e| eprintln!("起不了 Studio 监听：{e}")).ok();
+                registered.clear();
+                root_watched = false;
+                if let Some(watcher) = &mut watcher {
+                    match watcher.watch(&real, RecursiveMode::Recursive) {
+                        Ok(()) => root_watched = true,
+                        Err(e) => eprintln!("盯不了 Studio：{e}"),
+                    }
+                    for path in &dirs {
+                        match watcher.watch(path, RecursiveMode::NonRecursive) {
+                            Ok(()) => { registered.insert(path.clone()); }
+                            Err(e) => eprintln!("盯不了入库文件夹 {}：{e}", path.display()),
+                        }
+                    }
+                }
+            }
+            if intake_changed || new_root {
+                state.intake.nudge_scan();
+            }
+            if new_root {
+                if studio != next {
+                    local = std::sync::Arc::new(crate::local::LocalModels::detect(next.llm()));
+                }
+                studio = next;
+                root = real;
+                pending.clear();
+                let result = (|| {
+                    let _guard = notes::WRITING.lock().map_err(|_| "Studio 索引暂不可用。")?;
+                    if state.studio() != studio {
+                        return Ok(());
+                    }
+                    let c = studio_index::open(data)?;
+                    studio_index::sync(&c, &studio, &studio_index::TREES.map(str::to_string), false, true)
+                })();
+                if let Err(e) = result {
+                    eprintln!("Studio 索引没对齐：{e}");
+                }
+                vector_due = Some(now);
+                queue(&mut pending, "Library", "", now);
+                queue(&mut pending, "Sources", "", now);
+                changed("studio-changed");
+            }
+            intake = watches;
+            refresh = now + WATCH_FALLBACK;
+        }
+
+        let due: Vec<_> = pending.iter().filter(|(_, work)| work.at <= now).map(|(class, _)| *class).collect();
+        for class in due {
+            let work = pending.remove(class).unwrap();
+            let db = ScanDb { state, studio: &studio, epoch: state.epoch.load(std::sync::atomic::Ordering::SeqCst) };
+            match class {
+                "intake" => state.intake.nudge_scan(),
+                "Library" => match crate::originals::scan(&db, data) {
+                    Ok(r) if r != crate::originals::Scanned::default() => changed("library-changed"),
+                    Ok(_) => {}
+                    Err(e) => eprintln!("原件没扫完：{e}"),
+                },
+                "Sources" => {
+                    if let Err(e) = crate::sources::scan(&db, data) {
+                        eprintln!("Sources 里的原件没扫完：{e}");
+                    }
+                }
+                _ => {
+                    let paths: Vec<_> = work.paths.into_iter().collect();
+                    let result = (|| {
+                        let _guard = notes::WRITING.lock().map_err(|_| "Studio 索引暂不可用。")?;
+                        if state.studio() != studio {
+                            return Ok(());
+                        }
+                        let c = studio_index::open(data)?;
+                        studio_index::sync(&c, &studio, &paths, true, false)
+                    })();
+                    match result {
+                        Ok(()) => {
+                            changed("studio-changed");
+                            if class == "Notes" {
+                                vector_due = Some(now);
+                            }
+                        }
+                        Err(e) => eprintln!("Studio 索引没写完：{e}"),
+                    }
+                }
+            }
+        }
+        if !vector_running && vector_due.is_some_and(|t| t <= now) {
+            vector_due = None;
+            if local.mode() == crate::local::Mode::Off {
+                local = std::sync::Arc::new(crate::local::LocalModels::detect(studio.llm()));
+            }
+            let (send, studio, data, local) = (send.clone(), studio.clone(), data.clone(), local.clone());
+            vector_running = true;
+            thread::spawn(move || {
+                let complete = studio_index::open(&data).and_then(|c| studio_index::fill(&c, &studio, &local, None, true)).unwrap_or(false);
+                let _ = send.send(Message::VectorsDone { root: studio.root, complete });
+            });
+        }
+        let next = pending.values().map(|p| p.at).chain(vector_due.filter(|_| !vector_running)).chain([refresh]).min().unwrap_or(refresh);
+        match recv.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            Ok(Message::Event(Ok(event))) => {
+                if dispatch(event, &root, &intake, &mut pending) {
+                    watcher = None;
+                    refresh = Instant::now();
+                }
+            }
+            Ok(Message::Event(Err(e))) => eprintln!("Studio 监听出错：{e}"),
+            Ok(Message::Refresh) => refresh = Instant::now(),
+            Ok(Message::VectorsDone { root, complete }) => {
+                vector_running = false;
+                if root == studio.root && !complete {
+                    vector_due.get_or_insert_with(|| Instant::now() + VECTOR_RETRY);
+                }
+            }
+            Ok(Message::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+pub(crate) fn start(app: &crate::AppHandle) {
+    let state = app.state::<AppState>();
+    let mut worker = state.studio_watch.worker.lock().unwrap_or_else(|e| e.into_inner());
+    if worker.is_some() {
+        return;
+    }
+    let (send, recv) = mpsc::channel();
+    let (thread_send, app) = (send.clone(), app.clone());
+    match thread::Builder::new().name("pith-studio".into()).spawn(move || {
+        let state = app.state::<AppState>();
+        let config = notify::Config::default().with_follow_symlinks(false);
+        run::<notify::RecommendedWatcher>(&state, thread_send, recv, config, |event| { let _ = app.emit(event, ()); });
+    }) {
+        Ok(handle) => *worker = Some((send, handle)),
+        Err(e) => eprintln!("起不了 Studio 后台线程：{e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests;

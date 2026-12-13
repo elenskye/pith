@@ -707,21 +707,5 @@ pub fn scan(db: &impl crate::kb::Db, data: &Path) -> Result<Scanned, String> {
     Ok(out)
 }
 
-/// 后台扫一遍（启动以后、换了 Studio 的位置以后），不挡界面
-pub fn start_scan(app: &crate::AppHandle) {
-    use tauri::Manager;
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let state = app.state::<crate::AppState>();
-        if let Err(e) = scan(&*state, &state.paths.root) {
-            eprintln!("原件没扫完：{e}");
-        }
-        // Sources/ 里的原件（网页、本机文件和它们的图）一样过一遍
-        if let Err(e) = crate::sources::scan(&*state, &state.paths.root) {
-            eprintln!("Sources 里的原件没扫完：{e}");
-        }
-    });
-}
-
 #[cfg(test)]
 pub(crate) mod tests;

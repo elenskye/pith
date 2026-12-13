@@ -204,10 +204,10 @@ pub fn recorded(c: &Connection) -> Result<i64, String> {
 // ---------------- 命令 ----------------
 
 #[tauri::command(async)]
-pub fn studio_home_set(app: crate::AppHandle, state: tauri::State<crate::AppState>, path: Option<String>) -> Result<String, String> {
+pub fn studio_home_set(state: tauri::State<crate::AppState>, path: Option<String>) -> Result<String, String> {
+    let _guard = crate::notes::WRITING.lock().map_err(|_| "Studio 暂不能换位置，请重开 Pith。")?;
     let s = state.with_db(|c| set_home(c, &state.paths.root, path.as_deref()))?;
-    // 换了位置：后台把记着的原件在新位置上过一遍（找不到的标缺失，回来的变回正常）
-    crate::originals::start_scan(&app);
+    state.studio_watch.refresh();
     Ok(s.root.display().to_string())
 }
 

@@ -374,14 +374,18 @@ impl LocalModels {
         Err(format!("{}（127.0.0.1:{}）没有在 45 秒内就绪。", svc.label(), self.ports[svc.idx()]))
     }
 
+    /// 只认已经就绪的服务，不等启动。
+    pub(crate) fn running_model(&self, svc: Svc) -> Option<ServiceModel> {
+        match self.mode {
+            Mode::Real => self.serves(svc, &self.read_models(svc).ok()?)?.ok(),
+            Mode::Mock => Some(ServiceModel::mock(svc)),
+            Mode::Off => None,
+        }
+    }
+
     pub fn status(&self) -> LocalStatus {
         // 先看端口上在跑哪一项，再按它报模型
-        let running = |svc: Svc| match self.mode {
-            Mode::Real => self.read_models(svc).ok().is_some_and(|list| matches!(self.serves(svc, &list), Some(Ok(_)))),
-            Mode::Mock => true,
-            Mode::Off => false,
-        };
-        let (er, rr) = (running(Svc::Embedding), running(Svc::Rerank));
+        let (er, rr) = (self.running_model(Svc::Embedding).is_some(), self.running_model(Svc::Rerank).is_some());
         let (e, r) = (self.model(Svc::Embedding), self.model(Svc::Rerank));
         let issue = match self.mode {
             Mode::Off => Some(format!("{}语义检索用不了，按词检索照常。", self.off.clone().unwrap_or_else(|| self.not_found()))),

@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 /// 表结构或文档内容的规则变了就加 1：打开时版本不同，整个 search 库清空重建
-const SEARCH_VERSION: i64 = 1;
+const SEARCH_VERSION: i64 = 2;
 
 const CREATE: &str = "CREATE VIRTUAL TABLE search.docs USING fts5(title, creators, tags, abstract, notes, other, tokenize = 'unicode61 remove_diacritics 2')";
 
@@ -150,12 +150,10 @@ fn detach(c: &Connection) {
 /// 版本不对、或表不在：清空 search 库，按现在的结构建表、写版本号。
 fn prepare(c: &Connection) -> Result<(), String> {
     let version: i64 = c.query_row("PRAGMA search.user_version", [], |r| r.get(0)).map_err(err)?;
-    let has_docs = c
-        .query_row("SELECT 1 FROM search.sqlite_master WHERE name = 'docs'", [], |_| Ok(()))
-        .optional()
-        .map_err(err)?
-        .is_some();
-    if version == SEARCH_VERSION && has_docs {
+    let tables: i64 = c.query_row(
+        "SELECT count(*) FROM search.sqlite_master WHERE name IN ('docs', 'studio_files', 'studio_fts', 'studio_vecs')", [], |r| r.get(0),
+    ).map_err(err)?;
+    if version == SEARCH_VERSION && tables == 4 {
         return Ok(());
     }
     let tx = Tx::begin(c)?;
@@ -172,7 +170,8 @@ fn prepare(c: &Connection) -> Result<(), String> {
         let what = if ty == "view" { "VIEW" } else { "TABLE" };
         tx.execute_batch(&format!("DROP {what} IF EXISTS search.\"{}\"", name.replace('"', "\"\""))).map_err(err)?;
     }
-    tx.execute_batch(&format!("{CREATE}; PRAGMA search.user_version = {SEARCH_VERSION};")).map_err(err)?;
+    let studio = crate::studio_index::CREATE;
+    tx.execute_batch(&format!("{CREATE}; {studio} PRAGMA search.user_version = {SEARCH_VERSION};")).map_err(err)?;
     tx.commit()
 }
 

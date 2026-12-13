@@ -109,18 +109,22 @@ pub fn watch_list(state: State<AppState>) -> Result<Vec<Watch>, String> {
 pub fn watch_add(app: AppHandle, state: State<AppState>, path: String) -> Result<Watch, String> {
     let home = home(&app)?;
     let w = state.with_db(|c| watch::add(c, &path, &home, &state.paths.root, &now_iso()))?;
+    state.studio_watch.refresh();
     changed(&app, &state);
     Ok(w)
 }
 
 #[tauri::command(async)]
 pub fn watch_remove(state: State<AppState>, id: i64) -> Result<(), String> {
-    state.with_db(|c| watch::remove(c, id))
+    state.with_db(|c| watch::remove(c, id))?;
+    state.studio_watch.refresh();
+    Ok(())
 }
 
 #[tauri::command(async)]
 pub fn watch_set(app: AppHandle, state: State<AppState>, id: i64, enabled: bool) -> Result<(), String> {
     state.with_db(|c| watch::set(c, id, enabled))?;
+    state.studio_watch.refresh();
     if enabled {
         changed(&app, &state);
     }

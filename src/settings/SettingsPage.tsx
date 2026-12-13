@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle } from "lucide-react";
+import { FileText, LoaderCircle, MessageSquare, Sparkles } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
 import { api, type BackupInfo, type RestoreReport } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { backupLabel, formatSize, formatTime } from "@/library/labels";
@@ -170,6 +171,10 @@ export function SettingsPage({ section, onKeys, onRestored }: { section: Setting
 
 export function NotesLogSection() {
   const qc = useQueryClient();
+  useEffect(() => {
+    const off = listen("studio-changed", () => void qc.invalidateQueries({ queryKey: ["notesLog"] }));
+    return () => { void off.then((unlisten) => unlisten()).catch(() => {}); };
+  }, [qc]);
   const { notify } = useUi();
   const log = useQuery({ queryKey: ["notesLog"], queryFn: () => api.notesLog() });
   const undo = useMutation({
@@ -184,22 +189,25 @@ export function NotesLogSection() {
     <section className="set-block st">
       <h3 className="set-block-title">日志</h3>
       <div className="st-list">
-        {rows.map((row) => (
-          <div key={row.id} className="st-item" title={row.path}>
-            <div className="flex items-center gap-2">
-              <span className={row.kind === "note" && !row.undone ? "st-dot is-done" : "st-dot"} aria-hidden="true" />
-              <div className="min-w-0">
-                <b className="block truncate"><span className={row.undone ? "text-[var(--color-text-4)]" : undefined}>{row.title}</span></b>
-                <span className="st-sub">{row.client} · {formatTime(row.at)}</span>
+        {rows.map((row) => {
+          const Icon = row.kind === "chat" ? MessageSquare : row.kind === "skill" ? Sparkles : FileText;
+          return (
+            <div key={row.id} className="st-item" title={row.path}>
+              <div className="flex items-center gap-2">
+                <Icon size={14} className="shrink-0 text-[var(--color-text-4)]" aria-hidden="true" />
+                <div className="min-w-0">
+                  <b className="block truncate"><span className={row.undone || row.deleted ? "text-[var(--color-text-4)]" : undefined}>{row.title}</span></b>
+                  <span className="st-sub">{row.client} · {formatTime(row.at)}{row.deleted && " · 已删除"}</span>
+                </div>
               </div>
+              {row.can_undo && (
+                <button className="pith-link self-center" disabled={undo.isPending} onClick={() => undo.mutate(row.id)}>
+                  撤回
+                </button>
+              )}
             </div>
-            {row.can_undo && (
-              <button className="pith-link self-center" disabled={undo.isPending} onClick={() => undo.mutate(row.id)}>
-                撤回
-              </button>
-            )}
-          </div>
-        ))}
+          );
+        })}
       </div>
     </section>
   );

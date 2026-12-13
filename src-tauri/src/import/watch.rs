@@ -1,6 +1,6 @@
 //! 盯着的文件夹：默认不盯，站主在设置里加。
 //!
-//! 不起常驻进程、不加文件监听的依赖：Pith 开着时入库的后台线程每 20 秒看一遍开着的文件夹（只看第一层），启动时先看一遍。
+//! Studio 的监听叫醒入库线程，只看第一层。启动时先看一遍，文件事件漏掉时有十分钟兜底。
 //! - 只收 `.pdf`；跳过隐藏文件、下到一半的（`.crdownload` `.part` `.download` `.tmp`）、建立时间（取不到用修改时间）早于加进来那一刻的；
 //! - **稳定**才进队列：连着两次看到的大小和修改时间都一样、且修改时间离现在超过 5 秒；
 //! - 「同一个文件」认路径 + 建立时间：进过、没失败（或收起了）的，改过（存了标注）也不再进；同名的新文件（浏览器常存成 `fulltext.pdf`）
@@ -87,12 +87,13 @@ pub fn on_restore(c: &Connection, now: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 看一遍开着的文件夹：稳定了的新 PDF 进队列。`seen` 是上一遍看到的（路径 → 大小、修改时间），`now` 是 Unix 秒。交回进了几个
-pub fn scan<D: Db>(db: &D, seen: &mut HashMap<String, (u64, String)>, now: i64) -> Result<usize, String> {
+/// 看一遍开着的文件夹。`seen` 是上次的大小、修改时间；交回进了几个、还有没有没放稳的。
+pub fn scan<D: Db>(db: &D, seen: &mut HashMap<String, (u64, String)>, now: i64) -> Result<(usize, bool), String> {
     let watches: Vec<Watch> = db.with(list)?.into_iter().filter(|w| w.enabled).collect();
     let stamp = crate::text::iso_from_unix(now, 0);
     let settled = crate::text::iso_from_unix(now - SETTLE_SECS, 0);
     let mut added = 0;
+    let mut unsettled = false;
     let mut still = HashMap::new();
     for w in watches {
         let dir = Path::new(&w.path);
@@ -129,6 +130,8 @@ pub fn scan<D: Db>(db: &D, seen: &mut HashMap<String, (u64, String)>, now: i64) 
             still.insert(key.clone(), (size, mtime.clone()));
             if stable {
                 jobs.push((key, size, mtime, born));
+            } else {
+                unsettled = true;
             }
         }
         added += db.with(|c| {
@@ -162,5 +165,5 @@ pub fn scan<D: Db>(db: &D, seen: &mut HashMap<String, (u64, String)>, now: i64) 
         })?;
     }
     *seen = still;
-    Ok(added)
+    Ok((added, unsettled))
 }

@@ -417,7 +417,12 @@ fn version_change_resets_schema() {
     prepare(&c).unwrap();
     let mut st = c.prepare("SELECT name FROM search.sqlite_master WHERE type = 'table' ORDER BY name").unwrap();
     let names: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
-    assert!(names.iter().all(|n| n == "docs" || n.starts_with("docs_")), "{names:?}");
+    assert!(names.iter().all(|n| matches!(n.as_str(), "docs" | "studio_files" | "studio_fts" | "studio_vecs")
+        || n.starts_with("docs_") || n.starts_with("studio_fts_")), "{names:?}");
+    for table in ["studio_files", "studio_fts", "studio_vecs"] {
+        let count: i64 = c.query_row(&format!("SELECT count(*) FROM search.{table}"), [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 0);
+    }
     let v: i64 = c.query_row("PRAGMA search.user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(v, SEARCH_VERSION);
     assert_eq!(doc_count(&c), 0, "结构重建后内容为空");

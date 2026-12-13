@@ -1133,16 +1133,19 @@ export type ChatContext = { window: number; system: number; tools: number; summa
 /** 一回改的文件（kind：create 新建 / modify 改 / delete 删；主文件夹里是相对路径）；undone：撤销过了 */
 export type ChatUndo = { project: string; files: { path: string; kind: "create" | "modify" | "delete" }[]; undone?: boolean };
 
+export type StudioHit = { kind: "note" | "chat" | "skill"; path: string; title: string; snippet: string };
+
 export type NotesLogRow = {
   id: string;
   at: string;
-  action: "save" | "update" | "undo";
+  action: "save" | "update" | "undo" | "external";
   kind: string;
   path: string;
   note?: string;
   title: string;
   client: string;
   model: string;
+  deleted?: boolean;
   round?: ChatUndo & { folders: { root: string; before: string; after: string; at: number }[] };
   undoes?: string;
   undone: boolean;
@@ -1497,6 +1500,8 @@ export const api = {
   /** 换 Studio 的位置（null：回到默认），交回新位置；原件不搬，换之前站主自己挪 */
   studioHomeSet: (path: string | null) => invoke<string>("studio_home_set", { path }),
   studioReveal: () => invoke<void>("studio_reveal"),
+  studioSearch: (q: string, limit?: number) => invoke<StudioHit[]>("studio_search", { q, limit: limit ?? null }),
+  studioOpenFile: (path: string) => invoke<void>("studio_open_file", { path }),
   notesLog: (limit?: number) => invoke<NotesLogRow[]>("notes_log", { limit: limit ?? null }),
   notesLogUndo: (entry: string) => invoke<void>("notes_log_undo", { entry }),
   overview: () => invoke<Overview>("library_overview"),

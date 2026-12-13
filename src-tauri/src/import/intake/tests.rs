@@ -508,7 +508,7 @@ fn watched(e: &Env, name: &str) -> (PathBuf, super::super::watch::Watch) {
 }
 
 fn scan(e: &Env, seen: &mut HashMap<String, (u64, String)>, at: i64) -> usize {
-    super::super::watch::scan(&Guard::new(&e.state), seen, at).unwrap()
+    super::super::watch::scan(&Guard::new(&e.state), seen, at).unwrap().0
 }
 
 fn queued(e: &Env) -> Vec<String> {

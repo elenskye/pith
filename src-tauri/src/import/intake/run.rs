@@ -1,14 +1,14 @@
-//! App 里的后台线程：做队列里的每一步、每 20 秒看一遍盯着的文件夹。
+//! App 里的后台线程：做队列里的每一步，收到文件事件就看盯着的文件夹。
 
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
-use super::{Deps, Guard, SCAN_EVERY, next_wake, now_secs, step};
+use super::{Deps, Guard, WATCH_FALLBACK, WATCH_SETTLE, next_wake, now_secs, step};
 use crate::AppState;
 use crate::metadata::net::{self, Http, Pacer};
 
@@ -47,7 +47,7 @@ pub fn http_for(state: &AppState, cache: &mut HttpCache) -> Arc<dyn Http> {
     }
 }
 
-/// 起后台线程（App 启动时一次）：做队列里的每一步、每 20 秒看一遍盯着的文件夹；每改一行发 `intake-changed`，
+/// 起后台线程（App 启动时一次）：做队列里的每一步、按文件事件扫描；每改一行发 `intake-changed`，
 /// 库里的条目变了再发 `library-changed`
 pub fn start(app: &crate::AppHandle) {
     use tauri::{Emitter, Manager};
@@ -65,7 +65,7 @@ pub fn start(app: &crate::AppHandle) {
         let rt = &state.intake;
         let mut pacer = Pacer::default();
         let mut http: HttpCache = None;
-        let mut last_scan: Option<std::time::Instant> = None;
+        let mut next_scan = Instant::now();
         let make_model = || crate::gateway::commands::default_model(&app);
         let read_pages = |p: &Path| crate::kb::to_library::read_first_pages(p);
         let now = now_secs;
@@ -73,16 +73,21 @@ pub fn start(app: &crate::AppHandle) {
             if rt.cancel.load(Ordering::SeqCst) {
                 break;
             }
-            if last_scan.is_none_or(|t| t.elapsed() >= SCAN_EVERY) {
+            if rt.scan_requested.swap(false, Ordering::SeqCst) || Instant::now() >= next_scan {
                 let mut seen = rt.seen.lock().unwrap_or_else(|e| e.into_inner());
+                let mut delay = WATCH_FALLBACK;
                 match crate::import::watch::scan(&Guard::new(&state), &mut seen, now_secs()) {
-                    Ok(n) if n > 0 => {
-                        let _ = app.emit("intake-changed", ());
+                    Ok((n, unsettled)) => {
+                        if unsettled {
+                            delay = WATCH_SETTLE;
+                        }
+                        if n > 0 {
+                            let _ = app.emit("intake-changed", ());
+                        }
                     }
-                    Ok(_) => {}
                     Err(e) => eprintln!("看盯着的文件夹出错：{e}"),
                 }
-                last_scan = Some(std::time::Instant::now());
+                next_scan = Instant::now() + delay;
             }
             let net = http_for(&state, &mut http);
             let deps = Deps { http: net.as_ref(), make_model: &make_model, read_pages: &read_pages, now: &now, cancel: &rt.cancel };
@@ -101,7 +106,7 @@ pub fn start(app: &crate::AppHandle) {
                 Err(e) => eprintln!("入库出错：{e}"),
             }
             // 睡到下一次看文件夹、或下一行该再试的时候
-            let until_scan = SCAN_EVERY.saturating_sub(last_scan.map(|t| t.elapsed()).unwrap_or_default());
+            let until_scan = next_scan.saturating_duration_since(Instant::now());
             let until_retry = state.with_db(|c| next_wake(c)).ok().flatten().map(|t| Duration::from_secs((t - now_secs()).max(1) as u64));
             rt.sleep(until_retry.map_or(until_scan, |r| r.min(until_scan)).max(Duration::from_millis(200)));
         }

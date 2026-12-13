@@ -21,6 +21,8 @@ pub struct LogEntry {
     pub title: String,
     pub client: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round: Option<Round>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -48,7 +50,7 @@ fn read(studio: &Studio) -> Result<Vec<LogEntry>, String> {
     }).collect()
 }
 
-pub(super) fn open(studio: &Studio) -> Result<File, String> {
+pub(crate) fn open(studio: &Studio) -> Result<File, String> {
     use std::os::unix::fs::OpenOptionsExt;
 
     let dir = studio.root.join(".pith");
@@ -60,7 +62,7 @@ pub(super) fn open(studio: &Studio) -> Result<File, String> {
         .map_err(|e| format!("打不开 Studio 日志：{e}"))
 }
 
-pub(super) fn append(file: &mut File, entry: &LogEntry) -> Result<(), String> {
+pub(crate) fn append(file: &mut File, entry: &LogEntry) -> Result<(), String> {
     let mut line = serde_json::to_vec(entry).map_err(|e| format!("记不下 Studio 日志：{e}"))?;
     line.push(b'\n');
     let len = file.metadata().map_err(|e| format!("读不了 Studio 日志：{e}"))?.len();
@@ -115,7 +117,19 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<(), Stri
         ..entry.clone()
     };
     match undo::undo(data, round, false)? {
-        Undone::Done(_) => append(&mut log, &reverted).map_err(|e| format!("文件已撤回，{e}")),
+        Undone::Done(_) => {
+            let paths: Vec<_> = round.files.iter().map(|f| format!("Notes/{}", f.path)).collect();
+            for rel in &paths {
+                if let Some(p) = studio.abs(rel) {
+                    let hash = fs::read_to_string(p).ok().map(|text| crate::kb::index::sig(&text));
+                    crate::studio_watch::wrote(studio, rel, hash);
+                }
+            }
+            if let Err(e) = crate::studio_index::open(data).and_then(|c| crate::studio_index::sync(&c, studio, &paths, false, false)) {
+                eprintln!("撤回后的笔记没建好索引：{e}");
+            }
+            append(&mut log, &reverted).map_err(|e| format!("文件已撤回，{e}"))
+        }
         Undone::Conflict(paths) => Err(format!("后来又改过：{}", paths.join("、"))),
     }
 }
