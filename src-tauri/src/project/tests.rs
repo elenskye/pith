@@ -790,7 +790,7 @@ fn engine_word_writes_land_in_the_project_and_can_be_undone() {
     if !super::undo::git_for_tests() {
         return;
     }
-    let Some(catalog) = crate::engines::installed_for_tests(false) else {
+    let Some(catalog) = crate::engines::installed_for_tests(false, Some("off".into())) else {
         return;
     };
     if catalog.get("word_create").is_none() || catalog.get("word_edit").is_none() {
@@ -872,7 +872,7 @@ fn a_document_open_in_word_is_shown_before_it_is_written() {
     if !super::undo::git_for_tests() {
         return;
     }
-    let Some(catalog) = crate::engines::installed_for_tests(false) else {
+    let Some(catalog) = crate::engines::installed_for_tests(false, Some("off".into())) else {
         return;
     };
     if catalog.get("word_comment").is_none() {
@@ -942,7 +942,7 @@ fn engine_excel_writes_land_in_the_project_and_can_be_undone() {
     if !super::undo::git_for_tests() {
         return;
     }
-    let Some(catalog) = crate::engines::installed_for_tests(false) else {
+    let Some(catalog) = crate::engines::installed_for_tests(false, Some("off".into())) else {
         return;
     };
     if catalog.get("excel_create").is_none() || catalog.get("excel_edit").is_none() {

@@ -931,7 +931,7 @@ fn real_app_acceptance() {
     }
     let secs: u64 = std::env::var("PITH_TURN_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(if real { 2400 } else { 180 });
     // 引擎工具和 App 一样读装好的 `engine` 的清单、真的调
-    crate::engines::use_installed();
+    crate::engines::use_installed(&root);
     let app = tauri::test::mock_builder().build(tauri::test::mock_context(tauri::test::noop_assets())).expect("建不了模拟的 App");
     crate::manage_backend(&app, &root);
     let d = Driver { app, root: root.clone(), base: base.clone(), out: base.join("out"), real, main: std::env::var("PITH_MAIN").unwrap_or_else(|_| SONNET.into()), timeout: Duration::from_secs(secs), scene: Default::default() };

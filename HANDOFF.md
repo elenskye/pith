@@ -4,7 +4,8 @@
 
 ## 现在（2026-12-13）
 
-- **3.1.0 第 1–5 期做完**（Opus 会话；版本号已是 3.1.0；没装正式版，正式版还是 3.0.0）。下一步照 `ROADMAP.md` 先后是 **agent-engine 1.3.0 第 1 期**（引擎工具开关，设计稿先给站主看），再回 Pith 第 6 期。实现交给 Codex CLI（`gpt-6.2-sol` high）写，我写简报、审、改、跑检查。
+- **3.1.0 第 1–5 期做完**（Opus 会话；版本号已是 3.1.0；没装正式版，正式版还是 3.0.0）。**agent-engine 1.3.0 第 1–3 期也做完了**（12-13，引擎的会话做的），下一步是 **Pith 第 6 期「引擎工具」**。实现交给 Codex CLI（`gpt-6.2-sol` high）写，我写简报、审、改、跑检查。
+- **引擎 1.3.0 在 Pith 这边接到哪了**（第 3 期，只接了最少的）：根 `Cargo.toml` 的 `[patch]` 指本机 `../agent-engine`；`engines.rs` 读清单和调用都交 `caller: "pith"`、读清单也交和调用同一个账本设置（模拟交 `off`，开关用默认值）；`MIN_VERSION` 1.3.0。第 6 期要做的：「引擎工具」页经 `engine callers` / `engine usage`（`engine_core::runtime::Engine` 已有读写开关、读用量的方法，类型在 `engine_core::callers`）；把 `OFF_ENGINES`、`METERED` 这类「给不给」换成开关（默认值表在 agent-engine `core/docs/design.md` §14.2，网页工具 1.3.0 对 Pith 全关，站主 12-13 定）；引擎工具经 Pith 的 MCP 转出去时交 `caller: <那家>`、`app: "Pith"`。**别装新 `engine`**：正式版 3.0.0 读清单不交 `caller`，会被当成「其他」，`pdf_mathpix` 会从清单里消失；测试用 `ENGINE_BIN=<agent-engine>/target/release/engine`。
 - **第 1 期 常驻**：菜单栏图标、关窗口藏程序坞、开机自启（`window.rs`、`autostart.rs`）；同轮修了装 gcloud 卡 0、gcloud 挪进 `Studio/CLI/gcloud`。
 - **第 2 期 笔记**（`notes/`）：`Notes/<claim>.md`、头部字段、校验、快照、日志、设置 › 数据「日志」里撤回。
 - **第 3 期 盯 Studio**（`studio_watch.rs`、`studio_index.rs`）：文件监听替掉轮询；`Notes/`、`Chats/`、`Skills/` 建索引（按词 + 笔记的本机向量）；相似笔记；⌘K 搜得到笔记、对话、技能。

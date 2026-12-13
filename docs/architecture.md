@@ -91,13 +91,13 @@
 
 - 视觉：`src/vendor/pith/` 是 Atelier 方案 `pith` 的已发版本（`VERSION`、`SHA256SUMS`），不手改；图形只从 `shared/marks.tsx` 取。同步照 `CLAUDE.md` 规则 9。
 - 程序自己调的引擎（阅读器查找和导出、入库读 PDF、抓取取正文、知识库读文件和表格、文本层读 EPUB 和 Mathpix、排版 Agent 的排版和核对）编译进来：`src-tauri/Cargo.toml` 里 `engine-*` 钉同一个 agent-engine tag，`crates/concept-engine`、`crates/pith-word` 也钉它。用的包：engine-core、engine-pdf（`pdfium`、`fake`，测试加 `samples`）、engine-web（`render`）、engine-txt、engine-excel、engine-word（不开 feature，测试加 `samples`：排版 Agent 用 `spec`、`plan`、`format`、`verify`、`checks`、`structure`（`agent/`）；知识库、抓取读 Word 用 `package` + `outline`；`crates/pith-word` 用 `package`、`xml`）。
-- **现在钉 `v1.2.1`**：三处写同一个 tag（`src-tauri/Cargo.toml`、`crates/concept-engine/Cargo.toml`、`crates/pith-word/Cargo.toml`）。要改引擎、tag 还没推时，在根 `Cargo.toml` 加 `[patch."https://github.com/elenskye/agent-engine"]` 指 `../agent-engine`，装正式版前拿掉。
+- **开发中用本机 agent-engine 1.3.0**：根 `Cargo.toml` 用 `[patch."https://github.com/elenskye/agent-engine"]` 指向 `../agent-engine`。装正式版前拿掉覆盖，三处依赖改钉同一个已推的 tag。
 - 模型用的工具走装好的 `engine` 命令（`engines.rs`）：第一次用到时读 `engine tools`，挑出不改文件、不出新文件的；出新文件的只在项目里的主对话给；网页引擎不给（联网插件自己的 `web_*` 存快照）；花钱的只给 `pdf_mathpix`（只在正式版）。和固定工具重名的让给固定的。重装 `engine` 后重开 Pith 就有新工具。
 - 调用经 `engine call … --context -`：交 App 名、允许读的文件（模型写的 `PDF-12`、`FILE-3`、项目里的路径由 `engines::resolve` 换成真路径；哪些参数是文件只在 `engines::file_slots`：模板、对比的两份、要放进去的图片也算）、密钥、账本、覆盖（`word_edit`、`word_comment`、`word_compare` 写进文件的作者是 Pith）。附件放每次调用自己的临时夹，结果里的真路径换回编号。只出页图的（`pdf_render`、`excel_pages`、`word_pages`）只给看得了图的模型。
 - Word 正开着的那份（同目录有 `~$` 锁文件）：Word 的写工具先 `check_only` 预览，逐段对照做成改动卡（`chat/opened.rs`，在 `ChatEnv::engine` 里等），站主勾了、Word 里关了这份才真写，照旧拍快照能「撤销这一回」。
-- `engine` 没装、比 `MIN_VERSION` 旧、清单读不出：对话里没有引擎工具，提示和结果里也不提（`engines::has`）。
+- `engine` 最低版本（`MIN_VERSION`）是 1.3.0，读清单和调用都交 `caller: "pith"` 和同一账本设置。`engine` 没装、太旧或清单读不出时，对话、提示和结果里都没有引擎工具（`engines::has`）。
 - 测试里 `Toolbox::main()` 用编进来的清单（`engines::built_in_manifest`），不看装没装。
-- 花钱的账本是 agent-engine 的共用账本，Pith 只读自己名字的行（`agent::usage::Ledger::all`）计入用量和月上限，不另记。
+- 花钱的账本是 agent-engine 的共用账本（也是引擎开关文件、调用日志的底），Pith 只读自己名字的行（`agent::usage::Ledger::all`）计入用量和月上限，不另记；模拟时交 `off`（开关用默认值），`cargo test` 放在数据目录里。
 
 ## 模型网关
 

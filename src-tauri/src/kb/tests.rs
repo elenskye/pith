@@ -571,7 +571,7 @@ fn the_model_reads_planted_text_files_through_txt_tools() {
     let m = plant(&c, &root, &novel, &kb).material.unwrap();
     let id = super::files::of_material(&c, &m.uid).unwrap().unwrap().id;
     // 2.0.0 起走装好的 engine（没装就跳过）
-    let Some(catalog) = crate::engines::installed_for_tests(false) else { return };
+    let Some(catalog) = crate::engines::installed_for_tests(false, Some("off".into())) else { return };
     let db = Mutex::new(c);
     let kit = crate::engines::Caller {
         catalog: std::sync::Arc::new(catalog),

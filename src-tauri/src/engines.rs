@@ -33,7 +33,7 @@ use crate::gateway::images::Image;
 use crate::gateway::port_meter::Meter;
 
 /// 要的 `engine` 最低版本
-pub const MIN_VERSION: &str = "1.0.0";
+pub const MIN_VERSION: &str = "1.3.0";
 /// `pdf_read` 一次最多附几张页图（1.3.2 起 8 张）
 pub const MAX_IMAGES: u64 = 8;
 /// 页图最长边（Claude 建议的上限）
@@ -232,7 +232,7 @@ fn obj(v: Value) -> Map<String, Value> {
 }
 
 /// 找 `engine`、看版本、读清单
-pub fn load(real: bool) -> Catalog {
+fn load(real: bool, ledger: Option<String>) -> Catalog {
     let Some(engine) = Engine::find() else {
         return Catalog::unavailable("没装 engine（agent-engine 的 scripts/install.sh）");
     };
@@ -241,7 +241,11 @@ pub fn load(real: bool) -> Catalog {
         if !engine_core::runtime::at_least(&version, MIN_VERSION) {
             return Err(format!("engine {version} 太旧，要 {MIN_VERSION} 以上"));
         }
-        let manifest = engine.manifest(&Context::default())?;
+        let manifest = engine.manifest(&Context {
+            caller: Some("pith".into()),
+            ledger,
+            ..Default::default()
+        })?;
         Catalog::from_manifest(Some(engine.clone()), &manifest, real)
     };
     read().unwrap_or_else(Catalog::unavailable)
@@ -252,11 +256,11 @@ static CATALOG: Mutex<Option<(Arc<Catalog>, Instant)>> = Mutex::new(None);
 
 /// 测试里改用装好的 `engine`（真实验收的驱动，和 App 读同一份清单、真的调）：设了以后清掉读过的
 #[cfg(test)]
-static INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static INSTALLED: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 #[cfg(test)]
-pub fn use_installed() {
-    INSTALLED.store(true, std::sync::atomic::Ordering::SeqCst);
+pub fn use_installed(root: &std::path::Path) {
+    *INSTALLED.lock().unwrap_or_else(|e| e.into_inner()) = Some(root.to_path_buf());
     *CATALOG.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
@@ -264,13 +268,19 @@ pub fn catalog() -> Arc<Catalog> {
     // 测试里不看装没装：用编进来的几个引擎的清单（真要调的测试用 `installed_for_tests`、`use_installed`）
     #[cfg(test)]
     let make = || {
-        if INSTALLED.load(std::sync::atomic::Ordering::SeqCst) {
-            return installed_for_tests(crate::agent::use_real_model()).unwrap_or_else(|| Catalog::unavailable("设了 PITH_SKIP_ENGINE_TESTS"));
+        if let Some(root) = INSTALLED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            let real = crate::agent::use_real_model();
+            return installed_for_tests(real, ledger_of(root, real)).unwrap_or_else(|| Catalog::unavailable("设了 PITH_SKIP_ENGINE_TESTS"));
         }
         Catalog::from_manifest(None, &built_in_manifest(), true).expect("编进来的清单")
     };
     #[cfg(not(test))]
-    let make = || load(crate::agent::use_real_model());
+    let make = || {
+        let real = crate::agent::use_real_model();
+        let home = std::env::home_dir().unwrap_or_default();
+        let root = crate::paths::resolve_root(&home, std::env::var_os(crate::paths::DATA_DIR_ENV).map(Into::into));
+        load(real, ledger_of(&root, real))
+    };
     let mut slot = CATALOG.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((c, at)) = slot.as_ref()
         && (c.problem.is_none() || at.elapsed() < RETRY)
@@ -350,6 +360,7 @@ impl Caller<'_> {
         }
         let mut context = Context {
             app: Some(crate::pdf::app_name().into()),
+            caller: Some("pith".into()),
             read: files.iter().map(|(_, p)| p.clone()).collect(),
             ledger: self.ledger.clone(),
             overrides: self.catalog.overrides.clone(),
@@ -584,7 +595,7 @@ pub fn resolve(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scope:
     }
 }
 
-/// 交给 `engine` 的账本：正式版共用的那份，开发版不记，`cargo test` 在数据目录里（`net::ledger`）
+/// 交给 `engine` 的账本（也是开关文件、调用日志的底）：真调时共用的那份（开发版真花的钱也和别的 App 合计），模拟时不记、开关用默认值，`cargo test` 在数据目录里（`net::ledger`）
 pub fn ledger_of(data_dir: &std::path::Path, real: bool) -> Option<String> {
     use engine_pdf::mathpix::spend::Ledger;
     if !real {
@@ -612,12 +623,12 @@ pub fn built_in_manifest() -> Manifest {
 /// 测试里要真的调引擎：装好的 `engine`。没装、比编进来的旧（`agent-engine/scripts/install.sh` 重装）就让测试不过，
 /// 免得「全过」其实一个都没跑；这台机器上确实不装的，设 `PITH_SKIP_ENGINE_TESTS=1` 才跳过。
 #[cfg(test)]
-pub fn installed_for_tests(real: bool) -> Option<Catalog> {
+pub fn installed_for_tests(real: bool, ledger: Option<String>) -> Option<Catalog> {
     if std::env::var_os("PITH_SKIP_ENGINE_TESTS").is_some() {
         eprintln!("跳过：设了 PITH_SKIP_ENGINE_TESTS");
         return None;
     }
-    let c = load(real);
+    let c = load(real, ledger);
     if let Some(why) = &c.problem {
         panic!("要装好的 engine 才能测（{why}）。在 agent-engine 里跑 ./scripts/install.sh，或设 PITH_SKIP_ENGINE_TESTS=1 跳过。");
     }

@@ -353,7 +353,8 @@ fn snippets_center_on_the_first_hit() {
 
 /// 对话里的引擎工具（2.0.0 起走装好的 `engine`；没装就跳过）。`meter`：月上限
 fn kit_for(state: &AppState, real: bool, meter: Option<Meter>) -> Option<crate::engines::Caller<'_>> {
-    let catalog = crate::engines::installed_for_tests(real)?;
+    let ledger = crate::engines::ledger_of(&state.paths.root, real);
+    let catalog = crate::engines::installed_for_tests(real, ledger.clone())?;
     let paths = state.paths.clone();
     Some(crate::engines::Caller {
         catalog: std::sync::Arc::new(catalog),
@@ -361,7 +362,7 @@ fn kit_for(state: &AppState, real: bool, meter: Option<Meter>) -> Option<crate::
         mathpix: Box::new(|| Some("id:key".into())),
         meter,
         images: state.paths.chat_images.clone(),
-        ledger: crate::engines::ledger_of(&state.paths.root, real),
+        ledger,
     })
 }
 

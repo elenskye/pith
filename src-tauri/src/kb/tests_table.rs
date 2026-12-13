@@ -171,7 +171,7 @@ fn planted_tables_are_found_read_and_replanted_like_other_files() {
     assert_eq!(c.query_row("SELECT COUNT(*) FROM kb_materials", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
 
     // 模型用 FILE 编号调 excel_*（走装好的 engine，没装就跳过）
-    let Some(catalog) = crate::engines::installed_for_tests(false) else { return };
+    let Some(catalog) = crate::engines::installed_for_tests(false, Some("off".into())) else { return };
     let db = Mutex::new(c);
     let kit = crate::engines::Caller {
         catalog: std::sync::Arc::new(catalog),
