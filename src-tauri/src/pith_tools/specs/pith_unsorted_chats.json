@@ -1,0 +1,101 @@
+{
+  "name": "pith_unsorted_chats",
+  "title": "列未整理的旧对话",
+  "description": "按时间从早到晚列出还没有笔记双链指向的对话，可按客户端家族筛选。",
+  "details": "笔记双链可以指对话的文件名（不带扩展名）或 Studio 相对路径。按头部 date、saved，或文件修改时间定先后。读对话全文用 pith_read。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "family": {
+        "type": "string",
+        "description": "客户端家族，缺省时查全部",
+        "enum": [
+          "claude",
+          "chatgpt",
+          "gemini",
+          "agy",
+          "muse",
+          "other",
+          "pith"
+        ]
+      },
+      "limit": {
+        "type": "integer",
+        "description": "最多交回几条",
+        "minimum": 1,
+        "maximum": 100,
+        "default": 20
+      }
+    },
+    "required": []
+  },
+  "result": "对话路径、标题、日期与字符数。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "chats": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "date": {
+              "type": "string"
+            },
+            "size": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "path",
+            "title",
+            "date",
+            "size"
+          ]
+        }
+      }
+    },
+    "required": [
+      "chats"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "family": "claude"
+      },
+      "expect": {
+        "contains": "未整理对话样例"
+      }
+    }
+  ]
+}

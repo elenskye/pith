@@ -12,6 +12,7 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use serde_json::json;
+use yaml_rust2::Yaml;
 
 use crate::Studio;
 use crate::local::LocalModels;
@@ -43,6 +44,8 @@ pub struct Saved {
     pub path: String,
     pub warnings: Vec<String>,
     pub similar: Vec<String>,
+    #[serde(skip)]
+    pub(crate) changed: Vec<String>,
 }
 
 pub fn save(data: &Path, studio: &Studio, text: &str, client: &str, model: &str) -> Result<Saved, String> {
@@ -50,7 +53,7 @@ pub fn save(data: &Path, studio: &Studio, text: &str, client: &str, model: &str)
 }
 
 pub fn save_draft(data: &Path, studio: &Studio, draft: Draft, client: &str, model: &str) -> Result<Saved, String> {
-    write(data, studio, None, draft, client, model)
+    write(data, studio, Edit::Save(None), draft, client, model, None).map_err(EditError::message)
 }
 
 pub fn update(data: &Path, studio: &Studio, id: &str, text: &str, client: &str, model: &str) -> Result<Saved, String> {
@@ -58,10 +61,10 @@ pub fn update(data: &Path, studio: &Studio, id: &str, text: &str, client: &str, 
 }
 
 pub fn update_draft(data: &Path, studio: &Studio, id: &str, draft: Draft, client: &str, model: &str) -> Result<Saved, String> {
-    write(data, studio, Some(id), draft, client, model)
+    write(data, studio, Edit::Save(Some(id)), draft, client, model, None).map_err(EditError::message)
 }
 
-fn id_parts(id: &str) -> Option<(&str, u32)> {
+pub(crate) fn id_parts(id: &str) -> Option<(&str, u32)> {
     let (day, number) = id.strip_prefix("n-")?.split_once('-')?;
     if day.len() != 8 || !day.bytes().all(|b| b.is_ascii_digit()) || number.len() != 4 || !number.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -69,22 +72,16 @@ fn id_parts(id: &str) -> Option<(&str, u32)> {
     Some((day, number.parse().ok()?))
 }
 
-struct Existing {
-    path: PathBuf,
-    id: Option<String>,
+pub(crate) struct Existing {
+    pub(crate) path: PathBuf,
+    pub(crate) id: Option<String>,
 }
 
-fn scan(dir: &Path) -> Result<Vec<Existing>, String> {
-    let entries = fs::read_dir(dir).map_err(|e| format!("读不了笔记目录：{e}"))?;
+pub(crate) fn scan(studio: &Studio) -> Result<Vec<Existing>, String> {
+    let mut files = std::collections::BTreeMap::new();
+    studio_index::collect(studio, "Notes", &mut files).map_err(crate::common::err)?;
     let mut notes = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("读不了笔记目录：{e}"))?;
-        let path = entry.path();
-        if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-            || !entry.file_type().map_err(|e| format!("读不了笔记目录：{e}"))?.is_file()
-        {
-            continue;
-        }
+    for (path, _) in files.into_values() {
         let mut bytes = Vec::new();
         File::open(&path).and_then(|f| f.take(SCAN_BYTES).read_to_end(&mut bytes))
             .map_err(|e| format!("读不了笔记 {}：{e}", path.display()))?;
@@ -100,12 +97,12 @@ fn scan(dir: &Path) -> Result<Vec<Existing>, String> {
     Ok(notes)
 }
 
-fn note_path(dir: &Path, claim: &str, old: Option<&Path>) -> Result<PathBuf, String> {
+fn note_path(dir: &Path, claim: &str, old: Option<&Path>) -> Result<PathBuf, EditError> {
     let clean: String = claim.chars().filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
     let spaced = clean.split_whitespace().collect::<Vec<_>>().join(" ");
     let stem = spaced.trim_matches([' ', '.']);
     if stem.is_empty() {
-        return Err("claim 清洗后没有可用的文件名，请补上文字。".into());
+        return Err(EditError::Rejected("claim 清洗后没有可用的文件名，请补上文字。".into()));
     }
 
     let mut number = 1;
@@ -122,7 +119,7 @@ fn note_path(dir: &Path, claim: &str, old: Option<&Path>) -> Result<PathBuf, Str
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(path),
             // 有些 Studio 所在的磁盘还有文件名的字节上限。
             Err(e) if e.raw_os_error() == Some(libc::ENAMETOOLONG) && base.len() > 1 => max_chars = base.chars().count() + suffix.len() - 1,
-            Err(e) => return Err(format!("用不了笔记文件名：{e}")),
+            Err(e) => return Err(format!("用不了笔记文件名：{e}").into()),
         }
     }
 }
@@ -170,7 +167,7 @@ impl Header<'_> {
 }
 
 /// 从同一个时刻算本地分钟和时差，跨天时笔记编号跟着本地日期。
-fn local_minute(utc: &str) -> Result<String, String> {
+pub(crate) fn local_minute(utc: &str) -> Result<String, String> {
     let c = rusqlite::Connection::open_in_memory().map_err(|e| format!("取不了本地时间：{e}"))?;
     let (local, offset): (String, i64) = c.query_row(
         "SELECT strftime('%Y-%m-%dT%H:%M', ?1, 'localtime'), (unixepoch(?1, 'localtime') - unixepoch(?1)) / 60",
@@ -181,25 +178,72 @@ fn local_minute(utc: &str) -> Result<String, String> {
     Ok(format!("{local}{sign}{:02}:{:02}", offset / 60, offset % 60))
 }
 
-struct Write {
-    old: Option<PathBuf>,
-    target: PathBuf,
-    text: String,
+pub(crate) struct Write {
+    pub(crate) old: Option<PathBuf>,
+    pub(crate) target: PathBuf,
+    pub(crate) text: Option<String>,
 }
 
-fn write(data: &Path, studio: &Studio, id: Option<&str>, draft: Draft, client: &str, model: &str) -> Result<Saved, String> {
-    let mut warnings = validate(&draft)?;
+#[derive(Debug)]
+pub(crate) enum EditError {
+    Missing,
+    Rejected(String),
+    Failed(String),
+}
+
+impl From<String> for EditError {
+    fn from(reason: String) -> Self { Self::Failed(reason) }
+}
+
+impl From<&str> for EditError {
+    fn from(reason: &str) -> Self { reason.to_string().into() }
+}
+
+impl EditError {
+    fn message(self) -> String {
+        match self {
+            Self::Missing => "找不到笔记，请核对编号。".into(),
+            Self::Rejected(reason) | Self::Failed(reason) => reason,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Edit<'a> {
+    Save(Option<&'a str>),
+    Merge { keep: &'a str, drop: &'a str },
+}
+
+pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, client: &str, model: &str, local: &LocalModels) -> Result<Saved, EditError> {
+    let draft = Draft::from_markdown(text).map_err(EditError::Rejected)?;
+    write(data, studio, edit, draft, client, model, Some(local))
+}
+
+fn write(data: &Path, studio: &Studio, edit: Edit<'_>, draft: Draft, client: &str, model: &str, local: Option<&LocalModels>) -> Result<Saved, EditError> {
+    let mut warnings = validate(&draft).map_err(EditError::Rejected)?;
     let claim = draft.claim.trim();
     let as_of = draft.as_of.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let supersedes = draft.supersedes.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let mut supersedes = draft.supersedes.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
     let guard = WRITING.lock().map_err(|_| "笔记暂不能写，请重开 Pith。")?;
     let dir = studio.notes();
-    fs::create_dir_all(&dir).map_err(|e| format!("建不了笔记目录：{e}"))?;
+    fs::create_dir_all(&dir).map_err(crate::common::err)?;
     if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
         return Err("笔记目录请用实际文件夹。".into());
     }
-    let notes = scan(&dir)?;
+    let notes = scan(studio)?;
+    let (id, dropped) = match edit {
+        Edit::Save(id) => (id, None),
+        Edit::Merge { keep, drop } => {
+            if keep == drop {
+                return Err(EditError::Rejected("请选两篇不同的笔记。".into()));
+            }
+            if supersedes == Some(drop) || supersedes == Some(keep) {
+                supersedes = None;
+            }
+            (Some(keep), Some(notes.iter().find(|n| n.id.as_deref() == Some(drop)).ok_or(EditError::Missing)?))
+        }
+    };
     if let Some(id) = supersedes && !notes.iter().any(|note| note.id.as_deref() == Some(id)) {
         warnings.push(format!("找不到 supersedes 指向的笔记 {id}，请核对编号。"));
     }
@@ -207,13 +251,13 @@ fn write(data: &Path, studio: &Studio, id: Option<&str>, draft: Draft, client: &
     let at = crate::text::now_iso();
     let updated = local_minute(&at)?;
     let (id, created, edits, old, target, action) = if let Some(id) = id {
-        let old = notes.iter().find(|note| note.id.as_deref() == Some(id)).ok_or_else(|| format!("找不到笔记 {id}，请核对编号。"))?;
+        let old = notes.iter().find(|note| note.id.as_deref() == Some(id)).ok_or(EditError::Missing)?;
         let text = fs::read_to_string(&old.path).map_err(|e| format!("读不了旧笔记：{e}"))?;
         let fields = yaml(split_head(&text)?.0)?;
         let created = fields["created"].as_str().ok_or("旧笔记缺 created，请补上创建时间。")?;
-        let edits = fields["edits"].as_i64().and_then(|n| u64::try_from(n).ok()).ok_or("旧笔记 edits 有误，请填修改次数。")? + 1;
-        let target = if fields["claim"].as_str() == Some(claim) { old.path.clone() } else { note_path(&dir, claim, Some(&old.path))? };
-        (id.to_string(), created.to_string(), edits, Some(old.path.clone()), target, "update")
+        let edits = fields["edits"].as_i64().filter(|&n| n >= 0).and_then(|n| n.checked_add(1)).ok_or("旧笔记 edits 有误，请填修改次数。")? as u64;
+        let target = if fields["claim"].as_str() == Some(claim) { old.path.clone() } else { note_path(old.path.parent().unwrap_or(&dir), claim, Some(&old.path))? };
+        (id.to_string(), created.to_string(), edits, Some(old.path.clone()), target, if dropped.is_some() { "merge" } else { "update" })
     } else {
         let day = updated[..10].replace('-', "");
         let number = notes.iter().filter_map(|note| id_parts(note.id.as_deref()?))
@@ -230,41 +274,114 @@ fn write(data: &Path, studio: &Studio, id: Option<&str>, draft: Draft, client: &
         .filter(|number| seen.insert(number.clone())).collect();
     let header = Header { id: &id, claim, answers: &draft.answers, as_of, confidence: draft.confidence.trim(), sources,
         supersedes, client, model: &model, created: &created, updated: &updated, edits };
-    let mut writes = vec![Write { old: old.clone(), target: target.clone(), text: header.render(&draft.body) }];
+    let mut writes = vec![Write { old: old.clone(), target: target.clone(), text: Some(header.render(&draft.body)) }];
+    let mut changed = Vec::new();
 
-    if let Some(old) = old.as_ref().filter(|p| **p != target) {
-        let old_name = old.file_stem().unwrap_or_default().to_string_lossy();
-        let new_name = target.file_stem().unwrap_or_default().to_string_lossy();
-        for other in notes.iter().filter(|note| &note.path != old) {
-            let mut text = fs::read_to_string(&other.path).map_err(|e| format!("读不了笔记 {}：{e}", other.path.display()))?;
-            let body = split_head(&text).map_or(text.as_str(), |(_, body)| body);
+    let renamed = old.as_ref().filter(|p| **p != target).and_then(|p| p.file_stem()).and_then(|s| s.to_str());
+    let drop_stem = dropped.and_then(|n| n.path.file_stem()).and_then(|s| s.to_str());
+    let drop_id = dropped.and_then(|n| n.id.as_deref());
+    if renamed.is_some() || dropped.is_some() {
+        let new_name = target.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        for other in notes.iter().filter(|n| Some(&n.path) != old.as_ref() && dropped.is_none_or(|d| d.path != n.path)) {
+            let mut text = fs::read_to_string(&other.path).map_err(crate::common::err)?;
+            let (head, body) = split_head(&text).unwrap_or(("", &text));
             let offset = text.len() - body.len();
-            let links: Vec<_> = wiki_links(body).filter(|link| link.target == LinkTarget::File(&old_name)).map(|link| link.target_range).collect();
-            if !links.is_empty() {
-                for range in links.into_iter().rev() {
-                    text.replace_range(offset + range.start..offset + range.end, &new_name);
-                }
-                writes.push(Write { old: Some(other.path.clone()), target: other.path.clone(), text });
+            let links: Vec<_> = wiki_links(body).filter_map(|link| match link.target {
+                LinkTarget::File(name) if Some(name) == renamed || Some(name) == drop_stem => Some((link.target_range, new_name)),
+                LinkTarget::Id(name) if Some(name) == drop_id => Some((link.target_range, id.as_str())),
+                _ => None,
+            }).collect();
+            let mut fields = yaml(head).unwrap_or(yaml_rust2::Yaml::Null);
+            let replace_field = drop_id.is_some() && fields["supersedes"].as_str() == drop_id;
+            if links.is_empty() && !replace_field {
+                continue;
             }
+            for (range, replacement) in links.into_iter().rev() {
+                text.replace_range(offset + range.start..offset + range.end, replacement);
+            }
+            if replace_field {
+                fields.as_mut_hash().unwrap().insert(Yaml::String("supersedes".into()), Yaml::String(id.clone()));
+                text = markdown::replace_head(&fields, &text[offset..])?;
+            }
+            changed.push(studio.rel(&other.path).ok_or("笔记位置不在 Studio。")?);
+            writes.push(Write { old: Some(other.path.clone()), target: other.path.clone(), text: Some(text) });
         }
+    }
+    if let Some(dropped) = dropped {
+        writes.push(Write { old: Some(dropped.path.clone()), target: dropped.path.clone(), text: None });
     }
 
     let path = studio.rel(&target).ok_or("笔记位置不在 Studio。")?;
-    let mut entry = LogEntry { id: crate::common::new_uid()?, at, action: action.into(), kind: "note".into(),
+    let entry = LogEntry { id: crate::common::new_uid()?, at, action: action.into(), kind: "note".into(),
         path: path.clone(), note: Some(id.clone()), title: claim.into(), client: client.into(), model, deleted: false, round: None, undoes: None };
-    let mut journal = log::open(studio)?;
-    let shot = undo::before_write(data, studio, &dir).unwrap_or_else(|e| {
-        eprintln!("笔记没拍成快照：{e}");
+    let indexed = commit_files(data, studio, &dir, &writes, entry, local.is_some())?;
+    drop(guard);
+    let similar = indexed.map(|c| {
+        let detected;
+        let local = match local {
+            Some(local) => local,
+            None => {
+                detected = LocalModels::detect(studio.llm());
+                &detected
+            }
+        };
+        let vectors = studio_index::fill(&c, studio, local, Some(&path), false)?;
+        studio_index::similar(&c, studio, &path, vectors)
+    }).transpose().unwrap_or_else(|e| {
+        eprintln!("笔记没建好索引：{e}");
         None
-    });
+    }).unwrap_or_default();
+    Ok(Saved { id, path, warnings, similar, changed })
+}
 
-    let stage = studio.root.join(".pith").join(format!(".notes-{}", entry.id));
-    fs::create_dir(&stage).map_err(|e| format!("建不了笔记暂存目录：{e}"))?;
+pub(crate) fn supersede(data: &Path, studio: &Studio, new: &str, old: &str, client: &str) -> Result<String, EditError> {
+    if new == old {
+        return Err(EditError::Rejected("笔记不能取代自己。".into()));
+    }
+    let _guard = WRITING.lock().map_err(|_| "笔记暂不能写，请重开 Pith。")?;
+    let notes = scan(studio)?;
+    let note = notes.iter().find(|n| n.id.as_deref() == Some(new)).ok_or(EditError::Missing)?;
+    if !notes.iter().any(|n| n.id.as_deref() == Some(old)) {
+        return Err(EditError::Missing);
+    }
+    let text = fs::read_to_string(&note.path).map_err(crate::common::err)?;
+    let (head, body) = split_head(&text).map_err(EditError::Rejected)?;
+    let mut fields = yaml(head).map_err(EditError::Rejected)?;
+    let edits = fields["edits"].as_i64().and_then(|n| n.checked_add(1)).ok_or_else(|| EditError::Rejected("新笔记的 edits 有误，请修正修改次数。".into()))?;
+    let at = crate::text::now_iso();
+    let title = fields["claim"].as_str().unwrap_or_default().to_string();
+    let model = fields["model"].as_str().unwrap_or_default().to_string();
+    let hash = fields.as_mut_hash().ok_or_else(|| EditError::Rejected("新笔记缺少 YAML 头部。".into()))?;
+    hash.insert(Yaml::String("supersedes".into()), Yaml::String(old.into()));
+    hash.insert(Yaml::String("edits".into()), Yaml::Integer(edits));
+    hash.insert(Yaml::String("updated".into()), Yaml::String(local_minute(&at)?));
+    let path = studio.rel(&note.path).ok_or("笔记位置不在 Studio。")?;
+    let entry = LogEntry { id: crate::common::new_uid()?, at, action: "supersede".into(), kind: "note".into(),
+        path: path.clone(), note: Some(new.into()), title, client: client.into(), model, deleted: false, round: None, undoes: None };
+    let writes = [Write { old: Some(note.path.clone()), target: note.path.clone(), text: Some(markdown::replace_head(&fields, body)?) }];
+    let _ = commit_files(data, studio, &studio.notes(), &writes, entry, true)?;
+    Ok(path)
+}
+
+/// 调用方持有写锁。一回内写文件、记日志、同步索引；写或记日志失败时恢复原文件。
+pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[Write], mut entry: LogEntry, require_undo: bool) -> Result<Option<rusqlite::Connection>, String> {
+    let mut journal = log::open(studio)?;
+    let shot = match undo::before_write(data, studio, dir) {
+        Ok(Some(shot)) => Some(shot),
+        Ok(None) if require_undo => return Err("没有可用的文件快照。".into()),
+        Err(e) if require_undo => return Err(e),
+        Err(e) => { eprintln!("文件没拍成快照：{e}"); None }
+        Ok(None) => None,
+    };
+
+    let stage = studio.root.join(".pith").join(format!(".write-{}", entry.id));
+    fs::create_dir(&stage).map_err(|e| format!("建不了文件暂存目录：{e}"))?;
     let mut applied = 0;
     let done = (|| {
         for (i, change) in writes.iter().enumerate() {
+            let Some(text) = &change.text else { continue };
             let new = stage.join(format!("new-{i}"));
-            fs::write(&new, &change.text)?;
+            fs::write(&new, text)?;
             if let Some(old) = &change.old {
                 fs::set_permissions(new, fs::metadata(old)?.permissions())?;
             }
@@ -273,47 +390,53 @@ fn write(data: &Path, studio: &Studio, id: Option<&str>, draft: Draft, client: &
             if let Some(old) = &change.old {
                 fs::rename(old, stage.join(format!("old-{i}")))?;
             }
-            fs::rename(stage.join(format!("new-{i}")), &change.target)?;
+            if change.text.is_some() {
+                fs::create_dir_all(change.target.parent().unwrap())?;
+                fs::rename(stage.join(format!("new-{i}")), &change.target)?;
+            }
             applied += 1;
         }
         Ok::<(), std::io::Error>(())
-    })().map_err(|e| format!("写不了笔记：{e}")).and_then(|()| {
+    })().map_err(|e| format!("写不了文件：{e}")).and_then(|()| {
         let planned: HashSet<_> = writes.iter().flat_map(|w| w.old.iter().chain([&w.target]))
-            .filter_map(|p| p.file_name()?.to_str()).collect();
-        entry.round = shot.and_then(undo::StudioWrite::finish).filter(|r| {
+            .filter_map(|p| p.strip_prefix(dir).ok()?.to_str()).collect();
+        entry.round = shot.as_ref().and_then(undo::StudioWrite::capture).filter(|r| {
             r.files.len() == planned.len() && r.files.iter().all(|f| planned.contains(f.path.as_str()))
         });
+        if require_undo && entry.round.is_none() {
+            return Err("这次改动没拍进快照。".into());
+        }
         log::append(&mut journal, &entry)
     });
     if done.is_err() {
         let mut restored = true;
         for (i, change) in writes.iter().enumerate().rev() {
-            if i < applied && change.old.as_ref() != Some(&change.target) && let Err(e) = fs::remove_file(&change.target) {
-                eprintln!("笔记没恢复到写入前 {}：{e}", change.target.display());
+            if i < applied && change.text.is_some() && change.old.as_ref() != Some(&change.target) && let Err(e) = fs::remove_file(&change.target) {
+                eprintln!("文件没恢复到写入前 {}：{e}", change.target.display());
                 restored = false;
             }
             let backup = stage.join(format!("old-{i}"));
             if let Some(old) = &change.old && backup.exists() && let Err(e) = fs::rename(&backup, old) {
-                eprintln!("笔记没恢复到写入前 {}：{e}", old.display());
+                eprintln!("文件没恢复到写入前 {}：{e}", old.display());
                 restored = false;
             }
         }
         if !restored {
-            return Err(format!("笔记写入失败，部分文件未能恢复，暂存目录：{}", stage.display()));
+            return Err(format!("写入失败，部分文件未能恢复，暂存目录：{}", stage.display()));
         }
     }
     if let Err(e) = fs::remove_dir_all(&stage) {
-        eprintln!("笔记暂存目录没清掉 {}：{e}", stage.display());
+        eprintln!("文件暂存目录没清掉 {}：{e}", stage.display());
     }
     done?;
     let mut paths = Vec::new();
-    for change in &writes {
+    for change in writes {
         if let Some(old) = change.old.as_ref().filter(|p| **p != change.target).and_then(|p| studio.rel(p)) {
             studio_watch::wrote(studio, &old, None);
             paths.push(old);
         }
         if let Some(rel) = studio.rel(&change.target) {
-            studio_watch::wrote(studio, &rel, Some(crate::kb::index::sig(&change.text)));
+            studio_watch::wrote(studio, &rel, change.text.as_deref().map(crate::kb::index::sig));
             paths.push(rel);
         }
     }
@@ -321,16 +444,10 @@ fn write(data: &Path, studio: &Studio, id: Option<&str>, draft: Draft, client: &
         studio_index::sync(&c, studio, &paths, false, false)?;
         Ok(c)
     });
-    drop(guard);
-    let similar = indexed.and_then(|c| {
-        let local = LocalModels::detect(studio.llm());
-        let vectors = studio_index::fill(&c, studio, &local, Some(&path), false)?;
-        studio_index::similar(&c, studio, &path, vectors)
-    }).unwrap_or_else(|e| {
-        eprintln!("笔记没建好索引：{e}");
-        Vec::new()
-    });
-    Ok(Saved { id, path, warnings, similar })
+    if let Err(e) = &indexed {
+        eprintln!("文件没建好索引：{e}");
+    }
+    Ok(indexed.ok())
 }
 
 /// 查已经建好索引的笔记，交回相近笔记的编号。

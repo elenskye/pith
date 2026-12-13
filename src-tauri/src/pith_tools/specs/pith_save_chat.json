@@ -1,0 +1,81 @@
+{
+  "name": "pith_save_chat",
+  "title": "存对话",
+  "description": "把一段完整对话存进当前客户端所属的文件夹。相同正文只存一份。",
+  "details": "发言者可以用小标题或粗体来区分。文件名用本地日期和标题，同名时加序号。相同正文跨标题也只存一份；返回原路径。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "title": {
+        "type": "string",
+        "description": "对话标题"
+      },
+      "markdown": {
+        "type": "string",
+        "description": "带发言角色的对话 Markdown"
+      },
+      "model": {
+        "type": "string",
+        "description": "本次调用所用模型的官方编号"
+      }
+    },
+    "required": [
+      "title",
+      "markdown"
+    ]
+  },
+  "result": "Studio 相对路径及是否返回已有对话。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string"
+      },
+      "duplicate": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "path",
+      "duplicate"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "title": "抽样复盘",
+        "markdown": "## 用户\n怎样控制偏差？\n\n## 助手\n检查抽样框。"
+      },
+      "expect": {
+        "contains": "已存对话",
+        "data": {
+          "duplicate": false
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,108 @@
+{
+  "name": "pith_supersede",
+  "title": "标记取代",
+  "description": "把新笔记标成取代旧笔记。两篇都保留，正文照旧。",
+  "details": "在新笔记的头部写 supersedes，记一次修改。两篇必须已经存在，编号也必须不同。仍可在日志里撤回关系。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "new": {
+        "type": "string",
+        "description": "笔记编号，如 n-20261201-0001"
+      },
+      "old": {
+        "type": "string",
+        "description": "笔记编号，如 n-20261201-0001"
+      }
+    },
+    "required": [
+      "new",
+      "old"
+    ]
+  },
+  "result": "新笔记的路径、新旧编号。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string"
+      },
+      "new": {
+        "type": "string"
+      },
+      "old": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "new",
+      "old"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "not_found",
+      "message": "找不到指定内容。",
+      "hint": "请先搜索，再核对编号或路径。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "这份修改未通过校验。",
+      "hint": "请照拒绝原因修改后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "new": "n-20261201-0001",
+        "old": "n-20261201-0002"
+      },
+      "expect": {
+        "contains": "已标记取代"
+      }
+    },
+    {
+      "args": {
+        "new": "n-20261201-0001",
+        "old": "n-20261201-9999"
+      },
+      "expect": {
+        "error": "not_found"
+      }
+    },
+    {
+      "args": {
+        "new": "n-20261201-0001",
+        "old": "n-20261201-0001"
+      },
+      "expect": {
+        "error": "rejected"
+      }
+    }
+  ]
+}

@@ -1,0 +1,143 @@
+{
+  "name": "pith_search",
+  "title": "搜 Studio 和原文",
+  "description": "按词搜索笔记、对话、技能和知识库段落。要找文献库条目用 pith_library_search。",
+  "details": "知识库段落有本地向量索引时兼用语义检索，只有按词索引时也能找。总数受 limit 限制，各类轮流取命中，再按类列出。笔记、对话和技能用 pith_read，原文段落用 pith_read_source。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "q": {
+        "type": "string",
+        "description": "搜索词"
+      },
+      "kinds": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": [
+            "note",
+            "chat",
+            "skill",
+            "source"
+          ]
+        },
+        "description": "要找的内容类别，默认全选",
+        "maxItems": 4,
+        "default": [
+          "note",
+          "chat",
+          "skill",
+          "source"
+        ]
+      },
+      "limit": {
+        "type": "integer",
+        "description": "总命中数上限",
+        "minimum": 1,
+        "maximum": 30,
+        "default": 10
+      }
+    },
+    "required": [
+      "q"
+    ]
+  },
+  "result": "各类命中、摘要和读取目标。原文另带材料编号、原文位置及有记录时的物理页码。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "hits": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "snippet": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "material": {
+              "type": "integer"
+            },
+            "locator": {
+              "type": "string"
+            },
+            "pdf_page": {
+              "type": "integer"
+            },
+            "via": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "target",
+            "title",
+            "snippet"
+          ]
+        }
+      }
+    },
+    "required": [
+      "hits"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "q": "抽样",
+        "kinds": [
+          "note"
+        ]
+      },
+      "expect": {
+        "contains": "n-20261201-0001"
+      }
+    },
+    {
+      "args": {
+        "q": "抽样",
+        "kinds": [
+          "source"
+        ]
+      },
+      "expect": {
+        "contains": "[P1]"
+      }
+    }
+  ]
+}

@@ -45,7 +45,7 @@ pub(crate) fn visible(rel: &str) -> bool {
     rel.split('/').all(|s| !s.starts_with('.') && !s.contains('\\'))
 }
 
-fn kind(rel: &str) -> Option<&'static str> {
+pub(crate) fn kind(rel: &str) -> Option<&'static str> {
     let (tree, _) = rel.split_once('/')?;
     let path = Path::new(rel);
     match tree {
@@ -88,7 +88,7 @@ fn heading(body: &str) -> Option<&str> {
 }
 
 /// 不沿软链接读文件，也不把不可读的目录误当成已删除。
-fn current(studio: &Studio, rel: &str) -> io::Result<Option<(PathBuf, fs::Metadata)>> {
+pub(crate) fn current(studio: &Studio, rel: &str) -> io::Result<Option<(PathBuf, fs::Metadata)>> {
     let mut path = studio.root.clone();
     let mut meta = None;
     for part in rel.split('/') {
@@ -103,7 +103,7 @@ fn current(studio: &Studio, rel: &str) -> io::Result<Option<(PathBuf, fs::Metada
     Ok(meta.map(|m| (path, m)))
 }
 
-fn collect(studio: &Studio, rel: &str, files: &mut BTreeMap<String, (PathBuf, fs::Metadata)>) -> io::Result<()> {
+pub(crate) fn collect(studio: &Studio, rel: &str, files: &mut BTreeMap<String, (PathBuf, fs::Metadata)>) -> io::Result<()> {
     if !visible(rel) || files.contains_key(rel) {
         return Ok(());
     }
@@ -314,20 +314,23 @@ pub(crate) struct Hit {
     pub(crate) path: String,
     pub(crate) title: String,
     pub(crate) snippet: String,
+    #[serde(skip)]
+    pub(crate) note: Option<String>,
 }
 
-fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Option<(&str, &str)>) -> Result<Vec<(Hit, Option<String>)>, String> {
+fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Option<(&str, &str)>, kind: Option<&str>) -> Result<Vec<Hit>, String> {
     let mut st = c.prepare(
         "SELECT f.kind, f.path, f.title, snippet(studio_fts, 1, char(1), char(2), '…', 16), s.raw, f.note
            FROM search.studio_fts s JOIN search.studio_files f ON f.rowid = s.rowid
           WHERE f.root = ?1 AND studio_fts MATCH ?2 AND
-                (?4 IS NULL OR (f.note IS NOT NULL AND f.path <> ?4 AND f.note <> ?5))
+                (?4 IS NULL OR (f.note IS NOT NULL AND f.path <> ?4 AND f.note <> ?5)) AND
+                (?6 IS NULL OR f.kind = ?6)
           ORDER BY CASE WHEN f.kind = 'note' AND f.rowid IN
                 (SELECT rowid FROM search.studio_fts WHERE studio_fts MATCH 'title : (' || ?2 || ')')
                 THEN 0 ELSE 1 END, bm25(studio_fts, 8, 1), f.path LIMIT ?3",
     ).map_err(err)?;
     let (exclude, id) = note.unzip();
-    st.query_map(params![studio.root.to_string_lossy(), query, limit as i64, exclude, id], |r| {
+    st.query_map(params![studio.root.to_string_lossy(), query, limit as i64, exclude, id, kind], |r| {
         let raw: String = r.get(4)?;
         let excerpt: String = r.get(3)?;
         let title: String = r.get(2)?;
@@ -346,16 +349,20 @@ fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Opt
         } else {
             title.clone()
         };
-        Ok((Hit { kind: r.get(0)?, path: r.get(1)?, title, snippet }, r.get(5)?))
+        Ok(Hit { kind: r.get(0)?, path: r.get(1)?, title, snippet, note: r.get(5)? })
     }).map_err(err)?.collect::<Result<_, _>>().map_err(err)
 }
 
 pub(crate) fn query(c: &Connection, studio: &Studio, q: &str, limit: usize) -> Result<Vec<Hit>, String> {
+    query_kind(c, studio, q, limit, None)
+}
+
+pub(crate) fn query_kind(c: &Connection, studio: &Studio, q: &str, limit: usize, kind: Option<&str>) -> Result<Vec<Hit>, String> {
     let parsed = search::parse_query(q);
     if parsed.fts.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
-    Ok(keyword(c, studio, &parsed.fts.join(" "), limit.min(100), None)?.into_iter().map(|(hit, _)| hit).collect())
+    keyword(c, studio, &parsed.fts.join(" "), limit.min(100), None, kind)
 }
 
 pub(crate) fn similar(c: &Connection, studio: &Studio, path: &str, use_vectors: bool) -> Result<Vec<String>, String> {
@@ -394,7 +401,7 @@ pub(crate) fn similar(c: &Connection, studio: &Studio, path: &str, use_vectors: 
     if fts.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(keyword(c, studio, &fts, 3, Some((path, &id)))?.into_iter().filter_map(|(_, id)| id).collect())
+    Ok(keyword(c, studio, &fts, 3, Some((path, &id)), None)?.into_iter().filter_map(|hit| hit.note).collect())
 }
 
 #[tauri::command(async)]

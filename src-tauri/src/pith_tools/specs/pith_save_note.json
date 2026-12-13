@@ -1,0 +1,135 @@
+{
+  "name": "pith_save_note",
+  "title": "存笔记",
+  "description": "把一个有依据的结论存成 Studio 里的笔记，或改一篇已有的；有说法相近的照样存下，并交回它们的编号。",
+  "details": "一篇写一件事。头部填写 claim、confidence，可填 answers、as_of 和 supersedes。正文须有「结论」「依据」或 Conclusion、Evidence。中文建议 600 字以内，英文建议 400 词以内，超过两倍会退回。程序填写编号、客户端、模型和修改记录。合并已有笔记用 pith_merge_notes。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "markdown": {
+        "type": "string",
+        "description": "带 YAML 头部和正文的完整 Markdown"
+      },
+      "model": {
+        "type": "string",
+        "description": "本次调用所用模型的官方编号"
+      },
+      "id": {
+        "type": "string",
+        "description": "笔记编号，如 n-20261201-0001"
+      }
+    },
+    "required": [
+      "markdown",
+      "model"
+    ]
+  },
+  "result": "编号、Studio 相对路径、警告和相似笔记的编号与主张。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "path": {
+        "type": "string"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "similar": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "claim": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "claim"
+          ]
+        }
+      }
+    },
+    "required": [
+      "id",
+      "path",
+      "warnings",
+      "similar"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "not_found",
+      "message": "找不到指定内容。",
+      "hint": "请先搜索，再核对编号或路径。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "这份修改未通过校验。",
+      "hint": "请照拒绝原因修改后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "markdown": "---\nclaim: 抽样需要检查覆盖范围\nconfidence: 高\n---\n## 结论\n覆盖不足会引入偏差。\n## 依据\n试访记录。",
+        "model": "claude-opus-4-1"
+      },
+      "expect": {
+        "contains": "已存笔记"
+      }
+    },
+    {
+      "args": {
+        "markdown": "---\nclaim: 抽样需要检查覆盖范围\nconfidence: 高\n---\n## 结论\n覆盖不足会引入偏差。\n## 依据\n试访记录。",
+        "model": "claude-opus-4-1",
+        "id": "n-20261201-9999"
+      },
+      "expect": {
+        "error": "not_found"
+      }
+    },
+    {
+      "args": {
+        "markdown": "只有正文",
+        "model": "claude-opus-4-1"
+      },
+      "expect": {
+        "error": "rejected"
+      }
+    }
+  ]
+}

@@ -103,11 +103,23 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<(), Stri
         }
     };
     let round = entry.round.as_ref().ok_or("这条日志没有快照，撤不了。")?;
-    let dir = studio.notes();
-    if round.project != undo::STUDIO || !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
-        || round.folders.len() != 1 || Path::new(&round.folders[0].root) != dir
+    let tree = match (entry.kind.as_str(), entry.path.split_once('/')) {
+        ("note", Some(("Notes", _))) => "Notes",
+        ("skill", Some(("Skills", _))) => "Skills",
+        ("chat", Some(("Chats", _))) => {
+            let (folder, _) = entry.path.rsplit_once('/').ok_or("对话日志的位置有误。")?;
+            if folder == "Chats" {
+                return Err("对话日志缺少家族目录。".into());
+            }
+            folder
+        }
+        _ => return Err("Studio 日志的位置有误。".into()),
+    };
+    let dir = studio.abs(tree).filter(|_| crate::studio_index::visible(tree)).ok_or("Studio 日志的位置有误。")?;
+    if round.project != undo::STUDIO || round.folders.len() != 1 || Path::new(&round.folders[0].root) != dir
+        || !crate::studio_index::current(studio, tree).map_err(crate::common::err)?.is_some_and(|(_, m)| m.is_dir())
     {
-        return Err("笔记目录已变，撤不了这条日志。".into());
+        return Err("Studio 目录已变，撤不了这条日志。".into());
     }
 
     let mut log = open(studio)?;
@@ -118,7 +130,7 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<(), Stri
     };
     match undo::undo(data, round, false)? {
         Undone::Done(_) => {
-            let paths: Vec<_> = round.files.iter().map(|f| format!("Notes/{}", f.path)).collect();
+            let paths: Vec<_> = round.files.iter().map(|f| format!("{tree}/{}", f.path)).collect();
             for rel in &paths {
                 if let Some(p) = studio.abs(rel) {
                     let hash = fs::read_to_string(p).ok().map(|text| crate::kb::index::sig(&text));
@@ -126,7 +138,7 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<(), Stri
                 }
             }
             if let Err(e) = crate::studio_index::open(data).and_then(|c| crate::studio_index::sync(&c, studio, &paths, false, false)) {
-                eprintln!("撤回后的笔记没建好索引：{e}");
+                eprintln!("撤回后的文件没建好索引：{e}");
             }
             append(&mut log, &reverted).map_err(|e| format!("文件已撤回，{e}"))
         }

@@ -332,6 +332,11 @@ fn new_head(name: &str, body: &str) -> String {
 
 /// 改站主的技能：有就换正文（`---` 头照旧），没有就新建一份（名字照项目技能的规矩；同名的文件夹已经在了不盖）
 pub fn save_user(data: &Path, studio: &Studio, name: &str, body: &str) -> Result<(), String> {
+    let (folder, text) = user_edit(studio, name, body)?;
+    snapped(data, studio, || write_user(studio, &folder, &text))
+}
+
+fn user_edit(studio: &Studio, name: &str, body: &str) -> Result<(String, String), String> {
     let name = name.trim();
     if plugins::builtin_skills().iter().any(|s| s.name == name) || name.contains(':') {
         return Err("自带的技能改不了：先复制一份。".into());
@@ -354,7 +359,57 @@ pub fn save_user(data: &Path, studio: &Studio, name: &str, body: &str) -> Result
     };
     let text = compose(&old, name, body);
     check(&text, name, "user")?;
-    snapped(data, studio, || write_user(studio, &folder, &text))
+    Ok((folder, text))
+}
+
+/// 工具保存走同一套技能校验，快照和日志一起记。
+pub(crate) fn save_user_logged(data: &Path, studio: &Studio, name: &str, body: &str, client: &str) -> Result<String, crate::notes::EditError> {
+    use crate::notes::{self, EditError, LogEntry, Write};
+    use crate::studio_index::current;
+
+    let (head, _) = notes::markdown::split_head(body).map_err(EditError::Rejected)?;
+    let fields = notes::markdown::yaml(head).map_err(EditError::Rejected)?;
+    if fields["name"].as_str() != Some(name) {
+        return Err(EditError::Rejected("SKILL.md 的 YAML 头部须填写相同的 name。".into()));
+    }
+    let _guard = notes::WRITING.lock().map_err(|_| "技能暂不能写，请重开 Pith。")?;
+    if !current(studio, "Skills").map_err(crate::common::err)?.is_some_and(|(_, m)| m.is_dir()) {
+        return Err("技能目录请用实际文件夹。".into());
+    }
+    let folder = format!("Skills/{name}");
+    let requested = format!("{folder}/SKILL.md");
+    let validate_location = |folder: &str, path: &str| {
+        // 缺文件可以新建，软链接或同名的其他文件拒绝写入。
+        for rel in [folder, path] {
+            let abs = studio.abs(rel).filter(|_| crate::studio_index::visible(rel)).ok_or("技能位置有误。")?;
+            match std::fs::symlink_metadata(abs) {
+                Ok(m) if if rel == folder { m.is_dir() } else { m.is_file() } => {}
+                Ok(_) => return Err(EditError::Rejected("请把技能放在实际文件夹和文件里。".into())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(crate::common::err(e).into()),
+            }
+        }
+        Ok(())
+    };
+    validate_location(&folder, &requested)?;
+    let (folder, text) = user_edit(studio, name, body).map_err(|reason| {
+        if reason.starts_with("读不了：") { EditError::Failed(reason) } else { EditError::Rejected(reason) }
+    })?;
+    let folder = format!("Skills/{folder}");
+    let path = format!("{folder}/SKILL.md");
+    validate_location(&folder, &path)?;
+    let target = studio.abs(&path).ok_or("技能位置有误。")?;
+    let old = match std::fs::read_to_string(&target) {
+        Ok(old) if old == text => return Ok(path),
+        Ok(_) => Some(target.clone()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(crate::common::err(e).into()),
+    };
+    let entry = LogEntry { id: crate::common::new_uid()?, at: crate::text::now_iso(),
+        action: if old.is_some() { "update" } else { "save" }.into(), kind: "skill".into(), path: path.clone(),
+        note: None, title: name.into(), client: client.into(), model: String::new(), deleted: false, round: None, undoes: None };
+    let _ = notes::commit_files(data, studio, &studio.skills(), &[Write { old, target, text: Some(text) }], entry, true)?;
+    Ok(path)
 }
 
 /// 新建一份站主的技能（说明书里的「＋」）：名字照项目技能的规矩整理（小写、空格和 `_` 换成 `-`）再校验；

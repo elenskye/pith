@@ -207,7 +207,7 @@ pub fn search(db: &impl Db, local: &LocalModels, query: &str, kbs: &[String], li
     if q.is_empty() {
         return Err("要给搜索词。".into());
     }
-    let limit = limit.clamp(1, 20);
+    let limit = limit.clamp(1, 30);
     let (scope, materials) = db.with(|c| {
         let s = scope(c, kbs)?;
         Ok((s.clone(), count(c, &s)?))
@@ -429,6 +429,15 @@ pub fn pdf_at_of(p: &Passage, s: &Source) -> String {
     match (p.attachment, s.pdf_file, p.pdf_page) {
         (None, Some(f), Some(n)) => format!(" · {} 物理第 {n} 页", super::files::file_id(f)),
         _ => pdf_at(p),
+    }
+}
+
+/// 来源还没挂上文件编号时，也交回入库时记下的物理页码。
+pub(crate) fn physical_page(p: &Passage, s: Option<&Source>) -> String {
+    let label = s.map_or_else(|| pdf_at(p), |s| pdf_at_of(p, s));
+    match p.pdf_page {
+        Some(page) if label.is_empty() => format!(" · 物理第 {page} 页"),
+        _ => label,
     }
 }
 

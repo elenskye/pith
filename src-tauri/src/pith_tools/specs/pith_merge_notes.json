@@ -1,0 +1,123 @@
+{
+  "name": "pith_merge_notes",
+  "title": "合并笔记",
+  "description": "把两篇已有笔记合成一篇，保留 keep 的编号，删掉 drop，并改其他笔记的相关链接。",
+  "details": "markdown 按存笔记的规矩填写合并后的全文。其他笔记指向 drop 的文件名双链、编号双链及 supersedes 一起改。在日志里一回撤销。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "keep": {
+        "type": "string",
+        "description": "笔记编号，如 n-20261201-0001"
+      },
+      "drop": {
+        "type": "string",
+        "description": "笔记编号，如 n-20261201-0001"
+      },
+      "markdown": {
+        "type": "string",
+        "description": "带 YAML 头部和正文的完整 Markdown"
+      },
+      "model": {
+        "type": "string",
+        "description": "本次调用所用模型的官方编号"
+      }
+    },
+    "required": [
+      "keep",
+      "drop",
+      "markdown",
+      "model"
+    ]
+  },
+  "result": "保留的编号、路径、改了关系的笔记路径和警告。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "path": {
+        "type": "string"
+      },
+      "changed": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "id",
+      "path",
+      "changed",
+      "warnings"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "not_found",
+      "message": "找不到指定内容。",
+      "hint": "请先搜索，再核对编号或路径。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "这份修改未通过校验。",
+      "hint": "请照拒绝原因修改后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "keep": "n-20261201-0001",
+        "drop": "n-20261201-0002",
+        "markdown": "---\nclaim: 抽样方法\nconfidence: 高\n---\n## 结论\n分层可以改善覆盖。\n## 依据\n对照试访记录。",
+        "model": "claude-opus-4-1"
+      },
+      "expect": {
+        "contains": "已合并到"
+      }
+    },
+    {
+      "args": {
+        "keep": "n-20261201-0001",
+        "drop": "n-20261201-9999",
+        "markdown": "---\nclaim: 抽样方法\nconfidence: 高\n---\n## 结论\n分层可以改善覆盖。\n## 依据\n对照试访记录。",
+        "model": "claude-opus-4-1"
+      },
+      "expect": {
+        "error": "not_found"
+      }
+    }
+  ]
+}

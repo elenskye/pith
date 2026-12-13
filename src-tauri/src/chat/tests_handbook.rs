@@ -483,7 +483,7 @@ fn skill_saves_and_deletes_can_be_undone() {
     assert!(!file.exists());
     assert!(undo::undo_last(&data, &skills, false).is_err(), "没有能撤销的了");
     // 不拍的地方
-    for off in [st.library(), st.sources(), st.chats("Pith"), st.root.clone()] {
+    for off in [st.library(), st.sources(), st.root.clone()] {
         assert!(undo::before_write(&data, &st, &off).is_err(), "{}", off.display());
     }
 }

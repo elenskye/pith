@@ -25,6 +25,7 @@ mod local;
 mod metadata;
 mod net;
 pub mod notes;
+mod pith_tools;
 mod originals;
 mod paths;
 mod pdf;

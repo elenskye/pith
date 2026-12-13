@@ -1,0 +1,126 @@
+{
+  "name": "pith_citation",
+  "title": "拿题录",
+  "description": "按文献库条目编号取 CSL-JSON 或简短题录。正式参考文献的样式由 Word 处理。",
+  "details": "最多给 50 个编号。部分找不到时仍交回能找到的条目，缺的列在 missing；全找不到时报错。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "ids": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "description": "文献库条目编号",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "description": "pith_library_search 返回的条目编号",
+        "maxItems": 50
+      },
+      "format": {
+        "type": "string",
+        "description": "CSL-JSON 或一行一条的简短题录",
+        "enum": [
+          "csl-json",
+          "brief"
+        ],
+        "default": "csl-json"
+      }
+    },
+    "required": [
+      "ids"
+    ]
+  },
+  "result": "指定格式的题录数组和找不到的编号。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "format": {
+        "type": "string"
+      },
+      "items": {
+        "type": "array"
+      },
+      "missing": {
+        "type": "array",
+        "items": {
+          "type": "integer"
+        }
+      }
+    },
+    "required": [
+      "format",
+      "items",
+      "missing"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "not_found",
+      "message": "找不到指定内容。",
+      "hint": "请先搜索，再核对编号或路径。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "ids": [
+          1,
+          99999
+        ]
+      },
+      "expect": {
+        "contains": "抽样手册",
+        "data": {
+          "missing": [
+            99999
+          ]
+        }
+      }
+    },
+    {
+      "args": {
+        "ids": [
+          1
+        ],
+        "format": "brief"
+      },
+      "expect": {
+        "contains": "《抽样手册》"
+      }
+    },
+    {
+      "args": {
+        "ids": [
+          99999
+        ]
+      },
+      "expect": {
+        "error": "not_found"
+      }
+    }
+  ]
+}

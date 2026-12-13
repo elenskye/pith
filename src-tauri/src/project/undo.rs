@@ -874,10 +874,9 @@ pub struct StudioWrite {
     at: u64,
 }
 
-/// 这个文件夹能不能拍：在 Studio 里，不是原件、本机模型、命令行工具（`studio::SEALED`），也不是从库里写出来的 `Chats/Pith/`
+/// 这个文件夹能不能拍：在 Studio 里，不是原件、本机模型、命令行工具（`studio::SEALED`）
 fn snappable(studio: &crate::studio::Studio, folder: &Path) -> bool {
-    let off = studio.sealed().into_iter().chain([studio.chats("Pith")]);
-    folder.starts_with(&studio.root) && folder != studio.root && !off.into_iter().any(|o| folder.starts_with(&o))
+    folder.starts_with(&studio.root) && folder != studio.root && !studio.sealed().into_iter().any(|o| folder.starts_with(&o))
 }
 
 /// Pith 改 Studio 下一个文件夹里的文件之前拍一份（不挡着写：机器上没有 git 交回 None，拍不成交回错，调用方记一句照样写）
@@ -916,19 +915,24 @@ fn write_log(data: &Path, rounds: &[Round]) -> Result<(), String> {
 }
 
 impl StudioWrite {
-    /// 写完了：拍「之后」，改了东西就记下这一回（交回它；什么都没改交回 None）
-    pub fn finish(self) -> Option<Round> {
+    /// 写完了：拍「之后」，交回快照；日志由调用方记。
+    pub(crate) fn capture(&self) -> Option<Round> {
         let after = self.shadow.tree("after").ok()?;
         let changes = self.shadow.round_changes(&self.before, &after, self.at).unwrap_or_default();
         if changes.is_empty() {
             return None;
         }
-        let round = Round {
+        Some(Round {
             project: STUDIO.into(),
-            folders: vec![Folder { root: self.shadow.root.to_string_lossy().into_owned(), before: self.before, after, at: self.at }],
+            folders: vec![Folder { root: self.shadow.root.to_string_lossy().into_owned(), before: self.before.clone(), after, at: self.at }],
             files: changes,
             undone: false,
-        };
+        })
+    }
+
+    /// 写完了：拍「之后」并记进文件夹的撤回记录。
+    pub fn finish(self) -> Option<Round> {
+        let round = self.capture()?;
         let mut log = read_log(&self.data);
         log.push(round.clone());
         let extra = log.len().saturating_sub(STUDIO_KEEP);

@@ -34,6 +34,12 @@ pub(crate) fn yaml(head: &str) -> Result<Yaml, String> {
     Ok(docs.remove(0))
 }
 
+pub(super) fn replace_head(fields: &Yaml, body: &str) -> Result<String, String> {
+    let mut head = String::new();
+    yaml_rust2::YamlEmitter::new(&mut head).dump(fields).map_err(crate::common::err)?;
+    Ok(format!("{head}\n---\n{body}"))
+}
+
 impl Draft {
     pub fn from_markdown(text: &str) -> Result<Self, String> {
         let (head, body) = split_head(text)?;

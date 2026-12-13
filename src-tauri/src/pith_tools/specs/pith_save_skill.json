@@ -1,0 +1,76 @@
+{
+  "name": "pith_save_skill",
+  "title": "存技能",
+  "description": "用完整 SKILL.md 新建或覆写站主的技能，自带技能不能改。",
+  "details": "name 用小写字母、数字、连字符，最长 64 个，连字符不能在首尾。SKILL.md 的 YAML name 要对应，正文写清何时用和怎么用。文件最多 64 KB。站主可以在日志里撤回修改。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "技能名，和 YAML 头部里的 name 一致"
+      },
+      "body": {
+        "type": "string",
+        "description": "完整 SKILL.md，含 YAML 头部"
+      }
+    },
+    "required": [
+      "name",
+      "body"
+    ]
+  },
+  "result": "技能的 Studio 相对路径。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "path"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "这份修改未通过校验。",
+      "hint": "请照拒绝原因修改后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "name": "sampling-guide",
+        "body": "---\nname: sampling-guide\ndescription: 检查抽样覆盖。\n---\n\n先记下总体与抽样框。"
+      },
+      "expect": {
+        "contains": "Skills/sampling-guide/SKILL.md"
+      }
+    }
+  ]
+}

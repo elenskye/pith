@@ -4,7 +4,8 @@
 
 ## 现在（2026-12-13）
 
-- **3.1.0 第 1、2、3 期做完**（Opus 会话；版本号已是 3.1.0；没装正式版，正式版还是 3.0.0）。等站主说进第 4 期「Pith 的工具」。这一轮的实现交给 Codex CLI（`gpt-6.2-sol` high）写，我写简报、审代码、改了几处、跑的检查。
+- **3.1.0 第 4 期「Pith 的工具」做完，改动留在工作区。** `src-tauri/src/pith_tools/` 有 11 份工具清单、统一调用入口和测试。`lib.rs` 登记模块，MCP 接入排在第 5 期。正式版仍是 3.0.0。
+- 第 4 期复用 `notes/`、`chat/handbook.rs`、`project/undo.rs` 的写入和快照，技能、对话也能从 Studio 日志撤回。`studio_index.rs` 支持按类筛选，`kb/read.rs` 和 `kb/retrieve.rs` 给新工具附物理 PDF 页码。知识库原有的 Agent 读法照旧。
 - **第 1 期 常驻**（`window.rs`、`autostart.rs`；规矩 `docs/decisions/product.md`「常驻」）：菜单栏图标「打开 Pith」「退出 Pith」；关主窗口时程序坞图标一起藏；设置 › 外观「开机自启」（LaunchAgent 带 `--hidden`，登录时不开窗口）；开发版默认不建菜单栏图标（`PITH_TRAY=1` 才建）。同一轮修了正式版装 gcloud 进度一直 0（ureq 没指 TLS、碰 https 就 panic），把仓库里的 gcloud 挪进了 `~/Documents/Studio/CLI/gcloud`。
 - **第 2 期 笔记**（`notes/`；规矩 `docs/decisions/data.md`「笔记」，做法 `docs/architecture.md`「Studio 和原件」）：
   - `Notes/<claim>.md`（站主定），头部字段照简报第六节，程序填的覆盖 Agent 写的，`model` 对官方编号表（网关推荐清单 + `notes/markdown.rs` 的静态表），对不上记 `unknown`；`sources` 从正文收 `[P…]`、`[W…]`、`[C…]`，范围展开。
@@ -18,8 +19,9 @@
   - ⌘K 多三类结果（笔记、对话、技能），点开用默认程序打开（站主定）。
 - 新依赖：`yaml-rust2`（读 YAML 头部）、`notify`（文件监听），登记在 `THIRD_PARTY.md`。
 
-### 这一轮自己定的
+### 这几期自己定的
 
+- 第 4 期：工具写入须能拍全这回改动，快照或日志失败时恢复文件。对话按正文去重，技能原样重存直接交回现有路径，两种情况都不加日志。搜索按类别轮流占总名额，再分组显示。`pith_read_source` 清单把段号声明为字符串，调用入口也接受整数段号。
 - 第 1 期：自启用 LaunchAgent 文件（不加依赖），开关真值看文件在不在；菜单栏图标用已批的 `pith.svg` 渲染，没在 Atelier 新画；开发版带 `--hidden` 却没菜单栏图标时照样开窗口。
 - 第 2 期：`id` 当天编号扫 `Notes/` 头部取最大 +1；`edits` 新建是 1；`confidence` 必填；语言按汉字数和英文单词数谁多定；`[P5–7]` 展开成 P5、P6、P7（最多 50 个，改了 `chat/calcs.rs` 的 `Group`）；没装 git 拍不成快照时照写、这条日志不能撤；日志列表里不显示「撤回」那一行本身。
 - 第 3 期：去抖 1.25 秒；Pith 自己写的 30 秒内按（路径, 内容哈希）认；向量服务没起时先只建按词的、30 秒后补；`answers` 空的不建向量；相似门槛 0.75（3.2.0 做激活时重新量）；⌘K 点开是默认程序打开（不是访达里显示）。
@@ -36,6 +38,8 @@
 
 ## 测试
 
+- 第 4 期在临时目录运行 `cargo test -p pith --lib --offline pith_tools`、`cargo test -p pith --lib --offline notes`、`cargo test -p pith --lib --offline studio`，分别通过 7、7、11 项。工具测试执行 11 份清单内的 22 个示例，并核对日志撤回后的文件字节。
+- `cargo test -p pith --lib --offline -- skill_saves_and_deletes_can_be_undone reading_context_chapters_outlines_and_translations` 通过 2 项。`cargo clippy -p pith --lib --tests --offline -- -D warnings` 通过。第 4 期未跑前端检查。真实本机向量服务的验收仍留到收尾。
 - `pnpm check`（2026-12-13，第 3 期提交前）：全过（Rust 全工作区 756 过、0 失败、36 忽略；前端 84 个；Word 插件 29 个）。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。
 - 新测试：`notes`（第六节验收三条、存改撤和日志对得上、编号、文件名、改名改双链）、`studio_watch`（真 notify：外面写进 `Notes/` 搜得到、相似找得出、记日志、叫醒入库；`Projects/`、`.pith/` 搜不到；源码里没有模型网关）、`window`、`autostart`、`cli_tools` 的 TLS。
 - `?mock`：第 1 期的「开机自启」开关看过；第 2、3 期的界面没看成（见上）。
@@ -68,5 +72,5 @@
 
 ## 下一轮
 
-1. 等站主说「进入下一期」：**3.1.0 第 4 期「Pith 的工具」**，由 Opus 会话做（站主让重活先交 Codex，`~/.claude/projects/.../memory/codex-as-heavy-subagent.md`）。先读 `CLAUDE.md`、本文件、`ROADMAP.md` 3.1.0 那张表的第 4 行、简报第二节第 6 条和第三节「功能」。存笔记的程序层（`notes::save`/`update`、`similar`）、搜（`studio_index::query`）已经有了，工具清单接上去。
+1. 等站主说「进入下一期」：**3.1.0 第 5 期「本机 MCP 和 Pith 工具页」**。从 `pith_tools::manifest`、`pith_tools::call` 和 `Family` 接入。第 4 期无需站主补资料。
 2. 有真窗口时把上面「留给审核看的」那几步顺手走一遍。

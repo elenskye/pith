@@ -1,0 +1,101 @@
+{
+  "name": "pith_library_search",
+  "title": "搜文献库",
+  "description": "在文献库里按词找条目和编号。查知识库段落用 pith_search。",
+  "details": "可以给题名、作者或关键词。要拿 CSL-JSON 或简短题录时，把结果里的条目编号交给 pith_citation。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "q": {
+        "type": "string",
+        "description": "题名、作者或关键词"
+      },
+      "limit": {
+        "type": "integer",
+        "description": "最多交回几条",
+        "minimum": 1,
+        "maximum": 50,
+        "default": 10
+      }
+    },
+    "required": [
+      "q"
+    ]
+  },
+  "result": "条目编号、题名、作者、年份、出处和类型。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer"
+            },
+            "title": {
+              "type": "string"
+            },
+            "creator": {
+              "type": "string"
+            },
+            "year": {
+              "type": "integer"
+            },
+            "container": {
+              "type": "string"
+            },
+            "item_type": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "creator",
+            "container",
+            "item_type"
+          ]
+        }
+      }
+    },
+    "required": [
+      "items"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "q": "抽样手册"
+      },
+      "expect": {
+        "contains": "条目 1"
+      }
+    }
+  ]
+}

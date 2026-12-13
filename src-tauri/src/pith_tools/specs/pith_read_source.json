@@ -1,0 +1,122 @@
+{
+  "name": "pith_read_source",
+  "title": "读原文",
+  "description": "按 P 段落编号读上下文或所在章，也可按材料编号翻章。返回段落位置和有记录的物理 PDF 页码。",
+  "details": "给 passage 或 material。用 material 和 chapter 指定一章，仅给 material 则返回目录或短材料全文。scope=chapter 用于读 passage 所在的章。限长时照提示从下一段继续。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "passage": {
+        "type": "string",
+        "description": "原文段落编号，如 P123；也接受数字编号"
+      },
+      "material": {
+        "type": "integer",
+        "description": "材料编号，由 pith_search 返回",
+        "minimum": 1,
+        "maximum": 9223372036854775807
+      },
+      "chapter": {
+        "type": "string",
+        "description": "材料中的章节名或章节号"
+      },
+      "scope": {
+        "type": "string",
+        "description": "上下文或所在整章",
+        "enum": [
+          "context",
+          "chapter"
+        ],
+        "default": "context"
+      },
+      "around": {
+        "type": "integer",
+        "description": "前后各读几段",
+        "minimum": 1,
+        "maximum": 8,
+        "default": 2
+      },
+      "translation": {
+        "type": "boolean",
+        "description": "附上已有的对照译文",
+        "default": false
+      }
+    },
+    "required": []
+  },
+  "result": "带位置和续读提示的 Markdown，以及所给的段落或材料编号。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "passage": {
+        "type": "integer"
+      },
+      "material": {
+        "type": "integer"
+      },
+      "markdown": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "markdown"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "not_found",
+      "message": "找不到指定内容。",
+      "hint": "请先搜索，再核对编号或路径。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "passage": "P1"
+      },
+      "expect": {
+        "contains": "物理第 7 页"
+      }
+    },
+    {
+      "args": {
+        "material": 1,
+        "chapter": "第一章"
+      },
+      "expect": {
+        "contains": "[P1]"
+      }
+    },
+    {
+      "args": {
+        "passage": "P999999"
+      },
+      "expect": {
+        "error": "not_found"
+      }
+    }
+  ]
+}
