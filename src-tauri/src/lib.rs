@@ -24,6 +24,7 @@ mod library;
 mod local;
 mod metadata;
 mod net;
+pub mod notes;
 mod originals;
 mod paths;
 mod pdf;
@@ -51,6 +52,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
+pub use studio::Studio;
 pub(crate) use edit::commands::{mutate, revert_step, undoable, undoable_kept};
 
 /// 后端用的运行时：App 里是 Wry；测试里是 Tauri 的模拟运行时（真实验收的驱动经它走真的命令函数，`chat::acceptance_app`）
@@ -491,6 +493,8 @@ pub fn run() {
             app_reveal_data_dir,
             studio::studio_home_set,
             studio::studio_reveal,
+            notes::notes_log,
+            notes::notes_log_undo,
             cli_tools::cli_status,
             cli_tools::cli_install,
             cli_tools::cli_path_set,

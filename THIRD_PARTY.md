@@ -10,6 +10,8 @@
 | tauri-plugin-opener / -dialog / -notification | 2.7.2 / 2.8.4 / 2.8.1 | MIT OR Apache-2.0 | 访达里显示、选文件、系统通知 | https://github.com/tauri-apps/plugins-workspace |
 | rusqlite（bundled、backup、session） | 0.41.1 | MIT | library.db；backup 用于恢复，session 用于文献库撤销 | https://github.com/rusqlite/rusqlite |
 | serde / serde_json | 1.0.229 / 1.0.154 | MIT OR Apache-2.0 | 序列化 | https://github.com/serde-rs |
+| yaml-rust2 | 0.13.2 | MIT OR Apache-2.0 | 读笔记、各家文件的 YAML 头部（3.1.0） | https://github.com/Ethiraric/yaml-rust2 |
+| notify | 9.0.0 | CC0-1.0 | 监听 Studio 和盯着的文件夹（macOS 走 FSEvents，3.1.0 替掉轮询） | https://github.com/notify-rs/notify |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | ULID 随机部分 | https://github.com/rust-random/getrandom |
 | biblatex | 0.12.0 | MIT OR Apache-2.0 | 解析 BibTeX | https://github.com/typst/biblatex |
 | sha2 / md-5 | 0.11.1 / 0.11.0 | MIT OR Apache-2.0 | 附件的 SHA-256 / MD5 | https://github.com/RustCrypto/hashes |

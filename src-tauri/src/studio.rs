@@ -40,6 +40,10 @@ impl Studio {
     pub fn sources(&self) -> PathBuf {
         self.root.join("Sources")
     }
+    /// 站主的笔记
+    pub fn notes(&self) -> PathBuf {
+        self.root.join("Notes")
+    }
     /// 站主的技能
     pub fn skills(&self) -> PathBuf {
         self.root.join("Skills")

@@ -1132,6 +1132,22 @@ export type ChatSummaryMark = { upto: number; text: string };
 export type ChatContext = { window: number; system: number; tools: number; summary: number; chat: number; used: number; threshold: number; canCompact: boolean };
 /** 一回改的文件（kind：create 新建 / modify 改 / delete 删；主文件夹里是相对路径）；undone：撤销过了 */
 export type ChatUndo = { project: string; files: { path: string; kind: "create" | "modify" | "delete" }[]; undone?: boolean };
+
+export type NotesLogRow = {
+  id: string;
+  at: string;
+  action: "save" | "update" | "undo";
+  kind: string;
+  path: string;
+  note?: string;
+  title: string;
+  client: string;
+  model: string;
+  round?: ChatUndo & { folders: { root: string; before: string; after: string; at: number }[] };
+  undoes?: string;
+  undone: boolean;
+  can_undo: boolean;
+};
 /** 撤销的结果：done；没做是因为这些文件后来又改过（changed），问过站主带 force 再调 */
 export type UndoReply = { done: boolean; count: number; changed: string[] };
 /** 这段对话用到的资料（证据账里 cited 的，按资料分组） */
@@ -1481,6 +1497,8 @@ export const api = {
   /** 换 Studio 的位置（null：回到默认），交回新位置；原件不搬，换之前站主自己挪 */
   studioHomeSet: (path: string | null) => invoke<string>("studio_home_set", { path }),
   studioReveal: () => invoke<void>("studio_reveal"),
+  notesLog: (limit?: number) => invoke<NotesLogRow[]>("notes_log", { limit: limit ?? null }),
+  notesLogUndo: (entry: string) => invoke<void>("notes_log_undo", { entry }),
   overview: () => invoke<Overview>("library_overview"),
   itemsList: (query: ListQuery) => invoke<ListRow[]>("items_list", { query }),
   tagsList: () => invoke<TagCount[]>("tags_list"),

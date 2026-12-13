@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { api, type BackupInfo, type RestoreReport } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
-import { backupLabel, formatSize } from "@/library/labels";
+import { backupLabel, formatSize, formatTime } from "@/library/labels";
 import { ExportSection, RestoreResult } from "@/settings/Transfer";
 import { WordSettingsSection } from "@/settings/WordSettings";
 import { CiteStylesSection, ZoteroConvertSection } from "@/settings/CiteSettings";
@@ -26,7 +26,10 @@ export function SettingsPage({ section, onKeys, onRestored }: { section: Setting
       const dir = await api.pickFolder("Studio", info.data?.studioDir);
       if (dir) await api.studioHomeSet(dir);
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["appInfo"] }),
+    onSuccess: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ["appInfo"] }),
+      qc.invalidateQueries({ queryKey: ["notesLog"] }),
+    ]),
   });
   const rebuild = useMutation({ mutationFn: api.searchRebuild });
   const [restoring, setRestoring] = useState<string | null>(null);
@@ -162,5 +165,42 @@ export function SettingsPage({ section, onKeys, onRestored }: { section: Setting
 
       {section === "format" && <AgentSettingsSection onKeys={onKeys} />}
     </div>
+  );
+}
+
+export function NotesLogSection() {
+  const qc = useQueryClient();
+  const { notify } = useUi();
+  const log = useQuery({ queryKey: ["notesLog"], queryFn: () => api.notesLog() });
+  const undo = useMutation({
+    mutationFn: api.notesLogUndo,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["notesLog"] }),
+    onError: (e) => notify(String(e), "error"),
+  });
+  const rows = log.data?.filter((row) => row.action !== "undo") ?? [];
+  if (!rows.length) return null;
+
+  return (
+    <section className="set-block st">
+      <h3 className="set-block-title">日志</h3>
+      <div className="st-list">
+        {rows.map((row) => (
+          <div key={row.id} className="st-item" title={row.path}>
+            <div className="flex items-center gap-2">
+              <span className={row.kind === "note" && !row.undone ? "st-dot is-done" : "st-dot"} aria-hidden="true" />
+              <div className="min-w-0">
+                <b className="block truncate"><span className={row.undone ? "text-[var(--color-text-4)]" : undefined}>{row.title}</span></b>
+                <span className="st-sub">{row.client} · {formatTime(row.at)}</span>
+              </div>
+            </div>
+            {row.can_undo && (
+              <button className="pith-link self-center" disabled={undo.isPending} onClick={() => undo.mutate(row.id)}>
+                撤回
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }

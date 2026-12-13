@@ -58,6 +58,8 @@ engine-excel = { git = "https://github.com/elenskye/agent-engine", tag = "v1.2.1
 engine-word = { git = "https://github.com/elenskye/agent-engine", tag = "v1.2.1" }
 # 交给 engine-pdf 工具的 Mathpix 密钥用完清零（和引擎同一个版本）
 zeroize = "1.9"
+yaml-rust2 = "0.13.2"
+notify = "9.0.0"
 
 # 只有 Mac 用得上的依赖（钥匙串、页面快照）。放在 macOS 段里，别的系统上不编译它们（`scripts/cloud-setup.sh` 的 Linux 环境照样编得过）
 [target.'cfg(target_os = "macos")'.dependencies]

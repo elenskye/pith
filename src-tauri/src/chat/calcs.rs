@@ -101,16 +101,42 @@ fn make(letter: char, digits: &str) -> Option<Ref> {
 }
 
 /// 文字里的一处：位置（字节）、里面的编号
-struct Group {
+pub(crate) struct Group {
     start: usize,
     end: usize,
     refs: Vec<Ref>,
+    /// 和 `refs` 一样长：这一个是不是范围的后一头（「P12–15」里的 15）
+    closes: Vec<bool>,
+}
+
+/// 范围最多展开这么多个（「P1–9999」这种笔误不展开成一万个）
+const RANGE_MAX: i64 = 50;
+
+impl Group {
+    /// 这一处的编号，范围展开成每一个（「P12–15」→ P12、P13、P14、P15）
+    pub(crate) fn numbers(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for (i, r) in self.refs.iter().enumerate() {
+            let from = i.checked_sub(1).filter(|_| self.closes[i]).map(|j| self.refs[j]);
+            let span = match (from, r) {
+                (Some(Ref::P(a)), Ref::P(b)) => Some((a, *b, 'P')),
+                (Some(Ref::W(a)), Ref::W(b)) => Some((a, *b, 'W')),
+                (Some(Ref::C(a)), Ref::C(b)) => Some((i64::from(a), i64::from(*b), 'C')),
+                _ => None,
+            };
+            match span {
+                Some((a, b, letter)) if a < b && b - a <= RANGE_MAX => out.extend((a + 1..=b).map(|n| format!("{letter}{n}"))),
+                _ => out.push(r.to_string()),
+            }
+        }
+        out
+    }
 }
 
 const SEPS: [&str; 5] = [",", "，", ";", "；", "、"];
 const DASHES: [&str; 5] = ["–", "—", "-", "~", "～"];
 
-fn groups(text: &str) -> Vec<Group> {
+pub(crate) fn groups(text: &str) -> Vec<Group> {
     let b = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -151,6 +177,7 @@ fn group_at(text: &str, start: usize, open: usize) -> Option<Group> {
     };
     let sep = |j: usize| SEPS.iter().find(|s| text[j..].starts_with(**s)).map(|s| j + s.len());
     let mut refs = Vec::new();
+    let mut closes = Vec::new();
     let mut j = start + open;
     loop {
         j = skip(j);
@@ -162,6 +189,7 @@ fn group_at(text: &str, start: usize, open: usize) -> Option<Group> {
         let letter = (first as char).to_ascii_uppercase();
         let e = digits(j + 1);
         refs.push(make(letter, &text[j + 1..e])?);
+        closes.push(false);
         j = skip(e);
         if let Some(k) = sep(j) {
             j = k;
@@ -173,6 +201,7 @@ fn group_at(text: &str, start: usize, open: usize) -> Option<Group> {
                 // 「P12–15」：补上同样的字母
                 let e = digits(k);
                 refs.push(make(letter, &text[k..e])?);
+                closes.push(true);
                 j = skip(e);
                 if let Some(k) = sep(j) {
                     j = k;
@@ -190,7 +219,7 @@ fn group_at(text: &str, start: usize, open: usize) -> Option<Group> {
         } else {
             return None;
         };
-        return Some(Group { start, end: j + close, refs });
+        return Some(Group { start, end: j + close, refs, closes });
     }
 }
 

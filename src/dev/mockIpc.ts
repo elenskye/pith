@@ -33,6 +33,7 @@ import type {
   MetadataSettingsPatch,
   NewAnnotation,
   NoteDetail,
+  NotesLogRow,
   ReadingState,
   CopyRequest,
   SavedSignature,
@@ -500,6 +501,25 @@ const tableChecks = (): Check[] =>
 
 let autostart = false;
 
+const savedNote: NotesLogRow = {
+  id: "log-1", at: "2026-12-13T15:30+08:00", action: "save", kind: "note",
+  title: "青年失业率的口径变化", path: "Notes/青年失业率的口径变化.md", note: "n-20261213-0001",
+  client: "claude-desktop", model: "claude-opus-5-5", can_undo: true, undone: false,
+  round: { project: "studio", files: [{ path: "青年失业率的口径变化.md", kind: "create" }], folders: [] },
+};
+const updatedNote: NotesLogRow = {
+  ...savedNote, id: "log-3", at: "2026-12-13T16:02+08:00", action: "update",
+  title: "2023 年青年失业率的口径变化", path: "Notes/2023 年青年失业率的口径变化.md",
+  client: "pith", can_undo: false, undone: true,
+};
+const notesLog: NotesLogRow[] = [
+  { ...updatedNote, id: "log-4", at: "2026-12-13T16:05+08:00", action: "undo", round: undefined, undoes: updatedNote.id, undone: false },
+  updatedNote,
+  { ...savedNote, id: "log-2", at: "2026-12-13T15:42+08:00", title: "抽样误差的估计", path: "Notes/抽样误差的估计.md",
+    note: "n-20261213-0002", client: "codex", model: "gpt-6.2-sol", round: undefined, can_undo: false },
+  savedNote,
+];
+
 const handlers: Record<string, (a: Args) => unknown> = {
   app_info: () => info,
   app_reveal_data_dir: () => null,
@@ -507,6 +527,15 @@ const handlers: Record<string, (a: Args) => unknown> = {
   autostart_set: ({ on }) => (autostart = on as boolean),
   studio_home_set: ({ path }) => (info.studioDir = path ? String(path) : `${info.dataDir}/Studio`),
   studio_reveal: () => null,
+  notes_log: ({ limit }) => notesLog.slice(0, Number(limit ?? 100)),
+  notes_log_undo: ({ entry }) => {
+    const row = notesLog.find((row) => row.id === entry);
+    if (!row?.can_undo) throw new Error("这条日志撤不了。");
+    row.can_undo = false;
+    row.undone = true;
+    notesLog.unshift({ ...row, id: `log-${notesLog.length + 1}`, action: "undo", at: now(), round: undefined, undoes: row.id, undone: false });
+    return null;
+  },
   library_overview: () => ({
     items: items.filter((i) => !i.deletedAt).length,
     trash: [...items, ...atts, ...notes, ...colls].filter((x) => x.deletedAt).length,

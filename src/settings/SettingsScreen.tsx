@@ -10,7 +10,7 @@ import { useUi } from "@/shared/ui";
 import { PALETTES, paletteVars, useLook, type ThemePref } from "@/shared/theme";
 import { useNav, SET_PAGES, type SetSection } from "@/app/nav";
 import { branch, labelDelay } from "@/app/branch";
-import { SettingsPage, type SettingsSection } from "@/settings/SettingsPage";
+import { NotesLogSection, SettingsPage, type SettingsSection } from "@/settings/SettingsPage";
 import { LibrarySettings } from "@/settings/LibrarySettings";
 import { ApiSettings } from "@/settings/ApiSettings";
 import { PresetSettings } from "@/settings/PresetSettings";
@@ -100,6 +100,7 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
               <SettingsPage section={s} onKeys={() => nav.openSettings("keys")} onRestored={onRestored} />
             </section>
           ))}
+          {page.id === "data" && <NotesLogSection />}
         </div>
       </div>
     </div>

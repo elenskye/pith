@@ -1,0 +1,121 @@
+use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use super::WRITING;
+use crate::Studio;
+use crate::project::undo::{self, Round, Undone};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogEntry {
+    pub id: String,
+    pub at: String,
+    pub action: String,
+    pub kind: String,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub title: String,
+    pub client: String,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<Round>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undoes: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LogRow {
+    #[serde(flatten)]
+    pub entry: LogEntry,
+    pub undone: bool,
+    pub can_undo: bool,
+}
+
+fn read(studio: &Studio) -> Result<Vec<LogEntry>, String> {
+    let path = studio.root.join(".pith/log.jsonl");
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("读不了 Studio 日志：{e}")),
+    };
+    BufReader::new(file).lines().map(|line| {
+        let line = line.map_err(|e| format!("读不了 Studio 日志：{e}"))?;
+        serde_json::from_str(&line).map_err(|e| format!("Studio 日志格式有误：{e}"))
+    }).collect()
+}
+
+pub(super) fn open(studio: &Studio) -> Result<File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let dir = studio.root.join(".pith");
+    fs::create_dir_all(&dir).map_err(|e| format!("建不了 Studio 日志目录：{e}"))?;
+    if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return Err("Studio 日志目录请用实际文件夹。".into());
+    }
+    OpenOptions::new().create(true).append(true).custom_flags(libc::O_NOFOLLOW).open(dir.join("log.jsonl"))
+        .map_err(|e| format!("打不开 Studio 日志：{e}"))
+}
+
+pub(super) fn append(file: &mut File, entry: &LogEntry) -> Result<(), String> {
+    let mut line = serde_json::to_vec(entry).map_err(|e| format!("记不下 Studio 日志：{e}"))?;
+    line.push(b'\n');
+    let len = file.metadata().map_err(|e| format!("读不了 Studio 日志：{e}"))?.len();
+    file.write_all(&line).map_err(|e| {
+        if let Err(cleanup) = file.set_len(len) {
+            eprintln!("Studio 日志末行没清掉：{cleanup}");
+        }
+        format!("记不下 Studio 日志：{e}")
+    })
+}
+
+pub fn log_list(studio: &Studio, limit: usize) -> Result<Vec<LogRow>, String> {
+    let _guard = WRITING.lock().map_err(|_| "Studio 日志暂不可用，请重开 Pith。")?;
+    let entries = read(studio)?;
+    let mut undone = HashSet::new();
+    let mut rows = Vec::new();
+    for entry in entries.into_iter().rev().take(limit) {
+        let was_undone = undone.contains(&entry.id);
+        if entry.action == "undo" && let Some(id) = &entry.undoes {
+            undone.insert(id.clone());
+        }
+        rows.push(LogRow { can_undo: entry.round.is_some() && !was_undone, undone: was_undone, entry });
+    }
+    Ok(rows)
+}
+
+pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<(), String> {
+    let _guard = WRITING.lock().map_err(|_| "Studio 日志暂不可用，请重开 Pith。")?;
+    let entries = read(studio)?;
+    let mut later = entries.iter().rev();
+    let entry = loop {
+        let entry = later.next().ok_or("找不到这条 Studio 日志。")?;
+        if entry.id == entry_id {
+            break entry;
+        }
+        if entry.action == "undo" && entry.undoes.as_deref() == Some(entry_id) {
+            return Err("这条日志已经撤回。".into());
+        }
+    };
+    let round = entry.round.as_ref().ok_or("这条日志没有快照，撤不了。")?;
+    let dir = studio.notes();
+    if round.project != undo::STUDIO || !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
+        || round.folders.len() != 1 || Path::new(&round.folders[0].root) != dir
+    {
+        return Err("笔记目录已变，撤不了这条日志。".into());
+    }
+
+    let mut log = open(studio)?;
+    let reverted = LogEntry {
+        id: crate::common::new_uid()?, at: crate::text::now_iso(), action: "undo".into(),
+        round: None, undoes: Some(entry.id.clone()),
+        ..entry.clone()
+    };
+    match undo::undo(data, round, false)? {
+        Undone::Done(_) => append(&mut log, &reverted).map_err(|e| format!("文件已撤回，{e}")),
+        Undone::Conflict(paths) => Err(format!("后来又改过：{}", paths.join("、"))),
+    }
+}
