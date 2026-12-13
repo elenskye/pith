@@ -334,10 +334,6 @@ fn writes_log_once_and_undo_restores_bytes() {
 
     for client in [
         Client::new("Gemini Antigravity"),
-        Client {
-            name: "pith".into(),
-            family: Family::Pith,
-        },
         Client::new("another-app"),
     ] {
         let ctx = Ctx {
@@ -345,7 +341,7 @@ fn writes_log_once_and_undo_restores_bytes() {
             client,
             origin: Origin::Local,
         };
-        let args = json!({"title":"抽样对话","markdown":"## 用户\n你好","model":MODEL});
+        let args = json!({"title":"抽样对话","summary":"你好","model":MODEL});
         let out = check(&ctx, "pith_save_chat", args.clone(), "chat", "save");
         assert!(
             out.data["path"]
@@ -357,18 +353,18 @@ fn writes_log_once_and_undo_restores_bytes() {
         let count = logs().len();
         let duplicate = call(
             "pith_save_chat",
-            &json!({"title":"另一个标题","markdown":"## 用户\n你好"}),
+            &json!({"title":"另一个标题","summary":"\n \t\n你好\n \n","model":MODEL}),
             &ctx,
         )
         .unwrap();
         assert_eq!(
             duplicate.data,
-            json!({"path":first.data["path"],"duplicate":true})
+            json!({"id":first.data["id"],"path":first.data["path"],"duplicate":true,"updated":false,"warnings":[]})
         );
         assert_eq!(logs().len(), count);
         let second = call(
             "pith_save_chat",
-            &json!({"title":"抽样对话","markdown":"## 用户\n再见"}),
+            &json!({"title":"抽样对话","summary":"再见","model":MODEL}),
             &ctx,
         )
         .unwrap();
@@ -404,6 +400,200 @@ fn writes_log_once_and_undo_restores_bytes() {
 }
 
 #[test]
+fn chat_summaries_use_global_ids_and_update_with_undo() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (_dir, state) = fixture("pith-chat-summaries", Mode::Off);
+    let studio = state.studio();
+    let ctx = context(&state);
+    let day = crate::text::local_day(&crate::text::now_iso()).replace('-', "");
+    let other = format!("c-{day}-0040");
+    let pith_file = studio.chats("Pith").join("Pith.md");
+    let pith_markdown = format!("---\nid: \"{other}\"\n---\nPith 全文");
+    fs::write(&pith_file, &pith_markdown).unwrap();
+    fs::write(
+        studio.chats("Claude").join("旧文件.md"),
+        "抽样问题 [P12]、[W3]、[P12]、[C2]。",
+    )
+    .unwrap();
+    fs::write(
+        studio.notes().join("原有笔记.md"),
+        format!("---\nid: {FIRST}\n---\n记录。"),
+    )
+    .unwrap();
+    let save = |args| call("pith_save_chat", &args, &ctx);
+    let initial = save(json!({
+        "title": "抽样/讨论", "summary": "\n抽样问题 [P12]、[W3]、[P12]、[C2]。\n \n",
+        "model": "CLAUDE-OPUS-5-5", "started": "2026-12-13T09:10+08:00",
+        "notes": [FIRST, SECOND], "link": "https://example.org/chats/1"
+    }))
+    .unwrap();
+    let id = format!("c-{day}-0041");
+    assert_eq!(initial.data["id"], id);
+    assert_eq!(initial.data["updated"], false);
+    assert_eq!(
+        initial.data["warnings"],
+        json!([format!("找不到笔记 {SECOND}，请核对编号。")])
+    );
+    assert!(initial.text.starts_with(&format!("已存对话 {id} · ")));
+    let old = studio.abs(initial.data["path"].as_str().unwrap()).unwrap();
+    assert!(
+        old.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with(" 抽样讨论.md")
+    );
+    let initial_text = fs::read_to_string(&old).unwrap();
+    let (head, _) = notes::markdown::split_head(&initial_text).unwrap();
+    let fields = notes::markdown::yaml(head).unwrap();
+    let updated = fields["updated"].as_str().unwrap();
+    assert_eq!(
+        initial_text,
+        format!(
+            "---\nid: \"{id}\"\ntitle: \"抽样/讨论\"\nclient: \"claude-ai\"\nmodel: \"claude-opus-5-5\"\nstarted: \"2026-12-13T09:10+08:00\"\nsaved: \"{updated}\"\nupdated: \"{updated}\"\nsources: [\"P12\",\"W3\",\"C2\"]\nnotes: [\"{FIRST}\",\"{SECOND}\"]\nlink: \"https://example.org/chats/1\"\n---\n\n抽样问题 [P12]、[W3]、[P12]、[C2]。\n"
+        )
+    );
+
+    let old_saved = "2000-01-02T10:02+08:00";
+    let previous = initial_text.replace(
+        &format!("saved: \"{updated}\""),
+        &format!("saved: \"{old_saved}\""),
+    );
+    fs::write(&old, &previous).unwrap();
+    fs::write(studio.chats("Claude").join("2000-01-02 新标题.md"), "占用").unwrap();
+    let renamed = save(json!({
+        "title": "新标题", "summary": "补充试访结果。", "model": "认不出的模型",
+        "link": "https://example.org/chats/1"
+    }))
+    .unwrap();
+    assert_eq!(
+        renamed.data,
+        json!({
+            "id": id, "path": "Chats/Claude/2000-01-02 新标题 (2).md",
+            "duplicate": false, "updated": true, "warnings": []
+        })
+    );
+    assert!(renamed.text.starts_with(&format!("已更新对话 {id} · ")));
+    assert!(!old.exists());
+    let new = studio.abs(renamed.data["path"].as_str().unwrap()).unwrap();
+    let text = fs::read_to_string(&new).unwrap();
+    assert!(text.contains(&format!("saved: \"{old_saved}\"\nupdated: ")));
+    assert!(text.contains("model: \"unknown\"\n"));
+    // 这次没给的 started 沿用旧的，写出的笔记新旧合在一起
+    assert!(text.contains(&format!("sources: []\nnotes: [\"{FIRST}\",\"{SECOND}\"]\nlink: ")), "{text}");
+    assert!(text.contains("started: \"2026-12-13T09:10+08:00\"\n"));
+    let log = notes::log_list(&studio, 1).unwrap().pop().unwrap();
+    assert_eq!(
+        (&*log.entry.kind, &*log.entry.action, &*log.entry.model),
+        ("chat", "update", "unknown")
+    );
+    notes::log_undo(&state.paths.root, &studio, &log.entry.id).unwrap();
+    assert_eq!(fs::read_to_string(&old).unwrap(), previous);
+    assert!(!new.exists());
+
+    let update = json!({
+        "id": id, "title": "抽样/讨论", "summary": "改按编号更新。", "model": MODEL,
+        "link": "https://example.org/chats/2"
+    });
+    let by_id = save(update.clone()).unwrap();
+    assert_eq!(by_id.data["path"], initial.data["path"]);
+    assert_eq!(by_id.data["updated"], true);
+    assert_eq!(save(update).unwrap().data, by_id.data);
+    let dup = save(json!({"title":"别的标题","summary":"改按编号更新。","model":MODEL})).unwrap();
+    assert_eq!(dup.data["id"], id);
+    assert_eq!(dup.data["duplicate"], true);
+
+    let args = json!({"id":other,"title":"标题","summary":"内容","model":MODEL});
+    let rejected = save(args.clone()).unwrap_err();
+    assert_eq!(rejected.kind, "rejected");
+    assert_eq!(rejected.message, "这份对话不是这一家存的，请另存。");
+    let pith = Ctx {
+        client: Client {
+            name: "pith".into(),
+            family: Family::Pith,
+        },
+        ..ctx
+    };
+    assert_eq!(
+        call("pith_save_chat", &args, &pith).unwrap_err().kind,
+        "rejected"
+    );
+    assert_eq!(fs::read_to_string(pith_file).unwrap(), pith_markdown);
+    fs::write(
+        studio.chats("Muse").join("尾号.md"),
+        format!("---\nid: c-{day}-9999\n---\n内容"),
+    )
+    .unwrap();
+    let overflow = json!({"title":"标题","summary":"新摘要","model":MODEL});
+    let error = save(overflow).unwrap_err();
+    assert_eq!(error.kind, "rejected");
+    assert!(error.message.contains("编号已用完"));
+}
+
+#[test]
+fn skills_list_and_read_only_real_files() {
+    use std::os::unix::fs::symlink;
+    let (dir, state) = fixture("pith-skills", Mode::Off);
+    let studio = state.studio();
+    let root = studio.skills();
+    let ctx = context(&state);
+    let folder = root.join("pith-curate");
+    let content = fs::read_to_string(folder.join("SKILL.md")).unwrap();
+    fs::create_dir(folder.join("references")).unwrap();
+    fs::write(folder.join("references/outline.md"), "提纲").unwrap();
+    symlink(folder.join("SKILL.md"), folder.join("linked.md")).unwrap();
+    symlink(&folder, root.join("linked-skill")).unwrap();
+    fs::create_dir(root.join("linked-file")).unwrap();
+    symlink(folder.join("SKILL.md"), root.join("linked-file/SKILL.md")).unwrap();
+    fs::create_dir(root.join(".hidden")).unwrap();
+    fs::write(root.join(".hidden/SKILL.md"), "隐藏").unwrap();
+
+    let skills = call("pith_skills", &json!({}), &ctx).unwrap();
+    let list = skills.data["skills"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["name"], "pith-curate");
+    assert_eq!(list[0]["title"], "整理脉");
+    assert!(
+        list[0]["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("整理一轮脉")
+    );
+    assert_eq!(list[0]["path"], "Skills/pith-curate/SKILL.md");
+    assert_eq!(list[1]["name"], "pith-scripts");
+    assert!(skills.text.starts_with("- pith-curate · 整理脉："));
+    assert!(skills.text.ends_with("读全文用 pith_skills，name=<名字>"));
+    let read = call("pith_skills", &json!({"name":"pith-curate"}), &ctx).unwrap();
+    assert_eq!(
+        read.data,
+        json!({
+            "name": "pith-curate", "path": "Skills/pith-curate/SKILL.md",
+            "content": content, "files": ["references/outline.md"]
+        })
+    );
+    for (name, error) in [
+        ("../pith-curate", "invalid_args"),
+        ("linked-skill", "not_found"),
+        ("missing", "not_found"),
+    ] {
+        assert_eq!(
+            call("pith_skills", &json!({"name":name}), &ctx)
+                .unwrap_err()
+                .kind,
+            error
+        );
+    }
+
+    let moved = dir.join("skills");
+    fs::rename(&root, &moved).unwrap();
+    symlink(moved, root).unwrap();
+    let empty = call("pith_skills", &json!({}), &ctx).unwrap();
+    assert_eq!(empty.text, "Studio 里还没有技能。");
+    assert_eq!(empty.data, json!({"skills":[]}));
+}
+
+#[test]
 fn invalid_arguments_and_unsafe_read_paths() {
     use std::os::unix::fs::symlink;
     let (dir, state) = fixture("pith-tools-args", Mode::Off);
@@ -422,7 +612,14 @@ fn invalid_arguments_and_unsafe_read_paths() {
     }
     for (tool, args) in [
         ("pith_save_note", json!({"markdown": draft("抽样", "")})),
-        ("pith_save_chat", json!({"title": 42, "markdown": "对话"})),
+        ("pith_save_chat", json!({"title": 42, "summary": "对话", "model": MODEL})),
+        ("pith_save_chat", json!({"title": "标题", "summary": "对话"})),
+        ("pith_save_chat", json!({"title": "标题", "markdown": "对话", "model": MODEL})),
+        ("pith_save_chat", json!({"title": ".../","summary":"对话","model":MODEL})),
+        ("pith_save_chat", json!({"title": "标题","summary":" \n\t","model":MODEL})),
+        ("pith_save_chat", json!({"title": "标题","summary":"对话","model":MODEL,"started":"昨天"})),
+        ("pith_save_chat", json!({"title": "标题","summary":"对话","model":MODEL,"link":"https://example.org/a b"})),
+        ("pith_save_chat", json!({"title": "标题","summary":"对话","model":MODEL,"notes":["n-1-1"]})),
         ("pith_search", json!({"q":"抽样","limit":31})),
         ("pith_read", json!({"target":"Notes/外面.md","limit":40001})),
         ("pith_citation", json!({"ids":vec![1; 51]})),
@@ -430,6 +627,12 @@ fn invalid_arguments_and_unsafe_read_paths() {
     ] {
         assert_eq!(call(tool, &args, &ctx).unwrap_err().kind, "invalid_args");
     }
+    for summary in ["字".repeat(3001), "word ".repeat(2001)] {
+        let args = json!({"title":"标题","summary":summary,"model":MODEL});
+        assert_eq!(call("pith_save_chat", &args, &ctx).unwrap_err().kind, "rejected");
+    }
+    let missing = json!({"title":"标题","summary":"内容","model":MODEL,"id":"c-20000101-0001"});
+    assert_eq!(call("pith_save_chat", &missing, &ctx).unwrap_err().kind, "not_found");
     for target in [
         "../outside.md",
         ".pith/log.jsonl",
@@ -476,6 +679,7 @@ fn unsorted_chats_ignore_note_links_and_page_by_chars() {
             "后面的对话",
         ),
         ("Claude", "前面的", "date: 2000-01-01", "这里有😀和汉字"),
+        ("Claude", "有开始时间", "started: 2000-01-02\ndate: 2000-01-01\nsaved: 2000-01-01", "用开始时间"),
         ("Claude", "没日期", "title: 没日期的", "最后按修改时间"),
         ("Muse", "另一家", "date: 1999-12-01", "另一家的对话"),
     ] {
@@ -497,9 +701,10 @@ fn unsorted_chats_ignore_note_links_and_page_by_chars() {
             .iter()
             .map(|c| c["title"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["前面的", "后面的", "没日期的"]
+        ["前面的", "后面的", "有开始时间", "没日期的"]
     );
     assert_eq!(chats[0]["date"], "2000-01-01");
+    assert_eq!(chats[2]["date"], "2000-01-02");
     assert_eq!(
         chats[0]["size"],
         "---\ndate: 2000-01-01\n---\n这里有😀和汉字".chars().count()

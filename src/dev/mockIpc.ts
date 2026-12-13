@@ -525,6 +525,7 @@ const pithToolFamilies: PithToolsMatrix["families"] = [
 const pithToolRows: PithToolsMatrix["tools"] = ([
   ["pith_save_note", "存笔记", true, 12],
   ["pith_save_skill", "存技能", true, 0],
+  ["pith_skills", "技能", false, 0],
   ["pith_save_chat", "存对话", true, 3],
   ["pith_search", "搜 Studio 和原文", false, 28],
   ["pith_read", "读一个点", false, 9],

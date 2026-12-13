@@ -68,6 +68,16 @@
 - 认家看 OAuth 登记时的回调主机：`claude.ai`、`claude.com` → Claude，`chatgpt.com` → ChatGPT，`agent.meta.ai` → Muse；别的主机不收。云端的 Agent 用引擎的文件工具只认 Studio 里的文件（站主 12-13 定），本机的不限（它们自己就读得了）。
 - 云端不推 `tools/list_changed`（只答 JSON，不开 SSE），`initialize` 照实说；开关改了要那家重新列工具。
 
+## 对话怎么进 `Chats/` 和技能怎么出（3.1.0 第 8、9 期）
+
+- **对话只两条路**（站主 12-13 定）：Pith 自己的对话照旧存全文（`Chats/Pith/`，头部补 `sources`、`notes`）；外部各家经 `pith_save_chat` 存**摘要和字段**，不存整段原文。不解析各家官方导出包（简报二第 3 条取消），旧对话历史不导入。
+- `pith_save_chat` 的字段（站主定「标准一套」）：Agent 写 `title`、`summary`、`model`、`started`、`notes`、`link`；程序填 `id`（`c-YYYYMMDD-NNNN`）、`client`、`saved`、`updated`，`sources` 从摘要正文的编号收，`model` 对官方编号表、对不上记 `unknown`。
+- 再存一次（站主定）：带上次交回的 `id`、或 `link` 和已有的一样，就更新那一份（拍快照、记日志、能撤）；都没有、摘要一字不差的不重复存。只改本家文件夹里的，`Chats/Pith/` 这个工具永远不写。
+- 摘要不定格式（站主定，照「程序不限制模型」）：只有软上限，中文 1500 字、英文 1000 词提醒，超两倍退回。
+- **技能不复制到各家的技能文件夹**（站主 12-13 定，简报二第 5 条取消）：Pith 主要和 Cowork 联动，Cowork 直接读 `Studio/Skills/` 的 `SKILL.md`；不和 Claude Code、Codex、AGY 这类命令行工具联动，也不打网页版的 zip。读不到本机文件的云端 Agent 用 `pith_skills` 列出、读技能。
+- Pith 种两份技能进 `Studio/Skills/`：`pith-curate`（整理脉）、`pith-scripts`（`Scripts/` 孵化区的规矩）。每个 Studio 每个名字只种一次（记在设置 `skills_seeded`）：站主删了不再种回来，改了不覆盖。
+- Studio 根目录 `CLAUDE.md` 第 6 条：`Chats/` 只经 `pith_save_chat` 存摘要和字段。
+
 ## 没做的、已知的
 
 - Meta、阶跃、Kimi 只在本机假服务上测过，没在真接口上跑过。

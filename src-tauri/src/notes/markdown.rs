@@ -129,11 +129,8 @@ pub(super) fn validate(draft: &Draft) -> Result<Vec<String>, String> {
         return Err(format!("缺少{missing}，请补上对应的中英文小标题。"));
     }
 
-    static HAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{Han}&&\p{Letter}]").unwrap());
-    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Latin}+(?:['’]\p{Latin}+)*").unwrap());
-    let han = HAN.find_iter(&draft.body).count();
-    let words = WORD.find_iter(&draft.body).count();
-    let (len, limit, unit) = if han >= words { (han + words, 600, "字") } else { (words, 400, "词") };
+    let (len, unit) = body_length(&draft.body);
+    let limit = if unit == "字" { 600 } else { 400 };
     if len > 2 * limit {
         return Err(format!("正文超过硬上限 {} {unit}，请拆成几篇。", len - 2 * limit));
     }
@@ -142,6 +139,14 @@ pub(super) fn validate(draft: &Draft) -> Result<Vec<String>, String> {
         warnings.push(format!("正文超过建议长度 {} {unit}，建议拆成几篇。", len - limit));
     }
     Ok(warnings)
+}
+
+pub(crate) fn body_length(body: &str) -> (usize, &'static str) {
+    static HAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{Han}&&\p{Letter}]").unwrap());
+    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Latin}+(?:['’]\p{Latin}+)*").unwrap());
+    let han = HAN.find_iter(body).count();
+    let words = WORD.find_iter(body).count();
+    if han >= words { (han + words, "字") } else { (words, "词") }
 }
 
 /// 双链的目标。文件名保留原写法，编号固定为 n-YYYYMMDD-NNNN。
@@ -178,7 +183,7 @@ pub fn wiki_links(text: &str) -> impl Iterator<Item = WikiLink<'_>> {
 }
 
 /// 认官方编号，写回表里的拼法。
-pub(super) fn model_name(raw: &str) -> String {
+pub(crate) fn model_name(raw: &str) -> String {
     const OTHER_MODELS: &[&str] = &[
         "claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-4-1",
         "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-reserve", "gpt-6.1-terra",

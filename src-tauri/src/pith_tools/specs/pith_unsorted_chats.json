@@ -2,7 +2,7 @@
   "name": "pith_unsorted_chats",
   "title": "列未整理的旧对话",
   "description": "按时间从早到晚列出还没有笔记双链指向的对话，可按客户端家族筛选。",
-  "details": "笔记双链可以指对话的文件名（不带扩展名）或 Studio 相对路径。按头部 date、saved，或文件修改时间定先后。读对话全文用 pith_read。",
+  "details": "笔记双链可以指对话的文件名（不带扩展名）或 Studio 相对路径。时间依次取头部 started、date、saved 或文件修改时间。用 pith_read 读对话文件。",
   "params": {
     "type": "object",
     "properties": {

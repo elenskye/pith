@@ -33,7 +33,8 @@
 | `Library/<条目号>/<作者 年份 题名>.<扩展名>` | 文献原件（`originals.rs`）；没有父条目的附件在 `Library/a<附件 id>/`。库里记在 `attachments.path` |
 | `Sources/Web/<主机名>/<标题>.html` + 同名 `.assets/` | 取回的网页和它的图（`sources.rs`）。库里记在 `web_pages.path`、`web_images.path` |
 | `Sources/Files/` | 种进知识库的本机文件的副本（整个文件夹种的保持里面的结构）。库里记在 `kb_files.copy_path`、`kb_images.path` |
-| `Chats/Pith/<日期> <标题> <uid 后 6 位>.md` | Pith 的对话（`chat/export.rs`）。库里记在 `conversations.path`；`Chats/` 下另有 `Claude/`、`ChatGPT/`、`Gemini/`、`Muse/` |
+| `Chats/Pith/<日期> <标题> <uid 后 6 位>.md` | Pith 的对话全文（`chat/export.rs`）。头部 `id`、`client`、`model`、`created`、`updated`、`title`、`sources`、`notes`；库里记在 `conversations.path` |
+| `Chats/<家>/<saved 日期> <标题>.md` | 外部各家的对话摘要（`pith_save_chat`）。家：`Claude/`、`ChatGPT/`、`Gemini/`、`Muse/`、`AGY/`、`Other/`。头部 `id`（`c-YYYYMMDD-NNNN`）、`title`、`client`、`model`、`started`（有才写）、`saved`、`updated`、`sources`、`notes`、`link`（有才写），正文是摘要 |
 | `Skills/<名字>/SKILL.md` | 站主的技能，平铺 |
 | `Projects/` | 新建项目的默认位置；项目根的 `.pith/project.json` 记着项目 `uid` |
 | `LLM/` | 本机服务（向量、重排）的模型、清单、`llmctl.sh`，归站主，Pith 只读 |

@@ -153,6 +153,15 @@ pub fn on_startup(c: &Connection, data: &Path) {
     crate::cli_tools::on_studio(c, data, &s);
 }
 
+/// 启动时把 Pith 带的技能种进 `Skills/`（每个 Studio 每个名字一次）。只在 App 启动、还没人共用库连接时调：
+/// 种的时候要拿 Studio 写锁，别处都是先写锁后库锁，整库恢复时手里已经有库锁，不在那里种。
+pub fn seed_skills(c: &Connection, data: &Path) {
+    let s = resolve(c, data);
+    if let Err(e) = crate::chat::handbook::seed_skills(c, &s) {
+        eprintln!("Studio 技能没种好：{e}");
+    }
+}
+
 /// Studio 里库里没有的项目挂回来
 fn adopt_projects(c: &Connection, data: &Path, s: &Studio) {
     let fence = crate::project::roots::Fence::new(&crate::project::home(), data, &s.root);
@@ -315,5 +324,49 @@ mod tests {
         assert_eq!(crate::metadata::setting(&c, "project.home").unwrap(), None);
         assert!(dir.join("data/Studio/Library").is_dir());
         assert_eq!(recorded(&c).unwrap(), 0);
+    }
+
+    #[test]
+    fn startup_seeds_skills_once_per_studio() {
+        let dir = temp_dir("studio-seed-skills");
+        let data = dir.join("data");
+        let c = memory_db();
+        on_startup(&c, &data);
+        seed_skills(&c, &data);
+        let first = resolve(&c, &data);
+        for (name, content) in [
+            ("pith-curate", include_str!("pith_tools/skills/pith-curate.md")),
+            ("pith-scripts", include_str!("pith_tools/skills/pith-scripts.md")),
+        ] {
+            let path = first.skills().join(name).join("SKILL.md");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+            assert!(crate::studio_watch::self_write(&first, first.rel(&path).as_deref().unwrap(), Some(crate::kb::index::sig(content))));
+        }
+        let mut names: Vec<_> = crate::plugins::user_skills(&first.skills()).into_iter().map(|skill| skill.name).collect();
+        names.sort();
+        assert_eq!(names, ["pith-curate", "pith-scripts"]);
+
+        let removed = first.skills().join("pith-curate");
+        std::fs::remove_dir_all(&removed).unwrap();
+        on_startup(&c, &data);
+        seed_skills(&c, &data);
+        assert!(!removed.exists());
+
+        let next = Studio::new(dir.join("Other Studio"));
+        let custom = next.skills().join("pith-curate/SKILL.md");
+        std::fs::create_dir_all(custom.parent().unwrap()).unwrap();
+        std::fs::write(&custom, "站主自己的技能。").unwrap();
+        crate::metadata::put_setting(&c, HOME_KEY, next.root.to_str()).unwrap();
+        on_startup(&c, &data);
+        seed_skills(&c, &data);
+        assert_eq!(std::fs::read_to_string(&custom).unwrap(), "站主自己的技能。");
+        assert_eq!(
+            std::fs::read_to_string(next.skills().join("pith-scripts/SKILL.md")).unwrap(),
+            include_str!("pith_tools/skills/pith-scripts.md")
+        );
+        std::fs::remove_dir_all(custom.parent().unwrap()).unwrap();
+        on_startup(&c, &data);
+        seed_skills(&c, &data);
+        assert!(!custom.exists());
     }
 }

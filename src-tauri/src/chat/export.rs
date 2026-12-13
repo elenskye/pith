@@ -3,13 +3,14 @@
 //! - 每回答完一回（存好以后）、换支、改标题以后在后台写（`start`），不挡回答；写不成只记日志。
 //! - 同一段对话始终是同一个文件：库里记着它的相对路径（`conversations.path`），标题变了就改名（新名字被占着就留原名）。
 //!   文件不在了（站主挪走、删了）就照现在的名字新写一份。
-//! - 内容：头部 YAML（`id`、`client: pith`、`model`、`created`、`updated`、`title`）；正文是看着的这一支，站主和回答交替
+//! - 内容：头部 YAML（`id`、`client: pith`、`model`、`created`、`updated`、`title`、`sources`、`notes`）。
+//!   `sources` 记这一支引过的编号，`notes` 暂为空。正文是看着的这一支，站主和回答交替
 //!   （`## 你` / `## Pith`），回答里的 `[n]` 照原样；文末「出处」列这一支引过的（编号 → 题名、位置、网址）。工具过程不写。
 //! - 删对话只删库里的，这份文件留着。
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use super::store::{self, Conversation};
 use crate::common::err;
@@ -41,7 +42,12 @@ pub fn render(conv: &Conversation) -> String {
     for (k, v) in [("id", conv.uid.as_str()), ("client", "pith"), ("model", model), ("created", conv.created_at.as_str()), ("updated", conv.updated_at.as_str()), ("title", conv.title.as_str())] {
         out.push_str(&format!("{k}: {}\n", quoted(v)));
     }
-    out.push_str("---\n");
+    let mut seen = HashSet::new();
+    let handles: Vec<_> = conv.messages.iter().filter(|m| m.author != "you")
+        .flat_map(|m| m.body["cites"].as_array().into_iter().flatten())
+        .filter_map(|cite| cite["handle"].as_str())
+        .filter(|handle| seen.insert(*handle)).collect();
+    out.push_str(&format!("sources: {}\nnotes: []\n---\n", serde_json::json!(handles)));
     let mut sources: BTreeMap<usize, String> = BTreeMap::new();
     for m in &conv.messages {
         if m.author == "you" {
@@ -163,23 +169,27 @@ mod tests {
         let uid = store::create(&c, "分工为什么受市场范围限制", &[], None, None, NOW).unwrap();
         let tail: String = uid.chars().skip(uid.chars().count() - 6).collect();
         store::add_message(&c, &uid, "you", &json!({ "text": "斯密怎么说？" }), NOW).unwrap();
-        let cite = json!([{ "n": 1, "kind": "原文", "src": "《国富论》 斯密", "loc": "第 1 篇第 3 章 · 第 17 页", "text": "分工受市场范围限制" }]);
+        let cite = json!([{ "n": 1, "handle": "P17", "kind": "原文", "src": "《国富论》 斯密", "loc": "第 1 篇第 3 章 · 第 17 页", "text": "分工受市场范围限制" }]);
         store::add_message(&c, &uid, store::PICKY, &reply("因为分工靠交换 [1]。\n\n市场小就分不细。", cite), NOW).unwrap();
         let rel = write(&c, &s, &uid).unwrap();
         assert_eq!(rel, format!("Chats/Pith/2026-11-25 分工为什么受市场范围限制 {tail}.md"));
         let text = std::fs::read_to_string(s.abs(&rel).unwrap()).unwrap();
         assert!(text.starts_with(&format!("---\nid: \"{uid}\"\nclient: \"pith\"\nmodel: \"DeepSeek V3\"\ncreated: \"{NOW}\"\n")), "{text}");
-        assert!(text.contains("title: \"分工为什么受市场范围限制\"\n---\n"));
+        assert!(text.contains("title: \"分工为什么受市场范围限制\"\nsources: [\"P17\"]\nnotes: []\n---\n"));
         assert!(text.contains("\n## 你\n\n斯密怎么说？\n\n## Pith\n\n因为分工靠交换 [1]。\n\n市场小就分不细。\n"), "{text}");
         assert!(text.ends_with("\n## 出处\n\n[1] 《国富论》 斯密 第 1 篇第 3 章 · 第 17 页\n"), "{text}");
         assert!(!text.contains("工具过程"), "工具过程不写");
 
         // 再答一回：还是那一份
         store::add_message(&c, &uid, "you", &json!({ "text": "网上怎么说？" }), NOW).unwrap();
-        let web = json!([{ "n": 2, "kind": "网页", "src": "示例市统计公报", "loc": "example.org · 取于 2026-11-25", "url": "https://example.org/a" }]);
+        let web = json!([
+            { "n": 2, "handle": "W45", "kind": "网页", "src": "示例市统计公报", "loc": "example.org · 取于 2026-11-25", "url": "https://example.org/a" },
+            { "n": 1, "handle": "P17" }
+        ]);
         store::add_message(&c, &uid, store::PICKY, &reply("公报里也这么写 [2]。", web), NOW).unwrap();
         assert_eq!(write(&c, &s, &uid).unwrap(), rel);
         let text = std::fs::read_to_string(s.abs(&rel).unwrap()).unwrap();
+        assert!(text.contains("sources: [\"P17\",\"W45\"]\n"));
         assert!(text.contains("[2] 「示例市统计公报」 example.org · 取于 2026-11-25 https://example.org/a\n"), "{text}");
         assert_eq!(files(&s).len(), 1);
 
@@ -195,6 +205,7 @@ mod tests {
         write(&c, &s, &uid).unwrap();
         let text = std::fs::read_to_string(s.abs(&renamed).unwrap()).unwrap();
         assert!(text.contains("换个问法") && text.contains("另一支的回答。") && !text.contains("公报里也这么写"), "{text}");
+        assert!(text.contains("sources: [\"P17\"]\n"));
         store::show_variant(&c, &uid, 3).unwrap();
         write(&c, &s, &uid).unwrap();
         let text = std::fs::read_to_string(s.abs(&renamed).unwrap()).unwrap();

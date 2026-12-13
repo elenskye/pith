@@ -10,7 +10,7 @@ use super::{Ctx, Failure, Family, Out};
 use crate::chat::handbook;
 use crate::common::{err, new_uid};
 use crate::kb::retrieve;
-use crate::notes::markdown::{split_head, yaml};
+use crate::notes::markdown::{body_length, model_name, split_head, yaml};
 use crate::notes::{self, Edit, LinkTarget, LogEntry, Write, wiki_links};
 use crate::{studio_index, text};
 
@@ -77,10 +77,126 @@ pub(super) fn save_skill(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     })
 }
 
+pub(super) fn skills(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let name = args["name"].as_str();
+    if name.is_some_and(|name| !crate::project::skills::valid_name(name)) {
+        return Err(Failure::Invalid(
+            "技能名限 64 个小写字母、数字或连字符".into(),
+        ));
+    }
+
+    let studio = ctx.state.studio();
+    let _guard = notes::WRITING
+        .lock()
+        .map_err(|_| "Studio 暂不能读，请重开 Pith。".to_string())?;
+    let mut skills = Vec::new();
+    if let Some((root, _)) = studio_index::current(&studio, "Skills")
+        .map_err(err)?
+        .filter(|(_, m)| m.is_dir())
+    {
+        let mut dirs = fs::read_dir(root)
+            .map_err(err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err)?;
+        dirs.sort_by_key(|entry| entry.file_name());
+        for entry in dirs {
+            let folder = entry.file_name();
+            let Some(folder) = folder.to_str().filter(|folder| !folder.starts_with('.')) else {
+                continue;
+            };
+            if !entry.file_type().map_err(err)?.is_dir() {
+                continue;
+            }
+            let path = format!("Skills/{folder}/SKILL.md");
+            let Some((file, _)) = studio_index::current(&studio, &path)
+                .map_err(err)?
+                .filter(|(_, m)| m.is_file())
+            else {
+                continue;
+            };
+            let content = fs::read_to_string(&file).map_err(err)?;
+            let Some(skill) = crate::plugins::parse(&content, folder, "user", None) else {
+                continue;
+            };
+            if name == Some(skill.name.as_str()) {
+                let dir = entry.path();
+                let files = ignore::WalkBuilder::new(&dir)
+                    .standard_filters(false)
+                    .follow_links(false)
+                    .sort_by_file_name(|a, b| a.cmp(b))
+                    .build()
+                    .filter_map(|entry| {
+                        let entry = entry.ok()?;
+                        if !entry.file_type()?.is_file() || entry.path() == file {
+                            return None;
+                        }
+                        Some(
+                            entry
+                                .path()
+                                .strip_prefix(&dir)
+                                .ok()?
+                                .to_string_lossy()
+                                .into_owned(),
+                        )
+                    })
+                    .take(50)
+                    .collect::<Vec<_>>();
+                let mut text = content.clone();
+                for file in &files {
+                    text.push_str(&format!("\n- `{file}`"));
+                }
+                return Ok(Out {
+                    text,
+                    data: json!({ "name": skill.name, "path": path, "content": content, "files": files }),
+                });
+            }
+            skills.push((skill, path));
+        }
+    }
+    if name.is_some() {
+        return Err(Failure::Missing);
+    }
+    skills.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
+    let mut text = String::new();
+    let data: Vec<_> = skills.into_iter().map(|(skill, path)| {
+        text.push_str(&format!("- {} · {}：{}\n", skill.name, skill.title, skill.description));
+        json!({ "name": skill.name, "title": skill.title, "description": skill.description, "path": path })
+    }).collect();
+    if data.is_empty() {
+        text.push_str("Studio 里还没有技能。");
+    } else {
+        text.push_str("\n读全文用 pith_skills，name=<名字>");
+    }
+    Ok(Out {
+        text,
+        data: json!({ "skills": data }),
+    })
+}
+
+fn trim_blank_lines(text: &str) -> &str {
+    let start = text.len() - text.trim_start().len();
+    let end = text.trim_end().len();
+    if start >= end {
+        return "";
+    }
+    let first = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    let last = text[end..].find('\n').map_or(text.len(), |i| end + i);
+    text[first..last].trim_end_matches('\r')
+}
+
 pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let title = args["title"].as_str().unwrap().trim();
-    let markdown = args["markdown"].as_str().unwrap();
-    let model = args["model"].as_str().unwrap_or_default();
+    let summary = trim_blank_lines(args["summary"].as_str().unwrap());
+    let model = model_name(args["model"].as_str().unwrap());
+    let started = args["started"].as_str();
+    let link = args["link"].as_str();
+    let requested_id = args["id"].as_str();
+    let note_ids: Vec<_> = args["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|id| id.as_str().unwrap())
+        .collect();
     let clean: String = title
         .chars()
         .filter(|c| {
@@ -88,10 +204,53 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         })
         .collect();
     let stem = text::head_bytes(clean.trim_matches(['.', ' ']), 180).trim_end_matches(['.', ' ']);
-    if stem.is_empty() || markdown.trim().is_empty() {
+    if stem.is_empty() || summary.is_empty() {
         return Err(Failure::Invalid(
-            "标题须有可用的文件名，正文须有文字".into(),
+            "标题须有可用的文件名，摘要须有文字".into(),
         ));
+    }
+    if let Some(started) = started {
+        let c = rusqlite::Connection::open_in_memory().map_err(err)?;
+        let time: Option<f64> = c
+            .query_row("SELECT julianday(?1)", [started], |r| r.get(0))
+            .map_err(err)?;
+        if time.is_none() {
+            return Err(Failure::Invalid("started 请填写 ISO 8601 时间".into()));
+        }
+    }
+    if link.is_some_and(|link| {
+        !(link.starts_with("http://") || link.starts_with("https://"))
+            || link.contains(char::is_whitespace)
+    }) {
+        return Err(Failure::Invalid(
+            "link 须以 http:// 或 https:// 开头，不能含空白".into(),
+        ));
+    }
+    for id in &note_ids {
+        if notes::id_parts(id).is_none() {
+            return Err(Failure::Invalid(format!(
+                "笔记编号 {id} 请写成 n-YYYYMMDD-NNNN"
+            )));
+        }
+    }
+    let (len, unit) = body_length(summary);
+    let limit = if unit == "字" { 1500 } else { 1000 };
+    if len > 2 * limit {
+        return Err(Failure::Rejected(format!(
+            "摘要超过硬上限 {} {unit}，请精简。",
+            2 * limit
+        )));
+    }
+    let mut warnings = Vec::new();
+    if len > limit {
+        warnings.push(format!(
+            "摘要超过建议长度 {} {unit}，建议精简。",
+            len - limit
+        ));
+    }
+
+    if ctx.client.family == Family::Pith {
+        return Err(Failure::Rejected("Pith 自己的对话由 Pith 保存。".into()));
     }
 
     let studio = ctx.state.studio();
@@ -99,6 +258,107 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let folder = format!("Chats/{family}");
     let dir = studio.chats(family);
     let _guard = notes::WriteGuard::take(&studio)?;
+    if !note_ids.is_empty() {
+        let notes = notes::scan(&studio)?;
+        let mut missing = HashSet::new();
+        for id in &note_ids {
+            if !notes.iter().any(|note| note.id.as_deref() == Some(id)) && missing.insert(id) {
+                warnings.push(format!("找不到笔记 {id}，请核对编号。"));
+            }
+        }
+    }
+
+    let at = text::now_iso();
+    let updated = notes::local_minute(&at)?;
+    let day = updated[..10].replace('-', "");
+    let mut max_number = 0;
+    let mut existing = None;
+    let mut other_family = false;
+    let mut files = BTreeMap::new();
+    studio_index::collect(&studio, "Chats", &mut files).map_err(err)?;
+    for (path, (file, _)) in files {
+        if Path::new(&path).components().count() < 3 {
+            continue;
+        }
+        let bytes = fs::read(&file).map_err(err)?;
+        let markdown = String::from_utf8_lossy(&bytes);
+        let (head, body) = split_head(&markdown).unwrap_or(("", &markdown));
+        let fields = yaml(head).unwrap_or(yaml_rust2::Yaml::Null);
+        let id = fields["id"].as_str();
+        if let Some((date, number)) = id.and_then(|id| id.strip_prefix("c-")?.split_once('-'))
+            && date == day
+            && number.len() == 4
+            && number.bytes().all(|b| b.is_ascii_digit())
+        {
+            max_number = max_number.max(number.parse::<u32>().unwrap());
+        }
+        if !file.starts_with(&dir) {
+            other_family |= requested_id.is_some() && requested_id == id;
+            continue;
+        }
+        if existing.is_some() {
+            continue;
+        }
+        let matches = if let Some(wanted) = requested_id {
+            id == Some(wanted)
+        } else if let Some(link) = link {
+            fields["link"].as_str() == Some(link)
+        } else {
+            if let Some(id) = id
+                && trim_blank_lines(body) == summary
+            {
+                return Ok(chat_out(id, &path, true, false, warnings));
+            }
+            false
+        };
+        if matches {
+            let has_id = id.is_some();
+            existing = Some((file, fields));
+            if has_id {
+                break;
+            }
+        }
+    }
+    if requested_id.is_some() && existing.is_none() {
+        return Err(if other_family {
+            Failure::Rejected("这份对话不是这一家存的，请另存。".into())
+        } else {
+            Failure::Missing
+        });
+    }
+    let old_fields = existing.as_ref().map(|(_, fields)| fields);
+    let id = if let Some(id) = old_fields.and_then(|fields| fields["id"].as_str()) {
+        id.to_string()
+    } else {
+        if max_number >= 9999 {
+            return Err(Failure::Rejected(
+                "今天的对话编号已用完，请明天再存。".into(),
+            ));
+        }
+        format!("c-{day}-{:04}", max_number + 1)
+    };
+    let saved = old_fields
+        .and_then(|fields| fields["saved"].as_str())
+        .unwrap_or(&updated);
+    // 更新时这次没给的沿用旧的；写出的笔记新旧合在一起。
+    let started = started.or_else(|| old_fields.and_then(|fields| fields["started"].as_str()));
+    let link = link.or_else(|| old_fields.and_then(|fields| fields["link"].as_str()));
+    let mut note_seen = HashSet::new();
+    let note_ids: Vec<&str> = old_fields
+        .and_then(|fields| fields["notes"].as_vec())
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str())
+        .chain(note_ids.iter().copied())
+        .filter(|id| note_seen.insert(*id))
+        .collect();
+    let mut seen = HashSet::new();
+    let sources: Vec<_> = crate::chat::calcs::groups(summary)
+        .iter()
+        .flat_map(|group| group.numbers())
+        .filter(|number| seen.insert(number.clone()))
+        .collect();
+
     for (rel, abs) in [
         ("Chats", studio.root.join("Chats")),
         (folder.as_str(), dir.clone()),
@@ -109,79 +369,113 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             _ => return Err(Failure::Failed(format!("对话目录 {rel} 不是实际文件夹。"))),
         }
     }
-    let mut files = BTreeMap::new();
-    studio_index::collect(&studio, &folder, &mut files).map_err(err)?;
-    for (path, (file, _)) in files {
-        let Ok(existing) = fs::read_to_string(file) else {
-            continue;
-        };
-        let (_, body) = split_head(&existing).unwrap_or(("", &existing));
-        if body.trim_matches(['\r', '\n']) == markdown.trim_matches(['\r', '\n']) {
-            return Ok(Out {
-                text: format!("已有相同对话 `{path}`"),
-                data: json!({ "path": path, "duplicate": true }),
-            });
-        }
-    }
-
-    let at = text::now_iso();
-    let saved = notes::local_minute(&at)?;
-    let base = format!("{} {stem}", &saved[..10]);
-    let mut number = 1;
-    let target = loop {
-        let suffix = if number == 1 {
-            String::new()
-        } else {
-            format!(" ({number})")
-        };
-        let target = dir.join(format!("{base}{suffix}.md"));
-        match fs::symlink_metadata(&target) {
-            Ok(_) => number += 1,
-            Err(e) if e.kind() == ErrorKind::NotFound => break target,
-            Err(e) => return Err(err(e).into()),
+    let old = existing.as_ref().map(|(file, _)| file);
+    let target = if let Some(old) = old
+        && old_fields.and_then(|fields| fields["title"].as_str()) == Some(title)
+    {
+        old.clone()
+    } else {
+        let date = saved
+            .get(..10)
+            .filter(|date| {
+                date.bytes().enumerate().all(|(i, b)| {
+                    if matches!(i, 4 | 7) {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_digit()
+                    }
+                })
+            })
+            .ok_or_else(|| "旧对话的 saved 缺少可用的日期。".to_string())?;
+        let base = format!("{date} {stem}");
+        let parent = old.and_then(|file| file.parent()).unwrap_or(&dir);
+        let mut number = 1;
+        loop {
+            let suffix = if number == 1 {
+                String::new()
+            } else {
+                format!(" ({number})")
+            };
+            let target = parent.join(format!("{base}{suffix}.md"));
+            if old == Some(&target) {
+                break target;
+            }
+            match fs::symlink_metadata(&target) {
+                Ok(_) => number += 1,
+                Err(e) if e.kind() == ErrorKind::NotFound => break target,
+                Err(e) => return Err(err(e).into()),
+            }
         }
     };
     let path = studio
         .rel(&target)
         .ok_or_else(|| Failure::Failed("对话位置不在 Studio。".into()))?;
-    let text = format!(
-        "---\ntitle: {}\nclient: {}\nmodel: {}\nsaved: {}\n---\n{markdown}",
-        json!(title),
-        json!(ctx.client.name),
-        json!(model),
-        json!(saved)
-    );
-    let entry = LogEntry {
-        id: new_uid()?,
-        at,
-        action: "save".into(),
-        kind: "chat".into(),
-        path: path.clone(),
-        note: None,
-        title: title.into(),
-        client: ctx.client.name.clone(),
-        model: model.into(),
-        deleted: false,
-        round: None,
-        undoes: None,
-        hashes: Default::default(),
+    let mut markdown = String::from("---\n");
+    let mut field = |key, value| markdown.push_str(&format!("{key}: {value}\n"));
+    field("id", json!(id));
+    field("title", json!(title));
+    field("client", json!(ctx.client.name));
+    field("model", json!(model));
+    if let Some(started) = started {
+        field("started", json!(started));
+    }
+    field("saved", json!(saved));
+    field("updated", json!(updated));
+    field("sources", json!(sources));
+    field("notes", json!(note_ids));
+    if let Some(link) = link {
+        field("link", json!(link));
+    }
+    markdown.push_str(&format!("---\n\n{summary}\n"));
+
+    let changed = old.is_some();
+    // 同一分钟重试可能一字未改，快照没有可撤销的差异。
+    if old != Some(&target) || fs::read(&target).map_err(err)? != markdown.as_bytes() {
+        let entry = LogEntry {
+            id: new_uid()?,
+            at,
+            action: if changed { "update" } else { "save" }.into(),
+            kind: "chat".into(),
+            path: path.clone(),
+            note: None,
+            title: title.into(),
+            client: ctx.client.name.clone(),
+            model,
+            deleted: false,
+            round: None,
+            undoes: None,
+            hashes: Default::default(),
+        };
+        let _ = notes::commit_files(
+            &ctx.state.paths.root,
+            &studio,
+            &dir,
+            &[Write {
+                old: old.cloned(),
+                target,
+                text: Some(markdown),
+            }],
+            entry,
+            true,
+        )?;
+    }
+    Ok(chat_out(&id, &path, false, changed, warnings))
+}
+
+fn chat_out(id: &str, path: &str, duplicate: bool, updated: bool, warnings: Vec<String>) -> Out {
+    let status = match (duplicate, updated) {
+        (true, _) => "已有相同对话",
+        (_, true) => "已更新对话",
+        _ => "已存对话",
     };
-    let _ = notes::commit_files(
-        &ctx.state.paths.root,
-        &studio,
-        &dir,
-        &[Write {
-            old: None,
-            target,
-            text: Some(text),
-        }],
-        entry,
-        true,
-    )?;
-    Ok(Out {
-        text: format!("已存对话 `{path}`"),
-        data: json!({ "path": path, "duplicate": false }),
-    })
+    let mut text = format!("{status} {id} · `{path}`");
+    for warning in &warnings {
+        text.push_str(&format!("\n- {warning}"));
+    }
+    Out {
+        text,
+        data: json!({ "id": id, "path": path, "duplicate": duplicate, "updated": updated, "warnings": warnings }),
+    }
 }
 
 pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
@@ -422,6 +716,7 @@ pub(super) fn unsorted_chats(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure
         let title = fields["title"].as_str().unwrap_or(stem);
         let modified = text::iso_of(meta.modified().map_err(err)?);
         let mut dates = [
+            fields["started"].as_str(),
             fields["date"].as_str(),
             fields["saved"].as_str(),
             Some(&modified),

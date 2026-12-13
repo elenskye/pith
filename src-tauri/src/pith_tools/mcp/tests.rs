@@ -67,7 +67,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                 .iter()
                 .filter(is_pith)
                 .count(),
-            11
+            12
         );
         let hello = request(
             &mut client,
@@ -95,7 +95,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
 
         let reply = request(&mut client, "tools/list", json!({}));
         let tools = reply["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.iter().filter(is_pith).count(), 11);
+        assert_eq!(tools.iter().filter(is_pith).count(), 12);
         for (tool, spec) in tools.iter().filter(is_pith).zip(manifest()) {
             let rendered = spec.render(Detail::Full);
             assert_eq!(tool["name"], rendered.name);
@@ -157,7 +157,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         assert_eq!(merge.entry.hashes.get("Notes/简单抽样.md"), Some(&None));
         gui.with_db(|c| {
             let sql = "SELECT count(*) FROM tool_calls WHERE family = 'claude' AND calls = 1 AND last_at IS NOT NULL";
-            assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 11);
+            assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 12);
             Ok(())
         }).unwrap();
 
@@ -214,7 +214,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         );
         let list = request(&mut client, "tools/list", json!({}));
         let list = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.iter().filter(is_pith).count(), 10);
+        assert_eq!(list.iter().filter(is_pith).count(), 11);
         assert!(list.iter().all(|tool| tool["name"] != "pith_save_note"));
         let off = request(
             &mut client,

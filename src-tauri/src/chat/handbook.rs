@@ -293,6 +293,54 @@ fn write_user(studio: &Studio, folder: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 每个 Studio 只种一次，站主既有的技能照原样留着。
+pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
+    use std::io::ErrorKind;
+
+    const KEY: &str = "skills_seeded";
+    let skills = [
+        (
+            "pith-curate",
+            include_str!("../pith_tools/skills/pith-curate.md"),
+        ),
+        (
+            "pith-scripts",
+            include_str!("../pith_tools/skills/pith-scripts.md"),
+        ),
+    ]
+    .map(|(name, content)| (name, content, format!("{}|{name}", studio.root.display())));
+    let read_seeded = || -> Result<Vec<String>, String> {
+        match crate::metadata::setting(c, KEY)? {
+            Some(value) => serde_json::from_str(&value).map_err(crate::common::err),
+            None => Ok(Vec::new()),
+        }
+    };
+    let mut seeded = read_seeded()?;
+    if skills.iter().all(|(_, _, key)| seeded.contains(key)) {
+        return Ok(());
+    }
+    let _guard = crate::notes::WriteGuard::take(studio)?;
+    seeded = read_seeded()?;
+    let class = studio.skills();
+    if !class.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err("技能目录请用实际文件夹。".into());
+    }
+    for (name, content, key) in skills {
+        if seeded.contains(&key) {
+            continue;
+        }
+        match class.join(name).symlink_metadata() {
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => write_user(studio, name, content)?,
+            Err(e) => return Err(crate::common::err(e)),
+        }
+        seeded.push(key);
+        let value = serde_json::to_string(&seeded).map_err(crate::common::err)?;
+        crate::metadata::put_setting(c, KEY, Some(&value))?;
+    }
+    Ok(())
+}
+
 /// 改过的全文先读一遍：读得出、名字没变、正文不空、不超长
 fn check(text: &str, name: &str, origin: &str) -> Result<(), String> {
     if text.len() as u64 > plugins::SKILL_MAX {

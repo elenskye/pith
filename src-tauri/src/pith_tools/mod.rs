@@ -30,6 +30,11 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         studio::save_skill,
     ),
     (
+        "pith_skills",
+        include_str!("specs/pith_skills.json"),
+        studio::skills,
+    ),
+    (
         "pith_save_chat",
         include_str!("specs/pith_save_chat.json"),
         studio::save_chat,

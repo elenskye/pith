@@ -1,8 +1,8 @@
 {
   "name": "pith_save_chat",
   "title": "存对话",
-  "description": "把一段完整对话存进当前客户端所属的文件夹。相同正文只存一份。",
-  "details": "发言者可以用小标题或粗体来区分。文件名用本地日期和标题，同名时加序号。相同正文跨标题也只存一份；返回原路径。",
+  "description": "把对话摘要存进当前客户端所属的文件夹，可更新同一份。",
+  "details": "摘要建议写问了什么、得出什么、还有什么没解决。引用原文可写 [P12]、[W3]、[C2]，写出的笔记也可以用双链。更新时优先按 id 查找，其次按 link。两者都没给时，相同摘要只存一份。",
   "params": {
     "type": "object",
     "properties": {
@@ -10,34 +10,70 @@
         "type": "string",
         "description": "对话标题"
       },
-      "markdown": {
+      "summary": {
         "type": "string",
-        "description": "带发言角色的对话 Markdown"
+        "description": "对话摘要 Markdown"
       },
       "model": {
         "type": "string",
         "description": "本次调用所用模型的官方编号"
+      },
+      "started": {
+        "type": "string",
+        "description": "对话开始时间，ISO 8601，如 2026-12-13T09:10+08:00"
+      },
+      "notes": {
+        "type": "array",
+        "description": "本次对话写出的笔记编号",
+        "items": {
+          "type": "string",
+          "description": "笔记编号 n-YYYYMMDD-NNNN"
+        }
+      },
+      "link": {
+        "type": "string",
+        "description": "原对话的网址，使用 http 或 https"
+      },
+      "id": {
+        "type": "string",
+        "description": "上次保存交回的对话编号，填写后更新那一份"
       }
     },
     "required": [
       "title",
-      "markdown"
+      "summary",
+      "model"
     ]
   },
-  "result": "Studio 相对路径及是否返回已有对话。",
+  "result": "对话编号、Studio 相对路径、是否重复或更新及警告。",
   "result_schema": {
     "type": "object",
     "properties": {
+      "id": {
+        "type": "string"
+      },
       "path": {
         "type": "string"
       },
       "duplicate": {
         "type": "boolean"
+      },
+      "updated": {
+        "type": "boolean"
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
       }
     },
     "required": [
+      "id",
       "path",
-      "duplicate"
+      "duplicate",
+      "updated",
+      "warnings"
     ]
   },
   "errors": [
@@ -45,6 +81,18 @@
       "kind": "invalid_args",
       "message": "工具参数不合规。",
       "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "not_found",
+      "message": "找不到这份对话。",
+      "hint": "请核对上次保存交回的对话编号。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "这份对话未通过校验。",
+      "hint": "请照拒绝原因修改后再调用。",
       "retry": true
     },
     {
@@ -68,12 +116,14 @@
     {
       "args": {
         "title": "抽样复盘",
-        "markdown": "## 用户\n怎样控制偏差？\n\n## 助手\n检查抽样框。"
+        "summary": "讨论怎样控制抽样偏差。试访可以检查抽样框的覆盖范围 [P1]，漏访率还待核对。",
+        "model": "claude-opus-5-5"
       },
       "expect": {
         "contains": "已存对话",
         "data": {
-          "duplicate": false
+          "duplicate": false,
+          "updated": false
         }
       }
     }
