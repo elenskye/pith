@@ -20,6 +20,7 @@ import { Handbook } from "@/settings/Handbook";
 import { Plugins } from "@/settings/Plugins";
 import { LocalModels } from "@/settings/LocalModels";
 import { CliSettings } from "@/settings/CliSettings";
+import { EngineToolsPage } from "@/settings/EngineToolsPage";
 import { PithToolsPage } from "@/settings/PithToolsPage";
 import { presetOptions } from "@/chat/PresetPicker";
 import { Select, Switch } from "@/shared/controls";
@@ -76,7 +77,7 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
         ))}
       </nav>
       <div className="set-main" ref={main}>
-        <div className={`inner ${page.id === "agent" || page.id === "plugins" || page.id === "pith-tools" ? "is-wide" : ""}`} key={page.id}>
+        <div className={`inner ${["agent", "plugins", "engine-tools", "pith-tools"].includes(page.id) ? "is-wide" : ""}`} key={page.id}>
           <p className="set-k">设置</p>
           <h2 className="set-h2 set-h2-page">{page.name}</h2>
           {page.id === "roles" && <Roles />}
@@ -92,6 +93,7 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
           {page.id === "look" && <Appearance />}
           {page.id === "keys" && <ApiSettings />}
           {page.id === "cli" && <CliSettings />}
+          {page.id === "engine-tools" && <EngineToolsPage />}
           {page.id === "pith-tools" && <PithToolsPage />}
           {page.id === "presets" && <PresetSettings />}
           {page.id === "usage" && <UsageSettings />}

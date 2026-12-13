@@ -27,6 +27,7 @@ fn context(state: &AppState) -> Ctx<'_> {
     Ctx {
         state,
         client: Client::new("Claude-AI"),
+        origin: Origin::Local,
     }
 }
 
@@ -342,6 +343,7 @@ fn writes_log_once_and_undo_restores_bytes() {
         let ctx = Ctx {
             state: &state,
             client,
+            origin: Origin::Local,
         };
         let args = json!({"title":"抽样对话","markdown":"## 用户\n你好","model":MODEL});
         let out = check(&ctx, "pith_save_chat", args.clone(), "chat", "save");
@@ -526,8 +528,11 @@ fn tools_only_use_local_services() {
             let path = entry.unwrap().path();
             if path.is_file() {
                 let source = fs::read_to_string(&path).unwrap();
+                // 引擎转发复用月上限和图片编码；自有工具不接网关。
+                if path.file_name().is_none_or(|name| name != "engine.rs") {
+                    assert!(!source.contains(&["gate", "way"].concat()), "{}", path.display());
+                }
                 for forbidden in [
-                    ["gate", "way"].concat(),
                     ["make", "_model"].concat(),
                     ["default", "_model"].concat(),
                 ] {

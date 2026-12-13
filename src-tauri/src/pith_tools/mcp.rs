@@ -11,7 +11,7 @@ use std::time::Duration;
 use engine_core::tool::Detail;
 use serde_json::{Value, json};
 
-use super::{Client, Ctx, Family, access, call, spec};
+use super::{Client, Ctx, Family, Origin, access, call, engine, spec};
 use crate::{AppState, Studio, common::err, paths};
 
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -87,7 +87,7 @@ pub(crate) fn serve<R: BufRead, W: Write + Send>(
     }
 }
 
-type Listed = Option<(Family, Vec<&'static str>)>;
+pub(crate) type Listed = Option<(Family, Vec<String>)>;
 
 fn serve_at_interval<R: BufRead, W: Write + Send>(
     input: R,
@@ -99,10 +99,11 @@ fn serve_at_interval<R: BufRead, W: Write + Send>(
     if let Err(e) = &state {
         eprintln!("MCP 数据库没打开：{e}");
     }
+    let catalogs = state.as_ref().ok().map(engine::Catalogs::new);
     let listed: Mutex<Listed> = Mutex::default();
     thread::scope(|scope| {
         let (stop, stopped) = mpsc::channel::<()>();
-        if let Ok(state) = &state {
+        if let (Ok(state), Some(catalogs)) = (&state, &catalogs) {
             let output = &output;
             let listed = &listed;
             let watcher = thread::Builder::new().name("pith-mcp-tools".into()).spawn_scoped(scope, move || {
@@ -111,7 +112,10 @@ fn serve_at_interval<R: BufRead, W: Write + Send>(
                     let Some((family, previous)) = listed.as_mut() else { continue };
                     match state.with_db(|c| access::enabled_tools(c, *family)) {
                         Ok(tools) => {
-                            let names: Vec<_> = tools.iter().map(|spec| spec.name.as_str()).collect();
+                            let mut names: Vec<_> = tools.iter().map(|spec| spec.name.clone()).collect();
+                            if let Some(catalog) = catalogs.get(*family) {
+                                names.extend(catalog.tools.iter().map(|spec| spec.name.clone()));
+                            }
                             if names != *previous {
                                 let message = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
                                 if let Err(e) = send(output, &message) {
@@ -155,6 +159,8 @@ fn serve_at_interval<R: BufRead, W: Write + Send>(
             let response = match &state {
                 Ok(state) => request(
                     state,
+                    catalogs.as_ref().unwrap(),
+                    Origin::Local,
                     &mut client,
                     method,
                     &message["params"],
@@ -186,8 +192,10 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-fn request(
+pub(crate) fn request(
     state: &AppState,
+    catalogs: &engine::Catalogs,
+    origin: Origin,
     client: &mut Client,
     method: &str,
     params: &Value,
@@ -200,13 +208,21 @@ fn request(
                 .as_str()
                 .filter(|v| VERSIONS.contains(v))
                 .unwrap_or(VERSIONS[0]);
-            let name = params["clientInfo"]["name"].as_str().unwrap_or_default();
-            let next = Client::new(name);
+            let (next, name) = match origin {
+                Origin::Local => {
+                    let name = params["clientInfo"]["name"].as_str().unwrap_or_default();
+                    (Client::new(name), name)
+                }
+                // 云端由入口交进已经认好的客户端。
+                Origin::Cloud => (client.clone(), client.name.as_str()),
+            };
             state
                 .with_db(|c| access::record_client(c, next.family, name))
                 .map_err(db_error)?;
             *client = next;
-            *listed.unwrap() = None;
+            if let Some(listed) = listed {
+                *listed = None;
+            }
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": {"tools":{"listChanged":true}},
@@ -219,11 +235,7 @@ fn request(
             let tools = state
                 .with_db(|c| access::enabled_tools(c, client.family))
                 .map_err(db_error)?;
-            *listed.unwrap() = Some((
-                client.family,
-                tools.iter().map(|spec| spec.name.as_str()).collect(),
-            ));
-            let tools: Vec<_> = tools.into_iter().map(|spec| {
+            let mut tools: Vec<_> = tools.into_iter().map(|spec| {
                 let rendered = spec.render(Detail::Full);
                 json!({
                     "name": rendered.name,
@@ -233,28 +245,38 @@ fn request(
                     "annotations": {"readOnlyHint": !access::writes(spec), "openWorldHint": false}
                 })
             }).collect();
+            if let Some(catalog) = catalogs.get(client.family) {
+                tools.extend(catalog.tools.iter().map(engine::listing));
+            }
+            if let Some(listed) = listed {
+                let names = tools
+                    .iter()
+                    .map(|tool| tool["name"].as_str().unwrap().to_owned())
+                    .collect();
+                *listed = Some((client.family, names));
+            }
             Ok(json!({"tools": tools}))
         }
         "tools/call" => {
-            let tool = params["name"]
+            let name = params["name"]
                 .as_str()
-                .and_then(spec)
-                .ok_or((-32602, "找不到这个 Pith 工具。".into()))?;
+                .ok_or((-32602, "要写工具名。".into()))?;
+            let empty = json!({});
+            let args = params.get("arguments").unwrap_or(&empty);
+            let ctx = Ctx {
+                state,
+                client: client.clone(),
+                origin,
+            };
+            let Some(tool) = spec(name) else {
+                return Ok(catalogs.call(name, args, &ctx).unwrap_or_else(tool_error));
+            };
             let allowed = state
                 .with_db(|c| access::allow_call(c, client.family, tool))
                 .map_err(db_error)?;
             if !allowed {
                 return Ok(tool_error("这家客户端的工具开关已关闭。".into()));
             }
-            let empty = json!({});
-            let args = params.get("arguments").unwrap_or(&empty);
-            let ctx = Ctx {
-                state,
-                client: Client {
-                    name: client.name.clone(),
-                    family: client.family,
-                },
-            };
             Ok(match call(&tool.name, args, &ctx) {
                 Ok(out) => json!({
                     "content": [{"type":"text","text":out.text}],

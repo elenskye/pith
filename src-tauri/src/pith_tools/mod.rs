@@ -1,5 +1,6 @@
 //! Pith 自有工具，供各入口共用。
 pub(crate) mod access;
+pub(crate) mod engine;
 mod library;
 pub(crate) mod mcp;
 mod studio;
@@ -93,8 +94,17 @@ pub(crate) fn spec(name: &str) -> Option<&'static ToolSpec> {
 pub(crate) struct Ctx<'a> {
     pub(crate) state: &'a AppState,
     pub(crate) client: Client,
+    pub(crate) origin: Origin,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Local,
+    #[cfg_attr(not(test), allow(dead_code))] // 云端入口在第 7 期接入。
+    Cloud,
+}
+
+#[derive(Clone)]
 pub(crate) struct Client {
     pub(crate) name: String,
     pub(crate) family: Family,

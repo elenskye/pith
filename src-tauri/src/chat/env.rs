@@ -158,7 +158,7 @@ impl ChatEnv<'_> {
 }
 
 /// App 里造引擎工具：文件只放行文献库里的 PDF 和知识库里存进来的本机文件；Mathpix 的密钥真要识别时才读；
-/// 开发版、测试不给花钱的工具、不记账
+/// 模拟时不给花钱的工具，开关和调用日志放在数据目录
 pub fn engine_kit(app: &AppHandle, scope: crate::engines::Scope) -> crate::engines::Caller<'static> {
     let state: tauri::State<AppState> = app.state();
     let real = crate::agent::use_real_model();

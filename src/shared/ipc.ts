@@ -894,6 +894,28 @@ export type CliToolView = {
 export type CliStatus = { tools: CliToolView[]; path: boolean; bin: string };
 
 export type PithToolFamily = "claude" | "chatgpt" | "gemini" | "agy" | "muse" | "other";
+export type EngineCaller = "pith" | "pomelo" | PithToolFamily;
+export type EngineToolsMatrix = {
+  callers: { id: EngineCaller; name: string; kind: "app" | "agent" }[];
+  groups: {
+    engine: string;
+    title: string;
+    tools: {
+      name: string;
+      title: string;
+      paid: boolean;
+      writes: "none" | "new_bytes";
+      network: boolean;
+      cells: { caller: EngineCaller; on: boolean; default: boolean; locked: boolean; calls: number; errors: number }[];
+      usd: number;
+    }[];
+  }[];
+  services: { engine: string; service: string; spent: number; limit: number; ask_above: number }[];
+  version: string | null;
+  warning: string | null;
+  problem: string | null;
+};
+
 export type PithToolsMatrix = {
   families: { slug: PithToolFamily; label: string; seen: boolean; client: string | null }[];
   tools: {
@@ -1725,6 +1747,10 @@ export const api = {
   /** 加进命令路径（正式版改 ~/.zshenv 里那一段） */
   cliPathSet: (on: boolean) => invoke<CliStatus>("cli_path_set", { on }),
   cliReveal: (tool: CliTool) => invoke<void>("cli_reveal", { tool }),
+  engineToolsMatrix: () => invoke<EngineToolsMatrix>("engine_tools_matrix"),
+  engineToolsSet: (caller: EngineCaller, target: string, on: boolean) =>
+    invoke<EngineToolsMatrix>("engine_tools_set", { caller, target, on }),
+  engineToolsReset: (caller?: EngineCaller) => invoke<EngineToolsMatrix>("engine_tools_reset", { caller: caller ?? null }),
   pithToolsMatrix: () => invoke<PithToolsMatrix>("pith_tools_matrix"),
   pithToolsSet: (family: PithToolFamily, tool: string, enabled: boolean) =>
     invoke<PithToolsMatrix>("pith_tools_set", { family, tool, enabled }),

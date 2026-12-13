@@ -20,6 +20,7 @@ import type {
   RestoreReport,
   Creator,
   CreatorInput,
+  EngineToolsMatrix,
   FilePreview,
   ItemDetail,
   ItemPatch,
@@ -533,6 +534,40 @@ const pithToolsMatrix = (): PithToolsMatrix => ({
   command: `${info.studioDir}/CLI/bin/pith-mcp`,
 });
 
+const engineCallers: EngineToolsMatrix["callers"] = [
+  { id: "pith", name: "Pith", kind: "app" },
+  { id: "pomelo", name: "Pomelo", kind: "app" },
+  ...pithToolFamilies.map(({ slug, label }) => ({ id: slug, name: label, kind: "agent" as const })),
+];
+const engineGroups: EngineToolsMatrix["groups"] = ([
+  ["pdf", "PDF", [
+    ["pdf_read", "读 PDF", 52], ["pdf_find", "找 PDF 里的字", 17],
+    ["pdf_split", "拆分 PDF", 3], ["pdf_mathpix", "用 Mathpix 识别 PDF", 2],
+  ]],
+  ["txt", "文件", [["txt_read", "读文字文件", 36], ["txt_find", "找文字", 8], ["txt_edit", "改文字文件", 4]]],
+  ["word", "Word", [["word_read", "读 Word", 12], ["word_edit", "改 Word", 1]]],
+  ["excel", "表格", [["excel_read", "读表格", 9], ["excel_edit", "改表格", 0]]],
+  ["web", "联网", [["web_extract", "读网页", 24], ["web_fetch", "取网页", 11], ["web_find", "在网页找字", 3]]],
+] as const).map<EngineToolsMatrix["groups"][number]>(([engine, title, tools]) => ({
+  engine, title,
+  tools: tools.map(([name, title, calls]) => ({
+    name, title, paid: name === "pdf_mathpix", network: engine === "web" || name === "pdf_mathpix",
+    writes: name.endsWith("_edit") || name === "pdf_split" ? "new_bytes" : "none",
+    usd: name === "pdf_mathpix" ? 0.38 : 0,
+    cells: engineCallers.map(({ id }, i) => {
+      const locked = id === "pith" && (name === "web_fetch" || name === "web_find");
+      const on = !locked && (id === "pith" ? engine !== "web" : name !== "pdf_mathpix");
+      return { caller: id, on, default: on, locked, calls: Math.floor(calls / (i + 1)), errors: 0 };
+    }),
+  })),
+}));
+const engineToolsMatrix = (): EngineToolsMatrix => ({
+  callers: engineCallers,
+  groups: structuredClone(engineGroups),
+  services: [{ engine: "pdf", service: "Mathpix", spent: 0.38, limit: 20, ask_above: 3 }],
+  version: "1.3.0", warning: null, problem: null,
+});
+
 const savedNote: NotesLogRow = {
   id: "log-1", at: "2026-12-13T15:30+08:00", action: "save", kind: "note",
   title: "青年失业率的口径变化", path: "Notes/青年失业率的口径变化.md", note: "n-20261213-0001",
@@ -563,6 +598,28 @@ const handlers: Record<string, (a: Args) => unknown> = {
   app_reveal_data_dir: () => null,
   autostart_status: () => autostart,
   autostart_set: ({ on }) => (autostart = on as boolean),
+  engine_tools_matrix: engineToolsMatrix,
+  engine_tools_set: ({ caller, target, on }) => {
+    if (typeof on !== "boolean") throw new Error("开关值有误。");
+    for (const group of engineGroups) {
+      for (const tool of group.tools) {
+        if (group.engine !== target && tool.name !== target) continue;
+        const cell = tool.cells.find((cell) => cell.caller === caller);
+        if (cell && !cell.locked) cell.on = on;
+      }
+    }
+    return engineToolsMatrix();
+  },
+  engine_tools_reset: ({ caller }) => {
+    for (const group of engineGroups) {
+      for (const tool of group.tools) {
+        for (const cell of tool.cells) {
+          if (!caller || cell.caller === caller) cell.on = cell.default;
+        }
+      }
+    }
+    return engineToolsMatrix();
+  },
   pith_tools_matrix: pithToolsMatrix,
   pith_tools_set: ({ family, tool, enabled }) => {
     const cell = pithToolRows.find((row) => row.name === tool)?.cells.find((cell) => cell.family === family);

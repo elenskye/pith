@@ -1,11 +1,10 @@
 //! 对话里模型用的引擎工具：不编译进 Pith，从装好的 `engine` 命令来
 //! （agent-engine，`engine-core` 的 runtime）。启动后第一次用到时读一次 `engine tools`，读成了这次启动就用它：重装 `engine` 以后
-//! 重开 Pith 就有新工具，Pith 不用改。没读成（没装、太旧、卡住）不记死，过 [`RETRY`] 再试，装好以后下一句话就有。
+//! 重开 Pith 就有新工具，设置改了开关也会重读。没读成（没装、太旧、卡住）过 [`RETRY`] 再试。
 //!
-//! - **给哪些**：清单里的工具按引擎分组（`plugin`）。**出新文件**的（`effects.writes = new_bytes`，`Tool::writes`）只给项目里的
+//! - **给哪些**：先看引擎给 Pith 的开关，再套 App 的规矩。清单按引擎分组（`plugin`）。**出新文件**的只给项目里的
 //!   主对话（2.0.0 第 6 期）：交回的文件 Pith 写进项目（默认换掉原文件，`save_as` 另存；原文件不在项目里的存进主文件夹），
-//!   改之前拍快照、能撤销；要「每次问」的（`pdf_redact`）先弹「允许 / 不要」。网页引擎不给：
-//!   Pith 自己的「联网」插件（`web_fetch`、`web_find`）存快照、给段落编号，同名的引擎工具让给它。
+//!   改之前拍快照、能撤销；要「每次问」的（`pdf_redact`）先弹「允许 / 不要」。`web_fetch`、`web_find` 留给 Pith 的「联网」插件。
 //!   花钱的只给 Pith 会算钱的那一个（`pdf_mathpix`，过月上限），只在正式版给；引擎以后出的别的花钱工具
 //!   先不给，免得绕过月上限。`engine` 没装、太旧、读不出清单：对话里没有引擎工具（`Catalog::problem` 说为什么），
 //!   提示词里也不提它们（`has`）。清单里 Pith 读不懂的工具、和清单对不上的覆盖，只丢那一个。
@@ -16,7 +15,7 @@
 //!   哪些参数是文件只在 [`file_slots`] 一处：`file`、`files`，各工具另外的（模板、对比的两份、要放进去的图片）。
 //! - **钱**：Mathpix 先免费报价（`pdf_mathpix_quote`）查 Pith 的月上限；引擎说要先问站主的，弹一张「允许 / 不要」的 ASK 卡
 //!   （2.0.0 第 5 期），「不要」一个请求都不发；问不了的地方照旧不调。
-//!   账记在引擎的共用账本，Pith 的用量从那里读（`agent::usage::Ledger`）。开发版、测试不记账。
+//!   账记在引擎的共用账本，Pith 的用量从那里读（`agent::usage::Ledger`）。模拟时只记调用次数。
 //! - **页图**存成文件（`gateway::images`），对话里只记 SHA-256。
 
 use std::path::PathBuf;
@@ -37,15 +36,25 @@ pub const MIN_VERSION: &str = "1.3.0";
 /// `pdf_read` 一次最多附几张页图（1.3.2 起 8 张）
 pub const MAX_IMAGES: u64 = 8;
 /// 页图最长边（Claude 建议的上限）
-const MAX_SIDE: u64 = 1568;
-/// 这一版不给的引擎：网页（Pith 的「联网」插件自己做）
-const OFF_ENGINES: [&str; 1] = ["web"];
+pub(crate) const MAX_SIDE: u64 = 1568;
+/// Pith 自己的「联网」插件在用的名字
+const PITH_OWNED: [&str; 2] = ["web_fetch", "web_find"];
 /// Pith 会算钱（先报价、过月上限）的花钱工具；别的花钱工具不给
 const METERED: [&str; 1] = ["pdf_mathpix"];
 /// 清单没读成时隔多久再试
 const RETRY: Duration = Duration::from_secs(10);
 /// 一次工具调用最长多久（到了当取消）：卡住的 `engine` 不能一直占着这一回
-const CALL_TIMEOUT: Duration = Duration::from_secs(600);
+pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Pith 代调的花钱工具必须能过月上限，并且在真调模式下。
+pub(crate) fn can_bill(name: &str, cost: &Cost, real: bool) -> bool {
+    !matches!(cost, Cost::Metered { .. }) || (real && METERED.contains(&name))
+}
+
+/// Pith 对话在引擎开关之上再套的规矩。
+pub fn app_allows(name: &str, cost: &Cost, real: bool) -> bool {
+    !PITH_OWNED.contains(&name) && can_bill(name, cost, real)
+}
 
 const PDF_NOTE: &str = "file 写文献库里 PDF 的编号，如 PDF-12（library_search、library_item 给的）；知识库里的本机 PDF 写 FILE-3（kb_search 给的）。";
 const FILE_NOTE: &str = "file 写知识库里本机文件的编号，如 FILE-3（kb_search、kb_read 给的）。";
@@ -124,10 +133,7 @@ impl Catalog {
         let mut o = Overrides::new();
         for t in &manifest.tools {
             let s = &t.spec;
-            let metered = matches!(s.cost, Cost::Metered { .. });
-            let off = OFF_ENGINES.contains(&t.engine.as_str())
-                || (metered && !(real && METERED.contains(&s.name.as_str())));
-            if off {
+            if !app_allows(&s.name, &s.cost, real) {
                 o.insert(s.name.clone(), Override { disabled: true, ..Default::default() });
                 continue;
             }
@@ -227,32 +233,39 @@ fn plugin(engine: &str) -> String {
     crate::plugins::of_engine(engine)
 }
 
-fn obj(v: Value) -> Map<String, Value> {
+pub(crate) fn obj(v: Value) -> Map<String, Value> {
     v.as_object().cloned().unwrap_or_default()
 }
 
-/// 找 `engine`、看版本、读清单
+/// 找到版本可用的 `engine`。
+pub(crate) fn installed() -> Result<(Engine, String), String> {
+    let engine = Engine::find().ok_or("没装 engine（agent-engine 的 scripts/install.sh）")?;
+    let (version, _) = engine.version()?;
+    if !engine_core::runtime::at_least(&version, MIN_VERSION) {
+        return Err(format!("engine {version} 太旧，要 {MIN_VERSION} 以上"));
+    }
+    Ok((engine, version))
+}
+
 fn load(real: bool, ledger: Option<String>) -> Catalog {
-    let Some(engine) = Engine::find() else {
-        return Catalog::unavailable("没装 engine（agent-engine 的 scripts/install.sh）");
-    };
     let read = || -> Result<Catalog, String> {
-        let (version, _) = engine.version()?;
-        if !engine_core::runtime::at_least(&version, MIN_VERSION) {
-            return Err(format!("engine {version} 太旧，要 {MIN_VERSION} 以上"));
-        }
+        let (engine, _) = installed()?;
         let manifest = engine.manifest(&Context {
             caller: Some("pith".into()),
             ledger,
             ..Default::default()
         })?;
-        Catalog::from_manifest(Some(engine.clone()), &manifest, real)
+        Catalog::from_manifest(Some(engine), &manifest, real)
     };
     read().unwrap_or_else(Catalog::unavailable)
 }
 
 /// 这次启动的引擎工具（第一次用到时读）。读成了一直用它；没读成的过 [`RETRY`] 再读一次
 static CATALOG: Mutex<Option<(Arc<Catalog>, Instant)>> = Mutex::new(None);
+
+pub fn refresh() {
+    *CATALOG.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
 
 /// 测试里改用装好的 `engine`（真实验收的驱动，和 App 读同一份清单、真的调）：设了以后清掉读过的
 #[cfg(test)]
@@ -261,7 +274,7 @@ static INSTALLED: Mutex<Option<PathBuf>> = Mutex::new(None);
 #[cfg(test)]
 pub fn use_installed(root: &std::path::Path) {
     *INSTALLED.lock().unwrap_or_else(|e| e.into_inner()) = Some(root.to_path_buf());
-    *CATALOG.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    refresh();
 }
 
 pub fn catalog() -> Arc<Catalog> {
@@ -311,7 +324,7 @@ pub struct Caller<'a> {
     pub meter: Option<Meter>,
     /// 页图存在哪（`数据目录/chat-images/`）
     pub images: PathBuf,
-    /// 账本：`None` 是各 App 共用的那份；`"off"` 不记（开发版）；别的是账本的底（测试，`ledger_of`）
+    /// 账本、开关和调用日志的底（`ledger_of`）
     pub ledger: Option<String>,
 }
 
@@ -478,32 +491,40 @@ impl Caller<'_> {
 /// 参数里哪几处是文件（模型写编号或项目里的路径，Pith 换成真路径、放进允许读的）：`file`、`files`；`pdf_edit` 的附加 PDF
 /// （`sources`）、`word_create` 的模板（`template`）和 `doc` 里图片的 `src`、`word_compare` 的两份（`old`、`new`）、
 /// `word_image` 每项的 `src`、`excel_image` 的 `add`、`replace` 每项的 `path`。先列 `file` 这类（第一个当这次的「文件」）
-fn file_slots<'v>(name: &str, input: &'v mut Value) -> Vec<&'v mut Value> {
-    let keys: &[&str] = match name {
+pub(crate) fn file_fields(name: &str) -> &'static [&'static str] {
+    match name {
         "pdf_edit" => &["file", "files", "sources"],
-        "word_create" => &["template"],
+        "word_create" => &["template", "doc"],
         "word_compare" => &["old", "new"],
+        "excel_image" => &["file", "files", "add", "replace"],
+        "word_image" => &["file", "files", "ops"],
         _ => &["file", "files"],
-    };
+    }
+}
+
+pub(crate) fn file_slots<'v>(name: &str, input: &'v mut Value) -> Vec<&'v mut Value> {
+    let keys = file_fields(name);
     let (mut keyed, mut extra) = (Vec::new(), Vec::new());
     let Some(o) = input.as_object_mut() else { return keyed };
     for (k, v) in o.iter_mut() {
         let k = k.as_str();
-        if keys.contains(&k) {
-            match v {
-                Value::Array(a) => keyed.extend(a.iter_mut()),
-                one => keyed.push(one),
-            }
+        if !keys.contains(&k) {
             continue;
         }
-        let field = match (name, k) {
-            ("excel_image", "add" | "replace") => "path",
-            ("word_image", "ops") => "src",
-            ("word_create", "doc") => {
+        let field = match k {
+            "add" | "replace" => "path",
+            "ops" => "src",
+            "doc" => {
                 pictures(v, &mut extra);
                 continue;
             }
-            _ => continue,
+            _ => {
+                match v {
+                    Value::Array(a) => keyed.extend(a.iter_mut()),
+                    one => keyed.push(one),
+                }
+                continue;
+            }
         };
         for item in v.as_array_mut().into_iter().flatten() {
             if let Some(p) = item.get_mut(field) {
@@ -595,11 +616,11 @@ pub fn resolve(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scope:
     }
 }
 
-/// 交给 `engine` 的账本（也是开关文件、调用日志的底）：真调时共用的那份（开发版真花的钱也和别的 App 合计），模拟时不记、开关用默认值，`cargo test` 在数据目录里（`net::ledger`）
+/// 真调时沿用共用账本（测试见 `net::ledger`），模拟时开关和调用日志存在数据目录。
 pub fn ledger_of(data_dir: &std::path::Path, real: bool) -> Option<String> {
     use engine_pdf::mathpix::spend::Ledger;
     if !real {
-        return Some("off".into());
+        return Some(data_dir.to_string_lossy().into_owned());
     }
     match crate::net::ledger(data_dir) {
         Ledger::Shared => None,
@@ -664,6 +685,7 @@ mod tests {
                 spec("ppt_speak", "ppt", metered, "none"),
                 spec("word_edit", "word", json!({ "kind": "free" }), "new_bytes"),
                 spec("web_find", "web", json!({ "kind": "free" }), "none"),
+                spec("web_extract", "web", json!({ "kind": "free" }), "none"),
                 spec("ppt_read", "ppt", json!({ "kind": "free" }), "none"),
             ],
             skipped: Vec::new(),
@@ -676,12 +698,12 @@ mod tests {
                 .map(|t| t.name().to_string())
                 .collect::<Vec<_>>()
         };
-        // 新引擎的只读工具自动出现；它的花钱工具、网页的不给；出新文件的标出来（只给项目里的主对话，`Toolbox`）
+        // 网页工具照清单，只有撞名的让给 Pith。出新文件的工具单独标出。
         assert_eq!(
             names(true),
-            ["pdf_info", "pdf_mathpix", "word_edit", "ppt_read"]
+            ["pdf_info", "pdf_mathpix", "word_edit", "web_extract", "ppt_read"]
         );
-        assert_eq!(names(false), ["pdf_info", "word_edit", "ppt_read"]);
+        assert_eq!(names(false), ["pdf_info", "word_edit", "web_extract", "ppt_read"]);
         let c = Catalog::from_manifest(None, &m, false).unwrap();
         let w = c.get("word_edit").unwrap();
         assert!(w.writes && !w.read_only && w.spec.description.contains("写进项目"));
@@ -697,6 +719,47 @@ mod tests {
                 .pointer("/properties/save_as")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn app_rules_keep_pith_names_and_allow_only_billable_paid_tools() {
+        let paid = Cost::Metered { service: "Mathpix".into(), unit: "page".into(), usd_per_unit: 0.005 };
+        for real in [false, true] {
+            assert!(!app_allows("web_fetch", &Cost::Free, real));
+            assert!(!app_allows("web_find", &Cost::Free, real));
+            assert!(app_allows("web_extract", &Cost::Free, real));
+            assert_eq!(app_allows("pdf_mathpix", &paid, real), real);
+            assert!(!app_allows("web_search", &paid, real));
+        }
+    }
+
+    #[test]
+    fn engine_defaults_match_pith_3_0() {
+        let ledger = Some("off".to_string());
+        for real in [true, false] {
+            let Some(catalog) = installed_for_tests(real, ledger.clone()) else { return };
+            let report = catalog.engine.as_ref().unwrap().callers(ledger.as_deref()).unwrap();
+            let mut expected: Vec<_> = report.tools.iter().filter(|tool| {
+                tool.engine != "web"
+                    && (!matches!(tool.cost, Cost::Metered { .. }) || (real && tool.name == "pdf_mathpix"))
+            }).map(|tool| tool.name.as_str()).collect();
+            let mut actual: Vec<_> = catalog.tools.iter().map(Tool::name).collect();
+            expected.sort_unstable();
+            actual.sort_unstable();
+            assert_eq!(actual, expected, "real={real}");
+        }
+    }
+
+    #[test]
+    fn pith_catalog_respects_the_switch_in_the_mock_data_dir() {
+        let dir = crate::db::tests::temp_dir("pith-engine-switch");
+        let ledger = ledger_of(&dir, false);
+        assert_eq!(ledger.as_deref(), dir.to_str());
+        let Some(catalog) = installed_for_tests(false, ledger.clone()) else { return };
+        assert!(catalog.get("pdf_find").is_some());
+        catalog.engine.unwrap().set_caller("pith", "pdf_find", false, ledger.as_deref()).unwrap();
+        assert!(dir.join("engine/callers.json").is_file());
+        assert!(load(false, ledger).get("pdf_find").is_none());
     }
 
     #[test]

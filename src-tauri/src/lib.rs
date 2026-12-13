@@ -13,6 +13,7 @@ mod concept;
 mod db;
 mod dedup;
 mod edit;
+mod engine_tools;
 mod engines;
 mod fields;
 mod fixtures;
@@ -528,6 +529,9 @@ pub fn run() {
             app_reveal_data_dir,
             studio::studio_home_set,
             studio::studio_reveal,
+            engine_tools::engine_tools_matrix,
+            engine_tools::engine_tools_set,
+            engine_tools::engine_tools_reset,
             pith_tools::access::pith_tools_matrix,
             pith_tools::access::pith_tools_set,
             notes::notes_log,

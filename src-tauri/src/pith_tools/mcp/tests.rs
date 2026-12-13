@@ -59,7 +59,16 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         };
 
         let early = request(&mut client, "tools/list", json!({}));
-        assert_eq!(early["result"]["tools"].as_array().unwrap().len(), 11);
+        let is_pith = |tool: &&Value| tool["name"].as_str().unwrap().starts_with("pith_");
+        assert_eq!(
+            early["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(is_pith)
+                .count(),
+            11
+        );
         let hello = request(
             &mut client,
             "initialize",
@@ -86,8 +95,8 @@ fn stdio_session_lists_calls_and_refreshes_access() {
 
         let reply = request(&mut client, "tools/list", json!({}));
         let tools = reply["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 11);
-        for (tool, spec) in tools.iter().zip(manifest()) {
+        assert_eq!(tools.iter().filter(is_pith).count(), 11);
+        for (tool, spec) in tools.iter().filter(is_pith).zip(manifest()) {
             let rendered = spec.render(Detail::Full);
             assert_eq!(tool["name"], rendered.name);
             assert_eq!(tool["title"], rendered.title);
@@ -165,8 +174,8 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                 .contains('\n')
         );
         assert_eq!(
-            request(&mut client, "tools/call", json!({"name":"missing"}))["error"]["code"],
-            -32602
+            request(&mut client, "tools/call", json!({"name":"missing"}))["result"]["isError"],
+            true
         );
         assert_eq!(
             request(&mut client, "missing", json!({}))["error"]["code"],
@@ -205,7 +214,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         );
         let list = request(&mut client, "tools/list", json!({}));
         let list = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 10);
+        assert_eq!(list.iter().filter(is_pith).count(), 10);
         assert!(list.iter().all(|tool| tool["name"] != "pith_save_note"));
         let off = request(
             &mut client,
@@ -236,6 +245,19 @@ fn stdio_session_lists_calls_and_refreshes_access() {
             Ok(())
         })
         .unwrap();
+        let ledger = crate::engines::ledger_of(&gui.paths.root, crate::agent::use_real_model());
+        if let Some(catalog) = crate::engines::installed_for_tests(false, ledger.clone()) {
+            assert!(list.iter().any(|tool| tool["name"] == "pdf_find"));
+            catalog
+                .engine
+                .unwrap()
+                .set_caller("claude", "pdf_find", false, ledger.as_deref())
+                .unwrap();
+            assert_eq!(
+                receive(),
+                json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})
+            );
+        }
         drop(client);
     });
 
@@ -265,6 +287,200 @@ fn stdio_session_lists_calls_and_refreshes_access() {
             .any(|tool| tool["name"] == "pith_save_note")
     );
     assert!(responses.next().is_none());
+}
+
+#[test]
+fn mcp_engine_respects_family_and_studio_and_writes_copies() {
+    let (dir, state) = fixture("mcp-engine", Mode::Off);
+    let ledger = crate::engines::ledger_of(&state.paths.root, crate::agent::use_real_model());
+    let Some(catalog) = crate::engines::installed_for_tests(false, ledger.clone()) else {
+        return;
+    };
+    let engine = catalog.engine.unwrap();
+    let catalogs = engine::Catalogs::new(&state);
+    let mut client = Client::new("");
+    let mut send = |origin, method, params: Value| {
+        request(
+            &state,
+            &catalogs,
+            origin,
+            &mut client,
+            method,
+            &params,
+            None,
+        )
+        .unwrap()
+    };
+    send(
+        Origin::Local,
+        "initialize",
+        json!({"clientInfo":{"name":"Claude Desktop"}}),
+    );
+    let list = send(Origin::Local, "tools/list", json!({}));
+    let tools = list["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "pdf_find"));
+    assert!(!tools.iter().any(|t| t["name"] == "pdf_mathpix"));
+    let pdf = tools.iter().find(|t| t["name"] == "pdf_read").unwrap();
+    assert_eq!(pdf["inputSchema"]["properties"]["images"]["default"], false);
+    assert_eq!(
+        pdf["inputSchema"]["properties"]["max_images"]["maximum"],
+        crate::engines::MAX_IMAGES
+    );
+    let edit = tools.iter().find(|t| t["name"] == "txt_edit").unwrap();
+    assert_eq!(
+        edit["inputSchema"]["properties"]["save_as"]["type"],
+        "string"
+    );
+    assert_eq!(edit["annotations"]["readOnlyHint"], false);
+
+    engine
+        .set_caller("claude", "pdf_find", false, ledger.as_deref())
+        .unwrap();
+    let list = send(Origin::Local, "tools/list", json!({}));
+    assert!(
+        !list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "pdf_find")
+    );
+    let off = send(
+        Origin::Local,
+        "tools/call",
+        json!({"name":"pdf_find", "arguments":{}}),
+    );
+    assert_eq!(off["isError"], true);
+    assert!(
+        off["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("站主在设置里关掉了这个工具")
+    );
+    send(
+        Origin::Local,
+        "initialize",
+        json!({"clientInfo":{"name":"ChatGPT Desktop"}}),
+    );
+    send(
+        Origin::Cloud,
+        "initialize",
+        json!({"clientInfo":{"name":"Claude Desktop"}}),
+    );
+    let list = send(Origin::Cloud, "tools/list", json!({}));
+    assert!(
+        list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "pdf_find")
+    );
+
+    let file = dir.join("sample.txt");
+    fs::write(&file, "This is the original text.\n").unwrap();
+    let read = json!({"name":"txt_read", "arguments":{"file":file}});
+    let got = send(Origin::Local, "tools/call", read.clone());
+    assert_eq!(got["isError"], false, "{got}");
+    assert!(
+        got["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("This is the original text.")
+    );
+    let rejected = send(Origin::Cloud, "tools/call", read);
+    assert_eq!(rejected["isError"], true);
+    assert_eq!(
+        rejected["content"][0]["text"],
+        "云端只能用 Studio 里的文件。"
+    );
+
+    let studio = state.studio();
+    let inside = studio.projects().join("readable.txt");
+    fs::copy(&file, &inside).unwrap();
+    let got = send(
+        Origin::Cloud,
+        "tools/call",
+        json!({"name":"txt_read", "arguments":{"file":inside}}),
+    );
+    assert_eq!(got["isError"], false, "{got}");
+    let link = studio.projects().join("outside.txt");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    let rejected = send(
+        Origin::Cloud,
+        "tools/call",
+        json!({"name":"txt_read", "arguments":{"file":link}}),
+    );
+    assert_eq!(
+        rejected["content"][0]["text"],
+        "云端只能用 Studio 里的文件。"
+    );
+
+    let edit = json!({"name":"txt_edit", "arguments":{"file":file, "edits":[{"old":"original","new":"edited"}]}});
+    for suffix in ["", " 2"] {
+        let result = send(Origin::Local, "tools/call", edit.clone());
+        assert_eq!(result["isError"], false, "{result}");
+        let output = studio
+            .projects()
+            .join(format!("Pith 引擎/sample (txt_edit){suffix}.txt"));
+        assert_eq!(
+            fs::read_to_string(output).unwrap(),
+            "This is the edited text.\n"
+        );
+    }
+    let mut custom = edit;
+    let target = dir.join("custom.txt");
+    custom["arguments"]["save_as"] = json!(target);
+    let mut cloud_save = custom.clone();
+    cloud_save["arguments"]["file"] = json!(inside);
+    let rejected = send(Origin::Cloud, "tools/call", cloud_save);
+    assert_eq!(
+        rejected["content"][0]["text"],
+        "云端只能用 Studio 里的文件。"
+    );
+    assert!(!target.exists());
+    assert_eq!(
+        send(Origin::Local, "tools/call", custom.clone())["isError"],
+        false
+    );
+    assert_eq!(send(Origin::Local, "tools/call", custom)["isError"], true);
+    assert_eq!(
+        fs::read_to_string(target).unwrap(),
+        "This is the edited text.\n"
+    );
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        "This is the original text.\n"
+    );
+
+    let usage = engine.usage(ledger.as_deref()).unwrap();
+    assert_eq!(usage.tools["pdf_find"].callers["claude"].last_30d.errors, 1);
+    assert_eq!(usage.tools["txt_edit"].callers["chatgpt"].last_30d.calls, 3);
+    engine
+        .reset_callers(Some("claude"), ledger.as_deref())
+        .unwrap();
+    send(
+        Origin::Local,
+        "initialize",
+        json!({"clientInfo":{"name":"Claude Desktop"}}),
+    );
+    let reset = send(Origin::Local, "tools/list", json!({}));
+    assert!(
+        reset["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "pdf_find")
+    );
+    state
+        .with_db(|c| {
+            assert_eq!(
+                c.query_row("SELECT count(*) FROM tool_calls", [], |r| r
+                    .get::<_, u32>(0))
+                    .unwrap(),
+                0
+            );
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

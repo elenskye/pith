@@ -4,8 +4,9 @@
 
 ## 现在（2026-12-13）
 
-- **3.1.0 第 1–5 期做完**（Opus 会话；版本号已是 3.1.0；没装正式版，正式版还是 3.0.0）。**agent-engine 1.3.0 第 1–3 期也做完了**（12-13，引擎的会话做的），下一步是 **Pith 第 6 期「引擎工具」**。实现交给 Codex CLI（`gpt-6.2-sol` high）写，我写简报、审、改、跑检查。
-- **引擎 1.3.0 在 Pith 这边接到哪了**（第 3 期，只接了最少的）：根 `Cargo.toml` 的 `[patch]` 指本机 `../agent-engine`；`engines.rs` 读清单和调用都交 `caller: "pith"`、读清单也交和调用同一个账本设置（模拟交 `off`，开关用默认值）；`MIN_VERSION` 1.3.0。第 6 期要做的：「引擎工具」页经 `engine callers` / `engine usage`（`engine_core::runtime::Engine` 已有读写开关、读用量的方法，类型在 `engine_core::callers`）；把 `OFF_ENGINES`、`METERED` 这类「给不给」换成开关（默认值表在 agent-engine `core/docs/design.md` §14.2，网页工具 1.3.0 对 Pith 全关，站主 12-13 定）；引擎工具经 Pith 的 MCP 转出去时交 `caller: <那家>`、`app: "Pith"`。**别装新 `engine`**：正式版 3.0.0 读清单不交 `caller`，会被当成「其他」，`pdf_mathpix` 会从清单里消失；测试用 `ENGINE_BIN=<agent-engine>/target/release/engine`。
+- **3.1.0 第 1–6 期做完**。正式版仍是 3.0.0。agent-engine 1.3.0 的三期已完成，Pith 根 `Cargo.toml` 的 `[patch]` 仍指本机 `../agent-engine`。测试用 `ENGINE_BIN=<agent-engine>/target/release/engine`。
+- **第 6 期 引擎工具**（`engines.rs`、`engine_tools.rs`、`EngineToolsPage.tsx`、`pith_tools/engine.rs` 和 MCP 接线）。对话用引擎里 Pith 那列的开关。设置有八列，可以按工具或整组改、全部恢复默认，附近 30 天的次数和付费服务近 24 小时的支出。改完清掉对话清单缓存。模拟时开关和调用日志都放在数据目录。
+  - 本机 MCP 按客户端家族列出和转发引擎工具，订阅开关文件变化。MCP 写工具只另存新文件，缺省存进 `Studio/Projects/Pith 引擎/`。Mathpix 先查报价和月上限，要确认的由站主在 Pith 里做。云端入口可用 `Origin::Cloud` 调同一个 `request()`，由入口给已识别的客户端，文件路径经规范化后限在 Studio 里。
 - **第 1 期 常驻**：菜单栏图标、关窗口藏程序坞、开机自启（`window.rs`、`autostart.rs`）；同轮修了装 gcloud 卡 0、gcloud 挪进 `Studio/CLI/gcloud`。
 - **第 2 期 笔记**（`notes/`）：`Notes/<claim>.md`、头部字段、校验、快照、日志、设置 › 数据「日志」里撤回。
 - **第 3 期 盯 Studio**（`studio_watch.rs`、`studio_index.rs`）：文件监听替掉轮询；`Notes/`、`Chats/`、`Skills/` 建索引（按词 + 笔记的本机向量）；相似笔记；⌘K 搜得到笔记、对话、技能。
@@ -19,12 +20,14 @@
 
 ### 这几期自己定的
 
+- 第 6 期用同一份引擎覆盖生成 MCP 清单和执行参数。`save_as` 只接收单文件结果，多文件结果省略 `save_as` 后按默认规则逐个编号。Pomelo 的引擎编号已对齐，Pomelo 本身直接调引擎。
 - 第 5 期：MCP 不另打可执行文件（同一个程序加 `--mcp`，不改打包、版本不会对不上）；协议自己写（不加 MCP 库），认 2024-11-05 到 2025-11-25 四个版本；认家的词表：claude / chatgpt、openai、codex / antigravity、agy / gemini / muse，认不出归其他；次数按接受的调用计，执行失败也算；Gemini 配置位置写的是 `~/.gemini/settings.json`（Gemini CLI 的位置，Gemini 桌面版有没有本机 MCP 没查到）；ChatGPT 写 `Settings › MCP`。规矩写在 `docs/decisions/agent.md`「Pith 的工具和本机 MCP」。
 - 第 4 期：工具写入拍不成快照就不写（工具存的都要能撤，和设置页里「拍不成照写」不同）；对话按正文去重、技能原样重存不记日志；「没整理的对话」= 没有笔记双链指到它；搜索四类轮流占名额；`pith_save_chat` 按家放 `Chats/<Claude|ChatGPT|Gemini|Muse|AGY|Other>/`；`Chats/Pith/` 也能拍快照了（原来排除）。
 - 第 1–3 期见 git 和 `docs/decisions/`（自启 LaunchAgent、笔记编号和语言判断、去抖 1.25 秒、相似门槛 0.75 等）。
 
 ### 留给审核看的
 
+- 第 6 期留真窗口和 Mathpix 真钥匙串验收。前端类型检查由站主执行。两项既有 PDF OCR 测试在沙箱里识别失败，沙箱外重跑的审批未能发起。
 - **真窗口一次都没走**（站主 12-13 定延后；这轮收尾申请全屏控制，另一个 Claude 会话正占着电脑，没批成）。审核那期要走：
   - 第 1 期：关窗口 → 程序坞图标没了、菜单栏图标在 → 「打开 Pith」回来 → 「退出 Pith」真退，有回答在跑先问；藏程序坞后 Finder 双击能不能叫回窗口。
   - 第 2、3 期：设置 › 数据「日志」和撤回；Finder 放笔记进 `Notes/` 几秒内 ⌘K 搜得到；盯着的文件夹放 PDF 马上进队列。
@@ -35,6 +38,7 @@
 
 ## 测试
 
+- 第 6 期用现成的引擎跑 `cargo test --offline --lib`，按 `engines::tests`、`engine_tools::tests`、`pith_tools` 过滤共 22 项通过。`pdf::tests::chat_tool` 中 Mathpix 月上限通过，两项 Vision OCR 失败。`cargo clippy --offline --workspace --all-targets -- -D warnings` 通过。
 - `pnpm check`（2026-12-13，第 5 期提交前）：全过（Rust 全工作区 771 过、0 失败、36 忽略；前端 84 个；Word 插件 29 个）。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。原生 FSEvents 的 `real_notify…` 在沙箱外跑过。
 - **真进程冒烟**（脚本当客户端，临时数据目录，先用调试包开一次 Pith 建库再关掉）：经 `CLI/bin/pith-mcp` 起、Pith 没开：initialize、列出十一件、存笔记、存近似笔记交回第一篇的编号、搜、读、存对话、列没整理的对话、存技能、搜文献库、次数入库、关掉「存笔记」后列不出也调不了、stdin 关了以 0 退出，15 项全过。再开着 Pith 用 `ChatGPT` 的名字跑一遍：照样全过，日志 7 行、没有监听重复记的。脚本在会话临时目录（`mcp_smoke.py`），会话结束就没了；同样的覆盖在 `pith_tools/mcp/tests.rs`。
 - `?mock`：设置 › Pith 工具 看过（接入四行、六列开关和次数、点开关能切）。
@@ -55,7 +59,7 @@
 
 - **Studio**：阅读器另存副本、知识库转进文献库时，外层事务失败会留一个没人认的文件；换了 Studio 位置要重开 Pith，本机服务才指过去；外面挪了文件靠启动时和用到时扫一遍认回来（不是即时）。
 - **界面小事**：找不到本机模型时，设置 › 知识库与检索 里同一句提示出现两次；知识库记录的种类里还列着概念卡、调查报告、WonderLab 作品（建不出来了）；`.pl-card` 这些还没换成 Design System 的 `pith-tile`（四个组件待批）；本机转的 PDF 分段粗。
-- **引擎工具的说明没瘦**：每次请求的工具说明很长（没重新量）；等引擎 1.3.0 的工具开关。
+- **引擎工具的说明长度**：第 6 期接了调用方开关，尚未重新测量请求里工具说明的长度。
 - **Word**：排版 Agent 没开引擎新补的几样（去留 3.3.0 第 1 期问）；Word 开着的改动卡只在这一回里等，卡换成「先关 Word」时勾的状态回到全勾，锁文件只认 `~$`，没在真 Word 上走过。
 - **引用编号**：紧挨在英文字母、数字后面的 `[3]`（`GDP[3]`）不当引用；表格文件变了重种，旧回答指着旧块的页边注显示「原文不在了」；表格超过 2 万行只种前面的。
 - **文献入库**：网址只认里面的 DOI、arXiv 号，不取网页；不读 XMP；补全默认直接改（能撤）；用「先写新文件再替换」存标注的软件，盯着的文件夹会再收一次；入库只收 PDF。
@@ -67,5 +71,5 @@
 
 ## 下一轮
 
-1. 等站主说「进入下一期」：照 `ROADMAP.md`「3.1.0 收和出」的先后，是 **agent-engine 1.3.0 第 1 期**（工具开关、调用日志、`engine callers`；设计稿站主先看），之后 1.3.0 第 2、3 期，再回 **Pith 第 6 期「引擎工具」**（`pith_tools` 的清单和 MCP 口已经能接引擎的 `ToolSpec`；开关表 `tool_access` 是 Pith 工具的，引擎工具的开关存引擎自己的设置文件）。
+1. 等站主进入 **第 7 期「云端 MCP」**。复用 `pith_tools::mcp::request`，用 `Origin::Cloud` 和 OAuth 已识别的客户端。
 2. 有真窗口、站主在时把「留给审核看的」走一遍，特别是三家真客户端。
