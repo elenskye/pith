@@ -3,6 +3,7 @@ pub(crate) mod access;
 pub(crate) mod engine;
 mod library;
 pub(crate) mod mcp;
+pub(crate) mod remote;
 mod studio;
 #[cfg(test)]
 mod tests;
@@ -10,7 +11,7 @@ mod tests;
 use std::sync::OnceLock;
 
 use engine_core::tool::{SpecError, ToolSpec};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{AppState, notes};
@@ -100,7 +101,6 @@ pub(crate) struct Ctx<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Origin {
     Local,
-    #[cfg_attr(not(test), allow(dead_code))] // 云端入口在第 7 期接入。
     Cloud,
 }
 
@@ -119,7 +119,8 @@ impl Client {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Family {
     Claude,
     ChatGpt,

@@ -881,6 +881,53 @@ textarea.pith-field.is-mono { min-height: 0; font: 400 var(--text-small)/1.65 va
 .pith-mcp-row .st-path { overflow-wrap: anywhere; }
 .pith-mcp-copy { width: var(--space-6); height: var(--space-6); }
 .pith-mcp-copy svg, .pith-tool-coins { width: var(--space-4); height: var(--space-4); }
+.pith-remote { margin-bottom: var(--space-6); }
+.pith-remote-controls, .pith-remote-connect, .pith-remote-grant {
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--color-line);
+}
+.pith-remote-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+.pith-remote-switch, .pith-remote-address, .pith-remote-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.pith-remote-host.pith-field { width: auto; flex: 1 0 15ch; font-family: var(--font-mono); }
+.pith-remote-address { min-width: 0; flex: 1 1 auto; }
+.pith-remote-address code { min-width: 0; overflow-wrap: anywhere; }
+.pith-remote-error { color: var(--color-second); width: var(--space-5); height: var(--space-5); }
+.pith-remote-error svg { width: 100%; height: 100%; }
+.pith-remote-connect { display: flex; align-items: center; min-height: var(--space-7); }
+.pith-remote-pair { display: grid; gap: var(--space-1); }
+.pith-remote-pair strong { font: 500 var(--text-title)/1 var(--font-mono); }
+.pith-remote-pair progress { width: 100%; height: var(--space-1); accent-color: var(--color-accent); }
+.pith-remote-ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: var(--space-2) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-m);
+  background: var(--color-page);
+}
+.pith-remote-ask.is-floating {
+  position: fixed;
+  z-index: 90;
+  inset: auto var(--space-4) var(--space-4) var(--space-4);
+  width: max-content;
+  max-width: calc(100% - var(--space-4) * 2);
+  margin-left: auto;
+}
+.pith-remote-identity { display: flex; align-items: baseline; gap: var(--space-2); }
+.pith-remote-ask strong { font: 500 var(--text-body)/1.2 var(--font-mono); }
+.pith-remote-grant { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: var(--space-3); }
 .pith-tool-coins { color: var(--color-gold); }
 .pith-tool-matrix { margin-top: var(--space-6); overflow-x: auto; }
 .pith-tool-matrix table { width: 100%; border-collapse: collapse; }

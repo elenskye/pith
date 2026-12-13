@@ -2,8 +2,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--mcp") {
-        return pith_lib::mcp_main();
+    let mut args = std::env::args_os().skip(1);
+    match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--mcp") => pith_lib::mcp_main(),
+        Some("--mcp-http") => {
+            let addr = args.next();
+            let result = match addr.as_deref() {
+                Some(addr) => addr
+                    .to_str()
+                    .ok_or_else(|| "地址无效".into())
+                    .and_then(|addr| pith_lib::mcp_http_main(Some(addr))),
+                None => pith_lib::mcp_http_main(None),
+            };
+            if let Err(e) = result {
+                eprintln!("{e}");
+                std::process::exit(2);
+            }
+        }
+        _ => pith_lib::run(),
     }
-    pith_lib::run()
 }

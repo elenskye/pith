@@ -33,6 +33,7 @@ pith-word = { path = "../crates/pith-word" }
 research-engine = { path = "../crates/research-engine" }
 concept-engine = { path = "../crates/concept-engine" }
 sha2 = "0.11"
+tiny_http = "0.12"
 md-5 = "0.11"
 biblatex = "0.12"
 regex = "1"

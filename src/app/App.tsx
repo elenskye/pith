@@ -18,6 +18,7 @@ import { useChatNotices } from "@/chat/notify";
 import { KnowledgePage } from "@/kb/KnowledgePage";
 import { LibraryScreen } from "@/library/LibraryScreen";
 import { SettingsScreen } from "@/settings/SettingsScreen";
+import { McpAskCard } from "@/settings/PithToolsPage";
 
 // 阅读器连同 pdf.js 单独打包，第一次阅读时才加载
 const Reader = lazy(() => import("@/reader/Reader"));
@@ -302,6 +303,7 @@ function Shell() {
                 <i key={seedPath.n} className="pith-seed is-in" style={{ offsetPath: `path('${seedPath.d}')` }} />
               </div>
             )}
+            {(reading !== null || screen !== "set" || setSection !== "pith-tools") && <McpAskCard floating />}
             <Palette open={palette} onClose={() => setPalette(false)} />
           </ReadFileContext.Provider>
         </ReadContext.Provider>

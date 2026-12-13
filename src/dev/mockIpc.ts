@@ -28,6 +28,8 @@ import type {
   ListRow,
   PdfHit,
   PithToolsMatrix,
+  McpRemoteAsk,
+  McpRemoteView,
   LookupChange,
   LookupProgress,
   LookupView,
@@ -504,6 +506,14 @@ const tableChecks = (): Check[] =>
 
 let autostart = false;
 
+const mcpRemote: McpRemoteView = {
+  on: true, host: "mcp-pith.elenskye.com", url: "https://mcp-pith.elenskye.com/mcp",
+  state: "on", error: null, pair: null,
+  grants: [{ id: "mock-claude", name: "Claude", family: "claude", used: Math.floor(Date.now() / 1000) }],
+};
+let mcpAsk: McpRemoteAsk | null = null;
+let mcpAskUntil = 0;
+
 const pithToolFamilies: PithToolsMatrix["families"] = [
   { slug: "claude", label: "Claude", seen: true, client: "Claude-AI" },
   { slug: "chatgpt", label: "ChatGPT", seen: false, client: null },
@@ -529,7 +539,7 @@ const pithToolRows: PithToolsMatrix["tools"] = ([
   cells: pithToolFamilies.map(({ slug }) => ({ family: slug, enabled: true, calls: slug === "claude" ? calls : 0 })),
 }));
 const pithToolsMatrix = (): PithToolsMatrix => ({
-  families: pithToolFamilies,
+  families: pithToolFamilies.map((family) => ({ ...family })),
   tools: pithToolRows.map((tool) => ({ ...tool, cells: tool.cells.map((cell) => ({ ...cell })) })),
   command: `${info.studioDir}/CLI/bin/pith-mcp`,
 });
@@ -626,6 +636,57 @@ const handlers: Record<string, (a: Args) => unknown> = {
     if (!cell || typeof enabled !== "boolean") throw new Error("找不到这个客户端或工具。");
     cell.enabled = enabled;
     return pithToolsMatrix();
+  },
+  mcp_remote_view: () => {
+    if (mcpRemote.pair && mcpRemote.pair.until <= Date.now() / 1000) mcpRemote.pair = null;
+    return { ...mcpRemote };
+  },
+  mcp_remote_set: ({ on }) => {
+    mcpRemote.on = Boolean(on);
+    mcpRemote.state = mcpRemote.on ? "on" : "off";
+    if (!mcpRemote.on) {
+      mcpRemote.pair = null;
+      mcpAsk = null;
+    }
+  },
+  mcp_remote_host: ({ host }) => {
+    const value = String(host).trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, "");
+    if (!/^(?!www\.)([a-z0-9-]+\.){2,}[a-z]{2,}$/.test(value)) throw new Error("要子域名");
+    mcpRemote.host = value;
+    mcpRemote.url = `https://${value}/mcp`;
+    return value;
+  },
+  mcp_remote_pair: () => {
+    if (!mcpRemote.on) throw new Error("云端已关闭");
+    if (mcpRemote.pair) return mcpRemote.pair;
+    if (mcpAsk) throw new Error("待确认");
+    const pair = { code: "4817", until: Math.floor(Date.now() / 1000) + 120 };
+    mcpRemote.pair = pair;
+    setTimeout(() => {
+      if (mcpRemote.pair !== pair) return;
+      mcpRemote.pair = null;
+      mcpAsk = { id: "mock-muse", name: "Muse", family: "muse", pair: pair.code };
+      mcpAskUntil = Date.now() + 300_000;
+      void emit("mcp-ask", mcpAsk);
+    }, 3500);
+    return pair;
+  },
+  mcp_remote_asks: () => {
+    if (Date.now() >= mcpAskUntil) mcpAsk = null;
+    return mcpAsk ? [mcpAsk] : [];
+  },
+  mcp_remote_answer: ({ id, allow }) => {
+    if (!mcpAsk || id !== mcpAsk.id) throw new Error("已过期");
+    if (allow) {
+      const { name, family } = mcpAsk;
+      mcpRemote.grants = [...mcpRemote.grants, { id: `${id}-${Date.now()}`, name, family, used: Math.floor(Date.now() / 1000) }];
+      const column = pithToolFamilies.find((row) => row.slug === family);
+      if (column) Object.assign(column, { seen: true, client: name });
+    }
+    mcpAsk = null;
+  },
+  mcp_remote_revoke: ({ id }) => {
+    mcpRemote.grants = mcpRemote.grants.filter((grant) => grant.id !== id);
   },
   studio_home_set: ({ path }) => (info.studioDir = path ? String(path) : `${info.dataDir}/Studio`),
   studio_reveal: () => null,

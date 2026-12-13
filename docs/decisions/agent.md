@@ -54,6 +54,20 @@
 - 接入只给命令和各家放配置的位置、可复制的配置（站主 12-13 定），Pith 不改别的 App 的配置文件；要接的是 Claude、ChatGPT、Gemini 的桌面客户端（能 Cowork），不是 Claude Code、Codex、Gemini CLI。
 - 次数按「接受的调用」计，工具执行失败也算一次；关着的、不认识的工具不计。
 
+## 引擎工具的开关和转出（3.1.0 第 6 期）
+
+- 「给不给」只认引擎的开关（`<底>/engine/callers.json`，Pith 设置 › 引擎工具读写）；Pith 只留自己「在哪给、怎么给」那一层（`engines::app_allows`）：和 Pith 自己的工具同名的（`web_fetch`、`web_find`，「联网」插件在用）不给 Pith 的 Agent；花钱的只给 Pith 算得了钱的（`pdf_mathpix`，先报价、过月上限），只在正式版。页上这些格子锁住，免得开了也用不上。
+- 开发版模拟模型时，开关和调用日志的底是数据目录（不是 `off`），开关页在开发版里能试、碰不到站主的开关；真调时照旧用共用的底。
+- 引擎工具经 MCP 转出：读清单、调用都交 `caller: <那家>`、`app: "Pith"`（钱记在 Pith 名下，开关和日志算那家）。经 MCP 改文件的工具从不换掉原文件：新文件存到 `save_as`（不能是已有文件）或 `Studio/Projects/Pith 引擎/`；所以「每次问」的（`pdf_redact`）直接调。花钱的超过引擎门槛（单次 $3、24 小时 $20，站主 12-13 定、引擎全局）不调，回「要站主在 Pith 里自己做」（站主 12-13 定：MCP 那头没人能问）。
+- 引擎工具的调用次数只在引擎的调用日志里，`tool_calls` 只记 Pith 自己的工具。
+
+## 云端 MCP（3.1.0 第 7 期）
+
+- 照 Pomelo 的「只读 MCP」自己写一份，代码不共用；协议、令牌规矩在 `docs/architecture.md`「云端 MCP」。
+- 子域名默认 `mcp-pith.elenskye.com`、命名隧道 `pith`，和 Pomelo 的 `mcp.elenskye.com` / `pomelo` 分开；**默认开**（站主 12-13 定）：正式版装好就起隧道，登录还要在 Pith 里点「连接」、对配对码、点「允许」。
+- 认家看 OAuth 登记时的回调主机：`claude.ai`、`claude.com` → Claude，`chatgpt.com` → ChatGPT，`agent.meta.ai` → Muse；别的主机不收。云端的 Agent 用引擎的文件工具只认 Studio 里的文件（站主 12-13 定），本机的不限（它们自己就读得了）。
+- 云端不推 `tools/list_changed`（只答 JSON，不开 SSE），`initialize` 照实说；开关改了要那家重新列工具。
+
 ## 没做的、已知的
 
 - Meta、阶跃、Kimi 只在本机假服务上测过，没在真接口上跑过。

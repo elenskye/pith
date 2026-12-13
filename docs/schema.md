@@ -47,7 +47,7 @@
 
 - 文献库：`items`、`item_fields`、`creators`、`item_relations`、`collections`、`collection_items`、`collection_attachments`、`collection_notes`、`tags`、`item_tags`、`attachment_tags`、`note_tags`、`annotation_tags`、`files`、`attachments`、`notes`、`annotations`、`reader_states`、`duplicate_dismissals`、`signatures`
 - 导入、补全、入库、设置：`import_runs`、`metadata_lookups`、`library_watch`、`import_queue`、`field_sources`、`settings`
-- Pith 工具（`0036`）：`tool_access` 按家族和工具保存开关，缺行时免费工具开、计费工具关。`tool_calls` 保存同一维度的累计调用次数和最近调用时间。`tool_clients` 按家族保存客户端最近自报的原名、首次和最近连接时间。三表都随库导出和恢复。
+- Pith 工具（`0036`）：`tool_access` 按家族和工具保存开关，缺行时免费工具开、计费工具关。`tool_calls` 保存同一维度的累计调用次数和最近调用时间。`tool_clients` 按家族保存客户端最近自报的原名、首次和最近连接时间。三表都随库导出和恢复。云端 MCP 的开关、域名、登记的客户端和授权（刷新令牌只存哈希）在 `settings` 的 `mcp.remote.on`、`mcp.remote.host`、`mcp.remote.auth`（3.1.0 第 7 期）。引擎工具的开关不在库里，在引擎的 `<底>/engine/callers.json`。
 - 对话：`conversations`、`messages`、`chat_asks`、`chat_evidence`、`chat_summaries`、`roles`、`prompts`
 - 知识库：`knowledge_bases`、`kb_members`、`kb_materials`、`passages`、`kb_files`、`kb_folders`、`kb_images`、`web_pages`、`web_blocks`、`web_images`
 - 文本层（书）：`concept_texts`、`concept_units`、`concept_paragraphs`、`concept_alignments`、`concept_aligned_pairs`

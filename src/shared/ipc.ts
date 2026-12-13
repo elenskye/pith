@@ -928,6 +928,18 @@ export type PithToolsMatrix = {
   command: string;
 };
 
+export type McpRemotePair = { code: string; until: number };
+export type McpRemoteAsk = { id: string; name: string; family: PithToolFamily; pair: string };
+export type McpRemoteView = {
+  on: boolean;
+  host: string;
+  url: string;
+  state: "off" | "starting" | "on" | "failed";
+  error: string | null;
+  grants: { id: string; name: string; family: PithToolFamily; used: number }[];
+  pair: McpRemotePair | null;
+};
+
 export type LocalStatus = {
   mode: "real" | "mock" | "off";
   dir: string;
@@ -1754,6 +1766,13 @@ export const api = {
   pithToolsMatrix: () => invoke<PithToolsMatrix>("pith_tools_matrix"),
   pithToolsSet: (family: PithToolFamily, tool: string, enabled: boolean) =>
     invoke<PithToolsMatrix>("pith_tools_set", { family, tool, enabled }),
+  mcpRemoteView: () => invoke<McpRemoteView>("mcp_remote_view"),
+  mcpRemoteSet: (on: boolean) => invoke<void>("mcp_remote_set", { on }),
+  mcpRemoteHost: (host: string) => invoke<string>("mcp_remote_host", { host }),
+  mcpRemotePair: () => invoke<McpRemotePair>("mcp_remote_pair"),
+  mcpRemoteAsks: () => invoke<McpRemoteAsk[]>("mcp_remote_asks"),
+  mcpRemoteAnswer: (id: string, allow: boolean) => invoke<void>("mcp_remote_answer", { id, allow }),
+  mcpRemoteRevoke: (id: string) => invoke<void>("mcp_remote_revoke", { id }),
   autostartStatus: () => invoke<boolean>("autostart_status"),
   autostartSet: (on: boolean) => invoke<boolean>("autostart_set", { on }),
   /** 置顶搜索窗 */

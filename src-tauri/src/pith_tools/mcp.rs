@@ -188,7 +188,7 @@ fn send<W: Write>(output: &Mutex<W>, value: &Value) -> io::Result<()> {
     writer.flush()
 }
 
-fn error(id: &Value, code: i32, message: &str) -> Value {
+pub(super) fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
@@ -225,7 +225,7 @@ pub(crate) fn request(
             }
             Ok(json!({
                 "protocolVersion": version,
-                "capabilities": {"tools":{"listChanged":true}},
+                "capabilities": {"tools":{"listChanged": origin == Origin::Local}},
                 "serverInfo": {"name":"pith","title":"Pith","version":env!("CARGO_PKG_VERSION")},
                 "instructions": INSTRUCTIONS
             }))

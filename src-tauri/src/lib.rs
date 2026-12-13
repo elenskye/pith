@@ -57,6 +57,7 @@ use tauri::{Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 pub use pith_tools::mcp::mcp_main;
+pub use pith_tools::remote::mcp_http_main;
 pub use studio::Studio;
 pub(crate) use edit::commands::{mutate, revert_step, undoable, undoable_kept};
 
@@ -506,6 +507,7 @@ pub fn run() {
             } else {
                 window::show(app.handle());
             }
+            pith_tools::remote::start_if_on(app.handle(), root);
             Ok(())
         })
         .on_menu_event(|app, e| window::handle_menu(app, e.id().as_ref()))
@@ -534,6 +536,13 @@ pub fn run() {
             engine_tools::engine_tools_reset,
             pith_tools::access::pith_tools_matrix,
             pith_tools::access::pith_tools_set,
+            pith_tools::remote::mcp_remote_view,
+            pith_tools::remote::mcp_remote_set,
+            pith_tools::remote::mcp_remote_host,
+            pith_tools::remote::mcp_remote_pair,
+            pith_tools::remote::mcp_remote_asks,
+            pith_tools::remote::mcp_remote_answer,
+            pith_tools::remote::mcp_remote_revoke,
             notes::notes_log,
             notes::notes_log_undo,
             studio_index::studio_search,
@@ -770,6 +779,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 window::drain(app);
                 word::stop_service(app);
+                pith_tools::remote::stop(app);
                 if let Some(state) = app.try_state::<AppState>() {
                     state.close();
                 }

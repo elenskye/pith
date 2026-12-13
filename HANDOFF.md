@@ -4,9 +4,10 @@
 
 ## 现在（2026-12-13）
 
-- **3.1.0 第 1–6 期做完**。正式版仍是 3.0.0。agent-engine 1.3.0 的三期已完成，Pith 根 `Cargo.toml` 的 `[patch]` 仍指本机 `../agent-engine`。测试用 `ENGINE_BIN=<agent-engine>/target/release/engine`。
-- **第 6 期 引擎工具**（`engines.rs`、`engine_tools.rs`、`EngineToolsPage.tsx`、`pith_tools/engine.rs` 和 MCP 接线）。对话用引擎里 Pith 那列的开关。设置有八列，可以按工具或整组改、全部恢复默认，附近 30 天的次数和付费服务近 24 小时的支出。改完清掉对话清单缓存。模拟时开关和调用日志都放在数据目录。
-  - 本机 MCP 按客户端家族列出和转发引擎工具，订阅开关文件变化。MCP 写工具只另存新文件，缺省存进 `Studio/Projects/Pith 引擎/`。Mathpix 先查报价和月上限，要确认的由站主在 Pith 里做。云端入口可用 `Origin::Cloud` 调同一个 `request()`，由入口给已识别的客户端，文件路径经规范化后限在 Studio 里。
+- **3.1.0 第 1–7 期做完**（Opus 会话；第 6、7 期实现交 Codex CLI `gpt-6.2-sol` high 写，我写简报、审、改、真进程冒烟、跑检查）。正式版还是 3.0.0，没装。根 `Cargo.toml` 的 `[patch]` 指本机 `../agent-engine`；测试用 `ENGINE_BIN=<agent-engine>/target/release/engine`（**别装新 `engine`**：正式版 3.0.0 读清单不交 `caller`，会丢掉 Mathpix）。下一步第 8 期「导入导出包」，要你给三家官方导出包（见「等你」）。
+- **引擎这轮也改了**（agent-engine `ebbb99c`，不打 tag）：花钱门槛全局改成单次 $3、24 小时 $20（站主 12-13 定；`core::spend`、引擎 `CLAUDE.md`「五」、几个清单的说明和测试）。
+- **第 7 期 云端 MCP**（`pith_tools/remote/{mod,http,oauth}.rs`，`tiny_http` 依赖）：本机 HTTP（正式版 8775）+ Cloudflare 命名隧道 `pith` → `mcp-pith.elenskye.com`（站主定，**默认开**）+ 最小 OAuth 2.1（点「连接」开 120 秒窗口、4 位配对码、Pith 里点「允许」；回调只认 claude.ai、claude.com、chatgpt.com、agent.meta.ai，按回调认家）。JSON-RPC 走本机 MCP 同一个 `mcp::request()`（`Origin::Cloud`），两个口的工具清单逐项一致。云端 Agent 的引擎文件工具只认 Studio 里的文件（站主定）。隧道只在正式版、正式数据目录起；开发版只起本机 8776。设置 › Pith 工具 最上面一节「云端」：开关、状态圆点、域名、地址复制、连接（配对码 + 倒计时）、允许卡、授权列表和断开。试用口 `PITH_DATA_DIR=<临时目录> pith --mcp-http [127.0.0.1:端口]`（自动允许，给脚本走 OAuth）。令牌规矩在 `docs/architecture.md`「云端 MCP」。
+- **第 6 期 引擎工具**（`engines.rs`、`engine_tools.rs`、`pith_tools/engine.rs`、`EngineToolsPage.tsx`）：「给不给」交给引擎开关，`OFF_ENGINES` 拿掉；Pith 只留自己那层（`app_allows`：同名的 `web_fetch`、`web_find` 不给，花钱的只给正式版的 `pdf_mathpix`）。开发版模拟时开关的底是数据目录（原来是 `off`）。设置 › 引擎工具（在「Pith 工具」上面）：八列（Pith、Pomelo、五家、其他）、按引擎分组、单格和整组开关、恢复默认、30 天次数、付费服务 24 小时花费 / 门槛；Pith 用不上的格子锁住。改了开关清缓存，下一句话就是新的。本机 MCP 按家列出、转发引擎工具（交 `caller: <家>`、`app: "Pith"`），改文件的只另存新文件（`save_as` 或 `Studio/Projects/Pith 引擎/`），Mathpix 用 Pith 的密钥、先报价过月上限，超门槛回绝。
 - **第 1 期 常驻**：菜单栏图标、关窗口藏程序坞、开机自启（`window.rs`、`autostart.rs`）；同轮修了装 gcloud 卡 0、gcloud 挪进 `Studio/CLI/gcloud`。
 - **第 2 期 笔记**（`notes/`）：`Notes/<claim>.md`、头部字段、校验、快照、日志、设置 › 数据「日志」里撤回。
 - **第 3 期 盯 Studio**（`studio_watch.rs`、`studio_index.rs`）：文件监听替掉轮询；`Notes/`、`Chats/`、`Skills/` 建索引（按词 + 笔记的本机向量）；相似笔记；⌘K 搜得到笔记、对话、技能。
@@ -20,14 +21,16 @@
 
 ### 这几期自己定的
 
-- 第 6 期用同一份引擎覆盖生成 MCP 清单和执行参数。`save_as` 只接收单文件结果，多文件结果省略 `save_as` 后按默认规则逐个编号。Pomelo 的引擎编号已对齐，Pomelo 本身直接调引擎。
+- 第 7 期：端口 8775 / 8776 / 8777（和 Pomelo 的 8765–8767 错开）；改域名只重起隧道、会话和令牌留着；「最后用」一小时记一次（审核时改的，原来每个请求写一次库）；云端 `initialize` 说不推 `list_changed`（只答 JSON）；允许卡浮在任何页面上；试用口不收 `~/Pith`；`route dns` 报已存在时只有指的就是 `pith` 隧道才当成功。
+- 第 6 期：MCP 的清单和调用用同一份覆盖（文件参数说明、写工具加 `save_as`、`pdf_read` 默认不附页图）；`save_as` 只收单文件结果、不能是已有文件；`confirm: always` 的经 MCP 直接加 `yes`（原文件从不被换掉）；外部各家那几列，Pith 代调不了的花钱工具也锁住（审核时加的）；引擎工具的次数只在引擎日志里。
 - 第 5 期：MCP 不另打可执行文件（同一个程序加 `--mcp`，不改打包、版本不会对不上）；协议自己写（不加 MCP 库），认 2024-11-05 到 2025-11-25 四个版本；认家的词表：claude / chatgpt、openai、codex / antigravity、agy / gemini / muse，认不出归其他；次数按接受的调用计，执行失败也算；Gemini 配置位置写的是 `~/.gemini/settings.json`（Gemini CLI 的位置，Gemini 桌面版有没有本机 MCP 没查到）；ChatGPT 写 `Settings › MCP`。规矩写在 `docs/decisions/agent.md`「Pith 的工具和本机 MCP」。
 - 第 4 期：工具写入拍不成快照就不写（工具存的都要能撤，和设置页里「拍不成照写」不同）；对话按正文去重、技能原样重存不记日志；「没整理的对话」= 没有笔记双链指到它；搜索四类轮流占名额；`pith_save_chat` 按家放 `Chats/<Claude|ChatGPT|Gemini|Muse|AGY|Other>/`；`Chats/Pith/` 也能拍快照了（原来排除）。
 - 第 1–3 期见 git 和 `docs/decisions/`（自启 LaunchAgent、笔记编号和语言判断、去抖 1.25 秒、相似门槛 0.75 等）。
 
 ### 留给审核看的
 
-- 第 6 期留真窗口和 Mathpix 真钥匙串验收。前端类型检查由站主执行。两项既有 PDF OCR 测试在沙箱里识别失败，沙箱外重跑的审批未能发起。
+- 第 7 期：**真 Cloudflare 一次没跑**（开发和测试都不起 `cloudflared`）：装正式版后第一次启动会建 `pith` 隧道、加 `mcp-pith.elenskye.com` 的 DNS 记录，要看建成、注册上、断网重试、DNS 已存在的分支；三家真客户端（Claude 网页 / 手机、ChatGPT 网页、Muse）走一遍登录，回调主机是不是就是那四个（Claude 的回调写的是 `claude.ai` / `claude.com`、ChatGPT 是 `chatgpt.com`，都没实测）；窗口藏在菜单栏时有人登录，Pith 会不会叫回窗口、允许卡在不在。
+- 第 6 期：Mathpix 经 MCP 真调（钥匙串、报价、月上限）没跑；`app_allows` 在真窗口里锁格对不对。
 - **真窗口一次都没走**（站主 12-13 定延后；这轮收尾申请全屏控制，另一个 Claude 会话正占着电脑，没批成）。审核那期要走：
   - 第 1 期：关窗口 → 程序坞图标没了、菜单栏图标在 → 「打开 Pith」回来 → 「退出 Pith」真退，有回答在跑先问；藏程序坞后 Finder 双击能不能叫回窗口。
   - 第 2、3 期：设置 › 数据「日志」和撤回；Finder 放笔记进 `Notes/` 几秒内 ⌘K 搜得到；盯着的文件夹放 PDF 马上进队列。
@@ -38,7 +41,10 @@
 
 ## 测试
 
-- 第 6 期用现成的引擎跑 `cargo test --offline --lib`，按 `engines::tests`、`engine_tools::tests`、`pith_tools` 过滤共 22 项通过。`pdf::tests::chat_tool` 中 Mathpix 月上限通过，两项 Vision OCR 失败。`cargo clippy --offline --workspace --all-targets -- -D warnings` 通过。
+- `pnpm check`（12-13，第 7 期提交前，`ENGINE_BIN` 指新编的 1.3.0）：全过（tsc；前端 84 个；Rust 主库 711 过、0 失败、32 忽略，其余各包全过；Word 插件 29 个）。`cargo clippy --workspace --all-targets -- -D warnings`：0 警告。第 6 期提交前同样全过（Rust 主库 699 过、0 失败、32 忽略）。
+- 第 6 期守「做完的标志」的测试：`engines::tests::engine_defaults_match_pith_3_0`（默认值下 Pith 的 Agent 的引擎工具和 3.0.0 逐个一样，真调、模拟各一次）、`pith_catalog_respects_the_switch_in_the_mock_data_dir`、`pith_tools::mcp::tests`（关掉 Claude 的 `pdf_find` 后 Claude 列不出、调不了，ChatGPT 照样有，5 秒内发 `list_changed`）。
+- **第 7 期真进程冒烟**（脚本当客户端，临时数据目录，先用调试包开一次 Pith 建库再关掉，再起 `pith --mcp-http`）：没令牌 401、Host / Origin 不对 403、元数据由 Host 拼、登记、外来回调拒、等待页和 cookie、没 cookie 查不到、允许后带 code 和 state 跳回、错 verifier 拒、换令牌、code 只能用一次、initialize 给会话、通知 202、列出 67 个工具（Pith 11 + 引擎 56）、经云端存一篇笔记、云端读 Studio 外的文件被拒、刷新轮换、旧访问令牌失效、旧刷新令牌再用拒、并且整个授权作废，21 项全过。脚本在会话临时目录（`oauth_smoke.py`），会话结束就没了；同样的覆盖在 `pith_tools/remote/http/tests.rs`。
+- `?mock`：设置 › 引擎工具（八列、分组、点格子能切）、设置 › Pith 工具 › 云端（连接出配对码和倒计时、允许卡、允许后多一条授权）看过。
 - `pnpm check`（2026-12-13，第 5 期提交前）：全过（Rust 全工作区 771 过、0 失败、36 忽略；前端 84 个；Word 插件 29 个）。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。原生 FSEvents 的 `real_notify…` 在沙箱外跑过。
 - **真进程冒烟**（脚本当客户端，临时数据目录，先用调试包开一次 Pith 建库再关掉）：经 `CLI/bin/pith-mcp` 起、Pith 没开：initialize、列出十一件、存笔记、存近似笔记交回第一篇的编号、搜、读、存对话、列没整理的对话、存技能、搜文献库、次数入库、关掉「存笔记」后列不出也调不了、stdin 关了以 0 退出，15 项全过。再开着 Pith 用 `ChatGPT` 的名字跑一遍：照样全过，日志 7 行、没有监听重复记的。脚本在会话临时目录（`mcp_smoke.py`），会话结束就没了；同样的覆盖在 `pith_tools/mcp/tests.rs`。
 - `?mock`：设置 › Pith 工具 看过（接入四行、六列开关和次数、点开关能切）。
@@ -46,9 +52,9 @@
 
 ## 等你
 
-1. **推送**：Pith `main`（`git log origin/main..main`）。
+1. **推送**：先推 agent-engine `main`（这轮 `ebbb99c`），再推 Pith `main`（`git log origin/main..main`）。
 2. **第一次打开正式版 3.0.0**（还没开过的话）：问一次钥匙串的登录密码；自动备份后文献库、知识库、对话清空（设置、密钥、预设留着）；补齐 Studio 的文件夹；往 `~/.zshenv` 写命令路径那一段；起本机的向量和重排服务；之后到 设置 › Word 与引文 点一次「更新」，重新导入 Zotero 副本。但**先别在 3.0.0 的 设置 › 命令行工具 里点 gcloud 的「安装」**（会卡在 0，3.1.0 修了）。gcloud 已经在 Studio 里，页上应该直接显示装好了。正开着的那个 Pith 里卡住的任务，退出再开就好。
-3. **验收清单**：`ROADMAP.md`「用户验收清单」，这几期加了「常驻」「笔记和盯 Studio」「本机 MCP」三行（都要先装 3.1.0；注销再登录、接各家客户端要你本人）。
+3. **验收清单**：`ROADMAP.md`「用户验收清单」，这几期加了「常驻」「笔记和盯 Studio」「本机 MCP」「引擎工具」「云端 MCP」五行（都要先装 3.1.0；注销再登录、接各家客户端要你本人）。
 4. **你 `~/.zshrc` 删了一行**（第 66 行，指仓库里旧 gcloud 的 PATH）；改前的副本这次会话临时目录里有，会话结束就没了；要恢复就把 `export PATH="$HOME/Documents/Forge/pith/gcloud/google-cloud-sdk/bin:$PATH"` 加回去（但那个文件夹已经不在了）。
 5. **旧的 `~/.local/bin/pith`**（2.0.5 的命令行，3.0.0 删了这个功能）还在，不要就删这一个文件。
 6. **3.1.0 第 8 期前要的**：ChatGPT、Claude、Gemini 的官方导出包各一份放 `~/Documents/Sandbox/`。
@@ -71,5 +77,5 @@
 
 ## 下一轮
 
-1. 等站主进入 **第 7 期「云端 MCP」**。复用 `pith_tools::mcp::request`，用 `Origin::Cloud` 和 OAuth 已识别的客户端。
+1. 等站主进入 **第 8 期「导入导出包」**，需要 ChatGPT、Claude、Gemini 各一份官方导出包。
 2. 有真窗口、站主在时把「留给审核看的」走一遍，特别是三家真客户端。
