@@ -4,38 +4,42 @@
 
 ## 现在（2026-12-13）
 
-- **3.1.0 第 1 期「常驻」做完**（Opus 会话；版本号三处改成 3.1.0；没装正式版，正式版还是 3.0.0）。等站主说进第 2 期「笔记」。
-- **常驻**（`window.rs`、新 `autostart.rs`；规矩在 `docs/decisions/product.md`「常驻」，做法在 `docs/architecture.md`）：
-  - 菜单栏图标（蕨芽 Logo 渲染成模板图 `src-tauri/icons/tray.png`，脚本 `scripts/tray-icon.swift`），菜单「打开 Pith」「退出 Pith」；「退出」和 ⌘Q 同一条路（有回答在跑先问）。
-  - 关主窗口：有菜单栏图标、又没别的可见窗口时，程序坞图标一起藏；窗口拿回来时回来。主窗口在 `tauri.conf.json` 里默认不显示，setup 末尾才显示。
-  - 开机自启：设置 › 外观「开机自启」（默认关），开 = 写 LaunchAgent（带 `--hidden`，登录时不开窗口），关 = 删；正式版写 `~/Library/LaunchAgents/com.elenskye.pith.autostart.plist`，开发版、测试目录写进自己数据目录。
-  - 开发版默认不建菜单栏图标（`PITH_TRAY=1` 才建），不和正式版抢。
-  - `CLAUDE.md` 规则 4 的资源约束改成「可以常驻菜单栏，常驻时不开本机语言模型、不起别的重型服务」；`docs/requirements.md`、`docs/architecture.md` 跟着改。
-- **修了正式版装 gcloud 进度一直 0**（站主 12-13 报的）：`cli_tools.rs` 下载用的 ureq 没指 TLS，默认 rustls 没编进来，连 https 时 ureq 直接 panic，后台线程死了，任务一直「在装」、进度停在 0（Codex 走 npm 不经这条路，所以装成了）。改成显式 native-tls（和 `gateway/http.rs` 一样）、加了收回应的超时；后台线程出 panic 也收尾成失败。测试 `downloads_use_the_tls_that_is_compiled_in` 守着。**正式版 3.0.0 里还有这个毛病**，装 3.1.0 前别在里面点 gcloud 的安装；现在那个卡住的任务退出 Pith 再开就没了。
-- **gcloud 挪进 Studio**（站主 12-13 让做的）：仓库根的 `gcloud/google-cloud-sdk`（593.0.0）挪到 `~/Documents/Studio/CLI/gcloud/`，`CLI/bin/gcloud` 软链接照 Pith 装出来的样子建好，Pith 认得出（版本读 `VERSION`）。删了正式版留下的空 `.pith-gcloud-new/`。站主 `~/.zshrc` 第 66 行（指旧位置的 PATH）照站主选的删了；命令路径现在只靠 `~/.zshenv` 里 Pith 那段。开发版找 gcloud 不再认仓库根那份（`vertex.rs`），靠登录 shell 的 PATH 找到正式 Studio 里那份；`.gitignore`、`README.md`、`CLAUDE.md` 规则 4、`docs/architecture.md`、`docs/decisions/agent.md` 里的旧说法都改了。
-- **Codex CLI**：`~/Documents/Studio/CLI/bin/codex` 0.177.4，已用 ChatGPT 登录，`codex exec -m gpt-6.2-sol` 跑通。这一期的实现交给它写（站主让重活先给 Codex），我审过、跑的检查。
+- **3.1.0 第 1、2、3 期做完**（Opus 会话；版本号已是 3.1.0；没装正式版，正式版还是 3.0.0）。等站主说进第 4 期「Pith 的工具」。这一轮的实现交给 Codex CLI（`gpt-6.2-sol` high）写，我写简报、审代码、改了几处、跑的检查。
+- **第 1 期 常驻**（`window.rs`、`autostart.rs`；规矩 `docs/decisions/product.md`「常驻」）：菜单栏图标「打开 Pith」「退出 Pith」；关主窗口时程序坞图标一起藏；设置 › 外观「开机自启」（LaunchAgent 带 `--hidden`，登录时不开窗口）；开发版默认不建菜单栏图标（`PITH_TRAY=1` 才建）。同一轮修了正式版装 gcloud 进度一直 0（ureq 没指 TLS、碰 https 就 panic），把仓库里的 gcloud 挪进了 `~/Documents/Studio/CLI/gcloud`。
+- **第 2 期 笔记**（`notes/`；规矩 `docs/decisions/data.md`「笔记」，做法 `docs/architecture.md`「Studio 和原件」）：
+  - `Notes/<claim>.md`（站主定），头部字段照简报第六节，程序填的覆盖 Agent 写的，`model` 对官方编号表（网关推荐清单 + `notes/markdown.rs` 的静态表），对不上记 `unknown`；`sources` 从正文收 `[P…]`、`[W…]`、`[C…]`，范围展开。
+  - 校验：缺「结论」「依据」退回；中文 600 / 1200、英文 400 / 800 提醒和退回；小标题中英对应 `section_key`。
+  - 存、改：先拍 `Notes/` 快照，暂存后一次换进去；改 claim 文件跟着改名、别的笔记里指旧名的双链一起改。
+  - 日志 `<Studio>/.pith/log.jsonl`；设置 › 数据 最下面一列「日志」，行尾「撤回」（站主定），撤了变灰。这期没有给模型的工具、没有 MCP（第 4、5 期）。
+- **第 3 期 盯 Studio**（`studio_watch.rs`、`studio_index.rs`）：
+  - `notify`（FSEvents）盯 Studio 根和入库盯着的文件夹；**20 秒轮询拿掉了**，没放稳的 6 秒后再看，十分钟兜底一遍；`Library/`、`Sources/` 外面挪了原件改成即时认回来。
+  - `Notes/`、`Chats/`（含 `Chats/Pith/`）、`Skills/**/SKILL.md` 建索引（按词；笔记的 `claim`、`answers` 各一个本机向量），不调模型；`Projects/`、`.pith/` 不收（测试守着）。外面写进来的新建、改、删记日志（不能撤），Pith 自己刚写的不重复记。
+  - 找相似笔记：向量 ≥ 0.75 取前 5，用不了退回按词取前 3；`notes::save`/`update` 返回 `similar`。
+  - ⌘K 多三类结果（笔记、对话、技能），点开用默认程序打开（站主定）。
+- 新依赖：`yaml-rust2`（读 YAML 头部）、`notify`（文件监听），登记在 `THIRD_PARTY.md`。
 
-### 这一期自己定的
+### 这一轮自己定的
 
-- 开机自启用 LaunchAgent 文件（不加依赖、不用 `launchctl`），不用 SMAppService：要带 `--hidden` 参数才知道是登录时起来的。plist 里加 `AssociatedBundleIdentifiers`，登录项里显示成 Pith。开关的真值看文件在不在，不存数据库；正式版启动时 App 挪过位置就重写路径。
-- 开关放 设置 › 外观（「明暗」下面一行），字只有「开机自启」。
-- 菜单栏图标直接用已批的 `pith.svg` 渲染（黑色模板图，果子和蕨芽同色），没在 Atelier 新画、没同步方案。
-- 开发版带了 `--hidden` 却没菜单栏图标时照样开窗口（不然找不回来）；菜单栏图标建不出来时也开窗口。
-- 引文选择窗收起后也查一次「还有没有可见窗口」，没有就藏程序坞图标（`word/picker.rs`）。
+- 第 1 期：自启用 LaunchAgent 文件（不加依赖），开关真值看文件在不在；菜单栏图标用已批的 `pith.svg` 渲染，没在 Atelier 新画；开发版带 `--hidden` 却没菜单栏图标时照样开窗口。
+- 第 2 期：`id` 当天编号扫 `Notes/` 头部取最大 +1；`edits` 新建是 1；`confidence` 必填；语言按汉字数和英文单词数谁多定；`[P5–7]` 展开成 P5、P6、P7（最多 50 个，改了 `chat/calcs.rs` 的 `Group`）；没装 git 拍不成快照时照写、这条日志不能撤；日志列表里不显示「撤回」那一行本身。
+- 第 3 期：去抖 1.25 秒；Pith 自己写的 30 秒内按（路径, 内容哈希）认；向量服务没起时先只建按词的、30 秒后补；`answers` 空的不建向量；相似门槛 0.75（3.2.0 做激活时重新量）；⌘K 点开是默认程序打开（不是访达里显示）。
 
 ### 留给审核看的
 
-- **菜单栏、程序坞、自启都没在真窗口里点过**（站主 12-13 定：真窗口验收留到后面的 Phase 一起做，下一期有真窗口时顺手走一遍）：打了 `Pith Check` 调试包（`PITH_TRAY=1`、测试数据目录）起得来、没崩，但请求窗口控制的卡站主不在、超时了，没点成菜单栏。审核那期真窗口要走：关窗口 → 程序坞图标没了、菜单栏图标在 → 「打开 Pith」回来 → 「退出 Pith」真退；有回答在跑时点「退出」先问。注销再登录的那条只能站主做（验收清单）。
-- `hide_dock_if_no_windows` 的判断：所有窗口都看不见、主窗口没最小化才藏程序坞。主窗口最小化在程序坞里时不藏；没在真机上看最小化以后再关的情形。
-- 藏程序坞（`Accessory`）以后，从 Finder 双击 Pith 能不能把窗口叫回来（靠 `Reopen` 事件）没验。
-- gcloud 的真下载没在正式版里重跑（要装 3.1.0）；只确认了 `dl.google.com` 这个包从本机能下、带 `content-length`。
+- **真窗口一次都没走**（站主 12-13 定延后，这一轮收尾时请求全屏控制，站主在远程、屏幕锁着，批不了）。审核那期要走：
+  - 第 1 期：关窗口 → 程序坞图标没了、菜单栏图标在 → 「打开 Pith」回来 → 「退出 Pith」真退，有回答在跑先问；藏程序坞以后从 Finder 双击 Pith 能不能叫回窗口；最小化后再关的情形。
+  - 第 2 期：设置 › 数据 的「日志」列表样子、点「撤回」后变灰（`?mock` 这次也没看成：Browser 面板的开发服务起不来，报读不了上级文件夹的权限错，不是代码问题；tsc 过了）。
+  - 第 3 期：在 Finder 里放一篇笔记进 `Notes/`，几秒内 ⌘K 搜得到；⌘K 三类结果的样子和点开；盯着的文件夹放 PDF 不用等 20 秒就进队列。原生 FSEvents 在单测里真跑过（沙箱外，没退回轮询）。
+- gcloud 的真下载没在正式版里重跑（要装 3.1.0）。
+- 本机真向量（不是模拟的）下相似门槛 0.75 合不合适没量；索引一大批外部对话（几千个文件）时的耗时没量。
+- 日志文件只增不减，每次列都整份读；以后多了要截。
 
 ## 测试
 
-- `pnpm check`（2026-12-13，这一期全部改动之后）：全过（Rust 全工作区 747 过、0 失败、34 忽略；前端 84 个；Word 插件 29 个）。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。
-- 新测试：`window` 的菜单栏和 `--hidden` 两个判断、`autostart` 的写删和挪位置后重写（临时目录）、`cli_tools` 的 TLS。
-- `?mock`（Browser 面板）：设置 › 外观 最下面「开机自启」开关在、点了能切。
-- 真窗口：只起了 `Pith Check`、没点（见上）。
+- `pnpm check`（2026-12-13，第 3 期提交前）：全过（Rust 全工作区 756 过、0 失败、36 忽略；前端 84 个；Word 插件 29 个）。`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。
+- 新测试：`notes`（第六节验收三条、存改撤和日志对得上、编号、文件名、改名改双链）、`studio_watch`（真 notify：外面写进 `Notes/` 搜得到、相似找得出、记日志、叫醒入库；`Projects/`、`.pith/` 搜不到；源码里没有模型网关）、`window`、`autostart`、`cli_tools` 的 TLS。
+- `?mock`：第 1 期的「开机自启」开关看过；第 2、3 期的界面没看成（见上）。
+- 真窗口：没走。
 
 ## 等你
 
@@ -64,5 +68,5 @@
 
 ## 下一轮
 
-1. 等站主说「进入下一期」：**3.1.0 第 2 期「笔记」**，由 Opus 会话做。先读 `CLAUDE.md`、本文件、`ROADMAP.md`「3.1.0 起怎么做」「3.0.0 留给后面的」（`Notes/` 的快照已经能拍）和 3.1.0 那张表的第 2 行、简报第六节和第二节第 4 条。
-2. 版本号已经是 3.1.0；每期做完停下，不装正式版。
+1. 等站主说「进入下一期」：**3.1.0 第 4 期「Pith 的工具」**，由 Opus 会话做（站主让重活先交 Codex，`~/.claude/projects/.../memory/codex-as-heavy-subagent.md`）。先读 `CLAUDE.md`、本文件、`ROADMAP.md` 3.1.0 那张表的第 4 行、简报第二节第 6 条和第三节「功能」。存笔记的程序层（`notes::save`/`update`、`similar`）、搜（`studio_index::query`）已经有了，工具清单接上去。
+2. 有真窗口时把上面「留给审核看的」那几步顺手走一遍。
