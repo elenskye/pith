@@ -4,7 +4,15 @@
 
 ## 现在（2026-12-13）
 
-- **3.1.0 第 1–7 期做完**（Opus 会话；第 6、7 期实现交 Codex CLI `gpt-6.2-sol` high 写，我写简报、审、改、真进程冒烟、跑检查）。正式版还是 3.0.0，没装。根 `Cargo.toml` 的 `[patch]` 指本机 `../agent-engine`；测试用 `ENGINE_BIN=<agent-engine>/target/release/engine`（**别装新 `engine`**：正式版 3.0.0 读清单不交 `caller`，会丢掉 Mathpix）。下一步第 8 期「导入导出包」，要你给三家官方导出包（见「等你」）。
+- **3.1.0 第 1–9 期做完**（Opus 会话；第 6–9 期实现交 Codex CLI `gpt-6.2-sol` high 写，我写简报、审、改、真进程冒烟、跑检查）。正式版还是 3.0.0，没装。根 `Cargo.toml` 的 `[patch]` 指本机 `../agent-engine`；测试用 `ENGINE_BIN=<agent-engine>/target/release/engine`（编法见「测试」；**别装新 `engine`**：正式版 3.0.0 读清单不交 `caller`，会丢掉 Mathpix）。下一步第 10 期「审核和收尾」（Fable 会话）。
+- **第 8 期 对话进 `Chats/`**（站主 12-13 改了范围：不解析官方导出包、不导旧对话）：
+  - 外部各家经 `pith_save_chat` 存**摘要和字段**（`pith_tools/studio.rs` 的 `save_chat`、`specs/pith_save_chat.json`）：Agent 写 `title`、`summary`、`model`，选填 `started`、`notes`、`link`、`id`；程序填 `id`（`c-YYYYMMDD-NNNN`，扫遍 `Chats/` 全部子文件夹取当天最大号）、`client`、`saved`、`updated`，`sources` 从摘要正文的编号收，`model` 对官方编号表。带 `id` 或同一个 `link` 再存就更新那一份（标题变了改名，拍快照、记日志、能撤）；这次没给的 `started`、`link` 沿用旧的，`notes` 新旧合并；摘要一字不差的不重存。中文 1500 字 / 英文 1000 词提醒，超两倍退回。`Chats/Pith/` 永远不写；Pith 家族调用直接回绝。
+  - Pith 自己的对话照旧存全文，头部补 `sources`（这一支 cites 的 `handle`，去重保序）、`notes`（总是 `[]`，3.1.0 Pith 的 Agent 还存不了笔记）（`chat/export.rs`）。
+  - `pith_unsorted_chats` 排先后改成先看 `started`。
+  - **正式 Studio 的 `CLAUDE.md`** 加了第 6 条（`Chats/` 只经 `pith_save_chat` 存摘要和字段），规矩从六条变七条；第 2、3、5 条点名 `pith_skills`、`pith-scripts`、`pith-curate`。
+- **第 9 期 整理脉和技能**（站主 12-13 改了范围：不复制到各家技能文件夹、不打 zip，Cowork 直接读 `Studio/Skills/`）：
+  - 新工具 `pith_skills`（第十二件）：不给名字列出 `Studio/Skills/` 的技能（名字、title、一句话），给名字交回 `SKILL.md` 全文和同文件夹别的文件的路径（最多 50 个，不跟软链接）。两个 MCP 口都有，各家默认开。
+  - 两份技能 `pith_tools/skills/pith-curate.md`（整理脉）、`pith-scripts.md`（`Scripts/` 孵化区）随程序带着，App 启动时种进 `Studio/Skills/`（`studio::seed_skills` → `handbook::seed_skills`）：每个 Studio 每个名字只种一次（设置 `skills_seeded`），站主删了不种回、改了不覆盖。
 - **引擎这轮也改了**（agent-engine `ebbb99c`，不打 tag）：花钱门槛全局改成单次 $3、24 小时 $20（站主 12-13 定；`core::spend`、引擎 `CLAUDE.md`「五」、几个清单的说明和测试）。
 - **第 7 期 云端 MCP**（`pith_tools/remote/{mod,http,oauth}.rs`，`tiny_http` 依赖）：本机 HTTP（正式版 8775）+ Cloudflare 命名隧道 `pith` → `mcp-pith.elenskye.com`（站主定，**默认开**）+ 最小 OAuth 2.1（点「连接」开 120 秒窗口、4 位配对码、Pith 里点「允许」；回调只认 claude.ai、claude.com、chatgpt.com、agent.meta.ai，按回调认家）。JSON-RPC 走本机 MCP 同一个 `mcp::request()`（`Origin::Cloud`），两个口的工具清单逐项一致。云端 Agent 的引擎文件工具只认 Studio 里的文件（站主定）。隧道只在正式版、正式数据目录起；开发版只起本机 8776。设置 › Pith 工具 最上面一节「云端」：开关、状态圆点、域名、地址复制、连接（配对码 + 倒计时）、允许卡、授权列表和断开。试用口 `PITH_DATA_DIR=<临时目录> pith --mcp-http [127.0.0.1:端口]`（自动允许，给脚本走 OAuth）。令牌规矩在 `docs/architecture.md`「云端 MCP」。
 - **第 6 期 引擎工具**（`engines.rs`、`engine_tools.rs`、`pith_tools/engine.rs`、`EngineToolsPage.tsx`）：「给不给」交给引擎开关，`OFF_ENGINES` 拿掉；Pith 只留自己那层（`app_allows`：同名的 `web_fetch`、`web_find` 不给，花钱的只给正式版的 `pdf_mathpix`）。开发版模拟时开关的底是数据目录（原来是 `off`）。设置 › 引擎工具（在「Pith 工具」上面）：八列（Pith、Pomelo、五家、其他）、按引擎分组、单格和整组开关、恢复默认、30 天次数、付费服务 24 小时花费 / 门槛；Pith 用不上的格子锁住。改了开关清缓存，下一句话就是新的。本机 MCP 按家列出、转发引擎工具（交 `caller: <家>`、`app: "Pith"`），改文件的只另存新文件（`save_as` 或 `Studio/Projects/Pith 引擎/`），Mathpix 用 Pith 的密钥、先报价过月上限，超门槛回绝。
@@ -21,6 +29,7 @@
 
 ### 这几期自己定的
 
+- 第 8、9 期：对话编号前缀 `c-`、跨家取号；同一分钟一字不差的重试交回「已更新」但不写文件、不记日志；更新时缺的字段沿用旧的、`notes` 合并（审核时加的，Codex 原来会丢掉）；技能只在 App 启动时种，**整库恢复时不种**（恢复时手里已经有库锁，种要拿 Studio 写锁，别处都是先写锁后库锁，会互相等）；`pith_skills` 只读 `Studio/Skills/`，不含 Pith 自带插件的技能；技能里的附件只交路径，云端 Agent 读不了（`pith_read` 只认 `SKILL.md`）。
 - 第 7 期：端口 8775 / 8776 / 8777（和 Pomelo 的 8765–8767 错开）；改域名只重起隧道、会话和令牌留着；「最后用」一小时记一次（审核时改的，原来每个请求写一次库）；云端 `initialize` 说不推 `list_changed`（只答 JSON）；允许卡浮在任何页面上；试用口不收 `~/Pith`；`route dns` 报已存在时只有指的就是 `pith` 隧道才当成功。
 - 第 6 期：MCP 的清单和调用用同一份覆盖（文件参数说明、写工具加 `save_as`、`pdf_read` 默认不附页图）；`save_as` 只收单文件结果、不能是已有文件；`confirm: always` 的经 MCP 直接加 `yes`（原文件从不被换掉）；外部各家那几列，Pith 代调不了的花钱工具也锁住（审核时加的）；引擎工具的次数只在引擎日志里。
 - 第 5 期：MCP 不另打可执行文件（同一个程序加 `--mcp`，不改打包、版本不会对不上）；协议自己写（不加 MCP 库），认 2024-11-05 到 2025-11-25 四个版本；认家的词表：claude / chatgpt、openai、codex / antigravity、agy / gemini / muse，认不出归其他；次数按接受的调用计，执行失败也算；Gemini 配置位置写的是 `~/.gemini/settings.json`（Gemini CLI 的位置，Gemini 桌面版有没有本机 MCP 没查到）；ChatGPT 写 `Settings › MCP`。规矩写在 `docs/decisions/agent.md`「Pith 的工具和本机 MCP」。
@@ -29,6 +38,7 @@
 
 ### 留给审核看的
 
+- 第 8、9 期：真客户端存对话没走（Claude 桌面版、Cowork 会不会照 Studio `CLAUDE.md` 第 6 条带齐字段、`link` 填不填得出网址）；Cowork 照 `pith-curate` 整理一轮也没走：「在测试数据上走一轮」这期是我照技能一步步写成脚本走的（见「测试」），没让真 Agent 自己读技能去做；外部家存的对话，整理的那家改不了它的 `notes` 字段（只能本家更新），所以技能只让挂双链。正式 Studio 的 `CLAUDE.md` 已经点名 `pith_skills` 和两份技能，装 3.1.0、开一次 Pith 之前它们在正式版里都还没有。旧的 `Chats/<家>/` 里没有 `id` 的整段对话（开发时的测试数据）不参与编号和去重。
 - 第 7 期：**真 Cloudflare 一次没跑**（开发和测试都不起 `cloudflared`）：装正式版后第一次启动会建 `pith` 隧道、加 `mcp-pith.elenskye.com` 的 DNS 记录，要看建成、注册上、断网重试、DNS 已存在的分支；三家真客户端（Claude 网页 / 手机、ChatGPT 网页、Muse）走一遍登录，回调主机是不是就是那四个（Claude 的回调写的是 `claude.ai` / `claude.com`、ChatGPT 是 `chatgpt.com`，都没实测）；窗口藏在菜单栏时有人登录，Pith 会不会叫回窗口、允许卡在不在。
 - 第 6 期：Mathpix 经 MCP 真调（钥匙串、报价、月上限）没跑；`app_allows` 在真窗口里锁格对不对。
 - **真窗口一次都没走**（站主 12-13 定延后；这轮收尾申请全屏控制，另一个 Claude 会话正占着电脑，没批成）。审核那期要走：
@@ -41,6 +51,9 @@
 
 ## 测试
 
+- `pnpm check`（12-13，第 8、9 期提交前，`ENGINE_BIN` 指 agent-engine 新编的 release 1.3.0）：全过（tsc；前端；Rust 主库 714 过、0 失败、32 忽略，其余各包全过；Word 插件）。`cargo clippy --workspace --all-targets -- -D warnings`：0 警告。
+- **照「整理脉」走一轮**（同一个临时数据目录，脚本当客户端）：ChatGPT 存两段（一段有结论、一段闲聊）→ Claude 读 `pith-curate`、列出两条没整理的、读摘要、搜笔记、存一篇挂对话双链的笔记、闲聊那条挂进笔记的「相关」→ 再列为空 → ChatGPT 带 `id` 回写 `notes`，5 项全过（`curate_round.py`，会话临时目录）。**注意**：`pnpm check` 开头的 `clean-build.sh --auto` 在 `target/` 超过 20 GB 时整个清掉，工作区里编的 `target/debug/engine` 会跟着没。引擎测试用的那份编到 agent-engine 自己的 `target/`：`cd ../agent-engine && PDFIUM_STATIC_LIB_PATH=<pith>/src-tauri/vendor/pdfium/lib cargo build --release --locked -p engine-cli --features render,pdfium`，再 `ENGINE_BIN=../agent-engine/target/release/engine pnpm check`。
+- **第 8、9 期真进程冒烟**（调试版在临时数据目录开一次建库、种出两份技能，关掉后脚本经 `pith --mcp` 当 `claude-ai` 客户端）：列出 `pith_skills`、`save_chat` 的参数换成 `summary`、列两份技能、读整理脉全文、没有的技能报错、新存给编号、头部字段齐、放在 `Chats/Claude`、同一 `link` 更新同一份、更新沿用 `started`、按 `id` 更新改名并警告找不到的笔记、只剩一份、超两倍退回、没整理的对话里有它、stdin 关了 0 退出，15 项全过，日志 3 行。脚本在会话临时目录（`mcp_smoke_p8.py`），同样的覆盖在 `pith_tools/tests.rs`（`chat_summaries_use_global_ids_and_update_with_undo`、`skills_list_and_read_only_real_files`）和 `studio::tests::startup_seeds_skills_once_per_studio`。
 - `pnpm check`（12-13，第 7 期提交前，`ENGINE_BIN` 指新编的 1.3.0）：全过（tsc；前端 84 个；Rust 主库 711 过、0 失败、32 忽略，其余各包全过；Word 插件 29 个）。`cargo clippy --workspace --all-targets -- -D warnings`：0 警告。第 6 期提交前同样全过（Rust 主库 699 过、0 失败、32 忽略）。
 - 第 6 期守「做完的标志」的测试：`engines::tests::engine_defaults_match_pith_3_0`（默认值下 Pith 的 Agent 的引擎工具和 3.0.0 逐个一样，真调、模拟各一次）、`pith_catalog_respects_the_switch_in_the_mock_data_dir`、`pith_tools::mcp::tests`（关掉 Claude 的 `pdf_find` 后 Claude 列不出、调不了，ChatGPT 照样有，5 秒内发 `list_changed`）。
 - **第 7 期真进程冒烟**（脚本当客户端，临时数据目录，先用调试包开一次 Pith 建库再关掉，再起 `pith --mcp-http`）：没令牌 401、Host / Origin 不对 403、元数据由 Host 拼、登记、外来回调拒、等待页和 cookie、没 cookie 查不到、允许后带 code 和 state 跳回、错 verifier 拒、换令牌、code 只能用一次、initialize 给会话、通知 202、列出 67 个工具（Pith 11 + 引擎 56）、经云端存一篇笔记、云端读 Studio 外的文件被拒、刷新轮换、旧访问令牌失效、旧刷新令牌再用拒、并且整个授权作废，21 项全过。脚本在会话临时目录（`oauth_smoke.py`），会话结束就没了；同样的覆盖在 `pith_tools/remote/http/tests.rs`。
@@ -57,7 +70,7 @@
 3. **验收清单**：`ROADMAP.md`「用户验收清单」，这几期加了「常驻」「笔记和盯 Studio」「本机 MCP」「引擎工具」「云端 MCP」五行（都要先装 3.1.0；注销再登录、接各家客户端要你本人）。
 4. **你 `~/.zshrc` 删了一行**（第 66 行，指仓库里旧 gcloud 的 PATH）；改前的副本这次会话临时目录里有，会话结束就没了；要恢复就把 `export PATH="$HOME/Documents/Forge/pith/gcloud/google-cloud-sdk/bin:$PATH"` 加回去（但那个文件夹已经不在了）。
 5. **旧的 `~/.local/bin/pith`**（2.0.5 的命令行，3.0.0 删了这个功能）还在，不要就删这一个文件。
-6. **3.1.0 第 8 期前要的**：ChatGPT、Claude、Gemini 的官方导出包各一份放 `~/Documents/Sandbox/`。
+6. **Studio 的 `CLAUDE.md`** 这轮加了第 6 条（`Chats/` 存摘要），改前的副本在会话临时目录，会话结束就没了；不满意直接改那份文件。
 7. **留下的测试数据**：`local/acceptance-*`（约 1.3 GB）、`local/realwin-2.0.3/`、`local/tmp/phase16/`、`~/Documents/Sandbox/pith-acceptance/`，都不进 Git，不要就删。
 8. **以前留下、还没做的**：废纸篓里 `personal-engine-studio-2026-12-02`、`peck-cleanup-2026-12-02`、四个 Peck 残留文件夹、`personal-cli-studio-2026-12-03`（含 4 笔没推的提交）看一眼再清空；钥匙串里的「Peck API」；`~/.codex/config.toml` 里 26 处 Peck 项目的信任记录；GitHub 上的旧引擎仓库。
 
@@ -77,5 +90,5 @@
 
 ## 下一轮
 
-1. 等站主进入 **第 8 期「导入导出包」**，需要 ChatGPT、Claude、Gemini 各一份官方导出包。
+1. 等站主进入 **第 10 期「审核和收尾」**（Fable 会话）：照 ROADMAP「审核和收尾」，引擎打 `v1.3.0`、去掉 `[patch]`、装正式版；真客户端存一段对话、在 Cowork 里照 `pith-curate` 整理一轮。
 2. 有真窗口、站主在时把「留给审核看的」走一遍，特别是三家真客户端。
