@@ -202,11 +202,23 @@ fn last_line(text: &str) -> Option<String> {
     Some(l.chars().take(200).collect())
 }
 
+/// 下载用的连接：TLS 一定要指 native-tls（Pith 只编进了它；ureq 默认的 rustls 没编进来，碰到 https 会 panic，
+/// 3.0.0 正式版装 gcloud 时后台线程就这样死掉，进度停在 0）
+fn download_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_recv_response(Some(Duration::from_secs(60)))
+        .timeout_recv_body(Some(Duration::from_secs(60)))
+        .user_agent(crate::metadata::net::APP_UA)
+        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+        .build()
+        .into()
+}
+
 impl Runner for RealRunner {
     fn download(&self, url: &str, to: &Path, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<(), String> {
         use std::io::{Read, Write};
-        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(30))).timeout_recv_body(Some(Duration::from_secs(60))).build().into();
-        let mut resp = agent.get(url).call().map_err(|e| format!("下载没成：{e}"))?;
+        let mut resp = download_agent().get(url).call().map_err(|e| format!("下载没成：{e}"))?;
         let total = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
         let mut reader = resp.body_mut().with_config().limit(1 << 30).reader();
         let mut file = std::fs::File::create(to).map_err(|e| format!("写不了下载的文件：{e}"))?;
@@ -541,10 +553,14 @@ pub fn cli_install(app: crate::AppHandle, state: tauri::State<crate::AppState>, 
                 let _ = app.emit(EVENT, s);
             }
         };
-        let r = install(tool, &dir, runner.as_ref(), &|p| {
-            app.state::<CliState>().jobs.progress(tool, p);
-            tell(&app);
-        });
+        // 后台线程里出了 panic 也要收尾，不然这个工具一直显示「在装」
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            install(tool, &dir, runner.as_ref(), &|p| {
+                app.state::<CliState>().jobs.progress(tool, p);
+                tell(&app);
+            })
+        }))
+        .unwrap_or_else(|_| Err("装的时候出错了。".into()));
         app.state::<CliState>().jobs.finish(tool, r);
         tell(&app);
     });
@@ -736,6 +752,12 @@ mod tests {
         std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
         std::fs::rename(&cli, &moved).unwrap();
         assert!(moved.join("bin/gcloud").is_file());
+    }
+
+    #[test]
+    fn downloads_use_the_tls_that_is_compiled_in() {
+        // 默认的 rustls 没编进来：用它连 https 会 panic（3.0.0 装 gcloud 卡在 0 的原因）
+        assert_eq!(download_agent().config().tls_config().provider(), ureq::tls::TlsProvider::NativeTls);
     }
 
     #[test]

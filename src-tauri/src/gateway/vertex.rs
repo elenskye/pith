@@ -103,17 +103,13 @@ pub fn shell_path() -> Option<&'static str> {
     .as_deref()
 }
 
-/// gcloud 在哪：Studio 的 `CLI/bin`（3.0.0）、App 自己的 PATH、终端里的 PATH、调试构建里 Pith 仓库根的 `gcloud/`、常装的几处
+/// gcloud 在哪：Studio 的 `CLI/bin`（3.0.0）、App 自己的 PATH、终端里的 PATH（开发版靠它找到正式 Studio 里装的那份）、常装的几处
 pub fn find_gcloud() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let mut candidates: Vec<PathBuf> = crate::cli_tools::bin_dir().map(|b| b.join("gcloud")).into_iter().collect();
     candidates.extend(std::env::var_os("PATH").map(|p| std::env::split_paths(&p).map(|d| d.join("gcloud")).collect::<Vec<_>>()).unwrap_or_default());
     if let Some(p) = shell_path() {
         candidates.extend(std::env::split_paths(p).map(|d| d.join("gcloud")));
-    }
-    // 仓库根的那份（开发时用）：只在调试构建里认，位置在编译时记下
-    if crate::paths::is_dev() {
-        candidates.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../gcloud/google-cloud-sdk/bin/gcloud")));
     }
     candidates.extend(
         [

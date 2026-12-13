@@ -41,7 +41,7 @@
 - 流开始以后断了不重发（已经在计费），按估计记账。
 - Anthropic：不发 `temperature`（一律 400）。Opus / Sonnet 5.5 开服务端拒答回退，账按实际回答的模型计；排版那边不同，拒答直接报错、不换模型（要确定的结果）。思考块和回退块换 Claude 模型也原样放回，换到别家才丢；别家的私有块只回放给同一模型。
 - Google：Key 所在项目没开计费走免费层，每个模型每天约 20 次；要等一分半以上的不再重试、直接说原因。新 Key 是 `AQ.` 开头，旧的 `AIza`。
-- Vertex：项目要先打开 Vertex AI API（否则 403 `SERVICE_DISABLED`），一般还要开计费。gcloud 先找 `Studio/CLI/bin/gcloud`（设置 › 命令行工具装的），再找登录 shell 的 PATH（从「应用程序」打开的 App 看不到 `.zshrc` 里的 PATH，所以问一次登录 shell）；仓库根 `gcloud/` 只在调试构建里找。
+- Vertex：项目要先打开 Vertex AI API（否则 403 `SERVICE_DISABLED`），一般还要开计费。gcloud 先找 `Studio/CLI/bin/gcloud`（设置 › 命令行工具装的），再找登录 shell 的 PATH（从「应用程序」打开的 App 看不到 `.zshrc` 里的 PATH，所以问一次登录 shell）；开发版自己的 Studio 里一般没装，靠登录 shell 的 PATH 找到正式 Studio 里那份。
 - 中国的模型按人民币计价、走中国站；Kimi 走自己的接口，不走阿里云。
 
 ## 没做的、已知的

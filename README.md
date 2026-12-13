@@ -23,7 +23,7 @@ pnpm app:install  # 装正式版，数据在 ~/Pith/，Studio 在 ~/Documents/St
 | `poc/word-addin/` | Word 引文的早期原型，现只在 `pnpm check` 里跑检查 |
 | `scripts/` | 构建、装机、清理脚本 |
 | `docs/` | 见下 |
-| `local/`、`gcloud/` | 本机文件，不进 Git |
+| `local/` | 本机文件，不进 Git |
 
 文件和网页引擎在 `../agent-engine`（公开仓库，按 tag 钉在 `src-tauri/Cargo.toml`）。
 

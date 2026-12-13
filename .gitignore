@@ -20,4 +20,3 @@ dist/
 /src-tauri/vendor/
 
 # Google Cloud CLI（Vertex 用），不进 Git
-/gcloud/
