@@ -1,11 +1,11 @@
-// 仅开发用：对话、Picky、知识库的假后端（?mock）。内容照 Explore R1（visual-atelier canvases/pith-explore/src/content.mjs）：
+// 仅开发用：对话、提示词、知识库的假后端（?mock）。内容照 Explore R1（visual-atelier canvases/pith-explore/src/content.mjs）：
 // 四个知识库、十种记录、读《国富论》那段对话。规则在 Rust（src-tauri/src/chat/、src-tauri/src/kb/），这里只大致模仿：
 // 一份材料能进几个库；《国富论》切成段落块（三章、带段落号和页码、中译对照）；回答在知识库里找、引用编号点开是那一段。
 import { emit } from "@tauri-apps/api/event";
 import { KINDS, createProject, onRemoved, projects } from "./mockProject";
-import { DAILY, addProjectSkill, handbook, handbookHandlers, pluginsOff, skillFiles } from "./mockHandbook";
-import { hasPreset, presetWindow } from "./mockModel";
-import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, PermLevel, PermRow, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind, Role } from "@/shared/ipc";
+import { addProjectSkill, handbook, handbookHandlers, pluginsOff, skillFiles } from "./mockHandbook";
+import { chatPreset, hasPreset, presetWindow } from "./mockModel";
+import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, PermLevel, PermRow, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -14,7 +14,8 @@ let seq = 100;
 const uid = (p: string) => `${p}${++seq}`;
 
 
-let picky: Role = { uid: "pith", name: "Picky", mark: "P", line: "挑剔、追出处 · 默认", prompt: "你是 Picky，站主的研究助手，挑剔、追出处。先给结论，再给依据：每个判断都要有出处编号，找不到出处就直说没找到，不编、不凑；站主说得不对、证据不够，直接指出来，不顺着说。该用哪个技能自己挑。", model: "daily", avatar: "picky" };
+const DEFAULT_PROMPT = "你是站主的研究助手，挑剔、追出处。先给结论，再给依据：每个判断都要有出处编号，找不到出处就直说没找到，不编、不凑；站主说得不对、证据不够，直接指出来，不顺着说。该用哪个技能自己挑。";
+let chatPrompt = DEFAULT_PROMPT;
 
 const kbs: (Omit<KnowledgeBase, "count">)[] = [
   { uid: "kb-thesis", name: "毕业论文", note: "政治效能感：概念、量表、测量", createdAt: ago(40) },
@@ -51,10 +52,10 @@ const materials: Material[] = [
   m("kb-wn", "scan", "第一卷扉页", "1776 年初版影印本 · 已识别文字", "AN INQUIRY INTO THE NATURE AND CAUSES OF THE WEALTH OF NATIONS. IN TWO VOLUMES. VOL. I.", 1, 16),
   m("kb-wn", "report", "斯密怎么评价东印度公司", "事实调查 · 3 条证据", "批评它的垄断：IV.vii 讲殖民地，V.i.e 讲股份公司。", 1, 14),
   m("kb-wn", "wonder", "别针工厂：分工让产量翻几倍", "能拖动的图解 · 三幕", "十个人分十八道工序，一天四万八千枚（I.i.3）。拖动人数，看产量怎么变。", 0, 9),
-  m("kb-wn", "answer", "为什么搬运工只在大城市有活干", "Picky · 2 处原文", "小村子里交换的机会太少，一个人没法只靠搬运过活（I.iii.2）。", 1, 12),
+  m("kb-wn", "answer", "为什么搬运工只在大城市有活干", "2 处原文", "小村子里交换的机会太少，一个人没法只靠搬运过活（I.iii.2）。", 1, 12),
   m("kb-gh", "full", "A Global History", "Stavrianos · 中译本", "第一编：人类在史前的世界。", 1, 15),
   m("kb-gh", "excerpt", "四大古文明的地理条件", "我的摘抄 · 5 条", "大河流域，土地肥，也要治水。", 0, 9),
-  m("kb-gh", "answer", "越丰裕越好吗", "Picky", "太丰裕的地方反而不急着组织起来。", 0, 8),
+  m("kb-gh", "answer", "越丰裕越好吗", "Pith", "太丰裕的地方反而不急着组织起来。", 0, 8),
   m("kb-misc", "web", "What is a digital garden", "网页", "笔记不是写完就发，是一直照料着长。", 1, 24),
   m("kb-misc", "answer", "引文格式：APA 第 7 版", "编辑", "学校规范和 APA 第 7 版不一样的三处。", 2, 31),
   m("kb-misc", "web", "Zotero 的八种标注颜色", "网页", "黄、红、绿、蓝、紫、品红、橙、灰。", 0, 4),
@@ -210,8 +211,17 @@ const firstReply: ChatBody = {
     "一百多年后，Stigler 把这句话用到了企业上：行业刚起步、市场还小，企业只好什么都自己做；行业长大了，专门的环节才分出去，成了独立的厂家[4]。",
   ],
   cites: [bookCite(1, byKey("I.iii.1")), bookCite(2, byKey("I.iii.2")), bookCite(3, byKey("I.iii.3")), { n: 4, kind: "摘抄", src: "《Stigler 1951 的摘抄》 我的摘抄 · 8 条", loc: "", text: stigler.body, material: stigler.uid, kb: "kb-wn", passage: 9001 }],
-  ask: { question: "想一想：今天的网购，算不算又把「市场」扩大了一次？", options: ["算，市场变大了", "不算，交换没变", "说不清，想听你讲"] },
-  delivery: { kind: "concept", title: "分工受市场范围限制", desc: "分工因交换而起，所以受市场范围限制；高地散村和水运两个例子；Stigler 用到行业的一生。", meta: "概念卡 • Claude Sonnet 5.5", kb: { uid: "kb-wn", name: "读《国富论》" } },
+  asks: [{
+    card: { questions: [{
+      question: "想一想：今天的网购，算不算又把「市场」扩大了一次？",
+      header: "",
+      multiSelect: false,
+      options: [{ label: "算，市场变大了" }, { label: "不算，交换没变" }, { label: "说不清，想听你讲" }],
+    }] },
+    callId: "mock-market-ask",
+    answer: { skipped: false, items: [{ picked: ["算，市场变大了"], other: "", note: "" }] },
+  }],
+  delivery: { kind: "note", title: "分工受市场范围限制", desc: "分工因交换而起，所以受市场范围限制；高地散村和水运两个例子；Stigler 用到行业的一生。", meta: "笔记 • Claude Sonnet 5.5", kb: { uid: "kb-wn", name: "读《国富论》" } },
   model: "Claude Sonnet 5.5",
   costUsd: 0.0186,
   ending: "asked",
@@ -253,7 +263,7 @@ function scripted(steps: ChatStep[], paragraphs: string[], extra: Partial<ChatBo
   for (const st of steps.slice(1, -1)) beats.push({ at: (at += 380), step: st });
   const full = paragraphs.join("\n\n");
   for (let i = 0; i < full.length; i += 3) beats.push({ at: (at += 40), text: full.slice(i, i + 3) });
-  return { beats, body: { steps, paragraphs, cites: [], ask: null, delivery: null, model: "Claude Sonnet 5.5", costUsd: 0.006, ending: "done", note: null, ...extra } };
+  return { beats, body: { steps, paragraphs, cites: [], delivery: null, model: "Claude Sonnet 5.5", costUsd: 0.006, ending: "done", note: null, ...extra } };
 }
 
 /** 只说一段话的一回 */
@@ -273,8 +283,11 @@ function initReply(c: Chat, text: string, command: string | null): Turn | null {
     const head = scripted([{ agent: "think", text: "想了想" }, { agent: "ask", text: "问你：类型" }], ["起项目之前先定几件事。"], {});
     const card: AskCard = {
       questions: [
-        { question: "起一个什么样的项目？", header: "类型", multiSelect: false, options: INIT_KINDS.map(([, n], i) => ({ label: `${n} 项目「演示」${i === 0 ? "（推荐）" : ""}`, description: "放在默认位置，英文短名带上现在的时刻" })) },
-        { question: "要不要先放一份 README？", header: "README", multiSelect: false, options: [{ label: "要（推荐）", description: "写一段说明", preview: "# 演示\n\n- 类型：**Work**\n- 位置：默认\n\n| 文件 | 写什么 |\n| --- | --- |\n| README.md | 一段说明 |" }, { label: "不要", description: "只摆骨架" }] },
+        { question: "起一个什么样的项目？", header: "类型", multiSelect: false, options: INIT_KINDS.map(([, n], i) => ({
+          label: `${n} 项目「演示」${i === 0 ? "（推荐）" : ""}`,
+          description: "放在默认位置，英文短名带上现在的时刻",
+          preview: `# CLAUDE.md — 演示\n\n演示是一个 ${n} 项目。`,
+        })) },
       ],
     };
     const at = head.beats[head.beats.length - 1].at + 200;
@@ -294,7 +307,7 @@ function made(c: Chat, text: string): Turn {
   return {
     ...scripted(
       [{ agent: "think", text: "想了想" }, { agent: "save", text: "起了项目「演示」" }, { agent: "write", text: "写好了" }],
-      [`起好了：${made.project.root.replace("/Users/mock", "~")} 里摆好了 CLAUDE.md、HANDOFF.md、ROADMAP.md 和几个文件夹。`, "以后在左栏这个项目的组里开新对话，就是在这个项目里问。"],
+      [`起好了：${made.project.root.replace("/Users/mock", "~")} 里摆好了 ${made.wrote.join("、")}。`, "以后在左栏这个项目的组里开新对话，就是在这个项目里问。"],
       {},
     ),
     after: () => (c.project = made.project.uid),
@@ -335,7 +348,7 @@ function planReply(text: string): Turn | null {
   let t = 4300;
   for (let i = 0; i < full.length; i += 3) beats.push({ at: (t += 40), text: full.slice(i, i + 3) });
   const cites = (firstReply.cites ?? []).slice(0, 2);
-  return { beats, body: { steps, plan: at(4), paragraphs: [full], cites, ask: null, delivery: { kind: "note", title: "分工的两种说法", desc: "斯密和 Stigler", kb: null } as ChatBody["delivery"], model: "Claude Sonnet 5.5", costUsd: 0.018, ending: "done", note: null } };
+  return { beats, body: { steps, plan: at(4), paragraphs: [full], cites, delivery: { kind: "note", title: "分工的两种说法", desc: "斯密和 Stigler", kb: null } as ChatBody["delivery"], model: "Claude Sonnet 5.5", costUsd: 0.018, ending: "done", note: null } };
 }
 
 /** @ 了以前的对话（2.0.0 第 11 期）：先读那一段，再接着说 */
@@ -422,7 +435,7 @@ function spendReply(text: string): Turn | null {
 const citeKey = (c: ChatCite) => (typeof c.passage === "number" ? `p${c.passage}` : typeof c.webPage === "number" ? `w${c.webPage}` : `t${c.src}|${c.loc}|${c.text}`);
 
 /** 按资料分组（chat_sources；正式的在 Rust）：资料名是 src，组和组里的条都照第一次出现的顺序，同一段只留一条 */
-export function groupSources(cites: ChatCite[]): SourceGroup[] {
+function groupSources(cites: ChatCite[]): SourceGroup[] {
   const out: SourceGroup[] = [];
   const seen = new Set<string>();
   for (const c of cites) {
@@ -533,7 +546,6 @@ function reply(q: string, picked: string[]): Turn {
     steps,
     paragraphs,
     cites: ask ? [] : [...found.map((p, i) => bookCite(i + 1, p)), ...(online ? [webCite(found.length + 1)] : []), ...(efficacy ? [pdfCite(found.length + (online ? 2 : 1))] : []), ...(files ? fileCites(fileN) : [])],
-    ask: null,
     delivery: ask ? null : { kind: "answer", title: q.slice(0, 40), desc: "模拟回答：查了什么、找到了什么。", meta: "存下的回答 • Claude Sonnet 5.5", kb: name ? { uid: picked[0], name } : null, body: "" },
     model: "Claude Sonnet 5.5",
     costUsd: 0.0123,
@@ -886,16 +898,14 @@ function contextOf(c: Chat | null, preset: string): ChatContext {
   const rest = c ? c.messages.slice(from) : [];
   const chat = rest.reduce((n, m) => n + (m.author === "you" ? 40 : 6000) + Math.round(JSON.stringify(m.body.paragraphs ?? m.body.text ?? "").length * 1.3), 0);
   const summary = last ? 900 + Math.round(last.text.length * 1.3) : 0;
-  const system = 3400;
+  const system = 3400 + Math.round((chatPrompt.length - DEFAULT_PROMPT.length) * 1.3);
   const tools = 11_200;
   return { window: presetWindow(preset), system, tools, summary, chat, used: system + tools + summary + chat, threshold: 0.8, canCompact: rest.filter((m) => m.author === "you").length >= 2 };
 }
 
 const summary = (c: Chat): ChatSummary => ({ uid: c.uid, title: c.title, skill: c.skill, refUid: c.refUid, project: c.project ?? null, stage: c.stage, createdAt: c.createdAt, updatedAt: c.updatedAt });
-/** 实际用的预设（2.0.0 第 15 期）：这段换过的，没换过跟着 Picky 的（Picky 的改了，没换过的对话跟着变） */
-/** 覆盖的预设、Picky 的预设被删了：跟回 Picky 的，再不在就用 Flash Max（和后端一样） */
-const pickyPreset = () => (picky.model && hasPreset(picky.model) ? picky.model : DAILY);
-const effective = (c: Chat) => ((c.presetEffective = c.preset && hasPreset(c.preset) ? c.preset : pickyPreset()), c);
+/** 实际用的预设：这段换过的还在就用它，否则跟着对话默认预设。 */
+const effective = (c: Chat) => ((c.presetEffective = c.preset && hasPreset(c.preset) ? c.preset : chatPreset()), c);
 const find = (u: unknown) => effective(chats.find((c) => c.uid === u) ?? (() => { throw "这段对话不存在了。"; })());
 const say = (c: Chat, text: string, command: string | null = null, refs: ChatRef[] = []) => {
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
@@ -1017,7 +1027,7 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   },
   chat_context: ({ uid: u, preset }) => {
     const c = u ? find(u) : null;
-    return contextOf(c, String(preset || (c ? c.presetEffective : pickyPreset())));
+    return contextOf(c, String(preset || (c ? c.presetEffective : chatPreset())));
   },
   chat_compact: ({ uid: u }) => {
     const c = find(u);
@@ -1081,7 +1091,7 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   },
   chat_start: ({ text, kbs: picked, skill, project, command, refs, preset }) => {
     if (preset && !hasPreset(String(preset))) throw "没有这个预设。";
-    const c: Chat = effective({ uid: uid("c"), title: String(text).slice(0, 40), kbs: picked as string[], skill: (skill as Chat["skill"]) ?? null, refUid: null, project: projects.some((p) => p.uid === project) ? String(project) : null, stage: 0, createdAt: now(), updatedAt: now(), running: false, preset: preset ? String(preset) : null, presetEffective: "", messages: [] });
+    const c: Chat = effective({ uid: uid("c"), title: String(text).slice(0, 40), kbs: picked as string[], skill: (skill as Chat["skill"]) ?? null, refUid: null, project: projects.some((p) => p.uid === project) ? String(project) : null, stage: 0, createdAt: now(), updatedAt: now(), running: false, preset: preset && preset !== chatPreset() ? String(preset) : null, presetEffective: "", messages: [] });
     chats.push(c);
     if (skill) c.messages.push({ position: 1, author: "you", body: { text: String(text) }, createdAt: now() });
     else say(c, String(text), (command as string | null) ?? null, (refs as ChatRef[] | undefined) ?? []);
@@ -1096,11 +1106,11 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     say(c, String(text), (command as string | null) ?? null, (refs as ChatRef[] | undefined) ?? []);
     return structuredClone(c);
   },
-  // 输入框下面换预设（2.0.0 第 15 期）：只这段；null 跟回 Picky
+  // 输入框下面换预设（2.0.0 第 15 期）：只这段；null 跟回默认
   chat_set_preset: ({ uid: u, preset }) => {
     const c = find(u);
     if (preset && !hasPreset(String(preset))) throw "没有这个预设。";
-    c.preset = preset ? String(preset) : null;
+    c.preset = preset && preset !== chatPreset() ? String(preset) : null;
     return structuredClone(effective(c));
   },
   chat_link: ({ uid: u, skill, refUid }) => {
@@ -1110,15 +1120,8 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   },
   chat_rename: ({ uid: u, title }) => void (find(u).title = String(title)),
   chat_delete: ({ uid: u }) => void chats.splice(chats.indexOf(find(u)), 1),
-  // Picky 一定有预设：没设的填 Flash Max；改的时候得挑一个（2.0.0 第 15 期）
-  role_get: () => ({ ...picky, model: picky.model || DAILY }),
-  role_save: ({ prompt, model }) => {
-    const m = String(model ?? "").trim();
-    if (!m) throw "要挑一个预设。";
-    if (!hasPreset(m)) throw "没有这个预设。";
-    picky = { ...picky, prompt: String(prompt ?? "").trim(), model: m };
-    return { ...picky };
-  },
+  chat_prompt_get: () => chatPrompt,
+  chat_prompt_set: ({ prompt }) => (chatPrompt = String(prompt ?? "").trim() || DEFAULT_PROMPT),
   kb_list: () => kbs.map((k) => ({ ...k, count: materials.filter((x) => x.kbs.includes(k.uid)).length })),
   kb_create: ({ name, note }) => {
     const k = { uid: uid("kb"), name: String(name), note: String(note ?? ""), createdAt: now() };
@@ -1142,6 +1145,7 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
       .sort((a, b) => b.tendedAt.localeCompare(a.tendedAt)),
   kb_material_add: ({ material }) => {
     const x = material as Material;
+    if (!["full", "excerpt", "note", "web", "file", "scan", "answer", "image"].includes(x.kind)) throw `不认识的材料种类：${x.kind}`;
     const kb = x.kb || kbs[0]?.uid;
     const had = materials.find((y) => x.sourceKind && y.sourceKind === x.sourceKind && y.sourceRef === x.sourceRef);
     if (had) {

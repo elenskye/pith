@@ -10,7 +10,7 @@ use super::http::{Credential, HttpModel};
 use super::meter::{self, Meter, Use};
 use super::mock::{MockModel, Turn};
 use super::*;
-use crate::agent::usage::{Ledger, Prices};
+use crate::agent::usage::Ledger;
 use crate::db::tests::temp_dir;
 use crate::fixtures::server::{FakeServer, Resp};
 
@@ -192,8 +192,8 @@ fn run(model: &HttpModel, req: &Request) -> (Result<Reply, GateError>, Vec<Delta
 
 fn served(id: &str, body: String) -> (FakeServer, HttpModel) {
     let server = FakeServer::start(move |_| Resp::sse(&body));
-    let cred = if id.starts_with("vertex/") { Credential::Adc } else { Credential::Key("k".into()) };
-    let m = HttpModel::new(spec(id), cred, None).map(|m| m.at(&format!("{}/x", server.base))).unwrap();
+    let vertex = vertex::VertexConfig { project: "my-project-123".into(), location: "global".into() };
+    let m = HttpModel::new(spec(id), Credential::Key("k".into()), Some(&vertex)).unwrap().at(&format!("{}/x", server.base));
     (server, m)
 }
 
@@ -344,7 +344,7 @@ fn cancel_before_sending_costs_nothing() {
 #[test]
 fn meter_checks_the_budget_and_records_each_call() {
     let dir = temp_dir("gateway-meter");
-    let mut meter = Meter::new(&dir, 1.0, Prices::default());
+    let mut meter = Meter::new(&dir, 1.0);
     meter.now = || "2026-11-26T10:00:00.000Z".into();
     let model = MockModel::scripted(spec("anthropic/claude-sonnet-5-5"), vec![Turn::text("好")]);
     let u = Use { purpose: "chat", conversation: Some("conv-1") };
@@ -366,16 +366,15 @@ fn meter_checks_the_budget_and_records_each_call() {
 }
 
 #[test]
-fn meter_prices_by_the_reporting_model_with_cache_and_overrides() {
+fn meter_prices_by_the_reporting_model_with_cache() {
     let dir = temp_dir("gateway-meter-price");
-    let meter = Meter::new(&dir, 30.0, serde_json::from_str(r#"{"models":{"claude-sonnet-5-5":{"input":4,"output":20}}}"#).unwrap());
+    let meter = Meter::new(&dir, 30.0);
     let t = Tokens { input: 1_000_000, output: 0, cache_read: 1_000_000, cache_write: 0 };
-    // 设置把 Sonnet 改成 4 / 20：缓存读跟着翻倍
     let (sonnet, opus) = (spec("anthropic/claude-sonnet-5-5"), spec("anthropic/claude-opus-5-5"));
-    assert!((meter.row_for(sonnet, "claude-sonnet-5-5").usd(&t) - 4.2).abs() < 1e-9);
+    assert!((meter.row_for(sonnet, "claude-sonnet-5-5").usd(&t) - 2.1).abs() < 1e-9);
     assert!((meter.row_for(opus, "claude-opus-5-5").usd(&t) - 4.2).abs() < 1e-9);
     // 回退给了别的模型：按那个模型的价；接口报了个没见过的名字：照这个模型自己的价
-    assert!((meter.row_for(opus, "claude-sonnet-5-5").usd(&t) - 4.2).abs() < 1e-9);
+    assert!((meter.row_for(opus, "claude-sonnet-5-5").usd(&t) - 2.1).abs() < 1e-9);
     assert_eq!(meter.row_for(opus, "never-heard-of").base.input, 4.0);
 }
 
@@ -388,19 +387,21 @@ fn usage_summary_splits_by_provider_purpose_and_cache() {
         r#"{"at":"2026-10-30T10:00:00","purpose":"chat","provider":"anthropic","model":"claude-sonnet-5-5","tokens":{"input":1,"output":1},"costUsd":5.0}"#,
         r#"{"at":"2026-11-02T10:00:00","purpose":"chat","provider":"anthropic","model":"claude-sonnet-5-5","tokens":{"input":100,"output":10,"cacheRead":900},"costUsd":0.5,"conversation":"c1"}"#,
         r#"{"at":"2026-11-03T10:00:00","purpose":"research_extract","provider":"openai_compatible","model":"deepseek-flash","tokens":{"input":1000,"output":10},"costUsd":0.25}"#,
+        r#"{"at":"2026-11-03T10:30:00","purpose":"chat","provider":"google","model":"gemini-3.8-flash","tokens":{"input":0,"output":0},"costUsd":0.0,"note":"免费额度（按价目约 $0.0005）"}"#,
         r#"{"at":"2026-11-03T11:00:00","purpose":"chat","provider":"openai","model":"gpt-6.2-sol","tokens":{"input":0,"output":0},"costUsd":0.0,"mock":true}"#,
     ];
     std::fs::write(dir.join("agent/usage.jsonl"), lines.join("\n") + "\n").unwrap();
     let s = commands::summarize(&l, "2026-11", 30.0, false, Some("c1"));
     assert!((s.spent_usd - 0.75).abs() < 1e-9);
-    assert_eq!(s.by_provider.iter().map(|x| x.label.as_str()).collect::<Vec<_>>(), ["Anthropic", "DeepSeek"]);
+    assert_eq!(s.by_provider.iter().map(|x| x.label.as_str()).collect::<Vec<_>>(), ["Anthropic", "DeepSeek", "Gemini"]);
     assert_eq!((s.cache.read, s.cache.input), (900, 1100));
     assert!((s.cache.hit_rate - 0.45).abs() < 1e-9);
     assert!((s.days[1] - 0.5).abs() < 1e-9 && (s.days[2] - 0.25).abs() < 1e-9);
     assert_eq!(s.conversation_usd, Some(0.5));
     // 最近的含模拟的，新的在前
     assert!(s.recent[0].mock);
-    assert_eq!(s.recent.len(), 4);
+    assert_eq!(s.recent.len(), 5);
+    assert_eq!((s.recent[1].cost_usd, s.recent[1].note.as_deref()), (0.0, Some("免费额度（按价目约 $0.0005）")));
 }
 
 #[test]
@@ -432,19 +433,27 @@ fn thinking_can_be_switched_off_where_the_model_allows() {
 }
 
 #[test]
-fn free_tier_calls_cost_nothing_and_skip_the_budget() {
-    let dir = temp_dir("gateway-free");
-    let mut meter = Meter::new(&dir, 0.000_001, Prices::default());
-    meter.free = vec![Provider::Google];
-    let id = "google/gemini-3.8-flash";
-    let s = sse(&[json!({ "candidates": [{ "content": { "parts": [{ "text": "好" }] }, "finishReason": "STOP" }], "usageMetadata": { "promptTokenCount": 500, "candidatesTokenCount": 20 } })]);
-    let (_s, m) = served(id, s);
+fn gemini_and_vertex_calls_are_priced_and_count_towards_the_budget() {
     let u = Use { purpose: "chat", conversation: None };
-    let (_, cost) = meter::send(&m, &meter, &u, &Request { messages: vec![Message::user("hi")], max_output_tokens: 100, ..Default::default() }, &mut |_| {}, &AtomicBool::new(false)).unwrap();
-    assert_eq!(cost, 0.0);
-    let c = &meter.ledger.all().unwrap()[0];
-    assert_eq!(c.cost_usd, 0.0);
-    assert!(c.note.as_deref().unwrap().starts_with("免费额度（按价目约 $"), "{:?}", c.note);
+    let req = Request { messages: vec![Message::user("hi")], max_output_tokens: 100, ..Default::default() };
+    let cancel = AtomicBool::new(false);
+    for provider in ["google", "vertex"] {
+        let dir = temp_dir(&format!("gateway-priced-{provider}"));
+        let mut meter = Meter::new(&dir, 1.0);
+        meter.now = || "2026-11-26T10:00:00.000Z".into();
+        let s = sse(&[json!({ "candidates": [{ "content": { "parts": [{ "text": "好" }] }, "finishReason": "STOP" }], "usageMetadata": { "promptTokenCount": 500, "candidatesTokenCount": 20 } })]);
+        let (server, m) = served(&format!("{provider}/gemini-3.8-flash"), s);
+        let (_, cost) = meter::send(&m, &meter, &u, &req, &mut |_| {}, &cancel).unwrap();
+        assert!((cost - 0.00045).abs() < 1e-9, "{provider}: {cost}");
+        let calls = meter.ledger.all().unwrap();
+        assert_eq!((calls[0].provider.as_str(), calls[0].cost_usd), (provider, cost));
+        assert_eq!(meter.ledger.month_total("2026-11").unwrap(), cost);
+
+        meter.budget_usd = cost;
+        let over = meter::send(&m, &meter, &u, &req, &mut |_| {}, &cancel).unwrap_err();
+        assert_eq!(over.kind, ErrorKind::Budget);
+        assert_eq!(server.requests().len(), 1);
+    }
 }
 
 #[test]
@@ -485,7 +494,7 @@ fn live_max_output() {
     use crate::agent::secret::ApiKey;
     let keys = std::fs::read_to_string(std::env::var("PITH_API_KEY_FILE").expect("要设 PITH_API_KEY_FILE")).unwrap();
     let only = std::env::var("PITH_ONLY").unwrap_or_default();
-    let mut m = Meter::new(&temp_dir("gateway-live-max-output"), 50.0, Prices::default());
+    let mut m = Meter::new(&temp_dir("gateway-live-max-output"), 50.0);
     m.now = crate::text::now_iso;
     let mut failed = Vec::new();
     for spec in catalog::models().into_iter().filter(|s| s.provider != Provider::Vertex && s.id.contains(only.as_str())) {
@@ -564,7 +573,7 @@ fn openrouter_reasoning_details_go_back_and_its_cost_is_booked() {
     let server = FakeServer::start(move |_| Resp::sse(&stream));
     let m = HttpModel::new(spec, Credential::Key("k".into()), None).unwrap().at(&format!("{}/x", server.base));
     let dir = temp_dir("gateway-openrouter");
-    let meter = Meter::new(&dir, 30.0, Prices::default());
+    let meter = Meter::new(&dir, 30.0);
     let (reply, cost) = meter::send(&m, &meter, &Use { purpose: "chat", conversation: None }, &Request { messages: vec![Message::user("hi")], max_output_tokens: 100, effort: Some("high".into()), ..Default::default() }, &mut |_| {}, &AtomicBool::new(false)).unwrap();
     assert_eq!((reply.message.text(), cost), ("好".to_string(), 0.0123), "照 OpenRouter 报的钱记");
     assert_eq!((reply.tokens.input, reply.tokens.cache_read), (600, 400));
@@ -651,7 +660,7 @@ fn live_presets() {
     let keys = std::fs::read_to_string(std::env::var("PITH_API_KEY_FILE").expect("要设 PITH_API_KEY_FILE")).unwrap();
     let only = std::env::var("PITH_ONLY").unwrap_or_default();
     let dir = temp_dir("gateway-live-presets");
-    let mut m = Meter::new(&dir, 50.0, Prices::default());
+    let mut m = Meter::new(&dir, 50.0);
     m.now = crate::text::now_iso;
     let or_def = catalog::ModelDef { provider: Provider::Openrouter, api_model: "meta/muse-ember".into(), label: "Muse Ember（OpenRouter）".into(), ..catalog::recommended().remove(0) };
     let or_spec: &'static catalog::ModelSpec = Box::leak(Box::new(catalog::make(&or_def, catalog::CNY_PER_USD)));

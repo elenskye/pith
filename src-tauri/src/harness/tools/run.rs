@@ -106,8 +106,8 @@ impl Toolbox {
                     return ToolOut::error("交付卡要有标题。");
                 }
                 let kind = match s("kind").as_str() {
-                    k @ ("answer" | "note" | "concept" | "excerpt") => k.to_string(),
-                    _ => "answer".into(),
+                    k @ ("answer" | "note" | "excerpt") => k.to_string(),
+                    _ => return ToolOut::error("交付卡的 kind 只能是 answer、note 或 excerpt。"),
                 };
                 let mut r = ToolOut::ok("交付卡已经放在回答下面了。站主点「存进」才会种进知识库。", Step::new("save", format!("做了一张交付卡：{}", short(&title, 24))));
                 r.delivery = Some(Delivery { kind, title, desc: summary, body: input.get("body").and_then(Value::as_str).unwrap_or("").to_string() });

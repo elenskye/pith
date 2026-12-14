@@ -1,6 +1,6 @@
 //! 项目层的提示（源自 Peck 的 `harness/context.rs`，照 Pith 的分层改写）。
 //!
-//! - 系统提示的第三块（App 规矩 + 插件、Picky 的提示词之后，也打缓存断点）：项目名、类型、文件夹、项目根的 `CLAUDE.md`
+//! - 系统提示的第三块（App 规矩 + 插件、对话提示词之后，也打缓存断点）：项目名、类型、文件夹、项目根的 `CLAUDE.md`
 //!   （没有读 `AGENTS.md`；最多 32 KB，超了截断并写明）。同一个项目的对话一样。
 //! - 每句话前面的环境（不进系统提示，免得打穿缓存）：主文件夹、git 分支和有没有没提交的（有 `.git` 时）、文件夹不在了。
 //!   要跑 git，在库的锁外面拼（`chat::commands::say`）。
@@ -46,7 +46,7 @@ pub fn system_block(p: &Project, kinds: &[Kind]) -> String {
     for f in &p.folders {
         s.push_str(&format!("\n- 挂的文件夹：{}（{}）", f.path, if f.writable { "能改" } else { "只读" }));
     }
-    s.push_str("\n\n项目里的规矩、交接、计划都在文件夹里（CLAUDE.md、HANDOFF.md、ROADMAP.md、docs/decisions/、skills/），对话不落在文件夹里。");
+    s.push_str("\n\n项目的规矩在 CLAUDE.md，取舍在 docs/decisions/，做法在 skills/。对话不落在文件夹里。");
     s.push_str("你能读项目里的文件（list_directory、read_file、find_files、search_text、read_notebook；路径写相对主文件夹的，挂的文件夹写完整路径；引擎工具的 file 也能这样写）；改 Word、表格、文字、PDF 的引擎工具交回的文件直接写进项目。这一回改的文件站主在回答下面点「撤销」就回去；站主说「撤销这一回」用 undo_round。只读的文件夹、项目以外的文件不改。");
     match rules(Path::new(&p.root)) {
         Some((name, text)) => s.push_str(&format!("\n\n项目的规矩（主文件夹里的 {name}，照着做；和 Pith 的规矩冲突时照 Pith 的）：\n\n{}", text.trim())),

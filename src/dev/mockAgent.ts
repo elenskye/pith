@@ -54,16 +54,8 @@ function status(): AgentStatus {
   return {
     mock: !real,
     hasKey,
-    keyPlace: "memory",
-    model: MODEL,
-    priceInput: PRICE.input,
-    priceOutput: PRICE.output,
     budgetUsd,
-    sendMode,
-    month: month(),
     monthSpentUsd: monthSpent(),
-    calls: [...ledger].reverse().slice(0, 30),
-    ledgerError: null,
   };
 }
 
@@ -719,10 +711,6 @@ const baseName = (p: string) => p.split("/").pop() ?? p;
 
 export const agentHandlers: Record<string, (a: Args) => unknown> = {
   agent_status: () => status(),
-  agent_send_mode_set: ({ mode }) => {
-    sendMode = mode === "full" ? "full" : "brief";
-    return status();
-  },
   agent_budget_set: ({ usd }) => {
     const n = usd as number;
     if (!Number.isFinite(n) || n < 1 || n > 50) fail("月度上限要在 $1 到 $50 之间。");
@@ -780,11 +768,15 @@ export const agentHandlers: Record<string, (a: Args) => unknown> = {
     const p = String(path);
     if (!/\.docx$/i.test(p)) fail(`${baseName(p)} 不是 .docx。旧版 .doc 请先在 Word 里另存为 .docx。`);
     if (assemble(rs.requirements).lines.every((l) => l.requirement === null)) fail("这套规范里没有能自动应用的设置，排不了。");
-    const m = (mode as FormatMode | undefined) ?? sendMode;
+    if (mode === "brief" || mode === "full") sendMode = mode;
+    const m = sendMode;
     const sentChars = m === "brief" ? THESIS.briefChars : THESIS.totalChars;
     const ticket = nextTicket++;
+    for (const [id, old] of tickets) {
+      if (old.kind === "plan" && old.rulesetId === rs.id && old.path === p) tickets.delete(id);
+    }
     tickets.set(ticket, { kind: "plan", rulesetId: rs.id, path: p, mode: m });
-    return { ticket, thesisName: baseName(p), mode: m, paragraphs: THESIS.paragraphs, totalChars: THESIS.totalChars, sentChars, estimate: estimate(Math.ceil(sentChars * 1.1) + 5200, 7000, 24_000), mock: !real, hasKey };
+    return { ticket, rulesetId: rs.id, path: p, thesisName: baseName(p), mode: m, paragraphs: THESIS.paragraphs, totalChars: THESIS.totalChars, sentChars, estimate: estimate(Math.ceil(sentChars * 1.1) + 5200, 7000, 24_000), mock: !real, hasKey };
   },
   format_plan_run: ({ ticket }) => {
     const t = take(ticket);

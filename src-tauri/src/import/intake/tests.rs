@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::io::Write;
+use std::sync::LazyLock;
 use std::sync::atomic::AtomicUsize;
 
 use serde_json::json;
@@ -11,6 +12,7 @@ use super::*;
 use crate::edit::{By, ItemPatch};
 use crate::harness::ask::Answer;
 use crate::db::tests::{TempDir, temp_dir};
+use crate::gateway::catalog::{self, ModelSpec};
 use crate::gateway::mock::{MockModel, Turn};
 use crate::metadata::net::Response;
 use crate::paths::DataPaths;
@@ -139,7 +141,15 @@ impl Env {
         let make = || -> Result<(Box<dyn Model>, Meter), String> {
             let reply = self.reply.lock().unwrap().clone().ok_or("没设模型")?;
             let asked = asked.clone();
-            let spec = crate::gateway::catalog::model("anthropic/claude-haiku-5-5").unwrap();
+            static UNPRICED: LazyLock<ModelSpec> = LazyLock::new(|| {
+                let mut def = catalog::recommended().into_iter().find(|d| d.api_model == "claude-haiku-5-5").unwrap();
+                def.input = 0.0;
+                def.output = 0.0;
+                def.cache_read = 0.0;
+                def.above = None;
+                catalog::make(&def, catalog::CNY_PER_USD)
+            });
+            let spec = if unpriced { &*UNPRICED } else { catalog::model("anthropic/claude-haiku-5-5").unwrap() };
             let m = MockModel::with_brain(
                 spec,
                 Box::new(move |_| {
@@ -147,11 +157,7 @@ impl Env {
                     Turn::text(reply.clone())
                 }),
             );
-            let mut prices = crate::agent::usage::Prices::default();
-            if unpriced {
-                prices.models.insert(spec.api_model.to_string(), crate::agent::usage::Price { input: 0.0, output: 0.0 });
-            }
-            Ok((Box::new(m), Meter::new(&self.state.paths.root, 5.0, prices)))
+            Ok((Box::new(m), Meter::new(&self.state.paths.root, 5.0)))
         };
         let read = |_: &Path| {
             self.reads.fetch_add(1, Ordering::SeqCst);

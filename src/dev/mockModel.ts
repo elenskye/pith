@@ -51,6 +51,7 @@ let presets: Preset[] = [
   P("kimi", "长书 · Kimi", "kimi/kimi-k3.1-pro", "high", "长文阅读最强（AA 长文推理 86.3），猜得比 GPT-6.2 Sol 少。慢、输出贵：整本书、中文材料。"),
 ];
 const SLOTS: { id: PresetSlot; label: string }[] = [
+  { id: "chat", label: "对话" },
   { id: "import", label: "导入文献库" },
   { id: "format", label: "Word 排版" },
 ];
@@ -71,7 +72,6 @@ const PROVIDERS: { id: ModelProvider; label: string; key: ApiKeyWhich | null; cn
 
 const keys = new Set<ApiKeyWhich>(["anthropic", "deepseek"]);
 const vertex = { project: "", location: "global", adc: false, gcloud: true };
-const free = new Set<ModelProvider>();
 let budget = 30;
 let rounds = 40;
 let rate = 7.1;
@@ -83,7 +83,7 @@ const usd = (d: ModelDef, v: number) => (d.currency === "cny" ? v / rate : v);
 const status = (): ModelStatus => ({
   mock: true,
   providers: PROVIDERS.map(
-    (p): ModelProviderView => ({ id: p.id, label: p.label, ready: ready(p.id), key: p.key, keyPlace: p.key ? "memory" : null, cny: !!p.cny, free: p.id === "google" || p.id === "vertex" ? free.has(p.id) : null, models: defs.filter((d) => d.provider === p.id).length }),
+    (p): ModelProviderView => ({ id: p.id, label: p.label, ready: ready(p.id), key: p.key, keyPlace: p.key ? "memory" : null, cny: !!p.cny, models: defs.filter((d) => d.provider === p.id).length }),
   ),
   otherKeys: [
     { which: "mathpix", label: "Mathpix", has: keys.has("mathpix"), place: "memory" },
@@ -132,6 +132,7 @@ const call = (at: string, purpose: string, provider: string, model: string, inpu
 });
 
 /** 对话（mockChat）要的：有没有这个预设、它的窗口（2.0.0 第 15 期） */
+export const chatPreset = () => slots.chat;
 export const hasPreset = (id: string) => presets.some((p) => p.id === id);
 /** 预设的模型窗口多大（小环照现在挑的预设算，2.0.3） */
 export const presetWindow = (id: string) => defs.find((d) => idOf(d) === presets.find((p) => p.id === id)?.model)?.context ?? 200_000;
@@ -232,11 +233,6 @@ export const modelHandlers: Record<string, (a: Args) => unknown> = {
     const v = Number(n);
     if (!Number.isInteger(v) || v < 5 || v > 200) throw new Error("一回最多几轮要在 5 到 200 之间。");
     rounds = v;
-    return status();
-  },
-  model_free_set: ({ provider, free: on }) => {
-    if (on) free.add(provider as ModelProvider);
-    else free.delete(provider as ModelProvider);
     return status();
   },
   model_key_set: ({ which, key }) => {

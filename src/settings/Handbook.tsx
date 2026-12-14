@@ -1,13 +1,14 @@
 // 设置 › Agent = 说明书：用图说话，不写说明文字。
 // 顶上一张图：研究的循环六站（问 拆 找 读 写 留，一圈）。
-// 点一站，右边（窄了在下面）出它的卡；再点一下、点别处收回。下面是工具的权限表（第 14 期）。
+// 点一站，右边（窄了在下面）出它的卡；再点一下、点别处收回。下面是对话提示词和工具权限表。
 // 插件、技能在设置 › 插件（Plugins.tsx）：卡里点一个工具，跳到那一页、打开它的插件。
 // 数据都是 agent_handbook 交回的（后端从真的清单取）。
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { FileText, LoaderCircle, Sprout, type LucideIcon } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { FileText, LoaderCircle, Sprout, X, type LucideIcon } from "lucide-react";
 import { api, type Handbook as HandbookData, type HandbookStation, type LoopUse } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
+import { useUi } from "@/shared/ui";
 import { PermSettings } from "@/settings/PermSettings";
 import { VIEW, layout, type NodeKey } from "@/settings/handbookMap";
 import { openPlugins } from "@/settings/pluginTarget";
@@ -27,6 +28,19 @@ const pluginOfTool = (h: HandbookData, name: string) => h.plugins.find((p) => p.
 
 export function Handbook() {
   const hb = useQuery({ queryKey: ["agentHandbook"], queryFn: api.agentHandbook, staleTime: 0 });
+  const qc = useQueryClient();
+  const ui = useUi();
+  const chatPrompt = useQuery({ queryKey: ["chatPrompt"], queryFn: api.chatPromptGet });
+  const [draft, setDraft] = useState<string | null>(null);
+  const savePrompt = useMutation({
+    mutationFn: api.chatPromptSet,
+    onSuccess: (saved) => {
+      qc.setQueryData(["chatPrompt"], saved);
+      void qc.invalidateQueries({ queryKey: ["chatContext"] });
+      setDraft(null);
+    },
+    onError: (e) => ui.notify(String(e), "error"),
+  });
   const [sel, setSel] = useState<NodeKey | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLDivElement>(null);
@@ -74,6 +88,26 @@ export function Handbook() {
           </div>
         </div>
       </div>
+      <p className="set-h3">怎么做事</p>
+      {chatPrompt.error && <p className="st-err st-pre selectable">{String(chatPrompt.error)}</p>}
+      {draft !== null ? (
+        <div className="space-y-3" onKeyDown={(e) => {
+          if (e.key !== "Escape") return;
+          e.stopPropagation();
+          if (!savePrompt.isPending) setDraft(null);
+        }}>
+          <textarea className="pith-field" aria-label="怎么做事" autoFocus value={draft} readOnly={savePrompt.isPending} onChange={(e) => setDraft(e.target.value)} />
+          <div className="flex gap-2 pt-2">
+            <button className="pith-button pith-sweep" disabled={savePrompt.isPending} onClick={() => savePrompt.mutate(draft)}>存好</button>
+            <button className="mdl-x" disabled={savePrompt.isPending} onClick={() => setDraft(null)} aria-label="不改"><X size={16} /></button>
+          </div>
+        </div>
+      ) : chatPrompt.data !== undefined && (
+        <>
+          <p className="chat-prompt selectable whitespace-pre-wrap">{chatPrompt.data}</p>
+          <button className="pith-button pith-button--quiet mt-5" onClick={() => setDraft(chatPrompt.data ?? null)}>改</button>
+        </>
+      )}
       <p className="set-h3">工具</p>
       <PermSettings />
     </>

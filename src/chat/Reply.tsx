@@ -1,5 +1,5 @@
-// 一条消息：你说的；Picky 的——任务清单和状态行（Status.tsx）、正文（MarkdownView.tsx；[n] 点开在右边展开页边注，
-// Sidenote.tsx）、问过的 ASK 卡（一行淡字，点开看全部；2.0.0 以前的问题卡也画成这一行）、交付卡、提议写的项目技能、
+// 一条消息：你说的；回答的——任务清单和状态行（Status.tsx）、正文（MarkdownView.tsx；[n] 点开在右边展开页边注，
+// Sidenote.tsx）、问过的 ASK 卡（一行淡字，点开看全部）、交付卡、提议写的项目技能、
 // 这一回改的文件和「撤销」（都在 cards/），和这一回怎么结束的（停了、月上限、拒答……）。
 // 正在回答的那一回（LiveReply）：状态行一格格长出来，正文一边写一边出来。
 import { useState } from "react";
@@ -13,7 +13,7 @@ import { paragraphsOf } from "@/chat/markdown";
 import { Block } from "@/chat/MarkdownView";
 import { Sidenote } from "@/chat/Sidenote";
 import { Plan, Status } from "@/chat/Status";
-import { AskedLine, legacyAsked } from "@/chat/cards/AskedLine";
+import { AskedLine } from "@/chat/cards/AskedLine";
 import { DeliverCard } from "@/chat/cards/DeliverCard";
 import { SkillCard } from "@/chat/cards/SkillCard";
 import { UndoRow } from "@/chat/cards/UndoRow";
@@ -185,7 +185,6 @@ export function Reply({ msg, conv, first, retry }: { msg: ChatMessage; conv: str
             .map((c) => <Sidenote key={c.n} cite={c} conv={conv} kb={b.delivery?.kb?.uid ?? null} top={noteAt?.top} />)}
         </div>
       ))}
-      {b.ask && <AskedLine asked={legacyAsked(b.ask)} />}
       {(b.asks ?? []).map((a) => (
         <AskedLine key={a.callId} asked={a} />
       ))}

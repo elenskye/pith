@@ -221,7 +221,7 @@ fn compaction_keeps_the_words_answers_and_ledger_and_shrinks_the_input() {
     // 模型写的摘要里编了一个账上没有的编号：程序去掉
     let fake = format!("## 目标\n弄清分工。\n## 查到什么\n分工受市场限制 [P{}]，还有 [P999999]、[P{}, P888888]。\n## 还没做的\n第五问。", ps[0], ps[1]);
     let model = writer_model(&fake);
-    let mut meter = crate::gateway::meter::Meter::new(&crate::db::tests::temp_dir("compact"), 30.0, Default::default());
+    let mut meter = crate::gateway::meter::Meter::new(&crate::db::tests::temp_dir("compact"), 30.0);
     meter.now = || NOW.into();
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let w = compact::Writer { model: &model, meter: &meter, cancel: &cancel };
@@ -312,7 +312,7 @@ fn compaction_never_covers_a_waiting_card_and_follows_the_branch() {
 
     // 压过以后重答第一问：新的一支上没有这份摘要
     let model = writer_model("## 目标\n摘要");
-    let meter = crate::gateway::meter::Meter::new(&crate::db::tests::temp_dir("compact-branch"), 30.0, Default::default());
+    let meter = crate::gateway::meter::Meter::new(&crate::db::tests::temp_dir("compact-branch"), 30.0);
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let w = compact::Writer { model: &model, meter: &meter, cancel: &cancel };
     let db = std::sync::Mutex::new(c);
@@ -379,7 +379,7 @@ fn the_ring_and_compaction_count_page_images_as_sent() {
     assert!(ring.chat + 30 * crate::gateway::images::TOKENS_PER_IMAGE <= all + 400);
     // 压缩记下的前后：照写摘要的模型看不看得了图，和自动压比的是同一个数
     let model = writer_model("## 目标\n看页图");
-    let meter = crate::gateway::meter::Meter::new(&crate::db::tests::temp_dir("compact-pages"), 30.0, Default::default());
+    let meter = crate::gateway::meter::Meter::new(&crate::db::tests::temp_dir("compact-pages"), 30.0);
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let w = compact::Writer { model: &model, meter: &meter, cancel: &cancel };
     let before = compact::estimate_messages(&compact::sendable_history(&store::get(&c, &uid).unwrap(), model.spec().vision()));

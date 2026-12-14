@@ -110,7 +110,6 @@ impl AppState {
             // 1.1.0 知识库：家进 kb_members、解析好的书迁成全文材料、段落块和检索索引对上主库
             kb::on_startup(&conn);
             gateway::presets::on_startup(&conn);
-            chat::store::ensure_picky(&conn);
             // 3.0.0：Studio 的骨架（站主的文件都在那里）
             studio::on_startup(&conn, &paths.root);
             studio::seed_skills(&conn, &paths.root);
@@ -245,7 +244,6 @@ impl AppState {
         }
         kb::on_startup(live);
         gateway::presets::on_startup(live);
-        chat::store::ensure_picky(live);
         studio::on_startup(live, &p.root);
         // 1.3.5 审查：知识库的按词索引只比 id 对不对得上；恢复以后 id 一样、字可能不一样（重种过、重新解析过），整个重建
         if let Err(e) = kb::index::rebuild(live) {
@@ -657,12 +655,10 @@ pub fn run() {
             gateway::commands::model_slot_set,
             gateway::commands::model_rate_set,
             gateway::commands::model_rounds_set,
-            gateway::commands::model_free_set,
             gateway::commands::model_key_set,
             gateway::commands::model_key_clear,
             gateway::commands::model_vertex_set,
             gateway::commands::usage_summary,
-            agent::agent_send_mode_set,
             agent::format_rulesets_list,
             agent::format_ruleset_get,
             agent::format_ruleset_delete,
@@ -708,8 +704,8 @@ pub fn run() {
             chat::commands::chat_link,
             chat::commands::chat_rename,
             chat::commands::chat_delete,
-            chat::commands::role_get,
-            chat::commands::role_save,
+            chat::commands::chat_prompt_get,
+            chat::commands::chat_prompt_set,
             project::commands::project_list,
             project::commands::project_setup,
             project::commands::project_create,

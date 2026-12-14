@@ -1,6 +1,6 @@
 //! 开发版的模拟模型的「脑子」：不联网、不花钱，照真模型的样子走一遍循环——先查（问题里有算式先算，再查知识库、文献库）、
 //! 再做一张交付卡、最后写回答，回答里引用知识库找到的前两段（`[P123]`，程序换成 [1]），说清楚这是模拟的。
-//! 站主用了 `/init`（2.0.0 第 2 期）：先一张 ASK 卡问类型（第 5 期起两题、带预览，答了同一回接着做），答了调 `project_init`（默认位置、短名带时刻），再说一句起好了。
+//! 站主用了 `/init`：先一张带规矩预览的 ASK 卡问类型，答了同一回调 `project_init`（默认位置、短名带时刻），再说一句起好了。
 //! 项目里说「撤销……」：`undo_round` → 说一句。
 //! 「把这几篇打上『就业』放进新集合」（第 14 期）：翻文献库取头三条 → `library_tag` → `library_collect`（集合名就是那个标签）→ 说一句；
 //! 照站主设的权限，直接做的回答里留一行，要问的出改库卡。
@@ -61,15 +61,15 @@ fn init_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     // 问过了：站主的回答作为 ask_user 的结果回来（2.0.0 第 5 期起同一回接着写）；旧的路子是下一句话
     let answered = done.iter().find(|(n, _)| n == "ask_user").map(|(_, out)| out.clone());
     if last.contains(INIT_MARK) && answered.is_none() {
-        let options: Vec<serde_json::Value> = INIT_KINDS.iter().enumerate().map(|(i, (_, name))| json!({ "label": format!("{name} 项目「演示」{}", if i == 0 { "（推荐）" } else { "" }), "description": "放在默认位置，英文短名带上现在的时刻" })).collect();
+        let options: Vec<serde_json::Value> = INIT_KINDS.iter().enumerate().map(|(i, (_, name))| json!({
+            "label": format!("{name} 项目「演示」{}", if i == 0 { "（推荐）" } else { "" }),
+            "description": "放在默认位置，英文短名带上现在的时刻",
+            "preview": format!("# CLAUDE.md — 演示\n\n演示是一个 {name} 项目。")
+        })).collect();
         return Some(Turn {
             text: "起项目之前先定几件事。".into(),
             calls: vec![("ask_user".into(), json!({ "questions": [
                 { "question": "起一个什么样的项目？（模拟：名字是「演示」）", "header": "类型", "multiSelect": false, "options": options },
-                { "question": "要不要先放一份 README？（模拟，不影响结果）", "header": "README", "multiSelect": false, "options": [
-                    { "label": "要（推荐）", "description": "写一段说明", "preview": "# 演示\n\n- 类型：Work\n- 位置：默认" },
-                    { "label": "不要", "description": "只摆骨架" }
-                ] }
             ] }))],
             ..Default::default()
         });

@@ -7,7 +7,7 @@ import { fieldLabel, formatTime, itemTypeLabel } from "@/library/labels";
 import { useMetadata } from "./MetadataProvider";
 
 const SOURCE: Record<string, string> = { crossref: "Crossref", datacite: "DataCite", openlibrary: "Open Library", medra: "mEDRA", jalc: "JaLC" };
-export const sourceName = (s: string | null) => (s ? (SOURCE[s] ?? s) : "");
+const sourceName = (s: string | null) => (s ? (SOURCE[s] ?? s) : "");
 
 const shown = (c: LookupChange, v: string | null) => (v && c.field === "itemType" ? itemTypeLabel(v) : v);
 

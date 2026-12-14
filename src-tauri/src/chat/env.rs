@@ -245,7 +245,7 @@ impl ChatEnv<'_> {
             if let Some(r) = &undo {
                 body["undo"] = json!(r);
             }
-            let id = save_reply(c, &g.conv, store::PICKY, *message, &body, &now)?;
+            let id = save_reply(c, &g.conv, store::ASSISTANT, *message, &body, &now)?;
             store::pending_put(c, &g.conv, &store::Pending { message: id, call_id: gate.call_id.into(), card, results }, &now)?;
             tx.commit()?;
             *message = Some(id);

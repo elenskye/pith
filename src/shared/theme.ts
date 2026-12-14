@@ -24,7 +24,7 @@ const KEY = "pith.look";
 const EVENT = "pith:look";
 const dark = () => window.matchMedia("(prefers-color-scheme: dark)");
 
-export function loadLook(): Look {
+function loadLook(): Look {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? "{}") as Partial<Look>;
     return {

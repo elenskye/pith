@@ -34,7 +34,7 @@ export function installPlainInputs(root: HTMLElement = document.body) {
 }
 
 /** 右键的系统菜单只在有用的地方留着：文本框里（剪切、粘贴）、选中了字（拷贝、查询）。别处 WKWebView 给的只有一条「Reload」，拦掉 */
-export function keepsSystemMenu(target: EventTarget | null, selected: string): boolean {
+function keepsSystemMenu(target: EventTarget | null, selected: string): boolean {
   const el = target instanceof Element ? target : null;
   if (el?.closest("input, textarea, [contenteditable]")) return true;
   return selected.trim().length > 0;

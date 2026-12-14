@@ -88,15 +88,6 @@ impl Dec {
         if d.s > MAX_SCALE { Some(d.round(MAX_SCALE)) } else { Some(d) }
     }
 
-    /// 乘以 10 的 n 次方（万 = 4，亿 = 8）
-    pub fn shift(self, n: u32) -> Option<Dec> {
-        if n <= self.s {
-            Some(Dec { m: self.m, s: self.s - n })
-        } else {
-            Some(Dec { m: self.m.checked_mul(pow10(n - self.s)?)?, s: 0 })
-        }
-    }
-
     /// 除法，结果保留 `DIV_PLACES` 位（四舍五入）。除数为 0 返回 `None`。
     pub fn div(self, o: Dec) -> Option<Dec> {
         if o.m == 0 {
@@ -230,8 +221,6 @@ mod tests {
         assert_eq!(d("0.1").add(d("0.2")).unwrap(), d("0.3"));
         assert_eq!(d("12.3").sub(d("10.15")).unwrap().to_string(), "2.15");
         assert_eq!(d("1.5").mul(d("-2")).unwrap(), d("-3"));
-        assert_eq!(d("1.2").shift(4).unwrap().to_string(), "12000");
-        assert_eq!(d("1.23456").shift(2).unwrap().to_string(), "123.456");
         assert_eq!(d("1").div(d("3")).unwrap().to_string(), "0.33333333");
         assert_eq!(d("2").div(d("3")).unwrap().to_string(), "0.66666667");
         assert!(d("1").div(Dec::ZERO).is_none());

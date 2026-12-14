@@ -7,7 +7,6 @@ use serde_json::json;
 
 use super::tools::{Env, KbFound, KbRead, LibHit, Toolbox};
 use super::*;
-use crate::agent::usage::Prices;
 use crate::db::tests::temp_dir;
 use crate::gateway::catalog;
 use crate::gateway::meter::Meter;
@@ -72,7 +71,7 @@ fn meter(name: &str) -> Meter {
     // 每次一个自己的文件夹：几条测试共用一个名字（`go_env`）时，并行跑会互相删掉对方的账本，那一回就成了「超预算」
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut m = Meter::new(&temp_dir(&format!("{name}-{n}")), 30.0, Prices::default());
+    let mut m = Meter::new(&temp_dir(&format!("{name}-{n}")), 30.0);
     m.now = || "2026-11-26T10:00:00.000Z".into();
     m
 }
@@ -339,11 +338,20 @@ fn ask_card_parsing_and_answers() {
 
 #[test]
 fn a_delivery_card_is_kept_and_the_model_goes_on() {
-    let m = MockModel::scripted(spec(), vec![Turn::call("deliver", json!({ "kind": "concept", "title": "分工受市场范围限制", "summary": "斯密的推理", "body": "正文" })), Turn::text("卡片在下面。")]);
+    let m = MockModel::scripted(spec(), vec![Turn::call("deliver", json!({ "kind": "note", "title": "分工受市场范围限制", "summary": "斯密的推理", "body": "正文" })), Turn::text("卡片在下面。")]);
     let r = go(&m, &meter("harness-deliver"), Limits::default(), false, "做张卡");
-    assert_eq!(r.out.delivery.as_ref().map(|d| (d.kind.as_str(), d.title.as_str(), d.body.as_str())), Some(("concept", "分工受市场范围限制", "正文")));
+    assert_eq!(r.out.delivery.as_ref().map(|d| (d.kind.as_str(), d.title.as_str(), d.body.as_str())), Some(("note", "分工受市场范围限制", "正文")));
     assert_eq!(r.out.text, "卡片在下面。");
     assert_eq!(agents(&r.out.steps), ["think", "save", "write"]);
+}
+
+#[test]
+fn deliver_rejects_concept_cards() {
+    let m = MockModel::scripted(spec(), vec![Turn::call("deliver", json!({ "kind": "concept", "title": "分工", "summary": "斯密的推理" })), Turn::text("好。")]);
+    let r = go(&m, &meter("harness-deliver-concept"), Limits::default(), false, "做张卡");
+    assert!(r.out.delivery.is_none());
+    let (output, is_error) = result_of(&r.out.turns[1], 0);
+    assert!(is_error && output.contains("kind 只能是 answer、note 或 excerpt"), "{output}");
 }
 
 #[test]

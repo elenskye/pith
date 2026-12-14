@@ -49,7 +49,7 @@ pub enum Op {
     KbFile { kb: String, path: String },
     KbPlace { material: String, kb: String },
     KbStage { material: String, from: i64, to: i64 },
-    /// 换这段对话的预设（2.0.0 第 15 期）：`from` 是原来这段对话换过的（空的 = 跟着 Picky）。
+    /// 换这段对话的预设（2.0.0 第 15 期）：`from` 是原来这段对话换过的（空的 = 跟着默认预设）。
     /// 第 14 期卡上的 `project`、`slot` 不再认（读得进来，做的时候换的照旧是这段对话的）
     Preset {
         preset: String,

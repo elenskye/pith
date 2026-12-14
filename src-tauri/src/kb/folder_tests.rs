@@ -280,7 +280,7 @@ fn a_local_pdf_goes_into_the_library_with_what_the_model_read_and_keeps_its_pass
         spec,
         vec![Turn::text(r#"好的：{"itemType": "journalArticle", "title": "A Quiet Valley", "creators": [{"lastName": "Doe", "firstName": "Jane"}, {"lastName": "张", "firstName": "三"}], "date": "2021", "publicationTitle": "Journal of Valleys", "volume": "3", "pages": "1-9", "university": "", "language": "en"}"#)],
     );
-    let meter = crate::gateway::meter::Meter::new(&state.paths.root, 5.0, Default::default());
+    let meter = crate::gateway::meter::Meter::new(&state.paths.root, 5.0);
     let (meta, _) = to_library::ask_model(&model, &meter, &file.name, &text, &AtomicBool::new(false)).unwrap();
     let meta = meta.expect("认出了题名");
     assert!(model.requests()[0].messages[0].text().contains("第一页"));

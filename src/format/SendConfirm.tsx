@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { LoaderCircle, Send, Square } from "lucide-react";
-import { api, type AgentEstimate, type AgentProgress, type FormatExtractPreview, type FormatPlanPreview, type FormatRulesetView, type FormatRunView } from "@/shared/ipc";
+import { api, type AgentEstimate, type AgentProgress, type FormatExtractPreview, type FormatMode, type FormatPlanPreview, type FormatRulesetView, type FormatRunView } from "@/shared/ipc";
 import { Modal } from "@/shared/ui";
 import { useNav } from "@/app/nav";
 import { count, MODE, modelName, usd } from "@/format/labels";
@@ -18,6 +18,7 @@ type Props<T> = {
   hasKey: boolean;
   /** 要发的内容 */
   children: React.ReactNode;
+  preparing?: boolean;
   run: () => Promise<T>;
   onDone: (result: T) => void;
   onClose: () => void;
@@ -25,7 +26,7 @@ type Props<T> = {
   onSettings: () => void;
 };
 
-function SendDialog<T>({ purpose, estimate, mock, hasKey, children, run, onDone, onClose, onSettings }: Props<T>) {
+function SendDialog<T>({ purpose, estimate, mock, hasKey, children, preparing, run, onDone, onClose, onSettings }: Props<T>) {
   const nav = useNav();
   const qc = useQueryClient();
   const [phase, setPhase] = useState<"confirm" | "sending" | "error">("confirm");
@@ -81,8 +82,8 @@ function SendDialog<T>({ purpose, estimate, mock, hasKey, children, run, onDone,
   const title = phase === "error" ? `${purpose}：出错` : mock ? purpose : `发给 ${who}？`;
 
   return (
-    // 发送中不能点外面或按 Esc 关掉：调用还在进行、还在花钱，只能点「停止」
-    <Modal title={title} onClose={phase === "sending" ? () => {} : onClose} width="w-[32rem]">
+    // 估价完成前先留着确认框；发送中只能点「停止」。
+    <Modal title={title} onClose={preparing || phase === "sending" ? () => {} : onClose} width="w-[32rem]">
       {phase === "error" ? (
         <>
           <p className="selectable t-small leading-relaxed whitespace-pre-wrap text-destructive">{error}</p>
@@ -93,7 +94,7 @@ function SendDialog<T>({ purpose, estimate, mock, hasKey, children, run, onDone,
 
           <div>
             <p className="mb-1 font-medium">要发的内容</p>
-            <div className="rounded-md border px-3 py-2">{children}</div>
+            <fieldset disabled={phase === "sending"} className="min-w-0 rounded-md border px-3 py-2">{children}</fieldset>
           </div>
 
           <div>
@@ -141,7 +142,7 @@ function SendDialog<T>({ purpose, estimate, mock, hasKey, children, run, onDone,
             </div>
           ) : (
             <div className="flex justify-end gap-2 pt-1">
-              <button onClick={send} disabled={noKey || overBudget} className="pith-button pith-button--s pith-sweep">
+              <button onClick={send} disabled={preparing || noKey || overBudget} className="pith-button pith-button--s pith-sweep">
                 <Send size={12} />
                 发送
               </button>
@@ -181,14 +182,38 @@ export function ExtractSend({ preview, onDone, onClose, onSettings }: { preview:
 }
 
 /** 文档计划：把论文按选的方式发给模型 */
-export function PlanSend({ preview, onDone, onClose, onSettings }: { preview: FormatPlanPreview; onDone: (r: FormatRunView) => void; onClose: () => void; onSettings: () => void }) {
+export function PlanSend({ preview: initial, onDone, onClose, onSettings }: { preview: FormatPlanPreview; onDone: (r: FormatRunView) => void; onClose: () => void; onSettings: () => void }) {
+  const [preview, setPreview] = useState(initial);
+  const [preparing, setPreparing] = useState(false);
+  const [error, setError] = useState("");
+  const changeMode = async (mode: FormatMode) => {
+    if (mode === preview.mode || preparing) return;
+    setPreparing(true);
+    setError("");
+    try {
+      setPreview(await api.formatPlanPrepare(preview.rulesetId, preview.path, mode));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setPreparing(false);
+    }
+  };
+
   return (
-    <SendDialog purpose="生成文档计划" estimate={preview.estimate} mock={preview.mock} hasKey={preview.hasKey} run={() => api.formatPlanRun(preview.ticket)} onDone={onDone} onClose={onClose} onSettings={onSettings}>
+    <SendDialog purpose="生成文档计划" estimate={preview.estimate} mock={preview.mock} hasKey={preview.hasKey} preparing={preparing} run={() => api.formatPlanRun(preview.ticket)} onDone={onDone} onClose={onClose} onSettings={onSettings}>
       <dl className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-2 gap-y-1">
         <dt className="text-muted-foreground">论文</dt>
         <dd className="selectable break-all">{preview.thesisName}</dd>
         <dt className="text-muted-foreground">发送方式</dt>
-        <dd>{MODE[preview.mode]}</dd>
+        <dd>
+          <div className="seg seg-sm" role="group" aria-label="发送方式" aria-busy={preparing}>
+            {(["brief", "full"] as const).map((mode) => (
+              <button key={mode} className={mode === preview.mode ? "is-on" : ""} aria-pressed={mode === preview.mode} disabled={preparing} onClick={() => void changeMode(mode)}>
+                {MODE[mode]}
+              </button>
+            ))}
+          </div>
+        </dd>
         <dt className="text-muted-foreground">论文大小</dt>
         <dd className="tabular-nums">
           {count(preview.paragraphs)} 段 · {count(preview.totalChars)} 字
@@ -197,6 +222,7 @@ export function PlanSend({ preview, onDone, onClose, onSettings }: { preview: Fo
       <p className="mt-1.5 border-t pt-1.5">
         发出 <span className="font-medium tabular-nums">{count(preview.sentChars)}</span> 字
       </p>
+      {error && <p className="mt-1.5 selectable whitespace-pre-wrap text-destructive">{error}</p>}
     </SendDialog>
   );
 }

@@ -47,15 +47,6 @@ impl PriceRow {
         let r = self.rate_for(t.input + t.cache_read + t.cache_write);
         (t.input as f64 * r.input + t.output as f64 * r.output + t.cache_read as f64 * r.cache_read + t.cache_write as f64 * r.cache_write) / 1e6
     }
-
-    /// 设置里改了输入、输出价（旧流程的单价覆盖）：缓存价照原来的比例跟着变
-    pub fn scaled(&self, input: f64, output: f64) -> PriceRow {
-        let s = |r: Rate| {
-            let k = if r.input > 0.0 { input / r.input } else { 1.0 };
-            Rate { input, output, cache_read: r.cache_read * k, cache_write: r.cache_write * k }
-        };
-        PriceRow { base: s(self.base), above: self.above.map(|(n, r)| (n, s(r))) }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -521,8 +512,6 @@ mod tests {
         // 超过 20 万 token 整条换高一档
         let big = Tokens { input: 150_000, cache_read: 100_000, output: 1_000, ..Default::default() };
         assert!((ember.usd(&big) - (0.045 + 0.0015 + 0.0012)).abs() < 1e-9);
-        let s = ember.scaled(0.2, 1.0);
-        assert!((s.base.cache_read - 0.008).abs() < 1e-9);
     }
 
     #[test]

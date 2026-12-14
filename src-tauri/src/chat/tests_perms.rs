@@ -144,7 +144,7 @@ pub(super) fn go(env: &dyn Env, toolbox: &Toolbox, brain: Brain, q: &str) -> (Ou
     static N: AtomicUsize = AtomicUsize::new(0);
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
     let model = MockModel::with_brain(spec, brain);
-    let mut meter = Meter::new(&temp_dir(&format!("perms-meter-{}", N.fetch_add(1, Ordering::Relaxed))), 30.0, Default::default());
+    let mut meter = Meter::new(&temp_dir(&format!("perms-meter-{}", N.fetch_add(1, Ordering::Relaxed))), 30.0);
     meter.now = || NOW.into();
     let cancel = AtomicBool::new(false);
     let seen = Mutex::new(Vec::new());
@@ -373,9 +373,13 @@ fn a_tool_that_cannot_be_undone_cannot_be_set_to_auto() {
         .with_db(|c| {
             assert!(perms::set_in(c, "undo_round", Level::Ask).unwrap_err().contains("项目"), "项目里的规矩只看不改");
             assert!(perms::set_in(c, "nope", Level::Ask).is_err());
+            crate::metadata::put_setting(c, perms::KEY, Some(r#"{"retired_tool":"never","kb_place":"ask"}"#))?;
             let rows = perms::set_in(c, "library_tag", Level::Never)?;
             assert_eq!(rows.iter().find(|r| r.tool == "library_tag").unwrap().level, Level::Never);
-            let rows = perms::rows(&perms::load_in(c));
+            let saved = perms::load_in(c);
+            assert!(!saved.contains_key("retired_tool"));
+            assert_eq!(saved.get("kb_place"), Some(&Level::Ask));
+            let rows = perms::rows(&saved);
             let row = |n: &str| rows.iter().find(|r| r.tool == n).unwrap().clone();
             assert_eq!(row("library_tag").level, Level::Never);
             assert_eq!(row("library_collect").level, Level::Auto);
@@ -483,14 +487,14 @@ fn knowledge_base_steps_undo_without_deleting_the_original() {
     assert!(results(&o)[0].contains("只在项目里"), "{:?}", results(&o));
 }
 
-/// 换预设（第 15 期）：换的是这段对话的（`conversations.preset`），撤销换回原来的——没换过就回到 NULL（跟着 Picky）
+/// 换预设（第 15 期）：换的是这段对话的（`conversations.preset`），撤销换回原来的——没换过就回到 NULL（跟着默认预设）
 #[test]
 fn switching_the_preset_can_be_switched_back() {
     let fx = fixture("perms-preset");
     let setup = fx.state.with_db(|c| crate::gateway::presets::load_in(c)).unwrap();
     let conv = || fx.state.with_db(|c| store::get(c, &fx.conv)).unwrap();
     let now = conv().preset_effective;
-    assert_eq!((conv().preset, now.as_str()), (None, crate::gateway::presets::DAILY), "新对话跟着 Picky");
+    assert_eq!((conv().preset, now.as_str()), (None, crate::gateway::presets::DAILY), "新对话跟着默认预设");
     let other = setup.presets.iter().find(|p| p.id != now).unwrap().clone();
     let other_conv = fx.state.with_db(|c| store::create(c, "别的", &[], None, None, NOW)).unwrap();
     let cancel = AtomicBool::new(false);
@@ -500,7 +504,7 @@ fn switching_the_preset_can_be_switched_back() {
     assert_eq!((conv().preset.as_deref(), conv().preset_effective.as_str()), (Some(other.id.as_str()), other.id.as_str()));
     let untouched = fx.state.with_db(|c| store::get(c, &other_conv)).unwrap();
     assert_eq!((untouched.preset, untouched.preset_effective.as_str()), (None, now.as_str()), "别的对话不跟着换");
-    assert_eq!(fx.state.with_db(|c| store::picky(c)).unwrap().model, now, "Picky 自己的不动");
+    assert_eq!(fx.state.with_db(|c| store::effective_preset(c, None)).unwrap(), now, "对话默认预设保持原值");
     save(&fx, &o);
     perms::undo_change(&fx.state, &fx.conv, &o.changes[0].id).unwrap();
     assert_eq!((conv().preset, conv().preset_effective), (None, now.clone()), "撤销回到 NULL");
@@ -573,7 +577,7 @@ fn a_change_card_answered_after_a_restart_is_done_from_the_saved_card() {
     // 接着开的一回（`run::answer`）：照卡上存的那一份做
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
     let model = MockModel::with_brain(spec, calls(Vec::new()));
-    let mut meter = Meter::new(&temp_dir("perms-resume-meter"), 30.0, Default::default());
+    let mut meter = Meter::new(&temp_dir("perms-resume-meter"), 30.0);
     meter.now = || NOW.into();
     let sink = |_e: Event| {};
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
@@ -701,7 +705,7 @@ fn a_kb_batch_is_all_or_nothing() {
     let plan = env.change_plan("kb_place", &json!({ "materials": [fx.material, second.0], "kb": "就业" })).unwrap();
     fx.state.with_db(|c| kbs::material_remove(c, &second.1, None)).unwrap();
     let model = MockModel::with_brain(catalog::model("anthropic/claude-sonnet-5-5").unwrap(), calls(Vec::new()));
-    let mut meter = Meter::new(&temp_dir("perms-kb-batch-meter"), 30.0, Default::default());
+    let mut meter = Meter::new(&temp_dir("perms-kb-batch-meter"), 30.0);
     meter.now = || NOW.into();
     let sink = |_e: Event| {};
     let ctx = Ctx { model: &model, effort: None, meter: &meter, conversation: None, env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
@@ -732,16 +736,16 @@ fn an_item_changed_after_the_card_is_not_done() {
     assert!(env.change_apply(&plan, &[]).unwrap_err().contains("都没做"));
 }
 
-/// Picky 自带预设也能换（第 14 期的「拒绝」去掉了）：卡上写「这段对话」，原来的是这段对话真在用的
+/// 设了对话默认预设也能单独换（第 14 期的「拒绝」去掉了）：卡上写「这段对话」，原来的是这段对话真在用的
 #[test]
-fn picky_with_its_own_preset_can_still_switch_this_conversation() {
+fn the_chat_slot_does_not_prevent_switching_this_conversation() {
     let fx = fixture("perms-role-preset");
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
-    fx.state.with_db(|c| store::picky_save(c, "", "neon", NOW).map(|_| ())).unwrap();
+    fx.state.with_db(|c| crate::gateway::presets::set_slot(c, crate::gateway::presets::Slot::Chat, "neon").map(|_| ())).unwrap();
     let plan = env.change_plan("chat_preset", &json!({ "preset": "英文 · Terra" })).unwrap();
     assert_eq!(plan.items[0].target, "这段对话");
-    assert_eq!(plan.items[0].before.as_deref(), Some("英文研究 · Neon"), "原来的是这段对话真在用的（Picky 的）");
+    assert_eq!(plan.items[0].before.as_deref(), Some("英文研究 · Neon"), "原来的是这段对话真在用的（对话默认预设）");
     assert_eq!(plan.items[0].after.as_deref(), Some("英文 · Terra"));
     env.change_apply(&plan, &[]).unwrap();
     let conv = fx.state.with_db(|c| store::get(c, &fx.conv)).unwrap();

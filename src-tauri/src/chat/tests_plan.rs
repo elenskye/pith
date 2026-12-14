@@ -59,14 +59,14 @@ fn answer(env: &RefEnv, uid: &str, q: &str, refs: &[refs::Ref]) -> (harness::Out
     let conv = store::get(&env.db.0.lock().unwrap(), uid).unwrap();
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
     let model = MockModel::with_brain(spec, harness::brain::brain());
-    let mut meter = Meter::new(&crate::db::tests::temp_dir("chat-plan"), 30.0, Default::default());
+    let mut meter = Meter::new(&crate::db::tests::temp_dir("chat-plan"), 30.0);
     meter.now = || NOW.into();
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let events = Mutex::new(Vec::new());
     let sink = |e: Event| events.lock().unwrap().push(e);
-    let role = store::picky(&env.db.0.lock().unwrap()).unwrap();
+    let instructions = store::chat_prompt(&env.db.0.lock().unwrap()).unwrap();
     let ctx = Ctx { model: &model, effort: None, meter: &meter, conversation: Some(uid), env, cancel: &cancel, sink: &sink, limits: Limits::default() };
-    let o = harness::run(&ctx, &prompt::system(&role), &Toolbox::main(), run::history(&conv), "chat");
+    let o = harness::run(&ctx, &prompt::system(&instructions), &Toolbox::main(), run::history(&conv), "chat");
     let cites = crate::kb::cite::cites(&env.db.0.lock().unwrap(), &crate::kb::cite::handles(&o.text)).unwrap();
     let body = run::reply_body(&o, spec.label, None, &cites);
     run::save_reply(&env.db.0.lock().unwrap(), uid, "pith", None, &body, NOW).unwrap();
@@ -235,7 +235,7 @@ fn compaction_hands_open_plan_items_to_the_writer_but_does_not_keep_the_plan_ver
             crate::gateway::mock::Turn::text("## 目标\n弄清。\n## 还没做的\n照清单。")
         }),
     );
-    let mut meter = Meter::new(&crate::db::tests::temp_dir("compact-plan"), 30.0, Default::default());
+    let mut meter = Meter::new(&crate::db::tests::temp_dir("compact-plan"), 30.0);
     meter.now = || NOW.into();
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let w = compact::Writer { model: &model, meter: &meter, cancel: &cancel };
@@ -286,13 +286,13 @@ fn a_long_round_clears_old_tool_results_past_the_price_step_and_keeps_the_transc
             if reads < 30 { crate::gateway::mock::Turn::call("kb_read", json!({ "passage": format!("P{}", reads + 1) })) } else { crate::gateway::mock::Turn::text(format!("读完了 [P1] [P30]，共 {reads} 段。")) }
         }),
     );
-    let mut meter = Meter::new(&crate::db::tests::temp_dir("chat-clear"), 30.0, Default::default());
+    let mut meter = Meter::new(&crate::db::tests::temp_dir("chat-clear"), 30.0);
     meter.now = || NOW.into();
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let sink = |_e: Event| {};
     let ctx = Ctx { model: &model, effort: None, meter: &meter, conversation: None, env: &FatEnv, cancel: &cancel, sink: &sink, limits: Limits::default() };
-    let role = store::picky(&memory_db()).unwrap();
-    let o = harness::run(&ctx, &prompt::system(&role), &Toolbox::main(), vec![Message::user("把这三十段都读一遍")], "chat");
+    let instructions = store::chat_prompt(&memory_db()).unwrap();
+    let o = harness::run(&ctx, &prompt::system(&instructions), &Toolbox::main(), vec![Message::user("把这三十段都读一遍")], "chat");
     assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
     let cleared = o.steps.iter().filter(|s| s.text.starts_with("腾了地方")).count();
     assert!(cleared >= 1, "{:?}", o.steps);

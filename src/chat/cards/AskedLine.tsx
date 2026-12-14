@@ -1,7 +1,7 @@
 // 问过的 ASK 卡：一行淡字「范围 → 16–24 岁 · 口径 → …」，点开看全部。
 import { Fragment, useState } from "react";
 import { Check } from "lucide-react";
-import type { ChatAsk, ChatAsked } from "@/shared/ipc";
+import type { ChatAsked } from "@/shared/ipc";
 import { Agent } from "@/shared/marks";
 import { labelOf } from "@/chat/ask";
 import { changeSaid, isChangeAnswer, isChangeCard } from "@/chat/change";
@@ -66,14 +66,4 @@ function ChangeAskedLine({ asked }: { asked: ChatAsked }) {
       )}
     </div>
   );
-}
-
-/** 1.1.0–1.3.x 存下的旧问题卡：照「问过的」那一行画（回答在站主下一句里，这里写「—」） */
-export function legacyAsked(ask: ChatAsk): ChatAsked {
-  const q = typeof ask === "string" ? { question: ask, options: [] as string[] } : ask;
-  return {
-    card: { questions: [{ question: q.question, header: "", multiSelect: false, options: q.options.map((label) => ({ label })) }] },
-    callId: "legacy",
-    answer: { skipped: false, items: [{ picked: [], other: "", note: "" }] },
-  };
 }

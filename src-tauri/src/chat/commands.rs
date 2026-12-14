@@ -1,11 +1,11 @@
-//! 对话、Picky 的 Tauri 命令（知识库的在 `crate::kb::commands`）。规则都在 `store`、`run` 里，这里只取连接、记时间。
+//! 对话和提示词的 Tauri 命令（知识库的在 `crate::kb::commands`）。规则都在 `store`、`run` 里，这里只取连接、记时间。
 //! 1.1.0 起回答由 Agent 循环在后台给（`run`）：`chat_start` / `chat_send` 存下站主这一句就返回，界面轮询 `chat_live`。
 
 use crate::AppHandle;
 use tauri::State;
 
 use super::run::{self, LiveView, Runs};
-use super::store::{self, ConvSummary, Conversation, Role};
+use super::store::{self, ConvSummary, Conversation};
 use crate::AppState;
 use crate::common::Tx;
 use crate::text::now_iso;
@@ -99,7 +99,7 @@ pub fn chat_variant(app: AppHandle, state: State<AppState>, runs: State<Runs>, u
 /// 小环：这段对话用了窗口的多少、各块多少（还没答过一回是 null）
 #[tauri::command]
 ///
-/// 窗口照现在挑的预设算（2.0.3：换了预设当下就变）：`preset` 给了用它（首页挑的），没给用这段对话实际用的。
+/// 窗口照现在挑的预设算：没给 `preset` 时，用这段对话实际用的预设或首页的默认预设。
 /// 没答过的（新对话、首页）系统提示和工具现估
 pub fn chat_context(state: State<AppState>, uid: Option<String>, preset: Option<String>) -> Result<Option<super::compact::Measure>, String> {
     let conv = match uid.as_deref().filter(|u| !u.is_empty()) {
@@ -148,7 +148,7 @@ pub fn chat_running(runs: State<Runs>) -> Vec<String> {
 
 /// 开始一段对话。skill 是空的：Pith 在后台回答；点名了技能：先建对话，技能跑起来以后 `chat_link`。
 /// project：在这个项目里开（2.0.0）；command：`init` 这样的斜杠命令；
-/// preset：发第一句前在首页换过的预设（2.0.0 第 15 期），成了这段对话换过的；没给的从 Picky 的预设起步（NULL）
+/// preset：发第一句前在首页换过的预设（2.0.0 第 15 期），成了这段对话换过的；没给就用对话默认预设（NULL）
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, text: String, kbs: Vec<String>, skill: Option<String>, project: Option<String>, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>, preset: Option<String>) -> Result<Conversation, String> {
@@ -200,7 +200,7 @@ pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid:
     Ok(run::for_ui(conv, runs.running(&uid)))
 }
 
-/// 输入框下面换预设（2.0.0 第 15 期，站主 12-05 定）：只换这段对话的，下一回起用；null = 跟回 Picky 的
+/// 输入框下面换预设（2.0.0 第 15 期，站主 12-05 定）：只换这段对话的，下一回起用；null = 跟回默认预设
 #[tauri::command]
 pub fn chat_set_preset(state: State<AppState>, runs: State<Runs>, uid: String, preset: Option<String>) -> Result<Conversation, String> {
     state.with_db(|c| {
@@ -293,14 +293,14 @@ pub fn chat_delete(state: State<AppState>, runs: State<Runs>, uid: String) -> Re
     })
 }
 
-/// Picky（设置 › 角色）
+/// 对话提示词（设置 › Agent）
 #[tauri::command]
-pub fn role_get(state: State<AppState>) -> Result<Role, String> {
-    state.with_db(|c| store::picky(c))
+pub fn chat_prompt_get(state: State<AppState>) -> Result<String, String> {
+    state.with_db(|c| store::chat_prompt(c))
 }
 
-/// 改 Picky 的提示词和预设：预设必填（2.0.0 第 15 期），下一句就用（每一回从库里取）
+/// 改对话提示词，下一回生效
 #[tauri::command]
-pub fn role_save(state: State<AppState>, prompt: String, model: String) -> Result<Role, String> {
-    state.with_db(|c| store::picky_save(c, &prompt, &model, &now_iso()))
+pub fn chat_prompt_set(state: State<AppState>, prompt: String) -> Result<String, String> {
+    state.with_db(|c| store::set_chat_prompt(c, &prompt))
 }

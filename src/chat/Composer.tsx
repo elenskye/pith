@@ -15,7 +15,7 @@ import { SKILLS, useNav } from "@/app/nav";
 export type Ask = { text: string; kbs: string[]; skill: SkillId | null; command: ChatCommand | null; refs: ChatRef[] };
 
 /** @ 单子「以前的」里的一条：对话 */
-export function refOf(s: ChatSummary): ChatRef {
+function refOf(s: ChatSummary): ChatRef {
   return { kind: "chat", uid: s.uid, title: s.title };
 }
 

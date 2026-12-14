@@ -52,10 +52,10 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "basic",
         name: "deliver",
-        description: "把这一回值得留下的成果做成一张交付卡（整理好的回答、概念卡、清单、摘抄）。站主点「存进」才会种进知识库，你不能自己存。body 空着就存这一回的回答。",
+        description: "把这一回值得留下的成果做成一张交付卡（整理好的回答、笔记、清单、摘抄）。站主点「存进」才会种进知识库，你不能自己存。body 空着就存这一回的回答。",
         schema: || {
             json!({ "type": "object", "properties": {
-                "kind": { "type": "string", "enum": ["answer", "note", "concept", "excerpt"], "description": "answer 存下的回答 / note 笔记 / concept 概念卡 / excerpt 摘抄" },
+                "kind": { "type": "string", "enum": ["answer", "note", "excerpt"], "description": "answer 存下的回答 / note 笔记 / excerpt 摘抄" },
                 "title": { "type": "string" },
                 "summary": { "type": "string", "description": "一两句话说它是什么" },
                 "body": { "type": "string" }
@@ -77,7 +77,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "basic",
         name: "conversation_read",
-        description: "读站主在这一句里用 @ 点名的一段以前的对话或一份调查报告（只读）：交回站主说过的话、最后的回答、交付卡，和那段对话读过、引过的原文编号。只能读点名了的（站主的话里会写 uid），读不了别的。引用里面的原文照样写编号，如 [P123]。",
+        description: "读站主在这一句里用 @ 点名的一段以前的对话（只读）：交回站主说过的话、最后的回答、交付卡，和那段对话读过、引过的原文编号。只能读点名了的（站主的话里会写 uid），读不了别的。引用里面的原文照样写编号，如 [P123]。",
         schema: || json!({ "type": "object", "properties": { "uid": { "type": "string", "description": "站主点名的那一段的 uid" } }, "required": ["uid"] }),
         read_only: true,
         writes: None,
@@ -96,7 +96,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "basic",
         name: "chat_preset",
-        description: "换这段对话下一回起用的模型预设（和输入框下面那个预设按钮一样）：preset 写预设的名字（站主设置里的那些）。只换这段对话用的，别的对话和 Picky 自己的预设都不跟着变。站主说「换成 xx」「用便宜点的」时用。能撤销（换回原来的）。",
+        description: "换这段对话下一回起用的模型预设（和输入框下面那个预设按钮一样）：preset 写预设的名字（站主设置里的那些）。只换这段对话用的，别的对话和默认预设都不跟着变。站主说「换成 xx」「用便宜点的」时用。能撤销（换回原来的）。",
         schema: || json!({ "type": "object", "properties": { "preset": { "type": "string", "description": "预设的名字" } }, "required": ["preset"] }),
         read_only: false,
         writes: Some(Writes::Chat),
@@ -113,7 +113,7 @@ pub static TOOLS: &[Tool] = &[
                 "slug": { "type": "string", "description": "英文短名：小写字母、数字、横线，如 pin-factory；也是默认文件夹的名字" },
                 "kind": { "type": "string", "enum": kinds, "description": "类型；挂上已有的文件夹时可以不写" },
                 "path": { "type": "string", "description": "文件夹的完整路径（~/ 开头也行）。不写：默认位置下的短名文件夹。挂上已有的文件夹就写它的路径" },
-                "answers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "这种类型要问的几句的回答，键是 stack、check、env、boundaries；没写的用模板的默认" }
+                "answers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "这种类型要问的几句的回答，键是 stack、check、boundaries；没写的用模板的默认" }
             }, "required": ["name", "slug"] })
         },
         read_only: false,
@@ -123,7 +123,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "kb",
         name: "kb_search",
-        description: "在站主的知识库里找段落（读过的书、摘抄、笔记、调查报告、存下的回答），按意思和词找，返回最相关的几段原文，每段前面是编号（如 [P123]）、出处（段落号、页码），书有译本时带对照。范围是这段对话勾的知识库，没勾就是全部。query 空着：列出有哪些材料。",
+        description: "在站主的知识库里找段落（读过的书、摘抄、笔记、存下的回答），按意思和词找，返回最相关的几段原文，每段前面是编号（如 [P123]）、出处（段落号、页码），书有译本时带对照。范围是这段对话勾的知识库，没勾就是全部。query 空着：列出有哪些材料。",
         schema: || json!({ "type": "object", "properties": { "query": { "type": "string", "description": "要找什么：一句话或几个词；书是英文的也可以用中文问" }, "limit": { "type": "integer", "minimum": 1, "maximum": 20 } }, "required": ["query"] }),
         read_only: true,
         writes: None,

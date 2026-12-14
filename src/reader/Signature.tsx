@@ -12,7 +12,7 @@ const FONT = "Newsreader";
 const PAD = { width: 420, height: 150 };
 
 /** 存下来的签名 → 套件要的 */
-export async function toInput(s: { kind: SignatureKind; data: Record<string, unknown> }): Promise<SignatureInput> {
+async function toInput(s: { kind: SignatureKind; data: Record<string, unknown> }): Promise<SignatureInput> {
   if (s.kind === "text") return { kind: "text", text: String(s.data.text ?? ""), fontFamily: String(s.data.fontFamily ?? FONT) };
   if (s.kind === "draw") {
     const d = s.data as { strokes: Point[][]; width: number; height: number; thickness: number };

@@ -3,7 +3,7 @@
 //! 把 App 的对话那条路走一遍：占位、组工具箱和权限、插件开关、压缩、收起旧结果、证据账、ASK 卡停住再接着跑、改库卡、
 //! 存回答。站主由这里代答（每张卡打印一行）。
 //!
-//! 模型走 App 自己的预设和格子：Picky `PITH_MAIN`（默认「验收 · Sonnet High」），格子都指「验收 · Haiku Extra」，
+//! 模型走 App 自己的预设和格子：对话格用 `PITH_MAIN`（默认「验收 · Sonnet High」），其他格子指「验收 · Haiku Extra」，
 //! 只用 Anthropic 一家；跑之前打印每一格落到哪个模型，有一格不是 Anthropic 的直接失败。
 //! 不设 `PITH_REAL_MODEL` 时全用模拟模型（`harness::brain`）：不联网、不花钱。
 //!
@@ -162,7 +162,7 @@ impl Driver {
 
     // ---------- 设置 ----------
 
-    /// 预设、格子、Picky、月上限、项目的默认位置：都经真的命令写进这个数据目录的设置
+    /// 预设、格子、月上限、项目的默认位置：都经真的命令写进这个数据目录的设置
     fn configure(&self) {
         // Sonnet 不在推荐的清单里：照站主在「模型预设」里手填的那样加上（上限、价照 16 期真跑用的那一份）
         let defs = presets::load(&self.state()).defs;
@@ -194,10 +194,8 @@ impl Driver {
         save(SONNET, "验收 · Sonnet High", "anthropic/claude-sonnet-5-5", "high");
         save(HAIKU, "验收 · Haiku Extra", "anthropic/claude-haiku-5-5", "xhigh");
         for s in Slot::ALL {
-            ok("换格子", crate::gateway::commands::model_slot_set(self.h(), self.state(), s, HAIKU.into()));
+            ok("换格子", crate::gateway::commands::model_slot_set(self.h(), self.state(), s, if s == Slot::Chat { self.main.clone() } else { HAIKU.into() }));
         }
-        let picky = ok("Picky", super::commands::role_get(self.state()));
-        ok("存 Picky", super::commands::role_save(self.state(), picky.prompt, self.main.clone()));
         let budget: f64 = std::env::var("PITH_ACCEPT_BUDGET").ok().and_then(|v| v.parse().ok()).unwrap_or(18.0);
         ok("月上限", crate::agent::agent_budget_set(self.state(), self.app.state(), budget));
         let studio = self.base.join("studio");
@@ -207,7 +205,7 @@ impl Driver {
         self.check_models(budget);
     }
 
-    /// 每一格、Picky 实际落到哪个模型；有一处不是 Anthropic 的就失败
+    /// 每一格实际落到哪个模型；有一处不是 Anthropic 的就失败
     fn check_models(&self, budget: f64) {
         let s = presets::load(&self.state());
         let mut bad = Vec::new();
@@ -220,8 +218,6 @@ impl Driver {
         for slot in Slot::ALL {
             line(format!("格子「{}」", slot.label()), s.pick(slot));
         }
-        let picky = ok("Picky", super::commands::role_get(self.state()));
-        line(picky.name.clone(), s.pick_of(&picky.model));
         // 密钥文件里有别家的：退回别家的格子有可能（只看载不载得到，不打印）
         if self.real {
             use crate::agent::secret::ApiKey;

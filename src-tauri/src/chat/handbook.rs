@@ -4,7 +4,7 @@
 //! - 研究的循环六站（问 拆 找 读 写 留）：每站靠什么，写工具名（`LOOP`），名字从清单取；
 //! - 技能三处：自带插件的（只看，`plugins::builtin_skills`）、站主的（`Studio/Skills/`，能改，存和删之前拍快照）、各项目的（`project::skills::scan`，能改）；
 //! - 插件（`plugins::builtin`）：中文名、图标、能不能关、开着没有、「自己决定用」、它的工具（引擎那几组照装好的 `engine`，
-//!   每个标只读 / 会写 / 花钱）、带的技能、流程图；设置 › 插件那一页也用这一份。工具和权限照旧走 `agent_permissions`。
+//!   每个标只读 / 会写 / 花钱）、带的技能；设置 › 插件那一页也用这一份。工具和权限照旧走 `agent_permissions`。
 //!
 //! 能改的：站主的和项目的技能（`skill_save`，新建也是它；`skill_delete` 删站主的）、开关插件（`plugin_set`）、
 //! 「自己决定用」（`plugin_auto`、`skill_auto`）、提示词库（`prompt_*`）、
@@ -48,8 +48,6 @@ pub struct PluginCard {
     pub skills: Vec<String>,
     /// 「自己决定用」开着（带的技能都没关；没带技能的是 true）
     pub auto: bool,
-    /// 流程图（有做法的才有，`plugins::FlowNode`）
-    pub flow: Vec<plugins::FlowNode>,
 }
 
 /// 插件的一个工具
@@ -180,7 +178,6 @@ fn plugin_cards(off: &[String], manual: &[String]) -> Vec<PluginCard> {
                 tools: fixed.chain(from_engine).collect(),
                 skills: p.skills.iter().map(|s| s.name.clone()).collect(),
                 auto: p.skills.iter().all(|s| !manual.contains(&s.name)),
-                flow: p.flow.clone(),
             }
         })
         .collect()

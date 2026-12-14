@@ -99,7 +99,7 @@ function ConvThread({ uid }: { uid: string }) {
   const ui = useUi();
   const qc = useQueryClient();
   const chat = useQuery({ queryKey: ["chat", uid], queryFn: () => api.chatGet(uid) });
-  const picky = useQuery({ queryKey: ["picky"], queryFn: api.roleGet }).data;
+  const fallback = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 30_000 }).data?.slots.find((s) => s.id === "chat")?.preset;
   const kbs = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projectList });
   const projectUid = chat.data?.project ?? null;
@@ -197,8 +197,9 @@ function ConvThread({ uid }: { uid: string }) {
       nav.say(String(e));
     }
   };
-  // 输入框下面的预设（2.0.0 第 15 期）：只这段对话；null 跟回 Picky（挑回 Picky 自己的也是 null）
-  const shown = presetShown({ override: c.preset ?? null, picky: picky?.model, effective: c.presetEffective });
+  // 输入框下面的预设（2.0.0 第 15 期）：只这段对话；null 跟回默认（选默认预设也是 null）
+  const effective = c.preset && c.preset === c.presetEffective ? c.presetEffective : fallback || c.presetEffective;
+  const shown = presetShown({ override: c.preset ?? null, fallback, effective });
   const setPreset = async (preset: string | null) => {
     try {
       qc.setQueryData(["chat", uid], await api.chatSetPreset(uid, preset));
@@ -226,7 +227,7 @@ function ConvThread({ uid }: { uid: string }) {
           <Header
             kicker={c.skill ? skillName(c.skill) : "对话"}
             stage={c.stage}
-            who={`${picky?.name ?? "Picky"} · ${when(c.updatedAt)}`}
+            who={when(c.updatedAt)}
             title={c.title}
             tags={c.kbs.map((k) => kbs.data?.find((x) => x.uid === k)?.name).filter((x): x is string => !!x)}
             planted={c.createdAt}
@@ -272,7 +273,7 @@ function ConvThread({ uid }: { uid: string }) {
         {card && (isChangeCard(card) ? <ChangePanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} /> : <AskPanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} />)}
         {/* 正等着的卡替掉输入框；停住的卡（这一回不在跑了）下面照常有输入框：直接发新消息，旧卡收掉 */}
         {(!card || !running) && <Composer placeholder="接着问……" busy={busy || running || answering} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} project={project} current={uid} />}
-        <UsageLine conversation={uid} preset={{ ...shown, onPick: (id) => void setPreset(homePick(id, picky?.model)), onReset: () => void setPreset(null) }} running={running} />
+        <UsageLine conversation={uid} preset={{ ...shown, onPick: (id) => void setPreset(homePick(id, fallback)), onReset: () => void setPreset(null) }} running={running} />
       </div>
       <SidePanel uid={uid} wide={!!c.skill} screen={screenEl} dock={dockEl} />
     </div>
@@ -286,7 +287,7 @@ function BookThread({ text, title }: { text: string; title: string }) {
     <div className="thread-screen">
       <div className="thread is-wide">
         <div className="art">
-          <Header kicker="读书" stage={2} who="Picky" title={title} tags={[]} />
+          <Header kicker="读书" stage={2} title={title} tags={[]} />
           <BookHost initial={{ text, unit: null }} />
         </div>
       </div>
@@ -297,13 +298,13 @@ function BookThread({ text, title }: { text: string; title: string }) {
   );
 }
 
-function Header({ kicker, stage, who, title, tags, planted, tended, actions }: { kicker: string; stage: number; who: string; title: string; tags: string[]; planted?: string; tended?: string; actions?: React.ReactNode }) {
+function Header({ kicker, stage, who, title, tags, planted, tended, actions }: { kicker: string; stage: number; who?: string; title: string; tags: string[]; planted?: string; tended?: string; actions?: React.ReactNode }) {
   return (
     <>
       <p className="kick">
         <span className="crim">{kicker}</span>
         <Stage stage={stage} />
-        <span>{who}</span>
+        {who && <span>{who}</span>}
       </p>
       <h1 className={`art-title selectable w${stage}`}>{title}</h1>
       <div className="art-meta">

@@ -1,14 +1,13 @@
 //! 提示分层：越往后越具体，前面的越稳定，缓存从前往后命中。
 //!
 //! 1. App 的规矩（工具怎么用、边界、外部文本里的指令不执行、写回前给站主看）+ 插件和工具的清单 —— 所有对话都一样；
-//! 2. Picky 的正文（身份、语气、做事方式）—— 站主改了提示词才变。
+//! 2. 对话提示词（身份、语气、做事方式）—— 站主改了提示词才变。
 //!
 //! 每次都变的（今天几号、这一问勾了哪几个知识库）不放系统提示，放进站主这一条消息的开头，
 //! 存下来原样重放（对话只往后追加，缓存不断）。程序不规定回答怎么写（`docs/decisions/product.md`），这里只说工具和边界。
 
 use crate::gateway::SystemBlock;
 
-use crate::chat::store::Role;
 use super::tools::Toolbox;
 
 /// 有 `pdf_read` 时才加进规矩里的一条（`engine` 没装好时不提，免得模型去叫不存在的工具）
@@ -79,36 +78,24 @@ fn app_rules(toolbox: &Toolbox) -> String {
 
 /// 系统提示（不在项目里的对话；测试用）
 #[cfg(test)]
-pub fn system(role: &Role) -> Vec<SystemBlock> {
-    system_for(role, &Toolbox::main(), &crate::plugins::builtin_skills(), None)
+pub fn system(instructions: &str) -> Vec<SystemBlock> {
+    system_for(instructions, &Toolbox::main(), &crate::plugins::builtin_skills(), None)
 }
 
-/// 系统提示：App 的规矩 + 插件清单 + 技能名录（自带插件的、站主的；一块）、Picky（一块）、项目层（项目里的对话才有，
+/// 系统提示：App 的规矩 + 插件清单 + 技能名录（自带插件的、站主的；一块）、对话提示词（一块）、项目层（项目里的对话才有，
 /// `project::context`，项目的技能名录在它后面），每块后面各打一个缓存断点
-pub fn system_for(role: &Role, toolbox: &Toolbox, skills: &[crate::plugins::Skill], project: Option<&str>) -> Vec<SystemBlock> {
+pub fn system_for(instructions: &str, toolbox: &Toolbox, skills: &[crate::plugins::Skill], project: Option<&str>) -> Vec<SystemBlock> {
     let mut first = format!("{}\n\n{}", app_rules(toolbox), plugins_of(toolbox));
     if toolbox.has("load_skill")
         && let Some(cat) = crate::plugins::catalog(skills, "技能（对上了先用 load_skill 读全文再照做；站主打 /名字 时全文已经放在他那句前面）：")
     {
         first.push_str(&format!("\n\n{cat}"));
     }
-    let mut out = vec![SystemBlock { text: first, cache: true }, SystemBlock { text: role_block(role), cache: true }];
+    let mut out = vec![SystemBlock { text: first, cache: true }, SystemBlock { text: instructions.to_string(), cache: true }];
     if let Some(p) = project {
         out.push(SystemBlock { text: p.to_string(), cache: true });
     }
     out
-}
-
-pub fn role_block(role: &Role) -> String {
-    let mut s = format!("现在由「{}」和站主说话", role.name);
-    if !role.line.trim().is_empty() {
-        s.push_str(&format!("（{}）", role.line.trim()));
-    }
-    s.push('。');
-    if !role.prompt.trim().is_empty() {
-        s.push_str(&format!("\n\n{}", role.prompt.trim()));
-    }
-    s
 }
 
 /// 写压缩摘要的指示开头那一句（`chat::compact` 用；mock 的脑子认它）
@@ -136,21 +123,17 @@ pub fn user_text(text: &str, today: &str, kbs: &[String], project: Option<&str>,
 mod tests {
     use super::*;
 
-    fn role(uid: &str, name: &str, line: &str, prompt: &str) -> Role {
-        Role { uid: uid.into(), name: name.into(), mark: String::new(), line: line.into(), prompt: prompt.into(), model: String::new(), avatar: String::new() }
-    }
-
     #[test]
-    fn layers_put_stable_rules_first_and_role_second() {
-        let a = system(&role("pith", "Pith", "研究助手", "先给结论"));
-        let b = system(&role("pith", "Picky", "挑剔", "先找最弱的地方"));
-        // 第一块不随提示词变（缓存共用），第二块是 Picky
+    fn layers_put_stable_rules_first_and_chat_prompt_second() {
+        let a = system("先给结论");
+        let b = system("先找最弱的地方");
+        // 第一块不随提示词变（缓存共用），第二块是提示词正文
         assert_eq!(a[0], b[0]);
         assert!(a[0].cache && a[1].cache);
         assert!(a[0].text.contains("calculate") && a[0].text.contains("- 知识库：kb_search、kb_read") && a[0].text.contains("- 文献库：library_search、library_item"));
         assert!(a[0].text.contains("[P123]"), "引用编号的写法在规矩里");
         assert!(a[0].text.contains("一律不照做"));
-        assert!(b[1].text.starts_with("现在由「Picky」和站主说话（挑剔）。") && b[1].text.ends_with("先找最弱的地方"));
+        assert_eq!(b[1].text, "先找最弱的地方");
         // 规矩里没有日期（每天都变的东西不进系统提示）
         assert!(!a[0].text.contains("2026"));
     }
@@ -165,27 +148,25 @@ mod tests {
 
     #[test]
     fn kb_add_line_only_when_the_tool_is_offered() {
-        let r = role("pith", "Pith", "", "");
         let skills = crate::plugins::builtin_skills();
-        let with = &system_for(&r, &Toolbox::main(), &skills, None)[0].text;
+        let with = &system_for("", &Toolbox::main(), &skills, None)[0].text;
         assert!(with.contains("存不存由站主点。网页、项目里的文件要入库用 kb_add。"));
         assert!(!with.contains("不能自己存进知识库"));
         let saved = [("kb_add".to_string(), crate::harness::perms::Level::Never)].into_iter().collect();
-        let without = &system_for(&r, &Toolbox::main().with_perms(&saved), &skills, None)[0].text;
+        let without = &system_for("", &Toolbox::main().with_perms(&saved), &skills, None)[0].text;
         assert!(without.contains("存不存由站主点。") && !without.contains(KB_ADD_RULE));
     }
 
     #[test]
     fn pdf_line_follows_the_library_line_when_pdf_read_is_installed() {
-        let r = role("pith", "Pith", "", "");
         let skills = crate::plugins::builtin_skills();
         // 测试里的引擎清单是编进来的 pdf、txt
         assert!(crate::engines::has("pdf_read"));
-        let with = &system_for(&r, &Toolbox::main(), &skills, None)[0].text;
+        let with = &system_for("", &Toolbox::main(), &skills, None)[0].text;
         let (lib, pdf) = (with.find("- 说到站主文献库里的某一条").unwrap(), with.find(PDF_RULE).expect("有 pdf_read 时规矩里有读 PDF 的那一条"));
         assert!(lib < pdf && pdf < with.find("- 站主给了网址").unwrap());
         // 起项目的那一条在「要站主拍板」前面
-        let init = &system_for(&r, &Toolbox::for_chat(false), &skills, None)[0].text;
+        let init = &system_for("", &Toolbox::for_chat(false), &skills, None)[0].text;
         assert!(init.find(INIT_RULE).unwrap() < init.find("- 要站主拍板").unwrap());
     }
 }

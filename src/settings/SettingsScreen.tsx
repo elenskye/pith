@@ -1,7 +1,6 @@
 // 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），页数和顺序见 SET_PAGES。
 import { useEffect, useRef, useState } from "react";
 import { Leaf } from "@/shared/marks";
-import { X } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
@@ -20,13 +19,11 @@ import { LocalModels } from "@/settings/LocalModels";
 import { CliSettings } from "@/settings/CliSettings";
 import { EngineToolsPage } from "@/settings/EngineToolsPage";
 import { PithToolsPage } from "@/settings/PithToolsPage";
-import { presetOptions } from "@/chat/PresetPicker";
-import { Select, Switch } from "@/shared/controls";
+import { Switch } from "@/shared/controls";
 import { warmWater } from "@/app/water";
 
 /** 哪几页是旧设置页的块拼的（页的名字和顺序在 nav 的 SET_PAGES） */
 const BLOCKS: Partial<Record<SetSection, [SettingsSection, string][]>> = {
-  skills: [["format", "排版"]],
   word: [["word", ""]],
   data: [["general", ""], ["backup", "备份与导出"]],
 };
@@ -78,7 +75,6 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
         <div className={`inner ${["agent", "plugins", "engine-tools", "pith-tools"].includes(page.id) ? "is-wide" : ""}`} key={page.id}>
           <p className="set-k">设置</p>
           <h2 className="set-h2 set-h2-page">{page.name}</h2>
-          {page.id === "roles" && <Roles />}
           {page.id === "projects" && <ProjectSettings />}
           {page.id === "agent" && <Handbook />}
           {page.id === "plugins" && <Plugins />}
@@ -99,84 +95,13 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
           {page.blocks?.map(([s, title]) => (
             <section key={s} className="set-block">
               {title && <h3 className="set-block-title">{title}</h3>}
-              <SettingsPage section={s} onKeys={() => nav.openSettings("keys")} onRestored={onRestored} />
+              <SettingsPage section={s} onRestored={onRestored} />
             </section>
           ))}
           {page.id === "data" && <NotesLogSection />}
         </div>
       </div>
     </div>
-  );
-}
-
-// ---------- 角色（只有 Picky：提示词和预设） ----------
-
-function Roles() {
-  const ui = useUi();
-  const qc = useQueryClient();
-  const picky = useQuery({ queryKey: ["picky"], queryFn: api.roleGet });
-  // 指定的是预设（`model` 存预设的 id；2.0.0 第 15 期）
-  const models = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 30_000 });
-  const presetName = (id: string) => models.data?.presets.find((p) => p.id === id)?.name;
-  const [draft, setDraft] = useState<{ prompt: string; model: string } | null>(null);
-  const r = picky.data;
-  if (!r) return null;
-
-  const save = async () => {
-    if (!draft) return;
-    try {
-      qc.setQueryData(["picky"], await api.roleSave(draft.prompt, draft.model));
-      void qc.invalidateQueries({ queryKey: ["chatContext"] });
-      setDraft(null);
-    } catch (e) {
-      ui.notify(String(e), "error");
-    }
-  };
-
-  return (
-    <section className="max-w-[760px]">
-      <h3 className="set-h2">{r.name}</h3>
-      {draft ? (
-        <div className="mt-6 space-y-3" onKeyDown={(e) => e.key === "Escape" && setDraft(null)}>
-          <textarea className="pith-field" placeholder="怎么做事" value={draft.prompt} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} />
-          <div className="grid grid-cols-2 gap-3">
-            {models.data ? (
-              <Select
-                variant="field"
-                value={presetName(draft.model) ? draft.model : ""}
-                onChange={(v) => setDraft({ ...draft, model: v })}
-                menuClassName="prs-menu"
-                placeholder="预设"
-                options={presetOptions(models.data)}
-              />
-            ) : (
-              <span />
-            )}
-          </div>
-          <div className="flex gap-2 pt-2">
-            <button className="pith-button pith-sweep" onClick={save} disabled={!presetName(draft.model)}>
-              存好
-            </button>
-            <button className="mdl-x" onClick={() => setDraft(null)} aria-label="不改">
-              <X size={16} />
-            </button>
-          </div>
-        </div>
-      ) : (
-        <>
-          <p className="role-desc selectable">{r.prompt}</p>
-          <dl className="kv">
-            <dt>预设</dt>
-            <dd>{presetName(r.model) ?? r.model}</dd>
-          </dl>
-          <div className="mt-5 flex gap-2">
-            <button className="pith-button pith-button--quiet" onClick={() => setDraft({ prompt: r.prompt, model: r.model })}>
-              改
-            </button>
-          </div>
-        </>
-      )}
-    </section>
   );
 }
 

@@ -1,7 +1,7 @@
 //! 对话的一回（1.1.0 第 2 期）：站主说一句 → 后台线程跑 Agent 循环（`harness`）→ 存成一条消息。
 //!
 //! - 跑的时候的样子在 `super::live`；给模型看的对话、存下的回答在 `super::body`。
-//! - 模型：这段对话用的预设（换过的 → Picky 的 → 「日常」），思考照设置里每个模型定的。开发版、测试用模拟模型（`harness::brain`）。
+//! - 模型：这段对话用的预设（换过的 → 默认预设 → 「日常」），思考照设置里每个模型定的。开发版、测试用模拟模型（`harness::brain`）。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -47,14 +47,13 @@ pub fn conv_model(app: &AppHandle, conv_uid: &str) -> Result<(Box<dyn Model>, Me
     if !ready(app, &state, main.model.provider) {
         return Err(crate::gateway::commands::not_ready(main.model.provider));
     }
-    let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::gateway::meter::prices(&state));
-    meter.free = crate::gateway::commands::free(&state);
+    let meter = Meter::new(&state.paths.root, crate::agent::budget(&state));
     Ok((build(app, &state, main)?, meter))
 }
 
-/// 还没答过一回的小环（2.0.3）：系统提示和工具现估（Picky、这些插件、在不在项目里；项目层不算）
+/// 还没答过一回的小环（2.0.3）：系统提示和工具现估（对话提示词、这些插件、在不在项目里；项目层不算）
 pub fn fixed_estimate(state: &AppState, project: Option<&str>, vision: bool) -> Result<(u64, u64), String> {
-    let role = state.with_db(|c| store::picky(c))?;
+    let instructions = state.with_db(|c| store::chat_prompt(c))?;
     let p = match project {
         Some(p) => state.with_db(|c| crate::project::store::find(c, p))?,
         None => None,
@@ -62,7 +61,7 @@ pub fn fixed_estimate(state: &AppState, project: Option<&str>, vision: bool) -> 
     let off = crate::plugins::off(state);
     let toolbox = Toolbox::for_chat(p.is_some()).with_perms(&super::perms::load(state)).without_plugins(&off);
     let general = general_skills(state, &skills_on(&state.studio().skills(), p.as_ref(), &off));
-    let system = prompt::system_for(&role, &toolbox, &general, None);
+    let system = prompt::system_for(&instructions, &toolbox, &general, None);
     Ok((compact::estimate(&system, &[], &[]), compact::estimate(&[], &toolbox.specs_for(vision), &[])))
 }
 
@@ -313,7 +312,7 @@ pub fn launch(app: &AppHandle, conv: &str, claim: Claim, resume: Option<Resume>)
         // 这一回已经改了的库（出错了也存进那一条，那几行还能撤）
         let kept = view.lock().map(|v| v.kept.clone()).unwrap_or_default();
         let saved = match ran {
-            Ok((body, id)) => state.with_db(|c| save_reply(c, &conv, store::PICKY, id, &body, &now).map(|_| ())),
+            Ok((body, id)) => state.with_db(|c| save_reply(c, &conv, store::ASSISTANT, id, &body, &now).map(|_| ())),
             // 接着开的一回起不来：那一条补上这一批结果、记一句错（对话还成立）
             Err(e) => match &resume {
                 Some(r) => state.with_db(|c| {
@@ -331,7 +330,7 @@ pub fn launch(app: &AppHandle, conv: &str, claim: Claim, resume: Option<Resume>)
                     body["note"] = json!(e);
                     store::set_body(c, r.message, &body, &now)
                 }),
-                None => state.with_db(|c| store::add_message(c, &conv, store::PICKY, &json!({ "steps": [], "paragraphs": [], "ending": Ending::Error, "note": e, "changes": kept }), &now)),
+                None => state.with_db(|c| store::add_message(c, &conv, store::ASSISTANT, &json!({ "steps": [], "paragraphs": [], "ending": Ending::Error, "note": e, "changes": kept }), &now)),
             },
         };
         match saved {
@@ -389,23 +388,22 @@ pub fn file_scope(conv_kbs: &[String], project_kbs: Option<&[String]>) -> Vec<St
 #[allow(clippy::too_many_arguments)]
 fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: &Slot, cancel: &AtomicBool, resume: Option<&Resume>) -> Result<(Value, Option<i64>), String> {
     let state: tauri::State<AppState> = app.state();
-    let (conv, picky, kbs, project, old) = state.with_db(|c| {
+    let (conv, instructions, kbs, project, old) = state.with_db(|c| {
         // 编号表从这里起算（`v.turn`）：老对话先补编号
         let conv = super::numbers::numbered(c, conv_uid)?;
         let old = match resume {
             Some(r) => Some(store::message_body(c, r.message)?.1),
             None => None,
         };
-        Ok((conv, store::picky(c)?, crate::kb::store::kbs_list(c)?, crate::project::store::of_conversation(c, conv_uid)?, old))
+        Ok((conv, store::chat_prompt(c)?, crate::kb::store::kbs_list(c)?, crate::project::store::of_conversation(c, conv_uid)?, old))
     })?;
-    // 模型（2.0.0 第 15 期）：这段对话换过的 → Picky 的 → 「日常」（`conv.preset_effective`）
+    // 模型（2.0.0 第 15 期）：这段对话换过的 → 默认预设 → 「日常」（`conv.preset_effective`）
     let main = crate::gateway::commands::chat_pick(&state, Some(&conv.preset_effective));
     if !ready(app, &state, main.model.provider) {
         return Err(crate::gateway::commands::not_ready(main.model.provider));
     }
     let model = build(app, &state, main)?;
-    let mut meter = Meter::new(&state.paths.root, crate::agent::budget(&state), crate::gateway::meter::prices(&state));
-    meter.free = crate::gateway::commands::free(&state);
+    let meter = Meter::new(&state.paths.root, crate::agent::budget(&state));
     // 项目里的对话：项目的文件夹（读过的文件记在这里）；引擎工具的 FILE-n 只认这段对话勾的库和项目引用的库（`file_scope`）
     let files = project.as_ref().and_then(|p| crate::project::read::Files::of(p).ok()).map(Arc::new);
     let scope = crate::engines::Scope { kbs: file_scope(&conv.kbs, project.as_ref().map(|p| p.kbs.as_slice())), files: files.clone() };
@@ -434,7 +432,7 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
         }
     }
     let (env, general, layer, kb) = chat_env(app, &state, conv_uid, view, signal, cancel, resume, &conv, &kbs, &project, &old, files, scope, &off, &toolbox, main);
-    let (outcome, system, specs, window) = run_harness(&state, conv_uid, view, cancel, resume, &conv, &old, model.as_ref(), main, &meter, &env, &toolbox, &picky, &general, &layer)?;
+    let (outcome, system, specs, window) = run_harness(&state, conv_uid, view, cancel, resume, &conv, &old, model.as_ref(), main, &meter, &env, &toolbox, &instructions, &general, &layer)?;
     save_answer(&state, conv_uid, env, outcome, kb, main, window, &system, &specs, &old)
 }
 
@@ -539,7 +537,7 @@ fn run_harness(
     meter: &Meter,
     env: &ChatEnv,
     toolbox: &Toolbox,
-    picky: &store::Role,
+    instructions: &str,
     general: &[crate::plugins::Skill],
     layer: &Option<String>,
 ) -> Result<(Outcome, Vec<SystemBlock>, Vec<crate::gateway::ToolSpec>, u64), String> {
@@ -602,7 +600,7 @@ fn run_harness(
         _ => None,
     };
     let resume = patched.as_ref().or(resume);
-    let system = prompt::system_for(picky, toolbox, general, layer.as_deref());
+    let system = prompt::system_for(instructions, toolbox, general, layer.as_deref());
     let specs = toolbox.specs_for(main.model.vision());
     let window = crate::harness::clear::window_for(main.model);
     // 以前几回的页图从文件读回来（对话里只记了 SHA-256）；接着开的一回先补上那一批结果

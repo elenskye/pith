@@ -1,7 +1,6 @@
 //! 设置 › API 接口、设置 › 模型预设、输入框下面的预设和用量圈用的命令（`model_*`、`usage_*`）。1.3.4 起是预设制。
 //!
-//! - API 接口：九个接口的密钥（Vertex AI 是项目、区域和 gcloud 登录），Mathpix 一把别的密钥；Google、Vertex 能标「用免费额度」
-//!   （`model.free`：账本记 0、不占月上限）。只管存取和更新，不列模型。
+//! - API 接口：九个接口的密钥（Vertex AI 是项目、区域和 gcloud 登录），Mathpix 一把别的密钥。只管存取和更新，不列模型。
 //! - 模型预设：模型（站主手填，Pith 先填好推荐的）、预设、用在哪、人民币汇率（`presets`）。
 //! - 一回最多几轮（`chat.rounds`）。
 //! - 用量：本月合计、各家、各用途、缓存命中、最近几笔（都从账本算，不存别处）。
@@ -21,17 +20,11 @@ use crate::agent::usage::{Call, Ledger};
 
 /// 一回最多几轮
 const ROUNDS_KEY: &str = "chat.rounds";
-pub const FREE_KEY: &str = "model.free";
 
 /// 对话一回最多几轮：设置里存的（5–200），没存过是 40
 pub fn rounds(state: &AppState) -> usize {
     use crate::harness::{ROUNDS_DEFAULT, ROUNDS_MAX, ROUNDS_MIN};
     crate::agent::setting(state, ROUNDS_KEY).and_then(|v| v.parse::<usize>().ok()).filter(|n| (ROUNDS_MIN..=ROUNDS_MAX).contains(n)).unwrap_or(ROUNDS_DEFAULT)
-}
-
-/// 用免费额度的几家
-pub fn free(state: &AppState) -> Vec<Provider> {
-    crate::agent::setting(state, FREE_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
 }
 
 pub fn vertex_config(state: &AppState) -> VertexConfig {
@@ -53,10 +46,10 @@ pub fn pick(app: &AppHandle, state: &AppState, slot: Slot) -> Pick {
     s.pick_ready(slot, s.daily(), |p| !real || ready(app, state, p))
 }
 
-/// 对话这一回用的模型：`preset` 是这段对话实际用的预设（`Conversation::preset_effective`；空的、删掉了的用「日常」）
+/// 对话这一回用的模型；首页还没选预设时，按对话默认预设估算。
 pub fn chat_pick(state: &AppState, preset: Option<&str>) -> Pick {
     let s = presets::load(state);
-    preset.map(|id| s.pick_of(id)).unwrap_or_else(|| s.daily())
+    preset.map(|id| s.pick_of(id)).unwrap_or_else(|| s.pick(Slot::Chat))
 }
 
 /// 这个预设能发请求的模型（真接口）。开发版、测试别处各有模拟的
@@ -93,8 +86,7 @@ pub fn default_model(app: &AppHandle) -> Result<(Box<dyn super::Model>, super::m
         return Err(not_ready(main.model.provider));
     }
     let model = build(app, &state, main)?;
-    let mut meter = super::meter::Meter::new(&state.paths.root, crate::agent::budget(&state), crate::gateway::meter::prices(&state));
-    meter.free = free(&state);
+    let meter = super::meter::Meter::new(&state.paths.root, crate::agent::budget(&state));
     Ok((model, meter))
 }
 
@@ -119,8 +111,6 @@ pub struct ProviderView {
     key_place: Option<Place>,
     /// 按人民币计价（中国的几家）；界面上只标一个 ¥（1.3.5 规则 0，不写说明）
     cny: bool,
-    /// 标成用免费额度（只有 Google、Vertex 能标）
-    free: Option<bool>,
     /// 清单里有几个模型在这个接口上
     models: usize,
 }
@@ -213,7 +203,6 @@ pub struct ModelStatus {
 
 pub fn status(app: &AppHandle, state: &AppState) -> ModelStatus {
     let s = presets::load(state);
-    let free = free(state);
     let mock = !crate::agent::use_real_model();
     let ready_of = |p: Provider| ready(app, state, p);
     let providers = Provider::ALL
@@ -225,7 +214,6 @@ pub fn status(app: &AppHandle, state: &AppState) -> ModelStatus {
             key: keys::key_of(p),
             key_place: keys::key_of(p).map(|k| keys::secret(app, k).place()),
             cny: p.chinese(),
-            free: matches!(p, Provider::Google | Provider::Vertex).then(|| free.contains(&p)),
             models: s.defs.iter().filter(|d| d.provider == p).count(),
         })
         .collect();
@@ -319,22 +307,6 @@ pub fn model_rounds_set(app: AppHandle, state: State<AppState>, rounds: usize) -
         return Err(format!("一回最多几轮要在 {ROUNDS_MIN} 到 {ROUNDS_MAX} 之间。"));
     }
     state.with_db(|c| crate::metadata::put_setting(c, ROUNDS_KEY, Some(&rounds.to_string())))?;
-    Ok(status(&app, &state))
-}
-
-/// 标一家用免费额度（Google、Vertex）
-#[tauri::command(async)]
-pub fn model_free_set(app: AppHandle, state: State<AppState>, provider: Provider, free: bool) -> Result<ModelStatus, String> {
-    if !matches!(provider, Provider::Google | Provider::Vertex) {
-        return Err("只有 Gemini 和 Vertex AI 能标免费额度。".into());
-    }
-    let mut list = self::free(&state);
-    list.retain(|p| *p != provider);
-    if free {
-        list.push(provider);
-    }
-    let json = serde_json::to_string(&list).map_err(|e| e.to_string())?;
-    state.with_db(|c| crate::metadata::put_setting(c, FREE_KEY, Some(&json)))?;
     Ok(status(&app, &state))
 }
 

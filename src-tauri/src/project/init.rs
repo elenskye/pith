@@ -21,11 +21,9 @@ mod embedded {
 }
 
 /// 每种类型都有的空文件夹
-const DIRS: &[&str] = &["docs/decisions", "skills", "scripts", ".pith", ".claude", ".agents"];
+const DIRS: &[&str] = &["docs/decisions", "skills", ".pith", ".claude", ".agents"];
 /// 每种类型都有的软链接：（链接, 指向）
 const LINKS: &[(&str, &str)] = &[("AGENTS.md", "CLAUDE.md"), (".claude/skills", "../skills"), (".agents/skills", "../skills")];
-/// 模板里必须有的
-const REQUIRED: &[&str] = &["CLAUDE.md", "HANDOFF.md", "ROADMAP.md"];
 pub const MARKER: &str = ".pith/project.json";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -87,7 +85,7 @@ impl Templates {
         Templates { files }
     }
 
-    /// 全部类型：有 `kind.json`、带齐 `CLAUDE.md`、`HANDOFF.md`、`ROADMAP.md` 的文件夹
+    /// 全部类型：有 `kind.json` 和 `CLAUDE.md` 的文件夹
     pub fn kinds(&self) -> Vec<Kind> {
         let mut out: Vec<(i64, Kind)> = Vec::new();
         for (path, text) in &self.files {
@@ -96,7 +94,8 @@ impl Templates {
                 continue;
             }
             let Ok(k) = serde_json::from_str::<KindFile>(text) else { continue };
-            if !REQUIRED.iter().all(|f| self.files.iter().any(|(p, _)| p == &format!("{id}/{f}"))) {
+            let rules = format!("{id}/CLAUDE.md");
+            if !self.files.iter().any(|(p, _)| p == &rules) {
                 continue;
             }
             out.push((k.order.unwrap_or(i64::MAX), Kind { id: id.into(), name: k.name, line: k.line, questions: k.questions }));

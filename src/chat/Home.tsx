@@ -31,10 +31,10 @@ export function Home({ project }: { project?: string } = {}) {
   const [typing, setTyping] = useState(false);
   const leaf = useRef<HTMLDivElement>(null);
   const recent = useQuery({ queryKey: ["materials", null], queryFn: () => api.kbMaterials(null) });
-  // 预设（2.0.0 第 15 期）：显示 Picky 的；发第一句前换过的随 chat_start 传，作为这段新对话的覆盖
-  const picky = useQuery({ queryKey: ["picky"], queryFn: api.roleGet }).data?.model;
+  // 预设（2.0.0 第 15 期）：显示对话默认预设；发第一句前换过的随 chat_start 传，作为这段新对话的覆盖
+  const fallback = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 30_000 }).data?.slots.find((s) => s.id === "chat")?.preset;
   const [override, setOverride] = useState<string | null>(null);
-  const shown = presetShown({ override, picky });
+  const shown = presetShown({ override, fallback });
 
   // 侧脉一根根长：照 R1 的节奏写延时
   useEffect(() => {
@@ -91,7 +91,7 @@ export function Home({ project }: { project?: string } = {}) {
       </div>
       <div className="composer-wrap">
         <Composer placeholder="问 Pith……" busy={busy} onSend={send} onTyping={setTyping} project={p} defaultKbs={p?.kbs} onLeaveProject={p ? () => nav.openChat(null) : undefined} />
-        <UsageLine below preset={{ ...shown, onPick: (id) => setOverride(homePick(id, picky)), onReset: () => setOverride(null) }} />
+        <UsageLine below preset={{ ...shown, onPick: (id) => setOverride(homePick(id, fallback)), onReset: () => setOverride(null) }} />
       </div>
     </div>
   );

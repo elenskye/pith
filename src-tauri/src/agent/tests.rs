@@ -249,7 +249,7 @@ fn real_model() -> crate::gateway::port::FormatPort {
     let keys = std::fs::read_to_string(std::env::var(secret::KEY_FILE_ENV).expect("设 PITH_API_KEY_FILE")).expect("读密钥文件");
     let key = crate::gateway::keys::key_of(spec.provider).and_then(|k| k.find_in(&keys)).expect("密钥文件里没有这个接口的密钥");
     let http = crate::gateway::http::HttpModel::new(spec, crate::gateway::http::Credential::Key(key), None).unwrap();
-    let meter = crate::gateway::meter::Meter::new(&std::env::temp_dir().join("pith-format-real"), accept_budget(), Default::default());
+    let meter = crate::gateway::meter::Meter::new(&std::env::temp_dir().join("pith-format-real"), accept_budget());
     crate::gateway::port::FormatPort { model: Box::new(http), pick: spec.settle(true, None), meter }
 }
 

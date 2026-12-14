@@ -10,7 +10,6 @@
 //! 1.2.0 起 Mathpix 交给 engine-pdf：钱记在引擎所有 App 共用的账本（agent-engine `CLAUDE.md`「五」「花钱的规矩」），Pith 不另记；
 //! `Ledger::all` 把那里 Pith 自己名字的行（`pdf::app_name`）一起读进来，月上限、用量圈照样算到。
 
-use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -46,28 +45,6 @@ pub fn price(model: &str) -> Price {
 
 /// 不认识的模型按这个价记
 pub const UNKNOWN_PRICE: Price = Price { input: 10.0, output: 50.0 };
-
-/// 设置里覆盖的单价（模型名、接口地址、单价都可以改）。没写的用内置表。
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Prices {
-    /// 模型名 → 美元 / 百万 token
-    pub models: BTreeMap<String, Price>,
-}
-
-#[cfg(test)]
-impl Prices {
-    pub fn model(&self, model: &str) -> Price {
-        self.models.get(model).copied().unwrap_or_else(|| price(model))
-    }
-
-    /// 一次模型调用的费用。缓存命中的 token 已经算在输入里的接口（OpenAI 兼容）不另算，等于按原价记，宁可多记。
-    pub fn tokens_usd(&self, model: &str, input: u64, output: u64) -> f64 {
-        let p = self.model(model);
-        (input as f64 * p.input + output as f64 * p.output) / 1e6
-    }
-
-}
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -413,16 +390,13 @@ mod tests {
     }
 
     #[test]
-    fn prices_follow_the_plan_and_settings_can_override() {
-        let p = Prices::default();
-        assert_eq!(p.model("claude-opus-5-5"), Price { input: 4.0, output: 20.0 });
+    fn prices_follow_the_model_catalog() {
+        assert_eq!(price("claude-opus-5-5"), Price { input: 4.0, output: 20.0 });
         // 1.3.4：DeepSeek 按人民币填（高峰 ¥2 / ¥8），照汇率折美元
         let r = crate::gateway::catalog::cny_per_usd();
-        assert_eq!(p.model("deepseek-flash"), Price { input: 2.0 / r, output: 8.0 / r });
-        assert!((p.tokens_usd("deepseek-flash", 1_000_000, 500_000) - 6.0 / r).abs() < 1e-9);
-        assert_eq!(p.model("some-new-model"), UNKNOWN_PRICE);
-        let custom: Prices = serde_json::from_str(r#"{"models":{"some-new-model":{"input":0.1,"output":0.2},"deepseek-flash":{"input":0.15,"output":0.6}},"tavilyCreditUsd":0.005}"#).unwrap();
-        assert_eq!(custom.model("deepseek-flash"), Price { input: 0.15, output: 0.6 });
+        assert_eq!(price("deepseek-flash"), Price { input: 2.0 / r, output: 8.0 / r });
+        let t = Tokens { input: 1_000_000, output: 500_000, ..Default::default() };
+        assert!((cost_usd("deepseek-flash", &t) - 6.0 / r).abs() < 1e-9);
     }
 
     #[test]

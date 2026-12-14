@@ -37,7 +37,7 @@ function Shell() {
   const qc = useQueryClient();
   const [screen, setScreen] = useState<Screen>("chat");
   const [chat, setChat] = useState<ChatTarget>(null);
-  const [setSection, setSetSection] = useState<SetSection>("roles");
+  const [setSection, setSetSection] = useState<SetSection>("agent");
   const [kb, setKb] = useState<{ uid: string | null; material: string | null; passage: number | null }>({ uid: null, material: null, passage: null });
   const [libRequest, setLibRequest] = useState<LibRequest | null>(null);
   const [side, setSide] = useState(false);

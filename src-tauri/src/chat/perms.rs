@@ -70,6 +70,7 @@ pub fn set_in(c: &Connection, tool: &str, level: Level) -> Result<Vec<PermRow>, 
         return Err(format!("「{}」做了不能撤销，不能设成直接做。", perms::label(tool)));
     }
     let mut saved = load_in(c);
+    saved.retain(|name, _| TOOLS.iter().any(|t| t.name == name.as_str()));
     saved.insert(tool.into(), level);
     crate::metadata::put_setting(c, KEY, Some(&serde_json::to_string(&saved).map_err(err)?))?;
     Ok(table_in(c))

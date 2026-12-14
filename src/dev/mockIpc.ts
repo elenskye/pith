@@ -1144,11 +1144,10 @@ const handlers: Record<string, (a: Args) => unknown> = {
       if (o.title?.includes("种进来的文件夹")) return "/Users/mock/Documents/读书";
       if (o.title?.includes("整库导出的文件夹")) return "/Users/mock/Pith Dev/exports/Pith 导出 20261109-130000";
       if (o.title?.includes("导出到")) return "/Users/mock/Pith Dev/exports";
-      // 项目（2.0.0 第 2 期）：新建选的文件夹（Studio 下、空的）、挂一个、换主文件夹、默认位置
+      // 项目（2.0.0 第 2 期）：新建选的文件夹（Studio 下、空的）、挂一个、换主文件夹
       if (o.title === "项目的文件夹") return "/Users/mock/Documents/Studio/pin-factory";
       if (o.title === "挂一个文件夹") return "/Users/mock/Documents/Sandbox/survey-2026";
       if (o.title === "主文件夹") return `/Users/mock/Archive/${String(o.defaultPath ?? "project").split("/").pop()}`;
-      if (o.title === "项目默认建在哪") return "/Users/mock/Documents/Studio";
       // 设置 › 文献库：盯着的文件夹（2.0.0 第 17 期）
       if (o.title === "盯着的文件夹") return "/Users/mock/Desktop/待读";
       return o.title?.includes("根目录") ? "/Users/mock/Documents/papers" : "/Users/mock/ResearchLab-test/zotero-copy";

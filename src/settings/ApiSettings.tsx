@@ -1,5 +1,5 @@
 // 设置 › API 接口：只管密钥的存取和更新——十个接口（Vertex AI 是项目、区域和 gcloud 登录）、
-// Mathpix 一把别的密钥；Gemini、Vertex 能标「用免费额度」。模型和预设在「模型预设」，用量在「用量与费用」。
+// Mathpix 一把别的密钥。模型和预设在「模型预设」，用量在「用量与费用」。
 // 大留白、少按钮：填过的密钥只露「换」「清掉」。1.3.5 照规则 0：不写说明；存好就收起，Esc 或 × 退出。
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
@@ -10,12 +10,14 @@ import { useUi } from "@/shared/ui";
 // 钥匙串是常态，不写；只标两种少见的
 const PLACE: Record<string, string> = { keychain: "", memory: "临时", file: "文件" };
 
-/** 三页共用：读状态、换掉缓存（旧流程的状态也跟着刷新） */
+/** 三页共用：读状态、换掉缓存（对话和排版也跟着刷新） */
 export function useModelStatus() {
   const qc = useQueryClient();
   const status = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 0 });
   const put = (s: ModelStatus) => {
     qc.setQueryData(["modelStatus"], s);
+    void qc.invalidateQueries({ queryKey: ["chat"] });
+    void qc.invalidateQueries({ queryKey: ["chatContext"] });
     void qc.invalidateQueries({ queryKey: ["agentStatus"] });
   };
   return { status, put };
@@ -56,20 +58,11 @@ export function ApiSettings() {
   );
 }
 
-/** 一个接口：密钥（Vertex 是项目和登录）、免费额度 */
+/** 一个接口：密钥（Vertex 是项目和登录） */
 function ProviderBlock({ s, p, onStatus }: { s: ModelStatus; p: ModelProviderView; onStatus: (s: ModelStatus) => void }) {
-  const run = useSet(onStatus);
   return (
     <section className={`mdl-prov ${p.ready || s.mock ? "" : "is-off"}`}>
       {p.key ? <KeyRow which={p.key} label={p.label} has={p.ready} place={p.keyPlace ?? "memory"} cny={p.cny} onStatus={onStatus} /> : <Vertex s={s} onStatus={onStatus} />}
-      {p.free !== null && (p.ready || s.mock) && (
-        <div className="mdl-prov-bar">
-          <label className="mdl-free">
-            <input type="checkbox" className="pith-check" checked={p.free} onChange={(e) => void run(() => api.modelFreeSet(p.id, e.target.checked))} />
-            免费额度
-          </label>
-        </div>
-      )}
     </section>
   );
 }

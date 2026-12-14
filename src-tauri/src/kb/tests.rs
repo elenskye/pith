@@ -38,7 +38,7 @@ fn a_material_lives_in_several_knowledge_bases() {
     assert!(store::kb_create(&c, " ", "", NOW).is_err());
     let a = store::kb_create(&c, "毕业论文", "政治效能感", NOW).unwrap();
     let b = store::kb_create(&c, "读《国富论》", "", NOW).unwrap();
-    let m = Material { kb: a.clone(), kind: "report".into(), title: "斯密怎么评价东印度公司".into(), source_kind: Some("item".into()), source_ref: Some("1".into()), ..Default::default() };
+    let m = Material { kb: a.clone(), kind: "note".into(), title: "斯密怎么评价东印度公司".into(), source_kind: Some("item".into()), source_ref: Some("1".into()), ..Default::default() };
     let first = store::material_add(&c, &m, NOW).unwrap();
     assert_eq!((first.kb.as_str(), first.kbs.clone()), (a.as_str(), vec![a.clone()]));
     let again = store::material_add(&c, &m, "2026-11-26T11:00:00.000Z").unwrap();
@@ -49,7 +49,10 @@ fn a_material_lives_in_several_knowledge_bases() {
     assert_eq!(both.kbs, [a.clone(), b.clone()]);
     assert_eq!(store::kbs_list(&c).unwrap().iter().map(|k| k.count).collect::<Vec<_>>(), [1, 1]);
     assert_eq!(store::materials(&c, Some(&b)).unwrap()[0].kb, b, "在一个库里列的时候，kb 是那个库");
-    assert!(store::material_add(&c, &Material { kind: "poem".into(), ..m.clone() }, NOW).is_err());
+    for kind in ["poem", "concept", "report", "wonder"] {
+        let unsupported = Material { kind: kind.into(), source_kind: None, source_ref: None, ..m.clone() };
+        assert_eq!(store::material_add(&c, &unsupported, NOW).unwrap_err(), format!("不认识的材料种类：{kind}"));
+    }
     assert!(store::material_add(&c, &Material { kb: "nope".into(), ..m.clone() }, NOW).is_err());
 
     let up = store::material_update(&c, &first.uid, "东印度公司", "垄断", 5, NOW).unwrap();
@@ -68,7 +71,7 @@ fn a_material_lives_in_several_knowledge_bases() {
     assert_eq!(only.passages, 1);
     store::material_remove(&c, &only.uid, Some(&a)).unwrap();
     assert!(store::material_get(&c, &only.uid).is_err());
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM passages"), 1, "只剩那份报告的一块");
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM passages"), 1, "只剩那份笔记的一块");
 
     // 对话删了，材料还在
     let conv = crate::chat::store::create(&c, "问", &[], None, None, NOW).unwrap();

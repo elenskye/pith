@@ -62,10 +62,9 @@ fn real_intake_acceptance() {
     let pick = catalog::model("anthropic/claude-haiku-5-5").unwrap().settle(true, Some("high"));
     let which = crate::gateway::keys::key_of(pick.model.provider).unwrap();
     let key = which.find_in(&keys).expect("密钥文件里没有 Anthropic 的");
-    let prices = crate::gateway::meter::prices(&state);
     let make = || -> Result<(Box<dyn Model>, Meter), String> {
         let m: Box<dyn Model> = Box::new(HttpModel::new(pick.model, Credential::Key(key.clone()), None).map_err(|e| e.to_string())?);
-        Ok((m, Meter::new(&root, 5.0, prices.clone())))
+        Ok((m, Meter::new(&root, 5.0)))
     };
     let http: Arc<dyn Http> = Arc::new(Ureq::new(None));
     let read = |p: &Path| crate::kb::to_library::read_first_pages(p);

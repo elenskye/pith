@@ -6,17 +6,12 @@
     {
       "key": "stack",
       "ask": "产出是什么、用什么做",
-      "default": "还没定：开工前定下来（Word、Excel、Markdown，或用脚本生成）。"
+      "default": "还没定：开工前定下来（Word、Excel、Markdown）。"
     },
     {
       "key": "check",
       "ask": "怎样算做完",
       "default": "每份产出交之前对一遍：数字有出处、能重算，格式照要求。"
-    },
-    {
-      "key": "env",
-      "ask": "脚本的环境建在哪",
-      "default": "要跑脚本时建在项目里：Python 用 `conda create -p ./env` 或 `python -m venv .venv`。"
     },
     {
       "key": "boundaries",

@@ -74,7 +74,7 @@ fn templates_have_two_kinds_with_their_files() {
     let kinds = t.kinds();
     assert_eq!(kinds.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(), ["work", "research"]);
     for k in &kinds {
-        assert!(k.questions.len() >= 3, "{} 要问站主两三句", k.id);
+        assert_eq!(k.questions.iter().map(|q| q.key.as_str()).collect::<Vec<_>>(), ["stack", "check", "boundaries"], "{} 的问答", k.id);
         for q in &k.questions {
             assert!(!q.default.is_empty(), "{}.{} 有默认回答", k.id, q.key);
         }
@@ -93,8 +93,7 @@ fn empty_folders_get_the_whole_skeleton_per_kind() {
         assert_eq!(made.how, How::Initialized);
         assert!(made.project.initialized && made.project.kind.as_deref() == Some(kind));
         let mut want = vec![
-            ".agents/", ".agents/skills → ../skills", ".claude/", ".claude/skills → ../skills", ".pith/", ".pith/project.json", "AGENTS.md → CLAUDE.md", "CLAUDE.md", "HANDOFF.md", "ROADMAP.md", "docs/", "docs/decisions/",
-            "scripts/", "skills/",
+            ".agents/", ".agents/skills → ../skills", ".claude/", ".claude/skills → ../skills", ".pith/", ".pith/project.json", "AGENTS.md → CLAUDE.md", "CLAUDE.md", "docs/", "docs/decisions/", "skills/",
         ];
         want.sort();
         assert_eq!(tree(&root), want, "{kind} 的骨架");
@@ -105,7 +104,7 @@ fn empty_folders_get_the_whole_skeleton_per_kind() {
         assert!(claude.contains("Rust 和 TypeScript"), "站主的回答写进去了");
         assert_eq!(std::fs::read_to_string(root.join("AGENTS.md")).unwrap(), claude, "AGENTS.md 指向 CLAUDE.md");
         assert_eq!(init::read_marker(&root).as_deref(), Some(made.project.uid.as_str()), ".pith 记着 uid");
-        assert!(claude.contains("不用 Git") && claude.contains("## 规矩") && claude.contains("不往系统的 Python"), "规矩和运行环境");
+        assert!(claude.contains("不用 Git") && claude.contains("## 规矩"));
     }
 }
 
@@ -218,10 +217,10 @@ fn projects_in_studio_come_back_after_the_library_is_cleared() {
 }
 
 #[test]
-fn a_fourth_kind_is_just_a_folder() {
+fn another_kind_is_just_a_folder() {
     let w = world("proj-fourth");
     let src = w.home.join("templates");
-    // 照编进来的三种复制一份，再加一种「design」
+    // 照编进来的两种复制一份，再加一种「design」
     let builtin = Path::new(env!("CARGO_MANIFEST_DIR")).join("defaults/init");
     for e in std::fs::read_dir(&builtin).unwrap().flatten() {
         let to = src.join(e.file_name());
@@ -233,14 +232,11 @@ fn a_fourth_kind_is_just_a_folder() {
     let design = src.join("design");
     std::fs::create_dir_all(design.join("docs")).unwrap();
     std::fs::write(design.join("kind.json"), r#"{ "name": "Design", "line": "出画面", "order": 4, "questions": [{ "key": "stack", "ask": "用什么画", "default": "Visual Atelier" }] }"#).unwrap();
-    for f in ["CLAUDE.md", "HANDOFF.md", "ROADMAP.md"] {
-        std::fs::write(design.join(f), format!("# {f} — {{{{name}}}}\n\n{{{{stack}}}}\n")).unwrap();
-    }
+    std::fs::write(design.join("CLAUDE.md"), "# CLAUDE.md — {{name}}\n\n{{stack}}\n").unwrap();
     std::fs::write(design.join("docs/brief.md"), "# 简报 {{slug}}\n").unwrap();
-    // 缺 ROADMAP.md 的不算一种
+    // 缺 CLAUDE.md 的不算一种
     std::fs::create_dir_all(src.join("broken")).unwrap();
     std::fs::write(src.join("broken/kind.json"), r#"{ "name": "Broken" }"#).unwrap();
-    std::fs::write(src.join("broken/CLAUDE.md"), "x").unwrap();
     let t = Templates::from_dir(&src);
     assert_eq!(t.kinds().iter().map(|k| k.id.as_str()).collect::<Vec<_>>(), ["work", "research", "design"]);
     let root = w.home.join("Documents/Studio/poster");
@@ -300,11 +296,12 @@ fn context_layers_for_a_project() {
     let block = super::context::system_block(&p, &Templates::builtin().kinds());
     assert!(block.starts_with("这段对话属于项目「小工具」（Work，出文档和表格；英文短名 z）。"), "{block}");
     assert!(block.contains("主文件夹里的 CLAUDE.md") && block.contains("# CLAUDE.md — 小工具"));
+    assert!(block.contains("规矩在 CLAUDE.md，取舍在 docs/decisions/，做法在 skills/"));
     assert!(!super::context::env_note(&p).contains("git"), "没有 .git 不提 git");
     git_in(&root, &["init", "-q", "-b", "main"]);
     let env = super::context::env_note(&p);
     assert!(env.contains("主文件夹") && env.contains("git 在 main"), "{env}");
-    // /init 的指示：不在项目里列出三种类型和要问的；在项目里说不用再起
+    // /init 的指示：列出两种类型和要问的；在项目里说不用再起
     let t = Templates::builtin();
     let note = super::context::command_note("init", None, &t, &w.data.join("Studio")).unwrap();
     assert!(note.contains("ask_user") && note.contains("project_init") && note.contains("work（Work，出文档和表格）") && note.contains("research"));
@@ -325,7 +322,7 @@ struct InitEnv {
 }
 
 impl crate::harness::tools::Env for InitEnv {
-    /// ASK 卡：答之前什么都没建；挑第一项（Code，推荐的）
+    /// ASK 卡：答之前什么都没建；挑第一项（Work，推荐的）
     fn ask(&self, gate: &crate::harness::ask::Gate) -> crate::harness::ask::Reply {
         assert!(store::list(&self.c.lock().unwrap()).unwrap().is_empty(), "答之前什么都没建");
         let items = gate.card.questions.iter().map(|q| crate::harness::ask::Picked { picked: vec![q.options[0].label.clone()], ..Default::default() }).collect();
@@ -365,14 +362,14 @@ fn init_command_runs_through_the_loop() {
     use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::Toolbox};
     let w = world("proj-init-loop");
     let conv = chats::create(&w.c, "/init", &[], None, None, NOW).unwrap();
-    let role = chats::picky(&w.c).unwrap();
+    let instructions = chats::chat_prompt(&w.c).unwrap();
     let home_default = crate::project::default_home(&w.c, &w.data);
     assert_eq!(home_default, w.data.join("Studio/Projects"), "测试的默认位置在数据目录下，不碰 ~/Documents/Studio");
     let World { _dir, home, data, fence, c } = w;
     let env = InitEnv { c: std::sync::Mutex::new(c), fence, home_default: home_default.clone(), conv: conv.clone() };
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
     let model = MockModel::with_brain(spec, harness::brain::brain());
-    let mut meter = Meter::new(&_dir.join("meter"), 30.0, Default::default());
+    let mut meter = Meter::new(&_dir.join("meter"), 30.0);
     meter.now = || NOW.into();
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let sink = |_e: harness::Event| {};
@@ -386,16 +383,18 @@ fn init_command_runs_through_the_loop() {
             (Toolbox::for_chat(conv.project.is_some()), run::history(&conv))
         };
         let ctx = Ctx { model: &model, effort: Some("medium"), meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
-        let o = harness::run(&ctx, &prompt::system_for(&role, &toolbox, &[], None), &toolbox, history, "chat");
+        let o = harness::run(&ctx, &prompt::system_for(&instructions, &toolbox, &[], None), &toolbox, history, "chat");
         let body = run::reply_body(&o, spec.label, None, &[]);
         chats::add_message(&env.c.lock().unwrap(), &conv, "pith", &body, NOW).unwrap();
         o
     };
-    // 一张 ASK 卡（两题），答了同一回接着调 project_init
+    // 一张 ASK 卡，答了同一回接着调 project_init
     let second = ask("起一个项目", Some("init"));
     assert_eq!(second.ending, Ending::Done);
     assert_eq!(second.asks.len(), 1);
-    assert_eq!(second.asks[0].card.questions.len(), 2);
+    let questions = &second.asks[0].card.questions;
+    assert_eq!(questions.len(), 1);
+    assert!(questions[0].options.iter().all(|o| o.preview.as_deref().is_some_and(|p| p.starts_with("# CLAUDE.md"))));
     assert!(second.steps.iter().any(|s| s.agent == "save" && s.text.starts_with("起了项目「演示」")), "{:?}", second.steps);
     assert!(second.text.contains("起好了"), "{}", second.text);
     let c = env.c.lock().unwrap();
@@ -708,9 +707,9 @@ fn slash_skill_reads_the_skill_in_front_and_load_skill_is_listed() {
     // 名录：自带的、站主的在第一块，项目的在项目层
     let all = chat_run::skills_for(&w.data.join("Studio/Skills"), Some(&p));
     assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["project:write-skill", "mine", "merge"]);
-    let role = chat_store::picky(&w.c).unwrap();
+    let instructions = chat_store::chat_prompt(&w.c).unwrap();
     let general: Vec<_> = all.iter().filter(|s| s.origin != "project").cloned().collect();
-    let sys = crate::harness::prompt::system_for(&role, &crate::harness::tools::Toolbox::for_chat(true), &general, Some("项目层"));
+    let sys = crate::harness::prompt::system_for(&instructions, &crate::harness::tools::Toolbox::for_chat(true), &general, Some("项目层"));
     assert!(sys[0].text.contains("- mine：我的写法") && sys[0].text.contains("load_skill") && !sys[0].text.contains("- merge："));
     assert!(sys[0].text.contains("- 基础：calculate、ask_user、deliver、update_plan、conversation_read、load_skill") && sys[0].text.contains("- 项目：list_directory"));
 }
@@ -730,12 +729,12 @@ fn an_engine_write_is_undone_through_the_loop() {
     std::fs::write(root.join("报告.docx"), "old").unwrap();
     let conv = chats::create(&w.c, "改报告", &[], None, None, NOW).unwrap();
     store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
-    let role = chats::picky(&w.c).unwrap();
+    let instructions = chats::chat_prompt(&w.c).unwrap();
     let World { _dir, data, c, .. } = w;
     let env = ProjEnv::new(c, &data, &p, &conv);
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
     let model = MockModel::with_brain(spec, harness::brain::brain());
-    let mut meter = Meter::new(&_dir.join("meter"), 30.0, Default::default());
+    let mut meter = Meter::new(&_dir.join("meter"), 30.0);
     meter.now = || NOW.into();
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let sink = |_e: harness::Event| {};
@@ -765,7 +764,7 @@ fn an_engine_write_is_undone_through_the_loop() {
         run::history(&chats::get(&c, &conv).unwrap())
     };
     let ctx = Ctx { model: &model, effort: Some("medium"), meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
-    let o = harness::run(&ctx, &prompt::system_for(&role, &toolbox, &[], Some(&layer)), &toolbox, history, "chat");
+    let o = harness::run(&ctx, &prompt::system_for(&instructions, &toolbox, &[], Some(&layer)), &toolbox, history, "chat");
     assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
     assert!(o.text.contains("撤销了那一回改的 2 个文件"), "{}", o.text);
     assert_eq!(std::fs::read(root.join("报告.docx")).unwrap(), b"old");

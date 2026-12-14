@@ -71,7 +71,6 @@ const LABELS: &[(&str, &str)] = &[
     ("concept_aligned_pairs", "对齐的段落"),
     ("conversations", "对话"),
     ("messages", "对话的消息"),
-    ("roles", "角色"),
     ("knowledge_bases", "知识库"),
     ("kb_materials", "知识库的材料"),
     ("kb_members", "材料在哪些知识库"),
@@ -597,7 +596,7 @@ fn read_envelope(dir: &Path) -> Result<Envelope, String> {
         _ => return Err(format!("{JSON_NAME} 的格式版本不对")),
     }
     let env = parse_envelope(v)?;
-    // 格式版本 2 都是清库以后写的；万一有更早的数据库版本，也当旧版本的导出
+    // 当前格式的导出都在清库以后；万一有更早的数据库版本，也当旧版本的导出
     if env.schema_version < db::RESET_VERSION {
         return Err(OLD_EXPORT.into());
     }

@@ -231,6 +231,10 @@ impl AgentState {
     fn ticket(&self, t: Ticket) -> u64 {
         let id = self.next_ticket.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut m) = self.tickets.lock() {
+            // 重新估价后，同一份论文和规范的旧确认作废。
+            if let Ticket::Plan { ruleset_id, path, .. } = &t {
+                m.retain(|_, old| !matches!(old, Ticket::Plan { ruleset_id: old_ruleset, path: old_path, .. } if old_ruleset == ruleset_id && old_path == path));
+            }
             // 只留最近几张：确认框关掉不发的不攒着
             if m.len() >= 8
                 && let Some(oldest) = m.keys().min().copied()
@@ -260,7 +264,7 @@ pub(crate) fn budget(state: &AppState) -> f64 {
     setting(state, BUDGET_KEY).and_then(|v| v.parse::<f64>().ok()).filter(|v| (usage::MIN_BUDGET_USD..=usage::MAX_BUDGET_USD).contains(v)).unwrap_or(usage::DEFAULT_BUDGET_USD)
 }
 
-/// 论文发给模型的方式：默认「结构和片段」，设置里可以换成「全文」（站主定）
+/// 论文发给模型的方式：默认「结构和片段」，发送前可以换成「全文」（站主定）
 fn send_mode(state: &AppState) -> Mode {
     match setting(state, SEND_MODE).as_deref() {
         Some("full") => Mode::Full,
@@ -274,36 +278,17 @@ pub struct AgentStatus {
     /// 模拟模型：不联网、不花钱
     mock: bool,
     has_key: bool,
-    key_place: secret::Place,
-    model: String,
-    price_input: f64,
-    price_output: f64,
     budget_usd: f64,
-    /// 论文发给模型的方式（生成文档计划时用）
-    send_mode: Mode,
-    month: String,
     month_spent_usd: f64,
-    /// 最近的调用，新的在前
-    calls: Vec<Call>,
-    ledger_error: Option<String>,
 }
 
 fn status(state: &AppState, agent: &AgentState) -> AgentStatus {
     let ledger = Ledger::new(&state.paths.root);
     let now = text::now_iso();
-    let month = now.get(..7).unwrap_or("").to_string();
-    let (calls, ledger_error) = match ledger.all() {
-        Ok(mut c) => {
-            c.reverse();
-            c.truncate(30);
-            (c, None)
-        }
-        Err(e) => (Vec::new(), Some(e)),
-    };
+    let month = now.get(..7).unwrap_or("");
     // 1.3.4：模型是「Word 排版」那一格的预设
     let preset = crate::gateway::presets::load(state);
     let pick = preset.pick(crate::gateway::presets::Slot::Format);
-    let p = usage::price(pick.model.api_model);
     AgentStatus {
         mock: !use_real_model(),
         // 这个预设的接口填了密钥没有（Anthropic 的在这里；别的看「填过」的记号，开发版有密钥文件也算）
@@ -312,16 +297,8 @@ fn status(state: &AppState, agent: &AgentState) -> AgentStatus {
             Some(secret::ApiKey::Anthropic) => agent.secret.known_present(setting(state, KEY_SAVED).as_deref() == Some("1")),
             Some(k) => setting(state, crate::gateway::keys::key_saved_setting(k)).as_deref() == Some("1") || std::env::var_os(secret::KEY_FILE_ENV).is_some_and(|v| !v.is_empty()),
         },
-        key_place: agent.secret.place(),
-        model: preset.of(crate::gateway::presets::Slot::Format).map(|x| x.name.clone()).unwrap_or_else(|| pick.model.label.into()),
-        price_input: p.input,
-        price_output: p.output,
         budget_usd: budget(state),
-        send_mode: send_mode(state),
-        month_spent_usd: ledger.month_total(&month).unwrap_or(0.0),
-        month,
-        calls,
-        ledger_error,
+        month_spent_usd: ledger.month_total(month).unwrap_or(0.0),
     }
 }
 
@@ -523,6 +500,8 @@ pub struct ExtractPreview {
 #[serde(rename_all = "camelCase")]
 pub struct PlanPreview {
     ticket: u64,
+    ruleset_id: String,
+    path: String,
     thesis_name: String,
     mode: Mode,
     paragraphs: usize,
@@ -548,13 +527,6 @@ pub fn agent_budget_set(state: State<AppState>, agent: State<AgentState>, usd: f
     }
     let v = format!("{:.2}", usd);
     state.with_db(|c| crate::metadata::put_setting(c, BUDGET_KEY, Some(&v)))?;
-    Ok(status(&state, &agent))
-}
-
-#[tauri::command(async)]
-pub fn agent_send_mode_set(state: State<AppState>, agent: State<AgentState>, mode: Mode) -> Result<AgentStatus, String> {
-    let v = if mode == Mode::Full { "full" } else { "brief" };
-    state.with_db(|c| crate::metadata::put_setting(c, SEND_MODE, Some(v)))?;
     Ok(status(&state, &agent))
 }
 
@@ -625,8 +597,7 @@ fn with_model<T>(app: &AppHandle, state: &AppState, agent: &AgentState, f: impl 
         if !crate::gateway::commands::ready(app, state, pick.model.provider) {
             return Err(crate::gateway::commands::not_ready(pick.model.provider));
         }
-        let mut meter = crate::gateway::meter::Meter::new(&state.paths.root, budget(state), Default::default());
-        meter.free = crate::gateway::commands::free(state);
+        let meter = crate::gateway::meter::Meter::new(&state.paths.root, budget(state));
         Box::new(crate::gateway::port::FormatPort { model: crate::gateway::commands::http_model(app, state, pick)?, pick, meter })
     } else {
         Box::new(claude::Mock { fail: None, delay: std::time::Duration::from_millis(1200) })
@@ -681,9 +652,10 @@ pub fn format_requirement_set(state: State<AppState>, ruleset_id: String, requir
     Ok(ruleset_view(&store, rs))
 }
 
-/// 读入论文，算出要发什么、大概多少钱。不联网。发送方式用设置里的（`mode` 给了就用给的）。
+/// 读入论文，算出要发什么、大概多少钱。不联网。给了发送方式就记作下次的默认。
 #[tauri::command(async)]
 pub fn format_plan_prepare(state: State<AppState>, agent: State<AgentState>, ruleset_id: String, path: String, mode: Option<Mode>) -> Result<PlanPreview, String> {
+    let explicit_mode = mode;
     let mode = mode.unwrap_or_else(|| send_mode(&state));
     let ruleset = Store::new(&state.paths.root).ruleset(&ruleset_id)?;
     let thesis = read_thesis(Path::new(&path))?;
@@ -694,8 +666,14 @@ pub fn format_plan_prepare(state: State<AppState>, agent: State<AgentState>, rul
     let (req, sent_chars) = planner::request(&assembled, &thesis.outline, mode);
     let estimate = estimate_preset(&state, &req, planner::TYPICAL_OUTPUT_TOKENS)?;
     let st = status(&state, &agent);
+    if let Some(chosen) = explicit_mode {
+        let value = if chosen == Mode::Full { "full" } else { "brief" };
+        state.with_db(|c| crate::metadata::put_setting(c, SEND_MODE, Some(value)))?;
+    }
     Ok(PlanPreview {
-        ticket: agent.ticket(Ticket::Plan { ruleset_id, path, mode, sha256: thesis.sha256 }),
+        ticket: agent.ticket(Ticket::Plan { ruleset_id: ruleset_id.clone(), path: path.clone(), mode, sha256: thesis.sha256 }),
+        ruleset_id,
+        path,
         thesis_name: thesis.name,
         mode,
         paragraphs: thesis.outline.paragraphs.len(),

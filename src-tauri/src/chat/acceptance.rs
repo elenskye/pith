@@ -106,7 +106,6 @@ struct Asked {
 #[allow(clippy::too_many_arguments)]
 fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], model_id: &str, name: &str, question: &str, earlier: Option<String>) -> Asked {
     let key = |k: ApiKey| k.find_in(keys);
-    let prices = crate::gateway::meter::prices(state);
     // Vertex 的几轮：PITH_VERTEX_PROJECT（区域 PITH_VERTEX_LOCATION，空着是 global），认证用 gcloud 的 ADC
     let vertex = std::env::var("PITH_VERTEX_PROJECT").ok().filter(|p| !p.is_empty()).map(|project| crate::gateway::vertex::VertexConfig { project, location: std::env::var("PITH_VERTEX_LOCATION").unwrap_or_default() });
     let main = catalog::default_pick(model_id);
@@ -120,15 +119,15 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
         Some(u) => u,
         None => state.with_db(|c| store::create(c, question, kbs, None, None, &crate::text::now_iso())).unwrap(),
     };
-    let (conv, role) = state
+    let (conv, instructions) = state
         .with_db(|c| {
             let conv = store::get(c, &uid)?;
             let body = run::you_body(c, &state.paths.root, &conv, question, &crate::text::now_iso()[..10], None)?;
             store::add_message(c, &uid, "you", &body, &crate::text::now_iso())?;
-            Ok((store::get(c, &uid)?, store::picky(c)?))
+            Ok((store::get(c, &uid)?, store::chat_prompt(c)?))
         })
         .unwrap();
-    let meter = Meter::new(root, BUDGET, prices.clone());
+    let meter = Meter::new(root, BUDGET);
     let cancel = AtomicBool::new(false);
     let env = ChatEnv {
         state,
@@ -170,7 +169,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, kbs: &[String], mod
     let ctx = Ctx { model: &model, effort: main.effort, meter: &meter, conversation: Some(&uid), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
     let mut past = run::history(&conv);
     crate::gateway::images::hydrate(&mut past, &state.paths.chat_images);
-    let o = harness::run(&ctx, &prompt::system(&role), &Toolbox::main(), past, "chat");
+    let o = harness::run(&ctx, &prompt::system(&instructions), &Toolbox::main(), past, "chat");
     let cites = state.with_db(|c| cite::cites(c, &cite::handles(&o.text))).unwrap();
     let unresolved = cite::handles(&o.text).len() - cites.len();
     let body = run::reply_body(&o, main.model.label, None, &cites);
@@ -493,13 +492,12 @@ fn kb_to_library(state: &AppState, root: &std::path::Path, keys: &str, kb: &str)
     let picked: Vec<String> = ms.iter().filter(|m| m.to_library.is_some() && wanted.iter().any(|w| m.title.contains(w.as_str()) || m.sub.contains(w.as_str()))).map(|m| m.uid.clone()).collect();
     println!("\n== 导入文献库：{} 份", picked.len());
     let key = |k: ApiKey| k.find_in(keys);
-    let prices = crate::gateway::meter::prices(state);
     let model_id = std::env::var("PITH_LIB_MODEL").unwrap_or_else(|_| "anthropic/claude-sonnet-5-5".into());
     let make_model = || -> Result<(Box<dyn Model>, Meter), String> {
         let pick = catalog::default_pick(&model_id);
         let which = crate::gateway::keys::key_of(pick.model.provider).ok_or("这一家没有密钥")?;
         let m = HttpModel::new(pick.model, Credential::Key(key(which).ok_or("密钥文件里没有")?), None).map_err(|e| format!("{e:?}"))?;
-        Ok((Box::new(m) as Box<dyn Model>, Meter::new(root, KB_BUDGET, prices.clone())))
+        Ok((Box::new(m) as Box<dyn Model>, Meter::new(root, KB_BUDGET)))
     };
     let web_for = |u: &str| crate::web::kit(&crate::web::Setup { root, real: true, conversation: None, seen: vec![u.to_string()] });
     let (got, lookups, _) = crate::kb::commands::to_library_with(state, &make_model, &web_for, Some(kb), &picked, None).unwrap();

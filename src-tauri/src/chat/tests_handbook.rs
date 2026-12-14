@@ -1,6 +1,6 @@
 //! Agent 说明书和预设的新规则：说明书的数据从清单来、
-//! 自带技能改不了、复制的能改、改 Picky 的提示词下一句就生效；
-//! 改 Picky 的预设只影响没换过的对话；0028 升级。
+//! 自带技能改不了、复制的能改、改 对话提示词下一句就生效；
+//! 改 对话默认预设只影响没换过的对话；0028 升级。
 
 use std::sync::atomic::AtomicBool;
 
@@ -8,7 +8,7 @@ use super::handbook::{self, Handbook};
 use super::{run, store};
 use crate::AppState;
 use crate::db::tests::{TempDir, temp_dir};
-use crate::gateway::presets::{self, DAILY};
+use crate::gateway::presets::{self, DAILY, Slot};
 use crate::harness::tools::{Env, TOOLS, Toolbox};
 use crate::harness::{self, prompt};
 use crate::plugins;
@@ -126,48 +126,48 @@ fn project_skills_are_edited_in_their_own_folder_only() {
 }
 
 #[test]
-fn a_new_picky_prompt_is_used_from_the_next_turn() {
+fn a_new_chat_prompt_is_used_from_the_next_turn() {
     let (_dir, state) = app("hb-prompt");
-    let system = || state.with_db(|c| Ok(prompt::system_for(&store::picky(c)?, &Toolbox::for_chat(false), &[], None))).unwrap();
+    let system = || state.with_db(|c| Ok(prompt::system_for(&store::chat_prompt(c)?, &Toolbox::for_chat(false), &[], None))).unwrap();
     assert!(system()[1].text.contains("挑剔、追出处"));
     // 设置里就地改：下一回的系统提示就是新的
-    state.with_db(|c| store::picky_save(c, "只用三句话答。", DAILY, NOW).map(|_| ())).unwrap();
+    state.with_db(|c| store::set_chat_prompt(c, "只用三句话答。").map(|_| ())).unwrap();
     assert!(system()[1].text.ends_with("只用三句话答。"));
 }
 
 #[test]
-fn the_conversation_preset_overrides_pickys_own() {
+fn the_conversation_preset_overrides_the_chat_slot() {
     let (_dir, state) = app("hb-presets");
     let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
     let get = || state.with_db(|c| store::get(c, &conv)).unwrap();
-    // 新对话：没换过，跟着 Picky
+    // 新对话：没换过，跟着默认预设
     assert_eq!((get().preset, get().preset_effective.as_str()), (None, DAILY));
     state.with_db(|c| store::set_preset(c, &conv, Some("qwen"))).unwrap();
     assert_eq!((get().preset.as_deref(), get().preset_effective.as_str()), (Some("qwen"), "qwen"));
 
-    // 改 Picky 的预设：没换过的对话跟着变，换过的照旧
+    // 改 对话默认预设：没换过的对话跟着变，换过的照旧
     let other = state.with_db(|c| store::create(c, "另一段", &[], None, None, NOW)).unwrap();
-    state.with_db(|c| store::picky_save(c, "", "kimi", NOW).map(|_| ())).unwrap();
+    state.with_db(|c| presets::set_slot(c, Slot::Chat, "kimi").map(|_| ())).unwrap();
     assert_eq!(state.with_db(|c| store::get(c, &other)).unwrap().preset_effective, "kimi");
     assert_eq!(get().preset_effective, "qwen");
-    // 换回跟着 Picky（null）；换成没有的预设不行
+    // 换回跟着默认预设（null）；换成没有的预设不行
     state.with_db(|c| store::set_preset(c, &conv, None)).unwrap();
     assert_eq!((get().preset, get().preset_effective.as_str()), (None, "kimi"));
     assert_eq!(state.with_db(|c| store::set_preset(c, &conv, Some("没有的"))).unwrap_err(), "没有这个预设。");
-    // 对话换的预设被删了：跟回 Picky 的
+    // 对话换的预设被删了：跟回默认预设
     state.with_db(|c| store::set_preset(c, &conv, Some("hydrogen"))).unwrap();
     state.with_db(|c| presets::delete_preset(c, "hydrogen").map(|_| ())).unwrap();
     assert_eq!((get().preset.as_deref(), get().preset_effective.as_str()), (Some("hydrogen"), "kimi"));
-    // Picky 正用着的预设删不了
+    // 对话格用着的预设删不了
     assert!(state.with_db(|c| presets::delete_preset(c, "kimi")).is_err());
     // 给界面的样子
     let v = serde_json::to_value(get()).unwrap();
     assert!(v.get("presetEffective").is_some() && v.get("preset").is_some());
 }
 
-/// 0028：以前的对话升上来 preset 是 NULL，跟着 Picky（以前别的角色那一行不读）
+/// 0028：以前的对话升上来 preset 是 NULL，跟着默认预设（以前别的角色那一行不读）
 #[test]
-fn conversations_upgraded_to_0028_follow_picky() {
+fn conversations_upgraded_to_0028_use_the_default_preset() {
     let mut c = rusqlite::Connection::open_in_memory().unwrap();
     crate::db::configure(&c).unwrap();
     crate::db::upgrade(&mut c, &crate::db::MIGRATIONS[..27], None).unwrap();
@@ -178,22 +178,22 @@ fn conversations_upgraded_to_0028_follow_picky() {
     assert_eq!(crate::db::upgrade(&mut c, &crate::db::MIGRATIONS[..before_reset], None).unwrap(), before_reset as i64);
     crate::search::attach_memory(&c).unwrap();
     let v = store::get(&c, "C1").unwrap();
-    assert_eq!((v.preset, v.preset_effective), (None, store::picky(&c).unwrap().model));
+    assert_eq!((v.preset, v.preset_effective), (None, DAILY.to_string()));
     store::set_preset(&c, "C1", Some("qwen")).unwrap();
     assert_eq!(store::get(&c, "C1").unwrap().preset_effective, "qwen");
 }
 
-/// 审核第 2、3 条：换成的就是 Picky 自己的预设存 NULL；撤销时原来那个预设删掉了，跟回 Picky、不报错
+/// 审核第 2、3 条：换成的就是 对话默认预设存 NULL；撤销时原来那个预设删掉了，跟回默认、不报错
 #[test]
-fn switching_to_pickys_own_preset_stores_null_and_undo_survives_a_deleted_preset() {
+fn switching_to_the_default_preset_stores_null_and_undo_survives_a_deleted_preset() {
     let (_dir, state) = app("hb-preset-null");
     let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
     let raw = || state.with_db(|c| store::preset_of(c, &conv)).unwrap();
     state.with_db(|c| store::set_preset(c, &conv, Some("qwen"))).unwrap();
     assert_eq!(raw().as_deref(), Some("qwen"));
     state.with_db(|c| store::set_preset(c, &conv, Some(DAILY))).unwrap();
-    assert_eq!(raw(), None, "chat_set_preset 换成 Picky 自己的：NULL");
-    // chat_preset 工具：换成 Picky 自己的，卡上存空的，做了是 NULL；撤销回到原来换过的
+    assert_eq!(raw(), None, "chat_set_preset 换成 对话默认预设：NULL");
+    // chat_preset 工具：换成 对话默认预设，卡上存空的，做了是 NULL；撤销回到原来换过的
     state.with_db(|c| store::set_preset(c, &conv, Some("qwen"))).unwrap();
     let cancel = AtomicBool::new(false);
     let env = super::tests_perms::chat_env(&state, &conv, &cancel);
@@ -204,7 +204,7 @@ fn switching_to_pickys_own_preset_stores_null_and_undo_survives_a_deleted_preset
     assert_eq!(raw(), None);
     super::changes::undo(&state, &done.row.undo).unwrap();
     assert_eq!(raw().as_deref(), Some("qwen"));
-    // 再换一次，撤销前把原来的 qwen 删掉：撤销跟回 Picky（NULL），不报错
+    // 再换一次，撤销前把原来的 qwen 删掉：撤销跟回默认（NULL），不报错
     let plan = env.change_plan("chat_preset", &serde_json::json!({ "preset": "英文 · Terra" })).unwrap();
     let done = env.change_apply(&plan, &[]).unwrap();
     assert_eq!(raw().as_deref(), Some("terra"));
@@ -213,9 +213,9 @@ fn switching_to_pickys_own_preset_stores_null_and_undo_survives_a_deleted_preset
     assert_eq!(raw(), None);
 }
 
-/// 审核第 4 条：升级前「日常」就被删了的库：Picky 填第一个认得的预设，就地改提示词存得进去
+/// 审核第 4 条：升级前「日常」就被删了的库：对话用第一个认得的预设，就地改提示词存得进去
 #[test]
-fn without_the_daily_preset_picky_falls_back_to_the_first_one() {
+fn without_the_daily_preset_chat_falls_back_to_the_first_one() {
     let (_dir, state) = app("hb-no-daily");
     state
         .with_db(|c| {
@@ -225,10 +225,8 @@ fn without_the_daily_preset_picky_falls_back_to_the_first_one() {
         })
         .unwrap();
     let first = presets::recommended_presets()[1].id.clone();
-    let p = state.with_db(|c| store::picky(c)).unwrap();
-    assert_eq!(p.model, first);
-    let saved = state.with_db(|c| store::picky_save(c, "新的", &p.model, NOW)).unwrap();
-    assert_eq!((saved.prompt.as_str(), saved.model.as_str()), ("新的", first.as_str()));
+    assert_eq!(state.with_db(|c| store::effective_preset(c, None)).unwrap(), first);
+    assert_eq!(state.with_db(|c| store::set_chat_prompt(c, "新的")).unwrap(), "新的");
     let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
     assert_eq!(state.with_db(|c| store::get(c, &conv)).unwrap().preset_effective, first);
 }
@@ -250,8 +248,8 @@ fn a_plugin_switched_off_is_gone_from_the_toolbox() {
     assert!(web(&main_tools(&state)).is_empty(), "主对话");
     // 系统提示的插件清单从工具箱出：没有「联网」那一行
     let tb = Toolbox::for_chat(false).without_plugins(&plugins::off(&state));
-    let picky = state.with_db(|c| store::picky(c)).unwrap();
-    assert!(!prompt::system_for(&picky, &tb, &[], None)[0].text.contains("- 联网："));
+    let instructions = state.with_db(|c| store::chat_prompt(c)).unwrap();
+    assert!(!prompt::system_for(&instructions, &tb, &[], None)[0].text.contains("- 联网："));
     // 说明书：插件卡标着关了
     assert!(!book(&state).plugins.iter().find(|p| p.name == "web").unwrap().enabled);
     // 开回来又有（下一句就照新的）
@@ -353,7 +351,7 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
     let catalog = |state: &AppState| {
         let general: Vec<plugins::Skill> = run::skills_on(&skills, None, &plugins::off(state)).into_iter().filter(|s| s.origin != "project").collect();
         let listed = plugins::listed(&general, &plugins::manual(state));
-        prompt::system_for(&state.with_db(|c| store::picky(c)).unwrap(), &Toolbox::for_chat(false), &listed, None)[0].text.clone()
+        prompt::system_for(&state.with_db(|c| store::chat_prompt(c)).unwrap(), &Toolbox::for_chat(false), &listed, None)[0].text.clone()
     };
     let text = catalog(&state);
     assert!(text.contains("- project:write-skill：") && text.contains("- tidy："), "默认开着");
@@ -445,12 +443,9 @@ fn your_skill_keeps_the_icon_you_pick() {
 }
 
 #[test]
-fn plugin_cards_carry_the_flow_and_tool_effects() {
-    let (_dir, state) = app("hb-plugin-flow");
+fn plugin_cards_carry_tool_effects() {
+    let (_dir, state) = app("hb-plugin-effects");
     let hb = book(&state);
-    for p in &hb.plugins {
-        assert_eq!(p.flow, plugins::builtin().iter().find(|b| b.name == p.name).unwrap().flow);
-    }
     let effect = |name: &str| hb.plugins.iter().flat_map(|p| &p.tools).find(|t| t.name == name).map(|t| t.effect).unwrap();
     assert_eq!((effect("kb_search"), effect("library_update")), ("read", "write"));
     let v = serde_json::to_value(&hb).unwrap();

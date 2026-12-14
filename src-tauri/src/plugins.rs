@@ -13,9 +13,6 @@
 //! - **自己决定用**（设置 › 插件）：带技能的插件、站主的每个技能各一个开关，默认开。关了（[`MANUAL_KEY`]）技能不进系统提示的
 //!   名录（模型不会自己去读），站主 `/命令`、`/名字` 照常读进来；工具不受影响。
 //! - **图标**：插件的 `pith.icon` 就是插件名（方案 `pith` 的 `marks/plugins/<名字>`）；技能开头的 `icon` 是通用的十六枚之一（[`SYMBOLS`]）。
-//! - **流程图**（`pith.flow`）：手写的节点，三种：`{"step": "小标题", "skill": "技能"}`（指这个插件某个 SKILL.md 里的
-//!   一个小标题；`skill` 不写是第一个技能）、`{"branch": "问的字", "yes": [...], "no": [...]}`（两支，走完在后面汇合；一支以 `back` 结尾
-//!   就不汇合）、`{"back": "小标题"}`（回到图里的那一步）。[`flow_problems`] 核：首尾是步骤、回指的步骤在图里、小标题在技能里真有。
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -57,97 +54,6 @@ pub struct Plugin {
     /// 引擎那几组：哪个引擎
     pub engine: Option<String>,
     pub skills: Vec<Skill>,
-    /// 流程图（有做法的才有）
-    pub flow: Vec<FlowNode>,
-}
-
-/// 流程图的一个节点
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum FlowNode {
-    /// 一步：技能的调用名（`插件:技能`）和它 SKILL.md 里的一个小标题（节点上只写这几个字）
-    Step { skill: String, heading: String },
-    /// 判断：是、否两支，走完在后面汇合
-    Branch { label: String, yes: Vec<FlowNode>, no: Vec<FlowNode> },
-    /// 回到图里的某一步（小标题）
-    Back { to: String },
-}
-
-/// `pith.flow` 读成节点：认不出的节点报错（自带插件的写错了，启动时就知道）
-fn parse_flow(v: &Value, plugin: &str, first_skill: Option<&str>) -> Result<Vec<FlowNode>, String> {
-    let Some(list) = v.as_array() else { return if v.is_null() { Ok(Vec::new()) } else { Err("flow 要是一列节点".into()) } };
-    list.iter()
-        .map(|n| {
-            let s = |k: &str| n.get(k).and_then(Value::as_str).map(|x| x.trim().to_string());
-            if let Some(heading) = s("step") {
-                let skill = s("skill").or_else(|| first_skill.map(str::to_string)).ok_or_else(|| format!("步骤「{heading}」没有技能可指"))?;
-                return Ok(FlowNode::Step { skill: format!("{plugin}:{skill}"), heading });
-            }
-            if let Some(label) = s("branch") {
-                return Ok(FlowNode::Branch { label, yes: parse_flow(&n["yes"], plugin, first_skill)?, no: parse_flow(&n["no"], plugin, first_skill)? });
-            }
-            if let Some(to) = s("back") {
-                return Ok(FlowNode::Back { to });
-            }
-            Err(format!("认不出的节点：{n}"))
-        })
-        .collect()
-}
-
-/// 一段 Markdown 里有没有这个小标题（`#`…`######` 开头，字一样）
-pub fn has_heading(body: &str, heading: &str) -> bool {
-    body.lines().any(|l| {
-        let t = l.trim_start();
-        let hashes = t.chars().take_while(|c| *c == '#').count();
-        (1..=6).contains(&hashes) && t[hashes..].starts_with(' ') && t[hashes..].trim() == heading
-    })
-}
-
-/// 流程图的毛病（空的没有毛病）：首尾是步骤；每一支里 `back` 只能在最后；回指的步骤在图里；每个步骤指的技能是这个插件的、小标题在它的 SKILL.md 里
-pub fn flow_problems(p: &Plugin) -> Vec<String> {
-    let mut out = Vec::new();
-    if p.flow.is_empty() {
-        return out;
-    }
-    if !matches!(p.flow.first(), Some(FlowNode::Step { .. })) || !matches!(p.flow.last(), Some(FlowNode::Step { .. })) {
-        out.push("流程图要从一步开始、到一步结束".into());
-    }
-    let mut steps = Vec::new();
-    let mut backs = Vec::new();
-    fn walk<'a>(list: &'a [FlowNode], top: bool, steps: &mut Vec<&'a str>, backs: &mut Vec<&'a str>, out: &mut Vec<String>, p: &Plugin) {
-        for (i, n) in list.iter().enumerate() {
-            match n {
-                FlowNode::Step { skill, heading } => {
-                    steps.push(heading);
-                    match p.skills.iter().find(|s| &s.name == skill) {
-                        Some(s) if has_heading(&s.body, heading) => {}
-                        Some(_) => out.push(format!("「{heading}」不是 {skill} 里的小标题")),
-                        None => out.push(format!("步骤「{heading}」指的技能 {skill} 不是这个插件的")),
-                    }
-                }
-                FlowNode::Branch { label, yes, no } => {
-                    if label.is_empty() {
-                        out.push("判断没写字".into());
-                    }
-                    walk(yes, false, steps, backs, out, p);
-                    walk(no, false, steps, backs, out, p);
-                }
-                FlowNode::Back { to } => {
-                    backs.push(to);
-                    if top || i + 1 != list.len() {
-                        out.push(format!("回到「{to}」只能是判断里一支的最后一个"));
-                    }
-                }
-            }
-        }
-    }
-    walk(&p.flow, true, &mut steps, &mut backs, &mut out, p);
-    for b in backs {
-        if !steps.contains(&b) {
-            out.push(format!("回到的「{b}」不在图里"));
-        }
-    }
-    out
 }
 
 /// 一个技能
@@ -176,9 +82,7 @@ pub fn builtin() -> &'static [Plugin] {
         BUILTIN
             .iter()
             .map(|(name, json, skills)| {
-                let p = parse_plugin(name, json, skills).unwrap_or_else(|e| panic!("自带插件 {name} 的 plugin.json 读不了：{e}"));
-                debug_assert!(flow_problems(&p).is_empty(), "自带插件 {name} 的流程图：{:?}", flow_problems(&p));
-                p
+                parse_plugin(name, json, skills).unwrap_or_else(|e| panic!("自带插件 {name} 的 plugin.json 读不了：{e}"))
             })
             .collect()
     })
@@ -198,7 +102,6 @@ pub fn parse_plugin(name: &str, json: &str, skills: &[(&str, &str)]) -> Result<P
             })
         })
         .collect();
-    let first = skills.first().map(|k| k.name.split_once(':').map_or(k.name.as_str(), |(_, b)| b).to_string());
     Ok(Plugin {
         name: s(&v, "name"),
         description: s(&v, "description"),
@@ -208,7 +111,6 @@ pub fn parse_plugin(name: &str, json: &str, skills: &[(&str, &str)]) -> Result<P
         required: p["required"].as_bool().unwrap_or(false),
         tools: p["tools"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
         engine: p.get("engine").and_then(Value::as_str).map(str::to_string),
-        flow: parse_flow(&p["flow"], name, first.as_deref())?,
         skills,
     })
 }
@@ -547,27 +449,6 @@ mod tests {
         let skills = builtin_skills();
         assert_eq!(skills[0].name, "project:write-skill");
         assert!(skills[0].title == "写项目技能" && skills[0].description.contains("propose_skill") && skills[0].body.starts_with("# 写项目技能"));
-    }
-
-    #[test]
-    fn flows_hold_together() {
-        // 自带插件的图都没毛病
-        for p in builtin() {
-            assert_eq!(flow_problems(p), Vec::<String>::new(), "{} 的流程图", p.name);
-        }
-
-        // 写错的图：测试挂得住
-        let skill = [("way", "---\nname: way\n---\n# 做法\n\n## 甲\n\n先做。\n\n## 乙\n\n再做。\n")];
-        let with = |flow: &str| parse_plugin("demo", &format!(r#"{{"name":"demo","pith":{{"title":"演示","flow":{flow}}}}}"#), &skill).unwrap();
-        assert!(flow_problems(&with(r#"[{"step":"甲"},{"branch":"好了","yes":[],"no":[{"back":"甲"}]},{"step":"乙"}]"#)).is_empty());
-        assert!(flow_problems(&with(r#"[{"step":"甲"},{"step":"丙"}]"#)).iter().any(|e| e.contains("「丙」不是")), "改了技能忘了改图");
-        assert!(flow_problems(&with(r#"[{"step":"甲"},{"branch":"好了","yes":[{"back":"丁"}],"no":[]},{"step":"乙"}]"#)).iter().any(|e| e.contains("「丁」不在图里")));
-        assert!(!flow_problems(&with(r#"[{"branch":"好了","yes":[],"no":[]},{"step":"乙"}]"#)).is_empty(), "开头要是一步");
-        assert!(!flow_problems(&with(r#"[{"step":"甲"},{"back":"甲"}]"#)).is_empty(), "结尾要是一步");
-        assert!(!flow_problems(&with(r#"[{"step":"甲"},{"branch":"好了","yes":[{"back":"甲"},{"step":"乙"}],"no":[]},{"step":"乙"}]"#)).is_empty(), "back 在一支的最后");
-        assert!(flow_problems(&with(r#"[{"step":"甲","skill":"nope"}]"#)).iter().any(|e| e.contains("不是这个插件的")));
-        assert!(parse_plugin("demo", r#"{"pith":{"flow":[{"what":1}]}}"#, &skill).is_err());
-        assert!(has_heading("# 做法\n\n## 甲\n", "甲") && !has_heading("##甲\n", "甲") && !has_heading("正文 甲\n", "甲"));
     }
 
     #[test]

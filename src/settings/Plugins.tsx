@@ -1,5 +1,5 @@
 // 设置 › 插件：两个页签「插件」「技能」，各一面卡片墙；点一张打开小窗。
-// 插件的小窗：大图标、名字 → 流程图（有做法的才有）→ 带的技能（点了换到那张技能的小窗）→ 工具（只读 / 会写 / 花钱）
+// 插件的小窗：大图标、名字 → 带的技能（点了换到那张技能的小窗）→ 工具（只读 / 会写 / 花钱）
 // → 开关（启用；带技能的多一个「自己用」，关了只在 /点名 时用）。
 // 技能的小窗：自带的看全文、复制一份；你的挑图标（点一下就存）、就地改、自己用、删；项目的就地改。「＋」新建在技能墙最后一张。
 // 存、建、删了站主的技能以后，页签旁边出一个「撤销」（skills_undo，撤回上一回）；打开别的、换页签、换页就收起。
@@ -13,7 +13,6 @@ import { Switch } from "@/shared/controls";
 import { DEFAULT_SYMBOL, Mark, SYMBOLS, pluginMark, skillMark } from "@/shared/marks";
 import { skillKey, tidySkillName } from "@/settings/handbookMap";
 import { onTarget, takeTarget } from "@/settings/pluginTarget";
-import { PluginFlow } from "@/settings/PluginFlow";
 import { Effect, toolIcon } from "@/settings/tools";
 import "@/styles/st-agent.css";
 import "@/styles/st-plugins.css";
@@ -245,7 +244,6 @@ function PluginDialog({ h, p, onClose, onSkill }: { h: HandbookData; p: Handbook
   return (
     <Shell
       onClose={onClose}
-      wide={p.flow.length > 0}
       head={
         <>
           <Mark path={pluginMark(p.icon || p.name)} className={`pl-big ${p.enabled ? "" : "is-off"}`} />
@@ -255,7 +253,6 @@ function PluginDialog({ h, p, onClose, onSkill }: { h: HandbookData; p: Handbook
         </>
       }
     >
-      <PluginFlow flow={p.flow} skills={h.skills} />
       {skills.length > 0 && (
         <div className="pl-chips">
           {skills.map((s) => (

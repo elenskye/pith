@@ -14,7 +14,7 @@ const DEFAULT_HOME = `${HOME}/Pith Dev/Studio/Projects`;
 
 export const KINDS: ProjectKind[] = [
   { id: "work", name: "Work", line: "出文档", questions: [{ key: "stack", ask: "交什么", default: "Word 或 PDF" }, { key: "check", ask: "谁看、怎么算好", default: "站主看过" }, { key: "boundaries", ask: "有什么不能碰", default: "没有" }] },
-  { id: "research", name: "Research", line: "出研究", questions: [{ key: "stack", ask: "研究什么", default: "照站主说的" }, { key: "check", ask: "结论要什么证据", default: "每句都有出处" }, { key: "boundaries", ask: "有什么不能碰", default: "没有" }] },
+  { id: "research", name: "Research", line: "出研究", questions: [{ key: "stack", ask: "研究什么", default: "照站主说的" }, { key: "check", ask: "引用和数据怎么核对", default: "每条引用写清出处和页码、能点回原文；数据和图能重跑出来。" }, { key: "boundaries", ask: "有什么不能碰", default: "没有" }] },
 ];
 
 const make = (p: Partial<Project> & Pick<Project, "name" | "slug" | "root">): Project => ({
@@ -75,7 +75,7 @@ export function createProject(path: string | null, name: string, slug: string, k
   if (empty && !kind) throw "空文件夹要选一种类型。";
   const p = make({ name: name.trim(), slug: slug || root.split("/").pop()!.toLowerCase(), kind: kind || null, root, initialized: empty, createdAt: now(), updatedAt: now() });
   projects.push(p);
-  const wrote = empty ? ["CLAUDE.md", "AGENTS.md", "HANDOFF.md", "ROADMAP.md", "docs/", "skills/", "scripts/", ".pith/", ".claude/", ".agents/"] : [];
+  const wrote = empty ? ["CLAUDE.md", "AGENTS.md", "docs/", "skills/", ".pith/", ".claude/", ".agents/"] : [];
   return { project: structuredClone(p), how: empty ? "initialized" : "attached", wrote };
 }
 

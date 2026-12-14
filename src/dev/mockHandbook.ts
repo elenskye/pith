@@ -4,9 +4,6 @@
 import type { Handbook, HandbookPlugin, HandbookSkill, HandbookStation, HandbookTool, SkillFile } from "@/shared/ipc";
 import { projects } from "./mockProject";
 
-/** Picky 没设预设时用的（后端 presets::DAILY） */
-export const DAILY = "daily";
-
 /** 主对话的工具箱（照后端 TOOLS 的名字，Toolbox::for_chat；不在项目里的那份），加装好的 engine 里读的几个（写的几个只在项目那份） */
 const ENGINE_READS = ["pdf_read", "pdf_find", "txt_read", "word_read", "excel_read"];
 /** 装好的 engine 里会交回新文件的几个（只在项目里的主对话，交回的文件写进项目，engines.rs） */
@@ -21,17 +18,17 @@ const MAIN_TOOLS = [
 /** 项目里才有的工具 */
 const PROJECT_ONLY = ["list_directory", "read_file", "find_files", "search_text", "propose_skill", "read_notebook", "undo_round"];
 
-/** 插件（照 plugin.json：name、pith.title、icon（= 名字）、required、flow；固定的工具照 tools，引擎那几组照装好的 engine） */
+/** 插件（照 plugin.json：name、pith.title、icon（= 名字）、required；固定的工具照 tools，引擎那几组照装好的 engine） */
 const PLUGINS: Omit<HandbookPlugin, "enabled" | "auto">[] = [
-  { name: "basic", title: "基础", icon: "basic", required: true, tools: [], skills: [], flow: [] },
-  { name: "kb", title: "知识库", icon: "kb", required: true, tools: [], skills: [], flow: [] },
-  { name: "library", title: "文献库", icon: "library", required: false, tools: [], skills: [], flow: [] },
-  { name: "web", title: "联网", icon: "web", required: false, tools: [], skills: [], flow: [] },
-  { name: "project", title: "项目", icon: "project", required: true, tools: [], skills: ["project:write-skill"], flow: [] },
-  { name: "pdf", title: "PDF", icon: "pdf", required: false, tools: [], skills: [], flow: [] },
-  { name: "files", title: "文件", icon: "files", required: false, tools: [], skills: [], flow: [] },
-  { name: "word", title: "Word", icon: "word", required: false, tools: [], skills: [], flow: [] },
-  { name: "excel", title: "表格", icon: "excel", required: false, tools: [], skills: [], flow: [] },
+  { name: "basic", title: "基础", icon: "basic", required: true, tools: [], skills: [] },
+  { name: "kb", title: "知识库", icon: "kb", required: true, tools: [], skills: [] },
+  { name: "library", title: "文献库", icon: "library", required: false, tools: [], skills: [] },
+  { name: "web", title: "联网", icon: "web", required: false, tools: [], skills: [] },
+  { name: "project", title: "项目", icon: "project", required: true, tools: [], skills: ["project:write-skill"] },
+  { name: "pdf", title: "PDF", icon: "pdf", required: false, tools: [], skills: [] },
+  { name: "files", title: "文件", icon: "files", required: false, tools: [], skills: [] },
+  { name: "word", title: "Word", icon: "word", required: false, tools: [], skills: [] },
+  { name: "excel", title: "表格", icon: "excel", required: false, tools: [], skills: [] },
 ];
 /** 会写的（后端 handbook::effect_of：TOOLS 的 writes，引擎的照清单） */
 const WRITES = ["kb_add", "kb_place", "kb_stage", "library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete", "propose_skill", "undo_round", "chat_preset", "project_init"];

@@ -1,10 +1,8 @@
 //! 预设：别处不直接选模型，只选预设。
 //!
 //! - 一个预设 = 名字 + 一个模型（`catalog` 里站主填的）+ 想不想、想多深 + 一句说明（这个预设适合干什么）。
-//! - 「用在哪」（`Slot`）：导入文献库、Word 排版，各选一个预设。
-//! - 和站主说话的（2.0.0 第 15 期，站主 12-05 定）：Picky 有预设（没设的是「日常 · Flash Max」）；输入框下面换的只是这段对话的
-//!   （`conversations.preset`，空的跟着 Picky）。以前的「对话」「编码」两格拿掉了，第 16 期拿掉了事实调查的两格，3.0.0 拿掉了
-//!   「概念研究」「联网搜索」和子代理的「查」「读」「工」「审」，旧设置里这几格的值读的时候跳过（`slots_of`）。
+//! - 「用在哪」（`Slot`）：对话、导入文献库、Word 排版，各选一个预设。
+//! - 输入框下面换的只是这段对话的预设（`conversations.preset`，空的跟着对话默认预设）。
 //! - 存在设置里：`model.defs`（模型）、`model.presets`、`model.slots`、`model.cny_per_usd`（人民币汇率）。
 //!   第一次读（升级上来、新装）时填好推荐的模型、预设和默认。以前的「默认模型」「每个模型的思考」「刷新拿到的模型」不再读。
 //! - 某一格的预设所在的接口没填密钥：退回「日常」；对话用的没填就照实报错，让站主去「API 接口」填。
@@ -81,6 +79,8 @@ impl Preset {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Slot {
+    /// 对话默认预设
+    Chat,
     /// 导入文献库时读 PDF 第一页、认题名作者年份
     Import,
     /// Word 排版：从学校规范里提要求、出排版计划
@@ -88,10 +88,11 @@ pub enum Slot {
 }
 
 impl Slot {
-    pub const ALL: [Slot; 2] = [Slot::Import, Slot::Format];
+    pub const ALL: [Slot; 3] = [Slot::Chat, Slot::Import, Slot::Format];
 
     pub fn label(self) -> &'static str {
         match self {
+            Slot::Chat => "对话",
             Slot::Import => "导入文献库",
             Slot::Format => "Word 排版",
         }
@@ -143,7 +144,7 @@ pub fn recommended_slots() -> BTreeMap<Slot, String> {
         .map(|s| {
             let id = match s {
                 Slot::Import => HAIKU,
-                Slot::Format => DAILY,
+                Slot::Chat | Slot::Format => DAILY,
             };
             (s, id.to_string())
         })
@@ -194,18 +195,23 @@ fn to_haiku_once(c: &Connection, done_key: &str, slot: &str, from: &str) -> Resu
     tx.commit()
 }
 
-/// 存着的「用在哪」：认得的格子照读；2.0.0 第 15 期拿掉的「对话」「编码」两格（`chat`、`coding`）、3.0.0 拿掉的「概念研究」「联网搜索」（`concept`、`web`）、
+/// 存着的「用在哪」：认得的格子照读；2.0.0 第 15 期拿掉的「编码」格（`coding`）、3.0.0 拿掉的「概念研究」「联网搜索」（`concept`、`web`）、
 /// 子代理的四格（`find`、`subagent`、`worker`、`review`）和别的不认得的键跳过，不报错，下次存时不再写回去
 fn slots_of(json: &str) -> BTreeMap<Slot, String> {
     let raw: BTreeMap<String, String> = serde_json::from_str(json).unwrap_or_default();
     raw.into_iter().filter_map(|(k, v)| serde_json::from_value::<Slot>(serde_json::Value::String(k)).ok().map(|s| (s, v))).collect()
 }
 
-/// 对话用哪个预设（2.0.0 第 15 期，站主 12-05 定）：这段对话换过的 → Picky 的 → 「日常」；空的、删掉了的（`known` 里没有）跳过。
+/// 对话格存的预设（只读设置）；空的或已删除的预设由 `choose` 处理。
+pub fn chat_slot(c: &Connection) -> Option<String> {
+    slots_of(&get(c, SLOTS_KEY)?).remove(&Slot::Chat)
+}
+
+/// 对话用哪个预设（2.0.0 第 15 期，站主 12-05 定）：这段对话换过的 → 默认预设 → 「日常」；空的、删掉了的（`known` 里没有）跳过。
 /// 「日常」也删了（升级前删的）：用 `known` 的第一个（一个都没有才是「日常」的 id，`pick_of` 再退回推荐的那一份）
-pub fn choose(known: &[String], conv: Option<&str>, role: Option<&str>) -> String {
+pub fn choose(known: &[String], conv: Option<&str>, fallback: Option<&str>) -> String {
     let has = |id: &str| known.iter().any(|k| k == id);
-    [conv, role]
+    [conv, fallback]
         .into_iter()
         .flatten()
         .map(str::trim)
@@ -235,8 +241,12 @@ pub fn load_in(c: &Connection) -> Result<Setup, String> {
         None => {
             let tx = crate::common::Tx::begin(c)?;
             put(c, DEFS_KEY, &catalog::recommended())?;
-            put(c, PRESETS_KEY, &recommended_presets())?;
-            put(c, SLOTS_KEY, &recommended_slots())?;
+            if get(c, PRESETS_KEY).is_none() {
+                put(c, PRESETS_KEY, &recommended_presets())?;
+            }
+            if get(c, SLOTS_KEY).is_none() {
+                put(c, SLOTS_KEY, &recommended_slots())?;
+            }
             tx.commit()?;
             catalog::recommended()
         }
@@ -286,7 +296,7 @@ impl Setup {
         self.preset(id).and_then(Preset::pick).unwrap_or_else(|| self.daily())
     }
 
-    /// 「日常 · Flash Max」（没有对话的、Picky 的预设认不得的都用它）；站主删了它就用推荐的那一份
+    /// 「日常 · Flash Max」（没有对话的调用也可用它）；站主删了它就用推荐的那一份
     pub fn daily(&self) -> Pick {
         self.preset(DAILY).and_then(Preset::pick).unwrap_or_else(|| recommended_presets()[0].pick().expect("推荐的预设能找到模型"))
     }
@@ -360,17 +370,12 @@ pub fn save_preset(c: &Connection, mut p: Preset) -> Result<Setup, String> {
     load_in(c)
 }
 
-/// 删预设：有地方在用（用在哪、Picky）就不删；换过它的对话跟回 Picky 的
+/// 删预设：「用在哪」有格子在用就不删；切换过的对话跟回默认预设
 pub fn delete_preset(c: &Connection, id: &str) -> Result<Setup, String> {
     let mut s = load_in(c)?;
     let used: Vec<&str> = s.slots.iter().filter(|(_, v)| v.as_str() == id).map(|(k, _)| k.label()).collect();
     if !used.is_empty() {
         return Err(format!("「{}」在用这个预设，先在「用在哪」换成别的。", used.join("」「")));
-    }
-    // Picky 在用的（没设的是「日常」）
-    let picky = crate::chat::store::picky(c)?;
-    if picky.model == id {
-        return Err(format!("「{}」在用这个预设，先给它换成别的。", picky.name));
     }
     if s.presets.len() <= 1 {
         return Err("至少留一个预设。".into());
@@ -489,15 +494,15 @@ mod tests {
     }
 
     #[test]
-    fn the_conversation_preset_then_pickys_then_daily() {
+    fn the_conversation_preset_then_the_default_then_daily() {
         let c = db();
         let s = load_in(&c).unwrap();
         let known = known_ids(&c);
-        // 对话换过的 → Picky 的 → 「日常」
+        // 对话换过的 → 默认预设 → 「日常」
         assert_eq!(choose(&known, None, Some("neon")), "neon");
         assert_eq!(choose(&known, Some("terra"), Some("neon")), "terra");
         assert_eq!(choose(&known, Some(""), Some("")), DAILY);
-        assert_eq!(choose(&known, Some("删掉了的"), Some("neon")), "neon", "对话换的预设删掉了：跟回 Picky 的");
+        assert_eq!(choose(&known, Some("删掉了的"), Some("neon")), "neon", "对话换的预设删掉了：跟回默认预设");
         assert_eq!(choose(&known, None, Some("anthropic/claude-opus-5-5")), DAILY, "以前写的模型名不认，用「日常」");
         assert_eq!(s.pick_of(&choose(&known, None, Some("neon"))).model.api_model, "gemini-4-neon");
         // 「日常」删掉了（升级前删的）：退到第一个认得的
@@ -508,9 +513,9 @@ mod tests {
         assert!(set_rate(&c, 0.0).is_err() && set_rate(&c, 25.0).is_err());
     }
 
-    /// 第 15 期以前存的设置里有「对话」「编码」两格，第 16 期以前有事实调查的两格，3.0.0 以前有「概念研究」「联网搜索」和子代理的四格：读得进来、不报错，别的格子照读，这几格的值不再用
+    /// 第 15 期以前存的设置里有「编码」格，第 16 期以前有事实调查的两格，3.0.0 以前有「概念研究」「联网搜索」和子代理的四格：读得进来、不报错，别的格子照读，这几格的值不再用
     #[test]
-    fn old_chat_and_coding_slots_are_read_and_ignored() {
+    fn retired_slots_are_read_and_ignored() {
         let c = db();
         load_in(&c).unwrap();
         let json = r#"{"chat":"qwen","coding":"terra","subagent":"haiku","find":"ember","web":"ember","import":"step","research_work":"daily","concept":"kimi","format":"daily","review":"terra","worker":"daily"}"#;
@@ -522,10 +527,10 @@ mod tests {
         let s = set_slot(&c, Slot::Format, "step").unwrap();
         assert_eq!(s.of(Slot::Format).unwrap().id, "step");
         let saved = crate::metadata::setting(&c, SLOTS_KEY).unwrap().unwrap();
-        for old in ["\"chat\"", "\"coding\"", "research_", "\"concept\"", "\"web\"", "\"subagent\"", "\"find\"", "\"review\"", "\"worker\""] {
+        for old in ["\"coding\"", "research_", "\"concept\"", "\"web\"", "\"subagent\"", "\"find\"", "\"review\"", "\"worker\""] {
             assert!(!saved.contains(old), "{saved}");
         }
-        assert!(serde_json::from_value::<Slot>(serde_json::json!("chat")).is_err(), "界面再传「对话」那一格：认不得");
+        assert_eq!(s.of(Slot::Chat).unwrap().id, "qwen");
         assert!(serde_json::from_value::<Slot>(serde_json::json!("research_work")).is_err(), "事实调查的格子：认不得");
         assert!(serde_json::from_value::<Slot>(serde_json::json!("concept")).is_err(), "概念研究的格子：认不得");
         assert!(serde_json::from_value::<Slot>(serde_json::json!("web")).is_err(), "联网搜索的格子：认不得");
@@ -535,12 +540,12 @@ mod tests {
     }
 
     #[test]
-    fn a_preset_picky_uses_cannot_be_deleted() {
+    fn a_preset_used_by_the_chat_slot_cannot_be_deleted() {
         let c = db();
         load_in(&c).unwrap();
-        assert_eq!(crate::chat::store::picky(&c).unwrap().model, DAILY, "Picky 默认用「日常」");
-        crate::chat::store::picky_save(&c, "", "kimi", "2026-12-05T00:00:00Z").unwrap();
-        assert!(delete_preset(&c, "kimi").unwrap_err().contains("Picky"));
+        assert_eq!(load_in(&c).unwrap().slots[&Slot::Chat], DAILY);
+        set_slot(&c, Slot::Chat, "kimi").unwrap();
+        assert!(delete_preset(&c, "kimi").unwrap_err().contains("对话"));
         assert!(delete_preset(&c, "step").is_ok());
     }
 }

@@ -49,9 +49,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 34, name: "studio_library", sql: include_str!("../migrations/0034_studio_library.sql") },
     Migration { version: 35, name: "studio_sources", sql: include_str!("../migrations/0035_studio_sources.sql") },
     Migration { version: 36, name: "pith_tools", sql: include_str!("../migrations/0036_pith_tools.sql") },
+    Migration { version: 37, name: "drop_roles", sql: include_str!("../migrations/0037_drop_roles.sql") },
 ];
 
-/// 3.0.0 清库的那一版（0033）：比它旧的库升上来只留设置、提示词、签名和 Picky；它的升级前备份永不自动删（`backup`）
+/// 3.0.0 清库的那一版（0033）：比它旧的库升上来只留设置、提示词、签名和旧角色设置；它的升级前备份永不自动删（`backup`）
 pub const RESET_VERSION: i64 = 33;
 
 pub fn latest() -> i64 {
@@ -186,7 +187,7 @@ pub mod tests {
             // v0.5 全书对齐（0009）
             "concept_aligned_pairs",
             // 1.0.2 对话、角色、知识库（0010）
-            "conversations", "messages", "roles", "knowledge_bases", "kb_materials",
+            "conversations", "messages", "knowledge_bases", "kb_materials",
             // 1.1.0 知识库检索（0011）
             "kb_members", "passages",
             // 1.1.0 联网（0012）
@@ -216,10 +217,10 @@ pub mod tests {
         }
         // 旧事实调查的九张表 0032 删了；概念研究、v0.4 的对齐段落、报告、后台的活、交接单 0033 删了
         assert!(!names.iter().any(|n| n.starts_with("research_")));
-        for gone in ["concept_runs", "concept_steps", "concept_cards", "concept_sentences", "concept_anchors", "concept_relations", "concept_sources", "concept_rejected", "concept_aligned", "reports", "report_versions", "chat_tasks", "project_tasks"] {
+        for gone in ["concept_runs", "concept_steps", "concept_cards", "concept_sentences", "concept_anchors", "concept_relations", "concept_sources", "concept_rejected", "concept_aligned", "reports", "report_versions", "chat_tasks", "project_tasks", "roles"] {
             assert!(!names.contains(&gone), "{gone} 应该删了");
         }
-        assert_eq!(names.len(), 53);
+        assert_eq!(names.len(), 52);
         assert!(tables.iter().all(|(_, sql)| sql.trim_end().ends_with("STRICT")), "全部是 STRICT 表");
         // 外键生效：不存在的条目不能挂作者
         let bad = c.execute("INSERT INTO creators (item_id, role, position) VALUES (999, 'author', 0)", []);
@@ -264,6 +265,51 @@ pub mod tests {
         let snap = Connection::open(&files[0]).unwrap();
         assert_eq!(user_version(&snap).unwrap(), 35);
         assert!(!crate::transfer::table_names(&snap).unwrap().iter().any(|name| name.starts_with("tool_")));
+    }
+
+    #[test]
+    fn v36_role_settings_upgrade() {
+        use crate::chat::store;
+        use crate::gateway::presets::{self, Slot};
+        use crate::metadata::{put_setting, setting};
+
+        let custom = "  先问出处。\n再给结论。  ";
+        let cases = std::iter::once((custom, "step", custom, "step")).chain(
+            store::RETIRED_DEFAULT_PROMPTS.into_iter().map(|prompt| (prompt, "", store::DEFAULT_PROMPT, presets::DAILY)),
+        );
+        for (prompt, model, expected_prompt, expected_preset) in cases {
+            let dir = temp_dir("v36-role-settings");
+            let backups = dir.join("backups");
+            let mut c = open(&dir.join("library.db")).unwrap();
+            migrate(&mut c, &MIGRATIONS[..36], &backups).unwrap();
+            c.execute(
+                "INSERT INTO roles (uid, name, mark, prompt, model, created_at, updated_at) VALUES ('pith', '旧角色', '研', ?1, ?2, 't', 't')",
+                [prompt, model],
+            ).unwrap();
+            if model.is_empty() {
+                put_setting(&c, presets::SLOTS_KEY, Some(r#"{"chat":"qwen","format":"kimi"}"#)).unwrap();
+            }
+            let conv = store::create(&c, "现有对话", &[], None, None, "t").unwrap();
+            store::add_message(&c, &conv, store::ASSISTANT, &serde_json::json!({"paragraphs":["旧回答"]}), "t").unwrap();
+
+            assert_eq!(migrate(&mut c, MIGRATIONS, &backups).unwrap(), 37);
+            assert_eq!(setting(&c, store::PROMPT_KEY).unwrap().as_deref(), Some(prompt));
+            assert_eq!(store::chat_prompt(&c).unwrap(), expected_prompt);
+            let slots: serde_json::Value = serde_json::from_str(&setting(&c, presets::SLOTS_KEY).unwrap().unwrap()).unwrap();
+            assert_eq!(slots["chat"].as_str(), Some(model).filter(|id| !id.is_empty()));
+            if model.is_empty() {
+                assert_eq!(slots["format"], "kimi");
+            }
+            assert_eq!(presets::load_in(&c).unwrap().slots[&Slot::Chat], expected_preset);
+            let chat = store::get(&c, &conv).unwrap();
+            assert_eq!(chat.preset_effective, expected_preset);
+            assert_eq!(chat.messages[0].author, "pith");
+            assert!(crate::transfer::columns(&c, "roles").unwrap().is_empty());
+            for (table, column) in [("conversations", "role_uid"), ("projects", "preset"), ("projects", "suggest_handoff"), ("web_pages", "via")] {
+                assert!(!crate::transfer::columns(&c, table).unwrap().iter().any(|col| col == column), "{table}.{column}");
+            }
+            assert!(backup::list(&backups).unwrap().iter().any(|b| b.label == "before-v37"));
+        }
     }
 
     /// 真实的升级路径：第 1 版库里已有数据 → 升到清库之前那一版，数据不丢、先做 before-v2 备份、新列为空。

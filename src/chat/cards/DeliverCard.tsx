@@ -20,8 +20,8 @@ export function DeliverCard({ msg, conv }: { msg: ChatMessage; conv: string }) {
     if (saving) return;
     setSaving(true);
     try {
-      const kind = (["answer", "note", "concept", "excerpt"].includes(d.kind) ? d.kind : "answer") as "answer";
-      await api.kbMaterialAdd({ kb: d.kb?.uid ?? "", kind, title: d.title, sub: "Picky", body: d.body?.trim() ? d.body : (b.paragraphs ?? []).join("\n\n"), sourceKind: "conversation", sourceRef, conversation: conv });
+      const kind = d.kind === "concept" || d.kind === "note" ? "note" : d.kind === "excerpt" ? "excerpt" : "answer";
+      await api.kbMaterialAdd({ kb: d.kb?.uid ?? "", kind, title: d.title, sub: "Pith", body: d.body?.trim() ? d.body : (b.paragraphs ?? []).join("\n\n"), sourceKind: "conversation", sourceRef, conversation: conv });
       nav.seed(ref.current);
       await qc.invalidateQueries({ queryKey: ["materials"] });
     } catch (e) {

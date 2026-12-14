@@ -541,20 +541,8 @@ export type AgentKeyPlace = "keychain" | "memory" | "file";
 export type AgentStatus = {
   mock: boolean;
   hasKey: boolean;
-  keyPlace: AgentKeyPlace;
-  model: string;
-  /** 美元 / 百万 token */
-  priceInput: number;
-  priceOutput: number;
   budgetUsd: number;
-  /** 论文发给模型的方式（默认结构和片段，设置里可换成全文） */
-  sendMode: FormatMode;
-  /** "2026-11" */
-  month: string;
   monthSpentUsd: number;
-  /** 最近的调用，新的在前 */
-  calls: AgentCall[];
-  ledgerError: string | null;
 };
 
 /** 发送前的费用估计。typicalUsd：一般情况；maxUsd：最坏情况；withinBudget：最坏情况也不超月度上限 */
@@ -744,6 +732,8 @@ export type FormatExtractPreview = { ticket: number; docs: FormatDocInfo[]; esti
 /** totalChars：论文正文总字数；sentChars：这种方式会发出去的字数 */
 export type FormatPlanPreview = {
   ticket: number;
+  rulesetId: string;
+  path: string;
   thesisName: string;
   mode: FormatMode;
   paragraphs: number;
@@ -980,8 +970,8 @@ export type ModelDef = {
   off?: string | null;
 };
 export type ModelItemView = { id: string; label: string; def: ModelDef; ready: boolean; presets: string[] };
-/** 用在哪的格子：对话用 Picky 的预设，不在这里 */
-export type PresetSlot = "import" | "format";
+/** 用在哪的格子：对话、导入文献库和 Word 排版 */
+export type PresetSlot = "chat" | "import" | "format";
 export type Preset = { id: string; name: string; model: string; think: boolean; effort: string | null; note: string };
 export type PresetView = Preset & {
   modelLabel: string;
@@ -1007,8 +997,6 @@ export type ModelProviderView = {
   keyPlace: AgentKeyPlace | null;
   /** 按人民币计价（中国的几家） */
   cny: boolean;
-  /** Gemini、Vertex：标了用免费额度（账本记 0）；别家是 null */
-  free: boolean | null;
   /** 清单里有几个模型在这个接口上 */
   models: number;
 };
@@ -1046,7 +1034,7 @@ export type UsageSummary = {
   conversationUsd: number | null;
 };
 
-// ---------- 对话、Picky、知识库（1.1.0 起回答是 Agent 循环，src-tauri/src/harness/） ----------
+// ---------- 对话、提示词、知识库（1.1.0 起回答是 Agent 循环，src-tauri/src/harness/） ----------
 
 /** 技能：对话里点名用（/），跑的还是原来的那套流程 */
 export type SkillId = "format";
@@ -1095,8 +1083,6 @@ export type ChatCite = {
   handle?: string;
 };
 export type ChatDelivery = { kind: string; title: string; desc: string; meta: string; kb: { uid: string; name: string } | null; body?: string };
-/** 旧的问题卡（1.1.0–1.3.x）：一句问话、几个选项；1.0.x 的演示回答是一句话。2.0.0 起是 `asks` */
-export type ChatAsk = string | { question: string; options: string[] };
 /** ASK 卡（2.0.0 第 5 期，照 Claude Code 的 AskUserQuestion）：1–4 题；kind 是 spend：花钱的确认，只有「允许 / 不要」；confirm（第 6 期）：挂文件夹、撤销时文件又被改过这类 Pith 自己要问的，只有给的几项。
  *  id：这张卡的号（旧的卡没有），回答时带回去，后端核对答的是不是这一张 */
 export type AskChoice = { label: string; description?: string; preview?: string };
@@ -1147,7 +1133,6 @@ export type ChatBody = {
   steps?: ChatStep[];
   paragraphs?: string[];
   cites?: ChatCite[];
-  ask?: ChatAsk | null;
   /** 这一回问过的 ASK 卡 */
   asks?: ChatAsked[];
   /** 停在最后一张卡上等你 */
@@ -1205,7 +1190,7 @@ export type ChatRef = { kind: "chat"; uid: string; title: string };
 /** into：这一回接着写进的那条消息的位置（停在 ASK 卡上先存过的），对话里不再单画它 */
 export type ChatLive = { run: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; plan?: ChatPlanItem[]; changes?: ChatChange[]; into?: number | null };
 /** pending：等着你回答的 ASK 卡（点过停、App 重开过；正在回答时看 chatLive 的 ask） */
-/** preset：输入框下面换过的预设（只这段，2.0.0 第 15 期）；null 跟着 Picky。presetEffective：实际用的预设 id */
+/** preset：输入框下面换过的预设（只这段，2.0.0 第 15 期）；null 跟着默认预设。presetEffective：实际用的预设 id */
 export type Chat = Omit<ChatSummary, "uid"> & { uid: string; kbs: string[]; messages: ChatMessage[]; running: boolean; pending?: AskCard | null; summaries?: ChatSummaryMark[]; preset: string | null; presetEffective: string };
 
 // ---------- 项目（src-tauri/src/project/） ----------
@@ -1239,20 +1224,6 @@ export type Prompt = { uid: string; name: string; body: string; updatedAt: strin
 /** 斜杠命令（Pith 自己的）：这一句前面加一段固定的指示 */
 export type ChatCommand = "init" | (string & {});
 
-/** Picky（唯一的角色） */
-export type Role = {
-  uid: string;
-  name: string;
-  /** 头像上的一个字 */
-  mark: string;
-  line: string;
-  prompt: string;
-  /** Picky 的预设（预设的 id）：没设过的后端填「日常 · Flash Max」（2.0.0 第 15 期） */
-  model: string;
-  /** 头像库里的一枚（2.0.0 第 12 期，`marks/avatars/<键>.svg`）；空的用头像字 */
-  avatar?: string;
-};
-
 // ---------- Agent 说明书（2.0.0 第 15 期，设置 › Agent）：都从真的清单取 ----------
 
 /** 研究的循环六站：问 拆 找 读 写 留 */
@@ -1261,15 +1232,13 @@ export type LoopId = "ask" | "split" | "find" | "read" | "write" | "keep";
 export type LoopUse = { kind: "tool" | "feature"; id: string; label: string };
 /** 一个工具：effect 是只读 read、会写 write（改库、改文件、出新文件）、花钱 paid（付费的服务） */
 export type HandbookTool = { name: string; plugin: string; effect: "read" | "write" | "paid" };
-/** 流程图的一个节点（plugin.json 的 pith.flow）：一步（指技能里的一个小标题）、判断（是 / 否两支，走完汇合）、回到某一步 */
-export type FlowNode = { kind: "step"; skill: string; heading: string } | { kind: "branch"; label: string; yes: FlowNode[]; no: FlowNode[] } | { kind: "back"; to: string };
 export type HandbookStation = { id: LoopId; name: string; uses: LoopUse[] };
 /** 技能：builtin 自带插件的（只看，要改先复制一份；plugin 是哪个插件）、user 站主的、project 项目的（project 是项目的 uid、projectName 是名字）。
  *  name 是调用名（自带的是「插件:技能」），title 是 / 单子里写的；body 是正文（不带 `---` 头） */
 export type HandbookSkill = { name: string; title: string; description: string; origin: "builtin" | "user" | "project"; project?: string; projectName?: string; plugin?: string; editable: boolean; icon: string; auto: boolean; body: string };
 /** 插件：icon 是 plugin.json 的 pith.icon（= 插件名，marks/plugins/<icon>）；required 的关不了；tools 是它的工具（引擎那几组照装好的 engine），
- *  skills 是它带的技能的调用名；auto：「自己决定用」开着；flow：流程图（有做法的才有） */
-export type HandbookPlugin = { name: string; title: string; icon: string; required: boolean; enabled: boolean; auto: boolean; tools: HandbookTool[]; skills: string[]; flow: FlowNode[] };
+ *  skills 是它带的技能的调用名；auto：「自己决定用」开着 */
+export type HandbookPlugin = { name: string; title: string; icon: string; required: boolean; enabled: boolean; auto: boolean; tools: HandbookTool[]; skills: string[] };
 export type Handbook = {
   loop: HandbookStation[];
   /** 自带的插件（顺序固定） */
@@ -1422,10 +1391,10 @@ export const api = {
   /** 在跑的对话（对话历史里标出来，2.0.0 第 7 期） */
   chatRunning: () => invoke<string[]>("chat_running"),
   /** skill 是 null：Pith 在后台回答（running，轮询 chatLive）；点名了技能：先建对话，技能跑起来以后 chatLink */
-  /** preset：首页发第一句前在输入框下面换过的（这段对话的覆盖）；null 从 Picky 的预设起步 */
+  /** preset：首页发第一句前在输入框下面换过的（这段对话的覆盖）；null 用对话默认预设 */
   chatStart: (text: string, kbs: string[], skill: SkillId | null, project: string | null = null, command: ChatCommand | null = null, refs: ChatRef[] = [], preset: string | null = null) =>
     invoke<Chat>("chat_start", { text, kbs, skill, project, command, refs, preset }),
-  /** 输入框下面换预设（2.0.0 第 15 期）：只这段对话；null 跟回 Picky 的 */
+  /** 输入框下面换预设（2.0.0 第 15 期）：只这段对话；null 跟回默认预设 */
   chatSetPreset: (uid: string, preset: string | null) => invoke<Chat>("chat_set_preset", { uid, preset }),
   /** kbs：这一句在输入框里勾的知识库（换掉这段对话的）；null 不动 */
   chatSend: (uid: string, text: string, kbs: string[] | null = null, command: ChatCommand | null = null, refs: ChatRef[] = []) => invoke<Chat>("chat_send", { uid, text, kbs, command, refs }),
@@ -1443,7 +1412,7 @@ export const api = {
   /** 换着看重答过的几版：站主那一句的另一版的位置 */
   chatVariant: (uid: string, position: number) => invoke<Chat>("chat_variant", { uid, position }),
   /** 小环：这段对话用了窗口的多少（还没答过一回是 null） */
-  /** 小环：窗口照 preset（现在挑的）算；没对话（首页）照 Picky 的 */
+  /** 小环：窗口照 preset（现在挑的）算；没对话（首页）照默认预设 */
   chatContext: (uid: string | null, preset: string | null = null) => invoke<ChatContext | null>("chat_context", { uid, preset }),
   /** 现在就压缩（留最后一回完整） */
   chatCompact: (uid: string) => invoke<Chat>("chat_compact", { uid }),
@@ -1468,9 +1437,9 @@ export const api = {
   projectFolderAdd: (uid: string, path: string, writable: boolean) => invoke<Project>("project_folder_add", { uid, path, writable }),
   projectFolderRemove: (uid: string, path: string) => invoke<Project>("project_folder_remove", { uid, path }),
   projectFolderSet: (uid: string, path: string, writable: boolean) => invoke<Project>("project_folder_set", { uid, path, writable }),
-  roleGet: () => invoke<Role>("role_get"),
-  /** 改 Picky 的提示词和预设 */
-  roleSave: (prompt: string, model: string) => invoke<Role>("role_save", { prompt, model }),
+  /** 对话提示词（设置 › Agent） */
+  chatPromptGet: () => invoke<string>("chat_prompt_get"),
+  chatPromptSet: (prompt: string) => invoke<string>("chat_prompt_set", { prompt }),
   kbList: () => invoke<KnowledgeBase[]>("kb_list"),
   kbCreate: (name: string, note: string) => invoke<string>("kb_create", { name, note }),
   kbUpdate: (uid: string, name: string, note: string) => invoke<void>("kb_update", { uid, name, note }),
@@ -1680,13 +1649,11 @@ export const api = {
   modelSlotSet: (slot: PresetSlot, preset: string) => invoke<ModelStatus>("model_slot_set", { slot, preset }),
   modelRateSet: (cnyPerUsd: number) => invoke<ModelStatus>("model_rate_set", { cnyPerUsd }),
   modelRoundsSet: (rounds: number) => invoke<ModelStatus>("model_rounds_set", { rounds }),
-  modelFreeSet: (provider: ModelProvider, free: boolean) => invoke<ModelStatus>("model_free_set", { provider, free }),
   /** Mathpix 要两项：key 是 app_id，appKey 是 app_key */
   modelKeySet: (which: ApiKeyWhich, key: string, appKey?: string) => invoke<ModelStatus>("model_key_set", { which, key, appKey: appKey ?? null }),
   modelKeyClear: (which: ApiKeyWhich) => invoke<ModelStatus>("model_key_clear", { which }),
   modelVertexSet: (config: { project: string; location: string }) => invoke<ModelStatus>("model_vertex_set", { config }),
   usageSummary: (conversation?: string | null) => invoke<UsageSummary>("usage_summary", { conversation: conversation ?? null }),
-  agentSendModeSet: (mode: FormatMode) => invoke<AgentStatus>("agent_send_mode_set", { mode }),
   /** 设置 › Agent 的权限表（2.0.0 第 14 期）：一行一个会写的工具，加上项目里的现有规矩（fixed） */
   agentPermissions: () => invoke<PermRow[]>("agent_permissions"),
   /** 改一个工具的档：不能撤的设 auto、fixed 的报错 */

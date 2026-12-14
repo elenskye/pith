@@ -1,5 +1,5 @@
 // 输入框下面一行：左边是用哪个预设（这里换的只是这段对话的，首页换的是要开的那段的；
-// 没换过用 Picky 的；换过的前面一颗小点，点了跟回 Picky，见 chat/preset.ts），右边是本月花了多少的小圈（点开看明细）。
+// 没换过用默认预设；换过的前面一颗小点，点了跟回默认，见 chat/preset.ts），右边是本月花了多少的小圈（点开看明细）。
 // 花钱只看月上限：不逐次确认，这里一直看得见。
 // 明细弹出层放在 body 上、贴着小圈：首页先往下放，放不下就翻到上面；对话里先往上；还是放不下就在框里滚（以前会被窗口截掉）。
 import { useEffect, useRef, useState } from "react";
@@ -54,10 +54,10 @@ function useClickAway(open: boolean, refs: React.RefObject<HTMLElement | null>[]
 
 const POP_W = 310;
 
-/** 输入框下面的预设：显示哪个、换过没有（chat/preset 的 presetShown）、换、跟回 Picky */
+/** 输入框下面的预设：显示哪个、换过没有（chat/preset 的 presetShown）、换、跟回默认 */
 export type PresetLine = { value: string; overridden: boolean; onPick: (id: string) => void; onReset: () => void };
 
-/** conversation 空着是首页：小环照 Picky 和挑的预设估 */
+/** conversation 空着是首页：小环照当前选用的预设估 */
 export function UsageLine({ conversation, below, preset, running }: { conversation?: string | null; below?: boolean; preset: PresetLine; running?: boolean }) {
   const nav = useNav();
   const status = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 30_000 });
@@ -76,7 +76,7 @@ export function UsageLine({ conversation, below, preset, running }: { conversati
   return (
     <div className={`use-line ${below ? "is-below" : ""}`} ref={wrap}>
       <span className="use-preset">
-        {preset.overridden && <button className="prs-follow" onClick={preset.onReset} aria-label="跟回 Picky" title="跟回 Picky" />}
+        {preset.overridden && <button className="prs-follow" onClick={preset.onReset} aria-label="跟回默认" title="跟回默认" />}
         <PresetPicker status={s} value={preset.value} onPick={(id) => id !== preset.value && preset.onPick(id)} variant="line" />
       </span>
       <ContextRing conversation={conversation ?? null} preset={preset.value || null} running={!!running} below={!!below} />

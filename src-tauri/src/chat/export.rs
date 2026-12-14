@@ -170,7 +170,7 @@ mod tests {
         let tail: String = uid.chars().skip(uid.chars().count() - 6).collect();
         store::add_message(&c, &uid, "you", &json!({ "text": "斯密怎么说？" }), NOW).unwrap();
         let cite = json!([{ "n": 1, "handle": "P17", "kind": "原文", "src": "《国富论》 斯密", "loc": "第 1 篇第 3 章 · 第 17 页", "text": "分工受市场范围限制" }]);
-        store::add_message(&c, &uid, store::PICKY, &reply("因为分工靠交换 [1]。\n\n市场小就分不细。", cite), NOW).unwrap();
+        store::add_message(&c, &uid, store::ASSISTANT, &reply("因为分工靠交换 [1]。\n\n市场小就分不细。", cite), NOW).unwrap();
         let rel = write(&c, &s, &uid).unwrap();
         assert_eq!(rel, format!("Chats/Pith/2026-11-25 分工为什么受市场范围限制 {tail}.md"));
         let text = std::fs::read_to_string(s.abs(&rel).unwrap()).unwrap();
@@ -186,7 +186,7 @@ mod tests {
             { "n": 2, "handle": "W45", "kind": "网页", "src": "示例市统计公报", "loc": "example.org · 取于 2026-11-25", "url": "https://example.org/a" },
             { "n": 1, "handle": "P17" }
         ]);
-        store::add_message(&c, &uid, store::PICKY, &reply("公报里也这么写 [2]。", web), NOW).unwrap();
+        store::add_message(&c, &uid, store::ASSISTANT, &reply("公报里也这么写 [2]。", web), NOW).unwrap();
         assert_eq!(write(&c, &s, &uid).unwrap(), rel);
         let text = std::fs::read_to_string(s.abs(&rel).unwrap()).unwrap();
         assert!(text.contains("sources: [\"P17\",\"W45\"]\n"));
@@ -201,7 +201,7 @@ mod tests {
 
         // 重答：写的是看着的这一支；换回去照那一支重写
         store::add_variant(&c, &uid, 3, "换个问法：网上的说法？", &json!({ "text": "换个问法：网上的说法？" }), NOW).unwrap();
-        store::add_message(&c, &uid, store::PICKY, &reply("另一支的回答。", json!([])), NOW).unwrap();
+        store::add_message(&c, &uid, store::ASSISTANT, &reply("另一支的回答。", json!([])), NOW).unwrap();
         write(&c, &s, &uid).unwrap();
         let text = std::fs::read_to_string(s.abs(&renamed).unwrap()).unwrap();
         assert!(text.contains("换个问法") && text.contains("另一支的回答。") && !text.contains("公报里也这么写"), "{text}");

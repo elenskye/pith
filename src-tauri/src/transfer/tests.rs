@@ -4,8 +4,8 @@
 //! 1. 每个旧版本：把合成的完整库「投影」到那个版本（只留那时有的表和列）→ 升到最新 → App 的读取全部能用；
 //! 2. 冻结的样本库 `src-tauri/fixtures/library-v*.json`（当时的代码生成的整库导出）→ 升到最新 → 同样的检查。
 //!
-//! 3.0.0 清库（0033，`db::RESET_VERSION`）：比它旧的库升上来只留设置、提示词、签名和 Picky，别的表都空（`assert_reset`）；
-//! 它以后的版本照旧逐表一致。3.0.0 以前的导出不再恢复。
+//! 3.0.0 清库（0033，`db::RESET_VERSION`）：比它旧的库升上来只留设置、提示词、签名和旧角色设置，别的表都空（`assert_reset`）；
+//! 清库后的表逐行核对；0037 另核对角色设置的迁移。3.0.0 以前的导出不再恢复。
 
 use super::*;
 use crate::db::tests::{TempDir, temp_dir};
@@ -61,7 +61,7 @@ pub(crate) fn rich_library(name: &str) -> Lib {
     .unwrap();
     // v0.4：两份文本（英文连到这本书、中文对齐）、一次整章分析、一次反方（有来源）
     crate::concept::tests::sample(&c, &paths.backups, id);
-    // 1.0.2：对话、角色、知识库
+    // 对话、提示词和知识库
     crate::chat::tests::sample(&c);
     // 1.3.0：种进知识库的本机文件（kb_files；块带引擎的编号和位置）
     let md = dir.join("分工.md");
@@ -79,7 +79,7 @@ pub(crate) fn rich_library(name: &str) -> Lib {
 }
 
 /// 2.0.0 第 10–17 期的表：一段对话（读过一段、回答里引过，进证据账；站主那一句重答过、两版；压过一次），
-/// 一条提示词，一个盯着的文件夹，一本书几个字段的来源；另有一个签名、一个 Picky 以外的旧角色（清库时留签名、删角色）
+/// 一条提示词，一个盯着的文件夹，一本书几个字段的来源，另有一个签名。
 fn later_sample(c: &Connection, paths: &DataPaths, dir: &Path, item: i64) {
     use crate::chat::{run, store as chats};
     use crate::gateway::{Message, Part, Role as Who};
@@ -111,7 +111,6 @@ fn later_sample(c: &Connection, paths: &DataPaths, dir: &Path, item: i64) {
         edit::set_source(c, item, field, &by, true, NOW).unwrap();
     }
     c.execute("INSERT INTO signatures (kind, data, created_at) VALUES ('text', ?1, ?2)", rusqlite::params![json!({ "text": "亚当", "fontFamily": "serif" }).to_string(), NOW]).unwrap();
-    c.execute("INSERT INTO roles (uid, name, mark, position, created_at, updated_at) VALUES ('editor', '编辑', '编', 1, ?1, ?1)", [NOW]).unwrap();
 }
 
 fn digests(t: &BTreeMap<String, Table>) -> BTreeMap<String, Digest> {
@@ -167,7 +166,7 @@ fn exercise(c: &Connection) {
             assert_eq!(crate::concept::store::alignment_load(c, &t.uid, &other).unwrap(), Some(al));
         }
     }
-    crate::chat::store::picky(c).unwrap();
+    crate::chat::store::chat_prompt(c).unwrap();
     for s in crate::chat::store::list(c).unwrap() {
         crate::chat::store::get(c, &s.uid).unwrap();
         crate::project::store::of_conversation(c, &s.uid).unwrap();
@@ -196,7 +195,7 @@ fn the_sample_fills_the_newer_tables() {
     for t in ["chat_evidence", "chat_summaries", "prompts", "signatures", "library_watch", "field_sources", "projects", "kb_files", "concept_texts"] {
         assert!(one::<i64>(&lib.c, &format!("SELECT COUNT(*) FROM {t}")) > 0, "{t} 是空的");
     }
-    assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM roles WHERE uid <> 'pith'") > 0, "有 Picky 以外的角色");
+    assert!(!table_names(&lib.c).unwrap().iter().any(|t| t == "roles"));
     assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM messages WHERE variant > 1 AND parent_id IS NOT NULL") > 0, "重答过的两版");
     assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM conversations WHERE leaf_id IS NOT NULL") > 0);
     assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM chat_evidence WHERE cited = 1") > 0, "回答里引过");
@@ -279,6 +278,39 @@ fn export_reports_files_missing_from_the_studio_and_finds_moved_ones() {
 }
 
 // ---------------- 从导出恢复 ----------------
+
+#[test]
+fn released_exports_restore_the_chat_prompt_and_default_preset() {
+    use crate::chat::store;
+    use crate::gateway::presets::{self, Slot};
+
+    for (version, schema_version) in [("3.0.0", 35), ("3.1.0", 36)] {
+        let dir = temp_dir("restore-role-settings");
+        let mut old = Connection::open_in_memory().unwrap();
+        db::upgrade(&mut old, &db::MIGRATIONS[..schema_version], None).unwrap();
+        let prompt = "每个判断都给出处。";
+        old.execute(
+            "INSERT INTO roles (uid, name, mark, prompt, model, created_at, updated_at) VALUES ('pith', '旧角色', '研', ?1, 'step', 't', 't')",
+            [prompt],
+        ).unwrap();
+        crate::metadata::put_setting(&old, presets::SLOTS_KEY, Some(r#"{"import":"neon","format":"kimi"}"#)).unwrap();
+        let (_, mut live) = new_lib(&dir.join("data"));
+        let studio = Studio::new(dir.join("Studio"));
+        let out = dir.join("out");
+        std::fs::create_dir(&out).unwrap();
+        let exported = export(&snapshot(&old).unwrap(), &studio, &out, version).unwrap();
+        let prepared = prepare_export(Path::new(&exported.path), Some(&studio), false).unwrap();
+        assert!(prepared.rebuilt.contains_key("roles"));
+        let report = apply(&mut live, &studio, prepared, None).unwrap();
+
+        assert_eq!((report.from_schema, report.to_schema), (schema_version as i64, db::latest()));
+        assert!(report.checks.iter().all(|c| c.ok));
+        assert!(columns(&live, "roles").unwrap().is_empty());
+        assert_eq!(store::chat_prompt(&live).unwrap(), prompt);
+        let slots = presets::load_in(&live).unwrap().slots;
+        assert_eq!((slots[&Slot::Chat].as_str(), slots[&Slot::Import].as_str(), slots[&Slot::Format].as_str()), ("step", "neon", "kimi"));
+    }
+}
 
 #[test]
 fn export_then_restore_reproduces_every_table() {
@@ -407,7 +439,18 @@ fn missing_or_damaged_files_are_reported_not_fatal() {
 // ---------------- 升级 ----------------
 
 fn maps(t: &BTreeMap<String, Table>) -> BTreeMap<String, Vec<serde_json::Map<String, J>>> {
-    t.iter().map(|(k, v)| (k.clone(), v.rows.iter().map(|r| serde_json::from_str(r).unwrap()).collect())).collect()
+    let mut rows: BTreeMap<String, Vec<serde_json::Map<String, J>>> =
+        t.iter().map(|(k, v)| (k.clone(), v.rows.iter().map(|r| serde_json::from_str(r).unwrap()).collect())).collect();
+    // 0037 删了两个非空列，投影回旧版时补上那时的默认值。
+    for row in rows.get_mut("conversations").unwrap() {
+        row.insert("role_uid".into(), J::from("pith"));
+    }
+    for row in rows.get_mut("projects").unwrap() {
+        row.insert("suggest_handoff".into(), J::from(1));
+    }
+    // 对话设置由旧版的 roles 行提供。
+    rows.get_mut("settings").unwrap().retain(|r| r["key"] != "chat.prompt" && r["key"] != "model.slots");
+    rows
 }
 
 /// 把完整的库投影到第 `v` 版：只留那时有的表和列（migration 只加不改，所以这就是当时的库会有的样子）
@@ -424,8 +467,9 @@ fn migrations_only_add() {
     // 投影的前提：migration 只建表、加列、建索引，不改、不删已有的数据。
     // 例外（各有自己的升级测试）：0022 重建 passages（编号不重用），见 `passage_ids_survive_the_rebuild`；
     // 0032 删旧事实调查的表和 `reports.legacy_run`，见 `old_research_tables_are_dropped`；
-    // 0033 是 3.0.0 清库，见 `old_libraries_are_reset_keeping_settings` 和 `assert_reset`
-    for m in db::MIGRATIONS.iter().filter(|m| ![22, 32, db::RESET_VERSION].contains(&m.version)) {
+    // 0033 是 3.0.0 清库，见 `old_libraries_are_reset_keeping_settings` 和 `assert_reset`；
+    // 0037 搬角色设置并删表和列，见 `v36_role_settings_upgrade`。
+    for m in db::MIGRATIONS.iter().filter(|m| ![22, 32, db::RESET_VERSION, 37].contains(&m.version)) {
         let sql = m.sql.to_uppercase();
         for bad in ["UPDATE ", "DELETE ", "DROP ", "INSERT ", "RENAME "] {
             let hit = sql.lines().filter(|l| !l.trim_start().starts_with("--")).any(|l| l.contains(bad) && !l.contains("ON DELETE") && !l.contains("ON UPDATE"));
@@ -520,19 +564,19 @@ const KEPT: [&str; 3] = ["settings", "prompts", "signatures"];
 const DROPPED: [&str; 13] =
     ["concept_runs", "concept_steps", "concept_cards", "concept_sentences", "concept_anchors", "concept_relations", "concept_sources", "concept_rejected", "concept_aligned", "reports", "report_versions", "chat_tasks", "project_tasks"];
 
-/// 升级前记下的：留着的表（这一版有的、这一版的列）和 Picky 那一行
+/// 升级前记下的：留着的表（这一版有的、这一版的列）和旧角色设置
 struct Before {
     kept: BTreeMap<String, (Vec<String>, Digest)>,
     rows: BTreeMap<String, Table>,
-    picky: Option<(String, String, String, String, String)>,
+    role_settings: Option<(String, String)>,
 }
 
-fn picky_row(c: &Connection) -> Option<(String, String, String, String, String)> {
+fn role_settings(c: &Connection) -> Option<(String, String)> {
     if columns(c, "roles").unwrap().is_empty() {
         return None;
     }
     use rusqlite::OptionalExtension as _;
-    c.query_row("SELECT name, mark, line, prompt, model FROM roles WHERE uid = 'pith'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional().unwrap()
+    c.query_row("SELECT prompt, model FROM roles WHERE uid = 'pith'", [], |r| Ok((r.get(0)?, r.get(1)?))).optional().unwrap()
 }
 
 fn before_reset(c: &Connection) -> Before {
@@ -547,7 +591,7 @@ fn before_reset(c: &Connection) -> Before {
             rows.insert(t.to_string(), table);
         }
     }
-    Before { kept, rows, picky: picky_row(c) }
+    Before { kept, rows, role_settings: role_settings(c) }
 }
 
 /// 表结构（主库）：建表、索引的 SQL
@@ -555,11 +599,14 @@ fn schema(c: &Connection) -> Vec<(String, String, Option<String>)> {
     c.prepare("SELECT type, name, sql FROM main.sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect()
 }
 
-/// 清库以后：留着的逐行一样，角色只剩 Picky，别的表都空，删掉的表不在，表结构和新库一样。
+/// 清库以后：留着的逐行一样，默认角色的设置已迁移，别的表都空，删掉的表不在，表结构和新库一样。
 /// `started`：App 已经照常启动过（启动时会补几条设置，比如默认的模型）：旧的那些行都还在、一字不差就行
 fn assert_reset(c: &Connection, b: &Before, what: &str, started: bool) {
     for (t, (cols, d)) in &b.kept {
-        let now = dump_table(c, t, cols).unwrap();
+        let mut now = dump_table(c, t, cols).unwrap();
+        if t == "settings" && b.role_settings.is_some() {
+            now.rows.retain(|r| !r.starts_with("{\"key\":\"chat.prompt\"") && !r.starts_with("{\"key\":\"model.slots\""));
+        }
         if started {
             let missing: Vec<&String> = b.rows[t].rows.iter().filter(|r| !now.rows.contains(r)).collect();
             assert!(missing.is_empty(), "{what}：「{}」少了或改了 {missing:?}", label(t));
@@ -568,10 +615,13 @@ fn assert_reset(c: &Connection, b: &Before, what: &str, started: bool) {
         }
     }
     assert_eq!(one::<i64>(c, "SELECT COUNT(*) FROM settings WHERE key LIKE 'chat_numbers:%'"), 0, "{what}：对话的编号账没清");
-    assert_eq!(picky_row(c), b.picky, "{what}：Picky 那一行变了");
-    assert_eq!(one::<i64>(c, "SELECT COUNT(*) FROM roles WHERE uid <> 'pith'"), 0, "{what}：别的角色没删");
+    assert!(columns(c, "roles").unwrap().is_empty(), "{what}：旧角色表没删");
+    if let Some((prompt, preset)) = &b.role_settings {
+        assert_eq!(crate::metadata::setting(c, "chat.prompt").unwrap().as_deref(), Some(prompt.as_str()), "{what}：提示词");
+        assert_eq!(crate::gateway::presets::chat_slot(c).as_deref(), Some(preset.as_str()).filter(|p| !p.is_empty()), "{what}：对话预设");
+    }
     for t in table_names(c).unwrap().into_iter().chain(NOT_EXPORTED.iter().map(|t| t.to_string())) {
-        if KEPT.contains(&t.as_str()) || t == "roles" {
+        if KEPT.contains(&t.as_str()) {
             continue;
         }
         assert_eq!(one::<i64>(c, &format!("SELECT COUNT(*) FROM {}", quote(&t))), 0, "{what}：「{}」没清空", label(&t));
@@ -600,7 +650,7 @@ fn use_after_reset(c: &Connection) {
 }
 
 /// 3.0.0 清库（0033）：合成库投影到第 20、32 版放进数据目录，照正式版那样打开（`AppState::init`）——
-/// 先做「清库前」备份（`before-v33`，里面是旧数据）；设置、提示词、签名、Picky 逐行一样，别的都清空；
+/// 先做「清库前」备份（`before-v33`，里面是旧数据）；设置、提示词、签名逐行一样，旧角色设置迁进新键，别的都清空；
 /// 搜索索引、PDF 的字跟着清掉；数据目录里的旧文件一个不少；之后照常入库、建知识库、开对话。
 #[test]
 fn old_libraries_are_reset_keeping_settings() {
@@ -696,7 +746,7 @@ fn every_old_version_upgrades_to_latest() {
         let (mut c, old) = project(&full, v);
         assert!(old.values().map(|t| t.rows.len()).sum::<usize>() > 0);
         if (v as i64) < db::RESET_VERSION {
-            // 清库以前的版本：只留设置、提示词、签名和 Picky
+            // 清库以前的版本：只留设置、提示词、签名和旧角色设置
             let b = before_reset(&c);
             assert_eq!(db::upgrade(&mut c, db::MIGRATIONS, None).unwrap(), db::latest());
             assert_reset(&c, &b, &format!("第 {v} 版"), false);
@@ -705,11 +755,19 @@ fn every_old_version_upgrades_to_latest() {
             use_after_reset(&c);
             continue;
         }
-        // 清库以后的版本：旧数据逐表一致
-        let kept: BTreeMap<&String, (Vec<String>, Digest)> = old.iter().map(|(t, rows)| (t, (rows.columns.clone(), dump_table(&c, t, &rows.columns).unwrap().digest()))).collect();
+        // 清库以后的版本：仍在的表和列逐行一致，角色设置另测。
+        let mut kept = BTreeMap::new();
+        for (t, rows) in &old {
+            let latest = columns(&lib.c, t).unwrap();
+            if latest.is_empty() {
+                continue;
+            }
+            let cols: Vec<_> = rows.columns.iter().filter(|col| latest.contains(col)).cloned().collect();
+            kept.insert(t, (dump_table(&c, t, &cols).unwrap(), cols));
+        }
         assert_eq!(db::upgrade(&mut c, db::MIGRATIONS, None).unwrap(), db::latest());
-        for (t, (cols, d)) in &kept {
-            assert_eq!(&dump_table(&c, t, cols).unwrap().digest(), d, "第 {v} 版的「{}」升级后变了", label(t));
+        for (t, (before, cols)) in kept {
+            assert_eq!(dump_table(&c, t, &cols).unwrap().digest(), before.digest(), "第 {v} 版的「{}」升级后变了", label(t));
         }
         crate::search::attach_memory(&c).unwrap();
         exercise(&c);
@@ -767,7 +825,7 @@ fn frozen_fixtures_upgrade_to_latest() {
             use_after_reset(&c);
             continue;
         }
-        // 3.0.0 开发中冻的样本是格式版本 2（还带 data/）：照旧拒收；库的表和现在一样，换成现在的格式版本再试升级
+        // 3.0.0 开发中冻的样本是格式版本 2（还带 data/）：照旧拒收；换成发布版的导出格式再试升级
         let text = std::fs::read_to_string(dir.join(JSON_NAME)).unwrap();
         let old = format!("\"formatVersion\": {},", FORMAT_VERSION - 1);
         if text.contains(&old) {

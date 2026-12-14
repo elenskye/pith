@@ -1,50 +1,41 @@
-//! 对话、Picky、知识库（fresh）。升级、导出恢复带上这几张表：`transfer/tests.rs` 的 rich_library 调 `sample`。
+//! 对话、提示词、知识库（fresh）。升级、导出恢复带上这几张表：`transfer/tests.rs` 的 rich_library 调 `sample`。
 
 use rusqlite::Connection;
 use serde_json::json;
 
 use super::{env, run};
 use super::store;
+use crate::gateway::presets::{self, Slot};
 use crate::kb::store::{self as kbs, Material};
 use crate::db::tests::memory_db;
 
 const NOW: &str = "2026-11-25T10:00:00.000Z";
 
-/// 样本：一个知识库、两份材料（一份指回调查）、一段对话（问了一句、存了回答）、改过的 Picky
+/// 样本：一个知识库、两份材料（一份指回调查）、一段对话（问了一句、存了回答）、改过的提示词和对话默认预设
 pub(crate) fn sample(c: &Connection) {
     let kb = kbs::kb_create(c, "读《国富论》", "斯密 1776", NOW).unwrap();
     kbs::material_add(c, &Material { kb: kb.clone(), kind: "excerpt".into(), title: "Stigler 1951 的摘抄".into(), body: "行业年轻时，企业什么都自己做；分工受市场范围限制。".into(), stage: 1, ..Default::default() }, NOW).unwrap();
     let conv = store::create(c, "斯密为什么说分工受市场范围限制？", std::slice::from_ref(&kb), None, None, NOW).unwrap();
     store::add_message(c, &conv, "you", &json!({ "text": "斯密为什么说分工受市场范围限制？" }), NOW).unwrap();
     let reply = json!({ "steps": [{ "agent": "think", "text": "想了想" }, { "agent": "write", "text": "写好了" }], "paragraphs": ["因为分工靠交换。"], "cites": [], "transcript": [{ "role": "assistant", "parts": [{ "type": "text", "text": "因为分工靠交换。" }] }] });
-    store::add_message(c, &conv, store::PICKY, &reply, NOW).unwrap();
+    store::add_message(c, &conv, store::ASSISTANT, &reply, NOW).unwrap();
     kbs::material_add(c, &Material { kb, kind: "answer".into(), title: "分工受市场范围限制".into(), body: "演示".into(), conversation: Some(conv.clone()), ..Default::default() }, NOW).unwrap();
-    store::picky_save(c, "只挑最要紧的。", "step", NOW).unwrap();
+    store::set_chat_prompt(c, "只挑最要紧的。").unwrap();
+    presets::set_slot(c, Slot::Chat, "step").unwrap();
     // 2.0.0 第 15 期：这段对话换过的预设
     store::set_preset(c, &conv, Some("qwen")).unwrap();
 }
 
 #[test]
-fn picky_is_the_only_role_and_saves_prompt_and_preset() {
+fn a_fresh_library_has_no_roles_and_can_edit_the_chat_prompt() {
     let c = memory_db();
-    // 库里还没有那一行：照默认
-    let p = store::picky(&c).unwrap();
-    assert_eq!((p.uid.as_str(), p.name.as_str(), p.model.as_str()), ("pith", "Picky", crate::gateway::presets::DAILY));
-    store::ensure_picky(&c);
-    store::ensure_picky(&c);
-    assert_eq!(c.query_row("SELECT COUNT(*) FROM roles", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "补一次就够");
-    // 预设必填（第 15 期）：空的、没有的存不了
-    assert_eq!(store::picky_save(&c, "x", "", NOW).unwrap_err(), "要挑一个预设。");
-    assert_eq!(store::picky_save(&c, "x", "没有的", NOW).unwrap_err(), "没有这个预设。");
-    let saved = store::picky_save(&c, " 说话再短一点 ", "step", NOW).unwrap();
-    assert_eq!((saved.prompt.as_str(), saved.model.as_str(), saved.name.as_str()), ("说话再短一点", "step", "Picky"));
-    // 库里别的行（以前的角色）不读
-    c.execute("INSERT INTO roles (uid, name, mark, created_at, updated_at) VALUES ('reviewer', '审稿人', '审', ?1, ?1)", [NOW]).unwrap();
-    assert_eq!(store::picky(&c).unwrap(), saved);
-    // 12 期以前的默认提示词换成 Picky 的
-    c.execute("UPDATE roles SET name = 'Pith', prompt = '你是站主的研究助手。什么都能问：先给结论，再给依据和编号；该用哪个技能自己挑。' WHERE uid = 'pith'", []).unwrap();
-    let p = store::picky(&c).unwrap();
-    assert!(p.name == "Picky" && p.prompt.starts_with("你是 Picky"));
+    assert!(crate::transfer::columns(&c, "roles").unwrap().is_empty());
+    assert_eq!(store::chat_prompt(&c).unwrap(), store::DEFAULT_PROMPT);
+    assert_eq!(store::set_chat_prompt(&c, " 说话再短一点 ").unwrap(), "说话再短一点");
+    assert_eq!(store::chat_prompt(&c).unwrap(), "说话再短一点");
+    assert_eq!(store::set_chat_prompt(&c, "").unwrap(), store::DEFAULT_PROMPT);
+    assert_eq!(store::set_chat_prompt(&c, store::DEFAULT_PROMPT).unwrap(), store::DEFAULT_PROMPT);
+    assert_eq!(crate::metadata::setting(&c, store::PROMPT_KEY).unwrap().as_deref(), Some(""));
 }
 
 #[test]
@@ -111,6 +102,7 @@ fn two_turns_with_the_dev_brain_replay_cleanly() {
     use crate::gateway::{catalog, meter::Meter, mock::MockModel};
     use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::Toolbox};
     let c = memory_db();
+    assert!(crate::transfer::columns(&c, "roles").unwrap().is_empty());
     let item = crate::edit::item_create(&c, "book", None).unwrap();
     crate::edit::items_set_field(&c, &[item], "title", "An Inquiry into the Nature and Causes of the Wealth of Nations").unwrap();
     crate::search::rebuild(&c).ok();
@@ -120,11 +112,11 @@ fn two_turns_with_the_dev_brain_replay_cleanly() {
     let env = DbEnv(std::sync::Mutex::new(c));
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
     let model = MockModel::with_brain(spec, harness::brain::brain());
-    let mut meter = Meter::new(&crate::db::tests::temp_dir("chat-two-turns"), 30.0, Default::default());
+    let mut meter = Meter::new(&crate::db::tests::temp_dir("chat-two-turns"), 30.0);
     meter.now = || NOW.into();
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let sink = |_e: harness::Event| {};
-    let role = store::picky(&env.0.lock().unwrap()).unwrap();
+    let instructions = store::chat_prompt(&env.0.lock().unwrap()).unwrap();
     let mut histories = Vec::new();
     let mut turns = Vec::new();
     for (n, q) in ["Wealth of Nations 讲什么？", "(120-100)/100 是多少"].iter().enumerate() {
@@ -138,14 +130,14 @@ fn two_turns_with_the_dev_brain_replay_cleanly() {
         let history = run::history(&conv);
         histories.push(history.clone());
         let ctx = Ctx { model: &model, effort: Some("medium"), meter: &meter, conversation: Some(&uid), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
-        let o = harness::run(&ctx, &prompt::system(&role), &Toolbox::main(), history, "chat");
+        let o = harness::run(&ctx, &prompt::system(&instructions), &Toolbox::main(), history, "chat");
         assert_eq!(o.ending, Ending::Done, "第 {} 句", n + 1);
         assert!(o.text.contains("模拟回答"));
         assert!(o.delivery.is_some());
         turns.push(o.turns.clone());
         let cites = crate::kb::cite::cites(&env.0.lock().unwrap(), &crate::kb::cite::handles(&o.text)).unwrap();
         let body = run::reply_body(&o, spec.label, None, &cites);
-        store::add_message(&env.0.lock().unwrap(), &uid, "pith", &body, NOW).unwrap();
+        store::add_message(&env.0.lock().unwrap(), &uid, store::ASSISTANT, &body, NOW).unwrap();
         assert!(o.steps.iter().any(|s| s.agent == "search" && s.text.starts_with("在知识库里找")), "{:?}", o.steps);
         if n == 0 {
             // 真的查了库里的那一条；知识库里找到的那一段换成了 [1]、页边注是它
@@ -163,6 +155,7 @@ fn two_turns_with_the_dev_brain_replay_cleanly() {
     expected.extend(turns[0].clone());
     assert_eq!(histories[1][..expected.len()], expected[..]);
     assert_eq!(histories[1].len(), expected.len() + 1);
+    assert_eq!(store::get(&env.0.lock().unwrap(), &uid).unwrap().messages.last().unwrap().author, "pith");
     assert!(histories[1].last().unwrap().text().ends_with("(120-100)/100 是多少"));
 }
 
@@ -231,7 +224,8 @@ fn sample_round_trips() {
     sample(&c);
     assert_eq!(store::list(&c).unwrap().len(), 1);
     assert_eq!(kbs::materials(&c, None).unwrap().len(), 2);
-    assert_eq!(store::picky(&c).unwrap().model, "step", "样本里改过 Picky");
+    assert_eq!(store::chat_prompt(&c).unwrap(), "只挑最要紧的。");
+    assert_eq!(store::effective_preset(&c, None).unwrap(), "step");
 }
 
 #[test]

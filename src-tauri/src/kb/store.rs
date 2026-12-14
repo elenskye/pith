@@ -76,7 +76,7 @@ pub struct Material {
     pub id: i64,
 }
 
-pub const KINDS: [&str; 11] = ["full", "excerpt", "note", "web", "file", "scan", "concept", "report", "wonder", "answer", "image"];
+const KINDS: [&str; 8] = ["full", "excerpt", "note", "web", "file", "scan", "answer", "image"];
 
 pub(crate) fn kb_id(c: &Connection, uid: &str) -> Result<i64, String> {
     c.query_row("SELECT id FROM knowledge_bases WHERE uid = ?1", [uid], |r| r.get(0)).optional().map_err(err)?.ok_or_else(|| "这个知识库不存在了。".to_string())

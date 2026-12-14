@@ -237,6 +237,6 @@ pub fn save_half(c: &rusqlite::Connection, half: &Half, now: &str) -> Result<boo
         "ending": Ending::Stopped,
         "changes": half.view.kept,
     });
-    store::add_message(c, &half.conv, store::PICKY, &body, now)?;
+    store::add_message(c, &half.conv, store::ASSISTANT, &body, now)?;
     Ok(true)
 }

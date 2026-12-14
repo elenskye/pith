@@ -7,7 +7,7 @@ import { Checks, Modal, useUi } from "@/shared/ui";
 import { formatSize, formatTime } from "@/library/labels";
 import "@/styles/st-word.css";
 
-export function countsLine(c: LibraryCounts) {
+function countsLine(c: LibraryCounts) {
   return `文献 ${c.items} · 附件 ${c.attachments} · 笔记 ${c.notes} · 标注 ${c.annotations} · 集合 ${c.collections} · 附件文件 ${c.files} 个（${formatSize(c.bytes)}）`;
 }
 
