@@ -151,14 +151,14 @@ pub fn chat_running(runs: State<Runs>) -> Vec<String> {
 /// preset：发第一句前在首页换过的预设（2.0.0 第 15 期），成了这段对话换过的；没给就用对话默认预设（NULL）
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, text: String, kbs: Vec<String>, skill: Option<String>, project: Option<String>, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>, preset: Option<String>) -> Result<Conversation, String> {
+pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, text: String, skill: Option<String>, project: Option<String>, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>, preset: Option<String>) -> Result<Conversation, String> {
     let env = match project.as_deref().filter(|p| !p.is_empty()) {
         Some(p) => env_of(state.with_db(|c| crate::project::store::find(c, p))?),
         None => None,
     };
     let uid = state.with_db(|c| {
         let tx = Tx::begin(c)?;
-        let uid = store::create(c, &text, &kbs, skill.as_deref(), None, &now_iso())?;
+        let uid = store::create(c, &text, skill.as_deref(), None, &now_iso())?;
         store::set_preset(c, &uid, preset.as_deref())?;
         if let Some(p) = project.as_deref().filter(|p| !p.is_empty()) {
             crate::project::store::set_conversation(c, &uid, Some(p))?;
@@ -178,7 +178,7 @@ pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, tex
 /// 接着问
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, text: String, kbs: Option<Vec<String>>, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>) -> Result<Conversation, String> {
+pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid: String, text: String, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>) -> Result<Conversation, String> {
     // 等着的 ASK 卡：站主没回答、直接说了别的，收掉
     run::retire(&app, &uid)?;
     let env = env_of(state.with_db(|c| crate::project::store::of_conversation(c, &uid))?);
@@ -186,9 +186,6 @@ pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid:
     let claim = runs.claim(&uid)?;
     let said = state.with_db(|c| {
         // 接着问时在输入框里勾的知识库（1.3.5 审查：以前勾了不生效）：换成这几个，这一回和以后都在它们里面找
-        if let Some(kbs) = &kbs {
-            store::set_kbs(c, &uid, kbs)?;
-        }
         say(c, &state.paths.root, &uid, &text, command.as_deref(), env.as_deref(), refs.as_deref().unwrap_or_default())
     });
     if let Err(e) = said {

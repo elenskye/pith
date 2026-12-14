@@ -96,29 +96,30 @@ fn undo_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     })
 }
 
-/// 站主说「清单」「分几步」「五步」（第 11 期）：列三项的清单，查知识库、查文献库、做交付卡，一项一项勾掉，最后全勾上再写回答
+/// 站主说「清单」「分几步」「五步」（第 11 期）：列三项的清单，找原文、查文献库、读原文前后，一项一项勾掉，最后全勾上再写回答
 fn plan_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     let q = question(req);
     if !(["清单", "分几步", "五步", "一步步"].iter().any(|w| q.contains(w)) && req.tools.iter().any(|t| t.name == "update_plan")) {
         return None;
     }
     let has = |name: &str| done.iter().any(|(n, _)| n == name);
-    let items = ["在知识库里找原文", "在文献库里找条目", "整理成一张交付卡"];
+    let items = ["找原文", "在文献库里找条目", "读原文的前后文"];
     let plan = |doing: usize| json!({ "items": items.iter().enumerate().map(|(i, c)| json!({ "content": c, "status": if i < doing { "completed" } else if i == doing { "in_progress" } else { "pending" } })).collect::<Vec<_>>() });
     let call = |doing: usize, name: &str, input: serde_json::Value| Turn { calls: vec![("update_plan".into(), plan(doing)), (name.into(), input)], ..Default::default() };
-    let title: String = q.chars().take(24).collect();
     Some(if !has("kb_search") {
         Turn { text: "这件事分三步，我先列个清单。".into(), ..call(0, "kb_search", json!({ "query": q, "limit": 4 })) }
     } else if !has("library_search") {
-        call(1, "library_search", json!({ "query": title }))
-    } else if !has("deliver") {
-        call(2, "deliver", json!({ "kind": "note", "title": title, "summary": "模拟的三步：找原文、找条目、整理。" }))
+        call(1, "library_search", json!({ "query": crate::text::short(&q, 24) }))
+    } else if !has("kb_read") {
+        let kb = done.iter().find(|(n, _)| n == "kb_search").map(|(_, r)| r.clone()).unwrap_or_default();
+        let first = crate::kb::cite::handles(&kb).into_iter().find(|h| matches!(h, crate::kb::cite::Handle::P(_))).map_or_else(|| "P1".into(), |h| h.to_string());
+        call(2, "kb_read", json!({ "passage": first }))
     } else if !done.iter().any(|(n, r)| n == "update_plan" && r.contains("都做完了")) {
         Turn::call("update_plan", plan(3))
     } else {
         let kb = done.iter().find(|(n, _)| n == "kb_search").map(|(_, r)| r.clone()).unwrap_or_default();
         let cited: Vec<String> = crate::kb::cite::handles(&kb).into_iter().take(1).map(|h| format!("[{h}]")).collect();
-        Turn::text(format!("（模拟）三步都做完了：知识库里找到了原文{}，文献库查过，整理成了下面的交付卡。", cited.join("")))
+        Turn::text(format!("（模拟）三步都做完了：找到了原文{}，文献库查过，前后文也读了。", cited.join("")))
     })
 }
 
@@ -228,17 +229,13 @@ pub fn brain() -> Brain {
             return Turn { text: "我先读一下这一页。".into(), calls: vec![("web_fetch".into(), json!({ "url": url }))], ..Default::default() };
         }
         if !has("kb_search") {
-            return Turn { text: "我先在知识库里找找。".into(), reasoning: "先看看知识库里有没有相关的原文。".into(), calls: vec![("kb_search".into(), json!({ "query": q, "limit": 4 }))], ..Default::default() };
+            return Turn { text: "我先在原文里找找。".into(), reasoning: "先看看原文里有没有相关的段落。".into(), calls: vec![("kb_search".into(), json!({ "query": q, "limit": 4 }))], ..Default::default() };
         }
         if !has("library_search") {
             // 有英文词就拿英文词搜（文献以英文为主），没有就拿整句
             let latin: Vec<&str> = q.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.len() >= 3).collect();
             let query: String = if latin.is_empty() { q.chars().filter(|c| !"？?。，,！!".contains(*c)).take(24).collect() } else { latin.join(" ") };
             return Turn { text: "我先在文献库里找找。".into(), reasoning: "先看看文献库里有没有相关的条目。".into(), calls: vec![("library_search".into(), json!({ "query": query }))], ..Default::default() };
-        }
-        let title: String = q.chars().take(24).collect();
-        if !has("deliver") {
-            return Turn::call("deliver", json!({ "kind": "answer", "title": title, "summary": "开发版的模拟回答：查了什么、找到了什么。" }));
         }
         let found = done.iter().find(|(n, _)| n == "library_search").map(|(_, r)| r.lines().next().unwrap_or("").to_string()).unwrap_or_default();
         let calc = done.iter().find(|(n, _)| n == "calculate").map(|(_, r)| format!("算出来 {r}。")).unwrap_or_default();
@@ -249,9 +246,9 @@ pub fn brain() -> Brain {
             Some(h) => format!("取回的那一页里有一段 [{h}]。"),
             None => String::new(),
         };
-        let kb_line = if cited.is_empty() { "知识库里没找到相关的段落。".to_string() } else { format!("知识库里最相关的是这几段{}，点编号能看原文。", cited.join("")) };
+        let kb_line = if cited.is_empty() { "原文里没找到相关的段落。".to_string() } else { format!("原文里最相关的是这几段{}，点编号能看原文。", cited.join("")) };
         Turn::text(format!(
-            "这是开发版的模拟回答：没有联网、不花钱，问题本身没有被回答。正式版（或设了 PITH_REAL_MODEL=1）这里是真的模型在答。\n\n刚才照真回答的样子走了一遍：{calc}{web_line}{kb_line}在文献库里也查了一下——{found}\n\n下面那张交付卡点「存进」，能看种子飞进知识库。"
+            "这是开发版的模拟回答：没有联网、不花钱，问题本身没有被回答。正式版（或设了 PITH_REAL_MODEL=1）这里是真的模型在答。\n\n刚才照真回答的样子走了一遍：{calc}{web_line}{kb_line}在文献库里也查了一下——{found}"
         ))
     })
 }

@@ -18,6 +18,7 @@ mod engines;
 mod fields;
 mod fixtures;
 mod gateway;
+mod graph;
 mod harness;
 mod import;
 mod kb;
@@ -247,7 +248,7 @@ impl AppState {
         studio::on_startup(live, &p.root);
         // 1.3.5 审查：知识库的按词索引只比 id 对不对得上；恢复以后 id 一样、字可能不一样（重种过、重新解析过），整个重建
         if let Err(e) = kb::index::rebuild(live) {
-            eprintln!("重建知识库的搜索索引失败：{e}");
+            eprintln!("重建原文的搜索索引失败：{e}");
         }
         if let Err(e) = pdf::index::ensure(live) {
             eprintln!("重建 PDF 的搜索索引失败：{e}");
@@ -546,6 +547,7 @@ pub fn run() {
             notes::notes_log,
             notes::notes_log_undo,
             studio_index::studio_search,
+            graph::graph_get,
             studio_index::studio_open_file,
             cli_tools::cli_status,
             cli_tools::cli_install,
@@ -719,32 +721,14 @@ pub fn run() {
             prompts::prompt_save,
             prompts::prompt_update,
             prompts::prompt_delete,
-            kb::commands::kb_list,
-            kb::commands::kb_create,
-            kb::commands::kb_update,
-            kb::commands::kb_delete,
-            kb::commands::kb_materials,
-            kb::commands::kb_material_add,
-            kb::commands::kb_material_update,
-            kb::commands::kb_material_delete,
-            kb::commands::kb_material_link,
-            kb::commands::kb_candidates,
-            kb::commands::kb_plant_pdfs,
             kb::commands::kb_passage_marks,
-            kb::commands::kb_save_web,
-            kb::commands::kb_plant_files,
-            kb::commands::kb_folder_scan,
-            kb::commands::kb_folder_plant,
-            kb::commands::kb_folder_stop,
-            kb::commands::kb_folders,
-            kb::commands::kb_to_library,
             kb::commands::kb_file_reader,
             kb::commands::kb_file_find,
             kb::commands::kb_file_pdf_annotations,
             kb::commands::kb_file_open,
-            kb::commands::kb_plant_url,
             kb::commands::kb_file_info,
             kb::commands::kb_open_file,
+            kb::commands::kb_material,
             kb::commands::kb_read,
             kb::commands::kb_passage_where,
             kb::commands::kb_index_status,
@@ -984,7 +968,7 @@ mod tests {
         std::fs::write(skills.join("mine/SKILL.md"), "---\nname: mine\ndescription: 我的\n---\n正文").unwrap();
         let r = transfer::export(&snap, &paths.studio(), &out, "0.1.0").unwrap();
         assert!(std::path::Path::new(&r.path).join("skills/mine/SKILL.md").is_file(), "站主的技能跟着导出");
-        // 种进知识库的本机文件抄在 Sources/Files/ 里，跟着 files/ 导出
+        // Sources/ 里的本机文件，跟着 files/ 导出
         let kept: String = state.with_db(|c| c.query_row("SELECT copy_path FROM kb_files WHERE copy_path IS NOT NULL LIMIT 1", [], |r| r.get(0)).map_err(|e| e.to_string())).unwrap();
         assert!(kept.starts_with("Sources/Files/") && std::path::Path::new(&r.path).join("files").join(&kept).is_file(), "{kept}");
         assert!(!std::path::Path::new(&r.path).join("data").exists());

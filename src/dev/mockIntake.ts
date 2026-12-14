@@ -97,7 +97,7 @@ const wake = () => {
   if (!ticker) ticker = setInterval(tick, 500);
 };
 
-function seed() {
+function seedIntake() {
   if (seeded) return;
   seeded = true;
   row("Becker 1964 - Human Capital.pdf", "pdf", "ok", { title: "Human Capital: A Theoretical and Empirical Analysis (synthetic)", creator: "Becker", year: "1964" });
@@ -131,7 +131,7 @@ let watchSeq = 3;
 
 export const intakeHandlers: Record<string, (a: Args) => unknown> = {
   intake_list: () => {
-    seed();
+    seedIntake();
     rows.forEach(advance);
     return live().map(view);
   },

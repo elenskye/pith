@@ -166,7 +166,7 @@ mod tests {
         let dir = temp_dir("chat-export");
         let s = Studio::new(dir.join("Studio"));
         let _guard = crate::notes::WriteGuard::take(&s).unwrap();
-        let uid = store::create(&c, "分工为什么受市场范围限制", &[], None, None, NOW).unwrap();
+        let uid = store::create(&c, "分工为什么受市场范围限制", None, None, NOW).unwrap();
         let tail: String = uid.chars().skip(uid.chars().count() - 6).collect();
         store::add_message(&c, &uid, "you", &json!({ "text": "斯密怎么说？" }), NOW).unwrap();
         let cite = json!([{ "n": 1, "handle": "P17", "kind": "原文", "src": "《国富论》 斯密", "loc": "第 1 篇第 3 章 · 第 17 页", "text": "分工受市场范围限制" }]);

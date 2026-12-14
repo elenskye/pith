@@ -1,6 +1,6 @@
 // 设置 › 文献库（以前叫「导入」，页的 id 还是 import）。从上往下：
 // 盯着的文件夹（每个一行：路径、开关、不在了的圆点、移除；「＋」开文件夹对话框）、联网补全（从「数据」挪来）、
-// 文献库 PDF（从「知识库与检索」挪来）、解析成文本（PDF 页数上限）、原来的导入（Zotero、文件）。不写说明文字（规则 0）。
+// 文献库 PDF、解析成文本（PDF 页数上限）、原来的导入（Zotero、文件）。不写说明文字（规则 0）。
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileX, Lock, X } from "lucide-react";
 import { api } from "@/shared/ipc";

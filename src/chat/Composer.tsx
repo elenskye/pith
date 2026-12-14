@@ -1,6 +1,6 @@
-// 输入框：/ 点名技能或用命令（/init 起项目，2.0.0），@ 点名以前的对话（2.0.0 第 11 期；打字筛），# 选知识库（选了留成小标签）。等回答时字段里是「在想……」。
+// 输入框：/ 点名技能或用命令（/init 起项目，2.0.0），@ 点名以前的对话（2.0.0 第 11 期；打字筛）。等回答时字段里是「在想……」。
 // 项目里的对话：字段里头一个是项目的小标签（文件夹不在了是虚的）。
-// Enter 发送，Shift+Enter 换行。打 / @ # 作为第一个字也会弹出对应的单子。
+// Enter 发送，Shift+Enter 换行。打 / 或 @ 作为第一个字也会弹出对应的单子。
 // 单子放在 body 上，和别的弹出层同一套定位（useAnchoredPop）：首页往下开、对话里往上开，放不下就翻过去，高出来的自己滚。
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -12,7 +12,7 @@ import { Agent, Mark, skillMark } from "@/shared/marks";
 import { openPlugins } from "@/settings/pluginTarget";
 import { SKILLS, useNav } from "@/app/nav";
 
-export type Ask = { text: string; kbs: string[]; skill: SkillId | null; command: ChatCommand | null; refs: ChatRef[] };
+export type Ask = { text: string; skill: SkillId | null; command: ChatCommand | null; refs: ChatRef[] };
 
 /** @ 单子「以前的」里的一条：对话 */
 function refOf(s: ChatSummary): ChatRef {
@@ -37,13 +37,12 @@ const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string; mark
 /** `/` 单子的技能：/format 跑原来的流程 */
 const HEADS = SKILLS.map((s) => ({ key: s.id, cmd: s.cmd, name: s.name, skill: s.id }));
 
-type Menu = "/" | "@" | "#" | null;
+type Menu = "/" | "@" | null;
 
 export function Composer({
   placeholder,
   busy,
   onSend,
-  defaultKbs,
   allowSkill = true,
   onTyping,
   onStop,
@@ -55,7 +54,6 @@ export function Composer({
   busy?: boolean;
   /** 返回 false：没发出去（输入框把字放回去） */
   onSend: (a: Ask) => void | boolean | Promise<void | boolean>;
-  defaultKbs?: string[];
   allowSkill?: boolean;
   onTyping?: (typing: boolean) => void;
   /** 正在回答时给一个「停」 */
@@ -80,16 +78,6 @@ export function Composer({
   // @ 点名的以前的对话（2.0.0 第 11 期）；atFrom：@ 单子开着时，从字段的第几个字起是筛的字
   const [refs, setRefs] = useState<ChatRef[]>([]);
   const [atFrom, setAtFrom] = useState<number | null>(null);
-  const [kbs, setKbs] = useState<string[]>(defaultKbs ?? []);
-  // 首页去掉、换了项目的小标签：勾的知识库跟着换成那个项目的（打了的字留着）
-  const projectUid = project?.uid ?? null;
-  const firstProject = useRef(projectUid);
-  useEffect(() => {
-    if (firstProject.current === projectUid) return;
-    firstProject.current = projectUid;
-    setKbs(defaultKbs ?? []);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectUid]);
   const [menu, setMenu] = useState<Menu>(null);
   const [active, setActive] = useState(0);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -117,7 +105,6 @@ export function Composer({
   const prompts = useQuery({ queryKey: ["prompts"], queryFn: api.promptList, enabled: allowSkill });
   const promptList = allowSkill ? (prompts.data ?? []) : [];
   const canSave = allowSkill && text.trim().length > 0;
-  const kbList = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
 
   useEffect(() => onTyping?.(text.length > 0 || !!skill || !!command), [text, skill, command, onTyping]);
   // 待填的（nav.draft）：⌘K 里选了提示词（2.0.0 第 8 期）。拿走就清掉
@@ -140,7 +127,7 @@ export function Composer({
   const fixed = HEADS.length + files.length + commands.length;
   // `/` 单子最下面一行「插件库…」：去设置 › 插件
   const libRow = fixed + promptList.length + (canSave ? 1 : 0);
-  const options = menu === "/" ? libRow + 1 : menu === "@" ? pastOpts.length : menu === "#" ? (kbList.data?.length ?? 0) : 0;
+  const options = menu === "/" ? libRow + 1 : menu === "@" ? pastOpts.length : 0;
   const pick = (i: number) => {
     if (menu === "/" && i === libRow) {
       setMenu(null);
@@ -172,12 +159,6 @@ export function Composer({
       const r = pastOpts[i]?.r;
       if (r) setRefs((x) => [...x, r]);
     }
-    else if (menu === "#" && kbList.data) {
-      const uid = kbList.data[i].uid;
-      setKbs((k) => (k.includes(uid) ? k.filter((x) => x !== uid) : [...k, uid]));
-      ref.current?.focus(); // 知识库能勾几个，单子不收；光标回字段，接着打字、按 Esc 都行
-      return;
-    }
     setMenu(null);
     ref.current?.focus();
   };
@@ -193,7 +174,7 @@ export function Composer({
     setCommand(null);
     setRefs([]);
     const fallback = skill ? SKILLS.find((s) => s.id === skill)!.name : (COMMANDS.find((c) => c.id === cmd)?.text ?? fileOf(cmd)?.title ?? "");
-    void Promise.resolve(onSend({ text: t || fallback, kbs, skill, command: cmd, refs })).then((ok) => {
+    void Promise.resolve(onSend({ text: t || fallback, skill, command: cmd, refs })).then((ok) => {
       if (ok === false) {
         setRefs(was.refs);
         setText(was.text);
@@ -233,15 +214,15 @@ export function Composer({
   };
 
   const onChange = (v: string) => {
-    // 第一个字打 / @ #：弹出单子，不留在字段里
-    if (text === "" && (v === "/" || v === "@" || v === "#") && (v !== "/" || allowSkill)) {
+    // 第一个字打 / 或 @：弹出单子，不留在字段里
+    if (text === "" && (v === "/" || v === "@") && (v !== "/" || allowSkill)) {
       setMenu(v as Menu);
       setActive(0);
       setAtFrom(0);
       return;
     }
-    // `/`、`#` 的单子不按字筛：开着单子接着打字就是不选了，收起（不然回车勾的是单子里那一行，发不出去）
-    if (menu === "/" || menu === "#") setMenu(null);
+    // `/` 的单子不按字筛：开着单子接着打字就是不选了，收起（不然回车勾的是单子里那一行，发不出去）
+    if (menu === "/") setMenu(null);
     setText(v);
   };
 
@@ -300,16 +281,6 @@ export function Composer({
                 </button>
               </span>
             ))}
-            {kbList.data
-              ?.filter((k) => kbs.includes(k.uid))
-              .map((k) => (
-                <span key={k.uid} className="pith-chip">
-                  # {k.name}
-                  <button className="chip-x" onClick={() => setKbs((x) => x.filter((u) => u !== k.uid))} aria-label="去掉">
-                    <X size={11} strokeWidth={2} />
-                  </button>
-                </span>
-              ))}
             <textarea ref={ref} rows={1} value={text} onChange={(e) => onChange(e.target.value)} onKeyDown={onKey} placeholder={placeholder} className="selectable" />
           </>
         )}
@@ -323,9 +294,6 @@ export function Composer({
           )}
           <button className={`pith-ink ${menu === "@" ? "is-open" : ""}`} onClick={() => open("@")} aria-label="以前的">
             @
-          </button>
-          <button className={`pith-ink ${menu === "#" ? "is-open" : ""}`} onClick={() => open("#")} aria-label="知识库">
-            #
           </button>
         </div>
       )}
@@ -418,19 +386,6 @@ export function Composer({
                     </button>
                   );
                 })}
-              </>
-            )}
-            {show === "#" && (
-              <>
-                <p>知识库</p>
-                {kbList.data?.length === 0 && <p className="empty-note">没有</p>}
-                {kbList.data?.map((k, i) => (
-                  <button key={k.uid} className={`${kbs.includes(k.uid) ? "is-on" : ""} ${i === active ? "is-active" : ""}`} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
-                    <span className="ck" />
-                    {k.name}
-                    <span className="r num">{k.count}</span>
-                  </button>
-                ))}
               </>
             )}
           </div>,

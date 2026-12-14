@@ -126,7 +126,7 @@ function useJump() {
       if (!j) return;
       if (j.kind === "read") read(j.attachment, j.page, j.passage);
       else if (j.kind === "file") readFile(j.file, j.page, j.passage);
-      else if (j.kind === "kb") nav.openKb(j.kb, j.material, j.passage);
+      else if (j.kind === "source") nav.openSource(j.material, j.passage);
       else if (j.kind === "url") void api.openUrl(j.url).catch((e) => nav.say(String(e)));
       else nav.openItem(j.item);
     },

@@ -50,6 +50,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 35, name: "studio_sources", sql: include_str!("../migrations/0035_studio_sources.sql") },
     Migration { version: 36, name: "pith_tools", sql: include_str!("../migrations/0036_pith_tools.sql") },
     Migration { version: 37, name: "drop_roles", sql: include_str!("../migrations/0037_drop_roles.sql") },
+    Migration { version: 38, name: "source_layer", sql: include_str!("../migrations/0038_source_layer.sql") },
 ];
 
 /// 3.0.0 清库的那一版（0033）：比它旧的库升上来只留设置、提示词、签名和旧角色设置；它的升级前备份永不自动删（`backup`）
@@ -189,7 +190,7 @@ pub mod tests {
             // 1.0.2 对话、角色、知识库（0010）
             "conversations", "messages", "knowledge_bases", "kb_materials",
             // 1.1.0 知识库检索（0011）
-            "kb_members", "passages",
+            "passages",
             // 1.1.0 联网（0012）
             "web_pages", "web_blocks",
             // 1.2.0 签名（0015）
@@ -198,8 +199,6 @@ pub mod tests {
             "web_images",
             // 1.3.0 种进知识库的本机文件（0017）、知识库里的图（0018）
             "kb_files", "kb_images",
-            // 1.3.0 导过的文件夹（0019）
-            "kb_folders",
             // 2.0.0 项目（0020）
             "projects", "project_folders",
             // 2.0.0 等着的 ASK 卡（0023）
@@ -215,12 +214,12 @@ pub mod tests {
         ] {
             assert!(names.contains(&t), "缺表 {t}");
         }
-        // 旧事实调查的九张表 0032 删了；概念研究、v0.4 的对齐段落、报告、后台的活、交接单 0033 删了
+        // 旧事实调查的九张表 0032 删了；概念研究、v0.4 的对齐段落、报告、后台的活、交接单 0033 删了；角色 0037、几个知识库 0038 删了
         assert!(!names.iter().any(|n| n.starts_with("research_")));
-        for gone in ["concept_runs", "concept_steps", "concept_cards", "concept_sentences", "concept_anchors", "concept_relations", "concept_sources", "concept_rejected", "concept_aligned", "reports", "report_versions", "chat_tasks", "project_tasks", "roles"] {
+        for gone in ["concept_runs", "concept_steps", "concept_cards", "concept_sentences", "concept_anchors", "concept_relations", "concept_sources", "concept_rejected", "concept_aligned", "reports", "report_versions", "chat_tasks", "project_tasks", "roles", "kb_members", "kb_folders"] {
             assert!(!names.contains(&gone), "{gone} 应该删了");
         }
-        assert_eq!(names.len(), 52);
+        assert_eq!(names.len(), 50);
         assert!(tables.iter().all(|(_, sql)| sql.trim_end().ends_with("STRICT")), "全部是 STRICT 表");
         // 外键生效：不存在的条目不能挂作者
         let bad = c.execute("INSERT INTO creators (item_id, role, position) VALUES (999, 'author', 0)", []);
@@ -289,10 +288,10 @@ pub mod tests {
             if model.is_empty() {
                 put_setting(&c, presets::SLOTS_KEY, Some(r#"{"chat":"qwen","format":"kimi"}"#)).unwrap();
             }
-            let conv = store::create(&c, "现有对话", &[], None, None, "t").unwrap();
+            let conv = store::create(&c, "现有对话", None, None, "t").unwrap();
             store::add_message(&c, &conv, store::ASSISTANT, &serde_json::json!({"paragraphs":["旧回答"]}), "t").unwrap();
 
-            assert_eq!(migrate(&mut c, MIGRATIONS, &backups).unwrap(), 37);
+            assert_eq!(migrate(&mut c, MIGRATIONS, &backups).unwrap(), latest());
             assert_eq!(setting(&c, store::PROMPT_KEY).unwrap().as_deref(), Some(prompt));
             assert_eq!(store::chat_prompt(&c).unwrap(), expected_prompt);
             let slots: serde_json::Value = serde_json::from_str(&setting(&c, presets::SLOTS_KEY).unwrap().unwrap()).unwrap();
@@ -310,6 +309,51 @@ pub mod tests {
             }
             assert!(backup::list(&backups).unwrap().iter().any(|b| b.label == "before-v37"));
         }
+    }
+
+    /// 0038：几个知识库并成一层原文。旧的回答、笔记、摘录和对话里存的删掉；原文留着、段落编号不变；
+    /// 多余的库、成员表、文件夹表、对话和项目勾的库、阶段、1.1.0 的迁移标记都拿掉
+    #[test]
+    fn v37_source_layer_upgrade() {
+        let dir = temp_dir("v37-source-layer");
+        let backups = dir.join("backups");
+        let mut c = open(&dir.join("library.db")).unwrap();
+        migrate(&mut c, &MIGRATIONS[..37], &backups).unwrap();
+        c.execute_batch(
+            "INSERT INTO knowledge_bases (id, uid, name, note, created_at, updated_at) VALUES (1, 'K1', '分工', '旧说明', 't', 't'), (2, 'K2', '暂存箱', '', 't', 't');
+             INSERT INTO conversations (id, uid, title, kbs, created_at, updated_at) VALUES (1, 'C1', '旧对话', '[\"K1\",\"K2\"]', 't', 't');
+             INSERT INTO projects (uid, name, slug, root, kbs, created_at, updated_at) VALUES ('J1', '旧项目', 'old', '/p', '[\"K1\"]', 't', 't');
+             INSERT INTO kb_materials (id, uid, kb_id, kind, title, stage, source_kind, source_ref, conversation_id, created_at, tended_at) VALUES
+               (1, 'M1', 2, 'full', '国富论', 2, 'concept_text', 'T1', NULL, 't', 't'),
+               (2, 'M2', 1, 'web', '一页网页', 1, 'web_page', '7', NULL, 't', 't'),
+               (3, 'M3', 1, 'answer', '旧回答', 0, 'conversation', 'C1', 1, 't', 't'),
+               (4, 'M4', 1, 'note', '旧笔记', 0, NULL, NULL, NULL, 't', 't'),
+               (5, 'M5', 2, 'excerpt', '旧摘录', 0, NULL, NULL, NULL, 't', 't'),
+               (6, 'M6', 1, 'file', '对话里存的', 0, 'conversation', 'C1', 1, 't', 't');
+             INSERT INTO kb_members (kb_id, material_id, added_at) VALUES (2, 1, 't'), (1, 1, 't'), (1, 2, 't'), (1, 3, 't');
+             INSERT INTO passages (id, material_id, seq, text) VALUES (11, 1, 0, '分工'), (12, 1, 1, '市场'), (13, 2, 0, '网页'), (14, 3, 0, '回答'), (15, 4, 0, '笔记');
+             INSERT INTO kb_folders (path, kb, added_at) VALUES ('/x', 'K1', 't');
+             INSERT INTO settings (key, value) VALUES ('kb.v11', '1'), ('kb.inbox', 'K2'), ('keep', '留着');",
+        )
+        .unwrap();
+        assert_eq!(migrate(&mut c, MIGRATIONS, &backups).unwrap(), latest());
+        let ids = |sql: &str| -> Vec<i64> { c.prepare(sql).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
+        assert_eq!(ids("SELECT id FROM kb_materials ORDER BY id"), [1, 2], "回答、笔记、摘录、对话里存的都删了");
+        assert_eq!(ids("SELECT id FROM passages ORDER BY id"), [11, 12, 13], "原文的段落编号不变");
+        assert_eq!(ids("SELECT id FROM knowledge_bases"), [1], "只剩一层");
+        assert_eq!(ids("SELECT DISTINCT kb_id FROM kb_materials"), [1]);
+        let (name, note): (String, String) = c.query_row("SELECT name, note FROM knowledge_bases", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((name.as_str(), note.as_str()), ("原文", ""));
+        let tables = crate::transfer::table_names(&c).unwrap();
+        assert!(!tables.iter().any(|t| t == "kb_members" || t == "kb_folders"));
+        for (table, column) in [("conversations", "kbs"), ("projects", "kbs"), ("kb_materials", "stage")] {
+            assert!(!crate::transfer::columns(&c, table).unwrap().iter().any(|col| col == column), "{table}.{column}");
+        }
+        let keys = |k: &str| crate::metadata::setting(&c, k).unwrap();
+        assert_eq!((keys("kb.v11"), keys("kb.inbox"), keys("keep").as_deref()), (None, None, Some("留着")));
+        let bad: i64 = c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(bad, 0, "外键都对得上");
+        assert!(backup::list(&backups).unwrap().iter().any(|b| b.label == "before-v38"));
     }
 
     /// 真实的升级路径：第 1 版库里已有数据 → 升到清库之前那一版，数据不丢、先做 before-v2 备份、新列为空。

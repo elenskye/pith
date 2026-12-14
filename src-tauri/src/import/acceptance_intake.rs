@@ -67,7 +67,7 @@ fn real_intake_acceptance() {
         Ok((m, Meter::new(&root, 5.0)))
     };
     let http: Arc<dyn Http> = Arc::new(Ureq::new(None));
-    let read = |p: &Path| crate::kb::to_library::read_first_pages(p);
+    let read = |p: &Path| crate::import::intake::identify::read_first_pages(p);
     let clock = intake::now_secs;
     let cancel = AtomicBool::new(false);
     let deps = Deps { http: http.as_ref(), make_model: &make, read_pages: &read, now: &clock, cancel: &cancel };

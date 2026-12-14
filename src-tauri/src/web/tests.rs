@@ -63,17 +63,15 @@ fn a_fetched_page_is_kept_cut_into_numbered_blocks_and_can_be_saved() {
     let cites = state.with_db(|c| cite::cites(c, &[w])).unwrap();
     assert_eq!((cites[0].kind.as_str(), cites[0].text.as_str()), ("网页", b.text.as_str()));
     assert!(cites[0].loc.starts_with("fixture.example.invalid") && cites[0].loc.contains(&b.label) && cites[0].loc.contains("取于"), "{}", cites[0].loc);
-    assert_eq!((cites[0].url.as_deref(), cites[0].web_page, cites[0].material.as_ref()), (Some(p.final_url.as_str()), Some(page), None));
-    assert!(cite::with_sources(&format!("说法 [W{}]。", b.id), &cites).contains(&p.final_url));
-    let kb = state.with_db(|c| crate::kb::store::kb_create(c, "随手存", "", "2026-11-26T10:00:00.000Z")).unwrap();
-    let m = state.with_db(|c| crate::kb::store::save_web(c, page, &kb, None, "2026-11-26T10:00:00.000Z")).unwrap();
+    assert_eq!((cites[0].url.as_deref(), cites[0].web_page, cites[0].material.as_ref()), (Some(p.final_url.as_str()), Some(page), cites[0].material.as_ref()));
+    let m = state.with_db(|c| crate::kb::store::plant_web(c, page, "2026-11-26T10:00:00.000Z")).unwrap();
     assert_eq!((m.kind.as_str(), m.source_kind.as_deref()), ("web", Some("web_page")));
     assert_eq!(m.passages as usize, blocks.len(), "知识库里的块就是那一页的块");
-    assert_eq!(state.with_db(|c| crate::kb::store::save_web(c, page, &kb, None, "2026-11-26T11:00:00.000Z")).unwrap().uid, m.uid, "再存只是照料");
+    assert_eq!(state.with_db(|c| crate::kb::store::plant_web(c, page, "2026-11-26T11:00:00.000Z")).unwrap().uid, m.uid, "再存只是照料");
     let cites = state.with_db(|c| cite::cites(c, &[w])).unwrap();
     assert_eq!(cites[0].material.as_deref(), Some(m.uid.as_str()));
     // 存进去以后按词找得到，知识库的页边注带着网址
-    let f = crate::kb::retrieve::search(&state, &crate::local::LocalModels::new(crate::local::Mode::Off, "/nonexistent".into()), "失业率", &[kb], 3).unwrap();
+    let f = crate::kb::retrieve::search(&state, &crate::local::LocalModels::new(crate::local::Mode::Off, "/nonexistent".into()), "失业率", 3).unwrap();
     assert!(!f.hits.is_empty() && f.hits[0].source.url.as_deref() == Some(p.final_url.as_str()), "{:?}", f.hits.iter().map(|h| h.source.title.clone()).collect::<Vec<_>>());
 }
 
@@ -91,7 +89,7 @@ fn only_urls_that_came_up_in_the_conversation_are_fetched() {
     let web = kit(&s);
     assert!(fetch(&web, &state, BULLETIN, None, FetchArgs::default(), &never).is_ok());
     // 同一段对话：下一回造的工具也记得（站主的话、取回过的网页从库里重新记）
-    let conv = state.with_db(|c| crate::chat::store::create(c, "问失业率", &[], None, None, "2026-11-30T10:00:00.000Z")).unwrap();
+    let conv = state.with_db(|c| crate::chat::store::create(c, "问失业率", None, None, "2026-11-30T10:00:00.000Z")).unwrap();
     state.with_db(|c| crate::chat::store::add_message(c, &conv, "you", &json!({ "text": format!("{BULLETIN} 这里的数对吗") }), "2026-11-30T10:00:00.000Z")).unwrap();
     let texts = state.with_db(|c| seen_texts(c, &conv)).unwrap();
     assert!(texts.iter().any(|t| t.contains(BULLETIN)));
@@ -264,7 +262,7 @@ fn real_pages_fetch_render_and_find() {
 }
 
 #[test]
-fn a_planted_url_is_refetched_into_the_same_material_and_keeps_unchanged_passages() {
+fn each_fetched_snapshot_keeps_its_own_material_and_passage_ids() {
     let (_dir, state, ..) = library_with_books("web-plant");
     let never = AtomicBool::new(false);
     let seen = || {
@@ -272,24 +270,20 @@ fn a_planted_url_is_refetched_into_the_same_material_and_keeps_unchanged_passage
         s.add(BULLETIN);
         s
     };
-    let kb = state.with_db(|c| crate::kb::store::kb_create(c, "收网页", "", "2026-11-30T10:00:00Z")).unwrap();
     let first = mock(&state.paths.root, seen(), Arc::new(net::Fixtures { round: 1 }));
     let a = fetch(&first, &state, BULLETIN, None, FetchArgs { fresh: true, ..Default::default() }, &never).unwrap();
-    let (m, updated) = state.with_db(|c| crate::kb::store::plant_web(c, a, &kb, "2026-11-30T10:00:00Z")).unwrap();
-    assert!(!updated);
+    let m = state.with_db(|c| crate::kb::store::plant_web(c, a, "2026-11-30T10:00:00Z")).unwrap();
     assert_eq!((m.kind.as_str(), m.url.as_deref()), ("web", Some(BULLETIN)));
     let before = state.with_db(|c| crate::kb::passages::all(c, m.id)).unwrap();
     assert!(before.iter().all(|p| p.anchor.is_some()) && before.iter().any(|p| !p.loc.is_empty()));
-    // 网页改了一个数、再种一次：同一份材料指向新的一版，没改的段 id 不变
+    // 网页改了一个数、再种一次：新快照有自己的材料，旧段落仍能引用
     let second = mock(&state.paths.root, seen(), Arc::new(net::Fixtures { round: 2 }));
     let b = fetch(&second, &state, BULLETIN, None, FetchArgs { fresh: true, ..Default::default() }, &never).unwrap();
     assert_ne!(a, b);
-    let (again, updated) = state.with_db(|c| crate::kb::store::plant_web(c, b, &kb, "2026-11-30T11:00:00Z")).unwrap();
-    assert!(updated);
-    assert_eq!((again.uid.as_str(), again.source_ref.as_deref()), (m.uid.as_str(), Some(b.to_string().as_str())));
-    let after = state.with_db(|c| crate::kb::passages::all(c, m.id)).unwrap();
-    let kept = before.iter().filter(|p| after.iter().any(|q| q.id == p.id && q.text == p.text)).count();
-    assert!(kept > 0 && kept < before.len(), "没改的段留着 id，改了数的那段换了：{kept}/{}", before.len());
+    let again = state.with_db(|c| crate::kb::store::plant_web(c, b, "2026-11-30T11:00:00Z")).unwrap();
+    assert_ne!(again.uid, m.uid);
+    assert_eq!(again.source_ref, Some(b.to_string()));
+    assert_eq!(state.with_db(|c| crate::kb::passages::all(c, m.id)).unwrap(), before);
 }
 
 #[test]

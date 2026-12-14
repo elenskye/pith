@@ -2,7 +2,7 @@
 import { createContext, useContext } from "react";
 import type { SkillId } from "@/shared/ipc";
 
-export type Screen = "chat" | "kb" | "lib" | "set";
+export type Screen = "chat" | "lib" | "set";
 
 /** 对话屏看的是什么：首页（null）、一段对话、一本书 */
 export type ChatTarget =
@@ -21,7 +21,7 @@ export const SET_PAGES: [SetSection, string][] = [
   ["projects", "项目"],
   ["agent", "Agent"],
   ["plugins", "插件"],
-  ["kb", "知识库与检索"],
+  ["kb", "检索"],
   ["keys", "API 接口"],
   ["cli", "命令行工具"],
   ["engine-tools", "引擎工具"],
@@ -47,9 +47,7 @@ export type Nav = {
   openChat: (t: ChatTarget) => void;
   setSection: SetSection;
   openSettings: (s: SetSection) => void;
-  /** 知识库：哪个库、哪份材料、读到哪一段（空串：照旧） */
-  kb: { uid: string | null; material: string | null; passage: number | null };
-  openKb: (uid: string | null, material?: string | null, passage?: number | null) => void;
+  openSource: (material: string, passage?: number | null) => void;
   /** 文献库：选中一条、看待确认的补全 */
   openLibrary: (r: LibRequest) => void;
   openItem: (id: number) => void;
@@ -59,8 +57,6 @@ export type Nav = {
   /** 文献库的标签树（两指往右滑叫出来） */
   tags: boolean;
   openPalette: () => void;
-  /** 存进知识库：种子从 from 飞到顶栏的知识库图标 */
-  seed: (from: Element | null) => void;
   /** 换配色：湖面波纹从 (x, y) 漾开（颜色从同一点洇开在 shared/theme 的 saveLook） */
   lake: (x: number, y: number) => void;
   say: (text: string) => void;

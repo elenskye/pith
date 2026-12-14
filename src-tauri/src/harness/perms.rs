@@ -37,7 +37,6 @@ pub enum Level {
 #[serde(rename_all = "lowercase")]
 pub enum Writes {
     Library,
-    Kb,
     Chat,
     Project,
 }
@@ -48,8 +47,6 @@ pub enum Writes {
 pub enum Undo {
     /// 文献库的 ⌘Z（`edit::undo`）
     Library,
-    /// 知识库：撤销这一步（移出那个库、阶段改回；不删原件）
-    Kb,
     /// 这段对话的设置改回去
     Chat,
     /// 项目：撤销这一回（快照）
@@ -99,9 +96,6 @@ pub fn label(name: &str) -> &'static str {
         "library_merge" => "合并重复",
         "library_trash" => "移进回收站",
         "library_complete" => "补全条目",
-        "kb_add" => "种进知识库",
-        "kb_place" => "放进另一个库",
-        "kb_stage" => "改生长阶段",
         "chat_preset" => "换预设",
         "undo_round" => "撤销这一回",
         "project_init" => "起项目",

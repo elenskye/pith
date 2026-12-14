@@ -28,7 +28,6 @@ pub struct Project {
     /// Pith 在空文件夹里写了骨架；false：只挂上
     pub initialized: bool,
     /// 引用的知识库
-    pub kbs: Vec<String>,
     /// 挂的其他文件夹
     pub folders: Vec<Folder>,
     /// 主文件夹不在了
@@ -47,7 +46,6 @@ pub struct New {
     pub kind: Option<String>,
     pub root: String,
     pub initialized: bool,
-    pub kbs: Vec<String>,
 }
 
 /// 改一个项目（没给的不动）
@@ -58,15 +56,13 @@ pub struct Patch {
     pub slug: Option<String>,
     /// 空字符串：清掉
     pub kind: Option<String>,
-    pub kbs: Option<Vec<String>>,
 }
 
-const COLS: &str = "id, uid, name, slug, kind, root, initialized, kbs, created_at, updated_at";
+const COLS: &str = "id, uid, name, slug, kind, root, initialized, created_at, updated_at";
 
 fn row(c: &Connection, r: &rusqlite::Row) -> rusqlite::Result<Project> {
     let id: i64 = r.get(0)?;
     let root: String = r.get(5)?;
-    let kbs: String = r.get(7)?;
     let mut st = c.prepare_cached("SELECT path, writable FROM project_folders WHERE project_id = ?1 ORDER BY id")?;
     let folders = st
         .query_map([id], |f| {
@@ -82,10 +78,9 @@ fn row(c: &Connection, r: &rusqlite::Row) -> rusqlite::Result<Project> {
         missing: !std::path::Path::new(&root).is_dir(),
         root,
         initialized: r.get::<_, i64>(6)? != 0,
-        kbs: serde_json::from_str(&kbs).unwrap_or_default(),
         folders,
-        created_at: r.get(8)?,
-        updated_at: r.get(9)?,
+        created_at: r.get(7)?,
+        updated_at: r.get(8)?,
     })
 }
 
@@ -113,8 +108,8 @@ pub fn insert(c: &Connection, p: &New, now: &str) -> Result<String, String> {
         None => new_uid()?,
     };
     c.execute(
-        "INSERT INTO projects (uid, name, slug, kind, root, initialized, kbs, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
-        params![uid, p.name, p.slug, p.kind, p.root, p.initialized as i64, serde_json::to_string(&p.kbs).map_err(err)?, now],
+        "INSERT INTO projects (uid, name, slug, kind, root, initialized, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        params![uid, p.name, p.slug, p.kind, p.root, p.initialized as i64, now],
     )
     .map_err(|e| if e.to_string().contains("UNIQUE") { "这个文件夹已经是一个项目了。".to_string() } else { err(e) })?;
     Ok(uid)
@@ -138,9 +133,6 @@ pub fn update(c: &Connection, uid: &str, p: &Patch, now: &str) -> Result<Project
             return Err(format!("没有「{kind}」这种类型。"));
         }
         c.execute("UPDATE projects SET kind = ?2 WHERE id = ?1", params![id, (!kind.is_empty()).then_some(kind)]).map_err(err)?;
-    }
-    if let Some(kbs) = &p.kbs {
-        c.execute("UPDATE projects SET kbs = ?2 WHERE id = ?1", params![id, serde_json::to_string(kbs).map_err(err)?]).map_err(err)?;
     }
     c.execute("UPDATE projects SET updated_at = ?2 WHERE id = ?1", params![id, now]).map_err(err)?;
     tx.commit()?;
@@ -235,7 +227,7 @@ mod tests {
         let c = crate::db::tests::memory_db();
         let now = "2026-12-04T08:00:00.000Z";
         let uid = insert(&c, &New { name: "旧名".into(), slug: "old".into(), kind: Some("work".into()), root: "/tmp/pith-store-patch".into(), ..Default::default() }, now).unwrap();
-        let bad = Patch { name: Some("新名".into()), slug: Some("new".into()), kind: Some("nope".into()), ..Default::default() };
+        let bad = Patch { name: Some("新名".into()), slug: Some("new".into()), kind: Some("nope".into()) };
         assert!(update(&c, &uid, &bad, now).is_err());
         let p = get(&c, &uid).unwrap();
         assert_eq!((p.name.as_str(), p.slug.as_str()), ("旧名", "old"));

@@ -1,0 +1,180 @@
+//! 文献库 PDF、解析好的书、Studio 原件自动进入同一层。
+
+use std::collections::BTreeSet;
+use std::fs::{self, Metadata};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::{Db, files, pdf, store::{self, Material}};
+use crate::common::{Tx, err, new_uid};
+use crate::studio::Studio;
+
+pub fn home(c: &Connection) -> Result<i64, String> {
+    if let Some(id) = c.query_row("SELECT id FROM knowledge_bases ORDER BY id LIMIT 1", [], |r| r.get(0)).optional().map_err(err)? {
+        return Ok(id);
+    }
+    c.query_row(
+        "INSERT INTO knowledge_bases (uid, name, created_at, updated_at) VALUES (?1, '原文', ?2, ?2) RETURNING id",
+        params![new_uid()?, crate::text::now_iso()], |r| r.get(0),
+    ).map_err(err)
+}
+
+pub fn book(c: &Connection, uid: &str, now: &str) -> Result<(), String> {
+    if store::by_source(c, "concept_text", uid)?.is_some() {
+        return Ok(());
+    }
+    let info = c.query_row("SELECT title, language, meta FROM concept_texts WHERE uid = ?1", [uid], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+    }).optional().map_err(err)?;
+    let Some((title, language, meta)) = info else { return Ok(()) };
+    let meta: serde_json::Value = serde_json::from_str(&meta).unwrap_or_default();
+    let creator = meta.get("creators").or_else(|| meta.get("authors")).and_then(|v| v.get(0)).and_then(|v| v.as_str()).unwrap_or("");
+    let language = match language.as_str() { "zh" => "中文", "en" => "英文", other => other };
+    let sub = [creator, language, "带段落号"].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    store::material_add(c, &Material {
+        kind: "full".into(), title: if title.trim().is_empty() { "（没有书名）".into() } else { title },
+        sub, source_kind: Some("concept_text".into()), source_ref: Some(uid.into()), ..Default::default()
+    }, now)?;
+    Ok(())
+}
+
+/// 只接收 Sources 内的普通路径。监听器和初次扫描都跳过隐藏文件、资源目录和符号链接。
+pub fn source_metadata(studio: &Studio, rel: &str) -> Option<Metadata> {
+    if rel != "Sources" && !rel.starts_with("Sources/") {
+        return None;
+    }
+    studio.abs(rel)?;
+    let mut path = studio.root.clone();
+    let mut meta = None;
+    for part in rel.split('/') {
+        if part.starts_with('.') {
+            return None;
+        }
+        path.push(part);
+        let m = fs::symlink_metadata(&path).ok()?;
+        if m.is_symlink() || (m.is_dir() && part.ends_with(".assets")) {
+            return None;
+        }
+        meta = Some(m);
+    }
+    meta
+}
+
+/// 启动或换库时全量同步。每份材料单独加锁、提交，文件读取和解析交给锁外的 Sources 扫描。
+pub fn sync(db: &impl Db, studio: &Studio, cancel: &AtomicBool) -> Result<(), String> {
+    let (pdfs, books) = db.with(|c| {
+        let mut st = c.prepare(&format!("SELECT attachment_id FROM ({}) x
+            WHERE NOT EXISTS (SELECT 1 FROM kb_materials m WHERE m.source_kind = 'attachment'
+              AND m.source_ref = CAST(x.attachment_id AS TEXT) AND EXISTS (SELECT 1 FROM passages WHERE material_id = m.id))", pdf::SOURCES)).map_err(err)?;
+        let pdfs = st.query_map([], |r| r.get::<_, i64>(0)).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
+        let mut st = c.prepare("SELECT uid FROM concept_texts t WHERE NOT EXISTS
+            (SELECT 1 FROM kb_materials m WHERE m.source_kind = 'concept_text' AND m.source_ref = t.uid)").map_err(err)?;
+        let books = st.query_map([], |r| r.get::<_, String>(0)).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
+        Ok((pdfs, books))
+    })?;
+    let now = crate::text::now_iso();
+    for id in pdfs {
+        if cancel.load(Ordering::Relaxed) { return Ok(()) }
+        db.with(|c| {
+            let tx = Tx::begin(c)?;
+            if let Some(m) = pdf::ensure(&tx, id, &now)? && m.passages == 0 {
+                super::passages::sync(&tx, m.id)?;
+            }
+            tx.commit()
+        })?;
+    }
+    for uid in books {
+        if cancel.load(Ordering::Relaxed) { return Ok(()) }
+        db.with(|c| {
+            let tx = Tx::begin(c)?;
+            book(&tx, &uid, &now)?;
+            tx.commit()
+        })?;
+    }
+    sync_paths(db, studio, &["Sources"], cancel)
+}
+
+/// 普通事件只遍历受影响的路径。目录事件也处理该目录下已消失的文件。
+pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &AtomicBool) -> Result<(), String> {
+    let mut files = BTreeSet::new();
+    for &rel in paths {
+        let mut stack = vec![rel.to_string()];
+        while let Some(rel) = stack.pop() {
+            if cancel.load(Ordering::Relaxed) { return Ok(()) }
+            if let Some(m) = source_metadata(studio, &rel) {
+                if m.is_dir() {
+                    let path = studio.root.join(&rel);
+                    let entries = match fs::read_dir(&path) {
+                        Ok(entries) => entries,
+                        Err(e) => {
+                            eprintln!("读不了 {}：{e}", path.display());
+                            continue;
+                        }
+                    };
+                    stack.extend(entries.filter_map(Result::ok).filter_map(|e| studio.rel(&e.path())));
+                } else if m.is_file() {
+                    files.insert(rel);
+                }
+            }
+        }
+        let known = db.with(|c| {
+            let mut st = c.prepare("SELECT DISTINCT copy_path FROM kb_files WHERE copy_path = ?1 OR copy_path LIKE ?1 || '/%'").map_err(err)?;
+            st.query_map([rel], |r| r.get::<_, String>(0)).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)
+        })?;
+        files.extend(known);
+    }
+
+    let now = crate::text::now_iso();
+    for rel in files {
+        if cancel.load(Ordering::Relaxed) { break }
+        let Some(path) = studio.abs(&rel) else { continue };
+        let meta = source_metadata(studio, &rel).filter(Metadata::is_file);
+        let web = db.with(|c| c.query_row("SELECT id FROM web_pages WHERE path = ?1 ORDER BY id LIMIT 1", [&rel], |r| r.get::<_, i64>(0)).optional().map_err(err))?;
+        if let Some(page) = web {
+            if meta.is_some() {
+                db.with(|c| {
+                    let tx = Tx::begin(c)?;
+                    store::plant_web(&tx, page, &now)?;
+                    tx.commit()
+                })?;
+            }
+            continue;
+        }
+        let old = db.with(|c| files::at_path(c, &path.to_string_lossy(), &rel))?;
+        let Some(meta) = meta else {
+            if let Some(old) = old {
+                db.with(|c| {
+                    c.execute("UPDATE kb_files SET missing_at = COALESCE(missing_at, ?2) WHERE id = ?1", params![old.id, now]).map_err(err)?;
+                    Ok(())
+                })?;
+            }
+            continue;
+        };
+        if files::Format::of(&rel).is_none() {
+            continue;
+        }
+        let modified = meta.modified().ok().map(files::iso);
+        let owned = old.as_ref().filter(|f| f.path == path.to_string_lossy() && f.copy_path.as_deref() == Some(&rel));
+        if paths == ["Sources"] && owned.is_some_and(|f| f.missing_at.is_none() && f.bytes == meta.len() as i64 && f.modified == modified) {
+            continue;
+        }
+        match files::read(&path, owned.map(|f| f.sha256.as_str())) {
+            Ok(parsed) => {
+                if cancel.load(Ordering::Relaxed) { break }
+                db.with(|c| {
+                    if let Some(r) = parsed {
+                        let tx = Tx::begin(c)?;
+                        files::plant(&tx, studio, &r, &rel, old.as_ref(), &now)?;
+                        tx.commit()?;
+                    } else if let Some(f) = owned {
+                        c.execute("UPDATE kb_files SET missing_at = NULL, modified = ?2 WHERE id = ?1", params![f.id, modified]).map_err(err)?;
+                    }
+                    Ok(())
+                })?;
+            }
+            Err(e) => eprintln!("原文「{rel}」读取失败：{e}"),
+        }
+    }
+    Ok(())
+}

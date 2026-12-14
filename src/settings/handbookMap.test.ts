@@ -10,8 +10,8 @@ const LOOP: Handbook["loop"] = [
   { id: "split", name: "拆", uses: [{ kind: "tool", id: "update_plan", label: "update_plan" }] },
   { id: "find", name: "找", uses: [{ kind: "tool", id: "kb_search", label: "kb_search" }] },
   { id: "read", name: "读", uses: [{ kind: "tool", id: "kb_read", label: "kb_read" }, { kind: "feature", id: "engine", label: "引擎" }] },
-  { id: "write", name: "写", uses: [{ kind: "tool", id: "deliver", label: "deliver" }] },
-  { id: "keep", name: "留", uses: [{ kind: "feature", id: "kb", label: "知识库" }] },
+  { id: "write", name: "写", uses: [{ kind: "tool", id: "word_create", label: "word_create" }] },
+  { id: "keep", name: "留", uses: [{ kind: "tool", id: "conversation_read", label: "conversation_read" }] },
 ];
 
 test("six stations sit on the ring: first top-left, last top-right, symmetric, the loop closes over the top", () => {

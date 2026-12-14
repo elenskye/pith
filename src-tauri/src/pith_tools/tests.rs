@@ -97,12 +97,10 @@ pub(super) fn example_data(state: &AppState) {
                 .unwrap(),
             )?;
             crate::search::update(c, &docs)?;
-            let kb = store::kb_create(c, "研究", "", NOW)?;
             let material = store::material_add(
                 c,
                 &store::Material {
-                    kb,
-                    kind: "note".into(),
+                    kind: "full".into(),
                     title: "抽样资料".into(),
                     ..Default::default()
                 },
@@ -205,9 +203,8 @@ fn specs_and_examples() {
 fn read_source_keeps_focus_and_resumes_at_next_passage() {
     let (_dir, state) = fixture("pith-read-continuation", Mode::Off);
     let (material, ids) = state.with_db(|c| {
-        let kb = store::kb_create(c, "研究", "", NOW)?;
         let material = store::material_add(c, &store::Material {
-            kb, kind: "note".into(), title: "长章".into(), ..Default::default()
+            kind: "full".into(), title: "长章".into(), ..Default::default()
         }, NOW)?.id;
         let blocks = ["长".repeat(read::CHAPTER_BUDGET + 100), "目标段。".into(), "最后一段。".into()]
             .map(|text| passages::Block {

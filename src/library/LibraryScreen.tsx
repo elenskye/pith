@@ -10,7 +10,6 @@ import { ItemList, type Selection } from "@/library/ItemList";
 import { DetailPane } from "@/library/ItemDetail";
 import { Collections } from "@/library/Collections";
 import { TagTree } from "@/library/TagTree";
-import { PlantDialog, type PlantWhat } from "@/library/PlantPdfs";
 import { IntakeRows, useIntake, useIntakeDrop, useIntakePaste } from "@/library/IntakeRows";
 import { ITEM_TYPE_OPTIONS, itemTypeLabel } from "@/library/labels";
 import type { Scope } from "@/library/scope";
@@ -61,13 +60,6 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
   const drop = useIntakeDrop(intake);
   useIntakePaste(intake);
   const [scope, setScope] = useState<Scope>({ kind: "all" });
-  // 右键「种进知识库…」（集合、选中的文献，1.2.0 第 3 期）
-  const [plant, setPlant] = useState<PlantWhat | null>(null);
-  useEffect(() => {
-    const on = (e: Event) => setPlant((e as CustomEvent<PlantWhat>).detail);
-    window.addEventListener("pith:plant-pdfs", on);
-    return () => window.removeEventListener("pith:plant-pdfs", on);
-  }, []);
   const [tags, setTags] = useState<string[]>([]);
   const [selection, setSelection] = useState<Selection[]>([]);
   // 从别处跳来看的那一条：列表滚到它（每次跳来一个新对象，同一条再跳一次也滚）
@@ -228,7 +220,6 @@ export function LibraryScreen({ request, onDone }: { request: LibRequest | null;
         </button>
         {panel && <DetailPane selection={selection} onSelection={setSelection} scope={scope} />}
       </aside>
-      {plant && <PlantDialog what={plant} onClose={() => setPlant(null)} />}
       {drop.over && <div className="lib-drop" aria-hidden="true" />}
     </div>
   );

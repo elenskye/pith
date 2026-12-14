@@ -1034,7 +1034,7 @@ export type UsageSummary = {
   conversationUsd: number | null;
 };
 
-// ---------- 对话、提示词、知识库（1.1.0 起回答是 Agent 循环，src-tauri/src/harness/） ----------
+// ---------- 对话、提示词、原文层（1.1.0 起回答是 Agent 循环，src-tauri/src/harness/） ----------
 
 /** 技能：对话里点名用（/），跑的还是原来的那套流程 */
 export type SkillId = "format";
@@ -1064,25 +1064,24 @@ export type ChatCite = {
   translation?: string | null;
   translationLoc?: string | null;
   material?: string | null;
-  kb?: string | null;
   passage?: number | null;
   item?: number | null;
-  /** 网页（1.1.0 第 4 期，回答里的 [W12]）：网址、取回的那一页（存进知识库用） */
+  /** 网页（1.1.0 第 4 期，回答里的 [W12]）：网址、取回的那一页 */
   url?: string | null;
   webPage?: number | null;
   /** 出自文献库的 PDF（1.2.0 第 3 期）：附件、物理页码；「在阅读器里打开」跳到那一页、亮出这一段 */
   attachment?: number | null;
   pdfPage?: number | null;
-  /** 出自种进知识库的本机 PDF（1.3.0 第 5 期，`kb_files.id`）：「在阅读器里打开」只看 */
+  /** 出自原文层的本机 PDF（1.3.0 第 5 期，`kb_files.id`）：「在阅读器里打开」只看 */
   file?: number | null;
-  /** 这一段后面的图（1.3.0）：网页里的、知识库里的（`api.pictureUrl`） */
+  /** 这一段后面的图（1.3.0）：网页和本机原文里的（`api.pictureUrl`） */
   images?: KbPicture[];
-  /** 出自种进知识库的本机文件（1.3.0 第 3 期）：「打开原文件」 */
+  /** 出自原文层的本机文件（1.3.0 第 3 期）：「打开原文件」 */
   openFile?: boolean;
   /** 是哪一段（P123 / W45，2.0.3）：n 是整段对话连着编的号，同一段在这一支里同一个号 */
   handle?: string;
 };
-export type ChatDelivery = { kind: string; title: string; desc: string; meta: string; kb: { uid: string; name: string } | null; body?: string };
+export type ChatDelivery = { kind: string; title: string; desc: string; meta: string; body?: string };
 /** ASK 卡（2.0.0 第 5 期，照 Claude Code 的 AskUserQuestion）：1–4 题；kind 是 spend：花钱的确认，只有「允许 / 不要」；confirm（第 6 期）：挂文件夹、撤销时文件又被改过这类 Pith 自己要问的，只有给的几项。
  *  id：这张卡的号（旧的卡没有），回答时带回去，后端核对答的是不是这一张 */
 export type AskChoice = { label: string; description?: string; preview?: string };
@@ -1099,7 +1098,7 @@ export type ChangeSpend = { usd: number | null; overBudget: boolean; what: strin
 export type ChangeAnswer = { kind: "change"; checked: string[] };
 /** 一回里问过的一张：答了带回答；retired：没回答、直接说了别的 */
 export type ChatAsked = { card: AskCard; callId: string; answer?: AskAnswer | ChangeAnswer | null; retired?: boolean };
-/** 回答里的改动行（2.0.0 第 14 期）：Auto 做的、改库卡确认后做的，一次调用一行；summary 是整句（「加减标签 · 改了 3 条」「种进知识库 · 已经在了」）；
+/** 回答里的改动行（2.0.0 第 14 期）：Auto 做的、改库卡确认后做的，一次调用一行；summary 是整句（「加减标签 · 改了 3 条」）；
  *  undoable：能不能撤（没改成什么的不能，不画「撤销」）；undone：撤过了 */
 export type ChatChange = { id: string; tool: string; summary: string; undoable: boolean; undone: boolean };
 /** 写的工具的权限（2.0.0 第 14 期）：never 模型看不到、ask 出改库卡、auto 直接做 */
@@ -1111,12 +1110,12 @@ export type PermRow = {
   /** 插件的中文名（plugin.json 的 pith.title） */
   pluginTitle: string;
   label: string;
-  writes: "library" | "kb" | "chat" | "project";
-  undo: "library" | "kb" | "chat" | "round" | "none";
+  writes: "library" | "chat" | "project";
+  undo: "library" | "chat" | "round" | "none";
   level: PermLevel;
   fixed: boolean;
 };
-/** 提议写的项目技能（propose_skill）：点「存」才写进 path；saved 是存进去的位置 */
+/** 提议写的项目技能（propose_skill）：点「存」才写进 path；saved 是保存路径 */
 export type ChatSkillCard = { name: string; description: string; body: string; path: string; replaces: boolean; saved?: string };
 /** 技能（2.0.0 第 5 期，plugins.rs）：origin 是 plugin:<插件>、user、project */
 export type SkillFile = { name: string; description: string; title: string; origin: string; path: string | null; icon?: string };
@@ -1142,7 +1141,7 @@ export type ChatBody = {
   delivery?: ChatDelivery | null;
   /** 这一回改了项目里的哪些文件（2.0.0 第 6 期）：回答下面「撤销」 */
   undo?: ChatUndo | null;
-  /** 这一回改了文献库、知识库的哪几次（2.0.0 第 14 期）：一行「改了 3 条 · 撤销」 */
+  /** 这一回更改了哪些文献库条目（2.0.0 第 14 期）：一行「改了 3 条 · 撤销」 */
   changes?: ChatChange[];
   /** 任务清单（2.0.0 第 11 期） */
   plan?: ChatPlanItem[];
@@ -1191,7 +1190,7 @@ export type ChatRef = { kind: "chat"; uid: string; title: string };
 export type ChatLive = { run: string; steps: ChatStep[]; text: string; startedAt: string; ask?: AskCard | null; plan?: ChatPlanItem[]; changes?: ChatChange[]; into?: number | null };
 /** pending：等着你回答的 ASK 卡（点过停、App 重开过；正在回答时看 chatLive 的 ask） */
 /** preset：输入框下面换过的预设（只这段，2.0.0 第 15 期）；null 跟着默认预设。presetEffective：实际用的预设 id */
-export type Chat = Omit<ChatSummary, "uid"> & { uid: string; kbs: string[]; messages: ChatMessage[]; running: boolean; pending?: AskCard | null; summaries?: ChatSummaryMark[]; preset: string | null; presetEffective: string };
+export type Chat = Omit<ChatSummary, "uid"> & { uid: string; messages: ChatMessage[]; running: boolean; pending?: AskCard | null; summaries?: ChatSummaryMark[]; preset: string | null; presetEffective: string };
 
 // ---------- 项目（src-tauri/src/project/） ----------
 
@@ -1206,7 +1205,6 @@ export type Project = {
   root: string;
   /** Pith 在空文件夹里写了骨架；false：只挂上 */
   initialized: boolean;
-  kbs: string[];
   folders: ProjectFolder[];
   /** 主文件夹不在了 */
   missing: boolean;
@@ -1218,7 +1216,7 @@ export type ProjectKind = { id: string; name: string; line: string; questions: {
 /** home：新项目默认建在哪（`<Studio>/Projects`） */
 export type ProjectSetup = { kinds: ProjectKind[]; home: string; snapshots: boolean };
 export type ProjectCreated = { project: Project; how: "initialized" | "attached" | "relinked"; wrote: string[] };
-export type ProjectPatch = Partial<{ name: string; slug: string; kind: string; kbs: string[] }>;
+export type ProjectPatch = Partial<{ name: string; slug: string; kind: string }>;
 /** 提示词（2.0.0 第 8 期，prompts.rs） */
 export type Prompt = { uid: string; name: string; body: string; updatedAt: string };
 /** 斜杠命令（Pith 自己的）：这一句前面加一段固定的指示 */
@@ -1228,7 +1226,7 @@ export type ChatCommand = "init" | (string & {});
 
 /** 研究的循环六站：问 拆 找 读 写 留 */
 export type LoopId = "ask" | "split" | "find" | "read" | "write" | "keep";
-/** 一站靠的一样：工具、App 的功能（知识库、引擎的读工具） */
+/** 一站靠的一样：工具、App 的功能（如引擎的读工具） */
 export type LoopUse = { kind: "tool" | "feature"; id: string; label: string };
 /** 一个工具：effect 是只读 read、会写 write（改库、改文件、出新文件）、花钱 paid（付费的服务） */
 export type HandbookTool = { name: string; plugin: string; effect: "read" | "write" | "paid" };
@@ -1246,43 +1244,28 @@ export type Handbook = {
   skills: HandbookSkill[];
 };
 
-export type KnowledgeBase = { uid: string; name: string; note: string; count: number; createdAt: string };
-
-/** 十一种记录（1.3.0 第 4 期加了图片） */
-export type MaterialKind = "full" | "excerpt" | "note" | "web" | "file" | "scan" | "concept" | "report" | "wonder" | "answer" | "image";
+export type MaterialKind = "full" | "web" | "file" | "scan" | "image";
 
 export type Material = {
   uid: string;
-  /** 在一个库里列的时候是那个库；别的时候是它的家（第一次种进的库） */
-  kb: string;
-  /** 它在哪几个知识库里（1.1.0 起一份材料能进几个库） */
-  kbs: string[];
   kind: MaterialKind;
   title: string;
   sub: string;
   body: string;
-  stage: number;
-  /** concept_text / web_page / attachment（文献库的 PDF，1.2.0）/ conversation */
+  /** concept_text / web_page / attachment / file */
   sourceKind: string | null;
   sourceRef: string | null;
-  conversation: string | null;
   createdAt: string;
   tendedAt: string;
   /** 切成了几块（书是段落数） */
   passages: number;
-  /** 网页快照的网址（对话里存的、种进来的网址，存下的网页里写着的原网址；1.3.0） */
   url?: string | null;
-  /** 图片材料自己那张图（`api.kbImageUrl`，1.3.0 第 4 期） */
   picture?: number | null;
-  /** 种进来的本机文件：再导文件夹时发现原文件不在了（什么时候，1.3.0 第 5 期） */
   missing?: string | null;
-  /** 文献库里的条目（文献库的 PDF、解析好的书、导入文献库建的） */
   item?: number | null;
-  /** 能「导入文献库」的：pdf 种进来的本机 PDF / paper 网页文献页；导过了、不能导是 null */
-  toLibrary?: "pdf" | "paper" | null;
 };
 
-/** 知识库的一块（书是一段：段落号、页码、所在的章） */
+/** 原文层的一块（书是一段，带段落号、页码和所在的章） */
 export type KbPassage = {
   id: number;
   seq: number;
@@ -1300,37 +1283,10 @@ export type KbPassage = {
   /** 位置的写法（1.3.0：「〈小标题〉第 3 段」「第 120–135 行」「00:12:03–00:12:30」）；空的照段落号、页码写 */
   loc: string;
 };
-/** 知识库里的一张图（1.3.0 第 4 期）：web 是种进来的网页的图，kb 是 EPUB、Markdown 里插的图、图片材料自己那张 */
+/** 网页图、文档插图或原图 */
 export type KbPicture = { kind: "web" | "kb"; id: number; caption: string };
-/** 种进知识库的本机文件（1.3.0 第 3 期）：原文件在哪、格式、引擎读出的元数据 */
+/** 本机原文件的路径、格式和元数据 */
 export type KbFile = { id: number; path: string; name: string; format: string; sha256: string; ext: string; bytes: number; modified: string | null; meta: Record<string, unknown>; missingAt?: string | null; attachmentId?: number | null };
-/** 种一个本机文件的结果：new 新种的 / updated 文件改过了、更新了同一份 / same 已经有同样的一份 / library 是文献库里的那份 PDF（1.3.0 第 5 期）/
- *  kept 已经导入文献库的 PDF 改过了，文献库里那份没换 / failed 读不了（error 是为什么） */
-export type KbFilePlanted = { name: string; status: "new" | "updated" | "same" | "library" | "kept" | "failed"; material: Material | null; error: string | null };
-/** 「种进来 › 文件…」认的扩展名（1.3.0 第 5 期起有 PDF，2.0.3 起有表格；和 Rust 的 `kb::files::Format::of` 一致） */
-export const KB_FILE_EXTENSIONS = ["txt", "text", "md", "markdown", "rtf", "srt", "vtt", "html", "htm", "xhtml", "docx", "doc", "epub", "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "csv", "tsv", "xlsx", "xlsm", "xls", "xlsb", "ods"];
-/** 文件夹扫一遍的清单（1.3.0 第 5 期）：要读的（新的、改过的）、没改的几份、每种几份、原文件不在了的、跳过的和为什么 */
-export type KbFolderScan = {
-  folder: string;
-  name: string;
-  todo: { path: string; rel: string; format: string; bytes: number; status: "new" | "changed" }[];
-  same: number;
-  kinds: { label: string; count: number }[];
-  missing: { rel: string; title: string }[];
-  skipped: { rel: string; why: string }[];
-  known: boolean;
-  truncated: boolean;
-};
-/** 种完一个文件夹：每份的结果、停了没有、还剩几份、原文件不在了的几份 */
-export type KbFolderDone = { planted: KbFilePlanted[]; stopped: boolean; left: number; missing: number };
-/** 种文件夹的进度（`kb-folder-progress` 事件） */
-export type KbFolderProgress = { folder: string; done: number; total: number; name: string };
-/** 导过的文件夹 */
-export type KbFolder = { path: string; name: string; kb: string; addedAt: string; plantedAt: string | null; files: number; missing: number; exists: boolean };
-/** 导入文献库的一份：new 建了条目 / joined 加到同一个 DOI 的条目 / same 文献库里已有这份 PDF / failed；via 条目信息从哪来 */
-export type KbImported = { material: string; title: string; status: "new" | "joined" | "same" | "failed"; item: number | null; via: "model" | "doi" | "file" | "paper" | null; pdf: boolean; note: string | null; costUsd: number };
-/** 种文献库的 PDF 进知识库的结果：新种的、已经在的（放进了这个库）、后台还没读完的、种不了的 */
-export type KbPlanted = { added: number; joined: number; waiting: number; skipped: number; material: Material | null };
 /** 阅读器里亮出一段：那一页上的框（PDF 坐标：pt、左下原点） */
 export type PdfRect = { x: number; y: number; width: number; height: number };
 export type KbMarks = { attachment: number; page: number; rects: PdfRect[] };
@@ -1347,7 +1303,6 @@ export type KbView = {
   images?: Record<string, KbPicture[]>;
   picture?: KbPicture | null;
 };
-/** 知识库的检索索引：能读的块一共多少、已经有向量的多少 */
 /** 文献库的 PDF 读到哪了（1.2.0）：files 按内容算（同一个文件只算一次）；current 是正在读的那份 */
 export type PdfIndexStatus = {
   files: number;
@@ -1385,19 +1340,18 @@ export type WatchFolder = { id: number; path: string; enabled: boolean; missing:
 export type KbIndexStatus = { total: number; done: number; running: boolean; error: string | null; model: string | null; issue: string | null; materials: number };
 
 export const api = {
-  // 对话、角色、知识库
+  // 对话和原文层
   chatList: () => invoke<ChatSummary[]>("chat_list"),
   chatGet: (uid: string) => invoke<Chat>("chat_get", { uid }),
   /** 在跑的对话（对话历史里标出来，2.0.0 第 7 期） */
   chatRunning: () => invoke<string[]>("chat_running"),
   /** skill 是 null：Pith 在后台回答（running，轮询 chatLive）；点名了技能：先建对话，技能跑起来以后 chatLink */
   /** preset：首页发第一句前在输入框下面换过的（这段对话的覆盖）；null 用对话默认预设 */
-  chatStart: (text: string, kbs: string[], skill: SkillId | null, project: string | null = null, command: ChatCommand | null = null, refs: ChatRef[] = [], preset: string | null = null) =>
-    invoke<Chat>("chat_start", { text, kbs, skill, project, command, refs, preset }),
+  chatStart: (text: string, skill: SkillId | null, project: string | null = null, command: ChatCommand | null = null, refs: ChatRef[] = [], preset: string | null = null) =>
+    invoke<Chat>("chat_start", { text, skill, project, command, refs, preset }),
   /** 输入框下面换预设（2.0.0 第 15 期）：只这段对话；null 跟回默认预设 */
   chatSetPreset: (uid: string, preset: string | null) => invoke<Chat>("chat_set_preset", { uid, preset }),
-  /** kbs：这一句在输入框里勾的知识库（换掉这段对话的）；null 不动 */
-  chatSend: (uid: string, text: string, kbs: string[] | null = null, command: ChatCommand | null = null, refs: ChatRef[] = []) => invoke<Chat>("chat_send", { uid, text, kbs, command, refs }),
+  chatSend: (uid: string, text: string, command: ChatCommand | null = null, refs: ChatRef[] = []) => invoke<Chat>("chat_send", { uid, text, command, refs }),
   /** 正在回答的那一回到哪了；没在回答是 null */
   chatLive: (uid: string) => invoke<ChatLive | null>("chat_live", { uid }),
   chatStop: (uid: string) => invoke<void>("chat_stop", { uid }),
@@ -1440,68 +1394,29 @@ export const api = {
   /** 对话提示词（设置 › Agent） */
   chatPromptGet: () => invoke<string>("chat_prompt_get"),
   chatPromptSet: (prompt: string) => invoke<string>("chat_prompt_set", { prompt }),
-  kbList: () => invoke<KnowledgeBase[]>("kb_list"),
-  kbCreate: (name: string, note: string) => invoke<string>("kb_create", { name, note }),
-  kbUpdate: (uid: string, name: string, note: string) => invoke<void>("kb_update", { uid, name, note }),
-  kbDelete: (uid: string) => invoke<void>("kb_delete", { uid }),
-  kbMaterials: (kb: string | null) => invoke<Material[]>("kb_materials", { kb }),
-  /** kb 是空串：种进第一个知识库，没有就建「随手存」 */
-  kbMaterialAdd: (material: Partial<Material> & { kind: MaterialKind; title: string }) => invoke<Material>("kb_material_add", { material: { kb: "", sub: "", body: "", stage: 0, sourceKind: null, sourceRef: null, conversation: null, ...material } }),
-  kbMaterialUpdate: (uid: string, title: string, body: string, stage: number) => invoke<Material>("kb_material_update", { uid, title, body, stage }),
-  /** 从一个库里拿掉（kb 空着：哪个库都不要了）；哪个库都没有了就删掉 */
-  kbMaterialDelete: (uid: string, kb: string | null) => invoke<void>("kb_material_delete", { uid, kb }),
-  /** 再放进一个库 */
-  kbMaterialLink: (uid: string, kb: string) => invoke<Material>("kb_material_link", { uid, kb }),
+  kbMaterial: (uid: string) => invoke<Material>("kb_material", { uid }),
   /** 读一份材料的原文：给了段落读它那一章，给了章（目录下标）读那一章 */
   kbRead: (material: string, unit: number | null, passage: number | null) => invoke<KbView>("kb_read", { material, unit, passage }),
-  /** 段落编号在哪份材料、哪个库（面板里点 [P123]）；不在了是 null */
-  kbPassageWhere: (passage: number) => invoke<{ kb: string; material: string } | null>("kb_passage_where", { passage }),
+  /** 段落编号在哪份材料（面板里点 [P123]）；不在了是 null */
+  kbPassageWhere: (passage: number) => invoke<{ material: string } | null>("kb_passage_where", { passage }),
   kbIndexStatus: () => invoke<KbIndexStatus>("kb_index_status"),
   pdfIndexStatus: () => invoke<PdfIndexStatus>("pdf_index_status"),
   pdfIndexPause: (paused: boolean) => invoke<PdfIndexStatus>("pdf_index_pause", { paused }),
-  /** 对话里取回的一页存进知识库（网页快照）；kb 空着：第一个知识库 */
-  kbSaveWeb: (page: number, kb: string | null, conversation: string | null) => invoke<Material>("kb_save_web", { page, kb, conversation }),
   promptList: () => invoke<Prompt[]>("prompt_list"),
   /** name 空着：取正文第一行 */
   promptSave: (name: string, body: string) => invoke<Prompt>("prompt_save", { name, body }),
   promptUpdate: (uid: string, name: string | null, body: string | null) => invoke<Prompt>("prompt_update", { uid, name, body }),
   promptDelete: (uid: string) => invoke<void>("prompt_delete", { uid }),
-  /** 种本机文件进知识库（1.3.0 第 3 期）：一份一份读，读不了的写明为什么；kb 空着：第一个知识库 */
-  kbPlantFiles: (kb: string | null, paths: string[]) => invoke<KbFilePlanted[]>("kb_plant_files", { kb, paths }),
-  /** 种一个网址进知识库（网页快照）：以前种过、存过同一个网址就重抓、更新同一份。返回（材料, 是不是更新了以前的） */
-  kbPlantUrl: (kb: string | null, url: string) => invoke<[Material, boolean]>("kb_plant_url", { kb, url }),
   kbFileInfo: (material: string) => invoke<KbFile | null>("kb_file_info", { material }),
-  /** 用系统默认的程序打开原文件（不在了开存进来的那一份） */
+  /** 用系统默认的程序打开原文件（原路径不可用时打开保留的副本） */
   kbOpenFile: (material: string) => invoke<void>("kb_open_file", { material }),
-  /** 文件夹进知识库（1.3.0 第 5 期）：先扫一遍列清单（不读内容） */
-  kbFolderScan: (folder: string) => invoke<KbFolderScan>("kb_folder_scan", { folder }),
-  /** 种进清单里的（一份一份，`kb-folder-progress` 报进度，`kbFolderStop` 停） */
-  kbFolderPlant: (kb: string | null, folder: string, paths: string[]) => invoke<KbFolderDone>("kb_folder_plant", { kb, folder, paths }),
-  kbFolderStop: () => invoke<void>("kb_folder_stop"),
-  kbFolders: () => invoke<KbFolder[]>("kb_folders"),
-  pickKbFolder: async () => {
-    const got = await open({ directory: true, multiple: false, title: "选择要种进来的文件夹" });
-    return typeof got === "string" ? got : null;
-  },
-  /** 知识库里的本机 PDF、网页文献页导入文献库；kb：文献页取回的 PDF 种进哪个库；collection：新条目放进哪个集合 */
-  kbToLibrary: (kb: string | null, materials: string[], collection: number | null) => invoke<KbImported[]>("kb_to_library", { kb, materials, collection }),
-  /** 阅读器只看种进知识库的本机 PDF（1.3.0 第 5 期） */
   kbFileReader: (file: number) => invoke<ReaderDoc>("kb_file_reader", { file }),
   kbFileFind: (file: number, query: string) => invoke<ReaderFound>("kb_file_find", { file, query }),
   kbFilePdfAnnotations: (file: number, page: number) => invoke<ReadAnnotation[]>("kb_file_pdf_annotations", { file, page }),
   kbFileOpen: (file: number) => invoke<void>("kb_file_open", { file }),
   kbFileUrl: (file: number) => convertFileSrc(`kb-file/${file}`, "rl-file"),
-  pickKbFiles: async () => {
-    const got = await open({ directory: false, multiple: true, title: "选择要种进来的文件", filters: [{ name: "txt、Markdown、RTF、字幕、存下的网页、Word、EPUB、PDF、图片、表格", extensions: KB_FILE_EXTENSIONS }] });
-    return got === null ? [] : Array.isArray(got) ? got : [got];
-  },
   /** 在后台补齐向量 */
   kbIndexStart: () => invoke<KbIndexStatus>("kb_index_start"),
-  /** 能种进知识库的：解析好的书、文献库的 PDF */
-  kbCandidates: () => invoke<Material[]>("kb_candidates"),
-  /** 种文献库的 PDF 进知识库：几份附件、一条文献的 PDF、或一个集合里现在有的 PDF（1.2.0 第 3 期）；kb 空着：第一个知识库 */
-  kbPlantPdfs: (kb: string | null, what: { attachments?: number[]; item?: number; collection?: number; includeChildren?: boolean }) =>
-    invoke<KbPlanted>("kb_plant_pdfs", { kb, attachments: what.attachments ?? null, item: what.item ?? null, collection: what.collection ?? null, includeChildren: what.includeChildren ?? null }),
   /** 一段在它那一页上的框（引用的「在阅读器里打开」亮出这一段） */
   kbPassageMarks: (passage: number) => invoke<KbMarks>("kb_passage_marks", { passage }),
   appInfo: () => invoke<AppInfo>("app_info"),
@@ -1576,8 +1491,7 @@ export const api = {
   notesGet: (id: number) => invoke<NoteDetail>("notes_get", { id }),
   /** 文件库里的文件（rl-file 协议，按附件 id，不暴露本机路径） */
   fileUrl: (id: number) => convertFileSrc(String(id), "rl-file"),
-  /** 知识库里的图（1.3.0 第 4 期）；pictureUrl：一段后面的图，网页里的（rl-file 协议的 web-image/，只给下载好的）或知识库里的 */
-  kbImageUrl: (id: number) => convertFileSrc(`kb-image/${id}`, "rl-file"),
+  /** 原文层的图走 rl-file 协议，网页图和本地图用各自的路径 */
   pictureUrl: (p: { kind: string; id: number }) => (p.kind === "kb" ? convertFileSrc(`kb-image/${p.id}`, "rl-file") : convertFileSrc(`web-image/${p.id}`, "rl-file")),
   /** PDF 里的超链接交给系统浏览器（只认 http(s) / mailto） */
   openUrl: (url: string) => invoke<void>("app_open_url", { url }),

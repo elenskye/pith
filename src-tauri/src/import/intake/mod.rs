@@ -11,7 +11,7 @@
 //!   都没有、有可信的题名 → Crossref 按题名搜前 3 条，只认题名完全相同、第一作者或年份对得上的那条。断网、限流 → `next_try`
 //!   往后推（1、5、15、60 分钟），先往下走到 write 用手里有的入库，回头补空的。
 //! - **model**（花钱）：还缺题名、作者、年份里的一样，用「导入文献库」那一格读第一页（断网先入库的，回头补完还缺也来这一步）。这一次超过 $3、或最近 24 小时
-//!   `kb_import` 加上这次超过 $20 → `needs_you`（`spend`）。读不出题名 → `needs_you`（`unrecognized`）。
+//!   `intake` 加上这次超过 $20 → `needs_you`（`spend`）。读不出题名 → `needs_you`（`unrecognized`）。
 //! - **write**：题名（归一）+ 年份撞上已有的 → `needs_you`（`duplicate`）。不然建条目（`source = 'intake'`）或补已有的；
 //!   字段照来源的先后（`user` 永远不动；`lookup` 换得掉 `file`、`model`；`model` 换得掉 `file`），记进 `field_sources`。
 //!   PDF 在库锁外先复制进文件库（原文件不动），锁里只写行。一次打开只在第一次写库前备一份（`before-intake`，和「导入前」分开留）。
@@ -36,6 +36,7 @@ use crate::metadata::{FoundCreator, Identifier};
 use crate::search::DocRef;
 use crate::text;
 
+pub(crate) mod identify;
 mod card;
 mod merge;
 mod run;
@@ -692,7 +693,7 @@ fn arxiv_bare(s: &str) -> Option<String> {
 
 /// 字里的（DOI, arXiv, ISBN）
 pub fn ids_in(s: &str) -> (Option<String>, Option<String>, Option<String>) {
-    let doi = crate::kb::to_library::find_doi(s).and_then(|d| text::normalize_doi(&d));
+    let doi = crate::import::intake::identify::find_doi(s).and_then(|d| text::normalize_doi(&d));
     let arxiv = arxiv_in(s);
     let isbn = ISBN_RE.captures_iter(s).filter_map(|c| c.get(1)).find_map(|m| crate::metadata::isbn_checked(&m.as_str().replace(' ', "")));
     (doi, arxiv, isbn)
@@ -864,7 +865,7 @@ fn isbn10_of(isbn13: &str) -> Option<String> {
 /// 同一个标识的条目已在库里（不在回收站）。只比信得过的标识（前两页里认到、没核过的不比）
 fn by_ids(c: &Connection, f: &Found) -> Result<Option<i64>, String> {
     if let Some(d) = &f.doi
-        && let Some(i) = crate::kb::to_library::item_by_doi(c, d)?
+        && let Some(i) = crate::import::intake::identify::item_by_doi(c, d)?
     {
         return Ok(Some(i));
     }
@@ -1200,7 +1201,7 @@ fn core_missing(f: &Found) -> bool {
 /// 这个 purpose 最近 24 小时花了多少
 fn spent_today(meter: &Meter, now: i64) -> f64 {
     let since = iso(now - 86400);
-    meter.ledger.all().unwrap_or_default().iter().filter(|c| c.purpose == crate::kb::to_library::PURPOSE && c.at.as_str() >= since.as_str()).map(|c| c.cost_usd).sum()
+    meter.ledger.all().unwrap_or_default().iter().filter(|c| c.purpose == crate::import::intake::identify::PURPOSE && c.at.as_str() >= since.as_str()).map(|c| c.cost_usd).sum()
 }
 
 /// model：还缺题名、作者、年份的，读第一页（花钱的过门槛先问）
@@ -1211,7 +1212,7 @@ fn model(g: &Guard, deps: &Deps, j: &mut Job, stamp: &str) -> Result<bool, Strin
         to_write(g, j)?;
         return Ok(false);
     }
-    let Some(req) = crate::kb::to_library::ask_request(&j.label, &j.found.page) else {
+    let Some(req) = crate::import::intake::identify::ask_request(&j.label, &j.found.page) else {
         // 没有字可读（不是 PDF、扫描页也没认出字）
         if best_title(&j.found).is_none() { unrecognized(g, j)? } else { to_write(g, j)? }
         return Ok(false);
@@ -1225,7 +1226,7 @@ fn model(g: &Guard, deps: &Deps, j: &mut Job, stamp: &str) -> Result<bool, Strin
             return Ok(false);
         }
     };
-    let worst = crate::kb::to_library::ask_worst_usd(m.as_ref(), &meter, &req);
+    let worst = crate::import::intake::identify::ask_worst_usd(m.as_ref(), &meter, &req);
     // 价目里没有这个模型的价（算出来是 0）：算不出要花多少，照规矩先问（模拟模型用的也是清单里的价）
     let quote = (worst > 0.0).then_some(worst);
     let today = spent_today(&meter, (deps.now)());
@@ -1236,7 +1237,7 @@ fn model(g: &Guard, deps: &Deps, j: &mut Job, stamp: &str) -> Result<bool, Strin
         return Ok(false);
     }
     j.found.model_tried = true;
-    match crate::kb::to_library::ask_model(m.as_ref(), &meter, &j.label, &j.found.page, deps.cancel) {
+    match crate::import::intake::identify::ask_model(m.as_ref(), &meter, &j.label, &j.found.page, deps.cancel) {
         Ok((Some(meta), _)) => {
             j.found.model = Some(Got { item_type: meta.item_type, fields: meta.fields, creators: meta.creators, detail: Some(m.spec().label.to_string()) });
         }

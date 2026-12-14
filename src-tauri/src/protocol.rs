@@ -100,13 +100,13 @@ pub fn locate_kb_image(c: &Connection, studio: &crate::studio::Studio, uri_path:
     })
 }
 
-/// `rl-file://localhost/kb-file/<kb_files.id>`：种进知识库的本机 PDF 存进来的那一份（1.3.0 第 5 期，阅读器只看）
+/// `rl-file://localhost/kb-file/<kb_files.id>`：Sources 里的本机 PDF（1.3.0 第 5 期，阅读器只看）
 pub fn locate_kb_file(c: &Connection, studio: &crate::studio::Studio, uri_path: &str) -> Option<Result<Located, Reply>> {
     let rest = uri_path.trim_start_matches('/').strip_prefix("kb-file/")?;
     let Some(id) = rest.split(['/', '?', '#']).next().and_then(|s| s.parse::<i64>().ok()) else { return Some(Err(Reply::error(400, "地址不对：应为 rl-file://localhost/kb-file/<id>"))) };
     Some(match crate::kb::files::file(c, id) {
         Err(e) => Err(Reply::error(500, &e)),
-        Ok(None) => Err(Reply::error(404, "知识库里没有这份文件")),
+        Ok(None) => Err(Reply::error(404, "原文里没有这份文件")),
         Ok(Some(f)) if f.format != "pdf" => Err(Reply::error(415, "这份不是 PDF")),
         Ok(Some(f)) => match crate::kb::files::stored(c, studio, &f) {
             Ok(path) => Ok(Located { path, mime: "application/pdf" }),

@@ -526,7 +526,7 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             continue;
         }
         let entries = if kind == "source" {
-            let found = retrieve::search(ctx.state, &ctx.state.local, q, &[], limit)?;
+            let found = retrieve::search(ctx.state, &ctx.state.local, q, limit)?;
             found.hits.into_iter().map(|hit| {
                 let p = hit.passage;
                 let target = format!("P{}", p.id);

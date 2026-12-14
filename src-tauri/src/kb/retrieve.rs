@@ -1,6 +1,5 @@
 //! 在知识库里找段落（`kb_search` 工具）：按意思（本机向量）+ 按词（FTS）→ 本机重排模型打分 → 前几段。
 //!
-//! - **范围**：这段对话勾的知识库；没勾就是全部。
 //! - **原著和译本**：书有对齐的译本（或原著）时，找到的一段带上对面的那几段（对照译文）；两边都找到的并成一条，原著在前。
 //!   中文问题、原著是英文时，重排比的是中译（同一种语言比得准）。
 //! - **退路**：本机模型用不了、或者范围里一块向量都还没有 → 只按词；重排用不了 → 按向量的相似度排。都会说明原因。
@@ -16,7 +15,7 @@ use super::{Db, index, store};
 use crate::common::err;
 use crate::local::{LocalModels, Svc, embed, rerank};
 
-const QUERY_TASK: &str = "Given a question, retrieve passages from the user's books, notes and reports that help answer it";
+const QUERY_TASK: &str = "Given a question, retrieve passages from the user's original sources that help answer it";
 const TOP_SEMANTIC: usize = 40;
 const TOP_KEYWORD: usize = 24;
 const POOL: usize = 64;
@@ -31,8 +30,6 @@ pub struct Source {
     pub kind: String,
     pub title: String,
     pub sub: String,
-    /// 家（打开知识库时去哪个库）
-    pub kb: String,
     /// 书在文献库里的条目（一步到文献库）
     pub item: Option<i64>,
     /// 网页快照的网址
@@ -43,17 +40,17 @@ pub struct Source {
     pub file: Option<String>,
     /// 种进来的本机文件（页边注里「打开原文件」）
     pub local_file: bool,
-    /// 种进知识库、还不在文献库的本机 PDF（`kb_files.id`，1.3.0 第 5 期）：模型用 `FILE-3` 读，阅读器只看
+    /// Sources 里、还不在文献库的本机 PDF（`kb_files.id`，1.3.0 第 5 期）：模型用 `FILE-3` 读，阅读器只看
     pub pdf_file: Option<i64>,
 }
 
 pub fn source(c: &Connection, material: i64) -> Result<Source, String> {
     #[allow(clippy::type_complexity)]
-    let (uid, kind, title, sub, kb, sk, sr, item_id): (String, String, String, String, String, Option<String>, Option<String>, Option<i64>) = c
+    let (uid, kind, title, sub, sk, sr, item_id): (String, String, String, String, Option<String>, Option<String>, Option<i64>) = c
         .query_row(
-            "SELECT m.uid, m.kind, m.title, m.sub, k.uid, m.source_kind, m.source_ref, m.item_id FROM kb_materials m JOIN knowledge_bases k ON k.id = m.kb_id WHERE m.id = ?1",
+            "SELECT m.uid, m.kind, m.title, m.sub, m.source_kind, m.source_ref, m.item_id FROM kb_materials m WHERE m.id = ?1",
             [material],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
         )
         .map_err(err)?;
     let item = match (sk.as_deref(), sr.as_deref()) {
@@ -84,7 +81,7 @@ pub fn source(c: &Connection, material: i64) -> Result<Source, String> {
     let row = super::files::of_source(c, sk.as_deref(), sr.as_deref())?;
     let local_file = row.is_some();
     let pdf_file = row.filter(|f| f.format == "pdf" && sk.as_deref() == Some(super::files::SOURCE)).map(|f| f.id);
-    Ok(Source { id: material, uid, kind, title, sub, kb, item, url, translation, file, local_file, pdf_file })
+    Ok(Source { id: material, uid, kind, title, sub, item, url, translation, file, local_file, pdf_file })
 }
 
 /// 书的对面（原著 ↔ 译本）：对面的材料、对齐、这一边是不是原著
@@ -163,33 +160,9 @@ pub struct Found {
     pub materials: usize,
 }
 
-/// 范围（知识库 uid → 材料 id）；没给就是全部（空）
-pub fn scope(c: &Connection, kbs: &[String]) -> Result<Vec<i64>, String> {
-    let mut out: Vec<i64> = Vec::new();
-    for kb in kbs {
-        let Ok(id) = store::kb_id(c, kb) else { continue };
-        let mut st = c.prepare("SELECT material_id FROM kb_members WHERE kb_id = ?1").map_err(err)?;
-        for m in st.query_map([id], |r| r.get::<_, i64>(0)).map_err(err)? {
-            let m = m.map_err(err)?;
-            if !out.contains(&m) {
-                out.push(m);
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn count(c: &Connection, scope: &[i64]) -> Result<usize, String> {
-    if !scope.is_empty() {
-        return Ok(scope.len());
-    }
-    c.query_row("SELECT COUNT(*) FROM kb_materials", [], |r| r.get::<_, i64>(0)).map(|n| n as usize).map_err(err)
-}
-
-fn vector_count(c: &Connection, model: &str, scope: &[i64]) -> Result<usize, String> {
+fn vector_count(c: &Connection, model: &str) -> Result<usize, String> {
     c.execute_batch("CREATE TABLE IF NOT EXISTS search.kb_vecs (passage_id INTEGER PRIMARY KEY, model TEXT NOT NULL, sig INTEGER NOT NULL, vec BLOB NOT NULL)").map_err(err)?;
-    let s = if scope.is_empty() { String::new() } else { format!(" AND p.material_id IN ({})", scope.iter().map(i64::to_string).collect::<Vec<_>>().join(",")) };
-    c.query_row(&format!("SELECT COUNT(*) FROM search.kb_vecs v JOIN passages p ON p.id = v.passage_id WHERE v.model = ?1{s}"), [model], |r| r.get::<_, i64>(0)).map(|n| n as usize).map_err(err)
+    c.query_row("SELECT COUNT(*) FROM search.kb_vecs v JOIN passages p ON p.id = v.passage_id WHERE v.model = ?1", [model], |r| r.get::<_, i64>(0)).map(|n| n as usize).map_err(err)
 }
 
 /// 一条候选：主的那段（原著在前）、对面的、相似度、怎么找到的
@@ -201,22 +174,19 @@ struct Cand {
     keyword: bool,
 }
 
-/// 在知识库里找。`kbs`：勾的知识库（空 = 全部）
-pub fn search(db: &impl Db, local: &LocalModels, query: &str, kbs: &[String], limit: usize) -> Result<Found, String> {
+/// 在原文里找段落。
+pub fn search(db: &impl Db, local: &LocalModels, query: &str, limit: usize) -> Result<Found, String> {
     let q = query.trim();
     if q.is_empty() {
         return Err("要给搜索词。".into());
     }
     let limit = limit.clamp(1, 30);
-    let (scope, materials) = db.with(|c| {
-        let s = scope(c, kbs)?;
-        Ok((s.clone(), count(c, &s)?))
-    })?;
-    if materials == 0 || (!kbs.is_empty() && scope.is_empty()) {
-        return Ok(Found { mode: "keyword", note: Some("勾的知识库里还没有材料。".into()), ..Default::default() });
+    let materials = db.with(|c| c.query_row("SELECT COUNT(*) FROM kb_materials", [], |r| r.get::<_, i64>(0)).map(|n| n as usize).map_err(err))?;
+    if materials == 0 {
+        return Ok(Found { mode: "keyword", note: Some("原文层里还没有材料。".into()), ..Default::default() });
     }
     let mut note: Option<String> = None;
-    let keyword = db.with(|c| index::keyword(c, q, &scope, TOP_KEYWORD))?;
+    let keyword = db.with(|c| index::keyword(c, q, &[], TOP_KEYWORD))?;
     // 按意思：本机向量模型能用、范围里有向量
     let mut semantic: Vec<(i64, f32)> = Vec::new();
     let mut mode = "keyword";
@@ -224,13 +194,13 @@ pub fn search(db: &impl Db, local: &LocalModels, query: &str, kbs: &[String], li
         Err(e) => note = Some(format!("{e}这次只按词找。")),
         Ok(m) => {
             let tag = m.vec_tag();
-            let (have, (todo, total)) = db.with(|c| Ok((vector_count(c, &tag, &scope)?, index::missing(c, &tag)?)))?;
+            let (have, (todo, total)) = db.with(|c| Ok((vector_count(c, &tag)?, index::missing(c, &tag)?)))?;
             if have == 0 {
-                note = Some("知识库的语义索引还没建好，这次只按词找；建好以后就是按意思找。".into());
+                note = Some("原文的语义索引还没建好，这次只按词找；建好以后就是按意思找。".into());
             } else {
                 match local.ensure(Svc::Embedding).and_then(|m| embed::embed(local, &m, &[q.to_string()], Some(QUERY_TASK)).map(|mut v| (m, v.remove(0)))) {
                     Ok((m, qv)) => {
-                        semantic = db.with(|c| index::nearest(c, &m.vec_tag(), &qv, &scope, TOP_SEMANTIC))?;
+                        semantic = db.with(|c| index::nearest(c, &m.vec_tag(), &qv, &[], TOP_SEMANTIC))?;
                         mode = "semantic";
                         if !todo.is_empty() {
                             note = Some(format!("语义索引还在建（{} / {} 段），没建到的这次只能按词找到。", total - todo.len(), total));
@@ -386,7 +356,7 @@ pub fn title_line(s: &Source) -> String {
 /// 检索结果写成给模型看的文字：每段前面是它的编号 [P123]
 pub fn format(q: &str, f: &Found) -> String {
     if f.hits.is_empty() {
-        let mut s = format!("知识库里没有找到和「{q}」有关的段落（范围里 {} 份材料）。", f.materials);
+        let mut s = format!("原文里没有找到和「{q}」有关的段落（范围里 {} 份材料）。", f.materials);
         if let Some(n) = &f.note {
             s.push_str(&format!("\n{n}"));
         }
@@ -398,7 +368,7 @@ pub fn format(q: &str, f: &Found) -> String {
         (_, true) => "按词找、重排过",
         _ => "按词找",
     };
-    let mut out = format!("知识库里和「{q}」最相关的 {} 段（{how}）：\n", f.hits.len());
+    let mut out = format!("原文里和「{q}」最相关的 {} 段（{how}）：\n", f.hits.len());
     if let Some(n) = &f.note {
         out.push_str(&format!("（{n}）\n"));
     }
@@ -424,7 +394,7 @@ pub fn pdf_at(p: &Passage) -> String {
     }
 }
 
-/// 同上；种进知识库的本机 PDF 的块：「· FILE-3 物理第 5 页」（pdf_read 也认 FILE 编号）
+/// 同上；Sources 里本机 PDF 的块：「· FILE-3 物理第 5 页」（pdf_read 也认 FILE 编号）
 pub fn pdf_at_of(p: &Passage, s: &Source) -> String {
     match (p.attachment, s.pdf_file, p.pdf_page) {
         (None, Some(f), Some(n)) => format!(" · {} 物理第 {n} 页", super::files::file_id(f)),
@@ -442,22 +412,17 @@ pub(crate) fn physical_page(p: &Passage, s: Option<&Source>) -> String {
 }
 
 /// 范围里有哪些材料（搜索词空着时给模型看）
-pub fn list_materials(c: &Connection, kbs: &[String]) -> Result<String, String> {
-    let scope = scope(c, kbs)?;
-    if !kbs.is_empty() && scope.is_empty() {
-        return Ok("勾的知识库里还没有材料。".into());
-    }
+pub fn list_materials(c: &Connection) -> Result<String, String> {
     let mut st = c
         .prepare("SELECT m.id, m.kind, m.title, m.sub, (SELECT COUNT(*) FROM passages p WHERE p.material_id = m.id AND p.role IN ('body','sidenote','note','guide')), m.source_kind, m.source_ref FROM kb_materials m ORDER BY m.tended_at DESC, m.id DESC")
         .map_err(err)?;
     #[allow(clippy::type_complexity)]
     let rows: Vec<(i64, String, String, String, i64, Option<String>, Option<String>)> =
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?;
-    let rows: Vec<_> = rows.into_iter().filter(|r| scope.is_empty() || scope.contains(&r.0)).collect();
     if rows.is_empty() {
-        return Ok("知识库里还没有材料。".into());
+        return Ok("原文层里还没有材料。".into());
     }
-    let mut out = format!("{}里有 {} 份材料：\n", if kbs.is_empty() { "知识库" } else { "勾的知识库" }, rows.len());
+    let mut out = format!("原文层有 {} 份材料：\n", rows.len());
     for (id, kind, title, sub, n, sk, sr) in rows.iter().take(60) {
         let sub = if sub.is_empty() { String::new() } else { format!(" {sub}") };
         let file = super::files::tool_id(c, sk.as_deref(), sr.as_deref())?.map(|f| format!(" · {f}")).unwrap_or_default();
@@ -491,16 +456,10 @@ pub fn list_materials(c: &Connection, kbs: &[String]) -> Result<String, String> 
 pub fn kind_name(kind: &str) -> &'static str {
     match kind {
         "full" => "书",
-        "excerpt" => "摘抄",
-        "note" => "笔记",
         "web" => "网页快照",
-        "file" => "本机文件",
         "scan" => "扫描件",
-        "concept" => "概念卡",
-        "report" => "调查报告",
-        "wonder" => "WonderLab",
         "image" => "图片",
-        _ => "存下的回答",
+        _ => "本机文件",
     }
 }
 

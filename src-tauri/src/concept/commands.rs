@@ -408,13 +408,16 @@ pub fn save_text(c: &Connection, backups: &Path, text: &Text, meta: &store::Meta
 
 /// 同 `save_text`，不备份：调用的人在事务外面先备份过了（知识库种 EPUB 整个在一个事务里，`VACUUM INTO` 不能在事务里跑）
 pub fn save_text_in(c: &Connection, text: &Text, meta: &store::Meta, attachment_id: Option<i64>, item_id: Option<i64>, sha256: &str, original_uid: Option<&str>) -> Result<String, String> {
+    let tx = crate::common::Tx::begin(c)?;
     let uid = new_uid()?;
     let now = apptext::now_iso();
-    store::text_save(c, &store::NewText { uid: &uid, item_id, attachment_id, source_sha256: sha256, text, meta: meta.clone(), original_uid, now: &now })?;
+    store::text_save(&tx, &store::NewText { uid: &uid, item_id, attachment_id, source_sha256: sha256, text, meta: meta.clone(), original_uid, now: &now })?;
     if let Some(o) = original_uid {
-        let original = store::text_load(c, o)?;
-        store::alignment_save(c, o, &uid, &align::align(&original, text), &now)?;
+        let original = store::text_load(&tx, o)?;
+        store::alignment_save(&tx, o, &uid, &align::align(&original, text), &now)?;
     }
+    crate::kb::layer::book(&tx, &uid, &now)?;
+    tx.commit()?;
     Ok(uid)
 }
 

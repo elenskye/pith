@@ -16,7 +16,6 @@ use crate::harness::ask::{Answer, Gate, Reply};
 use crate::harness::perms::{Applied, Level, Plan, Saved, Spend, Undo};
 use crate::harness::tools::{Env, Toolbox, TOOLS};
 use crate::harness::{self, AskCard, Ctx, Event, Limits, Outcome};
-use crate::kb::store::{self as kbs, Material};
 use crate::paths::DataPaths;
 
 const NOW: &str = "2026-12-05T10:00:00.000Z";
@@ -26,15 +25,12 @@ struct Fx {
     state: AppState,
     conv: String,
     items: Vec<i64>,
-    kb: String,
-    other: String,
-    material: i64,
 }
 
 fn fixture(name: &str) -> Fx {
     let dir = temp_dir(name);
     let state = AppState::init(DataPaths::new(dir.join("data")));
-    let (conv, items, kb, other, material) = state
+    let (conv, items) = state
         .with_db(|c| {
             let mut items = Vec::new();
             for t in ["Wealth of Nations", "Theory of Moral Sentiments", "Lectures on Jurisprudence"] {
@@ -43,21 +39,16 @@ fn fixture(name: &str) -> Fx {
                 items.push(i);
             }
             crate::search::rebuild(c).ok();
-            let kb = kbs::kb_create(c, "读书", "", NOW)?;
-            let other = kbs::kb_create(c, "就业", "", NOW)?;
-            let m = kbs::material_add(c, &Material { kb: kb.clone(), kind: "note".into(), title: "读书笔记".into(), body: "分工受市场范围限制。".into(), ..Default::default() }, NOW)?;
-            let id: i64 = c.query_row("SELECT id FROM kb_materials WHERE uid = ?1", [&m.uid], |r| r.get(0)).map_err(crate::common::err)?;
-            let conv = store::create(c, "整理", &[], None, None, NOW)?;
-            Ok((conv, items, kb, other, id))
+            let conv = store::create(c, "整理", None, None, NOW)?;
+            Ok((conv, items))
         })
         .unwrap();
-    Fx { _dir: dir, state, conv, items, kb, other, material }
+    Fx { _dir: dir, state, conv, items }
 }
 
 pub(super) fn chat_env<'a>(state: &'a AppState, conv: &str, cancel: &'a AtomicBool) -> env::ChatEnv<'a> {
     env::ChatEnv {
         state,
-        kbs: Vec::new(),
         conversation: Some(conv.into()),
         cancel,
         backfill: Box::new(|| {}),
@@ -184,7 +175,7 @@ const TIDY: &str = "把这几篇打上『就业』放进新集合";
 
 /// 存成这段对话里的一条回答（`chat_change_undo` 从这里找那一行）
 fn save(fx: &Fx, o: &Outcome) {
-    fx.state.with_db(|c| store::add_message(c, &fx.conv, "pith", &run::reply_body(o, "模拟", None, &[]), NOW).map(|_| ())).unwrap();
+    fx.state.with_db(|c| store::add_message(c, &fx.conv, "pith", &run::reply_body(o, "模拟", &[]), NOW).map(|_| ())).unwrap();
 }
 
 #[test]
@@ -194,7 +185,6 @@ fn never_tools_are_not_shown_to_the_model() {
     assert_eq!(tb.level("library_tag"), None);
     // 默认：能撤的 Auto、不能撤的 Ask
     assert_eq!(tb.level("library_collect"), Some(Level::Auto));
-    assert_eq!(tb.level("kb_stage"), Some(Level::Auto));
     assert_eq!(tb.level("chat_preset"), Some(Level::Auto));
     // 模型硬调也调不到
     let fx = fixture("perms-never");
@@ -326,7 +316,7 @@ fn trash_can_be_undone_and_there_is_no_tool_to_empty_it() {
     // 由权限管的就这 10 个：没有永久删除、清空回收站、删知识库、密钥、导入导出、备份
     let mut managed: Vec<&str> = TOOLS.iter().filter(|t| harness::perms::managed(t)).map(|t| t.name).collect();
     managed.sort();
-    assert_eq!(managed, ["chat_preset", "kb_add", "kb_place", "kb_stage", "library_collect", "library_complete", "library_merge", "library_tag", "library_trash", "library_update"]);
+    assert_eq!(managed, ["chat_preset", "library_collect", "library_complete", "library_merge", "library_tag", "library_trash", "library_update"]);
     for bad in ["empty", "purge", "delete", "backup", "import", "export", "key", "secret"] {
         assert!(!TOOLS.iter().any(|t| t.writes.is_some() && t.name.contains(bad)), "{bad}");
     }
@@ -373,12 +363,14 @@ fn a_tool_that_cannot_be_undone_cannot_be_set_to_auto() {
         .with_db(|c| {
             assert!(perms::set_in(c, "undo_round", Level::Ask).unwrap_err().contains("项目"), "项目里的规矩只看不改");
             assert!(perms::set_in(c, "nope", Level::Ask).is_err());
-            crate::metadata::put_setting(c, perms::KEY, Some(r#"{"retired_tool":"never","kb_place":"ask"}"#))?;
+            crate::metadata::put_setting(c, perms::KEY, Some(r#"{"retired_tool":"never","kb_place":"ask","kb_add":"auto","kb_stage":"never","deliver":"ask"}"#))?;
             let rows = perms::set_in(c, "library_tag", Level::Never)?;
             assert_eq!(rows.iter().find(|r| r.tool == "library_tag").unwrap().level, Level::Never);
             let saved = perms::load_in(c);
             assert!(!saved.contains_key("retired_tool"));
-            assert_eq!(saved.get("kb_place"), Some(&Level::Ask));
+            for retired in ["kb_place", "kb_add", "kb_stage", "deliver"] {
+                assert!(!saved.contains_key(retired));
+            }
             let rows = perms::rows(&saved);
             let row = |n: &str| rows.iter().find(|r| r.tool == n).unwrap().clone();
             assert_eq!(row("library_tag").level, Level::Never);
@@ -386,7 +378,6 @@ fn a_tool_that_cannot_be_undone_cannot_be_set_to_auto() {
             assert!(row("undo_round").fixed && row("undo_round").level == Level::Auto);
             assert!(row("project_init").fixed && row("project_init").level == Level::Ask);
             assert!(!row("library_tag").fixed);
-            assert_eq!(row("kb_place").plugin, "kb");
             assert_eq!(row("chat_preset").label, "换预设");
             Ok(())
         })
@@ -463,30 +454,6 @@ fn auto_still_passes_the_spend_threshold() {
     assert_eq!((env.spend_cards.lock().unwrap().len(), env.applied.load(Ordering::SeqCst)), (0, 1));
 }
 
-#[test]
-fn knowledge_base_steps_undo_without_deleting_the_original() {
-    let fx = fixture("perms-kb");
-    let cancel = AtomicBool::new(false);
-    let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
-    let seq = vec![("kb_place", json!({ "materials": [fx.material], "kb": "就业" })), ("kb_stage", json!({ "materials": [fx.material], "stage": 2 }))];
-    let (o, _) = go(&env, &toolbox(&[]), calls(seq), "整理知识库");
-    assert_eq!(o.changes.len(), 2, "{:?}", results(&o));
-    let m = || fx.state.with_db(|c| Ok(kbs::materials(c, None)?.into_iter().next().unwrap())).unwrap();
-    assert!(m().kbs.contains(&fx.other) && m().kbs.contains(&fx.kb));
-    assert_eq!(m().stage, 2);
-    save(&fx, &o);
-    perms::undo_change(&fx.state, &fx.conv, &o.changes[1].id).unwrap();
-    assert_eq!(m().stage, 0);
-    perms::undo_change(&fx.state, &fx.conv, &o.changes[0].id).unwrap();
-    assert_eq!(m().kbs, vec![fx.kb.clone()], "从「就业」移出，原来的库里还在");
-    // 没有这个库：试不过，原因交回
-    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("kb_place", json!({ "materials": [fx.material], "kb": "没有的库" }))]), "放");
-    assert!(results(&o)[0].contains("没有叫「没有的库」的知识库"), "{:?}", results(&o));
-    // 不在项目里：path 用不了
-    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("kb_add", json!({ "kb": "就业", "path": "a.md" }))]), "种");
-    assert!(results(&o)[0].contains("只在项目里"), "{:?}", results(&o));
-}
-
 /// 换预设（第 15 期）：换的是这段对话的（`conversations.preset`），撤销换回原来的——没换过就回到 NULL（跟着默认预设）
 #[test]
 fn switching_the_preset_can_be_switched_back() {
@@ -496,7 +463,7 @@ fn switching_the_preset_can_be_switched_back() {
     let now = conv().preset_effective;
     assert_eq!((conv().preset, now.as_str()), (None, crate::gateway::presets::DAILY), "新对话跟着默认预设");
     let other = setup.presets.iter().find(|p| p.id != now).unwrap().clone();
-    let other_conv = fx.state.with_db(|c| store::create(c, "别的", &[], None, None, NOW)).unwrap();
+    let other_conv = fx.state.with_db(|c| store::create(c, "别的", None, None, NOW)).unwrap();
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
     let (o, _) = go(&env, &toolbox(&[]), calls(vec![("chat_preset", json!({ "preset": other.name }))]), "换便宜点的");
@@ -567,7 +534,7 @@ fn a_change_card_answered_after_a_restart_is_done_from_the_saved_card() {
     let asked = o.asks[0].clone();
     assert_eq!(asked.card.kind, "change");
     assert!(fx.items.iter().all(|i| tags(&fx.state, *i).is_empty()), "停在卡上：库没改");
-    let body = run::reply_body(&o, "模拟", None, &[]);
+    let body = run::reply_body(&o, "模拟", &[]);
     let message = fx.state.with_db(|c| store::add_message_id(c, &fx.conv, "pith", &body, NOW)).unwrap();
     let results = vec![Part::ToolResult { call_id: asked.call_id.clone(), output: harness::ask::PLACEHOLDER.into(), is_error: false, images: Vec::new() }];
     let pending = store::Pending { message, call_id: asked.call_id.clone(), card: serde_json::to_value(&asked.card).unwrap(), results: serde_json::to_value(&results).unwrap() };
@@ -590,60 +557,6 @@ fn a_change_card_answered_after_a_restart_is_done_from_the_saved_card() {
     let merged = run::resumed(&body, &r, Outcome { changes: vec![row.unwrap()], ..Default::default() }, &tb);
     assert_eq!(merged.changes.len(), 1);
     assert_eq!(merged.asks[0].answer.as_ref().unwrap().checked, a.checked);
-}
-
-/// 种进来的网页（这段对话取回过的那一页，不联网）
-fn page(fx: &Fx, url: &str) -> i64 {
-    fx.state
-        .with_db(|c| {
-            let p = crate::web::store::NewPage { url, final_url: url, title: "Trust and Turnout", sha256: "abc", ext: "html", kind: "html", fetched_at: NOW, blocks: vec![crate::web::store::NewBlock { role: "body".into(), text: "Trust matters.".into(), ..Default::default() }], ..Default::default() };
-            crate::web::store::save(c, &p, Some(&fx.conv))
-        })
-        .unwrap()
-}
-
-fn kbs_of(fx: &Fx, uid: &str) -> Option<Vec<String>> {
-    fx.state.with_db(|c| Ok(kbs::material_get(c, uid).ok().map(|m| m.kbs))).unwrap()
-}
-
-#[test]
-fn undoing_a_fresh_plant_keeps_it_where_it_was_placed_later() {
-    let fx = fixture("perms-fresh");
-    let url = "https://example.org/trust";
-    page(&fx, url);
-    let cancel = AtomicBool::new(false);
-    let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
-    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("kb_add", json!({ "kb": "读书", "url": url }))]), "种");
-    assert_eq!(o.changes.len(), 1, "{:?}", results(&o));
-    assert!(o.changes[0].undoable);
-    save(&fx, &o);
-    let uid = o.changes[0].undo["steps"][0]["material"].as_str().unwrap().to_string();
-    assert_eq!(o.changes[0].undo["steps"][0]["fresh"], json!(true));
-    // 后来站主自己把它放进了「就业」
-    fx.state.with_db(|c| kbs::material_link(c, &uid, &fx.other, NOW).map(|_| ())).unwrap();
-    perms::undo_change(&fx.state, &fx.conv, &o.changes[0].id).unwrap();
-    assert_eq!(kbs_of(&fx, &uid), Some(vec![fx.other.clone()]), "只从「读书」移出，「就业」里的留着");
-    // 已经在「就业」里了：不出撤销，说已经在了
-    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("kb_add", json!({ "kb": "就业", "url": url }))]), "种");
-    assert!(!o.changes[0].undoable && o.changes[0].undo.is_null());
-    assert!(results(&o)[0].contains("已经在那个库里了"), "{:?}", results(&o));
-}
-
-#[test]
-fn a_fresh_plant_alone_is_removed_on_undo() {
-    let fx = fixture("perms-fresh-alone");
-    let url = "https://example.org/alone";
-    page(&fx, url);
-    let cancel = AtomicBool::new(false);
-    let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
-    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("kb_add", json!({ "kb": "读书", "url": url }))]), "种");
-    save(&fx, &o);
-    let uid = o.changes[0].undo["steps"][0]["material"].as_str().unwrap().to_string();
-    perms::undo_change(&fx.state, &fx.conv, &o.changes[0].id).unwrap();
-    assert_eq!(kbs_of(&fx, &uid), None);
-    // 原件（网页快照）还在
-    let left: i64 = fx.state.with_db(|c| c.query_row("SELECT COUNT(*) FROM web_pages", [], |r| r.get(0)).map_err(crate::common::err)).unwrap();
-    assert_eq!(left, 1);
 }
 
 #[test]
@@ -688,31 +601,6 @@ fn checking_items_into_a_new_collection_brings_its_creation_along() {
     let (o, _) = go(&env, &toolbox(&[("library_collect", Level::Ask)]), calls(vec![("library_collect", json!({ "collection": "就业", "add": fx.items }))]), "放进");
     assert_eq!(in_collection(&fx.state, "就业"), Some(3));
     assert!(results(&o)[0].contains("一起建了"), "{:?}", results(&o));
-}
-
-#[test]
-fn a_kb_batch_is_all_or_nothing() {
-    let fx = fixture("perms-kb-batch");
-    let second = fx.state.with_db(|c| {
-        let m = kbs::material_add(c, &Material { kb: fx.kb.clone(), kind: "note".into(), title: "第二份".into(), body: "x".into(), ..Default::default() }, NOW)?;
-        c.query_row("SELECT id FROM kb_materials WHERE uid = ?1", [&m.uid], |r| r.get::<_, i64>(0)).map(|id| (id, m.uid)).map_err(crate::common::err)
-    }).unwrap();
-    let cancel = AtomicBool::new(false);
-    // 卡出来以后，第二份被站主删了：真做时第二项失败，第一项也不留
-    let env = scripted(&fx.state, &fx.conv, &cancel, check(None));
-    let first_uid = fx.state.with_db(|c| c.query_row("SELECT uid FROM kb_materials WHERE id = ?1", [fx.material], |r| r.get::<_, String>(0)).map_err(crate::common::err)).unwrap();
-    // 计划先算好、再删第二份、再确认：用 harness 的 settle 走同一条路
-    let plan = env.change_plan("kb_place", &json!({ "materials": [fx.material, second.0], "kb": "就业" })).unwrap();
-    fx.state.with_db(|c| kbs::material_remove(c, &second.1, None)).unwrap();
-    let model = MockModel::with_brain(catalog::model("anthropic/claude-sonnet-5-5").unwrap(), calls(Vec::new()));
-    let mut meter = Meter::new(&temp_dir("perms-kb-batch-meter"), 30.0);
-    meter.now = || NOW.into();
-    let sink = |_e: Event| {};
-    let ctx = Ctx { model: &model, effort: None, meter: &meter, conversation: None, env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
-    let a = Answer { kind: "change".into(), checked: vec!["1".into(), "2".into()], ..Default::default() };
-    let (text, error, row) = harness::perms::settle(&ctx, &plan.card(), &a);
-    assert!(error && row.is_none(), "{text}");
-    assert_eq!(kbs_of(&fx, &first_uid), Some(vec![fx.kb.clone()]), "第一份也没放进去");
 }
 
 #[test]
@@ -830,26 +718,3 @@ fn items_trashed_or_collections_removed_after_the_card_are_skipped() {
     assert_eq!(fx.state.with_db(|c| c.query_row("SELECT COUNT(*) FROM collection_items", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap(), 0);
 }
 
-/// 项目里的文件种进知识库：确认时再认一遍，卡出来以后换成指向项目外面的软链接的不种
-#[test]
-fn a_project_file_swapped_for_an_outside_link_is_not_planted() {
-    let fx = fixture("perms-kb-file-link");
-    let root = fx._dir.join("proj");
-    std::fs::create_dir_all(&root).unwrap();
-    let root = root.canonicalize().unwrap();
-    std::fs::write(root.join("a.md"), "# 笔记\n\n分工。\n").unwrap();
-    let outside = fx._dir.join("secret.md");
-    std::fs::write(&outside, "# 外面\n\n不该进来。\n").unwrap();
-    let cancel = AtomicBool::new(false);
-    let mut env = chat_env(&fx.state, &fx.conv, &cancel);
-    env.files = Some(std::sync::Arc::new(crate::project::read::Files::new(vec![(root.clone(), true)])));
-    // 没换过的照种
-    let ok = env.change_plan("kb_add", &json!({ "kb": "读书", "path": "a.md" })).unwrap();
-    env.change_apply(&ok, &[]).unwrap();
-    let plan = env.change_plan("kb_add", &json!({ "kb": "就业", "path": "a.md" })).unwrap();
-    std::fs::remove_file(root.join("a.md")).unwrap();
-    std::os::unix::fs::symlink(&outside, root.join("a.md")).unwrap();
-    assert!(env.change_apply(&plan, &[]).unwrap_err().contains("都没做"));
-    let titles: Vec<String> = fx.state.with_db(|c| Ok(kbs::materials(c, None)?.into_iter().map(|m| m.title).collect())).unwrap();
-    assert!(!titles.iter().any(|t| t.contains("外面")), "{titles:?}");
-}

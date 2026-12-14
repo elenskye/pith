@@ -1,5 +1,5 @@
 // 设置 › 项目：列表（名字、类型的圆点、路径）；新建（选文件夹、类型、名字，用模板的默认回答，不经模型）；
-// 每个项目：挂的文件夹和只读 / 能改、引用的知识库、移除。规矩（套着、家目录、数据目录）在 Rust 里查，这里只显示它说的。
+// 每个项目：挂的文件夹和只读 / 能改、移除。规矩（套着、家目录、数据目录）在 Rust 里查，这里只显示它说的。
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { TriangleAlert, X } from "lucide-react";
@@ -119,7 +119,6 @@ function slugOf(name: string) {
 function ProjectDetail({ p, kinds, onChanged, onRemoved }: { p: Project; kinds: ProjectKind[]; onChanged: () => void; onRemoved: () => void }) {
   const ui = useUi();
   const nav = useNav();
-  const kbs = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
   /** 做成了返回 true（没做成已经说过了） */
   const run = async (f: () => Promise<unknown>) => {
     try {
@@ -149,7 +148,6 @@ function ProjectDetail({ p, kinds, onChanged, onRemoved }: { p: Project; kinds: 
     if (!ok || !(await run(() => api.projectRemove(p.uid)))) return;
     onRemoved();
   };
-  const toggleKb = (uid: string) => run(() => api.projectUpdate(p.uid, { kbs: p.kbs.includes(uid) ? p.kbs.filter((k) => k !== uid) : [...p.kbs, uid] }));
 
   return (
     <section className="max-w-[760px]">
@@ -189,14 +187,6 @@ function ProjectDetail({ p, kinds, onChanged, onRemoved }: { p: Project; kinds: 
           <button className="pith-link" onClick={addFolder}>
             ＋ 挂一个
           </button>
-        </dd>
-        <dt>知识库</dt>
-        <dd className="prj-kbs">
-          {(kbs.data ?? []).map((k) => (
-            <button key={k.uid} className={`pith-chip ${p.kbs.includes(k.uid) ? "is-on" : "is-off"}`} onClick={() => void toggleKb(k.uid)}>
-              # {k.name}
-            </button>
-          ))}
         </dd>
       </dl>
       <div className="mt-5 flex gap-2">

@@ -283,10 +283,10 @@ pub fn read_one(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &I
             crate::library::Openable::File(p) => Ok(p),
             _ => Err("不是文件".into()),
         }),
-        // 种进知识库的本机 PDF：存进来的那一份
+        // Sources 里的本机 PDF：存进来的那一份
         (None, Some(id)) => db.with(|c| match crate::kb::files::file(c, id)? {
             Some(f) => crate::kb::files::stored_in(c, &paths.root, &f),
-            None => Err("知识库里没有这份 PDF".into()),
+            None => Err("原文里没有这份 PDF".into()),
         }),
         (None, None) => Err("不知道读哪一份".into()),
     };
@@ -353,11 +353,10 @@ pub fn read_one(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &I
         let pt = PageText { index, label: p.label, source, text: super::tidy(&text) };
         db.with(|c| put(c, &todo.sha256, &pt, &now()))?;
     }
-    db.with(|c| {
-        store::finish(c, &todo.sha256, "done", None, &now())?;
-        // 种进了知识库的：现在切块（1.2.0 第 3 期）
-        crate::kb::pdf::on_pdf_ready(c, &todo.sha256).map(|_| ())
-    })?;
+    db.with(|c| store::finish(c, &todo.sha256, "done", None, &now()))?;
+    if let Err(e) = crate::kb::pdf::on_pdf_ready(db, &todo.sha256) {
+        eprintln!("PDF 原文同步失败：{e}");
+    }
     ix.set_current(None);
     Ok(true)
 }
@@ -417,12 +416,7 @@ pub fn start(app: &crate::AppHandle, ix: Arc<Indexer>) {
                     continue;
                 };
                 match read_one(&*state, &state.paths, &ix, &todo) {
-                    // 读完了一份种进知识库的：切好了块，后台补向量。没种过的不起向量模型（用到时才起）
-                    Ok(true) => {
-                        if state.with_db(|c| crate::kb::pdf::planted(c, &todo.sha256)).unwrap_or(false) {
-                            crate::kb::index::start(&app);
-                        }
-                    }
+                    Ok(true) => crate::kb::index::start(&app),
                     Ok(false) => {}
                     Err(e) => {
                         eprintln!("读 PDF 的字失败（{}）：{e}", todo.title);

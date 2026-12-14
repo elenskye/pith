@@ -1,5 +1,5 @@
-// 整块是一张 Markdown 表格的（种进来的表格按行切的块）画成表格：第一行表头、第二行分隔，「|」隔开格子。
-// 知识库的阅读面板和对话的页边注共用；不是表格就给 null。
+// 整块是一张 Markdown 表格的（表格按行切的块）画成表格：第一行表头、第二行分隔，「|」隔开格子。
+// 原文面板和对话的页边注共用；不是表格就给 null。
 
 export function mdTable(text: string, className: string) {
   const lines = text.trim().split("\n");

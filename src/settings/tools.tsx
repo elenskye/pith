@@ -1,10 +1,10 @@
 // 工具的小图标（说明书、插件小窗共用）：照名字的前缀挑一个 Lucide；影响（只读 / 会写 / 花钱）一个小记号。
-import { Calculator, Coins, Eye, FilePen, FileText, FileType, FolderSearch, Globe, Library, ListChecks, MessageCircleQuestionMark, PenLine, Quote, Sheet, SlidersHorizontal, Sparkles, Sprout, Terminal, Wrench, type LucideIcon } from "lucide-react";
+import { BookOpen, Calculator, Coins, Eye, FilePen, FileText, FileType, FolderSearch, Globe, Library, ListChecks, MessageCircleQuestionMark, PenLine, Quote, Sheet, SlidersHorizontal, Sparkles, Terminal, Wrench, type LucideIcon } from "lucide-react";
 import type { HandbookTool } from "@/shared/ipc";
 
 const TOOL_ICONS: [RegExp, LucideIcon][] = [
   [/^library_|zotero/, Library],
-  [/^kb_/, Sprout],
+  [/^kb_(?:search|read)$/, BookOpen],
   [/^web_|search/, Globe],
   [/^pdf_|^txt_/, FileText],
   [/^word_/, FileType],

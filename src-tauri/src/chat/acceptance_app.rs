@@ -38,9 +38,6 @@ use crate::harness::perms::Level;
 const SCENES: [&str; 9] = ["intake", "tools", "long", "compact", "cite", "library", "complete", "work", "research"];
 const SONNET: &str = "accept-sonnet-high";
 const HAIKU: &str = "accept-haiku-xhigh";
-/// 收文献、种进去的知识库
-const KB_NAME: &str = "验收文献";
-
 fn ok<T>(what: &str, r: Result<T, String>) -> T {
     r.unwrap_or_else(|e| panic!("{what}：{e}"))
 }
@@ -234,9 +231,9 @@ impl Driver {
 
     // ---------- 对话 ----------
 
-    fn start(&self, text: &str, kbs: &[String], project: Option<&str>, command: Option<&str>) -> String {
+    fn start(&self, text: &str, project: Option<&str>, command: Option<&str>) -> String {
         println!("\n  > {}{text}", command.map(|c| format!("/{c} ")).unwrap_or_default());
-        let conv = ok("开对话", super::commands::chat_start(self.h(), self.state(), self.app.state(), text.into(), kbs.to_vec(), None, project.map(str::to_string), command.map(str::to_string), None, None));
+        let conv = ok("开对话", super::commands::chat_start(self.h(), self.state(), self.app.state(), text.into(), None, project.map(str::to_string), command.map(str::to_string), None, None));
         self.scene.borrow_mut().convs.push(conv.uid.clone());
         self.settle(&conv.uid);
         conv.uid
@@ -249,7 +246,7 @@ impl Driver {
         // 上一回刚收尾、位置还没放开：等一下再发
         let mut tries = 0;
         loop {
-            match super::commands::chat_send(self.h(), self.state(), self.app.state(), conv.into(), text.into(), None, command.map(str::to_string), None) {
+            match super::commands::chat_send(self.h(), self.state(), self.app.state(), conv.into(), text.into(), command.map(str::to_string), None) {
                 Ok(_) => break,
                 Err(e) if e == super::run::BUSY && tries < 20 => {
                     tries += 1;
@@ -373,9 +370,6 @@ impl Driver {
 
     // ---------- 库 ----------
 
-    fn kb_uid(&self) -> Option<String> {
-        self.db("知识库", |c| crate::kb::store::kbs_list(c)).into_iter().find(|k| k.name == KB_NAME).map(|k| k.uid)
-    }
 
     fn items(&self) -> Vec<i64> {
         self.db("文献库", |c| {
@@ -476,11 +470,11 @@ const CSV: &str = "year,country,youth_unemployment_pct,adult_unemployment_pct\n2
 // ---------- 场景 ----------
 
 impl Driver {
-    /// 十篇 PDF 进文献库（App 的入库后台线程，`intake_add`），再种进「验收文献」知识库
+    /// 十篇 PDF 进文献库（App 的入库后台线程，`intake_add`）
     fn intake(&self) {
         let have = self.items().len();
-        if have > 0 && self.kb_uid().is_some() {
-            self.note(format!("文献库里已经有 {have} 条、知识库在：不再收（要重收换一个数据目录）"));
+        if have > 0 {
+            self.note(format!("文献库里已经有 {have} 条：不再收（要重收换一个数据目录）"));
             return;
         }
         let files: Vec<PathBuf> = if self.real {
@@ -555,17 +549,6 @@ impl Driver {
             self.note(format!("{}：{} {}{}", r.label, r.status, r.title.unwrap_or_default(), r.error.map(|e| format!("（{e}）")).unwrap_or_default()));
         }
         assert!(self.items().len() >= files.len().min(1), "一条都没进文献库");
-        // 种进知识库（文献库里全部的 PDF）
-        let kb = match self.kb_uid() {
-            Some(k) => k,
-            None => ok("建知识库", super::super::kb::commands::kb_create(self.state(), KB_NAME.into(), "真实验收".into())),
-        };
-        let pdfs: Vec<i64> = self.db("PDF", |c| {
-            let mut st = c.prepare(&format!("SELECT attachment_id FROM ({})", crate::pdf::store::LIBRARY_PDFS)).map_err(crate::common::err)?;
-            st.query_map([], |r| r.get(0)).map_err(crate::common::err)?.collect::<Result<Vec<i64>, _>>().map_err(crate::common::err)
-        });
-        let planted = ok("种进知识库", crate::kb::commands::kb_plant_pdfs(self.h(), self.state(), self.app.state(), Some(kb.clone()), Some(pdfs.clone()), None, None, None));
-        self.note(format!("种进「{KB_NAME}」：PDF {} 份（{planted:?}）", pdfs.len()).chars().take(300).collect::<String>());
         // 等后台把 PDF 的字读完（文献库工具、引擎工具要用）
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(if self.real { 600 } else { 60 }) {
@@ -581,8 +564,8 @@ impl Driver {
 
     /// 单独跑要用文献库的场景：库是空的先收一遍
     fn need_library(&self) {
-        if self.items().is_empty() || self.kb_uid().is_none() {
-            self.note("文献库或「验收文献」是空的：先收一遍（intake）");
+        if self.items().is_empty() {
+            self.note("文献库是空的：先收一遍（intake）");
             self.intake();
         }
     }
@@ -590,19 +573,14 @@ impl Driver {
     /// 每段对话点名让模型把一组工具各用一次；最后列出工具箱里没调到的
     fn tools(&self) {
         self.need_library();
-        let kb = self.kb_uid();
-        let kbs: Vec<String> = kb.iter().cloned().collect();
-        // 文字文件、Word、表格的样本种进知识库，引擎工具用 FILE-n 读
-        let dir = self.base.join("samples");
+        // 文字文件、Word、表格的样本放进 Sources，引擎工具用 FILE-n 读
+        let dir = self.state().studio().sources().join("Files");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("口径说明.md"), "# 青年失业率的口径\n\n## 分母\n\n青年失业率 = 16–24 岁失业人数 ÷ 16–24 岁劳动力。\n\n## 在校生\n\n在校生不算劳动力，除非在找工作。\n").unwrap();
         std::fs::write(dir.join("数据.csv"), CSV).unwrap();
         tiny_docx(&dir.join("访谈记录.docx"), &["访谈一：毕业半年还在找工作。", "访谈二：读研是为了推迟就业。"]);
-        let files: Vec<String> = ["口径说明.md", "数据.csv", "访谈记录.docx"].iter().map(|f| dir.join(f).display().to_string()).collect();
-        if let Some(k) = &kb {
-            let planted = ok("种文件", crate::kb::commands::kb_plant_files(self.h(), self.state(), self.app.state(), Some(k.clone()), files));
-            self.note(format!("种了 {} 份文件进知识库", planted.len()));
-        }
+        let state = self.state();
+        ok("同步原文", crate::kb::layer::sync(state.inner(), &state.studio(), &std::sync::atomic::AtomicBool::new(false)));
         let off = crate::plugins::off(&self.state());
         let toolbox = crate::harness::tools::Toolbox::for_chat(false).with_perms(&super::perms::load(&self.state())).without_plugins(&off);
         let listed = toolbox.tools();
@@ -624,10 +602,10 @@ impl Driver {
         for (plugin, names) in &asks {
             println!("\n  -- {plugin}：{}", names.join(" "));
             let text = format!(
-                "这是一次功能验收。请把下面这些工具每个都真的调用一次（各挑一个合理的小用法，围绕「青年失业率怎么算」；要文件的用文献库里的 PDF-n 或知识库里的 FILE-n；要改库的就改一处、事后能撤的那种），每调一个用一句话说结果，最后列出哪个没调成、为什么：{}",
+                "这是一次功能验收。请把下面这些工具每个都真的调用一次（各挑一个合理的小用法，围绕「青年失业率怎么算」；要文件的用文献库里的 PDF-n 或原文层里的 FILE-n；要改库的就改一处、事后能撤的那种），每调一个用一句话说结果，最后列出哪个没调成、为什么：{}",
                 names.join("、")
             );
-            let uid = self.start(&text, &kbs, None, None);
+            let uid = self.start(&text, None, None);
             // 这一次换成 Haiku Extra（输入框下面换预设）
             if self.main != HAIKU {
                 ok("换预设", super::commands::chat_set_preset(self.state(), self.app.state(), uid.clone(), Some(HAIKU.into())));
@@ -651,7 +629,6 @@ impl Driver {
     /// 长对话：收起旧结果（一回之内）、跨回压缩（手动一次、自动一次）、压完再问、重答一句
     fn long(&self) {
         self.need_library();
-        let kbs: Vec<String> = self.kb_uid().into_iter().collect();
         // 门槛压低（只在测试里能设）：真模型 6 万 token 收起、12 万窗口自动压；模拟的对话短，压得更低
         let (step, window) = if self.real { (60_000, 120_000) } else { (1_500, 6_000) };
         crate::harness::clear::TEST_STEP.store(step, Ordering::SeqCst);
@@ -665,7 +642,7 @@ impl Driver {
                 u
             }
             None => {
-                let uid = self.start("把文献库里每一篇 PDF 都用 pdf_read 读开头三页、kb_read 读知识库里相关的整节；读完列一张表：每篇的口径、分母、数据来源，每格带引用编号。", &kbs, None, None);
+                let uid = self.start("把文献库里每一篇 PDF 都用 pdf_read 读开头三页、kb_read 读原文里相关的整节；读完列一张表：每篇的口径、分母、数据来源，每格带引用编号。", None, None);
                 self.cleared(&uid);
                 self.say(&uid, "再把每一篇的方法部分读全（pdf_read 读到方法那一节为止），补进上一张表，标出哪几篇的分母不一样。", None);
                 self.cleared(&uid);
@@ -711,7 +688,7 @@ impl Driver {
 
     /// 手动压缩（长对话那个场景里总被自动的抢先）：几句短的，`chat_compact`，压完再问第一句里说过的
     fn compact(&self) {
-        let uid = self.start("记住三件事：我的课程论文题目是「青年失业率的口径」，交稿是 12 月 20 日，导师姓周。回一句「记下了」。", &[], None, None);
+        let uid = self.start("记住三件事：我的课程论文题目是「青年失业率的口径」，交稿是 12 月 20 日，导师姓周。回一句「记下了」。", None, None);
         if self.main != HAIKU {
             ok("换预设", super::commands::chat_set_preset(self.state(), self.app.state(), uid.clone(), Some(HAIKU.into())));
         }
@@ -735,8 +712,7 @@ impl Driver {
     /// 整段对话连着编（2.0.3）：三句都引知识库，同一段原文同一个号、新的接着编；站主写 [1] 追问
     fn cite(&self) {
         self.need_library();
-        let kbs: Vec<String> = self.kb_uid().into_iter().collect();
-        let uid = self.start("用知识库里的原文回答：这几篇里青年失业率的分母是怎么定的？三四句，每句带引用编号。", &kbs, None, None);
+        let uid = self.start("用原文层里的原文回答：这几篇里青年失业率的分母是怎么定的？三四句，每句带引用编号。", None, None);
         self.say(&uid, "再说一遍分母：上一回引过的原文再引一次，另外补两处没引过的原文讲数据来源。每句带引用编号。", None);
         self.say(&uid, "[1] 那一段的原话是什么？照抄里面最要紧的一句。", None);
         let conv = self.conv(&uid);
@@ -786,7 +762,7 @@ impl Driver {
         let id = ok("新建条目", crate::edit::commands::items_create(self.state(), "journalArticle".into(), None));
         ok("填 DOI", crate::edit::commands::items_set_field(self.state(), vec![id], "DOI".into(), DOI.into()));
         self.note(format!("造了一条只有 DOI 的 [{id}]：{DOI}"));
-        let uid = self.start(&format!("文献库里条目 {id} 只有一个 DOI，把它缺的字段补全（library_complete），补完说补了哪几项。"), &[], None, None);
+        let uid = self.start(&format!("文献库里条目 {id} 只有一个 DOI，把它缺的字段补全（library_complete），补完说补了哪几项。"), None, None);
         let item = self.db("条目", |c| crate::library::item_get(c, id));
         let title = item.title.clone().unwrap_or_default();
         let rows: Vec<Value> = self.conv(&uid).messages.iter().flat_map(|m| m.body["changes"].as_array().cloned().unwrap_or_default()).collect();
@@ -823,7 +799,7 @@ impl Driver {
         let dup = ok("新建条目", crate::edit::commands::items_create(self.state(), "journalArticle".into(), None));
         ok("改题名", crate::edit::commands::items_set_field(self.state(), vec![dup], "title".into(), title.clone()));
         self.note(format!("造了一条重复的 [{dup}]「{title}」"));
-        let uid = self.start("把最近入库的这一批补全缺的字段（library_complete）。", &[], None, None);
+        let uid = self.start("把最近入库的这一批补全缺的字段（library_complete）。", None, None);
         self.say(&uid, "把这几篇打上『青年就业』的标签，放进新集合「青年就业」。", None);
         self.say(&uid, format!("库里「{title}」有两条重复的，合并成一条（library_merge）。").as_str(), None);
         let rows: Vec<Value> = self.conv(&uid).messages.iter().flat_map(|m| m.body["changes"].as_array().cloned().unwrap_or_default()).collect();
@@ -851,7 +827,7 @@ impl Driver {
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("youth-unemployment.csv"), CSV).unwrap();
         std::fs::write(data.join("说明.md"), "两个虚构国家 A、B 在 2019–2022 年的青年（16–24 岁）和成人失业率，单位是百分比。用来做一页简报：趋势、两国差距、青年是成人的几倍。\n").unwrap();
-        let uid = self.start("用 data/ 里的数据和说明做一份简报：一个 Word（.docx，用 word_* 工具写，带一张表）、一个 Excel（.xlsx，用 excel_* 工具写，带算好的倍数一列）。写完说一下各放在哪。", &[], Some(&p.uid), None);
+        let uid = self.start("用 data/ 里的数据和说明做一份简报：一个 Word（.docx，用 word_* 工具写，带一张表）、一个 Excel（.xlsx，用 excel_* 工具写，带算好的倍数一列）。写完说一下各放在哪。", Some(&p.uid), None);
         self.not_error(&uid);
         let files = walk_files(Path::new(&p.root));
         self.note(format!("文件：{}", files.join(" ")));
@@ -863,14 +839,11 @@ impl Driver {
         self.not_error(&uid);
     }
 
-    /// Research 项目：挂上文献库那几篇和知识库，写一页带编号的文献笔记存进项目
+    /// Research 项目：对着原文层里文献库那几篇，写一页带编号的文献笔记存进项目
     fn research(&self) {
         self.need_library();
         let p = self.project("research", "验收 Research");
-        let kbs: Vec<String> = self.kb_uid().into_iter().collect();
-        let patch = crate::project::store::Patch { name: None, slug: None, kind: None, kbs: Some(kbs.clone()) };
-        ok("挂知识库", crate::project::commands::project_update(self.state(), p.uid.clone(), patch, None));
-        let uid = self.start("对着知识库里这几篇（都是文献库里收的 PDF），写一页文献笔记：每篇两三句讲它怎么定义、怎么算青年失业率，带引用编号；用 word_* 工具存成项目里的 notes/文献笔记.docx。", &kbs, Some(&p.uid), None);
+        let uid = self.start("对着原文层里这几篇（都是文献库里收的 PDF），写一页文献笔记：每篇两三句讲它怎么定义、怎么算青年失业率，带引用编号；用 word_* 工具存成项目里的 notes/文献笔记.docx。", Some(&p.uid), None);
         self.not_error(&uid);
         let root = Path::new(&p.root);
         let files = walk_files(root);

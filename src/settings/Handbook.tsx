@@ -1,11 +1,11 @@
 // 设置 › Agent = 说明书：用图说话，不写说明文字。
-// 顶上一张图：研究的循环六站（问 拆 找 读 写 留，一圈）。
+// 顶上一张图：研究的循环几站（问 拆 找 读 留，一圈；站照后端给的）。
 // 点一站，右边（窄了在下面）出它的卡；再点一下、点别处收回。下面是对话提示词和工具权限表。
 // 插件、技能在设置 › 插件（Plugins.tsx）：卡里点一个工具，跳到那一页、打开它的插件。
 // 数据都是 agent_handbook 交回的（后端从真的清单取）。
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileText, LoaderCircle, Sprout, X, type LucideIcon } from "lucide-react";
+import { BookOpen, FileText, LoaderCircle, X, type LucideIcon } from "lucide-react";
 import { api, type Handbook as HandbookData, type HandbookStation, type LoopUse } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
 import { useUi } from "@/shared/ui";
@@ -17,8 +17,8 @@ import "@/styles/st-agent.css";
 
 // ---------- 功能的图标（工具的在 tools.tsx） ----------
 
-/** 后端六站里的 feature（`chat/handbook.rs` 的 LOOP）：知识库、engine 的读工具（没装时列的那一块） */
-const FEATURE_ICONS: Record<string, LucideIcon> = { kb: Sprout, engine: FileText };
+/** 后端几站里的 feature（`chat/handbook.rs` 的 LOOP）：原文、引擎的读工具（没装时列的那一块） */
+const FEATURE_ICONS: Record<string, LucideIcon> = { kb: BookOpen, engine: FileText };
 const featureIcon = (id: string): LucideIcon => FEATURE_ICONS[id] ?? toolIcon(id);
 
 /** 工具 → 它的插件（插件卡上列的工具） */

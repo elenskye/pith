@@ -62,8 +62,6 @@ pub fn you_body(c: &rusqlite::Connection, data: &std::path::Path, conv: &Convers
 /// 同上；`env` 是在库的锁外面拼好的项目环境（要跑 git，`project::context::env_note`）。没给就在这里拼（测试）
 #[allow(clippy::too_many_arguments)]
 pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Conversation, text: &str, today: &str, command: Option<&str>, env: Option<&str>, refs: &[refs::Ref]) -> Result<Value, String> {
-    let kbs = crate::kb::store::kbs_list(c)?;
-    let names: Vec<String> = conv.kbs.iter().filter_map(|u| kbs.iter().find(|k| &k.uid == u).map(|k| k.name.clone())).collect();
     let project = match &conv.project {
         Some(p) => crate::project::store::find(c, p)?,
         None => None,
@@ -85,7 +83,7 @@ pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Co
         (Some(r), Some(n)) => Some(format!("{r}\n{n}")),
         (r, n) => r.or(n),
     };
-    let mut sent = prompt::user_text(text, today, &names, env.as_deref(), note.as_deref());
+    let mut sent = prompt::user_text(text, today, env.as_deref(), note.as_deref());
     // 站主照界面上的号写的 [3]（2.0.3）：附一句它是哪一段原文（表照这一支到现在的）
     if let Some(a) = super::numbers::alias_note(text, &super::numbers::of_conversation(conv)) {
         sent.push_str(&format!("\n\n{a}"));
@@ -142,15 +140,6 @@ pub fn save_reply(c: &rusqlite::Connection, conv: &str, author: &str, id: Option
 
 // ---------- 存下的回答 ----------
 
-fn kind_label(kind: &str) -> &'static str {
-    match kind {
-        "note" => "笔记",
-        "concept" => "概念卡",
-        "excerpt" => "摘抄",
-        _ => "存下的回答",
-    }
-}
-
 /// 回答拆成段：空行隔开，围栏代码块（``` 或 ~~~）里的空行不算。前端 `chat/markdown.ts` 的 `paragraphsOf` 是同一个规矩
 pub fn paragraphs(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -197,30 +186,17 @@ pub fn show_calcs(body: &mut Value, calcs: &super::calcs::Calcs) {
     }
 }
 
-/// 一回的结果 → 消息的 body（前端照它画：状态行、段落、页边注、问题卡、交付卡；`transcript` 只给下一回用）。
+/// 一回的结果 → 消息的 body（前端照它画：状态行、段落、页边注、问题卡；`transcript` 只给下一回用）。
 /// `cites` 是回答里的段落编号查出来的页边注（`numbers::Turn::cites`，号是整段对话连着编的）：正文里的 [P123] 换成 [n]；
-/// 交付卡存进知识库的正文也换好（那一份自己从 1 编），后面附上出处
-pub fn reply_body(o: &Outcome, model_label: &str, kb: Option<(&str, &str)>, cites: &[Cite]) -> Value {
+pub fn reply_body(o: &Outcome, model_label: &str, cites: &[Cite]) -> Value {
     let text = cite::number_cites(&o.text, cites);
     let paragraphs = paragraphs(&text);
-    let delivery = o.delivery.as_ref().map(|d| {
-        let body = if d.body.trim().is_empty() { &o.text } else { &d.body };
-        json!({
-            "kind": d.kind,
-            "title": d.title,
-            "desc": d.desc,
-            "meta": format!("{} • {model_label}", kind_label(&d.kind)),
-            "kb": kb.map(|(uid, name)| json!({ "uid": uid, "name": name })),
-            "body": cite::with_sources(body, cites),
-        })
-    });
     json!({
         "steps": o.steps,
         "paragraphs": paragraphs,
         "cites": cites,
         "asks": o.asks,
         "waiting": o.waiting,
-        "delivery": delivery,
         "model": model_label,
         "costUsd": o.cost_usd,
         "tokens": o.tokens,

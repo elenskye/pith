@@ -337,24 +337,6 @@ fn ask_card_parsing_and_answers() {
 }
 
 #[test]
-fn a_delivery_card_is_kept_and_the_model_goes_on() {
-    let m = MockModel::scripted(spec(), vec![Turn::call("deliver", json!({ "kind": "note", "title": "分工受市场范围限制", "summary": "斯密的推理", "body": "正文" })), Turn::text("卡片在下面。")]);
-    let r = go(&m, &meter("harness-deliver"), Limits::default(), false, "做张卡");
-    assert_eq!(r.out.delivery.as_ref().map(|d| (d.kind.as_str(), d.title.as_str(), d.body.as_str())), Some(("note", "分工受市场范围限制", "正文")));
-    assert_eq!(r.out.text, "卡片在下面。");
-    assert_eq!(agents(&r.out.steps), ["think", "save", "write"]);
-}
-
-#[test]
-fn deliver_rejects_concept_cards() {
-    let m = MockModel::scripted(spec(), vec![Turn::call("deliver", json!({ "kind": "concept", "title": "分工", "summary": "斯密的推理" })), Turn::text("好。")]);
-    let r = go(&m, &meter("harness-deliver-concept"), Limits::default(), false, "做张卡");
-    assert!(r.out.delivery.is_none());
-    let (output, is_error) = result_of(&r.out.turns[1], 0);
-    assert!(is_error && output.contains("kind 只能是 answer、note 或 excerpt"), "{output}");
-}
-
-#[test]
 fn round_limit_gives_one_last_round_without_tools() {
     let n = std::sync::atomic::AtomicUsize::new(0);
     let m = MockModel::with_brain(
@@ -431,7 +413,7 @@ fn knowledge_base_tools_read_a_whole_chapter() {
     let o = &r.out;
     assert_eq!(o.ending, Ending::Done);
     let texts: Vec<(&str, &str)> = o.steps.iter().map(|s| (s.agent.as_str(), s.text.as_str())).collect();
-    assert!(texts.contains(&("search", "在知识库里找「分工 市场」：1 段")), "{texts:?}");
+    assert!(texts.contains(&("search", "在原文里找「分工 市场」：1 段")), "{texts:?}");
     assert!(texts.contains(&("read", "读了 P7 所在的整章")), "{texts:?}");
     let results = &o.turns[3].parts;
     assert!(matches!(&results[0], Part::ToolResult { output, is_error: false, .. } if output.contains("（chapter）")));
@@ -526,24 +508,6 @@ fn a_batch_runs_in_the_order_written_around_a_changing_call() {
     assert_eq!(env.seen(), ["kb:前", "init", "kb:后"]);
     // 结果还是按调用的顺序
     assert!(matches!(&o.turns[1].parts[1], Part::ToolResult { output, .. } if output.contains("起好了")));
-}
-
-#[test]
-fn an_answer_written_alongside_the_delivery_card_is_kept() {
-    // DeepSeek 的样子：查完，整篇回答和交付卡写在同一轮，最后一轮只说一句「上面放了交付卡」
-    let main = MockModel::scripted(
-        spec(),
-        vec![
-            Turn { text: "我先查一下。".into(), calls: vec![("library_search".into(), json!({ "query": "Smith" }))], ..Default::default() },
-            Turn { text: "「看不见的手」只出现在 IV.ii.9。\n\n上下文在讲对外贸易。".into(), calls: vec![("deliver".into(), json!({ "kind": "answer", "title": "看不见的手", "summary": "出处" }))], ..Default::default() },
-            Turn::text("上面放了一张交付卡。"),
-        ],
-    );
-    let r = go(&main, &meter("harness-answer-with-card"), Limits::default(), false, "看不见的手在哪");
-    assert_eq!(r.out.text, "「看不见的手」只出现在 IV.ii.9。\n\n上下文在讲对外贸易。\n\n上面放了一张交付卡。");
-    // 过程话（跟着查的）清掉了，跟着交付卡写的没清
-    let resets = r.events.iter().filter(|e| matches!(e, Event::Reset)).count();
-    assert_eq!(resets, 1);
 }
 
 #[test]

@@ -453,7 +453,6 @@ mod tests {
             kind: None,
             root: root.to_string_lossy().into(),
             initialized: false,
-            kbs: vec![],
             folders: vec![],
             missing: false,
             created_at: String::new(),

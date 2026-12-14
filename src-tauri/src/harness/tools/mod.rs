@@ -6,7 +6,7 @@ mod env;
 mod run;
 mod table;
 
-use super::{AskCard, Delivery, Step};
+use super::{AskCard, Step};
 use super::perms::{self, Level};
 // 截短一段话只写一份（`text::short`）；`perms` 经这里用
 pub(crate) use crate::text::short;
@@ -23,7 +23,6 @@ pub struct ToolOut {
     pub is_error: bool,
     pub step: Option<Step>,
     pub ask: Option<AskCard>,
-    pub delivery: Option<Delivery>,
     /// 页图（能看图的模型才有）
     pub images: Vec<Image>,
     /// 提议写的项目技能（propose_skill）
@@ -36,11 +35,11 @@ pub struct ToolOut {
 
 impl ToolOut {
     pub(super) fn ok(output: impl Into<String>, step: Step) -> ToolOut {
-        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, delivery: None, images: Vec::new(), skill: None, plan: None, change: None }
+        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, images: Vec::new(), skill: None, plan: None, change: None }
     }
 
     pub fn error(output: impl Into<String>) -> ToolOut {
-        ToolOut { output: output.into(), is_error: true, step: None, ask: None, delivery: None, images: Vec::new(), skill: None, plan: None, change: None }
+        ToolOut { output: output.into(), is_error: true, step: None, ask: None, images: Vec::new(), skill: None, plan: None, change: None }
     }
 
     fn with_images(mut self, images: Vec<Image>) -> ToolOut {

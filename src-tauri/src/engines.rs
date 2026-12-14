@@ -58,8 +58,8 @@ pub fn app_allows(name: &str, cost: &Cost, real: bool) -> bool {
     !PITH_OWNED.contains(&name) && can_bill(name, cost, real)
 }
 
-const PDF_NOTE: &str = "file 写文献库里 PDF 的编号，如 PDF-12（library_search、library_item 给的）；知识库里的本机 PDF 写 FILE-3（kb_search 给的）。";
-const FILE_NOTE: &str = "file 写知识库里本机文件的编号，如 FILE-3（kb_search、kb_read 给的）。";
+const PDF_NOTE: &str = "file 写文献库里 PDF 的编号，如 PDF-12（library_search、library_item 给的）；Sources 里的本机 PDF 写 FILE-3（kb_search 给的）。";
+const FILE_NOTE: &str = "file 写 Sources 里本机文件的编号，如 FILE-3（kb_search、kb_read 给的）。";
 
 /// 一次工具调用交回的：给模型看的文字、页图、出的新文件
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -88,7 +88,7 @@ pub struct Output {
 pub const SAVE_AS: &str = "save_as";
 /// 只出页图的工具：看不了图的模型不给
 const PAGE_IMAGES: [&str; 3] = ["pdf_render", "excel_pages", "word_pages"];
-const WRITE_NOTE: &str = "交回的文件 Pith 直接写进项目：默认换掉原文件（file 写项目里的相对路径），save_as 写项目里的另一个相对路径就另存；原文件不在项目里（文献库、知识库的）的存进主文件夹。改了能撤销这一回。Word 里正开着的那份，Pith 先把逐段改动给站主看，他点头才写。";
+const WRITE_NOTE: &str = "交回的文件 Pith 直接写进项目：默认换掉原文件（file 写项目里的相对路径），save_as 写项目里的另一个相对路径就另存；原文件不在项目里（文献库、Sources 的）的存进主文件夹。改了能撤销这一回。Word 里正开着的那份，Pith 先把逐段改动给站主看，他点头才写。";
 
 /// 给模型的一个引擎工具
 #[derive(Clone, Debug)]
@@ -584,7 +584,6 @@ fn page_of(filename: &str) -> Option<u32> {
 /// 引擎工具能读哪些（2.0.0 第 3 期）：`FILE-n` 只认这几个库里的材料（空 = 全部）；项目里的对话还认项目里的路径
 #[derive(Clone, Default)]
 pub struct Scope {
-    pub kbs: Vec<String>,
     pub files: Option<Arc<crate::project::read::Files>>,
 }
 
@@ -593,14 +592,14 @@ pub struct Scope {
 pub fn resolve(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scope: &Scope, id: &str) -> Result<PathBuf, String> {
     let bad = || {
         let project = if scope.files.is_some() { "，或者项目里的文件（相对主文件夹的路径）" } else { "" };
-        format!("file 要写文献库里 PDF 的编号（如 PDF-12，library_search 给的），或者知识库里本机文件的编号（如 FILE-3，kb_search 给的）{project}。")
+        format!("file 要写文献库里 PDF 的编号（如 PDF-12，library_search 给的），或者 Sources 里本机文件的编号（如 FILE-3，kb_search 给的）{project}。")
     };
     let s = id.trim();
     if let Some(n) = s.strip_prefix("FILE-").or_else(|| s.strip_prefix("file-"))
         && let Ok(n) = n.trim().parse::<i64>()
         && n > 0
     {
-        return crate::kb::files::tool_file(c, &paths.root, n, &scope.kbs);
+        return crate::kb::files::tool_file(c, &paths.root, n);
     }
     if let Some(n) = s.strip_prefix("PDF-").or_else(|| s.strip_prefix("pdf-"))
         && let Ok(n) = n.trim().parse::<i64>()

@@ -1,7 +1,7 @@
 {
   "name": "pith_library_search",
   "title": "搜文献库",
-  "description": "在文献库里按词找条目和编号。查知识库段落用 pith_search。",
+  "description": "在文献库里按词找条目和编号。查原文段落用 pith_search。",
   "details": "可以给题名、作者或关键词。要拿 CSL-JSON 或简短题录时，把结果里的条目编号交给 pith_citation。",
   "params": {
     "type": "object",

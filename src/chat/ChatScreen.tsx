@@ -40,13 +40,13 @@ function useFollowUp(uid: (() => Promise<string>) | null, project: string | null
     setBusy(true);
     try {
       if (a.skill || !uid) {
-        const chat = await api.chatStart(a.text, a.kbs, a.skill, project, a.command, a.refs);
+        const chat = await api.chatStart(a.text, a.skill, project, a.command, a.refs);
         qc.setQueryData(["chat", chat.uid], chat);
         nav.openChat({ kind: "chat", uid: chat.uid });
       } else {
         const id = await uid();
         qc.removeQueries({ queryKey: ["chatLive", id] });
-        const chat = await api.chatSend(id, a.text, a.kbs, a.command, a.refs);
+        const chat = await api.chatSend(id, a.text, a.command, a.refs);
         qc.setQueryData(["chat", chat.uid], chat);
         if (nav.chat?.kind !== "chat" || nav.chat.uid !== chat.uid) nav.openChat({ kind: "chat", uid: chat.uid });
       }
@@ -62,12 +62,12 @@ function useFollowUp(uid: (() => Promise<string>) | null, project: string | null
   return { busy, send };
 }
 
-/** 正在回答：每 0.2 秒问一次到哪了；答完（chatLive 是 null）刷新这段对话、用量、知识库和用到的资料 */
+/** 正在回答：每 0.2 秒问一次到哪了；答完（chatLive 是 null）刷新这段对话、用量和用到的资料 */
 function useLive(uid: string, running: boolean) {
   const qc = useQueryClient();
   const live = useQuery({ queryKey: ["chatLive", uid], queryFn: () => api.chatLive(uid), enabled: running, refetchInterval: running ? 200 : false, gcTime: 0 });
   const done = running && live.isFetched && live.data === null;
-  // 这一回改了文献库、知识库（Auto、改库卡确认，2.0.0 第 14 期）：答完照 ⌘Z 一样刷新全部查询
+  // 这一回改了文献库（Auto、改库卡确认，2.0.0 第 14 期）：答完照 ⌘Z 一样刷新全部查询
   const changed = useRef(false);
   if (live.data?.changes?.length) changed.current = true;
   useEffect(() => {
@@ -82,10 +82,8 @@ function useLive(uid: string, running: boolean) {
     void qc.invalidateQueries({ queryKey: ["chatContext", uid] });
     void qc.invalidateQueries({ queryKey: ["chats"] });
     void qc.invalidateQueries({ queryKey: ["chatSources", uid] });
-    // 这一回可能起了项目（/init）、往知识库里种了东西（存进）
+    // 这一回可能起了项目（/init）
     void qc.invalidateQueries({ queryKey: ["projects"] });
-    void qc.invalidateQueries({ queryKey: ["kbs"] });
-    void qc.invalidateQueries({ queryKey: ["materials"] });
   }, [done, uid, qc]);
   // 答完到对话刷新之间（chatLive 已经是 null、对话还标着在答）：接着画最后看到的那一回，不闪回「在想」、不和存下的各显示一份
   const last = useRef<ChatLive | null>(null);
@@ -100,7 +98,6 @@ function ConvThread({ uid }: { uid: string }) {
   const qc = useQueryClient();
   const chat = useQuery({ queryKey: ["chat", uid], queryFn: () => api.chatGet(uid) });
   const fallback = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 30_000 }).data?.slots.find((s) => s.id === "chat")?.preset;
-  const kbs = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.projectList });
   const projectUid = chat.data?.project ?? null;
   const project = projects.data?.find((p) => p.uid === projectUid) ?? null;
@@ -229,8 +226,7 @@ function ConvThread({ uid }: { uid: string }) {
             stage={c.stage}
             who={when(c.updatedAt)}
             title={c.title}
-            tags={c.kbs.map((k) => kbs.data?.find((x) => x.uid === k)?.name).filter((x): x is string => !!x)}
-            planted={c.createdAt}
+            created={c.createdAt}
             tended={c.updatedAt}
             actions={
               <>
@@ -262,7 +258,7 @@ function ConvThread({ uid }: { uid: string }) {
                 ) : (
                   <Reply msg={m} conv={uid} first={!c.skill && i === 0} retry={you ? { you, busy: locked, onRetry: (p) => void retry(p), onVariant: (p) => void variant(p) } : null} />
                 )}
-                {mark && <CompactMark mark={mark} cites={cites} conv={uid} />}
+                {mark && <CompactMark mark={mark} cites={cites} />}
               </Fragment>
             );
           })}
@@ -272,7 +268,7 @@ function ConvThread({ uid }: { uid: string }) {
       <div className="composer-wrap" ref={watchDock}>
         {card && (isChangeCard(card) ? <ChangePanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} /> : <AskPanel key={JSON.stringify(card)} card={card} onAnswer={(a) => void answer(a)} busy={answering} />)}
         {/* 正等着的卡替掉输入框；停住的卡（这一回不在跑了）下面照常有输入框：直接发新消息，旧卡收掉 */}
-        {(!card || !running) && <Composer placeholder="接着问……" busy={busy || running || answering} onSend={send} defaultKbs={c.kbs} onStop={running ? stop : undefined} project={project} current={uid} />}
+        {(!card || !running) && <Composer placeholder="接着问……" busy={busy || running || answering} onSend={send} onStop={running ? stop : undefined} project={project} current={uid} />}
         <UsageLine conversation={uid} preset={{ ...shown, onPick: (id) => void setPreset(homePick(id, fallback)), onReset: () => void setPreset(null) }} running={running} />
       </div>
       <SidePanel uid={uid} wide={!!c.skill} screen={screenEl} dock={dockEl} />
@@ -287,7 +283,7 @@ function BookThread({ text, title }: { text: string; title: string }) {
     <div className="thread-screen">
       <div className="thread is-wide">
         <div className="art">
-          <Header kicker="读书" stage={2} title={title} tags={[]} />
+          <Header kicker="读书" stage={2} title={title} />
           <BookHost initial={{ text, unit: null }} />
         </div>
       </div>
@@ -298,7 +294,7 @@ function BookThread({ text, title }: { text: string; title: string }) {
   );
 }
 
-function Header({ kicker, stage, who, title, tags, planted, tended, actions }: { kicker: string; stage: number; who?: string; title: string; tags: string[]; planted?: string; tended?: string; actions?: React.ReactNode }) {
+function Header({ kicker, stage, who, title, created, tended, actions }: { kicker: string; stage: number; who?: string; title: string; created?: string; tended?: string; actions?: React.ReactNode }) {
   return (
     <>
       <p className="kick">
@@ -308,15 +304,10 @@ function Header({ kicker, stage, who, title, tags, planted, tended, actions }: {
       </p>
       <h1 className={`art-title selectable w${stage}`}>{title}</h1>
       <div className="art-meta">
-        <span className="tags">
-          {tags.map((t) => (
-            <span key={t}># {t}</span>
-          ))}
-          {actions}
-        </span>
-        {planted && (
+        {actions}
+        {created && (
           <p>
-            种下于 {dateOf(planted)}
+            种下于 {dateOf(created)}
             <br />
             {tended && `${when(tended)}照料`}
           </p>

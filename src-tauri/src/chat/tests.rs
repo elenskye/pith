@@ -11,15 +11,13 @@ use crate::db::tests::memory_db;
 
 const NOW: &str = "2026-11-25T10:00:00.000Z";
 
-/// 样本：一个知识库、两份材料（一份指回调查）、一段对话（问了一句、存了回答）、改过的提示词和对话默认预设
+/// 样本：一个知识库和一份原文材料、一段对话（问了一句、有回答）、改过的提示词和对话默认预设
 pub(crate) fn sample(c: &Connection) {
-    let kb = kbs::kb_create(c, "读《国富论》", "斯密 1776", NOW).unwrap();
-    kbs::material_add(c, &Material { kb: kb.clone(), kind: "excerpt".into(), title: "Stigler 1951 的摘抄".into(), body: "行业年轻时，企业什么都自己做；分工受市场范围限制。".into(), stage: 1, ..Default::default() }, NOW).unwrap();
-    let conv = store::create(c, "斯密为什么说分工受市场范围限制？", std::slice::from_ref(&kb), None, None, NOW).unwrap();
+    kbs::material_add(c, &Material { kind: "full".into(), title: "Stigler 1951 原文".into(), body: "行业年轻时，企业什么都自己做；分工受市场范围限制。".into(), ..Default::default() }, NOW).unwrap();
+    let conv = store::create(c, "斯密为什么说分工受市场范围限制？", None, None, NOW).unwrap();
     store::add_message(c, &conv, "you", &json!({ "text": "斯密为什么说分工受市场范围限制？" }), NOW).unwrap();
     let reply = json!({ "steps": [{ "agent": "think", "text": "想了想" }, { "agent": "write", "text": "写好了" }], "paragraphs": ["因为分工靠交换。"], "cites": [], "transcript": [{ "role": "assistant", "parts": [{ "type": "text", "text": "因为分工靠交换。" }] }] });
     store::add_message(c, &conv, store::ASSISTANT, &reply, NOW).unwrap();
-    kbs::material_add(c, &Material { kb, kind: "answer".into(), title: "分工受市场范围限制".into(), body: "演示".into(), conversation: Some(conv.clone()), ..Default::default() }, NOW).unwrap();
     store::set_chat_prompt(c, "只挑最要紧的。").unwrap();
     presets::set_slot(c, Slot::Chat, "step").unwrap();
     // 2.0.0 第 15 期：这段对话换过的预设
@@ -42,15 +40,14 @@ fn a_fresh_library_has_no_roles_and_can_edit_the_chat_prompt() {
 fn history_replays_what_was_sent_and_the_transcripts() {
     use crate::gateway::{Message, Part, Role as Who};
     let c = memory_db();
-    let kb = kbs::kb_create(&c, "读《国富论》", "", NOW).unwrap();
-    let uid = store::create(&c, "分工", std::slice::from_ref(&kb), None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
     let conv = store::get(&c, &uid).unwrap();
     // 站主这一句：给人看的和发给模型的分开存
     let you = run::you_body(&c, &std::env::temp_dir(), &conv, "分工受什么限制？", "2026-11-26", None).unwrap();
     assert_eq!(you["text"], "分工受什么限制？");
     assert!(you.get("role").is_none());
     let sent = you["sent"].as_str().unwrap();
-    assert!(sent.starts_with("（今天是 2026-11-26；这一问勾了知识库：读《国富论》。）") && sent.ends_with("分工受什么限制？"));
+    assert!(sent.starts_with("（今天是 2026-11-26。）") && sent.ends_with("分工受什么限制？"));
     store::add_message(&c, &uid, "you", &you, NOW).unwrap();
     // Pith 的一回：问了一张问题卡（停在工具结果上）
     let turns = vec![
@@ -87,7 +84,7 @@ impl crate::harness::tools::Env for DbEnv {
     }
     fn kb_search(&self, query: &str, limit: usize, _vision: bool) -> Result<crate::harness::tools::KbFound, String> {
         let local = crate::local::LocalModels::new(crate::local::Mode::Off, std::path::PathBuf::from("/nonexistent"));
-        env::kb_search_in(&self.0, &local, &[], query, limit, || {})
+        env::kb_search_in(&self.0, &local, query, limit, || {})
     }
     fn kb_read(&self, req: &crate::harness::tools::KbRead) -> Result<String, String> {
         crate::kb::read::read(&self.0.lock().unwrap(), req)
@@ -106,9 +103,8 @@ fn two_turns_with_the_dev_brain_replay_cleanly() {
     let item = crate::edit::item_create(&c, "book", None).unwrap();
     crate::edit::items_set_field(&c, &[item], "title", "An Inquiry into the Nature and Causes of the Wealth of Nations").unwrap();
     crate::search::rebuild(&c).ok();
-    let kb = kbs::kb_create(&c, "读书", "", NOW).unwrap();
-    kbs::material_add(&c, &Material { kb, kind: "note".into(), title: "读书笔记".into(), body: "Wealth of Nations 讲什么：分工、交换和市场。".into(), ..Default::default() }, NOW).unwrap();
-    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
+    kbs::material_add(&c, &Material { kind: "file".into(), title: "读书笔记".into(), body: "Wealth of Nations 讲什么：分工、交换和市场。".into(), ..Default::default() }, NOW).unwrap();
+    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
     let env = DbEnv(std::sync::Mutex::new(c));
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
     let model = MockModel::with_brain(spec, harness::brain::brain());
@@ -133,19 +129,17 @@ fn two_turns_with_the_dev_brain_replay_cleanly() {
         let o = harness::run(&ctx, &prompt::system(&instructions), &Toolbox::main(), history, "chat");
         assert_eq!(o.ending, Ending::Done, "第 {} 句", n + 1);
         assert!(o.text.contains("模拟回答"));
-        assert!(o.delivery.is_some());
         turns.push(o.turns.clone());
         let cites = crate::kb::cite::cites(&env.0.lock().unwrap(), &crate::kb::cite::handles(&o.text)).unwrap();
-        let body = run::reply_body(&o, spec.label, None, &cites);
+        let body = run::reply_body(&o, spec.label, &cites);
         store::add_message(&env.0.lock().unwrap(), &uid, store::ASSISTANT, &body, NOW).unwrap();
-        assert!(o.steps.iter().any(|s| s.agent == "search" && s.text.starts_with("在知识库里找")), "{:?}", o.steps);
+        assert!(o.steps.iter().any(|s| s.agent == "search" && s.text.starts_with("在原文里找")), "{:?}", o.steps);
         if n == 0 {
             // 真的查了库里的那一条；知识库里找到的那一段换成了 [1]、页边注是它
             assert!(o.steps.iter().any(|s| s.agent == "lib" && s.text.contains("1 条")), "{:?}", o.steps);
             assert_eq!(cites.len(), 1, "{}", o.text);
-            assert!(cites[0].text.contains("Wealth of Nations") && cites[0].kind == "笔记");
+            assert!(cites[0].text.contains("Wealth of Nations") && cites[0].kind == "本机文件");
             assert!(body["paragraphs"].as_array().unwrap().iter().any(|p| p.as_str().unwrap().contains("[1]")));
-            assert!(body["delivery"]["body"].as_str().unwrap().contains("出处：\n[1] 《读书笔记》"));
         } else {
             assert!(o.steps.iter().any(|s| s.agent == "compute" && s.text.contains("= 0.2")), "{:?}", o.steps);
         }
@@ -161,23 +155,20 @@ fn two_turns_with_the_dev_brain_replay_cleanly() {
 
 #[test]
 fn reply_body_has_paragraphs_cards_and_the_transcript() {
-    use crate::harness::{AskCard, Asked, Delivery, Ending, Outcome, Step};
+    use crate::harness::{AskCard, Asked, Ending, Outcome, Step};
     let o = Outcome {
         text: "第一段。\n\n  第二段 **要点**。\n\n".into(),
         steps: vec![Step::new("think", "想了想")],
         asks: vec![Asked { card: AskCard::parse(&json!({ "question": "先看哪一个？", "options": ["斯密"] })).unwrap(), call_id: "c1".into(), answer: None, retired: false }],
         waiting: true,
-        delivery: Some(Delivery { kind: "concept".into(), title: "分工".into(), desc: "一句话".into(), body: String::new() }),
         ending: Ending::Asked,
         cost_usd: 0.012,
         ..Default::default()
     };
-    let b = run::reply_body(&o, "Claude Sonnet 5.5", Some(("kb1", "读《国富论》")), &[]);
+    let b = run::reply_body(&o, "Claude Sonnet 5.5", &[]);
     assert_eq!(b["paragraphs"], json!(["第一段。", "第二段 **要点**。"]));
     assert_eq!(b["asks"][0]["card"]["questions"][0]["options"][0]["label"], "斯密");
     assert_eq!(b["waiting"], true);
-    assert_eq!(b["delivery"]["meta"], "概念卡 • Claude Sonnet 5.5");
-    assert_eq!(b["delivery"]["kb"]["name"], "读《国富论》");
     assert_eq!(b["ending"], "asked");
     assert!(b["transcript"].is_array());
 }
@@ -185,7 +176,7 @@ fn reply_body_has_paragraphs_cards_and_the_transcript() {
 #[test]
 fn conversation_messages_stage_and_link() {
     let c = memory_db();
-    let uid = store::create(&c, "  一个很长很长的问题，  超过四十个字的话标题要截短，不然对话历史里放不下，所以要截短一点才好看  ", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "  一个很长很长的问题，  超过四十个字的话标题要截短，不然对话历史里放不下，所以要截短一点才好看  ", None, None, NOW).unwrap();
     let conv = store::get(&c, &uid).unwrap();
     assert!(conv.title.ends_with("……") && conv.title.chars().count() == 42);
     for i in 0..6 {
@@ -207,23 +198,11 @@ fn conversation_messages_stage_and_link() {
 }
 
 #[test]
-fn books_are_knowledge_base_candidates() {
-    let dir = crate::db::tests::temp_dir("chat-history");
-    let c = memory_db();
-    let item = crate::edit::item_create(&c, "book", None).unwrap();
-    crate::concept::tests::sample(&c, &dir, item);
-    // 能种进知识库的：两份文本
-    let cand = kbs::candidates(&c).unwrap();
-    assert_eq!(cand.iter().filter(|m| m.kind == "full").count(), 2);
-    assert_eq!(cand.iter().filter(|m| m.kind == "report").count(), 0);
-}
-
-#[test]
 fn sample_round_trips() {
     let c = memory_db();
     sample(&c);
     assert_eq!(store::list(&c).unwrap().len(), 1);
-    assert_eq!(kbs::materials(&c, None).unwrap().len(), 2);
+    assert_eq!(kbs::materials(&c).unwrap().len(), 1);
     assert_eq!(store::chat_prompt(&c).unwrap(), "只挑最要紧的。");
     assert_eq!(store::effective_preset(&c, None).unwrap(), "step");
 }
@@ -256,7 +235,7 @@ pub(super) fn waiting_conv(c: &Connection) -> (String, crate::gateway::Message) 
         Part::ToolResult { call_id: "a1".into(), output: crate::harness::ask::PLACEHOLDER.into(), is_error: false, images: vec![] },
         Part::ToolResult { call_id: "c1".into(), output: "1+1 = 2".into(), is_error: false, images: vec![] },
     ];
-    let uid = store::create(c, "分工", &[], None, None, NOW).unwrap();
+    let uid = store::create(c, "分工", None, None, NOW).unwrap();
     store::add_message(c, &uid, "you", &json!({ "text": "分工", "sent": "（今天是 2026-12-03。）\n\n分工" }), NOW).unwrap();
     let o = Outcome {
         turns: vec![call.clone()],
@@ -268,7 +247,7 @@ pub(super) fn waiting_conv(c: &Connection) -> (String, crate::gateway::Message) 
         text: "先问一句。".into(),
         ..Default::default()
     };
-    let id = store::add_message_id(c, &uid, "pith", &run::reply_body(&o, "模拟", None, &[]), NOW).unwrap();
+    let id = store::add_message_id(c, &uid, "pith", &run::reply_body(&o, "模拟", &[]), NOW).unwrap();
     store::pending_put(c, &uid, &store::Pending { message: id, call_id: "a1".into(), card: serde_json::to_value(&card).unwrap(), results: serde_json::to_value(&results).unwrap() }, NOW).unwrap();
     (uid, call)
 }
@@ -348,7 +327,7 @@ fn a_new_message_retires_the_waiting_card() {
 fn old_question_cards_still_come_back() {
     // 2.0.0 以前存的问题卡（question + options）原样留在 body 里给界面画
     let c = memory_db();
-    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
     store::add_message(&c, &uid, "pith", &json!({ "paragraphs": ["你想从哪个方向看？"], "ask": { "question": "先看哪一个？", "options": ["斯密", "Stigler"] }, "ending": "asked" }), NOW).unwrap();
     let conv = run::for_ui(store::get(&c, &uid).unwrap(), false);
     assert_eq!(conv.messages[0].body["ask"]["options"][1], "Stigler");
@@ -360,7 +339,7 @@ fn old_question_cards_still_come_back() {
 fn gate_of<'a>(conv: &str, toolbox: &'a crate::harness::tools::Toolbox) -> (env::ChatGate<'a>, std::sync::Arc<std::sync::Mutex<run::LiveView>>, run::Slot) {
     let view = std::sync::Arc::new(std::sync::Mutex::new(run::LiveView::default()));
     let slot: run::Slot = std::sync::Arc::new(std::sync::Mutex::new(None));
-    (env::ChatGate { conv: conv.into(), view: view.clone(), signal: slot.clone(), message: std::sync::Mutex::new(None), label: "模拟".into(), kb: None, toolbox }, view, slot)
+    (env::ChatGate { conv: conv.into(), view: view.clone(), signal: slot.clone(), message: std::sync::Mutex::new(None), label: "模拟".into(), toolbox }, view, slot)
 }
 
 /// 等到闸门挂出卡，交回卡的号
@@ -452,7 +431,6 @@ fn a_card_that_cannot_be_kept_is_not_shown() {
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let env = env::ChatEnv {
         state: &state,
-        kbs: Vec::new(),
         conversation: Some("没有这段对话".into()),
         cancel: &cancel,
         backfill: Box::new(|| {}),
@@ -475,23 +453,13 @@ fn a_card_that_cannot_be_kept_is_not_shown() {
     assert!(view.lock().unwrap().ask.is_none());
 }
 
-/// `FILE-n` 的范围：项目里的对话没勾库，落到项目引用的库，不是「全部」
-#[test]
-fn file_scope_falls_back_to_the_projects_knowledge_bases() {
-    let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    assert_eq!(run::file_scope(&[], Some(&v(&["a", "b"]))), v(&["a", "b"]));
-    assert_eq!(run::file_scope(&v(&["c", "a"]), Some(&v(&["a", "b"]))), v(&["c", "a", "b"]));
-    assert_eq!(run::file_scope(&v(&["c"]), None), v(&["c"]));
-    assert!(run::file_scope(&[], None).is_empty() && run::file_scope(&[], Some(&[])).is_empty(), "都空着才是全部");
-}
-
 /// 退出时没等到收尾的一回：已经写出来的存成一条「停了」的回答；它的线程回头结束了不再存一遍
 #[test]
 fn a_run_cut_off_by_quitting_keeps_what_it_had_written() {
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};
     let c = memory_db();
-    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
     store::add_message(&c, &uid, "you", &json!({ "text": "分工是什么" }), NOW).unwrap();
     let runs = run::Runs::default();
     let view = Arc::new(Mutex::new(run::LiveView { text: "分工是把一件活拆开。\n\n第二段写到一半".into(), ..Default::default() }));
@@ -511,7 +479,7 @@ fn a_run_cut_off_by_quitting_keeps_what_it_had_written() {
     left[0].give_back();
     assert_eq!(runs.abandon().len(), 1);
     // 什么都没写出来的不存
-    let empty = store::create(&c, "空", &[], None, None, NOW).unwrap();
+    let empty = store::create(&c, "空", None, None, NOW).unwrap();
     store::add_message(&c, &empty, "you", &json!({ "text": "在吗" }), NOW).unwrap();
     let runs = run::Runs::default();
     runs.watch(&empty, Arc::default(), Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)));

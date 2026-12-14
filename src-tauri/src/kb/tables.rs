@@ -1,4 +1,4 @@
-//! 表格种进知识库（2.0.3）：CSV、TSV、XLSX / XLSM、XLS、XLSB、ODS 交给 engine-excel 读（编码、分隔符、格子显示的样子都由引擎认），
+//! 表格进原文层（2.0.3）：CSV、TSV、XLSX / XLSM、XLS、XLSB、ODS 交给 engine-excel 读（编码、分隔符、格子显示的样子都由引擎认），
 //! Pith 只切块。
 //!
 //! - **按表、按行切**：每张有内容的表一个标题块（表名，CSV 没有），下面每块是连着的几行，写成 Markdown 表格：第一列「行」是物理行号

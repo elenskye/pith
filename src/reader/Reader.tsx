@@ -1,12 +1,12 @@
 // 阅读器：engine-pdf 的 Web 套件（EditorViewer 看 PDF，AppMarks 画库里的标注）。
 // - 标注留在库里（Zotero 的格式），PDF 原文件不动；七种：高亮、下划线、删除线、便签、文本框、手绘、形状。
-//   工具画完交回草稿 → 存进库 → 列表刷新 → 交回给 AppMarks 画。PDF 文件自带的标注由 PDF.js 自己画，只在列表里出现（只读）。
+//   工具画完交回草稿 → 保存标注 → 列表刷新 → 交回给 AppMarks 画。PDF 文件自带的标注由 PDF.js 自己画，只在列表里出现（只读）。
 // - 查找走 engine-pdf 的 find（Rust 里：简繁、连字、断词、扫描页都能找）；目录、缩略图只看（点了跳页）。
 // - 引用点开（passage）：跳到那一页、亮出那一段（引擎的 spotlight，框是 kb_passage_marks 在那一页上找出来的）。
 // - 「导出带标注的 PDF」：库里的标注加进一份副本，存到你选的地方，再用「预览」打开。
 // - 1.2.0 第 5 期：整理页面（Organize）、填表（直接在页上填）、签名（SignatureDialog）、去掉密码，都另存成同一条文献下的
 //   新附件，存好就打开那一份；设密码另存到你选的地方。有密码的 PDF 打开时问密码，只在这次打开时记在内存里（pw）。
-// - 1.3.0 第 5 期：也能打开种进知识库、还不在文献库的本机 PDF（file）：只看（不标注、不整理、不存阅读位置），引用点开照样跳页亮段。
+// - 1.3.0 第 5 期：也能打开原文层的本机 PDF（file）：只看（不标注、不整理、不存阅读位置），引用点开照样跳页亮段。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -45,7 +45,7 @@ import { Organize } from "./Organize";
 import { SignatureDialog } from "./Signature";
 import { LockDialog, PasswordPrompt, UnlockDialog } from "./Passwords";
 
-/** page：打开到这一页（物理页码，从 1 起）；不给就回到上次读到的地方。passage：知识库的一块（引用点开时），亮出它 */
+/** page：打开到这一页（物理页码，从 1 起）；不给就回到上次读到的地方。passage：原文的一段（引用点开时），亮出它 */
 type Props = { attachmentId: number; file?: number; page?: number; passage?: number; onClose: () => void; onShowItem: (itemId: number) => void; onOpenAttachment: (id: number) => void };
 
 const ZOOMS: { value: string; label: string }[] = [
@@ -78,7 +78,7 @@ const NONE: Annotation[] = [];
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
 
 export default function Reader({ attachmentId, file, page: openAt, passage, onClose: close, onShowItem: showItem, onOpenAttachment }: Props) {
-  // 知识库里的本机 PDF（只看）和文献库的附件各走各的命令
+  // 原文层的本机 PDF（只看）和文献库的附件各走各的命令
   const kb = file !== undefined;
   // 每次打开都重新取（阅读位置可能变了），不用缓存
   const doc = useQuery({ queryKey: ["reader", kb ? `kb-${file}` : attachmentId], queryFn: () => (file !== undefined ? api.kbFileReader(file) : api.readerGet(attachmentId)), staleTime: 0, gcTime: 0 });

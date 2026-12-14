@@ -1,8 +1,8 @@
 {
   "name": "pith_search",
   "title": "搜 Studio 和原文",
-  "description": "按词搜索笔记、对话、技能和知识库段落。要找文献库条目用 pith_library_search。",
-  "details": "知识库段落有本地向量索引时兼用语义检索，只有按词索引时也能找。总数受 limit 限制，各类轮流取命中，再按类列出。笔记、对话和技能用 pith_read，原文段落用 pith_read_source。",
+  "description": "按词搜索笔记、对话、技能和原文段落。要找文献库条目用 pith_library_search。",
+  "details": "原文段落有本地向量索引时兼用语义检索，只有按词索引时也能找。总数受 limit 限制，各类轮流取命中，再按类列出。笔记、对话和技能用 pith_read，原文段落用 pith_read_source。",
   "params": {
     "type": "object",
     "properties": {

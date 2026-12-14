@@ -1,4 +1,5 @@
-//! Studio 的派生索引：按词找 Markdown，只给笔记存本机向量。
+//! Studio 的派生索引：按词找 Markdown，只给笔记存本机向量；记下每份文件里写的线（双链、原文编号、对话写出的笔记），
+//! 脉（`graph`）照它现算。报告、导图也进这里（给脉用），按词找时只找笔记、对话、技能。
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -20,8 +21,13 @@ pub(crate) const CREATE: &str = "
 CREATE TABLE search.studio_files (
     path TEXT PRIMARY KEY, root TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
     size INTEGER NOT NULL, mtime TEXT NOT NULL, hash INTEGER NOT NULL,
-    note TEXT, claim TEXT NOT NULL, answers TEXT NOT NULL
+    note TEXT, claim TEXT NOT NULL, answers TEXT NOT NULL,
+    edits INTEGER NOT NULL DEFAULT 0, as_of TEXT, supersedes TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE search.studio_links (
+    path TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL
+);
+CREATE INDEX search.studio_links_path ON studio_links(path);
 CREATE VIRTUAL TABLE search.studio_fts USING fts5(
     title, body, raw UNINDEXED, tokenize = 'unicode61 remove_diacritics 2'
 );
@@ -30,7 +36,7 @@ CREATE TABLE search.studio_vecs (
     PRIMARY KEY (path, slot)
 );";
 
-pub(crate) const TREES: [&str; 3] = ["Notes", "Chats", "Skills"];
+pub(crate) const TREES: [&str; 5] = ["Notes", "Chats", "Skills", "Reports", "Maps"];
 /// 3.2.0 做激活时重新量。
 const SIMILAR_MIN: f32 = 0.75;
 
@@ -51,6 +57,8 @@ pub(crate) fn kind(rel: &str) -> Option<&'static str> {
     match tree {
         "Notes" | "Chats" if path.extension()?.eq_ignore_ascii_case("md") => Some(if tree == "Notes" { "note" } else { "chat" }),
         "Skills" if path.file_name()?.eq("SKILL.md") => Some("skill"),
+        "Reports" if path.extension()?.eq_ignore_ascii_case("md") => Some("report"),
+        "Maps" if ["md", "json"].iter().any(|e| path.extension().is_some_and(|x| x.eq_ignore_ascii_case(e))) => Some("map"),
         _ => None,
     }
 }
@@ -165,6 +173,7 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
     let tx = Tx::begin(c)?;
     if reset {
         tx.execute("DELETE FROM search.studio_vecs WHERE path IN (SELECT path FROM search.studio_files WHERE root <> ?1)", [&root]).map_err(err)?;
+        tx.execute("DELETE FROM search.studio_links WHERE path IN (SELECT path FROM search.studio_files WHERE root <> ?1)", [&root]).map_err(err)?;
         tx.execute("DELETE FROM search.studio_fts WHERE rowid IN (SELECT rowid FROM search.studio_files WHERE root <> ?1)", [&root]).map_err(err)?;
         tx.execute("DELETE FROM search.studio_files WHERE root <> ?1", [&root]).map_err(err)?;
     }
@@ -186,14 +195,23 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         }
 
         let kind = kind(&rel).unwrap_or_default();
-        let (head, body) = markdown::split_head(&text).unwrap_or(("", &text));
+        let json = kind == "map" && rel.to_ascii_lowercase().ends_with(".json");
+        let map_text;
+        let (head, body) = if json {
+            map_text = json_text(&text);
+            ("", map_text.as_str())
+        } else {
+            markdown::split_head(&text).unwrap_or(("", &text))
+        };
         let fields = markdown::yaml(head).unwrap_or(yaml_rust2::Yaml::Null);
         let field = |key: &str| fields[key].as_str().map(str::trim).filter(|s| !s.is_empty());
         let path = Path::new(&rel);
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         let title = match kind {
             "note" => field("claim"),
-            "chat" => field("title").or_else(|| heading(body)),
+            "chat" | "report" => field("title").or_else(|| heading(body)),
+            "map" if json => None,
+            "map" => field("title").or_else(|| heading(body)),
             _ => field("name").or_else(|| path.parent()?.file_name()?.to_str()),
         }.unwrap_or(stem);
         let note = (kind == "note").then(|| field("id")).flatten();
@@ -204,14 +222,27 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         } else {
             String::new()
         };
+        let (edits, as_of, supersedes) = if kind == "note" {
+            (fields["edits"].as_i64().unwrap_or(0), scalar(&fields["as_of"]), list(&fields["supersedes"]).join("\n"))
+        } else {
+            (0, None, String::new())
+        };
         let rowid: i64 = tx.query_row(
-            "INSERT INTO search.studio_files (path, root, kind, title, size, mtime, hash, note, claim, answers)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            "INSERT INTO search.studio_files (path, root, kind, title, size, mtime, hash, note, claim, answers, edits, as_of, supersedes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(path) DO UPDATE SET root = excluded.root, kind = excluded.kind, title = excluded.title,
                  size = excluded.size, mtime = excluded.mtime, hash = excluded.hash, note = excluded.note,
-                 claim = excluded.claim, answers = excluded.answers RETURNING rowid",
-            params![rel, root, kind, title, size, mtime, hash, note, claim, answers], |r| r.get(0),
+                 claim = excluded.claim, answers = excluded.answers, edits = excluded.edits, as_of = excluded.as_of,
+                 supersedes = excluded.supersedes RETURNING rowid",
+            params![rel, root, kind, title, size, mtime, hash, note, claim, answers, edits, as_of, supersedes], |r| r.get(0),
         ).map_err(err)?;
+        tx.execute("DELETE FROM search.studio_links WHERE path = ?1", [&rel]).map_err(err)?;
+        if kind != "skill" {
+            let mut put = tx.prepare_cached("INSERT INTO search.studio_links (path, kind, target) VALUES (?1, ?2, ?3)").map_err(err)?;
+            for (k, target) in links(kind, &fields, body) {
+                put.execute(params![rel, k, target]).map_err(err)?;
+            }
+        }
         tx.execute("DELETE FROM search.studio_fts WHERE rowid = ?1", [rowid]).map_err(err)?;
         tx.execute("INSERT INTO search.studio_fts (rowid, title, body, raw) VALUES (?1, ?2, ?3, ?4)",
             params![rowid, index_text(title), index_text(body), body]).map_err(err)?;
@@ -226,6 +257,7 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
     }
     for (rel, before) in old {
         tx.execute("DELETE FROM search.studio_vecs WHERE path = ?1", [&rel]).map_err(err)?;
+        tx.execute("DELETE FROM search.studio_links WHERE path = ?1", [&rel]).map_err(err)?;
         tx.execute("DELETE FROM search.studio_fts WHERE rowid = ?1", [before.rowid]).map_err(err)?;
         tx.execute("DELETE FROM search.studio_files WHERE rowid = ?1", [before.rowid]).map_err(err)?;
         if external && !rel.starts_with("Chats/Pith/") && !crate::studio_watch::self_write(studio, &rel, None) {
@@ -250,6 +282,72 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         }
     }
     Ok(())
+}
+
+/// 头部字段是一个值（YAML 把 2025 读成整数）
+fn scalar(y: &yaml_rust2::Yaml) -> Option<String> {
+    match y {
+        yaml_rust2::Yaml::String(s) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+        yaml_rust2::Yaml::Integer(n) => Some(n.to_string()),
+        yaml_rust2::Yaml::Real(r) => Some(r.clone()),
+        _ => None,
+    }
+}
+
+/// 头部字段是一串（也认只写了一个的）
+fn list(y: &yaml_rust2::Yaml) -> Vec<String> {
+    match y.as_vec() {
+        Some(v) => v.iter().filter_map(scalar).collect(),
+        None => scalar(y).into_iter().collect(),
+    }
+}
+
+/// 导图的 JSON：所有字符串值连成正文（主题的字、备注；键名不算）
+fn json_text(text: &str) -> String {
+    fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::String(s) if !s.trim().is_empty() => out.push(s.trim().to_string()),
+            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
+        walk(&v, &mut out);
+    }
+    out.join("\n")
+}
+
+/// 一份文件里写的线（原样记下，脉现算时解析成点）：`wiki` 双链的目标、`cite` 原文编号（正文和头部 `sources`）、
+/// `note` 对话头部 `notes` 里写出的笔记编号
+pub(crate) fn links(kind: &str, fields: &yaml_rust2::Yaml, body: &str) -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    let mut push = |k: &'static str, t: String| {
+        if !out.iter().any(|(a, b)| *a == k && *b == t) {
+            out.push((k, t));
+        }
+    };
+    for l in markdown::wiki_links(body) {
+        let t = match l.target {
+            markdown::LinkTarget::File(t) | markdown::LinkTarget::Id(t) => t,
+        };
+        push("wiki", t.to_string());
+    }
+    for h in crate::kb::cite::handles(body) {
+        push("cite", h.to_string());
+    }
+    for s in list(&fields["sources"]) {
+        if let Some(h) = crate::kb::cite::Handle::parse(s.trim_matches(['[', ']'])) {
+            push("cite", h.to_string());
+        }
+    }
+    if kind == "chat" {
+        for id in list(&fields["notes"]) {
+            push("note", id);
+        }
+    }
+    out
 }
 
 type Slot = (String, String, String);
@@ -339,7 +437,7 @@ fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Opt
            FROM search.studio_fts s JOIN search.studio_files f ON f.rowid = s.rowid
           WHERE f.root = ?1 AND studio_fts MATCH ?2 AND
                 (?4 IS NULL OR (f.note IS NOT NULL AND f.path <> ?4 AND f.note <> ?5)) AND
-                (?6 IS NULL OR f.kind = ?6)
+                (CASE WHEN ?6 IS NULL THEN f.kind IN ('note', 'chat', 'skill') ELSE f.kind = ?6 END)
           ORDER BY CASE WHEN f.kind = 'note' AND f.rowid IN
                 (SELECT rowid FROM search.studio_fts WHERE studio_fts MATCH 'title : (' || ?2 || ')')
                 THEN 0 ELSE 1 END, bm25(studio_fts, 8, 1), f.path LIMIT ?3",

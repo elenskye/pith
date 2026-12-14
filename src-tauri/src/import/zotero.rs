@@ -731,6 +731,7 @@ fn write(c: &Connection, dir: &Path, backup_file: &str, lib: &ZoteroLibrary, aud
                 fs.placed.extend(originals::place_beside(&p.abs, rel, &f.src, &f.sha256)?);
             }
         }
+        crate::kb::pdf::ensure(c, id, &crate::text::now_iso())?;
         att_ids.insert(k, id);
         tag_all(&mut w, &a.base, "attachment_tags", "attachment_id", id, &mut report)?;
         member(&a.base, "collection_attachments", "attachment_id", id, &mut skip, &mut report)?;

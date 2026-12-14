@@ -65,7 +65,7 @@ function firstText(d: AppMarkDraft, rest: readonly AppMarkPart[]): string | unde
   return text || d.selected;
 }
 
-/** 引擎交回的拉过大小的框和线 → 存进库的位置 */
+/** 引擎交回的拉过大小的框和线 → 标注保存的位置 */
 export function toReshaped(kind: AppMark["kind"], moved: Pick<AppMark, "rects" | "points">): Reshaped {
   const rects = moved.rects.map((r) => [r.x, r.y, r.x + r.width, r.y + r.height] as [number, number, number, number]);
   if (kind === "ink") return { paths: (moved.points ?? []).map((s) => s.flatMap((p) => [p.x, p.y])) };
@@ -74,7 +74,7 @@ export function toReshaped(kind: AppMark["kind"], moved: Pick<AppMark, "rects" |
   return { rects };
 }
 
-/** 引擎交回的草稿 → 存进库的一条（nextBox：跨到下一页时下一页的页面框） */
+/** 引擎交回的草稿 → 持久化标注（nextBox：跨到下一页时下一页的页面框） */
 export function fromDraft(d: AppMarkDraft, attachmentId: number, pageBox: [number, number, number, number], label: string | null, nextBox?: [number, number, number, number]): NewAnnotation {
   const quads = (list: AppMarkDraft["rects"]) => list.map((r) => [r.x, r.y, r.x + r.width, r.y + r.height] as [number, number, number, number]);
   const rects = quads(d.rects);

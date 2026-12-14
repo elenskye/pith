@@ -1,10 +1,9 @@
 //! 写的工具在 App 里怎么做：算计划（每一项改的是谁、改哪、原来的、改成的，
 //! 在回滚的事务里试一遍）、照计划做（只做勾了的，一次算撤销的一步）、撤销回答里的那一行。
-//! 这里是三个分派和共用的；每个领域自带算计划、照做、撤销：`library`、`kb`、`preset`。
+//! 这里是三个分派和共用的；每个领域自带算计划、照做、撤销：`library`、`preset`。
 //!
 //! 权限、花钱的门槛不在这里：`harness::perms` 只那一处查，这里的 [`apply`] 只由它（经 `Env::change_apply`）调。
 
-mod kb;
 mod library;
 mod preset;
 
@@ -44,11 +43,6 @@ pub enum Op {
     CollRemove { coll: i64, item: i64 },
     Merge { master: i64, other: i64 },
     Trash { item: i64 },
-    /// 种网址：`kb` 空着是暂存箱（真做时才建）
-    KbUrl { kb: String, url: String },
-    KbFile { kb: String, path: String },
-    KbPlace { material: String, kb: String },
-    KbStage { material: String, from: i64, to: i64 },
     /// 换这段对话的预设（2.0.0 第 15 期）：`from` 是原来这段对话换过的（空的 = 跟着默认预设）。
     /// 第 14 期卡上的 `project`、`slot` 不再认（读得进来，做的时候换的照旧是这段对话的）
     Preset {
@@ -63,19 +57,8 @@ pub enum Op {
 pub struct Doer<'a> {
     pub state: &'a AppState,
     pub conversation: Option<&'a str>,
-    pub files: Option<&'a crate::project::read::Files>,
-    /// 取回一页（交回页号）
-    pub fetch: &'a dyn Fn(&str) -> Result<i64, String>,
-    /// 种进知识库以后在后台补向量
-    pub planted: &'a dyn Fn(),
     /// 这一回点了停（一条条联网查的补全每条之前看它）
     pub cancel: &'a std::sync::atomic::AtomicBool,
-}
-
-const STAGES: [&str; 3] = ["发芽", "生长", "常青"];
-
-fn stage_name(s: i64) -> String {
-    STAGES.get(s as usize).map(|s| s.to_string()).unwrap_or_else(|| s.to_string())
 }
 
 fn change(n: usize, target: String, field: &str, before: Option<String>, after: Option<String>, op: &Op) -> ChangeItem {
@@ -111,7 +94,6 @@ fn text(input: &Value, key: &str) -> String {
 pub fn plan(d: &Doer, tool: &str, input: &Value) -> Result<Plan, String> {
     let p = match tool {
         "library_update" | "library_tag" | "library_collect" | "library_merge" | "library_trash" | "library_complete" => library::plan(d, tool, input)?,
-        "kb_add" | "kb_place" | "kb_stage" => kb::plan(d, tool, input)?,
         "chat_preset" => preset::plan(d, input)?,
         _ => return Err(format!("{tool} 不是改库的工具。")),
     };
@@ -131,19 +113,13 @@ fn stale(d: &Doer, c: &Connection, item: &ChangeItem, op: &Op) -> Result<bool, S
             };
             return Ok(gone || coll_gone);
         }
-        // 文件确认时再认一遍：还在项目里、还是卡出来时的那个真身（中间换成指向别处的软链接的不认）
-        Op::KbFile { path, .. } => {
-            let same = d.files.and_then(|f| f.resolve(path).ok()).is_some_and(|real| real.is_file() && real == std::path::Path::new(path));
-            return Ok(!same);
-        }
         Op::Field { item: id, field, .. } => field_value(c, *id, field)?,
         Op::Creators { item: id, .. } => {
             let now: Vec<edit::CreatorInput> = crate::library::item_get(c, *id)?.creators.into_iter().map(|x| edit::CreatorInput { role: x.role, family: x.family, given: x.given, literal: x.literal }).collect();
             crate::import::complete::names(&now)
         }
-        Op::KbStage { material, .. } => Some(stage_name(crate::kb::store::material_get(c, material)?.stage)),
         Op::Preset { conversation, .. } => Some(preset_now(c, &preset_conv(d, conversation.as_deref())?)?.1),
-        _ => return Ok(false),
+        Op::CollCreate { .. } | Op::Merge { .. } => return Ok(false),
     };
     Ok(now.as_deref().map(str::trim) != item.before.as_deref().map(str::trim))
 }
@@ -178,7 +154,6 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
     let row_id = crate::common::new_uid()?;
     let (undo, said): (Value, String) = match plan.tool.as_str() {
         "library_update" | "library_tag" | "library_collect" | "library_merge" | "library_trash" | "library_complete" => library::apply(d, plan, &ops)?,
-        "kb_add" | "kb_place" | "kb_stage" => kb::apply(d, &ops)?,
         "chat_preset" => preset::apply(d, &ops)?,
         t => return Err(format!("{t} 不是改库的工具。")),
     };
@@ -214,7 +189,6 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
 pub fn undo(state: &AppState, undo: &Value) -> Result<(), String> {
     match undo["kind"].as_str() {
         Some("library") => library::undo(state, undo),
-        Some("kb") => kb::undo(state, undo),
         Some("chat") => preset::undo(state, undo),
         _ => Err("这一步不能撤销。".into()),
     }

@@ -1,4 +1,4 @@
-// ⌘K：去任何一屏、任何一段对话、任何一个知识库、任何一本解析过的书、设置的任何一页；换配色、明暗；打两个字以上也搜文献库。Esc 关上。
+// ⌘K：去任何一屏、任何一段对话、任何一本解析过的书、设置的任何一页；换配色、明暗；打两个字以上也搜文献库。Esc 关上。
 // 提示词（2.0.0 第 8 期）：选了填进输入框（nav.compose：这一屏没有输入框就开新对话）；条目右边「改」：改名、改正文、删（不为它另开一页设置）。
 // 出来从上往下落一点，关上时往上收、淡出（usePresence 留 0.18 秒演退场）。
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -36,7 +36,6 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
   const listRef = useRef<HTMLDivElement>(null);
   const inRef = useRef<HTMLInputElement>(null);
   const chats = useQuery({ queryKey: ["chats"], queryFn: api.chatList, staleTime: 0 });
-  const kbs = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
   const texts = useQuery({ queryKey: ["conceptTexts"], queryFn: api.conceptTextsList });
   const prompts = useQuery({ queryKey: ["prompts"], queryFn: api.promptList, staleTime: 0 });
   const [editing, setEditing] = useState<Prompt | null>(null);
@@ -100,11 +99,9 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
         }),
         edit: () => setEditing(p),
       })),
-      { g: "去", k: "知识库", n: "知识库", run: close(() => nav.go("kb")) },
       { g: "去", k: "文献库", n: "文献库", run: close(() => nav.go("lib")) },
       { g: "去", k: "设置", n: "导入文献", r: "Zotero · BibTeX", run: close(() => nav.openSettings("import")) },
       ...SET_PAGES.map(([s, n]) => ({ g: "去", k: "设置", n, run: close(() => nav.openSettings(s)) })),
-      ...(kbs.data ?? []).map((k) => ({ g: "知识库", k: "知识库", n: k.name, r: `${k.count} 份`, run: close(() => nav.openKb(k.uid)) })),
       ...(texts.data ?? [])
         .filter((t) => !t.originalUid)
         .map((t) => ({ g: "书", k: "书", n: t.title || t.itemTitle || "（无标题）", run: close(() => window.dispatchEvent(new CustomEvent("pith:open-concept", { detail: t.uid }))) })),
@@ -144,7 +141,7 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
     ];
     if (!term) return all;
     return all.filter((r) => r.found || r.g === "文献" || `${r.k} ${r.n} ${r.r ?? ""} ${r.s ?? ""}`.toLowerCase().includes(t));
-  }, [chats.data, kbs.data, texts.data, prompts.data, items.data, studio.data, look, term, nav, onClose, setLook]);
+  }, [chats.data, texts.data, prompts.data, items.data, studio.data, look, term, nav, onClose, setLook]);
 
   useEffect(() => setActive(0), [term]);
   useEffect(() => {

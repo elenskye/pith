@@ -114,7 +114,7 @@ fn first_pdf(c: &Connection, studio: &crate::studio::Studio, id: i64) -> Option<
 /// 第一页的字（后台读好的优先；没读好读文件，不识别扫描页）和 PDF 属性的题名。读文件，库锁外面调
 fn first_page(pdf: Option<(PathBuf, Option<String>)>) -> (String, Option<String>) {
     let Some((path, stored)) = pdf else { return (String::new(), None) };
-    let page = stored.unwrap_or_else(|| crate::kb::to_library::read_first_pages(&path));
+    let page = stored.unwrap_or_else(|| crate::import::intake::identify::read_first_pages(&path));
     let title = engine_pdf::Document::open(&path).ok().and_then(|d| d.info().title.clone()).map(|t| t.trim().to_string()).filter(|t| crate::kb::files::pdf_title_usable(t));
     (page, title)
 }

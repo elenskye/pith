@@ -16,12 +16,11 @@ const NOW: &str = "2026-12-07T10:00:00.000Z";
 
 /// 五份材料各一段（编号）
 fn passages(c: &Connection) -> Vec<i64> {
-    let kb = kbs::kb_create(c, "读《国富论》", "", NOW).unwrap();
     ["分工靠交换。", "市场小就分不细。", "水运把市场扩大。", "行业年轻时什么都自己做。", "别针厂一天做四万八千枚。"]
         .iter()
         .enumerate()
         .map(|(i, body)| {
-            let m = kbs::material_add(c, &Material { kb: kb.clone(), kind: "note".into(), title: format!("笔记 {i}"), body: body.to_string(), stage: 1, ..Default::default() }, NOW).unwrap();
+            let m = kbs::material_add(c, &Material { kind: "full".into(), title: format!("笔记 {i}"), body: body.to_string(), ..Default::default() }, NOW).unwrap();
             crate::kb::passages::all(c, m.id).unwrap().into_iter().find(|p| p.role == "body").unwrap().id
         })
         .collect()
@@ -37,7 +36,7 @@ fn answer(c: &Connection, uid: &str, text: &str) -> Value {
     let mut turn = Turn::of(&conv.messages, None);
     let cites = turn.cites(c, text).unwrap();
     let o = Outcome { text: text.into(), turns: said(text), ..Default::default() };
-    let body = run::reply_body(&o, "模拟", None, &cites);
+    let body = run::reply_body(&o, "模拟", &cites);
     run::save_reply(c, uid, "pith", None, &body, NOW).unwrap();
     body
 }
@@ -58,7 +57,7 @@ fn text(body: &Value) -> String {
 fn one_passage_keeps_one_number_and_new_ones_continue() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
     ask(&c, &uid, "分工为什么受市场限制");
     let a = answer(&c, &uid, &format!("靠交换 [P{}]，市场小分不细 [P{}]。", p[0], p[1]));
     assert_eq!(text(&a), "靠交换 [1]，市场小分不细 [2]。");
@@ -70,18 +69,13 @@ fn one_passage_keeps_one_number_and_new_ones_continue() {
     let t = numbers::table(&store::get(&c, &uid).unwrap().messages);
     assert_eq!(t.get(Handle::P(p[1])), Some(2));
     assert_eq!(t.handle_of(5), Some(Handle::P(p[4])));
-    // 存进知识库的那一份照旧自己从 1 编
-    let cites = Turn::of(&store::get(&c, &uid).unwrap().messages, None).cites(&c, &format!("水运 [P{}]", p[2])).unwrap();
-    assert_eq!(cites[0].n, 3);
-    let out = cite::with_sources(&format!("水运 [P{}]", p[2]), &cites);
-    assert!(out.starts_with("水运 [1]") && out.contains("\n[1] "), "{out}");
 }
 
 #[test]
 fn a_retried_branch_numbers_along_its_own_ancestors() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
     ask(&c, &uid, "第一问");
     answer(&c, &uid, &format!("[P{}] [P{}]", p[0], p[1]));
     ask(&c, &uid, "第二问");
@@ -102,7 +96,7 @@ fn a_retried_branch_numbers_along_its_own_ancestors() {
 fn what_is_shown_while_writing_matches_what_is_saved() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
     ask(&c, &uid, "一问");
     answer(&c, &uid, &format!("[P{}]", p[0]));
     ask(&c, &uid, "二问");
@@ -122,7 +116,7 @@ fn what_is_shown_while_writing_matches_what_is_saved() {
 fn the_number_the_user_writes_is_spelled_out_for_the_model() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
     ask(&c, &uid, "一问");
     answer(&c, &uid, &format!("[P{}] [P{}] [P{}]", p[0], p[1], p[2]));
     let data = std::env::temp_dir().join("pith-tests-cite-alias");
@@ -140,7 +134,7 @@ fn the_number_the_user_writes_is_spelled_out_for_the_model() {
 fn a_bare_number_is_drawn_only_when_the_user_just_used_it() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
     ask(&c, &uid, "一问");
     answer(&c, &uid, &format!("[P{}] [P{}] [P{}]", p[0], p[1], p[2]));
     // 站主这一句写了 [3]：模型照写的 [3] 画成那一段，新的接着编
@@ -167,7 +161,7 @@ fn the_summary_shown_to_people_uses_the_branch_numbers() {
 fn old_body(c: &Connection, raw: &str) -> Value {
     let cites = cite::cites(c, &cite::handles(raw)).unwrap();
     let o = Outcome { text: raw.into(), turns: said(raw), ..Default::default() };
-    let mut b = run::reply_body(&o, "模拟", None, &cites);
+    let mut b = run::reply_body(&o, "模拟", &cites);
     for x in b["cites"].as_array_mut().unwrap() {
         x.as_object_mut().unwrap().remove("handle");
     }
@@ -178,7 +172,7 @@ fn old_body(c: &Connection, raw: &str) -> Value {
 fn old_conversations_are_renumbered_once_and_odd_ones_are_left_alone() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
     ask(&c, &uid, "一问");
     store::add_message(&c, &uid, "pith", &old_body(&c, &format!("[P{}] [P{}]", p[0], p[1])), NOW).unwrap();
     ask(&c, &uid, "二问");
@@ -231,7 +225,7 @@ fn the_live_view_numbers_with_the_branch_table() {
     use std::sync::{Arc, Mutex};
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
     ask(&c, &uid, "一问");
     answer(&c, &uid, &format!("[P{}] [P{}]", p[0], p[1]));
     ask(&c, &uid, "二问");
@@ -262,14 +256,14 @@ fn old_web_cites_are_renumbered_only_when_the_block_checks_out() {
     let a = web_block(&c, "https://a.example.invalid/", "运河让市场变大。");
     let b = web_block(&c, "https://b.example.invalid/", "港口城市先富起来。");
     // 两块都在：重排
-    let ok = store::create(&c, "网页", &[], None, None, NOW).unwrap();
+    let ok = store::create(&c, "网页", None, None, NOW).unwrap();
     ask(&c, &ok, "一问");
     store::add_message(&c, &ok, "pith", &old_body(&c, &format!("[P{}]，又见 [W{a}, W{b}]", p[0])), NOW).unwrap();
     assert_eq!(numbers::backfill(&c, &ok).unwrap(), 1);
     let m = store::get(&c, &ok).unwrap().messages.pop().unwrap().body;
     assert_eq!(ns(&m), [(format!("P{}", p[0]), 1), (format!("W{a}"), 2), (format!("W{b}"), 3)]);
     // 一处同时引两个网页、其中一块后来不在库里了：认不准是哪一块，整条不动
-    let odd = store::create(&c, "网页二", &[], None, None, NOW).unwrap();
+    let odd = store::create(&c, "网页二", None, None, NOW).unwrap();
     ask(&c, &odd, "一问");
     let body = old_body(&c, &format!("见 [W{a}, W{b}]"));
     store::add_message(&c, &odd, "pith", &body, NOW).unwrap();
@@ -282,7 +276,7 @@ fn old_web_cites_are_renumbered_only_when_the_block_checks_out() {
 fn an_answered_line_lends_no_aliases_to_the_next_turn() {
     let c = memory_db();
     let p = passages(&c);
-    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
     ask(&c, &uid, "一问");
     answer(&c, &uid, &format!("[P{}] [P{}] [P{}]", p[0], p[1], p[2]));
     ask(&c, &uid, "展开 [3]");

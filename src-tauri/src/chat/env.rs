@@ -59,7 +59,6 @@ pub fn describe_item(c: &rusqlite::Connection, id: i64) -> Result<String, String
 pub struct ChatEnv<'a> {
     pub state: &'a AppState,
     /// 这段对话勾的知识库（空 = 全部）
-    pub kbs: Vec<String>,
     pub conversation: Option<String>,
     pub cancel: &'a AtomicBool,
     /// 检索时发现缺向量：在后台补
@@ -93,7 +92,6 @@ pub struct ChatGate<'a> {
     /// 这一回存成的那条消息（接着开的一回一开始就有）
     pub message: Mutex<Option<i64>>,
     pub label: String,
-    pub kb: Option<(String, String)>,
     pub toolbox: &'a Toolbox,
 }
 
@@ -144,13 +142,9 @@ impl ChatEnv<'_> {
 
     /// 写的工具在 App 里怎么做（2.0.0 第 14 期）：交给 `super::changes`
     fn doing<T>(&self, f: impl FnOnce(&super::changes::Doer) -> T) -> T {
-        let fetch = |url: &str| crate::web::fetch(self.web(), self.state, url, self.conversation.as_deref(), crate::web::FetchArgs::default(), self.cancel);
         let d = super::changes::Doer {
             state: self.state,
             conversation: self.conversation.as_deref(),
-            files: self.files.as_deref(),
-            fetch: &fetch,
-            planted: &*self.backfill,
             cancel: self.cancel,
         };
         f(&d)
@@ -239,7 +233,6 @@ impl ChatEnv<'_> {
             let mut body = reply_body(
                 &o,
                 &g.label,
-                g.kb.as_ref().map(|(u, n)| (u.as_str(), n.as_str())),
                 &cites,
             );
             if let Some(r) = &undo {
@@ -514,7 +507,7 @@ impl Env for ChatEnv<'_> {
     }
 
     fn kb_search(&self, query: &str, limit: usize, vision: bool) -> Result<KbFound, String> {
-        let mut f = kb_search_in(self.state, &self.state.local, &self.kbs, query, limit, || (self.backfill)())?;
+        let mut f = kb_search_in(self.state, &self.state.local, query, limit, || (self.backfill)())?;
         // 能看图的模型：命中文献库 PDF 的段落，附那几页的页图（站主 2026-11-29 定，一次最多 4 张；1.3.2 放开到 8 张）
         if vision && !f.pages.is_empty() {
             // 程序自己画（不走 engine 命令）
@@ -535,7 +528,7 @@ impl Env for ChatEnv<'_> {
             let room = PAGE_IMAGES - f.images.len();
             let (root, dir) = (self.state.paths.root.clone(), self.state.paths.chat_images.clone());
             let got: Vec<crate::gateway::images::Image> = self.state.with_db(|c| {
-                Ok(f.pictures.iter().take(room).filter_map(|p| crate::kb::images::for_model(c, &root, &dir, p, &if p.caption.is_empty() { "知识库里的图".to_string() } else { format!("知识库里的图：{}", p.caption) })).collect())
+                Ok(f.pictures.iter().take(room).filter_map(|p| crate::kb::images::for_model(c, &root, &dir, p, &if p.caption.is_empty() { "原文中的图".to_string() } else { format!("原文中的图：{}", p.caption) })).collect())
             })?;
             if !got.is_empty() {
                 let shown = got.iter().map(|i| i.label.as_str()).collect::<Vec<_>>().join("、");
@@ -563,6 +556,7 @@ impl Env for ChatEnv<'_> {
             _ => {
                 let how = crate::web::FetchArgs { fresh: ask.fresh, render: ask.render };
                 let id = crate::web::fetch(web, self.state, &ask.url, self.conversation.as_deref(), how, self.cancel)?;
+                (self.backfill)();
                 (id, self.state.with_db(|c| crate::web::resume(c, id, ask.from))?)
             }
         };
@@ -590,12 +584,12 @@ pub(super) fn web_kit(app: &AppHandle, conversation: &str) -> crate::web::Web {
 }
 
 /// 在知识库里找（不碰 Tauri，测试直接调）。搜索词空着：列出有哪些材料。缺向量时 `backfill` 在后台补
-pub fn kb_search_in(db: &impl crate::kb::Db, local: &crate::local::LocalModels, kbs: &[String], query: &str, limit: usize, backfill: impl FnOnce()) -> Result<KbFound, String> {
+pub fn kb_search_in(db: &impl crate::kb::Db, local: &crate::local::LocalModels, query: &str, limit: usize, backfill: impl FnOnce()) -> Result<KbFound, String> {
     if query.trim().is_empty() {
-        let text = db.with(|c| crate::kb::retrieve::list_materials(c, kbs))?;
+        let text = db.with(crate::kb::retrieve::list_materials)?;
         return Ok(KbFound { text, hits: 0, semantic: false, ..Default::default() });
     }
-    let f = crate::kb::retrieve::search(db, local, query, kbs, limit)?;
+    let f = crate::kb::retrieve::search(db, local, query, limit)?;
     if f.note.is_some() {
         backfill();
     }

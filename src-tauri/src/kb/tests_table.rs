@@ -1,5 +1,5 @@
-//! 表格种进知识库（2.0.3，`kb::tables`）：CSV（UTF-8、GBK）、TSV、多表 XLSX 的块、位置、表头；检索、`kb_read`；再种；上限；
-//! 模型用 `FILE-n` 调 `excel_*`。`kb_add` 的也在这里。
+//! 表格进原文层（2.0.3，`kb::tables`）：CSV（UTF-8、GBK）、TSV、多表 XLSX 的块、位置、表头；检索、`kb_read`；再种；上限；
+//! 模型用 `FILE-n` 调 `excel_*`。
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -22,12 +22,18 @@ fn tmp(name: &str) -> PathBuf {
 fn read_file(dir: &Path, name: &str, bytes: &[u8]) -> files::Read {
     let p = dir.join(name);
     std::fs::write(&p, bytes).unwrap();
-    files::read(&p).unwrap()
+    files::read(&p, None).unwrap().unwrap()
 }
 
-fn plant(c: &Connection, root: &Path, path: &Path, kb: &str) -> files::Planted {
-    let r = files::read(path).unwrap();
-    files::plant(c, root, &r, kb, NOW).unwrap()
+fn plant(c: &Connection, root: &Path, path: &Path) -> store::Material {
+    let studio = crate::studio::resolve(c, root);
+    let rel = format!("Sources/Files/{}", path.file_name().unwrap().to_string_lossy());
+    let dest = studio.abs(&rel).unwrap();
+    std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    std::fs::copy(path, &dest).unwrap();
+    let r = files::read(&dest, None).unwrap().unwrap();
+    let old = files::at_path(c, &dest.to_string_lossy(), &rel).unwrap();
+    files::plant(c, &studio, &r, &rel, old.as_ref(), NOW).unwrap()
 }
 
 fn shown(r: &files::Read) -> Vec<(&str, &str, &str)> {
@@ -59,11 +65,11 @@ fn csv_tsv_and_gbk_are_cut_by_rows_with_the_header_in_every_block() {
     assert_eq!(n.blocks[1].text, "| 行 | A | B |\n| --- | --- | --- |\n| 1 | 1 | 2 |\n| 2 | 3 | 4 |");
     // 空的
     std::fs::write(dir.join("空.csv"), ",,\n,,\n").unwrap();
-    assert!(files::read(&dir.join("空.csv")).unwrap_err().contains("没有读出文字"));
+    assert!(files::read(&dir.join("空.csv"), None).unwrap_err().contains("没有读出文字"));
     // 太大的照上限报，不读
     let big = std::fs::File::create(dir.join("大.csv")).unwrap();
     big.set_len(tables::MAX_BYTES + 1).unwrap();
-    assert!(files::read(&dir.join("大.csv")).unwrap_err().contains("太大了"));
+    assert!(files::read(&dir.join("大.csv"), None).unwrap_err().contains("太大了"));
 }
 
 #[test]
@@ -109,26 +115,24 @@ fn a_huge_table_keeps_the_first_rows_and_says_so() {
     let body: String = std::iter::once("编号,值\n".to_string()).chain((1..=tables::MAX_ROWS + 30).map(|i| format!("{i},{}\n", i * 2))).collect();
     let p = dir.join("大表.csv");
     std::fs::write(&p, body).unwrap();
-    let r = files::read(&p).unwrap();
+    let r = files::read(&p, None).unwrap().unwrap();
     assert_eq!((r.meta["kept"].as_u64(), r.meta["rows"].as_u64()), (Some(tables::MAX_ROWS as u64), Some(tables::MAX_ROWS as u64 + 30)));
     assert!(r.blocks.last().unwrap().loc.ends_with(&format!("–{} 行", tables::MAX_ROWS + 1)), "收到第 MAX_ROWS 行（物理行号多一行表头）");
     assert!(r.blocks.iter().all(|b| b.text.lines().count() <= tables::BLOCK_ROWS + 2));
     let c = memory_db();
-    let kb = store::kb_create(&c, "k", "", NOW).unwrap();
-    let m = plant(&c, &root, &p, &kb).material.unwrap();
+    let m = plant(&c, &root, &p);
     assert_eq!(m.sub, format!("表格 · 大表.csv · 前 {} / {} 行", tables::MAX_ROWS, tables::MAX_ROWS + 30));
     // 很宽的表：块数到上限也停
     let wide: String = std::iter::once("a,b\n".to_string()).chain((1..=tables::MAX_BLOCKS + 5).map(|i| format!("{i},{}\n", "字".repeat(tables::BLOCK_CHARS)))).collect();
     let q = dir.join("宽表.csv");
     std::fs::write(&q, wide).unwrap();
-    let w = files::read(&q).unwrap();
+    let w = files::read(&q, None).unwrap().unwrap();
     assert_eq!((w.blocks.len(), w.meta["kept"].as_u64()), (tables::MAX_BLOCKS, Some(tables::MAX_BLOCKS as u64)));
 }
 
 #[test]
 fn planted_tables_are_found_read_and_replanted_like_other_files() {
     let c = memory_db();
-    let kb = store::kb_create(&c, "数据", "", NOW).unwrap();
     let (dir, root) = (tmp("plant"), tmp("plant-root"));
     let path = dir.join("调查.xlsx");
     let rows = |q2: &str| -> Vec<u8> {
@@ -138,16 +142,15 @@ fn planted_tables_are_found_read_and_replanted_like_other_files() {
         ])
     };
     std::fs::write(&path, rows("你关心地方选举吗")).unwrap();
-    let first = plant(&c, &root, &path, &kb);
-    let m = first.material.unwrap();
-    assert_eq!((first.status.as_str(), m.kind.as_str(), m.sub.as_str(), m.passages), ("new", "file", "表格 · 调查.xlsx", 4));
+    let m = plant(&c, &root, &path);
+    assert_eq!((m.kind.as_str(), m.sub.as_str(), m.passages), ("file", "表格 · 调查.xlsx", 4));
     let ps: Vec<Passage> = passages::all(&c, m.id).unwrap();
     let f = files::of_material(&c, &m.uid).unwrap().unwrap();
     assert_eq!(f.format, "table");
     // 检索：命中的块写着表名和行号、带表头，FILE 编号给 excel_* 用
     let db = Mutex::new(c);
     let off = LocalModels::new(Mode::Off, PathBuf::from("/nonexistent"));
-    let found = crate::chat::env::kb_search_in(&db, &off, &[], "地方选举", 5, || {}).unwrap();
+    let found = crate::chat::env::kb_search_in(&db, &off, "地方选举", 5, || {}).unwrap();
     let body = ps.iter().find(|p| p.loc == "问卷 · 第 2–3 行").unwrap();
     assert!(found.text.contains(&format!("[P{}] 《调查》 表格 · 调查.xlsx [材料 {} · FILE-{}] · 问卷 · 第 2–3 行\n| 行 | A 题号 | B 题目 |", body.id, m.id, f.id)), "{}", found.text);
     let c = db.into_inner().unwrap();
@@ -156,18 +159,16 @@ fn planted_tables_are_found_read_and_replanted_like_other_files() {
     assert!(outline.contains("受访者") && outline.contains("问卷"), "{outline}");
     let sheet = read::read(&c, &read::Req { material: Some(m.id), chapter: Some("受访者".into()), ..Default::default() }).unwrap();
     assert!(sheet.contains("受访者 · 第 2–3 行\n| 行 | A 编号 | B 城市 | C 政治效能感 |") && sheet.contains("| 3 | 2 | 样本市 | 低 |"), "{sheet}");
-    assert!(retrieve::list_materials(&c, &[]).unwrap().contains(&format!("[材料 {} · FILE-{}] 本机文件 《调查》", m.id, f.id)));
+    assert!(retrieve::list_materials(&c).unwrap().contains(&format!("[材料 {} · FILE-{}] 本机文件 《调查》", m.id, f.id)));
     // 原文件改了一格、再种：同一份材料，没改的那张表的块 id 不变
     std::fs::write(&path, rows("你关心区里的选举吗")).unwrap();
-    let again = plant(&c, &root, &path, &kb);
-    assert_eq!((again.status.as_str(), again.material.unwrap().uid), ("updated", m.uid.clone()));
+    let again = plant(&c, &root, &path);
+    assert_eq!(again.uid, m.uid);
     let after = passages::all(&c, m.id).unwrap();
     assert_eq!(after.iter().map(|p| p.id).collect::<Vec<_>>(), ps.iter().map(|p| p.id).collect::<Vec<_>>(), "按「表名!起始行」对回");
     assert!(after.iter().any(|p| p.text.contains("区里的选举")));
-    // 同样的内容换个名字：还是那一份
-    let copy = dir.join("副本.xlsx");
-    std::fs::copy(&path, &copy).unwrap();
-    assert_eq!(plant(&c, &root, &copy, &kb).status, "same");
+    // 再收一次没改的：还是那一份
+    assert_eq!(plant(&c, &root, &path).uid, m.uid);
     assert_eq!(c.query_row("SELECT COUNT(*) FROM kb_materials", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
 
     // 模型用 FILE 编号调 excel_*（走装好的 engine，没装就跳过）
@@ -177,7 +178,7 @@ fn planted_tables_are_found_read_and_replanted_like_other_files() {
         catalog: std::sync::Arc::new(catalog),
         resolve: Box::new(|id: &str| {
             let n: i64 = id.trim().strip_prefix("FILE-").and_then(|n| n.parse().ok()).ok_or("要写 FILE-3")?;
-            super::Db::with(&db, |c| files::tool_file(c, &root, n, &[]))
+            super::Db::with(&db, |c| files::tool_file(c, &root, n))
         }),
         mathpix: Box::new(|| None),
         meter: None,
@@ -193,45 +194,3 @@ fn planted_tables_are_found_read_and_replanted_like_other_files() {
     assert!(hit.contains("B3"), "{hit}");
 }
 
-/// `kb_add` 给项目里的 CSV：和别的文件一样算计划、照做
-#[test]
-fn kb_add_plants_a_project_csv() {
-    let dir = crate::db::tests::temp_dir("kb-add-csv");
-    let state = crate::AppState::init(crate::paths::DataPaths::new(dir.join("data")));
-    state.with_db(|c| store::kb_create(c, "就业", "", NOW).map(|_| ())).unwrap();
-    let root = dir.join("proj");
-    std::fs::create_dir_all(&root).unwrap();
-    let root = root.canonicalize().unwrap();
-    std::fs::write(root.join("岗位.tsv"), "城市\t岗位数\n示例市\t48200\n").unwrap();
-    let files = crate::project::read::Files::new(vec![(root.clone(), true)]);
-    let cancel = std::sync::atomic::AtomicBool::new(false);
-    let d = crate::chat::changes::Doer { state: &state, conversation: None, files: Some(&files), fetch: &|_| Err("不取网页".into()), planted: &|| {}, cancel: &cancel };
-    let plan = crate::chat::changes::plan(&d, "kb_add", &serde_json::json!({ "kb": "就业", "path": "岗位.tsv" })).unwrap();
-    crate::chat::changes::apply(&d, &plan, &[]).unwrap();
-    let (sub, text): (String, String) = state
-        .with_db(|c| c.query_row("SELECT m.sub, p.text FROM kb_materials m JOIN passages p ON p.material_id = m.id WHERE p.role = 'body'", [], |r| Ok((r.get(0)?, r.get(1)?))).map_err(crate::common::err))
-        .unwrap();
-    assert_eq!(sub, "表格 · 岗位.tsv");
-    assert_eq!(text, "| 行 | A 城市 | B 岗位数 |\n| --- | --- | --- |\n| 2 | 示例市 | 48200 |");
-}
-
-/// 种文件夹：表格和别的文件一起列出来、种进去
-#[test]
-fn a_folder_plants_its_tables_too() {
-    let dir = crate::db::tests::temp_dir("kb-folder-tables");
-    let state = crate::AppState::init(crate::paths::DataPaths::new(dir.join("data")));
-    let kb = state.with_db(|c| store::kb_create(c, "数据", "", NOW)).unwrap();
-    let f = dir.join("数据");
-    std::fs::create_dir_all(&f).unwrap();
-    std::fs::write(f.join("笔记.md"), "# 笔记\n\n读表的笔记。\n").unwrap();
-    std::fs::write(f.join("城市.csv"), "城市,人口\n示例市,120\n").unwrap();
-    std::fs::write(f.join("预算.xlsx"), tables::tests::xlsx(&[("支出", &[&["项目", "金额"], &["房租", "3000"]], &[], &[])])).unwrap();
-    let f = f.canonicalize().unwrap();
-    let scan = state.with_db(|c| super::folders::scan(c, &f)).unwrap();
-    assert_eq!(scan.todo.iter().map(|e| e.rel.as_str()).collect::<Vec<_>>(), ["城市.csv", "笔记.md", "预算.xlsx"]);
-    let paths: Vec<String> = scan.todo.iter().map(|e| e.path.clone()).collect();
-    let done = super::folders::plant_all(&state, &scan.folder, &kb, &paths, &std::sync::atomic::AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
-    assert!(done.planted.iter().all(|p| p.status == "new"), "{:?}", done.planted);
-    let locs: Vec<String> = state.with_db(|c| c.prepare("SELECT loc FROM passages WHERE role = 'body' ORDER BY id").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).map_err(crate::common::err)).unwrap();
-    assert!(locs.contains(&"第 2 行".to_string()) && locs.contains(&"支出 · 第 2 行".to_string()), "{locs:?}");
-}

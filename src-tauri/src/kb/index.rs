@@ -82,14 +82,6 @@ pub fn update(c: &Connection, changed: &[(i64, String, String)], gone: &[i64]) -
     Ok(())
 }
 
-/// 一份材料要删了：拿掉它的块的索引和向量
-pub fn forget_material(c: &Connection, material: i64) -> Result<(), String> {
-    c.execute_batch(&format!("{FTS}; {VECS};")).map_err(err)?;
-    c.execute("DELETE FROM search.kb_fts WHERE rowid IN (SELECT id FROM passages WHERE material_id = ?1)", [material]).map_err(err)?;
-    c.execute("DELETE FROM search.kb_vecs WHERE passage_id IN (SELECT id FROM passages WHERE material_id = ?1)", [material]).map_err(err)?;
-    Ok(())
-}
-
 /// 范围：哪几份材料（空 = 全部）
 fn scope_sql(scope: &[i64]) -> String {
     if scope.is_empty() { String::new() } else { format!(" AND p.material_id IN ({})", scope.iter().map(i64::to_string).collect::<Vec<_>>().join(",")) }
@@ -306,6 +298,4 @@ pub fn start(app: &AppHandle) {
 
 pub fn manage(app: &crate::App) {
     app.manage(Arc::new(Indexer::default()));
-    // 种文件夹（1.3.0 第 5 期）：一次一个、能停
-    app.manage(super::folders::Run::default());
 }

@@ -2,7 +2,7 @@
 //!
 //! - **网页**（对话里、知识库里取回的）：`Sources/Web/<主机名>/<标题>.<扩展名>`，页里的图放旁边的 `<标题>.assets/`。
 //!   标题照 `originals::clean` 清洗、截到 100 个字符，没有标题用网址最后一段；同一主机下重名的加 ` 2`。
-//! - **本机文件**（种进知识库的）：`Sources/Files/<原文件名>`；整个文件夹种进来的 `Sources/Files/<文件夹名>/<相对路径>`。
+//! - **本机文件**：站主自己放进 `Sources/` 的，都进原文层。
 //!   重名而内容不同的加 ` 2`；内容相同的不重复放（同一份内容只存一份由调用方按库里的记录认）。图（EPUB 的插图、Markdown 里的本机图）放 `<主干>.assets/`。
 //! - 写进来设只读；先写到同一个文件夹里的 `.incoming-<uid>`，再改名。
 //! - **认回来**：记着的位置上没有（或大小不对），按大小和 SHA-256 在整个 `Sources/` 里找（`locate`），和 `Library/` 一个规矩。
@@ -16,8 +16,6 @@ use std::path::{Path, PathBuf};
 
 /// 网页
 pub const WEB: &str = "Sources/Web";
-/// 本机文件
-pub const FILES: &str = "Sources/Files";
 /// 名字截到多少个字符
 const MAX_CHARS: usize = 100;
 
@@ -81,56 +79,6 @@ pub fn write_new(studio: &Studio, dir_rel: &str, stem: &str, ext: &str, bytes: &
     let name = unique(&dir, &stem, &ext, None);
     let abs = write_file(&dir, &name, bytes)?;
     studio.rel(&abs).ok_or_else(|| "原件的位置不对".into())
-}
-
-/// 放到 `rel`（相对 Studio；上级文件夹照建）：那里已经是同样的内容就是它，内容不同的加 ` 2`。交回相对路径
-pub fn put_at(studio: &Studio, rel: &str, bytes: &[u8]) -> Result<String, String> {
-    let at = studio.abs(rel).ok_or("原件的位置不对")?;
-    let dir = at.parent().ok_or("原件的位置不对")?.to_path_buf();
-    let (stem, ext) = split_name(&at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-    let sha = zotero_import::util::sha256_hex(bytes);
-    let dot = if ext.is_empty() { String::new() } else { format!(".{ext}") };
-    for n in 1u32.. {
-        let name = if n == 1 { format!("{stem}{dot}") } else { format!("{stem} {n}{dot}") };
-        let p = dir.join(&name);
-        match std::fs::symlink_metadata(&p) {
-            Err(_) => {
-                let abs = write_file(&dir, &name, bytes)?;
-                return studio.rel(&abs).ok_or_else(|| "原件的位置不对".into());
-            }
-            Ok(m) if m.is_file() && m.len() == bytes.len() as u64 && crate::originals::hash_is(&p, &sha) => return studio.rel(&p).ok_or_else(|| "原件的位置不对".into()),
-            Ok(_) => {}
-        }
-    }
-    unreachable!()
-}
-
-/// 种进知识库的本机文件放在哪（相对 Studio）：整个文件夹种进来的 `Sources/Files/<文件夹名>/<相对路径>`，单个的 `Sources/Files/<原文件名>`
-pub fn file_rel(path: &Path, folder: Option<&Path>) -> String {
-    let parts = |p: &Path| p.components().filter_map(|c| match c {
-        std::path::Component::Normal(s) => Some(name_of_segment(&s.to_string_lossy())),
-        _ => None,
-    }).filter(|s| !s.is_empty()).collect::<Vec<_>>();
-    let name = path.file_name().map(|n| name_of_segment(&n.to_string_lossy())).filter(|n| !n.is_empty()).unwrap_or_else(|| "文件".into());
-    match folder.and_then(|f| path.strip_prefix(f).ok().map(|r| (f, r))) {
-        Some((f, r)) if r.components().count() > 0 => {
-            let top = f.file_name().map(|n| name_of_segment(&n.to_string_lossy())).filter(|n| !n.is_empty()).unwrap_or_else(|| "文件夹".into());
-            let mut segs = vec![top];
-            segs.extend(parts(r));
-            format!("{FILES}/{}", segs.join("/"))
-        }
-        _ => format!("{FILES}/{name}"),
-    }
-}
-
-/// 路径里的一段：去掉不能有的字（保留扩展名，只截主干）
-fn name_of_segment(s: &str) -> String {
-    let c = clean(s);
-    let (stem, ext) = split_name(&c);
-    if ext.is_empty() || stem.is_empty() {
-        return cap_to(&c, MAX_CHARS);
-    }
-    format!("{}.{ext}", cap_to(&stem, MAX_CHARS))
 }
 
 /// 取一份的结果
@@ -262,16 +210,9 @@ mod tests {
     }
 
     #[test]
-    fn files_keep_folder_structure_and_same_content_is_not_doubled() {
+    fn new_sources_never_overwrite() {
         let dir = temp_dir("sources-files");
         let s = Studio::new(dir.join("Studio"));
-        assert_eq!(file_rel(Path::new("/u/notes/读书.md"), None), "Sources/Files/读书.md");
-        assert_eq!(file_rel(Path::new("/u/notes/a/b?.md"), Some(Path::new("/u/notes"))), "Sources/Files/notes/a/b.md");
-        let a = put_at(&s, "Sources/Files/a.md", b"one").unwrap();
-        assert_eq!(a, "Sources/Files/a.md");
-        assert!(std::fs::metadata(s.abs(&a).unwrap()).unwrap().permissions().readonly());
-        assert_eq!(put_at(&s, "Sources/Files/a.md", b"one").unwrap(), a, "同样的内容不重复放");
-        assert_eq!(put_at(&s, "Sources/Files/a.md", b"two").unwrap(), "Sources/Files/a 2.md");
         let w = write_new(&s, "Sources/Web/x.org", "页", "html", b"<p>").unwrap();
         assert_eq!(w, "Sources/Web/x.org/页.html");
         assert_eq!(write_new(&s, "Sources/Web/x.org", "页", "html", b"<q>").unwrap(), "Sources/Web/x.org/页 2.html");

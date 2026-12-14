@@ -246,4 +246,4 @@ pub fn pdf_index_pause(state: tauri::State<crate::AppState>, ix: tauri::State<st
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

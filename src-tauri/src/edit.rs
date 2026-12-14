@@ -415,6 +415,7 @@ pub fn attachment_add_stored(c: &Connection, studio: &Studio, item: Option<i64>,
     if let Some(i) = item {
         touch(&tx, Target::item(i), &now)?;
     }
+    crate::kb::pdf::ensure(&tx, id, &now)?;
     let placed = originals::place(&tx, studio, id, staged)?;
     if let Err(e) = tx.commit() {
         placed.undo(studio);

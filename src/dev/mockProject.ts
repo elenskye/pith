@@ -21,7 +21,6 @@ const make = (p: Partial<Project> & Pick<Project, "name" | "slug" | "root">): Pr
   uid: uid(),
   kind: null,
   initialized: false,
-  kbs: [],
   folders: [],
   missing: false,
   createdAt: ago(10),
@@ -30,9 +29,9 @@ const make = (p: Partial<Project> & Pick<Project, "name" | "slug" | "root">): Pr
 });
 
 export const projects: Project[] = [
-  make({ uid: "pj-wn", name: "国富论读书会", slug: "wn-club", kind: "research", root: `${HOME}/Documents/Studio/wn-club`, initialized: true, kbs: ["kb-wn"], folders: [{ path: `${HOME}/Documents/Sandbox/wn-data`, writable: false, missing: false }] }),
+  make({ uid: "pj-wn", name: "国富论读书会", slug: "wn-club", kind: "research", root: `${HOME}/Documents/Studio/wn-club`, initialized: true, folders: [{ path: `${HOME}/Documents/Sandbox/wn-data`, writable: false, missing: false }] }),
   make({ uid: "pj-pith", name: "Pith", slug: "pith", kind: "work", root: `${HOME}/Documents/Forge/pith`, createdAt: ago(4) }),
-  make({ uid: "pj-thesis", name: "毕业论文", slug: "thesis", kind: "work", root: `${HOME}/Documents/Studio/thesis`, initialized: true, kbs: ["kb-thesis"], missing: true }),
+  make({ uid: "pj-thesis", name: "毕业论文", slug: "thesis", kind: "work", root: `${HOME}/Documents/Studio/thesis`, initialized: true, missing: true }),
 ];
 
 /** 项目删了：对话变成没有项目的（mockChat 挂上来） */
@@ -98,7 +97,6 @@ export const projectHandlers: Record<string, (a: Args) => unknown> = {
     }
     if (x.slug !== undefined) p.slug = x.slug;
     if (x.kind !== undefined) p.kind = x.kind || null;
-    if (x.kbs) p.kbs = x.kbs;
     p.updatedAt = now();
     return structuredClone(p);
   },

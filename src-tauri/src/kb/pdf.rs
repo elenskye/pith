@@ -1,4 +1,4 @@
-//! 文献库的 PDF 种进知识库。
+//! 文献库的 PDF 进原文层。
 //!
 //! - **一份材料**：`source_kind = attachment`、`source_ref` = 附件 id。种类是「全文」，一大半页是本机识别出来的算「扫描件」。
 //!   同一个附件全库一份（和别的来源一样，`store::material_add` 去重）。
@@ -39,14 +39,14 @@ const CHAPTER_PAGES: u32 = 20;
 #[derive(Clone, Debug, PartialEq)]
 pub struct LibPdf {
     pub attachment: i64,
-    pub sha256: String,
+    pub sha256: Option<String>,
     pub item: Option<i64>,
     pub title: String,
     pub sub: String,
 }
 
 /// 文献库里这个附件能不能种：不在回收站、是 PDF、文件在
-pub fn lib_pdf(c: &Connection, attachment: i64) -> Result<LibPdf, String> {
+pub fn lib_pdf(c: &Connection, attachment: i64) -> Result<Option<LibPdf>, String> {
     let sql = format!(
         "SELECT x.attachment_id, x.sha256, x.item_id, x.name, x.item_title,
                 (SELECT {} FROM creators cr WHERE cr.item_id = x.item_id ORDER BY cr.position LIMIT 1),
@@ -54,16 +54,16 @@ pub fn lib_pdf(c: &Connection, attachment: i64) -> Result<LibPdf, String> {
                 (SELECT year FROM items i WHERE i.id = x.item_id)
            FROM ({}) x WHERE x.attachment_id = ?1",
         crate::library::CREATOR_NAME,
-        crate::pdf::store::LIBRARY_PDFS
+        SOURCES
     );
     let row = c
         .query_row(&sql, [attachment], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, i64>(6)?, r.get::<_, Option<i64>>(7)?))
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, i64>(6)?, r.get::<_, Option<i64>>(7)?))
         })
         .optional()
         .map_err(err)?;
     let Some((attachment, sha256, item, name, item_title, creator, creators, year)) = row else {
-        return Err("文献库里没有这份 PDF（不是 PDF、在回收站里，或者文件丢了）。".into());
+        return Ok(None);
     };
     let title = if item_title.trim().is_empty() {
         name.trim_end_matches(".pdf").to_string()
@@ -76,63 +76,28 @@ pub fn lib_pdf(c: &Connection, attachment: i64) -> Result<LibPdf, String> {
     };
     let by = creator.filter(|s| !s.trim().is_empty()).map(|c| if creators > 1 { format!("{c} 等") } else { c });
     let sub = [by, year.map(|y| y.to_string())].into_iter().flatten().collect::<Vec<_>>().join(" ");
-    Ok(LibPdf { attachment, sha256, item, title: if title.trim().is_empty() { "（没有标题的 PDF）".into() } else { title }, sub })
+    Ok(Some(LibPdf { attachment, sha256, item, title: if title.trim().is_empty() { "（没有标题的 PDF）".into() } else { title }, sub }))
 }
 
-/// 种进去的样子（种类先按「全文」，切好以后按识别的页数改成「扫描件」）
-pub fn material(p: &LibPdf, kb: &str) -> Material {
-    Material { kb: kb.into(), kind: "full".into(), title: p.title.clone(), sub: p.sub.clone(), stage: 0, source_kind: Some(SOURCE.into()), source_ref: Some(p.attachment.to_string()), ..Default::default() }
-}
+/// 包括回收站和暂时缺失的附件；读字队列仍只取能打开的 PDF。
+pub const SOURCES: &str = "SELECT a.id AS attachment_id, a.sha256, a.item_id,
+    COALESCE(a.title, a.original_name, '') AS name, COALESCE(i.title, '') AS item_title
+    FROM attachments a LEFT JOIN files f ON f.sha256 = a.sha256 LEFT JOIN items i ON i.id = a.item_id
+    WHERE f.ext = 'pdf' OR a.content_type = 'application/pdf'
+       OR lower(a.original_name) LIKE '%.pdf'";
 
-/// 种的结果（给界面一句话）
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Planted {
-    /// 新种进来的
-    pub added: usize,
-    /// 已经在知识库里的（放进了这个库）
-    pub joined: usize,
-    /// 后台还没读完、读完了才切块的
-    pub waiting: usize,
-    /// 种不了的（不是 PDF、文件丢了……）
-    pub skipped: usize,
-    /// 只种了一份时：那一份
-    pub material: Option<Material>,
-}
-
-/// 种进一个库（几份）。一份种不了只算 skipped，别的照种
-pub fn plant(c: &Connection, attachments: &[i64], kb: &str, now: &str) -> Result<Planted, String> {
-    let mut out = Planted::default();
-    let mut seen = std::collections::HashSet::new();
-    for &a in attachments {
-        if !seen.insert(a) {
-            continue;
-        }
-        let Ok(p) = lib_pdf(c, a) else {
-            out.skipped += 1;
-            continue;
-        };
-        let existed = store::by_source(c, SOURCE, &a.to_string())?.is_some();
-        let m = store::material_add(c, &material(&p, kb), now)?;
-        // 后台已经读完的（文献库的 PDF 多半是这样）：现在就认出扫描件（第 7 期修：以前只在读完那一刻认，先读后种的一直是「全文」）
-        if m.passages > 0 {
-            settle_kind(c, m.id, &p.sha256)?;
-        }
-        let m = if m.passages > 0 { store::material_get(c, &m.uid)? } else { m };
-        if existed {
-            out.joined += 1;
-        } else {
-            out.added += 1;
-        }
-        if m.passages == 0 {
-            out.waiting += 1;
-        }
-        out.material = Some(m);
+pub fn ensure(c: &Connection, attachment: i64, now: &str) -> Result<Option<Material>, String> {
+    let Some(p) = lib_pdf(c, attachment)? else { return Ok(None) };
+    let m = store::material_add(c, &Material {
+        kind: "full".into(), title: p.title, sub: p.sub,
+        source_kind: Some(SOURCE.into()), source_ref: Some(attachment.to_string()), ..Default::default()
+    }, now)?;
+    if let Some(sha) = p.sha256
+        && crate::pdf::store::ready(c)
+    {
+        settle_kind(c, m.id, &sha)?;
     }
-    if out.added + out.joined != 1 {
-        out.material = None;
-    }
-    Ok(out)
+    Ok(Some(m))
 }
 
 /// 文献库里内容是这一份的 PDF 附件（能读的、附件号最小的那个）
@@ -140,7 +105,7 @@ pub fn library_by_sha(c: &Connection, sha256: &str) -> Result<Option<i64>, Strin
     c.query_row(&format!("SELECT x.attachment_id FROM ({}) x WHERE x.sha256 = ?1 ORDER BY x.attachment_id LIMIT 1", crate::pdf::store::LIBRARY_PDFS), [sha256], |r| r.get(0)).optional().map_err(err)
 }
 
-/// 一块出自哪份 PDF 文件（文献库的附件、种进知识库的本机 PDF）：文件在哪、内容的 SHA-256
+/// 一块出自哪份 PDF 文件（文献库的附件、Sources 里的本机 PDF）：文件在哪、内容的 SHA-256
 pub fn passage_pdf(c: &Connection, paths: &crate::paths::DataPaths, p: &super::passages::Passage) -> Result<(std::path::PathBuf, String), String> {
     if let Some(a) = p.attachment {
         let path = match crate::library::attachment_target(c, &crate::studio::resolve(c, &paths.root), a)? {
@@ -154,21 +119,6 @@ pub fn passage_pdf(c: &Connection, paths: &crate::paths::DataPaths, p: &super::p
     let f = super::files::of_source(c, kind.as_deref(), r.as_deref())?.filter(|f| f.format == "pdf").ok_or("这一段不是从 PDF 来的。")?;
     let path = super::files::stored_in(c, &paths.root, &f)?;
     Ok((path, f.sha256))
-}
-
-/// 一个集合里的 PDF（集合里的文献的 PDF、集合里的独立 PDF），按附件号
-pub fn collection_pdfs(c: &Connection, collection: i64, include_children: bool) -> Result<Vec<i64>, String> {
-    let ids = crate::library::collection_ids(c, collection, include_children)?;
-    let list = ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
-    let sql = format!(
-        "SELECT DISTINCT x.attachment_id FROM ({}) x
-          WHERE x.item_id IN (SELECT item_id FROM collection_items WHERE collection_id IN ({list}))
-             OR x.attachment_id IN (SELECT attachment_id FROM collection_attachments WHERE collection_id IN ({list}))
-          ORDER BY x.attachment_id",
-        crate::pdf::store::LIBRARY_PDFS
-    );
-    let mut st = c.prepare(&sql).map_err(err)?;
-    st.query_map([], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
 }
 
 /// 一条文献的 PDF（按附件号）
@@ -186,7 +136,7 @@ pub fn blocks(c: &Connection, attachment: i64) -> Result<Option<Vec<Block>>, Str
     blocks_of(c, &sha, Some(attachment))
 }
 
-/// 按文件内容切块（文献库的附件、种进知识库的本机 PDF 共用）：块记附件（本机 PDF 没有，是 None）、物理页码、页标签
+/// 按文件内容切块（文献库的附件、Sources 里的本机 PDF 共用）：块记附件（本机 PDF 没有，是 None）、物理页码、页标签
 pub fn blocks_of(c: &Connection, sha: &str, attachment: Option<i64>) -> Result<Option<Vec<Block>>, String> {
     let sha = sha.to_string();
     let Some(pages) = crate::pdf::store::pages(c, &sha, true)? else { return Ok(None) };
@@ -340,44 +290,36 @@ pub fn chapters(outline: &[engine_pdf::edit::OutlineItem]) -> Vec<(u32, String)>
 
 /// 后台读完一份 PDF：种进来的那几份材料切块，种类按识别的页数定。返回切了几份（有的话后台补向量）
 /// 这份文件有没有种进哪个知识库（后台读完它时，种过的才要补向量）
-pub fn planted(c: &Connection, sha256: &str) -> Result<bool, String> {
-    Ok(!local_materials(c, sha256)?.is_empty()
-        || c.query_row(
-            "SELECT EXISTS (SELECT 1 FROM kb_materials m JOIN attachments a ON CAST(a.id AS TEXT) = m.source_ref WHERE m.source_kind = ?1 AND a.sha256 = ?2)",
-            params![SOURCE, sha256],
-            |r| r.get(0),
-        )
-        .map_err(err)?)
-}
-
-/// 种进知识库的本机 PDF（1.3.0 第 5 期）里内容是这一份的材料
-fn local_materials(c: &Connection, sha256: &str) -> Result<Vec<i64>, String> {
-    let mut st = c
-        .prepare("SELECT m.id FROM kb_materials m JOIN kb_files k ON CAST(k.id AS TEXT) = m.source_ref WHERE m.source_kind = 'file' AND k.format = 'pdf' AND k.sha256 = ?1")
-        .map_err(err)?;
-    st.query_map([sha256], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)
-}
-
-pub fn on_pdf_ready(c: &Connection, sha256: &str) -> Result<usize, String> {
-    let ids: Vec<i64> = {
-        let mut st = c
-            .prepare("SELECT m.id FROM kb_materials m JOIN attachments a ON CAST(a.id AS TEXT) = m.source_ref WHERE m.source_kind = ?1 AND a.sha256 = ?2")
-            .map_err(err)?;
-        st.query_map(params![SOURCE, sha256], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)?
-    };
-    for &id in &ids {
-        super::passages::sync(c, id)?;
-        settle_kind(c, id, sha256)?;
+/// PDF 文字写完以后，每份材料单独提交。同内容的附件共用文字缓存。
+pub fn on_pdf_ready(db: &impl super::Db, sha: &str) -> Result<(), String> {
+    let ids = db.with(|c| {
+        let mut st = c.prepare(&format!("SELECT attachment_id FROM ({SOURCES}) WHERE sha256 = ?1")).map_err(err)?;
+        st.query_map([sha], |r| r.get::<_, i64>(0)).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)
+    })?;
+    let now = crate::text::now_iso();
+    for attachment in ids {
+        db.with(|c| {
+            let tx = crate::common::Tx::begin(c)?;
+            if let Some(m) = ensure(&tx, attachment, &now)? {
+                super::passages::sync(&tx, m.id)?;
+            }
+            tx.commit()
+        })?;
     }
-    // 本机 PDF：块只由这里写（`passages::sync` 不碰本机文件的块）
-    let local = local_materials(c, sha256)?;
-    for &id in &local {
-        if let Some(blocks) = blocks_of(c, sha256, None)? {
-            super::passages::write(c, id, &blocks)?;
-        }
-        settle_kind(c, id, sha256)?;
+    let ids = db.with(|c| {
+        let mut st = c.prepare("SELECT m.id FROM kb_materials m JOIN kb_files k ON CAST(k.id AS TEXT) = m.source_ref WHERE m.source_kind = 'file' AND k.format = 'pdf' AND k.sha256 = ?1").map_err(err)?;
+        st.query_map([sha], |r| r.get::<_, i64>(0)).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)
+    })?;
+    for id in ids {
+        db.with(|c| {
+            let tx = crate::common::Tx::begin(c)?;
+            if tx.query_row("SELECT EXISTS (SELECT 1 FROM kb_materials m JOIN kb_files k ON CAST(k.id AS TEXT) = m.source_ref WHERE m.id = ?1 AND m.source_kind = 'file' AND k.sha256 = ?2)", params![id, sha], |r| r.get::<_, bool>(0)).map_err(err)? {
+                super::files::pdf_blocks_now(&tx, id, sha)?;
+            }
+            tx.commit()
+        })?;
     }
-    Ok(ids.len() + local.len())
+    Ok(())
 }
 
 /// 一大半有字的页是本机识别的：扫描件
@@ -387,50 +329,6 @@ pub fn settle_kind(c: &Connection, material: i64, sha256: &str) -> Result<(), St
         .map_err(err)?;
     let kind = if text > 0 && ocr * 2 > text { "scan" } else { "full" };
     c.execute("UPDATE kb_materials SET kind = ?2 WHERE id = ?1 AND kind IN ('full', 'scan')", params![material, kind]).map_err(err)?;
-    Ok(())
-}
-
-/// 文献库的 PDF 里还没种进知识库的（「种进来」的候选）：文献的标题、作者，几页
-pub fn candidates(c: &Connection) -> Result<Vec<Material>, String> {
-    let ready = crate::pdf::store::ready(c);
-    let pages = if ready { "(SELECT t.pages FROM pdftext.files t WHERE t.sha256 = x.sha256 AND t.status = 'done')" } else { "NULL" };
-    let sql = format!(
-        "SELECT x.attachment_id, {pages} FROM ({}) x
-          WHERE NOT EXISTS (SELECT 1 FROM kb_materials m WHERE m.source_kind = ?1 AND m.source_ref = CAST(x.attachment_id AS TEXT))
-          ORDER BY x.attachment_id DESC",
-        crate::pdf::store::LIBRARY_PDFS
-    );
-    let rows: Vec<(i64, Option<i64>)> = {
-        let mut st = c.prepare(&sql).map_err(err)?;
-        st.query_map([SOURCE], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.collect::<Result<_, _>>().map_err(err)?
-    };
-    let mut out = Vec::new();
-    for (a, pages) in rows {
-        let Ok(p) = lib_pdf(c, a) else { continue };
-        let mut m = material(&p, "");
-        let what = match pages {
-            Some(n) => format!("PDF · {n} 页"),
-            None => "PDF · 后台还没读完".into(),
-        };
-        m.sub = [p.sub.as_str(), what.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
-        m.stage = 0;
-        out.push(m);
-    }
-    Ok(out)
-}
-
-/// 1.2.0 第 3 期以前后台读完的 PDF 没存目录：种进来之前补上（要读文件，命令层调，拿着锁也只是几毫秒）
-pub fn fill_outlines(c: &Connection, studio: &crate::studio::Studio, ids: &[i64]) -> Result<(), String> {
-    for &a in ids {
-        let Some(sha): Option<String> = c.query_row("SELECT sha256 FROM attachments WHERE id = ?1", [a], |r| r.get(0)).optional().map_err(err)?.flatten() else { continue };
-        if crate::pdf::store::outline(c, &sha)?.is_some() || crate::pdf::store::status(c, &sha)?.map(|s| s.0) != Some("done".into()) {
-            continue;
-        }
-        let Ok(crate::library::Openable::File(path)) = crate::library::attachment_target(c, studio, a) else { continue };
-        if let Ok(doc) = engine_pdf::Document::open(&path) {
-            crate::pdf::store::put_outline(c, &sha, &chapters(&doc.outline()))?;
-        }
-    }
     Ok(())
 }
 

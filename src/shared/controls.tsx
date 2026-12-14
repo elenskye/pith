@@ -107,7 +107,7 @@ export function useAnchoredPop({
 /** 还没定位置时：在窗口外照同样的宽度画一遍，好量出本来多高 */
 export const offStage = (width: number): React.CSSProperties => ({ left: -9999, top: 0, width, visibility: "hidden" });
 
-/** 一栏横着放不下的（集合、知识库、范围）：鼠标滚轮竖着滚也能左右走（触控板两指横滑本来就行） */
+/** 一栏横着放不下的（集合、范围）：鼠标滚轮竖着滚也能左右走（触控板两指横滑本来就行） */
 export function useWheelX(ref: React.RefObject<HTMLElement | null>) {
   useEffect(() => {
     const el = ref.current;

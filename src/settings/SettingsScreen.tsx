@@ -80,7 +80,7 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
           {page.id === "plugins" && <Plugins />}
           {page.id === "kb" && (
             <>
-              <KnowledgeBases />
+              <SearchIndex />
               <LocalModels />
             </>
           )}
@@ -102,66 +102,6 @@ export function SettingsScreen({ onRestored }: { onRestored: () => void }) {
         </div>
       </div>
     </div>
-  );
-}
-
-// ---------- 知识库 ----------
-
-function KnowledgeBases() {
-  const nav = useNav();
-  const ui = useUi();
-  const qc = useQueryClient();
-  const kbs = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
-  const refresh = () => qc.invalidateQueries({ queryKey: ["kbs"] });
-  const create = async () => {
-    const name = await ui.prompt({ title: "新建知识库", label: "名字", confirm: "建好" });
-    if (!name) return;
-    await api.kbCreate(name, "").catch((e) => ui.notify(String(e), "error"));
-    void refresh();
-  };
-  return (
-    <>
-      {(kbs.data ?? []).map((k) => (
-        <div key={k.uid} className="kb-row">
-          <div>
-            <b>{k.name}</b>
-            <p className="num">{k.count}</p>
-          </div>
-          <div className="flex gap-3">
-            <button className="pith-link" onClick={() => nav.openKb(k.uid)}>
-              打开
-            </button>
-            <button
-              className="pith-link"
-              onClick={async () => {
-                const name = await ui.prompt({ title: "改名", initial: k.name, confirm: "改名" });
-                if (name === null) return;
-                await api.kbUpdate(k.uid, name, k.note).catch((e) => ui.notify(String(e), "error"));
-                void refresh();
-              }}
-            >
-              改名
-            </button>
-            <button
-              className="pith-link"
-              onClick={async () => {
-                const ok = await ui.confirm({ title: `删掉「${k.name}」？`, confirm: "删掉", danger: true });
-                if (!ok) return;
-                await api.kbDelete(k.uid);
-                void refresh();
-              }}
-            >
-              删掉
-            </button>
-          </div>
-        </div>
-      ))}
-      <button className="pith-button pith-sweep mt-5" onClick={create}>
-        ＋ 新知识库
-      </button>
-      <p className="set-h3">检索</p>
-      <SearchIndex />
-    </>
   );
 }
 
@@ -205,7 +145,6 @@ function Appearance() {
               <i className="in">
                 问 Pith……<em>→</em>
               </i>
-              <i className="bt">存进知识库</i>
             </span>
             <span className="nm">
               <b>{p.name}</b>
@@ -250,7 +189,7 @@ function Appearance() {
   );
 }
 
-/** 知识库的检索：材料切成块，按词随时能找；按意思找要本机向量模型把每块算一遍（只算一次，之后种进来的随手补） */
+/** 原文检索的词索引与向量进度 */
 function SearchIndex() {
   const ui = useUi();
   const q = useQuery({ queryKey: ["kbIndex"], queryFn: api.kbIndexStatus, refetchInterval: (x) => (x.state.data?.running ? 1000 : false) });

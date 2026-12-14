@@ -71,7 +71,7 @@ pub fn ready(c: &Connection) -> bool {
     c.query_row("SELECT 1 FROM pdftext.sqlite_master WHERE name = 'pages'", [], |_| Ok(())).optional().ok().flatten().is_some()
 }
 
-/// 要读的一份：文献库的附件，或者种进知识库的本机 PDF（1.3.0 第 5 期，`kb_files.id`）
+/// 要读的一份：文献库的附件，或者Sources 里的本机 PDF（1.3.0 第 5 期，`kb_files.id`）
 #[derive(Clone, Debug, PartialEq)]
 pub struct Todo {
     pub sha256: String,
@@ -82,7 +82,7 @@ pub struct Todo {
     pub from: u32,
 }
 
-/// 下一份要读的：没读过的、读了一半的。种进知识库的本机 PDF 先读（1.3.0 第 5 期，它们都在知识库里），
+/// 下一份要读的：没读过的、读了一半的。Sources 里的本机 PDF 先读，
 /// 再是种进了知识库的文献库 PDF（1.2.0 第 3 期），再是读了一半的、新加的
 pub fn next(c: &Connection) -> Result<Option<Todo>, String> {
     let local = c
@@ -231,7 +231,7 @@ pub fn status(c: &Connection, sha256: &str) -> Result<Option<(String, u32, u32)>
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Counts {
-    /// 文献库里的 PDF、种进知识库的本机 PDF（按内容算，同一个文件只算一次）
+    /// 文献库里的 PDF、Sources 里的本机 PDF（按内容算，同一个文件只算一次）
     pub files: i64,
     pub done: i64,
     pub locked: i64,

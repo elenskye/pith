@@ -46,18 +46,6 @@ impl Step {
 
 pub use ask::{AskCard, Asked};
 
-/// 交付卡：站主点「存进」才种进知识库
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Delivery {
-    /// 知识库材料的种类（answer / note / concept / excerpt）
-    pub kind: String,
-    pub title: String,
-    pub desc: String,
-    /// 存进去的正文（空着就存这一回的回答）
-    #[serde(default)]
-    pub body: String,
-}
-
 /// 实时的事件（界面轮询 `chat_live` 看到的就是这些攒起来的样子）
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -146,7 +134,6 @@ pub struct Outcome {
     pub waiting: bool,
     /// 提议写的项目技能（2.0.0 第 5 期，`project::skills`）：一回里最后一份
     pub skill: Option<serde_json::Value>,
-    pub delivery: Option<Delivery>,
     pub ending: Ending,
     /// 界面上跟在结束词后面的：出错、超了月上限的原因，拒答时模型给的原因；别的结束只有结束词（`why` 给模型看的另算）
     pub note: Option<String>,
@@ -329,9 +316,6 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             }
             if let Some(k) = r.skill.take() {
                 out.skill = Some(k);
-            }
-            if let Some(d) = r.delivery.take() {
-                out.delivery = Some(d);
             }
             // 打转：同一个调用、同一个结果（问站主的不算：答案在后面才有）
             let entry = seen.entry(format!("{name}:{input}")).or_insert((String::new(), 0));

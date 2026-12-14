@@ -41,6 +41,11 @@ pub struct LogRow {
     pub can_undo: bool,
 }
 
+/// 日志里的全部记录（脉数报告、导图改过几次用）
+pub(crate) fn entries(studio: &Studio) -> Result<Vec<LogEntry>, String> {
+    read(studio)
+}
+
 fn read(studio: &Studio) -> Result<Vec<LogEntry>, String> {
     let path = studio.root.join(".pith/log.jsonl");
     let file = match File::open(path) {

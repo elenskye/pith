@@ -2,11 +2,11 @@
 // 不碰界面和 IPC，单测在 side.test.ts。
 import type { ChatCite } from "@/shared/ipc";
 
-/** 资料点了跳哪：照页边注的顺序，能在阅读器里看的先看，再是知识库里那一段、网页、文献库 */
+/** 资料点了跳哪：照页边注的顺序，能在阅读器里看的先看，再是原文面板、网页、文献库 */
 export type Jump =
   | { kind: "read"; attachment: number; page?: number; passage?: number }
   | { kind: "file"; file: number; page?: number; passage?: number }
-  | { kind: "kb"; kb: string | null; material: string; passage: number | null }
+  | { kind: "source"; material: string; passage: number | null }
   | { kind: "url"; url: string }
   | { kind: "item"; item: number };
 export function jumpOf(c: ChatCite): Jump | null {
@@ -14,7 +14,7 @@ export function jumpOf(c: ChatCite): Jump | null {
   const passage = c.passage ?? undefined;
   if (typeof c.attachment === "number") return { kind: "read", attachment: c.attachment, page, passage };
   if (typeof c.file === "number") return { kind: "file", file: c.file, page, passage };
-  if (c.material) return { kind: "kb", kb: c.kb ?? null, material: c.material, passage: c.passage ?? null };
+  if (c.material) return { kind: "source", material: c.material, passage: c.passage ?? null };
   if (c.url) return { kind: "url", url: c.url };
   if (typeof c.item === "number") return { kind: "item", item: c.item };
   return null;

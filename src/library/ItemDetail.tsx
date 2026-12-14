@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import {
   api,
@@ -16,10 +16,8 @@ import {
 } from "@/shared/ipc";
 import { EditableText, TagInput, useMutate, useUi } from "@/shared/ui";
 import { Select } from "@/shared/controls";
-import { Mark, Planted } from "@/shared/marks";
+import { Mark } from "@/shared/marks";
 import { useRead } from "@/reader/useRead";
-import { useNav } from "@/app/nav";
-import { plantedSay } from "./PlantPdfs";
 import { MetadataBox } from "@/metadata/MetadataBox";
 import { ParseDialog } from "@/concept/ParseDialog";
 import { useMetadata } from "@/metadata/MetadataProvider";
@@ -171,43 +169,6 @@ function ParseButton({ id, title, contentType, status }: { id: number; title: st
       )}
       {open && <ParseDialog attachmentId={id} title={title} onClose={() => setOpen(false)} onSaved={go} />}
     </>
-  );
-}
-
-/** PDF 附件：种进知识库（1.2.0 第 3 期）。种过的显示「已种下」，点了去知识库看它 */
-export function PlantButton({ id, locked }: { id: number; locked?: boolean }) {
-  const nav = useNav();
-  const ui = useUi();
-  const qc = useQueryClient();
-  const kbs = useQuery({ queryKey: ["kbs"], queryFn: api.kbList });
-  const planted = useQuery({ queryKey: ["materials", null], queryFn: () => api.kbMaterials(null), select: (ms) => ms.find((m) => m.sourceKind === "attachment" && m.sourceRef === String(id)) ?? null });
-  if (planted.data)
-    return (
-      <Planted className="pd-btn" onOpen={() => nav.openKb(planted.data!.kb, planted.data!.uid, null)} />
-    );
-  if (locked) return null;
-  const plant = async (kb: string) => {
-    try {
-      const r = await api.kbPlantPdfs(kb || null, { attachments: [id] });
-      await qc.invalidateQueries({ queryKey: ["materials"] });
-      void qc.invalidateQueries({ queryKey: ["kbs"] });
-      void qc.invalidateQueries({ queryKey: ["kbCandidates"] });
-      // 种成了按钮就变成「已种下」，不弹通知；种不了才说
-      const bad = plantedSay(r);
-      if (bad) ui.notify(bad, "error");
-    } catch (e) {
-      ui.notify(String(e), "error");
-    }
-  };
-  return (
-    <Select value="" onChange={(v) => void plant(v)} title="种进知识库" className="pd-btn pd-plant" render={() => "种进知识库"}>
-      {(kbs.data ?? []).map((k) => (
-        <option key={k.uid} value={k.uid}>
-          {k.name}
-        </option>
-      ))}
-      {(kbs.data ?? []).length === 0 && <option value="">新建</option>}
-    </Select>
   );
 }
 
@@ -599,7 +560,6 @@ function ChildRow({ a, onSelect }: { a: ChildAttachment; onSelect: (s: Selection
       </button>
       <span className="pd-file-acts">
       <ParseButton id={a.id} title={a.title || contentTypeLabel(a.contentType)} contentType={a.contentType} status={a.status} />
-      {a.readable && <PlantButton id={a.id} />}
       {a.readable ? <ReadButton id={a.id} /> : !missing && <OpenButton id={a.id} label={a.kind === "linked_url" ? "网页" : "打开"} />}
       </span>
     </li>
@@ -624,7 +584,6 @@ function Attachment({ d, onSelect, onGone }: { d: AttachmentDetail; onSelect: (s
       <EditableText value={d.title || d.originalName} onSave={(v) => mutate(() => api.attachmentsRename(d.id, v))} disabled={locked} className="panel-title" />
       <div className="pd-row-acts">
         <ParseButton id={d.id} title={d.title || d.originalName || ""} contentType={d.contentType} status={d.status} />
-        {d.readable && <PlantButton id={d.id} locked={locked} />}
         {d.readable && <ReadButton id={d.id} primary />}
         {!missing && <OpenButton id={d.id} label={d.kind === "linked_url" ? "网页" : d.readable ? "系统程序" : "打开"} />}
       </div>

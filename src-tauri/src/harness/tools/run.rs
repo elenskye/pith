@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 use super::{KbRead, LibHit, TOOLS, ToolOut, Toolbox, WebAsk, short};
-use crate::harness::{AskCard, Ctx, Delivery, Step, calc};
+use crate::harness::{AskCard, Ctx, Step, calc};
 use crate::harness::perms;
 use crate::gateway::BAD_INPUT_KEY;
 
@@ -100,19 +100,6 @@ impl Toolbox {
                     Err(e) => ToolOut::error(e),
                 }
             }
-            "deliver" => {
-                let (title, summary) = (s("title"), s("summary"));
-                if title.is_empty() {
-                    return ToolOut::error("交付卡要有标题。");
-                }
-                let kind = match s("kind").as_str() {
-                    k @ ("answer" | "note" | "excerpt") => k.to_string(),
-                    _ => return ToolOut::error("交付卡的 kind 只能是 answer、note 或 excerpt。"),
-                };
-                let mut r = ToolOut::ok("交付卡已经放在回答下面了。站主点「存进」才会种进知识库。", Step::new("save", format!("做了一张交付卡：{}", short(&title, 24))));
-                r.delivery = Some(Delivery { kind, title, desc: summary, body: input.get("body").and_then(Value::as_str).unwrap_or("").to_string() });
-                r
-            }
             "project_init" => {
                 let req: crate::project::init::Request = match serde_json::from_value(input.clone()) {
                     Ok(r) => r,
@@ -174,13 +161,13 @@ impl Toolbox {
                 let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(8).clamp(1, 20) as usize;
                 match ctx.env.kb_search(&q, limit, ctx.model.spec().vision()) {
                     Ok(f) => {
-                        let mut text = if q.is_empty() { "看了看知识库里有什么".to_string() } else { format!("在知识库里找「{}」：{} 段", short(&q, 20), f.hits) };
+                        let mut text = if q.is_empty() { "看了看原文里有什么".to_string() } else { format!("在原文里找「{}」：{} 段", short(&q, 20), f.hits) };
                         if !f.images.is_empty() {
                             text.push_str(&format!("，看了 {} 张图", f.images.len()));
                         }
                         ToolOut::ok(f.text, Step::new("search", text)).with_images(f.images)
                     }
-                    Err(e) => ToolOut::error(format!("知识库查不了：{e}")),
+                    Err(e) => ToolOut::error(format!("原文查不了：{e}")),
                 }
             }
             "kb_read" => {

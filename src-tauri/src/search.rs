@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 /// 表结构或文档内容的规则变了就加 1：打开时版本不同，整个 search 库清空重建
-const SEARCH_VERSION: i64 = 2;
+const SEARCH_VERSION: i64 = 3;
 
 const CREATE: &str = "CREATE VIRTUAL TABLE search.docs USING fts5(title, creators, tags, abstract, notes, other, tokenize = 'unicode61 remove_diacritics 2')";
 
@@ -151,9 +151,9 @@ fn detach(c: &Connection) {
 fn prepare(c: &Connection) -> Result<(), String> {
     let version: i64 = c.query_row("PRAGMA search.user_version", [], |r| r.get(0)).map_err(err)?;
     let tables: i64 = c.query_row(
-        "SELECT count(*) FROM search.sqlite_master WHERE name IN ('docs', 'studio_files', 'studio_fts', 'studio_vecs')", [], |r| r.get(0),
+        "SELECT count(*) FROM search.sqlite_master WHERE name IN ('docs', 'studio_files', 'studio_fts', 'studio_vecs', 'studio_links')", [], |r| r.get(0),
     ).map_err(err)?;
-    if version == SEARCH_VERSION && tables == 4 {
+    if version == SEARCH_VERSION && tables == 5 {
         return Ok(());
     }
     let tx = Tx::begin(c)?;

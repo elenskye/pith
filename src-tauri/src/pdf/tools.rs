@@ -3,7 +3,7 @@
 //! 段落自动附那几页，程序自己调的照旧直接用 engine-pdf 的库）。
 //!
 //! - **文件**：模型写 `PDF-12`（12 是附件号，`library_search`、`library_item` 给的）；只放行文献库里不在回收站、文件在的 PDF。
-//!   种进知识库的本机 PDF 写 `FILE-3`，走 `kb::files::tool_file`（`engines::resolve`）。
+//!   Sources 里的本机 PDF 写 `FILE-3`，走 `kb::files::tool_file`（`engines::resolve`）。
 
 use std::path::{Path, PathBuf};
 

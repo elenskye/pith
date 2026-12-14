@@ -1,6 +1,6 @@
 //! 全部固定的工具，按插件分组。
 //!
-//! - 基础：`calculate`（精确计算）、`ask_user`（问题卡）、`deliver`（交付卡，站主点「存进」才存）；
+//! - 基础：`calculate`（精确计算）、`ask_user`（问题卡）；
 //! - 知识库：`kb_search`（按意思和词找段落）、`kb_read`（上下文、整章、目录、对照译文），只读；回答里写段落的编号 `[P123]`，
 //!   程序换成 [1] 和页边注（`crate::kb::cite`）；
 //! - 文献库：`library_search`、`library_item`（只读）；
@@ -51,22 +51,6 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         plugin: "basic",
-        name: "deliver",
-        description: "把这一回值得留下的成果做成一张交付卡（整理好的回答、笔记、清单、摘抄）。站主点「存进」才会种进知识库，你不能自己存。body 空着就存这一回的回答。",
-        schema: || {
-            json!({ "type": "object", "properties": {
-                "kind": { "type": "string", "enum": ["answer", "note", "excerpt"], "description": "answer 存下的回答 / note 笔记 / excerpt 摘抄" },
-                "title": { "type": "string" },
-                "summary": { "type": "string", "description": "一两句话说它是什么" },
-                "body": { "type": "string" }
-            }, "required": ["kind", "title", "summary"] })
-        },
-        read_only: false,
-        writes: None,
-        undo: Undo::None,
-    },
-    Tool {
-        plugin: "basic",
         name: "update_plan",
         description: crate::harness::plan::DESCRIPTION,
         schema: crate::harness::plan::schema,
@@ -77,7 +61,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "basic",
         name: "conversation_read",
-        description: "读站主在这一句里用 @ 点名的一段以前的对话（只读）：交回站主说过的话、最后的回答、交付卡，和那段对话读过、引过的原文编号。只能读点名了的（站主的话里会写 uid），读不了别的。引用里面的原文照样写编号，如 [P123]。",
+        description: "读站主在这一句里用 @ 点名的一段以前的对话（只读）：交回站主说过的话、最后的回答，和那段对话读过、引过的原文编号。只能读点名了的（站主的话里会写 uid），读不了别的。引用里面的原文照样写编号，如 [P123]。",
         schema: || json!({ "type": "object", "properties": { "uid": { "type": "string", "description": "站主点名的那一段的 uid" } }, "required": ["uid"] }),
         read_only: true,
         writes: None,
@@ -123,7 +107,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "kb",
         name: "kb_search",
-        description: "在站主的知识库里找段落（读过的书、摘抄、笔记、存下的回答），按意思和词找，返回最相关的几段原文，每段前面是编号（如 [P123]）、出处（段落号、页码），书有译本时带对照。范围是这段对话勾的知识库，没勾就是全部。query 空着：列出有哪些材料。",
+        description: "在原文里找段落（文献库的 PDF、解析好的书、Sources/ 里的网页和文件），按意思和词找，返回最相关的几段原文，每段前面是编号（如 [P123]）、出处（段落号、页码），书有译本时带对照。query 空着时列出最近收录的材料。",
         schema: || json!({ "type": "object", "properties": { "query": { "type": "string", "description": "要找什么：一句话或几个词；书是英文的也可以用中文问" }, "limit": { "type": "integer", "minimum": 1, "maximum": 20 } }, "required": ["query"] }),
         read_only: true,
         writes: None,
@@ -132,7 +116,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         plugin: "kb",
         name: "kb_read",
-        description: "读知识库里的原文。passage 给一段的编号（如 P123）：scope=context 读它前后各 around 段（默认 2），scope=chapter 读它所在的整章（太长只给前一部分）。material 给材料号（kb_search 结果里 [材料 12] 的数）：读这份材料的目录，短的直接给全文；再加 chapter（目录里的章号，如 I.iii）读那一章。translation=true 每段带上对照译文。",
+        description: "按编号读原文。passage 给一段的编号（如 P123）：scope=context 读它前后各 around 段（默认 2），scope=chapter 读它所在的整章（太长只给前一部分）。material 给材料号（kb_search 结果里 [材料 12] 的数）：读这份材料的目录，短的直接给全文；再加 chapter（目录里的章号，如 I.iii）读那一章。translation=true 每段带上对照译文。",
         schema: || {
             json!({ "type": "object", "properties": {
                 "passage": { "type": "string", "description": "段落编号，如 P123" },
@@ -146,43 +130,6 @@ pub static TOOLS: &[Tool] = &[
         read_only: true,
         writes: None,
         undo: Undo::None,
-    },
-    Tool {
-        plugin: "kb",
-        name: "kb_add",
-        description: "把东西种进站主的一个知识库（存一份、切块、去重都由程序做）：url 写网址（这段对话取回过的就用那一份快照，没取回过的先取回）；path 写项目里的一个文件（相对主文件夹，只在项目里的对话；文字、Markdown、Word、PDF、EPUB、网页、字幕、图片、表格这些知识库收得了的）。两样只写一样，一次一份。kb 写库名（照 kb_search 列出的写；拿不准就写「暂存箱」）。程序照站主设的权限：有的直接做（回答里留一行，站主能撤销），有的先给站主一张改库卡，他点头才做。撤销这一步是把它从这个库里移出，原文件不动。",
-        schema: || json!({ "type": "object", "properties": {
-            "kb": { "type": "string", "description": "知识库的名字" },
-            "url": { "type": "string", "description": "网址（这段对话里出现过的）" },
-            "path": { "type": "string", "description": "项目里的文件，相对主文件夹" }
-        }, "required": ["kb"] }),
-        read_only: false,
-        writes: Some(Writes::Kb),
-        undo: Undo::Kb,
-    },
-    Tool {
-        plugin: "kb",
-        name: "kb_place",
-        description: "把知识库里的几份材料再放进另一个库（还留在原来的库里）。materials 写材料号（kb_search、kb_read 里 [材料 12] 的数），kb 写要放进的库名。权限同 kb_add。撤销是从那个库里移出。",
-        schema: || json!({ "type": "object", "properties": {
-            "materials": { "type": "array", "items": { "type": "integer" }, "maxItems": 50 },
-            "kb": { "type": "string", "description": "要放进的知识库的名字" }
-        }, "required": ["materials", "kb"] }),
-        read_only: false,
-        writes: Some(Writes::Kb),
-        undo: Undo::Kb,
-    },
-    Tool {
-        plugin: "kb",
-        name: "kb_stage",
-        description: "改知识库里几份材料的生长阶段：0 发芽（刚存下）、1 生长（读过、整理过）、2 常青（定下来了）。materials 写材料号，stage 写 0、1、2。权限同 kb_add。撤销是改回原来的阶段。",
-        schema: || json!({ "type": "object", "properties": {
-            "materials": { "type": "array", "items": { "type": "integer" }, "maxItems": 50 },
-            "stage": { "type": "integer", "minimum": 0, "maximum": 2 }
-        }, "required": ["materials", "stage"] }),
-        read_only: false,
-        writes: Some(Writes::Kb),
-        undo: Undo::Kb,
     },
     Tool {
         plugin: "library",

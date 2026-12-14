@@ -67,7 +67,7 @@ fn fixture(name: &str) -> Fx {
             edit::item_update_by(c, i, &ItemPatch { fields, creators: Some(creators), ..Default::default() }, &By::of(By::IMPORT, None))?;
             edit::items_set_field_by(c, &[i], "date", "2021", &By::user())?;
             crate::search::rebuild(c).ok();
-            let conv = super::store::create(c, "补全", &[], None, None, NOW)?;
+            let conv = super::store::create(c, "补全", None, None, NOW)?;
             Ok((conv, i))
         })
         .unwrap();

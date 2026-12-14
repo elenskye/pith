@@ -37,7 +37,7 @@ test("### headings with or without a space, and --- rules (1.2.0 第 6 期)", ()
     { kind: "rule" },
     { kind: "rule" },
   ]);
-  // 单个 # 不带空格是知识库的名字，不是标题；「- - 」开头的是列表不是分隔线
+  // 单个 # 不带空格是普通文本，不是标题；「- - 」开头的是列表不是分隔线
   assert.deepEqual(segments("#暂存箱 里有两本"), [{ kind: "p", lines: ["#暂存箱 里有两本"] }]);
   assert.deepEqual(segments("- 一\n-- 不是线"), [{ kind: "list", ordered: false, items: ["一"] }, { kind: "p", lines: ["-- 不是线"] }]);
   assert.deepEqual(segments("###"), [{ kind: "p", lines: ["###"] }]);

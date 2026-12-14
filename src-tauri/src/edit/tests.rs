@@ -370,10 +370,10 @@ fn emptying_trash_with_a_trashed_child_and_its_parent_and_kb_detach() {
     let att12 = id_of(c, "attachments", "ATT00012");
     let j5 = id_of(c, "items", "JRNL0005");
     // 种进知识库：永久删掉以后，材料要和这个附件号摘开（附件号会被下一个新附件重用）
-    let kb = crate::kb::store::kb_create(c, "论文", "", "2026-12-02T00:00:00Z").unwrap();
+    let kb = crate::kb::layer::home(c).unwrap();
     c.execute(
         "INSERT INTO kb_materials (uid, kb_id, kind, title, source_kind, source_ref, created_at, tended_at)
-         SELECT 'm-att12', id, 'full', 'trashed.pdf', 'attachment', ?1, '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z' FROM knowledge_bases WHERE uid = ?2",
+         SELECT 'm-att12', id, 'full', 'trashed.pdf', 'attachment', ?1, '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z' FROM knowledge_bases WHERE id = ?2",
         params![att12.to_string(), kb],
     )
     .unwrap();

@@ -34,7 +34,7 @@ test("手绘、文本框、箭头、Zotero 的框选", () => {
   assert.equal(toMark({ ...base, kind: "image" })!.kind, "rectangle");
 });
 
-test("引擎交回的草稿换成存进库的一条", () => {
+test("引擎交回的草稿换成持久化标注", () => {
   const box: [number, number, number, number] = [0, 0, 612, 792];
   const hl = fromDraft({ page: 3, kind: "strikeout", color: "#ff6666", rects: [{ x: 72, y: 700, width: 228, height: 12 }], selected: "struck" }, 12, box, "47");
   assert.deepEqual([hl.kind, hl.pageIndex, hl.pageLabel, hl.text], ["strikeout", 2, "47", "struck"]);

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -48,6 +49,7 @@ enum Message {
 
 #[derive(Default)]
 pub(crate) struct Runtime {
+    cancel: AtomicBool,
     worker: Mutex<Option<(mpsc::Sender<Message>, JoinHandle<()>)>>,
 }
 
@@ -59,6 +61,7 @@ impl Runtime {
     }
 
     pub(crate) fn stop(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
         let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some((send, worker)) = worker {
             let _ = send.send(Message::Stop);
@@ -142,6 +145,7 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
     let mut refresh = Instant::now();
     let mut vector_due = None;
     let mut vector_running = false;
+    let mut epoch = state.epoch.load(Ordering::SeqCst);
     loop {
         let now = Instant::now();
         if refresh <= now {
@@ -185,11 +189,13 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                 pending.clear();
                 vector_due = None;
             }
-            if new_root || (recovering && root_watched) {
+            let current_epoch = state.epoch.load(Ordering::SeqCst);
+            if new_root || current_epoch != epoch || (recovering && root_watched) {
                 pending.insert("studio", Pending { at: now, deadline: now, paths: studio_index::TREES.map(str::to_string).into() });
                 queue(&mut pending, "Library", "", now);
                 queue(&mut pending, "Sources", "", now);
             }
+            epoch = current_epoch;
             intake = watches;
             refresh = now + WATCH_FALLBACK;
         }
@@ -206,9 +212,21 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                     Err(e) => eprintln!("原件没扫完：{e}"),
                 },
                 "Sources" => {
+                    // 先认回挪过、改过名的原件，再对上原文层
                     if let Err(e) = crate::sources::scan(&db, data) {
                         eprintln!("Sources 里的原件没扫完：{e}");
                     }
+                    let cancel = &state.studio_watch.cancel;
+                    let result = if work.paths.contains("") || work.paths.contains("Sources") {
+                        crate::kb::layer::sync(&db, &studio, cancel)
+                    } else {
+                        let paths: Vec<&str> = work.paths.iter().map(String::as_str).collect();
+                        crate::kb::layer::sync_paths(&db, &studio, &paths, cancel)
+                    };
+                    if let Err(e) = result {
+                        eprintln!("原文同步失败：{e}");
+                    }
+                    changed("source-layer-synced");
                 }
                 _ => {
                     let _guard = match notes::WriteGuard::try_take(&studio) {
@@ -283,12 +301,22 @@ pub(crate) fn start(app: &crate::AppHandle) {
     if worker.is_some() {
         return;
     }
+    state.studio_watch.cancel.store(false, Ordering::Relaxed);
     let (send, recv) = mpsc::channel();
     let (thread_send, app) = (send.clone(), app.clone());
     match thread::Builder::new().name("pith-studio".into()).spawn(move || {
         let state = app.state::<AppState>();
         let config = notify::Config::default().with_follow_symlinks(false);
-        run::<notify::RecommendedWatcher>(&state, thread_send, recv, config, |event| { let _ = app.emit(event, ()); });
+        run::<notify::RecommendedWatcher>(&state, thread_send, recv, config, |event| {
+            if event == "source-layer-synced" {
+                if let Some(ix) = app.try_state::<std::sync::Arc<crate::pdf::index::Indexer>>() {
+                    ix.nudge();
+                }
+                crate::kb::index::start(&app);
+            } else {
+                let _ = app.emit(event, ());
+            }
+        });
     }) {
         Ok(handle) => *worker = Some((send, handle)),
         Err(e) => eprintln!("起不了 Studio 后台线程：{e}"),

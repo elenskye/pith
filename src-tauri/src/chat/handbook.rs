@@ -126,20 +126,19 @@ pub struct SkillCard {
 /// 一站：（id, 名字, [(种类, id)]）
 type Stop = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
 
-/// 研究的循环六站：每站靠什么。tool 写 `TOOLS` 里的名字，feature 是 App 的一块
-/// （`kb` 知识库、`engine` 引擎的读工具）。「读」那一站另加装好的 `engine` 里读的工具（`*_read`）
-const LOOP: [Stop; 6] = [
+/// 研究的循环五站：每站靠什么。tool 写 `TOOLS` 里的名字，feature 是 App 的一块
+/// （`kb` 原文、`engine` 引擎的读工具）。「读」那一站另加装好的 `engine` 里读的工具（`*_read`）
+const LOOP: [Stop; 5] = [
     ("ask", "问", &[("tool", "ask_user")]),
     ("split", "拆", &[("tool", "update_plan")]),
     ("find", "找", &[("tool", "kb_search"), ("tool", "library_search")]),
     ("read", "读", &[("tool", "kb_read"), ("feature", "engine")]),
-    ("write", "写", &[("tool", "deliver")]),
     ("keep", "留", &[("feature", "kb"), ("tool", "conversation_read")]),
 ];
 
 fn feature_label(id: &str) -> &'static str {
     match id {
-        "kb" => "知识库",
+        "kb" => "原文",
         "engine" => "engine",
         _ => "",
     }

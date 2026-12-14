@@ -1,11 +1,8 @@
-// 仅开发用：对话、提示词、知识库的假后端（?mock）。内容照 Explore R1（visual-atelier canvases/pith-explore/src/content.mjs）：
-// 四个知识库、十种记录、读《国富论》那段对话。规则在 Rust（src-tauri/src/chat/、src-tauri/src/kb/），这里只大致模仿：
-// 一份材料能进几个库；《国富论》切成段落块（三章、带段落号和页码、中译对照）；回答在知识库里找、引用编号点开是那一段。
-import { emit } from "@tauri-apps/api/event";
+// 仅开发用：对话、提示词和原文层的假后端（?mock）。
 import { KINDS, createProject, onRemoved, projects } from "./mockProject";
 import { addProjectSkill, handbook, handbookHandlers, pluginsOff, skillFiles } from "./mockHandbook";
 import { chatPreset, hasPreset, presetWindow } from "./mockModel";
-import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, PermLevel, PermRow, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbFolder, KbFolderScan, KbImported, KbPassage, KbUnit, KnowledgeBase, Material, MaterialKind } from "@/shared/ipc";
+import type { AskAnswer, AskCard, ChangeAnswer, ChangeItem, ChatChange, PermLevel, PermRow, Prompt, Chat, ChatPlanItem, ChatRef, ChatBody, ChatCite, ChatContext, ChatLive, ChatMessage, ChatStep, ChatSummary, SourceGroup, KbPassage, KbUnit, Material, MaterialKind } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -17,55 +14,21 @@ const uid = (p: string) => `${p}${++seq}`;
 const DEFAULT_PROMPT = "你是站主的研究助手，挑剔、追出处。先给结论，再给依据：每个判断都要有出处编号，找不到出处就直说没找到，不编、不凑；站主说得不对、证据不够，直接指出来，不顺着说。该用哪个技能自己挑。";
 let chatPrompt = DEFAULT_PROMPT;
 
-const kbs: (Omit<KnowledgeBase, "count">)[] = [
-  { uid: "kb-thesis", name: "毕业论文", note: "政治效能感：概念、量表、测量", createdAt: ago(40) },
-  { uid: "kb-wn", name: "读《国富论》", note: "斯密 1776，中英对齐。全文、摘抄、笔记，和对话里长出来的东西", createdAt: ago(30) },
-  { uid: "kb-gh", name: "读《全球通史》", note: "Stavrianos，在读第一编", createdAt: ago(20) },
-  { uid: "kb-misc", name: "随手存", note: "网页和对话里的好回答", createdAt: ago(50) },
-];
-
-const m = (kb: string, kind: MaterialKind, title: string, sub: string, body: string, stage: number, days: number, src: Partial<Material> = {}): Material => ({
-  uid: uid("m"), kb, kbs: kb ? [kb] : [], kind, title, sub, body, stage, sourceKind: null, sourceRef: null, conversation: null, createdAt: ago(days + 3), tendedAt: ago(days), passages: body ? 1 : 0, ...src,
+const m = (kind: MaterialKind, title: string, sub: string, body: string, days: number, src: Partial<Material> = {}): Material => ({
+  uid: uid("m"), kind, title, sub, body, sourceKind: null, sourceRef: null, createdAt: ago(days + 3), tendedAt: ago(days), passages: body ? 1 : 0, ...src,
 });
 
-const materials: Material[] = [
-  m("kb-thesis", "full", "The Voter Decides", "Campbell 等 1954 · 第 11 章", "第 11 章把「政治效能感」定义成一种感觉：个人的政治行动对政治过程有影响，或者能有影响。", 2, 38),
-  m("kb-thesis", "full", "Measuring Internal Political Efficacy", "Niemi, Craig & Mattei 1991 · APSR", "用 1988 年全国选举研究的数据，检验内在效能感的几道题。", 2, 36),
-  m("kb-thesis", "excerpt", "量表的题目怎么分内外", "我的摘抄 · 12 条", "内在效能：觉得自己懂、能参与；外在效能：觉得政府会回应。", 1, 22),
-  m("kb-thesis", "note", "第 2 章的结构", "我的笔记", "先讲概念的来历，再讲两种测量，最后讲中国的数据。", 0, 6),
-  m("kb-wn", "full", "The Wealth of Nations", "Smith 1776 · 中英对齐，带段落号", "As it is the power of exchanging that gives occasion to the division of labour, so the extent of this division must always be limited by the extent of that power…", 2, 26, { sourceKind: "concept_text", sourceRef: "T-en" }),
-  m("kb-wn", "full", "The Division of Labor is Limited by the Extent of the Market", "Stigler 1951 · JPE 59(3)", "把斯密的定理用到行业的一生：纵向一体化先降后升。", 2, 23),
-  m("kb-wn", "excerpt", "Stigler 1951 的摘抄", "我的摘抄 · 8 条", "行业年轻时，企业什么都自己做；行业长大，专门的环节分出去；行业衰退，又收回来自己做。", 1, 21),
-  m("kb-wn", "note", "分工、市场和城市", "我的笔记", "为什么搬运工只在大城市里有活干（I.iii.2）。小镇养不起只干一件事的人。", 0, 13),
-  m("kb-wn", "web", "Adam Smith’s Moral and Political Philosophy", "plato.stanford.edu", "斯坦福哲学百科里讲斯密的那一条。", 1, 17),
-  m("kb-wn", "concept", "看不见的手", "概念卡 · 2 处原文", "只在 IV.ii.9 出现过一次，后人讲得比斯密多。", 1, 10),
-  // 1.3.0 第 3 期：种进来的本机文件（kb_files 1、2，块带引擎给的位置）
-  m("kb-wn", "file", "读书报告：分工与市场", "Word · 读书报告：分工与市场.docx", "", 0, 7, { sourceKind: "file", sourceRef: "1" }),
-  m("kb-wn", "file", "斯密与市场：一节公开课", "字幕 · smith-lecture.srt", "", 1, 5, { sourceKind: "file", sourceRef: "2" }),
-  // 1.3.0 第 4 期：图片（卡片上是那张图，识别出的字成块）
-  m("kb-wn", "image", "白板：分工的三个原因", "图片 · 白板.heic", "", 0, 3, { sourceKind: "file", sourceRef: "3", picture: 1 }),
-  // 1.3.0 第 5 期：种进来的本机 PDF（只看，能导入文献库）、网页文献页（能导入文献库）
-  m("kb-wn", "full", "Market Extent and the Division of Labor", "PDF · market-extent.pdf", "", 1, 2, { sourceKind: "file", sourceRef: "4", toLibrary: "pdf" }),
-  // 2.0.3：种进来的表格（按表、按行切，块是带表头的 Markdown 表格）
-  m("kb-wn", "file", "岗位与薪资", "表格 · 岗位与薪资.xlsx", "", 0, 1, { sourceKind: "file", sourceRef: "6" }),
-  m("kb-wn", "web", "Trust and Turnout", "example.org · 取于 2026-11-28", "We show that trust in local government raises turnout among young voters.", 0, 2, { sourceKind: "web_page", sourceRef: "77", url: "https://example.org/trust", passages: 3, toLibrary: "paper" }),
-  m("kb-wn", "scan", "第一卷扉页", "1776 年初版影印本 · 已识别文字", "AN INQUIRY INTO THE NATURE AND CAUSES OF THE WEALTH OF NATIONS. IN TWO VOLUMES. VOL. I.", 1, 16),
-  m("kb-wn", "report", "斯密怎么评价东印度公司", "事实调查 · 3 条证据", "批评它的垄断：IV.vii 讲殖民地，V.i.e 讲股份公司。", 1, 14),
-  m("kb-wn", "wonder", "别针工厂：分工让产量翻几倍", "能拖动的图解 · 三幕", "十个人分十八道工序，一天四万八千枚（I.i.3）。拖动人数，看产量怎么变。", 0, 9),
-  m("kb-wn", "answer", "为什么搬运工只在大城市有活干", "2 处原文", "小村子里交换的机会太少，一个人没法只靠搬运过活（I.iii.2）。", 1, 12),
-  m("kb-gh", "full", "A Global History", "Stavrianos · 中译本", "第一编：人类在史前的世界。", 1, 15),
-  m("kb-gh", "excerpt", "四大古文明的地理条件", "我的摘抄 · 5 条", "大河流域，土地肥，也要治水。", 0, 9),
-  m("kb-gh", "answer", "越丰裕越好吗", "Pith", "太丰裕的地方反而不急着组织起来。", 0, 8),
-  m("kb-misc", "web", "What is a digital garden", "网页", "笔记不是写完就发，是一直照料着长。", 1, 24),
-  m("kb-misc", "answer", "引文格式：APA 第 7 版", "编辑", "学校规范和 APA 第 7 版不一样的三处。", 2, 31),
-  m("kb-misc", "web", "Zotero 的八种标注颜色", "网页", "黄、红、绿、蓝、紫、品红、橙、灰。", 0, 4),
-];
+const wnFull = m("full", "The Wealth of Nations", "Smith 1776 · 中英对照", "", 26, { sourceKind: "concept_text", sourceRef: "T-en", item: 1 });
 
+const materials: Material[] = [
+  wnFull,
+  m("file", "读书报告：分工与市场", "Word · 读书报告：分工与市场.docx", "", 7, { sourceKind: "file", sourceRef: "1" }),
+  m("file", "斯密与市场：一节公开课", "字幕 · smith-lecture.srt", "", 5, { sourceKind: "file", sourceRef: "2" }),
+  m("image", "白板：分工的三个原因", "图片 · 白板.heic", "", 3, { sourceKind: "file", sourceRef: "3", picture: 1 }),
+  m("full", "政治效能感（本机副本）", "PDF · efficacy.pdf", "", 2, { sourceKind: "file", sourceRef: "4" }),
+  m("file", "岗位与薪资", "表格 · 岗位与薪资.xlsx", "", 1, { sourceKind: "file", sourceRef: "6" }),
+];
 const Q = "斯密为什么说分工受市场范围限制？";
-const wnFull = materials.find((x) => x.title === "The Wealth of Nations")!;
-const stigler = materials.find((x) => x.title === "Stigler 1951 的摘抄")!;
-// 两份材料都在「读《国富论》」和「毕业论文」里（一份材料能进几个库）
-stigler.kbs.push("kb-thesis");
 
 // 《国富论》的段落块：三章、带段落号和页码；中译对照（合成的，大意）
 let pid = 5000;
@@ -86,7 +49,6 @@ const book: Para[] = [
   para("I.iii", "That the Division of Labour is limited by the Extent of the Market", 3, "122", "As by means of water-carriage a more extensive market is opened to every sort of industry than what land-carriage alone can afford it, so it is upon the sea-coast, and along the banks of navigable rivers, that industry of every kind naturally begins to subdivide and improve itself.", "水运为各种产业开辟的市场比陆运所能提供的更广，所以各种产业的分工和改良，自然最先出现在沿海和通航的河流两岸。"),
 ];
 wnFull.passages = book.length;
-wnFull.kbs.push("kb-thesis");
 const byKey = (k: string) => book.find((p) => p.key === k)!;
 // 1.3.0 第 3 期：本机文件的块（合成的）：Word 按小标题和段，字幕按时间点
 const filePara = (id: number, seq: number, role: "body" | "heading", unitLabel: string, loc: string, text: string): KbPassage => ({ id, seq, role, key: "", unitKey: "", unitLabel, page: null, text, attachment: null, pdfPage: null, anchor: `a${id}`, loc });
@@ -95,7 +57,7 @@ const FILE_PASSAGES: Record<string, KbPassage[]> = {
     filePara(8001, 0, "heading", "一、分工从哪来", "〈一、分工从哪来〉", "一、分工从哪来"),
     filePara(8002, 1, "body", "一、分工从哪来", "〈一、分工从哪来〉第 1–2 段", "斯密把分工的起因放在人性里互通有无的倾向上，而不是谁的远见。这一点和后来讲分工的人很不一样。\n\n别针工厂的例子在第一章，十个人一天四万八千枚。"),
     filePara(8003, 2, "heading", "二、市场的范围", "〈二、市场的范围〉", "二、市场的范围"),
-    filePara(8004, 3, "body", "二、市场的范围", "〈二、市场的范围〉第 1 段", "第三章说分工受市场范围限制：苏格兰高地的农夫只能什么都自己做；水运打开了更大的市场，所以分工先在沿海和河边出现。"),
+    filePara(8004, 3, "body", "二、市场的范围", "〈二、市场的范围〉第 1 段", "第三章说分工受市场范围限制：苏格兰高地的农夫只能什么都自己做；水运打开了更大的市场，所以分工先在沿海和河边出现 [P5009, P5010]。"),
   ],
   "3": [filePara(8201, 0, "body", "", "第 1–3 行", "分工的三个原因\n1. 熟练\n2. 省下换工的时间")],
   "6": [
@@ -105,15 +67,10 @@ const FILE_PASSAGES: Record<string, KbPassage[]> = {
     filePara(8404, 3, "heading", "口径", "", "口径"),
     filePara(8405, 4, "body", "口径", "口径 · 第 2–3 行", "| 行 | A 字段 | B 说明 |\n| --- | --- | --- |\n| 2 | 新发布岗位数 | 当季首次发布、去重后的岗位 |\n| 3 | 平均招聘月薪 | 岗位标的月薪区间取中值后平均 |"),
   ],
-  "5": [
-    filePara(8301, 0, "heading", "分工的三条证据", "〈分工的三条证据〉", "分工的三条证据"),
-    filePara(8302, 1, "body", "分工的三条证据", "〈分工的三条证据〉第 1 段", "扣针工场：十个人一天四万八千多枚 [P5003]。产量的增加归于三种情况 [P5004]。"),
-    filePara(8303, 2, "body", "分工的三条证据", "〈分工的三条证据〉第 2 段", "分工受市场范围限制，苏格兰高地的农夫什么都得自己做 [P5009, P5010]。这一段在知识库里找不到：[P99999]。"),
-  ],
   // 本机 PDF：块带物理页码（没有附件号），点页码在阅读器里只看
   "4": [
-    { ...filePara(8401, 0, "body", "", "", "Political efficacy is the feeling that individual political action does have an impact."), page: "1", pdfPage: 2, anchor: null },
-    { ...filePara(8402, 1, "body", "", "", "Scholars distinguish internal efficacy, the belief that one can understand politics, from external efficacy."), page: "2", pdfPage: 3, anchor: null },
+    { ...filePara(8501, 0, "body", "", "", "Political efficacy is the feeling that individual political action does have an impact."), page: "1", pdfPage: 2, anchor: null },
+    { ...filePara(8502, 1, "body", "", "", "Scholars distinguish internal efficacy, the belief that one can understand politics, from external efficacy."), page: "2", pdfPage: 3, anchor: null },
   ],
   "2": [
     filePara(8101, 0, "body", "", "00:00:04–00:00:41", "今天我们讲斯密《国富论》的头三章。先说分工……为什么一个人一天做不了二十枚针，十个人分工却能做四万八千枚。"),
@@ -124,56 +81,18 @@ const FILE_ROWS: Record<string, { name: string; format: string; path: string }> 
   "1": { name: "读书报告：分工与市场.docx", format: "docx", path: "~/Documents/读书报告/读书报告：分工与市场.docx" },
   "2": { name: "smith-lecture.srt", format: "subtitles", path: "~/Movies/课程/smith-lecture.srt" },
   "3": { name: "白板.heic", format: "image", path: "~/Pictures/白板.heic" },
-  "4": { name: "market-extent.pdf", format: "pdf", path: "/Users/mock/Documents/读书/market-extent.pdf" },
+  "4": { name: "efficacy.pdf", format: "pdf", path: "/Users/mock/Documents/读书/efficacy.pdf" },
   "6": { name: "岗位与薪资.xlsx", format: "table", path: "/Users/mock/Documents/数据/岗位与薪资.xlsx" },
 };
-/** 种进来的文件里段落后面的图（模拟：读书报告第二节后面一张） */
+/** 文件原文里段落后面的图（模拟：读书报告第二节后面一张） */
 const FILE_IMAGES: Record<string, Record<string, { kind: "kb" | "web"; id: number; caption: string }[]>> = { "1": { "8004": [{ kind: "kb", id: 2, caption: "图 1 水运和市场的范围（合成）" }] } };
 for (const x of materials) if (x.sourceKind === "file" && x.sourceRef) x.passages = FILE_PASSAGES[x.sourceRef]?.filter((p) => p.role === "body").length ?? 0;
-// 读书报告的原文件再导文件夹时不在了（卡片、面板上标出来）
-materials.find((x) => x.sourceRef === "1" && x.sourceKind === "file")!.missing = "2026-11-29T09:00:00Z";
-/** 导过的文件夹（模拟） */
-const kbFolders: KbFolder[] = [{ path: "/Users/mock/Documents/读书报告", name: "读书报告", kb: "kb-wn", addedAt: "2026-11-20T10:00:00Z", plantedAt: "2026-11-29T09:00:00Z", files: 1, missing: 1, exists: true }];
-let folderStop = false;
-/** 合成的文件夹清单：几份要读、几份没改、跳过的 */
-const folderScan = (folder: string): KbFolderScan => {
-  const known = kbFolders.some((f) => f.path === folder);
-  const todo = known
-    ? [{ path: `${folder}/新写的读后感.md`, rel: "新写的读后感.md", format: "Markdown", bytes: 3_210, status: "new" as const }, { path: `${folder}/读书报告：分工与市场.docx`, rel: "读书报告：分工与市场.docx", format: "Word", bytes: 48_102, status: "changed" as const }]
-    : [
-        { path: `${folder}/分工的三个原因.md`, rel: "分工的三个原因.md", format: "Markdown", bytes: 4_120, status: "new" as const },
-        { path: `${folder}/market-extent.pdf`, rel: "market-extent.pdf", format: "PDF", bytes: 812_400, status: "new" as const },
-        { path: `${folder}/课程/lecture-02.srt`, rel: "课程/lecture-02.srt", format: "字幕", bytes: 22_018, status: "new" as const },
-        { path: `${folder}/截图/白板 2.png`, rel: "截图/白板 2.png", format: "图片", bytes: 1_204_000, status: "new" as const },
-        { path: `${folder}/国富论（节选）.epub`, rel: "国富论（节选）.epub", format: "EPUB", bytes: 2_400_000, status: "new" as const },
-      ];
-  const kinds = [...new Set(todo.map((t) => t.format))].map((label) => ({ label, count: todo.filter((t) => t.format === label).length + (known && label === "Word" ? 3 : 0) }));
-  return {
-    folder,
-    name: folder.split("/").pop() ?? folder,
-    todo,
-    same: known ? 3 : 0,
-    kinds,
-    missing: known ? [{ rel: "旧稿/开题报告.docx", title: "开题报告" }] : [],
-    skipped: [
-      { rel: ".obsidian", why: "隐藏文件夹" },
-      { rel: "node_modules", why: "程序的依赖（node_modules）" },
-      { rel: "数据/问卷.xlsx", why: "不认得的格式（.xlsx）" },
-      { rel: "录屏.mov", why: "不认得的格式（.mov）" },
-    ],
-    known,
-    truncated: false,
-  };
-};
-let fileSeq = 10;
-const FILE_EXT = new Set(["txt", "text", "md", "markdown", "rtf", "srt", "vtt", "html", "htm", "xhtml", "docx", "doc", "epub", "png", "jpg", "jpeg", "heic", "gif", "webp", "csv", "tsv", "xlsx", "xls", "ods"]);
-const FORMAT_OF: Record<string, [string, string]> = { txt: ["txt", "纯文本"], text: ["txt", "纯文本"], md: ["markdown", "Markdown"], markdown: ["markdown", "Markdown"], rtf: ["rtf", "RTF"], srt: ["subtitles", "字幕"], vtt: ["subtitles", "字幕"], html: ["html", "存下的网页"], htm: ["html", "存下的网页"], xhtml: ["html", "存下的网页"], docx: ["docx", "Word"], doc: ["doc", "Word"], epub: ["epub", "EPUB"], png: ["image", "图片"], jpg: ["image", "图片"], jpeg: ["image", "图片"], heic: ["image", "图片"], gif: ["image", "图片"], webp: ["image", "图片"], csv: ["table", "表格"], tsv: ["table", "表格"], xlsx: ["table", "表格"], xls: ["table", "表格"], ods: ["table", "表格"] };
-// 1.2.0 第 3 期：种进来的文献库 PDF（附件 101，mockIpc 的合成三页 PDF）：每页切块，带物理页码和页标签
+// 文献库 PDF（附件 101，mockIpc 的合成三页 PDF）：带物理页码和页标签。
 const PDF_LINES = [
   "Political efficacy is the feeling that individual political action does have an impact. Scholars distinguish internal efficacy, the belief that one can understand politics, from external efficacy, the belief that the government responds to citizens.",
   "This synthetic page exists only so the reader can be tried in the browser preview. Select a sentence, pick a colour, and the highlight appears in the sidebar list.",
 ];
-const pdfMaterial = m("kb-thesis", "full", "示例：公民政治效能感的测量与比较", "张三 2021 · PDF · 3 页", "", 0, 1, { sourceKind: "attachment", sourceRef: "101" });
+const pdfMaterial = m("full", "示例：公民政治效能感的测量与比较", "张三 2021 · PDF · 3 页", "", 1, { sourceKind: "attachment", sourceRef: "101", item: 1 });
 materials.push(pdfMaterial);
 const pdfPassages: KbPassage[] = [1, 2, 3].flatMap((page, i) =>
   PDF_LINES.map((text, j) => ({ id: 7000 + i * 10 + j, seq: i * 2 + j, role: "body" as const, key: "", unitKey: "", unitLabel: "", page: ["i", "1", "2"][i], text, attachment: 101, pdfPage: page, anchor: null, loc: "" })),
@@ -181,36 +100,45 @@ const pdfPassages: KbPassage[] = [1, 2, 3].flatMap((page, i) =>
 pdfMaterial.passages = pdfPassages.length;
 const pdfCite = (n: number): ChatCite => {
   const p = pdfPassages[2];
-  return { n, kind: "原文", src: "《示例：公民政治效能感的测量与比较》 张三 2021", loc: `第 ${p.page} 页`, text: p.text, material: pdfMaterial.uid, kb: "kb-thesis", passage: p.id, item: 1, attachment: 101, pdfPage: p.pdfPage };
+  return { n, kind: "原文", src: "《示例：公民政治效能感的测量与比较》 张三 2021", loc: `第 ${p.page} 页`, text: p.text, material: pdfMaterial.uid, passage: p.id, item: 1, attachment: 101, pdfPage: p.pdfPage };
 };
 // 对话里取回的一页（合成的）
 const webPage = { id: 701, site: "stats.example.gov", title: "示例市 2024 年国民经济和社会发展统计公报", url: "https://stats.example.gov/2024/bulletin.html", text: "全年城镇调查失业率平均为 5.1%，其中 16–24 岁青年为 15.7%（不含在校生），比上年下降 1.3 个百分点。" };
-const webCite = (n: number): ChatCite => ({ n, kind: "网页", src: webPage.title, loc: `${webPage.site} · 〈客流〉第 3 段 · 取于 ${now().slice(0, 10)}`, text: webPage.text, url: webPage.url, webPage: webPage.id, images: [{ kind: "web", id: 1, caption: "图 1 示例市地铁日均客流（万人次）" }], material: materials.find((x) => x.sourceKind === "web_page" && x.sourceRef === String(webPage.id))?.uid ?? null });
-// 种进来的本机文件（1.3.0）：Word 带小标题位置和图、字幕带时间点、截图带识别的行；都能「打开原文件」
+const webMaterial = m("web", webPage.title, webPage.site, webPage.text, 0, { sourceKind: "web_page", sourceRef: String(webPage.id), url: webPage.url });
+const webPassage = filePara(8601, 0, "body", "", "第 3 段", webPage.text);
+const webImages = [{ kind: "web" as const, id: 1, caption: "图 1 示例市地铁日均客流（万人次）" }];
+materials.push(webMaterial);
+const webCite = (n: number): ChatCite => ({ n, kind: "网页", src: webPage.title, loc: `${webPage.site} · ${webPassage.loc}`, text: webPage.text, url: webPage.url, webPage: webPage.id, images: webImages, material: webMaterial.uid, passage: webPassage.id });
+
+// Studio Sources/ 里的文件引用。
 const fileCites = (n: number): ChatCite[] => {
   const doc = materials.find((x) => x.sourceKind === "file" && x.sourceRef === "1")!;
   const srt = materials.find((x) => x.sourceKind === "file" && x.sourceRef === "2")!;
   const pic = materials.find((x) => x.sourceKind === "file" && x.sourceRef === "3")!;
-  const [d, s, i] = [FILE_PASSAGES["1"][3], FILE_PASSAGES["2"][1], FILE_PASSAGES["3"][0]];
+  const pdf = materials.find((x) => x.sourceKind === "file" && x.sourceRef === "4")!;
+  const table = materials.find((x) => x.sourceKind === "file" && x.sourceRef === "6")!;
+  const [d, s, i, p, t] = [FILE_PASSAGES["1"][3], FILE_PASSAGES["2"][1], FILE_PASSAGES["3"][0], FILE_PASSAGES["4"][0], FILE_PASSAGES["6"][2]];
   return [
-    { n, kind: "原文", src: `《${doc.title}》 Word`, loc: d.loc, text: d.text, material: doc.uid, kb: "kb-wn", passage: d.id, openFile: true, images: FILE_IMAGES["1"]["8004"] },
-    { n: n + 1, kind: "原文", src: `《${srt.title}》 字幕`, loc: s.loc, text: s.text, material: srt.uid, kb: "kb-wn", passage: s.id, openFile: true },
-    { n: n + 2, kind: "图片", src: `《${pic.title}》 图片`, loc: i.loc, text: i.text, material: pic.uid, kb: "kb-wn", passage: i.id, openFile: true, images: [{ kind: "kb", id: 1, caption: "" }] },
+    { n, kind: "原文", src: `《${doc.title}》 Word`, loc: d.loc, text: d.text, material: doc.uid, passage: d.id, openFile: true, images: FILE_IMAGES["1"]["8004"] },
+    { n: n + 1, kind: "原文", src: `《${srt.title}》 字幕`, loc: s.loc, text: s.text, material: srt.uid, passage: s.id, openFile: true },
+    { n: n + 2, kind: "图片", src: `《${pic.title}》 图片`, loc: i.loc, text: i.text, material: pic.uid, passage: i.id, openFile: true, images: [{ kind: "kb", id: 1, caption: "" }] },
+    { n: n + 3, kind: "原文", src: pdf.title, loc: `第 ${p.page} 页`, text: p.text, material: pdf.uid, passage: p.id, file: 4, pdfPage: p.pdfPage, openFile: true },
+    { n: n + 4, kind: "原文", src: table.title, loc: t.loc, text: t.text, material: table.uid, passage: t.id, openFile: true },
   ];
 };
-const bookCite = (n: number, p: Para): ChatCite => ({ n, kind: "原文", src: "《The Wealth of Nations》 Smith 1776", loc: `${p.key} · 第 ${p.page} 页`, text: p.text, translation: p.zh, translationLoc: `${p.key} · 杨敬年译本`, material: wnFull.uid, kb: "kb-wn", passage: p.id, item: 1 });
+const bookCite = (n: number, p: Para): ChatCite => ({ n, kind: "原文", src: "《The Wealth of Nations》 Smith 1776", loc: `${p.key} · 第 ${p.page} 页`, text: p.text, translation: p.zh, translationLoc: `${p.key} · 杨敬年译本`, material: wnFull.uid, passage: p.id, item: 1 });
 const firstReply: ChatBody = {
   steps: [
-    { agent: "search", text: "在知识库里找「分工 市场范围」：6 段" },
+    { agent: "search", text: "检索原文「分工 市场范围」：6 段" },
     { agent: "read", text: "读了 P5009 的上下文" },
-    { agent: "search", text: "在知识库里找「Stigler 行业生命周期」：2 段" },
+    { agent: "search", text: "检索原文「别针厂」：2 段" },
   ],
   paragraphs: [
     "斯密的推理只有一步：分工是因为能交换才出现的，所以分工能有多细，就看能交换多少，也就是市场有多大[1]。",
     "市场太小，一个人就没法只干一件事。他举苏格兰高地的散村：农夫得给自家当屠夫、面包师和酿酒人[2]。所以他紧接着讲水运：水路把市场一下子扩大，分工和改良最先出现在沿海和通航的河边[3]。",
-    "一百多年后，Stigler 把这句话用到了企业上：行业刚起步、市场还小，企业只好什么都自己做；行业长大了，专门的环节才分出去，成了独立的厂家[4]。",
+    "别针厂展现了分工能带来的产量变化：十个人各做一部分，一天能做出四万八千多枚[4]。",
   ],
-  cites: [bookCite(1, byKey("I.iii.1")), bookCite(2, byKey("I.iii.2")), bookCite(3, byKey("I.iii.3")), { n: 4, kind: "摘抄", src: "《Stigler 1951 的摘抄》 我的摘抄 · 8 条", loc: "", text: stigler.body, material: stigler.uid, kb: "kb-wn", passage: 9001 }],
+  cites: [bookCite(1, byKey("I.iii.1")), bookCite(2, byKey("I.iii.2")), bookCite(3, byKey("I.iii.3")), bookCite(4, byKey("I.i.3"))],
   asks: [{
     card: { questions: [{
       question: "想一想：今天的网购，算不算又把「市场」扩大了一次？",
@@ -221,23 +149,23 @@ const firstReply: ChatBody = {
     callId: "mock-market-ask",
     answer: { skipped: false, items: [{ picked: ["算，市场变大了"], other: "", note: "" }] },
   }],
-  delivery: { kind: "note", title: "分工受市场范围限制", desc: "分工因交换而起，所以受市场范围限制；高地散村和水运两个例子；Stigler 用到行业的一生。", meta: "笔记 • Claude Sonnet 5.5", kb: { uid: "kb-wn", name: "读《国富论》" } },
+  delivery: { kind: "note", title: "分工受市场范围限制", desc: "分工因交换而起，受市场范围限制。", meta: "笔记 • Claude Sonnet 5.5", body: "苏格兰高地的散村和通航的水路，说明了市场大小如何影响分工。" },
   model: "Claude Sonnet 5.5",
   costUsd: 0.0186,
   ending: "asked",
 };
 
 const chats: Chat[] = [
-  { uid: "c-wn", title: Q, kbs: ["kb-wn"], skill: null, refUid: null, project: "pj-wn", stage: 0, createdAt: ago(2), updatedAt: ago(0.01), running: false, preset: null, presetEffective: "", messages: [
+  { uid: "c-wn", title: Q, skill: null, refUid: null, project: "pj-wn", stage: 0, createdAt: ago(2), updatedAt: ago(0.01), running: false, preset: null, presetEffective: "", messages: [
     { position: 1, author: "you", body: { text: Q }, createdAt: ago(0.02) },
     { position: 2, author: "pith", body: firstReply, createdAt: ago(0.01) },
   ] },
   ...[
-    { t: "Stigler 的生命周期论站得住吗", days: 2, stage: 1, kbs: ["kb-wn"] },
-    { t: "四大古文明发源的地理条件", days: 5, stage: 0, kbs: ["kb-gh"] },
-    { t: "第 2 章的引文格式", days: 8, stage: 2, kbs: ["kb-thesis"] },
-    { t: "政治效能感最早怎么定义", days: 30, stage: 2, kbs: ["kb-thesis"] },
-  ].map((c, i) => ({ uid: `c-old${i}`, title: c.t, kbs: c.kbs, skill: null, refUid: null, project: [null, null, "pj-thesis", null][i], stage: c.stage, createdAt: ago(c.days + 1), updatedAt: ago(c.days), running: false, preset: i === 0 ? "fable" : null, presetEffective: "", messages: [{ position: 1, author: "you", body: { text: c.t }, createdAt: ago(c.days) }, { position: 2, author: "pith", body: reply(c.t, c.kbs).body, createdAt: ago(c.days) }] })),
+    { t: "Stigler 的生命周期论站得住吗", days: 2, stage: 1 },
+    { t: "四大古文明发源的地理条件", days: 5, stage: 0 },
+    { t: "第 2 章的引文格式", days: 8, stage: 2 },
+    { t: "政治效能感最早怎么定义", days: 30, stage: 2 },
+  ].map((c, i) => ({ uid: `c-old${i}`, title: c.t, skill: null, refUid: null, project: [null, null, "pj-thesis", null][i], stage: c.stage, createdAt: ago(c.days + 1), updatedAt: ago(c.days), running: false, preset: i === 0 ? "fable" : null, presetEffective: "", messages: [{ position: 1, author: "you", body: { text: c.t }, createdAt: ago(c.days) }, { position: 2, author: "pith", body: reply(c.t).body, createdAt: ago(c.days) }] })),
 ];
 
 // ---------- 一回回答（1.1.0）：照 Agent 循环的样子，几秒里一格格出来、一个字一个字写；能停 ----------
@@ -263,7 +191,7 @@ function scripted(steps: ChatStep[], paragraphs: string[], extra: Partial<ChatBo
   for (const st of steps.slice(1, -1)) beats.push({ at: (at += 380), step: st });
   const full = paragraphs.join("\n\n");
   for (let i = 0; i < full.length; i += 3) beats.push({ at: (at += 40), text: full.slice(i, i + 3) });
-  return { beats, body: { steps, paragraphs, cites: [], delivery: null, model: "Claude Sonnet 5.5", costUsd: 0.006, ending: "done", note: null, ...extra } };
+  return { beats, body: { steps, paragraphs, cites: [], model: "Claude Sonnet 5.5", costUsd: 0.006, ending: "done", note: null, ...extra } };
 }
 
 /** 只说一段话的一回 */
@@ -333,22 +261,22 @@ const prompts: Prompt[] = [];
 /** 「清单」「分几步」（2.0.0 第 11 期）：列三项，一项项勾掉，最后写回答 */
 function planReply(text: string): Turn | null {
   if (!/清单|分几步|五步|一步步/.test(text)) return null;
-  const items = ["在知识库里找原文", "在文献库里找条目", "比较两种说法", "整理成一张交付卡"];
+  const items = ["检索原文", "在文献库里找条目", "比较两段原文", "归纳结论"];
   const at = (doing: number): ChatPlanItem[] => items.map((content, i) => ({ content, status: i < doing ? "completed" : i === doing ? "in_progress" : "pending" }));
   const steps: ChatStep[] = [
     { agent: "think", text: "想了想" },
-    { agent: "search", text: "在知识库里找「分工」：2 段" },
+    { agent: "search", text: "检索原文「分工」：2 段" },
     { agent: "lib", text: "在文献库里找「分工」：3 条" },
     { agent: "think", text: "比了两种说法" },
-    { agent: "save", text: "做了一张交付卡：分工的两种说法" },
+    { agent: "write", text: "归纳结论" },
     { agent: "write", text: "写好了" },
   ];
-  const full = "四步都做完了：知识库里斯密讲市场范围的那一段[1]、别针厂的例子[2]，文献库里查到 Stigler 1951，比了两种说法，整理成下面的交付卡。";
+  const full = "斯密以市场范围解释能有多细的分工[1]，再用别针厂说明分工怎样增加产量[2]。";
   const beats: Beat[] = [{ at: 0, step: steps[0] }, { at: 300, plan: at(0) }, { at: 700, step: steps[1] }, { at: 1300, plan: at(1) }, { at: 1700, step: steps[2] }, { at: 2300, plan: at(2) }, { at: 2700, step: steps[3] }, { at: 3300, plan: at(3) }, { at: 3700, step: steps[4] }, { at: 4200, plan: at(4) }];
   let t = 4300;
   for (let i = 0; i < full.length; i += 3) beats.push({ at: (t += 40), text: full.slice(i, i + 3) });
-  const cites = (firstReply.cites ?? []).slice(0, 2);
-  return { beats, body: { steps, plan: at(4), paragraphs: [full], cites, delivery: { kind: "note", title: "分工的两种说法", desc: "斯密和 Stigler", kb: null } as ChatBody["delivery"], model: "Claude Sonnet 5.5", costUsd: 0.018, ending: "done", note: null } };
+  const cites = [bookCite(1, byKey("I.iii.1")), bookCite(2, byKey("I.i.3"))];
+  return { beats, body: { steps, plan: at(4), paragraphs: [full], cites, model: "Claude Sonnet 5.5", costUsd: 0.018, ending: "done", note: null } };
 }
 
 /** @ 了以前的对话（2.0.0 第 11 期）：先读那一段，再接着说 */
@@ -431,7 +359,7 @@ function spendReply(text: string): Turn | null {
   };
 }
 
-/** 一条引用的身份（同一段只算一次）：知识库的块、网页、或者出处加原话 */
+/** 一条引用的身份（同一段只算一次）：原文的块、网页、或者出处加原话 */
 const citeKey = (c: ChatCite) => (typeof c.passage === "number" ? `p${c.passage}` : typeof c.webPage === "number" ? `w${c.webPage}` : `t${c.src}|${c.loc}|${c.text}`);
 
 /** 按资料分组（chat_sources；正式的在 Rust）：资料名是 src，组和组里的条都照第一次出现的顺序，同一段只留一条 */
@@ -451,7 +379,7 @@ function groupSources(cites: ChatCite[]): SourceGroup[] {
 
 // ---------- 引用编号整段对话连着编（2.0.3，正式的在 Rust 的 chat::numbers）：同一段在这一支里同一个号，新的接着往下编 ----------
 
-/** 一条引用是哪一段（和 Rust 的 handle 一样：P 知识库的块、W 网页） */
+/** 一条引用是哪一段（和 Rust 的 handle 一样：P 原文的块、W 网页） */
 const handleOf = (c: ChatCite) => c.handle ?? (typeof c.passage === "number" ? `P${c.passage}` : typeof c.webPage === "number" ? `W${c.webPage}` : `T${c.src}|${c.loc}`);
 
 /** 这一支的表（handle → 号）：从存下的 cites 拼；skip 那一条不算（接着写进的那条） */
@@ -485,37 +413,35 @@ function seqOf(t: Map<string, number>, body: ChatBody): ChatBody {
   return { ...body, cites, paragraphs: body.paragraphs?.map(re) };
 }
 
-/** 站主写了 [n]（界面上的号）：答一句「你说的 [n] 是……」，再引一段新的（接着往下编）；表里没有这个号的不管 */
+/** 按对话编号 [n] 或书的段落编号 [P123] 接着读。 */
 function aliasReply(c: Chat, text: string): Turn | null {
-  const m = /\[(\d+)\]/.exec(text);
+  const m = /\[(P?)(\d+)\]/.exec(text);
   if (!m) return null;
-  const n = Number(m[1]);
+  const n = Number(m[2]);
   const all = c.messages.flatMap((x) => (x.author === "you" ? [] : (x.body.cites ?? [])));
-  const hit = all.find((x) => x.n === n);
+  const p = m[1] ? book.find((p) => p.id === n) : undefined;
+  const hit = p ? bookCite(9998, p) : all.find((x) => m[1] ? x.passage === n : x.n === n);
   if (!hit) return null;
   const more = bookCite(9999, byKey("I.iii.3"));
-  const steps: ChatStep[] = [{ agent: "think", text: "想了想" }, { agent: "read", text: `读了 [${n}] 的上下文` }, { agent: "write", text: "写好了" }];
-  const t = scripted(steps, [`你说的 [${n}] 是${hit.src}那一段：「${hit.text.slice(0, 30)}……」`, `接着往下读，斯密紧接着讲水运把市场扩大[9999]。`], {});
+  const steps: ChatStep[] = [{ agent: "think", text: "想了想" }, { agent: "read", text: `读了 ${m[0]} 的上下文` }, { agent: "write", text: "写好了" }];
+  const t = scripted(steps, [`你说的 [${hit.n}] 是${hit.src}那一段：「${hit.text.slice(0, 30)}……」`, `接着往下读，斯密紧接着讲水运把市场扩大[9999]。`], {});
   return { ...t, body: { ...t.body, cites: [hit, more] } };
 }
 
-/** 这一问的回答：先查、再做交付卡、再写；问题里有「还是」就给一张问题卡 */
-function reply(q: string, picked: string[]): Turn {
-  const pool = materials.filter((x) => picked.length === 0 || picked.includes(x.kb));
-  const hits = pool.filter((x) => [...q].some((ch) => ch.trim() && `${x.title}${x.body}`.includes(ch))).slice(0, 3);
-  const name = kbs.find((k) => k.uid === picked[0])?.name;
+/** 这一问的回答：先查原文，再写；问题里有「还是」就给一张问题卡。 */
+function reply(q: string): Turn {
   const query = q.replace(/[？?。，,！!]/g, "").slice(0, 16);
-  // 知识库里找：《国富论》在范围里就挑两段讲分工和市场的
-  const found = picked.length === 0 || wnFull.kbs.some((k) => picked.includes(k)) ? [byKey("I.iii.1"), byKey("I.i.3")] : [];
+  const found = [byKey("I.iii.1"), byKey("I.i.3")];
+  const hits = materials.filter((x) => x.item != null && [...q].some((ch) => ch.trim() && x.title.includes(ch)));
   // 问题里有网址：取回那一页
   const online = /https?:\/\//.test(q);
   const efficacy = /效能|PDF|pdf/.test(q);
-  const files = /文件|字幕|白板|截图|读书报告/.test(q);
+  const files = /文件|字幕|白板|截图|读书报告|本机|表格/.test(q);
   const fileN = found.length + (online ? 1 : 0) + (efficacy ? 1 : 0) + 1;
   const steps: ChatStep[] = [
     { agent: "think", text: "想了想" },
     ...(online ? [{ agent: "web", text: `取回了 ${webPage.site} 的网页` }] : []),
-    { agent: "search", text: `在知识库里找「${query}」：${found.length} 段` },
+    { agent: "search", text: `检索原文「${query}」：${found.length} 段` },
     { agent: "lib", text: `在文献库里找「${query}」：${hits.length} 条` },
   ];
   const either = q.split("还是");
@@ -523,30 +449,26 @@ function reply(q: string, picked: string[]): Turn {
   const ask: AskCard | null = sides
     ? {
         questions: [
-          { question: "你想先从哪一边看？", header: "方向", multiSelect: false, options: sides.map((x, i) => ({ label: `${x}${i === 0 ? "（推荐）" : ""}`, description: i === 0 ? "知识库里这一边的段落多" : "要多查几处", preview: i === 0 ? `**${x}**\n\n- 斯密讲市场范围[1]\n- 别针厂的例子[2]` : undefined })) },
-          { question: "在哪些地方找？", header: "范围", multiSelect: true, options: [{ label: "知识库", description: "读过的书、摘抄" }, { label: "文献库", description: "条目和 PDF" }] },
+          { question: "你想先从哪一边看？", header: "方向", multiSelect: false, options: sides.map((x, i) => ({ label: `${x}${i === 0 ? "（推荐）" : ""}`, description: i === 0 ? "这一边的出处较多" : "要多查几处", preview: i === 0 ? `**${x}**\n\n- 斯密讲市场范围[1]\n- 别针厂的例子[2]` : undefined })) },
+          { question: "在哪些地方找？", header: "范围", multiSelect: true, options: [{ label: "书和文件" }, { label: "文献库", description: "条目和 PDF" }] },
         ],
       }
     : null;
-  if (!ask) steps.push({ agent: "save", text: `做了一张交付卡：${q.slice(0, 14)}` });
-  else steps.push({ agent: "ask", text: "问你：方向" });
+  if (ask) steps.push({ agent: "ask", text: "问你：方向" });
   steps.push({ agent: "write", text: "写好了" });
   const paragraphs = ask
     ? ["这个问题两头都能讲，先问你一句：你更想先看哪一边？选一个，我接着往下查。"]
     : [
-        "这是 ?mock 里的模拟回答：照 Agent 循环的样子走一遍——想、查、做交付卡、写——问题本身没有被回答。",
-        ...(online ? [`取回了 ${webPage.site} 的一页：${webPage.text.slice(0, 26)}……[${found.length + 1}]。页边注能打开网页、存进知识库。`] : []),
-        found.length ? "知识库里最相关的是斯密讲市场范围的那一段[1]，和别针厂的例子[2]，点编号看原文和中译。" : "知识库里没有找到相关的段落。",
-        ...(efficacy ? [`种进来的 PDF 里也有一段：内在效能和外在效能是分开的[${found.length + (online ? 2 : 1)}]。页边注点「在阅读器里打开」，跳到那一页、那一段亮着。`] : []),
-        ...(files ? [`种进来的文件里：读书报告第二节讲水运和市场[${fileN}]，公开课在 42 秒处讲到同一句[${fileN + 1}]，白板上记了三个原因[${fileN + 2}]。`, `| 材料 | 位置 | 讲了什么 |\n| --- | --- | --- |\n| 读书报告 | 〈二、市场的范围〉第 1 段 | 水运打开了更大的市场[${fileN}] |\n| 公开课字幕 | 00:00:42 | 市场小，就养不起只干一件事的人[${fileN + 1}] |\n| 白板 | 第 1–3 行 | 熟练、省下换工的时间[${fileN + 2}] |`] : []),
+        ...(online ? [`取回了 ${webPage.site} 的一页：${webPage.text.slice(0, 26)}……[${found.length + 1}]。`] : []),
+        "斯密用市场范围说明分工的限度[1]，又用别针厂说明分工怎样增加产量[2]。",
+        ...(efficacy ? [`文献库 PDF 区分了内在效能和外在效能[${found.length + (online ? 2 : 1)}]。`] : []),
+        ...(files ? [`本机文件中，读书报告第二节讲水运和市场[${fileN}]，公开课在 42 秒处讲到同一句[${fileN + 1}]，白板上记了三个原因[${fileN + 2}]。`, `另有一份本机 PDF[${fileN + 3}] 和一张表格[${fileN + 4}]。`, `| 材料 | 位置 | 讲了什么 |\n| --- | --- | --- |\n| 读书报告 | 〈二、市场的范围〉第 1 段 | 水运打开了更大的市场[${fileN}] |\n| 公开课字幕 | 00:00:42 | 市场小，就养不起只干一件事的人[${fileN + 1}] |\n| 白板 | 第 1–3 行 | 熟练、省下换工的时间[${fileN + 2}] |`] : []),
         hits.length ? `文献库里沾边的有：${hits.map((h) => `**${h.title}**`).join("、")}。` : "文献库里没有找到沾边的条目。",
-        "- 真的回答在正式版里（或开发版设 PITH_REAL_MODEL=1）\n- 下面的交付卡点「存进」，种子会飞进知识库",
       ];
   const body: ChatBody = {
     steps,
     paragraphs,
     cites: ask ? [] : [...found.map((p, i) => bookCite(i + 1, p)), ...(online ? [webCite(found.length + 1)] : []), ...(efficacy ? [pdfCite(found.length + (online ? 2 : 1))] : []), ...(files ? fileCites(fileN) : [])],
-    delivery: ask ? null : { kind: "answer", title: q.slice(0, 40), desc: "模拟回答：查了什么、找到了什么。", meta: "存下的回答 • Claude Sonnet 5.5", kb: name ? { uid: picked[0], name } : null, body: "" },
     model: "Claude Sonnet 5.5",
     costUsd: 0.0123,
     ending: ask ? "asked" : "done",
@@ -569,7 +491,7 @@ function reply(q: string, picked: string[]): Turn {
       then: (a) => {
         if (a.skipped) return scripted([{ agent: "write", text: "写好了" }], ["好，你直接说。"], {});
         const side = (a.items[0]?.picked[0] ?? a.items[0]?.other ?? "").replace("（推荐）", "");
-        const where = [...(a.items[1]?.picked ?? []), ...(a.items[1]?.other ? [a.items[1].other] : [])].join("、") || "知识库";
+        const where = [...(a.items[1]?.picked ?? []), ...(a.items[1]?.other ? [a.items[1].other] : [])].join("、") || "原文";
         return scripted([{ agent: "search", text: `在${where}里找「${side}」` }, { agent: "write", text: "写好了" }], [`照你选的，先从「${side}」看，在${where}里找（模拟）。`], {});
       },
     },
@@ -594,7 +516,7 @@ export const lib = {
 };
 
 /** 插件的中文名（照 defaults/plugins/<名>/.claude-plugin/plugin.json 的 pith.title） */
-const PLUGIN_TITLE: Record<string, string> = { library: "文献库", kb: "知识库", basic: "基础", project: "项目" };
+const PLUGIN_TITLE: Record<string, string> = { library: "文献库", basic: "基础", project: "项目" };
 const perm = (tool: string, plugin: string, label: string, writes: PermRow["writes"], undo: PermRow["undo"], fixed = false, level?: PermLevel): PermRow => ({ tool, plugin, pluginTitle: PLUGIN_TITLE[plugin] ?? plugin, label, writes, undo, level: level ?? (undo === "none" ? "ask" : "auto"), fixed });
 /** 站主 12-05：能撤的默认直接做，不能撤的默认先问 */
 const perms: PermRow[] = [
@@ -605,9 +527,6 @@ const perms: PermRow[] = [
   perm("library_trash", "library", "移进回收站", "library", "library"),
   // 2.0.0 第 17 期：Rust 默认照「能撤的 Auto」；?mock 先问，好看得到改库卡（设置 › Agent 的权限表里能改回 Auto）
   perm("library_complete", "library", "补全条目", "library", "library", false, "ask"),
-  perm("kb_add", "kb", "种进知识库", "kb", "kb"),
-  perm("kb_place", "kb", "放进另一个库", "kb", "kb"),
-  perm("kb_stage", "kb", "改生长阶段", "kb", "kb"),
   perm("chat_preset", "basic", "换预设", "chat", "chat"),
   perm("propose_skill", "project", "提议技能", "project", "none", true, "ask"),
   perm("undo_round", "project", "撤销这一回", "project", "round", true, "auto"),
@@ -910,7 +829,7 @@ const find = (u: unknown) => effective(chats.find((c) => c.uid === u) ?? (() => 
 const say = (c: Chat, text: string, command: string | null = null, refs: ChatRef[] = []) => {
   if (sims.has(c.uid)) throw "上一句还在回答。等它答完，或者先点停。";
   c.messages.push({ position: nextPos(c), author: "you", body: { text, command: command || null, ...(refs.length ? { refs } : {}) }, createdAt: now() });
-  const { beats, body, after, ask }: Turn = refReply(refs) ?? aliasReply(c, text) ?? wordReply(c, text) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? skillReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text, c.kbs);
+  const { beats, body, after, ask }: Turn = refReply(refs) ?? aliasReply(c, text) ?? wordReply(c, text) ?? libraryReply(c, text) ?? completeReply(c, text) ?? planReply(text) ?? initReply(c, text, command) ?? skillReply(c, text) ?? workReply(c, text) ?? spendReply(text) ?? reply(text);
   sims.set(c.uid, { conv: c.uid, run: uid("run"), started: Date.now(), beats, end: beats[beats.length - 1].at + 300, reply: body, after, ask: stamp(ask) });
   c.running = true;
   c.updatedAt = now();
@@ -1089,20 +1008,19 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     const sim = sims.get(String(u));
     if (sim) finish(sim, true);
   },
-  chat_start: ({ text, kbs: picked, skill, project, command, refs, preset }) => {
+  chat_start: ({ text, skill, project, command, refs, preset }) => {
     if (preset && !hasPreset(String(preset))) throw "没有这个预设。";
-    const c: Chat = effective({ uid: uid("c"), title: String(text).slice(0, 40), kbs: picked as string[], skill: (skill as Chat["skill"]) ?? null, refUid: null, project: projects.some((p) => p.uid === project) ? String(project) : null, stage: 0, createdAt: now(), updatedAt: now(), running: false, preset: preset && preset !== chatPreset() ? String(preset) : null, presetEffective: "", messages: [] });
+    const c: Chat = effective({ uid: uid("c"), title: String(text).slice(0, 40), skill: (skill as Chat["skill"]) ?? null, refUid: null, project: projects.some((p) => p.uid === project) ? String(project) : null, stage: 0, createdAt: now(), updatedAt: now(), running: false, preset: preset && preset !== chatPreset() ? String(preset) : null, presetEffective: "", messages: [] });
     chats.push(c);
     if (skill) c.messages.push({ position: 1, author: "you", body: { text: String(text) }, createdAt: now() });
     else say(c, String(text), (command as string | null) ?? null, (refs as ChatRef[] | undefined) ?? []);
     return structuredClone(c);
   },
-  chat_send: ({ uid: u, text, kbs, command, refs }) => {
+  chat_send: ({ uid: u, text, command, refs }) => {
     const c = find(u);
     // 和 Rust 一样：还在回答时不收（以前模拟的不拦，藏住了书页提问丢字的问题）
     retire(c);
     if (c.running) throw "上一句还在回答。等它答完，或者先点停。";
-    if (Array.isArray(kbs)) c.kbs = kbs as string[];
     say(c, String(text), (command as string | null) ?? null, (refs as ChatRef[] | undefined) ?? []);
     return structuredClone(c);
   },
@@ -1122,62 +1040,19 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
   chat_delete: ({ uid: u }) => void chats.splice(chats.indexOf(find(u)), 1),
   chat_prompt_get: () => chatPrompt,
   chat_prompt_set: ({ prompt }) => (chatPrompt = String(prompt ?? "").trim() || DEFAULT_PROMPT),
-  kb_list: () => kbs.map((k) => ({ ...k, count: materials.filter((x) => x.kbs.includes(k.uid)).length })),
-  kb_create: ({ name, note }) => {
-    const k = { uid: uid("kb"), name: String(name), note: String(note ?? ""), createdAt: now() };
-    kbs.push(k);
-    return k.uid;
-  },
-  kb_update: ({ uid: u, name, note }) => Object.assign(kbs.find((k) => k.uid === u)!, { name, note }),
-  kb_delete: ({ uid: u }) => {
-    kbs.splice(kbs.findIndex((k) => k.uid === u), 1);
-    for (let i = materials.length - 1; i >= 0; i--) {
-      const x = materials[i];
-      x.kbs = x.kbs.filter((k) => k !== u);
-      if (x.kbs.length === 0) materials.splice(i, 1);
-      else if (x.kb === u) x.kb = x.kbs[0];
-    }
-  },
-  kb_materials: ({ kb }) =>
-    materials
-      .filter((x) => !kb || x.kbs.includes(String(kb)))
-      .map((x) => ({ ...x, kb: kb ? String(kb) : x.kb }))
-      .sort((a, b) => b.tendedAt.localeCompare(a.tendedAt)),
-  kb_material_add: ({ material }) => {
-    const x = material as Material;
-    if (!["full", "excerpt", "note", "web", "file", "scan", "answer", "image"].includes(x.kind)) throw `不认识的材料种类：${x.kind}`;
-    const kb = x.kb || kbs[0]?.uid;
-    const had = materials.find((y) => x.sourceKind && y.sourceKind === x.sourceKind && y.sourceRef === x.sourceRef);
-    if (had) {
-      if (!had.kbs.includes(kb)) had.kbs.push(kb);
-      had.tendedAt = now();
-      return had;
-    }
-    const made: Material = { ...x, uid: uid("m"), kb, kbs: [kb], createdAt: now(), tendedAt: now(), passages: x.body?.trim() ? Math.max(1, x.body.split(/\n{2,}/).length) : 0 };
-    materials.push(made);
-    return made;
-  },
-  kb_material_update: ({ uid: u, title, body, stage }) => Object.assign(materials.find((x) => x.uid === u)!, { title, body, stage: Math.max(0, Math.min(2, Number(stage))), tendedAt: now() }),
-  kb_material_delete: ({ uid: u, kb }) => {
-    const i = materials.findIndex((x) => x.uid === u);
-    if (i < 0) return;
-    const x = materials[i];
-    x.kbs = kb ? x.kbs.filter((k) => k !== kb) : [];
-    if (x.kbs.length === 0) materials.splice(i, 1);
-    else if (x.kb === kb) x.kb = x.kbs[0];
-  },
-  kb_material_link: ({ uid: u, kb }) => {
-    const x = materials.find((y) => y.uid === u)!;
-    if (!x.kbs.includes(String(kb))) x.kbs.push(String(kb));
-    x.tendedAt = now();
+  kb_material: ({ uid }) => {
+    const x = materials.find((m) => m.uid === uid);
+    if (!x) throw "这份原文不可用";
     return x;
   },
   kb_passage_where: ({ passage }) => {
     const id = Number(passage);
-    if (book.some((p) => p.id === id)) return { kb: wnFull.kb, material: wnFull.uid };
-    const ref = Object.entries(FILE_PASSAGES).find(([, ps]) => ps.some((p) => p.id === id))?.[0];
-    const x = ref ? materials.find((y) => y.sourceKind === "file" && y.sourceRef === ref) : undefined;
-    return x ? { kb: x.kb, material: x.uid } : null;
+    if (book.some((p) => p.id === id)) return { material: wnFull.uid };
+    if (pdfPassages.some((p) => p.id === id)) return { material: pdfMaterial.uid };
+    if (webPassage.id === id) return { material: webMaterial.uid };
+    const ref = Object.keys(FILE_PASSAGES).find((key) => FILE_PASSAGES[key].some((p) => p.id === id));
+    const x = ref ? materials.find((m) => m.sourceKind === "file" && m.sourceRef === ref) : undefined;
+    return x ? { material: x.uid } : null;
   },
   kb_read: ({ material, unit, passage }) => {
     const x = materials.find((y) => y.uid === material);
@@ -1188,16 +1063,16 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
       return { units: [{ key: "", label: "", count: ps.length, chars: ps.reduce((a, p) => a + p.text.length, 0), first: ps[0]?.id ?? 0 }], unit: 0, passages: ps, focus, pairs: {}, pairTitle: null };
     }
     if (x.sourceKind === "file") {
-      const ps = FILE_PASSAGES[x.sourceRef ?? ""] ?? [{ id: 9900, seq: 0, role: "body" as const, key: "", unitKey: "", unitLabel: "", page: null, text: "（模拟：种进来的文件，块是 Rust 用引擎切的。）", attachment: null, pdfPage: null, anchor: "a9900", loc: "第 1–3 行" }];
+      const ps = FILE_PASSAGES[x.sourceRef ?? ""];
       const labels = [...new Set(ps.map((p) => p.unitLabel))];
       const units = labels.map((l) => ({ key: "", label: l, count: ps.filter((p) => p.unitLabel === l && p.role === "body").length, chars: 0, first: ps.find((p) => p.unitLabel === l)!.id }));
       const at = passage != null ? Math.max(0, labels.indexOf(ps.find((p) => p.id === passage)?.unitLabel ?? "")) : Math.min(Number(unit ?? 0), labels.length - 1);
       const picture = x.kind === "image" ? { kind: "kb" as const, id: x.picture ?? 1, caption: "" } : null;
       return { units, unit: at, passages: ps.filter((p) => p.unitLabel === labels[at]), focus: ps.find((p) => p.id === passage)?.id ?? null, pairs: {}, pairTitle: null, images: FILE_IMAGES[x.sourceRef ?? ""] ?? {}, picture };
     }
-    if (x !== wnFull) {
-      const ps: KbPassage[] = x.body.split(/\n{2,}/).filter((t) => t.trim()).map((text, i) => ({ id: 9000 + i, seq: i, role: "body", key: "", unitKey: "", unitLabel: "", page: null, text, attachment: null, pdfPage: null, anchor: null, loc: "" }));
-      return { units: [{ key: "", label: "", count: ps.length, chars: x.body.length, first: 9000 }], unit: 0, passages: ps, focus: null, pairs: {}, pairTitle: null };
+    if (x === webMaterial) {
+      const units = [{ key: "", label: "", count: 1, chars: x.body.length, first: webPassage.id }];
+      return { units, unit: 0, passages: [webPassage], focus: webPassage.id === passage ? webPassage.id : null, pairs: {}, pairTitle: null, images: { [webPassage.id]: webImages } };
     }
     const keys = [...new Set(book.map((p) => p.unitKey))];
     const units: KbUnit[] = keys.map((k) => {
@@ -1209,109 +1084,14 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     const ps = book.filter((p) => p.unitKey === keys[at]);
     return { units, unit: at, passages: ps.map(({ zh: _zh, ...p }) => p), focus: focus?.id ?? null, pairs: Object.fromEntries(ps.filter((p) => p.zh).map((p) => [String(p.id), p.zh])), pairTitle: "国富论（杨敬年译）" };
   },
-  kb_save_web: ({ page, kb }) => {
-    const k = String(kb ?? "") || kbs[0]?.uid;
-    const had = materials.find((x) => x.sourceKind === "web_page" && x.sourceRef === String(page));
-    if (had) {
-      if (!had.kbs.includes(k)) had.kbs.push(k);
-      return had;
-    }
-    const made = { ...m(k, "web", webPage.title, `${webPage.site} · 取于 ${now().slice(0, 10)}`, webPage.text, 0, 0), sourceKind: "web_page", sourceRef: String(page) };
-    materials.push(made);
-    return made;
-  },
-  // 1.3.0 第 3 期：种本机文件（模拟：认扩展名，.doc 演示「读不了」）、种一个网址、原文件、打开原文件
-  kb_plant_files: ({ kb, paths }) => {
-    const k = String(kb ?? "") || kbs[0]?.uid;
-    return (paths as string[]).map((path) => {
-      const name = path.split("/").pop() ?? path;
-      const ext = (name.split(".").pop() ?? "").toLowerCase();
-      if (!FILE_EXT.has(ext) || ext === "doc") return { name, status: "failed", material: null, error: `「${name}」${ext === "doc" ? "这份老的 Word（.doc）转不了（模拟）" : "不是认得的格式"}。` };
-      const had = materials.find((x) => x.sourceKind === "file" && FILE_ROWS[x.sourceRef ?? ""]?.path === path);
-      if (had) {
-        if (!had.kbs.includes(k)) had.kbs.push(k);
-        had.tendedAt = now();
-        return { name, status: "updated", material: had, error: null };
-      }
-      const ref = String(++fileSeq);
-      const [format, label] = FORMAT_OF[ext];
-      FILE_ROWS[ref] = { name, format, path };
-      const kind = format === "html" ? "web" : format === "epub" ? "full" : format === "image" ? "image" : "file";
-      const made = m(k, kind, name.replace(/\.[^.]+$/, ""), format === "epub" ? "合成 · EPUB" : `${label} · ${name}`, "", format === "epub" ? 2 : 0, 0, { sourceKind: "file", sourceRef: ref, passages: 3, url: format === "html" ? "https://example.com/saved" : null, picture: format === "image" ? 1 : null });
-      materials.push(made);
-      return { name, status: "new", material: made, error: null };
-    });
-  },
-  kb_plant_url: ({ kb, url }) => {
-    const k = String(kb ?? "") || kbs[0]?.uid;
-    const u = String(url);
-    if (!/^https?:\/\//.test(u)) throw "只能取 http(s) 的网址。";
-    const had = materials.find((x) => x.kind === "web" && x.url === u);
-    if (had) {
-      if (!had.kbs.includes(k)) had.kbs.push(k);
-      had.tendedAt = now();
-      return [had, true];
-    }
-    const site = u.replace(/^https?:\/\/(www\.)?/, "").split("/")[0];
-    const made = m(k, "web", `${site} 的一页（模拟）`, `${site} · 取于 ${now().slice(0, 10)}`, "模拟取回的网页：开发版不联网。", 0, 0, { sourceKind: "web_page", sourceRef: String(900 + materials.length), url: u, passages: 4 });
-    materials.push(made);
-    return [made, false];
-  },
   kb_file_info: ({ material }) => {
     const x = materials.find((y) => y.uid === material);
     const row = x?.sourceKind === "file" ? FILE_ROWS[x.sourceRef ?? ""] : undefined;
     return row ? { id: Number(x!.sourceRef), path: row.path, name: row.name, format: row.format, sha256: "0".repeat(64), ext: row.name.split(".").pop() ?? "", bytes: 24_576, modified: ago(9), meta: {}, missingAt: x!.missing ?? null, attachmentId: null } : null;
   },
   kb_open_file: () => undefined,
-  // 1.3.0 第 5 期：文件夹（模拟：清单是合成的，种进来的是几份新材料，每份停 400 毫秒报一次进度）
-  kb_folders: () => kbFolders,
-  kb_folder_scan: ({ folder }) => folderScan(String(folder)),
-  kb_folder_stop: () => void (folderStop = true),
-  kb_folder_plant: async ({ kb, folder, paths }) => {
-    const k = String(kb ?? "") || kbs[0]?.uid;
-    const f = String(folder);
-    const list = paths as string[];
-    folderStop = false;
-    const planted = [];
-    for (const [i, path] of list.entries()) {
-      if (folderStop) break;
-      const name = path.split("/").pop() ?? path;
-      void emit("kb-folder-progress", { folder: f, done: i, total: list.length, name });
-      await new Promise((r) => setTimeout(r, 400));
-      const ext = (name.split(".").pop() ?? "").toLowerCase();
-      const had = materials.find((x) => x.sourceKind === "file" && FILE_ROWS[x.sourceRef ?? ""]?.name === name);
-      if (had) {
-        planted.push({ name, status: "updated", material: had, error: null });
-        continue;
-      }
-      const ref = String(++fileSeq);
-      FILE_ROWS[ref] = { name, format: ext === "pdf" ? "pdf" : (FORMAT_OF[ext]?.[0] ?? "txt"), path };
-      const kind: MaterialKind = ext === "pdf" || ext === "epub" ? "full" : ["png", "jpg", "heic"].includes(ext) ? "image" : "file";
-      const made = m(k, kind, name.replace(/\.[^.]+$/, ""), `${ext === "pdf" ? "PDF" : (FORMAT_OF[ext]?.[1] ?? "文件")} · ${name}`, "", 0, 0, { sourceKind: "file", sourceRef: ref, passages: ext === "pdf" ? 0 : 2, toLibrary: ext === "pdf" ? "pdf" : null, picture: kind === "image" ? 1 : null });
-      materials.push(made);
-      planted.push({ name, status: "new", material: made, error: null });
-    }
-    void emit("kb-folder-progress", { folder: f, done: planted.length, total: list.length, name: "" });
-    const at = kbFolders.find((x) => x.path === f);
-    if (at) Object.assign(at, { plantedAt: now(), kb: k });
-    else kbFolders.unshift({ path: f, name: f.split("/").pop() ?? f, kb: k, addedAt: now(), plantedAt: now(), files: planted.length, missing: 0, exists: true });
-    return { planted, stopped: planted.length < list.length, left: list.length - planted.length, missing: at ? 1 : 0 };
-  },
-  // 导入文献库（模拟：本机 PDF 让模型读第一页，文献页带 PDF）
-  kb_to_library: async ({ materials: uids }) => {
-    await new Promise((r) => setTimeout(r, 900));
-    return (uids as string[]).map((u, i): KbImported => {
-      const x = materials.find((y) => y.uid === u)!;
-      const pdf = x.toLibrary === "pdf";
-      x.toLibrary = null;
-      x.item = 1;
-      // 和 Rust 一样：本机 PDF 换成文献库的附件（块和编号不变）
-      if (pdf) Object.assign(x, { sourceKind: "attachment", sourceRef: "101" });
-      return { material: u, title: x.title, status: "new", item: 1, via: pdf ? "model" : "paper", pdf: !pdf && i === 0, note: null, costUsd: pdf ? 0.0012 : 0 };
-    });
-  },
   // 阅读器只看本机 PDF
-  kb_file_reader: ({ file }) => ({ id: file, title: FILE_ROWS[String(file)]?.name ?? "PDF", parent: null, size: 812_400, readonly: "知识库里的本机 PDF 只能看；导入文献库以后能标注。", state: null }),
+  kb_file_reader: ({ file }) => ({ id: file, title: FILE_ROWS[String(file)]?.name ?? "PDF", parent: null, size: 812_400, readonly: "本机 PDF · 只读", state: null }),
   kb_file_find: () => ({ hits: [], total: 0, truncated: false }),
   kb_file_pdf_annotations: () => [],
   kb_file_open: () => undefined,
@@ -1323,32 +1103,6 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     return pdfIndex();
   },
   kb_index_start: () => ({ total: 11_420, done: 11_420, running: false, error: null, model: "模拟向量模型", issue: null, materials: materials.length }),
-  // 1.2.0 第 3 期：种文献库的 PDF（模拟：一种就有块；附件 103 种进来先「后台还在读」）
-  kb_plant_pdfs: ({ kb, attachments, item, collection }) => {
-    const k = String(kb ?? "") || kbs[0]?.uid;
-    const ids = [...((attachments as number[] | null) ?? []), ...(item === 1 ? [101] : []), ...(collection === 3 ? [103] : [])];
-    const out = { added: 0, joined: 0, waiting: 0, skipped: 0, material: null as Material | null };
-    for (const a of ids) {
-      const had = materials.find((x) => x.sourceKind === "attachment" && x.sourceRef === String(a));
-      if (had) {
-        if (!had.kbs.includes(k)) had.kbs.push(k);
-        out.joined++;
-        out.material = had;
-        continue;
-      }
-      if (a !== 101 && a !== 103) {
-        out.skipped++;
-        continue;
-      }
-      const made = m(k, "full", a === 103 ? "独立的报告" : "示例：公民政治效能感的测量与比较", "PDF · 后台还在读", "", 0, 0, { sourceKind: "attachment", sourceRef: String(a), passages: 0 });
-      materials.push(made);
-      out.added++;
-      out.waiting++;
-      out.material = made;
-    }
-    if (out.added + out.joined !== 1) out.material = null;
-    return out;
-  },
   // 这一段在第几页的框（合成 PDF 的行：x 72，从 y 679 起每行 15pt）
   kb_passage_marks: ({ passage }) => {
     const local = FILE_PASSAGES["4"].find((x) => x.id === passage);
@@ -1359,9 +1113,4 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     const n = first === 0 ? 3 : 2;
     return { attachment: 101, page: p.pdfPage, rects: Array.from({ length: n }, (_, i) => ({ x: 70, y: 676 - (first + i) * 15, width: 440, height: 14 })) };
   },
-  kb_candidates: () => [
-    { ...m("", "full", "独立的报告", "PDF · 3 页", "", 0, 0), sourceKind: "attachment", sourceRef: "103" },
-    { ...m("", "full", "The Wealth of Nations (fixture)", "Smith · 英文 · 带段落号", "", 2, 0), sourceKind: "concept_text", sourceRef: "T-en" },
-    { ...m("", "full", "国富论（合成）", "亚当·斯密 · 中文 · 带段落号", "", 2, 0), sourceKind: "concept_text", sourceRef: "T-zh" },
-  ],
 };

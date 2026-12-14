@@ -2,7 +2,7 @@
 //!
 //! - `[P123]`：知识库里的一块（检索、读原文给的）：段落号、页码、对照译文、一步到知识库和文献库；
 //!   出自文献库的 PDF 的块带附件和物理页码，「在阅读器里打开」跳到那一页、亮出这一段（1.2.0 第 3 期）；
-//! - `[W45]`：对话里取回的网页的一块（`web_fetch` 给的，1.1.0 第 4 期）：网站、取回的日子、打开网页、存进知识库。
+//! - `[W45]`：对话里取回的网页的一块（`web_fetch` 给的，1.1.0 第 4 期）：网站、取回的日子、打开网页。
 //! - 编号按第一次出现的顺序；一处写几个（`[P12, W34]`、`[P12][P34]`）就是几个编号；一段范围（`[P12–P15]`）换成 `[a]–[b]`。
 //! - 库里没有的编号原样留着（程序不改模型的话，`docs/decisions/product.md`）。
 //! - 存进知识库的回答：编号后面附上「出处」一节（换了地方 [1] 还看得懂）。
@@ -489,24 +489,23 @@ pub struct Cite {
     /// 对照译文（或原著）
     pub translation: Option<String>,
     pub translation_loc: Option<String>,
-    /// 知识库里的材料、它的家，打开时去那一段（网页存进知识库以后也有）
+    /// 原文层里的材料，打开时去那一段
     pub material: Option<String>,
-    pub kb: Option<String>,
     /// 知识库的块
     pub passage: Option<i64>,
     /// 文献库里的条目（一步到文献库）
     pub item: Option<i64>,
-    /// 网页：网址、取回的那一页（存进知识库用）
+    /// 网页：网址、取回的那一页
     pub url: Option<String>,
     pub web_page: Option<i64>,
     /// 出自文献库的 PDF：附件、物理页码（「在阅读器里打开」跳到那一页、亮出这一段，1.2.0 第 3 期）
     pub attachment: Option<i64>,
     pub pdf_page: Option<i64>,
-    /// 出自种进知识库的本机 PDF（`kb_files.id`，1.3.0 第 5 期）：「在阅读器里打开」只看
+    /// 出自Sources 里的本机 PDF（`kb_files.id`，1.3.0 第 5 期）：「在阅读器里打开」只看
     pub file: Option<i64>,
     /// 网页这一段后面的图（下载了的，1.3.0）：界面用 `rl-file://localhost/web-image/<id>` 显示
     pub images: Vec<CiteImage>,
-    /// 出自种进知识库的本机文件（1.3.0）：页边注里「打开原文件」
+    /// 出自Sources 里的本机文件（1.3.0）：页边注里「打开原文件」
     pub open_file: bool,
     /// 是哪一段（`P123` / `W45`）：存下来，以后拼编号表、老对话补号都认它
     #[serde(rename = "handle", skip_serializing_if = "Option::is_none", serialize_with = "handle_ser")]
@@ -584,7 +583,6 @@ fn cites_with(c: &Connection, ids: &[Handle], mut n_of: impl FnMut(Handle) -> us
                     translation: (!pair.is_empty()).then(|| pair.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("\n")),
                     translation_loc: pair.first().map(retrieve::locator),
                     material: Some(src.uid.clone()),
-                    kb: Some(src.kb.clone()),
                     passage: Some(p.id),
                     item: src.item,
                     url: src.url.clone(),
@@ -628,7 +626,6 @@ fn cites_with(c: &Connection, ids: &[Handle], mut n_of: impl FnMut(Handle) -> us
                     translation: None,
                     translation_loc: None,
                     material: saved.as_ref().map(|m| m.uid.clone()),
-                    kb: saved.as_ref().map(|m| m.kb.clone()),
                     passage: None,
                     item: None,
                     url: Some(page.final_url.clone()),
@@ -647,6 +644,7 @@ fn cites_with(c: &Connection, ids: &[Handle], mut n_of: impl FnMut(Handle) -> us
 }
 
 /// 页边注的编号顺序
+#[cfg(test)]
 pub fn order_of(cites: &[Cite]) -> Vec<Handle> {
     cites.iter().filter_map(|x| x.key).collect()
 }
@@ -656,22 +654,6 @@ pub fn order_of(cites: &[Cite]) -> Vec<Handle> {
 pub fn resolve(c: &Connection, text: &str) -> Result<(String, Vec<Cite>), String> {
     let cites = cites(c, &handles(text))?;
     Ok((number(text, &order_of(&cites)), cites))
-}
-
-/// 存进知识库的正文：编号换成 [n]，后面附上出处。拿出去单独看的一份：照这一份里的先后从 1 编（不用对话里连着编的号）
-pub fn with_sources(text: &str, cites: &[Cite]) -> String {
-    let order = order_of(cites);
-    let mut out = number(text, &order);
-    let used: Vec<(usize, &Cite)> = cites.iter().filter_map(|x| Some((order.iter().position(|h| Some(*h) == x.key)? + 1, x))).filter(|(n, _)| out.contains(&format!("[{n}]"))).collect();
-    if !used.is_empty() {
-        out.push_str("\n\n出处：");
-        for (n, x) in used {
-            let src = if x.kind == "网页" { format!("「{}」", x.src) } else { x.src.clone() };
-            let url = x.url.as_ref().map(|u| format!(" {u}")).unwrap_or_default();
-            out.push_str(&format!("\n[{n}] {src} {}{url}", x.loc));
-        }
-    }
-    out
 }
 
 #[cfg(test)]

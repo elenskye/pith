@@ -64,12 +64,12 @@ pub(crate) fn rich_library(name: &str) -> Lib {
     // 对话、提示词和知识库
     crate::chat::tests::sample(&c);
     // 1.3.0：种进知识库的本机文件（kb_files；块带引擎的编号和位置）
-    let md = dir.join("分工.md");
+    let studio = crate::studio::resolve(&c, &paths.root);
+    let rel = "Sources/Files/分工.md";
+    let md = studio.abs(rel).unwrap();
+    std::fs::create_dir_all(md.parent().unwrap()).unwrap();
     std::fs::write(&md, "# 分工\n\n第一段，讲熟练。\n\n## 市场\n\n第二段，讲市场的范围。\n").unwrap();
-    let kb: String = c.query_row("SELECT uid FROM knowledge_bases ORDER BY id LIMIT 1", [], |r| r.get(0)).unwrap();
-    crate::kb::files::plant(&c, &paths.root, &crate::kb::files::read(&md).unwrap(), &kb, "2026-11-30T10:00:00.000Z").unwrap();
-    // 1.3.0 第 5 期：导过的文件夹
-    crate::kb::folders::remember(&c, &dir.to_string_lossy(), &kb, "2026-11-30T11:00:00.000Z").unwrap();
+    crate::kb::files::plant(&c, &studio, &crate::kb::files::read(&md, None).unwrap().unwrap(), rel, None, "2026-11-30T10:00:00.000Z").unwrap();
     // 2.0.0 第 2 期：项目、挂的文件夹、第一段对话属于它
     crate::project::tests::sample(&c);
     // 2.0.0 第 10–17 期
@@ -86,9 +86,8 @@ fn later_sample(c: &Connection, paths: &DataPaths, dir: &Path, item: i64) {
     use serde_json::json;
     const NOW: &str = "2026-12-05T10:00:00.000Z";
     const LATER: &str = "2026-12-05T11:00:00.000Z";
-    let kb: String = one(c, "SELECT uid FROM knowledge_bases ORDER BY id LIMIT 1");
     let p: i64 = one(c, "SELECT MIN(id) FROM passages");
-    let conv = chats::create(c, "分工和市场", std::slice::from_ref(&kb), None, None, NOW).unwrap();
+    let conv = chats::create(c, "分工和市场", None, None, NOW).unwrap();
     let asked = chats::add_message_id(c, &conv, "you", &json!({ "text": "分工和市场", "sent": "分工和市场" }), NOW).unwrap();
     let reply = |text: &str| {
         let turns = vec![
@@ -174,13 +173,8 @@ fn exercise(c: &Connection) {
     for p in crate::project::store::list(c).unwrap() {
         crate::project::store::get(c, &p.uid).unwrap();
     }
-    for k in crate::kb::store::kbs_list(c).unwrap() {
-        crate::kb::store::materials(c, Some(&k.uid)).unwrap();
-    }
-    crate::kb::store::candidates(c).unwrap();
-    crate::kb::store::upgrade(c, "2026-11-26T10:00:00.000Z").unwrap();
-    for m in crate::kb::store::materials(c, None).unwrap() {
-        assert!(!m.kbs.is_empty() && m.kbs.contains(&m.kb), "每份材料都在它的家里");
+    for m in crate::kb::store::materials(c).unwrap() {
+        crate::kb::store::material_get(c, &m.uid).unwrap();
         crate::kb::read::view(c, m.id, None, None).unwrap();
     }
     crate::search::rebuild(c).unwrap();
@@ -441,12 +435,18 @@ fn missing_or_damaged_files_are_reported_not_fatal() {
 fn maps(t: &BTreeMap<String, Table>) -> BTreeMap<String, Vec<serde_json::Map<String, J>>> {
     let mut rows: BTreeMap<String, Vec<serde_json::Map<String, J>>> =
         t.iter().map(|(k, v)| (k.clone(), v.rows.iter().map(|r| serde_json::from_str(r).unwrap()).collect())).collect();
-    // 0037 删了两个非空列，投影回旧版时补上那时的默认值。
+    // 0037、0038 删了几个非空列，投影回旧版时补上那时的默认值。
     for row in rows.get_mut("conversations").unwrap() {
         row.insert("role_uid".into(), J::from("pith"));
+        row.insert("kbs".into(), J::from("[]"));
     }
     for row in rows.get_mut("projects").unwrap() {
         row.insert("suggest_handoff".into(), J::from(1));
+        row.insert("kbs".into(), J::from("[]"));
+    }
+    // 0038 删的列同样补回当时的默认值。
+    for row in rows.get_mut("kb_materials").unwrap() {
+        row.insert("stage".into(), J::from(0));
     }
     // 对话设置由旧版的 roles 行提供。
     rows.get_mut("settings").unwrap().retain(|r| r["key"] != "chat.prompt" && r["key"] != "model.slots");
@@ -468,8 +468,9 @@ fn migrations_only_add() {
     // 例外（各有自己的升级测试）：0022 重建 passages（编号不重用），见 `passage_ids_survive_the_rebuild`；
     // 0032 删旧事实调查的表和 `reports.legacy_run`，见 `old_research_tables_are_dropped`；
     // 0033 是 3.0.0 清库，见 `old_libraries_are_reset_keeping_settings` 和 `assert_reset`；
-    // 0037 搬角色设置并删表和列，见 `v36_role_settings_upgrade`。
-    for m in db::MIGRATIONS.iter().filter(|m| ![22, 32, db::RESET_VERSION, 37].contains(&m.version)) {
+    // 0037 搬角色设置并删表和列，见 `v36_role_settings_upgrade`；
+    // 0038 知识库并成原文层、删旧材料和表、列，见 `v37_source_layer_upgrade`。
+    for m in db::MIGRATIONS.iter().filter(|m| ![22, 32, db::RESET_VERSION, 37, 38].contains(&m.version)) {
         let sql = m.sql.to_uppercase();
         for bad in ["UPDATE ", "DELETE ", "DROP ", "INSERT ", "RENAME "] {
             let hit = sql.lines().filter(|l| !l.trim_start().starts_with("--")).any(|l| l.contains(bad) && !l.contains("ON DELETE") && !l.contains("ON UPDATE"));
@@ -632,15 +633,14 @@ fn assert_reset(c: &Connection, b: &Before, what: &str, started: bool) {
     assert_eq!(schema(c), schema(&db::tests::memory_db()), "{what}：表结构和新库不一样");
 }
 
-/// 清库以后照常用：新建一条文献、建一个知识库放一份材料、开一段对话（连接上已挂好搜索索引）
+/// 清库以后照常用：新建一条文献、原文层收一份材料、开一段对话（连接上已挂好搜索索引）
 fn use_after_reset(c: &Connection) {
     use crate::kb::store::{self as kbs, Material};
     const NOW: &str = "2026-12-12T10:00:00.000Z";
     let id = edit::item_create(c, "book", None).unwrap();
     edit::item_update(c, id, &ItemPatch { fields: [("title".to_string(), "清库以后的第一本".to_string())].into(), ..Default::default() }).unwrap();
-    let kb = kbs::kb_create(c, "清库以后", "", NOW).unwrap();
-    kbs::material_add(c, &Material { kb: kb.clone(), kind: "excerpt".into(), title: "一段摘抄".into(), body: "分工受市场范围限制。".into(), ..Default::default() }, NOW).unwrap();
-    let conv = crate::chat::store::create(c, "清库以后问一句", std::slice::from_ref(&kb), None, None, NOW).unwrap();
+    kbs::material_add(c, &Material { kind: "full".into(), title: "一段原文".into(), body: "分工受市场范围限制。".into(), ..Default::default() }, NOW).unwrap();
+    let conv = crate::chat::store::create(c, "清库以后问一句", None, None, NOW).unwrap();
     crate::chat::store::add_message(c, &conv, "you", &serde_json::json!({ "text": "分工和市场" }), NOW).unwrap();
     exercise(c);
     assert_eq!(crate::search::query(c, "清库以后的第一本").unwrap().map_or(0, |m| m.len()), 1, "新文献搜得到");

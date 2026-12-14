@@ -67,7 +67,7 @@ pub fn start(app: &crate::AppHandle) {
         let mut http: HttpCache = None;
         let mut next_scan = Instant::now();
         let make_model = || crate::gateway::commands::default_model(&app);
-        let read_pages = |p: &Path| crate::kb::to_library::read_first_pages(p);
+        let read_pages = |p: &Path| crate::import::intake::identify::read_first_pages(p);
         let now = now_secs;
         loop {
             if rt.cancel.load(Ordering::SeqCst) {

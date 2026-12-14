@@ -15,7 +15,7 @@ const NOW: &str = "2026-12-03T10:00:00.000Z";
 
 /// 样本：一个挂上的项目（路径是假的）、挂了一个只读的文件夹，第一段对话属于它
 pub(crate) fn sample(c: &Connection) {
-    let uid = store::insert(c, &store::New { name: "国富论读书会".into(), slug: "wn-club".into(), kind: Some("research".into()), root: "/fixture/Studio/wn-club".into(), kbs: vec![], ..Default::default() }, NOW).unwrap();
+    let uid = store::insert(c, &store::New { name: "国富论读书会".into(), slug: "wn-club".into(), kind: Some("research".into()), root: "/fixture/Studio/wn-club".into(), ..Default::default() }, NOW).unwrap();
     store::folder_add(c, &uid, "/fixture/data/wn", false, NOW).unwrap();
     let conv: String = c.query_row("SELECT uid FROM conversations ORDER BY id LIMIT 1", [], |r| r.get(0)).unwrap();
     store::set_conversation(c, &conv, Some(&uid)).unwrap();
@@ -252,7 +252,7 @@ fn removing_a_project_keeps_its_conversations_and_files() {
     let w = world("proj-remove");
     let root = w.home.join("Documents/Studio/x");
     let made = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "x", "x", Some("work")), NOW).unwrap();
-    let conv = crate::chat::store::create(&w.c, "在项目里问一句", &[], None, None, NOW).unwrap();
+    let conv = crate::chat::store::create(&w.c, "在项目里问一句", None, None, NOW).unwrap();
     store::set_conversation(&w.c, &conv, Some(&made.project.uid)).unwrap();
     assert_eq!(crate::chat::store::get(&w.c, &conv).unwrap().project.as_deref(), Some(made.project.uid.as_str()));
     assert_eq!(store::of_conversation(&w.c, &conv).unwrap().unwrap().uid, made.project.uid);
@@ -271,9 +271,9 @@ fn updates_and_folders() {
     let w = world("proj-update");
     let root = w.home.join("Documents/Studio/y");
     let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "y", "y", Some("work")), NOW).unwrap().project;
-    let patch = store::Patch { name: Some("  新名字 ".into()), kbs: Some(vec!["kb1".into()]), kind: Some(String::new()), ..Default::default() };
+    let patch = store::Patch { name: Some("  新名字 ".into()), kind: Some(String::new()), ..Default::default() };
     let p2 = store::update(&w.c, &p.uid, &patch, NOW).unwrap();
-    assert_eq!((p2.name.as_str(), p2.kbs.clone(), p2.kind.clone()), ("新名字", vec!["kb1".to_string()], None));
+    assert_eq!((p2.name.as_str(), p2.kind.clone()), ("新名字", None));
     assert!(store::update(&w.c, &p.uid, &store::Patch { slug: Some("Bad Slug".into()), ..Default::default() }, NOW).is_err());
     assert!(store::update(&w.c, &p.uid, &store::Patch { kind: Some("nope".into()), ..Default::default() }, NOW).is_err());
     let data = w.home.join("data");
@@ -361,7 +361,7 @@ fn init_command_runs_through_the_loop() {
     use crate::gateway::{catalog, meter::Meter, mock::MockModel};
     use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::Toolbox};
     let w = world("proj-init-loop");
-    let conv = chats::create(&w.c, "/init", &[], None, None, NOW).unwrap();
+    let conv = chats::create(&w.c, "/init", None, None, NOW).unwrap();
     let instructions = chats::chat_prompt(&w.c).unwrap();
     let home_default = crate::project::default_home(&w.c, &w.data);
     assert_eq!(home_default, w.data.join("Studio/Projects"), "测试的默认位置在数据目录下，不碰 ~/Documents/Studio");
@@ -384,7 +384,7 @@ fn init_command_runs_through_the_loop() {
         };
         let ctx = Ctx { model: &model, effort: Some("medium"), meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
         let o = harness::run(&ctx, &prompt::system_for(&instructions, &toolbox, &[], None), &toolbox, history, "chat");
-        let body = run::reply_body(&o, spec.label, None, &[]);
+        let body = run::reply_body(&o, spec.label, &[]);
         chats::add_message(&env.c.lock().unwrap(), &conv, "pith", &body, NOW).unwrap();
         o
     };
@@ -429,7 +429,7 @@ fn engine_files_resolve_inside_the_project_only() {
     std::fs::write(w.home.join("外面.pdf"), "x").unwrap();
     std::os::unix::fs::symlink(w.home.join("外面.pdf"), root.join("docs/link.pdf")).unwrap();
     let paths = crate::paths::DataPaths::new(w.data.clone());
-    let scope = crate::engines::Scope { kbs: vec![], files: Some(std::sync::Arc::new(Files::of(&p).unwrap())) };
+    let scope = crate::engines::Scope { files: Some(std::sync::Arc::new(Files::of(&p).unwrap())) };
     let got = crate::engines::resolve(&w.c, &paths, &scope, "docs/报告.docx").unwrap();
     assert_eq!(got, root.canonicalize().unwrap().join("docs/报告.docx"));
     for bad in ["../外面.pdf", "docs/link.pdf", w.home.join("外面.pdf").to_str().unwrap(), "docs"] {
@@ -437,23 +437,6 @@ fn engine_files_resolve_inside_the_project_only() {
     }
     // 不在项目里：只认编号
     assert!(crate::engines::resolve(&w.c, &paths, &crate::engines::Scope::default(), "docs/报告.docx").unwrap_err().contains("PDF-12"));
-}
-
-#[test]
-fn file_ids_only_reach_the_conversations_kbs() {
-    let w = world("proj-file-scope");
-    let a = crate::kb::store::kb_create(&w.c, "甲", "", NOW).unwrap();
-    let b = crate::kb::store::kb_create(&w.c, "乙", "", NOW).unwrap();
-    let src = w.home.join("note.txt");
-    std::fs::write(&src, "一段字。").unwrap();
-    let planted = crate::kb::files::plant(&w.c, &w.data, &crate::kb::files::read(&src).unwrap(), &a, NOW).unwrap();
-    let id = crate::kb::files::of_material(&w.c, &planted.material.unwrap().uid).unwrap().unwrap().id;
-    let paths = crate::paths::DataPaths::new(w.data.clone());
-    let at = |kbs: Vec<String>| crate::engines::resolve(&w.c, &paths, &crate::engines::Scope { kbs, files: None }, &format!("FILE-{id}"));
-    assert!(at(vec![]).is_ok(), "没勾 = 全部");
-    assert!(at(vec![a.clone()]).is_ok());
-    assert!(at(vec![b.clone()]).unwrap_err().contains("不在这段对话用的知识库里"));
-    assert!(at(vec![b, a]).is_ok());
 }
 
 #[test]
@@ -650,7 +633,7 @@ fn proposed_skills_land_on_disk_only_when_saved() {
     assert!(skills::save_at(&root, &w.data.join("Studio/Skills"), &Draft { name: "deploy".into(), description: "发布".into(), body: "token: ghp_ABCdef123456789012345678".into() }, None).is_err());
     assert!(skills::propose(&root, &w.data.join("Studio/Skills"), &json!({ "name": "坏名字", "description": "x", "body": "y" })).is_err());
     // 对话里那张卡上点「存」：写进项目、卡上记下存在哪
-    let conv = chat_store::create(&w.c, "合并", &[], None, None, NOW).unwrap();
+    let conv = chat_store::create(&w.c, "合并", None, None, NOW).unwrap();
     store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
     chat_store::add_message(&w.c, &conv, "you", &json!({ "text": "合并" }), NOW).unwrap();
     chat_store::add_message(&w.c, &conv, "pith", &json!({ "paragraphs": ["好"], "skill": card }), NOW).unwrap();
@@ -693,7 +676,7 @@ fn slash_skill_reads_the_skill_in_front_and_load_skill_is_listed() {
     std::fs::write(root.join(".claude/skills/merge/SKILL.md"), "---\nname: merge\ndescription: 合并两张表\n---\n按学号对齐。").unwrap();
     std::fs::create_dir_all(w.data.join("Studio/Skills/mine")).unwrap();
     std::fs::write(w.data.join("Studio/Skills/mine/SKILL.md"), "---\nname: mine\ndescription: 我的写法\n---\n先结论。").unwrap();
-    let conv = chat_store::create(&w.c, "合并", &[], None, None, NOW).unwrap();
+    let conv = chat_store::create(&w.c, "合并", None, None, NOW).unwrap();
     store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
     let c = chat_store::get(&w.c, &conv).unwrap();
     let you = chat_run::you_body(&w.c, &w.data, &c, "把两张表合起来", "2026-12-03", Some("/merge")).unwrap();
@@ -711,7 +694,7 @@ fn slash_skill_reads_the_skill_in_front_and_load_skill_is_listed() {
     let general: Vec<_> = all.iter().filter(|s| s.origin != "project").cloned().collect();
     let sys = crate::harness::prompt::system_for(&instructions, &crate::harness::tools::Toolbox::for_chat(true), &general, Some("项目层"));
     assert!(sys[0].text.contains("- mine：我的写法") && sys[0].text.contains("load_skill") && !sys[0].text.contains("- merge："));
-    assert!(sys[0].text.contains("- 基础：calculate、ask_user、deliver、update_plan、conversation_read、load_skill") && sys[0].text.contains("- 项目：list_directory"));
+    assert!(sys[0].text.contains("- 基础：calculate、ask_user、update_plan、conversation_read、load_skill") && sys[0].text.contains("- 项目：list_directory"));
 }
 
 /// 引擎交回的文件写进项目（`write::place`，像 `word_*` 那样）记成这一回的改动；模拟模型走「撤销这一回」→ 回到写之前；撤销本身也能撤销
@@ -727,7 +710,7 @@ fn an_engine_write_is_undone_through_the_loop() {
     let root = w.home.join("Documents/Studio/d");
     let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "数据", "d", Some("work")), NOW).unwrap().project;
     std::fs::write(root.join("报告.docx"), "old").unwrap();
-    let conv = chats::create(&w.c, "改报告", &[], None, None, NOW).unwrap();
+    let conv = chats::create(&w.c, "改报告", None, None, NOW).unwrap();
     store::set_conversation(&w.c, &conv, Some(&p.uid)).unwrap();
     let instructions = chats::chat_prompt(&w.c).unwrap();
     let World { _dir, data, c, .. } = w;
@@ -769,7 +752,7 @@ fn an_engine_write_is_undone_through_the_loop() {
     assert!(o.text.contains("撤销了那一回改的 2 个文件"), "{}", o.text);
     assert_eq!(std::fs::read(root.join("报告.docx")).unwrap(), b"old");
     assert!(!root.join("附录.pdf").exists());
-    let mut body = run::reply_body(&o, spec.label, None, &[]);
+    let mut body = run::reply_body(&o, spec.label, &[]);
     let undone = env.fresh_round().expect("撤销本身记成这一回的改动");
     body["undo"] = serde_json::json!(undone);
     chats::add_message(&env.c.lock().unwrap(), &conv, "pith", &body, NOW).unwrap();

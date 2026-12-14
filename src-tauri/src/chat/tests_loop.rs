@@ -47,7 +47,7 @@ fn no_reads(_: &str) -> bool {
 #[test]
 fn retry_keeps_the_old_versions_and_follows_the_one_shown() {
     let c = memory_db();
-    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
     you(&c, &uid, "第一问");
     reply(&c, &uid, "kb_search", "无", "第一答");
     let q2 = you(&c, &uid, "第二问");
@@ -101,7 +101,7 @@ fn retry_keeps_the_old_versions_and_follows_the_one_shown() {
 #[test]
 fn old_messages_without_parents_read_as_one_line() {
     let c = memory_db();
-    let uid = store::create(&c, "老对话", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "老对话", None, None, NOW).unwrap();
     let id = store::conv_id(&c, &uid).unwrap();
     // 第 10 期以前存的：parent_id 空着、对话没有 leaf
     for (i, (a, t)) in [("you", "问"), ("pith", "答"), ("you", "再问"), ("pith", "再答")].iter().enumerate() {
@@ -124,7 +124,7 @@ fn old_messages_without_parents_read_as_one_line() {
 #[test]
 fn the_ledger_records_reads_and_cites_once_and_backfills_old_conversations() {
     let c = memory_db();
-    let uid = store::create(&c, "账", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "账", None, None, NOW).unwrap();
     you(&c, &uid, "问");
     let turns = vec![
         call("a", "kb_search", json!({ "query": "分工" })),
@@ -156,7 +156,7 @@ fn the_ledger_records_reads_and_cites_once_and_backfills_old_conversations() {
     assert!(e[1].cited);
 
     // 老对话：账是空的，打开时从存下的工具结果补
-    let old = store::create(&c, "老", &[], None, None, NOW).unwrap();
+    let old = store::create(&c, "老", None, None, NOW).unwrap();
     you(&c, &old, "问");
     let turns = vec![call("a", "kb_search", json!({})), result("a", "[P9] 一段"), said("答 [P9]")];
     store::add_message(&c, &old, "pith", &json!({ "transcript": turns }), NOW).unwrap();
@@ -175,16 +175,15 @@ fn the_ledger_records_reads_and_cites_once_and_backfills_old_conversations() {
 
 /// 知识库里的几段（编号真能查到）
 fn passages(c: &Connection) -> Vec<i64> {
-    let kb = kbs::kb_create(c, "读书", "", NOW).unwrap();
     for (t, b) in [("分工", "分工受市场范围的限制，市场太小，人就不会专做一行。"), ("交换", "交换的倾向是分工的起因。"), ("货币", "货币让交换不必两相情愿。")] {
-        kbs::material_add(c, &Material { kb: kb.clone(), kind: "note".into(), title: t.into(), body: b.into(), ..Default::default() }, NOW).unwrap();
+        kbs::material_add(c, &Material { kind: "full".into(), title: t.into(), body: b.into(), ..Default::default() }, NOW).unwrap();
     }
     c.prepare("SELECT id FROM passages ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
 }
 
 /// 一段长对话：四回，每回一个很长的工具结果（`filler` 遍）；第二回问了一张 ASK 卡
 fn long_conv(c: &Connection, ps: &[i64], filler: usize) -> String {
-    let uid = store::create(c, "长", &[], None, None, NOW).unwrap();
+    let uid = store::create(c, "长", None, None, NOW).unwrap();
     let filler = "很长的工具结果。".repeat(filler);
     for n in 0..4 {
         you(c, &uid, &format!("第{}问：原话要一字不差", n + 1));
@@ -354,7 +353,7 @@ fn reply_with_pages(c: &Connection, uid: &str, from: usize, n: usize) {
 #[test]
 fn the_ring_and_compaction_count_page_images_as_sent() {
     let c = memory_db();
-    let uid = store::create(&c, "页图", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "页图", None, None, NOW).unwrap();
     for n in 0..3 {
         you(&c, &uid, &format!("第{}问", n + 1));
         reply_with_pages(&c, &uid, n * 10, 10);
@@ -406,7 +405,7 @@ fn only_the_branch_shown_counts_as_read() {
     let c = memory_db();
     let ps = passages(&c);
     let p = ps[0];
-    let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
+    let uid = store::create(&c, "分工", None, None, NOW).unwrap();
     let q = you(&c, &uid, "分工是什么");
     reply(&c, &uid, "kb_search", &format!("[P{p}] 分工受市场范围的限制"), &format!("分工受限 [P{p}]。"));
     let a = store::get(&c, &uid).unwrap().messages.iter().find(|m| m.id == q).unwrap().position;
@@ -434,7 +433,7 @@ fn retry_adds_the_version_before_undoing_files() {
     let data = crate::db::tests::temp_dir("retry-order");
     let (uid, first, reply_at) = {
         let c = db.lock().unwrap();
-        let uid = store::create(&c, "分工", &[], None, None, NOW).unwrap();
+        let uid = store::create(&c, "分工", None, None, NOW).unwrap();
         you(&c, &uid, "第一问");
         reply(&c, &uid, "kb_search", "无", "第一答");
         let ms = store::get(&c, &uid).unwrap().messages;

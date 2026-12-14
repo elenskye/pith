@@ -214,7 +214,7 @@ use crate::edit::{self, ItemPatch};
 use crate::paths::DataPaths;
 
 /// 新库里一条文献、带一个 PDF 附件
-fn library_with(name: &str, title: &str, sample: Sample) -> (crate::db::tests::TempDir, AppState, i64, i64) {
+pub(crate) fn library_with(name: &str, title: &str, sample: Sample) -> (crate::db::tests::TempDir, AppState, i64, i64) {
     library_with_bytes(name, title, sample.filename(), &sample.generate().unwrap())
 }
 
@@ -236,7 +236,7 @@ fn library_with_bytes(name: &str, title: &str, file: &str, bytes: &[u8]) -> (cra
     (dir, state, item, att)
 }
 
-fn read_all(state: &AppState, ix: &index::Indexer) {
+pub(crate) fn read_all(state: &AppState, ix: &index::Indexer) {
     while let Some(todo) = state.with_db(|c| store::next(c)).unwrap() {
         assert!(index::read_one(state, &state.paths, ix, &todo).unwrap());
     }
@@ -497,14 +497,7 @@ fn page_text_is_cut_into_paragraphs_by_short_lines() {
 fn library_pdfs_planted_into_a_kb_are_cut_by_page() {
     let (_d, state, item, att) = library_with("pdf-kb-plant", "A Paper About Valleys", Sample::Mixed);
     let ix = index::Indexer::default();
-    let kb = state.with_db(|c| crate::kb::store::kb_create(c, "毕业论文", "", "2026-11-29T00:00:00Z")).unwrap();
-    let sha: String = state.with_db(|c| c.query_row("SELECT sha256 FROM attachments WHERE id = ?1", [att], |r| r.get(0)).map_err(crate::common::err)).unwrap();
-    assert!(!state.with_db(|c| kbpdf::planted(c, &sha)).unwrap(), "没种过：后台读完它不起向量模型");
-    // 后台还没读：先种着，0 块；种进来的排在前面读
-    let p = state.with_db(|c| kbpdf::plant(c, &[att, att, 99_999], &kb, "2026-11-29T00:00:01Z")).unwrap();
-    assert!(state.with_db(|c| kbpdf::planted(c, &sha)).unwrap());
-    assert_eq!((p.added, p.joined, p.waiting, p.skipped), (1, 0, 1, 1));
-    let m = p.material.clone().unwrap();
+    let m = state.with_db(|c| kbpdf::ensure(c, att, "2026-11-29T00:00:01Z")).unwrap().unwrap();
     assert_eq!((m.source_kind.as_deref(), m.source_ref.as_deref(), m.passages), (Some("attachment"), Some(att.to_string().as_str()), 0));
     assert_eq!(state.with_db(|c| store::next(c)).unwrap().unwrap().attachment_id, Some(att));
     read_all(&state, &ix);
@@ -519,11 +512,6 @@ fn library_pdfs_planted_into_a_kb_are_cut_by_page() {
     // 块不跨页、按页排
     let pages: Vec<i64> = ps.iter().filter_map(|x| x.pdf_page).collect();
     assert!(pages.windows(2).all(|w| w[0] <= w[1]));
-    // 再种一次：同一份，放进另一个库
-    let kb2 = state.with_db(|c| crate::kb::store::kb_create(c, "另一个", "", "2026-11-29T00:00:02Z")).unwrap();
-    let again = state.with_db(|c| kbpdf::plant(c, &kbpdf::item_pdfs(c, item)?, &kb2, "2026-11-29T00:00:03Z")).unwrap();
-    assert_eq!((again.added, again.joined, again.waiting), (0, 1, 0));
-    assert_eq!(state.with_db(|c| crate::kb::store::material_get(c, &m.uid)).unwrap().kbs.len(), 2);
     // 引用：页边注带附件和物理页码；找得到这条文献
     let pid = on2[0].id;
     let cites = state.with_db(|c| crate::kb::cite::cites(c, &[crate::kb::cite::Handle::P(pid)])).unwrap();
@@ -531,8 +519,7 @@ fn library_pdfs_planted_into_a_kb_are_cut_by_page() {
     assert!(cites[0].loc.contains("第 2 页"), "{}", cites[0].loc);
     // 给模型看的检索结果写着 PDF 编号和物理页码
     assert!(crate::kb::retrieve::pdf_at(on2[0]).contains(&format!("PDF-{att} 物理第 2 页")));
-    // 候选里没有已经种过的
-    assert!(!state.with_db(|c| kbpdf::candidates(c)).unwrap().iter().any(|x| x.source_ref.as_deref() == Some(att.to_string().as_str())));
+
 }
 
 #[test]
@@ -540,8 +527,7 @@ fn pdf_chapters_follow_the_outline_and_labels_show() {
     let (_d, state, _item, att) = library_with("pdf-kb-outline", "目录", Sample::Outline);
     let ix = index::Indexer::default();
     read_all(&state, &ix);
-    let kb = state.with_db(|c| crate::kb::store::kb_create(c, "库", "", "2026-11-29T00:00:00Z")).unwrap();
-    let m = state.with_db(|c| kbpdf::plant(c, &[att], &kb, "2026-11-29T00:00:01Z")).unwrap().material.unwrap();
+    let m = state.with_db(|c| kbpdf::ensure(c, att, "2026-11-29T00:00:01Z")).unwrap().unwrap();
     let units = state.with_db(|c| crate::kb::passages::outline(c, m.id)).unwrap();
     let outline = engine_pdf::Document::from_bytes(&Sample::Outline.generate().unwrap()).unwrap().outline();
     let want = kbpdf::chapters(&outline);
@@ -556,8 +542,7 @@ fn pdf_chapters_follow_the_outline_and_labels_show() {
     // 页标签：显示印刷的页码，存物理页码
     let (_d2, state2, _i2, att2) = library_with("pdf-kb-labels", "页标签", Sample::Labels);
     read_all(&state2, &ix);
-    let kb = state2.with_db(|c| crate::kb::store::kb_create(c, "库", "", "2026-11-29T00:00:00Z")).unwrap();
-    let m = state2.with_db(|c| kbpdf::plant(c, &[att2], &kb, "2026-11-29T00:00:01Z")).unwrap().material.unwrap();
+    let m = state2.with_db(|c| kbpdf::ensure(c, att2, "2026-11-29T00:00:01Z")).unwrap().unwrap();
     let ps = state2.with_db(|c| crate::kb::passages::all(c, m.id)).unwrap();
     let first = ps.iter().find(|x| x.pdf_page == Some(1)).expect("第 1 页有字");
     assert_eq!(first.page.as_deref(), Some("i"));
@@ -566,25 +551,11 @@ fn pdf_chapters_follow_the_outline_and_labels_show() {
 }
 
 #[test]
-fn a_collection_plants_its_pdfs_once() {
-    let (_d, state, item, att) = library_with("pdf-kb-collection", "集合里的", Sample::TextEn);
-    let col = state
-        .with_db(|c| {
-            let col = edit::collection_create(c, "政治效能感", None)?;
-            edit::collection_add(c, col, &[edit::Target::item(item)])?;
-            Ok(col)
-        })
-        .unwrap();
-    assert_eq!(state.with_db(|c| kbpdf::collection_pdfs(c, col, true)).unwrap(), [att]);
-}
-
-#[test]
 fn a_passage_lights_up_on_its_page() {
     let (_d, state, _item, att) = library_with("pdf-kb-marks", "框", Sample::TextEn);
     let ix = index::Indexer::default();
     read_all(&state, &ix);
-    let kb = state.with_db(|c| crate::kb::store::kb_create(c, "库", "", "2026-11-29T00:00:00Z")).unwrap();
-    let m = state.with_db(|c| kbpdf::plant(c, &[att], &kb, "2026-11-29T00:00:01Z")).unwrap().material.unwrap();
+    let m = state.with_db(|c| kbpdf::ensure(c, att, "2026-11-29T00:00:01Z")).unwrap().unwrap();
     let ps = state.with_db(|c| crate::kb::passages::all(c, m.id)).unwrap();
     let p = ps.iter().find(|x| x.pdf_page == Some(2)).unwrap();
     let doc = engine_pdf::Document::from_bytes(&Sample::TextEn.generate().unwrap()).unwrap();
@@ -602,9 +573,7 @@ fn a_scan_read_before_planting_is_planted_as_a_scan() {
     let (_d, state, _item, att) = library_with("pdf-kb-scan-late", "A Scanned Two-Column Paper", Sample::ScannedTwoColumn);
     let ix = index::Indexer::default();
     read_all(&state, &ix);
-    let kb = state.with_db(|c| crate::kb::store::kb_create(c, "扫描件", "", "2026-11-29T00:00:00Z")).unwrap();
-    let p = state.with_db(|c| kbpdf::plant(c, &[att], &kb, "2026-11-29T00:00:01Z")).unwrap();
-    let m = p.material.unwrap();
+    let m = state.with_db(|c| kbpdf::ensure(c, att, "2026-11-29T00:00:01Z")).unwrap().unwrap();
     assert!(m.passages > 0, "读完了的种进来就切块");
     assert_eq!(m.kind, "scan");
 }

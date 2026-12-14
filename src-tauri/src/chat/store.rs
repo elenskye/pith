@@ -103,7 +103,6 @@ pub struct SummaryMark {
 pub struct Conversation {
     pub uid: String,
     pub title: String,
-    pub kbs: Vec<String>,
     pub skill: Option<String>,
     pub ref_uid: Option<String>,
     /// 属于哪个项目（2.0.0，项目的 uid）
@@ -136,19 +135,11 @@ pub fn title_of(text: &str) -> String {
 }
 
 /// 换这段对话勾的知识库
-pub fn set_kbs(c: &Connection, uid: &str, kbs: &[String]) -> Result<(), String> {
-    let n = c.execute("UPDATE conversations SET kbs = ?1 WHERE uid = ?2", params![serde_json::to_string(kbs).map_err(err)?, uid]).map_err(err)?;
-    if n == 0 {
-        return Err("找不到这段对话".into());
-    }
-    Ok(())
-}
-
-pub fn create(c: &Connection, title: &str, kbs: &[String], skill: Option<&str>, ref_uid: Option<&str>, now: &str) -> Result<String, String> {
+pub fn create(c: &Connection, title: &str, skill: Option<&str>, ref_uid: Option<&str>, now: &str) -> Result<String, String> {
     let uid = new_uid()?;
     c.execute(
-        "INSERT INTO conversations (uid, title, kbs, skill, ref_uid, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-        params![uid, title_of(title), serde_json::to_string(kbs).map_err(err)?, skill, ref_uid, now],
+        "INSERT INTO conversations (uid, title, skill, ref_uid, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+        params![uid, title_of(title), skill, ref_uid, now],
     )
     .map_err(err)?;
     Ok(uid)
@@ -460,11 +451,11 @@ pub fn pending_drop(c: &Connection, uid: &str) -> Result<(), String> {
 pub fn get(c: &Connection, uid: &str) -> Result<Conversation, String> {
     let id = conv_id(c, uid)?;
     #[allow(clippy::type_complexity)]
-    let (title, kbs, skill, ref_uid, stage, created_at, updated_at, project, preset): (String, String, Option<String>, Option<String>, i64, String, String, Option<String>, Option<String>) = c
+    let (title, skill, ref_uid, stage, created_at, updated_at, project, preset): (String, Option<String>, Option<String>, i64, String, String, Option<String>, Option<String>) = c
         .query_row(
-            "SELECT v.title, v.kbs, v.skill, v.ref_uid, v.stage, v.created_at, v.updated_at, p.uid, v.preset FROM conversations v LEFT JOIN projects p ON p.id = v.project_id WHERE v.id = ?1",
+            "SELECT v.title, v.skill, v.ref_uid, v.stage, v.created_at, v.updated_at, p.uid, v.preset FROM conversations v LEFT JOIN projects p ON p.id = v.project_id WHERE v.id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
         )
         .map_err(err)?;
     let preset_effective = effective_preset(c, preset.as_deref())?;
@@ -482,7 +473,7 @@ pub fn get(c: &Connection, uid: &str) -> Result<Conversation, String> {
     }
     let on: Vec<(i64, i64)> = messages.iter().map(|m| (m.id, m.position)).collect();
     let summaries = summaries_on(c, id, &on)?;
-    Ok(Conversation { uid: uid.into(), title, kbs: serde_json::from_str(&kbs).unwrap_or_default(), skill, ref_uid, project, stage, created_at, updated_at, messages, running: false, pending: pending_get(c, uid)?.map(|p| p.card), summaries, preset, preset_effective })
+    Ok(Conversation { uid: uid.into(), title, skill, ref_uid, project, stage, created_at, updated_at, messages, running: false, pending: pending_get(c, uid)?.map(|p| p.card), summaries, preset, preset_effective })
 }
 
 /// 实际用的预设：这段对话换过的 → 默认预设 → 「日常」（`presets::choose`）

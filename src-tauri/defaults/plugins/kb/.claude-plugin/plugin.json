@@ -1,6 +1,6 @@
 {
   "name": "kb",
-  "description": "Search and read the knowledge base, cite passages; plant, place and tend materials.",
+  "description": "Search, read and cite original sources, including library PDFs, parsed books and Studio Sources.",
   "version": "2.0.0",
-  "pith": { "title": "知识库", "icon": "kb", "required": true, "tools": ["kb_search", "kb_read", "kb_add", "kb_place", "kb_stage"] }
+  "pith": { "title": "原文", "icon": "kb", "required": true, "tools": ["kb_search", "kb_read"] }
 }

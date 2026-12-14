@@ -207,6 +207,7 @@ fn kept_text(turns: &[Message], toolbox: &Toolbox) -> String {
 
 /// 并好的 body：停下那一回的交付卡、技能提议，新的一回没有就留着
 fn keep_cards(mut body: Value, old: &Value) -> Value {
+    // 旧消息中的交付卡只作为历史内容交给界面。
     for k in ["delivery", "skill"] {
         if body[k].is_null() && !old[k].is_null() {
             body[k] = old[k].clone();
@@ -376,26 +377,18 @@ impl Drop for Leave {
     }
 }
 
-/// 引擎工具的 `FILE-n` 认哪几个库里的文件：这段对话勾的，加项目引用的。项目里的对话一个库没勾：就是项目引用的那几个
-/// （以前这时是「全部」：项目没引用的库里的文件也读得到）。都空着才是全部
-pub fn file_scope(conv_kbs: &[String], project_kbs: Option<&[String]>) -> Vec<String> {
-    let mut out = conv_kbs.to_vec();
-    out.extend(project_kbs.into_iter().flatten().filter(|k| !conv_kbs.contains(k)).cloned());
-    out
-}
-
 /// 跑一回，交回存下的 body 和它该写进的那条消息（停在 ASK 卡上存过、或者接着开的一回）
 #[allow(clippy::too_many_arguments)]
 fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: &Slot, cancel: &AtomicBool, resume: Option<&Resume>) -> Result<(Value, Option<i64>), String> {
     let state: tauri::State<AppState> = app.state();
-    let (conv, instructions, kbs, project, old) = state.with_db(|c| {
+    let (conv, instructions, project, old) = state.with_db(|c| {
         // 编号表从这里起算（`v.turn`）：老对话先补编号
         let conv = super::numbers::numbered(c, conv_uid)?;
         let old = match resume {
             Some(r) => Some(store::message_body(c, r.message)?.1),
             None => None,
         };
-        Ok((conv, store::chat_prompt(c)?, crate::kb::store::kbs_list(c)?, crate::project::store::of_conversation(c, conv_uid)?, old))
+        Ok((conv, store::chat_prompt(c)?, crate::project::store::of_conversation(c, conv_uid)?, old))
     })?;
     // 模型（2.0.0 第 15 期）：这段对话换过的 → 默认预设 → 「日常」（`conv.preset_effective`）
     let main = crate::gateway::commands::chat_pick(&state, Some(&conv.preset_effective));
@@ -404,9 +397,9 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
     }
     let model = build(app, &state, main)?;
     let meter = Meter::new(&state.paths.root, crate::agent::budget(&state));
-    // 项目里的对话：项目的文件夹（读过的文件记在这里）；引擎工具的 FILE-n 只认这段对话勾的库和项目引用的库（`file_scope`）
+    // 项目里的对话：项目的文件夹（读过的文件记在这里）
     let files = project.as_ref().and_then(|p| crate::project::read::Files::of(p).ok()).map(Arc::new);
-    let scope = crate::engines::Scope { kbs: file_scope(&conv.kbs, project.as_ref().map(|p| p.kbs.as_slice())), files: files.clone() };
+    let scope = crate::engines::Scope { files: files.clone() };
     // 项目里的对话：工具箱里没有 project_init，系统提示多一块项目层（2.0.0）；技能：自带的、站主的进第一块，项目的进项目层
     // 关掉的插件：它的工具、技能都不给（设置 › Agent）
     let off = crate::plugins::off(&state);
@@ -431,16 +424,16 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
             v.changes = changes;
         }
     }
-    let (env, general, layer, kb) = chat_env(app, &state, conv_uid, view, signal, cancel, resume, &conv, &kbs, &project, &old, files, scope, &off, &toolbox, main);
+    let (env, general, layer) = chat_env(app, &state, conv_uid, view, signal, cancel, resume, &conv, &project, &old, files, scope, &off, &toolbox, main);
     let (outcome, system, specs, window) = run_harness(&state, conv_uid, view, cancel, resume, &conv, &old, model.as_ref(), main, &meter, &env, &toolbox, &instructions, &general, &layer)?;
-    save_answer(&state, conv_uid, env, outcome, kb, main, window, &system, &specs, &old)
+    save_answer(&state, conv_uid, env, outcome, main, window, &system, &specs, &old)
 }
 
-/// `chat_env` 交回的：env、自带和站主的技能、项目层、勾的头一个知识库
-type EnvParts<'a> = (ChatEnv<'a>, Vec<crate::plugins::Skill>, Option<String>, Option<(String, String)>);
+/// `chat_env` 交回的：env、自带和站主的技能、项目层
+type EnvParts<'a> = (ChatEnv<'a>, Vec<crate::plugins::Skill>, Option<String>);
 
 /// `answer` 的第一段：快照、技能、项目层，组这一回的 `ChatEnv`（工具箱已经在 `answer` 里组好）。交回 env 和后面要的
-/// 自带和站主的技能、项目层、这段对话勾的头一个知识库
+/// 自带和站主的技能、项目层
 #[allow(clippy::too_many_arguments)]
 fn chat_env<'a>(
     app: &'a AppHandle,
@@ -451,7 +444,6 @@ fn chat_env<'a>(
     cancel: &'a AtomicBool,
     resume: Option<&Resume>,
     conv: &Conversation,
-    kbs: &[crate::kb::store::KnowledgeBase],
     project: &Option<crate::project::store::Project>,
     old: &Option<Value>,
     files: Option<Arc<crate::project::read::Files>>,
@@ -491,10 +483,8 @@ fn chat_env<'a>(
         }
         l
     });
-    let kb = conv.kbs.first().and_then(|u| kbs.iter().find(|k| &k.uid == u)).map(|k| (k.uid.clone(), k.name.clone()));
     let env = ChatEnv {
         state,
-        kbs: conv.kbs.clone(),
         conversation: Some(conv_uid.to_string()),
         cancel,
         backfill: Box::new(|| crate::kb::index::start(app)),
@@ -511,14 +501,13 @@ fn chat_env<'a>(
             signal: signal.clone(),
             message: Mutex::new(resume.map(|r| r.message)),
             label: main.model.label.to_string(),
-            kb: kb.clone(),
             toolbox,
         }),
         undo,
         pen: Mutex::new(None),
         title: conv.title.clone(),
     };
-    (env, general, layer, kb)
+    (env, general, layer)
 }
 
 /// `answer` 的第二段：接上停下的改库卡、系统提示、要压就先压，跑 harness，接回停下那一回。交回结果和存的时候要的
@@ -663,14 +652,12 @@ fn save_answer(
     conv_uid: &str,
     env: ChatEnv,
     outcome: Outcome,
-    kb: Option<(String, String)>,
     main: Pick,
     window: u64,
     system: &[SystemBlock],
     specs: &[crate::gateway::ToolSpec],
     old: &Option<Value>,
 ) -> Result<(Value, Option<i64>), String> {
-    let kb = kb.as_ref().map(|(u, n)| (u.as_str(), n.as_str()));
     let message = env
         .gate
         .as_ref()
@@ -683,7 +670,7 @@ fn save_answer(
         Ok((turn.cites(c, &outcome.text)?, super::calcs::saved_calcs(c, conv_uid)?))
     })?;
     calcs.extend(super::calcs::seen_in(&outcome.turns).calcs);
-    let mut body = reply_body(&outcome, main.model.label, kb, &cites);
+    let mut body = reply_body(&outcome, main.model.label, &cites);
     super::body::show_calcs(&mut body, &calcs);
     if let Some(r) = round {
         body["undo"] = json!(r);

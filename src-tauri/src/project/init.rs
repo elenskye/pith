@@ -339,7 +339,6 @@ pub fn create(c: &Connection, fence: &Fence, home_default: &Path, t: &Templates,
         kind: kind.map(|k| k.id),
         root: root_s,
         initialized: wrote.is_some() || marker.is_some() || copied,
-        kbs: vec![],
     };
     let uid = store::insert(c, &new, now)?;
     let how = if wrote.is_some() { How::Initialized } else { How::Attached };
@@ -374,7 +373,7 @@ pub fn adopt(c: &Connection, fence: &Fence, studio: &crate::studio::Studio, now:
         let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let Ok(name) = check_name(&folder) else { continue };
         let slug = check_slug(&guess_slug(&folder)).unwrap_or_else(|_| "project".into());
-        let new = New { uid: Some(uid.clone()), name, slug, kind: None, root: root_s, initialized: true, kbs: vec![] };
+        let new = New { uid: Some(uid.clone()), name, slug, kind: None, root: root_s, initialized: true };
         match store::insert(c, &new, now) {
             Ok(_) => out.push(uid),
             Err(e) => eprintln!("项目「{folder}」没认回来：{e}"),

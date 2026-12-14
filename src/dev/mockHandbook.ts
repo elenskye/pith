@@ -9,8 +9,8 @@ const ENGINE_READS = ["pdf_read", "pdf_find", "txt_read", "word_read", "excel_re
 /** 装好的 engine 里会交回新文件的几个（只在项目里的主对话，交回的文件写进项目，engines.rs） */
 const ENGINE_WRITES = ["pdf_edit", "word_create", "word_edit", "excel_edit", "excel_create", "excel_format", "excel_sheet", "excel_chart", "excel_image", "excel_table", "word_math_edit", "word_comment", "word_revise", "word_compare", "word_clean", "word_table", "word_image", "word_fill", "word_note", "word_ref", "word_update"];
 const MAIN_TOOLS = [
-  "calculate", "ask_user", "deliver", "update_plan", "conversation_read", "load_skill", "chat_preset", "project_init",
-  "kb_search", "kb_read", "kb_add", "kb_place", "kb_stage",
+  "calculate", "ask_user", "update_plan", "conversation_read", "load_skill", "chat_preset", "project_init",
+  "kb_search", "kb_read",
   "library_search", "library_item", "library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete",
   "web_fetch", "web_find",
   ...ENGINE_READS,
@@ -21,7 +21,7 @@ const PROJECT_ONLY = ["list_directory", "read_file", "find_files", "search_text"
 /** 插件（照 plugin.json：name、pith.title、icon（= 名字）、required；固定的工具照 tools，引擎那几组照装好的 engine） */
 const PLUGINS: Omit<HandbookPlugin, "enabled" | "auto">[] = [
   { name: "basic", title: "基础", icon: "basic", required: true, tools: [], skills: [] },
-  { name: "kb", title: "知识库", icon: "kb", required: true, tools: [], skills: [] },
+  { name: "kb", title: "原文", icon: "kb", required: true, tools: [], skills: [] },
   { name: "library", title: "文献库", icon: "library", required: false, tools: [], skills: [] },
   { name: "web", title: "联网", icon: "web", required: false, tools: [], skills: [] },
   { name: "project", title: "项目", icon: "project", required: true, tools: [], skills: ["project:write-skill"] },
@@ -31,13 +31,13 @@ const PLUGINS: Omit<HandbookPlugin, "enabled" | "auto">[] = [
   { name: "excel", title: "表格", icon: "excel", required: false, tools: [], skills: [] },
 ];
 /** 会写的（后端 handbook::effect_of：TOOLS 的 writes，引擎的照清单） */
-const WRITES = ["kb_add", "kb_place", "kb_stage", "library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete", "propose_skill", "undo_round", "chat_preset", "project_init"];
+const WRITES = ["library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete", "propose_skill", "undo_round", "chat_preset", "project_init"];
 const effectOf = (name: string): HandbookTool["effect"] => (WRITES.includes(name) || ENGINE_WRITES.includes(name) ? "write" : "read");
 /** 工具 → 插件（后端 TOOLS 的 plugin；引擎的照 engine 那一组） */
 const PLUGIN_OF: Record<string, string> = {
   pdf_read: "pdf", pdf_find: "pdf", txt_read: "files", word_read: "word", excel_read: "excel",
   ...Object.fromEntries(ENGINE_WRITES.map((n) => [n, n.split("_")[0]])),
-  ...Object.fromEntries(["kb_search", "kb_read", "kb_add", "kb_place", "kb_stage"].map((n) => [n, "kb"])),
+  ...Object.fromEntries(["kb_search", "kb_read"].map((n) => [n, "kb"])),
   ...Object.fromEntries(["web_fetch", "web_find"].map((n) => [n, "web"])),
 };
 const pluginOf = (tool: string) => PLUGIN_OF[tool] ?? (tool.startsWith("library_") ? "library" : PROJECT_ONLY.includes(tool) ? "project" : "basic");
@@ -47,14 +47,13 @@ export const pluginsOff = new Set<string>();
 const manual = new Set<string>();
 
 const t = (name: string, plugin: string): HandbookTool => ({ name, plugin, effect: effectOf(name) });
-/** 六站照后端 chat/handbook.rs 的 LOOP：工具的 label 是工具名；engine 装好时「读」那一站列它读的几个 */
+/** 几站照后端 chat/handbook.rs 的 LOOP：工具的 label 是工具名；engine 装好时「读」那一站列它读的几个 */
 const LOOP: HandbookStation[] = [
   { id: "ask", name: "问", uses: [{ kind: "tool", id: "ask_user", label: "ask_user" }] },
   { id: "split", name: "拆", uses: [{ kind: "tool", id: "update_plan", label: "update_plan" }] },
   { id: "find", name: "找", uses: [{ kind: "tool", id: "kb_search", label: "kb_search" }, { kind: "tool", id: "library_search", label: "library_search" }] },
   { id: "read", name: "读", uses: [{ kind: "tool", id: "kb_read", label: "kb_read" }, ...ENGINE_READS.filter((n) => n.endsWith("_read")).map((n) => ({ kind: "tool" as const, id: n, label: n }))] },
-  { id: "write", name: "写", uses: [{ kind: "tool", id: "deliver", label: "deliver" }] },
-  { id: "keep", name: "留", uses: [{ kind: "feature", id: "kb", label: "知识库" }, { kind: "tool", id: "conversation_read", label: "conversation_read" }] },
+  { id: "keep", name: "留", uses: [{ kind: "feature", id: "kb", label: "原文" }, { kind: "tool", id: "conversation_read", label: "conversation_read" }] },
 ];
 
 /** 和后端一样：title 是 / 单子里写的，plugin 只有自带的有，projectName 交出去时照项目填；body 是正文（不带 `---` 头） */
@@ -64,7 +63,7 @@ const md = (_name: string, desc: string, steps: string[]) => `# ${desc}\n\n${ste
 const skills: Skill[] = [
   { name: "project:write-skill", title: "写项目技能", plugin: "project", origin: "builtin", editable: false, icon: "", auto: true, description: "把这个项目里摸出来的做法写成一份项目技能", body: md("write-skill", "把做法写成项目技能", ["说清什么时候用", "写方法，不写步骤表", "给一段好的示范"]) },
   { name: "cite-style", title: "引文格式", origin: "user", editable: true, icon: "bookmark", auto: true, description: "按 APA 第 7 版写参考文献", body: md("cite-style", "按 APA 第 7 版写参考文献", ["作者姓在前、名缩写", "年份放括号", "期刊名斜体"]) },
-  { name: "weekly", title: "周记", origin: "user", editable: true, icon: "clock", auto: true, description: "把这一周读过的整理成一页", body: md("weekly", "一周读过的", ["列出这周种进知识库的", "每份一句话", "下周接着读什么"]) },
+  { name: "weekly", title: "周记", origin: "user", editable: true, icon: "clock", auto: true, description: "把这一周读过的整理成一页", body: md("weekly", "一周读过的", ["列出这周读过的原文", "每份一句话", "下周接着读什么"]) },
   { name: "merge-tables", title: "merge-tables", origin: "project", project: "pj-pith", editable: true, icon: "", auto: true, description: "合并两张问卷表，按学号对齐", body: md("merge-tables", "合并两张问卷表", ["读两张表的表头", "按学号合并", "数一遍人数"]) },
   { name: "club-notes", title: "读书会纪要", origin: "project", project: "pj-wn", editable: true, icon: "", auto: true, description: "读书会每次的纪要怎么写", body: md("club-notes", "读书会纪要", ["谁讲了哪一章", "争论的点和各自的出处", "下次读什么"]) },
 ];

@@ -88,7 +88,7 @@ function Refs({ refs }: { refs: ChatRef[] }) {
 
 /** 压过的地方：一条细线，点开看摘要。编号是这一支连着编的 [n]（Rust 换好的，2.0.3），点了照回答那样出页边注；
  *  cites 是这一支每个号对着的那一段 */
-export function CompactMark({ mark, cites, conv }: { mark: ChatSummaryMark; cites: Map<number, ChatCite>; conv: string }) {
+export function CompactMark({ mark, cites }: { mark: ChatSummaryMark; cites: Map<number, ChatCite> }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState<{ n: number; block: number; top: number } | null>(null);
   // 还没换成 [n] 的原文编号（老的、模拟的）去掉
@@ -111,7 +111,7 @@ export function CompactMark({ mark, cites, conv }: { mark: ChatSummaryMark; cite
           {paras.map((p, i) => (
             <div key={i} className="pith-block">
               <Block text={p} open={note?.block === i ? note.n : null} onRef={onRefIn(i)} className="pith-p selectable" />
-              {note?.block === i && cites.get(note.n) && <Sidenote cite={cites.get(note.n)!} conv={conv} kb={null} top={note.top} />}
+              {note?.block === i && cites.get(note.n) && <Sidenote cite={cites.get(note.n)!} top={note.top} />}
             </div>
           ))}
         </div>
@@ -182,7 +182,7 @@ export function Reply({ msg, conv, first, retry }: { msg: ChatMessage; conv: str
           <Block text={p} open={open} onRef={onRefIn(i)} className={`pith-p selectable ${first && i === 0 && p.length >= CAP_MIN ? "cap" : ""}`} />
           {b.cites
             ?.filter((c) => open === c.n && p.includes(`[${c.n}]`) && (noteAt ? noteAt.block === i : paragraphs.findIndex((x) => x.includes(`[${c.n}]`)) === i))
-            .map((c) => <Sidenote key={c.n} cite={c} conv={conv} kb={b.delivery?.kb?.uid ?? null} top={noteAt?.top} />)}
+            .map((c) => <Sidenote key={c.n} cite={c} top={noteAt?.top} />)}
         </div>
       ))}
       {(b.asks ?? []).map((a) => (
@@ -195,7 +195,7 @@ export function Reply({ msg, conv, first, retry }: { msg: ChatMessage; conv: str
         </p>
       )}
       {b.mock && <span className="mock-tag">模拟</span>}
-      <DeliverCard msg={msg} conv={conv} />
+      {b.delivery && <DeliverCard delivery={b.delivery} />}
       {b.skill && <SkillCard skill={b.skill} conv={conv} position={msg.position} />}
       <ChangeRows changes={b.changes} conv={conv}>
         {b.undo && b.undo.files.length > 0 && <UndoRow undo={b.undo} conv={conv} position={msg.position} />}

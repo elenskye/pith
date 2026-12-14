@@ -1,4 +1,4 @@
-// 设置 › 知识库与检索 › 本机模型（Studio/LLM 里的向量和重排）：只显示状态。Pith 只读那个文件夹，启动时在后台起好服务，退出不停。
+// 设置 › 检索 › 本机模型（Studio/LLM 里的向量和重排）：只显示状态。Pith 只读那个文件夹，启动时在后台起好服务，退出不停。
 import { useQuery } from "@tanstack/react-query";
 import { api, type LocalStatus } from "@/shared/ipc";
 import "@/styles/st-skills.css";

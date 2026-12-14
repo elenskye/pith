@@ -30,8 +30,8 @@ fn book(state: &AppState) -> Handbook {
 fn the_handbook_comes_from_the_real_lists() {
     let (_dir, state) = app("hb-lists");
     let hb = book(&state);
-    // 六站：顺序照「问 拆 找 读 写 留」，靠的都是清单里真有的
-    assert_eq!(hb.stations.iter().map(|s| s.name.as_str()).collect::<String>(), "问拆找读写留");
+    // 五站：顺序照「问 拆 找 读 留」（交付拿掉了，「写」那站跟着拿掉），靠的都是清单里真有的
+    assert_eq!(hb.stations.iter().map(|s| s.name.as_str()).collect::<String>(), "问拆找读留");
     let engine = crate::engines::catalog();
     for s in &hb.stations {
         assert!(!s.uses.is_empty(), "{} 一站什么都不靠", s.name);
@@ -138,7 +138,7 @@ fn a_new_chat_prompt_is_used_from_the_next_turn() {
 #[test]
 fn the_conversation_preset_overrides_the_chat_slot() {
     let (_dir, state) = app("hb-presets");
-    let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
+    let conv = state.with_db(|c| store::create(c, "问", None, None, NOW)).unwrap();
     let get = || state.with_db(|c| store::get(c, &conv)).unwrap();
     // 新对话：没换过，跟着默认预设
     assert_eq!((get().preset, get().preset_effective.as_str()), (None, DAILY));
@@ -146,7 +146,7 @@ fn the_conversation_preset_overrides_the_chat_slot() {
     assert_eq!((get().preset.as_deref(), get().preset_effective.as_str()), (Some("qwen"), "qwen"));
 
     // 改 对话默认预设：没换过的对话跟着变，换过的照旧
-    let other = state.with_db(|c| store::create(c, "另一段", &[], None, None, NOW)).unwrap();
+    let other = state.with_db(|c| store::create(c, "另一段", None, None, NOW)).unwrap();
     state.with_db(|c| presets::set_slot(c, Slot::Chat, "kimi").map(|_| ())).unwrap();
     assert_eq!(state.with_db(|c| store::get(c, &other)).unwrap().preset_effective, "kimi");
     assert_eq!(get().preset_effective, "qwen");
@@ -187,7 +187,7 @@ fn conversations_upgraded_to_0028_use_the_default_preset() {
 #[test]
 fn switching_to_the_default_preset_stores_null_and_undo_survives_a_deleted_preset() {
     let (_dir, state) = app("hb-preset-null");
-    let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
+    let conv = state.with_db(|c| store::create(c, "问", None, None, NOW)).unwrap();
     let raw = || state.with_db(|c| store::preset_of(c, &conv)).unwrap();
     state.with_db(|c| store::set_preset(c, &conv, Some("qwen"))).unwrap();
     assert_eq!(raw().as_deref(), Some("qwen"));
@@ -227,7 +227,7 @@ fn without_the_daily_preset_chat_falls_back_to_the_first_one() {
     let first = presets::recommended_presets()[1].id.clone();
     assert_eq!(state.with_db(|c| store::effective_preset(c, None)).unwrap(), first);
     assert_eq!(state.with_db(|c| store::set_chat_prompt(c, "新的")).unwrap(), "新的");
-    let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
+    let conv = state.with_db(|c| store::create(c, "问", None, None, NOW)).unwrap();
     assert_eq!(state.with_db(|c| store::get(c, &conv)).unwrap().preset_effective, first);
 }
 
@@ -298,7 +298,7 @@ fn an_engine_group_can_be_switched_off_and_required_ones_cannot() {
 #[test]
 fn the_simulated_model_skips_a_tool_that_is_off() {
     let (_dir, state) = app("hb-plugin-brain");
-    let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
+    let conv = state.with_db(|c| store::create(c, "问", None, None, NOW)).unwrap();
     state.with_db(|c| plugins::set_in(c, "web", false).map(|_| ())).unwrap();
     let cancel = AtomicBool::new(false);
     let env = super::tests_perms::chat_env(&state, &conv, &cancel);
@@ -324,7 +324,7 @@ fn a_new_skill_of_your_own() {
     let card = hb.skills.iter().find(|s| s.name == "tidy-notes").expect("说明书里有");
     assert_eq!((card.origin.as_str(), card.editable, card.description.as_str()), ("user", true, "把这周的笔记按主题分好。"));
     assert!(run::skills_on(&skills, None, &[]).iter().any(|s| s.name == "tidy-notes"));
-    let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
+    let conv = state.with_db(|c| store::create(c, "问", None, None, NOW)).unwrap();
     let body = state.with_db(|c| run::you_body(c, &data, &store::get(c, &conv)?, "整理一下", "2026-12-05", Some("/tidy-notes"))).unwrap();
     assert_eq!(body["command"], "tidy-notes");
     assert!(body["sent"].as_str().unwrap().contains("先列主题"));
@@ -346,7 +346,7 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
     let st = state.paths.studio();
     let skills = st.skills();
     handbook::create_user(&data, &st, "tidy", "# 整理\n\n把笔记按主题分好。").unwrap();
-    let conv = state.with_db(|c| store::create(c, "问", &[], None, None, NOW)).unwrap();
+    let conv = state.with_db(|c| store::create(c, "问", None, None, NOW)).unwrap();
     // 名录：和 App 里一样（chat::run 组系统提示）从能用的技能里去掉「自己决定用」关掉的
     let catalog = |state: &AppState| {
         let general: Vec<plugins::Skill> = run::skills_on(&skills, None, &plugins::off(state)).into_iter().filter(|s| s.origin != "project").collect();

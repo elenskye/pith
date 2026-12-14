@@ -1,4 +1,4 @@
-// 外框（1.0.2，照 Explore R1）：顶栏（Logo + 知识库、文献库、设置三个图标）下面是一屏。
+// 外框（1.0.2，照 Explore R1）：顶栏（Logo + 文献库、设置两个图标）下面是一屏。
 // 打开 Pith 就是对话；对话历史没有按钮，⌘\ 或两指往右滑叫出来（枝桠）；文献库里两指往右滑叫出的是标签树；⌘K 去任何地方。
 // 阅读 PDF 时阅读器占满窗口，各屏只是藏起来，返回就回到原样。
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -16,7 +16,7 @@ import { History } from "@/app/History";
 import { Palette } from "@/app/Palette";
 import { ChatScreen } from "@/chat/ChatScreen";
 import { useChatNotices } from "@/chat/notify";
-import { KnowledgePage } from "@/kb/KnowledgePage";
+import { SourcePanel } from "@/source/SourcePanel";
 import { LibraryScreen } from "@/library/LibraryScreen";
 import { SettingsScreen } from "@/settings/SettingsScreen";
 import { McpAskCard } from "@/settings/PithToolsPage";
@@ -38,17 +38,18 @@ function Shell() {
   const [screen, setScreen] = useState<Screen>("chat");
   const [chat, setChat] = useState<ChatTarget>(null);
   const [setSection, setSetSection] = useState<SetSection>("agent");
-  const [kb, setKb] = useState<{ uid: string | null; material: string | null; passage: number | null }>({ uid: null, material: null, passage: null });
+  const [source, setSource] = useState<{ material: string; passage: number | null } | null>(null);
+  const sourceTrigger = useRef<HTMLElement | null>(null);
   const [libRequest, setLibRequest] = useState<LibRequest | null>(null);
   const [side, setSide] = useState(false);
   const [tags, setTags] = useState(false);
   const [palette, setPalette] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [reading, setReading] = useState<number | null>(null);
-  // 打开到哪一页（搜索命中 PDF 里的字、引用点开时）；null 回到上次读到的地方。passage：亮出知识库的这一段（1.2.0 第 3 期）
+  // 打开到哪一页（搜索命中 PDF 里的字、引用点开时）；null 回到上次读到的地方。passage：亮出原文的这一段（1.2.0 第 3 期）
   const [readPage, setReadPage] = useState<number | null>(null);
   const [readMark, setReadMark] = useState<number | null>(null);
-  // 知识库里的本机 PDF（1.3.0 第 5 期）：reading 记 0，readFile 记本机文件 id
+  // 原文层的本机 PDF（1.3.0 第 5 期）：reading 记 0，readFile 记本机文件 id
   const [readFileId, setReadFileId] = useState<number | null>(null);
   const read = useCallback((id: number, page?: number, passage?: number) => {
     setReadPage(page ?? null);
@@ -63,32 +64,21 @@ function Shell() {
     setReading(0);
   }, []);
   const [lakeAt, setLakeAt] = useState<{ x: number; y: number; n: number; run: boolean } | null>(null);
-  const [seedPath, setSeedPath] = useState<{ d: string; n: number } | null>(null);
-  const [fed, setFed] = useState(false);
-  const kbIcon = useRef<HTMLButtonElement>(null);
   const info = useQuery({ queryKey: ["appInfo"], queryFn: api.appInfo });
 
   const go = useCallback((s: Screen) => {
     setScreen(s);
+    setSource(null);
     setSide(false);
     setTags(false);
   }, []);
 
-  const seed = useCallback((from: Element | null) => {
-    const to = kbIcon.current?.getBoundingClientRect();
-    const a = from?.getBoundingClientRect();
-    void qc.invalidateQueries({ queryKey: ["kbs"] });
-    if (!to || !a || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    // 起点、落点每次量（窗口大小、顶栏布局会变）；控制点照方案：中点往右 120、比高的那头再高 40
-    const [x0, y0, x1, y1] = [a.left + a.width / 2, a.top + a.height / 2, to.left + to.width / 2, to.top + to.height / 2];
-    const d = `M ${x0} ${y0} Q ${(x0 + x1) / 2 + 120} ${Math.min(y0, y1) - 40} ${x1} ${y1}`;
-    setSeedPath((p) => ({ d, n: (p?.n ?? 0) + 1 }));
-    setTimeout(() => setFed(true), 820);
-    setTimeout(() => {
-      setFed(false);
-      setSeedPath(null);
-    }, 2700);
-  }, [qc]);
+  const closeSource = useCallback(() => {
+    setSource(null);
+    const trigger = sourceTrigger.current;
+    sourceTrigger.current = null;
+    requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
+  }, []);
 
   // 换配色：五圈波纹（2.3 秒）。整页的水面扭曲（SVG 滤镜）在 WebKit 里每帧要 100 毫秒，1.0.3 拿掉了；
   // 颜色从点的地方洇开在 shared/theme 的 saveLook（View Transitions）。波纹先摆好，等洇开真的开始（INK_READY）才漾开
@@ -111,6 +101,7 @@ function Shell() {
       chat,
       openChat: (t) => {
         setChat(t);
+        setSource(null);
         setScreen("chat");
         setSide(false);
       },
@@ -119,10 +110,9 @@ function Shell() {
         setSetSection(s);
         go("set");
       },
-      kb,
-      openKb: (uid, material = null, passage = null) => {
-        setKb((k) => ({ uid: uid ?? k.uid, material, passage }));
-        go("kb");
+      openSource: (material, passage = null) => {
+        if (!source) sourceTrigger.current = document.activeElement as HTMLElement | null;
+        setSource({ material, passage });
       },
       openLibrary: (r) => {
         setLibRequest(r);
@@ -136,13 +126,12 @@ function Shell() {
       setSide,
       tags,
       openPalette: () => setPalette(true),
-      seed,
       lake,
       say: (text) => ui.notify(text),
       draft,
       compose: setDraft,
     }),
-    [screen, go, chat, setSection, kb, side, tags, seed, lake, ui, draft],
+    [screen, go, chat, setSection, source, side, tags, lake, ui, draft],
   );
 
   // Pith 不在前台时弹了 ASK 卡、长的一回做完：发系统通知，回来时打开那段对话
@@ -161,6 +150,10 @@ function Shell() {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       if (reading !== null) return;
+      if (source) {
+        if (e.key === "Escape" && !e.defaultPrevented) closeSource();
+        return;
+      }
       if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPalette((p) => !p);
@@ -179,7 +172,7 @@ function Shell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [reading, side, tags, nav]);
+  }, [reading, source, closeSource, side, tags, nav]);
 
   // 两指横滑：横向比纵向大、累计过 60 才算，一次锁 0.6 秒；手指往右（自然滚动下 deltaX 为负）叫出来，往左收起。
   // 文献库里叫出的是标签树，别处是对话历史。输入框里、能横向滚动的地方（集合那一栏）不算。
@@ -189,7 +182,7 @@ function Shell() {
     let acc = 0;
     let locked = 0;
     const onWheel = (e: WheelEvent) => {
-      if (reading !== null || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+      if (reading !== null || source || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest("input, textarea, [contenteditable], .tabs, .no-swipe")) return;
       // 只有 auto、scroll 能横滚；clip、hidden 的（.lib 藏着面板，宽过窗口）不算，不然整个文献库都叫不出标签树
@@ -211,7 +204,7 @@ function Shell() {
     };
     window.addEventListener("wheel", onWheel, { passive: true });
     return () => window.removeEventListener("wheel", onWheel);
-  }, [reading]);
+  }, [reading, source]);
 
   // 后台入库（盯着的文件夹、原件扫描）随时会改库：在哪一屏都记下，回到文献库看到的是新的
   useEffect(() => {
@@ -243,7 +236,7 @@ function Shell() {
   const afterRestore = useCallback(() => {
     setReading(null);
     setChat(null);
-    setKb({ uid: null, material: null, passage: null });
+    setSource(null);
     setLibRequest(null);
     void qc.invalidateQueries();
   }, [qc]);
@@ -280,8 +273,8 @@ function Shell() {
                 </ReaderBoundary>
               </div>
             )}
-            <div className={`app ${side && screen === "chat" ? "is-side" : ""}`} style={reading !== null ? { display: "none" } : undefined}>
-              <TopBar kbRef={kbIcon} fed={fed} />
+            <div className={`app ${side && screen === "chat" ? "is-side" : ""}`} style={reading !== null ? { display: "none" } : undefined} inert={!!source}>
+              <TopBar />
               {info.data?.startupError && (
                 <div className="startup-error">
                   <TriangleAlert size={16} className="mt-0.5 shrink-0" />
@@ -295,7 +288,6 @@ function Shell() {
                     <History />
                   </>
                 )}
-                {screen === "kb" && <KnowledgePage />}
                 {screen === "lib" && <LibraryScreen request={libRequest} onDone={() => setLibRequest(null)} />}
                 {screen === "set" && <SettingsScreen onRestored={afterRestore} />}
               </main>
@@ -312,10 +304,8 @@ function Shell() {
                 </svg>
               </div>
             )}
-            {seedPath && (
-              <div className="seed-layer">
-                <i key={seedPath.n} className="pith-seed is-in" style={{ offsetPath: `path('${seedPath.d}')` }} />
-              </div>
+            {source && (
+              <SourcePanel key={JSON.stringify([source.material, source.passage])} {...source} hidden={reading !== null} onClose={closeSource} />
             )}
             {(reading !== null || screen !== "set" || setSection !== "pith-tools") && <McpAskCard floating />}
             <Palette open={palette} onClose={() => setPalette(false)} />

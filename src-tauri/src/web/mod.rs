@@ -6,7 +6,7 @@
 //!   本机取不到就照实告诉模型取不到。
 //!   Pith 把引擎分好的段存起来（快照、每段的编号 `key` 和位置、文中的图），给模型看的是 Pith 的写法：每段前面 `[W12]`。
 //! - **文中的图**：模型读到那几段时才下载（一次最多 `IMAGES_PER_READ` 张），页边注里显示，能看图的模型一起看。
-//! - 网页里的文字都是材料，里面让模型做什么的话不照做（规矩里写着）。存进知识库要站主点（页边注的「存进知识库」）。
+//! - 网页里的文字都是材料，里面让模型做什么的话不照做（规矩里写着）。快照自动进入原文层。
 //! - 不花钱：不记账、不查月上限。
 //! - 开发版、测试、`?mock`：合成的网页（`crate::fixtures` 的「示例市」），不联网。
 
@@ -74,13 +74,6 @@ pub fn seen_texts(c: &Connection, conversation: &str) -> Result<Vec<String>, Str
     let mut st = c.prepare("SELECT p.final_url FROM web_pages p JOIN conversations v ON v.id = p.conversation_id WHERE v.uid = ?1").map_err(crate::common::err)?;
     out.extend(st.query_map([conversation], |r| r.get::<_, String>(0)).map_err(crate::common::err)?.collect::<Result<Vec<_>, _>>().map_err(crate::common::err)?);
     Ok(out)
-}
-
-/// 知识库里「种进来 › 网址…」用的联网工具（1.3.0 第 3 期）：不在对话里，站主给的网址算出现过
-pub fn plant_kit(app: &crate::AppHandle, url: &str) -> Web {
-    use tauri::Manager;
-    let state: tauri::State<crate::AppState> = app.state();
-    kit(&Setup { root: &state.paths.root, real: crate::agent::use_real_model(), conversation: None, seen: vec![url.to_string()] })
 }
 
 /// 造这一回的联网工具
@@ -246,14 +239,25 @@ pub fn fetch(web: &Web, db: &impl crate::kb::Db, url: &str, conversation: Option
 /// 存一页：正文进缓存；原件放进 Studio 的 `Sources/Web/<主机名>/<标题>.<扩展名>`（同一个网址同样的内容已经存过就是那一页，不再放）
 fn save_page(web: &Web, db: &impl crate::kb::Db, page: store::NewPage<'_>, bytes: &[u8], text: &str, conversation: Option<&str>) -> Result<i64, String> {
     snapshot::put_text(&web.data, page.sha256, text)?;
-    if let Some(id) = db.with(|c| store::existing(c, page.final_url, page.sha256))? {
+    if let Some(id) = db.with(|c| {
+        let id = store::existing(c, page.final_url, page.sha256)?;
+        if let Some(id) = id {
+            let tx = crate::common::Tx::begin(c)?;
+            crate::kb::store::plant_web(&tx, id, page.fetched_at)?;
+            tx.commit()?;
+        }
+        Ok(id)
+    })? {
         return Ok(id);
     }
     let studio = db.with(|c| Ok(crate::studio::resolve(c, &web.data)))?;
     let rel = crate::sources::write_new(&studio, &crate::sources::web_dir(page.final_url), &crate::sources::web_stem(page.title, page.final_url), page.ext, bytes)?;
     let page = store::NewPage { path: Some(&rel), size: Some(bytes.len() as i64), ..page };
     let saved = db.with(|c| {
-        let id = store::save(c, &page, conversation)?;
+        let tx = crate::common::Tx::begin(c)?;
+        let id = store::save(&tx, &page, conversation)?;
+        crate::kb::store::plant_web(&tx, id, page.fetched_at)?;
+        tx.commit()?;
         // 中间别处存了同一页（那一页记着别的位置）：这一份不要
         Ok((id, store::page(c, id)?.and_then(|p| p.path)))
     });
@@ -402,17 +406,9 @@ fn paper_line(p: &Value) -> String {
 
 /// 这次给出的块旁边的图：下载（还没下的，最多 `IMAGES_PER_READ` 张），交回下好的。不拿数据库的锁去联网
 pub fn fetch_images(web: &Web, db: &impl crate::kb::Db, blocks: &[i64], cancel: &AtomicBool) -> Result<Vec<store::Image>, String> {
-    fetch_images_up_to(web, db, blocks, IMAGES_PER_READ, cancel)
-}
-
-/// 种进知识库的网页（1.3.0 第 4 期）：整页的图一起下好（最多这么多张），面板里原位显示
-pub const IMAGES_PER_PLANT: usize = 24;
-
-/// 同 `fetch_images`，最多 `limit` 张
-pub fn fetch_images_up_to(web: &Web, db: &impl crate::kb::Db, blocks: &[i64], limit: usize, cancel: &AtomicBool) -> Result<Vec<store::Image>, String> {
     let (studio, all) = db.with(|c| Ok((crate::studio::resolve(c, &web.data), store::images_after(c, blocks)?)))?;
     let mut out = Vec::new();
-    for mut im in all.into_iter().filter(|im| im.error.is_none()).take(limit) {
+    for mut im in all.into_iter().filter(|im| im.error.is_none()).take(IMAGES_PER_READ) {
         if im.sha256.is_some() {
             // 下过的：在 Studio 里找到它（挪了的认回来）；找不到的不给
             im.file = db.with(|c| store::image_file(c, &studio, &im))?;
@@ -457,22 +453,6 @@ fn image_stem(im: &store::Image) -> String {
     let last = crate::originals::cap_to(&crate::originals::clean(&crate::protocol::decoded(last)), 60);
     let stem = std::path::Path::new(&last).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     if stem.is_empty() || im.url.ends_with('/') { format!("图 {}", im.id) } else { stem }
-}
-
-/// 文献页给的 PDF 网址取回原件（1.3.0 第 5 期「导入文献库」）：经引擎抓（同一套每站限速、跟跳转），最多 `max_mb` MB，
-/// 开头不是 `%PDF` 的不要（多半是登录页、验证页）
-pub fn download_pdf(web: &Web, url: &str, max_mb: u64, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
-    let mut opts = web.image_opts.clone();
-    opts.max_bytes = max_mb * 1024 * 1024;
-    opts.timeout = std::time::Duration::from_secs(120);
-    let f = net::linked(cancel, |c| engine_web::fetch(url, &opts, web.transport.as_ref(), c)).map_err(|e| net::message(&e))?;
-    if f.truncated {
-        return Err(format!("PDF 太大了（超过 {max_mb} MB），没取。"));
-    }
-    if !f.bytes.starts_with(b"%PDF") {
-        return Err("那个网址给的不是 PDF（多半要登录，或者是验证页）。".into());
-    }
-    Ok(f.bytes)
 }
 
 /// 图的类型按开头的字节认

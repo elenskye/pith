@@ -1,4 +1,4 @@
-//! 知识库（fresh）：一份材料进几个库、段落块、1.1.0 的升级（书迁进来、重复的并成一份）、检索、读原文、引用编号、用向量对齐。
+//! 原文切块、检索、阅读、引用和向量对齐。
 //! 升级、导出恢复带上这几张表：`transfer/tests.rs` 的 rich_library（`chat::tests::sample`）和 `exercise`。
 
 use std::path::PathBuf;
@@ -9,7 +9,6 @@ use rusqlite::Connection;
 
 use super::store::{self, Material};
 use super::{align, cite, index, passages, read, retrieve};
-use crate::common::err;
 use crate::concept::tests::library_with_books;
 use crate::db::tests::memory_db;
 use crate::local::{LocalModels, Mode};
@@ -24,72 +23,16 @@ fn off() -> LocalModels {
     LocalModels::new(Mode::Off, PathBuf::from("/nonexistent"))
 }
 
-fn note(kb: &str, title: &str, body: &str) -> Material {
-    Material { kb: kb.into(), kind: "note".into(), title: title.into(), body: body.into(), ..Default::default() }
-}
-
-fn count(c: &Connection, sql: &str) -> i64 {
-    c.query_row(sql, [], |r| r.get(0)).unwrap()
-}
-
-#[test]
-fn a_material_lives_in_several_knowledge_bases() {
-    let c = memory_db();
-    assert!(store::kb_create(&c, " ", "", NOW).is_err());
-    let a = store::kb_create(&c, "毕业论文", "政治效能感", NOW).unwrap();
-    let b = store::kb_create(&c, "读《国富论》", "", NOW).unwrap();
-    let m = Material { kb: a.clone(), kind: "note".into(), title: "斯密怎么评价东印度公司".into(), source_kind: Some("item".into()), source_ref: Some("1".into()), ..Default::default() };
-    let first = store::material_add(&c, &m, NOW).unwrap();
-    assert_eq!((first.kb.as_str(), first.kbs.clone()), (a.as_str(), vec![a.clone()]));
-    let again = store::material_add(&c, &m, "2026-11-26T11:00:00.000Z").unwrap();
-    assert_eq!((again.uid.as_str(), again.tended_at.as_str()), (first.uid.as_str(), "2026-11-26T11:00:00.000Z"), "同一个库里再种：照料一下");
-    // 种进另一个库：还是那一份，多了一个库
-    let both = store::material_add(&c, &Material { kb: b.clone(), ..m.clone() }, NOW).unwrap();
-    assert_eq!(both.uid, first.uid);
-    assert_eq!(both.kbs, [a.clone(), b.clone()]);
-    assert_eq!(store::kbs_list(&c).unwrap().iter().map(|k| k.count).collect::<Vec<_>>(), [1, 1]);
-    assert_eq!(store::materials(&c, Some(&b)).unwrap()[0].kb, b, "在一个库里列的时候，kb 是那个库");
-    for kind in ["poem", "concept", "report", "wonder"] {
-        let unsupported = Material { kind: kind.into(), source_kind: None, source_ref: None, ..m.clone() };
-        assert_eq!(store::material_add(&c, &unsupported, NOW).unwrap_err(), format!("不认识的材料种类：{kind}"));
-    }
-    assert!(store::material_add(&c, &Material { kb: "nope".into(), ..m.clone() }, NOW).is_err());
-
-    let up = store::material_update(&c, &first.uid, "东印度公司", "垄断", 5, NOW).unwrap();
-    assert_eq!((up.title.as_str(), up.stage), ("东印度公司", 2), "阶段夹在 0–2");
-
-    // 从家里拿掉：别的库还有，家挪过去
-    store::material_remove(&c, &first.uid, Some(&a)).unwrap();
-    let moved = store::material_get(&c, &first.uid).unwrap();
-    assert_eq!((moved.kb.as_str(), moved.kbs.clone()), (b.as_str(), vec![b.clone()]));
-    // 再放回 a；删掉 b：家挪回 a，材料还在
-    store::material_link(&c, &first.uid, &a, NOW).unwrap();
-    store::kb_delete(&c, &b).unwrap();
-    assert_eq!(store::material_get(&c, &first.uid).unwrap().kbs, std::slice::from_ref(&a));
-    // 只在一个库里的：拿掉就没了，段落块一起
-    let only = store::material_add(&c, &note(&a, "笔记", "一段。"), NOW).unwrap();
-    assert_eq!(only.passages, 1);
-    store::material_remove(&c, &only.uid, Some(&a)).unwrap();
-    assert!(store::material_get(&c, &only.uid).is_err());
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM passages"), 1, "只剩那份笔记的一块");
-
-    // 对话删了，材料还在
-    let conv = crate::chat::store::create(&c, "问", &[], None, None, NOW).unwrap();
-    let saved = store::material_add(&c, &Material { kb: a.clone(), kind: "answer".into(), title: "回答".into(), conversation: Some(conv.clone()), ..Default::default() }, NOW).unwrap();
-    crate::chat::store::delete(&c, &conv).unwrap();
-    assert_eq!(store::material_get(&c, &saved.uid).unwrap().conversation, None);
-    store::kb_delete(&c, &a).unwrap();
-    assert!(store::materials(&c, None).unwrap().is_empty(), "只在这个库里的材料一起删");
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM passages"), 0);
+fn note( title: &str, body: &str) -> Material {
+    Material { kind: "full".into(), title: title.into(), body: body.into(), ..Default::default() }
 }
 
 #[test]
 fn bodies_are_cut_into_passages_that_keep_their_ids() {
     let c = memory_db();
-    let kb = store::kb_create(&c, "随手存", "", NOW).unwrap();
     let long = "分工受市场范围的限制。".repeat(200);
     let body = format!("# 斯密\n\n短的一句。\n\n又一句短的。\n\n{long}\n\n## 后来的人\n\nStigler 1951 说行业年轻时企业什么都自己做。");
-    let m = store::material_add(&c, &note(&kb, "读书笔记", &body), NOW).unwrap();
+    let m = store::material_add(&c, &note("读书笔记", &body), NOW).unwrap();
     let ps = passages::all(&c, m.id).unwrap();
     let roles: Vec<&str> = ps.iter().map(|p| p.role.as_str()).collect();
     assert_eq!(roles[0], "heading");
@@ -106,7 +49,8 @@ fn bodies_are_cut_into_passages_that_keep_their_ids() {
     assert_eq!(hit.len(), 1);
     let stigler = hit[0].0;
     let changed = body.replace("又一句短的。", "又一句改过的。");
-    store::material_update(&c, &m.uid, "读书笔记", &changed, 0, NOW).unwrap();
+    c.execute("UPDATE kb_materials SET body = ?2 WHERE id = ?1", rusqlite::params![m.id, &changed]).unwrap();
+    passages::sync(&c, m.id).unwrap();
     let after = passages::all(&c, m.id).unwrap();
     assert_eq!(after.iter().map(|p| p.id).collect::<Vec<_>>(), ps.iter().map(|p| p.id).collect::<Vec<_>>(), "块的第一段没改，块的 id 都不变");
     assert!(index::keyword(&c, "改过", &[], 5).unwrap().iter().any(|(id, _)| *id == ps[1].id));
@@ -118,11 +62,13 @@ fn bodies_are_cut_into_passages_that_keep_their_ids() {
     assert_eq!(index::keyword(&c, "Stigler", &[], 5).unwrap()[0].0, stigler);
     // 在一块的开头插一段：那一块的第一段换了、编号跟着换，前面的块 id 照旧
     let inserted = changed.replace("## 后来的人\n\n", "## 后来的人\n\n新加在小标题下面的一段。\n\n");
-    store::material_update(&c, &m.uid, "读书笔记", &inserted, 0, NOW).unwrap();
+    c.execute("UPDATE kb_materials SET body = ?2 WHERE id = ?1", rusqlite::params![m.id, &inserted]).unwrap();
+    passages::sync(&c, m.id).unwrap();
     let again = passages::all(&c, m.id).unwrap();
     assert!(ps[..ps.len() - 1].iter().all(|p| again.iter().any(|q| q.id == p.id)), "前面的块都还在");
     // 变短：多出来的块和索引一起拿掉
-    store::material_update(&c, &m.uid, "读书笔记", "只剩一句。", 0, NOW).unwrap();
+    c.execute("UPDATE kb_materials SET body = ?2 WHERE id = ?1", rusqlite::params![m.id, "只剩一句。"]).unwrap();
+    passages::sync(&c, m.id).unwrap();
     assert_eq!(passages::all(&c, m.id).unwrap().len(), 1);
     assert!(index::keyword(&c, "Stigler", &[], 5).unwrap().is_empty());
     assert!(!index::ensure(&c).unwrap(), "索引和主库对得上");
@@ -132,89 +78,10 @@ fn bodies_are_cut_into_passages_that_keep_their_ids() {
     assert_eq!(index::keyword(&c, "只剩", &[], 5).unwrap().len(), 1);
 }
 
-/// 第一次打开 1.1.0：0011 之后的升级还没做过
-fn reset_upgrade(c: &Connection) {
-    c.execute("DELETE FROM settings WHERE key = 'kb.v11'", []).unwrap();
-}
-
-#[test]
-fn upgrade_moves_parsed_books_in_and_merges_duplicates() {
-    let (_dir, state, en, zh, _) = library_with_books("kb-upgrade");
-    state
-        .with_db(|c| {
-            reset_upgrade(c);
-            // 0011 以前：同一份调查在两个库里各一份（直接写，绕过现在的去重）；英文书已经种在「读《国富论》」里
-            let a = store::kb_create(c, "读《国富论》", "", NOW)?;
-            let b = store::kb_create(c, "论文", "", NOW)?;
-            for (kb, stage) in [(&a, 0), (&b, 2)] {
-                c.execute(
-                    "INSERT INTO kb_materials (uid, kb_id, kind, title, stage, source_kind, source_ref, created_at, tended_at) VALUES (?1, (SELECT id FROM knowledge_bases WHERE uid = ?2), 'report', '调查', ?3, 'report', 'R1', ?4, ?4)",
-                    rusqlite::params![crate::common::new_uid()?, kb, stage, NOW],
-                )
-                .map_err(err)?;
-            }
-            c.execute(
-                "INSERT INTO kb_materials (uid, kb_id, kind, title, source_kind, source_ref, created_at, tended_at) VALUES ('BOOK', (SELECT id FROM knowledge_bases WHERE uid = ?1), 'full', 'Wealth', 'concept_text', ?2, ?3, ?3)",
-                rusqlite::params![a, en, NOW],
-            )
-            .map_err(err)?;
-            assert_eq!(store::upgrade(c, NOW)?, 1, "只有中文书要迁");
-            let all = store::materials(c, None)?;
-            let reports: Vec<&Material> = all.iter().filter(|m| m.kind == "report").collect();
-            assert_eq!(reports.len(), 1, "并成一份");
-            assert_eq!((reports[0].stage, reports[0].kbs.len()), (2, 2));
-            let books: Vec<&Material> = all.iter().filter(|m| m.kind == "full").collect();
-            assert_eq!(books.len(), 2);
-            let shelf = store::kbs_list(c)?.into_iter().find(|k| k.name == store::INBOX).unwrap();
-            assert_eq!(shelf.count, 1);
-            // 书的段落块：一段一块，段落号、页码、章照文本
-            let t = crate::concept::store::text_load(c, &en)?;
-            let en_m = books.iter().find(|m| m.source_ref.as_deref() == Some(en.as_str())).unwrap();
-            assert_eq!(en_m.uid, "BOOK", "已经种过的不再种");
-            assert_eq!(en_m.passages as usize, t.paragraphs.len());
-            let p = t.paragraph("I.i.3").unwrap();
-            let got = passages::at(c, en_m.id, p.seq as i64)?.unwrap();
-            assert_eq!((got.key.as_str(), got.role.as_str(), got.text.as_str()), ("I.i.3", "body", p.text.as_str()));
-            assert_eq!(got.page, t.paragraph_pages(p.seq));
-            assert_eq!(got.unit_key, "I.i");
-            // 再启动一次：什么都不多
-            assert_eq!(store::upgrade(c, NOW)?, 0);
-            assert_eq!(store::materials(c, None)?.len(), 3);
-            assert!(store::by_source(c, "concept_text", &zh)?.is_some());
-            Ok(())
-        })
-        .unwrap();
-}
-
-#[test]
-fn the_old_shelf_becomes_an_inbox_that_empties_as_books_get_filed() {
-    let c = memory_db();
-    // 1.1.0 第 3 期建的「书架」：改名暂存箱；站主自己建的同名库不动
-    let mine = store::kb_create(&c, "书架", "我自己的", NOW).unwrap();
-    let shelf = store::kb_create(&c, "书架", "解析好的书（1.1.0 从概念研究迁过来）", NOW).unwrap();
-    let paper = store::kb_create(&c, "论文", "", NOW).unwrap();
-    let book = store::material_add(&c, &Material { kb: shelf.clone(), kind: "full".into(), title: "国富论".into(), source_kind: Some("concept_text".into()), source_ref: Some("t1".into()), ..Default::default() }, NOW).unwrap();
-    store::upgrade(&c, NOW).unwrap();
-    let names: Vec<(String, String)> = store::kbs_list(&c).unwrap().into_iter().map(|k| (k.uid, k.name)).collect();
-    assert!(names.contains(&(shelf.clone(), store::INBOX.to_string())) && names.contains(&(mine, "书架".to_string())), "{names:?}");
-    // 放进「论文」：从暂存箱里拿出来，家挪过去
-    let filed = store::material_link(&c, &book.uid, &paper, NOW).unwrap();
-    assert_eq!(filed.kbs, vec![paper.clone()]);
-    assert_eq!(store::materials(&c, Some(&shelf)).unwrap().len(), 0);
-    // 同一来源再种一次进论文：也不回暂存箱
-    store::material_add(&c, &Material { kb: paper.clone(), kind: "full".into(), title: "国富论".into(), source_kind: Some("concept_text".into()), source_ref: Some("t1".into()), ..Default::default() }, NOW).unwrap();
-    assert_eq!(store::materials(&c, Some(&paper)).unwrap().len(), 1);
-    // 再启动：不再改名
-    store::upgrade(&c, NOW).unwrap();
-    assert_eq!(store::kbs_list(&c).unwrap().iter().filter(|k| k.name == store::INBOX).count(), 1);
-}
-
 /// 两本书都迁进知识库（暂存箱），返回（原著的材料 id, 译本的材料 id）
 fn shelve(state: &crate::AppState, en: &str, zh: &str) -> (i64, i64) {
     state
         .with_db(|c| {
-            reset_upgrade(c);
-            store::upgrade(c, NOW)?;
             let id = |u: &str| -> Result<i64, String> { store::material_id(c, &store::by_source(c, "concept_text", u)?.unwrap()) };
             Ok((id(en)?, id(zh)?))
         })
@@ -227,7 +94,7 @@ fn search_finds_passages_by_meaning_and_words_with_the_translation() {
     let (en_m, zh_m) = shelve(&state, &en, &zh);
     let local = mock();
     // 还没有向量：只按词，并说明
-    let f = retrieve::search(&state, &local, "pin-maker", &[], 6).unwrap();
+    let f = retrieve::search(&state, &local, "pin-maker", 6).unwrap();
     assert_eq!(f.mode, "keyword");
     assert!(f.note.as_deref().unwrap().contains("还没建好"));
     assert_eq!(f.hits[0].passage.key, "I.i.3");
@@ -238,28 +105,24 @@ fn search_finds_passages_by_meaning_and_words_with_the_translation() {
     let made = index::index_all(&state, &local, &never, &|_, _| {}).unwrap();
     assert!(made > 0);
     assert_eq!(index::index_all(&state, &local, &never, &|_, _| {}).unwrap(), 0, "建好的不重算");
-    let f = retrieve::search(&state, &local, "Why is the division of labour limited by the extent of the market?", &[], 6).unwrap();
+    let f = retrieve::search(&state, &local, "Why is the division of labour limited by the extent of the market?", 6).unwrap();
     assert_eq!((f.mode, f.reranked, f.note.is_none()), ("semantic", true, true), "{:?}", f.note);
     assert!(f.hits.iter().take(3).any(|h| h.passage.key == "I.iii.1"), "{:?}", f.hits.iter().map(|h| h.passage.key.clone()).collect::<Vec<_>>());
     assert!(f.hits.windows(2).all(|w| w[0].score >= w[1].score));
     // 中文问题：译本里找到的映射回原著，原著在前、中译跟着；同一组不重复
-    let f = retrieve::search(&state, &local, "分工为什么受市场范围的限制", &[], 6).unwrap();
+    let f = retrieve::search(&state, &local, "分工为什么受市场范围的限制", 6).unwrap();
     assert!(!f.hits.is_empty());
     assert!(f.hits.iter().all(|h| h.source.id == en_m || h.pair.is_empty()), "{:?}", f.hits.iter().map(|h| (h.source.id, h.passage.key.clone())).collect::<Vec<_>>());
     let keys: Vec<i64> = f.hits.iter().map(|h| h.passage.id).collect();
     assert_eq!(keys.len(), keys.iter().collect::<std::collections::HashSet<_>>().len());
     let text = retrieve::format("分工为什么受市场范围的限制", &f);
     assert!(text.contains(&format!("[P{}]", f.hits[0].passage.id)) && text.contains("对照 [P") && text.contains("[材料 "));
-    // 范围：勾了一个没有这本书的库就找不到
-    let other = state.with_db(|c| store::kb_create(c, "空的", "", NOW)).unwrap();
-    let f = retrieve::search(&state, &local, "market", &[other], 6).unwrap();
-    assert!(f.hits.is_empty() && f.note.as_deref().unwrap().contains("还没有材料"));
     // 本机模型用不了：只按词
-    let f = retrieve::search(&state, &off(), "pin-maker", &[], 6).unwrap();
+    let f = retrieve::search(&state, &off(), "pin-maker", 6).unwrap();
     assert_eq!(f.mode, "keyword");
     assert!(f.note.as_deref().unwrap().contains("只按词"));
     // 列出材料（搜索词空着）
-    let list = state.with_db(|c| retrieve::list_materials(c, &[])).unwrap();
+    let list = state.with_db(|c| retrieve::list_materials(c)).unwrap();
     assert!(list.contains(&format!("[材料 {en_m}] 书")));
 }
 
@@ -296,9 +159,8 @@ fn reading_context_chapters_outlines_and_translations() {
         .unwrap();
     // 太长的一章：主对话只拿到前一部分
     let c = memory_db();
-    let kb = store::kb_create(&c, "随手存", "", NOW).unwrap();
     let body = (0..80).map(|i| format!("第 {i} 段。{}", "很长的一段话，".repeat(30))).collect::<Vec<_>>().join("\n\n");
-    let m = store::material_add(&c, &note(&kb, "长笔记", &body), NOW).unwrap();
+    let m = store::material_add(&c, &note("长笔记", &body), NOW).unwrap();
     let first = passages::all(&c, m.id).unwrap()[0].id;
     let ch = read::read(&c, &read::Req { passage: Some(first), scope: "chapter".into(), ..Default::default() }).unwrap();
     assert!(ch.contains("没给出") && ch.contains("接着读") && read::weight(&ch) < read::CHAPTER_BUDGET + 400, "{}", read::weight(&ch));
@@ -312,8 +174,7 @@ fn cites_turn_into_margin_notes_with_page_translation_and_item() {
         .with_db(|c| {
             let t = crate::concept::store::text_load(c, &en)?;
             let p = passages::at(c, en_m, t.paragraph("I.i.3").unwrap().seq as i64)?.unwrap();
-            let kb = store::kbs_list(c)?[0].uid.clone();
-            let n = store::material_add(c, &note(&kb, "我的笔记", "分工的三个好处。"), NOW)?;
+            let n = store::material_add(c, &note("我的笔记", "分工的三个好处。"), NOW)?;
             let np = passages::all(c, n.id)?[0].id;
             let text = format!("别针厂的例子 [P{}]。我记过 [P{np}]，又见 [P{}, P{np}]；[P999999] 不认识。", p.id, p.id);
             let (out, cites) = cite::resolve(c, &text)?;
@@ -324,9 +185,7 @@ fn cites_turn_into_margin_notes_with_page_translation_and_item() {
             assert!(cites[0].src.contains("Wealth"));
             assert!(cites[0].translation.is_some() && cites[0].translation_loc.is_some(), "带着中译");
             assert_eq!(cites[0].item, Some(en_item), "一步到文献库");
-            assert_eq!(cites[1].kind, "笔记");
-            let saved = cite::with_sources(&text, &cites);
-            assert!(saved.starts_with("别针厂的例子 [1]") && saved.contains("出处：\n[1] 《") && saved.contains("\n[2] 《我的笔记》"));
+            assert_eq!(cites[1].kind, "原文");
             Ok(())
         })
         .unwrap();
@@ -355,12 +214,11 @@ fn alignment_uses_vectors_once_both_books_have_them() {
 #[test]
 fn a_mutex_connection_is_a_db_too() {
     let c = memory_db();
-    let kb = store::kb_create(&c, "随手存", "", NOW).unwrap();
-    store::material_add(&c, &note(&kb, "笔记", "Stigler 说分工受市场范围限制。"), NOW).unwrap();
+    store::material_add(&c, &note("笔记", "Stigler 说分工受市场范围限制。"), NOW).unwrap();
     let db = Mutex::new(c);
-    let f = retrieve::search(&db, &off(), "Stigler", &[], 5).unwrap();
+    let f = retrieve::search(&db, &off(), "Stigler", 5).unwrap();
     assert_eq!(f.hits.len(), 1);
-    assert_eq!(f.hits[0].source.kind, "note");
+    assert_eq!(f.hits[0].source.kind, "full");
 }
 
 /// 真实的两本《国富论》、真实的本机向量模型，走 App 自己的路（默认忽略；不联网、不花钱，没在跑会经 llmctl.sh 启动向量服务，跑完不停）：
@@ -447,84 +305,22 @@ fn tmp(name: &str) -> PathBuf {
     d
 }
 
-fn plant(c: &Connection, root: &std::path::Path, path: &std::path::Path, kb: &str) -> super::files::Planted {
-    let r = super::files::read(path).unwrap();
-    super::files::plant(c, root, &r, kb, NOW).unwrap()
-}
-
-#[test]
-fn local_files_are_planted_with_engine_chunks_and_replanting_updates_the_same_material() {
-    let c = memory_db();
-    let kb = store::kb_create(&c, "读《国富论》", "", NOW).unwrap();
-    let other = store::kb_create(&c, "毕业论文", "", NOW).unwrap();
-    let (dir, root) = (tmp("md"), tmp("root"));
-    let md = dir.join("分工的三个原因.md");
-    let text = "# 分工的三个原因\n\n第一是熟练。\n\n第二是省下换工的时间。\n\n## 机器\n\n第三是发明了机器，一个人能做许多人的活。\n";
-    std::fs::write(&md, text).unwrap();
-    let first = plant(&c, &root, &md, &kb);
-    assert_eq!(first.status, "new");
-    let m = first.material.unwrap();
-    assert_eq!((m.kind.as_str(), m.title.as_str(), m.sub.as_str(), m.passages), ("file", "分工的三个原因", "Markdown · 分工的三个原因.md", 4));
-    let ps = passages::all(&c, m.id).unwrap();
-    let shown: Vec<(&str, &str, &str)> = ps.iter().map(|p| (p.role.as_str(), p.loc.as_str(), p.text.as_str())).collect();
-    assert_eq!(
-        shown,
-        [
-            ("heading", "〈分工的三个原因〉", "分工的三个原因"),
-            ("body", "〈分工的三个原因〉第 1–2 段", "第一是熟练。\n\n第二是省下换工的时间。"),
-            ("heading", "〈分工的三个原因 › 机器〉", "机器"),
-            ("body", "〈分工的三个原因 › 机器〉第 1 段", "第三是发明了机器，一个人能做许多人的活。"),
-        ]
-    );
-    // 抄了一份进 Studio 的 Sources/Files/（只读，名字照原文件）；给模型的编号、检索结果里的位置
-    let f = super::files::of_material(&c, &m.uid).unwrap().unwrap();
-    let studio = crate::studio::Studio::new(root.join("Studio"));
-    assert_eq!(f.copy_path.as_deref(), Some("Sources/Files/分工的三个原因.md"));
-    let kept = studio.abs(f.copy_path.as_deref().unwrap()).unwrap();
-    assert_eq!(super::files::stored(&c, &studio, &f).unwrap(), kept);
-    assert!(std::fs::metadata(&kept).unwrap().permissions().readonly());
-    assert_eq!(f.path, md.canonicalize().unwrap().to_string_lossy());
-    let src = retrieve::source(&c, m.id).unwrap();
-    assert_eq!((src.file.clone(), src.local_file), (Some(super::files::file_id(f.id)), true));
-    assert_eq!(retrieve::locator(&ps[3]), "〈分工的三个原因 › 机器〉第 1 段");
-    assert!(retrieve::list_materials(&c, &[]).unwrap().contains(&format!("[材料 {} · FILE-{}]", m.id, f.id)));
-    let cites = cite::cites(&c, &[cite::Handle::P(ps[3].id)]).unwrap();
-    assert_eq!((cites[0].loc.as_str(), cites[0].open_file), ("〈分工的三个原因 › 机器〉第 1 段", true));
-    // 原文件改了一段、再种一次：同一份材料，没改的块 id 不变，改了的那块换了
-    std::fs::write(&md, text.replace("第三是发明了机器", "第三是有了机器")).unwrap();
-    let again = plant(&c, &root, &md, &kb);
-    assert_eq!((again.status.as_str(), again.material.as_ref().unwrap().uid.as_str()), ("updated", m.uid.as_str()));
-    let after = passages::all(&c, m.id).unwrap();
-    assert_eq!(after[..3].iter().map(|p| p.id).collect::<Vec<_>>(), ps[..3].iter().map(|p| p.id).collect::<Vec<_>>());
-    assert_ne!(after[3].id, ps[3].id);
-    assert!(after[3].text.contains("有了机器"));
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM kb_files"), 1);
-    // 抄进来的那份换成新的内容，名字不变，旧的不留
-    assert!(std::fs::read_to_string(&kept).unwrap().contains("有了机器"));
-    assert_eq!(std::fs::read_dir(studio.root.join("Sources/Files")).unwrap().count(), 1);
-    // 同样的内容换个地方、种进别的库：就是那一份，多一个库
-    let copy = dir.join("副本.md");
-    std::fs::copy(&md, &copy).unwrap();
-    let same = plant(&c, &root, &copy, &other);
-    assert_eq!(same.status, "same");
-    assert_eq!(same.material.unwrap().kbs, [kb.clone(), other.clone()]);
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM kb_materials"), 1);
-    assert_eq!(std::fs::read_dir(studio.root.join("Sources/Files")).unwrap().count(), 1, "同样的内容不再抄一份");
-    // 打开原文件：原来的在就开原来的，没了开存进来的那一份
-    assert_eq!(super::files::open_target(&c, &root, &m.uid).unwrap(), md.canonicalize().unwrap());
-    std::fs::remove_file(&md).unwrap();
-    assert_eq!(super::files::open_target(&c, &root, &m.uid).unwrap(), kept);
-    // 站主在 Finder 里把抄进来的那份挪了：按内容认回来
-    std::fs::create_dir_all(studio.root.join("Sources/整理过")).unwrap();
-    let moved = studio.root.join("Sources/整理过/分工.md");
-    std::fs::rename(&kept, &moved).unwrap();
-    assert_eq!(super::files::open_target(&c, &root, &m.uid).unwrap(), moved);
-    assert_eq!(super::files::of_material(&c, &m.uid).unwrap().unwrap().copy_path.as_deref(), Some("Sources/整理过/分工.md"));
-    // 不认得的、空的
-    std::fs::write(dir.join("a.xyz"), "x").unwrap();
-    assert!(super::files::read(&dir.join("a.xyz")).unwrap_err().contains("不是认得的格式"));
-    std::fs::write(dir.join("空.txt"), "  \n").unwrap();
-    assert!(super::files::read(&dir.join("空.txt")).unwrap_err().contains("没有读出文字"));
+fn plant(c: &Connection, root: &std::path::Path, path: &std::path::Path) -> Material {
+    let studio = crate::studio::resolve(c, root);
+    let rel = format!("Sources/Files/{}", path.file_name().unwrap().to_string_lossy());
+    let dest = studio.abs(&rel).unwrap();
+    // 和原文件同一个文件夹里的（Markdown 引的图）一起放进 Sources/Files/
+    fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() { copy_dir(&p, &to.join(e.file_name())) } else { std::fs::copy(&p, to.join(e.file_name())).unwrap(); }
+        }
+    }
+    copy_dir(path.parent().unwrap(), dest.parent().unwrap());
+    let r = super::files::read(&dest, None).unwrap().unwrap();
+    let old = super::files::at_path(c, &dest.to_string_lossy(), &rel).unwrap();
+    super::files::plant(c, &studio, &r, &rel, old.as_ref(), NOW).unwrap()
 }
 
 #[test]
@@ -533,7 +329,7 @@ fn subtitles_lines_word_and_saved_pages_say_where_a_passage_is() {
     let read = |name: &str, bytes: &[u8]| {
         let p = dir.join(name);
         std::fs::write(&p, bytes).unwrap();
-        super::files::read(&p).unwrap()
+        super::files::read(&p, None).unwrap().unwrap()
     };
     let srt = read("课.srt", "1\n00:00:01,000 --> 00:00:04,000\n今天讲分工。\n\n2\n00:00:05,500 --> 00:00:09,000\n分工受市场范围限制。\n".as_bytes());
     assert_eq!(srt.blocks.iter().map(|b| b.loc.as_str()).collect::<Vec<_>>(), ["00:00:01–00:00:09"]);
@@ -557,8 +353,7 @@ fn subtitles_lines_word_and_saved_pages_say_where_a_passage_is() {
     assert_eq!((html.format.kind(), html.title.as_str()), ("web", "市场范围与分工"));
     assert!(html.blocks.iter().any(|b| b.loc == "〈水运〉第 1 段" || b.loc.ends_with("〈水运〉第 4 段") || b.loc.contains("〈水运〉")), "{:?}", html.blocks.iter().map(|b| (&b.role, &b.loc)).collect::<Vec<_>>());
     let c = memory_db();
-    let kb = store::kb_create(&c, "k", "", NOW).unwrap();
-    let m = super::files::plant(&c, &tmp("html-root"), &html, &kb, NOW).unwrap().material.unwrap();
+    let m = plant(&c, &tmp("html-root"), &dir.join("知网 · 分工.html"));
     assert_eq!((m.kind.as_str(), m.url.as_deref()), ("web", Some("https://example.org/paper/42")));
     assert_eq!(retrieve::source(&c, m.id).unwrap().file, None, "存下的网页不给 txt_* 工具");
 }
@@ -566,12 +361,11 @@ fn subtitles_lines_word_and_saved_pages_say_where_a_passage_is() {
 #[test]
 fn the_model_reads_planted_text_files_through_txt_tools() {
     let c = memory_db();
-    let kb = store::kb_create(&c, "k", "", NOW).unwrap();
     let (dir, root) = (tmp("tools"), tmp("tools-root"));
     let novel = dir.join("回目.txt");
     let body: String = (1..=4).map(|n| format!("第{n}回 第{n}回的题目\n\n　　这是第{n}回的正文，讲分工和市场。\n\n")).collect();
     std::fs::write(&novel, &body).unwrap();
-    let m = plant(&c, &root, &novel, &kb).material.unwrap();
+    let m = plant(&c, &root, &novel);
     let id = super::files::of_material(&c, &m.uid).unwrap().unwrap().id;
     // 2.0.0 起走装好的 engine（没装就跳过）
     let Some(catalog) = crate::engines::installed_for_tests(false, Some("off".into())) else { return };
@@ -580,7 +374,7 @@ fn the_model_reads_planted_text_files_through_txt_tools() {
         catalog: std::sync::Arc::new(catalog),
         resolve: Box::new(|id: &str| {
             let n: i64 = id.trim().strip_prefix("FILE-").and_then(|n| n.parse().ok()).ok_or("要写 FILE-3")?;
-            super::Db::with(&db, |c| super::files::tool_file(c, &root, n, &[]))
+            super::Db::with(&db, |c| super::files::tool_file(c, &root, n))
         }),
         mathpix: Box::new(|| None),
         meter: None,
@@ -604,27 +398,6 @@ fn the_model_reads_planted_text_files_through_txt_tools() {
     let toolbox = crate::harness::tools::Toolbox::main();
     assert!(toolbox.specs().iter().find(|t| t.name == "txt_read").unwrap().description.contains("FILE-3"));
     assert_eq!(toolbox.tools().iter().filter(|t| t.plugin == "files").count(), 4);
-}
-
-#[test]
-fn old_materials_keep_their_blank_line_chunks_until_the_body_changes() {
-    let c = memory_db();
-    let kb = store::kb_create(&c, "k", "", NOW).unwrap();
-    let body = "# 旧笔记\n\n一句。\n\n两句。";
-    let m = store::material_add(&c, &note(&kb, "旧笔记", body), NOW).unwrap();
-    // 当成 1.1.0 种的：按空行切过
-    c.execute("UPDATE kb_materials SET chunking = 0 WHERE id = ?1", [m.id]).unwrap();
-    passages::sync(&c, m.id).unwrap();
-    let old = passages::all(&c, m.id).unwrap();
-    assert!(old.iter().all(|p| p.anchor.is_none() && p.loc.is_empty()));
-    // 启动时的升级（只切还没有块的）不碰它
-    store::upgrade(&c, NOW).unwrap();
-    assert_eq!(passages::all(&c, m.id).unwrap(), old);
-    // 正文改了：换成引擎的切法
-    store::material_update(&c, &m.uid, "旧笔记", "# 旧笔记\n\n一句。\n\n三句。", 0, NOW).unwrap();
-    let new = passages::all(&c, m.id).unwrap();
-    assert!(new.iter().all(|p| p.anchor.is_some()));
-    assert_eq!(count(&c, &format!("SELECT chunking FROM kb_materials WHERE id = {}", m.id)), 1);
 }
 
 // ---------- 1.3.0 第 4 期：书和图 ----------
@@ -668,14 +441,11 @@ pub(crate) fn pictured_epub(png: &[u8]) -> Vec<u8> {
 #[test]
 fn an_epub_is_planted_as_a_parsed_book_with_its_pictures() {
     let c = memory_db();
-    let kb = store::kb_create(&c, "读书", "", NOW).unwrap();
     let (dir, root) = (tmp("epub"), tmp("epub-root"));
     let png = picture_with_words();
     let path = dir.join("别针工厂.epub");
     std::fs::write(&path, pictured_epub(&png)).unwrap();
-    let got = plant(&c, &root, &path, &kb);
-    assert_eq!(got.status, "new");
-    let m = got.material.unwrap();
+    let m = plant(&c, &root, &path);
     // 先解析成书（读书的页也能打开），材料是全文，块从书来
     assert_eq!((m.kind.as_str(), m.source_kind.as_deref(), m.title.as_str()), ("full", Some("concept_text"), "别针工厂"));
     assert!(m.sub.contains("EPUB"));
@@ -703,23 +473,22 @@ fn an_epub_is_planted_as_a_parsed_book_with_its_pictures() {
     let view = read::view(&c, m.id, None, None).unwrap();
     assert_eq!(view.images.get(&caption.id).map(Vec::len), Some(1));
     // 同样的书再种一次：就是那一份；同一条路径换了内容：重新解析同一份书，材料还是那一份
-    assert_eq!(plant(&c, &root, &path, &kb).status, "same");
+    assert_eq!(plant(&c, &root, &path).uid, m.uid);
     std::fs::write(&path, concept_engine::fixture::chinese_epub()).unwrap();
-    let again = plant(&c, &root, &path, &kb);
-    assert_eq!((again.status.as_str(), again.material.as_ref().unwrap().uid.as_str()), ("updated", m.uid.as_str()));
+    let again = plant(&c, &root, &path);
+    assert_eq!(again.uid, m.uid);
     assert_eq!(super::files::of_material(&c, &m.uid).unwrap().unwrap().meta["text"].as_str(), Some(text_uid.as_str()));
     assert!(super::images::of_material(&c, m.id).unwrap().is_empty(), "新的书里没有图");
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM concept_texts"), 1, "还是那一份书");
+    assert_eq!(c.query_row("SELECT COUNT(*) FROM concept_texts", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "还是那一份书");
 }
 
 #[test]
 fn a_picture_is_planted_with_the_words_recognized_in_it() {
     let c = memory_db();
-    let kb = store::kb_create(&c, "截图", "", NOW).unwrap();
     let (dir, root) = (tmp("pic"), tmp("pic-root"));
     let path = dir.join("截图.png");
     std::fs::write(&path, picture_with_words()).unwrap();
-    let m = plant(&c, &root, &path, &kb).material.unwrap();
+    let m = plant(&c, &root, &path);
     assert_eq!((m.kind.as_str(), m.sub.as_str()), ("image", "图片 · 截图.png"));
     assert!(m.picture.is_some(), "卡片上是那张图");
     let ps = passages::all(&c, m.id).unwrap();
@@ -736,7 +505,7 @@ fn a_picture_is_planted_with_the_words_recognized_in_it() {
     std::fs::create_dir_all(dir.join("img")).unwrap();
     std::fs::copy(&path, dir.join("img").join("白板.png")).unwrap();
     std::fs::write(&md, "# 白板\n\n今天在白板上画了分工。\n\n![白板上的图](img/白板.png)\n\n后面还有一段。\n").unwrap();
-    let n = plant(&c, &root, &md, &kb).material.unwrap();
+    let n = plant(&c, &root, &md);
     let pics = super::images::of_material(&c, n.id).unwrap();
     assert_eq!(pics.len(), 1);
     let at = pics[0].0.expect("跟在一块后面");
@@ -747,14 +516,13 @@ fn a_picture_is_planted_with_the_words_recognized_in_it() {
 #[test]
 fn searching_hands_back_the_pictures_of_the_hits() {
     let c = memory_db();
-    let kb = store::kb_create(&c, "截图", "", NOW).unwrap();
     let (dir, root) = (tmp("pic-hit"), tmp("pic-hit-root"));
     let md = dir.join("白板.md");
     std::fs::write(dir.join("a.png"), picture_with_words()).unwrap();
     std::fs::write(&md, "# 白板\n\n关于搬运工的一段话，搬运工只在大城市有活干。\n\n![搬运工](a.png)\n").unwrap();
-    plant(&c, &root, &md, &kb);
+    plant(&c, &root, &md);
     let db = Mutex::new(c);
-    let f = crate::chat::env::kb_search_in(&db, &off(), &[], "搬运工", 5, || {}).unwrap();
+    let f = crate::chat::env::kb_search_in(&db, &off(), "搬运工", 5, || {}).unwrap();
     assert!(f.hits > 0);
     assert_eq!(f.pictures.len(), 1, "命中的那一块后面有一张图");
     assert_eq!(f.pictures[0].caption, "搬运工");

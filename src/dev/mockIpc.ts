@@ -1120,7 +1120,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   ...agentHandlers,
   // 解析成文本、读书（mockBook.ts）
   ...bookHandlers,
-  // 对话、角色、知识库（mockChat.ts）
+  // 对话和原文层（mockChat.ts）
   ...chatHandlers,
   // 项目（mockProject.ts）
   ...projectHandlers,
@@ -1132,16 +1132,12 @@ const handlers: Record<string, (a: Args) => unknown> = {
   // 系统对话框（@tauri-apps/plugin-dialog）：返回合成路径
   "plugin:dialog|open": (a) => {
     const o = (a.options ?? {}) as { directory?: boolean; multiple?: boolean; title?: string; filters?: unknown[]; defaultPath?: string };
-    // 知识库「种进来 › 本机文件…」（多选，1.3.0）：Markdown、字幕、存下的网页、一份老 .doc（模拟读不了）
-    if (o.multiple && o.title?.includes("种进来")) return ["/Users/mock/Documents/笔记/分工的三个原因.md", "/Users/mock/Movies/课程/lecture-02.srt", "/Users/mock/Downloads/知网 · 市场范围与分工.html", "/Users/mock/Books/国富论（节选）.epub", "/Users/mock/Pictures/截图 2026-11-30.png", "/Users/mock/Documents/旧稿/开题报告.doc"];
     // 文献库「＋ 新建 › 入库文件…」（2.0.0 第 17 期）
     if (o.multiple && o.title === "入库的文件") return ["/Users/mock/Downloads/Lindqvist 2021 - Open data.pdf", "/Users/mock/Downloads/refs.bib"];
     // 排版：规范文档（多选）、要排的论文
     if (o.multiple) return ["/Users/mock/Documents/学校规范/某某大学本科毕业论文撰写规范（示例）.docx", "/Users/mock/Documents/学校规范/论文模板.docx"];
     if (o.title?.includes("要排版的论文")) return "/Users/mock/Documents/毕业论文/论文二稿.docx";
     if (o.directory) {
-      // 知识库「种进来 › 文件夹…」（1.3.0 第 5 期）
-      if (o.title?.includes("种进来的文件夹")) return "/Users/mock/Documents/读书";
       if (o.title?.includes("整库导出的文件夹")) return "/Users/mock/Pith Dev/exports/Pith 导出 20261109-130000";
       if (o.title?.includes("导出到")) return "/Users/mock/Pith Dev/exports";
       // 项目（2.0.0 第 2 期）：新建选的文件夹（Studio 下、空的）、挂一个、换主文件夹
@@ -1333,7 +1329,7 @@ export async function installMockIpc() {
     // 网页里的图（1.3.0）：一张合成的示意图
     if (path.startsWith("web-image/") || path.startsWith("kb-image/")) return mockWebImage;
     if (realPdf?.startsWith("/local/")) return realPdf;
-    // 知识库里的本机 PDF（1.3.0 第 5 期）：也给合成的那份
+    // 原文层的本机 PDF：也给合成的那份
     const id = path.startsWith("kb-file/") ? 9000 + Number(path.slice(8)) : Number(path);
     if (!samplePdfUrls.has(id)) {
       // 合成 PDF 只用标准字体（不含中文），标题用英文
