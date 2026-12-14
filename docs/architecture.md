@@ -17,10 +17,10 @@
 | 目录 | 管什么 |
 | --- | --- |
 | `main.tsx`、`styles/` | 入口。`?mock` 装假后端；`?window=picker` 是 Word 插入引文的搜索窗。样式先引 `vendor/pith/pith.css` 再把 shadcn 变量指过去 |
-| `app/` | 外框：顶栏、侧栏、对话历史、⌘K、`nav.tsx`（哪一屏、哪段对话、设置各页的名字和顺序 `SET_PAGES`） |
+| `app/` | 外框：顶栏、侧栏、对话历史、⌘K、`nav.tsx`（哪一屏、哪段对话、设置各页的名字和顺序 `SET_PAGES`；`openMap` 进导图页开某张）、`flush.ts`（退出前要存的登记处，见[窗口](#窗口和开机自启)） |
 | `chat/` | 对话：输入框（`/` `@`）、回答、ASK 卡、改库卡、浮出栏、页边注 |
 | `mai/` | 脉页（`MaiScreen.tsx`、画布 `GraphView.ts` / `paint.ts`、力 `sim.ts` + `quadtree.ts`）和对话页右栏的局部脉（`LocalMai.tsx`） |
-| `tmap/` | 思维导图页：`MapScreen.tsx`（换图、右键）、`MapFormat.tsx`（格式栏）、`editor.ts`（包一层 simple-mind-map，库在 `vendor/simple-mind-map/`）、`xmind.ts`（XMind `content.json` 来回转）、`source.ts` + `save.ts`（读存和存盘时机） |
+| `tmap/` | 思维导图页：`MapScreen.tsx`（换图、右键、导入清单）、`MapFormat.tsx`（格式栏）、`MapSources.tsx`（挂原文弹窗）；`editor.ts`（`MapEditor`：会话、选中、改树、提交文字、撤销栈，包一层 simple-mind-map，库在 `vendor/simple-mind-map/`），拆出的 `renderTree.ts`（主题色、布局参数、渲染树、编号签、重排动画）、`annotations.ts`（概要、外框、联系线）、`camera.ts`（看全、缩放、坐标、镜头动画）、`gestures.ts`（指针、滚轮、键盘、拖放和放下避让）；`layout.ts`（自动平衡分界、放下避让的纯几何）、`ops.ts`（不碰画布的小规矩）、`refs.ts`（拉入段落的首句）；`xmind.ts`（XMind `content.json` 来回转）、`source.ts` + `save.ts`（读存、存盘时机、冲突稿） |
 | `source/`、`library/` | 原文面板（`SourcePanel.tsx`，`nav.openSource(material, passage?)` 打开）、引用和 Markdown 表格的小工具；文献库（含入库的行） |
 | `reader/` | 阅读器（单独打包，第一次阅读才加载） |
 | `concept/` | 读书的页（`Book.tsx`、`Reader.tsx`）和解析成文本的弹窗 |
@@ -41,7 +41,8 @@
 | `notes/` | 笔记的校验、编号、批量写入、日志和撤回 |
 | `studio_watch.rs`、`studio_index.rs` | Studio 文件监听、原件扫描调度、Markdown 的词索引、笔记向量和线的原样写法 |
 | `graph.rs` | 脉：现算点和线（`graph_get`）、一段对话的局部脉（`graph_local`） |
-| `maps/` | 思维导图的存取（`mod.rs`：列表、读、建、存（带戳防覆盖）、改名、删（进回收站）、收图片）；`package.rs` `.xmind` 导入导出；`xmind8.rs` XMind 8 老图转成 `content.json`；`outline.rs` 导出 `.mm`、OPML、Markdown；第 8 期：`sources.rs` 挂原文（候选、只在挂的几本里找、编号归哪本），`agent.rs` 给 Agent 读改（`markdown.rs` 画布 ↔ 带编号的 Markdown 合并、`patch.rs` 改动单、`tree.rs` 找主题、`ojson.rs` 保序 JSON） |
+| `activate.rs` | 激活：一句话找脉上相关的点（Pith 对话和 `pith_activate` 共用），见[激活](#激活) |
+| `maps/` | 思维导图，见[思维导图](#思维导图)：`mod.rs` 存取（列表、读、建、存、改名、删、收图片、路径检查）；`package.rs` `.xmind` 导入导出；`xmind8.rs` XMind 8 老图转成 `content.json`；`outline.rs` 导出 `.mm`、OPML、Markdown；`sources.rs` 挂原文（候选、只在挂的几本里找、编号归哪本）；`agent.rs` 给 Agent 读改（`markdown.rs` 画布 ↔ 带编号的 Markdown 合并、`patch.rs` 改动单、`tree.rs` 找主题和结构校验、`ojson.rs` 保序 JSON） |
 | `gateway/` | 模型网关：四种线协议、预设、价格、密钥、记账、`port`（排版用）、`mock` |
 | `harness/` | Agent 循环、固定工具（`tools/table.rs`）、权限（`perms`）、ASK 卡、计算、`brain`（模拟模型） |
 | `chat/` | 对话：存、一回回答、实时状态、证据账、引用编号、压缩、`changes/`（写工具怎么做怎么撤）、写成 Markdown（`export`）、说明书 |
@@ -65,11 +66,11 @@
 
 ## 通用规矩
 
-- 命令返回 `Result<T, String>`，错误是给用户看的中文。命令清单以 `shared/ipc.ts` 为准，Rust 一侧在各模块 `commands.rs`，两边一一对应。
+- 命令返回 `Result<T, String>`，错误是给用户看的中文。前端调用都在 `shared/ipc.ts`；Rust 一侧注册以 `lib.rs` 的 `generate_handler!` 为准（多数在各模块的 `commands.rs`，脉在 `graph.rs`，导图在 `maps/mod.rs`、`maps/sources.rs`，退出存盘的回执在 `window.rs`），两边一一对应。
 - 数据库命令是 `#[tauri::command(async)]`；改内容的命令提交后更新搜索索引。
 - 数据库打不开 App 照常启动，界面显示原因。退出时 `AppState::close` 把 WAL 并回主库，退出后的 `library.db` 单独拷走也完整。
 - 索引和 PDF 文字库的挂载名与重建规则见[数据结构](schema.md#数据目录)。
-- 界面只经 `rl-file://localhost/<附件 id>` 取文件，不暴露路径；只给 PDF 和图。网页的图、原文层的图是 `web-image/`、`kb-image/` 子路径，原文层的本机 PDF 是 `kb-file/`。
+- 界面只经 `rl-file://localhost/<附件 id>` 取文件，不暴露路径；只给 PDF 和图。网页的图、原文层的图是 `web-image/`、`kb-image/` 子路径，原文层的本机 PDF 是 `kb-file/`，导图的图是 `map-image/<导图名>/<resources 下的相对路径>`（见[思维导图](#思维导图)）。
 - 程序自己花钱的（排版的 `format_*_prepare`、转书的 `concept_text_prepare`）都是两段：先算要发什么、多少钱（不联网），确认后再调执行的命令。
 - 只影响显示的偏好（标签栏开合等）用 `useStoredState` 存 WebView 的 localStorage，不进库不进导出。
 - 弹层定位只用 `shared/controls.tsx` 的 `useAnchoredPop`；不用系统 `<select>`、`<datalist>`。藏着东西的外框用 `overflow: clip`，否则焦点落进藏着的面板会把整屏挪走。
@@ -81,15 +82,16 @@
 ## 窗口和开机自启
 
 - `window.rs` 在 setup 末尾显示主窗口。带 `--hidden` 且建成菜单栏图标时保持隐藏。无可见窗口时切到 `Accessory`，重新显示时切回 `Regular`。
+- 退出存盘：真要退出时（没有回答在跑，或对话框里点了「退出」），主窗口加载完（`on_page_load` 记着）就发事件 `app:flush`，在另一线程等前端调 `app_flushed`，最多 2 秒再退；主窗口不在或没加载完直接退，再按一次 ⌘Q 不再等。前端 `app/flush.ts`：各屏 `onFlush` 登记存盘函数，`App.tsx` 收到事件全部并行跑完（各自出错不挡别的）再回执；导图页登记「提交正在改的字 + 立即存盘」和写失败留下的待存稿。
 - `autostart.rs` 用 LaunchAgent 的 `<identifier>.autostart.plist` 表示开关，入口是 `autostart_status` 和 `autostart_set`。正式版写 `~/Library/LaunchAgents/`，其他构建写数据目录里的 `LaunchAgents/`。启动参数为 `--hidden`，App 挪过位置后刷新可执行文件路径。
 
 ## Studio 和原件
 
 - `studio.rs` 统一解析 Studio 位置，启动和换位置时补骨架。外部对话的 `AGY/`、`Other/` 按需创建。启动和恢复后由 `project::init::adopt` 认回项目。
 - 文献原件经 `originals::file` 读取，写入经 `stage` 和 `place`。网页和本机文件的原件走 `sources.rs`。命名、去重与找回规则见[数据决定](decisions/data.md#原件)。
-- `notes::commit_files` 统一提交笔记、对话摘要和 MCP 技能写入。拿 `notes::WriteGuard` 后拍快照、经 `.pith/.write-<日志号>/` 暂存并换入，失败换回。提交后记日志、更新索引。写锁用进程内的 `notes::WRITING` 和跨进程的 `flock`，磁盘位置见[数据结构](schema.md#studio)。
-- `studio_watch.rs` 用 `notify` 递归监听 Studio 根，Studio 之外的入库文件夹单独监听一层。事件把 `Notes/`、`Chats/`、`Skills/`、`Reports/`、`Maps/` 交给索引，`Library/` 交原件扫描；`Sources/` 先原件扫描（`sources::scan` 认回挪过的），再 `kb::layer::sync_paths` 只同步动过的路径；入库文件夹叫醒队列。节流、补扫和锁竞争见[文件监听](decisions/data.md#盯-studio-和入库文件夹)。
-- `studio_index.rs` 收 `Notes/`、`Chats/` 的 Markdown、`SKILL.md`、`Reports/**/*.md` 和 `Maps/`（`.md` 都收；`.json` 只收顶层的和 `content.json`，只取 `title`、`text`、`content`、`labels` 的字，主题挂的原文编号 `pith.refs` 写成 `[P12]`，题名是导图的名字），每份记下线的原样写法（`studio_links`）。按词找（`pith_search`、`studio_search`）只找笔记、对话、技能，报告和导图只给脉。词索引沿用 `search.rs` 的分词，向量只给笔记的 `claim`、`answers`，服务未就绪时先建词索引，30 秒后再补向量。查相似笔记取余弦相似度至少 0.75 的前 5 篇，向量不可用时按词取前 3 篇。
+- `notes::commit_files` 统一提交笔记、对话摘要和 MCP 技能写入。拿 `notes::WriteGuard` 后拍快照（`require_undo` 的写拍不成就不写），旧版复制进 `.pith/.write-<日志号>/`；原地改的新内容写在同目录的隐藏临时文件里、一次 `rename` 盖上去（正本没有不在的一刻），新建、改名的经暂存换入；失败用暂存的旧版换回。提交后记日志、更新索引。写锁用进程内的 `notes::WRITING` 和跨进程的 `flock`，磁盘位置见[数据结构](schema.md#studio)。
+- `studio_watch.rs` 用 `notify` 递归监听 Studio 根，Studio 之外的入库文件夹单独监听一层。事件按 `studio_index::TREES`（`Notes/`、`Chats/`、`Skills/`、`Reports/`、`Maps/`）交给索引，`Library/` 交原件扫描；`Sources/` 先 `sources::relocate` 认回挪过、改过名（含只改大小写）的原件，认回的新位置并进这一批，再 `kb::layer::sync_paths` 只同步动过的路径（大小写对不上的路径当不存在）；认回没扫完这一批留着 1.25 秒后重试，不往下同步；每领一份前看停止。原文同步成功发 `source-layer-synced`：叫醒 PDF 读字和向量后台，前端让 `["graph"]` 缓存作废；入库文件夹叫醒队列。节流、补扫和锁竞争见[文件监听](decisions/data.md#盯-studio-和入库文件夹)。
+- `studio_index.rs` 收 `Notes/`、`Chats/` 的 Markdown、`SKILL.md`、`Reports/**/*.md` 和 `Maps/<名>/content.json`（`Maps/` 下的 `.md`、包里别的文件不收，顶层单个 `Maps/<名>.json` 作兼容入口照收；只取 `title`、`text`、`content`、`labels` 的字，原文编号只从真主题的 `pith.refs` 读（`maps::sources::topic_refs`）、写成 `[P12]`，题名是导图的名字），每份记下线的原样写法（`studio_links`）。按词找（`pith_search`、`studio_search`）只找笔记、对话、技能；报告和导图供脉和激活用。词索引沿用 `search.rs` 的分词，向量只给笔记的 `claim`、`answers`，服务未就绪时先建词索引，30 秒后再补向量。查相似笔记取余弦相似度至少 0.75 的前 5 篇，向量不可用时按词取前 3 篇。
 - 监听发现外部改动才另记日志。同进程以 30 秒内的写入记录去重，跨进程以日志最近 60 秒的路径与内容哈希去重。`Chats/Pith/` 的导出由 `chat/export.rs` 在后台写，不计外部改动。
 
 ## 脉
@@ -104,20 +106,40 @@
 - 力照 d3-force：斥力 Barnes–Hut 四叉树（θ = 0.9），碰撞用网格，velocity Verlet。第一次打开预热分帧（每帧约 8 毫秒），冷下来后看全一次；冷了就停帧，只有交互、动画时才画。缩放 0.25–4，图大到 0.25 也装不下时下限放宽到刚好看全。
 - 名字：近层的、放大后中层的；按亮着的、悬停的、点大小依次占位，和已画的名字撞上就不画（几千个点时才用得上）。
 - 量帧：开发版 `?mock&graph=3000&perf`，页角出帧数，`window.__maiPerf.frames` 有每帧的模拟、绘制毫秒。3000 点 6199 线（无头 Chrome，2× 屏）：拖画布每帧约 2.5 毫秒，拖一个点约 6.7 毫秒，都是 60 帧；6000 点拖点约 14 毫秒。
-- 数据：`graph_get` 和 `graph_local` 用 react-query 缓存（键 `["graph", …]`），`studio-changed`、`library-changed`、对话答完时作废。
+- 数据：`graph_get` 和 `graph_local` 用 react-query 缓存（键 `["graph", …]`），`studio-changed`、`library-changed`、`source-layer-synced`、对话答完时作废。`graph::log` 在库锁外先读日志，再进锁现算（`build_with`、`local_with`）；邻接表一次建好（`Graph::links`），旧对话里写坏的编号跳过。Studio 更新引起的刷新按点的 key 找回还在的点亮，直接到终态、不重放动画；手动缩放、平移后取消待做的自动看全；画布尺寸为 0 或页面藏起时停帧、放掉拖拽，回来时把动画时间往后挪再接着走。
+- 卡片：导图点的标题经 `nav.openMap` 进导图页开这张（`Maps/` 顶层单个 `.json` 的兼容点照旧交给系统打开）；报告点暂时没有动作（打开成稿随 3.3.0）。
 
 ### 激活
 
-- `activate.rs`：一句话进来，四路候选——笔记向量、Studio 词索引（笔记、对话、报告、导图）、原文段落向量、原文段落按词——各取 12 条，按名次融合（RRF，k = 60）取前 16 条，送本机重排一批（低于 0.05 的丢掉）；向量或重排用不了就退回按词，`mode`、`reranked` 照实报。
-- 排序分三档：正常的；`as_of` 早于今天往前 12 个月的（标「截至 …，可能已经过时」）；被别的笔记 `supersedes` 的排最后、标「已被 … 推翻」，推翻它的那篇没进结果也补进来（标 `via: supersedes`）。
-- 前 3 个点各带脉上连着的最多 2 个（共不超过 5 个，标 `via: neighbor`、`of`）；原文邻居给它的第一段 `P` 编号。
-- Pith 对话：站主每一句发出前（`chat::body::activate_last`，接着写的一回不做）激活一次，结果包在 `<脉>…</脉>` 里放在那句前面，写进存下的 `sent`；界面看的 `text`、系统提示都不动，缓存照旧命中。只做一次（body 记 `activated`），Pith 自己的命令（`/init`）不做；什么都没找到、出错了不放。
-- MCP：`pith_activate`（免费、只读，默认对各家开）。真服务下 61 篇笔记约 0.24 秒（`real_activation_time`）。
+- `activate.rs`：一句话进来，四路候选——笔记向量、Studio 词索引（笔记、对话、报告、导图；先整句取最多 24 条文件命中，不够再按词补（`studio_index::query_kinds_loose`），整句的排前面；同一张导图、同一份报告合并后至多 12 个点）、原文段落向量、原文段落按词——各取至多 12 个，按名次融合（RRF，k = 60）取前 16 个送本机重排一批（低于 0.05 的丢掉），默认交回 8 个点。`mode`、`reranked` 照实报。
+- 时间：整次激活一个截止（`activate::BUDGET`，4 秒）。向量、重排只用已经开着的服务（`LocalModels::ready_within`，问一次最多等 2 秒，不冷启动），请求的超时按剩下的时间设（`embed_within`、`scores_within`）；向量来不及就只剩两路按词，重排来不及就照融合的顺序。
+- 排序分三档：正常的；`as_of` 过期的（标「截至 …，可能已经过时」）；被别的笔记 `supersedes` 的排最后、标「已被 … 推翻」，推翻它的那篇没进结果也补进来（标 `via: supersedes`）。`as_of` 按长度认年、年月、完整日期三种（月、日、闰年都校验），年补到年底、年月补到月底，早于今天往前 12 个月算过期（2 月 29 日往前一年取 2 月 28 日）；写坏的不算过期。
+- 截到上限：先按顺序收前两档；被推翻的只在推翻它的那篇已经留下、还有空位时才收，反复收到收不动为止，推翻它的那篇放不下就连旧的也不给。
+- 交回的点怎么读：笔记给编号，对话给路径，报告给命中那一章的路径，导图给导图名，原文给 `P` 编号。MCP 版末行提示笔记、对话、报告用 `pith_read`，导图用 `pith_map_read`（`map` 填导图名），原文编号用 `pith_read_source`。
+- 前 3 个点各带脉上连着的最多 2 个（共不超过 5 个，标 `via: neighbor`、`of`）：原文邻居给第一段 `P` 编号，报告邻居给它在索引里的第一章，导图邻居给导图名；截掉的点不由邻居加回来；被推翻的邻居只有推翻它的那篇在结果里才带，带上也标「已被 … 推翻」。
+- `<脉>` 整块用对话的估法（`agent::usage::estimate_tokens`）不超过 1500 token，按完整条目取舍，放不下的邻居整条不要；题名截到 80 字、位置截到 60 字、推翻名单最多列 3 篇。
+- Pith 对话：站主每一句发出前（`chat::body::activate_last`，接着写的一回不做）激活一次，结果包在 `<脉>…</脉>` 里放在那句前面，写进存下的 `sent`；界面看的 `text`、系统提示都不动，缓存照旧命中。只做一次（body 记 `activated`，写回在一个 `Tx` 里），Pith 自己的命令（`/init`）不做；什么都没找到、出错了不放；激活完已经点了停止就什么都不写。重答（`retry_in`）时字、命令、引用都没变就沿用原消息的 `body`（连 `sent`、`activated`），改了字才重新拼、重新激活。
+- MCP：`pith_activate`（免费、只读，默认对各家开）。真服务（向量、重排都开着）下 61 篇笔记约 0.47–0.62 秒（`real_activation_time`）。
+
+## 思维导图
+
+- 正本和字段见[数据结构](schema.md#导图正本)，为什么这样做见[导图决定](decisions/map.md)，vendor 里改过什么见 `src/vendor/simple-mind-map/PITH.md`。
+- 命令：`maps_list`、`map_read`、`map_create`、`map_save`、`map_rename`、`map_delete`、`map_image_put`、`map_import`、`map_export`（`maps/mod.rs`，导入导出的活在 `package.rs`），`map_source_candidates`、`map_source_search`、`map_refs`（`maps/sources.rs`）。
+- 路径：读写前从 Studio 根逐段查 `Maps`、导图文件夹、`resources`、目标文件都不是软链接（`studio_index::current`），打开时 `O_NOFOLLOW` 再比 dev / ino；取图交回已打开的那个文件。
+- 存：经 `notes::commit_files`，拿 Studio 写锁、拍快照、写日志；原地替换（旧版先复制进暂存，新内容写同目录的隐藏临时文件，一次 `rename` 盖上去，正本没有不在的一刻）。界面存盘拍不成快照照样存，这条日志撤不了；Agent 写（`pith_map_edit`、`pith_map_patch`）拍不成快照就报错不写。每次存带上次读到的戳（文件签名），对不上不写；存之前过结构校验，不过就退回一句原因。改名、删除先打开日志再动文件，日志写不成时报「已改名 / 已移到废纸篓，日志没写成」。
+- 名字：先去控制字符再裁空白；撞名加「 2」（太长先截）；只改大小写算改名；新建、Agent 新建、导入共用 `unique_name`。
+- 图片：`map_image_put` 收 png、jpg、jpeg、gif、webp，20 MiB 封顶（读之前先看长度），拿写锁。`rl-file://localhost/map-image/<导图名>/<文件>`：前端 `mapImageUrl` 只经 `convertFileSrc` 编码一次，`protocol.rs` 解一次；`<文件>` 是 `resources/` 下的相对路径，可带子文件夹；svg 也给，响应带 `Content-Security-Policy: sandbox`；地址不对、文件不在、软链接一律 404。
+- 导入（`package.rs`）：按原始条目名查，不收出包的路径（`..`、绝对路径）、隐藏文件、`__MACOSX`（不分大小写）、重名、只差大小写、父目录大小写不一、软链接条目；单个文件 200 MiB、合计 1 GiB、两万个条目封顶，流式写进暂存；XML、Markdown 建树 200 层封顶。整包在 `Maps/.import-<id>.pith-map.tmp` 里解包、转换、校验，一次 `rename` 成 `Maps/<名>/`；快照拍不成照样导入（这条日志撤不了），日志撤回把整个文件夹放进废纸篓；没导完的暂存下次导入时清。XMind 8：不同目录下同名的图各起唯一名字（`pic.png`、`pic 2.png`），缺的图计进「没带过来的」，元素按 XMind、XHTML、XLink、SVG 的命名空间认。
+- 导出：`.xmind` 把文件夹装回去；`manifest.json` 用 `ojson` 找到顶层 `file-entries` 补多出的图（没有这个键就在顶层加，别的字节不动），Pith 里新建的图新写 `metadata.json`、`manifest.json`。先写进排他创建、带 uid 的同目录临时文件，成了再 `rename`，失败只清这次的。`.mm`、OPML、Markdown 只导当前那张画布（序号越界报错）：字、备注、链接、标记、标签，画得出来的概要主题当作被概括范围所在父主题的子项排在后面；联系线、外框、样式、图不出。
+- Agent（`agent.rs`）：`pith_map_read` 交回 `rev`（正本戳 + 第几张 + 画布 id 的签名，正文第一行写明改的时候放进参数 `rev`）；`pith_map_edit` 改已有的图必须带，在写锁里核对，对不上交回 `stale`；`pith_map_patch` 的 `rev` 可选，带了就核对；`create` 不用带，收 `palette`（`ink` / `branches`）写进画布的 `pith.palette`。Markdown 合并认主题编号（id 开头 6 位起、撞了加长）：没写编号的行是新主题，没出现的编号连子主题删掉，行首行尾的空白不算改动；不认得的字段、样式、位置、图片、标记原样带着；写锁里读正本、合并、整份写回，日志记是哪家客户端，没变不写。Markdown 的字面转义：`\`、`[`、`<`、`^` 处处转义，行首的 `#`、`-`、`>` 转义，换行写 `<br>`；新主题可以自起 `^名字`，同一份稿里的概要、外框、联系线引用它；富文本标题字没变就不动 `attributedTitle`。改动单的值查白名单（尺寸只收数或「数字 + px / pt」，线宽可为 0、字号要大于 0；类名、结构名查枚举，收真图里有的 `handdrawn-*`），标题、备注、标签、联系线标题 4000 字封顶，整单 500 条、1 MiB。挪、删附着主题时，概要、外框的范围缩到剩下还在的主题，一个都不剩才删（连同指向被删概要的联系线）。改动单不设画布的布局选项。
+- 前端存盘（`save.ts`、`source.ts`）：停手 3 秒存（正在原位改字时先不带没提交的字），换图、离开、失焦、隐藏、关窗口、导出、退出前先提交再存；写和查在一把锁里排队；撤销栈 100 步。存被拒（戳不符），或窗口回到前台、收到 `studio-changed` 时查戳：本地没改就安静重读；本地有改就把当前稿（连等待期间新打的字）另存成「<原名> 冲突稿」（原名先截到 76 个字；图片逐张 `fetch` 再 `map_image_put`，拷不成的留原地址），再换成磁盘版，底部短状态「冲突，另存为 <新名>」，切图、导出不往下走。写失败的稿留在模块级的待存里，再进导图页、退出前先补存。打开时先解析、校验整份正本和目标画布，成了才换掉旧编辑器，不成留在原图；画布按 `sheet.id` 找，找不到退回下标（上次位置在 `localStorage` 的 `pith.map.last`）。
+- 布局选项：`xmind.ts` 读写，排版在 vendor 的 `layouts/Pith.js`（`opt.pith.align`、`opt.pith.balance`），平衡分界和放下避让是 `layout.ts` 的纯函数。自动平衡保持原顺序（前一段在右、后一段在左），按各枝高度（`max(自身高, 子枝高度和 + 间距)`）找两边高度差最小的分界；关平衡时把此刻右边的枝数写回 `right-number`，图不跳。分支自由布局开、主题层叠关时，放下的一枝整枝外框压到别的一级分支、游离主题或中心主题，就沿垂直于拖动的方向推到最近的空处（同一套 420ms 重排动效，减弱动效直接到位），并进同一步撤销；打开已有重叠的图不挪。子主题上单独设的结构原样带着，先不画。
 
 ## Pith 工具与 MCP
 
-- 两个 MCP 口共用 `pith_tools::mcp::request`。Pith 的十七件工具定义在 `pith_tools/specs/`，按 agent-engine 的 `ToolSpec` 校验参数和补默认值。Pith 工具自身不调语言模型。写工具的快照规则见[项目决定](decisions/project.md#studio-的快照)。
-- 清单为存笔记 `pith_save_note`、存技能 `pith_save_skill`、读技能 `pith_skills`、存对话 `pith_save_chat`、激活脉 `pith_activate`、搜 `pith_search`、读一个点 `pith_read`、读原文 `pith_read_source`、搜文献库 `pith_library_search`、取题录 `pith_citation`、合并笔记 `pith_merge_notes`、标取代 `pith_supersede`、列未整理对话 `pith_unsorted_chats`，导图的读 `pith_map_read`、改 Markdown `pith_map_edit`、改动单 `pith_map_patch`、在挂的原文里找 `pith_map_search`（3.2.0 第 8 期；改动单对外部各家默认关，`access.rs` 的 `OPT_IN`）。
+- 两个 MCP 口共用 `pith_tools::mcp::request`。Pith 工具定义在 `pith_tools/specs/`（这里是清单正本），按 agent-engine 的 `ToolSpec` 校验参数和补默认值。Pith 工具自身不调语言模型。写工具的快照规则见[项目决定](decisions/project.md#studio-的快照)，导图的见[思维导图](#思维导图)。
+- 一共 17 件：存笔记 `pith_save_note`、存技能 `pith_save_skill`、读技能 `pith_skills`、存对话 `pith_save_chat`、激活脉 `pith_activate`、搜 `pith_search`、读一个点 `pith_read`、读原文 `pith_read_source`、搜文献库 `pith_library_search`、取题录 `pith_citation`、合并笔记 `pith_merge_notes`、标取代 `pith_supersede`、列未整理对话 `pith_unsorted_chats`，导图的读 `pith_map_read`、改 Markdown `pith_map_edit`、改动单 `pith_map_patch`、在挂的原文里找 `pith_map_search`。
+- 默认开关（`access.rs`）：没存过开关的，免费的开、计费的关；`pith_map_patch` 对外部各家默认关（`OPT_IN`），所以外部客户端默认列出 16 件，站主打开改动单是 17 件，另加获准的引擎工具。`Family::Pith` 这一家的默认值两个导图写工具都开，但 Pith 自己的对话还用自带工具清单（`harness/tools/table.rs`，没有导图工具），换用这套工具在 3.4.0 第 2 期。
 - `pith_read_source` 给物理页码或段落位置。`passage` 配 `scope=chapter` 从该段读到章末，限长时返回 `next_passage`，用它作下一次的 `passage`。
 - 本机 MCP 用同一个可执行文件加 `--mcp`，标准输入输出逐行传 JSON-RPC。GUI 启动、换 Studio 时写 `pith-mcp` 启动脚本，非空的 `PITH_DATA_DIR` 一并写入。工具进程只打开现有库，缺库或待升级时请先开 App。每 5 秒看工具列表是否变化，变了发 `notifications/tools/list_changed`。
 - 引擎工具另由 `pith_tools/engine.rs` 调 `engine`。按家缓存可用清单，开关文件修改时间变化时清掉缓存。引擎的页图按 MCP 的 image 内容返回。调用与路径规则见[引擎工具转出](decisions/agent.md#引擎工具的开关和转出)。
@@ -195,14 +217,19 @@
 ## 原文、PDF、联网
 
 - 原文层只有一层（`kb::layer::home`），界面上没有页面，全自动进来：文献库 PDF 入库时 `kb::pdf::ensure` 建材料，后台读完字（`pdf::index` 调 `kb::pdf::on_pdf_ready`）再切块；解析好的书（`concept_texts`）是 `full` 材料；Studio `Sources/` 下能读的文件和存下的网页由 `kb::layer::sync`（启动和换 Studio 时全量）和 `sync_paths`（监听到的路径）同步，跳过隐藏文件、`.assets/`、软链接；对话里取回的网页存下就进（`kb::store::plant_web`）。
-- 本机文件原地读，不复制（`kb_files.path` 绝对、`copy_path` 相对 Studio）。改过的文件同一份材料重读；文件没了标 `missing_at`，材料和编号留着。
-- 检索：`kb::passages::sync` 切块 → `search.kb_fts`（按词）+ 后台补向量（`kb::index`）→ `kb::retrieve`（向量 40 块 + 按词 24 块，候选池 64，译本映射回原著，本机重排）。向量和重排只决定给谁看哪些段落，原文引用照旧确定性核对。本机服务不可用时退回按词，并告诉模型。
+- 本机文件原地读，不复制（`kb_files.path` 绝对、`copy_path` 相对 Studio）。改过的文件同一份材料重读：监听到的修改都会重读；启动补扫按大小和秒级修改时间跳过没变的（修改时间只存到秒，`kb/layer.rs`）。文件没了标 `missing_at`，材料和编号留着，原文面板标题后出缺失圆点、藏起打开原文件。
+- 认回（`sources::relocate`）：名字每一层和磁盘上的目录项一字不差、大小对才算在原位；修改时间和记下的不同还要内容哈希对上，否则先按内容找原来那份挪去了哪。一批认回在一个 `Tx` 里写，条件带原路径和 SHA，一行写不进整批不改；`kb_files.path` 跟着改。`files::at_path` 先认 `copy_path`。
+- 抽出的图：写、删都只在 `Sources/**/<名>.assets/` 里，每一层都查不是软链接（建文件夹前后各查一遍）。换图先写新图，事务里换引用，提交了才删旧图（`kb::images::Swap`），没提交只删这一轮写的；一份存不进只记日志，不挡整次同步。
+- 检索：`kb::passages::sync` 切块 → `search.kb_fts`（按词）+ 后台补向量（`kb::index`）→ `kb::retrieve`（向量 16 块 + 按词 12 块轮流放进候选池，池子 25 块一批送本机重排；译本映射回原著，限了范围（`search_in`）时对面那本不在范围里就不换过去、也不带它的对照）。向量和重排只决定给谁看哪些段落，原文引用照旧确定性核对。本机服务不可用时退回按词，并告诉模型。
 - 向量是派生数据，存 `search.db`，按「模型键/维数」分开存，段落变了重算；后台补（`kb::index::start`），不在启动时一次建完。
 - 同一来源 `(source_kind, source_ref)` 只有一份；重读是更新同一份，块按编号（`anchor`）对回，没改的块 id 不变、引用不断。
 - 本机文件、图、表格的读入走各自的引擎，入口在 `kb/files.rs`、`images.rs`、`tables.rs`；文件里抽出的图存进同名 `.assets/`。图片材料的识别走 engine-pdf 的本机 OCR。
 - 本机 PDF 只看不标注，模型用 `FILE-n` 读；文献库 PDF 用 `PDF-n`（附件号），只放行库里的。块不跨页，记物理页码。
 - 页码一律物理页码（从 1 起），页标签另给。
 - PDF 后台读字（`pdf::index`）逐页存、可续；扫描页本机识别。文字层碎成一两字一行的，开着 `pdfium` 用 PDFium 整行，仍碎当扫描页。
+- 同一路径换了内容：读之前、读完各核对一次 SHA-256，对不上就记「暂缺」，读完才发现的把这个 SHA 的页、目录、OCR、`pdf_fts` 删掉（`store::forget`），不标读完、不切块。旧段落切自哪份内容记在 `kb_files.meta.cut`，和现在的 SHA 不一样就不开文件，报「这份 PDF 换了内容，新的还没读完。」。
+- 暂缺（状态 `missing`）：读的时候文件不在或不是这份内容，一小时后再排；`Sources/` 里的文件回来（同步看到它没变或刚认回）马上再排（`store::missing_back`）。读完字没切成块的，下次 `layer::sync` 开头补切。
+- 文献库 PDF 失去附件时只清 `attachment_id`，段落、物理页码留着（`kb::pdf::detach_attachment`）。
 - 页图给能看图的模型（`gateway::images`）：存成文件，对话只记 SHA-256；一次请求最多带最近 16 张；看不了图的模型没有这些参数。
 - 联网只在 Rust 里：做法以 `web/mod.rs` 开头为准。只取这段对话里出现过的网址，engine-web 本机取（守 robots.txt，不取本机和内网），取不到照实说；不能搜。取回的页存进 `Sources/Web/`，段落进原文层。
 - 联网补全：只发标识和题名；没打开时 Rust 拒绝联网；后台一次一条，读库、联网、写库分开拿锁。

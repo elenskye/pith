@@ -58,6 +58,9 @@
 | simple-mind-map（复制进 `src/vendor/simple-mind-map/`） | 0.14.0-fix.3 | MIT | 思维导图编辑器（上游已停止维护，只取核心和要用的插件，Pith 改过的地方记在它的 `PITH.md`） | https://github.com/wanglin2/mind-map |
 | @svgdotjs/svg.js | 3.2.0 | MIT | 导图编辑器画 SVG | https://github.com/svgdotjs/svg.js |
 | quill / quill-delta / parchment | 2.0.3 / 5.1.0 / 3.0.0 | BSD-3-Clause | 导图主题的富文本标题 | https://github.com/slab/quill |
+| fast-diff（Quill 带进来） | 1.3.0 | Apache-2.0 | quill-delta 算差异 | https://github.com/jhchen/fast-diff |
+| lodash-es / lodash.clonedeep / lodash.isequal（Quill 带进来） | 4.18.1 / 4.5.0 / 4.5.0 | MIT | quill 用 lodash-es，quill-delta 用另两个 | https://github.com/lodash/lodash |
+| eventemitter3（Quill 带进来） | 5.0.4 | MIT | quill 的事件（和下一行导图库核心用的 4.0.7 是两份） | https://github.com/primus/eventemitter3 |
 | deepmerge / eventemitter3 / uuid | 1.5.2 / 4.0.7 / 9.0.1 | MIT | 导图编辑器的小依赖 | https://github.com/TehShrike/deepmerge 、https://github.com/primus/eventemitter3 、https://github.com/uuidjs/uuid |
 | @fontsource/lato | 5.3.0 | OFL-1.1 | 界面字 Lato，随 App 打包 | https://fontsource.org/fonts/lato |
 | @fontsource-variable/newsreader | 5.3.0 | OFL-1.1 | 读的字 Newsreader，随 App 打包 | https://fontsource.org/fonts/newsreader |

@@ -13,9 +13,9 @@
 
 | 位置 | 内容 | 备份 / 整库导出 |
 | --- | --- | --- |
-| `library.db` | 主库，下面所有表；版本在 `PRAGMA user_version`，WAL，`foreign_keys = ON` | 备份和导出都带 |
+| `library.db` | 主库，下面所有表；版本在 `PRAGMA user_version`，WAL，`foreign_keys = ON` | 备份带主库文件；整库导出不带文件，带转储的 `library.json`（见[约定](#约定)最后一条） |
 | `search.db` | 派生：文献库 FTS（`docs`）、原文层（`kb_fts`、`kb_vecs`）、PDF 页文字索引（`pdf_fts`）、Studio 文件记录（`studio_files`）、词索引（`studio_fts`）、笔记向量（`studio_vecs`）和脉的线的原样写法（`studio_links`）；删了重建，不写 migration，以 `search` 名 ATTACH；启动时版本（`search.rs` 的 `SEARCH_VERSION`，现在 6）或文档集合对不上就重建 | 不带 |
-| `pdf-text.db` | 派生但识别贵：每份 PDF 每页的字（`files`、`pages`、`outlines`、`ocr_lines`），按文件 SHA-256 存，同一文件的几个附件共用；`user_version`（现在 2）变了整个清空重读；以 `pdftext` 名 ATTACH；不和 `search.db` 合并是因为重建索引不该丢识别结果 | 不带 |
+| `pdf-text.db` | 派生但识别贵：每份 PDF 每页的字（`files`、`pages`、`outlines`、`ocr_lines`），按文件 SHA-256 存（`files.status`：`reading` / `done` / `locked` 要密码 / `failed` 打不开 / `missing` 暂缺），同一文件的几个附件共用；`user_version`（现在 2）变了整个清空重读；以 `pdftext` 名 ATTACH；不和 `search.db` 合并是因为重建索引不该丢识别结果 | 不带 |
 | `cache/text/<前2位>/<sha256>.txt` | 从网页、本机文件原件抽出来的正文，能从原件重抽 | 不带 |
 | `chat-images/` | 给模型看的页图，按 SHA-256 存 | 不带（能从 PDF 重画） |
 | `backups/`、`exports/` | 自动备份、整库导出 | 不进表 |
@@ -41,8 +41,8 @@
 | `LLM/` | 本机服务（向量、重排）的模型、清单、`llmctl.sh`，归站主，Pith 只读 |
 | `CLI/` | 命令行工具：`gcloud/`、`codex/`、`bin/`（工具软链接和本机 MCP 的 `pith-mcp` 脚本） |
 | `Notes/` | Markdown 笔记，见[写法](decisions/data.md#笔记) |
-| `Reports/<名>/` | 报告，一个文件夹一份。进 Studio 索引，只给脉用 |
-| `Maps/<名>/` | 思维导图，一张一个文件夹：正本 `content.json`（XMind 的 sheet 数组，Pith 自己的设置在 sheet、主题的 `pith` 字段），图片在 `resources/<内容哈希前 20 位>.<扩展名>`，正本里写 `xap:resources/…`。从 `.xmind` 导入的另带着包里别的文件（`metadata.json`、`manifest.json`、`Thumbnails/`、认不得的），导出时原样装回；附着主题在 Pith 里拖过的位置在主题的 `pith.position`；画布挂的原文在 `pith.sources`（脉上原文点的 key：`item:<条目 uid>`、`source:<材料 uid>`，顺序就是界面上的编号 1、2、3），主题挂的原文编号在 `pith.refs`（`["P12", "W3"]`）。别家放进来的顶层 `.md`、`.json` 也算一张。进 Studio 索引（只取 `title`、`text`、`content`、`labels` 的字，加 `pith.refs` 写成 `[P12]` 成线），只给脉用 |
+| `Reports/<名>/` | 报告，一个文件夹一份。进 Studio 索引，供脉和激活用；普通的 Studio 搜索（`pith_search`、⌘K）不找它 |
+| `Maps/<名>/` | 思维导图，一张一个文件夹（字段详见下面[导图正本](#导图正本)）。进 Studio 索引的只有 `Maps/<名>/content.json`（文件夹里别的文件、`.md` 都不算），外加顶层单个 `Maps/<名>.json` 作兼容入口；只取 `title`、`text`、`content`、`labels` 的字，真主题的 `pith.refs` 写成 `[P12]` 成线；供脉和激活用，普通的 Studio 搜索不找它 |
 | `Scripts/` | 本机 Agent 的可复用脚本，见 [Studio 技能](decisions/agent.md#studio-技能) |
 | `.pith/write.lock` | GUI 和 MCP 进程共用的 Studio 写锁 |
 | `.pith/log.jsonl` | Studio 写入及撤回日志。每行一项操作，路径对应内容哈希，删除用 `null` |
@@ -50,11 +50,26 @@
 
 导出范围见[整库导出和恢复](decisions/data.md#整库导出和恢复)。
 
+### 导图正本
+
+- `content.json`：XMind 的 sheet 数组（一张画布一项，`rootTopic` → `children.attached` / `detached` / `summary`），和 `.xmind` 包里的同一份。导入时一字不改；Pith 写过以后是一行紧凑的写法（空白不留），认不得的字段、键的顺序、重复键、数字和带转义字符串的原样写法都留着，改一处只动那一处（`maps/ojson.rs`）。存、导入、Agent 写之前查结构：每张画布有中心主题；主题是对象、`id` 非空且画布内不重复；`children` 各组是数组；概要的 `topicId` 指得到主题；主题最深 200 层。
+- 图片在 `resources/`：Pith 插的按内容 SHA-256 前 10 字节（20 位十六进制）起名，同一张图只存一份；导入的照包里的相对路径，可带子文件夹。正本里写 `xap:resources/…`。从 `.xmind` 导入的另带着包里别的文件（`metadata.json`、`manifest.json`、`content.xml`、`Thumbnails/`、认不得的），导出时原样装回。
+- 样式值（`style.properties`）一律写字符串，字号、边框粗细、线宽带 `pt`（照真 XMind 文件）；读时数字、字符串都认。
+- 画布选项用 XMind 自己的字段：
+  - 分支自由布局：sheet 的 `topicPositioning`（`free` / `fixed`）；旧的 `pith.free` 照认，改了换成它。
+  - 主题层叠：sheet 的 `topicOverlapping: "overlap"`，没有这个键就是不层叠；只在分支自由布局开着时有用。
+  - 同级对齐：中心主题 `style.properties["alignment-by-level"]`（`actived` / `inactived`；没写或 `inherited` 时看画布主题 `theme.centralTopic`）；子主题上的 `inherited` 原样留。时间线、鱼骨图不用它。
+  - 自动平衡：只对思维导图。中心主题 `structureClass` 是 `org.xmind.ui.map`（及顺时针、逆时针两种）为平衡，`org.xmind.ui.map.unbalanced` 为不平衡，这时 `rootTopic.extensions` 里 `provider` 为 `org.xmind.ui.map.unbalanced` 那条的 `right-number`（字符串）是右边的一级分支数；`right-number` 在任何结构下都读。
+  - 没动过的图这几个键一个不碰。
+- Pith 自己的在 sheet、主题的 `pith` 字段：画布的 `palette`（`ink` 纸墨 / `branches` 五色枝）、`background`、`compact`、`line`，画布挂的原文 `sources`（脉上原文点的 key：`item:<条目 uid>`、`source:<材料 uid>`，顺序就是界面上的编号 1、2、3）；主题的 `branchColor`、`fill`、`border`（语义色，样式里同时写当时的色值）、附着主题在 Pith 里拖过的位置 `position`、挂的原文编号 `refs`（`["P12", "W3"]`）。
+
 ## 表的地图（50 张）
+
+主库第 38 版共 50 张应用表（不算 SQLite 自己的 `sqlite_*`，`db.rs` 的测试数着）；整库导出剔掉过程表 `import_queue`，是 49 张。
 
 - 文献库：`items`、`item_fields`、`creators`、`item_relations`、`collections`、`collection_items`、`collection_attachments`、`collection_notes`、`tags`、`item_tags`、`attachment_tags`、`note_tags`、`annotation_tags`、`files`、`attachments`、`notes`、`annotations`、`reader_states`、`duplicate_dismissals`、`signatures`
 - 导入、补全、入库、设置：`import_runs`、`metadata_lookups`、`library_watch`、`import_queue`、`field_sources`、`settings`
-- Pith 工具：`tool_access` 按家族和工具保存开关，缺行时免费工具开、计费工具关。`tool_calls` 保存同一维度的累计调用次数和最近调用时间。`tool_clients` 按家族保存客户端最近自报的原名、首次和最近连接时间。三表都随库导出和恢复。引擎工具的存放位置见[引擎决定](decisions/engine.md)。
+- Pith 工具：`tool_access` 按家族和工具保存开关，缺行时免费工具开、计费工具关，外部各家的 `pith_map_patch` 也关（`access.rs` 的 `OPT_IN`）。`tool_calls` 保存同一维度的累计调用次数和最近调用时间。`tool_clients` 按家族保存客户端最近自报的原名、首次和最近连接时间。三表都随库导出和恢复。引擎工具的存放位置见[引擎决定](decisions/engine.md)。
 - 对话：`conversations`、`messages`、`chat_asks`、`chat_evidence`、`chat_summaries`、`prompts`
 - 原文层：`knowledge_bases`、`kb_materials`、`passages`、`kb_files`、`kb_images`、`web_pages`、`web_blocks`、`web_images`
 - 文本层（书）：`concept_texts`、`concept_units`、`concept_paragraphs`、`concept_alignments`、`concept_aligned_pairs`
@@ -84,8 +99,8 @@
 - 标注位置和 Zotero 同格式（`position` JSON，PDF 坐标 pt），迁移不转换；App 新建的标注 `source_key`、`import_run_id` 为空。Pith 自己的种类是 `shape`（`rects` 一个外框，加 `shape` = rectangle / ellipse / line / arrow、`width`，直线和箭头另有 `points`）。
 - `metadata_lookups.changes`（JSON）每处改动：`kind` = fill / conflict，`state` = applied / pending / accepted / ignored / undone / kept。设置键 `metadata.enabled`（没有 = 还没问过）、`metadata.auto`、`metadata.email`。
 - 字段来源 `field_sources.source` 优先级：站主（`user`）> 查到的 = 导入的 > 模型 > PDF 属性；没记来源但有值的当导入的。站主清空的字段也留一行 `user`（值空），谁都不再填。⌘Z 不记 `field_sources`、`import_queue`、`library_watch`。
-- 原文层：只有一层，`knowledge_bases` 只留一行「原文」，`kb_materials.kb_id` 都指它（`kb::layer::home`）；材料没有暂存、没有「进哪个库」。`passages` 的编号 `AUTOINCREMENT`、永不重用（`kb_fts` 的 rowid、`kb_vecs` 都按它）。同一来源只有一份，`(source_kind, source_ref)` 去重在代码里做，没有外键。`source_kind`：`web_page`、`file`、`attachment`、`concept_text` 等，`source_ref` 指回原来的东西（页 id、`kb_files.id`、附件 id、文本 uid）。原件没了标 `kb_files.missing_at`，材料和段落留着。`passages.attachment_id` 不挂外键：附件删了块还在，只是点不回阅读器。`kb_materials.chunking`：0 按空行切，1 引擎切。
-- Studio 索引（`search.db`，`studio_index.rs`）：`studio_files` 一份文件一行，`kind` 是 note / chat / skill / report / map；笔记头部的 `edits`、`as_of`、`supersedes`（多个用换行连起来）提成列；`created` 是建立时间（头部 `created` / `started` / `saved` / `date`，都没有就用文件的修改时间，脉按时间重放用）。`studio_links(path, kind, target)` 记线的原样写法（`wiki` 双链、`cite` 原文编号、`note` 对话写出的笔记），脉现算时才解析成点。`studio_fts` 三栏：题名（笔记连同头部 `answers`）、结论（`## 结论` / `## Conclusion` 下面那节，中英小标题同一栏，`markdown::section_key`）、正文，权重 8 : 4 : 1。
+- 原文层：只有一层，`knowledge_bases` 只留一行「原文」，`kb_materials.kb_id` 都指它（`kb::layer::home`）；材料没有暂存、没有「进哪个库」。`passages` 的编号 `AUTOINCREMENT`、永不重用（`kb_fts` 的 rowid、`kb_vecs` 都按它）。同一来源只有一份，`(source_kind, source_ref)` 去重在代码里做，没有外键。`source_kind`：`web_page`、`file`、`attachment`、`concept_text` 等，`source_ref` 指回原来的东西（页 id、`kb_files.id`、附件 id、文本 uid）。原件没了标 `kb_files.missing_at`，材料和段落留着。本机 PDF 的 `kb_files.meta.cut` 记段落切自哪份内容（SHA-256），和 `sha256` 不一样时旧段落不开原文件，等新内容读完重切。`passages.attachment_id` 不挂外键：附件删了块还在、物理页码照给，只是点不回阅读器。`kb_materials.chunking`：0 按空行切，1 引擎切。
+- Studio 索引（`search.db`，`studio_index.rs`）：`studio_files` 一份文件一行，`kind` 是 note / chat / skill / report / map；笔记头部的 `edits`、`as_of`、`supersedes`（多个用换行连起来）提成列；`created` 是建立时间（头部 `created` / `started` / `saved` / `date`，都没有就用文件的修改时间，脉按时间重放用）。`studio_links(path, kind, target)` 记线的原样写法（`wiki` 双链、`cite` 原文编号、`note` 对话写出的笔记），脉现算时才解析成点。`studio_fts` 三个索引栏：题名（笔记连同头部 `answers`）、结论（`## 结论` / `## Conclusion` 下面那节，中英小标题同一栏，`markdown::section_key`；小标题、围栏的认法和笔记校验同一套 `markdown::structure`，缩进超过 3 格的是代码）、正文，权重 8 : 4 : 1，另有不进索引的 `raw`（原样正文，取片段用）。`studio_vecs` 主键 `(path, slot)`：`slot` 是 `claim` 或 `answers`，笔记的 `claim` 一个向量、整组 `answers` 合成一个向量，分开存。报告和导图进这几张表，供脉和激活；`pith_search`、⌘K 只找笔记、对话、技能。
 - 联网网页：同一网址同样内容只存一页（`(final_url, sha256)`）；块 id 就是回答里的 `[W12]`；`web_blocks.key` 是 engine-web 的段落编号，重抓内容变了是新的一页、同一段 `key` 不变。
 - 文本层：重新解析保持 `concept_texts` 的 id、uid 不变，换掉 `units` / `paragraphs`、重算对齐。对齐是派生的：`concept_alignments.algorithm` 比 App 旧就用两份文本重算。`concept_aligned_pairs` 一对多、多对一写成多行。
 - 对话：`messages.parent_id`（0 = 一支的开头，NULL = 老消息按位置接前一条）+ `variant` 表示重答的分支，`conversations.leaf_id` 是正在看的那一支，`history()` 只走这一支。`messages.author` 给站主消息记 `you`，给助手回答记 `pith`。body 是 JSON，加字段不改表。`chat_evidence` 是派生的（回答存下时从 `transcript` 记）；表里是所有支的，「这一支读过的」从这一支的 `transcript` 现扫。压缩（`chat_summaries`）不改原消息，摘要块存下后不再变。
@@ -93,7 +108,7 @@
 - 回答 body 里不改表的项：`undo`（一回改了哪些文件）、`plan`、`refs`、`cites` 等，形状在对应代码里。
 - 入库：`import_queue` 是过程数据，整库导出不带，恢复后是空的；`library_watch.since` 恢复时改成恢复的时刻。
 - 设置键、磁盘路径一旦用过不改名（旧库、旧备份、整库导出按名字读），如 `metadata.*`、`model.defs` / `model.presets` / `model.slots`、`studio.home`。退役设置的处理见[数据决定](decisions/data.md#migration-和设置键)。
-- `0022` 重建 `passages`，`0032` 删旧事实调查的表和列。从第 33 版以前升级会经过 `0033`，删 13 张废弃表并清空研究数据。升至当前版本保留 `settings`（除 `chat_numbers:*`，对话配置按下一条迁移）、`prompts`、`signatures`，磁盘上的用户文件原地保留。`0034`、`0035` 增加 Studio 原件路径和大小相关列，`0036` 增加 [Pith 工具表](#表的地图50-张)。
+- `0022` 重建 `passages`，`0032` 删旧事实调查的表和列。从第 33 版以前升级会经过 `0033`，删 13 张废弃表并清空研究数据。升至当前版本保留 `settings`（除 `chat_numbers:*`，对话配置按下一条迁移）、`prompts`、`signatures`，磁盘上的用户文件原地保留。`0034`、`0035` 增加 Studio 原件路径和大小相关列，`0036` 增加 [Pith 工具表](#表的地图50-张)（表数见那一节开头）。
 - `0037_drop_roles.sql` 把 `roles` 中 `uid = 'pith'` 的提示词原文迁到 `chat.prompt`，清掉原有的 `model.slots.chat` 字段，再写入该行的非空预设。删 `roles` 表及四列（`conversations.role_uid`、`projects.preset`、`projects.suggest_handoff`、`web_pages.via`）。升级验证见[测试](testing.md#升级测试每次加-migration-都靠它)。
-- `0038_source_layer.sql` 把知识库并成原文层（站主定，旧材料不备份直接删）：删 `kind` 是 answer、note、excerpt、concept、report、wonder 的材料和 `source_kind = 'conversation'` 的（段落、图随材料级联删）；材料都并到 id 最小的库，别的库删掉，剩下那个改名「原文」；删表 `kb_members`、`kb_folders`，删列 `conversations.kbs`、`projects.kbs`、`kb_materials.stage`，删设置 `kb.v11`、`kb.inbox`。原文的段落编号不变。
-- 整库导出 `library.json` 是全部表的逐行转储，格式随导出时的版本；Word 引文数据存在 Word 文档自己的数据部件里，主库只提供 `items.uid` 与 CSL-JSON 导出。
+- `0038_source_layer.sql` 把知识库并成原文层（站主定）：退役的材料不单独另存，37 → 38 照常先做升级前的数据库备份（`before-v38`）。删 `kind` 是 answer、note、excerpt、concept、report、wonder 的材料和 `source_kind = 'conversation'` 的（段落、图随材料级联删）；材料都并到 id 最小的库，别的库删掉，剩下那个改名「原文」；删表 `kb_members`、`kb_folders`，删列 `conversations.kbs`、`projects.kbs`、`kb_materials.stage`，删设置 `kb.v11`、`kb.inbox`。原文的段落编号不变。
+- 备份是主库文件的副本。整库导出 `library.json` 是应用表的逐行转储（剔掉过程表 `import_queue` 和 SQLite 内部表，49 张），格式随导出时的版本；选 JSON 的原因见[数据决定](decisions/data.md#整库导出和恢复)。Word 引文数据存在 Word 文档自己的数据部件里，主库只提供 `items.uid` 与 CSL-JSON 导出。
