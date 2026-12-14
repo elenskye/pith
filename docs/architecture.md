@@ -95,10 +95,18 @@
 - 线：`link` 双链认笔记编号、文件名（不带 `.md`）、带路径的写法，文件名重了笔记优先；`cite` 把 `[P]`、`[W]` 编号经段落、网页块找到材料再找到点（正文、头部 `sources`、导图 JSON 里的字）；`wrote` 是对话头部 `notes` 写出的笔记。
 - 大小 = 编辑次数 + 被几个点连过来（同一个点只算一次）。编辑次数：笔记取头部 `edits`（至少 1）；报告、导图数 `.pith/log.jsonl` 里碰过那个文件夹的记录（撤回不算，至少 1）；原文、对话是 1。
 
+### 激活
+
+- `activate.rs`：一句话进来，四路候选——笔记向量、Studio 词索引（笔记、对话、报告、导图）、原文段落向量、原文段落按词——各取 12 条，按名次融合（RRF，k = 60）取前 16 条，送本机重排一批（低于 0.05 的丢掉）；向量或重排用不了就退回按词，`mode`、`reranked` 照实报。
+- 排序分三档：正常的；`as_of` 早于今天往前 12 个月的（标「截至 …，可能已经过时」）；被别的笔记 `supersedes` 的排最后、标「已被 … 推翻」，推翻它的那篇没进结果也补进来（标 `via: supersedes`）。
+- 前 3 个点各带脉上连着的最多 2 个（共不超过 5 个，标 `via: neighbor`、`of`）；原文邻居给它的第一段 `P` 编号。
+- Pith 对话：站主每一句发出前（`chat::body::activate_last`，接着写的一回不做）激活一次，结果包在 `<脉>…</脉>` 里放在那句前面，写进存下的 `sent`；界面看的 `text`、系统提示都不动，缓存照旧命中。只做一次（body 记 `activated`），Pith 自己的命令（`/init`）不做；什么都没找到、出错了不放。
+- MCP：`pith_activate`（免费、只读，默认对各家开）。真服务下 61 篇笔记约 0.24 秒（`real_activation_time`）。
+
 ## Pith 工具与 MCP
 
-- 两个 MCP 口共用 `pith_tools::mcp::request`。Pith 的十二件工具定义在 `pith_tools/specs/`，按 agent-engine 的 `ToolSpec` 校验参数和补默认值。Pith 工具自身不调语言模型。写工具的快照规则见[项目决定](decisions/project.md#studio-的快照)。
-- 清单为存笔记 `pith_save_note`、存技能 `pith_save_skill`、读技能 `pith_skills`、存对话 `pith_save_chat`、搜 `pith_search`、读一个点 `pith_read`、读原文 `pith_read_source`、搜文献库 `pith_library_search`、取题录 `pith_citation`、合并笔记 `pith_merge_notes`、标取代 `pith_supersede`、列未整理对话 `pith_unsorted_chats`。
+- 两个 MCP 口共用 `pith_tools::mcp::request`。Pith 的十三件工具定义在 `pith_tools/specs/`，按 agent-engine 的 `ToolSpec` 校验参数和补默认值。Pith 工具自身不调语言模型。写工具的快照规则见[项目决定](decisions/project.md#studio-的快照)。
+- 清单为存笔记 `pith_save_note`、存技能 `pith_save_skill`、读技能 `pith_skills`、存对话 `pith_save_chat`、激活脉 `pith_activate`、搜 `pith_search`、读一个点 `pith_read`、读原文 `pith_read_source`、搜文献库 `pith_library_search`、取题录 `pith_citation`、合并笔记 `pith_merge_notes`、标取代 `pith_supersede`、列未整理对话 `pith_unsorted_chats`。
 - `pith_read_source` 给物理页码或段落位置。`passage` 配 `scope=chapter` 从该段读到章末，限长时返回 `next_passage`，用它作下一次的 `passage`。
 - 本机 MCP 用同一个可执行文件加 `--mcp`，标准输入输出逐行传 JSON-RPC。GUI 启动、换 Studio 时写 `pith-mcp` 启动脚本，非空的 `PITH_DATA_DIR` 一并写入。工具进程只打开现有库，缺库或待升级时请先开 App。每 5 秒看工具列表是否变化，变了发 `notifications/tools/list_changed`。
 - 引擎工具另由 `pith_tools/engine.rs` 调 `engine`。按家缓存可用清单，开关文件修改时间变化时清掉缓存。引擎的页图按 MCP 的 image 内容返回。调用与路径规则见[引擎工具转出](decisions/agent.md#引擎工具的开关和转出)。
