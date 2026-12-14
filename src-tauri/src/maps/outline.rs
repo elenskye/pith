@@ -1,17 +1,23 @@
 //! 导出成别的软件认得的大纲（3.2.0 第 7 期）：Markdown、OPML、FreeMind 的 `.mm`。只导一张画布。
 //!
-//! 这三种只装得下树：主题的字、备注、链接、标签、标记（问号、星这几种常见的），游离主题接在后面；
+//! 这三种只装得下树：主题的字（带挂的原文编号）、备注、链接、标签、标记（问号、星这几种常见的），游离主题接在后面；
 //! 概要、外框、联系线、样式、图片装不下，不写。
 
 use serde_json::Value;
 
+/// 主题的字（几行连成一行），后面接挂的原文编号 [P12]（`pith.refs`，3.2.0 第 8 期）
 fn title(t: &Value) -> String {
     let s = t.get("title").and_then(Value::as_str).unwrap_or_default();
-    s.split(['\n', '\r'])
+    let mut out = s
+        .split(['\n', '\r'])
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    for r in t.pointer("/pith/refs").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).filter(|r| is_ref(r)) {
+        out.push_str(&format!(" [{r}]"));
+    }
+    out
 }
 
 fn note(t: &Value) -> Option<String> {
@@ -100,10 +106,7 @@ fn restore_refs(s: &str) -> String {
     out
 }
 
-fn is_ref(s: &str) -> bool {
-    let mut c = s.chars();
-    matches!(c.next(), Some('P' | 'W')) && s.len() > 1 && c.all(|ch| ch.is_ascii_digit())
-}
+use super::tree::is_ref;
 
 fn md_note(out: &mut String, t: &Value, indent: &str) {
     if let Some(n) = note(t) {

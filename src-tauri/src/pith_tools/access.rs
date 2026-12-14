@@ -13,8 +13,11 @@ fn paid(spec: &ToolSpec) -> bool {
     matches!(spec.cost, Cost::Metered { .. })
 }
 
-fn enabled(spec: &ToolSpec, setting: Option<bool>) -> bool {
-    setting.unwrap_or_else(|| !paid(spec))
+/// 外部各家默认关着、站主在设置里打开才给的工具：改导图的改动单（3.2.0 第 8 期，外部 Agent 默认只拿 Markdown 那个）
+const OPT_IN: [&str; 1] = ["pith_map_patch"];
+
+fn enabled(spec: &ToolSpec, family: Family, setting: Option<bool>) -> bool {
+    setting.unwrap_or_else(|| !paid(spec) && (family == Family::Pith || !OPT_IN.contains(&spec.name.as_str())))
 }
 
 pub(super) fn writes(spec: &ToolSpec) -> bool {
@@ -37,7 +40,7 @@ pub(super) fn enabled_tools(
         .map_err(err)?;
     Ok(manifest()
         .iter()
-        .filter(|spec| enabled(spec, settings.get(&spec.name).copied()))
+        .filter(|spec| enabled(spec, family, settings.get(&spec.name).copied()))
         .collect())
 }
 
@@ -48,7 +51,7 @@ pub(super) fn allow_call(c: &Connection, family: Family, spec: &ToolSpec) -> Res
          SELECT ?1, ?2, 1, ?3
          WHERE COALESCE((SELECT enabled FROM tool_access WHERE family = ?1 AND tool = ?2), ?4) <> 0
          ON CONFLICT(family, tool) DO UPDATE SET calls = calls + 1, last_at = excluded.last_at",
-        params![family.slug(), spec.name, now_iso(), enabled(spec, None)],
+        params![family.slug(), spec.name, now_iso(), enabled(spec, family, None)],
     )
     .map(|count| count != 0)
     .map_err(err)
@@ -103,10 +106,10 @@ fn matrix(c: &Connection, data: &std::path::Path) -> Result<Matrix, String> {
         .map_err(err)?
         .collect::<Result<HashMap<_, _>, _>>()
         .map_err(err)?;
-    let families: Vec<_> = Family::ALL
-        .into_iter()
-        .filter(|f| *f != Family::Pith)
-        .map(|f| FamilyRow {
+    let kinds: Vec<Family> = Family::ALL.into_iter().filter(|f| *f != Family::Pith).collect();
+    let families: Vec<_> = kinds
+        .iter()
+        .map(|&f| FamilyRow {
             slug: f.slug(),
             label: f.label(),
             seen: clients.contains_key(f.slug()),
@@ -137,14 +140,15 @@ fn matrix(c: &Connection, data: &std::path::Path) -> Result<Matrix, String> {
             paid: paid(spec),
             cells: families
                 .iter()
-                .map(|f| {
+                .zip(&kinds)
+                .map(|(f, &family)| {
                     let (setting, calls) = settings
                         .get(&(f.slug.into(), spec.name.clone()))
                         .copied()
                         .unwrap_or_default();
                     Cell {
                         family: f.slug,
-                        enabled: enabled(spec, setting),
+                        enabled: enabled(spec, family, setting),
                         calls,
                     }
                 })
@@ -207,15 +211,31 @@ mod tests {
     #[test]
     fn metered_tools_default_off() {
         let mut spec = manifest()[0].clone();
-        assert!(enabled(&spec, None));
-        assert!(!enabled(&spec, Some(false)));
+        assert!(enabled(&spec, Family::Claude, None));
+        assert!(!enabled(&spec, Family::Claude, Some(false)));
         spec.cost = Cost::Metered {
             service: "test".into(),
             unit: "page".into(),
             usd_per_unit: 0.01,
         };
-        assert!(!enabled(&spec, None));
-        assert!(enabled(&spec, Some(true)));
+        assert!(!enabled(&spec, Family::Claude, None));
+        assert!(enabled(&spec, Family::Claude, Some(true)));
+    }
+
+    #[test]
+    fn map_patch_is_opt_in_for_outside_agents() {
+        let patch = spec("pith_map_patch").unwrap();
+        let edit = spec("pith_map_edit").unwrap();
+        for family in Family::ALL.into_iter().filter(|f| *f != Family::Pith) {
+            assert!(!enabled(patch, family, None));
+            assert!(enabled(patch, family, Some(true)));
+            assert!(enabled(edit, family, None));
+        }
+        assert!(enabled(patch, Family::Pith, None));
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE tool_access (family TEXT, tool TEXT, enabled INTEGER, PRIMARY KEY (family, tool));").unwrap();
+        let names: Vec<_> = enabled_tools(&c, Family::Claude).unwrap().into_iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"pith_map_edit") && !names.contains(&"pith_map_patch"));
     }
 
     #[test]

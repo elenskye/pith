@@ -1,6 +1,7 @@
 import { useState, type CSSProperties } from "react";
 import { Mark } from "@/shared/marks";
 import type { MapEditor, TopicSelection } from "./editor";
+import { SourceChips, type AttachedSource } from "./MapSources";
 import type { Background, BranchColor, Line, MapPalette, Marker, Structure, Swatch, TopicStyle } from "./xmind";
 
 const structures: [Structure, string][] = [
@@ -48,7 +49,10 @@ function Swatches<T extends Swatch | Background | "auto">({ label, options, acti
   </div>;
 }
 
-export function MapFormat({ map, selection, visible, busy }: { map: MapEditor; selection: TopicSelection[]; visible: boolean; busy: boolean }) {
+export function MapFormat({ map, selection, visible, busy, books, toggleSource, openHang }: {
+  map: MapEditor; selection: TopicSelection[]; visible: boolean; busy: boolean; books: AttachedSource[];
+  toggleSource(key: string): void; openHang(): void;
+}) {
   const [tab, setTab] = useState<"style" | "canvas">("style");
   const all = (matches: (topic: TopicSelection) => boolean) => !!selection.length && selection.every(matches);
   const rootOnly = all((topic) => topic.root);
@@ -128,6 +132,11 @@ export function MapFormat({ map, selection, visible, busy }: { map: MapEditor; s
       </fieldset>
     </div>
     <div id="m-p-canvas" role="tabpanel" aria-labelledby="m-tab-canvas" hidden={tab !== "canvas"}>
+      <section className="pith-panel-grp">
+        <h3 className="pith-panel-grp-h">原文</h3>
+        {!!books.length && <SourceChips books={books} className="tm-panel-sources" pressed={(key) => map.highlightedSource === key} toggle={toggleSource} />}
+        <button className="pith-button pith-button--quiet pith-button--s" onClick={openHang}>挂原文…</button>
+      </section>
       <section className="pith-panel-grp">
         <h3 className="pith-panel-grp-h">结构</h3>
         <StructureButtons value={map.structure} choose={(value) => { map.structure = value; }} />

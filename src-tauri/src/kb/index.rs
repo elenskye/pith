@@ -85,17 +85,31 @@ pub fn update(c: &Connection, changed: &[(i64, String, String)], gone: &[i64]) -
 
 /// 按词找：（块 id, bm25，越小越相关）
 pub fn keyword(c: &Connection, q: &str, limit: usize) -> Result<Vec<(i64, f64)>, String> {
+    keyword_in(c, q, limit, None)
+}
+
+/// 范围（材料 id）里的 SQL 条件；没给范围就是空的
+fn scope_sql(scope: Option<&[i64]>) -> String {
+    match scope {
+        None => String::new(),
+        Some(ids) => format!(" AND p.material_id IN ({})", if ids.is_empty() { "NULL".to_string() } else { ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",") }),
+    }
+}
+
+/// 只在这几份材料里按词找（导图挂上的原文，3.2.0 第 8 期）
+pub fn keyword_in(c: &Connection, q: &str, limit: usize, scope: Option<&[i64]>) -> Result<Vec<(i64, f64)>, String> {
     c.execute_batch(FTS).map_err(err)?;
+    let only = scope_sql(scope);
     let p = crate::search::parse_query(q);
     if p.fts.is_empty() && p.literals.is_empty() {
         return Ok(Vec::new());
     }
     let mut args: Vec<rusqlite::types::Value> = Vec::new();
     let mut sql = if p.fts.is_empty() {
-        format!("SELECT p.id, 0.0 FROM passages p WHERE p.role IN {SEARCHABLE}")
+        format!("SELECT p.id, 0.0 FROM passages p WHERE p.role IN {SEARCHABLE}{only}")
     } else {
         args.push(p.fts.join(" ").into());
-        format!("SELECT p.id, bm25(kb_fts) FROM search.kb_fts f JOIN passages p ON p.id = f.rowid WHERE kb_fts MATCH ?1 AND p.role IN {SEARCHABLE}")
+        format!("SELECT p.id, bm25(kb_fts) FROM search.kb_fts f JOIN passages p ON p.id = f.rowid WHERE kb_fts MATCH ?1 AND p.role IN {SEARCHABLE}{only}")
     };
     for lit in &p.literals {
         args.push(lit.clone().into());
@@ -111,7 +125,7 @@ pub fn keyword(c: &Connection, q: &str, limit: usize) -> Result<Vec<(i64, f64)>,
     if found.len() < limit
         && let Some(loose) = crate::search::loose_query(q)
     {
-        let sql = format!("SELECT p.id, bm25(kb_fts) FROM search.kb_fts f JOIN passages p ON p.id = f.rowid WHERE kb_fts MATCH ?1 AND p.role IN {SEARCHABLE} ORDER BY 2, p.id LIMIT {}", limit.max(1));
+        let sql = format!("SELECT p.id, bm25(kb_fts) FROM search.kb_fts f JOIN passages p ON p.id = f.rowid WHERE kb_fts MATCH ?1 AND p.role IN {SEARCHABLE}{only} ORDER BY 2, p.id LIMIT {}", limit.max(1));
         for hit in run(&sql, vec![loose.into()])? {
             if found.len() >= limit {
                 break;
@@ -126,8 +140,13 @@ pub fn keyword(c: &Connection, q: &str, limit: usize) -> Result<Vec<(i64, f64)>,
 
 /// 按意思找：和问题的向量最像的块（块 id, 余弦），从高到低
 pub fn nearest(c: &Connection, model: &str, q: &[f32], keep: usize) -> Result<Vec<(i64, f32)>, String> {
+    nearest_in(c, model, q, keep, None)
+}
+
+/// 只在这几份材料里按意思找
+pub fn nearest_in(c: &Connection, model: &str, q: &[f32], keep: usize, scope: Option<&[i64]>) -> Result<Vec<(i64, f32)>, String> {
     c.execute_batch(VECS).map_err(err)?;
-    let sql = format!("SELECT p.id, p.text, v.sig, v.vec FROM search.kb_vecs v JOIN passages p ON p.id = v.passage_id WHERE v.model = ?1 AND p.role IN {SEARCHABLE}");
+    let sql = format!("SELECT p.id, p.text, v.sig, v.vec FROM search.kb_vecs v JOIN passages p ON p.id = v.passage_id WHERE v.model = ?1 AND p.role IN {SEARCHABLE}{}", scope_sql(scope));
     let mut st = c.prepare(&sql).map_err(err)?;
     let mut rows = st.query([model]).map_err(err)?;
     let mut scored: Vec<(i64, f32)> = Vec::new();

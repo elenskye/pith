@@ -355,6 +355,7 @@ mod tests {
         for (name, content) in [
             ("pith-curate", include_str!("pith_tools/skills/pith-curate.md")),
             ("pith-scripts", include_str!("pith_tools/skills/pith-scripts.md")),
+            ("pith-maps", include_str!("pith_tools/skills/pith-maps.md")),
         ] {
             let path = first.skills().join(name).join("SKILL.md");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
@@ -362,7 +363,7 @@ mod tests {
         }
         let mut names: Vec<_> = crate::plugins::user_skills(&first.skills()).into_iter().map(|skill| skill.name).collect();
         names.sort();
-        assert_eq!(names, ["pith-curate", "pith-scripts"]);
+        assert_eq!(names, ["pith-curate", "pith-maps", "pith-scripts"]);
 
         let removed = first.skills().join("pith-curate");
         std::fs::remove_dir_all(&removed).unwrap();

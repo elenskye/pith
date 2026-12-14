@@ -1,0 +1,28 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { passageTitle, refsWithoutSources } from "./refs.ts";
+
+test("拉入标题取第一句，认中英文标点和换行", () => {
+  for (const stop of ["。", "？", "！", "；", ".", "?", "!", ";", "\n", "\r\n"]) {
+    assert.equal(passageTitle(`  这是第一句${stop}这是第二句。`), "这是第一句");
+  }
+  assert.equal(passageTitle(" 分工，改变了工场 "), "分工，改变了工场");
+  assert.equal(passageTitle("\n  \t"), "");
+});
+
+test("标题超过四十个字才加省略号，按完整字符截取", () => {
+  const forty = "𠀀".repeat(40);
+  assert.equal(passageTitle(`${forty}。下一句`), forty);
+  assert.equal(passageTitle(`${forty}字。下一句`), `${forty}…`);
+});
+
+test("摘书只摘属于这些书的编号，保留原顺序和未知编号", () => {
+  const refs = ["P12", "W3", "P999", "W7", "P13", "P21"];
+  const sources = new Map([
+    ["P12", "item:wealth"], ["P13", "item:wealth"], ["P21", "item:work"],
+    ["W3", "source:workshop"], ["W7", "source:port"],
+  ]);
+  assert.deepEqual(refsWithoutSources(refs, new Set(["item:wealth", "source:workshop"]), sources), ["P999", "W7", "P21"]);
+  assert.deepEqual(refsWithoutSources(refs, new Set(), sources), refs);
+  assert.deepEqual(refs, ["P12", "W3", "P999", "W7", "P13", "P21"]);
+});

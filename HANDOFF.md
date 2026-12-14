@@ -4,7 +4,41 @@
 
 ## 现在（2026-12-14）
 
-- **3.2.0 第 7 期「`.xmind`」做完**（和第 5、6 期同一个会话；Rust 我写，编辑器 Codex 写、我审、改、在无头 Chrome 里拿你的 14 张真图走过）。正式版仍是 3.1.0，没装。
+- **3.2.0 第 8 期「挂书和 Agent 工具」做完**（和第 5–7 期同一个会话；Rust、工具、技能我写，导图上的挂原文界面 Codex 写、我审、改、在无头 Chrome 里走过）。正式版仍是 3.1.0，没装；下一期第 9 期审核和收尾（Fable）。
+- **做了什么**：
+  - **挂原文**（`maps/sources.rs`，命令 `map_source_candidates`、`map_source_search`、`map_refs`）：每张画布挂几本（文献库条目、`Sources/` 的网页和文件），记在画布的 `pith.sources`（脉上原文点的 key）。左上角一排编号小签，点一本把挂了它的主题点亮（再点、Esc 取消）；「+」、空白处右键、格式栏「画布」里挂和摘。主题右键「搜原文…」开一个小窗，只在挂的几本里找（`kb::retrieve::search_in` 带材料范围，本机向量加按词，不花钱），一段「拉进来」成子主题：首句作字（40 字内）、整段作备注、原文编号进 `pith.refs`；主题上编号是小方块，数字是挂的第几本，没挂的那本是空心。⌘Z 能撤。
+  - **编号成线**：`studio_index` 把导图主题的 `pith.refs` 写成 `[P12]` 进正文，脉里导图连到那段原文；导出 Markdown、OPML、`.mm` 时编号接在字后面。
+  - **四个 MCP 工具**（`pith_tools/maps.rs`、`specs/pith_map_*.json`）：`pith_map_read`（列导图；读一张画布成带编号的 Markdown 和挂着的原文）、`pith_map_edit`（交回整份 Markdown 合并，或 `create` 新建）、`pith_map_patch`（改动单：set / add / remove / move / link，字段和样式属性走白名单、值也查，整单全过才写，交回每条出错的序号、原样和原因）、`pith_map_search`（在挂的原文里找）。写都在写锁里读、合并、经 `commit_files` 拍快照写回，日志记是哪家，没变不写；外部各家默认看不到 `pith_map_patch`（`access.rs` 的 `OPT_IN`，设置 › Pith 工具里能开），Pith 自己两个都有。
+  - **Markdown 合并**（`maps/markdown.rs`）：主题编号是 id 开头 6 位起（撞了加长）；带编号的行只改字、备注、原文编号、挂在哪一枝，样式、手动位置、图、标记、认不得的字段原样；后面三节写游离、概要、外框、联系线；有错整份不写、每处带行号。
+  - **保序 JSON**（`maps/ojson.rs`）：Agent 改导图时整份读、改几处、写回，没动的键顺序和数字写法不变；`serde_json` 开了 `float_roundtrip`（不然长小数读进来末位会变）。
+  - **技能 `pith-maps`**（`pith_tools/skills/pith-maps.md`，和 `pith-curate` 一样启动时种进 `Studio/Skills/`，每个 Studio 一次）：一轮怎么走、Markdown 写法，读书笔记、课程和学科大纲、历史时间线、国家和制度剖析四类各自的结构、一级怎么分、要有什么、模板，样式怎么上。
+  - **Studio 根 `CLAUDE.md` 第 5 条**（直接改的正式 Studio，`~/Documents/Studio/CLAUDE.md`，原样备份在会话临时目录）：导图走 `pith_map_read` → `pith_map_edit`，样式用 `pith_map_patch`，编号用 `pith_map_search`，照技能 `pith-maps`；「导图的工具还没有」那半句删了，报告的照旧。
+  - **文档**：`decisions/map.md` 加「挂原文」「Agent 读改导图」两节；`architecture`（`maps/` 新文件、十七件工具、索引收编号）、`schema`（`pith.sources`、`pith.refs`）、`requirements`（挂原文、Agent 读改导图）；`ROADMAP` 状态行、「留给后面的」那一行、验收清单加「导图（3.2.0）」。
+
+### 自己定了什么（第 8 期）
+
+- 原文挂在画布上，不挂在整张导图上；存脉上原文点的 key（文献库条目一项、`Sources/` 每份一项），不存材料编号。主题存原文编号，不存书号，书号现算。
+- 外部 Agent 默认只拿 Markdown 那个工具，改动单要站主打开：这条是简报定的，我用「默认关、能开」做，没做成「永远没有」。
+- Markdown 里的主题编号用 id 的前几位、不另起短号：重读一次编号不变，Agent 记得住。中心主题不写编号也认。
+- 改动单可以给新主题自起编号（`id`），后面几条接着引用；挪动时游离和附着之间位置跟着换地方存（`position` ↔ `pith.position`）。
+- 「挂原文」弹窗去掉了 Codex 加的「取消」按钮（规则 0：退出走 ×、Esc、点外面）。
+- 技能四类的写法是我拟的（你说第 8 期后看），模板里的颜色只用 Pith 自己的 1–5 号枝色，不写色值。
+
+### 留给审核看的（第 8 期）
+
+- Markdown 合并改动时不报告「改了概要、外框、联系线」的细分，算进「改字」一类（`changed`）；数目只给 Agent 看。
+- `pith_map_edit` 交回的 Markdown 认得的是主题的「挂在哪一枝、第几个」，兄弟之间换顺序也算挪动（`moved` 不数同一层内换位置）。
+- 给外部 Agent 的四件工具在真客户端上没走过（Codex、Claude 桌面版）；`pith_tools` 的例子和本机 MCP 的测试走过。技能只在测试里种过，正式 Studio 要装了 3.2.0 才种进去。
+- 挂原文的界面在 `?mock` 里走过（四份合成原文）：小签、点亮、挂原文弹窗两组、搜「分工」四段、拉进来成子主题并选中、提示「拉进来了」；真文献库条目和 `Sources/` 原文没在真窗口里试（第 9 期真验收）。
+- 搜原文小窗会挡住被搜的那个主题，拉进来的子主题在窗后面；关了窗才看得到。
+
+### 这一期替掉的旧东西（第 8 期）
+
+- `kb::index::keyword`、`nearest` 和 `kb::retrieve::search` 改成带范围的 `*_in` 的包装，原来的调用不变。
+- `pith_tools::access::enabled` 多一个参数（哪一家）。
+
+### 第 7 期
+
 - **你给的是 14 个文件、15 张画布**（你说就这 14 个；Photography 一个文件两张画布），一共 2441 个主题、87 张图（png 49、svg 20、jpeg 16、jpg 2）。
 - **做了什么**：
   - **导入**（`src-tauri/src/maps/package.rs`，命令 `map_import`）：一次挑几张，原件只读；整包拆进 `Maps/<名>/`，`content.json` 一字不改，包里别的文件（`metadata.json`、`manifest.json`、`content.xml`、缩略图、`resources/`、认不得的）照原路径放着；导完弹「导入清单」（导图、主题、图片、联系线、概要和外框、没带过来的），一个「好」。出错的那张写原因、不挡别的；撞名加「 2」。
@@ -217,6 +251,8 @@
 - 留着没删（有理由）：`knowledge_bases` 表（见上）；`kb_materials.conversation_id` 列（旧数据迁移删了对话来的材料，列是空的，删列要重建表，不值）；`LoopId` 类型里的 `"write"`（前端，不影响）。
 
 ## 测试
+
+- **第 8 期**（12-14）：见下一行的检查。新 Rust 测试：`maps::tests` 里 Markdown 原样交回什么都不变、改字挪枝加删后样式、手动位置、标记、图、认不得的字段、联系线的控制点都在；Markdown 出错带行号、一处不写；改动单有两条不行整单不要、交回那两条（序号、原样、原因），合法的一单（改字号、加主题带编号、挪、连线、游离挪成附着、删联系线、改结构）对，概要外框范围跟着挪；经 `agent::patch` 写入、日志记客户端、能撤，被拒的那单一个字没写；索引把 `pith.refs` 记成 cite 线；大纲导出带编号；`ojson` 保序和小数；`access` 外部各家默认看不到 `pith_map_patch`、能开，Pith 自己有；`pith_tools` 例子四件都跑（含被拒的改动单）、本机 MCP 列 16 件、调被关的改动单报错；种技能三份。手动跑的 `real_xmind_round_trip`：14 个文件导入再导出逐字节一样，另加每份 `content.json` 经保序 JSON 读写逐字节一样、15 张画布转 Markdown 再原样交回什么都不变，过了。前端 113 个（Codex 加的：`pith.sources`、`pith.refs` 往返，拉进来的标题、摘书清编号）。无头 Chrome 见「留给审核看的（第 8 期）」。
 
 - **第 7 期**（12-14）：见下一行的检查；新 Rust 测试 `maps::tests`：合成的 `.xmind`（带出包的路径、`__MACOSX`、认不得的文件）导入后每个文件原样、导出逐字节一样、加图后 `manifest.json` 只补一项；Pith 新建的图导出补 `metadata.json`、`manifest.json`；XMind 8 老图逐项转对、「没带过来的」写对；三种大纲的内容和转义、导指定的画布。手动跑的 `real_xmind_round_trip`（`local/xmind/` 14 个文件）：导入再导出每个文件逐字节一样，三种大纲都能解析，过了。前端 107 个（新：八种结构、编号、多张画布交替改、14 张真图逐字往返、分支自由布局两种记法、附着主题的位置）。
 

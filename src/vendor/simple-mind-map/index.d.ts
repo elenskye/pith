@@ -34,6 +34,7 @@ export interface RenderData {
   tag?: { text: string; style: { fill: string; color: string; fontSize: number; height: number } }[];
   pithMarkers?: string[];
   pithNumber?: string;
+  pithRefs?: number[];
   dir?: "left" | "right";
   customTextWidth?: number;
 }
@@ -79,6 +80,7 @@ export interface Options {
   customHyperlinkJump(url: string): void;
   customNoteContentShow: { show(text: string, x: number, y: number, node: RenderNode): void; hide(): void };
   createNodePrefixContent(node: RenderNode): { el: HTMLElement; width: number; height: number } | null;
+  createNodePostfixContent(node: RenderNode): { el: HTMLElement; width: number; height: number } | null;
   hyperlinkIcon: Icon;
   noteIcon: Icon;
   customInnerElsAppendTo: HTMLElement;

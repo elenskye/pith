@@ -74,7 +74,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                 .iter()
                 .filter(is_pith)
                 .count(),
-            13
+            16
         );
         assert_eq!(
             request(&mut client, "tools/call", json!({"name":"pith_search","arguments":{"q":"抽样"}}))["result"]["isError"],
@@ -118,8 +118,11 @@ fn stdio_session_lists_calls_and_refreshes_access() {
 
         let reply = request(&mut client, "tools/list", json!({}));
         let tools = reply["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.iter().filter(is_pith).count(), 13);
-        for (tool, spec) in tools.iter().filter(is_pith).zip(manifest()) {
+        // 外部各家默认看不到改导图的改动单（3.2.0 第 8 期）
+        assert_eq!(tools.iter().filter(is_pith).count(), 16);
+        assert!(!tools.iter().any(|t| t["name"] == "pith_map_patch"));
+        let shown = manifest().iter().filter(|s| s.name != "pith_map_patch");
+        for (tool, spec) in tools.iter().filter(is_pith).zip(shown) {
             let rendered = spec.render(Detail::Full);
             assert_eq!(tool["name"], rendered.name);
             assert_eq!(tool["title"], rendered.title);
@@ -133,15 +136,18 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                     "pith_save_skill",
                     "pith_save_chat",
                     "pith_merge_notes",
-                    "pith_supersede"
+                    "pith_supersede",
+                    "pith_map_edit"
                 ]
                 .contains(&spec.name.as_str())
             );
         }
 
         // 先标取代，再合并同一套样例笔记。
-        let mut specs: Vec<_> = manifest().iter().collect();
+        let mut specs: Vec<_> = manifest().iter().filter(|s| s.name != "pith_map_patch").collect();
         specs.sort_by_key(|spec| spec.name == "pith_merge_notes");
+        let refused = request(&mut client, "tools/call", json!({"name":"pith_map_patch","arguments":{"map":"读书","ops":[{"op":"set","topic":"kid001","field":"folded","value":true}]}}));
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
         for spec in specs {
             let example = spec
                 .examples
@@ -180,7 +186,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         assert_eq!(merge.entry.hashes.get("Notes/简单抽样.md"), Some(&None));
         gui.with_db(|c| {
             let sql = "SELECT count(*) FROM tool_calls WHERE family = 'claude' AND calls = 1 AND last_at IS NOT NULL";
-            assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 13);
+            assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 16);
             Ok(())
         }).unwrap();
 
@@ -237,7 +243,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         );
         let list = request(&mut client, "tools/list", json!({}));
         let list = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.iter().filter(is_pith).count(), 12);
+        assert_eq!(list.iter().filter(is_pith).count(), 15);
         assert!(list.iter().all(|tool| tool["name"] != "pith_save_note"));
         let off = request(
             &mut client,

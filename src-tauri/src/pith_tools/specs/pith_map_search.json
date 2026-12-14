@@ -1,0 +1,117 @@
+{
+  "name": "pith_map_search",
+  "title": "在导图挂的原文里找",
+  "description": "只在一张画布挂着的原文（文献库条目、Sources 里的网页和文件）里找段落，交回原文编号，可写进主题行尾的 [P12]。",
+  "details": "本机按意思加按词找，不花钱。没挂原文时交回空，站主在导图上挂。读全文用 pith_read_source。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "map": {
+        "type": "string",
+        "description": "导图名（Studio/Maps 下的文件夹名）"
+      },
+      "sheet": {
+        "type": "integer",
+        "description": "第几张画布，从 1 起",
+        "minimum": 1,
+        "maximum": 200,
+        "default": 1
+      },
+      "q": {
+        "type": "string",
+        "description": "要找的意思或词"
+      },
+      "limit": {
+        "type": "integer",
+        "description": "最多几段",
+        "minimum": 1,
+        "maximum": 30,
+        "default": 8
+      }
+    },
+    "required": [
+      "map",
+      "q"
+    ]
+  },
+  "result": "段落：原文编号、书名、出处、原文。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "hits": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "passage": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "at": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "passage",
+            "source",
+            "title",
+            "at",
+            "text"
+          ]
+        }
+      }
+    },
+    "required": [
+      "hits"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "not_found",
+      "message": "找不到这张导图。",
+      "hint": "先用 pith_map_read 不带参数列出导图名。",
+      "retry": false
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio 或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "map": "读书",
+        "q": "抽样框"
+      },
+      "expect": {
+        "contains": "[P1]"
+      }
+    }
+  ]
+}

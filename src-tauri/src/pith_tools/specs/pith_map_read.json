@@ -1,0 +1,137 @@
+{
+  "name": "pith_map_read",
+  "title": "读导图",
+  "description": "不给 map 列出 Studio 的导图；给 map 交回一张画布的 Markdown（带主题编号）和挂着的原文。改之前先读。",
+  "details": "Markdown 写法：`# 中心主题 ^编号`，下面每个主题一行 `- 字 ^编号`，缩进两格是下一层；`> ` 开头的行是上一个主题的备注；行尾的 [P12] 是挂在主题上的原文编号。后面几节：`## 游离`（游离主题）、`## 概要`（`- ^甲..^乙 字 ^编号`）、`## 外框`（`- ^甲..^乙 字 ^编号`，整枝写 `- ^甲`）、`## 联系线`（`- ^甲 -> ^乙 字 ^编号`）。编号是主题 id 的开头几位。改字、改结构用 pith_map_edit 交回整份；改样式、位置用 pith_map_patch。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "map": {
+        "type": "string",
+        "description": "导图名（Studio/Maps 下的文件夹名）"
+      },
+      "sheet": {
+        "type": "integer",
+        "description": "第几张画布，从 1 起",
+        "minimum": 1,
+        "maximum": 200,
+        "default": 1
+      }
+    }
+  },
+  "result": "不给 map 时是导图列表；给了是这张画布的 Markdown、画布列表和挂着的原文。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "maps": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "modified": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "title",
+            "modified"
+          ]
+        }
+      },
+      "map": {
+        "type": "string"
+      },
+      "sheet": {
+        "type": "integer"
+      },
+      "sheets": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "sources": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "title"
+          ]
+        }
+      },
+      "markdown": {
+        "type": "string"
+      }
+    }
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "not_found",
+      "message": "找不到这张导图。",
+      "hint": "先用 pith_map_read 不带参数列出导图名。",
+      "retry": false
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio 或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {},
+      "expect": {
+        "contains": "读书"
+      }
+    },
+    {
+      "args": {
+        "map": "读书"
+      },
+      "expect": {
+        "contains": "# 国富论 ^root01"
+      }
+    },
+    {
+      "args": {
+        "map": "没有这张"
+      },
+      "expect": {
+        "error": "not_found"
+      }
+    }
+  ]
+}

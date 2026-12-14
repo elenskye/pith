@@ -107,15 +107,15 @@ struct StudioRow {
     created: String,
 }
 
-struct Material {
-    uid: String,
-    title: String,
-    created: String,
-    item: Option<(i64, String, String)>,
+pub(crate) struct Material {
+    pub(crate) uid: String,
+    pub(crate) title: String,
+    pub(crate) created: String,
+    pub(crate) item: Option<(i64, String, String)>,
 }
 
 /// 原文层的材料（id → 材料），带它属于的文献库条目（id、uid、题名）
-fn materials(c: &Connection) -> Result<BTreeMap<i64, Material>, String> {
+pub(crate) fn materials(c: &Connection) -> Result<BTreeMap<i64, Material>, String> {
     let mut st = c
         .prepare(
             "SELECT m.id, m.uid, m.title, i.id, i.uid, COALESCE(NULLIF(i.title, ''), m.title), m.created_at
@@ -139,7 +139,7 @@ fn materials(c: &Connection) -> Result<BTreeMap<i64, Material>, String> {
 }
 
 /// 原文编号 → 材料 id：`P123` 是块，`W12` 是网页的一段（那一页种进原文层的那份材料）
-fn cited_materials(c: &Connection, handles: &BTreeSet<String>) -> Result<HashMap<String, i64>, String> {
+pub(crate) fn cited_materials(c: &Connection, handles: &BTreeSet<String>) -> Result<HashMap<String, i64>, String> {
     let mut out = HashMap::new();
     let mut by_passage = c.prepare("SELECT material_id FROM passages WHERE id = ?1").map_err(err)?;
     let mut by_block = c

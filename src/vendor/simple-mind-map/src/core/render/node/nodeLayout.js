@@ -385,6 +385,9 @@ function layout() {
     textContentNested.add(this._textData.node)
     textContentOffsetX += this._textData.width + textContentMargin
   }
+  // Pith 的原文编号紧跟标题，放在链接、标签和备注之前。
+  const postfixOffsetX = this.mindMap.opt.pith && this._postfixData ? textContentOffsetX : null
+  if (postfixOffsetX !== null) textContentOffsetX += this._postfixData.width + textContentMargin
   // 超链接
   if (this._hyperlinkData) {
     this._hyperlinkData.node
@@ -446,10 +449,10 @@ function layout() {
       height: this._postfixData.height
     })
     foreignObject
-      .x(textContentOffsetX)
+      .x(postfixOffsetX ?? textContentOffsetX)
       .y((textContentHeight - this._postfixData.height) / 2)
     textContentNested.add(foreignObject)
-    textContentOffsetX += this._postfixData.width + textContentMargin
+    if (postfixOffsetX === null) textContentOffsetX += this._postfixData.width + textContentMargin
   }
   // 库后置内容
   this.mindMap.nodeInnerPostfixList.forEach(item => {

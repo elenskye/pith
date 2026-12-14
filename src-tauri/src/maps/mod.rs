@@ -15,9 +15,17 @@ use sha2::{Digest, Sha256};
 use crate::Studio;
 use crate::notes::{self, LogEntry, WriteGuard};
 
+pub mod agent;
+mod markdown;
+mod ojson;
 mod outline;
 pub mod package;
+mod patch;
+pub mod sources;
+mod tree;
 mod xmind8;
+
+pub use tree::is_ref;
 
 pub const CONTENT: &str = "content.json";
 const RESOURCES: &str = "resources";
@@ -136,6 +144,10 @@ pub fn read(studio: &Studio, name: &str) -> Result<MapDoc, String> {
 }
 
 fn entry(name: &str, action: &str) -> Result<LogEntry, String> {
+    entry_by(name, action, "pith")
+}
+
+fn entry_by(name: &str, action: &str, client: &str) -> Result<LogEntry, String> {
     Ok(LogEntry {
         id: crate::common::new_uid()?,
         at: crate::text::now_iso(),
@@ -144,7 +156,7 @@ fn entry(name: &str, action: &str) -> Result<LogEntry, String> {
         path: format!("Maps/{name}/{CONTENT}"),
         note: None,
         title: name.into(),
-        client: "pith".into(),
+        client: client.into(),
         model: String::new(),
         deleted: false,
         round: None,
@@ -161,6 +173,17 @@ fn write(
     existing: bool,
     action: &str,
 ) -> Result<(), String> {
+    write_by(data, studio, name, content, existing, entry(name, action)?)
+}
+
+fn write_by(
+    data: &Path,
+    studio: &Studio,
+    name: &str,
+    content: &str,
+    existing: bool,
+    log: LogEntry,
+) -> Result<(), String> {
     let target = folder(studio, name)?.join(CONTENT);
     let writes = [notes::Write {
         old: existing.then(|| target.clone()),
@@ -172,7 +195,7 @@ fn write(
         studio,
         &dir(studio),
         &writes,
-        entry(name, action)?,
+        log,
         false,
     )
     .map(|_| ())

@@ -178,6 +178,11 @@ struct Cand {
 
 /// 在原文里找段落。
 pub fn search(db: &impl Db, local: &LocalModels, query: &str, limit: usize) -> Result<Found, String> {
+    search_in(db, local, query, limit, None)
+}
+
+/// 只在这几份材料里找（`None` 是整个原文层）：导图挂上的原文（3.2.0 第 8 期）
+pub fn search_in(db: &impl Db, local: &LocalModels, query: &str, limit: usize, scope: Option<&[i64]>) -> Result<Found, String> {
     let q = query.trim();
     if q.is_empty() {
         return Err("要给搜索词。".into());
@@ -188,7 +193,7 @@ pub fn search(db: &impl Db, local: &LocalModels, query: &str, limit: usize) -> R
         return Ok(Found { mode: "keyword", note: Some("原文层里还没有材料。".into()), ..Default::default() });
     }
     let mut note: Option<String> = None;
-    let keyword = db.with(|c| index::keyword(c, q, TOP_KEYWORD))?;
+    let keyword = db.with(|c| index::keyword_in(c, q, TOP_KEYWORD, scope))?;
     // 按意思：本机向量模型能用、范围里有向量
     let mut semantic: Vec<(i64, f32)> = Vec::new();
     let mut mode = "keyword";
@@ -202,7 +207,7 @@ pub fn search(db: &impl Db, local: &LocalModels, query: &str, limit: usize) -> R
             } else {
                 match local.ensure(Svc::Embedding).and_then(|m| embed::embed(local, &m, &[q.to_string()], Some(QUERY_TASK)).map(|mut v| (m, v.remove(0)))) {
                     Ok((m, qv)) => {
-                        semantic = db.with(|c| index::nearest(c, &m.vec_tag(), &qv, TOP_SEMANTIC))?;
+                        semantic = db.with(|c| index::nearest_in(c, &m.vec_tag(), &qv, TOP_SEMANTIC, scope))?;
                         mode = "semantic";
                         if !todo.is_empty() {
                             note = Some(format!("语义索引还在建（{} / {} 段），没建到的这次只能按词找到。", total - todo.len(), total));

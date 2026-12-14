@@ -2,6 +2,7 @@
 pub(crate) mod access;
 pub(crate) mod engine;
 mod library;
+mod maps;
 pub(crate) mod mcp;
 pub(crate) mod remote;
 mod studio;
@@ -83,6 +84,26 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         "pith_unsorted_chats",
         include_str!("specs/pith_unsorted_chats.json"),
         studio::unsorted_chats,
+    ),
+    (
+        "pith_map_read",
+        include_str!("specs/pith_map_read.json"),
+        maps::read,
+    ),
+    (
+        "pith_map_edit",
+        include_str!("specs/pith_map_edit.json"),
+        maps::edit,
+    ),
+    (
+        "pith_map_patch",
+        include_str!("specs/pith_map_patch.json"),
+        maps::patch,
+    ),
+    (
+        "pith_map_search",
+        include_str!("specs/pith_map_search.json"),
+        maps::search,
     ),
 ];
 

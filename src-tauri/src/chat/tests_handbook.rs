@@ -75,7 +75,7 @@ fn builtin_skills_are_read_only_and_a_copy_can_be_edited() {
     let hb = book(&state);
     let mine = hb.skills.iter().find(|s| s.name == "write-skill").unwrap();
     assert_eq!((mine.body.as_str(), mine.description.as_str()), ("我自己的做法：先列提纲。", builtin.description.as_str()));
-    // 启动时种进来的 pith-curate、pith-scripts 不算
+    // 启动时种进来的 pith-curate、pith-maps、pith-scripts 不算
     assert_eq!(hb.skills.iter().filter(|s| s.origin == "user" && !s.name.starts_with("pith-")).count(), 2);
     let used = run::skills_for(&skills, None);
     assert!(used.iter().any(|s| s.name == "write-skill" && s.body == "我自己的做法：先列提纲。"));

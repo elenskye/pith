@@ -32,6 +32,61 @@ test("带全部元素的样例逐字段、逐键顺序往返", () => {
   assert.equal(JSON.stringify(result), JSON.stringify(sampleSheet));
 });
 
+test("原文顺序和主题编号逐字往返，单改只写所在的 pith 字段", () => {
+  const original = structuredClone(sampleSheet);
+  original.pith!.sources = ["item:wealth", "source:workshop"];
+  const division = original.rootTopic.children!.attached![0];
+  division.children!.attached![0].pith = { refs: ["P12", "W3"], custom: true };
+  division.children!.summary![0].pith = { refs: ["P12"] };
+  original.rootTopic.children!.detached![0].pith = { refs: ["P999"] };
+  const tree = fromXmind(original);
+  const branch = tree.root.attached[0];
+  assert.deepEqual(tree.sources, ["item:wealth", "source:workshop"]);
+  assert.deepEqual(branch.attached[0].refs, ["P12", "W3"]);
+  assert.deepEqual(branch.summary[0].refs, ["P12"]);
+  assert.deepEqual(tree.root.detached[0].refs, ["P999"]);
+  assert.equal(JSON.stringify(toXmind(tree, original)), JSON.stringify(original));
+
+  const expected = structuredClone(original);
+  tree.sources.reverse();
+  expected.pith!.sources!.reverse();
+  assert.equal(JSON.stringify(toXmind(tree, original)), JSON.stringify(expected));
+
+  tree.sources.reverse();
+  expected.pith!.sources!.reverse();
+  branch.attached[0].refs = ["W3"];
+  expected.rootTopic.children!.attached![0].children!.attached![0].pith!.refs = ["W3"];
+  assert.equal(JSON.stringify(toXmind(tree, original)), JSON.stringify(expected));
+});
+
+test("原文和编号清空时删除字段，空 pith 也删除", () => {
+  const original = newSheet("right");
+  const expected = structuredClone(original);
+  original.pith = { sources: ["item:wealth"] };
+  original.rootTopic.pith = { refs: ["P12"], custom: 1 };
+  const tree = fromXmind(original);
+  tree.sources = [];
+  tree.root.refs = [];
+  expected.rootTopic.pith = { custom: 1 };
+  assert.equal(JSON.stringify(toXmind(tree, original)), JSON.stringify(expected));
+
+  delete original.rootTopic.pith.custom;
+  delete expected.rootTopic.pith;
+  assert.equal(JSON.stringify(toXmind(tree, original)), JSON.stringify(expected));
+  assert.equal(JSON.stringify(toXmind(fromXmind(expected), expected)), JSON.stringify(expected));
+});
+
+test("从旧图新增原文和编号，只添加这两个字段", () => {
+  const original = structuredClone(sampleSheet);
+  const tree = fromXmind(original);
+  tree.sources = ["item:wealth"];
+  tree.root.refs = ["P12"];
+  const expected = structuredClone(original);
+  expected.pith!.sources = ["item:wealth"];
+  expected.rootTopic.pith = { refs: ["P12"] };
+  assert.equal(JSON.stringify(toXmind(tree, original)), JSON.stringify(expected));
+});
+
 test("改一个富文本主题的字只改该主题的标题字段", () => {
   const tree = fromXmind(sampleSheet);
   tree.root.attached[0].attached[1].title = "市场大小";

@@ -16,6 +16,7 @@ const EXCEPTIONS: [string, string][] = [
   ["reader/reader.css", ".rd-sig-type p {"],
   ["styles/tmap.css", "--tm-root-font: 20px;"],
   ["styles/tmap.css", "--tm-branch-font: 16px;"],
+  ["styles/tmap.css", "--tm-ref-font: 9.5px;"],
 ];
 
 const CLAMP = /clamp\((?:[^()]|\([^()]*\))*\)/g;

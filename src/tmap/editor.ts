@@ -3,7 +3,8 @@ import MindMap, { type EditMode, type Layout, type PithOptions, type RenderData,
 import RichText from "../vendor/simple-mind-map/src/plugins/RichText.js";
 import questionMark from "../vendor/pith/marks/markers/question.svg?raw";
 import starMark from "../vendor/pith/marks/markers/star.svg?raw";
-import { api, type MapImageInput } from "@/shared/ipc";
+import { api, type MapHit as Passage, type MapImageInput } from "@/shared/ipc";
+import { passageTitle, refsWithoutSources } from "./refs";
 import { applyTopicStyle, escapeHtml, fromXmind, htmlToTitle, newId, newTopic, toXmind, topicNumber, type Background, type BranchColor, type Line, type MapPalette, type MapTree, type Marker, type Point, type Structure, type Swatch, type Topic, type TopicStyle, type TopicStyleUpdate, type XmindSheet } from "./xmind";
 
 MindMap.usePlugin(RichText);
@@ -15,7 +16,7 @@ export interface MapImages {
 export type TopicSelection = {
   uid: string; title: string; style: TopicStyle & { branchColor?: BranchColor }; width?: number;
   root: boolean; detached: boolean; folded: boolean; childCount: number;
-  markers: string[]; href?: string; note?: string; labels: string[];
+  markers: string[]; href?: string; note?: string; labels: string[]; refs: string[];
   fill?: Swatch; border?: Swatch;
 };
 export type MapHit = { kind: "topic" | "boundary" | "relationship"; id: string };
@@ -125,6 +126,9 @@ export class MapEditor {
   private loadVersion = 0;
   private draft?: { node: RenderNode; text: string };
   private adjustedView = false;
+  private refSources = new Map<string, string>();
+  private refsReady: Promise<boolean>;
+  private highlight?: string;
 
   constructor(private el: HTMLElement, sheet: XmindSheet, private options: Options) {
     this.original = structuredClone(sheet);
@@ -144,6 +148,7 @@ export class MapEditor {
       maxTag: Infinity, textContentMargin: n("content-gap"),
       pithTextCommit: (node, html, mode) => this.finishEdit(node, html, mode),
       createNodePrefixContent: (node) => this.prefix(node),
+      createNodePostfixContent: (node) => this.refBadges(node),
       hyperlinkIcon: svgIcon('<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'),
       noteIcon: svgIcon('<path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10l6-6V5a2 2 0 0 0-2-2z"/><path d="M15 21v-4a2 2 0 0 1 2-2h4M7 8h10M7 12h6"/>'),
       customHyperlinkJump: (url) => { if (safeHref(url)) void api.openUrl(url).catch(console.error); },
@@ -178,6 +183,7 @@ export class MapEditor {
     el.addEventListener("contextmenu", this.contextMenu, { signal });
     el.addEventListener("dblclick", this.doubleClick, { signal });
     el.addEventListener("paste", this.paste, { signal, capture: true });
+    this.refsReady = this.resolveRefs();
   }
 
   get structure() { return this.tree.structure; }
@@ -220,6 +226,89 @@ export class MapEditor {
 
   commitText() { this.map.richText.hideEditText(); }
 
+  get sources() { return this.tree.sources; }
+  get highlightedSource() { return this.highlight; }
+
+  highlightSource(source?: string) {
+    this.highlight = source;
+    this.decorate();
+    this.options.onSelect(this.selection());
+  }
+
+  private async resolveRefs() {
+    const handles = [...new Set([...this.topics.values()].flatMap(({ topic }) => topic.refs))];
+    if (!handles.length) return true;
+    const version = this.loadVersion;
+    try {
+      const found = await api.mapRefs(handles);
+      if (this.destroyed || version !== this.loadVersion) return false;
+      for (const [ref, source] of Object.entries(found)) if (!this.refSources.has(ref)) this.refSources.set(ref, source);
+      this.redraw(false);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async setSources(sources: string[]) {
+    if (sources.length === this.sources.length && sources.every((source, index) => source === this.sources[index])) return true;
+    const removed = new Set(this.sources.filter((source) => !sources.includes(source)));
+    const version = this.loadVersion;
+    if (removed.size && !await this.refsReady) {
+      if (this.destroyed || version !== this.loadVersion) return false;
+      this.refsReady = this.resolveRefs();
+      if (!await this.refsReady) {
+        if (!this.destroyed && version === this.loadVersion) this.options.onError("编号读取失败");
+        return false;
+      }
+    }
+    if (this.destroyed || version !== this.loadVersion) return false;
+    this.commitText();
+    this.change(() => {
+      this.tree.sources = sources;
+      if (removed.size) for (const { topic } of this.topics.values()) {
+        topic.refs = refsWithoutSources(topic.refs, removed, this.refSources);
+      }
+    });
+    return true;
+  }
+
+  clearRefs(uid: string) {
+    const topic = this.topics.get(uid)?.topic;
+    if (topic?.refs.length) this.change(() => { topic.refs = []; });
+  }
+
+  pullPassage(uid: string, hit: Passage) {
+    const entry = this.topics.get(uid);
+    if (!entry || entry.kind === "summary" || !this.sources.includes(hit.source)) return false;
+    const { topic } = entry;
+    const existing = topic.attached.find((child) => child.refs.includes(hit.passage));
+    const learnedSource = this.refSources.get(hit.passage) !== hit.source;
+    this.refSources.set(hit.passage, hit.source);
+    if (existing) {
+      if (topic.folded) this.change(() => {
+        topic.folded = false;
+        this.selected = new Set([existing.uid]);
+      });
+      else {
+        this.select([existing.uid]);
+        if (learnedSource) this.redraw(false);
+      }
+      return false;
+    }
+    const child = newTopic(passageTitle(hit.text) || hit.passage);
+    child.note = hit.text;
+    child.refs = [hit.passage];
+    this.change(() => {
+      topic.folded = false;
+      topic.attached.push(child);
+      this.selected = new Set([child.uid]);
+    });
+    return true;
+  }
+
+  topicRect(uid: string) { return this.nodes.get(uid)?.group.node.getBoundingClientRect(); }
+
   load(sheet: XmindSheet, { keepView = false } = {}) {
     this.stopCamera();
     this.stopRelayout();
@@ -240,7 +329,10 @@ export class MapEditor {
       this.adjustedView = false;
     }
     this.fitNext = !keepView;
+    this.highlight = undefined;
+    this.refSources.clear();
     this.refresh(false);
+    this.refsReady = this.resolveRefs();
   }
 
   private change(edit: () => void, animate = true) {
@@ -276,6 +368,7 @@ export class MapEditor {
 
   private refresh(animate = true) {
     this.topics = locateTopics(this.tree.root);
+    if (this.highlight && !this.sources.includes(this.highlight)) this.highlight = undefined;
     for (const uid of this.selected) if (!this.topics.has(uid)) this.selected.delete(uid);
     if (this.relationFrom && !this.topics.has(this.relationFrom)) this.cancelRelation();
     this.redraw(animate);
@@ -321,6 +414,7 @@ export class MapEditor {
 
   private renderTree(): RenderTree {
     const { n, pith, raised, chart, tint, secondary, swatch } = this.look;
+    const sourceNumbers = new Map(this.sources.map((source, index) => [source, index + 1]));
     const render = (topic: Topic, depth: number, branch: number | undefined, detached = false, summary = false, number = "", dir?: RenderData["dir"]): RenderTree => {
       const { style, image } = topic;
       const branchColor = topic.branchColor ?? branch;
@@ -329,6 +423,14 @@ export class MapEditor {
       const radius = n(depth === 0 ? "root-radius" : "box-radius");
       const defaults = summary ? this.look.theme.generalization : depth === 0 ? this.look.theme.root : depth === 1 ? this.look.theme.second : this.look.theme.node;
       const rawImage = image ? this.options.images.url(image.src) : undefined;
+      const refNumbers = new Set<number>();
+      const missing = new Set<string>();
+      for (const ref of topic.refs) {
+        const source = this.refSources.get(ref);
+        const index = source && sourceNumbers.get(source);
+        if (index) refNumbers.add(index);
+        else missing.add(source ?? ref);
+      }
       const data: RenderData = {
         uid: topic.uid, text: topic.html ?? topic.title.split("\n").map((text) => `<p>${escapeHtml(text) || "<br>"}</p>`).join(""), richText: true, expand: true,
         pithPosition: depth && (detached || this.tree.free) ? topic.position : undefined, pithDetached: detached, pithUnderline: underline, pithLine: style.line, dir,
@@ -346,6 +448,7 @@ export class MapEditor {
         image: rawImage || undefined, imageSize: rawImage ? { custom: true, width: image?.width || n("image-width"), height: image?.height || n("image-height") } : undefined,
         hyperlink: topic.href && safeHref(topic.href) ? topic.href : undefined, note: topic.note || undefined,
         pithMarkers: Object.keys(markerSvg).filter((marker) => topic.markers.includes(marker)), pithNumber: number,
+        pithRefs: [...[...refNumbers].sort((a, b) => a - b), ...Array<number>(missing.size).fill(0)],
         tag: topic.labels.map((text) => ({ text, style: { fill: tint, color: secondary, fontSize: n("tag-font"), height: n("tag-height") } })),
       };
       if (!topic.folded && topic.attached.length) {
@@ -402,6 +505,22 @@ export class MapEditor {
       el.append(label);
     }
     return { el, width, height: n("mark-size") };
+  }
+
+  private refBadges(node: RenderNode) {
+    const refs = node.getData("pithRefs");
+    if (!refs?.length) return null;
+    const { n } = this.look;
+    const el = document.createElement("div");
+    el.className = "tm-refs";
+    el.setAttribute("aria-hidden", "true");
+    for (const number of refs) {
+      const badge = document.createElement("b");
+      badge.className = number ? "ref" : "ref is-missing";
+      if (number) badge.textContent = String(number);
+      el.append(badge);
+    }
+    return { el, width: n("ref-inset") + refs.length * n("ref-size") + (refs.length - 1) * n("content-gap"), height: n("ref-size") };
   }
 
   private afterRender() {
@@ -483,6 +602,7 @@ export class MapEditor {
       const topic = this.topics.get(uid)?.topic;
       if (!topic) return;
       const group = node.group;
+      group.node.classList.toggle("tm-source-dim", !!this.highlight && !topic.refs.some((ref) => this.refSources.get(ref) === this.highlight));
       group.findOne(".tm-node-decor")?.remove();
       const decor = group.group().addClass("tm-node-decor");
       const underline = node.getData("pithUnderline");
@@ -592,7 +712,7 @@ export class MapEditor {
       } : {};
       return [{ uid, title: topic.title, root: !parent, detached: kind === "detached", folded: topic.folded, childCount: topic.attached.length,
         style: { ...(node ? style : topic.style), branchColor: this.branchFor(topic).branchColor }, width: topic.width,
-        markers: [...topic.markers], href: topic.href, note: topic.note, labels: [...topic.labels], fill: topic.fill, border: topic.border }];
+        markers: [...topic.markers], href: topic.href, note: topic.note, labels: [...topic.labels], refs: [...topic.refs], fill: topic.fill, border: topic.border }];
     });
   }
 
@@ -999,6 +1119,7 @@ export class MapEditor {
     else if (meta || event.altKey) return;
     else if (key === "Escape") {
       if (this.relationFrom) this.cancelRelation();
+      else if (this.highlight) this.highlightSource();
       else this.select([]);
     } else if (directions[key]) {
       const start = this.nodes.get(this.active() ?? "");

@@ -117,6 +117,13 @@ pub(super) fn example_data(state: &AppState) {
                 ..Default::default()
             }];
             passages::write(c, material.id, &blocks)?;
+            // 导图工具的样例：一张挂着这份材料的导图（3.2.0 第 8 期）
+            let maps = studio.root.join("Maps/读书");
+            fs::create_dir_all(&maps).unwrap();
+            let key = crate::graph::source_key(None, &material.uid);
+            fs::write(maps.join("content.json"), format!(
+                r##"[{{"id":"sheet1","class":"sheet","title":"画布 1","rootTopic":{{"id":"root01","class":"topic","title":"国富论","structureClass":"org.xmind.ui.logic.right","children":{{"attached":[{{"id":"kid001","class":"topic","title":"分工","style":{{"id":"st1","properties":{{"fo:color":"#333333"}}}},"children":{{"attached":[{{"id":"kid002","class":"topic","title":"制针工场"}}]}}}},{{"id":"kid003","class":"topic","title":"市场"}}]}}}},"pith":{{"sources":["{key}"]}}}}]"##
+            )).unwrap();
             studio_index::sync(
                 c,
                 &studio,
@@ -661,7 +668,7 @@ fn skills_list_and_read_only_real_files() {
 
     let skills = call("pith_skills", &json!({}), &ctx).unwrap();
     let list = skills.data["skills"].as_array().unwrap();
-    assert_eq!(list.len(), 3);
+    assert_eq!(list.len(), 4);
     assert_eq!(list[0]["name"], "pith-curate");
     assert_eq!(list[0]["title"], "整理脉");
     assert!(
@@ -671,8 +678,9 @@ fn skills_list_and_read_only_real_files() {
             .starts_with("整理一轮脉")
     );
     assert_eq!(list[0]["path"], "Skills/pith-curate/SKILL.md");
-    assert_eq!(list[1]["name"], "pith-scripts");
-    assert_eq!(list[2]["name"], "z-at-limit");
+    assert_eq!(list[1]["name"], "pith-maps");
+    assert_eq!(list[2]["name"], "pith-scripts");
+    assert_eq!(list[3]["name"], "z-at-limit");
     for item in list {
         let read = call("pith_skills", &json!({"name":item["name"]}), &ctx).unwrap();
         assert_eq!(read.data["path"], item["path"]);

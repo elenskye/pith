@@ -1,0 +1,175 @@
+//! 导图挂原文（3.2.0 第 8 期，简报第八节「挂书」）：每张画布挂几本（文献库条目、`Sources/` 的网页和文件），
+//! 写在画布的 `pith.sources`（脉上原文点的 key：`item:<条目 uid>`、`source:<材料 uid>`），顺序就是编号 1、2、3。
+//! 选中主题时只在挂上的几本里按意思 + 按词找（本机向量，不调模型），段落和编号拉进主题的 `pith.refs`。
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use rusqlite::Connection;
+use serde::Serialize;
+
+use super::ojson::Json;
+use crate::graph::{self, source_key};
+use crate::kb::Db;
+use crate::kb::retrieve;
+use crate::local::LocalModels;
+
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct Candidate {
+    pub key: String,
+    pub title: String,
+    /// library / sources
+    pub group: &'static str,
+}
+
+/// 能挂的：原文层里每个点一项（文献库条目一项，不管它有几份材料）
+pub fn candidates(c: &Connection) -> Result<Vec<Candidate>, String> {
+    let mut seen: BTreeMap<String, Candidate> = BTreeMap::new();
+    for m in graph::materials(c)?.into_values() {
+        let key = source_key(m.item.as_ref().map(|(_, uid, _)| uid.as_str()), &m.uid);
+        let (title, group) = match &m.item {
+            Some((_, _, t)) => (t.clone(), "library"),
+            None => (m.title.clone(), "sources"),
+        };
+        seen.entry(key.clone())
+            .or_insert(Candidate { key, title, group });
+    }
+    let mut out: Vec<Candidate> = seen.into_values().collect();
+    out.sort_by(|a, b| a.group.cmp(b.group).then_with(|| a.title.cmp(&b.title)));
+    Ok(out)
+}
+
+/// 挂的这几本 → 它们的材料 id
+fn scope(c: &Connection, keys: &[String]) -> Result<Vec<i64>, String> {
+    let want: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+    Ok(graph::materials(c)?
+        .into_iter()
+        .filter(|(_, m)| {
+            want.contains(
+                source_key(m.item.as_ref().map(|(_, uid, _)| uid.as_str()), &m.uid).as_str(),
+            )
+        })
+        .map(|(id, _)| id)
+        .collect())
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct Hit {
+    /// 原文编号 `P12`
+    pub passage: String,
+    /// 属于挂着的哪一本（key）
+    pub source: String,
+    /// 书名
+    pub title: String,
+    /// 出处（段落号、页码）
+    pub at: String,
+    pub text: String,
+}
+
+#[derive(Debug, Default)]
+pub struct Found {
+    pub hits: Vec<Hit>,
+    pub note: Option<String>,
+}
+
+/// 在挂上的几本里找
+pub fn search(
+    db: &impl Db,
+    local: &LocalModels,
+    keys: &[String],
+    query: &str,
+    limit: usize,
+) -> Result<Found, String> {
+    if keys.is_empty() {
+        return Ok(Found {
+            note: Some("这张导图没挂原文。".into()),
+            ..Default::default()
+        });
+    }
+    let (ids, mats) = db.with(|c| Ok((scope(c, keys)?, graph::materials(c)?)))?;
+    if ids.is_empty() {
+        return Ok(Found {
+            note: Some("挂上的原文还没进原文层。".into()),
+            ..Default::default()
+        });
+    }
+    let found = retrieve::search_in(db, local, query, limit.clamp(1, 30), Some(&ids))?;
+    let key_of = |material: i64| {
+        mats.get(&material)
+            .map(|m| source_key(m.item.as_ref().map(|(_, uid, _)| uid.as_str()), &m.uid))
+            .unwrap_or_default()
+    };
+    let hits = found
+        .hits
+        .iter()
+        .map(|h| Hit {
+            passage: format!("P{}", h.passage.id),
+            source: key_of(h.passage.material_id),
+            title: retrieve::title_line(&h.source),
+            at: retrieve::locator(&h.passage),
+            text: h.passage.text.clone(),
+        })
+        .collect();
+    Ok(Found {
+        hits,
+        note: found.note,
+    })
+}
+
+/// 原文编号 → 它属于的原文点（key）；找不到的不在里面
+pub fn refs(c: &Connection, handles: &[String]) -> Result<HashMap<String, String>, String> {
+    let set: BTreeSet<String> = handles
+        .iter()
+        .filter(|h| super::tree::is_ref(h))
+        .cloned()
+        .collect();
+    let mats = graph::materials(c)?;
+    Ok(graph::cited_materials(c, &set)?
+        .into_iter()
+        .filter_map(|(h, m)| {
+            mats.get(&m).map(|m| {
+                (
+                    h,
+                    source_key(m.item.as_ref().map(|(_, uid, _)| uid.as_str()), &m.uid),
+                )
+            })
+        })
+        .collect())
+}
+
+/// 画布上挂的几本
+pub fn attached(sheet: &Json) -> Vec<String> {
+    sheet
+        .get("pith")
+        .and_then(|p| p.get("sources"))
+        .and_then(Json::as_arr)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+#[tauri::command(async)]
+pub fn map_source_candidates(
+    state: tauri::State<crate::AppState>,
+) -> Result<Vec<Candidate>, String> {
+    state.with_db(|c| candidates(c))
+}
+
+#[tauri::command(async)]
+pub fn map_source_search(
+    state: tauri::State<crate::AppState>,
+    sources: Vec<String>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<Hit>, String> {
+    search(&*state, &state.local, &sources, &query, limit.unwrap_or(8)).map(|f| f.hits)
+}
+
+#[tauri::command(async)]
+pub fn map_refs(
+    state: tauri::State<crate::AppState>,
+    handles: Vec<String>,
+) -> Result<HashMap<String, String>, String> {
+    state.with_db(|c| refs(c, &handles))
+}

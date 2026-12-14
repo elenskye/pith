@@ -336,8 +336,7 @@ fn list(y: &yaml_rust2::Yaml) -> Vec<String> {
     }
 }
 
-/// 导图的 JSON：所有字符串值连成正文（主题的字、备注；键名不算）
-/// 导图 JSON 里给人看的字：主题的 `title`、富文本的 `text`、备注的 `content`、`labels`（XMind 的编号、样式、类名不进索引）
+/// 导图 JSON 里给人看的字：主题的 `title`、富文本的 `text`、备注的 `content`、`labels`（XMind 的编号、样式、类名不进索引），加主题挂的原文编号
 fn json_text(text: &str) -> String {
     const KEYS: [&str; 4] = ["title", "text", "content", "labels"];
     fn strings(v: &serde_json::Value, out: &mut Vec<String>) {
@@ -354,6 +353,13 @@ fn json_text(text: &str) -> String {
                 for (k, x) in o {
                     if KEYS.contains(&k.as_str()) && !x.is_object() {
                         strings(x, out);
+                    } else if k == "refs" && x.is_array() {
+                        // 主题挂的原文编号（`pith.refs`，3.2.0 第 8 期）写成 [P12]，成脉里的线
+                        for r in x.as_array().into_iter().flatten().filter_map(|r| r.as_str()) {
+                            if crate::maps::is_ref(r) {
+                                out.push(format!("[{r}]"));
+                            }
+                        }
                     } else {
                         walk(x, out);
                     }

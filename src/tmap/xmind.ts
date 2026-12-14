@@ -21,7 +21,7 @@ export type XmindTopic = Extra & {
   notes?: Notes; href?: string; image?: Image; labels?: string[]; attributedTitle?: TitleRun[];
   style?: Extra & { id?: string; properties?: Extra }; width?: number; customWidth?: number; position?: Point & Extra;
   extensions?: (Extra & { provider: string; content?: unknown })[];
-  branch?: string; pith?: Extra & { branchColor?: BranchColor; fill?: Swatch; border?: Swatch; position?: Point };
+  branch?: string; pith?: Extra & { branchColor?: BranchColor; fill?: Swatch; border?: Swatch; position?: Point; refs?: string[] };
 };
 type ChildKind = "root" | "attached" | "detached" | "summary";
 const point = (p?: Point) => p && { x: p.x, y: p.y };
@@ -33,7 +33,7 @@ const placeOf = (raw: XmindTopic, kind: ChildKind) => kind === "detached" ? poin
 export type XmindSheet = Extra & {
   id: string; class: "sheet"; title: string; rootTopic: XmindTopic; relationships?: Relationship[];
   style?: Extra & { properties?: Extra }; topicPositioning?: string;
-  pith?: Extra & { palette?: MapPalette; line?: Line; background?: Background; compact?: boolean; free?: boolean };
+  pith?: Extra & { palette?: MapPalette; line?: Line; background?: Background; compact?: boolean; free?: boolean; sources?: string[] };
 };
 /** 分支自由布局：XMind 记在画布的 `topicPositioning`（free / fixed）；第 6 期存过的 `pith.free` 也认 */
 const sheetFree = (sheet: XmindSheet) => sheet.topicPositioning === undefined ? sheet.pith?.free === true : sheet.topicPositioning === "free";
@@ -58,13 +58,13 @@ const lines = { curve: "org.xmind.branchConnection.curve", elbow: "org.xmind.bra
 
 export type Topic = {
   uid: string; title: string; html?: string; width?: number; image?: Image; note?: string; href?: string;
-  labels: string[]; markers: string[]; boundaries: Boundary[]; summaries: Summary[];
+  labels: string[]; markers: string[]; refs: string[]; boundaries: Boundary[]; summaries: Summary[];
   attached: Topic[]; detached: Topic[]; summary: Topic[];
   folded: boolean; position?: Point; style: TopicStyle; branchColor?: BranchColor; fill?: Swatch; border?: Swatch;
   numbering?: Numbering;
 };
 export type MapTree = {
-  root: Topic; structure: Structure; palette: MapPalette; line: Line; relationships: Relationship[];
+  root: Topic; structure: Structure; palette: MapPalette; line: Line; relationships: Relationship[]; sources: string[];
   background?: Background; backgroundColor?: string; compact: boolean; free: boolean;
   variant?: "clockwise" | "anticlockwise" | "rightHeaded" | "through";
   rightNumber?: number;
@@ -96,7 +96,7 @@ export function newId(): string {
 }
 
 export function newTopic(title: string): Topic {
-  return { uid: newId(), title, labels: [], markers: [], boundaries: [], summaries: [], attached: [], detached: [], summary: [], folded: false, style: {} };
+  return { uid: newId(), title, labels: [], markers: [], refs: [], boundaries: [], summaries: [], attached: [], detached: [], summary: [], folded: false, style: {} };
 }
 
 export function newSheet(structure: Structure): XmindSheet {
@@ -233,7 +233,7 @@ function readTopic(raw: XmindTopic, deep: boolean, kind: ChildKind = "root"): To
   return {
     uid: raw.id, title: raw.title, html: raw.attributedTitle?.length ? runsToHtml(raw.attributedTitle) : undefined,
     width: raw.customWidth ?? raw.width, image: raw.image, note: raw.notes?.plain?.content ?? (raw.notes?.realHTML && htmlToTitle(raw.notes.realHTML.content).title), href: raw.href,
-    labels: raw.labels ?? [], markers: raw.markers?.map((marker) => marker.markerId) ?? [],
+    labels: raw.labels ?? [], markers: raw.markers?.map((marker) => marker.markerId) ?? [], refs: raw.pith?.refs ?? [],
     boundaries: raw.boundaries ?? [], summaries: raw.summaries ?? [],
     attached: deep ? (raw.children?.attached ?? []).map((node) => readTopic(node, true, "attached")) : [],
     detached: deep ? (raw.children?.detached ?? []).map((node) => readTopic(node, true, "detached")) : [],
@@ -274,7 +274,7 @@ export function fromXmind(sheet: XmindSheet): MapTree {
   const backgroundColor = sheet.style?.properties?.["svg:fill"];
   return structuredClone({ root: readTopic(sheet.rootTopic, true), ...readStructure(sheet.rootTopic),
     palette: sheet.pith?.palette === "branches" ? "branches" : "ink",
-    line: sheetLine(sheet), relationships: sheet.relationships ?? [],
+    line: sheetLine(sheet), relationships: sheet.relationships ?? [], sources: sheet.pith?.sources ?? [],
     background: sheet.pith?.background, backgroundColor: typeof backgroundColor === "string" ? backgroundColor : undefined,
     compact: sheet.pith?.compact === true, free: sheetFree(sheet) });
 }
@@ -348,12 +348,17 @@ export function toXmind(tree: MapTree, original: XmindSheet): XmindSheet {
       if (node.folded) result.branch = "folded";
       else delete result.branch;
     }
-    if (node.branchColor !== old?.branchColor || node.fill !== old?.fill || node.border !== old?.border) {
+    const refsChanged = !same(node.refs, old?.refs ?? []);
+    if (refsChanged || node.branchColor !== old?.branchColor || node.fill !== old?.fill || node.border !== old?.border) {
       const pith = { ...raw?.pith };
       for (const key of ["branchColor", "fill", "border"] as const) {
         if (node[key] === old?.[key]) continue;
         if (node[key] === undefined) delete pith[key];
         else Object.assign(pith, { [key]: node[key] });
+      }
+      if (refsChanged) {
+        if (node.refs.length) pith.refs = node.refs;
+        else delete pith.refs;
       }
       if (Object.keys(pith).length) result.pith = pith;
       else delete result.pith;
@@ -421,6 +426,13 @@ export function toXmind(tree: MapTree, original: XmindSheet): XmindSheet {
       const { free: _, ...pith } = result.pith;
       if (Object.keys(pith).length) result.pith = pith; else delete result.pith;
     }
+  }
+  if (!same(tree.sources, original.pith?.sources ?? [])) {
+    const pith = { ...result.pith };
+    if (tree.sources.length) pith.sources = tree.sources;
+    else delete pith.sources;
+    if (Object.keys(pith).length) result.pith = pith;
+    else delete result.pith;
   }
   if (tree.backgroundColor !== original.style?.properties?.["svg:fill"] && tree.backgroundColor !== undefined) {
     result.style = { ...original.style, properties: { ...original.style?.properties, "svg:fill": tree.backgroundColor } };

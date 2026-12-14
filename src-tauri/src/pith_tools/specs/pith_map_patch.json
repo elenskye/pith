@@ -1,0 +1,150 @@
+{
+  "name": "pith_map_patch",
+  "title": "改导图（改动单）",
+  "description": "用一张改动单改导图的样式、结构、位置：set 改字段，add 加主题，remove 删主题、联系线、外框，move 挪主题，link 加联系线。整单全过才写。",
+  "details": "每条：{op, topic（主题编号，pith_map_read 里的 ^ 后面那串，或完整 id）, …}。set：field 是 title、note、href、labels、markers、refs、folded、width、structure、branchColor（1–5）、position（{x,y}）或 style.<属性>（fo:font-size、fo:font-weight、fo:font-style、fo:font-family、fo:color、fo:text-align、fo:text-decoration、svg:fill、border-line-color、border-line-width、border-line-pattern、shape-class、line-class、line-color、line-width、line-pattern），value 写 null 是拿掉。add：在 topic 下加，value {title, note?, refs?, position?}，kind attached（默认）或 detached，index 第几个，id 可自起（后面几条引用它）。move：topic 挪到 to 下面，kind、index 同上。link：topic -> to，title 可选，id 可自起。逐条在副本上试，有一条不行整单不写，交回每条出错的序号（从 0 起）、原样和原因。写之前拍快照，站主可在日志里撤销。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "map": {
+        "type": "string",
+        "description": "导图名（Studio/Maps 下的文件夹名）"
+      },
+      "sheet": {
+        "type": "integer",
+        "description": "第几张画布，从 1 起",
+        "minimum": 1,
+        "maximum": 200,
+        "default": 1
+      },
+      "ops": {
+        "type": "array",
+        "description": "改动单，按顺序执行",
+        "maxItems": 500,
+        "items": {
+          "type": "object"
+        }
+      }
+    },
+    "required": [
+      "map",
+      "ops"
+    ]
+  },
+  "result": "导图名、画布号、几条操作，写没写（全是不改的操作时不写）。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "map": {
+        "type": "string"
+      },
+      "sheet": {
+        "type": "integer"
+      },
+      "ops": {
+        "type": "integer"
+      },
+      "written": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "map",
+      "sheet",
+      "ops",
+      "written"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "not_found",
+      "message": "找不到这张导图。",
+      "hint": "先用 pith_map_read 不带参数列出导图名。",
+      "retry": false
+    },
+    {
+      "kind": "rejected",
+      "message": "这份修改未通过校验。",
+      "hint": "照每条原因改好整份再交；一条都没有写进去。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio 或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "new_bytes"
+  },
+  "examples": [
+    {
+      "args": {
+        "map": "读书",
+        "ops": [
+          {
+            "op": "set",
+            "topic": "kid001",
+            "field": "style.svg:fill",
+            "value": "#F2E8D5"
+          },
+          {
+            "op": "add",
+            "topic": "kid003",
+            "id": "new-price",
+            "value": {
+              "title": "价格"
+            }
+          },
+          {
+            "op": "link",
+            "topic": "kid002",
+            "to": "new-price",
+            "title": "成本"
+          }
+        ]
+      },
+      "expect": {
+        "data": {
+          "written": true
+        }
+      }
+    },
+    {
+      "args": {
+        "map": "读书",
+        "ops": [
+          {
+            "op": "set",
+            "topic": "kid001",
+            "field": "title",
+            "value": "分工论"
+          },
+          {
+            "op": "set",
+            "topic": "kid001",
+            "field": "class",
+            "value": "x"
+          }
+        ]
+      },
+      "expect": {
+        "error": "rejected"
+      }
+    }
+  ]
+}

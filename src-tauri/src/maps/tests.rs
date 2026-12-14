@@ -160,6 +160,20 @@ fn index_reads_content_json_only() {
     assert_eq!(n, 1);
     let body: String = c.query_row("SELECT raw FROM search.studio_fts f JOIN search.studio_files s ON s.rowid = f.rowid WHERE s.path = 'Maps/分工/content.json'", [], |r| r.get(0)).unwrap();
     assert!(body.contains("市场范围 [P3]") && !body.contains("org.xmind") && !body.contains("r1"));
+    // 第 8 期：主题挂的原文编号（pith.refs）也成脉里的线
+    let next = SHEET.replace(r#""zz":1"#, r#""zz":1,"pith":{"refs":["P41","x"]}"#);
+    let stamp = read(&studio, "分工").unwrap().stamp;
+    save(&data, &studio, "分工", &next, &stamp).unwrap();
+    crate::studio_index::sync(&c, &studio, &["Maps".into()], false, false).unwrap();
+    let mut cites: Vec<String> = c
+        .prepare("SELECT target FROM search.studio_links WHERE path = 'Maps/分工/content.json' AND kind = 'cite' ORDER BY target")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    cites.sort();
+    assert_eq!(cites, ["P3", "P41"]);
 }
 
 #[test]
@@ -453,13 +467,13 @@ fn xmind8_old_maps_are_converted_and_list_what_did_not_come_over() {
 #[test]
 fn outlines_carry_the_tree_notes_links_and_markers() {
     let (_tmp, data, studio) = setup("maps-outline");
-    let content = r#"[{"id":"s","class":"sheet","title":"一","rootTopic":{"id":"r","title":"国富论","notes":{"plain":{"content":"总览"}},"children":{"attached":[{"id":"a","title":"分工 [P3]","markers":[{"markerId":"symbol-question"}],"children":{"attached":[{"id":"b","title":"制针\n工场","href":"https://example.org","labels":["例"],"notes":{"plain":{"content":"十八道工序"}}}]}},{"id":"c","title":"价格 & <交换>","branch":"folded","markers":[{"markerId":"star-purple"}]}],"detached":[{"id":"d","title":"札记"}]}}},{"id":"s2","class":"sheet","title":"二","rootTopic":{"id":"r2","title":"第二张"}}]"#;
+    let content = r#"[{"id":"s","class":"sheet","title":"一","rootTopic":{"id":"r","title":"国富论","notes":{"plain":{"content":"总览"}},"children":{"attached":[{"id":"a","title":"分工 [P3]","markers":[{"markerId":"symbol-question"}],"children":{"attached":[{"id":"b","title":"制针\n工场","href":"https://example.org","labels":["例"],"notes":{"plain":{"content":"十八道工序"}}}]}},{"id":"c","title":"价格 & <交换>","pith":{"refs":["P7","bad"]},"branch":"folded","markers":[{"markerId":"star-purple"}]}],"detached":[{"id":"d","title":"札记"}]}}},{"id":"s2","class":"sheet","title":"二","rootTopic":{"id":"r2","title":"第二张"}}]"#;
     create(&data, &studio, "国富论", content).unwrap();
     let md = data.join("a.md");
     package::export(&studio, "国富论", "md", &md, 0).unwrap();
     assert_eq!(
         fs::read_to_string(&md).unwrap(),
-        "# 国富论\n\n> 总览\n\n## ？ 分工 [P3]\n\n- [制针 工场](https://example.org) `例`\n  > 十八道工序\n\n## ★ 价格 & <交换>\n\n## 札记\n"
+        "# 国富论\n\n> 总览\n\n## ？ 分工 [P3]\n\n- [制针 工场](https://example.org) `例`\n  > 十八道工序\n\n## ★ 价格 & <交换> [P7]\n\n## 札记\n"
     );
     package::export(&studio, "国富论", "md", &md, 1).unwrap();
     assert_eq!(
@@ -471,7 +485,7 @@ fn outlines_carry_the_tree_notes_links_and_markers() {
     package::export(&studio, "国富论", "opml", &opml, 0).unwrap();
     let text = fs::read_to_string(&opml).unwrap();
     roxmltree::Document::parse(&text).unwrap();
-    assert!(text.contains(r#"<outline text="价格 &amp; &lt;交换&gt;" _markers="star-purple"/>"#));
+    assert!(text.contains(r#"<outline text="价格 &amp; &lt;交换&gt; [P7]" _markers="star-purple"/>"#));
     assert!(
         text.contains(
             r#"<outline text="制针 工场" _note="十八道工序" url="https://example.org"/>"#
@@ -488,7 +502,7 @@ fn outlines_carry_the_tree_notes_links_and_markers() {
         .collect();
     assert_eq!(
         nodes,
-        ["国富论", "分工 [P3]", "制针 工场", "价格 & <交换>", "札记"]
+        ["国富论", "分工 [P3]", "制针 工场", "价格 & <交换> [P7]", "札记"]
     );
     assert!(
         text.contains(r#"FOLDED="true""#)
@@ -531,6 +545,16 @@ fn real_xmind_round_trip() {
         for (k, v) in &want {
             assert!(got[k] == *v, "{name} 的 {k} 不一样");
         }
+        // 第 8 期：保序 JSON 原样读写；每张画布转 Markdown 再原样交回，什么都不变
+        let raw = String::from_utf8(want["content.json"].clone()).unwrap();
+        let j = ojson::Json::parse(&raw).unwrap();
+        assert!(j.dump() == raw, "{name} 的 content.json 读进来再写出去不一样");
+        for sheet in j.as_arr().unwrap() {
+            let md = markdown::render(sheet);
+            let (back, changes) = markdown::merge(sheet, &md).unwrap_or_else(|e| panic!("{name}：{e:?}"));
+            assert_eq!(changes, markdown::Changes::default(), "{name}");
+            assert!(back == *sheet, "{name}：Markdown 原样交回，画布变了");
+        }
         for (i, f) in [("md", "md"), ("opml", "opml"), ("mm", "mm")] {
             package::export(&studio, &name, i, &data.join(format!("{name}.{f}")), 0).unwrap();
         }
@@ -545,4 +569,138 @@ fn real_xmind_round_trip() {
         (topics, sheets) = (topics + row.topics, sheets + row.sheets);
     }
     println!("一共 {} 张、{sheets} 张画布、{topics} 个主题", rows.len());
+}
+
+// ---------- 第 8 期：Agent 改导图 ----------
+
+/// 带样式、手动位置、游离主题、联系线、概要、外框、图片和标记的一张画布
+const RICH: &str = r##"[{"id":"s1","class":"sheet","title":"画布 1","rootTopic":{"id":"root-0001","class":"topic","title":"国富论","structureClass":"org.xmind.ui.logic.right","children":{"attached":[{"id":"a1111111","class":"topic","title":"分工","style":{"id":"st","properties":{"svg:fill":"#F2E8D5"}},"markers":[{"markerId":"star-purple"}],"pith":{"position":{"x":10,"y":20}},"notes":{"plain":{"content":"第一行\n第二行"}},"children":{"attached":[{"id":"b2222222","class":"topic","title":"制针工场","image":{"src":"xap:resources/a.png"}},{"id":"b3333333","class":"topic","title":"效率"}]},"summaries":[{"id":"sum-rec","range":"(0,1)","topicId":"c4444444"}],"boundaries":[{"id":"bd555555","range":"(0,1)","title":"例子"}]},{"id":"a6666666","class":"topic","title":"市场","zz":[1,2]}],"detached":[{"id":"d7777777","class":"topic","title":"札记","position":{"x":-300,"y":40}}],"summary":[]},"zzz":"留着"},"relationships":[{"id":"rel88888","end1Id":"b2222222","end2Id":"a6666666","title":"交换","controlPoints":{"0":{"x":1,"y":2}}}]}]"##;
+
+fn rich() -> ojson::Json {
+    // 概要主题放进分工的 children.summary
+    let mut j = ojson::Json::parse(RICH).unwrap();
+    let root = j.as_arr_mut().unwrap()[0].get_mut("rootTopic").unwrap();
+    root.get_mut("children").unwrap().remove("summary");
+    let a1 = &mut root.get_mut("children").unwrap().get_mut("attached").unwrap().as_arr_mut().unwrap()[0];
+    a1.get_mut("children").unwrap().set("summary", ojson::Json::parse(r#"[{"id":"c4444444","class":"topic","title":"例证"}]"#).unwrap());
+    j
+}
+
+#[test]
+fn markdown_round_trip_keeps_ids_styles_positions_and_relationships() {
+    let sheets = rich();
+    let sheet = &sheets.as_arr().unwrap()[0];
+    let md = markdown::render(sheet);
+    assert!(md.starts_with("# 国富论 ^root-0\n"), "{md}");
+    for line in ["- 分工 ^a11111\n  > 第一行\n  > 第二行\n", "  - 制针工场 ^b22222", "## 游离\n- 札记 ^d77777", "## 概要\n- ^b22222..^b33333 例证 ^c44444", "## 外框\n- ^b22222..^b33333 例子 ^bd5555", "## 联系线\n- ^b22222 -> ^a66666 交换 ^rel888"] {
+        assert!(md.contains(line), "缺「{line}」：\n{md}");
+    }
+    // 原样交回：一字不变
+    let (same, c) = markdown::merge(sheet, &md).unwrap();
+    assert_eq!(c, markdown::Changes::default());
+    assert_eq!(same, *sheet);
+
+    // 改字、加原文编号、把「效率」挪到「市场」下面、加一个新主题、联系线改成指向「效率」
+    let edited = md
+        .replace("- 分工 ^a11111", "- 分工和专业化 [P12] ^a11111")
+        .replace("  - 效率 ^b33333\n", "")
+        .replace("- 市场 ^a66666\n", "- 市场 ^a66666\n  - 效率 ^b33333\n  - 价格\n")
+        .replace("## 概要\n- ^b22222..^b33333 例证 ^c44444\n", "")
+        .replace("- ^b22222..^b33333 例子 ^bd5555", "- ^b22222 例子 ^bd5555")
+        .replace("-> ^a66666 交换", "-> ^b33333 交换");
+    let (next, c) = markdown::merge(sheet, &edited).unwrap();
+    // 改字 1、外框改成整枝 1、联系线换了一头 1；新加「价格」；挪了「效率」；删了概要主题
+    assert_eq!(c, markdown::Changes { added: 1, changed: 3, moved: 1, removed: 1 });
+    let text = next.dump();
+    // 样式、手动位置、标记、图片、XMind 不认识的字段、联系线的控制点都留着
+    for keep in [r##""style":{"id":"st","properties":{"svg:fill":"#F2E8D5"}}"##, r#""pith":{"position":{"x":10,"y":20},"refs":["P12"]}"#, r#""markers":[{"markerId":"star-purple"}]"#, r#""image":{"src":"xap:resources/a.png"}"#, r#""zz":[1,2]"#, r#""zzz":"留着""#, r#""position":{"x":-300,"y":40}"#, r#""controlPoints":{"0":{"x":1,"y":2}}"#, r#""title":"分工和专业化""#] {
+        assert!(text.contains(keep), "缺 {keep}：{text}");
+    }
+    assert!(text.contains(r#""end1Id":"b2222222","end2Id":"b3333333""#), "{text}");
+    // 外框整枝、概要连概要主题一起拿掉
+    assert!(text.contains(r#""range":"master""#) && !text.contains("c4444444") && !text.contains("summaries"), "{text}");
+    let md2 = markdown::render(&next);
+    assert!(md2.contains("- 市场 ^a66666\n  - 效率 ^b33333\n  - 价格 ^"), "{md2}");
+}
+
+#[test]
+fn markdown_errors_come_back_with_line_numbers_and_nothing_changes() {
+    let sheets = rich();
+    let sheet = &sheets.as_arr().unwrap()[0];
+    let bad = "# 国富论 ^root-0\n- 分工 ^nope00\n- 市场 ^a66666\n- 又一个 ^a66666\n## 联系线\n- ^a66666 -> ^gone00\n## 杂项\n";
+    let errors = markdown::merge(sheet, bad).unwrap_err();
+    assert!(errors.iter().any(|e| e.starts_with("第 7 行") && e.contains("杂项")), "{errors:?}");
+    let errors = markdown::merge(sheet, &bad.replace("## 杂项\n", "")).unwrap_err();
+    assert!(errors.iter().any(|e| e.starts_with("第 2 行") && e.contains("^nope00")), "{errors:?}");
+    assert!(errors.iter().any(|e| e.starts_with("第 4 行") && e.contains("两次")), "{errors:?}");
+    assert!(errors.iter().any(|e| e.starts_with("第 6 行") && e.contains("^gone00")), "{errors:?}");
+}
+
+#[test]
+fn json_patch_rejects_the_whole_list_and_returns_the_bad_op() {
+    let sheets = rich();
+    let sheet = &sheets.as_arr().unwrap()[0];
+    let ops: Vec<serde_json::Value> = serde_json::from_str(r##"[
+        {"op":"set","topic":"a11111","field":"style.fo:font-size","value":18},
+        {"op":"set","topic":"a11111","field":"class","value":"x"},
+        {"op":"add","topic":"a66666","value":{"title":"价格"}},
+        {"op":"set","topic":"b22222","field":"style.svg:fill","value":"red"}
+    ]"##).unwrap();
+    let errors = patch::apply(sheet, &ops).unwrap_err();
+    assert_eq!(errors.iter().map(|e| e.index).collect::<Vec<_>>(), [1, 3]);
+    assert_eq!(errors[0].op, ops[1]);
+    assert!(errors[0].reason.contains("不能改 `class`"), "{}", errors[0].reason);
+
+    let good: Vec<serde_json::Value> = serde_json::from_str(r##"[
+        {"op":"set","topic":"a11111","field":"style.fo:font-size","value":18},
+        {"op":"add","topic":"a66666","id":"price1","value":{"title":"价格","refs":["P3"]}},
+        {"op":"move","topic":"b33333","to":"a66666","index":0},
+        {"op":"link","topic":"price1","to":"b22222","title":"成本"},
+        {"op":"set","topic":"d77777","field":"position","value":{"x":5,"y":6}},
+        {"op":"move","topic":"d77777","to":"a66666"},
+        {"op":"remove","topic":"rel888"},
+        {"op":"set","topic":"root-0","field":"structure","value":"org.xmind.ui.map.unbalanced"}
+    ]"##).unwrap();
+    let next = patch::apply(sheet, &good).unwrap();
+    let text = next.dump();
+    for want in [r#""fo:font-size":"18pt""#, r#""title":"价格","pith":{"refs":["P3"]}"#, r#""end1Id":"price1","end2Id":"b2222222","title":"成本""#, r#""structureClass":"org.xmind.ui.map.unbalanced""#] {
+        assert!(text.contains(want), "缺 {want}：{text}");
+    }
+    assert!(!text.contains("rel88888") && !text.contains("detached"), "{text}");
+    // 游离的挪成附着：位置记到 pith.position
+    assert!(text.contains(r#""title":"札记","pith":{"position":{"x":5,"y":6}}"#), "{text}");
+    // 「效率」挪走以后分工下面只剩一个，概要和外框的范围 (0,1) 不成立了：拿掉
+    assert!(!text.contains("(0,1)") && !text.contains("c4444444"), "{text}");
+}
+
+#[test]
+fn agent_edits_are_written_logged_and_undoable() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let (_tmp, data, studio) = setup("maps-agent");
+    let doc = create(&data, &studio, "国富论", &rich().dump()).unwrap();
+    let ops: Vec<serde_json::Value> = serde_json::from_str(r#"[{"op":"set","topic":"a11111","field":"folded","value":true},{"op":"remove","topic":"nope00"}]"#).unwrap();
+    assert!(matches!(agent::patch(&data, &studio, "国富论", None, &ops, "claude-ai"), Err(agent::PatchError::Rejected(e)) if e.len() == 1 && e[0].index == 1));
+    assert_eq!(read(&studio, "国富论").unwrap().content, doc.content, "整单不要：一个字都没写");
+    assert!(agent::patch(&data, &studio, "国富论", None, &ops[..1], "claude-ai").unwrap());
+    assert!(read(&studio, "国富论").unwrap().content.contains(r#""branch":"folded""#));
+    let rows = log_list(&studio, 10).unwrap();
+    assert_eq!((rows[0].entry.action.as_str(), rows[0].entry.client.as_str()), ("edit", "claude-ai"));
+    log_undo(&data, &studio, &rows[0].entry.id).unwrap();
+    assert_eq!(read(&studio, "国富论").unwrap().content, doc.content);
+
+    // Markdown：没改不写；改了写
+    let md = agent::read(&studio, "国富论", None).unwrap().markdown;
+    assert_eq!(agent::edit(&data, &studio, "国富论", None, &md, "codex").unwrap(), (agent::Changes::default(), false));
+    assert_eq!(log_list(&studio, 10).unwrap().len(), rows.len() + 1);
+    let (c, _) = agent::edit(&data, &studio, "国富论", None, &md.replace("- 市场 ^a66666", "- 市场 ^a66666\n  - 价格 [P9]"), "codex").unwrap();
+    assert_eq!(c.added, 1);
+    assert!(read(&studio, "国富论").unwrap().content.contains(r#""title":"价格","pith":{"refs":["P9"]}"#));
+    assert!(agent::read(&studio, "国富论", Some(2)).is_err());
+
+    let name = agent::create(&data, &studio, "国富论", "# 抽样\n- 分层\n", Some("fish"), "codex").unwrap();
+    assert_eq!(name, "国富论 2");
+    let made = read(&studio, &name).unwrap().content;
+    assert!(made.contains("org.xmind.ui.fishbone.leftHeaded") && made.contains(r#""title":"分层""#), "{made}");
 }
