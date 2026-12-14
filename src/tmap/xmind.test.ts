@@ -1,7 +1,26 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { sampleSheet } from "./sample.ts";
-import { applyTopicStyle, fromXmind, htmlToTitle, newSheet, runsToHtml, structureClass, toXmind, type Structure, type XmindSheet } from "./xmind.ts";
+import { applyTopicStyle, fromXmind, htmlToTitle, newSheet, replaceSheet, runsToHtml, structureClass, toXmind, topicNumber, type Structure, type XmindSheet } from "./xmind.ts";
+
+test("本地 XMind 每张画布逐字往返", async (t) => {
+  const folder = new URL("../../local/xmind/", import.meta.url);
+  if (!existsSync(folder)) {
+    t.skip("没有本地 XMind 真图");
+    return;
+  }
+  for (const file of readdirSync(folder).filter((name) => name.endsWith(".xmind"))) {
+    await t.test(file, () => {
+      const content = execFileSync("unzip", ["-p", fileURLToPath(folder) + file, "content.json"], { encoding: "utf8" });
+      for (const [index, sheet] of (JSON.parse(content) as XmindSheet[]).entries()) {
+        assert.equal(JSON.stringify(toXmind(fromXmind(sheet), sheet)), JSON.stringify(sheet), `画布 ${index + 1}`);
+      }
+    });
+  }
+});
 
 test("带全部元素的样例逐字段、逐键顺序往返", () => {
   const tree = fromXmind(sampleSheet);
@@ -39,7 +58,7 @@ test("保留未知字段、标记、结构、样式和 Pith 设置", () => {
   assert.deepEqual(toXmind(tree, original), expected);
 });
 
-test("五个结构往返，空图与新主题用 26 位小写 ID", () => {
+test("八个结构往返，空图与新主题用 26 位小写 ID", () => {
   for (const kind of Object.keys(structureClass) as Structure[]) {
     const sheet = newSheet(kind);
     assert.match(sheet.id, /^[a-z2-7]{26}$/);
@@ -53,6 +72,62 @@ test("五个结构往返，空图与新主题用 26 位小写 ID", () => {
     if (kind === "left") changed.rootTopic.structureClass = structureClass.right;
     assert.equal(toXmind(tree, changed).rootTopic.structureClass, structureClass[kind]);
   }
+});
+
+test("XMind 结构变体和根的分枝数只影响显示", () => {
+  const cases = [
+    ["map", "map", undefined], ["map.clockwise", "map", "clockwise"], ["map.anticlockwise", "map", "anticlockwise"],
+    ["map.unbalanced", "map", undefined], ["fishbone.leftHeaded", "fish", undefined], ["fishbone.rightHeaded", "fish", "rightHeaded"],
+    ["timeline.horizontal", "timeline", undefined], ["timeline.through.horizontal", "timeline", "through"],
+    ["timeline.through.vertical", "time", undefined], ["timeline.vertical", "time", undefined],
+  ] as const;
+  for (const [alias, structure, variant] of cases) {
+    const sheet = newSheet("right");
+    sheet.rootTopic.structureClass = `org.xmind.ui.${alias}`;
+    sheet.rootTopic.extensions = [{ provider: structureClass.map, content: [{ name: "right-number", content: "0" }] }];
+    const tree = fromXmind(sheet);
+    assert.equal(tree.structure, structure);
+    assert.equal(tree.variant, variant);
+    assert.equal(tree.rightNumber, alias === "map.unbalanced" ? 0 : undefined);
+    assert.equal(JSON.stringify(toXmind(tree, sheet)), JSON.stringify(sheet));
+  }
+  assert.equal(newSheet("map").rootTopic.structureClass, "org.xmind.ui.map.unbalanced");
+  assert.equal(newSheet("fish").rootTopic.structureClass, "org.xmind.ui.fishbone.leftHeaded");
+  assert.equal(newSheet("timeline").rootTopic.structureClass, "org.xmind.ui.timeline.horizontal");
+  assert.equal(newSheet("time").rootTopic.structureClass, "org.xmind.ui.timeline.through.vertical");
+});
+
+test("编号默认用数字，支持小写字母和分级前缀", () => {
+  assert.equal(topicNumber(undefined, 0), "");
+  assert.equal(topicNumber({ tiered: false }, 2), "3.");
+  assert.equal(topicNumber({ pattern: "alphabet-lowercase" }, 1), "b.");
+  assert.equal(topicNumber({ pattern: "alphabet-lowercase" }, 26), "aa.");
+  assert.equal(topicNumber({ tiered: true }, 0, "1."), "1.1");
+  assert.equal(topicNumber({ tiered: true }, 1, "1."), "1.2");
+  assert.equal(topicNumber({ tiered: true }, 0, "1.2"), "1.2.1");
+  assert.equal(topicNumber({ tiered: false }, 2, "1."), "3.");
+});
+
+test("宽度和样式用真图字段显示，改字只写当前画布", () => {
+  const first = newSheet("fish");
+  const second = newSheet("timeline");
+  const third = newSheet("map");
+  second.rootTopic.customWidth = 144.5;
+  second.rootTopic.style = { properties: { "shape-class": "org.xmind.topicShape.ellipticrectangle", "line-class": "org.xmind.branchConnection.roundedfold" } };
+  const original = [first, second, third];
+  const tree = fromXmind(second);
+  assert.equal(tree.root.width, 144.5);
+  assert.equal(tree.root.style.shape, "pill");
+  assert.equal(tree.root.style.line, "elbow");
+  tree.root.title = "第二张";
+  const edited = replaceSheet(original, 1, toXmind(tree, second));
+  assert.equal(JSON.stringify(edited), JSON.stringify([first, { ...second, rootTopic: { ...second.rootTopic, title: "第二张" } }, third]));
+  const back = fromXmind(edited[0]);
+  back.root.title = "第一张";
+  const switched = replaceSheet(edited, 0, toXmind(back, edited[0]));
+  assert.equal(switched[0].rootTopic.title, "第一张");
+  assert.equal(JSON.stringify(switched.slice(1)), JSON.stringify(edited.slice(1)));
+  assert.equal(original[1].rootTopic.title, "中心主题");
 });
 
 test("Quill 标题支持粗斜体、颜色、下划线、删除线、转义与多行", () => {
@@ -112,13 +187,55 @@ test("多选共用一次样式改动，XMind 写色值与字形，Pith 写色板
   assert.equal(prices.branchColor, undefined);
 });
 
+test("分支自由布局认 XMind 的 topicPositioning，也认第 6 期的 pith.free", () => {
+  assert.equal(fromXmind({ ...sampleSheet, topicPositioning: "free" }).free, true);
+  assert.equal(fromXmind({ ...sampleSheet, topicPositioning: "fixed", pith: { free: true } }).free, false);
+  const { topicPositioning: _, ...plain } = sampleSheet;
+  const old: XmindSheet = { ...plain, pith: { free: true, palette: "ink" } };
+  const tree = fromXmind(old);
+  assert.equal(tree.free, true);
+  assert.equal(JSON.stringify(toXmind(tree, old)), JSON.stringify(old), "不改就不动");
+  tree.free = false;
+  const off = toXmind(tree, old);
+  assert.equal(off.topicPositioning, "fixed");
+  assert.deepEqual(off.pith, { palette: "ink" });
+});
+
 test("画布偏好和背景写回，重开后的序列与第一次相同", () => {
   const original: XmindSheet = { ...sampleSheet, style: { id: "sheet-style", properties: { custom: "保留" } } };
   const tree = fromXmind(original);
   Object.assign(tree, { background: "tint", backgroundColor: "#ebe8e3", palette: "branches", line: "elbow", compact: true, free: true });
   const first = toXmind(tree, original);
-  assert.deepEqual(first.pith, { ...original.pith, background: "tint", palette: "branches", line: "elbow", compact: true, free: true });
+  assert.deepEqual(first.pith, { ...original.pith, background: "tint", palette: "branches", line: "elbow", compact: true });
+  assert.equal(first.topicPositioning, "free", "分支自由布局写进 XMind 自己的字段");
   assert.deepEqual(first.style, { id: "sheet-style", properties: { custom: "保留", "svg:fill": "#ebe8e3" } });
   const second = toXmind(fromXmind(JSON.parse(JSON.stringify(first))), first);
   assert.equal(JSON.stringify(second), JSON.stringify(first));
+});
+
+test("附着主题的 XMind position 不拿来排、原样带着；Pith 拖过的记在 pith.position，游离的照旧用 position", () => {
+  const sheet: XmindSheet = {
+    id: "s", class: "sheet", title: "位置", topicPositioning: "free",
+    rootTopic: { id: "r", class: "topic", title: "根", children: {
+      attached: [{ id: "a", class: "topic", title: "甲", position: { x: 150, y: -318 } }],
+      detached: [{ id: "d", class: "topic", title: "游离", position: { x: 40, y: 90 } }],
+    } },
+  };
+  const tree = fromXmind(sheet);
+  assert.equal(tree.root.attached[0].position, undefined);
+  assert.deepEqual(tree.root.detached[0].position, { x: 40, y: 90 });
+  assert.equal(JSON.stringify(toXmind(tree, sheet)), JSON.stringify(sheet));
+  tree.root.attached[0].position = { x: 300, y: 10 };
+  const dragged = toXmind(tree, sheet);
+  const a = dragged.rootTopic.children!.attached![0];
+  assert.deepEqual(a.position, { x: 150, y: -318 }, "XMind 的原样不动");
+  assert.deepEqual(a.pith, { position: { x: 300, y: 10 } });
+  assert.deepEqual(fromXmind(dragged).root.attached[0].position, { x: 300, y: 10 });
+  // 游离的挪成附着：XMind 的 position 拿掉
+  const moved = fromXmind(sheet);
+  moved.root.attached.push(moved.root.detached.pop()!);
+  const back = toXmind(moved, sheet).rootTopic.children!;
+  assert.equal(back.detached, undefined);
+  assert.equal(back.attached![1].position, undefined);
+  assert.deepEqual(back.attached![1].pith, { position: { x: 40, y: 90 } });
 });

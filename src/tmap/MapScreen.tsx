@@ -2,27 +2,31 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Keyb
 import { ChevronRight, Minus, Plus } from "lucide-react";
 import { Mark } from "@/shared/marks";
 import { useNav } from "@/app/nav";
-import { api } from "@/shared/ipc";
+import { api, type ImportRow, type MapExportFormat } from "@/shared/ipc";
+import { Modal } from "@/shared/ui";
 import type { MapContext, MapHit } from "./editor";
 import { MapFormat, StructureButtons } from "./MapFormat";
 import { useMapDocument } from "./source";
 import type { Point } from "./xmind";
 import "@/styles/tmap.css";
 
-type Page = "topic" | "markers" | "insert" | "annotation" | "blank";
+type Page = "topic" | "markers" | "insert" | "annotation" | "blank" | "export";
 type Menu = { hit: MapContext; at: Point; canvas: Point; page: Page };
 type Field = { type: "链接" | "备注" | "标签" | "改字"; hit: MapHit; at: Point; value: string };
 type MenuItem = { label: string; run(): void; disabled?: boolean; danger?: boolean; checked?: boolean; shortcut?: string; icon?: ReactNode; more?: boolean };
 const sideKey = "pith.map.side";
+const formats: [MapExportFormat, string][] = [["xmind", ".xmind"], ["mm", ".mm"], ["opml", "OPML"], ["md", "Markdown"]];
 
 export default function MapScreen() {
   const el = useRef<HTMLDivElement>(null);
   const menuEl = useRef<HTMLDivElement>(null);
   const fieldEl = useRef<HTMLFormElement>(null);
   const pickEl = useRef<HTMLButtonElement>(null);
+  const exportEl = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [field, setField] = useState<Field | null>(null);
-  const [picking, setPicking] = useState(false);
+  const [popup, setPopup] = useState<"pick" | "export" | null>(null);
+  const [imports, setImports] = useState<ImportRow[] | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const [side, setSide] = useState(() => {
@@ -31,12 +35,13 @@ export default function MapScreen() {
   });
   const nav = useNav();
   const docs = useMapDocument(el, nav.say, (hit, at, canvas) => {
-    setPicking(false);
+    setPopup(null);
     setField(null);
     setMenu({ hit, at, canvas, page: hit.kind === "topic" || hit.kind === "blank" ? hit.kind : "annotation" });
   });
-  const { maps, name, selection, busy, active } = docs;
+  const { maps, name, current, selection, busy, active } = docs;
   const map = active.current?.editor;
+  const label = current && current.sheets.length > 1 ? `${name} · ${current.sheets[current.sheet]}` : name;
 
   useLayoutEffect(() => { active.current?.editor.fitIfUnmoved(); }, [side, active]);
 
@@ -44,7 +49,7 @@ export default function MapScreen() {
     const floating = field ? fieldEl.current : menuEl.current;
     if (!floating) return;
     const position = () => {
-      const trigger = picking ? pickEl.current?.getBoundingClientRect() : undefined;
+      const trigger = (popup === "pick" ? pickEl.current : popup === "export" ? exportEl.current : null)?.getBoundingClientRect();
       const at = (field ?? menu)?.at ?? (trigger && { x: trigger.left, y: trigger.bottom + 4 });
       if (!at) return;
       if (trigger) floating.style.minWidth = `${Math.max(180, trigger.width)}px`;
@@ -53,29 +58,36 @@ export default function MapScreen() {
       floating.style.top = `${Math.max(margin, Math.min(at.y, innerHeight - floating.offsetHeight - margin))}px`;
     };
     position();
-    if (!field) floating.querySelector<HTMLButtonElement>("button:enabled")?.focus({ preventScroll: true });
+    if (!field && !floating.contains(document.activeElement)) floating.querySelector<HTMLButtonElement>("button:enabled")?.focus({ preventScroll: true });
     window.addEventListener("resize", position);
     return () => window.removeEventListener("resize", position);
-  }, [menu, field, picking]);
+  }, [menu, field, popup, maps]);
 
   useEffect(() => {
-    if (!menu && !field && !picking) return;
+    if (!menu && !field && !popup) return;
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Element && event.target.closest(".tm-menu, .tm-field, .tm-picker")) return;
       setMenu(null);
       setField(null);
-      setPicking(false);
+      setPopup(null);
     };
     window.addEventListener("pointerdown", outside, true);
     return () => window.removeEventListener("pointerdown", outside, true);
-  }, [menu, field, picking]);
+  }, [menu, field, popup]);
 
   const close = () => {
     setMenu(null);
     setField(null);
-    setPicking(false);
+    setPopup(null);
     map?.focus();
   };
+  const startImport = () => { close(); docs.importMaps(setImports); };
+  const closeImport = () => {
+    if (!imports) return;
+    setImports(null);
+    docs.finishImport(imports);
+  };
+  const startExport = (format: MapExportFormat) => { close(); docs.exportMap(format); };
   const editField = (type: Field["type"], value: string) => {
     if (!menu || menu.hit.kind === "blank") return;
     setInvalid(false);
@@ -106,8 +118,14 @@ export default function MapScreen() {
     const next = (page: Page) => () => setMenu({ ...menu, page });
     const action = (run: () => void) => () => { close(); run(); };
     const hit = menu.hit;
-    if (hit.kind === "blank") {
-      groups = [[{ label: "新建导图", run: action(() => docs.create(map?.structure ?? "right")) }]];
+    if (menu.page === "export") {
+      groups = [formats.map(([format, label]) => ({ label, run: () => startExport(format) }))];
+    } else if (hit.kind === "blank") {
+      groups = [[
+        { label: "新建导图", run: action(() => docs.create(map?.structure ?? "right")) },
+        { label: "导入 .xmind", run: startImport },
+        { label: "导出", more: true, disabled: !map, run: next("export") },
+      ]];
       if (map) groups.push([
         { label: "加游离主题", run: action(() => map.addDetached(menu.canvas)) },
         { label: "改名", run: action(() => setRenaming(true)) },
@@ -162,9 +180,12 @@ export default function MapScreen() {
 
   const menuKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
-      if (picking) { setPicking(false); pickEl.current?.focus(); } else close();
-    } else if (event.key === "ArrowLeft" && menu && (menu.page === "markers" || menu.page === "insert")) {
-      setMenu({ ...menu, page: "topic" });
+      if (popup) {
+        setPopup(null);
+        (popup === "pick" ? pickEl : exportEl).current?.focus();
+      } else close();
+    } else if (event.key === "ArrowLeft" && menu && (menu.page === "markers" || menu.page === "insert" || menu.page === "export")) {
+      setMenu({ ...menu, page: menu.page === "export" ? "blank" : "topic" });
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
       const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled")];
       if (!items.length) return;
@@ -189,10 +210,12 @@ export default function MapScreen() {
         inert={busy} onContextMenu={(event) => {
           if (!map) {
             event.preventDefault();
+            setPopup(null);
+            setField(null);
             setMenu({ hit: { kind: "blank" }, page: "blank", at: { x: event.clientX, y: event.clientY }, canvas: { x: 0, y: 0 } });
           }
         }} />
-      {(name || !!maps.length) && <div className="tm-picker">
+      <div className="tm-picker">
         {renaming ? <input className="tm-rename" aria-label="导图名" size={Math.max(8, [...name].length)}
           defaultValue={name} autoFocus onFocus={(event) => event.currentTarget.select()}
           onBlur={(event) => { setRenaming(false); docs.rename(event.currentTarget.value); }}
@@ -206,28 +229,48 @@ export default function MapScreen() {
             event.preventDefault();
             event.stopPropagation();
           }} />
-          : <button ref={pickEl} className={`pith-select pith-select--field${picking ? " is-open" : ""}`}
-            aria-haspopup="menu" aria-expanded={picking} aria-label={name ? `换一张导图：${name}` : "换一张导图"} disabled={busy}
+          : <button ref={pickEl} className={`pith-select pith-select--field${popup === "pick" ? " is-open" : ""}`}
+            aria-haspopup="menu" aria-expanded={popup === "pick"} aria-label={label ? `换一张导图：${label}` : "换一张导图"} title={label || undefined} disabled={busy}
             onClick={(event) => {
               if (event.detail > 1) return;
               setMenu(null);
               setField(null);
-              if (!picking) docs.refreshList();
-              setPicking(!picking);
+              if (popup !== "pick") docs.refreshList();
+              setPopup(popup === "pick" ? null : "pick");
             }}
-            onDoubleClick={() => { if (name) { setPicking(false); setRenaming(true); } }}
+            onDoubleClick={() => { if (name) { setPopup(null); setRenaming(true); } }}
             onKeyDown={(event) => {
-              if (event.key === "ArrowDown") { event.preventDefault(); docs.refreshList(); setPicking(true); }
-              if (event.key === "F2" && name) { event.preventDefault(); setPicking(false); setRenaming(true); }
-            }}><span className="pith-select-v">{name || "导图"}</span></button>}
-      </div>}
-      {picking && <div ref={menuEl} className="pith-menu tm-menu tm-map-list" role="menu" aria-label="换一张导图" onKeyDown={menuKey}>
-        {maps.map((item) => <button key={item.name} role="menuitemradio" aria-checked={item.name === name}
-          className={`pith-menu-item${item.name === name ? " is-on" : ""}`} onClick={() => { close(); docs.open(item.name); }}>
-          <span>{item.name}</span>
-        </button>)}
+              if (event.key === "ArrowDown") { event.preventDefault(); docs.refreshList(); setPopup("pick"); setMenu(null); setField(null); }
+              if (event.key === "F2" && name) { event.preventDefault(); setPopup(null); setRenaming(true); }
+            }}><span className="pith-select-v tm-pick-name">{label || "导图"}</span><span className="tm-pick-short">导图</span></button>}
+        <button className="pith-button pith-button--quiet pith-button--s" disabled={busy} onClick={startImport}>导入 .xmind</button>
+        <button ref={exportEl} className="pith-button pith-button--quiet pith-button--s" disabled={busy || !map}
+          aria-haspopup="menu" aria-expanded={popup === "export"} onClick={() => {
+            setMenu(null);
+            setField(null);
+            setPopup(popup === "export" ? null : "export");
+          }}>导出</button>
+      </div>
+      {popup === "pick" && <div key="pick" ref={menuEl} className="pith-menu tm-menu tm-map-list" role="menu" aria-label="换一张导图" onKeyDown={menuKey}>
+        {maps.map((item) => {
+          const sheets = item.sheets ?? [];
+          const multi = sheets.length > 1;
+          const entries = multi ? sheets : [item.name];
+          return <div key={item.name} role="group" aria-label={multi ? item.name : undefined}>
+            {multi && <div className="pith-menu-group">{item.name}</div>}
+            {entries.map((title, index) => {
+              const on = item.name === name && index === current?.sheet;
+              return <button key={index} role="menuitemradio" aria-checked={on}
+                className={`pith-menu-item${multi ? " tm-sheet-item" : ""}${on ? " is-on" : ""}`}
+                onClick={() => { close(); docs.open(item.name, index); }}><span>{title}</span></button>;
+            })}
+          </div>;
+        })}
         {!!maps.length && <hr className="pith-menu-sep" />}
         <button className="pith-menu-item" role="menuitem" onClick={() => { close(); docs.create(map?.structure ?? "right"); }}>新建</button>
+      </div>}
+      {popup === "export" && <div key="export" ref={menuEl} className="pith-menu tm-menu" role="menu" aria-label="导出" onKeyDown={menuKey}>
+        {formats.map(([format, text]) => <button key={format} className="pith-menu-item" role="menuitem" onClick={() => startExport(format)}>{text}</button>)}
       </div>}
       {map && <>
         <button id="m-side-btn" className="pith-iconbtn pith-ink tm-side-btn" aria-label="开合格式侧栏"
@@ -264,6 +307,21 @@ export default function MapScreen() {
         {field.type === "备注" ? <textarea className="pith-field" autoFocus name="value" aria-label={field.type} placeholder={field.type} defaultValue={field.value} rows={3} />
           : <input className="pith-field" autoFocus name="value" aria-label={field.type} placeholder={field.type} defaultValue={field.value} aria-invalid={invalid || undefined} onChange={() => setInvalid(false)} />}
       </form>}
+      {imports && <Modal title="导入清单" width="tm-import-dialog" onClose={closeImport}>
+        <div className="tm-import-scroll">
+          <table className="tm-import-table">
+            <thead><tr>{["导图", "主题", "图片", "联系线", "概要和外框", "没带过来的"].map((text) => <th key={text} scope="col">{text}</th>)}</tr></thead>
+            <tbody>{imports.map((row, index) => <tr key={index}>
+              <th scope="row">{row.name ?? row.file.split(/[/\\]/).at(-1)}</th>
+              {row.error ? <td className="tm-import-missing" colSpan={5}>{row.error}</td> : <>
+                <td>{row.topics}</td><td>{row.images}</td><td>{row.relationships}</td><td>{row.summaries + row.boundaries}</td>
+                <td className={row.missing.length ? "tm-import-missing" : undefined}>{row.missing.length ? row.missing.join("、") : "无"}</td>
+              </>}
+            </tr>)}</tbody>
+          </table>
+        </div>
+        <div className="pith-dialog-acts"><button autoFocus className="pith-button pith-sweep" onClick={closeImport}>好</button></div>
+      </Modal>}
     </section>
   );
 }

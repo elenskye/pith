@@ -41,7 +41,7 @@
 | `notes/` | 笔记的校验、编号、批量写入、日志和撤回 |
 | `studio_watch.rs`、`studio_index.rs` | Studio 文件监听、原件扫描调度、Markdown 的词索引、笔记向量和线的原样写法 |
 | `graph.rs` | 脉：现算点和线（`graph_get`）、一段对话的局部脉（`graph_local`） |
-| `maps.rs` | 思维导图的存取：列表、读、建、存（带戳防覆盖）、改名、删（进回收站）、收图片 |
+| `maps/` | 思维导图的存取（`mod.rs`：列表、读、建、存（带戳防覆盖）、改名、删（进回收站）、收图片）；`package.rs` `.xmind` 导入导出；`xmind8.rs` XMind 8 老图转成 `content.json`；`outline.rs` 导出 `.mm`、OPML、Markdown |
 | `gateway/` | 模型网关：四种线协议、预设、价格、密钥、记账、`port`（排版用）、`mock` |
 | `harness/` | Agent 循环、固定工具（`tools/table.rs`）、权限（`perms`）、ASK 卡、计算、`brain`（模拟模型） |
 | `chat/` | 对话：存、一回回答、实时状态、证据账、引用编号、压缩、`changes/`（写工具怎么做怎么撤）、写成 Markdown（`export`）、说明书 |

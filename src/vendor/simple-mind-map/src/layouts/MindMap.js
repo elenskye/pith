@@ -1,6 +1,7 @@
 import Base from './Base'
 import { walk, asyncRun, getNodeIndexInNodeList } from '../utils'
 import { CONSTANTS } from '../constants/constant'
+import { layoutPithNative, renderPithLine } from './Pith'
 
 //  思维导图
 class MindMap extends Base {
@@ -12,6 +13,7 @@ class MindMap extends Base {
 
   //  布局
   doLayout(callback) {
+    if (this.mindMap.opt.pith) return layoutPithNative(this, 'map', callback)
     let task = [
       () => {
         this.computedBaseValue()
@@ -27,6 +29,10 @@ class MindMap extends Base {
       }
     ]
     asyncRun(task)
+  }
+
+  renderPithLine(node) {
+    renderPithLine(node, 'map')
   }
 
   //  遍历数据计算节点的left、width、height
@@ -84,6 +90,7 @@ class MindMap extends Base {
         let leftChildrenAreaHeight = 0
         let rightChildrenAreaHeight = 0
         cur._node.children.forEach(item => {
+          if (this.mindMap.opt.pith && item.getData('pithDetached')) return
           if (item.dir === CONSTANTS.LAYOUT_GROW_DIR.LEFT) {
             leftLen++
             leftChildrenAreaHeight += item.height

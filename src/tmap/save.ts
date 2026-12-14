@@ -1,5 +1,5 @@
 export const mapSaveConflict = "导图在别处改过，已重新读。";
-export type SaveReason = "idle" | "switch" | "leave" | "blur" | "hidden" | "close";
+export type SaveReason = "idle" | "switch" | "leave" | "blur" | "hidden" | "close" | "export";
 
 export function saveDelay(editedAt: number | undefined, now: number, reason: SaveReason) {
   if (editedAt === undefined) return null;

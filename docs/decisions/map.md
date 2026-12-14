@@ -3,7 +3,7 @@
 ## 编辑器用 simple-mind-map
 
 - 3.2.0 第 5 期站主选的（MIT）。上游已停更，所以整份复制进 `src/vendor/simple-mind-map/`（版本在它的 `VERSION`），当作自己的代码改；改了哪些在它的 `PITH.md`，换版本照那里逐条核对。
-- 库没有的自己补在 vendor 里：右向括号图（`PithBrace.js`）、竖向时间线（`PithTimeline.js`）、游离主题、富文本标题的读写。
+- 库没有的自己补在 vendor 里：右向括号图（`PithBrace.js`）、竖向时间线（`PithTimeline.js`）、游离主题、富文本标题的读写。第 7 期照站主的真图加了三种结构，用库自带的排法：鱼骨图（向左、向右）、左右不平衡的思维导图（照 `right-number` 分左右）、横向时间线。子主题上单独设的结构原样带着，先不画。
 - 编辑器只是视图，正本是 XMind 的 `content.json`：`src/tmap/xmind.ts` 来回转，库不认得的字段原样带着（主题的 `id`、自定义字段、多张画布里没打开的那几张），存了再开一模一样。
 
 ## 存法
@@ -12,6 +12,20 @@
 - Pith 自己的设置（这一枝的颜色跟配色、背景、布局这类语义）放 sheet、主题的 `pith` 字段；XMind 只认色值，所以样式里同时写当时的色值，换明暗时照变量重算。
 - 存盘经 `notes::commit_files`：拍快照、写日志，对话里「撤销这一回」、日志撤回都管用。删掉进废纸篓，能找回，所以不确认。
 - 每次存带上次读到的戳（文件签名），文件在别处（别家 Agent、手改）改过就不覆盖，重新读进来。
+
+## `.xmind` 导入导出
+
+- 导入整包拆进 `Maps/<名>/`：`content.json` 一字不改，`metadata.json`、`manifest.json`、`content.xml`、`Thumbnails/`、`resources/` 和认不得的文件都照原路径放着；导出把文件夹原样装回去。`manifest.json` 只在多了图的时候往末尾补那几项，不重排（`serde_json` 不保序，所以按文字补），Pith 里新建的图导出时新写 `metadata.json` 和 `manifest.json`。站主的 14 张真图（15 张画布）导入再导出，包里每个文件逐字节一样（`maps::tests::real_xmind_round_trip`，手动跑）。
+- 压缩包里出得了包的路径（`..`、绝对路径）、隐藏文件、`__MACOSX` 不收；文件数、总大小有上限。先放进 `Maps/` 里的隐藏暂存文件夹再整个挪过去，最后经 `commit_files` 写正本（日志记「导入」），中途失败不留半张。
+- XMind 8 的老图只导入：`content.xml` 转成 `content.json`（字、结构、折叠、链接、备注的字、标记、标签、图、游离主题的位置、概要、外框、联系线），图从 `attachments/` 挪进 `resources/`；样式、附件、批注、录音转不过来，列进清单的「没带过来的」。不导出成老格式。
+- 一次挑几张，导完出一张清单（导图、主题、图片、联系线、概要和外框、没带过来的），出错的那张写原因、不挡别的。名字取文件名，撞名加「 2」。
+- 另能导出 `.mm`（FreeMind）、OPML、Markdown，只导当前那张画布、只装得下树：字、备注、链接、标签、几种常见标记；概要、外框、联系线、样式、图装不下。原文编号 `[P12]` 原样留着。
+- XMind 的图有 svg（20 张），`rl-file` 照样给，响应带 `Content-Security-Policy: sandbox`，不跑脚本。
+
+## 手动位置
+
+- XMind 自己只照游离主题的 `position` 排；附着的主题上的 `position` 是旧版留下的，开「分支自由布局」也不照它排（看真图里的缩略图对过）。所以附着主题的 `position` 原样带着、不拿来排；在 Pith 里开了分支自由布局拖过的附着主题，位置记在它的 `pith.position`。
+- 分支自由布局记在 XMind 自己的 `topicPositioning`（`free` / `fixed`）；第 6 期存过的 `pith.free` 照旧认，改了就换成 `topicPositioning`。
 
 ## 什么时候存
 

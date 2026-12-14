@@ -1,6 +1,7 @@
 import Base from './Base'
 import { walk, asyncRun, getNodeIndexInNodeList } from '../utils'
 import { CONSTANTS } from '../constants/constant'
+import { layoutPithNative, renderPithLine } from './Pith'
 
 //  时间轴
 class Timeline extends Base {
@@ -12,6 +13,7 @@ class Timeline extends Base {
 
   //  布局
   doLayout(callback) {
+    if (this.mindMap.opt.pith) return layoutPithNative(this, 'timeline', callback)
     let task = [
       () => {
         this.computedBaseValue()
@@ -27,6 +29,10 @@ class Timeline extends Base {
       }
     ]
     asyncRun(task)
+  }
+
+  renderPithLine(node) {
+    renderPithLine(node, 'timeline')
   }
 
   //  遍历数据创建节点、计算根节点的位置，计算根节点的子节点的top值

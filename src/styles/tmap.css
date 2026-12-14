@@ -29,6 +29,10 @@
   --tm-time-top: 26px;
   --tm-time-gap: 22px;
   --tm-time-offset: 48px;
+  --tm-fish-angle: 45;
+  --tm-rib-indent: .3;
+  --tm-detached-x: 48px;
+  --tm-detached-y: 70px;
   --tm-line-width: 1.4px;
   --tm-spine-width: 2px;
   --tm-border-width: 1px;
@@ -82,6 +86,7 @@
 .tm-canvas foreignObject:has(> .tm-prefix) { overflow: visible; }
 .tm-prefix { display: flex; align-items: center; height: var(--tm-mark-size); gap: var(--tm-content-gap); pointer-events: none; }
 .tm-prefix > svg { width: var(--tm-mark-size); height: var(--tm-mark-size); flex: none; }
+.tm-number { flex: none; font: 600 var(--tm-leaf-font)/1 var(--font-sans); font-variant-numeric: tabular-nums; }
 .tm-prefix-root { --marker-ink: var(--color-page); --marker-paper: var(--color-text); }
 .tm-root-dot { flex: none; width: var(--tm-root-dot); height: var(--tm-root-dot); margin-left: calc(-1 * (var(--tm-root-dot) + var(--tm-content-gap))); margin-right: var(--tm-root-leading); border-radius: var(--radius-pill); background: var(--color-coral); }
 .tm-ring { fill: none; stroke: var(--color-accent); stroke-width: var(--tm-ring-width); }
@@ -109,9 +114,14 @@
   position: absolute;
   z-index: 3;
   inset: var(--tm-edge-block) auto auto var(--tm-edge-inset);
-  max-width: min(360px, calc(100% - var(--space-7) - var(--space-6)));
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: calc(100% - max(var(--tm-fit-side), var(--space-6)) - var(--tm-edge-inset) - var(--space-3));
 }
-.tm-picker button { max-width: 100%; }
+.tm-picker .pith-select, .tm-picker .tm-rename { min-width: 0; max-width: 360px; }
+.tm-picker .pith-button { flex: none; }
+.tm-pick-short { display: none; }
 .tm-rename {
   display: block;
   width: auto;
@@ -203,13 +213,15 @@
   padding: var(--space-4);
   pointer-events: none;
 }
-.tm-empty .tm-structs { grid-template-columns: repeat(5, minmax(0, 1fr)); width: min(100%, 520px); pointer-events: auto; }
+.tm-empty .tm-structs { grid-template-columns: repeat(4, minmax(0, 1fr)); width: min(100%, 520px); pointer-events: auto; }
 .tm-actions { position: absolute; right: var(--tm-edge-inset); bottom: var(--tm-edge-block); display: flex; gap: var(--tm-gap-y); }
 .tm-actions .pith-button { background: var(--color-page); }
 .tm-actions .pith-button:hover { background: var(--color-tint); }
 .tm-actions .tm-square { min-width: var(--tm-action-size); padding: 0; justify-content: center; }
 .tm-menu { max-height: min(420px, calc(100dvh - var(--tm-menu-inset) * 2)); }
 .tm-menu .pith-menu-item { align-items: center; }
+.tm-map-list .tm-sheet-item { padding-inline-start: var(--space-6); }
+.tm-map-list :is(.pith-menu-group, .pith-menu-item > span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tm-menu .pith-menu-item:not(:disabled):is(:hover, :focus-visible) { background: var(--color-tint); color: var(--color-text); outline: none; }
 .tm-menu .mark { display: inline-flex; width: var(--tm-mark-size); height: var(--tm-mark-size); flex: none; }
 .tm-menu .mark svg { width: 100%; height: 100%; }
@@ -230,9 +242,25 @@
   overflow-wrap: anywhere;
   pointer-events: none;
 }
+.tm-import-dialog { width: 520px; }
+.tm-import-scroll { overflow-x: auto; }
+.tm-import-table { width: 100%; border-collapse: collapse; font: 400 var(--text-small)/1.5 var(--font-sans); }
+.tm-import-table :is(th, td) {
+  padding: var(--space-2) var(--space-1);
+  border-bottom: 1px solid var(--color-line);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.tm-import-table thead th { white-space: nowrap; }
+.tm-import-table :is(th:first-child, td:last-child) { text-align: left; overflow-wrap: anywhere; }
+.tm-import-table tbody th { font-weight: 400; }
+.tm-import-table .tm-import-missing { color: var(--color-coral); font-weight: 700; }
 
 @media (max-width: 820px) {
   .tm-stage { --tm-edge-inset: var(--space-3); --tm-edge-block: var(--space-3); --tm-fit-top: 72px; --tm-fit-bottom: 72px; --tm-fit-side: 0px; }
+  .tm-pick-name { display: none; }
+  .tm-pick-short { display: inline; }
+  .tm-empty .tm-structs { grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(100%, 320px); }
   .tm-panel { top: calc(var(--space-6) + var(--space-5)); }
 }
 @media (prefers-reduced-motion: reduce) {

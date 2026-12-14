@@ -42,7 +42,7 @@
 | `CLI/` | 命令行工具：`gcloud/`、`codex/`、`bin/`（工具软链接和本机 MCP 的 `pith-mcp` 脚本） |
 | `Notes/` | Markdown 笔记，见[写法](decisions/data.md#笔记) |
 | `Reports/<名>/` | 报告，一个文件夹一份。进 Studio 索引，只给脉用 |
-| `Maps/<名>/` | 思维导图，一张一个文件夹：正本 `content.json`（XMind 的 sheet 数组，Pith 自己的设置在 sheet、主题的 `pith` 字段），图片在 `resources/<内容哈希前 20 位>.<扩展名>`，正本里写 `xap:resources/…`。别家放进来的顶层 `.md`、`.json` 也算一张。进 Studio 索引（只取 `title`、`text`、`content`、`labels` 的字），只给脉用 |
+| `Maps/<名>/` | 思维导图，一张一个文件夹：正本 `content.json`（XMind 的 sheet 数组，Pith 自己的设置在 sheet、主题的 `pith` 字段），图片在 `resources/<内容哈希前 20 位>.<扩展名>`，正本里写 `xap:resources/…`。从 `.xmind` 导入的另带着包里别的文件（`metadata.json`、`manifest.json`、`Thumbnails/`、认不得的），导出时原样装回；附着主题在 Pith 里拖过的位置在主题的 `pith.position`。别家放进来的顶层 `.md`、`.json` 也算一张。进 Studio 索引（只取 `title`、`text`、`content`、`labels` 的字），只给脉用 |
 | `Scripts/` | 本机 Agent 的可复用脚本，见 [Studio 技能](decisions/agent.md#studio-技能) |
 | `.pith/write.lock` | GUI 和 MCP 进程共用的 Studio 写锁 |
 | `.pith/log.jsonl` | Studio 写入及撤回日志。每行一项操作，路径对应内容哈希，删除用 `null` |

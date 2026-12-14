@@ -1358,6 +1358,11 @@ export type LocalGraph = Graph & { center: string; lit: string[] };
 export type MapInfo = { name: string; title: string; modified: string };
 export type MapDoc = { name: string; content: string; stamp: string };
 export type MapImageInput = { path: string } | { data: string; ext: string };
+export type MapExportFormat = "xmind" | "mm" | "opml" | "md";
+export type ImportRow = {
+  file: string; name?: string; sheets: number; topics: number; images: number; relationships: number;
+  summaries: number; boundaries: number; missing: string[]; error?: string;
+};
 
 export const api = {
   graphGet: () => invoke<Graph>("graph_get"),
@@ -1368,6 +1373,13 @@ export const api = {
   mapSave: (name: string, content: string, base: string) => invoke<string>("map_save", { name, content, base }),
   mapRename: (name: string, to: string) => invoke<string>("map_rename", { name, to }),
   mapDelete: (name: string) => invoke<void>("map_delete", { name }),
+  mapPickImport: () => open({ title: "导入 .xmind", multiple: true, filters: [{ name: "XMind", extensions: ["xmind"] }] }),
+  mapImport: (paths: string[]) => invoke<ImportRow[]>("map_import", { paths }),
+  mapPickExport: (name: string, format: MapExportFormat) => save({
+    title: "导出", defaultPath: `${name}.${format}`, filters: [{ name: format.toUpperCase(), extensions: [format] }],
+  }),
+  mapExport: (name: string, format: MapExportFormat, path: string, sheet: number) =>
+    invoke<null>("map_export", { name, format, path, sheet }),
   mapImagePut: (name: string, image: MapImageInput) => invoke<string>("map_image_put", { name, ...image }),
   mapImageUrl: (name: string, file: string) => convertFileSrc(`map-image/${encodeURIComponent(name)}/${file}`, "rl-file"),
   mapPickImage: () => open({ title: "插入图片", filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }] }),

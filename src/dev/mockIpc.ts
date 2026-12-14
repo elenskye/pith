@@ -56,6 +56,7 @@ import type {
   Target,
   ZoteroPreview,
   PdfText,
+  ImportRow,
 } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
@@ -65,6 +66,13 @@ const mockMaps = new Map([
   ["空白导图", { content: JSON.stringify([newSheet("right")]), stamp: "1", modified: new Date(Date.now() - 120000).toISOString() }],
 ]);
 const mockMapImages = new Map([[sampleImagePath, sampleImage]]);
+function createMockMap(base: string, content: string) {
+  let name = base;
+  for (let n = 2; mockMaps.has(name); n++) name = `${base} ${n}`;
+  const doc = { content, stamp: "1", modified: new Date().toISOString() };
+  mockMaps.set(name, doc);
+  return { name, content, stamp: doc.stamp };
+}
 const t = (d: string) => `${d}T08:00:00.000Z`;
 const now = () => new Date().toISOString();
 
@@ -729,14 +737,23 @@ const handlers: Record<string, (a: Args) => unknown> = {
     if (!doc) throw "这张导图不在了。";
     return { name, content: doc.content, stamp: doc.stamp };
   },
-  map_create: ({ name, content }) => {
-    const base = String(name).trim();
-    let next = base;
-    for (let n = 2; mockMaps.has(next); n++) next = `${base} ${n}`;
-    const doc = { content: String(content), stamp: "1", modified: new Date().toISOString() };
-    mockMaps.set(next, doc);
-    return { name: next, content: doc.content, stamp: doc.stamp };
-  },
+  map_create: ({ name, content }) => createMockMap(String(name).trim(), String(content)),
+  map_import: ({ paths }) => (paths as string[]).map((file): ImportRow => {
+    const base = file.split(/[/\\]/).at(-1)!.replace(/\.xmind$/i, "");
+    const { name } = createMockMap(base, JSON.stringify([sampleSheet]));
+    const row: ImportRow = { file, name, sheets: 1, topics: 0, images: 0, relationships: sampleSheet.relationships?.length ?? 0,
+      summaries: 0, boundaries: 0, missing: [] };
+    const count = (topic: XmindSheet["rootTopic"]) => {
+      row.topics++;
+      row.images += Number(!!topic.image);
+      row.summaries += topic.summaries?.length ?? 0;
+      row.boundaries += topic.boundaries?.length ?? 0;
+      for (const kind of ["attached", "detached", "summary"] as const) topic.children?.[kind]?.forEach(count);
+    };
+    count(sampleSheet.rootTopic);
+    return row;
+  }),
+  map_export: (params) => { console.info("map_export", params); return null; },
   map_save: ({ name, content, base }) => {
     const doc = mockMaps.get(String(name));
     if (!doc) throw "这张导图不在了。";
@@ -1175,7 +1192,10 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
   signatures_used: ({ id }) => void ((signatures.find((x) => x.id === id) ?? fail("找不到这个签名")).usedAt = now()),
   signatures_delete: ({ id }) => void signatures.splice(signatures.findIndex((x) => x.id === id), 1),
-  "plugin:dialog|save": () => "/tmp/模拟导出（带标注）.pdf",
+  "plugin:dialog|save": ({ options }) => {
+    const dialog = options as { title?: string; defaultPath?: string } | undefined;
+    return dialog?.title === "导出" && dialog.defaultPath ? `/tmp/${dialog.defaultPath}` : "/tmp/模拟导出（带标注）.pdf";
+  },
   annotations_delete: ({ ids }) => (ids as number[]).forEach((id) => ((anns.find((x) => x.id === id) ?? fail("找不到这条标注")).deletedAt = now())),
   annotations_restore: ({ ids }) => (ids as number[]).forEach((id) => ((anns.find((x) => x.id === id) ?? fail("找不到这条标注")).deletedAt = null)),
   attachments_open: ({ id }) => (atts.find((a) => a.id === id)?.status === "missing" ? fail("这个附件的文件缺失，导入时就没有找到") : null),
@@ -1297,6 +1317,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   "plugin:dialog|open": (a) => {
     const o = (a.options ?? {}) as { directory?: boolean; multiple?: boolean; title?: string; filters?: unknown[]; defaultPath?: string };
     if (o.title === "插入图片") return "/Users/mock/Downloads/示例.png";
+    if (o.title === "导入 .xmind") return ["/Users/mock/Downloads/导图示例.xmind", "/Users/mock/Downloads/课程笔记.xmind"];
     // 文献库「＋ 新建 › 入库文件…」（2.0.0 第 17 期）
     if (o.multiple && o.title === "入库的文件") return ["/Users/mock/Downloads/Lindqvist 2021 - Open data.pdf", "/Users/mock/Downloads/refs.bib"];
     // 排版：规范文档（多选）、要排的论文

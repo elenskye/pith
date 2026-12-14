@@ -4,6 +4,38 @@
 
 ## 现在（2026-12-14）
 
+- **3.2.0 第 7 期「`.xmind`」做完**（和第 5、6 期同一个会话；Rust 我写，编辑器 Codex 写、我审、改、在无头 Chrome 里拿你的 14 张真图走过）。正式版仍是 3.1.0，没装。
+- **你给的是 14 个文件、15 张画布**（你说就这 14 个；Photography 一个文件两张画布），一共 2441 个主题、87 张图（png 49、svg 20、jpeg 16、jpg 2）。
+- **做了什么**：
+  - **导入**（`src-tauri/src/maps/package.rs`，命令 `map_import`）：一次挑几张，原件只读；整包拆进 `Maps/<名>/`，`content.json` 一字不改，包里别的文件（`metadata.json`、`manifest.json`、`content.xml`、缩略图、`resources/`、认不得的）照原路径放着；导完弹「导入清单」（导图、主题、图片、联系线、概要和外框、没带过来的），一个「好」。出错的那张写原因、不挡别的；撞名加「 2」。
+  - **XMind 8 老图只导入**（`maps/xmind8.rs`）：`content.xml` 转成 `content.json`，图挪进 `resources/`，样式、附件、批注、录音列进「没带过来的」。
+  - **导出**（命令 `map_export`）：`.xmind` 把文件夹原样装回（`manifest.json` 只在多了图时往末尾补；Pith 里新建的图补 `metadata.json`、`manifest.json`）；`.mm`、OPML、Markdown 只导当前那张画布（`maps/outline.rs`）。左上角「导出」和空白处右键都有，先存再导。
+  - **八种结构**：加了鱼骨图（向左、向右）、左右不平衡的思维导图、横向时间线（库自带的排法，`vendor/simple-mind-map` 的改动记在它的 `PITH.md`）；格式栏和空状态的结构按钮跟着变成八个，三个新图标在 Atelier 画、你批了，方案 `pith` 发 1.11.0、同步进 `src/vendor/pith/`。
+  - **真图显示**：编号（`org.xmind.ui.numbering`）显示在标题旁；XMind 的形状、线型照最近的一种画，原类名存回不变；svg 图能显示（`rl-file` 给 svg 时带 `Content-Security-Policy: sandbox`）。
+  - **多张画布**：左上角下拉里每张画布一行，哪张都能改，各存各的。
+  - **手动位置跟 XMind 一样**：附着主题上的 `position` XMind 自己不照着排（缩略图对过），Pith 也不照它排、原样带着；Pith 里开分支自由布局拖过的记在 `pith.position`；分支自由布局改记在 XMind 自己的 `topicPositioning`。
+  - **文档**：`decisions/map.md` 加「`.xmind` 导入导出」「手动位置」两节和三种结构；`architecture`（`maps/` 四个文件）、`schema`（包里别的文件、`pith.position`）、`requirements`（思维导图）。
+
+### 自己定了什么（第 7 期）
+
+- 导入一步做完，不先预览；清单只有一个「好」，关掉打开第一张导进来的。
+- `zip`、`roxmltree` 从测试依赖挪成正式依赖（版本不变，`THIRD_PARTY.md` 改了用途）。
+- 认不得的标记（旗子、人、闪电这类）带着、不画（方案里只有问号和星）；子主题上单独设的结构带着、不画。
+- 附着主题的 XMind `position` 不拿来排（见上）；这一条和第 6 期不一样：第 6 期照 `position` 排，真图里的旧位置会把主题甩到别处、叠在一起。
+
+### 留给审核看的（第 7 期）
+
+- 真图导入再导出逐字节一样是 Rust 那一层；编辑器那一层在 `?mock` 里走：15 张画布各「加一个子主题再删掉」后存的 `content.json` 和原来逐字一样（`scratchpad` 里的脚本，没进 Git）。用 XMind 打开导出的图要你本人（第 9 期验收）。
+- 鱼骨图、横向时间线是库自带的排法，和 XMind 的样子不完全一样（斜骨的角度、密集处）；`如何阅读一本书` 里子主题自己的结构（横向时间线、组织结构）没画。
+- 「没带过来的」那一栏没有时写「无」。
+- 导出的提示条「导出了」压在右下角缩放按钮上，和别的提示条一个位置，没动。
+
+### 这一期替掉的旧东西（第 7 期）
+
+- `src-tauri/src/maps.rs` 拆成 `maps/` 文件夹；第 6 期存在 `pith.free` 的开关读的时候照旧认。
+
+### 第 6 期
+
 - **3.2.0 第 6 期「导图的界面」做完**（和第 5 期同一个会话；前端 Codex 写、我审、改、在无头 Chrome 里逐条走过）。正式版仍是 3.1.0，没装。
 - **做了什么**：
   - **存盘接上 Rust**（`src/tmap/source.ts`、`save.ts`，`src/shared/ipc.ts` 加 7 个调用，`mockIpc` 跟着）：停手 3 秒存；换导图、离开这一屏、窗口失焦或隐藏、关窗口前立刻存；没改不存。别处改过（`stamp` 对不上）就重新读、重画，选中和视口留着，提示条说一句。多张画布的图只编辑第一张，其余原样带着。图片：右键「插入 › 图片」选文件、⌘V 粘贴，存进 `Maps/<名>/resources/`。
@@ -186,6 +218,8 @@
 
 ## 测试
 
+- **第 7 期**（12-14）：见下一行的检查；新 Rust 测试 `maps::tests`：合成的 `.xmind`（带出包的路径、`__MACOSX`、认不得的文件）导入后每个文件原样、导出逐字节一样、加图后 `manifest.json` 只补一项；Pith 新建的图导出补 `metadata.json`、`manifest.json`；XMind 8 老图逐项转对、「没带过来的」写对；三种大纲的内容和转义、导指定的画布。手动跑的 `real_xmind_round_trip`（`local/xmind/` 14 个文件）：导入再导出每个文件逐字节一样，三种大纲都能解析，过了。前端 107 个（新：八种结构、编号、多张画布交替改、14 张真图逐字往返、分支自由布局两种记法、附着主题的位置）。
+
 - **第 6 期**（12-14）：`pnpm check` 全过（tsc；前端 97 个，新的 `src/tmap/save.test.ts`：停手才存、没改不存、几种立刻存、排队、冲突重读；`xmind.test.ts` 加多选样式和画布字段往返；Rust 主包 721 过、0 失败、32 忽略；Word 插件 29 个）。这一期没动 Rust。无头 Chrome 走过的见「留给审核看的（第 6 期）」。
 
 - **第 5 期**（12-14）：`pnpm check` 全过（tsc；前端 91 个，含 `src/tmap/xmind.test.ts` 五个：带全部元素的样例逐字段、逐键顺序往返，改一个主题只动它，认不得的字段和标记带着，五种结构往返，富文本往返；Rust 主包 721 过、0 失败、32 忽略；Word 插件 29 个）；`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。
@@ -244,4 +278,4 @@
 
 ## 下一轮
 
-等你说「进入下一期」开第 7 期「`.xmind`」（无损导入导出、批量导入、导出 `.mm` / OPML / Markdown）。开工前要你给 7 张 `.xmind` 的副本：放进 `local/xmind/`（不进 Git），原件别动。
+第 8 期「挂书和 Agent 工具」（你让 7、8 两期一起做，接着做）。

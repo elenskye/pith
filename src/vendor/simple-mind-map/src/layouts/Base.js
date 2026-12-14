@@ -328,6 +328,12 @@ class Base {
 
   //  定位节点到画布中间
   setNodeCenter(node, position) {
+    if (this.mindMap.opt.pith) {
+      node.left = -node.width / 2
+      node.top = -node.height / 2
+      node.dir = undefined
+      return
+    }
     let { initRootNodePosition } = this.mindMap.opt
     initRootNodePosition = this.formatInitRootNodePosition(
       position || initRootNodePosition

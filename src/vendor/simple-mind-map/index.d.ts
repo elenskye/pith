@@ -33,6 +33,8 @@ export interface RenderData {
   note?: string;
   tag?: { text: string; style: { fill: string; color: string; fontSize: number; height: number } }[];
   pithMarkers?: string[];
+  pithNumber?: string;
+  dir?: "left" | "right";
   customTextWidth?: number;
 }
 export interface RenderTree { data: RenderData; children: RenderTree[]; smmVersion?: string }
@@ -43,6 +45,7 @@ export interface RenderNode {
   width: number;
   height: number;
   layerIndex: number;
+  dir?: "left" | "right" | "top" | "bottom";
   group: G;
   children: RenderNode[];
   parent: RenderNode | null;
@@ -52,12 +55,13 @@ export interface RenderNode {
   getData<K extends keyof RenderData>(key: K): RenderData[K];
   renderLine(deep?: boolean): void;
 }
-export type Layout = "logicalStructure" | "logicalStructureLeft" | "organizationStructure" | "pithTimeline" | "pithBrace";
+export type Layout = "logicalStructure" | "logicalStructureLeft" | "organizationStructure" | "pithTimeline" | "pithBrace" | "mindMap" | "fishbone" | "timeline" | "timeline2";
 export interface PithOptions {
   page: string; ink: string; border: string; line: "curve" | "elbow";
   lineWidth: number; spineWidth: number; tickRadius: number; spineOffset: number;
   timeOffset: number; timeTop: number; timeGap: number;
   orgGap: number; orgIndent: number; orgFirstGap: number; orgStackGap: number;
+  fishSide: number; fishSlope: number; ribIndent: number; detachedX: number; detachedY: number;
 }
 export type EditMode = "commit" | "cancel" | "enter" | "child";
 export interface Icon {
@@ -69,6 +73,7 @@ export interface Options {
   layout: Layout;
   data: RenderTree;
   pith: PithOptions;
+  fishboneDeg?: number;
   themeConfig: Record<string, unknown>;
   pithTextCommit(node: RenderNode, html: string, mode: EditMode): void;
   customHyperlinkJump(url: string): void;

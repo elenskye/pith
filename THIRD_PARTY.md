@@ -25,9 +25,9 @@
 | regex | 1.13.2 | MIT OR Apache-2.0 | 文字规则核对 | https://github.com/rust-lang/regex |
 | ignore / grep-searcher / grep-regex / globset | 0.4.35 / 0.1.18 / 0.1.15 / 0.4.22 | MIT OR Unlicense | 项目只读工具：遍历、搜字、glob | https://github.com/BurntSushi/ripgrep |
 | zeroize | 1.9.1 | Apache-2.0 OR MIT | Mathpix 密钥用完清零 | https://github.com/RustCrypto/utils |
-| roxmltree（开发） | 0.21.2 | MIT OR Apache-2.0 | 测试读 Word 模板 XML | https://github.com/RazrFalcon/roxmltree |
+| roxmltree | 0.21.2 | MIT OR Apache-2.0 | 导入 XMind 8 老图的 content.xml；测试读 Word 模板 XML | https://github.com/RazrFalcon/roxmltree |
 | encoding_rs（开发） | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | 测试造 GBK、Big5 样本 | https://github.com/hsivonen/encoding_rs |
-| zip（开发） | 9.9.0 | MIT | 测试拼带图的 EPUB | https://github.com/zip-rs/zip2 |
+| zip（deflate） | 9.9.0 | MIT | 导图 .xmind 的拆包打包；测试拼带图的 EPUB | https://github.com/zip-rs/zip2 |
 
 本仓库的库（`crates/`，本项目自己的）：`zotero-import` 0.0.1、`pith-word` 0.3.0、`research-engine` 0.3.0、`concept-engine` 0.4.0。
 

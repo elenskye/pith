@@ -30,6 +30,75 @@ function brace(node, kids) {
   return `M${bx} ${y0} Q${stem} ${y0} ${stem} ${y0 + q} V${middle - q} Q${stem} ${middle} ${tip} ${middle} Q${stem} ${middle} ${stem} ${middle + q} V${y1 - q} Q${stem} ${y1} ${bx} ${y1}`
 }
 
+const place = (node, nx, ny) => {
+  const position = positioned(node)
+  node.left = position ? position.x - node.width / 2 : nx
+  node.top = position ? position.y - node.height / 2 : ny
+}
+
+const childrenAuto = node => children(node).filter(child => !positioned(child))
+const span = (layout, node, kids) => kids.reduce((sum, child) => sum + child.pithSpan, 0) +
+  Math.max(0, kids.length - 1) * layout.getMarginY(node.layerIndex + 1)
+
+function measureHorizontal(layout, node) {
+  const kids = childrenAuto(node)
+  kids.forEach(child => measureHorizontal(layout, child))
+  node.pithSpan = Math.max(node.height, span(layout, node, kids))
+}
+
+function placeHorizontal(layout, node, sign) {
+  const level = node.layerIndex + 1
+  let top = node.top + node.height / 2 - span(layout, node, childrenAuto(node)) / 2
+  const next = node.left + (sign > 0 ? node.width : 0) + sign * layout.getMarginX(level)
+  for (const child of children(node)) {
+    if (positioned(child)) measureHorizontal(layout, child)
+    place(child, next - (sign < 0 ? child.width : 0), top + (child.pithSpan - child.height) / 2)
+    if (!positioned(child)) top += child.pithSpan + layout.getMarginY(level)
+    placeHorizontal(layout, child, sign)
+  }
+}
+
+// 沿用库的三种排法。先排相连的子树，再摆放有独立坐标的游离主题。
+export function layoutPithNative(layout, kind, callback) {
+  layout.computedBaseValue()
+  const root = layout.root
+  const trees = [root]
+  for (const tree of trees) {
+    walk(tree, null, node => {
+      node.pithIsland = tree !== root
+      if (node.pithIsland) node.dir = undefined
+      node.children = node.children.filter(child => {
+        if (!child.getData('pithDetached')) return true
+        trees.push(child)
+        return false
+      })
+    })
+  }
+  if (kind === 'map') {
+    layout.computedTopValue()
+    layout.adjustTopValue()
+  } else {
+    layout.computedLeftTopValue()
+    layout.adjustLeftTopValue()
+  }
+  const { pith } = layout.mindMap.opt
+  const mirror = kind === 'fish' && pith.fishSide < 0
+  walk(root, null, (node, parent) => {
+    if (mirror) node.left = -node.left - node.width
+    const { left, top } = node
+    const offset = parent?.pithOffset
+    place(node, left + (offset?.x ?? 0), top + (offset?.y ?? 0))
+    node.pithOffset = { x: node.left - left, y: node.top - top }
+  })
+  trees.slice(1).forEach((node, index) => {
+    place(node, root.left - node.width - pith.detachedX, root.top + (index + 1) * pith.detachedY)
+    measureHorizontal(layout, node)
+    placeHorizontal(layout, node, 1)
+    node.parent.children.push(node)
+  })
+  callback(root)
+}
+
 // 沿用库的节点实例和缓存。游离主题独立排版，坐标以中心主题的中心为原点。
 export function layoutPith(layout, kind, callback) {
   const map = layout.mindMap
@@ -41,39 +110,15 @@ export function layoutPith(layout, kind, callback) {
   const root = layout.root
   root.left = -root.width / 2
   root.top = -root.height / 2
-  const childrenAuto = node => children(node).filter(child => !positioned(child))
-  const gap = node => layout.getMarginY(node.layerIndex + 1)
-  const span = (node, kids) => kids.reduce((sum, child) => sum + child.pithSpan, 0) + Math.max(0, kids.length - 1) * gap(node)
-  const measure = node => {
-    const kids = childrenAuto(node)
-    kids.forEach(measure)
-    node.pithSpan = Math.max(node.height, span(node, kids))
-  }
-  const place = (node, nx, ny) => {
-    const position = positioned(node)
-    node.left = position ? position.x - node.width / 2 : nx
-    node.top = position ? position.y - node.height / 2 : ny
-  }
   const sign = kind === 'left' ? -1 : 1
-  const horizontal = node => {
-    const kids = children(node)
-    let top = node.top + node.height / 2 - span(node, childrenAuto(node)) / 2
-    const next = node.left + (sign > 0 ? node.width : 0) + sign * layout.getMarginX(node.layerIndex + 1)
-    for (const child of kids) {
-      if (positioned(child)) measure(child)
-      place(child, next - (sign < 0 ? child.width : 0), top + (child.pithSpan - child.height) / 2)
-      if (!positioned(child)) top += child.pithSpan + gap(node)
-      horizontal(child)
-    }
-  }
   const arrange = node => {
     if (kind === 'time') {
       let top = node.top + node.height + map.opt.pith.timeTop
       for (const child of children(node)) {
-        measure(child)
+        measureHorizontal(layout, child)
         place(child, node.left + map.opt.pith.timeOffset, top + (child.pithSpan - child.height) / 2)
         if (!positioned(child)) top += child.pithSpan + map.opt.pith.timeGap
-        horizontal(child)
+        placeHorizontal(layout, child, sign)
       }
     } else if (kind === 'org') {
       const { orgIndent, orgGap, orgFirstGap, orgStackGap } = map.opt.pith
@@ -98,13 +143,13 @@ export function layoutPith(layout, kind, callback) {
         if (!positioned(child)) left += columns[column++] + orgGap
       }
     } else {
-      measure(node)
-      horizontal(node)
+      measureHorizontal(layout, node)
+      placeHorizontal(layout, node, sign)
     }
   }
   arrange(root)
   detached.forEach((node, index) => {
-    place(node, root.left - node.width - 48, root.top + (index + 1) * 70)
+    place(node, root.left - node.width - map.opt.pith.detachedX, root.top + (index + 1) * map.opt.pith.detachedY)
     arrange(node)
   })
   callback(root)
@@ -142,10 +187,44 @@ export function renderPithLine(node, kind) {
     }
   } else if (kind === 'brace' && kids.length > 1) {
     branch(brace(node, kids), subtreeRoot ? node : kids[0])
+  } else if (kind === 'timeline' && !node.pithIsland && node.isRoot) {
+    let previous = node
+    for (const child of kids) {
+      branch(segment([x(previous) + previous.width, y(previous) + previous.height / 2], [x(child), y(child) + child.height / 2], true), child, true)
+      previous = child
+    }
+  } else if (kind === 'fish' && !node.pithIsland && node.isRoot && kids.length) {
+    const side = pith.fishSide
+    const [ax, ay] = out(node, side)
+    const ribs = kids.map(child => {
+      const cy = child.dir === 'top' ? y(child) + child.height : y(child)
+      const cx = x(child) + (side < 0 ? child.width : 0)
+      return { child, cx, cy, joint: cx - side * Math.abs(cy - ay) / pith.fishSlope }
+    })
+    const end = side > 0 ? Math.max(ax, ...ribs.map(rib => rib.joint)) : Math.min(ax, ...ribs.map(rib => rib.joint))
+    branch(`M${ax} ${ay} H${end}`, node, true)
+    ribs.forEach(({ child, cx, cy, joint }) => branch(`M${joint} ${ay} L${cx} ${cy}`, child))
+  } else if ((kind === 'timeline' || kind === 'fish') && !node.pithIsland && kids.length) {
+    const fish = kind === 'fish'
+    const side = fish ? pith.fishSide : 1
+    const lx = x(node) + node.width * (side < 0 ? 1 - pith.ribIndent : pith.ribIndent)
+    const slant = fish && node.layerIndex === 1
+    const start = slant
+      ? y(node) + (node.dir === 'top' ? 0 : node.height)
+      : y(node) + (anchorY(kids[0]) < y(node) ? 0 : node.height)
+    const slope = slant ? (node.dir === 'top' ? -side : side) / pith.fishSlope : 0
+    const low = Math.min(start, ...kids.map(anchorY)), high = Math.max(start, ...kids.map(anchorY))
+    branch(`M${lx + (low - start) * slope} ${low} L${lx + (high - start) * slope} ${high}`)
+    for (const child of kids) {
+      const cy = anchorY(child)
+      branch(`M${lx + (cy - start) * slope} ${cy} H${into(child, side)[0]}`, child)
+    }
   } else {
-    const side = kind === 'left' ? -1 : 1
-    const logical = kind === 'right' || kind === 'left'
-    kids.forEach(child => branch(segment(out(node, side), into(child, side), logical && (child.getData('pithLine') ?? pith.line) === 'elbow'), child))
+    const logical = kind === 'right' || kind === 'left' || kind === 'map'
+    kids.forEach(child => {
+      const side = kind === 'left' || (kind === 'map' && !node.pithIsland && child.dir === 'left') ? -1 : 1
+      branch(segment(out(node, side), into(child, side), logical && (child.getData('pithLine') ?? pith.line) === 'elbow'), child)
+    })
   }
   while (node._lines.length > paths.length) node._lines.pop().remove()
   paths.forEach(({ d, child, spine, tick }, index) => {

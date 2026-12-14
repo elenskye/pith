@@ -4,7 +4,7 @@ import RichText from "../vendor/simple-mind-map/src/plugins/RichText.js";
 import questionMark from "../vendor/pith/marks/markers/question.svg?raw";
 import starMark from "../vendor/pith/marks/markers/star.svg?raw";
 import { api, type MapImageInput } from "@/shared/ipc";
-import { applyTopicStyle, escapeHtml, fromXmind, htmlToTitle, newId, newTopic, toXmind, type Background, type BranchColor, type Line, type MapPalette, type MapTree, type Marker, type Point, type Structure, type Swatch, type Topic, type TopicStyle, type TopicStyleUpdate, type XmindSheet } from "./xmind";
+import { applyTopicStyle, escapeHtml, fromXmind, htmlToTitle, newId, newTopic, toXmind, topicNumber, type Background, type BranchColor, type Line, type MapPalette, type MapTree, type Marker, type Point, type Structure, type Swatch, type Topic, type TopicStyle, type TopicStyleUpdate, type XmindSheet } from "./xmind";
 
 MindMap.usePlugin(RichText);
 
@@ -29,7 +29,10 @@ type Options = {
 };
 type Located = { topic: Topic; parent: Topic | null; kind: "attached" | "detached" | "summary" };
 type Gesture = { id: number; start: Point; camera: Point; topic?: RenderNode; width?: number; moved: boolean; touch: boolean; timer?: number; opened?: boolean };
-const layouts: Record<Structure, Layout> = { right: "logicalStructure", left: "logicalStructureLeft", org: "organizationStructure", time: "pithTimeline", brace: "pithBrace" };
+const layouts: Record<Structure, Layout> = {
+  right: "logicalStructure", left: "logicalStructureLeft", org: "organizationStructure", time: "pithTimeline", brace: "pithBrace",
+  map: "mindMap", fish: "fishbone", timeline: "timeline",
+};
 const markerSvg = { "symbol-question": questionMark, "star-purple": starMark };
 const ease = "cubic-bezier(.23,1,.32,1)";
 const directions: Record<string, Point> = { ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 }, ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 } };
@@ -71,7 +74,9 @@ function readTheme(el: HTMLElement, line: Line) {
   const page = val("--color-page"), text = val("--color-text"), border = val("--color-line-2"), ink = val("--color-accent");
   const raised = val("--color-raised"), secondary = val("--color-text-2"), tint = val("--color-tint");
   const sans = val("--font-sans"), serif = val("--font-serif");
-  const pith: PithOptions = { page, border, ink, line, lineWidth: n("line-width"), spineWidth: n("spine-width"), tickRadius: n("tick-radius"), spineOffset: n("spine-offset"), timeOffset: n("time-offset"), timeTop: n("time-top"), timeGap: n("time-gap"), orgGap: n("org-gap"), orgIndent: n("org-indent"), orgFirstGap: n("org-first-gap"), orgStackGap: n("gap-y") };
+  const fishboneDeg = n("fish-angle");
+  const pith: PithOptions = { page, border, ink, line, lineWidth: n("line-width"), spineWidth: n("spine-width"), tickRadius: n("tick-radius"), spineOffset: n("spine-offset"), timeOffset: n("time-offset"), timeTop: n("time-top"), timeGap: n("time-gap"), orgGap: n("org-gap"), orgIndent: n("org-indent"), orgFirstGap: n("org-first-gap"), orgStackGap: n("gap-y"),
+    fishSide: 1, fishSlope: Math.tan(fishboneDeg * Math.PI / 180), ribIndent: n("rib-indent"), detachedX: n("detached-x"), detachedY: n("detached-y") };
   const theme = {
     backgroundColor: page, showLineMarker: false, iconSize: n("mark-size"), lineColor: ink, lineWidth: pith.lineWidth,
     generalizationLineColor: ink, generalizationLineWidth: pith.lineWidth,
@@ -82,7 +87,7 @@ function readTheme(el: HTMLElement, line: Line) {
     generalization: { fontFamily: sans, fontSize: n("leaf-font"), fontWeight: 400, color: text, fillColor: raised },
   };
   const chart = [1, 2, 3, 4, 5].map((index) => val(`--color-chart-${index}`));
-  return { pith, theme, n, text, secondary, tint, raised, chart, paper: { page, raised, tint },
+  return { pith, theme, n, text, secondary, tint, raised, chart, fishboneDeg, paper: { page, raised, tint },
     swatch: (value: Swatch) => typeof value === "number" ? chart[value - 1] : value === "none" ? "none" : val(`--color-${value}`) };
 }
 
@@ -132,7 +137,7 @@ export class MapEditor {
     const { n } = this.look;
     this.applyAppearance();
     this.map = new MindMap({
-      el, data: this.renderTree(), pith: this.layoutOptions(), themeConfig: this.layoutTheme(), layout: layouts[this.structure],
+      el, data: this.renderTree(), pith: this.layoutOptions(), themeConfig: this.layoutTheme(), layout: this.layout, fishboneDeg: this.look.fishboneDeg,
       customInnerElsAppendTo: el, addHistoryOnInit: false, customCheckEnableShortcut: () => false,
       notShowExpandBtn: true, enableDragModifyNodeWidth: false, isDisableDrag: true, disableMouseWheelZoom: true,
       selectTextOnEnterEditText: true, openRealtimeRenderOnNodeTextEdit: true, hoverRectPadding: 0,
@@ -180,6 +185,9 @@ export class MapEditor {
     if (value === this.structure) return;
     this.fitNext = true;
     this.change(() => { this.tree.structure = value; });
+  }
+  private get layout(): Layout {
+    return this.structure === "timeline" && this.tree.variant === "through" ? "timeline2" : layouts[this.structure];
   }
   get palette() { return this.tree.palette; }
   set palette(value: MapPalette) { if (value !== this.palette) this.change(() => { this.tree.palette = value; }); }
@@ -278,11 +286,12 @@ export class MapEditor {
     this.animateNext ||= animate;
     this.applyAppearance();
     Object.assign(this.map.opt.pith, this.layoutOptions());
+    this.map.opt.fishboneDeg = this.look.fishboneDeg;
     this.map.setThemeConfig(this.layoutTheme(), true);
-    if (this.map.opt.layout !== layouts[this.structure]) {
+    if (this.map.opt.layout !== this.layout) {
       const view = this.map.view;
       const { x, y, scale } = view;
-      this.map.setLayout(layouts[this.structure], true);
+      this.map.setLayout(this.layout, true);
       this.setCamera(x, y, scale);
     }
     this.map.renderer.setData(this.renderTree());
@@ -297,7 +306,7 @@ export class MapEditor {
   private layoutOptions() {
     const { pith } = this.look;
     const spacing = this.compact ? .65 : 1;
-    return { ...pith, line: this.line, page: this.el.style.backgroundColor || pith.page,
+    return { ...pith, line: this.line, page: this.el.style.backgroundColor || pith.page, fishSide: this.tree.variant === "rightHeaded" ? -1 : 1,
       orgGap: pith.orgGap * spacing, orgIndent: pith.orgIndent * spacing, orgFirstGap: pith.orgFirstGap * spacing,
       orgStackGap: pith.orgStackGap * spacing, timeTop: pith.timeTop * spacing, timeGap: pith.timeGap * spacing };
   }
@@ -312,31 +321,31 @@ export class MapEditor {
 
   private renderTree(): RenderTree {
     const { n, pith, raised, chart, tint, secondary, swatch } = this.look;
-    const render = (topic: Topic, depth: number, branch: number | undefined, detached = false, summary = false): RenderTree => {
+    const render = (topic: Topic, depth: number, branch: number | undefined, detached = false, summary = false, number = "", dir?: RenderData["dir"]): RenderTree => {
       const { style, image } = topic;
       const branchColor = topic.branchColor ?? branch;
       const color = branchColor ? chart[branchColor - 1] : undefined;
-      const underline = depth > 0 && (style.shape ? style.shape === "line" : !summary && depth > 1);
+      const underline = style.shape ? style.shape === "line" : !summary && depth > 1;
       const radius = n(depth === 0 ? "root-radius" : "box-radius");
       const defaults = summary ? this.look.theme.generalization : depth === 0 ? this.look.theme.root : depth === 1 ? this.look.theme.second : this.look.theme.node;
       const rawImage = image ? this.options.images.url(image.src) : undefined;
       const data: RenderData = {
         uid: topic.uid, text: topic.html ?? topic.title.split("\n").map((text) => `<p>${escapeHtml(text) || "<br>"}</p>`).join(""), richText: true, expand: true,
-        pithPosition: depth ? topic.position : undefined, pithDetached: detached, pithUnderline: underline, pithLine: style.line,
+        pithPosition: depth && (detached || this.tree.free) ? topic.position : undefined, pithDetached: detached, pithUnderline: underline, pithLine: style.line, dir,
         pithMinWidth: n(depth < 2 ? "box-min" : "leaf-min"), pithMinHeight: n(depth === 0 ? "root-height" : depth === 1 ? "branch-height" : "leaf-height"),
         paddingX: n(depth === 0 ? "root-pad" : depth === 1 ? "branch-pad" : underline ? "leaf-pad" : "box-pad"),
         paddingY: n("text-pad-y"), borderRadius: style.shape === "pill" ? -1 : radius,
         borderWidth: style.borderWidth ?? (depth > 0 && !underline ? n("border-width") : 0),
         borderColor: (topic.border === undefined ? style.borderColor : swatch(topic.border)) ?? color ?? pith.border,
-        fillColor: (topic.fill === undefined ? style.fill : swatch(topic.fill)) ?? (depth === 0 ? this.look.text : underline ? "transparent" : raised),
+        fillColor: (topic.fill === undefined ? style.fill : swatch(topic.fill)) ?? (underline ? "transparent" : depth === 0 ? this.look.text : raised),
         fontFamily: style.fontFamily ?? defaults.fontFamily, fontSize: style.fontSize ?? defaults.fontSize,
         fontWeight: style.fontWeight ?? defaults.fontWeight, fontStyle: style.fontStyle,
-        color: style.color ?? (depth === 0 && topic.fill !== undefined ? this.look.text : defaults.color),
+        color: style.color ?? (depth === 0 && (underline || topic.fill !== undefined) ? this.look.text : defaults.color),
         lineColor: (topic.branchColor !== undefined ? color : style.lineColor) ?? color ?? pith.ink, lineWidth: style.lineWidth,
         customTextWidth: topic.width && topic.width > 0 ? topic.width : undefined,
         image: rawImage || undefined, imageSize: rawImage ? { custom: true, width: image?.width || n("image-width"), height: image?.height || n("image-height") } : undefined,
         hyperlink: topic.href && safeHref(topic.href) ? topic.href : undefined, note: topic.note || undefined,
-        pithMarkers: Object.keys(markerSvg).filter((marker) => topic.markers.includes(marker)),
+        pithMarkers: Object.keys(markerSvg).filter((marker) => topic.markers.includes(marker)), pithNumber: number,
         tag: topic.labels.map((text) => ({ text, style: { fill: tint, color: secondary, fontSize: n("tag-font"), height: n("tag-height") } })),
       };
       if (!topic.folded && topic.attached.length) {
@@ -347,7 +356,18 @@ export class MapEditor {
           return [{ ...render(item, 2, branchColor, false, true).data, range }];
         });
       }
-      const children = topic.folded ? [] : topic.attached.map((child, index) => render(child, depth + 1, depth === 0 && this.palette === "branches" ? index % 5 + 1 : branchColor));
+      const children = topic.folded ? [] : topic.attached.map((child, index) => {
+        let side: RenderData["dir"];
+        if (depth === 0 && this.structure === "map") {
+          const { rightNumber, variant } = this.tree;
+          const half = Math.ceil(topic.attached.length / 2);
+          if (rightNumber !== undefined) side = index < rightNumber ? "right" : "left";
+          else if (variant === "clockwise") side = index < half ? "right" : "left";
+          else if (variant === "anticlockwise") side = index < half ? "left" : "right";
+        }
+        return render(child, depth + 1, depth === 0 && this.palette === "branches" ? index % 5 + 1 : branchColor,
+          false, false, topicNumber(topic.numbering, index, number), side);
+      });
       const islands = topic.detached.map((child) => render(child, 1, undefined, true));
       return { data, children: [...children, ...islands] };
     };
@@ -356,8 +376,9 @@ export class MapEditor {
 
   private prefix(node: RenderNode) {
     const markers = node.getData("pithMarkers") ?? [];
+    const number = node.getData("pithNumber");
     const root = node.layerIndex === 0 && !node.isGeneralization;
-    if (!root && !markers.length) return null;
+    if (!root && !markers.length && !number) return null;
     const { n } = this.look;
     const el = document.createElement("div");
     el.className = `tm-prefix${root ? " tm-prefix-root" : ""}`;
@@ -370,7 +391,16 @@ export class MapEditor {
       el.append(dot);
     }
     for (const marker of markers) el.insertAdjacentHTML("beforeend", markerSvg[marker as Marker]);
-    const width = (root ? n("root-leading") : 0) + markers.length * n("mark-step") - n("content-gap");
+    let width = (root ? n("root-leading") : 0) + markers.length * n("mark-step") - n("content-gap");
+    if (number) {
+      const label = document.createElement("span");
+      label.className = "tm-number";
+      label.textContent = number;
+      label.style.color = node.getData("color") ?? "";
+      this.el.append(label);
+      width += label.offsetWidth + n("content-gap");
+      el.append(label);
+    }
     return { el, width, height: n("mark-size") };
   }
 
@@ -470,11 +500,17 @@ export class MapEditor {
         decor.rect(handle, node.height).move(node.width - handle / 2, 0).addClass("tm-width-handle").attr("data-tm-width", uid);
       }
       if (!topic.attached.length || (!active && !topic.folded)) return;
-      let x = this.structure === "left" ? -n("fold-gap") : node.width + n("fold-gap");
+      const growsLeft = this.structure === "left" || (this.structure === "map" && node.dir === "left")
+        || (this.structure === "fish" && this.tree.variant === "rightHeaded" && !node.getData("pithDetached"));
+      let x = growsLeft ? -n("fold-gap") : node.width + n("fold-gap");
       let y = underline ? node.height : node.height / 2;
       if (this.structure === "org" || (this.structure === "time" && (node.layerIndex === 0 || node.getData("pithDetached")))) {
         x = this.structure === "time" ? pith.spineOffset : node.layerIndex === 0 || node.getData("pithDetached") ? node.width / 2 : n("org-fold-x");
         y = node.height + n("fold-bottom");
+      }
+      if (this.structure === "timeline" && node.layerIndex > 0 && !node.getData("pithDetached")) {
+        x = node.width * pith.ribIndent;
+        y = node.dir === "top" && node.layerIndex === 1 ? -n("fold-bottom") : node.height + n("fold-bottom");
       }
       const fold = decor.group().translate(x, y).addClass("tm-fold").attr({ "data-tm-fold": uid, role: "button", "aria-label": topic.folded ? "展开" : "收起" });
       fold.circle(n("fold-size")).center(0, 0);

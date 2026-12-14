@@ -558,6 +558,8 @@ pub fn run() {
             maps::map_rename,
             maps::map_delete,
             maps::map_image_put,
+            maps::map_import,
+            maps::map_export,
             studio_index::studio_open_file,
             cli_tools::cli_status,
             cli_tools::cli_install,

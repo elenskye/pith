@@ -3,7 +3,10 @@ import { Mark } from "@/shared/marks";
 import type { MapEditor, TopicSelection } from "./editor";
 import type { Background, BranchColor, Line, MapPalette, Marker, Structure, Swatch, TopicStyle } from "./xmind";
 
-const structures: [Structure, string][] = [["right", "逻辑图向右"], ["left", "逻辑图向左"], ["org", "组织结构图"], ["time", "竖向时间线"], ["brace", "括号图"]];
+const structures: [Structure, string][] = [
+  ["right", "逻辑图向右"], ["left", "逻辑图向左"], ["org", "组织结构图"], ["time", "竖向时间线"],
+  ["brace", "括号图"], ["map", "思维导图"], ["fish", "鱼骨图"], ["timeline", "横向时间线"],
+];
 const chart: BranchColor[] = [1, 2, 3, 4, 5];
 const swatches: [Swatch, string][] = [["none", "无"], ...chart.map((color): [BranchColor, string] => [color, `图表色 ${color}`]), ["raised", "纸色"], ["tint", "淡色"]];
 const markers: [Marker, string, string][] = [["symbol-question", "问号", "question"], ["star-purple", "星", "star"]];
@@ -53,7 +56,7 @@ export function MapFormat({ map, selection, visible, busy }: { map: MapEditor; s
   const fonts = map.fonts;
   const sizes = map.fontSizes;
   const shapeOptions: [NonNullable<TopicStyle["shape"]>, string][] = [["box", "圆角框"], ["pill", "胶囊"], ["line", "下划线"]];
-  const logical = map.structure === "left" || map.structure === "right";
+  const logical = map.structure === "left" || map.structure === "right" || map.structure === "map";
 
   return <aside id="m-side" className="pith-panel tm-panel" aria-label="格式侧栏" hidden={!visible} inert={busy}>
     <div className="pith-seg pith-seg--s" role="tablist" aria-label="格式侧栏">

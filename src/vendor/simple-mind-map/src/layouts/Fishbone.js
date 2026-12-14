@@ -4,6 +4,7 @@ import { CONSTANTS } from '../constants/constant'
 import utils from './fishboneUtils'
 import { SVG } from '@svgdotjs/svg.js'
 import { shapeStyleProps } from '../core/render/node/Style'
+import { layoutPithNative, renderPithLine } from './Pith'
 
 //  鱼骨图
 class Fishbone extends Base {
@@ -11,7 +12,7 @@ class Fishbone extends Base {
   constructor(opt = {}, layout) {
     super(opt)
     this.layout = layout
-    this.indent = 0.3
+    this.indent = this.mindMap.opt.pith?.ribIndent ?? 0.3
     this.childIndent = 0.5
     this.fishTail = null
     this.maxx = 0
@@ -78,6 +79,7 @@ class Fishbone extends Base {
 
   //  布局
   doLayout(callback) {
+    if (this.mindMap.opt.pith) return layoutPithNative(this, 'fish', callback)
     let task = [
       () => {
         this.computedBaseValue()
@@ -95,6 +97,10 @@ class Fishbone extends Base {
       }
     ]
     asyncRun(task)
+  }
+
+  renderPithLine(node) {
+    renderPithLine(node, 'fish')
   }
 
   // 创建鱼尾
@@ -223,7 +229,7 @@ class Fishbone extends Base {
               item.left = topTotalLeft
               topTotalLeft += item.width + marginX
             } else {
-              item.left = bottomTotalLeft + 20
+              item.left = bottomTotalLeft + (this.mindMap.opt.pith ? this.getMarginY(layerIndex + 1) : 20)
               bottomTotalLeft += item.width + marginX
             }
           })
@@ -514,19 +520,23 @@ class Fishbone extends Base {
       let {
         top,
         bottom,
+        left,
         right,
         generalizationLineMargin,
         generalizationNodeMargin
       } = this.getNodeGeneralizationRenderBoundaries(item, 'h')
-      let x1 = right + generalizationLineMargin
+      const side = this.mindMap.opt.pith && !item.node.pithIsland ? this.mindMap.opt.pith.fishSide : 1
+      let x1 = side < 0 ? left - generalizationLineMargin : right + generalizationLineMargin
       let y1 = top
-      let x2 = right + generalizationLineMargin
+      let x2 = x1
       let y2 = bottom
-      let cx = x1 + 20
+      let cx = x1 + side * 20
       let cy = y1 + (y2 - y1) / 2
       let path = `M ${x1},${y1} Q ${cx},${cy} ${x2},${y2}`
       item.generalizationLine.plot(this.transformPath(path))
-      item.generalizationNode.left = right + generalizationNodeMargin
+      item.generalizationNode.left = side < 0
+        ? left - generalizationNodeMargin - item.generalizationNode.width
+        : right + generalizationNodeMargin
       item.generalizationNode.top =
         top + (bottom - top - item.generalizationNode.height) / 2
     })

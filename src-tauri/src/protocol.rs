@@ -64,6 +64,8 @@ fn mime_of(ext: &str) -> Option<&'static str> {
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
+        // 导图里从 XMind 带过来的图（3.2.0 第 7 期）；只当图用，响应里不许脚本
+        "svg" => "image/svg+xml",
         _ => return None,
     })
 }
@@ -193,6 +195,9 @@ pub fn read(found: &Located, range: Option<&str>, head: bool) -> Reply {
         ("Cache-Control", "no-cache".into()),
         ("X-Content-Type-Options", "nosniff".into()),
     ];
+    if found.mime == "image/svg+xml" {
+        headers.push(("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox".into()));
+    }
     let (status, start, end) = match range.and_then(|h| parse_range(h, len)) {
         None => (200, 0, len.saturating_sub(1)),
         Some(Ok((s, e))) => {
