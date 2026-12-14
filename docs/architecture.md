@@ -20,6 +20,7 @@
 | `app/` | 外框：顶栏、侧栏、对话历史、⌘K、`nav.tsx`（哪一屏、哪段对话、设置各页的名字和顺序 `SET_PAGES`） |
 | `chat/` | 对话：输入框（`/` `@`）、回答、ASK 卡、改库卡、浮出栏、页边注 |
 | `mai/` | 脉页（`MaiScreen.tsx`、画布 `GraphView.ts` / `paint.ts`、力 `sim.ts` + `quadtree.ts`）和对话页右栏的局部脉（`LocalMai.tsx`） |
+| `tmap/` | 思维导图页：`MapScreen.tsx`（换图、右键）、`MapFormat.tsx`（格式栏）、`editor.ts`（包一层 simple-mind-map，库在 `vendor/simple-mind-map/`）、`xmind.ts`（XMind `content.json` 来回转）、`source.ts` + `save.ts`（读存和存盘时机） |
 | `source/`、`library/` | 原文面板（`SourcePanel.tsx`，`nav.openSource(material, passage?)` 打开）、引用和 Markdown 表格的小工具；文献库（含入库的行） |
 | `reader/` | 阅读器（单独打包，第一次阅读才加载） |
 | `concept/` | 读书的页（`Book.tsx`、`Reader.tsx`）和解析成文本的弹窗 |
@@ -28,7 +29,7 @@
 | `cite/`、`picker/` | 引文排版（citeproc-js，CSL 来源见 `cite/SOURCES.md`）；Word 插入引文的搜索窗 |
 | `import/`、`metadata/` | 导入；联网补全的界面 |
 | `shared/` | `ipc.ts`（唯一的 invoke 入口）、`controls.tsx`（下拉、弹层定位）、`marks.tsx`（图形）、`theme.ts` |
-| `vendor/` | `pith/` 视觉方案已发版本，不手改；`engine-pdf-web/` 阅读器套件，Pith 自己存的一份 |
+| `vendor/` | `pith/` 视觉方案已发版本，不手改；`engine-pdf-web/` 阅读器套件，Pith 自己存的一份；`simple-mind-map/` 导图库，当自己的代码改，改了什么在它的 `PITH.md` |
 | `dev/` | `?mock` 的假后端，打包时剔除 |
 
 ## 后端 `src-tauri/src/`
@@ -40,6 +41,7 @@
 | `notes/` | 笔记的校验、编号、批量写入、日志和撤回 |
 | `studio_watch.rs`、`studio_index.rs` | Studio 文件监听、原件扫描调度、Markdown 的词索引、笔记向量和线的原样写法 |
 | `graph.rs` | 脉：现算点和线（`graph_get`）、一段对话的局部脉（`graph_local`） |
+| `maps.rs` | 思维导图的存取：列表、读、建、存（带戳防覆盖）、改名、删（进回收站）、收图片 |
 | `gateway/` | 模型网关：四种线协议、预设、价格、密钥、记账、`port`（排版用）、`mock` |
 | `harness/` | Agent 循环、固定工具（`tools/table.rs`）、权限（`perms`）、ASK 卡、计算、`brain`（模拟模型） |
 | `chat/` | 对话：存、一回回答、实时状态、证据账、引用编号、压缩、`changes/`（写工具怎么做怎么撤）、写成 Markdown（`export`）、说明书 |
@@ -87,14 +89,14 @@
 - 文献原件经 `originals::file` 读取，写入经 `stage` 和 `place`。网页和本机文件的原件走 `sources.rs`。命名、去重与找回规则见[数据决定](decisions/data.md#原件)。
 - `notes::commit_files` 统一提交笔记、对话摘要和 MCP 技能写入。拿 `notes::WriteGuard` 后拍快照、经 `.pith/.write-<日志号>/` 暂存并换入，失败换回。提交后记日志、更新索引。写锁用进程内的 `notes::WRITING` 和跨进程的 `flock`，磁盘位置见[数据结构](schema.md#studio)。
 - `studio_watch.rs` 用 `notify` 递归监听 Studio 根，Studio 之外的入库文件夹单独监听一层。事件把 `Notes/`、`Chats/`、`Skills/`、`Reports/`、`Maps/` 交给索引，`Library/` 交原件扫描；`Sources/` 先原件扫描（`sources::scan` 认回挪过的），再 `kb::layer::sync_paths` 只同步动过的路径；入库文件夹叫醒队列。节流、补扫和锁竞争见[文件监听](decisions/data.md#盯-studio-和入库文件夹)。
-- `studio_index.rs` 收 `Notes/`、`Chats/` 的 Markdown、`SKILL.md`、`Reports/**/*.md` 和 `Maps/**/*.md|*.json`（JSON 取全部字符串值当正文），每份记下线的原样写法（`studio_links`）。按词找（`pith_search`、`studio_search`）只找笔记、对话、技能，报告和导图只给脉。词索引沿用 `search.rs` 的分词，向量只给笔记的 `claim`、`answers`，服务未就绪时先建词索引，30 秒后再补向量。查相似笔记取余弦相似度至少 0.75 的前 5 篇，向量不可用时按词取前 3 篇。
+- `studio_index.rs` 收 `Notes/`、`Chats/` 的 Markdown、`SKILL.md`、`Reports/**/*.md` 和 `Maps/`（`.md` 都收；`.json` 只收顶层的和 `content.json`，只取 `title`、`text`、`content`、`labels` 的字，题名是导图的名字），每份记下线的原样写法（`studio_links`）。按词找（`pith_search`、`studio_search`）只找笔记、对话、技能，报告和导图只给脉。词索引沿用 `search.rs` 的分词，向量只给笔记的 `claim`、`answers`，服务未就绪时先建词索引，30 秒后再补向量。查相似笔记取余弦相似度至少 0.75 的前 5 篇，向量不可用时按词取前 3 篇。
 - 监听发现外部改动才另记日志。同进程以 30 秒内的写入记录去重，跨进程以日志最近 60 秒的路径与内容哈希去重。`Chats/Pith/` 的导出由 `chat/export.rs` 在后台写，不计外部改动。
 
 ## 脉
 
 - `graph.rs`（命令 `graph_get`）每次现算、不存，读 `search.studio_files`、`search.studio_links` 和原文层。点的 key：笔记、对话是相对 Studio 的路径；报告、导图是 `Reports/<名>`、`Maps/<名>`（顶层一项）；原文属于文献库条目的按条目 `item:<uid>`，`Sources/` 的网页、文件 `source:<材料 uid>`。技能不是点。每个点带 `created`（建立时间：笔记、对话取 `studio_files.created`，报告、导图取文件夹里最早的一份，原文取进原文层的时间），给按时间重放。`graph_local { uid }` 给对话页右栏：中间是这段对话（还没写进 `Chats/Pith/` 就照对话现拼），亮着的是它引过的原文（看着的这一支回答里的 `cites`）加上脉上和它直接连着的点，灰的是每个亮点最大的两个邻居、一共最多十个。
 - 线：`link` 双链认笔记编号、文件名（不带 `.md`）、带路径的写法，文件名重了笔记优先；`cite` 把 `[P]`、`[W]` 编号经段落、网页块找到材料再找到点（正文、头部 `sources`、导图 JSON 里的字）；`wrote` 是对话头部 `notes` 写出的笔记。
-- 大小 = 编辑次数 + 被几个点连过来（同一个点只算一次）。编辑次数：笔记取头部 `edits`（至少 1）；报告、导图数 `.pith/log.jsonl` 里碰过那个文件夹的记录（撤回不算，至少 1）；原文、对话是 1。
+- 大小 = 编辑次数 + 被几个点连过来（同一个点只算一次）。编辑次数：笔记取头部 `edits`（至少 1）；报告、导图数 `.pith/log.jsonl` 里碰过那个文件夹的记录（撤回不算，至少 1；导图编辑器自动存盘，同一张图同一个小时里的存算一次）；原文、对话是 1。
 
 ### 脉页
 

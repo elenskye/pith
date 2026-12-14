@@ -3,7 +3,6 @@ import { createContext, useContext } from "react";
 import type { LocalGraph, SkillId } from "@/shared/ipc";
 
 export type Screen = "chat" | "mai" | "map" | "lib" | "set";
-export const MAP_MOCK = import.meta.env.DEV && new URLSearchParams(location.search).has("mock");
 
 export type MaiRequest = { focus?: string; lit?: string[]; local?: LocalGraph; uid?: string };
 

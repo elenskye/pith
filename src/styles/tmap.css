@@ -2,6 +2,7 @@
   --tm-root-font: 20px; /* 导图画布里主题的字是图的内容，跟着缩放走，照 12-14 批准的交互页，不进界面的字号阶 */
   --tm-branch-font: 16px; /* 同上 */
   --tm-leaf-font: var(--text-ui);
+  --tm-large-font: var(--text-lead);
   --tm-tag-font: var(--text-tiny);
   --tm-root-height: 52px;
   --tm-branch-height: 36px;
@@ -57,6 +58,8 @@
   --tm-fit-top: 96px;
   --tm-fit-bottom: 76px;
   --tm-action-size: 30px;
+  --tm-fit-side: 0px;
+  --tm-panel-bottom: calc(var(--space-7) + var(--space-5));
   --tm-annotation-dash: 4 3;
   --tm-relationship-dash: 5 4;
   --tm-relationship-hit: 12px;
@@ -101,24 +104,111 @@
 .tm-relationship-line { stroke-dasharray: var(--tm-relationship-dash); }
 .tm-relationship-hit { fill: none; stroke: transparent; stroke-width: var(--tm-relationship-hit); pointer-events: stroke; }
 
-.tm-title {
+.tm-side-open { --tm-fit-side: 312px; }
+.tm-picker {
   position: absolute;
+  z-index: 3;
   inset: var(--tm-edge-block) auto auto var(--tm-edge-inset);
-  max-width: calc(100% - 2 * var(--tm-edge-inset));
-  padding: var(--space-1) var(--space-2);
-  overflow: hidden;
-  border-radius: var(--radius-m);
+  max-width: min(360px, calc(100% - var(--space-7) - var(--space-6)));
+}
+.tm-picker button { max-width: 100%; }
+.tm-rename {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  min-height: 34px;
+  padding-inline: var(--space-3);
+  outline: none;
+  border: 0;
+  border-radius: var(--radius-s);
   background: var(--color-page);
-  font: 500 var(--text-item)/1.4 var(--font-serif);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--color-text);
+  font: 400 var(--text-ui)/1.4 var(--font-sans);
+  caret-color: var(--color-accent);
+}
+.tm-side-btn {
+  position: absolute;
+  z-index: 5;
+  top: var(--tm-edge-block);
+  right: var(--tm-edge-inset);
+  width: var(--space-6);
+  height: var(--space-6);
+  background: var(--color-raised);
+  box-shadow: inset 0 0 0 1px var(--color-line);
+}
+.tm-side-btn .mark { width: var(--space-5); height: var(--space-5); }
+.tm-panel {
+  position: absolute;
+  z-index: 4;
+  inset: calc(var(--tm-edge-block) - var(--space-1)) var(--space-3) var(--tm-panel-bottom) auto;
+  max-width: calc(100% - 2 * var(--tm-edge-inset));
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.tm-panel fieldset { min-inline-size: 0; }
+.tm-panel :is(button:disabled, fieldset:disabled button) { opacity: .45; }
+.tm-fonts > .pith-seg, .tm-borders > .pith-seg { display: flex; width: fit-content; margin-top: var(--space-2); }
+.tm-checks, .tm-marks, .tm-swatches { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.tm-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--space-5);
+  color: var(--color-text-2);
+  font-size: var(--text-ui);
+}
+.tm-check:has(input:disabled) { color: var(--color-text-4); }
+.tm-marks .mark { width: var(--tm-mark-size); height: var(--tm-mark-size); }
+.tm-marks .is-on { background: var(--color-tint); color: var(--color-text); }
+.tm-swatch {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--space-5);
+  height: var(--space-5);
+  border: 1px solid var(--color-line-2);
+  border-radius: var(--radius-pill);
+  background: var(--swatch, var(--color-raised));
+  transition: box-shadow .2s;
+}
+.tm-swatch > i { width: 75%; height: 1px; background: var(--color-text-3); transform: rotate(-45deg); }
+.tm-swatch-auto {
+  width: auto;
+  padding-inline: var(--space-2);
+  background: var(--color-raised);
+  font: 400 var(--text-small)/1 var(--font-sans);
+}
+.tm-swatch.is-on { box-shadow: inset 0 0 0 2px var(--color-raised), 0 0 0 1px var(--color-text); }
+.tm-swatch:not(:disabled):hover { border-color: var(--color-text-2); }
+.tm-structs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+.tm-structs > button {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: var(--space-1);
+  min-height: calc(var(--space-7) + var(--space-3));
+  padding: var(--space-1);
+  border-radius: var(--radius-m);
+  background: var(--color-tint);
+  color: var(--color-text-2);
+  font: 400 var(--text-small)/1.2 var(--font-sans);
+}
+.tm-structs > button.is-on { box-shadow: inset 0 0 0 1.5px var(--color-text); color: var(--color-text); }
+.tm-structs .mark { width: var(--space-5); height: var(--space-5); }
+.tm-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
   pointer-events: none;
 }
+.tm-empty .tm-structs { grid-template-columns: repeat(5, minmax(0, 1fr)); width: min(100%, 520px); pointer-events: auto; }
 .tm-actions { position: absolute; right: var(--tm-edge-inset); bottom: var(--tm-edge-block); display: flex; gap: var(--tm-gap-y); }
 .tm-actions .pith-button { background: var(--color-page); }
 .tm-actions .pith-button:hover { background: var(--color-tint); }
 .tm-actions .tm-square { min-width: var(--tm-action-size); padding: 0; justify-content: center; }
-.tm-menu { max-height: calc(100dvh - var(--tm-menu-inset) * 2); }
+.tm-menu { max-height: min(420px, calc(100dvh - var(--tm-menu-inset) * 2)); }
 .tm-menu .pith-menu-item { align-items: center; }
 .tm-menu .pith-menu-item:not(:disabled):is(:hover, :focus-visible) { background: var(--color-tint); color: var(--color-text); outline: none; }
 .tm-menu .mark { display: inline-flex; width: var(--tm-mark-size); height: var(--tm-mark-size); flex: none; }
@@ -142,7 +232,8 @@
 }
 
 @media (max-width: 820px) {
-  .tm-stage { --tm-edge-inset: 10px; --tm-edge-block: 10px; --tm-fit-top: 100px; --tm-fit-bottom: 110px; }
+  .tm-stage { --tm-edge-inset: var(--space-3); --tm-edge-block: var(--space-3); --tm-fit-top: 72px; --tm-fit-bottom: 72px; --tm-fit-side: 0px; }
+  .tm-panel { top: calc(var(--space-6) + var(--space-5)); }
 }
 @media (prefers-reduced-motion: reduce) {
   .tm-menu, .tm-field { animation: none; }

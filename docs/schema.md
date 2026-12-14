@@ -14,7 +14,7 @@
 | 位置 | 内容 | 备份 / 整库导出 |
 | --- | --- | --- |
 | `library.db` | 主库，下面所有表；版本在 `PRAGMA user_version`，WAL，`foreign_keys = ON` | 备份和导出都带 |
-| `search.db` | 派生：文献库 FTS（`docs`）、原文层（`kb_fts`、`kb_vecs`）、PDF 页文字索引（`pdf_fts`）、Studio 文件记录（`studio_files`）、词索引（`studio_fts`）、笔记向量（`studio_vecs`）和脉的线的原样写法（`studio_links`）；删了重建，不写 migration，以 `search` 名 ATTACH；启动时版本（`search.rs` 的 `SEARCH_VERSION`，现在 5）或文档集合对不上就重建 | 不带 |
+| `search.db` | 派生：文献库 FTS（`docs`）、原文层（`kb_fts`、`kb_vecs`）、PDF 页文字索引（`pdf_fts`）、Studio 文件记录（`studio_files`）、词索引（`studio_fts`）、笔记向量（`studio_vecs`）和脉的线的原样写法（`studio_links`）；删了重建，不写 migration，以 `search` 名 ATTACH；启动时版本（`search.rs` 的 `SEARCH_VERSION`，现在 6）或文档集合对不上就重建 | 不带 |
 | `pdf-text.db` | 派生但识别贵：每份 PDF 每页的字（`files`、`pages`、`outlines`、`ocr_lines`），按文件 SHA-256 存，同一文件的几个附件共用；`user_version`（现在 2）变了整个清空重读；以 `pdftext` 名 ATTACH；不和 `search.db` 合并是因为重建索引不该丢识别结果 | 不带 |
 | `cache/text/<前2位>/<sha256>.txt` | 从网页、本机文件原件抽出来的正文，能从原件重抽 | 不带 |
 | `chat-images/` | 给模型看的页图，按 SHA-256 存 | 不带（能从 PDF 重画） |
@@ -41,7 +41,8 @@
 | `LLM/` | 本机服务（向量、重排）的模型、清单、`llmctl.sh`，归站主，Pith 只读 |
 | `CLI/` | 命令行工具：`gcloud/`、`codex/`、`bin/`（工具软链接和本机 MCP 的 `pith-mcp` 脚本） |
 | `Notes/` | Markdown 笔记，见[写法](decisions/data.md#笔记) |
-| `Reports/<名>/`、`Maps/` | 报告（一个文件夹一份）和思维导图（`Maps/` 顶层一项一张，`.md` 或 `.json`）。进 Studio 索引，只给脉用 |
+| `Reports/<名>/` | 报告，一个文件夹一份。进 Studio 索引，只给脉用 |
+| `Maps/<名>/` | 思维导图，一张一个文件夹：正本 `content.json`（XMind 的 sheet 数组，Pith 自己的设置在 sheet、主题的 `pith` 字段），图片在 `resources/<内容哈希前 20 位>.<扩展名>`，正本里写 `xap:resources/…`。别家放进来的顶层 `.md`、`.json` 也算一张。进 Studio 索引（只取 `title`、`text`、`content`、`labels` 的字），只给脉用 |
 | `Scripts/` | 本机 Agent 的可复用脚本，见 [Studio 技能](decisions/agent.md#studio-技能) |
 | `.pith/write.lock` | GUI 和 MCP 进程共用的 Studio 写锁 |
 | `.pith/log.jsonl` | Studio 写入及撤回日志。每行一项操作，路径对应内容哈希，删除用 `null` |

@@ -53,11 +53,9 @@ html { scrollbar-color: color-mix(in srgb, var(--color-text-4) 45%, transparent)
 .top-icons .pith-iconbtn .mark { width: 24px; height: 24px; }
 .top-dot { position: absolute; bottom: 5px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--color-coral); opacity: 0; transition: left .45s var(--spring), opacity .3s; pointer-events: none; }
 .top-dot.at-mai { left: 20px; opacity: 1; }
-.top-dot.at-lib { left: 74px; opacity: 1; }
-.top-dot.at-set { left: 128px; opacity: 1; }
 .top-dot.at-map { left: 74px; opacity: 1; }
-.top-icons.has-map .top-dot.at-lib { left: 128px; }
-.top-icons.has-map .top-dot.at-set { left: 182px; }
+.top-dot.at-lib { left: 128px; opacity: 1; }
+.top-dot.at-set { left: 182px; opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .top-dot { transition: none; } }
 .startup-error { display: flex; gap: 8px; padding: 8px 24px 8px 88px; border-bottom: 1px solid var(--color-line); color: var(--color-second); font-size: var(--text-ui); }
 

@@ -2,7 +2,7 @@
 // 整条能拖动窗口（标题栏藏在它下面，tauri.conf.json 的 titleBarStyle: Overlay）。右上角不放 ⌘K 的提示（1.0.3）。
 import { useEffect, useRef, useState } from "react";
 import { Mark } from "@/shared/marks";
-import { MAP_MOCK, useNav, type Screen } from "@/app/nav";
+import { useNav, type Screen } from "@/app/nav";
 
 const ICONS: { s: Exclude<Screen, "chat">; icon: string; name: string }[] = [
   { s: "mai", icon: "icons/mai", name: "脉" },
@@ -43,8 +43,8 @@ export function TopBar() {
         <Mark path="logo/pith-grow" />
         <span className="pith-wordmark">Pith</span>
       </button>
-      <nav className={`top-icons${MAP_MOCK ? " has-map" : ""}`} ref={icons} data-tauri-drag-region>
-        {ICONS.filter(({ s }) => MAP_MOCK || s !== "map").map(({ s, icon, name }) => (
+      <nav className="top-icons" ref={icons} data-tauri-drag-region>
+        {ICONS.map(({ s, icon, name }) => (
           <button
             key={s}
             className={`pith-iconbtn pith-ink ${nav.screen === s ? "is-current" : ""}`}

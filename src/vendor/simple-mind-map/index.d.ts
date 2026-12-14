@@ -21,6 +21,7 @@ export interface RenderData {
   fillColor?: string;
   fontSize?: number;
   fontWeight?: number | string;
+  fontStyle?: string;
   fontFamily?: string;
   color?: string;
   lineColor?: string;
@@ -108,6 +109,7 @@ export default class MindMap {
   readonly command: { pause(): void };
   readonly richText: { showTextEdit: boolean; hideEditText(nodes?: RenderNode[], mode?: EditMode): void; updateTextEditNode(): void };
   on(event: "node_tree_render_end", callback: () => void): void;
+  on(event: "node_text_edit_change", callback: (data: { node: RenderNode; text: string; richText: boolean }) => void): void;
   setLayout(layout: Layout, notRender?: boolean): void;
   setThemeConfig(config: Record<string, unknown>, notRender?: boolean): void;
   resize(): void;

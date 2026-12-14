@@ -10,7 +10,7 @@ import { INK_READY } from "@/shared/theme";
 import { AFTER_CHANGE, UiProvider, useUi } from "@/shared/ui";
 import { ReadContext, ReadFileContext } from "@/reader/useRead";
 import { MetadataProvider } from "@/metadata/MetadataProvider";
-import { MAP_MOCK, NavContext, type ChatTarget, type Draft, type LibRequest, type MaiRequest, type Nav, type Screen, type SetSection } from "@/app/nav";
+import { NavContext, type ChatTarget, type Draft, type LibRequest, type MaiRequest, type Nav, type Screen, type SetSection } from "@/app/nav";
 import { TopBar } from "@/app/TopBar";
 import { History } from "@/app/History";
 import { Palette } from "@/app/Palette";
@@ -300,7 +300,7 @@ function Shell() {
                 )}
                 {screen === "lib" && <LibraryScreen request={libRequest} onDone={() => setLibRequest(null)} />}
                 {screen === "mai" && <MaiScreen request={maiRequest} />}
-                {MAP_MOCK && screen === "map" && <Suspense fallback={null}><MapScreen /></Suspense>}
+                {screen === "map" && <Suspense fallback={null}><MapScreen /></Suspense>}
                 {screen === "set" && <SettingsScreen onRestored={afterRestore} />}
               </main>
             </div>

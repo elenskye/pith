@@ -3,26 +3,29 @@ import MindMap, { type EditMode, type Layout, type PithOptions, type RenderData,
 import RichText from "../vendor/simple-mind-map/src/plugins/RichText.js";
 import questionMark from "../vendor/pith/marks/markers/question.svg?raw";
 import starMark from "../vendor/pith/marks/markers/star.svg?raw";
-import { api } from "@/shared/ipc";
-import { escapeHtml, fromXmind, htmlToTitle, newId, newTopic, toXmind, type BranchColor, type Line, type MapPalette, type MapTree, type Marker, type Point, type Structure, type Topic, type TopicStyle, type XmindSheet } from "./xmind";
+import { api, type MapImageInput } from "@/shared/ipc";
+import { applyTopicStyle, escapeHtml, fromXmind, htmlToTitle, newId, newTopic, toXmind, type Background, type BranchColor, type Line, type MapPalette, type MapTree, type Marker, type Point, type Structure, type Swatch, type Topic, type TopicStyle, type TopicStyleUpdate, type XmindSheet } from "./xmind";
 
 MindMap.usePlugin(RichText);
 
 export interface MapImages {
-  put(file: File): Promise<string>;
+  put(image: MapImageInput): Promise<string>;
   url(src: string): string;
 }
 export type TopicSelection = {
   uid: string; title: string; style: TopicStyle & { branchColor?: BranchColor }; width?: number;
   root: boolean; detached: boolean; folded: boolean; childCount: number;
   markers: string[]; href?: string; note?: string; labels: string[];
+  fill?: Swatch; border?: Swatch;
 };
 export type MapHit = { kind: "topic" | "boundary" | "relationship"; id: string };
+export type MapContext = MapHit | { kind: "blank" };
 type Options = {
   images: MapImages;
-  onChange(sheet: XmindSheet): void;
+  onChange(): void;
   onSelect(selection: TopicSelection[]): void;
-  onContext?(hit: MapHit, client: Point, canvas: Point): void;
+  onContext?(hit: MapContext, client: Point, canvas: Point): void;
+  onError(message: string): void;
 };
 type Located = { topic: Topic; parent: Topic | null; kind: "attached" | "detached" | "summary" };
 type Gesture = { id: number; start: Point; camera: Point; topic?: RenderNode; width?: number; moved: boolean; touch: boolean; timer?: number; opened?: boolean };
@@ -49,9 +52,21 @@ function locateTopics(root: Topic) {
   return nodes;
 }
 
+// XMind 只认 #rrggbb：变量的值可能是 rgb()、color-mix()，经画布换成十六进制。
+let colorProbe: CanvasRenderingContext2D | null | undefined;
+function hexColor(value: string) {
+  colorProbe ??= document.createElement("canvas").getContext("2d");
+  if (!colorProbe || !value) return value;
+  colorProbe.fillStyle = "#000000";
+  colorProbe.fillStyle = value;
+  const out = String(colorProbe.fillStyle);
+  return out.startsWith("#") ? out : value;
+}
+
 function readTheme(el: HTMLElement, line: Line) {
   const css = getComputedStyle(el);
-  const val = (name: string) => css.getPropertyValue(name).trim();
+  const raw = (name: string) => css.getPropertyValue(name).trim();
+  const val = (name: string) => name.startsWith("--color-") ? hexColor(raw(name)) : raw(name);
   const n = (name: string) => parseFloat(val(`--tm-${name}`));
   const page = val("--color-page"), text = val("--color-text"), border = val("--color-line-2"), ink = val("--color-accent");
   const raised = val("--color-raised"), secondary = val("--color-text-2"), tint = val("--color-tint");
@@ -66,7 +81,9 @@ function readTheme(el: HTMLElement, line: Line) {
     node: { fontFamily: sans, fontSize: n("leaf-font"), fontWeight: 400, color: secondary, fillColor: "transparent", marginX: n("gap-x"), marginY: n("gap-y") },
     generalization: { fontFamily: sans, fontSize: n("leaf-font"), fontWeight: 400, color: text, fillColor: raised },
   };
-  return { pith, theme, n, text, secondary, tint, raised, chart: [1, 2, 3, 4, 5].map((index) => val(`--color-chart-${index}`)) };
+  const chart = [1, 2, 3, 4, 5].map((index) => val(`--color-chart-${index}`));
+  return { pith, theme, n, text, secondary, tint, raised, chart, paper: { page, raised, tint },
+    swatch: (value: Swatch) => typeof value === "number" ? chart[value - 1] : value === "none" ? "none" : val(`--color-${value}`) };
 }
 
 export class MapEditor {
@@ -101,6 +118,8 @@ export class MapEditor {
   private dropTarget?: RenderNode;
   private destroyed = false;
   private loadVersion = 0;
+  private draft?: { node: RenderNode; text: string };
+  private adjustedView = false;
 
   constructor(private el: HTMLElement, sheet: XmindSheet, private options: Options) {
     this.original = structuredClone(sheet);
@@ -110,9 +129,10 @@ export class MapEditor {
     this.notes = document.createElement("div");
     this.notes.className = "tm-note pith-panel";
     this.notes.hidden = true;
-    const { n, pith, theme } = this.look;
+    const { n } = this.look;
+    this.applyAppearance();
     this.map = new MindMap({
-      el, data: this.renderTree(), pith, themeConfig: theme, layout: layouts[this.structure],
+      el, data: this.renderTree(), pith: this.layoutOptions(), themeConfig: this.layoutTheme(), layout: layouts[this.structure],
       customInnerElsAppendTo: el, addHistoryOnInit: false, customCheckEnableShortcut: () => false,
       notShowExpandBtn: true, enableDragModifyNodeWidth: false, isDisableDrag: true, disableMouseWheelZoom: true,
       selectTextOnEnterEditText: true, openRealtimeRenderOnNodeTextEdit: true, hoverRectPadding: 0,
@@ -130,10 +150,14 @@ export class MapEditor {
     this.edges = this.map.associativeLineDraw.group().addClass("tm-edges");
     this.arrow = this.edges.marker(8, 8, (mark) => { mark.path("M1 1L7 4L1 7").addClass("tm-relationship-arrow"); }).ref(7, 4).orient("auto");
     this.map.on("node_tree_render_end", () => this.afterRender());
+    this.map.on("node_text_edit_change", ({ node, text, richText }) => {
+      if (!richText || !this.map.richText.showTextEdit) return;
+      this.draft = { node, text };
+      this.options.onChange();
+    });
     this.themeObserver = new MutationObserver(() => {
       this.map.richText.hideEditText();
       this.look = readTheme(el, this.line);
-      this.map.setThemeConfig(this.look.theme, true);
       this.redraw(false, "changeTheme");
     });
     this.themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-palette"] });
@@ -148,6 +172,7 @@ export class MapEditor {
     el.addEventListener("pointercancel", this.pointerCancel, { signal });
     el.addEventListener("contextmenu", this.contextMenu, { signal });
     el.addEventListener("dblclick", this.doubleClick, { signal });
+    el.addEventListener("paste", this.paste, { signal, capture: true });
   }
 
   get structure() { return this.tree.structure; }
@@ -160,20 +185,53 @@ export class MapEditor {
   set palette(value: MapPalette) { if (value !== this.palette) this.change(() => { this.tree.palette = value; }); }
   get line() { return this.tree.line; }
   set line(value: Line) { if (value !== this.line) this.change(() => { this.tree.line = value; }); }
+  get background() { return this.tree.background ?? (this.tree.backgroundColor ? undefined : "page"); }
+  setBackground(value: Background) {
+    if (value === this.background) return;
+    this.change(() => { this.tree.background = value; this.tree.backgroundColor = this.look.paper[value]; });
+  }
+  get compact() { return this.tree.compact; }
+  set compact(value: boolean) { if (value !== this.compact) this.change(() => { this.tree.compact = value; }); }
+  get free() { return this.tree.free; }
+  set free(value: boolean) { if (value !== this.free) this.change(() => { this.tree.free = value; }); }
+  get swatches() { return this.look.swatch; }
+  get fontSizes() { return ["leaf-font", "branch-font", "root-font", "large-font"].map(this.look.n); }
+  get fonts() { return [this.look.theme.root.fontFamily, this.look.theme.node.fontFamily]; }
 
-  sheet() { return toXmind(this.tree, this.original); }
-  load(sheet: XmindSheet) {
+  sheet(includeDraft = false) {
+    const draft = includeDraft && this.draft;
+    const topic = draft && this.topics.get(draft.node.uid)?.topic;
+    if (!draft || !topic) return toXmind(this.tree, this.original);
+    const title = htmlToTitle(draft.text);
+    if (!title.title.trim() || JSON.stringify(title) === JSON.stringify(htmlToTitle(draft.node.getData("text")))) return toXmind(this.tree, this.original);
+    const before = { title: topic.title, html: topic.html };
+    Object.assign(topic, { title: title.title, html: title.attributedTitle ? draft.text : undefined });
+    try { return toXmind(this.tree, this.original); }
+    finally { Object.assign(topic, before); }
+  }
+
+  commitText() { this.map.richText.hideEditText(); }
+
+  load(sheet: XmindSheet, { keepView = false } = {}) {
+    this.stopCamera();
+    this.stopRelayout();
+    this.clearGesture();
+    this.pointers.clear();
+    this.pinch = undefined;
     this.map.richText.hideEditText(undefined, "cancel");
     this.original = structuredClone(sheet);
     this.tree = fromXmind(sheet);
     this.past = [];
     this.future = [];
     this.loadVersion++;
-    this.relationFrom = this.editNext = undefined;
+    this.relationFrom = undefined;
+    this.editNext = undefined;
     this.el.classList.remove("tm-linking");
-    this.selected.clear();
-    this.options.onSelect([]);
-    this.fitNext = true;
+    if (!keepView) {
+      this.selected.clear();
+      this.adjustedView = false;
+    }
+    this.fitNext = !keepView;
     this.refresh(false);
   }
 
@@ -183,7 +241,7 @@ export class MapEditor {
     this.past.push(before);
     this.future = [];
     this.refresh(animate);
-    this.options.onChange(this.sheet());
+    this.options.onChange();
   }
 
   undo() {
@@ -194,7 +252,7 @@ export class MapEditor {
     this.fitNext = before.structure !== this.structure;
     this.tree = before;
     this.refresh();
-    this.options.onChange(this.sheet());
+    this.options.onChange();
   }
 
   redo() {
@@ -205,7 +263,7 @@ export class MapEditor {
     this.fitNext = after.structure !== this.structure;
     this.tree = after;
     this.refresh();
-    this.options.onChange(this.sheet());
+    this.options.onChange();
   }
 
   private refresh(animate = true) {
@@ -218,7 +276,9 @@ export class MapEditor {
 
   private redraw(animate: boolean, source?: string) {
     this.animateNext ||= animate;
-    Object.assign(this.map.opt.pith, this.look.pith, { line: this.line });
+    this.applyAppearance();
+    Object.assign(this.map.opt.pith, this.layoutOptions());
+    this.map.setThemeConfig(this.layoutTheme(), true);
     if (this.map.opt.layout !== layouts[this.structure]) {
       const view = this.map.view;
       const { x, y, scale } = view;
@@ -229,13 +289,34 @@ export class MapEditor {
     this.map.render(null, source);
   }
 
+  private applyAppearance() {
+    const { background, backgroundColor } = this.tree;
+    this.el.style.backgroundColor = background ? this.look.paper[background] : backgroundColor ?? "";
+  }
+
+  private layoutOptions() {
+    const { pith } = this.look;
+    const spacing = this.compact ? .65 : 1;
+    return { ...pith, line: this.line, page: this.el.style.backgroundColor || pith.page,
+      orgGap: pith.orgGap * spacing, orgIndent: pith.orgIndent * spacing, orgFirstGap: pith.orgFirstGap * spacing,
+      orgStackGap: pith.orgStackGap * spacing, timeTop: pith.timeTop * spacing, timeGap: pith.timeGap * spacing };
+  }
+
+  private layoutTheme() {
+    const { theme } = this.look;
+    if (!this.compact) return theme;
+    const { second, node } = theme;
+    return { ...theme, second: { ...second, marginX: second.marginX * .65, marginY: second.marginY * .65 },
+      node: { ...node, marginX: node.marginX * .65, marginY: node.marginY * .65 } };
+  }
+
   private renderTree(): RenderTree {
-    const { n, pith, raised, chart, tint, secondary } = this.look;
+    const { n, pith, raised, chart, tint, secondary, swatch } = this.look;
     const render = (topic: Topic, depth: number, branch: number | undefined, detached = false, summary = false): RenderTree => {
       const { style, image } = topic;
       const branchColor = topic.branchColor ?? branch;
       const color = branchColor ? chart[branchColor - 1] : undefined;
-      const underline = depth > 0 && !summary && (style.shape ? style.shape === "line" : depth > 1);
+      const underline = depth > 0 && (style.shape ? style.shape === "line" : !summary && depth > 1);
       const radius = n(depth === 0 ? "root-radius" : "box-radius");
       const defaults = summary ? this.look.theme.generalization : depth === 0 ? this.look.theme.root : depth === 1 ? this.look.theme.second : this.look.theme.node;
       const rawImage = image ? this.options.images.url(image.src) : undefined;
@@ -246,11 +327,12 @@ export class MapEditor {
         paddingX: n(depth === 0 ? "root-pad" : depth === 1 ? "branch-pad" : underline ? "leaf-pad" : "box-pad"),
         paddingY: n("text-pad-y"), borderRadius: style.shape === "pill" ? -1 : radius,
         borderWidth: style.borderWidth ?? (depth > 0 && !underline ? n("border-width") : 0),
-        borderColor: style.borderColor ?? color ?? pith.border,
-        fillColor: style.fill ?? (depth === 0 ? this.look.text : underline ? "transparent" : raised),
+        borderColor: (topic.border === undefined ? style.borderColor : swatch(topic.border)) ?? color ?? pith.border,
+        fillColor: (topic.fill === undefined ? style.fill : swatch(topic.fill)) ?? (depth === 0 ? this.look.text : underline ? "transparent" : raised),
         fontFamily: style.fontFamily ?? defaults.fontFamily, fontSize: style.fontSize ?? defaults.fontSize,
-        fontWeight: style.fontWeight ?? defaults.fontWeight, color: style.color ?? defaults.color,
-        lineColor: style.lineColor ?? color ?? pith.ink, lineWidth: style.lineWidth,
+        fontWeight: style.fontWeight ?? defaults.fontWeight, fontStyle: style.fontStyle,
+        color: style.color ?? (depth === 0 && topic.fill !== undefined ? this.look.text : defaults.color),
+        lineColor: (topic.branchColor !== undefined ? color : style.lineColor) ?? color ?? pith.ink, lineWidth: style.lineWidth,
         customTextWidth: topic.width && topic.width > 0 ? topic.width : undefined,
         image: rawImage || undefined, imageSize: rawImage ? { custom: true, width: image?.width || n("image-width"), height: image?.height || n("image-height") } : undefined,
         hyperlink: topic.href && safeHref(topic.href) ? topic.href : undefined, note: topic.note || undefined,
@@ -280,6 +362,9 @@ export class MapEditor {
     const el = document.createElement("div");
     el.className = `tm-prefix${root ? " tm-prefix-root" : ""}`;
     if (root) {
+      el.style.setProperty("--marker-ink", node.getData("color") ?? "");
+      const fill = node.getData("fillColor");
+      if (fill && fill !== "none") el.style.setProperty("--marker-paper", fill);
       const dot = document.createElement("i");
       dot.className = "tm-root-dot";
       el.append(dot);
@@ -372,7 +457,10 @@ export class MapEditor {
       const decor = group.group().addClass("tm-node-decor");
       const underline = node.getData("pithUnderline");
       const r = topic.style.shape === "pill" ? node.height / 2 : underline ? n("box-radius") : node.getData("borderRadius") ?? n("box-radius");
-      if (underline) decor.line(0, node.height, node.width, node.height).stroke({ color: topic.style.borderColor ?? node.getData("lineColor") ?? pith.ink, width: topic.style.borderWidth ?? pith.lineWidth, opacity: .75, linecap: "round" }).attr("pointer-events", "none");
+      if (underline) decor.line(0, node.height, node.width, node.height).stroke({
+        color: topic.border === undefined ? topic.style.borderColor ?? node.getData("lineColor") ?? pith.ink : this.look.swatch(topic.border),
+        width: topic.style.borderWidth ?? pith.lineWidth, opacity: .75, linecap: "round",
+      }).attr("pointer-events", "none");
       const active = this.selected.has(uid);
       if (active) {
         const pad = n("ring-pad");
@@ -461,13 +549,14 @@ export class MapEditor {
       const style = node ? {
         shape: topic.style.shape ?? (node.getData("pithUnderline") ? "line" as const : "box" as const),
         fill: node.getData("fillColor"), color: node.getData("color"), fontSize: node.getData("fontSize"),
-        fontWeight: node.getData("fontWeight"), fontFamily: node.getData("fontFamily"),
-        borderColor: node.getData("borderColor"), borderWidth: node.getData("borderWidth"),
+        fontWeight: node.getData("fontWeight"), fontFamily: node.getData("fontFamily"), fontStyle: node.getData("fontStyle"),
+        borderColor: node.getData("borderColor"),
+        borderWidth: node.getData("pithUnderline") ? topic.style.borderWidth ?? this.look.pith.lineWidth : node.getData("borderWidth"),
         line: topic.style.line ?? this.line, lineColor: node.getData("lineColor"), lineWidth: node.getData("lineWidth") ?? this.look.pith.lineWidth,
       } : {};
       return [{ uid, title: topic.title, root: !parent, detached: kind === "detached", folded: topic.folded, childCount: topic.attached.length,
         style: { ...(node ? style : topic.style), branchColor: this.branchFor(topic).branchColor }, width: topic.width,
-        markers: [...topic.markers], href: topic.href, note: topic.note, labels: [...topic.labels] }];
+        markers: [...topic.markers], href: topic.href, note: topic.note, labels: [...topic.labels], fill: topic.fill, border: topic.border }];
     });
   }
 
@@ -566,6 +655,12 @@ export class MapEditor {
 
   editText(uid = this.active()) { if (uid) this.openEdit(uid, false); }
 
+  editRoot() {
+    const { uid } = this.tree.root;
+    if (this.nodes.has(uid)) this.openEdit(uid, true);
+    else this.editNext = uid;
+  }
+
   private openEdit(uid: string, inserting: boolean) {
     const node = this.nodes.get(uid);
     if (!node) return;
@@ -578,6 +673,8 @@ export class MapEditor {
   }
 
   private finishEdit(node: RenderNode, html: string, mode: EditMode) {
+    const wasDraft = !!this.draft;
+    this.draft = undefined;
     const topic = this.topics.get(node.uid)?.topic;
     if (!topic || this.destroyed) return;
     const title = htmlToTitle(html);
@@ -590,6 +687,7 @@ export class MapEditor {
     } else {
       // 实时排版移动过主题，提交空白或取消时重新测量原文。
       this.redraw(false, "changeTheme");
+      if (wasDraft) this.options.onChange();
     }
     if (mode !== "commit") this.el.focus({ preventScroll: true });
     if (mode === "child") this.addChild(topic.uid);
@@ -713,23 +811,43 @@ export class MapEditor {
     if (topic && JSON.stringify(value) !== JSON.stringify(topic.labels)) this.change(() => { topic.labels = value; });
   }
 
-  async insertImage(file: File | null, uid = this.active()) {
+  async insertImage(input: MapImageInput | null, uid = this.active()) {
     if (!uid || !this.topics.has(uid)) return;
-    if (!file) {
+    if (!input) {
       const topic = this.topics.get(uid)?.topic;
       if (topic?.image) this.change(() => { delete topic.image; });
       return;
     }
     const version = this.loadVersion;
-    const src = await this.options.images.put(file);
+    const src = await this.options.images.put(input);
+    if (this.destroyed || version !== this.loadVersion) return;
     const image = new Image();
     image.src = this.options.images.url(src);
-    await image.decode();
+    try { await image.decode(); }
+    catch { throw "图片打不开。"; }
     const topic = this.topics.get(uid)?.topic;
     if (!topic || this.destroyed || version !== this.loadVersion) return;
     const scale = Math.min(1, this.look.n("max-image-size") / Math.max(image.naturalWidth, image.naturalHeight));
     this.change(() => { topic.image = { ...topic.image, src, width: Math.round(image.naturalWidth * scale), height: Math.round(image.naturalHeight * scale) }; });
   }
+
+  private paste = (event: ClipboardEvent) => {
+    const uid = this.active();
+    const file = [...event.clipboardData?.files ?? []].find((item) => item.type.startsWith("image/"));
+    if (!file || !uid) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const ext = file.type.slice("image/".length);
+    const version = this.loadVersion;
+    const reader = new FileReader();
+    reader.onerror = () => this.options.onError("图片打不开");
+    reader.onload = () => {
+      if (this.destroyed || version !== this.loadVersion) return;
+      const data = String(reader.result).split(",", 2)[1];
+      void this.insertImage({ data, ext }, uid).catch((error) => this.options.onError(String(error)));
+    };
+    reader.readAsDataURL(file);
+  };
 
   hasImage(uid: string) { return !!this.topics.get(uid)?.topic.image; }
   isSummary(uid: string) { return this.topics.get(uid)?.kind === "summary"; }
@@ -740,20 +858,13 @@ export class MapEditor {
     return entry?.topic ?? topic;
   }
 
-  setStyle(update: Partial<TopicStyle> & { bold?: boolean; branchColor?: BranchColor | null }, ids = [...this.selected]) {
-    const { branchColor, bold, ...style } = update;
+  setStyle(update: TopicStyleUpdate, ids = [...this.selected]) {
     const topics = ids.flatMap((uid) => this.topics.get(uid)?.topic ?? []);
     if (!topics.length) return;
-    this.change(() => {
-      for (const topic of topics) {
-        const root = topic === this.tree.root;
-        Object.assign(topic.style, style);
-        if (root && style.shape === "line") delete topic.style.shape;
-        if (bold !== undefined) topic.style.fontWeight = root || bold ? 600 : 400;
-        if (!root && branchColor !== undefined) this.branchFor(topic).branchColor = branchColor ?? undefined;
-      }
-    });
+    this.change(() => applyTopicStyle(this.tree.root, topics.map((topic) => ({ topic, branch: this.branchFor(topic) })), update));
   }
+
+  refreshImages() { this.redraw(false); }
 
   setWidth(width: number | undefined, uid = this.active()) {
     const topic = uid ? this.topics.get(uid)?.topic : undefined;
@@ -769,7 +880,8 @@ export class MapEditor {
     const top = Math.min(...nodes.map((node) => node.top));
     const bottom = Math.max(...nodes.map((node) => node.top + node.height));
     const inset = n("fit-inline"), above = n("fit-top"), below = n("fit-bottom");
-    const width = this.el.clientWidth - inset * 2, height = this.el.clientHeight - above - below;
+    const side = parseFloat(getComputedStyle(this.el).getPropertyValue("--tm-fit-side"));
+    const width = this.el.clientWidth - inset * 2 - side, height = this.el.clientHeight - above - below;
     const scale = Math.max(.25, Math.min(1.3, width / (right - left), height / (bottom - top)));
     const x = inset + (width - (right + left) * scale) / 2;
     const y = above + (height - (bottom + top) * scale) / 2;
@@ -787,9 +899,12 @@ export class MapEditor {
     this.cameraAnimation = requestAnimationFrame(frame);
   }
 
+  fitIfUnmoved() { if (!this.adjustedView) this.fit(); }
+
   focus() { this.el.focus({ preventScroll: true }); }
 
   zoom(k: number, at = { x: this.el.clientWidth / 2, y: this.el.clientHeight / 2 }) {
+    this.adjustedView = true;
     this.stopCamera();
     const view = this.map.view;
     const scale = Math.max(.25, Math.min(3, view.scale * k));
@@ -900,6 +1015,7 @@ export class MapEditor {
       if (!this.selected.has(node.uid)) this.select([node.uid]);
       this.options.onContext?.({ kind: "topic", id: node.uid }, point, this.canvas(point));
     } else if (boundary || relation) this.options.onContext?.({ kind: boundary ? "boundary" : "relationship", id: boundary ?? relation! }, point, this.canvas(point));
+    else this.options.onContext?.({ kind: "blank" }, point, this.canvas(point));
   };
 
   private doubleClick = (event: MouseEvent) => {
@@ -965,6 +1081,7 @@ export class MapEditor {
       this.stopRelayout();
     }
     if (!gesture.topic) {
+      this.adjustedView = true;
       this.setCamera(gesture.camera.x + dx, gesture.camera.y + dy);
       return;
     }
@@ -981,7 +1098,7 @@ export class MapEditor {
     this.map.renderer.root?.renderLine(true);
     const p = this.canvas(point);
     const candidates = [...this.nodes.values()].reverse();
-    const drop = candidates.find((other) => other !== node && !other.isGeneralization && p.x >= other.left && p.x <= other.left + other.width && p.y >= other.top && p.y <= other.top + other.height);
+    const drop = this.free ? undefined : candidates.find((other) => other !== node && !other.isGeneralization && p.x >= other.left && p.x <= other.left + other.width && p.y >= other.top && p.y <= other.top + other.height);
     this.dropTarget?.group.removeClass("tm-drop");
     this.dropTarget = drop;
     this.dropTarget?.group.addClass("tm-drop");
@@ -1035,6 +1152,7 @@ export class MapEditor {
     if (!entry?.parent) return;
     const { topic, parent, kind } = entry;
     const target = drop && this.topics.get(drop.uid)?.topic;
+    if (!target && !this.free && kind !== "detached") { this.redraw(true); return; }
     let ancestor = drop;
     while (ancestor && ancestor !== node) ancestor = ancestor.parent ?? undefined;
     if (ancestor === node || (target === parent && !topic.position)) { this.redraw(true); return; }

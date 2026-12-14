@@ -1355,9 +1355,22 @@ export type GraphEdge = { from: string; to: string; kind: "link" | "cite" | "wro
 export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] };
 export type LocalGraph = Graph & { center: string; lit: string[] };
 
+export type MapInfo = { name: string; title: string; modified: string };
+export type MapDoc = { name: string; content: string; stamp: string };
+export type MapImageInput = { path: string } | { data: string; ext: string };
+
 export const api = {
   graphGet: () => invoke<Graph>("graph_get"),
   graphLocal: (uid: string) => invoke<LocalGraph>("graph_local", { uid }),
+  mapsList: () => invoke<MapInfo[]>("maps_list"),
+  mapRead: (name: string) => invoke<MapDoc>("map_read", { name }),
+  mapCreate: (name: string, content: string) => invoke<MapDoc>("map_create", { name, content }),
+  mapSave: (name: string, content: string, base: string) => invoke<string>("map_save", { name, content, base }),
+  mapRename: (name: string, to: string) => invoke<string>("map_rename", { name, to }),
+  mapDelete: (name: string) => invoke<void>("map_delete", { name }),
+  mapImagePut: (name: string, image: MapImageInput) => invoke<string>("map_image_put", { name, ...image }),
+  mapImageUrl: (name: string, file: string) => convertFileSrc(`map-image/${encodeURIComponent(name)}/${file}`, "rl-file"),
+  mapPickImage: () => open({ title: "插入图片", filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }] }),
   // 对话和原文层
   chatList: () => invoke<ChatSummary[]>("chat_list"),
   chatGet: (uid: string) => invoke<Chat>("chat_get", { uid }),

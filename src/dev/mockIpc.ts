@@ -8,6 +8,8 @@ import { chatHandlers, lib } from "./mockChat";
 import { projectHandlers } from "./mockProject";
 import { modelHandlers } from "./mockModel";
 import { intakeHandlers, intakeLib } from "./mockIntake";
+import { sampleImage, sampleImagePath, sampleSheet } from "@/tmap/sample";
+import { newId, newSheet, type XmindSheet } from "@/tmap/xmind";
 import type {
   Annotation,
   AnnotationPatch,
@@ -57,6 +59,12 @@ import type {
 } from "@/shared/ipc";
 
 type Args = Record<string, unknown>;
+
+const mockMaps = new Map([
+  [sampleSheet.title, { content: JSON.stringify([sampleSheet]), stamp: "1", modified: new Date(Date.now() - 60000).toISOString() }],
+  ["空白导图", { content: JSON.stringify([newSheet("right")]), stamp: "1", modified: new Date(Date.now() - 120000).toISOString() }],
+]);
+const mockMapImages = new Map([[sampleImagePath, sampleImage]]);
 const t = (d: string) => `${d}T08:00:00.000Z`;
 const now = () => new Date().toISOString();
 
@@ -713,6 +721,50 @@ function mockLocal(uid: string): LocalGraph {
 }
 
 const handlers: Record<string, (a: Args) => unknown> = {
+  maps_list: () => [...mockMaps].map(([name, { content, modified }]) => ({
+    name, modified, title: (JSON.parse(content) as XmindSheet[])[0].rootTopic.title,
+  })).sort((a, b) => b.modified.localeCompare(a.modified)),
+  map_read: ({ name }) => {
+    const doc = mockMaps.get(String(name));
+    if (!doc) throw "这张导图不在了。";
+    return { name, content: doc.content, stamp: doc.stamp };
+  },
+  map_create: ({ name, content }) => {
+    const base = String(name).trim();
+    let next = base;
+    for (let n = 2; mockMaps.has(next); n++) next = `${base} ${n}`;
+    const doc = { content: String(content), stamp: "1", modified: new Date().toISOString() };
+    mockMaps.set(next, doc);
+    return { name: next, content: doc.content, stamp: doc.stamp };
+  },
+  map_save: ({ name, content, base }) => {
+    const doc = mockMaps.get(String(name));
+    if (!doc) throw "这张导图不在了。";
+    if (doc.stamp !== base) throw "导图在别处改过，已重新读。";
+    if (doc.content !== content) {
+      doc.content = String(content);
+      doc.stamp = String(Number(doc.stamp) + 1);
+      doc.modified = new Date().toISOString();
+    }
+    return doc.stamp;
+  },
+  map_rename: ({ name, to }) => {
+    const doc = mockMaps.get(String(name));
+    if (!doc) throw "这张导图不在了。";
+    const next = String(to).trim().replace(/\p{Cc}/gu, "");
+    if (!next || next.startsWith(".") || /[/\\:]/.test(next) || [...next].length > 80) throw "导图名不能用。";
+    if (next === name) return next;
+    if (mockMaps.has(next)) throw "已经有这个名字的导图。";
+    mockMaps.delete(String(name));
+    mockMaps.set(next, doc);
+    return next;
+  },
+  map_delete: ({ name }) => { mockMaps.delete(String(name)); },
+  map_image_put: ({ data, ext }) => {
+    const src = `xap:resources/${newId()}.${ext ?? "png"}`;
+    mockMapImages.set(src, data ? `data:image/${ext === "jpg" ? "jpeg" : ext};base64,${data}` : sampleImage);
+    return src;
+  },
   graph_get: () => mockGraph ??= buildMockGraph(),
   graph_local: ({ uid }) => mockLocal(String(uid)),
   app_info: () => info,
@@ -1244,6 +1296,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   // 系统对话框（@tauri-apps/plugin-dialog）：返回合成路径
   "plugin:dialog|open": (a) => {
     const o = (a.options ?? {}) as { directory?: boolean; multiple?: boolean; title?: string; filters?: unknown[]; defaultPath?: string };
+    if (o.title === "插入图片") return "/Users/mock/Downloads/示例.png";
     // 文献库「＋ 新建 › 入库文件…」（2.0.0 第 17 期）
     if (o.multiple && o.title === "入库的文件") return ["/Users/mock/Downloads/Lindqvist 2021 - Open data.pdf", "/Users/mock/Downloads/refs.bib"];
     // 排版：规范文档（多选）、要排的论文
@@ -1438,6 +1491,7 @@ export async function installMockIpc() {
   const internals = (window as unknown as { __TAURI_INTERNALS__: { convertFileSrc: (path: string, protocol?: string) => string } }).__TAURI_INTERNALS__;
   const realPdf = new URLSearchParams(location.search).get("pdf");
   internals.convertFileSrc = (path) => {
+    if (path.startsWith("map-image/")) return mockMapImages.get(`xap:resources/${path.split("/").at(-1)}`) ?? "";
     // 网页里的图（1.3.0）：一张合成的示意图
     if (path.startsWith("web-image/") || path.startsWith("kb-image/")) return mockWebImage;
     if (realPdf?.startsWith("/local/")) return realPdf;
