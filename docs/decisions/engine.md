@@ -9,4 +9,4 @@
 - 脚本里找旁边的仓库一律用相对路径（`../agent-engine`，可用环境变量覆盖），不写死绝对路径。
 - Word 的排版、读 Word 都用 engine-word；学校规范的提炼和计划（`agent/extract.rs`、`planner.rs`）、引文、宏、模板（`crates/pith-word`）留在 Pith。
 - 排版 Agent 开放的排版能力见 [Word](word.md#排版-agent)。
-- 知识库读 Word 用 engine-word 的 `outline`（段落、大纲级别），不用 `Document::read`：换了会改分块、要重种。
+- 原文层读 Word 用 engine-word 的 `outline`（段落、大纲级别），不用 `Document::read`：换了会改分块、全部重切。

@@ -18,8 +18,8 @@
 | --- | --- |
 | `main.tsx`、`styles/` | 入口。`?mock` 装假后端；`?window=picker` 是 Word 插入引文的搜索窗。样式先引 `vendor/pith/pith.css` 再把 shadcn 变量指过去 |
 | `app/` | 外框：顶栏、侧栏、对话历史、⌘K、`nav.tsx`（哪一屏、哪段对话、设置各页的名字和顺序 `SET_PAGES`） |
-| `chat/` | 对话：输入框（`/` `@` `#`）、回答、ASK 卡、改库卡、浮出栏 |
-| `kb/`、`library/` | 知识库；文献库（含入库的行） |
+| `chat/` | 对话：输入框（`/` `@`）、回答、ASK 卡、改库卡、浮出栏、页边注 |
+| `source/`、`library/` | 原文面板（`SourcePanel.tsx`，`nav.openSource(material, passage?)` 打开）、引用和 Markdown 表格的小工具；文献库（含入库的行） |
 | `reader/` | 阅读器（单独打包，第一次阅读才加载） |
 | `concept/` | 读书的页（`Book.tsx`、`Reader.tsx`）和解析成文本的弹窗 |
 | `format/` | 学校规范排版，挂在对话里的 `FormatHost` 上，入口见 [Word](#word) |
@@ -37,11 +37,12 @@
 | `lib.rs`、`paths.rs`、`db.rs`、`common.rs` | `AppState` 和启动顺序、命令注册、数据目录、`Tx`、ULID。`AppHandle`、`App`、`WebviewWindow` 用 `crate::` 的别名（正式是 Wry，测试是模拟运行时） |
 | `studio.rs`、`originals.rs`、`sources.rs`、`store.rs` | Studio 的位置和骨架；文献原件（`Library/`）；网页和本机文件的原件（`Sources/`）；扩展名等小工具 |
 | `notes/` | 笔记的校验、编号、批量写入、日志和撤回 |
-| `studio_watch.rs`、`studio_index.rs` | Studio 文件监听、原件扫描调度、Markdown 的词索引和笔记向量 |
+| `studio_watch.rs`、`studio_index.rs` | Studio 文件监听、原件扫描调度、Markdown 的词索引、笔记向量和线的原样写法 |
+| `graph.rs` | 脉：现算点和线（`graph_get`） |
 | `gateway/` | 模型网关：四种线协议、预设、价格、密钥、记账、`port`（排版用）、`mock` |
 | `harness/` | Agent 循环、固定工具（`tools/table.rs`）、权限（`perms`）、ASK 卡、计算、`brain`（模拟模型） |
 | `chat/` | 对话：存、一回回答、实时状态、证据账、引用编号、压缩、`changes/`（写工具怎么做怎么撤）、写成 Markdown（`export`）、说明书 |
-| `kb/` | 知识库：材料、段落块、检索、引用、对齐、种进来的各条路 |
+| `kb/` | 原文层：材料、段落块、检索、引用、对齐；`layer.rs` 自动收文献库 PDF、书和 `Sources/` |
 | `local/` | 本机服务：向量、重排 |
 | `web/`、`net.rs` | 联网：取回、找、快照；下载 |
 | `pdf/` | 接 engine-pdf 的唯一一处：后台读字、Mathpix、给模型的工具 |
@@ -65,7 +66,7 @@
 - 数据库命令是 `#[tauri::command(async)]`；改内容的命令提交后更新搜索索引。
 - 数据库打不开 App 照常启动，界面显示原因。退出时 `AppState::close` 把 WAL 并回主库，退出后的 `library.db` 单独拷走也完整。
 - 索引和 PDF 文字库的挂载名与重建规则见[数据结构](schema.md#数据目录)。
-- 界面只经 `rl-file://localhost/<附件 id>` 取文件，不暴露路径；只给 PDF 和图。网页的图、知识库的图是 `web-image/`、`kb-image/` 子路径，知识库的本机文件是 `kb-file/`。
+- 界面只经 `rl-file://localhost/<附件 id>` 取文件，不暴露路径；只给 PDF 和图。网页的图、原文层的图是 `web-image/`、`kb-image/` 子路径，原文层的本机 PDF 是 `kb-file/`。
 - 程序自己花钱的（排版的 `format_*_prepare`、转书的 `concept_text_prepare`）都是两段：先算要发什么、多少钱（不联网），确认后再调执行的命令。
 - 只影响显示的偏好（标签栏开合等）用 `useStoredState` 存 WebView 的 localStorage，不进库不进导出。
 - 弹层定位只用 `shared/controls.tsx` 的 `useAnchoredPop`；不用系统 `<select>`、`<datalist>`。藏着东西的外框用 `overflow: clip`，否则焦点落进藏着的面板会把整屏挪走。
@@ -84,9 +85,15 @@
 - `studio.rs` 统一解析 Studio 位置，启动和换位置时补骨架。外部对话的 `AGY/`、`Other/` 按需创建。启动和恢复后由 `project::init::adopt` 认回项目。
 - 文献原件经 `originals::file` 读取，写入经 `stage` 和 `place`。网页和本机文件的原件走 `sources.rs`。命名、去重与找回规则见[数据决定](decisions/data.md#原件)。
 - `notes::commit_files` 统一提交笔记、对话摘要和 MCP 技能写入。拿 `notes::WriteGuard` 后拍快照、经 `.pith/.write-<日志号>/` 暂存并换入，失败换回。提交后记日志、更新索引。写锁用进程内的 `notes::WRITING` 和跨进程的 `flock`，磁盘位置见[数据结构](schema.md#studio)。
-- `studio_watch.rs` 用 `notify` 递归监听 Studio 根，Studio 之外的入库文件夹单独监听一层。事件把 `Notes/`、`Chats/`、`Skills/` 交给索引，`Library/`、`Sources/` 交各自的原件扫描，入库文件夹叫醒队列。节流、补扫和锁竞争见[文件监听](decisions/data.md#盯-studio-和入库文件夹)。
-- `studio_index.rs` 收笔记和对话的 Markdown 及 `SKILL.md`。词索引沿用 `search.rs` 的分词，向量只给笔记的 `claim`、`answers`，服务未就绪时先建词索引，30 秒后再补向量。查相似笔记取余弦相似度至少 0.75 的前 5 篇，向量不可用时按词取前 3 篇。
+- `studio_watch.rs` 用 `notify` 递归监听 Studio 根，Studio 之外的入库文件夹单独监听一层。事件把 `Notes/`、`Chats/`、`Skills/`、`Reports/`、`Maps/` 交给索引，`Library/` 交原件扫描；`Sources/` 先原件扫描（`sources::scan` 认回挪过的），再 `kb::layer::sync_paths` 只同步动过的路径；入库文件夹叫醒队列。节流、补扫和锁竞争见[文件监听](decisions/data.md#盯-studio-和入库文件夹)。
+- `studio_index.rs` 收 `Notes/`、`Chats/` 的 Markdown、`SKILL.md`、`Reports/**/*.md` 和 `Maps/**/*.md|*.json`（JSON 取全部字符串值当正文），每份记下线的原样写法（`studio_links`）。按词找（`pith_search`、`studio_search`）只找笔记、对话、技能，报告和导图只给脉。词索引沿用 `search.rs` 的分词，向量只给笔记的 `claim`、`answers`，服务未就绪时先建词索引，30 秒后再补向量。查相似笔记取余弦相似度至少 0.75 的前 5 篇，向量不可用时按词取前 3 篇。
 - 监听发现外部改动才另记日志。同进程以 30 秒内的写入记录去重，跨进程以日志最近 60 秒的路径与内容哈希去重。`Chats/Pith/` 的导出由 `chat/export.rs` 在后台写，不计外部改动。
+
+## 脉
+
+- `graph.rs`（命令 `graph_get`）每次现算、不存，读 `search.studio_files`、`search.studio_links` 和原文层。点的 key：笔记、对话是相对 Studio 的路径；报告、导图是 `Reports/<名>`、`Maps/<名>`（顶层一项）；原文属于文献库条目的按条目 `item:<uid>`，`Sources/` 的网页、文件 `source:<材料 uid>`。技能不是点。
+- 线：`link` 双链认笔记编号、文件名（不带 `.md`）、带路径的写法，文件名重了笔记优先；`cite` 把 `[P]`、`[W]` 编号经段落、网页块找到材料再找到点（正文、头部 `sources`、导图 JSON 里的字）；`wrote` 是对话头部 `notes` 写出的笔记。
+- 大小 = 编辑次数 + 被几个点连过来（同一个点只算一次）。编辑次数：笔记取头部 `edits`（至少 1）；报告、导图数 `.pith/log.jsonl` 里碰过那个文件夹的记录（撤回不算，至少 1）；原文、对话是 1。
 
 ## Pith 工具与 MCP
 
@@ -129,11 +136,11 @@
 
 - 一回回答在后台线程跑（`chat::run`），马上返回；界面轮询 `chat_live`，`chat_stop` 停。同一段对话同时只答一句：`Runs::claim` 先占位再存站主那句，占不到就不存。
 - 工具接口是 `harness::tools::Env`：App 里是 `chat::env::ChatEnv`（不碰 Tauri，真实验收也用它），测试里是假的。
-- 自带工具 30 个，按插件分：basic 8（`calculate`、`ask_user`、`deliver`、`update_plan`、`conversation_read`、`load_skill`、`chat_preset`、`project_init`）、kb 5、library 8、web 2（`web_fetch`、`web_find`）、project 7（`list_directory`、`read_file`、`find_files`、`search_text`、`propose_skill`、`read_notebook`、`undo_round`）；引擎工具另算。清单以 `harness/tools/table.rs` 为准。
+- 自带工具 26 个，按插件分：basic 7（`calculate`、`ask_user`、`update_plan`、`conversation_read`、`load_skill`、`chat_preset`、`project_init`）、kb（「原文」）2（`kb_search`、`kb_read`）、library 8、web 2（`web_fetch`、`web_find`）、project 7（`list_directory`、`read_file`、`find_files`、`search_text`、`propose_skill`、`read_notebook`、`undo_round`）；引擎工具另算。清单以 `harness/tools/table.rs` 为准。
 - 发给模型的对话只往后追加（`sent` + `transcript`）；`sent`、`transcript` 不给前端。
-- 同一批工具：只读的并行，交付卡按顺序，ASK 卡最后过闸门等站主。
+- 同一批工具：只读的并行，会改东西的照模型写的顺序，ASK 卡最后过闸门等站主。
 - **一支对话**：消息有 `parent_id`，`conversations.leaf_id` 是看着的那一支的末尾；`history()` 只走这一支。重答在站主那句下加一版；那一回改了文件且能撤销的，自动先撤销。
-- **引用编号整段对话连着编**（`chat::numbers`）：模型写 `[P123]`（知识库）、`[W12]`（网页）、`[C1]`（计算），存的时候照这一支的表换成 `[n]` 写死。老对话第一次读时 `numbers::backfill` 重排，核对不上的整条不动。交付卡进知识库的正文从 1 编。
+- **引用编号整段对话连着编**（`chat::numbers`）：模型写 `[P123]`（原文）、`[W12]`（网页）、`[C1]`（计算），存的时候照这一支的表换成 `[n]` 写死。老对话第一次读时 `numbers::backfill` 重排，核对不上的整条不动。页边注的「原文」点开原文面板（`kb_passage_where` 找到材料）。
 - **证据账**（`chat::evidence`）：存回答时扫 `transcript`，记「真读到过」的编号和原话。只有工具真交回那一段原文才算（`evidence::delivered`）；正文里本来带的编号交回前换成全角（`kb::cite::defang`）。右栏、`@` 旧对话只认看着的这一支（`evidence::on_branch`）。
 - **压缩**（`chat::compact`）：到模型上下文 80% 先压，留最后两回，较早的交给这段对话的模型写摘要，存进 `chat_summaries` 后不再变（缓存稳）；原消息不改。反复压由 `compact::due` 控制。
 - **一回之内收起旧结果**（`harness/clear.rs`）：只改要发的那份，`transcript` 原样。
@@ -141,7 +148,7 @@
 
 ## 工具权限
 
-- 写文献库、知识库、换预设等的工具归 `harness/perms.rs` 一处管。档存在设置 `agent.permissions`（never / ask / auto），下次保存时清掉工具清单里已退役的键。没存的能撤的 auto、不能撤的 ask，不能撤的写成 auto 也照 ask。不要在别处另开写入口，有测试扫源码守着。
+- 写文献库、换预设等的工具归 `harness/perms.rs` 一处管。档存在设置 `agent.permissions`（never / ask / auto），下次保存时清掉工具清单里已退役的键。没存的能撤的 auto、不能撤的 ask，不能撤的写成 auto 也照 ask。不要在别处另开写入口，有测试扫源码守着。
 - ask 先在回滚的事务里试写，不过就交回「没改：原因」不出卡；做的实现在 `chat/changes/`，每个领域一个文件管计划、做、撤。
 - 单独花钱的活要不要先问只由 `perms::Spend` 判定：一次超过 $3、算不出，或这一类 24 小时合计超过 $20，会超月上限也问（站主 2026-12-14 定，和 agent-engine 同一套数）。MCP 代调另走[引擎的报价和放行规则](decisions/engine.md)。
 - 插件关掉（设置 `agent.plugins.off`）对模型就是不存在：工具、技能名录、斜杠命令、权限表都没有；必带的 `basic`、`kb`、`project` 关不掉。
@@ -166,17 +173,19 @@
 - 命令路径：正式版在 `~/.zshenv` 里维护带头尾标记的一段，把 `<Studio>/CLI/bin` 加到 `PATH` 前面。
 - Vertex 找 gcloud（`gateway/vertex.rs` 的 `find_gcloud`）先找 `<Studio>/CLI/bin/gcloud`。
 
-## 知识库、PDF、联网
+## 原文、PDF、联网
 
+- 原文层只有一层（`kb::layer::home`），界面上没有页面，全自动进来：文献库 PDF 入库时 `kb::pdf::ensure` 建材料，后台读完字（`pdf::index` 调 `kb::pdf::on_pdf_ready`）再切块；解析好的书（`concept_texts`）是 `full` 材料；Studio `Sources/` 下能读的文件和存下的网页由 `kb::layer::sync`（启动和换 Studio 时全量）和 `sync_paths`（监听到的路径）同步，跳过隐藏文件、`.assets/`、软链接；对话里取回的网页存下就进（`kb::store::plant_web`）。
+- 本机文件原地读，不复制（`kb_files.path` 绝对、`copy_path` 相对 Studio）。改过的文件同一份材料重读；文件没了标 `missing_at`，材料和编号留着。
 - 检索：`kb::passages::sync` 切块 → `search.kb_fts`（按词）+ 后台补向量（`kb::index`）→ `kb::retrieve`（向量 40 块 + 按词 24 块，候选池 64，译本映射回原著，本机重排）。向量和重排只决定给谁看哪些段落，原文引用照旧确定性核对。本机服务不可用时退回按词，并告诉模型。
-- 向量是派生数据，存 `search.db`，按「模型键/维数」分开存，段落变了重算。
-- 一份材料能进几个库（`kb_members`），同一来源 `(source_kind, source_ref)` 全库一份；再种一次是更新同一份，块按编号（`anchor`）对回，没改的块 id 不变、引用不断。
-- 本机文件、网址、文件夹、图、表格的读入走各自的引擎，入口在 `kb/files.rs`、`folders.rs`、`images.rs`、`tables.rs`；种进来的本机文件抄一份进 `Sources/Files/`。图片材料的识别走 engine-pdf 的本机 OCR。
+- 向量是派生数据，存 `search.db`，按「模型键/维数」分开存，段落变了重算；后台补（`kb::index::start`），不在启动时一次建完。
+- 同一来源 `(source_kind, source_ref)` 只有一份；重读是更新同一份，块按编号（`anchor`）对回，没改的块 id 不变、引用不断。
+- 本机文件、图、表格的读入走各自的引擎，入口在 `kb/files.rs`、`images.rs`、`tables.rs`；文件里抽出的图存进同名 `.assets/`。图片材料的识别走 engine-pdf 的本机 OCR。
 - 本机 PDF 只看不标注，模型用 `FILE-n` 读；文献库 PDF 用 `PDF-n`（附件号），只放行库里的。块不跨页，记物理页码。
 - 页码一律物理页码（从 1 起），页标签另给。
 - PDF 后台读字（`pdf::index`）逐页存、可续；扫描页本机识别。文字层碎成一两字一行的，开着 `pdfium` 用 PDFium 整行，仍碎当扫描页。
 - 页图给能看图的模型（`gateway::images`）：存成文件，对话只记 SHA-256；一次请求最多带最近 16 张；看不了图的模型没有这些参数。
-- 联网只在 Rust 里：做法以 `web/mod.rs` 开头为准。只取这段对话里出现过的网址，engine-web 本机取（守 robots.txt，不取本机和内网），取不到照实说；不能搜。取回的页存进 `Sources/Web/`，段落存进库。
+- 联网只在 Rust 里：做法以 `web/mod.rs` 开头为准。只取这段对话里出现过的网址，engine-web 本机取（守 robots.txt，不取本机和内网），取不到照实说；不能搜。取回的页存进 `Sources/Web/`，段落进原文层。
 - 联网补全：只发标识和题名；没打开时 Rust 拒绝联网；后台一次一条，读库、联网、写库分开拿锁。
 
 ## 本机服务
@@ -206,7 +215,7 @@
 ## 文本层（书）
 
 - 文本（EPUB 或 PDF）解析 → 译本按章对齐 → 存进 `concept_*` 表；PDF 走 Mathpix（先算页数和费用，确认后再转）或本机取字。重新解析（`concept/reparse.rs`）就地换文本、不存第二份，先做「导入前」备份、一个事务内重对锚点，中途出错整个回滚。
-- 读书的页（`src/concept/Book.tsx`、`Reader.tsx`）从文献库附件、知识库的「打开书」和 ⌘K 的「书」进；知识库里的书是 `concept_text` 材料，块带段落号和页码。
+- 读书的页（`src/concept/Book.tsx`、`Reader.tsx`）从文献库附件、原文面板和 ⌘K 的「书」进；原文层里的书是 `concept_text` 材料，块带段落号和页码。
 
 ## 踩过的坑
 
