@@ -281,15 +281,16 @@
 ## 等你
 
 1. **打开重装的正式版 3.1.0**（装的时候脚本退出了你开着的那份）：问一次钥匙串密码；自动备份后数据库从 36 升到 37（备份叫「升级到第 37 版前」）。看一眼 设置 › Agent「怎么做事」和 模型预设 ›「用在哪」的「对话」对不对；别的照 `ROADMAP.md` 验收清单「清旧之后（3.1.0）」那一行。
-2. **推**：agent-engine `main`（多一笔文档 `27f44de`）；visual-atelier `main` 和 tag `pith-v1.10.0`（`09e5d0f`）；Pith `main`（`git log origin/main..main`）。先推引擎和 Atelier，再推 Pith。
-3. **验收留在你真实数据里的**：
+2. **推**：先推 visual-atelier `main`（`b21a209`，方案 `pith` 1.11.0 的三个结构图标）和 tag `pith-v1.11.0`，再推 Pith `main`（`5bf4d30`、`c1b0ed4`、`bf36e81`、`e06d053` 和这一笔交接，`git log origin/main..main`）。agent-engine 没有新的。
+3. **正式 Studio 的根 `CLAUDE.md` 第 5 条我改了**（导图走 `pith_map_*` 工具、照技能 `pith-maps`；不进 Git）。技能 `pith-maps` 要装了 3.2.0 才种进 `Studio/Skills/`；写法四类你看完哪里不对说一声。
+4. **验收留在你真实数据里的**：
    - 对话「验收：用一句话说说什么是命名隧道。」和 `Studio/Chats/Pith/` 里对应的那份文件：删对话要点确认，我没替你点；不要就在对话页点「删掉」。
    - 回收站里一条「Acceptance Test Paper: Youth Unemployment Statistics in Pith」（没清空回收站）。
    - 设置 › 数据 的日志里一行存笔记、一行撤回；编号计数走到 `n-20261214-0001` 之后；云端的登记表里多一条脚本登记的客户端（授权已断开）。
-4. **Pomelo**：装着的 Pomelo 2.1.3 在 `engine` 1.3.0 下算「其他」，Mathpix、Tavily 暂时用不了；等 Pomelo 的会话改钉 `v1.3.0`。
-5. **验收清单**：`ROADMAP.md`「用户验收清单」里标 3.1.0 的几行，要你的账号、你的设备。
-6. **会话里动过你机器上的**：`/Applications/Pith.app` 重装；`~/.local/bin/engine` 1.3.0；记忆里补了 Codex 的用法和真窗口点击的坑。会话临时目录里的测试数据随会话清掉。
-7. **以前留下的**（没变）：`~/.zshrc` 删过一行旧 gcloud 的 PATH；旧的 `~/.local/bin/pith`（2.0.5 的命令行）不要就删；`local/acceptance-*`（约 1.3 GB）、`local/realwin-2.0.3/`、`local/tmp/phase16/`、`~/Documents/Sandbox/pith-acceptance/` 不要就删；废纸篓里几个旧仓库、钥匙串里的「Peck API」、`~/.codex/config.toml` 里 Peck 的信任记录、GitHub 上的旧引擎仓库。
+5. **Pomelo**：装着的 Pomelo 2.1.3 在 `engine` 1.3.0 下算「其他」，Mathpix、Tavily 暂时用不了；等 Pomelo 的会话改钉 `v1.3.0`。
+6. **验收清单**：`ROADMAP.md`「用户验收清单」里标 3.1.0 的几行，要你的账号、你的设备。
+7. **会话里动过你机器上的**：`/Applications/Pith.app` 重装；`~/.local/bin/engine` 1.3.0；记忆里补了 Codex 的用法和真窗口点击的坑。会话临时目录里的测试数据随会话清掉。
+8. **以前留下的**（没变）：`~/.zshrc` 删过一行旧 gcloud 的 PATH；旧的 `~/.local/bin/pith`（2.0.5 的命令行）不要就删；`local/acceptance-*`（约 1.3 GB）、`local/realwin-2.0.3/`、`local/tmp/phase16/`、`~/Documents/Sandbox/pith-acceptance/` 不要就删；废纸篓里几个旧仓库、钥匙串里的「Peck API」、`~/.codex/config.toml` 里 Peck 的信任记录、GitHub 上的旧引擎仓库。
 
 ## 已知的、没做的
 
