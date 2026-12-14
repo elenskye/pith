@@ -26,8 +26,9 @@ if (import.meta.env.DEV && params.has("mock")) {
 installPlainInputs();
 if (!import.meta.env.DEV) installContextMenuGuard();
 
-// 开发构建里 ?perf：量换配色的帧（src/dev/perfProbe.ts）
-if (import.meta.env.DEV && (params.has("perf") || import.meta.env.VITE_PITH_PERF)) void import("./dev/perfProbe").then((m) => m.runPerfProbe(import.meta.env.VITE_PITH_PERF));
+// ?mock&graph=…&perf 交给脉页；其余 ?perf 照旧量换配色。
+const maiPerf = params.has("mock") && params.has("graph") && params.has("perf");
+if (import.meta.env.DEV && !maiPerf && (params.has("perf") || import.meta.env.VITE_PITH_PERF)) void import("./dev/perfProbe").then((m) => m.runPerfProbe(import.meta.env.VITE_PITH_PERF));
 
 // 本机 IPC：不需要网络重试、切回窗口自动刷新
 const queryClient = new QueryClient({

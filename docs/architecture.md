@@ -19,6 +19,7 @@
 | `main.tsx`、`styles/` | 入口。`?mock` 装假后端；`?window=picker` 是 Word 插入引文的搜索窗。样式先引 `vendor/pith/pith.css` 再把 shadcn 变量指过去 |
 | `app/` | 外框：顶栏、侧栏、对话历史、⌘K、`nav.tsx`（哪一屏、哪段对话、设置各页的名字和顺序 `SET_PAGES`） |
 | `chat/` | 对话：输入框（`/` `@`）、回答、ASK 卡、改库卡、浮出栏、页边注 |
+| `mai/` | 脉页（`MaiScreen.tsx`、画布 `GraphView.ts` / `paint.ts`、力 `sim.ts` + `quadtree.ts`）和对话页右栏的局部脉（`LocalMai.tsx`） |
 | `source/`、`library/` | 原文面板（`SourcePanel.tsx`，`nav.openSource(material, passage?)` 打开）、引用和 Markdown 表格的小工具；文献库（含入库的行） |
 | `reader/` | 阅读器（单独打包，第一次阅读才加载） |
 | `concept/` | 读书的页（`Book.tsx`、`Reader.tsx`）和解析成文本的弹窗 |
@@ -38,7 +39,7 @@
 | `studio.rs`、`originals.rs`、`sources.rs`、`store.rs` | Studio 的位置和骨架；文献原件（`Library/`）；网页和本机文件的原件（`Sources/`）；扩展名等小工具 |
 | `notes/` | 笔记的校验、编号、批量写入、日志和撤回 |
 | `studio_watch.rs`、`studio_index.rs` | Studio 文件监听、原件扫描调度、Markdown 的词索引、笔记向量和线的原样写法 |
-| `graph.rs` | 脉：现算点和线（`graph_get`） |
+| `graph.rs` | 脉：现算点和线（`graph_get`）、一段对话的局部脉（`graph_local`） |
 | `gateway/` | 模型网关：四种线协议、预设、价格、密钥、记账、`port`（排版用）、`mock` |
 | `harness/` | Agent 循环、固定工具（`tools/table.rs`）、权限（`perms`）、ASK 卡、计算、`brain`（模拟模型） |
 | `chat/` | 对话：存、一回回答、实时状态、证据账、引用编号、压缩、`changes/`（写工具怎么做怎么撤）、写成 Markdown（`export`）、说明书 |
@@ -91,9 +92,17 @@
 
 ## 脉
 
-- `graph.rs`（命令 `graph_get`）每次现算、不存，读 `search.studio_files`、`search.studio_links` 和原文层。点的 key：笔记、对话是相对 Studio 的路径；报告、导图是 `Reports/<名>`、`Maps/<名>`（顶层一项）；原文属于文献库条目的按条目 `item:<uid>`，`Sources/` 的网页、文件 `source:<材料 uid>`。技能不是点。
+- `graph.rs`（命令 `graph_get`）每次现算、不存，读 `search.studio_files`、`search.studio_links` 和原文层。点的 key：笔记、对话是相对 Studio 的路径；报告、导图是 `Reports/<名>`、`Maps/<名>`（顶层一项）；原文属于文献库条目的按条目 `item:<uid>`，`Sources/` 的网页、文件 `source:<材料 uid>`。技能不是点。每个点带 `created`（建立时间：笔记、对话取 `studio_files.created`，报告、导图取文件夹里最早的一份，原文取进原文层的时间），给按时间重放。`graph_local { uid }` 给对话页右栏：中间是这段对话（还没写进 `Chats/Pith/` 就照对话现拼），亮着的是它引过的原文（看着的这一支回答里的 `cites`）加上脉上和它直接连着的点，灰的是每个亮点最大的两个邻居、一共最多十个。
 - 线：`link` 双链认笔记编号、文件名（不带 `.md`）、带路径的写法，文件名重了笔记优先；`cite` 把 `[P]`、`[W]` 编号经段落、网页块找到材料再找到点（正文、头部 `sources`、导图 JSON 里的字）；`wrote` 是对话头部 `notes` 写出的笔记。
 - 大小 = 编辑次数 + 被几个点连过来（同一个点只算一次）。编辑次数：笔记取头部 `edits`（至少 1）；报告、导图数 `.pith/log.jsonl` 里碰过那个文件夹的记录（撤回不算，至少 1）；原文、对话是 1。
+
+### 脉页
+
+- Canvas 2D，`GraphView` 管模拟、镜头、手势、焦点和动画，`paint.ts` 只画。点按半径排前 30% 近、中间 40% 中、其余远，三层的透明度、虚化、大小照方案 `DESIGN.md`「脉的图」；虚化的点用离屏小图（按层、颜色、半径档缓存）贴，名字测宽后缓存成小图。
+- 力照 d3-force：斥力 Barnes–Hut 四叉树（θ = 0.9），碰撞用网格，velocity Verlet。第一次打开预热分帧（每帧约 8 毫秒），冷下来后看全一次；冷了就停帧，只有交互、动画时才画。缩放 0.25–4，图大到 0.25 也装不下时下限放宽到刚好看全。
+- 名字：近层的、放大后中层的；按亮着的、悬停的、点大小依次占位，和已画的名字撞上就不画（几千个点时才用得上）。
+- 量帧：开发版 `?mock&graph=3000&perf`，页角出帧数，`window.__maiPerf.frames` 有每帧的模拟、绘制毫秒。3000 点 6199 线（无头 Chrome，2× 屏）：拖画布每帧约 2.5 毫秒，拖一个点约 6.7 毫秒，都是 60 帧；6000 点拖点约 14 毫秒。
+- 数据：`graph_get` 和 `graph_local` 用 react-query 缓存（键 `["graph", …]`），`studio-changed`、`library-changed`、对话答完时作废。
 
 ### 激活
 

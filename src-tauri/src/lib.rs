@@ -549,6 +549,7 @@ pub fn run() {
             notes::notes_log_undo,
             studio_index::studio_search,
             graph::graph_get,
+            graph::graph_local,
             studio_index::studio_open_file,
             cli_tools::cli_status,
             cli_tools::cli_install,

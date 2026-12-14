@@ -1,4 +1,4 @@
-// 外框（1.0.2，照 Explore R1）：顶栏（Logo + 文献库、设置两个图标）下面是一屏。
+// 外框：顶栏（Logo + 脉、文献库、设置）下面是一屏。
 // 打开 Pith 就是对话；对话历史没有按钮，⌘\ 或两指往右滑叫出来（枝桠）；文献库里两指往右滑叫出的是标签树；⌘K 去任何地方。
 // 阅读 PDF 时阅读器占满窗口，各屏只是藏起来，返回就回到原样。
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -10,7 +10,7 @@ import { INK_READY } from "@/shared/theme";
 import { AFTER_CHANGE, UiProvider, useUi } from "@/shared/ui";
 import { ReadContext, ReadFileContext } from "@/reader/useRead";
 import { MetadataProvider } from "@/metadata/MetadataProvider";
-import { NavContext, type ChatTarget, type Draft, type LibRequest, type Nav, type Screen, type SetSection } from "@/app/nav";
+import { NavContext, type ChatTarget, type Draft, type LibRequest, type MaiRequest, type Nav, type Screen, type SetSection } from "@/app/nav";
 import { TopBar } from "@/app/TopBar";
 import { History } from "@/app/History";
 import { Palette } from "@/app/Palette";
@@ -20,6 +20,7 @@ import { SourcePanel } from "@/source/SourcePanel";
 import { LibraryScreen } from "@/library/LibraryScreen";
 import { SettingsScreen } from "@/settings/SettingsScreen";
 import { McpAskCard } from "@/settings/PithToolsPage";
+import { MaiScreen } from "@/mai/MaiScreen";
 
 // 阅读器连同 pdf.js 单独打包，第一次阅读时才加载
 const Reader = lazy(() => import("@/reader/Reader"));
@@ -37,6 +38,7 @@ function Shell() {
   const qc = useQueryClient();
   const [screen, setScreen] = useState<Screen>("chat");
   const [chat, setChat] = useState<ChatTarget>(null);
+  const [maiRequest, setMaiRequest] = useState<MaiRequest>();
   const [setSection, setSetSection] = useState<SetSection>("agent");
   const [source, setSource] = useState<{ material: string; passage: number | null } | null>(null);
   const sourceTrigger = useRef<HTMLElement | null>(null);
@@ -68,6 +70,7 @@ function Shell() {
 
   const go = useCallback((s: Screen) => {
     setScreen(s);
+    setMaiRequest(undefined);
     setSource(null);
     setSide(false);
     setTags(false);
@@ -104,6 +107,10 @@ function Shell() {
         setSource(null);
         setScreen("chat");
         setSide(false);
+      },
+      openMai: (request) => {
+        go("mai");
+        setMaiRequest(request);
       },
       setSection,
       openSettings: (s) => {
@@ -209,9 +216,11 @@ function Shell() {
   // 后台入库（盯着的文件夹、原件扫描）随时会改库：在哪一屏都记下，回到文献库看到的是新的
   useEffect(() => {
     const offs = [
+      listen("studio-changed", () => void qc.invalidateQueries({ queryKey: ["graph"] })),
       listen("intake-changed", () => void qc.invalidateQueries({ queryKey: ["intake"] })),
       listen("library-changed", () => {
         for (const k of AFTER_CHANGE) void qc.invalidateQueries({ queryKey: [k] });
+        void qc.invalidateQueries({ queryKey: ["graph"] });
       }),
     ];
     return () => {
@@ -289,6 +298,7 @@ function Shell() {
                   </>
                 )}
                 {screen === "lib" && <LibraryScreen request={libRequest} onDone={() => setLibRequest(null)} />}
+                {screen === "mai" && <MaiScreen request={maiRequest} />}
                 {screen === "set" && <SettingsScreen onRestored={afterRestore} />}
               </main>
             </div>

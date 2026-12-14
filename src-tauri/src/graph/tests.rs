@@ -145,3 +145,58 @@ fn reports_and_maps_feed_the_graph_but_not_word_search() {
     assert_eq!(hits.iter().map(|h| h.kind.as_str()).collect::<Vec<_>>(), ["note"]);
     assert_eq!(crate::studio_index::query_kind(&c, &studio, "搬运工", 10, Some("report")).unwrap().len(), 1);
 }
+
+#[test]
+fn nodes_carry_when_they_were_made() {
+    let dir = temp_dir("graph-created");
+    let studio = Studio::new(dir.join("Studio"));
+    let c = memory_db();
+    store::material_add(&c, &Material { kind: "file".into(), title: "资料.md".into(), body: "一段。".into(), ..Default::default() }, "2026-01-05T08:00:00Z").unwrap();
+    put(&studio, "Notes/a.md", &format!("---\nid: {A}\nclaim: 甲\ncreated: \"2026-03-01T09:00:00+08:00\"\n---\n## 结论\n甲。\n"));
+    put(&studio, "Chats/Claude/b.md", "---\ntitle: 乙\nstarted: \"2026-02-01T10:00:00Z\"\n---\n乙。\n");
+    put(&studio, "Reports/丙/01.md", "# 一\n");
+    crate::studio_index::sync(&c, &studio, &crate::studio_index::TREES.map(str::to_string), false, false).unwrap();
+    let g = build(&c, &studio).unwrap();
+    let at = |kind: &str| g.nodes.iter().find(|n| n.kind == kind).unwrap().created.clone();
+    assert_eq!(at("source"), "2026-01-05T08:00:00Z");
+    assert_eq!(at("note"), "2026-03-01T09:00:00+08:00");
+    assert_eq!(at("chat"), "2026-02-01T10:00:00Z");
+    assert!(at("report").starts_with("20"), "没写的取修改时间");
+}
+
+#[test]
+fn a_pith_chat_gets_its_own_small_graph() {
+    let dir = temp_dir("graph-local");
+    let studio = Studio::new(dir.join("Studio"));
+    let c = memory_db();
+    let book = store::material_add(&c, &Material { kind: "full".into(), title: "国富论".into(), body: "分工受市场范围的限制。".into(), ..Default::default() }, NOW).unwrap();
+    let other = store::material_add(&c, &Material { kind: "full".into(), title: "没被引的书".into(), body: "别的。".into(), ..Default::default() }, NOW).unwrap();
+    let p: i64 = c.query_row("SELECT MIN(id) FROM passages WHERE material_id = ?1", [book.id], |r| r.get(0)).unwrap();
+    let q: i64 = c.query_row("SELECT MIN(id) FROM passages WHERE material_id = ?1", [other.id], |r| r.get(0)).unwrap();
+    // 一篇笔记引了这本书：是书的灰邻居
+    put(&studio, "Notes/分工.md", &format!("---\nid: {A}\nclaim: 分工受市场范围限制\nsources: [P{p}]\n---\n## 结论\n分工。\n"));
+    crate::studio_index::sync(&c, &studio, &crate::studio_index::TREES.map(str::to_string), false, false).unwrap();
+    let uid = crate::chat::store::create(&c, "斯密为什么说分工受市场范围限制", None, None, NOW).unwrap();
+    crate::chat::store::add_message(&c, &uid, "you", &serde_json::json!({"text": "为什么"}), NOW).unwrap();
+    crate::chat::store::add_message(&c, &uid, "pith", &serde_json::json!({"paragraphs": ["因为能交换 [1]"], "cites": [{"n": 1, "handle": format!("P{p}")}]}), NOW).unwrap();
+
+    // 还没写进 Chats/Pith：中间的点现拼，亮着的是引过的书，灰的是引同一本书的笔记
+    let l = local(&c, &studio, &uid).unwrap();
+    let book_key = l.lit[0].clone();
+    assert_eq!(l.center, format!("chat:{uid}"));
+    assert_eq!(l.lit.len(), 1);
+    assert!(l.nodes.iter().any(|n| n.key == "Notes/分工.md"), "{:?}", l.nodes);
+    assert!(l.edges.iter().any(|e| e.from == l.center && e.to == book_key && e.kind == "cite"));
+    assert!(l.edges.iter().any(|e| e.from == "Notes/分工.md" && e.to == book_key));
+    assert!(!l.nodes.iter().any(|n| n.title == "没被引的书"));
+    let _ = q;
+
+    // 写进 Chats/Pith 并进了索引以后：中间就是脉上那个点
+    put(&studio, "Chats/Pith/2026-12-14 分工.md", &format!("---\nid: \"{uid}\"\ntitle: 分工\nsources: [\"P{p}\"]\n---\n问了。\n"));
+    c.execute("UPDATE conversations SET path = 'Chats/Pith/2026-12-14 分工.md' WHERE uid = ?1", [&uid]).unwrap();
+    crate::studio_index::sync(&c, &studio, &crate::studio_index::TREES.map(str::to_string), false, false).unwrap();
+    let l = local(&c, &studio, &uid).unwrap();
+    assert_eq!(l.center, "Chats/Pith/2026-12-14 分工.md");
+    assert_eq!(l.lit, [book_key]);
+    assert_eq!(l.nodes[0].kind, "chat");
+}

@@ -12,6 +12,8 @@ import type {
   Annotation,
   AnnotationPatch,
   AppInfo,
+  Chat,
+  ChatSummary,
   AttachmentDetail,
   BackupInfo,
   Check,
@@ -22,6 +24,11 @@ import type {
   CreatorInput,
   EngineToolsMatrix,
   FilePreview,
+  Graph,
+  GraphEdge,
+  GraphKind,
+  GraphNode,
+  LocalGraph,
   ItemDetail,
   ItemPatch,
   ListQuery,
@@ -603,7 +610,111 @@ const studioHits: StudioHit[] = [
   { kind: "skill", path: "Skills/抽样分析/SKILL.md", title: "抽样分析", snippet: "先核对样本覆盖率，再算置信区间。" },
 ];
 
+// 合成有团、有孤点的全图，?mock&graph=3000 可量大图。
+const graphSize = Math.max(24, Math.min(20_000, Math.floor(Number(new URLSearchParams(location.search).get("graph")) || 111)));
+const graphKinds: GraphKind[] = ["note", "source", "report", "chat", "map"];
+const graphLabels = { note: "笔记", source: "原文", report: "报告", chat: "对话", map: "导图" };
+let mockGraph: Graph | undefined;
+
+function buildMockGraph(): Graph {
+  const day = Date.parse("2024-01-01T00:00:00Z");
+  let seed = 20261214;
+  const random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 2 ** 32;
+  };
+  const create = (key: string, kind: GraphKind, title: string, i: number): GraphNode => ({
+    key, kind, title, edits: kind === "source" ? 0 : 1 + Math.floor(random() * 10),
+    cited: 0, weight: 0, created: new Date(day + (i + random() * 12) * 86_400_000).toISOString(),
+  });
+  const chats = chatHandlers.chat_list({}) as ChatSummary[];
+  const conversation = chatHandlers.chat_get({ uid: "c-wn" }) as Chat;
+  const cite = conversation.messages.flatMap((m) => m.body.cites ?? []).find((c) => c.material);
+  const notes = ["分工受市场范围限制", "别针工厂：分工让产量翻几倍", "为什么搬运工只在大城市有活干", "分工、市场和城市", "看不见的手", "四大古文明的地理条件"];
+  const nodes: GraphNode[] = [
+    ...notes.map((title, i) => create(`Notes/${title}.md`, "note", title, i + 8)),
+    { ...create("source:mock-wn", "source", "《国富论》", 0), material: cite?.material ?? undefined, item: cite?.item ?? undefined },
+    { ...create("item:mock-2", "source", "文献库条目", 3), item: 2 },
+    create("Reports/分工与市场", "report", "分工与市场", 18),
+    create("Maps/读《国富论》", "map", "读《国富论》", 23),
+    ...chats.slice(0, 5).map((c) => ({ ...create(`chat:${c.uid}`, "chat", c.title, 20), created: c.createdAt })),
+  ];
+  for (let i = nodes.length; i < graphSize; i++) {
+    const kind = random() < .55 ? "note" : graphKinds[Math.floor(random() * graphKinds.length)];
+    const title = `${graphLabels[kind]} ${i + 1}`;
+    const key = kind === "note" ? `Notes/${title}.md` : kind === "chat" ? `Chats/Claude/${title}.md`
+      : kind === "report" ? `Reports/${title}` : kind === "map" ? `Maps/${title}` : `source:mock-${i + 1}`;
+    nodes.push(create(key, kind, title, i));
+  }
+  const edges: GraphEdge[] = [];
+  const pairs = new Set<string>();
+  const link = (i: number, j: number, kind?: GraphEdge["kind"]) => {
+    if (i === j || pairs.has(`${i},${j}`) || pairs.has(`${j},${i}`)) return;
+    if (nodes[i].kind === "source" && nodes[j].kind !== "source") [i, j] = [j, i];
+    pairs.add(`${i},${j}`);
+    edges.push({ from: nodes[i].key, to: nodes[j].key, kind: kind ?? (nodes[j].kind === "source" ? "cite" : "link") });
+    nodes[j].cited++;
+  };
+  const wn = nodes.findIndex((n) => n.key === "chat:c-wn");
+  if (wn >= 0) {
+    link(wn, 6, "cite");
+    link(wn, 0, "wrote");
+  }
+  link(0, 6);
+  link(1, 6);
+  link(2, 6);
+  link(3, 0);
+  const connected = nodes.length - Math.max(3, Math.round(nodes.length * .05));
+  const cluster = nodes.length <= 150 ? Math.ceil(connected / 3) : 36;
+  for (let i = 0; i < connected; i++) {
+    const start = Math.floor(i / cluster) * cluster;
+    const size = Math.min(cluster, connected - start);
+    link(i, start + ((i - start + 1) % size));
+    link(i, start + ((i - start + 2 + Math.floor(random() * Math.max(1, size - 2))) % size));
+    if (i % 4 === 0) link(i, random() < .15 ? Math.floor(random() * connected) : start + Math.floor(random() * size));
+  }
+  for (const n of nodes) n.weight = n.edits + n.cited;
+  return { nodes, edges };
+}
+
+function mockLocal(uid: string): LocalGraph {
+  const graph = mockGraph ??= buildMockGraph();
+  const chat = chatHandlers.chat_get({ uid }) as Chat;
+  const center = `chat:${uid}`;
+  const me = graph.nodes.find((n) => n.key === center) ?? {
+    key: center, kind: "chat", title: chat.title, edits: 1, cited: 0, weight: 1, created: chat.createdAt,
+  } satisfies GraphNode;
+  const lit = new Set<string>();
+  const sources = new Map<string, GraphNode>();
+  const edges = graph.edges.filter((e) => e.from === center && e.kind !== "link");
+  for (const e of edges) lit.add(e.to);
+  for (const cite of chat.messages.flatMap((m) => m.body.cites ?? [])) {
+    if (!cite.material) continue;
+    const node = graph.nodes.find((n) => n.material === cite.material) ?? {
+      key: `source:${cite.material}`, kind: "source", title: cite.src, material: cite.material,
+      item: cite.item ?? undefined, edits: 0, cited: 1, weight: 1, created: chat.createdAt,
+    } satisfies GraphNode;
+    sources.set(node.key, node);
+    if (lit.has(node.key)) continue;
+    lit.add(node.key);
+    edges.push({ from: center, to: node.key, kind: "cite" });
+  }
+  const gray = new Set<string>();
+  for (const key of lit) {
+    const around = graph.edges.filter((e) => e.from === key || e.to === key)
+      .map((e) => e.from === key ? e.to : e.from).filter((k) => k !== center && !lit.has(k) && !gray.has(k));
+    for (const k of around.slice(0, Math.min(2, 10 - gray.size))) gray.add(k);
+  }
+  const included = new Set([...lit, ...gray]);
+  const others = new Map(graph.nodes.filter((n) => included.has(n.key)).map((n) => [n.key, n]));
+  for (const node of sources.values()) others.set(node.key, node);
+  edges.push(...graph.edges.filter((e) => included.has(e.from) && included.has(e.to)));
+  return { center, lit: [...lit], nodes: [me, ...others.values()], edges };
+}
+
 const handlers: Record<string, (a: Args) => unknown> = {
+  graph_get: () => mockGraph ??= buildMockGraph(),
+  graph_local: ({ uid }) => mockLocal(String(uid)),
   app_info: () => info,
   app_reveal_data_dir: () => null,
   autostart_status: () => autostart,

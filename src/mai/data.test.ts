@@ -1,0 +1,66 @@
+/// <reference types="node" />
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { GraphNode } from "../shared/ipc.ts";
+import { graphData, lightRings, replayOrder, visibleGraph } from "./data.ts";
+
+const node = (key: string, props: Partial<GraphNode> = {}): GraphNode => ({
+  key, title: key, kind: "note", edits: 0, cited: 0, weight: 0, created: "2026-12-14T00:00:00Z", ...props,
+});
+
+test("graph conversion gives radius and depth from edits and cites, and keeps directed edges", () => {
+  const graph = graphData({
+    nodes: [node("a", { edits: 4, cited: 5 }), node("b", { kind: "chat", edits: 100 }), node("c"), node("d")],
+    edges: [{ from: "b", to: "a", kind: "wrote" }, { from: "a", to: "missing", kind: "link" }],
+  });
+  assert.deepEqual(graph.nodes.map((n) => [n.r0, n.z0]), [[7.65, 0], [4, 0], [3, .5], [3, 1]]);
+  assert.equal(graph.edges.length, 1);
+  assert.equal(graph.edges[0].a.key, "b");
+  assert.equal(graph.edges[0].b.key, "a");
+  assert.deepEqual(graph.adj.get(graph.nodes[0])?.map((x) => x.node.key), ["b"]);
+  assert.deepEqual(graph.adj.get(graph.nodes[3]), []);
+});
+
+test("replay sorts dates chronologically, preserves ties, and puts unknown dates last", () => {
+  const nodes = [
+    node("z"),
+    node("first", { created: "2026-12-14T05:00:00+08:00" }),
+    node("unknown", { created: "" }),
+    node("a"),
+  ];
+  assert.deepEqual(replayOrder(nodes), ["first", "z", "a", "unknown"]);
+  const graph = graphData({ nodes, edges: [{ from: "first", to: "z", kind: "link" }] });
+  const kinds = { note: true, chat: true, map: true, report: true, source: true };
+  assert.equal(visibleGraph(graph, kinds, "", true, 1, null, 1).edges.length, 0);
+  assert.equal(visibleGraph(graph, kinds, "", true, 2, null, 1).edges.length, 1);
+});
+
+test("local views ignore text and orphan filters, while respecting kinds and replay", () => {
+  const graph = graphData({
+    nodes: [node("a"), node("b", { kind: "source" }), node("c"), node("d", { title: "d 独立" })],
+    edges: [{ from: "a", to: "b", kind: "cite" }, { from: "b", to: "c", kind: "link" }],
+  });
+  const kinds = { note: true, chat: true, map: true, report: true, source: true };
+  const keys = (visible: ReturnType<typeof visibleGraph>) => visible.nodes.map((n) => n.key);
+  assert.deepEqual(keys(visibleGraph(graph, kinds, "原文", true, Infinity, null, 1)), ["b"]);
+  assert.deepEqual(keys(visibleGraph(graph, kinds, "原文", false, Infinity, null, 1)), []);
+  assert.deepEqual(keys(visibleGraph(graph, kinds, "", false, Infinity, null, 1)), ["a", "b", "c"]);
+  assert.deepEqual(keys(visibleGraph(graph, kinds, "独立", false, Infinity, graph.nodes[0], 2)), ["a", "b", "c"]);
+  assert.deepEqual(keys(visibleGraph(graph, { ...kinds, source: false }, "", false, Infinity, graph.nodes[0], 2)), ["a"]);
+  assert.deepEqual(keys(visibleGraph(graph, kinds, "", false, 2, graph.nodes[0], 2)), ["a", "b"]);
+});
+
+test("light reaches the first ring in half a second and keeps the 14 largest second-ring nodes", () => {
+  const outer = Array.from({ length: 16 }, (_, i) => node(`outer${i}`, { edits: i }));
+  const graph = graphData({
+    nodes: [node("center"), node("neighbor"), ...outer],
+    edges: [{ from: "center", to: "neighbor", kind: "link" }, ...outer.map((n) => ({ from: "neighbor", to: n.key, kind: "link" as const }))],
+  });
+  const [center, neighbor, weakest] = graph.nodes;
+  const reached = lightRings([center], graph.adj, 100, false);
+  assert.equal(reached.size, 16);
+  assert.equal(reached.get(neighbor)?.at, 600);
+  assert.equal(reached.get(graph.byKey.get("outer15")!)?.at, 1100);
+  assert.equal(reached.has(weakest), false);
+  assert.ok([...lightRings([center], graph.adj, 100, true).values()].every((r) => r.at === 100));
+});

@@ -129,6 +129,7 @@ export const tokens = {
       "composer": "720px"
     },
     "text": {
+      "label": "10.5px",
       "tiny": "11px",
       "small": "12.5px",
       "ui": "13.5px",
@@ -184,7 +185,9 @@ export const tokens = {
           "agent-status",
           "answer-unfold",
           "save-grow",
-          "palette-lake"
+          "palette-lake",
+          "graph-light",
+          "graph-replay"
         ]
       }
     },
@@ -231,10 +234,33 @@ export const tokens = {
       },
       "topbar-grow": {
         "tier": "expressive",
-        "label": "顶栏三个图标悬停时各自长出来：知识库从底下长、书一本本摆好、轮生的叶转出来",
+        "label": "文献库的书一本本摆好，设置的轮生叶转出来",
         "personality": "grow",
-        "trigger": "鼠标放到顶栏的知识库、文献库、设置上",
+        "trigger": "鼠标放到顶栏的文献库、设置上",
         "maxMs": 1320,
+        "loop": false
+      },
+      "glyph-grow": {
+        "tier": "calm",
+        "label": "脉、思维导图、格式侧栏和五种结构各自长出来",
+        "personality": "grow",
+        "trigger": "悬停、键盘聚焦或加 .is-hover",
+        "maxMs": 600,
+        "loop": false
+      },
+      "graph-light": {
+        "tier": "expressive",
+        "label": "脉的点亮，画布上沿着线逐圈写",
+        "trigger": "从命中的点或选中的点出发",
+        "maxMs": 1700,
+        "waveMs": 500,
+        "loop": false
+      },
+      "graph-replay": {
+        "tier": "expressive",
+        "label": "脉在画布上按建立顺序重放，站主 12-14 批准 5.2 秒",
+        "trigger": "点「按时间重放」",
+        "maxMs": 5200,
         "loop": false
       },
       "agent-status": {
@@ -254,7 +280,7 @@ export const tokens = {
       },
       "save-grow": {
         "tier": "expressive",
-        "label": "存进知识库：种子落到顶栏的知识库图标，图标晃一下、芽弹一下、+1",
+        "label": "种子落到顶栏的知识库图标。暂不用（3.2.0 起 Pith 不用）",
         "personality": "grow",
         "trigger": "点交付卡的「存进……」",
         "maxMs": 1900,

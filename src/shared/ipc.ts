@@ -1339,7 +1339,25 @@ export type WatchFolder = { id: number; path: string; enabled: boolean; missing:
 
 export type KbIndexStatus = { total: number; done: number; running: boolean; error: string | null; model: string | null; issue: string | null; materials: number };
 
+export type GraphKind = "note" | "source" | "report" | "chat" | "map";
+export type GraphNode = {
+  key: string;
+  kind: GraphKind;
+  title: string;
+  material?: string;
+  item?: number;
+  edits: number;
+  cited: number;
+  weight: number;
+  created: string;
+};
+export type GraphEdge = { from: string; to: string; kind: "link" | "cite" | "wrote" };
+export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] };
+export type LocalGraph = Graph & { center: string; lit: string[] };
+
 export const api = {
+  graphGet: () => invoke<Graph>("graph_get"),
+  graphLocal: (uid: string) => invoke<LocalGraph>("graph_local", { uid }),
   // 对话和原文层
   chatList: () => invoke<ChatSummary[]>("chat_list"),
   chatGet: (uid: string) => invoke<Chat>("chat_get", { uid }),

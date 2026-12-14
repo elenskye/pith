@@ -17,6 +17,7 @@
   --font-serif: "Newsreader", "Noto Serif SC", "Songti SC", serif;
   --font-sans: "Lato", "Noto Sans SC", "PingFang SC", sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --text-label: 10.5px;
   --text-tiny: 11px;
   --text-small: 12.5px;
   --text-ui: 13.5px;

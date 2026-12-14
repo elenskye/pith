@@ -1,5 +1,5 @@
 // 右侧浮出栏（2.0.0 第 13 期）：页边注那一栏的位置和宽度。放这段用到的资料（按资料分组，前面是正文里的号（整段对话连着编，2.0.3），
-// 点一条照页边注那样跳原文）。没有就不出现。
+// 点一条照页边注那样跳原文），上面放对话的局部脉。两块都空时收起。
 // 放不下（窄窗口、整宽的技能页）或者有页边注开着时，收成输入框旁一个小圆点，点开在圆点上面浮出，点别处、Esc、跳走了都收回。
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -10,10 +10,13 @@ import { useNav } from "@/app/nav";
 import { useRead } from "@/reader/useRead";
 import { useNoteOpen } from "@/chat/Sidenote";
 import { SIDE_GAP, jumpOf, sideMode } from "@/chat/side";
+import { GRAPH_QUERY, GRAPH_STALE_TIME } from "@/mai/GraphView";
+import { LocalMai } from "@/mai/LocalMai";
 
 /** wide：整宽的页（技能）；screen：.thread-screen；dock：输入框那一块（圆点放它旁边） */
 export function SidePanel({ uid, wide, screen, dock }: { uid: string; wide: boolean; screen: HTMLElement | null; dock: HTMLElement | null }) {
   const sources = useQuery({ queryKey: ["chatSources", uid], queryFn: () => api.chatSources(uid) });
+  const local = useQuery({ queryKey: [...GRAPH_QUERY, "local", uid], queryFn: () => api.graphLocal(uid), staleTime: GRAPH_STALE_TIME });
 
   const room = useRoom(screen);
   const noteOpen = useNoteOpen();
@@ -21,7 +24,9 @@ export function SidePanel({ uid, wide, screen, dock }: { uid: string; wide: bool
   const popRef = useRef<HTMLDivElement>(null);
   const dotRef = useRef<HTMLButtonElement>(null);
   const groups = sources.data ?? [];
-  const empty = groups.length === 0;
+  const graph = local.data;
+  const hasMai = graph && (graph.lit.length > 0 || graph.nodes.some((n) => n.key !== graph.center));
+  const empty = groups.length === 0 && !hasMai;
   const mode = sideMode(room.room, wide, noteOpen);
   // 点别处、Esc 收回；栏能放下了（窗口拉宽、页边注收了）也收回
   useEffect(() => {
@@ -45,13 +50,16 @@ export function SidePanel({ uid, wide, screen, dock }: { uid: string; wide: bool
   if (empty) return null;
 
   const body = (
-    <SideBody
-      groups={groups}
-      onJump={(c) => {
-        setPop(false);
-        jump(c);
-      }}
-    />
+    <>
+      {hasMai && <LocalMai graph={graph} uid={uid} />}
+      <SideBody
+        groups={groups}
+        onJump={(c) => {
+          setPop(false);
+          jump(c);
+        }}
+      />
+    </>
   );
   // 栏里滚不动的时候把滚轮交给正文（栏是浮在正文上的，不然鼠标在右边时正文滚不动）
   const wheel = (e: React.WheelEvent<HTMLElement>) => {
@@ -69,7 +77,7 @@ export function SidePanel({ uid, wide, screen, dock }: { uid: string; wide: bool
         dock &&
         createPortal(
           <>
-            <button ref={dotRef} className={`side-dot ${pop ? "is-open" : ""}`} aria-label="资料" aria-expanded={pop} onClick={() => setPop(!pop)}>
+            <button ref={dotRef} className={`side-dot ${pop ? "is-open" : ""}`} aria-label={groups.length ? (hasMai ? "脉和资料" : "资料") : "脉"} aria-expanded={pop} onClick={() => setPop(!pop)}>
               <i />
             </button>
             {pop && (

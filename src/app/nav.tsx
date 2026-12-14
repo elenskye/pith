@@ -1,8 +1,10 @@
 // 外框的状态：在哪一屏、哪段对话、设置的哪一页……几屏之间互相跳都经过这里（App.tsx 提供）。
 import { createContext, useContext } from "react";
-import type { SkillId } from "@/shared/ipc";
+import type { LocalGraph, SkillId } from "@/shared/ipc";
 
-export type Screen = "chat" | "lib" | "set";
+export type Screen = "chat" | "mai" | "lib" | "set";
+
+export type MaiRequest = { focus?: string; lit?: string[]; local?: LocalGraph; uid?: string };
 
 /** 对话屏看的是什么：首页（null）、一段对话、一本书 */
 export type ChatTarget =
@@ -45,6 +47,7 @@ export type Nav = {
   go: (s: Screen) => void;
   chat: ChatTarget;
   openChat: (t: ChatTarget) => void;
+  openMai: (request?: MaiRequest) => void;
   setSection: SetSection;
   openSettings: (s: SetSection) => void;
   openSource: (material: string, passage?: number | null) => void;

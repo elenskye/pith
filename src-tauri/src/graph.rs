@@ -37,6 +37,8 @@ pub struct Node {
     pub cited: i64,
     /// 大小
     pub weight: i64,
+    /// 建立时间（ISO；脉按时间重放用）：笔记、对话取头部的，报告、导图取最早的一份，原文取进原文层的时间
+    pub created: String,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -102,11 +104,13 @@ struct StudioRow {
     title: String,
     note: Option<String>,
     edits: i64,
+    created: String,
 }
 
 struct Material {
     uid: String,
     title: String,
+    created: String,
     item: Option<(i64, String, String)>,
 }
 
@@ -114,7 +118,7 @@ struct Material {
 fn materials(c: &Connection) -> Result<BTreeMap<i64, Material>, String> {
     let mut st = c
         .prepare(
-            "SELECT m.id, m.uid, m.title, i.id, i.uid, COALESCE(NULLIF(i.title, ''), m.title)
+            "SELECT m.id, m.uid, m.title, i.id, i.uid, COALESCE(NULLIF(i.title, ''), m.title), m.created_at
                FROM kb_materials m
                LEFT JOIN concept_texts t ON m.source_kind = 'concept_text' AND t.uid = m.source_ref
                LEFT JOIN attachments a ON m.source_kind = 'attachment' AND a.id = CAST(m.source_ref AS INTEGER)
@@ -128,7 +132,7 @@ fn materials(c: &Connection) -> Result<BTreeMap<i64, Material>, String> {
                 (Some(id), Some(uid)) => Some((id, uid, r.get::<_, String>(5)?)),
                 _ => None,
             };
-            Ok((r.get::<_, i64>(0)?, Material { uid: r.get(1)?, title: r.get(2)?, item }))
+            Ok((r.get::<_, i64>(0)?, Material { uid: r.get(1)?, title: r.get(2)?, created: r.get(6)?, item }))
         })
         .map_err(err)?;
     rows.collect::<Result<_, _>>().map_err(err)
@@ -184,10 +188,10 @@ pub fn build(c: &Connection, studio: &Studio) -> Result<Graph, String> {
     let mut files: BTreeMap<String, StudioRow> = BTreeMap::new();
     {
         let mut st = c
-            .prepare("SELECT path, kind, title, note, edits FROM search.studio_files WHERE root = ?1 AND kind IN ('note', 'chat', 'report', 'map') ORDER BY path")
+            .prepare("SELECT path, kind, title, note, edits, created FROM search.studio_files WHERE root = ?1 AND kind IN ('note', 'chat', 'report', 'map') ORDER BY path")
             .map_err(err)?;
         let rows = st
-            .query_map([&root], |r| Ok((r.get::<_, String>(0)?, StudioRow { kind: r.get(1)?, title: r.get(2)?, note: r.get(3)?, edits: r.get(4)? })))
+            .query_map([&root], |r| Ok((r.get::<_, String>(0)?, StudioRow { kind: r.get(1)?, title: r.get(2)?, note: r.get(3)?, edits: r.get(4)?, created: r.get(5)? })))
             .map_err(err)?;
         for row in rows {
             let (path, row) = row.map_err(err)?;
@@ -209,10 +213,13 @@ pub fn build(c: &Connection, studio: &Studio) -> Result<Graph, String> {
         if matches!(kind, "report" | "map") {
             folders.insert(key.clone());
             let title = key.split_once('/').map_or(key.as_str(), |(_, name)| name).to_string();
-            nodes.entry(key.clone()).or_insert(Node { key, kind, title, material: None, item: None, edits: 0, cited: 0, weight: 0 });
+            let node = nodes.entry(key.clone()).or_insert(Node { key, kind, title, material: None, item: None, edits: 0, cited: 0, weight: 0, created: f.created.clone() });
+            if f.created < node.created {
+                node.created = f.created.clone();
+            }
         } else {
             let edits = if kind == "note" { f.edits.max(1) } else { 1 };
-            nodes.insert(key.clone(), Node { key, kind, title: f.title.clone(), material: None, item: None, edits, cited: 0, weight: 0 });
+            nodes.insert(key.clone(), Node { key, kind, title: f.title.clone(), material: None, item: None, edits, cited: 0, weight: 0, created: f.created.clone() });
         }
     }
     for (folder, n) in folder_edits(studio, &folders) {
@@ -230,7 +237,7 @@ pub fn build(c: &Connection, studio: &Studio) -> Result<Graph, String> {
     for (id, m) in &mats {
         let key = source_key(m.item.as_ref().map(|(_, uid, _)| uid.as_str()), &m.uid);
         let title = m.item.as_ref().map_or(m.title.clone(), |(_, _, t)| t.clone());
-        nodes.entry(key.clone()).or_insert(Node {
+        let node = nodes.entry(key.clone()).or_insert(Node {
             key: key.clone(),
             kind: "source",
             title,
@@ -239,7 +246,11 @@ pub fn build(c: &Connection, studio: &Studio) -> Result<Graph, String> {
             edits: 1,
             cited: 0,
             weight: 0,
+            created: m.created.clone(),
         });
+        if m.created < node.created {
+            node.created = m.created.clone();
+        }
         material_node.insert(*id, key);
     }
 
@@ -325,6 +336,100 @@ pub fn source_nodes(c: &Connection, materials_ids: &[i64]) -> Result<HashMap<i64
         .iter()
         .filter_map(|id| mats.get(id).map(|m| (*id, source_key(m.item.as_ref().map(|(_, uid, _)| uid.as_str()), &m.uid))))
         .collect())
+}
+
+/// 对话页右栏的局部脉：这段对话（珊瑚色）、它引过的原文和写出的笔记（亮着的），再带几个它们连着的点（灰的）
+#[derive(Serialize, Debug)]
+pub struct Local {
+    pub center: String,
+    pub lit: Vec<String>,
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+}
+
+/// 灰点：每个亮点带几个、一共几个
+const LOCAL_PER_LIT: usize = 2;
+const LOCAL_GREY: usize = 10;
+
+/// 一段 Pith 对话的局部脉。对话还没写进 `Chats/Pith/`（或还没进索引）时，中间那个点照对话现拼，线照回答里的编号连
+pub fn local(c: &Connection, studio: &Studio, uid: &str) -> Result<Local, String> {
+    let conv = crate::chat::store::get(c, uid)?;
+    let g = build(c, studio)?;
+    let index: HashMap<&str, &Node> = g.nodes.iter().map(|n| (n.key.as_str(), n)).collect();
+    let path: Option<String> = c.query_row("SELECT path FROM conversations WHERE uid = ?1", [uid], |r| r.get(0)).map_err(err)?;
+    let center = path.map(|p| studio_key("chat", &p)).filter(|k| index.contains_key(k.as_str()));
+    let center_node = match &center {
+        Some(k) => index[k.as_str()].clone(),
+        None => Node {
+            key: format!("chat:{uid}"),
+            kind: "chat",
+            title: conv.title.clone(),
+            material: None,
+            item: None,
+            edits: 1,
+            cited: 0,
+            weight: 1,
+            created: conv.created_at.clone(),
+        },
+    };
+    let me = center_node.key.clone();
+
+    // 亮的：回答里引过的原文（看着的这一支）＋ 脉上和这段对话直接连着的
+    let handles: BTreeSet<String> = conv
+        .messages
+        .iter()
+        .filter(|m| m.author != "you")
+        .flat_map(|m| m.body["cites"].as_array().cloned().unwrap_or_default())
+        .filter_map(|cite| cite["handle"].as_str().map(str::to_string))
+        .collect();
+    let cited = cited_materials(c, &handles)?;
+    let mats: Vec<i64> = cited.values().copied().collect();
+    let mut lit: Vec<String> = Vec::new();
+    let mut edges: BTreeSet<Edge> = BTreeSet::new();
+    for key in source_nodes(c, &mats)?.into_values() {
+        if index.contains_key(key.as_str()) && !lit.contains(&key) {
+            edges.insert(Edge { from: me.clone(), to: key.clone(), kind: "cite" });
+            lit.push(key);
+        }
+    }
+    if center.is_some() {
+        for (n, _) in g.neighbors(&me) {
+            if !lit.contains(&n.key) {
+                lit.push(n.key.clone());
+            }
+        }
+    }
+    lit.sort_by(|a, b| index[b.as_str()].weight.cmp(&index[a.as_str()].weight).then(a.cmp(b)));
+
+    // 灰的：每个亮点连着的、最大的几个
+    let mut grey: Vec<String> = Vec::new();
+    for key in &lit {
+        let mut took = 0;
+        for (n, _) in g.neighbors(key) {
+            if grey.len() >= LOCAL_GREY || took >= LOCAL_PER_LIT {
+                break;
+            }
+            if n.key != me && !lit.contains(&n.key) && !grey.contains(&n.key) {
+                grey.push(n.key.clone());
+                took += 1;
+            }
+        }
+    }
+    let keep: BTreeSet<&str> = std::iter::once(me.as_str()).chain(lit.iter().map(String::as_str)).chain(grey.iter().map(String::as_str)).collect();
+    for e in &g.edges {
+        if keep.contains(e.from.as_str()) && keep.contains(e.to.as_str()) {
+            edges.insert(e.clone());
+        }
+    }
+    let mut nodes = vec![center_node];
+    nodes.extend(lit.iter().chain(grey.iter()).map(|k| index[k.as_str()].clone()));
+    Ok(Local { center: me, lit, nodes, edges: edges.into_iter().collect() })
+}
+
+#[tauri::command(async)]
+pub fn graph_local(state: tauri::State<crate::AppState>, uid: String) -> Result<Local, String> {
+    let studio = state.studio();
+    state.with_db(|c| local(c, &studio, &uid))
 }
 
 #[tauri::command(async)]

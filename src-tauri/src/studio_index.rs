@@ -22,7 +22,8 @@ CREATE TABLE search.studio_files (
     path TEXT PRIMARY KEY, root TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
     size INTEGER NOT NULL, mtime TEXT NOT NULL, hash INTEGER NOT NULL,
     note TEXT, claim TEXT NOT NULL, answers TEXT NOT NULL,
-    edits INTEGER NOT NULL DEFAULT 0, as_of TEXT, supersedes TEXT NOT NULL DEFAULT ''
+    edits INTEGER NOT NULL DEFAULT 0, as_of TEXT, supersedes TEXT NOT NULL DEFAULT '',
+    created TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE search.studio_links (
     path TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL
@@ -227,14 +228,16 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         } else {
             (0, None, String::new())
         };
+        // 建立时间（脉按时间重放用）：头部的 created / started / saved，没写就用修改时间
+        let created = ["created", "started", "saved", "date"].iter().find_map(|k| scalar(&fields[*k])).unwrap_or_else(|| meta.modified().map(crate::text::iso_of).unwrap_or_default());
         let rowid: i64 = tx.query_row(
-            "INSERT INTO search.studio_files (path, root, kind, title, size, mtime, hash, note, claim, answers, edits, as_of, supersedes)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            "INSERT INTO search.studio_files (path, root, kind, title, size, mtime, hash, note, claim, answers, edits, as_of, supersedes, created)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(path) DO UPDATE SET root = excluded.root, kind = excluded.kind, title = excluded.title,
                  size = excluded.size, mtime = excluded.mtime, hash = excluded.hash, note = excluded.note,
                  claim = excluded.claim, answers = excluded.answers, edits = excluded.edits, as_of = excluded.as_of,
-                 supersedes = excluded.supersedes RETURNING rowid",
-            params![rel, root, kind, title, size, mtime, hash, note, claim, answers, edits, as_of, supersedes], |r| r.get(0),
+                 supersedes = excluded.supersedes, created = excluded.created RETURNING rowid",
+            params![rel, root, kind, title, size, mtime, hash, note, claim, answers, edits, as_of, supersedes, created], |r| r.get(0),
         ).map_err(err)?;
         tx.execute("DELETE FROM search.studio_links WHERE path = ?1", [&rel]).map_err(err)?;
         if kind != "skill" {

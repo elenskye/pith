@@ -82,6 +82,7 @@ function useLive(uid: string, running: boolean) {
     void qc.invalidateQueries({ queryKey: ["chatContext", uid] });
     void qc.invalidateQueries({ queryKey: ["chats"] });
     void qc.invalidateQueries({ queryKey: ["chatSources", uid] });
+    void qc.invalidateQueries({ queryKey: ["graph"] });
     // 这一回可能起了项目（/init）
     void qc.invalidateQueries({ queryKey: ["projects"] });
   }, [done, uid, qc]);
