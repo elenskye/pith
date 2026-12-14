@@ -821,6 +821,28 @@ fn freeze_fixture() {
 // ---------------- 从备份恢复（只测 transfer 这一层；整个流程在 lib.rs 的测试里） ----------------
 
 #[test]
+fn restore_keeps_current_remote_auth_or_its_absence() {
+    let lib = rich_library("tr-remote-auth");
+    metadata::put_setting(&lib.c, AUTH, Some("旧授权")).unwrap();
+    let name = "library-20260101-080000-manual.db";
+    let backups = &lib.paths.backups;
+    lib.c.execute("VACUUM INTO ?1", [backups.join(name).to_str().unwrap()]).unwrap();
+    let export = export_of(&lib, &lib._dir.join("out"));
+    let other = temp_dir("tr-remote-auth-target");
+    let (_, mut live) = new_lib(&other.join("data"));
+    let studio = Studio::new(other.join("Studio"));
+    for current in [Some("当前授权"), None] {
+        metadata::put_setting(&live, AUTH, current).unwrap();
+        let p = prepare_backup(backups, name).unwrap();
+        apply(&mut live, &studio, p, None).unwrap();
+        assert_eq!(metadata::setting(&live, AUTH).unwrap().as_deref(), current);
+        let p = prepare_export(Path::new(&export.path), Some(&studio), false).unwrap();
+        apply(&mut live, &studio, p, None).unwrap();
+        assert_eq!(metadata::setting(&live, AUTH).unwrap().as_deref(), current);
+    }
+}
+
+#[test]
 fn backups_are_checked_before_restore() {
     let lib = rich_library("tr-backup-check");
     let b = &lib.paths.backups;

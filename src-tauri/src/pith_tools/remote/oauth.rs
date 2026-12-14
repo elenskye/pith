@@ -222,7 +222,6 @@ impl Auth {
     }
 
     pub(super) fn open(&mut self) -> Result<Pair, String> {
-        self.expire();
         if let Some(w) = &self.window {
             return Ok(w.pair.clone());
         }
@@ -262,7 +261,6 @@ impl Auth {
     }
 
     pub(super) fn register(&mut self, body: &[u8]) -> (u16, Value) {
-        self.expire();
         if self.limited() {
             return failure(429, "slow_down");
         }
@@ -334,7 +332,6 @@ impl Auth {
     }
 
     pub(super) fn authorize(&mut self, query: &str) -> Result<Waiting, (u16, &'static str)> {
-        self.expire();
         if self.limited() {
             return Err((429, "太频繁"));
         }
@@ -403,7 +400,6 @@ impl Auth {
     }
 
     pub(super) fn answer(&mut self, id: &str, allow: bool) -> bool {
-        self.expire();
         let Some(p) = self.pending.get_mut(id).filter(|p| p.decision.is_none()) else {
             return false;
         };
@@ -412,7 +408,6 @@ impl Auth {
     }
 
     pub(super) fn status(&mut self, id: &str, cookie: Option<&str>) -> Value {
-        self.expire();
         let Some(p) = self
             .pending
             .get(id)
@@ -448,7 +443,6 @@ impl Auth {
     }
 
     pub(super) fn token(&mut self, body: &[u8]) -> (u16, Value) {
-        self.expire();
         if self.limited() {
             return failure(429, "slow_down");
         }
@@ -532,7 +526,6 @@ impl Auth {
     }
 
     pub(super) fn check(&mut self, token: &str) -> Option<(String, ToolClient)> {
-        self.expire();
         let a = self.access.get(&hash(token))?;
         let g = self.saved.grants.iter_mut().find(|g| g.id == a.grant)?;
         let now = now();

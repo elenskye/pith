@@ -15,6 +15,9 @@ fn wait_for(mut ready: impl FnMut() -> bool) {
 
 #[test]
 fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
     let dir = temp_dir("studio-watch-notify");
     let state = Arc::new(AppState::init(DataPaths::new(dir.join("data"))));
     let studio = state.studio();
@@ -55,7 +58,7 @@ fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
     started.recv_timeout(Duration::from_secs(10)).unwrap();
     wait_for(|| state.intake.scan_requested.swap(false, Ordering::SeqCst));
 
-    let first = notes::save(data, &studio, "---\nclaim: 青年失业率统计口径变更\nconfidence: 高\n---\n## 结论\n## 依据\n抽样调查", "pith", "").unwrap();
+    let first = notes::store(data, &studio, notes::Edit::Save(None), "---\nclaim: 青年失业率统计口径变更\nconfidence: 高\n---\n## 结论\n## 依据\n抽样调查", "pith", "", &state.local).unwrap();
     let another = "---\nid: n-20000101-0009\nclaim: 青年失业率统计口径变更。\n---\n唯一检索词";
     let second = "Notes/Finder.md";
     fs::write(studio.root.join(second), another).unwrap();
@@ -72,8 +75,9 @@ fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
         c.query_row("SELECT count(*) FROM search.studio_vecs WHERE path = ?1", [second], |r| r.get::<_, i64>(0)).map_err(crate::common::err)
     }).unwrap() == 1;
     wait_for(|| query("唯一检索词").iter().any(|h| h.path == second) && tagged());
-    assert_eq!(notes::similar(data, &studio, second).unwrap(), [first.id.as_str()]);
-    assert_eq!(notes::similar(data, &studio, &first.path).unwrap(), ["n-20000101-0009"]);
+    let c = studio_index::open(data).unwrap();
+    assert_eq!(studio_index::similar(&c, &studio, second, true).unwrap(), [first.id.as_str()]);
+    assert_eq!(studio_index::similar(&c, &studio, &first.path, true).unwrap(), ["n-20000101-0009"]);
     let found = query("唯一检索词");
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].snippet, "唯一检索词");
@@ -106,13 +110,16 @@ fn real_notify_indexes_and_journals_studio_and_wakes_intake() {
 
 #[test]
 fn search_titles_and_note_vectors() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
     let dir = temp_dir("studio-watch-vectors");
     let studio = Studio::new(dir.join("Studio"));
     studio.ensure().unwrap();
     let c = studio_index::open(&dir).unwrap();
     let same = "人口普查的抽样误差估计";
     for (path, text) in [
-        ("Notes/A.md", format!("---\nid: a\nclaim: {same}\nanswers:\n  - 怎样比较测量偏差\n---\n## 结论\n按地区分层")),
+        ("Notes/A.md", format!("---\nid: a\nclaim: {same}\nanswers:\n  - 怎样比较测量偏差\n---\n## 结论\n> 按地区分层\n- [[抽样计划]]\n* 执行")),
         ("Notes/B.md", format!("---\nid: b\nclaim: {same}。\n---\n按地区分层")),
         ("Notes/C.md", "---\nid: c\nclaim: 深海章鱼靠腕足探索\n---\n抽样误差".into()),
         ("Notes/D.md", "---\nid: d\nclaim: 怎样比较测量偏差\n---\n对照实验".into()),
@@ -130,6 +137,8 @@ fn search_titles_and_note_vectors() {
     assert_eq!(hits.iter().take(2).map(|h| h.kind.as_str()).collect::<Vec<_>>(), ["note", "note"]);
     assert!(hits.iter().any(|h| h.title == "讨论抽样误差"));
     assert!(hits.iter().any(|h| h.title == "分层抽样误差分析"));
+    let hits = studio_index::query(&c, &studio, "抽样计划", 10).unwrap();
+    assert_eq!(hits[0].snippet, "结论 按地区分层 抽样计划 执行");
     for q in ["隐藏字段", "唯一词组"] {
         assert!(studio_index::query(&c, &studio, q, 10).unwrap().is_empty());
     }
@@ -149,11 +158,80 @@ fn search_titles_and_note_vectors() {
     assert!(semantic("Notes/C.md").is_empty());
     assert_eq!(semantic("Notes/D.md"), ["a"]);
 
-    let saved = notes::save(&dir, &studio, &format!("---\nclaim: {same}\nconfidence: 高\n---\n## 结论\n## 依据"), "pith", "").unwrap();
+    let saved = notes::store(&dir, &studio, notes::Edit::Save(None), &format!("---\nclaim: {same}\nconfidence: 高\n---\n## 结论\n## 依据"), "pith", "", &mock).unwrap();
     assert_eq!(saved.similar, ["a", "b"]);
-    let updated = notes::update(&dir, &studio, &saved.id, "---\nclaim: 怎样比较测量偏差\nconfidence: 高\n---\n## 结论\n## 依据", "pith", "").unwrap();
+    let updated = notes::store(&dir, &studio, notes::Edit::Save(Some(&saved.id)), "---\nclaim: 怎样比较测量偏差\nconfidence: 高\n---\n## 结论\n## 依据", "pith", "", &mock).unwrap();
     assert_eq!(updated.similar, ["a", "d"]);
     assert!(studio_index::query(&c, &studio, same, 10).unwrap().iter().all(|h| h.path != saved.path));
+}
+
+#[test]
+fn continuous_events_run_at_the_batch_deadline() {
+    let first = Instant::now();
+    let mut pending = BTreeMap::new();
+    queue(&mut pending, "Notes", "Notes/刚放进来的笔记.md", first);
+    assert_eq!(pending["Notes"].at, first + DEBOUNCE);
+    for seconds in 1..=5 {
+        queue(&mut pending, "Notes", "Notes/不断保存的笔记.md", first + Duration::from_secs(seconds));
+    }
+    assert_eq!(pending["Notes"].at, first + Duration::from_secs(5));
+    assert_eq!(pending["Notes"].paths.len(), 2);
+}
+
+#[test]
+fn recovering_a_failed_watch_reconciles_unseen_files() {
+    let dir = temp_dir("studio-watch-recovery");
+    let state = Arc::new(AppState::init(DataPaths::new(dir.join("data"))));
+    let studio = state.studio();
+    fs::rename(&studio.root, dir.join("offline")).unwrap();
+    let (send, recv) = mpsc::channel();
+    let (changed, changes) = mpsc::channel();
+    let worker = thread::spawn({
+        let state = state.clone();
+        let send = send.clone();
+        move || {
+            let config = notify::Config::default().with_manual_polling();
+            run::<notify::PollWatcher>(&state, send, recv, config, |event| {
+                if event == "studio-changed" {
+                    let _ = changed.send(());
+                }
+            });
+        }
+    });
+    changes.recv_timeout(Duration::from_secs(10)).unwrap();
+    fs::create_dir_all(studio.notes()).unwrap();
+    fs::write(studio.notes().join("漏扫.md"), "恢复监听前写进来的笔记").unwrap();
+    let c = studio_index::open(&state.paths.root).unwrap();
+    assert!(studio_index::query(&c, &studio, "写进来", 10).unwrap().is_empty());
+    send.send(Message::Refresh).unwrap();
+    changes.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(studio_index::query(&c, &studio, "写进来", 10).unwrap()[0].path, "Notes/漏扫.md");
+    send.send(Message::Stop).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn watcher_stops_while_another_file_descriptor_holds_the_write_lock() {
+    use std::os::fd::AsRawFd;
+
+    let dir = temp_dir("studio-watch-stop");
+    let state = AppState::init(DataPaths::new(dir.join("data")));
+    let lock = fs::File::create(state.studio().root.join(".pith/write.lock")).unwrap();
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    let (send, recv) = mpsc::channel();
+    let (done, stopped) = mpsc::channel();
+    let worker = thread::spawn({
+        let send = send.clone();
+        move || {
+            run::<notify::PollWatcher>(&state, send, recv, notify::Config::default().with_manual_polling(), |_| {});
+            let _ = done.send(());
+        }
+    });
+    send.send(Message::Stop).unwrap();
+    let stopped_with_lock = stopped.recv_timeout(Duration::from_secs(3));
+    drop(lock);
+    worker.join().unwrap();
+    stopped_with_lock.unwrap();
 }
 
 #[test]

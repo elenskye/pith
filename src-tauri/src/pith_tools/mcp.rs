@@ -1,5 +1,6 @@
 //! 本机 MCP：每行一条 JSON-RPC 消息，诊断只写到 stderr。
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
@@ -15,7 +16,7 @@ use super::{Client, Ctx, Family, Origin, access, call, engine, spec};
 use crate::{AppState, Studio, common::err, paths};
 
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const INSTRUCTIONS: &str = "用 pith_save_note、pith_save_skill、pith_save_chat 把笔记、技能和对话存进 Studio。存笔记前先读「笔记写法」，存完看返回的 similar，核对是否重复或需要合并。引用原文时用 pith_read_source 核对，引用时带上 P 号、页码和段落号。";
+const INSTRUCTIONS: &str = "用 pith_save_note、pith_save_chat、pith_save_skill 把笔记、对话摘要和技能存进 Studio；写法在各工具的说明里，整理脉、Scripts 的规矩用 pith_skills 读。存笔记后看返回的 similar，是同一件事就合并（pith_merge_notes），推翻旧的就标取代（pith_supersede）。引原文先用 pith_read_source 核对，带上 P 号、页码和段落号。";
 
 pub fn mcp_main() {
     serve(
@@ -38,23 +39,33 @@ pub(crate) fn wrapper_path(studio: &Studio) -> Result<PathBuf, String> {
 pub(crate) fn install_wrapper(studio: &Studio) {
     if let Err(e) = std::env::current_exe()
         .map_err(err)
-        .and_then(|exe| write_wrapper(studio, &exe))
+        .and_then(|exe| write_wrapper(studio, &exe, std::env::var_os(paths::DATA_DIR_ENV).as_deref()))
     {
         eprintln!("没写成 pith-mcp：{e}");
     }
 }
 
-fn write_wrapper(studio: &Studio, exe: &Path) -> Result<(), String> {
+fn write_wrapper(studio: &Studio, exe: &Path, data_dir: Option<&OsStr>) -> Result<(), String> {
     let path = wrapper_path(studio)?;
     let dir = path.parent().unwrap();
-    let mut script = b"#!/bin/sh\nexec \"".to_vec();
-    for &byte in exe.as_os_str().as_bytes() {
-        if matches!(byte, b'\\' | b'"' | b'$' | b'`') {
-            script.push(b'\\');
+    let quote = |script: &mut Vec<u8>, value: &OsStr| {
+        script.push(b'"');
+        for &byte in value.as_bytes() {
+            if matches!(byte, b'\\' | b'"' | b'$' | b'`') {
+                script.push(b'\\');
+            }
+            script.push(byte);
         }
-        script.push(byte);
+        script.push(b'"');
+    };
+    let mut script = b"#!/bin/sh\nexec ".to_vec();
+    if let Some(data_dir) = data_dir.filter(|dir| !dir.is_empty()) {
+        script.extend_from_slice(b"env PITH_DATA_DIR=");
+        quote(&mut script, data_dir);
+        script.push(b' ');
     }
-    script.extend_from_slice(b"\" --mcp \"$@\"\n");
+    quote(&mut script, exe.as_os_str());
+    script.extend_from_slice(b" --mcp \"$@\"\n");
 
     if let Ok(meta) = fs::symlink_metadata(&path)
         && meta.is_file()
@@ -89,6 +100,15 @@ pub(crate) fn serve<R: BufRead, W: Write + Send>(
 
 pub(crate) type Listed = Option<(Family, Vec<String>)>;
 
+fn tool_names(state: &AppState, catalogs: &engine::Catalogs, family: Family) -> Result<Vec<String>, String> {
+    let tools = state.with_db(|c| access::enabled_tools(c, family))?;
+    let mut names: Vec<_> = tools.iter().map(|spec| spec.name.clone()).collect();
+    if let Some(catalog) = catalogs.get(family) {
+        names.extend(catalog.tools.iter().map(|spec| spec.name.clone()));
+    }
+    Ok(names)
+}
+
 fn serve_at_interval<R: BufRead, W: Write + Send>(
     input: R,
     output: Arc<Mutex<W>>,
@@ -110,12 +130,8 @@ fn serve_at_interval<R: BufRead, W: Write + Send>(
                 while stopped.recv_timeout(interval) == Err(mpsc::RecvTimeoutError::Timeout) {
                     let mut listed = listed.lock().unwrap();
                     let Some((family, previous)) = listed.as_mut() else { continue };
-                    match state.with_db(|c| access::enabled_tools(c, *family)) {
-                        Ok(tools) => {
-                            let mut names: Vec<_> = tools.iter().map(|spec| spec.name.clone()).collect();
-                            if let Some(catalog) = catalogs.get(*family) {
-                                names.extend(catalog.tools.iter().map(|spec| spec.name.clone()));
-                            }
+                    match tool_names(state, catalogs, *family) {
+                        Ok(names) => {
                             if names != *previous {
                                 let message = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
                                 if let Err(e) = send(output, &message) {
@@ -154,6 +170,7 @@ fn serve_at_interval<R: BufRead, W: Write + Send>(
                 )?;
                 continue;
             };
+            let Some(id) = id else { continue };
             let mut listing =
                 matches!(method, "tools/list" | "initialize").then(|| listed.lock().unwrap());
             let response = match &state {
@@ -168,13 +185,11 @@ fn serve_at_interval<R: BufRead, W: Write + Send>(
                 ),
                 Err(e) => Err((-32000, e.clone())),
             };
-            if let Some(id) = id {
-                let reply = match response {
-                    Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
-                    Err((code, message)) => error(id, code, &message),
-                };
-                send(&output, &reply)?;
-            }
+            let reply = match response {
+                Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
+                Err((code, message)) => error(id, code, &message),
+            };
+            send(&output, &reply)?;
         }
         drop(stop);
         Ok(())
@@ -216,12 +231,14 @@ pub(crate) fn request(
                 // 云端由入口交进已经认好的客户端。
                 Origin::Cloud => (client.clone(), client.name.as_str()),
             };
+            let names = listed.as_ref()
+                .map(|_| tool_names(state, catalogs, next.family)).transpose().map_err(db_error)?;
             state
                 .with_db(|c| access::record_client(c, next.family, name))
                 .map_err(db_error)?;
             *client = next;
-            if let Some(listed) = listed {
-                *listed = None;
+            if let (Some(listed), Some(names)) = (listed, names) {
+                *listed = Some((client.family, names));
             }
             Ok(json!({
                 "protocolVersion": version,

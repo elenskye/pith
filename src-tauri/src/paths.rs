@@ -14,6 +14,24 @@ pub fn data_dir_name() -> &'static str {
     if is_dev() { "Pith Dev" } else { "Pith" }
 }
 
+/// 开发版不碰正式数据（`CLAUDE.md` 规则 4）：数据目录落在 `~/Pith`、`~/Zotero`、正式 Studio 里的不开。
+/// 按路径比，也按真身比（软链接、`/private` 这类）。
+pub fn check_root(home: &Path, root: &Path) -> Result<(), String> {
+    refuse_sealed(is_dev(), home, root)
+}
+
+fn refuse_sealed(dev: bool, home: &Path, root: &Path) -> Result<(), String> {
+    if !dev {
+        return Ok(());
+    }
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let inside = |sealed: PathBuf| root.starts_with(&sealed) || real(root).starts_with(real(&sealed));
+    if [home.join("Pith"), home.join("Zotero"), home.join("Documents").join("Studio")].into_iter().any(inside) {
+        return Err("开发版不能用正式的数据目录。".into());
+    }
+    Ok(())
+}
+
 /// `home` = 用户主目录。
 pub fn resolve_root(home: &Path, env_override: Option<PathBuf>) -> PathBuf {
     env_override.filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| home.join(data_dir_name()))
@@ -76,6 +94,18 @@ mod tests {
         assert_eq!(resolve_root(home, None), PathBuf::from("/Users/x/Pith Dev"));
         assert_eq!(resolve_root(home, Some("/tmp/rl".into())), PathBuf::from("/tmp/rl"));
         assert_eq!(resolve_root(home, Some("".into())), PathBuf::from("/Users/x/Pith Dev"));
+    }
+
+    #[test]
+    fn dev_builds_refuse_the_real_data_dirs() {
+        let home = Path::new("/Users/x");
+        for sealed in ["/Users/x/Pith", "/Users/x/Pith/sub", "/Users/x/Zotero", "/Users/x/Documents/Studio/Projects/a"] {
+            assert!(refuse_sealed(true, home, Path::new(sealed)).is_err(), "{sealed}");
+            assert!(refuse_sealed(false, home, Path::new(sealed)).is_ok(), "正式版照常用 {sealed}");
+        }
+        for fine in ["/Users/x/Pith Dev", "/tmp/rl", "/Users/x/Documents/Sandbox/pith"] {
+            assert!(refuse_sealed(true, home, Path::new(fine)).is_ok(), "{fine}");
+        }
     }
 
     #[test]

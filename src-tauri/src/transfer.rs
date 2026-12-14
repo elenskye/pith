@@ -16,6 +16,7 @@ use crate::backup;
 use crate::common::{err, new_uid};
 use crate::db;
 use crate::import::Check;
+use crate::{metadata, pith_tools::remote::AUTH};
 use crate::studio::Studio;
 use rusqlite::Connection;
 use rusqlite::types::{Value, ValueRef};
@@ -852,6 +853,9 @@ fn put_back(studio: &Studio, src: &Path, f: &StudioFile) -> Result<Option<bool>,
 
 /// 在主库的锁里执行：原件放回 Studio → 整库复制进主库。调用前已做好「恢复前」备份。
 pub fn apply(live: &mut Connection, studio: &Studio, p: Prepared, safety_backup: Option<String>) -> Result<RestoreReport, String> {
+    // 授权沿用当前库，避免恢复出已经断开的客户端；当前库打不开时算没有授权。
+    let auth = metadata::setting(live, AUTH).ok().flatten();
+    metadata::put_setting(&p.conn, AUTH, auth.as_deref())?;
     let (mut copied, mut kept) = (0, 0);
     for (src, f) in &p.files {
         // 放不回去的（导出里的文件坏了、盘满）：算作缺失

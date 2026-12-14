@@ -128,7 +128,7 @@ pub struct ChangeItem {
     pub op: Value,
 }
 
-/// 花钱（和 agent-engine「花钱的规矩」一样）：一次预计超过 $0.5、算不出要花多少，或这一类活最近 24 小时已花的加上这一次超过 $5，
+/// 花钱（和 agent-engine「花钱的规矩」一样）：一次预计超过 $3、算不出要花多少，或这一类活最近 24 小时已花的加上这一次超过 $20，
 /// 先问站主；另外会超过这个月的上限也问（Pith 自己的月上限）。门槛只在这里
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,9 +146,9 @@ pub struct Spend {
 }
 
 /// 一次超过这么多先问
-pub const SPEND_ASK_USD: f64 = 0.5;
+pub const SPEND_ASK_USD: f64 = 3.0;
 /// 24 小时合计超过这么多先问
-pub const SPEND_DAY_USD: f64 = 5.0;
+pub const SPEND_DAY_USD: f64 = 20.0;
 
 impl Spend {
     pub fn asks(&self) -> bool {

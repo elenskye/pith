@@ -1,5 +1,6 @@
 use super::*;
 use crate::db::tests::temp_dir;
+use crate::local::Mode;
 
 #[test]
 fn studio_write_lock_serializes_independent_file_descriptors() {
@@ -9,38 +10,55 @@ fn studio_write_lock_serializes_independent_file_descriptors() {
     let second = OpenOptions::new().write(true).open(studio.root.join(".pith/write.lock")).unwrap();
     let error = flock(&second, libc::LOCK_EX | libc::LOCK_NB).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::WouldBlock);
+    assert!(WriteGuard::try_take(&studio).unwrap().is_none());
     drop(first);
     flock(&second, libc::LOCK_EX | libc::LOCK_NB).unwrap();
+    assert!(WriteGuard::try_take(&studio).unwrap().is_none());
+    drop(second);
+    // 进程内的那把锁是全局的，别的测试正写着时等一等
+    let free = (0..500).any(|_| {
+        WriteGuard::try_take(&studio).unwrap().is_some() || {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            false
+        }
+    });
+    assert!(free);
 }
 
-fn draft(claim: &str, body: &str) -> Draft {
-    Draft { claim: claim.into(), confidence: "中".into(), body: body.into(), ..Default::default() }
+fn note(claim: &str, body: &str) -> String {
+    format!("---\nclaim: {}\nconfidence: 中\n---\n{body}", json!(claim))
 }
 
 #[test]
 fn required_headings_and_confidence() {
     let dir = temp_dir("notes-required");
     let studio = Studio::new(dir.join("Studio"));
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let save = |text: &str| store(&dir, &studio, Edit::Save(None), text, "pith", "", &local);
     for (body, missing) in [
         ("## 依据\n一条证据", "结论"),
         ("# Conclusion\nA finding", "依据"),
         ("## 结论\n```md\n# 依据\n```", "依据"),
         ("##结论\n## 依据", "结论"),
     ] {
-        let err = save_draft(&dir, &studio, draft("发现", body), "pith", "").unwrap_err();
-        assert!(err.contains(missing), "{err}");
+        let err = save(&note("发现", body)).unwrap_err();
+        assert!(matches!(err, EditError::Rejected(ref reason) if reason.contains(missing)), "{err:?}");
     }
     let body = "## 结论\n## 依据";
-    assert!(save_draft(&dir, &studio, draft("", body), "pith", "").unwrap_err().contains("claim"));
-    let invalid = Draft { confidence: "较高".into(), ..draft("发现", body) };
-    assert!(save_draft(&dir, &studio, invalid, "pith", "").unwrap_err().contains("高、中或低"));
+    assert!(matches!(save(&note("", body)), Err(EditError::Rejected(reason)) if reason.contains("claim")));
+    let invalid = "---\nclaim: 发现\nconfidence: 较高\n---\n## 结论\n## 依据";
+    assert!(matches!(save(invalid), Err(EditError::Rejected(reason)) if reason.contains("高、中或低")));
     assert!(log_list(&studio, 100).unwrap().is_empty());
 }
 
 #[test]
-fn chinese_and_english_length_boundaries() {
+fn multilingual_length_boundaries() {
+    if !undo::git_for_tests() {
+        return;
+    }
     let dir = temp_dir("notes-length");
     let studio = Studio::new(dir.join("Studio"));
+    let local = LocalModels::new(Mode::Off, studio.llm());
     for (index, (count, body, warning, rejected)) in [
         (600, format!("# 结论\n## 依据\n{}", "字".repeat(596)), false, false),
         (601, format!("# 结论\n## 依据\n{} word", "字".repeat(596)), true, false),
@@ -50,10 +68,14 @@ fn chinese_and_english_length_boundaries() {
         (401, format!("# Conclusion\n## Evidence\n{}", "word ".repeat(399)), true, false),
         (800, format!("# Conclusion\n## Evidence\n{}", "word ".repeat(798)), true, false),
         (801, format!("# Conclusion\n## Evidence\n{}", "word ".repeat(799)), false, true),
+        (400, format!("# Conclusion\n## Evidence\n{}", "слово ".repeat(398)), false, false),
+        (401, format!("# Conclusion\n## Evidence\n{}", "한글2 ".repeat(399)), true, false),
+        (800, format!("# Conclusion\n## Evidence\n{}", "слово ".repeat(798)), true, false),
+        (801, format!("# Conclusion\n## Evidence\n{}", "한글 ".repeat(799)), false, true),
     ].into_iter().enumerate() {
-        let result = save_draft(&dir, &studio, draft(&format!("长度 {index}"), &body), "pith", "");
+        let result = store(&dir, &studio, Edit::Save(None), &note(&format!("长度 {index}"), &body), "pith", "", &local);
         if rejected {
-            assert!(result.unwrap_err().contains("超过硬上限 1"), "{count}");
+            assert!(matches!(result, Err(EditError::Rejected(reason)) if reason.contains("超过硬上限 1")), "{count}");
         } else {
             let warnings = result.unwrap().warnings;
             assert_eq!(warnings.len(), usize::from(warning), "{count}");
@@ -90,8 +112,12 @@ fn section_keys_and_double_links() {
 
 #[test]
 fn program_fields_override_agent_yaml() {
+    if !undo::git_for_tests() {
+        return;
+    }
     let dir = temp_dir("notes-fields");
     let studio = Studio::new(dir.join("Studio"));
+    let local = LocalModels::new(Mode::Off, studio.llm());
     let text = r#"---
 id: n-20011231-0007
 claim: '调查："依据"'
@@ -112,7 +138,7 @@ edits: 88
 分组 [W3, C1；P5–7] 再引 [W3、P5，C2]
 ### 附录
 "#;
-    let saved = save(&dir, &studio, text, "pith", "填错了").unwrap();
+    let saved = store(&dir, &studio, Edit::Save(None), text, "pith", "填错了", &local).unwrap();
     assert!(saved.similar.is_empty());
     assert_eq!(saved.warnings.len(), 1);
     assert!(saved.warnings[0].contains("n-20011231-0008"));
@@ -142,13 +168,18 @@ edits: 88
 
 #[test]
 fn ids_and_claim_file_names() {
+    if !undo::git_for_tests() {
+        return;
+    }
     let dir = temp_dir("notes-names");
     let studio = Studio::new(dir.join("Studio"));
+    let local = LocalModels::new(Mode::Off, studio.llm());
     let body = "## 结论\n## 依据";
     let claim = " .甲/\\:*?\"<>|\u{0001}   乙. ";
-    let first = save_draft(&dir, &studio, draft(claim, body), "pith", "").unwrap();
-    let second = save_draft(&dir, &studio, draft(claim, body), "pith", "").unwrap();
-    let third = save_draft(&dir, &studio, draft(claim, body), "pith", "").unwrap();
+    let save = |claim| store(&dir, &studio, Edit::Save(None), &note(claim, body), "pith", "", &local).unwrap();
+    let first = save(claim);
+    let second = save(claim);
+    let third = save(claim);
     assert_eq!(first.path, "Notes/甲 乙.md");
     assert_eq!(second.path, "Notes/甲 乙 (2).md");
     assert_eq!(third.path, "Notes/甲 乙 (3).md");
@@ -159,7 +190,7 @@ fn ids_and_claim_file_names() {
     let name = note_path(&studio.notes(), &"字".repeat(105), None).unwrap();
     let stem = name.file_stem().unwrap().to_str().unwrap();
     assert!(stem.chars().count() <= 100 && stem.len() > 200);
-    let saved = save_draft(&dir, &studio, draft(&"a".repeat(105), body), "pith", "").unwrap();
+    let saved = save(&"a".repeat(105));
     assert_eq!(saved.path, format!("Notes/{}.md", "a".repeat(100)));
     let text = fs::read_to_string(studio.abs(&saved.path).unwrap()).unwrap();
     assert!(!text.contains("answers:") && !text.contains("as_of:") && !text.contains("supersedes:"));
@@ -173,15 +204,17 @@ fn rename_updates_links_and_undo_restores_all_files() {
     let dir = temp_dir("notes-undo");
     let studio = Studio::new(dir.join("Studio"));
     let data = dir.join("data");
-    let saved = save(&data, &studio, "---\nclaim: 旧名\nconfidence: 高\n---\n## 结论\n## 依据\n原文 [P5]", "pith", "claude-opus-4-1").unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let saved = store(&data, &studio, Edit::Save(None), "---\nclaim: 旧名\nconfidence: 高\n---\n## 结论\n## 依据\n原文 [P5]", "pith", "claude-opus-4-1", &local).unwrap();
     let before = fs::read_to_string(studio.abs(&saved.path).unwrap()).unwrap();
     let related = studio.notes().join("别篇.md");
     let link_body = format!("## 相关\n[[旧名]] [[旧名|显示字]] [[{}]] [[旧名补充]]\n", saved.id);
     fs::write(&related, &link_body).unwrap();
-    let rejected = update_draft(&data, &studio, &saved.id, draft("新名", "## Evidence"), "pith", "").unwrap_err();
-    assert!(rejected.contains("结论"));
+    let edit = Edit::Save(Some(&saved.id));
+    let rejected = store(&data, &studio, edit, &note("新名", "## Evidence"), "pith", "", &local);
+    assert!(matches!(rejected, Err(EditError::Rejected(reason)) if reason.contains("结论")));
 
-    let updated = update(&data, &studio, &saved.id, "---\nclaim: 新名\nconfidence: 中\n---\n# Conclusion\n# Evidence\n新区间 [P6]", "codex", "gpt-6.2-sol").unwrap();
+    let updated = store(&data, &studio, edit, "---\nclaim: 新名\nconfidence: 中\n---\n# Conclusion\n# Evidence\n新区间 [P6]", "codex", "gpt-6.2-sol", &local).unwrap();
     assert_eq!(updated.id, saved.id);
     assert_eq!(updated.path, "Notes/新名.md");
     assert!(!studio.abs(&saved.path).unwrap().exists());
@@ -220,4 +253,78 @@ fn rename_updates_links_and_undo_restores_all_files() {
     assert_eq!(rows.iter().map(|row| (row.undone, row.can_undo)).collect::<Vec<_>>(), [(false, false), (true, false), (false, true)]);
     assert_eq!(fs::read_to_string(studio.root.join(".pith/log.jsonl")).unwrap().lines().count(), 3);
     assert!(log_undo(&data, &studio, &entry).unwrap_err().contains("已经撤回"));
+}
+
+#[test]
+fn ids_advance_after_undo_and_deletion() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-id-counter");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let day = local_minute(&crate::text::now_iso()).unwrap()[..10].replace('-', "");
+    fs::write(studio.notes().join("旧笔记.md"), format!("---\nid: n-{day}-0007\n---\n")).unwrap();
+    let save = |claim| store(&dir, &studio, Edit::Save(None), &note(claim, "## 结论\n## 依据"), "pith", "", &local).unwrap();
+    let first = save("要撤回的笔记");
+    assert_eq!(id_parts(&first.id), Some((day.as_str(), 8)));
+    let entry = log_list(&studio, 1).unwrap().pop().unwrap().entry;
+    log_undo(&dir, &studio, &entry.id).unwrap();
+    let second = save("要手工删除的笔记");
+    assert_eq!(id_parts(&second.id), Some((day.as_str(), 9)));
+    fs::remove_file(studio.abs(&second.path).unwrap()).unwrap();
+    assert_eq!(id_parts(&save("新笔记").id), Some((day.as_str(), 10)));
+    let _guard = WriteGuard::take(&studio).unwrap();
+    assert_eq!(next_serial(&studio, "c", &day, 1).unwrap(), 2);
+    assert_eq!(next_serial(&studio, "n", "20000101", 0).unwrap(), 1);
+    assert_eq!(next_serial(&studio, "n", &day, 0).unwrap(), 11);
+}
+
+#[test]
+fn broken_log_line_keeps_other_entries_readable_and_undoable() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-broken-log");
+    let studio = Studio::new(dir.join("Studio"));
+    let local = LocalModels::new(Mode::Off, studio.llm());
+    let save = |claim| store(&dir, &studio, Edit::Save(None), &note(claim, "## 结论\n## 依据"), "pith", "", &local).unwrap();
+    let first = save("第一篇");
+    log::open(&studio).unwrap().write_all(b"{broken\n\xff\n").unwrap();
+    let second = save("第二篇");
+    let rows = log_list(&studio, 10).unwrap();
+    assert_eq!(rows.iter().map(|row| row.entry.path.as_str()).collect::<Vec<_>>(), [second.path, first.path]);
+    log_undo(&dir, &studio, &rows[1].entry.id).unwrap();
+    assert!(!studio.abs(&rows[1].entry.path).unwrap().exists());
+}
+
+#[test]
+fn new_and_renamed_notes_preserve_an_occupied_target() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let dir = temp_dir("notes-occupied-target");
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let target = note_path(&studio.notes(), "新名", None).unwrap();
+    let old = studio.notes().join("旧名.md");
+    fs::write(&old, "旧笔记").unwrap();
+    fs::write(&target, "外面刚放进来的笔记").unwrap();
+    {
+        let _guard = WriteGuard::take(&studio).unwrap();
+        for old in [None, Some(old.clone())] {
+            let entry = LogEntry {
+                id: crate::common::new_uid().unwrap(), at: crate::text::now_iso(),
+                action: "save".into(), kind: "note".into(), path: studio.rel(&target).unwrap(),
+                note: None, title: "新名".into(), client: "pith".into(), model: String::new(),
+                deleted: false, round: None, undoes: None, hashes: BTreeMap::new(),
+            };
+            let writes = [Write { old, target: target.clone(), text: Some("要写的新内容".into()) }];
+            assert!(commit_files(&dir, &studio, &studio.notes(), &writes, entry, true).unwrap_err().contains("已存在"));
+        }
+    }
+    assert_eq!(fs::read_to_string(&target).unwrap(), "外面刚放进来的笔记");
+    assert_eq!(fs::read_to_string(&old).unwrap(), "旧笔记");
+    assert!(log_list(&studio, 10).unwrap().is_empty());
 }

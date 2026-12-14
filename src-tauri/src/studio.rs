@@ -52,7 +52,7 @@ impl Studio {
     pub fn projects(&self) -> PathBuf {
         self.root.join("Projects")
     }
-    /// 各家的对话：`Chats/<Claude|ChatGPT|Gemini|Muse|Pith>`
+    /// 各家的对话：`Chats/<Claude|ChatGPT|Gemini|AGY|Muse|Other|Pith>`
     pub fn chats(&self, client: &str) -> PathBuf {
         self.root.join("Chats").join(client)
     }
@@ -120,21 +120,21 @@ pub fn official(data: &Path) -> bool {
 
 /// 没设位置时的 Studio
 pub fn default_root(data: &Path) -> PathBuf {
-    if official(data) { real_studio() } else { data.join("Studio") }
+    if official(data) {
+        return real_studio();
+    }
+    let root = data.join("Studio");
+    // 数据目录本身放在正式 Studio 里时，非正式版也不落进去。
+    if touches_real(&root) { std::env::temp_dir().join("Pith Dev Studio") } else { root }
 }
 
 /// 现在的 Studio：设置里的位置，没设（或非正式版指到正式的 Studio）时用默认
 pub fn resolve(c: &Connection, data: &Path) -> Studio {
     let set = crate::metadata::setting(c, HOME_KEY).ok().flatten().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute());
-    let official = official(data);
     let root = match set {
-        Some(p) if official || !touches_real(&p) => p,
+        Some(p) if official(data) || !touches_real(&p) => p,
         _ => default_root(data),
     };
-    // 数据目录本身放在正式的 Studio 里（没人这么放）：非正式版也不落进去
-    if !official && touches_real(&root) {
-        return Studio::new(std::env::temp_dir().join("Pith Dev Studio"));
-    }
     Studio::new(root)
 }
 
@@ -195,9 +195,9 @@ pub fn set_home(c: &Connection, data: &Path, raw: Option<&str>) -> Result<Studio
         }
     }
     let value = path.as_ref().map(|p| p.to_string_lossy().into_owned());
-    crate::metadata::put_setting(c, HOME_KEY, value.as_deref())?;
-    let s = resolve(c, data);
+    let s = Studio::new(path.unwrap_or_else(|| default_root(data)));
     s.ensure()?;
+    crate::metadata::put_setting(c, HOME_KEY, value.as_deref())?;
     adopt_projects(c, data, &s);
     // 命令路径里的 `CLI/bin` 跟着换
     crate::cli_tools::on_studio(c, data, &s);
@@ -301,6 +301,24 @@ mod tests {
         assert!(b.projects().is_dir() && b.chats("Pith").is_dir());
         // 回到默认
         assert_eq!(set_home(&c, &data, None).unwrap().root, data.join("Studio"));
+    }
+
+    #[test]
+    fn failed_skeleton_keeps_the_current_studio() {
+        let dir = temp_dir("studio-failed-skeleton");
+        let data = dir.join("data");
+        let c = memory_db();
+        let active = dir.join("active");
+        let target = set_home(&c, &data, active.to_str()).unwrap();
+        let blocked = dir.join("blocked");
+        for root in [&blocked, &default_root(&data)] {
+            std::fs::create_dir_all(root).unwrap();
+            std::fs::write(root.join("Notes"), "这个位置已有文件").unwrap();
+        }
+        for requested in [blocked.to_str(), None] {
+            assert!(set_home(&c, &data, requested).unwrap_err().contains("Notes"));
+            assert_eq!(resolve(&c, &data), target);
+        }
     }
 
     #[test]

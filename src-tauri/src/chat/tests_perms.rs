@@ -442,12 +442,12 @@ fn costly(usd: Option<f64>, ok: bool) -> Costly {
 fn auto_still_passes_the_spend_threshold() {
     // Auto（这里拿一个能 Auto 的工具带上一笔钱）：超过门槛照样问；不答应就不做
     let tb = toolbox(&[]);
-    let env = costly(Some(2.0), false);
+    let env = costly(Some(4.0), false);
     let (o, _) = go(&env, &tb, calls(vec![("library_tag", json!({}))]), "开");
     assert_eq!(env.spend_cards.lock().unwrap().len(), 1);
     assert_eq!(env.applied.load(Ordering::SeqCst), 0);
     assert!(results(&o)[0].contains("没答应花这笔钱"), "{:?}", results(&o));
-    let env = costly(Some(2.0), true);
+    let env = costly(Some(4.0), true);
     go(&env, &tb, calls(vec![("library_tag", json!({}))]), "开");
     assert_eq!(env.applied.load(Ordering::SeqCst), 1);
     // 算不出要花多少也问；门槛以下不问
@@ -796,14 +796,14 @@ fn project_rows_show_what_they_really_do() {
     assert_eq!(row("propose_skill").level, Level::Ask);
 }
 
-/// 花钱的门槛和 agent-engine 一样：一次超过 $0.5、算不出，或这一类活 24 小时已花的加这一次超过 $5；会超月上限也问
+/// 花钱的门槛和 agent-engine 一样：一次超过 $3、算不出，或这一类活 24 小时已花的加这一次超过 $20；会超月上限也问
 #[test]
 fn spend_threshold_counts_the_last_day() {
     let s = |usd: Option<f64>, day: f64, over: bool| Spend { usd, over_budget: over, day_usd: day, ..Default::default() };
-    assert!(!s(Some(0.4), 0.0, false).asks());
-    assert!(s(Some(0.4), 4.8, false).asks(), "24 小时里已花 $4.8，再来 $0.4");
-    assert!(!s(Some(0.4), 4.5, false).asks());
-    assert!(s(Some(0.6), 0.0, false).asks() && s(None, 0.0, false).asks() && s(Some(0.1), 0.0, true).asks());
+    assert!(!s(Some(2.5), 0.0, false).asks());
+    assert!(s(Some(2.5), 18.0, false).asks(), "24 小时里已花 $18，再来 $2.5");
+    assert!(!s(Some(2.5), 17.0, false).asks());
+    assert!(s(Some(3.5), 0.0, false).asks() && s(None, 0.0, false).asks() && s(Some(0.1), 0.0, true).asks());
 }
 
 /// 卡出来以后条目进了回收站、集合删了：那几项不做（不在回收站里的条目上加标签、不放进删了的集合）

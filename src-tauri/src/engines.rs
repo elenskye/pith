@@ -39,8 +39,10 @@ pub const MAX_IMAGES: u64 = 8;
 pub(crate) const MAX_SIDE: u64 = 1568;
 /// Pith 自己的「联网」插件在用的名字
 const PITH_OWNED: [&str; 2] = ["web_fetch", "web_find"];
+pub(crate) const MATHPIX: &str = "pdf_mathpix";
+pub(crate) const MATHPIX_QUOTE: &str = "pdf_mathpix_quote";
 /// Pith 会算钱（先报价、过月上限）的花钱工具；别的花钱工具不给
-const METERED: [&str; 1] = ["pdf_mathpix"];
+const METERED: [&str; 1] = [MATHPIX];
 /// 清单没读成时隔多久再试
 const RETRY: Duration = Duration::from_secs(10);
 /// 一次工具调用最长多久（到了当取消）：卡住的 `engine` 不能一直占着这一回
@@ -133,7 +135,9 @@ impl Catalog {
         let mut o = Overrides::new();
         for t in &manifest.tools {
             let s = &t.spec;
-            if !app_allows(&s.name, &s.cost, real) {
+            if !app_allows(&s.name, &s.cost, real)
+                || (s.name == MATHPIX && manifest.get(MATHPIX_QUOTE).is_none())
+            {
                 o.insert(s.name.clone(), Override { disabled: true, ..Default::default() });
                 continue;
             }
@@ -401,7 +405,7 @@ impl Caller<'_> {
             context.keys.insert("mathpix_app_id".into(), Zeroizing::new(id.trim().to_string()));
             context.keys.insert("mathpix_app_key".into(), Zeroizing::new(key.trim().to_string()));
             // 先免费报价：查月上限、引擎要不要先问
-            let quote = engine.call("pdf_mathpix_quote", &input, &context, &Options { cancelled: Some(cancelled), timeout: Some(CALL_TIMEOUT), ..Default::default() }).map_err(|e| back_to_ids(&e, &files))?;
+            let quote = engine.call(MATHPIX_QUOTE, &input, &context, &Options { cancelled: Some(cancelled), timeout: Some(CALL_TIMEOUT), ..Default::default() }).map_err(|e| back_to_ids(&e, &files))?;
             let data = match quote {
                 Called::Done(d) => d.data,
                 Called::Failed(e) => return Err(said(&e, &files)),
@@ -676,12 +680,13 @@ mod tests {
     fn only_tools_pith_can_bill_are_offered_and_writers_are_marked() {
         let metered =
             json!({ "kind": "metered", "service": "X", "unit": "page", "usd_per_unit": 0.01 });
-        let m = Manifest {
+        let mut m = Manifest {
             version: "9.9.9".into(),
             features: Map::new(),
             tools: vec![
                 spec("pdf_info", "pdf", json!({ "kind": "free" }), "none"),
                 spec("pdf_mathpix", "pdf", metered.clone(), "none"),
+                spec(MATHPIX_QUOTE, "pdf", json!({ "kind": "free" }), "none"),
                 spec("ppt_speak", "ppt", metered, "none"),
                 spec("word_edit", "word", json!({ "kind": "free" }), "new_bytes"),
                 spec("web_find", "web", json!({ "kind": "free" }), "none"),
@@ -701,9 +706,9 @@ mod tests {
         // 网页工具照清单，只有撞名的让给 Pith。出新文件的工具单独标出。
         assert_eq!(
             names(true),
-            ["pdf_info", "pdf_mathpix", "word_edit", "web_extract", "ppt_read"]
+            ["pdf_info", MATHPIX, MATHPIX_QUOTE, "word_edit", "web_extract", "ppt_read"]
         );
-        assert_eq!(names(false), ["pdf_info", "word_edit", "web_extract", "ppt_read"]);
+        assert_eq!(names(false), ["pdf_info", MATHPIX_QUOTE, "word_edit", "web_extract", "ppt_read"]);
         let c = Catalog::from_manifest(None, &m, false).unwrap();
         let w = c.get("word_edit").unwrap();
         assert!(w.writes && !w.read_only && w.spec.description.contains("写进项目"));
@@ -719,6 +724,8 @@ mod tests {
                 .pointer("/properties/save_as")
                 .is_none()
         );
+        m.tools.retain(|t| t.spec.name != MATHPIX_QUOTE);
+        assert!(Catalog::from_manifest(None, &m, true).unwrap().get(MATHPIX).is_none());
     }
 
     #[test]

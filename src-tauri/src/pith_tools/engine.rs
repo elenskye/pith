@@ -17,9 +17,11 @@ use serde_json::{Value, json};
 use super::{Ctx, Family, Origin};
 use crate::agent::secret::{ApiKey, Secret};
 use crate::engines::{self, CALL_TIMEOUT, MAX_IMAGES, MAX_SIDE, SAVE_AS};
-use crate::{AppState, Studio, agent, common::err, gateway, project};
+use crate::{AppState, agent, common::err, gateway, project};
 
 const WRITE_NOTE: &str = "新文件存到 save_as（绝对路径，不能是已有文件）。不填就存进 Studio/Projects/Pith 引擎/。原文件不动。";
+const MATHPIX_NOTE: &str =
+    "识别附件存到 save_as 指定的已有文件夹（绝对路径）。不填就存进 Studio/Projects/Pith 引擎/。";
 const CLOUD_PATH: &str = "云端只能用 Studio 里的文件。";
 
 pub(crate) struct Catalogs {
@@ -91,15 +93,18 @@ impl Catalogs {
         let (engine, _) = engines::installed()?;
         let mut context = self.context(family);
         let manifest = engine.manifest(&context)?;
+        let quote_on = manifest.get(engines::MATHPIX_QUOTE).is_some();
         for t in manifest.tools {
             let spec = t.spec;
-            let allowed = if family == Family::Pith {
-                engines::app_allows(&spec.name, &spec.cost, self.real)
-            } else {
-                engines::can_bill(&spec.name, &spec.cost, self.real)
-            };
+            let allowed = (spec.name != engines::MATHPIX || quote_on)
+                && if family == Family::Pith {
+                    engines::app_allows(&spec.name, &spec.cost, self.real)
+                } else {
+                    engines::can_bill(&spec.name, &spec.cost, self.real)
+                };
             let mut change = Override::default();
             if allowed {
+                let note = save_note(&spec);
                 let mut description = spec.description;
                 let props = &spec.params["properties"];
                 if engines::file_fields(&spec.name)
@@ -108,9 +113,9 @@ impl Catalogs {
                 {
                     description.push_str(" 文件参数本机写绝对路径，云端只认 Studio 里的文件。");
                 }
-                if spec.effects.writes != Writes::None {
+                if let Some(note) = note {
                     description.push(' ');
-                    description.push_str(WRITE_NOTE);
+                    description.push_str(note);
                 }
                 if spec.name == "pdf_read" {
                     let mut defaults = engines::obj(json!({ "images": false }));
@@ -171,6 +176,9 @@ impl Catalogs {
             ..Default::default()
         };
         let Some(spec) = catalog.tools.iter().find(|s| s.name == name) else {
+            if name == engines::MATHPIX {
+                return Err("没有可用的引擎工具 pdf_mathpix，请检查工具开关和报价开关。".into());
+            }
             // 开关在校验参数前检查。空值不能通过任何工具的参数校验，重新开了也不会执行。
             return Err(
                 match catalog
@@ -184,22 +192,25 @@ impl Catalogs {
         };
         let paid = matches!(spec.cost, Cost::Metered { .. });
         let writes = spec.effects.writes != Writes::None;
+        let mathpix = name == engines::MATHPIX;
         let mut input = args.clone();
         let studio = ctx.state.studio();
-        let cloud = (ctx.origin == Origin::Cloud)
-            .then(|| {
-                studio
-                    .root
-                    .canonicalize()
-                    .map_err(|_| CLOUD_PATH.to_string())
-            })
-            .transpose()?;
+        let cloud = ctx.origin == Origin::Cloud;
+        let root = project::roots::real(&studio.root);
+        let home = project::home();
         for slot in engines::file_slots(name, &mut input) {
             let path = absolute(slot.as_str().ok_or("文件参数要写绝对路径。")?)?;
-            let path = match &cloud {
-                Some(root) => in_studio(&path, root)?,
-                None => path,
-            };
+            let path = path.canonicalize().map_err(|_| {
+                if cloud {
+                    CLOUD_PATH.into()
+                } else {
+                    format!("找不到文件：{}。", path.display())
+                }
+            })?;
+            check_path(&home, &path, false)?;
+            if cloud && !path.starts_with(&root) {
+                return Err(CLOUD_PATH.into());
+            }
             if !path.is_file() {
                 return Err(format!("找不到文件：{}。", path.display()));
             }
@@ -207,22 +218,33 @@ impl Catalogs {
             context.read.push(path);
         }
 
-        let save_as = if writes {
+        let save_as = if writes || mathpix {
             input
                 .as_object_mut()
                 .and_then(|o| o.remove(SAVE_AS))
                 .map(|value| {
                     let path = absolute(value.as_str().ok_or("save_as 要写绝对路径。")?)?;
+                    if mathpix {
+                        let dir = path
+                            .canonicalize()
+                            .ok()
+                            .filter(|p| p.is_dir())
+                            .ok_or("save_as 的文件夹不存在。")?;
+                        check_save_path(&home, &root, &dir, cloud)?;
+                        return Ok(dir);
+                    }
                     let filename = path.file_name().ok_or("save_as 要写文件名。")?;
                     let parent = path.parent().ok_or("save_as 要写文件名。")?;
-                    let parent = match &cloud {
-                        Some(root) => in_studio(parent, root)?,
-                        None => parent.to_path_buf(),
-                    };
-                    if !parent.is_dir() {
-                        return Err("save_as 的上一级文件夹不存在。".into());
+                    let parent = parent
+                        .canonicalize()
+                        .ok()
+                        .filter(|p| p.is_dir())
+                        .ok_or("save_as 的上一级文件夹不存在。")?;
+                    if cloud && parent == root {
+                        return Err("云端只能存到 Studio 的 Projects、Sources 或 Reports。".into());
                     }
                     let path = parent.join(filename);
+                    check_save_path(&home, &root, &path, cloud)?;
                     match fs::symlink_metadata(&path) {
                         Ok(_) => Err("save_as 的文件已存在。".into()),
                         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(path),
@@ -233,12 +255,24 @@ impl Catalogs {
         } else {
             None
         };
+        let target = match save_as {
+            Some(path) => Some((path, !mathpix)),
+            None if writes || mathpix => {
+                let dir = project::roots::real(&studio.projects().join("Pith 引擎"));
+                check_save_path(&home, &root, &dir, true)?;
+                Some((dir, false))
+            }
+            None => None,
+        };
 
         let mut estimated = None;
         if paid {
-            let quote = catalog
-                .engine
-                .call("pdf_mathpix_quote", &input, &context, &options)?;
+            let quote = catalog.engine.call(
+                engines::MATHPIX_QUOTE,
+                &json!({"file": input["file"], "pages": input["pages"]}),
+                &context,
+                &options,
+            )?;
             let data = match quote {
                 Called::Done(done) => done.data,
                 Called::Failed(e) => return Err(failed(e)),
@@ -282,21 +316,33 @@ impl Catalogs {
             ));
         }
         let mut attachments = Vec::new();
-        if writes && !done.attachments.is_empty() {
-            if save_as.is_some() && done.attachments.len() > 1 {
+        if let Some((target, exact)) = target.filter(|_| !done.attachments.is_empty()) {
+            if exact && done.attachments.len() > 1 {
                 return Err("这次交回了多个文件，请省略 save_as。".into());
+            }
+            if !exact {
+                fs::create_dir_all(&target).map_err(err)?;
             }
             for attachment in &done.attachments {
                 let path = save_file(
-                    &studio,
                     name,
                     context.read.first().map(PathBuf::as_path),
-                    save_as.as_deref(),
+                    &target,
+                    exact,
                     attachment,
                 )?;
-                text.push_str(&format!("\n\n新文件：`{}`", path.display()));
+                if mathpix {
+                    text.push_str(&format!(
+                        "\n\n附件 `{}`：`{}`",
+                        attachment.filename(),
+                        path.display()
+                    ));
+                } else {
+                    text.push_str(&format!("\n\n新文件：`{}`", path.display()));
+                }
             }
-        } else {
+        }
+        if !writes {
             for attachment in &done.attachments {
                 let mime = &attachment.mime_type;
                 if mime.starts_with("image/") {
@@ -315,20 +361,28 @@ impl Catalogs {
 }
 
 pub(super) fn listing(spec: &ToolSpec) -> Value {
-    let writes = spec.effects.writes != Writes::None;
     let mut params = spec.params.clone();
-    if writes {
-        params["properties"][SAVE_AS] = json!({"type":"string", "description":WRITE_NOTE});
+    let save = save_note(spec);
+    if let Some(note) = save {
+        params["properties"][SAVE_AS] = json!({"type":"string", "description":note});
     }
     json!({
         "name": spec.name, "title": spec.title, "description": spec.description,
         "inputSchema": params,
         "annotations": {
-            "readOnlyHint": !writes && !matches!(spec.cost, Cost::Metered { .. }),
+            "readOnlyHint": save.is_none() && !matches!(spec.cost, Cost::Metered { .. }),
             "openWorldHint": spec.effects.network,
             "destructiveHint": spec.confirm == Confirm::Always,
         }
     })
+}
+
+fn save_note(spec: &ToolSpec) -> Option<&'static str> {
+    if spec.name == engines::MATHPIX {
+        Some(MATHPIX_NOTE)
+    } else {
+        (spec.effects.writes != Writes::None).then_some(WRITE_NOTE)
+    }
 }
 
 fn failed(error: ToolError) -> String {
@@ -358,18 +412,53 @@ fn absolute(raw: &str) -> Result<PathBuf, String> {
     }
 }
 
-fn in_studio(path: &Path, root: &Path) -> Result<PathBuf, String> {
-    path.canonicalize()
-        .ok()
-        .filter(|p| p.starts_with(root))
-        .ok_or_else(|| CLOUD_PATH.into())
+/// `~/Pith` 谁都不给；`~/Zotero` 只给正式版读、谁都不能往里存；非正式版连正式的 Studio 也不碰（规则 4）。
+fn check_path(home: &Path, path: &Path, saving: bool) -> Result<(), String> {
+    sealed(agent::official(), home, path, saving)
+}
+
+fn sealed(official: bool, home: &Path, path: &Path, saving: bool) -> Result<(), String> {
+    let hit = |dir: &str| path.starts_with(project::roots::real(&home.join(dir)));
+    if hit("Pith") || ((saving || !official) && hit("Zotero")) || (!official && hit("Documents/Studio")) {
+        return Err("不能用受保护的正式数据目录。".into());
+    }
+    Ok(())
+}
+
+fn check_save_path(home: &Path, root: &Path, path: &Path, cloud: bool) -> Result<(), String> {
+    check_path(home, path, true)?;
+    let Ok(relative) = path.strip_prefix(root) else {
+        return if cloud {
+            Err(CLOUD_PATH.into())
+        } else {
+            Ok(())
+        };
+    };
+    let top = relative
+        .iter()
+        .next()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    let sealed = ["Library", "Chats", "Notes", "Maps", "LLM", "CLI", "Skills"];
+    if sealed.iter().any(|name| {
+        top.eq_ignore_ascii_case(name) || path.starts_with(project::roots::real(&root.join(name)))
+    }) || relative
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(".pith"))
+    {
+        return Err("不能往 Studio 的受保护目录另存。".into());
+    }
+    if cloud && !["Projects", "Sources", "Reports"].contains(&top) {
+        return Err("云端只能存到 Studio 的 Projects、Sources 或 Reports。".into());
+    }
+    Ok(())
 }
 
 fn save_file(
-    studio: &Studio,
     tool: &str,
     source: Option<&Path>,
-    save_as: Option<&Path>,
+    target: &Path,
+    exact: bool,
     attachment: &Attachment,
 ) -> Result<PathBuf, String> {
     let bytes = fs::read(&attachment.path).map_err(err)?;
@@ -381,19 +470,12 @@ fn save_file(
         }
         Ok(path.to_path_buf())
     };
-    if let Some(path) = save_as {
-        return write(path).map_err(|e| match e.kind() {
+    if exact {
+        return write(target).map_err(|e| match e.kind() {
             io::ErrorKind::AlreadyExists => "save_as 的文件已存在。".into(),
             _ => format!("新文件存不进去：{e}。"),
         });
     }
-    let root = studio.root.canonicalize().map_err(err)?;
-    let dir = studio.projects().join("Pith 引擎");
-    if !project::roots::real(&dir).starts_with(&root) {
-        return Err("新文件要存进 Studio。".into());
-    }
-    fs::create_dir_all(&dir).map_err(err)?;
-    let dir = in_studio(&dir, &root)?;
     let stem = source
         .unwrap_or(&attachment.path)
         .file_stem()
@@ -409,10 +491,13 @@ fn save_file(
         } else {
             format!(" {n}")
         };
-        match write(&dir.join(format!("{stem} ({tool}){suffix}{ext}"))) {
+        match write(&target.join(format!("{stem} ({tool}){suffix}{ext}"))) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             other => return other.map_err(err),
         }
     }
     unreachable!()
 }
+
+#[cfg(test)]
+mod tests;

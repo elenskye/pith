@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleAlert, Coins, RotateCcw } from "lucide-react";
+import { Coins, RotateCcw } from "lucide-react";
+import { Alert } from "@/settings/PithToolsPage";
 import { Switch } from "@/shared/controls";
 import { api } from "@/shared/ipc";
 
@@ -21,7 +22,7 @@ export function EngineToolsPage() {
     refetchInterval: update.isPending ? false : 5000,
   });
   if (query.data?.problem || (!query.data && query.isError)) {
-    return <CircleAlert role="img" aria-label="加载失败" />;
+    return <Alert label="加载失败" title={query.data?.problem ?? undefined} />;
   }
   if (!query.data) return null;
   const { callers, groups, services, warning } = query.data;
@@ -31,13 +32,13 @@ export function EngineToolsPage() {
       <div className="pith-tool-toolbar">
         {services.map(({ engine, service, spent, limit }) => (
           <div className="pith-tool-service" key={`${engine}/${service}`}>
-            <span>{service}</span>
+            <span>{service.charAt(0).toUpperCase() + service.slice(1)}</span>
             <span className="num">${spent.toFixed(2)} / ${limit}</span>
           </div>
         ))}
-        {warning && <CircleAlert role="img" aria-label="开关文件读不了" />}
-        {update.isError && <CircleAlert role="img" aria-label="保存失败" />}
-        {query.isError && <CircleAlert role="img" aria-label="刷新失败" />}
+        {warning && <Alert label="开关文件读不了" title={warning} />}
+        {update.isError && <Alert label="保存失败" title={String(update.error)} />}
+        {query.isError && <Alert label="刷新失败" title={String(query.error)} />}
         <button
           type="button"
           className="pith-iconbtn pith-tool-reset"

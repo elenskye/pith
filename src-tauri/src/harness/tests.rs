@@ -331,7 +331,7 @@ fn ask_card_parsing_and_answers() {
     assert!(one.result_text(&Answer { skipped: true, items: vec![], ..Default::default() }).contains("跳过，直接说"));
     assert_eq!(one.result_text(&Answer::default()), "站主回答了：〈范围〉年龄段？ → （没答）");
     // 花钱的卡：只有允许 / 不要
-    let spend = AskCard::spend("花钱", "识别 110 页，约 $0.6", "一次超过 $0.5");
+    let spend = AskCard::spend("花钱", "识别 700 页，约 $3.5", "一次超过 $3");
     assert_eq!(spend.kind, "spend");
     assert!(crate::harness::ask::allowed(&Answer { skipped: false, items: vec![Picked { picked: vec!["允许".into()], ..Default::default() }], ..Default::default() }));
     assert!(!crate::harness::ask::allowed(&Answer { skipped: false, items: vec![Picked { picked: vec!["不要".into()], ..Default::default() }], ..Default::default() }));

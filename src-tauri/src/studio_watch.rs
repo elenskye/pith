@@ -13,6 +13,7 @@ use crate::import::intake::WATCH_FALLBACK;
 use crate::{AppState, Studio, notes, studio_index};
 
 const DEBOUNCE: Duration = Duration::from_millis(1250);
+const MAX_BATCH_DELAY: Duration = Duration::from_secs(5);
 const SELF_WRITE_TTL: Duration = Duration::from_secs(30);
 /// 词索引先可用，向量服务恢复后再补。
 const VECTOR_RETRY: Duration = Duration::from_secs(30);
@@ -68,20 +69,22 @@ impl Runtime {
 
 struct Pending {
     at: Instant,
+    deadline: Instant,
     paths: HashSet<String>,
 }
 
-fn queue(pending: &mut BTreeMap<&'static str, Pending>, class: &'static str, path: &str, at: Instant) {
-    let next = pending.entry(class).or_insert_with(|| Pending { at, paths: HashSet::new() });
-    next.at = at;
+fn queue(pending: &mut BTreeMap<&'static str, Pending>, class: &'static str, path: &str, now: Instant) {
+    let at = now + DEBOUNCE;
+    let next = pending.entry(class).or_insert_with(|| Pending { at, deadline: now + MAX_BATCH_DELAY, paths: HashSet::new() });
+    next.at = at.min(next.deadline);
     next.paths.insert(path.into());
 }
 
 fn dispatch(event: Event, root: &Path, intake: &HashSet<PathBuf>, pending: &mut BTreeMap<&'static str, Pending>) -> bool {
-    let at = Instant::now() + DEBOUNCE;
+    let now = Instant::now();
     if event.need_rescan() {
         for tree in studio_index::TREES.into_iter().chain(["Library", "Sources", "intake"]) {
-            queue(pending, tree, tree, at);
+            queue(pending, tree, tree, now);
         }
         return true;
     }
@@ -90,18 +93,18 @@ fn dispatch(event: Event, root: &Path, intake: &HashSet<PathBuf>, pending: &mut 
     }
     for path in event.paths {
         if intake.contains(&path) || path.parent().is_some_and(|p| intake.contains(p)) {
-            queue(pending, "intake", "", at);
+            queue(pending, "intake", "", now);
         }
         if path == root {
             for tree in studio_index::TREES.into_iter().chain(["Library", "Sources"]) {
-                queue(pending, tree, tree, at);
+                queue(pending, tree, tree, now);
             }
         }
         let Ok(rel) = path.strip_prefix(root) else { continue };
         let Some(rel) = rel.to_str().filter(|p| studio_index::visible(p)) else { continue };
         let head = rel.split('/').next().unwrap_or_default();
         if let Some(class) = ["Notes", "Chats", "Skills", "Library", "Sources"].into_iter().find(|p| *p == head) {
-            queue(pending, class, rel, at);
+            queue(pending, class, rel, now);
         }
     }
     false
@@ -149,7 +152,8 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
             let dirs: HashSet<_> = watches.iter().filter(|p| !p.starts_with(&real) && p.is_dir()).cloned().collect();
             let new_root = studio != next || root != real;
             let intake_changed = intake != watches;
-            if watcher.is_none() || !root_watched || new_root || registered != dirs {
+            let recovering = watcher.is_none() || !root_watched;
+            if recovering || new_root || registered != dirs {
                 watcher = W::new({
                     let send = send.clone();
                     move |event| { let _ = send.send(Message::Event(event)); }
@@ -179,21 +183,12 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                 studio = next;
                 root = real;
                 pending.clear();
-                let result = (|| {
-                    let _guard = notes::WriteGuard::take(&studio)?;
-                    if state.studio() != studio {
-                        return Ok(());
-                    }
-                    let c = studio_index::open(data)?;
-                    studio_index::sync(&c, &studio, &studio_index::TREES.map(str::to_string), false, true)
-                })();
-                if let Err(e) = result {
-                    eprintln!("Studio 索引没对齐：{e}");
-                }
-                vector_due = Some(now);
+                vector_due = None;
+            }
+            if new_root || (recovering && root_watched) {
+                pending.insert("studio", Pending { at: now, deadline: now, paths: studio_index::TREES.map(str::to_string).into() });
                 queue(&mut pending, "Library", "", now);
                 queue(&mut pending, "Sources", "", now);
-                changed("studio-changed");
             }
             intake = watches;
             refresh = now + WATCH_FALLBACK;
@@ -201,7 +196,7 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
 
         let due: Vec<_> = pending.iter().filter(|(_, work)| work.at <= now).map(|(class, _)| *class).collect();
         for class in due {
-            let work = pending.remove(class).unwrap();
+            let mut work = pending.remove(class).unwrap();
             let db = ScanDb { state, studio: &studio, epoch: state.epoch.load(std::sync::atomic::Ordering::SeqCst) };
             match class {
                 "intake" => state.intake.nudge_scan(),
@@ -216,19 +211,30 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                     }
                 }
                 _ => {
-                    let paths: Vec<_> = work.paths.into_iter().collect();
-                    let result = (|| {
-                        let _guard = notes::WriteGuard::take(&studio)?;
-                        if state.studio() != studio {
-                            return Ok(());
+                    let _guard = match notes::WriteGuard::try_take(&studio) {
+                        Ok(Some(guard)) => guard,
+                        Ok(None) => {
+                            work.at = Instant::now() + DEBOUNCE;
+                            work.deadline = work.deadline.max(work.at);
+                            pending.insert(class, work);
+                            continue;
                         }
-                        let c = studio_index::open(data)?;
-                        studio_index::sync(&c, &studio, &paths, true, false)
-                    })();
+                        Err(e) => {
+                            eprintln!("Studio 索引没写完：{e}");
+                            continue;
+                        }
+                    };
+                    if state.studio() != studio {
+                        continue;
+                    }
+                    let reset = class == "studio";
+                    let paths: Vec<_> = work.paths.into_iter().collect();
+                    let result = studio_index::open(data).and_then(|c| studio_index::sync(&c, &studio, &paths, !reset, reset));
+                    drop(_guard);
                     match result {
                         Ok(()) => {
                             changed("studio-changed");
-                            if class == "Notes" {
+                            if reset || class == "Notes" {
                                 vector_due = Some(now);
                             }
                         }

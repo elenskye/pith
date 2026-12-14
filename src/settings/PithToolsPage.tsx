@@ -18,6 +18,11 @@ const CLIENTS = [
   ["Gemini", "~/.gemini/settings.json"],
 ] as const;
 
+/** 出错的小图标（原因放在悬停里，不上界面） */
+export function Alert({ label, title }: { label: string; title?: string }) {
+  return <span className="pith-remote-error" role="img" aria-label={label} title={title}><CircleAlert aria-hidden="true" /></span>;
+}
+
 export function PithToolsPage() {
   const qc = useQueryClient();
   const set = useMutation({
@@ -33,7 +38,7 @@ export function PithToolsPage() {
   if (!query.data) return (
     <>
       <CloudMcp />
-      {query.isError && <CircleAlert role="img" aria-label="加载失败" />}
+      {query.isError && <Alert label="加载失败" />}
     </>
   );
   const { families, tools, command } = query.data;
@@ -60,17 +65,17 @@ export function PithToolsPage() {
           ))}
         </div>
       </section>
-      <div className="pith-tool-matrix no-swipe">
-        {set.isError && <CircleAlert role="img" aria-label="保存失败" />}
+      <div className="st pith-tool-matrix no-swipe">
+        {set.isError && <Alert label="保存失败" />}
         <table aria-label="Pith 工具开关">
           <thead>
             <tr>
               <th scope="col">工具</th>
-              {families.map(({ slug, label, seen }) => (
+              {families.map(({ slug, label, seen, client }) => (
                 <th scope="col" key={slug}>
                   <span className="pith-tool-label">
                     {label}
-                    {seen && <span className="st-dot is-done" role="img" aria-label="已连接过" />}
+                    {seen && <span className="st-dot is-done" role="img" aria-label="已连接过" title={client ?? undefined} />}
                   </span>
                 </th>
               ))}
@@ -134,7 +139,7 @@ function CloudMcp() {
   return (
     <section className="st pith-remote">
       <h3 className="set-h3">云端</h3>
-      {error && !remote && <span className="pith-remote-error" role="img" aria-label="加载失败" title={String(error)}><CircleAlert aria-hidden="true" /></span>}
+      {error && !remote && <Alert label="加载失败" title={String(error)} />}
       {remote && (
         <>
           <div className="st-rows">
@@ -142,7 +147,7 @@ function CloudMcp() {
               <div className="pith-remote-switch">
                 <Switch label="云端" on={remote.on} disabled={mutate.isPending} onChange={(on) => mutate.mutate(() => api.mcpRemoteSet(on))} />
                 {error
-                  ? <span className="pith-remote-error" role="img" aria-label="出错" title={String(error)}><CircleAlert aria-hidden="true" /></span>
+                  ? <Alert label="出错" title={String(error)} />
                   : <span
                       className={`st-dot ${remote.state === "on" ? "is-done" : remote.state === "starting" ? "is-run" : ""}`}
                       role="img"
@@ -237,7 +242,7 @@ export function McpAskCard({ floating = false }: { floating?: boolean }) {
       </div>
       <strong className="num">{ask.pair}</strong>
       <div className="pith-remote-actions">
-        {answer.error && <span className="pith-remote-error" role="img" aria-label="出错" title={String(answer.error)}><CircleAlert aria-hidden="true" /></span>}
+        {answer.error && <Alert label="出错" title={String(answer.error)} />}
         <button type="button" className="pith-button pith-button--quiet" disabled={answer.isPending} onClick={() => answer.mutate({ id: ask.id, allow: false })}>拒绝</button>
         <button type="button" className="pith-button" disabled={answer.isPending} onClick={() => answer.mutate({ id: ask.id, allow: true })}>允许</button>
       </div>

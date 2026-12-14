@@ -48,10 +48,20 @@ fn read(studio: &Studio) -> Result<Vec<LogEntry>, String> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("读不了 Studio 日志：{e}")),
     };
-    BufReader::new(file).lines().map(|line| {
+    let mut entries = Vec::new();
+    let mut reported = false;
+    for (index, line) in BufReader::new(file).split(b'\n').enumerate() {
         let line = line.map_err(|e| format!("读不了 Studio 日志：{e}"))?;
-        serde_json::from_str(&line).map_err(|e| format!("Studio 日志格式有误：{e}"))
-    }).collect()
+        match serde_json::from_slice(&line) {
+            Ok(entry) => entries.push(entry),
+            Err(e) if !reported => {
+                eprintln!("Studio 日志第 {} 行格式有误，已跳过坏行：{e}", index + 1);
+                reported = true;
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(entries)
 }
 
 pub(crate) fn recent_hashes(studio: &Studio) -> Result<BTreeMap<String, Option<i64>>, String> {

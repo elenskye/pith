@@ -10,8 +10,8 @@
 //! - **lookup**（不花钱，`metadata.enabled` 关着跳过）：DOI → doi.org；arXiv → Atom 接口（有正式 DOI 再查 DOI）；ISBN → Open Library；
 //!   都没有、有可信的题名 → Crossref 按题名搜前 3 条，只认题名完全相同、第一作者或年份对得上的那条。断网、限流 → `next_try`
 //!   往后推（1、5、15、60 分钟），先往下走到 write 用手里有的入库，回头补空的。
-//! - **model**（花钱）：还缺题名、作者、年份里的一样，用「导入文献库」那一格读第一页（断网先入库的，回头补完还缺也来这一步）。这一次超过 $0.5、或最近 24 小时
-//!   `kb_import` 加上这次超过 $5 → `needs_you`（`spend`）。读不出题名 → `needs_you`（`unrecognized`）。
+//! - **model**（花钱）：还缺题名、作者、年份里的一样，用「导入文献库」那一格读第一页（断网先入库的，回头补完还缺也来这一步）。这一次超过 $3、或最近 24 小时
+//!   `kb_import` 加上这次超过 $20 → `needs_you`（`spend`）。读不出题名 → `needs_you`（`unrecognized`）。
 //! - **write**：题名（归一）+ 年份撞上已有的 → `needs_you`（`duplicate`）。不然建条目（`source = 'intake'`）或补已有的；
 //!   字段照来源的先后（`user` 永远不动；`lookup` 换得掉 `file`、`model`；`model` 换得掉 `file`），记进 `field_sources`。
 //!   PDF 在库锁外先复制进文件库（原文件不动），锁里只写行。一次打开只在第一次写库前备一份（`before-intake`，和「导入前」分开留）。

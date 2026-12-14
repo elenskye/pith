@@ -2,7 +2,7 @@
   "name": "pith_save_chat",
   "title": "存对话",
   "description": "把对话摘要存进当前客户端所属的文件夹，可更新同一份。",
-  "details": "摘要建议写问了什么、得出什么、还有什么没解决。引用原文可写 [P12]、[W3]、[C2]，写出的笔记也可以用双链。更新时优先按 id 查找，其次按 link。两者都没给时，相同摘要只存一份。",
+  "details": "摘要建议写问了什么、得出什么、还有什么没解决。引用原文可写 [P12]、[W3]、[C2]，写出的笔记也可以用双链。中文建议最多 1500 字，英文建议最多 1000 词，超出会提示；超过 3000 字、2000 词或总计 8000 个字符会拒绝保存。started、notes、link、id 都可省略。更新时优先按 id 查找，其次按 link。若 link 已属于另一份对话，按 id 更新会被拒绝。两者都没给时，相同摘要只存一份。更新沿用编号、路径和首次保存时间，标题只写进头部。省略 started 或 link 时沿用旧值，notes 新旧合并去重。",
   "params": {
     "type": "object",
     "properties": {
@@ -20,11 +20,11 @@
       },
       "started": {
         "type": "string",
-        "description": "对话开始时间，ISO 8601，如 2026-12-13T09:10+08:00"
+        "description": "可选。对话开始时间，使用 ISO 8601，如 2026-12-13T09:10+08:00"
       },
       "notes": {
         "type": "array",
-        "description": "本次对话写出的笔记编号",
+        "description": "可选。本次对话写出的笔记编号",
         "items": {
           "type": "string",
           "description": "笔记编号 n-YYYYMMDD-NNNN"
@@ -32,11 +32,11 @@
       },
       "link": {
         "type": "string",
-        "description": "原对话的网址，使用 http 或 https"
+        "description": "可选。含主机名的 http 或 https 网址"
       },
       "id": {
         "type": "string",
-        "description": "上次保存交回的对话编号，填写后更新那一份"
+        "description": "可选。上次保存交回的对话编号，填写后更新那一份"
       }
     },
     "required": [
@@ -117,13 +117,30 @@
       "args": {
         "title": "抽样复盘",
         "summary": "讨论怎样控制抽样偏差。试访可以检查抽样框的覆盖范围 [P1]，漏访率还待核对。",
-        "model": "claude-opus-5-5"
+        "model": "claude-opus-5-5",
+        "started": "2026-12-13T09:10+08:00",
+        "link": "https://example.org/chats/1"
       },
       "expect": {
         "contains": "已存对话",
         "data": {
           "duplicate": false,
           "updated": false
+        }
+      }
+    },
+    {
+      "args": {
+        "title": "抽样复盘与试访结果",
+        "summary": "追加试访结果。覆盖范围已核对，漏访率还待核对。",
+        "model": "claude-opus-5-5",
+        "link": "https://example.org/chats/1"
+      },
+      "expect": {
+        "contains": "抽样复盘.md",
+        "data": {
+          "duplicate": false,
+          "updated": true
         }
       }
     }

@@ -101,7 +101,7 @@ impl AppState {
     /// 打开（必要时新建）library.db，执行升级；已有数据库时做当天的自动备份。
     pub fn init(paths: DataPaths) -> Self {
         let existed = paths.library_db.exists();
-        let opened = paths.ensure().and_then(|_| {
+        let opened = paths::check_root(&project::home(), &paths.root).and_then(|_| paths.ensure()).and_then(|_| {
             let mut conn = db::open(&paths.library_db)?;
             db::migrate(&mut conn, db::MIGRATIONS, &paths.backups)?;
             attach_search(&conn, &paths);
@@ -129,6 +129,7 @@ impl AppState {
     pub(crate) fn open_for_tools(paths: DataPaths) -> Result<Self, String> {
         use rusqlite::OpenFlags;
 
+        paths::check_root(&project::home(), &paths.root)?;
         let conn = Connection::open_with_flags(&paths.library_db, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(|e| match e.sqlite_error_code() {
                 Some(rusqlite::ErrorCode::CannotOpen) if !paths.library_db.exists() => "先打开一次 Pith。".into(),

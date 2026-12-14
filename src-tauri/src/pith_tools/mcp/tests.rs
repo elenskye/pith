@@ -58,6 +58,13 @@ fn stdio_session_lists_calls_and_refreshes_access() {
             reply
         };
 
+        for (method, params) in [
+            ("initialize", json!({"clientInfo":{"name":"Gemini"}})),
+            ("tools/list", json!({})),
+            ("tools/call", json!({"name":"pith_search","arguments":{"q":"抽样"}})),
+        ] {
+            writeln!(client, "{}", json!({"jsonrpc":"2.0","method":method,"params":params})).unwrap();
+        }
         let early = request(&mut client, "tools/list", json!({}));
         let is_pith = |tool: &&Value| tool["name"].as_str().unwrap().starts_with("pith_");
         assert_eq!(
@@ -69,6 +76,18 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                 .count(),
             12
         );
+        assert_eq!(
+            request(&mut client, "tools/call", json!({"name":"pith_search","arguments":{"q":"抽样"}}))["result"]["isError"],
+            false
+        );
+        gui.with_db(|c| {
+            assert_eq!(c.query_row("SELECT count(*) FROM tool_clients", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+            assert_eq!(
+                c.query_row("SELECT family, calls FROM tool_calls", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).unwrap(),
+                ("other".into(), 1)
+            );
+            Ok(())
+        }).unwrap();
         let hello = request(
             &mut client,
             "initialize",
@@ -83,7 +102,11 @@ fn stdio_session_lists_calls_and_refreshes_access() {
             hello["serverInfo"],
             json!({"name":"pith","title":"Pith","version":env!("CARGO_PKG_VERSION")})
         );
-        assert!(hello["instructions"].as_str().unwrap().chars().count() <= 400);
+        assert_eq!(hello["instructions"], INSTRUCTIONS);
+        for enabled in [false, true] {
+            access::set(&gui, "claude", "pith_save_note", enabled).unwrap();
+            assert_eq!(receive(), json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}));
+        }
         for method in [
             "notifications/initialized",
             "notifications/cancelled",
@@ -266,6 +289,8 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         Cursor::new(concat!(
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2099-01-01\",\"clientInfo\":{\"name\":\"ChatGPT Desktop\"}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"ChatGPT Desktop\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"initialize\",\"params\":{\"protocolVersion\":42}}\n",
         )),
         responses.clone(),
         || AppState::open_for_tools(gui.paths.clone()),
@@ -286,6 +311,11 @@ fn stdio_session_lists_calls_and_refreshes_access() {
             .iter()
             .any(|tool| tool["name"] == "pith_save_note")
     );
+    for id in [3, 4] {
+        let reply = responses.next().unwrap();
+        assert_eq!(reply["id"], id);
+        assert_eq!(reply["result"]["protocolVersion"], VERSIONS[0]);
+    }
     assert!(responses.next().is_none());
 }
 
@@ -547,21 +577,21 @@ fn wrapper_is_executable_and_only_replaced_on_content_change() {
     let path = wrapper_path(&studio).unwrap();
     assert_eq!(path, studio.cli().join("bin/pith-mcp"));
     let exe = Path::new("/Pith Dev \"beta\"/pith$");
-    write_wrapper(&studio, exe).unwrap();
+    write_wrapper(&studio, exe, None).unwrap();
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
         "#!/bin/sh\nexec \"/Pith Dev \\\"beta\\\"/pith\\$\" --mcp \"$@\"\n"
     );
     let first = fs::metadata(&path).unwrap();
     assert_eq!(first.permissions().mode() & 0o777, 0o755);
-    write_wrapper(&studio, exe).unwrap();
+    write_wrapper(&studio, exe, Some(OsStr::new(""))).unwrap();
     let same = fs::metadata(&path).unwrap();
     assert_eq!(same.ino(), first.ino());
     assert_eq!(same.modified().unwrap(), first.modified().unwrap());
-    write_wrapper(&studio, Path::new("/Pith.app/Contents/MacOS/pith")).unwrap();
+    write_wrapper(&studio, exe, Some(OsStr::new("/数据目录 \"测试\"/a\\b$`"))).unwrap();
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        "#!/bin/sh\nexec \"/Pith.app/Contents/MacOS/pith\" --mcp \"$@\"\n"
+        "#!/bin/sh\nexec env PITH_DATA_DIR=\"/数据目录 \\\"测试\\\"/a\\\\b\\$\\`\" \"/Pith Dev \\\"beta\\\"/pith\\$\" --mcp \"$@\"\n"
     );
     assert_ne!(fs::metadata(&path).unwrap().ino(), first.ino());
     assert_eq!(

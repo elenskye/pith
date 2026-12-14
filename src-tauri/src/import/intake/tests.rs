@@ -332,7 +332,7 @@ fn over_the_spend_threshold_asks_and_does_not_read() {
     let e = env("intake-spend");
     *e.page.lock().unwrap() = "A Quiet Valley\nJane Doe".into();
     *e.reply.lock().unwrap() = Some(model_json("A Quiet Valley"));
-    // 最近 24 小时已经花了 $4.9999（读第一页的）
+    // 最近 24 小时已经花了 $19.9999（读第一页的）
     let ledger = crate::agent::usage::Ledger::new(&e.state.paths.root);
     ledger
         .append(&crate::agent::usage::Call {
@@ -343,7 +343,7 @@ fn over_the_spend_threshold_asks_and_does_not_read() {
             searches: 0,
             model: "claude-haiku-5-5".into(),
             tokens: Default::default(),
-            cost_usd: 4.9999,
+            cost_usd: 19.9999,
             estimated: false,
             mock: false,
             note: None,

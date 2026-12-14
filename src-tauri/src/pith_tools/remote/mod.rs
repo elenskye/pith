@@ -22,7 +22,7 @@ use crate::{AppHandle, AppState, common::err, metadata, paths};
 
 const ON: &str = "mcp.remote.on";
 const HOST: &str = "mcp.remote.host";
-const AUTH: &str = "mcp.remote.auth";
+pub(crate) const AUTH: &str = "mcp.remote.auth";
 const DEFAULT_HOST: &str = "mcp-pith.elenskye.com";
 const REAL_PORT: u16 = 8775;
 const DEV_PORT: u16 = 8776;
@@ -67,10 +67,6 @@ fn prefs(state: &AppState) -> Result<(bool, String), String> {
         let host = metadata::setting(c, HOST)?.unwrap_or_else(|| DEFAULT_HOST.into());
         Ok((on, host))
     })
-}
-
-fn named_tunnel(dev: bool, override_dir: bool) -> bool {
-    !dev && !override_dir
 }
 
 fn clean_host(s: &str) -> Option<String> {
@@ -194,8 +190,8 @@ pub(crate) struct View {
 }
 
 impl Remote {
-    fn new(root: PathBuf, dev: bool, override_dir: bool) -> Self {
-        let official = named_tunnel(dev, override_dir);
+    fn new(root: PathBuf) -> Self {
+        let official = crate::agent::official();
         Self {
             control: Mutex::default(),
             saver: Arc::default(),
@@ -220,6 +216,9 @@ impl Remote {
                 return Err(e);
             }
         };
+        if self.real {
+            stop_leftover(&self.root, self.port);
+        }
         let http = Arc::new(Http::new(
             &state,
             Auth::new(saved, false),
@@ -277,14 +276,7 @@ impl Remote {
 }
 
 pub(crate) fn start_if_on(app: &AppHandle, root: PathBuf) {
-    let remote = Remote::new(
-        root,
-        paths::is_dev(),
-        std::env::var_os(paths::DATA_DIR_ENV).is_some(),
-    );
-    if remote.real {
-        stop_leftover(&remote.root, remote.port);
-    }
+    let remote = Remote::new(root);
     let result = prefs(&app.state::<AppState>()).and_then(|(on, host)| {
         if on {
             remote.start(&mut lock(&remote.control), app, host)?;
@@ -452,7 +444,9 @@ pub fn mcp_http_main(addr: Option<&str>) -> Result<(), String> {
         return Err("地址要用 127.0.0.1:端口".into());
     }
     let root = root.canonicalize().map_err(err)?;
-    if root.starts_with(crate::project::home().join("Pith")) {
+    if root.starts_with(crate::project::roots::real(
+        &crate::project::home().join("Pith"),
+    )) {
         return Err("--mcp-http 要用临时数据目录".into());
     }
     let state = Arc::new(AppState::open_for_tools(paths::DataPaths::new(root))?);
@@ -560,8 +554,12 @@ fn cloud_command(
         .spawn()
         .map_err(err)?;
     let pid_file = running.map(|(root, _)| root.join(PID_FILE));
-    if let Some(file) = &pid_file {
-        let _ = std::fs::write(file, child.id().to_string());
+    if let Some(file) = &pid_file
+        && let Err(e) = std::fs::write(file, child.id().to_string())
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("隧道 PID 写不进去：{e}"));
     }
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();

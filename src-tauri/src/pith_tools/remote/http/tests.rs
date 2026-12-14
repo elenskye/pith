@@ -367,18 +367,28 @@ fn http_pair_list_write_refresh_and_disconnect() {
 
     let old = super::super::load_auth(&state).unwrap();
     let ticket = oauth::ticket();
-    http.auth(&state, |a| {
-        let id = a
-            .saved
-            .grants
-            .iter()
-            .find(|g| g.family == Family::Claude)
-            .unwrap()
-            .id
-            .clone();
-        a.revoke(&id);
-    })
-    .unwrap();
+    let next_token = refresh.json()["access_token"].as_str().unwrap().to_owned();
+    let (grant, client) = http
+        .auth(&state, |a| a.check(&next_token))
+        .unwrap()
+        .unwrap();
+    http.auth(&state, |a| a.revoke(&grant)).unwrap();
+    // HTTP 已认出授权，等分派时授权刚被断开。
+    let mut second = call.clone();
+    second["id"] = json!(2);
+    let batch = Req {
+        method: "POST".into(),
+        url: "/mcp".into(),
+        headers: Vec::new(),
+        body: serde_json::to_vec(&[call, second]).unwrap(),
+    };
+    let reply = http.mcp(&state, &batch, &next_token, &grant, client);
+    let errors: Value = serde_json::from_str(&reply.body).unwrap();
+    for (response, id) in errors.as_array().unwrap().iter().zip([1, 2]) {
+        assert_eq!(response["id"], id);
+        assert_eq!(response["error"]["code"], -32000);
+    }
+    assert_eq!(errors.as_array().unwrap().len(), 2);
     lock(&http.saver).save(&state, ticket, &old).unwrap();
     let saved = super::super::load_auth(&state).unwrap();
     assert_eq!(saved.grants.len(), 1);

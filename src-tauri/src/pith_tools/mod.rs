@@ -133,7 +133,6 @@ pub(crate) enum Family {
     Agy,
     Muse,
     Other,
-    #[allow(dead_code)] // Pith 自己的 Agent 在 3.4.0 接入。
     Pith,
 }
 

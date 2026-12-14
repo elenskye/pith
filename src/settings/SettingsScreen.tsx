@@ -1,6 +1,4 @@
-// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），十五页，顺序见 SET_PAGES。
-// （1.3.4 把「模型与费用」分成三页）。
-// 原来八页的内容（SettingsPage 的各块）分进这几页；角色、外观、知识库的管理是 1.0.2 新的，导入 1.0.3 从文献库挪过来。
+// 设置（R1）：左边是常驻的枝桠（每次进设置长一遍），页数和顺序见 SET_PAGES。
 import { useEffect, useRef, useState } from "react";
 import { Leaf } from "@/shared/marks";
 import { X } from "lucide-react";

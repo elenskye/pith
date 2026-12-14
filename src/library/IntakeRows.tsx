@@ -1,11 +1,9 @@
-import { AFTER_CHANGE } from "@/shared/ui";
 // 文献入库：文献库整页接拖放、⌘V 贴标识；入库中的行在表格最上面，一个圆点 + 名字。
 // 圆点：在认、在补、好了（停 2 秒淡出，正式条目接上）、要你看（点开是改库卡，答了就收）、出错（悬停看那句错，点一下重试，× 收起）；
 // 同一份文件的闪一下就收，点它跳到已有那条。不写说明文字（规则 0）。
 // 原生拖放关着（tauri.conf.json dragDropEnabled false，阅读器里的 HTML5 拖动要用）：拖进来的文件没有路径，字节经原始字节 IPC 送进 Rust。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { listen } from "@tauri-apps/api/event";
 import { X } from "lucide-react";
 import { api, type AskAnswer, type ChangeAnswer, type IntakeRow } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
@@ -38,18 +36,8 @@ export function useIntake(): Intake {
     // 有没做完的行时每 2 秒拉一次兜底（Rust 每改一行也发 intake-changed）；断网在等很久以后再试的不拉，等再试时的事件
     refetchInterval: (x) => (needsPoll(x.state.data ?? [], Date.now()) ? 2000 : false),
   });
+  // `intake-changed`、`library-changed` 在 App 外壳里听（不在文献库这一屏时也要跟上）
   const refresh = useCallback(() => void qc.invalidateQueries({ queryKey: ["intake"] }), [qc]);
-  useEffect(() => {
-    const off = listen("intake-changed", refresh);
-    return () => void off.then((f) => f());
-  }, [refresh]);
-  // 后台入库建了、补了条目（盯着的文件夹也走这里）：文献库的列表、侧栏跟着刷新
-  useEffect(() => {
-    const off = listen("library-changed", () => {
-      for (const k of AFTER_CHANGE) void qc.invalidateQueries({ queryKey: [k] });
-    });
-    return () => void off.then((f) => f());
-  }, [qc]);
 
   const [local, setLocal] = useState<LocalRow[]>([]);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());

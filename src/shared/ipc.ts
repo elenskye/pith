@@ -904,14 +904,10 @@ export type EngineToolsMatrix = {
       name: string;
       title: string;
       paid: boolean;
-      writes: "none" | "new_bytes";
-      network: boolean;
-      cells: { caller: EngineCaller; on: boolean; default: boolean; locked: boolean; calls: number; errors: number }[];
-      usd: number;
+      cells: { caller: EngineCaller; on: boolean; locked: boolean; calls: number }[];
     }[];
   }[];
-  services: { engine: string; service: string; spent: number; limit: number; ask_above: number }[];
-  version: string | null;
+  services: { engine: string; service: string; spent: number; limit: number }[];
   warning: string | null;
   problem: string | null;
 };
@@ -922,7 +918,6 @@ export type PithToolsMatrix = {
     name: string;
     title: string;
     paid: boolean;
-    write: boolean;
     cells: { family: PithToolFamily; enabled: boolean; calls: number }[];
   }[];
   command: string;

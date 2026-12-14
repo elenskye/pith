@@ -138,6 +138,7 @@ fn code_is_pkce_bound_expires_and_is_single_use() {
     assert_eq!(exchange(&mut a, &client, &code, VERIFIER).0, 400);
     let (client, code) = sign_in(&mut a);
     a.codes.get_mut(&hash(&code)).unwrap().0 -= CODE_LIFE;
+    a.expire();
     assert_eq!(exchange(&mut a, &client, &code, VERIFIER).0, 400);
 }
 
@@ -163,11 +164,13 @@ fn window_approval_access_and_grants_expire() {
     let mut a = Auth::new(Saved::default(), false);
     a.open().unwrap();
     a.window.as_mut().unwrap().until -= WINDOW;
+    a.expire();
     assert_eq!(register(&mut a, "https://claude.ai").0, 403);
     a.open().unwrap();
     let (_, client) = register(&mut a, "https://claude.ai");
     let pending = request(&mut a, &client).ok().unwrap();
     a.pending.get_mut(&pending.id).unwrap().until -= WAIT;
+    a.expire();
     assert!(!a.answer(&pending.id, true));
     assert_eq!(
         a.status(&pending.id, Some(&pending.cookie))["state"],
@@ -179,6 +182,7 @@ fn window_approval_access_and_grants_expire() {
         let token = tokens["access_token"].as_str().unwrap();
         assert!(a.check(token).is_some());
         a.access.get_mut(&hash(token)).unwrap().until -= ACCESS_LIFE;
+        a.expire();
         assert!(a.check(token).is_none());
         assert_eq!(refresh(&mut a, &tokens).0, 200);
         let g = a.saved.grants.last_mut().unwrap();

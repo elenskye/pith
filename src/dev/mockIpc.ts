@@ -523,20 +523,20 @@ const pithToolFamilies: PithToolsMatrix["families"] = [
   { slug: "other", label: "其他", seen: false, client: null },
 ];
 const pithToolRows: PithToolsMatrix["tools"] = ([
-  ["pith_save_note", "存笔记", true, 12],
-  ["pith_save_skill", "存技能", true, 0],
-  ["pith_skills", "技能", false, 0],
-  ["pith_save_chat", "存对话", true, 3],
-  ["pith_search", "搜 Studio 和原文", false, 28],
-  ["pith_read", "读一个点", false, 9],
-  ["pith_read_source", "读原文", false, 4],
-  ["pith_library_search", "搜文献库", false, 0],
-  ["pith_citation", "拿题录", false, 0],
-  ["pith_merge_notes", "合并笔记", true, 0],
-  ["pith_supersede", "标记取代", true, 0],
-  ["pith_unsorted_chats", "列未整理的旧对话", false, 0],
-] as const).map(([name, title, write, calls]) => ({
-  name, title, write, paid: false,
+  ["pith_save_note", "存笔记", 12],
+  ["pith_save_skill", "存技能", 0],
+  ["pith_skills", "读技能", 0],
+  ["pith_save_chat", "存对话", 3],
+  ["pith_search", "搜 Studio 和原文", 28],
+  ["pith_read", "读一个点", 9],
+  ["pith_read_source", "读原文", 4],
+  ["pith_library_search", "搜文献库", 0],
+  ["pith_citation", "拿题录", 0],
+  ["pith_merge_notes", "合并笔记", 0],
+  ["pith_supersede", "标记取代", 0],
+  ["pith_unsorted_chats", "列未整理的旧对话", 0],
+] as const).map(([name, title, calls]) => ({
+  name, title, paid: false,
   cells: pithToolFamilies.map(({ slug }) => ({ family: slug, enabled: true, calls: slug === "claude" ? calls : 0 })),
 }));
 const pithToolsMatrix = (): PithToolsMatrix => ({
@@ -562,21 +562,19 @@ const engineGroups: EngineToolsMatrix["groups"] = ([
 ] as const).map<EngineToolsMatrix["groups"][number]>(([engine, title, tools]) => ({
   engine, title,
   tools: tools.map(([name, title, calls]) => ({
-    name, title, paid: name === "pdf_mathpix", network: engine === "web" || name === "pdf_mathpix",
-    writes: name.endsWith("_edit") || name === "pdf_split" ? "new_bytes" : "none",
-    usd: name === "pdf_mathpix" ? 0.38 : 0,
+    name, title, paid: name === "pdf_mathpix",
     cells: engineCallers.map(({ id }, i) => {
       const locked = id === "pith" && (name === "web_fetch" || name === "web_find");
       const on = !locked && (id === "pith" ? engine !== "web" : name !== "pdf_mathpix");
-      return { caller: id, on, default: on, locked, calls: Math.floor(calls / (i + 1)), errors: 0 };
+      return { caller: id, on, locked, calls: Math.floor(calls / (i + 1)) };
     }),
   })),
 }));
 const engineToolsMatrix = (): EngineToolsMatrix => ({
   callers: engineCallers,
   groups: structuredClone(engineGroups),
-  services: [{ engine: "pdf", service: "Mathpix", spent: 0.38, limit: 20, ask_above: 3 }],
-  version: "1.3.0", warning: null, problem: null,
+  services: [{ engine: "pdf", service: "Mathpix", spent: 0.38, limit: 20 }],
+  warning: null, problem: null,
 });
 
 const savedNote: NotesLogRow = {
@@ -625,7 +623,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     for (const group of engineGroups) {
       for (const tool of group.tools) {
         for (const cell of tool.cells) {
-          if (!caller || cell.caller === caller) cell.on = cell.default;
+          if (!caller || cell.caller === caller) cell.on = !cell.locked && (cell.caller === "pith" ? group.engine !== "web" : tool.name !== "pdf_mathpix");
         }
       }
     }

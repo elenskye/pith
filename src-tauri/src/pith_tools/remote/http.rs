@@ -234,12 +234,14 @@ impl Http {
                     let (scheme, token) = h.split_once(' ')?;
                     scheme.eq_ignore_ascii_case("Bearer").then(|| token.trim())
                 });
-                let grant = match token {
-                    Some(t) => self.auth(state, |a| a.check(t))?,
+                let authorized = match token {
+                    Some(t) => self
+                        .auth(state, |a| a.check(t))?
+                        .map(|(grant, client)| (t, grant, client)),
                     None => None,
                 };
-                match grant {
-                    Some((grant, client)) => self.mcp(state, req, &grant, client),
+                match authorized {
+                    Some((token, grant, client)) => self.mcp(state, req, token, &grant, client),
                     None => {
                         let error = if token.is_some() {
                             ", error=\"invalid_token\""
@@ -258,7 +260,14 @@ impl Http {
         Ok(reply)
     }
 
-    fn mcp(&self, state: &AppState, req: &Req, grant: &str, mut client: Client) -> Reply {
+    fn mcp(
+        &self,
+        state: &AppState,
+        req: &Req,
+        token: &str,
+        grant: &str,
+        mut client: Client,
+    ) -> Reply {
         let session = req.header(SESSION);
         {
             let mut sessions = lock(&self.sessions);
@@ -310,6 +319,13 @@ impl Http {
             }
             match (valid, method, id) {
                 (true, Some(method), Some(id)) => {
+                    if method == "tools/call"
+                        && (!matches!(self.auth(state, |a| a.check(token)), Ok(Some((ref current, _))) if current == grant)
+                            || !self.active.load(Ordering::Acquire))
+                    {
+                        responses.push(mcp::error(id, -32000, "云端已关闭或授权已失效。"));
+                        continue;
+                    }
                     let params = &message["params"];
                     let result = mcp::request(
                         state,

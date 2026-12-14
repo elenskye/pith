@@ -138,6 +138,12 @@ fn specs_and_examples() {
     }
     let implemented: Vec<_> = IMPLEMENTED.iter().map(|entry| entry.0).collect();
     engine_core::tool::check_all(manifest(), &implemented).unwrap();
+    assert_eq!(spec("pith_skills").unwrap().title, "读技能");
+    for example in &spec("pith_read_source").unwrap().examples {
+        if let Some(passage) = example.args.get("passage") {
+            assert!(passage.as_str().is_some_and(|id| id.starts_with('P')));
+        }
+    }
     let (_dir, state) = fixture("pith-tools-examples", Mode::Off);
     example_data(&state);
     let ctx = context(&state);
@@ -193,6 +199,45 @@ fn specs_and_examples() {
     let hits = call("pith_search", &json!({"q":"抽样","limit":2}), &ctx).unwrap();
     assert_eq!(hits.data["hits"][0]["kind"], "note");
     assert_eq!(hits.data["hits"][1]["via"], "keyword");
+}
+
+#[test]
+fn read_source_keeps_focus_and_resumes_at_next_passage() {
+    let (_dir, state) = fixture("pith-read-continuation", Mode::Off);
+    let (material, ids) = state.with_db(|c| {
+        let kb = store::kb_create(c, "研究", "", NOW)?;
+        let material = store::material_add(c, &store::Material {
+            kb, kind: "note".into(), title: "长章".into(), ..Default::default()
+        }, NOW)?.id;
+        let blocks = ["长".repeat(read::CHAPTER_BUDGET + 100), "目标段。".into(), "最后一段。".into()]
+            .map(|text| passages::Block {
+                role: "body".into(), unit_key: "1".into(), unit_label: "第一章".into(),
+                text, ..Default::default()
+            });
+        passages::write(c, material, &blocks)?;
+        let ids: Vec<_> = passages::all(c, material)?.iter().map(|p| format!("P{}", p.id)).collect();
+        Ok((material, ids))
+    }).unwrap();
+    let ctx = context(&state);
+    let read = |args| call("pith_read_source", &args, &ctx).unwrap();
+    let focused = read(json!({"passage": ids[1]}));
+    assert!(focused.text.contains(&format!("[{}]", ids[1])));
+    assert!(!focused.text.contains(&format!("[{}]", ids[0])));
+
+    let first = read(json!({"material": material, "chapter": "第一章"}));
+    assert!(first.text.contains(&format!("[{}]", ids[0])));
+    assert!(!first.text.contains(&format!("[{}]", ids[1])));
+    assert_eq!(first.data["next_passage"], ids[1]);
+    assert!(first.text.contains("next_passage") && first.text.contains("chapter"));
+    let mut spec = spec("pith_read_source").unwrap().clone();
+    spec.params = spec.result_schema.clone();
+    spec.prepare_args(&first.data).unwrap();
+
+    let rest = read(json!({"passage": first.data["next_passage"], "scope": "chapter"}));
+    assert!(!rest.text.contains(&format!("[{}]", ids[0])));
+    assert!(rest.text.contains(&format!("[{}]", ids[1])));
+    assert!(rest.text.contains(&format!("[{}]", ids[2])));
+    assert!(rest.data.get("next_passage").is_none());
 }
 
 #[test]
@@ -266,7 +311,7 @@ fn writes_log_once_and_undo_restores_bytes() {
     let keep_id = keep["id"].as_str().unwrap();
     let drop_id = drop["id"].as_str().unwrap();
     let linked = studio.notes().join("另一个记录.md");
-    fs::write(&linked, format!("---\nclaim: 另一个记录\nsupersedes: {drop_id}\n---\n链接 [[简单抽样|原说法]] [[{drop_id}]] [[分层抽样]]\n")).unwrap();
+    fs::write(&linked, format!("---\nclaim: 另一个记录\nsupersedes: {drop_id}\n---\n链接 [[简单抽样|原说法]] [[{drop_id}]] [[分层抽样]] [[Notes/简单抽样#结论]] [[Notes/简单抽样.md|全名]] [[{drop_id}#依据]]\n")).unwrap();
 
     check(
         &ctx,
@@ -317,7 +362,9 @@ fn writes_log_once_and_undo_restores_bytes() {
         notes::markdown::yaml(head).unwrap()["supersedes"].as_str(),
         Some(keep_id)
     );
-    assert!(rewritten.contains(&format!("[[合并抽样|原说法]] [[{keep_id}]] [[合并抽样]]")));
+    assert!(rewritten.contains(&format!(
+        "[[合并抽样|原说法]] [[{keep_id}]] [[合并抽样]] [[Notes/合并抽样#结论]] [[Notes/合并抽样.md|全名]] [[{keep_id}#依据]]"
+    )));
     assert!(!studio.root.join(drop_path).exists());
     assert!(crate::studio_watch::self_write(&studio, drop_path, None));
 
@@ -461,23 +508,21 @@ fn chat_summaries_use_global_ids_and_update_with_undo() {
         &format!("saved: \"{old_saved}\""),
     );
     fs::write(&old, &previous).unwrap();
-    fs::write(studio.chats("Claude").join("2000-01-02 新标题.md"), "占用").unwrap();
-    let renamed = save(json!({
+    let by_link = save(json!({
         "title": "新标题", "summary": "补充试访结果。", "model": "认不出的模型",
         "link": "https://example.org/chats/1"
     }))
     .unwrap();
     assert_eq!(
-        renamed.data,
+        by_link.data,
         json!({
-            "id": id, "path": "Chats/Claude/2000-01-02 新标题 (2).md",
+            "id": id, "path": initial.data["path"],
             "duplicate": false, "updated": true, "warnings": []
         })
     );
-    assert!(renamed.text.starts_with(&format!("已更新对话 {id} · ")));
-    assert!(!old.exists());
-    let new = studio.abs(renamed.data["path"].as_str().unwrap()).unwrap();
-    let text = fs::read_to_string(&new).unwrap();
+    assert!(by_link.text.starts_with(&format!("已更新对话 {id} · ")));
+    let text = fs::read_to_string(&old).unwrap();
+    assert!(text.contains("title: \"新标题\"\n"));
     assert!(text.contains(&format!("saved: \"{old_saved}\"\nupdated: ")));
     assert!(text.contains("model: \"unknown\"\n"));
     // 这次没给的 started 沿用旧的，写出的笔记新旧合在一起
@@ -490,15 +535,15 @@ fn chat_summaries_use_global_ids_and_update_with_undo() {
     );
     notes::log_undo(&state.paths.root, &studio, &log.entry.id).unwrap();
     assert_eq!(fs::read_to_string(&old).unwrap(), previous);
-    assert!(!new.exists());
 
     let update = json!({
-        "id": id, "title": "抽样/讨论", "summary": "改按编号更新。", "model": MODEL,
+        "id": id, "title": "按编号改标题", "summary": "改按编号更新。", "model": MODEL,
         "link": "https://example.org/chats/2"
     });
     let by_id = save(update.clone()).unwrap();
     assert_eq!(by_id.data["path"], initial.data["path"]);
     assert_eq!(by_id.data["updated"], true);
+    assert!(fs::read_to_string(&old).unwrap().contains("title: \"按编号改标题\"\n"));
     assert_eq!(save(update).unwrap().data, by_id.data);
     let dup = save(json!({"title":"别的标题","summary":"改按编号更新。","model":MODEL})).unwrap();
     assert_eq!(dup.data["id"], id);
@@ -532,6 +577,58 @@ fn chat_summaries_use_global_ids_and_update_with_undo() {
 }
 
 #[test]
+fn chat_ids_are_not_reused_after_undo_or_deletion() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (_dir, state) = fixture("pith-chat-serial", Mode::Off);
+    let studio = state.studio();
+    let ctx = context(&state);
+    let day = crate::text::local_day(&crate::text::now_iso()).replace('-', "");
+    let save = |summary| call("pith_save_chat", &json!({
+        "title": "抽样对话", "summary": summary, "model": MODEL
+    }), &ctx).unwrap().data;
+    let first = save("第一次存。");
+    assert_eq!(first["id"], format!("c-{day}-0001"));
+    let log = notes::log_list(&studio, 1).unwrap().pop().unwrap();
+    notes::log_undo(&state.paths.root, &studio, &log.entry.id).unwrap();
+    assert!(!studio.root.join(first["path"].as_str().unwrap()).exists());
+
+    let second = save("撤回后另存。");
+    assert_eq!(second["id"], format!("c-{day}-0002"));
+    fs::remove_file(studio.root.join(second["path"].as_str().unwrap())).unwrap();
+    assert_eq!(save("删除后另存。")["id"], format!("c-{day}-0003"));
+}
+
+#[test]
+fn chat_updates_reject_links_to_other_chats() {
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (_dir, state) = fixture("pith-chat-link-conflict", Mode::Off);
+    let studio = state.studio();
+    let ctx = context(&state);
+    let first = call("pith_save_chat", &json!({
+        "title": "先存对话", "summary": "第一份摘要。", "model": MODEL,
+        "link": "https://example.org/chats/first"
+    }), &ctx).unwrap();
+    for (index, family) in ["Claude", "Gemini"].into_iter().enumerate() {
+        let path = format!("Chats/{family}/链接已有归属.md");
+        let link = format!("https://example.org/chats/{index}");
+        fs::write(studio.root.join(&path), format!("---\nlink: {link}\n---\n另一份摘要。")).unwrap();
+        let before = tracked(&studio);
+        let error = call("pith_save_chat", &json!({
+            "id": first.data["id"], "title": "改了标题", "summary": "更新摘要。",
+            "model": MODEL, "link": link
+        }), &ctx).unwrap_err();
+        assert_eq!(error.kind, "rejected");
+        assert!(error.message.contains(&path));
+        assert_eq!(tracked(&studio), before);
+        assert_eq!(notes::log_list(&studio, 10).unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn skills_list_and_read_only_real_files() {
     use std::os::unix::fs::symlink;
     let (dir, state) = fixture("pith-skills", Mode::Off);
@@ -540,6 +637,8 @@ fn skills_list_and_read_only_real_files() {
     let ctx = context(&state);
     let folder = root.join("pith-curate");
     let content = fs::read_to_string(folder.join("SKILL.md")).unwrap();
+    assert!(content.contains("把交回的 `next_offset` 填进下次的 `offset`"));
+    assert!(content.contains("[[Chats/Claude/2026-12-13 标题]]"));
     fs::create_dir(folder.join("references")).unwrap();
     fs::write(folder.join("references/outline.md"), "提纲").unwrap();
     symlink(folder.join("SKILL.md"), folder.join("linked.md")).unwrap();
@@ -548,10 +647,24 @@ fn skills_list_and_read_only_real_files() {
     symlink(folder.join("SKILL.md"), root.join("linked-file/SKILL.md")).unwrap();
     fs::create_dir(root.join(".hidden")).unwrap();
     fs::write(root.join(".hidden/SKILL.md"), "隐藏").unwrap();
+    for (name, content) in [
+        ("aa-broken-utf8", &b"\xff"[..]),
+        ("aa-broken-yaml", &b"---\nname: [unclosed\n---\nbody"[..]),
+        ("aa-unclosed-header", &b"---\nname: aa-unclosed-header\nbody"[..]),
+        ("aa-bad-name", &b"---\nname: UpperCase\n---\nbody"[..]),
+        ("UpperCase", &b"---\nname: lowercase\n---\nbody"[..]),
+    ] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join(name).join("SKILL.md"), content).unwrap();
+    }
+    for (name, size) in [("aa-too-large", 64 * 1024 + 1), ("z-at-limit", 64 * 1024)] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join(name).join("SKILL.md"), "a".repeat(size)).unwrap();
+    }
 
     let skills = call("pith_skills", &json!({}), &ctx).unwrap();
     let list = skills.data["skills"].as_array().unwrap();
-    assert_eq!(list.len(), 2);
+    assert_eq!(list.len(), 3);
     assert_eq!(list[0]["name"], "pith-curate");
     assert_eq!(list[0]["title"], "整理脉");
     assert!(
@@ -562,6 +675,11 @@ fn skills_list_and_read_only_real_files() {
     );
     assert_eq!(list[0]["path"], "Skills/pith-curate/SKILL.md");
     assert_eq!(list[1]["name"], "pith-scripts");
+    assert_eq!(list[2]["name"], "z-at-limit");
+    for item in list {
+        let read = call("pith_skills", &json!({"name":item["name"]}), &ctx).unwrap();
+        assert_eq!(read.data["path"], item["path"]);
+    }
     assert!(skills.text.starts_with("- pith-curate · 整理脉："));
     assert!(skills.text.ends_with("读全文用 pith_skills，name=<名字>"));
     let read = call("pith_skills", &json!({"name":"pith-curate"}), &ctx).unwrap();
@@ -574,7 +692,11 @@ fn skills_list_and_read_only_real_files() {
     );
     for (name, error) in [
         ("../pith-curate", "invalid_args"),
+        ("UpperCase", "invalid_args"),
         ("linked-skill", "not_found"),
+        ("aa-broken-utf8", "not_found"),
+        ("aa-broken-yaml", "not_found"),
+        ("aa-too-large", "not_found"),
         ("missing", "not_found"),
     ] {
         assert_eq!(
@@ -618,7 +740,10 @@ fn invalid_arguments_and_unsafe_read_paths() {
         ("pith_save_chat", json!({"title": ".../","summary":"对话","model":MODEL})),
         ("pith_save_chat", json!({"title": "标题","summary":" \n\t","model":MODEL})),
         ("pith_save_chat", json!({"title": "标题","summary":"对话","model":MODEL,"started":"昨天"})),
+        ("pith_save_chat", json!({"title": "标题","summary":"对话","model":MODEL,"started":"now"})),
+        ("pith_save_chat", json!({"title": "标题","summary":"对话","model":MODEL,"started":"2026-02-29T09:10:00Z"})),
         ("pith_save_chat", json!({"title": "标题","summary":"对话","model":MODEL,"link":"https://example.org/a b"})),
+        ("pith_save_chat", json!({"title": "标题","summary":"对话","model":MODEL,"link":"https://"})),
         ("pith_save_chat", json!({"title": "标题","summary":"对话","model":MODEL,"notes":["n-1-1"]})),
         ("pith_search", json!({"q":"抽样","limit":31})),
         ("pith_read", json!({"target":"Notes/外面.md","limit":40001})),
@@ -627,7 +752,7 @@ fn invalid_arguments_and_unsafe_read_paths() {
     ] {
         assert_eq!(call(tool, &args, &ctx).unwrap_err().kind, "invalid_args");
     }
-    for summary in ["字".repeat(3001), "word ".repeat(2001)] {
+    for summary in ["字".repeat(3001), "a ".repeat(2001), "1".repeat(8001)] {
         let args = json!({"title":"标题","summary":summary,"model":MODEL});
         assert_eq!(call("pith_save_chat", &args, &ctx).unwrap_err().kind, "rejected");
     }
@@ -723,6 +848,40 @@ fn unsorted_chats_ignore_note_links_and_page_by_chars() {
     assert_eq!(page.data["content"], "😀和");
     assert_eq!(page.data["next_offset"], offset + 2);
     assert!(page.text.contains("继续用 pith_read"));
+}
+
+#[test]
+fn unsorted_chats_resolve_links_across_folders() {
+    let (_dir, state) = fixture("pith-unsorted-link-paths", Mode::Off);
+    let studio = state.studio();
+    let ctx = context(&state);
+    fs::create_dir(studio.chats("Gemini").join("归档")).unwrap();
+    for path in [
+        "Claude/按路径.md",
+        "Claude/按短名.md",
+        "Claude/同名.md",
+        "Gemini/归档/同名.md",
+        "Claude/同名可区分.md",
+        "Gemini/归档/同名可区分.md",
+    ] {
+        fs::write(studio.root.join("Chats").join(path), "对话。\n").unwrap();
+    }
+    fs::write(
+        studio.notes().join("Links.md"),
+        "[[Chats/Claude/按路径.md#讨论|按路径]] [[按短名#讨论]] [[同名|有歧义]]\n\
+         [[同名可区分]] [[Chats/Gemini/归档/同名可区分#结论|仅 Gemini]]",
+    ).unwrap();
+
+    for (family, expected) in [
+        ("claude", vec!["Chats/Claude/同名.md", "Chats/Claude/同名可区分.md"]),
+        ("gemini", vec!["Chats/Gemini/归档/同名.md"]),
+    ] {
+        let out = call("pith_unsorted_chats", &json!({"family": family}), &ctx).unwrap();
+        let mut paths: Vec<_> = out.data["chats"].as_array().unwrap().iter()
+            .map(|chat| chat["path"].as_str().unwrap()).collect();
+        paths.sort_unstable();
+        assert_eq!(paths, expected);
+    }
 }
 
 #[test]

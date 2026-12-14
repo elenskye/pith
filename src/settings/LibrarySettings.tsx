@@ -42,7 +42,7 @@ export function LibrarySettings({ onDone }: { onDone: () => void }) {
 
 const folderName = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;
 
-/** 盯着的文件夹：Pith 开着时每 20 秒看一遍第一层，新的 PDF 进入库队列（Rust 的 import/watch.rs）；默认一个都不盯 */
+/** 盯着的文件夹：Pith 开着时盯着第一层（文件监听，放稳几秒后），新的 PDF 进入库队列（Rust 的 import/watch.rs）；默认一个都不盯 */
 function WatchFolders() {
   const ui = useUi();
   const qc = useQueryClient();

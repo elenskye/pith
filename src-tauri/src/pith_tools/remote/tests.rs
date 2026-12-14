@@ -3,13 +3,20 @@ use crate::local::Mode;
 use crate::pith_tools::tests::fixture;
 
 #[test]
-fn production_only_with_default_data() {
-    assert!(named_tunnel(false, false));
-    assert!(!named_tunnel(true, false));
-    assert!(!named_tunnel(false, true));
-    assert!(!named_tunnel(true, true));
-    assert!(!Remote::new("/nowhere".into(), false, false).real);
-    assert_eq!(Remote::new("/nowhere".into(), true, false).port, 8776);
+fn development_uses_the_local_port() {
+    let remote = Remote::new("/nowhere".into());
+    assert!(!remote.real);
+    assert_eq!(remote.port, DEV_PORT);
+}
+
+#[test]
+fn tunnel_pid_write_failure_is_reported() {
+    let dir = crate::db::tests::temp_dir("remote-pid-write");
+    std::fs::create_dir(dir.join(PID_FILE)).unwrap();
+    let (_stop, stopped) = mpsc::channel();
+    let status = Mutex::new(Status::Starting);
+    let result = cloud_command("/bin/sleep", &["60"], &stopped, Some((&dir, &status)));
+    assert!(result.err().unwrap().contains("隧道 PID 写不进去"));
 }
 
 #[test]

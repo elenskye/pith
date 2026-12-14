@@ -6,11 +6,11 @@ mod tests;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write as _};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use serde::Serialize;
 use serde_json::json;
@@ -38,15 +38,33 @@ pub(crate) struct WriteGuard {
 impl WriteGuard {
     pub(crate) fn take(studio: &Studio) -> Result<Self, String> {
         let local = WRITING.lock().map_err(|_| "Studio 暂不能写，请重开 Pith。")?;
+        let file = Self::open_lock(studio)?;
+        flock(&file, libc::LOCK_EX).map_err(|e| format!("Studio 写锁拿不到：{e}"))?;
+        Ok(Self { _file: file, _local: local })
+    }
+
+    pub(crate) fn try_take(studio: &Studio) -> Result<Option<Self>, String> {
+        let local = match WRITING.try_lock() {
+            Ok(local) => local,
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Poisoned(_)) => return Err("Studio 暂不能写，请重开 Pith。".into()),
+        };
+        let file = Self::open_lock(studio)?;
+        match flock(&file, libc::LOCK_EX | libc::LOCK_NB) {
+            Ok(()) => Ok(Some(Self { _file: file, _local: local })),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(None),
+            Err(e) => Err(format!("Studio 写锁拿不到：{e}")),
+        }
+    }
+
+    fn open_lock(studio: &Studio) -> Result<File, String> {
         let dir = studio.root.join(".pith");
         fs::create_dir_all(&dir).map_err(crate::common::err)?;
         if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
             return Err("Studio 的 .pith 请用实际文件夹。".into());
         }
-        let file = OpenOptions::new().create(true).truncate(false).write(true)
-            .custom_flags(libc::O_NOFOLLOW).open(dir.join("write.lock")).map_err(crate::common::err)?;
-        flock(&file, libc::LOCK_EX).map_err(|e| format!("Studio 写锁拿不到：{e}"))?;
-        Ok(Self { _file: file, _local: local })
+        OpenOptions::new().create(true).truncate(false).write(true)
+            .custom_flags(libc::O_NOFOLLOW).open(dir.join("write.lock")).map_err(crate::common::err)
     }
 }
 
@@ -84,20 +102,29 @@ pub struct Saved {
     pub(crate) changed: Vec<String>,
 }
 
-pub fn save(data: &Path, studio: &Studio, text: &str, client: &str, model: &str) -> Result<Saved, String> {
-    save_draft(data, studio, Draft::from_markdown(text)?, client, model)
-}
-
-pub fn save_draft(data: &Path, studio: &Studio, draft: Draft, client: &str, model: &str) -> Result<Saved, String> {
-    write(data, studio, Edit::Save(None), draft, client, model, None).map_err(EditError::message)
-}
-
-pub fn update(data: &Path, studio: &Studio, id: &str, text: &str, client: &str, model: &str) -> Result<Saved, String> {
-    update_draft(data, studio, id, Draft::from_markdown(text)?, client, model)
-}
-
-pub fn update_draft(data: &Path, studio: &Studio, id: &str, draft: Draft, client: &str, model: &str) -> Result<Saved, String> {
-    write(data, studio, Edit::Save(Some(id)), draft, client, model, None).map_err(EditError::message)
+/// 调用方持有 Studio 写锁；删除和撤回文件都不退回编号。
+pub(crate) fn next_serial(studio: &Studio, prefix: &str, day: &str, on_disk_max: u32) -> Result<u32, String> {
+    let path = studio.root.join(".pith/ids.json");
+    // 坏了的当没有（磁盘上的最大号兜底）；编号带日期，过去的日子不留
+    let mut ids: BTreeMap<String, u32> = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&path) {
+        Ok(file) => serde_json::from_reader(file).unwrap_or_default(),
+        Err(e) if e.kind() == ErrorKind::NotFound => BTreeMap::new(),
+        Err(e) => return Err(format!("读不了 Studio 编号：{e}")),
+    };
+    ids.retain(|key, _| key.rsplit('-').next().is_some_and(|d| d >= day));
+    let key = format!("{prefix}-{day}");
+    let number = ids.get(&key).copied().unwrap_or(0).max(on_disk_max).checked_add(1)
+        .ok_or("Studio 编号已用完。")?;
+    ids.insert(key, number);
+    let bytes = serde_json::to_vec(&ids).map_err(crate::common::err)?;
+    let tmp = path.with_extension(format!("{}.tmp", crate::common::new_uid()?));
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)
+        .map_err(|e| format!("存不了 Studio 编号：{e}"))?;
+    file.write_all(&bytes).and_then(|_| fs::rename(&tmp, &path)).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("存不了 Studio 编号：{e}")
+    })?;
+    Ok(number)
 }
 
 pub(crate) fn id_parts(id: &str) -> Option<(&str, u32)> {
@@ -235,15 +262,6 @@ impl From<&str> for EditError {
     fn from(reason: &str) -> Self { reason.to_string().into() }
 }
 
-impl EditError {
-    fn message(self) -> String {
-        match self {
-            Self::Missing => "找不到笔记，请核对编号。".into(),
-            Self::Rejected(reason) | Self::Failed(reason) => reason,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum Edit<'a> {
     Save(Option<&'a str>),
@@ -252,10 +270,6 @@ pub(crate) enum Edit<'a> {
 
 pub(crate) fn store(data: &Path, studio: &Studio, edit: Edit<'_>, text: &str, client: &str, model: &str, local: &LocalModels) -> Result<Saved, EditError> {
     let draft = Draft::from_markdown(text).map_err(EditError::Rejected)?;
-    write(data, studio, edit, draft, client, model, Some(local))
-}
-
-fn write(data: &Path, studio: &Studio, edit: Edit<'_>, draft: Draft, client: &str, model: &str, local: Option<&LocalModels>) -> Result<Saved, EditError> {
     let mut warnings = validate(&draft).map_err(EditError::Rejected)?;
     let claim = draft.claim.trim();
     let as_of = draft.as_of.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -296,8 +310,9 @@ fn write(data: &Path, studio: &Studio, edit: Edit<'_>, draft: Draft, client: &st
         (id.to_string(), created.to_string(), edits, Some(old.path.clone()), target, if dropped.is_some() { "merge" } else { "update" })
     } else {
         let day = updated[..10].replace('-', "");
-        let number = notes.iter().filter_map(|note| id_parts(note.id.as_deref()?))
-            .filter(|(d, _)| *d == day).map(|(_, n)| n).max().unwrap_or(0) + 1;
+        let on_disk_max = notes.iter().filter_map(|note| id_parts(note.id.as_deref()?))
+            .filter(|(d, _)| *d == day).map(|(_, n)| n).max().unwrap_or(0);
+        let number = next_serial(studio, "n", &day, on_disk_max)?;
         if number > 9999 {
             return Err("今天的笔记编号已用完，请明天再存。".into());
         }
@@ -318,12 +333,27 @@ fn write(data: &Path, studio: &Studio, edit: Edit<'_>, draft: Draft, client: &st
     let drop_id = dropped.and_then(|n| n.id.as_deref());
     if renamed.is_some() || dropped.is_some() {
         let new_name = target.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        // 带路径的写法（`Notes/…`，带不带 `.md`）、带锚点的写法一起改
+        let rel = |p: &Path| studio.rel(p).map(|r| r.strip_suffix(".md").unwrap_or(&r).to_string());
+        let new_rel = rel(&target).unwrap_or_default();
+        let old_rels: Vec<String> = old.iter().filter(|p| **p != target).chain(dropped.map(|n| &n.path)).filter_map(|p| rel(p)).collect();
         for other in notes.iter().filter(|n| Some(&n.path) != old.as_ref() && dropped.is_none_or(|d| d.path != n.path)) {
             let mut text = fs::read_to_string(&other.path).map_err(crate::common::err)?;
             let (head, body) = split_head(&text).unwrap_or(("", &text));
             let offset = text.len() - body.len();
             let links: Vec<_> = wiki_links(body).filter_map(|link| match link.target {
-                LinkTarget::File(name) if Some(name) == renamed || Some(name) == drop_stem => Some((link.target_range, new_name)),
+                LinkTarget::File(name) => {
+                    let file = name.split_once('#').map_or(name, |(file, _)| file).trim_end();
+                    let file = file.strip_suffix(".md").unwrap_or(file);
+                    let range = link.target_range.start..link.target_range.start + file.len();
+                    if Some(file) == renamed || Some(file) == drop_stem {
+                        Some((range, new_name))
+                    } else if old_rels.iter().any(|r| r == file) {
+                        Some((range, new_rel.as_str()))
+                    } else {
+                        (Some(file) == drop_id).then_some((range, id.as_str()))
+                    }
+                }
                 LinkTarget::Id(name) if Some(name) == drop_id => Some((link.target_range, id.as_str())),
                 _ => None,
             }).collect();
@@ -350,17 +380,9 @@ fn write(data: &Path, studio: &Studio, edit: Edit<'_>, draft: Draft, client: &st
     let path = studio.rel(&target).ok_or("笔记位置不在 Studio。")?;
     let entry = LogEntry { id: crate::common::new_uid()?, at, action: action.into(), kind: "note".into(),
         path: path.clone(), note: Some(id.clone()), title: claim.into(), client: client.into(), model, deleted: false, round: None, undoes: None, hashes: Default::default() };
-    let indexed = commit_files(data, studio, &dir, &writes, entry, local.is_some())?;
+    let indexed = commit_files(data, studio, &dir, &writes, entry, true)?;
     drop(guard);
     let similar = indexed.map(|c| {
-        let detected;
-        let local = match local {
-            Some(local) => local,
-            None => {
-                detected = LocalModels::detect(studio.llm());
-                &detected
-            }
-        };
         let vectors = studio_index::fill(&c, studio, local, Some(&path), false)?;
         studio_index::similar(&c, studio, &path, vectors)
     }).transpose().unwrap_or_else(|e| {
@@ -438,12 +460,23 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
             }
             if change.text.is_some() {
                 fs::create_dir_all(change.target.parent().unwrap())?;
-                fs::rename(stage.join(format!("new-{i}")), &change.target)?;
+                let new = stage.join(format!("new-{i}"));
+                if change.old.as_ref() == Some(&change.target) {
+                    fs::rename(new, &change.target)?;
+                } else if let Err(e) = fs::hard_link(&new, &change.target) {
+                    // 不支持硬链接的盘（exFAT、网盘）：先看没有同名的再挪过去
+                    if e.kind() == ErrorKind::AlreadyExists || fs::symlink_metadata(&change.target).is_ok() {
+                        return Err(ErrorKind::AlreadyExists.into());
+                    }
+                    fs::rename(new, &change.target)?;
+                }
             }
             applied += 1;
         }
         Ok::<(), std::io::Error>(())
-    })().map_err(|e| format!("写不了文件：{e}")).and_then(|()| {
+    })().map_err(|e| {
+        if e.kind() == ErrorKind::AlreadyExists { "目标文件已存在，请重试。".into() } else { format!("写不了文件：{e}") }
+    }).and_then(|()| {
         let planned: HashSet<_> = writes.iter().flat_map(|w| w.old.iter().chain([&w.target]))
             .filter_map(|p| p.strip_prefix(dir).ok()?.to_str()).collect();
         entry.round = shot.as_ref().and_then(undo::StudioWrite::capture).filter(|r| {
@@ -487,12 +520,6 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
         eprintln!("文件没建好索引：{e}");
     }
     Ok(indexed.ok())
-}
-
-/// 查已经建好索引的笔记，交回相近笔记的编号。
-pub fn similar(data: &Path, studio: &Studio, path: &str) -> Result<Vec<String>, String> {
-    let c = studio_index::open(data)?;
-    studio_index::similar(&c, studio, path, true)
 }
 
 #[tauri::command(async)]

@@ -29,7 +29,7 @@ pub(super) fn read_source(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         around: args["around"].as_i64().unwrap(),
         translation: args["translation"].as_bool().unwrap(),
     };
-    let text = ctx
+    let (text, next_passage) = ctx
         .state
         .with_db(|c| read::read_with_pages(c, &req))
         .map_err(|reason| {
@@ -45,6 +45,9 @@ pub(super) fn read_source(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     }
     if let Some(id) = material {
         data["material"] = id.into();
+    }
+    if let Some(id) = next_passage {
+        data["next_passage"] = format!("P{id}").into();
     }
     Ok(Out { data, text })
 }

@@ -4,9 +4,10 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle, TriangleAlert } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
 import { api } from "@/shared/ipc";
 import { INK_READY } from "@/shared/theme";
-import { UiProvider, useUi } from "@/shared/ui";
+import { AFTER_CHANGE, UiProvider, useUi } from "@/shared/ui";
 import { ReadContext, ReadFileContext } from "@/reader/useRead";
 import { MetadataProvider } from "@/metadata/MetadataProvider";
 import { NavContext, type ChatTarget, type Draft, type LibRequest, type Nav, type Screen, type SetSection } from "@/app/nav";
@@ -211,6 +212,19 @@ function Shell() {
     window.addEventListener("wheel", onWheel, { passive: true });
     return () => window.removeEventListener("wheel", onWheel);
   }, [reading]);
+
+  // 后台入库（盯着的文件夹、原件扫描）随时会改库：在哪一屏都记下，回到文献库看到的是新的
+  useEffect(() => {
+    const offs = [
+      listen("intake-changed", () => void qc.invalidateQueries({ queryKey: ["intake"] })),
+      listen("library-changed", () => {
+        for (const k of AFTER_CHANGE) void qc.invalidateQueries({ queryKey: [k] });
+      }),
+    ];
+    return () => {
+      for (const off of offs) void off.then((f) => f()).catch(() => {});
+    };
+  }, [qc]);
 
   // 文献库附件上「解析成文本」存好后、点「打开书」、⌘K 里点一本书：打开那本书
   useEffect(() => {

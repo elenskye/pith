@@ -1,10 +1,13 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use rusqlite::params;
 use serde_json::{Value, json};
+use tauri::Url;
 
 use super::{Ctx, Failure, Family, Out};
 use crate::chat::handbook;
@@ -78,8 +81,11 @@ pub(super) fn save_skill(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 }
 
 pub(super) fn skills(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    use crate::plugins::{SKILL_MAX, parse};
+    use crate::project::skills::valid_name;
+
     let name = args["name"].as_str();
-    if name.is_some_and(|name| !crate::project::skills::valid_name(name)) {
+    if name.is_some_and(|name| !valid_name(name)) {
         return Err(Failure::Invalid(
             "技能名限 64 个小写字母、数字或连字符".into(),
         ));
@@ -90,32 +96,37 @@ pub(super) fn skills(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         .lock()
         .map_err(|_| "Studio 暂不能读，请重开 Pith。".to_string())?;
     let mut skills = Vec::new();
+    let mut seen = HashSet::new();
     if let Some((root, _)) = studio_index::current(&studio, "Skills")
         .map_err(err)?
         .filter(|(_, m)| m.is_dir())
     {
-        let mut dirs = fs::read_dir(root)
-            .map_err(err)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(err)?;
+        let mut dirs: Vec<_> = fs::read_dir(root).map_err(err)?.filter_map(Result::ok).collect();
         dirs.sort_by_key(|entry| entry.file_name());
         for entry in dirs {
             let folder = entry.file_name();
-            let Some(folder) = folder.to_str().filter(|folder| !folder.starts_with('.')) else {
+            let Some(folder) = folder.to_str().filter(|folder| valid_name(folder)) else {
                 continue;
             };
-            if !entry.file_type().map_err(err)?.is_dir() {
+            let path = format!("Skills/{folder}/SKILL.md");
+            let Ok(Some((file, meta))) = studio_index::current(&studio, &path) else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() > SKILL_MAX {
                 continue;
             }
-            let path = format!("Skills/{folder}/SKILL.md");
-            let Some((file, _)) = studio_index::current(&studio, &path)
-                .map_err(err)?
-                .filter(|(_, m)| m.is_file())
-            else {
+            let mut content = String::new();
+            if fs::File::open(&file)
+                .and_then(|f| f.take(SKILL_MAX + 1).read_to_string(&mut content))
+                .is_err()
+                || content.len() as u64 > SKILL_MAX
+                || split_head(&content).and_then(|(head, _)| yaml(head)).is_err()
+            {
                 continue;
-            };
-            let content = fs::read_to_string(&file).map_err(err)?;
-            let Some(skill) = crate::plugins::parse(&content, folder, "user", None) else {
+            }
+            let Some(skill) = parse(&content, folder, "user", None)
+                .filter(|skill| valid_name(&skill.name))
+            else {
                 continue;
             };
             if name == Some(skill.name.as_str()) {
@@ -150,7 +161,9 @@ pub(super) fn skills(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
                     data: json!({ "name": skill.name, "path": path, "content": content, "files": files }),
                 });
             }
-            skills.push((skill, path));
+            if name.is_none() && seen.insert(skill.name.clone()) {
+                skills.push((skill, path));
+            }
         }
     }
     if name.is_some() {
@@ -186,7 +199,11 @@ fn trim_blank_lines(text: &str) -> &str {
 
 pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let title = args["title"].as_str().unwrap().trim();
-    let summary = trim_blank_lines(args["summary"].as_str().unwrap());
+    let raw_summary = args["summary"].as_str().unwrap();
+    if raw_summary.chars().count() > 8000 {
+        return Err(Failure::Rejected("摘要超过硬上限 8000 个字符，请精简。".into()));
+    }
+    let summary = trim_blank_lines(raw_summary);
     let model = model_name(args["model"].as_str().unwrap());
     let started = args["started"].as_str();
     let link = args["link"].as_str();
@@ -210,20 +227,38 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         ));
     }
     if let Some(started) = started {
+        static ISO: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?x)\A
+                [0-9]{4}-[0-9]{2}-[0-9]{2}
+                (?:T(?:[01][0-9]|2[0-3]):[0-5][0-9]
+                    (?::[0-5][0-9](?:\.[0-9]+)?)?
+                    (?:Z|[+-][0-9]{2}:[0-5][0-9])?
+                )?\z").unwrap()
+        });
+        let invalid = || Failure::Invalid("started 请填写 ISO 8601 时间".into());
+        if !ISO.is_match(started) {
+            return Err(invalid());
+        }
         let c = rusqlite::Connection::open_in_memory().map_err(err)?;
-        let time: Option<f64> = c
-            .query_row("SELECT julianday(?1)", [started], |r| r.get(0))
+        let valid: bool = c
+            .query_row(
+                "SELECT COALESCE(date(substr(?1, 1, 10), '+0 days') = substr(?1, 1, 10), 0)
+                        AND julianday(?1) IS NOT NULL",
+                [started],
+                |r| r.get(0),
+            )
             .map_err(err)?;
-        if time.is_none() {
-            return Err(Failure::Invalid("started 请填写 ISO 8601 时间".into()));
+        if !valid {
+            return Err(invalid());
         }
     }
     if link.is_some_and(|link| {
         !(link.starts_with("http://") || link.starts_with("https://"))
             || link.contains(char::is_whitespace)
+            || !Url::parse(link).is_ok_and(|url| url.has_host())
     }) {
         return Err(Failure::Invalid(
-            "link 须以 http:// 或 https:// 开头，不能含空白".into(),
+            "link 须为含主机名的 http 或 https 网址，不能含空白".into(),
         ));
     }
     for id in &note_ids {
@@ -271,9 +306,11 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let at = text::now_iso();
     let updated = notes::local_minute(&at)?;
     let day = updated[..10].replace('-', "");
-    let mut max_number = 0;
+    let mut on_disk_max = 0;
     let mut existing = None;
     let mut other_family = false;
+    let check_link_owner = requested_id.is_some() && link.is_some();
+    let mut link_owners = Vec::new();
     let mut files = BTreeMap::new();
     studio_index::collect(&studio, "Chats", &mut files).map_err(err)?;
     for (path, (file, _)) in files {
@@ -290,7 +327,11 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             && number.len() == 4
             && number.bytes().all(|b| b.is_ascii_digit())
         {
-            max_number = max_number.max(number.parse::<u32>().unwrap());
+            on_disk_max = on_disk_max.max(number.parse::<u32>().unwrap());
+        }
+        let same_link = link.is_some() && fields["link"].as_str() == link;
+        if check_link_owner && same_link {
+            link_owners.push(path.clone());
         }
         if !file.starts_with(&dir) {
             other_family |= requested_id.is_some() && requested_id == id;
@@ -301,8 +342,8 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         }
         let matches = if let Some(wanted) = requested_id {
             id == Some(wanted)
-        } else if let Some(link) = link {
-            fields["link"].as_str() == Some(link)
+        } else if link.is_some() {
+            same_link
         } else {
             if let Some(id) = id
                 && trim_blank_lines(body) == summary
@@ -313,8 +354,8 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         };
         if matches {
             let has_id = id.is_some();
-            existing = Some((file, fields));
-            if has_id {
+            existing = Some((path, file, fields));
+            if has_id && !check_link_owner {
                 break;
             }
         }
@@ -326,16 +367,22 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             Failure::Missing
         });
     }
-    let old_fields = existing.as_ref().map(|(_, fields)| fields);
+    if let Some((path, _, _)) = &existing
+        && let Some(owner) = link_owners.iter().find(|owner| *owner != path)
+    {
+        return Err(Failure::Rejected(format!("这个链接已属于对话 `{owner}`。")));
+    }
+    let old_fields = existing.as_ref().map(|(_, _, fields)| fields);
     let id = if let Some(id) = old_fields.and_then(|fields| fields["id"].as_str()) {
         id.to_string()
     } else {
-        if max_number >= 9999 {
+        let number = notes::next_serial(&studio, "c", &day, on_disk_max)?;
+        if number > 9999 {
             return Err(Failure::Rejected(
                 "今天的对话编号已用完，请明天再存。".into(),
             ));
         }
-        format!("c-{day}-{:04}", max_number + 1)
+        format!("c-{day}-{number:04}")
     };
     let saved = old_fields
         .and_then(|fields| fields["saved"].as_str())
@@ -369,26 +416,11 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             _ => return Err(Failure::Failed(format!("对话目录 {rel} 不是实际文件夹。"))),
         }
     }
-    let old = existing.as_ref().map(|(file, _)| file);
-    let target = if let Some(old) = old
-        && old_fields.and_then(|fields| fields["title"].as_str()) == Some(title)
-    {
+    let old = existing.as_ref().map(|(_, file, _)| file);
+    let target = if let Some(old) = old {
         old.clone()
     } else {
-        let date = saved
-            .get(..10)
-            .filter(|date| {
-                date.bytes().enumerate().all(|(i, b)| {
-                    if matches!(i, 4 | 7) {
-                        b == b'-'
-                    } else {
-                        b.is_ascii_digit()
-                    }
-                })
-            })
-            .ok_or_else(|| "旧对话的 saved 缺少可用的日期。".to_string())?;
-        let base = format!("{date} {stem}");
-        let parent = old.and_then(|file| file.parent()).unwrap_or(&dir);
+        let base = format!("{} {stem}", &updated[..10]);
         let mut number = 1;
         loop {
             let suffix = if number == 1 {
@@ -396,10 +428,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             } else {
                 format!(" ({number})")
             };
-            let target = parent.join(format!("{base}{suffix}.md"));
-            if old == Some(&target) {
-                break target;
-            }
+            let target = dir.join(format!("{base}{suffix}.md"));
             match fs::symlink_metadata(&target) {
                 Ok(_) => number += 1,
                 Err(e) if e.kind() == ErrorKind::NotFound => break target,
@@ -430,7 +459,7 @@ pub(super) fn save_chat(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 
     let changed = old.is_some();
     // 同一分钟重试可能一字未改，快照没有可撤销的差异。
-    if old != Some(&target) || fs::read(&target).map_err(err)? != markdown.as_bytes() {
+    if !changed || fs::read(&target).map_err(err)? != markdown.as_bytes() {
         let entry = LogEntry {
             id: new_uid()?,
             at,
@@ -668,10 +697,7 @@ pub(super) fn unsorted_chats(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure
     let folder = args["family"]
         .as_str()
         .and_then(|slug| Family::ALL.iter().find(|family| family.slug() == slug))
-        .map_or_else(
-            || "Chats".to_string(),
-            |family| format!("Chats/{}", family.folder()),
-        );
+        .map(|family| format!("Chats/{}/", family.folder()));
     let limit = args["limit"].as_u64().unwrap() as usize;
     let _guard = notes::WRITING
         .lock()
@@ -686,27 +712,34 @@ pub(super) fn unsorted_chats(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure
             let LinkTarget::File(target) = link.target else {
                 continue;
             };
+            let target = target.split_once('#').map_or(target, |(file, _)| file.trim_end());
             linked.insert(target.to_string());
-            if let Some((file, _)) = target.split_once('#') {
-                linked.insert(file.to_string());
-            }
         }
     }
 
     let mut files = BTreeMap::new();
-    studio_index::collect(&studio, &folder, &mut files).map_err(err)?;
+    studio_index::collect(&studio, "Chats", &mut files).map_err(err)?;
+    let mut stems = BTreeMap::new();
+    for path in files.keys().map(Path::new) {
+        if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+            *stems.entry(stem.to_string()).or_insert(0) += 1;
+        }
+    }
     let c = rusqlite::Connection::open_in_memory().map_err(err)?;
     let mut date_key = c.prepare("SELECT julianday(?1)").map_err(err)?;
     let mut chats = Vec::new();
     for (path, (file, meta)) in files {
+        if folder.as_ref().is_some_and(|folder| !path.starts_with(folder)) {
+            continue;
+        }
         let stem = file
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or_default();
         let without_ext = Path::new(&path).with_extension("");
         if linked.contains(&path)
-            || linked.contains(stem)
             || without_ext.to_str().is_some_and(|p| linked.contains(p))
+            || (stems.get(stem) == Some(&1) && linked.contains(stem))
         {
             continue;
         }

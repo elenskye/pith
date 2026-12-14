@@ -143,7 +143,10 @@ pub(super) fn validate(draft: &Draft) -> Result<Vec<String>, String> {
 
 pub(crate) fn body_length(body: &str) -> (usize, &'static str) {
     static HAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{Han}&&\p{Letter}]").unwrap());
-    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Latin}+(?:['’]\p{Latin}+)*").unwrap());
+    static WORD: LazyLock<Regex> = LazyLock::new(|| {
+        let run = r"[[\p{Letter}\p{Number}]--[\p{Han}&&\p{Letter}]]+";
+        Regex::new(&format!("{run}(?:['’]{run})*")).unwrap()
+    });
     let han = HAN.find_iter(body).count();
     let words = WORD.find_iter(body).count();
     if han >= words { (han + words, "字") } else { (words, "词") }

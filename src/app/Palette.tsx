@@ -53,15 +53,28 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
       onClose();
       f();
     };
-    const files: Row[] = (studio.data ?? []).map((r) => ({
-      g: STUDIO_GROUPS[r.kind],
-      k: STUDIO_GROUPS[r.kind],
-      n: r.title,
-      r: r.snippet === r.title ? undefined : r.snippet,
-      s: r.path,
-      found: true,
-      run: close(() => { void api.studioOpenFile(r.path).catch((e) => nav.say(String(e))); }),
-    }));
+    const t = term.toLowerCase();
+    // Pith 自己的对话（文件名结尾是 uid 后 6 位）在 App 里开，别的交给系统；这段对话已经按标题列出来了就不再列它的文件
+    const own = (path: string) => {
+      const tail = /^Chats\/Pith\/.* (\w{6})\.md$/.exec(path)?.[1];
+      return tail ? chats.data?.find((c) => c.uid.endsWith(tail)) : undefined;
+    };
+    const listed = new Set((chats.data ?? []).slice(0, 8).filter((c) => c.title.toLowerCase().includes(t)).map((c) => c.uid));
+    const files: Row[] = (studio.data ?? [])
+      .filter((r) => !listed.has(own(r.path)?.uid ?? ""))
+      .map((r) => ({
+        g: STUDIO_GROUPS[r.kind],
+        k: STUDIO_GROUPS[r.kind],
+        n: r.title,
+        r: r.snippet === r.title ? undefined : r.snippet,
+        s: r.path,
+        found: true,
+        run: close(() => {
+          const chat = own(r.path);
+          if (chat) nav.openChat({ kind: "chat", uid: chat.uid });
+          else void api.studioOpenFile(r.path).catch((e) => nav.say(String(e)));
+        }),
+      }));
     const all: Row[] = [
       ...files.filter((r) => r.g === STUDIO_GROUPS.note),
       { g: "对话", k: "对话", n: "新对话", r: "⌘N", run: close(() => nav.openChat(null)) },
@@ -130,7 +143,6 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
         .map((r) => ({ g: "文献", k: r.year ? String(r.year) : "文献", n: r.title ?? "（无标题）", r: r.firstCreator ?? "", run: close(() => nav.openItem(r.id)) })),
     ];
     if (!term) return all;
-    const t = term.toLowerCase();
     return all.filter((r) => r.found || r.g === "文献" || `${r.k} ${r.n} ${r.r ?? ""} ${r.s ?? ""}`.toLowerCase().includes(t));
   }, [chats.data, kbs.data, texts.data, prompts.data, items.data, studio.data, look, term, nav, onClose, setLook]);
 

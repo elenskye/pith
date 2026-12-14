@@ -325,6 +325,14 @@ pub(crate) struct Hit {
     pub(crate) note: Option<String>,
 }
 
+fn snippet_text(text: &str) -> String {
+    static MARKERS: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^(?:>\s*|#{1,6}(?:\s+|$)|[-*+](?:\s+|$))+").unwrap());
+    text.lines().map(|line| MARKERS.replace(line.trim_start(), ""))
+        .collect::<Vec<_>>().join(" ").replace("[[", "").replace("]]", "")
+        .split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Option<(&str, &str)>, kind: Option<&str>) -> Result<Vec<Hit>, String> {
     let mut st = c.prepare(
         "SELECT f.kind, f.path, f.title, snippet(studio_fts, 1, char(1), char(2), '…', 16), s.raw, f.note
@@ -338,12 +346,13 @@ fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Opt
     ).map_err(err)?;
     let (exclude, id) = note.unzip();
     st.query_map(params![studio.root.to_string_lossy(), query, limit as i64, exclude, id, kind], |r| {
-        let raw: String = r.get(4)?;
         let excerpt: String = r.get(3)?;
         let title: String = r.get(2)?;
         let matched = excerpt.split_once('\x01').and_then(|(_, tail)| tail.split_once('\x02'))
             .and_then(|(hit, _)| hit.split_whitespace().next());
         let snippet = if let Some(term) = matched {
+            let raw: String = r.get(4)?;
+            let raw = snippet_text(&raw);
             let offset = raw.find(term).or_else(|| {
                 let half: String = raw.chars().map(crate::text::halfwidth).collect();
                 let index = half[..half.find(term)?].chars().count();
@@ -351,10 +360,10 @@ fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Opt
             }).unwrap_or(0);
             let start = raw[..offset].char_indices().rev().nth(14).map_or(0, |(i, _)| i);
             let snippet: String = raw[start..].chars().take(90).collect();
-            format!("{}{}{}", if start > 0 { "…" } else { "" }, snippet.split_whitespace().collect::<Vec<_>>().join(" "),
+            format!("{}{snippet}{}", if start > 0 { "…" } else { "" },
                 if start + snippet.len() < raw.len() { "…" } else { "" })
         } else {
-            title.clone()
+            snippet_text(&title)
         };
         Ok(Hit { kind: r.get(0)?, path: r.get(1)?, title, snippet, note: r.get(5)? })
     }).map_err(err)?.collect::<Result<_, _>>().map_err(err)

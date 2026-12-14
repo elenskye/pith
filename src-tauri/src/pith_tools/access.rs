@@ -19,8 +19,6 @@ fn enabled(spec: &ToolSpec, setting: Option<bool>) -> bool {
 
 pub(super) fn writes(spec: &ToolSpec) -> bool {
     spec.effects.writes != Writes::None
-        || spec.name.starts_with("pith_save_")
-        || matches!(spec.name.as_str(), "pith_merge_notes" | "pith_supersede")
 }
 
 pub(super) fn enabled_tools(
@@ -86,7 +84,6 @@ struct ToolRow {
     name: &'static str,
     title: &'static str,
     paid: bool,
-    write: bool,
     cells: Vec<Cell>,
 }
 
@@ -138,7 +135,6 @@ fn matrix(c: &Connection, data: &std::path::Path) -> Result<Matrix, String> {
             name: &spec.name,
             title: &spec.title,
             paid: paid(spec),
-            write: writes(spec),
             cells: families
                 .iter()
                 .map(|f| {
@@ -220,5 +216,13 @@ mod tests {
         };
         assert!(!enabled(&spec, None));
         assert!(enabled(&spec, Some(true)));
+    }
+
+    #[test]
+    fn write_flag_comes_from_manifest() {
+        let mut tool = spec("pith_save_chat").unwrap().clone();
+        assert!(writes(&tool));
+        tool.effects.writes = Writes::None;
+        assert!(!writes(&tool));
     }
 }

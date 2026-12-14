@@ -1,14 +1,14 @@
 {
   "name": "pith_read_source",
   "title": "读原文",
-  "description": "按 P 段落编号读上下文或所在章，也可按材料编号翻章。返回段落位置和有记录的物理 PDF 页码。",
-  "details": "给 passage 或 material。用 material 和 chapter 指定一章，仅给 material 则返回目录或短材料全文。scope=chapter 用于读 passage 所在的章。限长时照提示从下一段继续。",
+  "description": "按 P 段落编号读上下文或读到章末，也可按材料编号翻章。返回段落位置和有记录的物理 PDF 页码。",
+  "details": "给 passage 或 material。用 material 和 chapter 从章首读，仅给 material 则返回目录或短材料全文。passage 配合 scope=chapter 会从该段读到章末。整章限长时返回 next_passage，把它填进下次的 passage，scope 用 chapter。",
   "params": {
     "type": "object",
     "properties": {
       "passage": {
         "type": "string",
-        "description": "原文段落编号，如 P123；也接受数字编号"
+        "description": "原文段落编号字符串，如 P123"
       },
       "material": {
         "type": "integer",
@@ -22,7 +22,7 @@
       },
       "scope": {
         "type": "string",
-        "description": "上下文或所在整章",
+        "description": "读上下文或从指定段落读到章末",
         "enum": [
           "context",
           "chapter"
@@ -44,7 +44,7 @@
     },
     "required": []
   },
-  "result": "带位置和续读提示的 Markdown，以及所给的段落或材料编号。",
+  "result": "带位置的 Markdown、所给的段落或材料编号，以及限长时用于续读的 next_passage。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -53,6 +53,10 @@
       },
       "material": {
         "type": "integer"
+      },
+      "next_passage": {
+        "type": "string",
+        "description": "下一个未读到的段落编号，如 P123"
       },
       "markdown": {
         "type": "string"
@@ -99,6 +103,15 @@
       },
       "expect": {
         "contains": "物理第 7 页"
+      }
+    },
+    {
+      "args": {
+        "passage": "P1",
+        "scope": "chapter"
+      },
+      "expect": {
+        "contains": "[P1]"
       }
     },
     {
