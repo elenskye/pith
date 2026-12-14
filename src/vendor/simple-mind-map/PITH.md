@@ -1,0 +1,17 @@
+# Pith 维护记录
+
+这份源码来自 [simple-mind-map 0.14.0-fix.3](https://github.com/wanglin2/mind-map)，按 [MIT 许可证](LICENSE) 复制并由 Pith 维护。
+
+## Pith 改过的地方
+
+- `VERSION` 记录上游版本。`src/core/command/Command.js` 从该文件读取版本号，供库的历史数据使用。
+- `index.d.ts` 和 `src/plugins/RichText.d.ts` 声明 Pith 使用的构造选项、渲染树、视图和 RichText 接口。
+- `src/constants/constant.js` 和 `src/core/render/Render.js` 注册括号图、Pith 竖向时间线两个布局。
+- `src/layouts/LogicalStructure.js` 接入 Pith 版逻辑图的左右间距、居中排布与连接点。`src/layouts/OrganizationStructure.js` 接入一级横排和后续缩进竖排的 Pith 版组织图。
+- `src/layouts/PithBrace.js` 加入括号图。一个子主题用曲线，多个子主题共用带尖的括号。`src/layouts/PithTimeline.js` 加入根下主线、圆点和横向分支。
+- `src/layouts/Pith.js` 共用上面五种布局的排版和连线路径，坐标保留到 SVG 绘制层。游离主题的子树独立排版，位置以中心主题的中心为原点。逻辑图的线可用曲线和圆角折线，主题移动时可按插值坐标重画路径。
+- `src/core/render/node/MindMapNode.js` 把 Pith 节点线交给相应布局，并让 Pith 容器接管节点指针事件。`src/core/event/Event.js` 在 Pith 模式停用库原有的画布指针监听，交给编辑器处理拖拽和平移。
+- `src/core/render/node/nodeLayout.js` 支持 Pith 的最小框尺寸、文字内边距和垂直对齐。`src/core/render/node/Shape.js` 限制圆角半径并支持胶囊。`src/core/render/node/Style.js` 给 Pith 节点图标传递主题文字色；标签文字用传入的颜色（原来写死白色）。
+- `src/core/render/node/nodeGeneralization.js` 让 Pith 概要节点沿用传入 UID。`src/layouts/Base.js` 在概要的 UID 顺序改变时更新实例，避免撤销或删除后沿用旧概要的 UID。
+- `src/plugins/RichText.js` 移除 Snow CSS 导入。Pith 使用无边框无底的 Quill 编辑层，接入画布缩放、失焦提交、Esc 取消、Enter 提交、Tab 加子主题及输入法事件。向 Pith 编辑器交回标题和结束方式，由编辑器记录历史。保留 Quill 的编辑快捷键和原位编辑逻辑。
+- `src/core/render/Render.js` 在 Pith 模式同步测量输入中的文字，随渲染更新编辑框位置。`index.js` 销毁时清理待执行的渲染定时器。

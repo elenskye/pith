@@ -136,6 +136,7 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<(), Stri
     let tree = match (entry.kind.as_str(), entry.path.split_once('/')) {
         ("note", Some(("Notes", _))) => "Notes",
         ("skill", Some(("Skills", _))) => "Skills",
+        ("map", Some(("Maps", _))) => "Maps",
         ("chat", Some(("Chats", _))) => {
             let (folder, _) = entry.path.rsplit_once('/').ok_or("对话日志的位置有误。")?;
             if folder == "Chats" {

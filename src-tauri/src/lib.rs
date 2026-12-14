@@ -25,6 +25,7 @@ mod import;
 mod kb;
 mod library;
 mod local;
+mod maps;
 mod metadata;
 mod net;
 pub mod notes;
@@ -550,6 +551,13 @@ pub fn run() {
             studio_index::studio_search,
             graph::graph_get,
             graph::graph_local,
+            maps::maps_list,
+            maps::map_read,
+            maps::map_create,
+            maps::map_save,
+            maps::map_rename,
+            maps::map_delete,
+            maps::map_image_put,
             studio_index::studio_open_file,
             cli_tools::cli_status,
             cli_tools::cli_install,

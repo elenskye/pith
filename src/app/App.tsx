@@ -1,4 +1,4 @@
-// 外框：顶栏（Logo + 脉、文献库、设置）下面是一屏。
+// 外框：顶栏（Logo + 脉、思维导图、文献库、设置）下面是一屏。
 // 打开 Pith 就是对话；对话历史没有按钮，⌘\ 或两指往右滑叫出来（枝桠）；文献库里两指往右滑叫出的是标签树；⌘K 去任何地方。
 // 阅读 PDF 时阅读器占满窗口，各屏只是藏起来，返回就回到原样。
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -10,7 +10,7 @@ import { INK_READY } from "@/shared/theme";
 import { AFTER_CHANGE, UiProvider, useUi } from "@/shared/ui";
 import { ReadContext, ReadFileContext } from "@/reader/useRead";
 import { MetadataProvider } from "@/metadata/MetadataProvider";
-import { NavContext, type ChatTarget, type Draft, type LibRequest, type MaiRequest, type Nav, type Screen, type SetSection } from "@/app/nav";
+import { MAP_MOCK, NavContext, type ChatTarget, type Draft, type LibRequest, type MaiRequest, type Nav, type Screen, type SetSection } from "@/app/nav";
 import { TopBar } from "@/app/TopBar";
 import { History } from "@/app/History";
 import { Palette } from "@/app/Palette";
@@ -23,6 +23,7 @@ import { McpAskCard } from "@/settings/PithToolsPage";
 import { MaiScreen } from "@/mai/MaiScreen";
 
 // 阅读器连同 pdf.js 单独打包，第一次阅读时才加载
+const MapScreen = lazy(() => import("@/tmap/MapScreen"));
 const Reader = lazy(() => import("@/reader/Reader"));
 
 export function App() {
@@ -299,6 +300,7 @@ function Shell() {
                 )}
                 {screen === "lib" && <LibraryScreen request={libRequest} onDone={() => setLibRequest(null)} />}
                 {screen === "mai" && <MaiScreen request={maiRequest} />}
+                {MAP_MOCK && screen === "map" && <Suspense fallback={null}><MapScreen /></Suspense>}
                 {screen === "set" && <SettingsScreen onRestored={afterRestore} />}
               </main>
             </div>

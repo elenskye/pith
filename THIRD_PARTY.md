@@ -55,6 +55,10 @@
 | lucide-react | 1.70.0 | ISC | 图标；Word 选项卡图标也由它生成 | https://lucide.dev |
 | pdfjs-dist | 6.5.438 | Apache-2.0 | PDF 阅读器（阅读器套件同一份） | https://github.com/mozilla/pdf.js |
 | citeproc（citeproc-js） | 2.4.63 | CPAL-1.0 OR AGPL-1.0（包内声明） | Word 引文排版，在 WebView 里跑；分发前需复核 | https://github.com/Juris-M/citeproc-js |
+| simple-mind-map（复制进 `src/vendor/simple-mind-map/`） | 0.14.0-fix.3 | MIT | 思维导图编辑器（上游已停止维护，只取核心和要用的插件，Pith 改过的地方记在它的 `PITH.md`） | https://github.com/wanglin2/mind-map |
+| @svgdotjs/svg.js | 3.2.0 | MIT | 导图编辑器画 SVG | https://github.com/svgdotjs/svg.js |
+| quill / quill-delta / parchment | 2.0.3 / 5.1.0 / 3.0.0 | BSD-3-Clause | 导图主题的富文本标题 | https://github.com/slab/quill |
+| deepmerge / eventemitter3 / uuid | 1.5.2 / 4.0.7 / 9.0.1 | MIT | 导图编辑器的小依赖 | https://github.com/TehShrike/deepmerge 、https://github.com/primus/eventemitter3 、https://github.com/uuidjs/uuid |
 | @fontsource/lato | 5.3.0 | OFL-1.1 | 界面字 Lato，随 App 打包 | https://fontsource.org/fonts/lato |
 | @fontsource-variable/newsreader | 5.3.0 | OFL-1.1 | 读的字 Newsreader，随 App 打包 | https://fontsource.org/fonts/newsreader |
 | @tauri-apps/cli（开发） | 2.12.4 | MIT OR Apache-2.0 | tauri dev / build / icon | https://github.com/tauri-apps/tauri |

@@ -1,11 +1,12 @@
-// 顶栏：左边 Logo（点它回对话，打开时长一次、悬停再长），三个图标居中（悬停 0.35 秒后出名字）。
+// 顶栏：左边 Logo（点它回对话，打开时长一次、悬停再长），页面图标居中（悬停 0.35 秒后出名字）。
 // 整条能拖动窗口（标题栏藏在它下面，tauri.conf.json 的 titleBarStyle: Overlay）。右上角不放 ⌘K 的提示（1.0.3）。
 import { useEffect, useRef, useState } from "react";
 import { Mark } from "@/shared/marks";
-import { useNav, type Screen } from "@/app/nav";
+import { MAP_MOCK, useNav, type Screen } from "@/app/nav";
 
 const ICONS: { s: Exclude<Screen, "chat">; icon: string; name: string }[] = [
   { s: "mai", icon: "icons/mai", name: "脉" },
+  { s: "map", icon: "icons/tmap", name: "思维导图" },
   { s: "lib", icon: "icons/lib", name: "文献库" },
   { s: "set", icon: "icons/set", name: "设置" },
 ];
@@ -42,8 +43,8 @@ export function TopBar() {
         <Mark path="logo/pith-grow" />
         <span className="pith-wordmark">Pith</span>
       </button>
-      <nav className="top-icons" ref={icons} data-tauri-drag-region>
-        {ICONS.map(({ s, icon, name }) => (
+      <nav className={`top-icons${MAP_MOCK ? " has-map" : ""}`} ref={icons} data-tauri-drag-region>
+        {ICONS.filter(({ s }) => MAP_MOCK || s !== "map").map(({ s, icon, name }) => (
           <button
             key={s}
             className={`pith-iconbtn pith-ink ${nav.screen === s ? "is-current" : ""}`}

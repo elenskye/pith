@@ -10,7 +10,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api, type Prompt } from "@/shared/ipc";
 import { PALETTES, useLook } from "@/shared/theme";
 import { useUi } from "@/shared/ui";
-import { useNav, skillName, when, SET_PAGES } from "@/app/nav";
+import { MAP_MOCK, useNav, skillName, when, SET_PAGES } from "@/app/nav";
 
 type Row = { g: string; k: string; n: string; r?: string; s?: string; found?: boolean; run: (e?: { x: number; y: number }) => void; edit?: () => void };
 
@@ -99,6 +99,7 @@ function PaletteBox({ leaving, onClose }: { leaving: boolean; onClose: () => voi
         }),
         edit: () => setEditing(p),
       })),
+      ...(MAP_MOCK ? [{ g: "去", k: "思维导图", n: "思维导图", run: close(() => nav.go("map")) }] : []),
       { g: "去", k: "文献库", n: "文献库", run: close(() => nav.go("lib")) },
       { g: "去", k: "设置", n: "导入文献", r: "Zotero · BibTeX", run: close(() => nav.openSettings("import")) },
       ...SET_PAGES.map(([s, n]) => ({ g: "去", k: "设置", n, run: close(() => nav.openSettings(s)) })),

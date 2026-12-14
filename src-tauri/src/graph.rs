@@ -164,17 +164,22 @@ fn cited_materials(c: &Connection, handles: &BTreeSet<String>) -> Result<HashMap
 }
 
 /// 报告、导图文件夹在 Studio 日志里被改过几次（一条记录碰到文件夹里任何一份就算一次）
-fn folder_edits(studio: &Studio, folders: &BTreeSet<String>) -> HashMap<String, i64> {
+pub(crate) fn folder_edits(studio: &Studio, folders: &BTreeSet<String>) -> HashMap<String, i64> {
     let mut out = HashMap::new();
     if folders.is_empty() {
         return out;
     }
     let entries = crate::notes::log::entries(studio).unwrap_or_default();
+    // 导图编辑器停手几秒就存一次：同一张导图同一个小时里的几次存算一次编辑
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
     for e in entries.iter().filter(|e| e.action != "undo") {
         let touched: BTreeSet<&str> = std::iter::once(e.path.as_str()).chain(e.hashes.keys().map(String::as_str)).collect();
         for f in folders {
             let prefix = format!("{f}/");
             if touched.iter().any(|p| p.starts_with(&prefix)) {
+                if e.kind == "map" && e.action == "edit" && !seen.insert((f.clone(), e.at.chars().take(13).collect())) {
+                    continue;
+                }
                 *out.entry(f.clone()).or_insert(0) += 1;
             }
         }

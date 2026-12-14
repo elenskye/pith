@@ -59,7 +59,10 @@ pub(crate) fn kind(rel: &str) -> Option<&'static str> {
         "Notes" | "Chats" if path.extension()?.eq_ignore_ascii_case("md") => Some(if tree == "Notes" { "note" } else { "chat" }),
         "Skills" if path.file_name()?.eq("SKILL.md") => Some("skill"),
         "Reports" if path.extension()?.eq_ignore_ascii_case("md") => Some("report"),
-        "Maps" if ["md", "json"].iter().any(|e| path.extension().is_some_and(|x| x.eq_ignore_ascii_case(e))) => Some("map"),
+        // 导图：`Maps/<名>/content.json` 是正本（同一文件夹里 XMind 的 metadata、manifest 不算）；顶层单个 .json、各处的 .md 也算
+        "Maps" if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) => Some("map"),
+        "Maps" if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))
+            && (rel.matches('/').count() == 1 || path.file_name()?.eq(crate::maps::CONTENT)) => Some("map"),
         _ => None,
     }
 }
@@ -211,6 +214,8 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         let title = match kind {
             "note" => field("claim"),
             "chat" | "report" => field("title").or_else(|| heading(body)),
+            // 导图文件夹里的正本用导图名（文件夹名）
+            "map" if json && path.file_name().is_some_and(|f| f == crate::maps::CONTENT) => path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
             "map" if json => None,
             "map" => field("title").or_else(|| heading(body)),
             _ => field("name").or_else(|| path.parent()?.file_name()?.to_str()),
@@ -332,12 +337,28 @@ fn list(y: &yaml_rust2::Yaml) -> Vec<String> {
 }
 
 /// 导图的 JSON：所有字符串值连成正文（主题的字、备注；键名不算）
+/// 导图 JSON 里给人看的字：主题的 `title`、富文本的 `text`、备注的 `content`、`labels`（XMind 的编号、样式、类名不进索引）
 fn json_text(text: &str) -> String {
-    fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
+    const KEYS: [&str; 4] = ["title", "text", "content", "labels"];
+    fn strings(v: &serde_json::Value, out: &mut Vec<String>) {
         match v {
             serde_json::Value::String(s) if !s.trim().is_empty() => out.push(s.trim().to_string()),
+            serde_json::Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
+            _ => {}
+        }
+    }
+    fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
             serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
-            serde_json::Value::Object(o) => o.values().for_each(|x| walk(x, out)),
+            serde_json::Value::Object(o) => {
+                for (k, x) in o {
+                    if KEYS.contains(&k.as_str()) && !x.is_object() {
+                        strings(x, out);
+                    } else {
+                        walk(x, out);
+                    }
+                }
+            }
             _ => {}
         }
     }

@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 /// 表结构或文档内容的规则变了就加 1：打开时版本不同，整个 search 库清空重建
-const SEARCH_VERSION: i64 = 5;
+const SEARCH_VERSION: i64 = 6;
 
 const CREATE: &str = "CREATE VIRTUAL TABLE search.docs USING fts5(title, creators, tags, abstract, notes, other, tokenize = 'unicode61 remove_diacritics 2')";
 

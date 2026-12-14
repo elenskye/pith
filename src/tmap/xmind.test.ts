@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { sampleSheet } from "./sample.ts";
+import { fromXmind, htmlToTitle, newSheet, runsToHtml, structureClass, toXmind, type Structure, type XmindSheet } from "./xmind.ts";
+
+test("带全部元素的样例逐字段、逐键顺序往返", () => {
+  const tree = fromXmind(sampleSheet);
+  assert.equal(tree.root.attached[0].summary[0].title, "生产力");
+  assert.equal(tree.root.detached[0].attached[0].title, "和斯密的早期讲义对读");
+  assert.equal(tree.root.attached[1].attached[1].image?.width, 112);
+  const result = toXmind(tree, sampleSheet);
+  assert.deepEqual(result, sampleSheet);
+  assert.equal(JSON.stringify(result), JSON.stringify(sampleSheet));
+});
+
+test("改一个富文本主题的字只改该主题的标题字段", () => {
+  const tree = fromXmind(sampleSheet);
+  tree.root.attached[0].attached[1].title = "市场大小";
+  const expected = structuredClone(sampleSheet);
+  const edited = expected.rootTopic.children!.attached![0].children!.attached![1];
+  edited.title = "市场大小";
+  delete edited.attributedTitle;
+  assert.deepEqual(toXmind(tree, sampleSheet), expected);
+});
+
+test("保留未知字段、标记、结构、样式和 Pith 设置", () => {
+  const original = structuredClone(sampleSheet);
+  original.rootTopic.structureClass = "some.future.structure";
+  original.rootTopic.style = { properties: { "shape-class": "example", "line-class": "example", unknown: [1] } };
+  const tree = fromXmind(original);
+  assert.equal(tree.structure, "right");
+  tree.root.style.fill = "red";
+  tree.palette = "branches";
+  tree.root.attached[0].attached[1].markers.unshift("star-purple");
+  const expected = structuredClone(original);
+  expected.rootTopic.style!.properties!["svg:fill"] = "red";
+  expected.pith!.palette = "branches";
+  expected.rootTopic.children!.attached![0].children!.attached![1].markers!.unshift({ markerId: "star-purple" });
+  assert.deepEqual(toXmind(tree, original), expected);
+});
+
+test("五个结构往返，空图与新主题用 26 位小写 ID", () => {
+  for (const kind of Object.keys(structureClass) as Structure[]) {
+    const sheet = newSheet(kind);
+    assert.match(sheet.id, /^[a-z2-7]{26}$/);
+    assert.match(sheet.rootTopic.id, /^[a-z2-7]{26}$/);
+    assert.equal(sheet.rootTopic.title, "中心主题");
+    assert.equal(sheet.rootTopic.structureClass, structureClass[kind]);
+    assert.equal(fromXmind(sheet).structure, kind);
+    const tree = fromXmind(sheet);
+    assert.deepEqual(toXmind(tree, sheet), sheet);
+    const changed = newSheet("left");
+    if (kind === "left") changed.rootTopic.structureClass = structureClass.right;
+    assert.equal(toXmind(tree, changed).rootTopic.structureClass, structureClass[kind]);
+  }
+});
+
+test("Quill 标题支持粗斜体、颜色、下划线、删除线、转义与多行", () => {
+  const html = '<p><strong>市场 &amp; 分工</strong><em><s><u><span style="color: rgb(12, 9, 5)"> &lt;</span></u></s></em></p><p><br></p><p>二<br>三</p>';
+  const rich = htmlToTitle(html);
+  assert.equal(rich.title, "市场 & 分工 <\n\n二\n三");
+  assert.equal(rich.attributedTitle?.[0]["fo:font-weight"], "bold");
+  assert.equal(rich.attributedTitle?.[1]["fo:font-style"], "italic");
+  assert.equal(rich.attributedTitle?.[1]["fo:color"], "rgb(12, 9, 5)");
+  assert.deepEqual(htmlToTitle(runsToHtml(rich.attributedTitle!)), rich);
+  const original: XmindSheet = newSheet("right");
+  const tree = fromXmind(original);
+  tree.root.title = rich.title;
+  tree.root.html = html;
+  const edited = toXmind(tree, original);
+  assert.deepEqual(edited.rootTopic.attributedTitle, rich.attributedTitle);
+  assert.deepEqual(toXmind(fromXmind(edited), edited), edited);
+  const plain = fromXmind(edited);
+  plain.root.html = "<p>纯文字</p>";
+  plain.root.title = "纯文字";
+  assert.equal(toXmind(plain, edited).rootTopic.attributedTitle, undefined);
+});

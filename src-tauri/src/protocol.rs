@@ -54,7 +54,7 @@ pub fn decoded(path: &str) -> String {
 /// 一个地址是什么：网页的图、知识库的图、知识库的本机文件，都不是就当附件 id
 pub fn locate_any(c: &Connection, studio: &crate::studio::Studio, uri_path: &str) -> Result<Located, Reply> {
     let p = decoded(uri_path);
-    locate_web_image(c, studio, &p).or_else(|| locate_kb_image(c, studio, &p)).or_else(|| locate_kb_file(c, studio, &p)).unwrap_or_else(|| locate(c, studio, &p))
+    locate_web_image(c, studio, &p).or_else(|| locate_map_image(studio, &p)).or_else(|| locate_kb_image(c, studio, &p)).or_else(|| locate_kb_file(c, studio, &p)).unwrap_or_else(|| locate(c, studio, &p))
 }
 
 fn mime_of(ext: &str) -> Option<&'static str> {
@@ -82,6 +82,20 @@ pub fn locate_web_image(c: &Connection, studio: &crate::studio::Studio, uri_path
                 Err(e) => Err(Reply::error(500, &e)),
             },
             _ => Err(Reply::error(404, "这张图还没下载")),
+        },
+    })
+}
+
+/// 导图里的图（3.2.0）：`/map-image/<导图名>/<文件>` → `Maps/<导图名>/resources/<文件>`
+pub fn locate_map_image(studio: &crate::studio::Studio, uri_path: &str) -> Option<Result<Located, Reply>> {
+    let rest = uri_path.trim_start_matches('/').strip_prefix("map-image/")?;
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let Some((name, file)) = rest.split_once('/') else { return Some(Err(Reply::error(400, "地址不对：应为 rl-file://localhost/map-image/<导图名>/<文件>"))) };
+    Some(match crate::maps::image_path(studio, name, file) {
+        None => Err(Reply::error(400, "地址不对")),
+        Some((path, ext)) => match (path.is_file(), mime_of(&ext)) {
+            (true, Some(mime)) => Ok(Located { path, mime }),
+            _ => Err(Reply::error(404, "找不到这张图")),
         },
     })
 }
