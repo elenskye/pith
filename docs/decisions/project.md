@@ -5,7 +5,8 @@
 ## 项目
 
 - 项目 = 一个真文件夹 + 它的对话；删项目只删记录，文件夹一个字不动。新项目默认放 `<Studio>/Projects`。
-- 类型只有 Work、Research，只是初步预设：模板是文件（`src-tauri/defaults/init/<类型>/`），加类型只加文件夹、不改 Rust。唯一的斜杠命令是 `/init`，规矩写在工具里由程序把关，不靠提示词。
+- 自带 Work、Research 两类模板，由 `/init` 起项目。项目模板是 `src-tauri/defaults/init/<类型>/` 下的文件，加类型只需加文件夹。项目工具按类型记录产出或研究方法、怎么核对结果、有哪些边界。
+- 新项目生成 `CLAUDE.md`、`.pith/project.json`、`docs/decisions/` 和 `skills/`，并把 `AGENTS.md` 链到 `CLAUDE.md`、把 `.claude/skills` 和 `.agents/skills` 链到 `skills/`。
 - **认回来**：`<项目根>/.pith/project.json` 记着项目 `uid`（只认 26 位 Crockford）。启动时、换 Studio 时扫 `Studio/*/` 和 `Studio/Projects/*/` 两层，库里没有的挂回来；挪了地方的文件夹重新挂上时也按它认。
 - Pith 的对话留在 Pith 的库里（写一份 Markdown 到 `Chats/Pith/`），不落进项目文件夹；快照不进备份和整库导出。项目记忆不做成功能，要记的写进项目文档。
 - 项目里的文件模型写相对主文件夹的路径，挂的其他文件夹写绝对路径。

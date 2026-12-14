@@ -1,6 +1,6 @@
 # 数据库结构
 
-列、类型、索引、外键以 `src-tauri/migrations/*.sql` 为准（现在到 `0036`），本文只写 SQL 里看不出来的：数据放哪、表的地图、约定和不变量。migration 的规矩见 `CLAUDE.md` 规则 5，为什么这样存见 `docs/decisions/data.md`。
+列、类型、索引、外键以 `src-tauri/migrations/*.sql` 为准，当前库是第 37 版。这里记录数据位置、表的地图、约定和不变量。migration 的规矩见 `CLAUDE.md` 规则 5，为什么这样存见 `docs/decisions/data.md`。
 
 ## 数据放哪
 
@@ -49,12 +49,12 @@
 
 导出范围见[整库导出和恢复](decisions/data.md#整库导出和恢复)。
 
-## 表的地图（53 张）
+## 表的地图（52 张）
 
 - 文献库：`items`、`item_fields`、`creators`、`item_relations`、`collections`、`collection_items`、`collection_attachments`、`collection_notes`、`tags`、`item_tags`、`attachment_tags`、`note_tags`、`annotation_tags`、`files`、`attachments`、`notes`、`annotations`、`reader_states`、`duplicate_dismissals`、`signatures`
 - 导入、补全、入库、设置：`import_runs`、`metadata_lookups`、`library_watch`、`import_queue`、`field_sources`、`settings`
-- Pith 工具（`0036`）：`tool_access` 按家族和工具保存开关，缺行时免费工具开、计费工具关。`tool_calls` 保存同一维度的累计调用次数和最近调用时间。`tool_clients` 按家族保存客户端最近自报的原名、首次和最近连接时间。三表都随库导出和恢复。引擎工具的存放位置见[引擎决定](decisions/engine.md)。
-- 对话：`conversations`、`messages`、`chat_asks`、`chat_evidence`、`chat_summaries`、`roles`、`prompts`
+- Pith 工具：`tool_access` 按家族和工具保存开关，缺行时免费工具开、计费工具关。`tool_calls` 保存同一维度的累计调用次数和最近调用时间。`tool_clients` 按家族保存客户端最近自报的原名、首次和最近连接时间。三表都随库导出和恢复。引擎工具的存放位置见[引擎决定](decisions/engine.md)。
+- 对话：`conversations`、`messages`、`chat_asks`、`chat_evidence`、`chat_summaries`、`prompts`
 - 知识库：`knowledge_bases`、`kb_members`、`kb_materials`、`passages`、`kb_files`、`kb_folders`、`kb_images`、`web_pages`、`web_blocks`、`web_images`
 - 文本层（书）：`concept_texts`、`concept_units`、`concept_paragraphs`、`concept_alignments`、`concept_aligned_pairs`
 - 项目：`projects`、`project_folders`
@@ -63,6 +63,9 @@
 
 | 键 | 内容 |
 | --- | --- |
+| `chat.prompt` | 对话提示词正文。缺省、空串或等于两份退役默认中的一份时，读取内置默认。保存内置默认写空串 |
+| `model.slots` | 各用途格子的预设 ID，`model.slots.chat` 指其中的 `chat` 字段。见[模型网关](architecture.md#模型网关) |
+| `agent.send_mode` | 生成文档计划的发送方式（`brief` / `full`）。见[排版 Agent](decisions/word.md#排版-agent) |
 | `mcp.remote.on` | 云端 MCP 开关，缺省为开 |
 | `mcp.remote.host` | 云端 MCP 域名 |
 | `mcp.remote.auth` | OAuth 已登记的客户端与授权，刷新令牌只存哈希。恢复时沿用当前库的值，见[恢复规则](decisions/data.md#整库导出和恢复) |
@@ -83,11 +86,11 @@
 - 知识库：`passages` 的编号 `AUTOINCREMENT`、永不重用（`kb_fts` 的 rowid、`kb_vecs` 都按它）。`kb_materials.kb_id` 是「家」，一份材料能进几个库（`kb_members`），家一定也在 `kb_members` 里；同一来源全库只有一份，`(kb_id, source_kind, source_ref)` 去重在代码里做，没有外键。`source_kind`：`web_page`、`file`、`attachment`、`image`、`concept_text` 等，`source_ref` 指回原来的东西（页 id、`kb_files.id`、附件 id）。`passages.attachment_id` 不挂外键：附件删了块还在，只是点不回阅读器。`kb_materials.chunking`：0 按空行切，1 引擎切。启动时做一次的升级由设置 `kb.v11` 标记，别改名。
 - 联网网页：同一网址同样内容只存一页（`(final_url, sha256)`）；块 id 就是回答里的 `[W12]`；`web_blocks.key` 是 engine-web 的段落编号，重抓内容变了是新的一页、同一段 `key` 不变。
 - 文本层：重新解析保持 `concept_texts` 的 id、uid 不变，换掉 `units` / `paragraphs`、重算对齐。对齐是派生的：`concept_alignments.algorithm` 比 App 旧就用两份文本重算。`concept_aligned_pairs` 一对多、多对一写成多行。
-- 对话：`messages.parent_id`（0 = 一支的开头，NULL = 老消息按位置接前一条）+ `variant` 表示重答的分支，`conversations.leaf_id` 是正在看的那一支，`history()` 只走这一支。`messages.author` 是 `you` 或角色 uid（只有 `pith`）；body 是 JSON，加字段不改表。`chat_evidence` 是派生的（回答存下时从 `transcript` 记）；表里是所有支的，「这一支读过的」从这一支的 `transcript` 现扫。压缩（`chat_summaries`）不改原消息，摘要块存下后不再变。
-- 角色：`roles` 只用 `uid = 'pith'`（Picky）一行；`roles.model` 存预设 id，`roles.kb`、`roles.skills`、`projects.preset` 的列留着但不读不写。
+- 对话：`messages.parent_id`（0 = 一支的开头，NULL = 老消息按位置接前一条）+ `variant` 表示重答的分支，`conversations.leaf_id` 是正在看的那一支，`history()` 只走这一支。`messages.author` 给站主消息记 `you`，给助手回答记 `pith`。body 是 JSON，加字段不改表。`chat_evidence` 是派生的（回答存下时从 `transcript` 记）；表里是所有支的，「这一支读过的」从这一支的 `transcript` 现扫。压缩（`chat_summaries`）不改原消息，摘要块存下后不再变。
 - 项目：删项目只删记录，文件夹一个字不动；`<项目根>/.pith/project.json` 记着项目 `uid`，启动时扫 Studio 认回来（`docs/decisions/project.md`）。
 - 回答 body 里不改表的项：`undo`（一回改了哪些文件）、`plan`、`refs`、`cites` 等，形状在对应代码里。
 - 入库：`import_queue` 是过程数据，整库导出不带，恢复后是空的；`library_watch.since` 恢复时改成恢复的时刻。
-- 设置键、磁盘路径一旦用过不改名（旧库、旧备份、整库导出按名字读）：`kb.v11`、`metadata.*`、`model.defs` / `model.presets` / `model.slots`、`studio.home`；退役的键读的时候删（`project.home` 等）。
-- `0022` 重建 `passages`，`0032` 删旧事实调查的表和列。`0033` 只在从第 33 版之前升级时执行，删 13 张废弃表并清空研究数据。保留 `settings`（除 `chat_numbers:*`）、`prompts`、`signatures` 和 Picky 角色，磁盘上的用户文件原地保留。`0034`、`0035` 增加 Studio 原件路径和大小相关列，`0036` 增加 [Pith 工具表](#表的地图53-张)。升级验证见[测试](testing.md#升级测试每次加-migration-都靠它)。
+- 设置键、磁盘路径一旦用过不改名（旧库、旧备份、整库导出按名字读），如 `kb.v11`、`metadata.*`、`model.defs` / `model.presets` / `model.slots`、`studio.home`。退役设置的处理见[数据决定](decisions/data.md#migration-和设置键)。
+- `0022` 重建 `passages`，`0032` 删旧事实调查的表和列。从第 33 版以前升级会经过 `0033`，删 13 张废弃表并清空研究数据。升至当前版本保留 `settings`（除 `chat_numbers:*`，对话配置按下一条迁移）、`prompts`、`signatures`，磁盘上的用户文件原地保留。`0034`、`0035` 增加 Studio 原件路径和大小相关列，`0036` 增加 [Pith 工具表](#表的地图52-张)。
+- `0037_drop_roles.sql` 把 `roles` 中 `uid = 'pith'` 的提示词原文迁到 `chat.prompt`，清掉原有的 `model.slots.chat` 字段，再写入该行的非空预设。删 `roles` 表及四列（`conversations.role_uid`、`projects.preset`、`projects.suggest_handoff`、`web_pages.via`）。升级验证见[测试](testing.md#升级测试每次加-migration-都靠它)。
 - 整库导出 `library.json` 是全部表的逐行转储，格式随导出时的版本；Word 引文数据存在 Word 文档自己的数据部件里，主库只提供 `items.uid` 与 CSL-JSON 导出。

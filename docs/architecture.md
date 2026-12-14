@@ -22,7 +22,7 @@
 | `kb/`、`library/` | 知识库；文献库（含入库的行） |
 | `reader/` | 阅读器（单独打包，第一次阅读才加载） |
 | `concept/` | 读书的页（`Book.tsx`、`Reader.tsx`）和解析成文本的弹窗 |
-| `format/` | 排版 Agent 的页（设置 › 旧流程） |
+| `format/` | 学校规范排版，挂在对话里的 `FormatHost` 上，入口见 [Word](#word) |
 | `settings/` | 设置各页、说明书、插件库、权限表。工具开关在 `EngineToolsPage.tsx` 和 `PithToolsPage.tsx` |
 | `cite/`、`picker/` | 引文排版（citeproc-js，CSL 来源见 `cite/SOURCES.md`）；Word 插入引文的搜索窗 |
 | `import/`、`metadata/` | 导入；联网补全的界面 |
@@ -116,10 +116,10 @@
 
 ## 模型网关
 
-- 路径：Agent 循环 → `gateway::meter::send`（按最坏情况查月上限）→ `Model::send`（`HttpModel` 或模拟）→ 记一行账。
+- Agent 循环经 `gateway::meter::send` 按最坏情况查月上限，再调用 `Model::send`（`HttpModel` 或模拟）。用量按 `gateway::catalog` 的价目记账，OpenRouter 回报实际费用时用回报值。
 - 月上限只有 `agent::usage::fits` 一处查，对话、排版、估价都调它。
-- 模型是站主在设置里填的；预设 = 模型 + 想多深 + 说明；「用在哪」两格（入库、排版）各选一个预设（`model.slots`）。
-- **预设怎么挑只有一处**（`gateway::presets::choose`）：这段对话换过的 → Picky 的 → 「日常」。
+- 模型是站主在设置里填的；预设 = 模型 + 想多深 + 说明。「用在哪」三格（对话、导入文献库、Word 排版）各选一个预设（`model.slots`）。
+- `gateway::presets::choose` 依次取这段对话换过的预设、「对话」格（`Slot::Chat`）、「日常」、清单上第一份。空的和已删的预设跳过，清单为空时用内置推荐。
 - 私有数据（思考签名、密文）只回放给同一来源（同一家、同一个模型），换了就丢；Anthropic 只看是不是同一家，换 Claude 模型照发。
 - **思考块绑着前文**：Claude 5 系的签名记着前面全部内容，前文变了再发就报错。`harness/bind.rs` 每次发之前和上一次比，从第一处不同起拿掉后面 Anthropic 的思考块。任何改发出去前文的地方（`clear`、`images::cap`）都走它。
 - 开发版、测试、`?mock` 用模拟模型（不联网、账本记「模拟」）；正式版或 `PITH_REAL_MODEL=1` 用真接口。
@@ -141,14 +141,14 @@
 
 ## 工具权限
 
-- 写文献库、知识库、换预设等的工具归 `harness/perms.rs` 一处管：档存在设置 `agent.permissions`（never / ask / auto）；没存的能撤的 auto、不能撤的 ask，不能撤的写成 auto 也照 ask。不要在别处另开写入口，有测试扫源码守着。
+- 写文献库、知识库、换预设等的工具归 `harness/perms.rs` 一处管。档存在设置 `agent.permissions`（never / ask / auto），下次保存时清掉工具清单里已退役的键。没存的能撤的 auto、不能撤的 ask，不能撤的写成 auto 也照 ask。不要在别处另开写入口，有测试扫源码守着。
 - ask 先在回滚的事务里试写，不过就交回「没改：原因」不出卡；做的实现在 `chat/changes/`，每个领域一个文件管计划、做、撤。
 - 单独花钱的活要不要先问只由 `perms::Spend` 判定：一次超过 $3、算不出，或这一类 24 小时合计超过 $20，会超月上限也问（站主 2026-12-14 定，和 agent-engine 同一套数）。MCP 代调另走[引擎的报价和放行规则](decisions/engine.md)。
 - 插件关掉（设置 `agent.plugins.off`）对模型就是不存在：工具、技能名录、斜杠命令、权限表都没有；必带的 `basic`、`kb`、`project` 关不掉。
 
 ## 插件、技能
 
-- 插件是文件夹 `src-tauri/defaults/plugins/<名>/.claude-plugin/plugin.json`（Claude Code 格式加一节 `pith`），`plugins.rs` 编进 App；自带九个：basic、excel、files、kb、library、pdf、project、web、word。`TOOLS` 里每个工具的 `plugin` 指它。流程图 `pith.flow` 由 `plugins::flow_problems` 核对，改了技能忘了改图测试会挂。
+- 插件清单在 `src-tauri/defaults/plugins/<名>/.claude-plugin/plugin.json`（Claude Code 格式加一节 `pith`），由 `plugins.rs` 编进 App。自带九个插件（basic、excel、files、kb、library、pdf、project、web、word），`TOOLS` 里每个工具的 `plugin` 指向所属插件。
 - 技能三处：自带（`插件:技能`）、站主的（Studio 的 `Skills/<名字>/SKILL.md`，平铺）、项目里的 `skills/`、`.claude/skills/`、`.agents/skills/`。同名项目的盖过站主的。
 
 ## 项目和快照
@@ -200,7 +200,8 @@
 ## Word
 
 - **Word 引文**：Word 里的宏（`src-tauri/word/`）只读写 Word → AppleScript → `pith-bridge.sh`（读 `service.json`，Pith 没开就启动）→ 本机服务 `127.0.0.1:<随机端口>` + 令牌（`word/service.rs`）→ `word::bridge` 刷新计划 → 前端 citeproc-js 排版 → 回到宏。Word 外直接改 .docx 副本，写完用独立解析器核对。文档里的数据：引文控件 `pith:cite:<ID>`、书目控件 `pith:bibliography`、数据部件 `urn:pith:citations:v1`。
-- **排版 Agent**（旧流程，设置 › 旧流程）：模型经 `gateway::port` 发「排版」那一格的预设；只有两次模型调用（提炼要求、出计划），先估价、确认后再发；排版、校验、统计都是确定性的，校验器用另一套解析器。模型输出只当数据，结构由 JSON Schema 和 Rust 反序列化定死，逐项核对才用；拒答直接报错让用户重试，不换模型。
+- **学校规范排版**从对话框的 `/` 菜单选「排版」（`/format`），也能从对话历史打开已有排版记录。提炼要求和生成文档计划各调用一次模型，经 `gateway::port` 使用「Word 排版」格，先估价、确认后再发。排版、校验、统计由程序完成，校验器用另一套解析器。模型输出只当数据，由 JSON Schema 和 Rust 反序列化限定结构，逐项核对才用。拒答直接报错让用户重试，不换模型。
+- `agent_status` 返回 `mock`、`hasKey`、`budgetUsd`、`monthSpentUsd`。
 
 ## 文本层（书）
 

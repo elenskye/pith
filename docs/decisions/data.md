@@ -40,9 +40,9 @@
 
 ## migration 和设置键
 
-- migration 只加表、加列、建索引（`migrations_only_add` 守着）；要改数据、删东西的是例外，单独写升级测试（`0022`、`0032`、`0033`）。所以：
-  - 旧设置键读的时候删（`gateway/presets.rs`、`studio.rs` 的 `RETIRED`），不写 migration；预设格子里认不得的键（以前的子代理那几格）读的时候跳过。
-  - 不用的列留着不读不写（`projects.preset`、`roles.kb`、`roles.skills`），不重建表。
+- migration 只加表、加列、建索引（`migrations_only_add` 守着）。改数据或删除的例外要有[单独的升级测试](../testing.md#升级测试每次加-migration-都靠它)。
+  - 无需迁值的退役设置键由各模块处理（如 `gateway/presets.rs`、`studio.rs` 的 `RETIRED`）。预设格子里认不得的键读取时跳过，下次保存时省去。
+  - 一并迁值和删列的范围见[数据结构](../schema.md#约定)的 `0037`。
   - 老数据靠读的时候兼容（如 `messages.parent_id` 的 NULL），不 `UPDATE` 补。
 - 跨过第 33 版时，升级前的备份记为 `before-v33`，界面显示「升级到第 33 版前」。清库范围见[数据结构](../schema.md#约定)。
 - 加 migration 的同一轮更新 `docs/schema.md`、冻结样本库（`docs/testing.md`）、往 `rich_library` 补非空样本。

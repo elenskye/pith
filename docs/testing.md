@@ -19,8 +19,8 @@
 
 Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类，在 `src-tauri/src/transfer/tests.rs`：
 
-1. `migrations_only_add`：migration 只建表、加列、建索引。要改数据、删东西的是例外，为它单独写升级测试（`0022` 的 `passage_ids_survive_the_rebuild`、`0032` 的 `old_research_tables_are_dropped`、`0033` 清库的 `old_libraries_are_reset_keeping_settings`）。
-2. `every_old_version_upgrades_to_latest`：合成库投影到第 1…N-1 版 → 升到最新。第 33 版（`db::RESET_VERSION`）以前的：设置、提示词、签名、Picky 逐行一样，别的清空（`assert_reset`）；以后的：旧数据逐表一致。两种之后 App 的读取（`exercise`）都要能用。
+1. `migrations_only_add` 检查 migration 只建表、加列、建索引。改数据或删除的例外各有升级测试（`0022` 的 `passage_ids_survive_the_rebuild`、`0032` 的 `old_research_tables_are_dropped`、`0033` 的 `old_libraries_are_reset_keeping_settings`、`0037` 的 `v36_role_settings_upgrade`，最后一项在 `src-tauri/src/db.rs`）。
+2. `every_old_version_upgrades_to_latest` 把合成库投影到第 1…N-1 版，再升到最新。第 33 版（`db::RESET_VERSION`）以前用 `assert_reset` 核对清库范围、保留的行和迁入新键的对话配置。第 33 版起比较保留的表和列逐行一致。两种都用 `exercise` 验证 App 能读取。
 3. `frozen_fixtures_upgrade_to_latest`：`src-tauri/fixtures/library-vN.json` 是当时的代码冻结的样本库（现在到 `library-v34.json`）。第 33 版以后的：恢复 → 升级 → 同样检查；以前的不再走恢复（3.0.0 以前的导出拒收，`exports_from_before_the_reset_are_refused`），而是当作那一版的库升上来、照第 2 条核清库。没冻的几版由第 2 条兜着。
 4. `old_libraries_are_reset_keeping_settings`：第 20、32 版的合成库照正式版那样打开（`AppState::init`）：先有 `before-v33` 备份且里面是旧数据，留的逐行一样、别的清空，数据目录里的旧文件一个不少，之后照常入库、建知识库、开对话。
 
