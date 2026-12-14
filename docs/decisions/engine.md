@@ -1,12 +1,12 @@
 # 引擎
 
-管 Pith 怎么接 agent-engine。改引擎、钉 tag 的规矩在 `CLAUDE.md` 规则 10 和 agent-engine 的 `CLAUDE.md`，接法在 `docs/architecture.md`「视觉和引擎怎么接」。
+管 Pith 怎么接 agent-engine。版本和改引擎的规矩见 `CLAUDE.md` 规则 10。程序内和外部命令的接线见[架构](../architecture.md#引擎)。
 
-- 混合接法：模型用的工具走装好的 `engine` 命令（重装 `engine`、重开 Pith 就有新工具）；程序自己调的编译进 App，`src-tauri/Cargo.toml`、`crates/concept-engine`、`crates/pith-word` 钉同一个 tag。
 - 阅读器套件 `@elenskye/engine-pdf-web` 是 Pith 自己存的一份（Pomelo 另存一份，引擎里不留）：源码在 `src/vendor/engine-pdf-web/source/`，`package.json` 用 `link:` 指它；改了跑 `scripts/engine-web.sh --build`。
 - PDFium 静态库不进 Git：`scripts/pdfium.sh` 把 agent-engine 的 `local/pdf/pdfium/` APFS 克隆（`cp -c`）到 `src-tauri/vendor/pdfium/`，不软链、不跨仓库指路径。
-- 花钱的引擎工具钱由引擎算、记共用账本（App 名「Pith」），Pith 只读自己的行计入月上限；外面的 Agent 只能用不花钱的。
+- 引擎开关存 `<账本底>/engine/callers.json`，引擎工具次数以引擎的调用日志为准。引擎给的清单再经过 Pith 的许可筛选。详见[引擎接线](../architecture.md#引擎)。
+- Pith 经 MCP 代调的付费工具只有 Mathpix。须启用真实接口，并开该家 `pdf_mathpix` 和 `pdf_mathpix_quote` 两格。Pith 先走引擎报价，触发引擎确认门槛（单次超过 $3、该服务各 App 近 24 小时加上本次超过 $20 或无法报价）时请站主在 App 里自行操作，还须通过 Pith 月上限。支付用 Pith 的 Mathpix 密钥，账记在「Pith」名下。付费搜索留到 3.4.0 决定。另存规则见 [MCP 转出](agent.md#引擎工具的开关和转出)。
 - 脚本里找旁边的仓库一律用相对路径（`../agent-engine`，可用环境变量覆盖），不写死绝对路径。
-- Word 的排版、读 Word 都用 engine-word；学校规范的提炼和计划（`agent/extract.rs`、`planner.rs`）、引文、宏、模板（`crates/pith-word`）留在 Pith。换上它的时候和原来自己的排版器对同一批输入（合成样本、真实论文副本、存下的排版 Agent 存档）排出来逐字节一样。
-- 排版 Agent 只迁移、不开引擎后来补的几样（目录、公式编号、四线表、表注、脚注分隔线、合计线、全文字数）：`planner` 的 `Layout` 新字段留默认，`extract` 不认 `word_count`。要开放等 3.3.0 定排版 Agent 的去留时一起做（要改提炼的提示词、要求清单、界面）。
+- Word 的排版、读 Word 都用 engine-word；学校规范的提炼和计划（`agent/extract.rs`、`planner.rs`）、引文、宏、模板（`crates/pith-word`）留在 Pith。
+- 排版 Agent 开放的排版能力见 [Word](word.md#排版-agent)。
 - 知识库读 Word 用 engine-word 的 `outline`（段落、大纲级别），不用 `Document::read`：换了会改分块、要重种。

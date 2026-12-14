@@ -23,7 +23,7 @@
 | `reader/` | 阅读器（单独打包，第一次阅读才加载） |
 | `concept/` | 读书的页（`Book.tsx`、`Reader.tsx`）和解析成文本的弹窗 |
 | `format/` | 排版 Agent 的页（设置 › 旧流程） |
-| `settings/` | 设置各页、说明书、插件库、权限表、命令行工具页（`CliSettings.tsx`） |
+| `settings/` | 设置各页、说明书、插件库、权限表。工具开关在 `EngineToolsPage.tsx` 和 `PithToolsPage.tsx` |
 | `cite/`、`picker/` | 引文排版（citeproc-js，CSL 来源见 `cite/SOURCES.md`）；Word 插入引文的搜索窗 |
 | `import/`、`metadata/` | 导入；联网补全的界面 |
 | `shared/` | `ipc.ts`（唯一的 invoke 入口）、`controls.tsx`（下拉、弹层定位）、`marks.tsx`（图形）、`theme.ts` |
@@ -36,6 +36,8 @@
 | --- | --- |
 | `lib.rs`、`paths.rs`、`db.rs`、`common.rs` | `AppState` 和启动顺序、命令注册、数据目录、`Tx`、ULID。`AppHandle`、`App`、`WebviewWindow` 用 `crate::` 的别名（正式是 Wry，测试是模拟运行时） |
 | `studio.rs`、`originals.rs`、`sources.rs`、`store.rs` | Studio 的位置和骨架；文献原件（`Library/`）；网页和本机文件的原件（`Sources/`）；扩展名等小工具 |
+| `notes/` | 笔记的校验、编号、批量写入、日志和撤回 |
+| `studio_watch.rs`、`studio_index.rs` | Studio 文件监听、原件扫描调度、Markdown 的词索引和笔记向量 |
 | `gateway/` | 模型网关：四种线协议、预设、价格、密钥、记账、`port`（排版用）、`mock` |
 | `harness/` | Agent 循环、固定工具（`tools/table.rs`）、权限（`perms`）、ASK 卡、计算、`brain`（模拟模型） |
 | `chat/` | 对话：存、一回回答、实时状态、证据账、引用编号、压缩、`changes/`（写工具怎么做怎么撤）、写成 Markdown（`export`）、说明书 |
@@ -44,7 +46,9 @@
 | `web/`、`net.rs` | 联网：取回、找、快照；下载 |
 | `pdf/` | 接 engine-pdf 的唯一一处：后台读字、Mathpix、给模型的工具 |
 | `project/` | 项目、只读工具、引擎交回的文件写回、快照撤销（项目和 Studio）、项目技能 |
-| `engines.rs`、`plugins.rs`、`prompts.rs` | 装好的 `engine` 命令的工具；插件和技能；提示词库 |
+| `engines.rs`、`engine_tools.rs` | 对话接 `engine` 命令；引擎工具设置页的开关与用量 |
+| `pith_tools/` | Pith 工具清单与分发，`mcp.rs` 本机入口、`remote/` 云端入口、`access.rs` 开关与次数、`engine.rs` 转出引擎工具 |
+| `plugins.rs`、`prompts.rs` | 插件和技能；提示词库 |
 | `library.rs`、`edit.rs`、`edit/`、`fields.rs`、`dedup.rs`、`search.rs`、`text.rs` | 文献库查询、写操作和 ⌘Z、字段规则、去重、搜索索引 |
 | `reader.rs`、`reader/`、`protocol.rs` | 标注和阅读位置；`rl-file://` 协议 |
 | `import/`、`metadata/` | 导入、文献入库队列（`import/intake/`）、盯文件夹、联网补全 |
@@ -52,15 +56,15 @@
 | `concept/` | 文本层的 App 一侧：存取、重新解析、命令（名字沿用 `concept`） |
 | `word/`、`agent/` | Word 集成；排版 Agent，另有全 App 共用的 `usage`（用量账本、月上限）和 `secret`（钥匙串） |
 | `cli_tools.rs` | 命令行工具页：`Studio/CLI/` 里的 gcloud、Codex |
-| `snapshot.rs`、`window.rs`、`autostart.rs`、`fixtures/` | 换配色的网页截图；关窗口不退出和菜单栏图标；开机自启；模拟模式的合成网页 |
+| `window.rs`、`autostart.rs` | 窗口、菜单栏和退出；开机自启 |
+| `snapshot.rs`、`fixtures/` | 换配色的网页截图；模拟模式的合成网页 |
 
 ## 通用规矩
 
 - 命令返回 `Result<T, String>`，错误是给用户看的中文。命令清单以 `shared/ipc.ts` 为准，Rust 一侧在各模块 `commands.rs`，两边一一对应。
 - 数据库命令是 `#[tauri::command(async)]`；改内容的命令提交后更新搜索索引。
 - 数据库打不开 App 照常启动，界面显示原因。退出时 `AppState::close` 把 WAL 并回主库，退出后的 `library.db` 单独拷走也完整。
-- `search.db`（派生）以 `search` 名 ATTACH 到主连接；版本不对清空重建，启动时比对文档集合。
-- `pdf-text.db` 以 `pdftext` 名 ATTACH：存每份 PDF 每页的字（识别贵，所以不和 `search.db` 合）。不进备份和导出；表变了把 `pdf/store.rs` 的 `VERSION` 加 1，打开时整个重读，不写 migration。
+- 索引和 PDF 文字库的挂载名与重建规则见[数据结构](schema.md#数据目录)。
 - 界面只经 `rl-file://localhost/<附件 id>` 取文件，不暴露路径；只给 PDF 和图。网页的图、知识库的图是 `web-image/`、`kb-image/` 子路径，知识库的本机文件是 `kb-file/`。
 - 程序自己花钱的（排版的 `format_*_prepare`、转书的 `concept_text_prepare`）都是两段：先算要发什么、多少钱（不联网），确认后再调执行的命令。
 - 只影响显示的偏好（标签栏开合等）用 `useStoredState` 存 WebView 的 localStorage，不进库不进导出。
@@ -70,40 +74,45 @@
 - 正式版用固定自签名证书签名：系统认成同一个 App，钥匙串里的密钥更新后还能读（第一次读问一次密码，点「始终允许」）。
 - pdf.js 视图里一律 `content-box`（`reader.css`），否则画布比文字层小一圈、高亮错位；App 的 `.page` 会套到 PDF.js 的 `.page` 上，`reader.css` 里还原。pdf.js 资源由 `vite.config.ts` 的 `pdfjsAssets` 提供，`dedupe` 让 pdfjs-dist 只用 Pith 这一份。
 - 阅读器套件改源码后跑 `scripts/engine-web.sh --build` 换掉 `dist/`、重写 `SHA256SUMS`；`dev`、`check`、`app:*` 先核对没被单独改过。
-- 关窗口不退出（`window.rs`）：⌘Q 和菜单栏的「退出 Pith」才退，有回答在跑时先问；退出时先停回答（没写完的存成「停了」）。菜单栏图标（`icons/tray.png`，从 `pith.svg` 用 `scripts/tray-icon.swift` 渲染的模板图）只在非开发版建，开发版设 `PITH_TRAY=1` 才建；有它时主窗口藏起来、又没别的可见窗口，程序坞图标跟着藏（`Accessory`），窗口拿回来时切回 `Regular`。主窗口在 `tauri.conf.json` 里默认不显示，setup 末尾才 `show`，带 `--hidden` 且有菜单栏图标时不开窗口。
-- 开机自启（`autostart.rs`）：开 = 写 LaunchAgent `<identifier>.autostart.plist`（启动参数 `--hidden`、`AssociatedBundleIdentifiers` 让登录项里显示成 Pith），关 = 删掉；开关的真值看文件在不在。正式版写 `~/Library/LaunchAgents/`，启动时 App 挪过位置就重写路径；开发版和测试目录写 `<数据目录>/LaunchAgents/`（launchd 不读）。命令 `autostart_status`、`autostart_set`。
+## 窗口和开机自启
+
+- `window.rs` 在 setup 末尾显示主窗口。带 `--hidden` 且建成菜单栏图标时保持隐藏。无可见窗口时切到 `Accessory`，重新显示时切回 `Regular`。
+- `autostart.rs` 用 LaunchAgent 的 `<identifier>.autostart.plist` 表示开关，入口是 `autostart_status` 和 `autostart_set`。正式版写 `~/Library/LaunchAgents/`，其他构建写数据目录里的 `LaunchAgents/`。启动参数为 `--hidden`，App 挪过位置后刷新可执行文件路径。
 
 ## Studio 和原件
 
-- 所有模块只从 `studio.rs` 取 Studio 下的位置，不自己拼；库里记的路径一律相对 Studio（`Studio::rel`、`abs`）。启动时、换位置时只补骨架里缺的文件夹（十一个，`Chats/` 下五家），别的东西一律不动。启动时、整库恢复后还删旧设置、把 Studio 里的项目认回来（`project::init::adopt`）。
-- 换位置（`studio_home_set`）只换指向，后台把记着的原件在新位置上过一遍；本机服务的位置要重开 Pith 才跟过去。
-- **文献原件**（`originals.rs`）：取附件的文件一律经 `originals::file`（文献库、`rl-file://`、阅读器、知识库……），放文件一律经 `stage` + `place`（先写到同一个文件夹的临时名、设只读、再改名）。改题名后 `sync` 改名、把并掉的条目的原件挪进留下的那条；启动后 `scan` 后台把全部附件过一遍（先 `stat`，不在的才按大小和 SHA-256 在 `Library/` 里找，找、算哈希不占库锁）。永久删除经 `Trash`：正式版 NSFileManager 放进系统废纸篓，别的放 `<数据目录>/Trash/`。
-- **Sources**（`sources.rs`）：网页（`Sources/Web/<主机名>/`）和种进知识库的本机文件（`Sources/Files/`）的原件，规矩和 `Library/` 一样（只读、按内容认回来、同内容不存第二份）；抽出来的正文是缓存（`web::snapshot`，`cache/text/`）。
-- **对话写成 Markdown**（`chat/export.rs`）：存好回答、换支、改标题以后 `export::start` 在后台写，不挡回答，写不成只记日志。
-- **笔记**（`notes/`，3.1.0）：`save` / `update`（Markdown 入口和结构化入口走同一条路）先校验（`markdown.rs`：小标题、长度、`confidence`、模型编号表），在 `WRITING` 锁里分配编号、拍 `Notes/` 的快照、经 `.pith/.notes-<日志号>/` 暂存后一次换进去（失败换回），记日志，当场建进索引并算相似笔记。日志 `notes/log.rs`：`<Studio>/.pith/log.jsonl`，命令 `notes_log`、`notes_log_undo`。双链解析 `wiki_links`、小标题中英对应 `section_key` 给 3.2.0 连线用。
-- **盯 Studio**（`studio_watch.rs`，3.1.0）：一个后台线程用 `notify`（macOS FSEvents）递归盯 Studio 根，外加入库「盯着的文件夹」（非递归）；事件按类攒 1.25 秒：`Notes/`、`Chats/`、`Skills/` → 建索引和记日志；`Library/` → `originals::scan`；`Sources/` → `sources::scan`；盯着的文件夹 → 叫醒入库线程（`nudge_scan`；没放稳的 6 秒后再看，十分钟兜底扫一遍，原来的 20 秒轮询拿掉了）。`Projects/` 和 `.` 开头的、`LLM/`、`CLI/` 这些不管。Studio 换位置、整库恢复时换成盯新的根。Pith 自己刚写的（路径 + 内容哈希，30 秒内）不记成外面写的。
-- **Pith 的工具**（`pith_tools/`，3.1.0）：一份清单给两个 MCP 口和（3.4.0 起）Pith 自己的 Agent 共用。清单在 `pith_tools/specs/<名字>.json`，格式就是 agent-engine 的 `ToolSpec`（`engine_core::tool`），调用前 `prepare_args` 校验参数、补默认值；`check_all` 和清单里的例子都在测试里跑。入口 `call(名字, 参数, Ctx)`，`Ctx` 带 `AppState` 和客户端（原名 + `Family`）。十一件：存笔记、存技能、存对话、搜（笔记、对话、技能、原文）、读一个点、读原文（`kb::read::read_with_pages`，带物理页码）、搜文献库、拿题录（`word/csl.rs` 的 CSL-JSON，或一行一条的简版）、合并两篇笔记、标取代、列没整理的对话。都不调模型（测试读源码守着）；写的几件一回一个快照、一条日志，要能撤：拍不成快照就不写。
-- **本机 MCP**（`pith_tools/mcp.rs`、`access.rs`）：同一个可执行文件带 `--mcp` 起（`main.rs` 在 Tauri 之前分开），标准输入输出、按行的 JSON-RPC，自己写的，没用 MCP 库；协议版本认 2024-11-05 到 2025-11-25。GUI 启动、换 Studio 时写 `<Studio>/CLI/bin/pith-mcp`（一行 `exec <本程序> --mcp`）。MCP 模式只打开库（版本不对就每个请求都答「先打开一次 Pith。」），不升级、不备份、不起后台线程。`initialize` 的 `clientInfo.name` 按名字认家（`Family::from_client_name`），开关、次数、见过的客户端在 `tool_access`、`tool_calls`、`tool_clients`；没有行时不花钱的开、花钱的关；每 5 秒看开关变没变，变了发 `tools/list_changed`。和开着的 Pith 一起写：库靠 WAL + `busy_timeout`，Studio 靠 `<Studio>/.pith/write.lock`（`flock`，和进程内的 `notes::WRITING` 一起，`notes::WriteGuard`）；Pith 的监听看到 60 秒内日志里已记过（路径 + 内容哈希）的改动只建索引不再记日志。
-- **引擎工具的开关和转出**（`engine_tools.rs`、`pith_tools/engine.rs`，3.1.0）：设置 › 引擎工具经 `engine callers` / `usage` 读写开关、读 30 天次数和 24 小时花费；改了就清掉对话的清单缓存（`engines::refresh`）。底照 `engines::ledger_of`（真调共用、模拟用数据目录）。MCP 按家缓存引擎清单，`callers.json` 的修改时间变了才重读；列工具 = 那家开着的 Pith 工具 + 引擎给那家的；调用时文件参数要绝对路径（云端再 `canonicalize` 限在 Studio 里），页图作 MCP 的 image 内容，出的新文件独占新建在 `save_as` 或 `Studio/Projects/Pith 引擎/`；Mathpix 用 Pith 的密钥、先报价查月上限。
-- **云端 MCP**（`pith_tools/remote/`，3.1.0）：
-  - **HTTP**（`http.rs`，`tiny_http`）：只听 127.0.0.1，正式版 8775、开发版和 `PITH_DATA_DIR` 8776、试用口 `--mcp-http` 8777（和 Pomelo 的 8765–8767 错开）。每个请求先查 `Host`（设置的域名，或本机加这个端口）和 `Origin`（有就得同一个主机），不对 403；元数据地址由查过的 Host 拼，不信 `X-Forwarded-*`。`/mcp` 要 Bearer 令牌，没有 401 带 `WWW-Authenticate`；POST 答 JSON（不开 SSE），只有通知 202，GET 405，DELETE 结束会话。`initialize` 给这个授权建会话（`Mcp-Session-Id`，最多 32 个），别的授权的 404。JSON-RPC 走本机 MCP 同一个 `mcp::request()`（家取自授权、来路 `Origin::Cloud`），所以两个口的工具清单逐项一致（测试守着）。一个请求一个短线程，最多 8 个，多了 503。
-  - **登录**（`oauth.rs`，最小的 OAuth 2.1，没有密码）：发现（RFC 9728、8414）、动态登记（只收公开客户端）、PKCE S256、刷新。只在站主点「连接」后的 120 秒里收登记（最多 3 次）和一次授权，窗口外一律拒、不留东西；浏览器的等待页和 Pith 里的允许卡显示同一个 4 位配对码，等 5 分钟；code 只回给发起的那个浏览器（`/authorize` 种的 cookie）。回调只认 claude.ai、claude.com、chatgpt.com、agent.meta.ai（https、无端口、无用户名、无 `#`）。码 5 分钟一次；访问令牌 1 小时、只在内存存哈希；刷新令牌用一次换一次，前一个再被用整个授权作废；授权 30 天没用或满 90 天到期；登录路径一分钟合计 30 次。登记和授权（刷新令牌只存当前和前一个的 SHA-256）存在设置 `mcp.remote.auth`，按递增票号写，旧快照盖不掉「断开」。
-  - **起停和隧道**（`mod.rs`）：设置 `mcp.remote.on`（没有 = 开）、`mcp.remote.host`（默认 `mcp-pith.elenskye.com`，只收子域名）。App 启动时起、退出时停，缩进菜单栏照跑；`--mcp` 模式不起。命名隧道只在正式版、正式数据目录：Homebrew 的 `cloudflared`，没有 `pith` 隧道才建，`route dns` 不加 `--overwrite-dns`（已有记录指的就是这条隧道才当成功），`tunnel run --url`；断了 5 秒起翻倍到 300 秒重试；上次留下的按 `<数据目录>/mcp-tunnel.pid` 核对命令行后停掉。开发版、临时数据目录只起本机 HTTP。
-  - **试用口** `pith --mcp-http [addr]`：只在设了 `PITH_DATA_DIR`（不能是 `~/Pith`）时能用，登录自动允许、多认 `http://127.0.0.1:<端口>` 的回调（归「其他」），stderr 每个请求一行（不打数据和头的值）。给本机脚本走 OAuth 用。
-- **Studio 索引**（`studio_index.rs`，派生数据在 `search.db`：`studio_files`、`studio_fts`、`studio_vecs`）：收 `Notes/**/*.md`、`Chats/**/*.md`、`Skills/**/SKILL.md`；按词和 `search.rs` 同一个 tokenizer；只给笔记的 `claim`、`answers` 各存一个本机向量，服务没起时先只建按词的、30 秒后补。整条路不拿模型网关（测试读源码守着）。找相似：向量余弦 ≥ 0.75 取前 5，向量用不了退回按词取前 3。命令 `studio_search`（⌘K 的笔记、对话、技能）、`studio_open_file`（默认程序打开）。
-- **快照**：项目的照旧；Studio 的走 `project::undo::before_write` / `StudioWrite::finish` / `undo_last`（`decisions/project.md`「Studio 的快照」）。设置里存、建、删技能之前拍，`skills_undo` 撤。
+- `studio.rs` 统一解析 Studio 位置，启动和换位置时补骨架。外部对话的 `AGY/`、`Other/` 按需创建。启动和恢复后由 `project::init::adopt` 认回项目。
+- 文献原件经 `originals::file` 读取，写入经 `stage` 和 `place`。网页和本机文件的原件走 `sources.rs`。命名、去重与找回规则见[数据决定](decisions/data.md#原件)。
+- `notes::commit_files` 统一提交笔记、对话摘要和 MCP 技能写入。拿 `notes::WriteGuard` 后拍快照、经 `.pith/.write-<日志号>/` 暂存并换入，失败换回。提交后记日志、更新索引。写锁用进程内的 `notes::WRITING` 和跨进程的 `flock`，磁盘位置见[数据结构](schema.md#studio)。
+- `studio_watch.rs` 用 `notify` 递归监听 Studio 根，Studio 之外的入库文件夹单独监听一层。事件把 `Notes/`、`Chats/`、`Skills/` 交给索引，`Library/`、`Sources/` 交各自的原件扫描，入库文件夹叫醒队列。节流、补扫和锁竞争见[文件监听](decisions/data.md#盯-studio-和入库文件夹)。
+- `studio_index.rs` 收笔记和对话的 Markdown 及 `SKILL.md`。词索引沿用 `search.rs` 的分词，向量只给笔记的 `claim`、`answers`，服务未就绪时先建词索引，30 秒后再补向量。查相似笔记取余弦相似度至少 0.75 的前 5 篇，向量不可用时按词取前 3 篇。
+- 监听发现外部改动才另记日志。同进程以 30 秒内的写入记录去重，跨进程以日志最近 60 秒的路径与内容哈希去重。`Chats/Pith/` 的导出由 `chat/export.rs` 在后台写，不计外部改动。
 
-## 视觉和引擎怎么接
+## Pith 工具与 MCP
 
-- 视觉：`src/vendor/pith/` 是 Atelier 方案 `pith` 的已发版本（`VERSION`、`SHA256SUMS`），不手改；图形只从 `shared/marks.tsx` 取。同步照 `CLAUDE.md` 规则 9。
-- 程序自己调的引擎（阅读器查找和导出、入库读 PDF、抓取取正文、知识库读文件和表格、文本层读 EPUB 和 Mathpix、排版 Agent 的排版和核对）编译进来：`src-tauri/Cargo.toml` 里 `engine-*` 钉同一个 agent-engine tag，`crates/concept-engine`、`crates/pith-word` 也钉它。用的包：engine-core、engine-pdf（`pdfium`、`fake`，测试加 `samples`）、engine-web（`render`）、engine-txt、engine-excel、engine-word（不开 feature，测试加 `samples`：排版 Agent 用 `spec`、`plan`、`format`、`verify`、`checks`、`structure`（`agent/`）；知识库、抓取读 Word 用 `package` + `outline`；`crates/pith-word` 用 `package`、`xml`）。
-- **开发中用本机 agent-engine 1.3.0**：根 `Cargo.toml` 用 `[patch."https://github.com/elenskye/agent-engine"]` 指向 `../agent-engine`。装正式版前拿掉覆盖，三处依赖改钉同一个已推的 tag。
-- 模型用的工具走装好的 `engine` 命令（`engines.rs`）：第一次用到时读 `engine tools`，挑出不改文件、不出新文件的；出新文件的只在项目里的主对话给；给不给看引擎里 Pith 那列的开关（默认网页引擎全关），再套 Pith 自己那层（`engines::app_allows`：和「联网」插件同名的 `web_fetch`、`web_find` 不给；花钱的只给 `pdf_mathpix`，只在正式版）。开关改了清掉缓存，下一句话就是新的。重装 `engine` 后重开 Pith 就有新工具。
-- 调用经 `engine call … --context -`：交 App 名、允许读的文件（模型写的 `PDF-12`、`FILE-3`、项目里的路径由 `engines::resolve` 换成真路径；哪些参数是文件只在 `engines::file_slots`：模板、对比的两份、要放进去的图片也算）、密钥、账本、覆盖（`word_edit`、`word_comment`、`word_compare` 写进文件的作者是 Pith）。附件放每次调用自己的临时夹，结果里的真路径换回编号。只出页图的（`pdf_render`、`excel_pages`、`word_pages`）只给看得了图的模型。
-- Word 正开着的那份（同目录有 `~$` 锁文件）：Word 的写工具先 `check_only` 预览，逐段对照做成改动卡（`chat/opened.rs`，在 `ChatEnv::engine` 里等），站主勾了、Word 里关了这份才真写，照旧拍快照能「撤销这一回」。
-- `engine` 最低版本（`MIN_VERSION`）是 1.3.0，读清单和调用都交 `caller: "pith"` 和同一账本设置。`engine` 没装、太旧或清单读不出时，对话、提示和结果里都没有引擎工具（`engines::has`）。
-- 测试里 `Toolbox::main()` 用编进来的清单（`engines::built_in_manifest`），不看装没装。
-- 花钱的账本是 agent-engine 的共用账本（也是引擎开关文件、调用日志的底），Pith 只读自己名字的行（`agent::usage::Ledger::all`）计入用量和月上限，不另记；模拟时交 `off`（开关用默认值），`cargo test` 放在数据目录里。
+- 两个 MCP 口共用 `pith_tools::mcp::request`。Pith 的十二件工具定义在 `pith_tools/specs/`，按 agent-engine 的 `ToolSpec` 校验参数和补默认值。Pith 工具自身不调语言模型。写工具的快照规则见[项目决定](decisions/project.md#studio-的快照)。
+- 清单为存笔记 `pith_save_note`、存技能 `pith_save_skill`、读技能 `pith_skills`、存对话 `pith_save_chat`、搜 `pith_search`、读一个点 `pith_read`、读原文 `pith_read_source`、搜文献库 `pith_library_search`、取题录 `pith_citation`、合并笔记 `pith_merge_notes`、标取代 `pith_supersede`、列未整理对话 `pith_unsorted_chats`。
+- `pith_read_source` 给物理页码或段落位置。`passage` 配 `scope=chapter` 从该段读到章末，限长时返回 `next_passage`，用它作下一次的 `passage`。
+- 本机 MCP 用同一个可执行文件加 `--mcp`，标准输入输出逐行传 JSON-RPC。GUI 启动、换 Studio 时写 `pith-mcp` 启动脚本，非空的 `PITH_DATA_DIR` 一并写入。工具进程只打开现有库，缺库或待升级时请先开 App。每 5 秒看工具列表是否变化，变了发 `notifications/tools/list_changed`。
+- 引擎工具另由 `pith_tools/engine.rs` 调 `engine`。按家缓存可用清单，开关文件修改时间变化时清掉缓存。引擎的页图按 MCP 的 image 内容返回。调用与路径规则见[引擎工具转出](decisions/agent.md#引擎工具的开关和转出)。
+
+### 云端 MCP
+
+- `http.rs` 用 `tiny_http` 只监听回环地址，正式版端口 8775，开发版和另指数据目录的包用 8776。校验 `Host` 和 `Origin` 后才拼 OAuth 元数据地址。`/mcp` 验 Bearer 令牌，`initialize` 建归该授权的会话。POST 答 JSON，只含通知时回 202，DELETE 结束会话。最多同时处理 8 个请求。云端不发工具列表变更通知。
+- `oauth.rs` 提供 OAuth 发现、公开客户端的动态登记、PKCE S256 和刷新。点「连接」后 120 秒内允许最多 3 次登记和发起一次授权。配对码等待 5 分钟，授权码有效 5 分钟，只回给发起的浏览器。访问令牌有效 1 小时，刷新令牌用一次换一次，重用上一枚会作废授权，授权 30 天未用或满 90 天到期。授权存放位置见[设置键](schema.md#设置键)。
+- `remote/mod.rs` 随 App 起停 HTTP。正式版开启时使用 `cloudflared` 的命名隧道 `pith`，默认域名 `mcp-pith.elenskye.com`。DNS 冲突不覆盖，隧道断开按 5 至 300 秒退避重试。遗留进程先核对命令行，再按 PID 文件关掉。独立入口测法见[测试](testing.md#mcp-和-studio)。
+
+## 视觉
+
+- `src/vendor/pith/` 是 Atelier 方案 `pith` 的已发版本，按 `CLAUDE.md` 规则 9 同步。图形从 `shared/marks.tsx` 取。
+
+## 引擎
+
+- 程序自己调用的引擎编译进 App。包与 feature 见 [THIRD_PARTY.md](../THIRD_PARTY.md#引擎agent-engine)。`src-tauri`、`crates/concept-engine`、`crates/pith-word` 钉同一个 agent-engine tag；开发中要改引擎时在根 `Cargo.toml` 加 `[patch]` 指本机（`CLAUDE.md` 规则 10）。
+- 模型用的工具走 `engines.rs` 的 `engine` 子进程，最低版本 1.3.0。出新文件的工具只给项目主对话。对话再排除 Pith 自己已有的 `web_fetch`、`web_find`，付费放行规则见[引擎决定](decisions/engine.md)。
+- `engine_tools.rs` 经 `engine callers` 读写开关，经 `engine usage` 读 30 天次数和 24 小时花费，改开关后清除对话的清单缓存。
+- 调用走 `engine call … --context -`，交 App、调用方、允许读的文件、密钥、账本底和工具覆盖项。对话的 `PDF-12`、`FILE-3` 和项目路径经 `engines::resolve` 换成真实路径，文件参数由 `engines::file_slots` 决定。临时附件的路径在交回模型前换成编号，只出页图的工具只给能看图的模型。
+- 真调走共用引擎账本，Pith 在月上限里汇入自己的账。模拟时 `engines::ledger_of` 把账本底设为数据目录，开关和调用日志随它走。`cargo test` 真调时用测试数据目录下的 `engine-ledger/`。对话单测的 `Toolbox::main()` 用编进来的清单。
 
 ## 模型网关
 
@@ -134,14 +143,13 @@
 
 - 写文献库、知识库、换预设等的工具归 `harness/perms.rs` 一处管：档存在设置 `agent.permissions`（never / ask / auto）；没存的能撤的 auto、不能撤的 ask，不能撤的写成 auto 也照 ask。不要在别处另开写入口，有测试扫源码守着。
 - ask 先在回滚的事务里试写，不过就交回「没改：原因」不出卡；做的实现在 `chat/changes/`，每个领域一个文件管计划、做、撤。
-- **花钱门槛只在 `perms::Spend`**：和 agent-engine 的规矩一致（一次超 $0.5 或算不出、这一类 24 小时合计超 $5 就问；会超月上限也问），和档无关。
+- 单独花钱的活要不要先问只由 `perms::Spend` 判定：一次超过 $3、算不出，或这一类 24 小时合计超过 $20，会超月上限也问（站主 2026-12-14 定，和 agent-engine 同一套数）。MCP 代调另走[引擎的报价和放行规则](decisions/engine.md)。
 - 插件关掉（设置 `agent.plugins.off`）对模型就是不存在：工具、技能名录、斜杠命令、权限表都没有；必带的 `basic`、`kb`、`project` 关不掉。
 
 ## 插件、技能
 
 - 插件是文件夹 `src-tauri/defaults/plugins/<名>/.claude-plugin/plugin.json`（Claude Code 格式加一节 `pith`），`plugins.rs` 编进 App；自带九个：basic、excel、files、kb、library、pdf、project、web、word。`TOOLS` 里每个工具的 `plugin` 指它。流程图 `pith.flow` 由 `plugins::flow_problems` 核对，改了技能忘了改图测试会挂。
 - 技能三处：自带（`插件:技能`）、站主的（Studio 的 `Skills/<名字>/SKILL.md`，平铺）、项目里的 `skills/`、`.claude/skills/`、`.agents/skills/`。同名项目的盖过站主的。
-- 站主的技能进整库导出（`skills/`）；每天的备份只备数据库。
 
 ## 项目和快照
 
@@ -182,12 +190,12 @@
 
 - 文献库 ⌘Z（`edit/undo.rs`）：改数据的命令走 `edit/commands.rs` 的 `undoable`，在 SQLite session 里跑，changeset 压进 `AppState.history`（最多 100 步，只在本次打开期间）。任何冲突整步不做并清空这一摞；放完查外键，多出悬空行也整步回滚。不记 `settings`、`field_sources`、`reader_states` 等；永久删除、导入、整库恢复不可撤。
 - 字段来源高低：站主 > 查到的 = 导入的 > 模型 > PDF 属性；站主改过或清空过的谁都不换（`field_sources`、`edit::By`）。
-- 文献入库（`import/intake/`）：队列加后台线程，每步写回状态，重开能接着做；盯着的文件夹由 `studio_watch` 的文件事件叫醒扫描（`WATCH_FALLBACK` 十分钟兜底）。命令只写队列；线程每步拿一次库锁，联网和读模型在锁外。一次打开第一次写库前备一份 `before-intake`。
+- 文献入库（`import/intake/`）由后台线程跑队列，每步写回状态，重开可续。联网和读模型在库锁外。一次打开首次写库前备 `before-intake`。App 外壳 `App.tsx` 监听 `intake-changed`、`library-changed`，在任何一屏都更新入库和文献列表的查询缓存。
 - 不收的地方（`intake::forbidden`）：`roots::off_limits`、当前数据目录、Studio 的 `SEALED` 那几个，挪了地方的数据目录按里面的标志认。这些地方不让收也不让盯。
 - 导入：先预览不写库；导入时先 `before-import` 备份，一个事务写入并核对，失败回滚并撤掉这次放进 `Library/` 的文件。
-- 升级：跨过第 33 版的升级前备份记 `before-v33`（`backup::reset_label`），永不自动删；`0033` 清库（`decisions/data.md`）。
+- 升级和备份保留见[数据决定](decisions/data.md#migration-和设置键)。
 - 恢复：来源在锁外先升到最新版本并核对；锁里停联网补全、库代号加一、清撤销记录和入库运行状态、做「恢复前」备份、整库复制、重建索引，导出里的原件放回 Studio（不覆盖不同的）。主库打不开时原文件挪进备份目录再恢复，失败挪回。
-- 整库导出（`transfer.rs`，格式版本 3）：`library.json` + `files/`（库里记着的 `Library/`、`Sources/` 原件，照相对 Studio 的路径放）+ `files.json` + `skills/` + `README.txt`。不跟着导出的：`search.db`、`pdf-text.db`、`cache/`、`snapshots/`、`backups/`、引擎账本、钥匙串。
+- 导出目录、恢复的保留项见[整库导出和恢复](decisions/data.md#整库导出和恢复)。
 
 ## Word
 

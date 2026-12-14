@@ -1,38 +1,42 @@
 # 数据
 
-管两个根（数据目录、Studio）、原件怎么存、migration 和设置键、备份、整库导出和恢复、Zotero 导入。各放在哪见 `docs/schema.md`「数据放哪」，流程见 `docs/architecture.md`「Studio 和原件」「文献库、入库、备份」，升级测试见 `docs/testing.md`。
+管数据目录、Studio、原件、笔记、编号、备份和恢复。磁盘位置与数据库见[数据结构](../schema.md)，模块接线见[架构](../architecture.md)。
 
 ## 两个根
 
-- 数据库只放文献库、知识库的记录、设置、对话进行时的过程数据（分支、引用账、压缩摘要）；能重建的（搜索索引、PDF 的字、向量、抽出来的正文）当缓存。站主的文件都在 Studio（`docs/brief-3.x.md` 第一节）。
-- 数据目录不放 iCloud 或同步盘（SQLite 和同步盘冲突），代码里没有守卫，是约定。Studio 靠 Time Machine，Pith 只备数据库。
-- Studio 的位置存设置 `studio.home`；换位置只换指向、不搬文件（站主在 Finder 里整个挪过去，后台扫描认回来）。库里记的 Studio 路径一律相对 Studio。
-- **Studio 根目录的 `CLAUDE.md`**（`AGENTS.md` 是它的软链接；站主 2026-12-13 定，手写的，Pith 不建不改）：给在 Studio 里干活的各家 Agent 的规矩。新活进 `Projects/`；`SKILL.md` 只放 `Skills/`；会复用的脚本放 `Scripts/`；原始资料放 `Sources/`；笔记、对话、导图、报告成稿走 MCP（`pith_save_note`、`pith_save_chat`；报告的章节 Markdown 可以直接写）；`Chats/` 只经 `pith_save_chat` 存摘要和字段（3.1.0 第 8 期）；技能细则在 `Skills/pith-curate`、`Skills/pith-scripts`；`Library/`、`Chats/`、`LLM/`、`CLI/` 和各处的 `.pith/` 只读或只调用。Pith 以后的功能要和它对得上，改规矩两处一起改。
-- **`Projects/` 不建索引**（站主 2026-12-13 定）：过程文件、一次性脚本都在里面，不进搜索、不进脉。
-- **非正式版永不解析到 `~/Documents/Studio`**（设置里写着也当没设，`studio.rs` 有测试）：开发版、测试、`PITH_DATA_DIR` 另指的打包版都用 `<数据目录>/Studio`，永久删除进 `<数据目录>/Trash/`，不碰系统废纸篓。
-- `Library/`、`Sources/`、`LLM/`、`CLI/`（`studio::SEALED`）不能当项目、不能当入库来源；Studio 本身、`Projects/` 本身、包着 Studio 的文件夹也不能当项目。
-- 数据目录里旧版留下的 `attachments/`、`kb/files/`、`web/` 等旧文件不读、不搬、不删（被去掉功能的旧数据都是测试数据）。
+- 数据目录放数据库、索引和缓存，站主文件放 Studio。数据目录避开 iCloud 等同步盘，以免与 SQLite 冲突。
+- Studio 换位置只换指向。把文件搬到新位置后，后台扫描会认回原件。
+- 开发版打开数据目录前用 `paths::check_root` 检查配置路径和解析软链接后的真实路径，拒绝 `~/Pith`、`~/Zotero`、`~/Documents/Studio` 及其子目录。非正式版会忽略指向正式 Studio 的设置（`studio.rs`）。默认位置见[数据结构](../schema.md#数据放哪)。
+- Studio 根的 `CLAUDE.md` 和指向它的 `AGENTS.md` 由站主管理，Pith 不建不改。Pith 的工具规矩要和它对得上，改规矩时两处一起改。脚本与技能的约定见 [Studio 技能](agent.md#studio-技能)。
+- `Library/`、`Sources/`、`LLM/`、`CLI/`（`studio::SEALED`）不能当项目或入库来源。Studio 本身、`Projects/` 本身、包着 Studio 的文件夹也不能当项目。
+- 数据目录里 2.x 留下的 `attachments/`、`kb/files/`、`web/` 等旧文件不读、不搬、不删。
+
+## 盯 Studio 和入库文件夹
+
+- Studio 和启用入库的文件夹由文件事件驱动，十分钟轮询兜底（`import/intake/` 的 `WATCH_FALLBACK`）。
+- 事件按类去抖 1.25 秒，连续改动最多攒 5 秒。Studio 根的监听恢复注册后补扫一遍。更新索引时若 Studio 写锁被占用，稍后重试。新 PDF 未放稳时隔 6 秒核对大小和修改时间。
+- `Projects/` 的过程文件不进索引。监听与索引接线见[架构](../architecture.md#studio-和原件)。
 
 ## 原件
 
 - 文献原件用读得懂的名字：`Library/<条目号>/<作者 年份 题名>.<扩展名>`，一条一个文件夹；起名、截断、重名的规矩在 `originals.rs` 开头。改题名跟着改名，站主在 Finder 里改过的名字不动（`attachments.auto_name` 记着程序上次起的名字）。
 - 写入后只读。内容照旧按 SHA-256 记：`files` 表只用来按内容去重，`pdf-text.db`、知识库也按它认。同一份内容挂在两条上，各自的文件夹里各一份（APFS 上是克隆，不多占地方）。
-- **认回来**：记着的位置上没有或大小不对，先在原来的文件夹、再在整个 `Library/`（`Sources/` 同理）按大小和 SHA-256 找；找不到标缺失，回来了变回正常。不加文件监听：取文件时找，启动后后台扫一遍。
+- **认回来**：记着的位置上没有或大小不对，先在原来的文件夹、再在整个 `Library/`（`Sources/` 同理）按大小和 SHA-256 找；找不到标缺失，回来了变回正常。取文件、启动后扫描和文件监听都会触发定位。
 - 永久删除时原件进废纸篓、空了的条目文件夹删掉；合并后被并掉那条的原件挪进留下那条的文件夹。
 - 备份不护着文件：恢复旧备份以后已经删掉的原件显示缺失，从废纸篓拿回来就认。
 - 网页快照、种进知识库的本机文件放 `Sources/`（同内容不存第二份，规矩同上）；从原件抽出来的正文是数据目录里的缓存（`cache/text/`）。
 
-## 笔记（3.1.0 第 2 期）
+## 笔记
 
-字段和写法照 `docs/brief-3.x.md` 第六节，这里只记落地时定的：
+- 一篇一个结论。正文用 Markdown，须有「结论」「依据」或 `Conclusion`、`Evidence` 小标题。可加「条件和例外」「未解决」「相关」及对应的英文标题，依据用原文编号或双链。
+- Agent 填 `claim`、`confidence`（高、中、低），按需填 `answers`、`as_of`、`supersedes`。Pith 填 `id`、`client`、`model`、`created`、`updated`、`edits`，从正文收 `sources`（`P`、`W`、`C` 编号）。客户端须提供模型编号，匹配不到已知编号时记 `unknown`。
+- 正文汉字逐字算，其余连续字母或数字算一词，词内的直或弯撇号连着算。汉字数至少和词数一样多时，按两者之和计，超过 600 字提醒拆、超过 1200 字拒收。其余按词计，超过 400 词提醒、超过 800 词拒收（`notes/markdown.rs`）。
+- 文件名取 `claim`，清理不合法字符后最多留 100 个字符，重名加序号。新笔记的 `edits` 是 1，更新时加 1。改名、合并时一起更新其他笔记正文里的文件名、`Notes/…` 路径及带锚点的双链。改名沿用原编号，合并把指向被并篇的编号双链和 `supersedes` 改成留下的编号。
+- 设置 › 数据可看保存日志、撤回有快照的改动。原文件后来又改过时拒绝撤回。
 
-- 文件名 = `claim`（站主 12-13 定）：去掉 `/ \ : * ? " < > |` 和控制字符、压掉连续空白，最长 100 个字符，重名加 ` (2)`。claim 改了文件跟着改名，`Notes/` 里别的笔记指向旧名的 `[[旧名]]`、`[[旧名|显示字]]` 一起改（同一回快照）；`[[n-…]]` 指编号的不用改。双链两种写法都认。
-- `id` 是 `n-本地日期-当天第几篇`，扫 `Notes/` 各篇头部取最大号 +1；`edits` 新建是 1、每改一次 +1；`confidence` 必填（高 / 中 / 低）。
-- `sources` 只收 `[P…]`、`[W…]`、`[C…]` 三种编号，范围（`[P5–7]`）展开成每一个（最多 50 个）。
-- `model` 对「官方编号表」：模型网关的推荐清单加 `notes/markdown.rs` 里一张静态表，去掉 `@…`、日期后缀再比；对不上记 `unknown`。新模型出了要补这张表。
-- 语言按正文汉字数和英文单词数谁多定；中文长度 = 汉字 + 英文单词。
-- 存和改都先拍 `Notes/` 的快照（`undo::before_write`）；没装 git 拍不成时照写，日志里这条不能撤。
-- 日志：`<Studio>/.pith/log.jsonl`，一行一条（存、改、撤、外面写进来的），撤回在 设置 › 数据 最下面（站主 12-13 定）。撤回只用那条的快照，后来又改过的不强撤。
+## 笔记和对话摘要编号
+
+`n-YYYYMMDD-NNNN` 和 `c-YYYYMMDD-NNNN` 按本地日期、各自递增。`<Studio>/.pith/ids.json` 按日期和类型记发到几号，分配时也参考现有文件里的编号，并清掉更早的计数。删除或撤回都不会让编号退回。
 
 ## migration 和设置键
 
@@ -40,7 +44,7 @@
   - 旧设置键读的时候删（`gateway/presets.rs`、`studio.rs` 的 `RETIRED`），不写 migration；预设格子里认不得的键（以前的子代理那几格）读的时候跳过。
   - 不用的列留着不读不写（`projects.preset`、`roles.kb`、`roles.skills`），不重建表。
   - 老数据靠读的时候兼容（如 `messages.parent_id` 的 NULL），不 `UPDATE` 补。
-- **`0033` 清库**（站主 2026-12-12 定）：删掉去掉功能的 13 张表；文献库、知识库、对话、文本层、项目、导入记录全部清空，`roles` 只留 Picky；留 `settings`（按对话记的编号账 `chat_numbers:*` 除外）、`prompts`、`signatures`。升级前的备份叫 `before-v33`（跨过第 33 版的升级都记这个名字），永不自动删，界面上叫「升级到第 33 版前」。反悔：装回 2.x 再恢复这份；在现在的版本里恢复它，升上来照样被清空。
+- 跨过第 33 版时，升级前的备份记为 `before-v33`，界面显示「升级到第 33 版前」。清库范围见[数据结构](../schema.md#约定)。
 - 加 migration 的同一轮更新 `docs/schema.md`、冻结样本库（`docs/testing.md`）、往 `rich_library` 补非空样本。
 
 ## 备份
@@ -60,7 +64,8 @@
 ## 整库导出和恢复
 
 - 导出（格式版本 3）是一个文件夹：`library.json`（全部表通用转储、带逐行摘要）+ `files/<相对 Studio 的路径>`（库里记着的 `Library/`、`Sources/` 的原件，APFS 克隆）+ `files.json` + `skills/`（站主的技能）+ `README.txt`。**用 JSON 不用 `library.db`**：这是离开 Pith 的出口，不靠 Pith 和 SQLite 也能读。新表新列自动带上；有二进制列就拒绝导出。导出后立刻自检，不过就删掉这次导出。
-- 恢复：缺表、多表、缺列、多列、格式版本比 App 新、格式 1 和 2（清库以前的）都拒绝。`files/` 放回 Studio：没有的放回去，一样的跳过，不同的不覆盖、记进结果（`RestoreReport.files_kept`）；一份放不回去不中断整个恢复。只整库替换，不做合并式导入、单条恢复。
+- 恢复：缺表、多表、缺列、多列、格式版本比 App 新、格式 1 和 2（清库以前的）都拒绝。`files/` 放回 Studio：没有的放回去，一样的跳过，不同的不覆盖、记进结果（`RestoreReport.files_kept`）；一份放不回去不中断整个恢复。按整库替换。
+- 恢复备份或导入整库时，沿用当前库的云端授权（`mcp.remote.auth`），已断开的客户端不会回来。当前授权读取失败或没有设置时清掉来源里的授权。
 
 ## Zotero 导入
 

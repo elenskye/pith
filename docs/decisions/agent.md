@@ -29,7 +29,7 @@
 ## 插件、技能、说明书
 
 - 「自己决定用」只管技能不管工具：关了的技能不进名录，但 `/名字`、`load_skill` 照常。
-- 站主的技能只有一份正本：Studio 的 `Skills/<名字>/SKILL.md`，平铺、不分类别；各家 Agent 以后从这里同步（3.1.0）。在设置里存、建、删之前拍快照，能撤（`skills_undo`）。
+- 站主技能的正本和各家怎么用见 [Studio 技能](#studio-技能)。在设置里存、建、删之前拍快照，可用 `skills_undo` 撤回。
 - 换技能图标只改 `SKILL.md` 头部那一行，不写回正文（否则冲掉 App 外面的改动）。删技能先改设置再删文件，删不掉放回去。
 - 说明书的数据一律从真的清单取（Picky、六站、技能、插件、权限、提示词库），不另抄一份；清单里没有的不画。能改：Picky 的提示词、站主和项目的 `SKILL.md`、提示词库、预设；自带的只看，要改先「复制一份」。
 
@@ -37,46 +37,50 @@
 
 - 预设制：所有调用模型的地方只选预设；Picky 必须有预设；项目没有预设。用在哪的格子只剩「入库」（默认快读 · Haiku，升级时只改一次旧默认，站主改回去不再动）和「排版」。
 - 每次发之前按最坏情况（输入留一成 + 输出写满上限）查月上限，所以模型的最大输出填得太大会让月上限挡得太早。
-- 用量账本在 `数据目录/agent/usage.jsonl`，不在 `library.db`：恢复旧备份不会抹掉花过的钱；账本读不懂就拒绝调用。以前的用途（子代理、联网搜索）的行照旧显示。
+- 用量账本的位置和备份范围见[数据结构](../schema.md#数据目录)。账本读不懂就拒绝调用。
 - 流开始以后断了不重发（已经在计费），按估计记账。
 - Anthropic：不发 `temperature`（一律 400）。Opus / Sonnet 5.5 开服务端拒答回退，账按实际回答的模型计；排版那边不同，拒答直接报错、不换模型（要确定的结果）。思考块和回退块换 Claude 模型也原样放回，换到别家才丢；别家的私有块只回放给同一模型。
 - Google：Key 所在项目没开计费走免费层，每个模型每天约 20 次；要等一分半以上的不再重试、直接说原因。新 Key 是 `AQ.` 开头，旧的 `AIza`。
 - Vertex：项目要先打开 Vertex AI API（否则 403 `SERVICE_DISABLED`），一般还要开计费。gcloud 先找 `Studio/CLI/bin/gcloud`（设置 › 命令行工具装的），再找登录 shell 的 PATH（从「应用程序」打开的 App 看不到 `.zshrc` 里的 PATH，所以问一次登录 shell）；开发版自己的 Studio 里一般没装，靠登录 shell 的 PATH 找到正式 Studio 里那份。
 - 中国的模型按人民币计价、走中国站；Kimi 走自己的接口，不走阿里云。
 
-## Pith 的工具和本机 MCP（3.1.0）
+## Pith 工具和本机 MCP
 
-- 工具清单用 agent-engine 的 `ToolSpec` 格式，不另起一套：第 6 期引擎工具经 Pith 转出时两边是同一种清单，校验也是同一份代码。
-- 本机 MCP 不另打一个可执行文件，是同一个程序加 `--mcp`：不用改打包（`externalBin` 要按平台三元组另备一份），版本永远和 App 一致；外面看到的「小程序」是 `Studio/CLI/bin/pith-mcp` 那个一行的脚本。
-- MCP 模式不升级数据库：升级前要备份，交给 App 自己做；装了新版没开过 Pith 时，MCP 答「先打开一次 Pith。」。
-- 认家只看 `clientInfo.name`，按名字里的词（claude / chatgpt、openai、codex / antigravity、agy / gemini / muse），认不出归「其他」。各家实际报什么名字没有官方文档，接上以后看 设置 › Pith 工具 里那家的圆点核对。
-- 「Pith 工具」页先不显示 Pith 自己 Agent 那一列（站主 12-13 定：3.4.0 Pith 的 Agent 换成这套工具时再加）；列按家分（站主定）：Claude、ChatGPT、Gemini、AGY、Muse、其他。
-- 接入只给命令和各家放配置的位置、可复制的配置（站主 12-13 定），Pith 不改别的 App 的配置文件；要接的是 Claude、ChatGPT、Gemini 的桌面客户端（能 Cowork），不是 Claude Code、Codex、Gemini CLI。
-- 次数按「接受的调用」计，工具执行失败也算一次；关着的、不认识的工具不计。
+- 设置 › Pith 工具按 Claude、ChatGPT、Gemini、AGY、Muse、其他分列。本机按 `initialize` 的 `clientInfo.name` 认家，认不出的归「其他」。云端按登记的回调主机认家。
+- 设置页提供本机启动命令和 Claude、ChatGPT、Gemini 的接入配置，站主自行填到客户端。Pith 工具的次数按获准调用计，执行失败也算。
+- 本机启动方式、脚本和升级边界见[架构](../architecture.md#pith-工具与-mcp)，开关和次数的存放位置见[数据结构](../schema.md#表的地图53-张)。
+- 本机 MCP 是同一个程序加 `--mcp`，不另打可执行文件：不用按平台另备一份，版本永远和 App 一致。MCP 模式不升级数据库，升级前的备份只由 App 做。
+- Pith 不改别的 App 的配置文件，接入配置由站主复制。各家实际报的客户端名没有官方文档，接上后把鼠标放在那家的圆点上核对。
+- 「Pith 工具」页暂不列 Pith 自己的 Agent（站主 2026-12-13 定），3.4.0 它换用这套工具时再加。
 
-## 引擎工具的开关和转出（3.1.0 第 6 期）
+## 引擎工具的开关和转出
 
-- 「给不给」只认引擎的开关（`<底>/engine/callers.json`，Pith 设置 › 引擎工具读写）；Pith 只留自己「在哪给、怎么给」那一层（`engines::app_allows`）：和 Pith 自己的工具同名的（`web_fetch`、`web_find`，「联网」插件在用）不给 Pith 的 Agent；花钱的只给 Pith 算得了钱的（`pdf_mathpix`，先报价、过月上限），只在正式版。页上这些格子锁住，免得开了也用不上。
-- 开发版模拟模型时，开关和调用日志的底是数据目录（不是 `off`），开关页在开发版里能试、碰不到站主的开关；真调时照旧用共用的底。
-- 引擎工具经 MCP 转出：读清单、调用都交 `caller: <那家>`、`app: "Pith"`（钱记在 Pith 名下，开关和日志算那家）。经 MCP 改文件的工具从不换掉原文件：新文件存到 `save_as`（不能是已有文件）或 `Studio/Projects/Pith 引擎/`；所以「每次问」的（`pdf_redact`）直接调。花钱的超过引擎门槛（单次 $3、24 小时 $20，站主 12-13 定、引擎全局）不调，回「要站主在 Pith 里自己做」（站主 12-13 定：MCP 那头没人能问）。
-- 引擎工具的调用次数只在引擎的调用日志里，`tool_calls` 只记 Pith 自己的工具。
+- 设置 › 引擎工具按调用方配工具，含 Pith、Pomelo 和各家外部客户端。整组开关只改该列未锁住的格子，已有开关可操作时，用量读取失败也能保存改动。存放位置和付费规则见[引擎](engine.md)。
+- 经 MCP 转出时，清单和调用都交 `caller: <那家>`、`app: "Pith"`。检查的是解析后的路径。所有来路都禁用 `~/Pith`，`~/Zotero` 只给正式版读，非正式版也禁用 `~/Documents/Studio`。
+- 写工具只交回新文件。`save_as` 须是绝对路径，允许用 `~/` 开头，普通写工具的目标须是尚不存在的文件。Studio 内禁存 `Library/`、`Chats/`、`Notes/`、`Maps/`、`LLM/`、`CLI/`、`Skills/` 和任何层级的 `.pith/`。云端只读 Studio 里的文件，只能另存到 `Projects/`、`Sources/` 或 `Reports/`。省略 `save_as` 时写进 `Studio/Projects/Pith 引擎/`。
+- Mathpix 的 `save_as` 指向已有文件夹，识别附件存到该文件夹。路径限制和默认位置同上。
 
-## 云端 MCP（3.1.0 第 7 期）
+## 云端 MCP
 
-- 照 Pomelo 的「只读 MCP」自己写一份，代码不共用；协议、令牌规矩在 `docs/architecture.md`「云端 MCP」。
-- 子域名默认 `mcp-pith.elenskye.com`、命名隧道 `pith`，和 Pomelo 的 `mcp.elenskye.com` / `pomelo` 分开；**默认开**（站主 12-13 定）：正式版装好就起隧道，登录还要在 Pith 里点「连接」、对配对码、点「允许」。
-- 认家看 OAuth 登记时的回调主机：`claude.ai`、`claude.com` → Claude，`chatgpt.com` → ChatGPT，`agent.meta.ai` → Muse；别的主机不收。云端的 Agent 用引擎的文件工具只认 Studio 里的文件（站主 12-13 定），本机的不限（它们自己就读得了）。
-- 云端不推 `tools/list_changed`（只答 JSON，不开 SSE），`initialize` 照实说；开关改了要那家重新列工具。
+- 正式版默认开启。设置 › Pith 工具里点「连接」，核对登录页和 Pith 的配对码后点「允许」。已连接的客户端可在同页断开。端口、OAuth 和隧道见[云端 MCP 架构](../architecture.md#云端-mcp)。
+- 按 OAuth 回调主机认家，`claude.ai`、`claude.com` 归 Claude，`chatgpt.com` 归 ChatGPT，`agent.meta.ai` 归 Muse。开关变动后客户端须重新列工具。
+- 照 Pomelo 的「只读 MCP」自己写一份，代码不共用。子域名和隧道名同 Pomelo 的分开。MCP 那头没人能问，要站主确认的付费调用一律不调，回「要站主在 Pith 里自己做」。
 
-## 对话怎么进 `Chats/` 和技能怎么出（3.1.0 第 8、9 期）
+## 对话摘要
 
-- **对话只两条路**（站主 12-13 定）：Pith 自己的对话照旧存全文（`Chats/Pith/`，头部补 `sources`、`notes`）；外部各家经 `pith_save_chat` 存**摘要和字段**，不存整段原文。不解析各家官方导出包（简报二第 3 条取消），旧对话历史不导入。
-- `pith_save_chat` 的字段（站主定「标准一套」）：Agent 写 `title`、`summary`、`model`、`started`、`notes`、`link`；程序填 `id`（`c-YYYYMMDD-NNNN`）、`client`、`saved`、`updated`，`sources` 从摘要正文的编号收，`model` 对官方编号表、对不上记 `unknown`。
-- 再存一次（站主定）：带上次交回的 `id`、或 `link` 和已有的一样，就更新那一份（拍快照、记日志、能撤）；都没有、摘要一字不差的不重复存。只改本家文件夹里的，`Chats/Pith/` 这个工具永远不写。
-- 摘要不定格式（站主定，照「程序不限制模型」）：只有软上限，中文 1500 字、英文 1000 词提醒，超两倍退回。
-- **技能不复制到各家的技能文件夹**（站主 12-13 定，简报二第 5 条取消）：Pith 主要和 Cowork 联动，Cowork 直接读 `Studio/Skills/` 的 `SKILL.md`；不和 Claude Code、Codex、AGY 这类命令行工具联动，也不打网页版的 zip。读不到本机文件的云端 Agent 用 `pith_skills` 列出、读技能。
-- Pith 种两份技能进 `Studio/Skills/`：`pith-curate`（整理脉）、`pith-scripts`（`Scripts/` 孵化区的规矩）。每个 Studio 每个名字只种一次（记在设置 `skills_seeded`）：站主删了不再种回来，改了不覆盖。
-- Studio 根目录 `CLAUDE.md` 第 6 条：`Chats/` 只经 `pith_save_chat` 存摘要和字段。
+- Pith 自己的对话由 App [存全文](kb-chat.md#对话写成-markdown)。外部各家经 `pith_save_chat` 在自己的 `Chats/` 子目录存摘要和 YAML 字段。
+- Agent 填 `title`、`summary`、`model`，可填 `started`、`notes`、`link`。Pith 填编号、客户端、保存和更新时间，从摘要收出处编号。
+- 用上次返回的 `id` 或本家已有的 `link` 更新同一份，路径固定，改标题只改头部的标题字段。按 `id` 更新时，若 `link` 已属另一份对话则拒绝。两者都省略时，本家已有相同摘要便返回那份。更新沿用首次保存时间，省略的 `link`、`started` 沿用，`notes` 合并去重。
+- 摘要按[笔记](data.md#笔记)的算法计长。超过 1500 字或 1000 词提醒，超过 3000 字、2000 词或原始摘要超过 8000 字符时拒收。
+- `pith_unsorted_chats` 以笔记正文的双链判定是否整理过。Studio 相对路径可带 `.md`、锚点。只写文件名时用不带扩展名的名字，且须在整个 `Chats/` 唯一。
+- 不解析各家的官方导出包，旧对话历史不导入（站主 2026-12-13 定）。`pith_save_chat` 只写本家文件夹，从不写 `Chats/Pith/`。摘要不定格式，只限长度。
+
+## Studio 技能
+
+- 技能正本平铺在 `Studio/Skills/<名字>/SKILL.md`，Cowork 直接读。MCP 的 `pith_skills` 可列技能、按名读全文和附属文件名。
+- Pith 启动时为每个 Studio 各补一次 `pith-curate`（整理旧对话、合并笔记、标取代）和 `pith-scripts`（本机脚本的孵化规矩）。已有技能保留，站主删掉也不会再种。标记见[设置键](../schema.md#设置键)。
+- 可复用脚本放 `Scripts/`，一次性脚本留在项目里。一个脚本一个文件夹，README 写用途、调法、依赖和来历，脚本由写它的客户端自己跑。
+- 技能不复制到各家的技能文件夹，也不打网页版的 zip（站主 2026-12-13 定）。Pith 不代跑脚本。
 
 ## 没做的、已知的
 

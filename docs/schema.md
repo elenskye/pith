@@ -7,14 +7,14 @@
 两个根：数据目录放库、派生数据和缓存；Studio 放站主的文件。
 
 - 数据目录：正式版 `~/Pith/`，调试构建 `~/Pith Dev/`，`PITH_DATA_DIR` 可覆盖（`src-tauri/src/paths.rs`）。
-- Studio：设置 `studio.home`；没设时正式版（发布构建、数据目录是 `~/Pith`）是 `~/Documents/Studio`，别的一律 `<数据目录>/Studio`（`src-tauri/src/studio.rs`）。
+- Studio：设置 `studio.home`；没设时正式版（发布构建、数据目录是 `~/Pith`）是 `~/Documents/Studio`，其余默认 `<数据目录>/Studio`（`src-tauri/src/studio.rs`）。正式目录的限制见[数据决定](decisions/data.md#两个根)。
 
 ### 数据目录
 
 | 位置 | 内容 | 备份 / 整库导出 |
 | --- | --- | --- |
 | `library.db` | 主库，下面所有表；版本在 `PRAGMA user_version`，WAL，`foreign_keys = ON` | 备份和导出都带 |
-| `search.db` | 派生：文献库 FTS（`docs`）、知识库（`kb_fts`、`kb_vecs`）、PDF 页文字索引（`pdf_fts`）；删了重建，不写 migration，以 `search` 名 ATTACH；启动时版本或文档集合对不上就重建 | 不带 |
+| `search.db` | 派生：文献库 FTS（`docs`）、知识库（`kb_fts`、`kb_vecs`）、PDF 页文字索引（`pdf_fts`）、Studio 文件记录（`studio_files`）、词索引（`studio_fts`）和笔记向量（`studio_vecs`）；删了重建，不写 migration，以 `search` 名 ATTACH；启动时版本或文档集合对不上就重建 | 不带 |
 | `pdf-text.db` | 派生但识别贵：每份 PDF 每页的字（`files`、`pages`、`outlines`、`ocr_lines`），按文件 SHA-256 存，同一文件的几个附件共用；`user_version`（现在 2）变了整个清空重读；以 `pdftext` 名 ATTACH；不和 `search.db` 合并是因为重建索引不该丢识别结果 | 不带 |
 | `cache/text/<前2位>/<sha256>.txt` | 从网页、本机文件原件抽出来的正文，能从原件重抽 | 不带 |
 | `chat-images/` | 给模型看的页图，按 SHA-256 存 | 不带（能从 PDF 重画） |
@@ -23,36 +23,50 @@
 | `agent/usage.jsonl` | 用量账本（不在库里：恢复旧备份不抹掉花过的钱） | 不带 |
 | `format/` | 排版 Agent 的规范和计划 | 不带 |
 | `intake/` | 拖进来拿不到路径的入库文件暂存 | 不带 |
+| `mcp-tunnel.pid` | 正式版云端 MCP 的 `cloudflared` 进程号 | 不带 |
 | `service.json` | Word 本机服务的端口和令牌，0600 | 不带 |
 | `Trash/` | 只在非正式版：永久删除的原件放这里（正式版进系统废纸篓） | 不带 |
 
 ### Studio
 
-| 文件夹 | 放什么 |
+| 路径 | 放什么 |
 | --- | --- |
 | `Library/<条目号>/<作者 年份 题名>.<扩展名>` | 文献原件（`originals.rs`）；没有父条目的附件在 `Library/a<附件 id>/`。库里记在 `attachments.path` |
 | `Sources/Web/<主机名>/<标题>.html` + 同名 `.assets/` | 取回的网页和它的图（`sources.rs`）。库里记在 `web_pages.path`、`web_images.path` |
 | `Sources/Files/` | 种进知识库的本机文件的副本（整个文件夹种的保持里面的结构）。库里记在 `kb_files.copy_path`、`kb_images.path` |
 | `Chats/Pith/<日期> <标题> <uid 后 6 位>.md` | Pith 的对话全文（`chat/export.rs`）。头部 `id`、`client`、`model`、`created`、`updated`、`title`、`sources`、`notes`；库里记在 `conversations.path` |
-| `Chats/<家>/<saved 日期> <标题>.md` | 外部各家的对话摘要（`pith_save_chat`）。家：`Claude/`、`ChatGPT/`、`Gemini/`、`Muse/`、`AGY/`、`Other/`。头部 `id`（`c-YYYYMMDD-NNNN`）、`title`、`client`、`model`、`started`（有才写）、`saved`、`updated`、`sources`、`notes`、`link`（有才写），正文是摘要 |
+| `Chats/<家>/<saved 日期> <标题>.md` | 外部各家的对话摘要（`pith_save_chat`）。按[客户端分家](requirements.md#studio)。头部 `id`、`title`、`client`、`model`、`started`（有才写）、`saved`、`updated`、`sources`、`notes`、`link`（有才写），正文是摘要 |
 | `Skills/<名字>/SKILL.md` | 站主的技能，平铺 |
 | `Projects/` | 新建项目的默认位置；项目根的 `.pith/project.json` 记着项目 `uid` |
 | `LLM/` | 本机服务（向量、重排）的模型、清单、`llmctl.sh`，归站主，Pith 只读 |
 | `CLI/` | 命令行工具：`gcloud/`、`codex/`、`bin/`（工具软链接和本机 MCP 的 `pith-mcp` 脚本） |
-| `Notes/`、`Reports/`、`Maps/`、`Scripts/` | 骨架里先建好，3.1.0 起用 |
-| `.pith/write.lock`、`.pith/log.jsonl` | GUI 和本机 MCP 共用的 Studio 写锁和日志。日志记录每个改动路径的内容哈希，删除用 `null` |
+| `Notes/` | Markdown 笔记，见[写法](decisions/data.md#笔记) |
+| `Reports/`、`Maps/` | 报告和导图的预留目录 |
+| `Scripts/` | 本机 Agent 的可复用脚本，见 [Studio 技能](decisions/agent.md#studio-技能) |
+| `.pith/write.lock` | GUI 和 MCP 进程共用的 Studio 写锁 |
+| `.pith/log.jsonl` | Studio 写入及撤回日志。每行一项操作，路径对应内容哈希，删除用 `null` |
+| `.pith/ids.json` | 笔记和对话摘要的每日序号，见[编号规则](decisions/data.md#笔记和对话摘要编号) |
 
-整库导出带 `Library/`、`Sources/` 里库里记着的文件和 `Skills/`（`docs/decisions/data.md`「整库导出和恢复」）。
+导出范围见[整库导出和恢复](decisions/data.md#整库导出和恢复)。
 
 ## 表的地图（53 张）
 
 - 文献库：`items`、`item_fields`、`creators`、`item_relations`、`collections`、`collection_items`、`collection_attachments`、`collection_notes`、`tags`、`item_tags`、`attachment_tags`、`note_tags`、`annotation_tags`、`files`、`attachments`、`notes`、`annotations`、`reader_states`、`duplicate_dismissals`、`signatures`
 - 导入、补全、入库、设置：`import_runs`、`metadata_lookups`、`library_watch`、`import_queue`、`field_sources`、`settings`
-- Pith 工具（`0036`）：`tool_access` 按家族和工具保存开关，缺行时免费工具开、计费工具关。`tool_calls` 保存同一维度的累计调用次数和最近调用时间。`tool_clients` 按家族保存客户端最近自报的原名、首次和最近连接时间。三表都随库导出和恢复。云端 MCP 的开关、域名、登记的客户端和授权（刷新令牌只存哈希）在 `settings` 的 `mcp.remote.on`、`mcp.remote.host`、`mcp.remote.auth`（3.1.0 第 7 期）。引擎工具的开关不在库里，在引擎的 `<底>/engine/callers.json`。
+- Pith 工具（`0036`）：`tool_access` 按家族和工具保存开关，缺行时免费工具开、计费工具关。`tool_calls` 保存同一维度的累计调用次数和最近调用时间。`tool_clients` 按家族保存客户端最近自报的原名、首次和最近连接时间。三表都随库导出和恢复。引擎工具的存放位置见[引擎决定](decisions/engine.md)。
 - 对话：`conversations`、`messages`、`chat_asks`、`chat_evidence`、`chat_summaries`、`roles`、`prompts`
 - 知识库：`knowledge_bases`、`kb_members`、`kb_materials`、`passages`、`kb_files`、`kb_folders`、`kb_images`、`web_pages`、`web_blocks`、`web_images`
 - 文本层（书）：`concept_texts`、`concept_units`、`concept_paragraphs`、`concept_alignments`、`concept_aligned_pairs`
 - 项目：`projects`、`project_folders`
+
+## 设置键
+
+| 键 | 内容 |
+| --- | --- |
+| `mcp.remote.on` | 云端 MCP 开关，缺省为开 |
+| `mcp.remote.host` | 云端 MCP 域名 |
+| `mcp.remote.auth` | OAuth 已登记的客户端与授权，刷新令牌只存哈希。恢复时沿用当前库的值，见[恢复规则](decisions/data.md#整库导出和恢复) |
+| `skills_seeded` | 已补的自带技能，按 Studio 路径和技能名记 |
 
 ## 约定
 
@@ -74,6 +88,6 @@
 - 项目：删项目只删记录，文件夹一个字不动；`<项目根>/.pith/project.json` 记着项目 `uid`，启动时扫 Studio 认回来（`docs/decisions/project.md`）。
 - 回答 body 里不改表的项：`undo`（一回改了哪些文件）、`plan`、`refs`、`cites` 等，形状在对应代码里。
 - 入库：`import_queue` 是过程数据，整库导出不带，恢复后是空的；`library_watch.since` 恢复时改成恢复的时刻。
-- 设置键、磁盘路径一旦用过不改名（旧库、旧备份、整库导出按名字读）：`kb.v11`、`metadata.*`、`model.defs` / `model.presets` / `model.slots`、`studio.home`；退役的键读的时候删（`project.home` 等）。按对话记的编号账 `chat_numbers:*` 清库时清掉。
-- 不是「只加」的 migration（各有升级测试，`docs/testing.md`）：`0022` 重建 `passages`；`0032` 删旧事实调查的 `research_*` 九张表、`reports.legacy_run`；`0033` 清库：删 13 张表（概念研究的 `concept_runs`、`concept_steps`、`concept_cards`、`concept_sentences`、`concept_anchors`、`concept_relations`、`concept_sources`、`concept_rejected`，加 `concept_aligned`、`reports`、`report_versions`、`chat_tasks`、`project_tasks`），清空除 `settings`、`prompts`、`signatures` 和 Picky 以外的数据。`0034`、`0035` 只加列（Studio 的路径和大小）。
+- 设置键、磁盘路径一旦用过不改名（旧库、旧备份、整库导出按名字读）：`kb.v11`、`metadata.*`、`model.defs` / `model.presets` / `model.slots`、`studio.home`；退役的键读的时候删（`project.home` 等）。
+- `0022` 重建 `passages`，`0032` 删旧事实调查的表和列。`0033` 只在从第 33 版之前升级时执行，删 13 张废弃表并清空研究数据。保留 `settings`（除 `chat_numbers:*`）、`prompts`、`signatures` 和 Picky 角色，磁盘上的用户文件原地保留。`0034`、`0035` 增加 Studio 原件路径和大小相关列，`0036` 增加 [Pith 工具表](#表的地图53-张)。升级验证见[测试](testing.md#升级测试每次加-migration-都靠它)。
 - 整库导出 `library.json` 是全部表的逐行转储，格式随导出时的版本；Word 引文数据存在 Word 文档自己的数据部件里，主库只提供 `items.uid` 与 CSL-JSON 导出。

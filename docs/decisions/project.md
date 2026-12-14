@@ -20,7 +20,7 @@
 
 ## Studio 的快照
 
-- Pith 改 Studio 里任何文件前拍快照、能撤（简报第一节）：`undo::before_write(数据目录, studio, 文件夹)`，改完 `StudioWrite::finish()`，撤销 `undo_last`；记录在 `snapshots/studio/rounds.json`，留最近 200 回。
+- 笔记、外部对话摘要和 MCP 存技能要求写入前拍快照。设置里的技能修改也走 Studio 快照。快照记录留最近 200 回，撤回规则见[笔记](data.md#笔记)。
 - 不拍：`Library/`、`Sources/`、`LLM/`、`CLI/`（原件只读、模型和工具不归 Pith 改）、`Chats/Pith/`（随对话重写）和 Studio 的根。
 
 ## 挂文件夹、技能

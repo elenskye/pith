@@ -6,16 +6,17 @@
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| tauri / tauri-build | 2.12.5 / 2.7.4 | MIT OR Apache-2.0 | 桌面框架 | https://github.com/tauri-apps/tauri |
+| tauri / tauri-build | 2.12.5 / 2.7.4 | MIT OR Apache-2.0 | 桌面框架，`tray-icon` 和 `image-png` 用于菜单栏图标 | https://github.com/tauri-apps/tauri |
 | tauri-plugin-opener / -dialog / -notification | 2.7.2 / 2.8.4 / 2.8.1 | MIT OR Apache-2.0 | 访达里显示、选文件、系统通知 | https://github.com/tauri-apps/plugins-workspace |
 | rusqlite（bundled、backup、session） | 0.41.1 | MIT | library.db；backup 用于恢复，session 用于文献库撤销 | https://github.com/rusqlite/rusqlite |
 | serde / serde_json | 1.0.229 / 1.0.154 | MIT OR Apache-2.0 | 序列化 | https://github.com/serde-rs |
-| yaml-rust2 | 0.13.2 | MIT OR Apache-2.0 | 读笔记、各家文件的 YAML 头部（3.1.0） | https://github.com/Ethiraric/yaml-rust2 |
-| notify | 9.0.0 | CC0-1.0 | 监听 Studio 和盯着的文件夹（macOS 走 FSEvents，3.1.0 替掉轮询） | https://github.com/notify-rs/notify |
+| yaml-rust2 | 0.13.2 | MIT OR Apache-2.0 | 读 Studio Markdown 的 YAML 头部 | https://github.com/Ethiraric/yaml-rust2 |
+| notify | 9.0.0 | CC0-1.0 | 监听 Studio 和入库文件夹（macOS 用 FSEvents） | https://github.com/notify-rs/notify |
+| xxhash-rust（notify 间接依赖） | 0.8.21 | BSL-1.0 | notify 轮询监听器的文件内容哈希 | https://github.com/DoumanAsh/xxhash-rust |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | ULID 随机部分 | https://github.com/rust-random/getrandom |
 | biblatex | 0.12.0 | MIT OR Apache-2.0 | 解析 BibTeX | https://github.com/typst/biblatex |
 | sha2 / md-5 | 0.11.1 / 0.11.0 | MIT OR Apache-2.0 | 附件的 SHA-256 / MD5 | https://github.com/RustCrypto/hashes |
-| tiny_http | 0.12.0 | MIT OR Apache-2.0 | 云端 MCP 的本机 HTTP（3.1.0 第 7 期） | https://github.com/tiny-http/tiny-http |
+| tiny_http | 0.12.0 | MIT OR Apache-2.0 | 云端 MCP 的本机 HTTP | https://github.com/tiny-http/tiny-http |
 | ureq（native-tls、gzip） | 3.5.2 | MIT OR Apache-2.0 | 联网补全、各家模型接口 | https://github.com/algesten/ureq |
 | security-framework | 3.7.0 | MIT OR Apache-2.0 | 密钥存 macOS 钥匙串 | https://github.com/kornelski/rust-security-framework |
 | libc | 0.2.191 | MIT OR Apache-2.0 | 后台读 PDF 的线程降优先级 | https://github.com/rust-lang/libc |
@@ -41,7 +42,7 @@
 | roxmltree | 0.21.2 | MIT OR Apache-2.0 | pith-word 引文的独立核对 | https://github.com/RazrFalcon/roxmltree |
 | cfb | 0.16.0 | MIT | pith-word 写 / 读 vbaProject.bin | https://github.com/mdsteele/rust-cfb |
 
-间接依赖：宽松许可证为主（MIT / Apache-2.0 / Zlib / BSD / Unicode-3.0 / CC0 / 0BSD）；MPL-2.0 的有 cssparser、selectors、dtoa-short、option-ext（Tauri 带入，文件级著佐权，个人使用无影响）；webpki-root-certs（CDLA-Permissive-2.0，不用）。无 GPL / AGPL。
+间接依赖：宽松许可证为主（MIT / Apache-2.0 / Zlib / BSD / Unicode-3.0 / CC0 / 0BSD / BSL-1.0）；MPL-2.0 的有 cssparser、selectors、dtoa-short、option-ext（Tauri 带入）；webpki-root-certs（CDLA-Permissive-2.0，不用）。无 GPL / AGPL。
 
 ## Node · 根目录
 
@@ -83,7 +84,7 @@ CSL 样式 5 个、语言文件 2 个（CC BY-SA 3.0），来源见 `poc/word-ad
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| engine-core、engine-pdf（pdfium、fake；测试加 samples）、engine-web（render）、engine-txt、engine-excel、engine-word | 1.2.1（git tag `v1.2.1`；concept-engine 钉 engine-txt，pith-word 钉 engine-word） | MIT（站主自己的，公开） | 取字、识别、抓取、文字和表格的读法；Word 排版和读 Word（engine-word）；`engine-core` 的 `runtime` 起 `engine` 命令；Mathpix 的报价和记账 | https://github.com/elenskye/agent-engine |
+| engine-core、engine-pdf（`pdfium`、`fake`）、engine-web（`render`）、engine-txt、engine-excel、engine-word（PDF、Word 的测试启用 `samples`） | 1.3.0（git tag `v1.3.0`；`src-tauri`、`crates/concept-engine`、`crates/pith-word` 钉同一个 tag） | MIT（站主自己的，公开） | 取字、识别、抓取、文字和表格的读法；Word 排版和读 Word（engine-word）；`engine-core` 的 `runtime` 起 `engine` 命令；Mathpix 的报价和记账 | https://github.com/elenskye/agent-engine |
 | `@elenskye/engine-pdf-web`（阅读器套件） | 1.0.1（源码在 `src/vendor/engine-pdf-web/source/`，自己的 typescript ^5.9.3 编译；改了跑 `scripts/engine-web.sh --build`） | 站主自己的 | 阅读器的 PDF.js 视图、查找高亮、标注、目录、缩略图 | 本仓库 |
 | PDFium | chromium/8085（`scripts/pdfium.sh` 从 agent-engine 的 `local/pdf/pdfium/` 克隆，不进 Git） | BSD-3-Clause | engine-pdf 的 `pdfium` 特性（静态链接） | https://github.com/libviprs/libviprs-dep/releases/tag/pdfium-8085 |
 
@@ -93,7 +94,8 @@ agent-engine 带入的第三方依赖见它的 `THIRD_PARTY.md`。PDFium 静态�
 
 | 名称 | 版本 | 许可证 | 用途 | 链接 |
 | --- | --- | --- | --- | --- |
-| Google Cloud SDK（`Studio/CLI/gcloud/`；开发时仓库根 `gcloud/`） | 设置 › 命令行工具装的是官方最新包；仓库根那份 593.0.0 | Apache-2.0 | Vertex AI 令牌；Pith 只调 `gcloud`，不随 App 分发 | https://cloud.google.com/sdk |
+| Google Cloud SDK（`Studio/CLI/gcloud/`） | 设置 › 命令行工具装官方包，版本读 `google-cloud-sdk/VERSION` | Apache-2.0 | Vertex AI 令牌；Pith 只调 `gcloud`，不随 App 分发 | https://cloud.google.com/sdk |
+| cloudflared | 本机 Homebrew 安装，Pith 不钉版本 | Apache-2.0 | 正式版云端 MCP 的 Cloudflare 命名隧道 | https://github.com/cloudflare/cloudflared |
 | Codex CLI（`Studio/CLI/codex/`） | 设置 › 命令行工具用 `npm` 装 `@openai/codex` 最新版 | Apache-2.0 | 站主自己在终端里用；Pith 只装和更新，不运行、不随 App 分发 | https://github.com/openai/codex |
 
 ## 参考但未引入
