@@ -16,9 +16,11 @@ use crate::common::err;
 use crate::local::{LocalModels, Svc, embed, rerank};
 
 const QUERY_TASK: &str = "Given a question, retrieve passages from the user's original sources that help answer it";
-const TOP_SEMANTIC: usize = 40;
-const TOP_KEYWORD: usize = 24;
-const POOL: usize = 64;
+/// 候选：按意思、按词各取几条，轮流放进池子，池子一批送重排（3.2.0 第 2 期量过：本机重排 25 条长文档约 4.4 秒、
+/// 64 条分三批约 13 秒，`docs/decisions/kb-chat.md`）
+const TOP_SEMANTIC: usize = 16;
+const TOP_KEYWORD: usize = 12;
+const POOL: usize = 25;
 /// 给模型看的一段最长多少字（再长的说还有多少，用 kb_read 看全文）
 pub const CLIP: usize = 1500;
 
@@ -186,7 +188,7 @@ pub fn search(db: &impl Db, local: &LocalModels, query: &str, limit: usize) -> R
         return Ok(Found { mode: "keyword", note: Some("原文层里还没有材料。".into()), ..Default::default() });
     }
     let mut note: Option<String> = None;
-    let keyword = db.with(|c| index::keyword(c, q, &[], TOP_KEYWORD))?;
+    let keyword = db.with(|c| index::keyword(c, q, TOP_KEYWORD))?;
     // 按意思：本机向量模型能用、范围里有向量
     let mut semantic: Vec<(i64, f32)> = Vec::new();
     let mut mode = "keyword";
@@ -200,7 +202,7 @@ pub fn search(db: &impl Db, local: &LocalModels, query: &str, limit: usize) -> R
             } else {
                 match local.ensure(Svc::Embedding).and_then(|m| embed::embed(local, &m, &[q.to_string()], Some(QUERY_TASK)).map(|mut v| (m, v.remove(0)))) {
                     Ok((m, qv)) => {
-                        semantic = db.with(|c| index::nearest(c, &m.vec_tag(), &qv, &[], TOP_SEMANTIC))?;
+                        semantic = db.with(|c| index::nearest(c, &m.vec_tag(), &qv, TOP_SEMANTIC))?;
                         mode = "semantic";
                         if !todo.is_empty() {
                             note = Some(format!("语义索引还在建（{} / {} 段），没建到的这次只能按词找到。", total - todo.len(), total));
@@ -240,11 +242,14 @@ pub fn search(db: &impl Db, local: &LocalModels, query: &str, limit: usize) -> R
             }
             Ok(())
         };
-        for (id, s) in &semantic {
-            add(c, *id, *s, true, &mut pool)?;
-        }
-        for (id, _) in &keyword {
-            add(c, *id, 0.0, false, &mut pool)?;
+        // 轮流放：两路都有机会进池子
+        for i in 0..semantic.len().max(keyword.len()) {
+            if let Some((id, s)) = semantic.get(i) {
+                add(c, *id, *s, true, &mut pool)?;
+            }
+            if let Some((id, _)) = keyword.get(i) {
+                add(c, *id, 0.0, false, &mut pool)?;
+            }
         }
         Ok(pool)
     })?;

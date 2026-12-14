@@ -1,10 +1,10 @@
 //! 脉（3.2.0）：全局一张网，所有客户端共用的长期记忆。派生的，每次现算，不存。
 //!
 //! - **五种点**：笔记（`Notes/` 的一篇）、原文（原文层的材料：文献库条目一个点，`Sources/` 的网页、文件各一个点）、
-//!   报告（`Reports/<名>/` 一个文件夹一个点）、对话（`Chats/` 的一份）、思维导图（`Maps/<名>/` 一个文件夹一个点）。
+//!   报告（`Reports/<名>/` 一个文件夹一个点）、对话（`Chats/` 的一份）、思维导图（`Maps/` 顶层一项一个点，文件或文件夹）。
 //! - **线由程序算**（`studio_index` 存在 `search.studio_links` 里的原始写法，这里解析成点）：
 //!   `link` 双链 `[[…]]`（编号、文件名、带路径的写法）；`cite` 原文编号（正文里的 `[P123]`、`[W12]`，笔记、对话头部的 `sources`）；
-//!   `wrote` 对话写出的笔记（对话头部的 `notes`）。导图主题里的原文编号 3.2.0 第 8 期接，论文间引用等 3.4.0。
+//!   `wrote` 对话写出的笔记（对话头部的 `notes`）。导图先按 JSON 里的字认编号，主题挂原文 3.2.0 第 8 期做；论文间引用等 3.4.0。
 //! - **大小** = 编辑次数 + 被引用次数（别的点连过来的条数，同一个点只算一次）；对话不变大小（固定 1）。
 //!   编辑次数：笔记取头部 `edits`；报告、导图数 Studio 日志里碰过那个文件夹的记录；原文算 1。
 
@@ -17,7 +17,7 @@ use crate::Studio;
 use crate::common::err;
 
 /// 点的种类
-#[allow(dead_code)] // 测试和第 2 期的激活用
+#[cfg(test)]
 pub const KINDS: [&str; 5] = ["note", "source", "report", "chat", "map"];
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -52,8 +52,8 @@ pub struct Graph {
     pub edges: Vec<Edge>,
 }
 
-#[allow(dead_code)] // 第 2 期的激活用
 impl Graph {
+    #[cfg(test)]
     pub fn node(&self, key: &str) -> Option<&Node> {
         self.nodes.iter().find(|n| n.key == key)
     }
@@ -319,7 +319,6 @@ pub fn build(c: &Connection, studio: &Studio) -> Result<Graph, String> {
 }
 
 /// 一组原文编号各是哪个点（激活里把命中的块换成点）
-#[allow(dead_code)] // 第 2 期的激活用
 pub fn source_nodes(c: &Connection, materials_ids: &[i64]) -> Result<HashMap<i64, String>, String> {
     let mats = materials(c)?;
     Ok(materials_ids

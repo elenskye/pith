@@ -45,7 +45,7 @@ fn bodies_are_cut_into_passages_that_keep_their_ids() {
     assert!(ps.iter().all(|p| p.anchor.is_some()));
     assert!(ps.iter().filter(|p| p.role == "body").all(|p| p.text.chars().filter(|c| !c.is_whitespace()).count() <= super::files::CHUNK_CHARS));
     // 按词找得到；改了正文：没变的块 id 不变（按引擎的编号对回），变了的重新进索引
-    let hit = index::keyword(&c, "Stigler", &[], 5).unwrap();
+    let hit = index::keyword(&c, "Stigler", 5).unwrap();
     assert_eq!(hit.len(), 1);
     let stigler = hit[0].0;
     let changed = body.replace("又一句短的。", "又一句改过的。");
@@ -53,13 +53,13 @@ fn bodies_are_cut_into_passages_that_keep_their_ids() {
     passages::sync(&c, m.id).unwrap();
     let after = passages::all(&c, m.id).unwrap();
     assert_eq!(after.iter().map(|p| p.id).collect::<Vec<_>>(), ps.iter().map(|p| p.id).collect::<Vec<_>>(), "块的第一段没改，块的 id 都不变");
-    assert!(index::keyword(&c, "改过", &[], 5).unwrap().iter().any(|(id, _)| *id == ps[1].id));
-    assert!(index::keyword(&c, "句短", &[], 5).unwrap().is_empty(), "改掉的字不在索引里了");
+    assert!(index::keyword(&c, "改过", 5).unwrap().iter().any(|(id, _)| *id == ps[1].id));
+    assert!(index::keyword(&c, "句短", 5).unwrap().is_empty(), "改掉的字不在索引里了");
     // 整句原文里没有：按词放宽（中文二元组、西文的词）还找得到
-    assert!(index::keyword(&c, "市场的范围怎样限制分工", &[], 5).unwrap().iter().any(|(id, _)| ps.iter().any(|p| p.id == *id && p.text.starts_with("分工受市场"))));
-    assert_eq!(index::keyword(&c, "what did Stigler say about young industries", &[], 5).unwrap()[0].0, stigler);
-    assert!(index::keyword(&c, "完全无关的问句", &[], 5).unwrap().is_empty());
-    assert_eq!(index::keyword(&c, "Stigler", &[], 5).unwrap()[0].0, stigler);
+    assert!(index::keyword(&c, "市场的范围怎样限制分工", 5).unwrap().iter().any(|(id, _)| ps.iter().any(|p| p.id == *id && p.text.starts_with("分工受市场"))));
+    assert_eq!(index::keyword(&c, "what did Stigler say about young industries", 5).unwrap()[0].0, stigler);
+    assert!(index::keyword(&c, "完全无关的问句", 5).unwrap().is_empty());
+    assert_eq!(index::keyword(&c, "Stigler", 5).unwrap()[0].0, stigler);
     // 在一块的开头插一段：那一块的第一段换了、编号跟着换，前面的块 id 照旧
     let inserted = changed.replace("## 后来的人\n\n", "## 后来的人\n\n新加在小标题下面的一段。\n\n");
     c.execute("UPDATE kb_materials SET body = ?2 WHERE id = ?1", rusqlite::params![m.id, &inserted]).unwrap();
@@ -70,12 +70,12 @@ fn bodies_are_cut_into_passages_that_keep_their_ids() {
     c.execute("UPDATE kb_materials SET body = ?2 WHERE id = ?1", rusqlite::params![m.id, "只剩一句。"]).unwrap();
     passages::sync(&c, m.id).unwrap();
     assert_eq!(passages::all(&c, m.id).unwrap().len(), 1);
-    assert!(index::keyword(&c, "Stigler", &[], 5).unwrap().is_empty());
+    assert!(index::keyword(&c, "Stigler", 5).unwrap().is_empty());
     assert!(!index::ensure(&c).unwrap(), "索引和主库对得上");
     // 索引坏了（比如 search.db 被删）：对一遍就重建
     c.execute_batch("DELETE FROM search.kb_fts").unwrap();
     assert!(index::ensure(&c).unwrap());
-    assert_eq!(index::keyword(&c, "只剩", &[], 5).unwrap().len(), 1);
+    assert_eq!(index::keyword(&c, "只剩", 5).unwrap().len(), 1);
 }
 
 /// 两本书都迁进知识库（暂存箱），返回（原著的材料 id, 译本的材料 id）

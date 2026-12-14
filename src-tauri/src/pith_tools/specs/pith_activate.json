@@ -1,0 +1,122 @@
+{
+  "name": "pith_activate",
+  "title": "激活脉",
+  "description": "给一个问题或一句话，按意思和词从站主的脉里找最相关的笔记、原文、对话、报告和导图，再带上它们在脉上连着的点。开始回答一个问题前先用它，看站主以前积累过什么。",
+  "details": "本机找，不花钱。能回答这个问题的笔记排在前面；事实截至时间（as_of）早于一年前的往后排并标出来，用前要重查；被新笔记推翻的排到最后，同时带出推翻它的那篇。笔记、对话、报告、导图用 pith_read 读，原文编号（P123）用 pith_read_source 读。只要按词搜某个词用 pith_search。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "q": {
+        "type": "string",
+        "description": "问题或一句话"
+      },
+      "limit": {
+        "type": "integer",
+        "description": "最多交回几个点，不算连着的",
+        "minimum": 1,
+        "maximum": 20,
+        "default": 8
+      }
+    },
+    "required": [
+      "q"
+    ]
+  },
+  "result": "按相关程度排的点：种类、题名、读取目标、摘要；过期、被推翻的另有标记；后面是连着的点和它连着谁。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "hits": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "snippet": {
+              "type": "string"
+            },
+            "locator": {
+              "type": "string"
+            },
+            "stale": {
+              "type": "string"
+            },
+            "supersededBy": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "via": {
+              "type": "string"
+            },
+            "of": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "key",
+            "kind",
+            "title",
+            "target",
+            "snippet"
+          ]
+        }
+      },
+      "mode": {
+        "type": "string"
+      },
+      "reranked": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "hits"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio 或数据库。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "q": "分层抽样"
+      },
+      "expect": {
+        "contains": "n-20261201-0001"
+      }
+    }
+  ]
+}

@@ -3,6 +3,7 @@
 //! Tauri 命令是界面（以及以后的 Agent 工具）共用的应用服务层，命名「模块_动作」；
 //! 返回 `Result<T, String>`，错误信息是给用户看的中文。
 
+mod activate;
 mod agent;
 mod autostart;
 mod backup;

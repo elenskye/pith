@@ -507,6 +507,20 @@ fn chat_out(id: &str, path: &str, duplicate: bool, updated: bool, warnings: Vec<
     }
 }
 
+/// 激活（3.2.0）：按意思和词从脉里找，带上邻居（`crate::activate`）
+pub(super) fn activate(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let q = args["q"].as_str().unwrap().trim();
+    if q.is_empty() {
+        return Err(Failure::Invalid("请给一个问题或一句话".into()));
+    }
+    let limit = args["limit"].as_u64().unwrap() as usize;
+    let studio = ctx.state.studio();
+    let today = crate::text::local_day(&crate::text::now_iso());
+    let found = crate::activate::activate(ctx.state, &studio, &ctx.state.local, q, limit, &today)?;
+    let text = crate::activate::render(&found, crate::activate::Reader::Mcp).unwrap_or_else(|| "脉里没有找到相关的点。".into());
+    Ok(Out { text, data: serde_json::to_value(&found).map_err(|e| Failure::Failed(e.to_string()))? })
+}
+
 pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let q = args["q"].as_str().unwrap().trim();
     if q.is_empty() {

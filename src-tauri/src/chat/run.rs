@@ -13,7 +13,7 @@ use tauri::Manager;
 
 use super::store::{self, Conversation};
 // 跑的时候的样子、拼对话和存回答的在 `live`、`body`；别处经这里用
-pub use super::body::{for_ui, history, reply_body, save_reply, skills_on, you_body_with};
+pub use super::body::{activate_last, for_ui, history, reply_body, save_reply, skills_on, you_body_with};
 pub(super) use super::body::sendable;
 pub use super::live::{CARD_GONE, Claim, LiveView, Runs, Signal, Slot, save_half};
 pub(super) use super::live::{ATTACH, held};
@@ -381,6 +381,10 @@ impl Drop for Leave {
 #[allow(clippy::too_many_arguments)]
 fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: &Slot, cancel: &AtomicBool, resume: Option<&Resume>) -> Result<(Value, Option<i64>), String> {
     let state: tauri::State<AppState> = app.state();
+    // 新的一句：先在它前面放上从脉里激活的（接着写的一回已经放过）
+    if resume.is_none() {
+        activate_last(&state, conv_uid);
+    }
     let (conv, instructions, project, old) = state.with_db(|c| {
         // 编号表从这里起算（`v.turn`）：老对话先补编号
         let conv = super::numbers::numbered(c, conv_uid)?;

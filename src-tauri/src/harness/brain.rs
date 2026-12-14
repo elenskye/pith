@@ -14,8 +14,18 @@ use crate::gateway::mock::{Brain, Turn};
 use crate::gateway::{Message, Part, Request, Role};
 
 /// 这一问（最后一条带文字的站主消息；去掉开头那一行上下文）
+#[cfg(test)]
+pub(crate) fn question_of(req: &Request) -> String {
+    question(req)
+}
+
 fn question(req: &Request) -> String {
     let text = req.messages.iter().rev().filter(|m| m.role == Role::User).map(Message::text).find(|t| !t.trim().is_empty()).unwrap_or_default();
+    // 前面激活的那一块（`<脉>…</脉>`）不算站主问的
+    let text = match (text.find("<脉>"), text.find("</脉>")) {
+        (Some(a), Some(b)) if a < b => format!("{}{}", &text[..a], &text[b + "</脉>".len()..]).trim_start().to_string(),
+        _ => text,
+    };
     text.split_once("\n\n").map(|(_, q)| q.to_string()).unwrap_or(text).trim().to_string()
 }
 

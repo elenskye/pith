@@ -59,6 +59,34 @@ pub fn you_body(c: &rusqlite::Connection, data: &std::path::Path, conv: &Convers
     you_body_with(c, data, conv, text, today, command, None, &[])
 }
 
+/// 站主这一句前面放上激活的结果（3.2.0 第 2 期）：一句只做一次，写进 `sent`（界面看的 `text` 不变；重答、接着写都照存下的发，
+/// 缓存不变），系统提示不动。Pith 自己的命令（`/init` 这些）、空的不做；什么都没找到、出错了就不放，不挡回答
+pub fn activate_last(state: &crate::AppState, conv: &str) {
+    let last = state.with_db(|c| {
+        let conv = store::get(c, conv)?;
+        Ok(conv.messages.last().filter(|m| m.author == "you" && m.body.get("activated").is_none()).map(|m| (m.id, m.body.clone())))
+    });
+    let Ok(Some((id, mut body))) = last else { return };
+    let text = body["text"].as_str().unwrap_or("").trim().to_string();
+    let command = body["command"].as_str().is_some_and(|c| crate::project::context::COMMANDS.contains(&c));
+    body["activated"] = json!(true);
+    if !text.is_empty() && !command {
+        let today = crate::text::local_day(&crate::text::now_iso());
+        match crate::activate::activate(state, &state.studio(), &state.local, &text, crate::activate::LIMIT, &today) {
+            Ok(found) => {
+                if let Some(block) = crate::activate::render(&found, crate::activate::Reader::Chat) {
+                    let sent = body["sent"].as_str().unwrap_or(&text).to_string();
+                    body["sent"] = json!(format!("{block}\n\n{sent}"));
+                }
+            }
+            Err(e) => eprintln!("激活没做成：{e}"),
+        }
+    }
+    if let Err(e) = state.with_db(|c| store::set_body(c, id, &body, &crate::text::now_iso())) {
+        eprintln!("激活的结果存不进：{e}");
+    }
+}
+
 /// 同上；`env` 是在库的锁外面拼好的项目环境（要跑 git，`project::context::env_note`）。没给就在这里拼（测试）
 #[allow(clippy::too_many_arguments)]
 pub fn you_body_with(c: &rusqlite::Connection, data: &std::path::Path, conv: &Conversation, text: &str, today: &str, command: Option<&str>, env: Option<&str>, refs: &[refs::Ref]) -> Result<Value, String> {

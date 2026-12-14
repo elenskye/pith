@@ -29,7 +29,7 @@ CREATE TABLE search.studio_links (
 );
 CREATE INDEX search.studio_links_path ON studio_links(path);
 CREATE VIRTUAL TABLE search.studio_fts USING fts5(
-    title, body, raw UNINDEXED, tokenize = 'unicode61 remove_diacritics 2'
+    title, conclusion, body, raw UNINDEXED, tokenize = 'unicode61 remove_diacritics 2'
 );
 CREATE TABLE search.studio_vecs (
     path TEXT NOT NULL, slot TEXT NOT NULL, model TEXT NOT NULL, sig INTEGER NOT NULL, vec BLOB NOT NULL,
@@ -244,8 +244,10 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
             }
         }
         tx.execute("DELETE FROM search.studio_fts WHERE rowid = ?1", [rowid]).map_err(err)?;
-        tx.execute("INSERT INTO search.studio_fts (rowid, title, body, raw) VALUES (?1, ?2, ?3, ?4)",
-            params![rowid, index_text(title), index_text(body), body]).map_err(err)?;
+        // 按词找：笔记能回答的问题和题名同一栏（问题对问题），「结论 / Conclusion」一栏比正文重
+        let conclusion = if kind == "note" { section(body, "conclusion") } else { String::new() };
+        tx.execute("INSERT INTO search.studio_fts (rowid, title, conclusion, body, raw) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![rowid, index_text(&format!("{title}\n{answers}")), index_text(&conclusion), index_text(body), body]).map_err(err)?;
         if kind == "note" {
             tx.execute("DELETE FROM search.studio_vecs WHERE path = ?1 AND ((slot = 'claim' AND sig <> ?2) OR (slot = 'answers' AND sig <> ?3))",
                 params![rel, sig(claim), sig(&answers)]).map_err(err)?;
@@ -282,6 +284,30 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
         }
     }
     Ok(())
+}
+
+/// 笔记里某一栏的字（小标题中英都认，`notes::markdown::section_key`；代码块里的 # 不算小标题）
+pub(crate) fn section(body: &str, key: &str) -> String {
+    let (mut on, mut fence, mut out) = (false, None, Vec::new());
+    for raw in body.lines() {
+        let line = raw.trim_start_matches(' ');
+        let ch = line.bytes().next().unwrap_or_default();
+        let run = line.bytes().take_while(|&b| b == ch).count();
+        if let Some((open, width)) = fence {
+            if ch == open && run >= width && line[run..].trim().is_empty() {
+                fence = None;
+            }
+        } else if matches!(ch, b'`' | b'~') && run >= 3 {
+            fence = Some((ch, run));
+        } else if raw.len() - line.len() <= 3 && ch == b'#' && (1..=6).contains(&run) && line[run..].starts_with([' ', '\t']) {
+            on = markdown::section_key(line[run..].trim().trim_end_matches('#')) == Some(key);
+            continue;
+        }
+        if on {
+            out.push(raw);
+        }
+    }
+    out.join("\n").trim().to_string()
 }
 
 /// 头部字段是一个值（YAML 把 2025 读成整数）
@@ -431,19 +457,20 @@ fn snippet_text(text: &str) -> String {
         .split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Option<(&str, &str)>, kind: Option<&str>) -> Result<Vec<Hit>, String> {
+fn keyword(c: &Connection, studio: &Studio, query: &str, limit: usize, note: Option<(&str, &str)>, kinds: &[&str]) -> Result<Vec<Hit>, String> {
+    let kinds = serde_json::to_string(kinds).map_err(err)?;
     let mut st = c.prepare(
-        "SELECT f.kind, f.path, f.title, snippet(studio_fts, 1, char(1), char(2), '…', 16), s.raw, f.note
+        "SELECT f.kind, f.path, f.title, snippet(studio_fts, 2, char(1), char(2), '…', 16), s.raw, f.note
            FROM search.studio_fts s JOIN search.studio_files f ON f.rowid = s.rowid
           WHERE f.root = ?1 AND studio_fts MATCH ?2 AND
                 (?4 IS NULL OR (f.note IS NOT NULL AND f.path <> ?4 AND f.note <> ?5)) AND
-                (CASE WHEN ?6 IS NULL THEN f.kind IN ('note', 'chat', 'skill') ELSE f.kind = ?6 END)
+                f.kind IN (SELECT value FROM json_each(?6))
           ORDER BY CASE WHEN f.kind = 'note' AND f.rowid IN
                 (SELECT rowid FROM search.studio_fts WHERE studio_fts MATCH 'title : (' || ?2 || ')')
-                THEN 0 ELSE 1 END, bm25(studio_fts, 8, 1), f.path LIMIT ?3",
+                THEN 0 ELSE 1 END, bm25(studio_fts, 8, 4, 1), f.path LIMIT ?3",
     ).map_err(err)?;
     let (exclude, id) = note.unzip();
-    st.query_map(params![studio.root.to_string_lossy(), query, limit as i64, exclude, id, kind], |r| {
+    st.query_map(params![studio.root.to_string_lossy(), query, limit as i64, exclude, id, kinds], |r| {
         let excerpt: String = r.get(3)?;
         let title: String = r.get(2)?;
         let matched = excerpt.split_once('\x01').and_then(|(_, tail)| tail.split_once('\x02'))
@@ -471,12 +498,20 @@ pub(crate) fn query(c: &Connection, studio: &Studio, q: &str, limit: usize) -> R
     query_kind(c, studio, q, limit, None)
 }
 
+/// 按词找哪几种：不给就是笔记、对话、技能（报告、导图只给脉和激活）
 pub(crate) fn query_kind(c: &Connection, studio: &Studio, q: &str, limit: usize, kind: Option<&str>) -> Result<Vec<Hit>, String> {
+    match kind {
+        Some(k) => query_kinds(c, studio, q, limit, &[k]),
+        None => query_kinds(c, studio, q, limit, &["note", "chat", "skill"]),
+    }
+}
+
+pub(crate) fn query_kinds(c: &Connection, studio: &Studio, q: &str, limit: usize, kinds: &[&str]) -> Result<Vec<Hit>, String> {
     let parsed = search::parse_query(q);
     if parsed.fts.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
-    keyword(c, studio, &parsed.fts.join(" "), limit.min(100), None, kind)
+    keyword(c, studio, &parsed.fts.join(" "), limit.min(100), None, kinds)
 }
 
 pub(crate) fn similar(c: &Connection, studio: &Studio, path: &str, use_vectors: bool) -> Result<Vec<String>, String> {
@@ -515,7 +550,7 @@ pub(crate) fn similar(c: &Connection, studio: &Studio, path: &str, use_vectors: 
     if fts.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(keyword(c, studio, &fts, 3, Some((path, &id)), None)?.into_iter().filter_map(|hit| hit.note).collect())
+    Ok(keyword(c, studio, &fts, 3, Some((path, &id)), &["note"])?.into_iter().filter_map(|hit| hit.note).collect())
 }
 
 #[tauri::command(async)]
