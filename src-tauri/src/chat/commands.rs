@@ -185,7 +185,6 @@ pub fn chat_send(app: AppHandle, state: State<AppState>, runs: State<Runs>, uid:
     // 先占位，占不到就照旧说「还在回答」、这一句不存
     let claim = runs.claim(&uid)?;
     let said = state.with_db(|c| {
-        // 接着问时在输入框里勾的知识库（1.3.5 审查：以前勾了不生效）：换成这几个，这一回和以后都在它们里面找
         say(c, &state.paths.root, &uid, &text, command.as_deref(), env.as_deref(), refs.as_deref().unwrap_or_default())
     });
     if let Err(e) = said {

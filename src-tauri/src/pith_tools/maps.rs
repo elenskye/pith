@@ -10,12 +10,20 @@ fn sheet(args: &Value) -> Option<usize> {
     args["sheet"].as_u64().map(|n| n as usize)
 }
 
-fn exists(ctx: &Ctx<'_>, name: &str) -> Result<String, Failure> {
-    let name = maps::clean_name(name).map_err(Failure::Invalid)?;
-    if maps::read(&ctx.state.studio(), &name).is_err() {
-        return Err(Failure::Missing);
+fn read_error(error: maps::ReadError) -> Failure {
+    match error {
+        maps::ReadError::Missing => Failure::Missing,
+        maps::ReadError::Invalid(e) => Failure::Invalid(e),
+        maps::ReadError::Failed(e) => Failure::Failed(e),
     }
-    Ok(name)
+}
+
+fn change_error(error: agent::ChangeError) -> Failure {
+    match error {
+        agent::ChangeError::Read(e) => read_error(e),
+        agent::ChangeError::Stale => Failure::Stale,
+        agent::ChangeError::Failed(e) => Failure::Failed(e),
+    }
 }
 
 /// 挂着的原文的书名（key → 书名；不在原文层的用 key）
@@ -40,7 +48,7 @@ fn source_titles(ctx: &Ctx<'_>, keys: &[String]) -> Result<Vec<(String, String)>
 pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let studio = ctx.state.studio();
     let Some(name) = args["map"].as_str() else {
-        let maps = agent::list(&studio)?;
+        let maps = maps::list(&studio)?;
         let text = if maps.is_empty() {
             "Studio 里还没有导图。".to_string()
         } else {
@@ -53,11 +61,11 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             data: json!({ "maps": maps }),
         });
     };
-    let name = exists(ctx, name)?;
-    let s = agent::read(&studio, &name, sheet(args)).map_err(Failure::Invalid)?;
+    let s = agent::read(&studio, name, sheet(args)).map_err(read_error)?;
     let titles = source_titles(ctx, &s.sources)?;
     let mut text = format!(
-        "导图「{}」第 {}/{} 张画布「{}」\n",
+        "rev {}（改已有导图时放进参数 rev）\n导图「{}」第 {}/{} 张画布「{}」\n",
+        s.rev,
         s.map,
         s.sheet,
         s.sheets.len(),
@@ -88,7 +96,7 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         .collect();
     Ok(Out {
         text,
-        data: json!({ "map": s.map, "sheet": s.sheet, "sheets": s.sheets, "sources": sources, "markdown": s.markdown }),
+        data: json!({ "map": s.map, "sheet": s.sheet, "sheets": s.sheets, "sources": sources, "markdown": s.markdown, "rev": s.rev }),
     })
 }
 
@@ -103,26 +111,32 @@ pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             list.len(),
             list.join("\n")
         )),
-        agent::EditError::Failed(e) => Failure::Failed(e),
+        agent::EditError::Change(e) => change_error(e),
     };
     if args["create"].as_bool() == Some(true) {
-        let name = agent::create(
+        let (name, changes) = agent::create(
             data,
             &studio,
             args["map"].as_str().unwrap(),
             md,
             args["structure"].as_str(),
+            args["palette"].as_str(),
             who,
         )
         .map_err(wrap)?;
         return Ok(Out {
             text: format!("新建了导图「{name}」"),
-            data: json!({ "map": name, "sheet": 1, "added": 0, "changed": 0, "moved": 0, "removed": 0 }),
+            data: json!({ "map": name, "sheet": 1, "added": changes.added, "changed": 0, "moved": 0, "removed": 0 }),
         });
     }
-    let name = exists(ctx, args["map"].as_str().unwrap())?;
+    let name = maps::clean_name(args["map"].as_str().unwrap()).map_err(Failure::Invalid)?;
     let n = sheet(args).unwrap_or(1);
-    let (c, written) = agent::edit(data, &studio, &name, Some(n), md, who).map_err(wrap)?;
+    let target = agent::Target {
+        name: &name,
+        sheet: Some(n),
+        rev: args["rev"].as_str(),
+    };
+    let (c, written) = agent::edit(data, &studio, target, md, who).map_err(wrap)?;
     let text = if !written {
         format!("导图「{name}」第 {n} 张画布没有改动")
     } else {
@@ -138,14 +152,17 @@ pub(super) fn edit(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 }
 
 pub(super) fn patch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
-    let name = exists(ctx, args["map"].as_str().unwrap())?;
+    let name = maps::clean_name(args["map"].as_str().unwrap()).map_err(Failure::Invalid)?;
     let ops = args["ops"].as_array().unwrap();
     let n = sheet(args).unwrap_or(1);
     let written = agent::patch(
         &ctx.state.paths.root,
         &ctx.state.studio(),
-        &name,
-        Some(n),
+        agent::Target {
+            name: &name,
+            sheet: Some(n),
+            rev: args["rev"].as_str(),
+        },
         ops,
         &ctx.client.name,
     )
@@ -158,7 +175,7 @@ pub(super) fn patch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
                 .collect::<Vec<_>>()
                 .join("\n")
         )),
-        agent::PatchError::Failed(e) => Failure::Failed(e),
+        agent::PatchError::Change(e) => change_error(e),
     })?;
     let text = if written {
         format!("改好了导图「{name}」第 {n} 张画布（{} 条）", ops.len())
@@ -172,16 +189,16 @@ pub(super) fn patch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 }
 
 pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
-    let name = exists(ctx, args["map"].as_str().unwrap())?;
+    let name = maps::clean_name(args["map"].as_str().unwrap()).map_err(Failure::Invalid)?;
     let q = args["q"].as_str().unwrap().trim();
     if q.is_empty() {
         return Err(Failure::Invalid("请给要找的".into()));
     }
-    let s = agent::read(&ctx.state.studio(), &name, sheet(args)).map_err(Failure::Invalid)?;
+    let attached = agent::attached(&ctx.state.studio(), &name, sheet(args)).map_err(read_error)?;
     let found = sources::search(
         ctx.state,
         &ctx.state.local,
-        &s.sources,
+        &attached,
         q,
         args["limit"].as_u64().unwrap_or(8) as usize,
     )?;
@@ -195,12 +212,16 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             defang(&h.text)
         ));
     }
-    if text.is_empty() {
-        text = found.note.unwrap_or_else(|| "挂着的原文里没找到。".into());
+    let reason = text
+        .is_empty()
+        .then(|| found.note.unwrap_or_else(|| "挂着的原文里没找到。".into()));
+    if let Some(reason) = &reason {
+        text.clone_from(reason);
     }
     let hits: Vec<Value> = found.hits.iter().map(|h| json!({ "passage": h.passage, "source": h.source, "title": h.title, "at": h.at, "text": defang(&h.text) })).collect();
-    Ok(Out {
-        text,
-        data: json!({ "hits": hits }),
-    })
+    let mut data = json!({ "hits": hits });
+    if let Some(reason) = reason {
+        data["reason"] = reason.into();
+    }
+    Ok(Out { text, data })
 }

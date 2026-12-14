@@ -1,5 +1,5 @@
 // 从引用打开一份原文，可按章阅读、对照译文或回到原件。
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, ExternalLink, File, Library, LoaderCircle, X } from "lucide-react";
 import { useNav } from "@/app/nav";
@@ -7,7 +7,7 @@ import { useRead } from "@/reader/useRead";
 import { Select } from "@/shared/controls";
 import { api } from "@/shared/ipc";
 import { mdTable } from "./mdTable";
-import { splitRefs } from "./refs";
+import { latestOnly, splitRefs } from "./refs";
 
 export function SourcePanel({ material, passage, hidden, onClose }: { material: string; passage: number | null; hidden: boolean; onClose: () => void }) {
   const nav = useNav();
@@ -27,12 +27,20 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
     queryFn: () => api.kbFileInfo(material),
     enabled: m?.sourceKind === "file" || m?.sourceKind === "concept_text",
   });
-  const localPdf = file.data?.format === "pdf" ? file.data.id : null;
+  // 原文件不在了：段落照常读，打开原文件、按页跳进本机 PDF 的动作都藏起来
+  const missing = !!(m?.missing || file.data?.missingAt);
+  const localPdf = file.data?.format === "pdf" && !missing ? file.data.id : null;
+  // 切章还没回来时屏上是上一章：它的页码不能点，免得跳进上一章
+  const switching = original.isPlaceholderData;
   const focused = v?.passages.find((p) => p.id === v.focus);
   const pdfPosition = focused ?? (unit !== null ? v?.passages.find((p) => p.pdfPage !== null) : undefined);
   const attachment = pdfPosition?.attachment ?? (m?.sourceKind === "attachment" && m.sourceRef ? Number(m.sourceRef) : null);
   const picture = v?.picture ?? (m?.picture != null ? { kind: "kb", id: m.picture, caption: "" } : null);
   const hasPairs = !!v && Object.keys(v.pairs).length > 0;
+
+  // 点 [P..] 跳段：只认最后一次点的，面板关了全作废
+  const [jumps] = useState(latestOnly);
+  useEffect(() => jumps.cancel, [jumps]);
 
   const close = useRef<HTMLButtonElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -50,18 +58,22 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
       <section className="source-panel" role="dialog" aria-modal="true" aria-labelledby="source-title">
         <header className="source-header">
           <div className="source-heading">
-            <h2 id="source-title" className="selectable">{m?.title ?? "原文"}</h2>
+            <h2 id="source-title" className="selectable">
+              {m?.title ?? "原文"}
+              {missing && <i className="watch-miss source-miss" role="img" aria-label="不在了" />}
+            </h2>
             {m?.sub && <p className="selectable" title={m.sub}>{m.sub}</p>}
           </div>
           <button ref={close} className="source-icon" onClick={onClose} aria-label="关上">
             <X />
           </button>
         </header>
-        {m && (attachment !== null || localPdf !== null || m.url || file.data || m.item != null || (m.sourceKind === "concept_text" && m.sourceRef)) && (
+        {m && (attachment !== null || localPdf !== null || m.url || (file.data && !missing) || m.item != null || (m.sourceKind === "concept_text" && m.sourceRef)) && (
           <div className="source-actions">
             {(attachment !== null || localPdf !== null) && (
               <button
                 className="pith-link"
+                disabled={switching}
                 onClick={() => {
                   const page = pdfPosition?.pdfPage ?? undefined;
                   if (attachment !== null) read(attachment, page, focused?.id);
@@ -81,7 +93,7 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
                 <ExternalLink />
               </button>
             )}
-            {file.data && (
+            {file.data && !missing && (
               <button className="source-icon" title="打开原文件" aria-label="打开原文件" onClick={() => void api.kbOpenFile(material).catch((e) => nav.say(String(e)))}>
                 <File />
               </button>
@@ -131,6 +143,7 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
                 {p.pdfPage !== null && (p.attachment !== null || localPdf !== null) ? (
                   <button
                     className="source-loc source-page-link num"
+                    disabled={switching}
                     onClick={() => (p.attachment !== null ? read(p.attachment, p.pdfPage!, p.id) : readFile(localPdf!, p.pdfPage!, p.id))}
                   >
                     {loc || `第 ${p.pdfPage} 页`} <ArrowUpRight aria-hidden="true" />
@@ -138,7 +151,7 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
                 ) : loc ? (
                   <span className="source-loc num">{loc}</span>
                 ) : null}
-                {mdTable(p.text, "source-table") ?? <p className="selectable"><Refs text={p.text} /></p>}
+                {mdTable(p.text, "source-table") ?? <p className="selectable"><Refs text={p.text} jumps={jumps} /></p>}
                 {pairs && v.pairs[String(p.id)] && <p className="source-translation selectable">{v.pairs[String(p.id)]}</p>}
                 {v.images?.[String(p.id)]?.map((im) => (
                   <figure key={`${im.kind}-${im.id}`} className="source-figure">
@@ -150,7 +163,7 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
             );
           })}
           {v && !v.passages.length && !picture && (m?.body ? (
-            <div className="source-p"><p className="selectable"><Refs text={m.body} /></p></div>
+            <div className="source-p"><p className="selectable"><Refs text={m.body} jumps={jumps} /></p></div>
           ) : (
             <p className="source-status" role="status">无文本</p>
           ))}
@@ -161,10 +174,12 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
 }
 
 /** 原文里的 [P123] 直接跳到另一段。 */
-function Refs({ text }: { text: string }) {
+function Refs({ text, jumps }: { text: string; jumps: ReturnType<typeof latestOnly> }) {
   const nav = useNav();
   const go = async (id: number) => {
+    const mine = jumps.next();
     const at = await api.kbPassageWhere(id).catch(() => null);
+    if (!mine()) return;
     if (at) nav.openSource(at.material, id);
     else nav.say(`P${id} 不可用`);
   };

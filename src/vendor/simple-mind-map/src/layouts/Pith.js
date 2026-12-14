@@ -46,16 +46,75 @@ function measureHorizontal(layout, node) {
   node.pithSpan = Math.max(node.height, span(layout, node, kids))
 }
 
-function placeHorizontal(layout, node, sign) {
+// 同级对齐：每层的起点 = 上一层里最宽主题的外缘 + 层间距。交回各层起点（向左长时是右缘），手动挪过的不算
+function columnsOf(layout, root, sign, kids = node => childrenAuto(node)) {
+  const widths = []
+  const visit = (node, depth) => kids(node).forEach(child => {
+    widths[depth] = Math.max(widths[depth] ?? 0, child.width)
+    visit(child, depth + 1)
+  })
+  visit(root, 0)
+  let edge = root.left + (sign > 0 ? root.width : 0)
+  return widths.map((width, depth) => {
+    edge += sign * layout.getMarginX(root.layerIndex + depth + 1)
+    const start = edge
+    edge += sign * width
+    return start
+  })
+}
+
+function placeHorizontal(layout, node, sign, columns, depth = 0) {
   const level = node.layerIndex + 1
   let top = node.top + node.height / 2 - span(layout, node, childrenAuto(node)) / 2
   const next = node.left + (sign > 0 ? node.width : 0) + sign * layout.getMarginX(level)
   for (const child of children(node)) {
-    if (positioned(child)) measureHorizontal(layout, child)
-    place(child, next - (sign < 0 ? child.width : 0), top + (child.pithSpan - child.height) / 2)
-    if (!positioned(child)) top += child.pithSpan + layout.getMarginY(level)
-    placeHorizontal(layout, child, sign)
+    const free = positioned(child)
+    if (free) measureHorizontal(layout, child)
+    const edge = columns && !free ? columns[depth] : next
+    place(child, edge - (sign < 0 ? child.width : 0), top + (child.pithSpan - child.height) / 2)
+    if (!free) top += child.pithSpan + layout.getMarginY(level)
+    placeHorizontal(layout, child, sign, free ? undefined : columns, depth + 1)
   }
+}
+
+// 思维导图：自动平衡时按各枝高度重分左右，同级对齐时每侧每层起点对齐；分过左右要重算两侧的高度
+function arrangeMapSides(layout, root) {
+  const { balance, align } = layout.mindMap.opt.pith
+  if (!balance && !align) return
+  const kids = root.children
+  if (balance && kids.length) {
+    const height = node => Math.max(node.height, node.children.reduce((sum, child) => sum + height(child), 0) +
+      Math.max(0, node.children.length - 1) * layout.getMarginY(node.layerIndex + 1))
+    const sides = balance(kids.map(height), layout.getMarginY(1))
+    kids.forEach((child, index) => walk(child, null, node => { node.dir = sides[index] }))
+  }
+  const columns = align && {
+    right: columnsOf(layout, root, 1, node => node.children.filter(child => child.dir !== 'left')),
+    left: columnsOf(layout, root, -1, node => node.children.filter(child => child.dir === 'left'))
+  }
+  walk(root, null, (node, parent, isRoot, layerIndex) => {
+    if (isRoot) return
+    const sign = node.dir === 'left' ? -1 : 1
+    const edge = columns ? columns[sign < 0 ? 'left' : 'right'][layerIndex - 1]
+      : parent.left + (sign > 0 ? parent.width : 0) + sign * layout.getMarginX(layerIndex)
+    node.left = edge - (sign < 0 ? node.width : 0)
+  }, null, true)
+  if (!balance) return
+  walk(root, null, null, (node, parent, isRoot, layerIndex) => {
+    const margin = layout.getMarginY(layerIndex + 1)
+    const sides = { left: [0, 0], right: [0, 0] }
+    node.children.forEach(child => {
+      const side = sides[child.dir === 'left' ? 'left' : 'right']
+      side[0]++
+      side[1] += child.height
+    })
+    const area = ([count, sum]) => sum + (count + 1) * margin
+    const summary = node.checkHasGeneralization() ? node._generalizationNodeHeight + margin : 0
+    node.leftChildrenAreaHeight = area(sides.left)
+    node.rightChildrenAreaHeight = area(sides.right)
+    node.leftChildrenAreaHeight2 = Math.max(node.leftChildrenAreaHeight, summary)
+    node.rightChildrenAreaHeight2 = Math.max(node.rightChildrenAreaHeight, summary)
+  }, true)
 }
 
 // 沿用库的三种排法。先排相连的子树，再摆放有独立坐标的游离主题。
@@ -75,6 +134,7 @@ export function layoutPithNative(layout, kind, callback) {
     })
   }
   if (kind === 'map') {
+    arrangeMapSides(layout, root)
     layout.computedTopValue()
     layout.adjustTopValue()
   } else {
@@ -111,6 +171,7 @@ export function layoutPith(layout, kind, callback) {
   root.left = -root.width / 2
   root.top = -root.height / 2
   const sign = kind === 'left' ? -1 : 1
+  const align = map.opt.pith.align
   const arrange = node => {
     if (kind === 'time') {
       let top = node.top + node.height + map.opt.pith.timeTop
@@ -126,9 +187,12 @@ export function layoutPith(layout, kind, callback) {
       const columns = childrenAuto(node).map(child => colWidth(child, 0))
       const total = columns.reduce((sum, width) => sum + width, 0) + Math.max(0, columns.length - 1) * orgGap
       let left = node.left + (node.width - total) / 2, column = 0
+      const firstTop = node.top + node.height + layout.getMarginX(1)
+      // 同级对齐：各列的竖排从同一条线开始（一级主题本来就上边缘对齐）
+      const stackTop = align ? firstTop + Math.max(0, ...childrenAuto(node).map(child => child.height)) + orgFirstGap : undefined
       for (const child of children(node)) {
-        place(child, left, node.top + node.height + layout.getMarginX(1))
-        let top = child.top + child.height + orgFirstGap
+        place(child, left, firstTop)
+        let top = positioned(child) || stackTop === undefined ? child.top + child.height + orgFirstGap : stackTop
         const stack = (parent, depth, origin) => {
           for (const item of children(parent)) {
             place(item, origin + orgIndent * depth, top)
@@ -144,7 +208,7 @@ export function layoutPith(layout, kind, callback) {
       }
     } else {
       measureHorizontal(layout, node)
-      placeHorizontal(layout, node, sign)
+      placeHorizontal(layout, node, sign, align ? columnsOf(layout, node, sign) : undefined)
     }
   }
   arrange(root)

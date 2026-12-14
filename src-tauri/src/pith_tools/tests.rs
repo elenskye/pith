@@ -160,7 +160,12 @@ fn specs_and_examples() {
         output.params = output.result_schema.clone();
         let before = notes::log_list(&studio, 200).unwrap().len();
         for example in &spec.examples {
-            let result = call(&spec.name, &example.args, &ctx);
+            let mut args = example.args.clone();
+            if args["rev"] == "<从 pith_map_read 复制的 rev>" {
+                let map = call("pith_map_read", &json!({"map": args["map"]}), &ctx).unwrap();
+                args["rev"] = map.data["rev"].clone();
+            }
+            let result = call(&spec.name, &args, &ctx);
             if let Some(kind) = &example.expect.error {
                 let error = result.unwrap_err();
                 assert_eq!(&error.kind, kind, "{}", spec.name);
@@ -186,6 +191,22 @@ fn specs_and_examples() {
             notes::log_undo(&state.paths.root, &studio, &row.entry.id).unwrap();
         }
     }
+
+    let stale = call("pith_map_edit", &json!({
+        "map": "读书",
+        "rev": "旧稿",
+        "markdown": "# 国富论"
+    }), &ctx).unwrap_err();
+    assert_eq!(stale.kind, "stale");
+    assert_eq!(stale.message, "导图在你读了以后改过，先重新读。");
+    let state_doc = crate::maps::create(
+        &state.paths.root,
+        &studio,
+        "没有原文",
+        r#"[{"id":"sheet","rootTopic":{"id":"root","title":"空"}}]"#,
+    ).unwrap();
+    let search = call("pith_map_search", &json!({"map":state_doc.name,"q":"抽样"}), &ctx).unwrap();
+    assert_eq!(search.data, json!({"hits":[],"reason":"这张导图没挂原文。"}));
 
     let numeric = call("pith_read_source", &json!({"passage": 1}), &ctx).unwrap();
     assert!(numeric.text.contains("1.1 · 第 3 页 · 物理第 7 页"));

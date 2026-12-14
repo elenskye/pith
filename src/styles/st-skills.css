@@ -3,19 +3,14 @@
 
 /* 配在小框旁边的小字（「输入 $」「次」「页」） */
 .st .st-sm { font: 400 var(--text-ui)/1.5 var(--font-sans); color: var(--color-text-3); }
-.st .st-warn { color: var(--color-second); }
 .st .st-dim { color: var(--color-text-4); }
 .st .st-pre { white-space: pre-wrap; }
 
 /* 一行里的字段：数字框窄而右对齐 */
 .st .pith-field.st-num { flex: none; width: 76px; text-align: right; font-variant-numeric: tabular-nums; }
 .st .pith-field:disabled { opacity: .5; }
-.st .st-v :is(.st-inline, .seg, .st-choices, .pith-field, .pith-select) + small { margin-top: 8px; }
+.st .st-v :is(.st-inline, .seg, .pith-field, .pith-select) + small { margin-top: 8px; }
 
-/* 勾选框、单选：框跟着字的基线走 */
-.st .st-choices { display: grid; gap: 10px; }
-.st .st-choice { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: start; }
-.st .st-choice > .pith-radio { margin-top: 4px; }
 .st .seg.is-dim { opacity: .5; }
 
 /* 说明、提示里夹的一个动作 */
@@ -26,11 +21,3 @@
 /* 小标签的两种语气 */
 .st .st-tag.is-accent { background: color-mix(in srgb, var(--color-accent) 10%, transparent); color: var(--color-accent-text); }
 .st .st-tag.is-warn { background: color-mix(in srgb, var(--color-second) 10%, transparent); color: var(--color-second); }
-
-/* 最近的调用：一条两行（做什么、哪一刻用了什么），右边是钱 */
-.st .st-calls { display: grid; border-top: 1px solid var(--color-line); }
-.st .st-call { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 18px; padding: 10px 0; border-bottom: 1px solid var(--color-line); }
-.st .st-call b { font: 400 var(--text-item)/1.45 var(--font-serif); color: var(--color-text); }
-.st .st-call .st-sub { overflow-wrap: anywhere; }
-.st .st-call-cost { font-size: var(--text-ui); white-space: nowrap; color: var(--color-text-2); }
-.st .st-call.is-mock .st-call-cost { color: var(--color-text-4); }

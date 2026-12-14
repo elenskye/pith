@@ -1,58 +1,66 @@
 /* 脉页的版面。调节栏、分组、滑杆的样子是方案的 pith-panel、pith-panel-grp、pith-range；这里只管位置和脉页自己的几样。 */
-.mai-stage { position: absolute; inset: 0; }
+/* 看全时图要让开的地方，GraphView.fit 读同一组值：四边留 --mai-fit-gap，顶上再多留 --mai-fit-top，
+   底下让开底栏 --mai-foot（调节栏、卡片也停在它上面），开着调节栏时右边让开 --mai-panel-right + 栏宽 --mai-panel-w */
+.mai-stage {
+  position: absolute; inset: 0;
+  --mai-fit-gap: var(--space-5); --mai-fit-top: 112px; --mai-foot: 70px;
+  --mai-panel-right: var(--space-3); --mai-panel-w: 288px;
+}
 .mai-canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 .mai-canvas:focus-visible { outline: 1px solid var(--color-line-2); outline-offset: -1px; }
 .mai-status { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
 .mai-status > button { pointer-events: auto; }
 .mai-loading { color: var(--color-text-3); animation: mai-loading 1s linear infinite; }
 @keyframes mai-loading { to { transform: rotate(1turn); } }
-.mai-panel-toggle { position: absolute; right: 16px; top: 14px; z-index: 5; background: var(--color-raised); box-shadow: inset 0 0 0 1px var(--color-line); color: var(--color-text); }
+.mai-panel-toggle { position: absolute; right: var(--space-4); top: 14px; z-index: 5; background: var(--color-raised); box-shadow: inset 0 0 0 1px var(--color-line); color: var(--color-text); }
 .mai-panel-toggle .mark { width: 24px; height: 24px; }
-.mai-panel { position: absolute; right: 12px; top: 10px; bottom: 70px; z-index: 4; }
-.mai-check { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: var(--text-ui); color: var(--color-text-2); cursor: pointer; }
-.mai-kinds { display: grid; grid-template-columns: 1fr 1fr; margin: 8px 0 2px; }
+.mai-panel { position: absolute; right: var(--mai-panel-right); top: 10px; bottom: var(--mai-foot); width: var(--mai-panel-w); z-index: 4; }
+.mai-check { display: flex; align-items: center; gap: var(--space-2); min-height: 28px; font-size: var(--text-ui); color: var(--color-text-2); cursor: pointer; }
+.mai-kinds { display: grid; grid-template-columns: 1fr 1fr; margin: var(--space-2) 0 2px; }
 .mai-dot { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 50%; }
-.mai-slider { display: block; margin: 8px 0; font-size: var(--text-small); color: var(--color-text-2); }
+.mai-slider { display: block; margin: var(--space-2) 0; font-size: var(--text-small); color: var(--color-text-2); }
 .mai-slider span { display: block; margin-bottom: 2px; }
 
-
-.mai-groups { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 6px; }
+.mai-groups { list-style: none; margin: var(--space-2) 0; padding: 0; display: grid; gap: 6px; }
 .mai-groups li { display: flex; align-items: center; gap: 6px; }
 .mai-swatch { flex: none; width: 18px; height: 18px; border-radius: 50%; }
 .mai-input { flex: 1; width: 100%; min-width: 0; height: 30px; padding: 0 10px; border: 0; border-radius: var(--radius-s); background: var(--color-surface); box-shadow: inset 0 0 0 1px var(--color-line-2); font: 400 var(--text-ui)/1.4 var(--font-sans); color: var(--color-text); }
-.mai-x { flex: none; width: 26px; height: 26px; border-radius: var(--radius-s); font-size: var(--text-body); line-height: 26px; text-align: center; color: var(--color-text-3); }
+.mai-x { display: grid; flex: none; place-items: center; width: 26px; height: 26px; border-radius: var(--radius-s); color: var(--color-text-3); }
+.mai-x svg { width: var(--space-4); height: var(--space-4); }
 .mai-x:hover { background: var(--color-tint); color: var(--color-text); }
 
-.mai-card { position: absolute; left: 16px; bottom: 70px; width: 288px; max-height: calc(100% - 250px); overflow: auto; z-index: 3; padding: 14px 16px; border: 1px solid var(--color-line); border-radius: var(--radius-l); background: var(--color-raised); box-shadow: var(--shadow-lg); }
+.mai-card { position: absolute; left: var(--space-4); bottom: var(--mai-foot); width: 288px; max-height: calc(100% - 250px); overflow: auto; z-index: 3; padding: 14px var(--space-4); border: 1px solid var(--color-line); border-radius: var(--radius-l); background: var(--color-raised); box-shadow: var(--shadow-lg); }
 .mai-card-head { display: flex; align-items: center; gap: 6px; font-size: var(--text-small); color: var(--color-text-3); }
 .mai-card-head .mai-x { margin-left: auto; }
-.mai-card h3 { margin: 4px 0; overflow-wrap: anywhere; font: 500 var(--text-head)/1.35 var(--font-serif); }
+.mai-card h3 { margin: var(--space-1) 0; overflow-wrap: anywhere; font: 500 var(--text-head)/1.35 var(--font-serif); }
 .mai-card h3 button { text-align: left; color: var(--color-accent-text); }
 .mai-card h3 button:hover { text-decoration: underline; }
 .mai-meta { margin: 2px 0; font-size: var(--text-small); color: var(--color-text-3); }
-.mai-links { list-style: none; margin: 8px -8px; padding: 0; }
-.mai-jump { display: flex; align-items: baseline; gap: 10px; width: 100%; padding: 6px 8px; border-radius: var(--radius-s); font-size: var(--text-ui); color: var(--color-text-2); text-align: left; }
+.mai-links { list-style: none; margin: var(--space-2) calc(-1 * var(--space-2)); padding: 0; }
+.mai-jump { display: flex; align-items: baseline; gap: 10px; width: 100%; padding: 6px var(--space-2); border-radius: var(--radius-s); font-size: var(--text-ui); color: var(--color-text-2); text-align: left; }
 .mai-jump:hover { background: var(--color-tint); color: var(--color-text); }
 .mai-jump span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mai-jump i { flex: none; font-style: normal; font-size: var(--text-tiny); color: var(--color-text-4); }
-.mai-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.mai-depth { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: var(--text-small); color: var(--color-text-2); white-space: nowrap; }
+.mai-card-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: 10px; }
+.mai-depth { display: flex; align-items: center; gap: var(--space-2); margin-top: 10px; font-size: var(--text-small); color: var(--color-text-2); white-space: nowrap; }
 .mai-depth .pith-range { flex: 1; width: auto; min-width: 0; }
 
-.mai-foot { position: absolute; left: 16px; right: 16px; bottom: 14px; z-index: 2; display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; pointer-events: none; }
+.mai-foot { position: absolute; left: var(--space-4); right: var(--space-4); bottom: 14px; z-index: 2; display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-3); pointer-events: none; }
 .mai-foot > * { pointer-events: auto; }
-.mai-info { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; font-size: var(--text-small); color: var(--color-text-3); }
-.mai-count { padding: 2px 8px; border-radius: var(--radius-s); background: var(--color-page); }
-.mai-lit { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 26px; padding: 0 4px 0 10px; border-radius: 999px; background: var(--color-tint); font-weight: 700; font-size: var(--text-small); color: var(--color-accent-text); }
+.mai-info { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--space-3); min-width: 0; font-size: var(--text-small); color: var(--color-text-3); }
+.mai-count { padding: 2px var(--space-2); border-radius: var(--radius-s); background: var(--color-page); }
+.mai-lit { display: inline-flex; align-items: center; gap: var(--space-1); max-width: 100%; height: 26px; padding: 0 var(--space-1) 0 10px; border-radius: 999px; background: var(--color-tint); font-weight: 700; font-size: var(--text-small); color: var(--color-accent-text); }
 .mai-lit span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mai-lit button { flex: none; width: 20px; height: 20px; border-radius: 50%; text-align: center; line-height: 20px; }
+.mai-lit button { display: grid; flex: none; place-items: center; width: 20px; height: 20px; border-radius: 50%; }
+.mai-lit svg { width: var(--space-3); height: var(--space-3); }
 .mai-legend { display: flex; flex-wrap: wrap; gap: 2px; }
 .mai-legend button { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border-radius: 999px; background: var(--color-page); font-size: var(--text-small); color: var(--color-text-2); }
 .mai-legend .is-off { opacity: .4; }
 .mai-actions { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .mai-actions .pith-button--quiet { background: var(--color-page); }
 .mai-square { width: 30px; padding: 0; justify-content: center; }
-.mai-perf { position: absolute; top: 10px; left: 16px; padding: 2px 8px; background: var(--color-page); color: var(--color-text-3); font-size: var(--text-tiny); pointer-events: none; }
+.mai-actions svg { width: var(--space-4); height: var(--space-4); }
+.mai-perf { position: absolute; top: 10px; left: var(--space-4); padding: 2px var(--space-2); background: var(--color-page); color: var(--color-text-3); font-size: var(--text-tiny); pointer-events: none; }
 
 .mai-rail-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .mai-rail-head b { font: 600 var(--text-body)/1.3 var(--font-serif); }
@@ -71,10 +79,11 @@
 @keyframes mai-rail-label { from { opacity: 0; } }
 
 @media (max-width: 820px) {
+  .mai-stage { --mai-fit-top: 96px; --mai-foot: 108px; }
   .mai-panel-toggle { right: 10px; top: 10px; }
-  .mai-panel { left: 8px; right: 8px; top: auto; bottom: 108px; width: auto; max-height: 56%; box-shadow: var(--shadow-lg); }
-  .mai-card { left: 8px; right: 8px; bottom: 108px; width: auto; max-height: 46%; }
-  .mai-foot { left: 10px; right: 10px; bottom: 10px; flex-direction: column; align-items: stretch; gap: 8px; }
+  .mai-panel { left: var(--space-2); right: var(--space-2); top: auto; width: auto; max-height: 56%; box-shadow: var(--shadow-lg); }
+  .mai-card { left: var(--space-2); right: var(--space-2); width: auto; max-height: 46%; }
+  .mai-foot { left: 10px; right: 10px; bottom: 10px; flex-direction: column; align-items: stretch; gap: var(--space-2); }
   .mai-actions { justify-content: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) {

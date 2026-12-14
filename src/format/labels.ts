@@ -138,8 +138,6 @@ export const CHECK_KIND: Record<FormatCheckKind, string> = {
   caption_by_chapter: "图表按章编号",
 };
 
-export const PURPOSE: Record<string, string> = { extract: "提炼要求", plan: "文档计划" };
-
 export const RUN_STATE: Record<string, string> = { none: "还没排", delivered: "已写出", blocked: "校验没过" };
 
 /** 美元金额：两位小数；不到一分钱的写明，不显示成 $0.00 */

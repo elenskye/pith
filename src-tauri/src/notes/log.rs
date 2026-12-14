@@ -159,7 +159,12 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<(), Stri
         round: None, undoes: Some(entry.id.clone()), hashes: BTreeMap::new(),
         ..entry.clone()
     };
-    match undo::undo(data, round, false)? {
+    let undone = if entry.kind == "map" && entry.action == "import" {
+        crate::maps::package::undo_import(data, studio, entry, round)?
+    } else {
+        undo::undo(data, round, false)?
+    };
+    match undone {
         Undone::Done(_) => {
             let paths: Vec<_> = round.files.iter().map(|f| format!("{tree}/{}", f.path)).collect();
             for rel in &paths {

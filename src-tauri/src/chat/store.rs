@@ -134,7 +134,7 @@ pub fn title_of(text: &str) -> String {
     if t.chars().count() > 40 { format!("{}……", t.chars().take(40).collect::<String>()) } else if t.is_empty() { "新对话".into() } else { t.to_string() }
 }
 
-/// 换这段对话勾的知识库
+/// 新建一段对话
 pub fn create(c: &Connection, title: &str, skill: Option<&str>, ref_uid: Option<&str>, now: &str) -> Result<String, String> {
     let uid = new_uid()?;
     c.execute(

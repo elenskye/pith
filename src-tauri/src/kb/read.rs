@@ -1,4 +1,4 @@
-//! 读原文（`kb_read` 工具、知识库面板里的「原文」）。
+//! 读原文（`kb_read` 工具、原文面板）。
 //!
 //! - 一段的上下文：同一章里前后各几段；
 //! - 整章：太长的只给前一部分（按「大约多少 token」算，中文一个字算一个），说还剩多少、怎么接着读；
@@ -189,7 +189,7 @@ fn read_inner(c: &Connection, r: &Req, physical: bool) -> Result<(String, Option
     Ok((format!("{head} 的目录（{} 章；读一章用 {tool} 加 material 和 chapter，或者 passage 加 scope=chapter）：\n{}", units.len(), outline_text(&units)), None))
 }
 
-// ---------- 知识库面板 ----------
+// ---------- 打开原文或文献库 ----------
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

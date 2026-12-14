@@ -3,7 +3,7 @@
 //! 一张单子是几条操作，每条 = 主题编号 + 操作（`set` / `add` / `remove` / `move` / `link`）+ 值。操作和字段走白名单，
 //! 逐条在一份副本上试，全过才交回新的画布；有一条不行，整单不要，交回每条出错的（第几条、原样、为什么）。
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -67,6 +67,10 @@ const STRUCTURES: &[&str] = &[
     "org.xmind.ui.brace.left",
     "org.xmind.ui.timeline.horizontal",
     "org.xmind.ui.timeline.vertical",
+    "org.xmind.ui.timeline.vertical.right",
+    "org.xmind.ui.timeline.vertical.left",
+    "org.xmind.ui.org-chart",
+    "org.xmind.ui.tree",
     "org.xmind.ui.timeline.through.horizontal",
     "org.xmind.ui.timeline.through.vertical",
     "org.xmind.ui.fishbone.leftHeaded",
@@ -110,26 +114,27 @@ impl Work {
         self.topic_ids().contains(full)
     }
 
-    /// 改了某个主题的附着子主题以后：概要、外框的范围跟着挪；两头不在了的拿掉
-    fn fix_ranges(&mut self, parent: &str, before: &[String]) {
+    /// 改了某个主题的附着子主题以后：概要、外框的范围跟着挪，缩到范围里还剩下的那几个（一头或中间挪走、删掉都照这样）；
+    /// 一个都不剩了才拿掉（拿掉的概要交回 true，调用方清掉指着它的联系线）
+    fn fix_ranges(&mut self, parent: &str, before: &[String]) -> bool {
         let Some(p) = tree::find_mut(self.root_mut(), parent) else {
-            return;
+            return false;
         };
         let after: Vec<String> = kids(p, "attached")
             .iter()
             .map(|t| id(t).to_string())
             .collect();
         if after == before {
-            return;
+            return false;
         }
         let remap = |r: &str| -> Option<String> {
             let (i, j) = tree::range(r)?;
-            let (a, b) = (before.get(i)?, before.get(j)?);
-            let (x, y) = (
-                after.iter().position(|t| t == a)?,
-                after.iter().position(|t| t == b)?,
-            );
-            (x <= y).then(|| tree::range_text(x, y))
+            let left: Vec<usize> = before
+                .get(i..=j)?
+                .iter()
+                .filter_map(|a| after.iter().position(|t| t == a))
+                .collect();
+            Some(tree::range_text(*left.iter().min()?, *left.iter().max()?))
         };
         let mut dropped_summaries: Vec<String> = Vec::new();
         for key in ["summaries", "boundaries"] {
@@ -143,7 +148,7 @@ impl Work {
                     .and_then(Json::as_str)
                     .unwrap_or_default()
                     .to_string();
-                if r == "master" {
+                if tree::range(&r).is_none() {
                     out.push(e);
                     continue;
                 }
@@ -169,6 +174,7 @@ impl Work {
                 .collect();
             tree::set_kids(p, "summary", keep);
         }
+        !dropped_summaries.is_empty()
     }
 
     fn attached_ids(&self, parent: &str) -> Vec<String> {
@@ -192,7 +198,6 @@ impl Work {
             .get(target)
             .cloned()
             .ok_or("中心主题不能删、不能挪。")?;
-        let before = self.attached_ids(&parent);
         let p = tree::find_mut(self.root_mut(), &parent).expect("父主题在");
         let mut list = kids(p, kind).to_vec();
         let t = list.remove(at);
@@ -208,9 +213,6 @@ impl Work {
                 .collect();
             tree::set_list(p, "summaries", rest);
         }
-        if kind == "attached" {
-            self.fix_ranges(&parent, &before);
-        }
         Ok(t)
     }
 
@@ -225,15 +227,11 @@ impl Work {
         if kind == "detached" && parent != root {
             return Err("游离主题只能挂在中心主题上。".into());
         }
-        let before = self.attached_ids(parent);
         let p = tree::find_mut(self.root_mut(), parent).ok_or("找不到要放进去的主题。")?;
         let mut list = kids(p, kind).to_vec();
         let at = index.unwrap_or(list.len()).min(list.len());
         list.insert(at, t);
         tree::set_kids(p, kind, list);
-        if kind == "attached" {
-            self.fix_ranges(parent, &before);
-        }
         Ok(())
     }
 
@@ -261,10 +259,11 @@ impl Work {
         tree::set_list(&mut self.sheet, "relationships", keep);
     }
 
-    fn new_name(&mut self, v: &Value, key: &str) -> Result<String, String> {
-        match v.get(key).and_then(Value::as_str) {
+    fn new_name(&self, v: &Value, key: &str) -> Result<String, String> {
+        match v.get(key) {
             None => Ok(tree::new_id()),
-            Some(n) => {
+            Some(value) => {
+                let n = value.as_str().ok_or("`id` 必须是字符串。")?;
                 let ok = (4..=40).contains(&n.len())
                     && n.chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
@@ -274,7 +273,6 @@ impl Work {
                 if self.names.contains_key(n) {
                     return Err(format!("编号 {n} 已经有了。"));
                 }
-                self.names.insert(n.to_string(), n.to_string());
                 Ok(n.to_string())
             }
         }
@@ -307,34 +305,36 @@ impl Work {
                 if !self.is_topic(&parent) {
                     return Err("add 要加在一个主题下面。".into());
                 }
-                let kind = v.get("kind").and_then(Value::as_str).unwrap_or("attached");
-                if !matches!(kind, "attached" | "detached") {
-                    return Err("`kind` 是 attached 或 detached。".into());
-                }
+                let kind = kind(v)?;
                 let value = v
                     .get("value")
                     .ok_or("缺 `value`：{title, note?, refs?}。")?;
-                let title = value
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or("新主题要有 `title`。")?;
+                let title = value.get("title").ok_or("新主题要有 `title`。")?;
                 let index = index(v)?;
                 let name = self.new_name(v, "id")?;
-                let mut t = tree::new_topic(&name, title);
-                for (k, f) in [("note", "note"), ("refs", "refs"), ("position", "position")] {
+                let mut t = tree::new_topic(&name, "");
+                set(&mut t, "title", title, kind == "detached")?;
+                for k in ["note", "refs", "position", "labels"] {
                     if let Some(x) = value.get(k) {
-                        set(&mut t, f, x, kind == "detached")?;
+                        set(&mut t, k, x, kind == "detached")?;
                     }
                 }
+                let before = self.attached_ids(&parent);
                 self.put(&parent, kind, index, t)?;
+                if self.fix_ranges(&parent, &before) {
+                    self.prune_relationships();
+                }
                 self.names.insert(name.clone(), name);
                 Ok(())
             }
             "remove" => {
                 let target = self.full(v, "topic")?;
                 if self.is_topic(&target) {
+                    let parents = tree::parents(self.root());
+                    let (parent, _, _) = parents.get(&target).ok_or("中心主题不能删。")?;
+                    let before = self.attached_ids(parent);
                     self.take(&target)?;
+                    self.fix_ranges(parent, &before);
                     self.prune_relationships();
                     return Ok(());
                 }
@@ -377,12 +377,13 @@ impl Work {
                 }
                 // 不能挪进自己下面
                 let parents = tree::parents(self.root());
-                let mut at = Some(to.clone());
+                let mut at = Some(to.as_str());
+                let mut seen = HashSet::new();
                 while let Some(x) = at {
-                    if x == target {
+                    if x == target || !seen.insert(x) {
                         return Err("不能挪进它自己下面。".into());
                     }
-                    at = parents.get(&x).map(|(p, _, _)| p.clone());
+                    at = parents.get(x).map(|(p, _, _)| p.as_str());
                 }
                 if parents
                     .get(&target)
@@ -390,35 +391,30 @@ impl Work {
                 {
                     return Err("概要主题不能挪。".into());
                 }
-                let kind = v.get("kind").and_then(Value::as_str).unwrap_or("attached");
-                if !matches!(kind, "attached" | "detached") {
-                    return Err("`kind` 是 attached 或 detached。".into());
-                }
+                let kind = kind(v)?;
                 let index = index(v)?;
-                let mut t = self.take(&target)?;
-                // 位置记在哪跟着种类走：游离的用 XMind 的 position，附着的用 pith.position
-                let was_detached = parents
-                    .get(&target)
-                    .is_some_and(|(_, k, _)| *k == "detached");
-                if was_detached != (kind == "detached") {
-                    let pos = if was_detached {
-                        t.remove("position")
+                let (parent, old_kind, from) = parents.get(&target).ok_or("中心主题不能挪。")?;
+                let before = self.attached_ids(parent);
+                if parent == &to && *old_kind == kind {
+                    let size = if kind == "attached" {
+                        before.len()
                     } else {
-                        t.get("pith").and_then(|p| p.get("position")).cloned()
+                        kids(self.root(), "detached").len()
                     };
-                    tree::set_pith(&mut t, "position", None);
-                    if kind == "detached" {
-                        t.set(
-                            "position",
-                            pos.unwrap_or_else(|| {
-                                Json::from_value(&serde_json::json!({ "x": 0, "y": 0 }))
-                            }),
-                        );
-                    } else if let Some(p) = pos {
-                        tree::set_pith(&mut t, "position", Some(p));
+                    if index.unwrap_or(size - 1).min(size - 1) == *from {
+                        return Ok(());
                     }
                 }
-                self.put(&to, kind, index, t)
+                let dest_before = (parent != &to).then(|| self.attached_ids(&to));
+                let mut t = self.take(&target)?;
+                tree::move_position(&mut t, *old_kind == "detached", kind == "detached");
+                self.put(&to, kind, index, t)?;
+                let dropped_here = self.fix_ranges(parent, &before);
+                let dropped_there = dest_before.is_some_and(|ids| self.fix_ranges(&to, &ids));
+                if dropped_here || dropped_there {
+                    self.prune_relationships();
+                }
+                Ok(())
             }
             "link" => {
                 let from = self.full(v, "topic")?;
@@ -432,12 +428,11 @@ impl Work {
                     ("end1Id".into(), Json::str(from)),
                     ("end2Id".into(), Json::str(to)),
                 ]);
-                if let Some(t) = v
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    r.set("title", Json::str(t));
+                if let Some(title) = v.get("title") {
+                    let title = text(title, "title")?;
+                    if !title.is_empty() {
+                        r.set("title", Json::str(title));
+                    }
                 }
                 let mut list = self
                     .sheet
@@ -457,9 +452,28 @@ impl Work {
     }
 }
 
+fn kind(v: &Value) -> Result<&str, String> {
+    match v.get("kind") {
+        None => Ok("attached"),
+        Some(v) => v
+            .as_str()
+            .filter(|s| matches!(*s, "attached" | "detached"))
+            .ok_or_else(|| "`kind` 是 attached 或 detached。".into()),
+    }
+}
+
+const TEXT_MAX: usize = 4000;
+pub const OPS_MAX_BYTES: usize = 1024 * 1024;
+
+fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
+    v.as_str()
+        .filter(|s| s.chars().count() <= TEXT_MAX)
+        .ok_or_else(|| format!("`{key}` 必须是至多 {TEXT_MAX} 字的字符串。"))
+}
+
 fn index(v: &Value) -> Result<Option<usize>, String> {
     match v.get("index") {
-        None | Some(Value::Null) => Ok(None),
+        None => Ok(None),
         Some(x) => x
             .as_u64()
             .map(|n| Some(n as usize))
@@ -472,21 +486,66 @@ fn hex(s: &str) -> bool {
         .is_some_and(|h| matches!(h.len(), 3 | 6 | 8) && h.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-fn size(v: &Value) -> Option<String> {
+/// 尺寸：数（按 pt）或「数字 + px / pt」；线宽可以是 0（不画线），字号要大于 0
+fn size(v: &Value, zero: bool) -> Option<String> {
+    let fits = |x: &f64| (if zero { *x >= 0.0 } else { *x > 0.0 }) && *x <= 400.0;
     match v {
-        Value::Number(n) => n
-            .as_f64()
-            .filter(|x| *x > 0.0 && *x <= 400.0)
-            .map(|x| format!("{x}pt")),
+        Value::Number(n) => n.as_f64().filter(fits).map(|x| format!("{x}pt")),
         Value::String(s) => {
-            let num = s.trim_end_matches("pt").trim_end_matches("px");
-            num.parse::<f64>()
-                .ok()
-                .filter(|x| *x > 0.0 && *x <= 400.0)
-                .map(|_| s.clone())
+            let num = s.strip_suffix("pt").or_else(|| s.strip_suffix("px"))?;
+            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            if !num
+                .split_once('.')
+                .map_or_else(|| digits(num), |(a, b)| digits(a) && digits(b))
+            {
+                return None;
+            }
+            num.parse::<f64>().ok().filter(fits).map(|_| s.clone())
         }
         _ => None,
     }
+}
+
+fn shape(s: &str) -> bool {
+    let Some((group, name)) = s.strip_prefix("org.xmind.").and_then(|s| s.split_once('.')) else {
+        return false;
+    };
+    let options: &[&str] = match group {
+        "topicShape" => &[
+            "rect",
+            "roundedRect",
+            "rounded-rectangle",
+            "singlebreakangle",
+            "stack",
+            "diamond",
+            "hexagon",
+            "roundedhexagon",
+            "parallelogram",
+            "ellipserect",
+            "ellipticrectangle",
+            "ellipse",
+            "circle",
+            "capsule",
+            "underline",
+            "noBorder",
+            "cloud",
+            "callout",
+            "triangle",
+            "pentagon",
+            "octagon",
+        ],
+        "boundaryShape" => &[
+            "rect",
+            "roundedRect",
+            "roundedPolygon",
+            "polygon",
+            "scallops",
+        ],
+        "relationshipShape" => &["curved", "straight", "zigzag"],
+        "summaryShape" => &["round", "square", "straight"],
+        _ => return false,
+    };
+    options.contains(&name)
 }
 
 /// 白名单里的一个字段
@@ -504,7 +563,8 @@ fn set(t: &mut Json, field: &str, value: &Value, detached: bool) -> Result<(), S
         } else {
             let s = value.as_str();
             let ok = match prop {
-                "fo:font-size" | "border-line-width" | "line-width" => size(value),
+                "fo:font-size" => size(value, false),
+                "border-line-width" | "line-width" => size(value, true),
                 "fo:font-weight" => s
                     .filter(|s| {
                         [
@@ -531,27 +591,48 @@ fn set(t: &mut Json, field: &str, value: &Value, detached: bool) -> Result<(), S
                 }
                 "svg:fill" => s.filter(|s| hex(s) || *s == "none").map(str::to_string),
                 "border-line-pattern" | "line-pattern" => s
-                    .filter(|s| ["solid", "dash", "dot", "dash-dot", "dash-dot-dot"].contains(s))
+                    .filter(|s| {
+                        [
+                            "solid",
+                            "dash",
+                            "dot",
+                            "dash-dot",
+                            "dash-dot-dot",
+                            "handdrawn-solid",
+                            "handdrawn-dash",
+                        ]
+                        .contains(s)
+                    })
                     .map(str::to_string),
-                "shape-class" => s
-                    .filter(|s| s.starts_with("org.xmind.topicShape.") && s.len() < 80)
-                    .map(str::to_string),
+                "shape-class" => s.filter(|s| shape(s)).map(str::to_string),
                 _ => s
-                    .filter(|s| s.starts_with("org.xmind.branchConnection.") && s.len() < 80)
+                    .filter(|s| {
+                        s.strip_prefix("org.xmind.branchConnection.")
+                            .is_some_and(|name| {
+                                [
+                                    "bight",
+                                    "curve",
+                                    "elbow",
+                                    "roundedElbow",
+                                    "roundedfold",
+                                    "straight",
+                                    "fold",
+                                ]
+                                .contains(&name)
+                            })
+                    })
                     .map(str::to_string),
             };
             Some(ok.ok_or_else(|| format!("`{prop}` 的值不对：{value}。"))?)
         };
-        let style = t.entry_obj("style");
-        if style.get("id").is_none() && text.is_some() {
-            style.set("id", Json::str(tree::new_id()));
-        }
-        let props = style.entry_obj("properties");
-        match text {
-            Some(x) => props.set(prop, Json::str(x)),
-            None => {
-                props.remove(prop);
+        if let Some(x) = text {
+            let style = t.entry_obj("style");
+            if style.get("id").is_none() {
+                style.set("id", Json::str(tree::new_id()));
             }
+            style.entry_obj("properties").set(prop, Json::str(x));
+        } else if let Some(props) = t.get_mut("style").and_then(|s| s.get_mut("properties")) {
+            props.remove(prop);
         }
         return Ok(());
     }
@@ -569,17 +650,17 @@ fn set(t: &mut Json, field: &str, value: &Value, detached: bool) -> Result<(), S
     };
     match field {
         "title" => {
-            let s = value
-                .as_str()
-                .filter(|s| !s.trim().is_empty() && s.len() <= 4000)
-                .ok_or("`title` 要是不空的字。")?;
+            let s = text(value, "title")?;
+            if s.trim().is_empty() {
+                return Err("`title` 不能为空。".into());
+            }
             tree::set_title(t, s);
         }
         "note" => {
             let s = if null {
                 None
             } else {
-                Some(value.as_str().ok_or("`note` 是字或 null。")?)
+                Some(text(value, "note")?)
             };
             tree::set_note(t, s.filter(|s| !s.trim().is_empty()));
         }
@@ -603,7 +684,11 @@ fn set(t: &mut Json, field: &str, value: &Value, detached: bool) -> Result<(), S
                 Vec::new()
             } else {
                 strings(value)
-                    .filter(|l| l.len() <= 20 && l.iter().all(|s| !s.trim().is_empty()))
+                    .filter(|l| {
+                        l.len() <= 20
+                            && l.iter()
+                                .all(|s| !s.trim().is_empty() && s.chars().count() <= TEXT_MAX)
+                    })
                     .ok_or("`labels` 是不空的字的数组（最多 20 个）。")?
             };
             tree::set_list(t, "labels", list.into_iter().map(Json::str).collect());
@@ -690,7 +775,7 @@ fn set(t: &mut Json, field: &str, value: &Value, detached: bool) -> Result<(), S
                         .ok_or("`branchColor` 是 1 到 5 或 null。")?,
                 )
             };
-            tree::set_pith(t, "branchColor", c.map(|c| Json::Num(c.into())));
+            tree::set_pith(t, "branchColor", c.map(|c| Json::Num(c.to_string())));
         }
         _ => {
             let pos = if null {
@@ -727,36 +812,19 @@ fn set(t: &mut Json, field: &str, value: &Value, detached: bool) -> Result<(), S
 
 /// 试整张单子：全过交回新的画布，有错交回每条出错的
 pub fn apply(sheet: &Json, ops: &[Value]) -> Result<Json, Vec<OpError>> {
-    let Some(root) = sheet.get("rootTopic") else {
-        return Err(vec![OpError {
+    let error = |reason: String| {
+        vec![OpError {
             index: 0,
             op: Value::Null,
-            reason: "这张画布没有中心主题。".into(),
-        }]);
+            reason,
+        }]
     };
-    let mut ids = BTreeSet::new();
-    let mut all = Vec::new();
-    tree::walk(root, &mut all);
-    ids.extend(all.iter().map(|t| id(t).to_string()));
-    for t in &all {
-        for b in t
-            .get("boundaries")
-            .and_then(Json::as_arr)
-            .into_iter()
-            .flatten()
-        {
-            ids.insert(id(b).to_string());
-        }
-    }
-    for r in sheet
-        .get("relationships")
-        .and_then(Json::as_arr)
-        .into_iter()
-        .flatten()
+    tree::validate(sheet).map_err(error)?;
+    if ops.len() > 500 || serde_json::to_vec(ops).map_or(true, |bytes| bytes.len() > OPS_MAX_BYTES)
     {
-        ids.insert(id(r).to_string());
+        return Err(error("改动单最多 500 条、1 MiB。".into()));
     }
-    ids.remove("");
+    let ids = tree::all_ids(sheet);
     let mut names: HashMap<String, String> = tree::aliases(&ids)
         .into_iter()
         .map(|(full, a)| (a, full))
@@ -788,6 +856,7 @@ pub fn apply(sheet: &Json, ops: &[Value]) -> Result<Json, Vec<OpError>> {
         }
     }
     if errors.is_empty() {
+        tree::validate(&work.sheet).map_err(error)?;
         Ok(work.sheet)
     } else {
         Err(errors)

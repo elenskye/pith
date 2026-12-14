@@ -28,6 +28,14 @@ fn limit(v: Option<i64>, default: usize) -> usize {
 
 /// 每段一个分数，顺序和 `passages` 一样
 pub fn scores(rt: &LocalModels, model: &ServiceModel, question: &str, passages: &[String]) -> Result<Vec<f32>, String> {
+    scores_within(rt, model, question, passages, Duration::from_secs(120))
+}
+
+/// 同上，一次请求最多等 `wait`（激活用：服务卡住不挡发送）
+pub fn scores_within(rt: &LocalModels, model: &ServiceModel, question: &str, passages: &[String], wait: Duration) -> Result<Vec<f32>, String> {
+    if wait.is_zero() {
+        return Err("本机的重排服务来不及回答。".into());
+    }
     if passages.is_empty() {
         return Ok(Vec::new());
     }
@@ -38,7 +46,7 @@ pub fn scores(rt: &LocalModels, model: &ServiceModel, question: &str, passages: 
         let q = normalized(mock_vector(question));
         return Ok(passages.iter().map(|p| dot(&q, &normalized(mock_vector(p))).max(0.0)).collect());
     }
-    let agent = LocalModels::agent(Duration::from_secs(120));
+    let agent = LocalModels::agent(wait);
     let mut out = Vec::with_capacity(passages.len());
     let (batch_size, doc_chars, query_chars) = (limit(model.candidates, BATCH), limit(model.document_tokens, MAX_CHARS), limit(model.query_tokens, MAX_CHARS));
     for batch in passages.chunks(batch_size) {

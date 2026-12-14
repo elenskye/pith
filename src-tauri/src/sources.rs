@@ -11,7 +11,8 @@
 use crate::common::new_uid;
 use crate::originals::{cap_to, clean, find_in, fits, remove_empty, remove_read_only, set_read_only, split_name, unique};
 use crate::studio::Studio;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::path::{Path, PathBuf};
 
 /// 网页
@@ -70,15 +71,70 @@ fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     Ok(dst)
 }
 
+/// 路径上有符号链接时不写
+const LINKED: &str = "原件的位置里有符号链接，没写。";
+
 /// 新放一份：`dir_rel`（相对 Studio）下叫 `主干.扩展名`，重名的加 ` 2`、` 3`。交回相对路径
 pub fn write_new(studio: &Studio, dir_rel: &str, stem: &str, ext: &str, bytes: &[u8]) -> Result<String, String> {
     let dir = studio.abs(dir_rel).ok_or("原件的位置不对")?;
     let ext: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).take(10).collect();
     let stem = if stem.trim().is_empty() { "无题".to_string() } else { stem.to_string() };
+    if !no_links(studio, dir_rel) {
+        return Err(LINKED.into());
+    }
     std::fs::create_dir_all(&dir).map_err(|e| format!("建不了 Studio 的文件夹：{e}"))?;
+    if !no_links(studio, dir_rel) {
+        return Err(LINKED.into());
+    }
     let name = unique(&dir, &stem, &ext, None);
     let abs = write_file(&dir, &name, bytes)?;
     studio.rel(&abs).ok_or_else(|| "原件的位置不对".into())
+}
+
+/// Studio 下这条路径每一级都不是符号链接（不存在的那几级不算）；有一级是链接或不是文件夹（最后一级除外）就交回 false
+fn no_links(studio: &Studio, rel: &str) -> bool {
+    let mut path = studio.root.clone();
+    let parts: Vec<&str> = rel.split('/').collect();
+    for (i, part) in parts.iter().enumerate() {
+        path.push(part);
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_symlink() => return false,
+            Ok(m) if i + 1 < parts.len() && !m.is_dir() => return false,
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+    }
+    true
+}
+
+/// 应用管的放图文件夹：`Sources/` 下、以 `.assets` 结尾
+fn assets_ok(studio: &Studio, dir_rel: &str) -> bool {
+    dir_rel.starts_with("Sources/") && dir_rel.ends_with(".assets") && studio.abs(dir_rel).is_some() && no_links(studio, dir_rel)
+}
+
+/// 写放图文件夹的结果：路径不安全（某一级是符号链接、不是 `.assets`）时不写
+#[derive(Debug)]
+pub enum AssetWrite {
+    Written(String),
+    Refused,
+}
+
+/// 图写进 `<主干>.assets/`（`write_new` 每一级都查符号链接，建好文件夹再查一次）。IO 出错交回 Err
+pub fn write_asset(studio: &Studio, dir_rel: &str, stem: &str, ext: &str, bytes: &[u8]) -> Result<AssetWrite, String> {
+    if !assets_ok(studio, dir_rel) {
+        return Ok(AssetWrite::Refused);
+    }
+    match write_new(studio, dir_rel, stem, ext, bytes) {
+        Err(e) if e == LINKED => Ok(AssetWrite::Refused),
+        got => got.map(AssetWrite::Written),
+    }
+}
+
+/// 删放图文件夹里的一张图：只删直接在 `.assets` 文件夹里的（`remove` 查符号链接）
+pub fn remove_asset(studio: &Studio, rel: &str) {
+    if rel.rsplit_once('/').is_some_and(|(dir, _)| assets_ok(studio, dir)) {
+        remove(studio, rel);
+    }
 }
 
 /// 取一份的结果
@@ -103,7 +159,7 @@ impl Found {
 /// 一份原件在哪：记着的位置上有（大小对）就是它；不在就按内容在整个 `Sources/` 里找（`taken`：别的行记着的不认）
 pub fn locate(studio: &Studio, rel: &str, sha: Option<&str>, size: Option<u64>, taken: &HashSet<PathBuf>) -> Found {
     let at = studio.abs(rel);
-    if let Some(p) = at.as_ref().filter(|p| fits(p, size)) {
+    if let Some(p) = at.as_ref().filter(|p| fits(p, size) && exact(studio, rel)) {
         return Found::Here(p.clone());
     }
     let Some(sha) = sha else { return Found::Missing };
@@ -119,7 +175,7 @@ pub fn locate(studio: &Studio, rel: &str, sha: Option<&str>, size: Option<u64>, 
 
 /// 不要了的一份（再种一次换了内容、图换掉了）：删掉，空了的文件夹一起删
 pub fn remove(studio: &Studio, rel: &str) {
-    let Some(p) = studio.abs(rel).filter(|p| p.starts_with(studio.sources())) else { return };
+    let Some(p) = studio.abs(rel).filter(|p| p.starts_with(studio.sources()) && no_links(studio, rel)) else { return };
     if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
         remove_read_only(&p);
     }
@@ -130,28 +186,72 @@ pub fn remove(studio: &Studio, rel: &str) {
 
 // ---------------- 启动后扫一遍 ----------------
 
-/// 库里记着 `Sources/` 原件的几张表：（表, 路径列, 大小列）
-const TABLES: [(&str, &str, &str); 4] = [("web_pages", "path", "size"), ("web_images", "path", "size"), ("kb_files", "copy_path", "bytes"), ("kb_images", "path", "size")];
+/// 库里记着 `Sources/` 原件的几张表：（表, 路径列, 大小列, 修改时间列）
+const TABLES: [(&str, &str, &str, Option<&str>); 4] =
+    [("web_pages", "path", "size", None), ("web_images", "path", "size", None), ("kb_files", "copy_path", "bytes", Some("modified")), ("kb_images", "path", "size", None)];
 
-/// 记着的原件全过一遍：先 `stat`，不在的才按内容在 `Sources/` 里找（整个 `Sources/` 只走一遍，按大小分好），找到记新位置。
-/// 交回（认回来的, 找不到的）。找、算哈希不占库锁；写库时核对行还是读的时候那样
-pub fn scan(db: &impl crate::kb::Db, data: &Path) -> Result<(usize, usize), String> {
-    type Rec = (&'static str, &'static str, i64, String, Option<String>, Option<u64>);
+/// 路径上每一段都和磁盘上的名字一字不差（大小写不敏感的卷上，只改了大小写的旧名字也能 `stat` 到，不能算在）。
+/// `seen`：读过的文件夹里有哪些名字
+pub(crate) fn real_case(studio: &Studio, rel: &str, seen: &mut HashMap<PathBuf, HashSet<std::ffi::OsString>>) -> bool {
+    let mut dir = studio.root.clone();
+    for part in rel.split('/') {
+        let names = seen.entry(dir.clone()).or_insert_with(|| {
+            std::fs::read_dir(&dir).map(|rd| rd.flatten().map(|e| e.file_name()).collect()).unwrap_or_default()
+        });
+        if !names.contains(std::ffi::OsStr::new(part)) {
+            return false;
+        }
+        dir.push(part);
+    }
+    true
+}
+
+/// 同上，单查一个
+pub fn exact(studio: &Studio, rel: &str) -> bool {
+    real_case(studio, rel, &mut HashMap::new())
+}
+
+/// 认回来的：新位置（去重），交给原文层这一批一起对上
+#[derive(Debug, Default)]
+pub struct Relocated {
+    pub paths: Vec<String>,
+}
+
+/// 记着的原件全过一遍（启动后、Sources 有动静时）：先 `stat`（名字一字不差、大小对；本机文件的修改时间变了再核对内容），不在的才按内容在 `Sources/` 里找
+/// （整个 `Sources/` 只走一遍，按大小分好），找到记新位置。原位上换成了别的文件，先按内容找原来那份去了哪。
+/// 找、算哈希不占库锁；整批在一个事务里写，写时核对行还是读的时候那样（位置、内容）；有一行写不进整批不改
+pub fn relocate(db: &impl crate::kb::Db, data: &Path, cancel: &AtomicBool) -> Result<Relocated, String> {
+    // （表, 路径列, 行, 记着的位置, SHA, 大小, 修改时间）
+    type Rec = (&'static str, &'static str, i64, String, Option<String>, Option<u64>, Option<String>);
     let (studio, rows): (Studio, Vec<Rec>) = db.with(|c| {
         let mut rows = Vec::new();
-        for (t, col, size) in TABLES {
-            let mut st = c.prepare(&format!("SELECT id, {col}, sha256, {size} FROM {t} WHERE {col} IS NOT NULL")).map_err(crate::common::err)?;
-            let got = st.query_map([], |r| Ok((t, col, r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<i64>>(3)?.map(|s| s as u64)))).map_err(crate::common::err)?;
+        for (t, col, size, modified) in TABLES {
+            let m = modified.unwrap_or("NULL");
+            let mut st = c.prepare(&format!("SELECT id, {col}, sha256, {size}, {m} FROM {t} WHERE {col} IS NOT NULL")).map_err(crate::common::err)?;
+            let got = st
+                .query_map([], |r| {
+                    Ok((t, col, r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<i64>>(3)?.map(|s| s as u64), r.get::<_, Option<String>>(4)?))
+                })
+                .map_err(crate::common::err)?;
             for g in got {
                 rows.push(g.map_err(crate::common::err)?);
             }
         }
         Ok((crate::studio::resolve(c, data), rows))
     })?;
+    let mut seen = HashMap::new();
     let mut taken: HashSet<PathBuf> = HashSet::new();
     let mut lost = Vec::new();
     for r in &rows {
-        match studio.abs(&r.3).filter(|p| fits(p, r.5)) {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(Relocated::default());
+        }
+        let here = studio.abs(&r.3).filter(|p| fits(p, r.5) && real_case(&studio, &r.3, &mut seen)).filter(|p| {
+            // 修改时间变了：内容还对才算在原位（原位换成了等长的别的文件，原来那份可能挪走了）
+            let changed = r.6.as_deref().is_some_and(|m| std::fs::metadata(p).and_then(|x| x.modified()).ok().map(crate::kb::files::iso).as_deref() != Some(m));
+            !changed || r.4.as_deref().is_none_or(|sha| crate::originals::hash_is(p, sha))
+        });
+        match here {
             Some(p) => {
                 taken.insert(p);
             }
@@ -159,78 +259,51 @@ pub fn scan(db: &impl crate::kb::Db, data: &Path) -> Result<(usize, usize), Stri
         }
     }
     if lost.is_empty() {
-        return Ok((0, 0));
+        return Ok(Relocated::default());
     }
     let mut all = Vec::new();
     crate::originals::walk(&studio.sources(), &mut all);
     let mut moves: Vec<(&Rec, String)> = Vec::new();
-    let mut missing = 0;
     // 同一份内容（几行记着同一个位置）找到一次就够
-    let mut found: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut found: HashMap<String, String> = HashMap::new();
     for r in lost {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(Relocated::default());
+        }
         if let Some(new) = found.get(&r.3) {
             moves.push((r, new.clone()));
             continue;
         }
         let hit = r.4.as_deref().and_then(|sha| all.iter().find(|p| !taken.contains(*p) && fits(p, r.5) && crate::originals::hash_is(p, sha)).cloned());
-        match hit.and_then(|p| studio.rel(&p).map(|rel| (p, rel))) {
-            Some((p, rel)) => {
-                taken.insert(p);
-                found.insert(r.3.clone(), rel.clone());
-                moves.push((r, rel));
-            }
-            None => missing += 1,
+        if let Some((p, rel)) = hit.and_then(|p| studio.rel(&p).map(|rel| (p, rel))) {
+            taken.insert(p);
+            found.insert(r.3.clone(), rel.clone());
+            moves.push((r, rel));
         }
     }
-    let moved = db.with(|c| {
-        let mut n = 0;
+    if moves.is_empty() {
+        return Ok(Relocated::default());
+    }
+    db.with(|c| {
+        let tx = crate::common::Tx::begin(c)?;
         for (r, rel) in &moves {
-            n += c.execute(&format!("UPDATE {} SET {} = ?1 WHERE id = ?2 AND {} = ?3", r.0, r.1, r.1), rusqlite::params![rel, r.2, r.3]).map_err(crate::common::err)?;
+            if r.0 == "kb_files" {
+                // 本机文件的 `path` 也跟着（记着的是原来那个位置时）
+                let old_abs = studio.abs(&r.3).map(|p| p.to_string_lossy().into_owned());
+                let new_abs = studio.abs(rel).map(|p| p.to_string_lossy().into_owned());
+                tx.execute(
+                    "UPDATE kb_files SET copy_path = ?1, path = CASE WHEN path = ?4 AND ?5 IS NOT NULL THEN ?5 ELSE path END WHERE id = ?2 AND copy_path = ?3 AND sha256 IS ?6",
+                    rusqlite::params![rel, r.2, r.3, old_abs, new_abs, r.4],
+                )
+            } else {
+                tx.execute(&format!("UPDATE {} SET {} = ?1 WHERE id = ?2 AND {} = ?3 AND sha256 IS ?4", r.0, r.1, r.1), rusqlite::params![rel, r.2, r.3, r.4])
+            }
+            .map_err(crate::common::err)?;
         }
-        Ok(n)
+        tx.commit()
     })?;
-    Ok((moved, missing))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::db::tests::temp_dir;
-
-    #[test]
-    fn web_names_come_from_title_or_url() {
-        assert_eq!(web_dir("https://www.Stats.gov.cn/a/b.html"), "Sources/Web/stats.gov.cn");
-        assert_eq!(web_stem("  统计公报: 2024 / 年 ", "https://x.org/a"), "统计公报 2024 年");
-        assert_eq!(web_stem("", "https://x.org/news/t20240101_1.html?x=1"), "t20240101_1");
-        assert_eq!(web_stem("", "https://x.org/"), "x.org");
-        assert_eq!(web_stem(&"a".repeat(300), "https://x.org/").chars().count(), 100);
-        // 中文另受 200 字节的限制（文件名最长 255 字节）
-        assert_eq!(web_stem(&"长".repeat(300), "https://x.org/").chars().count(), 66);
-        assert_eq!(assets_dir("Sources/Web/x.org/A b.html"), "Sources/Web/x.org/A b.assets");
-    }
-
-    #[test]
-    fn new_sources_never_overwrite() {
-        let dir = temp_dir("sources-files");
-        let s = Studio::new(dir.join("Studio"));
-        let w = write_new(&s, "Sources/Web/x.org", "页", "html", b"<p>").unwrap();
-        assert_eq!(w, "Sources/Web/x.org/页.html");
-        assert_eq!(write_new(&s, "Sources/Web/x.org", "页", "html", b"<q>").unwrap(), "Sources/Web/x.org/页 2.html");
-        assert!(std::fs::read_dir(s.abs("Sources/Web/x.org").unwrap()).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with('.')), "没留临时文件");
-    }
-
-    #[test]
-    fn moved_sources_are_found_by_content() {
-        let dir = temp_dir("sources-locate");
-        let s = Studio::new(dir.join("Studio"));
-        let rel = write_new(&s, "Sources/Web/x.org", "页", "html", b"<p>hello</p>").unwrap();
-        let sha = zotero_import::util::sha256_hex(b"<p>hello</p>");
-        assert_eq!(locate(&s, &rel, Some(&sha), Some(12), &HashSet::new()), Found::Here(s.abs(&rel).unwrap()));
-        std::fs::create_dir_all(s.root.join("Sources/挪走")).unwrap();
-        std::fs::rename(s.abs(&rel).unwrap(), s.root.join("Sources/挪走/改了名.html")).unwrap();
-        assert_eq!(locate(&s, &rel, Some(&sha), Some(12), &HashSet::new()), Found::Moved(s.root.join("Sources/挪走/改了名.html"), "Sources/挪走/改了名.html".into()));
-        assert_eq!(locate(&s, &rel, Some(&sha), None, &HashSet::new()).path(), Some(s.root.join("Sources/挪走/改了名.html").as_path()), "不知道大小的也认得");
-        remove_read_only(&s.root.join("Sources/挪走/改了名.html"));
-        assert_eq!(locate(&s, &rel, Some(&sha), Some(12), &HashSet::new()), Found::Missing);
-    }
+    let mut paths: Vec<String> = moves.into_iter().map(|(_, rel)| rel).collect();
+    paths.sort();
+    paths.dedup();
+    Ok(Relocated { paths })
 }

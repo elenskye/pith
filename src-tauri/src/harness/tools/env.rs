@@ -12,7 +12,7 @@ use crate::gateway::images::Image;
 pub trait Env: Send + Sync {
     fn library_search(&self, query: &str, limit: usize) -> Result<Vec<LibHit>, String>;
     fn library_item(&self, id: i64) -> Result<String, String>;
-    /// 在这段对话勾的知识库里找（空的搜索词：列出有哪些材料）。`vision`：能看图的模型，命中 PDF 的段落附那几页的页图
+    /// 在原文层里找（空的搜索词：列出有哪些材料）。`vision`：能看图的模型，命中 PDF 的段落附那几页的页图
     fn kb_search(&self, query: &str, limit: usize, vision: bool) -> Result<KbFound, String>;
     fn kb_read(&self, req: &KbRead) -> Result<String, String>;
     /// 取回一页（`from`：从这一块接着读）：给模型看的文字、网站、文中的图（`vision` 才给）

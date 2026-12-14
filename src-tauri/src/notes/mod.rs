@@ -445,25 +445,38 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
     let stage = studio.root.join(".pith").join(format!(".write-{}", entry.id));
     fs::create_dir(&stage).map_err(|e| format!("建不了文件暂存目录：{e}"))?;
     let mut applied = 0;
+    let mut adjacent = BTreeMap::new();
     let done = (|| {
         for (i, change) in writes.iter().enumerate() {
             let Some(text) = &change.text else { continue };
-            let new = stage.join(format!("new-{i}"));
-            fs::write(&new, text)?;
+            let mut file = if change.old.as_ref() == Some(&change.target) {
+                let old = &change.target;
+                fs::copy(old, stage.join(format!("old-{i}")))?;
+                let new = old.with_file_name(format!(".write-{}-{i}.pith-write.tmp", entry.id));
+                let file = File::create_new(&new)?;
+                adjacent.insert(i, new);
+                file
+            } else {
+                File::create_new(stage.join(format!("new-{i}")))?
+            };
+            file.write_all(text.as_bytes())?;
             if let Some(old) = &change.old {
-                fs::set_permissions(new, fs::metadata(old)?.permissions())?;
+                file.set_permissions(fs::metadata(old)?.permissions())?;
             }
         }
         for (i, change) in writes.iter().enumerate() {
+            if let Some(new) = adjacent.get(&i) {
+                fs::rename(new, &change.target)?;
+                applied += 1;
+                continue;
+            }
             if let Some(old) = &change.old {
                 fs::rename(old, stage.join(format!("old-{i}")))?;
             }
             if change.text.is_some() {
                 fs::create_dir_all(change.target.parent().unwrap())?;
                 let new = stage.join(format!("new-{i}"));
-                if change.old.as_ref() == Some(&change.target) {
-                    fs::rename(new, &change.target)?;
-                } else if let Err(e) = fs::hard_link(&new, &change.target) {
+                if let Err(e) = fs::hard_link(&new, &change.target) {
                     // 不支持硬链接的盘（exFAT、网盘）：先看没有同名的再挪过去
                     if e.kind() == ErrorKind::AlreadyExists || fs::symlink_metadata(&change.target).is_ok() {
                         return Err(ErrorKind::AlreadyExists.into());
@@ -487,6 +500,11 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
         }
         log::append(&mut journal, &entry)
     });
+    for new in adjacent.values() {
+        if let Err(e) = fs::remove_file(new) && e.kind() != ErrorKind::NotFound {
+            eprintln!("文件暂存没清掉 {}：{e}", new.display());
+        }
+    }
     if done.is_err() {
         let mut restored = true;
         for (i, change) in writes.iter().enumerate().rev() {
@@ -495,7 +513,11 @@ pub(crate) fn commit_files(data: &Path, studio: &Studio, dir: &Path, writes: &[W
                 restored = false;
             }
             let backup = stage.join(format!("old-{i}"));
-            if let Some(old) = &change.old && backup.exists() && let Err(e) = fs::rename(&backup, old) {
+            if let Some(old) = &change.old
+                && (change.old.as_ref() != Some(&change.target) || change.text.is_none() || i < applied)
+                && backup.exists()
+                && let Err(e) = fs::rename(&backup, old)
+            {
                 eprintln!("文件没恢复到写入前 {}：{e}", old.display());
                 restored = false;
             }

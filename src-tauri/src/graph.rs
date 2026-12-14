@@ -15,6 +15,7 @@ use serde::Serialize;
 
 use crate::Studio;
 use crate::common::err;
+use crate::notes::LogEntry;
 
 /// 点的种类
 #[cfg(test)]
@@ -60,20 +61,39 @@ impl Graph {
         self.nodes.iter().find(|n| n.key == key)
     }
 
-    /// 一个点连着的点（不分方向），按线的种类、点的大小排
+    /// 一个点连着的点（不分方向），按点的大小排
+    #[cfg(test)]
     pub fn neighbors(&self, key: &str) -> Vec<(&Node, &'static str)> {
+        self.links().of(key).to_vec()
+    }
+
+    /// 每个点连着谁，一次建好（要查很多个点时用）
+    pub fn links(&self) -> Links<'_> {
         let index: HashMap<&str, &Node> = self.nodes.iter().map(|n| (n.key.as_str(), n)).collect();
-        let mut out: Vec<(&Node, &'static str)> = Vec::new();
+        let mut by: HashMap<&str, Vec<(&Node, &'static str)>> = HashMap::new();
         for e in &self.edges {
-            let other = if e.from == key { &e.to } else if e.to == key { &e.from } else { continue };
-            if let Some(n) = index.get(other.as_str())
-                && !out.iter().any(|(m, _)| m.key == n.key)
-            {
-                out.push((n, e.kind));
+            for (a, b) in [(&e.from, &e.to), (&e.to, &e.from)] {
+                if let Some(n) = index.get(b.as_str()) {
+                    let list = by.entry(a.as_str()).or_default();
+                    if !list.iter().any(|(m, _)| m.key == n.key) {
+                        list.push((n, e.kind));
+                    }
+                }
             }
         }
-        out.sort_by(|a, b| b.0.weight.cmp(&a.0.weight).then(a.0.key.cmp(&b.0.key)));
-        out
+        for list in by.values_mut() {
+            list.sort_by(|a, b| b.0.weight.cmp(&a.0.weight).then(a.0.key.cmp(&b.0.key)));
+        }
+        Links(by)
+    }
+}
+
+/// 邻接表（`Graph::links`）
+pub struct Links<'a>(HashMap<&'a str, Vec<(&'a Node, &'static str)>>);
+
+impl<'a> Links<'a> {
+    pub fn of(&self, key: &str) -> &[(&'a Node, &'static str)] {
+        self.0.get(key).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -149,12 +169,11 @@ pub(crate) fn cited_materials(c: &Connection, handles: &BTreeSet<String>) -> Res
         )
         .map_err(err)?;
     for h in handles {
-        let (letter, number) = h.split_at(1);
-        let Ok(n) = number.parse::<i64>() else { continue };
-        let found: Option<i64> = match letter {
-            "P" => by_passage.query_row([n], |r| r.get(0)).ok(),
-            "W" => by_block.query_row([n], |r| r.get(0)).ok(),
-            _ => None,
+        // 坏编号（空的、不是 P/W 开头的）跳过
+        let found: Option<i64> = match crate::kb::cite::Handle::parse(h) {
+            Some(crate::kb::cite::Handle::P(n)) => by_passage.query_row([n], |r| r.get(0)).ok(),
+            Some(crate::kb::cite::Handle::W(n)) => by_block.query_row([n], |r| r.get(0)).ok(),
+            None => None,
         };
         if let Some(m) = found {
             out.insert(h.clone(), m);
@@ -164,12 +183,20 @@ pub(crate) fn cited_materials(c: &Connection, handles: &BTreeSet<String>) -> Res
 }
 
 /// 报告、导图文件夹在 Studio 日志里被改过几次（一条记录碰到文件夹里任何一份就算一次）
+#[cfg(test)]
 pub(crate) fn folder_edits(studio: &Studio, folders: &BTreeSet<String>) -> HashMap<String, i64> {
+    if folders.is_empty() {
+        return HashMap::new();
+    }
+    folder_edits_in(&crate::notes::log::entries(studio).unwrap_or_default(), folders)
+}
+
+/// 同上，日志已经读好（在库锁外面读）
+fn folder_edits_in(entries: &[LogEntry], folders: &BTreeSet<String>) -> HashMap<String, i64> {
     let mut out = HashMap::new();
     if folders.is_empty() {
         return out;
     }
-    let entries = crate::notes::log::entries(studio).unwrap_or_default();
     // 导图编辑器停手几秒就存一次：同一张导图同一个小时里的几次存算一次编辑
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
     for e in entries.iter().filter(|e| e.action != "undo") {
@@ -187,8 +214,19 @@ pub(crate) fn folder_edits(studio: &Studio, folders: &BTreeSet<String>) -> HashM
     out
 }
 
+/// Studio 日志（报告、导图的编辑次数用）：在库锁外面读好再交给 `build_with`
+pub fn log(studio: &Studio) -> Vec<LogEntry> {
+    crate::notes::log::entries(studio).unwrap_or_default()
+}
+
 /// 现算整张网
+#[cfg(test)]
 pub fn build(c: &Connection, studio: &Studio) -> Result<Graph, String> {
+    build_with(c, studio, &log(studio))
+}
+
+/// 同上，日志已经读好
+pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<Graph, String> {
     let root = studio.root.to_string_lossy().into_owned();
     let mut files: BTreeMap<String, StudioRow> = BTreeMap::new();
     {
@@ -227,7 +265,7 @@ pub fn build(c: &Connection, studio: &Studio) -> Result<Graph, String> {
             nodes.insert(key.clone(), Node { key, kind, title: f.title.clone(), material: None, item: None, edits, cited: 0, weight: 0, created: f.created.clone() });
         }
     }
-    for (folder, n) in folder_edits(studio, &folders) {
+    for (folder, n) in folder_edits_in(log, &folders) {
         if let Some(node) = nodes.get_mut(&folder) {
             node.edits = n;
         }
@@ -357,9 +395,16 @@ const LOCAL_PER_LIT: usize = 2;
 const LOCAL_GREY: usize = 10;
 
 /// 一段 Pith 对话的局部脉。对话还没写进 `Chats/Pith/`（或还没进索引）时，中间那个点照对话现拼，线照回答里的编号连
+#[cfg(test)]
 pub fn local(c: &Connection, studio: &Studio, uid: &str) -> Result<Local, String> {
+    local_with(c, studio, uid, &log(studio))
+}
+
+/// 同上，日志已经读好
+pub fn local_with(c: &Connection, studio: &Studio, uid: &str, log: &[LogEntry]) -> Result<Local, String> {
     let conv = crate::chat::store::get(c, uid)?;
-    let g = build(c, studio)?;
+    let g = build_with(c, studio, log)?;
+    let links = g.links();
     let index: HashMap<&str, &Node> = g.nodes.iter().map(|n| (n.key.as_str(), n)).collect();
     let path: Option<String> = c.query_row("SELECT path FROM conversations WHERE uid = ?1", [uid], |r| r.get(0)).map_err(err)?;
     let center = path.map(|p| studio_key("chat", &p)).filter(|k| index.contains_key(k.as_str()));
@@ -398,7 +443,7 @@ pub fn local(c: &Connection, studio: &Studio, uid: &str) -> Result<Local, String
         }
     }
     if center.is_some() {
-        for (n, _) in g.neighbors(&me) {
+        for (n, _) in links.of(&me) {
             if !lit.contains(&n.key) {
                 lit.push(n.key.clone());
             }
@@ -409,8 +454,11 @@ pub fn local(c: &Connection, studio: &Studio, uid: &str) -> Result<Local, String
     // 灰的：每个亮点连着的、最大的几个
     let mut grey: Vec<String> = Vec::new();
     for key in &lit {
+        if grey.len() >= LOCAL_GREY {
+            break;
+        }
         let mut took = 0;
-        for (n, _) in g.neighbors(key) {
+        for (n, _) in links.of(key) {
             if grey.len() >= LOCAL_GREY || took >= LOCAL_PER_LIT {
                 break;
             }
@@ -434,13 +482,15 @@ pub fn local(c: &Connection, studio: &Studio, uid: &str) -> Result<Local, String
 #[tauri::command(async)]
 pub fn graph_local(state: tauri::State<crate::AppState>, uid: String) -> Result<Local, String> {
     let studio = state.studio();
-    state.with_db(|c| local(c, &studio, &uid))
+    let log = log(&studio);
+    state.with_db(|c| local_with(c, &studio, &uid, &log))
 }
 
 #[tauri::command(async)]
 pub fn graph_get(state: tauri::State<crate::AppState>) -> Result<Graph, String> {
     let studio = state.studio();
-    state.with_db(|c| build(c, &studio))
+    let log = log(&studio);
+    state.with_db(|c| build_with(c, &studio, &log))
 }
 
 #[cfg(test)]

@@ -122,6 +122,95 @@ fn library_pdfs_books_and_sources_join_one_layer_and_keep_their_numbers() {
     assert_eq!(state.with_db(|c| store::material_get(c, &file_uid)).unwrap().uid, file_uid);
 }
 
+/// 一张能认出格式的小图（只看开头的字节）
+fn png(tag: &str) -> Vec<u8> {
+    [b"\x89PNG\r\n\x1a\n".as_slice(), tag.as_bytes()].concat()
+}
+
+/// 「资料.md」那份材料的图：（路径, 出错）
+fn image_rows(state: &AppState) -> Vec<(Option<String>, Option<String>)> {
+    state
+        .with_db(|c| {
+            let mut st = c.prepare("SELECT i.path, i.error FROM kb_images i JOIN kb_materials m ON m.id = i.material_id WHERE m.sub LIKE '%资料.md' ORDER BY i.id").unwrap();
+            Ok(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect())
+        })
+        .unwrap()
+}
+
+/// 要修 1：`<主干>.assets` 是指向外面的符号链接时，图不写过去，旧记录指着的外面的文件也不删
+#[cfg(unix)]
+#[test]
+fn pictures_never_go_through_a_linked_assets_folder() {
+    let (_d, state, _item, _att) = crate::pdf::tests::library_with("layer-link", "Link", Sample::Mixed);
+    let studio = state.studio();
+    let files = studio.root.join("Sources/Files");
+    let outside = _d.join("外面");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("留着.png"), png("victim")).unwrap();
+    std::os::unix::fs::symlink(&outside, files.join("资料.assets")).unwrap();
+    std::fs::write(files.join("p.png"), png("one")).unwrap();
+    std::fs::write(files.join("资料.md"), "# 资料\n\n一段话。\n\n![图](p.png)\n").unwrap();
+    sync(&state);
+    let names = |d: &std::path::Path| std::fs::read_dir(d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+    assert_eq!(names(&outside), ["留着.png"], "没沿符号链接写图");
+    let rows = image_rows(&state);
+    assert!(rows.len() == 1 && rows[0].0.is_none() && rows[0].1.as_deref().is_some_and(|e| e.contains("符号链接")), "{rows:?}");
+    // 旧记录指着链接里的文件：换图时不删它
+    state.with_db(|c| c.execute("UPDATE kb_images SET path = 'Sources/Files/资料.assets/留着.png', sha256 = 'x' WHERE error IS NOT NULL AND src = 'p.png'", []).map_err(|e| e.to_string())).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::write(files.join("资料.md"), "# 资料\n\n改过的一段话。\n\n![图](p.png)\n").unwrap();
+    sync(&state);
+    assert!(outside.join("留着.png").exists(), "外面的文件还在");
+}
+
+/// 要修 2：换图没提交（后面的写库出错回滚）时旧图还在、新写的清掉；写图出错时整份不换
+#[cfg(unix)]
+#[test]
+fn replacing_pictures_keeps_the_old_ones_until_commit() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, state, _item, _att) = crate::pdf::tests::library_with("layer-swap", "Swap", Sample::Mixed);
+    let studio = state.studio();
+    let files = studio.root.join("Sources/Files");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("a.png"), png("old")).unwrap();
+    std::fs::write(files.join("b.png"), png("new")).unwrap();
+    std::fs::write(files.join("资料.md"), "# 资料\n\n一段话。\n\n![图](a.png)\n").unwrap();
+    sync(&state);
+    let old = image_rows(&state);
+    let old_rel = old[0].0.clone().expect("图存了一份");
+    assert!(studio.root.join(&old_rel).exists());
+
+    // 换成 b，写库到一半回滚
+    std::fs::write(files.join("资料.md"), "# 资料\n\n一段话。\n\n![图](b.png)\n").unwrap();
+    let rel = "Sources/Files/资料.md";
+    let path = studio.abs(rel).unwrap();
+    let r = super::files::read(&path, None).unwrap().unwrap();
+    state
+        .with_db(|c| {
+            let tx = crate::common::Tx::begin(c)?;
+            let prev = super::files::at_path(&tx, &path.to_string_lossy(), rel)?;
+            let (_, swap) = super::files::plant(&tx, &studio, &r, rel, prev.as_ref(), NOW)?;
+            drop(tx);
+            swap.undo(&studio);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(image_rows(&state), old, "库里还是旧图");
+    assert!(studio.root.join(&old_rel).exists(), "旧图还在");
+    let assets = studio.root.join("Sources/Files/资料.assets");
+    assert_eq!(std::fs::read_dir(&assets).unwrap().flatten().count(), 1, "新写的清掉了");
+
+    // 写不进去（放图的文件夹只读）：这一份不换，旧图和旧记录都在
+    std::fs::set_permissions(&assets, std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::write(files.join("资料.md"), "# 资料\n\n又改了。\n\n![图](b.png)\n").unwrap();
+    sync(&state);
+    std::fs::set_permissions(&assets, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(image_rows(&state), old, "写图失败不换");
+    assert!(studio.root.join(&old_rel).exists());
+}
+
 #[test]
 fn a_stopped_sync_writes_nothing() {
     let (_d, state, _item, _att) = crate::pdf::tests::library_with("layer-stop", "Stop", Sample::Mixed);
@@ -130,4 +219,279 @@ fn a_stopped_sync_writes_nothing() {
     std::fs::write(state.studio().root.join("Sources/Files/a.txt"), "一段话。").unwrap();
     layer::sync(&state, &state.studio(), &AtomicBool::new(true)).unwrap();
     assert!(kinds(&state).is_empty());
+}
+
+// ---------- Sources 里的本机 PDF：换内容、挪走、切段失败 ----------
+
+fn local_pdf(state: &AppState, sample: Sample) -> String {
+    let rel = "Sources/Files/a.pdf";
+    let path = state.studio().root.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, sample.generate().unwrap()).unwrap();
+    rel.to_string()
+}
+
+fn pdf_status(state: &AppState, sha: &str) -> Option<String> {
+    state.with_db(|c| crate::pdf::store::status(c, sha)).unwrap().map(|s| s.0)
+}
+
+fn local_file(state: &AppState) -> super::files::FileRow {
+    state
+        .with_db(|c| c.query_row("SELECT id FROM kb_files WHERE format = 'pdf'", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string()).and_then(|id| super::files::file(c, id)))
+        .unwrap()
+        .unwrap()
+}
+
+fn local_todo(state: &AppState) -> crate::pdf::store::Todo {
+    loop {
+        let t = state.with_db(|c| crate::pdf::store::next(c)).unwrap().expect("还有要读的");
+        if t.file.is_some() {
+            return t;
+        }
+        assert!(crate::pdf::index::read_one(state, &state.paths, &crate::pdf::index::Indexer::default(), &t).unwrap());
+    }
+}
+
+/// 要修 3：同一路径换了 PDF：读字时文件已经不是记着的那份内容，不把新文件的字记到旧的 SHA 下
+#[test]
+fn a_pdf_replaced_before_reading_is_not_read_under_the_old_sha() {
+    let (_d, state, _item, _att) = crate::pdf::tests::library_with("layer-pdf-swap", "Swap", Sample::TextEn);
+    let rel = local_pdf(&state, Sample::TextZh);
+    sync(&state);
+    let todo = local_todo(&state);
+    std::fs::write(state.studio().root.join(&rel), Sample::TwoColumnEn.generate().unwrap()).unwrap();
+    crate::pdf::index::read_one(&state, &state.paths, &crate::pdf::index::Indexer::default(), &todo).unwrap();
+    let pages = state.with_db(|c| crate::pdf::store::pages(c, &todo.sha256, false)).unwrap().unwrap_or_default();
+    assert!(pages.iter().all(|p| p.text.is_empty()), "没把新文件的字写到旧的 SHA 下：{pages:?}");
+    assert_ne!(pdf_status(&state, &todo.sha256).as_deref(), Some("done"));
+}
+
+/// 要修 3：换了内容、新的还没读完：旧段落不指向新文件；读完了新段落和文件一起换上
+#[test]
+fn old_passages_do_not_open_a_replaced_pdf_until_the_new_one_is_cut() {
+    let (_d, state, _item, _att) = crate::pdf::tests::library_with("layer-pdf-publish", "Publish", Sample::TextEn);
+    let ix = crate::pdf::index::Indexer::default();
+    let rel = local_pdf(&state, Sample::TextZh);
+    sync(&state);
+    crate::pdf::tests::read_all(&state, &ix);
+    let f = local_file(&state);
+    let material = state.with_db(|c| super::files::material_of(c, &f)).unwrap().unwrap();
+    let id = state.with_db(|c| store::material_id(c, &material)).unwrap();
+    let first = state.with_db(|c| super::passages::all(c, id)).unwrap();
+    assert!(!first.is_empty());
+    assert_eq!(state.with_db(|c| super::retrieve::source(c, id)).unwrap().pdf_file, Some(f.id));
+
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::write(state.studio().root.join(&rel), Sample::TwoColumnEn.generate().unwrap()).unwrap();
+    sync(&state);
+    let g = local_file(&state);
+    assert_ne!(g.sha256, f.sha256);
+    assert_eq!(state.with_db(|c| super::retrieve::source(c, id)).unwrap().pdf_file, None, "旧段落不指向新文件");
+    let old = state.with_db(|c| super::passages::get(c, first[0].id)).unwrap().unwrap();
+    assert!(state.with_db(|c| super::pdf::passage_pdf(c, &state.paths, &old)).is_err(), "旧段落打不开新文件");
+
+    crate::pdf::tests::read_all(&state, &ix);
+    assert_eq!(state.with_db(|c| super::retrieve::source(c, id)).unwrap().pdf_file, Some(g.id), "新段落和文件一起换上");
+    let now = state.with_db(|c| super::passages::all(c, id)).unwrap();
+    assert!(now.iter().any(|p| !first.iter().any(|q| q.text == p.text)), "段落换成新的了");
+    assert!(state.with_db(|c| super::pdf::passage_pdf(c, &state.paths, &now[0])).is_ok());
+}
+
+/// 要修 4：读之前被挪走记「暂缺」不记失败；原样放回来再排队
+#[test]
+fn a_pdf_moved_away_before_reading_is_queued_again_when_it_comes_back() {
+    let (_d, state, _item, _att) = crate::pdf::tests::library_with("layer-pdf-back", "Back", Sample::TextEn);
+    let rel = local_pdf(&state, Sample::TextZh);
+    sync(&state);
+    let todo = local_todo(&state);
+    let path = state.studio().root.join(&rel);
+    let away = _d.join("away.pdf");
+    std::fs::rename(&path, &away).unwrap();
+    assert!(crate::pdf::index::read_one(&state, &state.paths, &crate::pdf::index::Indexer::default(), &todo).unwrap());
+    assert_eq!(pdf_status(&state, &todo.sha256).as_deref(), Some("missing"));
+    assert!(state.with_db(|c| crate::pdf::store::next(c)).unwrap().is_none_or(|t| t.sha256 != todo.sha256), "暂缺的不马上再领");
+    std::fs::rename(&away, &path).unwrap();
+    layer::sync_paths(&state, &state.studio(), &[rel.as_str()], &AtomicBool::new(false)).unwrap();
+    assert_eq!(state.with_db(|c| crate::pdf::store::next(c)).unwrap().map(|t| t.sha256), Some(todo.sha256), "放回来再排队");
+}
+
+/// 要修 4：页文读完了、切段没成：全量同步补切
+#[test]
+fn a_local_pdf_read_but_not_cut_is_cut_on_sync() {
+    let (_d, state, _item, _att) = crate::pdf::tests::library_with("layer-pdf-cut", "Cut", Sample::TextEn);
+    local_pdf(&state, Sample::TextZh);
+    sync(&state);
+    crate::pdf::tests::read_all(&state, &crate::pdf::index::Indexer::default());
+    let f = local_file(&state);
+    let material = state.with_db(|c| super::files::material_of(c, &f)).unwrap().unwrap();
+    let id = state.with_db(|c| store::material_id(c, &material)).unwrap();
+    // 切段失败时的样子：页文读完了，材料没有新段落
+    state
+        .with_db(|c| {
+            c.execute("DELETE FROM passages WHERE material_id = ?1", [id]).map_err(|e| e.to_string())?;
+            c.execute("UPDATE kb_files SET meta = json_set(meta, '$.cut', '') WHERE id = ?1", [f.id]).map_err(|e| e.to_string())
+        })
+        .unwrap();
+    sync(&state);
+    assert!(!state.with_db(|c| super::passages::all(c, id)).unwrap().is_empty(), "补切了");
+}
+
+// ---------- Sources 里的原件：改名、挪走、整批认回 ----------
+
+/// 一份本机文件的（材料 uid, copy_path, 段落编号, 正文）
+fn file_material(state: &AppState, uid: Option<&str>, rel: Option<&str>) -> Option<(String, String, Vec<i64>, String)> {
+    state
+        .with_db(|c| {
+            let got = c
+                .query_row(
+                    "SELECT m.uid, k.copy_path FROM kb_files k JOIN kb_materials m ON m.source_kind = 'file' AND m.source_ref = CAST(k.id AS TEXT)
+                     WHERE (?1 IS NULL OR m.uid = ?1) AND (?2 IS NULL OR k.copy_path = ?2)",
+                    rusqlite::params![uid, rel],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .ok();
+            let Some((uid, rel)) = got else { return Ok(None) };
+            let mut st = c.prepare("SELECT p.id, p.text FROM passages p JOIN kb_materials m ON m.id = p.material_id WHERE m.uid = ?1 ORDER BY p.id").unwrap();
+            let rows: Vec<(i64, String)> = st.query_map([&uid], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+            Ok(Some((uid, rel, rows.iter().map(|r| r.0).collect(), rows.iter().map(|r| r.1.as_str()).collect::<Vec<_>>().join("\n"))))
+        })
+        .unwrap()
+}
+
+/// 监听器处理一批 Sources 事件的做法：先认回挪过的，再把认回的新位置和事件里的路径一起对上原文层
+fn watch_batch(state: &AppState, events: &[&str]) {
+    let moved = crate::sources::relocate(state, &state.paths.root, &AtomicBool::new(false)).unwrap();
+    let mut paths: Vec<&str> = events.to_vec();
+    paths.extend(moved.paths.iter().map(String::as_str));
+    layer::sync_paths(state, &state.studio(), &paths, &AtomicBool::new(false)).unwrap();
+}
+
+#[test]
+fn a_case_only_rename_keeps_the_material_and_its_numbers() {
+    let (_d, state, _item, _att) = crate::pdf::tests::library_with("layer-case", "Case", Sample::Mixed);
+    let dir = state.studio().root.join("Sources/Files");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.md"), "# 甲\n\n分工受市场范围的限制。\n").unwrap();
+    sync(&state);
+    let (uid, _, ids, _) = file_material(&state, None, Some("Sources/Files/a.md")).expect("进来了");
+    std::fs::rename(dir.join("a.md"), dir.join("A.md")).unwrap();
+    watch_batch(&state, &["Sources/Files/a.md", "Sources/Files/A.md"]);
+    let files = state.with_db(|c| Ok(ids_of(c, "SELECT COUNT(*) FROM kb_files"))).unwrap();
+    assert_eq!(files, [1], "没有多出一份");
+    let (uid2, rel, ids2, _) = file_material(&state, Some(&uid), None).unwrap();
+    assert_eq!((uid2, rel.as_str(), ids2), (uid.clone(), "Sources/Files/A.md", ids.clone()));
+    sync(&state);
+    let (_, rel, ids3, _) = file_material(&state, Some(&uid), None).unwrap();
+    assert_eq!((rel.as_str(), ids3), ("Sources/Files/A.md", ids));
+    assert_eq!(state.with_db(|c| Ok(ids_of(c, "SELECT COUNT(*) FROM kb_files WHERE missing_at IS NOT NULL"))).unwrap(), [0]);
+}
+
+fn ids_of(c: &Connection, sql: &str) -> Vec<i64> {
+    ids(c, sql)
+}
+
+#[test]
+fn a_file_moved_away_while_a_same_size_file_takes_its_place_keeps_its_identity() {
+    let (_d, state, _item, _att) = crate::pdf::tests::library_with("layer-moved-same-size", "Swap", Sample::Mixed);
+    let dir = state.studio().root.join("Sources/Files");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.md"), "# 甲\n\n分工受市场范围的限制。\n").unwrap();
+    sync(&state);
+    let (uid, _, ids, _) = file_material(&state, None, Some("Sources/Files/a.md")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::rename(dir.join("a.md"), dir.join("b.md")).unwrap();
+    std::fs::write(dir.join("a.md"), "# 乙\n\n水运打开的市场大多了。\n").unwrap();
+    assert_eq!(std::fs::metadata(dir.join("a.md")).unwrap().len(), std::fs::metadata(dir.join("b.md")).unwrap().len());
+    watch_batch(&state, &["Sources/Files/a.md", "Sources/Files/b.md"]);
+    let (_, rel, ids2, text) = file_material(&state, Some(&uid), None).unwrap();
+    assert_eq!((rel.as_str(), ids2), ("Sources/Files/b.md", ids), "原来那份跟着挪到 b.md，编号不变");
+    assert!(text.contains("市场范围"), "{text}");
+    let (new_uid, _, _, new_text) = file_material(&state, None, Some("Sources/Files/a.md")).expect("新放的另起一份");
+    assert_ne!(new_uid, uid);
+    assert!(new_text.contains("水运"), "{new_text}");
+}
+
+#[test]
+fn a_batch_of_relocations_is_all_or_nothing() {
+    let (_d, state, _item, _att) = crate::pdf::tests::library_with("layer-batch", "Batch", Sample::Mixed);
+    let dir = state.studio().root.join("Sources/Files");
+    std::fs::create_dir_all(dir.join("新")).unwrap();
+    std::fs::write(dir.join("a.md"), "# 甲\n\n一。\n").unwrap();
+    std::fs::write(dir.join("b.md"), "# 乙\n\n二二。\n").unwrap();
+    sync(&state);
+    std::fs::rename(dir.join("a.md"), dir.join("新/a.md")).unwrap();
+    std::fs::rename(dir.join("b.md"), dir.join("新/b.md")).unwrap();
+    let paths = |state: &AppState| -> Vec<String> {
+        state
+            .with_db(|c| {
+                let mut st = c.prepare("SELECT copy_path FROM kb_files ORDER BY copy_path").unwrap();
+                Ok(st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect())
+            })
+            .unwrap()
+    };
+    let before = paths(&state);
+    state
+        .with_db(|c| {
+            c.execute_batch("CREATE TEMP TRIGGER stop_b BEFORE UPDATE OF copy_path ON kb_files WHEN NEW.copy_path LIKE '%/b.md' BEGIN SELECT RAISE(ABORT, 'x'); END;")
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+    assert!(crate::sources::relocate(&state, &state.paths.root, &AtomicBool::new(false)).is_err());
+    assert_eq!(paths(&state), before, "一份写不进，整批都不改");
+    state.with_db(|c| c.execute_batch("DROP TRIGGER stop_b;").map_err(|e| e.to_string())).unwrap();
+    let moved = crate::sources::relocate(&state, &state.paths.root, &AtomicBool::new(false)).unwrap();
+    assert_eq!(moved.paths.len(), 2);
+    assert_eq!(paths(&state), ["Sources/Files/新/a.md", "Sources/Files/新/b.md"]);
+}
+
+/// 同步中途点了停止：不再领下一份
+#[test]
+fn a_sync_stopped_halfway_takes_no_more_files() {
+    struct StopAfterFirst<'a> {
+        state: &'a AppState,
+        cancel: &'a AtomicBool,
+    }
+    impl super::Db for StopAfterFirst<'_> {
+        fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+            self.state.with_db(|c| {
+                let out = f(c)?;
+                let n: i64 = c.query_row("SELECT COUNT(*) FROM kb_materials WHERE kind = 'file'", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+                if n > 0 {
+                    self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok(out)
+            })
+        }
+    }
+    let (_d, state, _item, _att) = crate::pdf::tests::library_with("layer-halfway", "Halfway", Sample::Mixed);
+    let dir = state.studio().root.join("Sources/Files");
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in ["a", "b", "c"] {
+        std::fs::write(dir.join(format!("{n}.md")), format!("# {n}\n\n一段话。\n")).unwrap();
+    }
+    let cancel = AtomicBool::new(false);
+    layer::sync(&StopAfterFirst { state: &state, cancel: &cancel }, &state.studio(), &cancel).unwrap();
+    assert_eq!(kinds(&state).iter().filter(|(k, _)| k == "file").count(), 1);
+}
+
+/// 可修：附件永久删掉以后，块和附件摘开，物理页码留着作出处
+#[test]
+fn a_detached_pdf_keeps_its_physical_pages() {
+    let (_d, state, _item, att) = crate::pdf::tests::library_with("layer-detach", "Detach", Sample::Mixed);
+    sync(&state);
+    state
+        .with_db(|c| {
+            c.execute(&format!("INSERT INTO passages (material_id, seq, text, page, attachment_id, pdf_page) SELECT id, 900, '第六页', 'iv', {att}, 6 FROM kb_materials WHERE source_ref = '{att}'"), [])
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+    let before = state.with_db(|c| Ok(ids(c, &format!("SELECT pdf_page FROM passages WHERE attachment_id = {att} ORDER BY id")))).unwrap();
+    assert!(!before.is_empty());
+    state.with_db(|c| super::pdf::detach_attachment(c, att)).unwrap();
+    let after = state.with_db(|c| Ok(ids(c, &format!("SELECT pdf_page FROM passages p JOIN kb_materials m ON m.id = p.material_id WHERE m.source_ref = '{att}' ORDER BY p.id")))).unwrap();
+    assert_eq!(after, before);
+    let p = state.with_db(|c| Ok(ids(c, &format!("SELECT p.id FROM passages p JOIN kb_materials m ON m.id = p.material_id WHERE m.source_ref = '{att}' ORDER BY p.id LIMIT 1")))).unwrap()[0];
+    let passage = state.with_db(|c| super::passages::get(c, p)).unwrap().unwrap();
+    assert_eq!(passage.attachment, None);
+    assert!(super::retrieve::physical_page(&passage, None).contains("物理第"));
 }

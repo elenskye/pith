@@ -82,18 +82,25 @@ pub fn section_key(heading: &str) -> Option<&'static str> {
     }
 }
 
-pub(super) fn validate(draft: &Draft) -> Result<Vec<String>, String> {
-    if draft.claim.trim().is_empty() {
-        return Err("claim 不能为空，请写一句结论。".into());
-    }
-    if !matches!(draft.confidence.trim(), "高" | "中" | "低") {
-        return Err("confidence 请填高、中或低。".into());
-    }
-    let (mut conclusion, mut evidence, mut fence) = (false, false, None);
-    for line in draft.body.lines() {
-        let line = line.trim_end();
+/// 一行 Markdown 在结构上是什么
+pub(crate) enum Line<'a> {
+    /// ATX 小标题的字（去掉了前后空白和结尾的 #）
+    Heading(&'a str),
+    /// 围栏开、关的那一行
+    Fence,
+    Text,
+}
+
+/// 逐行认结构：只认 ATX 小标题和围栏；缩进超过 3 格的是代码，不开围栏、不算小标题；围栏里的行都是正文。
+/// 笔记校验和切索引（`studio_index::section`）共用这一套
+pub(crate) fn structure(body: &str) -> Vec<(&str, Line<'_>)> {
+    let mut fence: Option<(u8, usize)> = None;
+    let mut out = Vec::new();
+    for raw in body.lines() {
+        let line = raw.trim_end();
         let content = line.trim_start_matches(' ');
         if line.len() - content.len() > 3 {
+            out.push((raw, Line::Text));
             continue;
         }
         let marker = content.bytes().next().unwrap_or_default();
@@ -101,23 +108,45 @@ pub(super) fn validate(draft: &Draft) -> Result<Vec<String>, String> {
         if let Some((open, width)) = fence {
             if marker == open && run >= width && content[run..].is_empty() {
                 fence = None;
+                out.push((raw, Line::Fence));
+            } else {
+                out.push((raw, Line::Text));
             }
             continue;
         }
         if matches!(marker, b'`' | b'~') && run >= 3 {
             fence = Some((marker, run));
+            out.push((raw, Line::Fence));
             continue;
         }
-        if marker != b'#' || !(1..=6).contains(&run) || !content[run..].starts_with([' ', '\t']) {
+        if marker != b'#' || !(1..=6).contains(&run) || !(content[run..].is_empty() || content[run..].starts_with([' ', '\t'])) {
+            out.push((raw, Line::Text));
             continue;
         }
         let title = &content[run..];
         let stripped = title.trim_end_matches('#');
-        let title = if stripped.ends_with([' ', '\t']) { stripped } else { title };
-        match section_key(title) {
-            Some("conclusion") => conclusion = true,
-            Some("evidence") => evidence = true,
-            _ => {}
+        let title = if stripped.is_empty() || stripped.ends_with([' ', '\t']) { stripped } else { title };
+        out.push((raw, Line::Heading(title.trim())));
+    }
+    out
+}
+
+pub(super) fn validate(draft: &Draft) -> Result<Vec<String>, String> {
+    if draft.claim.trim().is_empty() {
+        return Err("claim 不能为空，请写一句结论。".into());
+    }
+    if !matches!(draft.confidence.trim(), "高" | "中" | "低") {
+        return Err("confidence 请填高、中或低。".into());
+    }
+    let (mut conclusion, mut evidence) = (false, false);
+    for (_, line) in structure(&draft.body) {
+        match line {
+            Line::Heading(title) => match section_key(title) {
+                Some("conclusion") => conclusion = true,
+                Some("evidence") => evidence = true,
+                _ => {}
+            },
+            Line::Fence | Line::Text => {}
         }
     }
     if !conclusion || !evidence {

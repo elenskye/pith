@@ -126,6 +126,30 @@ fn search_finds_passages_by_meaning_and_words_with_the_translation() {
     assert!(list.contains(&format!("[材料 {en_m}] 书")));
 }
 
+/// 额外 1：导图只挂了译本：在挂的范围里找，主的还是译本那段（原著没挂，不换过去，也不带原著的对照）
+#[test]
+fn a_map_with_only_the_translation_keeps_the_translation() {
+    let (_dir, state, en, zh, _) = library_with_books("kb-scope-translation");
+    let (en_m, zh_m) = shelve(&state, &en, &zh);
+    let local = mock();
+    let q = "分工为什么受市场范围的限制";
+    // 整个原文层：译本里找到的换成原著（照旧）
+    let all = retrieve::search(&state, &local, q, 6).unwrap();
+    assert!(all.hits.iter().any(|h| h.source.id == en_m));
+    // 只在译本里
+    let f = retrieve::search_in(&state, &local, q, 6, Some(&[zh_m])).unwrap();
+    assert!(!f.hits.is_empty());
+    assert!(f.hits.iter().all(|h| h.passage.material_id == zh_m && h.pair.iter().all(|p| p.material_id == zh_m)), "{:?}", f.hits.iter().map(|h| (h.passage.material_id, h.pair.len())).collect::<Vec<_>>());
+    // 导图挂原文的找（界面拉进主题、MCP 的 pith_map_search 都走它）：编号是译本的
+    let key = state
+        .with_db(|c| Ok(crate::maps::sources::candidates(c)?.into_iter().find(|x| crate::graph::source_nodes(c, &[zh_m]).unwrap().values().any(|k| *k == x.key)).unwrap().key))
+        .unwrap();
+    let found = crate::maps::sources::search(&state, &local, &[key], q, 6).unwrap();
+    assert!(!found.hits.is_empty());
+    let zh_passages: Vec<String> = state.with_db(|c| Ok(passages::all(c, zh_m)?.into_iter().map(|p| format!("P{}", p.id)).collect())).unwrap();
+    assert!(found.hits.iter().all(|h| zh_passages.contains(&h.passage)), "{:?}", found.hits);
+}
+
 #[test]
 fn reading_context_chapters_outlines_and_translations() {
     let (_dir, state, en, zh, _) = library_with_books("kb-read");
@@ -320,7 +344,7 @@ fn plant(c: &Connection, root: &std::path::Path, path: &std::path::Path) -> Mate
     copy_dir(path.parent().unwrap(), dest.parent().unwrap());
     let r = super::files::read(&dest, None).unwrap().unwrap();
     let old = super::files::at_path(c, &dest.to_string_lossy(), &rel).unwrap();
-    super::files::plant(c, &studio, &r, &rel, old.as_ref(), NOW).unwrap()
+    super::files::plant(c, &studio, &r, &rel, old.as_ref(), NOW).map(|(m, swap)| { swap.done(&studio); m }).unwrap()
 }
 
 #[test]

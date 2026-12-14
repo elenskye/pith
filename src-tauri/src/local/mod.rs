@@ -313,7 +313,11 @@ impl LocalModels {
     /// 端口上在跑的模型：`/health` 不是 200 → None；`/v1/models` 的第一个是清单里这一类的哪一项就用哪一项
     /// （读不到时当作 `list` 的第一项），不在清单里的报错
     fn serves(&self, svc: Svc, list: &[ServiceModel]) -> Option<Result<ServiceModel, String>> {
-        let a = Self::agent(Duration::from_secs(2));
+        self.serves_within(svc, list, Duration::from_secs(2))
+    }
+
+    fn serves_within(&self, svc: Svc, list: &[ServiceModel], wait: Duration) -> Option<Result<ServiceModel, String>> {
+        let a = Self::agent(wait);
         let ok = a.get(format!("{}/health", self.url(svc))).call().map(|r| r.status().as_u16() == 200).unwrap_or(false);
         if !ok {
             return None;
@@ -378,6 +382,16 @@ impl LocalModels {
     pub(crate) fn running_model(&self, svc: Svc) -> Option<ServiceModel> {
         match self.mode {
             Mode::Real => self.serves(svc, &self.read_models(svc).ok()?)?.ok(),
+            Mode::Mock => Some(ServiceModel::mock(svc)),
+            Mode::Off => None,
+        }
+    }
+
+    /// 同上，问服务最多等 `wait`（最多 2 秒）；没时间了就当没就绪
+    pub(crate) fn ready_within(&self, svc: Svc, wait: Duration) -> Option<ServiceModel> {
+        match self.mode {
+            Mode::Real if !wait.is_zero() => self.serves_within(svc, &self.read_models(svc).ok()?, wait.min(Duration::from_secs(2)))?.ok(),
+            Mode::Real => None,
             Mode::Mock => Some(ServiceModel::mock(svc)),
             Mode::Off => None,
         }
@@ -581,7 +595,7 @@ mod tests {
     }
 }
 
-/// 本机模型的状态（设置 › 知识库与检索）
+/// 本机模型的状态（设置 › 检索）
 #[tauri::command(async)]
 pub fn local_status(state: tauri::State<crate::AppState>) -> LocalStatus {
     state.local.status()

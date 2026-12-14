@@ -82,40 +82,81 @@ pub fn ocr(bytes: &[u8]) -> Result<String, String> {
     Ok(got.text.trim().to_string())
 }
 
-/// 换掉一份材料的图（种进来、再种一次时）。图的文件放进 Studio 的 `assets`（相对 Studio，本机文件旁边的 `<主干>.assets/`），
-/// 原来的那几张删掉；块按引擎编号或第几块对上
-pub fn replace(c: &Connection, studio: &crate::studio::Studio, material: i64, images: &[NewImage], assets: &str) -> Result<usize, String> {
-    let old: Vec<String> = {
+/// 换图换下来的文件：提交以后清旧的（`done`），没提交清这一轮新写的（`undo`）
+#[must_use]
+#[derive(Debug, Default)]
+pub struct Swap {
+    old: Vec<String>,
+    new: Vec<String>,
+}
+
+impl Swap {
+    /// 事务提交了：清掉换下来的旧图
+    pub fn done(self, studio: &crate::studio::Studio) {
+        for rel in &self.old {
+            crate::sources::remove_asset(studio, rel);
+        }
+    }
+
+    /// 事务没提交：清掉这一轮新写的，旧图留着
+    pub fn undo(self, studio: &crate::studio::Studio) {
+        for rel in &self.new {
+            crate::sources::remove_asset(studio, rel);
+        }
+    }
+}
+
+/// 换掉一份材料的图（种进来、再种一次时）。新图先写进 Studio 的 `assets`（相对 Studio，本机文件旁边的 `<主干>.assets/`），
+/// 再在调用方的事务里换记录；旧图的文件等提交以后由 `Swap::done` 删。写图出错时清掉这一轮新写的、交回 Err（旧记录、旧图都不动）。
+/// 块按引擎编号或第几块对上
+pub fn replace(c: &Connection, studio: &crate::studio::Studio, material: i64, images: &[NewImage], assets: &str) -> Result<Swap, String> {
+    let mut swap = Swap::default();
+    match swap_in(c, studio, material, images, assets, &mut swap) {
+        Ok(()) => Ok(swap),
+        Err(e) => {
+            swap.undo(studio);
+            Err(e)
+        }
+    }
+}
+
+fn swap_in(c: &Connection, studio: &crate::studio::Studio, material: i64, images: &[NewImage], assets: &str, swap: &mut Swap) -> Result<(), String> {
+    type Row = (Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>);
+    let mut rows: Vec<Row> = Vec::new();
+    for (seq, im) in images.iter().enumerate() {
+        let stem = Path::new(im.src.rsplit('/').next().unwrap_or("")).file_stem().map(|s| crate::originals::cap_to(&crate::originals::clean(&s.to_string_lossy()), 60)).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("图 {}", seq + 1));
+        rows.push(match &im.bytes {
+            Some(b) => match usable(b) {
+                Ok((bytes, ext)) => match crate::sources::write_asset(studio, assets, &stem, ext, &bytes)? {
+                    crate::sources::AssetWrite::Written(rel) => {
+                        swap.new.push(rel.clone());
+                        (Some(zotero_import::util::sha256_hex(&bytes)), Some(ext.to_string()), Some(rel), Some(bytes.len() as i64), None)
+                    }
+                    crate::sources::AssetWrite::Refused => (None, None, None, None, Some("放图的文件夹是符号链接，图没存。".to_string())),
+                },
+                Err(e) => (None, None, None, None, Some(e)),
+            },
+            None => (None, None, None, None, im.error.clone()),
+        });
+    }
+    swap.old = {
         let mut st = c.prepare("SELECT path FROM kb_images WHERE material_id = ?1 AND path IS NOT NULL").map_err(err)?;
-        st.query_map([material], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)?
+        st.query_map([material], |r| r.get::<_, String>(0)).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?
     };
     c.execute("DELETE FROM kb_images WHERE material_id = ?1", [material]).map_err(err)?;
-    for rel in old.iter().filter(|r| r.contains(".assets/")) {
-        crate::sources::remove(studio, rel);
-    }
-    let mut n = 0;
-    for (seq, im) in images.iter().enumerate() {
+    for (seq, (im, (sha, ext, path, size, error))) in images.iter().zip(rows).enumerate() {
         let passage: Option<i64> = match (&im.anchor, im.seq) {
             (Some(a), _) => c.query_row("SELECT id FROM passages WHERE material_id = ?1 AND anchor = ?2", params![material, a], |r| r.get(0)).optional().map_err(err)?,
             (None, Some(s)) => c.query_row("SELECT id FROM passages WHERE material_id = ?1 AND seq = ?2", params![material, s], |r| r.get(0)).optional().map_err(err)?,
             _ => None,
         };
-        let stem = Path::new(im.src.rsplit('/').next().unwrap_or("")).file_stem().map(|s| crate::originals::cap_to(&crate::originals::clean(&s.to_string_lossy()), 60)).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("图 {}", seq + 1));
-        let (sha, ext, path, size, error) = match &im.bytes {
-            Some(b) => match usable(b).and_then(|(bytes, ext)| Ok((zotero_import::util::sha256_hex(&bytes), crate::sources::write_new(studio, assets, &stem, ext, &bytes)?, bytes.len() as i64, ext))) {
-                Ok((sha, rel, size, ext)) => (Some(sha), Some(ext.to_string()), Some(rel), Some(size), None),
-                Err(e) => (None, None, None, None, Some(e)),
-            },
-            None => (None, None, None, None, im.error.clone()),
-        };
-        n += usize::from(sha.is_some());
         c.execute(
             "INSERT INTO kb_images (material_id, passage_id, seq, src, caption, sha256, ext, error, path, size) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![material, passage, seq as i64, im.src, im.caption.trim(), sha, ext, error, path, size],
         )
         .map_err(err)?;
     }
-    Ok(n)
+    Ok(())
 }
 
 /// 一张存下的图：（文件, 扩展名, 说明）。挪了的按内容认回来（记新位置），找不到的是 None

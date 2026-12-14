@@ -22,11 +22,11 @@ pub const SOURCE: &str = "attachment";
 /// 附件永久删掉以后，种过它的材料改成这个来源（1.3.5）：块留着（正文是材料自己的一份），不再跟任何附件走
 pub const GONE: &str = "attachment_gone";
 
-/// 附件要永久删掉：种过它的材料、块、本机文件都和它摘开（附件的 id 会被下一个新附件重用）
+/// 附件要永久删掉：种过它的材料、块、本机文件都和它摘开（附件的 id 会被下一个新附件重用）；块的物理页码留着作出处
 pub fn detach_attachment(c: &Connection, attachment: i64) -> Result<(), String> {
     let r = attachment.to_string();
     c.execute("UPDATE kb_materials SET source_kind = ?1 WHERE source_kind = ?2 AND source_ref = ?3", params![GONE, SOURCE, r]).map_err(err)?;
-    c.execute("UPDATE passages SET attachment_id = NULL, pdf_page = NULL WHERE attachment_id = ?1", [attachment]).map_err(err)?;
+    c.execute("UPDATE passages SET attachment_id = NULL WHERE attachment_id = ?1", [attachment]).map_err(err)?;
     c.execute("UPDATE kb_files SET attachment_id = NULL WHERE attachment_id = ?1", [attachment]).map_err(err)?;
     Ok(())
 }
@@ -37,18 +37,16 @@ const CHAPTER_PAGES: u32 = 20;
 
 /// 文献库里一份能种的 PDF
 #[derive(Clone, Debug, PartialEq)]
-pub struct LibPdf {
-    pub attachment: i64,
-    pub sha256: Option<String>,
-    pub item: Option<i64>,
-    pub title: String,
-    pub sub: String,
+struct LibPdf {
+    sha256: Option<String>,
+    title: String,
+    sub: String,
 }
 
 /// 文献库里这个附件能不能种：不在回收站、是 PDF、文件在
-pub fn lib_pdf(c: &Connection, attachment: i64) -> Result<Option<LibPdf>, String> {
+fn lib_pdf(c: &Connection, attachment: i64) -> Result<Option<LibPdf>, String> {
     let sql = format!(
-        "SELECT x.attachment_id, x.sha256, x.item_id, x.name, x.item_title,
+        "SELECT x.sha256, x.name, x.item_title,
                 (SELECT {} FROM creators cr WHERE cr.item_id = x.item_id ORDER BY cr.position LIMIT 1),
                 (SELECT COUNT(*) FROM creators cr WHERE cr.item_id = x.item_id),
                 (SELECT year FROM items i WHERE i.id = x.item_id)
@@ -58,11 +56,11 @@ pub fn lib_pdf(c: &Connection, attachment: i64) -> Result<Option<LibPdf>, String
     );
     let row = c
         .query_row(&sql, [attachment], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, i64>(6)?, r.get::<_, Option<i64>>(7)?))
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, i64>(4)?, r.get::<_, Option<i64>>(5)?))
         })
         .optional()
         .map_err(err)?;
-    let Some((attachment, sha256, item, name, item_title, creator, creators, year)) = row else {
+    let Some((sha256, name, item_title, creator, creators, year)) = row else {
         return Ok(None);
     };
     let title = if item_title.trim().is_empty() {
@@ -76,7 +74,7 @@ pub fn lib_pdf(c: &Connection, attachment: i64) -> Result<Option<LibPdf>, String
     };
     let by = creator.filter(|s| !s.trim().is_empty()).map(|c| if creators > 1 { format!("{c} 等") } else { c });
     let sub = [by, year.map(|y| y.to_string())].into_iter().flatten().collect::<Vec<_>>().join(" ");
-    Ok(Some(LibPdf { attachment, sha256, item, title: if title.trim().is_empty() { "（没有标题的 PDF）".into() } else { title }, sub }))
+    Ok(Some(LibPdf { sha256, title: if title.trim().is_empty() { "（没有标题的 PDF）".into() } else { title }, sub }))
 }
 
 /// 包括回收站和暂时缺失的附件；读字队列仍只取能打开的 PDF。
@@ -117,6 +115,9 @@ pub fn passage_pdf(c: &Connection, paths: &crate::paths::DataPaths, p: &super::p
     }
     let (kind, r): (Option<String>, Option<String>) = c.query_row("SELECT source_kind, source_ref FROM kb_materials WHERE id = ?1", [p.material_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
     let f = super::files::of_source(c, kind.as_deref(), r.as_deref())?.filter(|f| f.format == "pdf").ok_or("这一段不是从 PDF 来的。")?;
+    if !super::files::pdf_current(&f) {
+        return Err("这份 PDF 换了内容，新的还没读完。".into());
+    }
     let path = super::files::stored_in(c, &paths.root, &f)?;
     Ok((path, f.sha256))
 }
@@ -288,9 +289,8 @@ pub fn chapters(outline: &[engine_pdf::edit::OutlineItem]) -> Vec<(u32, String)>
     if out.len() < 2 { Vec::new() } else { out }
 }
 
-/// 后台读完一份 PDF：种进来的那几份材料切块，种类按识别的页数定。返回切了几份（有的话后台补向量）
-/// 这份文件有没有种进哪个知识库（后台读完它时，种过的才要补向量）
-/// PDF 文字写完以后，每份材料单独提交。同内容的附件共用文字缓存。
+/// 后台读完一份 PDF：用这份内容的文献库附件、Sources 里的本机 PDF 各自的材料切块，种类按识别的页数定。
+/// 每份材料单独提交；同内容的附件共用文字缓存
 pub fn on_pdf_ready(db: &impl super::Db, sha: &str) -> Result<(), String> {
     let ids = db.with(|c| {
         let mut st = c.prepare(&format!("SELECT attachment_id FROM ({SOURCES}) WHERE sha256 = ?1")).map_err(err)?;

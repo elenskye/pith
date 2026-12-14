@@ -240,6 +240,7 @@ pub(crate) struct ToolError {
 }
 
 enum Failure {
+    Stale,
     Invalid(String),
     Missing,
     Rejected(String),
@@ -293,6 +294,7 @@ pub(crate) fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, ToolE
         .and_then(|args| handler(&args, ctx));
     result.map_err(|error| {
         let (kind, detail) = match error {
+            Failure::Stale => ("stale", None),
             Failure::Invalid(detail) => ("invalid_args", Some(detail)),
             Failure::Missing => ("not_found", None),
             Failure::Rejected(reason) => ("rejected", Some(reason)),

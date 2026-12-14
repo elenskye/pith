@@ -6,7 +6,9 @@
 //!   前端只在停手几秒、离开这张图时存（一段编辑一行日志）。
 //! - 存时带上次读到的 `stamp`；文件在别处改过（Agent、撤回）就退回，前端重新读。
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -29,6 +31,7 @@ pub use tree::is_ref;
 
 pub const CONTENT: &str = "content.json";
 const RESOURCES: &str = "resources";
+const MAX_DEPTH: usize = 200;
 const IMAGE_MAX: usize = 20 * 1024 * 1024;
 pub const IMAGE_EXTS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
@@ -53,7 +56,8 @@ fn dir(studio: &Studio) -> PathBuf {
 
 /// 导图名就是文件夹名：去掉首尾空白，不能空、不以点开头、不带路径符号，最长 80 个字
 pub fn clean_name(raw: &str) -> Result<String, String> {
-    let name: String = raw.trim().chars().filter(|c| !c.is_control()).collect();
+    let filtered: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let name = filtered.trim();
     if name.is_empty()
         || name.starts_with('.')
         || name.contains(['/', '\\', ':'])
@@ -61,47 +65,109 @@ pub fn clean_name(raw: &str) -> Result<String, String> {
     {
         return Err("导图名不能用。".into());
     }
-    Ok(name)
+    Ok(name.to_string())
 }
 
 fn folder(studio: &Studio, name: &str) -> Result<PathBuf, String> {
-    Ok(dir(studio).join(clean_name(name)?))
+    let name = clean_name(name)?;
+    maps_root(studio)?;
+    checked(studio, &format!("Maps/{name}"), true).map_err(|e| e.to_string())?;
+    Ok(dir(studio).join(name))
 }
 
 fn stamp(text: &str) -> String {
     format!("{:016x}", crate::kb::index::sig(text))
 }
 
-/// 正本像不像 XMind 的 content.json：非空数组，每张画布有 rootTopic
-fn validate(content: &str) -> Result<serde_json::Value, String> {
-    let v: serde_json::Value =
-        serde_json::from_str(content).map_err(|_| "导图的内容不是 JSON。".to_string())?;
-    let sheets = v
-        .as_array()
-        .filter(|a| !a.is_empty())
-        .ok_or("导图的内容不对：没有画布。")?;
-    if !sheets
-        .iter()
-        .all(|s| s.get("rootTopic").is_some_and(|t| t.is_object()))
+fn checked(
+    studio: &Studio,
+    rel: &str,
+    directory: bool,
+) -> io::Result<Option<(PathBuf, fs::Metadata)>> {
+    if let Some((path, meta)) = crate::studio_index::current(studio, rel)?
+        && if directory {
+            meta.is_dir()
+        } else {
+            meta.is_file()
+        }
     {
-        return Err("导图的内容不对：画布缺中心主题。".into());
+        return Ok(Some((path, meta)));
     }
-    Ok(v)
+    match fs::symlink_metadata(studio.root.join(rel)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::other("导图路径必须使用实际文件或文件夹。")),
+    }
 }
 
-fn root_title(v: &serde_json::Value) -> String {
-    v.get(0)
-        .and_then(|s| s.pointer("/rootTopic/title"))
-        .and_then(|t| t.as_str())
+fn maps_root(studio: &Studio) -> Result<(), String> {
+    checked(studio, "Maps", true)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// 写锁内给新图选名字，按字符给后缀留位置。
+fn unique_name(studio: &Studio, raw: &str) -> Result<String, String> {
+    let base = clean_name(raw)?;
+    maps_root(studio)?;
+    let mut name = base.clone();
+    for n in 2.. {
+        match fs::symlink_metadata(dir(studio).join(&name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(name),
+            Err(e) => return Err(format!("查不了导图名：{e}")),
+            Ok(_) => {}
+        }
+        let suffix = format!(" {n}");
+        name = base.chars().take(80 - suffix.len()).collect::<String>();
+        name.push_str(&suffix);
+    }
+    unreachable!()
+}
+
+fn open_checked(path: &Path, expected: &fs::Metadata) -> io::Result<File> {
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let actual = f.metadata()?;
+    if !actual.is_file() || actual.dev() != expected.dev() || actual.ino() != expected.ino() {
+        return Err(io::Error::other("导图文件已经变了。"));
+    }
+    Ok(f)
+}
+
+fn validate(content: &str) -> Result<ojson::Json, String> {
+    let sheets = ojson::Json::parse(content)?;
+    validate_sheets(&sheets)?;
+    Ok(sheets)
+}
+
+fn validate_sheets(sheets: &ojson::Json) -> Result<(), String> {
+    for sheet in sheets
+        .as_arr()
+        .filter(|a| !a.is_empty())
+        .ok_or("导图没有画布。")?
+    {
+        tree::validate(sheet)?;
+    }
+    Ok(())
+}
+
+fn root_title(v: &ojson::Json) -> String {
+    v.as_arr()
+        .and_then(|sheets| sheets.first())
+        .and_then(|s| s.get("rootTopic"))
+        .map(|t| tree::title(t).trim().to_string())
         .unwrap_or_default()
-        .trim()
-        .to_string()
 }
 
 pub fn list(studio: &Studio) -> Result<Vec<MapInfo>, String> {
     let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir(dir(studio)) else {
-        return Ok(out);
+    maps_root(studio)?;
+    let entries = match fs::read_dir(dir(studio)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(format!("读不了导图列表：{e}")),
     };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -117,9 +183,9 @@ pub fn list(studio: &Studio) -> Result<Vec<MapInfo>, String> {
         if !meta.is_file() {
             continue;
         }
-        let title = fs::read_to_string(&path)
+        let title = read(studio, &name)
             .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|doc| ojson::Json::parse(&doc.content).ok())
             .map(|v| root_title(&v))
             .unwrap_or_default();
         let modified = meta.modified().map(crate::text::iso_of).unwrap_or_default();
@@ -133,11 +199,35 @@ pub fn list(studio: &Studio) -> Result<Vec<MapInfo>, String> {
     Ok(out)
 }
 
-pub fn read(studio: &Studio, name: &str) -> Result<MapDoc, String> {
-    let path = folder(studio, name)?.join(CONTENT);
-    let content = fs::read_to_string(&path).map_err(|_| "这张导图不在了。".to_string())?;
+#[derive(Debug)]
+pub enum ReadError {
+    Missing,
+    Invalid(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => f.write_str("这张导图不在了。"),
+            Self::Invalid(e) | Self::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+pub fn read(studio: &Studio, name: &str) -> Result<MapDoc, ReadError> {
+    let name = clean_name(name).map_err(ReadError::Invalid)?;
+    folder(studio, &name).map_err(ReadError::Failed)?;
+    let failed = |e| ReadError::Failed(format!("读不了导图：{e}"));
+    let (path, meta) = checked(studio, &format!("Maps/{name}/{CONTENT}"), false)
+        .map_err(failed)?
+        .ok_or(ReadError::Missing)?;
+    let mut content = String::new();
+    open_checked(&path, &meta)
+        .and_then(|mut f| f.read_to_string(&mut content))
+        .map_err(failed)?;
     Ok(MapDoc {
-        name: name.to_string(),
+        name,
         stamp: stamp(&content),
         content,
     })
@@ -173,7 +263,15 @@ fn write(
     existing: bool,
     action: &str,
 ) -> Result<(), String> {
-    write_by(data, studio, name, content, existing, entry(name, action)?)
+    write_by(
+        data,
+        studio,
+        name,
+        content,
+        existing,
+        entry(name, action)?,
+        false,
+    )
 }
 
 fn write_by(
@@ -183,35 +281,23 @@ fn write_by(
     content: &str,
     existing: bool,
     log: LogEntry,
+    require_undo: bool,
 ) -> Result<(), String> {
     let target = folder(studio, name)?.join(CONTENT);
+    checked(studio, &format!("Maps/{name}/{CONTENT}"), false).map_err(|e| e.to_string())?;
     let writes = [notes::Write {
         old: existing.then(|| target.clone()),
         target,
         text: Some(content.to_string()),
     }];
-    notes::commit_files(
-        data,
-        studio,
-        &dir(studio),
-        &writes,
-        log,
-        false,
-    )
-    .map(|_| ())
+    notes::commit_files(data, studio, &dir(studio), &writes, log, require_undo).map(|_| ())
 }
 
 /// 新建一张：名字撞了就加「 2」「 3」
 pub fn create(data: &Path, studio: &Studio, name: &str, content: &str) -> Result<MapDoc, String> {
     validate(content)?;
-    let base = clean_name(name)?;
     let _guard = WriteGuard::take(studio)?;
-    let mut name = base.clone();
-    let mut n = 1;
-    while fs::symlink_metadata(dir(studio).join(&name)).is_ok() {
-        n += 1;
-        name = clean_name(&format!("{base} {n}"))?;
-    }
+    let name = unique_name(studio, name)?;
     write(data, studio, &name, content, false, "create")?;
     Ok(MapDoc {
         stamp: stamp(content),
@@ -230,7 +316,7 @@ pub fn save(
 ) -> Result<String, String> {
     validate(content)?;
     let _guard = WriteGuard::take(studio)?;
-    let now = read(studio, name)?;
+    let now = read(studio, name).map_err(|e| e.to_string())?;
     if now.stamp != base {
         return Err("导图在别处改过，已重新读。".into());
     }
@@ -251,50 +337,56 @@ fn reindex(data: &Path, studio: &Studio, paths: &[String]) {
 
 /// 改名：整个文件夹挪过去（不拍快照，日志里记一行）
 pub fn rename(data: &Path, studio: &Studio, name: &str, new: &str) -> Result<String, String> {
-    let (from, new) = (folder(studio, name)?, clean_name(new)?);
+    let name = clean_name(name)?;
+    let new = clean_name(new)?;
     if new == name {
         return Ok(new);
     }
-    let to = dir(studio).join(&new);
     let _guard = WriteGuard::take(studio)?;
-    if fs::symlink_metadata(&to).is_ok() {
-        return Err("已经有这个名字的导图。".into());
+    let from = folder(studio, &name)?;
+    let to = dir(studio).join(&new);
+    let doc = read(studio, &name).map_err(|e| e.to_string())?;
+    if let Ok(other) = fs::symlink_metadata(&to) {
+        let same = name.to_lowercase() == new.to_lowercase()
+            && fs::symlink_metadata(&from)
+                .is_ok_and(|m| m.dev() == other.dev() && m.ino() == other.ino());
+        if !same {
+            return Err("已经有这个名字的导图。".into());
+        }
     }
-    fs::rename(&from, &to).map_err(|e| format!("改不了名：{e}"))?;
-    let (old_rel, new_rel) = (
-        format!("Maps/{name}/{CONTENT}"),
-        format!("Maps/{new}/{CONTENT}"),
-    );
-    let hash = fs::read_to_string(to.join(CONTENT))
-        .ok()
-        .map(|t| crate::kb::index::sig(&t));
-    crate::studio_watch::wrote(studio, &old_rel, None);
-    crate::studio_watch::wrote(studio, &new_rel, hash);
+    let mut journal = notes::log::open(studio)?;
     let mut e = entry(&new, "rename")?;
+    let (old_rel, new_rel) = (format!("Maps/{name}/{CONTENT}"), e.path.clone());
+    let hash = Some(crate::kb::index::sig(&doc.content));
     e.hashes = [(old_rel.clone(), None), (new_rel.clone(), hash)]
         .into_iter()
         .collect();
-    let mut journal = notes::log::open(studio)?;
-    notes::log::append(&mut journal, &e)?;
+    fs::rename(&from, &to).map_err(|e| format!("改不了名：{e}"))?;
+    crate::studio_watch::wrote(studio, &old_rel, None);
+    crate::studio_watch::wrote(studio, &new_rel, hash);
+    notes::log::append(&mut journal, &e).map_err(|_| "导图已改名，日志没写成。".to_string())?;
     reindex(data, studio, &[old_rel, new_rel]);
     Ok(new)
 }
 
 /// 删：整个文件夹放进废纸篓
 pub fn remove(data: &Path, studio: &Studio, name: &str) -> Result<(), String> {
-    let path = folder(studio, name)?;
     let _guard = WriteGuard::take(studio)?;
+    let name = clean_name(name)?;
+    let path = folder(studio, &name)?;
     if !path.is_dir() {
         return Ok(());
     }
-    crate::originals::Trash::for_data(data).put(&path)?;
-    let rel = format!("Maps/{name}/{CONTENT}");
-    crate::studio_watch::wrote(studio, &rel, None);
-    let mut e = entry(name, "delete")?;
+    checked(studio, &format!("Maps/{name}/{CONTENT}"), false).map_err(|e| e.to_string())?;
+    let mut journal = notes::log::open(studio)?;
+    let mut e = entry(&name, "delete")?;
+    let rel = e.path.clone();
     e.deleted = true;
     e.hashes = [(rel.clone(), None)].into_iter().collect();
-    let mut journal = notes::log::open(studio)?;
-    notes::log::append(&mut journal, &e)?;
+    crate::originals::Trash::for_data(data).put(&path)?;
+    crate::studio_watch::wrote(studio, &rel, None);
+    notes::log::append(&mut journal, &e)
+        .map_err(|_| "导图已移到废纸篓，日志没写成。".to_string())?;
     reindex(data, studio, &[rel]);
     Ok(())
 }
@@ -306,10 +398,15 @@ pub fn put_image(studio: &Studio, name: &str, bytes: &[u8], ext: &str) -> Result
         return Err("只收 PNG、JPEG、GIF、WebP 的图。".into());
     }
     if bytes.is_empty() || bytes.len() > IMAGE_MAX {
-        return Err("图太大了（最多 20 MB）。".into());
+        return Err("图太大了（最多 20 MiB）。".into());
     }
-    let map = folder(studio, name)?;
-    if !map.join(CONTENT).is_file() {
+    let _guard = WriteGuard::take(studio)?;
+    let name = clean_name(name)?;
+    let map = folder(studio, &name)?;
+    if checked(studio, &format!("Maps/{name}/{CONTENT}"), false)
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
         return Err("这张导图不在了。".into());
     }
     let hex: String = Sha256::digest(bytes)
@@ -319,26 +416,54 @@ pub fn put_image(studio: &Studio, name: &str, bytes: &[u8], ext: &str) -> Result
         .collect();
     let file = format!("{hex}.{ext}");
     let res = map.join(RESOURCES);
-    fs::create_dir_all(&res).map_err(|e| format!("建不了图片文件夹：{e}"))?;
-    let path = res.join(&file);
-    if !path.is_file() {
-        let tmp = res.join(format!(".{file}.tmp"));
-        fs::write(&tmp, bytes)
-            .and_then(|()| fs::rename(&tmp, &path))
-            .map_err(|e| format!("存不了图：{e}"))?;
+    let rel = format!("Maps/{name}/{RESOURCES}");
+    if checked(studio, &rel, true)
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        fs::create_dir(&res).map_err(|e| format!("建不了图片文件夹：{e}"))?;
+    }
+    if checked(studio, &format!("{rel}/{file}"), false)
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        let tmp = res.join(format!(".image-{}", crate::common::new_uid()?));
+        let mut out = File::create_new(&tmp).map_err(|e| format!("存不了图：{e}"))?;
+        if let Err(e) = out
+            .write_all(bytes)
+            .and_then(|()| fs::rename(&tmp, res.join(&file)))
+        {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("存不了图：{e}"));
+        }
     }
     Ok(format!("xap:{RESOURCES}/{file}"))
 }
 
-/// `rl-file://localhost/map-image/<导图名>/<文件>` → `Maps/<导图名>/resources/<文件>`
-pub fn image_path(studio: &Studio, name: &str, file: &str) -> Option<(PathBuf, String)> {
-    let map = folder(studio, name).ok()?;
-    if file.is_empty() || file.starts_with('.') || file.contains(['/', '\\']) {
+/// 图片路径只含实际的相对路径段。
+pub fn open_image(studio: &Studio, name: &str, file: &str) -> Option<(PathBuf, File, String)> {
+    let name = clean_name(name).ok()?;
+    if !file.split('/').all(|part| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && !part.contains(['\\', ':'])
+            && !part.chars().any(char::is_control)
+    }) {
         return None;
     }
     let ext = Path::new(file).extension()?.to_str()?.to_ascii_lowercase();
-    (IMAGE_EXTS.contains(&ext.as_str()) || ext == "svg")
-        .then(|| (map.join(RESOURCES).join(file), ext))
+    if !IMAGE_EXTS.contains(&ext.as_str()) && ext != "svg" {
+        return None;
+    }
+    let rel = format!("Maps/{name}/{RESOURCES}/{file}");
+    let (path, meta) = crate::studio_index::current(studio, &rel).ok()??;
+    let opened = open_checked(&path, &meta).ok()?;
+    Some((path, opened, ext))
+}
+
+#[cfg(test)]
+fn image_path(studio: &Studio, name: &str, file: &str) -> Option<(PathBuf, String)> {
+    open_image(studio, name, file).map(|(path, _, ext)| (path, ext))
 }
 
 // ---- 命令 ----
@@ -350,7 +475,7 @@ pub fn maps_list(state: tauri::State<crate::AppState>) -> Result<Vec<MapInfo>, S
 
 #[tauri::command(async)]
 pub fn map_read(state: tauri::State<crate::AppState>, name: String) -> Result<MapDoc, String> {
-    read(&state.studio(), &name)
+    read(&state.studio(), &name).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -403,12 +528,39 @@ pub fn map_image_put(
                 .and_then(|e| e.to_str())
                 .unwrap_or_default()
                 .to_string();
-            (fs::read(&p).map_err(|e| format!("读不了图：{e}"))?, ext)
+            let f = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&p)
+                .map_err(|e| format!("读不了图：{e}"))?;
+            let meta = f.metadata().map_err(|e| format!("读不了图：{e}"))?;
+            if !meta.is_file() {
+                return Err("请选一张图片文件。".into());
+            }
+            if meta.len() > IMAGE_MAX as u64 {
+                return Err("图太大了（最多 20 MiB）。".into());
+            }
+            let mut bytes = Vec::new();
+            f.take(IMAGE_MAX as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("读不了图：{e}"))?;
+            (bytes, ext)
         }
-        (None, Some(d)) => (
-            crate::common::base64_decode(&d).ok_or("图的数据不对。")?,
-            ext.unwrap_or_default(),
-        ),
+        (None, Some(d)) => {
+            let max_encoded = (IMAGE_MAX * 4).div_ceil(3);
+            if d.bytes()
+                .filter(|b| !b.is_ascii_whitespace() && *b != b'=')
+                .take(max_encoded + 1)
+                .count()
+                > max_encoded
+            {
+                return Err("图太大了（最多 20 MiB）。".into());
+            }
+            (
+                crate::common::base64_decode(&d).ok_or("图的数据不对。")?,
+                ext.unwrap_or_default(),
+            )
+        }
         _ => return Err("没有图。".into()),
     };
     put_image(&state.studio(), &name, &bytes, &ext)

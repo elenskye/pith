@@ -10,7 +10,6 @@ const LOOP: Handbook["loop"] = [
   { id: "split", name: "拆", uses: [{ kind: "tool", id: "update_plan", label: "update_plan" }] },
   { id: "find", name: "找", uses: [{ kind: "tool", id: "kb_search", label: "kb_search" }] },
   { id: "read", name: "读", uses: [{ kind: "tool", id: "kb_read", label: "kb_read" }, { kind: "feature", id: "engine", label: "引擎" }] },
-  { id: "write", name: "写", uses: [{ kind: "tool", id: "word_create", label: "word_create" }] },
   { id: "keep", name: "留", uses: [{ kind: "tool", id: "conversation_read", label: "conversation_read" }] },
 ];
 
@@ -31,7 +30,7 @@ test("six stations sit on the ring: first top-left, last top-right, symmetric, t
 
 test("every station is inside the view", () => {
   const l = layout({ loop: LOOP });
-  assert.deepEqual(l.loop.map((p) => p.key), ["loop:ask", "loop:split", "loop:find", "loop:read", "loop:write", "loop:keep"]);
+  assert.deepEqual(l.loop.map((p) => p.key), ["loop:ask", "loop:split", "loop:find", "loop:read", "loop:keep"]);
   for (const p of l.loop) assert.ok(p.x > 0 && p.x < VIEW.w && p.y > 0 && p.y < VIEW.h);
   assert.ok(l.ring.startsWith("M") && l.arrow.startsWith("M"));
 });

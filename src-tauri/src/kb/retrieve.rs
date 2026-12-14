@@ -82,7 +82,7 @@ pub fn source(c: &Connection, material: i64) -> Result<Source, String> {
     };
     let row = super::files::of_source(c, sk.as_deref(), sr.as_deref())?;
     let local_file = row.is_some();
-    let pdf_file = row.filter(|f| f.format == "pdf" && sk.as_deref() == Some(super::files::SOURCE)).map(|f| f.id);
+    let pdf_file = row.filter(|f| f.format == "pdf" && sk.as_deref() == Some(super::files::SOURCE) && super::files::pdf_current(f)).map(|f| f.id);
     Ok(Source { id: material, uid, kind, title, sub, item, url, translation, file, local_file, pdf_file })
 }
 
@@ -223,9 +223,12 @@ pub fn search_in(db: &impl Db, local: &LocalModels, query: &str, limit: usize, s
     let pool: Vec<Cand> = db.with(|c| {
         let mut partners: HashMap<i64, Option<Partner>> = HashMap::new();
         let mut pool: Vec<Cand> = Vec::new();
+        // 限了范围：对面那本不在范围里的不换过去、也不带它的对照
+        let in_scope = |m: i64| scope.is_none_or(|s| s.contains(&m));
         let mut add = |c: &Connection, id: i64, sim: f32, sem: bool, pool: &mut Vec<Cand>| -> Result<(), String> {
             let Some(p) = passages::get(c, id)? else { return Ok(()) };
-            let pair = pair_of(c, &p, &mut partners)?;
+            let mut pair = pair_of(c, &p, &mut partners)?;
+            pair.retain(|x| in_scope(x.material_id));
             // 译本里找到的：主的换成原著那几段的第一段
             let is_original = partners.get(&p.material_id).and_then(|x| x.as_ref()).is_none_or(|x| x.original);
             let (primary, pair) = if !is_original && !pair.is_empty() {

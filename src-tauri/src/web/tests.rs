@@ -46,10 +46,10 @@ fn a_fetched_page_is_kept_cut_into_numbered_blocks_and_can_be_saved() {
     // 站主在 Finder 里改名、挪走：按内容认回来
     let moved = studio.root.join("Sources/挪过的.html");
     std::fs::rename(&at, &moved).unwrap();
-    assert_eq!(crate::sources::scan(&state, &state.paths.root).unwrap(), (1, 0));
+    assert_eq!(crate::sources::relocate(&state, &state.paths.root, &std::sync::atomic::AtomicBool::new(false)).unwrap().paths.len(), 1);
     assert!(moved.is_file());
     assert_eq!(state.with_db(|c| store::page(c, page)).unwrap().unwrap().path.as_deref(), Some("Sources/挪过的.html"));
-    assert_eq!(crate::sources::scan(&state, &state.paths.root).unwrap(), (0, 0), "第二遍什么都不用找");
+    assert!(crate::sources::relocate(&state, &state.paths.root, &std::sync::atomic::AtomicBool::new(false)).unwrap().paths.is_empty(), "第二遍什么都不用找");
     // 接着读：从某一块起
     let last = blocks.last().unwrap();
     let rest = state.with_db(|c| render(c, page, Some(last.id))).unwrap();

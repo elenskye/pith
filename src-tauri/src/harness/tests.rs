@@ -43,7 +43,7 @@ impl Env for FakeEnv {
     }
 
     fn kb_search(&self, query: &str, _limit: usize, _vision: bool) -> Result<KbFound, String> {
-        Ok(KbFound { text: format!("知识库里和「{query}」最相关的 1 段：\n\n[P7] 《国富论》 · I.iii.1 · 第 121 页\nAs it is the power of exchanging…"), hits: 1, semantic: true, ..Default::default() })
+        Ok(KbFound { text: format!("原文里和「{query}」最相关的 1 段：\n\n[P7] 《国富论》 · I.iii.1 · 第 121 页\nAs it is the power of exchanging…"), hits: 1, semantic: true, ..Default::default() })
     }
 
     fn kb_read(&self, req: &KbRead) -> Result<String, String> {

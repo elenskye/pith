@@ -2,6 +2,7 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type { Field, OutlineItem, Plan, ReadAnnotation } from "@elenskye/engine-pdf-web";
+import type { Rendered } from "@/cite/types";
 
 export type AppInfo = {
   appVersion: string;
@@ -1225,7 +1226,7 @@ export type ChatCommand = "init" | (string & {});
 // ---------- Agent 说明书（2.0.0 第 15 期，设置 › Agent）：都从真的清单取 ----------
 
 /** 研究的循环六站：问 拆 找 读 写 留 */
-export type LoopId = "ask" | "split" | "find" | "read" | "write" | "keep";
+export type LoopId = "ask" | "split" | "find" | "read" | "keep";
 /** 一站靠的一样：工具、App 的功能（如引擎的读工具） */
 export type LoopUse = { kind: "tool" | "feature"; id: string; label: string };
 /** 一个工具：effect 是只读 read、会写 write（改库、改文件、出新文件）、花钱 paid（付费的服务） */
@@ -1386,7 +1387,7 @@ export const api = {
   mapExport: (name: string, format: MapExportFormat, path: string, sheet: number) =>
     invoke<null>("map_export", { name, format, path, sheet }),
   mapImagePut: (name: string, image: MapImageInput) => invoke<string>("map_image_put", { name, ...image }),
-  mapImageUrl: (name: string, file: string) => convertFileSrc(`map-image/${encodeURIComponent(name)}/${file}`, "rl-file"),
+  mapImageUrl: (name: string, file: string) => convertFileSrc(`map-image/${name}/${file}`, "rl-file"),
   mapPickImage: () => open({ title: "插入图片", filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }] }),
   // 对话和原文层
   chatList: () => invoke<ChatSummary[]>("chat_list"),
@@ -1468,6 +1469,8 @@ export const api = {
   /** 一段在它那一页上的框（引用的「在阅读器里打开」亮出这一段） */
   kbPassageMarks: (passage: number) => invoke<KbMarks>("kb_passage_marks", { passage }),
   appInfo: () => invoke<AppInfo>("app_info"),
+  /** 收到 app:flush、登记的存盘都跑完后回 Rust：可以退了 */
+  appFlushed: () => invoke<null>("app_flushed"),
   /** 网页当前样子的截图（换配色的水面扭曲用）：前 12 字节是宽、高、像素排法（u32 小端），后面是像素；只在 macOS 的 App 里有 */
   appSnapshot: () => invoke<ArrayBuffer>("app_snapshot"),
   revealDataDir: () => invoke<void>("app_reveal_data_dir"),
@@ -1599,6 +1602,10 @@ export const api = {
   citeStylesList: () => invoke<CiteStyle[]>("cite_styles_list"),
   citeStyleImport: (path: string) => invoke<ImportedStyle>("cite_style_import", { path }),
   citeStyleRemove: (id: string) => invoke<void>("cite_style_remove", { id }),
+  // 引文排版桥（cite/renderer.ts）：排版器就绪、交回一次排版；用户导入的样式向 Rust 要原文
+  citeRendererReady: () => invoke<void>("cite_renderer_ready"),
+  citeRenderDone: (id: number, result: Rendered | null, error: string | null) => invoke<void>("cite_render_done", { id, result, error }),
+  citeStyleSource: (id: string) => invoke<{ xml: string; lang: string | null }>("cite_style_source", { id }),
   /** 排版 Agent：状态、密钥、月度上限 */
   agentStatus: () => invoke<AgentStatus>("agent_status"),
   agentBudgetSet: (usd: number) => invoke<AgentStatus>("agent_budget_set", { usd }),

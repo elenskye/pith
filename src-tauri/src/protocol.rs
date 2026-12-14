@@ -23,10 +23,11 @@ impl Reply {
 }
 
 /// 找到的文件
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Located {
     pub path: PathBuf,
     pub mime: &'static str,
+    opened: Option<std::fs::File>,
 }
 
 /// 界面用 `convertFileSrc` 拼地址，它把整段 `encodeURIComponent` 过：`kb-image/11` 到这里是 `/kb-image%2F11`。
@@ -79,7 +80,7 @@ pub fn locate_web_image(c: &Connection, studio: &crate::studio::Studio, uri_path
         Ok(None) => Err(Reply::error(404, "找不到这张图")),
         Ok(Some(im)) => match (im.path.is_some(), im.ext.as_deref().and_then(mime_of)) {
             (true, Some(mime)) => match crate::web::store::image_file(c, studio, &im) {
-                Ok(Some(path)) => Ok(Located { path, mime }),
+                Ok(Some(path)) => Ok(Located { path, mime, opened: None }),
                 Ok(None) => Err(Reply::error(404, "这张图的文件不在了")),
                 Err(e) => Err(Reply::error(500, &e)),
             },
@@ -89,17 +90,14 @@ pub fn locate_web_image(c: &Connection, studio: &crate::studio::Studio, uri_path
 }
 
 /// 导图里的图（3.2.0）：`/map-image/<导图名>/<文件>` → `Maps/<导图名>/resources/<文件>`
-pub fn locate_map_image(studio: &crate::studio::Studio, uri_path: &str) -> Option<Result<Located, Reply>> {
+fn locate_map_image(studio: &crate::studio::Studio, uri_path: &str) -> Option<Result<Located, Reply>> {
     let rest = uri_path.trim_start_matches('/').strip_prefix("map-image/")?;
-    let rest = rest.split(['?', '#']).next().unwrap_or_default();
-    let Some((name, file)) = rest.split_once('/') else { return Some(Err(Reply::error(400, "地址不对：应为 rl-file://localhost/map-image/<导图名>/<文件>"))) };
-    Some(match crate::maps::image_path(studio, name, file) {
-        None => Err(Reply::error(400, "地址不对")),
-        Some((path, ext)) => match (path.is_file(), mime_of(&ext)) {
-            (true, Some(mime)) => Ok(Located { path, mime }),
-            _ => Err(Reply::error(404, "找不到这张图")),
-        },
-    })
+    let Some((name, file)) = rest.split_once('/') else {
+        return Some(Err(Reply::error(400, "导图图片地址不对。")));
+    };
+    Some(crate::maps::open_image(studio, name, file)
+        .and_then(|(path, opened, ext)| Some(Located { path, mime: mime_of(&ext)?, opened: Some(opened) }))
+        .ok_or_else(|| Reply::error(404, "找不到这张图。")))
 }
 
 /// 知识库里的图（1.3.0 第 4 期）：`/kb-image/<id>` → 存进来的那张（`kb::images`，PNG、JPEG、GIF、WebP）
@@ -110,7 +108,7 @@ pub fn locate_kb_image(c: &Connection, studio: &crate::studio::Studio, uri_path:
         Err(e) => Err(Reply::error(500, &e)),
         Ok(None) => Err(Reply::error(404, "找不到这张图")),
         Ok(Some((path, ext, _))) => match mime_of(&ext) {
-            Some(mime) => Ok(Located { path, mime }),
+            Some(mime) => Ok(Located { path, mime, opened: None }),
             None => Err(Reply::error(404, "这张图不能显示")),
         },
     })
@@ -125,7 +123,7 @@ pub fn locate_kb_file(c: &Connection, studio: &crate::studio::Studio, uri_path: 
         Ok(None) => Err(Reply::error(404, "原文里没有这份文件")),
         Ok(Some(f)) if f.format != "pdf" => Err(Reply::error(415, "这份不是 PDF")),
         Ok(Some(f)) => match crate::kb::files::stored(c, studio, &f) {
-            Ok(path) => Ok(Located { path, mime: "application/pdf" }),
+            Ok(path) => Ok(Located { path, mime: "application/pdf", opened: None }),
             Err(e) => Err(Reply::error(404, &e)),
         },
     })
@@ -150,7 +148,7 @@ pub fn locate(c: &Connection, studio: &crate::studio::Studio, uri_path: &str) ->
     };
     let mime = mime_of(&ext).ok_or_else(|| Reply::error(415, "这种文件不能在 App 里显示，请用系统程序打开"))?;
     match crate::originals::file(c, studio, id) {
-        Ok(Some(path)) => Ok(Located { path, mime }),
+        Ok(Some(path)) => Ok(Located { path, mime, opened: None }),
         Ok(None) => Err(Reply::error(404, crate::originals::MISSING)),
         Err(e) => Err(Reply::error(500, &e)),
     }
@@ -181,7 +179,11 @@ fn parse_range(h: &str, len: u64) -> Option<Result<(u64, u64), ()>> {
 
 /// 读文件。`head` = 只要头部。
 pub fn read(found: &Located, range: Option<&str>, head: bool) -> Reply {
-    let mut f = match std::fs::File::open(&found.path) {
+    let opened = match &found.opened {
+        Some(f) => f.try_clone(),
+        None => std::fs::File::open(&found.path),
+    };
+    let mut f = match opened {
         Ok(f) => f,
         Err(e) => return Reply::error(500, &format!("读不了这个文件：{e}")),
     };
@@ -273,7 +275,7 @@ mod tests {
         let h = read(&found, None, true);
         assert!(h.body.is_empty() && h.status == 200 && header(&h, "Content-Length") == Some("19"));
         // 查询串、尾斜杠不影响
-        assert_eq!(locate(&c, &st, "/1?x=1").unwrap(), found);
+        assert_eq!(locate(&c, &st, "/1?x=1").unwrap().path, found.path);
     }
 
     #[test]
@@ -322,6 +324,21 @@ mod tests {
         // 编过码的知识库图走到知识库那一支（这张库里没有知识库的表：不是把它当附件 id 报 400）
         assert_ne!(locate_any(&c, &st, "/kb-image%2F11").unwrap_err().status, 400);
         assert_ne!(locate_any(&c, &st, "/kb-file%2F2").unwrap_err().status, 400);
+    }
+
+    #[test]
+    fn reads_encoded_map_image_names_and_nested_resources() {
+        let (c, _dir, st) = setup("protocol-map-image");
+        let folder = st.root.join("Maps/读书/resources/章一");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("图#1? 草.png"), b"image").unwrap();
+        let uri = "/map-image%2F%E8%AF%BB%E4%B9%A6%2F%E7%AB%A0%E4%B8%80%2F%E5%9B%BE%231%3F%20%E8%8D%89.png";
+        let image = locate_any(&c, &st, uri).unwrap();
+        let path = folder.join("图#1? 草.png");
+        std::fs::rename(&path, folder.join("旧.png")).unwrap();
+        std::os::unix::fs::symlink(folder.join("旧.png"), &path).unwrap();
+        assert_eq!(read(&image, None, false).body, b"image");
+        assert_eq!(locate_any(&c, &st, uri).unwrap_err().status, 404);
     }
 
     #[test]

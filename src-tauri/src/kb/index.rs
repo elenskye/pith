@@ -242,6 +242,8 @@ pub struct IndexStatus {
 #[derive(Default)]
 pub struct Indexer {
     running: AtomicBool,
+    /// 在建的时候又有人叫：这一轮做完再取一次清单
+    again: AtomicBool,
     error: Mutex<Option<String>>,
     /// 正在建时的进度（done, total）
     progress: Mutex<(usize, usize)>,
@@ -277,39 +279,101 @@ pub fn start(app: &AppHandle) {
     if local.mode() == Mode::Off || local.model(Svc::Embedding).is_err() {
         return;
     }
-    if ix.running.swap(true, Ordering::SeqCst) {
+    if !ix.claim() {
         return;
     }
     let (app, ix) = (app.clone(), ix.inner().clone());
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
         let never = AtomicBool::new(false);
-        if let Ok(mut e) = ix.error.lock() {
-            *e = None;
-        }
-        let r = index_all(state.inner(), &local, &never, &|done, total| {
-            if let Ok(mut p) = ix.progress.lock() {
-                *p = (done, total);
+        ix.rounds(|| {
+            if let Ok(mut e) = ix.error.lock() {
+                *e = None;
+            }
+            let r = index_all(state.inner(), &local, &never, &|done, total| {
+                if let Ok(mut p) = ix.progress.lock() {
+                    *p = (done, total);
+                }
+            });
+            match r {
+                Ok(_) => {
+                    if let Ok(m) = local.model(Svc::Embedding)
+                        && let Err(e) = state.with_db(|c| super::align::refine_all(c, &m.vec_tag(), &crate::text::now_iso()))
+                    {
+                        eprintln!("用向量重新对齐失败：{e}");
+                    }
+                    true
+                }
+                Err(e) => {
+                    if let Ok(mut x) = ix.error.lock() {
+                        *x = Some(e);
+                    }
+                    false
+                }
             }
         });
-        match r {
-            Ok(_) => {
-                if let Ok(m) = local.model(Svc::Embedding)
-                    && let Err(e) = state.with_db(|c| super::align::refine_all(c, &m.vec_tag(), &crate::text::now_iso()))
-                {
-                    eprintln!("用向量重新对齐失败：{e}");
-                }
+    });
+}
+
+impl Indexer {
+    /// 没人在建就占下（交回 true）；正在建就记一笔，让它这一轮做完再来一轮
+    fn claim(&self) -> bool {
+        if self.running.swap(true, Ordering::SeqCst) {
+            self.again.store(true, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
+    /// 占下以后一轮一轮建：每轮重新取待补清单；建的时候又有人叫就再来一轮，出错就停
+    fn rounds(&self, mut one: impl FnMut() -> bool) {
+        loop {
+            self.again.store(false, Ordering::SeqCst);
+            let ok = one();
+            if ok && self.again.load(Ordering::SeqCst) {
+                continue;
             }
-            Err(e) => {
-                if let Ok(mut x) = ix.error.lock() {
-                    *x = Some(e);
-                }
+            self.running.store(false, Ordering::SeqCst);
+            // 放手前后刚好有人叫（它看到还在建就走了）：没人接手就接着做
+            if !(ok && self.again.swap(false, Ordering::SeqCst) && !self.running.swap(true, Ordering::SeqCst)) {
+                break;
             }
         }
-        ix.running.store(false, Ordering::SeqCst);
-    });
+    }
 }
 
 pub fn manage(app: &crate::App) {
     app.manage(Arc::new(Indexer::default()));
+}
+
+#[cfg(test)]
+mod rounds_tests {
+    use super::*;
+
+    /// 该修 5：建的时候又放进了新文件（又叫了一次）：这一轮做完再取一次清单
+    #[test]
+    fn a_call_while_running_brings_another_round() {
+        let ix = Indexer::default();
+        assert!(ix.claim());
+        let mut n = 0;
+        ix.rounds(|| {
+            n += 1;
+            if n == 1 {
+                assert!(!ix.claim(), "正在建，不另起");
+            }
+            true
+        });
+        assert_eq!(n, 2);
+        assert!(!ix.running.load(Ordering::SeqCst));
+        // 出错就停，不空转
+        assert!(ix.claim());
+        let mut m = 0;
+        ix.rounds(|| {
+            m += 1;
+            let _ = ix.claim();
+            false
+        });
+        assert_eq!(m, 1);
+        assert!(ix.claim(), "停了以后还能再起");
+    }
 }

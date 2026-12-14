@@ -4,6 +4,7 @@ import { api, type MapHit, type MapSource } from "@/shared/ipc";
 import { Mark } from "@/shared/marks";
 import { Modal } from "@/shared/ui";
 import type { MapEditor } from "./editor";
+import { chipLabel } from "./ops";
 import type { Point } from "./xmind";
 
 export type AttachedSource = { key: string; title: string; number: number };
@@ -12,9 +13,9 @@ export function SourceChips({ books, className, pressed, toggle }: {
   books: AttachedSource[]; className: string; pressed(key: string): boolean; toggle(key: string): void;
 }) {
   return <div className={`tm-source-chips ${className}`}>
-    {books.map(({ key, title, number }) => <button key={key} type="button" data-source={key}
-      className={`pith-tag is-col${pressed(key) ? " is-on" : ""}`} title={title} aria-pressed={pressed(key)} onClick={() => toggle(key)}>
-      <b className="m-n" aria-hidden="true">{number}</b><span>{title}</span>
+    {books.map(({ key, title, number }) => <button key={key} type="button"
+      className={`pith-tag is-col${pressed(key) ? " is-on" : ""}`} aria-label={title} aria-pressed={pressed(key)} onClick={() => toggle(key)}>
+      <b className="m-n" aria-hidden="true">{number}</b><span aria-hidden="true">{chipLabel(title)}</span>
     </button>)}
   </div>;
 }
@@ -57,7 +58,7 @@ export function HangSources({ books, candidates, loading, failed, apply, close }
           const ordered = [...original.filter((key) => chosen.includes(key)), ...chosen.filter((key) => !original.includes(key))];
           if (await apply(ordered)) close();
         } finally { setSaving(false); }
-      }}>{chosen.length ? `挂上 ${chosen.length} 本` : "一本都不挂"}</button>
+      }}>{chosen.length ? `挂上 ${chosen.length} 本` : "不挂"}</button>
     </div>
   </Modal>;
 }

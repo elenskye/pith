@@ -334,7 +334,9 @@ fn xmind_export_writes_metadata_and_manifest_for_maps_made_in_pith() {
     let (_tmp, data, studio) = setup("maps-xmind-new");
     create(&data, &studio, "新图", SHEET).unwrap();
     put_image(&studio, "新图", b"gif", "gif").unwrap();
-    let bytes = package::pack_xmind(&studio.root.join("Maps/新图")).unwrap();
+    let exported = data.join("新图.xmind");
+    package::export(&studio, "新图", "xmind", &exported, 0).unwrap();
+    let bytes = fs::read(exported).unwrap();
     let got = unzip(&bytes);
     assert_eq!(
         String::from_utf8(got["content.json"].clone()).unwrap(),
@@ -488,7 +490,7 @@ fn outlines_carry_the_tree_notes_links_and_markers() {
     assert!(text.contains(r#"<outline text="价格 &amp; &lt;交换&gt; [P7]" _markers="star-purple"/>"#));
     assert!(
         text.contains(
-            r#"<outline text="制针 工场" _note="十八道工序" url="https://example.org"/>"#
+            r#"<outline text="制针 工场" _note="十八道工序" url="https://example.org" _tags="例"/>"#
         )
     );
     let mm = data.join("a.mm");
@@ -509,6 +511,71 @@ fn outlines_carry_the_tree_notes_links_and_markers() {
             && text.contains(r#"<icon BUILTIN="help"/>"#)
             && text.contains(r#"POSITION="right""#)
     );
+}
+
+#[test]
+fn saving_replaces_the_file_in_one_step_and_leaves_no_temporary_files() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let (_tmp, data, studio) = setup("maps-atomic-save");
+    let mut stamp = create(&data, &studio, "甲", SHEET).unwrap().stamp;
+    let target = dir(&studio).join("甲").join(CONTENT);
+    let (stop, missing) = (AtomicBool::new(false), AtomicUsize::new(0));
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !stop.load(Ordering::SeqCst) {
+                if fs::symlink_metadata(&target).is_err() {
+                    missing.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+        for i in 0..12 {
+            let next = SHEET.replace("市场范围", &format!("第 {i} 版"));
+            stamp = save(&data, &studio, "甲", &next, &stamp).unwrap();
+        }
+        stop.store(true, Ordering::SeqCst);
+    });
+    assert_eq!(missing.load(Ordering::SeqCst), 0, "存的时候正本一直在");
+    let leftovers: Vec<_> = fs::read_dir(dir(&studio).join("甲"))
+        .unwrap()
+        .chain(fs::read_dir(studio.root.join(".pith")).unwrap())
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".write-"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+#[test]
+fn outlines_carry_summaries_under_the_parent_of_their_range() {
+    let (_tmp, data, studio) = setup("maps-outline-summary");
+    let content = r#"[{"id":"s","rootTopic":{"id":"r","title":"根","children":{"attached":[{"id":"a","title":"甲","children":{"attached":[{"id":"b","title":"乙"},{"id":"c","title":"丙"}],"summary":[{"id":"x","title":"小结"},{"id":"y","title":"挂空"}]},"summaries":[{"id":"sx","range":"(0,1)","topicId":"x"},{"id":"sy","range":"(5,6)","topicId":"y"}]}],"summary":[{"id":"z","title":"总结"}]},"summaries":[{"id":"sz","range":"(0,0)","topicId":"z"}]}}]"#;
+    create(&data, &studio, "概要", content).unwrap();
+    let md = data.join("s.md");
+    package::export(&studio, "概要", "md", &md, 0).unwrap();
+    assert_eq!(
+        fs::read_to_string(&md).unwrap(),
+        "# 根\n\n## 甲\n\n- 乙\n- 丙\n- 小结\n\n## 总结\n"
+    );
+    let opml = data.join("s.opml");
+    package::export(&studio, "概要", "opml", &opml, 0).unwrap();
+    let text = fs::read_to_string(&opml).unwrap();
+    let doc = roxmltree::Document::parse(&text).unwrap();
+    let texts: Vec<_> = doc
+        .descendants()
+        .filter_map(|n| n.attribute("text"))
+        .collect();
+    assert_eq!(texts, ["根", "甲", "乙", "丙", "小结", "总结"]);
+    let mm = data.join("s.mm");
+    package::export(&studio, "概要", "mm", &mm, 0).unwrap();
+    let text = fs::read_to_string(&mm).unwrap();
+    let doc = roxmltree::Document::parse(&text).unwrap();
+    let nodes: Vec<_> = doc
+        .descendants()
+        .filter(|n| n.has_tag_name("node"))
+        .map(|n| n.attribute("TEXT").unwrap())
+        .collect();
+    assert_eq!(nodes, ["根", "甲", "乙", "丙", "小结", "总结"]);
 }
 
 /// 站主的真图（`local/xmind/`，不进 Git）：导入再导出，每个文件逐字节一样。手动跑：
@@ -631,9 +698,9 @@ fn markdown_errors_come_back_with_line_numbers_and_nothing_changes() {
     let errors = markdown::merge(sheet, bad).unwrap_err();
     assert!(errors.iter().any(|e| e.starts_with("第 7 行") && e.contains("杂项")), "{errors:?}");
     let errors = markdown::merge(sheet, &bad.replace("## 杂项\n", "")).unwrap_err();
-    assert!(errors.iter().any(|e| e.starts_with("第 2 行") && e.contains("^nope00")), "{errors:?}");
     assert!(errors.iter().any(|e| e.starts_with("第 4 行") && e.contains("两次")), "{errors:?}");
-    assert!(errors.iter().any(|e| e.starts_with("第 6 行") && e.contains("^gone00")), "{errors:?}");
+    let errors = markdown::merge(sheet, &bad.replace("## 杂项\n", "").replace("- 又一个 ^a66666\n", "")).unwrap_err();
+    assert!(errors.iter().any(|e| e.starts_with("第 5 行") && e.contains("^gone00")), "{errors:?}");
 }
 
 #[test]
@@ -669,8 +736,8 @@ fn json_patch_rejects_the_whole_list_and_returns_the_bad_op() {
     assert!(!text.contains("rel88888") && !text.contains("detached"), "{text}");
     // 游离的挪成附着：位置记到 pith.position
     assert!(text.contains(r#""title":"札记","pith":{"position":{"x":5,"y":6}}"#), "{text}");
-    // 「效率」挪走以后分工下面只剩一个，概要和外框的范围 (0,1) 不成立了：拿掉
-    assert!(!text.contains("(0,1)") && !text.contains("c4444444"), "{text}");
+    // 「效率」挪走以后分工下面只剩一个：概要和外框的范围缩到剩下的那个 (0,0)，概要留着
+    assert!(!text.contains("(0,1)") && text.contains(r#""range":"(0,0)""#) && text.contains("c4444444"), "{text}");
 }
 
 #[test]
@@ -681,9 +748,9 @@ fn agent_edits_are_written_logged_and_undoable() {
     let (_tmp, data, studio) = setup("maps-agent");
     let doc = create(&data, &studio, "国富论", &rich().dump()).unwrap();
     let ops: Vec<serde_json::Value> = serde_json::from_str(r#"[{"op":"set","topic":"a11111","field":"folded","value":true},{"op":"remove","topic":"nope00"}]"#).unwrap();
-    assert!(matches!(agent::patch(&data, &studio, "国富论", None, &ops, "claude-ai"), Err(agent::PatchError::Rejected(e)) if e.len() == 1 && e[0].index == 1));
+    assert!(matches!(agent::patch(&data, &studio, agent::Target { name: "国富论", sheet: None, rev: None }, &ops, "claude-ai"), Err(agent::PatchError::Rejected(e)) if e.len() == 1 && e[0].index == 1));
     assert_eq!(read(&studio, "国富论").unwrap().content, doc.content, "整单不要：一个字都没写");
-    assert!(agent::patch(&data, &studio, "国富论", None, &ops[..1], "claude-ai").unwrap());
+    assert!(agent::patch(&data, &studio, agent::Target { name: "国富论", sheet: None, rev: None }, &ops[..1], "claude-ai").unwrap());
     assert!(read(&studio, "国富论").unwrap().content.contains(r#""branch":"folded""#));
     let rows = log_list(&studio, 10).unwrap();
     assert_eq!((rows[0].entry.action.as_str(), rows[0].entry.client.as_str()), ("edit", "claude-ai"));
@@ -691,16 +758,339 @@ fn agent_edits_are_written_logged_and_undoable() {
     assert_eq!(read(&studio, "国富论").unwrap().content, doc.content);
 
     // Markdown：没改不写；改了写
-    let md = agent::read(&studio, "国富论", None).unwrap().markdown;
-    assert_eq!(agent::edit(&data, &studio, "国富论", None, &md, "codex").unwrap(), (agent::Changes::default(), false));
+    let sheet = agent::read(&studio, "国富论", None).unwrap();
+    let md = sheet.markdown;
+    assert_eq!(agent::edit(&data, &studio, agent::Target { name: "国富论", sheet: None, rev: Some(&sheet.rev) }, &md, "codex").unwrap(), (agent::Changes::default(), false));
     assert_eq!(log_list(&studio, 10).unwrap().len(), rows.len() + 1);
-    let (c, _) = agent::edit(&data, &studio, "国富论", None, &md.replace("- 市场 ^a66666", "- 市场 ^a66666\n  - 价格 [P9]"), "codex").unwrap();
+    let (c, _) = agent::edit(&data, &studio, agent::Target { name: "国富论", sheet: None, rev: Some(&sheet.rev) }, &md.replace("- 市场 ^a66666", "- 市场 ^a66666\n  - 价格 [P9]"), "codex").unwrap();
     assert_eq!(c.added, 1);
     assert!(read(&studio, "国富论").unwrap().content.contains(r#""title":"价格","pith":{"refs":["P9"]}"#));
     assert!(agent::read(&studio, "国富论", Some(2)).is_err());
 
-    let name = agent::create(&data, &studio, "国富论", "# 抽样\n- 分层\n", Some("fish"), "codex").unwrap();
+    let (name, counts) = agent::create(&data, &studio, "国富论", "# 抽样\n- 分层\n", Some("fish"), Some("branches"), "codex").unwrap();
+    assert_eq!(counts.added, 1);
     assert_eq!(name, "国富论 2");
     let made = read(&studio, &name).unwrap().content;
     assert!(made.contains("org.xmind.ui.fishbone.leftHeaded") && made.contains(r#""title":"分层""#), "{made}");
+}
+
+#[test]
+fn audit_map_paths_and_names() {
+    use std::os::unix::fs::symlink;
+
+    let (_tmp, data, studio) = setup("maps-audit-path");
+    let outside = data.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join(CONTENT), SHEET).unwrap();
+    fs::write(outside.join("图.png"), b"image").unwrap();
+    let maps = dir(&studio);
+    fs::create_dir_all(&maps).unwrap();
+    symlink(&outside, maps.join("链接")).unwrap();
+    assert!(read(&studio, "链接").is_err());
+    let doc = create(&data, &studio, "Book", SHEET).unwrap();
+    let folder = maps.join(&doc.name);
+    symlink(&outside, folder.join(RESOURCES)).unwrap();
+    assert!(put_image(&studio, "Book", b"image", "png").is_err());
+    assert!(image_path(&studio, "Book", "图.png").is_none());
+    fs::remove_file(folder.join(RESOURCES)).unwrap();
+    fs::remove_file(folder.join(CONTENT)).unwrap();
+    symlink(outside.join(CONTENT), folder.join(CONTENT)).unwrap();
+    assert!(save(&data, &studio, "Book", SHEET, &doc.stamp).is_err());
+    assert!(package::export(&studio, "Book", "xmind", &data.join("out"), 0).is_err());
+    assert_eq!(clean_name("\u{1} 甲 \u{1}").unwrap(), "甲");
+    let long = "长".repeat(80);
+    create(&data, &studio, &long, SHEET).unwrap();
+    let second = create(&data, &studio, &long, SHEET).unwrap();
+    assert_eq!(second.name, format!("{} 2", "长".repeat(78)));
+    let book = create(&data, &studio, "Book", SHEET).unwrap();
+    assert_eq!(rename(&data, &studio, &book.name, "book 2").unwrap(), "book 2");
+    fs::rename(&maps, data.join("Maps")).unwrap();
+    symlink(data.join("Maps"), &maps).unwrap();
+    assert!(create(&data, &studio, "新图", SHEET).is_err());
+}
+
+#[test]
+fn audit_rejects_invalid_topic_trees() {
+    let (_tmp, data, studio) = setup("maps-audit-tree");
+    let doc = create(&data, &studio, "甲", SHEET).unwrap();
+    for bad in [
+        r#""children":{"attached":false}"#,
+        r#""children":{"summary":[5]}"#,
+        r#""children":{"attached":[{"id":"r"}]}"#,
+        r#""children":{"attached":[{"id":""}]}"#,
+        r#""summaries":[{"id":"s","topicId":"missing"}]"#,
+    ] {
+        let content = format!(r#"[{{"id":"s","rootTopic":{{"id":"r",{bad}}}}}]"#);
+        assert!(save(&data, &studio, "甲", &content, &doc.stamp).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn audit_import_undo_removes_the_whole_map_and_cleans_staging() {
+    if !undo::git_for_tests() {
+        return;
+    }
+    let (_tmp, data, studio) = setup("maps-audit-import-undo");
+    let stage = dir(&studio).join(".import-abandoned");
+    fs::create_dir_all(&stage).unwrap();
+    let src = zen_file(data.parent().unwrap(), "鱼骨.xmind");
+    let rows = package::import(&data, &studio, &[src]);
+    assert_eq!(rows[0].error, None);
+    assert!(!stage.exists());
+    let rows = log_list(&studio, 1).unwrap();
+    assert!(rows[0].can_undo);
+    log_undo(&data, &studio, &rows[0].entry.id).unwrap();
+    assert!(!dir(&studio).join("鱼骨").exists());
+
+    // 拍不成快照：和界面存盘一样照样导入，只是撤不了
+    let blocked = data.join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    fs::write(blocked.join("snapshots"), "不能建快照").unwrap();
+    let src = zen_file(data.parent().unwrap(), "鱼骨.xmind");
+    let rows = package::import(&blocked, &studio, &[src]);
+    assert_eq!(rows[0].error, None);
+    assert!(dir(&studio).join(rows[0].name.as_ref().unwrap()).join(CONTENT).is_file());
+    assert!(!log_list(&studio, 1).unwrap()[0].can_undo);
+}
+
+#[test]
+fn audit_markdown_duplicate_ids_and_deep_trees() {
+    let all = rich();
+    let sheet = &all.as_arr().unwrap()[0];
+    assert!(markdown::merge(sheet, "# 国富论\n- 撞中心 ^root-0\n").is_err());
+    let md = markdown::render(sheet);
+    let line = md.lines().find(|l| l.contains(" -> ")).unwrap();
+    assert!(markdown::merge(sheet, &format!("{md}{line}\n")).is_err());
+    let mut deep = String::from("# 深\n");
+    for i in 0..super::MAX_DEPTH - 1 {
+        deep.push_str(&format!("{}- 子\n", "  ".repeat(i)));
+    }
+    let (deepest, _) = markdown::merge(sheet, &deep).unwrap();
+    validate(&ojson::Json::Arr(vec![deepest]).dump()).unwrap();
+    deep.push_str(&format!("{}- 超限\n", "  ".repeat(super::MAX_DEPTH - 1)));
+    assert!(markdown::merge(sheet, &deep).is_err());
+}
+
+#[test]
+fn audit_markdown_literals_notes_and_new_references() {
+    let sheet = ojson::Json::parse(r##"
+        {"rootTopic":{"id":"root","title":"# - > 式 [P12] <br> ^abc123",
+        "attributedTitle":[{"text":"字"}],
+        "notes":{"plain":{"content":"首行  \n 第二行 "},"realHTML":{"content":"原样"}}}}
+    "##).unwrap();
+    let md = markdown::render(&sheet);
+    let (back, changes) = markdown::merge(&sheet, &md).unwrap();
+    assert_eq!(back, sheet);
+    assert_eq!(changes, markdown::Changes::default());
+    let (back, _) = markdown::merge(&sheet, &md.replace("式", "算式")).unwrap();
+    let root = back.get("rootTopic").unwrap();
+    assert_eq!(tree::title(root), "# - > 算式 [P12] <br> ^abc123");
+    assert!(root.get("attributedTitle").is_none());
+    let md = "# 根\n- 甲 ^a\n- 乙 ^b\n## 概要\n- ^a..^b 总结 ^s\n## 外框\n- ^a..^b 外\n## 联系线\n- ^a -> ^s 线\n";
+    let (fresh, _) = markdown::merge(&sheet, md).unwrap();
+    assert_eq!(markdown::merge(&fresh, &markdown::render(&fresh)).unwrap().0, fresh);
+}
+
+#[test]
+fn audit_patch_move_and_validation() {
+    let all = rich();
+    let sheet = &all.as_arr().unwrap()[0];
+    let moved = patch::apply(sheet, &[serde_json::json!({
+        "op": "move", "topic": "b22222", "to": "a11111", "index": 0
+    })]).unwrap();
+    assert_eq!(&moved, sheet);
+    for op in [
+        serde_json::json!({"op":"set","topic":"a11111","field":"style.fo:font-size","value":"18pxpt"}),
+        serde_json::json!({"op":"set","topic":"a11111","field":"style.shape-class","value":"org.xmind.topicShape.typo"}),
+        serde_json::json!({"op":"add","topic":"a11111","value":{"title":"甲"},"kind":1}),
+        serde_json::json!({"op":"add","topic":"a11111","value":{"title":"甲"},"id":1}),
+        serde_json::json!({"op":"add","topic":"a11111","value":{"title":"甲"},"id":"sum-rec"}),
+    ] {
+        assert!(patch::apply(sheet, std::slice::from_ref(&op)).is_err(), "{op}");
+    }
+    // 真图里出现过的值都收
+    for (field, value) in [
+        ("style.border-line-width", serde_json::json!("0pt")),
+        ("style.line-width", serde_json::json!(0)),
+        ("style.line-pattern", serde_json::json!("handdrawn-solid")),
+        ("style.border-line-pattern", serde_json::json!("handdrawn-dash")),
+        ("style.line-class", serde_json::json!("org.xmind.branchConnection.roundedfold")),
+        ("style.shape-class", serde_json::json!("org.xmind.topicShape.singlebreakangle")),
+    ] {
+        let op = serde_json::json!({"op":"set","topic":"a11111","field":field,"value":value});
+        assert!(patch::apply(sheet, std::slice::from_ref(&op)).is_ok(), "{op}");
+    }
+    let op = serde_json::json!({"op":"set","topic":"a11111","field":"style.fo:font-size","value":"0pt"});
+    assert!(patch::apply(sheet, std::slice::from_ref(&op)).is_err());
+    let aliases = tree::aliases(&["abc de".to_string(), "abc_de".to_string()].into_iter().collect());
+    assert_ne!(aliases["abc de"], aliases["abc_de"]);
+}
+
+#[test]
+fn audit_agent_revision_is_checked_and_snapshot_is_required() {
+    let (_tmp, data, studio) = setup("maps-audit-rev");
+    let content = format!("{},{}]", SHEET.trim_end_matches(']'), SHEET.trim_matches(['[', ']']).replace("s1", "s2"));
+    let doc = create(&data, &studio, "读书", &content).unwrap();
+    let first = agent::read(&studio, "读书", Some(1)).unwrap();
+    let target = |sheet, rev| agent::Target { name: "读书", sheet: Some(sheet), rev };
+    assert!(matches!(
+        agent::edit(&data, &studio, target(2, Some(&first.rev)), &first.markdown, "codex"),
+        Err(agent::EditError::Change(agent::ChangeError::Stale))
+    ));
+    assert!(agent::edit(&data, &studio, target(1, None), &first.markdown, "codex").is_err());
+    let edited = content.replace("范围", "例子");
+    save(&data, &studio, "读书", &edited, &doc.stamp).unwrap();
+    assert!(matches!(
+        agent::edit(&data, &studio, target(1, Some(&first.rev)), &first.markdown, "codex"),
+        Err(agent::EditError::Change(agent::ChangeError::Stale))
+    ));
+    let ops = [serde_json::json!({"op":"set","topic":"r1","field":"title","value":"新字"})];
+    assert!(matches!(
+        agent::patch(&data, &studio, target(1, Some(&first.rev)), &ops, "codex"),
+        Err(agent::PatchError::Change(agent::ChangeError::Stale))
+    ));
+    let blocked = data.join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    fs::write(blocked.join("snapshots"), "不能建快照").unwrap();
+    assert!(agent::patch(&blocked, &studio, target(1, None), &ops, "codex").is_err());
+    assert_eq!(read(&studio, "读书").unwrap().content, edited);
+    assert!(save(&blocked, &studio, "读书", &content, &stamp(&edited)).is_ok());
+}
+
+#[test]
+fn audit_zip_names_and_entry_limit() {
+    use std::io::Write as _;
+
+    let (_tmp, data, studio) = setup("maps-audit-zip");
+    let path = data.join("包.xmind");
+    for (a, b) in [("resources/A.png", "resources/a.png"), ("A/图.png", "a/别图.png")] {
+        fs::write(&path, zip_of(&[(CONTENT, ZEN.as_bytes()), (a, b"a"), (b, b"b")])).unwrap();
+        assert!(package::import(&data, &studio, std::slice::from_ref(&path))[0].error.is_some());
+    }
+    let mut duplicate = zip_of(&[(CONTENT, ZEN.as_bytes()), ("AA.png", b"a"), ("BB.png", b"b")]);
+    for i in (0..duplicate.len()).filter(|&i| duplicate[i..].starts_with(b"BB.png")).collect::<Vec<_>>() {
+        duplicate[i..i + 2].copy_from_slice(b"AA");
+    }
+    fs::write(&path, duplicate).unwrap();
+    assert!(package::import(&data, &studio, std::slice::from_ref(&path))[0].error.is_some());
+
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opt = zip::write::SimpleFileOptions::default();
+    writer.start_file(CONTENT, opt).unwrap();
+    writer.write_all(ZEN.as_bytes()).unwrap();
+    writer.add_symlink("resources/link.png", "aa.svg", opt).unwrap();
+    for file in ["__macosx/test.png", "folder/../test.png", "/test.png"] {
+        writer.start_file(file, opt).unwrap();
+        writer.write_all(b"image").unwrap();
+    }
+    fs::write(&path, writer.finish().unwrap().into_inner()).unwrap();
+    let rows = package::import(&data, &studio, std::slice::from_ref(&path));
+    assert_eq!(rows[0].error, None);
+    let installed = dir(&studio).join("包");
+    assert_eq!(fs::read_dir(installed).unwrap().count(), 1);
+
+    let mut large = zip_of(&[(CONTENT, ZEN.as_bytes()), ("resource.png", b"small")]);
+    // 用 ZIP 的声明大小触发上限，无需实际生成大文件。
+    let central = large.windows(4).rposition(|b| b == b"PK\x01\x02").unwrap();
+    let size = (201_u32 * 1024 * 1024).to_le_bytes();
+    large[central + 24..central + 28].copy_from_slice(&size);
+    let local = large.windows(4).rposition(|b| b == b"PK\x03\x04").unwrap();
+    large[local + 22..local + 26].copy_from_slice(&size);
+    fs::write(&path, large).unwrap();
+    let rows = package::import(&data, &studio, &[path]);
+    assert!(rows[0].error.as_deref().unwrap().contains("200 MiB"));
+    assert!(!dir(&studio).join("包 2").exists());
+}
+
+#[test]
+fn audit_xmind8_image_names_and_namespaces() {
+    let (_tmp, data, studio) = setup("maps-audit-old-pictures");
+    let xml = XMIND8
+        .replace("<sheet id=\"s8\">", "<sheet id=\"s8\" xmlns:ext=\"urn:example\"><ext:topic id=\"wrong\"/>")
+        .replace("attachments/pic.png", "attachments/a/pic.png")
+        .replace("<title>乙</title>", "<title>乙</title><xhtml:img xhtml:src=\"xap:attachments/b/pic.png\"/>")
+        .replace("<title>游离</title>", "<title>游离</title><xhtml:img xhtml:src=\"xap:attachments/missing.png\"/>");
+    let src = data.join("旧图.xmind");
+    fs::write(&src, zip_of(&[
+        ("content.xml", xml.as_bytes()),
+        ("attachments/a/pic.png", b"first"),
+        ("attachments/b/pic.png", b"second"),
+    ])).unwrap();
+    let result = package::import(&data, &studio, &[src]);
+    assert_eq!(result[0].error, None);
+    assert!(result[0].missing.contains(&"图片 1 张".to_string()));
+    let doc = read(&studio, "旧图").unwrap();
+    assert!(!doc.content.contains("wrong"));
+    assert!(doc.content.contains("xap:resources/pic.png"));
+    assert!(doc.content.contains("xap:resources/pic 2.png"));
+    let res = dir(&studio).join("旧图/resources");
+    assert_eq!(fs::read(res.join("pic.png")).unwrap(), b"first");
+    assert_eq!(fs::read(res.join("pic 2.png")).unwrap(), b"second");
+}
+
+#[test]
+fn audit_preserves_unprojected_records_and_converts_positions() {
+    let all = rich();
+    let mut sheet = all.as_arr().unwrap()[0].clone();
+    let root = sheet.get_mut("rootTopic").unwrap();
+    let detached = tree::find_mut(root, "d7777777").unwrap();
+    detached.set("boundaries", ojson::Json::parse(r#"[{"id":"hidden","range":"other","title":"保留"}]"#).unwrap());
+    let mut rels = tree::entries(&sheet, "relationships").to_vec();
+    rels.push(ojson::Json::parse(r#"{"id":"hidden-link","vendor":true}"#).unwrap());
+    sheet.set("relationships", ojson::Json::Arr(rels));
+    let md = markdown::render(&sheet);
+    assert_eq!(markdown::merge(&sheet, &md).unwrap().0, sheet);
+    let md = md.replace("## 游离\n- 札记 ^d77777\n", "").replace("- 市场 ^a66666\n", "- 市场 ^a66666\n  - 札记 ^d77777\n");
+    let (mut result, _) = markdown::merge(&sheet, &md).unwrap();
+    let topic = tree::find_mut(result.get_mut("rootTopic").unwrap(), "d7777777").unwrap();
+    assert!(topic.get("position").is_none());
+    assert_eq!(topic.get("pith").unwrap().get("position").unwrap().dump(), r#"{"x":-300,"y":40}"#);
+    assert_eq!(tree::entries(topic, "boundaries").len(), 1);
+}
+
+#[test]
+fn audit_patch_moves_ranges_and_releases_failed_add_ids() {
+    let all = rich();
+    let mut sheet = all.as_arr().unwrap()[0].clone();
+    let mut relations = tree::entries(&sheet, "relationships").to_vec();
+    relations.push(ojson::Json::parse(r#"{"id":"sum-link","end1Id":"c4444444","end2Id":"a6666666"}"#).unwrap());
+    sheet.set("relationships", ojson::Json::Arr(relations));
+    let reversed = patch::apply(&sheet, &[serde_json::json!({"op":"move","topic":"b22222","to":"a11111","index":1})]).unwrap();
+    assert!(reversed.dump().contains(r#""range":"(0,1)""#));
+    assert!(reversed.dump().contains("sum-link"));
+    // 挪走一头：范围缩到剩下的，概要和连着它的联系线都留着
+    let shrunk = patch::apply(&sheet, &[serde_json::json!({"op":"move","topic":"b22222","to":"a66666"})]).unwrap();
+    assert!(shrunk.dump().contains(r#""range":"(0,0)""#) && shrunk.dump().contains("sum-link") && shrunk.dump().contains("c4444444"));
+    // 中间加一个再删掉：范围先撑开、再缩回去
+    let wide = patch::apply(&sheet, &[serde_json::json!({"op":"add","topic":"a11111","id":"mid-topic","index":1,"value":{"title":"中间"}})]).unwrap();
+    assert!(wide.dump().contains(r#""range":"(0,2)""#));
+    let back = patch::apply(&wide, &[serde_json::json!({"op":"remove","topic":"mid-topic"})]).unwrap();
+    assert!(back.dump().contains(r#""range":"(0,1)""#));
+    // 范围里一个都不剩了才拿掉，指着这个概要的联系线一起清
+    let removed = patch::apply(&sheet, &[
+        serde_json::json!({"op":"move","topic":"b22222","to":"a66666"}),
+        serde_json::json!({"op":"remove","topic":"b33333"}),
+    ]).unwrap();
+    assert!(!removed.dump().contains("sum-link"));
+    assert!(!removed.dump().contains("c4444444"));
+    let errors = patch::apply(&sheet, &[
+        serde_json::json!({"op":"add","topic":"a11111","id":"new-id","value":{"title":"字","note":false}}),
+        serde_json::json!({"op":"add","topic":"a11111","id":"new-id","value":{"title":"字"}}),
+    ]).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].index, 0);
+}
+
+#[test]
+fn audit_rename_and_delete_wait_for_the_log_and_export_checks_sheet() {
+    let (_tmp, data, studio) = setup("maps-audit-log");
+    create(&data, &studio, "甲", SHEET).unwrap();
+    assert!(package::export(&studio, "甲", "md", &data.join("不存在.md"), 1).is_err());
+    assert!(!data.join("不存在.md").exists());
+    let log = studio.root.join(".pith/log.jsonl");
+    fs::rename(&log, studio.root.join(".pith/log-backup")).unwrap();
+    fs::create_dir(&log).unwrap();
+    assert!(rename(&data, &studio, "甲", "乙").is_err());
+    assert!(remove(&data, &studio, "甲").is_err());
+    assert!(read(&studio, "甲").is_ok());
 }

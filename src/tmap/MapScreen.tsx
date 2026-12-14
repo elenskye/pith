@@ -7,6 +7,7 @@ import { Modal } from "@/shared/ui";
 import type { MapContext, MapEditor, MapHit } from "./editor";
 import { MapFormat, StructureButtons } from "./MapFormat";
 import { FindPassages, HangSources, SourceChips } from "./MapSources";
+import { fieldEdit } from "./ops";
 import { useMapDocument } from "./source";
 import type { Point } from "./xmind";
 import "@/styles/tmap.css";
@@ -24,10 +25,9 @@ export default function MapScreen() {
   const menuEl = useRef<HTMLDivElement>(null);
   const fieldEl = useRef<HTMLFormElement>(null);
   const pickEl = useRef<HTMLButtonElement>(null);
-  const exportEl = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [field, setField] = useState<Field | null>(null);
-  const [popup, setPopup] = useState<"pick" | "export" | null>(null);
+  const [popup, setPopup] = useState<"pick" | null>(null);
   const [imports, setImports] = useState<ImportRow[] | null>(null);
   const [catalog, setCatalog] = useState<{ candidates: MapSource[]; status: "loading" | "ready" | "failed" }>({ candidates: [], status: "loading" });
   const [catalogRequest, refreshCatalog] = useState(0);
@@ -54,7 +54,12 @@ export default function MapScreen() {
   })) ?? [];
   const hasBooks = !!books.length;
 
-  useLayoutEffect(() => { active.current?.editor.fitIfUnmoved(); }, [side, active]);
+  // 编辑器先建好、格式栏后挂上：换了编辑器或开合格式栏后按新的可见区域再看全一次（刚打开的不带动效）
+  const fitted = useRef<MapEditor | undefined>(undefined);
+  useLayoutEffect(() => {
+    map?.fitIfUnmoved(fitted.current === map);
+    fitted.current = map;
+  }, [side, map]);
 
   useEffect(() => {
     if (!map) return;
@@ -79,8 +84,9 @@ export default function MapScreen() {
     const floating = field ? fieldEl.current : menuEl.current;
     if (!floating) return;
     const position = () => {
-      const trigger = (popup === "pick" ? pickEl.current : popup === "export" ? exportEl.current : null)?.getBoundingClientRect();
-      const at = (field ?? menu)?.at ?? (trigger && { x: trigger.left, y: trigger.bottom + 4 });
+      const trigger = (popup === "pick" ? pickEl.current : null)?.getBoundingClientRect();
+      const gap = parseFloat(getComputedStyle(floating).getPropertyValue("--space-1"));
+      const at = (field ?? menu)?.at ?? (trigger && { x: trigger.left, y: trigger.bottom + gap });
       if (!at) return;
       if (trigger) floating.style.minWidth = `${Math.max(180, trigger.width)}px`;
       const margin = parseFloat(getComputedStyle(floating).getPropertyValue("--tm-menu-inset"));
@@ -121,9 +127,8 @@ export default function MapScreen() {
   const toggleSource = (key: string) => map?.highlightSource(map.highlightedSource === key ? undefined : key);
   const startImport = () => { close(); docs.importMaps(setImports); };
   const closeImport = () => {
-    if (!imports) return;
     setImports(null);
-    docs.finishImport(imports);
+    map?.focus();
   };
   const startExport = (format: MapExportFormat) => { close(); docs.exportMap(format); };
   const editField = (type: Field["type"], value: string) => {
@@ -135,11 +140,11 @@ export default function MapScreen() {
   const submitField = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!field || !map) return;
-    const value = String(new FormData(event.currentTarget).get("value") ?? "");
-    if (field.type === "链接" && !map.setLink(value, field.hit.id)) { setInvalid(true); return; }
-    if (field.type === "备注") map.setNote(value, field.hit.id);
-    if (field.type === "标签") map.setLabels(value.split(/[、\n]/), field.hit.id);
-    if (field.type === "改字") map.setAnnotationTitle(field.hit, value.trim());
+    const value = fieldEdit(field.type, field.value, String(new FormData(event.currentTarget).get("value") ?? ""));
+    if (typeof value === "string" && field.type === "链接" && !map.setLink(value, field.hit.id)) { setInvalid(true); return; }
+    if (typeof value === "string" && field.type === "备注") map.setNote(value, field.hit.id);
+    if (Array.isArray(value)) map.setLabels(value, field.hit.id);
+    if (typeof value === "string" && field.type === "改字") map.setAnnotationTitle(field.hit, value.trim());
     close();
   };
 
@@ -162,7 +167,9 @@ export default function MapScreen() {
       else if (!map.isSummary(topic.uid)) sourceActions.push({ label: "搜原文…", run: action(() => {
         const rect = map.topicRect(topic.uid);
         const stage = el.current?.getBoundingClientRect();
-        if (rect && stage) setFind({ map, uid: topic.uid, title: topic.title, at: { x: rect.right - stage.left + 12, y: rect.top - stage.top - 8 } });
+        const css = el.current && getComputedStyle(el.current);
+        const space = (step: number) => parseFloat(css?.getPropertyValue(`--space-${step}`) ?? "0");
+        if (rect && stage) setFind({ map, uid: topic.uid, title: topic.title, at: { x: rect.right - stage.left + space(3), y: rect.top - stage.top - space(2) } });
       }) });
       if (topic.refs.length) sourceActions.push({ label: "摘掉原文编号", run: action(() => map.clearRefs(topic.uid)) });
     }
@@ -176,9 +183,9 @@ export default function MapScreen() {
         ...(map ? [{ label: "挂原文…", run: openHang }] : []),
       ]];
       if (map) groups.push([
-        { label: "加游离主题", run: action(() => map.addDetached(menu.canvas)) },
+        { label: "游离主题", run: action(() => map.addDetached(menu.canvas)) },
         { label: "改名", run: action(() => setRenaming(true)) },
-        { label: "删掉这张导图", danger: true, run: action(docs.remove) },
+        { label: "删掉导图", danger: true, run: action(docs.remove) },
       ], [{ label: "看全", run: action(() => map.fit()) }]);
     } else if (map && menu.page === "annotation") {
       groups = [[{ label: "改字", run: () => editField("改字", map.annotationTitle(hit) ?? "") }],
@@ -232,7 +239,7 @@ export default function MapScreen() {
     if (event.key === "Escape") {
       if (popup) {
         setPopup(null);
-        (popup === "pick" ? pickEl : exportEl).current?.focus();
+        pickEl.current?.focus();
       } else close();
     } else if (event.key === "ArrowLeft" && menu && (menu.page === "markers" || menu.page === "insert" || menu.page === "export")) {
       setMenu({ ...menu, page: menu.page === "export" ? "blank" : "topic" });
@@ -289,7 +296,7 @@ export default function MapScreen() {
             event.stopPropagation();
           }} />
           : <button ref={pickEl} className={`pith-select pith-select--field${popup === "pick" ? " is-open" : ""}`}
-            aria-haspopup="menu" aria-expanded={popup === "pick"} aria-label={label ? `换一张导图：${label}` : "换一张导图"} title={label || undefined} disabled={busy}
+            aria-haspopup="menu" aria-expanded={popup === "pick"} aria-label={label ? `换一张导图：${label}` : "换一张导图"} disabled={busy}
             onClick={(event) => {
               if (event.detail > 1) return;
               setMenu(null);
@@ -303,14 +310,7 @@ export default function MapScreen() {
               if (event.key === "F2" && name) { event.preventDefault(); setPopup(null); setRenaming(true); }
             }}><span className="pith-select-v tm-pick-name">{label || "导图"}</span><span className="tm-pick-short">导图</span></button>}
         {hasBooks && map && <SourceChips books={books} className="m-chips" pressed={(key) => map.highlightedSource === key} toggle={toggleSource} />}
-        {map && <button type="button" className="pith-tag-add is-btn" aria-label="挂原文" disabled={busy} onClick={openHang}>+</button>}
-        <button className="pith-button pith-button--quiet pith-button--s" disabled={busy} onClick={startImport}>导入 .xmind</button>
-        <button ref={exportEl} className="pith-button pith-button--quiet pith-button--s" disabled={busy || !map}
-          aria-haspopup="menu" aria-expanded={popup === "export"} onClick={() => {
-            setMenu(null);
-            setField(null);
-            setPopup(popup === "export" ? null : "export");
-          }}>导出</button>
+        {map && <button type="button" className="pith-tag-add is-btn" aria-label="挂原文" disabled={busy} onClick={openHang}><Plus size={14} /></button>}
       </div>
       {popup === "pick" && <div key="pick" ref={menuEl} className="pith-menu tm-menu tm-map-list" role="menu" aria-label="换一张导图" onKeyDown={menuKey}>
         {maps.map((item) => {
@@ -329,9 +329,7 @@ export default function MapScreen() {
         })}
         {!!maps.length && <hr className="pith-menu-sep" />}
         <button className="pith-menu-item" role="menuitem" onClick={() => { close(); docs.create(map?.structure ?? "right"); }}>新建</button>
-      </div>}
-      {popup === "export" && <div key="export" ref={menuEl} className="pith-menu tm-menu" role="menu" aria-label="导出" onKeyDown={menuKey}>
-        {formats.map(([format, text]) => <button key={format} className="pith-menu-item" role="menuitem" onClick={() => startExport(format)}>{text}</button>)}
+        <button className="pith-menu-item" role="menuitem" onClick={startImport}>导入 .xmind</button>
       </div>}
       {map && <>
         <button id="m-side-btn" className="pith-iconbtn pith-ink tm-side-btn" aria-label="开合格式侧栏"
@@ -369,13 +367,11 @@ export default function MapScreen() {
           : <input className="pith-field" autoFocus name="value" aria-label={field.type} placeholder={field.type} defaultValue={field.value} aria-invalid={invalid || undefined} onChange={() => setInvalid(false)} />}
       </form>}
       {!busy && find && find.map === map && hasBooks && <FindPassages key={find.uid} map={map} title={find.title}
-        at={find.at} books={books} close={close} pull={(hit) => { if (map.pullPassage(find.uid, hit)) nav.say("拉进来了"); }} />}
+        at={find.at} books={books} close={close} pull={(hit) => { if (map.pullPassage(find.uid, hit)) close(); }} />}
       {!busy && hang && hang === map && <HangSources books={books} candidates={catalog.candidates}
         loading={catalog.status === "loading"} failed={catalog.status === "failed"}
         close={() => { setHang(null); map.focus(); }} apply={async (sources) => {
-          if (!await map.setSources(sources) || active.current?.editor !== map) return false;
-          nav.say(sources.length ? `挂着 ${sources.length} 本` : "没挂原文");
-          return true;
+          return await map.setSources(sources) && active.current?.editor === map;
         }} />}
       {imports && <Modal title="导入清单" width="tm-import-dialog" onClose={closeImport}>
         <div className="tm-import-scroll">
@@ -385,12 +381,11 @@ export default function MapScreen() {
               <th scope="row">{row.name ?? row.file.split(/[/\\]/).at(-1)}</th>
               {row.error ? <td className="tm-import-missing" colSpan={5}>{row.error}</td> : <>
                 <td>{row.topics}</td><td>{row.images}</td><td>{row.relationships}</td><td>{row.summaries + row.boundaries}</td>
-                <td className={row.missing.length ? "tm-import-missing" : undefined}>{row.missing.length ? row.missing.join("、") : "无"}</td>
+                <td className={row.missing.length ? "tm-import-missing" : undefined}>{row.missing.length ? row.missing.join("、") : "—"}</td>
               </>}
             </tr>)}</tbody>
           </table>
         </div>
-        <div className="pith-dialog-acts"><button autoFocus className="pith-button pith-sweep" onClick={closeImport}>好</button></div>
       </Modal>}
     </section>
   );

@@ -8,7 +8,7 @@ export function LocalMai({ graph, uid }: { graph: LocalGraph; uid: string }) {
   const { points, lines, height } = useMemo(() => localLayout(graph), [graph]);
 
   return (
-    <section className="sp-sec mai-rail">
+    <section className="sp-sec">
       <div className="mai-rail-head">
         <b>脉</b>
         <button className="pith-link" onClick={() => nav.openMai({ uid, focus: graph.center, lit: graph.lit, local: graph })}>到脉页看</button>

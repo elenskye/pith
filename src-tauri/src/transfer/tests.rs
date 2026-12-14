@@ -69,7 +69,7 @@ pub(crate) fn rich_library(name: &str) -> Lib {
     let md = studio.abs(rel).unwrap();
     std::fs::create_dir_all(md.parent().unwrap()).unwrap();
     std::fs::write(&md, "# 分工\n\n第一段，讲熟练。\n\n## 市场\n\n第二段，讲市场的范围。\n").unwrap();
-    crate::kb::files::plant(&c, &studio, &crate::kb::files::read(&md, None).unwrap().unwrap(), rel, None, "2026-11-30T10:00:00.000Z").unwrap();
+    crate::kb::files::plant(&c, &studio, &crate::kb::files::read(&md, None).unwrap().unwrap(), rel, None, "2026-11-30T10:00:00.000Z").unwrap().1.done(&studio);
     // 2.0.0 第 2 期：项目、挂的文件夹、第一段对话属于它
     crate::project::tests::sample(&c);
     // 2.0.0 第 10–17 期

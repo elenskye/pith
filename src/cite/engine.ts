@@ -35,8 +35,6 @@ export type HtmlBibliography = {
 
 export type HtmlResult = { citations: Map<string, string>; bibliography: HtmlBibliography | null };
 
-export const PROCESSOR_VERSION: string = CSL.PROCESSOR_VERSION;
-
 /** citeproc 的原始 HTML 输出 */
 export function renderHtml(input: RenderInput): HtmlResult {
   const sys = {

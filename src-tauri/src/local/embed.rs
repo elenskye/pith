@@ -52,13 +52,21 @@ fn request(rt: &LocalModels, agent: &ureq::Agent, model: &ServiceModel, inputs: 
 
 /// 每条文字一个向量（归一化过，余弦就是点积），顺序不变
 pub fn embed(rt: &LocalModels, model: &ServiceModel, texts: &[String], question_task: Option<&str>) -> Result<Vec<Vec<f32>>, String> {
+    embed_within(rt, model, texts, question_task, Duration::from_secs(120))
+}
+
+/// 同上，一次请求最多等 `wait`（激活用：服务卡住不挡发送）
+pub fn embed_within(rt: &LocalModels, model: &ServiceModel, texts: &[String], question_task: Option<&str>, wait: Duration) -> Result<Vec<Vec<f32>>, String> {
+    if wait.is_zero() {
+        return Err("本机的向量服务来不及回答。".into());
+    }
     if rt.is_mock() {
         if texts.iter().any(|t| t.contains(MOCK_FAILURE)) {
             return Err("模拟：本机的向量服务没有就绪。".into());
         }
         return Ok(texts.iter().map(|t| normalized(mock_vector(t))).collect());
     }
-    let agent = LocalModels::agent(Duration::from_secs(120));
+    let agent = LocalModels::agent(wait);
     let mut out = Vec::with_capacity(texts.len());
     for batch in texts.chunks(BATCH) {
         let prep = |t: &String, max: usize| {

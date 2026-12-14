@@ -7,14 +7,14 @@ export type Swatch = BranchColor | "none" | "raised" | "tint";
 export type Background = "page" | "raised" | "tint";
 export type Marker = "symbol-question" | "star-purple";
 type Extra = Record<string, unknown>;
-export type Boundary = Extra & { id: string; range: string; title?: string };
-export type Summary = Extra & { id: string; range: string; topicId: string };
-export type Relationship = Extra & { id: string; end1Id: string; end2Id: string; title?: string; controlPoints?: unknown };
+type Boundary = Extra & { id: string; range: string; title?: string };
+type Summary = Extra & { id: string; range: string; topicId: string };
+type Relationship = Extra & { id: string; end1Id: string; end2Id: string; title?: string; controlPoints?: unknown };
 type Image = Extra & { src: string; width?: number; height?: number };
 type Notes = Extra & { plain?: Extra & { content: string }; realHTML?: Extra & { content: string } };
 type Numbering = { pattern?: string; tiered?: boolean };
-export type TitleRun = Extra & { text: string };
-export type XmindTopic = Extra & {
+type TitleRun = Extra & { text: string };
+type XmindTopic = Extra & {
   id: string; class: "topic"; title: string; structureClass?: string;
   children?: Extra & { attached?: XmindTopic[]; detached?: XmindTopic[]; summary?: XmindTopic[] };
   boundaries?: Boundary[]; summaries?: Summary[]; markers?: (Extra & { markerId: string })[];
@@ -32,11 +32,20 @@ const point = (p?: Point) => p && { x: p.x, y: p.y };
 const placeOf = (raw: XmindTopic, kind: ChildKind) => kind === "detached" ? point(raw.position) : kind === "root" ? undefined : point(raw.pith?.position);
 export type XmindSheet = Extra & {
   id: string; class: "sheet"; title: string; rootTopic: XmindTopic; relationships?: Relationship[];
-  style?: Extra & { properties?: Extra }; topicPositioning?: string;
+  style?: Extra & { properties?: Extra }; topicPositioning?: string; topicOverlapping?: string; theme?: Extra & { centralTopic?: Extra & { properties?: Extra } };
   pith?: Extra & { palette?: MapPalette; line?: Line; background?: Background; compact?: boolean; free?: boolean; sources?: string[] };
 };
 /** 分支自由布局：XMind 记在画布的 `topicPositioning`（free / fixed）；第 6 期存过的 `pith.free` 也认 */
 const sheetFree = (sheet: XmindSheet) => sheet.topicPositioning === undefined ? sheet.pith?.free === true : sheet.topicPositioning === "free";
+/** 主题层叠：画布的 `topicOverlapping: "overlap"`，没有就不层叠 */
+const sheetOverlap = (sheet: XmindSheet) => sheet.topicOverlapping === "overlap";
+const alignKey = "alignment-by-level";
+/** 同级对齐：中心主题样式的 `alignment-by-level`（actived / inactived），没写就看画布主题的中心主题 */
+function sheetAlign(sheet: XmindSheet) {
+  const own = sheet.rootTopic.style?.properties?.[alignKey];
+  return (own === "actived" || own === "inactived" ? own : sheet.theme?.centralTopic?.properties?.[alignKey]) === "actived";
+}
+const balancedMap = "org.xmind.ui.map";
 export const structureClass: Record<Structure, string> = {
   right: "org.xmind.ui.logic.right", left: "org.xmind.ui.logic.left", org: "org.xmind.ui.org-chart.down",
   time: "org.xmind.ui.timeline.through.vertical", brace: "org.xmind.ui.brace.right",
@@ -55,6 +64,13 @@ const styleKeys = {
 } as const satisfies Record<keyof TopicStyle, string>;
 const shapes = { box: "org.xmind.topicShape.roundedRect", pill: "org.xmind.topicShape.ellipserect", line: "org.xmind.topicShape.underline" } as const;
 const lines = { curve: "org.xmind.branchConnection.curve", elbow: "org.xmind.branchConnection.elbow" } as const;
+/** 真 XMind 文件里样式的值一律是字符串，字号、线宽带单位 */
+function styleValue(key: keyof TopicStyle, value: NonNullable<TopicStyle[keyof TopicStyle]>) {
+  if (key === "shape") return shapes[value as keyof typeof shapes];
+  if (key === "line") return lines[value as Line];
+  if (key === "fontSize" || key === "borderWidth" || key === "lineWidth") return `${value}pt`;
+  return String(value);
+}
 
 export type Topic = {
   uid: string; title: string; html?: string; width?: number; image?: Image; note?: string; href?: string;
@@ -67,7 +83,14 @@ export type MapTree = {
   root: Topic; structure: Structure; palette: MapPalette; line: Line; relationships: Relationship[]; sources: string[];
   background?: Background; backgroundColor?: string; compact: boolean; free: boolean;
   variant?: "clockwise" | "anticlockwise" | "rightHeaded" | "through";
+  /** 思维导图不平衡时右边放几枝（XMind 的 `right-number`） */
   rightNumber?: number;
+  /** 自动平衡：思维导图按各枝高度分左右 */
+  balanced: boolean;
+  /** 同级对齐 */
+  align: boolean;
+  /** 主题层叠：分支自由布局里放下时允许压住别的 */
+  overlap: boolean;
 };
 
 export type TopicStyleUpdate = Partial<TopicStyle> & { bold?: boolean; branchColor?: BranchColor | null; branchInk?: string; fillSwatch?: Swatch; borderSwatch?: Swatch };
@@ -78,7 +101,7 @@ export function applyTopicStyle(root: Topic, targets: { topic: Topic; branch: To
     const previousShape = topic.style.shape;
     Object.assign(topic.style, style);
     if (topic === root && style.shape === "line") topic.style.shape = previousShape;
-    if (bold !== undefined && topic !== root) topic.style.fontWeight = bold ? 600 : 400;
+    if (bold !== undefined && topic !== root) topic.style.fontWeight = bold ? "600" : "400";
     if (fillSwatch !== undefined) topic.fill = fillSwatch;
     if (borderSwatch !== undefined) {
       topic.border = borderSwatch;
@@ -231,7 +254,7 @@ export function topicNumber(numbering: Numbering | undefined, index: number, par
 
 function readTopic(raw: XmindTopic, deep: boolean, kind: ChildKind = "root"): Topic {
   return {
-    uid: raw.id, title: raw.title, html: raw.attributedTitle?.length ? runsToHtml(raw.attributedTitle) : undefined,
+    uid: raw.id, title: typeof raw.title === "string" ? raw.title : "", html: raw.attributedTitle?.length ? runsToHtml(raw.attributedTitle) : undefined,
     width: raw.customWidth ?? raw.width, image: raw.image, note: raw.notes?.plain?.content ?? (raw.notes?.realHTML && htmlToTitle(raw.notes.realHTML.content).title), href: raw.href,
     labels: raw.labels ?? [], markers: raw.markers?.map((marker) => marker.markerId) ?? [], refs: raw.pith?.refs ?? [],
     boundaries: raw.boundaries ?? [], summaries: raw.summaries ?? [],
@@ -245,23 +268,27 @@ function readTopic(raw: XmindTopic, deep: boolean, kind: ChildKind = "root"): To
   };
 }
 
-function readStructure(root: XmindTopic): Pick<MapTree, "structure" | "variant" | "rightNumber"> {
+/** 不平衡思维导图的 `right-number`：记在中心主题的扩展里，换成别的结构也留着 */
+function readRightNumber(root: XmindTopic) {
+  const content = root.extensions?.find((extension) => extension.provider === structureClass.map)?.content;
+  const right = Array.isArray(content) ? content.find((item) => item?.name === "right-number")?.content : undefined;
+  const number = typeof right === "number" || (typeof right === "string" && right.trim()) ? Number(right) : NaN;
+  return Number.isInteger(number) && number >= 0 ? number : undefined;
+}
+
+function readStructure(root: XmindTopic): Pick<MapTree, "structure" | "variant" | "rightNumber" | "balanced"> {
   const value = root.structureClass;
+  const rightNumber = readRightNumber(root);
+  const plain = { rightNumber, balanced: false };
   switch (value) {
-    case structureClass.map: {
-      const content = root.extensions?.find((extension) => extension.provider === structureClass.map)?.content;
-      const right = Array.isArray(content) ? content.find((item) => item.name === "right-number")?.content : undefined;
-      const number = typeof right === "number" || (typeof right === "string" && right.trim()) ? Number(right) : NaN;
-      return { structure: "map", rightNumber: Number.isInteger(number) && number >= 0 ? number : undefined };
-    }
-    case "org.xmind.ui.map": return { structure: "map" };
-    case "org.xmind.ui.map.clockwise": return { structure: "map", variant: "clockwise" };
-    case "org.xmind.ui.map.anticlockwise": return { structure: "map", variant: "anticlockwise" };
-    case "org.xmind.ui.fishbone.rightHeaded": return { structure: "fish", variant: "rightHeaded" };
-    case "org.xmind.ui.timeline.through.horizontal": return { structure: "timeline", variant: "through" };
+    case balancedMap: return { structure: "map", rightNumber, balanced: true };
+    case "org.xmind.ui.map.clockwise": return { structure: "map", variant: "clockwise", rightNumber, balanced: true };
+    case "org.xmind.ui.map.anticlockwise": return { structure: "map", variant: "anticlockwise", rightNumber, balanced: true };
+    case "org.xmind.ui.fishbone.rightHeaded": return { structure: "fish", variant: "rightHeaded", ...plain };
+    case "org.xmind.ui.timeline.through.horizontal": return { structure: "timeline", variant: "through", ...plain };
     case "org.xmind.ui.timeline.vertical":
-    case "org.xmind.ui.timeline.vertical.right": return { structure: "time" };
-    default: return { structure: (Object.keys(structureClass) as Structure[]).find((key) => structureClass[key] === value) ?? "right" };
+    case "org.xmind.ui.timeline.vertical.right": return { structure: "time", ...plain };
+    default: return { structure: (Object.keys(structureClass) as Structure[]).find((key) => structureClass[key] === value) ?? "right", ...plain };
   }
 }
 
@@ -276,14 +303,60 @@ export function fromXmind(sheet: XmindSheet): MapTree {
     palette: sheet.pith?.palette === "branches" ? "branches" : "ink",
     line: sheetLine(sheet), relationships: sheet.relationships ?? [], sources: sheet.pith?.sources ?? [],
     background: sheet.pith?.background, backgroundColor: typeof backgroundColor === "string" ? backgroundColor : undefined,
-    compact: sheet.pith?.compact === true, free: sheetFree(sheet) });
+    compact: sheet.pith?.compact === true, free: sheetFree(sheet), align: sheetAlign(sheet), overlap: sheetOverlap(sheet) });
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const childKinds = ["attached", "detached", "summary"] as const;
 
+/** 解析并校验整份正本：每张画布有中心主题，每个主题有 id、子主题是列表；不对就抛「打不开」 */
+export function parseSheets(content: string): XmindSheet[] {
+  let sheets: unknown;
+  try { sheets = JSON.parse(content); } catch { throw "打不开"; }
+  const object = (value: unknown): value is Extra => !!value && typeof value === "object" && !Array.isArray(value);
+  const check = (ok: boolean) => { if (!ok) throw "打不开"; };
+  const topic = (raw: unknown) => {
+    check(object(raw) && typeof raw.id === "string");
+    const { children, ...rest } = raw as Extra;
+    for (const key of ["labels", "markers", "boundaries", "summaries"]) check(rest[key] === undefined || Array.isArray(rest[key]));
+    if (children === undefined) return;
+    check(object(children));
+    for (const kind of childKinds) {
+      const list = (children as Extra)[kind];
+      check(list === undefined || Array.isArray(list));
+      (list as unknown[] | undefined)?.forEach(topic);
+    }
+  };
+  check(Array.isArray(sheets) && sheets.length > 0);
+  for (const sheet of sheets as unknown[]) {
+    check(object(sheet) && object(sheet.rootTopic));
+    topic((sheet as Extra).rootTopic);
+  }
+  return sheets as XmindSheet[];
+}
+
+/** 先按画布 id 找，找不到退回下标，下标也不在就第一张 */
+export function sheetIndex(sheets: XmindSheet[], id: string | undefined, index: number) {
+  const found = id === undefined ? -1 : sheets.findIndex((sheet) => sheet.id === id);
+  return found >= 0 ? found : index >= 0 && index < sheets.length ? index : 0;
+}
+
 export function replaceSheet(sheets: XmindSheet[], index: number, sheet: XmindSheet): XmindSheet[] {
   return sheets.map((item, at) => at === index ? sheet : item);
+}
+
+/** 把右边的枝数写进不平衡思维导图的扩展，别的条目原样 */
+function withRightNumber(extensions: XmindTopic["extensions"], count: number): NonNullable<XmindTopic["extensions"]> {
+  const list = [...extensions ?? []];
+  const entry = { name: "right-number", content: String(count) };
+  const at = list.findIndex((extension) => extension.provider === structureClass.map);
+  if (at < 0) return [...list, { provider: structureClass.map, content: [entry] }];
+  const content: unknown[] = Array.isArray(list[at].content) ? [...list[at].content] : [];
+  const index = content.findIndex((item) => (item as Extra | null)?.name === "right-number");
+  if (index < 0) content.push(entry);
+  else content[index] = { ...content[index] as Extra, content: entry.content };
+  list[at] = { ...list[at], content };
+  return list;
 }
 
 export function toXmind(tree: MapTree, original: XmindSheet): XmindSheet {
@@ -295,7 +368,7 @@ export function toXmind(tree: MapTree, original: XmindSheet): XmindSheet {
     for (const child of childKinds) node.children?.[child]?.forEach((n) => index(n, child));
   };
   index(original.rootTopic, "root");
-  const originalStructure = readStructure(original.rootTopic).structure;
+  const originalStructure = readStructure(original.rootTopic);
   const originalPalette = original.pith?.palette === "branches" ? "branches" : "ink";
   const originalLine = sheetLine(original);
 
@@ -363,19 +436,22 @@ export function toXmind(tree: MapTree, original: XmindSheet): XmindSheet {
       if (Object.keys(pith).length) result.pith = pith;
       else delete result.pith;
     }
-    // 手动位置放在这一种主题该放的地方（附着、游离之间挪过的，从原来那处拿掉）
+    // 手动位置放在这一种主题该放的地方（附着、游离之间挪过的，从原来那处拿掉）；没挪过的原样带回
     const wasDetached = kinds.get(node.uid) === "detached";
-    const xmindAt = kind === "detached" ? node.position : wasDetached ? undefined : point(raw?.position);
-    if (!same(xmindAt, point(raw?.position))) {
-      if (xmindAt) result.position = { ...raw?.position, ...xmindAt };
-      else delete result.position;
-    }
-    const pithAt = kind === "detached" || kind === "root" ? undefined : node.position;
-    if (!same(pithAt, point(result.pith?.position))) {
-      const { position: _, ...pith } = result.pith ?? {};
-      if (pithAt) result.pith = { ...pith, position: pithAt };
-      else if (Object.keys(pith).length) result.pith = pith;
-      else delete result.pith;
+    const crossed = !!raw && wasDetached !== (kind === "detached");
+    if (!raw || crossed || !same(node.position, old?.position)) {
+      const xmindAt = kind === "detached" ? node.position : wasDetached ? undefined : point(raw?.position);
+      if (!same(xmindAt, point(raw?.position))) {
+        if (xmindAt) result.position = { ...raw?.position, ...xmindAt };
+        else delete result.position;
+      }
+      const pithAt = kind === "detached" || kind === "root" ? undefined : node.position;
+      if (!same(pithAt, point(result.pith?.position))) {
+        const { position: _, ...pith } = result.pith ?? {};
+        if (pithAt) result.pith = { ...pith, position: pithAt };
+        else if (Object.keys(pith).length) result.pith = pith;
+        else delete result.pith;
+      }
     }
     const properties = { ...raw?.style?.properties };
     let styleChanged = false;
@@ -384,7 +460,7 @@ export function toXmind(tree: MapTree, original: XmindSheet): XmindSheet {
       if (value === old?.style[key]) continue;
       styleChanged = true;
       if (value === undefined) delete properties[styleKeys[key]];
-      else properties[styleKeys[key]] = key === "shape" ? shapes[value as keyof typeof shapes] : key === "line" ? lines[value as Line] : value;
+      else properties[styleKeys[key]] = styleValue(key, value);
     }
     if (styleChanged) result.style = { ...raw?.style, properties };
     let children = raw?.children;
@@ -404,8 +480,17 @@ export function toXmind(tree: MapTree, original: XmindSheet): XmindSheet {
     return result;
   };
 
-  const root = write(tree.root, "root");
-  const rootTopic = tree.structure === originalStructure ? root : { ...root, structureClass: structureClass[tree.structure] };
+  let rootTopic = write(tree.root, "root");
+  const map = tree.structure === "map";
+  if (tree.structure !== originalStructure.structure || (map && tree.balanced !== originalStructure.balanced)) {
+    rootTopic = { ...rootTopic, structureClass: map && tree.balanced ? balancedMap : structureClass[tree.structure] };
+  }
+  if (map && !tree.balanced && tree.rightNumber !== undefined && tree.rightNumber !== originalStructure.rightNumber) {
+    rootTopic = { ...rootTopic, extensions: withRightNumber(rootTopic.extensions, tree.rightNumber) };
+  }
+  if (tree.align !== sheetAlign(original)) {
+    rootTopic = { ...rootTopic, style: { ...rootTopic.style, properties: { ...rootTopic.style?.properties, [alignKey]: tree.align ? "actived" : "inactived" } } };
+  }
   const result = { ...original, rootTopic };
   if (!same(tree.relationships, original.relationships ?? [])) {
     if (tree.relationships.length) result.relationships = tree.relationships;
@@ -419,6 +504,10 @@ export function toXmind(tree: MapTree, original: XmindSheet): XmindSheet {
     if (tree.background !== original.pith?.background) pith.background = tree.background;
     if (tree.compact !== (original.pith?.compact === true)) pith.compact = tree.compact;
     result.pith = pith;
+  }
+  if (tree.overlap !== sheetOverlap(original)) {
+    if (tree.overlap) result.topicOverlapping = "overlap";
+    else delete result.topicOverlapping;
   }
   if (tree.free !== sheetFree(original)) {
     result.topicPositioning = tree.free ? "free" : "fixed";

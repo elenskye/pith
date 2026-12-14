@@ -12,6 +12,7 @@ import { ReadContext, ReadFileContext } from "@/reader/useRead";
 import { MetadataProvider } from "@/metadata/MetadataProvider";
 import { NavContext, type ChatTarget, type Draft, type LibRequest, type MaiRequest, type Nav, type Screen, type SetSection } from "@/app/nav";
 import { TopBar } from "@/app/TopBar";
+import { flushAll } from "@/app/flush";
 import { History } from "@/app/History";
 import { Palette } from "@/app/Palette";
 import { ChatScreen } from "@/chat/ChatScreen";
@@ -112,6 +113,11 @@ function Shell() {
       openMai: (request) => {
         go("mai");
         setMaiRequest(request);
+      },
+      // 导图页进来时打开「上次打开的图」（tmap/source.ts 的 pith.map.last），先记成这张再进去
+      openMap: (name) => {
+        localStorage.setItem("pith.map.last", JSON.stringify({ name, sheet: 0 }));
+        go("map");
       },
       setSection,
       openSettings: (s) => {
@@ -218,6 +224,8 @@ function Shell() {
   useEffect(() => {
     const offs = [
       listen("studio-changed", () => void qc.invalidateQueries({ queryKey: ["graph"] })),
+      // 原文层对上了 Sources（放进、改过、挪走的原件）：脉页和对话右栏的局部脉重新取
+      listen("source-layer-synced", () => void qc.invalidateQueries({ queryKey: ["graph"] })),
       listen("intake-changed", () => void qc.invalidateQueries({ queryKey: ["intake"] })),
       listen("library-changed", () => {
         for (const k of AFTER_CHANGE) void qc.invalidateQueries({ queryKey: [k] });
@@ -228,6 +236,14 @@ function Shell() {
       for (const off of offs) void off.then((f) => f()).catch(() => {});
     };
   }, [qc]);
+
+  // 退出前 Rust 发 app:flush：登记的存盘都跑完再回话
+  useEffect(() => {
+    const off = listen("app:flush", () => {
+      void flushAll().then(() => api.appFlushed()).catch(() => {});
+    });
+    return () => void off.then((f) => f()).catch(() => {});
+  }, []);
 
   // 文献库附件上「解析成文本」存好后、点「打开书」、⌘K 里点一本书：打开那本书
   useEffect(() => {

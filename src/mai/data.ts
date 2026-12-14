@@ -18,7 +18,7 @@ export type MaiNode = GraphNode & {
 export type MaiEdge = { a: MaiNode; b: MaiNode; kind: GraphEdge["kind"]; ink: number };
 export type Neighbor = { node: MaiNode; edge: MaiEdge };
 
-export function radius(node: GraphNode) {
+function radius(node: GraphNode) {
   return node.kind === "chat" ? 4 : 3 + 1.55 * Math.sqrt(node.edits + node.cited);
 }
 
@@ -57,7 +57,7 @@ export function graphData(graph: Graph) {
   replayOrder(nodes).forEach((key, i) => { byKey.get(key)!.rank = i; });
   return { nodes, byKey, edges, adj };
 }
-export type GraphData = ReturnType<typeof graphData>;
+type GraphData = ReturnType<typeof graphData>;
 
 export function matches(node: MaiNode, query: string) {
   return node.searchTitle.includes(query) || KINDS[node.kind].name === query;
@@ -94,6 +94,14 @@ export function visibleGraph(data: GraphData, kinds: Record<GraphKind, boolean>,
     for (const [node, neighbors] of adj) if (!neighbors.length) adj.delete(node);
   }
   return { nodes: [...adj.keys()], edges, adj };
+}
+
+/** 刷新后按键找回点亮：只留还在、还看得见的命中；中心不在了就让第一个留下的当中心，一个不剩就熄掉 */
+export function keepLight(top: string, hits: string[], byKey: Map<string, MaiNode>, adj: Map<MaiNode, Neighbor[]>) {
+  const kept = [...new Set(hits)].map((key) => byKey.get(key)).filter((n): n is MaiNode => !!n && adj.has(n));
+  const first = byKey.get(top);
+  const center = first && adj.has(first) ? first : kept[0];
+  return center ? { center, hits: kept.map((n) => n.key) } : null;
 }
 
 export type LightReach = { ring: number; at: number; from?: MaiNode; edge?: MaiEdge };

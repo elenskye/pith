@@ -154,10 +154,15 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                 .iter()
                 .find(|example| example.expect.error.is_none())
                 .unwrap();
+            let mut args = example.args.clone();
+            if args["rev"] == "<从 pith_map_read 复制的 rev>" {
+                let read = request(&mut client, "tools/call", json!({"name":"pith_map_read","arguments":{"map":args["map"]}}));
+                args["rev"] = read["result"]["structuredContent"]["rev"].clone();
+            }
             let reply = request(
                 &mut client,
                 "tools/call",
-                json!({"name":spec.name,"arguments":example.args}),
+                json!({"name":spec.name,"arguments":args}),
             );
             let result = &reply["result"];
             assert_eq!(result["isError"], false, "{}: {reply}", spec.name);
@@ -185,7 +190,8 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         assert_eq!(merge.entry.client, "claude-ai");
         assert_eq!(merge.entry.hashes.get("Notes/简单抽样.md"), Some(&None));
         gui.with_db(|c| {
-            let sql = "SELECT count(*) FROM tool_calls WHERE family = 'claude' AND calls = 1 AND last_at IS NOT NULL";
+            // pith_map_read 多调了一次：给 pith_map_edit 的样例取 rev
+            let sql = "SELECT count(*) FROM tool_calls WHERE family = 'claude' AND calls = CASE tool WHEN 'pith_map_read' THEN 2 ELSE 1 END AND last_at IS NOT NULL";
             assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 16);
             Ok(())
         }).unwrap();

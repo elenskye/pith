@@ -34,11 +34,12 @@ fn the_handbook_comes_from_the_real_lists() {
     assert_eq!(hb.stations.iter().map(|s| s.name.as_str()).collect::<String>(), "问拆找读留");
     let engine = crate::engines::catalog();
     for s in &hb.stations {
-        assert!(!s.uses.is_empty(), "{} 一站什么都不靠", s.name);
+        // 「留」等保存的工具接上再列
+        assert_eq!(s.uses.is_empty(), s.id == "keep", "{} 一站", s.name);
         for u in &s.uses {
             match u.kind.as_str() {
                 "tool" => assert!(TOOLS.iter().any(|t| t.name == u.id) || engine.tools.iter().any(|t| t.name() == u.id), "{} 不是工具", u.id),
-                "feature" => assert!(["kb", "engine"].contains(&u.id.as_str())),
+                "feature" => assert_eq!(u.id, "engine"),
                 k => panic!("不认识 {k}"),
             }
         }

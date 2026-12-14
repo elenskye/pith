@@ -231,7 +231,7 @@ pub fn manage(app: &crate::App) {
     index::start(app.handle(), ix);
 }
 
-/// 设置 › 知识库与检索：文献库的 PDF 读到哪了
+/// 设置 › 检索：文献库的 PDF 读到哪了
 #[tauri::command(async)]
 pub fn pdf_index_status(state: tauri::State<crate::AppState>, ix: tauri::State<std::sync::Arc<index::Indexer>>) -> Result<index::Status, String> {
     state.with_db(|c| Ok(ix.status(c)))

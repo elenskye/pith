@@ -1,6 +1,6 @@
 // 排版要的样式与语言文件：内置的打包进 App（来源与版本见 SOURCES.md），第一次排版时才加载；
 // 用户导入的 .csl 在数据目录里，向 Rust 要（依赖样式由 Rust 换成母样式）。
-import { invoke } from "@tauri-apps/api/core";
+import { api } from "@/shared/ipc";
 import type { StyleSource } from "./engine.ts";
 import { builtinStyle, LOCALE_FILES } from "./styles.ts";
 
@@ -10,7 +10,7 @@ const localeFiles = import.meta.glob<string>("./locales/*.xml", { query: "?raw",
 export async function styleSource(id: string): Promise<StyleSource> {
   const s = builtinStyle(id);
   if (!s) {
-    const r = await invoke<{ xml: string; lang: string | null }>("cite_style_source", { id });
+    const r = await api.citeStyleSource(id);
     return { xml: r.xml, lang: r.lang ?? undefined };
   }
   const load = csl[`./csl/${s.file}`];

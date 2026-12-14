@@ -233,7 +233,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             &req,
             &mut |d| {
                 if let Delta::Text(t) = d {
-                    // 上一轮写的留着（跟着交付卡写的回答）：这一轮另起一段
+                    // 上一轮写的留着：这一轮另起一段
                     if !streamed && carry {
                         (ctx.sink)(Event::Text("\n\n".into()));
                     }
@@ -284,8 +284,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             }
             break;
         }
-        // 跟着查、读、算写的是「我查一下」这类过程话：清掉重来；跟着交付卡、问题卡写的是回答本身，留着
-        // （1.1.0 真实验收：DeepSeek 把整篇回答和交付卡写在同一轮，以前被当成过程话丢了）
+        // 跟着查、读、算写的是「我查一下」这类过程话：清掉重来；跟着问题卡写的是回答本身，留着
         let gathering = calls.iter().any(|(_, n, _)| toolbox.gathers(n));
         if streamed && gathering {
             (ctx.sink)(Event::Reset);
@@ -419,7 +418,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
     out
 }
 
-/// 给站主看的回答：最后一次查、读、算以后模型写的文字（跟着交付卡、问题卡写的也算），按顺序连起来；
+/// 给站主看的回答：最后一次查、读、算以后模型写的文字（跟着问题卡写的也算），按顺序连起来；
 /// 一段都没有（比如停在查的中途）就是最后一条有字的
 pub fn answer_text(turns: &[Message], toolbox: &Toolbox) -> String {
     let mut answer: Vec<String> = Vec::new();

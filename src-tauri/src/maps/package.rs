@@ -5,22 +5,25 @@
 //!   XMind 8 的老图（只有 `content.xml`）转成 `content.json`，图挪进 `resources/`，转不过来的列进清单的「没带过来的」；老图只导入。
 //! - 导出：`.xmind` 把文件夹整个装回 zip（`manifest.json` 只在多了图时补上那几项，`metadata.json` 没有才补）；
 //!   `.mm`、OPML、Markdown 只导一张画布（`outline.rs`）。
-//! - 原文件只读；导入经 `notes::commit_files` 写 `content.json`（快照、日志），别的文件先放进隐藏的暂存文件夹再整个挪过去。
+//! - 原文件只读；导入先在 `Maps/.import-…` 暂存里解压并校验，再将整张导图一次挪进 Maps，拍快照并记日志；
+//!   撤回这条日志时整个文件夹进废纸篓。没导完的暂存在下次导入时清掉。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::io::{Read, Write as _};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use super::ojson::Json;
 use serde::Serialize;
-use serde_json::Value;
 
-use super::{CONTENT, RESOURCES, clean_name, dir, validate, write};
+use super::{CONTENT, dir, entry, folder, maps_root, reindex, tree, unique_name, validate};
 use crate::Studio;
-use crate::notes::WriteGuard;
+use crate::notes::{self, LogEntry, WriteGuard};
+use crate::project::undo::{self, Undone};
 
 const MAX_ENTRIES: usize = 20_000;
-const MAX_TOTAL: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_TOTAL: u64 = 1024 * 1024 * 1024;
+const MAX_FILE: u64 = 200 * 1024 * 1024;
 
 #[derive(Debug, Serialize, Default, PartialEq)]
 pub struct ImportRow {
@@ -42,116 +45,113 @@ pub struct ImportRow {
 }
 
 /// 数一份 content.json 里有什么（清单用）
-pub fn tally(sheets: &Value, row: &mut ImportRow) {
-    fn walk(t: &Value, row: &mut ImportRow) {
-        row.topics += 1;
-        row.images += usize::from(t.get("image").is_some());
-        row.summaries += t
-            .get("summaries")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
-        row.boundaries += t
-            .get("boundaries")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
-        if let Some(groups) = t.get("children").and_then(Value::as_object) {
-            for kids in groups.values().filter_map(Value::as_array) {
-                kids.iter().for_each(|k| walk(k, row));
-            }
-        }
-    }
-    for s in sheets.as_array().into_iter().flatten() {
+fn tally(sheets: &Json, row: &mut ImportRow) {
+    for s in sheets.as_arr().into_iter().flatten() {
         row.sheets += 1;
-        row.relationships += s
-            .get("relationships")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
+        row.relationships += tree::entries(s, "relationships").len();
+        let mut topics = Vec::new();
         if let Some(root) = s.get("rootTopic") {
-            walk(root, row);
+            tree::walk(root, &mut topics);
+        }
+        for t in topics {
+            row.topics += 1;
+            row.images += usize::from(t.get("image").is_some());
+            row.summaries += tree::entries(t, "summaries").len();
+            row.boundaries += tree::entries(t, "boundaries").len();
         }
     }
 }
 
-/// 拆出来的一包：正本加别的文件（相对路径 → 字节）
-struct Unpacked {
-    content: String,
-    files: Vec<(String, Vec<u8>)>,
-    missing: Vec<String>,
-}
-
-fn read_zip(path: &Path) -> Result<Unpacked, String> {
+fn unpack(path: &Path, stage: &Path) -> Result<(), String> {
     let f = fs::File::open(path).map_err(|e| format!("打不开：{e}"))?;
     let mut z =
         zip::ZipArchive::new(f).map_err(|_| "不是 .xmind 文件（打不开压缩包）。".to_string())?;
+    if z.has_duplicate_names() {
+        return Err("压缩包有重名文件。".into());
+    }
     if z.len() > MAX_ENTRIES {
         return Err("压缩包里的文件太多。".into());
     }
     let mut total = 0u64;
-    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut names: HashMap<String, (String, bool)> = HashMap::new();
+    let mut declared = BTreeSet::new();
     for i in 0..z.len() {
         let mut e = z.by_index(i).map_err(|e| format!("读不了压缩包：{e}"))?;
-        if e.is_dir() {
+        if e.size() > MAX_FILE {
+            return Err("压缩包有文件超过 200 MiB。".into());
+        }
+        total = total
+            .checked_add(e.size())
+            .filter(|&n| n <= MAX_TOTAL)
+            .ok_or("压缩包解压量超过 1 GiB。")?;
+        if e.is_symlink() {
             continue;
         }
-        // 出不了包的路径才收（`..`、绝对路径、隐藏文件、Mac 的 __MACOSX 都不要）
-        let Some(rel) = e.enclosed_name() else {
+        let raw_path = e.name_raw();
+        let raw_path = raw_path.strip_suffix(b"/").unwrap_or(raw_path);
+        if raw_path.split(|&b| b == b'/').any(|p| {
+            p.is_empty()
+                || p.starts_with(b".")
+                || p.eq_ignore_ascii_case(b"__MACOSX")
+                || p.iter()
+                    .any(|b| matches!(b, b'\\' | b':') || b.is_ascii_control())
+        }) {
             continue;
+        }
+        let raw = e.name().map_err(|_| "压缩包有文件名读不了。")?;
+        let rel = if e.is_dir() {
+            raw.strip_suffix('/').unwrap_or(&raw)
+        } else {
+            &raw
         };
-        let rel: Vec<String> = rel
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect();
-        if rel.is_empty() || rel.iter().any(|p| p.starts_with('.') || p == "__MACOSX") {
+        if rel.split('/').any(|p| {
+            p.is_empty()
+                || p.starts_with('.')
+                || p.eq_ignore_ascii_case("__MACOSX")
+                || p.contains(['\\', ':'])
+                || p.chars().any(char::is_control)
+        }) {
             continue;
         }
-        total += e.size();
-        if total > MAX_TOTAL {
-            return Err("压缩包太大。".into());
+        if !declared.insert(rel.to_lowercase()) {
+            return Err("压缩包有重名文件。".into());
         }
-        let mut bytes = Vec::with_capacity(e.size() as usize);
-        e.read_to_end(&mut bytes)
-            .map_err(|e| format!("读不了压缩包：{e}"))?;
-        entries.push((rel.join("/"), bytes));
+        // 父目录也用排他创建，交给磁盘检查 Unicode 等价名字。
+        let mut prefix = String::new();
+        let mut parts = rel.split('/').peekable();
+        while let Some(part) = parts.next() {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            let is_dir = parts.peek().is_some() || e.is_dir();
+            match names.entry(prefix.to_lowercase()) {
+                std::collections::hash_map::Entry::Occupied(old)
+                    if old.get() != &(prefix.clone(), is_dir) =>
+                {
+                    return Err("压缩包有重名文件。".into());
+                }
+                std::collections::hash_map::Entry::Occupied(_) => {}
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    if is_dir {
+                        fs::create_dir(stage.join(&prefix))
+                            .map_err(|e| format!("建不了暂存文件夹：{e}"))?;
+                    }
+                    slot.insert((prefix.clone(), is_dir));
+                }
+            }
+        }
+        if !e.is_dir() {
+            let size = e.size();
+            let mut file = fs::File::create_new(stage.join(&prefix))
+                .map_err(|e| format!("建不了暂存文件：{e}"))?;
+            if io::copy(&mut e, &mut file).map_err(|e| format!("解不了压缩包：{e}"))? != size
+            {
+                return Err("压缩包里的文件长度不对。".into());
+            }
+        }
     }
-    if let Some(at) = entries.iter().position(|(p, _)| p == CONTENT) {
-        let (_, bytes) = entries.remove(at);
-        let content =
-            String::from_utf8(bytes).map_err(|_| "content.json 不是 UTF-8。".to_string())?;
-        validate(&content)?;
-        return Ok(Unpacked {
-            content,
-            files: entries,
-            missing: Vec::new(),
-        });
-    }
-    let Some(at) = entries.iter().position(|(p, _)| p == "content.xml") else {
-        return Err("压缩包里没有导图（没有 content.json，也没有 content.xml）。".into());
-    };
-    let xml = String::from_utf8(entries[at].1.clone())
-        .map_err(|_| "content.xml 不是 UTF-8。".to_string())?;
-    let old = super::xmind8::convert(&xml, &entries)?;
-    let mut files: Vec<(String, Vec<u8>)> = old.images;
-    files.extend(
-        entries
-            .into_iter()
-            .filter(|(p, _)| p.starts_with("Thumbnails/")),
-    );
-    Ok(Unpacked {
-        content: old.content,
-        files,
-        missing: old.missing,
-    })
-}
-
-fn unique_name(studio: &Studio, base: &str) -> Result<String, String> {
-    let base = clean_name(base)?;
-    let mut name = base.clone();
-    let mut n = 1;
-    while fs::symlink_metadata(dir(studio).join(&name)).is_ok() {
-        n += 1;
-        name = clean_name(&format!("{base} {n}"))?;
-    }
-    Ok(name)
+    Ok(())
 }
 
 /// 文件名去掉 `.xmind`，太长的截到 80 个字
@@ -175,41 +175,133 @@ fn base_name(path: &Path) -> String {
 }
 
 fn import_one(data: &Path, studio: &Studio, path: &Path) -> Result<ImportRow, String> {
-    let pack = read_zip(path)?;
-    let mut row = ImportRow {
-        missing: pack.missing,
-        ..Default::default()
-    };
-    tally(
-        &serde_json::from_str(&pack.content).map_err(|e| e.to_string())?,
-        &mut row,
-    );
     let _guard = WriteGuard::take(studio)?;
-    let name = unique_name(studio, &base_name(path))?;
-    // 先在隐藏的暂存文件夹里放好别的文件，再整个挪成 `Maps/<名>/`，最后经 commit_files 写正本
-    fs::create_dir_all(dir(studio)).map_err(|e| format!("建不了 Maps 文件夹：{e}"))?;
-    let stage = dir(studio).join(format!(".import-{}", crate::common::new_uid()?));
-    let placed = (|| -> Result<(), String> {
-        for (rel, bytes) in &pack.files {
-            let to = stage.join(rel);
-            if let Some(parent) = to.parent() {
-                fs::create_dir_all(parent).map_err(|e| format!("建不了文件夹：{e}"))?;
-            }
-            fs::write(&to, bytes).map_err(|e| format!("写不了 {rel}：{e}"))?;
+    let root = dir(studio);
+    maps_root(studio)?;
+    fs::create_dir_all(&root).map_err(|e| format!("建不了 Maps 文件夹：{e}"))?;
+    for entry in fs::read_dir(&root).map_err(|e| format!("读不了导图列表：{e}"))? {
+        let entry = entry.map_err(|e| format!("读不了导图列表：{e}"))?;
+        if entry.file_name().to_string_lossy().starts_with(".import-")
+            && entry.file_type().is_ok_and(|t| t.is_dir())
+        {
+            fs::remove_dir_all(entry.path()).map_err(|e| format!("清不了导入暂存：{e}"))?;
         }
-        fs::create_dir_all(&stage).map_err(|e| format!("建不了文件夹：{e}"))?;
-        fs::rename(&stage, dir(studio).join(&name)).map_err(|e| format!("放不进 Maps：{e}"))
+    }
+    let name = unique_name(studio, &base_name(path))?;
+    let mut log = entry(&name, "import")?;
+    let stage = root.join(format!(".import-{}.pith-map.tmp", log.id));
+    fs::create_dir(&stage).map_err(|e| format!("建不了导入暂存：{e}"))?;
+    let placed = (|| {
+        let unpacked = stage.join("unpacked");
+        fs::create_dir(&unpacked).map_err(|e| format!("建不了导入暂存：{e}"))?;
+        unpack(path, &unpacked)?;
+        let mut row = ImportRow::default();
+        let pack = if unpacked.join(CONTENT).is_file() {
+            unpacked
+        } else {
+            let xml = fs::read_to_string(unpacked.join("content.xml")).map_err(|e| {
+                if e.kind() == io::ErrorKind::NotFound {
+                    "压缩包里没有导图正本。".into()
+                } else {
+                    format!("读不了 content.xml：{e}")
+                }
+            })?;
+            let converted = stage.join("converted");
+            fs::create_dir(&converted).map_err(|e| format!("建不了导入暂存：{e}"))?;
+            let old =
+                super::xmind8::convert(&xml, &unpacked, &converted, &files_under(&unpacked)?)?;
+            let mut content = fs::File::create_new(converted.join(CONTENT))
+                .map_err(|e| format!("写不了导图正本：{e}"))?;
+            content
+                .write_all(old.content.as_bytes())
+                .map_err(|e| format!("写不了导图正本：{e}"))?;
+            let thumbnails = unpacked.join("Thumbnails");
+            if thumbnails.is_dir() {
+                fs::rename(thumbnails, converted.join("Thumbnails"))
+                    .map_err(|e| format!("带不过来缩略图：{e}"))?;
+            }
+            row.missing = old.missing;
+            converted
+        };
+        let content =
+            fs::read_to_string(pack.join(CONTENT)).map_err(|e| format!("读不了导图正本：{e}"))?;
+        let sheets = validate(&content)?;
+        tally(&sheets, &mut row);
+        let mut journal = notes::log::open(studio)?;
+        // 和界面存盘一样，拍不成快照照样导入，只是日志里撤不了
+        let shot = undo::before_write(data, studio, &root).unwrap_or_else(|e| {
+            eprintln!("导图导入没拍成快照：{e}");
+            None
+        });
+        let target = root.join(&name);
+        fs::rename(pack, &target).map_err(|e| format!("放不进 Maps：{e}"))?;
+        let result: Result<(), String> = (|| {
+            let prefix = format!("{name}/");
+            log.round = shot.as_ref().and_then(|s| s.capture()).filter(|round| {
+                round
+                    .files
+                    .iter()
+                    .any(|f| f.path == format!("{name}/{CONTENT}"))
+                    && round
+                        .files
+                        .iter()
+                        .all(|f| f.kind == "create" && f.path.starts_with(&prefix))
+            });
+            let hash = Some(crate::kb::index::sig(&content));
+            log.hashes.insert(log.path.clone(), hash);
+            notes::log::append(&mut journal, &log)?;
+            crate::studio_watch::wrote(studio, &log.path, hash);
+            reindex(data, studio, &[log.path]);
+            Ok(())
+        })();
+        if result.is_err() {
+            fs::rename(target, stage.join("unpublished"))
+                .map_err(|e| format!("导入失败，撤不回导图文件夹：{e}"))?;
+        }
+        result?;
+        row.name = Some(name);
+        Ok(row)
     })();
-    if let Err(e) = placed {
-        let _ = fs::remove_dir_all(&stage);
-        return Err(e);
+    if let Err(e) = fs::remove_dir_all(&stage) {
+        eprintln!("导入暂存没清掉：{e}");
     }
-    if let Err(e) = write(data, studio, &name, &pack.content, false, "import") {
-        let _ = fs::remove_dir_all(dir(studio).join(&name));
-        return Err(e);
+    placed
+}
+
+pub(crate) fn undo_import(
+    data: &Path,
+    studio: &Studio,
+    log: &LogEntry,
+    round: &undo::Round,
+) -> Result<Undone, String> {
+    let name = log
+        .path
+        .strip_prefix("Maps/")
+        .and_then(|s| s.strip_suffix("/content.json"))
+        .ok_or("导图日志的位置有误。")?;
+    let path = folder(studio, name)?;
+    let root = dir(studio);
+    if !undo::Shadow::dir_of(data, &round.project, &root)
+        .join("HEAD")
+        .is_file()
+    {
+        return Err("导图快照已过期。".into());
     }
-    row.name = Some(name);
-    Ok(row)
+    let shadow = undo::Shadow::open(data, &round.project, &root)?;
+    let current = shadow.tree("before-undo")?;
+    let saved = &round.folders[0];
+    let prefix = format!("{name}/");
+    let drifted: Vec<_> = shadow
+        .round_changes(&saved.after, &current, saved.at)?
+        .into_iter()
+        .filter(|f| f.path.starts_with(&prefix))
+        .map(|f| f.path)
+        .collect();
+    if !drifted.is_empty() {
+        return Ok(Undone::Conflict(drifted));
+    }
+    crate::originals::Trash::for_data(data).put(&path)?;
+    Ok(Undone::Done(round.files.len()))
 }
 
 /// 一次导入几张：每张一行清单，出错的那张写错误、不挡别的
@@ -236,15 +328,16 @@ pub fn import(data: &Path, studio: &Studio, paths: &[PathBuf]) -> Vec<ImportRow>
 /// 文件夹里的文件（相对路径，`/` 分隔），隐藏的不算
 fn files_under(root: &Path) -> Result<Vec<String>, String> {
     fn walk(root: &Path, at: &Path, out: &mut Vec<String>) -> Result<(), String> {
-        for e in fs::read_dir(at)
-            .map_err(|e| format!("读不了导图文件夹：{e}"))?
-            .flatten()
-        {
+        for e in fs::read_dir(at).map_err(|e| format!("读不了导图文件夹：{e}"))? {
+            let e = e.map_err(|e| format!("读不了导图文件夹：{e}"))?;
             let name = e.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') {
                 continue;
             }
             let t = e.file_type().map_err(|e| e.to_string())?;
+            if t.is_symlink() {
+                return Err("导图包里有符号链接。".into());
+            }
             if t.is_dir() {
                 walk(root, &e.path(), out)?;
             } else if t.is_file() {
@@ -288,34 +381,33 @@ fn manifest(old: Option<String>, files: &[String]) -> Result<String, String> {
             .collect();
         return Ok(format!("{{\"file-entries\":{{{}}}}}", entries.join(",")));
     };
-    let v: Value =
-        serde_json::from_str(&old).map_err(|_| "manifest.json 不是 JSON。".to_string())?;
-    let have: BTreeSet<&str> = v
-        .get("file-entries")
-        .and_then(Value::as_object)
-        .map(|m| m.keys().map(String::as_str).collect())
-        .unwrap_or_default();
+    let v = Json::parse(&old).map_err(|_| "manifest.json 不是 JSON。".to_string())?;
+    let entries = v.get("file-entries");
     let add: Vec<String> = want
         .iter()
-        .filter(|f| f.starts_with(&format!("{RESOURCES}/")) && !have.contains(f.as_str()))
-        .map(|f| format!("{}:{{}}", serde_json::to_string(f).unwrap_or_default()))
+        .filter(|f| f.starts_with("resources/") && entries.and_then(|v| v.get(f)).is_none())
+        .map(|f| {
+            format!(
+                "{}:{{}}",
+                serde_json::to_string(f).expect("文件名可写成 JSON")
+            )
+        })
         .collect();
     if add.is_empty() {
         return Ok(old);
     }
-    // `{"file-entries":{ … }}`：在里面那层的 `}` 前补
-    let trimmed = old.trim_end();
-    let inner = trimmed
-        .strip_suffix('}')
-        .map(str::trim_end)
-        .and_then(|s| s.strip_suffix('}'))
-        .ok_or("manifest.json 的写法认不得。")?;
-    let sep = if inner.trim_end().ends_with('{') {
-        ""
-    } else {
-        ","
-    };
-    Ok(format!("{inner}{sep}{}}}}}", add.join(",")))
+    let at = Json::object_end(&old, "file-entries")
+        .ok_or("manifest.json 的 file-entries 必须是对象。")?;
+    let mut text = old;
+    let mut insertion = add.join(",");
+    if entries.is_none() {
+        insertion = format!(r#""file-entries":{{{insertion}}}"#);
+    }
+    if !entries.unwrap_or(&v).is_empty_obj() {
+        insertion.insert(0, ',');
+    }
+    text.insert_str(at, &insertion);
+    Ok(text)
 }
 
 fn metadata() -> String {
@@ -327,13 +419,12 @@ fn metadata() -> String {
 
 /// 写到旁边的临时文件再换过去：中途失败不留半个文件
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let name = path
-        .file_name()
-        .ok_or("导出的位置不对。")?
-        .to_string_lossy()
-        .into_owned();
-    let tmp = path.with_file_name(format!(".{name}.pith-tmp"));
-    fs::write(&tmp, bytes)
+    let tmp = path.with_file_name(format!(
+        ".export-{}.pith-map.tmp",
+        crate::common::new_uid()?
+    ));
+    let mut file = fs::File::create_new(&tmp).map_err(|e| format!("写不了导出的文件：{e}"))?;
+    file.write_all(bytes)
         .and_then(|()| fs::rename(&tmp, path))
         .map_err(|e| {
             let _ = fs::remove_file(&tmp);
@@ -341,16 +432,28 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         })
 }
 
-pub fn pack_xmind(folder: &Path) -> Result<Vec<u8>, String> {
+fn pack_xmind(studio: &Studio, name: &str, folder: &Path) -> Result<Vec<u8>, String> {
     let files = files_under(folder)?;
     if !files.iter().any(|f| f == CONTENT) {
         return Err("这张导图不在了。".into());
     }
-    let read = |f: &str| fs::read(folder.join(f)).map_err(|e| format!("读不了 {f}：{e}"));
-    let man = manifest(
-        fs::read_to_string(folder.join("manifest.json")).ok(),
-        &files,
-    )?;
+    let read = |f: &str| {
+        let rel = format!("Maps/{name}/{f}");
+        let (path, meta) = crate::studio_index::current(studio, &rel)
+            .map_err(|e| format!("读不了 {f}：{e}"))?
+            .ok_or_else(|| format!("找不到 {f}。"))?;
+        super::open_checked(&path, &meta).map_err(|e| format!("读不了 {f}：{e}"))
+    };
+    let man = if files.iter().any(|f| f == "manifest.json") {
+        let mut text = String::new();
+        use std::io::Read as _;
+        read("manifest.json")?
+            .read_to_string(&mut text)
+            .map_err(|e| format!("读不了 manifest.json：{e}"))?;
+        manifest(Some(text), &files)?
+    } else {
+        manifest(None, &files)?
+    };
     let mut order: Vec<String> = vec![CONTENT.into(), "metadata.json".into()];
     order.extend(
         files
@@ -363,14 +466,14 @@ pub fn pack_xmind(folder: &Path) -> Result<Vec<u8>, String> {
     let opt = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
     for f in &order {
-        let bytes = match f.as_str() {
-            "manifest.json" => man.clone().into_bytes(),
-            "metadata.json" if !files.iter().any(|x| x == f) => metadata().into_bytes(),
-            _ => read(f)?,
-        };
         z.start_file(f.as_str(), opt)
             .map_err(|e| format!("打不了包：{e}"))?;
-        z.write_all(&bytes).map_err(|e| format!("打不了包：{e}"))?;
+        match f.as_str() {
+            "manifest.json" => z.write_all(man.as_bytes()),
+            "metadata.json" if !files.iter().any(|x| x == f) => z.write_all(metadata().as_bytes()),
+            _ => io::copy(&mut read(f)?, &mut z).map(|_| ()),
+        }
+        .map_err(|e| format!("打不了包：{e}"))?;
     }
     Ok(z.finish()
         .map_err(|e| format!("打不了包：{e}"))?
@@ -384,20 +487,21 @@ pub fn export(
     path: &Path,
     sheet: usize,
 ) -> Result<(), String> {
-    let folder = super::folder(studio, name)?;
+    let _guard = WriteGuard::take(studio)?;
+    let name = super::clean_name(name)?;
+    let folder = folder(studio, &name)?;
     let bytes = match format {
-        "xmind" => pack_xmind(&folder)?,
+        "xmind" => pack_xmind(studio, &name, &folder)?,
         "mm" | "opml" | "md" => {
-            let doc = super::read(studio, name)?;
-            let v: Value = serde_json::from_str(&doc.content)
-                .map_err(|_| "导图的内容不是 JSON。".to_string())?;
+            let doc = super::read(studio, &name).map_err(|e| e.to_string())?;
+            let v = validate(&doc.content)?;
             let s = v
-                .get(sheet)
-                .or_else(|| v.get(0))
-                .ok_or("这张导图没有画布。")?;
+                .as_arr()
+                .and_then(|sheets| sheets.get(sheet))
+                .ok_or("这张画布不在了。")?;
             match format {
                 "mm" => super::outline::mm(s),
-                "opml" => super::outline::opml(s, name),
+                "opml" => super::outline::opml(s, &name),
                 _ => super::outline::markdown(s),
             }
             .into_bytes()
@@ -405,4 +509,19 @@ pub fn export(
         _ => return Err("不认得这种格式。".into()),
     };
     write_atomic(path, &bytes)
+}
+
+#[cfg(test)]
+#[test]
+fn manifest_inserts_into_the_top_level_file_entries_only() {
+    let files = ["resources/图.png".into()];
+    let old = r#"{"\u0066ile-entries":{"resources/a.png":{}}, "extra":{"file-entries":{}}}  "#;
+    assert_eq!(
+        manifest(Some(old.into()), &files).unwrap(),
+        old.replace("a.png\":{}", "a.png\":{},\"resources/图.png\":{}")
+    );
+    assert_eq!(
+        manifest(Some("{}  ".into()), &files).unwrap(),
+        r#"{"file-entries":{"resources/图.png":{}}}  "#
+    );
 }

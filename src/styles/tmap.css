@@ -10,7 +10,7 @@
   --tm-box-min: 40px;
   --tm-leaf-min: 24px;
   --tm-root-pad: 22px;
-  --tm-root-leading: 12px;
+  --tm-root-leading: var(--space-3);
   --tm-branch-pad: 14px;
   --tm-leaf-pad: 5px;
   --tm-box-pad: var(--space-3);
@@ -61,9 +61,7 @@
   --tm-menu-inset: var(--space-2);
   --tm-edge-inset: var(--space-4);
   --tm-edge-block: 14px;
-  --tm-fit-inline: 24px;
-  --tm-fit-top: 96px;
-  --tm-fit-bottom: 76px;
+  --tm-fit-inline: var(--space-5);
   --tm-action-size: 30px;
   --tm-fit-side: 0px;
   --tm-panel-bottom: calc(var(--space-7) + var(--space-5));
@@ -315,12 +313,14 @@
   font-variant-numeric: tabular-nums;
 }
 .tm-import-table thead th { white-space: nowrap; }
-.tm-import-table :is(th:first-child, td:last-child) { text-align: left; overflow-wrap: anywhere; }
+.tm-import-table :is(th:first-child, th:last-child, td:last-child) { text-align: left; overflow-wrap: anywhere; }
 .tm-import-table tbody th { font-weight: 400; }
-.tm-import-table .tm-import-missing { color: var(--color-coral); font-weight: 700; }
+.tm-import-table .tm-import-missing { color: var(--color-second); font-weight: 700; }
+/* 导图页右下有看全和缩放按钮：提示条挪到按钮上方 */
+:root:has(.tm-actions) .pith-toasts { bottom: calc(var(--space-4) + var(--space-6) + var(--space-2)); }
 
 @media (max-width: 820px) {
-  .tm-stage { --tm-edge-inset: var(--space-3); --tm-edge-block: var(--space-3); --tm-fit-top: 72px; --tm-fit-bottom: 72px; --tm-fit-side: 0px; }
+  .tm-stage { --tm-edge-inset: var(--space-3); --tm-edge-block: var(--space-3); --tm-fit-side: 0px; }
   .tm-pick-name { display: none; }
   .tm-pick-short { display: inline; }
   .m-chips { display: none; }

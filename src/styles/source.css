@@ -21,6 +21,7 @@
 .source-heading h2 { font: 600 var(--text-lead)/1.25 var(--font-serif); overflow-wrap: anywhere; }
 .source-heading p, .source-chapter { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-3); font-size: var(--text-ui); }
 .source-heading p { margin-top: var(--space-1); }
+.source-miss { display: inline-block; margin-left: var(--space-2); vertical-align: middle; }
 .source-actions { flex-wrap: wrap; margin-top: var(--space-2); }
 .source-icon {
   display: inline-grid;
@@ -50,6 +51,7 @@
 .source-page-link { display: inline-flex; align-items: center; gap: var(--space-1); text-align: left; }
 .source-page-link svg { width: var(--space-3); height: var(--space-3); }
 .source-page-link:hover, .source-ref { color: var(--color-accent-text); }
+.source-page-link:disabled { opacity: .4; pointer-events: none; }
 .source-ref:hover { text-decoration: underline; }
 .source-p .source-translation { margin-top: var(--space-2); padding-left: var(--space-3); border-left: 1px solid var(--color-line); }
 .source-table table { width: max-content; min-width: 100%; }

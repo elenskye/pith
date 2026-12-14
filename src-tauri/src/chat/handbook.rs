@@ -1,7 +1,7 @@
 //! Agent 说明书：设置 ›「Agent」那一页的数据。
 //!
 //! 都从真的清单取，不另抄一份：
-//! - 研究的循环六站（问 拆 找 读 写 留）：每站靠什么，写工具名（`LOOP`），名字从清单取；
+//! - 研究的循环五站（问 拆 找 读 留）：每站靠什么，写工具名（`LOOP`），名字从清单取；
 //! - 技能三处：自带插件的（只看，`plugins::builtin_skills`）、站主的（`Studio/Skills/`，能改，存和删之前拍快照）、各项目的（`project::skills::scan`，能改）；
 //! - 插件（`plugins::builtin`）：中文名、图标、能不能关、开着没有、「自己决定用」、它的工具（引擎那几组照装好的 `engine`，
 //!   每个标只读 / 会写 / 花钱）、带的技能；设置 › 插件那一页也用这一份。工具和权限照旧走 `agent_permissions`。
@@ -126,19 +126,18 @@ pub struct SkillCard {
 /// 一站：（id, 名字, [(种类, id)]）
 type Stop = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
 
-/// 研究的循环五站：每站靠什么。tool 写 `TOOLS` 里的名字，feature 是 App 的一块
-/// （`kb` 原文、`engine` 引擎的读工具）。「读」那一站另加装好的 `engine` 里读的工具（`*_read`）
+/// 研究的循环五站：每站靠什么。tool 写 `TOOLS` 里的名字，feature 是 App 的一块（`engine` 引擎的读工具）。
+/// 「读」那一站另加装好的 `engine` 里读的工具（`*_read`）。「留」那一站等保存的工具接上再列
 const LOOP: [Stop; 5] = [
     ("ask", "问", &[("tool", "ask_user")]),
     ("split", "拆", &[("tool", "update_plan")]),
     ("find", "找", &[("tool", "kb_search"), ("tool", "library_search")]),
     ("read", "读", &[("tool", "kb_read"), ("feature", "engine")]),
-    ("keep", "留", &[("feature", "kb"), ("tool", "conversation_read")]),
+    ("keep", "留", &[]),
 ];
 
 fn feature_label(id: &str) -> &'static str {
     match id {
-        "kb" => "原文",
         "engine" => "engine",
         _ => "",
     }
@@ -182,7 +181,7 @@ fn plugin_cards(off: &[String], manual: &[String]) -> Vec<PluginCard> {
         .collect()
 }
 
-/// 库里的那几样（在库的锁里取）：六站、自带的和站主的技能；项目（扫项目的文件夹在锁外面）
+/// 库里的那几样（在库的锁里取）：五站、自带的和站主的技能；项目（扫项目的文件夹在锁外面）
 fn from_db(c: &Connection, data: &Path) -> Result<(Handbook, Vec<crate::project::store::Project>), String> {
     let off = plugins::off_in(c);
     let manual = plugins::manual_in(c);

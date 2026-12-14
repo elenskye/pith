@@ -33,7 +33,7 @@ fn plant(c: &Connection, root: &Path, path: &Path) -> store::Material {
     std::fs::copy(path, &dest).unwrap();
     let r = files::read(&dest, None).unwrap().unwrap();
     let old = files::at_path(c, &dest.to_string_lossy(), &rel).unwrap();
-    files::plant(c, &studio, &r, &rel, old.as_ref(), NOW).unwrap()
+    files::plant(c, &studio, &r, &rel, old.as_ref(), NOW).map(|(m, swap)| { swap.done(&studio); m }).unwrap()
 }
 
 fn shown(r: &files::Read) -> Vec<(&str, &str, &str)> {

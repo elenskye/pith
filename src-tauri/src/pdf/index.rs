@@ -290,10 +290,15 @@ pub fn read_one(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &I
         }),
         (None, None) => Err("不知道读哪一份".into()),
     };
+    // 找不到文件、或者那里已经不是这份内容：记「暂缺」（文件回来再排，`store::missing_back`）
     let path = match path {
-        Ok(p) => p,
+        Ok(p) if crate::originals::hash_is(&p, &todo.sha256) => p,
+        Ok(_) => {
+            db.with(|c| store::finish(c, &todo.sha256, "missing", Some("文件换了内容"), &now()))?;
+            return Ok(true);
+        }
         Err(e) => {
-            db.with(|c| store::finish(c, &todo.sha256, "failed", Some(&e), &now()))?;
+            db.with(|c| store::finish(c, &todo.sha256, "missing", Some(&e), &now()))?;
             return Ok(true);
         }
     };
@@ -352,6 +357,17 @@ pub fn read_one(db: &impl crate::kb::Db, paths: &crate::paths::DataPaths, ix: &I
         }
         let pt = PageText { index, label: p.label, source, text: super::tidy(&text) };
         db.with(|c| put(c, &todo.sha256, &pt, &now()))?;
+    }
+    // 读的时候文件被换了：这一轮的字不要，从头再排
+    if !crate::originals::hash_is(&path, &todo.sha256) {
+        db.with(|c| {
+            for id in store::forget(c, &todo.sha256)? {
+                let _ = c.execute("DELETE FROM search.pdf_fts WHERE rowid = ?1", [id]);
+            }
+            Ok(())
+        })?;
+        ix.set_current(None);
+        return Ok(true);
     }
     db.with(|c| store::finish(c, &todo.sha256, "done", None, &now()))?;
     if let Err(e) = crate::kb::pdf::on_pdf_ready(db, &todo.sha256) {

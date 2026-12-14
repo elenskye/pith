@@ -25,49 +25,67 @@
 //! - ^pin123 -> ^market 交换 ^rel001
 //! ```
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use super::ojson::Json;
-use super::tree::{self, aliases, id, kids};
+use super::tree::{self, aliases, entries, id, kids, record_range, summary_topic};
 
 const DETACHED: [&str; 2] = ["游离", "detached"];
 const SUMMARIES: [&str; 2] = ["概要", "summaries"];
 const BOUNDARIES: [&str; 2] = ["外框", "boundaries"];
 const RELATIONS: [&str; 2] = ["联系线", "relationships"];
 
-/// 一张画布里所有有编号的东西（主题、外框、联系线）的 id
-fn all_ids(sheet: &Json) -> BTreeSet<String> {
-    let mut ids = BTreeSet::new();
-    let mut topics = Vec::new();
-    if let Some(root) = sheet.get("rootTopic") {
-        tree::walk(root, &mut topics);
+fn escape(text: &str) -> String {
+    let mut line_start = true;
+    let mut out = String::new();
+    for c in text.chars() {
+        if matches!(c, '\\' | '[' | '<' | '^') || (line_start && matches!(c, '#' | '-' | '>')) {
+            out.push('\\');
+        }
+        if c == '\n' {
+            out.push_str("<br>");
+        } else {
+            out.push(c);
+        }
+        line_start = c == '\n';
     }
-    for t in topics {
-        ids.insert(id(t).to_string());
-        for b in t
-            .get("boundaries")
-            .and_then(Json::as_arr)
-            .into_iter()
-            .flatten()
+    out
+}
+
+fn unescape(mut text: &str) -> String {
+    let mut out = String::new();
+    while let Some(c) = text.chars().next() {
+        text = &text[c.len_utf8()..];
+        if c == '\\'
+            && let Some(next @ ('\\' | '[' | '<' | '^' | '#' | '-' | '>')) = text.chars().next()
         {
-            ids.insert(id(b).to_string());
+            out.push(next);
+            text = &text[next.len_utf8()..];
+        } else if c == '<'
+            && let Some(rest) = text.strip_prefix("br>")
+        {
+            out.push('\n');
+            text = rest;
+        } else {
+            out.push(c);
         }
     }
-    for r in sheet
-        .get("relationships")
-        .and_then(Json::as_arr)
-        .into_iter()
-        .flatten()
-    {
-        ids.insert(id(r).to_string());
-    }
-    ids.remove("");
-    ids
+    out
+}
+
+fn is_escaped(text: &str, at: usize) -> bool {
+    text.as_bytes()[..at]
+        .iter()
+        .rev()
+        .take_while(|&&b| b == b'\\')
+        .count()
+        % 2
+        == 1
 }
 
 /// 主题那一行的字：标题（换行写成 `<br>`）加原文编号
 fn line_text(t: &Json) -> String {
-    let mut s = tree::title(t).replace("\r\n", "\n").replace('\n', "<br>");
+    let mut s = escape(&tree::title(t).replace("\r\n", "\n"));
     for r in tree::refs(t) {
         s.push_str(&format!(" [{r}]"));
     }
@@ -80,10 +98,67 @@ fn note_lines(out: &mut String, t: &Json, indent: &str) {
             if l.is_empty() {
                 out.push_str(&format!("{indent}>\n"));
             } else {
-                out.push_str(&format!("{indent}> {l}\n"));
+                out.push_str(&format!("{indent}> {}\n", escape(l)));
             }
         }
     }
+}
+
+fn visible_topics(root: &Json) -> (HashSet<&str>, HashSet<&str>) {
+    let mut regular = HashSet::new();
+    let mut visible = HashSet::new();
+    let mut pending: Vec<_> = std::iter::once(root)
+        .chain(kids(root, "detached"))
+        .collect();
+    while let Some(topic) = pending.pop() {
+        regular.insert(id(topic));
+        visible.insert(id(topic));
+        pending.extend(kids(topic, "attached"));
+        visible.extend(tree::summary_topics(topic).into_iter().map(id));
+    }
+    (regular, visible)
+}
+
+fn boundary_shown(
+    parent: &Json,
+    record: &Json,
+    regular: &HashSet<&str>,
+    visible: &HashSet<&str>,
+) -> bool {
+    !id(record).is_empty()
+        && if record.get("range").and_then(Json::as_str) == Some("master") {
+            visible.contains(id(parent))
+        } else {
+            regular.contains(id(parent)) && record_range(parent, record).is_some()
+        }
+}
+
+fn link_shown(record: &Json, visible: &HashSet<&str>) -> bool {
+    !id(record).is_empty()
+        && ["end1Id", "end2Id"].iter().all(|key| {
+            record
+                .get(key)
+                .and_then(Json::as_str)
+                .is_some_and(|id| visible.contains(id))
+        })
+}
+
+fn keep_unprojected(
+    old: &[Json],
+    edited: Vec<Json>,
+    was_shown: impl Fn(&Json) -> bool,
+) -> Vec<Json> {
+    let mut edited = edited.into_iter();
+    let mut out = Vec::new();
+    for record in old {
+        if was_shown(record) {
+            out.extend(edited.next());
+        } else {
+            out.push(record.clone());
+        }
+    }
+    out.extend(edited);
+    out
 }
 
 /// 一张画布 → Markdown
@@ -91,7 +166,7 @@ pub fn render(sheet: &Json) -> String {
     let Some(root) = sheet.get("rootTopic") else {
         return String::new();
     };
-    let alias = aliases(&all_ids(sheet));
+    let alias = aliases(&tree::all_ids(sheet));
     let a = |x: &str| alias.get(x).cloned().unwrap_or_else(|| x.to_string());
     let mut out = format!("# {} ^{}\n", line_text(root), a(id(root)));
     note_lines(&mut out, root, "");
@@ -120,41 +195,29 @@ pub fn render(sheet: &Json) -> String {
     tree::walk(root, &mut topics);
     let mut sums = String::new();
     let mut bounds = String::new();
+    let (regular, visible) = visible_topics(root);
     for t in &topics {
-        let sib = kids(t, "attached");
-        let span = |r: &str| -> Option<String> {
-            let (i, j) = tree::range(r)?;
-            Some(format!("^{}..^{}", a(id(sib.get(i)?)), a(id(sib.get(j)?))))
+        let span = |record: &Json| -> Option<String> {
+            let (x, y) = record_range(t, record)?;
+            Some(format!("^{}..^{}", a(x), a(y)))
         };
-        for s in t
-            .get("summaries")
-            .and_then(Json::as_arr)
-            .into_iter()
-            .flatten()
-        {
-            let topic_id = s.get("topicId").and_then(Json::as_str).unwrap_or_default();
-            let (Some(span), Some(st)) = (
-                span(s.get("range").and_then(Json::as_str).unwrap_or_default()),
-                kids(t, "summary").iter().find(|x| id(x) == topic_id),
-            ) else {
-                continue;
-            };
-            sums.push_str(&format!("- {span} {} ^{}\n", line_text(st), a(topic_id)));
+        if regular.contains(id(t)) {
+            for s in entries(t, "summaries") {
+                if let (Some(span), Some(topic)) = (span(s), summary_topic(t, s)) {
+                    sums.push_str(&format!(
+                        "- {span} {} ^{}\n",
+                        line_text(topic),
+                        a(id(topic))
+                    ));
+                }
+            }
         }
-        for b in t
-            .get("boundaries")
-            .and_then(Json::as_arr)
-            .into_iter()
-            .flatten()
+        for b in entries(t, "boundaries")
+            .iter()
+            .filter(|b| boundary_shown(t, b, &regular, &visible))
         {
-            let r = b.get("range").and_then(Json::as_str).unwrap_or_default();
-            let span = if r == "master" {
-                Some(format!("^{}", a(id(t))))
-            } else {
-                span(r)
-            };
-            let Some(span) = span else { continue };
-            let title = tree::title(b).replace('\n', "<br>");
+            let span = span(b).unwrap_or_else(|| format!("^{}", a(id(t))));
+            let title = escape(tree::title(b));
             let title = if title.is_empty() {
                 String::new()
             } else {
@@ -164,17 +227,13 @@ pub fn render(sheet: &Json) -> String {
         }
     }
     let mut rels = String::new();
-    for r in sheet
-        .get("relationships")
-        .and_then(Json::as_arr)
-        .into_iter()
-        .flatten()
+    for r in entries(sheet, "relationships")
+        .iter()
+        .filter(|r| link_shown(r, &visible))
     {
-        let e = |k: &str| r.get(k).and_then(Json::as_str).map(a);
-        let (Some(x), Some(y)) = (e("end1Id"), e("end2Id")) else {
-            continue;
-        };
-        let title = tree::title(r).replace('\n', "<br>");
+        let e = |k: &str| r.get(k).and_then(Json::as_str).map(a).expect("端点已检查");
+        let (x, y) = (e("end1Id"), e("end2Id"));
+        let title = escape(tree::title(r));
         let title = if title.is_empty() {
             String::new()
         } else {
@@ -232,7 +291,7 @@ enum Section {
 /// 行尾的 ` ^编号`
 fn split_alias(s: &str) -> (String, Option<String>) {
     let s = s.trim_end();
-    if let Some(at) = s.rfind('^') {
+    if let Some(at) = s.rfind('^').filter(|&at| !is_escaped(s, at)) {
         let tail = &s[at + 1..];
         let before = &s[..at];
         if !tail.is_empty()
@@ -305,8 +364,8 @@ fn parse(md: &str) -> Result<Doc, Vec<String>> {
             last = doc.root;
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix('>') {
-            let text = rest.strip_prefix(' ').unwrap_or(rest).to_string();
+        if let Some(rest) = raw.trim_start().strip_prefix('>') {
+            let text = unescape(rest.strip_prefix(' ').unwrap_or(rest));
             match last {
                 Some(i) if matches!(section, Section::Tree | Section::Detached) => {
                     doc.items[i].note.get_or_insert_with(Vec::new).push(text)
@@ -336,6 +395,12 @@ fn parse(md: &str) -> Result<Doc, Vec<String>> {
                     .take_while(|c| c.is_whitespace())
                     .map(|c| if c == '\t' { 2 } else { 1 })
                     .sum::<usize>();
+                while stack.last().is_some_and(|(d, _)| *d >= indent) {
+                    stack.pop();
+                }
+                if stack.len() + 2 > super::MAX_DEPTH {
+                    return Err(vec![format!("第 {line} 行：导图主题超过 200 层。")]);
+                }
                 let (text, alias) = split_alias(body);
                 doc.items.push(Item {
                     alias,
@@ -344,9 +409,6 @@ fn parse(md: &str) -> Result<Doc, Vec<String>> {
                     ..Default::default()
                 });
                 let me = doc.items.len() - 1;
-                while stack.last().is_some_and(|(d, _)| *d >= indent) {
-                    stack.pop();
-                }
                 match stack.last() {
                     Some((_, p)) => doc.items[*p].kids.push(me),
                     None if section == Section::Tree => {
@@ -415,7 +477,7 @@ fn parse(md: &str) -> Result<Doc, Vec<String>> {
 fn split_refs(text: &str) -> (String, Vec<String>) {
     let mut s = text.trim_end();
     let mut refs = Vec::new();
-    while let Some(open) = s.rfind('[') {
+    while let Some(open) = s.rfind('[').filter(|&i| !is_escaped(s, i)) {
         let tail = &s[open..];
         let Some(inner) = tail.strip_prefix('[').and_then(|t| t.strip_suffix(']')) else {
             break;
@@ -426,7 +488,7 @@ fn split_refs(text: &str) -> (String, Vec<String>) {
         refs.insert(0, inner.to_string());
         s = s[..open].trim_end();
     }
-    (s.replace("<br>", "\n"), refs)
+    (unescape(s), refs)
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -443,7 +505,7 @@ pub fn merge(sheet: &Json, md: &str) -> Result<(Json, Changes), Vec<String>> {
     let old_root = sheet
         .get("rootTopic")
         .ok_or_else(|| vec!["这张画布没有中心主题。".to_string()])?;
-    let ids = all_ids(sheet);
+    let ids = tree::all_ids(sheet);
     let alias = aliases(&ids);
     let mut by_alias: HashMap<String, String> =
         alias.iter().map(|(i, a)| (a.clone(), i.clone())).collect();
@@ -451,13 +513,13 @@ pub fn merge(sheet: &Json, md: &str) -> Result<(Json, Changes), Vec<String>> {
         by_alias.entry(i.clone()).or_insert_with(|| i.clone());
     }
     // 旧的：主题、概要的记录（按概要主题）、外框、联系线
-    let mut topics: HashMap<String, Json> = HashMap::new();
+    let mut topics: HashMap<String, &Json> = HashMap::new();
     let mut flat = Vec::new();
     tree::walk(old_root, &mut flat);
     let mut sum_records: HashMap<String, Json> = HashMap::new();
     let mut bound_records: HashMap<String, Json> = HashMap::new();
     for t in &flat {
-        topics.insert(id(t).to_string(), (*t).clone());
+        topics.insert(id(t).to_string(), *t);
         for s in t
             .get("summaries")
             .and_then(Json::as_arr)
@@ -487,62 +549,88 @@ pub fn merge(sheet: &Json, md: &str) -> Result<(Json, Changes), Vec<String>> {
     let old_parents = tree::parents(old_root);
 
     let mut errors = Vec::new();
-    let mut used: HashSet<String> = HashSet::new();
-    let mut resolve = |alias: &Option<String>,
-                       line: usize,
-                       what: &str,
-                       errors: &mut Vec<String>|
-     -> Option<String> {
-        let a = alias.as_ref()?;
-        match by_alias.get(a) {
-            Some(full) => {
-                if !used.insert(full.clone()) {
-                    errors.push(format!("第 {line} 行：^{a} 用了两次。"));
-                }
-                Some(full.clone())
-            }
-            None => {
-                errors.push(format!("第 {line} 行：^{a} 找不到{what}；新加的不写编号。"));
-                None
-            }
-        }
+    let mut used = HashSet::new();
+    let valid_new_name = |a: &str| {
+        a.chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
     };
-    // 每一项对上旧的主题（或是新的）
-    let mut item_ids: Vec<String> = Vec::with_capacity(doc.items.len());
-    let mut fresh: Vec<bool> = Vec::with_capacity(doc.items.len());
-    for it in &doc.items {
-        match resolve(&it.alias, it.line, "这个主题", &mut errors) {
-            Some(full) if topics.contains_key(&full) => {
-                item_ids.push(full);
-                fresh.push(false);
-            }
-            Some(_) => {
-                errors.push(format!(
-                    "第 {} 行：^{} 不是主题。",
-                    it.line,
-                    it.alias.as_deref().unwrap_or_default()
-                ));
-                item_ids.push(tree::new_id());
-                fresh.push(true);
-            }
-            None => {
-                item_ids.push(tree::new_id());
-                fresh.push(true);
+    let root_i = doc.root.expect("parse 查过");
+    let root_id = id(old_root);
+    if let Some(a) = &doc.items[root_i].alias {
+        match by_alias.get(a) {
+            Some(existing) if existing != root_id => errors.push(format!(
+                "第 {} 行：^{a} 是别的编号。",
+                doc.items[root_i].line
+            )),
+            None if !valid_new_name(a) => errors.push(format!(
+                "第 {} 行：新编号只能用字母、数字、汉字、下划线和短横线。",
+                doc.items[root_i].line
+            )),
+            _ => {
+                by_alias.insert(a.clone(), root_id.to_string());
             }
         }
     }
-    let root_i = doc.root.expect("parse 查过");
-    if fresh[root_i] && doc.items[root_i].alias.is_none() {
-        // 中心主题不写编号也认成原来的中心主题
-        item_ids[root_i] = id(old_root).to_string();
-        fresh[root_i] = false;
-    } else if item_ids[root_i] != id(old_root) {
-        errors.push(format!(
-            "第 {} 行：中心主题的编号要是 ^{}。",
-            doc.items[root_i].line,
-            alias.get(id(old_root)).cloned().unwrap_or_default()
-        ));
+    used.insert(root_id.to_string());
+    let mut item_ids = vec![String::new(); doc.items.len()];
+    let mut fresh = vec![false; doc.items.len()];
+    item_ids[root_i] = root_id.to_string();
+    for (i, it) in doc.items.iter().enumerate().filter(|(i, _)| *i != root_i) {
+        if let Some(a) = &it.alias {
+            if !by_alias.contains_key(a) && !valid_new_name(a) {
+                errors.push(format!(
+                    "第 {} 行：新编号只能用字母、数字、汉字、下划线和短横线。",
+                    it.line
+                ));
+            }
+            let full = by_alias.entry(a.clone()).or_insert_with(tree::new_id);
+            if !used.insert(full.clone()) {
+                errors.push(format!("第 {} 行：^{a} 用了两次。", it.line));
+            } else if ids.contains(full)
+                && (!topics.contains_key(full) || sum_records.contains_key(full))
+            {
+                errors.push(format!("第 {} 行：^{a} 不是普通主题。", it.line));
+            }
+            item_ids[i] = full.clone();
+        } else {
+            item_ids[i] = tree::new_id();
+        }
+        fresh[i] = !topics.contains_key(&item_ids[i]);
     }
+    for s in &doc.sums {
+        if let Some(a) = &s.alias {
+            if !by_alias.contains_key(a) && !valid_new_name(a) {
+                errors.push(format!(
+                    "第 {} 行：新编号只能用字母、数字、汉字、下划线和短横线。",
+                    s.line
+                ));
+            }
+            let full = by_alias.entry(a.clone()).or_insert_with(tree::new_id);
+            if !used.insert(full.clone()) {
+                errors.push(format!("第 {} 行：^{a} 用了两次。", s.line));
+            } else if ids.contains(full) && !sum_records.contains_key(full) {
+                errors.push(format!("第 {} 行：^{a} 不是概要。", s.line));
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let mut resolve =
+        |alias: &Option<String>, line: usize, what: &str, errors: &mut Vec<String>| {
+            let a = alias.as_ref()?;
+            match by_alias.get(a) {
+                Some(full) if used.insert(full.clone()) => Some(full.clone()),
+                Some(_) => {
+                    errors.push(format!("第 {line} 行：^{a} 用了两次。"));
+                    None
+                }
+                None => {
+                    errors.push(format!("第 {line} 行：^{a} 找不到{what}。"));
+                    None
+                }
+            }
+        };
     let mut changes = Changes::default();
 
     // 一项 → 主题（原来的整个带着，只改字、备注、原文编号和附着的子主题）
@@ -550,7 +638,7 @@ pub fn merge(sheet: &Json, md: &str) -> Result<(Json, Changes), Vec<String>> {
         doc: &'a Doc,
         ids: &'a [String],
         fresh: &'a [bool],
-        topics: &'a HashMap<String, Json>,
+        topics: &'a HashMap<String, &'a Json>,
     }
     impl Build<'_> {
         fn apply(&self, t: &mut Json, it: &Item, changes: &mut Changes, fresh: bool) {
@@ -566,7 +654,12 @@ pub fn merge(sheet: &Json, md: &str) -> Result<(Json, Changes), Vec<String>> {
                 .as_ref()
                 .map(|l| l.join("\n"))
                 .filter(|n| !n.trim().is_empty());
-            if note.as_deref().map(str::trim_end) != before.1.as_deref().map(str::trim_end) {
+            let old_note = before
+                .1
+                .as_deref()
+                .filter(|n| !n.trim().is_empty())
+                .map(|n| n.replace("\r\n", "\n"));
+            if note != old_note {
                 tree::set_note(t, note.as_deref());
             }
             if !fresh && (line_text(t), tree::note(t).map(str::to_string)) != before {
@@ -604,11 +697,27 @@ pub fn merge(sheet: &Json, md: &str) -> Result<(Json, Changes), Vec<String>> {
         .collect();
     tree::set_kids(&mut root, "detached", detached);
 
+    let detached_ids: HashSet<&str> = doc.detached.iter().map(|&i| item_ids[i].as_str()).collect();
+    let body_ids: HashSet<&str> = item_ids.iter().map(String::as_str).collect();
+    tree::walk_mut(&mut root, &mut |t| {
+        let me = id(t);
+        if body_ids.contains(me)
+            && let Some((_, kind, _)) = old_parents.get(me)
+        {
+            tree::move_position(t, *kind == "detached", detached_ids.contains(me));
+        }
+    });
+
     // 概要：概要主题是那一段的父主题的 `children.summary`，记录在父主题的 `summaries`
+    let old_visible = visible_topics(old_root);
     let new_parents = tree::parents(&root);
-    let span_of = |s: &Span, errors: &mut Vec<String>, what: &str| -> Option<(String, String)> {
+    let span_of = |s: &Span,
+                   errors: &mut Vec<String>,
+                   what: &str,
+                   parents: &HashMap<String, (String, &'static str, usize)>|
+     -> Option<(String, String)> {
         let full = |a: &str, errors: &mut Vec<String>| match by_alias.get(a) {
-            Some(f) if new_parents.contains_key(f) || f == id(&root) => Some(f.clone()),
+            Some(f) if parents.contains_key(f) || f == root_id => Some(f.clone()),
             _ => {
                 errors.push(format!(
                     "第 {} 行：^{a} 找不到这个主题（删掉了或写错了）。",
@@ -622,7 +731,7 @@ pub fn merge(sheet: &Json, md: &str) -> Result<(Json, Changes), Vec<String>> {
             return Some((from.clone(), "master".into()));
         };
         let to = full(to, errors)?;
-        match (new_parents.get(&from), new_parents.get(&to)) {
+        match (parents.get(&from), parents.get(&to)) {
             (Some((p, "attached", i)), Some((q, "attached", j))) if p == q && i <= j => {
                 Some((p.clone(), tree::range_text(*i, *j)))
             }
@@ -637,33 +746,25 @@ pub fn merge(sheet: &Json, md: &str) -> Result<(Json, Changes), Vec<String>> {
     };
     let mut sums: HashMap<String, (Vec<Json>, Vec<Json>)> = HashMap::new();
     for s in &doc.sums {
-        let Some((parent, range)) = span_of(s, &mut errors, "概要") else {
+        let Some((parent, range)) = span_of(s, &mut errors, "概要", &new_parents) else {
             continue;
         };
-        let tid = match resolve(&s.alias, s.line, "这个概要", &mut errors) {
-            Some(full) if sum_records.contains_key(&full) => Some(full),
-            Some(_) => {
-                errors.push(format!(
-                    "第 {} 行：^{} 不是概要。",
-                    s.line,
-                    s.alias.as_deref().unwrap_or_default()
-                ));
-                continue;
-            }
-            None if s.alias.is_some() => continue,
-            None => None,
-        };
-        let (mut topic, mut record) = match &tid {
-            Some(t) => (topics[t].clone(), sum_records[t].clone()),
+        let tid = s
+            .alias
+            .as_ref()
+            .map(|a| by_alias[a].clone())
+            .unwrap_or_else(tree::new_id);
+        let old = sum_records.get(&tid);
+        let (mut topic, mut record) = match old {
+            Some(record) => (topics[&tid].clone(), record.clone()),
             None => {
-                let t = tree::new_id();
                 changes.added += 1;
                 (
-                    tree::new_topic(&t, ""),
+                    tree::new_topic(&tid, ""),
                     Json::Obj(vec![
                         ("id".into(), Json::str(tree::new_id())),
                         ("range".into(), Json::str(&range)),
-                        ("topicId".into(), Json::str(&t)),
+                        ("topicId".into(), Json::str(&tid)),
                     ]),
                 )
             }
@@ -674,10 +775,10 @@ pub fn merge(sheet: &Json, md: &str) -> Result<(Json, Changes), Vec<String>> {
             line: s.line,
             ..Default::default()
         };
-        b.apply(&mut topic, &it, &mut changes, tid.is_none());
+        b.apply(&mut topic, &it, &mut changes, old.is_none());
         if record.get("range").and_then(Json::as_str) != Some(range.as_str()) {
             record.set("range", Json::str(&range));
-            if tid.is_some() {
+            if old.is_some() {
                 changes.changed += 1;
             }
         }
@@ -685,10 +786,39 @@ pub fn merge(sheet: &Json, md: &str) -> Result<(Json, Changes), Vec<String>> {
         e.0.push(record);
         e.1.push(topic);
     }
+    tree::walk_mut(&mut root, &mut |t| {
+        let me = id(t);
+        let (records, stopics) = sums.remove(me).unwrap_or_default();
+        let known = topics.get(me).copied();
+        let hidden_records = match known {
+            Some(old) => keep_unprojected(entries(old, "summaries"), records, |record| {
+                old_visible.0.contains(me) && summary_topic(old, record).is_some()
+            }),
+            None => records,
+        };
+        let hidden_topics = match known {
+            Some(old) => keep_unprojected(kids(old, "summary"), stopics, |topic| {
+                old_visible.1.contains(id(topic)) && !old_visible.0.contains(id(topic))
+            }),
+            None => stopics,
+        };
+        tree::set_list(t, "summaries", hidden_records);
+        tree::set_kids(t, "summary", hidden_topics);
+    });
+    let new_parents = tree::parents(&root);
     let mut bounds: HashMap<String, Vec<Json>> = HashMap::new();
+    let old_bounds: HashSet<_> = flat
+        .iter()
+        .flat_map(|t| {
+            entries(t, "boundaries")
+                .iter()
+                .filter(|b| boundary_shown(t, b, &old_visible.0, &old_visible.1))
+                .map(id)
+        })
+        .collect();
     let mut kept_bounds = 0;
     for s in &doc.bounds {
-        let Some((parent, range)) = span_of(s, &mut errors, "外框") else {
+        let Some((parent, range)) = span_of(s, &mut errors, "外框", &new_parents) else {
             continue;
         };
         let mut record = match resolve(&s.alias, s.line, "这个外框", &mut errors) {
@@ -713,7 +843,7 @@ pub fn merge(sheet: &Json, md: &str) -> Result<(Json, Changes), Vec<String>> {
         if record.get("range").and_then(Json::as_str) != Some(range.as_str()) {
             record.set("range", Json::str(&range));
         }
-        let text = s.text.replace("<br>", "\n");
+        let text = unescape(&s.text);
         if tree::title(&record).trim() != text {
             if text.is_empty() {
                 record.remove("title");
@@ -723,7 +853,7 @@ pub fn merge(sheet: &Json, md: &str) -> Result<(Json, Changes), Vec<String>> {
         }
         match orig {
             Some(o) => {
-                kept_bounds += 1;
+                kept_bounds += usize::from(old_bounds.contains(id(&o)));
                 if o != record {
                     changes.changed += 1;
                 }
@@ -732,6 +862,17 @@ pub fn merge(sheet: &Json, md: &str) -> Result<(Json, Changes), Vec<String>> {
         }
         bounds.entry(parent).or_default().push(record);
     }
+    tree::walk_mut(&mut root, &mut |t| {
+        let me = id(t);
+        let records = bounds.remove(me).unwrap_or_default();
+        let records = match topics.get(me).copied() {
+            Some(old) => keep_unprojected(entries(old, "boundaries"), records, |record| {
+                boundary_shown(old, record, &old_visible.0, &old_visible.1)
+            }),
+            None => records,
+        };
+        tree::set_list(t, "boundaries", records);
+    });
     let mut rels = Vec::new();
     for s in &doc.rels {
         let ends: Vec<Option<String>> = [Some(&s.from), s.to.as_ref()]
@@ -774,7 +915,7 @@ pub fn merge(sheet: &Json, md: &str) -> Result<(Json, Changes), Vec<String>> {
                 record.set(k, Json::str(v));
             }
         }
-        let text = s.text.replace("<br>", "\n");
+        let text = unescape(&s.text);
         if tree::title(&record).trim() != text {
             if text.is_empty() {
                 record.remove("title");
@@ -789,21 +930,24 @@ pub fn merge(sheet: &Json, md: &str) -> Result<(Json, Changes), Vec<String>> {
         }
         rels.push(record);
     }
-    let kept_rels = rels
-        .iter()
-        .filter(|r| rel_records.contains_key(id(r)))
-        .count();
-    changes.removed += rel_records.len() - kept_rels + bound_records.len() - kept_bounds;
     if !errors.is_empty() {
         return Err(errors);
     }
-    // 把概要、外框放回各自的父主题（没有的拿掉）
-    tree::walk_mut(&mut root, &mut |t| {
-        let me = id(t).to_string();
-        let (records, stopics) = sums.remove(&me).unwrap_or_default();
-        tree::set_list(t, "summaries", records);
-        tree::set_kids(t, "summary", stopics);
-        tree::set_list(t, "boundaries", bounds.remove(&me).unwrap_or_default());
+    let old_rel_count = rel_records
+        .values()
+        .filter(|r| link_shown(r, &old_visible.1))
+        .count();
+    let kept_rels = rels
+        .iter()
+        .filter(|r| {
+            rel_records
+                .get(id(r))
+                .is_some_and(|old| link_shown(old, &old_visible.1))
+        })
+        .count();
+    changes.removed += old_rel_count - kept_rels + old_bounds.len() - kept_bounds;
+    let rels = keep_unprojected(entries(sheet, "relationships"), rels, |record| {
+        !id(record).is_empty() && link_shown(record, &old_visible.1)
     });
     let mut out = sheet.clone();
     out.set("rootTopic", root);

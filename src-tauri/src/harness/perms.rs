@@ -198,7 +198,7 @@ pub struct Row {
     pub summary: String,
     #[serde(default)]
     pub undone: bool,
-    /// 能不能撤（种进知识库时已经在了、报告没换的不能；界面上没有「撤销」）
+    /// 能不能撤（不能撤的界面上没有「撤销」）
     #[serde(default = "yes")]
     pub undoable: bool,
     /// 怎么撤（程序自己的写法，给界面前去掉）

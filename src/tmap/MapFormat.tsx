@@ -9,6 +9,7 @@ const structures: [Structure, string][] = [
   ["brace", "括号图"], ["map", "思维导图"], ["fish", "鱼骨图"], ["timeline", "横向时间线"],
 ];
 const chart: BranchColor[] = [1, 2, 3, 4, 5];
+const tabs = ["style", "canvas"] as const;
 const swatches: [Swatch, string][] = [["none", "无"], ...chart.map((color): [BranchColor, string] => [color, `图表色 ${color}`]), ["raised", "纸色"], ["tint", "淡色"]];
 const markers: [Marker, string, string][] = [["symbol-question", "问号", "question"], ["star-purple", "星", "star"]];
 
@@ -41,7 +42,7 @@ function Swatches<T extends Swatch | Background | "auto">({ label, options, acti
   return <div className="tm-swatches" role="group" aria-label={label}>
     {options.map(([value, text]) => {
       const color = typeof value === "number" ? `chart-${value}` : value;
-      return <button key={value} title={text} aria-label={text} aria-pressed={active(value)}
+      return <button key={value} aria-label={text} aria-pressed={active(value)}
         className={`tm-swatch${active(value) ? " is-on" : ""}${value === "auto" ? " tm-swatch-auto" : ""}`}
         style={{ "--swatch": `var(--color-${color})` } as CSSProperties}
         onClick={() => { if (!active(value)) choose(value); }}>{value === "auto" ? text : value === "none" ? <i /> : null}</button>;
@@ -63,9 +64,15 @@ export function MapFormat({ map, selection, visible, busy, books, toggleSource, 
   const logical = map.structure === "left" || map.structure === "right" || map.structure === "map";
 
   return <aside id="m-side" className="pith-panel tm-panel" aria-label="格式侧栏" hidden={!visible} inert={busy}>
-    <div className="pith-seg pith-seg--s" role="tablist" aria-label="格式侧栏">
-      {(["style", "canvas"] as const).map((key) => <button key={key} role="tab" className={tab === key ? "is-on" : ""}
-        id={`m-tab-${key}`} aria-controls={`m-p-${key}`} aria-selected={tab === key}
+    <div className="pith-seg pith-seg--s" role="tablist" aria-label="格式侧栏" onKeyDown={(event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight" && event.key !== "Home" && event.key !== "End") return;
+      event.preventDefault();
+      const next = event.key === "Home" ? "style" : event.key === "End" ? "canvas" : tab === "style" ? "canvas" : "style";
+      setTab(next);
+      event.currentTarget.querySelector<HTMLButtonElement>(`#m-tab-${next}`)?.focus();
+    }}>
+      {tabs.map((key) => <button key={key} role="tab" className={tab === key ? "is-on" : ""}
+        id={`m-tab-${key}`} aria-controls={`m-p-${key}`} aria-selected={tab === key} tabIndex={tab === key ? 0 : -1}
         onClick={() => setTab(key)}>{key === "style" ? "样式" : "画布"}</button>)}
     </div>
     <div id="m-p-style" role="tabpanel" aria-labelledby="m-tab-style" hidden={tab !== "style"}>
@@ -122,9 +129,9 @@ export function MapFormat({ map, selection, visible, busy, books, toggleSource, 
           </div>
         </section>
         <section className="pith-panel-grp">
-          <h3 className="pith-panel-grp-h">这一枝的颜色</h3>
+          <h3 className="pith-panel-grp-h">分支颜色</h3>
           <fieldset disabled={rootOnly}>
-            <Swatches<BranchColor | "auto"> label="这一枝的颜色" options={[["auto", "跟配色"], ...chart.map((color): [BranchColor, string] => [color, `图表色 ${color}`])]}
+            <Swatches<BranchColor | "auto"> label="分支颜色" options={[["auto", "跟配色"], ...chart.map((color): [BranchColor, string] => [color, `图表色 ${color}`])]}
               active={(color) => !!branches.length && branches.every(({ style }) => (style.branchColor ?? "auto") === color)}
               choose={(color) => map.setStyle({ branchColor: color === "auto" ? null : color, branchInk: color === "auto" ? undefined : map.swatches(color) })} />
           </fieldset>
@@ -158,8 +165,11 @@ export function MapFormat({ map, selection, visible, busy, books, toggleSource, 
       </section>
       <section className="pith-panel-grp">
         <h3 className="pith-panel-grp-h">布局</h3>
+        {map.structure === "map" && <Check label="自动平衡" checked={map.balanced} change={(on) => { map.balanced = on; }} />}
         <Check label="紧凑" checked={map.compact} change={(on) => { map.compact = on; }} />
+        <Check label="同级对齐" checked={map.align} disabled={!map.alignable} change={(on) => { map.align = on; }} />
         <Check label="分支自由布局" checked={map.free} change={(on) => { map.free = on; }} />
+        <Check label="主题层叠" checked={map.overlap} disabled={!map.free} change={(on) => { map.overlap = on; }} />
       </section>
     </div>
   </aside>;

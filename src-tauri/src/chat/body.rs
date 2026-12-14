@@ -52,7 +52,7 @@ pub fn history(conv: &Conversation) -> Vec<Message> {
     out
 }
 
-/// 站主这一句存成什么样：`text` 给人看，`sent` 是发给模型的（带今天几号、勾了哪些知识库；项目里的对话带项目的环境；
+/// 站主这一句存成什么样：`text` 给人看，`sent` 是发给模型的（带今天几号；项目里的对话带项目的环境；
 /// 用了斜杠命令的，前面加一段固定的指示）。`data` 是数据目录（项目默认建在哪要用）
 #[cfg(test)]
 pub fn you_body(c: &rusqlite::Connection, data: &std::path::Path, conv: &Conversation, text: &str, today: &str, command: Option<&str>) -> Result<Value, String> {
@@ -60,8 +60,10 @@ pub fn you_body(c: &rusqlite::Connection, data: &std::path::Path, conv: &Convers
 }
 
 /// 站主这一句前面放上激活的结果（3.2.0 第 2 期）：一句只做一次，写进 `sent`（界面看的 `text` 不变；重答、接着写都照存下的发，
-/// 缓存不变），系统提示不动。Pith 自己的命令（`/init` 这些）、空的不做；什么都没找到、出错了就不放，不挡回答
-pub fn activate_last(state: &crate::AppState, conv: &str) {
+/// 缓存不变），系统提示不动。Pith 自己的命令（`/init` 这些）、空的不做；什么都没找到、出错了就不放，不挡回答。
+/// 最多等 `activate::BUDGET`；站主点了停止（`stop`）就不要这次的结果，什么都不写
+pub fn activate_last(state: &crate::AppState, conv: &str, stop: &std::sync::atomic::AtomicBool) {
+    use std::sync::atomic::Ordering;
     let last = state.with_db(|c| {
         let conv = store::get(c, conv)?;
         Ok(conv.messages.last().filter(|m| m.author == "you" && m.body.get("activated").is_none()).map(|m| (m.id, m.body.clone())))
@@ -72,7 +74,8 @@ pub fn activate_last(state: &crate::AppState, conv: &str) {
     body["activated"] = json!(true);
     if !text.is_empty() && !command {
         let today = crate::text::local_day(&crate::text::now_iso());
-        match crate::activate::activate(state, &state.studio(), &state.local, &text, crate::activate::LIMIT, &today) {
+        let until = std::time::Instant::now() + crate::activate::BUDGET;
+        match crate::activate::activate(state, &state.studio(), &state.local, &text, crate::activate::LIMIT, &today, until) {
             Ok(found) => {
                 if let Some(block) = crate::activate::render(&found, crate::activate::Reader::Chat) {
                     let sent = body["sent"].as_str().unwrap_or(&text).to_string();
@@ -82,7 +85,15 @@ pub fn activate_last(state: &crate::AppState, conv: &str) {
             Err(e) => eprintln!("激活没做成：{e}"),
         }
     }
-    if let Err(e) = state.with_db(|c| store::set_body(c, id, &body, &crate::text::now_iso())) {
+    if stop.load(Ordering::SeqCst) {
+        return;
+    }
+    let saved = state.with_db(|c| {
+        let tx = crate::common::Tx::begin(c)?;
+        store::set_body(&tx, id, &body, &crate::text::now_iso())?;
+        tx.commit()
+    });
+    if let Err(e) = saved {
         eprintln!("激活的结果存不进：{e}");
     }
 }

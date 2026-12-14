@@ -112,7 +112,7 @@ html { scrollbar-color: color-mix(in srgb, var(--color-text-4) 45%, transparent)
 /* 不在了的（文件夹、项目）：淡、划掉 */
 .pith-chip.is-missing, .br-pj.is-missing, .prj-row.is-missing b, .prj-row.is-missing span, .prj-path.is-missing, .prj-folder.is-missing > .num { opacity: .55; text-decoration: line-through; }
 .pith-chip.is-missing { text-decoration-thickness: 1px; }
-/* @ 点名的以前的对话、调查报告（2.0.0 第 11 期）：图形加标题；删了的是虚线框、不划掉 */
+/* @ 点名的以前的对话（2.0.0 第 11 期）：图形加标题；删了的是虚线框、不划掉 */
 .pith-chip.is-ref { display: inline-flex; align-items: center; gap: 5px; max-width: 240px; background: transparent; box-shadow: inset 0 0 0 1.2px color-mix(in srgb, var(--color-accent) 45%, transparent); color: var(--color-accent-text); }
 .pith-chip.is-ref svg { flex: none; }
 .pith-chip.is-ref .ref-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

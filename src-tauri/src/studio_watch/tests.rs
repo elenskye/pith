@@ -296,3 +296,18 @@ fn studio_watcher_indexes_recent_logged_writes_from_another_process_without_dupl
     assert_eq!(studio_index::query(&c, &studio, "合并内容", 10).unwrap()[0].path, renamed);
     assert!(studio_index::query(&c, &studio, "原来的词", 10).unwrap().is_empty());
 }
+
+/// 要修 8：报告、导图的普通文件事件也进索引的队列（每个 Studio 索引的文件夹，加 Library、Sources）
+#[test]
+fn report_and_map_events_are_queued() {
+    let root = PathBuf::from("/studio");
+    let mut pending = BTreeMap::new();
+    let event = Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
+        .add_path(root.join("Reports/调查/01.md"))
+        .add_path(root.join("Maps/偏差/content.json"))
+        .add_path(root.join("Sources/Files/a.md"))
+        .add_path(root.join("Projects/草稿.md"));
+    assert!(!dispatch(event, &root, &HashSet::new(), &mut pending));
+    assert_eq!(pending.keys().copied().collect::<Vec<_>>(), ["Maps", "Reports", "Sources"]);
+    assert!(pending["Maps"].paths.contains("Maps/偏差/content.json"));
+}

@@ -10,10 +10,17 @@ test("拉入标题取第一句，认中英文标点和换行", () => {
   assert.equal(passageTitle("\n  \t"), "");
 });
 
-test("标题超过四十个字才加省略号，按完整字符截取", () => {
+test("标题超过四十个字才截，省略号算在四十个字里，按完整字符截取", () => {
   const forty = "𠀀".repeat(40);
   assert.equal(passageTitle(`${forty}。下一句`), forty);
-  assert.equal(passageTitle(`${forty}字。下一句`), `${forty}…`);
+  assert.equal(passageTitle(`${forty}字。下一句`), `${"𠀀".repeat(39)}…`);
+  assert.equal([...passageTitle(`${forty}字`)].length, 40);
+});
+
+test("小数点不算句末", () => {
+  assert.equal(passageTitle("产量增长 3.5%，价格回落。下一句"), "产量增长 3.5%，价格回落");
+  assert.equal(passageTitle("增长 3.5. 下一句"), "增长 3.5");
+  assert.equal(passageTitle("见第 2 章.下一句"), "见第 2 章");
 });
 
 test("摘书只摘属于这些书的编号，保留原顺序和未知编号", () => {

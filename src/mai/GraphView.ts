@@ -1,6 +1,6 @@
 import type { MaiRequest } from "../app/nav.tsx";
 import type { Graph, GraphKind } from "../shared/ipc.ts";
-import { graphData, KINDS, lightRings, matches, visibleGraph, type LightReach, type MaiNode, type Neighbor } from "./data.ts";
+import { graphData, keepLight, KINDS, lightRings, matches, visibleGraph, type LightReach, type MaiNode, type Neighbor } from "./data.ts";
 import { clamp, easeOut, lerp, Painter, type Camera } from "./paint.ts";
 import { DEFAULT_FORCES, Simulation, type Forces } from "./sim.ts";
 
@@ -19,7 +19,8 @@ export const DEFAULT_ADJUSTMENT: Adjustment = {
 
 type Point = { x: number; y: number };
 type Gesture = { start: Point; previous: Point; at: number; node: MaiNode | null; moved: boolean };
-type Light = { reaches: Map<MaiNode, LightReach>; top: MaiNode; end: number };
+/** hits：点亮时命中的点的键，刷新后按它找回 */
+type Light = { reaches: Map<MaiNode, LightReach>; top: MaiNode; hits: string[]; end: number };
 export type GraphStatus = {
   selected: MaiNode | null; neighbors: Neighbor[]; nodes: number; edges: number;
   local: boolean; depth: number; light: string; replaying: boolean; ready: boolean;
@@ -78,6 +79,8 @@ export class GraphView {
   private focus = new Map<MaiNode, number>();
   private focusCenter: MaiNode | null = null;
   private lightFocus = false;
+  /** 画布尺寸为零或窗口藏起来的那一刻；醒来时把动画的起点往后挪这么久 */
+  private sleptAt: number | null = null;
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -110,6 +113,7 @@ export class GraphView {
       this.kick();
     }, { signal });
     window.addEventListener("resize", this.resize, { signal });
+    document.addEventListener("visibilitychange", this.visibility, { signal });
     this.resize();
   }
 
@@ -126,6 +130,10 @@ export class GraphView {
     const entry = request !== this.request;
     this.request = request;
     const previous = this.data;
+    // Studio 更新带来的刷新：点亮按键找回；换了入口请求的照新请求来
+    const lit = entry ? null
+      : this.light ? { top: this.light.top.key, hits: this.light.hits, now: true }
+      : this.pendingLight ? { top: this.pendingLight.center.key, hits: this.pendingLight.hits, now: false } : null;
     this.releaseNode();
     this.setHover(null);
     this.light = this.pendingLight = this.replay = null;
@@ -173,6 +181,9 @@ export class GraphView {
       const top = center ?? request.lit.map((key) => this.data.byKey.get(key)).find((n) => n && this.visible.adj.has(n));
       if (top) this.pendingLight = { center: top, hits: [top.key, ...request.lit] };
     }
+    const kept = lit && keepLight(lit.top, lit.hits, this.data.byKey, this.visible.adj);
+    if (kept && lit.now) this.startLight(kept.center, kept.hits, true);
+    else if (kept) this.pendingLight = kept;
     this.report();
     this.kick();
   }
@@ -288,8 +299,12 @@ export class GraphView {
       top = Math.min(top, n.y - n.r0);
       bottom = Math.max(bottom, n.y + n.r0 + 14);
     }
-    const wide = this.width > 820;
-    const pad = { left: 24, right: wide && this.panel ? 304 : 24, top: wide ? 136 : 120, bottom: wide ? 70 : 96 };
+    // 留边和 mai.css 的 .mai-stage 同一组变量；窄窗时调节栏在底下，不占右边
+    const css = getComputedStyle(this.canvas);
+    const px = (name: string) => parseFloat(css.getPropertyValue(name)) || 0;
+    const gap = px("--mai-fit-gap");
+    const panel = this.width > 820 && this.panel ? px("--mai-panel-right") + px("--mai-panel-w") : 0;
+    const pad = { left: gap, right: gap + panel, top: gap + px("--mai-fit-top"), bottom: px("--mai-foot") };
     const k = clamp(Math.min(
       (this.width - pad.left - pad.right) / Math.max(60, right - left),
       (this.height - pad.top - pad.bottom) / Math.max(60, bottom - top),
@@ -304,7 +319,7 @@ export class GraphView {
 
   zoom(factor: number, x = this.width / 2, y = this.height / 2) {
     const before = this.world(x, y);
-    this.cameraMove = this.fitAfterWarm = null;
+    this.manualCamera();
     this.cam.k = clamp(this.cam.k * factor, this.minK, 4);
     this.cam.x = before.x - (x - this.width / 2) / this.cam.k;
     this.cam.y = before.y - (y - this.height / 2) / this.cam.k;
@@ -361,13 +376,15 @@ export class GraphView {
     for (const n of this.visible.nodes) n.color = terms.find((g) => matches(n, g.query))?.color ?? (byKind ? KINDS[n.kind].color : 0);
   }
 
-  private startLight(top: MaiNode, hits: string[]) {
+  /** instant：刷新后找回的点亮直接到终态，不再放一遍 */
+  private startLight(top: MaiNode, hits: string[], instant = false) {
     const now = performance.now();
+    const still = instant || this.motion.matches;
     const visible = hits.map((key) => this.data.byKey.get(key)).filter((n): n is MaiNode => !!n && this.visible.adj.has(n));
-    const reaches = lightRings([...new Set(visible)], this.visible.adj, now, this.motion.matches);
+    const reaches = lightRings([...new Set(visible)], this.visible.adj, now, still);
     let end = now + 1700;
     for (const { at } of reaches.values()) end = Math.max(end, at + 320);
-    if (reaches.size) this.light = { top, reaches, end: this.motion.matches ? now : end };
+    if (reaches.size) this.light = { top, reaches, hits, end: still ? now : end };
     this.setHover(null);
     this.dirtyFocus = true;
   }
@@ -386,8 +403,44 @@ export class GraphView {
     this.dpr = dpr;
     this.canvas.width = Math.round(this.width * dpr);
     this.canvas.height = Math.round(this.height * dpr);
-    this.kick();
+    if (this.width && this.height) this.wake();
+    else this.sleep();
   };
+
+  private visibility = () => {
+    if (document.hidden) this.sleep();
+    else this.wake();
+  };
+
+  /** 看不见了：停帧，放掉拖拽和拖点时的升温 */
+  private sleep() {
+    cancelAnimationFrame(this.raf);
+    this.raf = 0;
+    this.sleptAt ??= performance.now();
+    for (const id of this.pointers.keys()) {
+      if (this.canvas.hasPointerCapture(id)) this.canvas.releasePointerCapture(id);
+    }
+    this.pointers.clear();
+    this.releaseNode();
+    this.gesture = null;
+    this.canvas.style.cursor = "";
+  }
+
+  /** 又看得见了：重放、镜头、点亮的起点往后挪过睡着的时长，再续帧 */
+  private wake() {
+    if (!this.width || !this.height || document.hidden) return;
+    if (this.sleptAt !== null) {
+      const slept = performance.now() - this.sleptAt;
+      this.sleptAt = null;
+      if (this.replay) this.replay.at += slept;
+      if (this.cameraMove) this.cameraMove.at += slept;
+      if (this.light?.end) {
+        for (const reach of this.light.reaches.values()) reach.at += slept;
+        this.light.end += slept;
+      }
+    }
+    this.kick();
+  }
 
   private motionChanged = () => {
     if (this.motion.matches) {
@@ -403,7 +456,7 @@ export class GraphView {
   };
 
   private kick() {
-    if (!this.raf && this.width && this.height) {
+    if (!this.raf && this.width && this.height && !document.hidden) {
       this.lastFrame = 0;
       this.raf = requestAnimationFrame(this.frame);
     }
@@ -587,8 +640,14 @@ export class GraphView {
     this.kick();
   }
 
-  private pan(x: number, y: number) {
+  /** 站主自己动了镜头：正在走的、等着做的自动看全都作废 */
+  private manualCamera() {
     this.cameraMove = this.fitAfterWarm = null;
+    this.refitOnSettle = false;
+  }
+
+  private pan(x: number, y: number) {
+    this.manualCamera();
     this.cam.x += x / this.cam.k;
     this.cam.y += y / this.cam.k;
     this.kick();
@@ -600,8 +659,7 @@ export class GraphView {
     this.pointers.set(e.pointerId, point);
     this.canvas.setPointerCapture(e.pointerId);
     this.canvas.focus({ preventScroll: true });
-    this.cameraMove = this.fitAfterWarm = null;
-    this.refitOnSettle = false;
+    this.manualCamera();
     if (this.pointers.size === 2) {
       this.releaseNode();
       this.gesture = null;
@@ -677,7 +735,6 @@ export class GraphView {
   private leave = () => { if (!this.gesture) this.setHover(null); };
 
   private wheel = (e: WheelEvent) => {
-    this.refitOnSettle = false;
     if (!this.ready) return;
     e.preventDefault();
     const point = this.at(e);
@@ -687,7 +744,6 @@ export class GraphView {
   };
 
   private key = (e: KeyboardEvent) => {
-    this.refitOnSettle = false;
     if (!this.ready || e.metaKey || e.ctrlKey || e.altKey) return;
     switch (e.key) {
       case "+": case "=": this.zoom(1.25); break;

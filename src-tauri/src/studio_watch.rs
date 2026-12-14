@@ -106,7 +106,7 @@ fn dispatch(event: Event, root: &Path, intake: &HashSet<PathBuf>, pending: &mut 
         let Ok(rel) = path.strip_prefix(root) else { continue };
         let Some(rel) = rel.to_str().filter(|p| studio_index::visible(p)) else { continue };
         let head = rel.split('/').next().unwrap_or_default();
-        if let Some(class) = ["Notes", "Chats", "Skills", "Library", "Sources"].into_iter().find(|p| *p == head) {
+        if let Some(class) = studio_index::TREES.into_iter().chain(["Library", "Sources"]).find(|p| *p == head) {
             queue(pending, class, rel, now);
         }
     }
@@ -202,6 +202,10 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
 
         let due: Vec<_> = pending.iter().filter(|(_, work)| work.at <= now).map(|(class, _)| *class).collect();
         for class in due {
+            // 停下了：不再领下一份
+            if state.studio_watch.cancel.load(Ordering::Relaxed) {
+                break;
+            }
             let mut work = pending.remove(class).unwrap();
             let db = ScanDb { state, studio: &studio, epoch: state.epoch.load(std::sync::atomic::Ordering::SeqCst) };
             match class {
@@ -212,21 +216,29 @@ fn run<W: Watcher>(state: &AppState, send: mpsc::Sender<Message>, recv: mpsc::Re
                     Err(e) => eprintln!("原件没扫完：{e}"),
                 },
                 "Sources" => {
-                    // 先认回挪过、改过名的原件，再对上原文层
-                    if let Err(e) = crate::sources::scan(&db, data) {
-                        eprintln!("Sources 里的原件没扫完：{e}");
-                    }
+                    // 先认回挪过、改过名的原件（认回的新位置并进这一批），再对上原文层；没扫完这一批留着过一会儿再来
                     let cancel = &state.studio_watch.cancel;
+                    let moved = match crate::sources::relocate(&db, data, cancel) {
+                        Ok(moved) => moved,
+                        Err(e) => {
+                            eprintln!("Sources 里的原件没扫完：{e}");
+                            work.at = Instant::now() + DEBOUNCE;
+                            work.deadline = work.deadline.max(work.at);
+                            pending.insert(class, work);
+                            continue;
+                        }
+                    };
+                    work.paths.extend(moved.paths);
                     let result = if work.paths.contains("") || work.paths.contains("Sources") {
                         crate::kb::layer::sync(&db, &studio, cancel)
                     } else {
                         let paths: Vec<&str> = work.paths.iter().map(String::as_str).collect();
                         crate::kb::layer::sync_paths(&db, &studio, &paths, cancel)
                     };
-                    if let Err(e) = result {
-                        eprintln!("原文同步失败：{e}");
+                    match result {
+                        Ok(()) => changed("source-layer-synced"),
+                        Err(e) => eprintln!("原文同步失败：{e}"),
                     }
-                    changed("source-layer-synced");
                 }
                 _ => {
                     let _guard = match notes::WriteGuard::try_take(&studio) {
@@ -313,9 +325,8 @@ pub(crate) fn start(app: &crate::AppHandle) {
                     ix.nudge();
                 }
                 crate::kb::index::start(&app);
-            } else {
-                let _ = app.emit(event, ());
             }
+            let _ = app.emit(event, ());
         });
     }) {
         Ok(handle) => *worker = Some((send, handle)),

@@ -4,7 +4,7 @@ export type Body = {
   x: number; y: number; vx: number; vy: number;
   fx: number | null; fy: number | null; r0: number;
 };
-export type Spring = { a: Body; b: Body };
+type Spring = { a: Body; b: Body };
 export type Forces = { center: number; repel: number; linkForce: number; linkDist: number; nodeSize: number };
 
 export const DEFAULT_FORCES: Forces = { center: .5, repel: .5, linkForce: .5, linkDist: .5, nodeSize: .5 };

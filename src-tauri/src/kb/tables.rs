@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use super::passages::Block;
 
-/// 认得的扩展名（界面「种进来 › 本机文件…」照这一份，`ipc.ts` 的 `KB_FILE_EXTENSIONS`）
+/// 认得的扩展名
 pub const EXTENSIONS: [&str; 7] = ["csv", "tsv", "xlsx", "xlsm", "xls", "xlsb", "ods"];
 /// 最大多大（engine-excel 的默认上限）
 pub const MAX_BYTES: u64 = 50 * 1024 * 1024;

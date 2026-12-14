@@ -27,7 +27,6 @@ pub struct Project {
     pub root: String,
     /// Pith 在空文件夹里写了骨架；false：只挂上
     pub initialized: bool,
-    /// 引用的知识库
     /// 挂的其他文件夹
     pub folders: Vec<Folder>,
     /// 主文件夹不在了

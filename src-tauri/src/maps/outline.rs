@@ -1,66 +1,59 @@
 //! 导出成别的软件认得的大纲（3.2.0 第 7 期）：Markdown、OPML、FreeMind 的 `.mm`。只导一张画布。
 //!
 //! 这三种只装得下树：主题的字（带挂的原文编号）、备注、链接、标签、标记（问号、星这几种常见的），游离主题接在后面；
-//! 概要、外框、联系线、样式、图片装不下，不写。
+//! 概要主题当作被概括范围所在父主题的一个子项，排在附着主题后面；外框、联系线、样式、图片装不下，不写。
 
-use serde_json::Value;
+use super::ojson::Json;
+use super::tree::{self, entries, is_ref, kids};
 
-/// 主题的字（几行连成一行），后面接挂的原文编号 [P12]（`pith.refs`，3.2.0 第 8 期）
-fn title(t: &Value) -> String {
-    let s = t.get("title").and_then(Value::as_str).unwrap_or_default();
-    let mut out = s
+/// 导出的子项：附着主题，后面接画得出来的概要主题
+fn children(t: &Json) -> Vec<&Json> {
+    kids(t, "attached")
+        .iter()
+        .chain(tree::summary_topics(t))
+        .collect()
+}
+
+fn title(t: &Json) -> String {
+    let mut out = tree::title(t)
         .split(['\n', '\r'])
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    for r in t.pointer("/pith/refs").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).filter(|r| is_ref(r)) {
+    for r in tree::refs(t).iter().filter(|r| is_ref(r)) {
         out.push_str(&format!(" [{r}]"));
     }
     out
 }
 
-fn note(t: &Value) -> Option<String> {
-    t.pointer("/notes/plain/content")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+fn note(t: &Json) -> Option<&str> {
+    tree::note(t).map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn href(t: &Value) -> Option<&str> {
-    t.get("href").and_then(Value::as_str).filter(|h| {
+fn href(t: &Json) -> Option<&str> {
+    t.get("href").and_then(Json::as_str).filter(|h| {
         h.starts_with("http://") || h.starts_with("https://") || h.starts_with("mailto:")
     })
 }
 
-fn labels(t: &Value) -> Vec<&str> {
-    t.get("labels")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
+fn labels(t: &Json) -> Vec<&str> {
+    entries(t, "labels")
+        .iter()
+        .filter_map(Json::as_str)
         .collect()
 }
 
-fn markers(t: &Value) -> Vec<&str> {
-    t.get("markers")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|m| m.get("markerId").and_then(Value::as_str))
+fn markers(t: &Json) -> Vec<&str> {
+    entries(t, "markers")
+        .iter()
+        .filter_map(|m| m.get("markerId").and_then(Json::as_str))
         .collect()
-}
-
-fn group<'a>(t: &'a Value, kind: &str) -> &'a [Value] {
-    t.pointer(&format!("/children/{kind}"))
-        .and_then(Value::as_array)
-        .map_or(&[], Vec::as_slice)
 }
 
 // ---- Markdown ----
 
-fn md_line(t: &Value) -> String {
+fn md_line(t: &Json) -> String {
     let mut s = String::new();
     for m in markers(t) {
         match m {
@@ -106,9 +99,7 @@ fn restore_refs(s: &str) -> String {
     out
 }
 
-use super::tree::is_ref;
-
-fn md_note(out: &mut String, t: &Value, indent: &str) {
+fn md_note(out: &mut String, t: &Json, indent: &str) {
     if let Some(n) = note(t) {
         for l in n.lines() {
             out.push_str(&format!("{indent}> {l}\n"));
@@ -116,22 +107,22 @@ fn md_note(out: &mut String, t: &Value, indent: &str) {
     }
 }
 
-fn md_list(out: &mut String, t: &Value, depth: usize) {
+fn md_list(out: &mut String, t: &Json, depth: usize) {
     let indent = "  ".repeat(depth);
     out.push_str(&format!("{indent}- {}\n", md_line(t)));
     md_note(out, t, &format!("{indent}  "));
-    for k in group(t, "attached") {
+    for k in children(t) {
         md_list(out, k, depth + 1);
     }
 }
 
-fn md_section(out: &mut String, t: &Value, hashes: &str) {
+fn md_section(out: &mut String, t: &Json, hashes: &str) {
     out.push_str(&format!("{hashes} {}\n\n", md_line(t)));
     if note(t).is_some() {
         md_note(out, t, "");
         out.push('\n');
     }
-    let kids = group(t, "attached");
+    let kids = children(t);
     if hashes == "#" {
         for k in kids {
             md_section(out, k, "##");
@@ -144,11 +135,11 @@ fn md_section(out: &mut String, t: &Value, hashes: &str) {
     }
 }
 
-pub fn markdown(sheet: &Value) -> String {
+pub fn markdown(sheet: &Json) -> String {
     let mut out = String::new();
     if let Some(root) = sheet.get("rootTopic") {
         md_section(&mut out, root, "#");
-        for d in group(root, "detached") {
+        for d in kids(root, "detached") {
             md_section(&mut out, d, "##");
         }
     }
@@ -171,11 +162,11 @@ fn esc(s: &str) -> String {
         .collect()
 }
 
-fn opml_node(out: &mut String, t: &Value, depth: usize) {
+fn opml_node(out: &mut String, t: &Json, depth: usize) {
     let pad = "  ".repeat(depth + 2);
     let mut attrs = format!("text=\"{}\"", esc(&title(t)));
     if let Some(n) = note(t) {
-        attrs.push_str(&format!(" _note=\"{}\"", esc(&n)));
+        attrs.push_str(&format!(" _note=\"{}\"", esc(n)));
     }
     if let Some(h) = href(t) {
         attrs.push_str(&format!(" url=\"{}\"", esc(h)));
@@ -184,7 +175,11 @@ fn opml_node(out: &mut String, t: &Value, depth: usize) {
     if !ms.is_empty() {
         attrs.push_str(&format!(" _markers=\"{}\"", esc(&ms.join(" "))));
     }
-    let kids = group(t, "attached");
+    let labels = labels(t);
+    if !labels.is_empty() {
+        attrs.push_str(&format!(" _tags=\"{}\"", esc(&labels.join(", "))));
+    }
+    let kids = children(t);
     if kids.is_empty() {
         out.push_str(&format!("{pad}<outline {attrs}/>\n"));
     } else {
@@ -196,14 +191,14 @@ fn opml_node(out: &mut String, t: &Value, depth: usize) {
     }
 }
 
-pub fn opml(sheet: &Value, name: &str) -> String {
+pub fn opml(sheet: &Json, name: &str) -> String {
     let mut out = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head>\n    <title>{}</title>\n  </head>\n  <body>\n",
         esc(name)
     );
     if let Some(root) = sheet.get("rootTopic") {
         opml_node(&mut out, root, 0);
-        for d in group(root, "detached") {
+        for d in kids(root, "detached") {
             opml_node(&mut out, d, 0);
         }
     }
@@ -225,16 +220,16 @@ fn mm_icon(marker: &str) -> Option<&'static str> {
     })
 }
 
-fn mm_node(out: &mut String, t: &Value, depth: usize, side: Option<&str>) {
+fn mm_node(out: &mut String, t: &Json, depth: usize, side: Option<&str>) {
     let pad = "  ".repeat(depth + 1);
     let mut attrs = format!("TEXT=\"{}\"", esc(&title(t)));
-    if let Some(id) = t.get("id").and_then(Value::as_str) {
+    if let Some(id) = t.get("id").and_then(Json::as_str) {
         attrs.push_str(&format!(" ID=\"ID_{}\"", esc(id)));
     }
     if let Some(side) = side {
         attrs.push_str(&format!(" POSITION=\"{side}\""));
     }
-    if t.get("branch").and_then(Value::as_str) == Some("folded") {
+    if t.get("branch").and_then(Json::as_str) == Some("folded") {
         attrs.push_str(" FOLDED=\"true\"");
     }
     if let Some(h) = href(t) {
@@ -248,36 +243,37 @@ fn mm_node(out: &mut String, t: &Value, depth: usize, side: Option<&str>) {
         let body: String = n.lines().map(|l| format!("<p>{}</p>", esc(l))).collect();
         out.push_str(&format!("{pad}  <richcontent TYPE=\"NOTE\"><html><head/><body>{body}</body></html></richcontent>\n"));
     }
-    for k in group(t, "attached") {
-        mm_node(out, k, depth + 1, None);
+    for label in labels(t) {
+        out.push_str(&format!(
+            "{pad}  <attribute NAME=\"标签\" VALUE=\"{}\"/>\n",
+            esc(label)
+        ));
+    }
+    if depth == 0 {
+        let side = if t
+            .get("structureClass")
+            .and_then(Json::as_str)
+            .is_some_and(|s| s.ends_with(".left"))
+        {
+            "left"
+        } else {
+            "right"
+        };
+        for k in children(t).into_iter().chain(kids(t, "detached")) {
+            mm_node(out, k, 1, Some(side));
+        }
+    } else {
+        for k in children(t) {
+            mm_node(out, k, depth + 1, None);
+        }
     }
     out.push_str(&format!("{pad}</node>\n"));
 }
 
-pub fn mm(sheet: &Value) -> String {
+pub fn mm(sheet: &Json) -> String {
     let mut out = String::from("<map version=\"1.0.1\">\n");
     if let Some(root) = sheet.get("rootTopic") {
-        // 只有中心主题的一级分支要写左右；逻辑图向左的整棵放左边
-        let left = root
-            .get("structureClass")
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.ends_with(".left"));
-        let pad = "  ";
-        let mut attrs = format!("TEXT=\"{}\"", esc(&title(root)));
-        if let Some(id) = root.get("id").and_then(Value::as_str) {
-            attrs.push_str(&format!(" ID=\"ID_{}\"", esc(id)));
-        }
-        out.push_str(&format!("{pad}<node {attrs}>\n"));
-        if let Some(n) = note(root) {
-            out.push_str(&format!("{pad}  <richcontent TYPE=\"NOTE\"><html><head/><body>{}</body></html></richcontent>\n", n.lines().map(|l| format!("<p>{}</p>", esc(l))).collect::<String>()));
-        }
-        for k in group(root, "attached")
-            .iter()
-            .chain(group(root, "detached"))
-        {
-            mm_node(&mut out, k, 1, Some(if left { "left" } else { "right" }));
-        }
-        out.push_str(&format!("{pad}</node>\n"));
+        mm_node(&mut out, root, 0, None);
     }
     out.push_str("</map>\n");
     out

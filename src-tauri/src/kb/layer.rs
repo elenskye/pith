@@ -92,14 +92,36 @@ pub fn sync(db: &impl Db, studio: &Studio, cancel: &AtomicBool) -> Result<(), St
             tx.commit()
         })?;
     }
+    // Sources 里的本机 PDF：页文读完了、段落还不是从这份内容切的（切段失败过）：补切
+    let cuts = db.with(|c| {
+        if !crate::pdf::store::ready(c) {
+            return Ok(Vec::new());
+        }
+        let mut st = c.prepare("SELECT m.id, k.sha256 FROM kb_files k
+            JOIN kb_materials m ON m.source_kind = 'file' AND m.source_ref = CAST(k.id AS TEXT)
+            JOIN pdftext.files t ON t.sha256 = k.sha256 AND t.status = 'done'
+            WHERE k.format = 'pdf' AND (json_extract(k.meta, '$.cut') <> k.sha256
+              OR (json_extract(k.meta, '$.cut') IS NULL AND NOT EXISTS (SELECT 1 FROM passages p WHERE p.material_id = m.id)))").map_err(err)?;
+        st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)
+    })?;
+    for (id, sha) in cuts {
+        if cancel.load(Ordering::Relaxed) { return Ok(()) }
+        db.with(|c| {
+            let tx = Tx::begin(c)?;
+            files::pdf_blocks_now(&tx, id, &sha)?;
+            tx.commit()
+        })?;
+    }
     sync_paths(db, studio, &["Sources"], cancel)
 }
 
 /// 普通事件只遍历受影响的路径。目录事件也处理该目录下已消失的文件。
 pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &AtomicBool) -> Result<(), String> {
     let mut files = BTreeSet::new();
+    // 名字要和磁盘上的一字不差（只改了大小写的旧名字不算在）
+    let mut seen = std::collections::HashMap::new();
     for &rel in paths {
-        let mut stack = vec![rel.to_string()];
+        let mut stack = if crate::sources::real_case(studio, rel, &mut seen) { vec![rel.to_string()] } else { Vec::new() };
         while let Some(rel) = stack.pop() {
             if cancel.load(Ordering::Relaxed) { return Ok(()) }
             if let Some(m) = source_metadata(studio, &rel) {
@@ -129,7 +151,7 @@ pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &Atomic
     for rel in files {
         if cancel.load(Ordering::Relaxed) { break }
         let Some(path) = studio.abs(&rel) else { continue };
-        let meta = source_metadata(studio, &rel).filter(Metadata::is_file);
+        let meta = source_metadata(studio, &rel).filter(|m| m.is_file() && crate::sources::real_case(studio, &rel, &mut seen));
         let web = db.with(|c| c.query_row("SELECT id FROM web_pages WHERE path = ?1 ORDER BY id LIMIT 1", [&rel], |r| r.get::<_, i64>(0)).optional().map_err(err))?;
         if let Some(page) = web {
             if meta.is_some() {
@@ -156,7 +178,10 @@ pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &Atomic
         }
         let modified = meta.modified().ok().map(files::iso);
         let owned = old.as_ref().filter(|f| f.path == path.to_string_lossy() && f.copy_path.as_deref() == Some(&rel));
-        if paths == ["Sources"] && owned.is_some_and(|f| f.missing_at.is_none() && f.bytes == meta.len() as i64 && f.modified == modified) {
+        if paths == ["Sources"] && let Some(f) = owned.filter(|f| f.missing_at.is_none() && f.bytes == meta.len() as i64 && f.modified == modified) {
+            if f.format == "pdf" {
+                db.with(|c| crate::pdf::store::missing_back(c, &f.sha256))?;
+            }
             continue;
         }
         match files::read(&path, owned.map(|f| f.sha256.as_str())) {
@@ -164,11 +189,14 @@ pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &Atomic
                 if cancel.load(Ordering::Relaxed) { break }
                 db.with(|c| {
                     if let Some(r) = parsed {
-                        let tx = Tx::begin(c)?;
-                        files::plant(&tx, studio, &r, &rel, old.as_ref(), &now)?;
-                        tx.commit()?;
+                        if let Err(e) = save(c, studio, &r, &rel, old.as_ref(), &now) {
+                            eprintln!("原文「{rel}」存不进：{e}");
+                        }
                     } else if let Some(f) = owned {
                         c.execute("UPDATE kb_files SET missing_at = NULL, modified = ?2 WHERE id = ?1", params![f.id, modified]).map_err(err)?;
+                        if f.format == "pdf" {
+                            crate::pdf::store::missing_back(c, &f.sha256)?;
+                        }
                     }
                     Ok(())
                 })?;
@@ -177,4 +205,20 @@ pub fn sync_paths(db: &impl Db, studio: &Studio, paths: &[&str], cancel: &Atomic
         }
     }
     Ok(())
+}
+
+/// 存一份读好的文件：一个事务；提交了才删换下来的旧图，没提交删这一轮新写的
+fn save(c: &Connection, studio: &Studio, r: &files::Read, rel: &str, old: Option<&files::FileRow>, now: &str) -> Result<(), String> {
+    let tx = Tx::begin(c)?;
+    let (_, swap) = files::plant(&tx, studio, r, rel, old, now)?;
+    match tx.commit() {
+        Ok(()) => {
+            swap.done(studio);
+            Ok(())
+        }
+        Err(e) => {
+            swap.undo(studio);
+            Err(e)
+        }
+    }
 }

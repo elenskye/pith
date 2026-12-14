@@ -41,7 +41,7 @@ pub const MAX_PDF_BYTES: u64 = 512 * 1024 * 1024;
 impl Format {
     pub const ALL: [Format; 11] = [Format::Text, Format::Markdown, Format::Rtf, Format::Subtitles, Format::Html, Format::Docx, Format::Doc, Format::Epub, Format::Image, Format::Pdf, Format::Table];
 
-    /// 按扩展名认（界面「种进来 › 本机文件…」的面板照这一份列，`ipc.ts` 的 `KB_FILE_EXTENSIONS`）
+    /// 按扩展名认
     pub fn of(name: &str) -> Option<Format> {
         let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
         Some(match ext.as_str() {
@@ -510,7 +510,6 @@ fn doc_to_docx(bytes: &[u8], name: &str) -> Result<Vec<u8>, String> {
 
 // ---------- 存 ----------
 
-/// 种进来的结果
 /// 一份本机文件的记录
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -591,9 +590,10 @@ pub fn stored_in(c: &Connection, root: &Path, f: &FileRow) -> Result<PathBuf, St
 
 /// 用 Studio 的路径认回旧副本，优先复用主记录。
 pub fn at_path(c: &Connection, path: &str, rel: &str) -> Result<Option<FileRow>, String> {
+    // 先认 Studio 里的位置；`path` 只认没在 Studio 里记位置的（认回来挪到别处的，旧 `path` 不算）
     c.query_row(&format!("SELECT {FILE_COLUMNS} FROM kb_files
-        WHERE path = ?1 OR copy_path = ?2
-        ORDER BY path = ?1 DESC, json_extract(meta, '$.alias') IS NULL DESC, id LIMIT 1"),
+        WHERE copy_path = ?2 OR (path = ?1 AND copy_path IS NULL)
+        ORDER BY copy_path = ?2 DESC, path = ?1 DESC, json_extract(meta, '$.alias') IS NULL DESC, id LIMIT 1"),
         params![path, rel], file_row).optional().map_err(err)
 }
 
@@ -653,11 +653,16 @@ fn sub_of(r: &Read) -> String {
     }
 }
 
-/// 保存已读好的文件，复用旧副本关联的材料和段落编号。
-pub fn plant(c: &Connection, studio: &Studio, r: &Read, rel: &str, old: Option<&FileRow>, now: &str) -> Result<Material, String> {
+/// 保存已读好的文件，复用旧副本关联的材料和段落编号。交回的 `Swap`：调用方的事务提交了 `done`，没提交 `undo`
+pub fn plant(c: &Connection, studio: &Studio, r: &Read, rel: &str, old: Option<&FileRow>, now: &str) -> Result<(Material, super::images::Swap), String> {
     let path = studio.abs(rel).ok_or("原件的位置不对")?;
     let path = path.to_string_lossy();
     let mut meta = r.meta.clone();
+    // 本机 PDF：段落是从哪份内容切的（`cut`）；新内容切好以前留着旧的，旧段落不指向新文件（`pdf_current`）
+    if r.format == Format::Pdf {
+        let before = old.filter(|f| f.format == "pdf").map(|f| f.meta.get("cut").and_then(Value::as_str).unwrap_or(&f.sha256).to_string());
+        meta["cut"] = json!(before.unwrap_or_default());
+    }
     let source = if let Some(book) = &r.book {
         let (text, bm) = &**book;
         let uid = match old.and_then(|f| f.meta["text"].as_str()) {
@@ -698,17 +703,35 @@ pub fn plant(c: &Connection, studio: &Studio, r: &Read, rel: &str, old: Option<&
     } else if r.book.is_none() {
         super::passages::write(c, m.id, &r.blocks)?;
     }
-    super::images::replace(c, studio, m.id, &r.images, &crate::sources::assets_dir(rel))?;
-    store::material_get(c, &m.uid)
+    let swap = super::images::replace(c, studio, m.id, &r.images, &crate::sources::assets_dir(rel))?;
+    match store::material_get(c, &m.uid) {
+        Ok(m) => Ok((m, swap)),
+        Err(e) => {
+            swap.undo(studio);
+            Err(e)
+        }
+    }
 }
 
-/// 本机 PDF：后台已经读完这份内容（别处种过、文献库里有同样的）就现在切块，不然等后台读完（`kb::pdf::on_pdf_ready`）
+/// 本机 PDF：后台已经读完这份内容（别处种过、文献库里有同样的）就现在切块，记下段落切自这份内容（`meta.cut`）；
+/// 不然等后台读完（`kb::pdf::on_pdf_ready`）
 pub(super) fn pdf_blocks_now(c: &Connection, material: i64, sha: &str) -> Result<(), String> {
     if let Some(blocks) = super::pdf::blocks_of(c, sha, None)? {
         super::passages::write(c, material, &blocks)?;
         super::pdf::settle_kind(c, material, sha)?;
+        c.execute(
+            "UPDATE kb_files SET meta = json_set(meta, '$.cut', ?2)
+              WHERE sha256 = ?2 AND CAST(id AS TEXT) = (SELECT source_ref FROM kb_materials WHERE id = ?1 AND source_kind = ?3)",
+            params![material, sha, SOURCE],
+        )
+        .map_err(err)?;
     }
     Ok(())
+}
+
+/// 本机 PDF 的段落切自现在这份内容（换了内容、新的还没切好时是 false：旧段落不指向新文件）。别的格式都是 true
+pub fn pdf_current(f: &FileRow) -> bool {
+    f.format != "pdf" || f.meta.get("cut").and_then(Value::as_str).is_none_or(|cut| cut == f.sha256)
 }
 
 /// 「打开原文件」：原来的路径还在就开它，不在了开存进来的那一份（Studio 的 `Sources/Files/` 里，只读）

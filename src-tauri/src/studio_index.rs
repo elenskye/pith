@@ -59,10 +59,14 @@ pub(crate) fn kind(rel: &str) -> Option<&'static str> {
         "Notes" | "Chats" if path.extension()?.eq_ignore_ascii_case("md") => Some(if tree == "Notes" { "note" } else { "chat" }),
         "Skills" if path.file_name()?.eq("SKILL.md") => Some("skill"),
         "Reports" if path.extension()?.eq_ignore_ascii_case("md") => Some("report"),
-        // 导图：`Maps/<名>/content.json` 是正本（同一文件夹里 XMind 的 metadata、manifest 不算）；顶层单个 .json、各处的 .md 也算
-        "Maps" if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) => Some("map"),
+        // 导图：只认 `Maps/<名>/content.json`（包里 XMind 的 metadata、manifest 和别的文件、说明都不算）；
+        // 顶层单个 `Maps/<名>.json` 是早先的写法，照旧认
         "Maps" if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))
-            && (rel.matches('/').count() == 1 || path.file_name()?.eq(crate::maps::CONTENT)) => Some("map"),
+            && match rel.matches('/').count() {
+                1 => true,
+                2 => path.file_name()?.eq(crate::maps::CONTENT),
+                _ => false,
+            } => Some("map"),
         _ => None,
     }
 }
@@ -294,21 +298,12 @@ pub(crate) fn sync(c: &Connection, studio: &Studio, scopes: &[String], external:
     Ok(())
 }
 
-/// 笔记里某一栏的字（小标题中英都认，`notes::markdown::section_key`；代码块里的 # 不算小标题）
+/// 笔记里某一栏的字（小标题中英都认，`notes::markdown::section_key`；结构照 `notes::markdown::structure`，和笔记校验同一套）
 pub(crate) fn section(body: &str, key: &str) -> String {
-    let (mut on, mut fence, mut out) = (false, None, Vec::new());
-    for raw in body.lines() {
-        let line = raw.trim_start_matches(' ');
-        let ch = line.bytes().next().unwrap_or_default();
-        let run = line.bytes().take_while(|&b| b == ch).count();
-        if let Some((open, width)) = fence {
-            if ch == open && run >= width && line[run..].trim().is_empty() {
-                fence = None;
-            }
-        } else if matches!(ch, b'`' | b'~') && run >= 3 {
-            fence = Some((ch, run));
-        } else if raw.len() - line.len() <= 3 && ch == b'#' && (1..=6).contains(&run) && line[run..].starts_with([' ', '\t']) {
-            on = markdown::section_key(line[run..].trim().trim_end_matches('#')) == Some(key);
+    let (mut on, mut out) = (false, Vec::new());
+    for (raw, line) in markdown::structure(body) {
+        if let markdown::Line::Heading(title) = line {
+            on = markdown::section_key(title) == Some(key);
             continue;
         }
         if on {
@@ -353,14 +348,7 @@ fn json_text(text: &str) -> String {
                 for (k, x) in o {
                     if KEYS.contains(&k.as_str()) && !x.is_object() {
                         strings(x, out);
-                    } else if k == "refs" && x.is_array() {
-                        // 主题挂的原文编号（`pith.refs`，3.2.0 第 8 期）写成 [P12]，成脉里的线
-                        for r in x.as_array().into_iter().flatten().filter_map(|r| r.as_str()) {
-                            if crate::maps::is_ref(r) {
-                                out.push(format!("[{r}]"));
-                            }
-                        }
-                    } else {
+                    } else if k != "refs" {
                         walk(x, out);
                     }
                 }
@@ -372,6 +360,8 @@ fn json_text(text: &str) -> String {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(text) {
         walk(&v, &mut out);
     }
+    // 主题挂的原文编号（真主题的 `pith.refs`，3.2.0 第 8 期）写成 [P12]，成脉里的线；扩展字段里同名的不算
+    out.extend(crate::maps::sources::topic_refs(text).into_iter().map(|r| format!("[{r}]")));
     out.join("\n")
 }
 
@@ -542,6 +532,14 @@ pub(crate) fn query_kinds(c: &Connection, studio: &Studio, q: &str, limit: usize
         return Ok(Vec::new());
     }
     keyword(c, studio, &parsed.fts.join(" "), limit.min(100), None, kinds)
+}
+
+/// 按词放宽（整句找到的不够时接在后面用，`search::loose_query`）：命中几个词算几个
+pub(crate) fn query_kinds_loose(c: &Connection, studio: &Studio, q: &str, limit: usize, kinds: &[&str]) -> Result<Vec<Hit>, String> {
+    match search::loose_query(q) {
+        Some(fts) if limit > 0 => keyword(c, studio, &fts, limit.min(100), None, kinds),
+        _ => Ok(Vec::new()),
+    }
 }
 
 pub(crate) fn similar(c: &Connection, studio: &Studio, path: &str, use_vectors: bool) -> Result<Vec<String>, String> {

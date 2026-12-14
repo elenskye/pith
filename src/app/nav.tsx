@@ -48,6 +48,8 @@ export type Nav = {
   chat: ChatTarget;
   openChat: (t: ChatTarget) => void;
   openMai: (request?: MaiRequest) => void;
+  /** 打开导图页上的那一张（Maps/ 下的文件夹名） */
+  openMap: (name: string) => void;
   setSection: SetSection;
   openSettings: (s: SetSection) => void;
   openSource: (material: string, passage?: number | null) => void;

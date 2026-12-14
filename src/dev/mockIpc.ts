@@ -97,7 +97,8 @@ const mockMaps = new Map([
   [sampleSheet.title, { content: JSON.stringify([mockSampleSheet]), stamp: "1", modified: new Date(Date.now() - 60000).toISOString() }],
   ["空白导图", { content: JSON.stringify([newSheet("right")]), stamp: "1", modified: new Date(Date.now() - 120000).toISOString() }],
 ]);
-const mockMapImages = new Map([[sampleImagePath, sampleImage]]);
+// 导图里的图按「导图名/资源地址」找
+const mockMapImages = new Map([[`${sampleSheet.title}/${sampleImagePath}`, sampleImage]]);
 function createMockMap(base: string, content: string) {
   let name = base;
   for (let n = 2; mockMaps.has(name); n++) name = `${base} ${n}`;
@@ -770,11 +771,15 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return { name, content: doc.content, stamp: doc.stamp };
   },
   map_create: ({ name, content }) => createMockMap(String(name).trim(), String(content)),
-  map_import: ({ paths }) => (paths as string[]).map((file): ImportRow => {
+  // 第一个文件两张画布，第二个读不了，其余一张
+  map_import: ({ paths }) => (paths as string[]).map((file, index): ImportRow => {
     const base = file.split(/[/\\]/).at(-1)!.replace(/\.xmind$/i, "");
-    const { name } = createMockMap(base, JSON.stringify([sampleSheet]));
-    const row: ImportRow = { file, name, sheets: 1, topics: 0, images: 0, relationships: sampleSheet.relationships?.length ?? 0,
-      summaries: 0, boundaries: 0, missing: [] };
+    if (index === 1) return { file, sheets: 0, topics: 0, images: 0, relationships: 0, summaries: 0, boundaries: 0, missing: [], error: "不是 XMind 文件。" };
+    const sheets = index === 0 ? [sampleSheet, { ...newSheet("org"), title: "画布 2" }] : [sampleSheet];
+    const { name } = createMockMap(base, JSON.stringify(sheets));
+    mockMapImages.set(`${name}/${sampleImagePath}`, sampleImage);
+    const row: ImportRow = { file, name, sheets: sheets.length, topics: 0, images: 0, relationships: sampleSheet.relationships?.length ?? 0,
+      summaries: 0, boundaries: 0, missing: index === 0 ? ["主题样式"] : [] };
     const count = (topic: XmindSheet["rootTopic"]) => {
       row.topics++;
       row.images += Number(!!topic.image);
@@ -782,7 +787,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
       row.boundaries += topic.boundaries?.length ?? 0;
       for (const kind of ["attached", "detached", "summary"] as const) topic.children?.[kind]?.forEach(count);
     };
-    count(sampleSheet.rootTopic);
+    sheets.forEach((sheet) => count(sheet.rootTopic));
     return row;
   }),
   map_export: (params) => { console.info("map_export", params); return null; },
@@ -806,6 +811,9 @@ const handlers: Record<string, (a: Args) => unknown> = {
     if (mockMaps.has(next)) throw "已经有这个名字的导图。";
     mockMaps.delete(String(name));
     mockMaps.set(next, doc);
+    for (const [key, image] of [...mockMapImages]) {
+      if (key.startsWith(`${name}/`)) mockMapImages.set(`${next}${key.slice(String(name).length)}`, image);
+    }
     return next;
   },
   map_delete: ({ name }) => { mockMaps.delete(String(name)); },
@@ -827,14 +835,15 @@ const handlers: Record<string, (a: Args) => unknown> = {
     const wanted = new Set(handles as string[]);
     return Object.fromEntries(mockMapHits.filter(({ passage }) => wanted.has(passage)).map(({ passage, source }) => [passage, source]));
   },
-  map_image_put: ({ data, ext }) => {
+  map_image_put: ({ name, data, ext }) => {
     const src = `xap:resources/${newId()}.${ext ?? "png"}`;
-    mockMapImages.set(src, data ? `data:image/${ext === "jpg" ? "jpeg" : ext};base64,${data}` : sampleImage);
+    mockMapImages.set(`${name}/${src}`, data ? `data:image/${ext === "jpg" ? "jpeg" : ext};base64,${data}` : sampleImage);
     return src;
   },
   graph_get: () => mockGraph ??= buildMockGraph(),
   graph_local: ({ uid }) => mockLocal(String(uid)),
   app_info: () => info,
+  app_flushed: () => null,
   app_reveal_data_dir: () => null,
   autostart_status: () => autostart,
   autostart_set: ({ on }) => (autostart = on as boolean),
@@ -1562,7 +1571,10 @@ export async function installMockIpc() {
   const internals = (window as unknown as { __TAURI_INTERNALS__: { convertFileSrc: (path: string, protocol?: string) => string } }).__TAURI_INTERNALS__;
   const realPdf = new URLSearchParams(location.search).get("pdf");
   internals.convertFileSrc = (path) => {
-    if (path.startsWith("map-image/")) return mockMapImages.get(`xap:resources/${path.split("/").at(-1)}`) ?? "";
+    if (path.startsWith("map-image/")) {
+      const [, map, ...file] = path.split("/");
+      return mockMapImages.get(`${map}/xap:resources/${file.join("/")}`) ?? "";
+    }
     // 网页里的图（1.3.0）：一张合成的示意图
     if (path.startsWith("web-image/") || path.startsWith("kb-image/")) return mockWebImage;
     if (realPdf?.startsWith("/local/")) return realPdf;

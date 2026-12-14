@@ -200,3 +200,44 @@ fn a_pith_chat_gets_its_own_small_graph() {
     assert_eq!(l.lit, [book_key]);
     assert_eq!(l.nodes[0].kind, "chat");
 }
+
+/// 该修 10：恢复的旧对话里有坏编号（空的、中文）：跳过，不崩
+#[test]
+fn bad_handles_in_an_old_chat_are_skipped() {
+    let dir = temp_dir("graph-bad-handles");
+    let studio = Studio::new(dir.join("Studio"));
+    let c = memory_db();
+    let book = store::material_add(&c, &Material { kind: "full".into(), title: "国富论".into(), body: "分工受市场范围的限制。".into(), ..Default::default() }, NOW).unwrap();
+    let p: i64 = c.query_row("SELECT MIN(id) FROM passages WHERE material_id = ?1", [book.id], |r| r.get(0)).unwrap();
+    let uid = crate::chat::store::create(&c, "旧对话", None, None, NOW).unwrap();
+    let cites = serde_json::json!([{"n": 1, "handle": ""}, {"n": 2, "handle": "原文"}, {"n": 3, "handle": format!("P{p}")}]);
+    crate::chat::store::add_message(&c, &uid, "pith", &serde_json::json!({"paragraphs": ["见 [1][2][3]"], "cites": cites}), NOW).unwrap();
+    let l = local(&c, &studio, &uid).unwrap();
+    assert_eq!(l.lit.len(), 1);
+}
+
+/// 该修 13：导图只认 `Maps/<名>/content.json`；编号只从真主题的 `pith.refs` 读；包里的说明不成导图点
+#[test]
+fn maps_only_count_their_content_and_real_topic_refs() {
+    let dir = temp_dir("graph-map-refs");
+    let studio = Studio::new(dir.join("Studio"));
+    let c = memory_db();
+    let book = store::material_add(&c, &Material { kind: "full".into(), title: "国富论".into(), body: "分工受市场范围的限制。".into(), ..Default::default() }, NOW).unwrap();
+    let other = store::material_add(&c, &Material { kind: "full".into(), title: "别的书".into(), body: "别的。".into(), ..Default::default() }, NOW).unwrap();
+    let p: i64 = c.query_row("SELECT MIN(id) FROM passages WHERE material_id = ?1", [book.id], |r| r.get(0)).unwrap();
+    let q: i64 = c.query_row("SELECT MIN(id) FROM passages WHERE material_id = ?1", [other.id], |r| r.get(0)).unwrap();
+    put(&studio, "Maps/旧图/说明.md", "# 旧图\n\n没有 content.json。\n");
+    let content = format!(
+        r#"[{{"id":"s","title":"画布","extensions":[{{"provider":"x","content":{{"refs":["P{q}"]}}}}],"rootTopic":{{"id":"r","title":"分工","pith":{{"refs":["P{p}"]}},"children":{{"attached":[{{"id":"a","title":"市场"}}]}}}}}}]"#
+    );
+    put(&studio, "Maps/图/content.json", &content);
+    put(&studio, "Maps/图/说明.md", "# 说明\n");
+    crate::studio_index::sync(&c, &studio, &crate::studio_index::TREES.map(str::to_string), false, false).unwrap();
+    let g = build(&c, &studio).unwrap();
+    let maps: Vec<&str> = g.nodes.iter().filter(|n| n.kind == "map").map(|n| n.key.as_str()).collect();
+    assert_eq!(maps, ["Maps/图"]);
+    let cites: Vec<&str> = g.edges.iter().filter(|e| e.from == "Maps/图").map(|e| e.to.as_str()).collect();
+    assert_eq!(cites.len(), 1, "{cites:?}");
+    let book_title = g.nodes.iter().find(|n| n.key == cites[0]).unwrap().title.clone();
+    assert_eq!(book_title, "国富论");
+}

@@ -3,6 +3,10 @@
 //! 转得过来的：画布、主题（字、结构、折叠、链接、备注的纯文字、标记、标签、图片、手动位置）、
 //! 附着 / 游离 / 概要主题、外框、概要、联系线。转不过来的（样式表、批注、附件、音频）列进「没带过来的」。
 
+use std::collections::{BTreeSet, HashMap};
+use std::fs;
+use std::path::Path;
+
 use roxmltree::{Document, Node};
 use serde_json::{Map, Value, json};
 
@@ -10,18 +14,16 @@ use super::RESOURCES;
 
 pub struct Converted {
     pub content: String,
-    /// 挪进 `resources/` 的图（相对路径 → 字节）
-    pub images: Vec<(String, Vec<u8>)>,
     pub missing: Vec<String>,
 }
 
+const XMIND: &str = "urn:xmind:xmap:xmlns:content:2.0";
 const XLINK: &str = "http://www.w3.org/1999/xlink";
 const XHTML: &str = "http://www.w3.org/1999/xhtml";
 const SVG: &str = "http://www.w3.org/2000/svg";
 
 fn kids<'a, 'i>(n: Node<'a, 'i>, tag: &'a str) -> impl Iterator<Item = Node<'a, 'i>> + 'a {
-    n.children()
-        .filter(move |c| c.is_element() && c.tag_name().name() == tag)
+    n.children().filter(move |c| c.has_tag_name((XMIND, tag)))
 }
 
 fn kid<'a, 'i>(n: Node<'a, 'i>, tag: &'a str) -> Option<Node<'a, 'i>> {
@@ -43,7 +45,7 @@ fn note_text(notes: Node) -> Option<String> {
     let html = kid(notes, "html")?;
     let paras: Vec<String> = html
         .descendants()
-        .filter(|d| d.is_element() && d.tag_name().name() == "p")
+        .filter(|d| d.has_tag_name((XHTML, "p")))
         .map(text_of)
         .collect();
     Some(if paras.is_empty() {
@@ -54,30 +56,76 @@ fn note_text(notes: Node) -> Option<String> {
 }
 
 struct Ctx<'e> {
-    entries: &'e [(String, Vec<u8>)],
-    images: Vec<(String, Vec<u8>)>,
+    input: &'e Path,
+    output: &'e Path,
+    images: HashMap<String, String>,
+    missing_images: BTreeSet<String>,
     styled: usize,
     attachments: usize,
 }
 
 impl Ctx<'_> {
-    /// `xap:attachments/x.png` → 挪进 `resources/x.png`
-    fn image(&mut self, src: &str) -> Option<String> {
-        let rel = src.strip_prefix("xap:")?;
-        let file = rel.rsplit('/').next()?;
-        let ext = file.rsplit('.').next()?.to_ascii_lowercase();
-        if !(super::IMAGE_EXTS.contains(&ext.as_str()) || ext == "svg") {
-            return None;
+    fn image(&mut self, src: &str) -> Result<Option<String>, String> {
+        if let Some(path) = self.images.get(src) {
+            return Ok(Some(path.clone()));
         }
-        let bytes = self.entries.iter().find(|(p, _)| p == rel)?.1.clone();
-        let to = format!("{RESOURCES}/{file}");
-        if !self.images.iter().any(|(p, _)| *p == to) {
-            self.images.push((to.clone(), bytes));
+        let entry = src.strip_prefix("xap:").filter(|rel| {
+            rel.split('/')
+                .all(|p| !p.is_empty() && !p.starts_with('.') && !p.contains(['\\', ':']))
+        });
+        let file = entry
+            .and_then(|rel| rel.rsplit('/').next())
+            .zip(entry.map(|rel| self.input.join(rel)));
+        let Some((file, path)) = file.filter(|(name, path)| {
+            name.rsplit_once('.').is_some_and(|(_, ext)| {
+                super::IMAGE_EXTS.contains(&ext.to_ascii_lowercase().as_str())
+                    || ext.eq_ignore_ascii_case("svg")
+            }) && path.is_file()
+        }) else {
+            self.missing_images.insert(src.to_string());
+            return Ok(None);
+        };
+        let dir = self.output.join(RESOURCES);
+        fs::create_dir_all(&dir).map_err(|e| format!("建不了图片文件夹：{e}"))?;
+        let mut input = fs::File::open(path).map_err(|e| format!("读不了旧图的图片：{e}"))?;
+        let (stem, ext) = file.rsplit_once('.').expect("图片有扩展名");
+        let mut name = file.to_string();
+        for n in 2.. {
+            let occupied = self.images.values().any(|p| {
+                p.rsplit('/')
+                    .next()
+                    .is_some_and(|p| p.to_lowercase() == name.to_lowercase())
+            });
+            if !occupied {
+                match fs::File::create_new(dir.join(&name)) {
+                    Ok(mut out) => {
+                        std::io::copy(&mut input, &mut out)
+                            .map_err(|e| format!("存不了旧图的图片：{e}"))?;
+                        let src_path = format!("xap:{RESOURCES}/{name}");
+                        self.images.insert(src.to_string(), src_path.clone());
+                        return Ok(Some(src_path));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(format!("存不了旧图的图片：{e}")),
+                }
+            }
+            let mut short = String::new();
+            let suffix = format!(" {n}.{ext}");
+            for c in stem.chars() {
+                if short.len() + c.len_utf8() + suffix.len() > 255 {
+                    break;
+                }
+                short.push(c);
+            }
+            name = short + &suffix;
         }
-        Some(format!("xap:{to}"))
+        unreachable!()
     }
 
-    fn topic(&mut self, n: Node) -> Value {
+    fn topic(&mut self, n: Node, depth: usize) -> Result<Value, String> {
+        if depth > super::MAX_DEPTH {
+            return Err("导图主题超过 200 层。".into());
+        }
         let mut t = Map::new();
         t.insert("id".into(), json!(n.attribute("id").unwrap_or_default()));
         t.insert("class".into(), json!("topic"));
@@ -124,8 +172,11 @@ impl Ctx<'_> {
         if !labels.is_empty() {
             t.insert("labels".into(), Value::Array(labels));
         }
-        if let Some(img) = kid(n, "img")
-            && let Some(src) = img.attribute((XHTML, "src")).and_then(|s| self.image(s))
+        if let Some(img) = n.children().find(|c| c.has_tag_name((XHTML, "img")))
+            && let Some(src) = img
+                .attribute((XHTML, "src"))
+                .or_else(|| img.attribute("src"))
+            && let Some(src) = self.image(src)?
         {
             let mut i = Map::new();
             i.insert("src".into(), json!(src));
@@ -148,7 +199,9 @@ impl Ctx<'_> {
             .flat_map(|c| kids(c, "topics"))
         {
             let kind = group.attribute("type").unwrap_or("attached");
-            let list: Vec<Value> = kids(group, "topic").map(|c| self.topic(c)).collect();
+            let list = kids(group, "topic")
+                .map(|c| self.topic(c, depth + 1))
+                .collect::<Result<Vec<_>, _>>()?;
             if !list.is_empty() {
                 children.insert(kind.into(), Value::Array(list));
             }
@@ -178,15 +231,22 @@ impl Ctx<'_> {
         if !summaries.is_empty() {
             t.insert("summaries".into(), Value::Array(summaries));
         }
-        Value::Object(t)
+        Ok(Value::Object(t))
     }
 }
 
-pub fn convert(xml: &str, entries: &[(String, Vec<u8>)]) -> Result<Converted, String> {
+pub fn convert(
+    xml: &str,
+    input: &Path,
+    output: &Path,
+    files: &[String],
+) -> Result<Converted, String> {
     let doc = Document::parse(xml).map_err(|_| "content.xml 读不了。".to_string())?;
     let mut ctx = Ctx {
-        entries,
-        images: Vec::new(),
+        input,
+        output,
+        images: HashMap::new(),
+        missing_images: BTreeSet::new(),
         styled: 0,
         attachments: 0,
     };
@@ -202,7 +262,7 @@ pub fn convert(xml: &str, entries: &[(String, Vec<u8>)]) -> Result<Converted, St
             "title".into(),
             json!(kid(s, "title").map(text_of).unwrap_or_default()),
         );
-        sheet.insert("rootTopic".into(), ctx.topic(root));
+        sheet.insert("rootTopic".into(), ctx.topic(root, 1)?);
         let rels: Vec<Value> = kid(s, "relationships")
             .into_iter()
             .flat_map(|r| kids(r, "relationship"))
@@ -223,7 +283,7 @@ pub fn convert(xml: &str, entries: &[(String, Vec<u8>)]) -> Result<Converted, St
         return Err("content.xml 里没有画布。".into());
     }
     let mut missing = Vec::new();
-    if ctx.styled > 0 || entries.iter().any(|(p, _)| p == "styles.xml") {
+    if ctx.styled > 0 || input.join("styles.xml").is_file() {
         missing.push(format!(
             "样式{}",
             if ctx.styled > 0 {
@@ -236,19 +296,18 @@ pub fn convert(xml: &str, entries: &[(String, Vec<u8>)]) -> Result<Converted, St
     if ctx.attachments > 0 {
         missing.push(format!("附件 {} 个", ctx.attachments));
     }
-    if entries.iter().any(|(p, _)| p == "comments.xml") {
+    if input.join("comments.xml").is_file() {
         missing.push("批注".into());
     }
-    if entries
+    if files
         .iter()
-        .any(|(p, _)| p.starts_with("audio") || p.ends_with(".amr"))
+        .any(|name| name.starts_with("audio") || name.ends_with(".amr"))
     {
         missing.push("录音".into());
     }
+    if !ctx.missing_images.is_empty() {
+        missing.push(format!("图片 {} 张", ctx.missing_images.len()));
+    }
     let content = serde_json::to_string(&Value::Array(sheets)).map_err(|e| e.to_string())?;
-    Ok(Converted {
-        content,
-        images: ctx.images,
-        missing,
-    })
+    Ok(Converted { content, missing })
 }

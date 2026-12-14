@@ -2,7 +2,7 @@
   "name": "pith_map_patch",
   "title": "改导图（改动单）",
   "description": "用一张改动单改导图的样式、结构、位置：set 改字段，add 加主题，remove 删主题、联系线、外框，move 挪主题，link 加联系线。整单全过才写。",
-  "details": "每条：{op, topic（主题编号，pith_map_read 里的 ^ 后面那串，或完整 id）, …}。set：field 是 title、note、href、labels、markers、refs、folded、width、structure、branchColor（1–5）、position（{x,y}）或 style.<属性>（fo:font-size、fo:font-weight、fo:font-style、fo:font-family、fo:color、fo:text-align、fo:text-decoration、svg:fill、border-line-color、border-line-width、border-line-pattern、shape-class、line-class、line-color、line-width、line-pattern），value 写 null 是拿掉。add：在 topic 下加，value {title, note?, refs?, position?}，kind attached（默认）或 detached，index 第几个，id 可自起（后面几条引用它）。move：topic 挪到 to 下面，kind、index 同上。link：topic -> to，title 可选，id 可自起。逐条在副本上试，有一条不行整单不写，交回每条出错的序号（从 0 起）、原样和原因。写之前拍快照，站主可在日志里撤销。",
+  "details": "每条：{op, topic（主题编号，pith_map_read 里的 ^ 后面那串，或完整 id）, …}。set：field 是 title、note、href、labels、markers、refs、folded、width、structure、branchColor（1–5）、position（{x,y}）或 style.<属性>（fo:font-size、fo:font-weight、fo:font-style、fo:font-family、fo:color、fo:text-align、fo:text-decoration、svg:fill、border-line-color、border-line-width、border-line-pattern、shape-class、line-class、line-color、line-width、line-pattern），除 title 和 folded 外，列出的字段和样式可用 null 清除。尺寸可以传数值（按 pt）或数字加一个 px、pt 单位，字号大于 0，线宽可以是 0。add：在 topic 下加，value {title, note?, refs?, position?, labels?}，kind attached（默认）或 detached，index 从 0 起，省略就放最后，id 可自起（后面几条引用它）。move：topic 挪到 to 下面，kind、index 同上。挪走、删掉概要或外框范围里的主题，范围缩到剩下的那几个，一个不剩才拿掉。link：topic -> to，title 可选，id 可自起。逐条在副本上试，有一条不行整单不写，交回每条出错的序号（从 0 起）、原样和原因。整单最多 500 条、1 MiB；主题标题、备注、联系线标题和单个标签最多 4000 字。rev 可选，传了就必须匹配同一画布的读取版本。必须拍成快照才会保存，站主可在日志里撤销。",
   "params": {
     "type": "object",
     "properties": {
@@ -12,9 +12,8 @@
       },
       "sheet": {
         "type": "integer",
-        "description": "第几张画布，从 1 起",
+        "description": "第几张画布，从 1 起，按导图的实际画布数校验",
         "minimum": 1,
-        "maximum": 200,
         "default": 1
       },
       "ops": {
@@ -24,6 +23,10 @@
         "items": {
           "type": "object"
         }
+      },
+      "rev": {
+        "type": "string",
+        "description": "读出的画布版本号，按原样交回"
       }
     },
     "required": [
@@ -75,6 +78,12 @@
       "retry": true
     },
     {
+      "kind": "stale",
+      "message": "导图在你读了以后改过，先重新读。",
+      "hint": "请用 pith_map_read 重新读取，再提交当前画布的改动。",
+      "retry": true
+    },
+    {
       "kind": "failed",
       "message": "Pith 暂时无法完成这项操作。",
       "hint": "请用户检查 Studio 或文件快照。",
@@ -116,7 +125,8 @@
             "to": "new-price",
             "title": "成本"
           }
-        ]
+        ],
+        "rev": "<从 pith_map_read 复制的 rev>"
       },
       "expect": {
         "data": {

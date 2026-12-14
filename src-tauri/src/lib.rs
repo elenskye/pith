@@ -110,7 +110,7 @@ impl AppState {
             attach_search(&conn, &paths);
             // 1.2.0：每份 PDF 每页的字（pdf-text.db）和它的搜索索引
             pdf::attach(&conn, &paths);
-            // 1.1.0 知识库：家进 kb_members、解析好的书迁成全文材料、段落块和检索索引对上主库
+            // 原文层：段落块的检索索引对上主库
             kb::on_startup(&conn);
             gateway::presets::on_startup(&conn);
             // 3.0.0：Studio 的骨架（站主的文件都在那里）
@@ -515,8 +515,10 @@ pub fn run() {
         })
         .on_menu_event(|app, e| window::handle_menu(app, e.id().as_ref()))
         .on_window_event(window::handle_window)
+        .on_page_load(window::page_load)
         .invoke_handler(tauri::generate_handler![
             app_info,
+            window::app_flushed,
             import::commands::intake_add,
             import::commands::intake_upload,
             import::commands::intake_list,

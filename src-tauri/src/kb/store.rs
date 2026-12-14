@@ -34,7 +34,7 @@ pub struct Material {
     /// 图片材料自己那张图（`kb_images` 的 id，1.3.0 第 4 期，卡片上就是这张）
     #[serde(default)]
     pub picture: Option<i64>,
-    /// 种进来的本机文件：再导文件夹时发现原文件不在了（什么时候发现的，1.3.0 第 5 期）
+    /// Sources 里的本机文件：原件不在了（什么时候发现的）
     #[serde(default)]
     pub missing: Option<String>,
     /// 文献库里的条目：文献库的 PDF、解析好的书的条目，导入文献库建的条目（1.3.0 第 5 期）

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle } from "lucide-react";
+import { LoaderCircle, Minus, Plus, X } from "lucide-react";
 import { api, type GraphKind } from "@/shared/ipc";
 import { Mark } from "@/shared/marks";
 import { useNav, type MaiRequest } from "@/app/nav";
@@ -53,6 +53,11 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
       return;
     }
     try {
+      // 导图：Maps/ 下的文件夹是导图页的一张，进导图页；顶层单个文件交给系统打开
+      if (n.kind === "map") {
+        const name = n.key.slice(n.key.indexOf("/") + 1);
+        if ((await api.mapsList()).some((m) => m.name === name)) { nav.openMap(name); return; }
+      }
       if (n.kind === "chat") {
         let uid = n.key === request?.focus ? request.uid : undefined;
         if (n.key.startsWith("chat:")) uid = n.key.slice(5);
@@ -71,7 +76,7 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
 
   return (
     <div className="mai-stage no-swipe">
-      <canvas className="mai-canvas" ref={canvas} tabIndex={0} aria-label="脉的图。拖动画面，滚轮或双指缩放，点一个点看它连着谁，拖一个点把它挪开。" />
+      <canvas className="mai-canvas" ref={canvas} tabIndex={0} aria-label="脉" />
       {!state.ready && (
         <div className="mai-status" role="status">
           {query.isError && !query.data
@@ -116,10 +121,10 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
                     <button className="mai-swatch" aria-label="换颜色" style={{ backgroundColor: chart(group.color) }} onClick={() => adjust({
                       groups: adj.groups.map((g) => g.id === group.id ? { ...g, color: g.color % 5 + 1 } : g),
                     })} />
-                    <input className="mai-input" placeholder="名字里有…" aria-label="分组的搜索词" value={group.query} onChange={(e) => adjust({
+                    <input className="mai-input" placeholder="关键词" aria-label="分组的搜索词" value={group.query} onChange={(e) => adjust({
                       groups: adj.groups.map((g) => g.id === group.id ? { ...g, query: e.target.value } : g),
                     })} />
-                    <button className="mai-x" aria-label="删掉这个分组" onClick={() => adjust({ groups: adj.groups.filter((g) => g.id !== group.id) })}>×</button>
+                    <button className="mai-x" aria-label="删掉这个分组" onClick={() => adjust({ groups: adj.groups.filter((g) => g.id !== group.id) })}><X aria-hidden="true" /></button>
                   </li>
                 ))}
               </ul>
@@ -142,7 +147,7 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
             <button className="pith-button pith-button--quiet pith-button--s" onClick={() => {
               const { center, repel, linkForce, linkDist } = DEFAULT_FORCES;
               adjust({ center, repel, linkForce, linkDist });
-            }}>力恢复默认</button>
+            }}>恢复默认</button>
           </section>
         </aside>
       )}
@@ -156,7 +161,7 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
             {state.light && (
               <span className="mai-lit">
                 <span>点亮 · {state.light}</span>
-                <button aria-label="熄掉" onClick={() => view.current?.clearLight()}>×</button>
+                <button aria-label="熄掉" onClick={() => view.current?.clearLight()}><X aria-hidden="true" /></button>
               </span>
             )}
             {adj.byKind && (
@@ -170,10 +175,12 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
             )}
           </div>
           <div className="mai-actions">
-            <button className="pith-button pith-button--quiet pith-button--s" onClick={() => view.current?.play()}>{state.replaying ? "重放中…" : "按时间重放"}</button>
+            <button className="pith-button pith-button--quiet pith-button--s" aria-pressed={state.replaying} onClick={() => view.current?.play()}>
+              {state.replaying && <LoaderCircle className="st-spin" aria-hidden="true" />}重放
+            </button>
             <button className="pith-button pith-button--quiet pith-button--s" onClick={() => view.current?.fit()}>看全</button>
-            <button className="pith-button pith-button--quiet pith-button--s mai-square" aria-label="缩小" onClick={() => view.current?.zoom(1 / 1.3)}>−</button>
-            <button className="pith-button pith-button--quiet pith-button--s mai-square" aria-label="放大" onClick={() => view.current?.zoom(1.3)}>＋</button>
+            <button className="pith-button pith-button--quiet pith-button--s mai-square" aria-label="缩小" onClick={() => view.current?.zoom(1 / 1.3)}><Minus aria-hidden="true" /></button>
+            <button className="pith-button pith-button--quiet pith-button--s mai-square" aria-label="放大" onClick={() => view.current?.zoom(1.3)}><Plus aria-hidden="true" /></button>
           </div>
         </footer>
       )}
@@ -186,30 +193,27 @@ function MaiCard({ state, view, open }: { state: GraphStatus; view: GraphView; o
   const n = state.selected!;
   const kind = KINDS[n.kind];
   const neighbors = state.neighbors;
-  const canOpen = n.kind === "note" || n.kind === "chat" || (n.kind === "source" && (n.material || n.item != null));
+  const canOpen = n.kind === "note" || n.kind === "chat" || n.kind === "map" || (n.kind === "source" && (n.material || n.item != null));
   return (
     <section className="mai-card" aria-label={n.title}>
       <div className="mai-card-head">
         <i className="mai-dot" style={{ backgroundColor: chart(kind.color) }} />
         {kind.name}
-        <button className="mai-x" aria-label="关掉" onClick={() => view.select(null)}>×</button>
+        <button className="mai-x" aria-label="关掉" onClick={() => view.select(null)}><X aria-hidden="true" /></button>
       </div>
       <h3>{canOpen ? <button onClick={() => void open(n)}>{n.title}</button> : n.title}</h3>
       <p className="mai-meta num">编辑 {n.edits} 次 · 被引 {n.cited} 次 · 连着 {neighbors.length} 个点</p>
       {neighbors.length ? (
-        <>
-          <ul className="mai-links">
-            {neighbors.slice(0, 6).map(({ node, edge }) => (
-              <li key={node.key}><button className="mai-jump pith-row" onClick={() => view.select(node)}>
-                <span>{node.title}</span><i>{EDGE_NAMES[edge.kind]}</i>
-              </button></li>
-            ))}
-          </ul>
-          {neighbors.length > 6 && <p className="mai-meta num">还有 {neighbors.length - 6} 个</p>}
-        </>
+        <ul className="mai-links">
+          {neighbors.map(({ node, edge }) => (
+            <li key={node.key}><button className="mai-jump pith-row" onClick={() => view.select(node)}>
+              <span>{node.title}</span><i>{EDGE_NAMES[edge.kind]}</i>
+            </button></li>
+          ))}
+        </ul>
       ) : <p className="mai-meta">孤点</p>}
       <div className="mai-card-actions">
-        <button className="pith-button pith-button--s" onClick={() => view.lightSelected()}>从这里点亮</button>
+        <button className="pith-button pith-button--s" onClick={() => view.lightSelected()}>点亮</button>
         <button className="pith-button pith-button--quiet pith-button--s" aria-pressed={state.local} onClick={() => view.toggleLocal()}>{state.local ? "回到全图" : "局部脉"}</button>
       </div>
       {state.local && (

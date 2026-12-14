@@ -111,10 +111,20 @@ pub fn retry_in(db: &impl crate::kb::Db, data: &std::path::Path, uid: &str, r: &
     db.with(|c| {
         // 新的一版接在原来那句的上一条后面：编号表只算到那里（后面那一版的回答不算）
         let mut conv = super::numbers::numbered(c, uid)?;
+        // 没改字（命令、点名的也一样）：照原来那句发，连 `sent`、`activated`（不重新激活，缓存不变）
+        let same = conv.messages.iter().find(|m| m.position == r.position && m.author == "you").map(|m| m.body.clone()).filter(|b| {
+            let refs = refs::clean(&r.refs);
+            b["text"].as_str() == Some(r.text.as_str())
+                && b["command"].as_str() == r.command.as_deref()
+                && if refs.is_empty() { b.get("refs").is_none() } else { b.get("refs") == Some(&serde_json::json!(refs)) }
+        });
         if let Some(i) = conv.messages.iter().position(|m| m.position == r.position) {
             conv.messages.truncate(i);
         }
-        let body = you_body_with(c, data, &conv, &r.text, today, r.command.as_deref(), r.env.as_deref(), &r.refs)?;
+        let body = match same {
+            Some(b) => b,
+            None => you_body_with(c, data, &conv, &r.text, today, r.command.as_deref(), r.env.as_deref(), &r.refs)?,
+        };
         store::add_variant(c, uid, r.position, &r.text, &body, now).map(|_| ())
     })?;
     undo();
@@ -383,7 +393,7 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
     let state: tauri::State<AppState> = app.state();
     // 新的一句：先在它前面放上从脉里激活的（接着写的一回已经放过）
     if resume.is_none() {
-        activate_last(&state, conv_uid);
+        activate_last(&state, conv_uid, cancel);
     }
     let (conv, instructions, project, old) = state.with_db(|c| {
         // 编号表从这里起算（`v.turn`）：老对话先补编号

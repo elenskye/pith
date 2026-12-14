@@ -58,7 +58,7 @@ pub fn describe_item(c: &rusqlite::Connection, id: i64) -> Result<String, String
 /// Agent 的工具碰到的外面：数据库、本机模型、联网（不碰 Tauri：App 和真实验收共用这一套）
 pub struct ChatEnv<'a> {
     pub state: &'a AppState,
-    /// 这段对话勾的知识库（空 = 全部）
+    /// 这段对话的编号（工具取对话上下文用）
     pub conversation: Option<String>,
     pub cancel: &'a AtomicBool,
     /// 检索时发现缺向量：在后台补

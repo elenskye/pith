@@ -331,7 +331,11 @@ pub mod tests {
                (5, 'M5', 2, 'excerpt', '旧摘录', 0, NULL, NULL, NULL, 't', 't'),
                (6, 'M6', 1, 'file', '对话里存的', 0, 'conversation', 'C1', 1, 't', 't');
              INSERT INTO kb_members (kb_id, material_id, added_at) VALUES (2, 1, 't'), (1, 1, 't'), (1, 2, 't'), (1, 3, 't');
-             INSERT INTO passages (id, material_id, seq, text) VALUES (11, 1, 0, '分工'), (12, 1, 1, '市场'), (13, 2, 0, '网页'), (14, 3, 0, '回答'), (15, 4, 0, '笔记');
+             INSERT INTO passages (id, material_id, seq, text) VALUES (11, 1, 0, '分工'), (13, 2, 0, '网页'), (14, 3, 0, '回答'), (15, 4, 0, '笔记');
+             INSERT INTO passages (id, material_id, seq, text, page, pdf_page) VALUES (12, 1, 1, '市场', 'iv', 6);
+             INSERT INTO kb_images (id, material_id, passage_id, seq, src, caption, sha256, ext) VALUES
+               (21, 1, 12, 0, 'a.png', '留着的图', 'aa', 'png'),
+               (22, 3, 14, 0, 'b.png', '旧回答的图', 'bb', 'png');
              INSERT INTO kb_folders (path, kb, added_at) VALUES ('/x', 'K1', 't');
              INSERT INTO settings (key, value) VALUES ('kb.v11', '1'), ('kb.inbox', 'K2'), ('keep', '留着');",
         )
@@ -340,6 +344,12 @@ pub mod tests {
         let ids = |sql: &str| -> Vec<i64> { c.prepare(sql).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect() };
         assert_eq!(ids("SELECT id FROM kb_materials ORDER BY id"), [1, 2], "回答、笔记、摘录、对话里存的都删了");
         assert_eq!(ids("SELECT id FROM passages ORDER BY id"), [11, 12, 13], "原文的段落编号不变");
+        // 同一个 [P12] 还是原来的字、页码和图；删掉的材料的图跟着删
+        let p = crate::kb::passages::get(&c, 12).unwrap().unwrap();
+        assert_eq!((p.text.as_str(), p.page.as_deref(), p.pdf_page), ("市场", Some("iv"), Some(6)));
+        let pics = crate::kb::images::of_material(&c, 1).unwrap();
+        assert_eq!(pics.iter().map(|(at, pic)| (*at, pic.id, pic.caption.as_str())).collect::<Vec<_>>(), [(Some(12), 21, "留着的图")]);
+        assert_eq!(ids("SELECT id FROM kb_images"), [21]);
         assert_eq!(ids("SELECT id FROM knowledge_bases"), [1], "只剩一层");
         assert_eq!(ids("SELECT DISTINCT kb_id FROM kb_materials"), [1]);
         let (name, note): (String, String) = c.query_row("SELECT name, note FROM knowledge_bases", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();

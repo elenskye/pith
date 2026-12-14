@@ -1,6 +1,6 @@
 //! 导图正本（XMind `content.json` 里的一张画布）上的小工具：找主题、改主题、短编号。给 Markdown 和改动单两个工具共用。
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::ojson::Json;
 
@@ -20,7 +20,11 @@ pub fn kids<'a>(t: &'a Json, kind: &str) -> &'a [Json] {
 /// 把某一种子主题换成这一组：原来有这个键就原处换，空了就拿掉（`children` 空了也拿掉）
 pub fn set_kids(t: &mut Json, kind: &str, list: Vec<Json>) {
     if list.is_empty() {
-        if let Some(c) = t.get_mut("children") {
+        if let Some(c) = t.get_mut("children")
+            && c.get(kind)
+                .and_then(Json::as_arr)
+                .is_some_and(|kids| !kids.is_empty())
+        {
             c.remove(kind);
             if c.is_empty_obj() {
                 t.remove("children");
@@ -34,7 +38,12 @@ pub fn set_kids(t: &mut Json, kind: &str, list: Vec<Json>) {
 /// 有就原处换，空的就拿掉
 pub fn set_list(t: &mut Json, key: &str, list: Vec<Json>) {
     if list.is_empty() {
-        t.remove(key);
+        if t.get(key)
+            .and_then(Json::as_arr)
+            .is_some_and(|items| !items.is_empty())
+        {
+            t.remove(key);
+        }
     } else {
         t.set(key, Json::Arr(list));
     }
@@ -45,11 +54,11 @@ pub fn set_pith(t: &mut Json, key: &str, value: Option<Json>) {
     match value {
         Some(v) => t.entry_obj("pith").set(key, v),
         None => {
-            if let Some(p) = t.get_mut("pith") {
-                p.remove(key);
-                if p.is_empty_obj() {
-                    t.remove("pith");
-                }
+            if let Some(p) = t.get_mut("pith")
+                && p.remove(key).is_some()
+                && p.is_empty_obj()
+            {
+                t.remove("pith");
             }
         }
     }
@@ -82,22 +91,80 @@ pub fn find_mut<'a>(t: &'a mut Json, target: &str) -> Option<&'a mut Json> {
     if id(t) == target {
         return Some(t);
     }
-    let Some(Json::Obj(kv)) = t.get_mut("children") else {
+    let Json::Obj(groups) = t.get_mut("children")? else {
         return None;
     };
-    for (kind, list) in kv.iter_mut() {
-        if !KINDS.contains(&kind.as_str()) {
-            continue;
-        }
-        if let Json::Arr(list) = list {
-            for k in list {
-                if let Some(x) = find_mut(k, target) {
-                    return Some(x);
+    let mut seen = HashSet::new();
+    for (kind, list) in groups.iter_mut().rev() {
+        if let Some(kind) = kind.as_str()
+            && KINDS.contains(&kind)
+            && seen.insert(kind)
+            && let Some(list) = list.as_arr_mut()
+        {
+            for child in list {
+                if let Some(found) = find_mut(child, target) {
+                    return Some(found);
                 }
             }
         }
     }
     None
+}
+
+pub fn entries<'a>(t: &'a Json, key: &str) -> &'a [Json] {
+    t.get(key).and_then(Json::as_arr).map_or(&[], Vec::as_slice)
+}
+
+pub fn all_ids(sheet: &Json) -> BTreeSet<String> {
+    let mut topics = Vec::new();
+    if let Some(root) = sheet.get("rootTopic") {
+        walk(root, &mut topics);
+    }
+    topics
+        .iter()
+        .copied()
+        .chain(topics.iter().flat_map(|t| {
+            entries(t, "boundaries")
+                .iter()
+                .chain(entries(t, "summaries"))
+        }))
+        .chain(entries(sheet, "relationships"))
+        .map(id)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+pub fn validate(sheet: &Json) -> Result<(), String> {
+    let root = sheet.get("rootTopic").ok_or("画布缺中心主题。")?;
+    let mut pending = vec![(root, 1)];
+    let mut ids = HashSet::new();
+    let mut summaries = Vec::new();
+    while let Some((topic, depth)) = pending.pop() {
+        if depth > super::MAX_DEPTH {
+            return Err("导图主题超过 200 层。".into());
+        }
+        if topic.as_obj().is_none() || id(topic).is_empty() || !ids.insert(id(topic)) {
+            return Err("画布主题必须是对象，且编号不能为空或重复。".into());
+        }
+        if let Some(children) = topic.get("children") {
+            for (_, group) in children.as_obj().ok_or("主题的 children 必须是对象。")? {
+                let kids = group.as_arr().ok_or("主题的子组必须是数组。")?;
+                pending.extend(kids.iter().map(|t| (t, depth + 1)));
+            }
+        }
+        if let Some(list) = topic.get("summaries") {
+            summaries.extend(list.as_arr().ok_or("概要必须是数组。")?);
+        }
+    }
+    if summaries.iter().any(|s| {
+        !s.get("topicId")
+            .and_then(Json::as_str)
+            .is_some_and(|id| ids.contains(id))
+    }) {
+        return Err("概要指向了不存在的主题。".into());
+    }
+    Ok(())
 }
 
 /// 主题 id → （父主题 id, 哪一种子主题, 第几个）
@@ -130,34 +197,87 @@ pub fn range_text(a: usize, b: usize) -> String {
     format!("({a},{b})")
 }
 
+/// 概要、外框记录的范围两头（父主题下第几个附着主题）的 id
+pub fn record_range<'a>(parent: &'a Json, record: &Json) -> Option<(&'a str, &'a str)> {
+    let (a, b) = range(record.get("range").and_then(Json::as_str)?)?;
+    let list = kids(parent, "attached");
+    Some((id(list.get(a)?), id(list.get(b)?)))
+}
+
+/// 概要记录对应的概要主题：范围成立、概要主题在父主题的 `children.summary` 里
+pub fn summary_topic<'a>(parent: &'a Json, record: &Json) -> Option<&'a Json> {
+    record_range(parent, record)?;
+    let target = record.get("topicId").and_then(Json::as_str)?;
+    kids(parent, "summary").iter().find(|t| id(t) == target)
+}
+
+/// 主题下面画得出来的概要主题，照概要记录的先后
+pub fn summary_topics(parent: &Json) -> Vec<&Json> {
+    entries(parent, "summaries")
+        .iter()
+        .filter_map(|record| summary_topic(parent, record))
+        .collect()
+}
+
 /// 每个 id 的短编号：取开头几位（至少 6 位），撞了就再长一点；id 本身短的就用整个
 pub fn aliases(ids: &BTreeSet<String>) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    for i in ids {
-        let chars: Vec<char> = i.chars().collect();
-        let mut n = 6.min(chars.len());
-        loop {
-            let a: String = chars[..n].iter().collect();
-            let clash = ids.iter().any(|o| o != i && o.starts_with(&a));
-            if !clash || n >= chars.len() {
-                out.insert(i.clone(), safe(&a, i));
-                break;
-            }
-            n += 1;
+    let mut taken: HashSet<String> = ids.iter().cloned().collect();
+    for id in ids {
+        let mut end = id.char_indices().nth(6).map_or(id.len(), |(i, _)| i);
+        while end < id.len()
+            && ids
+                .range(id[..end].to_string()..)
+                .take_while(|other| other.starts_with(&id[..end]))
+                .any(|other| other != id)
+        {
+            end += id[end..].chars().next().expect("还有字").len_utf8();
         }
+        let prefix = &id[..end];
+        let safe = |s: &str| {
+            s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        };
+        let alias = if safe(prefix) && (prefix == id || taken.insert(prefix.to_string())) {
+            prefix.to_string()
+        } else {
+            let base: String = id
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let mut alias = base.clone();
+            let mut n = 2;
+            while !taken.insert(alias.clone()) {
+                alias = format!("{base}_{n}");
+                n += 1;
+            }
+            alias
+        };
+        out.insert(id.clone(), alias);
     }
     out
 }
 
-/// 短编号里只留字母、数字、`-`、`_`；有别的字符的 id 用整个（`^` 后面到空格为止都算编号）
-fn safe(alias: &str, full: &str) -> String {
-    if alias
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        alias.to_string()
-    } else {
-        full.replace(char::is_whitespace, "_")
+pub fn move_position(t: &mut Json, was_detached: bool, detached: bool) {
+    if was_detached == detached {
+        return;
+    }
+    if detached {
+        let pos = t
+            .get("pith")
+            .and_then(|p| p.get("position"))
+            .cloned()
+            .unwrap_or_else(|| Json::from_value(&serde_json::json!({"x":0,"y":0})));
+        set_pith(t, "position", None);
+        t.set("position", pos);
+    } else if let Some(pos) = t.remove("position") {
+        set_pith(t, "position", Some(pos));
     }
 }
 

@@ -115,6 +115,23 @@ pub fn search(
     })
 }
 
+/// 一张导图（content.json 的字）里每张画布、每个主题挂的原文编号（`pith.refs`），先根后子、去重；读不了的是空
+pub fn topic_refs(content: &str) -> Vec<String> {
+    let Ok(v) = Json::parse(content) else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    for sheet in v.as_arr().into_iter().flatten() {
+        let Some(root) = sheet.get("rootTopic") else { continue };
+        let mut topics = Vec::new();
+        super::tree::walk(root, &mut topics);
+        for r in topics.into_iter().flat_map(super::tree::refs) {
+            if super::is_ref(&r) && !out.contains(&r) {
+                out.push(r);
+            }
+        }
+    }
+    out
+}
+
 /// 原文编号 → 它属于的原文点（key）；找不到的不在里面
 pub fn refs(c: &Connection, handles: &[String]) -> Result<HashMap<String, String>, String> {
     let set: BTreeSet<String> = handles

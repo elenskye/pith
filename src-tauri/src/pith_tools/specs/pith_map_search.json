@@ -2,7 +2,7 @@
   "name": "pith_map_search",
   "title": "在导图挂的原文里找",
   "description": "只在一张画布挂着的原文（文献库条目、Sources 里的网页和文件）里找段落，交回原文编号，可写进主题行尾的 [P12]。",
-  "details": "本机按意思加按词找，不花钱。没挂原文时交回空，站主在导图上挂。读全文用 pith_read_source。",
+  "details": "本机按意思加按词找，不花钱。没挂原文或找不到时交回空列表和原因 reason，站主在导图上挂。读全文用 pith_read_source。",
   "params": {
     "type": "object",
     "properties": {
@@ -12,9 +12,8 @@
       },
       "sheet": {
         "type": "integer",
-        "description": "第几张画布，从 1 起",
+        "description": "第几张画布，从 1 起，按导图的实际画布数校验",
         "minimum": 1,
-        "maximum": 200,
         "default": 1
       },
       "q": {
@@ -34,7 +33,7 @@
       "q"
     ]
   },
-  "result": "段落：原文编号、书名、出处、原文。",
+  "result": "段落：原文编号、书名、出处、原文。 无命中时提供 reason。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -67,6 +66,9 @@
             "text"
           ]
         }
+      },
+      "reason": {
+        "type": "string"
       }
     },
     "required": [

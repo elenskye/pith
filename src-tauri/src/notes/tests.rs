@@ -40,6 +40,9 @@ fn required_headings_and_confidence() {
         ("# Conclusion\nA finding", "依据"),
         ("## 结论\n```md\n# 依据\n```", "依据"),
         ("##结论\n## 依据", "结论"),
+        // 该修 12：四格缩进的是代码，不算小标题
+        ("## 结论\n    ## 依据", "依据"),
+        ("## 结论\n~~~\n## 依据\n~~~", "依据"),
     ] {
         let err = save(&note("发现", body)).unwrap_err();
         assert!(matches!(err, EditError::Rejected(ref reason) if reason.contains(missing)), "{err:?}");
@@ -49,6 +52,8 @@ fn required_headings_and_confidence() {
     let invalid = "---\nclaim: 发现\nconfidence: 较高\n---\n## 结论\n## 依据";
     assert!(matches!(save(invalid), Err(EditError::Rejected(reason)) if reason.contains("高、中或低")));
     assert!(log_list(&studio, 100).unwrap().is_empty());
+    // 四格缩进的围栏不开围栏：后面的「依据」照认
+    assert!(save(&note("缩进", "## 结论\n甲\n    ```\n## 依据\n乙")).is_ok());
 }
 
 #[test]

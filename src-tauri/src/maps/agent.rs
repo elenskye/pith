@@ -1,7 +1,6 @@
 //! Agent 读、改导图（3.2.0 第 8 期）：`pith_map_read`、`pith_map_edit`（Markdown）、`pith_map_patch`（改动单）背后的事。
 //! 改都在写锁里读正本、合并、整份写回（`notes::commit_files` 拍快照、记日志，日志里「撤销这一回」）。
 
-use std::fs;
 use std::path::Path;
 
 use serde::Serialize;
@@ -9,8 +8,8 @@ use serde_json::Value;
 
 use super::ojson::Json;
 use super::{
-    CONTENT, MapInfo, clean_name, dir, entry_by, folder, markdown, patch, sources, tree, validate,
-    write_by,
+    ReadError, clean_name, entry_by, markdown, patch, sources, stamp, tree, unique_name, validate,
+    validate_sheets, write_by,
 };
 use crate::Studio;
 use crate::notes::WriteGuard;
@@ -19,7 +18,7 @@ pub use super::markdown::Changes;
 pub use super::patch::OpError;
 
 /// 新导图能用的结构（中心主题的 structureClass）
-pub const STRUCTURES: [(&str, &str); 8] = [
+const STRUCTURES: [(&str, &str); 8] = [
     ("right", "org.xmind.ui.logic.right"),
     ("left", "org.xmind.ui.logic.left"),
     ("map", "org.xmind.ui.map.unbalanced"),
@@ -39,23 +38,26 @@ pub struct Sheet {
     /// 挂着的原文（key），顺序就是编号
     pub sources: Vec<String>,
     pub markdown: String,
+    pub rev: String,
 }
 
-fn load(studio: &Studio, name: &str) -> Result<(String, Json), String> {
-    let name = clean_name(name)?;
-    let text = fs::read_to_string(folder(studio, &name)?.join(CONTENT))
-        .map_err(|_| format!("没有叫「{name}」的导图。"))?;
-    validate(&text)?;
-    Ok((text.clone(), Json::parse(&text)?))
-}
-
-fn pick(sheets: &Json, sheet: Option<usize>) -> Result<usize, String> {
-    let n = sheets.as_arr().map_or(0, Vec::len);
+fn load(
+    studio: &Studio,
+    name: &str,
+    sheet: Option<usize>,
+) -> Result<(String, Json, usize), ReadError> {
+    let doc = super::read(studio, name)?;
+    let sheets = validate(&doc.content).map_err(ReadError::Failed)?;
+    let n = sheets.as_arr().expect("校验过").len();
     let i = sheet.unwrap_or(1);
     if i == 0 || i > n {
-        return Err(format!("没有第 {i} 张画布：这张导图有 {n} 张。"));
+        return Err(ReadError::Invalid(format!("这张导图只有 {n} 张画布。")));
     }
-    Ok(i - 1)
+    Ok((doc.stamp, sheets, i - 1))
+}
+
+fn rev(stamp_text: &str, sheet: &Json, i: usize) -> String {
+    stamp(&format!("{stamp_text}:{i}:{}", tree::id(sheet)))
 }
 
 fn titles(sheets: &Json) -> Vec<String> {
@@ -67,54 +69,80 @@ fn titles(sheets: &Json) -> Vec<String> {
         .collect()
 }
 
-pub fn list(studio: &Studio) -> Result<Vec<MapInfo>, String> {
-    super::list(studio)
-}
-
-pub fn read(studio: &Studio, name: &str, sheet: Option<usize>) -> Result<Sheet, String> {
-    let (_, sheets) = load(studio, name)?;
-    let i = pick(&sheets, sheet)?;
-    let s = &sheets.as_arr().expect("validate 查过")[i];
+pub fn read(studio: &Studio, name: &str, sheet: Option<usize>) -> Result<Sheet, ReadError> {
+    let (doc_stamp, sheets, i) = load(studio, name, sheet)?;
+    let s = &sheets.as_arr().expect("校验过")[i];
     Ok(Sheet {
-        map: clean_name(name)?,
+        map: clean_name(name).map_err(ReadError::Invalid)?,
         sheet: i + 1,
         sheets: titles(&sheets),
         sources: sources::attached(s),
         markdown: markdown::render(s),
+        rev: rev(&doc_stamp, s, i),
     })
+}
+
+pub fn attached(
+    studio: &Studio,
+    name: &str,
+    sheet: Option<usize>,
+) -> Result<Vec<String>, ReadError> {
+    let (_, sheets, i) = load(studio, name, sheet)?;
+    Ok(sources::attached(&sheets.as_arr().expect("校验过")[i]))
+}
+
+pub struct Target<'a> {
+    pub name: &'a str,
+    pub sheet: Option<usize>,
+    pub rev: Option<&'a str>,
+}
+
+#[derive(Debug)]
+pub enum ChangeError {
+    Read(ReadError),
+    Stale,
+    Failed(String),
 }
 
 /// 改一张画布：`f` 交回改过的画布；没变就不写
 fn change<E>(
     data: &Path,
     studio: &Studio,
-    name: &str,
-    sheet: Option<usize>,
+    target: Target<'_>,
     client: &str,
     f: impl FnOnce(&Json) -> Result<Json, E>,
-    wrap: impl Fn(String) -> E,
+    wrap: impl Fn(ChangeError) -> E,
 ) -> Result<bool, E> {
-    let name = clean_name(name).map_err(&wrap)?;
-    let _guard = WriteGuard::take(studio).map_err(&wrap)?;
-    let (_, mut sheets) = load(studio, &name).map_err(&wrap)?;
-    let i = pick(&sheets, sheet).map_err(&wrap)?;
-    let list = sheets.as_arr_mut().expect("validate 查过");
+    let fail = |e| wrap(ChangeError::Failed(e));
+    let name =
+        clean_name(target.name).map_err(|e| wrap(ChangeError::Read(ReadError::Invalid(e))))?;
+    let _guard = WriteGuard::take(studio).map_err(fail)?;
+    let (doc_stamp, mut sheets, i) =
+        load(studio, &name, target.sheet).map_err(|e| wrap(ChangeError::Read(e)))?;
+    let list = sheets.as_arr_mut().expect("校验过");
+    if target
+        .rev
+        .is_some_and(|old| old != rev(&doc_stamp, &list[i], i))
+    {
+        return Err(wrap(ChangeError::Stale));
+    }
     let next = f(&list[i])?;
     if next == list[i] {
         return Ok(false);
     }
     list[i] = next;
+    validate_sheets(&sheets).map_err(fail)?;
     let text = sheets.dump();
-    validate(&text).map_err(&wrap)?;
     write_by(
         data,
         studio,
         &name,
         &text,
         true,
-        entry_by(&name, "edit", client).map_err(&wrap)?,
+        entry_by(&name, "edit", client).map_err(fail)?,
+        true,
     )
-    .map_err(&wrap)?;
+    .map_err(fail)?;
     Ok(true)
 }
 
@@ -122,31 +150,34 @@ fn change<E>(
 pub enum EditError {
     /// 交回的 Markdown 有错（每处带行号）
     Rejected(Vec<String>),
-    Failed(String),
+    Change(ChangeError),
 }
 
 /// 照 Markdown 改一张画布，交回改了几处、写没写
 pub fn edit(
     data: &Path,
     studio: &Studio,
-    name: &str,
-    sheet: Option<usize>,
+    target: Target<'_>,
     md: &str,
     client: &str,
 ) -> Result<(Changes, bool), EditError> {
+    if target.rev.is_none() {
+        return Err(EditError::Change(ChangeError::Read(ReadError::Invalid(
+            "请交回读取这张画布时的 rev。".into(),
+        ))));
+    }
     let mut out = Changes::default();
     let written = change(
         data,
         studio,
-        name,
-        sheet,
+        target,
         client,
         |s| {
             let (next, c) = markdown::merge(s, md).map_err(EditError::Rejected)?;
             out = c;
             Ok(next)
         },
-        EditError::Failed,
+        EditError::Change,
     )?;
     Ok((out, written))
 }
@@ -158,9 +189,10 @@ pub fn create(
     name: &str,
     md: &str,
     structure: Option<&str>,
+    palette: Option<&str>,
     client: &str,
-) -> Result<String, EditError> {
-    let base = clean_name(name).map_err(EditError::Failed)?;
+) -> Result<(String, Changes), EditError> {
+    let fail = |e| EditError::Change(ChangeError::Failed(e));
     let class = match structure {
         None => STRUCTURES[0].1,
         Some(s) => STRUCTURES
@@ -176,55 +208,59 @@ pub fn create(
     };
     let mut root = tree::new_topic(&tree::new_id(), "中心主题");
     root.set("structureClass", Json::str(class));
-    let sheet = Json::Obj(vec![
+    let mut sheet = Json::Obj(vec![
         ("id".into(), Json::str(tree::new_id())),
         ("class".into(), Json::str("sheet")),
         ("title".into(), Json::str("画布 1")),
         ("rootTopic".into(), root),
     ]);
-    let (sheet, _) = markdown::merge(&sheet, md).map_err(EditError::Rejected)?;
-    let text = Json::Arr(vec![sheet]).dump();
-    let _guard = WriteGuard::take(studio).map_err(EditError::Failed)?;
-    let mut name = base.clone();
-    let mut n = 1;
-    while fs::symlink_metadata(dir(studio).join(&name)).is_ok() {
-        n += 1;
-        name = clean_name(&format!("{base} {n}")).map_err(EditError::Failed)?;
+    if let Some(palette) = palette {
+        if !matches!(palette, "ink" | "branches") {
+            return Err(EditError::Rejected(vec![
+                "配色只能是 ink 或 branches。".into(),
+            ]));
+        }
+        tree::set_pith(&mut sheet, "palette", Some(Json::str(palette)));
     }
+    let (sheet, changes) = markdown::merge(&sheet, md).map_err(EditError::Rejected)?;
+    let sheets = Json::Arr(vec![sheet]);
+    validate_sheets(&sheets).map_err(fail)?;
+    let text = sheets.dump();
+    let _guard = WriteGuard::take(studio).map_err(fail)?;
+    let name = unique_name(studio, name).map_err(fail)?;
     write_by(
         data,
         studio,
         &name,
         &text,
         false,
-        entry_by(&name, "create", client).map_err(EditError::Failed)?,
+        entry_by(&name, "create", client).map_err(fail)?,
+        true,
     )
-    .map_err(EditError::Failed)?;
-    Ok(name)
+    .map_err(fail)?;
+    Ok((name, changes))
 }
 
 #[derive(Debug)]
 pub enum PatchError {
     Rejected(Vec<OpError>),
-    Failed(String),
+    Change(ChangeError),
 }
 
 /// 照改动单改一张画布：有一条不行整单不要；交回写没写（全是不改的操作时不写）
 pub fn patch(
     data: &Path,
     studio: &Studio,
-    name: &str,
-    sheet: Option<usize>,
+    target: Target<'_>,
     ops: &[Value],
     client: &str,
 ) -> Result<bool, PatchError> {
     change(
         data,
         studio,
-        name,
-        sheet,
+        target,
         client,
         |s| patch::apply(s, ops).map_err(PatchError::Rejected),
-        PatchError::Failed,
+        PatchError::Change,
     )
 }

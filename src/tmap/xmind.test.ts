@@ -4,7 +4,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { sampleSheet } from "./sample.ts";
-import { applyTopicStyle, fromXmind, htmlToTitle, newSheet, replaceSheet, runsToHtml, structureClass, toXmind, topicNumber, type Structure, type XmindSheet } from "./xmind.ts";
+import { applyTopicStyle, fromXmind, htmlToTitle, newSheet, parseSheets, replaceSheet, sheetIndex, runsToHtml, structureClass, toXmind, topicNumber, type Structure, type XmindSheet } from "./xmind.ts";
 
 test("本地 XMind 每张画布逐字往返", async (t) => {
   const folder = new URL("../../local/xmind/", import.meta.url);
@@ -143,7 +143,8 @@ test("XMind 结构变体和根的分枝数只影响显示", () => {
     const tree = fromXmind(sheet);
     assert.equal(tree.structure, structure);
     assert.equal(tree.variant, variant);
-    assert.equal(tree.rightNumber, alias === "map.unbalanced" ? 0 : undefined);
+    assert.equal(tree.rightNumber, 0, "right-number 换了结构也认");
+    assert.equal(tree.balanced, alias === "map" || alias === "map.clockwise" || alias === "map.anticlockwise");
     assert.equal(JSON.stringify(toXmind(tree, sheet)), JSON.stringify(sheet));
   }
   assert.equal(newSheet("map").rootTopic.structureClass, "org.xmind.ui.map.unbalanced");
@@ -219,9 +220,9 @@ test("多选共用一次样式改动，XMind 写色值与字形，Pith 写色板
   const [styled, untouched] = first.rootTopic.children!.attached!;
   const [firstTopic, secondTopic] = styled.children!.attached!;
   const expected = {
-    "shape-class": "org.xmind.topicShape.ellipserect", "fo:font-weight": 600, "fo:font-style": "italic",
-    "fo:font-size": 20, "fo:font-family": "serif", "svg:fill": "#ab5819",
-    "border-line-color": "#264a8e", "border-line-width": 2,
+    "shape-class": "org.xmind.topicShape.ellipserect", "fo:font-weight": "600", "fo:font-style": "italic",
+    "fo:font-size": "20pt", "fo:font-family": "serif", "svg:fill": "#ab5819",
+    "border-line-color": "#264a8e", "border-line-width": "2pt",
   };
   assert.deepEqual(firstTopic.style?.properties, expected);
   assert.deepEqual(secondTopic.style?.properties, { "line-width": "1.4pt", "vendor:tracking": 2, ...expected });
@@ -293,4 +294,152 @@ test("附着主题的 XMind position 不拿来排、原样带着；Pith 拖过�
   assert.equal(back.detached, undefined);
   assert.equal(back.attached![1].position, undefined);
   assert.deepEqual(back.attached![1].pith, { position: { x: 40, y: 90 } });
+});
+
+test("写出去的 style.properties 值全是字符串，读的时候数字、字符串都认", () => {
+  const tree = fromXmind(sampleSheet);
+  const [division] = tree.root.attached;
+  const topics = [tree.root, division, division.attached[0]];
+  applyTopicStyle(tree.root, topics.map((topic) => ({ topic, branch: division })), {
+    bold: true, fontSize: 18, borderWidth: 1.5, lineWidth: 2, shape: "box", line: "elbow", fill: "#ffffff", branchColor: 2, branchInk: "#123456",
+  });
+  applyTopicStyle(tree.root, [{ topic: division.attached[1], branch: division }], { bold: false });
+  const written: unknown[] = [];
+  const visit = (topic: XmindSheet["rootTopic"]) => {
+    written.push(...Object.values(topic.style?.properties ?? {}));
+    for (const kind of ["attached", "detached", "summary"] as const) topic.children?.[kind]?.forEach(visit);
+  };
+  const result = toXmind(tree, sampleSheet);
+  visit(result.rootTopic);
+  assert.ok(written.length > 10);
+  assert.deepEqual(written.filter((value) => typeof value !== "string"), [2], "只剩样例里原有的数字 vendor:tracking");
+  const pin = result.rootTopic.children!.attached![0].children!.attached![0].style!.properties!;
+  assert.equal(pin["fo:font-weight"], "600");
+  assert.equal(pin["fo:font-size"], "18pt");
+  assert.equal(pin["border-line-width"], "1.5pt");
+  assert.equal(result.rootTopic.children!.attached![0].children!.attached![1].style!.properties!["fo:font-weight"], "400");
+  const back = fromXmind(result).root.attached[0].attached[0].style;
+  assert.deepEqual([back.fontWeight, back.fontSize, back.borderWidth, back.lineWidth], ["600", 18, 1.5, 2]);
+  const numeric = newSheet("right");
+  numeric.rootTopic.style = { properties: { "fo:font-weight": 700, "fo:font-size": 15, "line-width": 2 } };
+  const read = fromXmind(numeric).root.style;
+  assert.deepEqual([read.fontWeight, read.fontSize, read.lineWidth], [700, 15, 2]);
+  assert.equal(JSON.stringify(toXmind(fromXmind(numeric), numeric)), JSON.stringify(numeric), "没改的数字原样带回");
+});
+
+test("没动过的主题原样带回 pith.position，只在游离和附着之间搬动时换算", () => {
+  const sheet: XmindSheet = {
+    id: "s", class: "sheet", title: "旧图",
+    rootTopic: { id: "r", class: "topic", title: "根", pith: { position: { x: 1, y: 2 } }, children: {
+      attached: [{ id: "a", class: "topic", title: "甲" }],
+      detached: [{ id: "d", class: "topic", title: "游离", position: { x: 40, y: 90 }, pith: { position: { x: 7, y: 8 }, refs: ["P1"] } }],
+    } },
+  };
+  const tree = fromXmind(sheet);
+  tree.root.attached[0].title = "甲改";
+  const edited = toXmind(tree, sheet);
+  assert.deepEqual(edited.rootTopic.pith, { position: { x: 1, y: 2 } });
+  assert.deepEqual(edited.rootTopic.children!.detached![0], sheet.rootTopic.children!.detached![0]);
+
+  tree.root.detached[0].position = { x: 50, y: 60 };
+  const dragged = toXmind(tree, sheet).rootTopic.children!.detached![0];
+  assert.deepEqual(dragged.position, { x: 50, y: 60 });
+  assert.deepEqual(dragged.pith, { refs: ["P1"] }, "游离的位置只认 position，挪过就去掉旧的 pith.position");
+
+  const moved = fromXmind(sheet);
+  moved.root.attached.push(moved.root.detached.pop()!);
+  const attached = toXmind(moved, sheet).rootTopic.children!.attached![1];
+  assert.equal(attached.position, undefined);
+  assert.deepEqual(attached.pith, { position: { x: 40, y: 90 }, refs: ["P1"] });
+});
+
+test("打开前先解析、校验整份正本：缺标题当空标题，结构坏了不交出画布", () => {
+  const sheet = newSheet("right");
+  delete (sheet.rootTopic as { title?: string }).title;
+  const [parsed] = parseSheets(JSON.stringify([sheet]));
+  const tree = fromXmind(parsed);
+  assert.equal(tree.root.title, "");
+  assert.equal(JSON.stringify(toXmind(tree, parsed)), JSON.stringify(parsed), "没改就不补标题");
+  for (const bad of ["{", "[]", "{}", "[{}]", '[{"rootTopic":"x"}]',
+    JSON.stringify([{ ...newSheet("right"), rootTopic: { id: "r", class: "topic", title: "根", children: { attached: {} } } }]),
+    JSON.stringify([{ ...newSheet("right"), rootTopic: { id: "r", class: "topic", title: "根", children: { attached: [{ title: "没有 id" }] } } }])]) {
+    assert.throws(() => parseSheets(bad), (error) => error === "打不开", bad);
+  }
+});
+
+test("重读和恢复上次位置先按画布 id 找，找不到再退回下标", () => {
+  const sheets = [newSheet("right"), newSheet("left"), newSheet("org")];
+  assert.equal(sheetIndex(sheets, sheets[2].id, 0), 2);
+  assert.equal(sheetIndex([sheets[1], sheets[0]], sheets[1].id, 1), 0);
+  assert.equal(sheetIndex(sheets, "gone", 1), 1);
+  assert.equal(sheetIndex(sheets, "gone", 5), 0);
+  assert.equal(sheetIndex(sheets, undefined, 2), 2);
+});
+
+test("自动平衡、同级对齐、主题层叠：读进来、改了写回 XMind 自己的字段，没动的原样", () => {
+  const plain = newSheet("map");
+  const fresh = fromXmind(plain);
+  assert.deepEqual([fresh.balanced, fresh.align, fresh.overlap, fresh.rightNumber], [false, false, false, undefined]);
+  assert.equal(JSON.stringify(toXmind(fresh, plain)), JSON.stringify(plain), "新图三个键都不补");
+
+  const unbalanced = "org.xmind.ui.map.unbalanced";
+  const sheet: XmindSheet = { ...newSheet("map"), topicOverlapping: "overlap" };
+  sheet.rootTopic = { ...sheet.rootTopic, structureClass: "org.xmind.ui.map",
+    style: { id: "st", properties: { "alignment-by-level": "actived", "fo:font-weight": "700" } },
+    extensions: [{ provider: unbalanced, content: [{ name: "right-number", content: "1" }, { name: "other", content: "x" }] }],
+    children: { attached: ["甲", "乙", "丙"].map((title, index) => ({ id: `t${index}`, class: "topic" as const, title, style: { properties: { "alignment-by-level": "inherited" } } })) } };
+  const tree = fromXmind(sheet);
+  assert.deepEqual([tree.balanced, tree.align, tree.overlap], [true, true, true]);
+  assert.equal(JSON.stringify(toXmind(tree, sheet)), JSON.stringify(sheet), "不改就原样");
+
+  Object.assign(tree, { balanced: false, rightNumber: 2, align: false, overlap: false });
+  const off = toXmind(tree, sheet);
+  assert.equal(off.rootTopic.structureClass, unbalanced);
+  assert.deepEqual(off.rootTopic.extensions, [{ provider: unbalanced, content: [{ name: "right-number", content: "2" }, { name: "other", content: "x" }] }]);
+  assert.deepEqual(off.rootTopic.style, { id: "st", properties: { "alignment-by-level": "inactived", "fo:font-weight": "700" } });
+  assert.equal("topicOverlapping" in off, false);
+  assert.deepEqual(off.rootTopic.children, sheet.rootTopic.children, "子主题上的 inherited 原样");
+  const back = fromXmind(off);
+  assert.deepEqual([back.balanced, back.rightNumber, back.align, back.overlap], [false, 2, false, false]);
+  assert.equal(JSON.stringify(toXmind(back, off)), JSON.stringify(off));
+
+  Object.assign(back, { balanced: true, align: true, overlap: true });
+  const on = toXmind(back, off);
+  assert.equal(on.rootTopic.structureClass, "org.xmind.ui.map");
+  assert.deepEqual(on.rootTopic.extensions, off.rootTopic.extensions, "开平衡不动 right-number");
+  assert.equal(on.rootTopic.style?.properties?.["alignment-by-level"], "actived");
+  assert.equal(on.topicOverlapping, "overlap");
+});
+
+test("第一次关自动平衡补上 right-number；别的结构上留着的 right-number 也认", () => {
+  const sheet = newSheet("map");
+  sheet.rootTopic.structureClass = "org.xmind.ui.map";
+  const tree = fromXmind(sheet);
+  Object.assign(tree, { balanced: false, rightNumber: 3 });
+  const off = toXmind(tree, sheet);
+  assert.equal(off.rootTopic.structureClass, "org.xmind.ui.map.unbalanced");
+  assert.deepEqual(off.rootTopic.extensions, [{ provider: "org.xmind.ui.map.unbalanced", content: [{ name: "right-number", content: "3" }] }]);
+
+  const logic = newSheet("right");
+  logic.rootTopic.extensions = [{ provider: "org.xmind.ui.map.unbalanced", content: [{ name: "right-number", content: "3" }] }];
+  const read = fromXmind(logic);
+  assert.deepEqual([read.structure, read.balanced, read.rightNumber], ["right", false, 3]);
+  read.structure = "map";
+  const switched = toXmind(read, logic);
+  assert.equal(switched.rootTopic.structureClass, "org.xmind.ui.map.unbalanced");
+  assert.deepEqual(switched.rootTopic.extensions, logic.rootTopic.extensions);
+});
+
+test("顺时针、逆时针算平衡；中心主题没写同级对齐时看画布主题", () => {
+  for (const variant of ["clockwise", "anticlockwise"] as const) {
+    const sheet = newSheet("map");
+    sheet.rootTopic.structureClass = `org.xmind.ui.map.${variant}`;
+    const tree = fromXmind(sheet);
+    assert.deepEqual([tree.balanced, tree.variant], [true, variant]);
+    assert.equal(JSON.stringify(toXmind(tree, sheet)), JSON.stringify(sheet));
+  }
+  const themed: XmindSheet = { ...newSheet("right"), theme: { centralTopic: { properties: { "alignment-by-level": "actived" } } } };
+  assert.equal(fromXmind(themed).align, true);
+  themed.rootTopic.style = { properties: { "alignment-by-level": "inactived" } };
+  assert.equal(fromXmind(themed).align, false, "中心主题自己写了就照它");
 });

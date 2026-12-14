@@ -3,14 +3,18 @@
 //!
 //! 菜单照 Tauri 的默认菜单，只把「退出」换成 Pith 自己的（默认的那个直接结束进程，问不了）。
 //! 退出时停掉所有在跑的回答，最多等几秒让它们存下来。
+//! 真退出前先给主窗口发 `app:flush`，等前端存完盘调 `app_flushed`，最多等 2 秒。
 
 use std::ffi::OsStr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager, Runtime, WebviewWindow, WindowEvent};
+use tauri::webview::{PageLoadEvent, PageLoadPayload};
+use tauri::{AppHandle, Emitter, Manager, Runtime, Webview, WebviewWindow, WindowEvent};
 
 use crate::chat::run::Runs;
 
@@ -21,6 +25,73 @@ const TRAY_OPEN: &str = "pith-tray-open";
 const TRAY_QUIT: &str = "pith-tray-quit";
 /// 退出时等在跑的回答存下来，最多这么久
 const DRAIN: Duration = Duration::from_secs(4);
+/// 退出前叫前端存盘的事件，和最多等多久
+const FLUSH_EVENT: &str = "app:flush";
+const FLUSH_WAIT: Duration = Duration::from_secs(2);
+
+/// 退出前等前端存盘：主窗口加载完了没有、谁在等回执
+struct Flush {
+    loaded: AtomicBool,
+    waiting: Mutex<Option<mpsc::Sender<()>>>,
+}
+
+impl Flush {
+    const fn new() -> Self {
+        Self { loaded: AtomicBool::new(false), waiting: Mutex::new(None) }
+    }
+
+    /// 开始等：交回收回执的那一头（再按一次 ⌘Q 时前一个等待立即结束）
+    fn begin(&self) -> mpsc::Receiver<()> {
+        let (tx, rx) = mpsc::channel();
+        *self.waiting.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        rx
+    }
+
+    /// 前端存完了
+    fn done(&self) {
+        if let Some(tx) = self.waiting.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+static FLUSH: Flush = Flush::new();
+
+/// 等回执，最多 `limit`：收到交回 true
+fn wait_flushed(rx: &mpsc::Receiver<()>, limit: Duration) -> bool {
+    rx.recv_timeout(limit).is_ok()
+}
+
+/// 页面加载事件：记下主窗口加载完了没有
+pub fn page_load<R: Runtime>(webview: &Webview<R>, payload: &PageLoadPayload<'_>) {
+    if webview.label() == MAIN {
+        FLUSH.loaded.store(payload.event() == PageLoadEvent::Finished, Ordering::SeqCst);
+    }
+}
+
+/// 前端存完盘的回执
+#[tauri::command]
+pub fn app_flushed() {
+    FLUSH.done();
+}
+
+/// 先让前端存盘再退出；主窗口不在、没加载完就直接退出。等待在别的线程，不挡主线程
+fn exit_after_flush(app: &crate::AppHandle) {
+    if app.get_webview_window(MAIN).is_none() || !FLUSH.loaded.load(Ordering::SeqCst) {
+        app.exit(0);
+        return;
+    }
+    let rx = FLUSH.begin();
+    if app.emit_to(MAIN, FLUSH_EVENT, ()).is_err() {
+        app.exit(0);
+        return;
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        wait_flushed(&rx, FLUSH_WAIT);
+        handle.exit(0);
+    });
+}
 
 /// 关窗口怎么办
 #[derive(Debug, PartialEq, Eq)]
@@ -169,7 +240,7 @@ pub fn quit_question(running: usize) -> Option<String> {
 /// ⌘Q：有回答在跑先问
 pub fn quit(app: &crate::AppHandle) {
     let Some(q) = quit_question(app.state::<Runs>().count()) else {
-        app.exit(0);
+        exit_after_flush(app);
         return;
     };
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -182,7 +253,7 @@ pub fn quit(app: &crate::AppHandle) {
         .buttons(MessageDialogButtons::OkCancelCustom("退出".into(), "不退出".into()))
         .show(move |yes| {
             if yes {
-                handle.exit(0);
+                exit_after_flush(&handle);
             }
         });
 }
@@ -216,6 +287,33 @@ mod tests {
         assert_eq!(on_close("reader-12"), OnClose::Close);
         assert!(quit_question(0).is_none(), "没在回答的直接退出");
         assert!(quit_question(2).unwrap().contains("2 段对话"));
+    }
+
+    #[test]
+    fn quitting_waits_for_the_flush_receipt_or_the_limit() {
+        let flush = Flush::new();
+        flush.done();
+        let rx = flush.begin();
+        let start = Instant::now();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(20));
+                flush.done();
+            });
+            assert!(wait_flushed(&rx, Duration::from_secs(5)), "收到回执");
+        });
+        assert!(start.elapsed() < Duration::from_secs(2), "收到回执就走，不等满");
+
+        let rx = flush.begin();
+        let start = Instant::now();
+        assert!(!wait_flushed(&rx, Duration::from_millis(60)), "没回执");
+        assert!(start.elapsed() >= Duration::from_millis(60), "等满了才走");
+
+        let first = flush.begin();
+        let _second = flush.begin();
+        let start = Instant::now();
+        wait_flushed(&first, Duration::from_secs(5));
+        assert!(start.elapsed() < Duration::from_secs(2), "再按一次退出，前一个等待马上结束");
     }
 
     #[test]

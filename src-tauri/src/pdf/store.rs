@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS pdftext.files (
   sha256     TEXT PRIMARY KEY,
   pages      INTEGER NOT NULL,             -- 一共几页
   done       INTEGER NOT NULL DEFAULT 0,   -- 读到第几页（物理页码）
-  status     TEXT NOT NULL,                -- reading / done / locked（要密码）/ failed（打不开）
+  status     TEXT NOT NULL,                -- reading / done / locked（要密码）/ failed（打不开）/ missing（文件暂缺）
   error      TEXT,
   ocr        INTEGER NOT NULL DEFAULT 0,   -- 本机识别了几页
   engine     TEXT NOT NULL,                -- engine-pdf 的版本
@@ -82,16 +82,20 @@ pub struct Todo {
     pub from: u32,
 }
 
-/// 下一份要读的：没读过的、读了一半的。Sources 里的本机 PDF 先读，
+/// 暂缺的（读的时候文件不在、或者不是这份内容）隔多久再试一次；Sources 里的文件回来时马上再排（`missing_back`）
+const MISSING_RETRY: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')";
+
+/// 下一份要读的：没读过的、读了一半的、暂缺了一小时以上的。Sources 里的本机 PDF 先读，
 /// 再是种进了知识库的文献库 PDF（1.2.0 第 3 期），再是读了一半的、新加的
 pub fn next(c: &Connection) -> Result<Option<Todo>, String> {
     let local = c
         .query_row(
-            "SELECT k.sha256, k.id, k.name, IFNULL(t.done, 0) + 1
+            &format!("SELECT k.sha256, k.id, k.name, IFNULL(t.done, 0) + 1
                FROM kb_files k LEFT JOIN pdftext.files t ON t.sha256 = k.sha256
-              WHERE k.format = 'pdf' AND k.attachment_id IS NULL AND (t.sha256 IS NULL OR t.status = 'reading')
+              WHERE k.format = 'pdf' AND k.attachment_id IS NULL AND k.missing_at IS NULL
+                AND (t.sha256 IS NULL OR t.status = 'reading' OR (t.status = 'missing' AND t.updated_at < {MISSING_RETRY}))
                 AND EXISTS (SELECT 1 FROM kb_materials m WHERE m.source_kind = 'file' AND m.source_ref = CAST(k.id AS TEXT))
-              ORDER BY t.sha256 IS NULL, k.id DESC LIMIT 1",
+              ORDER BY t.sha256 IS NULL, k.id DESC LIMIT 1"),
             [],
             |r| Ok(Todo { sha256: r.get(0)?, attachment_id: None, file: Some(r.get(1)?), title: r.get(2)?, from: r.get::<_, i64>(3)?.max(1) as u32 }),
         )
@@ -104,7 +108,7 @@ pub fn next(c: &Connection) -> Result<Option<Todo>, String> {
         &format!(
             "SELECT x.sha256, x.attachment_id, CASE WHEN x.item_title = '' THEN x.name ELSE x.item_title END, IFNULL(t.done, 0) + 1
                FROM ({LIBRARY_PDFS}) x LEFT JOIN pdftext.files t ON t.sha256 = x.sha256
-              WHERE t.sha256 IS NULL OR t.status = 'reading'
+              WHERE t.sha256 IS NULL OR t.status = 'reading' OR (t.status = 'missing' AND t.updated_at < {MISSING_RETRY})
               ORDER BY EXISTS (SELECT 1 FROM kb_materials m WHERE m.source_kind = 'attachment' AND m.source_ref = CAST(x.attachment_id AS TEXT)) DESC,
                        t.sha256 IS NULL, x.attachment_id DESC LIMIT 1"
         ),
@@ -181,6 +185,27 @@ pub fn finish(c: &Connection, sha256: &str, status: &str, error: Option<&str>, n
     )
     .map_err(err)?;
     Ok(())
+}
+
+/// 暂缺的文件回来了：马上再排队
+pub fn missing_back(c: &Connection, sha256: &str) -> Result<(), String> {
+    if !ready(c) {
+        return Ok(());
+    }
+    c.execute("UPDATE pdftext.files SET status = 'reading', error = NULL WHERE sha256 = ?1 AND status = 'missing'", [sha256]).map_err(err)?;
+    Ok(())
+}
+
+/// 这一份读的字整个不要了（读完发现文件换了内容）：页、目录、识别的行、状态都删，下次从头读。交回删掉的页的 id（搜索索引的 rowid）
+pub fn forget(c: &Connection, sha256: &str) -> Result<Vec<i64>, String> {
+    let ids: Vec<i64> = {
+        let mut st = c.prepare("SELECT id FROM pdftext.pages WHERE sha256 = ?1").map_err(err)?;
+        st.query_map([sha256], |r| r.get(0)).map_err(err)?.collect::<Result<_, _>>().map_err(err)?
+    };
+    for t in ["pages", "outlines", "ocr_lines", "files"] {
+        c.execute(&format!("DELETE FROM pdftext.{t} WHERE sha256 = ?1"), [sha256]).map_err(err)?;
+    }
+    Ok(ids)
 }
 
 /// 一份 PDF 已经存下的页（按页码）。`only_done`：没读完的不给

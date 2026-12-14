@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { GraphNode } from "../shared/ipc.ts";
-import { graphData, lightRings, replayOrder, visibleGraph } from "./data.ts";
+import { graphData, keepLight, lightRings, replayOrder, visibleGraph } from "./data.ts";
 
 const node = (key: string, props: Partial<GraphNode> = {}): GraphNode => ({
   key, title: key, kind: "note", edits: 0, cited: 0, weight: 0, created: "2026-12-14T00:00:00Z", ...props,
@@ -63,4 +63,18 @@ test("light reaches the first ring in half a second and keeps the 14 largest sec
   assert.equal(reached.get(graph.byKey.get("outer15")!)?.at, 1100);
   assert.equal(reached.has(weakest), false);
   assert.ok([...lightRings([center], graph.adj, 100, true).values()].every((r) => r.at === 100));
+});
+
+test("refresh keeps a light by key: still-visible hits stay, a vanished center falls back to the first kept hit", () => {
+  const graph = graphData({
+    nodes: [node("a"), node("b"), node("c", { kind: "source" })],
+    edges: [{ from: "a", to: "b", kind: "link" }, { from: "b", to: "c", kind: "cite" }],
+  });
+  const kinds = { note: true, chat: true, map: true, report: true, source: false };
+  const { adj } = visibleGraph(graph, kinds, "", true, Infinity, null, 1);
+  const kept = keepLight("a", ["a", "c", "gone", "b", "a"], graph.byKey, adj);
+  assert.equal(kept?.center.key, "a");
+  assert.deepEqual(kept?.hits, ["a", "b"]);
+  assert.equal(keepLight("gone", ["c", "b"], graph.byKey, adj)?.center.key, "b");
+  assert.equal(keepLight("gone", ["c"], graph.byKey, adj), null);
 });
