@@ -562,7 +562,7 @@ fn mcp_three_format_tools_end_to_end_and_studio_fence() {
     let dir = temp_dir("format-mcp-e2e");
     let state = crate::AppState::init(crate::paths::DataPaths::new(dir.join("data")));
     let studio = state.studio();
-    let ctx = crate::pith_tools::Ctx { state: &state, client: crate::pith_tools::Client::new("Claude-AI"), origin: crate::pith_tools::Origin::Local };
+    let ctx = crate::pith_tools::Ctx::outside(&state, crate::pith_tools::Client::new("Claude-AI"), crate::pith_tools::Origin::Local);
 
     // 放一份规范和论文进 Studio/Projects
     fs::write(studio.projects().join("规范.txt"), include_str!("../../fixtures/agent/示例规范.txt")).unwrap();
@@ -1151,7 +1151,6 @@ fn chat_inferred_card_cancel_and_confirm_through_the_gate() {
         engine: OnceLock::new(),
         project: None,
         files: None,
-        skills: Vec::new(),
         gate: Some(crate::chat::env::ChatGate { conv: "c1".into(), view: view.clone(), signal: slot.clone(), message: Mutex::new(None), label: "测试".into(), toolbox: &toolbox }),
         undo: None,
         pen: Mutex::new(None),
@@ -1165,7 +1164,7 @@ fn chat_inferred_card_cancel_and_confirm_through_the_gate() {
     ]);
     let save = |name: &str, signal: Signal| {
         std::thread::scope(|s| {
-            let run = s.spawn(|| env.format_tool("format_spec", &json!({"action":"save","name":name,"docs":["Projects/规范.txt"],"requirements":reqs})));
+            let run = s.spawn(|| env.pith("pith_format_spec", &json!({"action":"save","name":name,"docs":["Projects/规范.txt"],"requirements":reqs})).map(|o| o.text).map_err(|e| crate::pith_tools::error_text(&e)));
             for _ in 0..500 {
                 if view.lock().unwrap().ask.is_some() {
                     break;
@@ -1173,7 +1172,7 @@ fn chat_inferred_card_cancel_and_confirm_through_the_gate() {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             let card = view.lock().unwrap().ask.clone().expect("推断卡没挂出来");
-            assert_eq!(card.tool, "format_spec");
+            assert_eq!(card.tool, "pith_format_spec");
             assert_eq!(card.changes.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["B1"]);
             *slot.lock().unwrap() = Some(signal);
             run.join().unwrap()

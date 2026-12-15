@@ -1,6 +1,6 @@
 {
   "name": "project",
-  "description": "Read a project's folder and notebooks, undo a round, propose project skills.",
+  "description": "Read a project's folder and notebooks, undo a round.",
   "version": "2.0.0",
-  "pith": { "title": "项目", "icon": "project", "required": true, "tools": ["list_directory", "read_file", "find_files", "search_text", "propose_skill", "read_notebook", "undo_round"] }
+  "pith": { "title": "项目", "icon": "project", "required": true, "tools": ["list_directory", "read_file", "find_files", "search_text", "read_notebook", "undo_round"] }
 }

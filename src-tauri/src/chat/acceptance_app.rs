@@ -642,7 +642,7 @@ impl Driver {
                 u
             }
             None => {
-                let uid = self.start("把文献库里每一篇 PDF 都用 pdf_read 读开头三页、kb_read 读原文里相关的整节；读完列一张表：每篇的口径、分母、数据来源，每格带引用编号。", None, None);
+                let uid = self.start("把文献库里每一篇 PDF 都用 pdf_read 读开头三页、pith_read_source 读原文里相关的整节；读完列一张表：每篇的口径、分母、数据来源，每格带引用编号。", None, None);
                 self.cleared(&uid);
                 self.say(&uid, "再把每一篇的方法部分读全（pdf_read 读到方法那一节为止），补进上一张表，标出哪几篇的分母不一样。", None);
                 self.cleared(&uid);
@@ -762,7 +762,7 @@ impl Driver {
         let id = ok("新建条目", crate::edit::commands::items_create(self.state(), "journalArticle".into(), None));
         ok("填 DOI", crate::edit::commands::items_set_field(self.state(), vec![id], "DOI".into(), DOI.into()));
         self.note(format!("造了一条只有 DOI 的 [{id}]：{DOI}"));
-        let uid = self.start(&format!("文献库里条目 {id} 只有一个 DOI，把它缺的字段补全（library_complete），补完说补了哪几项。"), None, None);
+        let uid = self.start(&format!("文献库里条目 {id} 只有一个 DOI，把它缺的字段补全（pith_library_complete），补完说补了哪几项。"), None, None);
         let item = self.db("条目", |c| crate::library::item_get(c, id));
         let title = item.title.clone().unwrap_or_default();
         let rows: Vec<Value> = self.conv(&uid).messages.iter().flat_map(|m| m.body["changes"].as_array().cloned().unwrap_or_default()).collect();
@@ -799,9 +799,9 @@ impl Driver {
         let dup = ok("新建条目", crate::edit::commands::items_create(self.state(), "journalArticle".into(), None));
         ok("改题名", crate::edit::commands::items_set_field(self.state(), vec![dup], "title".into(), title.clone()));
         self.note(format!("造了一条重复的 [{dup}]「{title}」"));
-        let uid = self.start("把最近入库的这一批补全缺的字段（library_complete）。", None, None);
+        let uid = self.start("把最近入库的这一批补全缺的字段（pith_library_complete）。", None, None);
         self.say(&uid, "把这几篇打上『青年就业』的标签，放进新集合「青年就业」。", None);
-        self.say(&uid, format!("库里「{title}」有两条重复的，合并成一条（library_merge）。").as_str(), None);
+        self.say(&uid, format!("库里「{title}」有两条重复的，合并成一条（pith_library_merge）。").as_str(), None);
         let rows: Vec<Value> = self.conv(&uid).messages.iter().flat_map(|m| m.body["changes"].as_array().cloned().unwrap_or_default()).collect();
         self.note(format!("改库的行 {}：{}", rows.len(), rows.iter().filter_map(|r| r["summary"].as_str()).collect::<Vec<_>>().join(" | ")));
         self.expect(!rows.is_empty(), "能撤的默认直接做、回答里留了改动行");
@@ -810,12 +810,12 @@ impl Driver {
             self.note(format!("撤了 {id}"));
         }
         // 标签调成「先问」，再做一次：出改库卡、代答「做」
-        ok("改权限", super::perms::agent_permission_set(self.state(), "library_tag".into(), Level::Ask));
+        ok("改权限", super::perms::agent_permission_set(self.state(), "pith_library_tag".into(), Level::Ask));
         let cards = self.scene.borrow().cards.len();
         self.say(&uid, "再给这几篇打上『口径』的标签。", None);
         let asked = self.scene.borrow().cards[cards..].iter().any(|c| c.starts_with("改库卡"));
         self.expect(asked, "设成「先问」以后出了改库卡");
-        ok("改回权限", super::perms::agent_permission_set(self.state(), "library_tag".into(), Level::Auto));
+        ok("改回权限", super::perms::agent_permission_set(self.state(), "pith_library_tag".into(), Level::Auto));
         self.note(format!("集合 {} 个，标签 {} 个，回收站 {} 条", self.count("SELECT COUNT(*) FROM collections"), self.count("SELECT COUNT(DISTINCT tag_id) FROM item_tags"), self.count("SELECT COUNT(*) FROM items WHERE deleted_at IS NOT NULL")));
         self.not_error(&uid);
     }

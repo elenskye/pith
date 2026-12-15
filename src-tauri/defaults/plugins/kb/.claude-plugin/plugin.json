@@ -2,5 +2,5 @@
   "name": "kb",
   "description": "Search, read and cite original sources, including library PDFs, parsed books and Studio Sources.",
   "version": "2.0.0",
-  "pith": { "title": "原文", "icon": "kb", "required": true, "tools": ["kb_search", "kb_read"] }
+  "pith": { "title": "原文", "icon": "kb", "required": true, "tools": ["pith_search", "pith_read_source"] }
 }

@@ -761,7 +761,7 @@ pub fn tool_file(c: &Connection, root: &Path, id: i64) -> Result<PathBuf, String
     let f = file(c, id)?.ok_or_else(|| format!("原文里没有 {}。", file_id(id)))?;
     let format = Format::from_key(&f.format).ok_or_else(|| format!("{} 的格式不认得。", file_id(id)))?;
     if !format.engine() {
-        return Err(format!("{} 是{}，引擎工具读不了；用 kb_read 读它的段落。", file_id(id), format.label()));
+        return Err(format!("{} 是{}，引擎工具读不了；用 pith_read_source 读它的段落。", file_id(id), format.label()));
     }
     if material_of(c, &f)?.is_none() {
         return Err(format!("{} 已经不在原文里了。", file_id(id)));

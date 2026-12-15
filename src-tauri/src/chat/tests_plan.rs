@@ -21,20 +21,8 @@ struct RefEnv {
 }
 
 impl crate::harness::tools::Env for RefEnv {
-    fn library_search(&self, query: &str, limit: usize) -> Result<Vec<crate::harness::tools::LibHit>, String> {
-        self.db.library_search(query, limit)
-    }
-    fn library_item(&self, id: i64) -> Result<String, String> {
-        self.db.library_item(id)
-    }
-    fn kb_search(&self, query: &str, limit: usize, vision: bool) -> Result<crate::harness::tools::KbFound, String> {
-        self.db.kb_search(query, limit, vision)
-    }
-    fn kb_read(&self, req: &crate::harness::tools::KbRead) -> Result<String, String> {
-        self.db.kb_read(req)
-    }
-    fn web_fetch(&self, ask: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
-        self.db.web_fetch(ask)
+    fn pith(&self, name: &str, input: &serde_json::Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+        self.db.pith(name, input)
     }
     fn conversation_read(&self, uid: &str) -> Result<(String, String), String> {
         let c = self.db.0.lock().unwrap();
@@ -104,7 +92,7 @@ fn old_conversation(c: &Connection, p: i64) -> String {
     let uid = store::create(c, "斯密为什么说分工受市场范围限制", None, None, NOW).unwrap();
     store::add_message(c, &uid, "you", &json!({ "text": "斯密为什么说分工受市场范围限制？", "sent": "x" }), NOW).unwrap();
     let turns = vec![
-        Message { role: Who::Assistant, parts: vec![Part::ToolCall { call_id: "k".into(), name: "kb_search".into(), input: json!({ "query": "分工" }), signature: None }] },
+        Message { role: Who::Assistant, parts: vec![Part::ToolCall { call_id: "k".into(), name: "pith_search".into(), input: json!({ "q": "分工" }), signature: None }] },
         Message { role: Who::User, parts: vec![Part::ToolResult { call_id: "k".into(), output: format!("[P{p}] 分工受市场范围的限制"), is_error: false, images: vec![] }] },
         Message { role: Who::Assistant, parts: vec![Part::Text { text: format!("因为市场小就养不起专做一行的人 [P{p}]。") }] },
     ];
@@ -252,20 +240,10 @@ fn compaction_hands_open_plan_items_to_the_writer_but_does_not_keep_the_plan_ver
 struct FatEnv;
 
 impl crate::harness::tools::Env for FatEnv {
-    fn library_search(&self, _: &str, _: usize) -> Result<Vec<crate::harness::tools::LibHit>, String> {
-        Ok(Vec::new())
-    }
-    fn library_item(&self, _: i64) -> Result<String, String> {
-        Err("没有".into())
-    }
-    fn kb_search(&self, _: &str, _: usize, _: bool) -> Result<crate::harness::tools::KbFound, String> {
-        Err("没有".into())
-    }
-    fn kb_read(&self, req: &crate::harness::tools::KbRead) -> Result<String, String> {
-        Ok(format!("[P{}] {}", req.passage.unwrap_or(0), "长".repeat(8_000)))
-    }
-    fn web_fetch(&self, _: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
-        Err("没有".into())
+    fn pith(&self, name: &str, input: &serde_json::Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+        let input = crate::pith_tools::prepare(name, input)?;
+        let passage = input["passage"].as_str().and_then(crate::kb::read::handle).unwrap_or(0);
+        Ok(crate::pith_tools::Out { text: format!("[P{passage}] {}", "长".repeat(8_000)), data: json!({}) })
     }
 }
 
@@ -282,7 +260,7 @@ fn a_long_round_clears_old_tool_results_past_the_price_step_and_keeps_the_transc
             let all = req.messages.iter().flat_map(|m| &m.parts).map(|p| if let Part::ToolResult { output, .. } = p { output.clone() } else { String::new() }).collect::<String>();
             s2.lock().unwrap().push(all);
             let reads = req.messages.iter().flat_map(|m| &m.parts).filter(|p| matches!(p, Part::ToolCall { .. })).count();
-            if reads < 30 { crate::gateway::mock::Turn::call("kb_read", json!({ "passage": format!("P{}", reads + 1) })) } else { crate::gateway::mock::Turn::text(format!("读完了 [P1] [P30]，共 {reads} 段。")) }
+            if reads < 30 { crate::gateway::mock::Turn::call("pith_read_source", json!({ "passage": format!("P{}", reads + 1) })) } else { crate::gateway::mock::Turn::text(format!("读完了 [P1] [P30]，共 {reads} 段。")) }
         }),
     );
     let mut meter = Meter::new(&crate::db::tests::temp_dir("chat-clear"), 30.0);
@@ -300,7 +278,7 @@ fn a_long_round_clears_old_tool_results_past_the_price_step_and_keeps_the_transc
     assert!(each.iter().all(|n| *n > 0) && each.iter().sum::<usize>() <= 30, "{each:?}");
     let sent = sent.lock().unwrap();
     let last = sent.last().unwrap();
-    assert!(last.contains("〔较早的这份 kb_read 结果已从上下文里收起") && last.contains("[P1]"), "清掉的带着编号");
+    assert!(last.contains("〔较早的这份 pith_read_source 结果已从上下文里收起") && last.contains("[P1]"), "清掉的带着编号");
     // 每次发出去的都在台阶以下（估的，留一成余量）；清过的下一次照样清着（水位只往前走）
     for (a, b) in sent.iter().zip(sent.iter().skip(1)) {
         let n = |s: &str| s.matches("〔较早的这份").count();
@@ -310,5 +288,6 @@ fn a_long_round_clears_old_tool_results_past_the_price_step_and_keeps_the_transc
     // 存下的 transcript 原样：每份结果都是全文
     let full = o.turns.iter().flat_map(|m| &m.parts).filter(|p| matches!(p, Part::ToolResult { output, .. } if output.chars().count() > 8_000)).count();
     assert_eq!(full, 30);
-    assert!(cleared <= 6, "成批清、不每轮清：{cleared}");
+    // 3.4.0 第 2 期起工具清单长了（Pith 自有工具全给），离台阶近一点，多清一两次
+    assert!(cleared <= 8, "成批清、不每轮清：{cleared}");
 }

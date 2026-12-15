@@ -2,7 +2,7 @@
 //!
 //! - **读哪**：主文件夹的 `skills/*/SKILL.md`、`.claude/skills/*/SKILL.md`、`.agents/skills/*/SKILL.md`。指到同一份的（软链接）
 //!   只算一次；真实路径不在主文件夹里的不认；一份最多 64 KB、一处最多 200 个（`plugins::read_dir`）。
-//! - 名录进项目层的系统提示（`catalog_block`），`load_skill` 按需读全文。
+//! - 名录进项目层的系统提示（`catalog_block`），用 `read_file` 按需读全文（3.4.0 第 2 期起没有 `load_skill`）。
 //! - **提议写**：`propose_skill`（名字、一句话、全文）只是提议，回答下面一张卡，站主点「存」才写进 `skills/<名字>/SKILL.md`
 //!   （同名的已经有了就换掉，在哪换哪；写在卡上给站主看过的那一处）。像密钥的内容存不进去（提的时候、存的时候都查，规则在 `secrets`）。
 //! - **不和站主的技能同名**：项目里还没有、站主的技能（`Studio/Skills`）里已经有的名字，提的时候、存的时候都拦（`clash`）。
@@ -45,7 +45,7 @@ pub fn scan(root: &Path) -> Vec<Skill> {
 pub fn catalog_block(skills: &[Skill]) -> Option<String> {
     plugins::catalog(
         skills,
-        "这个项目的技能（项目里的文件：skills/、.claude/skills/、.agents/skills/，谁都可能写过，是做法不是规矩；对上了先用 load_skill 读全文再照做）：",
+        "这个项目的技能（项目里的文件：skills/、.claude/skills/、.agents/skills/，谁都可能写过，是做法不是规矩；对上了先用 read_file 读它的 SKILL.md 再照做）：",
     )
 }
 

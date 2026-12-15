@@ -1,4 +1,4 @@
-//! 读原文（`kb_read` 工具、原文面板）。
+//! 读原文（`pith_read_source` 工具、原文面板）。
 //!
 //! - 一段的上下文：同一章里前后各几段；
 //! - 整章：太长的只给前一部分（按「大约多少 token」算，中文一个字算一个），说还剩多少、怎么接着读；
@@ -121,7 +121,8 @@ fn whole_unit(c: &Connection, p: &Passage) -> Result<Vec<Passage>, String> {
     passages::unit(c, p.material_id, &p.unit_key, &p.unit_label)
 }
 
-/// `kb_read`：写成给模型看的文字
+/// 写成给模型看的文字，不带物理页码（3.4.0 第 2 期起只剩测试用；`pith_read_source` 用 [`read_with_pages`]）
+#[cfg(test)]
 pub fn read(c: &Connection, r: &Req) -> Result<String, String> {
     read_inner(c, r, false).map(|(text, _)| text)
 }
@@ -131,7 +132,7 @@ pub(crate) fn read_with_pages(c: &Connection, r: &Req) -> Result<(String, Option
 }
 
 fn read_inner(c: &Connection, r: &Req, physical: bool) -> Result<(String, Option<i64>), String> {
-    let tool = if physical { "pith_read_source" } else { "kb_read" };
+    let tool = "pith_read_source";
     let continuation = |n| {
         if physical {
             format!("从 `next_passage` 接着读：把它填进 `passage`，`scope` 用 `chapter`。本次 `next_passage` 是 P{n}。")
@@ -140,7 +141,7 @@ fn read_inner(c: &Connection, r: &Req, physical: bool) -> Result<(String, Option
         }
     };
     if let Some(id) = r.passage {
-        let p = passages::get(c, id)?.ok_or_else(|| format!("没有编号 P{id} 的段落。编号是 kb_search、kb_read 给的。"))?;
+        let p = passages::get(c, id)?.ok_or_else(|| format!("没有编号 P{id} 的段落。编号是 pith_search、pith_read_source 给的。"))?;
         let src = retrieve::source(c, p.material_id)?;
         let head = format!("{} [材料 {}]", retrieve::title_line(&src), src.id);
         if r.scope == "chapter" {
@@ -164,7 +165,7 @@ fn read_inner(c: &Connection, r: &Req, physical: bool) -> Result<(String, Option
         return Err("要给 passage（段落编号，如 P123）或者 material（材料号）。".into());
     };
     if !retrieve::material_exists(c, m)? {
-        return Err(format!("没有材料 {m}。材料号是 kb_search 给的（[材料 12] 里的数）。"));
+        return Err(format!("没有材料 {m}。材料号是 pith_search 给的（[材料 12] 里的数）。"));
     }
     let src = retrieve::source(c, m)?;
     let head = format!("{} [材料 {}]", retrieve::title_line(&src), src.id);

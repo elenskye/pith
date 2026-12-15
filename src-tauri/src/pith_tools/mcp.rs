@@ -259,7 +259,7 @@ pub(crate) fn request(
                     "title": rendered.title,
                     "description": rendered.description,
                     "inputSchema": rendered.params,
-                    "annotations": {"readOnlyHint": !access::writes(spec), "openWorldHint": false}
+                    "annotations": {"readOnlyHint": !access::writes(spec), "openWorldHint": spec.effects.network}
                 })
             }).collect();
             if let Some(catalog) = catalogs.get(client.family) {
@@ -280,11 +280,7 @@ pub(crate) fn request(
                 .ok_or((-32602, "要写工具名。".into()))?;
             let empty = json!({});
             let args = params.get("arguments").unwrap_or(&empty);
-            let ctx = Ctx {
-                state,
-                client: client.clone(),
-                origin,
-            };
+            let ctx = Ctx::outside(state, client.clone(), origin);
             let Some(tool) = spec(name) else {
                 return Ok(catalogs.call(name, args, &ctx).unwrap_or_else(tool_error));
             };
@@ -301,22 +297,7 @@ pub(crate) fn request(
                     "isError": false
                 }),
                 Err(error) => {
-                    // 排版退回的问题逐条写进文字：只看文字的客户端也拿得到
-                    let lines: String = error.details.as_ref()
-                        .and_then(|d| d["problems"].as_array())
-                        .into_iter()
-                        .flatten()
-                        .map(|p| {
-                            let (file, line) = (p["file"].as_str().unwrap_or_default(), p["line"].as_u64().unwrap_or(0));
-                            let at = match (file.is_empty(), line) {
-                                (true, _) => String::new(),
-                                (false, 0) => format!("{file}："),
-                                (false, n) => format!("{file}:{n}："),
-                            };
-                            format!("\n- {at}{}", p["message"].as_str().unwrap_or_default())
-                        })
-                        .collect();
-                    let mut result = tool_error(format!("{}\n{}{lines}", error.message, error.hint));
+                    let mut result = tool_error(super::error_text(&error));
                     if error.details.is_some() {
                         result["structuredContent"] = json!(error);
                     }

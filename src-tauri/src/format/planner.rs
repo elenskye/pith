@@ -11,7 +11,7 @@ use engine_word::plan::{Anchor, Layout, ParagraphRule, Plan};
 use engine_word::spec::Structure;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::extract::{Assembled, PROPS, TARGETS, label_of};
@@ -255,95 +255,6 @@ pub fn roles_text(assembled: &Assembled) -> String {
         }
     }
     s
-}
-
-/// 文档计划草稿的 JSON Schema（给工具定义用）
-pub fn draft_schema() -> Value {
-    let roles: Vec<&str> = ROLES.iter().map(|r| r.0).chain(["body", "heading1", "heading2", "heading3", "heading4"]).collect();
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["summary", "style_map", "paragraph_rules", "protect_sections", "layout", "skip_tables", "observations"],
-        "properties": {
-            "sha256": { "type": "string", "description": "read 返回的论文 SHA-256" },
-            "summary": { "type": "string" },
-            "style_map": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["from", "to", "reason"],
-                    "properties": {
-                        "from": { "type": "string" },
-                        "to": { "type": "string", "enum": roles },
-                        "reason": { "type": "string" }
-                    }
-                }
-            },
-            "paragraph_rules": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["pattern", "max_chars", "style", "reason"],
-                    "properties": {
-                        "pattern": { "type": "string" },
-                        "max_chars": { "type": "integer" },
-                        "style": { "type": "string", "enum": roles },
-                        "reason": { "type": "string" }
-                    }
-                }
-            },
-            "protect_sections": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["section", "reason"],
-                    "properties": {
-                        "section": { "type": "integer" },
-                        "reason": { "type": "string" }
-                    }
-                }
-            },
-            "layout": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["front_start", "body_start", "back_start", "reason"],
-                "properties": {
-                    "front_start": { "type": "integer" },
-                    "body_start": { "type": "integer" },
-                    "back_start": { "type": "integer" },
-                    "reason": { "type": "string" },
-                    "duplex": { "type": "boolean" }
-                }
-            },
-            "skip_tables": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["table", "reason"],
-                    "properties": {
-                        "table": { "type": "integer" },
-                        "reason": { "type": "string" }
-                    }
-                }
-            },
-            "observations": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["text", "paragraphs"],
-                    "properties": {
-                        "text": { "type": "string" },
-                        "paragraphs": { "type": "array", "items": { "type": "integer" } }
-                    }
-                }
-            }
-        }
-    })
 }
 
 // ---------- 计划草稿 ----------

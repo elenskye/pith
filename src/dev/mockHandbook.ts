@@ -8,16 +8,17 @@ import { projects } from "./mockProject";
 const ENGINE_READS = ["pdf_read", "pdf_find", "txt_read", "word_read", "excel_read"];
 /** 装好的 engine 里会交回新文件的几个（只在项目里的主对话，交回的文件写进项目，engines.rs） */
 const ENGINE_WRITES = ["pdf_edit", "word_create", "word_edit", "excel_edit", "excel_create", "excel_format", "excel_sheet", "excel_chart", "excel_image", "excel_table", "word_math_edit", "word_comment", "word_revise", "word_compare", "word_clean", "word_table", "word_image", "word_fill", "word_note", "word_ref", "word_update"];
+/** 3.4.0 起：对话自留的几件 + Pith 自有工具（pith_*，和 MCP 同一套；这里只列插件里写着的） */
 const MAIN_TOOLS = [
-  "calculate", "ask_user", "update_plan", "conversation_read", "load_skill", "chat_preset", "project_init",
-  "kb_search", "kb_read",
-  "library_search", "library_item", "library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete",
-  "web_search", "web_fetch", "web_find",
-  "format_spec", "format_plan", "format_apply",
+  "calculate", "ask_user", "update_plan", "conversation_read", "chat_preset", "project_init",
+  "pith_search", "pith_read_source",
+  "pith_library_search", "pith_library_item", "pith_library_update", "pith_library_tag", "pith_library_collect", "pith_library_merge", "pith_library_trash", "pith_library_complete",
+  "pith_web_search", "pith_web_fetch", "pith_web_find",
+  "pith_format_spec", "pith_format_plan", "pith_format_apply",
   ...ENGINE_READS,
 ];
 /** 项目里才有的工具 */
-const PROJECT_ONLY = ["list_directory", "read_file", "find_files", "search_text", "propose_skill", "read_notebook", "undo_round"];
+const PROJECT_ONLY = ["list_directory", "read_file", "find_files", "search_text", "read_notebook", "undo_round"];
 
 /** 插件（照 plugin.json：name、pith.title、icon（= 名字）、required；固定的工具照 tools，引擎那几组照装好的 engine） */
 const PLUGINS: Omit<HandbookPlugin, "enabled" | "auto">[] = [
@@ -33,17 +34,19 @@ const PLUGINS: Omit<HandbookPlugin, "enabled" | "auto">[] = [
   { name: "format", title: "排版", icon: "format", required: false, tools: [], skills: ["format:extract", "format:plan", "format:apply"] },
 ];
 /** 会写的（后端 handbook::effect_of：TOOLS 的 writes，引擎的照清单） */
-const WRITES = ["library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete", "propose_skill", "undo_round", "chat_preset", "project_init", "format_spec", "format_plan", "format_apply"];
-const effectOf = (name: string): HandbookTool["effect"] => (WRITES.includes(name) || ENGINE_WRITES.includes(name) ? "write" : "read");
+const WRITES = ["pith_library_update", "pith_library_tag", "pith_library_collect", "pith_library_merge", "pith_library_trash", "pith_library_complete", "undo_round", "chat_preset", "project_init", "pith_format_spec", "pith_format_plan", "pith_format_apply"];
+/** 花钱的（Pith 自有工具清单里按次计费的） */
+const PAID = ["pith_web_search"];
+const effectOf = (name: string): HandbookTool["effect"] => (PAID.includes(name) ? "paid" : WRITES.includes(name) || ENGINE_WRITES.includes(name) ? "write" : "read");
 /** 工具 → 插件（后端 TOOLS 的 plugin；引擎的照 engine 那一组） */
 const PLUGIN_OF: Record<string, string> = {
   pdf_read: "pdf", pdf_find: "pdf", txt_read: "files", word_read: "word", excel_read: "excel",
   ...Object.fromEntries(ENGINE_WRITES.map((n) => [n, n.split("_")[0]])),
-  ...Object.fromEntries(["kb_search", "kb_read"].map((n) => [n, "kb"])),
-  ...Object.fromEntries(["web_search", "web_fetch", "web_find"].map((n) => [n, "web"])),
-  ...Object.fromEntries(["format_spec", "format_plan", "format_apply"].map((n) => [n, "format"])),
+  ...Object.fromEntries(["pith_search", "pith_read_source"].map((n) => [n, "kb"])),
+  ...Object.fromEntries(["pith_web_search", "pith_web_fetch", "pith_web_find"].map((n) => [n, "web"])),
+  ...Object.fromEntries(["pith_format_spec", "pith_format_plan", "pith_format_apply"].map((n) => [n, "format"])),
 };
-const pluginOf = (tool: string) => PLUGIN_OF[tool] ?? (tool.startsWith("library_") ? "library" : PROJECT_ONLY.includes(tool) ? "project" : "basic");
+const pluginOf = (tool: string) => PLUGIN_OF[tool] ?? (tool.startsWith("pith_library_") ? "library" : PROJECT_ONLY.includes(tool) ? "project" : "basic");
 /** 关掉的插件（设置 agent.plugins.off） */
 export const pluginsOff = new Set<string>();
 /** 「自己决定用」关掉的技能（设置 agent.skills.manual，调用名） */
@@ -54,8 +57,8 @@ const t = (name: string, plugin: string): HandbookTool => ({ name, plugin, effec
 const LOOP: HandbookStation[] = [
   { id: "ask", name: "问", uses: [{ kind: "tool", id: "ask_user", label: "ask_user" }] },
   { id: "split", name: "拆", uses: [{ kind: "tool", id: "update_plan", label: "update_plan" }] },
-  { id: "find", name: "找", uses: [{ kind: "tool", id: "kb_search", label: "kb_search" }, { kind: "tool", id: "library_search", label: "library_search" }] },
-  { id: "read", name: "读", uses: [{ kind: "tool", id: "kb_read", label: "kb_read" }, ...ENGINE_READS.filter((n) => n.endsWith("_read")).map((n) => ({ kind: "tool" as const, id: n, label: n }))] },
+  { id: "find", name: "找", uses: [{ kind: "tool", id: "pith_search", label: "pith_search" }, { kind: "tool", id: "pith_library_search", label: "pith_library_search" }] },
+  { id: "read", name: "读", uses: [{ kind: "tool", id: "pith_read_source", label: "pith_read_source" }, ...ENGINE_READS.filter((n) => n.endsWith("_read")).map((n) => ({ kind: "tool" as const, id: n, label: n }))] },
   { id: "keep", name: "留", uses: [{ kind: "feature", id: "kb", label: "原文" }, { kind: "tool", id: "conversation_read", label: "conversation_read" }] },
 ];
 

@@ -13,7 +13,7 @@ use engine_word::outline;
 use engine_word::package::Package;
 use engine_word::spec::{HeadingStyle, Spec, TextStyle, TocStyle};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// 要求文档合计最多读这么多字（三份真实规范约 4.4 万字）；超过就拒绝，不悄悄截断
@@ -304,77 +304,6 @@ fn props_of(target: &str) -> Vec<&'static str> {
 
 pub fn label_of(table: &[(&str, &str)], key: &str) -> String {
     table.iter().find(|(k, _)| *k == key).map(|(_, v)| v.to_string()).unwrap_or_else(|| key.to_string())
-}
-
-/// 要求条目的 JSON Schema（给工具定义用）
-pub fn requirement_item_schema() -> Value {
-    let targets: Vec<&str> = TARGETS.iter().map(|t| t.0).chain(["normal", "heading 1", "heading 2", "heading 3", "heading 4"]).collect();
-    let props: Vec<&str> = PROPS.iter().map(|p| p.0).collect();
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["id", "group", "text", "sources", "certainty", "handling", "note", "settings", "check"],
-        "properties": {
-            "id": { "type": "string" },
-            "group": { "type": "string" },
-            "text": { "type": "string" },
-            "sources": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["doc", "section", "quote"],
-                    "properties": {
-                        "doc": { "type": "string" },
-                        "section": { "type": "string" },
-                        "quote": { "type": "string" }
-                    }
-                }
-            },
-            "certainty": { "type": "string", "enum": ["explicit", "template", "inferred", "unspecified"] },
-            "handling": { "type": "string", "enum": ["auto", "structure", "check", "keep"] },
-            "note": { "type": "string" },
-            "settings": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["target", "prop", "value"],
-                    "properties": {
-                        "target": { "type": "string", "enum": targets },
-                        "prop": { "type": "string", "enum": props },
-                        "value": { "description": "字符串或数字。长度带单位，字号和段距可写磅数。" }
-                    }
-                }
-            },
-            "check": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["kind", "min", "max"],
-                "properties": {
-                    "kind": { "type": "string", "enum": ["none", "abstract_zh_chars", "keywords_count", "references_count", "caption_by_chapter"] },
-                    "min": { "description": "下限，数值或字符串。" },
-                    "max": { "description": "上限，数值或字符串。" }
-                }
-            }
-        }
-    })
-}
-
-/// 设置项的 JSON Schema（给 `set` 动作和工具定义用）
-pub fn setting_item_schema() -> Value {
-    let targets: Vec<&str> = TARGETS.iter().map(|t| t.0).chain(["normal", "heading 1", "heading 2", "heading 3", "heading 4"]).collect();
-    let props: Vec<&str> = PROPS.iter().map(|p| p.0).collect();
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["target", "prop", "value"],
-        "properties": {
-            "target": { "type": "string", "enum": targets },
-            "prop": { "type": "string", "enum": props },
-            "value": { "description": "字符串或数字。长度带单位，字号和段距可写磅数。" }
-        }
-    })
 }
 
 // ---------- 核对模型交来的清单 ----------

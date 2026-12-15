@@ -3,9 +3,9 @@ import { BookOpen, Calculator, Coins, Eye, FilePen, FileText, FileType, FolderSe
 import type { HandbookTool } from "@/shared/ipc";
 
 const TOOL_ICONS: [RegExp, LucideIcon][] = [
-  [/^library_|zotero/, Library],
-  [/^kb_(?:search|read)$/, BookOpen],
-  [/^web_|search/, Globe],
+  [/^(?:pith_)?library_|zotero|^pith_citation$/, Library],
+  [/^kb_(?:search|read)$|^pith_(?:search|read_source)$/, BookOpen],
+  [/^(?:pith_)?web_|search/, Globe],
   [/^pdf_|^txt_/, FileText],
   [/^word_/, FileType],
   [/^excel_/, Sheet],

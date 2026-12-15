@@ -526,12 +526,17 @@ pub(super) fn activate(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 
 pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let q = args["q"].as_str().unwrap().trim();
-    if q.is_empty() {
-        return Err(Failure::Invalid("请给搜索词".into()));
-    }
     let limit = args["limit"].as_u64().unwrap() as usize;
     let kinds = args["kinds"].as_array().unwrap();
+    // 空着：列出原文层里有哪些材料（看看有什么再找）
+    if q.is_empty() {
+        let text = ctx.state.with_db(|c| retrieve::list_materials(c))?;
+        return Ok(Out { text, data: json!({ "hits": [], "pages": [], "pictures": [] }) });
+    }
     let studio = ctx.state.studio();
+    // 原文：按意思和词找、重排（本机服务不在时只按词，`note` 说一声），和原来对话里的找原文是同一套
+    let mut source_note = None;
+    let mut mode = "keyword";
     let mut groups = Vec::new();
     for (kind, label) in [
         ("note", "笔记"),
@@ -542,40 +547,46 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         if !kinds.iter().any(|value| value == kind) {
             continue;
         }
-        let entries = if kind == "source" {
+        let entries: Vec<(String, Value, Option<retrieve::Hit>)> = if kind == "source" {
             let found = retrieve::search(ctx.state, &ctx.state.local, q, limit)?;
+            if found.note.is_some()
+                && let Some(host) = ctx.host
+            {
+                host.backfill();
+            }
+            source_note = found.note.clone();
+            mode = found.mode;
             found.hits.into_iter().map(|hit| {
-                let p = hit.passage;
-                let target = format!("P{}", p.id);
+                let p = &hit.passage;
                 let title = retrieve::title_line(&hit.source);
-                let locator = retrieve::locator(&p);
-                let physical = retrieve::physical_page(&p, Some(&hit.source));
                 let raw = crate::kb::cite::defang(&p.text);
                 let mut snippet: String = raw.chars().take(retrieve::CLIP).collect();
                 if snippet.len() < raw.len() {
                     snippet.push('…');
                 }
-                let mut data = json!({ "kind": kind, "target": target, "title": title, "material": p.material_id,
-                    "locator": locator, "snippet": snippet, "via": hit.via });
+                let mut data = json!({ "kind": kind, "target": format!("P{}", p.id), "title": title, "material": p.material_id,
+                    "locator": retrieve::locator(p), "snippet": snippet, "via": hit.via });
                 if let Some(page) = p.pdf_page {
                     data["pdf_page"] = page.into();
                 }
-                (
-                    format!("- [P{}] {title} · {locator}{physical}\n  {snippet}\n", p.id),
-                    data,
-                )
-            }).collect::<Vec<_>>()
+                if let Some(a) = p.attachment {
+                    data["pdf"] = crate::pdf::tools::file_id(a).into();
+                }
+                (retrieve::hit_text(&hit), data, Some(hit))
+            }).collect()
         } else {
             ctx.state.with_db(|c| studio_index::query_kind(c, &studio, q, limit, Some(kind)))?
                 .into_iter().map(|hit| {
                     let target = hit.note.as_deref().filter(|id| notes::id_parts(id).is_some()).unwrap_or(&hit.path);
                     (
-                        format!("- `{target}` · {}\n  {}\n", hit.title, hit.snippet),
+                        format!("- `{target}` · {}\n  {}\n", hit.title, crate::kb::cite::defang(&hit.snippet)),
                         json!({ "kind": kind, "target": target, "path": hit.path, "title": hit.title, "snippet": hit.snippet }),
+                        None,
                     )
                 }).collect()
         };
         groups.push((
+            kind,
             label,
             if kind == "source" {
                 "pith_read_source"
@@ -590,7 +601,7 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let mut counts = vec![0; groups.len()];
     let mut left = limit;
     for rank in 0..limit {
-        for ((_, _, entries), count) in groups.iter().zip(&mut counts) {
+        for ((_, _, _, entries), count) in groups.iter().zip(&mut counts) {
             if left > 0 && rank < entries.len() {
                 *count += 1;
                 left -= 1;
@@ -599,24 +610,61 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     }
     let mut text = String::new();
     let mut hits = Vec::new();
-    for ((label, tool, entries), count) in groups.into_iter().zip(counts) {
+    // 原文命中出自文献库 PDF 的哪几页（附件, 物理页码；对话里给能看图的模型附页图），段落旁边的图
+    let mut pages: Vec<(i64, i64)> = Vec::new();
+    let mut shown_passages = Vec::new();
+    for ((kind, label, tool, entries), count) in groups.into_iter().zip(counts) {
         if count == 0 {
+            if kind == "source"
+                && let Some(n) = &source_note
+            {
+                text.push_str(&format!("## {label}\n\n（{n}）\n\n"));
+            }
             continue;
         }
         text.push_str(&format!("## {label}（用 {tool}）\n\n"));
-        for (line, entry) in entries.into_iter().take(count) {
+        if kind == "source"
+            && let Some(n) = &source_note
+        {
+            text.push_str(&format!("（{n}）\n\n"));
+        }
+        for (line, entry, hit) in entries.into_iter().take(count) {
             text.push_str(&line);
+            if kind == "source" {
+                text.push('\n');
+            }
+            if let Some(h) = hit {
+                if let (Some(a), Some(p)) = (h.passage.attachment, h.passage.pdf_page)
+                    && !pages.contains(&(a, p))
+                {
+                    pages.push((a, p));
+                }
+                shown_passages.push(h.passage.id);
+            }
             hits.push(entry);
+        }
+        if kind == "source" {
+            text.push_str(retrieve::CITE_HINT.trim_start());
         }
         text.push('\n');
     }
     if hits.is_empty() {
-        text = "没有找到相关内容。".into();
+        text = match &source_note {
+            Some(n) => format!("没有找到相关内容。\n（{n}）"),
+            None => "没有找到相关内容。".into(),
+        };
     }
-    Ok(Out {
-        text,
-        data: json!({ "hits": hits }),
-    })
+    let pictures = ctx.state.with_db(|c| crate::kb::images::for_passages(c, &shown_passages))?;
+    let mut data = json!({
+        "hits": hits,
+        "pages": pages.iter().map(|(a, p)| json!([a, p])).collect::<Vec<_>>(),
+        "pictures": pictures,
+        "mode": mode,
+    });
+    if let Some(n) = source_note {
+        data["note"] = n.into();
+    }
+    Ok(Out { text, data })
 }
 
 fn readable_path(rel: &str) -> bool {

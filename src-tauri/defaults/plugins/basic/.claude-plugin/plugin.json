@@ -1,6 +1,6 @@
 {
   "name": "basic",
-  "description": "Calculate, ask the user, keep a task list, read referenced conversations, load skills, switch the chat preset.",
+  "description": "Calculate, ask the user, keep a task list, read referenced conversations, switch the chat preset.",
   "version": "2.0.0",
-  "pith": { "title": "基础", "icon": "basic", "required": true, "tools": ["calculate", "ask_user", "update_plan", "conversation_read", "load_skill", "chat_preset", "project_init"] }
+  "pith": { "title": "基础", "icon": "basic", "required": true, "tools": ["calculate", "ask_user", "update_plan", "conversation_read", "chat_preset", "project_init"] }
 }

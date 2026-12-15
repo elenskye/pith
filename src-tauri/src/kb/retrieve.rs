@@ -1,4 +1,4 @@
-//! 在知识库里找段落（`kb_search` 工具）：按意思（本机向量）+ 按词（FTS）→ 本机重排模型打分 → 前几段。
+//! 在知识库里找段落（`pith_search` 的原文部分）：按意思（本机向量）+ 按词（FTS）→ 本机重排模型打分 → 前几段。
 //!
 //! - **原著和译本**：书有对齐的译本（或原著）时，找到的一段带上对面的那几段（对照译文）；两边都找到的并成一条，原著在前。
 //!   中文问题、原著是英文时，重排比的是中译（同一种语言比得准）。
@@ -21,7 +21,7 @@ const QUERY_TASK: &str = "Given a question, retrieve passages from the user's or
 const TOP_SEMANTIC: usize = 16;
 const TOP_KEYWORD: usize = 12;
 const POOL: usize = 25;
-/// 给模型看的一段最长多少字（再长的说还有多少，用 kb_read 看全文）
+/// 给模型看的一段最长多少字（再长的说还有多少，用 pith_read_source 看全文）
 pub const CLIP: usize = 1500;
 
 /// 一份材料的几样（检索结果、页边注要用）
@@ -359,7 +359,7 @@ pub fn locator(p: &Passage) -> String {
 
 pub fn clip(text: &str, n: usize) -> String {
     let len = text.chars().count();
-    if len <= n { text.to_string() } else { format!("{}……（这一段还有 {} 字，kb_read 看全文）", text.chars().take(n).collect::<String>(), len - n) }
+    if len <= n { text.to_string() } else { format!("{}……（这一段还有 {} 字，pith_read_source 看全文）", text.chars().take(n).collect::<String>(), len - n) }
 }
 
 pub fn title_line(s: &Source) -> String {
@@ -371,6 +371,7 @@ pub fn title_line(s: &Source) -> String {
 }
 
 /// 检索结果写成给模型看的文字：每段前面是它的编号 [P123]
+#[cfg(test)]
 pub fn format(q: &str, f: &Found) -> String {
     if f.hits.is_empty() {
         let mut s = format!("原文里没有找到和「{q}」有关的段落（范围里 {} 份材料）。", f.materials);
@@ -390,18 +391,28 @@ pub fn format(q: &str, f: &Found) -> String {
         out.push_str(&format!("（{n}）\n"));
     }
     for h in &f.hits {
-        let unit = if h.passage.unit_label.is_empty() || h.passage.key.is_empty() { String::new() } else { format!(" · {}", h.passage.unit_label) };
-        let file = h.source.file.as_ref().map(|f| format!(" · {f}")).unwrap_or_default();
-        out.push_str(&format!("\n[P{}] {} [材料 {}{file}] · {}{unit}{}\n{}\n", h.passage.id, title_line(&h.source), h.source.id, locator(&h.passage), pdf_at_of(&h.passage, &h.source), clip(&super::cite::defang(&h.passage.text), CLIP)));
-        if let (Some(first), Some(ps)) = (h.pair.first(), &h.pair_source) {
-            let handles = h.pair.iter().map(|p| format!("P{}", p.id)).collect::<Vec<_>>().join(", ");
-            let text = super::cite::defang(&h.pair.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n"));
-            out.push_str(&format!("  对照 [{handles}] 《{}》 {}：{}\n", ps.title, locator(first), clip(&text, CLIP / 2)));
-        }
+        out.push('\n');
+        out.push_str(&hit_text(h));
     }
-    out.push_str("\n（写到这些段落时在句子后面写上它的编号（照每段开头那样：方括号里 P 加数字），程序会换成 [1] 并在页边给出原文。要看上下文、整章、对照译文用 kb_read。）");
+    out.push_str(CITE_HINT);
     out
 }
+
+/// 一段命中写成给模型看的几行：开头是编号 `[P123]`（证据账只认打头的编号，`cite::leading`），有译本时下一行「对照」
+pub fn hit_text(h: &Hit) -> String {
+    let unit = if h.passage.unit_label.is_empty() || h.passage.key.is_empty() { String::new() } else { format!(" · {}", h.passage.unit_label) };
+    let file = h.source.file.as_ref().map(|f| format!(" · {f}")).unwrap_or_default();
+    let mut out = format!("[P{}] {} [材料 {}{file}] · {}{unit}{}\n{}\n", h.passage.id, title_line(&h.source), h.source.id, locator(&h.passage), pdf_at_of(&h.passage, &h.source), clip(&super::cite::defang(&h.passage.text), CLIP));
+    if let (Some(first), Some(ps)) = (h.pair.first(), &h.pair_source) {
+        let handles = h.pair.iter().map(|p| format!("P{}", p.id)).collect::<Vec<_>>().join(", ");
+        let text = super::cite::defang(&h.pair.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n"));
+        out.push_str(&format!("  对照 [{handles}] 《{}》 {}：{}\n", ps.title, locator(first), clip(&text, CLIP / 2)));
+    }
+    out
+}
+
+/// 接在原文命中后面的一句：怎么引、怎么接着读
+pub const CITE_HINT: &str = "\n（写到这些段落时在句子后面写上它的编号（照每段开头那样：方括号里 P 加数字），程序会换成 [1] 并在页边给出原文。要看上下文、整章、对照译文用 pith_read_source。）";
 
 /// 出自文献库的 PDF 的块：「· PDF-12 物理第 5 页」（pdf_read、pdf_render 用这个编号和页码）
 pub fn pdf_at(p: &Passage) -> String {
@@ -448,7 +459,7 @@ pub fn list_materials(c: &Connection) -> Result<String, String> {
     if rows.len() > 60 {
         out.push_str(&format!("……还有 {} 份没列出来。\n", rows.len() - 60));
     }
-    out.push_str("（kb_read 加 material 看一份材料的目录；kb_search 给搜索词找段落。");
+    out.push_str("（pith_read_source 加 material 看一份材料的目录；pith_search 给搜索词找段落。");
     // 写着 FILE 编号的本机文件还能读原文件：照这台机器上现在有的引擎工具说（没装 engine 就不提）
     let mut ways: Vec<&str> = Vec::new();
     if crate::engines::has("txt_read") {
@@ -480,7 +491,7 @@ pub fn kind_name(kind: &str) -> &'static str {
     }
 }
 
-/// 一份材料的 id（kb_read 的 material：「材料 12」里的数）存在不存在
+/// 一份材料的 id（pith_read_source 的 material：「材料 12」里的数）存在不存在
 pub fn material_exists(c: &Connection, id: i64) -> Result<bool, String> {
     c.query_row("SELECT 1 FROM kb_materials WHERE id = ?1", params![id], |_| Ok(())).optional().map(|x| x.is_some()).map_err(err)
 }

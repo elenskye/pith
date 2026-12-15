@@ -8,8 +8,8 @@ import { canPick, groupRows, setLevel } from "./perm.ts";
 const row = (tool: string, x: Partial<PermRow> = {}): PermRow => ({ tool, plugin: "library", pluginTitle: "文献库", label: tool, writes: "library", undo: "library", level: "auto", fixed: false, ...x });
 
 test("tools that cannot be undone cannot be set to auto; fixed rows cannot be changed at all", () => {
-  assert.equal(canPick(row("library_tag"), "auto"), true);
-  assert.equal(canPick(row("library_tag"), "never"), true);
+  assert.equal(canPick(row("pith_library_tag"), "auto"), true);
+  assert.equal(canPick(row("pith_library_tag"), "never"), true);
   const start = row("one_way", { plugin: "basic", undo: "none", level: "ask" });
   assert.equal(canPick(start, "auto"), false);
   assert.equal(canPick(start, "ask"), true);
@@ -19,15 +19,15 @@ test("tools that cannot be undone cannot be set to auto; fixed rows cannot be ch
 });
 
 test("groups by plugin in a fixed order, unknown plugins last, rows keep their order", () => {
-  const g = groupRows([row("chat_preset", { plugin: "basic", pluginTitle: "基础" }), row("x", { plugin: "zzz", pluginTitle: "" }), row("library_tag"), row("library_trash"), row("p", { plugin: "project", pluginTitle: "项目" })]);
+  const g = groupRows([row("chat_preset", { plugin: "basic", pluginTitle: "基础" }), row("x", { plugin: "zzz", pluginTitle: "" }), row("pith_library_tag"), row("pith_library_trash"), row("p", { plugin: "project", pluginTitle: "项目" })]);
   // 组名是后端交回的插件中文名（没有的用插件名）
   assert.deepEqual(g.map((x) => x.name), ["文献库", "基础", "项目", "zzz"]);
-  assert.deepEqual(g[0].rows.map((r) => r.tool), ["library_tag", "library_trash"]);
+  assert.deepEqual(g[0].rows.map((r) => r.tool), ["pith_library_tag", "pith_library_trash"]);
 });
 
 test("setLevel only changes the clicked row and only to a level it may take", () => {
-  const rows = [row("library_tag"), row("one_way", { undo: "none", level: "ask" })];
-  assert.equal(setLevel(rows, "library_tag", "ask")[0].level, "ask");
-  assert.equal(setLevel(rows, "library_tag", "ask")[1].level, "ask");
+  const rows = [row("pith_library_tag"), row("one_way", { undo: "none", level: "ask" })];
+  assert.equal(setLevel(rows, "pith_library_tag", "ask")[0].level, "ask");
+  assert.equal(setLevel(rows, "pith_library_tag", "ask")[1].level, "ask");
   assert.equal(setLevel(rows, "one_way", "auto")[1].level, "ask");
 });

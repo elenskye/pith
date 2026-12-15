@@ -58,7 +58,6 @@ pub(super) fn chat_env<'a>(state: &'a AppState, conv: &str, cancel: &'a AtomicBo
         engine: std::sync::OnceLock::new(),
         project: None,
         files: None,
-        skills: Vec::new(),
         gate: None,
         undo: None,
         pen: Mutex::new(None),
@@ -77,20 +76,8 @@ pub(super) struct Scripted<'a> {
 }
 
 impl Env for Scripted<'_> {
-    fn library_search(&self, q: &str, limit: usize) -> Result<Vec<crate::harness::tools::LibHit>, String> {
-        self.inner.library_search(q, limit)
-    }
-    fn library_item(&self, id: i64) -> Result<String, String> {
-        self.inner.library_item(id)
-    }
-    fn kb_search(&self, _q: &str, _limit: usize, _vision: bool) -> Result<crate::harness::tools::KbFound, String> {
-        Err("测试里不搜".into())
-    }
-    fn kb_read(&self, _req: &crate::harness::tools::KbRead) -> Result<String, String> {
-        Err("测试里不读".into())
-    }
-    fn web_fetch(&self, _a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
-        Err("测试里不联网".into())
+    fn pith(&self, name: &str, input: &Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+        self.inner.pith(name, input)
     }
     fn change_plan(&self, tool: &str, input: &Value) -> Result<Plan, String> {
         self.inner.change_plan(tool, input)
@@ -180,18 +167,18 @@ fn save(fx: &Fx, o: &Outcome) {
 
 #[test]
 fn never_tools_are_not_shown_to_the_model() {
-    let tb = toolbox(&[("library_tag", Level::Never)]);
-    assert!(!tb.specs_for(true).iter().any(|s| s.name == "library_tag"));
-    assert_eq!(tb.level("library_tag"), None);
+    let tb = toolbox(&[("pith_library_tag", Level::Never)]);
+    assert!(!tb.specs_for(true).iter().any(|s| s.name == "pith_library_tag"));
+    assert_eq!(tb.level("pith_library_tag"), None);
     // 默认：能撤的 Auto、不能撤的 Ask
-    assert_eq!(tb.level("library_collect"), Some(Level::Auto));
+    assert_eq!(tb.level("pith_library_collect"), Some(Level::Auto));
     assert_eq!(tb.level("chat_preset"), Some(Level::Auto));
     // 模型硬调也调不到
     let fx = fixture("perms-never");
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, check(None));
-    let (o, rows) = go(&env, &tb, calls(vec![("library_tag", json!({ "items": [fx.items[0]], "add": ["就业"] }))]), "打标签");
-    assert!(results(&o).iter().any(|r| r.contains("没有叫 library_tag 的工具")), "{:?}", results(&o));
+    let (o, rows) = go(&env, &tb, calls(vec![("pith_library_tag", json!({ "items": [fx.items[0]], "add": ["就业"] }))]), "打标签");
+    assert!(results(&o).iter().any(|r| r.contains("没有叫 pith_library_tag 的工具")), "{:?}", results(&o));
     assert!(rows.is_empty() && env.applied.lock().unwrap().is_empty());
     assert!(tags(&fx.state, fx.items[0]).is_empty());
 }
@@ -199,7 +186,7 @@ fn never_tools_are_not_shown_to_the_model() {
 #[test]
 fn ask_without_consent_changes_nothing_and_half_checked_does_half() {
     let fx = fixture("perms-ask");
-    let tb = toolbox(&[("library_tag", Level::Ask), ("library_collect", Level::Ask)]);
+    let tb = toolbox(&[("pith_library_tag", Level::Ask), ("pith_library_collect", Level::Ask)]);
     let cancel = AtomicBool::new(false);
     // 不要（全不勾）
     let env = scripted(&fx.state, &fx.conv, &cancel, check(Some(0)));
@@ -207,7 +194,7 @@ fn ask_without_consent_changes_nothing_and_half_checked_does_half() {
     let cards = env.cards.lock().unwrap().clone();
     assert_eq!(cards.len(), 2, "加标签、放进集合各一张改库卡");
     assert!(cards.iter().all(|c| c.kind == "change"));
-    assert_eq!(cards[0].tool, "library_tag");
+    assert_eq!(cards[0].tool, "pith_library_tag");
     assert_eq!(cards[0].changes.len(), 3);
     assert_eq!(cards[0].changes[0].after.as_deref(), Some("就业"));
     assert!(cards[0].changes[0].target.contains("条目"));
@@ -238,7 +225,7 @@ fn auto_changes_undo_by_the_row_and_by_command_z() {
     assert!(env.cards.lock().unwrap().is_empty(), "Auto 不出卡");
     assert_eq!(rows.len(), 2, "LiveView 那边也收到两行");
     assert_eq!(o.changes.len(), 2);
-    assert_eq!(o.changes[0].tool, "library_tag");
+    assert_eq!(o.changes[0].tool, "pith_library_tag");
     assert_eq!(o.changes[0].summary, "加减标签 · 改了 3 条");
     assert!(o.changes.iter().all(|r| r.undoable && !r.undone && r.undo["kind"] == "library"));
     assert!(fx.items.iter().all(|i| tags(&fx.state, *i) == vec!["就业".to_string()]));
@@ -270,7 +257,7 @@ fn undo_conflict_leaves_everything_and_says_so() {
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
     let item = fx.items[0];
-    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("library_update", json!({ "changes": [{ "id": item, "field": "title", "value": "国富论" }] }))]), "改标题");
+    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("pith_library_update", json!({ "changes": [{ "id": item, "field": "title", "value": "国富论" }] }))]), "改标题");
     assert_eq!(o.changes.len(), 1);
     save(&fx, &o);
     // 之后站主自己又改了同一处
@@ -284,13 +271,13 @@ fn undo_conflict_leaves_everything_and_says_so() {
 #[test]
 fn a_failed_dry_run_gives_no_card_and_the_reason_goes_back() {
     let fx = fixture("perms-dry");
-    let tb = toolbox(&[("library_update", Level::Ask), ("library_merge", Level::Ask)]);
+    let tb = toolbox(&[("pith_library_update", Level::Ask), ("pith_library_merge", Level::Ask)]);
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, check(None));
     let seq = vec![
-        ("library_update", json!({ "changes": [{ "id": fx.items[0], "field": "itemType", "value": "not-a-type" }] })),
-        ("library_update", json!({ "changes": [{ "id": 999_999, "field": "title", "value": "x" }] })),
-        ("library_merge", json!({ "master": fx.items[0], "others": [fx.items[0]] })),
+        ("pith_library_update", json!({ "changes": [{ "id": fx.items[0], "field": "itemType", "value": "not-a-type" }] })),
+        ("pith_library_update", json!({ "changes": [{ "id": 999_999, "field": "title", "value": "x" }] })),
+        ("pith_library_merge", json!({ "master": fx.items[0], "others": [fx.items[0]] })),
     ];
     let (o, _) = go(&env, &tb, calls(seq), "改一下");
     assert!(env.cards.lock().unwrap().is_empty(), "试不过不出卡：{:?} {:?}", env.cards.lock().unwrap(), results(&o));
@@ -307,17 +294,18 @@ fn trash_can_be_undone_and_there_is_no_tool_to_empty_it() {
     let fx = fixture("perms-trash");
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
-    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("library_trash", json!({ "items": [fx.items[1]] }))]), "删掉第二条");
+    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("pith_library_trash", json!({ "items": [fx.items[1]] }))]), "删掉第二条");
     let deleted = |s: &AppState| s.with_db(|c| crate::library::item_get(c, fx.items[1])).unwrap().deleted_at.is_some();
     assert!(deleted(&fx.state));
     save(&fx, &o);
     perms::undo_change(&fx.state, &fx.conv, &o.changes[0].id).unwrap();
     assert!(!deleted(&fx.state));
-    // 由权限管的就这 10 个：没有永久删除、清空回收站、删知识库、密钥、导入导出、备份
-    let mut managed: Vec<&str> = TOOLS.iter().filter(|t| harness::perms::managed(t)).map(|t| t.name).collect();
+    // 由权限管的就这几个：没有永久删除、清空回收站、删知识库、密钥、导入导出、备份
+    let mut managed: Vec<&str> = harness::perms::WRITERS.iter().map(|w| w.name).filter(|n| harness::perms::managed(n).is_some()).collect();
     managed.sort();
-    assert_eq!(managed, ["chat_preset", "library_collect", "library_complete", "library_merge", "library_tag", "library_trash", "library_update"]);
+    assert_eq!(managed, ["chat_preset", "pith_library_collect", "pith_library_complete", "pith_library_merge", "pith_library_tag", "pith_library_trash", "pith_library_update"]);
     for bad in ["empty", "purge", "delete", "backup", "import", "export", "key", "secret"] {
+        assert!(!harness::perms::WRITERS.iter().any(|w| w.name.contains(bad)), "{bad}");
         assert!(!TOOLS.iter().any(|t| t.writes.is_some() && t.name.contains(bad)), "{bad}");
     }
 }
@@ -327,7 +315,7 @@ fn a_confirmed_card_is_one_undo_step() {
     let fx = fixture("perms-one-step");
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, check(None));
-    let (o, _) = go(&env, &toolbox(&[("library_tag", Level::Ask)]), calls(vec![("library_tag", json!({ "items": fx.items, "add": ["就业", "待读"] }))]), "打标签");
+    let (o, _) = go(&env, &toolbox(&[("pith_library_tag", Level::Ask)]), calls(vec![("pith_library_tag", json!({ "items": fx.items, "add": ["就业", "待读"] }))]), "打标签");
     assert_eq!(o.changes.len(), 1);
     assert!(fx.items.iter().all(|i| tags(&fx.state, *i).len() == 2));
     let done = crate::edit::commands::step_back(&fx.state, false).unwrap();
@@ -340,7 +328,7 @@ fn what_the_card_shows_is_what_gets_done() {
     let fx = fixture("perms-same");
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, check(Some(2)));
-    let (_o, _) = go(&env, &toolbox(&[("library_tag", Level::Ask)]), calls(vec![("library_tag", json!({ "items": fx.items, "add": ["就业"] }))]), "打标签");
+    let (_o, _) = go(&env, &toolbox(&[("pith_library_tag", Level::Ask)]), calls(vec![("pith_library_tag", json!({ "items": fx.items, "add": ["就业"] }))]), "打标签");
     let card = env.cards.lock().unwrap()[0].clone();
     let (plan, checked) = env.applied.lock().unwrap()[0].clone();
     assert_eq!(plan, Plan::of_card(&card), "确认时用的就是卡上存的那一份");
@@ -364,8 +352,8 @@ fn a_tool_that_cannot_be_undone_cannot_be_set_to_auto() {
             assert!(perms::set_in(c, "undo_round", Level::Ask).unwrap_err().contains("项目"), "项目里的规矩只看不改");
             assert!(perms::set_in(c, "nope", Level::Ask).is_err());
             crate::metadata::put_setting(c, perms::KEY, Some(r#"{"retired_tool":"never","kb_place":"ask","kb_add":"auto","kb_stage":"never","deliver":"ask"}"#))?;
-            let rows = perms::set_in(c, "library_tag", Level::Never)?;
-            assert_eq!(rows.iter().find(|r| r.tool == "library_tag").unwrap().level, Level::Never);
+            let rows = perms::set_in(c, "pith_library_tag", Level::Never)?;
+            assert_eq!(rows.iter().find(|r| r.tool == "pith_library_tag").unwrap().level, Level::Never);
             let saved = perms::load_in(c);
             assert!(!saved.contains_key("retired_tool"));
             for retired in ["kb_place", "kb_add", "kb_stage", "deliver"] {
@@ -373,11 +361,11 @@ fn a_tool_that_cannot_be_undone_cannot_be_set_to_auto() {
             }
             let rows = perms::rows(&saved);
             let row = |n: &str| rows.iter().find(|r| r.tool == n).unwrap().clone();
-            assert_eq!(row("library_tag").level, Level::Never);
-            assert_eq!(row("library_collect").level, Level::Auto);
+            assert_eq!(row("pith_library_tag").level, Level::Never);
+            assert_eq!(row("pith_library_collect").level, Level::Auto);
             assert!(row("undo_round").fixed && row("undo_round").level == Level::Auto);
             assert!(row("project_init").fixed && row("project_init").level == Level::Ask);
-            assert!(!row("library_tag").fixed);
+            assert!(!row("pith_library_tag").fixed);
             assert_eq!(row("chat_preset").label, "换预设");
             Ok(())
         })
@@ -397,21 +385,6 @@ struct Costly {
 }
 
 impl Env for Costly {
-    fn library_search(&self, _q: &str, _l: usize) -> Result<Vec<crate::harness::tools::LibHit>, String> {
-        Ok(Vec::new())
-    }
-    fn library_item(&self, _id: i64) -> Result<String, String> {
-        Err("无".into())
-    }
-    fn kb_search(&self, _q: &str, _l: usize, _v: bool) -> Result<crate::harness::tools::KbFound, String> {
-        Err("无".into())
-    }
-    fn kb_read(&self, _r: &crate::harness::tools::KbRead) -> Result<String, String> {
-        Err("无".into())
-    }
-    fn web_fetch(&self, _a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
-        Err("无".into())
-    }
     fn change_plan(&self, tool: &str, _input: &Value) -> Result<Plan, String> {
         let item = harness::perms::ChangeItem { id: "1".into(), target: "一篇".into(), field: "标签".into(), before: None, after: Some("就业".into()), op: json!({}) };
         Ok(Plan { tool: tool.into(), title: "加减标签 · 1 项".into(), items: vec![item], spend: Some(Spend { usd: self.usd, what: "加减标签".into(), ..Default::default() }) })
@@ -438,19 +411,19 @@ fn auto_still_passes_the_spend_threshold() {
     // Auto（这里拿一个能 Auto 的工具带上一笔钱）：超过门槛照样问；不答应就不做
     let tb = toolbox(&[]);
     let env = costly(Some(4.0), false);
-    let (o, _) = go(&env, &tb, calls(vec![("library_tag", json!({}))]), "开");
+    let (o, _) = go(&env, &tb, calls(vec![("pith_library_tag", json!({ "items": [1], "add": ["就业"] }))]), "开");
     assert_eq!(env.spend_cards.lock().unwrap().len(), 1);
     assert_eq!(env.applied.load(Ordering::SeqCst), 0);
     assert!(results(&o)[0].contains("没答应花这笔钱"), "{:?}", results(&o));
     let env = costly(Some(4.0), true);
-    go(&env, &tb, calls(vec![("library_tag", json!({}))]), "开");
+    go(&env, &tb, calls(vec![("pith_library_tag", json!({ "items": [1], "add": ["就业"] }))]), "开");
     assert_eq!(env.applied.load(Ordering::SeqCst), 1);
     // 算不出要花多少也问；门槛以下不问
     let env = costly(None, false);
-    go(&env, &tb, calls(vec![("library_tag", json!({}))]), "开");
+    go(&env, &tb, calls(vec![("pith_library_tag", json!({ "items": [1], "add": ["就业"] }))]), "开");
     assert_eq!((env.spend_cards.lock().unwrap().len(), env.applied.load(Ordering::SeqCst)), (1, 0));
     let env = costly(Some(0.1), false);
-    go(&env, &tb, calls(vec![("library_tag", json!({}))]), "开");
+    go(&env, &tb, calls(vec![("pith_library_tag", json!({ "items": [1], "add": ["就业"] }))]), "开");
     assert_eq!((env.spend_cards.lock().unwrap().len(), env.applied.load(Ordering::SeqCst)), (0, 1));
 }
 
@@ -508,16 +481,17 @@ fn every_write_goes_through_the_one_permission_check() {
     let users = |needle: &str| -> Vec<String> { files.iter().filter(|(_, s)| s.contains(needle)).map(|(n, _)| n.clone()).collect() };
     assert_eq!(users(".change_apply("), ["src/harness/perms.rs"]);
     assert_eq!(users("perms::call("), ["src/harness/tools/run.rs"]);
-    assert_eq!(users("changes::apply("), ["src/chat/env.rs"]);
+    // 对话里经 `perms::call` 到 `Env::change_apply`；MCP 外部直接做（撤销照 ⌘Z），两处都只调 `changes::apply`
+    assert_eq!(users("changes::apply("), ["src/chat/env.rs", "src/pith_tools/library_write.rs"]);
     // 每个由权限管的工具在 `run_one` 里都没有自己的分支（只能走 `perms::call`）
     let tools = &files.iter().find(|(n, _)| n == "src/harness/tools/run.rs").unwrap().1;
     assert!(tools.contains("fn run_one("), "run_one 不在 harness/tools/run.rs 里了");
-    for t in TOOLS.iter().filter(|t| harness::perms::managed(t)) {
-        assert!(!tools.contains(&format!("\"{}\" =>", t.name)), "{} 在 run_one 里有自己的分支", t.name);
+    for w in harness::perms::WRITERS.iter().filter(|w| harness::perms::managed(w.name).is_some()) {
+        assert!(!tools.contains(&format!("\"{}\" =>", w.name)), "{} 在 run_one 里有自己的分支", w.name);
     }
     // 权限表上的每一行（连项目里只看不改的那几个）都有名字
-    for t in TOOLS.iter().filter(|t| t.writes.is_some()) {
-        assert!(!harness::perms::label(t.name).is_empty(), "{} 在权限表上没有名字", t.name);
+    for w in harness::perms::WRITERS {
+        assert!(!harness::perms::label(w.name).is_empty(), "{} 在权限表上没有名字", w.name);
     }
 }
 
@@ -528,8 +502,8 @@ fn a_change_card_answered_after_a_restart_is_done_from_the_saved_card() {
     let fx = fixture("perms-resume");
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, Box::new(|_| Reply::Interrupted));
-    let tb = toolbox(&[("library_tag", Level::Ask)]);
-    let (o, _) = go(&env, &tb, calls(vec![("library_tag", json!({ "items": fx.items, "add": ["就业"] }))]), "打标签");
+    let tb = toolbox(&[("pith_library_tag", Level::Ask)]);
+    let (o, _) = go(&env, &tb, calls(vec![("pith_library_tag", json!({ "items": fx.items, "add": ["就业"] }))]), "打标签");
     assert!(o.waiting);
     let asked = o.asks[0].clone();
     assert_eq!(asked.card.kind, "change");
@@ -564,7 +538,7 @@ fn a_row_undone_by_command_z_is_not_redone_by_shift_command_z() {
     let fx = fixture("perms-redo");
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
-    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("library_tag", json!({ "items": [fx.items[0]], "add": ["就业"] }))]), "打标签");
+    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("pith_library_tag", json!({ "items": [fx.items[0]], "add": ["就业"] }))]), "打标签");
     save(&fx, &o);
     crate::edit::commands::step_back(&fx.state, false).unwrap();
     assert!(tags(&fx.state, fx.items[0]).is_empty());
@@ -580,7 +554,7 @@ fn a_merge_undone_after_a_restart_reindexes_both() {
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
     let (master, other) = (fx.items[0], fx.items[1]);
-    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("library_merge", json!({ "master": master, "others": [other] }))]), "合并");
+    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("pith_library_merge", json!({ "master": master, "others": [other] }))]), "合并");
     let refs = o.changes[0].undo["refs"].as_array().unwrap().clone();
     assert!(refs.contains(&json!(["item", master])) && refs.contains(&json!(["item", other])), "{refs:?}");
     save(&fx, &o);
@@ -598,7 +572,7 @@ fn checking_items_into_a_new_collection_brings_its_creation_along() {
     let cancel = AtomicBool::new(false);
     // 只勾「放进」，不勾「新集合」（第 1 项）
     let env = scripted(&fx.state, &fx.conv, &cancel, Box::new(|card: &AskCard| Reply::Answered(Answer { kind: "change".into(), checked: card.changes.iter().skip(1).map(|i| i.id.clone()).collect(), ..Default::default() })));
-    let (o, _) = go(&env, &toolbox(&[("library_collect", Level::Ask)]), calls(vec![("library_collect", json!({ "collection": "就业", "add": fx.items }))]), "放进");
+    let (o, _) = go(&env, &toolbox(&[("pith_library_collect", Level::Ask)]), calls(vec![("pith_library_collect", json!({ "collection": "就业", "add": fx.items }))]), "放进");
     assert_eq!(in_collection(&fx.state, "就业"), Some(3));
     assert!(results(&o)[0].contains("一起建了"), "{:?}", results(&o));
 }
@@ -609,7 +583,7 @@ fn an_item_changed_after_the_card_is_not_done() {
     let cancel = AtomicBool::new(false);
     let item = fx.items[0];
     let env = scripted(&fx.state, &fx.conv, &cancel, check(None));
-    let plan = env.change_plan("library_update", &json!({ "changes": [{ "id": item, "field": "title", "value": "  国富论  " }, { "id": fx.items[1], "field": "title", "value": "道德情操论" }] })).unwrap();
+    let plan = env.change_plan("pith_library_update", &json!({ "changes": [{ "id": item, "field": "title", "value": "  国富论  " }, { "id": fx.items[1], "field": "title", "value": "道德情操论" }] })).unwrap();
     assert_eq!(plan.items[0].after.as_deref(), Some("国富论"));
     // 卡出来以后站主改了第一条
     fx.state.with_db(|c| crate::edit::items_set_field(c, &[item], "title", "原富").map(|_| ())).unwrap();
@@ -619,7 +593,7 @@ fn an_item_changed_after_the_card_is_not_done() {
     assert_eq!(title(item).as_deref(), Some("原富"));
     assert_eq!(title(fx.items[1]).as_deref(), Some("道德情操论"), "照卡写进去的值是去了空白的");
     // 都改过了：整步不做
-    let plan = env.change_plan("library_update", &json!({ "changes": [{ "id": item, "field": "title", "value": "国富论" }] })).unwrap();
+    let plan = env.change_plan("pith_library_update", &json!({ "changes": [{ "id": item, "field": "title", "value": "国富论" }] })).unwrap();
     fx.state.with_db(|c| crate::edit::items_set_field(c, &[item], "title", "原富（严复译）").map(|_| ())).unwrap();
     assert!(env.change_apply(&plan, &[]).unwrap_err().contains("都没做"));
 }
@@ -650,7 +624,7 @@ fn a_run_cut_off_by_quitting_keeps_its_change_rows() {
     use std::sync::Arc;
     let fx = fixture("perms-half");
     fx.state.with_db(|c| store::add_message(c, &fx.conv, "you", &json!({ "text": "打标签" }), NOW).map(|_| ())).unwrap();
-    let row = harness::perms::Row { id: "r1".into(), tool: "library_tag".into(), summary: "加减标签 · 改了 1 条".into(), undoable: true, undo: json!({ "kind": "library", "step": "s" }), ..Default::default() };
+    let row = harness::perms::Row { id: "r1".into(), tool: "pith_library_tag".into(), summary: "加减标签 · 改了 1 条".into(), undoable: true, undo: json!({ "kind": "library", "step": "s" }), ..Default::default() };
     let view = run::LiveView { text: "打了一半".into(), changes: vec![row.shown()], kept: vec![row.clone()], ..Default::default() };
     assert!(serde_json::to_value(&view).unwrap().get("kept").is_none(), "带怎么撤的不给界面");
     let runs = run::Runs::default();
@@ -664,7 +638,7 @@ fn a_run_cut_off_by_quitting_keeps_its_change_rows() {
 #[test]
 fn a_resumed_run_that_fails_before_the_card_says_nothing_was_done() {
     use crate::gateway::Part;
-    let card = AskCard { kind: "change".into(), tool: "library_tag".into(), ..Default::default() };
+    let card = AskCard { kind: "change".into(), tool: "pith_library_tag".into(), ..Default::default() };
     let a = Answer { kind: "change".into(), checked: vec!["1".into()], ..Default::default() };
     let r = run::Resume {
         message: 1,
@@ -676,7 +650,7 @@ fn a_resumed_run_that_fails_before_the_card_says_nothing_was_done() {
         _ => String::new(),
     };
     assert!(out(&run::changed_or_not(&r, &[], "接口没填密钥")).starts_with("没做：这一回没起来（接口没填密钥）"));
-    let row = harness::perms::Row { tool: "library_tag".into(), summary: "加减标签 · 改了 1 条".into(), ..Default::default() };
+    let row = harness::perms::Row { tool: "pith_library_tag".into(), summary: "加减标签 · 改了 1 条".into(), ..Default::default() };
     assert!(out(&run::changed_or_not(&r, &[row], "存不进")).contains("做了（加减标签 · 改了 1 条）"));
 }
 
@@ -685,7 +659,7 @@ fn project_rows_show_what_they_really_do() {
     let rows = perms::rows(&Saved::new());
     let row = |n: &str| rows.iter().find(|r| r.tool == n).unwrap().clone();
     assert_eq!(row("undo_round").undo, harness::perms::Undo::Round);
-    assert_eq!(row("propose_skill").level, Level::Ask);
+    assert!(!rows.iter().any(|r| r.tool == "propose_skill"), "3.4.0 起不在工具箱里");
 }
 
 /// 花钱的门槛和 agent-engine 一样：一次超过 $3、算不出，或这一类活 24 小时已花的加这一次超过 $20；会超月上限也问
@@ -704,7 +678,7 @@ fn items_trashed_or_collections_removed_after_the_card_are_skipped() {
     let fx = fixture("perms-stale-trash");
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, check(None));
-    let plan = env.change_plan("library_tag", &json!({ "items": [fx.items[0], fx.items[1]], "add": ["就业"] })).unwrap();
+    let plan = env.change_plan("pith_library_tag", &json!({ "items": [fx.items[0], fx.items[1]], "add": ["就业"] })).unwrap();
     fx.state.with_db(|c| crate::edit::trash(c, &[crate::edit::Target::item(fx.items[1])]).map(|_| ())).unwrap();
     let applied = env.change_apply(&plan, &[]).unwrap();
     assert!(applied.said.contains("又改过，没做"), "{}", applied.said);
@@ -712,7 +686,7 @@ fn items_trashed_or_collections_removed_after_the_card_are_skipped() {
     assert!(tags(&fx.state, fx.items[1]).is_empty(), "回收站里的不加");
     // 放进一个卡出来以后删掉的集合：整步不做
     let coll = fx.state.with_db(|c| crate::edit::collection_create(c, "就业", None)).unwrap();
-    let plan = env.change_plan("library_collect", &json!({ "collection": "就业", "add": [fx.items[2]] })).unwrap();
+    let plan = env.change_plan("pith_library_collect", &json!({ "collection": "就业", "add": [fx.items[2]] })).unwrap();
     fx.state.with_db(|c| c.execute("UPDATE collections SET deleted_at = ?2 WHERE id = ?1", rusqlite::params![coll, NOW]).map(|_| ()).map_err(crate::common::err)).unwrap();
     assert!(env.change_apply(&plan, &[]).unwrap_err().contains("都没做"));
     assert_eq!(fx.state.with_db(|c| c.query_row("SELECT COUNT(*) FROM collection_items", [], |r| r.get::<_, i64>(0)).map_err(crate::common::err)).unwrap(), 0);

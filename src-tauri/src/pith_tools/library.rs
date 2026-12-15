@@ -54,37 +54,69 @@ pub(super) fn read_source(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 
 pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let q = args["q"].as_str().unwrap().trim();
-    if q.is_empty() {
-        return Err(Failure::Invalid("请给文献检索词".into()));
-    }
     let limit = args["limit"].as_u64().unwrap() as usize;
-    let hits = ctx
-        .state
-        .with_db(|c| crate::chat::env::search_library(c, q, limit))?;
-    let mut text = String::from("## 文献条目（题录用 pith_citation）\n\n");
+    let hits = ctx.state.with_db(|c| {
+        crate::chat::env::with_pdfs(c, q, crate::chat::env::search_library(c, q, limit)?)
+    })?;
     let mut items = Vec::new();
-    for h in hits {
-        let year = h
-            .year
-            .map_or_else(String::new, |year| format!("（{year}）"));
-        text.push_str(&format!(
-            "- 条目 {} · {} · {}{year}\n",
-            h.id, h.title, h.creator
-        ));
+    for h in &hits {
         let mut item = json!({ "id": h.id, "title": h.title, "creator": h.creator,
-            "container": h.container, "item_type": h.item_type });
+            "container": h.container, "item_type": h.item_type, "pdfs": h.pdfs, "pages": h.pages });
         if let Some(year) = h.year {
             item["year"] = year.into();
         }
         items.push(item);
     }
-    if items.is_empty() {
-        text.push_str("没有找到文献条目。");
-    }
     Ok(Out {
-        text,
+        text: hits_text(q, &hits),
         data: json!({ "items": items }),
     })
+}
+
+/// 文献库搜索的结果写成给模型看的：条目号、作者、年份、题名、出处，PDF 的编号和 PDF 里命中的页
+pub(crate) fn hits_text(q: &str, hits: &[crate::harness::tools::LibHit]) -> String {
+    if hits.is_empty() {
+        return if q.is_empty() { "文献库里还没有条目。".into() } else { format!("文献库里没有找到和「{q}」有关的条目。") };
+    }
+    let mut out = if q.is_empty() { format!("文献库里最近的 {} 条：\n", hits.len()) } else { format!("文献库里和「{q}」有关的 {} 条：\n", hits.len()) };
+    for h in hits {
+        let year = h.year.map(|y| format!("（{y}）")).unwrap_or_default();
+        let by = if h.creator.is_empty() { String::new() } else { format!("{} ", h.creator) };
+        let container = if h.container.is_empty() { String::new() } else { format!(" · {}", h.container) };
+        out.push_str(&format!("[条目 {}] {by}{year}《{}》{container} · {}\n", h.id, h.title, h.item_type));
+        if !h.pdfs.is_empty() {
+            out.push_str(&format!("   {}\n", h.pdfs.join("；")));
+        }
+        for p in &h.pages {
+            out.push_str(&format!("   {p}\n"));
+        }
+    }
+    if hits.iter().any(|h| !h.pages.is_empty()) {
+        out.push_str("（PDF 里的字是后台读出来的，扫描页是本机识别的。");
+        if crate::engines::has("pdf_read") {
+            out.push_str("要读那几页用 pdf_read。");
+        }
+        out.push_str("）\n");
+    }
+    out.push_str("（题录、CSL-JSON 用 pith_citation，详情用 pith_library_item。）");
+    out
+}
+
+pub(super) fn item(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let id = args["id"].as_i64().unwrap();
+    let (text, pdfs) = ctx.state.with_db(|c| {
+        if crate::library::item_get(c, id).is_err() {
+            return Ok(None);
+        }
+        let mut text = crate::chat::env::describe_item(c, id)?;
+        let pdfs = crate::chat::env::item_pdfs(c, id)?;
+        if !pdfs.is_empty() {
+            let how = if crate::engines::has("pdf_read") { "（用 pdf_read、pdf_find 读）" } else { "" };
+            text.push_str(&format!("\nPDF：{}{how}", pdfs.join("；")));
+        }
+        Ok(Some((text, pdfs)))
+    })?.ok_or(Failure::Missing)?;
+    Ok(Out { text, data: json!({ "id": id, "pdfs": pdfs }) })
 }
 
 pub(super) fn citation(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {

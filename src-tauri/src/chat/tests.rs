@@ -75,22 +75,44 @@ fn history_replays_what_was_sent_and_the_transcripts() {
 /// 文献库查询给 Agent 用（测试里直接连一个库）
 pub(super) struct DbEnv(pub(super) std::sync::Mutex<Connection>);
 
+/// 测试里直接连一个库时 Pith 自有工具的几个读的：文献库、原文（和 `pith_tools` 交回的同一种写法）
+pub(super) fn db_pith(db: &std::sync::Mutex<Connection>, name: &str, input: &serde_json::Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+    let input = crate::pith_tools::prepare(name, input)?;
+    let fail = |e: String| crate::pith_tools::ToolError { kind: "rejected".into(), message: e, hint: String::new(), retry: false, details: None };
+    let q = input["q"].as_str().unwrap_or_default();
+    let (text, data) = match name {
+        "pith_library_search" => {
+            let limit = input["limit"].as_u64().unwrap_or(10) as usize;
+            let c = db.lock().unwrap();
+            let hits = env::with_pdfs(&c, q, env::search_library(&c, q, limit).map_err(fail)?).map_err(fail)?;
+            let items: Vec<serde_json::Value> = hits.iter().map(|h| serde_json::json!({ "id": h.id })).collect();
+            (crate::pith_tools::library::hits_text(q, &hits), serde_json::json!({ "items": items }))
+        }
+        "pith_library_item" => (env::describe_item(&db.lock().unwrap(), input["id"].as_i64().unwrap_or_default()).map_err(fail)?, serde_json::json!({})),
+        "pith_search" => {
+            let local = crate::local::LocalModels::new(crate::local::Mode::Off, std::path::PathBuf::from("/nonexistent"));
+            let found = env::kb_search_in(db, &local, q, input["limit"].as_u64().unwrap_or(10) as usize, || {}).map_err(fail)?;
+            (found.text, serde_json::json!({ "hits": vec![serde_json::json!({ "kind": "source" }); found.hits] }))
+        }
+        "pith_read_source" => {
+            let req = crate::kb::read::Req {
+                passage: input["passage"].as_str().and_then(crate::kb::read::handle),
+                material: input["material"].as_i64(),
+                chapter: input["chapter"].as_str().map(str::to_string),
+                scope: input["scope"].as_str().unwrap_or("context").into(),
+                around: input["around"].as_i64().unwrap_or(2),
+                translation: input["translation"].as_bool().unwrap_or(false),
+            };
+            (crate::kb::read::read_with_pages(&db.lock().unwrap(), &req).map_err(fail)?.0, serde_json::json!({}))
+        }
+        _ => return Err(fail(format!("测试里没有 {name}。"))),
+    };
+    Ok(crate::pith_tools::Out { text, data })
+}
+
 impl crate::harness::tools::Env for DbEnv {
-    fn library_search(&self, query: &str, limit: usize) -> Result<Vec<crate::harness::tools::LibHit>, String> {
-        env::search_library(&self.0.lock().unwrap(), query, limit)
-    }
-    fn library_item(&self, id: i64) -> Result<String, String> {
-        env::describe_item(&self.0.lock().unwrap(), id)
-    }
-    fn kb_search(&self, query: &str, limit: usize, _vision: bool) -> Result<crate::harness::tools::KbFound, String> {
-        let local = crate::local::LocalModels::new(crate::local::Mode::Off, std::path::PathBuf::from("/nonexistent"));
-        env::kb_search_in(&self.0, &local, query, limit, || {})
-    }
-    fn kb_read(&self, req: &crate::harness::tools::KbRead) -> Result<String, String> {
-        crate::kb::read::read(&self.0.lock().unwrap(), req)
-    }
-    fn web_fetch(&self, _ask: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
-        Err("测试里不联网".into())
+    fn pith(&self, name: &str, input: &serde_json::Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+        db_pith(&self.0, name, input)
     }
 }
 
@@ -133,7 +155,7 @@ fn two_turns_with_the_dev_brain_replay_cleanly() {
         let cites = crate::kb::cite::cites(&env.0.lock().unwrap(), &crate::kb::cite::handles(&o.text)).unwrap();
         let body = run::reply_body(&o, spec.label, &cites);
         store::add_message(&env.0.lock().unwrap(), &uid, store::ASSISTANT, &body, NOW).unwrap();
-        assert!(o.steps.iter().any(|s| s.agent == "search" && s.text.starts_with("在原文里找")), "{:?}", o.steps);
+        assert!(o.steps.iter().any(|s| s.agent == "search" && s.text.starts_with("在原文和 Studio 里找")), "{:?}", o.steps);
         if n == 0 {
             // 真的查了库里的那一条；知识库里找到的那一段换成了 [1]、页边注是它
             assert!(o.steps.iter().any(|s| s.agent == "lib" && s.text.contains("1 条")), "{:?}", o.steps);
@@ -440,7 +462,6 @@ fn a_card_that_cannot_be_kept_is_not_shown() {
         engine: std::sync::OnceLock::new(),
         project: None,
         files: None,
-        skills: Vec::new(),
         gate: Some(gate),
         undo: None,
         pen: std::sync::Mutex::new(None),

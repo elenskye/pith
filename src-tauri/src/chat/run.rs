@@ -59,16 +59,24 @@ pub fn fixed_estimate(state: &AppState, project: Option<&str>, vision: bool) -> 
         None => None,
     };
     let off = crate::plugins::off(state);
-    let toolbox = Toolbox::for_chat(p.is_some()).with_perms(&super::perms::load(state)).without_plugins(&off);
+    let toolbox = Toolbox::for_chat(p.is_some()).with_pith(pith_on(state)).with_perms(&super::perms::load(state)).without_plugins(&off);
     let general = general_skills(state, &skills_on(&state.studio().skills(), p.as_ref(), &off));
     let system = prompt::system_for(&instructions, &toolbox, &general, None);
     Ok((compact::estimate(&system, &[], &[]), compact::estimate(&[], &toolbox.specs_for(vision), &[])))
 }
 
-/// 系统提示第一块的技能名录：项目的不算（进项目层）；「自己决定用」关掉的不列（设置 › 插件），`/` 点名、load_skill 照常读得到（env 拿的是全部）。
+/// 系统提示第一块的技能名录：只列 `pith_skills` 读得到的（Studio `Skills/` 里的）；「自己决定用」关掉的不列（设置 › 插件），
+/// `/` 点名照常读得到。自带插件的技能（`format:*`、`project:*`）`pith_skills` 读不到，不列（下半期并进 Studio 的 `pith-format`）。
 /// 真跑和现估都走这里
 fn general_skills(state: &AppState, skills: &[crate::plugins::Skill]) -> Vec<crate::plugins::Skill> {
-    crate::plugins::listed(&skills.iter().filter(|s| s.origin != "project").cloned().collect::<Vec<_>>(), &crate::plugins::manual(state))
+    crate::plugins::listed(&skills.iter().filter(|s| s.origin == "user").cloned().collect::<Vec<_>>(), &crate::plugins::manual(state))
+}
+
+/// Pith 这一家开着的 Pith 自有工具（设置 › Pith 工具；和 MCP 列给 Pith 这一家的同一份）
+pub(crate) fn pith_on(state: &AppState) -> Vec<&'static engine_core::tool::ToolSpec> {
+    state
+        .with_db(|c| crate::pith_tools::access::enabled_tools(c, crate::pith_tools::Family::Pith))
+        .unwrap_or_else(|_| crate::pith_tools::access::defaults(crate::pith_tools::Family::Pith))
 }
 
 /// 重答之前（站主 2026-12-04 定）：那一版的回答是最近一回改了文件、还没撤的，先「撤销这一回」把文件还原；
@@ -418,6 +426,7 @@ fn answer(app: &AppHandle, conv_uid: &str, view: &Arc<Mutex<LiveView>>, signal: 
     // 关掉的插件：它的工具、技能都不给（设置 › Agent）
     let off = crate::plugins::off(&state);
     let toolbox = Toolbox::for_chat(project.is_some())
+        .with_pith(pith_on(&state))
         .with_perms(&super::perms::load(&state))
         .without_plugins(&off);
     // 编号表（2.0.3）：这一支到现在的（接着写的那一条不算，它会整条重写）。接着开的一回：先把停下那一回的步骤、
@@ -510,7 +519,6 @@ fn chat_env<'a>(
         engine: std::sync::OnceLock::new(),
         project: project.clone(),
         files,
-        skills: skills.clone(),
         gate: Some(ChatGate {
             conv: conv_uid.into(),
             view: view.clone(),

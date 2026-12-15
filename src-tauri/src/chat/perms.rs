@@ -11,14 +11,18 @@ use super::run::{self, Runs};
 use super::store::{self, Conversation};
 use crate::AppState;
 use crate::common::err;
-use crate::harness::perms::{self, Level, Saved, Undo, Writes};
-use crate::harness::tools::TOOLS;
+use crate::harness::perms::{self, Level, Saved, Undo, WRITERS, Writes};
 
 /// 设置里的键
 pub const KEY: &str = "agent.permissions";
 
+/// 读进来时旧名（3.4.0 以前的 `library_update` 这些）换成新名；新旧都有的以新名的为准
 pub fn load_in(c: &Connection) -> Saved {
-    crate::metadata::setting(c, KEY).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+    let raw: Saved = crate::metadata::setting(c, KEY).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let (renamed, kept): (Vec<_>, Vec<_>) = raw.into_iter().partition(|(name, _)| perms::canonical(name) != name.as_str());
+    let mut saved: Saved = renamed.into_iter().map(|(name, level)| (perms::canonical(&name).to_string(), level)).collect();
+    saved.extend(kept);
+    saved
 }
 
 pub fn load(state: &AppState) -> Saved {
@@ -43,13 +47,12 @@ pub struct PermRow {
 
 /// 全部写的工具：由权限管的，加项目里的那几个（`fixed`，照项目的规矩，`perms::fixed_level`）
 pub fn rows(saved: &Saved) -> Vec<PermRow> {
-    TOOLS
+    WRITERS
         .iter()
-        .filter_map(|t| {
-            let writes = t.writes?;
-            let fixed = !perms::managed(t);
+        .map(|t| {
+            let fixed = perms::managed(t.name).is_none();
             let level = if fixed { perms::fixed_level(t.name) } else { perms::level_of(saved, t.name, t.undo) };
-            Some(PermRow { tool: t.name.into(), plugin: t.plugin.into(), plugin_title: crate::plugins::title(t.plugin), label: perms::label(t.name).into(), writes, undo: t.undo, level, fixed })
+            PermRow { tool: t.name.into(), plugin: t.plugin.into(), plugin_title: crate::plugins::title(t.plugin), label: perms::label(t.name).into(), writes: t.writes, undo: t.undo, level, fixed }
         })
         .collect()
 }
@@ -61,17 +64,18 @@ pub fn table_in(c: &Connection) -> Vec<PermRow> {
 }
 
 /// 改一档：不能撤的不能设成直接做；项目里的规矩不能改
+/// 存的一律是新名（旧名读进来时已经换掉）
 pub fn set_in(c: &Connection, tool: &str, level: Level) -> Result<Vec<PermRow>, String> {
-    let t = TOOLS.iter().find(|t| t.name == tool && t.writes.is_some()).ok_or_else(|| format!("没有叫 {tool} 的写的工具。"))?;
-    if !perms::managed(t) {
+    let t = perms::writer(tool).ok_or_else(|| format!("没有叫 {tool} 的写的工具。"))?;
+    if perms::managed(t.name).is_none() {
         return Err("项目里的工具照项目的规矩，这里不能改。".into());
     }
     if !perms::allowed(t.undo, level) {
         return Err(format!("「{}」做了不能撤销，不能设成直接做。", perms::label(tool)));
     }
     let mut saved = load_in(c);
-    saved.retain(|name, _| TOOLS.iter().any(|t| t.name == name.as_str()));
-    saved.insert(tool.into(), level);
+    saved.retain(|name, _| perms::managed(name).is_some());
+    saved.insert(t.name.into(), level);
     crate::metadata::put_setting(c, KEY, Some(&serde_json::to_string(&saved).map_err(err)?))?;
     Ok(table_in(c))
 }

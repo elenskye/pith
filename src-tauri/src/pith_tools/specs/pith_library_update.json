@@ -1,0 +1,117 @@
+{
+  "name": "pith_library_update",
+  "title": "改条目",
+  "description": "改文献库里条目的字段，一次可以改几条。changes 每项写条目号、字段名、新值（空字符串是删掉这个字段）。",
+  "details": "field 用 Zotero 的字段名：title、date、container（期刊或书名）、DOI、ISBN、abstractNote、language、url、volume、issue、pages、publisher、place、extra；itemType 是改类型。\n在 Pith 的对话里照站主设的权限：直接改（回答里留一行，能撤销），或先给站主一张改库卡、勾了哪几项改哪几项。别的客户端里直接改，不进 Pith 的撤销：先核对清楚再改。试不过（条目不在、字段不认）会说原因，什么都不改。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "changes": {
+        "type": "array",
+        "maxItems": 50,
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer"
+            },
+            "field": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "field",
+            "value"
+          ]
+        },
+        "description": "要改的几项：id、field、value"
+      }
+    },
+    "required": [
+      "changes"
+    ]
+  },
+  "result": "做了哪几项：改的是谁、改哪、原来的、改成的。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "changed": {
+        "type": "integer"
+      },
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      }
+    },
+    "required": [
+      "changed",
+      "items"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "没改。",
+      "hint": "照原因修正：条目号用 pith_library_search 给的，字段名照说明写。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "changes": [
+          {
+            "id": 1,
+            "field": "date",
+            "value": "2025"
+          }
+        ]
+      },
+      "expect": {
+        "contains": "改条目"
+      }
+    },
+    {
+      "args": {
+        "changes": [
+          {
+            "id": 999,
+            "field": "title",
+            "value": "x"
+          }
+        ]
+      },
+      "expect": {
+        "error": "rejected"
+      }
+    }
+  ]
+}

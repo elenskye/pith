@@ -9,22 +9,49 @@ use serde::Serialize;
 use super::{Family, manifest, mcp, spec};
 use crate::{AppState, common::err, studio, text::now_iso};
 
-fn paid(spec: &ToolSpec) -> bool {
+pub(crate) fn paid(spec: &ToolSpec) -> bool {
     matches!(spec.cost, Cost::Metered { .. })
 }
 
-/// 外部各家默认关着、站主在设置里打开才给的工具：改导图的改动单（3.2.0 第 8 期，外部 Agent 默认只拿 Markdown 那个）
-const OPT_IN: [&str; 1] = ["pith_map_patch"];
+/// 外部各家默认关着、站主在设置里打开才给的工具：改导图的改动单（3.2.0 第 8 期，外部 Agent 默认只拿 Markdown 那个）、
+/// 改文献库的六个（3.4.0 第 2 期）。花钱的（`pith_web_search`）也默认关着，见 [`enabled`]
+const OPT_IN: [&str; 7] = [
+    "pith_map_patch",
+    "pith_library_update",
+    "pith_library_tag",
+    "pith_library_collect",
+    "pith_library_merge",
+    "pith_library_trash",
+    "pith_library_complete",
+];
 
+/// Pith 自己的对话默认关着的：存对话摘要是给外部各家的（Pith 自己的对话存全文）
+const PITH_OFF: [&str; 1] = ["pith_save_chat"];
+
+/// 默认：外部各家不给花钱的和 [`OPT_IN`]；Pith 自己的对话除了 [`PITH_OFF`] 全给（写的经对话的权限，花钱的经对话的确认卡）
 fn enabled(spec: &ToolSpec, family: Family, setting: Option<bool>) -> bool {
-    setting.unwrap_or_else(|| !paid(spec) && (family == Family::Pith || !OPT_IN.contains(&spec.name.as_str())))
+    let name = spec.name.as_str();
+    setting.unwrap_or_else(|| {
+        if family == Family::Pith {
+            !PITH_OFF.contains(&name)
+        } else {
+            !paid(spec) && !OPT_IN.contains(&name)
+        }
+    })
 }
 
-pub(super) fn writes(spec: &ToolSpec) -> bool {
-    spec.effects.writes != Writes::None
+/// 会改东西的（MCP 的 `readOnlyHint`）：交回新文件的，和改文献库的
+pub(crate) fn writes(spec: &ToolSpec) -> bool {
+    spec.effects.writes != Writes::None || super::LIBRARY_WRITES.contains(&spec.name.as_str())
 }
 
-pub(super) fn enabled_tools(
+/// 没读设置时这一家开着的（工具箱的默认；App 里照设置取 [`enabled_tools`]）
+pub(crate) fn defaults(family: Family) -> Vec<&'static ToolSpec> {
+    manifest().iter().filter(|spec| enabled(spec, family, None)).collect()
+}
+
+/// 这一家开着的 Pith 自有工具：MCP 列给这一家的、Pith 自己的对话里给模型的（`Family::Pith`）都是这一份
+pub(crate) fn enabled_tools(
     c: &Connection,
     family: Family,
 ) -> Result<Vec<&'static ToolSpec>, String> {

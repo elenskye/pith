@@ -520,19 +520,18 @@ const PLUGIN_TITLE: Record<string, string> = { library: "文献库", basic: "基
 const perm = (tool: string, plugin: string, label: string, writes: PermRow["writes"], undo: PermRow["undo"], fixed = false, level?: PermLevel): PermRow => ({ tool, plugin, pluginTitle: PLUGIN_TITLE[plugin] ?? plugin, label, writes, undo, level: level ?? (undo === "none" ? "ask" : "auto"), fixed });
 /** 站主 12-05：能撤的默认直接做，不能撤的默认先问 */
 const perms: PermRow[] = [
-  perm("library_update", "library", "改条目", "library", "library"),
-  perm("library_tag", "library", "加减标签", "library", "library"),
-  perm("library_collect", "library", "放进集合", "library", "library"),
-  perm("library_merge", "library", "合并重复", "library", "library"),
-  perm("library_trash", "library", "移进回收站", "library", "library"),
+  perm("pith_library_update", "library", "改条目", "library", "library"),
+  perm("pith_library_tag", "library", "加减标签", "library", "library"),
+  perm("pith_library_collect", "library", "放进集合", "library", "library"),
+  perm("pith_library_merge", "library", "合并重复", "library", "library"),
+  perm("pith_library_trash", "library", "移进回收站", "library", "library"),
   // 2.0.0 第 17 期：Rust 默认照「能撤的 Auto」；?mock 先问，好看得到改库卡（设置 › Agent 的权限表里能改回 Auto）
-  perm("library_complete", "library", "补全条目", "library", "library", false, "ask"),
+  perm("pith_library_complete", "library", "补全条目", "library", "library", false, "ask"),
   perm("chat_preset", "basic", "换预设", "chat", "chat"),
-  perm("propose_skill", "project", "提议技能", "project", "none", true, "ask"),
   perm("undo_round", "project", "撤销这一回", "project", "round", true, "auto"),
-  perm("format_spec", "format", "排版规范", "project", "none", true, "ask"),
-  perm("format_plan", "format", "排版计划", "project", "none", true, "auto"),
-  perm("format_apply", "format", "应用排版", "project", "none", true, "auto"),
+  perm("pith_format_spec", "format", "排版规范", "project", "none", true, "ask"),
+  perm("pith_format_plan", "format", "排版计划", "project", "none", true, "auto"),
+  perm("pith_format_apply", "format", "应用排版", "project", "none", true, "auto"),
 ];
 const levelOf = (tool: string) => perms.find((p) => p.tool === tool)?.level ?? "ask";
 
@@ -541,8 +540,8 @@ const changeLog = new Map<string, { conv: string; change: ChatChange; step: obje
 const itemTarget = (id: number) => ({ kind: "item" as const, id });
 
 /** 写一次（一次调用算 ⌘Z 的一步）：tag 给这几条加标签；collect 放进集合（没有就新建） */
-function libWrite(conv: string, tool: "library_tag" | "library_collect", ids: number[], name: string): ChatChange | null {
-  if (tool === "library_tag") {
+function libWrite(conv: string, tool: "pith_library_tag" | "pith_library_collect", ids: number[], name: string): ChatChange | null {
+  if (tool === "pith_library_tag") {
     const targets = ids.filter((id) => !lib.item(id).tags.includes(name));
     if (!targets.length) return null;
     const step = lib.step("加标签");
@@ -571,24 +570,24 @@ function libWrite(conv: string, tool: "library_tag" | "library_collect", ids: nu
 }
 
 /** 改库卡的项：试写一遍（这里是照现在的样子算），已经是那样的不出 */
-function cardItems(tool: "library_tag" | "library_collect", ids: number[], name: string): ChangeItem[] {
+function cardItems(tool: "pith_library_tag" | "pith_library_collect", ids: number[], name: string): ChangeItem[] {
   return ids.flatMap((id) => {
     const it = lib.item(id);
-    const now = tool === "library_tag" ? it.tags : it.colls;
+    const now = tool === "pith_library_tag" ? it.tags : it.colls;
     if (now.includes(name)) return [];
-    return [{ id: `i${id}`, target: it.title, field: tool === "library_tag" ? "标签" : "集合", before: now.length ? now.join("、") : null, after: [...now, name].join("、") }];
+    return [{ id: `i${id}`, target: it.title, field: tool === "pith_library_tag" ? "标签" : "集合", before: now.length ? now.join("、") : null, after: [...now, name].join("、") }];
   });
 }
 
-/** 「把这几篇打上『就业』放进新集合」：先 library_tag、再 library_collect，各照自己的档走 */
+/** 「把这几篇打上『就业』放进新集合」：先 pith_library_tag、再 pith_library_collect，各照自己的档走 */
 function libraryReply(c: Chat, text: string): Turn | null {
   if (!/打上|标签/.test(text) || !/集合/.test(text)) return null;
   const name = /[『「“"]([^』」”"]+)[』」”"]/.exec(text)?.[1] ?? "就业";
   const ids = lib.firstItems(3);
-  const tools = ["library_tag", "library_collect"] as const;
-  const LABEL = { library_tag: "加标签", library_collect: "放进集合" } as const;
+  const tools = ["pith_library_tag", "pith_library_collect"] as const;
+  const LABEL = { pith_library_tag: "加标签", pith_library_collect: "放进集合" } as const;
   const said = (tool: (typeof tools)[number], ch: ChatChange | null, n: number) =>
-    !ch ? (tool === "library_tag" ? `这几篇已经有「${name}」了。` : `这几篇已经在「${name}」里了。`) : tool === "library_tag" ? `这 ${n} 篇打上了「${name}」。` : `放进了集合「${name}」。`;
+    !ch ? (tool === "pith_library_tag" ? `这几篇已经有「${name}」了。` : `这几篇已经在「${name}」里了。`) : tool === "pith_library_tag" ? `这 ${n} 篇打上了「${name}」。` : `放进了集合「${name}」。`;
   const THINK: ChatStep[] = [{ agent: "think", text: "想了想" }];
   /** 从第 k 个工具接着走；steps、changes、notes 是到这里为止的；first：这一回的头一段（答了卡接着写的不再「想了想」） */
   const go = (k: number, steps: ChatStep[], changes: ChatChange[], notes: string[], first = true): Turn => {
@@ -596,11 +595,11 @@ function libraryReply(c: Chat, text: string): Turn | null {
       const tool = tools[k];
       const level = levelOf(tool);
       if (level === "never") {
-        notes.push(tool === "library_tag" ? "加减标签关着，标签没动。" : "放进集合关着，没放进集合。");
+        notes.push(tool === "pith_library_tag" ? "加减标签关着，标签没动。" : "放进集合关着，没放进集合。");
         continue;
       }
       if (level === "auto") {
-        const n = tool === "library_tag" ? ids.filter((id) => !lib.item(id).tags.includes(name)).length : ids.filter((id) => !lib.item(id).colls.includes(name)).length;
+        const n = tool === "pith_library_tag" ? ids.filter((id) => !lib.item(id).tags.includes(name)).length : ids.filter((id) => !lib.item(id).colls.includes(name)).length;
         const ch = libWrite(c.uid, tool, ids, name);
         if (ch) {
           changes.push(ch);
@@ -628,7 +627,7 @@ function libraryReply(c: Chat, text: string): Turn | null {
             const picked = items.filter((x) => (a.checked ?? []).includes(x.id)).map((x) => Number(x.id.slice(1)));
             const ch = picked.length ? libWrite(c.uid, tool, picked, name) : null;
             const rest: ChatStep[] = ch ? [{ agent: "lib", text: `${LABEL[tool]}：${picked.length} 条` }] : [];
-            return go(k + 1, rest, ch ? [ch] : [], [...notes, picked.length ? said(tool, ch, picked.length) : tool === "library_tag" ? "标签没改，你没要。" : "没放进集合，你没要。"], false);
+            return go(k + 1, rest, ch ? [ch] : [], [...notes, picked.length ? said(tool, ch, picked.length) : tool === "pith_library_tag" ? "标签没改，你没要。" : "没放进集合，你没要。"], false);
           },
         },
       };
@@ -639,7 +638,7 @@ function libraryReply(c: Chat, text: string): Turn | null {
   return go(0, [{ agent: "lib", text: "查文献库：3 条" }], [], []);
 }
 
-// ---------- 补全条目（2.0.0 第 17 期，工具 library_complete）：查这批缺的核心字段，照档走（Auto 直接补、Ask 出改库卡） ----------
+// ---------- 补全条目（2.0.0 第 17 期，工具 pith_library_complete）：查这批缺的核心字段，照档走（Auto 直接补、Ask 出改库卡） ----------
 // 补哪几项是写死的几条合成数据（Rust 才真去查 Crossref、对 PDF 第一页、看作者写法）；已经有的字段不提。
 const COMPLETE: { id: string; item: number; key: string; label: string; after: string }[] = [
   { id: "c5-volume", item: 5, key: "volume", label: "卷", after: "36" },
@@ -659,7 +658,7 @@ function completeWrite(conv: string, fixes: ReturnType<typeof completeFixes>): C
   const byItem = new Map<number, Record<string, string>>();
   for (const f of fixes) byItem.set(f.item, { ...(byItem.get(f.item) ?? {}), [f.key]: f.after });
   for (const [id, fields] of byItem) lib.run("items_update", { id, patch: { fields } });
-  const change: ChatChange = { id: uid("chg"), tool: "library_complete", summary: `补全条目 · 改了 ${byItem.size} 条`, undoable: true, undone: false };
+  const change: ChatChange = { id: uid("chg"), tool: "pith_library_complete", summary: `补全条目 · 改了 ${byItem.size} 条`, undoable: true, undone: false };
   changeLog.set(change.id, {
     conv,
     change,
@@ -671,7 +670,7 @@ function completeWrite(conv: string, fixes: ReturnType<typeof completeFixes>): C
   return change;
 }
 
-/** 「把这批补全」：查缺项 → 照 library_complete 的档 */
+/** 「把这批补全」：查缺项 → 照 pith_library_complete 的档 */
 function completeReply(c: Chat, text: string): Turn | null {
   if (!text.includes("补全")) return null;
   const fixes = completeFixes();
@@ -680,7 +679,7 @@ function completeReply(c: Chat, text: string): Turn | null {
   const n = new Set(fixes.map((f) => f.item)).size;
   if (!fixes.length) return scripted([...THINK, { agent: "lib", text: "查这批的缺项：都齐了" }, WRITE], ["这批条目的核心字段都齐了。（模拟）"], {});
   const look: ChatStep = { agent: "lib", text: `查这批的缺项：${n} 条` };
-  const level = levelOf("library_complete");
+  const level = levelOf("pith_library_complete");
   if (level === "never") return scripted([...THINK, look, WRITE], ["补全条目关着，没改。（模拟）"], {});
   const done = (picked: typeof fixes, first: boolean): Turn => {
     const ch = picked.length ? completeWrite(c.uid, picked) : null;
@@ -691,7 +690,7 @@ function completeReply(c: Chat, text: string): Turn | null {
   if (level === "auto") return done(fixes, true);
   const items: ChangeItem[] = fixes.map((f) => ({ id: f.id, target: f.title, field: f.label, before: null, after: f.after }));
   const head = scripted([...THINK, look, { agent: "ask", text: "问你：补全条目" }], [], {});
-  const card: AskCard = { kind: "change", tool: "library_complete", title: `补全条目 · ${items.length} 项`, questions: [], changes: items };
+  const card: AskCard = { kind: "change", tool: "pith_library_complete", title: `补全条目 · ${items.length} 项`, questions: [], changes: items };
   return {
     beats: head.beats,
     body: { ...head.body, ending: "asked" },

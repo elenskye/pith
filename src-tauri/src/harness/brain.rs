@@ -2,10 +2,10 @@
 //! 最后写回答，回答里引用原文里找到的前两段（`[P123]`，程序换成 [1]），说清楚这是模拟的。
 //! 站主用了 `/init`：先一张带规矩预览的 ASK 卡问类型，答了同一回调 `project_init`（默认位置、短名带时刻），再说一句起好了。
 //! 项目里说「撤销……」：`undo_round` → 说一句。
-//! 「把这几篇打上『就业』放进新集合」（第 14 期）：翻文献库取头三条 → `library_tag` → `library_collect`（集合名就是那个标签）→ 说一句；
+//! 「把这几篇打上『就业』放进新集合」（第 14 期）：翻文献库取头三条 → `pith_library_tag` → `pith_library_collect`（集合名就是那个标签）→ 说一句；
 //! 照站主设的权限，直接做的回答里留一行，要问的出改库卡。
-//! 话里有「补全」（第 17 期）：`library_complete`（不写条目号 = 最近入库的那一批）→ 说一句。
-//! 问题里有网址：先 `web_fetch` 取回那一页，回答里引它的一段。
+//! 话里有「补全」（第 17 期）：`pith_library_complete`（不写条目号 = 最近入库的那一批）→ 说一句。
+//! 问题里有网址：先 `pith_web_fetch` 取回那一页，回答里引它的一段。
 //! 正式版、`PITH_REAL_MODEL=1` 用不到它。
 
 use serde_json::json;
@@ -116,18 +116,18 @@ fn plan_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     let items = ["找原文", "在文献库里找条目", "读原文的前后文"];
     let plan = |doing: usize| json!({ "items": items.iter().enumerate().map(|(i, c)| json!({ "content": c, "status": if i < doing { "completed" } else if i == doing { "in_progress" } else { "pending" } })).collect::<Vec<_>>() });
     let call = |doing: usize, name: &str, input: serde_json::Value| Turn { calls: vec![("update_plan".into(), plan(doing)), (name.into(), input)], ..Default::default() };
-    Some(if !has("kb_search") {
-        Turn { text: "这件事分三步，我先列个清单。".into(), ..call(0, "kb_search", json!({ "query": q, "limit": 4 })) }
-    } else if !has("library_search") {
-        call(1, "library_search", json!({ "query": crate::text::short(&q, 24) }))
-    } else if !has("kb_read") {
-        let kb = done.iter().find(|(n, _)| n == "kb_search").map(|(_, r)| r.clone()).unwrap_or_default();
+    Some(if !has("pith_search") {
+        Turn { text: "这件事分三步，我先列个清单。".into(), ..call(0, "pith_search", json!({ "q": q, "limit": 4 })) }
+    } else if !has("pith_library_search") {
+        call(1, "pith_library_search", json!({ "q": crate::text::short(&q, 24) }))
+    } else if !has("pith_read_source") {
+        let kb = done.iter().find(|(n, _)| n == "pith_search").map(|(_, r)| r.clone()).unwrap_or_default();
         let first = crate::kb::cite::handles(&kb).into_iter().find(|h| matches!(h, crate::kb::cite::Handle::P(_))).map_or_else(|| "P1".into(), |h| h.to_string());
-        call(2, "kb_read", json!({ "passage": first }))
+        call(2, "pith_read_source", json!({ "passage": first }))
     } else if !done.iter().any(|(n, r)| n == "update_plan" && r.contains("都做完了")) {
         Turn::call("update_plan", plan(3))
     } else {
-        let kb = done.iter().find(|(n, _)| n == "kb_search").map(|(_, r)| r.clone()).unwrap_or_default();
+        let kb = done.iter().find(|(n, _)| n == "pith_search").map(|(_, r)| r.clone()).unwrap_or_default();
         let cited: Vec<String> = crate::kb::cite::handles(&kb).into_iter().take(1).map(|h| format!("[{h}]")).collect();
         Turn::text(format!("（模拟）三步都做完了：找到了原文{}，文献库查过，前后文也读了。", cited.join("")))
     })
@@ -168,25 +168,25 @@ fn quoted(q: &str) -> Option<String> {
 fn tidy_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
     let q = question(req);
     let can = |n: &str| req.tools.iter().any(|t| t.name == n);
-    if !(q.contains("打上") && can("library_search") && can("library_tag")) {
+    if !(q.contains("打上") && can("pith_library_search") && can("pith_library_tag")) {
         return None;
     }
     let tag = quoted(&q).unwrap_or_else(|| "待读".into());
     let got = |n: &str| done.iter().find(|(x, _)| x == n).map(|(_, r)| r.clone());
-    let Some(found) = got("library_search") else {
-        return Some(Turn { text: "我先看看是哪几篇。".into(), calls: vec![("library_search".into(), json!({ "query": "", "limit": 3 }))], ..Default::default() });
+    let Some(found) = got("pith_library_search") else {
+        return Some(Turn { text: "我先看看是哪几篇。".into(), calls: vec![("pith_library_search".into(), json!({ "q": "", "limit": 3 }))], ..Default::default() });
     };
     let items: Vec<i64> = found.lines().filter_map(|l| l.strip_prefix("[条目 ").and_then(|r| r.split_once(']')).and_then(|(n, _)| n.trim().parse().ok())).take(3).collect();
     if items.is_empty() {
         return Some(Turn::text("（模拟）文献库里还没有条目，没什么可整理的。"));
     }
-    let Some(tagged) = got("library_tag") else {
-        return Some(Turn { text: format!("给这 {} 篇打上「{tag}」。", items.len()), calls: vec![("library_tag".into(), json!({ "items": items, "add": [tag] }))], ..Default::default() });
+    let Some(tagged) = got("pith_library_tag") else {
+        return Some(Turn { text: format!("给这 {} 篇打上「{tag}」。", items.len()), calls: vec![("pith_library_tag".into(), json!({ "items": items, "add": [tag] }))], ..Default::default() });
     };
-    let collect = q.contains("集合") && can("library_collect");
-    let collected = got("library_collect");
+    let collect = q.contains("集合") && can("pith_library_collect");
+    let collected = got("pith_library_collect");
     if collect && collected.is_none() {
-        return Some(Turn { text: format!("再放进集合「{tag}」。"), calls: vec![("library_collect".into(), json!({ "collection": tag, "add": items }))], ..Default::default() });
+        return Some(Turn { text: format!("再放进集合「{tag}」。"), calls: vec![("pith_library_collect".into(), json!({ "collection": tag, "add": items }))], ..Default::default() });
     }
     let first = |r: &str| r.lines().next().unwrap_or("").trim().to_string();
     let mut said = vec![format!("标签：{}", first(&tagged))];
@@ -198,11 +198,11 @@ fn tidy_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
 
 /// 补全（第 17 期）：「补全」→ `library_complete`（最近入库的那一批）→ 照它交回的说一句
 fn complete_turn(req: &Request, done: &[(String, String)]) -> Option<Turn> {
-    if !(question(req).contains("补全") && req.tools.iter().any(|t| t.name == "library_complete")) {
+    if !(question(req).contains("补全") && req.tools.iter().any(|t| t.name == "pith_library_complete")) {
         return None;
     }
-    let Some((_, r)) = done.iter().find(|(n, _)| n == "library_complete") else {
-        return Some(Turn { text: "我看看最近入库的那一批缺什么。".into(), calls: vec![("library_complete".into(), json!({ "items": [] }))], ..Default::default() });
+    let Some((_, r)) = done.iter().find(|(n, _)| n == "pith_library_complete") else {
+        return Some(Turn { text: "我看看最近入库的那一批缺什么。".into(), calls: vec![("pith_library_complete".into(), json!({ "items": [] }))], ..Default::default() });
     };
     Some(Turn::text(format!("（模拟）补全：{}", r.lines().next().unwrap_or("").trim())))
 }
@@ -235,23 +235,23 @@ pub fn brain() -> Brain {
         }
         // 问题里有网址：先取回那一页
         let url = q.split(|c: char| c.is_whitespace() || "，。！？「」（）".contains(c)).find(|w| w.starts_with("http://") || w.starts_with("https://"));
-        if let Some(url) = url.filter(|_| !has("web_fetch") && req.tools.iter().any(|t| t.name == "web_fetch")) {
-            return Turn { text: "我先读一下这一页。".into(), calls: vec![("web_fetch".into(), json!({ "url": url }))], ..Default::default() };
+        if let Some(url) = url.filter(|_| !has("pith_web_fetch") && req.tools.iter().any(|t| t.name == "pith_web_fetch")) {
+            return Turn { text: "我先读一下这一页。".into(), calls: vec![("pith_web_fetch".into(), json!({ "url": url }))], ..Default::default() };
         }
-        if !has("kb_search") {
-            return Turn { text: "我先在原文里找找。".into(), reasoning: "先看看原文里有没有相关的段落。".into(), calls: vec![("kb_search".into(), json!({ "query": q, "limit": 4 }))], ..Default::default() };
+        if !has("pith_search") {
+            return Turn { text: "我先在原文里找找。".into(), reasoning: "先看看原文里有没有相关的段落。".into(), calls: vec![("pith_search".into(), json!({ "q": q, "limit": 4 }))], ..Default::default() };
         }
-        if !has("library_search") {
+        if !has("pith_library_search") {
             // 有英文词就拿英文词搜（文献以英文为主），没有就拿整句
             let latin: Vec<&str> = q.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.len() >= 3).collect();
             let query: String = if latin.is_empty() { q.chars().filter(|c| !"？?。，,！!".contains(*c)).take(24).collect() } else { latin.join(" ") };
-            return Turn { text: "我先在文献库里找找。".into(), reasoning: "先看看文献库里有没有相关的条目。".into(), calls: vec![("library_search".into(), json!({ "query": query }))], ..Default::default() };
+            return Turn { text: "我先在文献库里找找。".into(), reasoning: "先看看文献库里有没有相关的条目。".into(), calls: vec![("pith_library_search".into(), json!({ "q": query }))], ..Default::default() };
         }
-        let found = done.iter().find(|(n, _)| n == "library_search").map(|(_, r)| r.lines().next().unwrap_or("").to_string()).unwrap_or_default();
+        let found = done.iter().find(|(n, _)| n == "pith_library_search").map(|(_, r)| r.lines().next().unwrap_or("").to_string()).unwrap_or_default();
         let calc = done.iter().find(|(n, _)| n == "calculate").map(|(_, r)| format!("算出来 {r}。")).unwrap_or_default();
-        let kb = done.iter().find(|(n, _)| n == "kb_search").map(|(_, r)| r.clone()).unwrap_or_default();
+        let kb = done.iter().find(|(n, _)| n == "pith_search").map(|(_, r)| r.clone()).unwrap_or_default();
         let cited: Vec<String> = crate::kb::cite::handles(&kb).into_iter().take(2).map(|id| format!("[{id}]")).collect();
-        let web = done.iter().find(|(n, _)| n == "web_fetch").map(|(_, r)| r.clone()).unwrap_or_default();
+        let web = done.iter().find(|(n, _)| n == "pith_web_fetch").map(|(_, r)| r.clone()).unwrap_or_default();
         let web_line = match crate::kb::cite::handles(&web).first() {
             Some(h) => format!("取回的那一页里有一段 [{h}]。"),
             None => String::new(),

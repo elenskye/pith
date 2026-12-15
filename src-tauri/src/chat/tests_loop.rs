@@ -49,18 +49,18 @@ fn retry_keeps_the_old_versions_and_follows_the_one_shown() {
     let c = memory_db();
     let uid = store::create(&c, "分工", None, None, NOW).unwrap();
     you(&c, &uid, "第一问");
-    reply(&c, &uid, "kb_search", "无", "第一答");
+    reply(&c, &uid, "pith_search", "无", "第一答");
     let q2 = you(&c, &uid, "第二问");
-    reply(&c, &uid, "kb_search", "[W1] 甲支读到的", "第二答 A");
+    reply(&c, &uid, "pith_search", "[W1] 甲支读到的", "第二答 A");
     let p2 = store::message_body(&c, q2).map(|_| ()).and_then(|_| store::get(&c, &uid)).unwrap().messages[2].position;
 
     // 重答两次：第二次改了那一句
     let body = |t: &str| json!({ "text": t, "sent": t });
     let b = store::add_variant(&c, &uid, p2, "第二问", &body("第二问"), NOW).unwrap();
-    reply(&c, &uid, "kb_search", "[W2] 乙支读到的", "第二答 B");
+    reply(&c, &uid, "pith_search", "[W2] 乙支读到的", "第二答 B");
     let pb = store::get(&c, &uid).unwrap().messages[2].position;
     store::add_variant(&c, &uid, pb, "第二问（改过）", &body("第二问（改过）"), NOW).unwrap();
-    reply(&c, &uid, "kb_search", "[W3] 丙支读到的", "第二答 C");
+    reply(&c, &uid, "pith_search", "[W3] 丙支读到的", "第二答 C");
 
     let conv = store::get(&c, &uid).unwrap();
     assert_eq!(texts(&conv), ["第一问", "第一答", "第二问（改过）", "第二答 C"]);
@@ -127,9 +127,9 @@ fn the_ledger_records_reads_and_cites_once_and_backfills_old_conversations() {
     let uid = store::create(&c, "账", None, None, NOW).unwrap();
     you(&c, &uid, "问");
     let turns = vec![
-        call("a", "kb_search", json!({ "query": "分工" })),
+        call("a", "pith_search", json!({ "q": "分工" })),
         result("a", "[P5] 分工受市场范围限制。\n[P6] 别的。"),
-        call("b", "web_fetch", json!({ "url": "https://example.org" })),
+        call("b", "pith_web_fetch", json!({ "url": "https://example.org" })),
         result("b", "[W7] 网页的一段"),
         call("d", "read_file", json!({ "path": "notes/a.md", "start_line": 3 })),
         result("d", "第一行\n  第二行   很长"),
@@ -148,7 +148,7 @@ fn the_ledger_records_reads_and_cites_once_and_backfills_old_conversations() {
 
     // 下一回又读到 P6 并引了它：还是一笔，标上引过
     you(&c, &uid, "再问");
-    let turns = vec![call("f", "kb_read", json!({ "passage": 6 })), result("f", "[P6] 别的。"), said("见 [P6]。")];
+    let turns = vec![call("f", "pith_read_source", json!({ "passage": "P6" })), result("f", "[P6] 别的。"), said("见 [P6]。")];
     let m = run::save_reply(&c, &uid, "pith", None, &json!({ "transcript": turns }), NOW).unwrap();
     evidence::record_message(&c, &uid, m, &reads, NOW).unwrap();
     let e = evidence::list(&c, &uid).unwrap();
@@ -188,7 +188,7 @@ fn long_conv(c: &Connection, ps: &[i64], filler: usize) -> String {
     for n in 0..4 {
         you(c, &uid, &format!("第{}问：原话要一字不差", n + 1));
         let p = ps[n % ps.len()];
-        let mut turns = vec![call("k", "kb_search", json!({ "query": "x" })), result("k", &format!("[P{p}] 那一段\n{filler}"))];
+        let mut turns = vec![call("k", "pith_search", json!({ "q": "x" })), result("k", &format!("[P{p}] 那一段\n{filler}"))];
         let mut body = json!({ "paragraphs": [format!("第{}答 [1]", n + 1)], "steps": [] });
         if n == 1 {
             let card: crate::harness::AskCard = serde_json::from_value(json!({ "questions": [{ "question": "看国内还是国外？", "header": "范围", "options": [{ "label": "国内" }, { "label": "国外" }] }] })).unwrap();
@@ -407,7 +407,7 @@ fn only_the_branch_shown_counts_as_read() {
     let p = ps[0];
     let uid = store::create(&c, "分工", None, None, NOW).unwrap();
     let q = you(&c, &uid, "分工是什么");
-    reply(&c, &uid, "kb_search", &format!("[P{p}] 分工受市场范围的限制"), &format!("分工受限 [P{p}]。"));
+    reply(&c, &uid, "pith_search", &format!("[P{p}] 分工受市场范围的限制"), &format!("分工受限 [P{p}]。"));
     let a = store::get(&c, &uid).unwrap().messages.iter().find(|m| m.id == q).unwrap().position;
     let key = format!("P{p}");
     let listed = |c: &Connection| evidence::sources(c, &uid).unwrap().iter().flat_map(|g| g.cites.clone()).any(|x| x.key.map(|k| k.to_string()) == Some(key.clone()));
@@ -435,7 +435,7 @@ fn retry_adds_the_version_before_undoing_files() {
         let c = db.lock().unwrap();
         let uid = store::create(&c, "分工", None, None, NOW).unwrap();
         you(&c, &uid, "第一问");
-        reply(&c, &uid, "kb_search", "无", "第一答");
+        reply(&c, &uid, "pith_search", "无", "第一答");
         let ms = store::get(&c, &uid).unwrap().messages;
         (uid, ms[0].position, ms[1].position)
     };

@@ -15,7 +15,7 @@ use crate::search::DocRef;
 
 /// 算计划，在回滚的事务里试一遍
 pub(super) fn plan(d: &Doer, tool: &str, input: &Value) -> Result<Plan, String> {
-    let p = if tool == "library_complete" { complete_plan(d, input)? } else { d.state.with_db(|c| library_plan(c, tool, input))? };
+    let p = if tool == "pith_library_complete" { complete_plan(d, input)? } else { d.state.with_db(|c| library_plan(c, tool, input))? };
     // 试一遍：真做一次再回滚
     d.state.with_db(|c| {
         let tx = Tx::begin(c)?;
@@ -111,7 +111,7 @@ fn complete_plan(d: &Doer, input: &Value) -> Result<Plan, String> {
         let stopped = d.cancel.load(std::sync::atomic::Ordering::SeqCst);
         return Err(crate::import::complete::nothing_to_add(&checked, stopped));
     }
-    Ok(plan_of("library_complete", items, None))
+    Ok(plan_of("pith_library_complete", items, None))
 }
 
 fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, String> {
@@ -121,7 +121,7 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, Strin
         items.push(change(n, target, field, before, after, &op));
     };
     match tool {
-        "library_update" => {
+        "pith_library_update" => {
             let changes = input["changes"].as_array().filter(|a| !a.is_empty()).ok_or("changes 要写至少一项。")?;
             for ch in changes.iter().take(50) {
                 let id = ch["id"].as_i64().ok_or("changes 每项要有条目号 id。")?;
@@ -139,7 +139,7 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, Strin
                 push(t, &field_label(&field), before, after, Op::Field { item: id, field, value, by: None });
             }
         }
-        "library_tag" => {
+        "pith_library_tag" => {
             let ids = ints(input, "items");
             let (add, remove) = (strs(input, "add"), strs(input, "remove"));
             if ids.is_empty() {
@@ -163,7 +163,7 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, Strin
                 }
             }
         }
-        "library_collect" => {
+        "pith_library_collect" => {
             let name = text(input, "collection");
             if name.is_empty() {
                 return Err("collection 要写集合的名字。".into());
@@ -197,7 +197,7 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, Strin
             }
             // 只建一个空集合也算一项；建了又什么都不放也照做（站主要的可能就是一个空集合）
         }
-        "library_merge" => {
+        "pith_library_merge" => {
             let master = input["master"].as_i64().ok_or("master 要写留下的那一条。")?;
             let others: Vec<i64> = ints(input, "others").into_iter().filter(|o| *o != master).collect();
             if others.is_empty() {
@@ -209,7 +209,7 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, Strin
                 push(t, "并进", None, Some(m.clone()), Op::Merge { master, other: o });
             }
         }
-        "library_trash" => {
+        "pith_library_trash" => {
             let ids = ints(input, "items");
             if ids.is_empty() {
                 return Err("items 要写至少一个条目号。".into());
@@ -228,7 +228,8 @@ fn library_plan(c: &Connection, tool: &str, input: &Value) -> Result<Plan, Strin
 
 /// 照计划做
 pub(super) fn apply(d: &Doer, plan: &Plan, ops: &[Op]) -> Result<(Value, String), String> {
-    let label = format!("对话 · {}", perms::label(&plan.tool));
+    // 撤销那一摞上的名字：对话里改的写「对话」，MCP 里改的写「MCP」（MCP 是另一个进程，那一摞只在它自己那里）
+    let label = format!("{} · {}", if d.conversation.is_some() { "对话" } else { "MCP" }, perms::label(&plan.tool));
     let (refs, kept) = crate::undoable_kept(d.state, &label, |c| {
         let tx = Tx::begin(c)?;
         let refs = run_library(&tx, ops)?;

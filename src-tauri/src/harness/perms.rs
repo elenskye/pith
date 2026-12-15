@@ -1,7 +1,7 @@
 //! 写的工具和它们的权限：文献库、知识库、换预设这些会改东西的工具，
 //! 每个一档——Never（模型看不到）、Ask（出改库卡，站主勾了才做）、Auto（直接做，回答里留一行、能撤）。
 //!
-//! **只在这一处查**：`Toolbox::run_one` 碰到有 `writes` 的工具（项目里的那几个除外，照旧）只交给 [`call`]；
+//! **只在这一处查**：`Toolbox::run_one` 碰到权限管的工具（[`managed`]：`pith_library_*`、`chat_preset`）只交给 [`call`]；
 //! 真改库只有 `Env::change_apply` 一条路，只由这里的 [`execute`] 调。
 //! - 先 `Env::change_plan`：算出要改的每一项（改的是谁、改哪、原来的、改成的），在回滚的事务里试一遍；试不过不出卡，原因交回模型；
 //! - Ask：计划放进改库卡（ASK 闸门里的一种，`kind = change`），站主勾了哪几项就只做哪几项、整张卡算撤销的一步；
@@ -71,38 +71,85 @@ pub fn allowed(undo: Undo, level: Level) -> bool {
 /// 设置里存的：工具名 → 档（没存的取默认）
 pub type Saved = BTreeMap<String, Level>;
 
-/// 一个工具现在的档：存的（不合规矩的不认）→ 默认
-pub fn level_of(saved: &Saved, name: &str, undo: Undo) -> Level {
-    saved.get(name).copied().filter(|l| allowed(undo, *l)).unwrap_or_else(|| default_level(undo))
+/// 权限表上的一个写的工具
+pub struct Writer {
+    pub name: &'static str,
+    /// 归哪个插件（权限表分组、关掉插件那一组不列）
+    pub plugin: &'static str,
+    pub writes: Writes,
+    pub undo: Undo,
 }
 
-/// 项目里那几个（权限表上 `fixed`，只看不改）真实的样子：起项目、提议技能要站主点头（起项目先出 ask_user 卡，技能卡点「存」才写），
-/// 撤销这一回直接做
-pub fn fixed_level(name: &str) -> Level {
-    if matches!(name, "project_init" | "propose_skill" | "format_spec") { Level::Ask } else { Level::Auto }
-}
+/// 全部写的工具（权限表的行，顺序就是表上的顺序）：改文献库、换预设的由权限管；项目里的、排版的照它们自己的规矩（[`fixed_level`]）。
+/// 文献库那几个是 Pith 自有工具（`pith_tools`），对话和 MCP 同一套
+pub static WRITERS: &[Writer] = &[
+    Writer { name: "chat_preset", plugin: "basic", writes: Writes::Chat, undo: Undo::Chat },
+    Writer { name: "project_init", plugin: "basic", writes: Writes::Project, undo: Undo::None },
+    Writer { name: "pith_library_update", plugin: "library", writes: Writes::Library, undo: Undo::Library },
+    Writer { name: "pith_library_tag", plugin: "library", writes: Writes::Library, undo: Undo::Library },
+    Writer { name: "pith_library_collect", plugin: "library", writes: Writes::Library, undo: Undo::Library },
+    Writer { name: "pith_library_merge", plugin: "library", writes: Writes::Library, undo: Undo::Library },
+    Writer { name: "pith_library_trash", plugin: "library", writes: Writes::Library, undo: Undo::Library },
+    Writer { name: "pith_library_complete", plugin: "library", writes: Writes::Library, undo: Undo::Library },
+    Writer { name: "undo_round", plugin: "project", writes: Writes::Project, undo: Undo::Round },
+    Writer { name: "pith_format_spec", plugin: "format", writes: Writes::Project, undo: Undo::None },
+    Writer { name: "pith_format_plan", plugin: "format", writes: Writes::Project, undo: Undo::None },
+    Writer { name: "pith_format_apply", plugin: "format", writes: Writes::Project, undo: Undo::None },
+];
 
-/// 由权限管的工具（有 `writes`，项目里的那几个除外：它们照项目的规矩，权限表里只看不改）
-pub fn managed(t: &super::tools::Tool) -> bool {
-    t.writes.is_some_and(|w| w != Writes::Project)
-}
-
-/// 几个字的中文名（权限表、改库卡用）
-pub fn label(name: &str) -> &'static str {
+/// 3.4.0 以前的工具名换成现在的（设置里存的档、卡上和回答里存的那一行都可能还是旧名）
+pub fn canonical(name: &str) -> &str {
     match name {
-        "library_update" => "改条目",
-        "library_tag" => "加减标签",
-        "library_collect" => "放进集合",
-        "library_merge" => "合并重复",
-        "library_trash" => "移进回收站",
-        "library_complete" => "补全条目",
+        "library_update" => "pith_library_update",
+        "library_tag" => "pith_library_tag",
+        "library_collect" => "pith_library_collect",
+        "library_merge" => "pith_library_merge",
+        "library_trash" => "pith_library_trash",
+        "library_complete" => "pith_library_complete",
+        "format_spec" => "pith_format_spec",
+        "format_plan" => "pith_format_plan",
+        "format_apply" => "pith_format_apply",
+        other => other,
+    }
+}
+
+/// 权限表上的这个工具（旧名也认）
+pub fn writer(name: &str) -> Option<&'static Writer> {
+    let name = canonical(name);
+    WRITERS.iter().find(|w| w.name == name)
+}
+
+/// 由权限管的（项目里的、排版的除外：它们照自己的规矩，权限表里只看不改）：交回怎么撤
+pub fn managed(name: &str) -> Option<Undo> {
+    writer(name).filter(|w| w.writes != Writes::Project).map(|w| w.undo)
+}
+
+/// 一个工具现在的档：存的（不合规矩的不认）→ 默认。设置在读进来时已经换成新名（`chat::perms::load_in`）
+pub fn level_of(saved: &Saved, name: &str, undo: Undo) -> Level {
+    saved.get(canonical(name)).copied().filter(|l| allowed(undo, *l)).unwrap_or_else(|| default_level(undo))
+}
+
+/// 项目里、排版的那几个（权限表上 `fixed`，只看不改）真实的样子：起项目要站主点头（先出 ask_user 卡），
+/// 存排版规范时推断项出卡给站主勾；撤销这一回、排版计划和应用直接做
+pub fn fixed_level(name: &str) -> Level {
+    if matches!(canonical(name), "project_init" | "pith_format_spec") { Level::Ask } else { Level::Auto }
+}
+
+/// 几个字的中文名（权限表、改库卡用；旧名也认）
+pub fn label(name: &str) -> &'static str {
+    match canonical(name) {
+        "pith_library_update" => "改条目",
+        "pith_library_tag" => "加减标签",
+        "pith_library_collect" => "放进集合",
+        "pith_library_merge" => "合并重复",
+        "pith_library_trash" => "移进回收站",
+        "pith_library_complete" => "补全条目",
         "chat_preset" => "换预设",
         "undo_round" => "撤销这一回",
         "project_init" => "起项目",
-        "propose_skill" => "提议技能",
-        "format_spec" => "排版规范",
-        "format_plan" => "排版计划",
-        "format_apply" => "应用排版",
+        "pith_format_spec" => "排版规范",
+        "pith_format_plan" => "排版计划",
+        "pith_format_apply" => "应用排版",
         _ => "",
     }
 }
@@ -233,6 +280,19 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
     let level = match toolbox.level(name) {
         Some(l) if l != Level::Never => l,
         _ => return ToolOut::error(format!("没有叫 {name} 的工具。")),
+    };
+    // Pith 自有的写工具先照清单核参数、补默认值（和 MCP 同一份清单）
+    let prepared;
+    let input = if crate::pith_tools::spec(name).is_some() {
+        match crate::pith_tools::prepare(name, input) {
+            Ok(v) => {
+                prepared = v;
+                &prepared
+            }
+            Err(e) => return ToolOut::error(format!("没改：{}", crate::pith_tools::error_text(&e))),
+        }
+    } else {
+        input
     };
     let plan = match ctx.env.change_plan(name, input) {
         Ok(p) => p,

@@ -4,12 +4,12 @@
 //!   `version`）加一节 `pith`（中文名 `title`、图标 `icon`、能不能关 `required`、带的工具 `tools`，引擎那几组写 `engine`），
 //!   `skills/<名字>/SKILL.md`。编进 App；工具还是 Rust 写的，`harness::tools::TOOLS` 的 `plugin` 对上这里的名字。
 //! - **技能**：`SKILL.md` 开头 `---` 里写 `name`、`description`（Pith 多认 `title`、`icon`），下面是正文。系统提示只列名字和一句话
-//!   （顺序固定），模型对上了调 `load_skill` 读全文；站主打 `/名字` 在这一回开头先读进来。
+//!   （顺序固定），模型对上了调 `pith_skills` 读全文（只读得到 Studio 的；自带插件的技能 3.4.0 第 2 期起只认 `/名字`）；站主打 `/名字` 在这一回开头先读进来。
 //! - **从哪来**：自带插件的（调用名写成 `插件:技能`）→ 站主的（Studio 的 `Skills/<名字>/SKILL.md`）→ 项目的（`project::skills`）。
 //!   同名的后面的盖前面的：项目的赢过站主的（存项目技能时另拦着不许和站主的同名，`project::skills::clash`）。一份最多 64 KB，一处最多 200 个。
 //! - **站主的技能**（3.0.0）：Studio 的 `Skills/` 是唯一正本，平铺、不分类别。数据目录里旧的 `skills/` 不读、不搬。
 //! - **关掉插件**（设置 › 插件的小窗）：`required` 以外的能关，存在设置 `agent.plugins.off`（[`off_in`]）。关掉的对模型来说不存在：
-//!   工具从每一种工具箱里拿掉（`Toolbox::without_plugins`），技能不进名录、`load_skill` 读不到、`/命令` 不认，「先问」也跟着没有。
+//!   工具从每一种工具箱里拿掉（`Toolbox::without_plugins`），技能不进名录、`/命令` 不认，「先问」也跟着没有。
 //! - **自己决定用**（设置 › 插件）：带技能的插件、站主的每个技能各一个开关，默认开。关了（[`MANUAL_KEY`]）技能不进系统提示的
 //!   名录（模型不会自己去读），站主 `/命令`、`/名字` 照常读进来；工具不受影响。
 //! - **图标**：插件的 `pith.icon` 就是插件名（方案 `pith` 的 `marks/plugins/<名字>`）；技能开头的 `icon` 是通用的十六枚之一（[`SYMBOLS`]）。
@@ -241,6 +241,10 @@ pub fn skill_on(s: &Skill, off: &[String]) -> bool {
 
 /// 插件的中文名（不认得的原样）
 pub fn title(name: &str) -> String {
+    // 不归哪个插件的 Pith 自有工具（笔记、导图、报告……）归在「Pith」这一组
+    if name == "pith" {
+        return "Pith".into();
+    }
     builtin().iter().find(|p| p.name == name).map(|p| p.title.clone()).unwrap_or_else(|| name.to_string())
 }
 
@@ -414,7 +418,7 @@ pub fn catalog(skills: &[Skill], head: &str) -> Option<String> {
     Some(out)
 }
 
-/// `load_skill` 交回的：全文。项目的技能多一句：是项目里的文件，改不了 Pith 的规矩
+/// 技能的全文（`/名字` 读进来的）。项目的技能多一句：是项目里的文件，改不了 Pith 的规矩
 pub fn render(s: &Skill) -> String {
     let from = match s.origin.as_str() {
         "user" => "站主的技能".to_string(),
@@ -443,14 +447,17 @@ mod tests {
         for s in SYMBOLS {
             assert!(marks.join(format!("symbols/{s}.svg")).is_file(), "没有 symbols/{s}.svg");
         }
-        // TOOLS 里的 plugin 对上插件的名字，插件写的工具都在 TOOLS 里、归它
+        // TOOLS 里的 plugin 对上插件的名字，插件写的工具要么在 TOOLS 里、归它，要么是 Pith 自有工具（3.4.0 起），一个只归一个插件
         for t in crate::harness::tools::TOOLS {
             let p = all.iter().find(|p| p.name == t.plugin).unwrap_or_else(|| panic!("{} 的插件 {} 没有文件夹", t.name, t.plugin));
             assert!(p.tools.iter().any(|n| n == t.name), "{} 没写进 {} 的 plugin.json", t.name, p.name);
         }
+        let mut seen = std::collections::HashSet::new();
         for p in all {
             for n in &p.tools {
-                assert!(crate::harness::tools::TOOLS.iter().any(|t| t.name == n && t.plugin == p.name), "{} 写了不归它的 {n}", p.name);
+                let own = crate::harness::tools::TOOLS.iter().any(|t| t.name == n && t.plugin == p.name);
+                assert!(own || crate::pith_tools::spec(n).is_some(), "{} 写了不归它的 {n}", p.name);
+                assert!(seen.insert(n.clone()), "{n} 写进了两个插件");
             }
         }
         assert_eq!(of_engine("txt"), "files");

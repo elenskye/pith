@@ -613,7 +613,7 @@ fn label(kind: &str) -> &'static str {
     }
 }
 
-/// 怎么读：MCP 口用 Pith 工具，Pith 自己的对话用 `kb_read`（笔记、对话这一版 Pith 自己的 Agent 还读不了，只给摘要）
+/// 怎么读：MCP 口和 Pith 自己的对话用的是同一套 Pith 工具（3.4.0 起）；对话里另要照编号引
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Reader {
     Mcp,
@@ -628,7 +628,7 @@ pub fn render(a: &Activation, reader: Reader) -> Option<String> {
     let head = "<脉>\n程序按这句话从站主的脉里找的，供参考，可能无关。\n";
     let tail = match reader {
         Reader::Mcp => "笔记、对话、报告用 pith_read 读（给后面的编号或路径），导图用 pith_map_read 读（map 填导图名），原文编号用 pith_read_source 读。\n</脉>",
-        Reader::Chat => "原文编号用 kb_read 读、照编号引。\n</脉>",
+        Reader::Chat => "笔记、对话、报告用 pith_read 读，原文编号用 pith_read_source 读、照编号引。\n</脉>",
     };
     let tokens = crate::agent::usage::estimate_tokens;
     let mut used = tokens(head) + tokens(tail);

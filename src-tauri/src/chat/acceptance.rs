@@ -148,6 +148,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, model_id: &str, nam
                 seen: state.with_db(|c| crate::web::seen_texts(c, &uid)).unwrap_or_default(),
                 keys: Some(std::sync::Arc::new(AccKeys(keys.to_string()))),
                 approve: None,
+                any_url: false,
             })
         }),
         web: std::sync::OnceLock::new(),
@@ -165,7 +166,6 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, model_id: &str, nam
         engine: std::sync::OnceLock::new(),
         project: None,
         files: None,
-        skills: Vec::new(),
         gate: None,
         undo: None,
         pen: std::sync::Mutex::new(None),

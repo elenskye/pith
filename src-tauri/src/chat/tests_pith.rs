@@ -1,0 +1,204 @@
+//! 3.4.0 第 2 期：Pith 自己的对话和 MCP 用同一套 Pith 自有工具——同一份清单、同一份开关；
+//! 对话里查到的原文编号进证据账、能看图的模型收到页图；联网的搜在对话里默认有、外部默认关，MCP 取页不限网址；
+//! 旧名存的权限读成新名。
+
+use std::sync::atomic::AtomicBool;
+
+use serde_json::{Value, json};
+
+use super::{evidence, numbers::Turn, perms, run, store};
+use crate::AppState;
+use crate::db::tests::{TempDir, temp_dir};
+use crate::gateway::mock::{MockModel, Turn as MockTurn};
+use crate::gateway::{Message, Part, Role, catalog, meter::Meter};
+use crate::harness::perms::Level;
+use crate::harness::tools::{TOOLS, Toolbox};
+use crate::harness::{self, Ctx, Ending, Limits, prompt};
+use crate::paths::DataPaths;
+use crate::pith_tools::{Client, Family, Origin, engine::Catalogs, mcp};
+
+const NOW: &str = "2026-12-16T10:00:00.000Z";
+
+fn app(name: &str) -> (TempDir, AppState) {
+    let dir = temp_dir(name);
+    let state = AppState::init(DataPaths::new(dir.join("data")));
+    (dir, state)
+}
+
+/// MCP 列给这一家的（`tools/list`，连引擎的）
+fn mcp_names(state: &AppState, client: Client) -> Vec<String> {
+    let catalogs = Catalogs::new(state);
+    let mut client = client;
+    let list = mcp::request(state, &catalogs, Origin::Local, &mut client, "tools/list", &json!({}), None).unwrap();
+    list["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+}
+
+/// 不在项目里的对话给模型的（App 里一样：照 Pith 这一家的开关）
+fn chat_names(state: &AppState) -> Vec<String> {
+    Toolbox::for_chat(false).with_pith(run::pith_on(state)).tools().into_iter().map(|t| t.name).collect()
+}
+
+/// 对话的清单去掉对话自留的那几件
+fn shared(names: Vec<String>) -> Vec<String> {
+    names.into_iter().filter(|n| !TOOLS.iter().any(|t| t.name == n.as_str())).collect()
+}
+
+/// Pith 这一家的开关（设置 › Pith 工具那一列，界面下一期做；这里直接写同一张表）
+fn switch(state: &AppState, tool: &str, on: bool) {
+    state
+        .with_db(|c| {
+            c.execute("INSERT INTO tool_access (family, tool, enabled) VALUES ('pith', ?1, ?2) ON CONFLICT(family, tool) DO UPDATE SET enabled = excluded.enabled", rusqlite::params![tool, on])
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+}
+
+#[test]
+fn the_chat_and_mcp_list_the_same_pith_tools_and_one_switch_moves_both() {
+    let (_dir, state) = app("pith-same-list");
+    let pith = |names: Vec<String>| names.into_iter().filter(|n| n.starts_with("pith_")).collect::<Vec<_>>();
+    let chat = shared(chat_names(&state));
+    let listed = mcp_names(&state, Client::pith());
+    assert_eq!(pith(chat.clone()), pith(listed.clone()), "Pith 自有工具：同一份、同一个顺序");
+    // 引擎的两边都照 `engines::pith_offers` 挑；测试里对话用编进来的清单（按正式版算钱），这里不比
+    // 默认：存对话摘要不给（Pith 自己存全文），花钱的搜、改文献库的给
+    for (tool, on) in [("pith_save_chat", false), ("pith_web_search", true), ("pith_library_update", true), ("pith_skills", true)] {
+        assert_eq!(chat.iter().any(|n| n == tool), on, "{tool}");
+    }
+    // 一个开关两边都跟着
+    switch(&state, "pith_web_find", false);
+    switch(&state, "pith_save_chat", true);
+    let (chat, listed) = (shared(chat_names(&state)), mcp_names(&state, Client::pith()));
+    assert!(!chat.iter().any(|n| n == "pith_web_find") && !listed.iter().any(|n| n == "pith_web_find"));
+    assert!(chat.iter().any(|n| n == "pith_save_chat") && listed.iter().any(|n| n == "pith_save_chat"));
+    assert_eq!(pith(chat), pith(listed));
+    // 外部各家默认：花钱的搜、改文献库的不列；取页、在页里找、看条目列
+    let outside = mcp_names(&state, Client::new("Claude"));
+    for tool in ["pith_web_search", "pith_library_update", "pith_library_trash"] {
+        assert!(!outside.iter().any(|n| n == tool), "{tool}");
+    }
+    for tool in ["pith_web_fetch", "pith_web_find", "pith_library_item"] {
+        assert!(outside.iter().any(|n| n == tool), "{tool}");
+    }
+}
+
+/// 对话里 `pith_search` 查到出自文献库 PDF 的一段：它的 [P..] 进证据账（引了标「引过」），能看图的模型收到那一页的页图
+#[test]
+fn a_chat_search_hit_enters_the_ledger_and_brings_its_page_image() {
+    use engine_pdf::samples::Sample;
+    let (_d, state, _item, att) = crate::pdf::tests::library_with("pith-search-page", "A Paper About Valleys", Sample::Mixed);
+    crate::kb::layer::sync(&state, &state.studio(), &AtomicBool::new(false)).unwrap();
+    // PDF 的正文要抽字才切段（测试里不抽）：在它的原文材料下放一段，记着出自第 1 页
+    let passage: i64 = state
+        .with_db(|c| {
+            c.execute(
+                "INSERT INTO passages (material_id, seq, text, page, attachment_id, pdf_page) SELECT id, 1, 'Glaciers carved these valleys over many thousand years.', '1', ?1, 1 FROM kb_materials WHERE source_kind = 'attachment' AND source_ref = CAST(?1 AS TEXT)",
+                [att],
+            )
+            .map_err(|e| e.to_string())?;
+            let id = c.last_insert_rowid();
+            crate::kb::index::rebuild(c)?;
+            Ok(id)
+        })
+        .unwrap();
+    let word = "Glaciers".to_string();
+    let conv = state.with_db(|c| store::create(c, "山谷", None, None, NOW)).unwrap();
+    state.with_db(|c| store::add_message(c, &conv, "you", &json!({ "text": "山谷", "sent": "山谷" }), NOW)).unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let env = super::tests_perms::chat_env(&state, &conv, &cancel);
+    let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
+    assert!(spec.vision());
+    let q = word.clone();
+    let model = MockModel::with_brain(
+        spec,
+        Box::new(move |req| {
+            let found = req.messages.iter().rev().find_map(|m| m.parts.iter().find_map(|p| match p {
+                Part::ToolResult { output, .. } => Some(output.clone()),
+                _ => None,
+            }));
+            match found {
+                Some(out) => match crate::kb::cite::leading(&out).into_iter().next() {
+                    Some(first) => MockTurn::text(format!("那一段说的是山谷 [{first}]。")),
+                    None => MockTurn::text(format!("没找到：{out}")),
+                },
+                None => MockTurn::call("pith_search", json!({ "q": q })),
+            }
+        }),
+    );
+    let meter = Meter::new(&state.paths.root, 30.0);
+    let sink = |_: harness::Event| {};
+    let ctx = Ctx { model: &model, effort: Some("medium"), meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    let tb = Toolbox::for_chat(false).with_pith(run::pith_on(&state));
+    let history = vec![Message { role: Role::User, parts: vec![Part::Text { text: "山谷".into() }] }];
+    let o = harness::run(&ctx, &prompt::system(""), &tb, history, "chat");
+    assert_eq!(o.ending, Ending::Done, "{:?}", o.note);
+    assert!(!o.text.starts_with("没找到"), "{}", o.text);
+
+    // 结果行首是 [P..]；页图跟着工具结果给了能看图的模型
+    let result = o.turns.iter().flat_map(|m| &m.parts).find_map(|p| if let Part::ToolResult { output, images, .. } = p { Some((output.clone(), images.clone())) } else { None }).unwrap();
+    assert!(result.0.lines().any(|l| l.starts_with(&format!("[P{passage}]"))), "{}", result.0);
+    assert!(!result.1.is_empty(), "能看图的模型收到页图：{}", result.0);
+    assert!(result.1.iter().any(|i| i.label.contains("第")), "{:?}", result.1.iter().map(|i| &i.label).collect::<Vec<_>>());
+
+    // 存回答：引的那一段进证据账，标引过，工具记的是 pith_search
+    let ev = state
+        .with_db(|c| {
+            let mut turn = Turn::load(c, &conv, None)?;
+            let cites = turn.cites(c, &o.text)?;
+            let body = run::reply_body(&o, spec.label, &cites);
+            let msg = run::save_reply(c, &conv, store::ASSISTANT, None, &body, NOW)?;
+            evidence::record_message(c, &conv, msg, &|_| false, NOW)?;
+            evidence::list(c, &conv)
+        })
+        .unwrap();
+    let cited: Vec<&evidence::Entry> = ev.iter().filter(|e| e.cited).collect();
+    assert_eq!(cited.len(), 1, "{ev:?}");
+    assert!(cited[0].key.starts_with('P') && cited[0].tool == "pith_search", "{ev:?}");
+}
+
+/// MCP 里取页不限网址（没在哪段对话里出现过也取），只在本机取；Pith 的对话里联网的搜默认有
+#[test]
+fn mcp_fetches_any_page_and_the_chat_has_web_search() {
+    let (_dir, state) = app("pith-web-any");
+    let ctx = crate::pith_tools::Ctx::outside(&state, Client::new("Claude"), Origin::Local);
+    let out = crate::pith_tools::call("pith_web_fetch", &json!({ "url": "https://fixture.example.invalid/stats/bulletin-2024.html" }), &ctx).unwrap();
+    assert!(out.text.contains("[W"), "{}", out.text);
+    assert!(out.data["site"].as_str().is_some_and(|s| !s.is_empty()), "{}", out.data);
+    // 不是 http(s) 的照旧拒
+    let bad = crate::pith_tools::call("pith_web_fetch", &json!({ "url": "file:///etc/hosts" }), &ctx).unwrap_err();
+    assert_eq!(bad.kind, "rejected");
+    // 对话里：搜、取、找都在
+    let chat = chat_names(&state);
+    for tool in ["pith_web_search", "pith_web_fetch", "pith_web_find"] {
+        assert!(chat.iter().any(|n| n == tool), "{tool}");
+    }
+    assert!(crate::pith_tools::access::defaults(Family::Pith).iter().any(|s| s.name == "pith_web_search"));
+    assert!(!crate::pith_tools::access::defaults(Family::Claude).iter().any(|s| s.name == "pith_web_search"));
+}
+
+/// 3.4.0 以前存的权限是旧名（`library_update`）：读成新名，照它管；改一档存成新名、旧名不留
+#[test]
+fn permissions_saved_under_old_names_read_as_the_new_ones() {
+    let (_dir, state) = app("pith-perm-rename");
+    let old = json!({ "library_update": "never", "library_tag": "ask", "pith_library_tag": "auto" });
+    state.with_db(|c| crate::metadata::put_setting(c, perms::KEY, Some(&old.to_string()))).unwrap();
+    let saved = perms::load(&state);
+    assert_eq!(saved.get("pith_library_update"), Some(&Level::Never));
+    assert_eq!(saved.get("pith_library_tag"), Some(&Level::Auto), "新旧都有的以新名为准");
+    assert!(!saved.contains_key("library_update") && !saved.contains_key("library_tag"));
+    let rows = perms::rows(&saved);
+    assert_eq!(rows.iter().find(|r| r.tool == "pith_library_update").unwrap().level, Level::Never);
+    // 对话里看不到
+    let tb = Toolbox::for_chat(false).with_perms(&saved);
+    assert!(!tb.tools().iter().any(|t| t.name == "pith_library_update"));
+    assert!(tb.tools().iter().any(|t| t.name == "pith_library_tag"));
+    // 改一档：存成新名，旧名不留
+    state.with_db(|c| perms::set_in(c, "pith_library_collect", Level::Ask)).unwrap();
+    let stored: Value = serde_json::from_str(&state.with_db(|c| crate::metadata::setting(c, perms::KEY)).unwrap().unwrap()).unwrap();
+    let keys: Vec<&str> = stored.as_object().unwrap().keys().map(String::as_str).collect();
+    assert!(keys.iter().all(|k| k.starts_with("pith_") || !k.starts_with("library_")), "{keys:?}");
+    assert_eq!(stored["pith_library_update"], "never");
+    assert_eq!(stored["pith_library_collect"], "ask");
+}

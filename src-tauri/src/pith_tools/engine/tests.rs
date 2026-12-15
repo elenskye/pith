@@ -117,11 +117,7 @@ fn mathpix_requires_the_callers_quote_switch() {
     let after = catalogs.get(Family::Claude).unwrap();
     assert!(!after.tools.iter().any(|t| t.name == engines::MATHPIX));
     for origin in [Origin::Local, Origin::Cloud] {
-        let ctx = Ctx {
-            state: &state,
-            client: Client::new("Claude"),
-            origin,
-        };
+        let ctx = Ctx::outside(&state, Client::new("Claude"), origin);
         let error = catalogs
             .call(engines::MATHPIX, &json!({}), &ctx)
             .unwrap_err();

@@ -96,12 +96,11 @@ impl Catalogs {
         let quote_on = manifest.get(engines::MATHPIX_QUOTE).is_some();
         for t in manifest.tools {
             let spec = t.spec;
-            let allowed = (spec.name != engines::MATHPIX || quote_on)
-                && if family == Family::Pith {
-                    engines::app_allows(&spec.name, &spec.cost, self.real)
-                } else {
-                    engines::can_bill(&spec.name, &spec.cost, self.real)
-                };
+            let allowed = if family == Family::Pith {
+                engines::pith_offers(&spec.name, &spec.cost, self.real, quote_on)
+            } else {
+                (spec.name != engines::MATHPIX || quote_on) && engines::can_bill(&spec.name, &spec.cost, self.real)
+            };
             let mut change = Override::default();
             if allowed {
                 let note = save_note(&spec);

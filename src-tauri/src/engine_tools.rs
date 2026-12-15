@@ -52,7 +52,7 @@ fn locked(tool: &ToolSwitches, caller: &str, quote_on: bool, real: bool) -> bool
     match caller {
         "pomelo" => false,
         _ if tool.name == engines::MATHPIX && !quote_on => true,
-        "pith" => !engines::app_allows(&tool.name, &tool.cost, real),
+        "pith" => !engines::pith_offers(&tool.name, &tool.cost, real, quote_on),
         _ => !engines::can_bill(&tool.name, &tool.cost, real),
     }
 }

@@ -1,9 +1,10 @@
 //! 跑一批工具调用：只读的（计算、查原文、查文献库、取网页）一批里并行跑，最多 `Limits::parallel` 个一起；
-//! 问题卡、改东西的按顺序。`run_one` 照工具名分派。
+//! 问题卡、改东西的按顺序。`run_one` 照工具名分派：对话自己的 12 个在这里做；Pith 自有工具交给 `Env::pith`
+//! （和 MCP 同一条路），这里只包一层对话的东西（状态行、页图）；权限管的写工具交给 `perms::call`。
 
 use serde_json::Value;
 
-use super::{KbRead, LibHit, TOOLS, ToolOut, Toolbox, WebAsk, WebSearchAsk, WebSearchKind, short};
+use super::{ToolOut, Toolbox, short};
 use crate::harness::{AskCard, Ctx, Step, calc};
 use crate::harness::perms;
 use crate::gateway::BAD_INPUT_KEY;
@@ -58,9 +59,12 @@ impl Toolbox {
         if let Some(raw) = input.get(BAD_INPUT_KEY) {
             return ToolOut::error(format!("参数不是完整的 JSON（可能被截断）：{}。重新调用一次。", raw.as_str().unwrap_or("")));
         }
-        // 写的工具（文献库、知识库、换预设）：权限只在这一处查，真改库只经它（2.0.0 第 14 期）
-        if TOOLS.iter().any(|t| t.name == name && perms::managed(t)) {
+        // 写的工具（文献库、换预设）：权限只在这一处查，真改库只经它（2.0.0 第 14 期）
+        if perms::managed(name).is_some() && self.has(name) {
             return perms::call(ctx, self, name, input);
+        }
+        if self.pith(name).is_some() {
+            return self.run_pith(ctx, name, input);
         }
         let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
         match name {
@@ -93,13 +97,6 @@ impl Toolbox {
                 Ok((title, text)) => ToolOut::ok(text, Step::new("read", format!("读了以前的「{}」", short(&title, 24)))),
                 Err(e) => ToolOut::error(e),
             },
-            "load_skill" => {
-                let name = s("name");
-                match ctx.env.skill(&name) {
-                    Ok(text) => ToolOut::ok(text, Step::new("read", format!("读了技能 {}", short(&name, 30)))),
-                    Err(e) => ToolOut::error(e),
-                }
-            }
             "project_init" => {
                 let req: crate::project::init::Request = match serde_json::from_value(input.clone()) {
                     Ok(r) => r,
@@ -113,8 +110,8 @@ impl Toolbox {
                     Err(e) => ToolOut::error(format!("项目没起成：{e}")),
                 }
             }
-            "list_directory" | "read_file" | "find_files" | "search_text" | "propose_skill"
-            | "read_notebook" | "undo_round" => {
+            "list_directory" | "read_file" | "find_files" | "search_text" | "read_notebook"
+            | "undo_round" => {
                 let path = || {
                     if s("path").is_empty() {
                         "主文件夹".to_string()
@@ -127,7 +124,6 @@ impl Toolbox {
                     "read_file" => ("read", format!("读了 {}{}", path(), input.get("start_line").and_then(Value::as_u64).filter(|n| *n > 1).map(|n| format!(" 第 {n} 行起")).unwrap_or_default())),
                     "find_files" => ("search", format!("找了文件 {}", short(&s("pattern"), 30))),
                     "search_text" => ("search", format!("在项目里搜「{}」", short(&s("pattern"), 20))),
-                    "propose_skill" => ("write", format!("提议写技能 {}", short(&s("name"), 30))),
                     "read_notebook" => ("read", format!("读了 Notebook {}", path())),
                     _ => ("save", "撤销了上一回改的文件".to_string()),
                 };
@@ -141,56 +137,6 @@ impl Toolbox {
                     Err(e) => ToolOut::error(e),
                 }
             }
-            "library_search" => {
-                let q = s("query");
-                let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(8).clamp(1, 20) as usize;
-                match ctx.env.library_search(&q, limit) {
-                    Ok(hits) => ToolOut::ok(format_hits(&q, &hits), Step::new("lib", if q.is_empty() { format!("翻了翻文献库：{} 条", hits.len()) } else { format!("在文献库里找「{}」：{} 条", short(&q, 20), hits.len()) })),
-                    Err(e) => ToolOut::error(format!("文献库查不了：{e}")),
-                }
-            }
-            "library_item" => match input.get("id").and_then(Value::as_i64) {
-                Some(id) => match ctx.env.library_item(id) {
-                    Ok(text) => ToolOut::ok(text, Step::new("lib", format!("看了条目 {id}"))),
-                    Err(e) => ToolOut::error(e),
-                },
-                None => ToolOut::error("要给条目号 id（library_search 给的）。"),
-            },
-            "kb_search" => {
-                let q = s("query");
-                let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(8).clamp(1, 20) as usize;
-                match ctx.env.kb_search(&q, limit, ctx.model.spec().vision()) {
-                    Ok(f) => {
-                        let mut text = if q.is_empty() { "看了看原文里有什么".to_string() } else { format!("在原文里找「{}」：{} 段", short(&q, 20), f.hits) };
-                        if !f.images.is_empty() {
-                            text.push_str(&format!("，看了 {} 张图", f.images.len()));
-                        }
-                        ToolOut::ok(f.text, Step::new("search", text)).with_images(f.images)
-                    }
-                    Err(e) => ToolOut::error(format!("原文查不了：{e}")),
-                }
-            }
-            "kb_read" => {
-                let req = KbRead {
-                    passage: input.get("passage").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_i64().map(|n| n.to_string()))).and_then(|h| crate::kb::read::handle(&h)),
-                    material: input.get("material").and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().trim_start_matches("材料").trim().parse().ok()))),
-                    chapter: input.get("chapter").and_then(Value::as_str).map(str::to_string),
-                    scope: if s("scope") == "chapter" { "chapter".into() } else { "context".into() },
-                    around: input.get("around").and_then(Value::as_i64).unwrap_or(2),
-                    translation: input.get("translation").and_then(Value::as_bool).unwrap_or(false),
-                };
-                let what = match (&req.passage, &req.material, req.scope.as_str()) {
-                    (Some(p), _, "chapter") => format!("读了 P{p} 所在的整章"),
-                    (Some(p), ..) => format!("读了 P{p} 的上下文"),
-                    (None, Some(_), _) if req.chapter.is_some() => format!("读了「{}」一章", short(req.chapter.as_deref().unwrap_or(""), 16)),
-                    (None, Some(m), _) => format!("翻了翻材料 {m} 的目录"),
-                    _ => "读原文".into(),
-                };
-                match ctx.env.kb_read(&req) {
-                    Ok(text) => ToolOut::ok(text, Step::new("read", what)),
-                    Err(e) => ToolOut::error(e),
-                }
-            }
             n if self.engine_tools().any(|t| t.name() == n) => {
                 let writer = self.engine_tools().any(|t| t.name() == n && t.writes);
                 let (kind, what) = engine_step(n, input, writer);
@@ -199,64 +145,79 @@ impl Toolbox {
                     Err(e) => ToolOut::error(e),
                 }
             }
-            "web_search" => {
-                let q = s("query");
-                let kind = match WebSearchKind::parse(input.get("kind").and_then(Value::as_str)) {
-                    Ok(k) => k,
-                    Err(e) => return ToolOut::error(e),
-                };
-                let recency = input.get("recency").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
-                let domains = input
-                    .get("domains")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .map(str::to_string)
-                    .collect();
-                let max_results = input.get("max_results").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let ask = WebSearchAsk { query: q.clone(), kind, recency, domains, max_results };
-                match ctx.env.web_search(&ask) {
-                    Ok(r) => {
-                        let label = crate::web::provider_label(&r.source);
-                        let what = if kind == WebSearchKind::Academic {
-                            format!("搜了论文「{}」（{label}，{} 条）", short(&q, 20), r.count)
-                        } else {
-                            format!("在网上搜「{}」（{label}，{} 条）", short(&q, 20), r.count)
-                        };
-                        ToolOut::ok(r.text, Step::new("web", what))
-                    }
-                    Err(e) => ToolOut::error(format!("没搜成：{e}")),
-                }
-            }
-            "web_fetch" => {
-                let from = input.get("from").and_then(Value::as_str).and_then(|h| h.trim().trim_start_matches(['W', 'w']).parse().ok());
-                let flag = |k: &str| input.get(k).and_then(Value::as_bool).unwrap_or(false);
-                let ask = WebAsk { url: s("url"), from, fresh: flag("fresh"), render: flag("render"), vision: ctx.model.spec().vision() };
-                match ctx.env.web_fetch(&ask) {
-                    Ok(r) => ToolOut::ok(r.text, Step::new("web", if from.is_some() { format!("接着读 {} 的网页", r.site) } else { format!("取回了 {} 的网页", r.site) })).with_images(r.images),
-                    Err(e) => ToolOut::error(format!("这个网页没取到：{e}")),
-                }
-            }
-            "web_find" => {
-                let q = s("query");
-                let under = input.get("under").and_then(Value::as_str);
-                let max = input.get("max_hits").and_then(Value::as_u64).unwrap_or(20).clamp(1, 50) as usize;
-                match ctx.env.web_find(&s("url"), &q, under, max) {
-                    Ok((text, site)) => ToolOut::ok(text, Step::new("search", format!("在 {site} 的网页里找「{}」", short(&q, 20)))),
-                    Err(e) => ToolOut::error(format!("没找成：{e}")),
-                }
-            }
-            "format_spec" | "format_plan" | "format_apply" => {
-                let (kind, what) = format_step(name, input);
-                match ctx.env.format_tool(name, input) {
-                    Ok(text) => ToolOut::ok(text, Step::new(kind, what)),
-                    Err(e) => ToolOut::error(e),
-                }
-            }
             other => ToolOut::error(format!("没有叫 {other} 的工具。")),
+        }
+    }
+
+    /// Pith 自有工具：交给 `Env::pith`（和 MCP 同一条路），对话这边加状态行，能看图的模型附图
+    fn run_pith(&self, ctx: &Ctx, name: &str, input: &Value) -> ToolOut {
+        match ctx.env.pith(name, input) {
+            Ok(out) => {
+                let (kind, mut what) = pith_step(name, input, &out.data);
+                let mut text = out.text;
+                let mut images = Vec::new();
+                if ctx.model.spec().vision() {
+                    let (got, note) = ctx.env.pith_images(name, &out.data);
+                    if !got.is_empty() {
+                        what.push_str(&format!("，看了 {} 张图", got.len()));
+                        if !note.is_empty() {
+                            text.push_str(&format!("\n\n{note}"));
+                        }
+                    }
+                    images = got;
+                }
+                ToolOut::ok(text, Step::new(kind, what)).with_images(images)
+            }
+            Err(e) => ToolOut::error(crate::pith_tools::error_text(&e)),
+        }
+    }
+}
+
+/// 状态行里 Pith 自有工具这一步怎么写
+fn pith_step(name: &str, input: &Value, data: &Value) -> (&'static str, String) {
+    let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
+    let n = |k: &str| data[k].as_array().map_or(0, Vec::len);
+    match name {
+        "pith_search" if s("q").is_empty() => ("search", "看了看原文里有什么".into()),
+        "pith_search" => ("search", format!("在原文和 Studio 里找「{}」：{} 处", short(&s("q"), 20), n("hits"))),
+        "pith_read_source" => {
+            let passage = input.get("passage").and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_i64().map(|n| format!("P{n}"))));
+            let chapter = s("chapter");
+            let what = match (passage, input.get("material").and_then(Value::as_i64)) {
+                (Some(p), _) if s("scope") == "chapter" => format!("读了 {p} 所在的整章"),
+                (Some(p), _) => format!("读了 {p} 的上下文"),
+                (None, Some(_)) if !chapter.is_empty() => format!("读了「{}」一章", short(&chapter, 16)),
+                (None, Some(m)) => format!("翻了翻材料 {m} 的目录"),
+                _ => "读原文".into(),
+            };
+            ("read", what)
+        }
+        "pith_library_search" if s("q").is_empty() => ("lib", format!("翻了翻文献库：{} 条", n("items"))),
+        "pith_library_search" => ("lib", format!("在文献库里找「{}」：{} 条", short(&s("q"), 20), n("items"))),
+        "pith_library_item" => ("lib", format!("看了条目 {}", input.get("id").and_then(Value::as_i64).unwrap_or_default())),
+        "pith_citation" => ("lib", "取了题录".into()),
+        "pith_web_search" => {
+            let label = data["provider"].as_str().unwrap_or("联网");
+            let count = data["count"].as_u64().unwrap_or_default();
+            if data["kind"] == "academic" {
+                ("web", format!("搜了论文「{}」（{label}，{count} 条）", short(&s("query"), 20)))
+            } else {
+                ("web", format!("在网上搜「{}」（{label}，{count} 条）", short(&s("query"), 20)))
+            }
+        }
+        "pith_web_fetch" => {
+            let site = data["site"].as_str().unwrap_or_default();
+            ("web", if s("from").is_empty() { format!("取回了 {site} 的网页") } else { format!("接着读 {site} 的网页") })
+        }
+        "pith_web_find" => ("search", format!("在 {} 的网页里找「{}」", data["site"].as_str().unwrap_or_default(), short(&s("query"), 20))),
+        "pith_skills" if s("name").is_empty() => ("lib", "看了技能名录".into()),
+        "pith_skills" => ("read", format!("读了技能 {}", short(&s("name"), 30))),
+        "pith_read" => ("read", format!("读了 {}", short(&s("target"), 40))),
+        "pith_format_spec" | "pith_format_plan" | "pith_format_apply" => format_step(name, input),
+        _ => {
+            let title = crate::pith_tools::spec(name).map_or(name, |t| t.title.as_str());
+            let writes = crate::pith_tools::spec(name).is_some_and(|t| t.effects.writes != engine_core::tool::Writes::None);
+            (if writes { "save" } else { "lib" }, title.to_string())
         }
     }
 }
@@ -265,7 +226,7 @@ impl Toolbox {
 fn format_step(name: &str, input: &Value) -> (&'static str, String) {
     let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("");
     match name {
-        "format_spec" => match s("action") {
+        "pith_format_spec" => match s("action") {
             "read" => ("read", "读了排版规范文档".into()),
             "save" => ("save", format!("存了排版规范「{}」", short(s("name"), 20))),
             "list" => ("lib", "看了已存的排版规范".into()),
@@ -274,7 +235,7 @@ fn format_step(name: &str, input: &Value) -> (&'static str, String) {
             "delete" => ("save", format!("删了规范「{}」", short(s("name"), 20))),
             _ => ("lib", "处理了排版规范".into()),
         },
-        "format_plan" => match s("action") {
+        "pith_format_plan" => match s("action") {
             "read" if !s("paragraphs").is_empty() => ("read", format!("读了论文第 {} 段", short(s("paragraphs"), 20))),
             "read" => ("read", "看了论文结构和片段".into()),
             "save" => ("save", "存了排版计划".into()),
@@ -295,33 +256,6 @@ fn numbered_calc(input: &Value, next: &mut u32) -> ToolOut {
         }
         Err(why) => ToolOut::error(format!("算不了：{why}")),
     }
-}
-
-fn format_hits(q: &str, hits: &[LibHit]) -> String {
-    if hits.is_empty() {
-        return format!("文献库里没有找到和「{q}」有关的条目。");
-    }
-    let mut out = format!("文献库里和「{q}」有关的 {} 条：\n", hits.len());
-    for h in hits {
-        let year = h.year.map(|y| format!("（{y}）")).unwrap_or_default();
-        let by = if h.creator.is_empty() { String::new() } else { format!("{} ", h.creator) };
-        let container = if h.container.is_empty() { String::new() } else { format!(" · {}", h.container) };
-        out.push_str(&format!("[条目 {}] {by}{year}《{}》{container} · {}\n", h.id, h.title, h.item_type));
-        if !h.pdfs.is_empty() {
-            out.push_str(&format!("   {}\n", h.pdfs.join("；")));
-        }
-        for p in &h.pages {
-            out.push_str(&format!("   {p}\n"));
-        }
-    }
-    if hits.iter().any(|h| !h.pages.is_empty()) {
-        out.push_str("（PDF 里的字是后台读出来的，扫描页是本机识别的。");
-        if crate::engines::has("pdf_read") {
-            out.push_str("要读那几页用 pdf_read。");
-        }
-        out.push_str("）\n");
-    }
-    out
 }
 
 /// 状态行里引擎工具这一步怎么写。`writer`：会交回新文件的工具（只预览的照「看」写，改的写「改了」，没有 file 的写「建了」）

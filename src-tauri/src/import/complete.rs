@@ -350,7 +350,7 @@ pub fn plan(state: &AppState, items: &[i64], cancelled: &dyn Fn() -> bool) -> Re
 pub fn plan_checked(state: &AppState, items: &[i64], cancelled: &dyn Fn() -> bool) -> Result<(Vec<Proposal>, Vec<Checked>), String> {
     let ids = if items.is_empty() { state.with_db(|c| intake::last_batch_items(c))? } else { items.to_vec() };
     if ids.is_empty() {
-        return Err("最近没有入库的一批；要补哪几条，items 写条目号（library_search 给的）。".into());
+        return Err("最近没有入库的一批；要补哪几条，items 写条目号（pith_library_search 给的）。".into());
     }
     let enabled = state.with_db(|c| Ok(crate::metadata::settings_get(c)?.enabled == Some(true)))?;
     let mut http = enabled.then(|| intake::http_for(state, &mut None));

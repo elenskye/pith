@@ -74,7 +74,8 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                 .iter()
                 .filter(is_pith)
                 .count(),
-            23
+            // 3.4.0 第 2 期：外部默认多 pith_library_item、pith_web_fetch、pith_web_find（搜和改文献库的默认关）
+            26
         );
         assert_eq!(
             request(&mut client, "tools/call", json!({"name":"pith_search","arguments":{"q":"抽样"}}))["result"]["isError"],
@@ -118,17 +119,18 @@ fn stdio_session_lists_calls_and_refreshes_access() {
 
         let reply = request(&mut client, "tools/list", json!({}));
         let tools = reply["result"]["tools"].as_array().unwrap();
-        // 外部各家默认看不到改导图的改动单（3.2.0 第 8 期）
-        assert_eq!(tools.iter().filter(is_pith).count(), 23);
-        assert!(!tools.iter().any(|t| t["name"] == "pith_map_patch"));
-        let shown = manifest().iter().filter(|s| s.name != "pith_map_patch");
+        // 外部各家默认看不到改导图的改动单（3.2.0 第 8 期）、花钱的联网搜、改文献库的六个（3.4.0 第 2 期）
+        assert_eq!(tools.iter().filter(is_pith).count(), 26);
+        let hidden = |name: &str| name == "pith_map_patch" || name == "pith_web_search" || crate::pith_tools::LIBRARY_WRITES.contains(&name);
+        assert!(!tools.iter().any(|t| hidden(t["name"].as_str().unwrap())));
+        let shown = manifest().iter().filter(|s| !hidden(&s.name));
         for (tool, spec) in tools.iter().filter(is_pith).zip(shown) {
             let rendered = spec.render(Detail::Full);
             assert_eq!(tool["name"], rendered.name);
             assert_eq!(tool["title"], rendered.title);
             assert_eq!(tool["description"], rendered.description);
             assert_eq!(tool["inputSchema"], rendered.params);
-            assert_eq!(tool["annotations"]["openWorldHint"], false);
+            assert_eq!(tool["annotations"]["openWorldHint"], spec.effects.network);
             assert_eq!(
                 tool["annotations"]["readOnlyHint"],
                 ![
@@ -151,7 +153,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         }
 
         // 先标取代，再合并同一套样例笔记。
-        let mut specs: Vec<_> = manifest().iter().filter(|s| s.name != "pith_map_patch").collect();
+        let mut specs: Vec<_> = manifest().iter().filter(|s| !hidden(&s.name)).collect();
         specs.sort_by_key(|spec| spec.name == "pith_merge_notes");
         let refused = request(&mut client, "tools/call", json!({"name":"pith_map_patch","arguments":{"map":"读书","ops":[{"op":"set","topic":"kid001","field":"folded","value":true}]}}));
         assert_eq!(refused["result"]["isError"], true, "{refused}");
@@ -199,7 +201,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         gui.with_db(|c| {
             // pith_map_read 多调了一次：给 pith_map_edit 的样例取 rev
             let sql = "SELECT count(*) FROM tool_calls WHERE family = 'claude' AND calls = CASE tool WHEN 'pith_map_read' THEN 2 ELSE 1 END AND last_at IS NOT NULL";
-            assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 23);
+            assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 26);
             Ok(())
         }).unwrap();
 
@@ -265,7 +267,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         );
         let list = request(&mut client, "tools/list", json!({}));
         let list = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.iter().filter(is_pith).count(), 22);
+        assert_eq!(list.iter().filter(is_pith).count(), 25);
         assert!(list.iter().all(|tool| tool["name"] != "pith_save_note"));
         let off = request(
             &mut client,
@@ -296,6 +298,20 @@ fn stdio_session_lists_calls_and_refreshes_access() {
             Ok(())
         })
         .unwrap();
+        // 改文献库的外部默认关着、调不到；站主打开就有，直接做（不出卡；3.4.0 第 2 期）
+        let tag = json!({"name":"pith_library_tag","arguments":{"items":[1],"add":["外部"]}});
+        assert_eq!(request(&mut client, "tools/call", tag.clone())["result"]["isError"], true);
+        access::set(&gui, "claude", "pith_library_tag", true).unwrap();
+        assert_eq!(receive(), json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}));
+        let opened = request(&mut client, "tools/list", json!({}));
+        let tool = opened["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "pith_library_tag").cloned().expect("打开以后列出来");
+        assert_eq!(tool["annotations"]["readOnlyHint"], false);
+        let done = request(&mut client, "tools/call", tag);
+        assert_eq!(done["result"]["isError"], false, "{done}");
+        assert_eq!(done["result"]["structuredContent"]["changed"], 1);
+        let tags = gui.with_db(|c| crate::library::item_get(c, 1)).unwrap().tags;
+        assert!(tags.contains(&"外部".to_string()), "{tags:?}");
+
         let ledger = crate::engines::ledger_of(&gui.paths.root, crate::agent::use_real_model());
         if let Some(catalog) = crate::engines::installed_for_tests(false, ledger.clone()) {
             assert!(list.iter().any(|tool| tool["name"] == "pdf_find"));

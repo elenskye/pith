@@ -337,21 +337,6 @@ impl crate::harness::tools::Env for InitEnv {
         store::set_conversation(&c, &self.conv, Some(&made.project.uid))?;
         Ok(made.describe())
     }
-    fn library_search(&self, _query: &str, _limit: usize) -> Result<Vec<crate::harness::tools::LibHit>, String> {
-        Ok(vec![])
-    }
-    fn library_item(&self, _id: i64) -> Result<String, String> {
-        Err("没有".into())
-    }
-    fn kb_search(&self, _query: &str, _limit: usize, _vision: bool) -> Result<crate::harness::tools::KbFound, String> {
-        Ok(Default::default())
-    }
-    fn kb_read(&self, _req: &crate::harness::tools::KbRead) -> Result<String, String> {
-        Err("没有".into())
-    }
-    fn web_fetch(&self, _ask: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
-        Err("没有".into())
-    }
 }
 
 /// `/init` 走一遍（开发版的模拟模型）：问题卡 → 站主答 → project_init 在默认位置写好骨架、这段对话属于它；项目里的对话没有这个工具
@@ -450,15 +435,18 @@ fn project_tools_only_in_projects() {
         .filter(|(p, _)| p == "project")
         .map(|(_, n)| n.as_str())
         .collect();
-    assert_eq!(project, ["list_directory", "read_file", "find_files", "search_text", "propose_skill", "read_notebook", "undo_round"]);
+    assert_eq!(project, ["list_directory", "read_file", "find_files", "search_text", "read_notebook", "undo_round"]);
     // 撤销跟着写的文字是过程话
     assert!(Toolbox::for_chat(true).gathers("undo_round") && !Toolbox::for_chat(true).gathers("ask_user"));
     assert!(!outside.iter().any(|(p, _)| p == "project"));
-    // 顺序：固定工具 → 项目 → 引擎
-    let last_fixed = inside.iter().rposition(|(p, _)| ["basic", "kb", "library", "web"].contains(&p.as_str())).unwrap();
+    // 顺序：对话自留的（基础 → 项目）→ Pith 自有工具 → 引擎
+    let last_basic = inside.iter().rposition(|(p, _)| p == "basic").unwrap();
     let first_project = inside.iter().position(|(p, _)| p == "project").unwrap();
     let last_project = inside.iter().rposition(|(p, _)| p == "project").unwrap();
-    assert!(last_fixed < first_project && inside[last_project + 1..].iter().all(|(p, _)| p != "project" && !["basic", "kb", "library", "web"].contains(&p.as_str())));
+    let first_pith = inside.iter().position(|(_, n)| n.starts_with("pith_")).unwrap();
+    let last_pith = inside.iter().rposition(|(_, n)| n.starts_with("pith_")).unwrap();
+    assert!(last_basic < first_project && last_project < first_pith);
+    assert!(inside[last_pith + 1..].iter().all(|(p, n)| !n.starts_with("pith_") && !["basic", "project", "kb", "library", "web", "format", "pith"].contains(&p.as_str())));
     // 系统提示的项目层：只读的工具、引擎改文件、撤销；不提写文件、跑命令
     let w = world("proj-layer");
     let root = w.home.join("Documents/Studio/z");
@@ -551,21 +539,6 @@ impl crate::harness::tools::Env for ProjEnv {
                 ..Default::default()
             }),
         }
-    }
-    fn library_search(&self, _query: &str, _limit: usize) -> Result<Vec<crate::harness::tools::LibHit>, String> {
-        Ok(vec![])
-    }
-    fn library_item(&self, _id: i64) -> Result<String, String> {
-        Err("没有".into())
-    }
-    fn kb_search(&self, _query: &str, _limit: usize, _vision: bool) -> Result<crate::harness::tools::KbFound, String> {
-        Ok(Default::default())
-    }
-    fn kb_read(&self, _req: &crate::harness::tools::KbRead) -> Result<String, String> {
-        Err("没有".into())
-    }
-    fn web_fetch(&self, _ask: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
-        Err("没有".into())
     }
 }
 
@@ -668,7 +641,7 @@ fn proposed_skills_land_on_disk_only_when_saved() {
 }
 
 #[test]
-fn slash_skill_reads_the_skill_in_front_and_load_skill_is_listed() {
+fn slash_skill_reads_the_skill_in_front_and_pith_skills_is_listed() {
     let w = world("proj-skill-slash");
     let root = w.home.join("Documents/Studio/s");
     let p = init::create(&w.c, &w.fence, &w.home, &Templates::builtin(), &req(&root, "表", "s", Some("work")), NOW).unwrap().project;
@@ -693,8 +666,8 @@ fn slash_skill_reads_the_skill_in_front_and_load_skill_is_listed() {
     let instructions = chat_store::chat_prompt(&w.c).unwrap();
     let general: Vec<_> = all.iter().filter(|s| s.origin != "project").cloned().collect();
     let sys = crate::harness::prompt::system_for(&instructions, &crate::harness::tools::Toolbox::for_chat(true), &general, Some("项目层"));
-    assert!(sys[0].text.contains("- mine：我的写法") && sys[0].text.contains("load_skill") && !sys[0].text.contains("- merge："));
-    assert!(sys[0].text.contains("- 基础：calculate、ask_user、update_plan、conversation_read、load_skill") && sys[0].text.contains("- 项目：list_directory"));
+    assert!(sys[0].text.contains("- mine：我的写法") && sys[0].text.contains("先用 pith_skills 读全文") && !sys[0].text.contains("- merge："));
+    assert!(sys[0].text.contains("- 基础：calculate、ask_user、update_plan、conversation_read、chat_preset\n") && sys[0].text.contains("- 项目：list_directory"));
 }
 
 /// 引擎交回的文件写进项目（`write::place`，像 `word_*` 那样）记成这一回的改动；模拟模型走「撤销这一回」→ 回到写之前；撤销本身也能撤销

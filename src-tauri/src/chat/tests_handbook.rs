@@ -38,14 +38,14 @@ fn the_handbook_comes_from_the_real_lists() {
         assert_eq!(s.uses.is_empty(), s.id == "keep", "{} 一站", s.name);
         for u in &s.uses {
             match u.kind.as_str() {
-                "tool" => assert!(TOOLS.iter().any(|t| t.name == u.id) || engine.tools.iter().any(|t| t.name() == u.id), "{} 不是工具", u.id),
+                "tool" => assert!(TOOLS.iter().any(|t| t.name == u.id) || crate::pith_tools::spec(&u.id).is_some() || engine.tools.iter().any(|t| t.name() == u.id), "{} 不是工具", u.id),
                 "feature" => assert_eq!(u.id, "engine"),
                 k => panic!("不认识 {k}"),
             }
         }
     }
     let at = |id: &str| hb.stations.iter().find(|s| s.id == id).unwrap().uses.iter().map(|u| u.id.clone()).collect::<Vec<_>>();
-    assert_eq!(at("find"), ["kb_search", "library_search"]);
+    assert_eq!(at("find"), ["pith_search", "pith_library_search"]);
     assert!(at("ask").contains(&"ask_user".to_string()) && at("split").contains(&"update_plan".to_string()));
 
     // 给界面的样子：键名照约定
@@ -80,9 +80,9 @@ fn builtin_skills_are_read_only_and_a_copy_can_be_edited() {
     assert_eq!(hb.skills.iter().filter(|s| s.origin == "user" && !s.name.starts_with("pith-")).count(), 2);
     let used = run::skills_for(&skills, None);
     assert!(used.iter().any(|s| s.name == "write-skill" && s.body == "我自己的做法：先列提纲。"));
-    // 教外部 Agent 调 pith_* 的（整理脉、导图）对话和技能墙上都先不列；审稿、脚本照列
+    // 3.4.0 第 2 期起 Pith 的对话也有 pith_* 工具：种进来的 pith-* 对话和技能墙上都列
     for list in [used.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), hb.skills.iter().map(|s| s.name.as_str()).collect()] {
-        assert!(!list.contains(&"pith-curate") && !list.contains(&"pith-maps"), "{list:?}");
+        assert!(list.contains(&"pith-curate") && list.contains(&"pith-maps"), "{list:?}");
         assert!(list.contains(&"pith-review") && list.contains(&"pith-scripts"), "{list:?}");
     }
     // 站主自己的技能里提到 pith_ 照列
@@ -252,7 +252,7 @@ fn main_tools(state: &AppState) -> Vec<String> {
 #[test]
 fn a_plugin_switched_off_is_gone_from_the_toolbox() {
     let (_dir, state) = app("hb-plugin-web");
-    let web = |names: &[String]| names.iter().filter(|n| n.starts_with("web_")).cloned().collect::<Vec<_>>();
+    let web = |names: &[String]| names.iter().filter(|n| n.starts_with("pith_web_")).cloned().collect::<Vec<_>>();
     assert!(!web(&main_tools(&state)).is_empty());
     state.with_db(|c| plugins::set_in(c, "web", false).map(|_| ())).unwrap();
     assert_eq!(plugins::off(&state), ["web"]);
@@ -379,10 +379,6 @@ fn skills_left_to_the_user_stay_out_of_the_catalog_but_answer_their_command() {
     let body = state.with_db(|c| run::you_body(c, &data, &store::get(c, &conv)?, "写一个", "2026-12-05", Some("/project:write-skill"))).unwrap();
     assert_eq!(body["command"], "project:write-skill");
     assert!(body["sent"].as_str().unwrap().contains("# 写项目技能"), "全文读进来了");
-    let cancel = AtomicBool::new(false);
-    let mut env = super::tests_perms::chat_env(&state, &conv, &cancel);
-    env.skills = run::skills_on(&skills, None, &[]);
-    assert!(env.skill("project:write-skill").is_ok(), "load_skill 照常");
     assert_eq!(main_tools(&state), before, "工具不受影响");
     let hb = book(&state);
     assert!(!hb.plugins.iter().find(|p| p.name == "project").unwrap().auto && hb.plugins.iter().find(|p| p.name == "basic").unwrap().auto);
@@ -458,7 +454,7 @@ fn plugin_cards_carry_tool_effects() {
     let (_dir, state) = app("hb-plugin-effects");
     let hb = book(&state);
     let effect = |name: &str| hb.plugins.iter().flat_map(|p| &p.tools).find(|t| t.name == name).map(|t| t.effect).unwrap();
-    assert_eq!((effect("kb_search"), effect("library_update")), ("read", "write"));
+    assert_eq!((effect("pith_search"), effect("pith_library_update"), effect("pith_web_search")), ("read", "write", "paid"));
     let v = serde_json::to_value(&hb).unwrap();
     assert!(v["plugins"][0]["tools"][0]["effect"].is_string() && v["skills"][0].get("icon").is_some() && v["skills"][0].get("auto").is_some());
 }

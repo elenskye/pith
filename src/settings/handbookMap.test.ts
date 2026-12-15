@@ -8,8 +8,8 @@ import { RING, VIEW, layout, ringPoints, skillKey, tidySkillName } from "./handb
 const LOOP: Handbook["loop"] = [
   { id: "ask", name: "问", uses: [{ kind: "tool", id: "ask_user", label: "ask_user" }] },
   { id: "split", name: "拆", uses: [{ kind: "tool", id: "update_plan", label: "update_plan" }] },
-  { id: "find", name: "找", uses: [{ kind: "tool", id: "kb_search", label: "kb_search" }] },
-  { id: "read", name: "读", uses: [{ kind: "tool", id: "kb_read", label: "kb_read" }, { kind: "feature", id: "engine", label: "引擎" }] },
+  { id: "find", name: "找", uses: [{ kind: "tool", id: "pith_search", label: "pith_search" }] },
+  { id: "read", name: "读", uses: [{ kind: "tool", id: "pith_read_source", label: "pith_read_source" }, { kind: "feature", id: "engine", label: "引擎" }] },
   { id: "keep", name: "留", uses: [{ kind: "tool", id: "conversation_read", label: "conversation_read" }] },
 ];
 

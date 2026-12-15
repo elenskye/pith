@@ -1,0 +1,81 @@
+{
+  "name": "pith_library_complete",
+  "title": "补全条目",
+  "description": "补全文献库里条目的题录：缺的核心字段（题名、作者、日期、刊名、卷期页、DOI）联网查来补，和 PDF 第一页对不上的换成查到的；站主手改过的字段不动。",
+  "details": "刊名缩写换全称，作者名的写法改好。items 写条目号，不写是最近入库的那一批。没有能补的会说查了哪几条、各是什么结果，照实告诉站主。\n在 Pith 的对话里照站主设的权限：直接改（回答里留一行，能撤销），或先给站主一张改库卡、勾了哪几项改哪几项。别的客户端里直接改，不进 Pith 的撤销：先核对清楚再改。试不过（条目不在、字段不认）会说原因，什么都不改。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "integer"
+        },
+        "maxItems": 50,
+        "description": "条目号；不写是最近入库的那一批"
+      }
+    },
+    "required": []
+  },
+  "result": "做了哪几项：改的是谁、改哪、原来的、改成的。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "changed": {
+        "type": "integer"
+      },
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      }
+    },
+    "required": [
+      "changed",
+      "items"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "没改。",
+      "hint": "照原因修正：条目号用 pith_library_search 给的，字段名照说明写。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": true,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "items": [
+          999
+        ]
+      },
+      "expect": {
+        "error": "rejected"
+      }
+    }
+  ]
+}

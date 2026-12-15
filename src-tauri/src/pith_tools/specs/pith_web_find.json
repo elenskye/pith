@@ -1,0 +1,109 @@
+{
+  "name": "pith_web_find",
+  "title": "在网页里找",
+  "description": "在一个网页里找一个词或一句话，交回每处的位置、编号 [W12] 和前后文。简繁、全角半角、大小写不影响；整句找不到时按词找并标出。",
+  "details": "网址的规矩和 pith_web_fetch 一样（没取回过会先取回）。要读命中处前后的原文：pith_web_fetch 同一个网址、from 写那一段的编号。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string",
+        "description": "http(s) 网址"
+      },
+      "query": {
+        "type": "string",
+        "description": "要找的词或一句话"
+      },
+      "under": {
+        "type": "string",
+        "description": "只在这个小标题下面找（可以只写最后一级）"
+      },
+      "max_hits": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 50,
+        "default": 20,
+        "description": "最多列几处"
+      },
+      "context": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 400,
+        "default": 40,
+        "description": "前后各留多少字"
+      }
+    },
+    "required": [
+      "url",
+      "query"
+    ]
+  },
+  "result": "每处的编号、位置（小标题、第几段）、命中处的原文和前后文，另给一共几处、是不是只列了前几处。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "site": {
+        "type": "string"
+      },
+      "hits": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "total": {
+        "type": "integer"
+      },
+      "truncated": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "site",
+      "hits",
+      "total",
+      "truncated"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "没找成。",
+      "hint": "照原因处理：网址要是 http(s) 的、这段对话里出现过的；换个说法再找。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": true,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "url": "https://fixture.example.invalid/stats/bulletin-2024.html",
+        "query": "调查失业率"
+      },
+      "expect": {
+        "contains": "[W"
+      }
+    }
+  ]
+}

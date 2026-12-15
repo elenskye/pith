@@ -6,6 +6,6 @@
     "title": "排版",
     "icon": "format",
     "required": false,
-    "tools": ["format_spec", "format_plan", "format_apply"]
+    "tools": ["pith_format_spec", "pith_format_plan", "pith_format_apply"]
   }
 }

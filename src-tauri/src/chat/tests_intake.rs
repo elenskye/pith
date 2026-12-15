@@ -87,7 +87,7 @@ fn completion_proposes_on_a_card_skips_the_owner_s_fields_and_records_sources() 
     let fx = fixture("complete-card");
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, check(None));
-    let (o, _) = go(&env, &toolbox(&[("library_complete", Level::Ask)]), calls(vec![("library_complete", json!({ "items": [fx.item] }))]), "补全这一条");
+    let (o, _) = go(&env, &toolbox(&[("pith_library_complete", Level::Ask)]), calls(vec![("pith_library_complete", json!({ "items": [fx.item] }))]), "补全这一条");
     let cards = env.cards.lock().unwrap().clone();
     assert_eq!(cards.len(), 1, "{:?}", results(&o));
     let fields: Vec<&str> = cards[0].changes.iter().map(|i| i.field.as_str()).collect();
@@ -120,7 +120,7 @@ fn nothing_to_complete_is_said_and_nothing_changes() {
         .unwrap();
     let cancel = AtomicBool::new(false);
     let env = scripted(&fx.state, &fx.conv, &cancel, nobody());
-    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("library_complete", json!({ "items": [fx.item] }))]), "补全");
+    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("pith_library_complete", json!({ "items": [fx.item] }))]), "补全");
     // 说清查了哪几条（2.0.3）：条目号、题名、联网查了没有
     let want = format!("条目 {}《Political efficacy revisited》", fx.item);
     assert!(results(&o).iter().any(|r| r.contains("查了 1 条，没有能补的") && r.contains(&want)), "{:?}", results(&o));
@@ -146,7 +146,7 @@ fn the_mock_model_completes_the_last_batch_when_asked() {
     // 没有一批、也没给编号：叫它给编号
     let empty = fixture("complete-empty");
     let env = scripted(&empty.state, &empty.conv, &cancel, nobody());
-    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("library_complete", json!({}))]), "补全");
+    let (o, _) = go(&env, &toolbox(&[]), calls(vec![("pith_library_complete", json!({}))]), "补全");
     assert!(results(&o).iter().any(|r| r.contains("items 写条目号")), "{:?}", results(&o));
 }
 

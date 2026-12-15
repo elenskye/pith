@@ -19,7 +19,7 @@ use crate::concept::tests::library_with_books;
 use crate::kb::cite::{self, Handle};
 
 fn mk_setup<'a>(root: &'a Path, real: bool, conversation: Option<&'a str>) -> Setup<'a> {
-    Setup { root, real, conversation, seen: Vec::new(), keys: None, approve: None }
+    Setup { root, real, conversation, seen: Vec::new(), keys: None, approve: None, any_url: false }
 }
 
 #[test]
@@ -261,31 +261,30 @@ fn real_mode_web_fetch_falls_back_to_paid_extract_and_records_usage() {
 fn chat_round_with_web_search_replaces_w_handles_and_records_evidence() {
     use crate::chat::{evidence, numbers::Turn, run, store as chat_store};
     use crate::gateway::{Message, Part, Role, catalog, meter::Meter, mock::{MockModel, Turn as MockTurn}};
-    use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::{Env, KbFound, KbRead, LibHit, Toolbox, WebAsk, WebRead, WebSearchAsk, WebSearchOut}};
+    use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::{Env, Toolbox}};
 
     struct SearchEnv {
         state: crate::AppState,
         web: Web,
         conv: String,
+        cancel: AtomicBool,
     }
+    // 和 App 里一样：Pith 自有工具经 `pith_tools::call`，联网的用这段对话的 kit
     impl Env for SearchEnv {
-        fn library_search(&self, _: &str, _: usize) -> Result<Vec<LibHit>, String> {
-            Ok(Vec::new())
+        fn pith(&self, name: &str, input: &serde_json::Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+            let ctx = crate::pith_tools::Ctx { state: &self.state, client: crate::pith_tools::Client::pith(), origin: crate::pith_tools::Origin::Local, conversation: Some(&self.conv), host: Some(self) };
+            crate::pith_tools::call(name, input, &ctx)
         }
-        fn library_item(&self, _: i64) -> Result<String, String> {
-            Err("无".into())
+    }
+    impl crate::pith_tools::Host for SearchEnv {
+        fn web(&self) -> &Web {
+            &self.web
         }
-        fn kb_search(&self, _: &str, _: usize, _: bool) -> Result<KbFound, String> {
-            Ok(KbFound::default())
+        fn cancel(&self) -> &AtomicBool {
+            &self.cancel
         }
-        fn kb_read(&self, _: &KbRead) -> Result<String, String> {
-            Err("无".into())
-        }
-        fn web_search(&self, ask: &WebSearchAsk) -> Result<WebSearchOut, String> {
-            search(&self.web, &self.state, ask, Some(&self.conv), &AtomicBool::new(false))
-        }
-        fn web_fetch(&self, _: &WebAsk) -> Result<WebRead, String> {
-            Err("未调".into())
+        fn resolve(&self, _raw: &str) -> Result<(std::path::PathBuf, Option<String>), crate::format::tools::ToolErr> {
+            unreachable!()
         }
     }
 
@@ -296,9 +295,9 @@ fn chat_round_with_web_search_replaces_w_handles_and_records_evidence() {
         .with_db(|c| chat_store::add_message(c, &conv, "you", &json!({ "text": "查一下 2024 年示例市失业率", "sent": "查一下 2024 年示例市失业率" }), now))
         .unwrap();
     let web = kit(&mk_setup(&state.paths.root, false, Some(&conv)));
-    let env = SearchEnv { state, web, conv: conv.clone() };
+    let env = SearchEnv { state, web, conv: conv.clone(), cancel: AtomicBool::new(false) };
 
-    // 模拟模型：第 1 轮调 web_search，第 2 轮从工具结果里读出第一个 [W..] 编号并在回答里引用
+    // 模拟模型：第 1 轮调 pith_web_search，第 2 轮从工具结果里读出第一个 [W..] 编号并在回答里引用
     let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
     let model = MockModel::with_brain(
         spec,
@@ -313,7 +312,7 @@ fn chat_round_with_web_search_replaces_w_handles_and_records_evidence() {
                 let first = cite::leading(&out).into_iter().next().expect("搜索结果应带 [W..] 编号");
                 MockTurn::text(format!("据 2024 年示例市公报，全年城镇调查失业率均值 4.6% [{first}]。"))
             } else {
-                MockTurn::calls(vec![("web_search", json!({ "query": "2024年示例市国民经济公报 失业率" }))])
+                MockTurn::calls(vec![("pith_web_search", json!({ "query": "2024年示例市国民经济公报 失业率" }))])
             }
         }),
     );
@@ -350,7 +349,7 @@ fn chat_round_with_web_search_replaces_w_handles_and_records_evidence() {
     assert_eq!(body["cites"][0]["n"], 1);
     assert!(body["cites"][0]["url"].as_str().is_some_and(|u| u.starts_with("https://")));
     let hit = ev.iter().find(|e| e.key == format!("W{block_id}")).expect("证据账应记下被引用的搜索结果");
-    assert_eq!(hit.tool, "web_search");
+    assert_eq!(hit.tool, "pith_web_search");
     assert!(hit.cited);
 }
 

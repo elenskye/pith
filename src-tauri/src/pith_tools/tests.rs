@@ -24,11 +24,7 @@ pub(super) fn fixture(name: &str, mode: Mode) -> (TempDir, AppState) {
 }
 
 fn context(state: &AppState) -> Ctx<'_> {
-    Ctx {
-        state,
-        client: Client::new("Claude-AI"),
-        origin: Origin::Local,
-    }
+    Ctx::outside(state, Client::new("Claude-AI"), Origin::Local)
 }
 
 fn draft(claim: &str, body: &str) -> String {
@@ -632,11 +628,7 @@ fn writes_log_once_and_undo_restores_bytes() {
         Client::new("Gemini Antigravity"),
         Client::new("another-app"),
     ] {
-        let ctx = Ctx {
-            state: &state,
-            client,
-            origin: Origin::Local,
-        };
+        let ctx = Ctx::outside(&state, client, Origin::Local);
         let args = json!({"title":"抽样对话","summary":"你好","model":MODEL});
         let out = check(&ctx, "pith_save_chat", args.clone(), "chat", "save");
         assert!(

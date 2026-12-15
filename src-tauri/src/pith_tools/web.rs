@@ -1,0 +1,125 @@
+//! 联网：`pith_web_search`、`pith_web_fetch`、`pith_web_find`，核心在 `crate::web`。
+//! 对话里用对话那份（只取这段对话出现过的网址、花钱弹卡，`Host::web`）；MCP 里每次造一份不限网址的，
+//! 取页只在本机取，花钱照 Pith 的门槛和月上限、记在 Pith 名下，要站主确认的不调、退回一句请站主在 Pith 里做。
+
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+
+use super::{Ctx, Failure, Out};
+use crate::web::search::{Kind, SearchArgs};
+use crate::web::{self as core, FetchArgs, Web};
+
+/// 用这一次的联网工具：对话里是对话那份，MCP 里现造一份
+fn with_web<R>(ctx: &Ctx<'_>, f: impl FnOnce(&Web) -> R) -> R {
+    if let Some(host) = ctx.host {
+        return f(host.web());
+    }
+    let web = core::kit(&core::Setup {
+        root: &ctx.state.paths.root,
+        real: crate::agent::use_real_model(),
+        conversation: None,
+        seen: Vec::new(),
+        keys: Some(Arc::new(core::StoredKeys::of(ctx.state))),
+        approve: None,
+        any_url: true,
+    });
+    f(&web)
+}
+
+fn backfill(ctx: &Ctx<'_>) {
+    if let Some(host) = ctx.host {
+        host.backfill();
+    }
+}
+
+pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let query = args["query"].as_str().unwrap_or_default().trim().to_string();
+    if query.is_empty() {
+        return Err(Failure::Invalid("query 不能是空的".into()));
+    }
+    let kind = Kind::parse(args["kind"].as_str()).map_err(Failure::Invalid)?;
+    let ask = SearchArgs {
+        query,
+        kind,
+        recency: args["recency"].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string),
+        domains: args["domains"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+            .collect(),
+        max_results: args["max_results"].as_u64().unwrap_or(0) as usize,
+    };
+    let out = with_web(ctx, |web| core::search::search(web, ctx.state, &ask, ctx.conversation, ctx.cancel())).map_err(Failure::Rejected)?;
+    if out.page.is_some() {
+        backfill(ctx);
+    }
+    let blocks: Vec<String> = out.blocks.iter().map(|id| format!("W{id}")).collect();
+    Ok(Out {
+        data: json!({
+            "kind": kind.key(),
+            "source": out.source,
+            "provider": core::provider_label(&out.source),
+            "count": out.count,
+            "blocks": blocks,
+            "urls": out.urls,
+        }),
+        text: out.text,
+    })
+}
+
+pub(super) fn fetch(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let url = args["url"].as_str().unwrap_or_default().trim().to_string();
+    let from = args["from"].as_str().map(|h| {
+        h.trim()
+            .trim_start_matches(['W', 'w'])
+            .parse::<i64>()
+            .map_err(|_| Failure::Invalid("from 写上次结尾给的编号，如 W123".into()))
+    });
+    let from = from.transpose()?;
+    let fresh = args["fresh"].as_bool().unwrap_or(false);
+    let render = args["render"].as_bool().unwrap_or(false);
+    if url.is_empty() && from.is_none() {
+        return Err(Failure::Invalid("url 不能是空的".into()));
+    }
+    let state = ctx.state;
+    let (shown, site, page) = with_web(ctx, |web| -> Result<_, String> {
+        // 接着读：就是那一页（搜索快照不能接着读）；要重抓就重抓，再在新的一版里找同一段
+        let (page, from) = match from {
+            Some(b) if !fresh => (state.with_db(|c| core::block_page_for_fetch(c, b))?, Some(b)),
+            _ => {
+                let id = core::fetch(web, state, &url, ctx.conversation, FetchArgs { fresh, render }, ctx.cancel())?;
+                (id, state.with_db(|c| core::resume(c, id, from))?)
+            }
+        };
+        let (shown, site) = state.with_db(|c| Ok((core::shown(c, page, from)?, core::store::page(c, page)?.map(|p| p.site).unwrap_or_default())))?;
+        // 读到的那几段旁边的图：下载下来（页边注、能看图的模型用）
+        let images = core::fetch_images(web, state, &shown.blocks, ctx.cancel())?;
+        let images: Vec<Value> = images.iter().map(|im| json!({ "id": im.id, "words": im.words(), "url": im.url, "path": im.path })).collect();
+        Ok((shown, site, json!({ "id": page, "images": images })))
+    })
+    .map_err(Failure::Rejected)?;
+    backfill(ctx);
+    let blocks: Vec<String> = shown.blocks.iter().map(|id| format!("W{id}")).collect();
+    Ok(Out {
+        data: json!({ "site": site, "page": page["id"], "blocks": blocks, "images": page["images"] }),
+        text: shown.text,
+    })
+}
+
+pub(super) fn find(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let url = args["url"].as_str().unwrap_or_default();
+    let query = args["query"].as_str().unwrap_or_default();
+    let under = args["under"].as_str();
+    let max_hits = args["max_hits"].as_u64().unwrap_or(20) as usize;
+    let context = args["context"].as_u64().map(|n| n as usize);
+    let out = with_web(ctx, |web| core::find_out(web, ctx.state, url, query, under, max_hits, context, ctx.conversation, ctx.cancel())).map_err(Failure::Rejected)?;
+    Ok(Out {
+        data: json!({ "site": out.site, "hits": out.hits, "total": out.total, "truncated": out.truncated }),
+        text: out.text,
+    })
+}

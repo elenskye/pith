@@ -5,7 +5,8 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::json;
 
-use super::tools::{Env, KbFound, KbRead, LibHit, Toolbox};
+use super::tools::{Env, LibHit, Toolbox};
+use crate::pith_tools::{Out, ToolError};
 use super::*;
 use crate::db::tests::temp_dir;
 use crate::gateway::catalog;
@@ -30,36 +31,42 @@ impl Env for FakeEnv {
         })
     }
 
-    fn library_search(&self, query: &str, limit: usize) -> Result<Vec<LibHit>, String> {
-        let all = vec![
-            LibHit { id: 1, title: "An Inquiry into the Nature and Causes of the Wealth of Nations".into(), creator: "Smith".into(), year: Some(1776), container: String::new(), item_type: "book".into(), ..Default::default() },
-            LibHit { id: 2, title: "The Division of Labor Is Limited by the Extent of the Market".into(), creator: "Stigler".into(), year: Some(1951), container: "Journal of Political Economy".into(), item_type: "journalArticle".into(), ..Default::default() },
-        ];
-        Ok(all.into_iter().filter(|h| query.is_empty() || h.title.to_lowercase().contains(&query.to_lowercase())).take(limit).collect())
+    fn pith(&self, name: &str, input: &serde_json::Value) -> Result<Out, ToolError> {
+        fake_pith(name, input)
     }
+}
 
-    fn library_item(&self, id: i64) -> Result<String, String> {
-        if id == 2 { Ok("Stigler (1951)，JPE 59(3)。摘要：……".into()) } else { Err("没有这个条目。".into()) }
-    }
-
-    fn kb_search(&self, query: &str, _limit: usize, _vision: bool) -> Result<KbFound, String> {
-        Ok(KbFound { text: format!("原文里和「{query}」最相关的 1 段：\n\n[P7] 《国富论》 · I.iii.1 · 第 121 页\nAs it is the power of exchanging…"), hits: 1, semantic: true, ..Default::default() })
-    }
-
-    fn kb_read(&self, req: &KbRead) -> Result<String, String> {
-        match req.passage {
-            Some(7) => Ok(format!("[P6] I.ii.5\n……\n\n[P7] I.iii.1\nAs it is the power of exchanging…（{}）", req.scope)),
-            _ => Err("没有这一段。".into()),
+/// 假的 Pith 自有工具：文献库两条、原文一段 P7、一页网页（参数照清单核过、补了默认值）
+fn fake_pith(name: &str, input: &serde_json::Value) -> Result<Out, ToolError> {
+    let input = crate::pith_tools::prepare(name, input)?;
+    let fail = |m: &str| ToolError { kind: "rejected".into(), message: m.into(), hint: String::new(), retry: false, details: None };
+    let out = |text: String| Ok(Out { text, data: json!({}) });
+    let s = |k: &str| input[k].as_str().unwrap_or_default().to_string();
+    match name {
+        "pith_library_search" => {
+            let q = s("q");
+            let all = vec![
+                LibHit { id: 1, title: "An Inquiry into the Nature and Causes of the Wealth of Nations".into(), creator: "Smith".into(), year: Some(1776), container: String::new(), item_type: "book".into(), ..Default::default() },
+                LibHit { id: 2, title: "The Division of Labor Is Limited by the Extent of the Market".into(), creator: "Stigler".into(), year: Some(1951), container: "Journal of Political Economy".into(), item_type: "journalArticle".into(), ..Default::default() },
+            ];
+            let limit = input["limit"].as_u64().unwrap_or(10) as usize;
+            let hits: Vec<LibHit> = all.into_iter().filter(|h| q.is_empty() || h.title.to_lowercase().contains(&q.to_lowercase())).take(limit).collect();
+            Ok(Out { text: crate::pith_tools::library::hits_text(&q, &hits), data: json!({ "items": hits.iter().map(|h| json!({ "id": h.id })).collect::<Vec<_>>() }) })
         }
-    }
-
-    fn web_fetch(&self, ask: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
-        let read = |text: &str| Ok(crate::harness::tools::WebRead { text: text.into(), site: "stats.example.gov".into(), images: Vec::new() });
-        match (ask.url.as_str(), ask.from) {
-            (_, Some(9)) => read("[W9] 后半页"),
-            ("https://stats.example.gov/2024", None) => read("「2024 年公报」：\n[W8] 16-24 岁失业率 15.7%。\n（后面还有 1 段没给出：from 写 W9 接着读。）"),
-            _ => Err("连不上".into()),
+        "pith_library_item" if input["id"] == 2 => out("Stigler (1951)，JPE 59(3)。摘要：……".into()),
+        "pith_library_item" => Err(fail("没有这个条目。")),
+        "pith_search" => Ok(Out { text: format!("原文里和「{}」最相关的 1 段：\n\n[P7] 《国富论》 · I.iii.1 · 第 121 页\nAs it is the power of exchanging…", s("q")), data: json!({ "hits": [{ "kind": "source", "target": "P7" }] }) }),
+        "pith_read_source" if s("passage") == "P7" || s("passage") == "7" => out(format!("[P6] I.ii.5\n……\n\n[P7] I.iii.1\nAs it is the power of exchanging…（{}）", s("scope"))),
+        "pith_read_source" => Err(fail("没有这一段。")),
+        "pith_web_fetch" => {
+            let read = |text: &str| Ok(Out { text: text.into(), data: json!({ "site": "stats.example.gov" }) });
+            match (s("url").as_str(), s("from").as_str()) {
+                (_, "W9") => read("[W9] 后半页"),
+                ("https://stats.example.gov/2024", "") => read("「2024 年公报」：\n[W8] 16-24 岁失业率 15.7%。\n（后面还有 1 段没给出：from 写 W9 接着读。）"),
+                _ => Err(fail("没取到这一页：连不上。")),
+            }
         }
+        _ => Err(fail("测试里没有这个工具。")),
     }
 }
 
@@ -109,7 +116,7 @@ fn agents(steps: &[Step]) -> Vec<&str> {
 
 #[test]
 fn searches_then_answers_and_keeps_the_transcript() {
-    let m = MockModel::scripted(spec(), vec![Turn { text: "我查一下。".into(), calls: vec![("library_search".into(), json!({ "query": "division" }))], ..Default::default() }, Turn::text("Stigler 1951 讲过这件事。")]);
+    let m = MockModel::scripted(spec(), vec![Turn { text: "我查一下。".into(), calls: vec![("pith_library_search".into(), json!({ "q": "division" }))], ..Default::default() }, Turn::text("Stigler 1951 讲过这件事。")]);
     let meter = meter("harness-basic");
     let r = go(&m, &meter, Limits::default(), false, "分工受什么限制？");
     let o = &r.out;
@@ -142,7 +149,7 @@ fn searches_then_answers_and_keeps_the_transcript() {
 
 #[test]
 fn read_only_tools_run_together_and_keep_their_order() {
-    let m = MockModel::scripted(spec(), vec![Turn::calls(vec![("calculate", json!({ "expression": "1+1" })), ("calculate", json!({ "expression": "2*3" })), ("library_item", json!({ "id": 2 })), ("calculate", json!({ "expression": "1/0" }))]), Turn::text("好了")]);
+    let m = MockModel::scripted(spec(), vec![Turn::calls(vec![("calculate", json!({ "expression": "1+1" })), ("calculate", json!({ "expression": "2*3" })), ("pith_library_item", json!({ "id": 2 })), ("calculate", json!({ "expression": "1/0" }))]), Turn::text("好了")]);
     let r = go(&m, &meter("harness-parallel"), Limits::default(), false, "算");
     let results: Vec<(String, bool)> = r.out.turns[1].parts.iter().map(|p| match p {
         Part::ToolResult { output, is_error, .. } => (output.clone(), *is_error),
@@ -165,20 +172,8 @@ struct AskEnv<'a> {
 }
 
 impl Env for AskEnv<'_> {
-    fn library_search(&self, q: &str, l: usize) -> Result<Vec<LibHit>, String> {
-        FakeEnv.library_search(q, l)
-    }
-    fn library_item(&self, id: i64) -> Result<String, String> {
-        FakeEnv.library_item(id)
-    }
-    fn kb_search(&self, q: &str, l: usize, v: bool) -> Result<KbFound, String> {
-        FakeEnv.kb_search(q, l, v)
-    }
-    fn kb_read(&self, r: &KbRead) -> Result<String, String> {
-        FakeEnv.kb_read(r)
-    }
-    fn web_fetch(&self, a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
-        FakeEnv.web_fetch(a)
+    fn pith(&self, name: &str, input: &serde_json::Value) -> Result<Out, ToolError> {
+        fake_pith(name, input)
     }
     fn ask(&self, gate: &crate::harness::ask::Gate) -> crate::harness::ask::Reply {
         self.seen.lock().unwrap().push((self.model.requests().len(), gate.results.to_vec()));
@@ -360,7 +355,7 @@ fn round_limit_gives_one_last_round_without_tools() {
 
 #[test]
 fn the_same_call_with_the_same_result_is_flagged_then_wrapped_up() {
-    let m = MockModel::with_brain(spec(), Box::new(|req| if req.no_tools { Turn::text("就这样吧。") } else { Turn::call("library_search", json!({ "query": "smith" })) }));
+    let m = MockModel::with_brain(spec(), Box::new(|req| if req.no_tools { Turn::text("就这样吧。") } else { Turn::call("pith_library_search", json!({ "q": "smith" })) }));
     let r = go(&m, &meter("harness-loop"), Limits::default(), false, "打转");
     let outputs: Vec<String> = r.out.turns.iter().filter(|t| t.role == crate::gateway::Role::User).map(|t| match &t.parts[0] {
         Part::ToolResult { output, .. } => output.clone(),
@@ -404,8 +399,8 @@ fn knowledge_base_tools_read_a_whole_chapter() {
     let main = MockModel::scripted(
         spec(),
         vec![
-            Turn::call("kb_search", json!({ "query": "分工 市场" })),
-            Turn::calls(vec![("kb_read", json!({ "passage": "P7", "scope": "chapter" })), ("kb_read", json!({ "passage": "P99" }))]),
+            Turn::call("pith_search", json!({ "q": "分工 市场" })),
+            Turn::calls(vec![("pith_read_source", json!({ "passage": "P7", "scope": "chapter" })), ("pith_read_source", json!({ "passage": "P99" }))]),
             Turn::text("分工受市场范围限制 [P7]。"),
         ],
     );
@@ -413,7 +408,7 @@ fn knowledge_base_tools_read_a_whole_chapter() {
     let o = &r.out;
     assert_eq!(o.ending, Ending::Done);
     let texts: Vec<(&str, &str)> = o.steps.iter().map(|s| (s.agent.as_str(), s.text.as_str())).collect();
-    assert!(texts.contains(&("search", "在原文里找「分工 市场」：1 段")), "{texts:?}");
+    assert!(texts.contains(&("search", "在原文和 Studio 里找「分工 市场」：1 处")), "{texts:?}");
     assert!(texts.contains(&("read", "读了 P7 所在的整章")), "{texts:?}");
     let results = &o.turns[3].parts;
     assert!(matches!(&results[0], Part::ToolResult { output, is_error: false, .. } if output.contains("（chapter）")));
@@ -427,7 +422,7 @@ fn web_tools_fetch_and_continue() {
     let main = MockModel::scripted(
         spec(),
         vec![
-            Turn::calls(vec![("web_fetch", json!({ "url": "https://stats.example.gov/2024" })), ("web_fetch", json!({ "url": "https://stats.example.gov/2024", "from": "W9" })), ("web_fetch", json!({ "url": "https://nowhere.example" }))]),
+            Turn::calls(vec![("pith_web_fetch", json!({ "url": "https://stats.example.gov/2024" })), ("pith_web_fetch", json!({ "url": "https://stats.example.gov/2024", "from": "W9" })), ("pith_web_fetch", json!({ "url": "https://nowhere.example" }))]),
             Turn::text("15.7% [W8]。"),
         ],
     );
@@ -439,9 +434,9 @@ fn web_tools_fetch_and_continue() {
     assert!(matches!(&results[0], Part::ToolResult { output, is_error: false, .. } if output.contains("[W8]")));
     assert!(matches!(&results[1], Part::ToolResult { output, is_error: false, .. } if output == "[W9] 后半页"));
     assert!(matches!(&results[2], Part::ToolResult { output, is_error: true, .. } if output.contains("没取到")));
-    // 联网工具在「联网」插件里：能取、能找
+    // 联网工具是 Pith 自有工具：Pith 的对话里搜、取、找都有（搜默认开着，花钱经确认卡）
     let names: Vec<String> = Toolbox::main().specs().into_iter().map(|t| t.name).collect();
-    assert!(names.contains(&"web_search".to_string()) && names.contains(&"web_fetch".to_string()) && names.contains(&"web_find".to_string()));
+    assert!(names.contains(&"pith_web_search".to_string()) && names.contains(&"pith_web_fetch".to_string()) && names.contains(&"pith_web_find".to_string()));
 }
 
 /// 记下工具碰外面的先后
@@ -460,26 +455,17 @@ impl Rec {
 }
 
 impl Env for Rec {
-    fn library_search(&self, q: &str, l: usize) -> Result<Vec<LibHit>, String> {
-        FakeEnv.library_search(q, l)
-    }
-    fn library_item(&self, id: i64) -> Result<String, String> {
-        FakeEnv.library_item(id)
-    }
-    fn kb_search(&self, q: &str, l: usize, v: bool) -> Result<KbFound, String> {
-        self.note(format!("kb:{q}"));
-        FakeEnv.kb_search(q, l, v)
-    }
-    fn kb_read(&self, r: &KbRead) -> Result<String, String> {
-        FakeEnv.kb_read(r)
-    }
-    fn web_fetch(&self, a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
-        self.note("fetch");
-        FakeEnv.web_fetch(a)
-    }
-    fn web_find(&self, _u: &str, _q: &str, _h: Option<&str>, _m: usize) -> Result<(String, String), String> {
-        self.note("find");
-        Ok(("找到 1 处".into(), "stats.example.gov".into()))
+    fn pith(&self, name: &str, input: &serde_json::Value) -> Result<Out, ToolError> {
+        match name {
+            "pith_search" => self.note(format!("kb:{}", input["q"].as_str().unwrap_or_default())),
+            "pith_web_fetch" => self.note("fetch"),
+            "pith_web_find" => {
+                self.note("find");
+                return Ok(Out { text: "找到 1 处".into(), data: json!({ "site": "stats.example.gov" }) });
+            }
+            _ => {}
+        }
+        fake_pith(name, input)
     }
     fn project_init(&self, _r: &crate::project::init::Request) -> Result<String, String> {
         self.note("init");
@@ -502,7 +488,7 @@ fn go_in(env: &dyn Env, model: &MockModel, meter: &Meter, question: &str) -> Out
 #[test]
 fn a_batch_runs_in_the_order_written_around_a_changing_call() {
     let env = Rec::default();
-    let main = MockModel::scripted(spec(), vec![Turn::calls(vec![("kb_search", json!({ "query": "前" })), ("project_init", json!({ "name": "新项目" })), ("kb_search", json!({ "query": "后" }))]), Turn::text("好")]);
+    let main = MockModel::scripted(spec(), vec![Turn::calls(vec![("pith_search", json!({ "q": "前" })), ("project_init", json!({ "name": "新项目" })), ("pith_search", json!({ "q": "后" }))]), Turn::text("好")]);
     let o = go_in(&env, &main, &meter("harness-order"), "先查再起项目再查");
     assert_eq!(o.ending, Ending::Done);
     assert_eq!(env.seen(), ["kb:前", "init", "kb:后"]);
@@ -546,21 +532,6 @@ fn live_page_images() {
     use engine_pdf::samples::Sample;
     struct PageEnv(Vec<u8>);
     impl Env for PageEnv {
-        fn library_search(&self, _q: &str, _l: usize) -> Result<Vec<LibHit>, String> {
-            Ok(Vec::new())
-        }
-        fn library_item(&self, _id: i64) -> Result<String, String> {
-            Err("没有".into())
-        }
-        fn kb_search(&self, _q: &str, _l: usize, _v: bool) -> Result<KbFound, String> {
-            Ok(KbFound::default())
-        }
-        fn kb_read(&self, _r: &KbRead) -> Result<String, String> {
-            Err("没有".into())
-        }
-        fn web_fetch(&self, _a: &crate::harness::tools::WebAsk) -> Result<crate::harness::tools::WebRead, String> {
-            Err("没有".into())
-        }
         fn engine(&self, name: &str, _input: &serde_json::Value, vision: bool) -> Result<crate::harness::tools::Said, String> {
             if name != "pdf_render" || !vision {
                 return Err("这里只有 pdf_render。".into());

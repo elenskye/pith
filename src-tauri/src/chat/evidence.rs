@@ -90,9 +90,10 @@ pub fn cited_in(turns: &[Message]) -> Vec<Handle> {
     out
 }
 
-/// 结果里的编号是模型自己写的字带回来的，不算读过原文（2.0.0 第 16 期）：技能的全文（示范的编号）
+/// 结果里的编号是模型自己写的字带回来的，不算读过原文（2.0.0 第 16 期）：技能的全文（示范的编号）、
+/// Studio 里的笔记和对话摘要（各家模型写的，`pith_read`）。`load_skill` 是 3.4.0 以前存下的对话里的旧名
 pub fn echoes(name: &str) -> bool {
-    name == "load_skill"
+    matches!(name, "pith_skills" | "pith_read" | "load_skill")
 }
 
 /// 一次工具结果真交回了原文的编号（证据账、报告的核对、清掉的旧结果共用）：模型自己的字带回来的没有（[`echoes`]）；

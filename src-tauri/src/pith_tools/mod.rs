@@ -1,8 +1,11 @@
-//! Pith 自有工具，供各入口共用。
+//! Pith 自有工具，供各入口共用：本机 MCP、云端 MCP、Pith 自己的对话（3.4.0 第 2 期起同一份清单、同一条路）。
+//! 对话里调时 `Ctx` 带上对话的 uid 和 [`Host`]（联网用对话那份、排版认对话的文件编号和确认卡）；对话这边只做包装
+//! （页图、证据账、写工具的权限、花钱的卡），见 `harness::tools`。
 pub(crate) mod access;
 pub(crate) mod engine;
 mod format;
-mod library;
+pub(crate) mod library;
+mod library_write;
 mod maps;
 pub(crate) mod mcp;
 pub(crate) mod remote;
@@ -10,8 +13,12 @@ mod reports;
 mod studio;
 #[cfg(test)]
 mod tests;
+mod web;
 
+
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
 
 use engine_core::tool::{SpecError, ToolSpec};
 use serde::{Deserialize, Serialize};
@@ -142,6 +149,66 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         include_str!("specs/pith_format_apply.json"),
         format::apply,
     ),
+    (
+        "pith_library_item",
+        include_str!("specs/pith_library_item.json"),
+        library::item,
+    ),
+    (
+        "pith_web_search",
+        include_str!("specs/pith_web_search.json"),
+        web::search,
+    ),
+    (
+        "pith_web_fetch",
+        include_str!("specs/pith_web_fetch.json"),
+        web::fetch,
+    ),
+    (
+        "pith_web_find",
+        include_str!("specs/pith_web_find.json"),
+        web::find,
+    ),
+    (
+        "pith_library_update",
+        include_str!("specs/pith_library_update.json"),
+        library_write::update,
+    ),
+    (
+        "pith_library_tag",
+        include_str!("specs/pith_library_tag.json"),
+        library_write::tag,
+    ),
+    (
+        "pith_library_collect",
+        include_str!("specs/pith_library_collect.json"),
+        library_write::collect,
+    ),
+    (
+        "pith_library_merge",
+        include_str!("specs/pith_library_merge.json"),
+        library_write::merge,
+    ),
+    (
+        "pith_library_trash",
+        include_str!("specs/pith_library_trash.json"),
+        library_write::trash,
+    ),
+    (
+        "pith_library_complete",
+        include_str!("specs/pith_library_complete.json"),
+        library_write::complete,
+    ),
+];
+
+/// 改文献库的几件（对话里由 `harness::perms` 管：Ask 出改库卡、Auto 直接做；MCP 里直接做）
+pub(crate) const LIBRARY_WRITES: [&str; 6] = [
+    "pith_library_update",
+    "pith_library_tag",
+    "pith_library_collect",
+    "pith_library_merge",
+    "pith_library_trash",
+    "pith_library_complete",
 ];
 
 pub(crate) fn manifest() -> &'static [ToolSpec] {
@@ -164,6 +231,43 @@ pub(crate) struct Ctx<'a> {
     pub(crate) state: &'a AppState,
     pub(crate) client: Client,
     pub(crate) origin: Origin,
+    /// 对话里调时这段对话的 uid（MCP 里没有）
+    pub(crate) conversation: Option<&'a str>,
+    /// 对话那边交进来的（MCP 里没有）
+    pub(crate) host: Option<&'a dyn Host>,
+}
+
+impl<'a> Ctx<'a> {
+    /// MCP 里的一次调用：没有对话
+    pub(crate) fn outside(state: &'a AppState, client: Client, origin: Origin) -> Self {
+        Self { state, client, origin, conversation: None, host: None }
+    }
+
+    /// 停的标记：对话里是这一回的，MCP 里没有人点停
+    fn cancel(&self) -> &AtomicBool {
+        static NEVER: AtomicBool = AtomicBool::new(false);
+        self.host.map_or(&NEVER, |h| h.cancel())
+    }
+}
+
+/// 对话里调 `pith_*` 时对话那边给的：联网用这段对话的那份（出现过的网址、花钱弹卡），
+/// 排版认对话里的文件编号（`FILE-3`、`PDF-12`、项目里的文件）、推断项弹确认卡
+pub(crate) trait Host: Sync {
+    /// 这段对话的联网工具（第一次用到时才造）
+    fn web(&self) -> &crate::web::Web;
+    fn cancel(&self) -> &AtomicBool;
+    /// 存了网页、搜索快照：后台补向量
+    fn backfill(&self) {}
+    /// 排版工具的文件：（真路径, Studio 相对路径）
+    fn resolve(&self, raw: &str) -> Result<(PathBuf, Option<String>), crate::format::tools::ToolErr>;
+    /// 排版写出新文件之前（项目里的拍快照、查写权限）
+    fn check_write(&self, _path: &Path) -> Result<(), crate::format::tools::ToolErr> {
+        Ok(())
+    }
+    /// 推断项的确认卡：交回勾了的；问不了、没答是 None
+    fn confirm(&self, _card: &crate::harness::AskCard) -> Option<Vec<String>> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -183,6 +287,14 @@ impl Client {
         Self {
             name: name.to_lowercase(),
             family: Family::from_client_name(name),
+        }
+    }
+
+    /// Pith 自己的对话
+    pub(crate) fn pith() -> Self {
+        Self {
+            name: "pith".into(),
+            family: Family::Pith,
         }
     }
 }
@@ -305,21 +417,26 @@ impl From<notes::EditError> for Failure {
     }
 }
 
-pub(crate) fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, ToolError> {
-    let spec = spec(name).ok_or_else(|| ToolError {
+fn not_found() -> ToolError {
+    ToolError {
         kind: "not_found".into(),
         message: "找不到这个 Pith 工具。".into(),
         hint: "请核对工具名。".into(),
         retry: false,
         details: None,
-    })?;
-    let (_, _, handler) = IMPLEMENTED
-        .iter()
-        .find(|(tool, _, _)| *tool == name)
-        .expect("工具有实现");
+    }
+}
+
+/// 照清单核参数、补默认值（对话里由权限管的写工具先过这一步再算计划）
+pub(crate) fn prepare(name: &str, args: &Value) -> Result<Value, ToolError> {
+    let spec = spec(name).ok_or_else(not_found)?;
+    prepared(spec, args).map_err(|error| tool_error(spec, error))
+}
+
+fn prepared(spec: &ToolSpec, args: &Value) -> Result<Value, Failure> {
     // 清单只支持单一类型；段落的数字编号先转成同义的文字编号。
     let mut normalized;
-    let args = if name == "pith_read_source"
+    let args = if spec.name == "pith_read_source"
         && let Some(id) = args["passage"].as_i64()
     {
         normalized = args.clone();
@@ -328,14 +445,47 @@ pub(crate) fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, ToolE
     } else {
         args
     };
-    let result = spec
-        .prepare_args(args)
-        .map_err(|error| match error {
-            SpecError::InvalidSpec { detail, .. } => Failure::Invalid(detail),
-            other => Failure::Failed(other.to_string()),
+    spec.prepare_args(args).map_err(|error| match error {
+        SpecError::InvalidSpec { detail, .. } => Failure::Invalid(detail),
+        other => Failure::Failed(other.to_string()),
+    })
+}
+
+pub(crate) fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, ToolError> {
+    let spec = spec(name).ok_or_else(not_found)?;
+    let (_, _, handler) = IMPLEMENTED
+        .iter()
+        .find(|(tool, _, _)| *tool == name)
+        .expect("工具有实现");
+    prepared(spec, args)
+        .and_then(|args| handler(&args, ctx))
+        .map_err(|error| tool_error(spec, error))
+}
+
+/// 出错写成给模型看的字：原因、下一步，排版退回的问题逐条（只看文字的客户端也拿得到）
+pub(crate) fn error_text(error: &ToolError) -> String {
+    let lines: String = error
+        .details
+        .as_ref()
+        .and_then(|d| d["problems"].as_array())
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let (file, line) = (p["file"].as_str().unwrap_or_default(), p["line"].as_u64().unwrap_or(0));
+            let at = match (file.is_empty(), line) {
+                (true, _) => String::new(),
+                (false, 0) => format!("{file}："),
+                (false, n) => format!("{file}:{n}："),
+            };
+            format!("\n- {at}{}", p["message"].as_str().unwrap_or_default())
         })
-        .and_then(|args| handler(&args, ctx));
-    result.map_err(|error| {
+        .collect();
+    format!("{}\n{}{lines}", error.message, error.hint)
+}
+
+fn tool_error(spec: &ToolSpec, error: Failure) -> ToolError {
+    let name = spec.name.as_str();
+    {
         let (kind, detail, details) = match error {
             Failure::Stale => ("stale", None, None),
             Failure::Invalid(detail) => ("invalid_args", Some(detail), None),
@@ -372,5 +522,5 @@ pub(crate) fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, ToolE
             retry: declared.retry,
             details,
         }
-    })
+    }
 }

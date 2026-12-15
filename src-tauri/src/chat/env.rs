@@ -14,7 +14,9 @@ use super::{refs, store};
 use crate::AppState;
 use crate::gateway::keys;
 use crate::harness::ask::{Answer, Gate, Reply};
-use crate::harness::tools::{Env, KbFound, KbRead, LibHit, Toolbox, WebAsk, WebRead, WebSearchAsk, WebSearchOut};
+use crate::harness::tools::{Env, LibHit, Toolbox};
+#[cfg(test)]
+use crate::harness::tools::KbFound;
 use crate::harness::{self, AskCard, Asked, Ending, Step};
 
 
@@ -72,8 +74,6 @@ pub struct ChatEnv<'a> {
     /// 这段对话属于的项目（2.0.0），和它的文件夹（主文件夹不在了是 None）；这一回读过的文件记在 `files` 里
     pub project: Option<crate::project::store::Project>,
     pub files: Option<Arc<crate::project::read::Files>>,
-    /// 这段对话能用的技能（`load_skill`）
-    pub skills: Vec<crate::plugins::Skill>,
     /// ASK 卡的闸门（App 里的对话才有；没有的问不了）
     pub gate: Option<ChatGate<'a>>,
     /// 这一回的快照（项目里的对话、机器上 git 能用才有；2.0.0 第 6 期）
@@ -191,7 +191,7 @@ pub(crate) fn with_pdfs(c: &rusqlite::Connection, query: &str, mut hits: Vec<Lib
 }
 
 /// 一条文献的 PDF：「PDF-12（23 页）」；还没读完的说一声
-fn item_pdfs(c: &rusqlite::Connection, item: i64) -> Result<Vec<String>, String> {
+pub(crate) fn item_pdfs(c: &rusqlite::Connection, item: i64) -> Result<Vec<String>, String> {
     let ready = crate::pdf::store::ready(c);
     let sql = if ready {
         format!("SELECT x.attachment_id, t.pages, t.status FROM ({}) x LEFT JOIN pdftext.files t ON t.sha256 = x.sha256 WHERE x.item_id = ?1 ORDER BY x.attachment_id", crate::pdf::store::LIBRARY_PDFS)
@@ -400,14 +400,6 @@ impl Env for ChatEnv<'_> {
         self.state.with_db(|c| refs::read(c, &store::get(c, me)?, uid))
     }
 
-    /// 关掉的插件带的技能读不到（这一回开头之后才关的也一样）
-    fn skill(&self, name: &str) -> Result<String, String> {
-        let name = name.trim().trim_start_matches('/');
-        let off = crate::plugins::off(self.state);
-        let usable: Vec<&crate::plugins::Skill> = self.skills.iter().filter(|s| crate::plugins::skill_on(s, &off)).collect();
-        usable.iter().find(|s| s.name == name).map(|s| crate::plugins::render(s)).ok_or_else(|| format!("没有叫 {name} 的技能。能用的有：{}", usable.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join("、")))
-    }
-
     /// 项目里的工具：读的几个不碰库；撤销、`read_notebook` 走 `project::act`
     fn project(
         &self,
@@ -459,22 +451,6 @@ impl Env for ChatEnv<'_> {
         })
     }
 
-    fn library_search(&self, query: &str, limit: usize) -> Result<Vec<LibHit>, String> {
-        self.state.with_db(|c| with_pdfs(c, query, search_library(c, query, limit)?))
-    }
-
-    fn library_item(&self, id: i64) -> Result<String, String> {
-        self.state.with_db(|c| {
-            let mut text = describe_item(c, id)?;
-            let pdfs = item_pdfs(c, id)?;
-            if !pdfs.is_empty() {
-                let how = if crate::engines::has("pdf_read") { "（用 pdf_read、pdf_find 读）" } else { "" };
-                text.push_str(&format!("\nPDF：{}{how}", pdfs.join("；")));
-            }
-            Ok(text)
-        })
-    }
-
     fn engine(&self, name: &str, input: &Value, vision: bool) -> Result<crate::engines::Said, String> {
         let stop = || self.cancel.load(std::sync::atomic::Ordering::SeqCst);
         let confirm = |card: &AskCard| self.confirm(card);
@@ -514,159 +490,156 @@ impl Env for ChatEnv<'_> {
         Ok(said)
     }
 
-    fn kb_search(&self, query: &str, limit: usize, vision: bool) -> Result<KbFound, String> {
-        let mut f = kb_search_in(self.state, &self.state.local, query, limit, || (self.backfill)())?;
-        // 能看图的模型：命中文献库 PDF 的段落，附那几页的页图（站主 2026-11-29 定，一次最多 4 张；1.3.2 放开到 8 张）
-        if vision && !f.pages.is_empty() {
-            // 程序自己画（不走 engine 命令）
-            let paths = self.state.paths.clone();
-            for (a, page) in f.pages.iter().take(PAGE_IMAGES) {
-                let Ok(path) = self.state.with_db(|c| crate::pdf::tools::library_pdf(c, &paths, *a)) else { continue };
-                if let Ok(image) = crate::pdf::tools::page_image(&path, *page, &crate::pdf::tools::file_id(*a), &paths.chat_images) {
-                    f.images.push(image);
-                }
-            }
-            if !f.images.is_empty() {
-                let shown = f.images.iter().map(|i| i.label.as_str()).collect::<Vec<_>>().join("、");
-                f.text.push_str(&format!("\n\n（附了 {shown} 的页图：段落在那一页上的样子，图表、公式看图。）"));
-            }
-        }
-        // 命中的段落后面的图、命中的图片材料（1.3.0 第 4 期）：和页图合起来最多 `PAGE_IMAGES` 张
-        if vision && !f.pictures.is_empty() && f.images.len() < PAGE_IMAGES {
-            let room = PAGE_IMAGES - f.images.len();
-            let (root, dir) = (self.state.paths.root.clone(), self.state.paths.chat_images.clone());
-            let got: Vec<crate::gateway::images::Image> = self.state.with_db(|c| {
-                Ok(f.pictures.iter().take(room).filter_map(|p| crate::kb::images::for_model(c, &root, &dir, p, &if p.caption.is_empty() { "原文中的图".to_string() } else { format!("原文中的图：{}", p.caption) })).collect())
-            })?;
-            if !got.is_empty() {
-                let shown = got.iter().map(|i| i.label.as_str()).collect::<Vec<_>>().join("、");
-                f.text.push_str(&format!("\n\n（附了命中的段落旁边的图：{shown}。）"));
-                f.images.extend(got);
-            }
-        }
-        Ok(f)
-    }
-
-    fn kb_read(&self, req: &KbRead) -> Result<String, String> {
-        self.state.with_db(|c| crate::kb::read::read(c, req))
-    }
-
     fn saved_calcs(&self) -> crate::chat::calcs::Calcs {
         let Some(uid) = self.conversation.as_deref() else { return Default::default() };
         self.state.with_db(|c| crate::chat::calcs::saved_calcs(c, uid)).unwrap_or_default()
     }
 
-    fn web_search(&self, ask: &WebSearchAsk) -> Result<WebSearchOut, String> {
-        let out = crate::web::search::search(self.web(), self.state, ask, self.conversation.as_deref(), self.cancel)?;
-        if out.page.is_some() {
-            (self.backfill)();
+    fn pith(&self, name: &str, input: &Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+        // 改文献库的只经权限那一处（`harness::perms`：Ask 出改库卡、Auto 直接做）
+        if harness::perms::managed(name).is_some() {
+            return Err(crate::pith_tools::ToolError { kind: "rejected".into(), message: format!("{name} 要经权限，不能直接调。"), hint: String::new(), retry: false, details: None });
         }
-        Ok(out)
-    }
-
-    fn web_fetch(&self, ask: &WebAsk) -> Result<WebRead, String> {
-        let web = self.web();
-        // 接着读：就是那一页（搜索快照不能接着读，直接提示传结果里的网址）；要重抓（fresh）就重抓，再在新的一版里找同一段
-        let (page, from) = match ask.from {
-            Some(b) if !ask.fresh => (self.state.with_db(|c| crate::web::block_page_for_fetch(c, b))?, Some(b)),
-            _ => {
-                let how = crate::web::FetchArgs { fresh: ask.fresh, render: ask.render };
-                let id = crate::web::fetch(web, self.state, &ask.url, self.conversation.as_deref(), how, self.cancel)?;
-                (self.backfill)();
-                (id, self.state.with_db(|c| crate::web::resume(c, id, ask.from))?)
-            }
+        let ctx = crate::pith_tools::Ctx {
+            state: self.state,
+            client: crate::pith_tools::Client::pith(),
+            origin: crate::pith_tools::Origin::Local,
+            conversation: self.conversation.as_deref(),
+            host: Some(self),
         };
-        let (shown, site) = self.state.with_db(|c| Ok((crate::web::shown(c, page, from)?, crate::web::store::page(c, page)?.map(|p| p.site).unwrap_or_default())))?;
-        // 读到的那几段旁边的图：下载（页边注里显示），能看图的模型一起看
-        let images = crate::web::fetch_images(web, self.state, &shown.blocks, self.cancel)?;
-        let images = if ask.vision { images.iter().filter_map(|im| crate::web::for_model(web, im, &format!("{site} 的图：{}", im.words()))).collect() } else { Vec::new() };
-        Ok(WebRead { text: shown.text, site, images })
+        crate::pith_tools::call(name, input, &ctx)
     }
 
-    fn web_find(&self, url: &str, query: &str, under: Option<&str>, max_hits: usize) -> Result<(String, String), String> {
-        crate::web::find(self.web(), self.state, url, query, under, max_hits, self.conversation.as_deref(), self.cancel)
+    fn pith_images(&self, name: &str, data: &Value) -> (Vec<crate::gateway::images::Image>, String) {
+        match name {
+            "pith_search" => self.page_images(data),
+            "pith_web_fetch" => (web_images(self.web(), self.state, data, self.cancel), String::new()),
+            _ => (Vec::new(), String::new()),
+        }
+    }
+}
+
+impl ChatEnv<'_> {
+    /// `pith_search` 命中的原文：出自文献库 PDF 的那几页的页图（站主 2026-11-29 定，1.3.2 放开到 8 张），
+    /// 再加命中的段落旁边的图、命中的图片材料，合起来最多 `PAGE_IMAGES` 张
+    fn page_images(&self, data: &Value) -> (Vec<crate::gateway::images::Image>, String) {
+        let mut images = Vec::new();
+        let mut notes = Vec::new();
+        let pages: Vec<(i64, i64)> = data["pages"].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_i64()?, p[1].as_i64()?))).collect();
+        // 程序自己画（不走 engine 命令）
+        let paths = self.state.paths.clone();
+        for (a, page) in pages.iter().take(PAGE_IMAGES) {
+            let Ok(path) = self.state.with_db(|c| crate::pdf::tools::library_pdf(c, &paths, *a)) else { continue };
+            if let Ok(image) = crate::pdf::tools::page_image(&path, *page, &crate::pdf::tools::file_id(*a), &paths.chat_images) {
+                images.push(image);
+            }
+        }
+        if !images.is_empty() {
+            let shown = images.iter().map(|i: &crate::gateway::images::Image| i.label.as_str()).collect::<Vec<_>>().join("、");
+            notes.push(format!("（附了 {shown} 的页图：段落在那一页上的样子，图表、公式看图。）"));
+        }
+        let pictures: Vec<crate::kb::images::Picture> = data["pictures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| Some(crate::kb::images::Picture { kind: if p["kind"] == "web" { "web" } else { "kb" }, id: p["id"].as_i64()?, caption: p["caption"].as_str().unwrap_or_default().to_string() }))
+            .collect();
+        if !pictures.is_empty() && images.len() < PAGE_IMAGES {
+            let room = PAGE_IMAGES - images.len();
+            let (root, dir) = (self.state.paths.root.clone(), self.state.paths.chat_images.clone());
+            let got: Vec<crate::gateway::images::Image> = self
+                .state
+                .with_db(|c| Ok(pictures.iter().take(room).filter_map(|p| crate::kb::images::for_model(c, &root, &dir, p, &if p.caption.is_empty() { "原文中的图".to_string() } else { format!("原文中的图：{}", p.caption) })).collect()))
+                .unwrap_or_default();
+            if !got.is_empty() {
+                let shown = got.iter().map(|i| i.label.as_str()).collect::<Vec<_>>().join("、");
+                notes.push(format!("（附了命中的段落旁边的图：{shown}。）"));
+                images.extend(got);
+            }
+        }
+        (images, notes.join("\n"))
     }
 
-    fn format_tool(&self, name: &str, input: &Value) -> Result<String, String> {
-        use crate::format::tools::{self, InferredConfirm, PathCtx, ToolErr};
+    /// 排版工具的文件：`FILE-3`、`PDF-12`、项目里的文件、Studio 里的
+    fn format_path(&self, raw: &str) -> Result<(std::path::PathBuf, Option<String>), crate::format::tools::ToolErr> {
+        use crate::format::tools::{self, ToolErr};
         let studio = self.state.studio();
-        let original = |path: std::path::PathBuf, roots: &[std::path::PathBuf]| {
-            tools::resolve_original(&studio, path, roots)
-        };
-        let resolve = |raw: &str| -> Result<(std::path::PathBuf, Option<String>), ToolErr> {
-            let s = raw.trim();
-            if s.is_empty() || s.contains('\0') {
-                return Err(ToolErr::Invalid("文件路径不能为空。".into()));
+        let original = |path: std::path::PathBuf, roots: &[std::path::PathBuf]| tools::resolve_original(&studio, path, roots);
+        let s = raw.trim();
+        if s.is_empty() || s.contains('\0') {
+            return Err(ToolErr::Invalid("文件路径不能为空。".into()));
+        }
+        if let Some(n) = s.strip_prefix("FILE-").or_else(|| s.strip_prefix("file-"))
+            && let Ok(n) = n.trim().parse::<i64>()
+            && n > 0
+        {
+            let p = self.state.with_db(|c| crate::kb::files::tool_file(c, &self.state.paths.root, n)).map_err(ToolErr::Rejected)?;
+            return original(p, &[studio.sources(), studio.library()]);
+        }
+        if let Some(n) = s.strip_prefix("PDF-").or_else(|| s.strip_prefix("pdf-"))
+            && let Ok(n) = n.trim().parse::<i64>()
+            && n > 0
+        {
+            let p = self.state.with_db(|c| crate::pdf::tools::library_pdf(c, &self.state.paths, n)).map_err(ToolErr::Rejected)?;
+            return original(p, &[studio.library()]);
+        }
+        if let Some(f) = self.files.as_deref()
+            && let Ok(real) = f.resolve(s)
+        {
+            if real.is_dir() {
+                return Err(ToolErr::Invalid(format!("{s} 是文件夹，不是文件。")));
             }
-            if let Some(n) = s.strip_prefix("FILE-").or_else(|| s.strip_prefix("file-"))
-                && let Ok(n) = n.trim().parse::<i64>()
-                && n > 0
-            {
-                let p = self.state.with_db(|c| crate::kb::files::tool_file(c, &self.state.paths.root, n)).map_err(ToolErr::Rejected)?;
-                return original(p, &[studio.sources(), studio.library()]);
+            return Ok((real.clone(), studio.rel(&real)));
+        }
+        let expanded = if let Some(rest) = s.strip_prefix("~/") { crate::project::home().join(rest) } else { std::path::PathBuf::from(s) };
+        let rel = if expanded.is_absolute() { studio.rel(&expanded) } else { Some(s.to_string()) };
+        if let Some(rel) = rel
+            && studio.abs(&rel).is_some()
+            && let Ok(Some((path, meta))) = crate::studio_index::current(&studio, &rel)
+            && meta.is_file()
+        {
+            return Ok((path, Some(rel)));
+        }
+        Err(ToolErr::Rejected(format!("找不到 {s}，或路径不在允许范围内（支持 FILE-n、PDF-n、项目文件或 Studio 里的文件）。")))
+    }
+}
+
+/// 对话里调 Pith 自有工具时交给它的：这段对话的联网工具、停的标记、排版认的文件和确认卡
+impl crate::pith_tools::Host for ChatEnv<'_> {
+    fn web(&self) -> &crate::web::Web {
+        ChatEnv::web(self)
+    }
+
+    fn cancel(&self) -> &AtomicBool {
+        self.cancel
+    }
+
+    fn backfill(&self) {
+        (self.backfill)()
+    }
+
+    fn resolve(&self, raw: &str) -> Result<(std::path::PathBuf, Option<String>), crate::format::tools::ToolErr> {
+        self.format_path(raw)
+    }
+
+    fn check_write(&self, path: &std::path::Path) -> Result<(), crate::format::tools::ToolErr> {
+        if let Some(files) = self.files.as_deref() {
+            // 项目挂载的文件夹以项目写权限为准，哪怕也在 Studio 内。
+            let parent = path.parent().unwrap_or(path);
+            let real = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf());
+            if files.inside(&real) {
+                files.resolve_write(&path.to_string_lossy()).map_err(crate::format::tools::ToolErr::Rejected)?;
+                self.before_change();
             }
-            if let Some(n) = s.strip_prefix("PDF-").or_else(|| s.strip_prefix("pdf-"))
-                && let Ok(n) = n.trim().parse::<i64>()
-                && n > 0
-            {
-                let p = self.state.with_db(|c| crate::pdf::tools::library_pdf(c, &self.state.paths, n)).map_err(ToolErr::Rejected)?;
-                return original(p, &[studio.library()]);
-            }
-            if let Some(f) = self.files.as_deref()
-                && let Ok(real) = f.resolve(s)
-            {
-                if real.is_dir() {
-                    return Err(ToolErr::Invalid(format!("{s} 是文件夹，不是文件。")));
-                }
-                return Ok((real.clone(), studio.rel(&real)));
-            }
-            let expanded = if let Some(rest) = s.strip_prefix("~/") {
-                crate::project::home().join(rest)
-            } else {
-                std::path::PathBuf::from(s)
-            };
-            let rel = if expanded.is_absolute() {
-                studio.rel(&expanded)
-            } else {
-                Some(s.to_string())
-            };
-            if let Some(rel) = rel
-                && studio.abs(&rel).is_some()
-                && let Ok(Some((path, meta))) = crate::studio_index::current(&studio, &rel)
-                && meta.is_file()
-            {
-                return Ok((path, Some(rel)));
-            }
-            Err(ToolErr::Rejected(format!("找不到 {s}，或路径不在允许范围内（支持 FILE-n、PDF-n、项目文件或 Studio 里的文件）。")))
-        };
-        let check_write = |path: &std::path::Path| {
-            if let Some(files) = self.files.as_deref() {
-                // 项目挂载的文件夹以项目写权限为准，哪怕也在 Studio 内。
-                let parent = path.parent().unwrap_or(path);
-                let real = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf());
-                if files.inside(&real) {
-                    files.resolve_write(&path.to_string_lossy()).map_err(ToolErr::Rejected)?;
-                    self.before_change();
-                }
-            }
-            Ok(())
-        };
-        let ctx = PathCtx { studio: &studio, data_dir: &self.state.paths.root, resolve: &resolve, studio_only: false, check_write: &check_write };
-        let res = match name {
-            "format_spec" => {
-                let confirm_card = |card: &AskCard| -> Option<Vec<String>> {
-                    let g = self.gate.as_ref()?;
-                    // 仅在本轮等待。重启或中止都视为取消，保存还未开始。
-                    let a = g.decide(card, self.cancel)?;
-                    if a.skipped { None } else { Some(a.checked) }
-                };
-                tools::spec(input, &ctx, InferredConfirm::Card(&confirm_card))
-            }
-            "format_plan" => tools::plan(input, &ctx),
-            "format_apply" => tools::apply_plan(input, &ctx),
-            _ => return Err(format!("没有叫 {name} 的工具。")),
-        };
-        res.map(|o| o.text).map_err(|e| e.to_string())
+        }
+        Ok(())
+    }
+
+    fn confirm(&self, card: &AskCard) -> Option<Vec<String>> {
+        let g = self.gate.as_ref()?;
+        // 仅在本轮等待。重启或中止都视为取消，保存还未开始。
+        let a = g.decide(card, self.cancel)?;
+        if a.skipped { None } else { Some(a.checked) }
     }
 }
 
@@ -719,10 +692,12 @@ pub(super) fn web_kit(app: &AppHandle, conversation: &str, view: Arc<Mutex<LiveV
         seen: state.with_db(|c| crate::web::seen_texts(c, conversation)).unwrap_or_default(),
         keys: Some(Arc::new(AppKeys(app.clone()))),
         approve: Some(approve),
+        any_url: false,
     })
 }
 
-/// 在知识库里找（不碰 Tauri，测试直接调）。搜索词空着：列出有哪些材料。缺向量时 `backfill` 在后台补
+/// 在知识库里找，写成一段文字（3.4.0 第 2 期起只剩知识库的测试用；对话和 MCP 走 `pith_search`）。搜索词空着：列出有哪些材料。缺向量时 `backfill` 在后台补
+#[cfg(test)]
 pub fn kb_search_in(db: &impl crate::kb::Db, local: &crate::local::LocalModels, query: &str, limit: usize, backfill: impl FnOnce()) -> Result<KbFound, String> {
     if query.trim().is_empty() {
         let text = db.with(crate::kb::retrieve::list_materials)?;
@@ -749,3 +724,11 @@ pub fn kb_search_in(db: &impl crate::kb::Db, local: &crate::local::LocalModels, 
 
 /// 一次知识库检索最多附几页的页图
 pub const PAGE_IMAGES: usize = 8;
+
+/// 对话里给能看图的模型的：`pith_web_fetch` 读到的那几段旁边的图（已经下好的）
+fn web_images(web: &crate::web::Web, state: &AppState, data: &Value, cancel: &std::sync::atomic::AtomicBool) -> Vec<crate::gateway::images::Image> {
+    let blocks: Vec<i64> = data["blocks"].as_array().into_iter().flatten().filter_map(|b| b.as_str()?.trim_start_matches('W').parse().ok()).collect();
+    let site = data["site"].as_str().unwrap_or_default();
+    let Ok(images) = crate::web::fetch_images(web, state, &blocks, cancel) else { return Vec::new() };
+    images.iter().filter_map(|im| crate::web::for_model(web, im, &format!("{site} 的图：{}", im.words()))).collect()
+}

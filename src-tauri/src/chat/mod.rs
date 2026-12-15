@@ -38,6 +38,8 @@ mod tests_perms;
 mod tests_intake;
 #[cfg(test)]
 mod tests_handbook;
+#[cfg(test)]
+mod tests_pith;
 
 #[cfg(test)]
 mod acceptance;

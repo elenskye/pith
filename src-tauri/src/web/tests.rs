@@ -13,7 +13,7 @@ use crate::concept::tests::library_with_books;
 use crate::kb::cite::{self, Handle};
 
 fn setup(root: &Path, real: bool) -> Setup<'_> {
-    Setup { root, real, conversation: None, seen: Vec::new(), keys: None, approve: None }
+    Setup { root, real, conversation: None, seen: Vec::new(), keys: None, approve: None, any_url: false }
 }
 
 const BULLETIN: &str = "https://fixture.example.invalid/stats/bulletin-2024.html";

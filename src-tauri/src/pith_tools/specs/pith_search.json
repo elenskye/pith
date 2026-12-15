@@ -1,14 +1,14 @@
 {
   "name": "pith_search",
   "title": "搜 Studio 和原文",
-  "description": "按词搜索笔记、对话、技能和原文段落。要找文献库条目用 pith_library_search。",
-  "details": "原文段落有本地向量索引时兼用语义检索，只有按词索引时也能找。总数受 limit 限制，各类轮流取命中，再按类列出。笔记、对话和技能用 pith_read，原文段落用 pith_read_source。",
+  "description": "在原文（文献库 PDF、书、Sources 里的网页和文件）和 Studio 的笔记、对话、技能里找。原文按意思和词找、重排过，每段开头是编号 [P123]。",
+  "details": "原文段落按意思（本机向量）和词找，本机服务不在时只按词，结果里说一声。总数受 limit 限制，各类轮流取命中，再按类列出。q 空着列出原文层里的材料。\n引用原文写段落编号，如 [P123]。笔记、对话和技能用 pith_read 读，原文段落用 pith_read_source 看上下文、整章、对照译文。找文献库条目用 pith_library_search。",
   "params": {
     "type": "object",
     "properties": {
       "q": {
         "type": "string",
-        "description": "搜索词"
+        "description": "要找什么：一句话或几个词；空着列出原文里的材料"
       },
       "kinds": {
         "type": "array",
@@ -42,7 +42,7 @@
       "q"
     ]
   },
-  "result": "各类命中、摘要和读取目标。原文另带材料编号、原文位置及有记录时的物理页码。",
+  "result": "各类命中、摘要和读取目标。原文每段开头是编号，另带材料编号、位置、物理页码和文献库 PDF 的编号；pages 是命中出自哪份 PDF 的哪一页。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -77,6 +77,9 @@
             },
             "via": {
               "type": "string"
+            },
+            "pdf": {
+              "type": "string"
             }
           },
           "required": [
@@ -86,6 +89,27 @@
             "snippet"
           ]
         }
+      },
+      "pages": {
+        "type": "array",
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      },
+      "pictures": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "mode": {
+        "type": "string"
+      },
+      "note": {
+        "type": "string"
       }
     },
     "required": [
@@ -137,6 +161,14 @@
       },
       "expect": {
         "contains": "[P1]"
+      }
+    },
+    {
+      "args": {
+        "q": ""
+      },
+      "expect": {
+        "contains": "材料"
       }
     }
   ]

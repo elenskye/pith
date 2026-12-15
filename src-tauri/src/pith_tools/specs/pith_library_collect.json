@@ -1,0 +1,100 @@
+{
+  "name": "pith_library_collect",
+  "title": "放进集合",
+  "description": "建集合、把条目放进集合、从集合里拿出来。collection 写集合的名字，没有就新建（parent 写上级集合的名字）；add 放进去，remove 拿出来。",
+  "details": "在 Pith 的对话里照站主设的权限：直接改（回答里留一行，能撤销），或先给站主一张改库卡、勾了哪几项改哪几项。别的客户端里直接改，不进 Pith 的撤销：先核对清楚再改。试不过（条目不在、字段不认）会说原因，什么都不改。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "collection": {
+        "type": "string",
+        "description": "集合的名字"
+      },
+      "parent": {
+        "type": "string",
+        "description": "新建时：上级集合的名字"
+      },
+      "add": {
+        "type": "array",
+        "items": {
+          "type": "integer"
+        },
+        "maxItems": 50,
+        "description": "放进去的条目号"
+      },
+      "remove": {
+        "type": "array",
+        "items": {
+          "type": "integer"
+        },
+        "maxItems": 50,
+        "description": "拿出来的条目号"
+      }
+    },
+    "required": [
+      "collection"
+    ]
+  },
+  "result": "做了哪几项：改的是谁、改哪、原来的、改成的。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "changed": {
+        "type": "integer"
+      },
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      }
+    },
+    "required": [
+      "changed",
+      "items"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "rejected",
+      "message": "没改。",
+      "hint": "照原因修正：条目号用 pith_library_search 给的，字段名照说明写。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "collection": "抽样方法",
+        "add": [
+          1
+        ]
+      },
+      "expect": {
+        "contains": "抽样方法"
+      }
+    }
+  ]
+}

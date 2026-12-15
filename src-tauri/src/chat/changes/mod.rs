@@ -24,7 +24,7 @@ use preset::{preset_conv, preset_now};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Op {
-    /// `by`：补全（`library_complete`）的来源标签（`lookup:<哪家>` / `pdf` / `rule`）；空的是 Agent 自己改的（记 `model`）
+    /// `by`：补全（`pith_library_complete`）的来源标签（`lookup:<哪家>` / `pdf` / `rule`）；空的是 Agent 自己改的（记 `model`）
     Field {
         item: i64,
         field: String,
@@ -90,10 +90,12 @@ fn text(input: &Value, key: &str) -> String {
 
 // ---------- 算计划 ----------
 
-/// 算出要改的每一项，在回滚的事务里试一遍：试不过交回原因（什么都不改）
+/// 算出要改的每一项，在回滚的事务里试一遍：试不过交回原因（什么都不改）。
+/// 对话（经 `harness::perms`）和 MCP（`pith_tools`）都从这里算；旧名（3.4.0 以前的 `library_tag` 这些）也认
 pub fn plan(d: &Doer, tool: &str, input: &Value) -> Result<Plan, String> {
+    let tool = perms::canonical(tool);
     let p = match tool {
-        "library_update" | "library_tag" | "library_collect" | "library_merge" | "library_trash" | "library_complete" => library::plan(d, tool, input)?,
+        t if crate::pith_tools::LIBRARY_WRITES.contains(&t) => library::plan(d, tool, input)?,
         "chat_preset" => preset::plan(d, input)?,
         _ => return Err(format!("{tool} 不是改库的工具。")),
     };
@@ -152,18 +154,17 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
         notes.push(format!("这几项在卡出来以后又改过，没做：{}。", skipped.join("、")));
     }
     let row_id = crate::common::new_uid()?;
-    let (undo, said): (Value, String) = match plan.tool.as_str() {
-        "library_update" | "library_tag" | "library_collect" | "library_merge" | "library_trash" | "library_complete" => library::apply(d, plan, &ops)?,
+    // 卡上存的旧名（3.4.0 以前出的卡）照新名做
+    let tool = perms::canonical(&plan.tool);
+    let (undo, said): (Value, String) = match tool {
+        t if crate::pith_tools::LIBRARY_WRITES.contains(&t) => library::apply(d, plan, &ops)?,
         "chat_preset" => preset::apply(d, &ops)?,
         t => return Err(format!("{t} 不是改库的工具。")),
     };
     let undoable = !undo.is_null();
-    let summary = match plan.tool.as_str() {
-        t if !undoable && t.starts_with("kb_") => format!("{} · 已经在了", perms::label(t)),
-        t => perms::summary(t, chosen.len()),
-    };
-    let row = Row { id: row_id, tool: plan.tool.clone(), summary, undone: false, undoable, undo };
-    let mut lines = vec![format!("{}：做了 {} 项。", perms::label(&plan.tool), chosen.len())];
+    let summary = perms::summary(tool, chosen.len());
+    let row = Row { id: row_id, tool: tool.to_string(), summary, undone: false, undoable, undo };
+    let mut lines = vec![format!("{}：做了 {} 项。", perms::label(tool), chosen.len())];
     for i in chosen.iter().take(20) {
         let ch = match (&i.before, &i.after) {
             (Some(b), Some(a)) => format!("{b} → {a}"),

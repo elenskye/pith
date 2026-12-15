@@ -4,7 +4,8 @@
 //!
 //! - **给哪些**：先看引擎给 Pith 的开关，再套 App 的规矩。清单按引擎分组（`plugin`）。**出新文件**的只给项目里的
 //!   主对话（2.0.0 第 6 期）：交回的文件 Pith 写进项目（默认换掉原文件，`save_as` 另存；原文件不在项目里的存进主文件夹），
-//!   改之前拍快照、能撤销；要「每次问」的（`pdf_redact`）先弹「允许 / 不要」。`web_search`、`web_papers`、`web_fetch`、`web_find` 留给 Pith 的「联网」插件。
+//!   改之前拍快照、能撤销；要「每次问」的（`pdf_redact`）先弹「允许 / 不要」。`web_search`、`web_papers`、`web_fetch`、`web_find` 让给 Pith 的 `pith_web_*`。
+//!   Pith 这一家给哪些只在 [`pith_offers`] 一处算：对话、MCP 列 Pith 这一家、「引擎工具」页都调它。
 //!   花钱的只给 Pith 会算钱的那一个（`pdf_mathpix`，过月上限），只在正式版给；引擎以后出的别的花钱工具
 //!   先不给，免得绕过月上限。`engine` 没装、太旧、读不出清单：对话里没有引擎工具（`Catalog::problem` 说为什么），
 //!   提示词里也不提它们（`has`）。清单里 Pith 读不懂的工具、和清单对不上的覆盖，只丢那一个。
@@ -37,7 +38,7 @@ pub const MIN_VERSION: &str = "1.3.0";
 pub const MAX_IMAGES: u64 = 8;
 /// 页图最长边（Claude 建议的上限）
 pub(crate) const MAX_SIDE: u64 = 1568;
-/// Pith 自己的「联网」插件在用的名字（盖住引擎同名或对应的工具）
+/// 让给 `pith_web_search`、`pith_web_fetch`、`pith_web_find` 的引擎工具（`web_papers` 是 `pith_web_search` 的 academic）
 const PITH_OWNED: [&str; 4] = ["web_fetch", "web_find", "web_search", "web_papers"];
 pub(crate) const MATHPIX: &str = "pdf_mathpix";
 pub(crate) const MATHPIX_QUOTE: &str = "pdf_mathpix_quote";
@@ -53,13 +54,14 @@ pub(crate) fn can_bill(name: &str, cost: &Cost, real: bool) -> bool {
     !matches!(cost, Cost::Metered { .. }) || (real && METERED.contains(&name))
 }
 
-/// Pith 对话在引擎开关之上再套的规矩。
-pub fn app_allows(name: &str, cost: &Cost, real: bool) -> bool {
-    !PITH_OWNED.contains(&name) && can_bill(name, cost, real)
+/// Pith 这一家能用哪个引擎工具（引擎开关之上再套的规矩；对话、MCP 列 Pith 这一家、「引擎工具」页共用这一处）：
+/// 让给 `pith_web_*` 的不给，花钱的只给会算钱的（正式版），Mathpix 要有报价工具。`quote_on`：清单里有 `pdf_mathpix_quote`
+pub fn pith_offers(name: &str, cost: &Cost, real: bool, quote_on: bool) -> bool {
+    !PITH_OWNED.contains(&name) && can_bill(name, cost, real) && (name != MATHPIX || quote_on)
 }
 
-const PDF_NOTE: &str = "file 写文献库里 PDF 的编号，如 PDF-12（library_search、library_item 给的）；Sources 里的本机 PDF 写 FILE-3（kb_search 给的）。";
-const FILE_NOTE: &str = "file 写 Sources 里本机文件的编号，如 FILE-3（kb_search、kb_read 给的）。";
+const PDF_NOTE: &str = "file 写文献库里 PDF 的编号，如 PDF-12（pith_library_search、pith_library_item 给的）；Sources 里的本机 PDF 写 FILE-3（pith_search 给的）。";
+const FILE_NOTE: &str = "file 写 Sources 里本机文件的编号，如 FILE-3（pith_search、pith_read_source 给的）。";
 
 /// 一次工具调用交回的：给模型看的文字、页图、出的新文件
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -135,9 +137,7 @@ impl Catalog {
         let mut o = Overrides::new();
         for t in &manifest.tools {
             let s = &t.spec;
-            if !app_allows(&s.name, &s.cost, real)
-                || (s.name == MATHPIX && manifest.get(MATHPIX_QUOTE).is_none())
-            {
+            if !pith_offers(&s.name, &s.cost, real, manifest.get(MATHPIX_QUOTE).is_some()) {
                 o.insert(s.name.clone(), Override { disabled: true, ..Default::default() });
                 continue;
             }
@@ -166,7 +166,7 @@ impl Catalog {
                     change.limits = Some(obj(json!({ "max_images": { "maximum": MAX_IMAGES }, "max_side": { "maximum": MAX_SIDE } })));
                 }
                 "pdf_render" => {
-                    change.description = Some(format!("看一页 PDF 原来的样子（页图）：图表、公式、版面、扫描页。page 是物理页码（kb_search、library_search 给的「物理第 N 页」）。{PDF_NOTE}"));
+                    change.description = Some(format!("看一页 PDF 原来的样子（页图）：图表、公式、版面、扫描页。page 是物理页码（pith_search、pith_library_search 给的「物理第 N 页」）。{PDF_NOTE}"));
                     change.defaults = Some(obj(json!({ "format": "jpeg", "max_side": MAX_SIDE })));
                     change.limits = Some(obj(json!({ "max_side": { "maximum": MAX_SIDE } })));
                 }
@@ -592,7 +592,7 @@ pub struct Scope {
 pub fn resolve(c: &rusqlite::Connection, paths: &crate::paths::DataPaths, scope: &Scope, id: &str) -> Result<PathBuf, String> {
     let bad = || {
         let project = if scope.files.is_some() { "，或者项目里的文件（相对主文件夹的路径）" } else { "" };
-        format!("file 要写文献库里 PDF 的编号（如 PDF-12，library_search 给的），或者 Sources 里本机文件的编号（如 FILE-3，kb_search 给的）{project}。")
+        format!("file 要写文献库里 PDF 的编号（如 PDF-12，pith_library_search 给的），或者 Sources 里本机文件的编号（如 FILE-3，pith_search 给的）{project}。")
     };
     let s = id.trim();
     if let Some(n) = s.strip_prefix("FILE-").or_else(|| s.strip_prefix("file-"))
@@ -731,14 +731,15 @@ mod tests {
     fn app_rules_keep_pith_names_and_allow_only_billable_paid_tools() {
         let paid = Cost::Metered { service: "Mathpix".into(), unit: "page".into(), usd_per_unit: 0.005 };
         for real in [false, true] {
-            assert!(!app_allows("web_fetch", &Cost::Free, real));
-            assert!(!app_allows("web_find", &Cost::Free, real));
-            assert!(!app_allows("web_search", &Cost::Free, real));
-            assert!(!app_allows("web_papers", &Cost::Free, real));
-            assert!(app_allows("web_extract", &Cost::Free, real));
-            assert_eq!(app_allows("pdf_mathpix", &paid, real), real);
-            assert!(!app_allows("web_search", &paid, real));
-            assert!(!app_allows("web_papers", &paid, real));
+            assert!(!pith_offers("web_fetch", &Cost::Free, real, true));
+            assert!(!pith_offers("web_find", &Cost::Free, real, true));
+            assert!(!pith_offers("web_search", &Cost::Free, real, true));
+            assert!(!pith_offers("web_papers", &Cost::Free, real, true));
+            assert!(pith_offers("web_extract", &Cost::Free, real, true));
+            assert_eq!(pith_offers("pdf_mathpix", &paid, real, true), real);
+            assert!(!pith_offers("pdf_mathpix", &paid, real, false), "没有报价工具不给 Mathpix");
+            assert!(!pith_offers("web_search", &paid, real, true));
+            assert!(!pith_offers("web_papers", &paid, real, true));
         }
     }
 
@@ -750,7 +751,7 @@ mod tests {
             let report = catalog.engine.as_ref().unwrap().callers(ledger.as_deref()).unwrap();
             // 引擎给 Pith 的默认开关（1.5.0 起网页只关 Tavily 那几个）叠上 Pith 自己的规矩
             let mut expected: Vec<_> = report.tools.iter().filter(|tool| {
-                tool.callers["pith"].default && app_allows(&tool.name, &tool.cost, real)
+                tool.callers["pith"].default && pith_offers(&tool.name, &tool.cost, real, true)
             }).map(|tool| tool.name.as_str()).collect();
             let mut actual: Vec<_> = catalog.tools.iter().map(Tool::name).collect();
             expected.sort_unstable();

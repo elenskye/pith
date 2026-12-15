@@ -9,13 +9,17 @@ import { FolderPlus, Merge, PencilLine, SlidersHorizontal, Tag, Trash2, Undo2, W
 import { api, type ChatChange } from "@/shared/ipc";
 import { useNav } from "@/app/nav";
 
+// 3.4.0 起改库的工具叫 pith_library_*；以前存下的回答里是旧名，照样认
+const LIBRARY: Record<string, LucideIcon> = {
+  update: PencilLine,
+  tag: Tag,
+  collect: FolderPlus,
+  merge: Merge,
+  trash: Trash2,
+  complete: WandSparkles,
+};
 const ICON: Record<string, LucideIcon> = {
-  library_update: PencilLine,
-  library_tag: Tag,
-  library_collect: FolderPlus,
-  library_merge: Merge,
-  library_trash: Trash2,
-  library_complete: WandSparkles,
+  ...Object.fromEntries(Object.entries(LIBRARY).flatMap(([k, v]) => [[`pith_library_${k}`, v], [`library_${k}`, v]])),
   chat_preset: SlidersHorizontal,
 };
 

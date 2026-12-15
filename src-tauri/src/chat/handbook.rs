@@ -60,10 +60,19 @@ pub struct ToolRef {
     pub effect: &'static str,
 }
 
-/// 一个工具的影响：固定的照 `TOOLS`（`writes`），引擎的照装好的清单（`writes`、按次计费的）
+/// 一个工具的影响：固定的照 `TOOLS`（`writes`），Pith 自有工具照它的清单（改东西、按次计费），引擎的照装好的清单（`writes`、按次计费的）
 fn effect_of(name: &str, engine: &crate::engines::Catalog) -> &'static str {
     if let Some(t) = TOOLS.iter().find(|t| t.name == name) {
         return if t.writes.is_some() { "write" } else { "read" };
+    }
+    if let Some(s) = crate::pith_tools::spec(name) {
+        return if crate::pith_tools::access::writes(s) {
+            "write"
+        } else if crate::pith_tools::access::paid(s) {
+            "paid"
+        } else {
+            "read"
+        };
     }
     match engine.tools.iter().find(|t| t.name() == name) {
         Some(t) if t.writes => "write",
@@ -126,13 +135,13 @@ pub struct SkillCard {
 /// 一站：（id, 名字, [(种类, id)]）
 type Stop = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
 
-/// 研究的循环五站：每站靠什么。tool 写 `TOOLS` 里的名字，feature 是 App 的一块（`engine` 引擎的读工具）。
+/// 研究的循环五站：每站靠什么。tool 写 `TOOLS` 或 Pith 自有工具的名字，feature 是 App 的一块（`engine` 引擎的读工具）。
 /// 「读」那一站另加装好的 `engine` 里读的工具（`*_read`）。「留」那一站等保存的工具接上再列
 const LOOP: [Stop; 5] = [
     ("ask", "问", &[("tool", "ask_user")]),
     ("split", "拆", &[("tool", "update_plan")]),
-    ("find", "找", &[("tool", "kb_search"), ("tool", "library_search")]),
-    ("read", "读", &[("tool", "kb_read"), ("feature", "engine")]),
+    ("find", "找", &[("tool", "pith_search"), ("tool", "pith_library_search")]),
+    ("read", "读", &[("tool", "pith_read_source"), ("feature", "engine")]),
     ("keep", "留", &[]),
 ];
 
@@ -159,13 +168,14 @@ fn skill_card(s: &Skill, origin: &str, project: Option<(&str, &str)>, manual: &[
     }
 }
 
-/// 自带的插件（顺序固定）：固定的工具照 `TOOLS`，引擎那几组照装好的 `engine` 清单
+/// 自带的插件（顺序固定）：固定的工具照 `TOOLS`，Pith 自有工具照 `plugin.json` 写的，引擎那几组照装好的 `engine` 清单
 fn plugin_cards(off: &[String], manual: &[String]) -> Vec<PluginCard> {
     let engine = crate::engines::catalog();
     plugins::builtin()
         .iter()
         .map(|p| {
             let fixed = TOOLS.iter().filter(|t| t.plugin == p.name).map(|t| tool_ref(t.name.into(), p.name.clone(), &engine));
+            let pith = p.tools.iter().filter(|n| crate::pith_tools::spec(n).is_some()).map(|n| tool_ref(n.clone(), p.name.clone(), &engine));
             let from_engine = engine.tools.iter().filter(|t| t.plugin == p.name && !TOOLS.iter().any(|f| f.name == t.name())).map(|t| tool_ref(t.name().into(), p.name.clone(), &engine));
             PluginCard {
                 name: p.name.clone(),
@@ -173,7 +183,7 @@ fn plugin_cards(off: &[String], manual: &[String]) -> Vec<PluginCard> {
                 icon: p.icon.clone(),
                 required: p.required,
                 enabled: !off.contains(&p.name),
-                tools: fixed.chain(from_engine).collect(),
+                tools: fixed.chain(pith).chain(from_engine).collect(),
                 skills: p.skills.iter().map(|s| s.name.clone()).collect(),
                 auto: p.skills.iter().all(|s| !manual.contains(&s.name)),
             }
@@ -193,7 +203,7 @@ fn from_db(c: &Connection, data: &Path) -> Result<(Handbook, Vec<crate::project:
             let mut out = Vec::new();
             for (kind, what) in uses.iter() {
                 let label = match *kind {
-                    "tool" => TOOLS.iter().find(|t| t.name == *what).map(|t| t.name.to_string()),
+                    "tool" => (TOOLS.iter().any(|t| t.name == *what) || crate::pith_tools::spec(what).is_some()).then(|| what.to_string()),
                     _ => Some(feature_label(what).to_string()),
                 };
                 // 清单里没有了的不列（说明书和实际用的是同一份）

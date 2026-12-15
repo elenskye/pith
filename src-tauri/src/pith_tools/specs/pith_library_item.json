@@ -1,0 +1,85 @@
+{
+  "name": "pith_library_item",
+  "title": "看条目",
+  "description": "看文献库里一个条目的详情：作者、日期、出处、DOI、ISBN、语言、标签、摘要、附件和笔记的数目、PDF 的编号。id 是 pith_library_search 给的条目号。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "条目号"
+      }
+    },
+    "required": [
+      "id"
+    ]
+  },
+  "result": "条目详情；PDF 的编号（如 PDF-12），pdf_read、pdf_find 用。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "integer"
+      },
+      "pdfs": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "id",
+      "pdfs"
+    ]
+  },
+  "errors": [
+    {
+      "kind": "invalid_args",
+      "message": "工具参数不合规。",
+      "hint": "请照清单修正参数后再调用。",
+      "retry": true
+    },
+    {
+      "kind": "not_found",
+      "message": "文献库里没有这个条目。",
+      "hint": "用 pith_library_search 找条目号。",
+      "retry": true
+    },
+    {
+      "kind": "failed",
+      "message": "Pith 暂时无法完成这项操作。",
+      "hint": "请用户检查 Studio、数据库或文件快照。",
+      "retry": false
+    }
+  ],
+  "cost": {
+    "kind": "free"
+  },
+  "confirm": {
+    "kind": "never"
+  },
+  "effects": {
+    "network": false,
+    "writes": "none"
+  },
+  "examples": [
+    {
+      "args": {
+        "id": 1
+      },
+      "expect": {
+        "contains": "抽样手册"
+      }
+    },
+    {
+      "args": {
+        "id": 999
+      },
+      "expect": {
+        "error": "not_found"
+      }
+    }
+  ]
+}

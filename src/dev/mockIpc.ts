@@ -596,9 +596,20 @@ const pithToolRows: PithToolsMatrix["tools"] = ([
   ["pith_format_spec", "排版规范", 0],
   ["pith_format_plan", "排版计划", 0],
   ["pith_format_apply", "应用排版", 0],
+  ["pith_library_item", "看条目", 0],
+  ["pith_web_search", "联网搜", 0],
+  ["pith_web_fetch", "取网页", 0],
+  ["pith_web_find", "在网页里找", 0],
+  ["pith_library_update", "改条目", 0],
+  ["pith_library_tag", "加减标签", 0],
+  ["pith_library_collect", "放进集合", 0],
+  ["pith_library_merge", "合并重复", 0],
+  ["pith_library_trash", "移进回收站", 0],
+  ["pith_library_complete", "补全条目", 0],
 ] as const).map(([name, title, calls]) => ({
-  name, title, paid: false,
-  cells: pithToolFamilies.map(({ slug }) => ({ family: slug, enabled: true, calls: slug === "claude" ? calls : 0 })),
+  name, title, paid: name === "pith_web_search",
+  // 外部默认关：花钱的搜、改文献库的（后端 pith_tools::access）
+  cells: pithToolFamilies.map(({ slug }) => ({ family: slug, enabled: name !== "pith_web_search" && !/^pith_library_(?:update|tag|collect|merge|trash|complete)$/.test(name), calls: slug === "claude" ? calls : 0 })),
 }));
 const pithToolsMatrix = (): PithToolsMatrix => ({
   families: pithToolFamilies.map((family) => ({ ...family })),

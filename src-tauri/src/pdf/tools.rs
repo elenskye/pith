@@ -1,8 +1,8 @@
 //! 文献库 PDF 在对话里的编号和权限。模型用的 `pdf_*` 工具 2.0.0 起走装好的
-//! `engine` 命令（`crate::engines`）；这里只剩编号、哪些 PDF 能给模型读，和程序自己画的页图（`kb_search` 命中 PDF 的
+//! `engine` 命令（`crate::engines`）；这里只剩编号、哪些 PDF 能给模型读，和程序自己画的页图（`pith_search` 命中 PDF 的
 //! 段落自动附那几页，程序自己调的照旧直接用 engine-pdf 的库）。
 //!
-//! - **文件**：模型写 `PDF-12`（12 是附件号，`library_search`、`library_item` 给的）；只放行文献库里不在回收站、文件在的 PDF。
+//! - **文件**：模型写 `PDF-12`（12 是附件号，`pith_library_search`、`pith_library_item` 给的）；只放行文献库里不在回收站、文件在的 PDF。
 //!   Sources 里的本机 PDF 写 `FILE-3`，走 `kb::files::tool_file`（`engines::resolve`）。
 
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ pub fn file_id(attachment_id: i64) -> String {
     format!("PDF-{attachment_id}")
 }
 
-/// 程序自己画一页的页图（`kb_search` 命中 PDF 的段落附那几页）：存成文件，标上「PDF-12 第 3 页」
+/// 程序自己画一页的页图（`pith_search` 命中 PDF 的段落附那几页）：存成文件，标上「PDF-12 第 3 页」
 pub fn page_image(path: &Path, page: i64, label: &str, images: &Path) -> Result<crate::gateway::images::Image, String> {
     let files = OneFile(path.to_path_buf());
     let cancel = Cancel::new();
