@@ -546,205 +546,6 @@ export type AgentStatus = {
   monthSpentUsd: number;
 };
 
-/** 发送前的费用估计。typicalUsd：一般情况；maxUsd：最坏情况；withinBudget：最坏情况也不超月度上限 */
-export type AgentEstimate = {
-  model: string;
-  /** 发给哪个接口（排版经预设发） */
-  provider: string;
-  inputTokens: number;
-  typicalUsd: number;
-  maxUsd: number;
-  budgetUsd: number;
-  monthSpentUsd: number;
-  withinBudget: boolean;
-};
-
-/** 模型调用进行中的进度（事件 agent-progress） */
-export type AgentProgress = { thinkingChars: number; outputChars: number };
-
-/** label：R1、R2……要求的出处用它指文档 */
-export type FormatDocInfo = { label: string; name: string; chars: number };
-
-/** 确定度：明文 / 只在模板 / 推断 / 未规定 */
-export type FormatCertainty = "explicit" | "template" | "inferred" | "unspecified";
-/** 处理方式：自动应用 / 要改内容或结构（这一版不做）/ 只检查 / 不动 */
-export type FormatHandling = "auto" | "structure" | "check" | "keep";
-
-/** verified：摘录在原文里原样找到了（Rust 核对） */
-export type FormatSource = { doc: string; section: string; quote: string; verified: boolean };
-/** error：值读不懂（不进规范） */
-export type FormatSetting = { target: string; prop: string; value: string; error: string | null };
-export type FormatSettingPatch = { target: string; prop: string; value: string };
-export type FormatCheckKind = "abstract_zh_chars" | "keywords_count" | "references_count" | "caption_by_chapter";
-export type FormatCheckSpec = { kind: FormatCheckKind; min: number | null; max: number | null };
-
-export type FormatRequirement = {
-  id: string;
-  group: string;
-  text: string;
-  sources: FormatSource[];
-  certainty: FormatCertainty;
-  handling: FormatHandling;
-  note: string;
-  settings: FormatSetting[];
-  check: FormatCheckSpec | null;
-  /** 关掉的「自动」要求不进规范 */
-  enabled: boolean;
-};
-
-/** 规范里的一个值和它的来历。requirement 为 null = 排版程序的默认做法 */
-export type FormatSpecLine = {
-  target: string;
-  prop: string;
-  targetLabel: string;
-  propLabel: string;
-  value: string;
-  /** null = 排版程序的默认做法（规范没规定、但清掉手动格式后必须有确定值的地方） */
-  requirement: string | null;
-  certainty: FormatCertainty | null;
-  /** 默认做法的理由 */
-  note: string | null;
-};
-
-/** spec：交给排版器的规范（界面不用它的内容） */
-export type FormatAssembled = { spec: unknown; lines: FormatSpecLine[]; problems: string[] };
-
-/** brief：结构和片段；full：全文 */
-export type FormatMode = "brief" | "full";
-
-/** state：none 还没排 | delivered 已写出 | blocked 保真校验没过 */
-export type FormatRunSummary = {
-  id: string;
-  thesisName: string;
-  thesisPath: string;
-  createdAt: string;
-  mode: FormatMode;
-  mock: boolean;
-  costUsd: number;
-  state: "none" | "delivered" | "blocked";
-};
-
-/** docs：文件名；requirements、runs：条数 */
-export type FormatRulesetSummary = { id: string; name: string; createdAt: string; mock: boolean; docs: string[]; requirements: number; runs: number };
-
-export type FormatRulesetView = {
-  id: string;
-  name: string;
-  createdAt: string;
-  mock: boolean;
-  docs: FormatDocInfo[];
-  requirements: FormatRequirement[];
-  /** 读回模型输出时改正、丢掉的地方 */
-  problems: string[];
-  call: AgentCall | null;
-  assembled: FormatAssembled;
-  runs: FormatRunSummary[];
-};
-
-/** to / style 的取值：normal、heading 1…heading 4、caption、bibliography */
-export type FormatStyleMapping = { from: string; to: string; reason: string; enabled: boolean };
-/** maxChars：0 = 不限制 */
-export type FormatRule = { pattern: string; maxChars: number; style: string; reason: string; enabled: boolean };
-/** section 从 1 开始数 */
-export type FormatProtect = { section: number; reason: string; enabled: boolean };
-export type FormatObservation = { text: string; paragraphs: number[] };
-
-/** 分界点：段落编号（从 1 起）+ 那一段开头的文字（Rust 用它核对文档没变） */
-export type FormatAnchor = { paragraph: number; text: string };
-/** 分区：前置部分（摘要）、正文、正文之后各从哪段开始；duplex = 双面印制 */
-export type FormatLayout = {
-  frontStart: FormatAnchor | null;
-  bodyStart: FormatAnchor | null;
-  backStart: FormatAnchor | null;
-  reason: string;
-  duplex: boolean;
-  /** 单面 / 双面的默认值是怎么来的 */
-  duplexNote: string;
-};
-/** table：文档里第几个表格（从 1 起） */
-export type FormatTableSkip = { table: number; reason: string; enabled: boolean };
-/** state：three_line 会排成三线表 | skipped 计划里说不排（可以改）| auto 程序自己跳过（不能改，why 是原因） */
-export type FormatTable = { index: number; rows: number; cols: number; paragraph: number; firstRow: string; state: "three_line" | "skipped" | "auto"; why: string | null };
-
-export type FormatDraft = {
-  summary: string;
-  styleMap: FormatStyleMapping[];
-  paragraphRules: FormatRule[];
-  protectSections: FormatProtect[];
-  layout: FormatLayout;
-  skipTables: FormatTableSkip[];
-  observations: FormatObservation[];
-  /** 模型给的计划里核对不过、被丢掉的项 */
-  problems: string[];
-};
-
-/** ok：true 符合 | false 不符合 | null 需人工核对 */
-export type FormatCheckLine = { requirement: string; text: string; ok: boolean | null; value: string; detail: string };
-
-export type FormatRunResult = {
-  appliedAt: string;
-  /** 保真校验通过并写出了文件 */
-  delivered: boolean;
-  outputPath: string | null;
-  reportPath: string | null;
-  reportMd: string;
-  fidelityProblems: number;
-  specChecks: number;
-  specFailed: number;
-  checks: FormatCheckLine[];
-};
-
-export type FormatRun = {
-  id: string;
-  rulesetId: string;
-  createdAt: string;
-  thesisPath: string;
-  thesisName: string;
-  thesisSha256: string;
-  mode: FormatMode;
-  mock: boolean;
-  /** 发给模型的论文原文字数 */
-  sentChars: number;
-  draft: FormatDraft;
-  call: AgentCall | null;
-  result: FormatRunResult | null;
-};
-
-/** 计划会改到的一批段落。how：rule 文字规则 | style 样式映射；from 是小写的样式名 */
-export type FormatHit = { label: string; from: string; to: string; how: string; count: number; samples: string[] };
-export type FormatSection = { index: number; paragraphs: number; chars: number; opening: string[] };
-
-/** Run 的字段与预览平铺在一起（Rust 的 serde flatten）。thesisProblem：论文读不到 / 变了，预览算不出来的原因 */
-export type FormatRunView = FormatRun & {
-  hits: FormatHit[];
-  sections: FormatSection[];
-  styles: string[];
-  /** 规范里有要分区处理的要求（页眉、页码、奇数页起）/ 要三线表：界面据此显示「版式」那几块 */
-  needsZones: boolean;
-  threeLine: boolean;
-  /** 可以当分界点的段落（一级标题） */
-  anchors: FormatAnchor[];
-  tables: FormatTable[];
-  thesisProblem: string | null;
-};
-
-export type FormatExtractPreview = { ticket: number; docs: FormatDocInfo[]; estimate: AgentEstimate; mock: boolean; hasKey: boolean };
-
-/** totalChars：论文正文总字数；sentChars：这种方式会发出去的字数 */
-export type FormatPlanPreview = {
-  ticket: number;
-  rulesetId: string;
-  path: string;
-  thesisName: string;
-  mode: FormatMode;
-  paragraphs: number;
-  totalChars: number;
-  sentChars: number;
-  estimate: AgentEstimate;
-  mock: boolean;
-  hasKey: boolean;
-};
-
 // ---------- 文本层：解析好的书（Rust：src-tauri/src/concept/、crates/concept-engine） ----------
 
 export type ConceptRole = "body" | "heading" | "sidenote" | "note" | "guide" | "matter";
@@ -971,8 +772,8 @@ export type ModelDef = {
   off?: string | null;
 };
 export type ModelItemView = { id: string; label: string; def: ModelDef; ready: boolean; presets: string[] };
-/** 用在哪的格子：对话、导入文献库和 Word 排版 */
-export type PresetSlot = "chat" | "import" | "format";
+/** 用在哪的格子：对话和导入文献库 */
+export type PresetSlot = "chat" | "import";
 export type Preset = { id: string; name: string; model: string; think: boolean; effort: string | null; note: string };
 export type PresetView = Preset & {
   modelLabel: string;
@@ -1037,8 +838,8 @@ export type UsageSummary = {
 
 // ---------- 对话、提示词、原文层（1.1.0 起回答是 Agent 循环，src-tauri/src/harness/） ----------
 
-/** 技能：对话里点名用（/），跑的还是原来的那套流程 */
-export type SkillId = "format";
+/** 历史对话可能留下的技能标识 */
+export type SkillId = string;
 
 export type ChatSummary = {
   uid: string;
@@ -1608,7 +1409,7 @@ export const api = {
   citeRendererReady: () => invoke<void>("cite_renderer_ready"),
   citeRenderDone: (id: number, result: Rendered | null, error: string | null) => invoke<void>("cite_render_done", { id, result, error }),
   citeStyleSource: (id: string) => invoke<{ xml: string; lang: string | null }>("cite_style_source", { id }),
-  /** 排版 Agent：状态、密钥、月度上限 */
+  /** Agent 状态、月度上限 */
   agentStatus: () => invoke<AgentStatus>("agent_status"),
   agentBudgetSet: (usd: number) => invoke<AgentStatus>("agent_budget_set", { usd }),
   // 模型和用量（1.1.0）
@@ -1649,26 +1450,6 @@ export const api = {
   pluginAuto: (name: string, auto: boolean) => invoke<Handbook>("plugin_auto", { name, auto }),
   /** 站主的一个技能「自己决定用」开、关 */
   skillAuto: (name: string, auto: boolean) => invoke<Handbook>("skill_auto", { name, auto }),
-  formatRulesetsList: () => invoke<FormatRulesetSummary[]>("format_rulesets_list"),
-  formatRulesetGet: (id: string) => invoke<FormatRulesetView>("format_ruleset_get", { id }),
-  formatRulesetDelete: (id: string) => invoke<void>("format_ruleset_delete", { id }),
-  formatRulesetRename: (id: string, name: string) => invoke<FormatRulesetView>("format_ruleset_rename", { id, name }),
-  /** prepare 不联网：读入文件，算出要发什么、大概多少钱；用户确认后拿 ticket 调 run（联网） */
-  formatExtractPrepare: (paths: string[]) => invoke<FormatExtractPreview>("format_extract_prepare", { paths }),
-  formatExtractRun: (ticket: number) => invoke<FormatRulesetView>("format_extract_run", { ticket }),
-  formatRequirementSet: (rulesetId: string, requirementId: string, patch: { enabled?: boolean; settings?: FormatSettingPatch[] }) =>
-    invoke<FormatRulesetView>("format_requirement_set", { rulesetId, requirementId, ...patch }),
-  /** 发送方式用设置里的默认值；给了 mode 就用给的 */
-  formatPlanPrepare: (rulesetId: string, path: string, mode?: FormatMode) => invoke<FormatPlanPreview>("format_plan_prepare", { rulesetId, path, mode }),
-  formatPlanRun: (ticket: number) => invoke<FormatRunView>("format_plan_run", { ticket }),
-  formatRunGet: (rulesetId: string, runId: string) => invoke<FormatRunView>("format_run_get", { rulesetId, runId }),
-  formatRunDelete: (rulesetId: string, runId: string) => invoke<void>("format_run_delete", { rulesetId, runId }),
-  /** 改计划（传整个 draft）；之前的排版结果作废 */
-  formatPlanUpdate: (rulesetId: string, runId: string, draft: FormatDraft) => invoke<FormatRunView>("format_plan_update", { rulesetId, runId, draft }),
-  /** 确定性排版，不联网 */
-  formatApply: (rulesetId: string, runId: string) => invoke<FormatRunView>("format_apply", { rulesetId, runId }),
-  /** 停止进行中的模型调用 */
-  formatCancel: () => invoke<void>("format_cancel"),
   /** 解析成文本的设置（PDF 页数上限、Mathpix 的接口地址） */
   conceptTextSettings: () => invoke<ConceptTextSettingsView>("concept_text_settings"),
   conceptTextSettingsSet: (settings: ConceptTextSettings) => invoke<ConceptTextSettingsView>("concept_text_settings_set", { settings }),

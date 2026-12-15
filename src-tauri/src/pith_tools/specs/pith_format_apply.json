@@ -1,0 +1,47 @@
+{
+  "name": "pith_format_apply",
+  "title": "应用排版",
+  "description": "按已保存的排版计划对论文副本应用规范并独立校验，通过后在论文旁写出新文件和报告。",
+  "details": "只改副本、不改原稿、不覆盖已有文件。论文在出计划之后改过会退回（「论文改过了，重新出计划。」）。独立保真校验不通过不会写出文件。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "plan": { "type": "string", "description": "pith_format_plan(save) 交回的计划编号" }
+    },
+    "required": ["plan"]
+  },
+  "result": "新 Word 文件和详细报告相对 Studio 的路径、保真和规范核对计数、只检查项统计和白话摘要。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "delivered": { "type": "boolean" },
+      "outputPath": { "type": "string" },
+      "reportPath": { "type": "string" },
+      "fidelityProblems": { "type": "integer" },
+      "specChecks": { "type": "integer" },
+      "specFailed": { "type": "integer" },
+      "checks": { "type": "array", "items": { "type": "object" } },
+      "summary": { "type": "string" }
+    },
+    "required": ["delivered", "fidelityProblems", "specChecks", "specFailed", "checks", "summary"]
+  },
+  "errors": [
+    { "kind": "invalid_args", "message": "应用排版参数不合规。", "hint": "请核对计划编号 plan。", "retry": true },
+    { "kind": "not_found", "message": "找不到排版计划、论文或规范。", "hint": "请核对计划编号或重新出计划。", "retry": true },
+    { "kind": "rejected", "message": "未应用排版。", "hint": "若论文已改动请重新出计划，若保真校验未过请查看原因。", "retry": true },
+    { "kind": "failed", "message": "应用排版失败。", "hint": "请检查目录权限与文件状态。", "retry": false }
+  ],
+  "cost": { "kind": "free" },
+  "confirm": { "kind": "never" },
+  "effects": { "network": false, "writes": "new_bytes" },
+  "examples": [
+    {
+      "args": { "plan": "01ARZ3NDEKTSV4RRFFQ69G5FAV" },
+      "expect": { "contains": "已完成排版", "data": { "delivered": true } }
+    },
+    {
+      "args": { "plan": "01ARZ3NDEKTSV4RRFFQ69G5FA0" },
+      "expect": { "error": "not_found" }
+    }
+  ]
+}

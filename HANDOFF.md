@@ -4,52 +4,45 @@
 
 ## 现在（2026-12-15）
 
-**3.3.0 第 1、2 期做完了**（Opus 会话；正式版还是 3.2.0，这两期不装）。第 1 期「按章存稿和排版」、第 2 期「模板技能」都已提交。按你说的分工：第 1 期 Codex 写、我审；第 2 期 Codex 写到一半额度用完，Opus 子代理接了一下就照你的话停了，剩下的交 AGY（Gemini 4 Neon，High）做完；最后我自己审、借真 Word 看样本、修两处、跑全量检查。
+**3.3.0 第 1、2、3 期做完了**（Opus 会话；正式版还是 3.2.0，这几期不装）。第 1 期「按章存稿和排版」（`bec4844`）、第 2 期「模板技能」（`a6589a2`）的内容见 `docs/decisions/report.md` 和 git 里上一版 HANDOFF。第 3 期由 AGY（Gemini 4 Neon，High）写，我审、修两处、跑真论文、借真 Word 看。这一轮还按你说的整理了 `local/`（`78584a8`）。
 
-### 这两期做了什么
+### 第 3 期：排版插件
 
-**第 1 期：按章存稿和排版**（`bec4844`）
-
-- `Studio/Reports/<名>/`：`大纲.md`（YAML 头写题目和封面字段；正文是按顺序的章节链接，`- 目录` 放目录，链到 `参考文献.md` 的那项放参考文献）、一章一个 `.md`、`参考文献.md`（每条 `[@key] 著录`）、`images/`。没有大纲时按文件名自然排序。
-- 新的 Pith 工具 `pith_report_typeset`（只收 `folder`、`template`）：动手前一次查完引用缺失、图片路径和格式、图片不独占一段、标题跳级、章节链接、模板；有一处就整个退回、不写文件，问题带文件和行号（MCP 的文字结果里逐条列出）。没问题就交 engine-word 照模板生成，另存 `<名>-vN.docx`（硬链接落盘，不覆盖，v7 之后是 v8）。
-- 引用：`[@key]`、`[@a; @b]`、`[@key, 12]` 排成 GB/T 7714 顺序编码 `[1]`、`[1,2]`、`[1-3]`、`[2]12`；模板的自定义属性 `PithCite=sup` 时上标；没被引的条目排在后面、只提醒。
-- 脉页上的报告点能「打开成稿」（最新一版 Word，`reports_open_latest`；还没排过时一句「还没排过。」）。
-- 代码：`src-tauri/src/reports/{mod,layout,cite,tests}.rs`、`pith_tools/{reports,mcp}.rs`、`specs/pith_report_typeset.json`；前端 `ipc.ts`、`MaiScreen.tsx`、`mockIpc.ts`；直接依赖加 `pulldown-cmark`（`THIRD_PARTY.md`）。
-
-**第 2 期：模板技能**（这一轮的提交）
-
-- 两套原生模板由 `pith-word` 确定性生成（`crates/pith-word/src/report/templates.rs`），启动时、排版前、列模板前种进 `Studio/Skills/pith-thesis/毕业论文.dotx`、`Skills/pith-survey/事实调研.dotx`，带各自的 `SKILL.md`；被改了就恢复，权限 0444；不跟软链接。设置里、`pith_save_skill` 都改不了、删不了这两个技能（「原生模板的技能改不了。」）。
-  - **毕业论文**（通用国标式，你 12-15 定）：A4、宋体小四、1.5 倍行距、首行缩进两字；章标题黑体三号居中、另起一页；页眉是所在章名（`STYLEREF`）、页脚页码；引用上标。**模板里带封面和原创性声明**（你定），字段从大纲 YAML 头填（学校、学位、题目、英文题目、作者、学号、学院、专业、导师、日期），没填的留空、结果里提醒。
-  - **事实调研**（简洁报告，你定）：五号字、标题左对齐带一道细线、一级标题深蓝；页眉右侧是报告标题；引用不上标。
-- 封面拼接在 Pith 里做（`crates/pith-word/src/report/front.rs`：拷关系和图片、避开编号冲突、前置页那一节去掉页眉页脚），没改引擎。前置页不出页眉页码，正文页码从 1 起。
-- 新的 Pith 工具 `pith_report_templates`：`list` 列模板（原生版本、派生来源、过期、损坏）；`derive` 把 Studio 里改好的 `.docx`/`.dotx` 登记成 `<原生名>-<名字>`（如 `毕业论文-某大学`），记下原生名和版本（自定义属性 `PithBase`、`PithBaseVersion`），放进原生那个技能文件夹，同名不覆盖。原生升级后用派生排版时结果里提醒「过期」。
-- 这一轮我自己改的两处（借真 Word 看样本时发现的）：表格格子里的字带了正文的首行缩进 → 模板加「表格文字」样式（不缩进、单倍行距）；中文后面写引用顺手空的一格排出来是「设计 [1]」 → 去掉（西文后面的空格留着），写进 `docs/decisions/report.md`。
-- 文档：新的 `docs/decisions/report.md`（为什么这样定：按章存稿、引用写法和编号、一次查完再退回、硬链接存版本、原生模板确定性生成且只读、派生和自定义属性、封面在 Pith 里拼、前置页不出页眉页码），`docs/decisions/README.md` 加一行。
+- 照学校规范排版从单独的一页流程改成对话里的插件「排版」（`format`，图标是方案 pith 1.12.0 新画的裁切线那枚）：三个工具 `format_spec`（读规范原文、存、列、取、改一条、删）、`format_plan`（读论文结构，或按段号取全文；存计划交回编号）、`format_apply`（核对论文没改过，写新文件）；插件里三份技能 extract / plan / apply 教模型怎么走。MCP 上是 `pith_format_spec`、`pith_format_plan`、`pith_format_apply`（默认开，免费），外部 Agent 另有技能 `pith-format`。
+- 你 12-15 定的三条：**只确认推断项**（存规范时有推断项才出一张改库卡，一条一个勾；没勾的存成不启用；MCP 用参数 `confirmed`）；**规范存 Studio**（`Skills/pith-format/规范/<名>.json`，`SKILL.md` 是自带的、只读、改了启动时恢复）；**先结构，不够再全文**。
+- 计划存 `数据目录/format/plans/`；旧版 `数据目录/format/` 里的规范启动时搬一次（留 `.migrated`），旧的运行记录不搬。
+- 代码：新模块 `src-tauri/src/format/{mod,extract,planner,apply,store,tools,tests}.rs`（提炼、计划、应用的确定性部分从 `agent/` 挪过来）、`pith_tools/format.rs`、三份 spec、`pith_tools/skills/pith-format.md`、`defaults/plugins/format/`；对话里的路径解析在 `chat/env.rs` 的 `format_tool`（认 `FILE-n`、`PDF-n`、项目文件、Studio 里的文件、这段对话里允许过的路径）。前端 `src/format/` 里共用的几个小件挪成 `src/shared/parts.tsx`。
+- 我审时改的两处：
+  - 论文是 Pith 存的副本（数据目录里、`Sources/`、`Library/`、`.pith/`）时，新文件原来会写进存原件的地方 → 改成写进 `Studio/Projects/排版/`（`format::tools::out_dir`，加了测试）。
+  - 插件图标从借 `word` 换成自己的 `format`（同步了方案 pith 1.12.0，你 12-15 点头）。
 
 ### 自己定了什么
 
-- 两件报告工具这一期就进了 Pith 工具清单和两个 MCP 口（简报排在第 5 期）：不进的话外部 Agent 没法照技能排版，第 5 期只剩修订和出口的事。默认开关跟别的写文件的 Pith 工具一样。
-- 引用写 `[@key]`（不是 `[P12]` 这类对话里的编号），著录由 Agent 照 GB/T 7714 写、程序只编号。
-- 图片必须单独一段；收 PNG、JPEG、GIF；宽超过 425pt 等比缩。
-- 封面拼接放在 Pith（`pith-word`），不等引擎加功能（这一版「不另等引擎」）。
-- 原生模板每次启动都核对恢复；派生名限 60 字、必须「<原生名>-」开头、不带首尾空格。
-- 大纲 YAML 头里 `title` 和 `题目` 互通（只写一个也能填封面）。
+- 权限：`format_spec` 在设置的权限表里是「问」（存规范时只有推断项才真的出卡）、`format_plan`、`format_apply` 是「自动」；三个都算改项目里的文件、不进撤销（应用不改原文件，新文件自己删）。
+- 推断项全不勾、点确认：照样存，推断项全部不启用；点取消才不存。
+- `format_spec` 的 `set`（改一条要求的开关或值）不出卡：模型照你在对话里说的改。
+- 应用前论文的 SHA-256 和出计划时不一样就退回，让模型重出计划。
 
 ### 留给审核看的
 
-- **真 Word 已经看过的**：两份样本借本机 Word 导出页图，逐页看过。毕业论文 9 页：封面、声明（无页眉页码）、摘要从第 1 页起、页眉是章名、目录带点线和页码、章另起一页、图和图题、上标引用、参考文献；声明和摘要之间没有多出空白页。事实调研 1 页：标题、细线、表格、引用、页眉是报告标题。**都没弹修复**（自动化打开时有几次 60 秒超时，同一份文件重试能开；Word 里卡着的临时副本关掉以后就好，不是文件的问题）。
-- **没走到的**：在 Word 里按 F9 更新目录和域会不会弹提示；中文版 Word 认不认 `STYLEREF "Title"`（这台 Word 认，页图里页眉对）；真模型、真外部 Agent 经 MCP 排一份（第 5 期的标志，这两期只用单元测试和脚本测过 MCP）；`derive` 只在测试里用合成的 Word 走过，没拿真学校模板走。
-- 样本在 `local/tmp/p2-samples/`（不进 Git），重出：`cd src-tauri && cargo test --lib -- reports::tests::reports_export_p2_samples --ignored --exact`。
-- **替掉了什么旧东西**：没有（`/format` 那一套第 3 期才收）。
+- **真论文走过的**：`local/samples/real-thesis/` 的重庆大学规范（三份 .doc，14 条要求、逐字摘录都在原文里找到）加同一篇论文的草稿、终稿，三步走完（`format::tests::real_thesis_format_flow`，不花钱）；两份结果借本机 Word 导出页图（38 页、46 页），**没弹修复**，目录页看过。规范核对各有 1 项「分区」不符：测试里的计划是从旧格式转过来的，没写正文从哪段起，不是排版器的毛病；真模型出的计划会写。
+- **没走到的**：真模型在对话里走三步、出推断项的改库卡（这一期只有单元测试和脚本）；外部 Agent 经 MCP 走一次（简报的标志，留到审核在真客户端上走）；卡片弹着时关掉 App 再开会怎样（照对话通用的恢复走，没单独测）。
+- Neon 留的：去掉 `agent/claude.rs` 后，`agent/usage.rs` 的旧计价函数和 `gateway/catalog.rs` 的 `price_of` 只剩测试在用，标了 `#[cfg(test)]`，审核时可以连测试一起删；`src/styles/` 里可能还有只给旧排版页用的样式类。
+- **替掉了什么旧东西、删了没有**：都删了。单独的排版页（`src/format/` 七个文件）、`FormatHost`、十四条 `format_*` 命令、`agent/{apply,claude,extract,planner,store,tests}.rs`、`gateway/port.rs`、`src/dev/mockAgent.ts`、模型预设里「Word 排版」那一格（旧配置里的 `format` 键读的时候忽略）、设置键 `agent.send_mode`（不再读）。`pith-word` 的去控制字符那几行引文还在用，留着。`agent/` 只剩全 App 共用的用量账本和钥匙串。
+
+### `local/` 整理（`78584a8`）
+
+- 从约 1.5 GB 到 145 MB。真样本归到 `local/samples/{real-thesis,xmind,books,intake,pdf,scan,word}`，每个文件夹是什么见 `local/README.md`；测试和文档里的路径一起改了。
+- 12 个旧验收目录和旧截图挪进了废纸篓的 `pith-local-2026-12-15`（没直接删，要找回就拖回来）。
 
 ## 测试
 
-2026-12-15，第 2 期全部改完以后：
+2026-12-15，第 3 期全部改完以后：
 
-- `pnpm check`：全过（tsc；前端 170 个；Rust 主包 803 过、0 失败、34 忽略；`pith-word` 23 + 18 + 3；Word 插件 29 个）。
+- `pnpm check`：全过（tsc；前端 170 个；Rust 主包 789 过、0 失败、29 忽略，比上一期少的是删掉的旧排版测试；Word 插件 29 个）。
 - `cargo clippy --workspace --all-targets -- -D warnings`：0 警告。
-- `reports::tests::reports_export_p2_samples`（手动）：过，两份样本借本机 Word 打开看过（上一节）。
-- 第 1 期提交前：同样全过（Rust 主包 799 过），`?mock` 脉页报告点能点开。
+- `format::tests::real_thesis_format_flow`（手动，`--ignored`）：过，两份结果借本机 Word 打开看过。
+- `real_scan_marks`（`PITH_SCAN_DIR=../local/samples/scan PITH_SCAN_ATTACHMENT=39 PITH_SCAN_PAGES=12`）、`real_xmind_round_trip`：挪样本后都过。
 - 花费：$0。
 
 ## 已知的、没做的
@@ -85,7 +78,7 @@
 - **Studio**：阅读器另存副本时，外层事务失败会留一个没人认的文件；换了 Studio 位置要重开 Pith，本机服务才指过去。
 - **界面小事**：找不到本机模型时，设置 › 检索 里同一句提示出现两次；`.pl-card` 这些还没换成 Design System 的 `pith-tile`（四个组件待批）；本机转的 PDF 分段粗。
 - **引擎工具的说明长度**：接了调用方开关以后，没重新量请求里工具说明的长度。
-- **Word**：`/format` 还是单独的一套页面流程（3.3.0 第 3 期做成插件时一起）；Word 开着的改动卡只在这一回里等，卡换成「先关 Word」时勾的状态回到全勾，锁文件只认 `~$`，没在真 Word 上走过。
+- **Word**：Word 开着的改动卡只在这一回里等，卡换成「先关 Word」时勾的状态回到全勾，锁文件只认 `~$`，没在真 Word 上走过。
 - **引用编号**：紧挨在英文字母、数字后面的 `[3]`（`GDP[3]`）不当引用；表格文件变了重种，旧回答指着旧块的页边注显示「原文不在了」；表格超过 2 万行只种前面的。
 - **文献入库**：网址只认里面的 DOI、arXiv 号，不取网页；不读 XMP；补全默认直接改（能撤）；用「先写新文件再替换」存标注的软件，盯着的文件夹会再收一次；入库只收 PDF。
 - **对话**：对话里只能读给过的网址，不能搜（3.4.0 来）；最近 3 次工具结果本身就过台阶的收不下去；跨支时「撤销这一回」只认这一支最近的一回；`@` 读回来最多 24000 字。
@@ -100,16 +93,15 @@
   - 文本框有焦点时，脚本的瞬时点击只让它失焦；点按钮要「按下、等 0.3 秒、松开」。
   - 屏幕一锁就点不了窗口（截图还能截）；全屏接管要人在电脑前点确认。不占屏幕的后台方式点不了下拉和右键菜单。
   - `?mock` 看不出的三类：路径和名字的编码（中文导图名的图）、落盘的先后（⌘Q）、组件挂上的先后（看全时格式栏还没在）。
-- 子代理：12-15 起重活交 AGY（`Studio/CLI/bin/agy`，`agy -p`，Neon High；要用 Carbon 先问你），简单的交 Hydrogen；print 模式下没列进允许清单的命令会被悄悄拒掉，要在 `--settings` 里列。Codex 额度会断在半路（改动留在工作区、报告是空的），接手的任务书要写「先核对工作区里已有的改动」；借本机 Word 的测试 Codex 的沙箱里跑不了，要自己在沙箱外跑。
+- 子代理：12-15 起先用 Codex 额度（Sol / Terra / 问过才用 Astra），再用 AGY，最后 Claude；重活交 AGY（`Studio/CLI/bin/agy`，`agy -p`，Neon High；要用 Carbon 先问你），简单的交 Hydrogen；print 模式下没列进允许清单的命令会被悄悄拒掉，要在 `--settings` 里列。Codex 额度会断在半路（改动留在工作区、报告是空的），接手的任务书要写「先核对工作区里已有的改动」；借本机 Word 的测试 Codex 的沙箱里跑不了，要自己在沙箱外跑。
 - 项目里的技能（`<项目>/skills/`）和 Studio 根目录规矩第 2 条对不上，记在「留给后面的」3.4.0 第 2 期，到时问你。
 
 ## 等你
 
-1. **推 Pith `main`**：`git log origin/main..main` 里 3.2.0 收尾那几笔（`e79b2aa`、`9eba36c`、`de1bce9`、`0840a03`、`958242f`）加 3.3.0 两笔：`bec4844`（第 1 期）和这一轮第 2 期的一笔。agent-engine、visual-atelier 这两期没动。
-2. **这个会话动过你机器上的**：在 `~/Documents/Studio/CLI/agy/` 装了 AGY 1.5.31（Google 签名、校验过），`Studio/CLI/bin/agy` 指过去，没改 shell 配置；它用的是你已经登录的 Google 账号。借本机 Word 开关过几次样本。没碰 `~/Pith/`、`~/Zotero/`，没改正式 Studio 的别的文件。
-3. **第 3 期之前**：和你确认排版插件的样子（技能分几份、哪几步要你点头、提炼出的规范存哪）；一份学校规范和一份论文副本（或者说照 `local/samples/real-thesis/` 里现有的）。
-4. 3.2.0 留下的（没变）：第一次打开 3.2.0 时升库、照验收清单看九行；3.1.0 验收留在真实数据里的几样；Pomelo 改钉引擎；以前留下的几处本机文件。细节见 git 里上一版 HANDOFF。
+1. **推**：Pith `main`（3.2.0 收尾那几笔加 3.3.0 的 `bec4844`、`a6589a2`、`78584a8` 和第 3 期这一笔）；visual-atelier `main` 和 tag `pith-v1.12.0`（`713f383`，排版图标）。agent-engine 没动。
+2. **这个会话动过你机器上的**：`~/Documents/Studio/CLI/agy/` 装了 AGY（上一轮）；借本机 Word 开关过几份样本副本；`local/` 里旧验收目录挪进了废纸篓。没碰 `~/Pith/`、`~/Zotero/`。
+3. 3.2.0 留下的（没变）：第一次打开 3.2.0 时升库、照验收清单看九行；3.1.0 验收留在真实数据里的几样；Pomelo 改钉引擎。
 
 ## 下一轮
 
-等你说进第 3 期「排版插件」（Opus 会话）。开工前读 `ROADMAP.md`「3.3.0」、`docs/decisions/report.md`、`docs/decisions/word.md`，先用 ASK 和你确认插件的样子。
+第 4 期「留底、指纹、读回」（任务书已经写好，接着做）。开工前读 `ROADMAP.md`「3.3.0」、`docs/decisions/report.md`。

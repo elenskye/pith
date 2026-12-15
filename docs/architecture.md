@@ -59,7 +59,7 @@
 | `import/`、`metadata/` | 导入、文献入库队列（`import/intake/`）、盯文件夹、联网补全 |
 | `backup.rs`、`transfer.rs`、`transfer/` | 快照备份；整库导出、恢复 |
 | `concept/` | 文本层的 App 一侧：存取、重新解析、命令（名字沿用 `concept`） |
-| `word/`、`agent/` | Word 集成；排版 Agent，另有全 App 共用的 `usage`（用量账本、月上限）和 `secret`（钥匙串） |
+| `word/`、`format/`、`agent/` | Word 集成；排版插件（提炼规范、出计划、应用三个工具）；`agent/` 只剩全 App 共用的 `usage`（用量账本、月上限）和 `secret`（钥匙串） |
 | `cli_tools.rs` | 命令行工具页：`Studio/CLI/` 里的 gcloud、Codex |
 | `window.rs`、`autostart.rs` | 窗口、菜单栏和退出；开机自启 |
 | `snapshot.rs`、`fixtures/` | 换配色的网页截图；模拟模式的合成网页 |
@@ -72,7 +72,7 @@
 - 数据库打不开 App 照常启动，界面显示原因。退出时 `AppState::close` 把 WAL 并回主库，退出后的 `library.db` 单独拷走也完整。
 - 索引和 PDF 文字库的挂载名与重建规则见[数据结构](schema.md#数据目录)。
 - 界面只经 `rl-file://localhost/<附件 id>` 取文件，不暴露路径；只给 PDF 和图。网页的图、原文层的图是 `web-image/`、`kb-image/` 子路径，原文层的本机 PDF 是 `kb-file/`，导图的图是 `map-image/<导图名>/<resources 下的相对路径>`（见[思维导图](#思维导图)）。
-- 程序自己花钱的（排版的 `format_*_prepare`、转书的 `concept_text_prepare`）都是两段：先算要发什么、多少钱（不联网），确认后再调执行的命令。
+- 程序自己花钱的（转书的 `concept_text_prepare`）是两段：先算要发什么、多少钱（不联网），确认后再调执行的命令。
 - 只影响显示的偏好（标签栏开合等）用 `useStoredState` 存 WebView 的 localStorage，不进库不进导出。
 - 弹层定位只用 `shared/controls.tsx` 的 `useAnchoredPop`；不用系统 `<select>`、`<datalist>`。藏着东西的外框用 `overflow: clip`，否则焦点落进藏着的面板会把整屏挪走。
 - 文本框一律关 macOS 自动更正、大写、拼写、自动填充（`shared/plainInputs.ts`），作者名、DOI 原样存。
@@ -174,7 +174,7 @@
 
 - Agent 循环经 `gateway::meter::send` 按最坏情况查月上限，再调用 `Model::send`（`HttpModel` 或模拟）。用量按 `gateway::catalog` 的价目记账，OpenRouter 回报实际费用时用回报值。
 - 月上限只有 `agent::usage::fits` 一处查，对话、排版、估价都调它。
-- 模型是站主在设置里填的；预设 = 模型 + 想多深 + 说明。「用在哪」三格（对话、导入文献库、Word 排版）各选一个预设（`model.slots`）。
+- 模型是站主在设置里填的；预设 = 模型 + 想多深 + 说明。「用在哪」两格（对话、导入文献库）各选一个预设（`model.slots`）。
 - `gateway::presets::choose` 依次取这段对话换过的预设、「对话」格（`Slot::Chat`）、「日常」、清单上第一份。空的和已删的预设跳过，清单为空时用内置推荐。
 - 私有数据（思考签名、密文）只回放给同一来源（同一家、同一个模型），换了就丢；Anthropic 只看是不是同一家，换 Claude 模型照发。
 - **思考块绑着前文**：Claude 5 系的签名记着前面全部内容，前文变了再发就报错。`harness/bind.rs` 每次发之前和上一次比，从第一处不同起拿掉后面 Anthropic 的思考块。任何改发出去前文的地方（`clear`、`images::cap`）都走它。
@@ -263,7 +263,7 @@
 ## Word
 
 - **Word 引文**：Word 里的宏（`src-tauri/word/`）只读写 Word → AppleScript → `pith-bridge.sh`（读 `service.json`，Pith 没开就启动）→ 本机服务 `127.0.0.1:<随机端口>` + 令牌（`word/service.rs`）→ `word::bridge` 刷新计划 → 前端 citeproc-js 排版 → 回到宏。Word 外直接改 .docx 副本，写完用独立解析器核对。文档里的数据：引文控件 `pith:cite:<ID>`、书目控件 `pith:bibliography`、数据部件 `urn:pith:citations:v1`。
-- **学校规范排版**从对话框的 `/` 菜单选「排版」（`/format`），也能从对话历史打开已有排版记录。提炼要求和生成文档计划各调用一次模型，经 `gateway::port` 使用「Word 排版」格，先估价、确认后再发。排版、校验、统计由程序完成，校验器用另一套解析器。模型输出只当数据，由 JSON Schema 和 Rust 反序列化限定结构，逐项核对才用。拒答直接报错让用户重试，不换模型。
+- **学校规范排版**是对话里的插件「排版」（`format/`）：模型调 `format_spec` 提炼规范、`format_plan` 出计划、`format_apply` 应用，MCP 上同名带 `pith_`。排版、校验、统计由程序完成，校验器用另一套解析器。模型交的参数只当数据，逐项核对才用。为什么这样做见[排版插件](decisions/word.md#排版插件)。
 - `agent_status` 返回 `mock`、`hasKey`、`budgetUsd`、`monthSpentUsd`。
 
 ## 文本层（书）

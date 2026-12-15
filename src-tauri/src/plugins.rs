@@ -38,6 +38,15 @@ static BUILTIN: &[Builtin] = &[
     ("files", include_str!("../defaults/plugins/files/.claude-plugin/plugin.json"), &[]),
     ("word", include_str!("../defaults/plugins/word/.claude-plugin/plugin.json"), &[]),
     ("excel", include_str!("../defaults/plugins/excel/.claude-plugin/plugin.json"), &[]),
+    (
+        "format",
+        include_str!("../defaults/plugins/format/.claude-plugin/plugin.json"),
+        &[
+            ("extract", include_str!("../defaults/plugins/format/skills/extract/SKILL.md")),
+            ("plan", include_str!("../defaults/plugins/format/skills/plan/SKILL.md")),
+            ("apply", include_str!("../defaults/plugins/format/skills/apply/SKILL.md")),
+        ],
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -423,9 +432,9 @@ mod tests {
     #[test]
     fn builtin_plugins_read_and_match_the_tools() {
         let all = builtin();
-        assert_eq!(all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["basic", "kb", "library", "web", "project", "pdf", "files", "word", "excel"]);
+        assert_eq!(all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["basic", "kb", "library", "web", "project", "pdf", "files", "word", "excel", "format"]);
         assert!(all.iter().all(|p| !p.title.is_empty() && p.version == "2.0.0"));
-        // 图标就是插件名，方案 pith 同步进来的 marks/plugins/ 里有这一枚
+        // 图标在方案 pith 同步进来的 marks/plugins/ 里
         let marks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/vendor/pith/marks");
         for p in all {
             assert_eq!(p.icon, p.name, "{} 的图标", p.name);
@@ -507,10 +516,10 @@ mod tests {
         assert_eq!(mine[0].path.as_deref(), Some("tidy/SKILL.md"));
         let project = vec![Skill { name: "tidy".into(), description: "项目里的".into(), title: "tidy".into(), origin: "project".into(), path: None, icon: String::new(), body: String::new() }];
         let all = merge(&[builtin_skills(), mine, project]);
-        assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["project:write-skill", "tidy"]);
-        assert_eq!(all[1].origin, "project", "同名的项目技能盖过站主的");
-        assert_eq!(merge(&[builtin_skills(), user_skills(&dir), vec![]])[1].origin, "user");
-        assert_eq!(catalog(&all, "技能：").unwrap(), format!("技能：\n- project:write-skill：{}\n- tidy：项目里的", all[0].description));
+        assert_eq!(all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["project:write-skill", "format:extract", "format:plan", "format:apply", "tidy"]);
+        assert_eq!(all[4].origin, "project", "同名的项目技能盖过站主的");
+        assert_eq!(merge(&[builtin_skills(), user_skills(&dir), vec![]])[4].origin, "user");
+        assert!(catalog(&all, "技能：").unwrap().contains("- tidy：项目里的"));
     }
 
     const GLOSSARY: &str = "---\nname: glossary\ndescription: 一章的术语表\n---\n每个术语一张笔记。\n";

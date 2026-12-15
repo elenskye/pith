@@ -347,4 +347,67 @@ pub static TOOLS: &[Tool] = &[
         writes: Some(Writes::Project),
         undo: Undo::Round,
     },
+    // 排版插件（3.3.0 第 3 期）：照学校或期刊规范给已有 Word 论文排版
+    Tool {
+        plugin: "format",
+        name: "format_spec",
+        description: "管理论文排版规范：read 读规范文档（支持 .docx/.doc/.rtf/.txt/.md/.pdf，长文档用 offset 接着取）、save 核对逐字摘录与设置后存入 Studio（有推断项时出卡给站主确认）、list 列出已有规范、get 查看一条规范详情与合成设置、set 开关或修改某条要求、delete 删除规范。文件写 FILE-n、PDF-n、项目文件或 Studio 里的路径。做法见技能 format:extract。",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["read", "save", "list", "get", "set", "delete"] },
+                    "docs": { "type": "array", "items": { "type": "string" }, "description": "read / save 用：规范文档路径列表" },
+                    "offset": { "type": "integer", "minimum": 0, "description": "read 用：续读字符偏移，默认 0" },
+                    "name": { "type": "string", "description": "save / get / set / delete 用：规范名（限 60 字）" },
+                    "requirements": { "type": "array", "items": crate::format::extract::requirement_item_schema(), "description": "save 用：结构化要求清单" },
+                    "requirement": { "type": "string", "description": "set 用：要求编号，如 A1" },
+                    "enabled": { "type": "boolean", "description": "set 用：是否启用" },
+                    "settings": { "type": "array", "items": crate::format::extract::setting_item_schema(), "description": "set 用：替换该条的设置" }
+                },
+                "required": ["action"]
+            })
+        },
+        read_only: false,
+        writes: Some(Writes::Project),
+        undo: Undo::None,
+    },
+    Tool {
+        plugin: "format",
+        name: "format_plan",
+        description: "分析 Word 论文（.docx）并保存文档排版计划：read 默认交回结构和段落开头片段加规范角色，传 paragraphs（如 120-135）取那几段全文（拿不准时自己取，不问站主）；save 核对计划草稿、预览命中并返回计划编号。做法见技能 format:plan。",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["read", "save"] },
+                    "thesis": { "type": "string", "description": "论文 .docx 路径（FILE-n、项目文件或 Studio 里的路径）" },
+                    "spec": { "type": "string", "description": "已保存的规范名" },
+                    "paragraphs": { "type": "string", "description": "read 用，可选：要看全文的段号范围，如 120-135" },
+                    "draft": crate::format::planner::draft_schema()
+                },
+                "required": ["action", "thesis", "spec"]
+            })
+        },
+        read_only: false,
+        writes: Some(Writes::Project),
+        undo: Undo::None,
+    },
+    Tool {
+        plugin: "format",
+        name: "format_apply",
+        description: "按已保存的排版计划排出一份新的 Word 副本和报告（不改原稿、不覆盖已有文件，独立保真校验不通过不写出）。论文在出计划后改过会退回。做法见技能 format:apply。",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "plan": { "type": "string", "description": "format_plan(save) 返回的计划编号" }
+                },
+                "required": ["plan"]
+            })
+        },
+        read_only: false,
+        writes: Some(Writes::Project),
+        undo: Undo::None,
+    },
 ];

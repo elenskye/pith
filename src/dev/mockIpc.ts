@@ -2,7 +2,6 @@
 // 一个很小的内存模型，大致模仿 Rust 命令，不是规则的来源（规则与测试在 Rust）。数据全部是合成的。新增命令时同步这里。
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
-import { agentHandlers } from "./mockAgent";
 import { bookHandlers } from "./mockBook";
 import { chatHandlers, lib } from "./mockChat";
 import { projectHandlers } from "./mockProject";
@@ -1374,19 +1373,16 @@ const handlers: Record<string, (a: Args) => unknown> = {
     finishRun(filePreview(path as string).format, path as string, skipDuplicates ? 2 : 3, { skipped: skipDuplicates ? 1 : 0, notes: 1, collections: intoCollection ? 1 : 0, newTags: 2 }),
   import_runs_list: () => runs.map(({ report: _, ...s }) => s),
   import_runs_get: ({ id }) => runs.find((r) => r.id === id) ?? fail("找不到这次导入的记录"),
-  // 排版 Agent（模拟实现和示例数据在 mockAgent.ts）
-  ...agentHandlers,
   // 解析成文本、读书（mockBook.ts）
   ...bookHandlers,
   // 对话和原文层（mockChat.ts）
   ...chatHandlers,
   // 项目（mockProject.ts）
   ...projectHandlers,
-  // 模型和用量（mockModel.ts）；月上限两边都记
+  // 模型和用量（mockModel.ts）
   ...modelHandlers,
   // 文献入库、盯着的文件夹（mockIntake.ts，2.0.0 第 17 期）
   ...intakeHandlers,
-  agent_budget_set: (a) => (modelHandlers.agent_budget_set(a), agentHandlers.agent_budget_set(a)),
   // 系统对话框（@tauri-apps/plugin-dialog）：返回合成路径
   "plugin:dialog|open": (a) => {
     const o = (a.options ?? {}) as { directory?: boolean; multiple?: boolean; title?: string; filters?: unknown[]; defaultPath?: string };

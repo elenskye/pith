@@ -1,0 +1,829 @@
+//! 排版插件测试：
+//! - 摘录核对、数值换算、`assemble`、计划校验、应用到合成 docx（从旧 `agent/tests.rs` 迁来）
+//! - 规范存取与名字规矩、损坏的规范、旧数据一次性搬家（重名、标记、忽略运行记录）
+//! - 推断项上改库卡（勾掉不启用；全不勾明文仍存；无推断项不出卡；MCP `confirmed` 参数）
+//! - `format_plan` 的结构片段与指定段号全文
+//! - `format_apply` 论文改过退回、不覆盖已有文件
+//! - `pith-format` 原生技能 0444、恢复、改不了/删不了，同时 `规范/` 子目录可写
+//! - MCP 三个工具完整流程与软链接/越界路径拦截
+//! - 真文件测试（`#[ignore]`）：用 `local/samples/real-thesis/` 原件走 `save` 规范、`save` 计划、`apply`，输出到 `local/tmp/p3-real/`
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicUsize;
+
+use engine_word::{checks, outline, package::Package, plan::Anchor, samples as fixture, spec::Structure};
+use serde_json::{Value, json};
+
+use crate::Studio;
+use crate::db::tests::temp_dir;
+use crate::format::extract::{self, DocMeta, Parsed, RawRequirement, SourceDoc, assemble, parse_setting, quote_found, size_pt, validate_requirements};
+use crate::format::planner::{Mode, check_rule, parse, preview, read_thesis, render, render_paragraphs};
+use crate::format::store::{self, SavedSpec, SpecLoadError};
+use crate::format::tools::{self, InferredConfirm, PathCtx, ToolErr};
+use crate::harness::perms::CHANGE;
+
+fn sample_docs() -> Vec<SourceDoc> {
+    let text = include_str!("../../fixtures/agent/示例规范.txt").to_string();
+    vec![SourceDoc { label: "R1".into(), name: "示例规范.txt".into(), chars: text.chars().count(), sha256: "sample".into(), text }]
+}
+
+fn sample_raw_reqs() -> Vec<RawRequirement> {
+    let v: Value = serde_json::from_str(include_str!("../../fixtures/agent/requirements.mock.json")).unwrap();
+    serde_json::from_value(v["requirements"].clone()).unwrap()
+}
+
+fn sample_reqs() -> Vec<extract::Requirement> {
+    validate_requirements(sample_raw_reqs(), &sample_docs()).unwrap()
+}
+
+fn make_studio(name: &str) -> (crate::db::tests::TempDir, Studio, PathBuf) {
+    let dir = temp_dir(name);
+    let studio = Studio::new(dir.join("Studio"));
+    studio.ensure().unwrap();
+    let data = dir.join("data");
+    fs::create_dir_all(&data).unwrap();
+    (dir, studio, data)
+}
+
+fn write_sample_spec_doc(studio: &Studio) -> PathBuf {
+    let p = studio.projects().join("示例规范.txt");
+    fs::write(&p, include_str!("../../fixtures/agent/示例规范.txt")).unwrap();
+    p
+}
+
+fn write_thesis(dir: &Path, name: &str, pkg: Package) -> PathBuf {
+    let p = dir.join(name);
+    fs::write(&p, pkg.write().unwrap()).unwrap();
+    p
+}
+
+fn direct_ctx<'a>(studio: &'a Studio, data_dir: &'a Path, resolver: tools::PathResolver<'a>) -> PathCtx<'a> {
+    PathCtx { studio, data_dir, resolve: resolver, studio_only: false }
+}
+
+// ---------- 1. 摘录核对、编码与数值换算 ----------
+
+#[test]
+fn plain_text_specs_in_other_encodings_and_pdf() {
+    let dir = temp_dir("format-spec-encodings");
+    let text = "第一章 正文用小四号宋体，行距 1.5 倍；页边距上下 2.5 厘米。";
+    let gbk = dir.join("规范-gbk.txt");
+    fs::write(&gbk, encoding_rs::GBK.encode(text).0).unwrap();
+    let big5 = dir.join("規範-big5.md");
+    fs::write(&big5, encoding_rs::BIG5.encode("第一章 正文用小四號宋體，行距 1.5 倍；頁邊距上下 2.5 釐米。").0).unwrap();
+    assert_eq!(extract::read_text(&gbk).unwrap(), text);
+    assert!(extract::read_text(&big5).unwrap().contains("正文用小四號宋體"));
+    let bin = dir.join("坏的.txt");
+    fs::write(&bin, [0u8, 1, 2, 3, 0, 0, 0, 9, 0xFF, 0, 0]).unwrap();
+    assert!(extract::read_text(&bin).unwrap_err().starts_with("读不了 坏的.txt"));
+    // 坏 PDF 和不支持的扩展名都报错
+    let bad_pdf = dir.join("坏规范.pdf");
+    fs::write(&bad_pdf, b"%PDF-broken").unwrap();
+    assert!(extract::read_text(&bad_pdf).is_err());
+    let bad_ext = dir.join("规范.xlsx");
+    fs::write(&bad_ext, b"x").unwrap();
+    assert!(extract::read_text(&bad_ext).unwrap_err().contains("不支持"));
+    // 真合成 PDF 能读出文字
+    let good_pdf = dir.join("规范.pdf");
+    fs::write(&good_pdf, engine_pdf::samples::Sample::TextEn.generate().unwrap()).unwrap();
+    let pdf_docs = extract::load_docs(&[good_pdf]).unwrap();
+    assert_eq!(pdf_docs[0].label, "R1");
+    assert!(pdf_docs[0].chars >= 20);
+}
+
+#[test]
+fn values_are_converted_by_table() {
+    assert_eq!(size_pt("小四"), Ok(12.0));
+    assert_eq!(size_pt("三号"), Ok(16.0));
+    assert_eq!(size_pt("五号"), Ok(10.5));
+    assert_eq!(size_pt("10.5pt"), Ok(10.5));
+    assert_eq!(size_pt("小五"), Ok(9.0));
+    assert!(size_pt("大号").is_err() && size_pt("200pt").is_err());
+    assert_eq!(parse_setting("page", "margin_top", "30mm"), Ok(Parsed::Number(3.0)));
+    assert_eq!(parse_setting("page", "gutter", "1 cm"), Ok(Parsed::Number(1.0)));
+    assert_eq!(parse_setting("page", "header_distance", "16毫米"), Ok(Parsed::Number(1.6)));
+    assert!(parse_setting("page", "margin_top", "30").is_err(), "长度必须带单位");
+    assert_eq!(parse_setting("body", "line_spacing_exact", "20磅"), Ok(Parsed::Number(20.0)));
+    assert_eq!(parse_setting("heading1", "align", "center"), Ok(Parsed::Text("center".into())));
+    assert_eq!(parse_setting("heading1", "color", "#000000"), Ok(Parsed::Text("000000".into())));
+    assert_eq!(parse_setting("heading1", "page_break_before", "true"), Ok(Parsed::Flag(true)));
+    assert!(parse_setting("body", "margin_top", "30mm").is_err(), "页面属性不能用在正文上");
+    assert!(parse_setting("page", "size", "小四").is_err());
+    assert!(parse_setting("page", "paper", "Letter").is_err());
+    assert_eq!(Parsed::Number(10.5).display("size"), "10.5 磅");
+    assert_eq!(Parsed::Number(3.0).display("margin_top"), "3 cm");
+}
+
+#[test]
+fn quotes_and_settings_are_strictly_verified() {
+    let docs = sample_docs();
+    assert!(quote_found(&docs, "R1", "页边距：上 30 mm，下 25 mm"));
+    assert!(quote_found(&docs, "r1", "页边距:上30mm,下25mm"));
+    assert!(!quote_found(&docs, "R1", "页边距：上 35 mm"), "改了数值的摘录找不到");
+    assert!(!quote_found(&docs, "R2", "页边距：上 30 mm"), "文档代号不对");
+    assert!(!quote_found(&docs, "R1", "A4"), "太短的摘录不算核对");
+
+    let ok = sample_reqs();
+    assert!(ok.len() >= 10);
+    assert!(ok.iter().any(|r| r.check.as_ref().is_some_and(|c| c.kind == checks::Kind::AbstractZhChars && c.min == Some(300.0) && c.max == Some(500.0))));
+
+    // 找不到摘录或设置值不对会列出来退回
+    let bad: Vec<RawRequirement> = serde_json::from_value(json!([
+        {
+            "id": "A1", "group": "页面", "text": "边距",
+            "sources": [{ "doc": "R1", "section": "1", "quote": "这句原文里根本没有" }],
+            "certainty": "explicit", "handling": "auto", "note": "",
+            "settings": [{ "target": "body", "prop": "size", "value": "很大" }],
+            "check": { "kind": "none", "min": "", "max": "" }
+        }
+    ])).unwrap();
+    let err = validate_requirements(bad, &docs).unwrap_err();
+    assert!(err.contains("这句原文里根本没有") && err.contains("很大"), "{err}");
+}
+
+#[test]
+fn spec_is_assembled_with_provenance_and_defaults() {
+    let reqs = sample_reqs();
+    let a = assemble("示例规范", &reqs);
+    assert!(a.problems.is_empty(), "{:?}", a.problems);
+    let s = &a.spec;
+    assert_eq!(s.page.paper.as_deref(), Some("A4"));
+    assert_eq!((s.page.margins_cm.top, s.page.margins_cm.bottom, s.page.gutter_cm), (Some(3.0), Some(2.5), Some(1.0)));
+    assert_eq!((s.body.size_pt, s.body.line_spacing_exact_pt, s.body.first_line_indent_chars), (Some(12.0), Some(20.0), Some(2.0)));
+    assert_eq!(s.body.font_east_asia.as_deref(), Some("宋体"));
+    let h1 = &s.headings[0];
+    assert_eq!((h1.level, h1.style.size_pt, h1.style.page_break_before), (1, Some(16.0), Some(true)));
+    assert!(s.headings.iter().all(|h| h.style.bold.is_none()), "没规定的不进规范");
+    assert_eq!(s.figure.as_ref().unwrap().line_spacing, Some(1.0));
+    assert!(a.lines.iter().any(|l| l.target == "figure" && l.requirement.is_none() && l.note.is_some()));
+}
+
+// ---------- 2. 计划校验与段号全文 ----------
+
+#[test]
+fn brief_and_paragraph_range_rendering() {
+    let pkg = Package::read(&fixture::build_real_like().write().unwrap()).unwrap();
+    let o = outline::read(&pkg).unwrap();
+    let long = "它讨论图中的结果而不是图的题注";
+    let (brief, sent_brief) = render(&o, Mode::Brief);
+    let (full, sent_full) = render(&o, Mode::Full);
+    assert!(!brief.contains(long), "结构和片段不该带整段正文");
+    assert!(full.contains(long));
+    assert!(sent_brief < sent_full);
+
+    // 按段号范围取那几段全文
+    let idx = o.paragraphs.iter().find(|p| p.text.contains(long)).unwrap().index;
+    let partial = render_paragraphs(&o, &format!("{}-{}", idx.saturating_sub(1).max(1), idx)).unwrap();
+    assert!(partial.contains(long), "{partial}");
+    assert!(partial.contains(&format!("¶{idx}")), "{partial}");
+    assert!(render_paragraphs(&o, "0-2").is_err());
+    assert!(render_paragraphs(&o, "9999").is_err());
+    assert!(render_paragraphs(&o, "5-2").is_err());
+}
+
+#[test]
+fn plan_is_checked_against_the_document() {
+    let pkg = Package::read(&fixture::build_real_like().write().unwrap()).unwrap();
+    let o = outline::read(&pkg).unwrap();
+    let reply = json!({
+        "summary": "s",
+        "style_map": [
+            { "from": "normal (web)", "to": "normal", "reason": "粘贴来的正文" },
+            { "from": "不存在的样式", "to": "normal", "reason": "" },
+            { "from": "p1", "to": "normal", "reason": "" }
+        ],
+        "paragraph_rules": [
+            { "pattern": "^(图|表)\\s*\\d+(\\s|：)", "max_chars": 40, "style": "caption", "reason": "题注" },
+            { "pattern": "(?<=图)\\d", "max_chars": 0, "style": "caption", "reason": "不支持的语法" }
+        ],
+        "protect_sections": [{ "section": 1, "reason": "封面" }, { "section": 9, "reason": "没有这一节" }],
+        "layout": { "front_start": 0, "body_start": 5, "back_start": 2, "reason": "正文从「1 引言」开始" },
+        "skip_tables": [{ "table": 3, "reason": "没有这个表格" }],
+        "observations": [{ "text": "图没有按章编号", "paragraphs": [8, 999] }]
+    })
+    .to_string();
+    let d = parse(&reply, &o, &Structure::default()).unwrap();
+    assert_eq!(d.style_map.iter().map(|m| m.from.as_str()).collect::<Vec<_>>(), ["Normal (Web)", "p1"]);
+    assert_eq!(d.paragraph_rules.len(), 1);
+    assert_eq!(d.protect_sections.iter().map(|p| p.section).collect::<Vec<_>>(), [1]);
+    assert_eq!(d.layout.body_start, Some(Anchor { paragraph: 5, text: "1 引言".into() }));
+    assert_eq!((d.layout.front_start.clone(), d.layout.back_start.clone(), d.skip_tables.len()), (None, None, 0));
+    assert_eq!(d.problems.len(), 5, "{:?}", d.problems);
+    let hits = preview(&o, &d).unwrap();
+    assert!(hits.iter().any(|h| h.to == "caption" && h.count == 1));
+    assert!(check_rule("^图\\s*\\d", "caption").is_ok());
+    assert!(check_rule("^(图", "caption").is_err());
+    assert!(check_rule("^图", "title").is_err());
+}
+
+// ---------- 3. 规范存取、名字规矩与损坏检测 ----------
+
+#[test]
+fn spec_storage_name_rules_and_broken_detection() {
+    let (_dir, studio, _data) = make_studio("format-store-rules");
+    for bad in ["", " 开头空格", "结尾空格 ", ".hidden", "a/b", "a\\b", "含\n换行", &"长".repeat(61)] {
+        assert!(store::validate_spec_name(bad).is_err(), "{bad:?}");
+    }
+    assert!(store::validate_spec_name("重庆大学-2023").is_ok());
+    assert!(store::validate_spec_name(&"名".repeat(60)).is_ok());
+
+    let saved = SavedSpec {
+        name: "示例-2026".into(),
+        saved_at: "2026-12-15T00:00:00Z".into(),
+        docs: vec![DocMeta { label: "R1".into(), name: "示例规范.txt".into(), chars: 100, sha256: "abc".into() }],
+        requirements: sample_reqs(),
+        problems: Vec::new(),
+    };
+    let path = store::save_spec(&studio, &saved).unwrap();
+    assert_eq!(path, studio.skills().join("pith-format/规范/示例-2026.json"));
+    let (loaded, assembled) = store::load_spec(&studio, "示例-2026").unwrap();
+    assert_eq!(loaded, saved);
+    assert!(!assembled.lines.is_empty());
+
+    // 外面手改坏了一份规范：列表标「损坏」，加载拒绝
+    let specs_dir = studio.skills().join("pith-format/规范");
+    fs::write(specs_dir.join("手改坏了.json"), "{ not json").unwrap();
+    let mut bad_setting = saved.clone();
+    bad_setting.name = "设置坏了".into();
+    bad_setting.requirements[0].settings[0].value = "瞎写的值".into();
+    fs::write(specs_dir.join("设置坏了.json"), serde_json::to_vec_pretty(&bad_setting).unwrap()).unwrap();
+
+    let list = store::list_specs(&studio).unwrap();
+    let find = |n: &str| list.iter().find(|e| e.name == n).unwrap();
+    assert!(!find("示例-2026").broken);
+    assert!(find("手改坏了").broken && find("手改坏了").error.is_some());
+    assert!(find("设置坏了").broken && find("设置坏了").error.is_some());
+    assert!(matches!(store::load_spec(&studio, "手改坏了"), Err(SpecLoadError::Broken(_))));
+    assert!(matches!(store::load_spec(&studio, "设置坏了"), Err(SpecLoadError::Broken(_))));
+    assert!(matches!(store::load_spec(&studio, "没有这份"), Err(SpecLoadError::NotFound(_))));
+
+    store::delete_spec(&studio, "示例-2026").unwrap();
+    assert!(matches!(store::load_spec(&studio, "示例-2026"), Err(SpecLoadError::NotFound(_))));
+}
+
+// ---------- 4. 旧数据一次性搬家 ----------
+
+#[test]
+fn legacy_rulesets_migrate_once_with_dedup_and_marker() {
+    let (_dir, studio, data) = make_studio("format-legacy-migrate");
+    let legacy = data.join("format");
+    let reqs = sample_reqs();
+    let write_old = |id: &str, name: &str| {
+        let d = legacy.join(id);
+        fs::create_dir_all(d.join("runs")).unwrap();
+        let rs = json!({
+            "id": id,
+            "name": name,
+            "createdAt": "2026-11-10T08:00:00Z",
+            "mock": false,
+            "docs": [{ "label": "R1", "name": "规范.doc", "chars": 200, "sha256": "deadbeef", "text": "全文很长不搬" }],
+            "requirements": reqs,
+            "problems": [],
+            "call": null
+        });
+        fs::write(d.join("ruleset.json"), serde_json::to_vec_pretty(&rs).unwrap()).unwrap();
+        // 旧运行记录不搬
+        fs::write(d.join("runs/01ARZ3NDEKTSV4RRFFQ69G5FAA.json"), r#"{"id":"01ARZ3NDEKTSV4RRFFQ69G5FAA"}"#).unwrap();
+    };
+    write_old("01ARZ3NDEKTSV4RRFFQ69G5FA1", "重庆大学-2023");
+    write_old("01ARZ3NDEKTSV4RRFFQ69G5FA2", "重庆大学-2023");
+    // 坏的旧规范只记日志、不挡别的
+    fs::create_dir_all(legacy.join("01ARZ3NDEKTSV4RRFFQ69G5FA3")).unwrap();
+    fs::write(legacy.join("01ARZ3NDEKTSV4RRFFQ69G5FA3/ruleset.json"), "{坏").unwrap();
+
+    let count = store::migrate_legacy_rulesets(&data, &studio).unwrap();
+    assert_eq!(count, 2);
+    assert!(legacy.join(".migrated").is_file());
+    let list = store::list_specs(&studio).unwrap();
+    let names: Vec<&str> = list.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["重庆大学-2023", "重庆大学-2023-2"]);
+    assert!(list.iter().all(|e| !e.broken));
+    assert!(!data.join("format/plans").exists(), "旧 runs 不搬进 plans");
+
+    // 第二次启动不再搬（即使删掉 Studio 里那份）
+    store::delete_spec(&studio, "重庆大学-2023-2").unwrap();
+    assert_eq!(store::migrate_legacy_rulesets(&data, &studio).unwrap(), 0);
+    assert_eq!(store::list_specs(&studio).unwrap().len(), 1);
+}
+
+// ---------- 5. 推断项改库卡与 MCP confirmed ----------
+
+#[test]
+fn inferred_items_show_change_card_and_respect_unchecked_and_mcp_confirmed() {
+    let (_dir, studio, data) = make_studio("format-inferred-card");
+    let doc = write_sample_spec_doc(&studio);
+    let resolve = |raw: &str| -> Result<(PathBuf, Option<String>), ToolErr> { Ok((PathBuf::from(raw), None)) };
+    let ctx = direct_ctx(&studio, &data, &resolve);
+
+    // 1) 有两条推断项：卡上只出这两条；站主只勾第一条，第二条存成不启用，明文全启用
+    let reqs = json!([
+        {
+            "id": "A1", "group": "页面", "text": "A4 纸",
+            "sources": [{ "doc": "R1", "section": "1", "quote": "页边距：上 30 mm，下 25 mm" }],
+            "certainty": "explicit", "handling": "auto", "note": "",
+            "settings": [{ "target": "page", "prop": "paper", "value": "A4" }],
+            "check": { "kind": "none", "min": "", "max": "" }
+        },
+        {
+            "id": "B1", "group": "正文", "text": "推断正文字号小四",
+            "sources": [], "certainty": "inferred", "handling": "auto", "note": "惯例",
+            "settings": [{ "target": "body", "prop": "size", "value": "小四" }],
+            "check": { "kind": "none", "min": "", "max": "" }
+        },
+        {
+            "id": "B2", "group": "标题", "text": "推断一级标题加粗",
+            "sources": [], "certainty": "inferred", "handling": "auto", "note": "惯例",
+            "settings": [{ "target": "heading1", "prop": "bold", "value": "true" }],
+            "check": { "kind": "none", "min": "", "max": "" }
+        }
+    ]);
+    let args = json!({ "action": "save", "name": "带推断", "docs": [doc.display().to_string()], "requirements": reqs });
+    let seen_cards = AtomicUsize::new(0);
+    let ask = |card: &crate::harness::AskCard| -> Option<Vec<String>> {
+        seen_cards.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(card.kind, CHANGE);
+        assert_eq!(card.changes.len(), 2, "只放推断项，不放明文项");
+        assert_eq!(card.changes[0].id, "B1");
+        assert_eq!(card.changes[0].target, "推断正文字号小四");
+        assert!(card.changes[0].after.as_deref().unwrap().contains("12 磅"));
+        Some(vec!["B1".into()])
+    };
+    let out = tools::spec(&args, &ctx, InferredConfirm::Card(&ask)).unwrap();
+    assert_eq!(seen_cards.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(out.text.contains("B1") && out.text.contains("B2"));
+    let (saved, assembled) = store::load_spec(&studio, "带推断").unwrap();
+    let enabled_of = |id: &str| saved.requirements.iter().find(|r| r.id == id).unwrap().enabled;
+    assert_eq!((enabled_of("A1"), enabled_of("B1"), enabled_of("B2")), (true, true, false));
+    assert_eq!(assembled.spec.body.size_pt, Some(12.0));
+    assert!(assembled.spec.headings.is_empty(), "勾掉的 B2 没进规范");
+
+    // 2) 全不勾：明文照存，推断全不启用
+    let ask_none = |_card: &crate::harness::AskCard| -> Option<Vec<String>> { Some(Vec::new()) };
+    let args2 = json!({ "action": "save", "name": "全不勾", "docs": [doc.display().to_string()], "requirements": reqs });
+    tools::spec(&args2, &ctx, InferredConfirm::Card(&ask_none)).unwrap();
+    let (saved2, _) = store::load_spec(&studio, "全不勾").unwrap();
+    assert!(saved2.requirements.iter().find(|r| r.id == "A1").unwrap().enabled);
+    assert!(!saved2.requirements.iter().find(|r| r.id == "B1").unwrap().enabled);
+    assert!(!saved2.requirements.iter().find(|r| r.id == "B2").unwrap().enabled);
+
+    // 3) 没有推断项：不出卡
+    let only_explicit = json!([
+        {
+            "id": "A1", "group": "页面", "text": "A4 纸",
+            "sources": [{ "doc": "R1", "section": "1", "quote": "页边距：上 30 mm，下 25 mm" }],
+            "certainty": "explicit", "handling": "auto", "note": "",
+            "settings": [{ "target": "page", "prop": "paper", "value": "A4" }],
+            "check": { "kind": "none", "min": "", "max": "" }
+        }
+    ]);
+    let args3 = json!({ "action": "save", "name": "无推断", "docs": [doc.display().to_string()], "requirements": only_explicit });
+    let never_ask = |_: &crate::harness::AskCard| -> Option<Vec<String>> { panic!("没有推断项不该出卡") };
+    tools::spec(&args3, &ctx, InferredConfirm::Card(&never_ask)).unwrap();
+
+    // 4) MCP confirmed：未列出的推断项存成不启用，结果里列出来
+    let args4 = json!({ "action": "save", "name": "MCP版", "docs": [doc.display().to_string()], "requirements": reqs });
+    let out4 = tools::spec(&args4, &ctx, InferredConfirm::List(vec!["B2".into()])).unwrap();
+    assert_eq!(out4.data["unconfirmedInferred"].as_array().unwrap().len(), 1);
+    assert_eq!(out4.data["unconfirmedInferred"][0]["id"], "B1");
+    let (saved4, _) = store::load_spec(&studio, "MCP版").unwrap();
+    assert!(!saved4.requirements.iter().find(|r| r.id == "B1").unwrap().enabled);
+    assert!(saved4.requirements.iter().find(|r| r.id == "B2").unwrap().enabled);
+}
+
+// ---------- 6. 完整流程：改过论文退回、不覆盖、结构与检查项 ----------
+
+#[test]
+fn apply_refuses_modified_thesis_and_never_overwrites() {
+    let (_dir, studio, data) = make_studio("format-apply-flow");
+    let doc = write_sample_spec_doc(&studio);
+    let thesis = write_thesis(&studio.projects(), "完整论文.docx", fixture::build_thesis_like());
+    let before = fs::read(&thesis).unwrap();
+    let resolve = |raw: &str| -> Result<(PathBuf, Option<String>), ToolErr> { Ok((PathBuf::from(raw), None)) };
+    let ctx = direct_ctx(&studio, &data, &resolve);
+
+    // 1) save 规范（全部示例要求，允许推断项启用）
+    let raw: Value = serde_json::from_str(include_str!("../../fixtures/agent/requirements.mock.json")).unwrap();
+    let confirmed: Vec<String> = raw["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["certainty"] == "inferred")
+        .map(|r| r["id"].as_str().unwrap().into())
+        .collect();
+    tools::spec(&json!({ "action": "save", "name": "示例规范", "docs": [doc.display().to_string()], "requirements": raw["requirements"] }), &ctx, InferredConfirm::List(confirmed)).unwrap();
+
+    // 2) plan read（默认结构和片段）+ save
+    let read_out = tools::plan(&json!({ "action": "read", "thesis": thesis.display().to_string(), "spec": "示例规范" }), &ctx).unwrap();
+    assert!(read_out.text.contains("结构和片段") && read_out.text.contains("正文"));
+    let t = read_thesis(&thesis).unwrap();
+    let find_para = |pred: &dyn Fn(&str) -> bool| t.outline.paragraphs.iter().find(|p| !p.in_table && pred(&p.text.chars().filter(|c| !c.is_whitespace()).collect::<String>())).unwrap().index;
+    let front = find_para(&|s| s == "摘要");
+    let body = find_para(&|s| s == "1引言");
+    let back = find_para(&|s| s == "原创性声明");
+    let plan_out = tools::plan(
+        &json!({
+            "action": "save",
+            "thesis": thesis.display().to_string(),
+            "spec": "示例规范",
+            "draft": {
+                "summary": "合成论文计划",
+                "style_map": [{ "from": "Normal (Web)", "to": "normal", "reason": "正文" }],
+                "paragraph_rules": [{ "pattern": "^(图|表)\\s*[A-Z]?\\d+(\\.\\d+)*(\\s|：|:)", "max_chars": 40, "style": "caption", "reason": "题注" }],
+                "protect_sections": [],
+                "layout": { "front_start": front, "body_start": body, "back_start": back, "reason": "分区" },
+                "skip_tables": [],
+                "observations": []
+            }
+        }),
+        &ctx,
+    )
+    .unwrap();
+    let plan_id = plan_out.data["plan"].as_str().unwrap().to_string();
+
+    // 3) 第一次 apply：写出新文件和报告，原文件不动
+    let applied1 = tools::apply_plan(&json!({ "plan": plan_id }), &ctx).unwrap();
+    assert_eq!(applied1.data["delivered"], true);
+    assert_eq!(applied1.data["fidelityProblems"], 0);
+    assert_eq!(applied1.data["specFailed"], 0, "{}", applied1.text);
+    assert_eq!(fs::read(&thesis).unwrap(), before);
+    let out1 = applied1.data["outputPath"].as_str().unwrap();
+    assert!(out1.ends_with("完整论文（Pith 排版）.docx") && Path::new(out1).is_file());
+
+    // 4) 第二次 apply 不覆盖已有文件
+    let applied2 = tools::apply_plan(&json!({ "plan": plan_id }), &ctx).unwrap();
+    let out2 = applied2.data["outputPath"].as_str().unwrap();
+    assert!(out2.ends_with("完整论文（Pith 排版 2）.docx") && Path::new(out2).is_file());
+
+    // 5) 论文改过之后 apply 退回
+    let mut modified = before.clone();
+    modified.push(0);
+    fs::write(&thesis, modified).unwrap();
+    let err = tools::apply_plan(&json!({ "plan": plan_id }), &ctx).unwrap_err();
+    assert!(err.to_string().contains("论文改过了，重新出计划"), "{err}");
+}
+
+// ---------- 7. 原生 pith-format 技能只读保护与恢复 ----------
+
+#[test]
+fn native_format_skill_is_readonly_restored_and_protected() {
+    let (_dir, studio, _data) = make_studio("format-native-skill");
+    store::ensure_native_skill(&studio).unwrap();
+    let skill = studio.skills().join("pith-format/SKILL.md");
+    assert!(skill.is_file());
+    assert_eq!(fs::metadata(&skill).unwrap().permissions().mode() & 0o777, 0o444);
+
+    // 被手改了就恢复成原生内容和 0444
+    fs::set_permissions(&skill, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(&skill, "被改坏了").unwrap();
+    store::ensure_native_skill(&studio).unwrap();
+    assert!(fs::read_to_string(&skill).unwrap().contains("pith_format_spec"));
+    assert_eq!(fs::metadata(&skill).unwrap().permissions().mode() & 0o777, 0o444);
+
+    // 规范子目录照常可由 Pith 工具写
+    let saved = SavedSpec {
+        name: "可写测试".into(),
+        saved_at: "2026-12-15T00:00:00Z".into(),
+        docs: vec![],
+        requirements: sample_reqs(),
+        problems: Vec::new(),
+    };
+    assert!(store::save_spec(&studio, &saved).is_ok());
+
+    // handbook 拦截改/删/换图标
+    let body = "---\nname: pith-format\n---\n改";
+    assert!(crate::chat::handbook::save_user(&studio.root, &studio, "pith-format", body).unwrap_err().contains("改不了"));
+    assert!(crate::chat::handbook::set_icon(&studio.root, &studio, "pith-format", "ruler").unwrap_err().contains("改不了"));
+}
+
+// ---------- 8. MCP 三个工具完整端到端 + 路径安全 ----------
+
+#[test]
+fn mcp_three_format_tools_end_to_end_and_studio_fence() {
+    let dir = temp_dir("format-mcp-e2e");
+    let state = crate::AppState::init(crate::paths::DataPaths::new(dir.join("data")));
+    let studio = state.studio();
+    let ctx = crate::pith_tools::Ctx { state: &state, client: crate::pith_tools::Client::new("Claude-AI"), origin: crate::pith_tools::Origin::Local };
+
+    // 放一份规范和论文进 Studio/Projects
+    fs::write(studio.projects().join("规范.txt"), include_str!("../../fixtures/agent/示例规范.txt")).unwrap();
+    fs::write(studio.projects().join("论文.docx"), fixture::build_real_like().write().unwrap()).unwrap();
+
+    // 1) 拒绝对外路径和软链接
+    let outside = dir.join("outside.txt");
+    fs::write(&outside, include_str!("../../fixtures/agent/示例规范.txt")).unwrap();
+    assert_eq!(crate::pith_tools::call("pith_format_spec", &json!({ "action": "read", "docs": [outside.display().to_string()] }), &ctx).unwrap_err().kind, "invalid_args");
+    std::os::unix::fs::symlink(&outside, studio.projects().join("link.txt")).unwrap();
+    assert_eq!(crate::pith_tools::call("pith_format_spec", &json!({ "action": "read", "docs": ["Projects/link.txt"] }), &ctx).unwrap_err().kind, "not_found");
+
+    // 2) pith_format_spec: read → save (with unconfirmed inferred) → set → get → list
+    let r = crate::pith_tools::call("pith_format_spec", &json!({ "action": "read", "docs": ["Projects/规范.txt"] }), &ctx).unwrap();
+    assert!(r.text.contains("R1") && r.text.contains("页边距"));
+
+    let raw: Value = serde_json::from_str(include_str!("../../fixtures/agent/requirements.mock.json")).unwrap();
+    let s = crate::pith_tools::call("pith_format_spec", &json!({ "action": "save", "name": "学校规范", "docs": ["Projects/规范.txt"], "requirements": raw["requirements"] }), &ctx).unwrap();
+    assert_eq!(s.data["name"], "学校规范");
+    let unconfirmed = s.data["unconfirmedInferred"].as_array().unwrap();
+    if let Some(first_id) = unconfirmed.first().and_then(|v| v["id"].as_str()) {
+        let updated = crate::pith_tools::call("pith_format_spec", &json!({ "action": "set", "name": "学校规范", "requirement": first_id, "enabled": true }), &ctx).unwrap();
+        assert!(updated.text.contains("已启用"));
+    }
+    let g = crate::pith_tools::call("pith_format_spec", &json!({ "action": "get", "name": "学校规范" }), &ctx).unwrap();
+    assert!(g.text.contains("学校规范"));
+    let l = crate::pith_tools::call("pith_format_spec", &json!({ "action": "list" }), &ctx).unwrap();
+    assert!(l.text.contains("学校规范"));
+
+    // 3) pith_format_plan: read (brief) → read (paragraphs) → save
+    let pr = crate::pith_tools::call("pith_format_plan", &json!({ "action": "read", "thesis": "Projects/论文.docx", "spec": "学校规范" }), &ctx).unwrap();
+    assert_eq!(pr.data["mode"], "brief");
+    let pp = crate::pith_tools::call("pith_format_plan", &json!({ "action": "read", "thesis": "Projects/论文.docx", "spec": "学校规范", "paragraphs": "1-3" }), &ctx).unwrap();
+    assert_eq!(pp.data["mode"], "paragraphs");
+    assert!(pp.text.contains("¶1"));
+    let ps = crate::pith_tools::call(
+        "pith_format_plan",
+        &json!({
+            "action": "save",
+            "thesis": "Projects/论文.docx",
+            "spec": "学校规范",
+            "draft": {
+                "summary": "MCP 计划",
+                "style_map": [{ "from": "Normal (Web)", "to": "normal", "reason": "正文" }],
+                "paragraph_rules": [{ "pattern": "^(图|表)\\s*\\d+(\\s|：)", "max_chars": 40, "style": "caption", "reason": "题注" }],
+                "protect_sections": [],
+                "layout": { "front_start": 0, "body_start": 0, "back_start": 0, "reason": "" },
+                "skip_tables": [],
+                "observations": []
+            }
+        }),
+        &ctx,
+    )
+    .unwrap();
+    let plan_id = ps.data["plan"].as_str().unwrap().to_string();
+
+    // 4) pith_format_apply
+    let ap = crate::pith_tools::call("pith_format_apply", &json!({ "plan": plan_id }), &ctx).unwrap();
+    assert_eq!(ap.data["delivered"], true);
+    let rel_out = ap.data["outputPath"].as_str().unwrap();
+    assert_eq!(rel_out, "Projects/论文（Pith 排版）.docx");
+    assert!(studio.root.join(rel_out).is_file());
+
+    // 5) delete
+    let del = crate::pith_tools::call("pith_format_spec", &json!({ "action": "delete", "name": "学校规范" }), &ctx).unwrap();
+    assert_eq!(del.data["deleted"], "学校规范");
+}
+
+// ---------- 9. 真文件测试（#[ignore]，手动跑；只读原件，输出写到 local/tmp/p3-real/） ----------
+
+#[test]
+#[ignore]
+fn real_thesis_format_flow() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let sample_root = repo.join("local/samples/real-thesis");
+    let src_dir = sample_root.join("src");
+    let out_root = repo.join("local/tmp/p3-real");
+    if out_root.exists() {
+        fs::remove_dir_all(&out_root).unwrap();
+    }
+    let studio = Studio::new(out_root.join("Studio"));
+    studio.ensure().unwrap();
+    let data = out_root.join("data");
+    fs::create_dir_all(&data).unwrap();
+
+    // 三份原件规范（只读）
+    let req_docs: Vec<String> = ["Requirement_1.doc", "Requirement_2.doc", "Requirement_3.doc"].into_iter().map(|n| src_dir.join(n).display().to_string()).collect();
+
+    // 对照 cqu-2023.spec.json 和三份原件整理出的要求清单（全部逐字摘录自 R1 / R2）
+    let cqu_spec: engine_word::spec::Spec = engine_word::spec::Spec::from_json(&fs::read_to_string(sample_root.join("cqu-2023.spec.json")).unwrap()).unwrap();
+    let fmt_cm = |v: Option<f64>| format!("{}cm", v.unwrap());
+    let cqu_requirements = json!([
+        {
+            "id": "A1", "group": "页面与通用", "text": "A4 纸打印，30 页及以上双面打印",
+            "sources": [{ "doc": "R1", "section": "2.1", "quote": "须用A4（210×297mm）标准大小的白纸打印（30页及以上的用双面打印）" }],
+            "certainty": "explicit", "handling": "auto", "note": "",
+            "settings": [
+                { "target": "page", "prop": "paper", "value": cqu_spec.page.paper.clone().unwrap() },
+                { "target": "layout", "prop": "duplex_from_pages", "value": "30" }
+            ],
+            "check": { "kind": "none", "min": "", "max": "" }
+        },
+        {
+            "id": "A2", "group": "页面与通用", "text": "页边距上 30mm、下 25mm、左右 25mm，装订线 10mm，页眉 16mm，页脚 15mm",
+            "sources": [{ "doc": "R1", "section": "2.1", "quote": "上边距为：30 mm；下边距25mm；左边距和右边距为：25mm；装订线：10mm；页眉：16mm；页脚：15mm" }],
+            "certainty": "explicit", "handling": "auto", "note": "",
+            "settings": [
+                { "target": "page", "prop": "margin_top", "value": fmt_cm(cqu_spec.page.margins_cm.top) },
+                { "target": "page", "prop": "margin_bottom", "value": fmt_cm(cqu_spec.page.margins_cm.bottom) },
+                { "target": "page", "prop": "margin_left", "value": fmt_cm(cqu_spec.page.margins_cm.left) },
+                { "target": "page", "prop": "margin_right", "value": fmt_cm(cqu_spec.page.margins_cm.right) },
+                { "target": "page", "prop": "gutter", "value": fmt_cm(cqu_spec.page.gutter_cm) },
+                { "target": "page", "prop": "header_distance", "value": fmt_cm(cqu_spec.page.header_cm) },
+                { "target": "page", "prop": "footer_distance", "value": fmt_cm(cqu_spec.page.footer_cm) }
+            ],
+            "check": { "kind": "none", "min": "", "max": "" }
+        },
+        {
+            "id": "A3", "group": "页面与通用", "text": "正文宋体小四、西文 Times New Roman、固定行距 20 磅、首行缩进 2 字符",
+            "sources": [
+                { "doc": "R1", "section": "2.4", "quote": "中文字体为宋体、黑体（标题），西文和阿拉伯数字为Times New Roman字体" },
+                { "doc": "R1", "section": "2.4", "quote": "行间距设置为固定值20磅" },
+                { "doc": "R1", "section": "5.1", "quote": "正文内容每段落首行左缩进2字符" }
+            ],
+            "certainty": "explicit", "handling": "auto", "note": "",
+            "settings": [
+                { "target": "body", "prop": "font_east_asia", "value": "宋体" },
+                { "target": "body", "prop": "font_latin", "value": "Times New Roman" },
+                { "target": "body", "prop": "size", "value": "小四" },
+                { "target": "body", "prop": "line_spacing_exact", "value": "20pt" },
+                { "target": "body", "prop": "first_line_indent", "value": "2" }
+            ],
+            "check": { "kind": "none", "min": "", "max": "" }
+        },
+        {
+            "id": "B1", "group": "标题与正文", "text": "一级标题黑体三号居中、换页、段前段后各空一行（20pt）",
+            "sources": [
+                { "doc": "R1", "section": "5.1", "quote": "一级标题换页，段前、段后空一行" },
+                { "doc": "R1", "section": "5.2", "quote": "一级标题，黑体三号，居中" }
+            ],
+            "certainty": "explicit", "handling": "auto", "note": "空一行按 20 磅固定行距折算为 20pt",
+            "settings": [
+                { "target": "heading1", "prop": "font_east_asia", "value": "黑体" },
+                { "target": "heading1", "prop": "size", "value": "三号" },
+                { "target": "heading1", "prop": "align", "value": "center" },
+                { "target": "heading1", "prop": "page_break_before", "value": "true" },
+                { "target": "heading1", "prop": "space_before", "value": "20pt" },
+                { "target": "heading1", "prop": "space_after", "value": "20pt" }
+            ],
+            "check": { "kind": "none", "min": "", "max": "" }
+        },
+        {
+            "id": "B2", "group": "标题与正文", "text": "二级标题黑体小三居左，段前空一行（紧跟一级标题不空）",
+            "sources": [
+                { "doc": "R1", "section": "5.1", "quote": "二级标题段前空一行，如二级标题紧跟一级标题，段前无需空行" },
+                { "doc": "R1", "section": "5.2", "quote": "二级标题，黑体小三号，居左" }
+            ],
+            "certainty": "explicit", "handling": "auto", "note": "",
+            "settings": [
+                { "target": "heading2", "prop": "font_east_asia", "value": "黑体" },
+                { "target": "heading2", "prop": "size", "value": "小三" },
+                { "target": "heading2", "prop": "align", "value": "left" },
+                { "target": "heading2", "prop": "space_before", "value": "20pt" },
+                { "target": "heading2", "prop": "tight_after_parent", "value": "true" }
+            ],
+            "check": { "kind": "none", "min": "", "max": "" }
+        },
+        {
+            "id": "B3", "group": "标题与正文", "text": "三级标题黑体四号居左",
+            "sources": [{ "doc": "R1", "section": "5.2", "quote": "三级标题，黑体四号，居左" }],
+            "certainty": "explicit", "handling": "auto", "note": "",
+            "settings": [
+                { "target": "heading3", "prop": "font_east_asia", "value": "黑体" },
+                { "target": "heading3", "prop": "size", "value": "四号" },
+                { "target": "heading3", "prop": "align", "value": "left" }
+            ],
+            "check": { "kind": "none", "min": "", "max": "" }
+        },
+        {
+            "id": "C1", "group": "前置部分", "text": "中文摘要 300-500 字",
+            "sources": [{ "doc": "R1", "section": "4.4", "quote": "中文摘要一般为300~500汉字，用宋体小四号" }],
+            "certainty": "explicit", "handling": "check", "note": "",
+            "settings": [],
+            "check": { "kind": "abstract_zh_chars", "min": "300", "max": "500" }
+        },
+        {
+            "id": "C2", "group": "前置部分", "text": "关键词 3-5 个",
+            "sources": [{ "doc": "R1", "section": "4.5", "quote": "一般每篇论文（设计）应选取3~5个词作为关键词" }],
+            "certainty": "explicit", "handling": "check", "note": "",
+            "settings": [],
+            "check": { "kind": "keywords_count", "min": "3", "max": "5" }
+        },
+        {
+            "id": "D1", "group": "图表公式脚注", "text": "图题表题宋体五号、西文 Times New Roman 五号，居中",
+            "sources": [{ "doc": "R1", "section": "5.4.1", "quote": "中文用宋体五号，英文用Times New Roman字体五号" }],
+            "certainty": "explicit", "handling": "auto", "note": "",
+            "settings": [
+                { "target": "caption", "prop": "font_east_asia", "value": "宋体" },
+                { "target": "caption", "prop": "size", "value": "五号" },
+                { "target": "caption", "prop": "align", "value": "center" }
+            ],
+            "check": { "kind": "none", "min": "", "max": "" }
+        },
+        {
+            "id": "D2", "group": "图表公式脚注", "text": "表内文字宋体五号，表格用三线表",
+            "sources": [{ "doc": "R1", "section": "5.4.2", "quote": "表一般采用三线表格式（有合计时采用四线表）" }],
+            "certainty": "explicit", "handling": "auto", "note": "有合计时的四线表需手动调整",
+            "settings": [
+                { "target": "table_text", "prop": "font_east_asia", "value": "宋体" },
+                { "target": "table_text", "prop": "size", "value": "五号" },
+                { "target": "table", "prop": "three_line", "value": "true" }
+            ],
+            "check": { "kind": "none", "min": "", "max": "" }
+        },
+        {
+            "id": "D3", "group": "图表公式脚注", "text": "脚注宋体小五、单倍行距，每页用带圈数字重新编号",
+            "sources": [
+                { "doc": "R1", "section": "5.4.4", "quote": "以同一页内出现的先后次序单独排序，用①、②、③……依次标示" },
+                { "doc": "R1", "section": "5.4.4", "quote": "中文用宋体小五号，英文用Times New Roman字体小五号" }
+            ],
+            "certainty": "explicit", "handling": "auto", "note": "",
+            "settings": [
+                { "target": "footnote", "prop": "font_east_asia", "value": "宋体" },
+                { "target": "footnote", "prop": "size", "value": "小五" },
+                { "target": "footnote", "prop": "line_spacing", "value": "1.0" },
+                { "target": "footnote_number", "prop": "format", "value": "circled" },
+                { "target": "footnote_number", "prop": "restart", "value": "each_page" }
+            ],
+            "check": { "kind": "none", "min": "", "max": "" }
+        },
+        {
+            "id": "E1", "group": "页眉页脚", "text": "页眉宋体小五、下有横线；单面左校名右章名，双面偶校名奇章名",
+            "sources": [{ "doc": "R1", "section": "2.2", "quote": "打印字号为宋体小五号，页眉之下有一条下划线" }],
+            "certainty": "explicit", "handling": "auto", "note": "",
+            "settings": [
+                { "target": "header_footer", "prop": "font_east_asia", "value": "宋体" },
+                { "target": "header_footer", "prop": "size", "value": "小五" },
+                { "target": "header", "prop": "rule", "value": "true" }
+            ],
+            "check": { "kind": "none", "min": "", "max": "" }
+        },
+        {
+            "id": "F1", "group": "参考文献", "text": "参考文献表宋体五号、固定行距 20 磅",
+            "sources": [{ "doc": "R1", "section": "6", "quote": "参考文献一般按“顺序编码制”组织" }],
+            "certainty": "template", "handling": "auto", "note": "",
+            "settings": [
+                { "target": "bibliography", "prop": "font_east_asia", "value": "宋体" },
+                { "target": "bibliography", "prop": "size", "value": "五号" },
+                { "target": "bibliography", "prop": "line_spacing_exact", "value": "20pt" }
+            ],
+            "check": { "kind": "none", "min": "", "max": "" }
+        },
+        {
+            "id": "F2", "group": "参考文献", "text": "参考文献不少于 15 篇",
+            "sources": [{ "doc": "R1", "section": "6", "quote": "理工类不得少于10篇，其他不少于15篇" }],
+            "certainty": "explicit", "handling": "check", "note": "",
+            "settings": [],
+            "check": { "kind": "references_count", "min": "15", "max": "" }
+        }
+    ]);
+
+    let resolve = |raw: &str| -> Result<(PathBuf, Option<String>), ToolErr> { Ok((PathBuf::from(raw), None)) };
+    let ctx = direct_ctx(&studio, &data, &resolve);
+
+    // 1. 核对摘录并保存规范
+    let spec_out = tools::spec(
+        &json!({ "action": "save", "name": "重庆大学-2023", "docs": req_docs, "requirements": cqu_requirements }),
+        &ctx,
+        InferredConfirm::List(vec![]),
+    )
+    .unwrap();
+    println!("=== 1. 规范保存 ===\n{}\n", spec_out.text);
+
+    // 2. 草稿和终稿：复制到 local/tmp/p3-real/ 后走 plan(save) + apply（只读原件）
+    for (label, thesis_file, plan_file) in [
+        ("草稿", "毕业论文_完整稿_1.0.docx", "draft.plan.json"),
+        ("终稿", "毕业论文_终稿.docx", "final.plan.json"),
+    ] {
+        let copy_path = out_root.join(thesis_file);
+        fs::copy(src_dir.join(thesis_file), &copy_path).unwrap();
+        let old_plan: engine_word::plan::Plan = engine_word::plan::Plan::from_json(&fs::read_to_string(sample_root.join(plan_file)).unwrap()).unwrap();
+        let style_map: Vec<Value> = old_plan.style_map.iter().map(|(from, to)| json!({ "from": from, "to": to.to_lowercase(), "reason": "样本计划" })).collect();
+        let para_rules: Vec<Value> = old_plan.paragraph_rules.iter().map(|r| json!({ "pattern": r.pattern, "max_chars": r.max_chars.unwrap_or(0), "style": r.style.to_lowercase(), "reason": "样本计划" })).collect();
+        let protect: Vec<Value> = old_plan.protect_sections.iter().map(|s| json!({ "section": s, "reason": "样本保护分节" })).collect();
+        let draft = json!({
+            "summary": old_plan.name,
+            "style_map": style_map,
+            "paragraph_rules": para_rules,
+            "protect_sections": protect,
+            "layout": { "front_start": 0, "body_start": 0, "back_start": 0, "reason": "" },
+            "skip_tables": [],
+            "observations": []
+        });
+        let plan_out = tools::plan(&json!({ "action": "save", "thesis": copy_path.display().to_string(), "spec": "重庆大学-2023", "draft": draft }), &ctx).unwrap();
+        println!("=== 2. {label} 计划 ===\n{}\n", plan_out.text);
+        let plan_id = plan_out.data["plan"].as_str().unwrap().to_string();
+        let apply_out = tools::apply_plan(&json!({ "plan": plan_id }), &ctx).unwrap();
+        println!("=== 3. {label} 应用 ===\n{}\n", apply_out.text);
+        assert_eq!(apply_out.data["delivered"], true);
+        assert_eq!(apply_out.data["fidelityProblems"], 0);
+    }
+}
+
+/// 论文是 Pith 存的副本（数据目录、Studio 的 Sources/、Library/）时，新文件写进 Studio/Projects/排版/，不放回存原件的地方
+#[test]
+fn output_goes_to_projects_when_the_thesis_is_a_stored_copy() {
+    let dir = std::env::temp_dir().join(format!("pith-format-out-{}", crate::common::new_uid().unwrap()));
+    let data = dir.join("data");
+    let studio = Studio::new(data.join("Studio"));
+    for d in [studio.sources(), studio.library(), studio.projects().join("论文"), data.join("kb")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let resolve = |_: &str| -> Result<(std::path::PathBuf, Option<String>), tools::ToolErr> { unreachable!() };
+    let ctx = tools::PathCtx { studio: &studio, data_dir: &data, resolve: &resolve, studio_only: false };
+    let to = |p: std::path::PathBuf| tools::out_dir(&ctx, &p.join("论文.docx"));
+    let projects = studio.projects().join("排版");
+    assert_eq!(to(studio.sources()), projects);
+    assert_eq!(to(studio.library()), projects);
+    assert_eq!(to(data.join("kb")), projects);
+    assert_eq!(to(studio.projects().join("论文")), studio.projects().join("论文"));
+    let _ = std::fs::remove_dir_all(dir);
+}

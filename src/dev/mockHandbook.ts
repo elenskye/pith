@@ -13,6 +13,7 @@ const MAIN_TOOLS = [
   "kb_search", "kb_read",
   "library_search", "library_item", "library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete",
   "web_fetch", "web_find",
+  "format_spec", "format_plan", "format_apply",
   ...ENGINE_READS,
 ];
 /** 项目里才有的工具 */
@@ -29,9 +30,10 @@ const PLUGINS: Omit<HandbookPlugin, "enabled" | "auto">[] = [
   { name: "files", title: "文件", icon: "files", required: false, tools: [], skills: [] },
   { name: "word", title: "Word", icon: "word", required: false, tools: [], skills: [] },
   { name: "excel", title: "表格", icon: "excel", required: false, tools: [], skills: [] },
+  { name: "format", title: "排版", icon: "format", required: false, tools: [], skills: ["format:extract", "format:plan", "format:apply"] },
 ];
 /** 会写的（后端 handbook::effect_of：TOOLS 的 writes，引擎的照清单） */
-const WRITES = ["library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete", "propose_skill", "undo_round", "chat_preset", "project_init"];
+const WRITES = ["library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete", "propose_skill", "undo_round", "chat_preset", "project_init", "format_spec", "format_plan", "format_apply"];
 const effectOf = (name: string): HandbookTool["effect"] => (WRITES.includes(name) || ENGINE_WRITES.includes(name) ? "write" : "read");
 /** 工具 → 插件（后端 TOOLS 的 plugin；引擎的照 engine 那一组） */
 const PLUGIN_OF: Record<string, string> = {
@@ -39,6 +41,7 @@ const PLUGIN_OF: Record<string, string> = {
   ...Object.fromEntries(ENGINE_WRITES.map((n) => [n, n.split("_")[0]])),
   ...Object.fromEntries(["kb_search", "kb_read"].map((n) => [n, "kb"])),
   ...Object.fromEntries(["web_fetch", "web_find"].map((n) => [n, "web"])),
+  ...Object.fromEntries(["format_spec", "format_plan", "format_apply"].map((n) => [n, "format"])),
 };
 const pluginOf = (tool: string) => PLUGIN_OF[tool] ?? (tool.startsWith("library_") ? "library" : PROJECT_ONLY.includes(tool) ? "project" : "basic");
 /** 关掉的插件（设置 agent.plugins.off） */
@@ -62,6 +65,9 @@ const md = (_name: string, desc: string, steps: string[]) => `# ${desc}\n\n${ste
 
 const skills: Skill[] = [
   { name: "project:write-skill", title: "写项目技能", plugin: "project", origin: "builtin", editable: false, icon: "", auto: true, description: "把这个项目里摸出来的做法写成一份项目技能", body: md("write-skill", "把做法写成项目技能", ["说清什么时候用", "写方法，不写步骤表", "给一段好的示范"]) },
+  { name: "format:extract", title: "提炼排版规范", plugin: "format", origin: "builtin", editable: false, icon: "", auto: true, description: "从学校或期刊规范文档提炼结构化排版规范", body: md("extract", "提炼排版规范", ["读规范文档", "逐条核对摘录并保存"]) },
+  { name: "format:plan", title: "生成排版计划", plugin: "format", origin: "builtin", editable: false, icon: "", auto: true, description: "分析论文结构并生成文档排版计划", body: md("plan", "生成排版计划", ["先看结构与片段", "拿不准取指定段全文", "保存计划并看预览"]) },
+  { name: "format:apply", title: "应用排版与报告", plugin: "format", origin: "builtin", editable: false, icon: "", auto: true, description: "按计划排版论文副本并输出报告", body: md("apply", "应用排版与报告", ["核对计划预览", "应用并产出新文件与报告"]) },
   { name: "cite-style", title: "引文格式", origin: "user", editable: true, icon: "bookmark", auto: true, description: "按 APA 第 7 版写参考文献", body: md("cite-style", "按 APA 第 7 版写参考文献", ["作者姓在前、名缩写", "年份放括号", "期刊名斜体"]) },
   { name: "weekly", title: "周记", origin: "user", editable: true, icon: "clock", auto: true, description: "把这一周读过的整理成一页", body: md("weekly", "一周读过的", ["列出这周读过的原文", "每份一句话", "下周接着读什么"]) },
   { name: "merge-tables", title: "merge-tables", origin: "project", project: "pj-pith", editable: true, icon: "", auto: true, description: "合并两张问卷表，按学号对齐", body: md("merge-tables", "合并两张问卷表", ["读两张表的表头", "按学号合并", "数一遍人数"]) },

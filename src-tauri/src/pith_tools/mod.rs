@@ -1,6 +1,7 @@
 //! Pith 自有工具，供各入口共用。
 pub(crate) mod access;
 pub(crate) mod engine;
+mod format;
 mod library;
 mod maps;
 pub(crate) mod mcp;
@@ -115,6 +116,21 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         "pith_report_templates",
         include_str!("specs/pith_report_templates.json"),
         reports::templates,
+    ),
+    (
+        "pith_format_spec",
+        include_str!("specs/pith_format_spec.json"),
+        format::spec,
+    ),
+    (
+        "pith_format_plan",
+        include_str!("specs/pith_format_plan.json"),
+        format::plan,
+    ),
+    (
+        "pith_format_apply",
+        include_str!("specs/pith_format_apply.json"),
+        format::apply,
     ),
 ];
 

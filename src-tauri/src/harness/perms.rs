@@ -79,7 +79,7 @@ pub fn level_of(saved: &Saved, name: &str, undo: Undo) -> Level {
 /// 项目里那几个（权限表上 `fixed`，只看不改）真实的样子：起项目、提议技能要站主点头（起项目先出 ask_user 卡，技能卡点「存」才写），
 /// 撤销这一回直接做
 pub fn fixed_level(name: &str) -> Level {
-    if matches!(name, "project_init" | "propose_skill") { Level::Ask } else { Level::Auto }
+    if matches!(name, "project_init" | "propose_skill" | "format_spec") { Level::Ask } else { Level::Auto }
 }
 
 /// 由权限管的工具（有 `writes`，项目里的那几个除外：它们照项目的规矩，权限表里只看不改）
@@ -100,6 +100,9 @@ pub fn label(name: &str) -> &'static str {
         "undo_round" => "撤销这一回",
         "project_init" => "起项目",
         "propose_skill" => "提议技能",
+        "format_spec" => "排版规范",
+        "format_plan" => "排版计划",
+        "format_apply" => "应用排版",
         _ => "",
     }
 }

@@ -68,6 +68,10 @@ pub trait Env: Send + Sync {
     fn saved_calcs(&self) -> crate::chat::calcs::Calcs {
         crate::chat::calcs::Calcs::new()
     }
+    /// 排版插件工具（`format_spec`、`format_plan`、`format_apply`）
+    fn format_tool(&self, name: &str, _input: &Value) -> Result<String, String> {
+        Err(format!("这里用不了 {name}。"))
+    }
 }
 
 /// 知识库检索的结果（已经写成给模型看的文字）

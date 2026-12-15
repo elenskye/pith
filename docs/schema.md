@@ -21,7 +21,7 @@
 | `backups/`、`exports/` | 自动备份、整库导出 | 不进表 |
 | `snapshots/<项目 uid>/…`、`snapshots/studio/` | 项目和 Studio 的影子 git 仓库；Studio 的记录在 `snapshots/studio/rounds.json` | 不带 |
 | `agent/usage.jsonl` | 用量账本（不在库里：恢复旧备份不抹掉花过的钱） | 不带 |
-| `format/` | 排版 Agent 的规范和计划 | 不带 |
+| `format/plans/` | 排版插件的计划（规范在 Studio `Skills/pith-format/规范/`） | 不带 |
 | `intake/` | 拖进来拿不到路径的入库文件暂存 | 不带 |
 | `mcp-tunnel.pid` | 正式版云端 MCP 的 `cloudflared` 进程号 | 不带 |
 | `service.json` | Word 本机服务的端口和令牌，0600 | 不带 |
@@ -81,7 +81,6 @@
 | --- | --- |
 | `chat.prompt` | 对话提示词正文。缺省、空串或等于两份退役默认中的一份时，读取内置默认。保存内置默认写空串 |
 | `model.slots` | 各用途格子的预设 ID，`model.slots.chat` 指其中的 `chat` 字段。见[模型网关](architecture.md#模型网关) |
-| `agent.send_mode` | 生成文档计划的发送方式（`brief` / `full`）。见[排版 Agent](decisions/word.md#排版-agent) |
 | `mcp.remote.on` | 云端 MCP 开关，缺省为开 |
 | `mcp.remote.host` | 云端 MCP 域名 |
 | `mcp.remote.auth` | OAuth 已登记的客户端与授权，刷新令牌只存哈希。恢复时沿用当前库的值，见[恢复规则](decisions/data.md#整库导出和恢复) |

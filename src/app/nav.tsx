@@ -78,14 +78,9 @@ export function useNav(): Nav {
   return n;
 }
 
-// 技能各做什么写在 docs/requirements.md，不上界面
-export const SKILLS: { id: SkillId; cmd: string; name: string }[] = [
-  { id: "format", cmd: "/format", name: "排版" },
-];
-
-/** 对话头上的技能名 */
-const SKILL_NAME: Record<SkillId, string> = { format: "排版" };
-export const skillName = (id: SkillId | null | undefined) => (id ? SKILL_NAME[id] : "对话");
+/** 对话头上的技能名（旧记录里可能留着 skill） */
+const SKILL_NAME: Record<string, string> = { format: "排版" };
+export const skillName = (id: SkillId | null | undefined) => (id ? (SKILL_NAME[id] ?? id) : "对话");
 
 /** 四个轮着用的颜色：项目类型的圆点（Work、Research） */
 export const TONES = ["var(--color-gold)", "var(--color-second)", "var(--color-coral)", "var(--color-accent)"];

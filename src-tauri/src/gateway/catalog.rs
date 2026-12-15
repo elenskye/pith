@@ -437,6 +437,7 @@ pub fn default_pick(id: &str) -> Pick {
 }
 
 /// 账本按接口回报的模型名计价：清单里有的用这里的价；没有的 None（由 `usage::price` 的旧表或最贵的价接手）
+#[cfg(test)]
 pub fn price_of(api_name: &str) -> Option<PriceRow> {
     by_api_name(None, api_name).map(|m| m.price)
 }

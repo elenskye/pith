@@ -570,6 +570,72 @@ impl Env for ChatEnv<'_> {
     fn web_find(&self, url: &str, query: &str, under: Option<&str>, max_hits: usize) -> Result<(String, String), String> {
         crate::web::find(self.web(), self.state, url, query, under, max_hits, self.conversation.as_deref(), self.cancel)
     }
+
+    fn format_tool(&self, name: &str, input: &Value) -> Result<String, String> {
+        use crate::format::tools::{self, InferredConfirm, PathCtx, ToolErr};
+        let studio = self.state.studio();
+        let resolve = |raw: &str| -> Result<(std::path::PathBuf, Option<String>), ToolErr> {
+            let s = raw.trim();
+            if s.is_empty() || s.contains('\0') {
+                return Err(ToolErr::Invalid("文件路径不能为空。".into()));
+            }
+            if let Some(n) = s.strip_prefix("FILE-").or_else(|| s.strip_prefix("file-"))
+                && let Ok(n) = n.trim().parse::<i64>()
+                && n > 0
+            {
+                let p = self.state.with_db(|c| crate::kb::files::tool_file(c, &self.state.paths.root, n)).map_err(ToolErr::Rejected)?;
+                return Ok((p.clone(), studio.rel(&p)));
+            }
+            if let Some(n) = s.strip_prefix("PDF-").or_else(|| s.strip_prefix("pdf-"))
+                && let Ok(n) = n.trim().parse::<i64>()
+                && n > 0
+            {
+                let p = self.state.with_db(|c| crate::pdf::tools::library_pdf(c, &self.state.paths, n)).map_err(ToolErr::Rejected)?;
+                return Ok((p.clone(), studio.rel(&p)));
+            }
+            if let Some(f) = self.files.as_deref()
+                && let Ok(real) = f.resolve(s)
+            {
+                if real.is_dir() {
+                    return Err(ToolErr::Invalid(format!("{s} 是文件夹，不是文件。")));
+                }
+                return Ok((real.clone(), studio.rel(&real)));
+            }
+            let expanded = if let Some(rest) = s.strip_prefix("~/") {
+                crate::project::home().join(rest)
+            } else {
+                std::path::PathBuf::from(s)
+            };
+            let rel = if expanded.is_absolute() {
+                studio.rel(&expanded)
+            } else {
+                Some(s.to_string())
+            };
+            if let Some(rel) = rel
+                && studio.abs(&rel).is_some()
+                && let Ok(Some((path, meta))) = crate::studio_index::current(&studio, &rel)
+                && meta.is_file()
+            {
+                return Ok((path, Some(rel)));
+            }
+            Err(ToolErr::Rejected(format!("找不到 {s}，或路径不在允许范围内（支持 FILE-n、PDF-n、项目文件或 Studio 里的文件）。")))
+        };
+        let ctx = PathCtx { studio: &studio, data_dir: &self.state.paths.root, resolve: &resolve, studio_only: false };
+        let res = match name {
+            "format_spec" => {
+                let confirm_card = |card: &AskCard| -> Option<Vec<String>> {
+                    let g = self.gate.as_ref()?;
+                    let a = g.decide(card, self.cancel)?;
+                    if a.skipped { None } else { Some(a.checked) }
+                };
+                tools::spec(input, &ctx, InferredConfirm::Card(&confirm_card))
+            }
+            "format_plan" => tools::plan(input, &ctx),
+            "format_apply" => tools::apply_plan(input, &ctx),
+            _ => return Err(format!("没有叫 {name} 的工具。")),
+        };
+        res.map(|o| o.text).map_err(|e| e.to_string())
+    }
 }
 
 /// App 里造联网工具：这段对话里出现过的网址从库里重新记

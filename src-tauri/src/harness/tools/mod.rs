@@ -181,7 +181,8 @@ impl Toolbox {
         (name != "update_plan" && self.read_only(name).unwrap_or(false))
             || self.level(name).is_some()
             || (self.has(name)
-                && (name == "undo_round" || self.engine_tools().any(|t| t.writes && t.name() == name)))
+                && (matches!(name, "undo_round" | "format_spec" | "format_plan" | "format_apply")
+                    || self.engine_tools().any(|t| t.writes && t.name() == name)))
     }
 
     /// 有这个工具时：它是不是只读的

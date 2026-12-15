@@ -1,36 +1,72 @@
-//! 排版 Agent 最后一步：全部是确定性的。
-//! 按用户确认的规范和计划改一份副本 → 独立校验器核对保真与规范 → 只检查的项目由代码统计 → 写报告。
-//! 原文件从不改写；保真校验没通过就不写出文件。
+//! 排版最后一步：全部是确定性的。
+//! 按规范和计划改一份副本 → 独立校验器核对保真与规范 → 只检查的项目由代码统计 → 写新文件与报告。
+//! 原文件从不改写；不覆盖已有文件；保真校验没通过就不写出文件。
 
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use engine_word::package::Package;
 use engine_word::{checks, format, outline, report, verify};
+use serde::{Deserialize, Serialize};
 
 use super::extract::{self, Certainty, Handling, Requirement};
 use super::planner::Draft;
-use super::store::{CheckLine, RunResult};
 
-fn output_path(thesis: &Path) -> PathBuf {
-    let dir = thesis.parent().unwrap_or(Path::new("."));
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckLine {
+    pub requirement: String,
+    pub text: String,
+    /// Some(true) 符合、Some(false) 不符合、None 没找到 / 需人工核对
+    pub ok: Option<bool>,
+    pub value: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyResult {
+    pub applied_at: String,
+    /// 保真校验通过并写出了文件
+    pub delivered: bool,
+    pub output_path: Option<String>,
+    pub report_path: Option<String>,
+    pub report_md: String,
+    pub fidelity_problems: usize,
+    pub spec_checks: usize,
+    pub spec_failed: usize,
+    pub checks: Vec<CheckLine>,
+    /// 白话短摘要（给工具交回）
+    pub summary: String,
+}
+
+/// 排他创建新文件：绝不覆盖论文旁已有文件
+fn create_unique_output(thesis: &Path, dir: &Path, out_bytes: &[u8]) -> Result<(PathBuf, PathBuf), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("建不了 {}：{e}", dir.display()))?;
     let stem = thesis.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "文档".into());
-    let mut n = 1;
+    let mut n = 1usize;
     loop {
         let name = if n == 1 { format!("{stem}（Pith 排版）") } else { format!("{stem}（Pith 排版 {n}）") };
         let docx = dir.join(format!("{name}.docx"));
-        if !docx.exists() && !dir.join(format!("{name} 报告.md")).exists() {
-            return docx;
+        let report_path = dir.join(format!("{name} 报告.md"));
+        if report_path.exists() {
+            n += 1;
+            continue;
         }
-        n += 1;
-    }
-}
-
-fn certainty_label(c: Certainty) -> &'static str {
-    match c {
-        Certainty::Explicit => "明文",
-        Certainty::Template => "模板",
-        Certainty::Inferred => "推断",
-        Certainty::Unspecified => "未规定",
+        match OpenOptions::new().write(true).create_new(true).open(&docx) {
+            Ok(mut file) => {
+                if let Err(e) = file.write_all(out_bytes) {
+                    let _ = std::fs::remove_file(&docx);
+                    return Err(format!("写不出 {}：{e}", docx.display()));
+                }
+                return Ok((docx, report_path));
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                n += 1;
+            }
+            Err(e) => return Err(format!("写不出 {}：{e}", docx.display())),
+        }
     }
 }
 
@@ -47,12 +83,12 @@ fn requirements_md(reqs: &[Requirement], check_lines: &[CheckLine], draft: &Draf
     let keep: Vec<&Requirement> = reqs.iter().filter(|r| r.handling == Handling::Keep).collect();
     s.push_str("\n## 要求清单的处理\n\n");
     s.push_str(&format!("- 自动应用：{} 条（{}）\n", auto.len(), auto.iter().map(|r| r.id.as_str()).collect::<Vec<_>>().join("、")));
-    let guessed: Vec<String> = auto.iter().filter(|r| r.certainty != Certainty::Explicit).map(|r| format!("{}（{}）", r.id, certainty_label(r.certainty))).collect();
+    let guessed: Vec<String> = auto.iter().filter(|r| r.certainty != Certainty::Explicit).map(|r| format!("{}（{}）", r.id, r.certainty.label())).collect();
     if !guessed.is_empty() {
         s.push_str(&format!("- 其中不是规范明文的：{}\n", guessed.join("、")));
     }
     if !off.is_empty() {
-        s.push_str(&format!("- 你关掉、没有应用的：{}\n", off.iter().map(|r| r.id.as_str()).collect::<Vec<_>>().join("、")));
+        s.push_str(&format!("- 未启用的：{}\n", off.iter().map(|r| r.id.as_str()).collect::<Vec<_>>().join("、")));
     }
     for p in assembled_problems {
         s.push_str(&format!("- ⚠ {p}\n"));
@@ -81,7 +117,7 @@ fn requirements_md(reqs: &[Requirement], check_lines: &[CheckLine], draft: &Draf
         }
     }
     if !draft.observations.is_empty() {
-        s.push_str("\n## 文档里的其他情况\n\n分析论文时模型看到的、计划解决不了的情况，供参考（没有经过程序核对）。\n\n");
+        s.push_str("\n## 文档里的其他情况\n\n分析论文时看到的、计划解决不了的情况，供参考（没有经过程序核对）。\n\n");
         for o in &draft.observations {
             let at = if o.paragraphs.is_empty() { String::new() } else { format!("（第 {} 段）", o.paragraphs.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("、")) };
             s.push_str(&format!("- {}{at}\n", o.text));
@@ -104,11 +140,56 @@ fn run_checks(reqs: &[Requirement], o: &outline::Outline) -> Vec<CheckLine> {
         .collect()
 }
 
-pub fn apply(ruleset_name: &str, reqs: &[Requirement], draft: &Draft, thesis: &Path, now: &str) -> Result<RunResult, String> {
+/// 拼几行白话摘要给模型和站主看
+fn plain_summary(
+    delivered: bool,
+    fidelity_problems: usize,
+    spec_checks: usize,
+    spec_failed: usize,
+    check_lines: &[CheckLine],
+    reqs: &[Requirement],
+    report_md: &str,
+) -> String {
+    let mut lines = Vec::new();
+    if delivered {
+        let passed = spec_checks.saturating_sub(spec_failed);
+        if spec_failed == 0 {
+            lines.push(format!("保真校验通过（0 处问题），规范核对 {passed}/{spec_checks} 项全部符合。"));
+        } else {
+            lines.push(format!("保真校验通过（0 处问题），规范核对 {passed}/{spec_checks} 项符合，{spec_failed} 项不符。"));
+        }
+    } else {
+        lines.push(format!("保真校验未通过（{fidelity_problems} 处问题），未写出文件，原稿未改动。"));
+    }
+    // 挑报告里的结构要点
+    for l in report_md.lines().filter(|l| l.starts_with("- 分区") || l.starts_with("- 新加的分节符") || l.starts_with("- 排成三线表") || l.contains("个表格没有动")) {
+        lines.push(l.trim_start_matches("- ").to_string());
+    }
+    if !check_lines.is_empty() {
+        let mut items = Vec::new();
+        for c in check_lines {
+            let mark = match c.ok {
+                Some(true) => "✓",
+                Some(false) => "✗",
+                None => "需人工核对",
+            };
+            items.push(format!("{} {mark}（{}）", c.requirement, c.value));
+        }
+        lines.push(format!("只检查项：{}", items.join("；")));
+    }
+    let structure_count = reqs.iter().filter(|r| r.handling == Handling::Structure).count();
+    if structure_count > 0 {
+        lines.push(format!("另有 {structure_count} 条结构/内容要求需手动处理，详见报告。"));
+    }
+    lines.join("\n")
+}
+
+/// `out_dir`：新文件写到哪（一般是论文旁边；论文是 Studio 存的副本时调用方另给，见 `tools::out_dir`）
+pub fn apply(spec_name: &str, reqs: &[Requirement], draft: &Draft, thesis: &Path, out_dir: &Path, now: &str) -> Result<ApplyResult, String> {
     let name = thesis.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let bytes = std::fs::read(thesis).map_err(|e| format!("读不了 {name}：{e}"))?;
     let original = Package::read(&bytes).map_err(|e| format!("{name} 不是有效的 .docx：{e}"))?;
-    let assembled = extract::assemble(ruleset_name, reqs);
+    let assembled = extract::assemble(spec_name, reqs);
     assembled.spec.validate().map_err(|e| e.to_string())?;
     if assembled.lines.iter().all(|l| l.requirement.is_none()) {
         return Err("要求清单里没有一条能自动应用的设置（都关掉了，或值读不懂），没有可排的。".into());
@@ -127,20 +208,22 @@ pub fn apply(ruleset_name: &str, reqs: &[Requirement], draft: &Draft, thesis: &P
     md.push_str(&requirements_md(reqs, &check_lines, draft, &assembled.problems));
 
     let delivered = problems.is_empty();
+    let spec_failed = spec_checks.iter().filter(|c| !c.ok).count();
+    let summary = plain_summary(delivered, problems.len(), spec_checks.len(), spec_failed, &check_lines, reqs, &md);
     let (mut output, mut report_file) = (None, None);
     if delivered {
-        let out = output_path(thesis);
-        std::fs::write(&out, &out_bytes).map_err(|e| format!("写不出 {}：{e}", out.display()))?;
-        let rp = out.with_file_name(format!("{} 报告.md", out.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()));
-        // 报告写不出不算失败：App 里看得到
-        if std::fs::write(&rp, format!("{md}\n---\n\n原文件：{name}（没有改动）\n排版后：{}\n", out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())).is_ok() {
+        let (out, rp) = create_unique_output(thesis, out_dir, &out_bytes)?;
+        let out_name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if let Ok(mut f) = OpenOptions::new().write(true).create_new(true).open(&rp)
+            && f.write_all(format!("{md}\n---\n\n原文件：{name}（没有改动）\n排版后：{out_name}\n").as_bytes()).is_ok()
+        {
             report_file = Some(rp.display().to_string());
         }
         output = Some(out.display().to_string());
     } else {
         md = format!("> 保真校验没有通过，所以没有写出文件。原文件没有改动。\n\n{md}");
     }
-    Ok(RunResult {
+    Ok(ApplyResult {
         applied_at: now.to_string(),
         delivered,
         output_path: output,
@@ -148,7 +231,8 @@ pub fn apply(ruleset_name: &str, reqs: &[Requirement], draft: &Draft, thesis: &P
         report_md: md,
         fidelity_problems: problems.len(),
         spec_checks: spec_checks.len(),
-        spec_failed: spec_checks.iter().filter(|c| !c.ok).count(),
+        spec_failed,
         checks: check_lines,
+        summary,
     })
 }

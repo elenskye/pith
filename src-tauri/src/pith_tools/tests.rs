@@ -75,6 +75,42 @@ pub(super) fn example_data(state: &AppState) {
     let studio = state.studio();
     crate::reports::tests::example_report(&studio);
     fs::copy(studio.skills().join("pith-thesis/毕业论文.dotx"), studio.projects().join("论文.dotx")).unwrap();
+    // 排版工具的样例规范、论文与计划
+    let spec_text = include_str!("../../fixtures/agent/示例规范.txt");
+    fs::write(studio.projects().join("示例规范.txt"), spec_text).unwrap();
+    let thesis_path = studio.projects().join("示例论文.docx");
+    fs::write(&thesis_path, engine_word::samples::build_real_like().write().unwrap()).unwrap();
+    let sample_reqs: Vec<crate::format::extract::RawRequirement> =
+        serde_json::from_value(serde_json::from_str::<serde_json::Value>(include_str!("../../fixtures/agent/requirements.mock.json")).unwrap()["requirements"].clone()).unwrap();
+    let sample_docs = crate::format::extract::load_docs(&[studio.projects().join("示例规范.txt")]).unwrap();
+    let validated_reqs = crate::format::extract::validate_requirements(sample_reqs, &sample_docs).unwrap();
+    crate::format::store::save_spec(&studio, &crate::format::store::SavedSpec {
+        name: "示例规范".into(),
+        saved_at: NOW.into(),
+        docs: sample_docs.iter().map(crate::format::extract::DocMeta::from).collect(),
+        requirements: validated_reqs,
+        problems: Vec::new(),
+    }).unwrap();
+    let thesis = crate::format::planner::read_thesis(&thesis_path).unwrap();
+    let sample_draft = crate::format::planner::parse_value(&json!({
+        "summary": "示例计划",
+        "style_map": [{ "from": "Normal (Web)", "to": "normal", "reason": "正文" }],
+        "paragraph_rules": [{ "pattern": "^(图|表)\\s*\\d+(\\s|：)", "max_chars": 40, "style": "caption", "reason": "题注" }],
+        "protect_sections": [],
+        "layout": { "front_start": 0, "body_start": 0, "back_start": 0, "reason": "" },
+        "skip_tables": [],
+        "observations": []
+    }), &thesis.outline, &Default::default()).unwrap();
+    crate::format::store::save_plan(&state.paths.root, &crate::format::store::SavedPlan {
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+        created_at: NOW.into(),
+        spec_name: "示例规范".into(),
+        thesis_path: thesis_path.display().to_string(),
+        thesis_rel: Some("Projects/示例论文.docx".into()),
+        thesis_name: thesis.name,
+        thesis_sha256: thesis.sha256,
+        draft: sample_draft,
+    }).unwrap();
     for (id, claim) in [(FIRST, "分层抽样"), (SECOND, "简单抽样")] {
         fs::write(studio.notes().join(format!("{claim}.md")), format!(
             "---\nid: {id}\nclaim: {claim}\nconfidence: 高\ncreated: \"{NOW}\"\nedits: 1\n---\n## 结论\n抽样方法。\n## 依据\n试访记录。"
@@ -178,7 +214,7 @@ fn report_templates_tools_list_derive_and_reject_native_skill_writes() {
     assert_eq!(out.data["path"], "Skills/pith-thesis/毕业论文-示例.dotx");
     assert!(studio.root.join(out.data["path"].as_str().unwrap()).is_file());
 
-    for native_skill in ["pith-thesis", "pith-survey"] {
+    for native_skill in ["pith-thesis", "pith-survey", "pith-format"] {
         let body = format!("---\nname: {native_skill}\n---\n改过的正文。");
         let error = call("pith_save_skill", &json!({"name": native_skill, "body": body}), &ctx).unwrap_err();
         assert_eq!(error.kind, "rejected");
@@ -742,8 +778,8 @@ fn skills_list_and_read_only_real_files() {
 
     let skills = call("pith_skills", &json!({}), &ctx).unwrap();
     let list = skills.data["skills"].as_array().unwrap();
-    // 原生报告模板的两个技能启动时就种好了
-    assert_eq!(list.len(), 6);
+    // 原生报告模板的两个技能与原生排版技能启动时就种好了
+    assert_eq!(list.len(), 7);
     assert_eq!(list[0]["name"], "pith-curate");
     assert_eq!(list[0]["title"], "整理脉");
     assert!(
@@ -753,11 +789,12 @@ fn skills_list_and_read_only_real_files() {
             .starts_with("整理一轮脉")
     );
     assert_eq!(list[0]["path"], "Skills/pith-curate/SKILL.md");
-    assert_eq!(list[1]["name"], "pith-maps");
-    assert_eq!(list[2]["name"], "pith-scripts");
-    assert_eq!(list[3]["name"], "pith-survey");
-    assert_eq!(list[4]["name"], "pith-thesis");
-    assert_eq!(list[5]["name"], "z-at-limit");
+    assert_eq!(list[1]["name"], "pith-format");
+    assert_eq!(list[2]["name"], "pith-maps");
+    assert_eq!(list[3]["name"], "pith-scripts");
+    assert_eq!(list[4]["name"], "pith-survey");
+    assert_eq!(list[5]["name"], "pith-thesis");
+    assert_eq!(list[6]["name"], "z-at-limit");
     for item in list {
         let read = call("pith_skills", &json!({"name":item["name"]}), &ctx).unwrap();
         assert_eq!(read.data["path"], item["path"]);

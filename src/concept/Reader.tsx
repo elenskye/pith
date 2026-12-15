@@ -6,7 +6,7 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { api, type ConceptPara, type ConceptRole, type ConceptUnitView } from "@/shared/ipc";
-import { Notice, Page } from "@/format/parts";
+import { Notice, Page } from "@/shared/parts";
 import { useStoredState } from "@/shared/ui";
 
 const ROLE: Record<ConceptRole, string> = { body: "正文", heading: "标题", sidenote: "旁注", note: "注释", guide: "导读", matter: "前后附" };

@@ -6,7 +6,7 @@ import { BookOpenText, LoaderCircle } from "lucide-react";
 import { api } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { NavItem, NavLabel, SideNav } from "@/app/SideNav";
-import { Badge, Notice, Page, SectionTitle } from "@/format/parts";
+import { Badge, Notice, Page, SectionTitle } from "@/shared/parts";
 import { ParseDialog } from "@/concept/ParseDialog";
 import { UnitScreen } from "@/concept/Reader";
 

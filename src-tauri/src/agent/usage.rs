@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// 排版 Agent 用的模型
+/// 旧排版 Agent 用的默认模型名（已不再直调模型，仅供账本单测）
+#[cfg(test)]
 pub const MODEL: &str = "claude-opus-5-5";
 /// v0.3 起默认 $30；设置里存过的值不动
 pub const DEFAULT_BUDGET_USD: f64 = 30.0;
@@ -23,6 +24,7 @@ pub const MIN_BUDGET_USD: f64 = 1.0;
 pub const MAX_BUDGET_USD: f64 = 50.0;
 
 /// 美元 / 百万 token
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Price {
     pub input: f64,
@@ -31,6 +33,7 @@ pub struct Price {
 
 /// 单价表。按接口说的实际回答的模型计价；1.1.0 起先查模型网关的清单（`gateway::catalog`，带缓存价和长提示加价），
 /// 清单里没有的再查这里的旧表；都不认识的按最贵的算，宁可多记。
+#[cfg(test)]
 pub fn price(model: &str) -> Price {
     if let Some(r) = crate::gateway::catalog::price_of(model) {
         return Price { input: r.base.input, output: r.base.output };
@@ -44,6 +47,7 @@ pub fn price(model: &str) -> Price {
 }
 
 /// 不认识的模型按这个价记
+#[cfg(test)]
 pub const UNKNOWN_PRICE: Price = Price { input: 10.0, output: 50.0 };
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -57,6 +61,7 @@ pub struct Tokens {
     pub cache_write: u64,
 }
 
+#[cfg(test)]
 pub fn cost_usd(model: &str, t: &Tokens) -> f64 {
     let p = price(model);
     // 缓存写入按输入价的 1.25 倍、读取按 5%（本功能目前不用缓存，接口返回了就照算）
@@ -280,6 +285,7 @@ pub fn estimate_tokens(text: &str) -> u64 {
 pub const WIDE_TOKENS: f64 = 1.3;
 pub const NARROW_CHARS_PER_TOKEN: f64 = 2.0;
 
+#[cfg(test)]
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Estimate {
@@ -297,6 +303,7 @@ pub struct Estimate {
     pub within_budget: bool,
 }
 
+#[cfg(test)]
 pub fn estimate(input_tokens: u64, typical_output: u64, max_output: u64, budget_usd: f64, month_spent_usd: f64) -> Estimate {
     let p = price(MODEL);
     let typical_usd = (input_tokens as f64 * p.input + typical_output as f64 * p.output) / 1e6;
@@ -304,6 +311,7 @@ pub fn estimate(input_tokens: u64, typical_output: u64, max_output: u64, budget_
     Estimate { model: MODEL.into(), provider: "Anthropic".into(), input_tokens, typical_usd, max_usd, budget_usd, month_spent_usd, within_budget: fits(month_spent_usd, 0.0, max_usd, budget_usd) }
 }
 
+#[cfg(test)]
 pub fn over_budget_message(e: &Estimate) -> String {
     format!(
         "这次调用最多可能花 ${:.2}，加上本月已花的 ${:.2} 会超过月度上限 ${:.2}，所以没有发送。可以在「设置 › 用量与费用」里调高上限（最高 ${MAX_BUDGET_USD:.0}），或下个月再用。",

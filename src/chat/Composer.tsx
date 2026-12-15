@@ -10,7 +10,7 @@ import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
 import { api, type ChatCommand, type ChatRef, type ChatSummary, type Project, type SkillId } from "@/shared/ipc";
 import { Agent, Mark, skillMark } from "@/shared/marks";
 import { openPlugins } from "@/settings/pluginTarget";
-import { SKILLS, useNav } from "@/app/nav";
+import { useNav } from "@/app/nav";
 
 export type Ask = { text: string; skill: SkillId | null; command: ChatCommand | null; refs: ChatRef[] };
 
@@ -33,9 +33,6 @@ export function RefMark() {
 const COMMANDS: { id: ChatCommand; cmd: string; name: string; text: string; mark: string }[] = [
   { id: "init", cmd: "/init", name: "起项目", text: "起一个项目", mark: "plugins/project" },
 ];
-
-/** `/` 单子的技能：/format 跑原来的流程 */
-const HEADS = SKILLS.map((s) => ({ key: s.id, cmd: s.cmd, name: s.name, skill: s.id }));
 
 type Menu = "/" | "@" | null;
 
@@ -68,7 +65,6 @@ export function Composer({
   const qc = useQueryClient();
   const nav = useNav();
   const [text, setText] = useState("");
-  const [skill, setSkill] = useState<SkillId | null>(null);
   const [command, setCommand] = useState<ChatCommand | null>(null);
   const commands = COMMANDS.filter((c) => c.id !== "init" || !project);
   // 技能文件（2.0.0 第 5 期）：自带插件的、站主的、这个项目的；选了这一回开头先读进来。和内置命令同名的不列（发出去只有一个名字，分不出是哪个）
@@ -106,7 +102,7 @@ export function Composer({
   const promptList = allowSkill ? (prompts.data ?? []) : [];
   const canSave = allowSkill && text.trim().length > 0;
 
-  useEffect(() => onTyping?.(text.length > 0 || !!skill || !!command), [text, skill, command, onTyping]);
+  useEffect(() => onTyping?.(text.length > 0 || !!command), [text, command, onTyping]);
   // 待填的（nav.draft）：⌘K 里选了提示词（2.0.0 第 8 期）。拿走就清掉
   const draft = nav.draft;
   useEffect(() => {
@@ -124,7 +120,7 @@ export function Composer({
     return () => window.removeEventListener("mousedown", off);
   }, [menu]);
 
-  const fixed = HEADS.length + files.length + commands.length;
+  const fixed = files.length + commands.length;
   // `/` 单子最下面一行「插件库…」：去设置 › 插件
   const libRow = fixed + promptList.length + (canSave ? 1 : 0);
   const options = menu === "/" ? libRow + 1 : menu === "@" ? pastOpts.length : 0;
@@ -143,15 +139,10 @@ export function Composer({
       // 接在已经打的字后面（不盖掉）
       const body = promptList[i - fixed].body;
       setText((t) => (t.trim() ? `${t.replace(/\s+$/, "")}\n${body}` : body));
-    } else if (menu === "/" && i >= HEADS.length + files.length) {
-      setCommand(commands[i - HEADS.length - files.length].id);
-      setSkill(null);
-    } else if (menu === "/" && i >= HEADS.length) {
-      setCommand(files[i - HEADS.length].name);
-      setSkill(null);
+    } else if (menu === "/" && i >= files.length) {
+      setCommand(commands[i - files.length].id);
     } else if (menu === "/") {
-      setSkill(HEADS[i].skill);
-      setCommand(null);
+      setCommand(files[i].name);
     }
     else if (menu === "@") {
       // 筛的字不留在字段里
@@ -165,20 +156,18 @@ export function Composer({
 
   const send = () => {
     const t = text.trim();
-    if (busy || (!t && !skill && !command)) return;
-    const was = { text, skill, command, refs };
+    if (busy || (!t && !command)) return;
+    const was = { text, command, refs };
     const cmd = command;
     setMenu(null);
     setText("");
-    setSkill(null);
     setCommand(null);
     setRefs([]);
-    const fallback = skill ? SKILLS.find((s) => s.id === skill)!.name : (COMMANDS.find((c) => c.id === cmd)?.text ?? fileOf(cmd)?.title ?? "");
-    void Promise.resolve(onSend({ text: t || fallback, skill, command: cmd, refs })).then((ok) => {
+    const fallback = COMMANDS.find((c) => c.id === cmd)?.text ?? fileOf(cmd)?.title ?? "";
+    void Promise.resolve(onSend({ text: t || fallback, skill: null, command: cmd, refs })).then((ok) => {
       if (ok === false) {
         setRefs(was.refs);
         setText(was.text);
-        setSkill(was.skill);
         setCommand(was.command);
       }
     });
@@ -207,8 +196,7 @@ export function Composer({
       e.preventDefault();
       send();
     } else if (e.key === "Backspace" && text === "") {
-      if (skill) setSkill(null);
-      else if (command) setCommand(null);
+      if (command) setCommand(null);
       else if (refs.length) setRefs((x) => x.slice(0, -1));
     }
   };
@@ -234,7 +222,7 @@ export function Composer({
     ref.current?.focus();
   };
   const show = menu ?? shown;
-  const ready = !busy && (text.trim().length > 0 || !!skill || !!command);
+  const ready = !busy && (text.trim().length > 0 || !!command);
 
   return (
     <div className="pith-composer" ref={wrap}>
@@ -260,14 +248,6 @@ export function Composer({
               <span className="pith-chip is-skill">
                 {COMMANDS.find((c) => c.id === command)?.cmd ?? `/${command}`}
                 <button className="chip-x" onClick={() => setCommand(null)} aria-label="去掉">
-                  <X size={11} strokeWidth={2} />
-                </button>
-              </span>
-            )}
-            {skill && (
-              <span className="pith-chip is-skill">
-                {SKILLS.find((s) => s.id === skill)?.cmd}
-                <button className="chip-x" onClick={() => setSkill(null)} aria-label="去掉">
                   <X size={11} strokeWidth={2} />
                 </button>
               </span>
@@ -316,16 +296,9 @@ export function Composer({
           >
             {show === "/" && (
               <>
-                <p>技能</p>
-                {HEADS.map((s, i) => (
-                  <button key={s.key} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
-                    <Mark path="symbols/ruler" style={{ width: 18, height: 18 }} />
-                    <span className="k">{s.cmd}</span>
-                    {s.name}
-                  </button>
-                ))}
+                {files.length > 0 && <p>技能</p>}
                 {files.map((f, j) => {
-                  const i = HEADS.length + j;
+                  const i = j;
                   return (
                     <button key={f.name} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
                       <Mark path={skillMark(f)} style={{ width: 18, height: 18 }} />
@@ -336,7 +309,7 @@ export function Composer({
                 })}
                 {commands.length > 0 && <p>命令</p>}
                 {commands.map((c, j) => {
-                  const i = HEADS.length + files.length + j;
+                  const i = files.length + j;
                   return (
                     <button key={c.id} className={i === active ? "is-active" : ""} onMouseEnter={() => setActive(i)} onClick={() => pick(i)}>
                       <Mark path={c.mark} style={{ width: 18, height: 18 }} />

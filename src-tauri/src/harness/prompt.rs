@@ -37,7 +37,6 @@ const REST: [&str; 6] = [
     "- 整理文献库、换预设：用 library_*、chat_preset 这些工具（工具箱里有的才能用）。程序照站主设的权限做：有的直接做、回答里留一行能撤销，有的先给站主一张改库卡、他勾了哪几项才做哪几项。站主没要的别换个法子再改；永久删除、清空回收站、密钥这些没有工具，请站主自己来。",
     "- 不知道就说不知道，推测要说明是推测。",
 ];
-const APP_TAIL: &str = "站主还能在输入框里打 /format 点名毕业论文排版这个独立的流程。合适时建议他用。";
 
 fn plugins_of(toolbox: &Toolbox) -> String {
     let tools = toolbox.tools();
@@ -68,7 +67,7 @@ fn app_rules(toolbox: &Toolbox) -> String {
     }
     lines.push(ASK.into());
     lines.extend(REST.iter().map(|l| l.to_string()));
-    format!("{APP_HEAD}\n{}\n\n{APP_TAIL}", lines.join("\n"))
+    format!("{APP_HEAD}\n{}", lines.join("\n"))
 }
 
 /// 系统提示（不在项目里的对话；测试用）

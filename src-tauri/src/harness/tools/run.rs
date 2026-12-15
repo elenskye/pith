@@ -217,8 +217,38 @@ impl Toolbox {
                     Err(e) => ToolOut::error(format!("没找成：{e}")),
                 }
             }
+            "format_spec" | "format_plan" | "format_apply" => {
+                let (kind, what) = format_step(name, input);
+                match ctx.env.format_tool(name, input) {
+                    Ok(text) => ToolOut::ok(text, Step::new(kind, what)),
+                    Err(e) => ToolOut::error(e),
+                }
+            }
             other => ToolOut::error(format!("没有叫 {other} 的工具。")),
         }
+    }
+}
+
+/// 排版插件工具的状态行
+fn format_step(name: &str, input: &Value) -> (&'static str, String) {
+    let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).unwrap_or("");
+    match name {
+        "format_spec" => match s("action") {
+            "read" => ("read", "读了排版规范文档".into()),
+            "save" => ("save", format!("存了排版规范「{}」", short(s("name"), 20))),
+            "list" => ("lib", "看了已存的排版规范".into()),
+            "get" => ("read", format!("看了规范「{}」", short(s("name"), 20))),
+            "set" => ("save", format!("改了规范「{}」的 {}", short(s("name"), 16), s("requirement"))),
+            "delete" => ("save", format!("删了规范「{}」", short(s("name"), 20))),
+            _ => ("lib", "处理了排版规范".into()),
+        },
+        "format_plan" => match s("action") {
+            "read" if !s("paragraphs").is_empty() => ("read", format!("读了论文第 {} 段", short(s("paragraphs"), 20))),
+            "read" => ("read", "看了论文结构和片段".into()),
+            "save" => ("save", "存了排版计划".into()),
+            _ => ("lib", "处理了排版计划".into()),
+        },
+        _ => ("write", "应用了排版并核对".into()),
     }
 }
 

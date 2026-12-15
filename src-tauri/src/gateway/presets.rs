@@ -1,7 +1,7 @@
 //! 预设：别处不直接选模型，只选预设。
 //!
 //! - 一个预设 = 名字 + 一个模型（`catalog` 里站主填的）+ 想不想、想多深 + 一句说明（这个预设适合干什么）。
-//! - 「用在哪」（`Slot`）：对话、导入文献库、Word 排版，各选一个预设。
+//! - 「用在哪」（`Slot`）：对话、导入文献库，各选一个预设。
 //! - 输入框下面换的只是这段对话的预设（`conversations.preset`，空的跟着对话默认预设）。
 //! - 存在设置里：`model.defs`（模型）、`model.presets`、`model.slots`、`model.cny_per_usd`（人民币汇率）。
 //!   第一次读（升级上来、新装）时填好推荐的模型、预设和默认。以前的「默认模型」「每个模型的思考」「刷新拿到的模型」不再读。
@@ -83,18 +83,15 @@ pub enum Slot {
     Chat,
     /// 导入文献库时读 PDF 第一页、认题名作者年份
     Import,
-    /// Word 排版：从学校规范里提要求、出排版计划
-    Format,
 }
 
 impl Slot {
-    pub const ALL: [Slot; 3] = [Slot::Chat, Slot::Import, Slot::Format];
+    pub const ALL: [Slot; 2] = [Slot::Chat, Slot::Import];
 
     pub fn label(self) -> &'static str {
         match self {
             Slot::Chat => "对话",
             Slot::Import => "导入文献库",
-            Slot::Format => "Word 排版",
         }
     }
 }
@@ -144,7 +141,7 @@ pub fn recommended_slots() -> BTreeMap<Slot, String> {
         .map(|s| {
             let id = match s {
                 Slot::Import => HAIKU,
-                Slot::Chat | Slot::Format => DAILY,
+                Slot::Chat => DAILY,
             };
             (s, id.to_string())
         })
@@ -433,7 +430,7 @@ mod tests {
         assert_eq!(s.daily().model.api_model, "deepseek-flash");
         assert_eq!(s.daily().effort, Some("max"));
         assert_eq!(s.pick(Slot::Import).model.api_model, "claude-haiku-5-5");
-        assert_eq!(s.pick(Slot::Format).model.api_model, "deepseek-flash");
+        assert_eq!(s.pick(Slot::Chat).model.api_model, "deepseek-flash");
         // 这一格的接口没密钥：退回给的那个
         assert_eq!(s.pick_ready(Slot::Import, s.pick_of("qwen"), |p| p != Provider::Anthropic).model.api_model, "qwen4-max");
         // 存下了：再读一样
@@ -483,10 +480,10 @@ mod tests {
         let p2 = s.preset(&p.id).unwrap();
         assert_eq!((p2.model.as_str(), p2.effort.as_deref()), ("openrouter/moonshotai/kimi-k3.2-pro", None), "不认的强度回到默认");
         // 用在哪
-        let s = set_slot(&c, Slot::Format, &p.id).unwrap();
-        assert_eq!(s.pick(Slot::Format).model.api_model, "moonshotai/kimi-k3.2-pro");
-        assert!(delete_preset(&c, &p.id).unwrap_err().contains("Word 排版"));
-        set_slot(&c, Slot::Format, DAILY).unwrap();
+        let s = set_slot(&c, Slot::Import, &p.id).unwrap();
+        assert_eq!(s.pick(Slot::Import).model.api_model, "moonshotai/kimi-k3.2-pro");
+        assert!(delete_preset(&c, &p.id).unwrap_err().contains("导入文献库"));
+        set_slot(&c, Slot::Import, HAIKU).unwrap();
         let s = delete_preset(&c, &p.id).unwrap();
         assert!(s.preset(&p.id).is_none());
         // 关不掉的不能关
@@ -524,13 +521,14 @@ mod tests {
         assert_eq!(s.slots.len(), Slot::ALL.len());
         assert_eq!(s.of(Slot::Import).unwrap().id, "step", "别的格子照读");
         // 再存一格：旧的几格不再写回去
-        let s = set_slot(&c, Slot::Format, "step").unwrap();
-        assert_eq!(s.of(Slot::Format).unwrap().id, "step");
+        let s = set_slot(&c, Slot::Import, "step").unwrap();
+        assert_eq!(s.of(Slot::Import).unwrap().id, "step");
         let saved = crate::metadata::setting(&c, SLOTS_KEY).unwrap().unwrap();
-        for old in ["\"coding\"", "research_", "\"concept\"", "\"web\"", "\"subagent\"", "\"find\"", "\"review\"", "\"worker\""] {
+        for old in ["\"coding\"", "research_", "\"concept\"", "\"web\"", "\"format\"", "\"subagent\"", "\"find\"", "\"review\"", "\"worker\""] {
             assert!(!saved.contains(old), "{saved}");
         }
         assert_eq!(s.of(Slot::Chat).unwrap().id, "qwen");
+        assert!(serde_json::from_value::<Slot>(serde_json::json!("format")).is_err(), "排版旧槽：认不得");
         assert!(serde_json::from_value::<Slot>(serde_json::json!("research_work")).is_err(), "事实调查的格子：认不得");
         assert!(serde_json::from_value::<Slot>(serde_json::json!("concept")).is_err(), "概念研究的格子：认不得");
         assert!(serde_json::from_value::<Slot>(serde_json::json!("web")).is_err(), "联网搜索的格子：认不得");

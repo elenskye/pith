@@ -516,7 +516,7 @@ export const lib = {
 };
 
 /** 插件的中文名（照 defaults/plugins/<名>/.claude-plugin/plugin.json 的 pith.title） */
-const PLUGIN_TITLE: Record<string, string> = { library: "文献库", basic: "基础", project: "项目" };
+const PLUGIN_TITLE: Record<string, string> = { library: "文献库", basic: "基础", project: "项目", format: "排版" };
 const perm = (tool: string, plugin: string, label: string, writes: PermRow["writes"], undo: PermRow["undo"], fixed = false, level?: PermLevel): PermRow => ({ tool, plugin, pluginTitle: PLUGIN_TITLE[plugin] ?? plugin, label, writes, undo, level: level ?? (undo === "none" ? "ask" : "auto"), fixed });
 /** 站主 12-05：能撤的默认直接做，不能撤的默认先问 */
 const perms: PermRow[] = [
@@ -530,6 +530,9 @@ const perms: PermRow[] = [
   perm("chat_preset", "basic", "换预设", "chat", "chat"),
   perm("propose_skill", "project", "提议技能", "project", "none", true, "ask"),
   perm("undo_round", "project", "撤销这一回", "project", "round", true, "auto"),
+  perm("format_spec", "format", "排版规范", "project", "none", true, "ask"),
+  perm("format_plan", "format", "排版计划", "project", "none", true, "auto"),
+  perm("format_apply", "format", "应用排版", "project", "none", true, "auto"),
 ];
 const levelOf = (tool: string) => perms.find((p) => p.tool === tool)?.level ?? "ask";
 

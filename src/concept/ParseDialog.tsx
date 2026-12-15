@@ -7,7 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { api, type ConceptNumbering, type ConceptPrepared, type ConceptReparseReport, type ConceptReparseResult, type ConceptTextPreview } from "@/shared/ipc";
 import { Modal } from "@/shared/ui";
-import { Badge, Notice } from "@/format/parts";
+import { Badge, Notice } from "@/shared/parts";
 import { money } from "@/shared/format";
 import { Select } from "@/shared/controls";
 

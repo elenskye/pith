@@ -18,6 +18,7 @@ mod engine_tools;
 mod engines;
 mod fields;
 mod fixtures;
+mod format;
 mod gateway;
 mod graph;
 mod harness;
@@ -117,9 +118,11 @@ impl AppState {
             // 3.0.0：Studio 的骨架（站主的文件都在那里）
             studio::on_startup(&conn, &paths.root);
             studio::seed_skills(&conn, &paths.root);
-            if let Err(e) = reports::templates::ensure_native(&studio::resolve(&conn, &paths.root)) {
+            let studio = studio::resolve(&conn, &paths.root);
+            if let Err(e) = reports::templates::ensure_native(&studio) {
                 eprintln!("{e}");
             }
+            format::on_startup(&paths.root, &studio);
             if existed {
                 // 尽力而为：自动备份失败不挡启动，设置页能看到备份列表。
                 // 3.0.0 起备份之后不再清附件文件：清库以后数据目录里的旧文件原地不动（附件的规矩重想之前）
@@ -684,20 +687,6 @@ pub fn run() {
             gateway::commands::model_key_clear,
             gateway::commands::model_vertex_set,
             gateway::commands::usage_summary,
-            agent::format_rulesets_list,
-            agent::format_ruleset_get,
-            agent::format_ruleset_delete,
-            agent::format_ruleset_rename,
-            agent::format_extract_prepare,
-            agent::format_extract_run,
-            agent::format_requirement_set,
-            agent::format_plan_prepare,
-            agent::format_plan_run,
-            agent::format_run_get,
-            agent::format_run_delete,
-            agent::format_plan_update,
-            agent::format_apply,
-            agent::format_cancel,
             chat::commands::chat_list,
             chat::commands::chat_get,
             chat::commands::chat_retry,

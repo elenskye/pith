@@ -43,7 +43,7 @@ Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类，在 `sr
 | `chat::acceptance::real_chat_acceptance` | 对话的真跑；`PITH_ROUNDS` 空着默认跑 `anthropic` 那一轮（真调用、花钱） |
 | `chat::acceptance::real_pdf_acceptance` | PDF 的真跑；`PITH_ROUNDS` 空着只建库（导入、读字、同步原文、补向量），不花钱、不要密钥 |
 | `import::acceptance_intake::real_intake_acceptance` | 文献入库 |
-| `agent::tests::real_thesis_digest`、`real_agent_extract`、`real_agent_plan`、`real_agent_reapply` | 排版 Agent；按先看发多少、提炼、计划并排版、不花钱复查的顺序 |
+| `format::tests::real_thesis_format_flow` | 排版插件：`local/samples/real-thesis/` 的重庆大学规范（三份 .doc）和同一篇论文的草稿、终稿，走存规范、出计划、应用三步，写到 `local/tmp/p3-real/`；不花钱、不要环境变量 |
 | `word::tests::prepare_e2e_library` | 把 `ZOTERO_COPY_DIR` 的副本导进 `PITH_E2E_DIR`（必须不存在或是空的，不能是正式目录），Word 端到端用 |
 | `maps::tests::real_xmind_round_trip` | 站主的真图（`local/samples/xmind/`，不进 Git，只读）：导入再导出每个文件逐字节一样，每张画布转成 Markdown 再原样交回不变；不要环境变量 |
 | `activate::tests::real_activation_time` | 真本机服务下激活的用时；要 `PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹>` |
@@ -55,7 +55,6 @@ Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类，在 `sr
 | 驱动 | 上限 |
 | --- | --- |
 | `real_app_acceptance` | `PITH_ACCEPT_BUDGET`，默认 $18（这个数据目录的月上限） |
-| 排版 Agent 四个 | `PITH_ACCEPT_BUDGET`，默认 $5 |
 | `real_chat_acceptance` | 写死 $20（网关的计量上限），不读 `PITH_ACCEPT_BUDGET` |
 | `real_pdf_acceptance` | 每一轮开始前查账本，已花到 $5 就停；轮内的计量上限仍是 $20，不读 `PITH_ACCEPT_BUDGET` |
 

@@ -1,0 +1,11 @@
+{
+  "name": "format",
+  "description": "Format existing Word theses and papers according to school or journal style guidelines: extract verified requirements into a reusable spec, build a document plan, and apply deterministically to a new copy.",
+  "version": "2.0.0",
+  "pith": {
+    "title": "排版",
+    "icon": "format",
+    "required": false,
+    "tools": ["format_spec", "format_plan", "format_apply"]
+  }
+}

@@ -1,8 +1,7 @@
-// 对话屏：首页（叶子），或者一段对话，或者读一本书。对话里点名的技能（排版）跑的还是原来那套流程，
-// 那一页放进对话里。
+// 对话屏：首页（叶子），或者一段对话，或者读一本书。
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type AskAnswer, type AskCard, type ChangeAnswer, type ChatLive, type SkillId } from "@/shared/ipc";
+import { api, type AskAnswer, type AskCard, type ChangeAnswer, type ChatLive } from "@/shared/ipc";
 import { useUi } from "@/shared/ui";
 import { Stage } from "@/shared/marks";
 import { useNav, skillName, dateOf, when } from "@/app/nav";
@@ -17,8 +16,6 @@ import { homePick, presetShown } from "@/chat/preset";
 import { isChangeCard } from "@/chat/change";
 import { citesOf } from "@/chat/numbers";
 import { BookHost } from "@/concept/Book";
-import { FormatPage, type FormatAt } from "@/format/FormatPage";
-import { FormatSidebar } from "@/format/FormatSidebar";
 
 export function ChatScreen() {
   const nav = useNav();
@@ -163,13 +160,8 @@ function ConvThread({ uid }: { uid: string }) {
   if (chat.error) return <p className="empty selectable">{String(chat.error)}</p>;
   const c = chat.data;
   if (!c) return null;
-  // 第一句就是标题（技能拿它当问题），不再重复
+  // 第一句就是标题，不再重复
   const rest = c.messages.slice(c.messages[0]?.author === "you" ? 1 : 0);
-  const relink = async (skill: SkillId, ref: string) => {
-    await api.chatLink(uid, skill, ref);
-    await qc.invalidateQueries({ queryKey: ["chat", uid] });
-    void qc.invalidateQueries({ queryKey: ["chats"] });
-  };
   const rename = async () => {
     const t = await ui.prompt({ title: "改名", initial: c.title, confirm: "改名" });
     if (!t) return;
@@ -240,7 +232,6 @@ function ConvThread({ uid }: { uid: string }) {
               </>
             }
           />
-          {c.skill && (c.refUid ? <SkillSurface refUid={c.refUid} /> : <SkillStart onLinked={(r) => void relink(c.skill!, r)} />)}
           {rest.map((m, i) => {
             // 正在接着写进这一条（ASK 卡答了以后；刚答、还没问到 chatLive 的那一拍，停在卡上的最后一条也算）：
             // 只画下面正在答的那一回，不各显示一份
@@ -315,40 +306,6 @@ function Header({ kicker, stage, who, title, created, tended, actions }: { kicke
         )}
       </div>
     </>
-  );
-}
-
-// ---------- 技能：开始（还没有那次运行）、跑着或跑完（原来那一页放进对话里） ----------
-
-function SkillStart({ onLinked }: { onLinked: (ref: string) => void }) {
-  return <FormatHost initial={{ rulesetId: null, runId: null }} onRun={(rs, run) => onLinked(`${rs}:${run}`)} />;
-}
-
-function SkillSurface({ refUid }: { refUid: string }) {
-  const [rulesetId, runId] = refUid.split(":");
-  return <FormatHost initial={{ rulesetId, runId: runId ?? null }} />;
-}
-
-/** 排版：规范清单 → 一份规范 → 一次排版；左边是规范和排过的（原来的侧栏） */
-function FormatHost({ initial, onRun }: { initial: FormatAt; onRun?: (ruleset: string, run: string) => void }) {
-  const nav = useNav();
-  const [at, setAt] = useState<FormatAt>(initial);
-  const linked = useRef(!!initial.runId);
-  useEffect(() => {
-    if (at.rulesetId && at.runId && !linked.current && onRun) {
-      linked.current = true;
-      onRun(at.rulesetId, at.runId);
-    }
-  }, [at, onRun]);
-  return (
-    <div className="skill-surface has-nav">
-      <div className="skill-nav no-swipe">
-        <FormatSidebar at={at} onAt={setAt} />
-      </div>
-      <div className="min-w-0">
-        <FormatPage at={at} onAt={setAt} onSettings={() => nav.openSettings("keys")} />
-      </div>
-    </div>
   );
 }
 
