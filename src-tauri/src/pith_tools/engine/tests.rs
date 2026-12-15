@@ -49,6 +49,42 @@ fn reads_and_saves_respect_real_paths_and_studio_zones() {
 }
 
 #[test]
+fn resolves_studio_relative_engine_file_slots_and_save_as() {
+    let (tmp, state) = fixture("engine-studio-relative", Mode::Off);
+    let studio = state.studio();
+    let projects = studio.projects();
+    let outside = tmp.join("outside.docx");
+    fs::write(&outside, "外边").unwrap();
+    for name in ["a.docx", "b.docx", "base.dotx", "a.pdf", "a.xlsx", "a.txt"] {
+        fs::write(projects.join(name), b"x").unwrap();
+    }
+    for (tool, args, expected) in [
+        ("word_readback", json!({"original":"Projects/a.docx", "file":"Projects/b.docx"}), 2),
+        ("word_compare", json!({"old":"Projects/a.docx", "new":"Projects/b.docx"}), 2),
+        ("word_create", json!({"template":"Projects/base.dotx"}), 1),
+        ("pdf_read", json!({"file":"Projects/a.pdf"}), 1),
+        ("excel_read", json!({"file":"Projects/a.xlsx"}), 1),
+        ("txt_edit", json!({"file":"Projects/a.txt"}), 1),
+    ] {
+        let mut args = args;
+        let slots = file_slots(tool, &mut args);
+        assert_eq!(slots.len(), expected, "{tool}");
+        for slot in slots {
+            let raw = slot.as_str().unwrap();
+            assert_eq!(file_path(&studio, raw, false).unwrap(), studio.root.join(raw));
+        }
+    }
+    assert_eq!(file_path(&studio, "Projects/新稿.docx", true).unwrap(), projects.join("新稿.docx"));
+    assert_eq!(file_path(&studio, outside.to_str().unwrap(), false).unwrap(), outside);
+    std::os::unix::fs::symlink(&outside, projects.join("外链.docx")).unwrap();
+    std::os::unix::fs::symlink(&*tmp, projects.join("外链目录")).unwrap();
+    for path in ["../outside.docx", "Projects/../outside.docx", "Projects/外链.docx", "Projects/外链目录/outside.docx"] {
+        assert!(file_path(&studio, path, false).is_err(), "{path}");
+    }
+    assert!(file_path(&studio, "Projects/外链目录/新稿.docx", true).is_err());
+}
+
+#[test]
 fn mathpix_requires_the_callers_quote_switch() {
     let (_dir, state) = fixture("engine-mathpix-switch", Mode::Off);
     let ledger = state.paths.root.to_str();

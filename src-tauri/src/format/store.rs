@@ -75,30 +75,32 @@ fn ensure_native_skill_locked(studio: &Studio) -> io::Result<()> {
             let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&path)?;
             let mut old = Vec::new();
             file.read_to_end(&mut old)?;
-            if old != bytes {
-                file.set_permissions(Permissions::from_mode(0o644))?;
-                let written = OpenOptions::new()
-                    .write(true)
-                    .truncate(true)
-                    .custom_flags(libc::O_NOFOLLOW)
-                    .open(&path)
-                    .and_then(|mut f| f.write_all(bytes));
-                let locked = file.set_permissions(readonly);
-                written.and(locked)?;
-            } else if meta.permissions().mode() & 0o777 != 0o444 {
-                file.set_permissions(readonly)?;
+            if old == bytes && meta.permissions().mode() & 0o777 == 0o444 {
+                return Ok(());
             }
-            Ok(())
         }
-        Ok(_) => Err(io::Error::other("原生排版技能请用实际文件。")),
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            let mut file = OpenOptions::new().write(true).create_new(true).open(&path)?;
-            let written = file.write_all(bytes);
-            let locked = file.set_permissions(readonly);
-            written.and(locked)
-        }
-        Err(e) => Err(e),
+        Ok(_) => return Err(io::Error::other("原生排版技能请用实际文件。")),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
+    atomic_write(&path, bytes, Some(readonly))
+}
+
+fn atomic_write(target: &Path, bytes: &[u8], permissions: Option<Permissions>) -> io::Result<()> {
+    let tmp = target.with_file_name(format!(".pith-format-{}.tmp", crate::common::new_uid().map_err(io::Error::other)?));
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        if let Some(mode) = permissions {
+            file.set_permissions(mode)?;
+        }
+        file.sync_all()?;
+        fs::rename(&tmp, target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// 逐段检查 `Studio/Skills/pith-format/规范` 都是实际文件夹（不跟软链接）
@@ -137,6 +139,8 @@ pub struct SavedSpec {
     pub requirements: Vec<Requirement>,
     #[serde(default)]
     pub problems: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -182,6 +186,15 @@ fn read_spec_file(path: &Path) -> Result<(SavedSpec, Assembled), String> {
     if spec.requirements.is_empty() {
         return Err("要求清单为空。".into());
     }
+    if spec.docs.iter().any(|d| !d.sha256.is_empty() && (d.sha256.len() != 64 || !d.sha256.bytes().all(|b| b.is_ascii_hexdigit()))) {
+        return Err("docs[].sha256 须为 64 位十六进制。".into());
+    }
+    if spec.name != path.file_stem().and_then(|n| n.to_str()).unwrap_or_default() {
+        return Err("规范名与文件名不一致。".into());
+    }
+    if spec.requirements.iter().any(|r| r.certainty == Certainty::Unspecified && r.handling == Handling::Auto) {
+        return Err("未规定的要求不能自动应用。".into());
+    }
     // 校验所有已启用的自动设置都读得懂
     for r in spec.requirements.iter().filter(|r| r.enabled && r.handling == Handling::Auto) {
         for s in &r.settings {
@@ -198,35 +211,42 @@ fn read_spec_file(path: &Path) -> Result<(SavedSpec, Assembled), String> {
 }
 
 /// 存一份规范（加 `WriteGuard`，临时文件改名原子写）
-pub fn save_spec(studio: &Studio, spec: &SavedSpec) -> Result<PathBuf, String> {
-    validate_spec_name(&spec.name)?;
-    let _guard = WriteGuard::take(studio)?;
-    save_spec_locked(studio, spec)
+pub fn save_spec(studio: &Studio, spec: &SavedSpec) -> Result<PathBuf, super::tools::ToolErr> {
+    use super::tools::ToolErr;
+    validate_spec_name(&spec.name).map_err(ToolErr::Invalid)?;
+    let _guard = WriteGuard::take(studio).map_err(ToolErr::Failed)?;
+    ensure_native_skill_locked(studio).map_err(|e| ToolErr::Failed(format!("存不了原生排版技能：{e}")))?;
+    let dir = specs_dir(studio, true).map_err(ToolErr::Failed)?.expect("create=true 必有目录");
+    let target = dir.join(format!("{}.json", spec.name));
+    match target.symlink_metadata() {
+        Ok(_) => return Err(ToolErr::Rejected(format!("规范「{}」已存在。用 set 修改条目，或换个名字保存。", spec.name))),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(ToolErr::Failed(format!("读不了目标规范：{e}"))),
+    }
+    save_spec_locked(&target, spec).map_err(ToolErr::Failed)?;
+    Ok(target)
 }
 
-fn save_spec_locked(studio: &Studio, spec: &SavedSpec) -> Result<PathBuf, String> {
-    ensure_native_skill_locked(studio).map_err(|e| format!("存不了原生排版技能：{e}"))?;
-    let dir = specs_dir(studio, true)?.expect("create=true 必有目录");
-    let target = dir.join(format!("{}.json", spec.name));
-    if let Ok(meta) = target.symlink_metadata()
-        && !meta.is_file()
-    {
-        return Err("目标规范路径是软链接或文件夹，拒绝写入。".into());
-    }
+fn save_spec_locked(target: &Path, spec: &SavedSpec) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(spec).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!(".pith-spec-{}.tmp", crate::common::new_uid()?));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| format!("写不了临时文件：{e}"))?;
-    let res = file.write_all(&bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(e) = res {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("写不了规范：{e}"));
-    }
-    if let Err(e) = fs::rename(&tmp, &target) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("存不了规范：{e}"));
-    }
-    Ok(target)
+    atomic_write(target, &bytes, None).map_err(|e| format!("存不了规范：{e}"))
+}
+
+/// 同一把锁内读取、校验和写入。
+pub fn update_spec(
+    studio: &Studio,
+    name: &str,
+    update: impl FnOnce(&mut SavedSpec) -> Result<Assembled, super::tools::ToolErr>,
+) -> Result<(SavedSpec, Assembled), super::tools::ToolErr> {
+    let _guard = WriteGuard::take(studio).map_err(SpecLoadError::Failed)?;
+    validate_spec_name(name).map_err(SpecLoadError::Failed)?;
+    let dir = specs_dir(studio, false).map_err(SpecLoadError::Failed)?
+        .ok_or_else(|| SpecLoadError::NotFound(format!("找不到规范「{name}」。")))?;
+    let target = dir.join(format!("{name}.json"));
+    let (mut spec, _) = load_named(&target, name)?;
+    let assembled = update(&mut spec)?;
+    save_spec_locked(&target, &spec).map_err(SpecLoadError::Failed)?;
+    Ok((spec, assembled))
 }
 
 /// 列出全部规范；损坏的也列出来并标 `broken: true`
@@ -284,9 +304,12 @@ pub fn load_spec(studio: &Studio, name: &str) -> Result<(SavedSpec, Assembled), 
         Some(d) => d,
         None => return Err(SpecLoadError::NotFound(format!("找不到规范「{name}」。"))),
     };
-    let path = dir.join(format!("{name}.json"));
+    load_named(&dir.join(format!("{name}.json")), &name)
+}
+
+fn load_named(path: &Path, name: &str) -> Result<(SavedSpec, Assembled), SpecLoadError> {
     match path.symlink_metadata() {
-        Ok(m) if m.is_file() => read_spec_file(&path).map_err(|e| SpecLoadError::Broken(format!("规范「{name}」已损坏：{e}"))),
+        Ok(m) if m.is_file() => read_spec_file(path).map_err(|e| SpecLoadError::Broken(format!("规范「{name}」已损坏：{e}"))),
         Ok(_) => Err(SpecLoadError::Broken(format!("规范「{name}」不是实际文件。"))),
         Err(e) if e.kind() == ErrorKind::NotFound => Err(SpecLoadError::NotFound(format!("找不到规范「{name}」。"))),
         Err(e) => Err(SpecLoadError::Failed(format!("读不了规范「{name}」：{e}"))),
@@ -294,7 +317,7 @@ pub fn load_spec(studio: &Studio, name: &str) -> Result<(SavedSpec, Assembled), 
 }
 
 /// 删掉一份规范
-pub fn delete_spec(studio: &Studio, name: &str) -> Result<(), SpecLoadError> {
+pub fn delete_spec(studio: &Studio, name: &str) -> Result<PathBuf, SpecLoadError> {
     let name = validate_spec_name(name).map_err(SpecLoadError::Failed)?;
     let _guard = WriteGuard::take(studio).map_err(SpecLoadError::Failed)?;
     let dir = match specs_dir(studio, false).map_err(SpecLoadError::Failed)? {
@@ -303,7 +326,15 @@ pub fn delete_spec(studio: &Studio, name: &str) -> Result<(), SpecLoadError> {
     };
     let path = dir.join(format!("{name}.json"));
     match path.symlink_metadata() {
-        Ok(m) if m.is_file() => fs::remove_file(&path).map_err(|e| SpecLoadError::Failed(format!("删不了规范「{name}」：{e}"))),
+        Ok(m) if m.is_file() => {
+            let trash = dir.join(".回收站");
+            ensure_dir_no_symlink(&trash).map_err(|e| SpecLoadError::Failed(format!("建不了规范回收站：{e}")))?;
+            let batch = trash.join(crate::common::new_uid().map_err(SpecLoadError::Failed)?);
+            fs::create_dir(&batch).map_err(|e| SpecLoadError::Failed(format!("建不了规范回收目录：{e}")))?;
+            let archived = batch.join(format!("{name}.json"));
+            fs::rename(&path, &archived).map_err(|e| SpecLoadError::Failed(format!("移不了规范「{name}」：{e}")))?;
+            Ok(archived)
+        }
         Ok(_) => Err(SpecLoadError::Failed(format!("规范「{name}」不是实际文件，拒绝删除。"))),
         Err(e) if e.kind() == ErrorKind::NotFound => Err(SpecLoadError::NotFound(format!("找不到规范「{name}」。"))),
         Err(e) => Err(SpecLoadError::Failed(format!("删不了规范「{name}」：{e}"))),
@@ -319,6 +350,10 @@ pub struct SavedPlan {
     pub created_at: String,
     pub spec_name: String,
     pub thesis_path: String,
+    #[serde(default)]
+    pub thesis_ref: Option<String>,
+    #[serde(default)]
+    pub spec_requirements: Option<Vec<Requirement>>,
     /// MCP 传来的相对 Studio 路径（MCP `apply` 时重新核对软链接并按相对路径交回）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thesis_rel: Option<String>,
@@ -346,6 +381,10 @@ pub fn save_plan(data_dir: &Path, plan: &SavedPlan) -> Result<(), String> {
     fs::create_dir_all(&dir).map_err(|e| format!("建不了计划目录：{e}"))?;
     let target = dir.join(format!("{}.json", plan.id));
     let tmp = dir.join(format!(".{}.tmp", plan.id));
+    // 应用时要按当前入口重新解析论文、核对规范没变
+    if plan.thesis_ref.is_none() || plan.spec_requirements.is_none() {
+        return Err("计划缺少论文来源或规范快照。".into());
+    }
     let bytes = serde_json::to_vec_pretty(plan).map_err(|e| e.to_string())?;
     fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, &target)).map_err(|e| {
         let _ = fs::remove_file(&tmp);
@@ -407,7 +446,7 @@ fn sanitize_legacy_name(raw: &str) -> String {
 
 fn unique_spec_name(dir: &Path, base: &str) -> String {
     let base = sanitize_legacy_name(base);
-    if !dir.join(format!("{base}.json")).exists() {
+    if dir.join(format!("{base}.json")).symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
         return base;
     }
     for n in 2..1000 {
@@ -415,7 +454,7 @@ fn unique_spec_name(dir: &Path, base: &str) -> String {
         let max_base = 60usize.saturating_sub(suffix.chars().count());
         let head: String = base.chars().take(max_base).collect::<String>().trim_end().to_string();
         let candidate = format!("{head}{suffix}");
-        if !dir.join(format!("{candidate}.json")).exists() {
+        if dir.join(format!("{candidate}.json")).symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
             return candidate;
         }
     }
@@ -429,64 +468,84 @@ pub fn migrate_legacy_rulesets(data_dir: &Path, studio: &Studio) -> Result<usize
     if !legacy_root.is_dir() {
         return Ok(0);
     }
+    let _guard = WriteGuard::take(studio)?;
     let marker = legacy_root.join(LEGACY_MIGRATED_MARKER);
-    if marker.exists() {
+    if marker.symlink_metadata().is_ok_and(|m| m.is_file())
+        && fs::read_to_string(&marker).is_ok_and(|s| {
+            s.strip_prefix("migrated=").and_then(|s| s.split_once(" at="))
+                .is_some_and(|(count, at)| count.parse::<usize>().is_ok() && !at.trim().is_empty())
+        })
+    {
         return Ok(0);
     }
-    let Ok(rd) = fs::read_dir(&legacy_root) else { return Ok(0) };
-    let mut ids: Vec<String> = rd
-        .flatten()
-        .filter_map(|e| e.file_name().to_str().map(String::from))
-        .filter(|n| check_plan_id(n).is_ok())
-        .collect();
-    // 新的在前：同名的最新的留原名，较早的加 -2
+    let mut ids: Vec<String> = fs::read_dir(&legacy_root).map_err(|e| format!("读不了旧规范目录：{e}"))?
+        .map(|entry| entry.map(|e| e.file_name().to_string_lossy().into_owned()))
+        .collect::<io::Result<Vec<_>>>().map_err(|e| format!("读不了旧规范目录：{e}"))?;
+    ids.retain(|n| check_plan_id(n).is_ok());
+    // 同名的最新一份留原名。
     ids.sort_by(|a, b| b.cmp(a));
 
-    let mut migrated = 0usize;
+    let mut migrated = 0;
+    let mut failed = Vec::new();
     if !ids.is_empty() {
-        let _guard = WriteGuard::take(studio)?;
         ensure_native_skill_locked(studio).map_err(|e| format!("搬旧规范前种不了原生技能：{e}"))?;
         let dir = specs_dir(studio, true)?.expect("create=true 必有目录");
+        // ID 和规范同一次落盘。重试时连已移进回收站的也算搬过。
+        let mut done = std::collections::HashSet::new();
+        for entry in ignore::WalkBuilder::new(&dir).standard_filters(false).max_depth(Some(3)).build() {
+            let entry = entry.map_err(|e| format!("读不了已有规范：{e}"))?;
+            if entry.file_type().is_some_and(|t| t.is_file()) && entry.path().extension().is_some_and(|e| e == "json") {
+                let bytes = fs::read(entry.path()).map_err(|e| format!("读不了已有规范：{e}"))?;
+                if let Ok(spec) = serde_json::from_slice::<SavedSpec>(&bytes)
+                    && let Some(id) = spec.legacy_id
+                {
+                    done.insert(id);
+                }
+            }
+        }
         for id in ids {
-            let path = legacy_root.join(&id).join("ruleset.json");
-            if !path.is_file() {
+            if done.contains(&id) {
                 continue;
             }
+            let path = legacy_root.join(&id).join("ruleset.json");
             let bytes = match fs::read(&path) {
                 Ok(b) => b,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
                 Err(e) => {
-                    eprintln!("搬旧排版规范 {id} 失败（读不了）：{e}");
+                    failed.push(format!("{id}：{e}"));
                     continue;
                 }
             };
             let rs: LegacyRuleset = match serde_json::from_slice(&bytes) {
                 Ok(r) => r,
                 Err(e) => {
-                    eprintln!("搬旧排版规范 {id} 失败（格式不对）：{e}");
+                    eprintln!("旧排版规范 {id} 损坏：{e}");
                     continue;
                 }
             };
             if rs.requirements.is_empty() {
-                eprintln!("搬旧排版规范 {} 跳过（要求清单为空）", rs.id);
+                eprintln!("旧排版规范 {} 的要求清单为空", rs.id);
                 continue;
             }
             let name = unique_spec_name(&dir, &rs.name);
             let saved = SavedSpec {
-                name,
+                name: name.clone(),
                 saved_at: rs.created_at,
-                docs: rs.docs.into_iter().map(|d| DocMeta { label: d.label, name: d.name, chars: d.chars, sha256: d.sha256 }).collect(),
+                docs: rs.docs.into_iter().map(|d| DocMeta { label: d.label, name: d.name, chars: d.chars, sha256: if d.sha256.len() == 64 && d.sha256.bytes().all(|b| b.is_ascii_hexdigit()) { d.sha256 } else { String::new() } }).collect(),
                 requirements: rs.requirements,
                 problems: rs.problems,
+                legacy_id: Some(id.clone()),
             };
-            if let Err(e) = save_spec_locked(studio, &saved) {
-                eprintln!("搬旧排版规范 {} 失败：{e}", rs.id);
-                continue;
+            match save_spec_locked(&dir.join(format!("{name}.json")), &saved) {
+                Ok(()) => migrated += 1,
+                Err(e) => failed.push(format!("{id}：{e}")),
             }
-            migrated += 1;
         }
     }
-    if let Err(e) = fs::write(&marker, format!("migrated={migrated} at={}\n", crate::text::now_iso())) {
-        eprintln!("写不了旧排版规范迁移标记：{e}");
+    if !failed.is_empty() {
+        return Err(format!("旧排版规范未搬完：{}", failed.join("；")));
     }
+    atomic_write(&marker, format!("migrated={migrated} at={}\n", crate::text::now_iso()).as_bytes(), None)
+        .map_err(|e| format!("写不了旧排版规范迁移标记：{e}"))?;
     Ok(migrated)
 }

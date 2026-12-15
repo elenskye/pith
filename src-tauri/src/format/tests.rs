@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::Studio;
 use crate::db::tests::temp_dir;
 use crate::format::extract::{self, DocMeta, Parsed, RawRequirement, SourceDoc, assemble, parse_setting, quote_found, size_pt, validate_requirements};
-use crate::format::planner::{Mode, check_rule, parse, preview, read_thesis, render, render_paragraphs};
+use crate::format::planner::{check_rule, parse_value, read_thesis, render, render_paragraphs};
 use crate::format::store::{self, SavedSpec, SpecLoadError};
 use crate::format::tools::{self, InferredConfirm, PathCtx, ToolErr};
 use crate::harness::perms::CHANGE;
@@ -60,7 +60,7 @@ fn write_thesis(dir: &Path, name: &str, pkg: Package) -> PathBuf {
 }
 
 fn direct_ctx<'a>(studio: &'a Studio, data_dir: &'a Path, resolver: tools::PathResolver<'a>) -> PathCtx<'a> {
-    PathCtx { studio, data_dir, resolve: resolver, studio_only: false }
+    PathCtx { studio, data_dir, resolve: resolver, studio_only: false, check_write: &|_| Ok(()) }
 }
 
 // ---------- 1. 摘录核对、编码与数值换算 ----------
@@ -111,7 +111,15 @@ fn values_are_converted_by_table() {
     assert_eq!(parse_setting("heading1", "page_break_before", "true"), Ok(Parsed::Flag(true)));
     assert!(parse_setting("body", "margin_top", "30mm").is_err(), "页面属性不能用在正文上");
     assert!(parse_setting("page", "size", "小四").is_err());
-    assert!(parse_setting("page", "paper", "Letter").is_err());
+    assert_eq!(parse_setting("page", "paper", "Letter"), Ok(Parsed::Text("Letter".into())));
+    assert_eq!(parse_setting("page", "paper", "legal"), Ok(Parsed::Text("Legal".into())));
+    assert_eq!(parse_setting("normal", "size", "18"), Ok(Parsed::Number(18.0)));
+    assert_eq!(parse_setting("heading 1", "size", "18"), Ok(Parsed::Number(18.0)));
+    assert!(parse_setting("heading1", "space_before", "0.5 行").unwrap_err().contains("写磅"));
+    assert!(parse_setting("heading1", "space_after", "1 line").unwrap_err().contains("写磅"));
+    assert_eq!(parse_setting("page", "margin_left", "1in"), Ok(Parsed::Number(2.54)));
+    assert_eq!(parse_setting("page", "header_distance", "0.5 inch"), Ok(Parsed::Number(1.27)));
+    assert_eq!(parse_setting("body", "space_before", "0.25in"), Ok(Parsed::Number(18.0)));
     assert_eq!(Parsed::Number(10.5).display("size"), "10.5 磅");
     assert_eq!(Parsed::Number(3.0).display("margin_top"), "3 cm");
 }
@@ -167,11 +175,9 @@ fn brief_and_paragraph_range_rendering() {
     let pkg = Package::read(&fixture::build_real_like().write().unwrap()).unwrap();
     let o = outline::read(&pkg).unwrap();
     let long = "它讨论图中的结果而不是图的题注";
-    let (brief, sent_brief) = render(&o, Mode::Brief);
-    let (full, sent_full) = render(&o, Mode::Full);
+    let (brief, sent_brief) = render(&o);
     assert!(!brief.contains(long), "结构和片段不该带整段正文");
-    assert!(full.contains(long));
-    assert!(sent_brief < sent_full);
+    assert!(sent_brief < o.paragraphs.iter().map(|p| p.chars()).sum::<usize>());
 
     // 按段号范围取那几段全文
     let idx = o.paragraphs.iter().find(|p| p.text.contains(long)).unwrap().index;
@@ -187,7 +193,7 @@ fn brief_and_paragraph_range_rendering() {
 fn plan_is_checked_against_the_document() {
     let pkg = Package::read(&fixture::build_real_like().write().unwrap()).unwrap();
     let o = outline::read(&pkg).unwrap();
-    let reply = json!({
+    let mut reply = json!({
         "summary": "s",
         "style_map": [
             { "from": "normal (web)", "to": "normal", "reason": "粘贴来的正文" },
@@ -202,16 +208,26 @@ fn plan_is_checked_against_the_document() {
         "layout": { "front_start": 0, "body_start": 5, "back_start": 2, "reason": "正文从「1 引言」开始" },
         "skip_tables": [{ "table": 3, "reason": "没有这个表格" }],
         "observations": [{ "text": "图没有按章编号", "paragraphs": [8, 999] }]
-    })
-    .to_string();
-    let d = parse(&reply, &o, &Structure::default()).unwrap();
+    });
+    let error = parse_value(&reply, &o, &Structure::default()).unwrap_err();
+    assert!(error.contains("draft.paragraph_rules[2].pattern"), "{error}");
+    reply["paragraph_rules"].as_array_mut().unwrap().pop();
+    reply["style_map"][0]["to"] = json!("keep");
+    let error = parse_value(&reply, &o, &Structure::default()).unwrap_err();
+    assert!(error.contains("draft.style_map[1].to") && error.contains("keep") && error.contains("normal"), "{error}");
+    reply["style_map"][0]["to"] = json!("body");
+    let mut too_long = reply.clone();
+    too_long["paragraph_rules"][0]["pattern"] = json!("字".repeat(301));
+    let error = parse_value(&too_long, &o, &Structure::default()).unwrap_err();
+    assert!(error.contains("draft.paragraph_rules[1].pattern") && error.contains("300"), "{error}");
+    let d = parse_value(&reply, &o, &Structure::default()).unwrap();
     assert_eq!(d.style_map.iter().map(|m| m.from.as_str()).collect::<Vec<_>>(), ["Normal (Web)", "p1"]);
     assert_eq!(d.paragraph_rules.len(), 1);
     assert_eq!(d.protect_sections.iter().map(|p| p.section).collect::<Vec<_>>(), [1]);
     assert_eq!(d.layout.body_start, Some(Anchor { paragraph: 5, text: "1 引言".into() }));
     assert_eq!((d.layout.front_start.clone(), d.layout.back_start.clone(), d.skip_tables.len()), (None, None, 0));
-    assert_eq!(d.problems.len(), 5, "{:?}", d.problems);
-    let hits = preview(&o, &d).unwrap();
+    assert_eq!(d.problems.len(), 4, "{:?}", d.problems);
+    let hits = outline::preview(&o, &d.to_plan("预览").unwrap());
     assert!(hits.iter().any(|h| h.to == "caption" && h.count == 1));
     assert!(check_rule("^图\\s*\\d", "caption").is_ok());
     assert!(check_rule("^(图", "caption").is_err());
@@ -232,14 +248,21 @@ fn spec_storage_name_rules_and_broken_detection() {
     let saved = SavedSpec {
         name: "示例-2026".into(),
         saved_at: "2026-12-15T00:00:00Z".into(),
-        docs: vec![DocMeta { label: "R1".into(), name: "示例规范.txt".into(), chars: 100, sha256: "abc".into() }],
+        docs: vec![DocMeta { label: "R1".into(), name: "示例规范.txt".into(), chars: 100, sha256: "a".repeat(64) }],
         requirements: sample_reqs(),
         problems: Vec::new(),
+        legacy_id: None,
     };
     let path = store::save_spec(&studio, &saved).unwrap();
     assert_eq!(path, studio.skills().join("pith-format/规范/示例-2026.json"));
     let (loaded, assembled) = store::load_spec(&studio, "示例-2026").unwrap();
+    assert!(store::save_spec(&studio, &saved).unwrap_err().to_string().contains("已存在"));
     assert_eq!(loaded, saved);
+    let mut bad_hash = saved.clone();
+    bad_hash.name = "坏哈希".into();
+    bad_hash.docs[0].sha256 = "12345678901中".into();
+    fs::write(path.with_file_name("坏哈希.json"), serde_json::to_vec(&bad_hash).unwrap()).unwrap();
+    assert!(store::load_spec(&studio, "坏哈希").unwrap_err().to_string().contains("docs[].sha256"));
     assert!(!assembled.lines.is_empty());
 
     // 外面手改坏了一份规范：列表标「损坏」，加载拒绝
@@ -296,6 +319,9 @@ fn legacy_rulesets_migrate_once_with_dedup_and_marker() {
     let count = store::migrate_legacy_rulesets(&data, &studio).unwrap();
     assert_eq!(count, 2);
     assert!(legacy.join(".migrated").is_file());
+    fs::write(legacy.join(".migrated"), "").unwrap();
+    assert_eq!(store::migrate_legacy_rulesets(&data, &studio).unwrap(), 0, "空标记不算完成但重试不重复搬");
+    assert!(!fs::read_to_string(legacy.join(".migrated")).unwrap().is_empty());
     let list = store::list_specs(&studio).unwrap();
     let names: Vec<&str> = list.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(names, ["重庆大学-2023", "重庆大学-2023-2"]);
@@ -303,7 +329,14 @@ fn legacy_rulesets_migrate_once_with_dedup_and_marker() {
     assert!(!data.join("format/plans").exists(), "旧 runs 不搬进 plans");
 
     // 第二次启动不再搬（即使删掉 Studio 里那份）
-    store::delete_spec(&studio, "重庆大学-2023-2").unwrap();
+    let trash = store::delete_spec(&studio, "重庆大学-2023-2").unwrap();
+    assert!(trash.is_file());
+    assert_eq!(trash.file_name().unwrap(), "重庆大学-2023-2.json");
+    fs::remove_file(legacy.join(".migrated")).unwrap();
+    fs::create_dir(legacy.join(".migrated")).unwrap();
+    assert!(store::migrate_legacy_rulesets(&data, &studio).is_err(), "目录不能充当完成标记");
+    assert_eq!(store::list_specs(&studio).unwrap().len(), 1, "标记提交失败也不会搬出重复件");
+    fs::remove_dir(legacy.join(".migrated")).unwrap();
     assert_eq!(store::migrate_legacy_rulesets(&data, &studio).unwrap(), 0);
     assert_eq!(store::list_specs(&studio).unwrap().len(), 1);
 }
@@ -358,6 +391,12 @@ fn inferred_items_show_change_card_and_respect_unchecked_and_mcp_confirmed() {
     assert_eq!((enabled_of("A1"), enabled_of("B1"), enabled_of("B2")), (true, true, false));
     assert_eq!(assembled.spec.body.size_pt, Some(12.0));
     assert!(assembled.spec.headings.is_empty(), "勾掉的 B2 没进规范");
+
+    let mut cancelled = args.clone();
+    cancelled["name"] = json!("取消");
+    let rejected = tools::spec(&cancelled, &ctx, InferredConfirm::Card(&|_| None)).unwrap_err();
+    assert!(rejected.to_string().contains("未保存"));
+    assert!(matches!(store::load_spec(&studio, "取消"), Err(SpecLoadError::NotFound(_))));
 
     // 2) 全不勾：明文照存，推断全不启用
     let ask_none = |_card: &crate::harness::AskCard| -> Option<Vec<String>> { Some(Vec::new()) };
@@ -426,6 +465,7 @@ fn apply_refuses_modified_thesis_and_never_overwrites() {
         &json!({
             "action": "save",
             "thesis": thesis.display().to_string(),
+            "sha256": read_out.data["sha256"],
             "spec": "示例规范",
             "draft": {
                 "summary": "合成论文计划",
@@ -442,11 +482,18 @@ fn apply_refuses_modified_thesis_and_never_overwrites() {
     .unwrap();
     let plan_id = plan_out.data["plan"].as_str().unwrap().to_string();
 
+    let mut changed = before.clone();
+    changed.push(0);
+    fs::write(&thesis, &changed).unwrap();
+    let stale = tools::plan(&json!({"action":"save","thesis":thesis,"spec":"示例规范","sha256":read_out.data["sha256"],"draft":{}}), &ctx).unwrap_err();
+    assert!(stale.to_string().contains("从读取后改过"));
+    fs::write(&thesis, &before).unwrap();
+
     // 3) 第一次 apply：写出新文件和报告，原文件不动
     let applied1 = tools::apply_plan(&json!({ "plan": plan_id }), &ctx).unwrap();
     assert_eq!(applied1.data["delivered"], true);
     assert_eq!(applied1.data["fidelityProblems"], 0);
-    assert_eq!(applied1.data["specFailed"], 0, "{}", applied1.text);
+    assert_eq!(applied1.data["specFailed"], 0, "{}\n{}", applied1.text, fs::read_to_string(applied1.data["reportPath"].as_str().unwrap()).unwrap());
     assert_eq!(fs::read(&thesis).unwrap(), before);
     let out1 = applied1.data["outputPath"].as_str().unwrap();
     assert!(out1.ends_with("完整论文（Pith 排版）.docx") && Path::new(out1).is_file());
@@ -462,6 +509,12 @@ fn apply_refuses_modified_thesis_and_never_overwrites() {
     fs::write(&thesis, modified).unwrap();
     let err = tools::apply_plan(&json!({ "plan": plan_id }), &ctx).unwrap_err();
     assert!(err.to_string().contains("论文改过了，重新出计划"), "{err}");
+    fs::write(&thesis, &before).unwrap();
+    let (saved, _) = store::load_spec(&studio, "示例规范").unwrap();
+    tools::spec(&json!({"action":"set","name":"示例规范","requirement":saved.requirements[0].id,"enabled":false}), &ctx, InferredConfirm::List(vec![])).unwrap();
+    let error = tools::apply_plan(&json!({"plan":plan_id}), &ctx).unwrap_err();
+    assert!(error.to_string().contains("规范改过了"), "{error}");
+
 }
 
 // ---------- 7. 原生 pith-format 技能只读保护与恢复 ----------
@@ -474,11 +527,15 @@ fn native_format_skill_is_readonly_restored_and_protected() {
     assert!(skill.is_file());
     assert_eq!(fs::metadata(&skill).unwrap().permissions().mode() & 0o777, 0o444);
 
-    // 被手改了就恢复成原生内容和 0444
+    // 模拟站主手改后又做了硬链接，恢复不能改到另一端。
+    let kept = studio.projects().join("我的技能.md");
     fs::set_permissions(&skill, fs::Permissions::from_mode(0o644)).unwrap();
     fs::write(&skill, "被改坏了").unwrap();
+    fs::hard_link(&skill, &kept).unwrap();
     store::ensure_native_skill(&studio).unwrap();
     assert!(fs::read_to_string(&skill).unwrap().contains("pith_format_spec"));
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "被改坏了");
+    assert_eq!(fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o644);
     assert_eq!(fs::metadata(&skill).unwrap().permissions().mode() & 0o777, 0o444);
 
     // 规范子目录照常可由 Pith 工具写
@@ -488,6 +545,7 @@ fn native_format_skill_is_readonly_restored_and_protected() {
         docs: vec![],
         requirements: sample_reqs(),
         problems: Vec::new(),
+        legacy_id: None,
     };
     assert!(store::save_spec(&studio, &saved).is_ok());
 
@@ -522,7 +580,16 @@ fn mcp_three_format_tools_end_to_end_and_studio_fence() {
     assert!(r.text.contains("R1") && r.text.contains("页边距"));
 
     let raw: Value = serde_json::from_str(include_str!("../../fixtures/agent/requirements.mock.json")).unwrap();
-    let s = crate::pith_tools::call("pith_format_spec", &json!({ "action": "save", "name": "学校规范", "docs": ["Projects/规范.txt"], "requirements": raw["requirements"] }), &ctx).unwrap();
+    let mut save = json!({ "action": "save", "name": "学校规范", "docs": ["Projects/规范.txt"], "requirements": raw["requirements"] });
+    for id in ["B9", "A1"] {
+        save["confirmed"] = json!([id]);
+        let error = crate::pith_tools::call("pith_format_spec", &save, &ctx).unwrap_err();
+        assert_eq!(error.kind, "invalid_args");
+        assert!(error.hint.contains(id) && error.hint.contains("confirmed"), "{error:?}");
+        assert!(store::load_spec(&studio, "学校规范").is_err());
+    }
+    save["confirmed"] = json!([]);
+    let s = crate::pith_tools::call("pith_format_spec", &save, &ctx).unwrap();
     assert_eq!(s.data["name"], "学校规范");
     let unconfirmed = s.data["unconfirmedInferred"].as_array().unwrap();
     if let Some(first_id) = unconfirmed.first().and_then(|v| v["id"].as_str()) {
@@ -545,6 +612,7 @@ fn mcp_three_format_tools_end_to_end_and_studio_fence() {
         &json!({
             "action": "save",
             "thesis": "Projects/论文.docx",
+            "sha256": pr.data["sha256"],
             "spec": "学校规范",
             "draft": {
                 "summary": "MCP 计划",
@@ -571,6 +639,7 @@ fn mcp_three_format_tools_end_to_end_and_studio_fence() {
     // 5) delete
     let del = crate::pith_tools::call("pith_format_spec", &json!({ "action": "delete", "name": "学校规范" }), &ctx).unwrap();
     assert_eq!(del.data["deleted"], "学校规范");
+    assert!(studio.abs(del.data["archivedPath"].as_str().unwrap()).unwrap().is_file());
 }
 
 // ---------- 9. 真文件测试（#[ignore]，手动跑；只读原件，输出写到 local/tmp/p3-real/） ----------
@@ -798,7 +867,7 @@ fn real_thesis_format_flow() {
             "skip_tables": [],
             "observations": []
         });
-        let plan_out = tools::plan(&json!({ "action": "save", "thesis": copy_path.display().to_string(), "spec": "重庆大学-2023", "draft": draft }), &ctx).unwrap();
+        let plan_out = tools::plan(&json!({ "action": "save", "thesis": copy_path.display().to_string(), "sha256": read_thesis(&copy_path).unwrap().sha256, "spec": "重庆大学-2023", "draft": draft }), &ctx).unwrap();
         println!("=== 2. {label} 计划 ===\n{}\n", plan_out.text);
         let plan_id = plan_out.data["plan"].as_str().unwrap().to_string();
         let apply_out = tools::apply_plan(&json!({ "plan": plan_id }), &ctx).unwrap();
@@ -818,7 +887,7 @@ fn output_goes_to_projects_when_the_thesis_is_a_stored_copy() {
         std::fs::create_dir_all(d).unwrap();
     }
     let resolve = |_: &str| -> Result<(std::path::PathBuf, Option<String>), tools::ToolErr> { unreachable!() };
-    let ctx = tools::PathCtx { studio: &studio, data_dir: &data, resolve: &resolve, studio_only: false };
+    let ctx = tools::PathCtx { studio: &studio, data_dir: &data, resolve: &resolve, studio_only: false, check_write: &|_| Ok(()) };
     let to = |p: std::path::PathBuf| tools::out_dir(&ctx, &p.join("论文.docx"));
     let projects = studio.projects().join("排版");
     assert_eq!(to(studio.sources()), projects);
@@ -826,4 +895,301 @@ fn output_goes_to_projects_when_the_thesis_is_a_stored_copy() {
     assert_eq!(to(data.join("kb")), projects);
     assert_eq!(to(studio.projects().join("论文")), studio.projects().join("论文"));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn applying_rechecks_project_mount_and_write_access() {
+    use crate::project::read::Files;
+
+    let (dir, studio, data) = make_studio("format-project-access");
+    let home = dir.join("project");
+    let mount = dir.join("mounted");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&mount).unwrap();
+    let home = home.canonicalize().unwrap();
+    let mount = mount.canonicalize().unwrap();
+    let thesis = write_thesis(&mount, "论文.docx", fixture::build_real_like());
+    let saved = SavedSpec { name: "规范".into(), saved_at: String::new(), docs: vec![], requirements: sample_reqs(), problems: vec![], legacy_id: None };
+    store::save_spec(&studio, &saved).unwrap();
+    let make_plan = |files: &Files| {
+        let resolve = |raw: &str| files.resolve(raw).map(|p| (p, None)).map_err(ToolErr::Rejected);
+        let ctx = direct_ctx(&studio, &data, &resolve);
+        tools::plan(&json!({"action":"save", "thesis": thesis, "spec":"规范",
+            "sha256": read_thesis(&thesis).unwrap().sha256, "draft":{}}), &ctx).unwrap().data["plan"].clone()
+    };
+    let plan = make_plan(&Files::new(vec![(home.clone(), true), (mount.clone(), true)]));
+    for folders in [vec![(home.clone(), true)], vec![(home.clone(), true), (mount.clone(), false)]] {
+        let files = Files::new(folders);
+        let resolve = |raw: &str| files.resolve(raw).map(|p| (p, None)).map_err(ToolErr::Rejected);
+        let check_write = |out: &Path| files.resolve_write(&out.to_string_lossy()).map(|_| ()).map_err(ToolErr::Rejected);
+        let ctx = PathCtx { check_write: &check_write, ..direct_ctx(&studio, &data, &resolve) };
+        let error = tools::apply_plan(&json!({"plan":plan}), &ctx).unwrap_err();
+        assert!(error.to_string().contains("项目的文件夹") || error.to_string().contains("只读"), "{error}");
+        assert_eq!(fs::read_dir(&mount).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn applying_never_follows_links_in_output_or_numbered_originals() {
+    use std::os::unix::fs::symlink;
+
+    let (dir, studio, data) = make_studio("format-linked-dirs");
+    let outside = dir.join("outside");
+    fs::create_dir(&outside).unwrap();
+    let thesis = write_thesis(&studio.sources(), "论文.docx", fixture::build_real_like());
+    let saved = SavedSpec { name: "规范".into(), saved_at: String::new(), docs: vec![], requirements: sample_reqs(), problems: vec![], legacy_id: None };
+    store::save_spec(&studio, &saved).unwrap();
+    let resolve = |raw: &str| tools::resolve_original(&studio, studio.root.join(raw), &[studio.sources(), studio.library()]);
+    let ctx = PathCtx { studio_only: true, ..direct_ctx(&studio, &data, &resolve) };
+    let p = tools::plan(&json!({"action":"save", "thesis":"Sources/论文.docx", "spec":"规范",
+        "sha256":read_thesis(&thesis).unwrap().sha256, "draft":{}}), &ctx).unwrap();
+    let apply = json!({"plan":p.data["plan"]});
+
+    let other = outside.join("同大小.docx");
+    fs::copy(&thesis, &other).unwrap();
+    let link = studio.library().join("链接.docx");
+    symlink(&other, &link).unwrap();
+    assert!(resolve("Library/链接.docx").is_err());
+    assert!(tools::resolve_original(&studio, thesis.clone(), &[studio.library()]).is_err());
+
+    let nested = studio.projects().join("排版");
+    symlink(&outside, &nested).unwrap();
+    assert!(tools::apply_plan(&apply, &ctx).unwrap_err().to_string().contains("输出目录"));
+    fs::remove_file(&nested).unwrap();
+    fs::remove_dir(studio.projects()).unwrap();
+    symlink(&outside, studio.projects()).unwrap();
+    assert!(tools::apply_plan(&apply, &ctx).unwrap_err().to_string().contains("输出目录"));
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+}
+
+#[test]
+fn letter_legal_and_unrequested_direct_properties_survive_remapping() {
+    let (_dir, studio, data) = make_studio("format-direct-para");
+    let mut pkg = fixture::build();
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    let xml = xml.replacen("<w:body>", r#"<w:body><w:p><w:pPr><w:pStyle w:val="Normal"/><w:spacing w:before="60" w:after="100" w:line="490" w:lineRule="exact"/><w:jc w:val="center"/></w:pPr><w:r><w:t>中心封面</w:t></w:r></w:p>"#, 1)
+        .replacen("<w:r><w:drawing>", "<w:r><w:t>这里同时有图和正文</w:t><w:drawing>", 1);
+    assert!(xml.contains("中心封面") && xml.contains("这里同时有图和正文"));
+    pkg.set("word/document.xml", xml.into_bytes());
+    let thesis = write_thesis(&studio.projects(), "论文.docx", pkg.clone());
+    let doc = write_sample_spec_doc(&studio);
+    let resolve = |raw: &str| Ok((PathBuf::from(raw), None));
+    let ctx = direct_ctx(&studio, &data, &resolve);
+    for (paper, short, long) in [("Letter", 12240, 15840), ("Legal", 12240, 20160)] {
+        let spec = json!({"action":"save", "name":paper, "docs":[doc], "requirements":[
+            {"id":"A1","group":"页面","text":"页面","certainty":"explicit","handling":"auto",
+             "sources":[{"doc":"R1","quote":"页边距：上 30 mm，下 25 mm"}],
+             "settings":[{"target":"page","prop":"paper","value":paper},
+                         {"target":"heading 1","prop":"size","value":18},
+                         {"target":"heading1","prop":"line_spacing","value":"1.5"},
+                         {"target":"figure","prop":"align","value":"center"}]},
+            {"id":"B1","group":"摘要","text":"推断检查","certainty":"inferred","handling":"check",
+             "check":{"kind":"abstract_zh_chars","max":5}}
+        ]});
+        tools::spec(&spec, &ctx, InferredConfirm::List(vec![])).unwrap();
+        let old = read_thesis(&thesis).unwrap();
+        let out = tools::plan(&json!({"action":"save", "thesis":thesis, "spec":paper, "sha256":old.sha256,
+            "draft":{"paragraph_rules":[{"pattern":"^中心封面$", "style":"heading1"}]}}), &ctx).unwrap();
+        let mix = out.data["mixedParagraphs"][0].as_u64().unwrap() as usize;
+        let applied = tools::apply_plan(&json!({"plan":out.data["plan"]}), &ctx).unwrap();
+        assert_eq!(applied.data["fidelityProblems"], 0);
+        assert_eq!(applied.data["specFailed"], 0, "{}", applied.text);
+        assert_eq!(applied.data["checks"], json!([]), "未启用的推断检查不运行");
+        let result = Package::read(&fs::read(applied.data["outputPath"].as_str().unwrap()).unwrap()).unwrap();
+        let after = outline::read(&result).unwrap();
+        assert!(after.sections.iter().all(|s| (s.width_twips, s.height_twips) == (short, long)
+            || (s.width_twips, s.height_twips) == (long, short)));
+        assert_eq!(after.paragraphs[0].align.as_deref(), Some("center"));
+        assert!(after.paragraphs[0].style.eq_ignore_ascii_case("heading 1"));
+        assert_eq!(after.paragraphs[mix - 1].style, old.outline.paragraphs[mix - 1].style);
+        assert!(fs::read_to_string(applied.data["reportPath"].as_str().unwrap()).unwrap().contains(&format!("图文同段：¶{mix}")));
+        let xml = result.get_str("word/document.xml").unwrap();
+        let rendered = roxmltree::Document::parse(&xml).unwrap();
+        let spacing = rendered.descendants().find(|n| n.has_tag_name((engine_word::NS_W, "spacing"))).unwrap();
+        assert_eq!(spacing.attribute((engine_word::NS_W, "before")), Some("60"));
+        assert_eq!(spacing.attribute((engine_word::NS_W, "after")), Some("100"));
+        assert_eq!(spacing.attribute((engine_word::NS_W, "line")), None);
+
+        // 模拟引擎再次误删直接对齐，独立核对必须抓出来。
+        let mut edited = result.clone();
+        let (saved, assembled) = store::load_spec(&studio, paper).unwrap();
+        let plan = store::load_plan(&data, out.data["plan"].as_str().unwrap()).unwrap().draft.to_plan(&saved.name).unwrap();
+        let policy = super::paragraphs::DirectFormatting::apply(&pkg, &mut edited, &old.outline, &plan, &assembled).unwrap();
+        let corrupt = edited.get_str("word/document.xml").unwrap().replacen(r#"<w:jc w:val="center"/>"#, "", 1);
+        edited.set("word/document.xml", corrupt.into_bytes());
+        assert!(policy.verify(&pkg, &edited).unwrap().0.iter().any(|p| p.kind == "段落直接格式"));
+    }
+}
+
+#[test]
+fn saving_rejects_unspecified_auto_and_reads_numeric_values() {
+    let raw = json!([{"id":"A1","group":"正文","text":"字号","certainty":"unspecified","handling":"auto",
+        "settings":[{"target":"normal","prop":"size","value":18}]}]);
+    let requirements = serde_json::from_value(raw).unwrap();
+    assert!(validate_requirements(requirements, &sample_docs()).unwrap_err().contains("certainty=unspecified"));
+
+    // 报错指明第几条、哪个字段、可选值；布尔值也收
+    let (_dir, studio, data) = make_studio("format-save-errors");
+    let doc = write_sample_spec_doc(&studio);
+    let ctx = direct_ctx(&studio, &data, &|raw| Ok((PathBuf::from(raw), None)));
+    let req = |settings: Value| json!({"id":"A1","group":"标题","text":"标题","certainty":"explicit","handling":"auto",
+        "sources":[{"doc":"R1","quote":"页边距：上 30 mm，下 25 mm"}],"settings":settings});
+    let save = |reqs: Value| tools::spec(&json!({"action":"save","name":"报错","docs":[doc],"requirements":reqs}), &ctx, InferredConfirm::List(vec![]));
+    let error = save(json!([req(json!([])), {"id":"A2","settings":[{"target":"body","prop":"size","value":"小四","unit":"pt"}]}])).unwrap_err().to_string();
+    assert!(error.contains("requirements[2]（A2）") && error.contains("unit"), "{error}");
+    let error = save(json!([req(json!([{"target":"正文","prop":"size","value":"小四"}]))])).unwrap_err().to_string();
+    assert!(error.contains("target「正文」") && error.contains("heading1"), "{error}");
+    let error = save(json!([req(json!([{"target":"body","prop":"margin_top_cm","value":"2"}]))])).unwrap_err().to_string();
+    assert!(error.contains("prop「margin_top_cm」") && error.contains("line_spacing"), "{error}");
+    save(json!([req(json!([{"target":"heading 1","prop":"bold","value":true}, {"target":"heading 1","prop":"size","value":18}]))])).unwrap();
+    let (saved, assembled) = store::load_spec(&studio, "报错").unwrap();
+    assert_eq!(saved.requirements[0].settings[0].target, "heading1");
+    assert!(assembled.lines.iter().any(|l| l.target == "heading1" && l.prop == "bold" && l.requirement.is_some()));
+}
+
+#[test]
+fn concurrent_spec_edits_keep_both_changes() {
+    let (_dir, studio, data) = make_studio("format-concurrent-spec");
+    let spec = SavedSpec { name: "规范".into(), saved_at: String::new(), docs: vec![], requirements: sample_reqs(), problems: vec![], legacy_id: None };
+    store::save_spec(&studio, &spec).unwrap();
+    let ids = [spec.requirements[0].id.clone(), spec.requirements[1].id.clone()];
+    let ready = std::sync::Barrier::new(ids.len());
+    std::thread::scope(|scope| {
+        for id in &ids {
+            let (studio, data, ready) = (&studio, &data, &ready);
+            scope.spawn(move || {
+                let ctx = direct_ctx(studio, data, &|_| unreachable!());
+                ready.wait();
+                tools::spec(&json!({"action":"set","name":"规范","requirement":id,"enabled":false}), &ctx, InferredConfirm::List(vec![])).unwrap();
+            });
+        }
+    });
+    let (saved, _) = store::load_spec(&studio, "规范").unwrap();
+    assert!(saved.requirements.iter().filter(|r| ids.contains(&r.id)).all(|r| !r.enabled));
+}
+
+/// 规范没规定的直接格式不改：封面式的居中、署名居右整段保留；规定了的属性只去掉旧覆盖，其余照留
+#[test]
+fn applying_keeps_direct_formatting_the_spec_does_not_mention() {
+    let (_dir, studio, data) = make_studio("format-direct-keep");
+    let mut pkg = fixture::build();
+    let paras = concat!(
+        r#"<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="44"/></w:rPr><w:t>居中题名</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:t>委员签名</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/><w:jc w:val="left"/></w:pPr>"#,
+        r#"<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="楷体"/><w:color w:val="FF0000"/></w:rPr><w:t>旧覆盖正文</w:t></w:r></w:p>"#,
+    );
+    let xml = pkg.get_str("word/document.xml").unwrap().replacen("<w:body>", &format!("<w:body>{paras}"), 1);
+    pkg.set("word/document.xml", xml.into_bytes());
+    let thesis = write_thesis(&studio.projects(), "论文.docx", pkg);
+    let doc = write_sample_spec_doc(&studio);
+    let resolve = |raw: &str| Ok((PathBuf::from(raw), None));
+    let ctx = direct_ctx(&studio, &data, &resolve);
+    tools::spec(&json!({"action":"save", "name":"正文", "docs":[doc], "requirements":[
+        {"id":"A1","group":"正文","text":"正文","certainty":"explicit","handling":"auto",
+         "sources":[{"doc":"R1","quote":"页边距：上 30 mm，下 25 mm"}],
+         "settings":[{"target":"body","prop":"align","value":"both"},
+                     {"target":"body","prop":"line_spacing","value":"1.5"},
+                     {"target":"body","prop":"size","value":12},
+                     {"target":"normal","prop":"font_latin","value":"Times New Roman"}]}
+    ]}), &ctx, InferredConfirm::List(vec![])).unwrap();
+    let sha = read_thesis(&thesis).unwrap().sha256;
+    let plan = tools::plan(&json!({"action":"save", "thesis":thesis, "spec":"正文", "sha256":sha, "draft":{}}), &ctx).unwrap();
+    let applied = tools::apply_plan(&json!({"plan":plan.data["plan"]}), &ctx).unwrap();
+    assert_eq!(applied.data["fidelityProblems"], 0, "{}", applied.text);
+    assert_eq!(applied.data["specFailed"], 0, "{}", applied.text);
+    assert!(fs::read_to_string(applied.data["reportPath"].as_str().unwrap()).unwrap().contains("整段保留：¶1、¶2"));
+
+    let result = Package::read(&fs::read(applied.data["outputPath"].as_str().unwrap()).unwrap()).unwrap();
+    let xml = result.get_str("word/document.xml").unwrap();
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let w = engine_word::NS_W;
+    let ps: Vec<_> = doc.descendants().filter(|n| n.has_tag_name((w, "p"))).take(3).collect();
+    fn attr(p: roxmltree::Node, path: &[&str], a: &str) -> Option<String> {
+        let w = engine_word::NS_W;
+        path.iter().try_fold(p, |n, name| n.descendants().find(|c| c.has_tag_name((w, *name))))
+            .and_then(|n| n.attribute((w, a))).map(str::to_string)
+    }
+    assert_eq!(attr(ps[0], &["pPr", "jc"], "val").as_deref(), Some("center"));
+    assert_eq!(attr(ps[0], &["r", "sz"], "val").as_deref(), Some("44"), "居中题名的字号也留着");
+    assert_eq!(attr(ps[1], &["pPr", "jc"], "val").as_deref(), Some("right"));
+    // 第三段：规定了的对齐、行距、西文字体、字号去掉旧覆盖；没规定的段后、中文字体、颜色照留
+    assert_eq!(attr(ps[2], &["pPr", "jc"], "val"), None);
+    assert_eq!(attr(ps[2], &["pPr", "spacing"], "line"), None);
+    assert_eq!(attr(ps[2], &["pPr", "spacing"], "after").as_deref(), Some("160"));
+    assert_eq!(attr(ps[2], &["r", "rFonts"], "ascii"), None);
+    assert_eq!(attr(ps[2], &["r", "rFonts"], "eastAsia").as_deref(), Some("楷体"));
+    assert_eq!(attr(ps[2], &["r", "color"], "val").as_deref(), Some("FF0000"));
+}
+
+/// 对话里的推断卡走真闸门：「取消」和没回答就说别的都不存；「确认」零勾选只存明文、推断项关着
+#[test]
+fn chat_inferred_card_cancel_and_confirm_through_the_gate() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use crate::chat::run::{LiveView, Signal, Slot};
+    use crate::harness::ask::Answer;
+    use crate::harness::tools::Env;
+
+    let dir = temp_dir("format-chat-card");
+    let state = crate::AppState::init(crate::paths::DataPaths::new(dir.join("data")));
+    let studio = state.studio();
+    fs::write(studio.projects().join("规范.txt"), include_str!("../../fixtures/agent/示例规范.txt")).unwrap();
+    let toolbox = crate::harness::tools::Toolbox::for_chat(false);
+    let view = Arc::new(Mutex::new(LiveView::default()));
+    let slot: Slot = Arc::new(Mutex::new(None));
+    let cancel = AtomicBool::new(false);
+    let env = crate::chat::env::ChatEnv {
+        state: &state,
+        conversation: Some("c1".into()),
+        cancel: &cancel,
+        backfill: Box::new(|| {}),
+        make_web: Box::new(|| unreachable!()),
+        web: OnceLock::new(),
+        make_engine: Box::new(|| unreachable!()),
+        engine: OnceLock::new(),
+        project: None,
+        files: None,
+        skills: Vec::new(),
+        gate: Some(crate::chat::env::ChatGate { conv: "c1".into(), view: view.clone(), signal: slot.clone(), message: Mutex::new(None), label: "测试".into(), toolbox: &toolbox }),
+        undo: None,
+        pen: Mutex::new(None),
+        title: String::new(),
+    };
+    let reqs = json!([
+        {"id":"A1","group":"页面","text":"A4 纸","sources":[{"doc":"R1","quote":"页边距：上 30 mm，下 25 mm"}],
+         "certainty":"explicit","handling":"auto","settings":[{"target":"page","prop":"paper","value":"A4"}]},
+        {"id":"B1","group":"正文","text":"推断正文小四","sources":[],"certainty":"inferred","handling":"auto",
+         "settings":[{"target":"body","prop":"size","value":"小四"}]}
+    ]);
+    let save = |name: &str, signal: Signal| {
+        std::thread::scope(|s| {
+            let run = s.spawn(|| env.format_tool("format_spec", &json!({"action":"save","name":name,"docs":["Projects/规范.txt"],"requirements":reqs})));
+            for _ in 0..500 {
+                if view.lock().unwrap().ask.is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let card = view.lock().unwrap().ask.clone().expect("推断卡没挂出来");
+            assert_eq!(card.tool, "format_spec");
+            assert_eq!(card.changes.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["B1"]);
+            *slot.lock().unwrap() = Some(signal);
+            run.join().unwrap()
+        })
+    };
+    let skipped = Answer { kind: "change".into(), skipped: true, ..Default::default() };
+    assert!(save("取消", Signal::Answer(skipped)).unwrap_err().contains("未保存"));
+    assert!(matches!(store::load_spec(&studio, "取消"), Err(SpecLoadError::NotFound(_))));
+
+    assert!(save("没回答", Signal::Retire).unwrap_err().contains("未保存"));
+    assert!(cancel.swap(false, Ordering::SeqCst), "没回答就说别的：这一回跟着停");
+    assert!(matches!(store::load_spec(&studio, "没回答"), Err(SpecLoadError::NotFound(_))));
+
+    let none = Answer { kind: "change".into(), ..Default::default() };
+    assert!(save("零勾选", Signal::Answer(none)).unwrap().contains("已保存"));
+    let (saved, _) = store::load_spec(&studio, "零勾选").unwrap();
+    let enabled = |id: &str| saved.requirements.iter().find(|r| r.id == id).unwrap().enabled;
+    assert_eq!((enabled("A1"), enabled("B1")), (true, false));
 }

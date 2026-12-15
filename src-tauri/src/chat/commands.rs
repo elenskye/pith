@@ -146,7 +146,7 @@ pub fn chat_running(runs: State<Runs>) -> Vec<String> {
     v
 }
 
-/// 开始一段对话。skill 是空的：Pith 在后台回答；点名了技能：先建对话，技能跑起来以后 `chat_link`。
+/// 开始一段对话，Pith 在后台回答。
 /// project：在这个项目里开（2.0.0）；command：`init` 这样的斜杠命令；
 /// preset：发第一句前在首页换过的预设（2.0.0 第 15 期），成了这段对话换过的；没给就用对话默认预设（NULL）
 #[tauri::command]
@@ -255,11 +255,6 @@ pub fn chat_stop(runs: State<Runs>, uid: String) {
 #[tauri::command]
 pub fn chat_sources(state: State<AppState>, uid: String) -> Result<Vec<super::evidence::SourceGroup>, String> {
     state.with_db(|c| super::evidence::sources(c, &uid))
-}
-
-#[tauri::command]
-pub fn chat_link(state: State<AppState>, uid: String, skill: String, ref_uid: String) -> Result<(), String> {
-    state.with_db(|c| store::link(c, &uid, &skill, &ref_uid, &now_iso()))
 }
 
 #[tauri::command]

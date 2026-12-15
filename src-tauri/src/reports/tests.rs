@@ -114,13 +114,11 @@ fn reports_read_back_order_citations_and_picture() {
     let outline = "---\n题目: 有序的报告\nyear: 2026\nreviewed: true\n---\n- [前章](02%20前.md)\n- 目录\n- [后章](01.md)\n- [著录](参考文献.md)\n- [附章](03.md)\n";
     fs::write(dir.join("大纲.md"), outline).unwrap();
     fs::write(dir.join("02 前.md"), "# 先写前章\n\n先引 **[@b; @a]**，再定位 [@a, 12]。\n\n行内 `[@x]`。\n\n```txt\n[@x]\n```\n").unwrap();
-    fs::write(dir.join("01.md"), "# 后写一章\n\n再引 [@c]，合引 [@c; @a; @b]。\n\n![图一 取样示意](images/wide.jpg)\n").unwrap();
+    fs::write(dir.join("01.md"), "# 后写一章\n\n再引 [@c]，合引 [@c; @a; @b]。\n\n![图一 取样示意](images/wide.png)\n").unwrap();
     fs::write(dir.join("03.md"), "# 附章\n\n尾段。\n").unwrap();
     fs::write(dir.join("参考文献.md"), "- [@a] *著录甲*\n- [@z] 著录丁\n- [@c] 著录丙\n\n[@b] 著录乙\n").unwrap();
     fs::create_dir(dir.join("images")).unwrap();
-    // SOI、SOF0（1200×600）、EOI，足够读出宽高。
-    let jpeg = [0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 2, 88, 4, 176, 1, 1, 0x11, 0, 0xff, 0xd9];
-    fs::write(dir.join("images/wide.jpg"), jpeg).unwrap();
+    fs::write(dir.join("images/wide.png"), engine_word::samples::png_image(1200, 600, None)).unwrap();
 
     let mut issues = Vec::new();
     let model = layout::manuscript(&dir.canonicalize().unwrap(), NAME, &BTreeMap::new(), &mut BTreeMap::new(), &mut issues);
@@ -224,7 +222,7 @@ fn reports_reject_inline_corrupt_and_external_images() {
     fs::write(dir.join("images/fake.jpg"), b"not a JPEG").unwrap();
     fs::write(dir.join("images/ok.gif"), b"GIF89a\x01\x00\x01\x00").unwrap();
     let mut chapter = String::from("混排 ![图](images/ok.gif)\n\n![](images/short.gif)\n\n![](images/fake.jpg)");
-    let mut messages = vec!["图片要单独成段。", "读不出图片像素。", "图片须为 PNG、JPEG 或 GIF。"];
+    let mut messages = vec!["图片要单独成段。", "图片数据不完整或无法解码。", "读不出图片像素。", "图片须为 PNG、JPEG 或 GIF。"];
     #[cfg(unix)]
     {
         let external = tmp.join("external.gif");
@@ -757,6 +755,14 @@ fn reports_format_notes_apply_style_and_paragraph_and_reject_invalid() {
     assert!(has_style("space_after", "6 磅"), "{:?}", normal.changes);
     assert!(has_style("indent_first", "0"), "{:?}", normal.changes);
 
+    // 正文仍继承 Normal 的新行距，封面和声明保留原来继承的行距。
+    let styled = Document::open(&styled_bytes).unwrap();
+    let read = styled.read(&ReadOptions::ALL).unwrap();
+    let first_chapter = read.paras.iter().find(|p| p.plain == "第一章").unwrap().para;
+    assert!(first_chapter > 1);
+    assert!(!diff.format.iter().any(|item| item.para < first_chapter
+        && item.changes.iter().any(|change| change.prop == "line_spacing" || change.prop == "size")), "{:?}", diff.format);
+
     // 单段：「特殊强调段落需要改格式。」直接格式生效：14 磅（四号）、黑体、加粗、居中
     let special = diff.format.iter()
         .find(|f| f.text.starts_with("特殊强调段落"))
@@ -857,4 +863,252 @@ end run"#;
         let v2 = typeset(&studio, report, name, &Cancel::new()).unwrap();
         assert_eq!(v2.version, 2);
     }
+}
+
+#[test]
+fn reports_outline_link_fragments_and_alias_duplicates_are_reported() {
+    let (_tmp, studio, dir) = fixture("reports-outline-fragments");
+    fs::write(dir.join("02.md"), "# 第二章").unwrap();
+    fs::write(dir.join("大纲.md"), "- [第一章](01.md)\n- [第二章](02.md#结果)\n- [重复](./01.md)").unwrap();
+    let issues = problems(&studio, TEMPLATE);
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert_eq!(issues[0].line, 2);
+    assert!(issues[0].message.contains("片段"));
+    assert_eq!(issues[1].line, 3);
+    assert!(issues[1].message.contains("重复"));
+    no_output(&dir);
+}
+
+#[test]
+fn reports_validate_nonempty_references_and_rendered_heading_depth() {
+    let (_tmp, studio, dir) = fixture("reports-heading-bibliography");
+    fs::write(dir.join("01.md"), "# 一级\n\n> ## 引用里的二级\n\n### 三级\n\n引文 [@a]。").unwrap();
+    fs::write(dir.join("参考文献.md"), "- [@a]\n").unwrap();
+    let issues = problems(&studio, TEMPLATE);
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert!(issues.iter().any(|p| p.kind == "heading" && p.line == 5));
+    assert!(issues.iter().any(|p| p.kind == "cite" && p.message.contains("缺少著录")));
+}
+
+#[test]
+fn reports_reject_undefined_images_and_files_with_only_dimensions() {
+    let (_tmp, studio, dir) = fixture("reports-image-decode");
+    fs::create_dir(dir.join("images")).unwrap();
+    let png = engine_word::samples::png_image(2, 2, None);
+    fs::write(dir.join("images/bad.png"), &png[..33]).unwrap();
+    fs::write(dir.join("01.md"), "# 第一章\n\n![没有定义][图一]\n\n![坏图](images/bad.png)\n\n`![例子][示例]`").unwrap();
+    let issues = problems(&studio, TEMPLATE);
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert_eq!(issues[0].line, 3);
+    assert!(issues[0].message.contains("找不到定义"));
+    assert_eq!(issues[1].line, 5);
+    assert!(issues[1].message.contains("无法解码"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn reports_decode_complete_jpeg_and_gif() {
+    let (_tmp, studio, dir) = fixture("reports-jpeg-gif");
+    fs::create_dir(dir.join("images")).unwrap();
+    for (name, bytes) in engine_word::samples::sample_images() {
+        fs::write(dir.join("images").join(name), bytes).unwrap();
+    }
+    fs::write(dir.join("01.md"), "# 第一章\n\n![照片](images/photo.jpg)\n\n![动图](images/anim.gif)").unwrap();
+    assert_eq!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap().pictures, 2);
+}
+
+#[test]
+fn reports_reject_misspelled_format_key_and_ambiguous_paragraph_prefix() {
+    let (_tmp, studio, dir) = fixture("reports-format-ambiguity");
+    fs::write(dir.join("01.md"), "# 第一章\n\n同样段首甲。\n\n同样段首乙。").unwrap();
+    fs::write(dir.join("大纲.md"), "---\n格式备注:\n  - 样式: 正文\n    字号: 四号\n---\n").unwrap();
+    let issues = problems(&studio, TEMPLATE);
+    assert_eq!(issues[0].line, 2);
+    assert!(issues[0].message.contains("写成「格式」"));
+    fs::write(dir.join("大纲.md"), "---\n格式:\n  - 段落: 同样段首\n    字号: 四号\n---\n").unwrap();
+    let issues = problems(&studio, TEMPLATE);
+    assert_eq!(issues[0].line, 3);
+    assert!(issues[0].message.contains("对上了 2 段"));
+    no_output(&dir);
+}
+
+#[test]
+fn reports_readback_uses_actual_toc_and_table_paragraphs_and_locates_insertions() {
+    let (_tmp, studio, dir) = fixture("reports-rendered-chapter-ranges");
+    fs::write(dir.join("大纲.md"), "- 目录\n- [甲](01.md)\n- [乙](02.md)\n- [丙](03.md)").unwrap();
+    fs::write(dir.join("01.md"), "# 第一章\n\n| 表头 |\n| --- |\n| 表末 |").unwrap();
+    fs::write(dir.join("02.md"), "# 第二章\n\n独有前文。\n\n独有后文。").unwrap();
+    fs::write(dir.join("03.md"), "# 第三章\n\n第三章末段。").unwrap();
+    let made = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let path = studio.root.join(made.path);
+    let bytes = fs::read(&path).unwrap();
+    let doc = Document::open(&bytes).unwrap();
+    let read = doc.read(&ReadOptions::ALL).unwrap();
+    let record = record::load(&dir).unwrap().unwrap();
+    let ranges = &record.get(1).unwrap().chapter_ranges;
+    assert_eq!(ranges.len(), 3);
+    for (range, text) in ranges.iter().zip(["表末", "独有后文。", "第三章末段。"]) {
+        let para = read.paras.iter().find(|p| p.plain == text).unwrap().para;
+        assert_eq!(range.end, para);
+    }
+    let start = read.paras.iter().find(|p| p.heading == 1 && p.plain == "第二章").unwrap().para;
+    assert_eq!(ranges[1].start, start);
+    let mut pkg = doc.into_package();
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    let insertion = "<w:p><w:r><w:t>新增整段。</w:t></w:r></w:p>";
+    let xml = xml.replace("独有前文。</w:t></w:r></w:p>", &format!("独有前文。</w:t></w:r></w:p>{insertion}"))
+        .replace("独有后文。</w:t></w:r></w:p>", "独有后文。</w:t></w:r></w:p><w:p><w:r><w:t>章界新增。</w:t></w:r></w:p>")
+        .replace("第三章末段。", "第三章末段已改。");
+    pkg.set("word/document.xml", xml.into_bytes());
+    fs::write(path, pkg.write().unwrap()).unwrap();
+    let out = readback::run(&studio, NAME, &Default::default(), &Cancel::new()).unwrap();
+    let text = out.data["text"].as_array().unwrap();
+    let item = |after: &str| text.iter().find(|entry| entry["after"] == after).unwrap();
+    assert_eq!(item("新增整段。")["chapter"], "02.md");
+    assert_eq!(item("章界新增。")["chapter_note"], "新增段落的章节不明确。");
+    assert_eq!(item("第三章末段已改。")["chapter"], "03.md");
+}
+
+#[cfg(unix)]
+#[test]
+fn reports_native_restoration_never_mutates_a_shared_inode() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let (_tmp, studio, _) = fixture("reports-native-hardlink");
+    templates::ensure_native(&studio).unwrap();
+    let original = studio.skills().join("pith-thesis/毕业论文.dotx");
+    let other = original.with_file_name("派生.dotx");
+    let native = fs::read(&original).unwrap();
+    fs::hard_link(&original, &other).unwrap();
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o644)).unwrap();
+    templates::ensure_native(&studio).unwrap();
+    assert_eq!(fs::read(&other).unwrap(), native);
+    assert_eq!(other.metadata().unwrap().permissions().mode() & 0o777, 0o644);
+    assert_ne!(original.metadata().unwrap().ino(), other.metadata().unwrap().ino());
+
+    fs::remove_file(&original).unwrap();
+    fs::hard_link(&other, &original).unwrap();
+    fs::write(&other, "旧模板").unwrap();
+    templates::ensure_native(&studio).unwrap();
+    assert_eq!(fs::read(&original).unwrap(), native);
+    assert_eq!(fs::read(&other).unwrap(), "旧模板".as_bytes());
+}
+
+#[cfg(unix)]
+#[test]
+fn reports_readback_does_not_follow_record_paths_or_pristine_symlinks() {
+    let (tmp, studio, dir) = fixture("reports-readback-escape");
+    let made = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let pristine = dir.join(".pith/pristine");
+    let record_path = dir.join(".pith/record.json");
+    let filename = format!("{NAME}-v1.docx");
+    let outside = tmp.join("外边.docx");
+    fs::copy(studio.root.join(made.path), &outside).unwrap();
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    for path in [outside.to_str().unwrap(), "../../../../外边.docx"] {
+        value["versions"][0]["file"] = serde_json::json!(path);
+        fs::write(&record_path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let out = readback::run(&studio, NAME, &Default::default(), &Cancel::new()).unwrap();
+        assert_eq!(out.data["same_content"], true);
+        let repaired = record::load(&dir).unwrap().unwrap();
+        assert_eq!(repaired.get(1).unwrap().file, filename);
+    }
+    fs::remove_file(pristine.join(&filename)).unwrap();
+    std::os::unix::fs::symlink(&outside, pristine.join(&filename)).unwrap();
+    assert!(matches!(readback::run(&studio, NAME, &Default::default(), &Cancel::new()), Err(Rejected::Failed(_))));
+    fs::remove_file(pristine.join(&filename)).unwrap();
+    fs::remove_dir(&pristine).unwrap();
+    fs::copy(&outside, tmp.join(&filename)).unwrap();
+    std::os::unix::fs::symlink(&*tmp, pristine).unwrap();
+    assert!(matches!(readback::run(&studio, NAME, &Default::default(), &Cancel::new()), Err(Rejected::Failed(_))));
+}
+
+#[test]
+fn reports_recovers_missing_or_bad_records_without_bypassing_edited_check() {
+    for state in ["missing", "broken", "missing-version"] {
+        let (_tmp, studio, dir) = fixture("reports-record-recovery");
+        let made = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+        let path = studio.root.join(made.path);
+        let mut pkg = Package::read(&fs::read(&path).unwrap()).unwrap();
+        let xml = pkg.get_str("word/document.xml").unwrap().replace("试访记录。", "站主改过的记录。");
+        pkg.set("word/document.xml", xml.into_bytes());
+        fs::write(&path, pkg.write().unwrap()).unwrap();
+        let record_path = dir.join(".pith/record.json");
+        match state {
+            "missing" => fs::remove_file(&record_path).unwrap(),
+            "broken" => fs::write(&record_path, b"{").unwrap(),
+            _ => fs::write(&record_path, b"{\"versions\":[]}").unwrap(),
+        }
+        assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(1))), "{state}");
+        let out = readback::run(&studio, NAME, &Default::default(), &Cancel::new()).unwrap();
+        assert_eq!(out.data["same_content"], false);
+        assert!(out.text.contains("站主改过的记录"));
+        assert!(record::load(&dir).unwrap().unwrap().get(1).unwrap().read_back.is_some());
+        assert_eq!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap().version, 2);
+    }
+}
+
+#[test]
+fn reports_never_publish_without_pristine_and_keep_version_numbers_reserved() {
+    let (_tmp, studio, dir) = fixture("reports-version-publish");
+    let pith = dir.join(".pith");
+    fs::create_dir(&pith).unwrap();
+    fs::write(pith.join("pristine"), "同名文件").unwrap();
+    assert!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()).is_err());
+    assert!(latest(&studio, NAME).is_none());
+    assert_eq!(fs::read_to_string(pith.join("pristine")).unwrap(), "同名文件");
+    fs::remove_file(pith.join("pristine")).unwrap();
+    let v1 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let v2 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    fs::remove_file(studio.root.join(v2.path)).unwrap();
+    let backup = pith.join(format!("pristine/{NAME}-v2.docx"));
+    let bytes = fs::read(&backup).unwrap();
+    let record_path = pith.join("record.json");
+    let mut record = record::load(&dir).unwrap().unwrap();
+    record.versions.retain(|entry| entry.version != 2);
+    record::save_record(&dir, &record).unwrap();
+    let v3 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    assert_eq!(v3.version, 3);
+    assert_eq!(fs::read(backup).unwrap(), bytes);
+    fs::remove_file(studio.root.join(v3.path)).unwrap();
+    fs::remove_file(pith.join(format!("pristine/{NAME}-v3.docx"))).unwrap();
+    assert!(record_path.exists());
+    assert!(studio.root.join(v1.path).exists());
+    assert_eq!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap().version, 4);
+}
+
+#[test]
+fn reports_padded_version_names_are_consistent_and_duplicates_refused() {
+    let (_tmp, studio, dir) = fixture("reports-padded-version");
+    let made = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let padded = format!("{NAME}-v01.DOCX");
+    fs::rename(studio.root.join(made.path), dir.join(&padded)).unwrap();
+    fs::rename(dir.join(format!(".pith/pristine/{NAME}-v1.docx")), dir.join(".pith/pristine").join(&padded)).unwrap();
+    let args = readback::ReadbackArgs { version: Some(1), ..Default::default() };
+    let out = readback::run(&studio, NAME, &args, &Cancel::new()).unwrap();
+    assert_eq!(out.data["version"], 1);
+    assert_eq!(out.data["file"], format!("Reports/{NAME}/{padded}"));
+    assert_eq!(latest(&studio, NAME).unwrap().file_name().unwrap(), padded.as_str());
+    fs::copy(dir.join(&padded), dir.join(format!("{NAME}-v1.docx"))).unwrap();
+    assert!(matches!(readback::run(&studio, NAME, &args, &Cancel::new()), Err(Rejected::Refused(m)) if m.contains("多个 v1")));
+    assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Refused(m)) if m.contains("多个 v1")));
+}
+
+#[test]
+fn reports_concurrent_typeset_and_readback_keep_all_version_records() {
+    let (_tmp, studio, dir) = fixture("reports-concurrent-records");
+    let pair = std::thread::scope(|scope| {
+        let a = scope.spawn(|| typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap().version);
+        let b = scope.spawn(|| typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap().version);
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    assert!(matches!(pair, [1, 2] | [2, 1]));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let args = readback::ReadbackArgs { version: Some(1), ..Default::default() };
+            readback::run(&studio, NAME, &args, &Cancel::new()).unwrap();
+        });
+        scope.spawn(|| assert_eq!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap().version, 3));
+    });
+    let record = record::load(&dir).unwrap().unwrap();
+    assert_eq!(record.versions.iter().map(|entry| entry.version).collect::<Vec<_>>(), [1, 2, 3]);
 }

@@ -9,7 +9,7 @@ use engine_word::{Cancel, Document, readback};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Rejected, newest};
+use super::{Rejected, newest, version_number};
 
 const PITH_DIR: &str = ".pith";
 const PRISTINE_DIR: &str = "pristine";
@@ -43,6 +43,15 @@ pub(super) struct VersionRecord {
     pub(super) typeset_at: String,
     #[serde(default)]
     pub(super) read_back: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) reading: Option<Reading>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct Reading {
+    pub(super) original_sha: String,
+    pub(super) user_sha: String,
+    pub(super) next: Vec<readback::Cursor>,
 }
 
 impl Record {
@@ -68,8 +77,31 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub(super) fn pristine_path(dir: &Path, filename: &str) -> PathBuf {
-    dir.join(PITH_DIR).join(PRISTINE_DIR).join(filename)
+fn real_directory(path: &Path) -> Result<bool, Rejected> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => Err(Rejected::Failed("报告留底目录须为实际文件夹。".into())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(Rejected::Failed("读不了报告留底目录。".into())),
+    }
+}
+
+fn pristine_dir(dir: &Path) -> Result<Option<PathBuf>, Rejected> {
+    let pith = dir.join(PITH_DIR);
+    let pristine = pith.join(PRISTINE_DIR);
+    Ok((real_directory(&pith)? && real_directory(&pristine)?).then_some(pristine))
+}
+
+pub(super) fn read_pristine(dir: &Path, filename: &str) -> Result<Option<Vec<u8>>, Rejected> {
+    let Some(pristine) = pristine_dir(dir)? else { return Ok(None) };
+    let path = pristine.join(filename);
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => fs::read(path).map(Some)
+            .map_err(|_| Rejected::Failed("读不了原样副本。".into())),
+        Ok(_) => Err(Rejected::Failed("原样副本须为实际文件。".into())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(Rejected::Failed("读不了原样副本。".into())),
+    }
 }
 
 fn ensure_real_dir(path: &Path) -> io::Result<()> {
@@ -110,10 +142,9 @@ pub(super) fn load(dir: &Path) -> Result<Option<Record>, Rejected> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(Rejected::Failed("读不了报告记录。".into())),
     }
-    let text = fs::read_to_string(&path).map_err(|_| Rejected::Failed("读不了报告记录。".into()))?;
-    serde_json::from_str(&text)
-        .map(Some)
-        .map_err(|_| Rejected::Failed("报告记录格式有误。".into()))
+    let bytes = fs::read(&path).map_err(|_| Rejected::Failed("读不了报告记录。".into()))?;
+    // 记录截断时，用仍在的留底恢复各版核对。
+    Ok(serde_json::from_slice(&bytes).ok())
 }
 
 pub(super) fn save_record(dir: &Path, record: &Record) -> Result<(), Rejected> {
@@ -124,86 +155,122 @@ pub(super) fn save_record(dir: &Path, record: &Record) -> Result<(), Rejected> {
     write_atomic(&pith, &pith.join(RECORD_FILE), "record", &json)
 }
 
-/// 保存独立原样副本（不硬链接）并更新 `.pith/record.json`。
-pub(super) fn save_version(
-    dir: &Path, filename: &str, bytes: &[u8], entry: VersionRecord,
+pub(super) fn next_version(dir: &Path, name: &str, record: &Record) -> Result<u64, Rejected> {
+    let scan = |dir: &Path| -> Result<u64, Rejected> {
+        let read = || -> io::Result<_> {
+            let mut max = 0;
+            for entry in fs::read_dir(dir)? {
+                if let Some(version) = version_number(&entry?.path(), name) {
+                    max = max.max(version);
+                }
+            }
+            Ok(max)
+        };
+        read().map_err(|_| Rejected::Failed("读不了报告版本。".into()))
+    };
+    let mut max = scan(dir)?;
+    if let Some(pristine) = pristine_dir(dir)? {
+        max = max.max(scan(&pristine)?);
+    }
+    for entry in &record.versions {
+        if version_number(Path::new(&entry.file), name) == Some(entry.version)
+            && !entry.file.contains(['/', '\\'])
+        {
+            max = max.max(entry.version);
+        }
+    }
+    max.checked_add(1).ok_or_else(|| Rejected::Failed("报告版本号已用尽。".into()))
+}
+
+/// 先存独立留底和记录，再发布外层 Word。调用方持有 Studio 写锁。
+pub(super) fn publish(
+    dir: &Path, bytes: &[u8], record: &Record, entry: VersionRecord, cancel: &Cancel,
 ) -> Result<(), Rejected> {
     let pith = dir.join(PITH_DIR);
     let pristine = pith.join(PRISTINE_DIR);
     ensure_real_dir(&pith).map_err(|_| Rejected::Failed("建不了 .pith 文件夹。".into()))?;
     ensure_real_dir(&pristine).map_err(|_| Rejected::Failed("建不了留底文件夹。".into()))?;
-    write_atomic(&pristine, &pristine.join(filename), "pristine", bytes)?;
-    let mut record = load(dir)?.unwrap_or_default();
-    record.upsert(entry);
-    save_record(dir, &record)
+    let filename = entry.file.clone();
+    let backup = pristine.join(&filename);
+    let target = dir.join(&filename);
+    let id = crate::common::new_uid().map_err(Rejected::Failed)?;
+    let stage = dir.join(format!(".pith-report-{id}.tmp"));
+    let failed = |_| Rejected::Failed("存不了报告 Word。".into());
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&stage).map_err(failed)?;
+    let result = (|| {
+        file.write_all(bytes).map_err(failed)?;
+        if cancel.is_cancelled() {
+            return Err(Rejected::Failed("排版已取消。".into()));
+        }
+        let mut copy = OpenOptions::new().write(true).create_new(true).open(&backup)
+            .map_err(|_| Rejected::Failed("建不了报告留底文件。".into()))?;
+        let result = (|| {
+            copy.write_all(bytes).map_err(|_| Rejected::Failed("写不了报告留底。".into()))?;
+            let mut next = record.clone();
+            next.upsert(entry);
+            save_record(dir, &next)?;
+            if let Err(e) = fs::hard_link(&stage, &target) {
+                save_record(dir, record)?;
+                return Err(failed(e));
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&backup);
+        }
+        result
+    })();
+    let _ = fs::remove_file(&stage);
+    result
 }
 
-/// 按版本号找磁盘上的 `<名>-vN.docx`（忽略 `.docx` 大小写，和 `newest` 一致）。
-pub(super) fn find_version_file(dir: &Path, name: &str, version: u64) -> io::Result<Option<(String, PathBuf)>> {
-    let target_stem = format!("{name}-v{version}");
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        if path.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("docx")) {
-            continue;
-        }
-        if path.file_stem().and_then(|s| s.to_str()) == Some(target_stem.as_str())
-            && let Some(filename) = path.file_name().and_then(|s| s.to_str())
-        {
-            return Ok(Some((filename.to_string(), path)));
-        }
+impl VersionRecord {
+    pub(super) fn recover(version: u64, file: &str, pristine: &[u8], cancel: &Cancel) -> Result<Self, Rejected> {
+        Ok(Self {
+            version, file: file.into(), sha256: sha256_hex(pristine),
+            fingerprint: fingerprint(pristine, cancel)?,
+            template: String::new(), base: None, base_version: None,
+            chapters: BTreeMap::new(), chapter_ranges: Vec::new(), typeset_at: String::new(),
+            read_back: None, reading: None,
+        })
     }
-    Ok(None)
 }
 
-/// 排版前核对最新一版：
-/// 1. Word 锁文件在 → 退回 `Locked(v)`；
-/// 2. 没有记录或文件不在 → 放行；
-/// 3. SHA-256 相同 → 放行；
-/// 4. 内容指纹相同 → 放行并更新记录里的 SHA-256；
-/// 5. 内容指纹等于 `read_back` → 放行；
-/// 6. 否则 → 退回 `Edited(v)`。
-pub(super) fn check_before_typeset(dir: &Path, name: &str, cancel: &Cancel) -> Result<(), Rejected> {
-    let Some((version, path)) = newest(dir, name).map_err(|_| Rejected::Failed("读不了报告文件夹。".into()))? else {
+fn fingerprint(bytes: &[u8], cancel: &Cancel) -> Result<String, Rejected> {
+    let doc = Document::open(bytes)
+        .map_err(|e| Rejected::Failed(format!("读不了报告 Word：{e}")))?;
+    readback::fingerprint(&doc, cancel).map(|fp| fp.value)
+        .map_err(|_| Rejected::Failed(if cancel.is_cancelled() {
+            "排版已取消。".into()
+        } else {
+            "算不出报告内容指纹。".into()
+        }))
+}
+
+pub(super) fn check_before_typeset(
+    dir: &Path, name: &str, record: &mut Record, cancel: &Cancel,
+) -> Result<(), Rejected> {
+    let Some((version, path)) = newest(dir, name)? else {
         return Ok(());
     };
     if crate::chat::opened::open_in_word(&path) {
         return Err(Rejected::Locked(version));
     }
-    let Some(mut record) = load(dir)? else {
-        return Ok(());
-    };
-    let Some(entry) = record.get(version) else {
-        return Ok(());
-    };
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(Rejected::Failed(format!("读不了 v{version} 的 Word 文件。"))),
-    };
+    let filename = path.file_name().and_then(|s| s.to_str()).ok_or(Rejected::Invalid)?;
+    if !record.get(version).is_some_and(|entry| entry.file == filename) {
+        let Some(pristine) = read_pristine(dir, filename)? else { return Ok(()) };
+        record.upsert(VersionRecord::recover(version, filename, &pristine, cancel)?);
+    }
+    let entry = record.get_mut(version).unwrap();
+    let bytes = fs::read(&path)
+        .map_err(|_| Rejected::Failed(format!("读不了 v{version} 的 Word 文件。")))?;
     let file_sha = sha256_hex(&bytes);
     if file_sha == entry.sha256 {
         return Ok(());
     }
-    let doc = Document::open(&bytes)
-        .map_err(|e| Rejected::Failed(format!("读不了 v{version} 的 Word，没法核对改动：{e}")))?;
-    let fp = readback::fingerprint(&doc, cancel)
-        .map_err(|_| {
-            if cancel.is_cancelled() {
-                Rejected::Failed("排版已取消。".into())
-            } else {
-                Rejected::Failed(format!("算不出 v{version} 的内容指纹。"))
-            }
-        })?
-        .value;
+    let fp = fingerprint(&bytes, cancel)?;
     if fp == entry.fingerprint {
-        if let Some(slot) = record.get_mut(version) {
-            slot.sha256 = file_sha;
-        }
-        save_record(dir, &record)?;
+        entry.sha256 = file_sha;
         return Ok(());
     }
     if entry.read_back.as_deref() == Some(fp.as_str()) {

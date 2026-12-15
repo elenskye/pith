@@ -36,8 +36,8 @@ title: 提炼排版规范
 
 ## 程序支持的 `target` 与 `prop`
 
-- `page`：`paper`（A4）、`margin_top/bottom/left/right`、`gutter`、`header_distance`、`footer_distance`（带单位如 `30mm`、`2.5cm`）。
-- 样式类（`body`、`heading1`–`heading4`、`caption`、`table_text`、`figure`、`footnote`、`bibliography`、`header_footer`、`toc`）：`font_east_asia`、`font_latin`、`size`（照原文写如 `小四`/`三号`/`12pt`）、`bold`、`color`（六位十六进制如 `000000`）、`align`（`left`/`center`/`right`/`both`）、`line_spacing`（倍数如 `1.5`）或 `line_spacing_exact`（如 `20pt`）、`space_before`、`space_after`（空一行按行距折算磅值并在 `note` 说明）、`first_line_indent`（字符数）、`page_break_before`。`heading2`–`heading4` 另支持 `tight_after_parent`（紧跟上级标题时段前不空）。
+- `page`：`paper`（A4、Letter、Legal）、`margin_top/bottom/left/right`、`gutter`、`header_distance`、`footer_distance`（带单位如 `30mm`、`2.5cm`）。
+- 样式类（`body`、`heading1`–`heading4`、`caption`、`table_text`、`figure`、`footnote`、`bibliography`、`header_footer`、`toc`）：`font_east_asia`、`font_latin`、`size`（照原文写如 `小四`/`三号`/`12pt`）、`bold`、`color`（六位十六进制如 `000000`）、`align`（`left`/`center`/`right`/`both`）、`line_spacing`（倍数如 `1.5`）或 `line_spacing_exact`（如 `20pt`）、`space_before`、`space_after`（写磅；规范只给行数时，换算须先确认并记在 `note`）、`first_line_indent`（字符数）、`page_break_before`。`heading2`–`heading4` 另支持 `tight_after_parent`（紧跟上级标题时段前不空）。
 - `header`：`single_left/center/right`、`odd_left/center/right`、`even_left/center/right`（当前章名写 `{章名}`）、`rule`（横线 `true`/`false`）。
 - `page_number`：`align`、`front_format`、`body_format`（`upper_roman`/`lower_roman`/`decimal`）。
 - `layout`：`body_on_odd_page`、`duplex_from_pages`（页数数字）。

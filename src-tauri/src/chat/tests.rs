@@ -187,14 +187,14 @@ fn conversation_messages_stage_and_link() {
     assert_eq!(conv.stage, 1, "照料多了就长");
     assert_eq!(conv.updated_at, "2026-11-25T10:00:05.000Z");
 
-    store::link(&c, &uid, "format", "RUN1", NOW).unwrap();
+    // 旧对话存着的技能和运行编号照样读得出来
+    c.execute("UPDATE conversations SET skill = 'format', ref_uid = 'RUN1' WHERE uid = ?1", [&uid]).unwrap();
     let linked = store::get(&c, &uid).unwrap();
     assert_eq!((linked.skill.as_deref(), linked.ref_uid.as_deref()), (Some("format"), Some("RUN1")));
     store::rename(&c, &uid, "改个名").unwrap();
     assert_eq!(store::get(&c, &uid).unwrap().title, "改个名");
     store::delete(&c, &uid).unwrap();
     assert!(store::get(&c, &uid).is_err());
-    assert!(store::link(&c, &uid, "format", "RUN1", NOW).is_err());
 }
 
 #[test]

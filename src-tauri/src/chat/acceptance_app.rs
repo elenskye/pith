@@ -194,7 +194,7 @@ impl Driver {
             ok("换格子", crate::gateway::commands::model_slot_set(self.h(), self.state(), s, if s == Slot::Chat { self.main.clone() } else { HAIKU.into() }));
         }
         let budget: f64 = std::env::var("PITH_ACCEPT_BUDGET").ok().and_then(|v| v.parse().ok()).unwrap_or(18.0);
-        ok("月上限", crate::agent::agent_budget_set(self.state(), self.app.state(), budget));
+        ok("月上限", crate::agent::agent_budget_set(self.state(), budget));
         let studio = self.base.join("studio");
         std::fs::create_dir_all(&studio).unwrap();
         let state = self.state();

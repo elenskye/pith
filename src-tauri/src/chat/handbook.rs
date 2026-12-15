@@ -152,7 +152,7 @@ fn skill_card(s: &Skill, origin: &str, project: Option<(&str, &str)>, manual: &[
         project: project.map(|p| p.0.to_string()),
         project_name: project.map(|p| p.1.to_string()),
         plugin: s.origin.strip_prefix("plugin:").map(str::to_string),
-        editable: origin != "builtin",
+        editable: origin != "builtin" && !(origin == "user" && is_native_skill(&s.name)),
         icon: s.icon.clone(),
         auto: !manual.contains(&s.name),
         body: s.body.clone(),
@@ -212,7 +212,7 @@ fn from_db(c: &Connection, data: &Path) -> Result<(Handbook, Vec<crate::project:
         .collect();
     let plugins = plugin_cards(&off, &manual);
     let mut skills: Vec<SkillCard> = plugins::builtin_skills().iter().map(|s| skill_card(s, "builtin", None, &manual)).collect();
-    skills.extend(plugins::user_skills(&crate::studio::resolve(c, data).skills()).iter().map(|s| skill_card(s, "user", None, &manual)));
+    skills.extend(crate::chat::body::studio_skills(&crate::studio::resolve(c, data).skills()).iter().map(|s| skill_card(s, "user", None, &manual)));
     let projects = crate::project::store::list(c)?;
     Ok((Handbook { stations, plugins, skills }, projects))
 }
@@ -310,6 +310,10 @@ pub fn seed_skills(c: &Connection, studio: &Studio) -> Result<(), String> {
             include_str!("../pith_tools/skills/pith-scripts.md"),
         ),
         ("pith-maps", include_str!("../pith_tools/skills/pith-maps.md")),
+        (
+            "pith-review",
+            include_str!("../pith_tools/skills/pith-review.md"),
+        ),
     ]
     .map(|(name, content)| (name, content, format!("{}|{name}", studio.root.display())));
     let read_seeded = || -> Result<Vec<String>, String> {

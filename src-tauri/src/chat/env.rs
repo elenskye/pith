@@ -574,6 +574,9 @@ impl Env for ChatEnv<'_> {
     fn format_tool(&self, name: &str, input: &Value) -> Result<String, String> {
         use crate::format::tools::{self, InferredConfirm, PathCtx, ToolErr};
         let studio = self.state.studio();
+        let original = |path: std::path::PathBuf, roots: &[std::path::PathBuf]| {
+            tools::resolve_original(&studio, path, roots)
+        };
         let resolve = |raw: &str| -> Result<(std::path::PathBuf, Option<String>), ToolErr> {
             let s = raw.trim();
             if s.is_empty() || s.contains('\0') {
@@ -584,14 +587,14 @@ impl Env for ChatEnv<'_> {
                 && n > 0
             {
                 let p = self.state.with_db(|c| crate::kb::files::tool_file(c, &self.state.paths.root, n)).map_err(ToolErr::Rejected)?;
-                return Ok((p.clone(), studio.rel(&p)));
+                return original(p, &[studio.sources(), studio.library()]);
             }
             if let Some(n) = s.strip_prefix("PDF-").or_else(|| s.strip_prefix("pdf-"))
                 && let Ok(n) = n.trim().parse::<i64>()
                 && n > 0
             {
                 let p = self.state.with_db(|c| crate::pdf::tools::library_pdf(c, &self.state.paths, n)).map_err(ToolErr::Rejected)?;
-                return Ok((p.clone(), studio.rel(&p)));
+                return original(p, &[studio.library()]);
             }
             if let Some(f) = self.files.as_deref()
                 && let Ok(real) = f.resolve(s)
@@ -620,11 +623,24 @@ impl Env for ChatEnv<'_> {
             }
             Err(ToolErr::Rejected(format!("找不到 {s}，或路径不在允许范围内（支持 FILE-n、PDF-n、项目文件或 Studio 里的文件）。")))
         };
-        let ctx = PathCtx { studio: &studio, data_dir: &self.state.paths.root, resolve: &resolve, studio_only: false };
+        let check_write = |path: &std::path::Path| {
+            if let Some(files) = self.files.as_deref() {
+                // 项目挂载的文件夹以项目写权限为准，哪怕也在 Studio 内。
+                let parent = path.parent().unwrap_or(path);
+                let real = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf());
+                if files.inside(&real) {
+                    files.resolve_write(&path.to_string_lossy()).map_err(ToolErr::Rejected)?;
+                    self.before_change();
+                }
+            }
+            Ok(())
+        };
+        let ctx = PathCtx { studio: &studio, data_dir: &self.state.paths.root, resolve: &resolve, studio_only: false, check_write: &check_write };
         let res = match name {
             "format_spec" => {
                 let confirm_card = |card: &AskCard| -> Option<Vec<String>> {
                     let g = self.gate.as_ref()?;
+                    // 仅在本轮等待。重启或中止都视为取消，保存还未开始。
                     let a = g.decide(card, self.cancel)?;
                     if a.skipped { None } else { Some(a.checked) }
                 };

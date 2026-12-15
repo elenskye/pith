@@ -24,13 +24,6 @@ pub const MAX_THESIS_CHARS: usize = 600_000;
 const FULL_PARA_LIMIT: usize = 200;
 const FULL_CHARS_LIMIT: usize = 32_000;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Brief,
-    Full,
-}
-
 /// 计划里能用的目标样式（排版器按内置名认）
 pub const ROLES: &[(&str, &str)] = &[
     ("normal", "正文"),
@@ -64,14 +57,12 @@ pub fn read_thesis(path: &Path) -> Result<Thesis, String> {
     if total_chars > MAX_THESIS_CHARS {
         return Err(format!("{name} 有 {total_chars} 字，超过一次能处理的 {MAX_THESIS_CHARS} 字。"));
     }
-    let sha256 = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let sha256 = sha256(&bytes);
     Ok(Thesis { name, sha256, total_chars, outline })
 }
 
-pub fn file_sha256(path: &Path) -> Result<String, String> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let bytes = std::fs::read(path).map_err(|e| format!("读不了 {name}：{e}"))?;
-    Ok(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
+pub fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 // ---------- 论文 → 给模型看的文字 ----------
@@ -97,7 +88,7 @@ fn marks(p: &Para) -> String {
         m.push("文本框内");
     }
     if p.figure {
-        m.push("含图");
+        m.push(if p.chars() > 0 { "图文同段" } else { "含图" });
     }
     if p.math {
         m.push("含公式");
@@ -113,7 +104,7 @@ fn one_line(text: &str) -> String {
 }
 
 /// 论文的结构与内容，写成给模型看的文字。返回（文字，其中论文原文的字数）。
-pub fn render(o: &Outline, mode: Mode) -> (String, usize) {
+pub fn render(o: &Outline) -> (String, usize) {
     let mut s = String::new();
     let mut sent = 0usize;
     s.push_str(&format!("## 概况\n正文里段落 {} 个，分节 {} 个，表格 {} 个，含图的段落 {} 个，脚注 {} 条。默认段落样式：{}。\n\n", o.paragraphs.len(), o.sections.len(), o.tables, o.figures, o.footnotes, o.default_style));
@@ -134,10 +125,7 @@ pub fn render(o: &Outline, mode: Mode) -> (String, usize) {
             u.samples.iter().map(|x| format!("「{x}」")).collect::<Vec<_>>().join(" ")
         ));
     }
-    s.push_str(match mode {
-        Mode::Brief => "\n## 段落\n每行：¶编号 [第几节] 〈样式〉 标记 | 开头的文字（括号里是这段的总字数）。表格里的段落不逐段列出，只在表格开始处给一行概况。连续的空段落合成一行。\n",
-        Mode::Full => "\n## 段落\n每行：¶编号 [第几节] 〈样式〉 标记 | 这段的全文。连续的空段落合成一行。\n",
-    });
+    s.push_str("\n## 段落\n每行：¶编号 [第几节] 〈样式〉 标记 | 开头的文字（括号里是这段的总字数）。表格只列概况。连续的空段落合成一行。\n");
     let mut i = 0;
     let ps = &o.paragraphs;
     while i < ps.len() {
@@ -147,13 +135,13 @@ pub fn render(o: &Outline, mode: Mode) -> (String, usize) {
             while j < ps.len() && ps[j].is_empty() && ps[j].section == p.section && ps[j].in_table == p.in_table {
                 j += 1;
             }
-            if !(mode == Mode::Brief && p.in_table) {
+            if !p.in_table {
                 s.push_str(&if j - i == 1 { format!("¶{} [{}] 〈{}〉 （空段）\n", p.index, p.section, p.style) } else { format!("¶{}–{} [{}] （空段 ×{}）\n", p.index, ps[j - 1].index, p.section, j - i) });
             }
             i = j;
             continue;
         }
-        if mode == Mode::Brief && p.in_table {
+        if p.in_table {
             let mut j = i;
             let mut chars = 0;
             let mut styles: BTreeMap<&str, usize> = BTreeMap::new();
@@ -178,23 +166,10 @@ pub fn render(o: &Outline, mode: Mode) -> (String, usize) {
             i = j;
             continue;
         }
-        if mode == Mode::Full
-            && let Some(t) = o.table_list.iter().find(|t| t.paragraph == p.index)
-        {
-            s.push_str(&format!("（第 {} 个表格：{} 行 × {} 列，{}，从 ¶{} 开始）\n", t.index, t.rows, t.cols, if t.bordered { "有边框" } else { "没有边框" }, p.index));
-        }
-        let text = match mode {
-            Mode::Brief => {
-                let n = p.text.chars().filter(|c| !c.is_whitespace()).count();
-                let head = snippet(&p.text, SNIPPET_CHARS);
-                if n > SNIPPET_CHARS { format!("{head}（{n} 字）") } else { head }
-            }
-            Mode::Full => one_line(&p.text),
-        };
-        sent += match mode {
-            Mode::Brief => p.text.chars().filter(|c| !c.is_whitespace()).count().min(SNIPPET_CHARS),
-            Mode::Full => p.text.chars().filter(|c| !c.is_whitespace()).count(),
-        };
+        let count = p.chars();
+        let head = snippet(&p.text, SNIPPET_CHARS);
+        let text = if count > SNIPPET_CHARS { format!("{head}（{count} 字）") } else { head };
+        sent += count.min(SNIPPET_CHARS);
         s.push_str(&format!("¶{} [{}] 〈{}〉{} | {}\n", p.index, p.section, p.style, marks(p), text));
         i += 1;
     }
@@ -276,7 +251,7 @@ pub fn roles_text(assembled: &Assembled) -> String {
     let mut s = String::new();
     for (t, label) in TARGETS {
         if let Some(v) = by_target.get(t) {
-            s.push_str(&format!("- {label}：{}\n", v.join("，")));
+            s.push_str(&format!("- {t}（{label}）：{}\n", v.join("，")));
         }
     }
     s
@@ -284,12 +259,13 @@ pub fn roles_text(assembled: &Assembled) -> String {
 
 /// 文档计划草稿的 JSON Schema（给工具定义用）
 pub fn draft_schema() -> Value {
-    let roles: Vec<&str> = ROLES.iter().map(|r| r.0).collect();
+    let roles: Vec<&str> = ROLES.iter().map(|r| r.0).chain(["body", "heading1", "heading2", "heading3", "heading4"]).collect();
     json!({
         "type": "object",
         "additionalProperties": false,
         "required": ["summary", "style_map", "paragraph_rules", "protect_sections", "layout", "skip_tables", "observations"],
         "properties": {
+            "sha256": { "type": "string", "description": "read 返回的论文 SHA-256" },
             "summary": { "type": "string" },
             "style_map": {
                 "type": "array",
@@ -511,6 +487,8 @@ struct RawSkip {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawDraft {
+    #[serde(default, rename = "sha256")]
+    _sha256: Option<String>,
     #[serde(default)]
     summary: String,
     #[serde(default)]
@@ -547,8 +525,11 @@ fn duplex_default(o: &Outline, st: &Structure) -> (bool, String) {
     }
 }
 
-fn role_ok(name: &str) -> bool {
-    ROLES.iter().any(|r| r.0 == name.trim().to_lowercase())
+fn role_name(name: &str) -> Result<&'static str, String> {
+    let key = name.trim().to_ascii_lowercase();
+    ROLES.iter().find(|(role, _)| *role == key || super::extract::target_key(role) == key)
+        .map(|(role, _)| *role)
+        .ok_or_else(|| format!("目标样式「{name}」不认识。可选：{}", ROLES.iter().map(|r| r.0).collect::<Vec<_>>().join("、")))
 }
 
 /// 一条文字规则是否可用
@@ -557,12 +538,10 @@ pub fn check_rule(pattern: &str, style: &str) -> Result<(), String> {
         return Err("正则空着".into());
     }
     if pattern.chars().count() > 300 {
-        return Err("正则太长".into());
+        return Err(format!("pattern 有 {} 字，最多 300 字", pattern.chars().count()));
     }
     Regex::new(pattern).map_err(|e| format!("正则写得不对：{}", e.to_string().lines().last().unwrap_or("").trim()))?;
-    if !role_ok(style) {
-        return Err(format!("目标样式只能是 {}", ROLES.iter().map(|r| r.0).collect::<Vec<_>>().join(" / ")));
-    }
+    role_name(style)?;
     Ok(())
 }
 
@@ -575,35 +554,31 @@ pub fn parse_value(value: &Value, o: &Outline, st: &Structure) -> Result<Draft, 
     build_draft(raw, o, st)
 }
 
-#[cfg(test)]
-pub fn parse(reply: &str, o: &Outline, st: &Structure) -> Result<Draft, String> {
-    let raw: RawDraft = serde_json::from_str(reply.trim()).map_err(|e| format!("计划格式不对：{e}"))?;
-    build_draft(raw, o, st)
-}
-
 fn build_draft(raw: RawDraft, o: &Outline, st: &Structure) -> Result<Draft, String> {
     let mut d = Draft { summary: raw.summary.trim().to_string(), ..Draft::default() };
-    for m in raw.style_map {
+    for (i, m) in raw.style_map.into_iter().enumerate() {
+        let field = format!("draft.style_map[{}]", i + 1);
         let from = m.from.trim();
+        let to = role_name(&m.to).map_err(|e| format!("{field}.to：{e}"))?;
         let Some(real) = o.styles.iter().find(|s| s.name.eq_ignore_ascii_case(from)) else {
-            d.problems.push(format!("样式映射「{from} → {}」：文档里没有叫「{from}」的样式，已去掉", m.to));
+            d.problems.push(format!("{field}.from「{from}」不在论文样式表里，已去掉"));
             continue;
         };
-        if !role_ok(&m.to) {
-            d.problems.push(format!("样式映射「{from} → {}」：目标不是排版程序认识的角色，已去掉", m.to));
-            continue;
+        if d.style_map.iter().any(|x| x.from.eq_ignore_ascii_case(&real.name)) {
+            return Err(format!("{field}.from「{from}」重复。"));
         }
-        let to = m.to.trim().to_lowercase();
-        if real.name.to_lowercase() == to || d.style_map.iter().any(|x| x.from.eq_ignore_ascii_case(&real.name)) {
-            continue;
+        if !real.name.eq_ignore_ascii_case(to) {
+            d.style_map.push(StyleMapping { from: real.name.clone(), to: to.to_string(), reason: m.reason.trim().to_string(), enabled: true });
         }
-        d.style_map.push(StyleMapping { from: real.name.clone(), to, reason: m.reason.trim().to_string(), enabled: true });
     }
-    for r in raw.paragraph_rules {
-        match check_rule(&r.pattern, &r.style) {
-            Ok(()) => d.paragraph_rules.push(Rule { pattern: r.pattern, max_chars: r.max_chars.clamp(0, 2000) as usize, style: r.style.trim().to_lowercase(), reason: r.reason.trim().to_string(), enabled: true }),
-            Err(e) => d.problems.push(format!("文字规则「{}」：{e}，已去掉", r.pattern)),
+    for (i, r) in raw.paragraph_rules.into_iter().enumerate() {
+        let field = format!("draft.paragraph_rules[{}]", i + 1);
+        let style = role_name(&r.style).map_err(|e| format!("{field}.style：{e}"))?;
+        check_rule(&r.pattern, style).map_err(|e| format!("{field}.pattern「{}」：{e}", snippet(&r.pattern, 35)))?;
+        if !(0..=2000).contains(&r.max_chars) {
+            return Err(format!("{field}.max_chars「{}」须为 0–2000。", r.max_chars));
         }
+        d.paragraph_rules.push(Rule { pattern: r.pattern, max_chars: r.max_chars as usize, style: style.to_string(), reason: r.reason.trim().to_string(), enabled: true });
     }
     for p in raw.protect_sections {
         if p.section >= 1 && (p.section as usize) <= o.sections.len() {
@@ -680,10 +655,4 @@ impl Draft {
         plan.compile().map_err(|e| e.to_string())?;
         Ok(plan)
     }
-}
-
-/// 计划会改到哪些段落（确定性的预览）
-#[cfg(test)]
-pub fn preview(o: &Outline, draft: &Draft) -> Result<Vec<outline::Hit>, String> {
-    Ok(outline::preview(o, &draft.to_plan("预览")?))
 }

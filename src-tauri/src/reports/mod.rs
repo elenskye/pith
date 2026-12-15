@@ -8,15 +8,17 @@ pub(crate) mod templates;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::fs;
-use std::io::{ErrorKind, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::ErrorKind;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use engine_word::{Cancel, Document, Error, create, fill, neutral::Doc, read::ReadOptions};
+use engine_word::{Cancel, Document, Error, NS_W, create, fill, neutral::{Block, Doc}, read::ReadOptions};
 use pith_word::report::front::{has_front, prepend_front};
 use serde::Serialize;
 
-use crate::Studio;
+use crate::{Studio, notes::{self, WriteGuard}};
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Typeset {
@@ -55,9 +57,44 @@ impl Problem {
     }
 }
 
-fn report_folder<'a>(studio: &Studio, folder: &'a str) -> Result<(&'a str, PathBuf), Rejected> {
+/// 同一 Studio 的报告排版和读回串行化，不占笔记写锁。
+pub(super) struct ReportGuard {
+    _file: File,
+}
+
+impl ReportGuard {
+    pub(super) fn take(studio: &Studio) -> Result<Self, Rejected> {
+        let dir = studio.root.join(".pith");
+        fs::create_dir_all(&dir).map_err(|e| Rejected::Failed(format!("建不了 .pith 目录：{e}")))?;
+        if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            return Err(Rejected::Failed("Studio 的 .pith 请用实际文件夹。".into()));
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(dir.join("reports.lock"))
+            .map_err(|e| Rejected::Failed(format!("打不开报告锁：{e}")))?;
+        loop {
+            // 每次 open 独立持有 file description，同进程多线程与跨进程均靠 flock 串行。
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                return Ok(Self { _file: file });
+            }
+            let error = std::io::Error::last_os_error();
+            if error.kind() != ErrorKind::Interrupted {
+                return Err(Rejected::Failed(format!("报告锁拿不到：{error}")));
+            }
+        }
+    }
+}
+
+fn report_folder<'a>(studio: &Studio, folder: &'a str, create: bool) -> Result<(&'a str, PathBuf), Rejected> {
     let name = folder.strip_prefix("Reports/").unwrap_or(folder);
     if name.trim().is_empty() || name.starts_with('.') || name.contains(['/', '\\', '\0']) {
+        return Err(Rejected::Invalid);
+    }
+    if !studio.root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
         return Err(Rejected::Invalid);
     }
     let reports = studio.root.join("Reports");
@@ -66,11 +103,52 @@ fn report_folder<'a>(studio: &Studio, folder: &'a str) -> Result<(&'a str, PathB
         match fs::symlink_metadata(dir) {
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => return Err(Rejected::Invalid),
+            Err(e) if e.kind() == ErrorKind::NotFound && create => {
+                fs::create_dir(dir).map_err(|_| Rejected::Failed("建不了报告文件夹。".into()))?;
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => return Err(Rejected::Missing),
             Err(_) => return Err(Rejected::Failed("读不了报告文件夹。".into())),
         }
     }
     Ok((name, path))
+}
+
+pub(crate) fn write(
+    data: &Path, studio: &Studio, folder: &str, file: &str, markdown: &str, client: &str, model: &str,
+) -> Result<String, Rejected> {
+    if !folder.starts_with("Reports/") || file.starts_with('.') || file.contains("..") || file.contains(['/', '\\', '\0'])
+        || !Path::new(file).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        || Path::new(file).file_stem().and_then(|s| s.to_str()).is_none_or(|s| s.trim().is_empty())
+        || !studio.root.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+    {
+        return Err(Rejected::Invalid);
+    }
+    let _guard = WriteGuard::take(studio).map_err(Rejected::Failed)?;
+    let (title, dir) = report_folder(studio, folder, true)?;
+    let target = dir.join(file);
+    let old = match target.symlink_metadata() {
+        Ok(meta) if meta.is_file() => Some(target.clone()),
+        Ok(_) => return Err(Rejected::Invalid),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(_) => return Err(Rejected::Failed("读不了报告稿件。".into())),
+    };
+    let path = format!("{folder}/{file}");
+    let entry = notes::LogEntry {
+        id: crate::common::new_uid().map_err(Rejected::Failed)?,
+        at: crate::text::now_iso(),
+        action: if old.is_some() { "update" } else { "create" }.into(),
+        kind: "report".into(), path: path.clone(), note: None, title: title.into(),
+        client: client.into(), model: notes::markdown::model_name(model),
+        deleted: false, round: None, undoes: None, hashes: Default::default(),
+    };
+    if let Some(previous) = &old
+        && fs::read(previous).is_ok_and(|bytes| bytes == markdown.as_bytes())
+    {
+        return Ok(path);
+    }
+    let writes = [notes::Write { old, target, text: Some(markdown.into()) }];
+    notes::commit_files(data, studio, &dir, &writes, entry, true).map_err(Rejected::Failed)?;
+    Ok(path)
 }
 
 pub(crate) fn typeset(
@@ -82,13 +160,15 @@ pub(crate) fn typeset(
 fn typeset_with_versions(
     studio: &Studio, folder: &str, template: &str, cancel: &Cancel, natives: &[(&str, &str, u32)],
 ) -> Result<Typeset, Rejected> {
-    let (name, dir) = report_folder(studio, folder)?;
+    report_folder(studio, folder, false)?;
     if template.trim().is_empty() || matches!(template, "." | "..") || template.contains(['/', '\\', '\0']) {
         return Err(Rejected::Invalid);
     }
-    record::check_before_typeset(&dir, name, cancel)?;
-
     templates::ensure_native(studio).map_err(Rejected::Failed)?;
+    let _guard = ReportGuard::take(studio)?;
+    let (name, dir) = report_folder(studio, folder, false)?;
+    let mut record = record::load(&dir)?.unwrap_or_default();
+    record::check_before_typeset(&dir, name, &mut record, cancel)?;
     let template_name = template;
     let mut problems = Vec::new();
     let raw_template = templates::load(studio, template).map_err(|message| {
@@ -98,9 +178,10 @@ fn typeset_with_versions(
     let mut options = create::Options { template: raw_template.clone(), ..Default::default() };
     let root = dir.canonicalize().map_err(|_| Rejected::Failed("读不了报告文件夹。".into()))?;
     let layout::Manuscript {
-        mut doc, sections, title, fields, format_notes, chapter_hashes,
+        sections, title, fields, format_notes, chapter_hashes,
         citations, mut notices, mut warnings,
     } = layout::manuscript(&root, name, &props, &mut options.media, &mut problems);
+    let mut doc = Doc::default();
     let has_title = props.get("PithTitle").is_none_or(|value| value != "no");
     if has_title {
         doc.title = title;
@@ -114,6 +195,14 @@ fn typeset_with_versions(
 
     if cancel.is_cancelled() {
         return Err(Rejected::Failed("排版已取消。".into()));
+    }
+    let mut boundaries = Vec::new();
+    for (file, blocks) in sections.into_iter().filter(|(_, blocks)| !blocks.is_empty()) {
+        let padding = matches!((doc.blocks.last(), blocks.first()), (Some(Block::Table { .. }), Some(Block::Table { .. })));
+        let bookmark = format!("PithChapter{}", boundaries.len());
+        doc.blocks.push(Block::Para { inlines: Vec::new(), align: None, bookmark: Some(bookmark.clone()) });
+        doc.blocks.extend(blocks);
+        boundaries.push((bookmark, file, padding));
     }
     let created = if problems.is_empty() {
         match create::docx_cancellable(&doc, &options, cancel) {
@@ -142,9 +231,8 @@ fn typeset_with_versions(
         problems.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
         return Err(Rejected::Problems(problems));
     };
-    let mut bytes = created.bytes;
-    let mut paragraphs = created.paragraphs;
-    let mut front_paras = 0usize;
+    let (mut bytes, mut chapter_ranges) = chapter_ranges(&created.bytes, &boundaries)?;
+    let mut front_paras = 0;
     if let Some(template) = raw_template.as_deref().filter(|bytes| has_front(bytes)) {
         let failed = |e: Error| Rejected::Failed(format!("填不了前置页：{e}"));
         let template_doc = Document::open(template).map_err(failed)?;
@@ -173,27 +261,27 @@ fn typeset_with_versions(
             .map_err(failed)?
             .total;
         bytes = prepend_front(&bytes, front).map_err(Rejected::Failed)?;
-        paragraphs = Document::open(&bytes).and_then(|doc| doc.read(&ReadOptions::ALL)).map_err(failed)?.total;
     }
 
+    for range in &mut chapter_ranges {
+        range.start += front_paras;
+        range.end += front_paras;
+    }
     if !format_notes.is_empty() {
-        bytes = style_notes::apply_paragraphs(&bytes, &format_notes, &mut notices, cancel)?;
+        bytes = style_notes::apply_paragraphs(&bytes, &format_notes, front_paras, &mut notices, &mut problems, cancel)?;
+    }
+    if !problems.is_empty() {
+        return Err(Rejected::Problems(problems));
     }
 
     // 页眉页脚的域先算好：Word 打开不问、原样存一遍内容不变（`pith_word::report::fields`）
     let title = (has_title && !doc.title.is_empty()).then_some(doc.title.as_str());
     bytes = pith_word::report::fields::settle(&bytes, title).map_err(Rejected::Failed)?;
 
-    let chapter_ranges = compute_chapter_ranges(
-        front_paras,
-        usize::from(has_title && !doc.title.is_empty()),
-        &sections,
-        &options,
-        cancel,
-    )?;
-
     let final_doc = Document::open(&bytes)
         .map_err(|e| Rejected::Failed(format!("核对生成的 Word 失败：{e}")))?;
+    let paragraphs = final_doc.read(&ReadOptions::ALL)
+        .map_err(|e| Rejected::Failed(format!("读不了生成的 Word：{e}")))?.total;
     let fingerprint = engine_word::readback::fingerprint(&final_doc, cancel)
         .map_err(|_| {
             if cancel.is_cancelled() {
@@ -207,7 +295,8 @@ fn typeset_with_versions(
     if let Some((base, old, current)) = templates::newer_base(&props, natives) {
         notices.push(format!("{template_name} 派生自 {base} 第 {old} 版，原生已到第 {current} 版"));
     }
-    let (version, filename) = save(&dir, name, &bytes, cancel)?;
+    let version = record::next_version(&dir, name, &record)?;
+    let filename = format!("{name}-v{version}.docx");
     let entry = record::VersionRecord {
         version,
         file: filename.clone(),
@@ -220,8 +309,9 @@ fn typeset_with_versions(
         chapter_ranges,
         typeset_at: crate::text::now_iso(),
         read_back: None,
+        reading: None,
     };
-    record::save_version(&dir, &filename, &bytes, entry)?;
+    record::publish(&dir, &bytes, &record, entry, cancel)?;
     Ok(Typeset {
         path: format!("Reports/{name}/{filename}"),
         version,
@@ -234,97 +324,109 @@ fn typeset_with_versions(
     })
 }
 
-fn compute_chapter_ranges(
-    front_paras: usize,
-    title_paras: usize,
-    sections: &[(Option<String>, Vec<engine_word::neutral::Block>)],
-    options: &create::Options,
-    cancel: &Cancel,
-) -> Result<Vec<record::ChapterRange>, Rejected> {
-    let mut cursor = front_paras + title_paras;
+// 用生成稿中的临时书签取实际段号，目录与表格均按 Word 里的段落计。
+fn chapter_ranges(
+    bytes: &[u8], boundaries: &[(String, Option<String>, bool)],
+) -> Result<(Vec<u8>, Vec<record::ChapterRange>), Rejected> {
+    let failed = |e: Error| Rejected::Failed(format!("算不出各章段落范围：{e}"));
+    let invalid = || Rejected::Failed("找不到报告章节边界。".into());
+    let doc = Document::open(bytes).map_err(failed)?;
+    let main = doc.main_part().to_owned();
+    let mut pkg = doc.into_package();
+    let mut source = pkg.get_str(&main).map_err(failed)?;
+    let tree = roxmltree::Document::parse(&source).map_err(|_| invalid())?;
+    let body = tree.root_element().children().find(|n| n.has_tag_name((NS_W, "body"))).ok_or_else(invalid)?;
     let mut ranges = Vec::new();
-    for (file, blocks) in sections {
-        if cancel.is_cancelled() {
-            return Err(Rejected::Failed("排版已取消。".into()));
-        }
-        if blocks.is_empty() {
-            continue;
-        }
-        let part = Doc { blocks: blocks.clone(), ..Default::default() };
-        let count = create::docx_cancellable(&part, options, cancel)
-            .map_err(|_| {
-                if cancel.is_cancelled() {
-                    Rejected::Failed("排版已取消。".into())
-                } else {
-                    Rejected::Failed("算不出各章段落范围。".into())
-                }
-            })?
-            .paragraphs;
-        if let Some(file) = file
-            && count > 0
+    let mut changes = Vec::new();
+    let (mut next, mut para, mut start, mut chapter) = (0, 0, 1, None);
+    for node in body.descendants().filter(|n| n.has_tag_name((NS_W, "p"))) {
+        if let Some((bookmark, file, padding)) = boundaries.get(next)
+            && node.children().any(|n| n.has_tag_name((NS_W, "bookmarkStart"))
+                && n.attribute((NS_W, "name")) == Some(bookmark))
         {
-            ranges.push(record::ChapterRange {
-                file: file.clone(),
-                start: cursor + 1,
-                end: cursor + count,
-            });
+            // 两张表紧邻时保留引擎本来会插入的垫段，归到前一章。
+            let replacement = if *padding {
+                para += 1;
+                r#"<w:p><w:pPr><w:spacing w:after="0"/></w:pPr></w:p>"#
+            } else {
+                ""
+            };
+            if let Some(file) = chapter.take()
+                && start <= para
+            {
+                ranges.push(record::ChapterRange { file, start, end: para });
+            }
+            changes.push((node.range(), replacement));
+            start = para + 1;
+            chapter = file.clone();
+            next += 1;
+        } else {
+            para += 1;
         }
-        cursor += count;
     }
-    Ok(ranges)
+    if next != boundaries.len() {
+        return Err(invalid());
+    }
+    if let Some(file) = chapter
+        && start <= para
+    {
+        ranges.push(record::ChapterRange { file, start, end: para });
+    }
+    for (range, replacement) in changes.into_iter().rev() {
+        source.replace_range(range, replacement);
+    }
+    pkg.set(&main, source.into_bytes());
+    Ok((pkg.write().map_err(failed)?, ranges))
 }
 
-fn newest(dir: &Path, name: &str) -> std::io::Result<Option<(u64, PathBuf)>> {
-    let prefix = format!("{name}-v");
-    let mut best = None;
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("docx")) || !entry.file_type()?.is_file() {
-            continue;
-        }
-        let Some(digits) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.strip_prefix(&prefix)) else { continue };
-        if !digits.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        if let Ok(version) = digits.parse()
-            && best.as_ref().is_none_or(|(n, p)| (version, &path) > (*n, p))
-        {
-            best = Some((version, path));
-        }
+fn version_number(path: &Path, name: &str) -> Option<u64> {
+    if !path.extension()?.eq_ignore_ascii_case("docx") {
+        return None;
     }
-    Ok(best)
+    let digits = path.file_stem()?.to_str()?.strip_prefix(name)?.strip_prefix("-v")?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|&n| n > 0)
+}
+
+fn version_files(dir: &Path, name: &str) -> Result<Vec<(u64, PathBuf)>, Rejected> {
+    let read = || -> std::io::Result<_> {
+        let mut versions = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if let Some(version) = version_number(&path, name)
+                && entry.file_type()?.is_file()
+            {
+                versions.push((version, path));
+            }
+        }
+        Ok(versions)
+    };
+    read().map_err(|_| Rejected::Failed("读不了报告版本。".into()))
+}
+
+fn newest(dir: &Path, name: &str) -> Result<Option<(u64, PathBuf)>, Rejected> {
+    select_version(dir, name, None)
+}
+
+fn select_version(dir: &Path, name: &str, requested: Option<u64>) -> Result<Option<(u64, PathBuf)>, Rejected> {
+    let versions = version_files(dir, name)?;
+    let version = requested.or_else(|| versions.iter().map(|(version, _)| *version).max());
+    let mut found = versions.into_iter().filter(|(v, _)| Some(*v) == version);
+    let first = found.next();
+    if let Some((v, _)) = &first
+        && found.next().is_some()
+    {
+        return Err(Rejected::Refused(format!("有多个 v{v} 的 Word 文件，请保留一个。")));
+    }
+    Ok(first)
 }
 
 pub(crate) fn latest(studio: &Studio, folder: &str) -> Option<PathBuf> {
-    let (name, dir) = report_folder(studio, folder).ok()?;
+    let (name, dir) = report_folder(studio, folder, false).ok()?;
     newest(&dir, name).ok().flatten().map(|(_, path)| path)
-}
-
-fn save(dir: &Path, name: &str, bytes: &[u8], cancel: &Cancel) -> Result<(u64, String), Rejected> {
-    let failed = |_| Rejected::Failed("存不了报告 Word。".into());
-    let mut version = newest(dir, name).map_err(failed)?.map_or(0, |(version, _)| version);
-    let id = crate::common::new_uid().map_err(|_| Rejected::Failed("建不了排版临时文件。".into()))?;
-    let temp = dir.join(format!(".pith-report-{id}.tmp"));
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp).map_err(failed)?;
-    let written = file.write_all(bytes).map_err(failed);
-    drop(file);
-    let result = written.and_then(|()| {
-        loop {
-            if cancel.is_cancelled() {
-                return Err(Rejected::Failed("排版已取消。".into()));
-            }
-            version = version.checked_add(1).ok_or_else(|| Rejected::Failed("报告版本号已用尽。".into()))?;
-            let filename = format!("{name}-v{version}.docx");
-            match fs::hard_link(&temp, dir.join(&filename)) {
-                Ok(()) => return Ok((version, filename)),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(failed(e)),
-            }
-        }
-    });
-    let _ = fs::remove_file(temp);
-    result
 }
 
 #[tauri::command]

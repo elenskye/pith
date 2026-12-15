@@ -8,7 +8,7 @@ use engine_word::{
     Document, NS_R, NS_W,
     package::{Package, relationships},
     read::ReadOptions,
-    xml::{self, El, Node as XmlNode, XmlDoc, escape_attr},
+    xml::{self, El, Node as XmlNode, XmlDoc, escape_attr, escape_text, unescape},
 };
 use roxmltree::Node;
 
@@ -76,6 +76,57 @@ pub fn prepend_front(generated: &[u8], front_doc: &[u8]) -> Result<Vec<u8>, Stri
     } else {
         0
     };
+    let names = |node: Node<'_, '_>| node.is_element()
+        && node.has_tag_name((NS_W, "bookmarkStart"));
+    let mut used_names: BTreeSet<_> = dst_body.descendants().filter(|n| names(*n))
+        .chain(blocks(front_body).flat_map(|n| n.descendants()).filter(|n| names(*n)))
+        .filter_map(|n| n.attribute((NS_W, "name")).map(str::to_ascii_lowercase)).collect();
+    let dst_names: BTreeSet<_> = dst_body.descendants().filter(|n| names(*n))
+        .filter_map(|n| n.attribute((NS_W, "name")).map(str::to_ascii_lowercase)).collect();
+    let mut bookmark_names = BTreeMap::new();
+    for node in blocks(front_body).flat_map(|n| n.descendants()).filter(|n| names(*n)) {
+        if let Some(old) = node.attribute((NS_W, "name")).map(str::to_ascii_lowercase)
+            && dst_names.contains(&old) && !bookmark_names.contains_key(&old)
+        {
+            let new = (1..).map(|i| format!("PithFrontBookmark{i}"))
+                .find(|name| used_names.insert(name.to_ascii_lowercase())).unwrap();
+            bookmark_names.insert(old, new);
+        }
+    }
+    let mut instructions = BTreeMap::new();
+    let mut fields = Vec::<Vec<Node<'_, '_>>>::new();
+    if !bookmark_names.is_empty() {
+        for node in blocks(front_body).flat_map(|n| n.descendants()) {
+            if node.has_tag_name((NS_W, "fldChar")) {
+                match node.attribute((NS_W, "fldCharType")) {
+                    Some("begin") => fields.push(Vec::new()),
+                    Some("end") => {
+                        if let Some(parts) = fields.pop() {
+                            let instruction: String = parts.iter().filter_map(Node::text).collect();
+                            if let Some(value) = rename_instruction(&instruction, &bookmark_names) {
+                                for (idx, part) in parts.iter().enumerate() {
+                                    if let Some(text) = part.first_child().filter(Node::is_text) {
+                                        instructions.insert(text.range().start, (text.range(), if idx == 0 {
+                                            escape_text(&value)
+                                        } else {
+                                            String::new()
+                                        }));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            } else if node.has_tag_name((NS_W, "instrText"))
+                && let Some(parts) = fields.last_mut()
+            {
+                parts.push(node);
+            }
+        }
+    }
+
+    let (style_ids, defaults) = preserve_styles(front.package(), &mut generated)?;
     let mut drawing_id = dst_body.descendants().filter(|n| n.has_tag_name((NS_WP, "docPr")))
         .filter_map(|n| n.attribute("id")?.parse::<u64>().ok()).max().unwrap_or(0);
 
@@ -108,6 +159,50 @@ pub fn prepend_front(generated: &[u8], front_doc: &[u8]) -> Result<Vec<u8>, Stri
                 changes.push((node.range(), String::new()));
                 continue;
             }
+            if node.has_tag_name((NS_W, "instrText"))
+                && let Some(text) = node.first_child()
+                && let Some(change) = instructions.get(&text.range().start)
+            {
+                changes.push(change.clone());
+            }
+            if node.tag_name().namespace() == Some(NS_W) {
+                let info = match node.tag_name().name() {
+                    "p" => Some(("paragraph", "pPr", "pStyle")),
+                    "r" => Some(("character", "rPr", "rStyle")),
+                    "tbl" => Some(("table", "tblPr", "tblStyle")),
+                    _ => None,
+                };
+                if let Some((kind, props, style)) = info
+                    && let Some(id) = defaults.get(kind)
+                {
+                    let pr = node.children().find(|n| n.has_tag_name((NS_W, props)));
+                    if !pr.is_some_and(|pr| pr.children().any(|n| n.has_tag_name((NS_W, style)))) {
+                        let prefix = node.lookup_prefix(NS_W).filter(|s| !s.is_empty()).unwrap_or("w");
+                        let style = format!(r#"<{prefix}:{style} {prefix}:val="{}"/>"#, escape_attr(id));
+                        let (container, child) = if let Some(pr) = pr {
+                            (pr, style)
+                        } else {
+                            (node, format!("<{prefix}:{props}>{style}</{prefix}:{props}>"))
+                        };
+                        let range = container.range();
+                        let start = container.first_child().map(|n| n.range().start)
+                            .unwrap_or_else(|| {
+                                let raw = &front_src[range.clone()];
+                                if raw.ends_with("/>") {
+                                    range.end - 2
+                                } else {
+                                    range.start + raw.rfind("</").unwrap()
+                                }
+                            });
+                        if &front_src[start..range.end] == "/>" {
+                            let name = front_src[range.start + 1..start].split_ascii_whitespace().next().unwrap();
+                            changes.push((start..range.end, format!(">{child}</{name}>")));
+                        } else {
+                            changes.push((start..start, child));
+                        }
+                    }
+                }
+            }
             for attr in node.attributes() {
                 let value = if attr.namespace() == Some(NS_R) {
                     let old = attr.value();
@@ -127,6 +222,22 @@ pub fn prepend_front(generated: &[u8], front_doc: &[u8]) -> Result<Vec<u8>, Stri
                         renamed.insert(old, id);
                     }
                     renamed[old].clone()
+                } else if attr.namespace() == Some(NS_W)
+                    && ((names(node) && attr.name() == "name")
+                        || (node.has_tag_name((NS_W, "hyperlink")) && attr.name() == "anchor"))
+                    && let Some(value) = bookmark_names.get(&attr.value().to_ascii_lowercase())
+                {
+                    value.clone()
+                } else if node.has_tag_name((NS_W, "fldSimple")) && attr.namespace() == Some(NS_W)
+                    && attr.name() == "instr"
+                    && let Some(value) = rename_instruction(attr.value(), &bookmark_names)
+                {
+                    value
+                } else if matches!(node.tag_name().name(), "pStyle" | "rStyle" | "tblStyle")
+                    && node.tag_name().namespace() == Some(NS_W) && attr.namespace() == Some(NS_W)
+                    && attr.name() == "val" && let Some(value) = style_ids.get(attr.value())
+                {
+                    value.clone()
                 } else if shift != 0 && bookmark(node) && attr.namespace() == Some(NS_W) && attr.name() == "id" {
                     let id = ids(node).ok_or("前置页书签编号有误。")?;
                     (id + shift).to_string()
@@ -169,7 +280,7 @@ pub fn prepend_front(generated: &[u8], front_doc: &[u8]) -> Result<Vec<u8>, Stri
         if !inherited.is_empty() {
             changes.push((tag_end..tag_end, inherited));
         }
-        changes.sort_unstable_by_key(|(range, _)| range.start);
+        changes.sort_by_key(|(range, _)| (range.start, range.end));
         let mut start = range.start;
         for (range, replacement) in changes {
             prefix.push_str(&front_src[start..range.start]);
@@ -188,6 +299,103 @@ pub fn prepend_front(generated: &[u8], front_doc: &[u8]) -> Result<Vec<u8>, Stri
         return Err(format!("拼完前置页段数不对，应有 {expected} 段，读到 {} 段。", read.total));
     }
     Ok(bytes)
+}
+
+fn rename_instruction(instruction: &str, names: &BTreeMap<String, String>) -> Option<String> {
+    let mut words = instruction.split_whitespace();
+    let command = words.next()?.to_ascii_uppercase();
+    let target = match command.as_str() {
+        "REF" | "PAGEREF" | "NOTEREF" | "GOTOBUTTON" => words.next()?,
+        "HYPERLINK" => {
+            words.by_ref().find(|word| word.eq_ignore_ascii_case(r"\l"))?;
+            words.next()?
+        }
+        _ => return None,
+    };
+    let name = target.trim_matches('"');
+    let replacement = names.get(&name.to_ascii_lowercase())?;
+    let start = name.as_ptr() as usize - instruction.as_ptr() as usize;
+    let mut updated = instruction.to_string();
+    updated.replace_range(start..start + name.len(), replacement);
+    Some(updated)
+}
+
+type StyleIds = BTreeMap<String, String>;
+
+// 把前置页用到的原样式分出副本，保留原来的继承关系及直接格式。
+fn preserve_styles(front: &Package, generated: &mut Package) -> Result<(StyleIds, StyleIds), String> {
+    const STYLES: &str = "word/styles.xml";
+    let Some(src) = front.get(STYLES) else { return Ok(Default::default()) };
+    let err = |e: engine_word::Error| format!("保留前置页样式失败：{e}");
+    let original = xml::parse(std::str::from_utf8(src).map_err(|_| "模板样式不是 UTF-8。")?).map_err(err)?;
+    let mut styled = xml::parse(&generated.get_str(STYLES).map_err(err)?).map_err(err)?;
+    let prefix = original.prefix_of(NS_W).ok_or("模板样式缺少 Word 命名空间。")?;
+    let kval = |name: &str| format!("{prefix}:{name}");
+    let (id, val) = (kval("styleId"), kval("val"));
+    let styles = |tree: &XmlDoc, id: &str| -> StyleIds {
+        tree.root.els().filter(|el| el.local() == "style").filter_map(|el| {
+            let part = XmlDoc {
+                prolog: String::new(), epilog: String::new(), root: el.clone(), ns: Default::default(),
+            };
+            Some((unescape(el.attr(id)?), part.to_xml()))
+        }).collect()
+    };
+    let source = styles(&original, &id);
+    let target = styles(&styled, &id);
+    let entries: Vec<_> = original.root.els().filter(|el| el.local() == "style")
+        .filter_map(|el| Some((unescape(el.attr(&id)?), el))).collect();
+    let mut preserve: BTreeSet<_> = source.iter().filter(|(id, xml)| target.get(*id) != Some(*xml))
+        .map(|(id, _)| id.clone()).collect();
+    loop {
+        let inherited: Vec<_> = entries.iter().filter(|(_, el)| {
+            el.child(&kval("basedOn")).and_then(|n| n.attr(&val)).is_some_and(|base| preserve.contains(&unescape(base)))
+        }).map(|(id, _)| id.clone()).collect();
+        let old_len = preserve.len();
+        preserve.extend(inherited);
+        if preserve.len() == old_len {
+            break;
+        }
+    }
+    if preserve.is_empty() {
+        return Ok(Default::default());
+    }
+    let mut numbers = (1..).map(|i| format!("PithFrontStyle{i}"))
+        .filter(|id| !target.contains_key(id) && !source.contains_key(id));
+    let mut ids = StyleIds::new();
+    for id in preserve {
+        ids.insert(id, numbers.next().unwrap());
+    }
+    let mut defaults = StyleIds::new();
+    for (old_id, el) in entries {
+        let Some(new_id) = ids.get(&old_id) else { continue };
+        let mut clone = el.clone();
+        clone.set_attr(&id, new_id);
+        if clone.remove_attr(&kval("default"))
+            && matches!(el.attr(&kval("default")), Some("1" | "true" | "on"))
+            && let Some(kind) = el.attr(&kval("type"))
+        {
+            defaults.insert(kind.into(), new_id.clone());
+        }
+        for child in clone.els_mut() {
+            if matches!(child.local(), "basedOn" | "next" | "link")
+                && let Some(mapped) = child.attr(&val).and_then(|v| ids.get(&unescape(v)))
+            {
+                child.set_attr(&val, mapped);
+            }
+            if child.local() == "name" {
+                child.set_attr(&val, &format!("前置页 {}", unescape(child.attr(&val).unwrap_or(&old_id))));
+            }
+        }
+        for (name, uri) in &original.ns {
+            if styled.ns.get(name) != Some(uri) {
+                let attr = if name.is_empty() { "xmlns".into() } else { format!("xmlns:{name}") };
+                clone.set_attr(&attr, uri);
+            }
+        }
+        styled.root.children.push(XmlNode::El(clone));
+    }
+    generated.set(STYLES, styled.to_xml().into_bytes());
+    Ok((ids, defaults))
 }
 
 fn rels_path(part: &str) -> String {

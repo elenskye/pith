@@ -2,7 +2,7 @@
   "name": "pith_report_readback",
   "title": "读回报告",
   "description": "站主改过排出的 Word 报告后，与留底原样副本比较，列出文字（含章节对应）、格式、样式、页面、批注、修订和全文统一候选。",
-  "details": "用 Reports/<报告名>/.pith/pristine/ 里的原样副本和外面站主稿比较，完全由程序完成、不调模型。version 省略时读回最新一版。Word 正开着该版时照常读磁盘上的内容。有修订先在内存接受再比较，修订单独列出。每条正文或表格文字改动按原样副本段号 old_para 对回章节 Markdown 文件名（chapter）。批注当修改意见、不当正文；标出「全文统一」候选时问站主存派生模板还是只记本篇格式备注。读回后把站主稿内容指纹记进该版记录，之后排版时内容未再改动即放行。超过 limit 的节用 data.next 原样传给 after 续取。",
+  "details": "用 Reports/<报告名>/.pith/pristine/ 里的原样副本和外面站主稿比较，完全由程序完成、不调模型。version 省略时读回最新一版。Word 正开着该版时照常读磁盘上的内容。有修订先在内存接受再比较，修订单独列出。正文和表格改动会标上章节 Markdown 文件名（chapter）。新增段按相邻段定位，章界不明时标出。批注当修改意见、不当正文；标出「全文统一」候选时问站主存派生模板还是只记本篇格式备注。各节全部读完才记下站主稿的内容指纹，之后内容未再改动即可重排。续取时沿用 version，把最新 data.next 里的一条原样传给 after，直到 next 为空。稿件在续取期间变动时，从头读回。",
   "params": {
     "type": "object",
     "properties": {
@@ -72,7 +72,7 @@
   ],
   "cost": { "kind": "free" },
   "confirm": { "kind": "never" },
-  "effects": { "network": false, "writes": "none" },
+  "effects": { "network": false, "writes": "new_bytes" },
   "examples": [
     {
       "args": { "folder": "Reports/抽样报告" },

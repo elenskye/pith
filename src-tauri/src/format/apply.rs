@@ -2,16 +2,21 @@
 //! 按规范和计划改一份副本 → 独立校验器核对保真与规范 → 只检查的项目由代码统计 → 写新文件与报告。
 //! 原文件从不改写；不覆盖已有文件；保真校验没通过就不写出文件。
 
-use std::fs::OpenOptions;
+use std::ffi::CString;
+use std::fs::{File, OpenOptions};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use engine_word::package::Package;
-use engine_word::{checks, format, outline, report, verify};
+use engine_word::{NS_W, checks, format, outline, report, verify, xml};
 use serde::{Deserialize, Serialize};
 
 use super::extract::{self, Certainty, Handling, Requirement};
 use super::planner::Draft;
+use super::paragraphs::DirectFormatting;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -27,7 +32,6 @@ pub struct CheckLine {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyResult {
-    pub applied_at: String,
     /// 保真校验通过并写出了文件
     pub delivered: bool,
     pub output_path: Option<String>,
@@ -41,33 +45,70 @@ pub struct ApplyResult {
     pub summary: String,
 }
 
-/// 排他创建新文件：绝不覆盖论文旁已有文件
-fn create_unique_output(thesis: &Path, dir: &Path, out_bytes: &[u8]) -> Result<(PathBuf, PathBuf), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("建不了 {}：{e}", dir.display()))?;
-    let stem = thesis.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "文档".into());
-    let mut n = 1usize;
-    loop {
-        let name = if n == 1 { format!("{stem}（Pith 排版）") } else { format!("{stem}（Pith 排版 {n}）") };
-        let docx = dir.join(format!("{name}.docx"));
-        let report_path = dir.join(format!("{name} 报告.md"));
-        if report_path.exists() {
-            n += 1;
-            continue;
+/// 逐层打开目录。创建文件时只用目录描述符，目录名被换成软链接也不会跟过去。
+pub(super) fn output_directory(root: &Path, relative: &Path, create: bool) -> Result<File, String> {
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let mut dir = OpenOptions::new().read(true).custom_flags(flags).open(root)
+        .map_err(|e| format!("打不开输出根目录 {}：{e}", root.display()))?;
+    for part in relative.components() {
+        let std::path::Component::Normal(name) = part else { return Err("输出目录路径不合规。".into()) };
+        let name = CString::new(name.as_bytes()).map_err(|_| "输出目录名不合规。")?;
+        let open = || unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | flags) };
+        let mut fd = open();
+        if fd < 0 && create && std::io::Error::last_os_error().kind() == ErrorKind::NotFound {
+            // mkdirat 和 openat 都相对已打开的父目录；并发创建时重开核对。
+            unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o777) };
+            fd = open();
         }
-        match OpenOptions::new().write(true).create_new(true).open(&docx) {
-            Ok(mut file) => {
-                if let Err(e) = file.write_all(out_bytes) {
-                    let _ = std::fs::remove_file(&docx);
-                    return Err(format!("写不出 {}：{e}", docx.display()));
-                }
-                return Ok((docx, report_path));
-            }
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                n += 1;
-            }
-            Err(e) => return Err(format!("写不出 {}：{e}", docx.display())),
+        if fd < 0 {
+            return Err(format!("打不开输出目录 {}：{}。请用实际文件夹。", relative.display(), std::io::Error::last_os_error()));
         }
+        dir = unsafe { File::from_raw_fd(fd) };
     }
+    Ok(dir)
+}
+
+fn create_unique_output(thesis: &Path, dir: &File, out_bytes: &[u8], md: &str) -> Result<(PathBuf, PathBuf), String> {
+    let stem = thesis.file_stem().map(|s| s.to_string_lossy()).unwrap_or("文档".into());
+    let original = thesis.file_name().unwrap_or_default().to_string_lossy();
+    let fd = dir.as_raw_fd();
+    let create = |name: &CString| {
+        let file = unsafe { libc::openat(fd, name.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC, 0o666) };
+        if file < 0 { Err(std::io::Error::last_os_error()) } else { Ok(unsafe { File::from_raw_fd(file) }) }
+    };
+    for n in 1.. {
+        let stem = if n == 1 { format!("{stem}（Pith 排版）") } else { format!("{stem}（Pith 排版 {n}）") };
+        let doc = format!("{stem}.docx");
+        let report = format!("{stem} 报告.md");
+        let doc_name = CString::new(doc.as_bytes()).map_err(|_| "输出文件名不合规。")?;
+        let report_name = CString::new(report.as_bytes()).map_err(|_| "报告文件名不合规。")?;
+        let mut file = match create(&doc_name) {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("写不出 {doc}：{e}")),
+        };
+        let mut note = match create(&report_name) {
+            Ok(f) => f,
+            Err(e) => {
+                unsafe { libc::unlinkat(fd, doc_name.as_ptr(), 0) };
+                if e.kind() == ErrorKind::AlreadyExists {
+                    continue;
+                }
+                return Err(format!("写不出 {report}：{e}"));
+            }
+        };
+        if let Err(e) = file.write_all(out_bytes).and_then(|()| {
+            writeln!(note, "{md}\n---\n\n原文件：{original}（没有改动）\n排版后：{doc}")
+        }) {
+            unsafe {
+                libc::unlinkat(fd, doc_name.as_ptr(), 0);
+                libc::unlinkat(fd, report_name.as_ptr(), 0);
+            }
+            return Err(format!("写不出排版文件或报告：{e}"));
+        }
+        return Ok((doc.into(), report.into()));
+    }
+    unreachable!()
 }
 
 fn cell(s: &str) -> String {
@@ -78,7 +119,7 @@ fn cell(s: &str) -> String {
 fn requirements_md(reqs: &[Requirement], check_lines: &[CheckLine], draft: &Draft, assembled_problems: &[String]) -> String {
     let mut s = String::new();
     let auto: Vec<&Requirement> = reqs.iter().filter(|r| r.handling == Handling::Auto && r.enabled).collect();
-    let off: Vec<&Requirement> = reqs.iter().filter(|r| r.handling == Handling::Auto && !r.enabled).collect();
+    let off: Vec<&Requirement> = reqs.iter().filter(|r| !r.enabled).collect();
     let structure: Vec<&Requirement> = reqs.iter().filter(|r| r.handling == Handling::Structure).collect();
     let keep: Vec<&Requirement> = reqs.iter().filter(|r| r.handling == Handling::Keep).collect();
     s.push_str("\n## 要求清单的处理\n\n");
@@ -129,11 +170,17 @@ fn requirements_md(reqs: &[Requirement], check_lines: &[CheckLine], draft: &Draf
 /// 「只检查」的要求：能对上程序检查项的由代码统计，对不上的标「需人工核对」
 fn run_checks(reqs: &[Requirement], o: &outline::Outline) -> Vec<CheckLine> {
     reqs.iter()
-        .filter(|r| r.handling == Handling::Check)
+        .filter(|r| r.handling == Handling::Check && r.enabled)
         .map(|r| match &r.check {
             Some(c) => {
                 let out = checks::run(o, c.kind, c.min, c.max);
-                CheckLine { requirement: r.id.clone(), text: r.text.clone(), ok: out.ok, value: out.value, detail: out.detail }
+                let counted = matches!(c.kind, checks::Kind::AbstractZhChars | checks::Kind::ReferencesCount);
+                let (ok, detail) = if counted && c.min.is_none() && c.max.is_none() && out.ok.is_some() {
+                    (None, format!("{}。未指定数值范围，统计仅供核对。", out.detail))
+                } else {
+                    (out.ok, out.detail)
+                };
+                CheckLine { requirement: r.id.clone(), text: r.text.clone(), ok, value: out.value, detail }
             }
             None => CheckLine { requirement: r.id.clone(), text: r.text.clone(), ok: None, value: "—".into(), detail: "程序不会检查这一项".into() },
         })
@@ -185,26 +232,99 @@ fn plain_summary(
 }
 
 /// `out_dir`：新文件写到哪（一般是论文旁边；论文是 Studio 存的副本时调用方另给，见 `tools::out_dir`）
-pub fn apply(spec_name: &str, reqs: &[Requirement], draft: &Draft, thesis: &Path, out_dir: &Path, now: &str) -> Result<ApplyResult, String> {
+pub fn apply(spec_name: &str, reqs: &[Requirement], draft: &Draft, thesis: &Path, out_dir: &Path, open_output: impl FnOnce() -> Result<File, String>, bytes: &[u8]) -> Result<ApplyResult, String> {
     let name = thesis.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let bytes = std::fs::read(thesis).map_err(|e| format!("读不了 {name}：{e}"))?;
-    let original = Package::read(&bytes).map_err(|e| format!("{name} 不是有效的 .docx：{e}"))?;
-    let assembled = extract::assemble(spec_name, reqs);
+    let original = Package::read(bytes).map_err(|e| format!("{name} 不是有效的 .docx：{e}"))?;
+    let mut assembled = extract::assemble(spec_name, reqs);
     assembled.spec.validate().map_err(|e| e.to_string())?;
     if assembled.lines.iter().all(|l| l.requirement.is_none()) {
         return Err("要求清单里没有一条能自动应用的设置（都关掉了，或值读不懂），没有可排的。".into());
     }
     let plan = draft.to_plan(&format!("{name} 的文档计划"))?;
 
+    let original_outline = outline::read(&original).map_err(|e| e.to_string())?;
     let mut pkg = original.clone();
-    let rep = format::apply_with_plan(&mut pkg, &assembled.spec, &plan).map_err(|e| format!("排版失败：{e}"))?;
+    let paper = assembled.lines.iter().find(|l| l.target == "page" && l.prop == "paper").and_then(|l| match l.value.as_str() {
+        "Letter" => Some(("Letter", (12240, 15840))),
+        "Legal" => Some(("Legal", (12240, 20160))),
+        _ => None,
+    });
+    // 固定版本的引擎只认 A4。先改纸张，后续分节和三线表直接使用正确尺寸。
+    if let Some((_, (width, height))) = paper {
+        const PART: &str = "word/document.xml";
+        let mut doc = xml::parse(&pkg.get_str(PART).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let w = doc.prefix_of(NS_W).ok_or("正文缺少 Word 命名空间。")?;
+        let body = doc.root.child_mut(&format!("{w}:body")).ok_or("缺少正文。")?;
+        body.ensure_child(&format!("{w}:sectPr"), &w, &[]);
+        fn size(el: &mut xml::El, w: &str, width: i64, height: i64) {
+            if el.prefix() == w && el.local() == "sectPr" {
+                let pg = el.ensure_child(&format!("{w}:pgSz"), w, &[
+                    "headerReference", "footerReference", "footnotePr", "endnotePr", "type", "pgSz", "pgMar",
+                    "paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign",
+                    "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings", "sectPrChange",
+                ]);
+                let landscape = pg.attr(&format!("{w}:orient")) == Some("landscape")
+                    || matches!((pg.attr(&format!("{w}:w")).and_then(|x| x.parse::<i64>().ok()), pg.attr(&format!("{w}:h")).and_then(|x| x.parse::<i64>().ok())),
+                        (Some(a), Some(b)) if a > b);
+                let (width, height) = if landscape { (height, width) } else { (width, height) };
+                pg.set_attr(&format!("{w}:w"), &width.to_string());
+                pg.set_attr(&format!("{w}:h"), &height.to_string());
+                return;
+            }
+            if el.local() != "pPrChange" {
+                for child in el.els_mut() {
+                    size(child, w, width, height);
+                }
+            }
+        }
+        size(body, &w, width, height);
+        pkg.set(PART, doc.to_xml().into_bytes());
+    }
+    // 引擎的总开关会连未指定的段落属性一起删掉。
+    assembled.spec.direct_formatting.strip_paragraph_spacing = false;
+    assembled.spec.direct_formatting.strip_fonts = false;
+    assembled.spec.direct_formatting.strip_sizes = false;
+    assembled.spec.direct_formatting.strip_colors = false;
+    let mut rep = format::apply_with_plan(&mut pkg, &assembled.spec, &plan).map_err(|e| format!("排版失败：{e}"))?;
+    let direct = DirectFormatting::apply(&original, &mut pkg, &original_outline, &plan, &assembled)?;
+    rep.figure_paragraphs = rep.figure_paragraphs.saturating_sub(direct.figure_styles_reverted);
+    rep.paragraphs_cleaned = direct.paragraphs_cleaned;
+    rep.runs_cleaned = direct.runs_cleaned;
     let out_bytes = pkg.write().map_err(|e| format!("排版失败：{e}"))?;
     // 从写出的字节重新读，用另一套解析器核对
     let after = Package::read(&out_bytes).map_err(|e| format!("排版结果读不回来：{e}"))?;
-    let (problems, spec_checks) = verify::verify_all(&original, &after, &assembled.spec, &plan).map_err(|e| e.to_string())?;
-    let check_lines = run_checks(reqs, &outline::read(&after).map_err(|e| e.to_string())?);
+    let (mut problems, mut spec_checks) = verify::verify_all(&original, &after, &assembled.spec, &plan).map_err(|e| e.to_string())?;
+    let (direct_problems, direct_check) = direct.verify(&original, &after)?;
+    problems.extend(direct_problems);
+    spec_checks.retain(|c| c.item != "正文：冲突的直接字体 / 字号已清除");
+    spec_checks.push(direct_check);
+    let after_outline = outline::read(&after).map_err(|e| e.to_string())?;
+    if let Some((label, dims)) = paper {
+        for sec in &after_outline.sections {
+            let got = (sec.width_twips, sec.height_twips);
+            spec_checks.push(verify::Check {
+                item: format!("第 {} 节：{label} 纸张", sec.index),
+                ok: got == dims || (got.1, got.0) == dims,
+                detail: format!("{}×{} twips", got.0, got.1),
+            });
+        }
+    }
+    let check_lines = run_checks(reqs, &after_outline);
 
     let mut md = report::markdown(Some(&rep), &problems, &spec_checks);
+    let marks = |ns: &[usize]| {
+        let mut s = ns.iter().take(30).map(|n| format!("¶{n}")).collect::<Vec<_>>().join("、");
+        if ns.len() > 30 {
+            s.push_str(&format!(" 等 {} 段", ns.len()));
+        }
+        s
+    };
+    if !direct.kept.is_empty() {
+        md.push_str(&format!("\n## 保留的直接格式\n\n- 原稿直接居中或居右的段落整段保留：{}\n", marks(&direct.kept)));
+    }
+    if !direct.mixed.is_empty() {
+        md.push_str(&format!("\n## 人工核对\n\n- 图文同段：{}。不按图处理，核对图片位置和行距。\n", marks(&direct.mixed)));
+    }
     md.push_str(&requirements_md(reqs, &check_lines, draft, &assembled.problems));
 
     let delivered = problems.is_empty();
@@ -212,19 +332,13 @@ pub fn apply(spec_name: &str, reqs: &[Requirement], draft: &Draft, thesis: &Path
     let summary = plain_summary(delivered, problems.len(), spec_checks.len(), spec_failed, &check_lines, reqs, &md);
     let (mut output, mut report_file) = (None, None);
     if delivered {
-        let (out, rp) = create_unique_output(thesis, out_dir, &out_bytes)?;
-        let out_name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if let Ok(mut f) = OpenOptions::new().write(true).create_new(true).open(&rp)
-            && f.write_all(format!("{md}\n---\n\n原文件：{name}（没有改动）\n排版后：{out_name}\n").as_bytes()).is_ok()
-        {
-            report_file = Some(rp.display().to_string());
-        }
-        output = Some(out.display().to_string());
+        let (out, rp) = create_unique_output(thesis, &open_output()?, &out_bytes, &md)?;
+        report_file = Some(out_dir.join(rp).display().to_string());
+        output = Some(out_dir.join(out).display().to_string());
     } else {
         md = format!("> 保真校验没有通过，所以没有写出文件。原文件没有改动。\n\n{md}");
     }
     Ok(ApplyResult {
-        applied_at: now.to_string(),
         delivered,
         output_path: output,
         report_path: report_file,

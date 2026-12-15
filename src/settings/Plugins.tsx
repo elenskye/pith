@@ -357,7 +357,7 @@ function SkillDialog({ h, s, onClose, onPlugin, onOpen, onChanged }: { h: Handbo
       fail(e);
     }
   };
-  const mine = s.origin === "user";
+  const mine = s.origin === "user" && s.editable;
   return (
     <Shell
       onClose={onClose}

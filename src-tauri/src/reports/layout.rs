@@ -6,8 +6,8 @@ use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use engine_word::{images, neutral::{self, Block, Doc, Inline}};
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use engine_word::{images, neutral::{self, Block, Inline}};
+use pulldown_cmark::{BrokenLink, CowStr, Event, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use yaml_rust2::Yaml;
 
@@ -23,7 +23,6 @@ const OUTLINE: &str = "大纲.md";
 pub(super) const REFERENCES: &str = "参考文献.md";
 
 pub(super) struct Manuscript {
-    pub(super) doc: Doc,
     pub(super) sections: Vec<(Option<String>, Vec<Block>)>,
     pub(super) title: String,
     pub(super) fields: BTreeMap<String, String>,
@@ -43,7 +42,9 @@ enum Section {
 pub(super) fn events(md: &str) -> Vec<(Event<'_>, Range<usize>)> {
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES | Options::ENABLE_MATH;
-    Parser::new_ext(md, opts).into_offset_iter().collect()
+    let broken_image = |link: BrokenLink<'_>| md[link.span].starts_with("![")
+        .then_some((CowStr::Borrowed("\0"), CowStr::Borrowed("")));
+    Parser::new_with_broken_link_callback(md, opts, Some(broken_image)).into_offset_iter().collect()
 }
 
 pub(super) fn line_at(md: &str, at: usize) -> usize {
@@ -134,21 +135,29 @@ fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>) -> (BTree
                     match event {
                         Event::Start(Tag::Item) if toc_item(&events[i + 1..]) => sections.push(Section::Toc),
                         Event::Start(Tag::Link { dest_url, .. }) => {
-                            let file = percent_decode(dest_url);
+                            let end = dest_url.find(['#', '?']).unwrap_or(dest_url.len());
+                            let file = percent_decode(&dest_url[..end]);
                             if !md_path(Path::new(&file)) {
+                                continue;
+                            }
+                            let line = line_at(md, md.len() - body.len() + span.start);
+                            if end < dest_url.len() {
+                                chapters += 1;
+                                problems.push(Problem::new(OUTLINE, line, "layout", "章节链接只写文件路径，不加片段或查询参数。"));
                                 continue;
                             }
                             let rel = Path::new(&file);
                             let ref_file = rel.strip_prefix(".").unwrap_or(rel) == Path::new(REFERENCES);
                             if ref_file {
-                                if !references {
+                                if references {
+                                    problems.push(Problem::new(OUTLINE, line, "layout", "参考文献链接重复。"));
+                                } else {
                                     sections.push(Section::References);
                                     references = true;
                                 }
                                 continue;
                             }
                             chapters += 1;
-                            let line = line_at(md, md.len() - body.len() + span.start);
                             add_chapter(root, file, OUTLINE, line, &mut sections, problems);
                         }
                         _ => {}
@@ -205,7 +214,14 @@ fn toc_item(events: &[(Event<'_>, Range<usize>)]) -> bool {
 
 fn add_chapter(root: &Path, file: String, at_file: &str, line: usize, sections: &mut Vec<Section>, problems: &mut Vec<Problem>) {
     match local_path(root, &file) {
-        Ok(path) if path != root.join(OUTLINE) && path != root.join(REFERENCES) => sections.push(Section::Chapter(file, path)),
+        Ok(path) if path != root.join(OUTLINE) && path != root.join(REFERENCES) => {
+            if sections.iter().any(|section| matches!(section, Section::Chapter(_, previous) if *previous == path)) {
+                problems.push(Problem::new(at_file, line, "layout", format!("章节链接重复：{file}。")));
+            } else {
+                let file = path.strip_prefix(root).ok().and_then(Path::to_str).unwrap_or(&file).to_owned();
+                sections.push(Section::Chapter(file, path));
+            }
+        }
         Ok(_) => problems.push(Problem::new(at_file, line, "layout", "大纲和参考文献不能当作章节。")),
         Err(message) => problems.push(Problem::new(at_file, line, "layout", format!("章节链接有误，{message}"))),
     }
@@ -265,12 +281,8 @@ pub(super) fn manuscript(
     } else if !references.is_empty() {
         section_blocks.push((Some(REFERENCES.into()), references));
     }
-    let mut doc = Doc::default();
-    for (_, blocks) in &section_blocks {
-        doc.blocks.extend(blocks.iter().cloned());
-    }
     Manuscript {
-        doc, sections: section_blocks, title, fields, format_notes, chapter_hashes,
+        sections: section_blocks, title, fields, format_notes, chapter_hashes,
         citations, notices, warnings,
     }
 }
@@ -296,7 +308,7 @@ fn chapter(
                 i += 1;
                 continue;
             }
-            Event::Start(Tag::Heading { level, .. }) => {
+            Event::Start(Tag::Heading { level, .. }) if depth == 0 => {
                 let level = *level as u8;
                 if level > previous + 1 {
                     let title = events[i + 1..].iter().take_while(|(event, _)| !matches!(event, Event::End(TagEnd::Heading(_))))
@@ -402,17 +414,26 @@ fn chapter(
 }
 
 fn picture(root: &Path, dest: &str, caption: &str, media: &mut BTreeMap<String, Vec<u8>>) -> Result<Block, &'static str> {
+    if dest == "\0" {
+        return Err("图片引用找不到定义。");
+    }
     let src = percent_decode(dest);
     let path = local_path(root, &src)?;
     let bytes = match media.entry(src.clone()) {
         std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
         std::collections::btree_map::Entry::Vacant(entry) => {
             let bytes = fs::read(path).map_err(|_| "读不了图片。")?;
-            if images::image_ext(&bytes).is_none() {
-                return Err("图片须为 PNG、JPEG 或 GIF。");
-            }
+            let ext = images::image_ext(&bytes).ok_or("图片须为 PNG、JPEG 或 GIF。")?;
             if images::probe(&bytes).pixels.is_none() {
                 return Err("读不出图片像素。");
+            }
+            let decoded = if ext == "png" {
+                tauri::image::Image::from_bytes(&bytes).is_ok()
+            } else {
+                decode_picture(&bytes)
+            };
+            if !decoded {
+                return Err("图片数据不完整或无法解码。");
             }
             entry.insert(bytes)
         }
@@ -427,6 +448,67 @@ fn picture(root: &Path, dest: &str, caption: &str, media: &mut BTreeMap<String, 
         caption: (!caption.is_empty()).then(|| caption.into()),
         alt: None,
     })
+}
+
+#[cfg(target_os = "macos")]
+fn decode_picture(bytes: &[u8]) -> bool {
+    use std::ffi::c_void;
+    use std::ptr::null;
+    type Cf = *const c_void;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFDataCreate(allocator: Cf, bytes: *const u8, len: isize) -> Cf;
+        fn CFRelease(value: Cf);
+    }
+    #[link(name = "ImageIO", kind = "framework")]
+    unsafe extern "C" {
+        fn CGImageSourceCreateWithData(data: Cf, options: Cf) -> Cf;
+        fn CGImageSourceGetStatus(source: Cf) -> i32;
+        fn CGImageSourceGetCount(source: Cf) -> usize;
+        fn CGImageSourceCreateImageAtIndex(source: Cf, index: usize, options: Cf) -> Cf;
+        fn CGImageSourceGetStatusAtIndex(source: Cf, index: usize) -> i32;
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGImageGetDataProvider(image: Cf) -> Cf;
+        fn CGDataProviderCopyData(provider: Cf) -> Cf;
+    }
+
+    // CoreFoundation 复制输入。Create/Copy 交回的对象由本函数释放。
+    unsafe {
+        let data = CFDataCreate(null(), bytes.as_ptr(), bytes.len() as isize);
+        if data.is_null() {
+            return false;
+        }
+        let source = CGImageSourceCreateWithData(data, null());
+        CFRelease(data);
+        if source.is_null() {
+            return false;
+        }
+        let count = CGImageSourceGetCount(source);
+        let decoded = count > 0 && CGImageSourceGetStatus(source) == 0 && (0..count).all(|i| {
+            let image = CGImageSourceCreateImageAtIndex(source, i, null());
+            if image.is_null() {
+                return false;
+            }
+            let provider = CGImageGetDataProvider(image);
+            let pixels = if provider.is_null() { null() } else { CGDataProviderCopyData(provider) };
+            CFRelease(image);
+            if pixels.is_null() {
+                return false;
+            }
+            CFRelease(pixels);
+            CGImageSourceGetStatusAtIndex(source, i) == 0
+        });
+        CFRelease(source);
+        decoded
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn decode_picture(bytes: &[u8]) -> bool {
+    tauri::image::Image::from_bytes(bytes).is_ok()
 }
 
 fn replace_citations(inlines: &mut Vec<Inline>, marker: &str, edits: &[(Range<usize>, Replacement)], sup: bool) {

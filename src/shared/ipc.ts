@@ -539,13 +539,6 @@ export type AgentCall = {
 /** keychain：macOS 钥匙串；memory：只在这次运行的内存里；file：PITH_API_KEY_FILE 指的文件（界面不能改） */
 export type AgentKeyPlace = "keychain" | "memory" | "file";
 
-export type AgentStatus = {
-  mock: boolean;
-  hasKey: boolean;
-  budgetUsd: number;
-  monthSpentUsd: number;
-};
-
 // ---------- 文本层：解析好的书（Rust：src-tauri/src/concept/、crates/concept-engine） ----------
 
 export type ConceptRole = "body" | "heading" | "sidenote" | "note" | "guide" | "matter";
@@ -897,7 +890,7 @@ export type ChangeItem = { id: string; target: string; field: string; before: st
 /** 改库卡做的时候还要花钱（不画：后端另出花钱卡） */
 export type ChangeSpend = { usd: number | null; overBudget: boolean; what: string };
 /** 答改库卡：勾了哪几项（项的 id）；全不勾 = 不要，库不变 */
-export type ChangeAnswer = { kind: "change"; checked: string[] };
+export type ChangeAnswer = { kind: "change"; checked: string[]; skipped?: boolean };
 /** 一回里问过的一张：答了带回答；retired：没回答、直接说了别的 */
 export type ChatAsked = { card: AskCard; callId: string; answer?: AskAnswer | ChangeAnswer | null; retired?: boolean };
 /** 回答里的改动行（2.0.0 第 14 期）：Auto 做的、改库卡确认后做的，一次调用一行；summary 是整句（「加减标签 · 改了 3 条」）；
@@ -1196,7 +1189,7 @@ export const api = {
   chatGet: (uid: string) => invoke<Chat>("chat_get", { uid }),
   /** 在跑的对话（对话历史里标出来，2.0.0 第 7 期） */
   chatRunning: () => invoke<string[]>("chat_running"),
-  /** skill 是 null：Pith 在后台回答（running，轮询 chatLive）；点名了技能：先建对话，技能跑起来以后 chatLink */
+  /** Pith 在后台回答（running，轮询 chatLive） */
   /** preset：首页发第一句前在输入框下面换过的（这段对话的覆盖）；null 用对话默认预设 */
   chatStart: (text: string, skill: SkillId | null, project: string | null = null, command: ChatCommand | null = null, refs: ChatRef[] = [], preset: string | null = null) =>
     invoke<Chat>("chat_start", { text, skill, project, command, refs, preset }),
@@ -1225,7 +1218,6 @@ export const api = {
   chatSkillSave: (uid: string, position: number) => invoke<Chat>("chat_skill_save", { uid, position }),
   /** 输入框 / 里列的技能：自带插件的、站主的、这个项目的 */
   chatSkills: (project: string | null) => invoke<SkillFile[]>("chat_skills", { project }),
-  chatLink: (uid: string, skill: SkillId, refUid: string) => invoke<void>("chat_link", { uid, skill, refUid }),
   chatRename: (uid: string, title: string) => invoke<void>("chat_rename", { uid, title }),
   chatDelete: (uid: string) => invoke<void>("chat_delete", { uid }),
   projectList: () => invoke<Project[]>("project_list"),
@@ -1410,8 +1402,7 @@ export const api = {
   citeRenderDone: (id: number, result: Rendered | null, error: string | null) => invoke<void>("cite_render_done", { id, result, error }),
   citeStyleSource: (id: string) => invoke<{ xml: string; lang: string | null }>("cite_style_source", { id }),
   /** Agent 状态、月度上限 */
-  agentStatus: () => invoke<AgentStatus>("agent_status"),
-  agentBudgetSet: (usd: number) => invoke<AgentStatus>("agent_budget_set", { usd }),
+  agentBudgetSet: (usd: number) => invoke<void>("agent_budget_set", { usd }),
   // 模型和用量（1.1.0）
   modelStatus: () => invoke<ModelStatus>("model_status"),
   modelDefSave: (def: ModelDef, old: string | null) => invoke<ModelStatus>("model_def_save", { def, old }),

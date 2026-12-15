@@ -24,7 +24,6 @@
 | `source/`、`library/` | 原文面板（`SourcePanel.tsx`，`nav.openSource(material, passage?)` 打开）、引用和 Markdown 表格的小工具；文献库（含入库的行） |
 | `reader/` | 阅读器（单独打包，第一次阅读才加载） |
 | `concept/` | 读书的页（`Book.tsx`、`Reader.tsx`）和解析成文本的弹窗 |
-| `format/` | 学校规范排版，挂在对话里的 `FormatHost` 上，入口见 [Word](#word) |
 | `settings/` | 设置各页、说明书、插件库、权限表。工具开关在 `EngineToolsPage.tsx` 和 `PithToolsPage.tsx` |
 | `cite/`、`picker/` | 引文排版（citeproc-js，CSL 来源见 `cite/SOURCES.md`）；Word 插入引文的搜索窗 |
 | `import/`、`metadata/` | 导入；联网补全的界面 |
@@ -43,7 +42,7 @@
 | `graph.rs` | 脉：现算点和线（`graph_get`）、一段对话的局部脉（`graph_local`） |
 | `activate.rs` | 激活：一句话找脉上相关的点（Pith 对话和 `pith_activate` 共用），见[激活](#激活) |
 | `maps/` | 思维导图，见[思维导图](#思维导图)：`mod.rs` 存取（列表、读、建、存、改名、删、收图片、路径检查）；`package.rs` `.xmind` 导入导出；`xmind8.rs` XMind 8 老图转成 `content.json`；`outline.rs` 导出 `.mm`、OPML、Markdown；`sources.rs` 挂原文（候选、只在挂的几本里找、编号归哪本）；`agent.rs` 给 Agent 读改（`markdown.rs` 画布 ↔ 带编号的 Markdown 合并、`patch.rs` 改动单、`tree.rs` 找主题和结构校验、`ojson.rs` 保序 JSON） |
-| `gateway/` | 模型网关：四种线协议、预设、价格、密钥、记账、`port`（排版用）、`mock` |
+| `gateway/` | 模型网关：四种线协议、预设、价格、密钥、记账、`mock` |
 | `harness/` | Agent 循环、固定工具（`tools/table.rs`）、权限（`perms`）、ASK 卡、计算、`brain`（模拟模型） |
 | `chat/` | 对话：存、一回回答、实时状态、证据账、引用编号、压缩、`changes/`（写工具怎么做怎么撤）、写成 Markdown（`export`）、说明书 |
 | `kb/` | 原文层：材料、段落块、检索、引用、对齐；`layer.rs` 自动收文献库 PDF、书和 `Sources/` |
@@ -59,6 +58,7 @@
 | `import/`、`metadata/` | 导入、文献入库队列（`import/intake/`）、盯文件夹、联网补全 |
 | `backup.rs`、`transfer.rs`、`transfer/` | 快照备份；整库导出、恢复 |
 | `concept/` | 文本层的 App 一侧：存取、重新解析、命令（名字沿用 `concept`） |
+| `reports/` | 报告：章节和大纲（`layout.rs`）、引用编号（`cite.rs`）、模板（`templates.rs`）、留底和记录（`record.rs`）、读回（`readback.rs`）、格式备注（`style_notes.rs`），见[报告](#报告) |
 | `word/`、`format/`、`agent/` | Word 集成；排版插件（提炼规范、出计划、应用三个工具）；`agent/` 只剩全 App 共用的 `usage`（用量账本、月上限）和 `secret`（钥匙串） |
 | `cli_tools.rs` | 命令行工具页：`Studio/CLI/` 里的 gcloud、Codex |
 | `window.rs`、`autostart.rs` | 窗口、菜单栏和退出；开机自启 |
@@ -110,7 +110,7 @@
 - 量帧：开发版 `?mock&graph=3000&perf`，页角出帧数，`window.__maiPerf.frames` 有每帧的模拟、绘制毫秒。3000 点 6199 线（无头 Chrome，2× 屏）：拖画布每帧约 2.5 毫秒，拖一个点约 6.7 毫秒，都是 60 帧；6000 点拖点约 14 毫秒。
 - 数据：`graph_get` 和 `graph_local` 用 react-query 缓存（键 `["graph", …]`），`studio-changed`、`library-changed`、`source-layer-synced`、对话答完时作废。`graph::log` 在库锁外先读日志，再进锁现算（`build_with`、`local_with`）；邻接表一次建好（`Graph::links`），旧对话里写坏的编号跳过。刷新按点的 key 恢复点亮并设为已完成；画布尺寸为 0 或页面藏起时停帧、放掉拖拽，回来时只给藏起那一刻已开始、未结束的点亮、重放和镜头动画补时。
 - 看全：`GraphView.fit` 读间距变量算出的 `scroll-padding` 作基准，再按实际矩形让开右侧调节栏和底栏。窄窗调节栏在底部浮起，镜头不扣右侧栏宽。手动缩放、平移后取消待做的自动看全。
-- 卡片：对话和导图标题共用 `latestOnly`，切页或卸载时取消，查询回来先查请求是否有效。导图文件夹经 `nav.openMap` 先写 `pith.map.last` 再进入导图页，`Maps/` 顶层单个 `.json` 的兼容点交给系统打开；报告点暂时没有动作（打开成稿随 3.3.0）。
+- 卡片：对话和导图标题共用 `latestOnly`，切页或卸载时取消，查询回来先查请求是否有效。导图文件夹经 `nav.openMap` 先写 `pith.map.last` 再进入导图页，`Maps/` 顶层单个 `.json` 的兼容点交给系统打开；报告点的标题经 `reports_open_latest` 用系统默认程序打开最新一版 Word。
 
 ### 激活
 
@@ -146,8 +146,8 @@
 ## Pith 工具与 MCP
 
 - 两个 MCP 口共用 `pith_tools::mcp::request`。Pith 工具定义在 `pith_tools/specs/`（这里是清单正本），按 agent-engine 的 `ToolSpec` 校验参数和补默认值。Pith 工具自身不调语言模型。写工具的快照规则见[项目决定](decisions/project.md#studio-的快照)，导图的见[思维导图](#思维导图)。
-- 一共 17 件：存笔记 `pith_save_note`、存技能 `pith_save_skill`、读技能 `pith_skills`、存对话 `pith_save_chat`、激活脉 `pith_activate`、搜 `pith_search`、读一个点 `pith_read`、读原文 `pith_read_source`、搜文献库 `pith_library_search`、取题录 `pith_citation`、合并笔记 `pith_merge_notes`、标取代 `pith_supersede`、列未整理对话 `pith_unsorted_chats`，导图的读 `pith_map_read`、改 Markdown `pith_map_edit`、改动单 `pith_map_patch`、在挂的原文里找 `pith_map_search`。
-- 默认开关（`access.rs`）：没存过开关的，免费的开、计费的关；`pith_map_patch` 对外部各家默认关（`OPT_IN`），所以外部客户端默认列出 16 件，站主打开改动单是 17 件，另加获准的引擎工具。`Family::Pith` 这一家的默认值两个导图写工具都开，但 Pith 自己的对话还用自带工具清单（`harness/tools/table.rs`，没有导图工具），换用这套工具在 3.4.0 第 2 期。
+- 一共 24 件：存笔记 `pith_save_note`、存技能 `pith_save_skill`、读技能 `pith_skills`、存对话 `pith_save_chat`、激活脉 `pith_activate`、搜 `pith_search`、读一个点 `pith_read`、读原文 `pith_read_source`、搜文献库 `pith_library_search`、取题录 `pith_citation`、合并笔记 `pith_merge_notes`、标取代 `pith_supersede`、列未整理对话 `pith_unsorted_chats`，导图的读 `pith_map_read`、改 Markdown `pith_map_edit`、改动单 `pith_map_patch`、在挂的原文里找 `pith_map_search`；报告的写一份 `pith_report_write`、排版 `pith_report_typeset`、读回 `pith_report_readback`、模板 `pith_report_templates`；学校规范排版的 `pith_format_spec`、`pith_format_plan`、`pith_format_apply`。
+- 默认开关（`access.rs`）：没存过开关的，免费的开、计费的关；`pith_map_patch` 对外部各家默认关（`OPT_IN`），所以外部客户端默认列出 23 件，站主打开改动单是 24 件，另加获准的引擎工具。`Family::Pith` 这一家的默认值两个导图写工具都开，但 Pith 自己的对话还用自带工具清单（`harness/tools/table.rs`，没有导图工具），换用这套工具在 3.4.0 第 2 期。
 - `pith_read_source` 给物理页码或段落位置。`passage` 配 `scope=chapter` 从该段读到章末，限长时返回 `next_passage`，用它作下一次的 `passage`。
 - 本机 MCP 用同一个可执行文件加 `--mcp`，标准输入输出逐行传 JSON-RPC。GUI 启动、换 Studio 时写 `pith-mcp` 启动脚本，非空的 `PITH_DATA_DIR` 一并写入。工具进程只打开现有库，缺库或待升级时请先开 App。每 5 秒看工具列表是否变化，变了发 `notifications/tools/list_changed`。
 - 引擎工具另由 `pith_tools/engine.rs` 调 `engine`。按家缓存可用清单，开关文件修改时间变化时清掉缓存。引擎的页图按 MCP 的 image 内容返回。调用与路径规则见[引擎工具转出](decisions/agent.md#引擎工具的开关和转出)。
@@ -260,11 +260,17 @@
 - 恢复：来源在锁外先升到最新版本并核对；锁里停联网补全、库代号加一、清撤销记录和入库运行状态、做「恢复前」备份、整库复制、重建索引，导出里的原件放回 Studio（不覆盖不同的）。主库打不开时原文件挪进备份目录再恢复，失败挪回。
 - 导出目录、恢复的保留项见[整库导出和恢复](decisions/data.md#整库导出和恢复)。
 
+## 报告
+
+- `reports/mod.rs` 的 `typeset`：读大纲（YAML 头、章节链接、`- 目录`），各章过一遍检查（`layout.rs`：引用、图片、标题层级、链接），有问题整个退回；照模板交 engine-word 生成正文，毕业论文的封面和声明由 `pith_word::report::front` 拼在前面，页眉页脚的域由 `fields` 先算好；格式备注（`style_notes.rs`）套进模板副本或排完改那一段，再用引擎核对保真。
+- 版号取文件夹里已有的最大号加一，硬链接落地不覆盖；`.pith/pristine/` 存原样副本，`.pith/record.json` 记文件和内容指纹、模板、各章 Markdown 的哈希和段号范围（`record.rs`）。排版前按锁文件 → 文件指纹 → 内容指纹 → 读回过的指纹判定站主改没改过。
+- 读回（`readback.rs`）调引擎 `word_readback`，改动按段号范围标到章。原生模板由 `templates.rs` 在启动、列模板、排版前核对并恢复只读；派生模板的元数据在 `.dotx` 的自定义属性里。
+- 给碰不到本机文件的 Agent：`pith_report_write` 一次写 `Reports/<名>/` 里的一份 Markdown，照笔记的写法加锁、原子写、记日志可撤。为什么这样做见[报告决定](decisions/report.md)。
+
 ## Word
 
 - **Word 引文**：Word 里的宏（`src-tauri/word/`）只读写 Word → AppleScript → `pith-bridge.sh`（读 `service.json`，Pith 没开就启动）→ 本机服务 `127.0.0.1:<随机端口>` + 令牌（`word/service.rs`）→ `word::bridge` 刷新计划 → 前端 citeproc-js 排版 → 回到宏。Word 外直接改 .docx 副本，写完用独立解析器核对。文档里的数据：引文控件 `pith:cite:<ID>`、书目控件 `pith:bibliography`、数据部件 `urn:pith:citations:v1`。
 - **学校规范排版**是对话里的插件「排版」（`format/`）：模型调 `format_spec` 提炼规范、`format_plan` 出计划、`format_apply` 应用，MCP 上同名带 `pith_`。排版、校验、统计由程序完成，校验器用另一套解析器。模型交的参数只当数据，逐项核对才用。为什么这样做见[排版插件](decisions/word.md#排版插件)。
-- `agent_status` 返回 `mock`、`hasKey`、`budgetUsd`、`monthSpentUsd`。
 
 ## 文本层（书）
 

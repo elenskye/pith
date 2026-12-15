@@ -36,15 +36,12 @@ fn map_err(e: ToolErr) -> Failure {
 pub(super) fn spec(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let studio = ctx.state.studio();
     let resolve = |raw: &str| resolve_studio_rel(&studio, raw);
-    let path_ctx = PathCtx { studio: &studio, data_dir: &ctx.state.paths.root, resolve: &resolve, studio_only: true };
-    let confirmed: Vec<String> = args
-        .get("confirmed")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect();
+    let path_ctx = PathCtx { studio: &studio, data_dir: &ctx.state.paths.root, resolve: &resolve, studio_only: true, check_write: &|_| Ok(()) };
+    let confirmed = match args.get("confirmed") {
+        Some(value) => serde_json::from_value::<Vec<String>>(value.clone())
+            .map_err(|_| Failure::Invalid(format!("confirmed 须是推断项编号数组，收到 {value}。")))?,
+        None => Vec::new(),
+    };
     let out = tools::spec(args, &path_ctx, InferredConfirm::List(confirmed)).map_err(map_err)?;
     Ok(Out { text: out.text, data: out.data })
 }
@@ -52,7 +49,7 @@ pub(super) fn spec(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 pub(super) fn plan(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let studio = ctx.state.studio();
     let resolve = |raw: &str| resolve_studio_rel(&studio, raw);
-    let path_ctx = PathCtx { studio: &studio, data_dir: &ctx.state.paths.root, resolve: &resolve, studio_only: true };
+    let path_ctx = PathCtx { studio: &studio, data_dir: &ctx.state.paths.root, resolve: &resolve, studio_only: true, check_write: &|_| Ok(()) };
     let out = tools::plan(args, &path_ctx).map_err(map_err)?;
     Ok(Out { text: out.text, data: out.data })
 }
@@ -60,7 +57,7 @@ pub(super) fn plan(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 pub(super) fn apply(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let studio = ctx.state.studio();
     let resolve = |raw: &str| resolve_studio_rel(&studio, raw);
-    let path_ctx = PathCtx { studio: &studio, data_dir: &ctx.state.paths.root, resolve: &resolve, studio_only: true };
+    let path_ctx = PathCtx { studio: &studio, data_dir: &ctx.state.paths.root, resolve: &resolve, studio_only: true, check_write: &|_| Ok(()) };
     let out = tools::apply_plan(args, &path_ctx).map_err(map_err)?;
     Ok(Out { text: out.text, data: out.data })
 }

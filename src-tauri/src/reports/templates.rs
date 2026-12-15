@@ -59,30 +59,28 @@ pub(crate) fn ensure_native(studio: &Studio) -> Result<(), String> {
             };
             let dotx = templates::native(name).unwrap();
             for (path, bytes) in [(dir.join("SKILL.md"), skill.as_bytes()), (dir.join(format!("{name}.dotx")), &dotx)] {
-                let readonly = Permissions::from_mode(0o444);
                 match path.symlink_metadata() {
                     Ok(meta) if meta.is_file() => {
                         let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&path)?;
                         let mut old = Vec::new();
                         file.read_to_end(&mut old)?;
-                        if old != bytes {
-                            file.set_permissions(Permissions::from_mode(0o644))?;
-                            let written = OpenOptions::new().write(true).truncate(true)
-                                .custom_flags(libc::O_NOFOLLOW).open(&path).and_then(|mut file| file.write_all(bytes));
-                            let locked = file.set_permissions(readonly);
-                            written.and(locked)?;
-                        } else if meta.permissions().mode() & 0o777 != 0o444 {
-                            file.set_permissions(readonly)?;
+                        if old == bytes && meta.permissions().mode() & 0o777 == 0o444 {
+                            continue;
                         }
                     }
                     Ok(_) => return Err(io::Error::other("原生模板和技能请用实际文件。")),
-                    Err(e) if e.kind() == ErrorKind::NotFound => {
-                        let mut file = OpenOptions::new().write(true).create_new(true).open(&path)?;
-                        let written = file.write_all(bytes);
-                        let locked = file.set_permissions(readonly);
-                        written.and(locked)?;
-                    }
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
                     Err(e) => return Err(e),
+                }
+                let id = crate::common::new_uid().map_err(io::Error::other)?;
+                let temp = dir.join(format!(".native-{id}.tmp"));
+                let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+                if let Err(error) = file.write_all(bytes)
+                    .and_then(|()| file.set_permissions(Permissions::from_mode(0o444)))
+                    .and_then(|()| fs::rename(&temp, &path))
+                {
+                    let _ = fs::remove_file(&temp);
+                    return Err(error);
                 }
             }
         }

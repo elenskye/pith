@@ -4,7 +4,7 @@
 //! 不由模型自己报。发送前按「估计的输入 + 输出上限」算最坏情况，加上本月已花的超过上限就拒绝调用。
 //! 账本不在 library.db 里：恢复旧备份不会把已经花掉的钱抹掉。
 //!
-//! v0.3 起排版 Agent 和事实调查共用这本账和同一个月度上限：每行记着是哪个接口（`provider`）、
+//! 同一本账和月度上限覆盖各个接口。每行记着是哪个接口（`provider`）、
 //! 是模型调用还是搜索（`kind`），月度合计不分接口。
 //!
 //! 1.2.0 起 Mathpix 交给 engine-pdf：钱记在引擎所有 App 共用的账本（agent-engine `CLAUDE.md`「五」「花钱的规矩」），Pith 不另记；
@@ -15,40 +15,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// 旧排版 Agent 用的默认模型名（已不再直调模型，仅供账本单测）
-#[cfg(test)]
-pub const MODEL: &str = "claude-opus-5-5";
 /// v0.3 起默认 $30；设置里存过的值不动
 pub const DEFAULT_BUDGET_USD: f64 = 30.0;
 pub const MIN_BUDGET_USD: f64 = 1.0;
 pub const MAX_BUDGET_USD: f64 = 50.0;
-
-/// 美元 / 百万 token
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Price {
-    pub input: f64,
-    pub output: f64,
-}
-
-/// 单价表。按接口说的实际回答的模型计价；1.1.0 起先查模型网关的清单（`gateway::catalog`，带缓存价和长提示加价），
-/// 清单里没有的再查这里的旧表；都不认识的按最贵的算，宁可多记。
-#[cfg(test)]
-pub fn price(model: &str) -> Price {
-    if let Some(r) = crate::gateway::catalog::price_of(model) {
-        return Price { input: r.base.input, output: r.base.output };
-    }
-    match model {
-        "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" => Price { input: 5.0, output: 25.0 },
-        "claude-sonnet-5" => Price { input: 2.0, output: 10.0 },
-        "gpt-6.1-sol" => Price { input: 2.0, output: 10.0 },
-        _ => UNKNOWN_PRICE,
-    }
-}
-
-/// 不认识的模型按这个价记
-#[cfg(test)]
-pub const UNKNOWN_PRICE: Price = Price { input: 10.0, output: 50.0 };
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -59,13 +29,6 @@ pub struct Tokens {
     pub cache_read: u64,
     #[serde(default)]
     pub cache_write: u64,
-}
-
-#[cfg(test)]
-pub fn cost_usd(model: &str, t: &Tokens) -> f64 {
-    let p = price(model);
-    // 缓存写入按输入价的 1.25 倍、读取按 5%（本功能目前不用缓存，接口返回了就照算）
-    (t.input as f64 * p.input + t.cache_write as f64 * p.input * 1.25 + t.cache_read as f64 * p.input * 0.05 + t.output as f64 * p.output) / 1e6
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -286,55 +249,12 @@ pub const WIDE_TOKENS: f64 = 1.3;
 pub const NARROW_CHARS_PER_TOKEN: f64 = 2.0;
 
 #[cfg(test)]
-#[derive(Clone, Debug, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Estimate {
-    pub model: String,
-    /// 发给哪个接口（1.3.5：排版经预设发，不一定是 Anthropic）
-    pub provider: String,
-    pub input_tokens: u64,
-    /// 一般情况：输入 + 通常的输出量
-    pub typical_usd: f64,
-    /// 最坏情况：输入（留一成余量）+ 输出写满上限
-    pub max_usd: f64,
-    pub budget_usd: f64,
-    pub month_spent_usd: f64,
-    /// 最坏情况也不超预算
-    pub within_budget: bool,
-}
-
-#[cfg(test)]
-pub fn estimate(input_tokens: u64, typical_output: u64, max_output: u64, budget_usd: f64, month_spent_usd: f64) -> Estimate {
-    let p = price(MODEL);
-    let typical_usd = (input_tokens as f64 * p.input + typical_output as f64 * p.output) / 1e6;
-    let max_usd = (input_tokens as f64 * 1.1 * p.input + max_output as f64 * p.output) / 1e6;
-    Estimate { model: MODEL.into(), provider: "Anthropic".into(), input_tokens, typical_usd, max_usd, budget_usd, month_spent_usd, within_budget: fits(month_spent_usd, 0.0, max_usd, budget_usd) }
-}
-
-#[cfg(test)]
-pub fn over_budget_message(e: &Estimate) -> String {
-    format!(
-        "这次调用最多可能花 ${:.2}，加上本月已花的 ${:.2} 会超过月度上限 ${:.2}，所以没有发送。可以在「设置 › 用量与费用」里调高上限（最高 ${MAX_BUDGET_USD:.0}），或下个月再用。",
-        e.max_usd, e.month_spent_usd, e.budget_usd
-    )
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::tests::temp_dir;
 
     fn call(at: &str, cost: f64, mock: bool) -> Call {
-        Call { at: at.into(), purpose: "extract".into(), provider: PROVIDER_ANTHROPIC.into(), kind: KIND_MODEL.into(), searches: 0, model: MODEL.into(), tokens: Tokens::default(), cost_usd: cost, estimated: false, mock, note: None, request_id: None, conversation: None }
-    }
-
-    #[test]
-    fn prices_and_cost() {
-        let t = Tokens { input: 40_000, output: 9_000, cache_read: 0, cache_write: 0 };
-        assert!((cost_usd(MODEL, &t) - (0.16 + 0.18)).abs() < 1e-9);
-        // 别的模型按它自己的价，不认识的按最贵的
-        assert!(cost_usd("claude-opus-5", &t) > cost_usd(MODEL, &t));
-        assert_eq!(price("something-new"), Price { input: 10.0, output: 50.0 });
+        Call { at: at.into(), purpose: "extract".into(), provider: PROVIDER_ANTHROPIC.into(), kind: KIND_MODEL.into(), searches: 0, model: "claude-opus-5-5".into(), tokens: Tokens::default(), cost_usd: cost, estimated: false, mock, note: None, request_id: None, conversation: None }
     }
 
     /// 月上限只有一处判断（`fits`）：只查的（`check`）和查了占住的（`reserve`）、确认框的估计结论一样，正在路上占着的都算进去
@@ -350,8 +270,6 @@ mod tests {
         assert!(l.reserve("2026-11", 0.5, 5.0).unwrap().is_err());
         drop(hold);
         assert!(matches!(l.check("2026-11", 0.5, 5.0), Ok(Ok(()))));
-        assert!(estimate(1000, 100, 100, 5.0, 4.0).within_budget);
-        assert!(!estimate(1000, 100, 1_000_000, 5.0, 4.0).within_budget);
     }
 
     #[test]
@@ -371,17 +289,6 @@ mod tests {
     }
 
     #[test]
-    fn budget_uses_the_worst_case() {
-        let e = estimate(50_000, 8_000, 32_000, 20.0, 19.0);
-        assert!((e.typical_usd - (0.2 + 0.16)).abs() < 1e-9);
-        assert!((e.max_usd - (0.22 + 0.64)).abs() < 1e-9);
-        assert!(e.within_budget);
-        let over = estimate(50_000, 8_000, 32_000, 20.0, 19.2);
-        assert!(!over.within_budget);
-        assert!(over_budget_message(&over).contains("没有发送"));
-    }
-
-    #[test]
     fn all_providers_share_one_ledger_and_one_monthly_total() {
         let dir = temp_dir("agent-ledger-providers");
         let l = Ledger::new(&dir);
@@ -395,16 +302,6 @@ mod tests {
         // 月上限对所有接口合计
         assert!((l.month_total("2026-11").unwrap() - 0.536).abs() < 1e-9);
         assert_eq!(DEFAULT_BUDGET_USD, 30.0);
-    }
-
-    #[test]
-    fn prices_follow_the_model_catalog() {
-        assert_eq!(price("claude-opus-5-5"), Price { input: 4.0, output: 20.0 });
-        // 1.3.4：DeepSeek 按人民币填（高峰 ¥2 / ¥8），照汇率折美元
-        let r = crate::gateway::catalog::cny_per_usd();
-        assert_eq!(price("deepseek-flash"), Price { input: 2.0 / r, output: 8.0 / r });
-        let t = Tokens { input: 1_000_000, output: 500_000, ..Default::default() };
-        assert!((cost_usd("deepseek-flash", &t) - 6.0 / r).abs() < 1e-9);
     }
 
     #[test]

@@ -108,6 +108,11 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         maps::search,
     ),
     (
+        "pith_report_write",
+        include_str!("specs/pith_report_write.json"),
+        reports::write,
+    ),
+    (
         "pith_report_typeset",
         include_str!("specs/pith_report_typeset.json"),
         reports::typeset,

@@ -619,6 +619,24 @@ pub(super) fn search(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     })
 }
 
+fn readable_path(rel: &str) -> bool {
+    if studio_index::kind(rel).is_some() {
+        return true;
+    }
+    let Some(("Projects", _)) = rel.split_once('/') else {
+        return false;
+    };
+    let Some(ext) = Path::new(rel).extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "md" | "markdown" | "txt" | "json" | "jsonl" | "csv" | "tsv"
+            | "yaml" | "yml" | "toml" | "xml" | "html" | "htm" | "tex"
+            | "bib" | "log" | "rst" | "org"
+    )
+}
+
 pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let target = args["target"].as_str().unwrap();
     let studio = ctx.state.studio();
@@ -636,7 +654,7 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     };
     if !studio_index::visible(&path)
         || studio.abs(&path).is_none()
-        || studio_index::kind(&path).is_none()
+        || !readable_path(&path)
     {
         return Err(Failure::Invalid(
             "请给笔记编号或允许的 Studio 相对路径".into(),

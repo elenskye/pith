@@ -1,0 +1,35 @@
+{
+  "name": "pith_report_write",
+  "title": "写报告稿件",
+  "description": "写入或覆盖报告里的一份 Markdown。文件夹不存在时新建。",
+  "details": "每次写一份全文，可写大纲.md、参考文献.md 或一章稿件。写入记进 Studio 日志，可撤回。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "folder": { "type": "string", "description": "Reports/<报告名>" },
+      "file": { "type": "string", "description": "Markdown 文件名，如 01-绪论.md" },
+      "markdown": { "type": "string", "description": "Markdown 全文" },
+      "model": { "type": "string", "description": "官方模型编号" }
+    },
+    "required": ["folder", "file", "markdown", "model"]
+  },
+  "result": "写入文件的 Studio 相对路径。",
+  "result_schema": {
+    "type": "object",
+    "properties": { "path": { "type": "string" } },
+    "required": ["path"]
+  },
+  "errors": [
+    { "kind": "invalid_args", "message": "报告路径不合规。", "hint": "请填写 Reports/<报告名> 和单个 .md 文件名。", "retry": true },
+    { "kind": "failed", "message": "写不了报告稿件。", "hint": "请检查 Studio 是否可写。", "retry": false }
+  ],
+  "cost": { "kind": "free" },
+  "confirm": { "kind": "never" },
+  "effects": { "network": false, "writes": "new_bytes" },
+  "examples": [
+    {
+      "args": { "folder": "Reports/新报告", "file": "01-绪论.md", "markdown": "# 绪论", "model": "gpt-6.2-sol" },
+      "expect": { "data": { "path": "Reports/新报告/01-绪论.md" } }
+    }
+  ]
+}

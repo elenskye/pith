@@ -300,7 +300,15 @@ pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<G
     // 双链的目标：编号、文件名（不带 .md）、带路径的写法
     let mut by_id: HashMap<&str, &str> = HashMap::new();
     let mut by_name: HashMap<String, Vec<&str>> = HashMap::new();
+    // 报告、导图的文件夹本身（`[[Reports/<名>]]`）指那个点
+    let mut by_folder: HashMap<String, &str> = HashMap::new();
     for (path, f) in &files {
+        if matches!(f.kind.as_str(), "report" | "map") {
+            let key = studio_key(&f.kind, path);
+            if key != *path {
+                by_folder.entry(key).or_insert(path);
+            }
+        }
         if let Some(id) = f.note.as_deref() {
             by_id.insert(id, path);
         }
@@ -312,6 +320,9 @@ pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<G
     }
     let wiki = |target: &str| -> Option<&str> {
         let target = target.split('#').next().unwrap_or(target).trim();
+        if let Some(p) = by_folder.get(target.trim_end_matches('/')) {
+            return Some(p);
+        }
         let target = target.strip_suffix(".md").unwrap_or(target);
         if let Some(p) = by_id.get(target) {
             return Some(p);

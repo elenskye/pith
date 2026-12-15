@@ -1034,11 +1034,6 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     c.preset = preset && preset !== chatPreset() ? String(preset) : null;
     return structuredClone(effective(c));
   },
-  chat_link: ({ uid: u, skill, refUid }) => {
-    const c = find(u);
-    c.skill = skill as Chat["skill"];
-    c.refUid = String(refUid);
-  },
   chat_rename: ({ uid: u, title }) => void (find(u).title = String(title)),
   chat_delete: ({ uid: u }) => void chats.splice(chats.indexOf(find(u)), 1),
   chat_prompt_get: () => chatPrompt,

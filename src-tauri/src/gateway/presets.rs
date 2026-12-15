@@ -157,9 +157,9 @@ fn put(c: &Connection, key: &str, value: &impl Serialize) -> Result<(), String> 
     crate::metadata::put_setting(c, key, Some(&json))
 }
 
-/// 不再读的旧设置（1.3.4 起的默认模型、每个模型的思考、刷新拿到的模型；3.0.0 拿掉的「读」那一格改快读的记号）：
+/// 不再读的旧设置（1.3.4 起的默认模型、每个模型的思考、刷新拿到的模型；3.0.0 拿掉的「读」那一格改快读的记号；旧排版页的「发送全文」）：
 /// 启动时（和整库恢复以后）删掉（2.0.0 第 9 期）
-const RETIRED: [&str; 4] = ["model.prefs", "model.thinking", "model.discovered", "model.slots.subagent_haiku"];
+const RETIRED: [&str; 5] = ["model.prefs", "model.thinking", "model.discovered", "model.slots.subagent_haiku", "agent.send_mode"];
 
 /// 启动时删掉旧设置（一次；以前每次读预设都删一遍，连接只读时整个读取跟着失败）。尽力而为
 pub fn on_startup(c: &Connection) {
@@ -508,6 +508,15 @@ mod tests {
         assert_eq!(label_in(&c, "neon"), "英文研究 · Neon");
         // 汇率：出界的存不进（存得进的会换掉全局的汇率，别的测试在算人民币的钱，这里不存）
         assert!(set_rate(&c, 0.0).is_err() && set_rate(&c, 25.0).is_err());
+    }
+
+    /// 旧排版页的「发送全文」设置只会留在升级上来的库里：启动时删掉
+    #[test]
+    fn retired_send_mode_is_removed_at_startup() {
+        let c = db();
+        crate::metadata::put_setting(&c, "agent.send_mode", Some("full")).unwrap();
+        on_startup(&c);
+        assert_eq!(get(&c, "agent.send_mode"), None);
     }
 
     /// 第 15 期以前存的设置里有「编码」格，第 16 期以前有事实调查的两格，3.0.0 以前有「概念研究」「联网搜索」和子代理的四格：读得进来、不报错，别的格子照读，这几格的值不再用

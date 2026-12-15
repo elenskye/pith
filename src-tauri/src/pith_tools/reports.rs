@@ -4,6 +4,25 @@ use serde_json::{Value, json};
 use super::{Ctx, Failure, Out};
 use crate::reports::{self, Rejected, readback::ReadbackArgs};
 
+pub(super) fn write(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let folder = args["folder"].as_str().unwrap();
+    let file = args["file"].as_str().unwrap();
+    let path = reports::write(
+        &ctx.state.paths.root,
+        &ctx.state.studio(),
+        folder,
+        file,
+        args["markdown"].as_str().unwrap(),
+        &ctx.client.name,
+        args["model"].as_str().unwrap(),
+    ).map_err(|error| match error {
+        Rejected::Invalid => Failure::Invalid("请填写 Reports/<报告名> 和单个 Markdown 文件名。".into()),
+        Rejected::Failed(message) => Failure::Failed(message),
+        _ => Failure::Failed("写不了报告稿件。".into()),
+    })?;
+    Ok(Out { text: format!("已存 `{path}`。"), data: json!({"path": path}) })
+}
+
 pub(super) fn typeset(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let folder = args["folder"].as_str().unwrap_or_default();
     let template = args["template"].as_str().unwrap_or_default();

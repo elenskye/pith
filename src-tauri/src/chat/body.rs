@@ -147,7 +147,12 @@ pub fn skills_for(skills: &std::path::Path, project: Option<&crate::project::sto
 pub fn skills_on(skills: &std::path::Path, project: Option<&crate::project::store::Project>, off: &[String]) -> Vec<crate::plugins::Skill> {
     let mine = project.filter(|p| !p.missing).map(|p| crate::project::skills::scan(std::path::Path::new(&p.root))).unwrap_or_default();
     let builtin: Vec<crate::plugins::Skill> = crate::plugins::builtin_skills().into_iter().filter(|s| crate::plugins::skill_on(s, off)).collect();
-    crate::plugins::merge(&[builtin, crate::plugins::user_skills(skills), mine])
+    crate::plugins::merge(&[builtin, studio_skills(skills), mine])
+}
+
+/// Studio `Skills/` 里对话用得上的：教外部 Agent 调 `pith_*`（MCP 工具）的先不列，对话里还没有那些工具（3.4.0 第 2 期统一）
+pub fn studio_skills(skills: &std::path::Path) -> Vec<crate::plugins::Skill> {
+    crate::plugins::user_skills(skills).into_iter().filter(|s| !s.body.contains("`pith_")).collect()
 }
 
 /// 这一回真要发出去的样子（页图：能看图的只带最近几张，看不了图的去掉；和 `harness::run` 一样），估输入用

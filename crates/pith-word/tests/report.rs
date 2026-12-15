@@ -63,13 +63,18 @@ fn prepending_front_copies_media_and_links_and_moves_bookmarks() {
     let body_png = png_image(16, 16, None);
     let mut front = with_picture("封面", front_png.clone());
     let mut body = with_picture("正文", body_png.clone());
-    for (pack, name) in [(&mut front, "cover"), (&mut body, "body")] {
+    for (pack, name) in [(&mut front, "_Toc_ew1"), (&mut body, "_Toc_ew1")] {
         let xml = pack.get_str("word/document.xml").unwrap().replacen("<w:p>", &format!(
             r#"<w:p><w:bookmarkStart w:id="1" w:name="{name}"/><w:bookmarkEnd w:id="1"/>"#
         ), 1);
         pack.set("word/document.xml", xml.into_bytes());
     }
-    let source_xml = front.get_str("word/document.xml").unwrap().replacen("</w:p>", r#"<w:commentRangeStart w:id="3"/><w:commentRangeEnd w:id="3"/><w:r><w:commentReference w:id="3"/></w:r></w:p>"#, 1);
+    let source_xml = front.get_str("word/document.xml").unwrap().replacen("</w:p>", concat!(
+        r#"<w:hyperlink w:anchor="_Toc_ew1"/><w:fldSimple w:instr=" PAGEREF _Toc_ew1 \h "/>"#,
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> REF _Toc</w:instrText></w:r>"#,
+        r#"<w:r><w:instrText xml:space="preserve">_ew1 \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+        r#"<w:commentRangeStart w:id="3"/><w:commentRangeEnd w:id="3"/><w:r><w:commentReference w:id="3"/></w:r></w:p>"#,
+    ), 1);
     front.set("word/document.xml", source_xml.into_bytes());
     let xml = front.get_str("word/_rels/document.xml.rels").unwrap();
     let xml = xml.replace("Target=\"media/", "Target=\"../word/media/");
@@ -102,6 +107,12 @@ fn prepending_front_copies_media_and_links_and_moves_bookmarks() {
             .map(|n| n.attribute((NS_W, "id")).unwrap()).collect();
         assert_eq!(ids, ["2", "1"]);
     }
+    let bookmarks: Vec<_> = tree.descendants().filter(|n| n.has_tag_name((NS_W, "bookmarkStart")))
+        .map(|n| n.attribute((NS_W, "name")).unwrap()).collect();
+    assert_eq!(bookmarks, ["PithFrontBookmark1", "_Toc_ew1"]);
+    assert!(xml.contains(r#"w:anchor="PithFrontBookmark1""#));
+    assert!(xml.contains(r#"PAGEREF PithFrontBookmark1 \h"#));
+    assert!(xml.contains(r#"REF PithFrontBookmark1 \h"#));
     assert!(!xml.contains("w:comment"));
     assert_eq!(prepend_front(&bytes, &native("事实调研").unwrap()).unwrap(), bytes);
 }

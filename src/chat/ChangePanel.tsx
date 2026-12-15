@@ -13,6 +13,7 @@ export function ChangePanel({ card, onAnswer, busy }: { card: AskCard; onAnswer:
   const all = items.map((c) => c.id);
   const [checked, setChecked] = useState<string[]>(all);
   const panelRef = useRef<HTMLDivElement>(null);
+  const format = card.tool === "format_spec";
   const doc = (card.tool ?? "").startsWith("word_");
   const toggle = (id: string) => setChecked((c) => (card.whole ? toggleAll(all, c) : c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
   // 键盘点出来的「点击」（回车、空格）detail 是 0：不认
@@ -73,8 +74,13 @@ export function ChangePanel({ card, onAnswer, busy }: { card: AskCard; onAnswer:
         })}
       </div>
       <div className="chg-acts">
-        <button className={`pith-button ${none ? "pith-button--quiet" : ""}`} tabIndex={-1} disabled={busy} onClick={mouse(() => onAnswer({ kind: "change", checked: all.filter((id) => checked.includes(id)) }))}>
-          {none ? "不要" : "确认"}
+        {format && (
+          <button className="pith-button pith-button--quiet" tabIndex={-1} disabled={busy} onClick={mouse(() => onAnswer({ kind: "change", checked: [], skipped: true }))}>
+            取消
+          </button>
+        )}
+        <button className={`pith-button ${none && !format ? "pith-button--quiet" : ""}`} tabIndex={-1} disabled={busy} onClick={mouse(() => onAnswer({ kind: "change", checked: all.filter((id) => checked.includes(id)) }))}>
+          {none && !format ? "不要" : "确认"}
         </button>
       </div>
     </div>

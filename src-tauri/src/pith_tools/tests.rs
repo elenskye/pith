@@ -88,8 +88,9 @@ pub(super) fn example_data(state: &AppState) {
         name: "示例规范".into(),
         saved_at: NOW.into(),
         docs: sample_docs.iter().map(crate::format::extract::DocMeta::from).collect(),
-        requirements: validated_reqs,
+        requirements: validated_reqs.clone(),
         problems: Vec::new(),
+        legacy_id: None,
     }).unwrap();
     let thesis = crate::format::planner::read_thesis(&thesis_path).unwrap();
     let sample_draft = crate::format::planner::parse_value(&json!({
@@ -106,6 +107,8 @@ pub(super) fn example_data(state: &AppState) {
         created_at: NOW.into(),
         spec_name: "示例规范".into(),
         thesis_path: thesis_path.display().to_string(),
+        thesis_ref: Some("Projects/示例论文.docx".into()),
+        spec_requirements: Some(validated_reqs),
         thesis_rel: Some("Projects/示例论文.docx".into()),
         thesis_name: thesis.name,
         thesis_sha256: thesis.sha256,
@@ -172,6 +175,63 @@ pub(super) fn example_data(state: &AppState) {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn report_write_creates_updates_and_undoes_one_markdown() {
+    let report_specs: Vec<_> = ["pith_report_write", "pith_report_typeset", "pith_report_readback", "pith_report_templates"]
+        .into_iter()
+        .map(|name| spec(name).unwrap().clone())
+        .collect();
+    let names: Vec<_> = report_specs.iter().map(|s| s.name.as_str()).collect();
+    engine_core::tool::check_all(&report_specs, &names).unwrap();
+    if !crate::project::undo::git_for_tests() {
+        return;
+    }
+    let (tmp, state) = fixture("pith-report-write", Mode::Off);
+    let studio = state.studio();
+    let ctx = context(&state);
+    let folder = "Reports/抽样";
+    let path = studio.root.join("Reports/抽样/大纲.md");
+    for markdown in ["# 初稿", "# 改稿", "# 改稿"] {
+        let out = call("pith_report_write", &json!({
+            "folder": folder, "file": "大纲.md", "markdown": markdown, "model": "GPT-6.2-SOL"
+        }), &ctx).unwrap();
+        assert_eq!(out.data["path"], "Reports/抽样/大纲.md");
+        assert_eq!(fs::read_to_string(&path).unwrap(), markdown);
+    }
+    let logs = notes::log_list(&studio, 10).unwrap();
+    assert_eq!(logs.len(), 2);
+    assert_eq!(logs[0].entry.action, "update");
+    assert_eq!(logs[1].entry.action, "create");
+    for row in &logs {
+        assert_eq!(row.entry.kind, "report");
+        assert_eq!(row.entry.model, "gpt-6.2-sol");
+        assert_eq!(row.entry.path, "Reports/抽样/大纲.md");
+        assert!(row.can_undo);
+        assert_eq!(row.entry.hashes.len(), 1);
+    }
+    notes::log_undo(&state.paths.root, &studio, &logs[0].entry.id).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# 初稿");
+    notes::log_undo(&state.paths.root, &studio, &logs[1].entry.id).unwrap();
+    assert!(!path.exists());
+
+    let outside = tmp.join("外边.md");
+    fs::write(&outside, "原样").unwrap();
+    std::os::unix::fs::symlink(&outside, &path).unwrap();
+    std::os::unix::fs::symlink(&*tmp, studio.root.join("Reports/外边")).unwrap();
+    for (folder, file) in [
+        ("Reports/抽样", "大纲.md"), ("Reports/外边", "外边.md"),
+        ("Reports/../外边", "大纲.md"), ("Projects/抽样", "大纲.md"), ("抽样", "大纲.md"),
+        ("Reports/抽样", ".pith/record.md"), ("Reports/抽样", "images/图.md"),
+        ("Reports/抽样", "../外边.md"), ("Reports/抽样", "章.docx"), ("Reports/抽样", " .md"),
+    ] {
+        let error = call("pith_report_write", &json!({
+            "folder": folder, "file": file, "markdown": "不该写", "model": MODEL
+        }), &ctx).unwrap_err();
+        assert_eq!(error.kind, "invalid_args", "{folder}/{file}");
+    }
+    assert_eq!(fs::read_to_string(outside).unwrap(), "原样");
 }
 
 #[test]
@@ -248,7 +308,20 @@ fn report_readback_tool_handles_edited_locked_and_continuation() {
     assert_eq!(page1.data["truncated"], true);
     assert_eq!(page1.data["text"].as_array().unwrap().len(), 1);
     assert_eq!(page1.data["text"][0]["chapter"], "01.md");
+    let blocked = call("pith_report_typeset", &json!({"folder":"抽样报告", "template":"测试模板"}), &ctx).unwrap_err();
+    assert_eq!(blocked.kind, "edited");
+
     let next = page1.data["next"][0].clone();
+    let changed = engine_word::edit::apply(&engine_word::Document::open(&edited).unwrap(), &[
+        engine_word::edit::Edit {
+            place: engine_word::edit::In::Body, note: None, id: None, section: None, kind: None,
+            para: p2, starts_with: "第二段".into(), text: "第二段更新的话。".into(),
+        },
+    ]).unwrap().bytes;
+    fs::write(&v1_path, &changed).unwrap();
+    let stale = call("pith_report_readback", &json!({"folder":"抽样报告", "after": next}), &ctx).unwrap_err();
+    assert!(stale.message.contains("从头读回"));
+    fs::write(&v1_path, &edited).unwrap();
     let page2 = call("pith_report_readback", &json!({"folder":"抽样报告", "limit": 1, "after": next}), &ctx).unwrap();
     assert_eq!(page2.data["truncated"], false);
     assert_eq!(page2.data["text"].as_array().unwrap().len(), 1);
@@ -841,7 +914,7 @@ fn skills_list_and_read_only_real_files() {
     let skills = call("pith_skills", &json!({}), &ctx).unwrap();
     let list = skills.data["skills"].as_array().unwrap();
     // 原生报告模板的两个技能与原生排版技能启动时就种好了
-    assert_eq!(list.len(), 7);
+    assert_eq!(list.len(), 8);
     assert_eq!(list[0]["name"], "pith-curate");
     assert_eq!(list[0]["title"], "整理脉");
     assert!(
@@ -853,10 +926,11 @@ fn skills_list_and_read_only_real_files() {
     assert_eq!(list[0]["path"], "Skills/pith-curate/SKILL.md");
     assert_eq!(list[1]["name"], "pith-format");
     assert_eq!(list[2]["name"], "pith-maps");
-    assert_eq!(list[3]["name"], "pith-scripts");
-    assert_eq!(list[4]["name"], "pith-survey");
-    assert_eq!(list[5]["name"], "pith-thesis");
-    assert_eq!(list[6]["name"], "z-at-limit");
+    assert_eq!(list[3]["name"], "pith-review");
+    assert_eq!(list[4]["name"], "pith-scripts");
+    assert_eq!(list[5]["name"], "pith-survey");
+    assert_eq!(list[6]["name"], "pith-thesis");
+    assert_eq!(list[7]["name"], "z-at-limit");
     for item in list {
         let read = call("pith_skills", &json!({"name":item["name"]}), &ctx).unwrap();
         assert_eq!(read.data["path"], item["path"]);
@@ -942,7 +1016,10 @@ fn invalid_arguments_and_unsafe_read_paths() {
     for target in [
         "../outside.md",
         ".pith/log.jsonl",
-        "Projects/私有.md",
+        "Projects/私有.docx",
+        "Projects/.pith/project.json",
+        "Library/1/paper.md",
+        "Sources/raw.md",
         "Notes/../outside.md",
         "Skills/other.md",
     ] {
@@ -1062,6 +1139,50 @@ fn unsorted_chats_resolve_links_across_folders() {
             .map(|chat| chat["path"].as_str().unwrap()).collect();
         paths.sort_unstable();
         assert_eq!(paths, expected);
+    }
+}
+
+#[test]
+fn read_allows_project_text_files_and_rejects_symlinks_and_binary() {
+    let read_spec = [spec("pith_read").unwrap().clone()];
+    engine_core::tool::check_all(&read_spec, &["pith_read"]).unwrap();
+    let (tmp, state) = fixture("pith-read-projects", Mode::Off);
+    let studio = state.studio();
+    let ctx = context(&state);
+    let dir = studio.projects().join("排版测试");
+    fs::create_dir_all(dir.join(".pith")).unwrap();
+    fs::write(dir.join("论文 报告.md"), "# 排版报告\n\n保真 0 处问题。").unwrap();
+    fs::write(dir.join("说明.txt"), "普通文本").unwrap();
+    fs::write(dir.join("论文.docx"), b"PK\x03\x04").unwrap();
+    fs::write(dir.join(".pith/project.json"), "{}").unwrap();
+    let outside = tmp.join("外边.md");
+    fs::write(&outside, "不该读").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, dir.join("外链.md")).unwrap();
+        std::os::unix::fs::symlink(&*tmp, dir.join("外链目录")).unwrap();
+    }
+
+    let md = call("pith_read", &json!({"target":"Projects/排版测试/论文 报告.md","offset":0,"limit":5}), &ctx).unwrap();
+    assert_eq!(md.data["path"], "Projects/排版测试/论文 报告.md");
+    assert_eq!(md.data["content"], "# 排版报");
+    assert_eq!(md.data["next_offset"], 5);
+    let txt = call("pith_read", &json!({"target":"Projects/排版测试/说明.txt"}), &ctx).unwrap();
+    assert_eq!(txt.data["content"], "普通文本");
+
+    for bad in [
+        "Projects/排版测试/论文.docx",
+        "Projects/排版测试/.pith/project.json",
+        "Projects/../outside.md",
+    ] {
+        assert_eq!(call("pith_read", &json!({"target":bad}), &ctx).unwrap_err().kind, "invalid_args", "{bad}");
+    }
+    #[cfg(unix)]
+    for linked in [
+        "Projects/排版测试/外链.md",
+        "Projects/排版测试/外链目录/外边.md",
+    ] {
+        assert_eq!(call("pith_read", &json!({"target":linked}), &ctx).unwrap_err().kind, "not_found", "{linked}");
     }
 }
 

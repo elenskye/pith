@@ -6,6 +6,7 @@
 pub mod apply;
 pub mod extract;
 pub mod planner;
+mod paragraphs;
 pub mod store;
 pub mod tools;
 #[cfg(test)]

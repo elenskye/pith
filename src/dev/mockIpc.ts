@@ -593,6 +593,9 @@ const pithToolRows: PithToolsMatrix["tools"] = ([
   ["pith_unsorted_chats", "列未整理的旧对话", 0],
   ["pith_report_typeset", "排版报告", 0],
   ["pith_report_templates", "报告模板", 0],
+  ["pith_format_spec", "排版规范", 0],
+  ["pith_format_plan", "排版计划", 0],
+  ["pith_format_apply", "应用排版", 0],
 ] as const).map(([name, title, calls]) => ({
   name, title, paid: false,
   cells: pithToolFamilies.map(({ slug }) => ({ family: slug, enabled: true, calls: slug === "claude" ? calls : 0 })),

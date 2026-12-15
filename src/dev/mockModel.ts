@@ -250,12 +250,10 @@ export const modelHandlers: Record<string, (a: Args) => unknown> = {
     return status();
   },
   usage_summary: ({ conversation }) => summary((conversation as string | null) ?? null),
-  agent_status: () => ({ mock: true, hasKey: keys.size > 0, budgetUsd: budget, monthSpentUsd: summary(null).spentUsd }),
   agent_budget_set: ({ usd }) => {
     const n = Number(usd);
     if (!Number.isFinite(n) || n < 1 || n > 50) throw "月度上限要在 $1 到 $50 之间。";
     budget = Math.round(n * 100) / 100;
-    return { mock: true, hasKey: keys.size > 0, budgetUsd: budget, monthSpentUsd: summary(null).spentUsd };
   },
   ...cliHandlers(),
 };

@@ -49,11 +49,16 @@ impl<'a> Bibliography<'a> {
             if !valid_key(key) {
                 continue;
             }
+            let entry = entry.trim();
+            if entry.is_empty() {
+                problems.push(Problem::new(REFERENCES, line_at(md, first.start), "cite",
+                    format!("参考文献「{key}」缺少著录文字。")));
+            }
             if bib.numbers.insert(key, 0).is_some() {
                 problems.push(Problem::new(REFERENCES, line_at(md, first.start), "cite",
                     format!("参考文献键「{key}」重复。")));
             } else {
-                bib.entries.push((key, entry.trim()));
+                bib.entries.push((key, entry));
             }
         }
         bib

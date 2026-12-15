@@ -17,11 +17,11 @@ use serde_json::{Value, json};
 use super::{Ctx, Family, Origin};
 use crate::agent::secret::{ApiKey, Secret};
 use crate::engines::{self, CALL_TIMEOUT, MAX_IMAGES, MAX_SIDE, SAVE_AS};
-use crate::{AppState, agent, common::err, gateway, project};
+use crate::{AppState, Studio, agent, common::err, gateway, project, studio_index};
 
-const WRITE_NOTE: &str = "新文件存到 save_as（绝对路径，不能是已有文件）。不填就存进 Studio/Projects/Pith 引擎/。原文件不动。";
+const WRITE_NOTE: &str = "新文件存到 save_as（绝对路径或 Studio 相对路径，不能是已有文件）。不填就存进 Studio/Projects/Pith 引擎/。原文件不动。";
 const MATHPIX_NOTE: &str =
-    "识别附件存到 save_as 指定的已有文件夹（绝对路径）。不填就存进 Studio/Projects/Pith 引擎/。";
+    "识别附件存到 save_as 指定的已有文件夹（绝对路径或 Studio 相对路径）。不填就存进 Studio/Projects/Pith 引擎/。";
 const CLOUD_PATH: &str = "云端只能用 Studio 里的文件。";
 
 pub(crate) struct Catalogs {
@@ -111,7 +111,7 @@ impl Catalogs {
                     .iter()
                     .any(|key| props.get(key).is_some())
                 {
-                    description.push_str(" 文件参数本机写绝对路径，云端只认 Studio 里的文件。");
+                    description.push_str(" 本机可用绝对路径或 Studio 相对路径，云端只认 Studio 里的文件。");
                 }
                 if let Some(note) = note {
                     description.push(' ');
@@ -198,8 +198,10 @@ impl Catalogs {
         let cloud = ctx.origin == Origin::Cloud;
         let root = project::roots::real(&studio.root);
         let home = project::home();
-        for slot in engines::file_slots(name, &mut input) {
-            let path = absolute(slot.as_str().ok_or("文件参数要写绝对路径。")?)?;
+        for slot in file_slots(name, &mut input) {
+            let raw = slot.as_str().ok_or("文件参数须为路径。")?;
+            let inside = cloud || !(Path::new(raw).is_absolute() || raw == "~" || raw.starts_with("~/"));
+            let path = file_path(&studio, raw, false)?;
             let path = path.canonicalize().map_err(|_| {
                 if cloud {
                     CLOUD_PATH.into()
@@ -208,8 +210,8 @@ impl Catalogs {
                 }
             })?;
             check_path(&home, &path, false)?;
-            if cloud && !path.starts_with(&root) {
-                return Err(CLOUD_PATH.into());
+            if inside && !path.starts_with(&root) {
+                return Err(if cloud { CLOUD_PATH.into() } else { "路径指到了 Studio 外。".into() });
             }
             if !path.is_file() {
                 return Err(format!("找不到文件：{}。", path.display()));
@@ -223,13 +225,18 @@ impl Catalogs {
                 .as_object_mut()
                 .and_then(|o| o.remove(SAVE_AS))
                 .map(|value| {
-                    let path = absolute(value.as_str().ok_or("save_as 要写绝对路径。")?)?;
+                    let raw = value.as_str().ok_or("save_as 须为路径。")?;
+                    let inside = !(Path::new(raw).is_absolute() || raw == "~" || raw.starts_with("~/"));
+                    let path = file_path(&studio, raw, !mathpix)?;
                     if mathpix {
                         let dir = path
                             .canonicalize()
                             .ok()
                             .filter(|p| p.is_dir())
                             .ok_or("save_as 的文件夹不存在。")?;
+                        if inside && !dir.starts_with(&root) {
+                            return Err("路径指到了 Studio 外。".into());
+                        }
                         check_save_path(&home, &root, &dir, cloud)?;
                         return Ok(dir);
                     }
@@ -240,6 +247,9 @@ impl Catalogs {
                         .ok()
                         .filter(|p| p.is_dir())
                         .ok_or("save_as 的上一级文件夹不存在。")?;
+                    if inside && !parent.starts_with(&root) {
+                        return Err("路径指到了 Studio 外。".into());
+                    }
                     if cloud && parent == root {
                         return Err("云端只能存到 Studio 的 Projects、Sources 或 Reports。".into());
                     }
@@ -398,18 +408,42 @@ fn ask_owner(usd: Option<f64>) -> String {
     format!("这一次{amount}超过花钱的门槛，要站主在 Pith 里自己做。")
 }
 
-fn absolute(raw: &str) -> Result<PathBuf, String> {
-    let path = match raw {
-        "~" => project::home(),
-        _ => raw
-            .strip_prefix("~/")
-            .map_or_else(|| PathBuf::from(raw), |rest| project::home().join(rest)),
-    };
-    if path.is_absolute() {
-        Ok(path)
-    } else {
-        Err("文件参数要写绝对路径。".into())
+fn file_slots<'a>(name: &str, input: &'a mut Value) -> Vec<&'a mut Value> {
+    if name == "word_readback" {
+        // 读回有两份 Word；两条路径都要进引擎的读文件清单。
+        return input.as_object_mut().into_iter().flatten()
+            .filter_map(|(key, value)| matches!(key.as_str(), "file" | "original").then_some(value))
+            .collect();
     }
+    engines::file_slots(name, input)
+}
+
+fn file_path(studio: &Studio, raw: &str, new_file: bool) -> Result<PathBuf, String> {
+    if raw == "~" {
+        return Ok(project::home());
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return Ok(project::home().join(rest));
+    }
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+    if raw.contains('\0') || !studio.root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return Err("Studio 路径不合规。".into());
+    }
+    let path = studio.abs(raw).ok_or("Studio 路径不合规。")?;
+    let existing = if new_file {
+        raw.rsplit_once('/').map(|(dir, _)| dir)
+    } else {
+        Some(raw)
+    };
+    if let Some(rel) = existing
+        && studio_index::current(studio, rel).map_err(err)?.is_none()
+    {
+        return Err("找不到 Studio 路径，不能用软链接。".into());
+    }
+    Ok(path)
 }
 
 /// `~/Pith` 谁都不给；`~/Zotero` 只给正式版读、谁都不能往里存；非正式版连正式的 Studio 也不碰（规则 4）。

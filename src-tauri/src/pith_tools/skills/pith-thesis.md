@@ -15,11 +15,20 @@ title: 写毕业论文
 
 一章一个 Markdown，一次只写或改一章。第一行用 `# 第1章 绪论` 这样的章标题，往下用 `##`、`###`，层级不跳。摘要、Abstract、致谢也各以自己的 `#` 标题开头。
 
+能直接写本机文件的照路径写。只连着 Pith MCP 的用 `pith_report_write`：`folder` 填 `Reports/<报告名>`，`file` 填文件名（`大纲.md`、`参考文献.md` 或这一章），一次写一份；图片只能放本机文件。
+
 - 引文先用 `pith_library_search` 找，再用 `pith_citation` 的 `brief` 取题录。照 GB/T 7714 写进 `参考文献.md`，每条 `[@key] 著录文字`。正文写 `[@key]`、`[@a; @b]`，带页码写 `[@key, 12]`。
 - 图片放 `images/`，单独一段写 `![图题](images/x.png)`。收 PNG、JPEG、GIF。
 - 调 `pith_report_typeset`，`folder` 填 `Reports/<报告名>`，`template` 填 `毕业论文` 或派生模板名。退回时照问题清单逐条改 Markdown，再排一次。每次排出新的 `<报告名>-vN.docx`，不覆盖旧版。不自己从头排版，不改原生模板，不改站主改过的 Word。
 - 站主要照某校规范时，把原生模板复制到 Studio 的 `Projects/` 下，用 engine 的 Word 工具（如 `word_style`）改副本的样式和页面。用 `pith_report_templates` 的 `derive` 登记为 `毕业论文-<学校>`，`source` 传副本相对 Studio 的路径。用这个工具的 `list` 看哪些派生已过期。
-- 写完用 `pith_save_note` 把结论存进脉，一个结论一篇。
+
+## 写完以后
+
+站主认可这一版后，把报告的结论拆成笔记存进脉：
+
+- 一个结论一篇，用 `pith_save_note`，照技能 `pith-curate` 的笔记写法。先 `pith_search`（`kinds` 带 `note`）看有没有说过的，有就补进那篇或写 `supersedes`。
+- 「依据」每条一行：写出处在哪一章，挂这章的双链（如 `[[Reports/<报告名>/01-绪论]]`），再挂原文编号（`[P12]`）。至少挂一条报告的双链，脉上笔记才连到这份报告。
+- 只拆站得住、以后还会用到的；方法、背景介绍不拆。存完告诉站主存了几篇。
 
 ## 站主改过 Word 以后
 

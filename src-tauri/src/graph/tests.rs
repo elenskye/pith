@@ -23,6 +23,22 @@ fn edge(g: &Graph, from: &str, to: &str, kind: &str) -> bool {
 }
 
 #[test]
+fn report_folder_link_beats_same_name_markdown_path() {
+    let dir = temp_dir("graph-report-folder-link");
+    let studio = Studio::new(dir.join("Studio"));
+    let c = memory_db();
+    put(&studio, "Reports/抽样/01-绪论.md", "# 绪论");
+    put(&studio, "Reports/抽样.md", "# 同名文件");
+    put(&studio, "Notes/a.md", "# 甲\n[[Reports/抽样]]");
+    put(&studio, "Notes/b.md", "# 乙\n[[Reports/抽样.md]]");
+    crate::studio_index::sync(&c, &studio, &["Reports".into(), "Notes".into()], false, false).unwrap();
+    let graph = build(&c, &studio).unwrap();
+    assert!(edge(&graph, "Notes/a.md", "Reports/抽样", "link"));
+    assert!(edge(&graph, "Notes/b.md", "Reports/抽样.md", "link"));
+    assert!(!edge(&graph, "Notes/a.md", "Reports/抽样.md", "link"));
+}
+
+#[test]
 fn five_kinds_of_nodes_three_kinds_of_lines_and_sizes() {
     let dir = temp_dir("graph");
     let studio = Studio::new(dir.join("Studio"));
@@ -56,7 +72,7 @@ fn five_kinds_of_nodes_three_kinds_of_lines_and_sizes() {
 
     // Studio 里的四种，加一个技能
     put(&studio, "Notes/claude/分工.md", &format!("---\nid: {A}\nclaim: 分工受市场范围限制\nedits: 3\nsources: [P{p}]\n---\n## 结论\n见 [[{B}]]，也见 [[水运]]。\n"));
-    put(&studio, "Notes/claude/水运.md", &format!("---\nid: {B}\nclaim: 水运扩大市场\n---\n## 结论\n水运比陆运便宜 [W{w}]。\n"));
+    put(&studio, "Notes/claude/水运.md", &format!("---\nid: {B}\nclaim: 水运扩大市场\n---\n## 结论\n水运比陆运便宜 [W{w}]，写进了 [[Reports/分工报告]]。\n"));
     put(&studio, "Chats/Claude/2026-12-14 分工.md", &format!("---\ntitle: 聊分工\nnotes: [{A}]\nsources: [\"P{p}\"]\n---\n问了分工。\n"));
     put(&studio, "Reports/分工报告/01 引言.md", "# 引言\n\n照 [[Notes/claude/分工]] 写。\n");
     put(&studio, "Reports/分工报告/02 结论.md", "# 结论\n\n还没写完。\n");
@@ -99,6 +115,7 @@ fn five_kinds_of_nodes_three_kinds_of_lines_and_sizes() {
     assert!(edge(&g, a, b, "link"));
     assert_eq!(g.edges.iter().filter(|e| e.from == a && e.to == b).count(), 1);
     assert!(edge(&g, report, a, "link"), "报告里带路径的双链");
+    assert!(edge(&g, b, report, "link"), "双链只写报告的文件夹");
     // 原文编号：头部 sources、正文的 [W]、对话头部、导图里的字
     assert!(edge(&g, a, &item_key, "cite"));
     assert!(edge(&g, b, &web_key, "cite"));
@@ -114,7 +131,7 @@ fn five_kinds_of_nodes_three_kinds_of_lines_and_sizes() {
     assert_eq!(weight(a), (3, 2, 5), "头部 edits 3，报告和对话连过来");
     assert_eq!(weight(b), (1, 1, 2));
     assert_eq!(weight(&item_key), (1, 3, 4));
-    assert_eq!(weight(report), (2, 0, 2), "日志里改过两回");
+    assert_eq!(weight(report), (2, 1, 3), "日志里改过两回，一篇笔记连过来");
     assert_eq!(weight(map), (1, 0, 1));
     assert_eq!(weight(&file_key), (1, 0, 1));
     assert_eq!(weight(chat).2, 1, "对话不变大小");

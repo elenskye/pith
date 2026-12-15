@@ -323,6 +323,14 @@ fn http_pair_list_write_refresh_and_disconnect() {
             .contains("抽样需要检查覆盖范围")
     );
 
+    let report = rpc("tools/call", json!({
+        "name": "pith_report_write",
+        "arguments": {"folder":"Reports/试写", "file":"01-绪论.md", "markdown":"# 云端报告", "model":"gpt-6.2-sol"}
+    }));
+    let written = request("POST", "/mcp", &session_headers, &report.to_string()).json();
+    assert_eq!(written["result"]["structuredContent"]["path"], "Reports/试写/01-绪论.md", "{written}");
+    assert_eq!(std::fs::read_to_string(state.studio().root.join("Reports/试写/01-绪论.md")).unwrap(), "# 云端报告");
+
     let (_, other) = login("https://chatgpt.com/callback");
     let other_bearer = format!("Bearer {}", other["access_token"].as_str().unwrap());
     assert_eq!(

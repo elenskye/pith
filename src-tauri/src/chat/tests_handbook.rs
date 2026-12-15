@@ -76,10 +76,15 @@ fn builtin_skills_are_read_only_and_a_copy_can_be_edited() {
     let hb = book(&state);
     let mine = hb.skills.iter().find(|s| s.name == "write-skill").unwrap();
     assert_eq!((mine.body.as_str(), mine.description.as_str()), ("我自己的做法：先列提纲。", builtin.description.as_str()));
-    // 启动时种进来的 pith-curate、pith-maps、pith-scripts 不算
+    // 启动时种进来的 pith-* 不算
     assert_eq!(hb.skills.iter().filter(|s| s.origin == "user" && !s.name.starts_with("pith-")).count(), 2);
     let used = run::skills_for(&skills, None);
     assert!(used.iter().any(|s| s.name == "write-skill" && s.body == "我自己的做法：先列提纲。"));
+    // 教外部 Agent 调 pith_* 的（整理脉、导图）对话和技能墙上都先不列；审稿、脚本照列
+    for list in [used.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), hb.skills.iter().map(|s| s.name.as_str()).collect()] {
+        assert!(!list.contains(&"pith-curate") && !list.contains(&"pith-maps"), "{list:?}");
+        assert!(list.contains(&"pith-review") && list.contains(&"pith-scripts"), "{list:?}");
+    }
     // 不能借着改换名字；带 --- 头的整份写
     assert!(handbook::save_user(&data, &st, "write-skill", "---\nname: other\n---\n\n正文").unwrap_err().contains("名字不能改"));
     handbook::save_user(&data, &st, "write-skill", "---\nname: write-skill\ndescription: 新的一句话\n---\n\n新正文").unwrap();

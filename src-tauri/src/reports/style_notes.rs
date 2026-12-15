@@ -231,6 +231,12 @@ pub(super) fn parse_notes(head: &str, yaml: &Yaml, problems: &mut Vec<Problem>) 
     let Some(map) = yaml.as_hash() else {
         return Vec::new();
     };
+    for key in map.keys().filter_map(Yaml::as_str) {
+        if matches!(key, "格式备注" | "排版格式" | "排版备注" | "格式说明") {
+            let line = find_line_from(head, key, 2, 1);
+            problems.push(Problem::new(OUTLINE, line, "format", format!("请把「{key}」写成「格式」。")));
+        }
+    }
     let Some(raw_list) = map.get(&Yaml::String("格式".into())) else {
         return Vec::new();
     };
@@ -516,11 +522,12 @@ fn collect_body_paras<'a>(el: &'a mut El, out: &mut Vec<&'a mut El>) {
 
 /// 排版后把单段格式备注套进对应段落的直接格式；对不上的不挡，记进 `notices`。
 pub(super) fn apply_paragraphs(
-    bytes: &[u8], notes: &[FormatNote], notices: &mut Vec<String>, cancel: &Cancel,
+    bytes: &[u8], notes: &[FormatNote], front_paras: usize, notices: &mut Vec<String>,
+    problems: &mut Vec<Problem>, cancel: &Cancel,
 ) -> Result<Vec<u8>, Rejected> {
     let para_notes: Vec<_> = notes.iter()
         .filter_map(|n| match &n.target {
-            FormatTarget::Paragraph(prefix) => Some((prefix.as_str(), &n.style)),
+            FormatTarget::Paragraph(prefix) => Some((prefix.as_str(), &n.style, n.line)),
             FormatTarget::Style(_) => None,
         })
         .collect();
@@ -533,12 +540,12 @@ pub(super) fn apply_paragraphs(
         .map_err(|e| Rejected::Failed(format!("读不了生成的 Word 段落：{e}")))?;
 
     let mut targets: BTreeMap<usize, Vec<RenderedProps>> = BTreeMap::new();
-    for (prefix, ts) in para_notes {
+    for (prefix, ts, line) in para_notes {
         if cancel.is_cancelled() {
             return Err(Rejected::Failed("排版已取消。".into()));
         }
         let matches: Vec<usize> = reading.paras.iter()
-            .filter(|p| p.plain.starts_with(prefix) || p.plain.trim_start().starts_with(prefix))
+            .filter(|p| p.para > front_paras && p.plain.trim_start().starts_with(prefix))
             .map(|p| p.para)
             .collect();
         let Some(&para_num) = matches.first() else {
@@ -546,7 +553,9 @@ pub(super) fn apply_paragraphs(
             continue;
         };
         if matches.len() > 1 {
-            notices.push(format!("格式备注里的段落「{prefix}」对上了 {} 段，只改了第 {para_num} 段。", matches.len()));
+            problems.push(Problem::new(OUTLINE, line, "format",
+                format!("段首「{prefix}」对上了 {} 段，请补足段首文字。", matches.len())));
+            continue;
         }
         let rendered = render_text_style(bytes, ts, cancel)?;
         targets.entry(para_num).or_default().push(rendered);

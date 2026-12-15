@@ -32,13 +32,10 @@ html { scrollbar-color: color-mix(in srgb, var(--color-text-4) 45%, transparent)
 .t-item { font-size: var(--text-item); line-height: var(--tw-leading, var(--leading-item)); }
 /* 「问题」小标：文件缺失、没找到、没挂上原文 */
 .issue-tag { flex: none; display: inline-flex; align-items: center; gap: 2px; padding: 0 5px; border-radius: var(--radius-s); background: color-mix(in srgb, var(--color-second) 10%, transparent); font-size: var(--text-tiny); font-style: normal; line-height: 1.6; color: var(--color-second); white-space: nowrap; }
-/* 提示、完成这两种语气（原来是 Tailwind 的琥珀、翠绿）：从方案的金、海蓝混出来 */
+/* 提示色 */
 .bg-warn { background: color-mix(in srgb, var(--color-gold) 38%, var(--color-page)); }
 .text-warn { color: color-mix(in srgb, var(--color-second) 55%, var(--color-text)); }
 .border-warn { border-color: color-mix(in srgb, var(--color-gold) 80%, var(--color-line-2)); }
-.bg-ok { background: color-mix(in srgb, var(--color-accent) 14%, var(--color-page)); }
-.text-ok { color: var(--color-accent-text); }
-.border-ok { border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-line-2)); }
 .page-enter { animation: page-in .42s var(--out) both; }
 @keyframes page-in { from { opacity: 0; transform: translateY(8px); } }
 

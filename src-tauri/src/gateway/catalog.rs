@@ -388,11 +388,6 @@ pub fn by_api_name(provider: Option<Provider>, name: &str) -> Option<&'static Mo
     })
 }
 
-#[cfg(test)]
-pub fn cny_per_usd() -> f64 {
-    registry().read().map(|r| r.cny_per_usd).unwrap_or(CNY_PER_USD)
-}
-
 // ---------- 用哪个模型、思考多深 ----------
 
 impl ModelSpec {
@@ -434,12 +429,6 @@ fn spec_id<S: serde::Serializer>(m: &&'static ModelSpec, s: S) -> Result<S::Ok, 
 pub fn default_pick(id: &str) -> Pick {
     let m = model(id).unwrap_or_else(|| panic!("清单里没有 {id}"));
     m.settle(true, None)
-}
-
-/// 账本按接口回报的模型名计价：清单里有的用这里的价；没有的 None（由 `usage::price` 的旧表或最贵的价接手）
-#[cfg(test)]
-pub fn price_of(api_name: &str) -> Option<PriceRow> {
-    by_api_name(None, api_name).map(|m| m.price)
 }
 
 /// 流式请求（对话）的输出上限：这个模型的最大输出；输入太长时让出位置，加起来不超过上下文。最少 1024
@@ -530,7 +519,7 @@ mod tests {
         assert_eq!(by_api_name(None, "gemini-4-neon").unwrap().id, "google/gemini-4-neon");
         assert_eq!(by_api_name(None, "claude-fable-5-2@default").unwrap().id, "anthropic/claude-fable-5-2");
         assert_eq!(by_api_name(None, "gemini-4-hydrogen-20261112").unwrap().api_model, "gemini-4-hydrogen");
-        assert!(price_of("something-else").is_none());
+        assert!(by_api_name(None, "something-else").is_none());
     }
 
     #[test]

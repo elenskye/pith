@@ -74,7 +74,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                 .iter()
                 .filter(is_pith)
                 .count(),
-            22
+            23
         );
         assert_eq!(
             request(&mut client, "tools/call", json!({"name":"pith_search","arguments":{"q":"抽样"}}))["result"]["isError"],
@@ -119,7 +119,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         let reply = request(&mut client, "tools/list", json!({}));
         let tools = reply["result"]["tools"].as_array().unwrap();
         // 外部各家默认看不到改导图的改动单（3.2.0 第 8 期）
-        assert_eq!(tools.iter().filter(is_pith).count(), 22);
+        assert_eq!(tools.iter().filter(is_pith).count(), 23);
         assert!(!tools.iter().any(|t| t["name"] == "pith_map_patch"));
         let shown = manifest().iter().filter(|s| s.name != "pith_map_patch");
         for (tool, spec) in tools.iter().filter(is_pith).zip(shown) {
@@ -138,7 +138,9 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                     "pith_merge_notes",
                     "pith_supersede",
                     "pith_map_edit",
+                    "pith_report_write",
                     "pith_report_typeset",
+                    "pith_report_readback",
                     "pith_report_templates",
                     "pith_format_spec",
                     "pith_format_plan",
@@ -197,7 +199,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         gui.with_db(|c| {
             // pith_map_read 多调了一次：给 pith_map_edit 的样例取 rev
             let sql = "SELECT count(*) FROM tool_calls WHERE family = 'claude' AND calls = CASE tool WHEN 'pith_map_read' THEN 2 ELSE 1 END AND last_at IS NOT NULL";
-            assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 22);
+            assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 23);
             Ok(())
         }).unwrap();
 
@@ -263,7 +265,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         );
         let list = request(&mut client, "tools/list", json!({}));
         let list = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.iter().filter(is_pith).count(), 21);
+        assert_eq!(list.iter().filter(is_pith).count(), 22);
         assert!(list.iter().all(|tool| tool["name"] != "pith_save_note"));
         let off = request(
             &mut client,
@@ -458,6 +460,21 @@ fn mcp_engine_respects_family_and_studio_and_writes_copies() {
         json!({"name":"txt_read", "arguments":{"file":inside}}),
     );
     assert_eq!(got["isError"], false, "{got}");
+    let word = engine_word::create::docx(
+        &engine_word::neutral::from_markdown("# 相对路径测试", &[]),
+        &Default::default(),
+    ).unwrap();
+    fs::write(studio.projects().join("报告.docx"), &word.bytes).unwrap();
+    for (name, arguments) in [
+        ("txt_read", json!({"file":"Projects/readable.txt"})),
+        ("word_read", json!({"file":"Projects/报告.docx"})),
+        ("word_readback", json!({"file":"Projects/报告.docx", "original":"Projects/报告.docx"})),
+        ("txt_edit", json!({"file":"Projects/readable.txt", "save_as":"Projects/新稿.txt", "edits":[{"old":"original","new":"edited"}]})),
+    ] {
+        let got = send(Origin::Local, "tools/call", json!({"name":name,"arguments":arguments}));
+        assert_eq!(got["isError"], false, "{name}: {got}");
+    }
+    assert!(fs::read_to_string(studio.projects().join("新稿.txt")).unwrap().contains("edited"));
     let link = studio.projects().join("outside.txt");
     std::os::unix::fs::symlink(&file, &link).unwrap();
     let rejected = send(
@@ -509,7 +526,7 @@ fn mcp_engine_respects_family_and_studio_and_writes_copies() {
 
     let usage = engine.usage(ledger.as_deref()).unwrap();
     assert_eq!(usage.tools["pdf_find"].callers["claude"].last_30d.errors, 1);
-    assert_eq!(usage.tools["txt_edit"].callers["chatgpt"].last_30d.calls, 3);
+    assert_eq!(usage.tools["txt_edit"].callers["chatgpt"].last_30d.calls, 4);
     engine
         .reset_callers(Some("claude"), ledger.as_deref())
         .unwrap();

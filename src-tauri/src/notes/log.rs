@@ -137,6 +137,13 @@ pub fn log_undo(data: &Path, studio: &Studio, entry_id: &str) -> Result<(), Stri
         ("note", Some(("Notes", _))) => "Notes",
         ("skill", Some(("Skills", _))) => "Skills",
         ("map", Some(("Maps", _))) => "Maps",
+        ("report", Some(("Reports", _))) => {
+            let (folder, _) = entry.path.rsplit_once('/').ok_or("报告日志的位置有误。")?;
+            if folder == "Reports" || folder["Reports/".len()..].contains('/') {
+                return Err("报告日志的位置有误。".into());
+            }
+            folder
+        }
         ("chat", Some(("Chats", _))) => {
             let (folder, _) = entry.path.rsplit_once('/').ok_or("对话日志的位置有误。")?;
             if folder == "Chats" {

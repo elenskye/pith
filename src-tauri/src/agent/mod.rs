@@ -7,11 +7,9 @@
 pub mod secret;
 pub mod usage;
 
-use serde::Serialize;
 use tauri::{Manager, State};
 
-use crate::{AppState, paths, text};
-use usage::Ledger;
+use crate::{AppState, paths};
 
 pub const REAL_MODEL_ENV: &str = "PITH_REAL_MODEL";
 
@@ -54,47 +52,13 @@ pub(crate) fn budget(state: &AppState) -> f64 {
     setting(state, BUDGET_KEY).and_then(|v| v.parse::<f64>().ok()).filter(|v| (usage::MIN_BUDGET_USD..=usage::MAX_BUDGET_USD).contains(v)).unwrap_or(usage::DEFAULT_BUDGET_USD)
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentStatus {
-    /// 模拟模型：不联网、不花钱
-    mock: bool,
-    has_key: bool,
-    budget_usd: f64,
-    month_spent_usd: f64,
-}
-
-fn status(state: &AppState, agent: &AgentState) -> AgentStatus {
-    let ledger = Ledger::new(&state.paths.root);
-    let now = text::now_iso();
-    let month = now.get(..7).unwrap_or("");
-    let preset = crate::gateway::presets::load(state);
-    let pick = preset.pick(crate::gateway::presets::Slot::Chat);
-    AgentStatus {
-        mock: !use_real_model(),
-        has_key: match crate::gateway::keys::key_of(pick.model.provider) {
-            None => true,
-            Some(secret::ApiKey::Anthropic) => agent.secret.known_present(setting(state, KEY_SAVED).as_deref() == Some("1")),
-            Some(k) => setting(state, crate::gateway::keys::key_saved_setting(k)).as_deref() == Some("1") || std::env::var_os(secret::KEY_FILE_ENV).is_some_and(|v| !v.is_empty()),
-        },
-        budget_usd: budget(state),
-        month_spent_usd: ledger.month_total(month).unwrap_or(0.0),
-    }
-}
-
 #[tauri::command(async)]
-pub fn agent_status(state: State<AppState>, agent: State<AgentState>) -> AgentStatus {
-    status(&state, &agent)
-}
-
-#[tauri::command(async)]
-pub fn agent_budget_set(state: State<AppState>, agent: State<AgentState>, usd: f64) -> Result<AgentStatus, String> {
+pub fn agent_budget_set(state: State<AppState>, usd: f64) -> Result<(), String> {
     if !usd.is_finite() || !(usage::MIN_BUDGET_USD..=usage::MAX_BUDGET_USD).contains(&usd) {
         return Err(format!("月度上限要在 ${:.0} 到 ${:.0} 之间。", usage::MIN_BUDGET_USD, usage::MAX_BUDGET_USD));
     }
     let v = format!("{:.2}", usd);
-    state.with_db(|c| crate::metadata::put_setting(c, BUDGET_KEY, Some(&v)))?;
-    Ok(status(&state, &agent))
+    state.with_db(|c| crate::metadata::put_setting(c, BUDGET_KEY, Some(&v)))
 }
 
 pub fn manage(app: &crate::App) {

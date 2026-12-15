@@ -308,7 +308,7 @@ pub fn label_of(table: &[(&str, &str)], key: &str) -> String {
 
 /// 要求条目的 JSON Schema（给工具定义用）
 pub fn requirement_item_schema() -> Value {
-    let targets: Vec<&str> = TARGETS.iter().map(|t| t.0).collect();
+    let targets: Vec<&str> = TARGETS.iter().map(|t| t.0).chain(["normal", "heading 1", "heading 2", "heading 3", "heading 4"]).collect();
     let props: Vec<&str> = PROPS.iter().map(|p| p.0).collect();
     json!({
         "type": "object",
@@ -343,7 +343,7 @@ pub fn requirement_item_schema() -> Value {
                     "properties": {
                         "target": { "type": "string", "enum": targets },
                         "prop": { "type": "string", "enum": props },
-                        "value": { "type": "string" }
+                        "value": { "description": "字符串或数字。长度带单位，字号和段距可写磅数。" }
                     }
                 }
             },
@@ -353,8 +353,8 @@ pub fn requirement_item_schema() -> Value {
                 "required": ["kind", "min", "max"],
                 "properties": {
                     "kind": { "type": "string", "enum": ["none", "abstract_zh_chars", "keywords_count", "references_count", "caption_by_chapter"] },
-                    "min": { "type": "string" },
-                    "max": { "type": "string" }
+                    "min": { "description": "下限，数值或字符串。" },
+                    "max": { "description": "上限，数值或字符串。" }
                 }
             }
         }
@@ -363,7 +363,7 @@ pub fn requirement_item_schema() -> Value {
 
 /// 设置项的 JSON Schema（给 `set` 动作和工具定义用）
 pub fn setting_item_schema() -> Value {
-    let targets: Vec<&str> = TARGETS.iter().map(|t| t.0).collect();
+    let targets: Vec<&str> = TARGETS.iter().map(|t| t.0).chain(["normal", "heading 1", "heading 2", "heading 3", "heading 4"]).collect();
     let props: Vec<&str> = PROPS.iter().map(|p| p.0).collect();
     json!({
         "type": "object",
@@ -372,7 +372,7 @@ pub fn setting_item_schema() -> Value {
         "properties": {
             "target": { "type": "string", "enum": targets },
             "prop": { "type": "string", "enum": props },
-            "value": { "type": "string" }
+            "value": { "description": "字符串或数字。长度带单位，字号和段距可写磅数。" }
         }
     })
 }
@@ -393,7 +393,17 @@ pub struct RawSource {
 pub struct RawSetting {
     pub target: String,
     pub prop: String,
+    #[serde(deserialize_with = "setting_value")]
     pub value: String,
+}
+
+fn setting_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    match Value::deserialize(d)? {
+        Value::String(s) => Ok(s),
+        Value::Number(n) => Ok(n.to_string()),
+        Value::Bool(b) => Ok(b.to_string()),
+        value => Err(serde::de::Error::custom(format!("值须写字符串、数字或 true/false，收到 {value}"))),
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -401,9 +411,9 @@ pub struct RawSetting {
 pub struct RawCheck {
     #[serde(default)]
     pub kind: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "setting_value")]
     pub min: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "setting_value")]
     pub max: String,
 }
 
@@ -450,7 +460,7 @@ pub fn quote_found(docs: &[SourceDoc], doc: &str, quote: &str) -> bool {
 
 fn number(s: &str) -> Option<f64> {
     let t = s.trim();
-    if t.is_empty() { None } else { t.parse::<f64>().ok().filter(|v| v.is_finite()) }
+    if t.is_empty() { None } else { t.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0) }
 }
 
 /// 核对模型交来的要求清单：逐条核对摘录、设置值、编号和检查项。
@@ -489,6 +499,9 @@ pub fn validate_requirements(raw: Vec<RawRequirement>, docs: &[SourceDoc]) -> Re
             }
             sources.push(Source { doc, section, quote, verified: true });
         }
+        if r.certainty == Certainty::Unspecified && r.handling == Handling::Auto {
+            errors.push(format!("{id} 的 certainty=unspecified 不能用 handling=auto，请用 keep。"));
+        }
         if r.handling != Handling::Auto && !r.settings.is_empty() {
             errors.push(format!("{id} 处理方式是「{}」，不能带 settings。", r.handling.label()));
         }
@@ -497,11 +510,12 @@ pub fn validate_requirements(raw: Vec<RawRequirement>, docs: &[SourceDoc]) -> Re
         }
         let mut settings = Vec::new();
         for s in r.settings {
+            let target = target_key(&s.target);
             let val = s.value.trim().to_string();
             if let Err(e) = parse_setting(&s.target, &s.prop, &val) {
                 errors.push(format!("{id} 的设置「{} · {} = {val}」不对：{e}", label_of(TARGETS, &s.target), label_of(PROPS, &s.prop)));
             }
-            settings.push(Setting { target: s.target, prop: s.prop, value: val, error: None });
+            settings.push(Setting { target, prop: s.prop, value: val, error: None });
         }
         let check = match r.check {
             None => None,
@@ -512,7 +526,19 @@ pub fn validate_requirements(raw: Vec<RawRequirement>, docs: &[SourceDoc]) -> Re
                         errors.push(format!("{id} 不认识检查项「{k}」。"));
                         None
                     }
-                    Ok(kind) => Some(CheckSpec { kind, min: number(&c.min), max: number(&c.max) }),
+                    Ok(kind) => {
+                        let min = number(&c.min);
+                        let max = number(&c.max);
+                        for (field, raw, parsed) in [("min", &c.min, min), ("max", &c.max, max)] {
+                            if !raw.trim().is_empty() && parsed.is_none() {
+                                errors.push(format!("{id} 的 check.{field}「{raw}」须为非负数字。"));
+                            }
+                        }
+                        if matches!((min, max), (Some(a), Some(b)) if a > b) {
+                            errors.push(format!("{id} 的 check.min 大于 check.max。"));
+                        }
+                        Some(CheckSpec { kind, min, max })
+                    }
                 },
                 k => {
                     errors.push(format!("{id} 不是「检查」却写了 check.kind = {k}。"));
@@ -564,7 +590,7 @@ const SIZES: &[(&str, f64)] = &[
 /// 「30mm」「2.5 cm」「20磅」→（数值，单位）。单位：mm / cm / pt
 fn quantity(s: &str) -> Option<(f64, &'static str)> {
     let t = s.trim().to_lowercase().replace(' ', "");
-    for (suffix, unit) in [("mm", "mm"), ("毫米", "mm"), ("cm", "cm"), ("厘米", "cm"), ("pt", "pt"), ("磅", "pt")] {
+    for (suffix, unit) in [("mm", "mm"), ("毫米", "mm"), ("cm", "cm"), ("厘米", "cm"), ("pt", "pt"), ("磅", "pt"), ("inch", "in"), ("in", "in"), ("英寸", "in")] {
         if let Some(n) = t.strip_suffix(suffix) {
             return n.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).map(|v| (v, unit));
         }
@@ -576,8 +602,9 @@ fn length_cm(s: &str) -> Result<f64, String> {
     match quantity(s) {
         Some((v, "mm")) => Ok(v / 10.0),
         Some((v, "cm")) => Ok(v),
+        Some((v, "in")) => Ok(v * 2.54),
         Some((v, _)) => Ok(v * 2.54 / 72.0),
-        None => Err("长度要带单位，如 30mm、2.5cm".into()),
+        None => Err("长度要带单位，如 30mm、2.5cm、1in".into()),
     }
     .and_then(|cm| if cm <= 20.0 { Ok((cm * 1000.0_f64).round() / 1000.0) } else { Err("长度超出页面".into()) })
 }
@@ -586,6 +613,7 @@ fn points(s: &str) -> Result<f64, String> {
     match quantity(s) {
         Some((v, "pt")) => Ok(v),
         Some((v, "mm")) => Ok(v * 72.0 / 25.4),
+        Some((v, "in")) => Ok(v * 72.0),
         Some((v, _)) => Ok(v * 72.0 / 2.54),
         None => s.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).ok_or_else(|| "要写磅值，如 20pt".to_string()),
     }
@@ -652,12 +680,25 @@ impl Parsed {
     }
 }
 
-pub fn parse_setting(target: &str, prop: &str, value: &str) -> Result<Parsed, String> {
-    if !TARGETS.iter().any(|t| t.0 == target) {
-        return Err(format!("不认识的对象 {target}"));
+/// 规范允许使用计划里的同义角色名。
+pub(super) fn target_key(target: &str) -> String {
+    let key = target.trim().to_ascii_lowercase();
+    match key.as_str() {
+        "normal" => "body".into(),
+        "heading 1" | "heading 2" | "heading 3" | "heading 4" => key.replace(' ', ""),
+        _ => key,
     }
-    if !props_of(target).contains(&prop) {
-        return Err(format!("「{}」没有「{}」这个属性", label_of(TARGETS, target), label_of(PROPS, prop)));
+}
+
+pub fn parse_setting(target: &str, prop: &str, value: &str) -> Result<Parsed, String> {
+    let key = target_key(target);
+    let target = key.as_str();
+    if !TARGETS.iter().any(|t| t.0 == target) {
+        return Err(format!("target「{target}」不认识。可选：{}", TARGETS.iter().map(|t| t.0).collect::<Vec<_>>().join("、")));
+    }
+    let allowed = props_of(target);
+    if !allowed.contains(&prop) {
+        return Err(format!("target「{target}」的 prop「{prop}」不认识。可选：{}", allowed.join("、")));
     }
     let v = value.trim();
     let one_of = |table: &[(&str, &[&str])], hint: &str| -> Result<Parsed, String> {
@@ -681,13 +722,7 @@ pub fn parse_setting(target: &str, prop: &str, value: &str) -> Result<Parsed, St
         "duplex_from_pages" => v.trim_end_matches('页').trim().parse::<f64>().ok().filter(|x| (1.0..=2000.0).contains(x) && x.fract() == 0.0).map(Parsed::Number).ok_or_else(|| "写页数，如 30".to_string()),
         "format" => one_of(&[("circled", &["circled", "带圈数字", "①②③", "圈码"]), ("decimal", &["decimal", "阿拉伯数字"])], "脚注编号形式只能是 circled（①②③）/ decimal"),
         "restart" => one_of(&[("each_page", &["each_page", "每页"]), ("each_section", &["each_section", "每节"]), ("continuous", &["continuous", "连续"])], "脚注重新编号只能是 each_page / each_section / continuous"),
-        "paper" => {
-            if v.eq_ignore_ascii_case("a4") {
-                Ok(Parsed::Text("A4".into()))
-            } else {
-                Err("目前只支持 A4".into())
-            }
-        }
+        "paper" => one_of(&[("A4", &["a4"]), ("Letter", &["letter"]), ("Legal", &["legal"])], "纸张可选 A4、Letter、Legal"),
         "margin_top" | "margin_bottom" | "margin_left" | "margin_right" | "gutter" | "header_distance" | "footer_distance" => length_cm(v).map(Parsed::Number),
         "font_east_asia" | "font_latin" => {
             if v.is_empty() || v.chars().count() > 40 {
@@ -708,6 +743,9 @@ pub fn parse_setting(target: &str, prop: &str, value: &str) -> Result<Parsed, St
             _ => Err("对齐只能是 left / center / right / both".into()),
         },
         "line_spacing" => v.trim_end_matches('倍').parse::<f64>().ok().filter(|x| (0.5..=5.0).contains(x)).map(Parsed::Number).ok_or_else(|| "行距倍数写成 1.5 这样".to_string()),
+        "space_before" | "space_after" if v.ends_with('行') || v.to_ascii_lowercase().ends_with("line") || v.to_ascii_lowercase().ends_with("lines") => {
+            Err("段前段后不收行，请写磅：按所在样式的行距折算，如 0.5 行 × 20 磅写 10pt".into())
+        }
         "line_spacing_exact" | "space_before" | "space_after" => points(v).map(Parsed::Number),
         "first_line_indent" => v.trim_end_matches("字符").trim().parse::<f64>().ok().filter(|x| (0.0..=10.0).contains(x)).map(Parsed::Number).ok_or_else(|| "首行缩进写字符数，如 2".to_string()),
         _ => Err(format!("不认识的属性 {prop}")),
@@ -784,7 +822,7 @@ fn put(spec: &mut Spec, target: &str, prop: &str, v: &Parsed) {
     if target == "page" {
         let p = &mut spec.page;
         match prop {
-            "paper" => p.paper = text,
+            "paper" => p.paper = text.filter(|t| t == "A4"),
             "margin_top" => p.margins_cm.top = num,
             "margin_bottom" => p.margins_cm.bottom = num,
             "margin_left" => p.margins_cm.left = num,
@@ -885,10 +923,10 @@ fn slot(prop: &str) -> &str {
 }
 
 const WHY_INDENT: &str = "正文有首行缩进，这类段落不该跟着缩进";
-const WHY_SPACE: &str = "规范没规定；清掉手动的段间距后要有确定的值";
+const WHY_SPACE: &str = "规范未指定时的样式段距";
 const WHY_FOLLOW: &str = "规范没单独规定，随正文";
 const WHY_COLOR: &str = "Word 自带的标题样式常带颜色";
-const WHY_ALIGN: &str = "规范没规定；清掉手动对齐后按论文惯例";
+const WHY_ALIGN: &str = "规范未指定时的样式对齐";
 const WHY_FIGURE: &str = "固定行距会把图片裁掉，图片所在段落用单倍行距";
 
 fn get(ts: &TextStyle, prop: &str) -> Option<Parsed> {
@@ -989,7 +1027,7 @@ pub fn assemble(name: &str, requirements: &[Requirement]) -> Assembled {
     };
     let mut chosen: BTreeMap<(String, String), (Parsed, String, Certainty, String)> = BTreeMap::new();
     let mut problems = Vec::new();
-    for r in requirements.iter().filter(|r| r.enabled && r.handling == Handling::Auto) {
+    for r in requirements.iter().filter(|r| r.enabled && r.handling == Handling::Auto && r.certainty != Certainty::Unspecified) {
         for s in &r.settings {
             let parsed = match parse_setting(&s.target, &s.prop, &s.value) {
                 Ok(p) => p,
@@ -998,7 +1036,7 @@ pub fn assemble(name: &str, requirements: &[Requirement]) -> Assembled {
                     continue;
                 }
             };
-            let key = (s.target.clone(), slot(&s.prop).to_string());
+            let key = (target_key(&s.target), slot(&s.prop).to_string());
             let existing = chosen.get(&key).map(|(old, by, cert, _)| (old.clone(), by.clone(), *cert));
             match existing {
                 Some((old, _, _)) if old == parsed => {}

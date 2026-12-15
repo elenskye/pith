@@ -10,7 +10,7 @@ import { useUi } from "@/shared/ui";
 // 钥匙串是常态，不写；只标两种少见的
 const PLACE: Record<string, string> = { keychain: "", memory: "临时", file: "文件" };
 
-/** 三页共用：读状态、换掉缓存（对话和排版也跟着刷新） */
+/** 三页共用：读状态、换掉缓存（对话也跟着刷新） */
 export function useModelStatus() {
   const qc = useQueryClient();
   const status = useQuery({ queryKey: ["modelStatus"], queryFn: api.modelStatus, staleTime: 0 });
@@ -18,7 +18,6 @@ export function useModelStatus() {
     qc.setQueryData(["modelStatus"], s);
     void qc.invalidateQueries({ queryKey: ["chat"] });
     void qc.invalidateQueries({ queryKey: ["chatContext"] });
-    void qc.invalidateQueries({ queryKey: ["agentStatus"] });
   };
   return { status, put };
 }

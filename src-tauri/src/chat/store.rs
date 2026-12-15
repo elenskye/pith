@@ -506,12 +506,6 @@ pub fn preset_of(c: &Connection, uid: &str) -> Result<Option<String>, String> {
     c.query_row("SELECT preset FROM conversations WHERE uid = ?1", [uid], |r| r.get(0)).optional().map_err(err)?.ok_or_else(|| "这段对话不存在了。".to_string())
 }
 
-/// 对话开始时还没跑技能（先确认计划），跑起来以后连上
-pub fn link(c: &Connection, uid: &str, skill: &str, ref_uid: &str, now: &str) -> Result<(), String> {
-    let n = c.execute("UPDATE conversations SET skill = ?2, ref_uid = ?3, updated_at = ?4 WHERE uid = ?1", params![uid, skill, ref_uid, now]).map_err(err)?;
-    if n == 0 { Err("这段对话不存在了。".into()) } else { Ok(()) }
-}
-
 pub fn rename(c: &Connection, uid: &str, title: &str) -> Result<(), String> {
     let n = c.execute("UPDATE conversations SET title = ?2 WHERE uid = ?1", params![uid, title_of(title)]).map_err(err)?;
     if n == 0 { Err("这段对话不存在了。".into()) } else { Ok(()) }
