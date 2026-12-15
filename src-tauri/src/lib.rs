@@ -117,6 +117,9 @@ impl AppState {
             // 3.0.0：Studio 的骨架（站主的文件都在那里）
             studio::on_startup(&conn, &paths.root);
             studio::seed_skills(&conn, &paths.root);
+            if let Err(e) = reports::templates::ensure_native(&studio::resolve(&conn, &paths.root)) {
+                eprintln!("{e}");
+            }
             if existed {
                 // 尽力而为：自动备份失败不挡启动，设置页能看到备份列表。
                 // 3.0.0 起备份之后不再清附件文件：清库以后数据目录里的旧文件原地不动（附件的规矩重想之前）

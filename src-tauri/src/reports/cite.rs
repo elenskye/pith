@@ -101,7 +101,14 @@ impl<'a> Bibliography<'a> {
                 }
             }
             self.count += 1;
-            replace(start..range.start + found.end(), render(&numbered));
+            // 中文后面写引用时顺手空的一格不要（「设计 [@a]」排成「设计[1]」）；西文后面的空格留着
+            let before = md[range.start..start].trim_end_matches(' ');
+            let from = if before.chars().next_back().is_some_and(|c| !c.is_ascii()) {
+                range.start + before.len()
+            } else {
+                start
+            };
+            replace(from..range.start + found.end(), render(&numbered));
         }
     }
 

@@ -74,7 +74,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                 .iter()
                 .filter(is_pith)
                 .count(),
-            17
+            18
         );
         assert_eq!(
             request(&mut client, "tools/call", json!({"name":"pith_search","arguments":{"q":"抽样"}}))["result"]["isError"],
@@ -119,7 +119,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         let reply = request(&mut client, "tools/list", json!({}));
         let tools = reply["result"]["tools"].as_array().unwrap();
         // 外部各家默认看不到改导图的改动单（3.2.0 第 8 期）
-        assert_eq!(tools.iter().filter(is_pith).count(), 17);
+        assert_eq!(tools.iter().filter(is_pith).count(), 18);
         assert!(!tools.iter().any(|t| t["name"] == "pith_map_patch"));
         let shown = manifest().iter().filter(|s| s.name != "pith_map_patch");
         for (tool, spec) in tools.iter().filter(is_pith).zip(shown) {
@@ -138,7 +138,8 @@ fn stdio_session_lists_calls_and_refreshes_access() {
                     "pith_merge_notes",
                     "pith_supersede",
                     "pith_map_edit",
-                    "pith_report_typeset"
+                    "pith_report_typeset",
+                    "pith_report_templates"
                 ]
                 .contains(&spec.name.as_str())
             );
@@ -193,7 +194,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         gui.with_db(|c| {
             // pith_map_read 多调了一次：给 pith_map_edit 的样例取 rev
             let sql = "SELECT count(*) FROM tool_calls WHERE family = 'claude' AND calls = CASE tool WHEN 'pith_map_read' THEN 2 ELSE 1 END AND last_at IS NOT NULL";
-            assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 17);
+            assert_eq!(c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap(), 18);
             Ok(())
         }).unwrap();
 
@@ -259,7 +260,7 @@ fn stdio_session_lists_calls_and_refreshes_access() {
         );
         let list = request(&mut client, "tools/list", json!({}));
         let list = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.iter().filter(is_pith).count(), 16);
+        assert_eq!(list.iter().filter(is_pith).count(), 17);
         assert!(list.iter().all(|tool| tool["name"] != "pith_save_note"));
         let off = request(
             &mut client,

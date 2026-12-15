@@ -6,6 +6,7 @@
 //! - `xml`：engine-word 的 XML 树，加上写入前去掉 XML 不允许的字符
 
 pub mod cite;
+pub mod report;
 pub mod template;
 pub mod vba;
 pub mod xml;

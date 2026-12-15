@@ -111,6 +111,11 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         include_str!("specs/pith_report_typeset.json"),
         reports::typeset,
     ),
+    (
+        "pith_report_templates",
+        include_str!("specs/pith_report_templates.json"),
+        reports::templates,
+    ),
 ];
 
 pub(crate) fn manifest() -> &'static [ToolSpec] {

@@ -23,8 +23,6 @@ pub(super) const REFERENCES: &str = "参考文献.md";
 pub(super) struct Manuscript {
     pub(super) doc: Doc,
     pub(super) title: String,
-    // 封面排版会用到这些字段。
-    #[allow(dead_code)]
     pub(super) fields: BTreeMap<String, String>,
     pub(super) citations: usize,
     pub(super) notices: Vec<String>,
@@ -212,9 +210,16 @@ pub(super) fn manuscript(
 ) -> Manuscript {
     let outline_md = read_optional(root, OUTLINE, "layout", problems);
     let (mut fields, sections) = outline(root, outline_md.as_deref(), problems);
-    let chinese_title = fields.remove("题目");
-    let title = fields.remove("title").filter(|s| !s.trim().is_empty())
-        .or_else(|| chinese_title.filter(|s| !s.trim().is_empty())).unwrap_or_else(|| name.into());
+    let title = fields.get("title").filter(|s| !s.trim().is_empty())
+        .or_else(|| fields.get("题目").filter(|s| !s.trim().is_empty())).cloned();
+    if let Some(title) = &title {
+        for key in ["题目", "title"] {
+            if fields.get(key).is_none_or(|s| s.trim().is_empty()) {
+                fields.insert(key.into(), title.clone());
+            }
+        }
+    }
+    let title = title.unwrap_or_else(|| name.into());
     let refs_md = read_optional(root, REFERENCES, "cite", problems);
     let mut bib = Bibliography::read(refs_md.as_deref(), problems);
     let sup = props.get("PithCite").is_some_and(|s| s == "sup");

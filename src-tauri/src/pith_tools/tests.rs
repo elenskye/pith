@@ -74,6 +74,7 @@ fn family_names_and_slugs() {
 pub(super) fn example_data(state: &AppState) {
     let studio = state.studio();
     crate::reports::tests::example_report(&studio);
+    fs::copy(studio.skills().join("pith-thesis/毕业论文.dotx"), studio.projects().join("论文.dotx")).unwrap();
     for (id, claim) in [(FIRST, "分层抽样"), (SECOND, "简单抽样")] {
         fs::write(studio.notes().join(format!("{claim}.md")), format!(
             "---\nid: {id}\nclaim: {claim}\nconfidence: 高\ncreated: \"{NOW}\"\nedits: 1\n---\n## 结论\n抽样方法。\n## 依据\n试访记录。"
@@ -159,6 +160,33 @@ fn report_typeset_returns_new_file_or_all_problems() {
     assert_eq!(issues[0]["kind"], "heading");
     assert_eq!(issues[1]["kind"], "cite");
     assert!(!dir.join("抽样报告-v2.docx").exists());
+}
+
+#[test]
+fn report_templates_tools_list_derive_and_reject_native_skill_writes() {
+    let (_dir, state) = fixture("pith-report-templates", Mode::Off);
+    let studio = state.studio();
+    let ctx = context(&state);
+    let listed = call("pith_report_templates", &json!({}), &ctx).unwrap();
+    assert!(listed.text.contains("| 毕业论文 | 原生 | 1 |"));
+    assert_eq!(listed.data["templates"].as_array().unwrap().len(), 2);
+    let source = studio.projects().join("论文.dotx");
+    fs::copy(studio.skills().join("pith-thesis/毕业论文.dotx"), &source).unwrap();
+    let out = call("pith_report_templates", &json!({
+        "action": "derive", "base": "毕业论文", "name": "毕业论文-示例", "source": "Projects/论文.dotx"
+    }), &ctx).unwrap();
+    assert_eq!(out.data["path"], "Skills/pith-thesis/毕业论文-示例.dotx");
+    assert!(studio.root.join(out.data["path"].as_str().unwrap()).is_file());
+
+    for native_skill in ["pith-thesis", "pith-survey"] {
+        let body = format!("---\nname: {native_skill}\n---\n改过的正文。");
+        let error = call("pith_save_skill", &json!({"name": native_skill, "body": body}), &ctx).unwrap_err();
+        assert_eq!(error.kind, "rejected");
+        assert_eq!(error.message, "原生模板的技能改不了。");
+        assert_eq!(crate::chat::handbook::save_user(&state.paths.root, &studio, native_skill, &body).unwrap_err(), error.message);
+        assert_eq!(crate::chat::handbook::set_icon(&state.paths.root, &studio, native_skill, "book").unwrap_err(), error.message);
+        assert_eq!(crate::chat::handbook::delete_user(&state, native_skill).unwrap_err(), error.message);
+    }
 }
 
 #[test]
@@ -714,7 +742,8 @@ fn skills_list_and_read_only_real_files() {
 
     let skills = call("pith_skills", &json!({}), &ctx).unwrap();
     let list = skills.data["skills"].as_array().unwrap();
-    assert_eq!(list.len(), 4);
+    // 原生报告模板的两个技能启动时就种好了
+    assert_eq!(list.len(), 6);
     assert_eq!(list[0]["name"], "pith-curate");
     assert_eq!(list[0]["title"], "整理脉");
     assert!(
@@ -726,7 +755,9 @@ fn skills_list_and_read_only_real_files() {
     assert_eq!(list[0]["path"], "Skills/pith-curate/SKILL.md");
     assert_eq!(list[1]["name"], "pith-maps");
     assert_eq!(list[2]["name"], "pith-scripts");
-    assert_eq!(list[3]["name"], "z-at-limit");
+    assert_eq!(list[3]["name"], "pith-survey");
+    assert_eq!(list[4]["name"], "pith-thesis");
+    assert_eq!(list[5]["name"], "z-at-limit");
     for item in list {
         let read = call("pith_skills", &json!({"name":item["name"]}), &ctx).unwrap();
         assert_eq!(read.data["path"], item["path"]);

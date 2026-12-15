@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use engine_word::{Document, images, package::Package};
 
 use super::*;
@@ -138,8 +140,9 @@ fn reports_read_back_order_citations_and_picture() {
     let appendix = lines.iter().rposition(|&line| line == "附章").unwrap();
     assert!(toc < later && later < refs && refs < appendix);
     assert_eq!(&lines[refs + 1..refs + 5], ["[1] 著录乙", "[2] 著录甲", "[3] 著录丙", "[4] 著录丁"]);
-    position("先引 [1,2]，再定位 [2]12。");
-    position("再引 [3]，合引 [1-3]。");
+    // 中文后面的空格吞掉（加粗里的引用前面那格在加粗外，留着）
+    position("先引 [1,2]，再定位[2]12。");
+    position("再引[3]，合引[1-3]。");
     position("行内 [@x]。");
     position("[@x]");
     position("图一 取样示意");
@@ -231,4 +234,170 @@ fn reports_reject_inline_corrupt_and_external_images() {
     assert!(issues.iter().all(|p| p.kind == "image"));
     assert_eq!(issues.iter().map(|p| p.message.as_str()).collect::<Vec<_>>(), messages);
     no_output(&dir);
+}
+
+#[test]
+fn reports_restore_native_templates_and_leave_other_files() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let (tmp, studio, _) = fixture("reports-seed");
+    templates::ensure_native(&studio).unwrap();
+    let skills = studio.skills();
+    for (name, folder, _) in templates::NATIVE {
+        let path = skills.join(folder).join(format!("{name}.dotx"));
+        assert_eq!(fs::read(&path).unwrap(), pith_word::report::templates::native(name).unwrap());
+        for file in [path, skills.join(folder).join("SKILL.md")] {
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o444);
+        }
+    }
+    let dir = skills.join("pith-thesis");
+    let thesis = dir.join("毕业论文.dotx");
+    let skill = dir.join("SKILL.md");
+    let expected_skill = fs::read(&skill).unwrap();
+    let other = dir.join("毕业论文-旧版.dotx");
+    fs::write(&other, "派生模板的字节").unwrap();
+    fs::set_permissions(&thesis, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(&thesis, "改坏了").unwrap();
+    fs::remove_file(&skill).unwrap();
+    templates::ensure_native(&studio).unwrap();
+    assert_eq!(fs::read(&thesis).unwrap(), pith_word::report::templates::native("毕业论文").unwrap());
+    assert_eq!(fs::read(&skill).unwrap(), expected_skill);
+    for file in [&thesis, &skill] {
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o444);
+    }
+    assert_eq!(fs::read_to_string(&other).unwrap(), "派生模板的字节");
+    assert!(templates::list(&studio).iter().any(|info| info.name == "毕业论文-旧版" && info.broken));
+
+    fs::remove_file(&skill).unwrap();
+    let outside = tmp.join("SKILL.md");
+    fs::write(&outside, "外部文件").unwrap();
+    symlink(&outside, &skill).unwrap();
+    assert!(templates::ensure_native(&studio).is_err());
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "外部文件");
+    assert!(skill.symlink_metadata().unwrap().is_symlink());
+}
+
+#[test]
+fn reports_derive_records_base_and_warns_after_upgrade() {
+    use std::os::unix::fs::symlink;
+
+    let (_tmp, studio, _) = fixture("reports-derive");
+    fs::create_dir(studio.projects()).unwrap();
+    let source = Path::new("Projects/样式.docx");
+    let bytes = create::docx(&Doc::default(), &create::Options::default()).unwrap().bytes;
+    fs::write(studio.root.join(source), &bytes).unwrap();
+    assert!(templates::derive(&studio, "毕业论文", "自定义", source).is_err());
+    assert!(templates::derive(&studio, "未知", "未知-学校", source).is_err());
+    assert!(templates::derive(&studio, "毕业论文", "毕业论文-学校", &studio.root.join(source)).is_err());
+    let link = Path::new("Projects/链接.docx");
+    symlink(studio.root.join(source), studio.root.join(link)).unwrap();
+    assert!(templates::derive(&studio, "毕业论文", "毕业论文-学校", link).is_err());
+
+    let another = studio.skills().join("test-skill/毕业论文-校名.dotx");
+    fs::write(&another, "已有同名").unwrap();
+    assert!(templates::derive(&studio, "毕业论文", "毕业论文-校名", source).unwrap_err().contains("已经有"));
+    assert_eq!(fs::read_to_string(&another).unwrap(), "已有同名");
+    let name = "毕业论文-示例";
+    let derived = templates::derive(&studio, "毕业论文", name, source).unwrap();
+    let path = studio.skills().join(&derived.folder).join(format!("{name}.dotx"));
+    let converted = fs::read(path).unwrap();
+    assert_eq!(fs::read(studio.root.join(source)).unwrap(), bytes);
+    assert!(templates::derive(&studio, "毕业论文", name, source).is_err());
+    let props = templates::template_props(&converted);
+    assert_eq!(&props["PithCite"], "sup");
+    assert_eq!(&props["PithTitle"], "no");
+    assert!(!props.contains_key("PithTemplate") && !props.contains_key("PithVersion"));
+    let pkg = Package::read(&converted).unwrap();
+    assert!(pkg.get_str("[Content_Types].xml").unwrap().contains(pith_word::report::templates::TEMPLATE_MAIN));
+    let list = templates::list(&studio);
+    let info = list.iter().find(|info| info.name == name).unwrap();
+    assert_eq!(info.base.as_deref(), Some("毕业论文"));
+    assert_eq!(info.base_version, Some(1));
+    assert!(!info.native && !info.outdated && !info.broken);
+    let mut natives = templates::NATIVE;
+    natives[0].2 = 2;
+    let list = templates::list_with_versions(&studio, &natives);
+    assert!(list.iter().any(|info| info.name == name && info.outdated));
+    let out = typeset_with_versions(&studio, NAME, name, &Cancel::new(), &natives).unwrap();
+    assert_eq!(out.notices, ["毕业论文-示例 派生自 毕业论文 第 1 版，原生已到第 2 版"]);
+}
+
+fn sample_drafts(studio: &Studio, student_id: Option<&str>) {
+    let thesis = studio.root.join("Reports/毕业论文样本");
+    fs::create_dir_all(thesis.join("images")).unwrap();
+    let student = student_id.map_or(String::new(), |id| format!("学号: '{id}'\n"));
+    fs::write(thesis.join("大纲.md"), format!("---\n题目: 社区阅读空间的使用研究\n英文题目: Use of Community Reading Spaces\n学校: 示例大学\n学位: 硕士\n作者: 林青\n{student}学院: 人文学院\n专业: 图书情报\n导师: 周宁\n日期: 2026年12月\n---\n- [摘要](摘要.md)\n- [Abstract](Abstract.md)\n- 目录\n- [第1章 绪论](01.md)\n- [第2章 观察结果](02.md)\n- [参考文献](参考文献.md)\n- [致谢](致谢.md)\n")).unwrap();
+    fs::write(thesis.join("摘要.md"), "# 摘要\n\n本文用虚构的社区阅读空间说明如何设计一项现场观察。结果以时段为单位呈现，供复核记录时使用。\n\n**关键词**：社区阅读空间；现场观察；时段").unwrap();
+    fs::write(thesis.join("Abstract.md"), "# Abstract\n\nThis sample uses a fictional community reading space to demonstrate how to design and report a structured observation study.\n\n**Keywords**: reading space, observation, time slots").unwrap();
+    fs::write(thesis.join("01.md"), "# 第1章 绪论\n\n本文关注同一阅览空间在不同时段的使用差异。观察方案参考了调查方法的分层设计 [@liu]。\n\n## 1.1 记录方法\n\n每隔三十分钟记录一次座席使用情况，另记可能影响客流的活动 [@yuan, 24]。\n\n![图 1-1 分区示意（模拟）](images/zones.png)\n\n### 1.1.1 样本范围\n\n观察覆盖工作日和周末。不同日期采用同一张登记表。").unwrap();
+    fs::write(thesis.join("images/zones.png"), engine_word::samples::png_image(512, 192, Some(3779))).unwrap();
+    fs::write(thesis.join("02.md"), "# 第2章 观察结果\n\n模拟记录中，晚间的阅读区座席使用率高于上午。延长开放时段之前，应补做同一时段的重复观察 [@liu; @sun]。\n\n## 2.1 局限\n\n模拟记录用于演示文档排版，不能据此估计真实客流。").unwrap();
+    fs::write(thesis.join("致谢.md"), "# 致谢\n\n感谢参与模拟观察方案讨论的同学。").unwrap();
+
+    let survey = studio.root.join("Reports/事实调研样本");
+    fs::create_dir_all(&survey).unwrap();
+    fs::write(survey.join("大纲.md"), "---\n题目: 社区借阅点开放时段调研\n---\n- [结论](01.md)\n- [观察记录](02.md)\n- [核实范围](03.md)\n- [参考文献](参考文献.md)\n").unwrap();
+    fs::write(survey.join("01.md"), "# 结论\n\n三处模拟点位的周末开放情况有差异。对外发布时应分别列明各点位的开放时间 [@liu]。").unwrap();
+    fs::write(survey.join("02.md"), "# 观察记录\n\n下表用于演示记录口径，时段取自虚构示例 [@yuan, 24]。\n\n| 点位 | 周六 | 周日 |\n| --- | --- | --- |\n| 东区 | 09:00–17:00 | 09:00–17:00 |\n| 南区 | 10:00–16:00 | 休息 |\n| 北区 | 休息 | 10:00–16:00 |").unwrap();
+    fs::write(survey.join("03.md"), "# 核实范围\n\n时段只用于示范，节假日开放安排需要另查 [@liu; @sun]。").unwrap();
+    for dir in [thesis, survey] {
+        fs::write(dir.join("参考文献.md"), "[@liu] 刘书. 社区图书服务观察方法[M]. 示例出版社, 2024（虚构）.\n\n[@yuan] 袁文. 阅读空间记录手册[M]. 示例出版社, 2025（虚构）.\n\n[@sun] 孙宁. 开放时段与读者使用[J]. 示例期刊, 2026, 4(2): 10–19（虚构）.").unwrap();
+    }
+}
+
+#[test]
+fn reports_typeset_both_native_templates() {
+    let tmp = temp_dir("reports-native");
+    let studio = Studio::new(tmp.join("Studio"));
+    sample_drafts(&studio, None);
+    for (name, _, _) in templates::NATIVE {
+        let out = typeset(&studio, &format!("{name}样本"), name, &Cancel::new()).unwrap();
+        let doc = Document::open(&fs::read(studio.root.join(&out.path)).unwrap()).unwrap();
+        let read = doc.read(&ReadOptions::ALL).unwrap();
+        assert_eq!(out.paragraphs, read.total);
+        assert_eq!(out.citations, 3);
+        let main = doc.package().get_str(doc.main_part()).unwrap();
+        let tree = roxmltree::Document::parse(&main).unwrap();
+        let cited = tree.descendants().find(|n| n.has_tag_name("r") &&
+            n.children().any(|t| t.has_tag_name("t") && t.text() == Some("[1]"))).unwrap();
+        let sup = cited.descendants().any(|n| n.has_tag_name("vertAlign") && n.attribute((engine_word::NS_W, "val")) == Some("superscript"));
+        if name == "毕业论文" {
+            let pos = |text| read.paras.iter().position(|p| p.plain == text).unwrap();
+            assert!(pos("社区阅读空间的使用研究") < pos("作者：林青"));
+            assert!(pos("作者：林青") < pos("原创性声明"));
+            assert!(pos("原创性声明") < pos("摘要"));
+            assert!(pos("摘要") < read.paras.iter().rposition(|p| p.plain == "第1章 绪论").unwrap());
+            assert!(out.notices.iter().any(|s| s == "封面没填：学号"));
+            assert!(sup);
+            let sections: Vec<_> = tree.descendants().filter(|n| n.has_tag_name("sectPr")).collect();
+            assert_eq!(sections.len(), 2);
+            let boundary = sections[0].parent().unwrap().parent().unwrap();
+            assert!(boundary.next_siblings().filter(|n| n.has_tag_name("p")).any(|n| {
+                n.descendants().any(|t| t.has_tag_name("t") && t.text() == Some("摘要"))
+            }));
+            assert!(!sections[0].children().any(|n| matches!(n.tag_name().name(), "headerReference" | "footerReference")));
+        } else {
+            assert_eq!(read.paras[0].plain, "社区借阅点开放时段调研");
+            assert_eq!(read.paras[0].style, "Title");
+            assert_eq!(read.tables.len(), 1);
+            assert!(out.notices.is_empty());
+            assert!(!sup);
+        }
+    }
+}
+
+#[test]
+#[ignore = "手工生成给 Word 验收的两份样稿"]
+fn reports_export_p2_samples() {
+    let tmp = temp_dir("reports-p2-samples");
+    let studio = Studio::new(tmp.join("Studio"));
+    sample_drafts(&studio, Some("2026000123"));
+    let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../local/tmp/p2-samples");
+    fs::create_dir_all(&output).unwrap();
+    for (name, _, _) in templates::NATIVE {
+        let report = format!("{name}样本");
+        let out = typeset(&studio, &report, name, &Cancel::new()).unwrap();
+        assert!(out.notices.is_empty(), "{:?}", out.notices);
+        fs::copy(studio.root.join(out.path), output.join(format!("{report}-v1.docx"))).unwrap();
+    }
 }

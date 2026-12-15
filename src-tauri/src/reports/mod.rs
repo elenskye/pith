@@ -1,15 +1,16 @@
 //! 按章排版报告，Word 每次另存一版。
 mod cite;
 mod layout;
+pub(crate) mod templates;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Cursor, ErrorKind, Read, Write};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use engine_word::{Cancel, create, neutral::Doc};
+use engine_word::{Cancel, Document, Error, create, fill, neutral::Doc, read::ReadOptions};
+use pith_word::report::front::{has_front, prepend_front};
 use serde::Serialize;
 
 use crate::Studio;
@@ -69,19 +70,27 @@ fn report_folder<'a>(studio: &Studio, folder: &'a str) -> Result<(&'a str, PathB
 pub(crate) fn typeset(
     studio: &Studio, folder: &str, template: &str, cancel: &Cancel,
 ) -> Result<Typeset, Rejected> {
+    typeset_with_versions(studio, folder, template, cancel, &templates::NATIVE)
+}
+
+fn typeset_with_versions(
+    studio: &Studio, folder: &str, template: &str, cancel: &Cancel, natives: &[(&str, &str, u32)],
+) -> Result<Typeset, Rejected> {
     let (name, dir) = report_folder(studio, folder)?;
     if template.trim().is_empty() || matches!(template, "." | "..") || template.contains(['/', '\\', '\0']) {
         return Err(Rejected::Invalid);
     }
 
+    templates::ensure_native(studio).map_err(Rejected::Failed)?;
+    let template_name = template;
     let mut problems = Vec::new();
-    let template = load_template(studio, template).map_err(|message| {
+    let template = templates::load(studio, template).map_err(|message| {
         problems.push(Problem::new("", 0, "template", message));
     }).ok();
-    let props = template.as_deref().map(template_props).unwrap_or_default();
+    let props = template.as_deref().map(templates::template_props).unwrap_or_default();
     let mut options = create::Options { template, ..Default::default() };
     let root = dir.canonicalize().map_err(|_| Rejected::Failed("读不了报告文件夹。".into()))?;
-    let layout::Manuscript { mut doc, title, citations, notices, warnings, .. } =
+    let layout::Manuscript { mut doc, title, fields, citations, mut notices, mut warnings } =
         layout::manuscript(&root, name, &props, &mut options.media, &mut problems);
     if props.get("PithTitle").is_none_or(|value| value != "no") {
         doc.title = title;
@@ -117,65 +126,48 @@ pub(crate) fn typeset(
         problems.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
         return Err(Rejected::Problems(problems));
     };
-    let (version, filename) = save(&dir, name, &created.bytes, cancel)?;
+    let mut bytes = created.bytes;
+    let mut paragraphs = created.paragraphs;
+    if let Some(template) = options.template.as_deref().filter(|bytes| has_front(bytes)) {
+        let failed = |e: Error| Rejected::Failed(format!("填不了前置页：{e}"));
+        let template_doc = Document::open(template).map_err(failed)?;
+        let values = fields.into_iter().filter(|(_, value)| !value.trim().is_empty())
+            .map(|(key, value)| (key, value.into())).collect();
+        let args = fill::FillArgs { values: Some(values), missing: fill::Missing::Empty, ..Default::default() };
+        let filled = match fill::apply(&template_doc, &args, cancel) {
+            Ok(filled) => Some(filled),
+            // 手写的前置页也可以没有占位。
+            Err(Error::NotEditable(reason)) if reason.starts_with("模板里没有能填的：") => None,
+            Err(e) => return Err(failed(e)),
+        };
+        let front = if let Some(filled) = &filled {
+            let missing: std::collections::BTreeSet<_> = filled.blanked.iter().map(String::as_str)
+                .chain(filled.unfilled.iter().map(|hit| hit.key.as_str())).collect();
+            if !missing.is_empty() {
+                notices.push(format!("封面没填：{}", missing.into_iter().collect::<Vec<_>>().join("、")));
+            }
+            warnings.extend(filled.warnings.iter().cloned());
+            &filled.bytes
+        } else {
+            template
+        };
+        bytes = prepend_front(&bytes, front).map_err(Rejected::Failed)?;
+        paragraphs = Document::open(&bytes).and_then(|doc| doc.read(&ReadOptions::ALL)).map_err(failed)?.total;
+    }
+    if let Some((base, old, current)) = templates::newer_base(&props, natives) {
+        notices.push(format!("{template_name} 派生自 {base} 第 {old} 版，原生已到第 {current} 版"));
+    }
+    let (version, filename) = save(&dir, name, &bytes, cancel)?;
     Ok(Typeset {
         path: format!("Reports/{name}/{filename}"),
         version,
-        paragraphs: created.paragraphs,
+        paragraphs,
         headings: created.headings,
         pictures: created.pictures,
         citations,
         notices,
         warnings,
     })
-}
-
-fn load_template(studio: &Studio, name: &str) -> Result<Vec<u8>, &'static str> {
-    let skills = studio.skills();
-    if !fs::symlink_metadata(&skills).is_ok_and(|meta| meta.is_dir()) {
-        return Err("找不到排版模板。");
-    }
-    let unreadable = "打不开排版模板。";
-    let mut found = None;
-    for entry in fs::read_dir(skills).map_err(|_| unreadable)? {
-        let entry = entry.map_err(|_| unreadable)?;
-        if !entry.file_type().map_err(|_| unreadable)?.is_dir() {
-            continue;
-        }
-        for file in fs::read_dir(entry.path()).map_err(|_| unreadable)? {
-            let file = file.map_err(|_| unreadable)?;
-            let path = file.path();
-            if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dotx"))
-                && path.file_stem().is_some_and(|stem| stem == name)
-                && file.file_type().map_err(|_| unreadable)?.is_file()
-            {
-                if found.is_some() {
-                    return Err("找到多个同名的排版模板。");
-                }
-                found = Some(path);
-            }
-        }
-    }
-    let path = found.ok_or("找不到排版模板。")?;
-    fs::read(path).map_err(|_| unreadable)
-}
-
-pub(crate) fn template_props(bytes: &[u8]) -> BTreeMap<String, String> {
-    let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(bytes)) else { return BTreeMap::new() };
-    let Ok(mut part) = zip.by_name("docProps/custom.xml") else { return BTreeMap::new() };
-    let mut xml = String::new();
-    if part.read_to_string(&mut xml).is_err() {
-        return BTreeMap::new();
-    }
-    let Ok(tree) = roxmltree::Document::parse(&xml) else { return BTreeMap::new() };
-    const CUSTOM: &str = "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties";
-    const VT: &str = "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes";
-    tree.root_element().children().filter(|node| node.has_tag_name((CUSTOM, "property")))
-        .filter_map(|node| {
-            let name = node.attribute("name")?;
-            let value = node.children().find(|child| child.has_tag_name((VT, "lpwstr")))?;
-            Some((name.into(), value.text().unwrap_or_default().into()))
-        }).collect()
 }
 
 fn newest(dir: &Path, name: &str) -> std::io::Result<Option<(u64, PathBuf)>> {

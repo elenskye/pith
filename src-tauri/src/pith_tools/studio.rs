@@ -59,6 +59,9 @@ pub(super) fn save_note(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
 
 pub(super) fn save_skill(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let name = args["name"].as_str().unwrap();
+    if crate::reports::templates::native_skill(name) {
+        return Err(Failure::Rejected("原生模板的技能改不了。".into()));
+    }
     if name.contains(':') {
         return Err(Failure::Rejected("自带的技能改不了，请复制一份。".into()));
     }

@@ -265,6 +265,9 @@ fn snapped<T>(data: &Path, studio: &Studio, f: impl FnOnce() -> Result<T, String
 
 /// 写一份站主的技能（Studio 的 `Skills/<文件夹>/SKILL.md`）：不写软链接，不写到文件夹外面；先写临时文件再改名
 fn write_user(studio: &Studio, folder: &str, text: &str) -> Result<(), String> {
+    if crate::reports::templates::native_skill(folder) {
+        return Err("原生模板的技能改不了。".into());
+    }
     if folder.is_empty() || folder.contains(['/', '\\']) || folder == "." || folder == ".." {
         return Err("位置不对。".into());
     }
@@ -388,6 +391,9 @@ fn save_user_inner(data: &Path, studio: &Studio, name: &str, body: &str) -> Resu
 
 fn user_edit(studio: &Studio, name: &str, body: &str) -> Result<(String, String), String> {
     let name = name.trim();
+    if crate::reports::templates::native_skill(name) {
+        return Err("原生模板的技能改不了。".into());
+    }
     if plugins::builtin_skills().iter().any(|s| s.name == name) || name.contains(':') {
         return Err("自带的技能改不了：先复制一份。".into());
     }
@@ -467,6 +473,9 @@ pub(crate) fn save_user_logged(data: &Path, studio: &Studio, name: &str, body: &
 pub fn create_user(data: &Path, studio: &Studio, name: &str, body: &str) -> Result<SkillCard, String> {
     let _guard = crate::notes::WriteGuard::take(studio)?;
     let name: String = name.trim().to_lowercase().chars().map(|c| if c == ' ' || c == '_' { '-' } else { c }).collect();
+    if crate::reports::templates::native_skill(&name) {
+        return Err("原生模板的技能改不了。".into());
+    }
     if plugins::user_skills(&studio.skills()).iter().any(|s| s.name == name) {
         return Err(format!("已经有一份叫「{name}」的技能。"));
     }
@@ -476,6 +485,9 @@ pub fn create_user(data: &Path, studio: &Studio, name: &str, body: &str) -> Resu
 
 /// 换站主的一个技能的图标（`---` 头里的 `icon`；空的拿掉，界面给默认的）。正文、别的头照旧
 pub fn set_icon(data: &Path, studio: &Studio, name: &str, icon: &str) -> Result<(), String> {
+    if crate::reports::templates::native_skill(name.trim()) {
+        return Err("原生模板的技能改不了。".into());
+    }
     let icon = icon.trim();
     if !icon.is_empty() && !plugins::SYMBOLS.contains(&icon) {
         return Err(format!("没有「{icon}」这个图标。"));
@@ -506,6 +518,9 @@ pub fn set_icon(data: &Path, studio: &Studio, name: &str, icon: &str) -> Result<
 
 /// 删站主的一个技能：整个文件夹（软链接只删链接）；「自己决定用」里记着的一起拿掉
 pub fn delete_user(state: &AppState, name: &str) -> Result<(), String> {
+    if crate::reports::templates::native_skill(name.trim()) {
+        return Err("原生模板的技能改不了。".into());
+    }
     let studio = state.studio();
     let _guard = crate::notes::WriteGuard::take(&studio)?;
     let class = studio.skills();

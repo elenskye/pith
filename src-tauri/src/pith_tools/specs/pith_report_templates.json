@@ -1,0 +1,41 @@
+{
+  "name": "pith_report_templates",
+  "title": "报告模板",
+  "description": "列出报告模板和过期的派生模板，或登记一份派生模板。",
+  "details": "原生模板「毕业论文」「事实调研」只读。要派生，先复制原生模板到 Studio（如 Projects/ 下），用引擎的 word_style 等 Word 工具在副本上改好页面和样式，再用 derive 登记。source 是 .docx 或 .dotx 相对 Studio 的路径。名字以「<原生模板名>-」开头，横杠后要有名字，最多 60 字，不含斜杠和控制字符。同名模板不能覆盖。",
+  "params": {
+    "type": "object",
+    "properties": {
+      "action": { "type": "string", "enum": ["list", "derive"], "description": "list 列出模板（默认），derive 登记派生模板" },
+      "base": { "type": "string", "description": "derive 用，原生模板名" },
+      "name": { "type": "string", "description": "derive 用，新的派生模板名" },
+      "source": { "type": "string", "description": "derive 用，改好的 Word 文件相对 Studio 的路径" }
+    },
+    "required": []
+  },
+  "result": "list 交回模板名录，含技能文件夹、原生版本、派生来源、过期和损坏标记。derive 交回新模板的相对路径和资料。",
+  "result_schema": {
+    "type": "object",
+    "properties": {
+      "templates": { "type": "array", "items": { "type": "object" } },
+      "path": { "type": "string" },
+      "template": { "type": "object" }
+    },
+    "required": []
+  },
+  "errors": [
+    { "kind": "invalid_args", "message": "工具参数不合规。", "hint": "请核对动作和参数。", "retry": true },
+    { "kind": "rejected", "message": "派生模板未登记。", "hint": "请照原因修正后再试。", "retry": true },
+    { "kind": "failed", "message": "报告模板工具执行失败。", "hint": "请检查 Studio 是否可写。", "retry": false }
+  ],
+  "cost": { "kind": "free" },
+  "confirm": { "kind": "never" },
+  "effects": { "network": false, "writes": "new_bytes" },
+  "examples": [
+    { "args": {}, "expect": { "contains": "毕业论文" } },
+    {
+      "args": { "action": "derive", "base": "毕业论文", "name": "毕业论文-示例大学", "source": "Projects/论文.dotx" },
+      "expect": { "data": { "path": "Skills/pith-thesis/毕业论文-示例大学.dotx" } }
+    }
+  ]
+}
