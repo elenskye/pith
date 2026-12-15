@@ -57,6 +57,13 @@ impl Transport for Fixtures {
 
     fn send(&self, req: &Request, cancel: &Cancel) -> Result<Response, Error> {
         cancel.check().map_err(|_| Error::Cancelled)?;
+        if let Some(resp) = crate::fixtures::api(&req.url, req.body.as_deref()) {
+            let mut r = Response::with(resp.status, resp.content_type, resp.body);
+            for (k, v) in resp.headers {
+                r.headers.push((k.into(), v.into()));
+            }
+            return Ok(r);
+        }
         let path = req.url.split_once("://").map(|(_, rest)| rest).and_then(|rest| rest.find('/').map(|i| &rest[i..])).unwrap_or("/");
         let page = crate::fixtures::page(path, self.round);
         Ok(Response::with(page.status, page.content_type, page.body))

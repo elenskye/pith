@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { GraphNode } from "../shared/ipc.ts";
-import { graphData, keepLight, lightAnimation, replayOrder, visibleGraph } from "./data.ts";
+import { EDGE_NAMES, graphData, keepLight, lightAnimation, replayOrder, visibleGraph } from "./data.ts";
 import { sleepOffset } from "./timing.ts";
 
 const node = (key: string, props: Partial<GraphNode> = {}): GraphNode => ({
@@ -91,4 +91,21 @@ test("refresh keeps a light by key: still-visible hits stay, a vanished center f
   assert.deepEqual(kept?.hits, ["a", "b"]);
   assert.equal(keepLight("gone", ["c", "b"], graph.byKey, adj)?.center.key, "b");
   assert.equal(keepLight("gone", ["c"], graph.byKey, adj), null);
+});
+
+test("paper citation edges preserve direction, label, and source-to-source adjacency", () => {
+  assert.equal(EDGE_NAMES.paper, "论文引用");
+  const graph = graphData({
+    nodes: [node("item:a", { kind: "source", edits: 1, cited: 0 }), node("item:b", { kind: "source", edits: 1, cited: 1 })],
+    edges: [{ from: "item:a", to: "item:b", kind: "paper" }],
+  });
+  assert.equal(graph.edges.length, 1);
+  assert.equal(graph.edges[0].kind, "paper");
+  assert.equal(graph.edges[0].a.key, "item:a");
+  assert.equal(graph.edges[0].b.key, "item:b");
+  assert.deepEqual(graph.adj.get(graph.byKey.get("item:b")!)?.map((n) => [n.node.key, n.edge.kind]), [["item:a", "paper"]]);
+  const kinds = { note: true, chat: true, map: true, report: true, source: true };
+  const visible = visibleGraph(graph, kinds, "", false, Infinity, null, 1);
+  assert.equal(visible.edges.length, 1);
+  assert.equal(visible.edges[0].kind, "paper");
 });

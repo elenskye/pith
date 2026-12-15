@@ -47,6 +47,7 @@ impl Files for MemFiles {
                 hint: String::new(),
                 retry: false,
                 usage: None,
+                extra_usage: Vec::new(),
             })
         }
     }

@@ -1,6 +1,6 @@
 # 数据库结构
 
-列、类型、索引、外键以 `src-tauri/migrations/*.sql` 为准，当前库是第 38 版。这里记录数据位置、表的地图、约定和不变量。migration 的规矩见 `CLAUDE.md` 规则 5，为什么这样存见 `docs/decisions/data.md`。
+列、类型、索引、外键以 `src-tauri/migrations/*.sql` 为准，当前库是第 39 版。这里记录数据位置、表的地图、约定和不变量。migration 的规矩见 `CLAUDE.md` 规则 5，为什么这样存见 `docs/decisions/data.md`。
 
 ## 数据放哪
 
@@ -63,12 +63,12 @@
   - 没动过的图这几个键一个不碰。
 - Pith 自己的在 sheet、主题的 `pith` 字段：画布的 `palette`（`ink` 纸墨 / `branches` 五色枝）、`background`、`compact`、`line`，画布挂的原文 `sources`（脉上原文点的 key：`item:<条目 uid>`、`source:<材料 uid>`，顺序就是界面上的编号 1、2、3）；主题的 `branchColor`、`fill`、`border`（语义色，样式里同时写当时的色值）、附着主题在 Pith 里拖过的位置 `position`、挂的原文编号 `refs`（`["P12", "W3"]`）。
 
-## 表的地图（50 张）
+## 表的地图（51 张）
 
-主库第 38 版共 50 张应用表（不算 SQLite 自己的 `sqlite_*`，`db.rs` 的测试数着）；整库导出剔掉过程表 `import_queue`，是 49 张。
+主库第 39 版共 51 张应用表（不算 SQLite 自己的 `sqlite_*`，`db.rs` 的测试数着）；整库导出剔掉过程表 `import_queue`，是 50 张。
 
 - 文献库：`items`、`item_fields`、`creators`、`item_relations`、`collections`、`collection_items`、`collection_attachments`、`collection_notes`、`tags`、`item_tags`、`attachment_tags`、`note_tags`、`annotation_tags`、`files`、`attachments`、`notes`、`annotations`、`reader_states`、`duplicate_dismissals`、`signatures`
-- 导入、补全、入库、设置：`import_runs`、`metadata_lookups`、`library_watch`、`import_queue`、`field_sources`、`settings`
+- 导入、补全、入库、设置：`import_runs`、`metadata_lookups`、`item_openalex`、`library_watch`、`import_queue`、`field_sources`、`settings`
 - Pith 工具：`tool_access` 按家族和工具保存开关，缺行时免费工具开、计费工具关，外部各家的 `pith_map_patch` 也关（`access.rs` 的 `OPT_IN`）。`tool_calls` 保存同一维度的累计调用次数和最近调用时间。`tool_clients` 按家族保存客户端最近自报的原名、首次和最近连接时间。三表都随库导出和恢复。引擎工具的存放位置见[引擎决定](decisions/engine.md)。
 - 对话：`conversations`、`messages`、`chat_asks`、`chat_evidence`、`chat_summaries`、`prompts`
 - 原文层：`knowledge_bases`、`kb_materials`、`passages`、`kb_files`、`kb_images`、`web_pages`、`web_blocks`、`web_images`
@@ -96,7 +96,7 @@
 - 非 Zotero 来源的字段映射成 Zotero 的名字；映射不到的以「格式:原名」进 `item_fields`（`bibtex:howpublished`、`ris:M3`、`csl:genre`）。`source_meta`（JSON，items、collections、attachments、notes、annotations 都有）装来源里没有对应列的原始数据（Zotero 的 `libraryID`、`version`、`relations`、附件的 `linkMode` 等；BibTeX/RIS/CSL 的 `raw`、`warnings`），增量导入靠它。
 - 附件 `kind`：`stored` / `linked_file`（已复制进 `Library/`，`original_path` 记原位置）/ `linked_url`（无文件）/ `embedded_image`（`note_id` 指向笔记）；`status`：`ok` / `missing`（文件缺失时 `sha256` 为空，条目照常导入；`Library/` 里找不到的也标 `missing`，回来了变回 `ok`）。`auto_name` 是程序上次起的文件名。`files` 表只用来按内容去重。
 - 标注位置和 Zotero 同格式（`position` JSON，PDF 坐标 pt），迁移不转换；App 新建的标注 `source_key`、`import_run_id` 为空。Pith 自己的种类是 `shape`（`rects` 一个外框，加 `shape` = rectangle / ellipse / line / arrow、`width`，直线和箭头另有 `points`）。
-- `metadata_lookups.changes`（JSON）每处改动：`kind` = fill / conflict，`state` = applied / pending / accepted / ignored / undone / kept。设置键 `metadata.enabled`（没有 = 还没问过）、`metadata.auto`、`metadata.email`。
+- `metadata_lookups.changes`（JSON）每处改动：`kind` = fill / conflict，`state` = applied / pending / accepted / ignored / undone / kept。设置键 `metadata.enabled`（没有 = 还没问过）、`metadata.auto`、`metadata.email`。`item_openalex` 存条目按 DOI 从 OpenAlex 取到的规范化 DOI、`openalex_id`（`W…`，OpenAlex 未收录时为空，防止补旧重复查）、`refs`（JSON 数组：`referenced_works` 的 `W…` 列表）与 `fetched_at`，删条目时外键级联删除，⌘Z 不记它。
 - 字段来源 `field_sources.source` 优先级：站主（`user`）> 查到的 = 导入的 > 模型 > PDF 属性；没记来源但有值的当导入的。站主清空的字段也留一行 `user`（值空），谁都不再填。⌘Z 不记 `field_sources`、`import_queue`、`library_watch`。
 - 原文层：只有一层，`knowledge_bases` 只留一行「原文」，`kb_materials.kb_id` 都指它（`kb::layer::home`）；材料没有暂存、没有「进哪个库」。`passages` 的编号 `AUTOINCREMENT`、永不重用（`kb_fts` 的 rowid、`kb_vecs` 都按它）。同一来源只有一份，`(source_kind, source_ref)` 去重在代码里做，没有外键。`source_kind`：`web_page`、`file`、`attachment`、`concept_text` 等，`source_ref` 指回原来的东西（页 id、`kb_files.id`、附件 id、文本 uid）。原件没了标 `kb_files.missing_at`，材料和段落留着。本机 PDF 的 `kb_files.meta.cut` 记段落切自哪份内容（SHA-256），和 `sha256` 不一样时旧段落不开原文件，等新内容读完重切。`passages.attachment_id` 不挂外键：附件删了块还在、物理页码照给，只是点不回阅读器。`kb_materials.chunking`：0 按空行切，1 引擎切。
 - Studio 索引（`search.db`，`studio_index.rs`）：`studio_files` 一份文件一行，`kind` 是 note / chat / skill / report / map；笔记头部的 `edits`、`as_of`、`supersedes`（多个用换行连起来）提成列；`created` 是建立时间（头部 `created` / `started` / `saved` / `date`，都没有就用文件的修改时间，脉按时间重放用）。`studio_links(path, kind, target)` 记线的原样写法（`wiki` 双链、`cite` 原文编号、`note` 对话写出的笔记），脉现算时才解析成点。`studio_fts` 三个索引栏：题名（笔记连同头部 `answers`）、结论（`## 结论` / `## Conclusion` 下面那节，中英小标题同一栏，`markdown::section_key`；小标题、围栏的认法和笔记校验同一套 `markdown::structure`，缩进超过 3 格的是代码）、正文，权重 8 : 4 : 1，另有不进索引的 `raw`（原样正文，取片段用）。`studio_vecs` 主键 `(path, slot)`：`slot` 是 `claim` 或 `answers`，笔记的 `claim` 一个向量、整组 `answers` 合成一个向量，分开存。报告和导图进这几张表，供脉和激活；`pith_search`、⌘K 只找笔记、对话、技能。
@@ -108,7 +108,8 @@
 - 回答 body 里不改表的项：`undo`（一回改了哪些文件）、`plan`、`refs`、`cites` 等，形状在对应代码里。
 - 入库：`import_queue` 是过程数据，整库导出不带，恢复后是空的；`library_watch.since` 恢复时改成恢复的时刻。
 - 设置键、磁盘路径一旦用过不改名（旧库、旧备份、整库导出按名字读），如 `metadata.*`、`model.defs` / `model.presets` / `model.slots`、`studio.home`。退役设置的处理见[数据决定](decisions/data.md#migration-和设置键)。
-- `0022` 重建 `passages`，`0032` 删旧事实调查的表和列。从第 33 版以前升级会经过 `0033`，删 13 张废弃表并清空研究数据。升至当前版本保留 `settings`（除 `chat_numbers:*`，对话配置按下一条迁移）、`prompts`、`signatures`，磁盘上的用户文件原地保留。`0034`、`0035` 增加 Studio 原件路径和大小相关列，`0036` 增加 [Pith 工具表](#表的地图50-张)（表数见那一节开头）。
+- `0022` 重建 `passages`，`0032` 删旧事实调查的表和列。从第 33 版以前升级会经过 `0033`，删 13 张废弃表并清空研究数据。升至当前版本保留 `settings`（除 `chat_numbers:*`，对话配置按下一条迁移）、`prompts`、`signatures`，磁盘上的用户文件原地保留。`0034`、`0035` 增加 Studio 原件路径和大小相关列，`0036` 增加 [Pith 工具表](#表的地图51-张)（表数见那一节开头）。
 - `0037_drop_roles.sql` 把 `roles` 中 `uid = 'pith'` 的提示词原文迁到 `chat.prompt`，清掉原有的 `model.slots.chat` 字段，再写入该行的非空预设。删 `roles` 表及四列（`conversations.role_uid`、`projects.preset`、`projects.suggest_handoff`、`web_pages.via`）。升级验证见[测试](testing.md#升级测试每次加-migration-都靠它)。
 - `0038_source_layer.sql` 把知识库并成原文层（站主定）：退役的材料不单独另存，37 → 38 照常先做升级前的数据库备份（`before-v38`）。删 `kind` 是 answer、note、excerpt、concept、report、wonder 的材料和 `source_kind = 'conversation'` 的（段落、图随材料级联删）；材料都并到 id 最小的库，别的库删掉，剩下那个改名「原文」；删表 `kb_members`、`kb_folders`，删列 `conversations.kbs`、`projects.kbs`、`kb_materials.stage`，删设置 `kb.v11`、`kb.inbox`。原文的段落编号不变。
-- 备份是主库文件的副本。整库导出 `library.json` 是应用表的逐行转储（剔掉过程表 `import_queue` 和 SQLite 内部表，49 张），格式随导出时的版本；选 JSON 的原因见[数据决定](decisions/data.md#整库导出和恢复)。Word 引文数据存在 Word 文档自己的数据部件里，主库只提供 `items.uid` 与 CSL-JSON 导出。
+- `0039_openalex.sql` 新增 `item_openalex` 表及 `item_openalex_work` 部分索引（按 `openalex_id` 查），38 → 39 先做 `before-v39` 备份。
+- 备份是主库文件的副本。整库导出 `library.json` 是应用表的逐行转储（剔掉过程表 `import_queue` 和 SQLite 内部表，50 张），格式随导出时的版本；选 JSON 的原因见[数据决定](decisions/data.md#整库导出和恢复)。Word 引文数据存在 Word 文档自己的数据部件里，主库只提供 `items.uid` 与 CSL-JSON 导出。

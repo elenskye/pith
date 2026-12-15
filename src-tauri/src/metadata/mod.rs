@@ -1,13 +1,15 @@
 //! 联网补全：按 DOI / ISBN 联网查元数据，补到文献上。
 //! 规则：
 //! - 只有在设置里打开了才联网（第一次用之前界面先说明会发什么、发给谁，用户同意后才打开）；
+//! - 填了 OpenAlex 密钥时，有 DOI 的条目在查 doi.org 后再免费按 DOI 取一次 OpenAlex 单篇记录，补空字段并记下 OpenAlex 编号和参考文献；
 //! - 查到的只**自动填空着的**字段（作者整组为空时才填作者）；与现有不同的列为「待确认」，用户逐条采用或忽略；
 //! - 每次查询记一行 `metadata_lookups`（查到的记录、改了什么、每处改动的状态）；自动填的可以撤销（只撤销之后没再被改过的）；
 //! - 联网时不拿数据库锁：`prepare`（读库）→ `fetch`（联网）→ `record`（写库）；
-//! - 导入后、填了 DOI / ISBN 后在后台排队查（`Queue` + `work`），一次一条、不超速。
+//! - 导入后、填了 DOI / ISBN 后、启动与填密钥补旧时在后台排队查（`Queue` + `work`），一次一条、不超速。
 
 pub mod commands;
 pub mod net;
+pub mod openalex;
 
 use crate::common::{Tx, err};
 use crate::edit::{self, CreatorInput, ItemPatch};
@@ -540,7 +542,19 @@ pub struct ItemResult {
 }
 
 /// 记下查询结果：查到时按**现在**的库重新比较（联网期间可能被改过），空的直接补上，不同的列为待确认。
+#[cfg(test)]
 pub fn record(c: &Connection, item_id: i64, trigger: &str, fetched: Result<Fetched, String>) -> Result<(ItemResult, Vec<DocRef>), String> {
+    record_with_openalex(c, item_id, trigger, fetched, None)
+}
+
+/// 同 [`record`]，在同一事务里一并保存 OpenAlex 记录（有则存）。
+pub fn record_with_openalex(
+    c: &Connection,
+    item_id: i64,
+    trigger: &str,
+    fetched: Result<Fetched, String>,
+    oa: Option<&openalex::OpenAlexRecord>,
+) -> Result<(ItemResult, Vec<DocRef>), String> {
     let tx = Tx::begin(c)?;
     let now = text::now_iso();
     let insert = |identifier: &str, status: &str, source: Option<&str>, message: Option<&str>, record: Option<String>, changes: &[Change]| -> Result<(), String> {
@@ -570,6 +584,47 @@ pub fn record(c: &Connection, item_id: i64, trigger: &str, fetched: Result<Fetch
             insert(&id.key(), "found", Some(&found.source), None, Some(serde_json::to_string(&found).map_err(err)?), &changes)?;
             (res, if fills.is_empty() { Vec::new() } else { vec![DocRef::item(item_id)] })
         }
+    };
+    if let Some(oa) = oa {
+        openalex::save(&tx, item_id, oa, &now)?;
+    }
+    tx.commit()?;
+    Ok((result, refs))
+}
+
+/// 只查了 OpenAlex（补旧或之前已查过 doi.org）：存 `item_openalex`；有空字段或冲突时补全并记一条 `metadata_lookups`，无改动时不覆盖原有待确认记录。
+pub fn record_openalex_only(
+    c: &Connection,
+    item_id: i64,
+    trigger: &str,
+    oa: Option<&openalex::OpenAlexRecord>,
+    found: Option<&Found>,
+) -> Result<(ItemResult, Vec<DocRef>), String> {
+    let tx = Tx::begin(c)?;
+    let now = text::now_iso();
+    if let Some(rec) = oa {
+        openalex::save(&tx, item_id, rec, &now)?;
+    }
+    let (result, refs) = match found {
+        Some(found) => {
+            let changes = plan(&current(&tx, item_id)?, found);
+            if changes.is_empty() {
+                (ItemResult { found: true, filled: 0, conflicts: 0 }, Vec::new())
+            } else {
+                let fills: Vec<&Change> = changes.iter().filter(|ch| ch.state == "applied").collect();
+                write_changes(&tx, item_id, &fills, found)?;
+                let identifier = oa.map(|r| format!("doi:{}", r.doi.to_ascii_lowercase())).unwrap_or_default();
+                tx.execute(
+                    "INSERT INTO metadata_lookups (item_id, identifier, trigger, status, source, message, record, changes, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, 'found', ?4, NULL, ?5, ?6, ?7, ?7)",
+                    params![item_id, identifier, trigger, found.source, serde_json::to_string(found).map_err(err)?, serde_json::to_string(&changes).map_err(err)?, now],
+                )
+                .map_err(err)?;
+                let res = ItemResult { found: true, filled: fills.len(), conflicts: changes.len() - fills.len() };
+                (res, if fills.is_empty() { Vec::new() } else { vec![DocRef::item(item_id)] })
+            }
+        }
+        None => (ItemResult::default(), Vec::new()),
     };
     tx.commit()?;
     Ok((result, refs))
@@ -668,9 +723,38 @@ pub fn prepare(c: &Connection, item_id: i64, trigger: &str) -> Result<Option<Vec
             keys.iter().any(|k| done.contains(k))
         }
         "edit" => latest(c, item_id)?.is_some_and(|l| keys.contains(&l.identifier) && l.status != "failed"),
+        "openalex" => true,
         _ => false,
     };
     Ok((!skip).then_some(ids))
+}
+
+/// 一条文献本次要查什么：doi.org / Open Library 的标识，以及 OpenAlex 的 DOI
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JobPlan {
+    ids: Vec<Identifier>,
+    openalex_doi: Option<String>,
+}
+
+fn prepare_job(c: &Connection, item_id: i64, trigger: &str, openalex_ready: bool) -> Result<Option<JobPlan>, String> {
+    let all_ids = identifiers_of(c, item_id)?;
+    if all_ids.is_empty() {
+        return Ok(None);
+    }
+    let ids = if trigger == "openalex" { Vec::new() } else { prepare(c, item_id, trigger)?.unwrap_or_default() };
+    let doi = all_ids.iter().find_map(|id| match id {
+        Identifier::Doi(d) => Some(d.clone()),
+        Identifier::Isbn(_) => None,
+    });
+    let openalex_doi = match doi {
+        Some(d) if openalex_ready && (trigger == "manual" || openalex::needs_fetch(c, item_id, &d)?) => Some(d),
+        _ => None,
+    };
+    if ids.is_empty() && openalex_doi.is_none() {
+        Ok(None)
+    } else {
+        Ok(Some(JobPlan { ids, openalex_doi }))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -711,7 +795,16 @@ impl Queue {
             return false;
         }
         let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
-        let new: Vec<(i64, String)> = items.iter().filter(|i| !jobs.iter().any(|(j, _)| j == *i)).map(|&i| (i, trigger.to_string())).collect();
+        let mut new: Vec<(i64, String)> = Vec::new();
+        for &i in items {
+            if let Some((_, existing)) = jobs.iter_mut().find(|(j, _)| *j == i) {
+                if trigger == "manual" || (existing == "openalex" && trigger != "openalex") {
+                    *existing = trigger.to_string();
+                }
+            } else if !new.iter().any(|(j, _)| *j == i) {
+                new.push((i, trigger.to_string()));
+            }
+        }
         jobs.extend(new);
         let start = !self.running.load(Ordering::SeqCst);
         let mut p = self.progress.lock().unwrap_or_else(|e| e.into_inner());
@@ -749,6 +842,12 @@ impl Queue {
         self.progress.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// 队列里剩下的任务是不是全是纯 OpenAlex 补旧
+    fn all_openalex(&self) -> bool {
+        let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        !jobs.is_empty() && jobs.iter().all(|(_, trigger)| trigger == "openalex")
+    }
+
     fn stop(&self, reason: &str) {
         let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         let dropped = jobs.len();
@@ -768,10 +867,32 @@ pub trait Db {
     fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String>;
     /// 补全改了这几份文档以后（在同一把锁里）：App 里照新题名给原件改名（`originals::sync`）
     fn changed(&self, _c: &Connection, _refs: &[crate::search::DocRef]) {}
+    /// 写库提交、放开锁之后：通知界面刷新文献库与脉
+    fn notify(&self) {}
 }
 
 /// 跑完队列。开始前做一份 `before-metadata` 备份（`backups` 为 None 时不做）；连续 3 次连不上网络就停。
+#[cfg(test)]
 pub fn work<D: Db>(db: &D, http: &dyn Http, pacer: &mut Pacer, queue: &Queue, backups: Option<&std::path::Path>) {
+    work_with(db, http, None, pacer, queue, backups);
+}
+
+/// 同 [`work`]，同时支持 OpenAlex 单篇补全（`oa` 为 None 或无密钥时一次都不调 OpenAlex）。
+pub fn work_with<D: Db>(
+    db: &D,
+    http: &dyn Http,
+    oa: Option<&dyn openalex::OpenAlexEnv>,
+    pacer: &mut Pacer,
+    queue: &Queue,
+    backups: Option<&std::path::Path>,
+) {
+    // 先看这轮有没有 OpenAlex 密钥：拿不到（没填、钥匙串没读过或被拒）就这一轮不再逐条重试；
+    // 队列里全是纯 OpenAlex 补旧时直接停下，不拍无意义的 before-metadata 备份
+    let mut oa_stopped = oa.and_then(|e| e.key()).is_none();
+    if oa_stopped && queue.all_openalex() {
+        queue.stop("没有可用的 OpenAlex 密钥，补旧已停止");
+        return;
+    }
     if let Some(dir) = backups {
         let made = db.with(|c| {
             crate::backup::snapshot(c, dir, "before-metadata")?;
@@ -789,13 +910,38 @@ pub fn work<D: Db>(db: &D, http: &dyn Http, pacer: &mut Pacer, queue: &Queue, ba
             break;
         }
         // 用户中途关掉了联网补全：剩下的不查
-        if !db.with(|c| Ok(settings_get(c)?.enabled == Some(true))).unwrap_or(false) {
-            queue.stop("联网补全已关闭，剩下的没有查");
-            break;
-        }
+        let settings = match db.with(settings_get) {
+            Ok(s) if s.enabled == Some(true) => s,
+            _ => {
+                queue.stop("联网补全已关闭，剩下的没有查");
+                break;
+            }
+        };
         let Some((item, trigger)) = queue.pop() else { break };
-        let ids = match db.with(|c| prepare(c, item, &trigger)) {
-            Ok(Some(ids)) => ids,
+        let oa_key = if oa_stopped {
+            None
+        } else {
+            match oa.and_then(|e| e.key()) {
+                Some(k) => Some(k),
+                None => {
+                    oa_stopped = true;
+                    None
+                }
+            }
+        };
+        if oa_key.is_none() && trigger == "openalex" {
+            if queue.all_openalex() {
+                queue.stop("没有可用的 OpenAlex 密钥，补旧已停止");
+                break;
+            }
+            queue.update(|p| {
+                p.done += 1;
+                p.skipped += 1;
+            });
+            continue;
+        }
+        let plan_job = match db.with(|c| prepare_job(c, item, &trigger, oa_key.is_some())) {
+            Ok(Some(plan)) => plan,
             Ok(None) => {
                 queue.update(|p| {
                     p.done += 1;
@@ -811,33 +957,140 @@ pub fn work<D: Db>(db: &D, http: &dyn Http, pacer: &mut Pacer, queue: &Queue, ba
                 continue;
             }
         };
-        let fetched = match fetch(http, pacer, &ids) {
-            Err(NetError::Offline(m)) => {
-                offline += 1;
-                queue.update(|p| {
-                    p.done += 1;
-                    p.failed += 1;
-                });
-                if offline >= 3 {
-                    queue.stop(&format!("连不上网络，已停止（{m}）"));
-                    break;
+        // 1. 常规 doi.org / Open Library 查询（锁外）
+        let primary = if plan_job.ids.is_empty() {
+            None
+        } else {
+            match fetch(http, pacer, &plan_job.ids) {
+                Err(NetError::Offline(m)) => {
+                    offline += 1;
+                    queue.update(|p| {
+                        p.done += 1;
+                        p.failed += 1;
+                    });
+                    if offline >= 3 {
+                        queue.stop(&format!("连不上网络，已停止（{m}）"));
+                        break;
+                    }
+                    continue;
                 }
-                continue;
+                Err(e) => {
+                    offline = 0;
+                    Some(Err(e.message()))
+                }
+                Ok(f) => {
+                    offline = 0;
+                    Some(Ok(f))
+                }
             }
-            Err(e) => Err(e.message()),
-            Ok(f) => Ok(f),
         };
-        offline = 0;
-        let not_found = matches!(fetched, Ok(Fetched::NotFound { .. }));
-        let failed = fetched.is_err();
-        let res = db.with(|c| {
-            let (res, refs) = record(c, item, &trigger, fetched)?;
-            if let Err(e) = crate::search::update(c, &refs) {
-                eprintln!("更新搜索索引失败：{e}");
+        // 2. OpenAlex 按 DOI 单篇查询（免费，锁外）
+        let mut oa_record: Option<openalex::OpenAlexRecord> = None;
+        let mut oa_found: Option<Found> = None;
+        let mut oa_failed = false;
+        let mut oa_not_found = false;
+        if let (Some(doi), Some(key), Some(env)) = (&plan_job.openalex_doi, &oa_key, oa)
+            && !queue.cancel.load(Ordering::SeqCst)
+        {
+            let fetched = crate::net::linked(&queue.cancel, |cancel| {
+                openalex::fetch_work(key, settings.email.as_deref(), env.transport(), &env.ledger(), pacer, doi, cancel)
+            });
+            match fetched {
+                Ok(openalex::OpenAlexOutcome::Found { record, found }) => {
+                    offline = 0;
+                    oa_record = Some(record);
+                    oa_found = Some(found);
+                }
+                Ok(openalex::OpenAlexOutcome::NotFound { doi }) => {
+                    offline = 0;
+                    oa_record = Some(openalex::OpenAlexRecord::not_found(&doi));
+                    oa_not_found = true;
+                }
+                Err(openalex::OpenAlexError::Offline(m)) => {
+                    if primary.is_none() {
+                        offline += 1;
+                        queue.update(|p| {
+                            p.done += 1;
+                            p.failed += 1;
+                        });
+                        if offline >= 3 {
+                            queue.stop(&format!("连不上网络，已停止（{m}）"));
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                Err(openalex::OpenAlexError::StopAll(m)) => {
+                    oa_stopped = true;
+                    if primary.is_none() {
+                        queue.stop(&m);
+                        break;
+                    }
+                }
+                Err(openalex::OpenAlexError::Other(_)) => {
+                    if primary.is_none() {
+                        oa_failed = true;
+                    }
+                }
             }
-            db.changed(c, &refs);
-            Ok(res)
-        });
+        }
+        // 3. 写库（单独拿锁）
+        let (not_found, failed, res, touched) = match primary {
+            Some(mut fetched) => {
+                if let Some(extra) = oa_found {
+                    fetched = match fetched {
+                        Ok(Fetched::Found { id, mut found }) => {
+                            openalex::merge_found(&mut found, &extra);
+                            Ok(Fetched::Found { id, found })
+                        }
+                        Ok(Fetched::NotFound { id, .. }) => Ok(Fetched::Found { id, found: extra }),
+                        Err(_) => {
+                            let id = plan_job
+                                .openalex_doi
+                                .as_deref()
+                                .map(|d| Identifier::Doi(d.to_string()))
+                                .unwrap_or_else(|| plan_job.ids[0].clone());
+                            Ok(Fetched::Found { id, found: extra })
+                        }
+                    };
+                }
+                let not_found = matches!(fetched, Ok(Fetched::NotFound { .. }));
+                let failed = fetched.is_err();
+                let saved_oa = oa_record.is_some();
+                let mut wrote = false;
+                let res = db.with(|c| {
+                    let (res, refs) = record_with_openalex(c, item, &trigger, fetched, oa_record.as_ref())?;
+                    wrote = !refs.is_empty() || saved_oa;
+                    if let Err(e) = crate::search::update(c, &refs) {
+                        eprintln!("更新搜索索引失败：{e}");
+                    }
+                    db.changed(c, &refs);
+                    Ok(res)
+                });
+                (not_found, failed, res, wrote)
+            }
+            None => {
+                if oa_failed {
+                    (false, true, Ok(ItemResult::default()), false)
+                } else {
+                    let saved_oa = oa_record.is_some();
+                    let mut wrote = false;
+                    let res = db.with(|c| {
+                        let (res, refs) = record_openalex_only(c, item, &trigger, oa_record.as_ref(), oa_found.as_ref())?;
+                        wrote = !refs.is_empty() || saved_oa;
+                        if let Err(e) = crate::search::update(c, &refs) {
+                            eprintln!("更新搜索索引失败：{e}");
+                        }
+                        db.changed(c, &refs);
+                        Ok(res)
+                    });
+                    (oa_not_found, false, res, wrote)
+                }
+            }
+        };
+        if touched {
+            db.notify();
+        }
         queue.update(|p| {
             p.done += 1;
             match res {
@@ -920,8 +1173,21 @@ pub fn add_prepare(c: &Connection, input: &str) -> Result<(Vec<Identifier>, AddR
 }
 
 /// 第三步（写库）：按查到的记录新建一条文献（来源记为 lookup），记一行补全记录。
+#[cfg(test)]
 pub fn add_create(c: &Connection, collection: Option<i64>, id: &Identifier, found: &Found) -> Result<(i64, Vec<DocRef>), String> {
+    add_create_with_openalex(c, collection, id, found, None)
+}
+
+/// 同 [`add_create`]，在同一事务里一并保存 OpenAlex 记录。
+pub fn add_create_with_openalex(
+    c: &Connection,
+    collection: Option<i64>,
+    id: &Identifier,
+    found: &Found,
+    oa: Option<&openalex::OpenAlexRecord>,
+) -> Result<(i64, Vec<DocRef>), String> {
     let tx = Tx::begin(c)?;
+    let now = text::now_iso();
     let item_id = edit::item_create(&tx, &found.item_type, collection)?;
     let mut patch = ItemPatch { creators: Some(creator_inputs(&found.creators)), ..Default::default() };
     for (k, v) in found.fields.iter().filter(|(k, _)| allowed(&found.item_type, k)) {
@@ -948,9 +1214,12 @@ pub fn add_create(c: &Connection, collection: Option<i64>, id: &Identifier, foun
     tx.execute(
         "INSERT INTO metadata_lookups (item_id, identifier, trigger, status, source, record, changes, created_at, updated_at)
          VALUES (?1, ?2, 'add', 'found', ?3, ?4, ?5, ?6, ?6)",
-        params![item_id, id.key(), found.source, serde_json::to_string(found).map_err(err)?, serde_json::to_string(&changes).map_err(err)?, text::now_iso()],
+        params![item_id, id.key(), found.source, serde_json::to_string(found).map_err(err)?, serde_json::to_string(&changes).map_err(err)?, now],
     )
     .map_err(err)?;
+    if let Some(oa) = oa {
+        openalex::save(&tx, item_id, oa, &now)?;
+    }
     tx.commit()?;
     Ok((item_id, vec![DocRef::item(item_id)]))
 }

@@ -258,3 +258,74 @@ fn maps_only_count_their_content_and_real_topic_refs() {
     let book_title = g.nodes.iter().find(|n| n.key == cites[0]).unwrap().title.clone();
     assert_eq!(book_title, "国富论");
 }
+
+#[test]
+fn paper_citation_edges_link_library_items_and_ignore_external_works() {
+    let dir = temp_dir("graph-paper-edges");
+    let studio = Studio::new(dir.join("Studio"));
+    let c = memory_db();
+
+    // 在库且在脉上的两篇论文 A、B，另有一篇只在文献库但不在脉上的条目 C，以及一篇回收站条目 D
+    let make_item = |title: &str, doi: &str, in_graph: bool| -> (i64, String) {
+        let id = crate::edit::item_create(&c, "journalArticle", None).unwrap();
+        crate::edit::items_set_field(&c, &[id], "title", title).unwrap();
+        crate::edit::items_set_field(&c, &[id], "DOI", doi).unwrap();
+        let uid: String = c.query_row("SELECT uid FROM items WHERE id = ?1", [id], |r| r.get(0)).unwrap();
+        if in_graph {
+            let mat = store::material_add(&c, &Material { kind: "full".into(), title: title.into(), body: "正文。".into(), ..Default::default() }, NOW).unwrap();
+            c.execute("UPDATE kb_materials SET item_id = ?1 WHERE id = ?2", [id, mat.id]).unwrap();
+        }
+        (id, format!("item:{uid}"))
+    };
+    let (a, a_key) = make_item("论文甲", "10.5555/a", true);
+    let (b, b_key) = make_item("论文乙", "10.5555/b", true);
+    let (c_item, c_key) = make_item("没进原文层的论文丙", "10.5555/c", false);
+    let (d, d_key) = make_item("回收站论文丁", "10.5555/d", true);
+    c.execute("UPDATE items SET deleted_at = ?1 WHERE id = ?2", rusqlite::params![NOW, d]).unwrap();
+
+    // A 引用了 B（W2）、库外论文（W999）、C（W3）、D（W4）和自己（W1）
+    crate::metadata::openalex::save(
+        &c,
+        a,
+        &crate::metadata::openalex::OpenAlexRecord {
+            doi: "10.5555/a".into(),
+            openalex_id: Some("W1".into()),
+            refs: vec!["W2".into(), "W999".into(), "W3".into(), "W4".into(), "W1".into()],
+        },
+        NOW,
+    )
+    .unwrap();
+    crate::metadata::openalex::save(
+        &c,
+        b,
+        &crate::metadata::openalex::OpenAlexRecord { doi: "10.5555/b".into(), openalex_id: Some("W2".into()), refs: vec![] },
+        NOW,
+    )
+    .unwrap();
+    crate::metadata::openalex::save(
+        &c,
+        c_item,
+        &crate::metadata::openalex::OpenAlexRecord { doi: "10.5555/c".into(), openalex_id: Some("W3".into()), refs: vec!["W2".into()] },
+        NOW,
+    )
+    .unwrap();
+    crate::metadata::openalex::save(
+        &c,
+        d,
+        &crate::metadata::openalex::OpenAlexRecord { doi: "10.5555/d".into(), openalex_id: Some("W4".into()), refs: vec!["W2".into()] },
+        NOW,
+    )
+    .unwrap();
+
+    let g = build(&c, &studio).unwrap();
+    // 只有 A → B 一条 paper 线；不给 W999、C、D 造点或画线
+    let paper_edges: Vec<_> = g.edges.iter().filter(|e| e.kind == "paper").collect();
+    assert_eq!(paper_edges.len(), 1, "{paper_edges:?}");
+    assert!(edge(&g, &a_key, &b_key, "paper"));
+    assert!(g.node(&c_key).is_none());
+    assert!(g.node(&d_key).is_none());
+    assert!(!g.nodes.iter().any(|n| n.key.contains("W999")));
+    // B 的 cited 加一，weight = edits(1) + cited(1) = 2；A 未被引用，cited = 0
+    assert_eq!((g.node(&b_key).unwrap().cited, g.node(&b_key).unwrap().weight), (1, 2));
+    assert_eq!((g.node(&a_key).unwrap().cited, g.node(&a_key).unwrap().weight), (0, 1));
+}

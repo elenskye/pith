@@ -619,13 +619,13 @@ const engineGroups: EngineToolsMatrix["groups"] = ([
   ["txt", "文件", [["txt_read", "读文字文件", 36], ["txt_find", "找文字", 8], ["txt_edit", "改文字文件", 4]]],
   ["word", "Word", [["word_read", "读 Word", 12], ["word_edit", "改 Word", 1]]],
   ["excel", "表格", [["excel_read", "读表格", 9], ["excel_edit", "改表格", 0]]],
-  ["web", "联网", [["web_extract", "读网页", 24], ["web_fetch", "取网页", 11], ["web_find", "在网页找字", 3]]],
+  ["web", "联网", [["web_search", "搜网页", 6], ["web_papers", "搜论文", 2], ["web_extract", "读网页", 24], ["web_fetch", "取网页", 11], ["web_find", "在网页找字", 3]]],
 ] as const).map<EngineToolsMatrix["groups"][number]>(([engine, title, tools]) => ({
   engine, title,
   tools: tools.map(([name, title, calls]) => ({
-    name, title, paid: name === "pdf_mathpix",
+    name, title, paid: name === "pdf_mathpix" || name === "web_search" || name === "web_papers",
     cells: engineCallers.map(({ id }, i) => {
-      const locked = id === "pith" && (name === "web_fetch" || name === "web_find");
+      const locked = id === "pith" && (name === "web_fetch" || name === "web_find" || name === "web_search" || name === "web_papers");
       const on = !locked && (id === "pith" ? engine !== "web" : name !== "pdf_mathpix");
       return { caller: id, on, locked, calls: Math.floor(calls / (i + 1)) };
     }),
@@ -688,6 +688,8 @@ function buildMockGraph(): Graph {
     ...notes.map((title, i) => create(`Notes/${title}.md`, "note", title, i + 8)),
     { ...create("source:mock-wn", "source", "《国富论》", 0), material: cite?.material ?? undefined, item: cite?.item ?? undefined },
     { ...create("item:mock-2", "source", "文献库条目", 3), item: 2 },
+    { ...create("item:mock-3", "source", "分工与市场规模的经验检验", 5), item: 3 },
+    { ...create("item:mock-4", "source", "现代产业组织引论", 7), item: 4 },
     create("Reports/分工与市场", "report", "分工与市场", 18),
     create("Maps/读《国富论》", "map", "读《国富论》", 23),
     ...chats.slice(0, 5).map((c) => ({ ...create(`chat:${c.uid}`, "chat", c.title, 20), created: c.createdAt })),
@@ -717,6 +719,8 @@ function buildMockGraph(): Graph {
   link(1, 6);
   link(2, 6);
   link(3, 0);
+  link(8, 7, "paper");
+  link(9, 8, "paper");
   const connected = nodes.length - Math.max(3, Math.round(nodes.length * .05));
   const cluster = nodes.length <= 150 ? Math.ceil(connected / 3) : 36;
   for (let i = 0; i < connected; i++) {

@@ -189,15 +189,29 @@ fn blocks_of(c: &Connection, id: i64) -> Result<Option<Vec<Block>>, String> {
     if let (Some("concept_text"), Some(r)) = (source_kind.as_deref(), source_ref.as_deref()) {
         return from_text(c, r);
     }
-    // 对话里取回的网页：块就是那一页的块（小标题记在名下）
+    // 对话里取回的网页：块就是那一页的块（小标题记在名下；搜索快照的 heading 存结果网址，不当章名，整份一章）
     if let (Some("web_page"), Some(r)) = (source_kind.as_deref(), source_ref.as_deref()) {
         let Ok(page) = r.parse::<i64>() else { return Ok(None) };
+        let is_search = crate::web::store::page(c, page)?.is_some_and(|p| p.is_search());
         let blocks = crate::web::store::blocks(c, page)?;
         if blocks.is_empty() {
             return Ok(None);
         }
         // 1.3.0 起取回的网页每段有引擎的编号：重抓、再种一次时按它对回
-        return Ok(Some(blocks.into_iter().map(|b| Block { role: b.role, unit_label: b.heading, page: b.page.map(|p| p.to_string()), text: b.text, anchor: b.key, loc: b.label, ..Block::default() }).collect()));
+        return Ok(Some(
+            blocks
+                .into_iter()
+                .map(|b| Block {
+                    role: b.role,
+                    unit_label: if is_search { String::new() } else { b.heading },
+                    page: b.page.map(|p| p.to_string()),
+                    text: b.text,
+                    anchor: b.key,
+                    loc: b.label,
+                    ..Block::default()
+                })
+                .collect(),
+        ));
     }
     // 文献库的 PDF（1.2.0 第 3 期）：每页的字切块；后台还没读完先不切
     if let (Some(super::pdf::SOURCE), Some(r)) = (source_kind.as_deref(), source_ref.as_deref()) {

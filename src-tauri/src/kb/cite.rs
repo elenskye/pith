@@ -2,7 +2,7 @@
 //!
 //! - `[P123]`：原文层里的一块（检索、读原文给的）：段落号、页码、对照译文、一步到原文和文献库；
 //!   出自文献库的 PDF 的块带附件和物理页码，「在阅读器里打开」跳到那一页、亮出这一段（1.2.0 第 3 期）；
-//! - `[W45]`：对话里取回的网页的一块（`web_fetch` 给的，1.1.0 第 4 期）：网站、取回的日子、打开网页。
+//! - `[W45]`：对话里搜索结果或取回的网页的一块（`web_search`、`web_fetch` 给的）：网站或来源、日期、打开网页。
 //! - 编号按第一次出现的顺序；一处写几个（`[P12, W34]`、`[P12][P34]`）就是几个编号；一段范围（`[P12–P15]`）换成 `[a]–[b]`。
 //! - 库里没有的编号原样留着（程序不改模型的话，`docs/decisions/product.md`）。
 //! - 对话里整段连着编（2.0.3）：一支对话一张「编号 → 第几号」的表（`Numbers`），同一段原文在这一支里永远是同一个号，
@@ -602,8 +602,9 @@ fn cites_with(c: &Connection, ids: &[Handle], mut n_of: impl FnMut(Handle) -> us
                     Some(uid) => Some(super::store::material_get(c, &uid)?),
                     None => None,
                 };
-                let mut loc = vec![page.site.clone()];
-                // 1.3.0 起是引擎的位置写法（「第 2 页〈小标题〉第 3 段」）；以前存的写小标题、页码
+                let is_search = page.is_search();
+                let mut loc = vec![if is_search { crate::web::provider_label(&page.site).to_string() } else { page.site.clone() }];
+                // 1.3.0 起是引擎的位置写法（「第 2 页〈小标题〉第 3 段」）；以前存的写小标题、页码；搜索快照写「第 N 条」
                 if !b.label.is_empty() {
                     loc.push(b.label.clone());
                 } else {
@@ -615,10 +616,16 @@ fn cites_with(c: &Connection, ids: &[Handle], mut n_of: impl FnMut(Handle) -> us
                     }
                 }
                 let images = crate::web::store::images_after(c, &[b.id])?.into_iter().filter(|im| im.sha256.is_some()).map(|im| CiteImage { kind: "web", caption: im.words(), id: im.id }).collect();
-                loc.push(format!("取于 {}", crate::text::local_day(&page.fetched_at)));
+                loc.push(format!("{} {}", if is_search { "搜于" } else { "取于" }, crate::text::local_day(&page.fetched_at)));
+                let url = if is_search {
+                    let h = b.heading.trim();
+                    (h.starts_with("http://") || h.starts_with("https://")).then(|| h.to_string())
+                } else {
+                    Some(page.final_url.clone())
+                };
                 out.push(Cite {
                     n,
-                    kind: "网页".into(),
+                    kind: if is_search { "搜索结果" } else { "网页" }.into(),
                     src: if page.title.is_empty() { page.site.clone() } else { page.title.clone() },
                     loc: loc.join(" · "),
                     text: b.text.clone(),
@@ -627,7 +634,7 @@ fn cites_with(c: &Connection, ids: &[Handle], mut n_of: impl FnMut(Handle) -> us
                     material: saved.as_ref().map(|m| m.uid.clone()),
                     passage: None,
                     item: None,
-                    url: Some(page.final_url.clone()),
+                    url,
                     web_page: Some(page.id),
                     attachment: None,
                     pdf_page: None,

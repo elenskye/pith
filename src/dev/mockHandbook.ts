@@ -12,7 +12,7 @@ const MAIN_TOOLS = [
   "calculate", "ask_user", "update_plan", "conversation_read", "load_skill", "chat_preset", "project_init",
   "kb_search", "kb_read",
   "library_search", "library_item", "library_update", "library_tag", "library_collect", "library_merge", "library_trash", "library_complete",
-  "web_fetch", "web_find",
+  "web_search", "web_fetch", "web_find",
   "format_spec", "format_plan", "format_apply",
   ...ENGINE_READS,
 ];
@@ -40,7 +40,7 @@ const PLUGIN_OF: Record<string, string> = {
   pdf_read: "pdf", pdf_find: "pdf", txt_read: "files", word_read: "word", excel_read: "excel",
   ...Object.fromEntries(ENGINE_WRITES.map((n) => [n, n.split("_")[0]])),
   ...Object.fromEntries(["kb_search", "kb_read"].map((n) => [n, "kb"])),
-  ...Object.fromEntries(["web_fetch", "web_find"].map((n) => [n, "web"])),
+  ...Object.fromEntries(["web_search", "web_fetch", "web_find"].map((n) => [n, "web"])),
   ...Object.fromEntries(["format_spec", "format_plan", "format_apply"].map((n) => [n, "format"])),
 };
 const pluginOf = (tool: string) => PLUGIN_OF[tool] ?? (tool.startsWith("library_") ? "library" : PROJECT_ONLY.includes(tool) ? "project" : "basic");

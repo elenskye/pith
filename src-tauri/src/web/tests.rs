@@ -13,7 +13,7 @@ use crate::concept::tests::library_with_books;
 use crate::kb::cite::{self, Handle};
 
 fn setup(root: &Path, real: bool) -> Setup<'_> {
-    Setup { root, real, conversation: None, seen: Vec::new() }
+    Setup { root, real, conversation: None, seen: Vec::new(), keys: None, approve: None }
 }
 
 const BULLETIN: &str = "https://fixture.example.invalid/stats/bulletin-2024.html";
@@ -296,18 +296,4 @@ fn listing_pages_are_told_to_the_model() {
         .unwrap();
     let text = state.with_db(|c| render(c, page, None)).unwrap();
     assert!(text.contains("看着是列表页"), "{text}");
-}
-
-/// 引擎的提示里叫模型去搜的那几句不交给模型（Pith 没有搜索工具）
-#[test]
-fn hints_never_point_at_a_search_tool() {
-    for hint in [
-        "只能读用户给过的网址，或搜索结果、读过的网页里出现过的网址：先用 web_search 搜到它，或请用户把网址贴给你。不要自己拼网址。",
-        "网址可能错了或页面已删：换个网址，或先用 web_search 找。",
-    ] {
-        let out = super::no_search(hint);
-        assert!(!out.contains("web_search") && !out.contains("搜索结果"), "{out}");
-        assert!(out.ends_with('。') && out.chars().count() > 10, "{out}");
-    }
-    assert_eq!(super::no_search("只能读用户给过的网址，或搜索结果、读过的网页里出现过的网址：先用 web_search 搜到它，或请用户把网址贴给你。不要自己拼网址。"), "只能读用户给过的网址，或读过的网页里出现过的网址：请用户把网址贴给你。不要自己拼网址。");
 }

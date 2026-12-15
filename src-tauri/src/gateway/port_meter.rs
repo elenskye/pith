@@ -32,6 +32,21 @@ impl Meter {
             )),
         }
     }
+
+    /// 发送前占住这一笔最坏情况，直到调用结束（`Hold` 丢掉）。查和占在同一把锁里，几路并行不会都以为还有余量
+    pub fn reserve(&self, worst_usd: f64, what: &str) -> Result<crate::agent::usage::Hold, PortError> {
+        match self.ledger.reserve(&self.month(), worst_usd, self.budget_usd) {
+            Err(e) => Err(PortError::new(ErrorKind::Fatal, format!("{e}。为了不超支，现在不发请求。"))),
+            Ok(Ok(hold)) => Ok(hold),
+            Ok(Err((spent, held))) => {
+                let busy = if held > 0.0 { format!("、正在进行的请求最多 ${held:.3}") } else { String::new() };
+                Err(PortError::new(
+                    ErrorKind::Budget,
+                    format!("{what}最多可能花 ${worst_usd:.3}，加上本月已花的 ${spent:.2}{busy} 会超过月度上限 ${:.2}，所以没有发送。可以在「设置 › 用量与费用」调高上限后点「继续」。", self.budget_usd),
+                ))
+            }
+        }
+    }
 }
 
 #[cfg(test)]

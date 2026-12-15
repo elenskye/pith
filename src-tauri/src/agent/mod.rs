@@ -48,8 +48,17 @@ pub(crate) fn setting(state: &AppState, key: &str) -> Option<String> {
     state.with_db(|c| crate::metadata::setting(c, key)).ok().flatten()
 }
 
+pub(crate) fn budget_in(c: &rusqlite::Connection) -> f64 {
+    crate::metadata::setting(c, BUDGET_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| (usage::MIN_BUDGET_USD..=usage::MAX_BUDGET_USD).contains(v))
+        .unwrap_or(usage::DEFAULT_BUDGET_USD)
+}
+
 pub(crate) fn budget(state: &AppState) -> f64 {
-    setting(state, BUDGET_KEY).and_then(|v| v.parse::<f64>().ok()).filter(|v| (usage::MIN_BUDGET_USD..=usage::MAX_BUDGET_USD).contains(v)).unwrap_or(usage::DEFAULT_BUDGET_USD)
+    state.with_db(|c| Ok(budget_in(c))).unwrap_or(usage::DEFAULT_BUDGET_USD)
 }
 
 #[tauri::command(async)]

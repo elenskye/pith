@@ -52,7 +52,7 @@ pub(crate) fn material_id(c: &Connection, uid: &str) -> Result<i64, String> {
 const MATERIAL_COLUMNS: &str = "m.uid, m.kind, m.title, m.sub, m.body, m.source_kind, m.source_ref, m.created_at, m.tended_at,
      (SELECT COUNT(*) FROM passages p WHERE p.material_id = m.id), m.id,
      CASE m.source_kind
-       WHEN 'web_page' THEN (SELECT w.final_url FROM web_pages w WHERE w.id = CAST(m.source_ref AS INTEGER))
+       WHEN 'web_page' THEN (SELECT CASE WHEN w.kind = 'search' THEN NULL ELSE w.final_url END FROM web_pages w WHERE w.id = CAST(m.source_ref AS INTEGER))
        WHEN 'file' THEN (SELECT json_extract(f.meta, '$.pageUrl') FROM kb_files f WHERE f.id = CAST(m.source_ref AS INTEGER))
      END,
      (SELECT i.id FROM kb_images i WHERE i.material_id = m.id AND i.passage_id IS NULL AND i.sha256 IS NOT NULL ORDER BY i.seq LIMIT 1),
@@ -126,10 +126,15 @@ pub fn plant_web(c: &Connection, page: i64, now: &str) -> Result<Material, Strin
     let p = crate::web::store::page(c, page)?.ok_or("这一页不在了。")?;
     let blocks = crate::web::store::blocks(c, page)?;
     let excerpt: String = blocks.iter().filter(|b| b.role == "body").map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n\n").chars().take(240).collect();
+    let sub = if p.is_search() {
+        format!("{} · 搜于 {}", crate::web::provider_label(&p.site), crate::text::local_day(&p.fetched_at))
+    } else {
+        format!("{} · 取于 {}", p.site, crate::text::local_day(&p.fetched_at))
+    };
     let m = Material {
         kind: "web".into(),
         title: if p.title.trim().is_empty() { p.site.clone() } else { p.title.clone() },
-        sub: format!("{} · 取于 {}", p.site, crate::text::local_day(&p.fetched_at)),
+        sub,
         body: excerpt,
         source_kind: Some("web_page".into()),
         source_ref: Some(page.to_string()),

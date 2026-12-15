@@ -222,7 +222,7 @@ pub fn status(app: &AppHandle, state: &AppState) -> ModelStatus {
     ModelStatus {
         mock,
         providers,
-        other_keys: vec![other(ApiKey::Mathpix)],
+        other_keys: std::iter::once(ApiKey::Mathpix).chain(ApiKey::WEB).map(other).collect(),
         vertex: VertexView { project: v.project, location: v.location, adc: vertex::adc_present(), gcloud: vertex::find_gcloud().is_some() },
         engine: {
             let c = crate::engines::catalog();
@@ -315,6 +315,9 @@ pub fn model_rounds_set(app: AppHandle, state: State<AppState>, rounds: usize) -
 pub fn model_key_set(app: AppHandle, state: State<AppState>, which: ApiKey, key: String, app_key: Option<String>) -> Result<ModelStatus, String> {
     let value = if which == ApiKey::Mathpix { keys::mathpix_pair(&key, app_key.as_deref().unwrap_or("")) } else { key };
     keys::save(&app, which, &value)?;
+    if which == ApiKey::Openalex {
+        crate::enqueue_openalex_backfill(&app);
+    }
     Ok(status(&app, &state))
 }
 
@@ -390,6 +393,9 @@ pub fn provider_label(p: &str) -> String {
         "kimi" => "Kimi",
         "openrouter" => "OpenRouter",
         "tavily" => "Tavily",
+        "parallel" => "Parallel",
+        "qianfan" => "百度千帆",
+        "openalex" => "OpenAlex",
         "mathpix" => "Mathpix",
         other => other,
     }

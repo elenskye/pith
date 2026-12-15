@@ -441,7 +441,7 @@ fn web_tools_fetch_and_continue() {
     assert!(matches!(&results[2], Part::ToolResult { output, is_error: true, .. } if output.contains("没取到")));
     // 联网工具在「联网」插件里：能取、能找
     let names: Vec<String> = Toolbox::main().specs().into_iter().map(|t| t.name).collect();
-    assert!(names.contains(&"web_fetch".to_string()) && names.contains(&"web_find".to_string()));
+    assert!(names.contains(&"web_search".to_string()) && names.contains(&"web_fetch".to_string()) && names.contains(&"web_find".to_string()));
 }
 
 /// 记下工具碰外面的先后

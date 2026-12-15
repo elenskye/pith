@@ -2,9 +2,9 @@
 //!
 //! - **五种点**：笔记（`Notes/` 的一篇）、原文（原文层的材料：文献库条目一个点，`Sources/` 的网页、文件各一个点）、
 //!   报告（`Reports/<名>/` 一个文件夹一个点）、对话（`Chats/` 的一份）、思维导图（`Maps/` 顶层一项一个点，文件或文件夹）。
-//! - **线由程序算**（`studio_index` 存在 `search.studio_links` 里的原始写法，这里解析成点）：
-//!   `link` 双链 `[[…]]`（编号、文件名、带路径的写法）；`cite` 原文编号（正文里的 `[P123]`、`[W12]`，笔记、对话头部的 `sources`）；
-//!   `wrote` 对话写出的笔记（对话头部的 `notes`）。导图先按 JSON 里的字认编号，主题挂原文 3.2.0 第 8 期做；论文间引用等 3.4.0。
+//! - **线由程序算**（`studio_index` 存在 `search.studio_links` 里的原始写法，加 `item_openalex` 记下的参考文献，这里解析成点）：
+//!   `link` 双链 `[[…]]`（编号、文件名、带路径的写法）；`cite` 原文编号（正文里的 `[P123]`、`[W12]`，笔记、对话头部的 `sources`，导图主题的 `pith.refs`）；
+//!   `wrote` 对话写出的笔记（对话头部的 `notes`）；`paper` 论文间引用（文献库条目经 OpenAlex 记下的 `referenced_works`，两头都在脉上时连 A → B，不为库外论文造点）。
 //! - **大小** = 编辑次数 + 被引用次数（别的点连过来的条数，同一个点只算一次）；对话不变大小（固定 1）。
 //!   编辑次数：笔记取头部 `edits`；报告、导图数 Studio 日志里碰过那个文件夹的记录；原文算 1。
 
@@ -277,6 +277,7 @@ pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<G
     // 点：原文
     let mats = materials(c)?;
     let mut material_node: HashMap<i64, String> = HashMap::new();
+    let mut item_node: HashMap<i64, String> = HashMap::new();
     for (id, m) in &mats {
         let key = source_key(m.item.as_ref().map(|(_, uid, _)| uid.as_str()), &m.uid);
         let title = m.item.as_ref().map_or(m.title.clone(), |(_, _, t)| t.clone());
@@ -293,6 +294,9 @@ pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<G
         });
         if m.created < node.created {
             node.created = m.created.clone();
+        }
+        if let Some((item_id, _, _)) = &m.item {
+            item_node.entry(*item_id).or_insert_with(|| key.clone());
         }
         material_node.insert(*id, key);
     }
@@ -366,6 +370,45 @@ pub fn build_with(c: &Connection, studio: &Studio, log: &[LogEntry]) -> Result<G
         };
         if from != to {
             edges.insert(Edge { from, to, kind });
+        }
+    }
+
+    // 线：论文间引用（OpenAlex）：A 的参考文献里有 B 的 OpenAlex 编号，两头都必须在脉上已有的文献库原文点（item:<uid>）
+    if !item_node.is_empty() {
+        let mut st = c
+            .prepare(
+                "SELECT o.item_id, o.openalex_id, o.refs
+                   FROM item_openalex o
+                   JOIN items i ON i.id = o.item_id
+                  WHERE i.deleted_at IS NULL",
+            )
+            .map_err(err)?;
+        let oa_rows: Vec<(i64, Option<String>, String)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(err)?
+            .collect::<Result<_, _>>()
+            .map_err(err)?;
+        let mut work_to_nodes: HashMap<String, Vec<String>> = HashMap::new();
+        for (item_id, openalex_id, _) in &oa_rows {
+            if let (Some(node_key), Some(wid)) = (
+                item_node.get(item_id),
+                openalex_id.as_deref().and_then(crate::metadata::openalex::normalize_work_id),
+            ) {
+                work_to_nodes.entry(wid).or_default().push(node_key.clone());
+            }
+        }
+        for (item_id, _, refs_raw) in &oa_rows {
+            let Some(from_key) = item_node.get(item_id) else { continue };
+            let refs: Vec<String> = serde_json::from_str(refs_raw).unwrap_or_default();
+            for raw_ref in refs {
+                let Some(wid) = crate::metadata::openalex::normalize_work_id(&raw_ref) else { continue };
+                let Some(targets) = work_to_nodes.get(&wid) else { continue };
+                for to_key in targets {
+                    if from_key != to_key {
+                        edges.insert(Edge { from: from_key.clone(), to: to_key.clone(), kind: "paper" });
+                    }
+                }
+            }
         }
     }
 

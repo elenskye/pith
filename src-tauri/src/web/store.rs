@@ -30,6 +30,13 @@ pub struct Page {
     pub size: Option<i64>,
 }
 
+impl Page {
+    /// 这是联网搜索存下来的快照（`web_search`），不是取回的单页网页
+    pub fn is_search(&self) -> bool {
+        self.kind == "search"
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Block {
@@ -202,9 +209,9 @@ pub fn paper(c: &Connection, page: i64) -> Result<Option<serde_json::Value>, Str
     Ok(s.and_then(|s| serde_json::from_str(&s).ok()))
 }
 
-/// 同一个网址最近取回的那一页（`web_find` 的命中对回块用）
+/// 同一个网址最近取回的那一页（`web_find` 的命中对回块用；排除搜索快照）
 pub fn latest(c: &Connection, final_url: &str) -> Result<Option<Page>, String> {
-    c.query_row(&format!("{PAGE} WHERE final_url = ?1 OR url = ?1 ORDER BY id DESC LIMIT 1"), [final_url], page_row).optional().map_err(err)
+    c.query_row(&format!("{PAGE} WHERE (final_url = ?1 OR url = ?1) AND kind <> 'search' ORDER BY id DESC LIMIT 1"), [final_url], page_row).optional().map_err(err)
 }
 
 pub fn page(c: &Connection, id: i64) -> Result<Option<Page>, String> {

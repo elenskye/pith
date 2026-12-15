@@ -553,6 +553,298 @@ fn queue_stops_when_offline_or_cancelled() {
     assert!(!p.running);
 }
 
+// ---------------- OpenAlex 补全（不联网，假的 Transport） ----------------
+
+use engine_web::engine_core::Cancel;
+use engine_web::engine_core::spend::Ledger;
+use engine_web::transport::{Request as WebReq, Response as WebResp, Transport};
+
+/// 假的 engine-web Transport：按 URL 前缀或精确匹配回放 OpenAlex JSON，并记下每次发出的请求
+#[derive(Default)]
+struct FakeTransport {
+    routes: Mutex<Vec<(String, WebResp)>>,
+    seen: Mutex<Vec<(String, Option<String>, String)>>,
+}
+
+impl FakeTransport {
+    fn on(self, needle: &str, status: u16, body: &str) -> Self {
+        let resp = WebResp::with(status, "application/json", body.as_bytes().to_vec()).header("x-ratelimit-cost-usd", "0");
+        self.routes.lock().unwrap().push((needle.into(), resp));
+        self
+    }
+    fn seen(&self) -> Vec<(String, Option<String>, String)> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl Transport for FakeTransport {
+    fn resolve(&self, _host: &str, _port: u16) -> Result<Vec<std::net::IpAddr>, engine_web::Error> {
+        Ok(vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)])
+    }
+    fn send(&self, req: &WebReq, cancel: &Cancel) -> Result<WebResp, engine_web::Error> {
+        cancel.check().map_err(|_| engine_web::Error::Cancelled)?;
+        self.seen.lock().unwrap().push((req.url.clone(), req.header_value("authorization").map(str::to_string), req.user_agent.clone()));
+        let routes = self.routes.lock().unwrap();
+        routes
+            .iter()
+            .find(|(needle, _)| req.url.contains(needle))
+            .map(|(_, r)| r.clone())
+            .ok_or_else(|| panic!("OpenAlex 假服务没有录这个地址：{}", req.url))
+    }
+}
+
+struct FakeOpenAlex<'a> {
+    key: Option<String>,
+    transport: &'a FakeTransport,
+    ledger: Ledger,
+}
+
+impl openalex::OpenAlexEnv for FakeOpenAlex<'_> {
+    fn key(&self) -> Option<String> {
+        self.key.clone()
+    }
+    fn transport(&self) -> &dyn Transport {
+        self.transport
+    }
+    fn ledger(&self) -> Ledger {
+        self.ledger.clone()
+    }
+}
+
+fn openalex_work_json(id: &str, doi: &str, refs: &[&str]) -> String {
+    json!({
+        "id": format!("https://openalex.org/{id}"),
+        "doi": format!("https://doi.org/{doi}"),
+        "title": "Political efficacy revisited: A synthetic test record",
+        "type": "article",
+        "publication_year": 2021,
+        "language": "en",
+        "primary_location": { "source": { "display_name": "Journal of Synthetic Studies" } },
+        "biblio": { "volume": "36", "issue": "2", "first_page": "45", "last_page": "70" },
+        "abstract_inverted_index": {
+            "Synthetic": [0],
+            "OpenAlex": [1],
+            "abstract.": [2]
+        },
+        "authorships": [
+            { "author": { "display_name": "Jane Doe" }, "institutions": [] },
+            { "author": { "display_name": "Richard Roe" }, "institutions": [] }
+        ],
+        "cited_by_count": 42,
+        "referenced_works_count": refs.len(),
+        "referenced_works": refs.iter().map(|r| format!("https://openalex.org/{r}")).collect::<Vec<_>>(),
+        "open_access": { "oa_url": "https://example.org/oa" },
+        "has_content": { "pdf": false }
+    })
+    .to_string()
+}
+
+/// doi.org 返回不含摘要和语言的记录，用来验证 OpenAlex 补上缺字段并记下参考文献和 $0 账本
+fn csl_without_abstract_and_lang() -> String {
+    json!({
+        "type": "journal-article",
+        "title": "Political efficacy revisited",
+        "container-title": "Journal of Synthetic Studies",
+        "author": [{"given": "Jane", "family": "Doe"}],
+        "issued": {"date-parts": [[2021, 3, 15]]},
+        "volume": "36",
+        "issue": "2",
+        "page": "45-70",
+        "DOI": "10.5555/rl.test.1"
+    })
+    .to_string()
+}
+
+#[test]
+fn openalex_fills_empty_flags_conflicts_stores_refs_and_writes_zero_ledger() {
+    let c = enabled();
+    settings_set(&c, &SettingsPatch { email: Some("reader@example.org".into()), ..Default::default() }).unwrap();
+    let db = TestDb(Mutex::new(c));
+    let dir = temp_dir("openalex-ledger");
+    let ledger = crate::net::ledger(&dir);
+
+    let fake_http = Fake::default().on(&net::doi_url(DOI), 200, &csl_without_abstract_and_lang(), CROSSREF);
+    let fake_oa = FakeTransport::default().on(
+        "/works/doi:10.5555/rl.test.1",
+        200,
+        &openalex_work_json("W2100837269", "10.5555/rl.test.1", &["W1001", "W1002", "W1001"]),
+    );
+    let oa_env = FakeOpenAlex { key: Some("oa-test-key-0123456789".into()), transport: &fake_oa, ledger: ledger.clone() };
+
+    let q = Queue::default();
+    q.push(&[1], "import");
+    work_with(&db, &fake_http, Some(&oa_env), &mut pacer(), &q, None);
+
+    // doi.org 与 OpenAlex 各调一次；OpenAlex 带 Bearer 密钥和 mailto
+    assert_eq!(fake_http.calls().len(), 1);
+    let seen = fake_oa.seen();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].0.contains("/works/doi:10.5555/rl.test.1"), "{}", seen[0].0);
+    assert!(seen[0].0.contains("mailto=reader%40example.org"), "带联系邮箱：{}", seen[0].0);
+    assert_eq!(seen[0].1.as_deref(), Some("Bearer oa-test-key-0123456789"));
+    assert!(seen[0].2.contains("mailto:reader@example.org"));
+
+    // 空字段（摘要、语言、期刊、卷号、页码、日期）被补上；已有且不同的 issue=3 vs 2 进待确认
+    db.with(|c| {
+        assert_eq!(value(c, 1, "abstractNote").as_deref(), Some("Synthetic OpenAlex abstract."));
+        assert_eq!(value(c, 1, "language").as_deref(), Some("en"));
+        assert_eq!(value(c, 1, "publicationTitle").as_deref(), Some("Journal of Synthetic Studies"));
+        assert_eq!(value(c, 1, "issue").as_deref(), Some("3"), "已有的不同期号不覆盖");
+        let l = latest(c, 1).unwrap().unwrap();
+        let issue = l.changes.iter().find(|ch| ch.field == "issue").unwrap();
+        assert_eq!((issue.kind.as_str(), issue.state.as_str(), issue.found.as_str()), ("conflict", "pending", "2"));
+        // 存下了 OpenAlex id 和去重后的参考文献列表
+        let rec = openalex::get(c, 1).unwrap().unwrap();
+        assert_eq!(rec.doi, "10.5555/rl.test.1");
+        assert_eq!(rec.openalex_id.as_deref(), Some("W2100837269"));
+        assert_eq!(rec.refs, vec!["W1001", "W1002"]);
+        Ok(())
+    })
+    .unwrap();
+
+    // 引擎账本记下 $0 的行
+    let entries = ledger.book("web", "openalex").entries(std::time::UNIX_EPOCH);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].service, "openalex");
+    assert_eq!(entries[0].usd, 0.0);
+    assert!(!entries[0].estimated);
+}
+
+#[test]
+fn openalex_is_never_called_without_key_or_when_disabled() {
+    // 1. 开了补全但没填 OpenAlex 密钥：只调 doi.org，一次都不调 OpenAlex
+    let db = TestDb(Mutex::new(enabled()));
+    let fake_http = Fake::default().on(&net::doi_url(DOI), 200, &csl(), CROSSREF);
+    let fake_oa = FakeTransport::default();
+    let oa_env = FakeOpenAlex { key: None, transport: &fake_oa, ledger: Ledger::Off };
+    let q = Queue::default();
+    q.push(&[1], "import");
+    work_with(&db, &fake_http, Some(&oa_env), &mut pacer(), &q, None);
+    assert_eq!(fake_http.calls().len(), 1);
+    assert!(fake_oa.seen().is_empty(), "没密钥绝不调 OpenAlex");
+    assert_eq!(db.with(|c| openalex::get(c, 1)).unwrap(), None);
+
+    // 2. 有密钥但关闭了联网补全：一次都不调
+    let db = TestDb(Mutex::new(setup()));
+    let fake_oa2 = FakeTransport::default();
+    let oa_env2 = FakeOpenAlex { key: Some("oa-test-key-0123456789".into()), transport: &fake_oa2, ledger: Ledger::Off };
+    let q2 = Queue::default();
+    q2.push(&[1], "openalex");
+    work_with(&db, &Fake::default(), Some(&oa_env2), &mut pacer(), &q2, None);
+    assert!(fake_oa2.seen().is_empty(), "关着联网补全绝不调 OpenAlex");
+    assert_eq!(q2.status().stopped.as_deref(), Some("联网补全已关闭，剩下的没有查"));
+}
+
+#[test]
+fn openalex_backfill_queues_existing_doi_items_without_record() {
+    let c = enabled();
+    // 条目 4 补上第二个 DOI；条目 1 已有 DOI；条目 2 只有 ISBN；条目 3 没标识
+    c.execute("INSERT INTO item_fields (item_id, field, value) VALUES (4, 'DOI', '10.5555/second.2')", []).unwrap();
+    crate::fields::refresh_columns(&c, 4, "t").unwrap();
+    // 条目 1 之前已查过 doi.org（没有 OpenAlex 记录）
+    record(&c, 1, "import", Ok(Fetched::Found { id: Identifier::Doi(DOI.into()), found: found() })).unwrap();
+    // 条目 4 之前已有过一次非 OpenAlex 的空记录？没有，4 也没查过
+    assert_eq!(openalex::pending_items(&c).unwrap(), vec![1, 4]);
+
+    let db = TestDb(Mutex::new(c));
+    let fake_oa = FakeTransport::default()
+        .on("/works/doi:10.5555/rl.test.1", 200, &openalex_work_json("W111", "10.5555/rl.test.1", &["W222"]))
+        .on("/works/doi:10.5555/second.2", 404, "{}");
+    let oa_env = FakeOpenAlex { key: Some("oa-test-key-0123456789".into()), transport: &fake_oa, ledger: Ledger::Off };
+
+    // 用 trigger = "openalex" 补旧：不调 doi.org（传空 Fake），只调 OpenAlex
+    let pending = db.with(openalex::pending_items).unwrap();
+    let q = Queue::default();
+    assert!(q.push(&pending, "openalex"));
+    work_with(&db, &Fake::default(), Some(&oa_env), &mut pacer(), &q, None);
+    assert_eq!(fake_oa.seen().len(), 2);
+
+    db.with(|c| {
+        // 条目 1 记下 W111 和参考文献 W222；条目 4 记下 404（openalex_id = None），两篇都不再待补
+        let r1 = openalex::get(c, 1).unwrap().unwrap();
+        assert_eq!((r1.openalex_id.as_deref(), r1.refs.as_slice()), (Some("W111"), &["W222".to_string()][..]));
+        let r4 = openalex::get(c, 4).unwrap().unwrap();
+        assert_eq!((r4.openalex_id, r4.refs.is_empty()), (None, true));
+        assert!(openalex::pending_items(c).unwrap().is_empty(), "补过和 404 过的同 DOI 不再重复排");
+        // 站主改了条目 4 的 DOI 后，重新进入待补列表
+        edit::item_update(c, 4, &ItemPatch { fields: BTreeMap::from([("DOI".to_string(), "10.5555/third.3".to_string())]), ..Default::default() }).unwrap();
+        assert_eq!(openalex::pending_items(c).unwrap(), vec![4]);
+        // 移进回收站后不再排进队列
+        c.execute("UPDATE items SET deleted_at = 't' WHERE id = 4", []).unwrap();
+        assert!(openalex::pending_items(c).unwrap().is_empty());
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn openalex_only_lookup_fills_empty_and_keeps_conflicts_pending() {
+    let c = enabled();
+    // 条目 1 有 title、issue=3、DOI；缺 abstractNote、language、publicationTitle、volume、pages
+    let db = TestDb(Mutex::new(c));
+    let fake_oa = FakeTransport::default().on(
+        "/works/doi:10.5555/rl.test.1",
+        200,
+        &openalex_work_json("W500", "10.5555/rl.test.1", &["W501"]),
+    );
+    let oa_env = FakeOpenAlex { key: Some("oa-test-key-0123456789".into()), transport: &fake_oa, ledger: Ledger::Off };
+    let q = Queue::default();
+    q.push(&[1], "openalex");
+    work_with(&db, &Fake::default(), Some(&oa_env), &mut pacer(), &q, None);
+
+    db.with(|c| {
+        assert_eq!(value(c, 1, "abstractNote").as_deref(), Some("Synthetic OpenAlex abstract."));
+        assert_eq!(value(c, 1, "language").as_deref(), Some("en"));
+        assert_eq!(value(c, 1, "volume").as_deref(), Some("36"));
+        assert_eq!(value(c, 1, "pages").as_deref(), Some("45-70"));
+        assert_eq!(value(c, 1, "issue").as_deref(), Some("3"));
+        let l = latest(c, 1).unwrap().unwrap();
+        assert_eq!((l.source.as_deref(), l.trigger.as_str()), (Some("openalex"), "openalex"));
+        assert!(l.changes.iter().any(|ch| ch.field == "issue" && ch.kind == "conflict" && ch.state == "pending"));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn openalex_backfill_without_key_stops_without_backup_or_per_item_retry() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingMissingKey<'a> {
+        calls: AtomicUsize,
+        transport: &'a FakeTransport,
+    }
+    impl openalex::OpenAlexEnv for CountingMissingKey<'_> {
+        fn key(&self) -> Option<String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+        fn transport(&self) -> &dyn Transport {
+            self.transport
+        }
+        fn ledger(&self) -> Ledger {
+            Ledger::Off
+        }
+    }
+
+    let c = enabled();
+    c.execute("INSERT INTO item_fields (item_id, field, value) VALUES (4, 'DOI', '10.5555/second.2')", []).unwrap();
+    crate::fields::refresh_columns(&c, 4, "t").unwrap();
+    let db = TestDb(Mutex::new(c));
+    let fake_oa = FakeTransport::default();
+    let env = CountingMissingKey { calls: AtomicUsize::new(0), transport: &fake_oa };
+    let backup_dir = temp_dir("openalex-no-backup");
+
+    let q = Queue::default();
+    q.push(&[1, 4], "openalex");
+    work_with(&db, &Fake::default(), Some(&env), &mut pacer(), &q, Some(&backup_dir));
+
+    assert_eq!(env.calls.load(Ordering::SeqCst), 1, "拿不到密钥时这轮补旧立即停下，不逐条重试");
+    assert!(fake_oa.seen().is_empty(), "一次都不应联网");
+    assert!(crate::backup::list(&backup_dir).unwrap().is_empty(), "没有密钥时不拍 before-metadata 备份");
+    assert!(q.status().stopped.is_some());
+}
+
 // ---------------- 真实接口（默认忽略，要联网） ----------------
 
 /// 用公开的样例核对真实接口的返回结构（不涉及用户的库）：

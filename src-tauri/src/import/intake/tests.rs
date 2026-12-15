@@ -168,7 +168,7 @@ impl Env {
         };
         let now = move || at;
         let cancel = AtomicBool::new(false);
-        let deps = Deps { http: self.fake.as_ref(), make_model: &make, read_pages: &read, now: &now, cancel: &cancel };
+        let deps = Deps { http: self.fake.as_ref(), openalex: None, make_model: &make, read_pages: &read, now: &now, cancel: &cancel };
         let mut pacer = Pacer::immediate();
         for n in 0..max {
             if step(&self.state, &deps, &mut pacer).unwrap().is_none() {
@@ -446,7 +446,7 @@ fn after_a_restart_the_queue_goes_on_from_its_step() {
         let read = |_: &Path| "A Quiet Valley".to_string();
         let now = now_secs;
         let cancel = AtomicBool::new(false);
-        let deps = Deps { http: e.fake.as_ref(), make_model: &make, read_pages: &read, now: &now, cancel: &cancel };
+        let deps = Deps { http: e.fake.as_ref(), openalex: None, make_model: &make, read_pages: &read, now: &now, cancel: &cancel };
         step(&e.state, &deps, &mut Pacer::immediate()).unwrap();
     }
     let stepped: String = e.state.with_db(|c| c.query_row("SELECT step FROM import_queue WHERE uid = ?1", [&uid[0]], |r| r.get(0)).map_err(err)).unwrap();
@@ -1193,4 +1193,93 @@ fn a_merge_target_trashed_before_the_answer_is_not_used() {
     assert_eq!(r.status, DONE, "{r:?}");
     assert_ne!(r.item_id, Some(old));
     assert!(e.item(old).attachments.is_empty(), "没挂到回收站里那条上");
+}
+
+#[test]
+fn crossref_title_lookup_enriches_from_openalex_and_stores_refs() {
+    use engine_web::engine_core::Cancel;
+    use engine_web::engine_core::spend::Ledger;
+    use engine_web::transport::{Request as WebReq, Response as WebResp, Transport};
+
+    struct OaTransport(String);
+    impl Transport for OaTransport {
+        fn resolve(&self, _host: &str, _port: u16) -> Result<Vec<std::net::IpAddr>, engine_web::Error> {
+            Ok(vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)])
+        }
+        fn send(&self, req: &WebReq, cancel: &Cancel) -> Result<WebResp, engine_web::Error> {
+            cancel.check().map_err(|_| engine_web::Error::Cancelled)?;
+            assert!(req.url.contains("/works/doi:10.5555/rl.test.1"), "{}", req.url);
+            Ok(WebResp::with(200, "application/json", self.0.as_bytes().to_vec()).header("x-ratelimit-cost-usd", "0"))
+        }
+    }
+    struct OaEnv(OaTransport);
+    impl crate::metadata::openalex::OpenAlexEnv for OaEnv {
+        fn key(&self) -> Option<String> {
+            Some("oa-intake-key-123456".into())
+        }
+        fn transport(&self) -> &dyn Transport {
+            &self.0
+        }
+        fn ledger(&self) -> Ledger {
+            Ledger::Off
+        }
+    }
+
+    let e = env("intake-openalex");
+    e.lookups(true);
+    let search_url = format!("https://api.crossref.org/works?query.bibliographic={}&rows=3&select=DOI,title,author,issued", net::query_escape(TITLE));
+    let cr_list = json!({
+        "message": {
+            "items": [{
+                "DOI": DOI,
+                "title": [TITLE],
+                "author": [{"family": "Doe", "given": "Jane"}],
+                "issued": {"date-parts": [[2021]]}
+            }]
+        }
+    })
+    .to_string();
+    e.fake.on(&search_url, &cr_list, &search_url);
+    e.fake.on(&net::doi_url(DOI), &csl(), CROSSREF_FINAL);
+
+    let oa_body = json!({
+        "id": "https://openalex.org/W777",
+        "doi": format!("https://doi.org/{DOI}"),
+        "title": TITLE,
+        "type": "article",
+        "publication_year": 2021,
+        "language": "en",
+        "abstract_inverted_index": { "From": [0], "OpenAlex.": [1] },
+        "referenced_works": ["https://openalex.org/W888"],
+        "referenced_works_count": 1,
+        "cited_by_count": 3,
+        "has_content": { "pdf": false }
+    })
+    .to_string();
+    let oa = OaEnv(OaTransport(oa_body));
+
+    // BibTeX 只有题名、作者、年份（没有 DOI），入库时先经 Crossref 认出 DOI，再查 doi.org 和 OpenAlex
+    let uid = e.text(&format!("@article{{k, title={{{TITLE}}}, author={{Doe, Jane}}, year={{2021}}}}"));
+    let make = || -> Result<(Box<dyn Model>, Meter), String> { Err("不需要模型".into()) };
+    let read = |_: &Path| String::new();
+    let now = now_secs;
+    let cancel = AtomicBool::new(false);
+    let deps = Deps { http: e.fake.as_ref(), openalex: Some(&oa), make_model: &make, read_pages: &read, now: &now, cancel: &cancel };
+    let mut pacer = Pacer::immediate();
+    for _ in 0..20 {
+        if step(&e.state, &deps, &mut pacer).unwrap().is_none() {
+            break;
+        }
+    }
+
+    let r = e.row(&uid[0]);
+    assert_eq!(r.status, DONE, "{r:?}");
+    let id = r.item_id.unwrap();
+    let item = e.item(id);
+    assert_eq!(item.doi.as_deref(), Some(DOI));
+    assert_eq!(item.abstract_text.as_deref(), Some("From OpenAlex."));
+    assert_eq!(item.language.as_deref(), Some("en"));
+    let rec = e.state.with_db(|c| crate::metadata::openalex::get(c, id)).unwrap().unwrap();
+    assert_eq!(rec.openalex_id.as_deref(), Some("W777"));
+    assert_eq!(rec.refs, vec!["W888"]);
 }

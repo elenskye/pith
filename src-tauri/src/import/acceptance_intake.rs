@@ -70,7 +70,7 @@ fn real_intake_acceptance() {
     let read = |p: &Path| crate::import::intake::identify::read_first_pages(p);
     let clock = intake::now_secs;
     let cancel = AtomicBool::new(false);
-    let deps = Deps { http: http.as_ref(), make_model: &make, read_pages: &read, now: &clock, cancel: &cancel };
+    let deps = Deps { http: http.as_ref(), openalex: None, make_model: &make, read_pages: &read, now: &clock, cancel: &cancel };
     let mut pacer = Pacer::default();
     let started = std::time::Instant::now();
     for _ in 0..500 {

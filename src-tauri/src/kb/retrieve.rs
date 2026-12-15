@@ -63,7 +63,11 @@ pub fn source(c: &Connection, material: i64) -> Result<Source, String> {
         _ => item_id,
     };
     let url = match (sk.as_deref(), sr.as_deref()) {
-        (Some("web_page"), Some(r)) => c.query_row("SELECT final_url FROM web_pages WHERE id = ?1", [r], |r| r.get::<_, String>(0)).optional().map_err(err)?,
+        (Some("web_page"), Some(r)) => c
+            .query_row("SELECT CASE WHEN kind = 'search' THEN NULL ELSE final_url END FROM web_pages WHERE id = ?1", [r], |r| r.get::<_, Option<String>>(0))
+            .optional()
+            .map_err(err)?
+            .flatten(),
         _ => None,
     };
     let translation = match (sk.as_deref(), sr.as_deref()) {

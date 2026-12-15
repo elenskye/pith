@@ -15,6 +15,10 @@ pub trait Env: Send + Sync {
     /// 在原文层里找（空的搜索词：列出有哪些材料）。`vision`：能看图的模型，命中 PDF 的段落附那几页的页图
     fn kb_search(&self, query: &str, limit: usize, vision: bool) -> Result<KbFound, String>;
     fn kb_read(&self, req: &KbRead) -> Result<String, String>;
+    /// 联网搜索（普通网页或学术论文）：存快照、带 `[W..]` 编号，结果网址记进 `SeenUrls`
+    fn web_search(&self, _ask: &WebSearchAsk) -> Result<WebSearchOut, String> {
+        Err("这里用不了 web_search。".into())
+    }
     /// 取回一页（`from`：从这一块接着读）：给模型看的文字、网站、文中的图（`vision` 才给）
     fn web_fetch(&self, ask: &WebAsk) -> Result<WebRead, String>;
     /// 在一页里找字（1.3.0）：（给模型看的文字, 网站）
@@ -88,6 +92,9 @@ pub struct KbFound {
     /// 命中的段落后面的图、命中的图片材料那张（1.3.0 第 4 期），按相关度
     pub pictures: Vec<crate::kb::images::Picture>,
 }
+
+/// `web_search` 的参数和交回
+pub use crate::web::search::{Kind as WebSearchKind, SearchArgs as WebSearchAsk, SearchOut as WebSearchOut};
 
 /// `web_fetch` 的参数
 #[derive(Clone, Debug, Default, PartialEq)]

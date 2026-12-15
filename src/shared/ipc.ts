@@ -734,7 +734,7 @@ export type LocalStatus = {
 
 /** 十个接口。中国的几家（aliyun、stepfun、kimi、deepseek）走中国站、按人民币计价 */
 export type ModelProvider = "anthropic" | "openai" | "google" | "vertex" | "meta" | "aliyun" | "stepfun" | "kimi" | "deepseek" | "openrouter";
-export type ApiKeyWhich = "anthropic" | "deepseek" | "openai" | "mathpix" | "google" | "meta" | "aliyun" | "stepfun" | "kimi" | "openrouter";
+export type ApiKeyWhich = "anthropic" | "deepseek" | "openai" | "mathpix" | "google" | "meta" | "aliyun" | "stepfun" | "kimi" | "openrouter" | "parallel" | "qianfan" | "openalex";
 /** always 一直想（只能调强度）；switch 能关；never 不想 */
 export type ModelThinking = "always" | "switch" | "never";
 export type ModelCurrency = "usd" | "cny";
@@ -1146,7 +1146,7 @@ export type GraphNode = {
   weight: number;
   created: string;
 };
-export type GraphEdge = { from: string; to: string; kind: "link" | "cite" | "wrote" };
+export type GraphEdge = { from: string; to: string; kind: "link" | "cite" | "wrote" | "paper" };
 export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] };
 export type LocalGraph = Graph & { center: string; lit: string[] };
 

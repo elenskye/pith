@@ -14,7 +14,7 @@ use super::{refs, store};
 use crate::AppState;
 use crate::gateway::keys;
 use crate::harness::ask::{Answer, Gate, Reply};
-use crate::harness::tools::{Env, KbFound, KbRead, LibHit, Toolbox, WebAsk, WebRead};
+use crate::harness::tools::{Env, KbFound, KbRead, LibHit, Toolbox, WebAsk, WebRead, WebSearchAsk, WebSearchOut};
 use crate::harness::{self, AskCard, Asked, Ending, Step};
 
 
@@ -101,37 +101,45 @@ impl ChatGate<'_> {
     /// 卡进门先清掉槽里剩的（上一张卡迟到的回答不能算到这一张头上）；挂卡、取回答、收卡都在 `view` 的锁里，
     /// `Runs::signal` 也先拿这把锁：回答要么交给它冲着的那张卡，要么不交
     pub(crate) fn wait(&self, card: &AskCard, cancel: &AtomicBool) -> Option<Signal> {
-        let mut card = card.clone();
-        card.stamp();
-        {
-            let mut v = held(&self.view);
-            *held(&self.signal) = None;
-            v.ask = Some(card);
-        }
-        loop {
-            {
-                let mut v = held(&self.view);
-                let got = held(&self.signal).take();
-                if got.is_some() || cancel.load(Ordering::SeqCst) {
-                    v.ask = None;
-                    return got;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(80));
-        }
+        wait_card(&self.view, &self.signal, card, cancel)
     }
 
     /// Pith 自己出的确认卡（花钱、Word 开着的那份的改动、撤销冲突）不存库，只在这一回里等。站主没答、直接说了别的：
     /// 这一回跟着停（不然它当成「不要」接着往下做，站主的新一句却在等它收尾）
     pub(crate) fn decide(&self, card: &AskCard, cancel: &AtomicBool) -> Option<Answer> {
-        match self.wait(card, cancel) {
-            Some(Signal::Answer(a)) => Some(a),
-            Some(Signal::Retire) => {
-                cancel.store(true, Ordering::SeqCst);
-                None
+        decide_card(&self.view, &self.signal, card, cancel)
+    }
+}
+
+fn wait_card(view: &Arc<Mutex<LiveView>>, signal: &Slot, card: &AskCard, cancel: &AtomicBool) -> Option<Signal> {
+    let mut card = card.clone();
+    card.stamp();
+    {
+        let mut v = held(view);
+        *held(signal) = None;
+        v.ask = Some(card);
+    }
+    loop {
+        {
+            let mut v = held(view);
+            let got = held(signal).take();
+            if got.is_some() || cancel.load(Ordering::SeqCst) {
+                v.ask = None;
+                return got;
             }
-            None => None,
         }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+}
+
+fn decide_card(view: &Arc<Mutex<LiveView>>, signal: &Slot, card: &AskCard, cancel: &AtomicBool) -> Option<Answer> {
+    match wait_card(view, signal, card, cancel) {
+        Some(Signal::Answer(a)) => Some(a),
+        Some(Signal::Retire) => {
+            cancel.store(true, Ordering::SeqCst);
+            None
+        }
+        None => None,
     }
 }
 
@@ -548,11 +556,19 @@ impl Env for ChatEnv<'_> {
         self.state.with_db(|c| crate::chat::calcs::saved_calcs(c, uid)).unwrap_or_default()
     }
 
+    fn web_search(&self, ask: &WebSearchAsk) -> Result<WebSearchOut, String> {
+        let out = crate::web::search::search(self.web(), self.state, ask, self.conversation.as_deref(), self.cancel)?;
+        if out.page.is_some() {
+            (self.backfill)();
+        }
+        Ok(out)
+    }
+
     fn web_fetch(&self, ask: &WebAsk) -> Result<WebRead, String> {
         let web = self.web();
-        // 接着读：就是那一页；要重抓（fresh）就重抓，再在新的一版里找同一段（段落编号一样）
+        // 接着读：就是那一页（搜索快照不能接着读，直接提示传结果里的网址）；要重抓（fresh）就重抓，再在新的一版里找同一段
         let (page, from) = match ask.from {
-            Some(b) if !ask.fresh => (self.state.with_db(|c| crate::web::store::block(c, b))?.map(|(_, p)| p.id).ok_or_else(|| format!("没有编号 W{b} 的段落。"))?, Some(b)),
+            Some(b) if !ask.fresh => (self.state.with_db(|c| crate::web::block_page_for_fetch(c, b))?, Some(b)),
             _ => {
                 let how = crate::web::FetchArgs { fresh: ask.fresh, render: ask.render };
                 let id = crate::web::fetch(web, self.state, &ask.url, self.conversation.as_deref(), how, self.cancel)?;
@@ -654,14 +670,55 @@ impl Env for ChatEnv<'_> {
     }
 }
 
-/// App 里造联网工具：这段对话里出现过的网址从库里重新记
-pub(super) fn web_kit(app: &AppHandle, conversation: &str) -> crate::web::Web {
+/// App 里交给 engine-web 的密钥：parallel / qianfan / openalex / deepseek，走 `gateway::keys`，不给 tavily
+struct AppKeys(AppHandle);
+
+impl AppKeys {
+    fn key(name: &str) -> Option<crate::agent::secret::ApiKey> {
+        use crate::agent::secret::ApiKey;
+        ApiKey::WEB.into_iter().chain([ApiKey::Deepseek]).find(|k| k.service() == name)
+    }
+}
+
+impl crate::web::KeyStore for AppKeys {
+    fn has(&self, name: &str) -> bool {
+        let Some(which) = Self::key(name) else { return false };
+        // 文件模式（`PITH_API_KEY_FILE`）下 `known_present` 恒为 true，直接查文件里有没有这一把
+        if keys::secret(&self.0, which).place() == crate::agent::secret::Place::File {
+            keys::secret(&self.0, which).load_cached().is_some()
+        } else {
+            keys::present(&self.0, which)
+        }
+    }
+
+    fn load(&self, name: &str) -> Result<Option<engine_web::engine_core::call::Zeroizing<String>>, String> {
+        let Some(which) = Self::key(name) else { return Ok(None) };
+        if !self.has(name) {
+            return Ok(None);
+        }
+        // 保留钥匙串被拒等错误，不当成「没填密钥」
+        match keys::secret(&self.0, which).load() {
+            Ok(Some(k)) if !k.trim().is_empty() => Ok(Some(engine_web::engine_core::call::Zeroizing::new(k))),
+            Ok(_) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// App 里造联网工具：这段对话里出现过的网址从库里重新记；真接口模式下交给引擎 `AppKeys` 和花钱确认卡
+pub(super) fn web_kit(app: &AppHandle, conversation: &str, view: Arc<Mutex<LiveView>>, signal: Slot) -> crate::web::Web {
     let state: tauri::State<AppState> = app.state();
+    let approve: crate::web::ApproveFn = Arc::new(move |what, _usd, why, cancel| {
+        let card = AskCard::spend("花钱", what, why);
+        decide_card(&view, &signal, &card, cancel).is_some_and(|a| harness::ask::allowed(&a))
+    });
     crate::web::kit(&crate::web::Setup {
         root: &state.paths.root,
         real: crate::agent::use_real_model(),
         conversation: Some(conversation),
         seen: state.with_db(|c| crate::web::seen_texts(c, conversation)).unwrap_or_default(),
+        keys: Some(Arc::new(AppKeys(app.clone()))),
+        approve: Some(approve),
     })
 }
 

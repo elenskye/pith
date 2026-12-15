@@ -269,6 +269,7 @@ impl AppState {
 
 /// 后台补全线程看到的库：开始之后库被恢复（换掉）了，就不再读写
 struct WorkerDb<'a> {
+    app: Option<&'a AppHandle>,
     state: &'a AppState,
     epoch: u64,
 }
@@ -280,6 +281,37 @@ impl metadata::Db for WorkerDb<'_> {
     fn changed(&self, c: &Connection, refs: &[search::DocRef]) {
         originals::sync(c, &studio::resolve(c, &self.state.paths.root), &originals::items_of(c, refs));
     }
+    fn notify(&self) {
+        use tauri::Emitter;
+        if let Some(app) = self.app {
+            let _ = app.emit("library-changed", ());
+        }
+    }
+}
+
+/// App 运行时的 OpenAlex 环境：走 `gateway::keys::load_cached` 只读内存缓存（绝不弹钥匙串框；文件模式实查文件）、走引擎 `Ureq` 与共用账本
+pub(crate) struct AppOpenAlex {
+    app: AppHandle,
+    transport: engine_web::Ureq,
+}
+
+impl AppOpenAlex {
+    pub(crate) fn new(app: AppHandle) -> Self {
+        Self { app, transport: engine_web::Ureq }
+    }
+}
+
+impl metadata::openalex::OpenAlexEnv for AppOpenAlex {
+    fn key(&self) -> Option<String> {
+        gateway::keys::load_cached(&self.app, agent::secret::ApiKey::Openalex)
+    }
+    fn transport(&self) -> &dyn engine_web::Transport {
+        &self.transport
+    }
+    fn ledger(&self) -> engine_web::engine_core::spend::Ledger {
+        let state = self.app.state::<AppState>();
+        net::ledger(&state.paths.root)
+    }
 }
 
 /// 放进联网补全队列；队列空闲时起一个后台线程查（一次一条，查的时候不占数据库锁）。
@@ -289,12 +321,36 @@ pub(crate) fn enqueue_lookups(app: &AppHandle, items: &[i64], trigger: &str) {
         let app = app.clone();
         std::thread::spawn(move || {
             let state = app.state::<AppState>();
-            let db = WorkerDb { state: &state, epoch: state.epoch.load(Ordering::SeqCst) };
+            let db = WorkerDb { app: Some(&app), state: &state, epoch: state.epoch.load(Ordering::SeqCst) };
             let email = state.with_db(|c| metadata::settings_get(c)).ok().and_then(|s| s.email);
             let http = metadata::net::Ureq::new(email.as_deref());
-            metadata::work(&db, &http, &mut metadata::net::Pacer::default(), &state.lookups, Some(&state.paths.backups));
+            let oa = AppOpenAlex::new(app.clone());
+            metadata::work_with(&db, &http, Some(&oa), &mut metadata::net::Pacer::default(), &state.lookups, Some(&state.paths.backups));
         });
     }
+}
+
+/// 补旧的 OpenAlex 记录（App 启动预热完钥匙串后、填了密钥后、打开联网补全开关后调用，不挡启动）：
+/// 只在打开了联网补全且缓存/文件里真有 OpenAlex 密钥时排队，绝不弹钥匙串框、绝不在缺密钥时触发无意义的补全备份。
+pub(crate) fn enqueue_openalex_backfill(app: &AppHandle) {
+    if gateway::keys::load_cached(app, agent::secret::ApiKey::Openalex).is_none() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let items = state.with_db(|c| {
+            if metadata::settings_get(c)?.enabled != Some(true) {
+                return Ok(Vec::new());
+            }
+            metadata::openalex::pending_items(c)
+        });
+        if let Ok(items) = items
+            && !items.is_empty()
+        {
+            enqueue_lookups(&app, &items, "openalex");
+        }
+    });
 }
 
 /// 导入完成后：打开了自动补全就把这次导入的文献排进队列
@@ -489,14 +545,22 @@ pub fn run() {
             if let Ok(studio) = app.state::<AppState>().with_db(|c| Ok(studio::resolve(c, &root))) {
                 pith_tools::mcp::install_wrapper(&studio);
             }
-            // 正式版：钥匙串里放密钥的那一个条目现在读一次（装了新版，系统的授权框在打开时弹一次，不在回答到一半时）
+            // 正式版：钥匙串里放密钥的那一个条目现在读一次（装了新版，系统的授权框在打开时弹一次，不在回答到一半时）；
+            // 读完（被拒就不排）再按需排 OpenAlex 补旧，避免与 warm 竞态或反复弹钥匙串框
             if agent::official() {
-                std::thread::spawn(agent::secret::warm);
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    agent::secret::warm();
+                    enqueue_openalex_backfill(&handle);
+                });
                 let updated = std::env::current_exe()
                     .and_then(|exe| autostart::refresh(&home.join("Library"), &app.config().identifier, &exe));
                 if let Err(e) = updated {
                     eprintln!("无法更新开机自启：{e}");
                 }
+            } else {
+                // 开着联网补全、有 OpenAlex 密钥时，后台慢慢给已有 DOI 缺 OpenAlex 记录的条目补齐（不挡启动）
+                enqueue_openalex_backfill(app.handle());
             }
             // 快照、撤销挪走的：超过 30 天的在后台清，开着的话每天一次（项目列表在库锁里取完就放开）
             let handle = app.handle().clone();
@@ -954,12 +1018,12 @@ mod tests {
         use metadata::Db;
         let dir = temp_dir("lib-epoch");
         let state = AppState::init(DataPaths::new(dir.join("data")));
-        let worker = WorkerDb { state: &state, epoch: state.epoch.load(Ordering::SeqCst) };
+        let worker = WorkerDb { app: None, state: &state, epoch: state.epoch.load(Ordering::SeqCst) };
         assert!(worker.with(db::user_version).is_ok());
         let name = state.with_db(|c| backup::snapshot(c, &state.paths.backups, backup::MANUAL)).unwrap().file_name().unwrap().to_string_lossy().into_owned();
         restore(&state, &name).unwrap();
         assert!(worker.with(db::user_version).unwrap_err().contains("已恢复"));
-        let fresh = WorkerDb { state: &state, epoch: state.epoch.load(Ordering::SeqCst) };
+        let fresh = WorkerDb { app: None, state: &state, epoch: state.epoch.load(Ordering::SeqCst) };
         assert!(fresh.with(db::user_version).is_ok());
     }
 

@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use super::{KbRead, LibHit, TOOLS, ToolOut, Toolbox, WebAsk, short};
+use super::{KbRead, LibHit, TOOLS, ToolOut, Toolbox, WebAsk, WebSearchAsk, WebSearchKind, short};
 use crate::harness::{AskCard, Ctx, Step, calc};
 use crate::harness::perms;
 use crate::gateway::BAD_INPUT_KEY;
@@ -197,6 +197,38 @@ impl Toolbox {
                 match ctx.env.engine(n, input, ctx.model.spec().vision()) {
                     Ok(said) => ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images),
                     Err(e) => ToolOut::error(e),
+                }
+            }
+            "web_search" => {
+                let q = s("query");
+                let kind = match WebSearchKind::parse(input.get("kind").and_then(Value::as_str)) {
+                    Ok(k) => k,
+                    Err(e) => return ToolOut::error(e),
+                };
+                let recency = input.get("recency").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+                let domains = input
+                    .get("domains")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                let max_results = input.get("max_results").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let ask = WebSearchAsk { query: q.clone(), kind, recency, domains, max_results };
+                match ctx.env.web_search(&ask) {
+                    Ok(r) => {
+                        let label = crate::web::provider_label(&r.source);
+                        let what = if kind == WebSearchKind::Academic {
+                            format!("搜了论文「{}」（{label}，{} 条）", short(&q, 20), r.count)
+                        } else {
+                            format!("在网上搜「{}」（{label}，{} 条）", short(&q, 20), r.count)
+                        };
+                        ToolOut::ok(r.text, Step::new("web", what))
+                    }
+                    Err(e) => ToolOut::error(format!("没搜成：{e}")),
                 }
             }
             "web_fetch" => {

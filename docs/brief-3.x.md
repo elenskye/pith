@@ -137,7 +137,7 @@
 
 ## 五、脉和激活（已并）
 
-> 3.2.0 做完。现行规矩：五种点、三种线、脉页和局部脉、原文层、激活在 `docs/requirements.md`「原文」「脉」，接线在 `docs/architecture.md`「脉」「激活」「原文、PDF、联网」，表和索引在 `docs/schema.md`「约定」（原文层、Studio 索引），取舍在 `docs/decisions/kb-chat.md`「原文全自动」「脉和激活」；下面是原样的简报，不一样的以那几处为准。还没有的：论文间引用（OpenAlex）的线，在 3.4.0 第 1 期（引擎 1.5.0 才有 OpenAlex）。下面三条验收留着，收尾时照走。
+> 3.2.0 做完。现行规矩：五种点、四种线、脉页和局部脉、原文层、激活在 `docs/requirements.md`「原文」「脉」，接线在 `docs/architecture.md`「脉」「激活」「原文、PDF、联网」，表和索引在 `docs/schema.md`「约定」（原文层、Studio 索引），取舍在 `docs/decisions/kb-chat.md`「原文全自动」「脉和激活」；下面是原样的简报，不一样的以那几处为准。论文间引用（OpenAlex）的线随 3.4.0 第 1 期做完。下面三条验收留着，收尾时照走。
 
 **做**
 - 全局一张网，所有客户端共用的长期记忆。

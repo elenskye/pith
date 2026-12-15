@@ -58,6 +58,7 @@ const LABELS: &[(&str, &str)] = &[
     ("reader_states", "阅读位置"),
     ("signatures", "签名"),
     ("metadata_lookups", "联网补全记录"),
+    ("item_openalex", "OpenAlex 记录"),
     ("duplicate_dismissals", "「不是重复」"),
     ("import_runs", "导入记录"),
     ("settings", "设置"),

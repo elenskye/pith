@@ -1,6 +1,6 @@
 {
   "name": "web",
-  "description": "Fetch pages with snapshots, find text in a page.",
+  "description": "Search web and papers, fetch pages with snapshots, find text in a page.",
   "version": "2.0.0",
-  "pith": { "title": "联网", "icon": "web", "required": false, "tools": ["web_fetch", "web_find"] }
+  "pith": { "title": "联网", "icon": "web", "required": false, "tools": ["web_search", "web_fetch", "web_find"] }
 }

@@ -98,8 +98,8 @@
 
 ## 脉
 
-- `graph.rs`（命令 `graph_get`）每次现算、不存，读 `search.studio_files`、`search.studio_links` 和原文层。点的 key：笔记、对话是相对 Studio 的路径；报告、导图是 `Reports/<名>`、`Maps/<名>`（顶层一项）；原文属于文献库条目的按条目 `item:<uid>`，`Sources/` 的网页、文件 `source:<材料 uid>`。技能不是点。每个点带 `created`（建立时间：笔记、对话取 `studio_files.created`，报告、导图取文件夹里最早的一份，原文取进原文层的时间），给按时间重放。`graph_local { uid }` 给对话页右栏：中间是这段对话（还没写进 `Chats/Pith/` 就照对话现拼），亮着的是它引过的原文（看着的这一支回答里的 `cites`）加上脉上和它直接连着的点，灰的是每个亮点最大的两个邻居、一共最多十个。
-- 线：`link` 双链认笔记编号、文件名（不带 `.md`）、带路径的写法，文件名重了笔记优先；`cite` 把 `[P]`、`[W]` 编号经段落、网页块找到材料再找到点（正文、头部 `sources`、导图 JSON 里的字）；`wrote` 是对话头部 `notes` 写出的笔记。
+- `graph.rs`（命令 `graph_get`）每次现算、不存，读 `search.studio_files`、`search.studio_links`、原文层和 `item_openalex`。点的 key：笔记、对话是相对 Studio 的路径；报告、导图是 `Reports/<名>`、`Maps/<名>`（顶层一项）；原文属于文献库条目的按条目 `item:<uid>`，`Sources/` 的网页、文件 `source:<材料 uid>`。技能不是点。每个点带 `created`（建立时间：笔记、对话取 `studio_files.created`，报告、导图取文件夹里最早的一份，原文取进原文层的时间），给按时间重放。`graph_local { uid }` 给对话页右栏：中间是这段对话（还没写进 `Chats/Pith/` 就照对话现拼），亮着的是它引过的原文（看着的这一支回答里的 `cites`）加上脉上和它直接连着的点，灰的是每个亮点最大的两个邻居、一共最多十个。
+- 线：`link` 双链认笔记编号、文件名（不带 `.md`）、带路径的写法，文件名重了笔记优先；`cite` 把 `[P]`、`[W]` 编号经段落、网页块找到材料再找到点（正文、头部 `sources`、导图 JSON 里的字）；`wrote` 是对话头部 `notes` 写出的笔记；`paper` 是论文间引用（文献库条目经 OpenAlex 记下的 `referenced_works`，两头都在脉上时连 A → B，不为库外论文造点，画法同 `cite`）。
 - 大小 = 编辑次数 + 被几个点连过来（同一个点只算一次）。编辑次数：笔记取头部 `edits`（至少 1）；报告、导图数 `.pith/log.jsonl` 里碰过那个文件夹的记录（撤回不算，至少 1；导图编辑器自动存盘，同一张图同一个小时里的存算一次）；原文、对话是 1。
 
 ### 脉页
@@ -166,7 +166,7 @@
 ## 引擎
 
 - 程序自己调用的引擎编译进 App。包与 feature 见 [THIRD_PARTY.md](../THIRD_PARTY.md#引擎agent-engine)。`src-tauri`、`crates/concept-engine`、`crates/pith-word` 钉同一个 agent-engine tag；开发中要改引擎时在根 `Cargo.toml` 加 `[patch]` 指本机（`CLAUDE.md` 规则 10）。
-- 模型用的工具走 `engines.rs` 的 `engine` 子进程，最低版本 1.3.0。出新文件的工具只给项目主对话。对话再排除 Pith 自己已有的 `web_fetch`、`web_find`，付费放行规则见[引擎决定](decisions/engine.md)。
+- 模型用的工具走 `engines.rs` 的 `engine` 子进程，最低版本 1.3.0。出新文件的工具只给项目主对话。对话再排除 Pith 自己已有的 `web_search`、`web_papers`、`web_fetch`、`web_find`，付费放行规则见[引擎决定](decisions/engine.md)。
 - `engine_tools.rs` 经 `engine callers` 读写开关，经 `engine usage` 读 30 天次数和 24 小时花费，改开关后清除对话的清单缓存。
 - 调用走 `engine call … --context -`，交 App、调用方、允许读的文件、密钥、账本底和工具覆盖项。对话的 `PDF-12`、`FILE-3` 和项目路径经 `engines::resolve` 换成真实路径，文件参数由 `engines::file_slots` 决定。临时附件的路径在交回模型前换成编号，只出页图的工具只给能看图的模型。
 - 真调走共用引擎账本，Pith 在月上限里汇入自己的账。模拟时 `engines::ledger_of` 把账本底设为数据目录，开关和调用日志随它走。`cargo test` 真调时用测试数据目录下的 `engine-ledger/`。对话单测的 `Toolbox::main()` 用编进来的清单。
@@ -186,7 +186,7 @@
 
 - 一回回答在后台线程跑（`chat::run`），马上返回；界面轮询 `chat_live`，`chat_stop` 停。同一段对话同时只答一句：`Runs::claim` 先占位再存站主那句，占不到就不存。
 - 工具接口是 `harness::tools::Env`：App 里是 `chat::env::ChatEnv`（不碰 Tauri，真实验收也用它），测试里是假的。
-- 自带工具 26 个，按插件分：basic 7（`calculate`、`ask_user`、`update_plan`、`conversation_read`、`load_skill`、`chat_preset`、`project_init`）、kb（「原文」）2（`kb_search`、`kb_read`）、library 8、web 2（`web_fetch`、`web_find`）、project 7（`list_directory`、`read_file`、`find_files`、`search_text`、`propose_skill`、`read_notebook`、`undo_round`）；引擎工具另算。清单以 `harness/tools/table.rs` 为准。
+- 自带工具 30 个，按插件分：basic 7（`calculate`、`ask_user`、`update_plan`、`conversation_read`、`load_skill`、`chat_preset`、`project_init`）、kb（「原文」）2（`kb_search`、`kb_read`）、library 8、web 3（`web_search`、`web_fetch`、`web_find`）、project 7（`list_directory`、`read_file`、`find_files`、`search_text`、`propose_skill`、`read_notebook`、`undo_round`）、format 3（`format_spec`、`format_plan`、`format_apply`）；引擎工具另算。清单以 `harness/tools/table.rs` 为准。
 - 发给模型的对话只往后追加（`sent` + `transcript`）；`sent`、`transcript` 不给前端。
 - 同一批工具：只读的并行，会改东西的照模型写的顺序，ASK 卡最后过闸门等站主。
 - **一支对话**：消息有 `parent_id`，`conversations.leaf_id` 是看着的那一支的末尾；`history()` 只走这一支。重答在站主那句下加一版；那一回改了文件且能撤销的，自动先撤销。
@@ -240,8 +240,8 @@
 - 暂缺（状态 `missing`）：读的时候文件不在或不是这份内容，一小时后再排；`Sources/` 里的文件回来（同步看到它没变或刚认回）马上再排（`store::missing_back`）。本机 PDF 读完字没切成块的，下次 `layer::sync` 开头补切，写事务里先核对材料仍指向同一份 PDF SHA，再写段落和切块记录。
 - 文献库 PDF 失去附件时只清 `attachment_id`，段落、物理页码留着（`kb::pdf::detach_attachment`）。
 - 页图给能看图的模型（`gateway::images`）：存成文件，对话只记 SHA-256；一次请求最多带最近 16 张；看不了图的模型没有这些参数。
-- 联网只在 Rust 里：做法以 `web/mod.rs` 开头为准。只取这段对话里出现过的网址，engine-web 本机取（守 robots.txt，不取本机和内网），取不到照实说；不能搜。取回的页存进 `Sources/Web/`，段落进原文层。
-- 联网补全：只发标识和题名；没打开时 Rust 拒绝联网；后台一次一条，读库、联网、写库分开拿锁。
+- 联网只在 Rust 里：做法以 `web/mod.rs` 开头为准。`web_search` 调 engine-web 的 `web_search`（中文自动走 DeepSeek、后备百度千帆，别的走 Parallel）和 `web_papers`（OpenAlex 论文），结果存快照进 `Sources/Web/search/` 并进原文层，每条一个 `[W..]` 编号，结果里的网址记入 `SeenUrls` 供 `web_fetch` 取全文。`web_fetch` 只取这段对话里出现过的网址（守 robots.txt，不取本机和内网），真接口模式下走 `via: "auto"`，本机取不到时自动换 Parallel Extract / DeepSeek Fetch；模拟模式只走本机与合成接口。按次付费调用在真接口模式下过 Pith 月上限和 `perms::Spend`，`usage` 与 `extra_usage` 记入 Pith 用量账（`chat_web`）并同步写引擎共用账本；密钥给 `parallel`、`qianfan`、`openalex`、`deepseek`，不给 Tavily。取回的页存进 `Sources/Web/`，段落进原文层。
+- 联网补全：只发标识和题名；没打开时 Rust 拒绝联网；后台一次一条，读库、联网、写库分开拿锁。打开补全且填了 OpenAlex 密钥时，有 DOI 的条目查完 doi.org 后再经 `engine-web` 的 `openalex::Client` 免费按 DOI 取单篇（带联系邮箱 `mailto`，调用记入引擎账本），补空字段、冲突进待确认并存下 `item_openalex`（OpenAlex 编号与参考文献）；App 启动、填密钥和打开补全时在后台把已有 DOI 缺记录的条目排进队列补旧，不在后台花钱。
 
 ## 本机服务
 

@@ -110,6 +110,43 @@ fn later_sample(c: &Connection, paths: &DataPaths, dir: &Path, item: i64) {
         edit::set_source(c, item, field, &by, true, NOW).unwrap();
     }
     c.execute("INSERT INTO signatures (kind, data, created_at) VALUES ('text', ?1, ?2)", rusqlite::params![json!({ "text": "亚当", "fontFamily": "serif" }).to_string(), NOW]).unwrap();
+    // 3.4.0：OpenAlex 记录与一条联网搜索快照（原件落在 Sources/Web/search/ 并进原文层）
+    c.execute(
+        "INSERT INTO item_openalex (item_id, doi, openalex_id, refs, fetched_at) VALUES (?1, '10.5555/sample.rich', 'W9000001', '[\"W9000002\"]', ?2)",
+        rusqlite::params![item, NOW],
+    )
+    .unwrap();
+    let studio = crate::studio::resolve(c, &paths.root);
+    let search_md = "# 搜索：分工与市场\n\n来源：DeepSeek · 搜于 2026-12-05 · 共 1 条\n\n## 第 1 条\n### 分工与市场\n- 网址：https://news.example.com/division\n\n分工受市场范围限制。\n";
+    let search_sha = zotero_import::util::sha256_hex(search_md.as_bytes());
+    crate::web::snapshot::put_text(&paths.root, &search_sha, search_md).unwrap();
+    let search_rel = crate::sources::write_new(&studio, "Sources/Web/search", "搜索：分工与市场", "md", search_md.as_bytes()).unwrap();
+    let search_page = crate::web::store::save(
+        c,
+        &crate::web::store::NewPage {
+            url: "search://deepseek/web?q=分工与市场",
+            final_url: "search://deepseek/web?q=分工与市场",
+            title: "搜索：分工与市场",
+            sha256: &search_sha,
+            ext: "md",
+            kind: "search",
+            fetched_at: NOW,
+            path: Some(&search_rel),
+            size: Some(search_md.len() as i64),
+            blocks: vec![crate::web::store::NewBlock {
+                role: "body".into(),
+                heading: "https://news.example.com/division".into(),
+                text: "分工与市场\n网址：https://news.example.com/division\n分工受市场范围限制。".into(),
+                page: None,
+                key: Some("s-1-division".into()),
+                label: "第 1 条".into(),
+            }],
+            ..Default::default()
+        },
+        Some(&conv),
+    )
+    .unwrap();
+    crate::kb::store::plant_web(c, search_page, NOW).unwrap();
 }
 
 fn digests(t: &BTreeMap<String, Table>) -> BTreeMap<String, Digest> {
@@ -186,9 +223,10 @@ fn exercise(c: &Connection) {
 #[test]
 fn the_sample_fills_the_newer_tables() {
     let lib = rich_library("tr-sample-rows");
-    for t in ["chat_evidence", "chat_summaries", "prompts", "signatures", "library_watch", "field_sources", "projects", "kb_files", "concept_texts"] {
+    for t in ["chat_evidence", "chat_summaries", "prompts", "signatures", "library_watch", "field_sources", "projects", "kb_files", "concept_texts", "item_openalex"] {
         assert!(one::<i64>(&lib.c, &format!("SELECT COUNT(*) FROM {t}")) > 0, "{t} 是空的");
     }
+    assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM web_pages WHERE kind = 'search'") > 0, "搜索快照是空的");
     assert!(!table_names(&lib.c).unwrap().iter().any(|t| t == "roles"));
     assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM messages WHERE variant > 1 AND parent_id IS NOT NULL") > 0, "重答过的两版");
     assert!(one::<i64>(&lib.c, "SELECT COUNT(*) FROM conversations WHERE leaf_id IS NOT NULL") > 0);

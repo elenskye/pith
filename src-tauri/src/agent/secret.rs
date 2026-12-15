@@ -36,6 +36,10 @@ pub enum ApiKey {
     Stepfun,
     Kimi,
     Openrouter,
+    /// 3.4.0 联网：Parallel（英文搜索、取页后备）、百度千帆（中文搜索后备）、OpenAlex（学术）。DeepSeek 的搜索用对话那一把
+    Parallel,
+    Qianfan,
+    Openalex,
 }
 
 impl ApiKey {
@@ -52,6 +56,9 @@ impl ApiKey {
             ApiKey::Stepfun => "stepfun-api-key",
             ApiKey::Kimi => "kimi-api-key",
             ApiKey::Openrouter => "openrouter-api-key",
+            ApiKey::Parallel => "parallel-api-key",
+            ApiKey::Qianfan => "qianfan-api-key",
+            ApiKey::Openalex => "openalex-api-key",
         }
     }
 
@@ -67,6 +74,9 @@ impl ApiKey {
             ApiKey::Stepfun => "阶跃星辰",
             ApiKey::Kimi => "Kimi",
             ApiKey::Openrouter => "OpenRouter",
+            ApiKey::Parallel => "Parallel",
+            ApiKey::Qianfan => "百度千帆",
+            ApiKey::Openalex => "OpenAlex",
         }
     }
 
@@ -83,14 +93,32 @@ impl ApiKey {
             ApiKey::Stepfun => &["stepfun"],
             ApiKey::Kimi => &["kimi", "moonshot"],
             ApiKey::Openrouter => &["openrouter"],
+            ApiKey::Parallel => &["parallel"],
+            ApiKey::Qianfan => &["qianfan", "baidu", "appbuilder"],
+            ApiKey::Openalex => &["openalex"],
         }
     }
 
-    pub const ALL: [ApiKey; 10] = [ApiKey::Anthropic, ApiKey::Deepseek, ApiKey::Openai, ApiKey::Mathpix, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Stepfun, ApiKey::Kimi, ApiKey::Openrouter];
+    pub const ALL: [ApiKey; 13] = [ApiKey::Anthropic, ApiKey::Deepseek, ApiKey::Openai, ApiKey::Mathpix, ApiKey::Google, ApiKey::Meta, ApiKey::Aliyun, ApiKey::Stepfun, ApiKey::Kimi, ApiKey::Openrouter, ApiKey::Parallel, ApiKey::Qianfan, ApiKey::Openalex];
+
+    /// 联网用的三把（「设置 › API 接口」最下面一组，和 Mathpix 一样不属于哪个模型接口）
+    pub const WEB: [ApiKey; 3] = [ApiKey::Parallel, ApiKey::Qianfan, ApiKey::Openalex];
+
+    /// 交给 engine-web 时的服务名（`Keys::get` 按它要）
+    pub fn service(self) -> &'static str {
+        match self {
+            ApiKey::Parallel => "parallel",
+            ApiKey::Qianfan => "qianfan",
+            ApiKey::Openalex => "openalex",
+            ApiKey::Deepseek => "deepseek",
+            ApiKey::Mathpix => "mathpix",
+            _ => self.account().trim_end_matches("-api-key"),
+        }
+    }
 
     /// 1.3.4 新加的四把：形状不固定（或和 DeepSeek 一样是 sk- 开头），密钥文件里必须写名字
     fn named_only(self) -> bool {
-        matches!(self, ApiKey::Openai | ApiKey::Mathpix | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter)
+        matches!(self, ApiKey::Openai | ApiKey::Mathpix | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex)
     }
 
     /// 形状对不对（不联网）。DeepSeek 的也以 sk- 开头，所以要排除 Anthropic 的 sk-ant-；
@@ -103,6 +131,13 @@ impl ApiKey {
             return ok(id, 3, 120) && ok(key, 16, 200);
         }
         let len = k.len();
+        if self == ApiKey::Qianfan {
+            // 百度千帆：bce-v3/ALTAK-…/…
+            return k.starts_with("bce-v3/") && (16..=400).contains(&len) && k.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
+        }
+        if matches!(self, ApiKey::Parallel | ApiKey::Openalex) {
+            return (12..=400).contains(&len) && k.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        }
         if self == ApiKey::Google {
             // Google 的 API Key 两种样子：旧的 AIza 开头、39 个字符；2026 年起新建的 AQ. 开头、50 多个字符（1.1.0 验收时发现，
             // 两种在 generativelanguage.googleapis.com 上都能用）
@@ -122,7 +157,7 @@ impl ApiKey {
                 ApiKey::Aliyun | ApiKey::Kimi => k.starts_with("sk-") && !k.starts_with("sk-ant-") && !k.starts_with("sk-or-") && (20..=400).contains(&len),
                 ApiKey::Meta | ApiKey::Stepfun => (16..=400).contains(&len),
                 ApiKey::Google => false,
-                ApiKey::Mathpix => false,
+                ApiKey::Mathpix | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex => false,
             }
     }
 
@@ -143,6 +178,9 @@ impl ApiKey {
             ApiKey::Stepfun => "这看起来不是阶跃星辰的 API 密钥。到 platform.stepfun.com 的接口密钥里复制完整的一串。",
             ApiKey::Kimi => "这看起来不是 Kimi 的 API Key（应以 sk- 开头）。到 platform.moonshot.cn 的 API Key 管理里复制完整的一串。",
             ApiKey::Openrouter => "这看起来不是 OpenRouter 的 API Key（应以 sk-or- 开头）。到 openrouter.ai/keys 复制完整的一串。",
+            ApiKey::Parallel => "这看起来不是 Parallel 的 API Key。到 platform.parallel.ai 的 API Keys 里复制完整的一串。",
+            ApiKey::Qianfan => "这看起来不是百度千帆的 API Key（应以 bce-v3/ 开头）。到 console.bce.baidu.com/qianfan 的 API Key 里复制完整的一串。",
+            ApiKey::Openalex => "这看起来不是 OpenAlex 的 API Key。到 openalex.org 的账户设置里复制完整的一串。",
         }
         .into())
     }
@@ -246,6 +284,21 @@ impl Secret {
         }
     }
 
+    /// 只读缓存或文件里的密钥（绝不碰钥匙串、不弹系统授权框；后台任务用）：
+    /// - 钥匙串模式只读已经放进内存的缓存（没读过、正在读、被拒都返回 None）；
+    /// - 内存模式读内存；
+    /// - 文件模式实查 `PITH_API_KEY_FILE` 指的文件里有没有这一把（没有或读不了返回 None）。
+    pub fn load_cached(&self) -> Option<String> {
+        match self.place {
+            Place::Keychain => keychain::cached(self.kind.account()),
+            Place::Memory => self.memory.lock().ok().and_then(|m| m.clone()),
+            Place::File => {
+                let path = std::env::var_os(KEY_FILE_ENV)?;
+                find_in_file(self.kind, &path)
+            }
+        }
+    }
+
     /// 不读钥匙串地判断「填过没有」（设置页用：免得每次打开都弹系统提示）
     pub fn known_present(&self, saved_flag: bool) -> bool {
         match self.place {
@@ -254,6 +307,11 @@ impl Secret {
             Place::File => true,
         }
     }
+}
+
+fn find_in_file(kind: ApiKey, path: &std::ffi::OsStr) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    kind.find_in(&text)
 }
 
 /// 正式版启动时（自己的线程里）读一次钥匙串：装了新版以后系统的授权框就在打开 App 时弹一次，不在回答到一半时弹
@@ -379,6 +437,18 @@ pub(crate) mod vault {
             &self.raw
         }
 
+        /// 只读已经放进内存的密钥（绝不碰钥匙串、不弹系统授权框）：没读过、正在读、曾被拒都返回 None
+        pub fn cached(&self, account: &str) -> Option<String> {
+            if account == MOVED {
+                return None;
+            }
+            let s = self.state.lock().ok()?;
+            match &*s {
+                Loaded::Ok(m) => m.get(account).cloned(),
+                Loaded::NotYet | Loaded::Loading | Loaded::Failed => None,
+            }
+        }
+
         pub fn load(&self, account: &str) -> Result<Option<String>, String> {
             if account == MOVED {
                 return Ok(None);
@@ -453,6 +523,9 @@ mod keychain {
     pub fn load(account: &str) -> Result<Option<String>, String> {
         VAULT.load(account)
     }
+    pub fn cached(account: &str) -> Option<String> {
+        VAULT.cached(account)
+    }
     pub fn delete(account: &str) -> Result<(), String> {
         VAULT.delete(account)
     }
@@ -469,6 +542,9 @@ mod keychain {
     pub fn load(_: &str) -> Result<Option<String>, String> {
         Err(UNSUPPORTED.into())
     }
+    pub fn cached(_: &str) -> Option<String> {
+        None
+    }
     pub fn delete(_: &str) -> Result<(), String> {
         Err(UNSUPPORTED.into())
     }
@@ -483,6 +559,9 @@ mod keychain {
     }
     pub fn load(_: &str) -> Result<Option<String>, String> {
         Err("测试不碰钥匙串".into())
+    }
+    pub fn cached(_: &str) -> Option<String> {
+        None
     }
     pub fn delete(_: &str) -> Result<(), String> {
         Err("测试不碰钥匙串".into())
@@ -696,6 +775,81 @@ mod tests {
         assert!(v.save("kimi-api-key", "x").is_err());
         v.raw_for_test().denied.lock().unwrap().clear();
         assert_eq!(v.load("anthropic-api-key").unwrap().as_deref(), Some("k"));
+    }
+
+    #[test]
+    fn vault_cached_never_touches_keychain_before_load_or_after_denial() {
+        let fake = Fake::default();
+        fake.write(vault::ITEM, br#"{"openalex-api-key":"oa-secret-123456"}"#).unwrap();
+        fake.denied.lock().unwrap().push(vault::ITEM.into());
+        let v = vault::Vault::new(fake);
+        // 没读过之前：cached 返回 None 且绝不读钥匙串
+        assert_eq!(v.cached("openalex-api-key"), None);
+        assert_eq!(*v_reads(&v), 0, "NotYet 时 cached 不能碰钥匙串");
+        // 启动 warm 被拒后：状态为 Failed，cached 仍返回 None 且绝不再读钥匙串
+        v.warm();
+        let reads_after_warm = *v_reads(&v);
+        assert_eq!(reads_after_warm, 1);
+        assert_eq!(v.cached("openalex-api-key"), None);
+        assert_eq!(v.cached("openalex-api-key"), None);
+        assert_eq!(*v_reads(&v), reads_after_warm, "Failed 后 cached 不能重试读钥匙串");
+        // 用户主动允许后：cached 直接读内存，不再碰钥匙串
+        v.raw_for_test().denied.lock().unwrap().clear();
+        assert_eq!(v.load("openalex-api-key").unwrap().as_deref(), Some("oa-secret-123456"));
+        let reads_after_ok = *v_reads(&v);
+        assert_eq!(v.cached("openalex-api-key").as_deref(), Some("oa-secret-123456"));
+        assert_eq!(v.cached(vault::MOVED), None);
+        assert_eq!(*v_reads(&v), reads_after_ok);
+    }
+
+    #[test]
+    fn web_keys_check_and_find_in() {
+        const PARALLEL: &str = "par_0123456789abcdefABCDEF";
+        const QIANFAN: &str = "bce-v3/ALTAK-0123456789abcdef/0123456789abcdef";
+        const OPENALEX: &str = "oa_0123456789abcdefABCDEF";
+
+        assert_eq!(ApiKey::Parallel.check(&format!(" {PARALLEL}\n")).unwrap(), PARALLEL);
+        assert!(ApiKey::Parallel.check("too-short").is_err());
+        assert!(ApiKey::Parallel.check("par/slash-not-allowed-1234").is_err());
+        assert!(!ApiKey::Parallel.check("par secret value!").unwrap_err().contains("secret"));
+
+        assert_eq!(ApiKey::Qianfan.check(&format!(" {QIANFAN} ")).unwrap(), QIANFAN);
+        assert!(ApiKey::Qianfan.check("ALTAK-missing-prefix-0123456789").is_err(), "千帆必须以 bce-v3/ 开头");
+        assert!(ApiKey::Qianfan.check("bce-v3/short").is_err());
+        assert!(!ApiKey::Qianfan.check("bce-v3/secret value!").unwrap_err().contains("secret"));
+
+        assert_eq!(ApiKey::Openalex.check(&format!(" {OPENALEX} ")).unwrap(), OPENALEX);
+        assert!(ApiKey::Openalex.check("short").is_err());
+        assert!(!ApiKey::Openalex.check("oa secret value!").unwrap_err().contains("secret"));
+
+        let text = format!(
+            "PARALLEL_API_KEY={PARALLEL}\nQIANFAN_API_KEY=\"{QIANFAN}\"\nopenalex='{OPENALEX}'\n"
+        );
+        assert_eq!(ApiKey::Parallel.find_in(&text).as_deref(), Some(PARALLEL));
+        assert_eq!(ApiKey::Qianfan.find_in(&text).as_deref(), Some(QIANFAN));
+        assert_eq!(ApiKey::Openalex.find_in(&text).as_deref(), Some(OPENALEX));
+        // 别名也认（baidu / appbuilder）
+        assert_eq!(ApiKey::Qianfan.find_in(&format!("BAIDU_API_KEY={QIANFAN}\n")).as_deref(), Some(QIANFAN));
+        // 必须写名字，不写名字的行不认
+        assert_eq!(ApiKey::Parallel.find_in(PARALLEL), None);
+        assert_eq!(ApiKey::Qianfan.find_in(QIANFAN), None);
+        assert_eq!(ApiKey::Openalex.find_in(OPENALEX), None);
+
+        // Secret::load_cached：内存模式读内存、钥匙串模式不碰钥匙串、文件模式实查文件里有没有这一把
+        let mem = Secret { kind: ApiKey::Openalex, place: Place::Memory, memory: Mutex::new(None) };
+        assert_eq!(mem.load_cached(), None);
+        mem.save(OPENALEX).unwrap();
+        assert_eq!(mem.load_cached().as_deref(), Some(OPENALEX));
+
+        let kc = Secret { kind: ApiKey::Openalex, place: Place::Keychain, memory: Mutex::new(None) };
+        assert_eq!(kc.load_cached(), None);
+
+        let dir = crate::db::tests::temp_dir("secret-key-file");
+        let file = dir.join("keys.env");
+        std::fs::write(&file, format!("DEEPSEEK_API_KEY={DEEPSEEK}\n")).unwrap();
+        assert_eq!(find_in_file(ApiKey::Openalex, file.as_os_str()), None, "文件里没有 OpenAlex 密钥时应返回 None");
+        std::fs::write(&file, format!("DEEPSEEK_API_KEY={DEEPSEEK}\nOPENALEX_API_KEY={OPENALEX}\n")).unwrap();
+        assert_eq!(find_in_file(ApiKey::Openalex, file.as_os_str()).as_deref(), Some(OPENALEX));
     }
 }
 

@@ -4,7 +4,7 @@
 //!
 //! - **给哪些**：先看引擎给 Pith 的开关，再套 App 的规矩。清单按引擎分组（`plugin`）。**出新文件**的只给项目里的
 //!   主对话（2.0.0 第 6 期）：交回的文件 Pith 写进项目（默认换掉原文件，`save_as` 另存；原文件不在项目里的存进主文件夹），
-//!   改之前拍快照、能撤销；要「每次问」的（`pdf_redact`）先弹「允许 / 不要」。`web_fetch`、`web_find` 留给 Pith 的「联网」插件。
+//!   改之前拍快照、能撤销；要「每次问」的（`pdf_redact`）先弹「允许 / 不要」。`web_search`、`web_papers`、`web_fetch`、`web_find` 留给 Pith 的「联网」插件。
 //!   花钱的只给 Pith 会算钱的那一个（`pdf_mathpix`，过月上限），只在正式版给；引擎以后出的别的花钱工具
 //!   先不给，免得绕过月上限。`engine` 没装、太旧、读不出清单：对话里没有引擎工具（`Catalog::problem` 说为什么），
 //!   提示词里也不提它们（`has`）。清单里 Pith 读不懂的工具、和清单对不上的覆盖，只丢那一个。
@@ -37,8 +37,8 @@ pub const MIN_VERSION: &str = "1.3.0";
 pub const MAX_IMAGES: u64 = 8;
 /// 页图最长边（Claude 建议的上限）
 pub(crate) const MAX_SIDE: u64 = 1568;
-/// Pith 自己的「联网」插件在用的名字
-const PITH_OWNED: [&str; 2] = ["web_fetch", "web_find"];
+/// Pith 自己的「联网」插件在用的名字（盖住引擎同名或对应的工具）
+const PITH_OWNED: [&str; 4] = ["web_fetch", "web_find", "web_search", "web_papers"];
 pub(crate) const MATHPIX: &str = "pdf_mathpix";
 pub(crate) const MATHPIX_QUOTE: &str = "pdf_mathpix_quote";
 /// Pith 会算钱（先报价、过月上限）的花钱工具；别的花钱工具不给
@@ -733,9 +733,12 @@ mod tests {
         for real in [false, true] {
             assert!(!app_allows("web_fetch", &Cost::Free, real));
             assert!(!app_allows("web_find", &Cost::Free, real));
+            assert!(!app_allows("web_search", &Cost::Free, real));
+            assert!(!app_allows("web_papers", &Cost::Free, real));
             assert!(app_allows("web_extract", &Cost::Free, real));
             assert_eq!(app_allows("pdf_mathpix", &paid, real), real);
             assert!(!app_allows("web_search", &paid, real));
+            assert!(!app_allows("web_papers", &paid, real));
         }
     }
 

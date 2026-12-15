@@ -16,6 +16,237 @@ pub struct Raw {
     pub body: Vec<u8>,
 }
 
+/// 模拟搜索接口的回复（可带响应头，如 OpenAlex 的费用头）
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApiRaw {
+    pub status: u16,
+    pub content_type: &'static str,
+    pub headers: Vec<(&'static str, &'static str)>,
+    pub body: Vec<u8>,
+}
+
+fn json_ok(v: serde_json::Value, headers: Vec<(&'static str, &'static str)>) -> ApiRaw {
+    ApiRaw { status: 200, content_type: "application/json; charset=utf-8", headers, body: serde_json::to_vec(&v).unwrap_or_default() }
+}
+
+/// 模拟模式（开发版、测试）下答 Parallel、DeepSeek、百度千帆、OpenAlex 的搜索与取页后备接口。
+/// 网址不是这几家的接口时返回 None，由调用方按合成网页处理。
+pub fn api(url: &str, body: Option<&[u8]>) -> Option<ApiRaw> {
+    use serde_json::json;
+    let rest = url.split_once("://").map(|(_, r)| r)?;
+    let (host, path_and_query) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let (path, query) = path_and_query.split_once('?').unwrap_or((path_and_query, ""));
+    match (host, path) {
+        ("api.deepseek.com", "/v1/tools/search") => Some(json_ok(
+            json!({
+                "results": [
+                    {
+                        "title": "示例市 2024 年国民经济和社会发展统计公报",
+                        "url": "https://fixture.example.invalid/stats/bulletin-2024.html",
+                        "summary": "2024 年示例市城镇调查失业率平均为 5.1%，其中 16–24 岁青年调查失业率全年均值 15.7%（不含在校生），比上年下降 1.3 个百分点。",
+                        "date": "2025-02-28",
+                        "site_name": "示例市统计局",
+                        "rerank_score": 2.86
+                    },
+                    {
+                        "title": "示例市 2024 年就业结构与重点群体情况",
+                        "url": "https://fixture.example.invalid/stats/sample-city-2024.html",
+                        "summary": "全年新增城镇就业 18.4 万人，高校毕业生就业去向落实率保持平稳，服务业吸纳就业比重继续提升。",
+                        "date": "2025-03-05",
+                        "site_name": "示例市统计局",
+                        "rerank_score": 2.41
+                    },
+                    {
+                        "title": "示例日报：2024 年统计公报重点指标解读",
+                        "url": "https://fixture.example.invalid/news/daily-relay.html",
+                        "summary": "专家解读示例市 2024 年劳动力市场数据，指出青年就业口径调整后更能反映非在校群体的真实求职压力。",
+                        "date": "2025-03-02",
+                        "site_name": "示例日报",
+                        "rerank_score": 2.05
+                    }
+                ]
+            }),
+            Vec::new(),
+        )),
+        ("api.deepseek.com", "/v1/tools/fetch") => {
+            let req_url = body.and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok()).and_then(|v| v["url"].as_str().map(str::to_string)).unwrap_or_default();
+            Some(json_ok(
+                json!({
+                    "title": "示例市 2024 年国民经济和社会发展统计公报",
+                    "content": format!("# 示例市 2024 年国民经济和社会发展统计公报\n\n来源：{req_url}\n\n2024 年示例市城镇调查失业率平均为 5.1%，16–24 岁青年调查失业率全年均值 15.7%。")
+                }),
+                Vec::new(),
+            ))
+        }
+        ("api.parallel.ai", "/v1/search") => Some(json_ok(
+            json!({
+                "search_id": "mock-parallel-1",
+                "results": [
+                    {
+                        "title": "Example City 2024 Statistical Bulletin",
+                        "url": "https://fixture.example.invalid/stats/bulletin-2024.html",
+                        "excerpts": ["In 2024, Example City recorded an average urban surveyed unemployment rate of 5.1%, with youth unemployment (ages 16–24, excluding students) at 15.7%."],
+                        "publish_date": "2025-02-28"
+                    },
+                    {
+                        "title": "Example City H1 2025 Labour Market Update",
+                        "url": "https://fixture.example.invalid/stats/h1-2025.html",
+                        "excerpts": ["First-half 2025 figures show steady hiring in services and advanced manufacturing across Example City."],
+                        "publish_date": "2025-07-18"
+                    },
+                    {
+                        "title": "Example City Youth Employment Survey 2024",
+                        "url": "https://fixture.example.invalid/survey/youth-survey-2024.pdf",
+                        "excerpts": ["Household and graduate survey covering 12,000 respondents on job search duration and first-job wages."],
+                        "publish_date": "2024-11-15"
+                    }
+                ],
+                "usage": [{ "name": "sku_search", "count": 1 }]
+            }),
+            Vec::new(),
+        )),
+        ("api.parallel.ai", "/v1/extract") => {
+            let urls: Vec<String> = body
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+                .and_then(|v| v["urls"].as_array().cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            let results: Vec<serde_json::Value> = urls
+                .iter()
+                .map(|u| {
+                    json!({
+                        "url": u,
+                        "title": "Example City 2024 Statistical Bulletin",
+                        "full_content": format!("# Example City 2024 Statistical Bulletin\n\nExtracted via Parallel for {u}.\n\nUrban surveyed unemployment averaged 5.1% in 2024.")
+                    })
+                })
+                .collect();
+            Some(json_ok(
+                json!({
+                    "results": results,
+                    "errors": [],
+                    "usage": [{ "name": "sku_extract", "count": urls.len().max(1) }]
+                }),
+                Vec::new(),
+            ))
+        }
+        ("qianfan.baidubce.com", "/v2/ai_search/web_search") => Some(json_ok(
+            json!({
+                "request_id": "mock-qianfan-1",
+                "references": [
+                    {
+                        "title": "示例日报：示例市 2024 年统计公报重点解读",
+                        "url": "https://fixture.example.invalid/news/daily-relay.html",
+                        "content": "2024 年示例市就业形势总体稳定，城镇调查失业率 5.1%，青年群体统计口径优化。",
+                        "date": "2025-03-02",
+                        "website": "示例日报",
+                        "rerank_score": 0.92
+                    },
+                    {
+                        "title": "示例市 2025 年上半年经济与就业简报",
+                        "url": "https://fixture.example.invalid/stats/h1-2025.html",
+                        "content": "2025 年上半年示例市新发布岗位平稳增长，重点行业用工需求回暖。",
+                        "date": "2025-07-18",
+                        "website": "示例市统计局",
+                        "rerank_score": 0.85
+                    }
+                ]
+            }),
+            Vec::new(),
+        )),
+        ("api.openalex.org", "/works") => {
+            let per_page: usize = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("per_page=").and_then(|v| v.parse().ok()))
+                .unwrap_or(10);
+            let mut works = vec![
+                json!({
+                    "id": "https://openalex.org/W4390000001",
+                    "doi": "https://doi.org/10.1234/example.2024.001",
+                    "title": "Youth Unemployment Measurement and Statistical Definitions in Urban Labour Markets",
+                    "publication_year": 2024,
+                    "authorships": [
+                        { "author": { "display_name": "Lin Wei" }, "institutions": [{ "display_name": "Example University" }] },
+                        { "author": { "display_name": "Chen Mei" }, "institutions": [{ "display_name": "Institute of Labour Studies" }] }
+                    ],
+                    "primary_location": { "source": { "display_name": "Journal of Comparative Labour Economics" } },
+                    "biblio": { "volume": "42", "issue": "3", "first_page": "215", "last_page": "244" },
+                    "abstract_inverted_index": {
+                        "We": [0], "examine": [1], "how": [2], "excluding": [3], "enrolled": [4], "students": [5],
+                        "changes": [6], "measured": [7], "youth": [8], "unemployment": [9], "rates": [10],
+                        "across": [11], "urban": [12], "surveys.": [13]
+                    },
+                    "type": "article",
+                    "language": "en",
+                    "cited_by_count": 38,
+                    "referenced_works_count": 46,
+                    "open_access": { "oa_url": "https://fixture.example.invalid/survey/youth-survey-2024.pdf" },
+                    "has_content": { "pdf": false },
+                    "primary_topic": { "display_name": "Labour Market Statistics" }
+                }),
+                json!({
+                    "id": "https://openalex.org/W4390000002",
+                    "doi": "https://doi.org/10.1234/example.2023.042",
+                    "title": "Division of Labour, Market Extent, and Urban Service Employment",
+                    "publication_year": 2023,
+                    "authorships": [
+                        { "author": { "display_name": "Alice Smith" }, "institutions": [{ "display_name": "Glasgow Economic Institute" }] }
+                    ],
+                    "primary_location": { "source": { "display_name": "Economic History Review" } },
+                    "biblio": { "volume": "76", "issue": "2", "first_page": "101", "last_page": "129" },
+                    "abstract_inverted_index": {
+                        "Market": [0], "size": [1], "shapes": [2], "specialization": [3], "and": [4], "urban": [5], "employment": [6], "dynamics.": [7]
+                    },
+                    "type": "article",
+                    "language": "en",
+                    "cited_by_count": 64,
+                    "referenced_works_count": 52,
+                    "open_access": { "oa_url": "https://fixture.example.invalid/stats/sample-city-2024.html" },
+                    "has_content": { "pdf": false },
+                    "primary_topic": { "display_name": "Economic History" }
+                }),
+                json!({
+                    "id": "https://openalex.org/W4390000003",
+                    "doi": "https://doi.org/10.1234/example.2025.009",
+                    "title": "Post-Pandemic Graduate Transitions in East Asian Cities",
+                    "publication_year": 2025,
+                    "authorships": [
+                        { "author": { "display_name": "Kenji Sato" }, "institutions": [{ "display_name": "Tokyo Urban Research Center" }] },
+                        { "author": { "display_name": "Zhang Hao" }, "institutions": [{ "display_name": "Example University" }] }
+                    ],
+                    "primary_location": { "source": { "display_name": "Asian Economic Policy Review" } },
+                    "biblio": { "volume": "20", "issue": "1", "first_page": "55", "last_page": "78" },
+                    "abstract_inverted_index": {
+                        "Panel": [0], "evidence": [1], "on": [2], "university": [3], "graduates": [4], "entering": [5], "formal": [6], "urban": [7], "jobs.": [8]
+                    },
+                    "type": "article",
+                    "language": "en",
+                    "cited_by_count": 12,
+                    "referenced_works_count": 39,
+                    "open_access": {},
+                    "has_content": { "pdf": false },
+                    "primary_topic": { "display_name": "Higher Education and Employment" }
+                }),
+            ];
+            let total = works.len();
+            works.truncate(per_page);
+            Some(json_ok(
+                json!({
+                    "meta": { "count": total },
+                    "results": works
+                }),
+                vec![("x-ratelimit-cost-usd", "0.001")],
+            ))
+        }
+        _ => None,
+    }
+}
+
 fn ok(content_type: &'static str, body: impl Into<Vec<u8>>) -> Raw {
     Raw { status: 200, content_type, body: body.into() }
 }

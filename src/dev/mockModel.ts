@@ -86,6 +86,9 @@ const status = (): ModelStatus => ({
   ),
   otherKeys: [
     { which: "mathpix", label: "Mathpix", has: keys.has("mathpix"), place: "memory" },
+    { which: "parallel", label: "Parallel", has: keys.has("parallel"), place: "memory" },
+    { which: "qianfan", label: "百度千帆", has: keys.has("qianfan"), place: "memory" },
+    { which: "openalex", label: "OpenAlex", has: keys.has("openalex"), place: "memory" },
   ],
   vertex,
   engine: { version: "1.0.0", tools: 31 },
@@ -160,7 +163,13 @@ function summary(conversation: string | null): UsageSummary {
     }
     return [...m.entries()].map(([k, v]) => ({ key: k, label: label(k), ...v })).sort((a, b) => b.usd - a.usd);
   };
-  const PL: Record<string, string> = Object.fromEntries([...PROVIDERS.map((p) => [p.id, p.label]), ["openai_compatible", "DeepSeek"]]);
+  const PL: Record<string, string> = Object.fromEntries([
+    ...PROVIDERS.map((p) => [p.id, p.label]),
+    ["openai_compatible", "DeepSeek"],
+    ["parallel", "Parallel"],
+    ["qianfan", "百度千帆"],
+    ["openalex", "OpenAlex"],
+  ]);
   const input = real.reduce((a, c) => a + c.tokens.input, 0);
   const read = real.reduce((a, c) => a + c.tokens.cacheRead, 0);
   return {

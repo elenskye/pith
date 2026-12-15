@@ -90,6 +90,8 @@ pub struct Ledger {
 pub const PURPOSE_PDF_MATHPIX: &str = "pdf_mathpix";
 /// engine-web 账本里 Tavily 的那一行（以前事实调查、对话的搜索记的）
 pub const PURPOSE_WEB_TAVILY: &str = "web_tavily";
+/// 联网搜索和付费取页后备记进 Pith 账本的用途
+pub const PURPOSE_CHAT_WEB: &str = "chat_web";
 
 /// 正在路上的请求按最坏情况先占着的钱（1.3.5 审查）：同一个数据目录一份，进程里共用。
 /// 几段对话同时在答时，各自拿「本月已花」查一次、谁也看不见别人正在花，月上限能被冲过好几倍

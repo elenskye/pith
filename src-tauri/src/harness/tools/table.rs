@@ -4,8 +4,9 @@
 //! - 知识库：`kb_search`（按意思和词找段落）、`kb_read`（上下文、整章、目录、对照译文），只读；回答里写段落的编号 `[P123]`，
 //!   程序换成 [1] 和页边注（`crate::kb::cite`）；
 //! - 文献库：`library_search`、`library_item`（只读）；
-//! - 联网：`web_fetch`（取回站主给的或对话里出现过的网址、存快照，每段一个编号 `[W12]`）、`web_find`（在一页里找字），
-//!   交给 engine-web，只在本机取，文中的图给能看图的模型；
+//! - 联网：`web_search`（在网上搜网页或学术论文，中文自动走 DeepSeek、后备千帆，别的走 Parallel，学术走 OpenAlex；结果存快照、每条编号 `[W12]`）、
+//!   `web_fetch`（取回站主给的、搜索结果或对话里出现过的网址、存快照，每段一个编号 `[W12]`）、`web_find`（在一页里找字），
+//!   交给 engine-web，文中的图给能看图的模型；
 //! - 引擎工具（2.0.0 起，`crate::engines`）：装好的 `engine` 命令的清单里不改文件的那些，按引擎分组（PDF、文件、Word、表格），
 //!   排在上面这些后面；说明和参数照引擎的清单，文件写文献库里的 `PDF-12`、知识库里的 `FILE-3`。页图只给能看图的模型：
 //!   `pdf_render`、`pdf_read` 的 images；`kb_search` 命中 PDF 的段落自动附那几页（最多 8 张，程序自己画）。
@@ -227,8 +228,23 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         plugin: "web",
+        name: "web_search",
+        description: "在网上搜索，结果存成一份快照，每条结果前面是编号（如 [W12]），引用时写编号。普通问题用 kind=web（默认：中文自动走 DeepSeek，别的走 Parallel）；找论文、学术文献用 kind=academic（OpenAlex，返回作者、年份、期刊、DOI、摘要和开放获取网址）。搜索结果里给的是标题、网址和摘录；要读全文再用 web_fetch 读结果里的网址。",
+        schema: || json!({ "type": "object", "properties": {
+            "query": { "type": "string", "description": "要搜的问题或关键词" },
+            "kind": { "type": "string", "enum": ["web", "academic"], "description": "web：普通网页搜索（默认）；academic：找论文、学术文献（OpenAlex）" },
+            "recency": { "type": "string", "enum": ["day", "week", "month", "year"], "description": "只搜最近一天、一周、一月或一年" },
+            "domains": { "type": "array", "items": { "type": "string" }, "maxItems": 20, "description": "只在这几个网站里搜（kind=web 用，如 stats.gov.cn）" },
+            "max_results": { "type": "integer", "minimum": 1, "maximum": 10, "description": "最多几条，默认 8，最多 10" }
+        }, "required": ["query"] }),
+        read_only: true,
+        writes: None,
+        undo: Undo::None,
+    },
+    Tool {
+        plugin: "web",
         name: "web_fetch",
-        description: "取回一个网页（或 PDF）的原文，存一份快照，每段前面是编号（如 [W12]），引用时写编号。只读这段对话里出现过的网址（站主给的、读过的网页里的），不要自己拼网址；不能搜索。太长的分几次读：from 写上次结尾给的编号。15 分钟内读过的不重抓，要最新的加 fresh。图片写成〔图：说明〕，能看图时附在结果里。",
+        description: "取回一个网页（或 PDF）的原文，存一份快照，每段前面是编号（如 [W12]），引用时写编号。只读这段对话里出现过的网址（站主给的、web_search 结果或读过的网页里的），不要自己拼网址；要找新网页先用 web_search。太长的分几次读：from 写上次结尾给的编号。15 分钟内读过的不重抓，要最新的加 fresh。图片写成〔图：说明〕，能看图时附在结果里。",
         schema: || json!({ "type": "object", "properties": {
             "url": { "type": "string" },
             "from": { "type": "string", "description": "接着读：从这一段起，如 W123" },

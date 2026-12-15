@@ -51,6 +51,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { version: 36, name: "pith_tools", sql: include_str!("../migrations/0036_pith_tools.sql") },
     Migration { version: 37, name: "drop_roles", sql: include_str!("../migrations/0037_drop_roles.sql") },
     Migration { version: 38, name: "source_layer", sql: include_str!("../migrations/0038_source_layer.sql") },
+    Migration { version: 39, name: "openalex", sql: include_str!("../migrations/0039_openalex.sql") },
 ];
 
 /// 3.0.0 清库的那一版（0033）：比它旧的库升上来只留设置、提示词、签名和旧角色设置；它的升级前备份永不自动删（`backup`）
@@ -211,6 +212,8 @@ pub mod tests {
             "library_watch", "import_queue", "field_sources",
             // 3.1.0 本机 MCP（0036）
             "tool_access", "tool_calls", "tool_clients",
+            // 3.4.0 OpenAlex 记录（0039）
+            "item_openalex",
         ] {
             assert!(names.contains(&t), "缺表 {t}");
         }
@@ -219,7 +222,7 @@ pub mod tests {
         for gone in ["concept_runs", "concept_steps", "concept_cards", "concept_sentences", "concept_anchors", "concept_relations", "concept_sources", "concept_rejected", "concept_aligned", "reports", "report_versions", "chat_tasks", "project_tasks", "roles", "kb_members", "kb_folders"] {
             assert!(!names.contains(&gone), "{gone} 应该删了");
         }
-        assert_eq!(names.len(), 50);
+        assert_eq!(names.len(), 51);
         assert!(tables.iter().all(|(_, sql)| sql.trim_end().ends_with("STRICT")), "全部是 STRICT 表");
         // 外键生效：不存在的条目不能挂作者
         let bad = c.execute("INSERT INTO creators (item_id, role, position) VALUES (999, 'author', 0)", []);
@@ -364,6 +367,47 @@ pub mod tests {
         let bad: i64 = c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
         assert_eq!(bad, 0, "外键都对得上");
         assert!(backup::list(&backups).unwrap().iter().any(|b| b.label == "before-v38"));
+    }
+
+    /// 0039：新增 item_openalex 表；已有文献保留，先做 before-v39 备份；删条目时外键级联删除 OpenAlex 记录
+    #[test]
+    fn v38_openalex_upgrade_and_cascade() {
+        let dir = temp_dir("v38-openalex");
+        let backups = dir.join("backups");
+        let mut c = open(&dir.join("library.db")).unwrap();
+        migrate(&mut c, &MIGRATIONS[..38], &backups).unwrap();
+        c.execute(
+            "INSERT INTO items (id, uid, item_type, title, doi, source, created_at, updated_at)
+             VALUES (1, 'U1', 'journalArticle', '旧论文', '10.5555/old.1', 'manual', 't', 't')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(migrate(&mut c, MIGRATIONS, &backups).unwrap(), latest());
+        assert!(backup::list(&backups).unwrap().iter().any(|b| b.label == "before-v39"));
+        // 已有条目仍在，新表可用，不存在的条目受外键拦截
+        assert!(
+            c.execute(
+                "INSERT INTO item_openalex (item_id, doi, openalex_id, refs, fetched_at) VALUES (999, '10.5555/x', 'W1', '[]', 't')",
+                [],
+            )
+            .is_err()
+        );
+        c.execute(
+            "INSERT INTO item_openalex (item_id, doi, openalex_id, refs, fetched_at) VALUES (1, '10.5555/old.1', 'W100', '[\"W200\"]', 't')",
+            [],
+        )
+        .unwrap();
+        let wid: Option<String> = c.query_row("SELECT openalex_id FROM item_openalex WHERE item_id = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(wid.as_deref(), Some("W100"));
+        // 删条目时级联删除 OpenAlex 记录
+        c.execute("DELETE FROM items WHERE id = 1", []).unwrap();
+        let left: i64 = c.query_row("SELECT COUNT(*) FROM item_openalex", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+        // 备份里仍是 v38，没有 item_openalex
+        let files: Vec<_> = std::fs::read_dir(&backups).unwrap().map(|e| e.unwrap().path()).collect();
+        let snap = Connection::open(&files[0]).unwrap();
+        assert_eq!(user_version(&snap).unwrap(), 38);
+        assert!(!crate::transfer::table_names(&snap).unwrap().iter().any(|name| name == "item_openalex"));
     }
 
     /// 真实的升级路径：第 1 版库里已有数据 → 升到清库之前那一版，数据不丢、先做 before-v2 备份、新列为空。

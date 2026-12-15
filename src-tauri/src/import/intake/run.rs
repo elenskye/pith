@@ -90,7 +90,8 @@ pub fn start(app: &crate::AppHandle) {
                 next_scan = Instant::now() + delay;
             }
             let net = http_for(&state, &mut http);
-            let deps = Deps { http: net.as_ref(), make_model: &make_model, read_pages: &read_pages, now: &now, cancel: &rt.cancel };
+            let oa = crate::AppOpenAlex::new(app.clone());
+            let deps = Deps { http: net.as_ref(), openalex: Some(&oa), make_model: &make_model, read_pages: &read_pages, now: &now, cancel: &rt.cancel };
             match step(&state, &deps, &mut pacer) {
                 Ok(Some((_, changed))) => {
                     let _ = app.emit("intake-changed", ());

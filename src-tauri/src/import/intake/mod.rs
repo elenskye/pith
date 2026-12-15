@@ -132,6 +132,8 @@ pub struct Found {
     pub note: Option<String>,
     /// 盯着的文件夹：文件的建立时间（认「同一个文件」用；取不到是 None）
     pub born: Option<String>,
+    /// OpenAlex 单篇记录（编号和参考文献列表；写入条目时落入 `item_openalex`）
+    pub openalex: Option<crate::metadata::openalex::OpenAlexRecord>,
 }
 
 /// 界面上的一行
@@ -316,6 +318,8 @@ use crate::metadata::Db as _;
 /// 做一步要用的（App 里由 `start` 造；测试里给录好的回应、模拟模型）
 pub struct Deps<'a> {
     pub http: &'a dyn Http,
+    /// OpenAlex 单篇补全环境（None 或无密钥时不调 OpenAlex）
+    pub openalex: Option<&'a dyn crate::metadata::openalex::OpenAlexEnv>,
     /// 「导入文献库」那一格的模型和账本
     pub make_model: &'a dyn Fn() -> Result<(Box<dyn Model>, Meter), String>,
     /// 前两页的字（没字的第一页本机识别）
@@ -933,6 +937,9 @@ fn attach_to(g: &Guard, j: &mut Job, item: i64, stamp: &str) -> Result<bool, Str
     let refs = write_tx(g, j, &mut put, |c, j, put| {
         let mut refs = merge_into(c, item, j, true, None)?;
         refs.extend(attach_pdf(c, j, item, put)?);
+        if let Some(oa) = &j.found.openalex {
+            crate::metadata::openalex::save(c, item, oa, stamp)?;
+        }
         j.item_id = Some(item);
         j.found.wrote = true;
         save(c, j, &Next::go(DONE, "done"), stamp)?;
@@ -1024,6 +1031,39 @@ fn ensure_backup(g: &Guard) -> Result<(), String> {
 fn got_of_found(f: crate::metadata::Found) -> Got {
     let creators = f.creators.into_iter().map(|c: FoundCreator| CreatorInput { role: c.role, family: c.family, given: c.given, literal: c.literal }).collect();
     Got { item_type: f.item_type, fields: f.fields, creators, detail: Some(f.source) }
+}
+
+/// 把 OpenAlex 查到的补进已有的 `Got`：只补空着的字段和作者
+fn merge_got_from_openalex(dst: &mut Got, extra: crate::metadata::Found) {
+    if (dst.item_type.is_empty() || dst.item_type == "document") && extra.item_type != "document" {
+        dst.item_type = extra.item_type;
+    }
+    let has_container = crate::fields::CONTAINER_FIELDS
+        .iter()
+        .any(|f| dst.fields.get(*f).is_some_and(|v| !v.trim().is_empty()));
+    for (k, v) in extra.fields {
+        if v.trim().is_empty() {
+            continue;
+        }
+        if crate::fields::CONTAINER_FIELDS.contains(&k.as_str()) {
+            if !has_container
+                && let Some(target) = crate::fields::natural_container(&dst.item_type)
+            {
+                dst.fields.insert(target.into(), v);
+            }
+            continue;
+        }
+        if dst.fields.get(&k).is_none_or(|cur| cur.trim().is_empty()) {
+            dst.fields.insert(k, v);
+        }
+    }
+    if dst.creators.is_empty() && !extra.creators.is_empty() {
+        dst.creators = extra
+            .creators
+            .into_iter()
+            .map(|c| CreatorInput { role: c.role, family: c.family, given: c.given, literal: c.literal })
+            .collect();
+    }
 }
 
 /// 可信的题名（只认元数据、记录、站主写的，不拿文件名）
@@ -1138,9 +1178,9 @@ fn after_revisit(f: &Found, then: Next) -> Next {
 /// lookup：联网补全（关着就跳过）。断网、限流：记下 next_try，先往下走（已经入库的就等着）
 fn lookup(g: &Guard, deps: &Deps, pacer: &mut Pacer, j: &mut Job, now: i64) -> Result<bool, String> {
     let stamp = iso(now);
-    let enabled = g.with(|c| Ok(crate::metadata::settings_get(c)?.enabled == Some(true)))?;
+    let settings = g.with(crate::metadata::settings_get)?;
     let revisit = j.item_id.is_some();
-    if !enabled {
+    if settings.enabled != Some(true) {
         j.found.offline = false;
         let next = if revisit { Next::go(DONE, "done") } else { Next::go(COMPLETING, "model") };
         g.with(|c| save(c, j, &next, &stamp))?;
@@ -1152,7 +1192,29 @@ fn lookup(g: &Guard, deps: &Deps, pacer: &mut Pacer, j: &mut Job, now: i64) -> R
         Err(e) => Err(e),
     };
     match fetched {
-        Ok(got) => {
+        Ok(mut got) => {
+            // 有 DOI 且填了 OpenAlex 密钥时，免费按 DOI 取一次单篇记录补空字段并记参考文献
+            if let (Some(doi), Some(oa)) = (j.found.doi.clone(), deps.openalex)
+                && let Some(key) = oa.key()
+                && !deps.cancel.load(Ordering::SeqCst)
+            {
+                let res = crate::net::linked(deps.cancel, |cancel| {
+                    crate::metadata::openalex::fetch_work(&key, settings.email.as_deref(), oa.transport(), &oa.ledger(), pacer, &doi, cancel)
+                });
+                match res {
+                    Ok(crate::metadata::openalex::OpenAlexOutcome::Found { record, found }) => {
+                        j.found.openalex = Some(record);
+                        match &mut got {
+                            Some(existing) => merge_got_from_openalex(existing, found),
+                            None => got = Some(got_of_found(found)),
+                        }
+                    }
+                    Ok(crate::metadata::openalex::OpenAlexOutcome::NotFound { doi }) => {
+                        j.found.openalex = Some(crate::metadata::openalex::OpenAlexRecord::not_found(&doi));
+                    }
+                    Err(_) => {}
+                }
+            }
             j.found.offline = false;
             if let Some(got) = got {
                 j.found.lookup = Some(got);
@@ -1314,6 +1376,9 @@ fn write(g: &Guard, j: &mut Job, now: i64) -> Result<bool, String> {
         if fresh {
             refs.extend(attach_pdf(c, j, item, put)?);
             add_tags(c, item, &j.found.tags)?;
+        }
+        if let Some(oa) = &j.found.openalex {
+            crate::metadata::openalex::save(c, item, oa, &stamp)?;
         }
         refs.push(DocRef::item(item));
         // 事务里先记上（`save` 写的就是它）；没成 `write_tx` 退回原样

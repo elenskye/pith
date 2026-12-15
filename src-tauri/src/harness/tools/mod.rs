@@ -13,7 +13,7 @@ pub(crate) use crate::text::short;
 use crate::gateway::images::Image;
 use crate::gateway::ToolSpec;
 pub use crate::engines::Said;
-pub use env::{Env, KbFound, KbRead, LibHit, WebAsk, WebRead};
+pub use env::{Env, KbFound, KbRead, LibHit, WebAsk, WebRead, WebSearchAsk, WebSearchKind, WebSearchOut};
 pub use table::{TOOLS, Tool};
 use table::PROJECT;
 use serde_json::Value;

@@ -131,7 +131,24 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, model_id: &str, nam
         cancel: &cancel,
         backfill: Box::new(|| {}),
         make_web: Box::new(|| {
-            crate::web::kit(&crate::web::Setup { root, real: true, conversation: Some(&uid), seen: state.with_db(|c| crate::web::seen_texts(c, &uid)).unwrap_or_default() })
+            struct AccKeys(String);
+            impl engine_web::engine_core::call::Keys for AccKeys {
+                fn get(&self, name: &str) -> Option<engine_web::engine_core::call::Zeroizing<String>> {
+                    let k = ApiKey::WEB.into_iter().chain([ApiKey::Deepseek]).find(|k| k.service() == name)?;
+                    k.find_in(&self.0).map(engine_web::engine_core::call::Zeroizing::new)
+                }
+                fn contains(&self, name: &str) -> bool {
+                    self.get(name).is_some()
+                }
+            }
+            crate::web::kit(&crate::web::Setup {
+                root,
+                real: true,
+                conversation: Some(&uid),
+                seen: state.with_db(|c| crate::web::seen_texts(c, &uid)).unwrap_or_default(),
+                keys: Some(std::sync::Arc::new(AccKeys(keys.to_string()))),
+                approve: None,
+            })
         }),
         web: std::sync::OnceLock::new(),
         make_engine: Box::new(|| {

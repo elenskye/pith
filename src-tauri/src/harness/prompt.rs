@@ -27,7 +27,7 @@ const CITE: [&str; 2] = [
     "- 引用找到的原文时，在那句话后面写上工具给的段落编号，如 [P123]（几段一起写 [P12, P34]）。程序会换成 [1]，页边是那一段原文和页码，站主点开就能核对。只写工具给过的编号，不编。站主看到的是整段对话连着编的 [n]，他说「[3]」时那一句末尾会注明是哪一段；你照旧写原文编号。",
     "- 说到站主文献库里的某一条，先用 library_search 找、要细节用 library_item，写出作者、年份、标题；没找到就说没找到，不编文献。library_search 也搜 PDF 里的字，会列出命中的页。",
 ];
-const WEB: &str = "- 站主给了网址，用 web_fetch 取回原文再说（长网页里找一句话用 web_find）；引用网页写段落编号，如 [W12]。你不能上网搜：只取站主给的、读过的网页里出现过的网址，不自己拼网址；原文和文献库里没有、站主也没给网址的，照实说。";
+const WEB: &str = "- 要查网上的资料或论文，用 web_search（普通问题用 web，找论文用 academic）；要读结果里的全文或站主给的网址，用 web_fetch（长网页里找一句话用 web_find）；引用搜索结果和网页写编号，如 [W12]。web_fetch 只取这段对话里出现过的网址（站主给的、搜索结果或读过的网页里的），不要自己拼网址。";
 const ASK: &str = "- 要站主拍板（几个方向选一个、缺关键信息）时用 ask_user 给一张 ASK 卡，等他答了接着做；小事自己判断，不要事事都问。";
 const REST: [&str; 6] = [
     "- 三步以上的活（查几样、读几篇、再写）先用 update_plan 列一份任务清单，做一项勾一项；一两步的事、只是回答问题的不用列。",
@@ -145,7 +145,7 @@ mod tests {
         assert!(crate::engines::has("pdf_read"));
         let with = &system_for("", &Toolbox::main(), &skills, None)[0].text;
         let (lib, pdf) = (with.find("- 说到站主文献库里的某一条").unwrap(), with.find(PDF_RULE).expect("有 pdf_read 时规矩里有读 PDF 的那一条"));
-        assert!(lib < pdf && pdf < with.find("- 站主给了网址").unwrap());
+        assert!(lib < pdf && pdf < with.find(WEB).unwrap());
         // 起项目的那一条在「要站主拍板」前面
         let init = &system_for("", &Toolbox::for_chat(false), &skills, None)[0].text;
         assert!(init.find(INIT_RULE).unwrap() < init.find("- 要站主拍板").unwrap());

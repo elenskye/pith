@@ -7,7 +7,7 @@ export const KINDS = {
   chat: { name: "对话", color: 4 },
   map: { name: "导图", color: 5 },
 } satisfies Record<GraphKind, { name: string; color: number }>;
-export const EDGE_NAMES = { link: "双链", cite: "原文编号", wrote: "写出笔记" } satisfies Record<GraphEdge["kind"], string>;
+export const EDGE_NAMES = { link: "双链", cite: "原文编号", wrote: "写出笔记", paper: "论文引用" } satisfies Record<GraphEdge["kind"], string>;
 
 export type MaiNode = GraphNode & {
   index: number; r0: number; z0: number; rank: number; searchTitle: string;

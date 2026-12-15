@@ -118,7 +118,7 @@ impl Pacer {
         Pacer { disabled: true, ..Default::default() }
     }
 
-    fn wait(&mut self, host: &'static str, gap: Duration) {
+    pub(super) fn wait(&mut self, host: &'static str, gap: Duration) {
         if self.disabled {
             return;
         }
@@ -234,12 +234,12 @@ fn registration_agency(url: &str) -> String {
 }
 
 /// CSL 字段里带的 HTML / JATS 标签（`<i>`、`<jats:p>`）去掉，空白并成一个
-fn plain(s: &str) -> String {
+pub(super) fn plain(s: &str) -> String {
     text::html_to_text(s).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// 摘要：去标签，保留段落；开头单独一行的「Abstract」去掉
-fn abstract_text(s: &str) -> String {
+pub(super) fn abstract_text(s: &str) -> String {
     // JATS 标签带命名空间（<jats:p>），去掉前缀才认得出段落；小标题后换行
     let s = s.replace("<jats:", "<").replace("</jats:", "</").replace("</title>", "</title><br>");
     // 有段落标签的：源码里的换行只是排版（Nature 把上标的引用号各放一行），并成空格；上标、下标贴着前面的字和后面的标点

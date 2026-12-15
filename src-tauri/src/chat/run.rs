@@ -497,12 +497,14 @@ fn chat_env<'a>(
         }
         l
     });
+    let web_view = view.clone();
+    let web_signal = signal.clone();
     let env = ChatEnv {
         state,
         conversation: Some(conv_uid.to_string()),
         cancel,
         backfill: Box::new(|| crate::kb::index::start(app)),
-        make_web: Box::new(move || web_kit(app, conv_uid)),
+        make_web: Box::new(move || web_kit(app, conv_uid, web_view.clone(), web_signal.clone())),
         web: std::sync::OnceLock::new(),
         make_engine: Box::new(move || engine_kit(app, scope.clone())),
         engine: std::sync::OnceLock::new(),

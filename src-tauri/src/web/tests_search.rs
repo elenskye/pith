@@ -1,0 +1,780 @@
+//! 联网搜索与付费后备测试（不真联网、不花钱，全走模拟 `Transport`）：
+//! 1. 选路：中文走 DeepSeek、英文走 Parallel、`academic` 走 OpenAlex；
+//! 2. 快照进 `Sources/Web/search/` 与原文层，每条有 `[W..]` 编号，结果网址之后 `web_fetch` 能取、重开也能从库里恢复；
+//! 3. 真接口模式下无密钥照实报错、月上限不够不调、调用完记进 Pith 用量账（`chat_web`）；
+//! 4. 真接口模式下 `web_fetch` 走 `via: "auto"`，本机取不到时自动换 Parallel Extract 并记账；
+//! 5. 对话层面：模拟模型调 `web_search`，回答里的 `[W..]` 换成 `[n]`、证据账认得。
+
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use engine_web::engine_core::Cancel;
+use engine_web::transport::{Request, Response};
+use serde_json::json;
+
+use super::search::{Kind, SearchArgs, search};
+use super::*;
+use crate::concept::tests::library_with_books;
+use crate::kb::cite::{self, Handle};
+
+fn mk_setup<'a>(root: &'a Path, real: bool, conversation: Option<&'a str>) -> Setup<'a> {
+    Setup { root, real, conversation, seen: Vec::new(), keys: None, approve: None }
+}
+
+#[test]
+fn routes_chinese_to_deepseek_english_to_parallel_and_academic_to_openalex() {
+    let (_dir, state, ..) = library_with_books("web-search-route");
+    let never = AtomicBool::new(false);
+    let web = kit(&mk_setup(&state.paths.root, false, None));
+
+    // 中文问题 → DeepSeek
+    let zh = search(
+        &web,
+        &state,
+        &SearchArgs { query: "2024年示例市国民经济统计公报".into(), kind: Kind::Web, ..Default::default() },
+        None,
+        &never,
+    )
+    .unwrap();
+    assert_eq!(zh.source, "deepseek", "中文应走 DeepSeek: {}", zh.text);
+    assert_eq!(zh.count, 3);
+    assert_eq!(zh.blocks.len(), 3);
+    assert!(zh.text.contains("DeepSeek") && zh.text.contains(&format!("[W{}]", zh.blocks[0])), "{}", zh.text);
+
+    // 英文问题 → Parallel
+    let en = search(
+        &web,
+        &state,
+        &SearchArgs { query: "division of labor market extent empirical evidence".into(), kind: Kind::Web, ..Default::default() },
+        None,
+        &never,
+    )
+    .unwrap();
+    assert_eq!(en.source, "parallel", "英文应走 Parallel: {}", en.text);
+    assert_eq!(en.count, 3);
+    assert!(en.text.contains("Parallel") && en.text.contains(&format!("[W{}]", en.blocks[0])), "{}", en.text);
+
+    // 学术问题 → OpenAlex
+    let ac = search(
+        &web,
+        &state,
+        &SearchArgs { query: "division of labor firm boundaries".into(), kind: Kind::Academic, max_results: 2, ..Default::default() },
+        None,
+        &never,
+    )
+    .unwrap();
+    assert_eq!(ac.source, "openalex", "academic 应走 OpenAlex: {}", ac.text);
+    assert_eq!(ac.count, 2);
+    assert!(ac.text.contains("OpenAlex") && ac.text.contains("DOI 10.1234/example.2024.001") && ac.text.contains("2024"), "{}", ac.text);
+    assert!(ac.text.contains(&format!("[W{}]", ac.blocks[0])), "{}", ac.text);
+}
+
+#[test]
+fn search_saves_snapshot_plants_into_kb_and_unlocks_web_fetch() {
+    let (_dir, state, ..) = library_with_books("web-search-snap");
+    let never = AtomicBool::new(false);
+    let conv = state.with_db(|c| crate::chat::store::create(c, "搜公报", None, None, "2026-12-15T10:00:00.000Z")).unwrap();
+    let web = kit(&mk_setup(&state.paths.root, false, Some(&conv)));
+
+    let res = search(
+        &web,
+        &state,
+        &SearchArgs { query: "示例市 2024 年 城镇调查失业率".into(), kind: Kind::Web, ..Default::default() },
+        Some(&conv),
+        &never,
+    )
+    .unwrap();
+    let page_id = res.page.expect("有结果时存快照");
+    let page = state.with_db(|c| store::page(c, page_id)).unwrap().unwrap();
+    assert_eq!(page.kind, "search");
+    assert_eq!(page.site, "deepseek");
+    let rel = page.path.as_deref().expect("快照落在 Studio");
+    assert!(rel.starts_with("Sources/Web/search/") && rel.ends_with(".md"), "{rel}");
+    let abs = state.paths.studio().abs(rel).unwrap();
+    assert!(std::fs::metadata(&abs).unwrap().permissions().readonly());
+
+    // 原文层里查得到
+    let local = crate::local::LocalModels::new(crate::local::Mode::Off, "/nonexistent".into());
+    let found = crate::kb::retrieve::search(&state, &local, "城镇调查失业率", 5).unwrap();
+    assert!(found.hits.iter().any(|h| h.source.title.contains("搜索")), "{:?}", found.hits.iter().map(|h| &h.source.title).collect::<Vec<_>>());
+    assert!(found.hits.iter().all(|h| !h.source.url.as_deref().is_some_and(|u| u.starts_with("search://"))));
+
+    // 页边注识别为「搜索结果」，链接指向那条结果的真实网址
+    let first_w = Handle::W(res.blocks[0]);
+    let cites = state.with_db(|c| cite::cites(c, &[first_w])).unwrap();
+    assert_eq!(cites.len(), 1);
+    assert_eq!(cites[0].kind, "搜索结果");
+    assert!(cites[0].loc.contains("DeepSeek") && cites[0].loc.contains("第 1 条") && cites[0].loc.contains("搜于"), "{}", cites[0].loc);
+    assert_eq!(cites[0].url.as_deref(), Some(res.urls[0].as_str()));
+
+    // 结果里的网址已进 SeenUrls，web_fetch 可以直接取全文
+    let fetched = fetch(&web, &state, &res.urls[0], Some(&conv), FetchArgs::default(), &never).unwrap();
+    let fpage = state.with_db(|c| store::page(c, fetched)).unwrap().unwrap();
+    assert_eq!(fpage.final_url, res.urls[0]);
+
+    // 模拟重开 App：新对话工具通过 seen_texts 从搜索快照里恢复结果网址，仍能 web_fetch
+    let restored = state.with_db(|c| seen_texts(c, &conv)).unwrap();
+    assert!(restored.iter().any(|t| t.contains(&res.urls[1])), "重开后应记住搜索结果里的网址");
+    let mut s = mk_setup(&state.paths.root, false, None);
+    s.seen = restored;
+    let fresh_web = kit(&s);
+    assert!(fetch(&fresh_web, &state, &res.urls[1], Some(&conv), FetchArgs::default(), &never).is_ok());
+}
+
+#[test]
+fn real_mode_missing_keys_reports_auth_error_without_panicking() {
+    let (_dir, state, ..) = library_with_books("web-search-nokey");
+    let never = AtomicBool::new(false);
+    let web = mock_real(
+        &state.paths.root,
+        Arc::new(SeenUrls::new()),
+        Arc::new(net::Fixtures { round: 1 }),
+        Arc::new(NoKeys),
+        None,
+    );
+
+    let err_en = search(&web, &state, &SearchArgs { query: "division of labor".into(), kind: Kind::Web, ..Default::default() }, None, &never).unwrap_err();
+    assert!(err_en.contains("设置 › API 接口"), "缺密钥应指引去设置填: {err_en}");
+
+    let err_ac = search(&web, &state, &SearchArgs { query: "division of labor".into(), kind: Kind::Academic, ..Default::default() }, None, &never).unwrap_err();
+    assert!(err_ac.contains("设置 › API 接口"), "缺 OpenAlex 密钥应指引去设置填: {err_ac}");
+
+    let calls = crate::agent::usage::Ledger::new(&state.paths.root).all().unwrap();
+    assert!(calls.is_empty(), "没调成不应记账: {calls:?}");
+}
+
+#[test]
+fn real_mode_respects_monthly_budget_and_records_usage() {
+    struct CountingTransport {
+        hits: Arc<AtomicUsize>,
+        inner: net::Fixtures,
+    }
+    impl Transport for CountingTransport {
+        fn send(&self, req: &Request, cancel: &Cancel) -> Result<Response, engine_web::Error> {
+            self.hits.fetch_add(1, Ordering::SeqCst);
+            self.inner.send(req, cancel)
+        }
+        fn resolve(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, engine_web::Error> {
+            self.inner.resolve(host, port)
+        }
+    }
+
+    let (_dir, state, ..) = library_with_books("web-search-budget");
+    let never = AtomicBool::new(false);
+    let conv = state.with_db(|c| crate::chat::store::create(c, "计费测试", None, None, "2026-12-15T10:00:00.000Z")).unwrap();
+
+    // 月上限设成最低档 $1.00，并先记一笔本月已花 $1.00：报价过不了月上限，不发请求、照实报错
+    state.with_db(|c| crate::metadata::put_setting(c, crate::agent::BUDGET_KEY, Some("1"))).unwrap();
+    crate::agent::usage::Ledger::new(&state.paths.root)
+        .append(&crate::agent::usage::Call {
+            at: crate::text::now_iso(),
+            purpose: "chat".into(),
+            provider: "anthropic".into(),
+            kind: "model".into(),
+            searches: 0,
+            model: "claude-sonnet-5-5".into(),
+            tokens: crate::agent::usage::Tokens::default(),
+            cost_usd: 1.0,
+            estimated: false,
+            mock: false,
+            note: None,
+            request_id: None,
+            conversation: None,
+        })
+        .unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let web = mock_real(
+        &state.paths.root,
+        Arc::new(SeenUrls::new()),
+        Arc::new(CountingTransport { hits: hits.clone(), inner: net::Fixtures { round: 1 } }),
+        Arc::new(MockKeys),
+        None,
+    );
+    let err = search(&web, &state, &SearchArgs { query: "english economic policy".into(), kind: Kind::Web, ..Default::default() }, Some(&conv), &never).unwrap_err();
+    assert!(err.contains("月度上限"), "应报月度上限: {err}");
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "超上限不能发请求");
+
+    // 放开月上限到 $30：中文（DeepSeek）、英文（Parallel）、学术（OpenAlex）各搜一次，全记进用量账
+    state.with_db(|c| crate::metadata::put_setting(c, crate::agent::BUDGET_KEY, Some("30"))).unwrap();
+    let zh = search(&web, &state, &SearchArgs { query: "示例市国民经济公报".into(), kind: Kind::Web, ..Default::default() }, Some(&conv), &never).unwrap();
+    let en = search(&web, &state, &SearchArgs { query: "english economic policy".into(), kind: Kind::Web, ..Default::default() }, Some(&conv), &never).unwrap();
+    let ac = search(&web, &state, &SearchArgs { query: "division of labor".into(), kind: Kind::Academic, ..Default::default() }, Some(&conv), &never).unwrap();
+    assert_eq!((zh.source.as_str(), en.source.as_str(), ac.source.as_str()), ("deepseek", "parallel", "openalex"));
+
+    let calls = crate::agent::usage::Ledger::new(&state.paths.root).all().unwrap();
+    let web_calls: Vec<_> = calls.iter().filter(|c| c.purpose == crate::agent::usage::PURPOSE_CHAT_WEB && !c.mock).collect();
+    assert_eq!(web_calls.len(), 3, "三次搜索都应记进 usage.jsonl: {web_calls:?}");
+    assert!(web_calls.iter().any(|c| c.provider == "deepseek" && c.cost_usd > 0.0 && c.conversation.as_deref() == Some(conv.as_str())));
+    assert!(web_calls.iter().any(|c| c.provider == "parallel" && c.cost_usd > 0.0));
+    assert!(web_calls.iter().any(|c| c.provider == "openalex" && c.cost_usd > 0.0));
+}
+
+#[test]
+fn real_mode_web_fetch_falls_back_to_paid_extract_and_records_usage() {
+    struct FallbackTransport;
+    impl Transport for FallbackTransport {
+        fn send(&self, req: &Request, cancel: &Cancel) -> Result<Response, engine_web::Error> {
+            // 模拟站点对本机抓包返 403 挡住，让 engine-web 的 via=auto 自动换 Parallel Extract
+            if req.url == "https://blocked.example.invalid/report" {
+                return Ok(Response {
+                    status: 403,
+                    headers: vec![("content-type".into(), "text/html".into())],
+                    body: b"<html><body>Access Denied</body></html>".to_vec(),
+                    truncated: false,
+                });
+            }
+            if req.url.ends_with("/robots.txt") {
+                return Ok(Response {
+                    status: 404,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                    truncated: false,
+                });
+            }
+            net::Fixtures { round: 1 }.send(req, cancel)
+        }
+        fn resolve(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, engine_web::Error> {
+            net::Fixtures { round: 1 }.resolve(host, port)
+        }
+    }
+
+    let (_dir, state, ..) = library_with_books("web-fetch-fallback");
+    let never = AtomicBool::new(false);
+    let seen = Arc::new(SeenUrls::new());
+    let target = "https://blocked.example.invalid/report";
+    seen.add(target);
+    let web = mock_real(&state.paths.root, seen, Arc::new(FallbackTransport), Arc::new(MockKeys), None);
+
+    let page_id = fetch(&web, &state, target, None, FetchArgs::default(), &never).unwrap();
+    let blocks = state.with_db(|c| store::blocks(c, page_id)).unwrap();
+    assert!(blocks.iter().any(|b| b.text.contains("Extracted via Parallel")), "{blocks:?}");
+
+    let calls = crate::agent::usage::Ledger::new(&state.paths.root).all().unwrap();
+    assert!(
+        calls.iter().any(|c| c.purpose == crate::agent::usage::PURPOSE_CHAT_WEB && c.provider == "parallel" && c.cost_usd > 0.0 && c.note.as_deref() == Some("web_fetch")),
+        "付费后备应记进 Pith 用量账: {calls:?}"
+    );
+}
+
+#[test]
+fn chat_round_with_web_search_replaces_w_handles_and_records_evidence() {
+    use crate::chat::{evidence, numbers::Turn, run, store as chat_store};
+    use crate::gateway::{Message, Part, Role, catalog, meter::Meter, mock::{MockModel, Turn as MockTurn}};
+    use crate::harness::{self, Ctx, Ending, Limits, prompt, tools::{Env, KbFound, KbRead, LibHit, Toolbox, WebAsk, WebRead, WebSearchAsk, WebSearchOut}};
+
+    struct SearchEnv {
+        state: crate::AppState,
+        web: Web,
+        conv: String,
+    }
+    impl Env for SearchEnv {
+        fn library_search(&self, _: &str, _: usize) -> Result<Vec<LibHit>, String> {
+            Ok(Vec::new())
+        }
+        fn library_item(&self, _: i64) -> Result<String, String> {
+            Err("无".into())
+        }
+        fn kb_search(&self, _: &str, _: usize, _: bool) -> Result<KbFound, String> {
+            Ok(KbFound::default())
+        }
+        fn kb_read(&self, _: &KbRead) -> Result<String, String> {
+            Err("无".into())
+        }
+        fn web_search(&self, ask: &WebSearchAsk) -> Result<WebSearchOut, String> {
+            search(&self.web, &self.state, ask, Some(&self.conv), &AtomicBool::new(false))
+        }
+        fn web_fetch(&self, _: &WebAsk) -> Result<WebRead, String> {
+            Err("未调".into())
+        }
+    }
+
+    let (_dir, state, ..) = library_with_books("chat-web-search");
+    let now = "2026-12-15T10:00:00.000Z";
+    let conv = state.with_db(|c| chat_store::create(c, "联网搜失业率", None, None, now)).unwrap();
+    state
+        .with_db(|c| chat_store::add_message(c, &conv, "you", &json!({ "text": "查一下 2024 年示例市失业率", "sent": "查一下 2024 年示例市失业率" }), now))
+        .unwrap();
+    let web = kit(&mk_setup(&state.paths.root, false, Some(&conv)));
+    let env = SearchEnv { state, web, conv: conv.clone() };
+
+    // 模拟模型：第 1 轮调 web_search，第 2 轮从工具结果里读出第一个 [W..] 编号并在回答里引用
+    let spec = catalog::model("anthropic/claude-sonnet-5-5").unwrap();
+    let model = MockModel::with_brain(
+        spec,
+        Box::new(|req| {
+            let searched = req.messages.iter().rev().find_map(|m| {
+                m.parts.iter().find_map(|p| match p {
+                    Part::ToolResult { output, is_error: false, .. } if output.contains("[W") => Some(output.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(out) = searched {
+                let first = cite::leading(&out).into_iter().next().expect("搜索结果应带 [W..] 编号");
+                MockTurn::text(format!("据 2024 年示例市公报，全年城镇调查失业率均值 4.6% [{first}]。"))
+            } else {
+                MockTurn::calls(vec![("web_search", json!({ "query": "2024年示例市国民经济公报 失业率" }))])
+            }
+        }),
+    );
+
+    let meter = Meter::new(&env.state.paths.root, 30.0);
+    let cancel = AtomicBool::new(false);
+    let sink = |_: harness::Event| {};
+    let history = vec![Message { role: Role::User, parts: vec![Part::Text { text: "查一下 2024 年示例市失业率".into() }] }];
+    let ctx = Ctx { model: &model, effort: Some("medium"), meter: &meter, conversation: Some(&conv), env: &env, cancel: &cancel, sink: &sink, limits: Limits::default() };
+    let o = harness::run(&ctx, &prompt::system(""), &Toolbox::main(), history, "chat");
+    assert_eq!(o.ending, Ending::Done);
+    assert!(o.steps.iter().any(|s| s.agent == "web" && s.text.contains("在网上搜") && s.text.contains("DeepSeek")), "{:?}", o.steps);
+
+    let handles = cite::handles(&o.text);
+    assert_eq!(handles.len(), 1, "回答里应引了一条 [W..]: {}", o.text);
+    let Handle::W(block_id) = handles[0] else { panic!("应是 W 编号: {handles:?}") };
+
+    // 照对话存回答的流程：[W..] 换成 [1]、页边注是「搜索结果」、证据账认得
+    let (body, ev) = env
+        .state
+        .with_db(|c| {
+            let mut turn = Turn::load(c, &conv, None)?;
+            let cites = turn.cites(c, &o.text)?;
+            let body = run::reply_body(&o, spec.label, &cites);
+            let msg_id = run::save_reply(c, &conv, chat_store::ASSISTANT, None, &body, now)?;
+            evidence::record_message(c, &conv, msg_id, &|_| false, now)?;
+            Ok((body, evidence::list(c, &conv)?))
+        })
+        .unwrap();
+
+    let para = body["paragraphs"][0].as_str().unwrap();
+    assert!(para.contains("[1]") && !para.contains(&format!("[W{block_id}]")), "编号应换成 [1]: {para}");
+    assert_eq!(body["cites"][0]["kind"], "搜索结果");
+    assert_eq!(body["cites"][0]["n"], 1);
+    assert!(body["cites"][0]["url"].as_str().is_some_and(|u| u.starts_with("https://")));
+    let hit = ev.iter().find(|e| e.key == format!("W{block_id}")).expect("证据账应记下被引用的搜索结果");
+    assert_eq!(hit.tool, "web_search");
+    assert!(hit.cited);
+}
+
+#[test]
+fn chinese_search_falls_back_to_qianfan_and_records_usage() {
+    struct DeepseekEmptyTransport;
+    impl Transport for DeepseekEmptyTransport {
+        fn send(&self, req: &Request, cancel: &Cancel) -> Result<Response, engine_web::Error> {
+            if req.url == "https://api.deepseek.com/v1/tools/search" {
+                return Ok(Response {
+                    status: 200,
+                    headers: vec![("content-type".into(), "application/json".into())],
+                    body: br#"{"results":[]}"#.to_vec(),
+                    truncated: false,
+                });
+            }
+            net::Fixtures { round: 1 }.send(req, cancel)
+        }
+        fn resolve(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, engine_web::Error> {
+            net::Fixtures { round: 1 }.resolve(host, port)
+        }
+    }
+
+    let (_dir, state, ..) = library_with_books("web-search-qianfan");
+    let never = AtomicBool::new(false);
+    let web = mock_real(&state.paths.root, Arc::new(SeenUrls::new()), Arc::new(DeepseekEmptyTransport), Arc::new(MockKeys), None);
+    let res = search(&web, &state, &SearchArgs { query: "示例市最新统计数据".into(), kind: Kind::Web, ..Default::default() }, None, &never).unwrap();
+    assert_eq!(res.source, "qianfan", "DeepSeek 空结果时应后备到千帆: {}", res.text);
+    assert!(res.count > 0 && res.text.contains("百度千帆"), "{}", res.text);
+    let calls = crate::agent::usage::Ledger::new(&state.paths.root).all().unwrap();
+    assert!(calls.iter().any(|c| c.purpose == crate::agent::usage::PURPOSE_CHAT_WEB && c.provider == "qianfan" && c.cost_usd > 0.0), "{calls:?}");
+}
+
+#[test]
+fn parallel_searches_reserve_budget_so_only_one_passes_when_remaining_covers_one() {
+    use std::sync::Barrier;
+
+    struct SlowTransport {
+        entered: Arc<AtomicUsize>,
+        inner: net::Fixtures,
+    }
+    impl Transport for SlowTransport {
+        fn send(&self, req: &Request, cancel: &Cancel) -> Result<Response, engine_web::Error> {
+            self.entered.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            self.inner.send(req, cancel)
+        }
+        fn resolve(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, engine_web::Error> {
+            self.inner.resolve(host, port)
+        }
+    }
+
+    let (_dir, state, ..) = library_with_books("web-search-parallel-reserve");
+    let never = AtomicBool::new(false);
+    // 月上限 $1.00，已花 $0.9985 → 余量 $0.0015，只够 1 次 Parallel fast 搜索（$0.001），不够 2 次（$0.002）
+    state.with_db(|c| crate::metadata::put_setting(c, crate::agent::BUDGET_KEY, Some("1"))).unwrap();
+    crate::agent::usage::Ledger::new(&state.paths.root)
+        .append(&crate::agent::usage::Call {
+            at: crate::text::now_iso(),
+            purpose: "chat".into(),
+            provider: "anthropic".into(),
+            kind: "model".into(),
+            searches: 0,
+            model: "claude-sonnet-5-5".into(),
+            tokens: crate::agent::usage::Tokens::default(),
+            cost_usd: 0.9985,
+            estimated: false,
+            mock: false,
+            note: None,
+            request_id: None,
+            conversation: None,
+        })
+        .unwrap();
+
+    let entered = Arc::new(AtomicUsize::new(0));
+    let web = mock_real(
+        &state.paths.root,
+        Arc::new(SeenUrls::new()),
+        Arc::new(SlowTransport { entered: entered.clone(), inner: net::Fixtures { round: 1 } }),
+        Arc::new(MockKeys),
+        None,
+    );
+    let barrier = Barrier::new(2);
+
+    let (r1, r2) = std::thread::scope(|s| {
+        let h1 = s.spawn(|| {
+            barrier.wait();
+            search(&web, &state, &SearchArgs { query: "division of labor query one".into(), kind: Kind::Web, ..Default::default() }, None, &never)
+        });
+        let h2 = s.spawn(|| {
+            barrier.wait();
+            search(&web, &state, &SearchArgs { query: "division of labor query two".into(), kind: Kind::Web, ..Default::default() }, None, &never)
+        });
+        (h1.join().unwrap(), h2.join().unwrap())
+    });
+
+    let ok_count = usize::from(r1.is_ok()) + usize::from(r2.is_ok());
+    let err_msg = r1.err().or_else(|| r2.err()).expect("另一路应被月度上限拦住");
+    assert_eq!(ok_count, 1, "余量只够 1 次时并行 2 次只能放行 1 次");
+    assert!(err_msg.contains("月度上限"), "被挡一路应报月度上限: {err_msg}");
+    assert_eq!(entered.load(Ordering::SeqCst), 1, "只能发出 1 次网络请求");
+}
+
+#[test]
+fn worst_case_budget_counts_pricier_fallback_services() {
+    struct OnlyKeys(&'static [&'static str]);
+    impl Keys for OnlyKeys {
+        fn get(&self, name: &str) -> Option<Zeroizing<String>> {
+            self.contains(name).then(|| Zeroizing::new(format!("mock-{name}-key")))
+        }
+        fn contains(&self, name: &str) -> bool {
+            self.0.contains(&name)
+        }
+    }
+
+    let (_dir, state, ..) = library_with_books("web-search-worst-fallback");
+    let never = AtomicBool::new(false);
+    // 月上限 $1.00，已花 $0.998 → 余量 $0.002：够 DeepSeek ($0.00075)，不够千帆 ($0.005)
+    state.with_db(|c| crate::metadata::put_setting(c, crate::agent::BUDGET_KEY, Some("1"))).unwrap();
+    crate::agent::usage::Ledger::new(&state.paths.root)
+        .append(&crate::agent::usage::Call {
+            at: crate::text::now_iso(),
+            purpose: "chat".into(),
+            provider: "anthropic".into(),
+            kind: "model".into(),
+            searches: 0,
+            model: "claude-sonnet-5-5".into(),
+            tokens: crate::agent::usage::Tokens::default(),
+            cost_usd: 0.998,
+            estimated: false,
+            mock: false,
+            note: None,
+            request_id: None,
+            conversation: None,
+        })
+        .unwrap();
+
+    // 交了 DeepSeek + 千帆密钥：中文 auto 搜索按最坏情况（千帆 $0.005）占额，余量 $0.002 放不过
+    let web_both = mock_real(
+        &state.paths.root,
+        Arc::new(SeenUrls::new()),
+        Arc::new(net::Fixtures { round: 1 }),
+        Arc::new(OnlyKeys(&["deepseek", "qianfan"])),
+        None,
+    );
+    let err = search(&web_both, &state, &SearchArgs { query: "示例市国民经济公报".into(), kind: Kind::Web, ..Default::default() }, None, &never).unwrap_err();
+    assert!(err.contains("月度上限"), "有千帆后备时应按更贵的千帆占额被拦: {err}");
+
+    // 只交 DeepSeek 密钥（无千帆后备）：按 $0.00075 占额，余量 $0.002 放行
+    let web_ds_only = mock_real(
+        &state.paths.root,
+        Arc::new(SeenUrls::new()),
+        Arc::new(net::Fixtures { round: 1 }),
+        Arc::new(OnlyKeys(&["deepseek"])),
+        None,
+    );
+    let ok = search(&web_ds_only, &state, &SearchArgs { query: "示例市国民经济公报".into(), kind: Kind::Web, ..Default::default() }, None, &never).unwrap();
+    assert_eq!(ok.source, "deepseek");
+
+    // web_fetch via=auto 同时交了 Parallel ($0.001) + DeepSeek ($0.00075)：最坏合计 $0.00175
+    // 把余量压到 $0.0012（够 Parallel 单家，不够两家之和），call_metered 应报月度上限而不是放行付费后备
+    let (_dir2, state2, ..) = library_with_books("web-fetch-worst-fallback");
+    state2.with_db(|c| crate::metadata::put_setting(c, crate::agent::BUDGET_KEY, Some("1"))).unwrap();
+    crate::agent::usage::Ledger::new(&state2.paths.root)
+        .append(&crate::agent::usage::Call {
+            at: crate::text::now_iso(),
+            purpose: "chat".into(),
+            provider: "anthropic".into(),
+            kind: "model".into(),
+            searches: 0,
+            model: "claude-sonnet-5-5".into(),
+            tokens: crate::agent::usage::Tokens::default(),
+            cost_usd: 0.9988,
+            estimated: false,
+            mock: false,
+            note: None,
+            request_id: None,
+            conversation: None,
+        })
+        .unwrap();
+    let seen2 = Arc::new(SeenUrls::new());
+    let target = "https://fixture.example.invalid/stats/bulletin-2024.html";
+    seen2.add(target);
+    let web_fetch_both = mock_real(
+        &state2.paths.root,
+        seen2.clone(),
+        Arc::new(net::Fixtures { round: 1 }),
+        Arc::new(OnlyKeys(&["parallel", "deepseek"])),
+        None,
+    );
+    let args = json!({ "url": target, "max_chars": 500, "via": "auto" });
+    let err = call_metered(&web_fetch_both, &state2, "web_fetch", &args, "联网取页", None, &never).unwrap_err();
+    assert!(matches!(err, CallError::Budget(_)), "同时有 Parallel 与 DeepSeek 后备时应按两家之和 $0.00175 占额被挡: {err:?}");
+    // 而外层 fetch() 被月上限挡住后会自动退回免费本机抓取并成功
+    assert!(fetch(&web_fetch_both, &state2, target, None, FetchArgs::default(), &never).is_ok());
+}
+
+#[test]
+fn parallel_confirmation_cards_are_serialized_without_overlapping() {
+    use std::sync::Barrier;
+
+    let (_dir, state, ..) = library_with_books("web-search-confirm-serial");
+    let never = AtomicBool::new(false);
+    state.with_db(|c| crate::metadata::put_setting(c, crate::agent::BUDGET_KEY, Some("30"))).unwrap();
+    // 24 小时内联网已花 $20.0，命中花钱确认门槛
+    crate::agent::usage::Ledger::new(&state.paths.root)
+        .append(&crate::agent::usage::Call {
+            at: crate::text::now_iso(),
+            purpose: crate::agent::usage::PURPOSE_CHAT_WEB.into(),
+            provider: "parallel".into(),
+            kind: crate::agent::usage::KIND_SEARCH.into(),
+            searches: 20,
+            model: "parallel/search".into(),
+            tokens: crate::agent::usage::Tokens::default(),
+            cost_usd: 20.0,
+            estimated: false,
+            mock: false,
+            note: None,
+            request_id: None,
+            conversation: None,
+        })
+        .unwrap();
+
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_active = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let a = active.clone();
+    let m = max_active.clone();
+    let c = calls.clone();
+    let approve: ApproveFn = Arc::new(move |_, _, _, _| {
+        c.fetch_add(1, Ordering::SeqCst);
+        let cur = a.fetch_add(1, Ordering::SeqCst) + 1;
+        m.fetch_max(cur, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        a.fetch_sub(1, Ordering::SeqCst);
+        true
+    });
+
+    let web = mock_real(
+        &state.paths.root,
+        Arc::new(SeenUrls::new()),
+        Arc::new(net::Fixtures { round: 1 }),
+        Arc::new(MockKeys),
+        Some(approve),
+    );
+    let barrier = Barrier::new(2);
+    let (r1, r2) = std::thread::scope(|s| {
+        let h1 = s.spawn(|| {
+            barrier.wait();
+            search(&web, &state, &SearchArgs { query: "parallel confirm one".into(), kind: Kind::Web, ..Default::default() }, None, &never)
+        });
+        let h2 = s.spawn(|| {
+            barrier.wait();
+            search(&web, &state, &SearchArgs { query: "parallel confirm two".into(), kind: Kind::Web, ..Default::default() }, None, &never)
+        });
+        (h1.join().unwrap(), h2.join().unwrap())
+    });
+    assert!(r1.is_ok() && r2.is_ok(), "{r1:?} {r2:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(max_active.load(Ordering::SeqCst), 1, "并行弹花钱确认卡必须串行，不能重叠");
+}
+
+#[test]
+fn web_fetch_falls_back_to_free_local_when_spend_confirmation_is_denied() {
+    let (_dir, state, ..) = library_with_books("web-fetch-confirm-local");
+    let never = AtomicBool::new(false);
+    // 24 小时内联网已花 $20.0 → via: "auto" 命中确认门槛；无确认回调（等同拒绝）时应退回免费本机抓取
+    crate::agent::usage::Ledger::new(&state.paths.root)
+        .append(&crate::agent::usage::Call {
+            at: crate::text::now_iso(),
+            purpose: crate::agent::usage::PURPOSE_CHAT_WEB.into(),
+            provider: "parallel".into(),
+            kind: crate::agent::usage::KIND_SEARCH.into(),
+            searches: 20,
+            model: "parallel/search".into(),
+            tokens: crate::agent::usage::Tokens::default(),
+            cost_usd: 20.0,
+            estimated: false,
+            mock: false,
+            note: None,
+            request_id: None,
+            conversation: None,
+        })
+        .unwrap();
+
+    let seen = Arc::new(SeenUrls::new());
+    let target = "https://fixture.example.invalid/stats/bulletin-2024.html";
+    seen.add(target);
+    let web = mock_real(&state.paths.root, seen, Arc::new(net::Fixtures { round: 1 }), Arc::new(MockKeys), None);
+    let page_id = fetch(&web, &state, target, None, FetchArgs::default(), &never).unwrap();
+    let page = state.with_db(|c| store::page(c, page_id)).unwrap().unwrap();
+    assert_eq!(page.final_url, target);
+}
+
+#[test]
+fn search_pseudo_url_never_leaks_through_from_shown_latest_or_find() {
+    let (_dir, state, ..) = library_with_books("web-search-no-leak");
+    let never = AtomicBool::new(false);
+    let web = kit(&mk_setup(&state.paths.root, false, None));
+    let res = search(&web, &state, &SearchArgs { query: "示例市国民经济公报".into(), kind: Kind::Web, ..Default::default() }, None, &never).unwrap();
+    let page_id = res.page.unwrap();
+    let page = state.with_db(|c| store::page(c, page_id)).unwrap().unwrap();
+    assert!(page.final_url.starts_with("search://"));
+
+    // 1. web_fetch(from = "W<搜索块>") 直接报错并指明传结果里的 http(s) 网址、不填 from
+    let err = state.with_db(|c| block_page_for_fetch(c, res.blocks[0])).unwrap_err();
+    assert!(err.contains("搜索结果") && err.contains("web_fetch") && err.contains("from"), "{err}");
+    assert!(!err.contains("search://"), "{err}");
+
+    // 2. web::shown 对搜索快照不输出 search:// 伪网址
+    let rendered = state.with_db(|c| shown(c, page_id, None)).unwrap();
+    assert!(!rendered.text.contains("search://"), "shown 不应露出 search://: {}", rendered.text);
+
+    // 3. store::latest 排除 kind = 'search'
+    assert_eq!(state.with_db(|c| store::latest(c, &page.final_url)).unwrap(), None);
+
+    // 4. web::find 开头只认 http(s)
+    let find_err = find(&web, &state, &page.final_url, "失业率", None, 5, None, &never).unwrap_err();
+    assert!(find_err.contains("http(s)"), "{find_err}");
+}
+
+#[test]
+fn search_snapshot_in_kb_is_one_chapter_and_context_reads_neighboring_results() {
+    let (_dir, state, ..) = library_with_books("web-search-kb-chapter");
+    let never = AtomicBool::new(false);
+    let web = kit(&mk_setup(&state.paths.root, false, None));
+    let res = search(&web, &state, &SearchArgs { query: "示例市国民经济公报".into(), kind: Kind::Web, ..Default::default() }, None, &never).unwrap();
+    assert_eq!(res.count, 3, "应有 3 条结果");
+    let page_id = res.page.unwrap();
+
+    state
+        .with_db(|c| {
+            let uid = crate::kb::store::by_source(c, "web_page", &page_id.to_string())?.expect("搜索快照应已进原文层");
+            let mat_id = crate::kb::store::material_id(c, &uid)?;
+            let outline = crate::kb::passages::outline(c, mat_id)?;
+            assert_eq!(outline.len(), 1, "3 条搜索结果在原文层应归入同一章，而不是按 URL 拆成 3 章: {outline:?}");
+            assert_eq!(outline[0].label, "");
+            assert_eq!(outline[0].count, 3);
+
+            // kb_read(scope = "context") 读第 2 条结果时，能连同相邻的第 1 条和第 3 条一起读到
+            let ps = crate::kb::passages::all(c, mat_id)?;
+            assert_eq!(ps.len(), 3);
+            let ctx = crate::kb::read::read(
+                c,
+                &crate::kb::read::Req { passage: Some(ps[1].id), scope: "context".into(), around: 1, ..Default::default() },
+            )?;
+            assert!(ctx.contains(&format!("[P{}]", ps[0].id)) && ctx.contains(&format!("[P{}]", ps[1].id)) && ctx.contains(&format!("[P{}]", ps[2].id)), "{ctx}");
+
+            // 页边注的真实结果网址照旧从 web_blocks.heading 取
+            let cites = cite::cites(c, &[Handle::W(res.blocks[1])])?;
+            assert_eq!(cites[0].url.as_deref(), Some(res.urls[1].as_str()));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn academic_doi_url_and_cross_conversation_reuse_survive_restart() {
+    use crate::chat::{run, store as chat_store};
+    use crate::gateway::{Message, Part, Role};
+
+    let (_dir, state, ..) = library_with_books("web-search-restart-reuse");
+    let never = AtomicBool::new(false);
+    let now = "2026-12-15T10:00:00.000Z";
+    let conv_a = state.with_db(|c| chat_store::create(c, "对话 A", None, None, now)).unwrap();
+    let conv_b = state.with_db(|c| chat_store::create(c, "对话 B", None, None, now)).unwrap();
+
+    // 1. 学术搜索：论文同时有 oa_url 和 doi_url 时，块文字里写上 doi_url，重开后两者都能恢复
+    let web_a = kit(&mk_setup(&state.paths.root, false, Some(&conv_a)));
+    let ac = search(&web_a, &state, &SearchArgs { query: "youth unemployment measurement".into(), kind: Kind::Academic, max_results: 2, ..Default::default() }, Some(&conv_a), &never).unwrap();
+    let doi_url = "https://doi.org/10.1234/example.2024.001";
+    let oa_url = "https://fixture.example.invalid/survey/youth-survey-2024.pdf";
+    assert!(ac.text.contains(oa_url) && ac.text.contains(doi_url), "学术结果块文字应同时带 oa_url 与 doi_url: {}", ac.text);
+    let seen_a = state.with_db(|c| seen_texts(c, &conv_a)).unwrap();
+    assert!(seen_a.iter().any(|t| t.contains(oa_url)), "重开后应恢复 oa_url");
+    assert!(seen_a.iter().any(|t| t.contains(doi_url)), "重开后应恢复 doi_url");
+
+    // 2. 跨对话复用同一份搜索快照：对话 A 先搜，对话 B 同日同查询复用同一行 web_pages，
+    //    对话 B 存下 transcript 后重开，照样认得结果网址、能直接 web_fetch
+    let zh_a = search(&web_a, &state, &SearchArgs { query: "示例市国民经济公报".into(), kind: Kind::Web, ..Default::default() }, Some(&conv_a), &never).unwrap();
+    let web_b = kit(&mk_setup(&state.paths.root, false, Some(&conv_b)));
+    let zh_b = search(&web_b, &state, &SearchArgs { query: "示例市国民经济公报".into(), kind: Kind::Web, ..Default::default() }, Some(&conv_b), &never).unwrap();
+    assert_eq!(zh_a.page, zh_b.page, "同日同结果应复用同一份搜索快照");
+
+    let turns = vec![
+        Message { role: Role::Assistant, parts: vec![Part::ToolCall { call_id: "c1".into(), name: "web_search".into(), input: json!({ "query": "示例市国民经济公报" }), signature: None }] },
+        Message { role: Role::User, parts: vec![Part::ToolResult { call_id: "c1".into(), output: zh_b.text.clone(), is_error: false, images: vec![] }] },
+        Message { role: Role::Assistant, parts: vec![Part::Text { text: "已查到公报。".into() }] },
+    ];
+    let body = json!({ "paragraphs": ["已查到公报。"], "transcript": turns });
+    state.with_db(|c| run::save_reply(c, &conv_b, chat_store::ASSISTANT, None, &body, now)).unwrap();
+
+    // 模拟重启 App：用全新的 SeenUrls + seen_texts(conv_b)
+    let restored_b = state.with_db(|c| seen_texts(c, &conv_b)).unwrap();
+    assert!(restored_b.iter().any(|t| t.contains(&zh_b.urls[0])), "对话 B 重开后应恢复复用快照里的网址");
+    let mut setup_b = mk_setup(&state.paths.root, false, None);
+    setup_b.seen = restored_b;
+    let fresh_b = kit(&setup_b);
+    assert!(fetch(&fresh_b, &state, &zh_b.urls[0], Some(&conv_b), FetchArgs::default(), &never).is_ok());
+}
+
+#[test]
+fn record_usage_skips_non_finite_or_negative_usd_and_keychain_denial_is_not_masked() {
+    let (_dir, state, ..) = library_with_books("web-usage-and-key-err");
+    let bad = [
+        Usage { service: "parallel".into(), unit: "search_fast".into(), units: 1.0, usd: f64::NAN, estimated: false },
+        Usage { service: "parallel".into(), unit: "search_fast".into(), units: 1.0, usd: f64::INFINITY, estimated: false },
+        Usage { service: "parallel".into(), unit: "search_fast".into(), units: 1.0, usd: -0.5, estimated: false },
+    ];
+    record_usage(&state.paths.root, "web_search", None, None, &bad);
+    assert!(crate::agent::usage::Ledger::new(&state.paths.root).all().unwrap().is_empty(), "非有限或负数的 usd 不应写入账本");
+
+    struct DeniedKeys;
+    impl KeyStore for DeniedKeys {
+        fn has(&self, name: &str) -> bool {
+            matches!(name, "parallel" | "deepseek" | "qianfan" | "openalex")
+        }
+        fn load(&self, _: &str) -> Result<Option<Zeroizing<String>>, String> {
+            Err("钥匙串没让读密钥：系统询问时输入登录密码、点「始终允许」".into())
+        }
+    }
+    let never = AtomicBool::new(false);
+    let web = mock_real(&state.paths.root, Arc::new(SeenUrls::new()), Arc::new(net::Fixtures { round: 1 }), Arc::new(DeniedKeys), None);
+    let err = search(&web, &state, &SearchArgs { query: "division of labor".into(), kind: Kind::Web, ..Default::default() }, None, &never).unwrap_err();
+    assert!(err.contains("钥匙串没让读密钥"), "钥匙串被拒应报钥匙串错误而不是没填: {err}");
+    assert!(!err.contains("缺少"), "{err}");
+}

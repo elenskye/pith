@@ -38,7 +38,7 @@ pub(crate) fn key_saved_setting(which: ApiKey) -> &'static str {
         // v0.4 概念研究存的两把，设置键沿用
         ApiKey::Openai => "concept.key_saved.openai",
         ApiKey::Mathpix => "concept.key_saved.mathpix",
-        ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter => saved_setting(which),
+        ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex => saved_setting(which),
     }
 }
 
@@ -47,7 +47,7 @@ pub(crate) fn secret_of<'a>(which: ApiKey, agent: &'a AgentState, key_state: &'a
         ApiKey::Anthropic => agent.secret(),
         ApiKey::Deepseek => &key_state.deepseek,
         ApiKey::Openai | ApiKey::Mathpix => openai_or_mathpix(which),
-        ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter => gateway_secret(which),
+        ApiKey::Google | ApiKey::Meta | ApiKey::Aliyun | ApiKey::Stepfun | ApiKey::Kimi | ApiKey::Openrouter | ApiKey::Parallel | ApiKey::Qianfan | ApiKey::Openalex => gateway_secret(which),
     }
 }
 
@@ -72,7 +72,13 @@ pub fn gateway_secret(which: ApiKey) -> &'static Secret {
     static STEPFUN: OnceLock<Secret> = OnceLock::new();
     static OPENROUTER: OnceLock<Secret> = OnceLock::new();
     static KIMI: OnceLock<Secret> = OnceLock::new();
+    static PARALLEL: OnceLock<Secret> = OnceLock::new();
+    static QIANFAN: OnceLock<Secret> = OnceLock::new();
+    static OPENALEX: OnceLock<Secret> = OnceLock::new();
     let cell = match which {
+        ApiKey::Parallel => &PARALLEL,
+        ApiKey::Qianfan => &QIANFAN,
+        ApiKey::Openalex => &OPENALEX,
         ApiKey::Meta => &META,
         ApiKey::Aliyun => &ALIYUN,
         ApiKey::Stepfun => &STEPFUN,
@@ -91,6 +97,9 @@ pub fn saved_setting(which: ApiKey) -> &'static str {
         ApiKey::Stepfun => "model.key_saved.stepfun",
         ApiKey::Openrouter => "model.key_saved.openrouter",
         ApiKey::Kimi => "model.key_saved.kimi",
+        ApiKey::Parallel => "web.key_saved.parallel",
+        ApiKey::Qianfan => "web.key_saved.qianfan",
+        ApiKey::Openalex => "web.key_saved.openalex",
         _ => "model.key_saved.google",
     }
 }
@@ -126,6 +135,11 @@ pub fn present(app: &AppHandle, which: ApiKey) -> bool {
 
 pub fn load(app: &AppHandle, which: ApiKey) -> Result<String, String> {
     load_from(&app.state::<AgentState>(), &app.state::<KeyState>(), which)
+}
+
+/// 后台只读缓存取密钥（绝不触发钥匙串弹窗；文件模式实查文件里有没有这一把）
+pub fn load_cached(app: &AppHandle, which: ApiKey) -> Option<String> {
+    secret(app, which).load_cached().filter(|k| !k.trim().is_empty())
 }
 
 /// 同 [`present`]，给手里只有这几份状态的（解析成文本的命令）：钥匙串里有、或设置里记着存过
