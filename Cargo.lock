@@ -3572,6 +3572,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-web-kit",
  "pith-word",
+ "pulldown-cmark",
  "regex",
  "research-engine",
  "roxmltree",

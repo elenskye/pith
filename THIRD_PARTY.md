@@ -23,9 +23,10 @@
 | objc2 / block2 / objc2-foundation | 0.6.5 / 0.6.2 / 0.3.2 | MIT | WKWebView 截图（换配色水面）；永久删除的原件放进系统废纸篓（NSFileManager）；仅 macOS | https://github.com/madsmtm/objc2 |
 | objc2-app-kit / objc2-web-kit / objc2-core-graphics | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 同上 | https://github.com/madsmtm/objc2 |
 | regex | 1.13.2 | MIT OR Apache-2.0 | 文字规则核对 | https://github.com/rust-lang/regex |
+| pulldown-cmark | 0.13.6 | MIT | 报告大纲和章节 Markdown 的结构及行号 | https://github.com/raphlinus/pulldown-cmark |
 | ignore / grep-searcher / grep-regex / globset | 0.4.35 / 0.1.18 / 0.1.15 / 0.4.22 | MIT OR Unlicense | 项目只读工具：遍历、搜字、glob | https://github.com/BurntSushi/ripgrep |
 | zeroize | 1.9.1 | Apache-2.0 OR MIT | Mathpix 密钥用完清零 | https://github.com/RustCrypto/utils |
-| roxmltree | 0.21.2 | MIT OR Apache-2.0 | 导入 XMind 8 老图的 content.xml；测试读 Word 模板 XML | https://github.com/RazrFalcon/roxmltree |
+| roxmltree | 0.21.2 | MIT OR Apache-2.0 | 导入 XMind 8 老图的 content.xml；读取 Word 模板属性 | https://github.com/RazrFalcon/roxmltree |
 | encoding_rs（开发） | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | 测试造 GBK、Big5 样本 | https://github.com/hsivonen/encoding_rs |
 | zip（deflate） | 9.9.0 | MIT | 导图 .xmind 的拆包打包；测试拼带图的 EPUB | https://github.com/zip-rs/zip2 |
 

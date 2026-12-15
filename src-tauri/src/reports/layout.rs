@@ -1,0 +1,434 @@
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::ErrorKind;
+use std::ops::Range;
+use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
+
+use engine_word::{images, neutral::{self, Block, Doc, Inline}};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use regex::Regex;
+use yaml_rust2::Yaml;
+
+use crate::import::commands::percent_decode;
+use crate::notes::markdown::{split_head, yaml};
+
+use super::Problem;
+use super::cite::Bibliography;
+
+const OUTLINE: &str = "大纲.md";
+pub(super) const REFERENCES: &str = "参考文献.md";
+
+pub(super) struct Manuscript {
+    pub(super) doc: Doc,
+    pub(super) title: String,
+    // 封面排版会用到这些字段。
+    #[allow(dead_code)]
+    pub(super) fields: BTreeMap<String, String>,
+    pub(super) citations: usize,
+    pub(super) notices: Vec<String>,
+    pub(super) warnings: Vec<String>,
+}
+
+enum Section {
+    Chapter(String, PathBuf),
+    Toc,
+    References,
+}
+
+pub(super) fn events(md: &str) -> Vec<(Event<'_>, Range<usize>)> {
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES | Options::ENABLE_MATH;
+    Parser::new_ext(md, opts).into_offset_iter().collect()
+}
+
+pub(super) fn line_at(md: &str, at: usize) -> usize {
+    md.as_bytes()[..at].iter().filter(|&&b| b == b'\n').count() + 1
+}
+
+fn md_path(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+}
+
+fn local_path(root: &Path, rel: &str) -> Result<PathBuf, &'static str> {
+    let path = Path::new(rel);
+    if rel.is_empty() || rel.contains(['\\', '\0']) || rel.split('/').next().is_some_and(|first| first.contains(':'))
+        || path.components().any(|seg| !matches!(seg, Component::CurDir | Component::Normal(_)))
+    {
+        return Err("请用报告文件夹内的相对路径。");
+    }
+    match root.join(path).canonicalize() {
+        Ok(path) if !path.starts_with(root) => Err("路径指到了报告文件夹外。"),
+        Ok(path) if path.is_file() => Ok(path),
+        Ok(_) => Err("找不到文件。"),
+        Err(e) if e.kind() == ErrorKind::NotFound => Err("找不到文件。"),
+        Err(_) => Err("读不了文件。"),
+    }
+}
+
+fn read_optional(root: &Path, file: &str, kind: &'static str, problems: &mut Vec<Problem>) -> Option<String> {
+    match fs::symlink_metadata(root.join(file)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return None,
+        _ => {}
+    }
+    match local_path(root, file).and_then(|path| fs::read_to_string(path).map_err(|_| "读不了 Markdown。")) {
+        Ok(md) => Some(md),
+        Err(message) => {
+            problems.push(Problem::new(file, 0, kind, message));
+            None
+        }
+    }
+}
+
+fn natural_order(a: &str, b: &str) -> Ordering {
+    static RUNS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[0-9]+|[^0-9]+").unwrap());
+    let mut bs = RUNS.find_iter(b);
+    for a in RUNS.find_iter(a) {
+        let Some(b) = bs.next() else { return Ordering::Greater };
+        let (a, b) = (a.as_str(), b.as_str());
+        let cmp = if a.as_bytes()[0].is_ascii_digit() && b.as_bytes()[0].is_ascii_digit() {
+            let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
+            a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+        } else {
+            a.cmp(b)
+        };
+        if cmp != Ordering::Equal {
+            return cmp;
+        }
+    }
+    if bs.next().is_some() { Ordering::Less } else { a.cmp(b) }
+}
+
+fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>) -> (BTreeMap<String, String>, Vec<Section>) {
+    let mut fields = BTreeMap::new();
+    let mut sections = Vec::new();
+    let (mut chapters, mut references) = (0, false);
+    if let Some(md) = md {
+        match split_head(md) {
+            Err(message) => problems.push(Problem::new(OUTLINE, 1, "layout", message)),
+            Ok((head, body)) => {
+                match yaml(head) {
+                    Err(message) => problems.push(Problem::new(OUTLINE, 1, "layout", message)),
+                    Ok(yaml) => {
+                        for (key, value) in yaml.as_hash().into_iter().flatten() {
+                            let Some(key) = key.as_str() else { continue };
+                            let value = match value {
+                                Yaml::String(s) | Yaml::Real(s) => s.clone(),
+                                Yaml::Integer(n) => n.to_string(),
+                                Yaml::Boolean(b) => b.to_string(),
+                                Yaml::Null => String::new(),
+                                _ => continue,
+                            };
+                            fields.insert(key.into(), value);
+                        }
+                    }
+                }
+                let events = events(body);
+                for (i, (event, span)) in events.iter().enumerate() {
+                    match event {
+                        Event::Start(Tag::Item) if toc_item(&events[i + 1..]) => sections.push(Section::Toc),
+                        Event::Start(Tag::Link { dest_url, .. }) => {
+                            let file = percent_decode(dest_url);
+                            if !md_path(Path::new(&file)) {
+                                continue;
+                            }
+                            let rel = Path::new(&file);
+                            let ref_file = rel.strip_prefix(".").unwrap_or(rel) == Path::new(REFERENCES);
+                            if ref_file {
+                                if !references {
+                                    sections.push(Section::References);
+                                    references = true;
+                                }
+                                continue;
+                            }
+                            chapters += 1;
+                            let line = line_at(md, md.len() - body.len() + span.start);
+                            add_chapter(root, file, OUTLINE, line, &mut sections, problems);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    if chapters == 0 {
+        let listed = fs::read_dir(root).and_then(|entries| {
+            entries.map(|entry| {
+                let entry = entry?;
+                let file = entry.file_name().into_string().ok();
+                let directory = entry.file_type()?.is_dir();
+                Ok(file.filter(|s| !directory && s != OUTLINE && s != REFERENCES && md_path(Path::new(s))))
+            }).collect::<std::io::Result<Vec<_>>>()
+        });
+        match listed {
+            Ok(listed) => {
+                let mut files: Vec<_> = listed.into_iter().flatten().collect();
+                files.sort_by(|a, b| natural_order(a, b));
+                for file in files {
+                    add_chapter(root, file.clone(), &file, 0, &mut sections, problems);
+                }
+            }
+            Err(_) => problems.push(Problem::new("", 0, "layout", "列不出报告章节。")),
+        }
+    }
+    if !sections.iter().any(|section| matches!(section, Section::Chapter(..))) {
+        problems.push(Problem::new("", 0, "layout", "报告里没有章节。"));
+    }
+    if !references {
+        sections.push(Section::References);
+    }
+    (fields, sections)
+}
+
+fn toc_item(events: &[(Event<'_>, Range<usize>)]) -> bool {
+    let (start, loose) = if matches!(events.first(), Some((Event::Start(Tag::Paragraph), _))) { (1, true) } else { (0, false) };
+    let mut text = String::new();
+    for (i, (event, _)) in events.iter().enumerate().skip(start) {
+        match event {
+            Event::Text(t) => text.push_str(t),
+            Event::Start(Tag::Emphasis | Tag::Strong) | Event::End(TagEnd::Emphasis | TagEnd::Strong) => {}
+            Event::End(TagEnd::Paragraph) if loose => {
+                return text.trim() == "目录" && matches!(events.get(i + 1), Some((Event::End(TagEnd::Item), _)));
+            }
+            Event::End(TagEnd::Item) if !loose => return text.trim() == "目录",
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn add_chapter(root: &Path, file: String, at_file: &str, line: usize, sections: &mut Vec<Section>, problems: &mut Vec<Problem>) {
+    match local_path(root, &file) {
+        Ok(path) if path != root.join(OUTLINE) && path != root.join(REFERENCES) => sections.push(Section::Chapter(file, path)),
+        Ok(_) => problems.push(Problem::new(at_file, line, "layout", "大纲和参考文献不能当作章节。")),
+        Err(message) => problems.push(Problem::new(at_file, line, "layout", format!("章节链接有误，{message}"))),
+    }
+}
+
+pub(super) fn manuscript(
+    root: &Path, name: &str, props: &BTreeMap<String, String>,
+    media: &mut BTreeMap<String, Vec<u8>>, problems: &mut Vec<Problem>,
+) -> Manuscript {
+    let outline_md = read_optional(root, OUTLINE, "layout", problems);
+    let (mut fields, sections) = outline(root, outline_md.as_deref(), problems);
+    let chinese_title = fields.remove("题目");
+    let title = fields.remove("title").filter(|s| !s.trim().is_empty())
+        .or_else(|| chinese_title.filter(|s| !s.trim().is_empty())).unwrap_or_else(|| name.into());
+    let refs_md = read_optional(root, REFERENCES, "cite", problems);
+    let mut bib = Bibliography::read(refs_md.as_deref(), problems);
+    let sup = props.get("PithCite").is_some_and(|s| s == "sup");
+    let mut warnings = Vec::new();
+    let mut doc = Doc::default();
+    let mut refs_at = 0;
+    for section in sections {
+        match section {
+            Section::Chapter(file, path) => match fs::read_to_string(path) {
+                Ok(md) => {
+                    let (blocks, notes) = chapter(&md, &file, root, &mut bib, media, sup, problems);
+                    warnings.extend(notes.into_iter().map(|note| format!("{file}：{note}")));
+                    doc.blocks.extend(blocks);
+                }
+                Err(_) => problems.push(Problem::new(&file, 0, "layout", "读不了章节 Markdown。")),
+            }
+            Section::Toc => doc.blocks.push(Block::Toc { title: None }),
+            Section::References => refs_at = doc.blocks.len(),
+        }
+    }
+    let citations = bib.count;
+    let (references, notices) = bib.finish(&mut warnings);
+    doc.blocks.splice(refs_at..refs_at, references);
+    Manuscript { doc, title, fields, citations, notices, warnings }
+}
+
+enum Replacement {
+    Picture(Block),
+    Citation(String),
+}
+
+fn chapter(
+    md: &str, file: &str, root: &Path, bib: &mut Bibliography<'_>,
+    media: &mut BTreeMap<String, Vec<u8>>, sup: bool, problems: &mut Vec<Problem>,
+) -> (Vec<Block>, Vec<String>) {
+    let events = events(md);
+    let mut edits = Vec::new();
+    let (mut previous, mut depth, mut i) = (0, 0, 0);
+    while let Some((event, span)) = events.get(i) {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => {
+                while !matches!(events[i].0, Event::End(TagEnd::CodeBlock)) {
+                    i += 1;
+                }
+                i += 1;
+                continue;
+            }
+            Event::Start(Tag::Heading { level, .. }) => {
+                let level = *level as u8;
+                if level > previous + 1 {
+                    let title = events[i + 1..].iter().take_while(|(event, _)| !matches!(event, Event::End(TagEnd::Heading(_))))
+                        .filter_map(|(event, _)| match event {
+                            Event::Text(t) | Event::Code(t) | Event::InlineMath(t) => Some(t.as_ref()),
+                            _ => None,
+                        }).collect::<String>();
+                    problems.push(Problem::new(file, line_at(md, span.start), "heading",
+                        format!("标题「{title}」从 {previous} 级跳到 {level} 级。")));
+                }
+                previous = level;
+            }
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                let start = i;
+                let mut alt = String::new();
+                i += 1;
+                let mut nesting = 1;
+                while nesting > 0 {
+                    match &events[i].0 {
+                        Event::Start(Tag::Image { .. }) => nesting += 1,
+                        Event::End(TagEnd::Image) => nesting -= 1,
+                        Event::Text(t) | Event::Code(t) => alt.push_str(t),
+                        Event::SoftBreak | Event::HardBreak => alt.push(' '),
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                let alone = depth == 1 && start > 0 && matches!(events[start - 1].0, Event::Start(Tag::Paragraph))
+                    && matches!(events.get(i), Some((Event::End(TagEnd::Paragraph), _)));
+                let line = line_at(md, span.start);
+                if !alone {
+                    problems.push(Problem::new(file, line, "image", "图片要单独成段。"));
+                }
+                match picture(root, dest_url, alt.trim(), media) {
+                    Ok(block) if alone => edits.push((span.clone(), Replacement::Picture(block))),
+                    Ok(_) => {}
+                    Err(message) => problems.push(Problem::new(file, line, "image", message)),
+                }
+                continue;
+            }
+            Event::End(_) => depth -= 1,
+            Event::Text(_) => {
+                let mut range = span.clone();
+                i += 1;
+                // 方括号可能单独成事件，合起相邻的原文字再找引用。
+                while let Some((Event::Text(_), next)) = events.get(i).filter(|(_, next)| next.start == range.end) {
+                    range.end = next.end;
+                    i += 1;
+                }
+                bib.scan(md, range, file, problems, |span, cite| edits.push((span, Replacement::Citation(cite))));
+                continue;
+            }
+            _ => {}
+        }
+        if matches!(event, Event::Start(_)) {
+            depth += 1;
+        }
+        i += 1;
+    }
+
+    let mut marker = "\u{e000}".to_string();
+    while md.contains(&marker) {
+        marker.push('\u{e000}');
+    }
+    let mut source = String::new();
+    let mut last = 0;
+    for (idx, (span, _)) in edits.iter().enumerate() {
+        source.push_str(&md[last..span.start]);
+        source.push_str(&format!("{marker}{idx}\u{e001}"));
+        last = span.end;
+    }
+    source.push_str(&md[last..]);
+    let (mut doc, warnings) = neutral::from_markdown_noted(&source, &[]);
+    for block in &mut doc.blocks {
+        match block {
+            Block::Para { inlines, .. } => {
+                if let [Inline::Text { text, .. }] = inlines.as_slice()
+                    && let Some(idx) = text.strip_prefix(&marker).and_then(|s| s.strip_suffix('\u{e001}')).and_then(|s| s.parse::<usize>().ok())
+                    && let Some((_, Replacement::Picture(picture))) = edits.get(idx)
+                {
+                    *block = picture.clone();
+                } else {
+                    replace_citations(inlines, &marker, &edits, sup);
+                }
+            }
+            Block::Heading { inlines, .. } | Block::Quote { inlines, .. } | Block::Note { inlines } => {
+                replace_citations(inlines, &marker, &edits, sup);
+            }
+            Block::List { items, .. } => {
+                for item in items {
+                    replace_citations(&mut item.inlines, &marker, &edits, sup);
+                }
+            }
+            Block::Table { head, rows } => {
+                for cell in head.iter_mut().flatten().chain(rows.iter_mut().flat_map(|row| &mut row.cells)) {
+                    replace_citations(cell, &marker, &edits, sup);
+                }
+            }
+            _ => {}
+        }
+    }
+    (doc.blocks, warnings)
+}
+
+fn picture(root: &Path, dest: &str, caption: &str, media: &mut BTreeMap<String, Vec<u8>>) -> Result<Block, &'static str> {
+    let src = percent_decode(dest);
+    let path = local_path(root, &src)?;
+    let bytes = match media.entry(src.clone()) {
+        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            let bytes = fs::read(path).map_err(|_| "读不了图片。")?;
+            if images::image_ext(&bytes).is_none() {
+                return Err("图片须为 PNG、JPEG 或 GIF。");
+            }
+            if images::probe(&bytes).pixels.is_none() {
+                return Err("读不出图片像素。");
+            }
+            entry.insert(bytes)
+        }
+    };
+    let probe = images::probe(bytes);
+    let (w, h) = probe.pixels.ok_or("读不出图片像素。")?;
+    let (dpi_x, dpi_y) = probe.dpi.unwrap_or((96.0, 96.0));
+    let (w, h) = (f64::from(w) * 72.0 / dpi_x, f64::from(h) * 72.0 / dpi_y);
+    let scale = (425.0 / w).min(1.0);
+    Ok(Block::Picture {
+        src, width_pt: w * scale, height_pt: h * scale,
+        caption: (!caption.is_empty()).then(|| caption.into()),
+        alt: None,
+    })
+}
+
+fn replace_citations(inlines: &mut Vec<Inline>, marker: &str, edits: &[(Range<usize>, Replacement)], sup: bool) {
+    let mut output = Vec::new();
+    for mut inline in std::mem::take(inlines) {
+        match &mut inline {
+            Inline::Text { text, .. } if text.contains(marker) => {
+                let text = std::mem::take(text);
+                let mut parts = text.split(marker);
+                let mut pieces = vec![(parts.next().unwrap_or_default().to_string(), false)];
+                for part in parts {
+                    if let Some((key, rest)) = part.split_once('\u{e001}')
+                        && let Some((_, Replacement::Citation(cite))) = key.parse::<usize>().ok().and_then(|idx| edits.get(idx))
+                    {
+                        pieces.push((cite.clone(), true));
+                        pieces.push((rest.into(), false));
+                    } else {
+                        pieces.push((format!("{marker}{part}"), false));
+                    }
+                }
+                for (piece, is_cite) in pieces.into_iter().filter(|(piece, _)| !piece.is_empty()) {
+                    let mut run = inline.clone();
+                    if let Inline::Text { text, sup: upper, .. } = &mut run {
+                        *text = piece;
+                        *upper |= is_cite && sup;
+                    }
+                    output.push(run);
+                }
+                continue;
+            }
+            Inline::Link { inlines, .. } | Inline::Ref { inlines, .. } | Inline::Footnote { inlines } => {
+                replace_citations(inlines, marker, edits, sup);
+            }
+            _ => {}
+        }
+        output.push(inline);
+    }
+    *inlines = output;
+}

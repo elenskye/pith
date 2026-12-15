@@ -77,7 +77,8 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
         }
         if (uid) { nav.openChat({ kind: "chat", uid }); return; }
       }
-      await api.studioOpenFile(n.key);
+      if (n.kind === "report") await api.reportsOpenLatest(n.key);
+      else await api.studioOpenFile(n.key);
     } catch (error) {
       if (current()) nav.say(String(error));
     }
@@ -202,7 +203,7 @@ function MaiCard({ state, view, open }: { state: GraphStatus; view: GraphView; o
   const n = state.selected!;
   const kind = KINDS[n.kind];
   const neighbors = state.neighbors;
-  const canOpen = n.kind === "note" || n.kind === "chat" || n.kind === "map" || (n.kind === "source" && (n.material || n.item != null));
+  const canOpen = n.kind === "note" || n.kind === "chat" || n.kind === "map" || n.kind === "report" || (n.kind === "source" && (n.material || n.item != null));
   return (
     <section className="mai-card" aria-label={n.title}>
       <div className="mai-card-head">

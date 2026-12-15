@@ -300,7 +300,28 @@ pub(crate) fn request(
                     "structuredContent": out.data,
                     "isError": false
                 }),
-                Err(error) => tool_error(format!("{}\n{}", error.message, error.hint)),
+                Err(error) => {
+                    // 排版退回的问题逐条写进文字：只看文字的客户端也拿得到
+                    let lines: String = error.details.as_ref()
+                        .and_then(|d| d["problems"].as_array())
+                        .into_iter()
+                        .flatten()
+                        .map(|p| {
+                            let (file, line) = (p["file"].as_str().unwrap_or_default(), p["line"].as_u64().unwrap_or(0));
+                            let at = match (file.is_empty(), line) {
+                                (true, _) => String::new(),
+                                (false, 0) => format!("{file}："),
+                                (false, n) => format!("{file}:{n}："),
+                            };
+                            format!("\n- {at}{}", p["message"].as_str().unwrap_or_default())
+                        })
+                        .collect();
+                    let mut result = tool_error(format!("{}\n{}{lines}", error.message, error.hint));
+                    if error.details.is_some() {
+                        result["structuredContent"] = json!(error);
+                    }
+                    result
+                }
             })
         }
         _ => Err((-32601, "找不到这个 JSON-RPC 方法。".into())),

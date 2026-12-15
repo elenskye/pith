@@ -38,6 +38,7 @@ tiny_http = "0.12"
 md-5 = "0.11"
 biblatex = "0.12"
 regex = "1"
+pulldown-cmark = { version = "^0.13.6", default-features = false }
 # 项目的只读工具（2.0.0 第 3 期，src/project/read.rs）：遍历守 .gitignore、进程内搜字（ripgrep 的库）、文件名的 glob
 ignore = "^0.4.34"
 grep-searcher = "^0.1.17"

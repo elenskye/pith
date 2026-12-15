@@ -1480,6 +1480,7 @@ export const api = {
   studioReveal: () => invoke<void>("studio_reveal"),
   studioSearch: (q: string, limit?: number) => invoke<StudioHit[]>("studio_search", { q, limit: limit ?? null }),
   studioOpenFile: (path: string) => invoke<void>("studio_open_file", { path }),
+  reportsOpenLatest: (path: string) => invoke<void>("reports_open_latest", { path }),
   notesLog: (limit?: number) => invoke<NotesLogRow[]>("notes_log", { limit: limit ?? null }),
   notesLogUndo: (entry: string) => invoke<void>("notes_log_undo", { entry }),
   overview: () => invoke<Overview>("library_overview"),

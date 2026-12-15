@@ -30,6 +30,7 @@ mod metadata;
 mod net;
 pub mod notes;
 mod pith_tools;
+mod reports;
 mod originals;
 mod paths;
 mod pdf;
@@ -567,6 +568,7 @@ pub fn run() {
             maps::sources::map_source_search,
             maps::sources::map_refs,
             studio_index::studio_open_file,
+            reports::reports_open_latest,
             cli_tools::cli_status,
             cli_tools::cli_install,
             cli_tools::cli_path_set,

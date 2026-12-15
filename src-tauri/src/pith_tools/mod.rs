@@ -5,6 +5,7 @@ mod library;
 mod maps;
 pub(crate) mod mcp;
 pub(crate) mod remote;
+mod reports;
 mod studio;
 #[cfg(test)]
 mod tests;
@@ -104,6 +105,11 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         "pith_map_search",
         include_str!("specs/pith_map_search.json"),
         maps::search,
+    ),
+    (
+        "pith_report_typeset",
+        include_str!("specs/pith_report_typeset.json"),
+        reports::typeset,
     ),
 ];
 
@@ -237,6 +243,8 @@ pub(crate) struct ToolError {
     pub(crate) message: String,
     pub(crate) hint: String,
     pub(crate) retry: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) details: Option<Value>,
 }
 
 enum Failure {
@@ -244,6 +252,7 @@ enum Failure {
     Invalid(String),
     Missing,
     Rejected(String),
+    ReportProblems(Vec<crate::reports::Problem>),
     Failed(String),
 }
 
@@ -269,6 +278,7 @@ pub(crate) fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, ToolE
         message: "找不到这个 Pith 工具。".into(),
         hint: "请核对工具名。".into(),
         retry: false,
+        details: None,
     })?;
     let (_, _, handler) = IMPLEMENTED
         .iter()
@@ -293,14 +303,15 @@ pub(crate) fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, ToolE
         })
         .and_then(|args| handler(&args, ctx));
     result.map_err(|error| {
-        let (kind, detail) = match error {
-            Failure::Stale => ("stale", None),
-            Failure::Invalid(detail) => ("invalid_args", Some(detail)),
-            Failure::Missing => ("not_found", None),
-            Failure::Rejected(reason) => ("rejected", Some(reason)),
+        let (kind, detail, details) = match error {
+            Failure::Stale => ("stale", None, None),
+            Failure::Invalid(detail) => ("invalid_args", Some(detail), None),
+            Failure::Missing => ("not_found", None, None),
+            Failure::Rejected(reason) => ("rejected", Some(reason), None),
+            Failure::ReportProblems(problems) => ("report_problems", None, Some(serde_json::json!({ "problems": problems }))),
             Failure::Failed(reason) => {
                 eprintln!("{name} 执行失败：{reason}");
-                ("failed", None)
+                ("failed", None, None)
             }
         };
         let declared = spec
@@ -324,6 +335,7 @@ pub(crate) fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, ToolE
                 declared.hint.clone()
             },
             retry: declared.retry,
+            details,
         }
     })
 }

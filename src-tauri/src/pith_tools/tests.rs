@@ -73,6 +73,7 @@ fn family_names_and_slugs() {
 
 pub(super) fn example_data(state: &AppState) {
     let studio = state.studio();
+    crate::reports::tests::example_report(&studio);
     for (id, claim) in [(FIRST, "分层抽样"), (SECOND, "简单抽样")] {
         fs::write(studio.notes().join(format!("{claim}.md")), format!(
             "---\nid: {id}\nclaim: {claim}\nconfidence: 高\ncreated: \"{NOW}\"\nedits: 1\n---\n## 结论\n抽样方法。\n## 依据\n试访记录。"
@@ -134,6 +135,30 @@ pub(super) fn example_data(state: &AppState) {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn report_typeset_returns_new_file_or_all_problems() {
+    let (_dir, state) = fixture("pith-report-typeset", Mode::Off);
+    let dir = crate::reports::tests::example_report(&state.studio());
+    let args = json!({"folder":"Reports/抽样报告", "template":"测试模板"});
+    let ctx = context(&state);
+    let out = call("pith_report_typeset", &args, &ctx).unwrap();
+    assert_eq!(out.data["path"], "Reports/抽样报告/抽样报告-v1.docx");
+    assert_eq!(out.data["version"], 1);
+    assert!(state.studio().root.join(out.data["path"].as_str().unwrap()).is_file());
+
+    fs::write(dir.join("01.md"), "## 开头\n\n[@nope]").unwrap();
+    let error = call("pith_report_typeset", &args, &ctx).unwrap_err();
+    assert_eq!(error.kind, "report_problems");
+    let details = error.details.unwrap();
+    let issues = details["problems"].as_array().unwrap();
+    assert_eq!(issues.len(), 2);
+    assert_eq!(issues[0]["file"], "01.md");
+    assert_eq!(issues[0]["line"], 1);
+    assert_eq!(issues[0]["kind"], "heading");
+    assert_eq!(issues[1]["kind"], "cite");
+    assert!(!dir.join("抽样报告-v2.docx").exists());
 }
 
 #[test]

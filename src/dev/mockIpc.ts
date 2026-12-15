@@ -592,6 +592,7 @@ const pithToolRows: PithToolsMatrix["tools"] = ([
   ["pith_merge_notes", "合并笔记", 0],
   ["pith_supersede", "标记取代", 0],
   ["pith_unsorted_chats", "列未整理的旧对话", 0],
+  ["pith_report_typeset", "排版报告", 0],
 ] as const).map(([name, title, calls]) => ({
   name, title, paid: false,
   cells: pithToolFamilies.map(({ slug }) => ({ family: slug, enabled: true, calls: slug === "claude" ? calls : 0 })),
@@ -946,6 +947,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return words.length ? studioHits.filter((r) => words.every((w) => `${r.title} ${r.snippet}`.toLowerCase().includes(w))).slice(0, Number(limit ?? 18)) : [];
   },
   studio_open_file: () => null,
+  reports_open_latest: () => null,
   notes_log: ({ limit }) => notesLog.slice(0, Number(limit ?? 100)),
   notes_log_undo: ({ entry }) => {
     const row = notesLog.find((row) => row.id === entry);
