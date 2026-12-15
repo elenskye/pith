@@ -745,9 +745,9 @@ mod tests {
         for real in [true, false] {
             let Some(catalog) = installed_for_tests(real, ledger.clone()) else { return };
             let report = catalog.engine.as_ref().unwrap().callers(ledger.as_deref()).unwrap();
+            // 引擎给 Pith 的默认开关（1.5.0 起网页只关 Tavily 那几个）叠上 Pith 自己的规矩
             let mut expected: Vec<_> = report.tools.iter().filter(|tool| {
-                tool.engine != "web"
-                    && (!matches!(tool.cost, Cost::Metered { .. }) || (real && tool.name == "pdf_mathpix"))
+                tool.callers["pith"].default && app_allows(&tool.name, &tool.cost, real)
             }).map(|tool| tool.name.as_str()).collect();
             let mut actual: Vec<_> = catalog.tools.iter().map(Tool::name).collect();
             expected.sort_unstable();
