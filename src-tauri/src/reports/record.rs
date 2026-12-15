@@ -143,8 +143,14 @@ pub(super) fn load(dir: &Path) -> Result<Option<Record>, Rejected> {
         Err(_) => return Err(Rejected::Failed("读不了报告记录。".into())),
     }
     let bytes = fs::read(&path).map_err(|_| Rejected::Failed("读不了报告记录。".into()))?;
-    // 记录截断时，用仍在的留底恢复各版核对。
-    Ok(serde_json::from_slice(&bytes).ok())
+    // 记录截断时，用仍在的留底恢复各版核对；坏的那份先另存一份，下次发布会覆盖它
+    match serde_json::from_slice(&bytes) {
+        Ok(record) => Ok(Some(record)),
+        Err(_) => {
+            let _ = fs::write(path.with_extension("json.bad"), &bytes);
+            Ok(None)
+        }
+    }
 }
 
 pub(super) fn save_record(dir: &Path, record: &Record) -> Result<(), Rejected> {

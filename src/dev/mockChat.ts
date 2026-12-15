@@ -1011,12 +1011,11 @@ export const chatHandlers: Record<string, (a: Args) => unknown> = {
     const sim = sims.get(String(u));
     if (sim) finish(sim, true);
   },
-  chat_start: ({ text, skill, project, command, refs, preset }) => {
+  chat_start: ({ text, project, command, refs, preset }) => {
     if (preset && !hasPreset(String(preset))) throw "没有这个预设。";
-    const c: Chat = effective({ uid: uid("c"), title: String(text).slice(0, 40), skill: (skill as Chat["skill"]) ?? null, refUid: null, project: projects.some((p) => p.uid === project) ? String(project) : null, stage: 0, createdAt: now(), updatedAt: now(), running: false, preset: preset && preset !== chatPreset() ? String(preset) : null, presetEffective: "", messages: [] });
+    const c: Chat = effective({ uid: uid("c"), title: String(text).slice(0, 40), skill: null, refUid: null, project: projects.some((p) => p.uid === project) ? String(project) : null, stage: 0, createdAt: now(), updatedAt: now(), running: false, preset: preset && preset !== chatPreset() ? String(preset) : null, presetEffective: "", messages: [] });
     chats.push(c);
-    if (skill) c.messages.push({ position: 1, author: "you", body: { text: String(text) }, createdAt: now() });
-    else say(c, String(text), (command as string | null) ?? null, (refs as ChatRef[] | undefined) ?? []);
+    say(c, String(text), (command as string | null) ?? null, (refs as ChatRef[] | undefined) ?? []);
     return structuredClone(c);
   },
   chat_send: ({ uid: u, text, command, refs }) => {

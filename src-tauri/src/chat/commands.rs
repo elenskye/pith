@@ -151,14 +151,14 @@ pub fn chat_running(runs: State<Runs>) -> Vec<String> {
 /// preset：发第一句前在首页换过的预设（2.0.0 第 15 期），成了这段对话换过的；没给就用对话默认预设（NULL）
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, text: String, skill: Option<String>, project: Option<String>, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>, preset: Option<String>) -> Result<Conversation, String> {
+pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, text: String, project: Option<String>, command: Option<String>, refs: Option<Vec<crate::chat::refs::Ref>>, preset: Option<String>) -> Result<Conversation, String> {
     let env = match project.as_deref().filter(|p| !p.is_empty()) {
         Some(p) => env_of(state.with_db(|c| crate::project::store::find(c, p))?),
         None => None,
     };
     let uid = state.with_db(|c| {
         let tx = Tx::begin(c)?;
-        let uid = store::create(c, &text, skill.as_deref(), None, &now_iso())?;
+        let uid = store::create(c, &text, None, None, &now_iso())?;
         store::set_preset(c, &uid, preset.as_deref())?;
         if let Some(p) = project.as_deref().filter(|p| !p.is_empty()) {
             crate::project::store::set_conversation(c, &uid, Some(p))?;
@@ -168,9 +168,7 @@ pub fn chat_start(app: AppHandle, state: State<AppState>, runs: State<Runs>, tex
         Ok(uid)
     })?;
     // 新对话：不会有人和它抢位置，占位和起线程一起
-    if skill.is_none() {
-        run::start(&app, &uid)?;
-    }
+    run::start(&app, &uid)?;
     let conv = state.with_db(|c| store::get(c, &uid))?;
     Ok(run::for_ui(conv, runs.running(&uid)))
 }

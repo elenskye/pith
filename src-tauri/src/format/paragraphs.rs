@@ -4,12 +4,22 @@
 //! 字号、颜色一起删掉（封面居中、批准页居右就是这样丢的）。Pith 把总开关关掉，排完以后按段落套上的
 //! 角色逐个属性处理：规范给这个角色规定了的属性，去掉原稿上留下的旧覆盖，让样式生效；没规定的原样保留。
 //! 引擎自己写进去的值（紧跟上级标题的段前 0 等）不算旧覆盖，不动。
-//! 封面（计划的前置部分之前）、受保护的节、正文里原稿直接居中或居右的段落（题名、署名）整段不动。
-//! 图片和文字在同一段的不按图排（引擎会给它套居中、单倍行距的图片样式），退回正文并列为人工核对。
+//!
+//! 整段不动的：
+//! - 封面（计划的前置部分之前）、受保护的节；
+//! - 计划没给前置部分起点时，正文起点之前的段落（封面、声明、摘要）。其中目录和标题是规范管得到的，照规范排，
+//!   除非原稿上也有意排过（见下一条）；
+//! - 正文里原稿有意排的段落（题名、署名、封面行）：直接居中、居右、分散对齐，或直接字号比规范正文大一截。
+//!
+//! 图片和文字在同一段的不按图排（引擎会给它套居中、单倍行距的图片样式），退回原来的样式并列为人工核对。
+//!
+//! 核对（[`DirectFormatting::verify`]）不看应用时去掉了哪些：从原稿、输出和规范重新判断每段每个属性
+//! 能不能去掉；不能去掉的没了就报丢失，能去掉的还在就算残留。排版前后 run 对不上时按文字对齐，
+//! 实在对不上的如实报「未核对」。
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine_word::format::{FIGURE_STYLE, TABLE_TEXT_STYLE};
-use engine_word::outline::{self, Outline};
+use engine_word::outline::{self, Outline, Para};
 use engine_word::package::{Package, story_parts};
 use engine_word::plan::Plan;
 use engine_word::spec::same_font;
@@ -42,6 +52,15 @@ const PARA_ELEMENTS: &[&str] = &["jc", "spacing", "ind"];
 const RUN_ELEMENTS: &[&str] = &["rFonts", "sz", "szCs", "color"];
 /// 引擎给紧跟上级标题的标题写的段前
 const TIGHT: &[&str] = &["before", "beforeLines", "beforeAutospacing"];
+/// 直接字号比规范正文大这么多（磅）就算有意排的大字（封面行、题名）
+const DISPLAY_SIZE_GAP_PT: f64 = 2.0;
+/// 规范没给正文字号时按这个比
+const DEFAULT_BODY_PT: f64 = 12.0;
+
+/// 有意排的对齐：居中、居右、分散对齐等（两端对齐、居左不算）
+fn display_align(v: &str) -> bool {
+    matches!(v, "center" | "right" | "end" | "distribute" | "thaiDistribute" | "highKashida" | "mediumKashida" | "lowKashida")
+}
 
 fn word<'a, 's>(node: Node<'a, 's>, name: &str) -> Option<Node<'a, 's>> {
     node.children().find(|n| n.has_tag_name((NS_W, name)))
@@ -51,49 +70,252 @@ fn paragraphs<'a, 's>(doc: &'a Document<'s>) -> Vec<Node<'a, 's>> {
     doc.descendants().filter(|n| n.has_tag_name((NS_W, "p"))).collect()
 }
 
-/// 段落的槽位：0 是段落属性，1 是段落标记的 run 属性，2 起是这段自己的各个 run（不含嵌套段落和公式里的）
-fn slots<'a, 's>(p: Node<'a, 's>) -> Vec<Option<Node<'a, 's>>> {
-    fn walk<'a, 's>(n: Node<'a, 's>, out: &mut Vec<Option<Node<'a, 's>>>) {
+fn value<'a>(props: Option<Node<'a, '_>>, element: &str, attr: &str) -> Option<&'a str> {
+    props.and_then(|p| word(p, element)).and_then(|e| e.attribute((NS_W, attr)))
+}
+
+fn pstyle<'a>(ppr: Option<Node<'a, '_>>) -> Option<&'a str> {
+    value(ppr, "pStyle", "val")
+}
+
+/// 规范属性表里这一类槽位要管的（元素, 特性）
+fn tracked(slot: usize) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let table = if slot == 0 { PARA_PROPS } else { RUN_PROPS };
+    table.iter().flat_map(|&(_, element, attrs)| attrs.iter().map(move |&a| (element, a)))
+}
+
+/// 一段的直接格式：`slots` 0 是段落属性，1 是段落标记的 run 属性，2 起是这段自己的各个 run（不含嵌套段落和公式里的）；
+/// `texts` 是各个 run 的内容，排版前后按它对齐 run
+struct ParaProps<'a, 's> {
+    slots: Vec<Option<Node<'a, 's>>>,
+    texts: Vec<String>,
+}
+
+/// run 的内容：文字照抄，制表、换行记成对应的字，图、域等别的东西各记一个占位字
+fn run_text(r: Node<'_, '_>) -> String {
+    let mut s = String::new();
+    for c in r.children().filter(Node::is_element) {
+        if c.tag_name().namespace() != Some(NS_W) {
+            s.push('\u{FFFC}');
+            continue;
+        }
+        match c.tag_name().name() {
+            "rPr" | "lastRenderedPageBreak" => {}
+            "t" | "delText" | "instrText" | "delInstrText" => s.extend(c.descendants().filter(Node::is_text).filter_map(|t| t.text())),
+            "tab" | "ptab" => s.push('\t'),
+            "br" | "cr" => s.push('\n'),
+            "noBreakHyphen" => s.push('\u{2011}'),
+            "softHyphen" => s.push('\u{AD}'),
+            _ => s.push('\u{FFFC}'),
+        }
+    }
+    s
+}
+
+fn para_props<'a, 's>(p: Node<'a, 's>) -> ParaProps<'a, 's> {
+    fn walk<'a, 's>(n: Node<'a, 's>, out: &mut Vec<Node<'a, 's>>) {
         for c in n.children().filter(Node::is_element) {
             if c.tag_name().namespace() == Some(NS_M) || c.has_tag_name((NS_W, "p")) || c.has_tag_name((NS_W, "pPr")) {
                 continue;
             }
             if c.has_tag_name((NS_W, "r")) {
-                out.push(word(c, "rPr"));
+                out.push(c);
             } else {
                 walk(c, out);
             }
         }
     }
     let ppr = word(p, "pPr");
-    let mut out = vec![ppr, ppr.and_then(|pp| word(pp, "rPr"))];
-    walk(p, &mut out);
+    let mut runs = Vec::new();
+    walk(p, &mut runs);
+    let mut slots = vec![ppr, ppr.and_then(|pp| word(pp, "rPr"))];
+    slots.extend(runs.iter().map(|&r| word(r, "rPr")));
+    ParaProps { slots, texts: runs.into_iter().map(run_text).collect() }
+}
+
+/// 原稿第 k 个 run 对到排版后的哪些 run（下标只数 run，从 0 起）。
+/// `Some(空)`：没有内容的 run，不用管；`None`：对不上。
+/// 先整段逐个比；不一致时按字的位置对（拆开、并起来的 run 都对得上）；整段文字也变了（引擎插了编号等）
+/// 就按 run 的内容找最长公共子序列，原稿里找不到对应的 run 记对不上。
+fn align_runs(old: &[String], new: &[String]) -> Vec<Option<Vec<usize>>> {
+    if old == new {
+        return (0..old.len()).map(|k| Some(vec![k])).collect();
+    }
+    if old.concat() == new.concat() {
+        let spans = |texts: &[String]| {
+            let mut at = 0;
+            texts.iter().map(|t| {
+                let start = at;
+                at += t.chars().count();
+                (start, at)
+            }).collect::<Vec<_>>()
+        };
+        let (o, n) = (spans(old), spans(new));
+        return o.iter().map(|&(a, b)| {
+            Some(if a == b { Vec::new() } else { n.iter().enumerate().filter(|&(_, &(c, d))| c < b && a < d).map(|(j, _)| j).collect() })
+        }).collect();
+    }
+    let (n, m) = (old.len(), new.len());
+    let same = |i: usize, j: usize| !old[i].is_empty() && old[i] == new[j];
+    let mut dp = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if same(i, j) { dp[i + 1][j + 1] + 1 } else { dp[i + 1][j].max(dp[i][j + 1]) };
+        }
+    }
+    let mut out: Vec<Option<Vec<usize>>> = old.iter().map(|t| t.is_empty().then(Vec::new)).collect();
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if same(i, j) && dp[i][j] == dp[i + 1][j + 1] + 1 {
+            out[i] = Some(vec![j]);
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
     out
 }
 
-fn value<'a>(props: Option<Node<'a, '_>>, element: &str, attr: &str) -> Option<&'a str> {
-    props.and_then(|p| word(p, element)).and_then(|e| e.attribute((NS_W, attr)))
+/// 样式 ID → 小写的样式名
+fn style_names(pkg: &Package) -> Result<BTreeMap<String, String>, String> {
+    let xml = pkg.get_str("word/styles.xml").map_err(|e| e.to_string())?;
+    let doc = Document::parse(&xml).map_err(|e| e.to_string())?;
+    Ok(doc.descendants().filter(|n| n.has_tag_name((NS_W, "style")))
+        .filter_map(|n| Some((n.attribute((NS_W, "styleId"))?.to_string(), word(n, "name")?.attribute((NS_W, "val"))?.to_lowercase())))
+        .collect())
+}
+
+fn style_of<'m>(names: &'m BTreeMap<String, String>, id: Option<&str>) -> &'m str {
+    id.map_or("normal", |id| names.get(id).map_or("", String::as_str))
+}
+
+fn is_figure(name: &str) -> bool {
+    name.eq_ignore_ascii_case(FIGURE_STYLE.1)
+}
+
+fn role_of(name: &str) -> String {
+    match name {
+        n if is_figure(n) => "figure".into(),
+        n if n.eq_ignore_ascii_case(TABLE_TEXT_STYLE.1) => "table_text".into(),
+        n if n.starts_with("toc ") => "toc".into(),
+        "footnote text" => "footnote".into(),
+        "header" | "footer" => "header_footer".into(),
+        n => target_key(n),
+    }
+}
+
+/// 一段整段不动的理由
+#[derive(PartialEq)]
+enum Guard {
+    None,
+    /// 封面、前置部分、受保护的节
+    Whole,
+    /// 正文里原稿有意排的段落，整段不动并列进报告
+    Kept,
+}
+
+/// 从规范和计划得出的判断规矩；应用和核对各自拿它对原稿、输出重新判断
+struct Rules {
+    /// 角色 → 规范规定了的属性
+    configured: BTreeMap<String, BTreeSet<String>>,
+    /// 角色 → 规范规定的对齐
+    aligned: BTreeMap<String, String>,
+    keep_fonts: Vec<String>,
+    /// 直接字号（半磅）到这么大算有意排的大字
+    display_half_points: f64,
+    /// 封面到这一段之前（前置部分的起点）
+    cover_end: usize,
+    /// 没给前置部分起点时，正文起点之前都算前置部分
+    front_end: usize,
+    plan: Plan,
+}
+
+impl Rules {
+    fn new(plan: &Plan, assembled: &Assembled) -> Self {
+        let mut configured: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for line in assembled.lines.iter().filter(|l| l.requirement.is_some()) {
+            let prop = if line.prop == "line_spacing_exact" { "line_spacing" } else { line.prop.as_str() };
+            configured.entry(target_key(&line.target)).or_default().insert(prop.to_string());
+        }
+        let aligned = assembled.lines.iter()
+            .filter(|l| l.requirement.is_some() && l.prop == "align")
+            .map(|l| (target_key(&l.target), l.value.clone()))
+            .collect();
+        let body_pt = assembled.spec.body.size_pt.unwrap_or(DEFAULT_BODY_PT);
+        let layout = &plan.layout;
+        let cover_end = layout.front_start.as_ref().map_or(0, |a| a.paragraph);
+        let front_end = if layout.front_start.is_none() { layout.body_start.as_ref().map_or(0, |a| a.paragraph) } else { 0 };
+        Self {
+            configured,
+            aligned,
+            keep_fonts: assembled.spec.direct_formatting.keep_fonts.clone(),
+            display_half_points: (body_pt + DISPLAY_SIZE_GAP_PT) * 2.0,
+            cover_end,
+            front_end,
+            plan: plan.clone(),
+        }
+    }
+
+    /// 原稿上有意排过：直接居中、居右、分散对齐（规范没让这个角色这样对齐），或有字的 run 直接字号比规范正文大一截
+    fn deliberate(&self, role: &str, old: &ParaProps<'_, '_>) -> bool {
+        let align = value(old.slots[0], "jc", "val")
+            .is_some_and(|v| display_align(v) && !self.aligned.get(role).is_some_and(|a| display_align(a)));
+        let big = |slot: Option<Node<'_, '_>>| value(slot, "sz", "val").and_then(|v| v.parse::<f64>().ok()).is_some_and(|hp| hp >= self.display_half_points);
+        let has_text = old.texts.iter().any(|t| !t.trim().is_empty());
+        let sized = if has_text {
+            old.texts.iter().zip(&old.slots[2..]).any(|(t, &s)| !t.trim().is_empty() && big(s))
+        } else {
+            big(old.slots[1])
+        };
+        align || sized
+    }
+
+    fn guard(&self, para: Option<&Para>, role: &str, old: &ParaProps<'_, '_>) -> Guard {
+        if para.is_some_and(|p| self.plan.is_protected(p.section) || p.index < self.cover_end) {
+            return Guard::Whole;
+        }
+        let deliberate = self.deliberate(role, old);
+        if para.is_some_and(|p| p.index < self.front_end) {
+            // 规范管得到前置部分里的目录和标题（摘要、Abstract 等）；别的（封面、声明、摘要正文）整段不动
+            let governed = role == "toc" || role.starts_with("heading");
+            return if governed && !deliberate { Guard::None } else { Guard::Whole };
+        }
+        if role == "body" && deliberate { Guard::Kept } else { Guard::None }
+    }
+
+    /// 规范规定了这个角色的这个属性，原稿上的值是旧覆盖、可以去掉（「关键词：」用黑体这类有意的字体除外）
+    fn clearable(&self, role: &str, slot: usize, element: &str, attr: &str, old: Option<&str>) -> bool {
+        let Some(props) = self.configured.get(role) else { return false };
+        let table = if slot == 0 { PARA_PROPS } else { RUN_PROPS };
+        let hit = table.iter().any(|(p, e, attrs)| props.contains(*p) && *e == element && attrs.contains(&attr));
+        hit && !(element == "rFonts" && old.is_some_and(|v| self.keep_fonts.iter().any(|k| same_font(k, v))))
+    }
+
+    /// 引擎会给紧跟上级标题的标题写段前，这些段号上的段前不算旧覆盖
+    fn tight(&self, assembled_tight: &[u8], after: &Package) -> Result<BTreeSet<usize>, String> {
+        if assembled_tight.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let o = outline::read(after).map_err(|e| e.to_string())?;
+        Ok(engine_word::structure::tight_heading_paragraphs(&o, &self.plan, assembled_tight).into_iter().collect())
+    }
+
+    /// 图文同段：计划明文给这一段改了样式（文字规则或样式映射，且引擎认得目标样式）
+    fn plan_restyles(&self, text: &str, old_style: &str, after_names: &BTreeMap<String, String>) -> bool {
+        let target = self.plan.rule_for(text).or_else(|| self.plan.style_map.get(old_style).cloned());
+        target.is_some_and(|t| t != old_style && after_names.values().any(|n| *n == t))
+    }
 }
 
 #[derive(Default)]
 struct Edit {
-    figure_to_body: bool,
-    tight: bool,
-    /// 排版前后这段的 run 数一致，才逐个 run 核对
-    runs_aligned: bool,
-    /// 要去掉的旧覆盖：（槽位, 元素, 特性）
+    /// 图文同段退回的样式：`Some(None)` 去掉 pStyle（默认段落样式），`Some(Some(id))` 换回原来的
+    restyle: Option<Option<String>>,
+    /// 要去掉的旧覆盖：（输出里的槽位, 元素, 特性）
     clear: Vec<(usize, &'static str, &'static str)>,
-}
-
-impl Edit {
-    fn clears(&self, slot: usize, element: &str, attr: &str) -> bool {
-        self.clear.iter().any(|&(s, e, a)| s == slot && e == element && a == attr)
-    }
-}
-
-struct Story {
-    path: String,
-    edits: Vec<Edit>,
 }
 
 fn strip(props: &mut El, w: &str, slot: usize, edit: &Edit) {
@@ -108,7 +330,7 @@ fn strip(props: &mut El, w: &str, slot: usize, edit: &Edit) {
     }
 }
 
-/// 依次交出这段自己的 run（顺序与 [`slots`] 一致）
+/// 依次交出这段自己的 run（顺序与 [`para_props`] 一致）
 fn runs_mut(el: &mut El, w: &str, m: Option<&str>, f: &mut dyn FnMut(&mut El)) {
     for child in el.els_mut() {
         if Some(child.prefix()) == m || (child.prefix() == w && matches!(child.local(), "p" | "pPr")) {
@@ -127,15 +349,23 @@ fn edit_paras<'a>(el: &mut El, w: &str, m: Option<&str>, edits: &mut impl Iterat
         && let Some(edit) = edits.next()
     {
         if let Some(ppr) = el.child_mut(&format!("{w}:pPr")) {
-            if edit.figure_to_body {
-                ppr.remove_children(&format!("{w}:pStyle"));
+            match &edit.restyle {
+                Some(Some(id)) => {
+                    if let Some(style) = ppr.child_mut(&format!("{w}:pStyle")) {
+                        style.set_attr(&format!("{w}:val"), id);
+                    }
+                }
+                Some(None) => {
+                    ppr.remove_children(&format!("{w}:pStyle"));
+                }
+                None => {}
             }
             strip(ppr, w, 0, edit);
             if let Some(mark) = ppr.child_mut(&format!("{w}:rPr")) {
                 strip(mark, w, 1, edit);
             }
         }
-        if edit.runs_aligned {
+        if edit.clear.iter().any(|c| c.0 >= 2) {
             let mut slot = 2;
             runs_mut(el, w, m, &mut |run| {
                 if let Some(rpr) = run.child_mut(&format!("{w}:rPr")) {
@@ -151,122 +381,120 @@ fn edit_paras<'a>(el: &mut El, w: &str, m: Option<&str>, edits: &mut impl Iterat
 }
 
 pub(super) struct DirectFormatting {
-    stories: Vec<Story>,
+    stories: Vec<String>,
+    rules: Rules,
+    tight_levels: Vec<u8>,
     /// 图片和文字在同一段的段号（正文），不按图处理，列为人工核对
     pub mixed: Vec<usize>,
     pub figure_styles_reverted: usize,
     /// 去掉了旧覆盖的段落（段落属性或段落标记）和 run 个数
     pub paragraphs_cleaned: usize,
     pub runs_cleaned: usize,
-    /// 原稿直接居中、居右而整段留着的段号（正文）
+    /// 原稿有意排过（居中、居右、分散对齐、大字号）而整段留着的段号（正文）
     pub kept: Vec<usize>,
+}
+
+/// 一个 story 排版前后的段落
+fn story_paragraphs<'a, 's>(path: &str, before: &'a Document<'s>, after: &'a Document<'s>) -> Result<Vec<(Node<'a, 's>, Node<'a, 's>)>, String> {
+    let (old, new) = (paragraphs(before), paragraphs(after));
+    if old.len() != new.len() {
+        return Err(format!("{path} 的段落数改变，无法核对直接格式。"));
+    }
+    Ok(old.into_iter().zip(new).collect())
+}
+
+fn sorted_parts(pkg: &Package) -> Vec<String> {
+    let mut parts = story_parts(pkg);
+    parts.sort();
+    parts.dedup();
+    parts.retain(|p| !p.ends_with("comments.xml"));
+    parts
 }
 
 impl DirectFormatting {
     /// `after` 是引擎（总开关关着）排好的包；就地去掉规范规定了的属性上的旧覆盖。
     pub fn apply(original: &Package, after: &mut Package, outline: &Outline, plan: &Plan, assembled: &Assembled) -> Result<Self, String> {
-        let mut configured: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
-        for line in assembled.lines.iter().filter(|l| l.requirement.is_some()) {
-            let prop = if line.prop == "line_spacing_exact" { "line_spacing" } else { line.prop.as_str() };
-            configured.entry(target_key(&line.target)).or_default().insert(prop);
-        }
-        let aligned: BTreeMap<String, &str> = assembled.lines.iter()
-            .filter(|l| l.requirement.is_some() && l.prop == "align")
-            .map(|l| (target_key(&l.target), l.value.as_str()))
-            .collect();
-        let keep_fonts = &assembled.spec.direct_formatting.keep_fonts;
-        let cover_end = plan.layout.front_start.as_ref().map_or(0, |a| a.paragraph);
-        let tight: BTreeSet<usize> = if assembled.spec.structure.tight_headings.is_empty() {
-            BTreeSet::new()
-        } else {
-            let o = outline::read(after).map_err(|e| e.to_string())?;
-            engine_word::structure::tight_heading_paragraphs(&o, plan, &assembled.spec.structure.tight_headings).into_iter().collect()
+        let rules = Rules::new(plan, assembled);
+        let tight_levels = assembled.spec.structure.tight_headings.clone();
+        let tight = rules.tight(&tight_levels, after)?;
+        let (before_names, after_names) = (style_names(original)?, style_names(after)?);
+        let mut result = Self {
+            stories: Vec::new(),
+            rules,
+            tight_levels,
+            mixed: Vec::new(),
+            figure_styles_reverted: 0,
+            paragraphs_cleaned: 0,
+            runs_cleaned: 0,
+            kept: Vec::new(),
         };
-        let styles_xml = after.get_str("word/styles.xml").map_err(|e| e.to_string())?;
-        let styles = Document::parse(&styles_xml).map_err(|e| e.to_string())?;
-        let style_names: BTreeMap<_, _> = styles.descendants().filter(|n| n.has_tag_name((NS_W, "style")))
-            .filter_map(|n| Some((n.attribute((NS_W, "styleId"))?, word(n, "name")?.attribute((NS_W, "val"))?.to_ascii_lowercase())))
-            .collect();
-        let style = |props: Option<Node<'_, '_>>| props.and_then(|p| word(p, "pStyle"))
-            .and_then(|s| s.attribute((NS_W, "val")))
-            .map(|id| style_names.get(id).map(String::as_str).unwrap_or("")).unwrap_or("normal");
-        let mut result = Self { stories: Vec::new(), mixed: Vec::new(), figure_styles_reverted: 0, paragraphs_cleaned: 0, runs_cleaned: 0, kept: Vec::new() };
-        let mut parts = story_parts(original);
-        parts.sort();
-        parts.dedup();
-        for path in parts.into_iter().filter(|p| !p.ends_with("comments.xml")) {
+        for path in sorted_parts(original) {
             let before_xml = original.get_str(&path).map_err(|e| e.to_string())?;
             let after_xml = after.get_str(&path).map_err(|e| e.to_string())?;
             let before_doc = Document::parse(&before_xml).map_err(|e| e.to_string())?;
             let after_doc = Document::parse(&after_xml).map_err(|e| e.to_string())?;
-            let (before, after_paras) = (paragraphs(&before_doc), paragraphs(&after_doc));
-            if before.len() != after_paras.len() {
-                return Err(format!("{path} 的段落数改变，无法核对直接格式。"));
-            }
+            let pairs = story_paragraphs(&path, &before_doc, &after_doc)?;
             let main = path == "word/document.xml";
-            let mut edits = Vec::with_capacity(before.len());
-            for (i, (&old_p, &new_p)) in before.iter().zip(&after_paras).enumerate() {
-                let (old, new) = (slots(old_p), slots(new_p));
+            let rules = &result.rules;
+            let mut edits = Vec::with_capacity(pairs.len());
+            for (i, &(old_p, new_p)) in pairs.iter().enumerate() {
+                let (old, new) = (para_props(old_p), para_props(new_p));
                 let original_para = main.then(|| outline.paragraphs.get(i)).flatten();
                 let mixed = original_para.is_some_and(|p| p.figure && p.chars() > 0);
                 if mixed {
                     result.mixed.push(i + 1);
                 }
-                let mut edit = Edit { tight: main && tight.contains(&(i + 1)), runs_aligned: old.len() == new.len(), ..Edit::default() };
-                // 封面（前置部分之前）规范不会规定，直接格式全留
-                if original_para.is_some_and(|p| plan.is_protected(p.section) || p.index < cover_end) {
-                    edits.push(edit);
-                    continue;
-                }
-                let mut name = style(new[0]);
-                if mixed && name.eq_ignore_ascii_case(FIGURE_STYLE.1) && !style(old[0]).eq_ignore_ascii_case(FIGURE_STYLE.1) {
-                    edit.figure_to_body = true;
+                let mut edit = Edit::default();
+                let mut name = style_of(&after_names, pstyle(new.slots[0]));
+                let old_name = style_of(&before_names, pstyle(old.slots[0]));
+                // 图文同段被套了图片样式：退回排版前的样式。计划明文给它改了样式的用计划的（引擎只给默认段落样式套图片样式）
+                if mixed && is_figure(name) && !is_figure(old_name) {
+                    let restyled = original_para.is_some_and(|p| rules.plan_restyles(&p.text, old_name, &after_names));
+                    let restore = if restyled { None } else { pstyle(old.slots[0]).map(str::to_string) };
+                    name = style_of(&after_names, restore.as_deref());
+                    edit.restyle = Some(restore);
                     result.figure_styles_reverted += 1;
-                    name = "normal";
                 }
-                let role = match name {
-                    n if n.eq_ignore_ascii_case(FIGURE_STYLE.1) => "figure".into(),
-                    n if n.eq_ignore_ascii_case(TABLE_TEXT_STYLE.1) => "table_text".into(),
-                    n if n.starts_with("toc ") => "toc".into(),
-                    "footnote text" => "footnote".into(),
-                    "header" | "footer" => "header_footer".into(),
-                    n => target_key(n),
-                };
-                let Some(props) = configured.get(&role) else {
-                    edits.push(edit);
-                    continue;
-                };
-                // 正文段落原稿却直接居中、居右：是有意排的题名、署名，整段直接格式都留。
-                // 计划认成标题、题注等角色的段落照那个角色的规范排。
-                let display = |v: &str| matches!(v, "center" | "right" | "end");
-                if role == "body" && value(old[0], "jc", "val").is_some_and(display) && !aligned.get(&role).is_some_and(|v| display(v)) {
-                    if main {
-                        result.kept.push(i + 1);
+                let role = role_of(name);
+                match rules.guard(original_para, &role, &old) {
+                    Guard::Whole => {
+                        edits.push(edit);
+                        continue;
                     }
-                    edits.push(edit);
-                    continue;
+                    Guard::Kept => {
+                        if main && rules.configured.contains_key(&role) {
+                            result.kept.push(i + 1);
+                        }
+                        edits.push(edit);
+                        continue;
+                    }
+                    Guard::None => {}
                 }
-                // 只去掉原稿带来、引擎没动过的值
-                let stale = |slot: usize, element: &str, attr: &str| {
-                    value(old[slot], element, attr).is_some_and(|v| value(new[slot], element, attr) == Some(v))
-                };
-                for &(_, element, attrs) in PARA_PROPS.iter().filter(|p| props.contains(p.0)) {
-                    for &attr in attrs {
-                        let engine_set = edit.tight && element == "spacing" && TIGHT.contains(&attr);
-                        if !engine_set && stale(0, element, attr) {
-                            edit.clear.push((0, element, attr));
+                let tight_para = main && tight.contains(&(i + 1));
+                // 段落属性和段落标记：只去掉原稿带来、引擎没动过的值
+                for slot in 0..2 {
+                    for (element, attr) in tracked(slot) {
+                        let engine_set = slot == 0 && tight_para && element == "spacing" && TIGHT.contains(&attr);
+                        let was = value(old.slots[slot], element, attr);
+                        if !engine_set && was.is_some() && was == value(new.slots[slot], element, attr) && rules.clearable(&role, slot, element, attr, was) {
+                            edit.clear.push((slot, element, attr));
                         }
                     }
                 }
-                let run_slots = if edit.runs_aligned { 1..old.len() } else { 1..2 };
-                for slot in run_slots {
-                    for &(_, element, attrs) in RUN_PROPS.iter().filter(|p| props.contains(p.0)) {
-                        for &attr in attrs {
-                            // 「关键词：」用黑体这类有意的字体保留
-                            let kept = element == "rFonts" && value(old[slot], element, attr).is_some_and(|v| keep_fonts.iter().any(|k| same_font(k, v)));
-                            if !kept && stale(slot, element, attr) {
-                                edit.clear.push((slot, element, attr));
-                            }
+                // run：按文字对齐，输出里的这个 run 对应的原稿 run 都带着同一个值才算旧覆盖
+                let map = align_runs(&old.texts, &new.texts);
+                let mut sources = vec![Vec::new(); new.texts.len()];
+                for (k, targets) in map.iter().enumerate() {
+                    for &j in targets.iter().flatten() {
+                        sources[j].push(k);
+                    }
+                }
+                for (j, from) in sources.iter().enumerate().filter(|(_, from)| !from.is_empty()) {
+                    let slot = j + 2;
+                    for (element, attr) in tracked(slot) {
+                        let now = value(new.slots[slot], element, attr);
+                        if now.is_some() && from.iter().all(|&k| value(old.slots[k + 2], element, attr) == now) && rules.clearable(&role, slot, element, attr, now) {
+                            edit.clear.push((slot, element, attr));
                         }
                     }
                 }
@@ -276,7 +504,7 @@ impl DirectFormatting {
                 result.runs_cleaned += runs.len();
                 edits.push(edit);
             }
-            if edits.iter().any(|e| e.figure_to_body || !e.clear.is_empty()) {
+            if edits.iter().any(|e| e.restyle.is_some() || !e.clear.is_empty()) {
                 let mut doc = xml::parse(&after_xml).map_err(|e| e.to_string())?;
                 if let Some(w) = doc.prefix_of(NS_W) {
                     let m = doc.prefix_of(NS_M);
@@ -285,40 +513,56 @@ impl DirectFormatting {
                     after.set(&path, doc.to_xml().into_bytes());
                 }
             }
-            result.stories.push(Story { path, edits });
+            result.stories.push(path);
         }
         Ok(result)
     }
 
-    /// 从写出的包独立读回：规范没规定的直接属性有没有丢、改；规定了的旧覆盖还剩几处。
+    /// 从写出的包独立读回，不看应用时去掉了哪些：按规范重新判断每段每个直接属性能不能去掉。
+    /// 不能去掉的（规范没规定的、整段不动的段落上的）没了或变了报丢失；能去掉的还在算残留；run 对不上的报未核对。
     pub fn verify(&self, original: &Package, after: &Package) -> Result<(Vec<Problem>, Check), String> {
+        let rules = &self.rules;
+        let outline = outline::read(original).map_err(|e| e.to_string())?;
+        let tight = rules.tight(&self.tight_levels, after)?;
+        let (before_names, after_names) = (style_names(original)?, style_names(after)?);
         let mut problems = Vec::new();
         let mut left = 0;
-        for story in &self.stories {
-            let before_xml = original.get_str(&story.path).map_err(|e| e.to_string())?;
-            let after_xml = after.get_str(&story.path).map_err(|e| e.to_string())?;
+        let mut unchecked = Vec::new();
+        for path in &self.stories {
+            let problem = |detail: String| Problem { part: path.clone(), kind: "段落直接格式".into(), detail };
+            let before_xml = original.get_str(path).map_err(|e| e.to_string())?;
+            let after_xml = after.get_str(path).map_err(|e| e.to_string())?;
             let before_doc = Document::parse(&before_xml).map_err(|e| e.to_string())?;
             let after_doc = Document::parse(&after_xml).map_err(|e| e.to_string())?;
-            let (before, after_paras) = (paragraphs(&before_doc), paragraphs(&after_doc));
-            if before.len() != after_paras.len() || before.len() != story.edits.len() {
-                problems.push(Problem { part: story.path.clone(), kind: "段落直接格式".into(), detail: "段落数改变".into() });
+            let Ok(pairs) = story_paragraphs(path, &before_doc, &after_doc) else {
+                problems.push(problem("段落数改变".into()));
                 continue;
-            }
-            for (i, ((&old_p, &new_p), edit)) in before.iter().zip(&after_paras).zip(&story.edits).enumerate() {
-                let (old, new) = (slots(old_p), slots(new_p));
-                let count = if !edit.runs_aligned {
-                    2
-                } else if old.len() == new.len() {
-                    old.len()
-                } else {
-                    problems.push(Problem { part: story.path.clone(), kind: "段落直接格式".into(), detail: format!("第 {} 段的 run 数改变", i + 1) });
-                    2
-                };
-                for slot in 0..count {
-                    let elements = if slot == 0 { PARA_ELEMENTS } else { RUN_ELEMENTS };
+            };
+            let main = path == "word/document.xml";
+            for (i, &(old_p, new_p)) in pairs.iter().enumerate() {
+                let (old, new) = (para_props(old_p), para_props(new_p));
+                let original_para = main.then(|| outline.paragraphs.get(i)).flatten();
+                let name = style_of(&after_names, pstyle(new.slots[0]));
+                // 图文同段：不能套图片样式；计划没明文改它的样式就该是原来的样式
+                if let Some(p) = original_para.filter(|p| p.figure && p.chars() > 0 && !p.in_table) {
+                    let old_name = style_of(&before_names, pstyle(old.slots[0]));
+                    if !is_figure(old_name) {
+                        let figure_problem = |detail: String| Problem { part: path.clone(), kind: "图文同段".into(), detail };
+                        if is_figure(name) {
+                            problems.push(figure_problem(format!("第 {} 段仍套用了图片样式", i + 1)));
+                        } else if !rules.plan_restyles(&p.text, old_name, &after_names) && pstyle(new.slots[0]) != pstyle(old.slots[0]) {
+                            problems.push(figure_problem(format!("第 {} 段的样式没有退回原来的", i + 1)));
+                        }
+                    }
+                }
+                let role = role_of(name);
+                let free = rules.guard(original_para, &role, &old) == Guard::None;
+                let tight_para = main && tight.contains(&(i + 1));
+                let mut compare = |old_slot: usize, new_slot: usize, place: String| {
+                    let elements = if old_slot == 0 { PARA_ELEMENTS } else { RUN_ELEMENTS };
                     for &element in elements {
-                        let Some(old_el) = old[slot].and_then(|p| word(p, element)) else { continue };
-                        let new_el = new[slot].and_then(|p| word(p, element));
+                        let Some(old_el) = old.slots[old_slot].and_then(|p| word(p, element)) else { continue };
+                        let new_el = new.slots[new_slot].and_then(|p| word(p, element));
                         let mut lost = false;
                         for a in old_el.attributes() {
                             let now = new_el.and_then(|n| match a.namespace() {
@@ -326,27 +570,70 @@ impl DirectFormatting {
                                 None => n.attribute(a.name()),
                             });
                             let in_w = a.namespace() == Some(NS_W);
-                            if in_w && edit.clears(slot, element, a.name()) {
+                            if in_w && old_slot == 0 && tight_para && element == "spacing" && TIGHT.contains(&a.name()) {
+                                continue;
+                            }
+                            if in_w && free && rules.clearable(&role, old_slot, element, a.name(), Some(a.value())) {
                                 left += usize::from(now == Some(a.value()));
-                            } else if !(in_w && slot == 0 && edit.tight && element == "spacing" && TIGHT.contains(&a.name())) {
+                            } else {
                                 lost |= now != Some(a.value());
                             }
                         }
                         if lost {
-                            let place = match slot {
-                                0 => String::new(),
-                                1 => "段落标记".into(),
-                                n => format!("第 {} 个 run ", n - 1),
-                            };
-                            problems.push(Problem { part: story.path.clone(), kind: "段落直接格式".into(), detail: format!("第 {} 段{place}的 {element} 丢失或改变", i + 1) });
+                            problems.push(problem(format!("第 {} 段{place}的 {element} 丢失或改变", i + 1)));
                         }
                     }
+                };
+                compare(0, 0, String::new());
+                compare(1, 1, "段落标记".into());
+                let map = align_runs(&old.texts, &new.texts);
+                let mut unaligned = false;
+                for (k, targets) in map.iter().enumerate() {
+                    let old_slot = k + 2;
+                    match targets {
+                        Some(targets) => {
+                            for &j in targets {
+                                compare(old_slot, j + 2, format!("第 {} 个 run ", k + 1));
+                            }
+                        }
+                        None => unaligned |= old.slots[old_slot].is_some_and(|p| RUN_ELEMENTS.iter().any(|e| word(p, e).is_some())),
+                    }
                 }
-                if edit.figure_to_body && new[0].and_then(|p| word(p, "pStyle")).is_some() {
-                    problems.push(Problem { part: story.path.clone(), kind: "图文同段".into(), detail: format!("第 {} 段仍套用了图片样式", i + 1) });
+                if unaligned {
+                    unchecked.push(if main { format!("¶{}", i + 1) } else { format!("{path} ¶{}", i + 1) });
                 }
             }
         }
-        Ok((problems, Check { item: "直接格式：规范规定的属性无旧覆盖".into(), ok: left == 0, detail: format!("残留 {left} 处") }))
+        let mut detail = format!("残留 {left} 处");
+        if !unchecked.is_empty() {
+            let shown = unchecked.iter().take(10).cloned().collect::<Vec<_>>().join("、");
+            let more = if unchecked.len() > 10 { format!(" 等 {} 段", unchecked.len()) } else { String::new() };
+            detail.push_str(&format!("；排版前后 run 对不上、未核对：{shown}{more}"));
+        }
+        let ok = left == 0 && unchecked.is_empty();
+        Ok((problems, Check { item: "直接格式：规范规定的属性无旧覆盖".into(), ok, detail }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::align_runs;
+
+    fn texts(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn runs_align_by_text_when_counts_differ() {
+        // 一样：逐个对
+        assert_eq!(align_runs(&texts(&["甲", "乙"]), &texts(&["甲", "乙"])), vec![Some(vec![0]), Some(vec![1])]);
+        // 拆开：原稿一个 run 对到两个
+        assert_eq!(align_runs(&texts(&["甲乙", "丙"]), &texts(&["甲", "乙", "丙"])), vec![Some(vec![0, 1]), Some(vec![2])]);
+        // 并起来：两个原稿 run 对到同一个；没内容的 run 不用管
+        assert_eq!(align_runs(&texts(&["甲", "", "乙"]), &texts(&["甲乙"])), vec![Some(vec![0]), Some(vec![]), Some(vec![0])]);
+        // 引擎插了 run：按内容对，插进来的不算
+        assert_eq!(align_runs(&texts(&["公式", "\t"]), &texts(&["公式", "\t", "（1）"])), vec![Some(vec![0]), Some(vec![1])]);
+        // 文字改了：对不上
+        assert_eq!(align_runs(&texts(&["甲", "乙"]), &texts(&["甲", "丁"])), vec![Some(vec![0]), None]);
     }
 }

@@ -150,9 +150,10 @@ pub fn skills_on(skills: &std::path::Path, project: Option<&crate::project::stor
     crate::plugins::merge(&[builtin, studio_skills(skills), mine])
 }
 
-/// Studio `Skills/` 里对话用得上的：教外部 Agent 调 `pith_*`（MCP 工具）的先不列，对话里还没有那些工具（3.4.0 第 2 期统一）
+/// Studio `Skills/` 里对话用得上的：Pith 自带的（`pith-` 开头）里教外部 Agent 调 `pith_*`（MCP 工具）的先不列，
+/// 对话里还没有那些工具（3.4.0 第 2 期统一）；站主自己的技能照列
 pub fn studio_skills(skills: &std::path::Path) -> Vec<crate::plugins::Skill> {
-    crate::plugins::user_skills(skills).into_iter().filter(|s| !s.body.contains("`pith_")).collect()
+    crate::plugins::user_skills(skills).into_iter().filter(|s| !(s.name.starts_with("pith-") && s.body.contains("`pith_"))).collect()
 }
 
 /// 这一回真要发出去的样子（页图：能看图的只带最近几张，看不了图的去掉；和 `harness::run` 一样），估输入用

@@ -233,7 +233,7 @@ impl Driver {
 
     fn start(&self, text: &str, project: Option<&str>, command: Option<&str>) -> String {
         println!("\n  > {}{text}", command.map(|c| format!("/{c} ")).unwrap_or_default());
-        let conv = ok("开对话", super::commands::chat_start(self.h(), self.state(), self.app.state(), text.into(), None, project.map(str::to_string), command.map(str::to_string), None, None));
+        let conv = ok("开对话", super::commands::chat_start(self.h(), self.state(), self.app.state(), text.into(), project.map(str::to_string), command.map(str::to_string), None, None));
         self.scene.borrow_mut().convs.push(conv.uid.clone());
         self.settle(&conv.uid);
         conv.uid

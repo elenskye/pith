@@ -133,6 +133,8 @@ fn specs_dir(studio: &Studio, create: bool) -> Result<Option<PathBuf>, String> {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedSpec {
+    /// 读入时换成文件名（JSON 里的只作参考）
+    #[serde(default)]
     pub name: String,
     pub saved_at: String,
     pub docs: Vec<DocMeta>,
@@ -181,16 +183,15 @@ fn read_spec_file(path: &Path) -> Result<(SavedSpec, Assembled), String> {
     let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|e| format!("打不开规范文件：{e}"))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(|e| format!("读不了规范文件：{e}"))?;
-    let spec: SavedSpec = serde_json::from_slice(&bytes).map_err(|e| format!("JSON 格式损坏：{e}"))?;
-    validate_spec_name(&spec.name).map_err(|e| format!("规范名不合规：{e}"))?;
+    let mut spec: SavedSpec = serde_json::from_slice(&bytes).map_err(|e| format!("JSON 格式损坏：{e}"))?;
+    // 规范名以文件名为准：站主在 Finder 里改了名，或大小写和 JSON 里的不同，都照文件名用
+    let stem = path.file_stem().and_then(|n| n.to_str()).ok_or("规范文件名不是有效的 UTF-8。")?;
+    spec.name = validate_spec_name(stem).map_err(|e| format!("规范文件名不合规：{e}"))?;
     if spec.requirements.is_empty() {
         return Err("要求清单为空。".into());
     }
     if spec.docs.iter().any(|d| !d.sha256.is_empty() && (d.sha256.len() != 64 || !d.sha256.bytes().all(|b| b.is_ascii_hexdigit()))) {
         return Err("docs[].sha256 须为 64 位十六进制。".into());
-    }
-    if spec.name != path.file_stem().and_then(|n| n.to_str()).unwrap_or_default() {
-        return Err("规范名与文件名不一致。".into());
     }
     if spec.requirements.iter().any(|r| r.certainty == Certainty::Unspecified && r.handling == Handling::Auto) {
         return Err("未规定的要求不能自动应用。".into());
@@ -210,6 +211,32 @@ fn read_spec_file(path: &Path) -> Result<(SavedSpec, Assembled), String> {
     Ok((spec, assembled))
 }
 
+/// 在规范目录里按名字找文件：先找名字完全一样的，再找只差大小写的（站主在 Finder 里改过名、
+/// 或卷分大小写时）。只差大小写的不止一份就报错，免得取错、删错。
+fn find_spec_file(dir: &Path, name: &str) -> Result<Option<PathBuf>, String> {
+    let wanted = name.to_lowercase();
+    let mut loose = Vec::new();
+    for item in fs::read_dir(dir).map_err(|e| format!("读不了规范目录：{e}"))? {
+        let item = item.map_err(|e| format!("读不了规范目录：{e}"))?;
+        let file_name = item.file_name();
+        let Some(stem) = file_name.to_str().and_then(|n| n.strip_suffix(".json")) else { continue };
+        if stem.starts_with('.') {
+            continue;
+        }
+        if stem == name {
+            return Ok(Some(item.path()));
+        }
+        if stem.to_lowercase() == wanted {
+            loose.push(item.path());
+        }
+    }
+    match loose.len() {
+        0 => Ok(None),
+        1 => Ok(loose.pop()),
+        _ => Err(format!("有几份规范的名字和「{name}」只差大小写，请写准确的名字。")),
+    }
+}
+
 /// 存一份规范（加 `WriteGuard`，临时文件改名原子写）
 pub fn save_spec(studio: &Studio, spec: &SavedSpec) -> Result<PathBuf, super::tools::ToolErr> {
     use super::tools::ToolErr;
@@ -218,6 +245,13 @@ pub fn save_spec(studio: &Studio, spec: &SavedSpec) -> Result<PathBuf, super::to
     ensure_native_skill_locked(studio).map_err(|e| ToolErr::Failed(format!("存不了原生排版技能：{e}")))?;
     let dir = specs_dir(studio, true).map_err(ToolErr::Failed)?.expect("create=true 必有目录");
     let target = dir.join(format!("{}.json", spec.name));
+    let existing = match find_spec_file(&dir, &spec.name) {
+        Ok(found) => found.map(|p| p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+        Err(_) => Some(spec.name.clone()),
+    };
+    if let Some(existing) = existing {
+        return Err(ToolErr::Rejected(format!("规范「{existing}」已存在。用 set 修改条目，或换个名字保存。")));
+    }
     match target.symlink_metadata() {
         Ok(_) => return Err(ToolErr::Rejected(format!("规范「{}」已存在。用 set 修改条目，或换个名字保存。", spec.name))),
         Err(e) if e.kind() == ErrorKind::NotFound => {}
@@ -242,7 +276,8 @@ pub fn update_spec(
     validate_spec_name(name).map_err(SpecLoadError::Failed)?;
     let dir = specs_dir(studio, false).map_err(SpecLoadError::Failed)?
         .ok_or_else(|| SpecLoadError::NotFound(format!("找不到规范「{name}」。")))?;
-    let target = dir.join(format!("{name}.json"));
+    let target = find_spec_file(&dir, name).map_err(SpecLoadError::Failed)?
+        .ok_or_else(|| SpecLoadError::NotFound(format!("找不到规范「{name}」。")))?;
     let (mut spec, _) = load_named(&target, name)?;
     let assembled = update(&mut spec)?;
     save_spec_locked(&target, &spec).map_err(SpecLoadError::Failed)?;
@@ -304,7 +339,10 @@ pub fn load_spec(studio: &Studio, name: &str) -> Result<(SavedSpec, Assembled), 
         Some(d) => d,
         None => return Err(SpecLoadError::NotFound(format!("找不到规范「{name}」。"))),
     };
-    load_named(&dir.join(format!("{name}.json")), &name)
+    match find_spec_file(&dir, &name).map_err(SpecLoadError::Failed)? {
+        Some(path) => load_named(&path, &name),
+        None => Err(SpecLoadError::NotFound(format!("找不到规范「{name}」。"))),
+    }
 }
 
 fn load_named(path: &Path, name: &str) -> Result<(SavedSpec, Assembled), SpecLoadError> {
@@ -324,14 +362,17 @@ pub fn delete_spec(studio: &Studio, name: &str) -> Result<PathBuf, SpecLoadError
         Some(d) => d,
         None => return Err(SpecLoadError::NotFound(format!("找不到规范「{name}」。"))),
     };
-    let path = dir.join(format!("{name}.json"));
+    let Some(path) = find_spec_file(&dir, &name).map_err(SpecLoadError::Failed)? else {
+        return Err(SpecLoadError::NotFound(format!("找不到规范「{name}」。")));
+    };
+    let file_name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     match path.symlink_metadata() {
         Ok(m) if m.is_file() => {
             let trash = dir.join(".回收站");
             ensure_dir_no_symlink(&trash).map_err(|e| SpecLoadError::Failed(format!("建不了规范回收站：{e}")))?;
             let batch = trash.join(crate::common::new_uid().map_err(SpecLoadError::Failed)?);
             fs::create_dir(&batch).map_err(|e| SpecLoadError::Failed(format!("建不了规范回收目录：{e}")))?;
-            let archived = batch.join(format!("{name}.json"));
+            let archived = batch.join(file_name);
             fs::rename(&path, &archived).map_err(|e| SpecLoadError::Failed(format!("移不了规范「{name}」：{e}")))?;
             Ok(archived)
         }
@@ -446,7 +487,9 @@ fn sanitize_legacy_name(raw: &str) -> String {
 
 fn unique_spec_name(dir: &Path, base: &str) -> String {
     let base = sanitize_legacy_name(base);
-    if dir.join(format!("{base}.json")).symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+    let free = |name: &str| dir.join(format!("{name}.json")).symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        && find_spec_file(dir, name).is_ok_and(|found| found.is_none());
+    if free(&base) {
         return base;
     }
     for n in 2..1000 {
@@ -454,7 +497,7 @@ fn unique_spec_name(dir: &Path, base: &str) -> String {
         let max_base = 60usize.saturating_sub(suffix.chars().count());
         let head: String = base.chars().take(max_base).collect::<String>().trim_end().to_string();
         let candidate = format!("{head}{suffix}");
-        if dir.join(format!("{candidate}.json")).symlink_metadata().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+        if free(&candidate) {
             return candidate;
         }
     }

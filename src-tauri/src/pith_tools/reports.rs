@@ -16,7 +16,8 @@ pub(super) fn write(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         &ctx.client.name,
         args["model"].as_str().unwrap(),
     ).map_err(|error| match error {
-        Rejected::Invalid => Failure::Invalid("请填写 Reports/<报告名> 和单个 Markdown 文件名。".into()),
+        Rejected::Invalid => Failure::Invalid("报告文件夹或稿件不是实际的文件。".into()),
+        Rejected::Refused(message) => Failure::Invalid(message),
         Rejected::Failed(message) => Failure::Failed(message),
         _ => Failure::Failed("写不了报告稿件。".into()),
     })?;

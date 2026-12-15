@@ -85,6 +85,11 @@ fn builtin_skills_are_read_only_and_a_copy_can_be_edited() {
         assert!(!list.contains(&"pith-curate") && !list.contains(&"pith-maps"), "{list:?}");
         assert!(list.contains(&"pith-review") && list.contains(&"pith-scripts"), "{list:?}");
     }
+    // 站主自己的技能里提到 pith_ 照列
+    handbook::save_user(&data, &st, "my-notes", "先用 `pith_search` 找一遍。").unwrap();
+    assert!(run::skills_for(&skills, None).iter().any(|s| s.name == "my-notes"));
+    assert!(book(&state).skills.iter().any(|s| s.name == "my-notes"));
+    std::fs::remove_dir_all(skills.join("my-notes")).unwrap();
     // 不能借着改换名字；带 --- 头的整份写
     assert!(handbook::save_user(&data, &st, "write-skill", "---\nname: other\n---\n\n正文").unwrap_err().contains("名字不能改"));
     handbook::save_user(&data, &st, "write-skill", "---\nname: write-skill\ndescription: 新的一句话\n---\n\n新正文").unwrap();

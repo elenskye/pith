@@ -320,7 +320,7 @@ pub fn apply(spec_name: &str, reqs: &[Requirement], draft: &Draft, thesis: &Path
         s
     };
     if !direct.kept.is_empty() {
-        md.push_str(&format!("\n## 保留的直接格式\n\n- 原稿直接居中或居右的段落整段保留：{}\n", marks(&direct.kept)));
+        md.push_str(&format!("\n## 保留的直接格式\n\n- 原稿有意排的段落（居中、居右、分散对齐或大字号）整段保留：{}\n", marks(&direct.kept)));
     }
     if !direct.mixed.is_empty() {
         md.push_str(&format!("\n## 人工核对\n\n- 图文同段：{}。不按图处理，核对图片位置和行距。\n", marks(&direct.mixed)));

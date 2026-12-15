@@ -116,13 +116,23 @@ fn report_folder<'a>(studio: &Studio, folder: &'a str, create: bool) -> Result<(
 pub(crate) fn write(
     data: &Path, studio: &Studio, folder: &str, file: &str, markdown: &str, client: &str, model: &str,
 ) -> Result<String, Rejected> {
-    if !folder.starts_with("Reports/") || file.starts_with('.') || file.contains("..") || file.contains(['/', '\\', '\0'])
+    let Some(name) = folder.strip_prefix("Reports/") else {
+        return Err(Rejected::Refused(format!("folder「{folder}」不在 Reports/ 下。")));
+    };
+    if name.trim().is_empty() || name.starts_with('.') || name.contains(['/', '\\', '\0']) {
+        return Err(Rejected::Refused(format!("报告名「{name}」不能为空、以 . 开头或含 /。")));
+    }
+    if file.starts_with('.') || file.contains("..") || file.contains(['/', '\\', '\0'])
         || !Path::new(file).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
         || Path::new(file).file_stem().and_then(|s| s.to_str()).is_none_or(|s| s.trim().is_empty())
-        || !studio.root.symlink_metadata().is_ok_and(|meta| meta.is_dir())
     {
+        return Err(Rejected::Refused(format!("file「{file}」不是单个 .md 文件名。")));
+    }
+    if !studio.root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
         return Err(Rejected::Invalid);
     }
+    // 先拿报告锁再拿笔记写锁（排版、读回只拿报告锁），同一文件夹里排版写出的文件不会落进这次的快照前后
+    let _report = ReportGuard::take(studio)?;
     let _guard = WriteGuard::take(studio).map_err(Rejected::Failed)?;
     let (title, dir) = report_folder(studio, folder, true)?;
     let target = dir.join(file);

@@ -1191,8 +1191,8 @@ export const api = {
   chatRunning: () => invoke<string[]>("chat_running"),
   /** Pith 在后台回答（running，轮询 chatLive） */
   /** preset：首页发第一句前在输入框下面换过的（这段对话的覆盖）；null 用对话默认预设 */
-  chatStart: (text: string, skill: SkillId | null, project: string | null = null, command: ChatCommand | null = null, refs: ChatRef[] = [], preset: string | null = null) =>
-    invoke<Chat>("chat_start", { text, skill, project, command, refs, preset }),
+  chatStart: (text: string, project: string | null = null, command: ChatCommand | null = null, refs: ChatRef[] = [], preset: string | null = null) =>
+    invoke<Chat>("chat_start", { text, project, command, refs, preset }),
   /** 输入框下面换预设（2.0.0 第 15 期）：只这段对话；null 跟回默认预设 */
   chatSetPreset: (uid: string, preset: string | null) => invoke<Chat>("chat_set_preset", { uid, preset }),
   chatSend: (uid: string, text: string, command: ChatCommand | null = null, refs: ChatRef[] = []) => invoke<Chat>("chat_send", { uid, text, command, refs }),

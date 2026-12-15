@@ -36,8 +36,8 @@ function useFollowUp(uid: (() => Promise<string>) | null, project: string | null
   const send = async (a: Ask) => {
     setBusy(true);
     try {
-      if (a.skill || !uid) {
-        const chat = await api.chatStart(a.text, a.skill, project, a.command, a.refs);
+      if (!uid) {
+        const chat = await api.chatStart(a.text, project, a.command, a.refs);
         qc.setQueryData(["chat", chat.uid], chat);
         nav.openChat({ kind: "chat", uid: chat.uid });
       } else {

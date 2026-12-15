@@ -7,12 +7,12 @@ import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LayoutGrid, MessageCircle, Plus, X } from "lucide-react";
 import { offStage, useAnchoredPop, usePresence } from "@/shared/controls";
-import { api, type ChatCommand, type ChatRef, type ChatSummary, type Project, type SkillId } from "@/shared/ipc";
+import { api, type ChatCommand, type ChatRef, type ChatSummary, type Project } from "@/shared/ipc";
 import { Agent, Mark, skillMark } from "@/shared/marks";
 import { openPlugins } from "@/settings/pluginTarget";
 import { useNav } from "@/app/nav";
 
-export type Ask = { text: string; skill: SkillId | null; command: ChatCommand | null; refs: ChatRef[] };
+export type Ask = { text: string; command: ChatCommand | null; refs: ChatRef[] };
 
 /** @ 单子「以前的」里的一条：对话 */
 function refOf(s: ChatSummary): ChatRef {
@@ -164,7 +164,7 @@ export function Composer({
     setCommand(null);
     setRefs([]);
     const fallback = COMMANDS.find((c) => c.id === cmd)?.text ?? fileOf(cmd)?.title ?? "";
-    void Promise.resolve(onSend({ text: t || fallback, skill: null, command: cmd, refs })).then((ok) => {
+    void Promise.resolve(onSend({ text: t || fallback, command: cmd, refs })).then((ok) => {
       if (ok === false) {
         setRefs(was.refs);
         setText(was.text);

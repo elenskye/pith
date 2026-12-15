@@ -67,7 +67,10 @@ fn reports_reject_bad_drafts_and_collect_problems() {
     let cite = "找不到 [@nope]。";
     let pics = "![无文件](images/none.png)\n\n![上层](../x.png)\n\n![远程](http://example.com/i.png)";
     let headings = "# 开头\n\n### 跳级";
-    for (text, kinds) in [(cite, vec!["cite"]), (pics, vec!["image"; 3]), (headings, vec!["heading"])] {
+    // 叹号后面跟引用不当图片；双链在 Word 里不显示，退回
+    let bang = "显著![@nope]。";
+    let wiki = "见 [[Notes/某篇笔记]]。";
+    for (text, kinds) in [(cite, vec!["cite"]), (pics, vec!["image"; 3]), (headings, vec!["heading"]), (bang, vec!["cite"]), (wiki, vec!["link"])] {
         fs::write(&chapter, text).unwrap();
         let issues = problems(&studio, TEMPLATE);
         assert_eq!(issues.iter().map(|p| p.kind).collect::<Vec<_>>(), kinds, "{issues:?}");
@@ -930,6 +933,11 @@ fn reports_reject_misspelled_format_key_and_ambiguous_paragraph_prefix() {
     assert_eq!(issues[0].line, 3);
     assert!(issues[0].message.contains("对上了 2 段"));
     no_output(&dir);
+    // 目录条目和标题同字：只对上标题
+    fs::write(dir.join("01.md"), "# 第一章\n\n正文。").unwrap();
+    fs::write(dir.join("大纲.md"), "---\n格式:\n  - 段落: 第一章\n    字号: 四号\n---\n- 目录\n- [甲](01.md)\n").unwrap();
+    let out = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    assert!(out.notices.iter().all(|n| !n.contains("没对上")), "{:?}", out.notices);
 }
 
 #[test]

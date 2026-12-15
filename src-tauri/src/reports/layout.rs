@@ -42,7 +42,8 @@ enum Section {
 pub(super) fn events(md: &str) -> Vec<(Event<'_>, Range<usize>)> {
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES | Options::ENABLE_MATH;
-    let broken_image = |link: BrokenLink<'_>| md[link.span].starts_with("![")
+    // `![@key]` 是叹号后面跟引用，不当图片
+    let broken_image = |link: BrokenLink<'_>| (md[link.span.clone()].starts_with("![") && !md[link.span].starts_with("![@"))
         .then_some((CowStr::Borrowed("\0"), CowStr::Borrowed("")));
     Parser::new_with_broken_link_callback(md, opts, Some(broken_image)).into_offset_iter().collect()
 }
@@ -357,6 +358,10 @@ fn chapter(
                 while let Some((Event::Text(_), next)) = events.get(i).filter(|(_, next)| next.start == range.end) {
                     range.end = next.end;
                     i += 1;
+                }
+                if md[range.clone()].contains("[[") {
+                    problems.push(Problem::new(file, line_at(md, range.start), "link",
+                        "双链 [[…]] 在 Word 里不显示，改成文字或 [@key] 引用。"));
                 }
                 bib.scan(md, range, file, problems, |span, cite| edits.push((span, Replacement::Citation(cite))));
                 continue;

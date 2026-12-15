@@ -520,6 +520,11 @@ fn collect_body_paras<'a>(el: &'a mut El, out: &mut Vec<&'a mut El>) {
     }
 }
 
+fn toc_entry(style: &str) -> bool {
+    let style = style.trim().to_lowercase();
+    style.starts_with("toc") || style.starts_with("目录")
+}
+
 /// 排版后把单段格式备注套进对应段落的直接格式；对不上的不挡，记进 `notices`。
 pub(super) fn apply_paragraphs(
     bytes: &[u8], notes: &[FormatNote], front_paras: usize, notices: &mut Vec<String>,
@@ -545,7 +550,8 @@ pub(super) fn apply_paragraphs(
             return Err(Rejected::Failed("排版已取消。".into()));
         }
         let matches: Vec<usize> = reading.paras.iter()
-            .filter(|p| p.para > front_paras && p.plain.trim_start().starts_with(prefix))
+            // 目录条目和标题同字，不算
+            .filter(|p| p.para > front_paras && !toc_entry(&p.style) && p.plain.trim_start().starts_with(prefix))
             .map(|p| p.para)
             .collect();
         let Some(&para_num) = matches.first() else {

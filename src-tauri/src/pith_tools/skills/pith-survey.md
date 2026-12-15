@@ -12,6 +12,8 @@ title: 写事实调研
 
 能直接写本机文件的照路径写。只连着 Pith MCP 的用 `pith_report_write`：`folder` 填 `Reports/<报告名>`，`file` 填文件名（`大纲.md`、`参考文献.md` 或这一节），一次写一份；图片只能放本机文件。
 
+稿子里不写双链 `[[…]]`，Word 里不显示、排版会退回；要提到笔记就写成文字，文献用 `[@key]`。
+
 - 引文先用 `pith_library_search` 找，再用 `pith_citation` 的 `brief` 取题录。照 GB/T 7714 写进 `参考文献.md`，每条 `[@key] 著录文字`。正文写 `[@key]`、`[@a; @b]`，带页码写 `[@key, 12]`。
 - 图片放 `images/`，单独一段写 `![图题](images/x.png)`。收 PNG、JPEG、GIF。
 - 调 `pith_report_typeset`，`folder` 填 `Reports/<报告名>`，`template` 填 `事实调研` 或派生模板名。退回时照问题清单逐条改 Markdown，再排一次。每次排出新的 `<报告名>-vN.docx`，不覆盖旧版。不自己从头排版，不改原生模板，不改站主改过的 Word。

@@ -1193,3 +1193,234 @@ fn chat_inferred_card_cancel_and_confirm_through_the_gate() {
     let enabled = |id: &str| saved.requirements.iter().find(|r| r.id == id).unwrap().enabled;
     assert_eq!((enabled("A1"), enabled("B1")), (true, false));
 }
+
+// ---------- 直接格式：前置部分、有意排的段落、run 对不上、图文同段的样式 ----------
+
+/// 正文规范：对齐、行距、字号、西文字体都规定了；图片段落居中
+fn save_body_spec(studio: &Studio, ctx: &PathCtx<'_>, name: &str) {
+    let doc = write_sample_spec_doc(studio);
+    tools::spec(&json!({"action":"save", "name":name, "docs":[doc], "requirements":[
+        {"id":"A1","group":"正文","text":"正文","certainty":"explicit","handling":"auto",
+         "sources":[{"doc":"R1","quote":"页边距：上 30 mm，下 25 mm"}],
+         "settings":[{"target":"body","prop":"align","value":"both"},
+                     {"target":"body","prop":"line_spacing","value":"1.5"},
+                     {"target":"body","prop":"size","value":12},
+                     {"target":"normal","prop":"font_latin","value":"Times New Roman"},
+                     {"target":"figure","prop":"align","value":"center"}]}
+    ]}), ctx, InferredConfirm::List(vec![])).unwrap();
+}
+
+fn insert_at_body_start(pkg: &mut Package, paras: &str) {
+    let xml = pkg.get_str("word/document.xml").unwrap().replacen("<w:body>", &format!("<w:body>{paras}"), 1);
+    pkg.set("word/document.xml", xml.into_bytes());
+}
+
+fn w_attr(p: roxmltree::Node, path: &[&str], a: &str) -> Option<String> {
+    let w = engine_word::NS_W;
+    path.iter().try_fold(p, |n, name| n.descendants().find(|c| c.has_tag_name((w, *name))))
+        .and_then(|n| n.attribute((w, a))).map(str::to_string)
+}
+
+fn with_paragraphs<T>(pkg: &Package, f: impl FnOnce(&[roxmltree::Node]) -> T) -> T {
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let ps: Vec<_> = doc.descendants().filter(|n| n.has_tag_name((engine_word::NS_W, "p"))).collect();
+    f(&ps)
+}
+
+/// 应用排版后读回结果包，并照存下的规范和计划重建 `DirectFormatting` 需要的计划和合成规范
+fn plan_apply(ctx: &PathCtx<'_>, data: &Path, studio: &Studio, thesis: &Path, spec: &str, draft: Value) -> (Value, Package, engine_word::plan::Plan, extract::Assembled) {
+    let sha = read_thesis(thesis).unwrap().sha256;
+    let plan = tools::plan(&json!({"action":"save", "thesis":thesis, "spec":spec, "sha256":sha, "draft":draft}), ctx).unwrap();
+    let applied = tools::apply_plan(&json!({"plan":plan.data["plan"]}), ctx).unwrap();
+    let result = Package::read(&fs::read(applied.data["outputPath"].as_str().unwrap()).unwrap()).unwrap();
+    let (saved, assembled) = store::load_spec(studio, spec).unwrap();
+    let plan = store::load_plan(data, plan.data["plan"].as_str().unwrap()).unwrap().draft.to_plan(&saved.name).unwrap();
+    (applied.data, result, plan, assembled)
+}
+
+/// 计划只给了正文起点：之前的封面、声明照封面处理，规范规定了的属性也不去掉；
+/// 核对自己判断，模拟应用误删了封面上的直接行距，必须报丢失
+#[test]
+fn front_matter_before_body_start_keeps_direct_formatting() {
+    let (_dir, studio, data) = make_studio("format-direct-front");
+    let mut pkg = fixture::build();
+    insert_at_body_start(&mut pkg, concat!(
+        r#"<w:p><w:pPr><w:spacing w:line="480" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr><w:t>某某大学硕士学位论文</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:spacing w:line="400" w:lineRule="auto"/><w:jc w:val="left"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="24"/></w:rPr><w:t>独创性声明：本人郑重声明。</w:t></w:r></w:p>"#,
+    ));
+    let thesis = write_thesis(&studio.projects(), "论文.docx", pkg.clone());
+    let resolve = |raw: &str| Ok((PathBuf::from(raw), None));
+    let ctx = direct_ctx(&studio, &data, &resolve);
+    save_body_spec(&studio, &ctx, "正文");
+    let old = read_thesis(&thesis).unwrap();
+    let body = old.outline.paragraphs.iter().rfind(|p| p.text.trim() == "第一章 绪论").unwrap().index;
+    let control = old.outline.paragraphs.iter().find(|p| p.text.starts_with("政治效能感")).unwrap().index;
+    assert!(body > 2 && control > body);
+    let (applied, result, plan, assembled) = plan_apply(&ctx, &data, &studio, &thesis, "正文", json!({"layout":{"body_start":body}}));
+    assert!(plan.layout.front_start.is_none() && plan.layout.body_start.is_some());
+    assert_eq!(applied["fidelityProblems"], 0);
+    with_paragraphs(&result, |ps| {
+        assert_eq!(w_attr(ps[0], &["pPr", "spacing"], "line").as_deref(), Some("480"));
+        assert_eq!(w_attr(ps[0], &["r", "rFonts"], "ascii").as_deref(), Some("Arial"));
+        assert_eq!(w_attr(ps[1], &["pPr", "spacing"], "line").as_deref(), Some("400"));
+        assert_eq!(w_attr(ps[1], &["pPr", "jc"], "val").as_deref(), Some("left"));
+        assert_eq!(w_attr(ps[1], &["r", "sz"], "val").as_deref(), Some("24"));
+        // 正文起点之后照常去掉旧覆盖
+        let c = ps[control - 1];
+        assert_eq!(w_attr(c, &["pPr", "spacing"], "line"), None);
+        assert_eq!(w_attr(c, &["r", "rFonts"], "ascii"), None);
+        assert_eq!(w_attr(c, &["r", "color"], "val").as_deref(), Some("1F4E79"));
+    });
+
+    let mut edited = result.clone();
+    let policy = super::paragraphs::DirectFormatting::apply(&pkg, &mut edited, &old.outline, &plan, &assembled).unwrap();
+    let (problems, check) = policy.verify(&pkg, &edited).unwrap();
+    assert!(problems.is_empty() && check.ok, "{problems:?} {}", check.detail);
+    let xml = edited.get_str("word/document.xml").unwrap();
+    assert!(xml.contains(r#"w:line="480""#));
+    edited.set("word/document.xml", xml.replacen(r#"w:line="480""#, "", 1).into_bytes());
+    let (problems, _) = policy.verify(&pkg, &edited).unwrap();
+    assert!(problems.iter().any(|p| p.detail == "第 1 段的 spacing 丢失或改变"), "{problems:?}");
+}
+
+/// 正文角色的段落：分散对齐、居左但直接字号大的封面行也整段保留
+#[test]
+fn distributed_and_large_direct_size_lines_are_kept_whole() {
+    let (_dir, studio, data) = make_studio("format-direct-display");
+    let mut pkg = fixture::build();
+    insert_at_body_start(&mut pkg, concat!(
+        r#"<w:p><w:pPr><w:spacing w:line="480" w:lineRule="auto"/><w:jc w:val="distribute"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr><w:t>学位论文</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:spacing w:line="480" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="44"/></w:rPr><w:t>论文题目</w:t></w:r></w:p>"#,
+    ));
+    let thesis = write_thesis(&studio.projects(), "论文.docx", pkg);
+    let resolve = |raw: &str| Ok((PathBuf::from(raw), None));
+    let ctx = direct_ctx(&studio, &data, &resolve);
+    save_body_spec(&studio, &ctx, "正文");
+    let control = read_thesis(&thesis).unwrap().outline.paragraphs.iter().find(|p| p.text.starts_with("政治效能感")).unwrap().index;
+    let (applied, result, _, _) = plan_apply(&ctx, &data, &studio, &thesis, "正文", json!({}));
+    assert_eq!(applied["fidelityProblems"], 0);
+    assert!(fs::read_to_string(applied["reportPath"].as_str().unwrap()).unwrap().contains("整段保留：¶1、¶2"));
+    with_paragraphs(&result, |ps| {
+        assert_eq!(w_attr(ps[0], &["pPr", "jc"], "val").as_deref(), Some("distribute"));
+        assert_eq!(w_attr(ps[0], &["pPr", "spacing"], "line").as_deref(), Some("480"));
+        assert_eq!(w_attr(ps[0], &["r", "rFonts"], "ascii").as_deref(), Some("Arial"));
+        assert_eq!(w_attr(ps[1], &["r", "sz"], "val").as_deref(), Some("44"));
+        assert_eq!(w_attr(ps[1], &["pPr", "spacing"], "line").as_deref(), Some("480"));
+        assert_eq!(w_attr(ps[1], &["r", "rFonts"], "ascii").as_deref(), Some("Arial"));
+        assert_eq!(w_attr(ps[control - 1], &["r", "sz"], "val"), None, "正文的旧字号照常去掉");
+    });
+}
+
+/// 引擎拆开了 run：按文字对齐照样去掉旧覆盖并核对；文字对不上的报「未核对」，不判通过
+#[test]
+fn run_count_changes_are_aligned_by_text_or_reported_unchecked() {
+    let (_dir, studio, data) = make_studio("format-direct-runs");
+    let pkg = fixture::build();
+    let thesis = write_thesis(&studio.projects(), "论文.docx", pkg.clone());
+    let resolve = |raw: &str| Ok((PathBuf::from(raw), None));
+    let ctx = direct_ctx(&studio, &data, &resolve);
+    save_body_spec(&studio, &ctx, "正文");
+    let old = read_thesis(&thesis).unwrap();
+    let control = old.outline.paragraphs.iter().find(|p| p.text.starts_with("政治效能感")).unwrap().index;
+    let (_, _, plan, assembled) = plan_apply(&ctx, &data, &studio, &thesis, "正文", json!({}));
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    let piece = r#"<w:t xml:space="preserve">政治效能感（</w:t>"#;
+    assert!(xml.contains(piece));
+    let rpr = r#"<w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="PingFang SC"/><w:color w:val="1F4E79"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>"#;
+    assert!(xml.contains(&format!("<w:r>{rpr}{piece}")));
+    use super::paragraphs::DirectFormatting;
+
+    // 一个 run 拆成两个，各带原来的直接格式
+    let mut split = pkg.clone();
+    split.set("word/document.xml", xml.replacen(piece, &format!(r#"<w:t xml:space="preserve">政治效</w:t></w:r><w:r>{rpr}<w:t xml:space="preserve">能感（</w:t>"#), 1).into_bytes());
+    let policy = DirectFormatting::apply(&pkg, &mut split, &old.outline, &plan, &assembled).unwrap();
+    with_paragraphs(&split, |ps| {
+        let runs: Vec<_> = ps[control - 1].children().filter(|n| n.has_tag_name((engine_word::NS_W, "r"))).take(2).collect();
+        for r in runs {
+            assert_eq!(w_attr(r, &["rFonts"], "ascii"), None);
+            assert_eq!(w_attr(r, &["sz"], "val"), None);
+            assert_eq!(w_attr(r, &["rFonts"], "eastAsia").as_deref(), Some("PingFang SC"));
+            assert_eq!(w_attr(r, &["color"], "val").as_deref(), Some("1F4E79"));
+        }
+    });
+    let (problems, check) = policy.verify(&pkg, &split).unwrap();
+    assert!(problems.is_empty() && check.ok, "{problems:?} {}", check.detail);
+    // 拆开的后一半丢了规范没规定的颜色：要报丢失
+    let out = split.get_str("word/document.xml").unwrap();
+    let at = out.find("能感（").unwrap();
+    let color = out[..at].rfind(r#"<w:color w:val="1F4E79"/>"#).unwrap();
+    let mut lost = split.clone();
+    lost.set("word/document.xml", format!("{}{}", &out[..color], &out[color + r#"<w:color w:val="1F4E79"/>"#.len()..]).into_bytes());
+    let (problems, _) = policy.verify(&pkg, &lost).unwrap();
+    assert!(problems.iter().any(|p| p.detail == format!("第 {control} 段第 1 个 run 的 color 丢失或改变")), "{problems:?}");
+
+    // 文字变了、run 对不上：如实报未核对
+    let mut changed = pkg.clone();
+    changed.set("word/document.xml", xml.replacen(piece, r#"<w:t xml:space="preserve">政治效能感(</w:t>"#, 1).into_bytes());
+    let policy = DirectFormatting::apply(&pkg, &mut changed, &old.outline, &plan, &assembled).unwrap();
+    let (_, check) = policy.verify(&pkg, &changed).unwrap();
+    assert!(!check.ok && check.detail.contains("未核对") && check.detail.contains(&format!("¶{control}")), "{}", check.detail);
+}
+
+/// 图文同段退回时留着原来的 pStyle；计划明文给它改了样式的才照计划
+#[test]
+fn mixed_figure_paragraphs_keep_their_own_style() {
+    let (_dir, studio, data) = make_studio("format-direct-mixed");
+    let mut pkg = fixture::build();
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    let drawing = &xml[xml.find("<w:drawing>").unwrap()..xml.find("</w:drawing>").unwrap() + "</w:drawing>".len()];
+    let mixed = |style: &str, text: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr><w:r><w:t>{text}</w:t></w:r><w:r>{drawing}</w:r></w:p>"#);
+    let paras = [mixed("a", "保留样式的图文段"), mixed("MyBody", "映射到正文的图文段"), mixed("MyBody", "自定义样式的图文段")].concat();
+    insert_at_body_start(&mut pkg, &paras);
+    let styles = pkg.get_str("word/styles.xml").unwrap().replacen("</w:styles>",
+        r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="MyBody"><w:name w:val="My Body"/><w:basedOn w:val="a"/></w:style></w:styles>"#, 1);
+    pkg.set("word/styles.xml", styles.into_bytes());
+    let thesis = write_thesis(&studio.projects(), "论文.docx", pkg);
+    let resolve = |raw: &str| Ok((PathBuf::from(raw), None));
+    let ctx = direct_ctx(&studio, &data, &resolve);
+    save_body_spec(&studio, &ctx, "正文");
+    let (applied, result, _, _) = plan_apply(&ctx, &data, &studio, &thesis, "正文",
+        json!({"paragraph_rules":[{"pattern":"^映射到正文", "style":"normal"}]}));
+    assert_eq!(applied["fidelityProblems"], 0, "{}", fs::read_to_string(applied["reportPath"].as_str().unwrap()).unwrap());
+    with_paragraphs(&result, |ps| {
+        assert_eq!(w_attr(ps[0], &["pPr", "pStyle"], "val").as_deref(), Some("a"), "原稿写明的样式留着");
+        assert_eq!(w_attr(ps[1], &["pPr", "pStyle"], "val"), None, "计划改成正文的照计划");
+        assert_eq!(w_attr(ps[2], &["pPr", "pStyle"], "val").as_deref(), Some("MyBody"));
+    });
+}
+
+/// 规范名以文件名为准：在 Finder 里改了名不算损坏；大小写不同也能取、改、删，重名不另存
+#[test]
+fn spec_name_follows_the_file_name() {
+    let (_dir, studio, data) = make_studio("format-spec-filename");
+    let spec = SavedSpec { name: "Thesis-ABC".into(), saved_at: String::new(), docs: vec![], requirements: sample_reqs(), problems: vec![], legacy_id: None };
+    let path = store::save_spec(&studio, &spec).unwrap();
+    // 站主在 Finder 里改了名
+    let renamed = path.with_file_name("改过名.json");
+    fs::rename(&path, &renamed).unwrap();
+    let list = store::list_specs(&studio).unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(!list[0].broken && list[0].name == "改过名", "{:?}", list[0]);
+    let (loaded, _) = store::load_spec(&studio, "改过名").unwrap();
+    assert_eq!(loaded.name, "改过名");
+    assert!(matches!(store::load_spec(&studio, "Thesis-ABC"), Err(SpecLoadError::NotFound(_))));
+
+    // 大小写不同
+    let upper = renamed.with_file_name("Thesis-ABC.json");
+    fs::rename(&renamed, &upper).unwrap();
+    let (loaded, _) = store::load_spec(&studio, "thesis-abc").unwrap();
+    assert_eq!(loaded.name, "Thesis-ABC");
+    let mut dup = spec.clone();
+    dup.name = "THESIS-abc".into();
+    assert!(store::save_spec(&studio, &dup).unwrap_err().to_string().contains("已存在"));
+    let id = spec.requirements[0].id.clone();
+    let ctx = direct_ctx(&studio, &data, &|_| unreachable!());
+    tools::spec(&json!({"action":"set","name":"THESIS-ABC","requirement":id,"enabled":false}), &ctx, InferredConfirm::List(vec![])).unwrap();
+    let files: Vec<_> = fs::read_dir(upper.parent().unwrap()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".json")).collect();
+    assert_eq!(files, ["Thesis-ABC.json"]);
+    assert!(!store::load_spec(&studio, "Thesis-ABC").unwrap().0.requirements[0].enabled);
+    let archived = store::delete_spec(&studio, "thesis-ABC").unwrap();
+    assert!(archived.ends_with("Thesis-ABC.json"));
+    assert!(matches!(store::load_spec(&studio, "Thesis-ABC"), Err(SpecLoadError::NotFound(_))));
+}

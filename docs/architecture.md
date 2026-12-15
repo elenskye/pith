@@ -148,6 +148,7 @@
 - 两个 MCP 口共用 `pith_tools::mcp::request`。Pith 工具定义在 `pith_tools/specs/`（这里是清单正本），按 agent-engine 的 `ToolSpec` 校验参数和补默认值。Pith 工具自身不调语言模型。写工具的快照规则见[项目决定](decisions/project.md#studio-的快照)，导图的见[思维导图](#思维导图)。
 - 一共 24 件：存笔记 `pith_save_note`、存技能 `pith_save_skill`、读技能 `pith_skills`、存对话 `pith_save_chat`、激活脉 `pith_activate`、搜 `pith_search`、读一个点 `pith_read`、读原文 `pith_read_source`、搜文献库 `pith_library_search`、取题录 `pith_citation`、合并笔记 `pith_merge_notes`、标取代 `pith_supersede`、列未整理对话 `pith_unsorted_chats`，导图的读 `pith_map_read`、改 Markdown `pith_map_edit`、改动单 `pith_map_patch`、在挂的原文里找 `pith_map_search`；报告的写一份 `pith_report_write`、排版 `pith_report_typeset`、读回 `pith_report_readback`、模板 `pith_report_templates`；学校规范排版的 `pith_format_spec`、`pith_format_plan`、`pith_format_apply`。
 - 默认开关（`access.rs`）：没存过开关的，免费的开、计费的关；`pith_map_patch` 对外部各家默认关（`OPT_IN`），所以外部客户端默认列出 23 件，站主打开改动单是 24 件，另加获准的引擎工具。`Family::Pith` 这一家的默认值两个导图写工具都开，但 Pith 自己的对话还用自带工具清单（`harness/tools/table.rs`，没有导图工具），换用这套工具在 3.4.0 第 2 期。
+- `pith_read` 读笔记、对话、报告和 `Projects/` 里的文本文件，超过 8 MB 的退回、让用 `txt_read` 分段读（每页都整份读、还占着写锁）。
 - `pith_read_source` 给物理页码或段落位置。`passage` 配 `scope=chapter` 从该段读到章末，限长时返回 `next_passage`，用它作下一次的 `passage`。
 - 本机 MCP 用同一个可执行文件加 `--mcp`，标准输入输出逐行传 JSON-RPC。GUI 启动、换 Studio 时写 `pith-mcp` 启动脚本，非空的 `PITH_DATA_DIR` 一并写入。工具进程只打开现有库，缺库或待升级时请先开 App。每 5 秒看工具列表是否变化，变了发 `notifications/tools/list_changed`。
 - 引擎工具另由 `pith_tools/engine.rs` 调 `engine`。按家缓存可用清单，开关文件修改时间变化时清掉缓存。引擎的页图按 MCP 的 image 内容返回。调用与路径规则见[引擎工具转出](decisions/agent.md#引擎工具的开关和转出)。

@@ -637,6 +637,8 @@ fn readable_path(rel: &str) -> bool {
     )
 }
 
+const READ_MAX_BYTES: u64 = 8 << 20;
+
 pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let target = args["target"].as_str().unwrap();
     let studio = ctx.state.studio();
@@ -660,10 +662,14 @@ pub(super) fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
             "请给笔记编号或允许的 Studio 相对路径".into(),
         ));
     }
-    let (file, _) = studio_index::current(&studio, &path)
+    let (file, meta) = studio_index::current(&studio, &path)
         .map_err(err)?
         .filter(|(_, m)| m.is_file())
         .ok_or(Failure::Missing)?;
+    // 每一页都整份读进来、还占着写锁：大文件（项目里的数据表）改用 txt_read 分段读
+    if meta.len() > READ_MAX_BYTES {
+        return Err(Failure::Rejected(format!("文件有 {} MB，太大了，用 txt_read 分段读。", meta.len() / (1 << 20))));
+    }
     let text = fs::read_to_string(file).map_err(err)?;
     let total = text.chars().count();
     let offset = args["offset"].as_u64().unwrap().min(total as u64) as usize;
