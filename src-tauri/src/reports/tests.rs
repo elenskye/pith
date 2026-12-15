@@ -101,7 +101,11 @@ fn reports_allocate_versions_and_find_latest() {
     assert_eq!(run().version, 8);
     assert_eq!(latest(&studio, NAME), Some(dir.join(format!("{NAME}-v8.docx"))));
     assert_eq!(fs::read(v7).unwrap(), b"existing");
-    assert!(dir.read_dir().unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().starts_with('.')));
+    assert!(dir.join(".pith/record.json").is_file());
+    assert!(dir.read_dir().unwrap().all(|entry| {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        !name.starts_with('.') || name == ".pith"
+    }));
 }
 
 #[test]
@@ -312,14 +316,15 @@ fn reports_derive_records_base_and_warns_after_upgrade() {
     let list = templates::list(&studio);
     let info = list.iter().find(|info| info.name == name).unwrap();
     assert_eq!(info.base.as_deref(), Some("毕业论文"));
-    assert_eq!(info.base_version, Some(1));
+    let base = templates::NATIVE[0].2;
+    assert_eq!(info.base_version, Some(base));
     assert!(!info.native && !info.outdated && !info.broken);
     let mut natives = templates::NATIVE;
-    natives[0].2 = 2;
+    natives[0].2 = base + 1;
     let list = templates::list_with_versions(&studio, &natives);
     assert!(list.iter().any(|info| info.name == name && info.outdated));
     let out = typeset_with_versions(&studio, NAME, name, &Cancel::new(), &natives).unwrap();
-    assert_eq!(out.notices, ["毕业论文-示例 派生自 毕业论文 第 1 版，原生已到第 2 版"]);
+    assert_eq!(out.notices, [format!("毕业论文-示例 派生自 毕业论文 第 {base} 版，原生已到第 {} 版", base + 1)]);
 }
 
 fn sample_drafts(studio: &Studio, student_id: Option<&str>) {
@@ -399,5 +404,457 @@ fn reports_export_p2_samples() {
         let out = typeset(&studio, &report, name, &Cancel::new()).unwrap();
         assert!(out.notices.is_empty(), "{:?}", out.notices);
         fs::copy(studio.root.join(out.path), output.join(format!("{report}-v1.docx"))).unwrap();
+    }
+}
+
+fn edit_para_text(bytes: &[u8], para: usize, starts_with: &str, text: &str, track: bool) -> Vec<u8> {
+    let doc = Document::open(bytes).unwrap();
+    let edits = [engine_word::edit::Edit {
+        place: engine_word::edit::In::Body,
+        note: None,
+        id: None,
+        section: None,
+        kind: None,
+        para,
+        starts_with: starts_with.into(),
+        text: text.into(),
+    }];
+    let opts = engine_word::edit::Options {
+        track: track.then(|| engine_word::edit::Track {
+            author: "Elen".into(),
+            date: "2026-12-15T12:00:00Z".into(),
+        }),
+    };
+    let out = engine_word::edit::apply_with(&doc, &edits, &opts).unwrap();
+    assert!(out.rejected.is_empty(), "{:?}", out.rejected);
+    out.bytes
+}
+
+fn edit_para_size(bytes: &[u8], para_plain: &str, size_half_pt: &str) -> Vec<u8> {
+    let mut pkg = Package::read(bytes).unwrap();
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    let mut doc = engine_word::xml::parse(&xml).unwrap();
+    let body = doc.root.els_mut().find(|e| e.local() == "body").unwrap();
+    let mut changed = false;
+    for p in body.els_mut().filter(|e| e.local() == "p") {
+        let plain: String = p.els().filter(|e| e.local() == "r")
+            .flat_map(|r| r.els().filter(|e| e.local() == "t"))
+            .flat_map(|t| t.children.iter())
+            .filter_map(|n| match n { engine_word::xml::Node::Raw(s) => Some(s.as_str()), _ => None })
+            .collect();
+        if plain == para_plain {
+            for r in p.els_mut().filter(|e| e.local() == "r") {
+                if !r.els().any(|e| e.local() == "rPr") {
+                    r.children.insert(0, engine_word::xml::Node::El(engine_word::xml::El::new("w:rPr")));
+                }
+                let rpr = r.els_mut().find(|e| e.local() == "rPr").unwrap();
+                rpr.put_child(engine_word::xml::El::new("w:sz").with_attr("w:val", size_half_pt), "w", &["rFonts", "b", "bCs", "color", "sz", "szCs"]);
+                rpr.put_child(engine_word::xml::El::new("w:szCs").with_attr("w:val", size_half_pt), "w", &["rFonts", "b", "bCs", "color", "sz", "szCs"]);
+            }
+            changed = true;
+            break;
+        }
+    }
+    assert!(changed, "找不到段落「{para_plain}」");
+    pkg.set("word/document.xml", doc.to_xml().into_bytes());
+    pkg.write().unwrap()
+}
+
+#[test]
+fn reports_keep_pristine_copies_and_complete_records_across_versions() {
+    use std::os::unix::fs::MetadataExt;
+
+    let (_tmp, studio, dir) = fixture("reports-pristine-records");
+    fs::write(dir.join("大纲.md"), "---\n题目: 留底测试\n---\n- [第一章](01.md)\n- [第二章](02.md)\n- [参考文献](参考文献.md)\n").unwrap();
+    fs::write(dir.join("01.md"), "# 第一章\n\n第一章正文 [@a]。").unwrap();
+    fs::write(dir.join("02.md"), "# 第二章\n\n第二章正文。").unwrap();
+    fs::write(dir.join("参考文献.md"), "[@a] 甲文献。").unwrap();
+
+    // 连排三次：v1、v2、v3
+    for v in 1..=3u64 {
+        let out = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+        assert_eq!(out.version, v);
+        let outer = dir.join(format!("{NAME}-v{v}.docx"));
+        let pristine = dir.join(format!(".pith/pristine/{NAME}-v{v}.docx"));
+        assert!(pristine.is_file());
+        assert_eq!(fs::read(&outer).unwrap(), fs::read(&pristine).unwrap());
+        // 独立副本，不能是硬链接
+        assert_ne!(fs::metadata(&outer).unwrap().ino(), fs::metadata(&pristine).unwrap().ino());
+    }
+    let rec = record::load(&dir).unwrap().unwrap();
+    assert_eq!(rec.versions.len(), 3);
+    for (idx, entry) in rec.versions.iter().enumerate() {
+        let v = (idx + 1) as u64;
+        assert_eq!(entry.version, v);
+        assert_eq!(entry.file, format!("{NAME}-v{v}.docx"));
+        assert_eq!(entry.sha256.len(), 64);
+        assert!(entry.fingerprint.starts_with("wfp2:"), "{}", entry.fingerprint);
+        assert_eq!(entry.template, TEMPLATE);
+        assert_eq!(entry.base, None);
+        assert_eq!(entry.base_version, None);
+        assert!(entry.chapters.contains_key("大纲.md"));
+        assert!(entry.chapters.contains_key("01.md"));
+        assert!(entry.chapters.contains_key("02.md"));
+        assert!(entry.chapters.contains_key("参考文献.md"));
+        assert_eq!(entry.chapter_ranges.len(), 3);
+        assert!(!entry.typeset_at.is_empty());
+        assert!(entry.read_back.is_none());
+    }
+
+    // 派生模板记录 base 与 base_version
+    fs::create_dir_all(studio.projects()).unwrap();
+    fs::copy(studio.skills().join("pith-thesis/毕业论文.dotx"), studio.projects().join("派生源.dotx")).unwrap();
+    templates::derive(&studio, "毕业论文", "毕业论文-留底", Path::new("Projects/派生源.dotx")).unwrap();
+    let v4 = typeset(&studio, NAME, "毕业论文-留底", &Cancel::new()).unwrap();
+    assert_eq!(v4.version, 4);
+    let rec = record::load(&dir).unwrap().unwrap();
+    let entry4 = rec.get(4).unwrap();
+    assert_eq!(entry4.template, "毕业论文-留底");
+    assert_eq!(entry4.base.as_deref(), Some("毕业论文"));
+    assert_eq!(entry4.base_version, Some(templates::NATIVE[0].2));
+}
+
+#[test]
+fn reports_allow_resave_and_update_file_hash() {
+    let (_tmp, studio, dir) = fixture("reports-resave");
+    let v1 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let path = studio.root.join(&v1.path);
+    let orig_bytes = fs::read(&path).unwrap();
+    let orig_sha = record::sha256_hex(&orig_bytes);
+
+    // 改 docProps/core.xml 模拟原样另存（文件指纹变、内容指纹不变）
+    let mut pkg = Package::read(&orig_bytes).unwrap();
+    let core = pkg.get_str("docProps/core.xml").unwrap_or_else(|_| {
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"/>"#.into()
+    });
+    let modified_core = format!("{core}<!-- resaved 2026-12-15T13:30:00Z -->");
+    pkg.set("docProps/core.xml", modified_core.into_bytes());
+    let resaved = pkg.write().unwrap();
+    let new_sha = record::sha256_hex(&resaved);
+    assert_ne!(new_sha, orig_sha);
+    fs::write(&path, &resaved).unwrap();
+
+    // 排版放行并更新 v1 记录里的 sha256
+    let v2 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    assert_eq!(v2.version, 2);
+    let rec = record::load(&dir).unwrap().unwrap();
+    assert_eq!(rec.get(1).unwrap().sha256, new_sha);
+}
+
+#[test]
+fn reports_reject_edited_text_and_readback_maps_chapters_and_allows_next_typeset() {
+    let (_tmp, studio, dir) = fixture("reports-edit-readback");
+    fs::write(dir.join("大纲.md"), "---\n题目: 读回测试\n---\n- [第一章](01-绪论.md)\n- [第二章](02-结果.md)\n- [参考文献](参考文献.md)\n").unwrap();
+    fs::write(dir.join("01-绪论.md"), "# 第一章 绪论\n\n这是第一章的原始正文。").unwrap();
+    fs::write(dir.join("02-结果.md"), "# 第二章 结果\n\n这是第二章的原始正文。").unwrap();
+    fs::write(dir.join("参考文献.md"), "[@a] 作者甲. 文献标题[M]. 2025.").unwrap();
+
+    let v1 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let v1_path = studio.root.join(&v1.path);
+    let orig = fs::read(&v1_path).unwrap();
+    let doc = Document::open(&orig).unwrap();
+    let reading = doc.read(&ReadOptions::ALL).unwrap();
+    let ch2_para = reading.paras.iter().find(|p| p.plain == "这是第二章的原始正文。").unwrap().para;
+
+    // 站主改第二章里的一个字
+    let edited = edit_para_text(&orig, ch2_para, "这是第二章", "这是第二章的修改正文。", false);
+    fs::write(&v1_path, &edited).unwrap();
+
+    // 排版退回 Edited(1)
+    assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(1))));
+
+    // 读回：列出文字改动并对回 02-结果.md
+    let rb = readback::run(&studio, NAME, &readback::ReadbackArgs::default(), &Cancel::new()).unwrap();
+    assert_eq!(rb.data["same_content"], false);
+    assert_eq!(rb.data["version"], 1);
+    let text_changes = rb.data["text"].as_array().unwrap();
+    assert_eq!(text_changes.len(), 1);
+    assert_eq!(text_changes[0]["old_para"], ch2_para);
+    assert_eq!(text_changes[0]["before"], "这是第二章的原始正文。");
+    assert_eq!(text_changes[0]["after"], "这是第二章的修改正文。");
+    assert_eq!(text_changes[0]["chapter"], "02-结果.md");
+    assert!(rb.text.contains("02-结果.md"));
+
+    // 读回后再排：放行，出 v2
+    let v2 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    assert_eq!(v2.version, 2);
+
+    // 模拟读回 v2 之后站主又改了 v2：应再次退回
+    let v2_path = studio.root.join(&v2.path);
+    let v2_orig = fs::read(&v2_path).unwrap();
+    let v2_edit1 = edit_para_text(&v2_orig, ch2_para, "这是第二章", "这是第二章的一改正文。", false);
+    fs::write(&v2_path, &v2_edit1).unwrap();
+    assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(2))));
+    readback::run(&studio, NAME, &readback::ReadbackArgs::default(), &Cancel::new()).unwrap();
+    // 读回后又改了一次
+    let v2_edit2 = edit_para_text(&v2_edit1, ch2_para, "这是第二章", "这是第二章的二改正文。", false);
+    fs::write(&v2_path, &v2_edit2).unwrap();
+    assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(2))));
+}
+
+#[test]
+fn reports_reject_edited_font_size_and_readback_lists_before_after() {
+    let (_tmp, studio, dir) = fixture("reports-font-size");
+    fs::write(dir.join("01.md"), "# 标题\n\n要改字号的段落。").unwrap();
+    let v1 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let v1_path = studio.root.join(&v1.path);
+    let orig = fs::read(&v1_path).unwrap();
+    // 改成 16 磅（32 half-pt）
+    let edited = edit_para_size(&orig, "要改字号的段落。", "32");
+    fs::write(&v1_path, &edited).unwrap();
+
+    assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(1))));
+
+    let rb = readback::run(&studio, NAME, &readback::ReadbackArgs::default(), &Cancel::new()).unwrap();
+    assert_eq!(rb.data["same_content"], false);
+    let fmt = rb.data["format"].as_array().unwrap();
+    assert!(!fmt.is_empty(), "{rb:?}");
+    let size_change = fmt.iter()
+        .flat_map(|item| item["changes"].as_array().into_iter().flatten())
+        .find(|c| c["prop"] == "size")
+        .expect("应列出字号改动");
+    assert_ne!(size_change["before"], size_change["after"]);
+    assert_eq!(size_change["after"], "16 磅");
+}
+
+#[test]
+fn reports_readback_lists_tracked_revisions_separately() {
+    let (_tmp, studio, dir) = fixture("reports-tracked-revisions");
+    fs::write(dir.join("01.md"), "# 绪论\n\n原稿句子。").unwrap();
+    let v1 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    let v1_path = studio.root.join(&v1.path);
+    let orig = fs::read(&v1_path).unwrap();
+    let doc = Document::open(&orig).unwrap();
+    let reading = doc.read(&ReadOptions::ALL).unwrap();
+    let para = reading.paras.iter().find(|p| p.plain == "原稿句子。").unwrap().para;
+
+    let tracked = edit_para_text(&orig, para, "原稿", "修订后的句子。", true);
+    fs::write(&v1_path, &tracked).unwrap();
+
+    assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Edited(1))));
+
+    let rb = readback::run(&studio, NAME, &readback::ReadbackArgs::default(), &Cancel::new()).unwrap();
+    assert_eq!(rb.data["same_content"], false);
+    assert_eq!(rb.data["revision_view"], "accepted");
+    let revs = rb.data["revisions"].as_array().unwrap();
+    assert!(!revs.is_empty(), "{rb:?}");
+    assert_eq!(rb.data["counts"]["revisions"].as_u64().unwrap() as usize, revs.len());
+    assert_eq!(rb.data["text"][0]["chapter"], "01.md");
+}
+
+#[test]
+fn reports_legacy_without_pristine_typesets_normally_and_refuses_readback() {
+    let (_tmp, studio, dir) = fixture("reports-legacy");
+    // 老报告：只有 v1.docx，没有 .pith/
+    let bytes = create::docx(&Doc::default(), &create::Options::default()).unwrap().bytes;
+    fs::write(dir.join(format!("{NAME}-v1.docx")), &bytes).unwrap();
+
+    // 读回退回「这一版没有留底，没法读回。」
+    let err = readback::run(&studio, NAME, &readback::ReadbackArgs::default(), &Cancel::new()).unwrap_err();
+    assert!(matches!(err, Rejected::Refused(ref msg) if msg == "这一版没有留底，没法读回。"), "{err:?}");
+
+    // 排版放行，出 v2 并建好留底
+    let v2 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    assert_eq!(v2.version, 2);
+    assert!(dir.join(format!(".pith/pristine/{NAME}-v2.docx")).is_file());
+
+    // 删掉 .pith 后依然放行，出 v3
+    fs::remove_dir_all(dir.join(".pith")).unwrap();
+    let v3 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    assert_eq!(v3.version, 3);
+}
+
+#[test]
+fn reports_lock_file_blocks_typeset_but_allows_readback() {
+    let (_tmp, studio, dir) = fixture("reports-lock");
+    let v1 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    assert_eq!(v1.version, 1);
+
+    // 同目录放 Word 锁文件（去掉前两字加 ~$）
+    let lock = dir.join("~$报告-v1.docx");
+    fs::write(&lock, b"word lock").unwrap();
+
+    // 排版退回 Locked(1)
+    assert!(matches!(typeset(&studio, NAME, TEMPLATE, &Cancel::new()), Err(Rejected::Locked(1))));
+    // 读回照常读磁盘上的
+    let rb = readback::run(&studio, NAME, &readback::ReadbackArgs::default(), &Cancel::new()).unwrap();
+    assert_eq!(rb.data["same_content"], true);
+
+    // 关掉 Word（删除锁文件）后排版恢复
+    fs::remove_file(&lock).unwrap();
+    let v2 = typeset(&studio, NAME, TEMPLATE, &Cancel::new()).unwrap();
+    assert_eq!(v2.version, 2);
+}
+
+#[test]
+fn reports_format_notes_apply_style_and_paragraph_and_reject_invalid() {
+    let (_tmp, studio, dir) = fixture("reports-format-notes");
+    fs::write(dir.join("01.md"), "# 第一章\n\n普通正文段落。\n\n特殊强调段落需要改格式。").unwrap();
+
+    // 先排一份不带格式备注的基线，便于用 readback 直接核对有效格式改动
+    fs::write(dir.join("大纲.md"), "---\n题目: 格式备注测试\n---\n- [第一章](01.md)\n").unwrap();
+    let base = typeset(&studio, NAME, "毕业论文", &Cancel::new()).unwrap();
+    let base_bytes = fs::read(studio.root.join(&base.path)).unwrap();
+
+    // 写错的格式备注：排版前全部列出退回
+    fs::write(dir.join("大纲.md"), concat!(
+        "---\n",
+        "题目: 格式备注测试\n",
+        "格式:\n",
+        "  - 样式: 正文\n",
+        "    字号: 超级大\n",
+        "    不存在属性: 123\n",
+        "  - 段落: 特殊强调\n",
+        "    样式: 正文\n",
+        "    加粗: 也许\n",
+        "---\n",
+        "- [第一章](01.md)\n",
+    )).unwrap();
+    let issues = problems(&studio, "毕业论文");
+    assert!(issues.iter().all(|p| p.kind == "format"), "{issues:?}");
+    assert!(issues.len() >= 3, "{issues:?}");
+    assert!(!dir.join(format!("{NAME}-v2.docx")).exists());
+
+    // 合法的样式级 + 单段 + 没对上的单段（不挡、提醒）
+    fs::write(dir.join("大纲.md"), concat!(
+        "---\n",
+        "题目: 格式备注测试\n",
+        "格式:\n",
+        "  - 样式: 正文\n",
+        "    字号: 五号\n",
+        "    行距: 1.5 倍\n",
+        "    首行缩进: 0 字符\n",
+        "    段前: 6 磅\n",
+        "    段后: 6 磅\n",
+        "  - 段落: \"特殊强调段落\"\n",
+        "    字号: 四号\n",
+        "    字体: 黑体\n",
+        "    加粗: 是\n",
+        "    对齐: 居中\n",
+        "  - 段落: \"根本找不到的段首\"\n",
+        "    加粗: 是\n",
+        "---\n",
+        "- [第一章](01.md)\n",
+    )).unwrap();
+    let out = typeset(&studio, NAME, "毕业论文", &Cancel::new()).unwrap();
+    assert_eq!(out.version, 2);
+    assert!(out.notices.iter().any(|n| n.contains("根本找不到的段首") && n.contains("没对上")), "{:?}", out.notices);
+
+    let styled_bytes = fs::read(studio.root.join(&out.path)).unwrap();
+    let diff = engine_word::readback::run(
+        &Document::open(&base_bytes).unwrap(),
+        &Document::open(&styled_bytes).unwrap(),
+        &engine_word::readback::Options::default(),
+        &Cancel::new(),
+    ).unwrap();
+    // 样式级：Normal 样式改成了五号（10.5 磅）、段前 6 磅、段后 6 磅、首行缩进 0
+    let normal = diff.styles.iter().find(|s| s.id == "Normal").expect("Normal 样式应有改动");
+    let has_style = |prop: &str, after: &str| {
+        normal.changes.iter().any(|c| c.prop == prop && c.after.contains(after))
+    };
+    assert!(has_style("size", "10.5"), "{:?}", normal.changes);
+    assert!(has_style("space_before", "6 磅"), "{:?}", normal.changes);
+    assert!(has_style("space_after", "6 磅"), "{:?}", normal.changes);
+    assert!(has_style("indent_first", "0"), "{:?}", normal.changes);
+
+    // 单段：「特殊强调段落需要改格式。」直接格式生效：14 磅（四号）、黑体、加粗、居中
+    let special = diff.format.iter()
+        .find(|f| f.text.starts_with("特殊强调段落"))
+        .expect("单段格式备注应生效");
+    let has_para = |prop: &str, after: &str| {
+        special.changes.iter().any(|c| c.prop == prop && c.after.contains(after))
+    };
+    assert!(has_para("size", "14"), "{:?}", special.changes);
+    assert!(has_para("font_east_asia", "黑体"), "{:?}", special.changes);
+    assert!(has_para("bold", "加粗"), "{:?}", special.changes);
+    assert!(has_para("align", "居中"), "{:?}", special.changes);
+}
+
+#[test]
+#[ignore = "需要本机 Microsoft Word；借 Word 原样打开再另存，验证放行"]
+fn reports_real_word_resave_passes_check() {
+    use std::time::Duration;
+    use engine_core::office;
+
+    const QUIET: &str = r#"tell application "Microsoft Word"
+with timeout of 30 seconds
+set a to display alerts
+set display alerts to alerts none
+if a is alerts all then return "all"
+if a is alerts message box then return "message box"
+return "none"
+end timeout
+end tell"#;
+    const SCRIPT: &str = r#"on run argv
+set docName to item 1 of argv
+set outPath to item 2 of argv
+with timeout of 240 seconds
+tell application "Microsoft Word"
+  repeat 600 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  save as document docName file name outPath file format format document
+  return "ok"
+end tell
+end timeout
+end run"#;
+
+    let tmp = temp_dir("reports-real-word-resave");
+    let studio = Studio::new(tmp.join("Studio"));
+    sample_drafts(&studio, Some("2026000123"));
+    for (name, _, _) in templates::NATIVE {
+        let report_name = format!("{name}样本");
+        let report = report_name.as_str();
+        let v1 = typeset(&studio, report, name, &Cancel::new()).unwrap();
+        let v1_path = studio.root.join(&v1.path);
+        let orig_bytes = fs::read(&v1_path).unwrap();
+        // 排出来的和 Word 另存的都留在 local/tmp/report-resave/，方便看 Word 改了什么
+        let keep = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../local/tmp/report-resave").join(name);
+        fs::create_dir_all(&keep).unwrap();
+        fs::write(keep.join("original.docx"), &orig_bytes).unwrap();
+
+        let cancel = Cancel::new();
+        let mut slot = office::Slot::take(office::App::Word, &cancel).unwrap();
+        let was = slot.script(QUIET, &[], Duration::from_secs(45)).unwrap();
+        let resaved = (|| -> Result<Vec<u8>, String> {
+            let path = slot.put("docx", &orig_bytes).map_err(|e| e.to_string())?;
+            let saved = slot.reserve("docx");
+            slot.renamed(&saved);
+            slot.open(&path).map_err(|e| e.to_string())?;
+            let name = office::Slot::name(&path);
+            let said = slot
+                .script(SCRIPT, &[name.as_str(), &saved.to_string_lossy()], Duration::from_secs(300))
+                .map_err(|e| e.to_string())?;
+            if said != "ok" {
+                return Err(format!("Word 里没有这份文档（{said}）"));
+            }
+            slot.read(&saved).map_err(|e| e.to_string())
+        })();
+        let level = match was.as_str() {
+            "all" => "alerts all",
+            "message box" => "alerts message box",
+            _ => "alerts none",
+        };
+        if level != "alerts none" {
+            let _ = slot.script(
+                &format!("tell application \"Microsoft Word\"\nwith timeout of 10 seconds\nset display alerts to {level}\nend timeout\nend tell"),
+                &[],
+                Duration::from_secs(15),
+            );
+        }
+        let resaved = resaved.unwrap();
+        fs::write(keep.join("resaved.docx"), &resaved).unwrap();
+        assert_ne!(record::sha256_hex(&resaved), record::sha256_hex(&orig_bytes));
+        fs::write(&v1_path, &resaved).unwrap();
+
+        // 读回判定内容一致
+        let rb = readback::run(&studio, report, &readback::ReadbackArgs::default(), &Cancel::new()).unwrap();
+        assert_eq!(rb.data["same_content"], true, "{rb:?}");
+
+        // 排版放行，出 v2
+        let v2 = typeset(&studio, report, name, &Cancel::new()).unwrap();
+        assert_eq!(v2.version, 2);
     }
 }

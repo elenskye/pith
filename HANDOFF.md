@@ -4,7 +4,7 @@
 
 ## 现在（2026-12-15）
 
-**3.3.0 第 1、2、3 期做完了**（Opus 会话；正式版还是 3.2.0，这几期不装）。第 1 期「按章存稿和排版」（`bec4844`）、第 2 期「模板技能」（`a6589a2`）的内容见 `docs/decisions/report.md` 和 git 里上一版 HANDOFF。第 3 期由 AGY（Gemini 4 Neon，High）写，我审、修两处、跑真论文、借真 Word 看。这一轮还按你说的整理了 `local/`（`78584a8`）。
+**3.3.0 第 1–4 期做完了**（Opus 会话；正式版还是 3.2.0，这几期不装）。第 1 期「按章存稿和排版」（`bec4844`）、第 2 期「模板技能」（`a6589a2`）的内容见 `docs/decisions/report.md` 和 git 里上一版 HANDOFF。第 3、4 期由 AGY（Gemini 4 Neon，High）写，我审、修、跑真论文、借真 Word 核。这一轮还按你说的整理了 `local/`（`78584a8`）。
 
 ### 第 3 期：排版插件
 
@@ -18,17 +18,28 @@
 
 ### 自己定了什么
 
-- 权限：`format_spec` 在设置的权限表里是「问」（存规范时只有推断项才真的出卡）、`format_plan`、`format_apply` 是「自动」；三个都算改项目里的文件、不进撤销（应用不改原文件，新文件自己删）。
+- 第 4 期：读回工具默认对外部 Agent 打开（只读、免费）；只拖了图片大小、表格列宽的，排版前的快查放行（引擎的指纹不含这些），读回才列出来；页眉页脚、脚注的改动不硬对到章；单段格式备注借引擎把属性渲染成规范的 XML 再并进那一段，最后用引擎的保真核对。
+- 第 3 期权限：`format_spec` 在设置的权限表里是「问」（存规范时只有推断项才真的出卡）、`format_plan`、`format_apply` 是「自动」；三个都算改项目里的文件、不进撤销（应用不改原文件，新文件自己删）。
 - 推断项全不勾、点确认：照样存，推断项全部不启用；点取消才不存。
 - `format_spec` 的 `set`（改一条要求的开关或值）不出卡：模型照你在对话里说的改。
 - 应用前论文的 SHA-256 和出计划时不一样就退回，让模型重出计划。
 
 ### 留给审核看的
 
+- 第 4 期没走到的：真模型、外部 Agent 照技能走「站主改了 → 读回 → 改 Markdown → 再排」一整圈（这一期是单元测试加真 Word 另存）；带修订的站主稿只在合成文件上测过；中文版 Word 存的时候章名域会不会也算出来（这台是英文界面的 Word）。
 - **真论文走过的**：`local/samples/real-thesis/` 的重庆大学规范（三份 .doc，14 条要求、逐字摘录都在原文里找到）加同一篇论文的草稿、终稿，三步走完（`format::tests::real_thesis_format_flow`，不花钱）；两份结果借本机 Word 导出页图（38 页、46 页），**没弹修复**，目录页看过。规范核对各有 1 项「分区」不符：测试里的计划是从旧格式转过来的，没写正文从哪段起，不是排版器的毛病；真模型出的计划会写。
 - **没走到的**：真模型在对话里走三步、出推断项的改库卡（这一期只有单元测试和脚本）；外部 Agent 经 MCP 走一次（简报的标志，留到审核在真客户端上走）；卡片弹着时关掉 App 再开会怎样（照对话通用的恢复走，没单独测）。
 - Neon 留的：去掉 `agent/claude.rs` 后，`agent/usage.rs` 的旧计价函数和 `gateway/catalog.rs` 的 `price_of` 只剩测试在用，标了 `#[cfg(test)]`，审核时可以连测试一起删；`src/styles/` 里可能还有只给旧排版页用的样式类。
 - **替掉了什么旧东西、删了没有**：都删了。单独的排版页（`src/format/` 七个文件）、`FormatHost`、十四条 `format_*` 命令、`agent/{apply,claude,extract,planner,store,tests}.rs`、`gateway/port.rs`、`src/dev/mockAgent.ts`、模型预设里「Word 排版」那一格（旧配置里的 `format` 键读的时候忽略）、设置键 `agent.send_mode`（不再读）。`pith-word` 的去控制字符那几行引文还在用，留着。`agent/` 只剩全 App 共用的用量账本和钥匙串。
+
+### 第 4 期：留底、指纹、读回
+
+- 每排一版，`Reports/<名>/.pith/pristine/<名>-vN.docx` 存原样副本（真复制），`.pith/record.json` 记 SHA-256、内容指纹、模板和派生来源、各章 Markdown 的 SHA-256、各章的段号范围（`reports/record.rs`）。
+- 排版前的关：Word 开着（`~$` 锁文件）退回「先在 Word 里保存并关掉 vN」；没记录放行；只是打开又存过（指纹一样）放行；站主改过退回 `edited`「vN 站主改过，先读回。」；读回以后放行，再改再退回。
+- 新的 Pith 工具 `pith_report_readback`（只读，默认开，进两个 MCP 口）：比原样副本和站主那份，正文、表格的改动标上是哪一章的 Markdown（`reports/readback.rs`，用引擎的 `word_readback`）。
+- 格式备注写在 `大纲.md` YAML 头的 `格式` 里：`样式:` 一种样式、`段落: "开头…"` 单独一段，中文属性名，写错的退回（`reports/style_notes.rs`）。两套模板技能 `pith-thesis`、`pith-survey` 各加了「站主改过 Word 以后」一节，含「存成派生模板还是只算这篇」的问法。
+- **我审时找到、修了的**（真 Word 另存的测试一跑就抓到）：模板里的域都标了「需要更新」（`w:dirty`），Word 一打开就弹「是 / 否」框问要不要更新域，**你点 No 的就是它**；借 Word 的自动化也卡在这个框上（第 2 期偶尔 60 秒超时就是它）。另外事实调研页眉的报告标题域是空的，Word 存的时候会把它算出来，读回就报「站主加了一段」。改法：模板去掉标记（原生模板升到第 2 版，第 2 期派生的会显示「过期」），排版收尾时把页眉页脚的域算好（新的 `pith_word::report::fields`）。毕业论文的章名域 Word 存的时候本来就留空，不用填。都在真 Word 里核过。
+- 测试：`reports::tests::reports_real_word_resave_passes_check`（手动，要本机 Word）改成两套模板都走：排版 → Word 原样另存 → 读回判定内容一样 → 再排放行出 v2，文件留在 `local/tmp/report-resave/`。另补了「加粗: 否」写成显式不加粗的测试。
 
 ### `local/` 整理（`78584a8`）
 
@@ -37,12 +48,13 @@
 
 ## 测试
 
-2026-12-15，第 3 期全部改完以后：
+2026-12-15，第 4 期全部改完以后：
 
-- `pnpm check`：全过（tsc；前端 170 个；Rust 主包 789 过、0 失败、29 忽略，比上一期少的是删掉的旧排版测试；Word 插件 29 个）。
+- `pnpm check`：全过（tsc；前端 170 个；Rust 主包 799 过、0 失败、30 忽略；pith-word 26 + 18 + 3；Word 插件 29 个）。
 - `cargo clippy --workspace --all-targets -- -D warnings`：0 警告。
 - `format::tests::real_thesis_format_flow`（手动，`--ignored`）：过，两份结果借本机 Word 打开看过。
 - `real_scan_marks`（`PITH_SCAN_DIR=../local/samples/scan PITH_SCAN_ATTACHMENT=39 PITH_SCAN_PAGES=12`）、`real_xmind_round_trip`：挪样本后都过。
+- `reports_real_word_resave_passes_check`（手动，本机 Word）：两套模板都过，没弹框。
 - 花费：$0。
 
 ## 已知的、没做的
@@ -98,10 +110,10 @@
 
 ## 等你
 
-1. **推**：Pith `main`（3.2.0 收尾那几笔加 3.3.0 的 `bec4844`、`a6589a2`、`78584a8` 和第 3 期这一笔）；visual-atelier `main` 和 tag `pith-v1.12.0`（`713f383`，排版图标）。agent-engine 没动。
-2. **这个会话动过你机器上的**：`~/Documents/Studio/CLI/agy/` 装了 AGY（上一轮）；借本机 Word 开关过几份样本副本；`local/` 里旧验收目录挪进了废纸篓。没碰 `~/Pith/`、`~/Zotero/`。
+1. **推**：Pith `main`（3.2.0 收尾那几笔加 3.3.0 的 `bec4844`、`a6589a2`、`78584a8`、`19ac750` 和第 4 期这一笔）；visual-atelier `main` 和 tag `pith-v1.12.0`（`713f383`，排版图标）。agent-engine 没动。
+2. **这个会话动过你机器上的**：`~/Documents/Studio/CLI/agy/` 装了 AGY（上一轮）；借本机 Word 开关过几份样本副本，Word 卡住时退出重开过一次（当时没有打开的文档）；`local/` 里旧验收目录挪进了废纸篓。没碰 `~/Pith/`、`~/Zotero/`。
 3. 3.2.0 留下的（没变）：第一次打开 3.2.0 时升库、照验收清单看九行；3.1.0 验收留在真实数据里的几样；Pomelo 改钉引擎。
 
 ## 下一轮
 
-第 4 期「留底、指纹、读回」（任务书已经写好，接着做）。开工前读 `ROADMAP.md`「3.3.0」、`docs/decisions/report.md`。
+第 5 期「修订和出口」（简报七：修订的情况 A、B 写进技能、各拿一份真稿跑通；报告的工具进两个 MCP 口已经在第 1、2 期做了，剩外部 Agent 经 MCP 真排一份；写完报告把结论拆成笔记进脉）。开工前读 `ROADMAP.md`「3.3.0」、`docs/decisions/report.md`。

@@ -5,8 +5,8 @@ use std::fmt::Write;
 use engine_word::{NS_R, NS_W, package::Package};
 
 pub const NATIVE: [(&str, &str, u32); 2] = [
-    ("毕业论文", "pith-thesis", 1),
-    ("事实调研", "pith-survey", 1),
+    ("毕业论文", "pith-thesis", 2),
+    ("事实调研", "pith-survey", 2),
 ];
 
 const CT: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
@@ -85,7 +85,7 @@ pub fn native(name: &str) -> Option<Vec<u8>> {
 fn field(instruction: &str, result: &str) -> String {
     let shown = if result.is_empty() { String::new() } else { format!("<w:r><w:t>{result}</w:t></w:r>") };
     format!(
-        r#"<w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r><w:r><w:instrText xml:space="preserve">{instruction}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{shown}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">{instruction}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{shown}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#
     )
 }
 

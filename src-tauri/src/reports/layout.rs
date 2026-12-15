@@ -16,14 +16,19 @@ use crate::notes::markdown::{split_head, yaml};
 
 use super::Problem;
 use super::cite::Bibliography;
+use super::record::sha256_hex;
+use super::style_notes::{self, FormatNote};
 
 const OUTLINE: &str = "大纲.md";
 pub(super) const REFERENCES: &str = "参考文献.md";
 
 pub(super) struct Manuscript {
     pub(super) doc: Doc,
+    pub(super) sections: Vec<(Option<String>, Vec<Block>)>,
     pub(super) title: String,
     pub(super) fields: BTreeMap<String, String>,
+    pub(super) format_notes: Vec<FormatNote>,
+    pub(super) chapter_hashes: BTreeMap<String, String>,
     pub(super) citations: usize,
     pub(super) notices: Vec<String>,
     pub(super) warnings: Vec<String>,
@@ -98,8 +103,9 @@ fn natural_order(a: &str, b: &str) -> Ordering {
     if bs.next().is_some() { Ordering::Less } else { a.cmp(b) }
 }
 
-fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>) -> (BTreeMap<String, String>, Vec<Section>) {
+fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>) -> (BTreeMap<String, String>, Vec<FormatNote>, Vec<Section>) {
     let mut fields = BTreeMap::new();
+    let mut format_notes = Vec::new();
     let mut sections = Vec::new();
     let (mut chapters, mut references) = (0, false);
     if let Some(md) = md {
@@ -120,6 +126,7 @@ fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>) -> (BTree
                             };
                             fields.insert(key.into(), value);
                         }
+                        format_notes = style_notes::parse_notes(head, &yaml, problems);
                     }
                 }
                 let events = events(body);
@@ -176,7 +183,7 @@ fn outline(root: &Path, md: Option<&str>, problems: &mut Vec<Problem>) -> (BTree
     if !references {
         sections.push(Section::References);
     }
-    (fields, sections)
+    (fields, format_notes, sections)
 }
 
 fn toc_item(events: &[(Event<'_>, Range<usize>)]) -> bool {
@@ -208,8 +215,12 @@ pub(super) fn manuscript(
     root: &Path, name: &str, props: &BTreeMap<String, String>,
     media: &mut BTreeMap<String, Vec<u8>>, problems: &mut Vec<Problem>,
 ) -> Manuscript {
+    let mut chapter_hashes = BTreeMap::new();
     let outline_md = read_optional(root, OUTLINE, "layout", problems);
-    let (mut fields, sections) = outline(root, outline_md.as_deref(), problems);
+    if let Some(md) = &outline_md {
+        chapter_hashes.insert(OUTLINE.into(), sha256_hex(md.as_bytes()));
+    }
+    let (mut fields, format_notes, sections) = outline(root, outline_md.as_deref(), problems);
     let title = fields.get("title").filter(|s| !s.trim().is_empty())
         .or_else(|| fields.get("题目").filter(|s| !s.trim().is_empty())).cloned();
     if let Some(title) = &title {
@@ -221,29 +232,47 @@ pub(super) fn manuscript(
     }
     let title = title.unwrap_or_else(|| name.into());
     let refs_md = read_optional(root, REFERENCES, "cite", problems);
+    if let Some(md) = &refs_md {
+        chapter_hashes.insert(REFERENCES.into(), sha256_hex(md.as_bytes()));
+    }
     let mut bib = Bibliography::read(refs_md.as_deref(), problems);
     let sup = props.get("PithCite").is_some_and(|s| s == "sup");
     let mut warnings = Vec::new();
-    let mut doc = Doc::default();
-    let mut refs_at = 0;
+    let mut section_blocks: Vec<(Option<String>, Vec<Block>)> = Vec::new();
+    let mut refs_slot = None;
     for section in sections {
         match section {
             Section::Chapter(file, path) => match fs::read_to_string(path) {
                 Ok(md) => {
+                    chapter_hashes.insert(file.clone(), sha256_hex(md.as_bytes()));
                     let (blocks, notes) = chapter(&md, &file, root, &mut bib, media, sup, problems);
                     warnings.extend(notes.into_iter().map(|note| format!("{file}：{note}")));
-                    doc.blocks.extend(blocks);
+                    section_blocks.push((Some(file), blocks));
                 }
                 Err(_) => problems.push(Problem::new(&file, 0, "layout", "读不了章节 Markdown。")),
             }
-            Section::Toc => doc.blocks.push(Block::Toc { title: None }),
-            Section::References => refs_at = doc.blocks.len(),
+            Section::Toc => section_blocks.push((None, vec![Block::Toc { title: None }])),
+            Section::References => {
+                refs_slot = Some(section_blocks.len());
+                section_blocks.push((Some(REFERENCES.into()), Vec::new()));
+            }
         }
     }
     let citations = bib.count;
     let (references, notices) = bib.finish(&mut warnings);
-    doc.blocks.splice(refs_at..refs_at, references);
-    Manuscript { doc, title, fields, citations, notices, warnings }
+    if let Some(slot) = refs_slot {
+        section_blocks[slot].1 = references;
+    } else if !references.is_empty() {
+        section_blocks.push((Some(REFERENCES.into()), references));
+    }
+    let mut doc = Doc::default();
+    for (_, blocks) in &section_blocks {
+        doc.blocks.extend(blocks.iter().cloned());
+    }
+    Manuscript {
+        doc, sections: section_blocks, title, fields, format_notes, chapter_hashes,
+        citations, notices, warnings,
+    }
 }
 
 enum Replacement {

@@ -199,12 +199,74 @@ fn report_typeset_returns_new_file_or_all_problems() {
 }
 
 #[test]
+fn report_readback_tool_handles_edited_locked_and_continuation() {
+    let (_dir, state) = fixture("pith-report-readback", Mode::Off);
+    let dir = crate::reports::tests::example_report(&state.studio());
+    fs::write(dir.join("01.md"), "# 抽样\n\n第一段原话。\n\n第二段原话。").unwrap();
+    let ctx = context(&state);
+
+    let out = call("pith_report_typeset", &json!({"folder":"Reports/抽样报告", "template":"测试模板"}), &ctx).unwrap();
+    let v1_path = state.studio().root.join(out.data["path"].as_str().unwrap());
+
+    // 放锁文件：排版返回 locked，读回照常读
+    let lock = dir.join("~$报告-v1.docx");
+    fs::write(&lock, b"lock").unwrap();
+    let locked = call("pith_report_typeset", &json!({"folder":"抽样报告", "template":"测试模板"}), &ctx).unwrap_err();
+    assert_eq!(locked.kind, "locked");
+    assert_eq!(locked.message, "先在 Word 里保存并关掉 v1。");
+    let rb_locked = call("pith_report_readback", &json!({"folder":"抽样报告"}), &ctx).unwrap();
+    assert_eq!(rb_locked.data["same_content"], true);
+    fs::remove_file(&lock).unwrap();
+
+    // 站主改两段字
+    let bytes = fs::read(&v1_path).unwrap();
+    let doc = engine_word::Document::open(&bytes).unwrap();
+    let reading = doc.read(&engine_word::read::ReadOptions::ALL).unwrap();
+    let p1 = reading.paras.iter().find(|p| p.plain == "第一段原话。").unwrap().para;
+    let p2 = reading.paras.iter().find(|p| p.plain == "第二段原话。").unwrap().para;
+    let edited = engine_word::edit::apply(&doc, &[
+        engine_word::edit::Edit {
+            place: engine_word::edit::In::Body, note: None, id: None, section: None, kind: None,
+            para: p1, starts_with: "第一段".into(), text: "第一段新话。".into(),
+        },
+        engine_word::edit::Edit {
+            place: engine_word::edit::In::Body, note: None, id: None, section: None, kind: None,
+            para: p2, starts_with: "第二段".into(), text: "第二段新话。".into(),
+        },
+    ]).unwrap().bytes;
+    fs::write(&v1_path, &edited).unwrap();
+
+    // 排版退回 edited
+    let err = call("pith_report_typeset", &json!({"folder":"抽样报告", "template":"测试模板"}), &ctx).unwrap_err();
+    assert_eq!(err.kind, "edited");
+    assert_eq!(err.message, "v1 站主改过，先读回。");
+    assert!(err.hint.contains("pith_report_readback"));
+
+    // 读回 + limit/after 续取
+    let page1 = call("pith_report_readback", &json!({"folder":"抽样报告", "limit": 1}), &ctx).unwrap();
+    assert_eq!(page1.data["same_content"], false);
+    assert_eq!(page1.data["truncated"], true);
+    assert_eq!(page1.data["text"].as_array().unwrap().len(), 1);
+    assert_eq!(page1.data["text"][0]["chapter"], "01.md");
+    let next = page1.data["next"][0].clone();
+    let page2 = call("pith_report_readback", &json!({"folder":"抽样报告", "limit": 1, "after": next}), &ctx).unwrap();
+    assert_eq!(page2.data["truncated"], false);
+    assert_eq!(page2.data["text"].as_array().unwrap().len(), 1);
+    assert_eq!(page2.data["text"][0]["chapter"], "01.md");
+
+    // 读回后再次排版放行，出 v2
+    let v2 = call("pith_report_typeset", &json!({"folder":"抽样报告", "template":"测试模板"}), &ctx).unwrap();
+    assert_eq!(v2.data["version"], 2);
+}
+
+#[test]
 fn report_templates_tools_list_derive_and_reject_native_skill_writes() {
     let (_dir, state) = fixture("pith-report-templates", Mode::Off);
     let studio = state.studio();
     let ctx = context(&state);
     let listed = call("pith_report_templates", &json!({}), &ctx).unwrap();
-    assert!(listed.text.contains("| 毕业论文 | 原生 | 1 |"));
+    let native = pith_word::report::templates::NATIVE[0].2;
+    assert!(listed.text.contains(&format!("| 毕业论文 | 原生 | {native} |")), "{}", listed.text);
     assert_eq!(listed.data["templates"].as_array().unwrap().len(), 2);
     let source = studio.projects().join("论文.dotx");
     fs::copy(studio.skills().join("pith-thesis/毕业论文.dotx"), &source).unwrap();

@@ -2,7 +2,7 @@
   "name": "pith_report_typeset",
   "title": "排版报告",
   "description": "章节稿写齐、已选好 Word 模板时，检查报告并排出一个新的 Word 版本。",
-  "details": "稿件放在 Studio/Reports/<报告名>/，一章一个 Markdown。可在大纲.md 的 YAML 头用 title 或「题目」指定标题，正文用 [章名](01-绪论.md) 指定章节顺序，用单独的列表项「目录」插入目录；没有章节链接时按文件名自然排序。参考文献.md 每条以 [@key] 开头，可用段落或列表；正文写 [@key]、[@a; @b] 或 [@key, 12]。参考文献可链接到大纲中指定的位置，否则放在文末。图片放 images/，用单独一段 ![图题](images/a.png)，支持 PNG、JPEG、GIF。模板从 Studio/Skills 的技能文件夹中按 .dotx 文件名查找，template 传不带扩展名的模板名。有问题时一次交回全部文件、行号和原因。用已有模板排版，不自行设计样式，不改 Markdown，不覆盖旧版。",
+  "details": "稿件放在 Studio/Reports/<报告名>/，一章一个 Markdown。可在大纲.md 的 YAML 头用 title 或「题目」指定标题、用「格式」列表写本篇样式级或单段格式备注，正文用 [章名](01-绪论.md) 指定章节顺序，用单独的列表项「目录」插入目录；没有章节链接时按文件名自然排序。参考文献.md 每条以 [@key] 开头，可用段落或列表；正文写 [@key]、[@a; @b] 或 [@key, 12]。参考文献可链接到大纲中指定的位置，否则放在文末。图片放 images/，用单独一段 ![图题](images/a.png)，支持 PNG、JPEG、GIF。模板从 Studio/Skills 的技能文件夹中按 .dotx 文件名查找，template 传不带扩展名的模板名。排版前会核对最新一版是否被站主改过或正在 Word 中打开；改过则退回并提示先调 pith_report_readback。有问题时一次交回全部文件、行号和原因。用已有模板排版，不自行设计样式，不改 Markdown，不覆盖旧版。",
   "params": {
     "type": "object",
     "properties": {
@@ -28,6 +28,8 @@
   },
   "errors": [
     { "kind": "invalid_args", "message": "工具参数不合规。", "hint": "请核对报告文件夹和模板名。", "retry": true },
+    { "kind": "edited", "message": "最新一版站主改过，先读回。", "hint": "请先调 pith_report_readback 读回站主改动、写回对应章节 Markdown，再重新排版。", "retry": true },
+    { "kind": "locked", "message": "Word 正开着最新一版。", "hint": "请先在 Word 里保存并关掉该版本后再排版。", "retry": true },
     { "kind": "report_problems", "message": "报告未通过排版检查。", "hint": "请查阅 details.problems，修正后再排版。", "retry": true },
     { "kind": "not_found", "message": "找不到报告文件夹。", "hint": "请核对 Studio/Reports 下的文件夹名。", "retry": true },
     { "kind": "failed", "message": "排版报告失败。", "hint": "请检查 Studio 是否可写。", "retry": false }

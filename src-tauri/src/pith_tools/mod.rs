@@ -113,6 +113,11 @@ const IMPLEMENTED: &[(&str, &str, Handler)] = &[
         reports::typeset,
     ),
     (
+        "pith_report_readback",
+        include_str!("specs/pith_report_readback.json"),
+        reports::readback,
+    ),
+    (
         "pith_report_templates",
         include_str!("specs/pith_report_templates.json"),
         reports::templates,
@@ -273,6 +278,8 @@ enum Failure {
     Invalid(String),
     Missing,
     Rejected(String),
+    Edited(String),
+    Locked(String),
     ReportProblems(Vec<crate::reports::Problem>),
     Failed(String),
 }
@@ -329,6 +336,8 @@ pub(crate) fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, ToolE
             Failure::Invalid(detail) => ("invalid_args", Some(detail), None),
             Failure::Missing => ("not_found", None, None),
             Failure::Rejected(reason) => ("rejected", Some(reason), None),
+            Failure::Edited(reason) => ("edited", Some(reason), None),
+            Failure::Locked(reason) => ("locked", Some(reason), None),
             Failure::ReportProblems(problems) => ("report_problems", None, Some(serde_json::json!({ "problems": problems }))),
             Failure::Failed(reason) => {
                 eprintln!("{name} 执行失败：{reason}");
@@ -342,7 +351,7 @@ pub(crate) fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Out, ToolE
             .expect("工具错误已声明");
         ToolError {
             kind: kind.into(),
-            message: if kind == "rejected" {
+            message: if matches!(kind, "rejected" | "edited" | "locked") {
                 detail.clone().unwrap_or_else(|| declared.message.clone())
             } else {
                 declared.message.clone()

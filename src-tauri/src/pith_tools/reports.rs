@@ -2,7 +2,7 @@ use engine_word::Cancel;
 use serde_json::{Value, json};
 
 use super::{Ctx, Failure, Out};
-use crate::reports::{self, Rejected};
+use crate::reports::{self, Rejected, readback::ReadbackArgs};
 
 pub(super) fn typeset(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
     let folder = args["folder"].as_str().unwrap_or_default();
@@ -11,10 +11,33 @@ pub(super) fn typeset(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
         .map_err(|error| match error {
             Rejected::Invalid => Failure::Invalid("报告文件夹或模板名不合规".into()),
             Rejected::Missing => Failure::Missing,
+            Rejected::Edited(v) => Failure::Edited(format!("v{v} 站主改过，先读回。")),
+            Rejected::Locked(v) => Failure::Locked(format!("先在 Word 里保存并关掉 v{v}。")),
+            Rejected::Refused(message) => Failure::Rejected(message),
             Rejected::Problems(problems) => Failure::ReportProblems(problems),
             Rejected::Failed(message) => Failure::Failed(message),
         })?;
     Ok(Out { text: format!("已排版，存为 {}。", result.path), data: json!(result) })
+}
+
+pub(super) fn readback(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {
+    let folder = args["folder"].as_str().unwrap_or_default();
+    let req = ReadbackArgs {
+        version: args.get("version").and_then(Value::as_u64),
+        limit: args.get("limit").and_then(Value::as_u64).map(|n| n as usize),
+        after: args.get("after").filter(|v| !v.is_null()).cloned(),
+    };
+    let out = reports::readback::run(&ctx.state.studio(), folder, &req, &Cancel::new())
+        .map_err(|error| match error {
+            Rejected::Invalid => Failure::Invalid("报告文件夹或读回参数不合规".into()),
+            Rejected::Missing => Failure::Missing,
+            Rejected::Refused(message) => Failure::Rejected(message),
+            Rejected::Edited(v) => Failure::Rejected(format!("v{v} 站主改过。")),
+            Rejected::Locked(v) => Failure::Rejected(format!("Word 正开着 v{v}。")),
+            Rejected::Problems(_) => Failure::Failed("读回出错。".into()),
+            Rejected::Failed(message) => Failure::Failed(message),
+        })?;
+    Ok(Out { text: out.text, data: out.data })
 }
 
 pub(super) fn templates(args: &Value, ctx: &Ctx<'_>) -> Result<Out, Failure> {

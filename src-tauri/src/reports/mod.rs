@@ -1,6 +1,9 @@
-//! 按章排版报告，Word 每次另存一版。
+//! 按章排版报告，Word 每次另存一版；排版后留底并记指纹，支持读回站主改动。
 mod cite;
 mod layout;
+pub(crate) mod readback;
+mod record;
+mod style_notes;
 pub(crate) mod templates;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -39,6 +42,9 @@ pub(crate) struct Problem {
 pub(crate) enum Rejected {
     Invalid,
     Missing,
+    Edited(u64),
+    Locked(u64),
+    Refused(String),
     Problems(Vec<Problem>),
     Failed(String),
 }
@@ -80,20 +86,30 @@ fn typeset_with_versions(
     if template.trim().is_empty() || matches!(template, "." | "..") || template.contains(['/', '\\', '\0']) {
         return Err(Rejected::Invalid);
     }
+    record::check_before_typeset(&dir, name, cancel)?;
 
     templates::ensure_native(studio).map_err(Rejected::Failed)?;
     let template_name = template;
     let mut problems = Vec::new();
-    let template = templates::load(studio, template).map_err(|message| {
+    let raw_template = templates::load(studio, template).map_err(|message| {
         problems.push(Problem::new("", 0, "template", message));
     }).ok();
-    let props = template.as_deref().map(templates::template_props).unwrap_or_default();
-    let mut options = create::Options { template, ..Default::default() };
+    let props = raw_template.as_deref().map(templates::template_props).unwrap_or_default();
+    let mut options = create::Options { template: raw_template.clone(), ..Default::default() };
     let root = dir.canonicalize().map_err(|_| Rejected::Failed("读不了报告文件夹。".into()))?;
-    let layout::Manuscript { mut doc, title, fields, citations, mut notices, mut warnings } =
-        layout::manuscript(&root, name, &props, &mut options.media, &mut problems);
-    if props.get("PithTitle").is_none_or(|value| value != "no") {
+    let layout::Manuscript {
+        mut doc, sections, title, fields, format_notes, chapter_hashes,
+        citations, mut notices, mut warnings,
+    } = layout::manuscript(&root, name, &props, &mut options.media, &mut problems);
+    let has_title = props.get("PithTitle").is_none_or(|value| value != "no");
+    if has_title {
         doc.title = title;
+    }
+
+    if let Some(tpl) = raw_template.as_deref()
+        && !format_notes.is_empty()
+    {
+        options.template = Some(style_notes::apply_styles(tpl, &format_notes, &mut problems, cancel)?);
     }
 
     if cancel.is_cancelled() {
@@ -128,7 +144,8 @@ fn typeset_with_versions(
     };
     let mut bytes = created.bytes;
     let mut paragraphs = created.paragraphs;
-    if let Some(template) = options.template.as_deref().filter(|bytes| has_front(bytes)) {
+    let mut front_paras = 0usize;
+    if let Some(template) = raw_template.as_deref().filter(|bytes| has_front(bytes)) {
         let failed = |e: Error| Rejected::Failed(format!("填不了前置页：{e}"));
         let template_doc = Document::open(template).map_err(failed)?;
         let values = fields.into_iter().filter(|(_, value)| !value.trim().is_empty())
@@ -151,13 +168,60 @@ fn typeset_with_versions(
         } else {
             template
         };
+        front_paras = Document::open(front)
+            .and_then(|doc| doc.read(&ReadOptions::ALL))
+            .map_err(failed)?
+            .total;
         bytes = prepend_front(&bytes, front).map_err(Rejected::Failed)?;
         paragraphs = Document::open(&bytes).and_then(|doc| doc.read(&ReadOptions::ALL)).map_err(failed)?.total;
     }
+
+    if !format_notes.is_empty() {
+        bytes = style_notes::apply_paragraphs(&bytes, &format_notes, &mut notices, cancel)?;
+    }
+
+    // 页眉页脚的域先算好：Word 打开不问、原样存一遍内容不变（`pith_word::report::fields`）
+    let title = (has_title && !doc.title.is_empty()).then_some(doc.title.as_str());
+    bytes = pith_word::report::fields::settle(&bytes, title).map_err(Rejected::Failed)?;
+
+    let chapter_ranges = compute_chapter_ranges(
+        front_paras,
+        usize::from(has_title && !doc.title.is_empty()),
+        &sections,
+        &options,
+        cancel,
+    )?;
+
+    let final_doc = Document::open(&bytes)
+        .map_err(|e| Rejected::Failed(format!("核对生成的 Word 失败：{e}")))?;
+    let fingerprint = engine_word::readback::fingerprint(&final_doc, cancel)
+        .map_err(|_| {
+            if cancel.is_cancelled() {
+                Rejected::Failed("排版已取消。".into())
+            } else {
+                Rejected::Failed("算不出报告内容指纹。".into())
+            }
+        })?
+        .value;
+
     if let Some((base, old, current)) = templates::newer_base(&props, natives) {
         notices.push(format!("{template_name} 派生自 {base} 第 {old} 版，原生已到第 {current} 版"));
     }
     let (version, filename) = save(&dir, name, &bytes, cancel)?;
+    let entry = record::VersionRecord {
+        version,
+        file: filename.clone(),
+        sha256: record::sha256_hex(&bytes),
+        fingerprint,
+        template: template_name.to_string(),
+        base: props.get("PithBase").cloned(),
+        base_version: props.get("PithBaseVersion").and_then(|v| v.parse().ok()),
+        chapters: chapter_hashes,
+        chapter_ranges,
+        typeset_at: crate::text::now_iso(),
+        read_back: None,
+    };
+    record::save_version(&dir, &filename, &bytes, entry)?;
     Ok(Typeset {
         path: format!("Reports/{name}/{filename}"),
         version,
@@ -168,6 +232,46 @@ fn typeset_with_versions(
         notices,
         warnings,
     })
+}
+
+fn compute_chapter_ranges(
+    front_paras: usize,
+    title_paras: usize,
+    sections: &[(Option<String>, Vec<engine_word::neutral::Block>)],
+    options: &create::Options,
+    cancel: &Cancel,
+) -> Result<Vec<record::ChapterRange>, Rejected> {
+    let mut cursor = front_paras + title_paras;
+    let mut ranges = Vec::new();
+    for (file, blocks) in sections {
+        if cancel.is_cancelled() {
+            return Err(Rejected::Failed("排版已取消。".into()));
+        }
+        if blocks.is_empty() {
+            continue;
+        }
+        let part = Doc { blocks: blocks.clone(), ..Default::default() };
+        let count = create::docx_cancellable(&part, options, cancel)
+            .map_err(|_| {
+                if cancel.is_cancelled() {
+                    Rejected::Failed("排版已取消。".into())
+                } else {
+                    Rejected::Failed("算不出各章段落范围。".into())
+                }
+            })?
+            .paragraphs;
+        if let Some(file) = file
+            && count > 0
+        {
+            ranges.push(record::ChapterRange {
+                file: file.clone(),
+                start: cursor + 1,
+                end: cursor + count,
+            });
+        }
+        cursor += count;
+    }
+    Ok(ranges)
 }
 
 fn newest(dir: &Path, name: &str) -> std::io::Result<Option<(u64, PathBuf)>> {
