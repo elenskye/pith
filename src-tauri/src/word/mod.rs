@@ -493,15 +493,15 @@ mod tests {
     }
 
     /// 真实论文里的 Zotero 引文换成 Pith 引文（Word 外），用真实的排版器（Node 里跑 src/cite），逐处与 Zotero 原来显示的比；
-    /// 再切换成 APA 刷新一次，两份结果都独立核对。只打印聚合数字与前几处不同；输出写到 `local/real-thesis/out/`。默认忽略：
+    /// 再切换成 APA 刷新一次，两份结果都独立核对。只打印聚合数字与前几处不同；输出写到 `local/samples/real-thesis/out/`。默认忽略：
     /// `ZOTERO_COPY_DIR=~/ResearchLab-test/zotero-copy cargo test -p pith real_thesis_zotero -- --ignored --nocapture`
-    /// （论文默认 `local/real-thesis/src/毕业论文_终稿.docx`，可用 `PITH_THESIS=<路径>` 换）
+    /// （论文默认 `local/samples/real-thesis/src/毕业论文_终稿.docx`，可用 `PITH_THESIS=<路径>` 换）
     #[test]
     #[ignore]
     fn real_thesis_zotero() {
         use pith_word::cite::node::NodeRender;
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let thesis = std::env::var("PITH_THESIS").map(PathBuf::from).unwrap_or_else(|_| repo.join("local/real-thesis/src/毕业论文_终稿.docx"));
+        let thesis = std::env::var("PITH_THESIS").map(PathBuf::from).unwrap_or_else(|_| repo.join("local/samples/real-thesis/src/毕业论文_终稿.docx"));
         let dir = db::tests::temp_dir("word-real-thesis");
         let data = dir.join("data");
         let c = import_into(&data);
@@ -561,7 +561,7 @@ mod tests {
         let lib2 = |uids: &BTreeSet<String>| csl::items_csl(&c, uids);
         let v = check::verify(&r.bytes, &lib2, &render).unwrap();
         assert!(v.ok, "{:?}", v.problems);
-        let out_dir = repo.join("local/real-thesis/out");
+        let out_dir = repo.join("local/samples/real-thesis/out");
         let stem = thesis.file_stem().unwrap().to_string_lossy().to_string();
         std::fs::write(out_dir.join(format!("{stem}-pith.docx")), &r.bytes).unwrap();
         // 切换成 APA

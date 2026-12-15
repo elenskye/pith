@@ -597,12 +597,12 @@ fn outlines_carry_summaries_under_the_parent_of_their_range() {
     assert_eq!(nodes, ["根", "甲", "乙", "丙", "小结", "总结"]);
 }
 
-/// 站主的真图（`local/xmind/`，不进 Git）：导入再导出，每个文件逐字节一样。手动跑：
+/// 站主的真图（`local/samples/xmind/`，不进 Git）：导入再导出，每个文件逐字节一样。手动跑：
 /// `cargo test --lib maps::tests::real_xmind_round_trip -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn real_xmind_round_trip() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../local/xmind");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../local/samples/xmind");
     let (_tmp, data, studio) = setup("maps-real-xmind");
     let mut files: Vec<PathBuf> = fs::read_dir(&dir)
         .unwrap()

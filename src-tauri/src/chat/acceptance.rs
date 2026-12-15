@@ -5,8 +5,8 @@
 //! 打包版设 `PITH_DATA_DIR` 指过去就能在 App 里看这些对话。
 //!
 //! ```bash
-//! PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹> PITH_API_KEY_FILE=<名字=密钥 的文件> PITH_ACCEPT_DIR=local/acceptance-1.1.0/data \
-//! PITH_BOOK_EN=local/wealth-of-nations/en-penguin-skinner.epub PITH_BOOK_ZH=local/wealth-of-nations/zh-yang-jingnian-2011.epub \
+//! PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹> PITH_API_KEY_FILE=<名字=密钥 的文件> PITH_ACCEPT_DIR=local/runs/1.1.0/data \
+//! PITH_BOOK_EN=local/samples/books/en-penguin-skinner.epub PITH_BOOK_ZH=local/samples/books/zh-yang-jingnian-2011.epub \
 //! PITH_ROUNDS=anthropic,openai,deepseek,google,chapter,followup [PITH_VERTEX_PROJECT=<项目 ID>] cargo test -p pith real_chat_acceptance -- --ignored --nocapture
 //! ```
 //! 每一轮打印：模型、怎么结束的、状态行、花了多少（含缓存命中）、引用编号对上了几个、回答。整个目录的账本超过 $20 就不发（网关的月上限）。
@@ -329,7 +329,7 @@ fn check_marks(state: &AppState, cites: &[cite::Cite]) -> (usize, usize) {
 }
 
 /// ```bash
-/// PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹> PITH_API_KEY_FILE=<名字=密钥 的文件> PITH_ACCEPT_DIR=local/acceptance-1.2.0/data \
+/// PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹> PITH_API_KEY_FILE=<名字=密钥 的文件> PITH_ACCEPT_DIR=local/runs/1.2.0/data \
 /// ZOTERO_COPY_DIR=~/ResearchLab-test/zotero-copy PITH_EXTRA_PDFS=<扫描件,扫描件> \
 /// PITH_ROUNDS=zh_trust,zh_follow,… cargo test -p pith real_pdf_acceptance -- --ignored --nocapture
 /// ```

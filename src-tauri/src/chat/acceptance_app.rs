@@ -11,8 +11,8 @@
 //! # 模拟模型，全部场景
 //! PITH_ACCEPT_DIR=<系统临时目录下新建的>/data cargo test -p pith --lib real_app_acceptance -- --ignored --nocapture
 //! # 真跑，一次一个场景（密钥文件只放 anthropic= 一行）
-//! PITH_REAL_MODEL=1 PITH_API_KEY_FILE=<KEYS> PITH_ACCEPT_DIR=local/acceptance-2.0.0-18/data PITH_SCENES=intake \
-//! PITH_INTAKE_FILES=local/import-1.3.0/资料 cargo test -p pith --lib real_app_acceptance -- --ignored --nocapture
+//! PITH_REAL_MODEL=1 PITH_API_KEY_FILE=<KEYS> PITH_ACCEPT_DIR=local/runs/2.0.0-18/data PITH_SCENES=intake \
+//! PITH_INTAKE_FILES=local/samples/intake/资料 cargo test -p pith --lib real_app_acceptance -- --ignored --nocapture
 //! ```
 //!
 //! 其他环境变量：`PITH_ACCEPT_BUDGET`（这个数据目录的月上限，默认 18 美元）、`PITH_TURN_SECS`（一回最多等几秒，

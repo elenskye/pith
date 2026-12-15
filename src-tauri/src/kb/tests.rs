@@ -247,7 +247,7 @@ fn a_mutex_connection_is_a_db_too() {
 
 /// 真实的两本《国富论》、真实的本机向量模型，走 App 自己的路（默认忽略；不联网、不花钱，没在跑会经 llmctl.sh 启动向量服务，跑完不停）：
 /// 解析两本 EPUB → 迁进知识库成段落块 → 补向量 → 只用长度和锚点对齐 vs 加上语义相似度对齐，打印聚合数字（不打印书里的文字）。
-/// `PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹> PITH_BOOK_EN=local/wealth-of-nations/en-penguin-skinner.epub PITH_BOOK_ZH=local/wealth-of-nations/zh-yang-jingnian-2011.epub cargo test -p pith real_alignment -- --ignored --nocapture`
+/// `PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹> PITH_BOOK_EN=local/samples/books/en-penguin-skinner.epub PITH_BOOK_ZH=local/samples/books/zh-yang-jingnian-2011.epub cargo test -p pith real_alignment -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn real_alignment() {

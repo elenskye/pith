@@ -181,12 +181,12 @@ fn real_copy_pdfs() {
 }
 
 
-/// 1.3.0 验收里两份 Notion 导出的新闻（`local/import-1.3.0`，只读）：每页是整行的文字页、不用识别。手动跑：
+/// 1.3.0 验收里两份 Notion 导出的新闻（`local/samples/intake`，只读）：每页是整行的文字页、不用识别。手动跑：
 /// `cargo test -p pith -- --ignored real_notion_pdfs --nocapture`
 #[test]
 #[ignore]
 fn real_notion_pdfs() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../local/import-1.3.0/资料/新闻");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../local/samples/intake/资料/新闻");
     let mut seen = 0;
     for e in std::fs::read_dir(&dir).unwrap().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -580,7 +580,7 @@ fn a_scan_read_before_planting_is_planted_as_a_scan() {
 
 /// 真扫描件（1.2.1 验收那份，只读打开）：扫描页上每一块亮几个框
 /// ```bash
-/// PITH_SCAN_DIR=local/acceptance-1.2.1/data PITH_SCAN_ATTACHMENT=39 PITH_SCAN_PAGES=11,12 cargo test -p pith real_scan_marks -- --ignored --nocapture
+/// PITH_SCAN_DIR=local/samples/scan PITH_SCAN_ATTACHMENT=39 PITH_SCAN_PAGES=11,12 cargo test -p pith real_scan_marks -- --ignored --nocapture
 /// ```
 #[test]
 #[ignore]

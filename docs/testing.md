@@ -28,7 +28,7 @@ Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类，在 `sr
 
 ## `?mock` 和无头浏览器
 
-- `pnpm dev` → http://localhost:1430/?mock，假后端在 `src/dev/`，新增 Rust 命令时同步 `mockIpc.ts`；1430 被占用 `.claude/launch.json` 的 `web-mock-alt`（1432）。调阅读器：PDF 放 `local/`，`?mock&pdf=/local/<文件名>.pdf`。
+- `pnpm dev` → http://localhost:1430/?mock，假后端在 `src/dev/`，新增 Rust 命令时同步 `mockIpc.ts`；1430 被占用 `.claude/launch.json` 的 `web-mock-alt`（1432）。调阅读器：PDF 放 `local/samples/pdf/`，`?mock&pdf=/local/samples/pdf/<文件名>.pdf`。
 - 读书的页的 mock 是手写的两本小书（`src/dev/mockBook.ts`），文本层的命令结构变了一起改。
 - 无头截图：visual-atelier 的 `playwright-core`，`channel: "chrome"`，驱动 `?mock`；1280 × 800、900 × 560，亮暗各一遍；`reducedMotion: "reduce"` 下用 `document.getAnimations()` 查还在跑的动画。浏览器窗格在后台时截不到图，用无头。
 - **`?mock` 看不出的 bug**：不走 Rust、协议和事务，所以 `convertFileSrc`（资源协议）、事务和级联删除、权限、Tauri 事件、真的文件读写（Studio 里的原件、认回来）都看不出；PDF.js 页面上 Pith 的 `.page` 样式会串味；窗格里拖选不产生选区（要选区用 JS Range + pointerup）。每版末尾要在真窗口里点一遍。
@@ -45,10 +45,10 @@ Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类，在 `sr
 | `import::acceptance_intake::real_intake_acceptance` | 文献入库 |
 | `agent::tests::real_thesis_digest`、`real_agent_extract`、`real_agent_plan`、`real_agent_reapply` | 排版 Agent；按先看发多少、提炼、计划并排版、不花钱复查的顺序 |
 | `word::tests::prepare_e2e_library` | 把 `ZOTERO_COPY_DIR` 的副本导进 `PITH_E2E_DIR`（必须不存在或是空的，不能是正式目录），Word 端到端用 |
-| `maps::tests::real_xmind_round_trip` | 站主的真图（`local/xmind/`，不进 Git，只读）：导入再导出每个文件逐字节一样，每张画布转成 Markdown 再原样交回不变；不要环境变量 |
+| `maps::tests::real_xmind_round_trip` | 站主的真图（`local/samples/xmind/`，不进 Git，只读）：导入再导出每个文件逐字节一样，每张画布转成 Markdown 再原样交回不变；不要环境变量 |
 | `activate::tests::real_activation_time` | 真本机服务下激活的用时；要 `PITH_LOCAL_MODELS=real PITH_LLM_DIR=<LLM 文件夹>` |
 
-共同的环境变量：`PITH_API_KEY_FILE`、`PITH_ACCEPT_DIR`（数据目录，放 `local/acceptance-<版本>/data`，别用正式目录）、`PITH_LOCAL_MODELS=real` 加 `PITH_LLM_DIR=<Studio 的 LLM 文件夹>`（用真本机服务；开发版的 Studio 里 `LLM/` 是空的，不设就是关的）、`ZOTERO_COPY_DIR`（`~/ResearchLab-test/` 的副本）。账本落在 `PITH_ACCEPT_DIR`，超上限拒绝。
+共同的环境变量：`PITH_API_KEY_FILE`、`PITH_ACCEPT_DIR`（数据目录，放 `local/runs/<版本>/data`，别用正式目录）、`PITH_LOCAL_MODELS=real` 加 `PITH_LLM_DIR=<Studio 的 LLM 文件夹>`（用真本机服务；开发版的 Studio 里 `LLM/` 是空的，不设就是关的）、`ZOTERO_COPY_DIR`（`~/ResearchLab-test/` 的副本）。账本落在 `PITH_ACCEPT_DIR`，超上限拒绝。
 
 预算各驱动不一样（以代码为准）：
 

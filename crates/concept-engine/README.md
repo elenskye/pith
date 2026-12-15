@@ -19,7 +19,7 @@ cargo test -p concept-engine
 两本真实 EPUB（默认忽略；书不进 Git，只打印聚合数字）：
 
 ```bash
-PITH_BOOK_EN=local/wealth-of-nations/en-penguin-skinner.epub PITH_BOOK_ZH=local/wealth-of-nations/zh-yang-jingnian-2011.epub cargo test -p concept-engine --test real_books -- --ignored --nocapture
+PITH_BOOK_EN=local/samples/books/en-penguin-skinner.epub PITH_BOOK_ZH=local/samples/books/zh-yang-jingnian-2011.epub cargo test -p concept-engine --test real_books -- --ignored --nocapture
 ```
 
 加 `PITH_EMBED_URL`、`PITH_EMBED_MODEL`（本机 OpenAI 兼容向量服务）再比较语义相似度。

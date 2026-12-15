@@ -1,7 +1,7 @@
 //! 两本真实 EPUB 的解析和全书对齐（默认忽略；书不进 Git，书里的文字不进断言和输出，只打印聚合数字）。
 //!
 //! ```bash
-//! PITH_BOOK_EN=local/wealth-of-nations/en-penguin-skinner.epub PITH_BOOK_ZH=local/wealth-of-nations/zh-yang-jingnian-2011.epub cargo test -p concept-engine --test real_books -- --ignored --nocapture
+//! PITH_BOOK_EN=local/samples/books/en-penguin-skinner.epub PITH_BOOK_ZH=local/samples/books/zh-yang-jingnian-2011.epub cargo test -p concept-engine --test real_books -- --ignored --nocapture
 //! ```
 //! 路径相对于仓库根目录或写绝对路径。
 //!

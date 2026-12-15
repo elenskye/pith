@@ -8,7 +8,7 @@ import { sampleSheet } from "./sample.ts";
 import { applyTopicStyle, fromXmind, htmlToTitle, newSheet, parseSheets, prepareSheet, replaceSheet, sheetIndex, runsToHtml, structureClass, toXmind, topicNumber, type Structure, type XmindSheet } from "./xmind.ts";
 
 test("本地 XMind 每张画布逐字往返", async (t) => {
-  const folder = new URL("../../local/xmind/", import.meta.url);
+  const folder = new URL("../../local/samples/xmind/", import.meta.url);
   if (!existsSync(folder)) {
     t.skip("没有本地 XMind 真图");
     return;

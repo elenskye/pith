@@ -5,7 +5,7 @@
 //! 数据目录 `PITH_ACCEPT_DIR`（测试目录），PDF 从 `PITH_INTAKE_FILES` 那个文件夹往下找。
 //!
 //! ```bash
-//! PITH_API_KEY_FILE=<名字=密钥 的文件> PITH_ACCEPT_DIR=local/acceptance-2.0.0-17/data PITH_INTAKE_FILES=local/import-1.3.0/资料 \
+//! PITH_API_KEY_FILE=<名字=密钥 的文件> PITH_ACCEPT_DIR=local/runs/2.0.0-17/data PITH_INTAKE_FILES=local/samples/intake/资料 \
 //! cargo test -p pith real_intake_acceptance -- --ignored --nocapture
 //! ```
 
