@@ -239,8 +239,8 @@ function Shell() {
 
   // 退出前 Rust 发 app:flush：登记的存盘都跑完再回话
   useEffect(() => {
-    const off = listen("app:flush", () => {
-      void flushAll().then(() => api.appFlushed()).catch(() => {});
+    const off = listen("app:flush", async () => {
+      try { await api.appFlushed(await flushAll()); } catch {}
     });
     return () => void off.then((f) => f()).catch(() => {});
   }, []);

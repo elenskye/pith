@@ -324,43 +324,6 @@ export const defaultOpt = {
   // 节点连线样式是否允许继承祖先的连线样式
   enableInheritAncestorLineStyle: true,
 
-  // 【Select插件】
-  // 多选节点时鼠标移动到边缘时的画布移动偏移量
-  selectTranslateStep: 3,
-  // 多选节点时鼠标移动距边缘多少距离时开始偏移
-  selectTranslateLimit: 20,
-
-  // 【Drag插件】
-  // 是否开启节点自由拖拽
-  enableFreeDrag: false,
-  // 拖拽节点时鼠标移动到画布边缘是否开启画布自动移动
-  autoMoveWhenMouseInEdgeOnDrag: true,
-  // 拖拽多个节点时随鼠标移动的示意矩形的样式配置
-  dragMultiNodeRectConfig: {
-    width: 40,
-    height: 20,
-    fill: 'rgb(94, 200, 248)' // 填充颜色
-  },
-  // 节点拖拽时新位置的示意矩形的填充颜色
-  dragPlaceholderRectFill: 'rgb(94, 200, 248)',
-  // 节点拖拽时新位置的示意连线的样式配置
-  dragPlaceholderLineConfig: {
-    color: 'rgb(94, 200, 248)',
-    width: 2
-  },
-  // 节点拖拽时的透明度配置
-  dragOpacityConfig: {
-    cloneNodeOpacity: 0.5, // 跟随鼠标移动的克隆节点或矩形的透明度
-    beingDragNodeOpacity: 0.3 // 被拖拽节点的透明度
-  },
-  // 拖拽单个节点时会克隆被拖拽节点，如果想修改该克隆节点，那么可以通过该选项提供一个处理函数，函数接收克隆节点对象
-  // 需要注意的是节点对象指的是@svgdotjs/svg.js库的元素对象，所以你需要阅读该库的文档来操作该对象
-  handleDragCloneNode: null,
-  // 即将拖拽完成前调用该函数，函数接收一个对象作为参数：{overlapNodeUid,prevNodeUid,nextNodeUid}，代表拖拽信息，如果要阻止本次拖拽，那么可以返回true，此时node_dragend事件不会再触发。函数可以是异步函数，返回Promise实例
-  beforeDragEnd: null,
-  // 即将开始调整节点前调用该函数，函数接收当前即将被拖拽的节点实例列表作为参数，如果要阻止本次拖拽，那么可以返回true
-  beforeDragStart: null,
-
   // 【Watermark插件】
   // 水印配置
   watermarkConfig: {
@@ -378,20 +341,6 @@ export const defaultOpt = {
   },
 
   // 【Export插件】
-  // 导出png、svg、pdf时的图形内边距，注意是单侧内边距
-  exportPaddingX: 10,
-  exportPaddingY: 10,
-  // 设置导出图片和svg时，针对富文本节点内容，也就是嵌入到svg中的html节点的默认样式覆盖
-  // 如果不覆盖，会发生偏移问题
-  resetCss: `
-    * {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
-    }
-  `,
-  // 导出图片时canvas的缩放倍数，该配置会和window.devicePixelRatio值取最大值
-  minExportImgCanvasScale: 2,
   // 导出png、svg、pdf时在头部和尾部添加自定义内容
   // 可传递一个函数，这个函数可以返回null代表不添加内容，也可以返回如下数据：
   /*
@@ -403,121 +352,19 @@ export const defaultOpt = {
   */
   addContentToHeader: null,
   addContentToFooter: null,
-  // 导出png、svg、pdf时会获取画布上的svg数据进行克隆，然后通过该克隆的元素进行导出，如果你想对该克隆元素做一些处理，比如新增、替换、修改其中的一些元素，那么可以通过该参数传递一个处理函数，接收svg元素对象，处理后，需要返回原svg元素对象。
-  // 需要注意的是svg对象指的是@svgdotjs/svg.js库的元素对象，所以你需要阅读该库的文档来操作该对象
-  handleBeingExportSvg: null,
-  // 导出图片或pdf都是通过canvas将svg绘制出来，再导出，所以如果思维导图特别大，宽高可能会超出canvas支持的上限，所以会进行缩放，这个上限可以通过该参数设置，代表canvas宽和高的最大宽度
-  maxCanvasSize: 16384,
 
   // 【AssociativeLine插件】
-  // 关联线默认文字
-  defaultAssociativeLineText: '关联',
   // 关联线是否始终显示在节点上层
   // false：即创建关联线和激活关联线时处于最顶层，其他情况下处于节点下方
   associativeLineIsAlwaysAboveNode: true,
-  // 默认情况下，新创建的关联线两个端点的位置是根据两个节点中心点的相对位置来计算的，如果你想固定位置，可以通过这个属性来配置
-  // from和to都不传，则都自动计算，如果只传一个，另一个则会自动计算
-  associativeLineInitPointsPosition: {
-    // from和to可选值：left、top、bottom、right
-    from: '', // 关联线起始节点上端点的位置
-    to: '' // 关联线目标节点上端点的位置
-  },
-  // 是否允许调整关联线两个端点的位置
-  enableAdjustAssociativeLinePoints: true,
-  // 关联线连接即将完成时执行，如果要阻止本次连接可以返回true，函数接收一个参数：node（目标节点实例）
-  beforeAssociativeLineConnection: null,
-
-  // 【TouchEvent插件】
-  // 禁止双指缩放，你仍旧可以使用api进行缩放
-  // 需要注册TouchEvent插件后生效
-  disableTouchZoom: false,
-  // 允许最大和最小的缩放值，百分数
-  // 传-1代表不限制
-  minTouchZoomScale: 20,
-  maxTouchZoomScale: -1,
 
   // 【Scrollbar插件】
   // 当注册了滚动条插件（Scrollbar）时，是否将思维导图限制在画布内，isLimitMindMapInCanvas不再起作用
   isLimitMindMapInCanvasWhenHasScrollbar: true,
 
-  // 【Search插件】
-  // 是否仅搜索当前渲染的节点，被收起的节点不会被搜索到
-  isOnlySearchCurrentRenderNodes: false,
-
-  // 【Cooperate插件】
-  // 协同编辑时，节点操作即将更新到其他客户端前的生命周期函数
-  // 函数接收一个对象作为参数：
-  /*
-    {
-      type: createOrUpdate（创建节点或更新节点）、delete（删除节点）
-      data: 1.当type=createOrUpdate时，代表被创建或被更新的节点数据，即将同步到其他客户端，所以你可以修改该数据；2.当type=delete时，代表被删除的节点数据
-    }
-  */
-  beforeCooperateUpdate: null,
-
-  // 【RainbowLines插件】
-  // 彩虹线条配置，需要先注册RainbowLines插件
-  rainbowLinesConfig: {
-    open: false, // 是否开启彩虹线条
-    colorsList: [] // 自定义彩虹线条的颜色列表，如果不设置，会使用默认颜色列表
-    /*
-    [
-      'rgb(255, 213, 73)',
-      'rgb(255, 136, 126)',
-      'rgb(107, 225, 141)',
-      'rgb(151, 171, 255)',
-      'rgb(129, 220, 242)',
-      'rgb(255, 163, 125)',
-      'rgb(152, 132, 234)'
-    ]
-    */
-  },
-
-  // 【Demonstrate插件】
-  // 演示插件配置
-  demonstrateConfig: null,
-
-  // 【Formula插件】
-  // 是否开启在富文本编辑框中直接编辑数学公式
-  enableEditFormulaInRichTextEdit: true,
-  // katex库的字体文件的请求路径。仅当katex的output配置为html时才会请求字体文件。可以通过mindMap.formula.getKatexConfig()方法来获取当前的配置
-  // 字体文件可以从node_modules中找到：katex/dist/fonts/。可以上传到你的服务器或cdn
-  // 最终的字体请求路径为`${katexFontPath}fonts/KaTeX_AMS-Regular.woff2`，可以自行拼接进行测试是否可以访问
-  katexFontPath: 'https://unpkg.com/katex@0.16.11/dist/',
-  // 自定义katex库的输出模式。默认当Chrome内核100以下会使用html方式，否则使用mathml方式，如果你有自己的规则，那么可以传递一个函数，函数返回值为：mathml或html
-  getKatexOutputType: null,
-
   // 【RichText插件】
   // 转换富文本内容，当进入富文本编辑时，可以通过该参数传递一个函数，函数接收文本内容，需要返回你处理后的文本内容
   transformRichTextOnEnterEdit: null,
   // 可以传递一个函数，即将结束富文本编辑前会执行该函数，函数接收richText实例，所以你可以在此时机更新quill文档数据
-  beforeHideRichTextEdit: null,
-
-  // 【OuterFrame】插件
-  outerFramePaddingX: 10,
-  outerFramePaddingY: 10,
-  defaultOuterFrameText: '外框',
-
-  // 【Painter】插件
-  // 是否只格式刷节点手动设置的样式，不考虑节点通过主题的应用的样式
-  onlyPainterNodeCustomStyles: false,
-
-  // 【NodeImgAdjust】插件
-  // 拦截节点图片的删除，点击节点图片上的删除按钮删除图片前会调用该函数，如果函数返回true则取消删除
-  beforeDeleteNodeImg: null,
-  // 删除和调整两个按钮的大小
-  imgResizeBtnSize: 25,
-  // 最小允许缩放的尺寸，请传入>=0的数字
-  minImgResizeWidth: 50,
-  minImgResizeHeight: 50,
-  // 最大允许缩放的尺寸依据主题的配置，即主题的imgMaxWidth和imgMaxHeight配置，如果设置为false，那么使用maxImgResizeWidth和maxImgResizeHeight选项
-  maxImgResizeWidthInheritTheme: false,
-  // 最大允许缩放的尺寸，maxImgResizeWidthInheritTheme选项设置为false时生效，不限制最大值可传递Infinity
-  maxImgResizeWidth: Infinity,
-  maxImgResizeHeight: Infinity,
-  // 自定义删除按钮和尺寸调整按钮的内容
-  // 默认为内置图标，你可以传递一个svg字符串，或者其他的html字符串
-  // 整体大小请使用上面的minImgResizeWidth和minImgResizeHeight选项设置
-  customDeleteBtnInnerHTML: '',
-  customResizeBtnInnerHTML: ''
+  beforeHideRichTextEdit: null
 }

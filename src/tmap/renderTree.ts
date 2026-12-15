@@ -6,7 +6,8 @@ import { drawAnnotations, rangeOf } from "./annotations";
 import { ease, fitView, reveal } from "./camera";
 import type { MapEditor } from "./editor";
 import { avoid } from "./gestures";
-import { balanceSides } from "./layout";
+import { balanceSides, type Side } from "./layout";
+import { inkOn } from "./ops";
 import { escapeHtml, topicNumber, type Line, type Marker, type Point, type Structure, type Swatch, type Topic } from "./xmind";
 
 const layouts: Record<Structure, Layout> = {
@@ -99,6 +100,7 @@ export function buildRenderTree(editor: MapEditor): RenderTree {
       if (index) refNumbers.add(index);
       else missing.add(source ?? ref);
     }
+    const fillColor = (topic.fill === undefined ? style.fill : swatch(topic.fill)) ?? (underline ? "transparent" : depth === 0 ? editor.look.text : raised);
     const data: RenderData = {
       uid: topic.uid, text: topic.html ?? topic.title.split("\n").map((text) => `<p>${escapeHtml(text) || "<br>"}</p>`).join(""), richText: true, expand: true,
       pithPosition: depth && (detached || editor.tree.free) ? topic.position : undefined, pithDetached: detached, pithUnderline: underline, pithLine: style.line, dir,
@@ -107,10 +109,10 @@ export function buildRenderTree(editor: MapEditor): RenderTree {
       paddingY: n("text-pad-y"), borderRadius: style.shape === "pill" ? -1 : radius,
       borderWidth: style.borderWidth ?? (depth > 0 && !underline ? n("border-width") : 0),
       borderColor: (topic.border === undefined ? style.borderColor : swatch(topic.border)) ?? color ?? pith.border,
-      fillColor: (topic.fill === undefined ? style.fill : swatch(topic.fill)) ?? (underline ? "transparent" : depth === 0 ? editor.look.text : raised),
+      fillColor,
       fontFamily: style.fontFamily ?? defaults.fontFamily, fontSize: style.fontSize ?? defaults.fontSize,
       fontWeight: style.fontWeight ?? defaults.fontWeight, fontStyle: style.fontStyle,
-      color: style.color ?? (depth === 0 && (underline || topic.fill !== undefined) ? editor.look.text : defaults.color),
+      color: style.color ?? (depth === 0 && underline ? editor.look.text : inkOn(fillColor === "none" || fillColor === "transparent" ? "" : hexColor(fillColor), defaults.color, [editor.look.paper.page, editor.look.text])),
       lineColor: (topic.branchColor !== undefined ? color : style.lineColor) ?? color ?? pith.ink, lineWidth: style.lineWidth,
       customTextWidth: topic.width && topic.width > 0 ? topic.width : undefined,
       image: rawImage || undefined, imageSize: rawImage ? { custom: true, width: image?.width || n("image-width"), height: image?.height || n("image-height") } : undefined,
@@ -130,11 +132,8 @@ export function buildRenderTree(editor: MapEditor): RenderTree {
     const children = topic.folded ? [] : topic.attached.map((child, index) => {
       let side: RenderData["dir"];
       if (depth === 0 && editor.structure === "map" && !editor.balanced) {
-        const { rightNumber, variant } = editor.tree;
-        const half = Math.ceil(topic.attached.length / 2);
+        const { rightNumber } = editor.tree;
         if (rightNumber !== undefined) side = index < rightNumber ? "right" : "left";
-        else if (variant === "clockwise") side = index < half ? "right" : "left";
-        else if (variant === "anticlockwise") side = index < half ? "left" : "right";
       }
       return render(child, depth + 1, depth === 0 && editor.palette === "branches" ? index % 5 + 1 : branchColor,
         false, false, topicNumber(topic.numbering, index, number), side);
@@ -333,10 +332,9 @@ export function decorate(editor: MapEditor) {
   });
 }
 
-/** 思维导图此刻右边有几枝；中心主题收着时照原来的 right-number */
-export function rightCount(editor: MapEditor) {
+/** 思维导图此刻各枝在哪边 */
+export function renderedSides(editor: MapEditor) {
   const root = editor.nodes.get(editor.tree.root.uid);
   const branches = root?.children.filter((child) => !child.getData("pithDetached")) ?? [];
-  if (branches.length) return branches.filter((child) => child.dir !== "left").length;
-  return editor.tree.rightNumber ?? Math.ceil(editor.tree.root.attached.length / 2);
+  return new Map<string, Side>(branches.map((child) => [child.uid, child.dir === "left" ? "left" : "right"]));
 }

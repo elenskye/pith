@@ -83,19 +83,18 @@ function arrangeMapSides(layout, root) {
   if (!balance && !align) return
   const kids = root.children
   if (balance && kids.length) {
-    const height = node => Math.max(node.height, node.children.reduce((sum, child) => sum + height(child), 0) +
-      Math.max(0, node.children.length - 1) * layout.getMarginY(node.layerIndex + 1))
-    const sides = balance(kids.map(height), layout.getMarginY(1))
+    kids.forEach(child => measureHorizontal(layout, child))
+    const sides = balance(kids.map(child => child.pithSpan), layout.getMarginY(1))
     kids.forEach((child, index) => walk(child, null, node => { node.dir = sides[index] }))
   }
   const columns = align && {
-    right: columnsOf(layout, root, 1, node => node.children.filter(child => child.dir !== 'left')),
-    left: columnsOf(layout, root, -1, node => node.children.filter(child => child.dir === 'left'))
+    right: columnsOf(layout, root, 1, node => childrenAuto(node).filter(child => child.dir !== 'left')),
+    left: columnsOf(layout, root, -1, node => childrenAuto(node).filter(child => child.dir === 'left'))
   }
-  walk(root, null, (node, parent, isRoot, layerIndex) => {
+  walk(root, null, (node, parent, isRoot, layerIndex, index, ancestors) => {
     if (isRoot) return
     const sign = node.dir === 'left' ? -1 : 1
-    const edge = columns ? columns[sign < 0 ? 'left' : 'right'][layerIndex - 1]
+    const edge = columns && !positioned(node) && !ancestors.some(positioned) ? columns[sign < 0 ? 'left' : 'right'][layerIndex - 1]
       : parent.left + (sign > 0 ? parent.width : 0) + sign * layout.getMarginX(layerIndex)
     node.left = edge - (sign < 0 ? node.width : 0)
   }, null, true)
@@ -194,13 +193,20 @@ export function layoutPith(layout, kind, callback) {
         place(child, left, firstTop)
         let top = positioned(child) || stackTop === undefined ? child.top + child.height + orgFirstGap : stackTop
         const stack = (parent, depth, origin) => {
-          for (const item of children(parent)) {
+          const summaries = parent.checkHasGeneralization()
+          if (summaries) parent.createGeneralizationNode()
+          for (const [index, item] of children(parent).entries()) {
             place(item, origin + orgIndent * depth, top)
             if (!positioned(item)) top += item.height + orgStackGap
             const previousTop = top
             if (positioned(item)) top = item.top + item.height + orgStackGap
             stack(item, positioned(item) ? 1 : depth + 1, positioned(item) ? item.left : origin)
             if (positioned(item)) top = previousTop
+            if (summaries) for (const summary of parent._generalizationList) {
+              if (summary.range?.[1] !== index) continue
+              const { bottom, generalizationNodeMargin } = layout.getNodeGeneralizationRenderBoundaries(summary, 'v')
+              top = Math.max(top, bottom + generalizationNodeMargin + summary.generalizationNode.height + orgStackGap)
+            }
           }
         }
         stack(child, 1, child.left)

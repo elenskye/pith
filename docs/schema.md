@@ -52,9 +52,9 @@
 
 ### 导图正本
 
-- `content.json`：XMind 的 sheet 数组（一张画布一项，`rootTopic` → `children.attached` / `detached` / `summary`），和 `.xmind` 包里的同一份。导入时一字不改；Pith 写过以后是一行紧凑的写法（空白不留），认不得的字段、键的顺序、重复键、数字和带转义字符串的原样写法都留着，改一处只动那一处（`maps/ojson.rs`）。存、导入、Agent 写之前查结构：每张画布有中心主题；主题是对象、`id` 非空且画布内不重复；`children` 各组是数组；概要的 `topicId` 指得到主题；主题最深 200 层。
+- `content.json`：XMind 的 sheet 数组（一张画布一项，`rootTopic` → `children.attached` / `detached` / `summary`），和 `.xmind` 包里的同一份。导入时一字不改；Pith 写过以后是一行紧凑的写法（空白不留），认不得的字段、键的顺序、重复键、数字和带转义字符串的原样写法都留着，改一处只动那一处（`maps/ojson.rs`）。存、导入、Agent 写之前查结构：每张画布有中心主题；主题是对象、`id` 非空且画布内不重复；`children` 是对象，`attached`、`detached`、`summary` 必须是主题数组，其他键的数组也按主题检查，其余值原样保留；概要的 `topicId` 指得到主题；主题最深 200 层。
 - 图片在 `resources/`：Pith 插的按内容 SHA-256 前 10 字节（20 位十六进制）起名，同一张图只存一份；导入的照包里的相对路径，可带子文件夹。正本里写 `xap:resources/…`。从 `.xmind` 导入的另带着包里别的文件（`metadata.json`、`manifest.json`、`content.xml`、`Thumbnails/`、认不得的），导出时原样装回。
-- 样式值（`style.properties`）一律写字符串，字号、边框粗细、线宽带 `pt`（照真 XMind 文件）；读时数字、字符串都认。
+- 样式值（`style.properties`）一律写字符串，数字字号、边框粗细、线宽存为带 `pt` 的字符串，数字字重存为无单位的字符串；读时数字、字符串都认。
 - 画布选项用 XMind 自己的字段：
   - 分支自由布局：sheet 的 `topicPositioning`（`free` / `fixed`）；旧的 `pith.free` 照认，改了换成它。
   - 主题层叠：sheet 的 `topicOverlapping: "overlap"`，没有这个键就是不层叠；只在分支自由布局开着时有用。
@@ -101,6 +101,7 @@
 - 字段来源 `field_sources.source` 优先级：站主（`user`）> 查到的 = 导入的 > 模型 > PDF 属性；没记来源但有值的当导入的。站主清空的字段也留一行 `user`（值空），谁都不再填。⌘Z 不记 `field_sources`、`import_queue`、`library_watch`。
 - 原文层：只有一层，`knowledge_bases` 只留一行「原文」，`kb_materials.kb_id` 都指它（`kb::layer::home`）；材料没有暂存、没有「进哪个库」。`passages` 的编号 `AUTOINCREMENT`、永不重用（`kb_fts` 的 rowid、`kb_vecs` 都按它）。同一来源只有一份，`(source_kind, source_ref)` 去重在代码里做，没有外键。`source_kind`：`web_page`、`file`、`attachment`、`concept_text` 等，`source_ref` 指回原来的东西（页 id、`kb_files.id`、附件 id、文本 uid）。原件没了标 `kb_files.missing_at`，材料和段落留着。本机 PDF 的 `kb_files.meta.cut` 记段落切自哪份内容（SHA-256），和 `sha256` 不一样时旧段落不开原文件，等新内容读完重切。`passages.attachment_id` 不挂外键：附件删了块还在、物理页码照给，只是点不回阅读器。`kb_materials.chunking`：0 按空行切，1 引擎切。
 - Studio 索引（`search.db`，`studio_index.rs`）：`studio_files` 一份文件一行，`kind` 是 note / chat / skill / report / map；笔记头部的 `edits`、`as_of`、`supersedes`（多个用换行连起来）提成列；`created` 是建立时间（头部 `created` / `started` / `saved` / `date`，都没有就用文件的修改时间，脉按时间重放用）。`studio_links(path, kind, target)` 记线的原样写法（`wiki` 双链、`cite` 原文编号、`note` 对话写出的笔记），脉现算时才解析成点。`studio_fts` 三个索引栏：题名（笔记连同头部 `answers`）、结论（`## 结论` / `## Conclusion` 下面那节，中英小标题同一栏，`markdown::section_key`；小标题、围栏的认法和笔记校验同一套 `markdown::structure`，缩进超过 3 格的是代码）、正文，权重 8 : 4 : 1，另有不进索引的 `raw`（原样正文，取片段用）。`studio_vecs` 主键 `(path, slot)`：`slot` 是 `claim` 或 `answers`，笔记的 `claim` 一个向量、整组 `answers` 合成一个向量，分开存。报告和导图进这几张表，供脉和激活；`pith_search`、⌘K 只找笔记、对话、技能。
+- 笔记头部 `as_of` 的过期判断只认 `YYYY`、`YYYY-MM`、`YYYY-MM-DD`，年份 1000–9999，月日照历法校验。写坏的按没填处理。见[激活](architecture.md#激活)。
 - 联网网页：同一网址同样内容只存一页（`(final_url, sha256)`）；块 id 就是回答里的 `[W12]`；`web_blocks.key` 是 engine-web 的段落编号，重抓内容变了是新的一页、同一段 `key` 不变。
 - 文本层：重新解析保持 `concept_texts` 的 id、uid 不变，换掉 `units` / `paragraphs`、重算对齐。对齐是派生的：`concept_alignments.algorithm` 比 App 旧就用两份文本重算。`concept_aligned_pairs` 一对多、多对一写成多行。
 - 对话：`messages.parent_id`（0 = 一支的开头，NULL = 老消息按位置接前一条）+ `variant` 表示重答的分支，`conversations.leaf_id` 是正在看的那一支，`history()` 只走这一支。`messages.author` 给站主消息记 `you`，给助手回答记 `pith`。body 是 JSON，加字段不改表。`chat_evidence` 是派生的（回答存下时从 `transcript` 记）；表里是所有支的，「这一支读过的」从这一支的 `transcript` 现扫。压缩（`chat_summaries`）不改原消息，摘要块存下后不再变。

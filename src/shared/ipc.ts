@@ -1373,6 +1373,7 @@ export const api = {
   mapsList: () => invoke<MapInfo[]>("maps_list"),
   mapRead: (name: string) => invoke<MapDoc>("map_read", { name }),
   mapCreate: (name: string, content: string) => invoke<MapDoc>("map_create", { name, content }),
+  mapDuplicate: (from: string, name: string, content: string) => invoke<MapDoc>("map_duplicate", { from, name, content }),
   mapSave: (name: string, content: string, base: string) => invoke<string>("map_save", { name, content, base }),
   mapRename: (name: string, to: string) => invoke<string>("map_rename", { name, to }),
   mapDelete: (name: string) => invoke<void>("map_delete", { name }),
@@ -1469,8 +1470,8 @@ export const api = {
   /** 一段在它那一页上的框（引用的「在阅读器里打开」亮出这一段） */
   kbPassageMarks: (passage: number) => invoke<KbMarks>("kb_passage_marks", { passage }),
   appInfo: () => invoke<AppInfo>("app_info"),
-  /** 收到 app:flush、登记的存盘都跑完后回 Rust：可以退了 */
-  appFlushed: () => invoke<null>("app_flushed"),
+  /** 收到 app:flush 后回报所有存盘是否成功。 */
+  appFlushed: (ok: boolean) => invoke<null>("app_flushed", { ok }),
   /** 网页当前样子的截图（换配色的水面扭曲用）：前 12 字节是宽、高、像素排法（u32 小端），后面是像素；只在 macOS 的 App 里有 */
   appSnapshot: () => invoke<ArrayBuffer>("app_snapshot"),
   revealDataDir: () => invoke<void>("app_reveal_data_dir"),

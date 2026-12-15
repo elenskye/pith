@@ -7,7 +7,7 @@
 //!   余弦和批次无关，几批的分数放在一起排。
 //! - 模拟：模拟向量的余弦（0…1，有共同字词的高），同一个门槛；问题里含「重排失败测试」的当作服务不可用。
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -21,6 +21,7 @@ pub const FLOOR: f32 = 0.05;
 pub const BATCH: usize = 24;
 /// 清单里没写 `documentTokens` / `queryTokens` 时每段、问题最多几个字
 pub const MAX_CHARS: usize = 1500;
+const TIMEOUT: &str = "本机的重排服务来不及回答。";
 
 fn limit(v: Option<i64>, default: usize) -> usize {
     v.and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0).unwrap_or(default)
@@ -28,13 +29,13 @@ fn limit(v: Option<i64>, default: usize) -> usize {
 
 /// 每段一个分数，顺序和 `passages` 一样
 pub fn scores(rt: &LocalModels, model: &ServiceModel, question: &str, passages: &[String]) -> Result<Vec<f32>, String> {
-    scores_within(rt, model, question, passages, Duration::from_secs(120))
+    scores_within(rt, model, question, passages, None)
 }
 
-/// 同上，一次请求最多等 `wait`（激活用：服务卡住不挡发送）
-pub fn scores_within(rt: &LocalModels, model: &ServiceModel, question: &str, passages: &[String], wait: Duration) -> Result<Vec<f32>, String> {
-    if wait.is_zero() {
-        return Err("本机的重排服务来不及回答。".into());
+/// 同上，有截止时间时，各批都用这一个截止时间。
+pub fn scores_within(rt: &LocalModels, model: &ServiceModel, question: &str, passages: &[String], until: Option<Instant>) -> Result<Vec<f32>, String> {
+    if until.is_some_and(|end| Instant::now() >= end) {
+        return Err(TIMEOUT.into());
     }
     if passages.is_empty() {
         return Ok(Vec::new());
@@ -46,13 +47,15 @@ pub fn scores_within(rt: &LocalModels, model: &ServiceModel, question: &str, pas
         let q = normalized(mock_vector(question));
         return Ok(passages.iter().map(|p| dot(&q, &normalized(mock_vector(p))).max(0.0)).collect());
     }
-    let agent = LocalModels::agent(wait);
+    let agent = LocalModels::agent(Duration::from_secs(120));
     let mut out = Vec::with_capacity(passages.len());
     let (batch_size, doc_chars, query_chars) = (limit(model.candidates, BATCH), limit(model.document_tokens, MAX_CHARS), limit(model.query_tokens, MAX_CHARS));
     for batch in passages.chunks(batch_size) {
         let docs: Vec<String> = batch.iter().map(|p| clip(p, doc_chars)).collect();
         let body = json!({ "model": model.key, "query": clip(question, query_chars), "documents": docs, "top_n": docs.len() }).to_string();
-        let mut resp = agent.post(format!("{}/v1/rerank", rt.url(Svc::Rerank))).header("content-type", "application/json").send(body).map_err(|_| "连不上本机的重排服务（127.0.0.1:8082）。".to_string())?;
+        let request = agent.post(format!("{}/v1/rerank", rt.url(Svc::Rerank))).header("content-type", "application/json");
+        let mut resp = LocalModels::request_before(request, until).ok_or(TIMEOUT)?
+            .send(body).map_err(|_| "连不上本机的重排服务（127.0.0.1:8082）。".to_string())?;
         let status = resp.status().as_u16();
         let text = resp.body_mut().read_to_string().unwrap_or_default();
         if status != 200 {

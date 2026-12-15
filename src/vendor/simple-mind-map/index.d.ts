@@ -63,7 +63,7 @@ export interface PithOptions {
   timeOffset: number; timeTop: number; timeGap: number;
   orgGap: number; orgIndent: number; orgFirstGap: number; orgStackGap: number;
   fishSide: number; fishSlope: number; ribIndent: number; detachedX: number; detachedY: number;
-  /** 同级对齐：逻辑图、括号图、思维导图每层起点对齐，组织结构图各列竖排从同一条线开始 */
+  /** 同级对齐：逻辑图、括号图、思维导图每层起点对齐，跳过手动定位的子树；组织结构图各列竖排从同一条线开始 */
   align?: boolean;
   /** 思维导图自动平衡：给各一级分支的高度和枝间距，交回每枝放哪边 */
   balance?: (heights: number[], gap: number) => ("left" | "right")[];

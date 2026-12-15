@@ -233,6 +233,25 @@ pub fn read(studio: &Studio, name: &str) -> Result<MapDoc, ReadError> {
     })
 }
 
+/// 大小写和 Unicode 的别名归到卷上的实际目录项。
+fn actual_name(studio: &Studio, name: &str) -> Result<String, ReadError> {
+    let failed = |e| ReadError::Failed(format!("读不了导图目录：{e}"));
+    let (_, map) = checked(studio, &format!("Maps/{name}"), true)
+        .map_err(failed)?
+        .ok_or(ReadError::Missing)?;
+    for entry in fs::read_dir(dir(studio)).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let spelling = entry.file_name();
+        if (spelling == name
+            || entry.metadata().is_ok_and(|m| m.dev() == map.dev() && m.ino() == map.ino()))
+            && let Ok(actual) = spelling.into_string()
+        {
+            return Ok(actual);
+        }
+    }
+    Err(ReadError::Missing)
+}
+
 fn entry(name: &str, action: &str) -> Result<LogEntry, String> {
     entry_by(name, action, "pith")
 }
@@ -343,9 +362,13 @@ pub fn rename(data: &Path, studio: &Studio, name: &str, new: &str) -> Result<Str
         return Ok(new);
     }
     let _guard = WriteGuard::take(studio)?;
+    let doc = read(studio, &name).map_err(|e| e.to_string())?;
+    let name = actual_name(studio, &doc.name).map_err(|e| e.to_string())?;
+    if new == name {
+        return Ok(new);
+    }
     let from = folder(studio, &name)?;
     let to = dir(studio).join(&new);
-    let doc = read(studio, &name).map_err(|e| e.to_string())?;
     if let Ok(other) = fs::symlink_metadata(&to) {
         let same = name.to_lowercase() == new.to_lowercase()
             && fs::symlink_metadata(&from)
@@ -365,7 +388,12 @@ pub fn rename(data: &Path, studio: &Studio, name: &str, new: &str) -> Result<Str
     crate::studio_watch::wrote(studio, &old_rel, None);
     crate::studio_watch::wrote(studio, &new_rel, hash);
     notes::log::append(&mut journal, &e).map_err(|_| "导图已改名，日志没写成。".to_string())?;
-    reindex(data, studio, &[old_rel, new_rel]);
+    if from.exists() {
+        // 旧拼法也能打开时，从父目录按实际目录项重扫。
+        reindex(data, studio, &["Maps".into()]);
+    } else {
+        reindex(data, studio, &[old_rel, new_rel]);
+    }
     Ok(new)
 }
 
@@ -485,6 +513,16 @@ pub fn map_create(
     content: String,
 ) -> Result<MapDoc, String> {
     create(&state.paths.root, &state.studio(), &name, &content)
+}
+
+#[tauri::command(async)]
+pub fn map_duplicate(
+    state: tauri::State<crate::AppState>,
+    from: String,
+    name: String,
+    content: String,
+) -> Result<MapDoc, String> {
+    package::duplicate(&state.paths.root, &state.studio(), &from, &name, &content)
 }
 
 #[tauri::command(async)]

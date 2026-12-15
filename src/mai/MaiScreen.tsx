@@ -4,7 +4,9 @@ import { LoaderCircle, Minus, Plus, X } from "lucide-react";
 import { api, type GraphKind } from "@/shared/ipc";
 import { Mark } from "@/shared/marks";
 import { useNav, type MaiRequest } from "@/app/nav";
+import { latestOnly } from "@/source/refs";
 import { EDGE_NAMES, KINDS, type MaiNode } from "./data";
+import { openMapTitle } from "./openMap";
 import { DEFAULT_FORCES } from "./sim";
 import { DEFAULT_ADJUSTMENT, EMPTY_STATUS, GRAPH_QUERY, GRAPH_STALE_TIME, GraphView, type Adjustment, type GraphStatus } from "./GraphView";
 
@@ -20,6 +22,7 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
   const [adj, setAdjustment] = useState(DEFAULT_ADJUSTMENT);
   const [state, setStatus] = useState(EMPTY_STATUS);
   const [panel, setPanel] = useState(() => innerWidth > 820);
+  const [mapClicks] = useState(latestOnly);
   const [perf] = useState(() => {
     const params = new URLSearchParams(location.search);
     return import.meta.env.DEV && params.has("mock") && params.has("graph") && params.has("perf");
@@ -30,12 +33,12 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
   const groupId = useRef(0);
 
   useLayoutEffect(() => {
-    const graph = new GraphView(canvas.current!, innerWidth > 820, setStatus, setAdjustment, output.current);
+    const graph = new GraphView(canvas.current!, setStatus, setAdjustment, output.current);
     view.current = graph;
     return () => { graph.destroy(); view.current = null; };
   }, []);
   useLayoutEffect(() => { if (query.data) view.current?.setGraph(query.data, request); }, [query.data, request]);
-  useLayoutEffect(() => view.current?.setPanel(panel), [panel]);
+  useLayoutEffect(() => mapClicks.cancel, [mapClicks, nav.screen]);
 
   const adjust = (patch: Partial<Adjustment>) => view.current?.setAdjustment({ ...adj, ...patch });
   const toggleKind = (kind: GraphKind) => adjust({ kinds: { ...adj.kinds, [kind]: !adj.kinds[kind] } });
@@ -52,25 +55,31 @@ export function MaiScreen({ request }: { request?: MaiRequest }) {
       else if (n.item != null) nav.openItem(n.item);
       return;
     }
-    try {
-      // 导图：Maps/ 下的文件夹是导图页的一张，进导图页；顶层单个文件交给系统打开
-      if (n.kind === "map") {
-        const name = n.key.slice(n.key.indexOf("/") + 1);
-        if ((await api.mapsList()).some((m) => m.name === name)) { nav.openMap(name); return; }
+    // 每点一次作废上一次还没回来的；离开脉页也作废
+    const current = mapClicks.next();
+    if (n.kind === "map") {
+      try {
+        await openMapTitle(n.key, current, api.mapsList, nav.openMap, api.studioOpenFile);
+      } catch (error) {
+        if (current()) nav.say(String(error));
       }
+      return;
+    }
+    try {
       if (n.kind === "chat") {
         let uid = n.key === request?.focus ? request.uid : undefined;
         if (n.key.startsWith("chat:")) uid = n.key.slice(5);
         const tail = /^Chats\/Pith\/.* (\w{6})\.md$/.exec(n.key)?.[1];
         if (!uid && tail) {
           const chats = await client.fetchQuery({ queryKey: ["chats"], queryFn: api.chatList });
+          if (!current()) return;
           uid = chats.find((c) => c.uid.endsWith(tail))?.uid;
         }
         if (uid) { nav.openChat({ kind: "chat", uid }); return; }
       }
       await api.studioOpenFile(n.key);
     } catch (error) {
-      nav.say(String(error));
+      if (current()) nav.say(String(error));
     }
   };
 

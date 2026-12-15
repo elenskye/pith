@@ -63,7 +63,7 @@ Rust 测试分 fresh（新库）和 upgrade（旧库升上来）两类，在 `sr
 
 ## 真窗口
 
-先备好 PDFium（`bash scripts/pdfium.sh`，可用 `AGENT_ENGINE_DIR` 指引擎仓库；直接跑 `tauri` 命令不会像 `app:*` 那样先跑它），再用 `pnpm tauri build --debug --bundles app` 打出调试 `.app`，从包里启动 `target/debug/bundle/macos/Pith.app/Contents/MacOS/pith`，环境里设 `PITH_DATA_DIR` 为测试目录。测菜单栏再加 `PITH_TRAY=1`，在包里验证关窗口、恢复窗口和退出。测开机自启时到设置 › 外观点开关，核对测试目录的 LaunchAgent 文件，可带 `--hidden` 重启检查隐藏启动。测完退出并删测试包。
+先备好 PDFium（`bash scripts/pdfium.sh`，可用 `AGENT_ENGINE_DIR` 指引擎仓库；直接跑 `tauri` 命令不会像 `app:*` 那样先跑它），再用 `pnpm tauri build --debug --bundles app` 打出调试 `.app`，从包里启动 `target/debug/bundle/macos/Pith.app/Contents/MacOS/pith`，环境里设 `PITH_DATA_DIR` 为测试目录。测菜单栏再加 `PITH_TRAY=1`，在包里验证关窗口、恢复窗口和退出。用正本所在目录不可写的测试图做一处改动，验证 ⌘Q 存盘失败后回到主窗口，再从菜单栏退出。测开机自启时到设置 › 外观点开关，核对测试目录的 LaunchAgent 文件，可带 `--hidden` 重启检查隐藏启动。测完退出并删测试包。
 
 Word 端到端：用 `prepare_e2e_library` 备好临时数据目录，`PITH_DATA_DIR` 指它开 Pith；服务端口和令牌在 `<目录>/service.json`，`curl -H "Authorization: Bearer <令牌>" http://127.0.0.1:<端口>/v1/ping`，宏协议 `POST /v1/word`（格式见 `src-tauri/src/word/bridge.rs` 文件头）。先备份站主自己的桥接脚本（`~/Library/Application Scripts/com.microsoft.Word/Pith-bridge.sh`、`Pith.scpt`，测试用的 Pith 安装时会改连测试目录），测完放回去。看排版结果：`bash scripts/word-pdf.sh <.docx> <输出目录>` 用 Mac Word 导出 PDF、逐页渲染、标空白页；Word 是沙盒应用，第一次往某目录写会弹授权，所以固定一个输出目录。只渲染已有 PDF：`swift scripts/pdf-pages.swift <in.pdf> <输出目录>`。
 

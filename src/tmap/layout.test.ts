@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { avoidShift, balanceSides, balanceSplit, type Box } from "./layout.ts";
+import { avoidShift, balanceSides, balanceSplit, branchBox, type Box } from "./layout.ts";
+
+test("枝的外框跳过绝对定位后代和游离主题，也跳过它们的子树", () => {
+  const ordinary = { left: 90, top: 20, width: 40, height: 15, children: [], getData: () => undefined };
+  const positioned = { ...ordinary, left: 180, children: [{ ...ordinary, left: 260 }], getData: (key: string) => key === "pithPosition" };
+  const detached = { ...ordinary, top: -200, getData: (key: string) => key === "pithDetached" };
+  const moving = { ...positioned, left: 0, top: 0, width: 100, height: 50, children: [ordinary, positioned, detached] };
+  assert.deepEqual(branchBox(moving), { left: 0, top: 0, right: 130, bottom: 50 });
+  assert.equal(avoidShift(branchBox(moving), [{ left: 170, top: 30, right: 270, bottom: 80 }], "y", 8), 0);
+});
 
 test("自动平衡：前一段在右、后一段在左，找两边高度差最小的分界", () => {
   assert.equal(balanceSplit([], 10), 0);

@@ -3,8 +3,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { balanceSides, freezeMapSides } from "./layout.ts";
 import { sampleSheet } from "./sample.ts";
-import { applyTopicStyle, fromXmind, htmlToTitle, newSheet, parseSheets, replaceSheet, sheetIndex, runsToHtml, structureClass, toXmind, topicNumber, type Structure, type XmindSheet } from "./xmind.ts";
+import { applyTopicStyle, fromXmind, htmlToTitle, newSheet, parseSheets, prepareSheet, replaceSheet, sheetIndex, runsToHtml, structureClass, toXmind, topicNumber, type Structure, type XmindSheet } from "./xmind.ts";
 
 test("本地 XMind 每张画布逐字往返", async (t) => {
   const folder = new URL("../../local/xmind/", import.meta.url);
@@ -442,4 +443,40 @@ test("顺时针、逆时针算平衡；中心主题没写同级对齐时看画�
   assert.equal(fromXmind(themed).align, true);
   themed.rootTopic.style = { properties: { "alignment-by-level": "inactived" } };
   assert.equal(fromXmind(themed).align, false, "中心主题自己写了就照它");
+});
+
+test("逆时针固定屏上左右，撤销重做和再开平衡的结构都能往返", () => {
+  const sheet = newSheet("map");
+  sheet.rootTopic.structureClass = "org.xmind.ui.map.anticlockwise";
+  sheet.rootTopic.children = { attached: ["甲", "乙", "丙", "丁"].map((id) => ({ id, title: id, class: "topic" })) };
+  const before = fromXmind(sheet);
+  const tree = structuredClone(before);
+  const layout = balanceSides([30, 90, 70, 50], 8, true);
+  const sides = new Map(tree.root.attached.map((topic, index) => [topic.uid, layout[index]]));
+  freezeMapSides(tree, sides);
+  const after = structuredClone(tree);
+  const off = toXmind(tree, sheet);
+  assert.equal(off.rootTopic.structureClass, "org.xmind.ui.map.unbalanced");
+  assert.deepEqual(fromXmind(off), after);
+  assert.deepEqual(after.root.attached.map((topic) => topic.uid), ["丙", "丁", "甲", "乙"]);
+  assert.equal(after.rightNumber, 2);
+  assert.equal(toXmind(before, sheet).rootTopic.structureClass, "org.xmind.ui.map.anticlockwise");
+  assert.deepEqual(toXmind(after, sheet), off);
+
+  tree.balanced = true;
+  const on = toXmind(tree, sheet);
+  assert.equal(on.rootTopic.structureClass, "org.xmind.ui.map");
+  assert.deepEqual(fromXmind(on), { ...tree, rightNumber: undefined });
+  assert.deepEqual(balanceSides([70, 50, 30, 90], 8), ["right", "right", "left", "left"]);
+});
+
+test("坏画布转不出来时旧树和序列化底稿仍可用", () => {
+  const old = newSheet("right");
+  let loaded = prepareSheet(old);
+  const broken = structuredClone(old);
+  const invalid = parseSheets(JSON.stringify([{ ...broken, rootTopic: { ...broken.rootTopic, markers: [null] } }]))[0];
+  assert.throws(() => { loaded = prepareSheet(invalid); }, (error) => error === "打不开");
+  loaded.tree.root.title = "旧图继续编辑";
+  assert.equal(loaded.original.rootTopic.title, old.rootTopic.title);
+  assert.equal(toXmind(loaded.tree, loaded.original).rootTopic.title, "旧图继续编辑");
 });

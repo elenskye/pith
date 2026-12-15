@@ -5,10 +5,11 @@ import { api, type MapHit as Passage, type MapImageInput } from "@/shared/ipc";
 import { addBoundary, addSummary, annotationTitle, canAddAnnotation, cancelRelation, changeChildren, removeAnnotation, setAnnotationTitle, startRelation } from "./annotations";
 import { center, fitView, reducedChanged, reveal, setCamera, stopCamera, zoomAt } from "./camera";
 import { bindGestures, clearGesture, type Gesture } from "./gestures";
-import { foldTarget, locateTopics, pushLimited, type Located } from "./ops";
+import { freezeMapSides } from "./layout";
+import { editResult, foldTarget, locateTopics, pushLimited, type Located } from "./ops";
 import { passageTitle, refsWithoutSources } from "./refs";
-import { applyAppearance, buildRenderTree, decorate, layoutOf, layoutOptions, layoutTheme, prefix, readTheme, refBadges, rightCount, safeHref, showNote, stopRelayout, afterRender } from "./renderTree";
-import { applyTopicStyle, fromXmind, htmlToTitle, newTopic, toXmind, type Background, type BranchColor, type Line, type MapPalette, type MapTree, type Marker, type Point, type Structure, type Swatch, type Topic, type TopicStyle, type TopicStyleUpdate, type XmindSheet } from "./xmind";
+import { applyAppearance, buildRenderTree, decorate, layoutOf, layoutOptions, layoutTheme, prefix, readTheme, refBadges, renderedSides, safeHref, showNote, stopRelayout, afterRender } from "./renderTree";
+import { applyTopicStyle, htmlToTitle, newTopic, prepareSheet, toXmind, type Background, type BranchColor, type Line, type MapPalette, type MapTree, type Marker, type Point, type Structure, type Swatch, type Topic, type TopicStyle, type TopicStyleUpdate, type XmindSheet } from "./xmind";
 
 MindMap.usePlugin(RichText);
 
@@ -71,7 +72,8 @@ export class MapEditor {
   previousClick?: { uid: string; time: number };
   dropTarget?: RenderNode;
   destroyed = false;
-  loadVersion = 0;
+  private loadVersion = 0;
+  private edits = new AbortController();
   private imageTicket = 0;
   private imageRequests = new Map<string, number>();
   private draft?: { node: RenderNode; text: string };
@@ -86,9 +88,9 @@ export class MapEditor {
   cameraTiming?: Animation;
   cameraTarget?: { x: number; y: number; scale: number };
 
-  constructor(readonly el: HTMLElement, sheet: XmindSheet, readonly options: Options) {
-    this.original = structuredClone(sheet);
-    this.tree = fromXmind(sheet);
+  constructor(readonly el: HTMLElement, { original, tree }: ReturnType<typeof prepareSheet>, readonly options: Options) {
+    this.original = original;
+    this.tree = tree;
     this.topics = locateTopics(this.tree.root);
     this.look = readTheme(el, this.tree.line);
     this.notes = document.createElement("div");
@@ -160,11 +162,9 @@ export class MapEditor {
   get balanced() { return this.tree.balanced; }
   set balanced(value: boolean) {
     if (value === this.balanced) return;
-    const right = rightCount(this);
     this.change(() => {
-      this.tree.balanced = value;
-      if (!value) this.tree.rightNumber = right;
-      if (this.tree.variant === "clockwise" || this.tree.variant === "anticlockwise") this.tree.variant = undefined;
+      if (value) this.tree.balanced = true;
+      else changeChildren(this, () => freezeMapSides(this.tree, renderedSides(this)));
     });
   }
   /** 同级对齐：时间线、鱼骨图不生效 */
@@ -192,6 +192,10 @@ export class MapEditor {
 
   commitText() { this.map.richText.hideEditText(); }
 
+  get editSignal() { return this.edits.signal; }
+  pauseEdits() { this.edits.abort(); }
+  resumeEdits() { if (this.editSignal.aborted && !this.destroyed) this.edits = new AbortController(); }
+
   get sources() { return this.tree.sources; }
   get highlightedSource() { return this.highlight; }
 
@@ -217,18 +221,19 @@ export class MapEditor {
   }
 
   async setSources(sources: string[]) {
+    const signal = this.editSignal;
+    if (signal.aborted) return false;
     if (sources.length === this.sources.length && sources.every((source, index) => source === this.sources[index])) return true;
     const removed = new Set(this.sources.filter((source) => !sources.includes(source)));
-    const version = this.loadVersion;
     if (removed.size && !await this.refsReady) {
-      if (this.destroyed || version !== this.loadVersion) return false;
+      if (signal.aborted) return false;
       this.refsReady = this.resolveRefs();
       if (!await this.refsReady) {
-        if (!this.destroyed && version === this.loadVersion) this.options.onError("编号读取失败");
+        if (!signal.aborted) this.options.onError("编号读取失败");
         return false;
       }
     }
-    if (this.destroyed || version !== this.loadVersion) return false;
+    if (signal.aborted) return false;
     this.commitText();
     this.change(() => {
       this.tree.sources = sources;
@@ -246,6 +251,7 @@ export class MapEditor {
 
   /** 拉入一段原文当子主题；已经拉过的回到那个主题。交回选中的主题 */
   pullPassage(uid: string, hit: Passage) {
+    if (this.editSignal.aborted) return undefined;
     const entry = this.topics.get(uid);
     if (!entry || entry.kind === "summary" || !this.sources.includes(hit.source)) return undefined;
     const { topic } = entry;
@@ -282,14 +288,19 @@ export class MapEditor {
   topicRect(uid: string) { return this.nodes.get(uid)?.group.node.getBoundingClientRect(); }
 
   load(sheet: XmindSheet, { keepView = false } = {}) {
+    const { original, tree } = prepareSheet(sheet);
+    if (!this.editSignal.aborted) {
+      this.pauseEdits();
+      this.resumeEdits();
+    }
     stopCamera(this);
     stopRelayout(this);
     clearGesture(this);
     this.pointers.clear();
     this.pinch = undefined;
     this.map.richText.hideEditText(undefined, "cancel");
-    this.original = structuredClone(sheet);
-    this.tree = fromXmind(sheet);
+    this.original = original;
+    this.tree = tree;
     this.past = [];
     this.future = [];
     this.loadVersion++;
@@ -564,7 +575,8 @@ export class MapEditor {
   }
 
   async insertImage(input: MapImageInput | null, uid = this.active()) {
-    if (!uid || !this.topics.has(uid)) return;
+    const signal = this.editSignal;
+    if (signal.aborted || !uid || !this.topics.has(uid)) return;
     const ticket = ++this.imageTicket;
     this.imageRequests.set(uid, ticket);
     if (!input) {
@@ -573,10 +585,9 @@ export class MapEditor {
       return;
     }
     // 解码回来时换了图、换了会话，或这个主题后来又选了别的图，结果丢掉
-    const { loadVersion } = this;
-    const current = () => !this.destroyed && loadVersion === this.loadVersion && this.imageRequests.get(uid) === ticket;
-    const src = await this.options.images.put(input);
-    if (!current()) return;
+    const current = () => !signal.aborted && this.imageRequests.get(uid) === ticket;
+    const src = await editResult(signal, () => this.options.images.put(input));
+    if (src === undefined || !current()) return;
     const image = new Image();
     image.src = this.options.images.url(src);
     try { await image.decode(); }
@@ -584,6 +595,8 @@ export class MapEditor {
     const topic = this.topics.get(uid)?.topic;
     if (!topic || !current()) return;
     const scale = Math.min(1, this.look.n("max-image-size") / Math.max(image.naturalWidth, image.naturalHeight));
+    // 主题加了图会变大：超出看得见的区域时镜头跟过去
+    this.revealNext = uid;
     this.change(() => { topic.image = { ...topic.image, src, width: Math.round(image.naturalWidth * scale), height: Math.round(image.naturalHeight * scale) }; });
   }
 
@@ -618,7 +631,8 @@ export class MapEditor {
   zoom(k: number, at = { x: this.el.clientWidth / 2, y: this.el.clientHeight / 2 }) { zoomAt(this, k, at); }
 
   destroy() {
-    this.map.richText.hideEditText();
+    this.pauseEdits();
+    this.map.richText.hideEditText(undefined, "cancel");
     this.destroyed = true;
     this.abort.abort();
     clearTimeout(this.gesture?.timer);

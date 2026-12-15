@@ -306,6 +306,13 @@ export function fromXmind(sheet: XmindSheet): MapTree {
     compact: sheet.pith?.compact === true, free: sheetFree(sheet), align: sheetAlign(sheet), overlap: sheetOverlap(sheet) });
 }
 
+/** 目标画布完整转好后再交给编辑器 */
+export function prepareSheet(sheet: XmindSheet) {
+  try {
+    return { original: structuredClone(sheet), tree: fromXmind(sheet) };
+  } catch { throw "打不开"; }
+}
+
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const childKinds = ["attached", "detached", "summary"] as const;
 
@@ -482,8 +489,10 @@ export function toXmind(tree: MapTree, original: XmindSheet): XmindSheet {
 
   let rootTopic = write(tree.root, "root");
   const map = tree.structure === "map";
-  if (tree.structure !== originalStructure.structure || (map && tree.balanced !== originalStructure.balanced)) {
-    rootTopic = { ...rootTopic, structureClass: map && tree.balanced ? balancedMap : structureClass[tree.structure] };
+  if (tree.structure !== originalStructure.structure || (map && (tree.balanced !== originalStructure.balanced || tree.variant !== originalStructure.variant))) {
+    const variant = tree.variant === "clockwise" || tree.variant === "anticlockwise" ? tree.variant : undefined;
+    const structure = map && tree.balanced ? (variant ? `${balancedMap}.${variant}` : balancedMap) : structureClass[tree.structure];
+    rootTopic = { ...rootTopic, structureClass: structure };
   }
   if (map && !tree.balanced && tree.rightNumber !== undefined && tree.rightNumber !== originalStructure.rightNumber) {
     rootTopic = { ...rootTopic, extensions: withRightNumber(rootTopic.extensions, tree.rightNumber) };

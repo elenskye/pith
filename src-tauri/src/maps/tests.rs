@@ -177,6 +177,25 @@ fn index_reads_content_json_only() {
 }
 
 #[test]
+fn 导图只改大小写后索引只留新拼法() {
+    let (_tmp, data, studio) = setup("maps-index-case");
+    create(&data, &studio, "Book", SHEET).unwrap();
+    let c = crate::studio_index::open(&data).unwrap();
+    let paths = || -> Vec<String> {
+        c.prepare("SELECT path FROM search.studio_files WHERE kind = 'map' ORDER BY path")
+            .unwrap()
+            .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    };
+    assert_eq!(paths(), ["Maps/Book/content.json"]);
+    let insensitive = dir(&studio).join("book").is_dir();
+    assert_eq!(rename(&data, &studio, "Book", "book").unwrap(), "book");
+    assert_eq!(dir(&studio).join("Book").is_dir(), insensitive);
+    assert_eq!(paths(), ["Maps/book/content.json"]);
+    crate::studio_index::sync(&c, &studio, &["Maps".into()], false, true).unwrap();
+    assert_eq!(paths(), ["Maps/book/content.json"]);
+}
+
+#[test]
 fn saves_within_an_hour_count_as_one_edit() {
     let (_tmp, data, studio) = setup("maps-edits");
     let mut doc = create(&data, &studio, "图", SHEET).unwrap();
@@ -826,12 +845,55 @@ fn audit_rejects_invalid_topic_trees() {
 }
 
 #[test]
+fn 子主题扩展字段原样存盘且数组仍检查编号() {
+    let (_tmp, data, studio) = setup("maps-children-extra");
+    let original = SHEET.replace(r#""children":{"attached""#, r#""children":{"vendor":{"flag":true},"callout":[{"id":"c1","title":"旁注"}],"attached""#);
+    let doc = create(&data, &studio, "分工", &original).unwrap();
+    let next = original.replace("市场范围", "市场边界");
+    let base = save(&data, &studio, &doc.name, &next, &doc.stamp).unwrap();
+    assert_eq!(read(&studio, &doc.name).unwrap().content, next);
+    let bad = next.replace(r#""id":"c1""#, r#""id":"t1""#);
+    assert!(save(&data, &studio, &doc.name, &bad, &base).is_err());
+    assert_eq!(read(&studio, &doc.name).unwrap().content, next);
+}
+
+#[test]
+fn 导入坏包也只清按旧版命名的暂存目录() {
+    use std::os::unix::fs::symlink;
+
+    let (_tmp, data, studio) = setup("maps-import-cleanup");
+    let root = dir(&studio);
+    let uid = crate::common::new_uid().unwrap();
+    let stage = root.join(format!(".import-{uid}.pith-map.tmp"));
+    fs::create_dir_all(stage.join("unpacked")).unwrap();
+    fs::write(stage.join("unpacked/正本.txt"), "残留").unwrap();
+    let backup = root.join(".import-backup");
+    fs::create_dir(&backup).unwrap();
+    fs::write(backup.join("唯一副本.md"), "保留").unwrap();
+    let lookalike = root.join(".import-backup.pith-map.tmp");
+    fs::create_dir(&lookalike).unwrap();
+    let file = root.join(format!(".import-{}.pith-map.tmp", crate::common::new_uid().unwrap()));
+    fs::write(&file, "保留").unwrap();
+    let link = root.join(format!(".import-{}.pith-map.tmp", crate::common::new_uid().unwrap()));
+    symlink(&backup, &link).unwrap();
+
+    let bad = data.join("坏包.xmind");
+    fs::write(&bad, "不是压缩包").unwrap();
+    assert!(package::import(&data, &studio, &[bad])[0].error.is_some());
+    assert!(!stage.exists());
+    assert_eq!(fs::read_to_string(backup.join("唯一副本.md")).unwrap(), "保留");
+    assert!(lookalike.is_dir());
+    assert_eq!(fs::read_to_string(file).unwrap(), "保留");
+    assert!(fs::symlink_metadata(link).unwrap().is_symlink());
+}
+
+#[test]
 fn audit_import_undo_removes_the_whole_map_and_cleans_staging() {
     if !undo::git_for_tests() {
         return;
     }
     let (_tmp, data, studio) = setup("maps-audit-import-undo");
-    let stage = dir(&studio).join(".import-abandoned");
+    let stage = dir(&studio).join(format!(".import-{}.pith-map.tmp", crate::common::new_uid().unwrap()));
     fs::create_dir_all(&stage).unwrap();
     let src = zen_file(data.parent().unwrap(), "鱼骨.xmind");
     let rows = package::import(&data, &studio, &[src]);
@@ -851,6 +913,114 @@ fn audit_import_undo_removes_the_whole_map_and_cleans_staging() {
     assert_eq!(rows[0].error, None);
     assert!(dir(&studio).join(rows[0].name.as_ref().unwrap()).join(CONTENT).is_file());
     assert!(!log_list(&studio, 1).unwrap()[0].can_undo);
+}
+
+#[test]
+fn 改动单把合法数字字重和字号存成字符串() {
+    use serde_json::json;
+
+    let doc = validate(SHEET).unwrap();
+    let sheet = &doc.as_arr().unwrap()[0];
+    let ops = [
+        json!({"op":"set","topic":"r1","field":"style.fo:font-weight","value":600}),
+        json!({"op":"set","topic":"r1","field":"style.fo:font-size","value":14}),
+    ];
+    let result = patch::apply(sheet, &ops).unwrap();
+    let root = result.get("rootTopic").unwrap();
+    let props = root.get("style").unwrap().get("properties").unwrap();
+    assert_eq!(props.get("fo:font-weight").and_then(ojson::Json::as_str), Some("600"));
+    assert_eq!(props.get("fo:font-size").and_then(ojson::Json::as_str), Some("14pt"));
+    let bad = json!({"op":"set","topic":"r1","field":"style.fo:font-weight","value":650});
+    assert!(patch::apply(sheet, &[bad]).is_err());
+}
+
+#[test]
+fn 版本号认同图的大小写和归一别名但不能改另一张同内容图() {
+    let (_tmp, data, studio) = setup("maps-rev-path");
+    let first = create(&data, &studio, "Café", SHEET).unwrap();
+    let second = create(&data, &studio, "副本", SHEET).unwrap();
+    assert_eq!(first.stamp, second.stamp);
+    let original = agent::read(&studio, &first.name, None).unwrap();
+    let copy = agent::read(&studio, &second.name, None).unwrap();
+    assert_ne!(original.rev, copy.rev);
+    for alias in [" Café ", "café", "Cafe\u{301}", "cafe\u{301}"] {
+        if dir(&studio).join(alias.trim()).is_dir() {
+            let same = agent::read(&studio, alias, None).unwrap();
+            assert_eq!(same.map, original.map);
+            assert_eq!(same.rev, original.rev);
+        } else {
+            assert!(matches!(agent::read(&studio, alias, None), Err(ReadError::Missing)));
+        }
+    }
+    let ops = [serde_json::json!({"op":"set","topic":"r1","field":"title","value":"不应写入"})];
+    let target = agent::Target { name: &second.name, sheet: None, rev: Some(&original.rev) };
+    assert!(matches!(agent::patch(&data, &studio, target, &ops, "codex"), Err(agent::PatchError::Change(agent::ChangeError::Stale))));
+    assert_eq!(read(&studio, &second.name).unwrap().content, SHEET);
+}
+
+#[test]
+fn 冲突稿保留原名和嵌套资源且源图无资源时也能新建() {
+    let (_tmp, data, studio) = setup("maps-duplicate");
+    let source = create(&data, &studio, "原图", SHEET).unwrap();
+    let empty = package::duplicate(&data, &studio, &source.name, "  原图  ", SHEET).unwrap();
+    assert_eq!(empty.name, "原图 2");
+    assert!(!dir(&studio).join(&empty.name).join(RESOURCES).exists());
+
+    let original = dir(&studio).join(&source.name);
+    let resources = original.join(RESOURCES);
+    fs::create_dir_all(resources.join("图集")).unwrap();
+    fs::write(resources.join("图集/结构.svg"), b"<svg/>").unwrap();
+    fs::write(resources.join("data.bin"), [0, 255]).unwrap();
+    fs::write(original.join("metadata.json"), "{}").unwrap();
+    let content = SHEET.replace(r#""zz":1"#, r#""image":{"src":"xap:resources/图集/结构.svg"}"#);
+    let doc = package::duplicate(&data, &studio, &source.name, "原图", &content).unwrap();
+    assert_eq!(doc.name, "原图 3");
+    assert_eq!(doc.content, content);
+    assert_eq!(read(&studio, &doc.name).unwrap().stamp, doc.stamp);
+    let (path, _, _) = open_image(&studio, &doc.name, "图集/结构.svg").unwrap();
+    assert_eq!(fs::read(path).unwrap(), b"<svg/>");
+    let folder = dir(&studio).join(&doc.name);
+    assert_eq!(fs::read(folder.join("resources/data.bin")).unwrap(), [0, 255]);
+    assert!(!folder.join("metadata.json").exists());
+    let logs = log_list(&studio, 1).unwrap();
+    assert_eq!(logs[0].entry.action, "create");
+    assert_eq!(logs[0].entry.path, "Maps/原图 3/content.json");
+    if undo::git_for_tests() {
+        assert!(logs[0].can_undo);
+        log_undo(&data, &studio, &logs[0].entry.id).unwrap();
+        assert!(!folder.join(CONTENT).exists());
+        assert!(!folder.join("resources/图集/结构.svg").exists());
+        assert_eq!(fs::read(resources.join("图集/结构.svg")).unwrap(), b"<svg/>");
+    }
+}
+
+#[test]
+fn 冲突稿遇到资源链接或超限就清掉半成品() {
+    use std::os::unix::fs::symlink;
+
+    let (_tmp, data, studio) = setup("maps-duplicate-rejected");
+    let doc = create(&data, &studio, "原图", SHEET).unwrap();
+    let outside = data.join("外部");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("图.svg"), b"<svg/>").unwrap();
+    let original = dir(&studio).join(&doc.name);
+    let resources = original.join(RESOURCES);
+    for link in [&resources, &resources.join("嵌套/链接"), &resources.join("嵌套/图.svg")] {
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let target = if link.extension().is_some() { outside.join("图.svg") } else { outside.clone() };
+        symlink(target, link).unwrap();
+        assert!(package::duplicate(&data, &studio, &doc.name, "冲突稿", SHEET).is_err());
+        fs::remove_file(link).unwrap();
+    }
+    fs::write(resources.join("正常.svg"), b"<svg/>").unwrap();
+    File::create(resources.join("太大.svg")).unwrap().set_len(200 * 1024 * 1024 + 1).unwrap();
+    let err = package::duplicate(&data, &studio, &doc.name, "冲突稿", SHEET).unwrap_err();
+    assert!(err.contains("大小上限"));
+    assert!(package::duplicate(&data, &studio, &doc.name, "冲突稿", "{}").is_err());
+    assert!(package::duplicate(&data, &studio, "找不到", "冲突稿", SHEET).is_err());
+    assert_eq!(fs::read_dir(dir(&studio)).unwrap().count(), 1);
+    assert_eq!(log_list(&studio, 10).unwrap().len(), 1);
+    assert_eq!(fs::read(outside.join("图.svg")).unwrap(), b"<svg/>");
 }
 
 #[test]

@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { GraphNode } from "../shared/ipc.ts";
-import { graphData, keepLight, lightRings, replayOrder, visibleGraph } from "./data.ts";
+import { graphData, keepLight, lightAnimation, replayOrder, visibleGraph } from "./data.ts";
+import { sleepOffset } from "./timing.ts";
 
 const node = (key: string, props: Partial<GraphNode> = {}): GraphNode => ({
   key, title: key, kind: "note", edits: 0, cited: 0, weight: 0, created: "2026-12-14T00:00:00Z", ...props,
@@ -57,12 +58,25 @@ test("light reaches the first ring in half a second and keeps the 14 largest sec
     edges: [{ from: "center", to: "neighbor", kind: "link" }, ...outer.map((n) => ({ from: "neighbor", to: n.key, kind: "link" as const }))],
   });
   const [center, neighbor, weakest] = graph.nodes;
-  const reached = lightRings([center], graph.adj, 100, false);
+  const { reaches: reached } = lightAnimation([center], graph.adj, 100, false);
   assert.equal(reached.size, 16);
   assert.equal(reached.get(neighbor)?.at, 600);
   assert.equal(reached.get(graph.byKey.get("outer15")!)?.at, 1100);
   assert.equal(reached.has(weakest), false);
-  assert.ok([...lightRings([center], graph.adj, 100, true).values()].every((r) => r.at === 100));
+});
+
+test("藏窗期间刷新找回的点亮直接到终态，醒来时不补时", () => {
+  const graph = graphData({ nodes: [node("a"), node("b")], edges: [{ from: "a", to: "b", kind: "link" }] });
+  const { reaches, at, end } = lightAnimation([graph.nodes[0]], graph.adj, 600, true);
+  assert.equal(end, 0);
+  assert.deepEqual([...reaches.values()].map((reach) => reach.at), [-Infinity, -Infinity]);
+  assert.equal(sleepOffset(at, end, 200, 900), 0);
+});
+
+test("只给藏窗那一刻正在跑的动画补时", () => {
+  assert.equal(sleepOffset(100, 800, 200, 900), 700);
+  assert.equal(sleepOffset(100, 200, 200, 900), 0);
+  assert.equal(sleepOffset(300, 800, 200, 900), 0);
 });
 
 test("refresh keeps a light by key: still-visible hits stay, a vanished center falls back to the first kept hit", () => {

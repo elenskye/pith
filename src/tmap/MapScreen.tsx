@@ -7,7 +7,7 @@ import { Modal } from "@/shared/ui";
 import type { MapContext, MapEditor, MapHit } from "./editor";
 import { MapFormat, StructureButtons } from "./MapFormat";
 import { FindPassages, HangSources, SourceChips } from "./MapSources";
-import { fieldEdit } from "./ops";
+import { editResult, fieldEdit } from "./ops";
 import { useMapDocument } from "./source";
 import type { Point } from "./xmind";
 import "@/styles/tmap.css";
@@ -48,6 +48,7 @@ export default function MapScreen() {
   });
   const { maps, name, current, selection, busy, active } = docs;
   const map = active.current?.editor;
+  useLayoutEffect(() => { if (!field) void active.current?.save.setFieldOpen(false); }, [field, active]);
   const label = current && current.sheets.length > 1 ? `${name} · ${current.sheets[current.sheet]}` : name;
   const books = map?.sources.map((key, index) => ({ key, number: index + 1,
     title: catalog.candidates.find((source) => source.key === key)?.title ?? key.slice(key.indexOf(":") + 1),
@@ -133,6 +134,7 @@ export default function MapScreen() {
   const startExport = (format: MapExportFormat) => { close(); docs.exportMap(format); };
   const editField = (type: Field["type"], value: string) => {
     if (!menu || menu.hit.kind === "blank") return;
+    void active.current?.save.setFieldOpen(true);
     setInvalid(false);
     setField({ type, value, hit: menu.hit, at: menu.at });
     setMenu(null);
@@ -151,10 +153,12 @@ export default function MapScreen() {
   const topicId = menu?.hit.kind === "topic" ? menu.hit.id : undefined;
   const topic = selection.find(({ uid }) => uid === topicId);
   const pickImage = async (id: string) => {
+    if (!map) return;
+    const signal = map.editSignal;
     try {
-      const path = await api.mapPickImage();
-      if (path && active.current?.editor === map) await map?.insertImage({ path }, id);
-    } catch (error) { nav.say(String(error)); }
+      const path = await editResult(signal, () => api.mapPickImage());
+      if (path && !signal.aborted) await map.insertImage({ path }, id);
+    } catch (error) { if (!signal.aborted) nav.say(String(error)); }
   };
   let groups: MenuItem[][] = [];
   if (menu) {
@@ -310,7 +314,7 @@ export default function MapScreen() {
               if (event.key === "F2" && name) { event.preventDefault(); setPopup(null); setRenaming(true); }
             }}><span className="pith-select-v tm-pick-name">{label || "导图"}</span><span className="tm-pick-short">导图</span></button>}
         {hasBooks && map && <SourceChips books={books} className="m-chips" pressed={(key) => map.highlightedSource === key} toggle={toggleSource} />}
-        {map && <button type="button" className="pith-tag-add is-btn" aria-label="挂原文" disabled={busy} onClick={openHang}><Plus size={14} /></button>}
+        {map && <button type="button" className="pith-tag-add is-btn" aria-label="挂原文" disabled={busy} onClick={openHang}><Plus /></button>}
       </div>
       {popup === "pick" && <div key="pick" ref={menuEl} className="pith-menu tm-menu tm-map-list" role="menu" aria-label="换一张导图" onKeyDown={menuKey}>
         {maps.map((item) => {
@@ -371,7 +375,8 @@ export default function MapScreen() {
       {!busy && hang && hang === map && <HangSources books={books} candidates={catalog.candidates}
         loading={catalog.status === "loading"} failed={catalog.status === "failed"}
         close={() => { setHang(null); map.focus(); }} apply={async (sources) => {
-          return await map.setSources(sources) && active.current?.editor === map;
+          const signal = map.editSignal;
+          return await map.setSources(sources) && !signal.aborted;
         }} />}
       {imports && <Modal title="导入清单" width="tm-import-dialog" onClose={closeImport}>
         <div className="tm-import-scroll">

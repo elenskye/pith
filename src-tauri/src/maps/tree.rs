@@ -148,9 +148,12 @@ pub fn validate(sheet: &Json) -> Result<(), String> {
             return Err("画布主题必须是对象，且编号不能为空或重复。".into());
         }
         if let Some(children) = topic.get("children") {
-            for (_, group) in children.as_obj().ok_or("主题的 children 必须是对象。")? {
-                let kids = group.as_arr().ok_or("主题的子组必须是数组。")?;
-                pending.extend(kids.iter().map(|t| (t, depth + 1)));
+            for (kind, group) in children.as_obj().ok_or("主题的 children 必须是对象。")? {
+                if let Some(kids) = group.as_arr() {
+                    pending.extend(kids.iter().map(|t| (t, depth + 1)));
+                } else if kind.as_str().is_some_and(|kind| KINDS.contains(&kind)) {
+                    return Err("主题的子组必须是数组。".into());
+                }
             }
         }
         if let Some(list) = topic.get("summaries") {

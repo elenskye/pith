@@ -137,6 +137,64 @@ fn image_rows(state: &AppState) -> Vec<(Option<String>, Option<String>)> {
         .unwrap()
 }
 
+#[test]
+fn 换图提交保留原位复用和仍被引用的图() {
+    let (_d, state, _, _) = crate::pdf::tests::library_with("layer-reuse-image", "Reuse", Sample::TextEn);
+    let studio = state.studio();
+    let dir = studio.root.join("Sources/Files");
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["a", "b", "c"] {
+        std::fs::write(dir.join(format!("{name}.png")), png(name)).unwrap();
+    }
+    let rel = "Sources/Files/资料.md";
+    std::fs::write(studio.root.join(rel), "# 资料\n\n![甲](a.png) ![乙](b.png) ![丙](c.png)\n").unwrap();
+    layer::sync_paths(&state, &studio, &[rel], &AtomicBool::new(false)).unwrap();
+    let assets = dir.join("资料.assets");
+    crate::sources::remove_asset(&studio, "Sources/Files/资料.assets/a.png");
+    state.with_db(|c| {
+        let m = store::material_add(c, &store::Material { title: "也引用乙图".into(), kind: "file".into(), ..Default::default() }, NOW)?;
+        c.execute("INSERT INTO kb_images (material_id, seq, src, path) VALUES (?1, 0, 'b.png', 'Sources/Files/资料.assets/b.png')", [m.id]).map_err(crate::common::err)?;
+        Ok(())
+    }).unwrap();
+
+    let bytes = png("new a");
+    std::fs::write(dir.join("a.png"), &bytes).unwrap();
+    std::fs::write(studio.root.join(rel), "# 新资料\n\n![新甲](a.png)\n").unwrap();
+    layer::sync_paths(&state, &studio, &[rel], &AtomicBool::new(false)).unwrap();
+    assert_eq!(image_rows(&state), [(Some("Sources/Files/资料.assets/a.png".into()), None)]);
+    assert_eq!(std::fs::read(assets.join("a.png")).unwrap(), bytes);
+    assert!(assets.join("b.png").is_file(), "另一份材料仍引用");
+    assert!(!assets.join("c.png").exists(), "没有引用的旧图清掉了");
+}
+
+#[test]
+fn 换图提交失败先回滚再清新图() {
+    let (_d, state, _, _) = crate::pdf::tests::library_with("layer-image-commit", "Commit", Sample::TextEn);
+    let studio = state.studio();
+    let dir = studio.root.join("Sources/Files");
+    std::fs::create_dir_all(&dir).unwrap();
+    let rel = "Sources/Files/资料.md";
+    std::fs::write(dir.join("a.png"), png("old")).unwrap();
+    std::fs::write(dir.join("b.png"), png("new")).unwrap();
+    std::fs::write(studio.root.join(rel), "# 资料\n\n旧段落。\n\n![旧图](a.png)\n").unwrap();
+    layer::sync_paths(&state, &studio, &[rel], &AtomicBool::new(false)).unwrap();
+    let old_images = image_rows(&state);
+    let old_file = file_material(&state, None, Some(rel)).unwrap();
+    state.with_db(|c| {
+        c.execute_batch("CREATE TEMP TABLE parent(id INTEGER PRIMARY KEY);
+            CREATE TEMP TABLE child(id REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TEMP TRIGGER fail_commit AFTER INSERT ON main.kb_images
+            WHEN NEW.src = 'b.png' BEGIN INSERT INTO child VALUES (1); END;").map_err(crate::common::err)
+    }).unwrap();
+    std::fs::write(studio.root.join(rel), "# 资料\n\n新段落。\n\n![新图](b.png)\n").unwrap();
+    layer::sync_paths(&state, &studio, &[rel], &AtomicBool::new(false)).unwrap();
+    assert!(state.with_db(|c| Ok(c.is_autocommit())).unwrap(), "提交失败后连接已经退出事务");
+    assert_eq!(file_material(&state, None, Some(rel)).unwrap(), old_file);
+    assert_eq!(image_rows(&state), old_images);
+    assert_eq!(std::fs::read(dir.join("资料.assets/a.png")).unwrap(), png("old"));
+    assert!(!dir.join("资料.assets/b.png").exists());
+}
+
 /// 要修 1：`<主干>.assets` 是指向外面的符号链接时，图不写过去，旧记录指着的外面的文件也不删
 #[cfg(unix)]
 #[test]
@@ -334,6 +392,57 @@ fn a_local_pdf_read_but_not_cut_is_cut_on_sync() {
         .unwrap();
     sync(&state);
     assert!(!state.with_db(|c| super::passages::all(c, id)).unwrap().is_empty(), "补切了");
+}
+
+#[test]
+fn 待补切的旧版_pdf_不会覆盖新版段落和类型() {
+    use std::cell::Cell;
+    struct ReplaceAfterRead<'a> {
+        state: &'a AppState,
+        calls: Cell<usize>,
+        current: &'a super::files::FileRow,
+    }
+    impl super::Db for ReplaceAfterRead<'_> {
+        fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+            self.state.with_db(|c| {
+                let out = f(c)?;
+                let n = self.calls.get() + 1;
+                self.calls.set(n);
+                if n == 2 {
+                    // 待补切清单刚读完，另一轮已把文件换回新版。
+                    c.execute("UPDATE kb_files SET sha256 = ?2, meta = ?3 WHERE id = ?1",
+                        rusqlite::params![self.current.id, self.current.sha256, self.current.meta.to_string()]).map_err(crate::common::err)?;
+                }
+                Ok(out)
+            })
+        }
+    }
+    let (_d, state, _, _) = crate::pdf::tests::library_with("layer-stale-cut", "Cut", Sample::TextEn);
+    let ix = crate::pdf::index::Indexer::default();
+    let rel = local_pdf(&state, Sample::TextZh);
+    sync(&state);
+    crate::pdf::tests::read_all(&state, &ix);
+    let old = local_file(&state);
+    local_pdf(&state, Sample::TwoColumnEn);
+    let studio = state.studio();
+    let cancel = AtomicBool::new(false);
+    layer::sync_paths(&state, &studio, &[&rel], &cancel).unwrap();
+    crate::pdf::tests::read_all(&state, &ix);
+    let current = local_file(&state);
+    assert_ne!(current.sha256, old.sha256);
+    assert_eq!(current.meta["cut"].as_str(), Some(current.sha256.as_str()));
+    let before = file_material(&state, None, Some(&rel)).unwrap();
+    assert!(!before.2.is_empty());
+    let material = state.with_db(|c| store::material_get(c, &before.0)).unwrap();
+    state.with_db(|c| {
+        c.execute("UPDATE kb_files SET sha256 = ?2 WHERE id = ?1", rusqlite::params![old.id, old.sha256]).map_err(crate::common::err)?;
+        Ok(())
+    }).unwrap();
+
+    layer::sync(&ReplaceAfterRead { state: &state, calls: Cell::new(0), current: &current }, &studio, &cancel).unwrap();
+    assert_eq!(file_material(&state, None, Some(&rel)).unwrap(), before);
+    assert_eq!(state.with_db(|c| store::material_get(c, &before.0)).unwrap().kind, material.kind);
+    assert_eq!(local_file(&state).meta["cut"], current.meta["cut"]);
 }
 
 // ---------- Sources 里的原件：改名、挪走、整批认回 ----------

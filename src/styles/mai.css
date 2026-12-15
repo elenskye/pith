@@ -1,10 +1,11 @@
 /* 脉页的版面。调节栏、分组、滑杆的样子是方案的 pith-panel、pith-panel-grp、pith-range；这里只管位置和脉页自己的几样。 */
-/* 看全时图要让开的地方，GraphView.fit 读同一组值：四边留 --mai-fit-gap，顶上再多留 --mai-fit-top，
-   底下让开底栏 --mai-foot（调节栏、卡片也停在它上面），开着调节栏时右边让开 --mai-panel-right + 栏宽 --mai-panel-w */
+/* scroll-padding 给镜头留出基准空间。水平侧栏和更高的底栏按实际位置避让。 */
 .mai-stage {
   position: absolute; inset: 0;
-  --mai-fit-gap: var(--space-5); --mai-fit-top: 112px; --mai-foot: 70px;
-  --mai-panel-right: var(--space-3); --mai-panel-w: 288px;
+  --mai-fit-gap: var(--space-5); --mai-fit-top: calc(2 * var(--space-7) + var(--space-4));
+  --mai-foot: calc(2 * var(--space-6) + var(--space-3) / 2); --mai-side-width: calc(6 * var(--space-7));
+  --mai-edge: calc((var(--space-2) + var(--space-3)) / 2); --mai-edge-wide: calc((var(--space-3) + var(--space-4)) / 2);
+  scroll-padding: calc(var(--mai-fit-gap) + var(--mai-fit-top)) var(--mai-fit-gap) var(--mai-foot);
 }
 .mai-canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 .mai-canvas:focus-visible { outline: 1px solid var(--color-line-2); outline-offset: -1px; }
@@ -12,9 +13,9 @@
 .mai-status > button { pointer-events: auto; }
 .mai-loading { color: var(--color-text-3); animation: mai-loading 1s linear infinite; }
 @keyframes mai-loading { to { transform: rotate(1turn); } }
-.mai-panel-toggle { position: absolute; right: var(--space-4); top: 14px; z-index: 5; background: var(--color-raised); box-shadow: inset 0 0 0 1px var(--color-line); color: var(--color-text); }
-.mai-panel-toggle .mark { width: 24px; height: 24px; }
-.mai-panel { position: absolute; right: var(--mai-panel-right); top: 10px; bottom: var(--mai-foot); width: var(--mai-panel-w); z-index: 4; }
+.mai-panel-toggle { position: absolute; right: var(--space-4); top: var(--mai-edge-wide); z-index: 5; background: var(--color-raised); box-shadow: inset 0 0 0 1px var(--color-line); color: var(--color-text); }
+.mai-panel-toggle .mark { width: var(--space-5); height: var(--space-5); }
+.mai-panel { position: absolute; right: var(--space-3); top: var(--mai-edge); bottom: var(--mai-foot); width: var(--mai-side-width); z-index: 4; }
 .mai-check { display: flex; align-items: center; gap: var(--space-2); min-height: 28px; font-size: var(--text-ui); color: var(--color-text-2); cursor: pointer; }
 .mai-kinds { display: grid; grid-template-columns: 1fr 1fr; margin: var(--space-2) 0 2px; }
 .mai-dot { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: 50%; }
@@ -29,7 +30,7 @@
 .mai-x svg { width: var(--space-4); height: var(--space-4); }
 .mai-x:hover { background: var(--color-tint); color: var(--color-text); }
 
-.mai-card { position: absolute; left: var(--space-4); bottom: var(--mai-foot); width: 288px; max-height: calc(100% - 250px); overflow: auto; z-index: 3; padding: 14px var(--space-4); border: 1px solid var(--color-line); border-radius: var(--radius-l); background: var(--color-raised); box-shadow: var(--shadow-lg); }
+.mai-card { position: absolute; left: var(--space-4); bottom: var(--mai-foot); width: var(--mai-side-width); max-height: calc(100% - 5 * var(--space-7) - var(--mai-edge)); overflow: auto; z-index: 3; padding: var(--mai-edge-wide) var(--space-4); border: 1px solid var(--color-line); border-radius: var(--radius-l); background: var(--color-raised); box-shadow: var(--shadow-lg); }
 .mai-card-head { display: flex; align-items: center; gap: 6px; font-size: var(--text-small); color: var(--color-text-3); }
 .mai-card-head .mai-x { margin-left: auto; }
 .mai-card h3 { margin: var(--space-1) 0; overflow-wrap: anywhere; font: 500 var(--text-head)/1.35 var(--font-serif); }
@@ -45,7 +46,7 @@
 .mai-depth { display: flex; align-items: center; gap: var(--space-2); margin-top: 10px; font-size: var(--text-small); color: var(--color-text-2); white-space: nowrap; }
 .mai-depth .pith-range { flex: 1; width: auto; min-width: 0; }
 
-.mai-foot { position: absolute; left: var(--space-4); right: var(--space-4); bottom: 14px; z-index: 2; display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-3); pointer-events: none; }
+.mai-foot { position: absolute; left: var(--space-4); right: var(--space-4); bottom: var(--mai-edge-wide); z-index: 2; display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-3); pointer-events: none; }
 .mai-foot > * { pointer-events: auto; }
 .mai-info { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--space-3); min-width: 0; font-size: var(--text-small); color: var(--color-text-3); }
 .mai-count { padding: 2px var(--space-2); border-radius: var(--radius-s); background: var(--color-page); }
@@ -79,11 +80,11 @@
 @keyframes mai-rail-label { from { opacity: 0; } }
 
 @media (max-width: 820px) {
-  .mai-stage { --mai-fit-top: 96px; --mai-foot: 108px; }
-  .mai-panel-toggle { right: 10px; top: 10px; }
+  .mai-stage { --mai-fit-top: calc(2 * var(--space-7)); --mai-foot: calc(2 * var(--space-7) + var(--space-3)); }
+  .mai-panel-toggle { right: var(--mai-edge); top: var(--mai-edge); }
   .mai-panel { left: var(--space-2); right: var(--space-2); top: auto; width: auto; max-height: 56%; box-shadow: var(--shadow-lg); }
   .mai-card { left: var(--space-2); right: var(--space-2); width: auto; max-height: 46%; }
-  .mai-foot { left: 10px; right: 10px; bottom: 10px; flex-direction: column; align-items: stretch; gap: var(--space-2); }
+  .mai-foot { left: var(--mai-edge); right: var(--mai-edge); bottom: var(--mai-edge); flex-direction: column; align-items: stretch; gap: var(--space-2); }
   .mai-actions { justify-content: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) {

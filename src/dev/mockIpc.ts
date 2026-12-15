@@ -771,6 +771,15 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return { name, content: doc.content, stamp: doc.stamp };
   },
   map_create: ({ name, content }) => createMockMap(String(name).trim(), String(content)),
+  map_duplicate: ({ from, name, content }) => {
+    if (!mockMaps.has(String(from))) throw "原导图不在了。";
+    const doc = createMockMap(String(name).trim(), String(content));
+    const prefix = `${from}/`;
+    for (const [key, image] of [...mockMapImages]) {
+      if (key.startsWith(prefix)) mockMapImages.set(`${doc.name}/${key.slice(prefix.length)}`, image);
+    }
+    return doc;
+  },
   // 第一个文件两张画布，第二个读不了，其余一张
   map_import: ({ paths }) => (paths as string[]).map((file, index): ImportRow => {
     const base = file.split(/[/\\]/).at(-1)!.replace(/\.xmind$/i, "");
@@ -843,7 +852,10 @@ const handlers: Record<string, (a: Args) => unknown> = {
   graph_get: () => mockGraph ??= buildMockGraph(),
   graph_local: ({ uid }) => mockLocal(String(uid)),
   app_info: () => info,
-  app_flushed: () => null,
+  app_flushed: ({ ok }) => {
+    if (typeof ok !== "boolean") throw "缺少存盘结果。";
+    return null;
+  },
   app_reveal_data_dir: () => null,
   autostart_status: () => autostart,
   autostart_set: ({ on }) => (autostart = on as boolean),

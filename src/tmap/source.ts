@@ -1,12 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { onFlush } from "@/app/flush";
 import { api, type ImportRow, type MapDoc, type MapExportFormat, type MapInfo } from "@/shared/ipc";
 import { MapEditor, type MapContext, type TopicSelection } from "./editor";
-import { MapSave, type MapCopy, type SaveReason } from "./save";
-import { fromXmind, newSheet, parseSheets, replaceSheet, sheetIndex, type Point, type Structure, type XmindSheet } from "./xmind";
+import { MapSave, type SaveReason } from "./save";
+import { newSheet, parseSheets, prepareSheet, replaceSheet, sheetIndex, toXmind, type Point, type Structure, type XmindSheet } from "./xmind";
 
 const lastMapKey = "pith.map.last";
 const resourcePrefix = "xap:resources/";
@@ -16,10 +16,12 @@ const leftovers = new Set<MapSave>();
 
 async function settleLeftover() {
   await departure;
+  let ok = true;
   for (const pending of leftovers) {
-    if (pending.dirty) await pending.flush("leave");
+    if (pending.dirty && !await pending.flush("leave")) ok = false;
     if (!pending.dirty) leftovers.delete(pending);
   }
+  return ok;
 }
 onFlush(settleLeftover);
 
@@ -27,47 +29,6 @@ type MapEntry = MapInfo & { sheets?: string[] };
 type MapLocation = { name: string; sheet: number };
 type Place = { sheet?: number; id?: string };
 type Session = MapLocation & { sheetId?: string; editor: MapEditor; save: MapSave };
-
-function blobData(blob: Blob) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(reader.error);
-    reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
-    reader.readAsDataURL(blob);
-  });
-}
-
-/** 冲突稿带上原图 resources 里的图：逐张拷进新图，交回改过图片地址的正本 */
-async function copyImages(content: string, from: string, to: string, copied: Map<string, string>) {
-  const sheets = JSON.parse(content) as XmindSheet[];
-  const images: { src: string }[] = [];
-  const visit = (topic: XmindSheet["rootTopic"]) => {
-    if (topic.image?.src.startsWith(resourcePrefix)) images.push(topic.image);
-    for (const kind of ["attached", "detached", "summary"] as const) topic.children?.[kind]?.forEach(visit);
-  };
-  sheets.forEach((sheet) => visit(sheet.rootTopic));
-  let changed = false;
-  for (const image of images) {
-    const key = `${to}\n${image.src}`;
-    if (!copied.has(key)) {
-      const file = image.src.slice(resourcePrefix.length);
-      try {
-        const response = await fetch(api.mapImageUrl(from, file));
-        if (!response.ok) throw response.status;
-        const data = await blobData(await response.blob());
-        copied.set(key, await api.mapImagePut(to, { data, ext: file.slice(file.lastIndexOf(".") + 1).toLowerCase() }));
-      } catch {
-        copied.set(key, image.src);
-      }
-    }
-    const src = copied.get(key)!;
-    if (src !== image.src) {
-      image.src = src;
-      changed = true;
-    }
-  }
-  return changed ? JSON.stringify(sheets) : content;
-}
 
 export function useMapDocument(
   el: RefObject<HTMLDivElement | null>,
@@ -91,7 +52,8 @@ export function useMapDocument(
     if (signal.aborted || !el.current) return;
     let sheets = parseSheets(doc.content);
     const index = sheetIndex(sheets, place.id, place.sheet ?? 0);
-    try { fromXmind(sheets[index]); } catch { throw "打不开"; }
+    const prepared = prepareSheet(sheets[index]);
+    const baseline = JSON.stringify(replaceSheet(sheets, index, toXmind(prepared.tree, prepared.original)));
     const previous = active.current;
     previous?.save.close();
     previous?.editor.destroy();
@@ -104,8 +66,7 @@ export function useMapDocument(
       setMaps((list) => list.map((item) => item.name === session.name ? { ...item, sheets: titles } : item));
       localStorage.setItem(lastMapKey, JSON.stringify({ name: session.name, sheet: session.sheet, id: session.sheetId }));
     };
-    const copied = new Map<string, string>();
-    const saver = new MapSave(JSON.stringify(sheets), doc.stamp, {
+    const saver = new MapSave(baseline, doc.stamp, {
       snapshot: (draft) => JSON.stringify(replaceSheet(sheets, session.sheet, map.sheet(draft))),
       async write(content, base) {
         const stamp = await api.mapSave(session.name, content, base);
@@ -128,21 +89,15 @@ export function useMapDocument(
         showLocation();
       },
       async keep(content, copy) {
-        let target: MapCopy | undefined = copy;
-        if (!target) {
-          const doc = await api.mapCreate(`${[...session.name].slice(0, 76).join("")} 冲突稿`, content);
-          target = { name: doc.name, stamp: doc.stamp };
-          const created = target.name;
-          const title = (JSON.parse(content) as XmindSheet[])[0].rootTopic.title ?? "";
-          if (!signal.aborted) setMaps((list) => [{ name: created, title, modified: new Date().toISOString() }, ...list]);
-        }
-        const rewritten = await copyImages(content, session.name, target.name, copied);
-        if (copy || rewritten !== content) target = { ...target, stamp: await api.mapSave(target.name, rewritten, target.stamp) };
-        return target;
+        if (copy) return { ...copy, stamp: await api.mapSave(copy.name, content, copy.stamp) };
+        const doc = await api.mapDuplicate(session.name, `${[...session.name].slice(0, 76).join("")} 冲突稿`, content);
+        const title = (JSON.parse(content) as XmindSheet[])[0].rootTopic.title ?? "";
+        if (!signal.aborted) setMaps((list) => [{ name: doc.name, title, modified: new Date().toISOString() }, ...list]);
+        return { name: doc.name, stamp: doc.stamp };
       },
       say: (message) => events.current.say(message),
     });
-    const map = new MapEditor(el.current, sheets[index], {
+    const map = new MapEditor(el.current, prepared, {
       images: {
         put: (image) => api.mapImagePut(session.name, image),
         url: (src) => src.startsWith(resourcePrefix) ? api.mapImageUrl(session.name, src.slice(resourcePrefix.length)) : "",
@@ -163,7 +118,7 @@ export function useMapDocument(
     active.current?.editor.editRoot();
   }, [busy]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
     const { signal } = controller;
@@ -210,16 +165,21 @@ export function useMapDocument(
 
     return () => {
       const session = active.current;
-      session?.editor.commitText();
-      session?.save.close();
-      const saved = session?.save.flush("leave").then(() => { if (session.save.dirty) leftovers.add(session.save); });
-      departure = Promise.all([saved, transition.current]);
-      controller.abort();
-      unlisten?.();
-      stopFlush();
-      void stopListen.then((stop) => stop()).catch(() => {});
-      session?.editor.destroy();
-      active.current = null;
+      session?.editor.pauseEdits();
+      try {
+        if (session) {
+          try { session.editor.commitText(); } finally { session.save.close(); }
+        }
+      } finally {
+        const saved = session?.save.flush("leave").finally(() => { if (session.save.dirty) leftovers.add(session.save); });
+        departure = Promise.allSettled([saved, transition.current]);
+        controller.abort();
+        unlisten?.();
+        stopFlush();
+        void stopListen.then((stop) => stop()).catch(() => {});
+        active.current = null;
+        session?.editor.destroy();
+      }
     };
   }, [el]);
 
@@ -227,6 +187,7 @@ export function useMapDocument(
     const signal = lifetime.current?.signal;
     if (busy || transition.current || !signal || signal.aborted) return;
     const session = active.current;
+    if (reason !== "export") session?.editor.pauseEdits();
     session?.editor.commitText();
     setBusy(true);
     transition.current = (async () => {
@@ -234,7 +195,10 @@ export function useMapDocument(
       if (!signal.aborted) await work(signal);
     })().catch((error) => { if (!signal.aborted) events.current.say(String(error)); }).finally(() => {
       transition.current = null;
-      if (!signal.aborted) setBusy(false);
+      if (!signal.aborted) {
+        session?.editor.resumeEdits();
+        setBusy(false);
+      }
     });
   }
 

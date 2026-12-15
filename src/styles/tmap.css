@@ -139,6 +139,7 @@
 .tm-picker .pith-select, .tm-picker .tm-rename { min-width: 0; max-width: 360px; }
 .tm-picker .pith-button { flex: none; }
 .tm-picker .pith-tag-add.is-btn { position: static; flex: none; }
+.tm-picker .pith-tag-add > svg { width: var(--tm-mark-size); height: var(--tm-mark-size); }
 .tm-picker .pith-tag-add:focus-visible { outline: var(--tm-ring-width) solid var(--color-accent); outline-offset: var(--tm-ref-inset); }
 .tm-source-chips { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); min-width: 0; }
 .tm-source-chips .pith-tag.is-col { max-width: 100%; height: 26px; padding: 0 var(--space-2) 0 var(--space-1); }

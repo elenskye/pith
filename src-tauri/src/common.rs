@@ -16,18 +16,21 @@ pub fn ids(c: &Connection, sql: &str) -> Result<Vec<i64>, String> {
 /// 没有 commit 就在离开作用域时回滚。
 pub struct Tx<'c> {
     conn: &'c Connection,
+    outermost: bool,
     open: bool,
 }
 
 impl<'c> Tx<'c> {
     pub fn begin(conn: &'c Connection) -> Result<Self, String> {
+        let outermost = conn.is_autocommit();
         conn.execute_batch("SAVEPOINT rl_tx").map_err(err)?;
-        Ok(Tx { conn, open: true })
+        Ok(Tx { conn, outermost, open: true })
     }
 
     pub fn commit(mut self) -> Result<(), String> {
+        self.conn.execute_batch("RELEASE rl_tx").map_err(err)?;
         self.open = false;
-        self.conn.execute_batch("RELEASE rl_tx").map_err(err)
+        Ok(())
     }
 }
 
@@ -41,7 +44,8 @@ impl std::ops::Deref for Tx<'_> {
 impl Drop for Tx<'_> {
     fn drop(&mut self) {
         if self.open {
-            let _ = self.conn.execute_batch("ROLLBACK TO rl_tx; RELEASE rl_tx");
+            let sql = if self.outermost { "ROLLBACK" } else { "ROLLBACK TO rl_tx; RELEASE rl_tx" };
+            let _ = self.conn.execute_batch(sql);
         }
     }
 }

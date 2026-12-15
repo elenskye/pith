@@ -1,8 +1,10 @@
 import type { MaiRequest } from "../app/nav.tsx";
 import type { Graph, GraphKind } from "../shared/ipc.ts";
-import { graphData, keepLight, KINDS, lightRings, matches, visibleGraph, type LightReach, type MaiNode, type Neighbor } from "./data.ts";
+import { graphData, keepLight, KINDS, lightAnimation, matches, visibleGraph, type MaiNode, type Neighbor } from "./data.ts";
+import { fitPadding } from "./fit.ts";
 import { clamp, easeOut, lerp, Painter, type Camera } from "./paint.ts";
 import { DEFAULT_FORCES, Simulation, type Forces } from "./sim.ts";
+import { sleepOffset } from "./timing.ts";
 
 export const GRAPH_QUERY = ["graph"] as const;
 export const GRAPH_STALE_TIME = 5 * 60_000;
@@ -20,7 +22,7 @@ export const DEFAULT_ADJUSTMENT: Adjustment = {
 type Point = { x: number; y: number };
 type Gesture = { start: Point; previous: Point; at: number; node: MaiNode | null; moved: boolean };
 /** hits：点亮时命中的点的键，刷新后按它找回 */
-type Light = { reaches: Map<MaiNode, LightReach>; top: MaiNode; hits: string[]; end: number };
+type Light = ReturnType<typeof lightAnimation> & { top: MaiNode; hits: string[] };
 export type GraphStatus = {
   selected: MaiNode | null; neighbors: Neighbor[]; nodes: number; edges: number;
   local: boolean; depth: number; light: string; replaying: boolean; ready: boolean;
@@ -37,6 +39,7 @@ declare global {
 }
 
 const REPLAY_MS = 5200;
+const CAMERA_MS = 520;
 const LIGHT_VALUES = [1, .62, .34];
 export class GraphView {
   private painter: Painter;
@@ -57,7 +60,6 @@ export class GraphView {
   private depth = 1;
   private replay: { at: number; count: number; reported: number } | null = null;
   private motion = matchMedia("(prefers-reduced-motion: reduce)");
-  private panel: boolean;
   private raf = 0;
   private lastFrame = 0;
   private warmTicks = 0;
@@ -84,12 +86,10 @@ export class GraphView {
 
   constructor(
     private canvas: HTMLCanvasElement,
-    panel: boolean,
     private publish: (status: GraphStatus) => void,
     private publishAdjustment: (adjustment: Adjustment) => void,
     private perf: HTMLOutputElement | null,
   ) {
-    this.panel = panel;
     this.painter = new Painter(canvas);
     this.resizeObserver = new ResizeObserver(this.resize);
     this.resizeObserver.observe(canvas);
@@ -208,8 +208,6 @@ export class GraphView {
     this.kick();
   }
 
-  setPanel(open: boolean) { this.panel = open; }
-
   select(node: MaiNode | null) {
     if (!this.ready) return;
     if (node) node = this.data.byKey.get(node.key) ?? null;
@@ -299,12 +297,12 @@ export class GraphView {
       top = Math.min(top, n.y - n.r0);
       bottom = Math.max(bottom, n.y + n.r0 + 14);
     }
-    // 留边和 mai.css 的 .mai-stage 同一组变量；窄窗时调节栏在底下，不占右边
-    const css = getComputedStyle(this.canvas);
-    const px = (name: string) => parseFloat(css.getPropertyValue(name)) || 0;
-    const gap = px("--mai-fit-gap");
-    const panel = this.width > 820 && this.panel ? px("--mai-panel-right") + px("--mai-panel-w") : 0;
-    const pad = { left: gap, right: gap + panel, top: gap + px("--mai-fit-top"), bottom: px("--mai-foot") };
+    const stage = this.canvas.parentElement!;
+    const css = getComputedStyle(stage);
+    const base = { left: parseFloat(css.scrollPaddingLeft), top: parseFloat(css.scrollPaddingTop), bottom: parseFloat(css.scrollPaddingBottom) };
+    const panel = stage.querySelector(".mai-panel")?.getBoundingClientRect();
+    const foot = stage.querySelector(".mai-foot")?.getBoundingClientRect();
+    const pad = fitPadding(this.canvas.getBoundingClientRect(), base, panel, foot);
     const k = clamp(Math.min(
       (this.width - pad.left - pad.right) / Math.max(60, right - left),
       (this.height - pad.top - pad.bottom) / Math.max(60, bottom - top),
@@ -378,13 +376,9 @@ export class GraphView {
 
   /** instant：刷新后找回的点亮直接到终态，不再放一遍 */
   private startLight(top: MaiNode, hits: string[], instant = false) {
-    const now = performance.now();
-    const still = instant || this.motion.matches;
     const visible = hits.map((key) => this.data.byKey.get(key)).filter((n): n is MaiNode => !!n && this.visible.adj.has(n));
-    const reaches = lightRings([...new Set(visible)], this.visible.adj, now, still);
-    let end = now + 1700;
-    for (const { at } of reaches.values()) end = Math.max(end, at + 320);
-    if (reaches.size) this.light = { top, reaches, hits, end: still ? now : end };
+    const animation = lightAnimation([...new Set(visible)], this.visible.adj, performance.now(), instant || this.motion.matches);
+    if (animation.reaches.size) this.light = { top, hits, ...animation };
     this.setHover(null);
     this.dirtyFocus = true;
   }
@@ -430,13 +424,18 @@ export class GraphView {
   private wake() {
     if (!this.width || !this.height || document.hidden) return;
     if (this.sleptAt !== null) {
-      const slept = performance.now() - this.sleptAt;
+      const sleptAt = this.sleptAt, now = performance.now();
       this.sleptAt = null;
-      if (this.replay) this.replay.at += slept;
-      if (this.cameraMove) this.cameraMove.at += slept;
-      if (this.light?.end) {
-        for (const reach of this.light.reaches.values()) reach.at += slept;
-        this.light.end += slept;
+      const { replay, cameraMove, light } = this;
+      if (replay) replay.at += sleepOffset(replay.at, replay.at + REPLAY_MS, sleptAt, now);
+      if (cameraMove) cameraMove.at += sleepOffset(cameraMove.at, cameraMove.at + CAMERA_MS, sleptAt, now);
+      if (light) {
+        const offset = sleepOffset(light.at, light.end, sleptAt, now);
+        if (offset) {
+          for (const reach of light.reaches.values()) reach.at += offset;
+          light.at += offset;
+          light.end += offset;
+        }
       }
     }
     this.kick();
@@ -530,7 +529,7 @@ export class GraphView {
 
     if (this.cameraMove) {
       const { from, to, at } = this.cameraMove;
-      const t = reduced ? 1 : clamp((now - at) / 520, 0, 1);
+      const t = reduced ? 1 : clamp((now - at) / CAMERA_MS, 0, 1);
       const e = easeOut(t);
       this.cam = { x: lerp(from.x, to.x, e), y: lerp(from.y, to.y, e), k: lerp(from.k, to.k, e) };
       if (t === 1) this.cameraMove = null;

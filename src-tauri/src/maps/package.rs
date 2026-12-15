@@ -10,13 +10,16 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use super::ojson::Json;
 use serde::Serialize;
 
-use super::{CONTENT, dir, entry, folder, maps_root, reindex, tree, unique_name, validate};
+use super::{
+    CONTENT, MapDoc, RESOURCES, checked, clean_name, dir, entry, folder, maps_root, open_checked,
+    reindex, stamp, tree, unique_name, validate,
+};
 use crate::Studio;
 use crate::notes::{self, LogEntry, WriteGuard};
 use crate::project::undo::{self, Undone};
@@ -181,7 +184,11 @@ fn import_one(data: &Path, studio: &Studio, path: &Path) -> Result<ImportRow, St
     fs::create_dir_all(&root).map_err(|e| format!("建不了 Maps 文件夹：{e}"))?;
     for entry in fs::read_dir(&root).map_err(|e| format!("读不了导图列表：{e}"))? {
         let entry = entry.map_err(|e| format!("读不了导图列表：{e}"))?;
-        if entry.file_name().to_string_lossy().starts_with(".import-")
+        if entry.file_name().to_str().is_some_and(|name| {
+            name.strip_prefix(".import-")
+                .and_then(|id| id.strip_suffix(".pith-map.tmp"))
+                .is_some_and(crate::common::is_uid)
+        })
             && entry.file_type().is_ok_and(|t| t.is_dir())
         {
             fs::remove_dir_all(entry.path()).map_err(|e| format!("清不了导入暂存：{e}"))?;
@@ -227,38 +234,7 @@ fn import_one(data: &Path, studio: &Studio, path: &Path) -> Result<ImportRow, St
             fs::read_to_string(pack.join(CONTENT)).map_err(|e| format!("读不了导图正本：{e}"))?;
         let sheets = validate(&content)?;
         tally(&sheets, &mut row);
-        let mut journal = notes::log::open(studio)?;
-        // 和界面存盘一样，拍不成快照照样导入，只是日志里撤不了
-        let shot = undo::before_write(data, studio, &root).unwrap_or_else(|e| {
-            eprintln!("导图导入没拍成快照：{e}");
-            None
-        });
-        let target = root.join(&name);
-        fs::rename(pack, &target).map_err(|e| format!("放不进 Maps：{e}"))?;
-        let result: Result<(), String> = (|| {
-            let prefix = format!("{name}/");
-            log.round = shot.as_ref().and_then(|s| s.capture()).filter(|round| {
-                round
-                    .files
-                    .iter()
-                    .any(|f| f.path == format!("{name}/{CONTENT}"))
-                    && round
-                        .files
-                        .iter()
-                        .all(|f| f.kind == "create" && f.path.starts_with(&prefix))
-            });
-            let hash = Some(crate::kb::index::sig(&content));
-            log.hashes.insert(log.path.clone(), hash);
-            notes::log::append(&mut journal, &log)?;
-            crate::studio_watch::wrote(studio, &log.path, hash);
-            reindex(data, studio, &[log.path]);
-            Ok(())
-        })();
-        if result.is_err() {
-            fs::rename(target, stage.join("unpublished"))
-                .map_err(|e| format!("导入失败，撤不回导图文件夹：{e}"))?;
-        }
-        result?;
+        publish(data, studio, &pack, &content, &mut log)?;
         row.name = Some(name);
         Ok(row)
     })();
@@ -266,6 +242,103 @@ fn import_one(data: &Path, studio: &Studio, path: &Path) -> Result<ImportRow, St
         eprintln!("导入暂存没清掉：{e}");
     }
     placed
+}
+
+/// 整包一次放进 Maps，记日志失败就挪回暂存。快照失败时仍可建图。
+fn publish(
+    data: &Path, studio: &Studio, pack: &Path, content: &str, log: &mut LogEntry,
+) -> Result<(), String> {
+    let root = dir(studio);
+    let name = &log.title;
+    let mut journal = notes::log::open(studio)?;
+    let shot = undo::before_write(data, studio, &root).unwrap_or_else(|e| {
+        eprintln!("导图没拍成快照：{e}");
+        None
+    });
+    let target = root.join(name);
+    fs::rename(pack, &target).map_err(|e| format!("放不进 Maps：{e}"))?;
+    let prefix = format!("{name}/");
+    let content_path = format!("{name}/{CONTENT}");
+    log.round = shot.as_ref().and_then(|s| s.capture()).filter(|round| {
+        round.files.iter().any(|f| f.path == content_path)
+            && round.files.iter().all(|f| f.kind == "create" && f.path.starts_with(&prefix))
+    });
+    let hash = Some(crate::kb::index::sig(content));
+    log.hashes.insert(log.path.clone(), hash);
+    if let Err(e) = notes::log::append(&mut journal, log) {
+        fs::rename(&target, pack)
+            .map_err(|rollback| format!("{e}，也撤不回导图文件夹：{rollback}"))?;
+        return Err(e);
+    }
+    crate::studio_watch::wrote(studio, &log.path, hash);
+    reindex(data, studio, std::slice::from_ref(&log.path));
+    Ok(())
+}
+
+pub(super) fn duplicate(
+    data: &Path, studio: &Studio, from: &str, name: &str, content: &str,
+) -> Result<MapDoc, String> {
+    validate(content)?;
+    let _guard = WriteGuard::take(studio)?;
+    let name = unique_name(studio, name)?;
+    let from = clean_name(from)?;
+    let resource_error = |e| format!("拷不了导图资源：{e}");
+    if checked(studio, &format!("Maps/{from}/{CONTENT}"), false)
+        .map_err(resource_error)?
+        .is_none()
+    {
+        return Err("原导图不在了。".into());
+    }
+    let resources = checked(studio, &format!("Maps/{from}/{RESOURCES}"), true).map_err(resource_error)?;
+    let mut log = entry(&name, "create")?;
+    let stage = dir(studio).join(format!(".duplicate-{}.pith-map.tmp", log.id));
+    fs::create_dir(&stage).map_err(|e| format!("建不了导图暂存：{e}"))?;
+    let placed = (|| {
+        if let Some((source, _)) = resources {
+            let mut pending = vec![(source, stage.join(RESOURCES))];
+            let mut total = 0;
+            let mut count = 0;
+            while let Some((source, target)) = pending.pop() {
+                if !fs::symlink_metadata(&source).map_err(resource_error)?.is_dir() {
+                    return Err("导图资源目录必须是实际文件夹。".into());
+                }
+                fs::create_dir(&target).map_err(resource_error)?;
+                for child in fs::read_dir(&source).map_err(resource_error)? {
+                    let child = child.map_err(resource_error)?;
+                    count += 1;
+                    if count > MAX_ENTRIES {
+                        return Err("导图资源里的文件太多。".into());
+                    }
+                    let dest = target.join(child.file_name());
+                    let meta = child.metadata().map_err(resource_error)?;
+                    if meta.is_dir() {
+                        pending.push((child.path(), dest));
+                    } else if meta.is_file() {
+                        let limit = MAX_FILE.min(MAX_TOTAL - total);
+                        if meta.len() > limit {
+                            return Err("导图资源超过大小上限（单个 200 MiB，合计 1 GiB）。".into());
+                        }
+                        let file = open_checked(&child.path(), &meta).map_err(resource_error)?;
+                        let mut out = fs::File::create_new(dest).map_err(resource_error)?;
+                        let copied = io::copy(&mut file.take(limit + 1), &mut out).map_err(resource_error)?;
+                        if copied > limit {
+                            return Err("导图资源超过大小上限（单个 200 MiB，合计 1 GiB）。".into());
+                        }
+                        total += copied;
+                    } else {
+                        return Err("导图资源必须是实际文件或文件夹。".into());
+                    }
+                }
+            }
+        }
+        fs::write(stage.join(CONTENT), content).map_err(|e| format!("写不了导图正本：{e}"))?;
+        publish(data, studio, &stage, content, &mut log)
+    })();
+    if let Err(e) = placed {
+        fs::remove_dir_all(&stage).map_err(|cleanup| format!("{e}；导图暂存没清掉：{cleanup}"))?;
+        return Err(e);
+    }
+    Ok(MapDoc { stamp: stamp(content), content: content.to_string(), name })
 }
 
 pub(crate) fn undo_import(

@@ -108,6 +108,14 @@ pub fn sync(db: &impl Db, studio: &Studio, cancel: &AtomicBool) -> Result<(), St
         if cancel.load(Ordering::Relaxed) { return Ok(()) }
         db.with(|c| {
             let tx = Tx::begin(c)?;
+            let current = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM kb_materials m JOIN kb_files k ON CAST(k.id AS TEXT) = m.source_ref
+                 WHERE m.id = ?1 AND m.source_kind = 'file' AND k.format = 'pdf' AND k.sha256 = ?2)",
+                params![id, sha], |r| r.get::<_, bool>(0),
+            ).map_err(err)?;
+            if !current {
+                return Ok(());
+            }
             files::pdf_blocks_now(&tx, id, &sha)?;
             tx.commit()
         })?;
@@ -217,6 +225,7 @@ fn save(c: &Connection, studio: &Studio, r: &files::Read, rel: &str, old: Option
             Ok(())
         }
         Err(e) => {
+            // commit 出错时，事务先撤回，再清这一轮新写的图。
             swap.undo(studio);
             Err(e)
         }

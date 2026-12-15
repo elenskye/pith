@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::ojson::Json;
 use super::{
-    ReadError, clean_name, entry_by, markdown, patch, sources, stamp, tree, unique_name, validate,
+    MapDoc, ReadError, entry_by, markdown, patch, sources, stamp, tree, unique_name, validate,
     validate_sheets, write_by,
 };
 use crate::Studio;
@@ -45,19 +45,21 @@ fn load(
     studio: &Studio,
     name: &str,
     sheet: Option<usize>,
-) -> Result<(String, Json, usize), ReadError> {
-    let doc = super::read(studio, name)?;
+) -> Result<(MapDoc, Json, usize), ReadError> {
+    let mut doc = super::read(studio, name)?;
     let sheets = validate(&doc.content).map_err(ReadError::Failed)?;
     let n = sheets.as_arr().expect("校验过").len();
     let i = sheet.unwrap_or(1);
     if i == 0 || i > n {
         return Err(ReadError::Invalid(format!("这张导图只有 {n} 张画布。")));
     }
-    Ok((doc.stamp, sheets, i - 1))
+    doc.name = super::actual_name(studio, &doc.name)?;
+    Ok((doc, sheets, i - 1))
 }
 
-fn rev(stamp_text: &str, sheet: &Json, i: usize) -> String {
-    stamp(&format!("{stamp_text}:{i}:{}", tree::id(sheet)))
+fn rev(studio: &Studio, doc: &MapDoc, sheet: &Json, i: usize) -> String {
+    let path = super::dir(studio).join(&doc.name);
+    stamp(&format!("{}\0{}:{i}:{}", path.display(), doc.stamp, tree::id(sheet)))
 }
 
 fn titles(sheets: &Json) -> Vec<String> {
@@ -70,15 +72,15 @@ fn titles(sheets: &Json) -> Vec<String> {
 }
 
 pub fn read(studio: &Studio, name: &str, sheet: Option<usize>) -> Result<Sheet, ReadError> {
-    let (doc_stamp, sheets, i) = load(studio, name, sheet)?;
+    let (doc, sheets, i) = load(studio, name, sheet)?;
     let s = &sheets.as_arr().expect("校验过")[i];
     Ok(Sheet {
-        map: clean_name(name).map_err(ReadError::Invalid)?,
+        rev: rev(studio, &doc, s, i),
+        map: doc.name,
         sheet: i + 1,
         sheets: titles(&sheets),
         sources: sources::attached(s),
         markdown: markdown::render(s),
-        rev: rev(&doc_stamp, s, i),
     })
 }
 
@@ -114,15 +116,13 @@ fn change<E>(
     wrap: impl Fn(ChangeError) -> E,
 ) -> Result<bool, E> {
     let fail = |e| wrap(ChangeError::Failed(e));
-    let name =
-        clean_name(target.name).map_err(|e| wrap(ChangeError::Read(ReadError::Invalid(e))))?;
     let _guard = WriteGuard::take(studio).map_err(fail)?;
-    let (doc_stamp, mut sheets, i) =
-        load(studio, &name, target.sheet).map_err(|e| wrap(ChangeError::Read(e)))?;
+    let (doc, mut sheets, i) =
+        load(studio, target.name, target.sheet).map_err(|e| wrap(ChangeError::Read(e)))?;
     let list = sheets.as_arr_mut().expect("校验过");
     if target
         .rev
-        .is_some_and(|old| old != rev(&doc_stamp, &list[i], i))
+        .is_some_and(|old| old != rev(studio, &doc, &list[i], i))
     {
         return Err(wrap(ChangeError::Stale));
     }
@@ -136,10 +136,10 @@ fn change<E>(
     write_by(
         data,
         studio,
-        &name,
+        &doc.name,
         &text,
         true,
-        entry_by(&name, "edit", client).map_err(fail)?,
+        entry_by(&doc.name, "edit", client).map_err(fail)?,
         true,
     )
     .map_err(fail)?;

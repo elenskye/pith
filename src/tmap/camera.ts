@@ -10,7 +10,7 @@ export const center = (node: RenderNode, from: Point = { x: node.left, y: node.t
 export const livePos = (node: RenderNode): Point => node.pithMotion ?? { x: node.left, y: node.top };
 
 /** 画布上看得见的区域（扣掉左上工具行、右上开合按钮、右侧格式栏、右下按钮），画布内坐标 */
-export function visibleArea(editor: MapEditor) {
+function visibleArea(editor: MapEditor) {
   const pad = editor.look.n("fit-inline");
   const box = editor.el.getBoundingClientRect();
   const area = { left: pad, top: pad, right: box.width - pad, bottom: box.height - pad };
@@ -62,7 +62,7 @@ export function reveal(editor: MapEditor, uid: string) {
   if (dx || dy) moveCamera(editor, x + dx, y + dy, scale, true);
 }
 
-export function moveCamera(editor: MapEditor, x: number, y: number, scale: number, animate: boolean) {
+function moveCamera(editor: MapEditor, x: number, y: number, scale: number, animate: boolean) {
   stopCamera(editor);
   editor.cameraTarget = { x, y, scale };
   if (!animate || editor.reduced.matches) { setCamera(editor, x, y, scale); return; }

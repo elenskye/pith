@@ -565,15 +565,15 @@ fn set(t: &mut Json, field: &str, value: &Value, detached: bool) -> Result<(), S
             let ok = match prop {
                 "fo:font-size" => size(value, false),
                 "border-line-width" | "line-width" => size(value, true),
-                "fo:font-weight" => s
+                "fo:font-weight" => s.map(str::to_string)
+                    .or_else(|| value.as_f64().map(|n| n.to_string()))
                     .filter(|s| {
                         [
                             "normal", "bold", "100", "200", "300", "400", "500", "600", "700",
                             "800", "900",
                         ]
-                        .contains(s)
-                    })
-                    .map(str::to_string),
+                        .contains(&s.as_str())
+                    }),
                 "fo:font-style" => s
                     .filter(|s| ["normal", "italic"].contains(s))
                     .map(str::to_string),

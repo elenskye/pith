@@ -1,20 +1,24 @@
 // 从引用打开一份原文，可按章阅读、对照译文或回到原件。
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { listen } from "@tauri-apps/api/event";
 import { ArrowUpRight, ExternalLink, File, Library, LoaderCircle, X } from "lucide-react";
 import { useNav } from "@/app/nav";
 import { useRead } from "@/reader/useRead";
 import { Select } from "@/shared/controls";
 import { api } from "@/shared/ipc";
+import { sourceFileState, sourcePanelKeys } from "./availability";
 import { mdTable } from "./mdTable";
 import { latestOnly, splitRefs } from "./refs";
 
 export function SourcePanel({ material, passage, hidden, onClose }: { material: string; passage: number | null; hidden: boolean; onClose: () => void }) {
   const nav = useNav();
   const { read, readFile } = useRead();
+  const qc = useQueryClient();
   const [unit, setUnit] = useState<number | null>(null);
   const [pairs, setPairs] = useState(false);
-  const meta = useQuery({ queryKey: ["source", material], queryFn: () => api.kbMaterial(material) });
+  const [sourceKey, fileKey] = sourcePanelKeys(material);
+  const meta = useQuery({ queryKey: sourceKey, queryFn: () => api.kbMaterial(material) });
   const m = meta.data;
   const original = useQuery({
     queryKey: ["sourceText", material, unit, unit === null ? passage : null],
@@ -23,18 +27,24 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
   });
   const v = original.data;
   const file = useQuery({
-    queryKey: ["kbFile", material],
+    queryKey: fileKey,
     queryFn: () => api.kbFileInfo(material),
     enabled: m?.sourceKind === "file" || m?.sourceKind === "concept_text",
   });
+  useEffect(() => {
+    const off = listen("source-layer-synced", () => {
+      for (const queryKey of sourcePanelKeys(material)) void qc.invalidateQueries({ queryKey, exact: true });
+    });
+    return () => { void off.then((f) => f()).catch(() => {}); };
+  }, [material, qc]);
+
   // 原文件不在了：段落照常读，打开原文件、按页跳进本机 PDF 的动作都藏起来
-  const missing = !!(m?.missing || file.data?.missingAt);
-  const localPdf = file.data?.format === "pdf" && !missing ? file.data.id : null;
+  const { missing, canOpenFile, localPdf } = sourceFileState(m, file.data);
   // 切章还没回来时屏上是上一章：它的页码不能点，免得跳进上一章
   const switching = original.isPlaceholderData;
   const focused = v?.passages.find((p) => p.id === v.focus);
   const pdfPosition = focused ?? (unit !== null ? v?.passages.find((p) => p.pdfPage !== null) : undefined);
-  const attachment = pdfPosition?.attachment ?? (m?.sourceKind === "attachment" && m.sourceRef ? Number(m.sourceRef) : null);
+  const attachment = missing ? null : pdfPosition?.attachment ?? (m?.sourceKind === "attachment" && m.sourceRef ? Number(m.sourceRef) : null);
   const picture = v?.picture ?? (m?.picture != null ? { kind: "kb", id: m.picture, caption: "" } : null);
   const hasPairs = !!v && Object.keys(v.pairs).length > 0;
 
@@ -68,7 +78,7 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
             <X />
           </button>
         </header>
-        {m && (attachment !== null || localPdf !== null || m.url || (file.data && !missing) || m.item != null || (m.sourceKind === "concept_text" && m.sourceRef)) && (
+        {m && (attachment !== null || localPdf !== null || m.url || canOpenFile || m.item != null || (m.sourceKind === "concept_text" && m.sourceRef)) && (
           <div className="source-actions">
             {(attachment !== null || localPdf !== null) && (
               <button
@@ -93,7 +103,7 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
                 <ExternalLink />
               </button>
             )}
-            {file.data && !missing && (
+            {canOpenFile && (
               <button className="source-icon" title="打开原文件" aria-label="打开原文件" onClick={() => void api.kbOpenFile(material).catch((e) => nav.say(String(e)))}>
                 <File />
               </button>
@@ -140,7 +150,7 @@ export function SourcePanel({ material, passage, hidden, onClose }: { material: 
             const loc = p.loc || [p.key, p.page && `第 ${p.page} 页`].filter(Boolean).join(" · ");
             return (
               <div key={p.id} ref={isFocus ? focus : undefined} data-role={p.role} className={`source-p ${isFocus ? "is-focus" : ""}`}>
-                {p.pdfPage !== null && (p.attachment !== null || localPdf !== null) ? (
+                {!missing && p.pdfPage !== null && (p.attachment !== null || localPdf !== null) ? (
                   <button
                     className="source-loc source-page-link num"
                     disabled={switching}

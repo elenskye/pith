@@ -246,7 +246,9 @@ pub fn relocate(db: &impl crate::kb::Db, data: &Path, cancel: &AtomicBool) -> Re
         if cancel.load(Ordering::Relaxed) {
             return Ok(Relocated::default());
         }
-        let here = studio.abs(&r.3).filter(|p| fits(p, r.5) && real_case(&studio, &r.3, &mut seen)).filter(|p| {
+        let here = studio.abs(&r.3).filter(|p| {
+            p.starts_with(studio.sources()) && no_links(&studio, &r.3) && fits(p, r.5) && real_case(&studio, &r.3, &mut seen)
+        }).filter(|p| {
             // 修改时间变了：内容还对才算在原位（原位换成了等长的别的文件，原来那份可能挪走了）
             let changed = r.6.as_deref().is_some_and(|m| std::fs::metadata(p).and_then(|x| x.modified()).ok().map(crate::kb::files::iso).as_deref() != Some(m));
             !changed || r.4.as_deref().is_none_or(|sha| crate::originals::hash_is(p, sha))
@@ -262,7 +264,10 @@ pub fn relocate(db: &impl crate::kb::Db, data: &Path, cancel: &AtomicBool) -> Re
         return Ok(Relocated::default());
     }
     let mut all = Vec::new();
-    crate::originals::walk(&studio.sources(), &mut all);
+    let sources = studio.sources();
+    if std::fs::symlink_metadata(&sources).is_ok_and(|m| m.is_dir()) {
+        crate::originals::walk(&sources, &mut all);
+    }
     let mut moves: Vec<(&Rec, String)> = Vec::new();
     // 同一份内容（几行记着同一个位置）找到一次就够
     let mut found: HashMap<String, String> = HashMap::new();
@@ -274,9 +279,12 @@ pub fn relocate(db: &impl crate::kb::Db, data: &Path, cancel: &AtomicBool) -> Re
             moves.push((r, new.clone()));
             continue;
         }
-        let hit = r.4.as_deref().and_then(|sha| all.iter().find(|p| !taken.contains(*p) && fits(p, r.5) && crate::originals::hash_is(p, sha)).cloned());
-        if let Some((p, rel)) = hit.and_then(|p| studio.rel(&p).map(|rel| (p, rel))) {
-            taken.insert(p);
+        let hit = r.4.as_deref().and_then(|sha| all.iter().filter(|p| !taken.contains(*p)).find_map(|p| {
+            let rel = studio.rel(p)?;
+            (no_links(&studio, &rel) && fits(p, r.5) && crate::originals::hash_is(p, sha)).then_some((p, rel))
+        }));
+        if let Some((p, rel)) = hit {
+            taken.insert(p.clone());
             found.insert(r.3.clone(), rel.clone());
             moves.push((r, rel));
         }
@@ -287,7 +295,7 @@ pub fn relocate(db: &impl crate::kb::Db, data: &Path, cancel: &AtomicBool) -> Re
     db.with(|c| {
         let tx = crate::common::Tx::begin(c)?;
         for (r, rel) in &moves {
-            if r.0 == "kb_files" {
+            let changed = if r.0 == "kb_files" {
                 // 本机文件的 `path` 也跟着（记着的是原来那个位置时）
                 let old_abs = studio.abs(&r.3).map(|p| p.to_string_lossy().into_owned());
                 let new_abs = studio.abs(rel).map(|p| p.to_string_lossy().into_owned());
@@ -299,6 +307,9 @@ pub fn relocate(db: &impl crate::kb::Db, data: &Path, cancel: &AtomicBool) -> Re
                 tx.execute(&format!("UPDATE {} SET {} = ?1 WHERE id = ?2 AND {} = ?3 AND sha256 IS ?4", r.0, r.1, r.1), rusqlite::params![rel, r.2, r.3, r.4])
             }
             .map_err(crate::common::err)?;
+            if changed != 1 {
+                return Err(format!("原件「{}」的记录已变，这一批下次再扫。", r.3));
+            }
         }
         tx.commit()
     })?;
@@ -306,4 +317,82 @@ pub fn relocate(db: &impl crate::kb::Db, data: &Path, cancel: &AtomicBool) -> Re
     paths.sort();
     paths.dedup();
     Ok(Relocated { paths })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kb::{Db, layer};
+
+    #[test]
+    fn 认回有一行被并发改动时整批回滚并重扫() {
+        struct ChangeBeforeWrite<'a> {
+            state: &'a crate::AppState,
+            read: std::cell::Cell<bool>,
+        }
+        impl Db for ChangeBeforeWrite<'_> {
+            fn with<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> Result<T, String>) -> Result<T, String> {
+                if self.read.replace(true) {
+                    let c = rusqlite::Connection::open(&self.state.paths.library_db).unwrap();
+                    c.execute("UPDATE kb_files SET sha256 = '另一轮更新' WHERE copy_path = 'Sources/b.md'", []).unwrap();
+                }
+                self.state.with(f)
+            }
+        }
+        let data = crate::db::tests::temp_dir("sources-stale-batch");
+        let state = crate::AppState::init(crate::paths::DataPaths::new(data.to_path_buf()));
+        let studio = state.studio();
+        let sources = studio.sources();
+        std::fs::create_dir_all(&sources).unwrap();
+        for name in ["a", "b"] {
+            std::fs::write(sources.join(format!("{name}.md")), format!("# {name}\n\n正文 {name}。\n")).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        layer::sync_paths(&state, &studio, &["Sources"], &cancel).unwrap();
+        for name in ["a", "b"] {
+            std::fs::rename(sources.join(format!("{name}.md")), sources.join(format!("{name}-new.md"))).unwrap();
+        }
+        let db = ChangeBeforeWrite { state: &state, read: std::cell::Cell::new(false) };
+        assert!(relocate(&db, &data, &cancel).unwrap_err().contains("下次再扫"));
+        state.with(|c| {
+            let count: i64 = c.query_row("SELECT COUNT(*) FROM kb_files WHERE copy_path IN ('Sources/a.md', 'Sources/b.md')", [], |r| r.get(0)).unwrap();
+            assert_eq!(count, 2);
+            assert!(c.is_autocommit());
+            let sha = zotero_import::util::hash_file(&sources.join("b-new.md")).unwrap().0;
+            c.execute("UPDATE kb_files SET sha256 = ?1 WHERE copy_path = 'Sources/b.md'", [sha]).unwrap();
+            Ok(())
+        }).unwrap();
+        assert_eq!(relocate(&state, &data, &cancel).unwrap().paths, ["Sources/a-new.md", "Sources/b-new.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 认回跳过根目录和中间目录的符号链接() {
+        use std::os::unix::fs::symlink;
+        for parent in ["Sources/Files", "Sources"] {
+            let data = crate::db::tests::temp_dir("sources-linked");
+            let studio = Studio::new(data.join("Studio"));
+            let db = std::sync::Mutex::new(crate::db::tests::memory_db());
+            let rel = "Sources/Files/a.md";
+            let path = studio.root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "# 原件\n\n原件正文。\n").unwrap();
+            let cancel = AtomicBool::new(false);
+            layer::sync_paths(&db, &studio, &[rel], &cancel).unwrap();
+
+            let linked = studio.root.join(parent);
+            let outside = data.join("外面");
+            std::fs::rename(&linked, &outside).unwrap();
+            symlink(&outside, &linked).unwrap();
+            if parent == "Sources/Files" {
+                std::fs::File::open(&path).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+                let moved = "Sources/a.md";
+                std::fs::copy(&path, studio.root.join(moved)).unwrap();
+                assert_eq!(relocate(&db, &data, &cancel).unwrap().paths, [moved], "原位的链接不占用原件");
+            } else {
+                std::fs::rename(outside.join("Files/a.md"), outside.join("Files/b.md")).unwrap();
+                assert!(relocate(&db, &data, &cancel).unwrap().paths.is_empty(), "不在链接根目录里找候选");
+            }
+        }
+    }
 }

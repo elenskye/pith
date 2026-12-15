@@ -11,7 +11,7 @@
 //! - **不挡发送**：整次一个截止时间（`BUDGET`）；只用已经就绪的本机服务，不为激活去启动；向量来不及走词索引，重排来不及照 RRF。
 //! - **`<脉>` 有上限**：整块约 `BLOCK_TOKENS` 个 token（和对话同一个估法），按完整条目取舍；题名、位置、推翻名单各有上限。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, params};
@@ -127,11 +127,13 @@ fn days_in(y: i32, m: u32) -> u32 {
 
 /// 写的那个时间最晚到哪一天：（年, 月, 日）
 fn last_day(s: &str) -> Option<(i32, u32, u32)> {
-    let parts: Vec<&str> = s.split(['-', '/', '.']).collect();
-    if parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) || parts[0].len() != 4 || parts[1..].iter().any(|p| p.len() > 2) {
+    let parts: Vec<&str> = s.split('-').collect();
+    if parts.len() > 3 || parts[0].len() != 4 || parts[1..].iter().any(|p| p.len() != 2)
+        || parts.iter().any(|p| !p.bytes().all(|b| b.is_ascii_digit()))
+    {
         return None;
     }
-    let y: i32 = parts[0].parse().ok()?;
+    let y: i32 = parts[0].parse().ok().filter(|y| (1000..=9999).contains(y))?;
     let m = |s: &str| s.parse::<u32>().ok().filter(|m| (1..=12).contains(m));
     match parts.len() {
         1 => Some((y, 12, 31)),
@@ -147,7 +149,7 @@ fn last_day(s: &str) -> Option<(i32, u32, u32)> {
 
 /// 完整的日期（`YYYY-MM-DD`）
 fn date(s: &str) -> Option<(i32, u32, u32)> {
-    (s.split(['-', '/', '.']).count() == 3).then(|| last_day(s)).flatten()
+    (s.len() == 10).then(|| last_day(s)).flatten()
 }
 
 fn notes(c: &Connection, studio: &Studio) -> Result<HashMap<String, NoteInfo>, String> {
@@ -212,47 +214,49 @@ fn kind_of(kind: &str) -> &'static str {
     }
 }
 
-/// 还剩多少时间
-fn left(until: Instant) -> Duration {
-    until.saturating_duration_since(Instant::now())
+/// 原文块合到各自的点。同一个点只用一路里排最前的块。
+fn source_candidates(c: &Connection, ids: impl IntoIterator<Item = i64>) -> Result<Vec<(String, Cand)>, String> {
+    let mut passages = Vec::new();
+    for id in ids {
+        if let Some(p) = crate::kb::passages::get(c, id)? {
+            passages.push(p);
+        }
+    }
+    let materials: Vec<i64> = passages.iter().map(|p| p.material_id).collect::<HashSet<_>>().into_iter().collect();
+    let node_of = graph::source_nodes(c, &materials)?;
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for p in passages {
+        let Some(key) = node_of.get(&p.material_id) else { continue };
+        if !seen.insert(key) {
+            continue;
+        }
+        let title = crate::kb::retrieve::source(c, p.material_id).map(|s| crate::kb::retrieve::title_line(&s)).unwrap_or_default();
+        let rrf = 1.0 / (K + out.len() as f64 + 1.0);
+        out.push((key.clone(), Cand {
+            kind: "source",
+            title,
+            target: format!("P{}", p.id),
+            snippet: crate::kb::cite::defang(&p.text),
+            locator: Some(crate::kb::retrieve::locator(&p)),
+            rrf,
+        }));
+    }
+    Ok(out)
 }
 
-/// 找。`today` 是本地日期 `YYYY-MM-DD`（`as_of` 过期按它算）；`until` 是截止时间（过了就不再等本机服务）
+/// 找。`today` 是本地日期 `YYYY-MM-DD`（`as_of` 过期按它算）；`until` 是各可选阶段共用的截止时间。
 pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str, limit: usize, today: &str, until: Instant) -> Result<Activation, String> {
     let q = query.trim();
     if q.is_empty() {
         return Ok(Activation { mode: "keyword", ..Default::default() });
     }
     let limit = limit.clamp(1, 20);
-    // 按意思：只用已经就绪的向量服务，一次把问题变成向量，笔记和原文块都用它
-    let qv = local
-        .ready_within(Svc::Embedding, left(until))
-        .and_then(|m| embed::embed_within(local, &m, &[q.to_string()], Some(QUERY_TASK), left(until)).ok().map(|mut v| (m.vec_tag(), v.remove(0))));
-    let mode = if qv.is_some() { "semantic" } else { "keyword" };
-
-    let (mut cands, notes) = db.with(|c| {
+    // 先拿按词结果。本机服务或后续库锁来不及，手上已有结果可用。
+    let Some((mut cands, notes)) = db.with_until(until, |c| {
         let notes = notes(c, studio)?;
         let mut cands: BTreeMap<String, Cand> = BTreeMap::new();
-        let mut lists: Vec<Vec<String>> = Vec::new();
 
-        // 一路：笔记向量
-        if let Some((tag, v)) = &qv {
-            let mut list = Vec::new();
-            for (path, _) in nearest_notes(c, studio, tag, v, PER_LIST)? {
-                let Some(n) = notes.get(&path) else { continue };
-                let key = graph::studio_key("note", &path);
-                cands.entry(key.clone()).or_insert_with(|| Cand {
-                    kind: "note",
-                    title: n.claim.clone(),
-                    target: studio_target("note", &path, n.id.as_deref()),
-                    snippet: String::new(),
-                    locator: None,
-                    rrf: 0.0,
-                });
-                list.push(key);
-            }
-            lists.push(list);
-        }
         // 一路：Studio 的词索引（技能不是脉上的点）：先整句，不够再按词补
         const KINDS: [&str; 4] = ["note", "chat", "report", "map"];
         let mut hits = crate::studio_index::query_kinds(c, studio, q, PER_LIST * 2, &KINDS)?;
@@ -263,79 +267,65 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
                 }
             }
         }
-        let mut list = Vec::new();
         for hit in hits {
             let key = graph::studio_key(&hit.kind, &hit.path);
-            if list.contains(&key) {
+            if cands.contains_key(&key) {
                 continue;
             }
             let kind = kind_of(&hit.kind);
             let title = if matches!(kind, "report" | "map") { key.split_once('/').map_or(key.clone(), |(_, n)| n.to_string()) } else { hit.title.clone() };
             let target = studio_target(kind, &hit.path, hit.note.as_deref());
-            let e = cands.entry(key.clone()).or_insert_with(|| Cand { kind, title, target, snippet: String::new(), locator: None, rrf: 0.0 });
-            if e.snippet.is_empty() {
-                e.snippet = hit.snippet.clone();
-            }
-            list.push(key);
-            if list.len() >= PER_LIST {
+            let rrf = 1.0 / (K + cands.len() as f64 + 1.0);
+            cands.insert(key, Cand { kind, title, target, snippet: hit.snippet, locator: None, rrf });
+            if cands.len() >= PER_LIST {
                 break;
             }
         }
-        lists.push(list);
-        // 两路：原文块（向量、词）
-        let mut passage_lists: Vec<Vec<i64>> = Vec::new();
-        if let Some((tag, v)) = &qv {
-            passage_lists.push(crate::kb::index::nearest(c, tag, v, PER_LIST)?.into_iter().map(|(id, _)| id).collect());
-        }
-        passage_lists.push(crate::kb::index::keyword(c, q, PER_LIST)?.into_iter().map(|(id, _)| id).collect());
-        let mut ps: HashMap<i64, crate::kb::passages::Passage> = HashMap::new();
-        for id in passage_lists.iter().flatten() {
-            if !ps.contains_key(id)
-                && let Some(p) = crate::kb::passages::get(c, *id)?
-            {
-                ps.insert(*id, p);
-            }
-        }
-        let material_ids: Vec<i64> = ps.values().map(|p| p.material_id).collect::<HashSet<_>>().into_iter().collect();
-        let node_of = graph::source_nodes(c, &material_ids)?;
-        let mut titles: HashMap<i64, String> = HashMap::new();
-        for list_ids in passage_lists {
-            let mut list = Vec::new();
-            for id in list_ids {
-                let Some(p) = ps.get(&id) else { continue };
-                let Some(key) = node_of.get(&p.material_id) else { continue };
-                if list.contains(key) {
-                    continue;
-                }
-                let title = match titles.get(&p.material_id) {
-                    Some(t) => t.clone(),
-                    None => {
-                        let t = crate::kb::retrieve::source(c, p.material_id).map(|s| crate::kb::retrieve::title_line(&s)).unwrap_or_default();
-                        titles.insert(p.material_id, t.clone());
-                        t
-                    }
-                };
-                cands.entry(key.clone()).or_insert_with(|| Cand {
-                    kind: "source",
-                    title,
-                    target: format!("P{}", p.id),
-                    snippet: crate::kb::cite::defang(&p.text),
-                    locator: Some(crate::kb::retrieve::locator(p)),
-                    rrf: 0.0,
-                });
-                list.push(key.clone());
-            }
-            lists.push(list);
-        }
-        for list in &lists {
-            for (rank, key) in list.iter().enumerate() {
-                if let Some(cand) = cands.get_mut(key) {
-                    cand.rrf += 1.0 / (K + rank as f64 + 1.0);
-                }
-            }
-        }
+        let ids = crate::kb::index::keyword(c, q, PER_LIST)?.into_iter().map(|(id, _)| id);
+        cands.extend(source_candidates(c, ids)?);
         Ok((cands, notes))
-    })?;
+    })? else {
+        return Ok(Activation { mode: "keyword", ..Default::default() });
+    };
+
+    // 一次把问题变成向量，笔记和原文块都用它。
+    let mut mode = "keyword";
+    if let Some(m) = local.ready_until(Svc::Embedding, until)
+        && let Ok(v) = embed::embed_within(local, &m, &[q.to_string()], Some(QUERY_TASK), Some(until))
+        && Instant::now() < until
+        && let Some((note_hits, sources)) = db.with_until(until, |c| {
+            if Instant::now() >= until {
+                return Ok(None);
+            }
+            let tag = m.vec_tag();
+            let notes = nearest_notes(c, studio, &tag, &v[0], PER_LIST)?;
+            if Instant::now() >= until {
+                return Ok(None);
+            }
+            let ids = crate::kb::index::nearest(c, &tag, &v[0], PER_LIST)?.into_iter().map(|(id, _)| id);
+            let sources = source_candidates(c, ids)?;
+            Ok((Instant::now() < until).then_some((notes, sources)))
+        })?.flatten()
+    {
+        mode = "semantic";
+        for (rank, (path, _)) in note_hits.into_iter().filter(|(path, _)| notes.contains_key(path)).enumerate() {
+            let n = &notes[&path];
+            let key = graph::studio_key("note", &path);
+            let e = cands.entry(key).or_insert_with(|| Cand {
+                kind: "note",
+                title: n.claim.clone(),
+                target: studio_target("note", &path, n.id.as_deref()),
+                snippet: String::new(),
+                locator: None,
+                rrf: 0.0,
+            });
+            e.rrf += 1.0 / (K + rank as f64 + 1.0);
+        }
+        for (key, mut source) in sources {
+            source.rrf += cands.get(&key).map_or(0.0, |c| c.rrf);
+            cands.insert(key, source);
+        }
+    }
     if cands.is_empty() {
         return Ok(Activation { mode, ..Default::default() });
     }
@@ -354,16 +344,18 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
     order.sort_by(|a, b| cands[b].rrf.total_cmp(&cands[a].rrf).then(a.cmp(b)));
     order.truncate(POOL);
     // 重排（只用已经就绪的、还有时间才做）：笔记比 claim 和能回答的问题，别的比题名和那段文字
-    let texts: Vec<String> = order
-        .iter()
-        .map(|k| {
-            let c = &cands[k];
-            let extra = by_path.get(k).map(|n| n.answers.replace('\n', "；")).unwrap_or_default();
-            clip(&format!("{}\n{}\n{}", c.title, extra, c.snippet), SNIPPET * 2)
-        })
-        .collect();
     let mut reranked = false;
-    if let Some(Ok(scores)) = local.ready_within(Svc::Rerank, left(until)).map(|m| rerank::scores_within(local, &m, q, &texts, left(until))) {
+    if let Some(m) = local.ready_until(Svc::Rerank, until) && Instant::now() < until
+        && let Ok(scores) = {
+            let texts: Vec<String> = order.iter().map(|k| {
+                let c = &cands[k];
+                let extra = by_path.get(k).map(|n| n.answers.replace('\n', "；")).unwrap_or_default();
+                clip(&format!("{}\n{}\n{}", c.title, extra, c.snippet), SNIPPET * 2)
+            }).collect();
+            rerank::scores_within(local, &m, q, &texts, Some(until))
+        }
+        && Instant::now() < until
+    {
         reranked = true;
         let mut idx: Vec<usize> = (0..order.len()).filter(|i| scores.get(*i).is_some_and(|s| s.is_finite() && *s >= rerank::FLOOR)).collect();
         idx.sort_by(|a, b| scores[*b].total_cmp(&scores[*a]).then(a.cmp(b)));
@@ -378,6 +370,9 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
                 m.entry(old.as_str()).or_default().push(n);
             }
         }
+        for replacements in m.values_mut() {
+            replacements.sort_by(|a, b| a.path.cmp(&b.path));
+        }
         m
     };
     // 推翻这一篇的新笔记（点的 key）
@@ -391,47 +386,80 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
             _ => 0,
         }
     };
-    // 推翻它的新笔记不在结果里：补进来（排在没过期的那一档末尾）
-    let mut extra: Vec<(String, String)> = Vec::new();
-    for key in &order {
-        if tier(key) != 2 {
-            continue;
-        }
-        let old = by_path[key.as_str()].id.clone().unwrap_or_default();
-        for n in superseders.get(old.as_str()).into_iter().flatten() {
-            let k = graph::studio_key("note", &n.path);
-            if !order.contains(&k) && !extra.iter().any(|(e, _)| *e == k) {
-                extra.push((k, old.clone()));
+    // 先沿取代关系补全，补进来的笔记照自己的档位排。
+    let mut seen: HashSet<String> = order.iter().cloned().collect();
+    let mut ranked: Vec<_> = order.into_iter().map(|k| (tier(&k), k, None)).collect();
+    let mut i = 0;
+    while i < ranked.len() {
+        let key = &ranked[i].1;
+        if let Some(old) = by_path.get(key).and_then(|n| n.id.as_ref()) {
+            for k in replaced_by(key) {
+                if seen.insert(k.clone()) {
+                    ranked.push((tier(&k), k, Some(old.clone())));
+                }
             }
         }
+        i += 1;
     }
-    let mut ranked: Vec<(u8, usize, String, Option<String>)> = order.iter().enumerate().map(|(i, k)| (tier(k), i, k.clone(), None)).collect();
-    for (k, old) in extra {
-        let t = tier(&k).min(1);
-        ranked.push((t, usize::MAX / 2, k, Some(old)));
-    }
-    ranked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-    // 截到 `limit`：被推翻的要推翻它的那篇已经留下了才留（留不下就不要旧的）
-    let all: Vec<String> = ranked.iter().map(|r| r.2.clone()).collect();
+    ranked.sort_by_key(|r| r.0);
     let (mut kept, mut waiting): (Vec<_>, Vec<_>) = ranked.into_iter().partition(|r| r.0 != 2);
     kept.truncate(limit);
-    loop {
+    let mut kept_keys: HashSet<String> = kept.iter().map(|r| r.1.clone()).collect();
+    while kept.len() < limit && !waiting.is_empty() {
         let before = waiting.len();
         let mut rest = Vec::new();
         for r in waiting {
-            if kept.len() < limit && replaced_by(&r.2).iter().any(|k| kept.iter().any(|x| x.2 == *k)) {
+            if kept.len() < limit && replaced_by(&r.1).iter().any(|k| kept_keys.contains(k)) {
+                kept_keys.insert(r.1.clone());
                 kept.push(r);
             } else {
                 rest.push(r);
             }
         }
         waiting = rest;
-        if waiting.len() == before {
+        if waiting.len() != before {
+            continue;
+        }
+        // 等不到先留下的取代者时，找一个放得下的环，整圈留下。
+        let waiting_keys: HashSet<&str> = waiting.iter().map(|r| r.1.as_str()).collect();
+        let mut cycle = HashSet::new();
+        'find: for (_, start, _) in &waiting {
+            let mut queue = VecDeque::from([start.clone()]);
+            let mut parent = HashMap::new();
+            while let Some(k) = queue.pop_front() {
+                let next = replaced_by(&k);
+                if next.contains(start) {
+                    cycle.insert(start.clone());
+                    let mut at = &k;
+                    while at != start {
+                        cycle.insert(at.clone());
+                        at = &parent[at];
+                    }
+                    if cycle.len() <= limit - kept.len() {
+                        break 'find;
+                    }
+                    cycle.clear();
+                    break;
+                }
+                for n in next {
+                    if waiting_keys.contains(n.as_str()) && !parent.contains_key(&n) {
+                        parent.insert(n.clone(), k.clone());
+                        queue.push_back(n);
+                    }
+                }
+            }
+        }
+        if cycle.is_empty() {
             break;
+        }
+        for r in waiting.extract_if(.., |r| cycle.contains(&r.1)) {
+            kept_keys.insert(r.1.clone());
+            kept.push(r);
         }
     }
     // 截掉的点：邻居也不把它们加回来
-    let cut: HashSet<String> = all.into_iter().filter(|k| !kept.iter().any(|x| x.2 == *k)).collect();
+    seen.retain(|k| !kept_keys.contains(k));
+    let cut = seen;
 
     let note_hit = |k: &str| -> Option<Hit> {
         let n = by_path.get(k)?;
@@ -456,7 +484,7 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
         ids
     };
     let mut hits: Vec<Hit> = Vec::new();
-    for (_, _, k, old) in kept {
+    for (_, k, old) in kept {
         let mut h = match cands.get(&k) {
             Some(c) => Hit {
                 key: k.clone(),
@@ -487,16 +515,26 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
     }
 
     // 邻居
-    if !hits.is_empty() {
-        let log = graph::log(studio);
-        let g = db.with(|c| graph::build_with(c, studio, &log))?;
+    if !hits.is_empty() && Instant::now() < until
+        && let Some(g) = {
+            let log = graph::log(studio);
+            db.with_until(until, |c| {
+                if Instant::now() < until { graph::build_with(c, studio, &log).map(Some) } else { Ok(None) }
+            })?.flatten()
+        }
+        && Instant::now() < until
+    {
         let links = g.links();
         // 原文邻居给它的第一段编号，照编号读；报告邻居给它的第一章
         let first_passage = |uid: &str| -> Option<i64> {
-            db.with(|c| c.query_row("SELECT MIN(p.id) FROM passages p JOIN kb_materials m ON m.id = p.material_id WHERE m.uid = ?1", [uid], |r| r.get(0)).map_err(err)).ok().flatten()
+            db.with_until(until, |c| {
+                if Instant::now() >= until { return Ok(None); }
+                c.query_row("SELECT MIN(p.id) FROM passages p JOIN kb_materials m ON m.id = p.material_id WHERE m.uid = ?1", [uid], |r| r.get(0)).map_err(err)
+            }).ok().flatten().flatten()
         };
         let first_chapter = |folder: &str| -> Option<String> {
-            db.with(|c| {
+            db.with_until(until, |c| {
+                if Instant::now() >= until { return Ok(None); }
                 c.query_row(
                     "SELECT MIN(path) FROM search.studio_files WHERE root = ?1 AND kind = 'report' AND path > ?2 || '/' AND path < ?2 || '0'",
                     params![studio.root.to_string_lossy(), folder],
@@ -506,13 +544,14 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
             })
             .ok()
             .flatten()
+            .flatten()
         };
         let mut seen: HashSet<String> = hits.iter().map(|h| h.key.clone()).collect();
         let mut added = Vec::new();
         for seed in hits.iter().take(SEEDS) {
             let mut n = 0;
             for (node, _) in links.of(&seed.key) {
-                if n >= PER_SEED || added.len() >= MAX_NEIGHBORS {
+                if n >= PER_SEED || added.len() >= MAX_NEIGHBORS || Instant::now() >= until {
                     break;
                 }
                 // 截掉的不加回来；被推翻的要推翻它的那篇在结果里才带
@@ -536,6 +575,9 @@ pub fn activate(db: &impl Db, studio: &Studio, local: &LocalModels, query: &str,
                     "map" => map_name(&node.key),
                     _ => node.key.clone(),
                 };
+                if Instant::now() >= until {
+                    break;
+                }
                 seen.insert(node.key.clone());
                 n += 1;
                 added.push(Hit {
@@ -606,7 +648,7 @@ pub fn render(a: &Activation, reader: Reader) -> Option<String> {
             entry.push_str(&format!("   截至 {a}，可能已经过时，要用的话重查。\n"));
         }
         if !h.superseded_by.is_empty() {
-            entry.push_str(&format!("   已被 {} 推翻，以新的为准。\n", h.superseded_by.join("、")));
+            entry.push_str(&format!("   已被 {} 推翻。\n", h.superseded_by.join("、")));
         }
         if h.via == Some("supersedes") {
             entry.push_str(&format!("   推翻了 {}。\n", h.of.as_deref().unwrap_or("")));
@@ -643,3 +685,84 @@ pub fn render(a: &Activation, reader: Reader) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod regression {
+    use super::*;
+    use crate::db::tests::{memory_db, temp_dir};
+    use crate::local::Mode;
+    use std::sync::Mutex;
+
+    fn activate_notes(files: &[(&str, &str, &str)], limit: usize) -> Activation {
+        let dir = temp_dir(&format!("act-replacements-{}", files.len()));
+        let studio = Studio::new(dir.join("Studio"));
+        std::fs::create_dir_all(studio.notes()).unwrap();
+        for (id, claim, old) in files {
+            std::fs::write(studio.notes().join(format!("{id}.md")), format!(
+                "---\nid: n-20261214-{id}\nclaim: {claim}\nsupersedes: {old}\n---\n## 结论\n{claim}\n"
+            )).unwrap();
+        }
+        let c = memory_db();
+        crate::studio_index::sync(&c, &studio, &["Notes".into()], false, false).unwrap();
+        let local = LocalModels::new(Mode::Off, dir.join("LLM"));
+        activate(&Mutex::new(c), &studio, &local, "分层抽样", limit, "2026-12-15", Instant::now()).unwrap()
+    }
+
+    #[test]
+    fn 只命中旧笔记也展开整条取代链() {
+        let a = activate_notes(&[
+            ("0001", "分层抽样", ""),
+            ("0002", "乙", "n-20261214-0001"),
+            ("0003", "丙", "n-20261214-0002"),
+        ], LIMIT);
+        assert_eq!(a.hits.iter().map(|h| h.target.as_str()).collect::<Vec<_>>(), [
+            "n-20261214-0003", "n-20261214-0002", "n-20261214-0001",
+        ]);
+        assert_eq!(a.hits[0].of.as_deref(), Some("n-20261214-0002"));
+        assert_eq!(a.hits[1].superseded_by, ["n-20261214-0003"]);
+        assert_eq!(a.hits[2].superseded_by, ["n-20261214-0002"]);
+    }
+
+    #[test]
+    fn 两篇笔记互相取代时都保留推翻提示() {
+        let a = activate_notes(&[
+            ("0001", "分层抽样 甲", "n-20261214-0002"),
+            ("0002", "分层抽样 乙", "n-20261214-0001"),
+        ], LIMIT);
+        assert_eq!(a.hits.len(), 2);
+        let text = render(&a, Reader::Mcp).unwrap();
+        assert!(text.contains("已被 n-20261214-0002 推翻"));
+        assert!(text.contains("已被 n-20261214-0001 推翻"));
+    }
+
+    #[test]
+    fn 过期日期只认完整字段和旧年份下限() {
+        let today = "2026-12-15";
+        for invalid in ["0000", "0000-01-01", "0999", "2024-01/02", "2024/01.02", "2024/01/02", "2024-1", "2024-01-2"] {
+            assert!(!stale(invalid, today), "{invalid}");
+        }
+        for valid in ["1000", "2024", "2024-02", "2024-02-29"] {
+            assert!(stale(valid, today), "{valid}");
+        }
+    }
+
+    #[test]
+    fn 激活到点结束等待被占用的库锁() {
+        let dir = temp_dir("act-lock-deadline");
+        let state = crate::AppState::init(crate::paths::DataPaths::new(dir.to_path_buf()));
+        let studio = state.studio();
+        let guard = state.db.lock().unwrap();
+        let local = LocalModels::new(Mode::Off, dir.join("LLM"));
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let state = &state;
+            scope.spawn(move || {
+                let until = Instant::now() + Duration::from_millis(30);
+                tx.send(activate(state, &studio, &local, "分层抽样", LIMIT, "2026-12-15", until)).unwrap();
+            });
+            let result = rx.recv_timeout(Duration::from_secs(1));
+            drop(guard);
+            assert!(result.unwrap().unwrap().hits.is_empty());
+        });
+    }
+}

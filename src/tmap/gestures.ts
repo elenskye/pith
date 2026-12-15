@@ -3,7 +3,7 @@ import type { RenderNode } from "../vendor/simple-mind-map/index.js";
 import { cancelRelation, changeChildren, completeRelation } from "./annotations";
 import { center, setCamera, stopCamera, toCanvas, toLocal, zoomAt } from "./camera";
 import type { MapEditor } from "./editor";
-import { avoidShift, type Box } from "./layout";
+import { avoidShift, branchBox } from "./layout";
 import { decorate, stopRelayout } from "./renderTree";
 import type { Point } from "./xmind";
 
@@ -24,7 +24,7 @@ export function bindGestures(editor: MapEditor, signal: AbortSignal) {
   el.addEventListener("lostpointercapture", (event) => finishPointer(editor, event, true), { signal });
 }
 
-export function keydown(editor: MapEditor, event: KeyboardEvent) {
+function keydown(editor: MapEditor, event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229 || event.target !== editor.el) return;
   const { key } = event;
   const meta = event.metaKey || event.ctrlKey;
@@ -70,7 +70,7 @@ export function keydown(editor: MapEditor, event: KeyboardEvent) {
   event.stopPropagation();
 }
 
-export function wheel(editor: MapEditor, event: WheelEvent) {
+function wheel(editor: MapEditor, event: WheelEvent) {
   if ((event.target as Element).closest(".smm-richtext-node-edit-wrap, .tm-note")) return;
   event.preventDefault();
   event.stopPropagation();
@@ -78,25 +78,26 @@ export function wheel(editor: MapEditor, event: WheelEvent) {
   zoomAt(editor, Math.exp(-event.deltaY * (event.ctrlKey ? .012 : .0016)), toLocal(editor, { x: event.clientX, y: event.clientY }));
 }
 
-export function paste(editor: MapEditor, event: ClipboardEvent) {
+function paste(editor: MapEditor, event: ClipboardEvent) {
   const uid = editor.active();
   const file = [...event.clipboardData?.files ?? []].find((item) => item.type.startsWith("image/"));
   if (!file || !uid) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   const ext = file.type.slice("image/".length);
-  const version = editor.loadVersion;
+  const signal = editor.editSignal;
+  if (signal.aborted) return;
   const reader = new FileReader();
-  reader.onerror = () => editor.options.onError("图片打不开");
+  reader.onerror = () => { if (!signal.aborted) editor.options.onError("图片打不开"); };
   reader.onload = () => {
-    if (editor.destroyed || version !== editor.loadVersion) return;
+    if (signal.aborted) return;
     const data = String(reader.result).split(",", 2)[1];
-    void editor.insertImage({ data, ext }, uid).catch((error) => editor.options.onError(String(error)));
+    void editor.insertImage({ data, ext }, uid).catch((error) => { if (!signal.aborted) editor.options.onError(String(error)); });
   };
   reader.readAsDataURL(file);
 }
 
-export function contextMenu(editor: MapEditor, event: MouseEvent) {
+function contextMenu(editor: MapEditor, event: MouseEvent) {
   if ((event.target as Element).closest(".smm-richtext-node-edit-wrap")) return;
   event.preventDefault();
   const target = event.target as Element;
@@ -111,18 +112,18 @@ export function contextMenu(editor: MapEditor, event: MouseEvent) {
   else editor.options.onContext?.({ kind: "blank" }, point, toCanvas(editor, point));
 }
 
-export function doubleClick(editor: MapEditor, event: MouseEvent) {
+function doubleClick(editor: MapEditor, event: MouseEvent) {
   if ((event.target as Element).closest("a, [data-tm-fold], [data-tm-width], .smm-node-note, .smm-richtext-node-edit-wrap")) return;
   const node = targetNode(editor, event.target as Element);
   if (node && !editor.map.richText.showTextEdit) editor.openEdit(node.uid, false);
 }
 
-export function targetNode(editor: MapEditor, target: Element | null) {
+function targetNode(editor: MapEditor, target: Element | null) {
   const id = target?.closest("[data-tm-topic]")?.getAttribute("data-tm-topic");
   return id ? editor.nodes.get(id) : undefined;
 }
 
-export function pointerDown(editor: MapEditor, event: PointerEvent) {
+function pointerDown(editor: MapEditor, event: PointerEvent) {
   if (event.button !== 0) return;
   const target = event.target as Element;
   if (target.closest("a, .smm-node-note, .smm-richtext-node-edit-wrap, .tm-note")) return;
@@ -154,7 +155,7 @@ export function pointerDown(editor: MapEditor, event: PointerEvent) {
   }, 560);
 }
 
-export function pointerMove(editor: MapEditor, event: PointerEvent) {
+function pointerMove(editor: MapEditor, event: PointerEvent) {
   const point = { x: event.clientX, y: event.clientY };
   if (!editor.pointers.has(event.pointerId)) return;
   editor.pointers.set(event.pointerId, point);
@@ -202,7 +203,7 @@ export function pointerMove(editor: MapEditor, event: PointerEvent) {
 }
 
 /** 抬起、取消、丢了捕获走同一个收尾；取消的把拖动中的主题放回原位 */
-export function finishPointer(editor: MapEditor, event: PointerEvent, cancelled: boolean) {
+function finishPointer(editor: MapEditor, event: PointerEvent, cancelled: boolean) {
   const pinched = !!editor.pinch;
   editor.pointers.delete(event.pointerId);
   if (editor.pointers.size < 2) editor.pinch = undefined;
@@ -258,7 +259,7 @@ export function finishPointer(editor: MapEditor, event: PointerEvent, cancelled:
   } else editor.previousClick = { uid: topic.uid, time };
 }
 
-export function moveTopic(editor: MapEditor, node: RenderNode, drop: RenderNode | undefined, position: Point) {
+function moveTopic(editor: MapEditor, node: RenderNode, drop: RenderNode | undefined, position: Point) {
   const entry = editor.topics.get(node.uid);
   if (!entry?.parent) return;
   const { topic, parent, kind } = entry;
@@ -301,21 +302,9 @@ export function avoid(editor: MapEditor, root: RenderNode, { uid, axis }: { uid:
   if (!moving || !topic?.position) return false;
   let branch = moving;
   while (branch.parent && branch.parent !== root) branch = branch.parent;
-  const boxOf = (node: RenderNode): Box => {
-    const box = { left: node.left, top: node.top, right: node.left + node.width, bottom: node.top + node.height };
-    for (const child of node.children) {
-      if (child.getData("pithDetached")) continue;
-      const inner = boxOf(child);
-      box.left = Math.min(box.left, inner.left);
-      box.top = Math.min(box.top, inner.top);
-      box.right = Math.max(box.right, inner.right);
-      box.bottom = Math.max(box.bottom, inner.bottom);
-    }
-    return box;
-  };
   const obstacles = [{ left: root.left, top: root.top, right: root.left + root.width, bottom: root.top + root.height },
-    ...root.children.filter((child) => child !== branch).map(boxOf)];
-  const shift = avoidShift(boxOf(moving), obstacles, axis, editor.look.n(axis === "x" ? "branch-gap-x" : "branch-gap-y"));
+    ...root.children.filter((child) => child !== branch).map(branchBox)];
+  const shift = avoidShift(branchBox(moving), obstacles, axis, editor.look.n(axis === "x" ? "branch-gap-x" : "branch-gap-y"));
   if (!shift) return false;
   topic.position = axis === "x" ? { x: topic.position.x + shift, y: topic.position.y } : { x: topic.position.x, y: topic.position.y + shift };
   all.forEach((node) => {
@@ -343,7 +332,7 @@ export function clearGesture(editor: MapEditor) {
 }
 
 /** 拖到一半的主题和连线放回原位 */
-export function restoreGesture(editor: MapEditor) {
+function restoreGesture(editor: MapEditor) {
   const node = editor.gesture?.topic;
   if (!node?.pithMotion) return;
   node.pithMotion = undefined;

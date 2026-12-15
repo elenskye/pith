@@ -556,6 +556,7 @@ pub fn run() {
             maps::maps_list,
             maps::map_read,
             maps::map_create,
+            maps::map_duplicate,
             maps::map_save,
             maps::map_rename,
             maps::map_delete,

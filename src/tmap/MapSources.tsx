@@ -122,21 +122,23 @@ export function FindPassages({ map, title, at, books, pull, close }: {
       return;
     }
     let stale = false;
+    const signal = map.editSignal;
     setPending(true);
     const timer = window.setTimeout(() => {
+      if (signal.aborted) return;
       void api.mapSourceSearch(scope, text).then((found) => {
-        if (stale) return;
+        if (stale || signal.aborted) return;
         setHits(found);
         setExpanded([]);
         if (!found.length) setStatus("没找到");
       }).catch(() => {
-        if (stale) return;
+        if (stale || signal.aborted) return;
         setHits([]);
         setStatus("搜索失败");
-      }).finally(() => { if (!stale) setPending(false); });
+      }).finally(() => { if (!stale && !signal.aborted) setPending(false); });
     }, query.immediate ? 0 : 300);
     return () => { stale = true; window.clearTimeout(timer); };
-  }, [query, composing, sources, excluded]);
+  }, [query, composing, sources, excluded, map]);
 
   return <div ref={panel} className="m-find" role="dialog" aria-label="搜原文">
     <form className="m-find-top" onSubmit={(event) => {

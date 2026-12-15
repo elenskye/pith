@@ -106,9 +106,10 @@ export function keepLight(top: string, hits: string[], byKey: Map<string, MaiNod
 
 export type LightReach = { ring: number; at: number; from?: MaiNode; edge?: MaiEdge };
 
-export function lightRings(hits: MaiNode[], adj: Map<MaiNode, Neighbor[]>, now: number, reduced: boolean) {
+export function lightAnimation(hits: MaiNode[], adj: Map<MaiNode, Neighbor[]>, now: number, still: boolean) {
   const reached = new Map<MaiNode, LightReach>();
-  for (const node of hits) reached.set(node, { ring: 0, at: now });
+  const start = still ? -Infinity : now;
+  for (const node of hits) reached.set(node, { ring: 0, at: start });
   let frontier = hits;
   for (let ring = 1; ring <= 2; ring++) {
     const next = new Map<MaiNode, Neighbor>();
@@ -121,8 +122,10 @@ export function lightRings(hits: MaiNode[], adj: Map<MaiNode, Neighbor[]>, now: 
     if (ring === 2) frontier = frontier.sort((a, b) => b.r0 - a.r0).slice(0, 14);
     frontier.forEach((node, i) => {
       const parent = next.get(node)!;
-      reached.set(node, { ring, at: reduced ? now : now + ring * 500 + i * 14, from: parent.node, edge: parent.edge });
+      reached.set(node, { ring, at: start + ring * 500 + i * 14, from: parent.node, edge: parent.edge });
     });
   }
-  return reached;
+  let end = still ? 0 : now + 1700;
+  for (const { at } of reached.values()) end = Math.max(end, at + 320);
+  return { reaches: reached, at: now, end };
 }

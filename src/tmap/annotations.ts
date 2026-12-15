@@ -69,7 +69,7 @@ export function drawAnnotations(editor: MapEditor) {
   }
 }
 
-export function annotationRange(editor: MapEditor) {
+function annotationRange(editor: MapEditor) {
   const entries = [...editor.selected].map((uid) => editor.topics.get(uid)).filter((entry) => entry !== undefined);
   const first = entries[0];
   if (!first) return;

@@ -32,35 +32,52 @@ const FLUSH_WAIT: Duration = Duration::from_secs(2);
 /// 退出前等前端存盘：主窗口加载完了没有、谁在等回执
 struct Flush {
     loaded: AtomicBool,
-    waiting: Mutex<Option<mpsc::Sender<()>>>,
+    state: Mutex<FlushState>,
+}
+
+enum FlushState {
+    Ready { failed: bool },
+    Waiting { reply: Option<mpsc::Sender<bool>>, failed: bool },
+    Exiting,
 }
 
 impl Flush {
     const fn new() -> Self {
-        Self { loaded: AtomicBool::new(false), waiting: Mutex::new(None) }
+        Self { loaded: AtomicBool::new(false), state: Mutex::new(FlushState::Ready { failed: false }) }
     }
 
-    /// 开始等：交回收回执的那一头（再按一次 ⌘Q 时前一个等待立即结束）
-    fn begin(&self) -> mpsc::Receiver<()> {
+    /// 只有第一份退出请求启动存盘。
+    fn begin(&self) -> Option<mpsc::Receiver<bool>> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let FlushState::Ready { failed } = *state else { return None };
         let (tx, rx) = mpsc::channel();
-        *self.waiting.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
-        rx
+        *state = FlushState::Waiting { reply: Some(tx), failed };
+        Some(rx)
     }
 
-    /// 前端存完了
-    fn done(&self) {
-        if let Some(tx) = self.waiting.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = tx.send(());
+    /// 一轮只收一份回执，等待由发起退出的那一轮结束。
+    fn done(&self, ok: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let FlushState::Waiting { reply, .. } = &mut *state
+            && let Some(tx) = reply.take()
+        {
+            let _ = tx.send(ok);
+        }
+    }
+
+    fn finish(&self, ok: Option<bool>) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if ok == Some(false) && matches!(*state, FlushState::Waiting { failed: false, .. }) {
+            *state = FlushState::Ready { failed: true };
+            false
+        } else {
+            *state = FlushState::Exiting;
+            true
         }
     }
 }
 
 static FLUSH: Flush = Flush::new();
-
-/// 等回执，最多 `limit`：收到交回 true
-fn wait_flushed(rx: &mpsc::Receiver<()>, limit: Duration) -> bool {
-    rx.recv_timeout(limit).is_ok()
-}
 
 /// 页面加载事件：记下主窗口加载完了没有
 pub fn page_load<R: Runtime>(webview: &Webview<R>, payload: &PageLoadPayload<'_>) {
@@ -71,25 +88,30 @@ pub fn page_load<R: Runtime>(webview: &Webview<R>, payload: &PageLoadPayload<'_>
 
 /// 前端存完盘的回执
 #[tauri::command]
-pub fn app_flushed() {
-    FLUSH.done();
+pub fn app_flushed(window: crate::WebviewWindow, ok: bool) {
+    if window.label() == MAIN {
+        FLUSH.done(ok);
+    }
 }
 
 /// 先让前端存盘再退出；主窗口不在、没加载完就直接退出。等待在别的线程，不挡主线程
 fn exit_after_flush(app: &crate::AppHandle) {
-    if app.get_webview_window(MAIN).is_none() || !FLUSH.loaded.load(Ordering::SeqCst) {
-        app.exit(0);
-        return;
-    }
-    let rx = FLUSH.begin();
-    if app.emit_to(MAIN, FLUSH_EVENT, ()).is_err() {
+    let Some(rx) = FLUSH.begin() else { return };
+    if app.get_webview_window(MAIN).is_none()
+        || !FLUSH.loaded.load(Ordering::SeqCst)
+        || app.emit_to(MAIN, FLUSH_EVENT, ()).is_err()
+    {
+        FLUSH.finish(None);
         app.exit(0);
         return;
     }
     let handle = app.clone();
     std::thread::spawn(move || {
-        wait_flushed(&rx, FLUSH_WAIT);
-        handle.exit(0);
+        if FLUSH.finish(rx.recv_timeout(FLUSH_WAIT).ok()) {
+            handle.exit(0);
+        } else {
+            show(&handle);
+        }
     });
 }
 
@@ -239,6 +261,9 @@ pub fn quit_question(running: usize) -> Option<String> {
 
 /// ⌘Q：有回答在跑先问
 pub fn quit(app: &crate::AppHandle) {
+    if !matches!(*FLUSH.state.lock().unwrap_or_else(|e| e.into_inner()), FlushState::Ready { .. }) {
+        return;
+    }
     let Some(q) = quit_question(app.state::<Runs>().count()) else {
         exit_after_flush(app);
         return;
@@ -290,30 +315,46 @@ mod tests {
     }
 
     #[test]
-    fn quitting_waits_for_the_flush_receipt_or_the_limit() {
+    fn 连续退出合用首轮等待且只收一份回执() {
         let flush = Flush::new();
-        flush.done();
-        let rx = flush.begin();
-        let start = Instant::now();
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                std::thread::sleep(Duration::from_millis(20));
-                flush.done();
-            });
-            assert!(wait_flushed(&rx, Duration::from_secs(5)), "收到回执");
-        });
-        assert!(start.elapsed() < Duration::from_secs(2), "收到回执就走，不等满");
+        flush.done(false);
+        let first = flush.begin().unwrap();
+        assert!(flush.begin().is_none());
+        assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Empty));
+        flush.done(true);
+        flush.done(false);
+        assert!(flush.begin().is_none());
+        assert_eq!(first.try_recv(), Ok(true));
+        assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        assert!(flush.finish(Some(true)));
+    }
 
-        let rx = flush.begin();
-        let start = Instant::now();
-        assert!(!wait_flushed(&rx, Duration::from_millis(60)), "没回执");
-        assert!(start.elapsed() >= Duration::from_millis(60), "等满了才走");
+    #[test]
+    fn 首次存盘失败留窗口而下次仍存盘再退出() {
+        for retry_ok in [true, false] {
+            let flush = Flush::new();
+            let first = flush.begin().unwrap();
+            flush.done(false);
+            assert!(!flush.finish(first.try_recv().ok()));
+            flush.done(true);
+            let retry = flush.begin().unwrap();
+            assert_eq!(retry.try_recv(), Err(mpsc::TryRecvError::Empty));
+            flush.done(retry_ok);
+            assert!(flush.finish(retry.try_recv().ok()));
+            assert!(flush.begin().is_none());
+        }
+    }
 
-        let first = flush.begin();
-        let _second = flush.begin();
-        let start = Instant::now();
-        wait_flushed(&first, Duration::from_secs(5));
-        assert!(start.elapsed() < Duration::from_secs(2), "再按一次退出，前一个等待马上结束");
+    #[test]
+    fn 存盘没回执到时仍退出() {
+        let flush = Flush::new();
+        let rx = flush.begin().unwrap();
+        assert_eq!(FLUSH_WAIT, Duration::from_secs(2));
+        let reply = rx.recv_timeout(Duration::from_millis(10));
+        assert_eq!(reply, Err(mpsc::RecvTimeoutError::Timeout));
+        assert!(flush.finish(reply.ok()));
+        flush.done(false);
+        assert!(flush.begin().is_none());
     }
 
     #[test]

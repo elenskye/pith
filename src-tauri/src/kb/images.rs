@@ -91,7 +91,7 @@ pub struct Swap {
 }
 
 impl Swap {
-    /// 事务提交了：清掉换下来的旧图
+    /// 事务提交了：清掉这一轮之后已无引用的旧图
     pub fn done(self, studio: &crate::studio::Studio) {
         for rel in &self.old {
             crate::sources::remove_asset(studio, rel);
@@ -155,6 +155,21 @@ fn swap_in(c: &Connection, studio: &crate::studio::Studio, material: i64, images
             params![material, passage, seq as i64, im.src, im.caption.trim(), sha, ext, error, path, size],
         )
         .map_err(err)?;
+    }
+    if !swap.old.is_empty() {
+        let mut referenced = c.prepare(
+            "SELECT EXISTS (SELECT 1 FROM kb_images WHERE path = ?1
+             UNION ALL SELECT 1 FROM web_images WHERE path = ?1
+             UNION ALL SELECT 1 FROM web_pages WHERE path = ?1
+             UNION ALL SELECT 1 FROM kb_files WHERE copy_path = ?1)",
+        ).map_err(err)?;
+        let mut unused = Vec::new();
+        for path in swap.old.drain(..) {
+            if !referenced.query_row([&path], |r| r.get::<_, bool>(0)).map_err(err)? {
+                unused.push(path);
+            }
+        }
+        swap.old = unused;
     }
     Ok(())
 }

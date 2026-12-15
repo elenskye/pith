@@ -29,6 +29,11 @@ export class MapSave {
   private timer?: ReturnType<typeof setTimeout>;
   private lock?: Promise<unknown>;
   private closed = false;
+  private fieldOpen = false;
+  private checkPending = false;
+  private resolving = false;
+  private conflictVersion = 0;
+  private deferredCopy?: { copy: MapCopy; content: string };
 
   constructor(saved: string, stamp: string, options: SaveOptions) {
     this.saved = saved;
@@ -48,11 +53,19 @@ export class MapSave {
   /** 会话结束：定住最后的内容、停掉定时器；之后只有显式的 flush 会写 */
   close() {
     if (this.closed) return;
-    const last = this.options.snapshot(true);
-    if (last !== this.saved) this.editedAt ??= Date.now();
-    this.options = { ...this.options, snapshot: () => last, show() {} };
     this.closed = true;
+    this.fieldOpen = false;
     clearTimeout(this.timer);
+    let snapshot: SaveOptions["snapshot"];
+    try {
+      const last = this.options.snapshot(true);
+      if (last !== this.saved) this.editedAt ??= Date.now();
+      snapshot = () => last;
+    } catch (error) {
+      this.editedAt ??= Date.now();
+      snapshot = () => { throw error; };
+    }
+    this.options = { ...this.options, snapshot, show() {} };
   }
 
   private schedule() {
@@ -70,11 +83,15 @@ export class MapSave {
 
   async flush(reason: SaveReason): Promise<boolean> {
     if (this.closed && reason === "idle") return true;
+    const { resolving, conflictVersion } = this;
     const ok = await this.exclusive(async () => {
+      if (reason !== "idle" && (resolving || conflictVersion !== this.conflictVersion)) return false;
+      if (this.closed && reason === "idle") return true;
       const delay = saveDelay(this.editedAt, Date.now(), reason);
       if (delay === null || delay > 0) return true;
       clearTimeout(this.timer);
-      const content = this.options.snapshot(reason !== "idle");
+      let content: string;
+      try { content = this.options.snapshot(reason !== "idle"); } catch (error) { return this.fail(error); }
       this.editedAt = undefined;
       if (content === this.saved) return true;
       return this.persist(content);
@@ -82,21 +99,42 @@ export class MapSave {
     return ok && (reason === "idle" || !this.dirty || this.flush(reason));
   }
 
+  /** 小窗里的字提交后才进树；关窗后补查刚才跳过的戳 */
+  setFieldOpen(open: boolean) {
+    this.fieldOpen = open;
+    if (!open && this.checkPending) {
+      this.checkPending = false;
+      return this.check();
+    }
+  }
+
+  private deferCheck() {
+    if (!this.fieldOpen) return false;
+    this.checkPending = true;
+    return true;
+  }
+
   /** 磁盘上的图变了：没有未存改动就安静地重读，有就走冲突 */
   async check() {
-    if (this.closed) return;
+    if (this.closed || this.deferCheck()) return;
     await this.exclusive(async () => {
+      if (this.closed || this.deferCheck()) return;
       let disk: SavedDoc;
       try { disk = await this.options.read(); } catch { return; }
-      if (disk.stamp === this.stamp) return;
-      if (this.dirty || this.options.snapshot(true) !== this.saved) {
-        await this.resolve(disk);
-        return;
+      if (this.closed || disk.stamp === this.stamp || this.deferCheck()) return;
+      try {
+        if (this.dirty || this.options.snapshot(true) !== this.saved) await this.resolve(disk);
+        else this.acceptDisk(disk);
+      } catch (error) {
+        this.options.say(String(error));
       }
-      try { this.options.show(disk); } catch (error) { this.options.say(String(error)); return; }
-      this.stamp = disk.stamp;
-      this.saved = disk.content;
     });
+  }
+
+  private acceptDisk(disk: SavedDoc) {
+    this.options.show(disk);
+    this.saved = this.closed ? disk.content : this.options.snapshot(false);
+    this.stamp = disk.stamp;
   }
 
   private async persist(content: string) {
@@ -112,24 +150,30 @@ export class MapSave {
 
   /** 本地稿另存成冲突稿（等待期间新打的字也带上），再换成磁盘版；交回 false，切图、导出不往下走 */
   private async resolve(disk: SavedDoc) {
-    let copy: MapCopy | undefined;
-    let kept: string | undefined;
+    this.resolving = true;
+    this.conflictVersion++;
+    let kept = this.deferredCopy;
     try {
       for (;;) {
+        if (this.deferCheck()) {
+          this.deferredCopy = kept;
+          this.editedAt ??= Date.now();
+          return false;
+        }
         const content = this.options.snapshot(true);
-        if (copy && content === kept) break;
-        copy = await this.options.keep(content, copy);
-        kept = content;
+        if (kept && content === kept.content) break;
+        kept = { copy: await this.options.keep(content, kept?.copy), content };
       }
-      this.options.show(disk);
+      this.acceptDisk(disk);
     } catch (error) {
       return this.fail(error);
+    } finally {
+      this.resolving = false;
     }
+    this.deferredCopy = undefined;
     clearTimeout(this.timer);
-    this.stamp = disk.stamp;
-    this.saved = disk.content;
     this.editedAt = undefined;
-    this.options.say(conflictNotice(copy.name));
+    this.options.say(conflictNotice(kept.copy.name));
     return false;
   }
 

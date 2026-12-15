@@ -310,19 +310,29 @@ impl LocalModels {
         ureq::Agent::config_builder().proxy(None).timeout_global(Some(timeout)).http_status_as_error(false).max_redirects(0).build().into()
     }
 
+    fn request_before<B>(request: ureq::RequestBuilder<B>, until: Option<Instant>) -> Option<ureq::RequestBuilder<B>> {
+        let Some(until) = until else { return Some(request) };
+        let left = until.saturating_duration_since(Instant::now());
+        (!left.is_zero()).then(|| request.config().timeout_global(Some(left)).build())
+    }
+
     /// 端口上在跑的模型：`/health` 不是 200 → None；`/v1/models` 的第一个是清单里这一类的哪一项就用哪一项
     /// （读不到时当作 `list` 的第一项），不在清单里的报错
     fn serves(&self, svc: Svc, list: &[ServiceModel]) -> Option<Result<ServiceModel, String>> {
-        self.serves_within(svc, list, Duration::from_secs(2))
+        self.serves_until(svc, list, Instant::now() + Duration::from_secs(2))
     }
 
-    fn serves_within(&self, svc: Svc, list: &[ServiceModel], wait: Duration) -> Option<Result<ServiceModel, String>> {
-        let a = Self::agent(wait);
-        let ok = a.get(format!("{}/health", self.url(svc))).call().map(|r| r.status().as_u16() == 200).unwrap_or(false);
+    fn serves_until(&self, svc: Svc, list: &[ServiceModel], until: Instant) -> Option<Result<ServiceModel, String>> {
+        let url = self.url(svc);
+        let a = Self::agent(Duration::from_secs(2));
+        let ok = Self::request_before(a.get(format!("{url}/health")), Some(until))?.call().map(|r| r.status().as_u16() == 200).unwrap_or(false);
         if !ok {
             return None;
         }
-        let alias = a.get(format!("{}/v1/models", self.url(svc))).call().ok().and_then(|mut r| r.body_mut().read_to_string().ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["data"][0]["id"].as_str().map(str::to_string));
+        let alias = Self::request_before(a.get(format!("{url}/v1/models")), Some(until))?.call().ok().and_then(|mut r| r.body_mut().read_to_string().ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["data"][0]["id"].as_str().map(str::to_string));
+        if Instant::now() >= until {
+            return None;
+        }
         let found = match &alias {
             Some(a) => list.iter().find(|m| &m.key == a),
             None => list.first(),
@@ -387,11 +397,14 @@ impl LocalModels {
         }
     }
 
-    /// 同上，问服务最多等 `wait`（最多 2 秒）；没时间了就当没就绪
-    pub(crate) fn ready_within(&self, svc: Svc, wait: Duration) -> Option<ServiceModel> {
+    /// 同上，两次探测共用截止时间，最多等 2 秒。
+    pub(crate) fn ready_until(&self, svc: Svc, until: Instant) -> Option<ServiceModel> {
+        let now = Instant::now();
+        if now >= until {
+            return None;
+        }
         match self.mode {
-            Mode::Real if !wait.is_zero() => self.serves_within(svc, &self.read_models(svc).ok()?, wait.min(Duration::from_secs(2)))?.ok(),
-            Mode::Real => None,
+            Mode::Real => self.serves_until(svc, &self.read_models(svc).ok()?, until.min(now + Duration::from_secs(2)))?.ok(),
             Mode::Mock => Some(ServiceModel::mock(svc)),
             Mode::Off => None,
         }
@@ -507,6 +520,78 @@ mod tests {
         let s = FakeServer::start(move |_| if up.exists() { Resp::json(200, &body) } else { Resp::json(503, "{}") });
         let port = s.base.rsplit(':').next().unwrap().parse().unwrap();
         (s, port)
+    }
+
+    #[test]
+    fn 请求截止已到就不发送() {
+        let agent = LocalModels::agent(Duration::from_secs(2));
+        let request = agent.get("http://127.0.0.1:8081/health");
+        assert!(LocalModels::request_before(request, Some(Instant::now())).is_none());
+    }
+
+    #[test]
+    fn 就绪探测的两个请求共用截止时间() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = fake_llm("local-ready-deadline", Some(MANIFEST));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let server = FakeServer::start({
+            let calls = calls.clone();
+            move |_| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(200));
+                Resp::json(200, r#"{"data":[{"id":"emb-a"}]}"#)
+            }
+        });
+        let port = server.base.rsplit(':').next().unwrap().parse().unwrap();
+        let local = LocalModels::resolve("real", dir.to_path_buf()).with_ports([port, port]);
+        let until = Instant::now() + Duration::from_millis(320);
+        assert!(local.ready_until(Svc::Embedding, until).is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 2, "第二条探测也开工了，但来不及完成");
+    }
+
+    #[test]
+    fn 向量超长重试只用剩余时间() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let server = FakeServer::start({
+            let calls = calls.clone();
+            move |_| {
+                let n = calls.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(200));
+                if n == 0 { Resp::json(400, r#"{"error":"too large"}"#) }
+                else { Resp::json(200, r#"{"data":[{"embedding":[1]}]}"#) }
+            }
+        });
+        let port = server.base.rsplit(':').next().unwrap().parse().unwrap();
+        let local = LocalModels::new(Mode::Real, PathBuf::new()).with_ports([port, port]);
+        let mut model = ServiceModel::mock(Svc::Embedding);
+        model.dimension = Some(1);
+        let until = Instant::now() + Duration::from_millis(320);
+        assert!(embed::embed_within(&local, &model, &["文字".into()], None, Some(until)).is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), 2, "发了超长后的重试");
+        assert!(embed::embed_within(&local, &model, &["文字".into()], None, Some(until)).is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), 2, "到点不再发请求");
+    }
+
+    #[test]
+    fn 重排每一批用剩余时间且超时放弃部分分数() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let server = FakeServer::start({
+            let calls = calls.clone();
+            move |_| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(200));
+                Resp::json(200, r#"{"results":[{"index":0,"relevance_score":0.5}]}"#)
+            }
+        });
+        let port = server.base.rsplit(':').next().unwrap().parse().unwrap();
+        let local = LocalModels::new(Mode::Real, PathBuf::new()).with_ports([port, port]);
+        let mut model = ServiceModel::mock(Svc::Rerank);
+        model.candidates = Some(1);
+        let until = Instant::now() + Duration::from_millis(320);
+        assert!(rerank::scores_within(&local, &model, "问题", &["甲".into(), "乙".into(), "丙".into()], Some(until)).is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), 2, "到点没有发第三批");
     }
 
     #[test]

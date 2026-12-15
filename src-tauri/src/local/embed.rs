@@ -3,7 +3,7 @@
 //! 回来的向量维数要和清单里的一样（不一样的不存，免得和别的向量混着比）。
 //! 模拟：按字和相邻两字散列成 256 维，有共同字词的更像；含「向量失败测试」的当作服务不可用。
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -20,9 +20,13 @@ pub fn clip(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
-fn request(rt: &LocalModels, agent: &ureq::Agent, model: &ServiceModel, inputs: &[String]) -> Result<Vec<Vec<f32>>, Option<String>> {
+const TIMEOUT: &str = "本机的向量服务来不及回答。";
+
+fn request(rt: &LocalModels, agent: &ureq::Agent, model: &ServiceModel, inputs: &[String], until: Option<Instant>) -> Result<Vec<Vec<f32>>, Option<String>> {
     let body = json!({ "model": model.key, "input": inputs }).to_string();
-    let mut resp = agent.post(format!("{}/v1/embeddings", rt.url(Svc::Embedding))).header("content-type", "application/json").send(body).map_err(|_| Some("连不上本机的向量服务（127.0.0.1:8081）。".to_string()))?;
+    let request = agent.post(format!("{}/v1/embeddings", rt.url(Svc::Embedding))).header("content-type", "application/json");
+    let mut resp = LocalModels::request_before(request, until).ok_or_else(|| Some(TIMEOUT.to_string()))?
+        .send(body).map_err(|_| Some("连不上本机的向量服务（127.0.0.1:8081）。".to_string()))?;
     let status = resp.status().as_u16();
     let text = resp.body_mut().with_config().limit(256 * 1024 * 1024).read_to_string().unwrap_or_default();
     if status != 200 {
@@ -52,13 +56,13 @@ fn request(rt: &LocalModels, agent: &ureq::Agent, model: &ServiceModel, inputs: 
 
 /// 每条文字一个向量（归一化过，余弦就是点积），顺序不变
 pub fn embed(rt: &LocalModels, model: &ServiceModel, texts: &[String], question_task: Option<&str>) -> Result<Vec<Vec<f32>>, String> {
-    embed_within(rt, model, texts, question_task, Duration::from_secs(120))
+    embed_within(rt, model, texts, question_task, None)
 }
 
-/// 同上，一次请求最多等 `wait`（激活用：服务卡住不挡发送）
-pub fn embed_within(rt: &LocalModels, model: &ServiceModel, texts: &[String], question_task: Option<&str>, wait: Duration) -> Result<Vec<Vec<f32>>, String> {
-    if wait.is_zero() {
-        return Err("本机的向量服务来不及回答。".into());
+/// 同上，有截止时间时，各批和重试都用这一个截止时间。
+pub fn embed_within(rt: &LocalModels, model: &ServiceModel, texts: &[String], question_task: Option<&str>, until: Option<Instant>) -> Result<Vec<Vec<f32>>, String> {
+    if until.is_some_and(|end| Instant::now() >= end) {
+        return Err(TIMEOUT.into());
     }
     if rt.is_mock() {
         if texts.iter().any(|t| t.contains(MOCK_FAILURE)) {
@@ -66,7 +70,7 @@ pub fn embed_within(rt: &LocalModels, model: &ServiceModel, texts: &[String], qu
         }
         return Ok(texts.iter().map(|t| normalized(mock_vector(t))).collect());
     }
-    let agent = LocalModels::agent(wait);
+    let agent = LocalModels::agent(Duration::from_secs(120));
     let mut out = Vec::with_capacity(texts.len());
     for batch in texts.chunks(BATCH) {
         let prep = |t: &String, max: usize| {
@@ -74,7 +78,7 @@ pub fn embed_within(rt: &LocalModels, model: &ServiceModel, texts: &[String], qu
             question_task.map_or(t.clone(), |task| model.question(task, &t))
         };
         let inputs: Vec<String> = batch.iter().map(|t| prep(t, MAX_CHARS)).collect();
-        match request(rt, &agent, model, &inputs) {
+        match request(rt, &agent, model, &inputs, until) {
             Ok(v) => out.extend(v),
             Err(Some(e)) => return Err(e),
             Err(None) => {
@@ -82,7 +86,7 @@ pub fn embed_within(rt: &LocalModels, model: &ServiceModel, texts: &[String], qu
                 for t in batch {
                     let mut max = MAX_CHARS;
                     loop {
-                        match request(rt, &agent, model, &[prep(t, max)]) {
+                        match request(rt, &agent, model, &[prep(t, max)], until) {
                             Ok(mut v) => {
                                 out.append(&mut v);
                                 break;
