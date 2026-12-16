@@ -17,6 +17,7 @@ pub const NAMES: [&str; 2] = ["read_notebook", "undo_round"];
 pub struct Said {
     pub text: String,
     pub images: Vec<crate::gateway::images::Image>,
+    pub artifacts: Vec<String>,
 }
 
 pub struct Act<'a> {
@@ -35,10 +36,6 @@ pub struct Act<'a> {
 }
 
 pub fn call(a: &Act, name: &str, input: &Value, vision: bool) -> Result<Said, String> {
-    let text = |t: String| Said {
-        text: t,
-        ..Default::default()
-    };
     match name {
         "read_notebook" => {
             let (t, pictures) = super::notebook::read_notebook(a.files, input, vision)?;
@@ -58,9 +55,10 @@ pub fn call(a: &Act, name: &str, input: &Value, vision: bool) -> Result<Said, St
             Ok(Said {
                 text: t,
                 images,
+                ..Default::default()
             })
         }
-        "undo_round" => undo_round(a).map(text),
+        "undo_round" => undo_round(a),
         _ => Err(format!("没有叫 {name} 的工具。")),
     }
 }
@@ -75,7 +73,7 @@ fn list(files: &[String]) -> String {
     format!("{}{more}", shown.join("、"))
 }
 
-fn undo_round(a: &Act) -> Result<String, String> {
+fn undo_round(a: &Act) -> Result<Said, String> {
     let Some((id, round)) = (a.last_round)()? else {
         return Err("这段对话里没有能撤销的改动（没改过文件，或者都撤销过了）。".into());
     };
@@ -108,9 +106,9 @@ fn undo_round(a: &Act) -> Result<String, String> {
     };
     (a.mark_undone)(id)?;
     let names: Vec<String> = round.files.iter().map(|c| c.path.clone()).collect();
-    Ok(format!(
-        "撤销了那一回改的 {n} 个文件：{}。{}这次撤销也算在这一回里，还能再撤销。",
-        list(&names),
-        notes.join("")
-    ))
+    Ok(Said {
+        text: format!("撤销了那一回改的 {n} 个文件：{}。{}这次撤销也算在这一回里，还能再撤销。", list(&names), notes.join("")),
+        artifacts: names.into_iter().map(|path| format!("撤销 · {path}")).collect(),
+        ..Default::default()
+    })
 }

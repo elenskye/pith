@@ -533,6 +533,7 @@ impl crate::harness::tools::Env for ProjEnv {
         name: &str,
         input: &serde_json::Value,
         vision: bool,
+        _interactive: bool,
     ) -> Result<super::act::Said, String> {
         if super::act::NAMES.contains(&name) {
             return self.act(name, input, vision, &self.files);
@@ -608,7 +609,7 @@ fn an_engine_write_is_undone_through_the_loop() {
     }
     let out = |name: &str, bytes: &[u8]| crate::engines::Output { filename: name.into(), mime_type: "application/octet-stream".into(), bytes: bytes.to_vec() };
     let rec = env.undo.lock().unwrap().clone();
-    let said = super::write::place(&env.files, &[out("报告.docx", b"new")], Some(&env.files.root.join("报告.docx")), None, &|| rec.ensure()).unwrap();
+    let said = super::write::place(&env.files, &[out("报告.docx", b"new")], Some(&env.files.root.join("报告.docx")), None, &|| rec.ensure()).unwrap().0;
     assert!(said.contains("换掉了原文件"), "{said}");
     super::write::place(&env.files, &[out("附录.pdf", b"pdf")], None, None, &|| rec.ensure()).unwrap();
     let round = env.fresh_round().expect("改了文件");
@@ -682,7 +683,7 @@ fn engine_word_writes_land_in_the_project_and_can_be_undone() {
         )
         .unwrap();
     assert!(said.outputs.len() == 1 && said.source.is_none());
-    let text = super::write::place(&files, &said.outputs, None, None, &|| rec.ensure()).unwrap();
+    let text = super::write::place(&files, &said.outputs, None, None, &|| rec.ensure()).unwrap().0;
     assert!(
         text.contains("报告.docx") && proj.join("报告.docx").is_file(),
         "{text}"
@@ -703,7 +704,7 @@ fn engine_word_writes_land_in_the_project_and_can_be_undone() {
         said.save_as.as_deref(),
         &|| rec2.ensure(),
     )
-    .unwrap();
+    .unwrap().0;
     assert!(text.contains("换掉了原文件"), "{text}");
     assert_ne!(std::fs::read(proj.join("报告.docx")).unwrap(), before);
     let r = rec2.finish().unwrap();
@@ -780,7 +781,7 @@ fn a_document_open_in_word_is_shown_before_it_is_written() {
     let real = opened::narrow(&card, &input, &["1".into()]).unwrap();
     let rec = super::undo::Recorder::new(&data, "pwo", vec![proj.clone(), other.clone()]);
     let said = caller.call("word_edit", &real, false, &|| false, &never).unwrap();
-    let text = super::write::place(&files, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|| rec.ensure()).unwrap();
+    let text = super::write::place(&files, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|| rec.ensure()).unwrap().0;
     assert!(text.contains("换掉了原文件") && !text.contains("撤销不回来"), "{text}");
     let read = caller.call("word_read", &serde_json::json!({ "file": id }), false, &|| false, &never).unwrap().text;
     assert!(read.contains("改过的第一段"), "{read}");
@@ -829,7 +830,7 @@ fn engine_excel_writes_land_in_the_project_and_can_be_undone() {
     let rec = super::undo::Recorder::new(&data, "px", vec![proj.clone()]);
     let said = call("excel_create", serde_json::json!({ "name": "失业率", "sheets": [{ "name": "数据", "rows": [["年份", "青年", "成人"], ["2021", "14.3", "5.1"], ["2022", "13", "4.6"]] }] }));
     assert!(said.outputs.len() == 1 && said.source.is_none());
-    let text = super::write::place(&files, &said.outputs, None, None, &|| rec.ensure()).unwrap();
+    let text = super::write::place(&files, &said.outputs, None, None, &|| rec.ensure()).unwrap().0;
     assert!(text.contains("失业率.xlsx") && proj.join("失业率.xlsx").is_file(), "{text}");
     let first = rec.finish().unwrap();
     let read = call("excel_read", serde_json::json!({ "file": "失业率.xlsx" }));
@@ -840,12 +841,12 @@ fn engine_excel_writes_land_in_the_project_and_can_be_undone() {
     let snapped = std::cell::Cell::new(false);
     let said = call("excel_edit", serde_json::json!({ "file": "失业率.xlsx", "changes": [{ "cell": "B3", "value": "13.5" }], "check_only": true }));
     assert!(said.outputs.is_empty());
-    assert_eq!(super::write::place(&files, &said.outputs, said.source.as_deref(), None, &|| snapped.set(true)).unwrap(), "");
+    assert_eq!(super::write::place(&files, &said.outputs, said.source.as_deref(), None, &|| snapped.set(true)).unwrap().0, "");
     assert!(!snapped.get() && std::fs::read(proj.join("失业率.xlsx")).unwrap() == before);
     // 改一格，再加一行：默认换掉原文件
     let said = call("excel_edit", serde_json::json!({ "file": "失业率.xlsx", "changes": [{ "cell": "B3", "value": "13.5" }], "add_rows": [{ "after": 3, "rows": [["2023", "12.9", "4.4"]] }] }));
     assert_eq!(said.source.as_deref(), Some(proj.join("失业率.xlsx").as_path()));
-    let text = super::write::place(&files, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|| rec2.ensure()).unwrap();
+    let text = super::write::place(&files, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|| rec2.ensure()).unwrap().0;
     assert!(text.contains("换掉了原文件"), "{text}");
     let read = call("excel_read", serde_json::json!({ "file": "失业率.xlsx" }));
     assert!(read.text.contains("13.5") && read.text.contains("2023"), "{}", read.text);

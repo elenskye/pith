@@ -1,0 +1,140 @@
+use std::sync::atomic::Ordering;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::chat::evidence;
+use crate::gateway::presets::Slot;
+use crate::gateway::{Message, Model, SystemBlock};
+use crate::text::short;
+
+use super::tools::{ToolOut, Toolbox};
+use super::{Ctx, DelegatePhase, DelegateStep, Ending, Event, Step, prompt};
+
+pub type Selected = (Box<dyn Model>, Option<&'static str>);
+pub const PARALLEL: usize = 4;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Role {
+    Worker,
+    Member,
+    Auditor,
+}
+
+#[derive(Deserialize)]
+struct Task {
+    role: Role,
+    task: String,
+    title: String,
+}
+
+pub(super) fn run(ctx: &Ctx, toolbox: &Toolbox, id: &str, input: &Value, purpose: &str) -> ToolOut {
+    let Ok(task) = serde_json::from_value::<Task>(input.clone()) else {
+        return ToolOut::error("delegate 要填 role（worker、member 或 auditor）、task 和 title。");
+    };
+    if task.task.trim().is_empty() || task.title.trim().is_empty() {
+        return ToolOut::error("delegate 的任务和标题都不能为空。");
+    }
+    if ctx.cancel.load(Ordering::SeqCst) {
+        return ToolOut::error("已停止，子代理没有开始。");
+    }
+    let (role, slot, icon) = match task.role {
+        Role::Worker => ("worker", Slot::Worker, "bg"),
+        Role::Member => ("member", Slot::Member, "bg"),
+        Role::Auditor => ("auditor", Slot::Auditor, "cite"),
+    };
+    let selected = ctx.env.delegate_model(slot);
+    let fallback = matches!(&selected, Ok(None));
+    let group = |mut step: Step, phase| {
+        step.delegate = Some(DelegateStep {
+            id: id.into(),
+            phase,
+        });
+        step
+    };
+    let title = short(task.title.trim(), 24);
+    let start = group(
+        Step::new(
+            icon,
+            format!(
+                "{role} · {title}{}",
+                if fallback { " · 退回对话" } else { "" }
+            ),
+        ),
+        DelegatePhase::Start,
+    );
+    (ctx.sink)(Event::Step(start.clone()));
+    let finish = group(Step::new(icon, "交回"), DelegatePhase::Done);
+    let sink = |event| match event {
+        Event::Step(s) => (ctx.sink)(Event::Step(group(s, DelegatePhase::Work))),
+        Event::Change(c) => (ctx.sink)(Event::Change(c)),
+        _ => {}
+    };
+    let mut out = match selected {
+        Ok(selected) => {
+            let (model, effort) = selected
+                .as_ref()
+                .map_or((ctx.model, ctx.effort), |(m, e)| (m.as_ref(), *e));
+            let child = Ctx {
+                model,
+                effort,
+                sink: &sink,
+                ..*ctx
+            };
+            let system = [SystemBlock {
+                text: format!(
+                    "你是 Pith 的子代理（{role}）。只做这项任务，做完就停。不能再派子代理、不能问站主。需要站主确认的改动别做，写进建议。最后一条回复写摘要，交代结论、依据的编号、没解决的事和产出路径（笔记、文件）。\n{}",
+                    prompt::SOURCE_RULE,
+                ),
+                cache: true,
+            }];
+            super::run(
+                &child,
+                &system,
+                &toolbox.for_delegate(),
+                vec![Message::user(task.task.trim())],
+                purpose,
+            )
+        }
+        Err(note) => super::Outcome {
+            ending: Ending::Error,
+            note: Some(note),
+            ..Default::default()
+        },
+    };
+    (ctx.sink)(Event::Step(finish.clone()));
+    out.steps = std::iter::once(start)
+        .chain(out.steps.into_iter().map(|s| group(s, DelegatePhase::Work)))
+        .chain(std::iter::once(finish))
+        .collect();
+    out.artifacts.sort();
+    out.artifacts.dedup();
+    let summary = out
+        .turns
+        .iter()
+        .rev()
+        .find(|m| m.role == crate::gateway::Role::Assistant && m.tool_calls().is_empty())
+        .map(Message::text)
+        .unwrap_or_default();
+    let reason = out.note.as_deref().unwrap_or(match out.ending {
+        Ending::Done => "做完",
+        Ending::Limit => "到轮数上限，已收尾",
+        Ending::Looping => "重复调用，已收尾",
+        Ending::Stopped => "已停止",
+        Ending::Truncated => "回复被截断",
+        _ => "未完成",
+    });
+    let output = json!({
+        "摘要": summary,
+        "产出": out.artifacts,
+        evidence::DELEGATE_QUOTES: evidence::delegate_quotes(&out.turns),
+        "用量": { "模型": out.model, "轮数": out.rounds, "美元": out.cost_usd, "tokens": out.tokens },
+        "结束": reason,
+    });
+    ToolOut {
+        output: format!("{output:#}"),
+        delegated: Some(Box::new(out)),
+        ..Default::default()
+    }
+}

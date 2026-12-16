@@ -127,10 +127,11 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, model_id: &str, nam
     let cancel = AtomicBool::new(false);
     let env = ChatEnv {
         state,
+        app: None,
         conversation: Some(uid.clone()),
         cancel: &cancel,
         backfill: Box::new(|| {}),
-        make_web: Box::new(|| {
+        make_web: Box::new(|_| {
             struct AccKeys(String);
             impl engine_web::engine_core::call::Keys for AccKeys {
                 fn get(&self, name: &str) -> Option<engine_web::engine_core::call::Zeroizing<String>> {
@@ -152,6 +153,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, model_id: &str, nam
             })
         }),
         web: std::sync::OnceLock::new(),
+        silent_web: std::sync::OnceLock::new(),
         make_engine: Box::new(|| {
             let att = state.paths.clone();
             crate::engines::Caller {
@@ -169,6 +171,7 @@ fn ask(state: &AppState, root: &std::path::Path, keys: &str, model_id: &str, nam
         gate: None,
         undo: None,
         pen: std::sync::Mutex::new(None),
+        file_write: Default::default(),
         title: String::new(),
     };
     let sink = |e: Event| {

@@ -108,7 +108,7 @@ const skills: HandbookSkill[] = [
   { name: "pith-curate", title: "整理 Studio", editable: true, icon: "", auto: true, description: "整理笔记和旧对话", body: "# 整理 Studio\n\n用 pith_search 核对已有笔记。" },
   { name: "pith-maps", title: "画导图", editable: true, icon: "map", auto: true, description: "新建或修改导图", body: "# 画导图\n\n用 pith_map_read 读现有画布。" },
   { name: "pith-review", title: "修报告", editable: true, icon: "", auto: true, description: "核对报告稿件", body: "# 修报告\n\n用 pith_report_readback 核对 Word 中的改动。" },
-  { name: "pith-scripts", title: "写报告", editable: true, icon: "", auto: true, description: "写报告稿件", body: "# 写报告\n\n用 pith_report_write 存入 Studio。" },
+  { name: "pith-scripts", title: "存脚本", editable: true, icon: "", auto: true, description: "会复用的脚本放 Scripts/", body: "# 存脚本\n\n一个脚本一个文件夹，带一份说明。" },
   { name: "pith-survey", title: "调研报告", editable: false, icon: "", auto: true, description: "调研报告原生模板", body: "# 调研报告\n\n用 pith_report_templates 查看模板。" },
   { name: "pith-thesis", title: "毕业论文", editable: false, icon: "", auto: true, description: "毕业论文原生模板", body: "# 毕业论文\n\n用 pith_report_templates 查看模板。" },
   { name: "cite-style", title: "引文格式", editable: true, icon: "bookmark", auto: true, description: "按 APA 第 7 版写参考文献", body: "# 参考文献\n\n作者姓在前，名缩写。" },

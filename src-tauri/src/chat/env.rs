@@ -60,14 +60,16 @@ pub fn describe_item(c: &rusqlite::Connection, id: i64) -> Result<String, String
 /// Agent 的工具碰到的外面：数据库、本机模型、联网（不碰 Tauri：App 和真实验收共用这一套）
 pub struct ChatEnv<'a> {
     pub state: &'a AppState,
+    pub app: Option<&'a AppHandle>,
     /// 这段对话的编号（工具取对话上下文用）
     pub conversation: Option<String>,
     pub cancel: &'a AtomicBool,
     /// 检索时发现缺向量：在后台补
     pub backfill: Box<dyn Fn() + Send + Sync + 'a>,
     /// 联网工具第一次用到时才造
-    pub make_web: Box<dyn Fn() -> crate::web::Web + Send + Sync + 'a>,
+    pub make_web: Box<dyn Fn(bool) -> crate::web::Web + Send + Sync + 'a>,
     pub web: std::sync::OnceLock<crate::web::Web>,
+    pub silent_web: std::sync::OnceLock<crate::web::Web>,
     /// 引擎工具（2.0.0 起走装好的 `engine`，`crate::engines`）第一次用到时才造
     pub make_engine: Box<dyn Fn() -> crate::engines::Caller<'a> + Send + Sync + 'a>,
     pub engine: std::sync::OnceLock<crate::engines::Caller<'a>>,
@@ -80,6 +82,8 @@ pub struct ChatEnv<'a> {
     pub undo: Option<crate::project::undo::Recorder>,
     /// 这个项目的笔（2.0.0 第 7 期）：第一次改文件时拿，这一回结束放下
     pub pen: Mutex<Option<crate::project::workers::Pen>>,
+    /// 同一回的并行子代理共用一支笔，项目文件仍逐次写回。
+    pub file_write: Mutex<()>,
     /// 这段对话的标题（别的对话等笔时写在状态行上）
     pub title: String,
 }
@@ -144,8 +148,9 @@ fn decide_card(view: &Arc<Mutex<LiveView>>, signal: &Slot, card: &AskCard, cance
 }
 
 impl ChatEnv<'_> {
-    fn web(&self) -> &crate::web::Web {
-        self.web.get_or_init(|| (self.make_web)())
+    fn web(&self, interactive: bool) -> &crate::web::Web {
+        let web = if interactive { &self.web } else { &self.silent_web };
+        web.get_or_init(|| (self.make_web)(interactive))
     }
 
     /// 写的工具在 App 里怎么做（2.0.0 第 14 期）：交给 `super::changes`
@@ -290,16 +295,21 @@ impl ChatEnv<'_> {
     }
 
     /// `read_notebook`、撤销（`project::act`）；撤销要问站主的弹卡（`choose`）
-    fn act(&self, name: &str, input: &Value, vision: bool, files: &crate::project::read::Files) -> Result<crate::project::act::Said, String> {
+    fn act(&self, name: &str, input: &Value, vision: bool, files: &crate::project::read::Files, interactive: bool) -> Result<crate::project::act::Said, String> {
         let p = self.project.as_ref().ok_or("这段对话不在项目里。")?;
         let conv = self.conversation.as_deref().ok_or("这段对话不在项目里。")?;
-        if name == "undo_round" {
+        let _write = if name == "undo_round" {
+            let write = held(&self.file_write);
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err("已停止。".into());
+            }
             self.hold()?;
-        }
+            Some(write)
+        } else { None };
         let none = crate::project::undo::Recorder::new(&self.state.paths.root, &p.uid, Vec::new());
         let last = || self.state.with_db(|c| store::last_round(c, conv));
         let mark = |id: i64| self.state.with_db(|c| store::mark_undone(c, id, &crate::text::now_iso()));
-        let choose = |card: &AskCard| self.choose(card);
+        let choose = |card: &AskCard| if interactive { self.choose(card) } else { None };
         let act = crate::project::act::Act {
             files,
             data: &self.state.paths.root,
@@ -341,8 +351,9 @@ impl ChatEnv<'_> {
                     break;
                 }
                 let mut said = caller.call(name, &real, vision, &stop, &confirm)?;
-                let placed = crate::project::write::place(f, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|| self.before_change())?;
+                let (placed, artifacts) = crate::project::write::place(f, &said.outputs, said.source.as_deref(), said.save_as.as_deref(), &|| self.before_change())?;
                 said.text = format!("{}\n{}\n\n{}", opened::said_of(&card, &checked), said.text.trim_end(), self.noted(placed));
+                said.artifacts = artifacts;
                 said.outputs.clear();
                 return Ok(said);
             }
@@ -364,6 +375,11 @@ impl ChatEnv<'_> {
 }
 
 impl Env for ChatEnv<'_> {
+    fn delegate_model(&self, slot: crate::gateway::presets::Slot) -> Result<Option<harness::delegate::Selected>, String> {
+        let Some(app) = self.app else { return Ok(None) };
+        crate::gateway::commands::delegate_model(app, self.state, slot)
+    }
+
     fn change_plan(&self, tool: &str, input: &Value) -> Result<harness::perms::Plan, String> {
         if tool == "project_init" {
             let mut req: crate::project::init::Request = serde_json::from_value(input.clone()).map_err(crate::common::err)?;
@@ -420,12 +436,13 @@ impl Env for ChatEnv<'_> {
         name: &str,
         input: &Value,
         vision: bool,
+        interactive: bool,
     ) -> Result<crate::project::act::Said, String> {
         use crate::project::act::Said;
         let p = self.project.as_ref().ok_or("这段对话不在项目里。")?;
         let f = self.files.as_deref().ok_or_else(|| format!("项目「{}」的主文件夹 {} 不在了。", p.name, p.root))?;
         if crate::project::act::NAMES.contains(&name) {
-            return self.act(name, input, vision, f);
+            return self.act(name, input, vision, f, interactive);
         }
         crate::project::read::call(f, name, input).map(|text| Said { text, ..Default::default() })
     }
@@ -445,18 +462,23 @@ impl Env for ChatEnv<'_> {
         })
     }
 
-    fn engine(&self, name: &str, input: &Value, vision: bool) -> Result<crate::engines::Said, String> {
+    fn engine(&self, name: &str, input: &Value, vision: bool, interactive: bool) -> Result<crate::engines::Said, String> {
         let stop = || self.cancel.load(std::sync::atomic::Ordering::SeqCst);
-        let confirm = |card: &AskCard| self.confirm(card);
+        let confirm = |card: &AskCard| interactive && self.confirm(card);
         let caller = self.engine.get_or_init(|| (self.make_engine)());
         // 出新文件的（2.0.0 第 6 期）：只在项目里，交回的文件写进项目（改之前拍快照）
         let writes = caller.catalog.get(name).is_some_and(|t| t.writes);
         if writes && self.files.is_none() {
             return Err(format!("{name} 会出新文件，只在项目里的对话用。"));
         }
-        if writes {
+        let _write = if writes {
+            let write = held(&self.file_write);
+            if stop() {
+                return Err("已停止。".into());
+            }
             self.hold()?;
-        }
+            Some(write)
+        } else { None };
         // Word 正开着的那份（规则 4）：先给站主看改动卡，点头才写（`super::opened`）
         let word = caller.catalog.get(name).is_some_and(|t| t.engine == "word");
         let preview = input.get("check_only").and_then(Value::as_bool) == Some(true);
@@ -464,12 +486,15 @@ impl Env for ChatEnv<'_> {
             let source = input.get("file").and_then(Value::as_str).and_then(|id| (caller.resolve)(id.trim()).ok());
             let save_as = input.get(crate::engines::SAVE_AS).and_then(Value::as_str);
             if let Some(open) = super::opened::target(f, source.as_deref(), save_as).filter(|p| super::opened::open_in_word(p)) {
+                if !interactive {
+                    return Err("这份文件在 Word 里开着，改之前要由主模型请站主确认，文件没改。".into());
+                }
                 return self.engine_shown(caller, f, name, input, vision, &open);
             }
         }
         let mut said = caller.call(name, input, vision, &stop, &confirm)?;
         if let Some(f) = self.files.as_deref().filter(|_| writes) {
-            let placed = crate::project::write::place(
+            let (placed, artifacts) = crate::project::write::place(
                 f,
                 &said.outputs,
                 said.source.as_deref(),
@@ -479,6 +504,7 @@ impl Env for ChatEnv<'_> {
             if !placed.is_empty() {
                 said.text = format!("{}\n\n{}", said.text.trim_end(), self.noted(placed));
             }
+            said.artifacts = artifacts;
             said.outputs.clear();
         }
         Ok(said)
@@ -489,21 +515,22 @@ impl Env for ChatEnv<'_> {
         self.state.with_db(|c| crate::chat::calcs::saved_calcs(c, uid)).unwrap_or_default()
     }
 
-    fn pith(&self, name: &str, input: &Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+    fn pith(&self, name: &str, input: &Value, interactive: bool) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+        let host = ChatHost { env: self, interactive };
         let ctx = crate::pith_tools::Ctx {
             state: self.state,
             client: crate::pith_tools::Client::pith(),
             origin: crate::pith_tools::Origin::Local,
             conversation: self.conversation.as_deref(),
-            host: Some(self),
+            host: Some(&host),
         };
         crate::pith_tools::call(name, input, &ctx)
     }
 
-    fn pith_images(&self, name: &str, data: &Value) -> (Vec<crate::gateway::images::Image>, String) {
+    fn pith_images(&self, name: &str, data: &Value, interactive: bool) -> (Vec<crate::gateway::images::Image>, String) {
         match name {
             "pith_search" => self.page_images(data),
-            "pith_web_fetch" => (web_images(self.web(), self.state, data, self.cancel), String::new()),
+            "pith_web_fetch" => (web_images(self.web(interactive), self.state, data, self.cancel), String::new()),
             _ => (Vec::new(), String::new()),
         }
     }
@@ -595,40 +622,45 @@ impl ChatEnv<'_> {
 }
 
 /// 对话里调 Pith 自有工具时交给它的：这段对话的联网工具、停的标记、排版认的文件和确认卡
-impl crate::pith_tools::Host for ChatEnv<'_> {
+struct ChatHost<'a, 'b> {
+    env: &'a ChatEnv<'b>,
+    interactive: bool,
+}
+
+impl crate::pith_tools::Host for ChatHost<'_, '_> {
     fn web(&self) -> &crate::web::Web {
-        ChatEnv::web(self)
+        self.env.web(self.interactive)
     }
 
     fn cancel(&self) -> &AtomicBool {
-        self.cancel
+        self.env.cancel
     }
 
     fn backfill(&self) {
-        (self.backfill)()
+        (self.env.backfill)()
     }
 
     fn resolve(&self, raw: &str) -> Result<(std::path::PathBuf, Option<String>), crate::format::tools::ToolErr> {
-        self.format_path(raw)
+        self.env.format_path(raw)
     }
 
     fn check_write(&self, path: &std::path::Path) -> Result<(), crate::format::tools::ToolErr> {
-        if let Some(files) = self.files.as_deref() {
+        if let Some(files) = self.env.files.as_deref() {
             // 项目挂载的文件夹以项目写权限为准，哪怕也在 Studio 内。
             let parent = path.parent().unwrap_or(path);
             let real = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf());
             if files.inside(&real) {
                 files.resolve_write(&path.to_string_lossy()).map_err(crate::format::tools::ToolErr::Rejected)?;
-                self.before_change();
+                self.env.before_change();
             }
         }
         Ok(())
     }
 
     fn confirm(&self, card: &AskCard) -> Option<Vec<String>> {
-        let g = self.gate.as_ref()?;
+        let g = self.env.gate.as_ref().filter(|_| self.interactive)?;
         // 仅在本轮等待。重启或中止都视为取消，保存还未开始。
-        let a = g.decide(card, self.cancel)?;
+        let a = g.decide(card, self.env.cancel)?;
         if a.skipped { None } else { Some(a.checked) }
     }
 }
@@ -669,19 +701,19 @@ impl crate::web::KeyStore for AppKeys {
 }
 
 /// App 里造联网工具：这段对话里出现过的网址从库里重新记；真接口模式下交给引擎 `AppKeys` 和花钱确认卡
-pub(super) fn web_kit(app: &AppHandle, conversation: &str, view: Arc<Mutex<LiveView>>, signal: Slot) -> crate::web::Web {
+pub(super) fn web_kit(app: &AppHandle, conversation: &str, gate: Option<(Arc<Mutex<LiveView>>, Slot)>) -> crate::web::Web {
     let state: tauri::State<AppState> = app.state();
-    let approve: crate::web::ApproveFn = Arc::new(move |what, _usd, why, cancel| {
+    let approve = gate.map(|(view, signal)| -> crate::web::ApproveFn { Arc::new(move |what, _usd, why, cancel| {
         let card = AskCard::spend("花钱", what, why);
         decide_card(&view, &signal, &card, cancel).is_some_and(|a| harness::ask::allowed(&a))
-    });
+    }) });
     crate::web::kit(&crate::web::Setup {
         root: &state.paths.root,
         real: crate::agent::use_real_model(),
         conversation: Some(conversation),
         seen: state.with_db(|c| crate::web::seen_texts(c, conversation)).unwrap_or_default(),
         keys: Some(Arc::new(AppKeys(app.clone()))),
-        approve: Some(approve),
+        approve,
         any_url: false,
     })
 }

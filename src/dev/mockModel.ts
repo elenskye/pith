@@ -53,8 +53,11 @@ let presets: Preset[] = [
 const SLOTS: { id: PresetSlot; label: string }[] = [
   { id: "chat", label: "对话" },
   { id: "import", label: "导入文献库" },
+  { id: "subagent_worker", label: "子代理 · 简单" },
+  { id: "subagent_member", label: "子代理 · 重活" },
+  { id: "subagent_auditor", label: "子代理 · 审查" },
 ];
-const slots: Record<PresetSlot, string> = Object.fromEntries(SLOTS.map((x) => [x.id, x.id === "import" ? "haiku" : "daily"])) as Record<PresetSlot, string>;
+const slots: Record<PresetSlot, string> = { chat: "daily", import: "haiku", subagent_worker: "daily", subagent_member: "qwen", subagent_auditor: "neon" };
 
 const PROVIDERS: { id: ModelProvider; label: string; key: ApiKeyWhich | null; cny?: boolean }[] = [
   { id: "anthropic", label: "Anthropic", key: "anthropic" },

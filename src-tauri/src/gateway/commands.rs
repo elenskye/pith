@@ -77,6 +77,25 @@ pub fn build(app: &AppHandle, state: &AppState, pick: Pick) -> Result<Box<dyn su
     http_model(app, state, pick)
 }
 
+/// 子代理缺预设或密钥时交回空，沿用主对话已建好的模型。
+pub(crate) fn delegate_model(app: &AppHandle, state: &AppState, slot: Slot) -> Result<Option<crate::harness::delegate::Selected>, String> {
+    let Some(pick) = presets::load(state).delegate_pick(slot, |p| usable(app, state, p)) else { return Ok(None) };
+    if !crate::agent::use_real_model() {
+        return build(app, state, pick).map(|model| Some((model, pick.effort)));
+    }
+    let credential = match keys::key_of(pick.model.provider) {
+        Some(which) => {
+            let secret = keys::secret(app, which);
+            let key = if secret.place() == Place::File { secret.load_cached() } else { secret.load()? };
+            let Some(key) = key.filter(|key| !key.trim().is_empty()) else { return Ok(None) };
+            super::http::Credential::Key(key)
+        }
+        None => super::http::Credential::Adc,
+    };
+    let model = super::http::HttpModel::new(pick.model, credential, Some(&vertex_config(state))).map_err(|e| e.message)?;
+    Ok(Some((Box::new(model), pick.effort)))
+}
+
 /// 别处要用模型做一件小事（1.3.0 第 5 期：导入文献库时读 PDF 的第一页）：「导入文献库」那一格的预设、账本和月上限（和对话同一本账）
 pub fn default_model(app: &AppHandle) -> Result<(Box<dyn super::Model>, super::meter::Meter), String> {
     use tauri::Manager;

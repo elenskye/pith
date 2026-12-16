@@ -164,16 +164,17 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
     let undoable = !undo.is_null();
     let summary = perms::summary(tool, chosen.len());
     let row = Row { id: row_id, tool: tool.to_string(), summary, undone: false, undoable, undo };
-    let mut lines = vec![format!("{}：做了 {} 项。", perms::label(tool), chosen.len())];
-    for i in chosen.iter().take(20) {
+    let details: Vec<String> = chosen.iter().map(|i| {
         let ch = match (&i.before, &i.after) {
             (Some(b), Some(a)) => format!("{b} → {a}"),
             (None, Some(a)) => format!("+ {a}"),
             (Some(b), None) => format!("- {b}"),
             (None, None) => String::new(),
         };
-        lines.push(format!("- {}：{} {ch}", i.target, i.field));
-    }
+        format!("{}：{} {ch}", i.target, i.field)
+    }).collect();
+    let mut lines = vec![format!("{}：做了 {} 项。", perms::label(tool), chosen.len())];
+    lines.extend(details.iter().take(20).map(|line| format!("- {line}")));
     if chosen.len() > 20 {
         lines.push(format!("……另 {} 项", chosen.len() - 20));
     }
@@ -181,7 +182,8 @@ pub fn apply(d: &Doer, plan: &Plan, checked: &[String]) -> Result<Applied, Strin
     if !said.is_empty() {
         lines.push(said);
     }
-    Ok(Applied { row, said: lines.join("\n") })
+    let artifacts = if undoable && crate::pith_tools::LIBRARY_WRITES.contains(&tool) { details } else { Vec::new() };
+    Ok(Applied { row, said: lines.join("\n"), artifacts })
 }
 
 // ---------- 撤销回答里的那一行 ----------

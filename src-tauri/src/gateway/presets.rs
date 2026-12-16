@@ -1,11 +1,11 @@
 //! 预设：别处不直接选模型，只选预设。
 //!
 //! - 一个预设 = 名字 + 一个模型（`catalog` 里站主填的）+ 想不想、想多深 + 一句说明（这个预设适合干什么）。
-//! - 「用在哪」（`Slot`）：对话、导入文献库，各选一个预设。
+//! - 「用在哪」（`Slot`）：对话、导入文献库和三个子代理角色，各选一个预设。
 //! - 输入框下面换的只是这段对话的预设（`conversations.preset`，空的跟着对话默认预设）。
 //! - 存在设置里：`model.defs`（模型）、`model.presets`、`model.slots`、`model.cny_per_usd`（人民币汇率）。
 //!   第一次读（升级上来、新装）时填好推荐的模型、预设和默认。以前的「默认模型」「每个模型的思考」「刷新拿到的模型」不再读。
-//! - 某一格的预设所在的接口没填密钥：退回「日常」；对话用的没填就照实报错，让站主去「API 接口」填。
+//! - 接口缺密钥时，导入退回「日常」，子代理退回当前对话的预设。对话自己缺密钥就报错。
 
 use std::collections::BTreeMap;
 
@@ -83,15 +83,24 @@ pub enum Slot {
     Chat,
     /// 导入文献库时读 PDF 第一页、认题名作者年份
     Import,
+    #[serde(rename = "subagent_worker")]
+    Worker,
+    #[serde(rename = "subagent_member")]
+    Member,
+    #[serde(rename = "subagent_auditor")]
+    Auditor,
 }
 
 impl Slot {
-    pub const ALL: [Slot; 2] = [Slot::Chat, Slot::Import];
+    pub const ALL: [Slot; 5] = [Slot::Chat, Slot::Import, Slot::Worker, Slot::Member, Slot::Auditor];
 
     pub fn label(self) -> &'static str {
         match self {
             Slot::Chat => "对话",
             Slot::Import => "导入文献库",
+            Slot::Worker => "子代理 · 简单",
+            Slot::Member => "子代理 · 重活",
+            Slot::Auditor => "子代理 · 审查",
         }
     }
 }
@@ -134,14 +143,16 @@ pub const HAIKU: &str = "haiku";
 /// 「导入文献库」那一格从旧默认「日常」改成「快读 · Haiku」做过了（一次；站主以后改回去不再动）
 const IMPORT_HAIKU_KEY: &str = "model.slots.import_haiku";
 
-/// 默认：读 PDF 第一页认题录用「快读 · Haiku」，别的用「日常 · Flash Max」
+/// 各用途推荐的预设
 pub fn recommended_slots() -> BTreeMap<Slot, String> {
     Slot::ALL
         .into_iter()
         .map(|s| {
             let id = match s {
                 Slot::Import => HAIKU,
-                Slot::Chat => DAILY,
+                Slot::Chat | Slot::Worker => DAILY,
+                Slot::Member => "qwen",
+                Slot::Auditor => "neon",
             };
             (s, id.to_string())
         })
@@ -250,14 +261,18 @@ pub fn load_in(c: &Connection) -> Result<Setup, String> {
     };
     let presets: Vec<Preset> = get(c, PRESETS_KEY).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
     let mut slots = get(c, SLOTS_KEY).map(|v| slots_of(&v)).unwrap_or_default();
-    // 没选的（升级上来新加的格）、选的预设删掉了的：推荐的那个还在就用它，不然用「日常」，再没有用第一个
+    // 升级补推荐的格。子代理找不到所选或推荐预设时，这一格留空，运行时跟当前对话。
     let fallback = Some(DAILY.to_string()).filter(|id| presets.iter().any(|p| &p.id == id)).or_else(|| presets.first().map(|p| p.id.clone()));
     let recommended = recommended_slots();
     for s in Slot::ALL {
         if !slots.get(&s).is_some_and(|id| presets.iter().any(|p| &p.id == id)) {
-            let pick = recommended.get(&s).filter(|id| !slots.contains_key(&s) && presets.iter().any(|p| &p.id == *id)).or(fallback.as_ref());
+            let use_fallback = matches!(s, Slot::Chat | Slot::Import);
+            let pick = recommended.get(&s).filter(|id| !slots.contains_key(&s) && presets.iter().any(|p| &p.id == *id))
+                .or(fallback.as_ref().filter(|_| use_fallback));
             if let Some(f) = pick {
                 slots.insert(s, f.clone());
+            } else {
+                slots.remove(&s);
             }
         }
     }
@@ -302,6 +317,12 @@ impl Setup {
     pub fn pick_ready(&self, slot: Slot, fallback: Pick, ready: impl Fn(Provider) -> bool) -> Pick {
         let p = self.pick(slot);
         if ready(p.model.provider) { p } else { fallback }
+    }
+
+    /// 子代理格没选、模型找不到或接口没准备好时，调用方接着用当前对话的模型和思考档。
+    pub fn delegate_pick(&self, slot: Slot, ready: impl Fn(Provider) -> bool) -> Option<Pick> {
+        self.slots.get(&slot).and_then(|id| self.preset(id)).and_then(Preset::pick)
+            .filter(|p| ready(p.model.provider))
     }
 }
 
@@ -406,6 +427,32 @@ mod tests {
 
     fn db() -> Connection {
         crate::db::tests::memory_db()
+    }
+
+    #[test]
+    fn delegate_slots_default_and_upgrade_without_replacing_choices() {
+        let c = db();
+        let check = |s: &Setup| {
+            assert_eq!(s.slots[&Slot::Worker], DAILY);
+            assert_eq!(s.slots[&Slot::Member], "qwen");
+            assert_eq!(s.slots[&Slot::Auditor], "neon");
+        };
+        check(&load_in(&c).unwrap());
+        let old = r#"{"chat":"step","import":"kimi","worker":"terra"}"#;
+        crate::metadata::put_setting(&c, SLOTS_KEY, Some(old)).unwrap();
+        let upgraded = load_in(&c).unwrap();
+        check(&upgraded);
+        assert_eq!(upgraded.slots[&Slot::Chat], "step");
+        assert_eq!(upgraded.slots[&Slot::Import], "kimi");
+        set_slot(&c, Slot::Member, "step").unwrap();
+        assert_eq!(load_in(&c).unwrap().slots[&Slot::Member], "step");
+
+        let mut old_presets = upgraded.presets;
+        old_presets.retain(|p| p.id != "neon");
+        put(&c, PRESETS_KEY, &old_presets).unwrap();
+        let without_neon = load_in(&c).unwrap();
+        assert!(without_neon.delegate_pick(Slot::Auditor, |_| true).is_none());
+        assert_eq!(without_neon.slots[&Slot::Member], "step");
     }
 
     #[test]

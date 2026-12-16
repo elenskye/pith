@@ -5,23 +5,30 @@ use serde_json::Value;
 use super::Said;
 use crate::harness::AskCard;
 use crate::harness::ask::{Gate, Reply};
+use crate::harness::delegate::Selected;
 use crate::harness::perms;
 use crate::gateway::images::Image;
+use crate::gateway::presets::Slot;
 
 /// 工具要碰的外面的东西（App 里是数据库和本机模型；测试里是假的）
 pub trait Env: Send + Sync {
+    /// 为角色挑模型和思考档。空着就退回当前对话的预设。
+    fn delegate_model(&self, _slot: Slot) -> Result<Option<Selected>, String> {
+        Ok(None)
+    }
+
     /// Pith 自有工具（3.4.0 第 2 期，`pith_tools`）：和 MCP 同一条路，App 里带上这段对话（`pith_tools::Ctx` 的 `conversation`、`host`）。
     /// 改文献库的写工具走 `change_plan`、`change_apply`
-    fn pith(&self, name: &str, _input: &Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+    fn pith(&self, name: &str, _input: &Value, _interactive: bool) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
         Err(crate::pith_tools::ToolError { kind: "not_found".into(), message: format!("这里用不了 {name}。"), hint: String::new(), retry: false, details: None })
     }
     /// 对话里给能看图的模型附的图（`pith_search` 命中 PDF 的那几页、段落旁边的图；`pith_web_fetch` 读到的那几段旁边的图）：
     /// （图, 接在结果后面的一句）
-    fn pith_images(&self, _name: &str, _data: &Value) -> (Vec<Image>, String) {
+    fn pith_images(&self, _name: &str, _data: &Value, _interactive: bool) -> (Vec<Image>, String) {
         (Vec::new(), String::new())
     }
     /// 引擎工具（2.0.0 起走 `engine` 命令）：交回给模型看的文字和页图（`vision` 才给图）
-    fn engine(&self, name: &str, _input: &Value, _vision: bool) -> Result<Said, String> {
+    fn engine(&self, name: &str, _input: &Value, _vision: bool, _interactive: bool) -> Result<Said, String> {
         Err(format!("这里用不了 {name}。"))
     }
     /// 起项目（2.0.0 第 2 期，`crate::project::init`）：交回给模型看的一句；这段对话从此属于这个项目
@@ -39,6 +46,7 @@ pub trait Env: Send + Sync {
         _name: &str,
         _input: &Value,
         _vision: bool,
+        _interactive: bool,
     ) -> Result<crate::project::act::Said, String> {
         Err("这段对话不在项目里。".into())
     }

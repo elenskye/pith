@@ -1102,11 +1102,13 @@ fn chat_inferred_card_cancel_and_confirm_through_the_gate() {
     let cancel = AtomicBool::new(false);
     let env = crate::chat::env::ChatEnv {
         state: &state,
+        app: None,
         conversation: Some("c1".into()),
         cancel: &cancel,
         backfill: Box::new(|| {}),
-        make_web: Box::new(|| unreachable!()),
+        make_web: Box::new(|_| unreachable!()),
         web: OnceLock::new(),
+        silent_web: OnceLock::new(),
         make_engine: Box::new(|| unreachable!()),
         engine: OnceLock::new(),
         project: None,
@@ -1114,6 +1116,7 @@ fn chat_inferred_card_cancel_and_confirm_through_the_gate() {
         gate: Some(crate::chat::env::ChatGate { conv: "c1".into(), view: view.clone(), signal: slot.clone(), message: Mutex::new(None), label: "测试".into(), toolbox: &toolbox }),
         undo: None,
         pen: Mutex::new(None),
+        file_write: Default::default(),
         title: String::new(),
     };
     let reqs = json!([
@@ -1124,7 +1127,7 @@ fn chat_inferred_card_cancel_and_confirm_through_the_gate() {
     ]);
     let save = |name: &str, signal: Signal| {
         std::thread::scope(|s| {
-            let run = s.spawn(|| env.pith("pith_format_spec", &json!({"action":"save","name":name,"docs":["Projects/规范.txt"],"requirements":reqs})).map(|o| o.text).map_err(|e| crate::pith_tools::error_text(&e)));
+            let run = s.spawn(|| env.pith("pith_format_spec", &json!({"action":"save","name":name,"docs":["Projects/规范.txt"],"requirements":reqs}), true).map(|o| o.text).map_err(|e| crate::pith_tools::error_text(&e)));
             for _ in 0..500 {
                 if view.lock().unwrap().ask.is_some() {
                     break;

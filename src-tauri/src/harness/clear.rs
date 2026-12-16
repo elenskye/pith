@@ -21,7 +21,7 @@ pub const AT: f64 = 0.9;
 /// 一次清到台阶的几成
 pub const DOWN_TO: f64 = 0.5;
 /// 这几个工具的结果不清
-const KEEP_TOOLS: [&str; 4] = ["ask_user", "pith_skills", "load_skill", "update_plan"];
+const KEEP_TOOLS: [&str; 5] = ["ask_user", "pith_skills", "load_skill", "update_plan", "delegate"];
 
 /// 测试里压低的台阶、窗口（真实验收的长对话要让「收起」「压缩」真的发生，`chat::acceptance_app`）：0 = 照模型的
 #[cfg(test)]

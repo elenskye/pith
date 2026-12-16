@@ -1,34 +1,59 @@
 //! 跑一批工具调用：只读的（计算、查原文、查文献库、取网页）一批里并行跑，最多 `Limits::parallel` 个一起；
-//! 问题卡、改东西的按顺序。`run_one` 照工具名分派：对话自己的 12 个在这里做；Pith 自有工具交给 `Env::pith`
+//! 问题卡、改东西的按顺序，子代理另成一批。`run_one` 照工具名分派：Pith 自有工具交给 `Env::pith`
 //! （和 MCP 同一条路），这里只包一层对话的东西（状态行、页图）；权限管的写工具交给 `perms::call`。
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value;
 
 use super::{ToolOut, Toolbox, short};
-use crate::harness::{AskCard, Ctx, Step, calc};
+use crate::harness::{AskCard, Ctx, Step, calc, delegate};
 use crate::harness::perms;
 use crate::gateway::BAD_INPUT_KEY;
 
 impl Toolbox {
-    /// 一批调用，照模型写的顺序：连着的只读调用并行（每次最多 `parallel` 个），碰到改东西的先把前面攒的只读批跑完、
-    /// 再单独跑它（「先读再改」「先改再读」都照写的来）。结果按原来的顺序
+    /// 会改东西的主调用把工具批隔开，先跑它前面的只读工具和子代理，再单独跑它。结果按原来的顺序。
     ///
     /// `calculate` 接着这段对话编号（C1、C2……，回答里引 `[C1]`；`msgs` 是这一回到现在的整段对话）
-    pub fn run_all(&self, ctx: &Ctx, calls: &[(String, String, Value)], msgs: &[crate::gateway::Message]) -> Vec<ToolOut> {
+    pub fn run_all(&self, ctx: &Ctx, calls: &[(String, String, Value)], msgs: &[crate::gateway::Message], purpose: &str) -> Vec<ToolOut> {
         let mut results: Vec<Option<ToolOut>> = (0..calls.len()).map(|_| None).collect();
-        // 攒着的只读批：第几个调用
-        let mut batch: Vec<usize> = Vec::new();
-        let flush = |batch: &mut Vec<usize>, results: &mut Vec<Option<ToolOut>>| {
-            for chunk in batch.chunks(ctx.limits.parallel.max(1)) {
-                let done: Vec<(usize, ToolOut)> = std::thread::scope(|s| {
+        let mut reads: Vec<usize> = Vec::new();
+        let mut delegates: Vec<usize> = Vec::new();
+        let flush = |reads: &mut Vec<usize>, delegates: &mut Vec<usize>, results: &mut Vec<Option<ToolOut>>| {
+            for chunk in reads.chunks(ctx.limits.parallel.max(1)) {
+                std::thread::scope(|s| {
                     let handles: Vec<_> = chunk.iter().map(|&i| (i, s.spawn(move || self.run_one(ctx, &calls[i].1, &calls[i].2)))).collect();
-                    handles.into_iter().map(|(i, h)| (i, h.join().unwrap_or_else(|_| ToolOut::error("工具出了内部错误。")))).collect()
+                    for (i, h) in handles {
+                        results[i] = Some(h.join().unwrap_or_else(|_| ToolOut::error("工具出了内部错误。")));
+                    }
                 });
-                for (i, r) in done {
-                    results[i] = Some(r);
-                }
             }
-            batch.clear();
+            reads.clear();
+            // 有一个子代理交回就接着领下一项，慢的那几个照常跑。
+            let next = AtomicUsize::new(0);
+            std::thread::scope(|s| {
+                let jobs = delegates.as_slice();
+                let workers: Vec<_> = (0..jobs.len().min(delegate::PARALLEL)).map(|_| {
+                    let next = &next;
+                    s.spawn(move || {
+                        let mut done = Vec::new();
+                        while let Some(&i) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            let (id, _, input) = &calls[i];
+                            let result = catch_unwind(AssertUnwindSafe(|| delegate::run(ctx, self, id, input, purpose)))
+                                .unwrap_or_else(|_| ToolOut::error("子代理出了内部错误。"));
+                            done.push((i, result));
+                        }
+                        done
+                    })
+                }).collect();
+                for worker in workers {
+                    for (i, result) in worker.join().unwrap_or_default() {
+                        results[i] = Some(result);
+                    }
+                }
+            });
+            delegates.clear();
         };
         // 下一个计算的编号（用到才数）
         let mut calc_next: Option<u32> = None;
@@ -43,19 +68,23 @@ impl Toolbox {
                 continue;
             }
             match self.read_only(name) {
-                Some(true) => batch.push(i),
+                Some(true) => reads.push(i),
+                Some(false) if name == "delegate" => delegates.push(i),
                 Some(_) => {
-                    flush(&mut batch, &mut results);
+                    flush(&mut reads, &mut delegates, &mut results);
                     results[i] = Some(self.run_one(ctx, name, input));
                 }
                 None => results[i] = Some(ToolOut::error(format!("没有叫 {name} 的工具。"))),
             }
         }
-        flush(&mut batch, &mut results);
+        flush(&mut reads, &mut delegates, &mut results);
         results.into_iter().map(|r| r.unwrap_or_else(|| ToolOut::error("工具没有执行。"))).collect()
     }
 
     fn run_one(&self, ctx: &Ctx, name: &str, input: &Value) -> ToolOut {
+        if ctx.cancel.load(Ordering::SeqCst) {
+            return ToolOut::error("已停止，工具没有执行。");
+        }
         if let Some(raw) = input.get(BAD_INPUT_KEY) {
             return ToolOut::error(format!("参数不是完整的 JSON（可能被截断）：{}。重新调用一次。", raw.as_str().unwrap_or("")));
         }
@@ -114,16 +143,16 @@ impl Toolbox {
                     "read_notebook" => ("read", format!("读了 Notebook {}", path())),
                     _ => ("save", "撤销了上一回改的文件".to_string()),
                 };
-                match ctx.env.project(name, input, ctx.model.spec().vision()) {
-                    Ok(said) => ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images),
+                match ctx.env.project(name, input, ctx.model.spec().vision(), !self.delegated) {
+                    Ok(said) => ToolOut { artifacts: said.artifacts, ..ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images) },
                     Err(e) => ToolOut::error(e),
                 }
             }
             n if self.engine_tools().any(|t| t.name() == n) => {
                 let writer = self.engine_tools().any(|t| t.name() == n && t.writes);
                 let (kind, what) = engine_step(n, input, writer);
-                match ctx.env.engine(n, input, ctx.model.spec().vision()) {
-                    Ok(said) => ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images),
+                match ctx.env.engine(n, input, ctx.model.spec().vision(), !self.delegated) {
+                    Ok(said) => ToolOut { artifacts: said.artifacts, ..ToolOut::ok(said.text, Step::new(kind, what)).with_images(said.images) },
                     Err(e) => ToolOut::error(e),
                 }
             }
@@ -133,13 +162,13 @@ impl Toolbox {
 
     /// Pith 自有工具：交给 `Env::pith`（和 MCP 同一条路），对话这边加状态行，能看图的模型附图
     fn run_pith(&self, ctx: &Ctx, name: &str, input: &Value) -> ToolOut {
-        match ctx.env.pith(name, input) {
+        match ctx.env.pith(name, input, !self.delegated) {
             Ok(out) => {
                 let (kind, mut what) = pith_step(name, input, &out.data);
                 let mut text = out.text;
                 let mut images = Vec::new();
                 if ctx.model.spec().vision() {
-                    let (got, note) = ctx.env.pith_images(name, &out.data);
+                    let (got, note) = ctx.env.pith_images(name, &out.data, !self.delegated);
                     if !got.is_empty() {
                         what.push_str(&format!("，看了 {} 张图", got.len()));
                         if !note.is_empty() {

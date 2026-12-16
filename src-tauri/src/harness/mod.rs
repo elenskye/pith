@@ -16,6 +16,7 @@ pub mod bind;
 pub mod brain;
 pub mod calc;
 pub mod clear;
+pub(crate) mod delegate;
 pub mod perms;
 pub mod plan;
 pub mod prompt;
@@ -36,11 +37,27 @@ pub struct Step {
     /// Agent 图标（marks/agents/<id>）：think、search、read、write、lib、compute、ask、save、bg……
     pub agent: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegate: Option<DelegateStep>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DelegateStep {
+    pub id: String,
+    pub phase: DelegatePhase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegatePhase {
+    Start,
+    Work,
+    Done,
 }
 
 impl Step {
     pub fn new(agent: &str, text: impl Into<String>) -> Step {
-        Step { agent: agent.into(), text: text.into() }
+        Step { agent: agent.into(), text: text.into(), delegate: None }
     }
 }
 
@@ -137,6 +154,9 @@ pub struct Outcome {
     pub note: Option<String>,
     pub cost_usd: f64,
     pub tokens: Tokens,
+    pub rounds: usize,
+    /// 工具实际写出的文件、笔记和文献库改动。
+    pub artifacts: Vec<String>,
     /// 实际回答的模型
     pub model: String,
     /// 任务清单（2.0.0 第 11 期）：最后的样子；没列过是空的
@@ -298,12 +318,20 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
         };
         let results: Vec<ToolOut> = match refuse {
             Some(why) => calls.iter().map(|_| ToolOut::error(why)).collect(),
-            None => toolbox.run_all(ctx, &calls, &msgs),
+            None => toolbox.run_all(ctx, &calls, &msgs, purpose),
         };
         let mut parts = Vec::new();
         // 这一批里的 ASK 卡：（第几格, 卡）。别的工具都跑完了再一张一张问
         let mut cards: Vec<(usize, AskCard)> = Vec::new();
         for ((call_id, name, input), mut r) in calls.into_iter().zip(results) {
+            if let Some(child) = r.delegated.take() {
+                out.cost_usd += child.cost_usd;
+                out.add_tokens(&child.tokens);
+                // 子代理的步骤和改动已经实时发出。
+                out.steps.extend(child.steps);
+                out.changes.extend(child.changes);
+            }
+            out.artifacts.append(&mut r.artifacts);
             if let Some(s) = r.step.take() {
                 step(&mut out, s);
             }
@@ -344,6 +372,10 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             };
             let Some(Part::ToolResult { call_id, .. }) = parts.get(i) else { continue };
             let call_id = call_id.clone();
+            if ctx.cancel.load(Ordering::SeqCst) {
+                set(&mut parts, "已停止，这张卡没有发出。".into(), true);
+                continue;
+            }
             if retired {
                 set(&mut parts, ask::NOT_SHOWN.into(), false);
                 continue;
@@ -406,6 +438,7 @@ pub fn run(ctx: &Ctx, system: &[SystemBlock], toolbox: &Toolbox, history: Vec<Me
             break;
         }
     }
+    out.rounds = round;
     out.text = answer_text(&out.turns, toolbox);
     if matches!(out.ending, Ending::Done | Ending::Limit | Ending::Looping | Ending::Asked) && !out.text.trim().is_empty() {
         step(&mut out, Step::new("write", "写好了"));

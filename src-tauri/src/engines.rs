@@ -68,6 +68,8 @@ const FILE_NOTE: &str = "file 写 Sources 里本机文件的编号，如 FILE-3�
 pub struct Said {
     pub text: String,
     pub images: Vec<Image>,
+    /// 写入项目后的实际路径。
+    pub artifacts: Vec<String>,
     /// 出新文件的工具交回的文件（还没写进项目：调用方照 `source`、`save_as` 放）
     pub outputs: Vec<Output>,
     /// 改的是哪个文件（`file` 换成的真路径）
@@ -477,6 +479,7 @@ impl Caller<'_> {
         Ok(Said {
             text,
             images,
+            artifacts: Vec::new(),
             outputs,
             source,
             save_as,

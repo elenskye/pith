@@ -19,6 +19,7 @@ pub use env::KbFound;
 pub use table::{TOOLS, Tool};
 use table::PROJECT;
 
+#[derive(Default)]
 pub struct ToolOut {
     pub output: String,
     pub is_error: bool,
@@ -30,15 +31,17 @@ pub struct ToolOut {
     pub plan: Option<Vec<super::PlanItem>>,
     /// 写的工具直接做了（Auto，2.0.0 第 14 期）：回答里的那一行
     pub change: Option<perms::Row>,
+    pub artifacts: Vec<String>,
+    pub delegated: Option<Box<super::Outcome>>,
 }
 
 impl ToolOut {
     pub(super) fn ok(output: impl Into<String>, step: Step) -> ToolOut {
-        ToolOut { output: output.into(), is_error: false, step: Some(step), ask: None, images: Vec::new(), plan: None, change: None }
+        ToolOut { output: output.into(), step: Some(step), ..Default::default() }
     }
 
     pub fn error(output: impl Into<String>) -> ToolOut {
-        ToolOut { output: output.into(), is_error: true, step: None, ask: None, images: Vec::new(), plan: None, change: None }
+        ToolOut { output: output.into(), is_error: true, ..Default::default() }
     }
 
     fn with_images(mut self, images: Vec<Image>) -> ToolOut {
@@ -53,8 +56,9 @@ pub struct Listed {
     pub name: String,
 }
 
-/// 一次对话能用的工具：上面这些固定的（`table`，12 个），加 Pith 自有工具（`pith_tools`，Pith 这一家开着的，
+/// 一次对话能用的工具：固定的工具（`table`），加 Pith 自有工具（`pith_tools`，Pith 这一家开着的，
 /// 和 MCP 给 Pith 这一家列的是同一份），加这次启动读到的引擎工具（Pith 这一家能用的，`engines::pith_offers`）
+#[derive(Clone)]
 pub struct Toolbox {
     names: Vec<&'static str>,
     /// Pith 自有工具（3.4.0 第 2 期）：说明、参数、出错都照 `pith_tools` 的清单
@@ -64,6 +68,7 @@ pub struct Toolbox {
     project: bool,
     /// 写的工具的档（2.0.0 第 14 期）：没写的取默认；Never 的从给模型的清单里滤掉
     saved: perms::Saved,
+    pub(super) delegated: bool,
 }
 
 /// Pith 自有工具的清单（engine-core 的格式）
@@ -114,6 +119,7 @@ impl Toolbox {
             engine,
             project: in_project,
             saved: perms::Saved::new(),
+            delegated: false,
         }
     }
 
@@ -130,8 +136,15 @@ impl Toolbox {
         self
     }
 
+    pub(super) fn for_delegate(&self) -> Toolbox {
+        let mut toolbox = self.clone();
+        toolbox.names.retain(|n| !matches!(*n, "delegate" | "ask_user" | "chat_preset" | "project_init" | "update_plan"));
+        toolbox.delegated = true;
+        toolbox
+    }
+
     fn permitted(&self, name: &str) -> bool {
-        perms::managed(name).is_none_or(|undo| perms::level_of(&self.saved, name, undo) != Level::Never)
+        perms::offered(&self.saved, name, self.delegated)
     }
 
     fn pith_tools(&self) -> impl Iterator<Item = &'static PithSpec> + '_ {
@@ -201,7 +214,7 @@ impl Toolbox {
             || self.level(name).is_some()
             || self.pith(name).is_some()
             || (self.has(name)
-                && (name == "undo_round"
+                && (matches!(name, "undo_round" | "delegate")
                     || self.engine_tools().any(|t| t.writes && t.name() == name)))
     }
 

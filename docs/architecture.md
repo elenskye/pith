@@ -177,7 +177,7 @@
 
 - Agent 循环经 `gateway::meter::send` 按最坏情况查月上限，再调用 `Model::send`（`HttpModel` 或模拟）。用量按 `gateway::catalog` 的价目记账，OpenRouter 回报实际费用时用回报值。
 - 月上限只有 `agent::usage::fits` 一处查，对话、排版、估价都调它。
-- 模型是站主在设置里填的；预设 = 模型 + 想多深 + 说明。「用在哪」两格（对话、导入文献库）各选一个预设（`model.slots`）。
+- 预设包含模型、思考档和说明。「用在哪」给对话、导入文献库与子代理的简单、重活、审查各选一个预设（`model.slots`）。升级时给缺的子代理格补推荐值。
 - `gateway::presets::choose` 依次取这段对话换过的预设、「对话」格（`Slot::Chat`）、「日常」、清单上第一份。空的和已删的预设跳过，清单为空时用内置推荐。
 - 私有数据（思考签名、密文）只回放给同一来源（同一家、同一个模型），换了就丢；Anthropic 只看是不是同一家，换 Claude 模型照发。
 - **思考块绑着前文**：Claude 5 系的签名记着前面全部内容，前文变了再发就报错。`harness/bind.rs` 每次发之前和上一次比，从第一处不同起拿掉后面 Anthropic 的思考块。任何改发出去前文的地方（`clear`、`images::cap`）都走它。
@@ -188,7 +188,7 @@
 
 - 一回回答在后台线程跑（`chat::run`），马上返回；界面轮询 `chat_live`，`chat_stop` 停。同一段对话同时只答一句：`Runs::claim` 先占位再存站主那句，占不到就不存。
 - 工具接口是 `harness::tools::Env`：App 里是 `chat::env::ChatEnv`（不碰 Tauri，真实验收也用它），测试里是假的。
-- 对话自留十二件。通用的六件是 `ask_user`、`update_plan`、`calculate`、`conversation_read`、`chat_preset`、`project_init`。项目的六件是 `list_directory`、`read_file`、`find_files`、`search_text`、`read_notebook`、`undo_round`。项目对话省去 `project_init`。
+- 对话自留十三件。通用七件是 `ask_user`、`update_plan`、`calculate`、`conversation_read`、`chat_preset`、`project_init`、`delegate`。项目六件是 `list_directory`、`read_file`、`find_files`、`search_text`、`read_notebook`、`undo_round`。项目对话省去 `project_init`。
 - 发给模型的对话只往后追加（`sent` + `transcript`）；`sent`、`transcript` 不给前端。Markdown 导出写当前分支，头部 `model` 用本回预设的官方模型编号，`notes` 收这一支经 `pith_save_note` 存成的编号。
 - 同一批工具：只读的并行，会改东西的照模型写的顺序，ASK 卡最后过闸门等站主。
 - **一支对话**：消息有 `parent_id`，`conversations.leaf_id` 是看着的那一支的末尾；`history()` 只走这一支。重答在站主那句下加一版；那一回改了文件且能撤销的，自动先撤销。
@@ -198,10 +198,13 @@
 - **一回之内收起旧结果**（`harness/clear.rs`）：只改要发的那份，`transcript` 原样。
 - **ASK 卡**（`harness/ask.rs`）：参数照 Claude Code 的 AskUserQuestion。先把这一回存下再等站主；卡有随机号，答的时候核对，对不上回 `CARD_GONE`。回答线程收尾靠 drop guard，panic 也不把对话卡死。
 
+**子代理**。对话自留工具 `delegate` 按角色选预设，缺预设或密钥时退回当前对话的预设。子代理用同一个 `harness::run`、`ChatEnv`、月上限、取消标志和轮数设置。同批最多四个并行，主工具的写入按原顺序单独执行。子代理从任务和固定底座开始，交回摘要、实际产出、读到的原文编号和用量。主对话存交回结果，用量计入本回答和对话账，状态行按子代理分组。
+
 ## 工具权限
 
 - 设置 › Pith 工具的第一列是 Pith。只读项用开关；写工具在 `harness/perms.rs` 取 Never、Ask、Auto，底部「对话」组含换预设和起项目。外部各列用开关，按家保存在 `tool_access`。
 - 对话权限存于 `agent.permissions`。Never 从工具箱移除，Ask 按确认的内容执行，能撤的默认 Auto，不能撤的默认 Ask。已有的旧工具名读成新名，保存时清掉退役键。能撤的 Studio 写入用对应的日志记录撤销，文献库和预设沿用各自的撤销。排版等工具的只读动作直接执行。
+- 子代理的写工具由 `harness/perms.rs` 筛到 Auto。项目内的文件写入沿用快照和项目的笔，遇到要站主确认的操作交回主模型。
 - 花钱的确认由 `perms::Spend` 判定。一次超过 $3、算不出费用、同类 24 小时累计超过 $20，或将超出月上限时先问。MCP 代调另走[引擎的报价和放行规则](decisions/engine.md)。
 
 ## 技能

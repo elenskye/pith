@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use rusqlite::{Connection, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::common::err;
@@ -99,46 +99,92 @@ pub fn echoes(name: &str) -> bool {
 /// 一次工具结果真交回了原文的编号（证据账、报告的核对、清掉的旧结果共用）：模型自己的字带回来的没有（[`echoes`]）；
 /// 别的只认每段打头的编号（`cite::leading`），材料、网页正文里本来就有的编号写法不算
 pub fn delivered(name: &str, output: &str) -> Vec<Handle> {
+    if name == "delegate" {
+        // 只认证据字段，摘要和产出里的编号是模型写的字。末尾可能另有循环提醒。
+        #[derive(Deserialize)]
+        struct Handoff {
+            #[serde(rename = "原文")]
+            quotes: Vec<String>,
+        }
+        return Handoff::deserialize(&mut serde_json::Deserializer::from_str(output))
+            .map(|out| cite::leading(&out.quotes.join("\n"))).unwrap_or_default();
+    }
     if echoes(name) { Vec::new() } else { cite::leading(output) }
+}
+
+pub(crate) const DELEGATE_QUOTES: &str = "原文";
+
+fn tool_results(turns: &[Message]) -> impl Iterator<Item = (&str, &Value, &str)> {
+    let mut calls: HashMap<&str, (&str, &Value)> = HashMap::new();
+    turns.iter().flat_map(|m| &m.parts).filter_map(move |p| match p {
+        Part::ToolCall { call_id, name, input, .. } => {
+            calls.insert(call_id, (name, input));
+            None
+        }
+        Part::ToolResult { call_id, output, is_error: false, .. } => {
+            let &(name, input) = calls.get(call_id.as_str())?;
+            Some((name, input, output.as_str()))
+        }
+        _ => None,
+    })
+}
+
+/// 子代理交回的短引文，按第一次读到的编号列出。
+pub(crate) fn delegate_quotes(turns: &[Message]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut quotes = Vec::new();
+    for (name, _, output) in tool_results(turns) {
+        // 只有这些工具会在实际交回的原文前加 P/W 编号。项目文件和旧对话也可能原样含有这种字样。
+        if !matches!(name, "pith_search" | "pith_read_source" | "pith_web_search" | "pith_web_fetch" | "pith_web_find") {
+            continue;
+        }
+        let mut lines = output.lines().peekable();
+        while let Some(line) = lines.next() {
+            for handle in delivered(name, line) {
+                if !seen.insert(handle) {
+                    continue;
+                }
+                let inline = line.split_once(']').map_or("", |(_, rest)| rest).trim_start_matches([' ', '：', ':']);
+                let quote = if matches!(name, "pith_search" | "pith_read_source")
+                    && matches!(handle, Handle::P(_)) && line.trim_start().starts_with('[')
+                {
+                    lines.peek().copied().filter(|next| !next.trim().is_empty() && !next.starts_with('#') && cite::leading(next).is_empty())
+                        .unwrap_or(inline)
+                } else {
+                    inline
+                };
+                quotes.push(format!("[{handle}] {}", quote_of(quote, 70)));
+            }
+        }
+    }
+    quotes
 }
 
 /// 从一回（或几回）的对话里扫出账：按第一次出现的先后、不重复
 pub fn scan(turns: &[Message], reads: Reads) -> Vec<Entry> {
-    let mut calls: HashMap<&str, (&str, &Value)> = HashMap::new();
     let mut out: Vec<Entry> = Vec::new();
     let cited = cited_in(turns);
-    for m in turns {
-        for p in &m.parts {
-            match p {
-                Part::ToolCall { call_id, name, input, .. } => {
-                    calls.insert(call_id.as_str(), (name.as_str(), input));
+    for (name, input, output) in tool_results(turns) {
+        if echoes(name) {
+            continue;
+        }
+        let hs = delivered(name, output);
+        if !hs.is_empty() {
+            for h in hs {
+                let key = h.to_string();
+                if !out.iter().any(|e| e.key == key) {
+                    out.push(Entry { key: key.clone(), handle: Some(key), source: String::new(), locator: String::new(), quote: String::new(), tool: name.into(), cited: cited.contains(&h) });
                 }
-                Part::ToolResult { call_id, output, is_error, .. } if !is_error => {
-                    let Some(&(name, input)) = calls.get(call_id.as_str()) else { continue };
-                    if echoes(name) {
-                        continue;
-                    }
-                    let hs = delivered(name, output);
-                    if !hs.is_empty() {
-                        for h in hs {
-                            let key = h.to_string();
-                            if !out.iter().any(|e| e.key == key) {
-                                out.push(Entry { key: key.clone(), handle: Some(key), source: String::new(), locator: String::new(), quote: String::new(), tool: name.into(), cited: cited.contains(&h) });
-                            }
-                        }
-                    } else if reads(name) {
-                        let source = source_of(input);
-                        if source.is_empty() {
-                            continue;
-                        }
-                        let locator = locator_of(input);
-                        let key = if locator.is_empty() { source.clone() } else { format!("{source}#{locator}") };
-                        if !out.iter().any(|e| e.key == key) {
-                            out.push(Entry { key, handle: None, source, locator, quote: quote_of(output, QUOTE_CHARS), tool: name.into(), cited: false });
-                        }
-                    }
-                }
-                _ => {}
+            }
+        } else if reads(name) {
+            let source = source_of(input);
+            if source.is_empty() {
+                continue;
+            }
+            let locator = locator_of(input);
+            let key = if locator.is_empty() { source.clone() } else { format!("{source}#{locator}") };
+            if !out.iter().any(|e| e.key == key) {
+                out.push(Entry { key, handle: None, source, locator, quote: quote_of(output, QUOTE_CHARS), tool: name.into(), cited: false });
             }
         }
     }

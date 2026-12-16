@@ -771,7 +771,7 @@ export type ModelDef = {
 };
 export type ModelItemView = { id: string; label: string; def: ModelDef; ready: boolean; presets: string[] };
 /** 用在哪的格子：对话和导入文献库 */
-export type PresetSlot = "chat" | "import";
+export type PresetSlot = "chat" | "import" | "subagent_worker" | "subagent_member" | "subagent_auditor";
 export type Preset = { id: string; name: string; model: string; think: boolean; effort: string | null; note: string };
 export type PresetView = Preset & {
   modelLabel: string;
@@ -853,7 +853,7 @@ export type ChatSummary = {
 };
 
 /** 状态行的一格：Agent 图标 + 一句话 */
-export type ChatStep = { agent: string; text: string };
+export type ChatStep = { agent: string; text: string; delegate?: { id: string; phase: "start" | "work" | "done" } };
 /** 页边注（1.1.0 第 3 期起是真的：回答里的 [P123] 换成 [n]，这是那一段原文） */
 export type ChatCite = {
   n: number;

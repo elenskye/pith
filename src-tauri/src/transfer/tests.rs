@@ -341,7 +341,7 @@ fn released_exports_restore_the_chat_prompt_and_default_preset() {
         assert_eq!(store::chat_prompt(&live).unwrap(), prompt);
         let slots = presets::load_in(&live).unwrap().slots;
         assert_eq!((slots[&Slot::Chat].as_str(), slots[&Slot::Import].as_str()), ("step", "neon"));
-        assert_eq!(slots.len(), 2);
+        assert_eq!(slots.len(), Slot::ALL.len());
     }
 }
 

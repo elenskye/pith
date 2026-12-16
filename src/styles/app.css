@@ -153,6 +153,9 @@ html { scrollbar-color: color-mix(in srgb, var(--color-text-4) 45%, transparent)
 .msg { position: relative; }
 .msg .pith-status { margin: 16px 0 4px; }
 .msg .pith-status .is-run .pith-shimmer { color: transparent; }
+.pith-delegate, .pith-delegate-steps { display: grid; gap: var(--space-1); }
+.pith-delegate { flex-basis: 100%; }
+.pith-delegate-steps { padding-inline-start: var(--space-5); }
 .msg .pith-p.cap::first-letter { float: left; margin: 8px 10px 0 0; font: 600 var(--text-display)/.9 var(--font-serif); }
 /* 「模拟」小标：回答下、设置各页、用量弹层同一个 */
 .mock-tag { display: inline-block; padding: 2px 9px; border-radius: var(--radius-pill); background: var(--color-tint); font-size: var(--text-tiny); line-height: 1.6; color: var(--color-text-3); }

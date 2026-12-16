@@ -49,11 +49,13 @@ fn fixture(name: &str) -> Fx {
 pub(super) fn chat_env<'a>(state: &'a AppState, conv: &str, cancel: &'a AtomicBool) -> env::ChatEnv<'a> {
     env::ChatEnv {
         state,
+        app: None,
         conversation: Some(conv.into()),
         cancel,
         backfill: Box::new(|| {}),
-        make_web: Box::new(|| unreachable!()),
+        make_web: Box::new(|_| unreachable!()),
         web: std::sync::OnceLock::new(),
+        silent_web: std::sync::OnceLock::new(),
         make_engine: Box::new(|| unreachable!()),
         engine: std::sync::OnceLock::new(),
         project: None,
@@ -61,6 +63,7 @@ pub(super) fn chat_env<'a>(state: &'a AppState, conv: &str, cancel: &'a AtomicBo
         gate: None,
         undo: None,
         pen: Mutex::new(None),
+        file_write: Default::default(),
         title: String::new(),
     }
 }
@@ -76,8 +79,8 @@ pub(super) struct Scripted<'a> {
 }
 
 impl Env for Scripted<'_> {
-    fn pith(&self, name: &str, input: &Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
-        self.inner.pith(name, input)
+    fn pith(&self, name: &str, input: &Value, interactive: bool) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+        self.inner.pith(name, input, interactive)
     }
     fn change_plan(&self, tool: &str, input: &Value) -> Result<Plan, String> {
         self.inner.change_plan(tool, input)
@@ -426,7 +429,7 @@ impl Env for Costly {
     }
     fn change_apply(&self, plan: &Plan, _checked: &[String]) -> Result<Applied, String> {
         self.applied.fetch_add(1, Ordering::SeqCst);
-        Ok(Applied { row: harness::perms::Row { id: "r".into(), tool: plan.tool.clone(), summary: "开了".into(), undoable: false, ..Default::default() }, said: "开了".into() })
+        Ok(Applied { row: harness::perms::Row { id: "r".into(), tool: plan.tool.clone(), summary: "开了".into(), undoable: false, ..Default::default() }, said: "开了".into(), artifacts: Vec::new() })
     }
     fn spend_ok(&self, card: &AskCard) -> bool {
         self.spend_cards.lock().unwrap().push(card.clone());
@@ -516,6 +519,7 @@ fn every_write_goes_through_the_one_permission_check() {
     let users = |needle: &str| -> Vec<String> { files.iter().filter(|(_, s)| s.contains(needle)).map(|(n, _)| n.clone()).collect() };
     assert_eq!(users(".change_apply("), ["src/harness/perms.rs"]);
     assert_eq!(users("perms::call("), ["src/harness/tools/run.rs"]);
+    assert_eq!(users("perms::offered("), ["src/harness/tools/mod.rs"]);
     // 对话里经 `perms::call` 到 `Env::change_apply`；MCP 外部直接做（撤销照 ⌘Z），两处都只调 `changes::apply`
     assert_eq!(users("changes::apply("), ["src/chat/env.rs", "src/pith_tools/library_write.rs"]);
     // 每个由权限管的工具在 `run_one` 里都没有自己的分支（只能走 `perms::call`）

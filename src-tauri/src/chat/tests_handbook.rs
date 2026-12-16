@@ -183,7 +183,10 @@ fn switching_to_the_default_preset_stores_null_and_undo_survives_a_deleted_prese
     let plan = env.change_plan("chat_preset", &serde_json::json!({ "preset": "英文 · Terra" })).unwrap();
     let done = env.change_apply(&plan, &[]).unwrap();
     assert_eq!(raw().as_deref(), Some("terra"));
-    state.with_db(|c| presets::delete_preset(c, "qwen").map(|_| ())).unwrap();
+    state.with_db(|c| {
+        presets::set_slot(c, Slot::Member, "step")?;
+        presets::delete_preset(c, "qwen").map(|_| ())
+    }).unwrap();
     super::changes::undo(&state, &done.row.undo).unwrap();
     assert_eq!(raw(), None);
 }

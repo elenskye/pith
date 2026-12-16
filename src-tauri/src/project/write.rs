@@ -103,9 +103,9 @@ pub fn place(
     source: Option<&Path>,
     save_as: Option<&str>,
     before_change: &dyn Fn(),
-) -> Result<String, String> {
+) -> Result<(String, Vec<String>), String> {
     if outputs.is_empty() {
-        return Ok(String::new());
+        return Ok((String::new(), Vec::new()));
     }
     let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_lowercase());
     let clean = |name: &str| -> String {
@@ -186,7 +186,8 @@ pub fn place(
             )
         })
         .collect();
-    Ok(format!("交回的文件写进了项目：\n{}{note}", lines.join("\n")))
+    let paths = targets.iter().map(|(p, _)| f.rel(p)).collect();
+    Ok((format!("交回的文件写进了项目：\n{}{note}", lines.join("\n")), paths))
 }
 
 fn human(n: u64) -> String {
@@ -359,9 +360,10 @@ mod tests {
         std::fs::write(f.root.join("a.docx"), "old").unwrap();
         let src = f.root.join("a.docx");
         let snapped = std::cell::Cell::new(0);
-        let text = place(&f, &[out("a.docx", b"new")], Some(&src), None, &|| snapped.set(snapped.get() + 1)).unwrap();
+        let (text, paths) = place(&f, &[out("a.docx", b"new")], Some(&src), None, &|| snapped.set(snapped.get() + 1)).unwrap();
         assert!(text.contains("换掉了原文件") && std::fs::read(&src).unwrap() == b"new");
         assert_eq!(snapped.get(), 1, "写之前拍了快照");
+        assert_eq!(paths, ["a.docx"]);
         place(
             &f,
             &[out("a.docx", b"v2")],
@@ -375,8 +377,9 @@ mod tests {
         let lib = crate::db::tests::temp_dir("w5-lib");
         let outside = lib.join("a.docx");
         std::fs::write(&outside, "lib").unwrap();
-        let text = place(&f, &[out("a.docx", b"x")], Some(&outside), None, &|| {}).unwrap();
+        let (text, paths) = place(&f, &[out("a.docx", b"x")], Some(&outside), None, &|| {}).unwrap();
         assert!(text.contains("a (2).docx"), "{text}");
+        assert_eq!(paths, ["a (2).docx"]);
         assert_eq!(std::fs::read(&outside).unwrap(), b"lib");
         assert!(
             place(
@@ -405,9 +408,9 @@ mod tests {
         std::fs::write(f.root.join(".gitignore"), "out/\n").unwrap();
         std::fs::create_dir_all(f.root.join("out")).unwrap();
         std::fs::write(f.root.join("out/r.docx"), "old").unwrap();
-        let said = place(&f, &[out("r.docx", b"new")], Some(&f.root.join("out/r.docx")), None, &none).unwrap();
+        let (said, _) = place(&f, &[out("r.docx", b"new")], Some(&f.root.join("out/r.docx")), None, &none).unwrap();
         assert!(said.contains("不在快照里"), "{said}");
-        let said = place(&f, &[out("plain.docx", b"x")], None, None, &none).unwrap();
+        let (said, _) = place(&f, &[out("plain.docx", b"x")], None, None, &none).unwrap();
         assert!(!said.contains("不在快照里"), "{said}");
         // 一次交回几份同名的不互相盖掉
         place(&f, &[out("p.pdf", b"1"), out("p.pdf", b"2")], None, Some("parts"), &none).unwrap();

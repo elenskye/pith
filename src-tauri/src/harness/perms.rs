@@ -102,6 +102,15 @@ pub fn level_of(saved: &Saved, name: &str, undo: Undo) -> Level {
     })
 }
 
+/// 子代理只看得到 Auto 的写工具。受项目快照保护的写工具沿用项目权限。
+pub(super) fn offered(saved: &Saved, name: &str, delegated: bool) -> bool {
+    managed(name).is_none_or(|undo| match level_of(saved, name, undo) {
+        Level::Auto => true,
+        Level::Ask => !delegated,
+        Level::Never => false,
+    })
+}
+
 /// 在会写的工具里，只读动作直接执行。Never 仍从清单拿掉整件工具。
 pub(super) fn reads_only(name: &str, input: &Value) -> bool {
     let action = input["action"].as_str().map(str::trim);
@@ -251,6 +260,7 @@ pub struct Applied {
     pub row: Row,
     /// 交回模型的（短而准：改了哪几条）
     pub said: String,
+    pub artifacts: Vec<String>,
 }
 
 /// 写的工具的一次调用（`Toolbox::run_one` 只把它们交到这里）
@@ -277,7 +287,7 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
     if name == "pith_format_spec" && input["action"].as_str().is_some_and(|s| s.trim() == "save")
         && input["requirements"].as_array().is_some_and(|items| items.iter().any(|i| i["certainty"] == "inferred"))
     {
-        return match ctx.env.pith(name, input) {
+        return match ctx.env.pith(name, input, !toolbox.delegated) {
             Ok(out) => ToolOut::ok(out.text, Step::new("save", label(name))),
             Err(e) => ToolOut::error(crate::pith_tools::error_text(&e)),
         };
@@ -305,10 +315,11 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
             r.ask = Some(plan.card());
             r
         }
-        _ => match execute(ctx, &plan, &[]) {
+        _ => match execute(ctx, &plan, &[], !toolbox.delegated) {
             Ok(a) => {
                 let mut r = ToolOut::ok(a.said, Step::new("save", a.row.summary.clone()));
                 r.change = Some(a.row);
+                r.artifacts = a.artifacts;
                 r
             }
             Err(e) => ToolOut::error(format!("没做成：{e}")),
@@ -318,9 +329,9 @@ pub fn call(ctx: &Ctx, toolbox: &Toolbox, name: &str, input: &Value) -> ToolOut 
 
 /// 照计划做（`checked` 空 = 全部）：先过花钱的门槛（和档无关，Auto 也要过），再交给 `Env::change_apply`。
 /// 真改库只有这一处
-pub fn execute(ctx: &Ctx, plan: &Plan, checked: &[String]) -> Result<Applied, String> {
+fn execute(ctx: &Ctx, plan: &Plan, checked: &[String], interactive: bool) -> Result<Applied, String> {
     if let Some(s) = plan.spend.as_ref().filter(|s| s.asks())
-        && !ctx.env.spend_ok(&s.card(&plan.title))
+        && !(interactive && ctx.env.spend_ok(&s.card(&plan.title)))
     {
         return Err("站主没答应花这笔钱，没做。".into());
     }
@@ -331,15 +342,27 @@ pub fn execute(ctx: &Ctx, plan: &Plan, checked: &[String]) -> Result<Applied, St
         let id = crate::common::new_uid()?;
         let said = ctx.env.project_init(&req)?;
         let row = Row { id, tool: name.into(), summary: plan.title.clone(), undoable: false, ..Default::default() };
-        return Ok(Applied { row, said });
+        return Ok(Applied { row, said, artifacts: Vec::new() });
     }
     if crate::pith_tools::spec(name).is_some() && managed(name) != Some(Undo::Library) {
         let item = plan.items.first().ok_or("卡上没有改动。")?;
         let id = crate::common::new_uid()?;
-        let out = ctx.env.pith(name, &item.op).map_err(|e| crate::pith_tools::error_text(&e))?;
+        let out = ctx.env.pith(name, &item.op, interactive).map_err(|e| crate::pith_tools::error_text(&e))?;
         let undo = out.data["log_id"].as_str().map_or(Value::Null, |entry| json!({ "kind": "studio", "entry": entry }));
+        let mut artifacts = Vec::new();
+        if !undo.is_null() {
+            match (out.data["id"].as_str(), out.data["path"].as_str(), out.data["map"].as_str()) {
+                (Some(id), Some(path), _) => artifacts.push(format!("{id} · {path}")),
+                (_, Some(path), _) => artifacts.push(path.into()),
+                (_, _, Some(map)) => artifacts.push(format!("导图「{map}」第 {} 张画布", out.data["sheet"])),
+                _ => {}
+            }
+            if let Some(paths) = out.data["changed"].as_array() {
+                artifacts.extend(paths.iter().filter_map(Value::as_str).map(str::to_string));
+            }
+        }
         let row = Row { id, tool: name.into(), summary: label(name).into(), undoable: !undo.is_null(), undo, undone: false };
-        return Ok(Applied { row, said: out.text });
+        return Ok(Applied { row, said: out.text, artifacts });
     }
     ctx.env.change_apply(plan, checked)
 }
@@ -352,7 +375,7 @@ pub fn settle(ctx: &Ctx, card: &AskCard, a: &Answer) -> (String, bool, Option<Ro
         let unchanged = if managed(&plan.tool) == Some(Undo::Library) { "库没改。" } else { "" };
         return (format!("站主没要这张卡上的改动。{unchanged}别换个法子再改，要改先问清楚他要什么。"), false, None);
     }
-    match execute(ctx, &plan, &checked) {
+    match execute(ctx, &plan, &checked, true) {
         Ok(applied) => {
             let part = if checked.len() < plan.items.len() { format!("站主只勾了 {} 项（共 {} 项），只做了这几项。", checked.len(), plan.items.len()) } else { "站主确认了。".to_string() };
             (format!("{part}{}", applied.said), false, Some(applied.row))

@@ -40,6 +40,18 @@ pub static TOOLS: &[Tool] = &[
     },
     Tool {
         group: "basic",
+        name: "delegate",
+        description: "派子代理独立做一件事。worker 做简单活，member 做重活，auditor 审产出。任务写清需要的背景、路径和目标，子代理看不到这段对话。交回摘要、实际产出、读到的原文编号和用量。",
+        schema: || json!({ "type": "object", "properties": {
+            "role": { "type": "string", "enum": ["worker", "member", "auditor"] },
+            "task": { "type": "string", "description": "完整的任务说明" },
+            "title": { "type": "string", "description": "几个字的标题" }
+        }, "required": ["role", "task", "title"] }),
+        read_only: false,
+        writes: None,
+    },
+    Tool {
+        group: "basic",
         name: "update_plan",
         description: crate::harness::plan::DESCRIPTION,
         schema: crate::harness::plan::schema,

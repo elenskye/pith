@@ -307,7 +307,7 @@ function ModelEditor({ s, old, start, users = [], onDone, onStatus }: { s: Model
 // ---------- 预设 ----------
 
 // 格子都是后端交回的，这里只是短名
-const SLOT_SHORT: Record<string, string> = { chat: "对话", import: "导入文献库" };
+const SLOT_SHORT: Record<string, string> = { chat: "对话", import: "导入文献库", subagent_worker: "简单", subagent_member: "重活", subagent_auditor: "审查" };
 
 function Presets({ s, onStatus }: { s: ModelStatus; onStatus: (s: ModelStatus) => void }) {
   const [open, setOpen] = useState<string | null>(null);

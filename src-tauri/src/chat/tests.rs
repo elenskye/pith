@@ -111,7 +111,7 @@ pub(super) fn db_pith(db: &std::sync::Mutex<Connection>, name: &str, input: &ser
 }
 
 impl crate::harness::tools::Env for DbEnv {
-    fn pith(&self, name: &str, input: &serde_json::Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+    fn pith(&self, name: &str, input: &serde_json::Value, _interactive: bool) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
         db_pith(&self.0, name, input)
     }
 }
@@ -453,11 +453,13 @@ fn a_card_that_cannot_be_kept_is_not_shown() {
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let env = env::ChatEnv {
         state: &state,
+        app: None,
         conversation: Some("没有这段对话".into()),
         cancel: &cancel,
         backfill: Box::new(|| {}),
-        make_web: Box::new(|| unreachable!()),
+        make_web: Box::new(|_| unreachable!()),
         web: std::sync::OnceLock::new(),
+        silent_web: std::sync::OnceLock::new(),
         make_engine: Box::new(|| unreachable!()),
         engine: std::sync::OnceLock::new(),
         project: None,
@@ -465,6 +467,7 @@ fn a_card_that_cannot_be_kept_is_not_shown() {
         gate: Some(gate),
         undo: None,
         pen: std::sync::Mutex::new(None),
+        file_write: Default::default(),
         title: String::new(),
     };
     let mut card = AskCard::parse(&json!({ "questions": [{ "question": "先看哪一个？", "header": "方向", "multiSelect": false, "options": [{ "label": "斯密", "description": "" }, { "label": "Stigler", "description": "" }] }] })).unwrap();

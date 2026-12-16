@@ -29,6 +29,8 @@ pub(crate) mod tests;
 #[cfg(test)]
 mod tests_cite;
 #[cfg(test)]
+mod tests_delegate;
+#[cfg(test)]
 mod tests_loop;
 #[cfg(test)]
 mod tests_plan;

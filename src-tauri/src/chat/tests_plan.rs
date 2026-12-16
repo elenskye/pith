@@ -21,8 +21,8 @@ struct RefEnv {
 }
 
 impl crate::harness::tools::Env for RefEnv {
-    fn pith(&self, name: &str, input: &serde_json::Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
-        self.db.pith(name, input)
+    fn pith(&self, name: &str, input: &serde_json::Value, interactive: bool) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+        self.db.pith(name, input, interactive)
     }
     fn conversation_read(&self, uid: &str) -> Result<(String, String), String> {
         let c = self.db.0.lock().unwrap();
@@ -240,7 +240,7 @@ fn compaction_hands_open_plan_items_to_the_writer_but_does_not_keep_the_plan_ver
 struct FatEnv;
 
 impl crate::harness::tools::Env for FatEnv {
-    fn pith(&self, name: &str, input: &serde_json::Value) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
+    fn pith(&self, name: &str, input: &serde_json::Value, _interactive: bool) -> Result<crate::pith_tools::Out, crate::pith_tools::ToolError> {
         let input = crate::pith_tools::prepare(name, input)?;
         let passage = input["passage"].as_str().and_then(crate::kb::read::handle).unwrap_or(0);
         Ok(crate::pith_tools::Out { text: format!("[P{passage}] {}", "长".repeat(8_000)), data: json!({}) })

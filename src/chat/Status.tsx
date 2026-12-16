@@ -3,18 +3,47 @@ import type { ChatPlanItem, ChatStep } from "@/shared/ipc";
 import { Check } from "lucide-react";
 import { Agent } from "@/shared/marks";
 
-/** 状态行：格子一格格排开。live 时最后一格在走 */
+/** 主对话逐格排开。并行子代理各成一组，各自显示做到哪一步。 */
 export function Status({ steps, live }: { steps: ChatStep[]; live?: boolean }) {
   if (steps.length === 0) return null;
-  const last = steps.length - 1;
+  const groups: number[][] = [];
+  const active = new Map<string, number[]>();
+  steps.forEach(({ delegate }, i) => {
+    if (!delegate) {
+      groups.push([i]);
+      return;
+    }
+    const group = active.get(delegate.id) ?? [];
+    if (!group.length) {
+      groups.push(group);
+      active.set(delegate.id, group);
+    }
+    group.push(i);
+    if (delegate.phase === "done") active.delete(delegate.id);
+  });
+  const step = (i: number, running: boolean) => (
+    <span key={i} className={`pith-status-step ${running ? "is-run" : "is-done"}`}>
+      <Agent id={steps[i].agent} className="pith-agent" />
+      <span className={running ? "pith-shimmer" : ""}>{steps[i].text}</span>
+    </span>
+  );
   return (
     <p className="pith-status">
-      {steps.map((s, i) => (
-        <span key={i} className={`pith-status-step ${live && i === last ? "is-run" : "is-done"}`}>
-          <Agent id={s.agent} className="pith-agent" />
-          <span className={live && i === last ? "pith-shimmer" : ""}>{s.text}</span>
-        </span>
-      ))}
+      {groups.map(([first, ...rest]) => {
+        if (!steps[first].delegate) return step(first, !!live && first === steps.length - 1);
+        const last = rest.at(-1) ?? first;
+        const running = !!live && steps[last].delegate?.phase !== "done";
+        return (
+          <span key={first} className="pith-delegate">
+            {step(first, running && last === first)}
+            {rest.length > 0 && (
+              <span className="pith-delegate-steps">
+                {rest.map((i) => step(i, running && i === last))}
+              </span>
+            )}
+          </span>
+        );
+      })}
     </p>
   );
 }

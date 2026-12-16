@@ -497,11 +497,13 @@ fn chat_env<'a>(
     let web_signal = signal.clone();
     let env = ChatEnv {
         state,
+        app: Some(app),
         conversation: Some(conv_uid.to_string()),
         cancel,
         backfill: Box::new(|| crate::kb::index::start(app)),
-        make_web: Box::new(move || web_kit(app, conv_uid, web_view.clone(), web_signal.clone())),
+        make_web: Box::new(move |interactive| web_kit(app, conv_uid, interactive.then(|| (web_view.clone(), web_signal.clone())))),
         web: std::sync::OnceLock::new(),
+        silent_web: std::sync::OnceLock::new(),
         make_engine: Box::new(move || engine_kit(app, scope.clone())),
         engine: std::sync::OnceLock::new(),
         project: project.clone(),
@@ -516,6 +518,7 @@ fn chat_env<'a>(
         }),
         undo,
         pen: Mutex::new(None),
+        file_write: Mutex::new(()),
         title: conv.title.clone(),
     };
     (env, general, layer)

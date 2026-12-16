@@ -17,7 +17,7 @@ use crate::gateway::{GateError, Message, Part, SystemBlock};
 struct FakeEnv;
 
 impl Env for FakeEnv {
-    fn engine(&self, name: &str, input: &serde_json::Value, vision: bool) -> Result<crate::harness::tools::Said, String> {
+    fn engine(&self, name: &str, input: &serde_json::Value, vision: bool, _interactive: bool) -> Result<crate::harness::tools::Said, String> {
         let page = input.get("page").and_then(serde_json::Value::as_i64).unwrap_or(1);
         let images = if vision && name == "pdf_render" {
             vec![crate::gateway::images::Image { media_type: "image/jpeg".into(), sha256: format!("p{page}"), label: format!("PDF-3 第 {page} 页"), data: Some(std::sync::Arc::new(vec![1, 2, 3])) }]
@@ -31,7 +31,7 @@ impl Env for FakeEnv {
         })
     }
 
-    fn pith(&self, name: &str, input: &serde_json::Value) -> Result<Out, ToolError> {
+    fn pith(&self, name: &str, input: &serde_json::Value, _interactive: bool) -> Result<Out, ToolError> {
         fake_pith(name, input)
     }
 }
@@ -172,7 +172,7 @@ struct AskEnv<'a> {
 }
 
 impl Env for AskEnv<'_> {
-    fn pith(&self, name: &str, input: &serde_json::Value) -> Result<Out, ToolError> {
+    fn pith(&self, name: &str, input: &serde_json::Value, _interactive: bool) -> Result<Out, ToolError> {
         fake_pith(name, input)
     }
     fn ask(&self, gate: &crate::harness::ask::Gate) -> crate::harness::ask::Reply {
@@ -455,7 +455,7 @@ impl Rec {
 }
 
 impl Env for Rec {
-    fn pith(&self, name: &str, input: &serde_json::Value) -> Result<Out, ToolError> {
+    fn pith(&self, name: &str, input: &serde_json::Value, _interactive: bool) -> Result<Out, ToolError> {
         match name {
             "pith_search" => self.note(format!("kb:{}", input["q"].as_str().unwrap_or_default())),
             "pith_web_fetch" => self.note("fetch"),
@@ -472,7 +472,7 @@ impl Env for Rec {
         }
         fake_pith(name, input)
     }
-    fn project(&self, name: &str, _i: &serde_json::Value, _v: bool) -> Result<crate::project::act::Said, String> {
+    fn project(&self, name: &str, _i: &serde_json::Value, _v: bool, _interactive: bool) -> Result<crate::project::act::Said, String> {
         self.note(format!("project:{name}"));
         Ok(crate::project::act::Said { text: "好".into(), ..Default::default() })
     }
@@ -533,7 +533,7 @@ fn live_page_images() {
     use engine_pdf::samples::Sample;
     struct PageEnv(Vec<u8>);
     impl Env for PageEnv {
-        fn engine(&self, name: &str, _input: &serde_json::Value, vision: bool) -> Result<crate::harness::tools::Said, String> {
+        fn engine(&self, name: &str, _input: &serde_json::Value, vision: bool, _interactive: bool) -> Result<crate::harness::tools::Said, String> {
             if name != "pdf_render" || !vision {
                 return Err("这里只有 pdf_render。".into());
             }
